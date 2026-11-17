@@ -71,6 +71,13 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
 /* unit u's level count (textureQueryLevels, and the compiler's own level
  * choice for word-by-word fetches) at SGX_K_LEVELS + u, a raw integer */
 #define SGX_K_LEVELS       2120
+/* unit u's texture state for a 2D array's layers (sgx_program.c
+ * lower_tex_array), raw words from SGX_K_TEXSTATE + 10u: T0-T3 for the
+ * bound sampler, T0-T3 for a texelFetch, the bytes from one layer to the
+ * next, the view's layer count. Filled for both stages (sgx_draw.c
+ * fill_consts): a vertex shader samples an array too */
+#define SGX_K_TEXSTATE     2136
+#define SGX_K_TEXSTATE_N   10
 /* unit u's sampler LOD bias, MIN_LOD and MAX_LOD as floats at SGX_K_LOD +
  * 3u (lower_lod_ctl; past 2304, the 2D arrays' and transform feedback's) */
 #define SGX_K_LOD       2304
@@ -82,6 +89,11 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
 
 static_assert(SGX_MAX_VS_CONST_DWORDS <= SGX_K_TEXSIZE,
               "the driver's constants are past every uniform");
+static_assert(SGX_K_LEVELS + SGX_K_SIZE_UNITS <= SGX_K_TEXSTATE,
+              "a unit's level count before the array state");
+static_assert(SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * SGX_K_SIZE_UNITS <=
+                 SGX_K_LOD,
+              "the array state ends before the LOD controls");
 static_assert(SGX_K_TBO + SGX_K_SIZE_UNITS <= SGX_MAX_CONST_K,
               "and under the compiler's limit");
 static_assert(SGX_K_LOD + 3 * SGX_K_LOD_UNITS <= SGX_K_TBO,
