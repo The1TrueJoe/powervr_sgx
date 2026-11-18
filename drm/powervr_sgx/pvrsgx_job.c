@@ -294,8 +294,11 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 	more = !list_empty(&sdev->active);
 	spin_unlock_irqrestore(&sdev->fence_lock, flags);
 
-	list_for_each_entry(job, &finished, node)
+	list_for_each_entry(job, &finished, node) {
 		pvrsgx_prime_flush(job, true);
+		if (job->type == DRM_POWERVR_SGX_JOB_TYPE_RENDER)
+			pvrsgx_render_job_done(job);
+	}
 	spin_lock_irqsave(&sdev->fence_lock, flags);
 	list_for_each_entry_safe(job, tmp, &finished, node) {
 		list_del_init(&job->node);
