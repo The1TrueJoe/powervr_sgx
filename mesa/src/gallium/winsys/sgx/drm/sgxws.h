@@ -246,6 +246,10 @@ struct sgxws_state {
    bool depth_bias;
    int32_t bias_units;
    float bias_factor;
+   /* occlusion queries: 0, or 1 + the ISP visibility register (0-7) the
+    * draw's visible samples are counted in (ISPB VISTEST and VISREG); the
+    * frame's counters reach sgxws_vis_counts(sgxws_vis_slot()) */
+   uint8_t vis;
 };
 
 #define SGXWS_MAX_INDICES 0xffff
@@ -544,6 +548,20 @@ int sgxws_wait_seq(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms);
  * frame being recorded will get (renders finish in kick order) */
 uint32_t sgxws_done_seq(struct sgxws_ctx *c);
 uint32_t sgxws_next_seq(const struct sgxws_ctx *c);
+/* Occlusion queries (powervr_sgx with a microkernel that collects the ISP's
+ * visibility counters).  sgxws_vis_ok: whether the kernel takes them.
+ * sgxws_vis_slot: the result slot of the frame being recorded, which
+ * sgxws_vis_counts reads once the frame (sgxws_next_seq when it was
+ * recorded) is done: eight counters, one a visibility register.  A slot is
+ * used again SGXWS_VIS_SLOTS frames later.  -1: none (no memory). */
+#define SGXWS_VIS_SLOTS 128
+bool sgxws_vis_ok(struct sgxws_dev *d);
+int sgxws_vis_slot(struct sgxws_ctx *c);
+const uint32_t *sgxws_vis_counts(const struct sgxws_ctx *c, unsigned slot);
+/* visibility register reg's samples over the frames (kicks) lo to hi; false
+ * when one of them isn't done (or its slot was used again since) */
+bool sgxws_vis_sum(struct sgxws_ctx *c, uint32_t lo, uint32_t hi, unsigned reg,
+                   uint64_t *sum);
 static inline bool
 sgxws_seq_after(uint32_t a, uint32_t b)
 {

@@ -304,8 +304,10 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * Mesa leaves the extension out of core contexts */
    caps->vertex_color_unclamped = !!(sgx_drv_debug & SGX_DEBUG_CBF);
    /* occlusion queries, ARB_occlusion_query2, EXT_occlusion_query_boolean
-    * (sgx_state.c).  Without the cap Mesa still exposes ARB_occlusion_query
-    * and answers every query 0 itself, and an engine culls what it sees */
+    * (sgx_state.c): in the ISP's visibility registers when the kernel and
+    * microkernel collect them (sgxws_vis_ok), else #52's store.  Without the
+    * cap Mesa still exposes ARB_occlusion_query and answers every query 0
+    * itself, and an engine culls what it sees */
    caps->occlusion_query = !(sgx_drv_debug & SGX_DEBUG_NO_OCCLUSION);
    /* NV_conditional_render and ARB_conditional_render_inverted on them,
     * checked on the CPU (sgx_state.c sgx_render_condition) */
