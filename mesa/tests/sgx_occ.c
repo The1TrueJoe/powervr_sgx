@@ -19,9 +19,12 @@
  *  9. a query over two frames (a glFinish in the middle), hidden then
  *     visible: visible
  * 10. GL_QUERY_RESULT_AVAILABLE becomes true without a flush from the app
- * 11. a program that discards everything: visible (counted as at least one:
- *     the ISP doesn't count punch-through objects)
+ * 11. a program that discards everything: hidden (ANY_SAMPLES_PASSED; the
+ *     ISP doesn't count punch-through objects, so the counters alone say 1)
+ *     and, under ANY_SAMPLES_PASSED_CONSERVATIVE, 0 or 1
  * 12. a hidden quad, then the same query begun again over a visible one
+ * 13. a quad, then (after the query, same frame) a nearer one that covers
+ *     it: visible (its samples passed when it was drawn)
  *
  *   SGX_DEBUG=glsl130 sgx_occ
  */
@@ -218,7 +221,22 @@ main(void)
    quad(-1, -1, 1, 1, 0);
    glEndQuery(GL_ANY_SAMPLES_PASSED);
    glUseProgram(plain);
-   check("11 discards all (conservative)", q[0], 1);
+   check("11 discards all", q[0], 0);
+
+   clear();
+   glUseProgram(dis);
+   glBeginQuery(GL_ANY_SAMPLES_PASSED_CONSERVATIVE, q[0]);
+   quad(-1, -1, 1, 1, 0);
+   glEndQuery(GL_ANY_SAMPLES_PASSED_CONSERVATIVE);
+   glUseProgram(plain);
+   {
+      GLuint got = 2;
+
+      glGetQueryObjectuiv(q[0], GL_QUERY_RESULT, &got);
+      printf("%-44s %u (want 0 or 1) %s\n", "11b discards all (conservative)",
+             got, got <= 1 ? "OK" : "FAIL");
+      fails += got > 1;
+   }
 
    clear();
    quad(-1, -1, 1, 1, -0.5f);
@@ -230,6 +248,13 @@ main(void)
    glEndQuery(GL_ANY_SAMPLES_PASSED);
    check("12 hidden one", q[0], 0);
    check("12 then a visible one", q[1], 1);
+
+   clear();
+   glBeginQuery(GL_ANY_SAMPLES_PASSED, q[0]);
+   quad(-0.5f, -0.5f, 0.5f, 0.5f, 0.5f);
+   glEndQuery(GL_ANY_SAMPLES_PASSED);
+   quad(-1, -1, 1, 1, -0.5f);
+   check("13 covered later in the frame", q[0], 1);
 
    printf("%s: %d failed\n", fails ? "FAIL" : "PASS", fails);
    return fails != 0;
