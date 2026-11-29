@@ -43,6 +43,7 @@
  *   -H         a host-written parameter buffer for tile (0,0) (addresses printed)
  *   -I off     its region array entry's low bits
  *   -J off=val,...   words poked into it (byte offsets; from 0x3000, the background block)
+ *   -o words   with -H, the object's own pixel shader (hex words, comma separated)
  *   -F val     tile (0,0) of the clear's destination starts as val, not 0
  *   -M w0,w1,w2,w3[,ctl]   the end of tile DMAs these into pa0-pa3 (ctl default 0x80000003)
  *
@@ -209,6 +210,10 @@ static uint32_t hpb_ra_low;
 /* -J off=val,... (bring-up): words poked into the host PB (byte offsets) */
 static uint32_t hpb_poke[128][2];
 static int hpb_npoke;
+/* -o words (bring-up): the host-PB object's pixel shader, its PDS program at the clear's + 0x200 */
+static uint32_t obj_shader[64];
+static uint32_t obj_words, obj_use;
+static struct buf objb;
 /* -F val (bring-up): tile (0,0) of the clear's destination starts as val */
 static int prefill_set;
 static uint32_t prefill;
@@ -336,6 +341,12 @@ static void programs(void)
 	if (pe_tile535)		/* the SGX535's ptoff task, `ptoff [end]`, in the unused emit slot */
 		put(&usse, emit, (const uint32_t[2]){ 0, 0xf8348000 }, 2);
 	put(&usse, nop, sgxtex_nop_shader, 4);
+	if (obj_words) {
+		objb = bo(DRM_POWERVR_SGX_HEAP_USSE_PIXEL, 0x200);
+		obj_use = objb.va;
+		put(&objb, obj_use, obj_shader, obj_words);
+		upload(&objb, obj_use, obj_words * 4);
+	}
 	put(&usse, X.copy_use, sgxtex_copy_shader, 4);
 	if (clear_words * 4 > 0x200 - clear_off) {
 		clear_bo = bo(DRM_POWERVR_SGX_HEAP_USSE_PIXEL, clear_bo_off + clear_words * 4);
@@ -389,6 +400,12 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 			b.pds[0] = (b.pds[0] & 0x00ffffff) | temps_field << 24;
 	}
 	put_pds(&pdsp, X.pds_primary, b.pds, 3, 4);
+	if (obj_words) {
+		uint32_t op[SGXTEX_BLIT_PDS_WORDS];
+
+		sgxtex_clear_pixel_program(op, obj_use);
+		put_pds(&pdsp, X.pds_primary + 0x200, op, 3, 4);
+	}
 	if (host_pb)		/* -J offsets from 0x3000: the background block, right after the PB */
 		for (int i = 0; i < hpb_npoke; i++)
 			if (hpb_poke[i][0] >= 0x3000 && hpb_poke[i][0] < 0x3000 + 4 * SGXTEX_BLIT_BG_WORDS)
@@ -407,7 +424,7 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		memset(w, 0, sizeof(w));
 		o[-9] = b.bg[0];			/* PDS: the clear's secondary, control, primary */
 		o[-8] = b.bg[1];
-		o[-7] = b.bg[2];
+		o[-7] = b.bg[2] + (obj_words ? 0x200 >> 4 : 0);	/* -o: the object's own program */
 		for (int i = 0; i < 3; i++) {		/* per vertex: 1.0 and the colour */
 			o[-6 + 2 * i] = 0x3f800000;
 			o[-5 + 2 * i] = 0xff00ff00;
@@ -425,6 +442,8 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		put(&hpb, hpb.va, w, 0x3000 / 4);
 		printf("host PB at 0x%08x (3D base 0x%08x): region array +0x2000, region header +0x2640; PDS %08x %08x %08x\n",
 		       hpb.va, base, b.bg[0], b.bg[1], b.bg[2]);
+		if (obj_words)
+			printf("object's own pixel program: PDS word 2 %08x, shader at 0x%08x\n", o[-7], obj_use);
 	}
 	if (verbose)
 		printf("background block at 0x%08x\n", X.bg);
@@ -671,7 +690,7 @@ int main(int argc, char **argv)
 	int opt, e, bad = 0, two = 0, clear_only = 0;
 	uint32_t pad = 0;
 
-	while ((opt = getopt(argc, argv, "vn:T2cp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:")) != -1) {
+	while ((opt = getopt(argc, argv, "vn:T2cp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:o:")) != -1) {
 		switch (opt) {
 		case 'v': verbose = 1; break;
 		case 'T': src_heap = DRM_POWERVR_SGX_HEAP_TEXTURE; break;
@@ -707,6 +726,11 @@ int main(int argc, char **argv)
 			break;
 		case 'Q': pbe_ptr = 1; break;
 		case 'G': pe_tile535 = 1; break;
+		case 'o':
+			obj_words = 0;
+			for (char *t = strtok(optarg, ","); t && obj_words < 64; t = strtok(NULL, ","))
+				obj_shader[obj_words++] = strtoul(t, NULL, 16);
+			break;
 		case 'D': dump_nonzero = 1; break;
 		case 'j': ptoff_eot = 1; break;
 		case 'Y': per_tile_jobs = 1; break;
