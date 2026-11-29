@@ -142,6 +142,7 @@ enum sgx_vtx_fmt {
    SGX_VF_UNORM8_4,    /* one dword, x in the low byte, each / 255 */
    SGX_VF_SSCALED16_2, /* one dword, x the signed low half, y the high one, not
                           normalised */
+   SGX_VF_BGRA8_4,     /* UNORM8_4 with x in byte 2 and z in byte 0 */
 };
 
 /* varying -> texture coordinate set (sgx_assign_varyings) */

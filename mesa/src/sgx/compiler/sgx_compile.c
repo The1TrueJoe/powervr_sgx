@@ -3030,15 +3030,17 @@ vtx_unpack(struct sgx_ctx *c, nir_intrinsic_instr *in, int r, unsigned fmt)
       if (!(rd >> k & 1))
          continue;
       /* pck.f32.u8 [scale] takes byte n (/255), pck.f32.s16 half n / 2 */
+      bool s16 = fmt == SGX_VF_SSCALED16_2;
       struct sgx_ins *p = ins_alloc(
-         c, SGX_INS_ALU,
-         fmt == SGX_VF_UNORM8_4 ? SGX_OP_PCK_F32_U8 : SGX_OP_PCK_F32_S16);
+         c, SGX_INS_ALU, s16 ? SGX_OP_PCK_F32_S16 : SGX_OP_PCK_F32_U8);
       p->nops = 3;
       p->op[0] = vref(t, k);
       p->op[1] = ref(SGX_F_PA, base);
-      p->op[1].lane = fmt == SGX_VF_UNORM8_4 ? comp : 2 * comp;
+      p->op[1].lane = s16                                    ? 2 * comp
+                      : fmt == SGX_VF_BGRA8_4 && !(comp & 1) ? 2 - comp
+                                                             : comp;
       p->op[2] = ref(SGX_F_IMM, 0);
-      if (fmt == SGX_VF_UNORM8_4)
+      if (!s16)
          fld(p, SGX_FLD_SCALE, 1);
       emit(c, p);
    }
