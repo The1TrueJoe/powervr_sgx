@@ -206,7 +206,7 @@ static int host_pb;
 /* -I off (bring-up): the region array entry's low bits (default 0) */
 static uint32_t hpb_ra_low;
 /* -J off=val,... (bring-up): words poked into the host PB (byte offsets) */
-static uint32_t hpb_poke[32][2];
+static uint32_t hpb_poke[128][2];
 static int hpb_npoke;
 static struct buf hpb;
 static struct sgxtex_core core_cfg;
@@ -415,8 +415,8 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 			if (hpb_poke[i][0] < sizeof(w))
 				w[hpb_poke[i][0] / 4] = hpb_poke[i][1];
 		put(&hpb, hpb.va, w, 0x3000 / 4);
-		printf("host PB at 0x%08x (3D base 0x%08x): region array +0x2000, region header +0x2640\n",
-		       hpb.va, base);
+		printf("host PB at 0x%08x (3D base 0x%08x): region array +0x2000, region header +0x2640; PDS %08x %08x %08x\n",
+		       hpb.va, base, b.bg[0], b.bg[1], b.bg[2]);
 	}
 	if (verbose)
 		printf("background block at 0x%08x\n", X.bg);
@@ -706,7 +706,7 @@ int main(int argc, char **argv)
 		case 'H': host_pb = 1; break;
 		case 'I': hpb_ra_low = strtoul(optarg, NULL, 0); break;
 		case 'J':
-			for (char *t = strtok(optarg, ","); t && hpb_npoke < 32; t = strtok(NULL, ",")) {
+			for (char *t = strtok(optarg, ","); t && hpb_npoke < 128; t = strtok(NULL, ",")) {
 				char *eq = strchr(t, '=');
 
 				if (!eq)
