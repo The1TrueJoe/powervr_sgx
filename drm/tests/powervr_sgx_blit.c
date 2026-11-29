@@ -42,7 +42,8 @@
  *   -U bits    ORed into the end-of-tile task's DOUTU word 0
  *   -H         a host-written parameter buffer for tile (0,0) (addresses printed)
  *   -I off     its region array entry's low bits
- *   -J off=val,...   words poked into it (byte offsets)
+ *   -J off=val,...   words poked into it (byte offsets; from 0x3000, the background block)
+ *   -F val     tile (0,0) of the clear's destination starts as val, not 0
  *   -M w0,w1,w2,w3[,ctl]   the end of tile DMAs these into pa0-pa3 (ctl default 0x80000003)
  *
  * Cases, 64x64 BGRA8888:
@@ -208,6 +209,9 @@ static uint32_t hpb_ra_low;
 /* -J off=val,... (bring-up): words poked into the host PB (byte offsets) */
 static uint32_t hpb_poke[128][2];
 static int hpb_npoke;
+/* -F val (bring-up): tile (0,0) of the clear's destination starts as val */
+static int prefill_set;
+static uint32_t prefill;
 static struct buf hpb;
 static struct sgxtex_core core_cfg;
 /* -D (bring-up): list the destination's nonzero words after the check */
@@ -385,6 +389,10 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 			b.pds[0] = (b.pds[0] & 0x00ffffff) | temps_field << 24;
 	}
 	put_pds(&pdsp, X.pds_primary, b.pds, 3, 4);
+	if (host_pb)		/* -J offsets from 0x3000: the background block, right after the PB */
+		for (int i = 0; i < hpb_npoke; i++)
+			if (hpb_poke[i][0] >= 0x3000 && hpb_poke[i][0] < 0x3000 + 4 * SGXTEX_BLIT_BG_WORDS)
+				b.bg[(hpb_poke[i][0] - 0x3000) / 4] = hpb_poke[i][1];
 	put(&bgb, X.bg, b.bg, SGXTEX_BLIT_BG_WORDS);
 	if (host_pb) {
 		/* at 3D_REQ_BASE, as the stock frame's PB: object page 0, control streams page 1,
@@ -663,7 +671,7 @@ int main(int argc, char **argv)
 	int opt, e, bad = 0, two = 0, clear_only = 0;
 	uint32_t pad = 0;
 
-	while ((opt = getopt(argc, argv, "vn:T2cp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:")) != -1) {
+	while ((opt = getopt(argc, argv, "vn:T2cp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:")) != -1) {
 		switch (opt) {
 		case 'v': verbose = 1; break;
 		case 'T': src_heap = DRM_POWERVR_SGX_HEAP_TEXTURE; break;
@@ -704,6 +712,7 @@ int main(int argc, char **argv)
 		case 'Y': per_tile_jobs = 1; break;
 		case 'U': eot_w0_or = strtoul(optarg, NULL, 0); break;
 		case 'H': host_pb = 1; break;
+		case 'F': prefill_set = 1; prefill = strtoul(optarg, NULL, 0); break;
 		case 'I': hpb_ra_low = strtoul(optarg, NULL, 0); break;
 		case 'J':
 			for (char *t = strtok(optarg, ","); t && hpb_npoke < 128; t = strtok(NULL, ",")) {
@@ -826,6 +835,10 @@ int main(int argc, char **argv)
 
 	for (unsigned r = 0; r < rounds; r++) {
 		memset(sb.cpu, 0, 64 * 64 * 4);
+		if (prefill_set)
+			for (uint32_t y = 0; y < 16; y++)
+				for (uint32_t x = 0; x < 16; x++)
+					((uint32_t *)sb.cpu)[y * 64 + x] = prefill;
 		s_clr = s_copy;
 		s_clr.w = s_clr.h = clear_w;
 		e = clear(&s_clr);
