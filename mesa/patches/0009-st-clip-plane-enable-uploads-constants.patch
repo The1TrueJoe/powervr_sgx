@@ -1,0 +1,22 @@
+st/mesa: a clip plane enable uploads the constants when st lowers the planes
+
+Without PIPE_CAP clip_planes, st lowers user clip planes into the vertex
+shader (lower_ucp), and enabling a plane picks a variant that adds a
+gl_ClipPlaneNMESA state parameter to the program.  NewClipPlaneEnable only
+dirtied the shader state, so the constants bound before (without the
+plane) stayed bound: the plane read as zeros and nothing was clipped until
+something else, such as glLoadIdentity, dirtied the constants.  Dirty the
+constants of the stages that lower the planes too.
+
+--- a/src/mesa/state_tracker/st_context.c
++++ b/src/mesa/state_tracker/st_context.c
+@@ -417,6 +417,9 @@
+    if (!st->screen->caps.clip_planes) {
+       ST_SET_STATE3(f->NewClipPlaneEnable, ST_NEW_VS_STATE, ST_NEW_GS_STATE,
+                     ST_NEW_TES_STATE);
++      /* lower_ucp adds the planes to the program's parameters: upload them */
++      ST_SET_STATE3(f->NewClipPlaneEnable, ST_NEW_VS_CONSTANTS,
++                    ST_NEW_GS_CONSTANTS, ST_NEW_TES_CONSTANTS);
+    }
+ 
+    if (!st->screen->caps.gl_clamp) {
