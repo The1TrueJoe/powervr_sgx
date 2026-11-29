@@ -857,7 +857,12 @@ fetch_vertex(const struct fetch *f, unsigned index, uint32_t *out)
       memcpy(v, src, 8);
    else if (f->format == PIPE_FORMAT_R32_FLOAT)
       memcpy(v, src, 4);
-   else {
+   else if (f->format == PIPE_FORMAT_B8G8R8A8_UNORM) {
+      v[0] = src[2] / 255.0f;
+      v[1] = src[1] / 255.0f;
+      v[2] = src[0] / 255.0f;
+      v[3] = src[3] / 255.0f;
+   } else {
       float t[4];
       unsigned n = util_format_get_nr_components(f->format);
 
@@ -885,7 +890,7 @@ get_index(const struct pipe_draw_info *info, const void *indices, unsigned i)
 }
 
 /* element f of vertices first .. first + n - 1 into dst, vertex_dwords
- * apart: the common formats (f32 x 1-4, u8 x 4 unorm, s16 x 2 scaled) go
+ * apart: the common formats (f32 x 1-4, RGBA8/BGRA8 unorm, s16 x 2 scaled) go
  * without a call per vertex */
 static void
 fetch_range(const struct fetch *f, unsigned first, unsigned n, uint32_t *dst,
@@ -931,16 +936,20 @@ fetch_range(const struct fetch *f, unsigned first, unsigned n, uint32_t *dst,
       }
       return;
    case PIPE_FORMAT_R8G8B8A8_UNORM:
+   case PIPE_FORMAT_B8G8R8A8_UNORM: {
+      unsigned r = f->format == PIPE_FORMAT_B8G8R8A8_UNORM ? 2 : 0;
+
       if (unorm8[255] != 1.0f)
          for (unsigned i = 0; i < 256; i++)
             unorm8[i] = i / 255.0f;
       for (unsigned i = 0; i < n; i++, src += f->stride, o += vertex_dwords) {
-         o[0] = unorm8[src[0]];
+         o[0] = unorm8[src[r]];
          o[1] = unorm8[src[1]];
-         o[2] = unorm8[src[2]];
+         o[2] = unorm8[src[2 - r]];
          o[3] = unorm8[src[3]];
       }
       return;
+   }
    case PIPE_FORMAT_R16G16_SSCALED:
       for (unsigned i = 0; i < n; i++, src += f->stride, o += vertex_dwords) {
          int16_t v[2];
@@ -1654,6 +1663,10 @@ vtx_format(enum pipe_format format, uint8_t *fmt, unsigned *bytes)
       return true;
    case PIPE_FORMAT_R16G16_SSCALED:
       *fmt = SGX_VF_SSCALED16_2;
+      *bytes = 4;
+      return true;
+   case PIPE_FORMAT_B8G8R8A8_UNORM:
+      *fmt = SGX_VF_BGRA8_4;
       *bytes = 4;
       return true;
    default:
