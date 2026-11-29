@@ -6,9 +6,45 @@
 
 #include "sgxtex.h"
 
-#define PDS_BASE 0x2e000000u
-#define USE_BASE 0x37000000u
 #define TILE 16u
+
+/* The core the words are for: the SGX545's until sgxtex_set_core(). */
+static struct sgxtex_core core = {
+	.pds_base = 0x2e000000u, .use_base = 0x37000000u, .use_window_log2 = 19, .tile_w_log2 = 5,
+};
+#define PDS_BASE core.pds_base
+#define USE_BASE core.use_base
+
+void sgxtex_set_core(const struct sgxtex_core *c)
+{
+	core = *c;
+}
+
+/* DS0[k] / DS1[k] (reg 0x40 + k) in the core's data segment (docs/uapi/pvrsgx_pds_interleave.h). */
+static uint32_t ds_word(uint32_t reg)
+{
+	uint32_t k = reg & 0x3f, ds1 = reg >= 0x40;
+
+	if (!core.pds_8word)
+		return (k >> 1) * 4 + ds1 * 2 + (k & 1);
+	return (k >> 3) * 16 + ds1 * 8 + (k & 7);
+}
+
+uint32_t sgxtex_pds_rows(uint32_t rows)
+{
+	return rows ? ds_word(0x40 + rows * 2 - 1) / 4 + 1 : 0;
+}
+
+uint32_t sgxtex_pds_layout(uint32_t *dst, const uint32_t *src, uint32_t rows, uint32_t code_words)
+{
+	uint32_t out = sgxtex_pds_rows(rows);
+
+	memset(dst, 0, out * 16);
+	for (uint32_t i = 0; i < rows * 4; i++)
+		dst[ds_word((i >> 2) * 2 + (i & 1) + (i & 2 ? 0x40 : 0))] = src[i];
+	memcpy(dst + out * 4, src + rows * 4, code_words * 4);
+	return out;
+}
 
 int sgxtex_is_pot(uint32_t n)
 {
@@ -160,7 +196,8 @@ void sgxtex_blit_command(uint32_t *c, const struct sgxtex_blit_ctx *x, uint32_t 
 	c[10] = SGXTEX_EVENT_ROWS;
 	c[11] = 1;
 	c[12] = 0;				/* first tile */
-	c[13] = (((w + 31) >> 5) - 1) << 16 | (((h + 15) >> 4) - 1);	/* last tile */
+	c[13] = (((w + (1u << core.tile_w_log2) - 1) >> core.tile_w_log2) - 1) << 16 |
+		(((h + 15) >> 4) - 1);	/* last tile */
 	c[14] = 0x80;
 	c[15] = PDS_BASE;
 }
@@ -168,9 +205,9 @@ void sgxtex_blit_command(uint32_t *c, const struct sgxtex_blit_ctx *x, uint32_t 
 void sgxtex_blit_bg(uint32_t *b, const struct sgxtex_blit_ctx *x, uint32_t w, uint32_t h)
 {
 	memset(b, 0, SGXTEX_BLIT_BG_WORDS * 4);
-	b[0] = 1u << 26 | (x->pds_secondary - PDS_BASE) >> 4;
+	b[0] = sgxtex_pds_rows(1) << 26 | (x->pds_secondary - PDS_BASE) >> 4;
 	b[1] = 0x00030001;
-	b[2] = 3u << 26 | (x->pds_primary - PDS_BASE) >> 4;
+	b[2] = sgxtex_pds_rows(3) << 26 | (x->pds_primary - PDS_BASE) >> 4;
 	b[5] = b[8] = 0x3f800000;
 	b[10] = 0x202;
 	b[15] = 0x100000;
@@ -201,9 +238,10 @@ void sgxtex_blit_pixel_program(uint32_t *p, const struct sgxtex_blit_ctx *x, uin
 
 uint32_t sgxtex_doutu(uint32_t use_addr, uint32_t temps)
 {
-	uint32_t off = use_addr - USE_BASE;
+	uint32_t off = use_addr - USE_BASE, win = core.use_window_log2, in = off & ((1u << win) - 1);
+	uint32_t w0 = ((temps + 3) >> 2) << 24 | off >> win;
 
-	return ((temps + 3) >> 2) << 24 | off >> 19 | ((off & 0x7ffff) >> 3) << 4;
+	return w0 | (core.doutu_offset_bytes ? (in & ~7u) << 4 : (in >> 3) << 4);
 }
 
 void sgxtex_blit_source(uint32_t tex[4], const struct sgxtex_surface *src, int filter)
@@ -217,6 +255,16 @@ void sgxtex_blit_source(uint32_t tex[4], const struct sgxtex_surface *src, int f
 	tex[1] = sgxtex_t1(src->t1fmt, src->layout, src->w, src->h);
 	tex[2] = src->addr;
 	tex[3] = 0xa0800000;
+}
+
+void sgxtex_clear_pixel_program(uint32_t *p, uint32_t use_addr)
+{
+	static const uint32_t code[4] = { 0x07000305, 0xaf000000 };	/* DOUTU; HALT */
+
+	memset(p, 0, SGXTEX_BLIT_PDS_WORDS * 4);
+	p[0] = sgxtex_doutu(use_addr, 0);
+	p[1] = 0x00000004;	/* an untextured pixel task */
+	memcpy(p + 12, code, sizeof code);	/* after 3 rows, as the textured program's */
 }
 
 static void pixel_program_tex(uint32_t *p, const struct sgxtex_blit_ctx *x, const uint32_t tex[4])
@@ -276,9 +324,9 @@ int sgxtex_blit_build_rect(struct sgxtex_blit *b, const struct sgxtex_blit_ctx *
 	b->bg[3] = f32(u0), b->bg[4] = f32(v0);
 	b->bg[5] = f32(u1), b->bg[6] = f32(v0);
 	b->bg[7] = f32(u0), b->bg[8] = f32(v2);
-	/* tiles the rectangle touches (32x16) */
-	b->cmd[12] = (dr->x >> 5) << 16 | dr->y >> 4;
-	b->cmd[13] = (x1 >> 5) << 16 | y1 >> 4;
+	/* tiles the rectangle touches (32x16 on the SGX545) */
+	b->cmd[12] = (dr->x >> core.tile_w_log2) << 16 | dr->y >> 4;
+	b->cmd[13] = (x1 >> core.tile_w_log2) << 16 | y1 >> 4;
 	sgxpbe_words(&p, dst->w, dst->h, tw ? dst->w : dst->pitch, dst->addr, dst->pbefmt, tw, 0);
 	p.w[0] = dr->y << 16 | dr->x;
 	p.w[1] = y1 << 16 | x1;
@@ -371,13 +419,13 @@ void sgxtex_xctx_pixel_event(uint32_t *p, uint32_t eot_use, uint32_t emit_use)
 {
 	const uint32_t eot = sgxtex_doutu(eot_use, 4), emit = sgxtex_doutu(emit_use, 4);
 	/* rows of DS0 DS0 DS1 DS1 */
-	const uint32_t data[4 * SGXTEX_EVENT_ROWS] = {
+	uint32_t data[4 * SGXTEX_EVENT_ROWS] = {
 		eot, 0x00800000, eot, 0,		/* ds0[0..1] ptoff; ds1[0] eot w0, ds1[1] DOUTA's control */
 		emit, 0x00c00000, 8, 2,			/* ds0[2..3] emit; ds1[2..3] the in1 tests */
 		0x003ffff8, 0x00400000, 4, 0x100,	/* ds0[4] the tile field, ds0[5] b22; ds1[4..5] */
 		0, 0, 0x00800000, 0,			/* ds1[6] b23 */
 	};
-	const uint32_t code[SGXTEX_EVENT_WORDS - 4 * SGXTEX_EVENT_ROWS] = {
+	uint32_t code[SGXTEX_EVENT_WORDS - 4 * SGXTEX_EVENT_ROWS] = {
 		/*  0 */ PDS_AND(S1_IN(1), S2_DS1(2), U_DS1(0x30)),
 		/*  1 */ PDS_TST2(S2_DS1(0x30)),
 		/*  2 */ PDS_BRA_P0(5),
@@ -408,6 +456,37 @@ void sgxtex_xctx_pixel_event(uint32_t *p, uint32_t eot_use, uint32_t emit_use)
 		/* 27 */ PDS_HALT,
 	};
 
+	/* The SGX535's end-of-tile word (img-sgx, L): b28, the tile from in0 << 11, in1 b2 at b27;
+	 * no emit task (ds1[4], ds1[5] = 0: in1 b2/b8 launch nothing); ptoff runs emit_use */
+	if (core.pe_tile535) {
+		data[0] = emit;
+		data[8] = 0x07f7f800;
+		data[9] = 0x08000000;
+		data[10] = 0;
+		data[11] = 0;
+		data[14] = 0x10000000;
+		code[14] = PDS_SHL(U_IN(0), 11, U_DS1(0x30));
+		code[17] = PDS_SHL(U_IN(1), 25, U_DS1(0x30));
+		/* DOUTU words: the end-of-tile task (ds1[0]), 0 (ds1[1]), the tile word (ds0[0x30]) */
+		code[20] = 0x07000000u | 0x18 << 18 | 2 << 11 | 3 << 9 | PDS_DOUTU;
+	}
+	if (core.pe_tile[0] | core.pe_tile[1] | core.pe_tile[2] | core.pe_tile[3] | core.pe_tile[4]) {
+		data[8] = core.pe_tile[1];
+		data[9] = core.pe_tile[3];
+		data[14] = core.pe_tile[4];
+		code[14] = PDS_SHL(U_IN(0), core.pe_tile[0], U_DS1(0x30));
+		code[17] = PDS_SHL(U_IN(1), core.pe_tile[2], U_DS1(0x30));
+	}
+	if (core.pe_ptoff_mask)
+		data[6] = core.pe_ptoff_mask;
+	data[2] |= core.pe_eot_w0_or;
+	if (core.pe_ptoff_eot)
+		data[0] = eot;
+	if (core.pe_dma[0]) {	/* ds0[6..7]: the SGX535's DOUTD of the PBE words (L) */
+		data[12] = core.pe_dma[0];
+		data[13] = core.pe_dma[1];
+		code[13] = PDS_MOVS(3, 0, 0, 1, 3);
+	}
 	memcpy(p, data, sizeof data);
 	memcpy(p + 4 * SGXTEX_EVENT_ROWS, code, sizeof code);
 }

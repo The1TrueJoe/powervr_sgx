@@ -1494,6 +1494,13 @@ into the low half, zero-extended (#0 -> 0x0302, #3 -> 0x0908); `ld.a.b #i`
 reads the byte at base + (i + 1), zero-extended (#0 -> 0x01, #5 -> 0x06).
 `ld.a.d #0`/`#2` read words 1 and 3 again. Untested: register offsets, modes
 l/t, and offsets past #127.
+A base computed in a temporary reaches any buffer of the client's VM
+(**hardware**, `mesa/tests/sgx_tbo.c`, a CE5300 board, SGX545 rev 1014,
+2026-11-26): fragment and vertex programs read buffer textures' texels from
+the buffers' vertex-heap copies with `ld.a.d rN, r<address - 4>, #0`-`#3`
+and a `wdf`, the address a driver constant plus the texel's byte offset.
+Every word read back as written, for 34 formats, at offsets of 16 bytes, and
+after a rewrite between two draws of one frame.
 
 ### hw 1d: eld, h22 = 1
 
@@ -1862,6 +1869,17 @@ them in memory and `ld` them into 4 temps followed by `wdf`
 for the formats the open stack samples; the chunk split itself is
 **unconfirmed**).
 
+**Texture units.** Every sample brings its own 4 state words: a `DOUTT` for a
+non-dependent one, 4 SA registers (or temps) for a dependent `smp`. Nothing
+in the core holds state per unit, so the unit number is only the driver's
+index into what the application bound. How many units a program may read is
+set by the SA left for the state words (4 per distinct state), not by the
+hardware. The open stack gives fragment programs 16 units, as Direct3D 9
+has, and up to 16 vertex units (**hardware**, open stack, a CE5300 board:
+`mesa/tests/sgx_units16.c` reads 16 mipmapped units, 2D and cube, in one
+program; dEQP-GLES2 `functional.texture.units`). Until 0.2.4 it gave
+fragment programs 8.
+
 **Dependent 2D read** `c = texture2D(s, uv)`, uv computed in r2..r3, c wanted
 as f32 in r8..r11 (**hardware**, open stack):
 1. (MOE state default, internal registers not live; otherwise save them.)
@@ -2171,6 +2189,16 @@ With feedback (discard on triangles):
   `0x7c11000` (4 components) (**unconfirmed**). That source 0x22 is the triangle's depth plane, so
   `pcoeff` = hand the ISP its plane coefficients, is a **guess** from the
   name.
+- **On a 4x target the same DOUTI fills four registers**: pa<n> holds the
+  render's sample positions word (`eaa26e26`, STATE.md "Multisampling
+  (4x)"), and the plane follows in pa<n+1>..pa<n+3>. With one sample,
+  pa<n>..pa<n+2> hold the plane (a flat quad at depth 0.5: 0, 0, 0.5).
+  `pcoeff` must then read pa<n+1>, pa<n+2> (lo `0xb0000004 | (n+1)<<14 |
+  (n+2)<<7`), and the PDS size word must give the pixel n + 4 registers.
+  With 3 the fourth register lands in the next pixel's pa0, and with
+  `pcoeff pa<n>` the stored depth is about 0 (**hardware**, issue #89:
+  `mesa/tests/sgx_msaa_discard.c`; the registers were read back by
+  moving pa<k> into o0).
 - **Which predicate kills**: atst8's h9-10, a PRED2 predicate (0 none,
   1 p0, 2 p1, 3 !p0, as in depthf). The vendor assembler never sets it
   (**oracle**; `{?h10}` in dis.py); the driver's word has 2 = p1, the keep
@@ -2219,6 +2247,15 @@ On hardware (2026-10-28; `tools/isa/discard/results.txt`):
   program with lines (pcoeff's plane-coefficient iteration, or the ISP's
   line handling), not the kill. Lines without discard draw normally. Not
   explained; avoid discard on lines (or draw lines as thin triangles).
+- On the open stack (powervr_sgx) the same draw locks the 3D core up:
+  every frame times out, and the job is reset (hardware, 2026-11-26:
+  `mesa/tests/sgx_lines.c` cases `alpha`, `alphalist`, `discard`). st
+  lowers GL's alpha test to a discard, so a line drawn with alpha test on
+  is one (Minecraft 1.8.9's fishing line, issue #5). The same line drawn
+  by a program that writes gl_FragDepth (pass type 5, depthf, no discard)
+  renders correctly (case `fragdepth`). The gallium driver draws lines with
+  a variant of the program without its discards (`drop_discards`), so every
+  pixel of the line is kept.
 
 ### What a compiler must emit to discard
 
@@ -2327,6 +2364,15 @@ backed above; this section only collects it.
   index, signed 18 bits, in instructions; `ba` is absolute: the instruction
   index from the task's USE code base (the program's load offset / 8 plus
   the label). Conditions are a `test` writing p0-p3, then a predicated `br`.
+- **A divergent branch** (hardware, 2026-11-26, a CE5300 board, rev 1014,
+  piglit `arb_texture_buffer_range-ranges`): an `if` kept as `(p0) br`
+  around an `ld.a.d` and the code using its result gave the then-side's
+  value to pixels whose condition was false, wherever they shared a block
+  of pixels (about 4 rows high) with pixels whose condition was true.
+  Whether a `br` whose instances disagree falls through for all of them,
+  or the `ld` ignores the instance mask, is **unconfirmed**. Our compiler
+  flattens every `if` it can (`nir_opt_peephole_select`); a load is only
+  flattened when it is marked speculatable.
 - **Calls**: `br [link]` to the function's label; the function returns with
   `lapc`; arguments and results in ordinary registers.
 - **Loops**: do-while with a float counter (`fmad r, r, c52, c52` = +1) and

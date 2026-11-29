@@ -7,14 +7,47 @@
  * memory, and one SUBMIT_JOBS transfer job with a CMD_TRANSFER stream runs each
  * blit (docs/TEX.md 3 and 10). Every destination byte is checked.
  *
- *   powervr_sgx_blit [-v] [-n rounds] [-T] [-2]
+ *   powervr_sgx_blit [-v] [-n rounds] [-T] [-2] [-c] [-p bytes]
  *
  * -T puts the sampled source in the texture heap instead of the general heap.
  * -2 first runs one round in a process of its own, to its exit, then the rounds
  * in a new one: the second client's programs sit at the first's addresses, so
  * the GPU's caches must not keep the first's (released-context invalidate).
+ * -c runs only the clear. -p puts that many bytes of general heap before the
+ * clear and copy destination, to see where a misplaced write moves.
  *
- * Cases, 64x64 BGRA8888 from a CPU-written pattern:
+ * Bring-up flags for a new core (docs/porting/first-output.md), each off by default:
+ *   -B bytes   general heap before the background block (moves 3D_REQ_BASE)
+ *   -w n       the clear's destination is n x n
+ *   -E, -E -E  the end-of-tile program, then the emit task too, is `nop [end]`
+ *   -Z         the pixel-event program at the start of the PDS pixel heap
+ *   -K         the clear writes 0x12345678
+ *   -S words|@file   the clear shader (hex words, low word first)
+ *   -X words   the end-of-tile program
+ *   -P i=v     PBE word i (4: the sideband)
+ *   -Q         o0 of the end-of-tile task points at the PBE words
+ *   -t n       DOUTU word 0 b24-31 of the end-of-tile task and the clear
+ *   -V w1      a one-DOUTU pixel-event program with this word 1
+ *   -W w2, -O bits   the clear's DOUTU word 2, and bits ORed into its word 0
+ *   -1 w1      the clear's DOUTU word 1 (default 4)
+ *   -A off     an inline clear shader at this offset of the code object (0x140)
+ *   -a off     a clear shader with a code object of its own starts this far into it
+ *   -G         the pixel-event program in the SGX535's form: its tile word, no emit task
+ *   -D         list the destination's nonzero words
+ *   -g s0,m0,s1,m1,c   the end-of-tile tile word: in0 << s0 & m0 | in1 << s1 & m1 | c
+ *   -R x0,y0,x1,y1   render only these tiles
+ *   -k mask    the in1 bits that run the ptoff task (default 8)
+ *   -j         the ptoff event runs the end-of-tile program too
+ *   -Y         the clear as one job per tile
+ *   -U bits    ORed into the end-of-tile task's DOUTU word 0
+ *   -H         a host-written parameter buffer for tile (0,0) (addresses printed)
+ *   -I off     its region array entry's low bits
+ *   -J off=val,...   words poked into it (byte offsets)
+ *   -M w0,w1,w2,w3[,ctl]   the end of tile DMAs these into pa0-pa3 (ctl default 0x80000003)
+ *
+ * Cases, 64x64 BGRA8888:
+ *   clear    nothing  -> strided            every pixel the clear shader's colour
+ * and from a CPU-written pattern:
  *   copy   strided  -> strided            exact copy
  *   up     strided  -> twiddled           (texture upload)
  *   down   twiddled -> linear             the upload read back: equals the pattern
@@ -145,7 +178,93 @@ static void upload(struct buf *b, uint32_t va, uint32_t bytes)
 /* The context's static programs, as blitest's context() (TEX.md 10). */
 static struct sgxtex_blit_ctx X;
 static struct buf usse, bgb, pdsc, pdsp;
-static uint32_t emit, eot_next;
+static uint32_t emit, eot_next, clear_use;
+/*
+ * -E (bring-up): the end-of-tile program is `nop [end]`, so nothing reaches the PBE;
+ * -EE: the pixel event's emit task too.
+ */
+static int eot_nop;
+/* -G (bring-up): the end-of-tile task's tile word in the SGX535's form (sgxtex) */
+static int pe_tile535;
+/* -g s0,m0,s1,m1,c (bring-up): the end-of-tile tile word's in0/in1 shifts and masks, and its constant */
+static uint32_t pe_tile[5];
+/* -R x0,y0,x1,y1 (bring-up): render only these tiles (first and last, inclusive) */
+static int tile_range[4] = { -1 };
+/* -k mask (bring-up): in1 bits that run the ptoff task */
+static uint32_t ptoff_mask;
+/* -M w0,w1,w2,w3[,ctl] (bring-up): the end of tile DMAs these four words into pa0-pa3 */
+static uint32_t pe_words[5] = { 0, 0, 0, 0, 0x80000003 };
+static int pe_dma_on;
+/* -j (bring-up): the ptoff event runs the end-of-tile program too */
+static int ptoff_eot;
+/* -U bits (bring-up): ORed into the end-of-tile task's DOUTU word 0 */
+static uint32_t eot_w0_or;
+static struct buf peblk;
+/* -H (bring-up): a host-written parameter buffer for tile (0,0): region array, region header,
+ * control stream and one object (a triangle), stock-observed form; its addresses are printed */
+static int host_pb;
+/* -I off (bring-up): the region array entry's low bits (default 0) */
+static uint32_t hpb_ra_low;
+/* -J off=val,... (bring-up): words poked into the host PB (byte offsets) */
+static uint32_t hpb_poke[128][2];
+static int hpb_npoke;
+static struct buf hpb;
+static struct sgxtex_core core_cfg;
+/* -D (bring-up): list the destination's nonzero words after the check */
+static int dump_nonzero;
+/* -B (bring-up): bytes of general heap before the background block, which moves 3D_REQ_BASE */
+static uint32_t bg_pad;
+/* -w (bring-up): the clear's destination is w x w (at most 64) */
+static uint32_t clear_w = 64;
+/* -Z (bring-up): the pixel-event program at the start of the PDS pixel heap (PDS_EXEC_BASE + 0) */
+static int event_at_0;
+static struct buf evb;
+
+/* phas.i #0, #0 [wait=7]; limm o0, #CLEAR_COLOUR [end] */
+static uint32_t CLEAR_COLOUR = 0xff00ff00u;
+static uint32_t clear_shader[4096] = { 0x00000000, 0xfa440700, 0x0000ff00, 0xfc27f181 };
+static uint32_t clear_words = 4;
+/* a clear shader past its slot (to 0x200) gets a code object of its own */
+static struct buf clear_bo;
+/* -P i=v (bring-up): PBE word i (0-3, 4 the sideband) is v in the end-of-tile program */
+/* -X (bring-up): the end-of-tile program as up to 32 hex words, low word first */
+static uint32_t eot_words[32], eot_n;
+/* -t (bring-up): DOUTU word 0 b24-31 of the end-of-tile task (and the clear's), raw */
+/*
+ * -Q (bring-up): the end-of-tile program also puts the address of a block
+ * holding the PBE words and the sideband in o0 (an SGX530 task hands some
+ * units a pointer in o0: docs/porting/cores/sgx530.md).
+ */
+static int pbe_ptr;
+/*
+ * -V w1 (bring-up): the pixel-event program is one DOUTU of the end-of-tile
+ * task with this word 1, then HALT, instead of tools/gen's tile-field program.
+ */
+static int event_simple;
+static uint32_t event_w1;
+static struct buf pbeblk;
+/* -W w2, -O bits (bring-up): the clear's DOUTU word 2, and bits ORed into its word 0 */
+static uint32_t clear_w2, clear_w0_or, clear_w1 = 4;
+/* -A off (bring-up): an inline clear shader at this offset in the code object (default 0x140) */
+static uint32_t clear_off = 0x140;
+/* -a off (bring-up): a clear shader in its own code object starts this far into it */
+static uint32_t clear_bo_off;
+static int temps_set;
+static uint32_t temps_field;
+static int pbe_set[5];
+static uint32_t pbe_val[5];
+/* -K (bring-up): the clear writes 0x12345678 instead, to tell its pixels from other writes */
+static const uint32_t clear_shader_k[4] = { 0x00000000, 0xfa440700, 0x00145678, 0xfc244111 };
+
+/* A PDS program built in 2-dword rows, into client memory in the core's layout. */
+static uint32_t put_pds(struct buf *b, uint32_t va, const uint32_t *w, uint32_t rows, uint32_t code)
+{
+	uint32_t t[64];
+	uint32_t out = sgxtex_pds_layout(t, w, rows, code);
+
+	put(b, va, t, out * 4 + code);
+	return out;
+}
 
 /*
  * Each blit's end-of-tile program goes to the next 128 bytes of the code
@@ -160,7 +279,23 @@ static void eot_place(void)
 	X.eot_use = usse.va + eot_next;
 	eot_next += 0x80;
 	sgxtex_xctx_pixel_event(ev, X.eot_use, emit);
-	put(&pdsc, X.pds_event, ev, SGXTEX_EVENT_WORDS);
+	if (event_simple) {
+		/* DOUTU ds0[0..1] (ds1[0] word 2), HALT, after the 4 data rows the command names */
+		memset(ev, 0, sizeof(ev));
+		ev[0] = sgxtex_doutu(X.eot_use, 4);
+		ev[1] = event_w1;
+		ev[4 * SGXTEX_EVENT_ROWS] = 0x07000305;
+		ev[4 * SGXTEX_EVENT_ROWS + 1] = 0xaf000000;
+		put_pds(event_at_0 ? &evb : &pdsc, X.pds_event, ev, SGXTEX_EVENT_ROWS, 2);
+		return;
+	}
+	if (temps_set) {
+		/* ds0[0] and ds1[0]: the end-of-tile task's word 0 (sgxtex_xctx_pixel_event) */
+		ev[0] = (ev[0] & 0x00ffffff) | temps_field << 24;
+		ev[2] = (ev[2] & 0x00ffffff) | temps_field << 24;
+	}
+	put_pds(event_at_0 ? &evb : &pdsc, X.pds_event, ev, SGXTEX_EVENT_ROWS,
+		SGXTEX_EVENT_WORDS - 4 * SGXTEX_EVENT_ROWS);
 }
 
 static void programs(void)
@@ -168,27 +303,55 @@ static void programs(void)
 	uint32_t sec[SGXTEX_SECONDARY_WORDS], nop;
 
 	usse = bo(DRM_POWERVR_SGX_HEAP_USSE_PIXEL, 0x20000);
+	if (bg_pad)
+		bo(DRM_POWERVR_SGX_HEAP_GENERAL, bg_pad);
+	if (host_pb)		/* before the background block: with -B, at its 1 MiB base */
+		hpb = bo(DRM_POWERVR_SGX_HEAP_GENERAL, 0x3000);
 	bgb = bo(DRM_POWERVR_SGX_HEAP_GENERAL, 0x4800);
 	pdsc = bo(DRM_POWERVR_SGX_HEAP_PDS_PIXEL, 0x1800);
 	pdsp = bo(DRM_POWERVR_SGX_HEAP_PDS_PIXEL, 0x400);
 	X.bg = bgb.va;
 	X.pds_secondary = pdsc.va;
-	X.pds_event = pdsc.va + 0x20;
+	X.pds_event = pdsc.va + 0x40;	/* past an 8-word core's secondary */
+	if (event_at_0) {
+		uint64_t next = heap_next[DRM_POWERVR_SGX_HEAP_PDS_PIXEL];
+
+		heap_next[DRM_POWERVR_SGX_HEAP_PDS_PIXEL] = heap_base[DRM_POWERVR_SGX_HEAP_PDS_PIXEL];
+		evb = bo(DRM_POWERVR_SGX_HEAP_PDS_PIXEL, 0x1000);
+		heap_next[DRM_POWERVR_SGX_HEAP_PDS_PIXEL] = next;
+		X.pds_event = evb.va;
+	}
 	X.pds_primary = pdsp.va;
 	emit = usse.va + 0x80;
 	nop = usse.va + 0xc0;
 	X.copy_use = usse.va + 0x100;
+	clear_use = usse.va + clear_off;
 	put(&usse, emit, sgxtex_emit_shader, 6);
+	if (eot_nop > 1)
+		put(&usse, emit, (const uint32_t[6]){ 0, 0xfa440700, 0, 0xf8040140 }, 6);
+	if (pe_tile535)		/* the SGX535's ptoff task, `ptoff [end]`, in the unused emit slot */
+		put(&usse, emit, (const uint32_t[2]){ 0, 0xf8348000 }, 2);
 	put(&usse, nop, sgxtex_nop_shader, 4);
 	put(&usse, X.copy_use, sgxtex_copy_shader, 4);
+	if (clear_words * 4 > 0x200 - clear_off) {
+		clear_bo = bo(DRM_POWERVR_SGX_HEAP_USSE_PIXEL, clear_bo_off + clear_words * 4);
+		clear_use = clear_bo.va + clear_bo_off;
+		put(&clear_bo, clear_use, clear_shader, clear_words);
+		upload(&clear_bo, clear_use, clear_words * 4);
+	} else {
+		put(&usse, clear_use, clear_shader, clear_words);
+	}
 	upload(&usse, usse.va, 0x200);
 	eot_next = 0x200;
 	sgxtex_xctx_secondary(sec, nop);
-	put(&pdsc, X.pds_secondary, sec, SGXTEX_SECONDARY_WORDS);
+	put_pds(&pdsc, X.pds_secondary, sec, 1, 2);
 }
 
-/* One blit: sgxtex's words into client memory, the rest as the transfer command. */
-static int blit(const struct sgxtex_surface *src, const struct sgxtex_surface *dst, int filter)
+/*
+ * One blit, or with clr the clear (the background pixel program runs the clear
+ * shader): sgxtex's words into client memory, the rest as the transfer command.
+ */
+static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface *dst, int filter, int clr)
 {
 	struct sgxtex_blit b;
 	struct drm_powervr_sgx_cmd_transfer t = { .head.size = sizeof(t) };
@@ -213,10 +376,91 @@ static int blit(const struct sgxtex_surface *src, const struct sgxtex_surface *d
 
 	eot_place();
 	sgxtex_blit_build(&b, &X, src, dst, filter);
+	if (clr) {
+		sgxtex_clear_pixel_program(b.pds, clear_use);
+		b.pds[0] |= clear_w0_or;
+		b.pds[1] = clear_w1;	/* ds0[1], DOUTU word 1 */
+		b.pds[2] = clear_w2;	/* ds1[0], DOUTU word 2 */
+		if (temps_set)
+			b.pds[0] = (b.pds[0] & 0x00ffffff) | temps_field << 24;
+	}
+	put_pds(&pdsp, X.pds_primary, b.pds, 3, 4);
 	put(&bgb, X.bg, b.bg, SGXTEX_BLIT_BG_WORDS);
-	put(&pdsp, X.pds_primary, b.pds, SGXTEX_BLIT_PDS_WORDS);
-	put(&usse, X.eot_use, b.eot, SGXPBE_EOT_WORDS);
-	upload(&usse, X.eot_use, SGXPBE_EOT_WORDS * 4);
+	if (host_pb) {
+		/* at 3D_REQ_BASE, as the stock frame's PB: object page 0, control streams page 1,
+		 * region array 0x2000 and region headers 0x2640 */
+		static uint32_t w[0x3000 / 4];
+		uint32_t base = X.bg & 0xfff00000u, *o = w + 9;
+		static const uint32_t isp[] = {
+			0x01d00200, 0x000000f0, 0x46124612, 0x00000042, 0x40000000,
+			0x41004000, 0x3f000000, 0x40004100, 0x3f000000, 0x40004000, 0x3f000000,
+		};
+
+		memset(w, 0, sizeof(w));
+		o[-9] = b.bg[0];			/* PDS: the clear's secondary, control, primary */
+		o[-8] = b.bg[1];
+		o[-7] = b.bg[2];
+		for (int i = 0; i < 3; i++) {		/* per vertex: 1.0 and the colour */
+			o[-6 + 2 * i] = 0x3f800000;
+			o[-5 + 2 * i] = 0xff00ff00;
+		}
+		memcpy(o, isp, sizeof(isp));
+		w[0x1000 / 4] = 0x44a8ffff;		/* tile 0's stream: one object, at dword 9 */
+		w[0x1000 / 4 + 1] = 9;
+		w[0x1000 / 4 + 2] = 0xc0000000;
+		w[0x2000 / 4] = 0x90000000 | hpb_ra_low;	/* region array: tile 0, the last */
+		w[0x2640 / 4] = 0x90000000;		/* region header: tile (0,0), the last */
+		w[0x2640 / 4 + 1] = 0x1000;		/* its stream */
+		for (int i = 0; i < hpb_npoke; i++)
+			if (hpb_poke[i][0] < sizeof(w))
+				w[hpb_poke[i][0] / 4] = hpb_poke[i][1];
+		put(&hpb, hpb.va, w, 0x3000 / 4);
+		printf("host PB at 0x%08x (3D base 0x%08x): region array +0x2000, region header +0x2640; PDS %08x %08x %08x\n",
+		       hpb.va, base, b.bg[0], b.bg[1], b.bg[2]);
+	}
+	if (verbose)
+		printf("background block at 0x%08x\n", X.bg);
+	if (pbe_set[0] | pbe_set[1] | pbe_set[2] | pbe_set[3] | pbe_set[4]) {
+		struct sgxpbe p;
+		int tw = dst->layout == SGXTEX_LAYOUT_TWIDDLED;
+
+		sgxpbe_words(&p, dst->w, dst->h, tw ? dst->w : dst->pitch, dst->addr, dst->pbefmt, tw, 0);
+		for (int i = 0; i < 4; i++)
+			if (pbe_set[i])
+				p.w[i] = pbe_val[i];
+		if (pbe_set[4])
+			p.side = pbe_val[4];
+		if (verbose)
+			printf("PBE %08x %08x %08x %08x side %08x\n", p.w[0], p.w[1], p.w[2], p.w[3], p.side);
+		sgxpbe_eot_program(b.eot, &p);
+	}
+	if (pbe_ptr) {
+		struct sgxpbe p;
+		int tw = dst->layout == SGXTEX_LAYOUT_TWIDDLED;
+		uint32_t blk[8] = {}, v = pbeblk.va;
+
+		sgxpbe_words(&p, dst->w, dst->h, tw ? dst->w : dst->pitch, dst->addr, dst->pbefmt, tw, 0);
+		memcpy(blk, p.w, sizeof(p.w));
+		blk[4] = p.side;
+		put(&pbeblk, pbeblk.va, blk, 8);
+		/* phas, limm o0, #block (bank 1 in word 1 b0-1), then the rest of the program */
+		eot_n = SGXPBE_EOT_WORDS + 2;
+		memcpy(eot_words, b.eot, 2 * 4);
+		eot_words[2] = v & 0x1fffff;
+		eot_words[3] = 0xfca00000 | (v >> 21 & 0x1f) << 4 | (v >> 26) << 12 | 1;
+		memcpy(eot_words + 4, b.eot + 2, (SGXPBE_EOT_WORDS - 2) * 4);
+	}
+	if (eot_nop) {
+		memset(b.eot, 0, sizeof(b.eot));
+		memcpy(b.eot, sgxtex_nop_shader, sizeof(sgxtex_nop_shader));
+	}
+	if (eot_n) {
+		put(&usse, X.eot_use, eot_words, eot_n);
+		upload(&usse, X.eot_use, eot_n * 4);
+	} else {
+		put(&usse, X.eot_use, b.eot, SGXPBE_EOT_WORDS);
+		upload(&usse, X.eot_use, SGXPBE_EOT_WORDS * 4);
+	}
 	__sync_synchronize();
 
 	/* The transfer command (uAPI revision 3): what the kernel turns into the firmware's */
@@ -227,6 +471,12 @@ static int blit(const struct sgxtex_surface *src, const struct sgxtex_surface *d
 	t.first_tile_y = b.cmd[12] & 0xffff;
 	t.last_tile_x = b.cmd[13] >> 16;
 	t.last_tile_y = b.cmd[13] & 0xffff;
+	if (tile_range[0] >= 0) {
+		t.first_tile_x = tile_range[0];
+		t.first_tile_y = tile_range[1];
+		t.last_tile_x = tile_range[2];
+		t.last_tile_y = tile_range[3];
+	}
 	t.bg_depth_f32 = b.cmd[2];
 
 	xioctl(DRM_IOCTL_SYNCOBJ_RESET, &r);
@@ -235,6 +485,30 @@ static int blit(const struct sgxtex_surface *src, const struct sgxtex_surface *d
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	w.timeout_nsec = now.tv_sec * 1000000000ll + now.tv_nsec + 2000000000ll;
 	return xioctl(DRM_IOCTL_SYNCOBJ_WAIT, &w);
+}
+
+static int blit(const struct sgxtex_surface *src, const struct sgxtex_surface *dst, int filter)
+{
+	return submit(src, dst, filter, 0);
+}
+
+/* -Y (bring-up): the clear as one job per tile, each waited for */
+static int per_tile_jobs;
+
+static int clear(const struct sgxtex_surface *dst)
+{
+	int e = 0;
+
+	if (!per_tile_jobs)
+		return submit(dst, dst, SGXTEX_FILTER_NEAREST, 1);
+	for (int y = 0; y < (int)(dst->h + 15) / 16; y++)
+		for (int x = 0; x < (int)(dst->w + 15) / 16; x++) {
+			tile_range[0] = tile_range[2] = x;
+			tile_range[1] = tile_range[3] = y;
+			e |= submit(dst, dst, SGXTEX_FILTER_NEAREST, 1);
+		}
+	tile_range[0] = -1;
+	return e;
 }
 
 static uint32_t pattern(uint32_t x, uint32_t y)
@@ -258,6 +532,22 @@ static int check(const char *name, int e, const struct buf *b, uint32_t w, uint3
 				bad++;
 			}
 	printf("%-5s %s, %u/%u pixels right\n", name, e ? "TIMED OUT" : "done", w * h - bad, w * h);
+	if (dump_nonzero) {
+		uint32_t n = 0, x0 = ~0u, y0 = ~0u, x1 = 0, y1 = 0;
+
+		for (uint32_t i = 0; i < h * pitch; i++) {
+			if (!p[i])
+				continue;
+			if (n++ < 64)
+				printf("  nz %5u (%u,%u) %08x\n", i, i % pitch, i / pitch, p[i]);
+			x0 = i % pitch < x0 ? i % pitch : x0;
+			x1 = i % pitch > x1 ? i % pitch : x1;
+			y0 = i / pitch < y0 ? i / pitch : y0;
+			y1 = i / pitch > y1 ? i / pitch : y1;
+		}
+		printf("  %u nonzero words, box (%u,%u)-(%u,%u), last word %08x\n", n, x0, y0, x1, y1,
+		       p[h * pitch - 1]);
+	}
 	return e || bad;
 }
 
@@ -274,6 +564,55 @@ static uint32_t box(uint32_t x, uint32_t y)
 		v |= ((ab + cd + 1) >> 1) << s;
 	}
 	return v;
+}
+
+static uint32_t clear_colour(uint32_t x, uint32_t y)
+{
+	(void)x, (void)y;
+	return CLEAR_COLOUR;
+}
+
+/*
+ * The core's words for sgxtex: an SGX530 (core id 0x0112) has 8-word PDS data,
+ * 16-pixel-wide tiles, and the DOUTU form and code window DEV_QUERY reports.
+ */
+static void set_core(const struct drm_powervr_sgx_heap *use)
+{
+	struct drm_powervr_sgx_dev_query_gpu_info gi = {};
+	struct drm_powervr_sgx_dev_query_limits lim = {};
+	struct drm_powervr_sgx_ioctl_dev_query_args q = {
+		.type = DRM_POWERVR_SGX_DEV_QUERY_GPU_INFO_GET, .size = sizeof(gi), .pointer = (uintptr_t)&gi,
+	};
+	struct sgxtex_core c = {
+		.pds_base = (uint32_t)heap_base[DRM_POWERVR_SGX_HEAP_PDS_PIXEL],
+		.use_base = (uint32_t)heap_base[DRM_POWERVR_SGX_HEAP_USSE_PIXEL],
+		.use_window_log2 = use->usse_window_log2, .tile_w_log2 = 5,
+	};
+	int e;
+
+	if ((e = xioctl(DRM_IOCTL_POWERVR_SGX_DEV_QUERY, &q)))
+		die("DEV_QUERY gpu info", e);
+	q = (struct drm_powervr_sgx_ioctl_dev_query_args){
+		.type = DRM_POWERVR_SGX_DEV_QUERY_LIMITS_GET, .size = sizeof(lim), .pointer = (uintptr_t)&lim,
+	};
+	if ((e = xioctl(DRM_IOCTL_POWERVR_SGX_DEV_QUERY, &q)))
+		die("DEV_QUERY limits", e);
+	c.doutu_offset_bytes = !!(lim.caps & DRM_POWERVR_SGX_CAP_DOUTU_OFFSET_BYTES);
+	if (gi.core_id >> 16 == 0x0112) {
+		c.pds_8word = 1;
+		c.tile_w_log2 = 4;
+	}
+	c.pe_tile535 = pe_tile535;
+	memcpy(c.pe_tile, pe_tile, sizeof(pe_tile));
+	c.pe_ptoff_mask = ptoff_mask;
+	c.pe_ptoff_eot = ptoff_eot;
+	c.pe_eot_w0_or = eot_w0_or;
+	if (verbose)
+		printf("core id 0x%08x: PDS %s, code window 2^%u, DOUTU offset in %s, tiles %u wide\n",
+		       gi.core_id, c.pds_8word ? "8-word" : "2-dword", c.use_window_log2,
+		       c.doutu_offset_bytes ? "bytes" : "instructions", 1u << c.tile_w_log2);
+	core_cfg = c;
+	sgxtex_set_core(&c);
 }
 
 /* The powervr_sgx render node, found by driver name: a rebind can give it a new minor. */
@@ -319,18 +658,103 @@ int main(int argc, char **argv)
 	struct buf src, sb, tw, lin, mip;
 	struct sgxtex_surface s_src = { 0, 64, 64, 64, SGXTEX_LAYOUT_STRIDED, SGXTEX_FMT_BGRA8888,
 					SGXPBE_FMT_BGRA8888 };
-	struct sgxtex_surface s_copy = s_src, s_tw = s_src, s_lin = s_src, s_mip = s_src;
+	struct sgxtex_surface s_copy = s_src, s_tw = s_src, s_lin = s_src, s_mip = s_src, s_clr;
 	unsigned rounds = 1;
-	int opt, e, bad = 0, two = 0;
+	int opt, e, bad = 0, two = 0, clear_only = 0;
+	uint32_t pad = 0;
 
-	while ((opt = getopt(argc, argv, "vn:T2")) != -1) {
+	while ((opt = getopt(argc, argv, "vn:T2cp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:")) != -1) {
 		switch (opt) {
 		case 'v': verbose = 1; break;
 		case 'T': src_heap = DRM_POWERVR_SGX_HEAP_TEXTURE; break;
 		case 'n': rounds = (unsigned)strtoul(optarg, NULL, 0); break;
 		case '2': two = 1; break;
+		case 'c': clear_only = 1; break;
+		case 'E': eot_nop++; break;
+		case 'Z': event_at_0 = 1; break;
+		case 'S': /* (bring-up) the clear shader as hex words, low word first, or @file of them (whitespace-separated) */
+			clear_words = 0;
+			if (*optarg == '@') {
+				FILE *f = fopen(optarg + 1, "r");
+				unsigned int v;
+
+				if (!f)
+					die("clear shader file", -errno);
+				while (clear_words < 4096 && fscanf(f, " %x", &v) == 1)
+					clear_shader[clear_words++] = v;
+				fclose(f);
+				break;
+			}
+			for (char *t = strtok(optarg, ","); t && clear_words < 16; t = strtok(NULL, ","))
+				clear_shader[clear_words++] = (uint32_t)strtoul(t, NULL, 16);
+			break;
+		case 'a': clear_bo_off = (uint32_t)strtoul(optarg, NULL, 0) & 0xff8; break;
+		case 'A': clear_off = (uint32_t)strtoul(optarg, NULL, 0) & 0x1f8; break;
+		case '1': clear_w1 = (uint32_t)strtoul(optarg, NULL, 0); break;
+		case 'W': clear_w2 = (uint32_t)strtoul(optarg, NULL, 0); break;
+		case 'O': clear_w0_or = (uint32_t)strtoul(optarg, NULL, 0); break;
+		case 'V':
+			event_simple = 1;
+			event_w1 = (uint32_t)strtoul(optarg, NULL, 0);
+			break;
+		case 'Q': pbe_ptr = 1; break;
+		case 'G': pe_tile535 = 1; break;
+		case 'D': dump_nonzero = 1; break;
+		case 'j': ptoff_eot = 1; break;
+		case 'Y': per_tile_jobs = 1; break;
+		case 'U': eot_w0_or = strtoul(optarg, NULL, 0); break;
+		case 'H': host_pb = 1; break;
+		case 'I': hpb_ra_low = strtoul(optarg, NULL, 0); break;
+		case 'J':
+			for (char *t = strtok(optarg, ","); t && hpb_npoke < 128; t = strtok(NULL, ",")) {
+				char *eq = strchr(t, '=');
+
+				if (!eq)
+					continue;
+				hpb_poke[hpb_npoke][0] = strtoul(t, NULL, 0);
+				hpb_poke[hpb_npoke++][1] = strtoul(eq + 1, NULL, 0);
+			}
+			break;
+		case 'k': ptoff_mask = strtoul(optarg, NULL, 0); break;
+		case 'M':
+			sscanf(optarg, "%i,%i,%i,%i,%i", (int *)&pe_words[0], (int *)&pe_words[1], (int *)&pe_words[2],
+			       (int *)&pe_words[3], (int *)&pe_words[4]);
+			pe_dma_on = 1;
+			break;
+		case 'R':
+			sscanf(optarg, "%d,%d,%d,%d", &tile_range[0], &tile_range[1], &tile_range[2], &tile_range[3]);
+			break;
+		case 'g':
+			sscanf(optarg, "%i,%i,%i,%i,%i", (int *)&pe_tile[0], (int *)&pe_tile[1], (int *)&pe_tile[2],
+			       (int *)&pe_tile[3], (int *)&pe_tile[4]);
+			break;
+		case 't':
+			temps_set = 1;
+			temps_field = (uint32_t)strtoul(optarg, NULL, 0) & 0xff;
+			break;
+		case 'X': /* -T is taken by the texture heap */
+			eot_n = 0;
+			for (char *t = strtok(optarg, ","); t && eot_n < 32; t = strtok(NULL, ","))
+				eot_words[eot_n++] = (uint32_t)strtoul(t, NULL, 16);
+			break;
+		case 'P': {
+			unsigned int i = (unsigned int)strtoul(optarg, &optarg, 0);
+
+			if (i < 5 && *optarg == '=') {
+				pbe_set[i] = 1;
+				pbe_val[i] = (uint32_t)strtoul(optarg + 1, NULL, 0);
+			}
+			break;
+		}
+		case 'K':
+			CLEAR_COLOUR = 0x12345678;
+			memcpy(clear_shader, clear_shader_k, sizeof(clear_shader_k));
+			break;
+		case 'w': clear_w = (uint32_t)strtoul(optarg, NULL, 0); break;
+		case 'B': bg_pad = (uint32_t)strtoul(optarg, NULL, 0); break;
+		case 'p': pad = (uint32_t)strtoul(optarg, NULL, 0); break;
 		default:
-			fprintf(stderr, "usage: powervr_sgx_blit [-v] [-n rounds] [-T] [-2]\n");
+			fprintf(stderr, "usage: powervr_sgx_blit [-v] [-n rounds] [-T] [-2] [-c] [-p bytes]\n");
 			return 2;
 		}
 	}
@@ -358,6 +782,7 @@ int main(int argc, char **argv)
 		return 77;
 	for (int i = 0; i < DRM_POWERVR_SGX_HEAP_COUNT; i++)
 		heap_base[i] = h[i].base;
+	set_core(&h[DRM_POWERVR_SGX_HEAP_USSE_PIXEL]);
 	if ((e = xioctl(DRM_IOCTL_POWERVR_SGX_CREATE_VM_CONTEXT, &cv)))
 		die("CREATE_VM_CONTEXT", e);
 	vm = cc.vm_context_handle = cv.handle;
@@ -367,12 +792,26 @@ int main(int argc, char **argv)
 	ctx = cc.handle;
 	syncobj = sc.handle;
 	programs();
+	if (pbe_ptr)
+		pbeblk = bo(DRM_POWERVR_SGX_HEAP_GENERAL, 0x1000);
 
 	src = bo(src_heap, 64 * 64 * 4);
+	if (pad)
+		bo(DRM_POWERVR_SGX_HEAP_GENERAL, pad);
 	sb = bo(DRM_POWERVR_SGX_HEAP_GENERAL, 64 * 64 * 4);
+	if (verbose)
+		printf("clear/copy destination at 0x%08x\n", sb.va);
 	tw = bo(DRM_POWERVR_SGX_HEAP_TEXTURE, 64 * 64 * 4);
 	lin = bo(DRM_POWERVR_SGX_HEAP_GENERAL, 64 * 64 * 4);
 	mip = bo(DRM_POWERVR_SGX_HEAP_GENERAL, 32 * 32 * 4);
+
+	if (pe_dma_on) {	/* after the others, so their addresses don't move */
+		peblk = bo(DRM_POWERVR_SGX_HEAP_GENERAL, 0x1000);
+		put(&peblk, peblk.va, pe_words, 4);
+		core_cfg.pe_dma[0] = peblk.va;
+		core_cfg.pe_dma[1] = pe_words[4];
+		sgxtex_set_core(&core_cfg);
+	}
 	for (uint32_t y = 0; y < 64; y++)
 		for (uint32_t x = 0; x < 64; x++)
 			((uint32_t *)src.cpu)[y * 64 + x] = pattern(x, y);
@@ -386,6 +825,13 @@ int main(int argc, char **argv)
 	s_mip.w = s_mip.h = s_mip.pitch = 32;
 
 	for (unsigned r = 0; r < rounds; r++) {
+		memset(sb.cpu, 0, 64 * 64 * 4);
+		s_clr = s_copy;
+		s_clr.w = s_clr.h = clear_w;
+		e = clear(&s_clr);
+		bad |= check("clear", e, &sb, clear_w, clear_w, 64, clear_colour);
+		if (clear_only)
+			continue;
 		memset(sb.cpu, 0, 64 * 64 * 4);
 		memset(tw.cpu, 0, 64 * 64 * 4);
 		memset(lin.cpu, 0, 64 * 64 * 4);
