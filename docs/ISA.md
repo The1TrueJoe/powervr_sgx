@@ -1913,8 +1913,8 @@ coordinate registers, and the cube unit takes the direction as (x, y, 0)
 (**hardware**, `tools/isa/hwt_cube2d.py` on Clover Trail, the same cube):
 the face and texel follow x and y only. Garbage in the third register
 changes nothing, where `smp.3d` turns to the z faces; (0, 0, 1) and
-(0, 0, -1) read the same texel; (0.25, 0, 1) reads +X's centre, where
-`smp.3d` reads +Z right of its centre; (1, 0.5, -0.25) reads texel 36 of
+(0, 0, -1) read the same texel; (0.25, 0, 1) reads +X's center, where
+`smp.3d` reads +Z right of its center; (1, 0.5, -0.25) reads texel 36 of
 +X, the one at z = 0, where `smp.3d` reads 38. On a +Z or -Z direction the
 unit sees (0, 0, 0): no major axis. It then picks +Z, reads texel 0 of the
 level, and a plain sample reads the last level. Our reading, not measured

@@ -12,18 +12,18 @@ infinite.
 Same cube as hwt_cubegrad: 8x8 RGBA8888 with its chain on every face, the
 "pat" heap (dword i = 0x5a5a0000 | i, i = 85 face + texel), T0 0x07fa0000,
 T1 0x4d007007.  A texel's index comes back in the middle bytes of o0
-(0x5a<lo>.. : b2 | b1 << 8).  Face centres (level 0, Morton): 48.
+(0x5a<lo>.. : b2 | b1 << 8).  Face centers (level 0, Morton): 48.
 
-  dirs: (0, 0, 1)        +Z centre: 3d -> 4*85 + 48
-        (0, 0, -1)       -Z centre: 3d -> 5*85 + 48; 2d the same as (0,0,1)
+  dirs: (0, 0, 1)        +Z center: 3d -> 4*85 + 48
+        (0, 0, -1)       -Z center: 3d -> 5*85 + 48; 2d the same as (0,0,1)
                          if z isn't read
-        (0.25, 0, 1)     +Z, right of centre with 3d; with z dropped,
-                         (0.25, 0, 0) is +X's centre
-        (1, 0.5, -0.25)  +X off centre: 3d reads z (-0.25: s 0.625), 2d with
+        (0.25, 0, 1)     +Z, right of center with 3d; with z dropped,
+                         (0.25, 0, 0) is +X's center
+        (1, 0.5, -0.25)  +X off center: 3d reads z (-0.25: s 0.625), 2d with
                          z = 0 reads s 0.5 (hwt_cubegrad's c2_off: texel 36)
   r10 (z) garbage on smp.2d: 7.0 and -3.0 in place of the direction's z
-  and smp.2d with the direction's z moved to r9 (y) and y to r10: if z is
-  dropped, the face follows the swapped register
+  and (0, 1, 0.5) with y and z swapped in the registers, (0, 0.5, 1): smp.3d
+  reads +Z; if z is dropped, smp.2d reads +Y's center
 """
 from hwt_lib import END
 
@@ -72,7 +72,8 @@ for dname, d in (("px", (1.0, 0.0, 0.0)), ("pz", (0.0, 0.0, 1.0))):
         add(f"{dname}_3d_r10_{g}", (d[0], d[1], g),
             ["smp.3d r0, r8, r4  [skipinv]"])
 
-# the +Z direction with y and z swapped in the registers: (0, 1, 0) is +Y's
-# centre for both forms if the 2D one reads r8, r9
-add("swap_yz_2d", (0.0, 1.0, 0.0), ["smp.2d r0, r8, r4  [skipinv]"])
-add("swap_yz_3d", (0.0, 1.0, 0.0), ["smp.3d r0, r8, r4  [skipinv]"])
+# (0, 1, 0.5) with y and z swapped in the registers: r8-r10 hold (0, 0.5, 1),
+# +Z with smp.3d; if the 2D form reads only r8, r9 it sees (0, 0.5, 0), +Y's
+# center
+add("swap_yz_2d", (0.0, 0.5, 1.0), ["smp.2d r0, r8, r4  [skipinv]"])
+add("swap_yz_3d", (0.0, 0.5, 1.0), ["smp.3d r0, r8, r4  [skipinv]"])
