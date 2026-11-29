@@ -43,6 +43,7 @@
  *   -H         a host-written parameter buffer for tile (0,0) (addresses printed)
  *   -I off     its region array entry's low bits
  *   -J off=val,...   words poked into it (byte offsets; from 0x3000, the background block)
+ *   -L         with -H, a stream and region header for every tile of the 64x64 target
  *   -o words   with -H, the object's own pixel shader (hex words, comma separated)
  *   -F val     tile (0,0) of the clear's destination starts as val, not 0
  *   -M w0,w1,w2,w3[,ctl]   the end of tile DMAs these into pa0-pa3 (ctl default 0x80000003)
@@ -210,6 +211,8 @@ static uint32_t hpb_ra_low;
 /* -J off=val,... (bring-up): words poked into the host PB (byte offsets) */
 static uint32_t hpb_poke[128][2];
 static int hpb_npoke;
+/* -L (bring-up): the host PB covers every tile, each stream holding the one object */
+static int hpb_all_tiles;
 /* -o words (bring-up): the host-PB object's pixel shader, its PDS program at the clear's + 0x200 */
 static uint32_t obj_shader[64];
 static uint32_t obj_words, obj_use;
@@ -436,6 +439,21 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		w[0x2000 / 4] = 0x90000000 | hpb_ra_low;	/* region array: tile 0, the last */
 		w[0x2640 / 4] = 0x90000000;		/* region header: tile (0,0), the last */
 		w[0x2640 / 4 + 1] = 0x1000;		/* its stream */
+		if (hpb_all_tiles) {	/* the stock frame's layout: headers row by row at 8-pixel positions */
+			uint32_t tw = 1u << core_cfg.tile_w_log2, nx = 64 / tw, ny = 64 / 16;
+
+			for (uint32_t t = 0; t < nx * ny; t++) {
+				uint32_t *st = w + (0x1000 + 0x40 * t) / 4, *h = w + 0x2640 / 4 + 3 * t;
+
+				st[0] = 0x44a8ffff;
+				st[1] = 9;
+				st[2] = 0xc0000000;
+				h[0] = (t % nx) * tw / 8 << 16 | (t / nx) * 16 / 8;
+				h[1] = 0x1000 + 0x40 * t;
+				h[2] = 0;
+			}
+			w[0x2640 / 4 + 3 * (nx * ny - 1)] |= 0x90000000;
+		}
 		for (int i = 0; i < hpb_npoke; i++)
 			if (hpb_poke[i][0] < sizeof(w))
 				w[hpb_poke[i][0] / 4] = hpb_poke[i][1];
@@ -690,7 +708,7 @@ int main(int argc, char **argv)
 	int opt, e, bad = 0, two = 0, clear_only = 0;
 	uint32_t pad = 0;
 
-	while ((opt = getopt(argc, argv, "vn:T2cp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:o:")) != -1) {
+	while ((opt = getopt(argc, argv, "vn:T2cp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:o:L")) != -1) {
 		switch (opt) {
 		case 'v': verbose = 1; break;
 		case 'T': src_heap = DRM_POWERVR_SGX_HEAP_TEXTURE; break;
@@ -726,6 +744,7 @@ int main(int argc, char **argv)
 			break;
 		case 'Q': pbe_ptr = 1; break;
 		case 'G': pe_tile535 = 1; break;
+		case 'L': hpb_all_tiles = 1; break;
 		case 'o':
 			obj_words = 0;
 			for (char *t = strtok(optarg, ","); t && obj_words < 64; t = strtok(NULL, ","))
