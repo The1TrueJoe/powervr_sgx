@@ -615,6 +615,26 @@ sgx_destroy_query(struct pipe_context *pctx, struct pipe_query *q)
    FREE(q);
 }
 
+/*
+ * Waits for a frame that stores query results.  The frame being recorded is
+ * flushed only when seq is its own: an app reads last frame's queries while
+ * it records the next one, and ending that frame early halves its frame rate
+ * (#75).  Everything submitted is waited for, not seq alone: a frame split
+ * over several TA kicks stores at its last.
+ */
+static void
+query_wait(struct sgx_context *ctx, uint32_t seq)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+
+   if (seq == sgxws_next_seq(ctx->hw))
+      sgx_flush_frame(ctx);
+   simple_mtx_lock(&screen->lock);
+   if (sgxws_wait_idle(ctx->hw, 2000))
+      fprintf(stderr, "sgx: a render did not finish\n");
+   simple_mtx_unlock(&screen->lock);
+}
+
 static bool
 sgx_begin_query(struct pipe_context *pctx, struct pipe_query *pq)
 {
@@ -646,7 +666,7 @@ sgx_begin_query(struct pipe_context *pctx, struct pipe_query *pq)
    q->slot = ctx->query_next++ % SGX_QUERY_SLOTS;
    /* a slot a frame in flight may still store to: that frame first */
    if (sgxws_seq_after(ctx->query_seq[q->slot], sgxws_done_seq(ctx->hw)))
-      sgx_finish(ctx);
+      query_wait(ctx, ctx->query_seq[q->slot]);
    ctx->query_bo.map[q->slot] = 0;
    q->pending = ctx->query_pending;
    q->seq = ctx->query_last;
@@ -710,11 +730,12 @@ query_result(struct sgx_context *ctx, struct sgx_query *q, bool wait,
    } else {
       if (sgxws_seq_after(q->seq, sgxws_done_seq(ctx->hw))) {
          /* its frame: still recorded, or in flight */
-         if (q->seq == sgxws_next_seq(ctx->hw) && (flush || wait))
-            sgx_flush_frame(ctx);
-         if (!wait)
+         if (!wait) {
+            if (flush && q->seq == sgxws_next_seq(ctx->hw))
+               sgx_flush_frame(ctx);
             return false;
-         sgx_finish(ctx);
+         }
+         query_wait(ctx, q->seq);
       }
       visible = q->stored && ctx->query_bo.map[q->slot];
    }
