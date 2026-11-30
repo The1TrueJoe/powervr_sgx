@@ -164,7 +164,11 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 	cmd->pds_exec_base = pvrsgx_heaps(job->ctx->sdev)->pds_pixel.base;
 	cmd->size = sizeof(*cmd);
 	cmd->flags = job->transfer.dst_twiddled ? PVRSGX_TRANSFER_DST_TWIDDLED : 0;
-	cmd->unk_194 = 0x07c00000;
+	/*
+	 * The microkernel ORs this into DMS_CTRL's partition fields (b22-26). On the SGX530,
+	 * 7 pixel partitions stall a transfer after a few tiles; 3 vertex and 3 pixel don't.
+	 */
+	cmd->unk_194 = job->ctx->sdev->family->core == 530 ? 0x06c00000 : 0x07c00000;
 	probe_xfer_words(job->ctx->sdev, cmd);
 
 	/* No source syncs; one destination, the kernel's completion sync. */

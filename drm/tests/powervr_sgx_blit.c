@@ -236,6 +236,7 @@ static struct buf evb;
 static uint32_t CLEAR_COLOUR = 0xff00ff00u;
 static uint32_t clear_shader[4096] = { 0x00000000, 0xfa440700, 0x0000ff00, 0xfc27f181 };
 static uint32_t clear_words = 4;
+static int clear_user;	/* -S or -K given: the clear shader as given, on any core */
 /* a clear shader past its slot (to 0x200) gets a code object of its own */
 static struct buf clear_bo;
 /* -P i=v (bring-up): PBE word i (0-3, 4 the sideband) is v in the end-of-tile program */
@@ -341,7 +342,8 @@ static void programs(void)
 	put(&usse, emit, sgxtex_emit_shader, 6);
 	if (eot_nop > 1)
 		put(&usse, emit, (const uint32_t[6]){ 0, 0xfa440700, 0, 0xf8040140 }, 6);
-	if (pe_tile535)		/* the SGX535's ptoff task, `ptoff [end]`, in the unused emit slot */
+	/* the SGX535's ptoff task, `ptoff [end]`, in the unused emit slot */
+	if (pe_tile535 || core_cfg.sgx530)
 		put(&usse, emit, (const uint32_t[2]){ 0, 0xf8348000 }, 2);
 	put(&usse, nop, sgxtex_nop_shader, 4);
 	if (obj_words) {
@@ -646,6 +648,7 @@ static void set_core(const struct drm_powervr_sgx_heap *use)
 	if (gi.core_id >> 16 == 0x0112) {
 		c.pds_8word = 1;
 		c.tile_w_log2 = 4;
+		c.sgx530 = 1;
 	}
 	c.pe_tile535 = pe_tile535;
 	memcpy(c.pe_tile, pe_tile, sizeof(pe_tile));
@@ -719,6 +722,7 @@ int main(int argc, char **argv)
 		case 'Z': event_at_0 = 1; break;
 		case 'S': /* (bring-up) the clear shader as hex words, low word first, or @file of them (whitespace-separated) */
 			clear_words = 0;
+			clear_user = 1;
 			if (*optarg == '@') {
 				FILE *f = fopen(optarg + 1, "r");
 				unsigned int v;
@@ -801,6 +805,7 @@ int main(int argc, char **argv)
 		case 'K':
 			CLEAR_COLOUR = 0x12345678;
 			memcpy(clear_shader, clear_shader_k, sizeof(clear_shader_k));
+			clear_user = 1;
 			break;
 		case 'w': clear_w = (uint32_t)strtoul(optarg, NULL, 0); break;
 		case 'B': bg_pad = (uint32_t)strtoul(optarg, NULL, 0); break;
@@ -843,6 +848,12 @@ int main(int argc, char **argv)
 		die("CREATE_CONTEXT", e);
 	ctx = cc.handle;
 	syncobj = sc.handle;
+	/* The SGX530's clear: `limm o0, #c [skipinv end]`, no phas (docs/log 2026-11-30) */
+	if (core_cfg.sgx530 && !clear_user) {
+		clear_shader[0] = clear_shader[2];
+		clear_shader[1] = clear_shader[3] | 0x00800000;
+		clear_words = 2;
+	}
 	programs();
 	if (pbe_ptr)
 		pbeblk = bo(DRM_POWERVR_SGX_HEAP_GENERAL, 0x1000);
