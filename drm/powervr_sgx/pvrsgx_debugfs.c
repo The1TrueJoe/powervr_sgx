@@ -233,6 +233,33 @@ static int restart_show(struct seq_file *m, void *unused)
 	return 0;
 }
 
+
+/* Bring-up (wip only): the SOFT_RESET bits debugfs softreset pulses, while idle. */
+static unsigned int probe_softreset_mask;
+module_param(probe_softreset_mask, uint, 0644);
+
+static int softreset_show(struct seq_file *m, void *unused)
+{
+	struct drm_debugfs_entry *entry = m->private;
+	struct pvrsgx_device *sdev = to_pvrsgx_device(entry->dev);
+	u32 mask = probe_softreset_mask;
+	int idx;
+
+	if (!drm_dev_enter(entry->dev, &idx))
+		return -ENODEV;
+	mutex_lock(&sdev->reset_lock);
+	sgx_wr(sdev, SGX_CR_SOFT_RESET, mask);
+	sgx_rd(sdev, SGX_CR_SOFT_RESET);
+	udelay(10);
+	sgx_wr(sdev, SGX_CR_SOFT_RESET, 0);
+	sgx_rd(sdev, SGX_CR_SOFT_RESET);
+	udelay(10);
+	mutex_unlock(&sdev->reset_lock);
+	drm_dev_exit(idx);
+	seq_printf(m, "softreset 0x%x\n", mask);
+	return 0;
+}
+
 static const struct drm_debugfs_info pvrsgx_debugfs_list[] = {
 	{ "status", status_show, 0 },
 	{ "ctlblk", ctlblk_show, 0 },
@@ -240,6 +267,7 @@ static const struct drm_debugfs_info pvrsgx_debugfs_list[] = {
 	{ "inval_probe", inval_probe_show, 0 },
 	{ "kmem", kmem_show, 0 },
 	{ "restart", restart_show, 0 },
+	{ "softreset", softreset_show, 0 },
 };
 
 void pvrsgx_debugfs_init(struct drm_minor *minor)
