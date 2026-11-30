@@ -82,6 +82,11 @@ FEATURES = 0x4              # PVRSGX_UKFW_SINGLE_CONTEXT (bit 2, proposed): EDM 
 # The DPM free-list selector (0x664) and the SGX545's PDS threshold offset (0x668) aren't in
 # TI's sgx530defs.h; its PDS page threshold is 0x614 (L). Null on the board, 2026-11-27.
 CR_DPM_FL_MODE = None
+# The microkernel's temporaries share storage with pixel output partition 0: a pixel task
+# writing o0 there overwrites them, and a load through one then reads the colour as an
+# address (requestor b1). So the transfer advances its CCB first and starts the 3D last
+# (C, an OMAP3630 board, 2026-11-30).
+XFER_KICK_LAST = True
 TA_PB = [e if e[0] != 0x668 else (0x614,) + tuple(e[1:]) for e in TA_PB]  # noqa: F405
 INIT_DPM_CLEAR = []          # the SGX545's 0x65c/0x630 aren't named here (gap 13);
                              # stage 1 touches only named registers

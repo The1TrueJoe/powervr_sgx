@@ -1497,6 +1497,20 @@ def build(a):
         a.i(f"str #{0xc78 // 4}, r5")                # BIF_BANK0: TA/3D (or all DMs if XFER_BANK_ALL) -> list 1 (ctx PD)
         a.i(f"ldr r5, #{0xc78 // 4}")                # read-back + fence
         a.i("wdf")
+    if XFER_KICK_LAST:
+        # advance the kernel CCB, then start the 3D and end: no register after the kick
+        a.i(f"ld.a.d r1, r17, #{SA_KCCBCTL} [moe]")
+        a.i("wdf")
+        a.i("ld.a.d r3, r1, #1 [moe]")
+        a.i("wdf")
+        a.i("imae r3, r3, #1, #1 [t2=u32]")
+        a.i("and r3, r3, #255")
+        a.i("st.a.d r1, #1, r3 [moe]")
+        a.i("idf")
+        a.i("wdf")
+        a.i("limm r5, #1")
+        a.i(f"str #{CR_3D_KICK // 4}, r5")          # start the 3D
+        a.i("ba kick_idle_done")
     a.i("limm r5, #1")
     a.i(f"str #{CR_3D_KICK // 4}, r5")              # start the 3D
     a.i("ba kick_adv")
