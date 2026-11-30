@@ -219,6 +219,8 @@ class Asm:
         The load offset field is 7 dwords wide, so when a table's offsets run
         past 127 the pointer is rebased by `limm`+`imae` first (as the DDK
         does), and the loads use offsets relative to that base."""
+        if not table:
+            return
         minw = min(e[1] for e in table)
         rebase = max(e[1] for e in table) > 127
         src = base_reg
@@ -1853,6 +1855,7 @@ def build(a):
     a.label("skip_pb_fl")
     # TE / macrotile / screen layout from the command tail
     a.program(9, TA_TE)
+    a.consts([(reg, 0) for reg in TA_ZERO])      # registers this core keeps at 0 for a TA
     # 0xa74's TA field (b27-31) = the command's flags word (cmd+0x14), as the DDK
     # writes it after the TE registers and before the kick (ddk-ref;
     # STATE.md cmd+0x14 = 0x50000000 when kick flag 0x2000000 is clear). Masked
