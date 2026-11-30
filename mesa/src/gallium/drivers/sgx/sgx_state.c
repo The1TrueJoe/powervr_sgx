@@ -789,6 +789,56 @@ sgx_resource_copy_region(struct pipe_context *pctx, struct pipe_resource *dst,
                              src_level, src_box);
 }
 
+/* A mip level from the one above (glGenerateMipmap, credit danilolc, #131):
+ * the same format, every channel 8-bit UNORM and linear, exactly 2:1 on each
+ * axis, bilinear.  Each byte is the average of its 2x2 block, ties to even,
+ * where the float path unpacked every texel (and was off by one on ~10% of
+ * the bytes). */
+static bool
+box_mip_ok(const struct pipe_blit_info *info)
+{
+   const struct pipe_box *sb = &info->src.box, *db = &info->dst.box;
+   const struct util_format_description *d =
+      util_format_description(info->src.format);
+
+   if (info->src.format != info->dst.format ||
+       info->filter != PIPE_TEX_FILTER_LINEAR || info->mask != PIPE_MASK_RGBA ||
+       sb->width <= 0 || sb->height <= 0 || db->width <= 0 || db->height <= 0 ||
+       sb->width != 2 * db->width || sb->height != 2 * db->height || !d ||
+       d->layout != UTIL_FORMAT_LAYOUT_PLAIN ||
+       d->colorspace != UTIL_FORMAT_COLORSPACE_RGB || d->block.width != 1 ||
+       d->block.height != 1 || d->block.bits != 8 * d->nr_channels)
+      return false;
+   for (unsigned i = 0; i < d->nr_channels; i++) {
+      const struct util_format_channel_description *c = &d->channel[i];
+
+      if (c->size != 8 ||
+          (c->type != UTIL_FORMAT_TYPE_VOID &&
+           (c->type != UTIL_FORMAT_TYPE_UNSIGNED || !c->normalized)))
+         return false;
+   }
+   return true;
+}
+
+static void
+box_mip(uint8_t *dst, unsigned dstride, const uint8_t *src, unsigned sstride,
+        unsigned dw, unsigned dh, unsigned bpp)
+{
+   for (unsigned y = 0; y < dh; y++) {
+      const uint8_t *s0 = src + 2 * y * sstride, *s1 = s0 + sstride;
+      uint8_t *o = dst + y * dstride;
+
+      for (unsigned x = 0; x < dw; x++, s0 += 2 * bpp, s1 += 2 * bpp) {
+         for (unsigned c = 0; c < bpp; c++) {
+            unsigned sum = s0[c] + s0[bpp + c] + s1[c] + s1[bpp + c];
+
+            /* sum / 4, an exact half to even */
+            *o++ = (sum + 1 + ((sum >> 2) & 1)) >> 2;
+         }
+      }
+   }
+}
+
 /* A colour blit on the CPU, through the resources' transfers (which wait for
  * the GPU and re-lay textures out): nearest or bilinear, any scale, any pair
  * of formats util_format can unpack and pack. What st/mesa blits are mostly
@@ -828,6 +878,13 @@ sgx_blit_cpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
 
    unsigned sbpp = util_format_get_blocksize(info->src.format),
             dbpp = util_format_get_blocksize(info->dst.format);
+
+   if (box_mip_ok(info)) {
+      box_mip(dst, dt->stride, src, st->stride, dw, dh, sbpp);
+      pipe_texture_unmap(pctx, st);
+      pipe_texture_unmap(pctx, dt);
+      return true;
+   }
 
    /* the same size, not mirrored left to right (glCopyTexSubImage): a row at
     * a time through util_format's row converters, a vertical flip by the
