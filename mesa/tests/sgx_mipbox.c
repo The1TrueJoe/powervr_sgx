@@ -9,8 +9,10 @@
  * both directions, in an 8-bit UNORM linear format, must be its exact 2x2
  * box (each byte the average of four, an exact half to even).  sRGB levels
  * must stay within 1 of the box of the decoded texels (the float path), and
- * other levels (odd sizes, 2x1 -> 1x1) within 1 of the level above's
- * average.  It prints the time of a 512x512 upload plus its mipmaps.
+ * other levels (odd sizes, 2x1 -> 1x1) within 1 of a bilinear sample of the
+ * level above.  Luminance formats aren't render targets: st/mesa builds their
+ * levels itself (truncating), so they only need to be within 1 of the box.
+ * It prints the time of a 512x512 upload plus its mipmaps.
  *
  *   sgx_mipbox [case...]
  *
@@ -64,7 +66,7 @@ struct tcase {
    const char *name;
    GLenum internal, format;
    unsigned bpp, w, h;
-   int srgb;
+   int srgb, loose;
 };
 
 static const struct tcase cases[] = {
@@ -73,8 +75,8 @@ static const struct tcase cases[] = {
    {"rgba8_wide", GL_RGBA8, GL_RGBA, 4, 64, 16, 0},
    {"rgba8_odd", GL_RGBA8, GL_RGBA, 4, 37, 23, 0},
    {"rgb8", GL_RGB8, GL_RGB, 3, 64, 64, 0},
-   {"l8", GL_LUMINANCE8, GL_LUMINANCE, 1, 64, 64, 0},
-   {"la8", GL_LUMINANCE8_ALPHA8, GL_LUMINANCE_ALPHA, 2, 64, 64, 0},
+   {"l8", GL_LUMINANCE8, GL_LUMINANCE, 1, 64, 64, 0, 1},
+   {"la8", GL_LUMINANCE8_ALPHA8, GL_LUMINANCE_ALPHA, 2, 64, 64, 0, 1},
    {"srgb8_a8", GL_SRGB8_ALPHA8, GL_RGBA, 4, 64, 64, 1},
 };
 
@@ -108,7 +110,7 @@ static unsigned
 check_level(const struct tcase *c, const uint8_t *up, unsigned uw,
             unsigned uh, const uint8_t *lv, unsigned w, unsigned h)
 {
-   int exact = !c->srgb && uw == 2 * w && uh == 2 * h;
+   int half = uw == 2 * w && uh == 2 * h, exact = !c->srgb && !c->loose && half;
    unsigned bad = 0, bpp = c->bpp;
 
    for (unsigned y = 0; y < h; y++) {
@@ -132,15 +134,23 @@ check_level(const struct tcase *c, const uint8_t *up, unsigned uw,
                tol = 0;
             } else if (c->srgb && k < 3) {
                want = l2s((s2l(a) + s2l(b) + s2l(d) + s2l(e)) / 4);
-            } else if (uw == 2 * w && uh == 2 * h) {
+            } else if (half) {
                want = (unsigned)lrintf((a + b + d + e) / 4.0f);
             } else {
-               /* a level not exactly half: only a sanity bound */
-               unsigned lo = MIN(MIN(a, b), MIN(d, e)),
-                        hi = MAX(MAX(a, b), MAX(d, e));
-               if (got + 1 < lo || got > hi + 1)
-                  bad++;
-               continue;
+               /* not exactly half: a bilinear sample at the texel's centre */
+               float fx = (x + 0.5f) * uw / w - 0.5f,
+                     fy = (y + 0.5f) * uh / h - 0.5f;
+               int sx0 = fx < 0 ? 0 : (int)fx, sy0 = fy < 0 ? 0 : (int)fy;
+               int sx1 = MIN(sx0 + 1, (int)uw - 1),
+                   sy1 = MIN(sy0 + 1, (int)uh - 1);
+               float ax = fminf(fmaxf(fx - sx0, 0), 1),
+                     ay = fminf(fmaxf(fy - sy0, 0), 1);
+               float t0 = up[(sy0 * uw + sx0) * bpp + k] * (1 - ax) +
+                          up[(sy0 * uw + sx1) * bpp + k] * ax;
+               float t1 = up[(sy1 * uw + sx0) * bpp + k] * (1 - ax) +
+                          up[(sy1 * uw + sx1) * bpp + k] * ax;
+
+               want = (unsigned)lrintf(t0 * (1 - ay) + t1 * ay);
             }
             if (abs((int)got - (int)want) > tol) {
                if (bad < 3)
