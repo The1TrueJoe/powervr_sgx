@@ -1527,6 +1527,10 @@ void sgx_clear(struct sgx_ctx *c, const float rgba[4], float depth)
 		blk[3] &= 0x03ffffff;
 		blk[4] = 0x00030000;
 	}
+	/* SGXGEN_PIXDMS=<word> (bring-up probe, SGX530): the pixel PDS control word, e.g. a
+	 * nonzero PDSTASK (b25-29), which a host-built SGX530 render needs (docs/log 2026-11-29) */
+	if (getenv("SGXGEN_PIXDMS"))
+		blk[4] = env_u32("SGXGEN_PIXDMS");
 	if (getenv("SGXGEN_RGN535"))
 		blk[6] = blk[7] = 0;
 	/* SGXGEN_OUTSEL530: the 530 vendor stream has the output dword count at b24 */
