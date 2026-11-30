@@ -207,12 +207,39 @@ static int kmem_show(struct seq_file *m, void *unused)
 	return 0;
 }
 
+
+/*
+ * Bring-up (wip only): reading this restarts the microkernel as a hang's recovery does (the
+ * full start, with its reset), without a hang. Only while idle: for testing whether a reset
+ * between two jobs changes the second.
+ */
+static int restart_show(struct seq_file *m, void *unused)
+{
+	struct drm_debugfs_entry *entry = m->private;
+	struct pvrsgx_device *sdev = to_pvrsgx_device(entry->dev);
+	int idx, err;
+
+	if (!drm_dev_enter(entry->dev, &idx))
+		return -ENODEV;
+	mutex_lock(&sdev->reset_lock);
+	drm_sched_stop(&sdev->sched, NULL);
+	WRITE_ONCE(sdev->fw_running, false);
+	WRITE_ONCE(sdev->faulted, false);
+	err = pvrsgx_fw_start(sdev);
+	drm_sched_start(&sdev->sched, 0);
+	mutex_unlock(&sdev->reset_lock);
+	drm_dev_exit(idx);
+	seq_printf(m, "restart %d\n", err);
+	return 0;
+}
+
 static const struct drm_debugfs_info pvrsgx_debugfs_list[] = {
 	{ "status", status_show, 0 },
 	{ "ctlblk", ctlblk_show, 0 },
 	{ "render", render_show, 0 },
 	{ "inval_probe", inval_probe_show, 0 },
 	{ "kmem", kmem_show, 0 },
+	{ "restart", restart_show, 0 },
 };
 
 void pvrsgx_debugfs_init(struct drm_minor *minor)
