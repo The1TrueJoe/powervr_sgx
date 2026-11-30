@@ -337,11 +337,13 @@ static void poll_work_fn(struct work_struct *work)
 
 /*
  * SGX530: a transfer leaves the USE holding a resource; reset until the
- * missing free is found. Only when idle; the 530's USE reset is bit 4.
+ * missing free is found. Only when idle: no job, and every clock off but
+ * the DPM's and the USE's (b20, on while idle). The USE reset is bit 4.
  */
 static void sgx530_use_reset(struct pvrsgx_device *sdev)
 {
 	const struct pvrsgx_core_regs *cr = sdev->cr;
+	u32 busy = ~(cr->clkgatestatus_dpm | BIT(20));
 	unsigned long flags;
 	bool idle;
 
@@ -352,7 +354,7 @@ static void sgx530_use_reset(struct pvrsgx_device *sdev)
 	spin_unlock_irqrestore(&sdev->fence_lock, flags);
 	if (!idle)
 		return;
-	for (int i = 0; sgx_rd(sdev, cr->clkgatestatus) & ~cr->clkgatestatus_dpm; i++) {
+	for (int i = 0; sgx_rd(sdev, cr->clkgatestatus) & busy; i++) {
 		if (i == 50)
 			return;
 		usleep_range(20, 40);
