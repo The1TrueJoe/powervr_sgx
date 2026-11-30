@@ -188,3 +188,27 @@ block's first word, 0xd4c3) has the same signature.
 
 Next for the TA: which partition the state task's o0 lands in, against the one the MTE
 reads. Then the same kick-last change in `do_ta`'s callers.
+
+## The TA, revisited (C)
+
+`do_ta` returns to `k_ta`, which only restores its link register and goes to the same CCB
+advance and idle check as the transfer. So ending the task at the TA kick (scratch) is a fair
+"microkernel quiet" test. It suggests a reading of the 11-15 to 11-27 TA results:
+- **"The MTE takes the state task's o0 as an address" was most likely the microkernel.**
+  - In value mode, the state task's o0 (the block's first word, 0xd4c3) overwrote a
+    microkernel register, and a microkernel load then faulted at 0xd000.
+  - In pointer mode, the overwrite was a valid pointer (the block), so no fault: the
+    microkernel went wrong and the TA hung.
+- **With the microkernel quiet, the pointer-mode TA faults at 0 (requestor b1).** The fault
+  stays at 0 when the DMA'd pointer moves (`SGXGEN_STATE_PTR_ADD`). So whatever reads there
+  isn't reading the state task's o0. The state task's conditional load is skipped (p0 is
+  false), so it does only `mov o0, pa0` and the emit.
+- **Vertex partitions don't change it.** `DMS_CTRL` b25-27 at 3 holds and faults the same;
+  1 or 0 time out with no MTE signature (no state task). 4 doesn't stick (b27 reads back 0).
+  The stock's TA value is 0x083f8200; its 0x23c matches ours (0x1a2).
+
+Next for the TA:
+- a real kick-last `do_ta`, so the CCB advance also happens before the kick and the frame can
+  complete;
+- then what reads 0 with the microkernel quiet: the state DMA's destination (pa0), against the
+  MTE's own fetch.
