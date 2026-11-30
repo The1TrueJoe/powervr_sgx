@@ -178,7 +178,7 @@ fill(uint8_t *mem[2], const struct layout *l)
 }
 
 static void
-draw(const struct layout *l, const uint8_t *base[2], const GLushort *elts)
+draw(const struct layout *l, const uintptr_t base[2], const GLushort *elts)
 {
    static const GLint comps[4] = {3, 3, GL_BGRA, 2};
    static const GLenum types[4] = {GL_FLOAT, GL_FLOAT, GL_UNSIGNED_BYTE,
@@ -188,7 +188,7 @@ draw(const struct layout *l, const uint8_t *base[2], const GLushort *elts)
    glClear_(GL_COLOR_BUFFER_BIT);
    for (unsigned a = 0; a < 4; a++) {
       glVertexAttribPointer_(a, comps[a], types[a], a == 2, l->stride[a],
-                             base[l->region[a]] + l->offset[a]);
+                             (const void *)(base[l->region[a]] + l->offset[a]));
       glEnableVertexAttribArray_(a);
    }
    if (l->indexed)
@@ -218,8 +218,7 @@ run(const struct layout *l)
    memcpy(vbo_mem + VBO_REGION1, mem[1], REGION_BYTES);
 
    /* the reference: the same bytes in a buffer object */
-   const uint8_t *vbase[2] = {(const uint8_t *)0,
-                              (const uint8_t *)(uintptr_t)VBO_REGION1};
+   const uintptr_t vbase[2] = {0, VBO_REGION1};
    glGenBuffers_(1, &vbo);
    glBindBuffer_(GL_ARRAY_BUFFER, vbo);
    glBufferData_(GL_ARRAY_BUFFER, VBO_REGION1 + REGION_BYTES, vbo_mem,
@@ -228,7 +227,7 @@ run(const struct layout *l)
    glReadPixels_(0, 0, S, S, GL_RGBA, GL_UNSIGNED_BYTE, ref);
    glBindBuffer_(GL_ARRAY_BUFFER, 0);
 
-   const uint8_t *cbase[2] = {mem[0], mem[1]};
+   const uintptr_t cbase[2] = {(uintptr_t)mem[0], (uintptr_t)mem[1]};
    draw(l, cbase, elts);
    glReadPixels_(0, 0, S, S, GL_RGBA, GL_UNSIGNED_BYTE, got);
 
