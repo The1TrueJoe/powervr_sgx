@@ -173,3 +173,18 @@ These don't change the remaining stall, at the point where the ISP and TSP are s
 - `CACHE_CTRL` partitions.
 
 The SGX530's built-in clear and copy go back to o0; the r0 variants are dropped.
+
+## The TA with the microkernel out of the way (C)
+
+The same reasoning applies to the TA. `do_ta` returns (`lapc`) after the TA kick, and its
+caller goes on loading through r17. A scratch microkernel that ends its task right at the TA
+kick changes the pointer-mode recipe (11-27) from a hang to **a fault at 0x00000000,
+requestor b1**, with the same image otherwise.
+
+So with the microkernel quiet, the TA's reader takes an o0 that holds 0 as an address. The
+state task wrote its block's address to o0, so the reader looks at a different output
+partition than the one the state task wrote. The 11-15 value-mode fault at 0xd000 (the
+block's first word, 0xd4c3) has the same signature.
+
+Next for the TA: which partition the state task's o0 lands in, against the one the MTE
+reads. Then the same kick-last change in `do_ta`'s callers.
