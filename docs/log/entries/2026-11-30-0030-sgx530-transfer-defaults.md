@@ -75,3 +75,48 @@ its own. Thirty-two `nop`s overrun the 128-byte slot.
 - **The copy:** a copy shader that writes r0, then texture sampling (DOUTT) on this core.
 - **A design for a host-tiled 3D path:**
   [sgx530-host-tiling.md](../../porting/cores/sgx530-host-tiling.md) (for Joseph to decide on).
+
+## 01:00-02:00 UTC: the fragment output convention (C)
+
+**The 0xa64 default, loaded.** On modules built from dev (`powervr-sgx-omap3630`), plain
+`powervr_sgx_blit -c` completes with no probe flag at all: 3844/4096, three runs of three.
+
+**The stray pixels come from one output partition.** The bad pixels are in tiles 0, 3, 6, 9,
+12 and 15: every third tile in render order, where the other ten are exact. The period
+follows `DMS_CTRL`'s pixel-partition field:
+
+| 0xa74 b22-24 | bad tiles |
+|---|---|
+| 2 or 3 | every tile |
+| 4 | every second |
+| 7 (ours) | every third |
+
+So the tiles rotate through output partitions, and partition 0 is the one with stale words,
+the values our microkernel's `k_transfer` computes. A pixel task's r0 or pa0 "reaching the
+tile" was the temporaries aliasing the other partitions, not an output.
+
+**o0 is the output.** The SGX535's own default fragment program is
+`sop2 o0, pa1, pa0 [skipinv end]` (img-sgx's captured frame, L). Ours as
+`limm r1, #c; or o0, r1, r1 [skipinv end]` writes **4096/4096 pixels right**, every partition
+included.
+
+But the read at the colour's address (requestor b1) still happens. It doesn't depend on any
+of these:
+- the end-of-tile program (it happens with `nop [end]` too);
+- the pixel-event program (a bare DOUTU);
+- DOUTU word 1 (0, 4, 0x10);
+- `PIXELBE` (0x400) b8;
+- `USE_MOE`, `USE_CTRL`;
+- the microkernel's EDM temporaries (its launch with 32 instead of 0 changes nothing;
+  reverted).
+
+Until it's understood, the SGX530's built-in clears stay on r0 (no fault, partition 0 stale).
+o0 is the convention, and the b1 read is what's left in its way.
+
+**The copy** with the SGX535's texture words now times out where it finished with nothing.
+Those changes stay out of this PR until it works:
+- word 0 without the SGX545's stride bits;
+- type 3, the linear form;
+- DOUTI 0x0c00f900;
+- TEXDEP;
+- DOUTU word 1 without punch-through.
