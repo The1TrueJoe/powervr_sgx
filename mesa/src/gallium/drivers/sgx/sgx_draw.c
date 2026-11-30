@@ -1700,8 +1700,8 @@ vtx_format(enum pipe_format format, uint8_t *fmt, unsigned *bytes)
 
 /* raw inputs DMAed where they are (zero-copy, sgx_screen.zero_copy): a buffer's
  * device copy in place, a client array's bytes copied as they are, one block
- * per binding; the vertex shader unpacks them.  Draws up to the index limit;
- * the rest take the gather, raw too. */
+ * per binding or run of nearby bytes; the vertex shader unpacks them.  Draws up
+ * to the index limit; the rest take the gather, raw too. */
 static bool
 resident_indexed(const struct pipe_draw_info *info,
                  const struct pipe_draw_start_count_bias *draw,
@@ -1856,8 +1856,18 @@ zc_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
       const uint8_t *first = f[e].base + (size_t)lo * f[e].stride;
       const uint8_t *end = f[e].base + (size_t)hi * f[e].stride + n * 4;
 
-      for (b = 0; b < n_blocks && block_vb[b] != f[e].vb; b++)
-         ;
+      /* into a block of the same binding, or one whose bytes it overlaps or
+       * comes within 64 bytes of, its offset in it a multiple of 4: an
+       * interleaved vertex, one binding per attribute, goes into the ring once
+       * (credit danilolc, #131) */
+      for (b = 0; b < n_blocks; b++) {
+         uintptr_t blo = (uintptr_t)block_lo[b], bhi = blo + blocks[b].bytes;
+
+         if (block_vb[b] == f[e].vb ||
+             ((((uintptr_t)first - blo) & 3) == 0 &&
+              (uintptr_t)first <= bhi + 64 && (uintptr_t)end + 64 >= blo))
+            break;
+      }
       if (b == n_blocks) {
          if (n_blocks == ARRAY_SIZE(blocks))
             return false;
