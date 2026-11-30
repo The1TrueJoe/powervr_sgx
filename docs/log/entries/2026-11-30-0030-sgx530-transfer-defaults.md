@@ -212,3 +212,31 @@ Next for the TA:
   complete;
 - then what reads 0 with the microkernel quiet: the state DMA's destination (pa0), against the
   MTE's own fetch.
+
+## The TA, corrected (C)
+
+The "microkernel quiet" image above was flawed. **Ending the microkernel's task within a few
+instructions of the TA kick stops the VDM from issuing the state task.**
+- With it, even the known `emit.t3` control (which faults at the PDS base when the state task
+  runs) gives the same fault at 0. That fault at 0 came from the early end, not from the TA.
+- After 32 register reads before the end, the control faults at the PDS base again: the state
+  task runs.
+
+With that delay, the microkernel stays quiet for the rest of the TA, and the pointer-mode
+recipe **hangs exactly as on 11-27**:
+- the VDM is past its first block;
+- no MTE signature;
+- no DPM page.
+
+So microkernel clobbering isn't what stops the TA, and neither is the DPM context: 0x630 = 5,
+the stock's value during its TA, changes nothing. The state task runs, but its emit never
+reaches the MTE. That's where the TA stands.
+
+The stock's TA-start registers (11-20 capture) against ours, apart from layout:
+- 0x250 (the MTE's sample positions): stock 0x88, ours 0;
+- `DMS_CTRL`'s 4 vertex partitions (ours doesn't keep b27);
+- the DPM thresholds and free lists, whose values differ with the PB size;
+- 0x804, 0xa00, 0xabc, the event-PDS words.
+
+The earlier statement that the 11-15 value-mode fault at 0xd000 was the microkernel's own load
+is still plausible, but this image can't test it.
