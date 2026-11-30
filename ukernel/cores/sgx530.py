@@ -88,6 +88,12 @@ CR_DPM_FL_MODE = None
 # (C, an OMAP3630 board, 2026-11-30).
 XFER_KICK_LAST = True
 TA_PB = [e if e[0] != 0x668 else (0x614,) + tuple(e[1:]) for e in TA_PB]  # noqa: F405
+# On the SGX530, 0x230/0x234 are the MTE's OTPM CSM flush and load bases and 0x62c/0x634 the
+# DPM state and control table bases, not the SGX545's TE word and render-target regions. The
+# stock leaves all four at 0 through its TAs (O); so do we.
+TA_TE = [e for e in TA_TE if e[0] != 0x230]  # noqa: F405
+TA_RT = []
+TA_ZERO = [0x230, 0x234, 0x62c, 0x634]
 INIT_DPM_CLEAR = []          # the SGX545's 0x65c/0x630 aren't named here (gap 13);
                              # stage 1 touches only named registers
 HEARTBEAT = 0x2a             # control block +0xa8: +1 per event, the watchdog's progress

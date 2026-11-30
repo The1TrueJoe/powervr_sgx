@@ -4,5 +4,5 @@
 # that perturbs the 530 is caught. The 530 is still being brought up, so its
 # image will change on purpose: regenerate with
 #   python3 ukernel/golden/check.py sgx530 --write
-sha256 99fd4f578194c40aa9da8e01bb2372e6b2f4db503bb161b88ab619b8cb9d2836
-bytes  17152
+sha256 cff68132bee510834e83ab937ae3de4a3e26621d54890d48edf214a82b6a0bbf
+bytes  17120
