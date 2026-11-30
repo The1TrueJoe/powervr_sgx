@@ -20,6 +20,7 @@
 #include <drm/drm_syncobj.h>
 
 #include <linux/capability.h>
+#include <linux/delay.h>
 #include <linux/dma-fence-chain.h>
 #include <linux/dma-resv.h>
 #include <linux/ktime.h>
@@ -334,6 +335,42 @@ static void poll_work_fn(struct work_struct *work)
 	pvrsgx_job_process_done(sdev);
 }
 
+/*
+ * SGX530: a transfer leaves the USE holding a resource; reset until the
+ * missing free is found. Only when idle: no job, and the ISP's (b4) and
+ * 2D's (b0) clocks off. The USE's, TSP's and TA's stay on with no job
+ * (idle, after a copy, after a TA timeout). The USE reset is bit 4.
+ */
+static void sgx530_use_reset(struct pvrsgx_device *sdev)
+{
+	const struct pvrsgx_core_regs *cr = sdev->cr;
+	const u32 busy = BIT(4) | BIT(0);
+	unsigned long flags;
+	bool idle;
+
+	if (sdev->family->core != 530)
+		return;
+	spin_lock_irqsave(&sdev->fence_lock, flags);
+	idle = list_empty(&sdev->active);
+	spin_unlock_irqrestore(&sdev->fence_lock, flags);
+	if (!idle)
+		return;
+	for (int i = 0; sgx_rd(sdev, cr->clkgatestatus) & busy; i++) {
+		if (i == 50) {
+			drm_dbg_ratelimited(&sdev->base, "SGX530 USE reset skipped: clocks 0x%08x\n",
+					    sgx_rd(sdev, cr->clkgatestatus));
+			return;
+		}
+		usleep_range(20, 40);
+	}
+	sgx_wr(sdev, SGX_CR_SOFT_RESET, BIT(4));
+	sgx_rd(sdev, SGX_CR_SOFT_RESET);
+	usleep_range(10, 20);
+	sgx_wr(sdev, SGX_CR_SOFT_RESET, 0);
+	sgx_rd(sdev, SGX_CR_SOFT_RESET);
+	usleep_range(10, 20);
+}
+
 static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 {
 	struct pvrsgx_job *job = to_pvrsgx_job(sched_job);
@@ -393,6 +430,7 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 		mutex_lock(&sdev->kobj_lock);
 		sdev->transfers_submitted++;
 		mutex_unlock(&sdev->kobj_lock);
+		sgx530_use_reset(sdev);
 		pvrsgx_transfer_job_build(job, data);
 		err = pvrsgx_ccb_send(sdev, PVRSGX_KCMD_TRANSFER, data, &job->ccb_seq);
 		if (err) {
