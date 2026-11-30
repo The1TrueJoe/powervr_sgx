@@ -196,7 +196,10 @@ for name in list(PROGS):
         # MKUSSE_530_EMIT535: the SGX535's one emit; by default the SGX545's three-emit
         # ending, which delivers o0 to the SGX530's MTE (the one-emit form delivers 0)
         PROGS[name + "_530"] = NOPHAS(PROGS[name])
-        PROGS[name + "_530s"] = NOPHAS(PROGS[name][:-3] + [f"emit.t1 r0, #{n}, #0 [end f3_20]"])
+        # =state1: the SGX535's state copy (img-sgx, L): the movs and one emitst of exactly n,
+        # without the SGX545's pointer prologue (its predicated load faults on the SGX530)
+        PROGS[name + "_530s"] = NOPHAS([ln for ln in PROGS[name][:-3] if ln not in PROLOGUE] +
+                                       [f"emit.t1 r0, #{n}, #0 [end f3_20]"])
         # the DMA'd words straight from pa0, with no o-bank write: on the SGX530 an
         # o-bank write is read as an address (docs/porting/cores/sgx530.md)
         PROGS[name + "_530p"] = [f"emit.t1 pa0, #{n}, #0 [end f3_20]"]
