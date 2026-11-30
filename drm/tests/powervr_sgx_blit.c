@@ -342,7 +342,8 @@ static void programs(void)
 	put(&usse, emit, sgxtex_emit_shader, 6);
 	if (eot_nop > 1)
 		put(&usse, emit, (const uint32_t[6]){ 0, 0xfa440700, 0, 0xf8040140 }, 6);
-	if (pe_tile535 || core_cfg.sgx530)	/* the SGX535's ptoff task, `ptoff [end]`, in the unused emit slot */
+	/* the SGX535's ptoff task, `ptoff [end]`, in the unused emit slot */
+	if (pe_tile535 || core_cfg.sgx530)
 		put(&usse, emit, (const uint32_t[2]){ 0, 0xf8348000 }, 2);
 	put(&usse, nop, sgxtex_nop_shader, 4);
 	if (obj_words) {

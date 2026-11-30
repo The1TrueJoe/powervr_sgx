@@ -24,8 +24,8 @@ matches dev's).
 
 The driver already writes 0xa64 = 0x4ffe for the SGX530 (7d80f6f6, 2026-11-26). The modules
 these runs loaded predate it, so they passed it with `probe_xfer=11,0x4ffe`, which writes the
-same command word. The CI's `hc250` module set is built for the kernel in its own artifact, not
-the board's running one ("invalid module format"). The driver default itself wasn't loaded here.
+same command word. The CI's other module set for this board is built for the kernel in its own
+artifact, not the board's running one ("invalid module format"). The driver default itself wasn't loaded here.
 
 **Result (C):** `powervr_sgx_blit -c` (64x64, 16 tiles) completes with no other probe flag:
 3822 to 3880 of 4096 pixels right, the rest stray (below). Before, the same clear stalled

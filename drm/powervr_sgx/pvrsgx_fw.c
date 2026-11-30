@@ -655,7 +655,8 @@ static int init_script_part2(struct pvrsgx_device *sdev)
 	sgx_wr(sdev, cr->event_pds_base, event_pds_addr(sdev));
 	if (pvrsgx_edm_init && pvrsgx_core_single_context(sdev->family)) {
 		/* §9 event-control words for the EDM launch (edm-path.md §2). */
-		sgx_wr(sdev, cr->event_pds_data0, probe_530(sdev, probe_edm_data) ? probe_edm_data : 3);
+		sgx_wr(sdev, cr->event_pds_data0,
+		       probe_530(sdev, probe_edm_data) ? probe_edm_data : 3);
 		sgx_wr(sdev, cr->event_pds_data1,
 		       probe_530(sdev, probe_edm_info) ? probe_edm_info : 0x00013d01);
 	} else {
