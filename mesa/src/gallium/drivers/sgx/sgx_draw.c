@@ -1214,14 +1214,17 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          raw = true;
       }
 
-      if (stage == MESA_SHADER_FRAGMENT && k->k >= SGX_K_TEXSTATE &&
+      if (k->k >= SGX_K_TEXSTATE &&
           k->k < SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * SGX_K_SIZE_UNITS) {
          /* a 2D array's state (sgx_program.c lower_tex_array): the
           * sampler's words and a texelFetch's for its first layer, the
-          * layer stride and the layer count */
+          * layer stride and the layer count.  Both stages: a vertex
+          * shader's sample builds its state from them too */
          unsigned u = (k->k - SGX_K_TEXSTATE) / SGX_K_TEXSTATE_N,
                   w = (k->k - SGX_K_TEXSTATE) % SGX_K_TEXSTATE_N;
-         const struct pipe_sampler_view *view = ctx->views[u];
+         const struct pipe_sampler_view *view = stage_views(ctx, stage)[u];
+         const struct pipe_sampler_state *ss =
+            stage == MESA_SHADER_VERTEX ? ctx->vs_samplers[u] : ctx->samplers[u];
          const struct pipe_resource *t = view ? view->texture : NULL;
          uint32_t tw[4];
 
@@ -1229,8 +1232,7 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          if (t && w < 8) {
             size_t stride = sgx_tex_offset(t, 0, 1) - sgx_tex_offset(t, 0, 0);
 
-            sgx_tex_words(view, w < 4 ? ctx->samplers[u] : &fetch_sampler,
-                          tw);
+            sgx_tex_words(view, w < 4 ? ss : &fetch_sampler, tw);
             tw[2] += (uint32_t)(view->u.tex.first_layer * stride);
             word = tw[w & 3];
          } else if (t && w == 8) {

@@ -2266,13 +2266,13 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (opts.native_integers) {
       NIR_PASS(_, nir, sgx_lower_tex, &opts);
       /* (after it: a texelFetch of an array is a txl at the texel's centre
-       * by then, its layer the coordinate's z) */
-      if (!vertex) {
-         /* (which layer coordinates may differ between pixels) */
+       * by then, its layer the coordinate's z).  In the vertex stage too:
+       * a vertex shader samples an array, and the layer is a constant of the
+       * draw there, the per-quad work being the fragment stage's alone */
+      if (!vertex)
          nir_divergence_analysis(nir);
-         NIR_PASS(_, nir, nir_shader_tex_pass, lower_tex_array,
-                  nir_metadata_control_flow, NULL);
-      }
+      NIR_PASS(_, nir, nir_shader_tex_pass, lower_tex_array,
+               nir_metadata_control_flow, NULL);
    }
    /* (a vertex program's sizes from its own units, fill_consts) */
    NIR_PASS(_, nir, nir_shader_instructions_pass, lower_txs,

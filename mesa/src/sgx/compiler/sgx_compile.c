@@ -4646,6 +4646,13 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
       sgx_fail(c, "shadow sampler not lowered");
       return;
    }
+   /* a 2D array sample the driver didn't lower (sgx_program.c
+    * lower_tex_array): smp has no layer field and would read the first
+    * layer's texels for every layer, so refuse it rather than draw it */
+   if (tex->is_array) {
+      sgx_fail(c, "array sample not lowered");
+      return;
+   }
    struct sgx_sample *s = rzalloc(c, struct sgx_sample);
    s->id = c->n_samples;
    /* smp's 3D dimension takes cube maps and volumes, the texture state

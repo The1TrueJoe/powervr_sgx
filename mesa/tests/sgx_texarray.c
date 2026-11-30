@@ -21,8 +21,11 @@
  * 10. the layer changing inside a 2x2 quad (floor(x / 3)): the texture
  *     state is read once a quad, so each pixel of it must still get its own
  *     layer; every pixel of the 64x64 target checked
+ * 11. a sample in the vertex shader (SGX_DEBUG=glsl130,vtf): four quads,
+ *     each one's layer in its vertices; the layer must reach the sample, not
+ *     stay on the first (the driver lowers vertex array samples too)
  *
- *   MESA_GLES_VERSION_OVERRIDE=3.0 SGX_DEBUG=glsl130 DISPLAY=:0 sgx_texarray
+ *   MESA_GLES_VERSION_OVERRIDE=3.0 SGX_DEBUG=glsl130,vtf sgx_texarray
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,6 +45,40 @@ prog(const char *fs)
                            "in vec2 a;\nout vec2 uv;\n"
                            "void main() { uv = a * 0.5 + 0.5;"
                            " gl_Position = vec4(a, 0.0, 1.0); }\n";
+   GLuint p = glCreateProgram();
+   const char *src[2] = {vs, fs};
+   GLenum ty[2] = {GL_VERTEX_SHADER, GL_FRAGMENT_SHADER};
+
+   for (int i = 0; i < 2; i++) {
+      GLuint s = glCreateShader(ty[i]);
+      GLint ok;
+
+      glShaderSource(s, 1, &src[i], NULL);
+      glCompileShader(s);
+      glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+      if (!ok) {
+         char l[2048];
+         glGetShaderInfoLog(s, sizeof l, NULL, l);
+         printf("compile: %s\n", l);
+      }
+      glAttachShader(p, s);
+   }
+   glBindAttribLocation(p, 0, "a");
+   glLinkProgram(p);
+   GLint ok;
+   glGetProgramiv(p, GL_LINK_STATUS, &ok);
+   if (!ok) {
+      char l[2048];
+      glGetProgramInfoLog(p, sizeof l, NULL, l);
+      printf("link: %s\n", l);
+   }
+   return p;
+}
+
+/* a program from its own vertex and fragment sources ("a" is attribute 0) */
+static GLuint
+prog2(const char *vs, const char *fs)
+{
    GLuint p = glCreateProgram();
    const char *src[2] = {vs, fs};
    GLenum ty[2] = {GL_VERTEX_SHADER, GL_FRAGMENT_SHADER};
@@ -374,6 +411,65 @@ main(void)
              " (first at %d,%d): %s\n", bad, W * H, fx, fy,
              bad ? "FAIL" : "OK");
       fails += bad != 0;
+   }
+
+   /* 11 the vertex stage: four quads side by side, each vertex carrying
+    * (x, y, layer), the sample in the vertex shader */
+   {
+      GLuint t11 = array_tex(8, 8, 4, 1);
+      GLuint p11 = prog2("#version 300 es\nprecision highp float;\n"
+                         "uniform highp sampler2DArray s;\nin vec3 a;\n"
+                         "out vec4 c;\n"
+                         "void main() { gl_Position = vec4(a.xy, 0.0, 1.0);"
+                         " c = texture(s, vec3(0.5, 0.5, a.z)); }\n",
+                         "#version 300 es\nprecision highp float;\n"
+                         "in vec4 c;\nout vec4 o;\n"
+                         "void main() { o = c; }\n");
+      float v[4 * 6 * 3];
+      int k = 0, bad11 = 0;
+      GLint vu = 0;
+
+      glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, &vu);
+      if (vu < 1) {
+         printf("11 a sample in the vertex shader, layer per vertex: skipped"
+                " (no vertex texture units: SGX_DEBUG=vtf)\n");
+      } else {
+         for (int q = 0; q < 4; q++) {
+            float x0 = -1 + q * 0.5f, x1 = x0 + 0.5f;
+            float c[6][2] = {{x0, -1}, {x1, -1}, {x0, 1},
+                             {x0, 1},  {x1, -1}, {x1, 1}};
+
+            for (int i = 0; i < 6; i++) {
+               v[k++] = c[i][0];
+               v[k++] = c[i][1];
+               v[k++] = (float)q;
+            }
+         }
+         glUseProgram(p11);
+         glUniform1i(glGetUniformLocation(p11, "s"), 0);
+         glBindTexture(GL_TEXTURE_2D_ARRAY, t11);
+         glEnableVertexAttribArray(0);
+         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, v);
+         glClearColor(0, 0, 0, 1);
+         glClear(GL_COLOR_BUFFER_BIT);
+         glDrawArrays(GL_TRIANGLES, 0, 24);
+         for (int q = 0; q < 4; q++) {
+            unsigned char want[4], got[4];
+
+            lc(q, want);
+            glReadPixels(q * 16 + 8, 32, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
+            if (abs(got[0] - want[0]) > 1 || abs(got[1] - want[1]) > 1 ||
+                abs(got[2] - want[2]) > 1) {
+               bad11++;
+               printf("11 vertex quad %d: %u %u %u, want %u %u %u\n", q, got[0],
+                      got[1], got[2], want[0], want[1], want[2]);
+            }
+         }
+         printf("11 a sample in the vertex shader, layer per vertex: %s\n",
+                bad11 ? "FAIL" : "OK");
+         fails += bad11 != 0;
+         glDisableVertexAttribArray(0);
+      }
    }
 
    GLenum e = glGetError();
