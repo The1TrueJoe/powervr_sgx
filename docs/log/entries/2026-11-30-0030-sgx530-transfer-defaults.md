@@ -240,3 +240,21 @@ The stock's TA-start registers (11-20 capture) against ours, apart from layout:
 
 The earlier statement that the 11-15 value-mode fault at 0xd000 was the microkernel's own load
 is still plausible, but this image can't test it.
+
+## The stall, more data (C)
+
+On the kick-last microkernel (#113), plain `powervr_sgx_blit -c` in a later batch was
+pixel-exact on 6 of 12 runs. The failures nearly always stop at **512 pixels, two tiles**.
+
+| change | 12 runs (6 for the temporaries) |
+|---|---|
+| none | 6 exact; the rest 512, as stalls or faults |
+| only end of render among the PDS events (`probe_a58`) | the same |
+| end-of-tile words DMA'd into pa0-pa3, pitch as `#31` (no temporaries, `-t 0`) | **11 of 12 stop at 512** |
+| the same with 4 temporaries (`-t 1`) | 2 of 6 exact |
+| the same with 8 temporaries (`-t 2`) | none exact (256 or 512) |
+
+So the end-of-tile task's resources move the stall, but not monotonically, and the batch-to-
+batch variation is large: 7 of 8 exact earlier against 6 of 12 here. The two-tile point fits
+the third tile being the first to wait on a partition the first two tiles' end-of-tile tasks
+should have freed. Open.
