@@ -158,6 +158,13 @@ void sgxpbe_words(struct sgxpbe *p, uint32_t w, uint32_t h, uint32_t pitch, uint
 	p->w[3] = addr & ~3u;
 	p->side = SGXPBE_SIDE_ALWAYS | (fmt & 0x3f) | (twiddled ? SGXPBE_SIDE_TWIDDLED : 0) |
 		  (dither ? SGXPBE_SIDE_DITHER : 0);
+	p->pitch = 0;
+	if (core.sgx530) {	/* the extent at 12 bits a field, the pitch in the emits (C, 2026-11-29) */
+		p->w[1] = (h - 1) << 12 | (w - 1);
+		p->w[2] = 0x8000;
+		p->pitch = (pitch - 1) >> 1;
+		p->side |= 4;	/* BGRA8888 as the SGX530 takes it [C for BGRA8888 only] */
+	}
 }
 
 /* LIMM rN, #v */
@@ -169,6 +176,18 @@ static void limm(uint32_t *o, uint32_t reg, uint32_t v)
 
 void sgxpbe_eot_program(uint32_t *o, const struct sgxpbe *p)
 {
+	if (core.sgx530) {
+		/* r0 the pitch, r4-r7 the PBE words; emitpix1 (w0 b26) with words 0-1, then
+		 * emitpix2 with words 2-3 and the sideband. The render needs emitpix1 first, and a
+		 * transfer of more than one tile stalls without it (docs/log 2026-11-29). */
+		limm(o, 0, p->pitch);
+		for (uint32_t r = 0; r < 4; r++)
+			limm(o + 2 + 2 * r, 4 + r, p->w[r]);
+		o[10] = 0x04210280, o[11] = 0xfb200000;	/* emit.t0 r4, r5, r0 [f3_20 imm=16] */
+		o[12] = (p->side & 0x3f) << 22 | 0x00218380;	/* emit.t0 r6, r7, r0 [end f3_20 side] */
+		o[13] = 0xfb240000 | (p->side & 0x3000) << 10 | (p->side >> 3 & 0x1f8);
+		return;
+	}
 	o[0] = 0x00000000, o[1] = 0xfa440700;	/* phas.i #0, #0 */
 	for (uint32_t r = 0; r < 4; r++)
 		limm(o + 2 + 2 * r, r, p->w[r]);
@@ -194,7 +213,7 @@ void sgxtex_blit_command(uint32_t *c, const struct sgxtex_blit_ctx *x, uint32_t 
 	c[8] = 0x88;
 	c[9] = x->pds_event & ~0xfu;		/* the pixel-event program and its data rows */
 	c[10] = SGXTEX_EVENT_ROWS;
-	c[11] = 1;
+	c[11] = core.sgx530 ? 0x4ffe : 1;	/* 0xa64: the SGX530's end of tile needs attribute size 2 */
 	c[12] = 0;				/* first tile */
 	c[13] = (((w + (1u << core.tile_w_log2) - 1) >> core.tile_w_log2) - 1) << 16 |
 		(((h + 15) >> 4) - 1);	/* last tile */
@@ -206,7 +225,9 @@ void sgxtex_blit_bg(uint32_t *b, const struct sgxtex_blit_ctx *x, uint32_t w, ui
 {
 	memset(b, 0, SGXTEX_BLIT_BG_WORDS * 4);
 	b[0] = sgxtex_pds_rows(1) << 26 | (x->pds_secondary - PDS_BASE) >> 4;
-	b[1] = 0x00030001;
+	/* the pixel control word; the SGX530 needs a PDS task size (b25-29, 8 blocks) or its
+	 * 3D stalls (docs/log 2026-11-29) */
+	b[1] = core.sgx530 ? 0x10030001 : 0x00030001;
 	b[2] = sgxtex_pds_rows(3) << 26 | (x->pds_primary - PDS_BASE) >> 4;
 	b[5] = b[8] = 0x3f800000;
 	b[10] = 0x202;
@@ -330,6 +351,10 @@ int sgxtex_blit_build_rect(struct sgxtex_blit *b, const struct sgxtex_blit_ctx *
 	sgxpbe_words(&p, dst->w, dst->h, tw ? dst->w : dst->pitch, dst->addr, dst->pbefmt, tw, 0);
 	p.w[0] = dr->y << 16 | dr->x;
 	p.w[1] = y1 << 16 | x1;
+	if (core.sgx530) {	/* the SGX530's 12-bit fields, as its extent [G for the minimum] */
+		p.w[0] = dr->y << 12 | dr->x;
+		p.w[1] = y1 << 12 | x1;
+	}
 	sgxpbe_eot_program(b->eot, &p);
 	return 0;
 }
@@ -417,7 +442,8 @@ void sgxtex_xctx_secondary(uint32_t *p, uint32_t nop_use)
  */
 void sgxtex_xctx_pixel_event(uint32_t *p, uint32_t eot_use, uint32_t emit_use)
 {
-	const uint32_t eot = sgxtex_doutu(eot_use, 4), emit = sgxtex_doutu(emit_use, 4);
+	/* the SGX530's end-of-tile program uses r0-r7 */
+	const uint32_t eot = sgxtex_doutu(eot_use, core.sgx530 ? 8 : 4), emit = sgxtex_doutu(emit_use, 4);
 	/* rows of DS0 DS0 DS1 DS1 */
 	uint32_t data[4 * SGXTEX_EVENT_ROWS] = {
 		eot, 0x00800000, eot, 0,		/* ds0[0..1] ptoff; ds1[0] eot w0, ds1[1] DOUTA's control */
@@ -458,7 +484,7 @@ void sgxtex_xctx_pixel_event(uint32_t *p, uint32_t eot_use, uint32_t emit_use)
 
 	/* The SGX535's end-of-tile word (img-sgx, L): b28, the tile from in0 << 11, in1 b2 at b27;
 	 * no emit task (ds1[4], ds1[5] = 0: in1 b2/b8 launch nothing); ptoff runs emit_use */
-	if (core.pe_tile535) {
+	if (core.pe_tile535 || core.sgx530) {
 		data[0] = emit;
 		data[8] = 0x07f7f800;
 		data[9] = 0x08000000;

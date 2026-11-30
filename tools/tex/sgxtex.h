@@ -81,6 +81,7 @@ uint32_t sgxtex_t0_stride(uint32_t pitch);
 struct sgxpbe {
 	uint32_t w[4];	/* clip min, clip max, stride, address */
 	uint32_t side;	/* sideband: format | flags */
+	uint32_t pitch;	/* SGX530: the emits' third operand, pitch in pixels / 2 - 1 */
 };
 
 /* w x h at addr, pitch in pixels; twiddled for a power-of-two texture target */
@@ -248,6 +249,7 @@ struct sgxtex_core {
 	int pds_8word;			/* PDS data in 8-word blocks, not 2-dword rows */
 	uint32_t tile_w_log2;		/* tile width: 32 on the SGX545, 16 on the SGX530 */
 	int pe_tile535;			/* bring-up: the end-of-tile task's tile word in the SGX535's form */
+	int sgx530;			/* the SGX530's transfer: PBE words, end-of-tile program, tile word, 0xa64 */
 	uint32_t pe_tile[5];		/* bring-up: in0 shift, mask, in1 shift, mask, constant (all 0: off) */
 	uint32_t pe_ptoff_mask;		/* bring-up: in1 bits that run the ptoff task (0: the default, b3) */
 	uint32_t pe_dma[2];		/* bring-up: end of tile DMAs these (address, control) into pa, not DOUTA */

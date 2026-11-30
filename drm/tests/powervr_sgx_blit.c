@@ -236,6 +236,7 @@ static struct buf evb;
 static uint32_t CLEAR_COLOUR = 0xff00ff00u;
 static uint32_t clear_shader[4096] = { 0x00000000, 0xfa440700, 0x0000ff00, 0xfc27f181 };
 static uint32_t clear_words = 4;
+static int clear_user;	/* -S given: the clear shader as given, on any core */
 /* a clear shader past its slot (to 0x200) gets a code object of its own */
 static struct buf clear_bo;
 /* -P i=v (bring-up): PBE word i (0-3, 4 the sideband) is v in the end-of-tile program */
@@ -341,7 +342,7 @@ static void programs(void)
 	put(&usse, emit, sgxtex_emit_shader, 6);
 	if (eot_nop > 1)
 		put(&usse, emit, (const uint32_t[6]){ 0, 0xfa440700, 0, 0xf8040140 }, 6);
-	if (pe_tile535)		/* the SGX535's ptoff task, `ptoff [end]`, in the unused emit slot */
+	if (pe_tile535 || core_cfg.sgx530)	/* the SGX535's ptoff task, `ptoff [end]`, in the unused emit slot */
 		put(&usse, emit, (const uint32_t[2]){ 0, 0xf8348000 }, 2);
 	put(&usse, nop, sgxtex_nop_shader, 4);
 	if (obj_words) {
@@ -351,6 +352,8 @@ static void programs(void)
 		upload(&objb, obj_use, obj_words * 4);
 	}
 	put(&usse, X.copy_use, sgxtex_copy_shader, 4);
+	if (core_cfg.sgx530)	/* mov r0, pa0: the SGX530 reads o0 as an address */
+		put(&usse, X.copy_use + 12, (const uint32_t[1]){ sgxtex_copy_shader[3] & ~1u }, 1);
 	if (clear_words * 4 > 0x200 - clear_off) {
 		clear_bo = bo(DRM_POWERVR_SGX_HEAP_USSE_PIXEL, clear_bo_off + clear_words * 4);
 		clear_use = clear_bo.va + clear_bo_off;
@@ -646,6 +649,7 @@ static void set_core(const struct drm_powervr_sgx_heap *use)
 	if (gi.core_id >> 16 == 0x0112) {
 		c.pds_8word = 1;
 		c.tile_w_log2 = 4;
+		c.sgx530 = 1;
 	}
 	c.pe_tile535 = pe_tile535;
 	memcpy(c.pe_tile, pe_tile, sizeof(pe_tile));
@@ -719,6 +723,7 @@ int main(int argc, char **argv)
 		case 'Z': event_at_0 = 1; break;
 		case 'S': /* (bring-up) the clear shader as hex words, low word first, or @file of them (whitespace-separated) */
 			clear_words = 0;
+			clear_user = 1;
 			if (*optarg == '@') {
 				FILE *f = fopen(optarg + 1, "r");
 				unsigned int v;
@@ -843,6 +848,10 @@ int main(int argc, char **argv)
 		die("CREATE_CONTEXT", e);
 	ctx = cc.handle;
 	syncobj = sc.handle;
+	/* The SGX530 reads a pixel task's o0 as an address (requestor b1); r0 reaches the tile
+	 * too, so the built-in clears write r0 there (docs/porting/cores/sgx530.md). */
+	if (core_cfg.sgx530 && !clear_user)
+		clear_shader[3] &= ~1u;
 	programs();
 	if (pbe_ptr)
 		pbeblk = bo(DRM_POWERVR_SGX_HEAP_GENERAL, 0x1000);
