@@ -355,8 +355,11 @@ static void sgx530_use_reset(struct pvrsgx_device *sdev)
 	if (!idle)
 		return;
 	for (int i = 0; sgx_rd(sdev, cr->clkgatestatus) & busy; i++) {
-		if (i == 50)
+		if (i == 50) {
+			drm_dbg_ratelimited(&sdev->base, "SGX530 USE reset skipped: clocks 0x%08x\n",
+					    sgx_rd(sdev, cr->clkgatestatus));
 			return;
+		}
 		usleep_range(20, 40);
 	}
 	sgx_wr(sdev, SGX_CR_SOFT_RESET, BIT(4));
