@@ -1,6 +1,7 @@
 # SGX530: a host-tiled render path (design, not implemented)
 
-**Status: a proposal for Joseph to decide on. Nothing here is built.** It describes a 3D
+**Status: decided, not built. Joseph chose to wait for the TA (2026-11-30).** This stays the
+design on record in case the TA can't be made to run. It describes a 3D
 path for the SGX530 that uses no TA. The CPU writes the parameter buffer (region headers,
 control streams, object blocks), and the GPU's ISP, TSP, USSE and PBE rasterize and shade it.
 The TA on this core is still blocked ([sgx530.md](sgx530.md), "The TA stream"). This path
@@ -175,8 +176,11 @@ Known gaps, each a short board test or an observation-only stock capture:
 
 ## The decision
 
-Joseph's call:
-- **Build option A** (CPU vertex shading via Gallium's draw module, the host-tiled winsys
+**Wait for the TA** (Joseph, 2026-11-30). The host-tiled path isn't built. Work goes to the
+SGX530's TA.
+
+The options were:
+- **build option A** (CPU vertex shading via Gallium's draw module, the host-tiled winsys
   backend, the SGX530 transfer extension) behind an SGX530-only switch;
 - **or wait for the TA.**
 
