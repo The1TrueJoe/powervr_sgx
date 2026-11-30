@@ -5,6 +5,8 @@
  * The PDS programs that enter the microkernel, assembled at load.
  */
 
+#include <linux/moduleparam.h>
+
 #include "pvrsgx_fw.h"
 #include "pvrsgx_pds.h"
 #include "pvrsgx_pds_interleave.h"
@@ -74,6 +76,12 @@ struct pvrsgx_pds pvrsgx_pds_prog(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf
 	return (struct pvrsgx_pds){ sdev->fw.cpu[b], data, 0 };
 }
 
+/* Bring-up probe (SGX530, edm_init): the EDM launch's three DOUTU words (0 = the default). */
+static unsigned int probe_edm_doutu[3];
+static int probe_edm_doutu_n;
+module_param_array(probe_edm_doutu, uint, &probe_edm_doutu_n, 0444);
+MODULE_PARM_DESC(probe_edm_doutu, "Bring-up (SGX530, edm_init): EDM launch DOUTU words 0-2, 0 keeps the default (default none)");
+
 /* Start the microkernel at offset e: DOUTU with word 1 = 2. */
 void pvrsgx_pds_entry(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf b, u32 e)
 {
@@ -99,6 +107,12 @@ void pvrsgx_pds_entry(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf b, u32 e)
 		p.w[pvrsgx_pds_ds_word(PDS_D0(0), 0)] = 0x0020000f;
 		p.w[pvrsgx_pds_ds_word(PDS_D0(1), 0)] = 0x04000000;
 		p.w[pvrsgx_pds_ds_word(PDS_D1(0), 0)] = 0x00000001;
+		for (int i = 0; sdev->family->core == 530 && i < probe_edm_doutu_n; i++) {
+			static const unsigned int r[3] = { PDS_D0(0), PDS_D0(1), PDS_D1(0) };
+
+			if (probe_edm_doutu[i])
+				p.w[pvrsgx_pds_ds_word(r[i], 0)] = probe_edm_doutu[i];
+		}
 		pvrsgx_pds_movs(&p, PDS_DOUTU, PDS_D0(0), PDS_D0(1), PDS_D1(0), PDS_D0(0));
 		pvrsgx_pds_halt(&p);
 		return;
