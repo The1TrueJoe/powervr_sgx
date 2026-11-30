@@ -120,3 +120,56 @@ Those changes stay out of this PR until it works:
 - DOUTI 0x0c00f900;
 - TEXDEP;
 - DOUTU word 1 without punch-through.
+
+## 02:00 UTC: what the b1 read isn't (C)
+
+With the o0 clear (4096/4096 right), the job still faults at the colour's address (requestor b1).
+After it:
+- `EVENT_STATUS` b18 (end of render) is pending and unhandled;
+- the driver has reset once.
+
+These don't move it:
+- `USE_LD_REDIRECT` (0xa04) at a mapped address;
+- `USE_CTRL`'s REGBOUND_ZERO;
+- `EVENT_OTHER_PDS_INFO`'s OBUFFER_REQD, written by the microkernel before the kick (it reads back
+  unchanged, so this one is inconclusive);
+- **the microkernel's temporaries from `phas.i`**: its entry is `phas.i #0, #0`, and `#8` (32
+  temporaries) changes nothing.
+
+With the colour's page mapped, the job completes normally. In earlier runs, the stray words in
+partition-0 tiles were that page's contents. So on this core a partition-0 tile's pixels are
+read from memory at an address taken from o0. Whether the stock stack ever does that, or what
+allocates that partition, is the next question.
+
+## 03:00 UTC: one cause for the strays and the fault (C)
+
+Partition 0's stale words include 0x0f003000, 0x0f003100 and 0x0f002000. Those are the
+microkernel's control-block base (r17) and its neighbours: **the microkernel's temporaries
+and pixel output partition 0 are the same storage.** Two symptoms follow from it:
+- with an r0 shader, the microkernel's register values are what the PBE writes for
+  partition 0;
+- with an o0 shader, the pixels overwrite the microkernel's registers. `k_transfer` kept
+  loading through r17/r1 after it started the 3D (the CCB advance and the idle check), so
+  those loads read the colour as an address. That's the b1 fault.
+
+**The fix ([#113](https://github.com/The1TrueJoe/powervr_sgx/pull/113), the SGX530's
+microkernel):** advance the CCB first, start the 3D last, end the task. With the clear as
+`limm o0, #c [skipinv end]` (now the blit's SGX530 default), plain `powervr_sgx_blit -c`:
+
+| microkernel | 8 runs |
+|---|---|
+| the branch's | o0: a fault on every run |
+| kick last | **7 runs 4096/4096**, no fault; 1 stall after 2 tiles |
+
+Other microkernel tasks can still touch partition 0 now and then: 2 of another 8 runs had
+8-9 stray words in partition-0 tiles.
+
+The clear's `phas` and `skipinv` matter: `phas` + `limm o0` without `skipinv` gave 3 of 6
+exact, plus one stall and one fault.
+
+These don't change the remaining stall, at the point where the ISP and TSP are still clocked:
+- the end-of-tile program from pa via DMA (img-sgx's SGX535 form);
+- 4 or 8 temporaries for the end-of-tile task;
+- `CACHE_CTRL` partitions.
+
+The SGX530's built-in clear and copy go back to o0; the r0 variants are dropped.
