@@ -197,6 +197,8 @@ void sgxpbe_eot_program(uint32_t *o, const struct sgxpbe *p)
 }
 
 const uint32_t sgxtex_copy_shader[4] = { 0x00000000, 0xfa440700, 0xa0000000, 0x28851001 };
+/* or o0, pa0, pa0 [skipinv end]: the SGX530's copy (mov hangs there, C) */
+const uint32_t sgxtex_copy_shader_530[2] = { 0xa0000000, 0x50841009 };
 
 void sgxtex_blit_command(uint32_t *c, const struct sgxtex_blit_ctx *x, uint32_t w, uint32_t h)
 {
@@ -236,6 +238,18 @@ void sgxtex_blit_bg(uint32_t *b, const struct sgxtex_blit_ctx *x, uint32_t w, ui
 	b[18] = ((w + 0x1000) * 0x100) << 8 | 0x10;
 	b[20] = (h + 0x1000) * 0x100;
 	b[21] = 0x1000;
+	if (core.sgx530) {
+		/* The background as an object, as the stock render has it (O): the (u, v)
+		 * of words 3-8 stay; then 2, 0 and three vertices of x << 16 | y in 16ths of
+		 * a pixel from 0x4000, each with depth 1.0 (C: the copy is transposed with x
+		 * low) */
+		memset(b + 9, 0, (SGXTEX_BLIT_BG_WORDS - 9) * 4);
+		b[9] = 2;
+		b[11] = 0x40004000;
+		b[13] = (0x4000 + 16 * w) << 16 | 0x4000;
+		b[15] = 0x40000000 | (0x4000 + 16 * h);
+		b[12] = b[14] = b[16] = 0x3f800000;
+	}
 }
 
 void sgxtex_blit_pixel_program(uint32_t *p, const struct sgxtex_blit_ctx *x, uint32_t src, uint32_t w,
@@ -276,6 +290,21 @@ void sgxtex_blit_source(uint32_t tex[4], const struct sgxtex_surface *src, int f
 	tex[1] = sgxtex_t1(src->t1fmt, src->layout, src->w, src->h);
 	tex[2] = src->addr;
 	tex[3] = 0xa0800000;
+	if (core.sgx530) {
+		/* The SGX535's texture words (img-sgx, L): no stride field (a linear
+		 * surface's rows are its width rounded up to 32); type 3 is the linear
+		 * form, type 0 the twiddled one with log2 sizes */
+		uint32_t lw = 0, lh = 0;
+
+		while ((1u << lw) < src->w)
+			lw++;
+		while ((1u << lh) < src->h)
+			lh++;
+		tex[0] = 0x001e0090 | (filter == SGXTEX_FILTER_LINEAR ? 0x1400 : 0);
+		tex[1] = src->layout == SGXTEX_LAYOUT_TWIDDLED ?
+			 (src->t1fmt & 0x1f) << 24 | lw << 16 | lh :
+			 3u << 29 | (src->t1fmt & 0x1f) << 24 | (src->w - 1) << 12 | (src->h - 1);
+	}
 }
 
 void sgxtex_clear_pixel_program(uint32_t *p, uint32_t use_addr)
@@ -301,6 +330,25 @@ static void pixel_program_tex(uint32_t *p, const struct sgxtex_blit_ctx *x, cons
 	p[8] = tex[0];
 	p[9] = tex[1];
 	memcpy(p + 12, code, sizeof code);
+	if (core.sgx530) {
+		/*
+		 * The SGX535's primary program (img-sgx, L): DOUTU ds0[0], ds0[1], ds1[0];
+		 * DOUTI ds1[1] with the texture words ds0[2], ds0[3]; DOUTT of those and the
+		 * address ds1[2]. DOUTU waits on the texture (w0 b20); the DOUTI word samples
+		 * coordinate set 0 (2D, gouraud, the last issue) and sends nothing to the USE.
+		 */
+		static const uint32_t code530[4] = { 0x07000345, 0x070418a2, 0x07042364, 0xaf000000 };
+		uint32_t w0 = p[0] | 1u << 20;
+
+		memset(p, 0, SGXTEX_BLIT_PDS_WORDS * 4);
+		p[0] = w0;
+		p[1] = 0x00000004;
+		p[3] = 0x0c00f900;
+		p[4] = tex[0];
+		p[5] = tex[1];
+		p[6] = tex[2];
+		memcpy(p + 12, code530, sizeof code530);
+	}
 }
 
 void sgxtex_blit_build(struct sgxtex_blit *b, const struct sgxtex_blit_ctx *c, const struct sgxtex_surface *src,
