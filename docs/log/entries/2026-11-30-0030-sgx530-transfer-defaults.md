@@ -278,6 +278,7 @@ plain `-c` runs each:
 The driver now sends 0x06c00000 on the SGX530, which gives 0x06e08200 with the init's 0x208200.
 That value with 4 vertex partitions (0x08ff8200 and the others above) also had occasional
 faults at the colour's page after a complete image. 3 vertex partitions had none in its 10.
+Each run was the first transfer after a module load: later transfers hang (2026-11-30-0500).
 
 ## `DMS_CTRL` b27 during the TA (C)
 

@@ -108,6 +108,7 @@ struct sgxtex_blit_ctx {
 
 /* the copy shader, 4 words */
 extern const uint32_t sgxtex_copy_shader[4];
+extern const uint32_t sgxtex_copy_shader_530[2];
 
 /* the transfer command's client words 0-15 (at the CCB offset of the command; shared part at +0xac) */
 void sgxtex_blit_command(uint32_t *cmd, const struct sgxtex_blit_ctx *c, uint32_t w, uint32_t h);

@@ -7,13 +7,14 @@
  * memory, and one SUBMIT_JOBS transfer job with a CMD_TRANSFER stream runs each
  * blit (docs/TEX.md 3 and 10). Every destination byte is checked.
  *
- *   powervr_sgx_blit [-v] [-n rounds] [-T] [-2] [-c] [-p bytes]
+ *   powervr_sgx_blit [-v] [-n rounds] [-T] [-2] [-c] [-C] [-p bytes]
  *
  * -T puts the sampled source in the texture heap instead of the general heap.
  * -2 first runs one round in a process of its own, to its exit, then the rounds
  * in a new one: the second client's programs sit at the first's addresses, so
  * the GPU's caches must not keep the first's (released-context invalidate).
- * -c runs only the clear. -p puts that many bytes of general heap before the
+ * -c runs only the clear, -C only the copy (one transfer a round: on the SGX530 only
+ * the first transfer after the module loads runs, docs/log 2026-11-30). -p puts that many bytes of general heap before the
  * clear and copy destination, to see where a misplaced write moves.
  *
  * Bring-up flags for a new core (docs/porting/first-output.md), each off by default:
@@ -352,7 +353,10 @@ static void programs(void)
 		put(&objb, obj_use, obj_shader, obj_words);
 		upload(&objb, obj_use, obj_words * 4);
 	}
-	put(&usse, X.copy_use, sgxtex_copy_shader, 4);
+	if (core_cfg.sgx530)
+		put(&usse, X.copy_use, sgxtex_copy_shader_530, 2);
+	else
+		put(&usse, X.copy_use, sgxtex_copy_shader, 4);
 	if (clear_words * 4 > 0x200 - clear_off) {
 		clear_bo = bo(DRM_POWERVR_SGX_HEAP_USSE_PIXEL, clear_bo_off + clear_words * 4);
 		clear_use = clear_bo.va + clear_bo_off;
@@ -708,16 +712,17 @@ int main(int argc, char **argv)
 					SGXPBE_FMT_BGRA8888 };
 	struct sgxtex_surface s_copy = s_src, s_tw = s_src, s_lin = s_src, s_mip = s_src, s_clr;
 	unsigned rounds = 1;
-	int opt, e, bad = 0, two = 0, clear_only = 0;
+	int opt, e, bad = 0, two = 0, clear_only = 0, copy_only = 0;
 	uint32_t pad = 0;
 
-	while ((opt = getopt(argc, argv, "vn:T2cp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:o:L")) != -1) {
+	while ((opt = getopt(argc, argv, "vn:T2cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:o:L")) != -1) {
 		switch (opt) {
 		case 'v': verbose = 1; break;
 		case 'T': src_heap = DRM_POWERVR_SGX_HEAP_TEXTURE; break;
 		case 'n': rounds = (unsigned)strtoul(optarg, NULL, 0); break;
 		case '2': two = 1; break;
 		case 'c': clear_only = 1; break;
+		case 'C': copy_only = 1; break;
 		case 'E': eot_nop++; break;
 		case 'Z': event_at_0 = 1; break;
 		case 'S': /* (bring-up) the clear shader as hex words, low word first, or @file of them (whitespace-separated) */
@@ -811,7 +816,7 @@ int main(int argc, char **argv)
 		case 'B': bg_pad = (uint32_t)strtoul(optarg, NULL, 0); break;
 		case 'p': pad = (uint32_t)strtoul(optarg, NULL, 0); break;
 		default:
-			fprintf(stderr, "usage: powervr_sgx_blit [-v] [-n rounds] [-T] [-2] [-c] [-p bytes]\n");
+			fprintf(stderr, "usage: powervr_sgx_blit [-v] [-n rounds] [-T] [-2] [-c] [-C] [-p bytes]\n");
 			return 2;
 		}
 	}
@@ -895,8 +900,10 @@ int main(int argc, char **argv)
 					((uint32_t *)sb.cpu)[y * 64 + x] = prefill;
 		s_clr = s_copy;
 		s_clr.w = s_clr.h = clear_w;
-		e = clear(&s_clr);
-		bad |= check("clear", e, &sb, clear_w, clear_w, 64, clear_colour);
+		if (!copy_only) {
+			e = clear(&s_clr);
+			bad |= check("clear", e, &sb, clear_w, clear_w, 64, clear_colour);
+		}
 		if (clear_only)
 			continue;
 		memset(sb.cpu, 0, 64 * 64 * 4);
@@ -905,6 +912,8 @@ int main(int argc, char **argv)
 		memset(mip.cpu, 0, 32 * 32 * 4);
 		e = blit(&s_src, &s_copy, SGXTEX_FILTER_NEAREST);
 		bad |= check("copy", e, &sb, 64, 64, 64, pattern);
+		if (copy_only)
+			continue;
 		e = blit(&s_src, &s_tw, SGXTEX_FILTER_NEAREST);
 		e |= blit(&s_tw, &s_lin, SGXTEX_FILTER_NEAREST);
 		bad |= check("down", e, &lin, 64, 64, sgxtex_pitch(64), pattern);
