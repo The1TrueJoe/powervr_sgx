@@ -4,6 +4,7 @@
 #include <drm/drm_debugfs.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
+#include <drm/drm_mm.h>
 #include <drm/drm_print.h>
 
 #include <linux/debugfs.h>
@@ -19,6 +20,7 @@
 #include "pvrsgx_device.h"
 #include "pvrsgx_dump.h"
 #include "pvrsgx_fw.h"
+#include "pvrsgx_kobj.h"
 #include "pvrsgx_render.h"
 #include "pvrsgx_regs.h"
 
@@ -163,11 +165,54 @@ static int inval_probe_show(struct seq_file *m, void *unused)
 	return 0;
 }
 
+/*
+ * Bring-up (wip only): the kernel's own GPU memory, raw, for before/after diffs. Records of
+ * "KOBJ" tag dev_addr bytes, then the bytes: the firmware's data, code and PD-table buffers
+ * (tags 100-102), then every live kernel object by range (tag = range), each capped at 64 KiB.
+ * Memory only, never the registers.
+ */
+static void kmem_rec(struct seq_file *m, u32 tag, u32 addr, const void *p, u32 n)
+{
+	u32 h[4] = { 0x4a424f4b, tag, addr, n };
+
+	seq_write(m, h, sizeof(h));
+	seq_write(m, p, n);
+}
+
+static int kmem_show(struct seq_file *m, void *unused)
+{
+	struct drm_debugfs_entry *entry = m->private;
+	struct pvrsgx_device *sdev = to_pvrsgx_device(entry->dev);
+	const struct pvrsgx_kmem *fw[] = { &sdev->fw.data, &sdev->fw.code, &sdev->fw.pdtable };
+	struct drm_mm_node *node;
+	int idx;
+
+	if (!drm_dev_enter(entry->dev, &idx))
+		return -ENODEV;
+	for (int i = 0; i < ARRAY_SIZE(fw); i++)
+		if (fw[i]->cpu)
+			kmem_rec(m, 100 + i, fw[i]->dev_addr, fw[i]->cpu, fw[i]->size);
+	mutex_lock(&sdev->kobj_lock);
+	for (int r = 0; r < PVRSGX_KRANGE_COUNT; r++) {
+		drm_mm_for_each_node(node, &sdev->krange[r]) {
+			struct pvrsgx_kobj *o = container_of(node, struct pvrsgx_kobj, node);
+
+			if (o->km.cpu)
+				kmem_rec(m, r, o->km.dev_addr, o->km.cpu,
+					 min_t(u32, o->km.size, SZ_64K));
+		}
+	}
+	mutex_unlock(&sdev->kobj_lock);
+	drm_dev_exit(idx);
+	return 0;
+}
+
 static const struct drm_debugfs_info pvrsgx_debugfs_list[] = {
 	{ "status", status_show, 0 },
 	{ "ctlblk", ctlblk_show, 0 },
 	{ "render", render_show, 0 },
 	{ "inval_probe", inval_probe_show, 0 },
+	{ "kmem", kmem_show, 0 },
 };
 
 void pvrsgx_debugfs_init(struct drm_minor *minor)
