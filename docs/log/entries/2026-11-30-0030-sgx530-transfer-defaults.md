@@ -258,3 +258,55 @@ So the end-of-tile task's resources move the stall, but not monotonically, and t
 batch variation is large: 7 of 8 exact earlier against 6 of 12 here. The two-tile point fits
 the third tile being the first to wait on a partition the first two tiles' end-of-tile tasks
 should have freed. Open.
+
+## The stall was the pixel partitions (C)
+
+`k_transfer` ORs the transfer command's 3D field into `DMS_CTRL` b22-26. The driver sent the
+SGX545's 0x07c00000, so the SGX530 ran its transfers with **7 pixel partitions** (and 3
+vertex). The kick-last microkernel with 0xa74 written after the transfer setup (scratch), 10
+plain `-c` runs each:
+
+| 0xa74 | pixel partitions | stalls | runs |
+|---|---|---|---|
+| ours, 0x07e08200 | 7 | about 1 in 2 to 1 in 8 | many |
+| 0x09bf8200 (the stock render's) | 6 | 2 | 10 |
+| 0x093f8200 | 4 | 0 | 10 |
+| 0x08ff8200 | 3 | 0 | 20 |
+| 0x08bf8200 | 2 | 0 | 10 |
+| **0x06e08200** (3 vertex, 3 pixel) | 3 | **0, and 10/10 pixel-exact with no fault** | 10 |
+
+The driver now sends 0x06c00000 on the SGX530, which gives 0x06e08200 with the init's 0x208200.
+That value with 4 vertex partitions (0x08ff8200 and the others above) also had occasional
+faults at the colour's page after a complete image. 3 vertex partitions had none in its 10.
+
+## `DMS_CTRL` b27 during the TA (C)
+
+The microkernel's `CR_PWRLOG` snapshot shows 0xa74 = 0x083f8200 (4 vertex partitions) at the TA
+kick. It reads 0x003f8200 at the hang: **b27 is cleared while the TA runs**, with the
+microkernel quiet. 2 and 3 vertex partitions are kept. With 4 in place at the start, the TA
+still hangs. So the missing b27 is a symptom, not the cause.
+
+## The copy (C)
+
+- With the clear's `limm o0` shader in the copy's place, the copy job completes.
+- With `mov o0, pa0`, it hangs, even with no DOUTI/DOUTT at all.
+
+So on the SGX530 a pixel task that reads pa0 waits for primary-attribute data, and a texture
+issue's result never arrives there. The SGX535 texture words (img-sgx), TEXDEP, the SGX535
+DOUTI and no `phas` don't change that. That's the TAG and iterator side, not yet brought up on
+this core.
+
+**With the driver change on CI-built modules and the plain sgx530 microkernel (#113):** 0xa74
+reads 0x06e08200, and plain `powervr_sgx_blit -c` is 10 of 10 with no stall and no fault: 8
+pixel-exact, 2 with 7-8 stray words in partition-0 tiles (the residual microkernel overlap).
+
+## `mov` hangs on the SGX530 (C)
+
+- A pixel task's `mov o0, pa0` hangs the transfer, with or without a texture issue.
+- `or o0, pa0, pa0 [skipinv end]` in its place completes.
+- `mov o0, r1` timed out the same way in the clear tests.
+
+The SGX535's own fragment program uses `sop2`, not `mov`. The TA's state task copies its
+words with `mov o0, pa0`, but replacing that with `or` (the patch confirmed by an `emit.t3`
+control) doesn't unblock the TA. The copy, with `or` and the texture on, still times out:
+the texture issue's result never arrives.
