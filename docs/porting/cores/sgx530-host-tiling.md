@@ -172,10 +172,12 @@ Known gaps, each a short board test or an observation-only stock capture:
   [2026-12-01-1600](../../log/entries/2026-12-01-1600-sgx530-host-tiling-extension-colour.md)):
   the iterator word, DOUTU's wait bit, and a pixel size of 2. Texture coordinates sample exactly
   once the TSP record layout is right (word 0, the colour if b6 of the format, then u and v).
-  A textured quad of two triangles is exact and reliable (9 of 9). Frames with a source partly hidden in a tile stalled until host-tiled transfers set
-  `ISP_IPFMISC`'s pass start to 15, as the stock's renders do (C,
+  A textured quad of two triangles is exact and reliable (9 of 9). Frames with a source partly hidden in a tile stalled about a third of the time. Setting
+  `ISP_IPFMISC`'s pass start to 15 for host-tiled transfers, as the stock's renders do, brings
+  that to about 1 in 24 (C,
   [2026-12-01-2100](../../log/entries/2026-12-01-2100-sgx530-host-tiling-pass-start.md)). Still open:
-  a textured object over the textured background stalls 2 of 5 (a real frame's clear is
+  that rare stall, an occasional wrong 4x2 block of texels, a textured object over the
+  textured background stalls 2 of 5 (a real frame's clear is
   untextured), and an empty stream hangs, so every tile's stream gets at least a zero-area
   object.
 - **Longer streams.** Solved (C): several entries per stream, and a link entry pair

@@ -1,4 +1,4 @@
-# SGX530: the host-tiled stall was the ISP's pass start
+# SGX530: the ISP's pass start, most of the host-tiled stall
 
 **2026-12-01, the OMAP3630 test board, RAM only. Released clean.** It follows
 [2026-12-01-1900](2026-12-01-1900-sgx530-host-tiling-stall.md).
@@ -25,8 +25,20 @@ In host-tiled transfers through `probe_xfer` word 5:
 | the blit test (plain transfers) | exact | only tile 0 written | **exact** (it doesn't take this value) |
 
 Plain transfers need `PROCESSEMPTY`: without it a copy writes only its first tile. So
-host-tiled transfers now get 0x000f0100 and plain ones keep 0x100. A partly hidden source
-makes the ISP use a pass counter, and starting it at 0 stalls the pipe partway.
+host-tiled transfers now get 0x000f0100 and plain ones keep 0x100.
+
+**With the driver's own value** (modules from the change, no probes):
+
+| scene | result |
+|---|---|
+| untextured triangle | 7 of 8 finished, every finished run exact |
+| full-screen object + textured triangle | 5 of 5 exact |
+| textured triangle over the clear | 5 of 5 exact |
+| the textured quad | 3 of 3 finished; one run has 8 wrong pixels |
+| the blit test, 3 rounds | exact |
+
+Over every 0x000f0100 run so far, the untextured triangle stalled 1 time in 24, against
+about a third at 0x100. So most of the stall was the pass start, but not all of it.
 
 ## Pixel tasks per tile (C)
 
@@ -44,6 +56,12 @@ So the PDS issues no extra batches for a partly hidden source. The count follows
 
 ## Still open
 
+- **A rare stall** (1 in 24 on the untextured triangle). With the PDS task size equal to the USE
+  task's (0x08030001, img-sgx's rule, L), the untextured triangle finished 8 of 8. But then
+  the textured quad stalled 2 of 4 and sampled wrong in places, so it isn't a fix.
+- **Wrong texels in a 4x2 block**, now and then in textured frames: the quad's one bad run
+  sampled 6 texels to the right there. That looks like img-sgx's warning (L): a PDS task that
+  spans several USE tasks can read its texels before they land.
 - **The textured triangle over the textured background** (a blit-style frame) still stalls 2
   of 5 runs. A real frame's background is the clear, which is untextured, and that case is
   exact.
