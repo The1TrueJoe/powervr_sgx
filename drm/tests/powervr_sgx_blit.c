@@ -259,6 +259,10 @@ static int pbe_ptr;
 static int event_simple;
 static uint32_t event_w1;
 static struct buf pbeblk;
+/* SGX530: each blit's PBE words, DMA'd into its end-of-tile task (one 32-byte slot per program) */
+static struct buf pbeb;
+static int eot_dma;
+static uint32_t pbe_va;
 /* -W w2, -O bits (bring-up): the clear's DOUTU word 2, and bits ORed into its word 0 */
 static uint32_t clear_w2, clear_w0_or, clear_w1 = 4;
 /* -A off (bring-up): an inline clear shader at this offset in the code object (default 0x140) */
@@ -293,8 +297,12 @@ static void eot_place(void)
 	if (eot_next + 0x80 > usse.size)
 		die("out of code space", ENOSPC);
 	X.eot_use = usse.va + eot_next;
+	pbe_va = pbeb.va + eot_next / 0x80 * 32;
 	eot_next += 0x80;
-	sgxtex_xctx_pixel_event(ev, X.eot_use, emit);
+	if (eot_dma)
+		sgxtex_xctx_pixel_event_dma(ev, X.eot_use, emit, pbe_va);
+	else
+		sgxtex_xctx_pixel_event(ev, X.eot_use, emit);
 	if (event_simple) {
 		/* DOUTU ds0[0..1] (ds1[0] word 2), HALT, after the 4 data rows the command names */
 		memset(ev, 0, sizeof(ev));
@@ -502,6 +510,13 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		eot_words[2] = v & 0x1fffff;
 		eot_words[3] = 0xfca00000 | (v >> 21 & 0x1f) << 4 | (v >> 26) << 12 | 1;
 		memcpy(eot_words + 4, b.eot + 2, (SGXPBE_EOT_WORDS - 2) * 4);
+	}
+	if (eot_dma) {
+		uint32_t w[SGXPBE_DMA_WORDS];
+
+		sgxpbe_dma_words(w, &b.pbe);
+		put(&pbeb, pbe_va, w, SGXPBE_DMA_WORDS);
+		sgxpbe_eot_program_dma(b.eot, &b.pbe);
 	}
 	if (eot_nop) {
 		memset(b.eot, 0, sizeof(b.eot));
@@ -889,6 +904,10 @@ int main(int argc, char **argv)
 	lin = bo(DRM_POWERVR_SGX_HEAP_GENERAL, 64 * 64 * 4);
 	mip = bo(DRM_POWERVR_SGX_HEAP_GENERAL, 32 * 32 * 4);
 
+	eot_dma = core_cfg.sgx530 && !pe_dma_on && !pbe_ptr && !event_simple && !eot_nop &&
+		  !(pbe_set[0] | pbe_set[1] | pbe_set[2] | pbe_set[3] | pbe_set[4]);
+	if (eot_dma)		/* after the others, so their addresses don't move */
+		pbeb = bo(DRM_POWERVR_SGX_HEAP_GENERAL, 0x8000);
 	if (pe_dma_on) {	/* after the others, so their addresses don't move */
 		peblk = bo(DRM_POWERVR_SGX_HEAP_GENERAL, 0x1000);
 		put(&peblk, peblk.va, pe_words, 4);
