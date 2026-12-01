@@ -44,6 +44,5 @@ loses half a tile: one of the two emits writes nothing, as if part of pa0-pa4 ne
 - What's left (the rare stall, wrong texel blocks, and missing tail tiles with more partitions)
   points at how our end-of-tile task shares attribute and partition space with pixel tasks.
   The stock's settings only fit its own end-of-tile program.
-- Next, with the coordinator's OK for a data read: the stock render's pixel-event data segment
-  (data rows only, as in 2026-11-30's option (a)). It would show how the stock's end-of-tile
-  gets its PBE words, with an attribute size of 2.
+- Followed up in [2026-12-01-2355](2026-12-01-2355-sgx530-end-of-tile-attribute-stall.md): the
+  stock's pixel-event data and our old end-of-tile at attribute size 2.
