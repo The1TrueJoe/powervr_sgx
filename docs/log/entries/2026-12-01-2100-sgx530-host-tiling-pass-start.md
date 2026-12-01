@@ -56,7 +56,8 @@ So the PDS issues no extra batches for a partly hidden source. The count follows
 
 ## Still open
 
-- **A rare stall** (1 in 24 on the untextured triangle). With the PDS task size equal to the USE
+- **A rare stall** (1 in 24 on the untextured triangle; followed up in
+  [2026-12-01-2300](2026-12-01-2300-sgx530-host-tiling-partitions.md)). With the PDS task size equal to the USE
   task's (0x08030001, img-sgx's rule, L), the untextured triangle finished 8 of 8. But then
   the textured quad stalled 2 of 4 and sampled wrong in places, so it isn't a fix.
 - **Wrong texels in a 4x2 block**, now and then in textured frames: the quad's one bad run

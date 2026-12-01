@@ -49,6 +49,7 @@
  *   -o words   with -H, the object's own pixel shader (hex words, comma separated)
  *   -q n       with -H, n TSP words per vertex in the object (default 2), its vertex format 0x40 | n
  *   -x word    (SGX530) the textured primary program's DOUTI word
+ *   -e i=x,... (SGX530) bits x flipped in word i of the DMA end-of-tile program
  *   -u off     with -o, the object's shader at this offset (below 0x200) of the main shader buffer
  *   -z         with -o and a source, the object's program also samples it (ignored by its shader)
  *   -y word[:or[:first]]   with -o, its primary PDS program also issues a DOUTI with this
@@ -239,6 +240,9 @@ static int obj_iter_set, obj_iter_first;
 static int obj_dummy_tex;
 /* -u off (bring-up): the object's shader at this offset (< 0x200) of the main shader buffer */
 static uint32_t obj_in_usse;
+/* -e idx=xor,... (bring-up): bits flipped in end-of-tile program words after it is built */
+static uint32_t eot_xor[8][2];
+static int eot_nxor;
 static struct buf objb;
 /* -F val (bring-up): tile (0,0) of the clear's destination starts as val */
 static int prefill_set;
@@ -559,6 +563,8 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		sgxpbe_dma_words(w, &b.pbe);
 		put(&pbeb, pbe_va, w, SGXPBE_DMA_WORDS);
 		sgxpbe_eot_program_dma(b.eot, &b.pbe);
+		for (int i = 0; i < eot_nxor; i++)
+			b.eot[eot_xor[i][0]] ^= eot_xor[i][1];
 	}
 	if (eot_nop) {
 		memset(b.eot, 0, sizeof(b.eot));
@@ -778,7 +784,7 @@ int main(int argc, char **argv)
 	int opt, e, bad = 0, two = 0, clear_only = 0, copy_only = 0;
 	uint32_t pad = 0;
 
-	while ((opt = getopt(argc, argv, "vn:T2cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:")) != -1) {
+	while ((opt = getopt(argc, argv, "vn:T2cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:")) != -1) {
 		switch (opt) {
 		case 'v': verbose = 1; break;
 		case 'T': src_heap = DRM_POWERVR_SGX_HEAP_TEXTURE; break;
@@ -818,6 +824,16 @@ int main(int argc, char **argv)
 		case 'G': pe_tile535 = 1; break;
 		case 'L': hpb_all_tiles = 1; break;
 		case 'z': obj_dummy_tex = 1; break;
+		case 'e':
+			for (char *t = strtok(optarg, ","); t && eot_nxor < 8; t = strtok(NULL, ",")) {
+				char *eq = strchr(t, '=');
+
+				if (!eq || strtoul(t, NULL, 0) >= SGXPBE_EOT_WORDS)
+					continue;
+				eot_xor[eot_nxor][0] = strtoul(t, NULL, 0);
+				eot_xor[eot_nxor++][1] = strtoul(eq + 1, NULL, 0);
+			}
+			break;
 		case 'u': obj_in_usse = strtoul(optarg, NULL, 0); break;
 		case 'x': tex_douti = strtoul(optarg, NULL, 0); tex_douti_set = 1; break;
 		case 'q': hpb_tsp = strtoul(optarg, NULL, 0); break;
