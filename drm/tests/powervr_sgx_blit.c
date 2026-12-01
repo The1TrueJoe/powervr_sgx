@@ -41,7 +41,8 @@
  *   -j         the ptoff event runs the end-of-tile program too
  *   -Y         the clear as one job per tile
  *   -U bits    ORed into the end-of-tile task's DOUTU word 0
- *   -H         a host-written parameter buffer for tile (0,0) (addresses printed)
+ *   -H         a host-written parameter buffer for tile (0,0) (addresses printed), rendered
+ *              through the SGX530 transfer extension (render type 0)
  *   -I off     its region array entry's low bits
  *   -J off=val,...   words poked into it (byte offsets; from 0x3000, the background block)
  *   -L         with -H, a stream and region header for every tile of the 64x64 target
@@ -389,6 +390,10 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 {
 	struct sgxtex_blit b;
 	struct drm_powervr_sgx_cmd_transfer t = { .head.size = sizeof(t) };
+	struct drm_powervr_sgx_ext_sgx530_transfer ht = {
+		.base.name = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER,
+		.flags = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED,
+	};
 	struct drm_powervr_sgx_sync_op op = {
 		.handle = syncobj,
 		.flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_SIGNAL |
@@ -546,6 +551,10 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		t.last_tile_y = tile_range[3];
 	}
 	t.bg_depth_f32 = b.cmd[2];
+	if (host_pb) {		/* render type 0 over the host PB's region headers */
+		ht.region_headers_addr = hpb.va + 0x2640;
+		t.head.extensions = (uintptr_t)&ht;
+	}
 
 	xioctl(DRM_IOCTL_SYNCOBJ_RESET, &r);
 	if ((e = xioctl(DRM_IOCTL_POWERVR_SGX_SUBMIT_JOBS, &a)))

@@ -831,10 +831,12 @@ struct drm_powervr_sgx_ext {
 	__u64 next;
 };
 
-/* &struct drm_powervr_sgx_ext_sgx545_render, for sgx545 */
+/* &struct drm_powervr_sgx_ext_sgx545_render, for sgx545, sgx530 */
 #define DRM_POWERVR_SGX_EXT_SGX545_RENDER 1
-/* &struct drm_powervr_sgx_ext_sgx545_ta_kick, for sgx545 */
+/* &struct drm_powervr_sgx_ext_sgx545_ta_kick, for sgx545, sgx530 */
 #define DRM_POWERVR_SGX_EXT_SGX545_TA_KICK 2
+/* &struct drm_powervr_sgx_ext_sgx530_transfer, for sgx530 */
+#define DRM_POWERVR_SGX_EXT_SGX530_TRANSFER 3
 
 /**
  * struct drm_powervr_sgx_cmd_render - A render command
@@ -900,6 +902,8 @@ struct drm_powervr_sgx_cmd_ta_kick {
 
 /**
  * struct drm_powervr_sgx_cmd_transfer - A transfer command
+ *
+ * Extensions: &struct drm_powervr_sgx_ext_sgx530_transfer.
  */
 struct drm_powervr_sgx_cmd_transfer {
 	/** @head: The common head. */
@@ -933,7 +937,7 @@ struct drm_powervr_sgx_cmd_transfer {
 /**
  * struct drm_powervr_sgx_ext_sgx545_render - Extension %DRM_POWERVR_SGX_EXT_SGX545_RENDER
  *
- * For &struct drm_powervr_sgx_cmd_render, on sgx545.
+ * For &struct drm_powervr_sgx_cmd_render, on sgx545, sgx530.
  * Absent, its fields read as zero.
  */
 struct drm_powervr_sgx_ext_sgx545_render {
@@ -950,7 +954,7 @@ struct drm_powervr_sgx_ext_sgx545_render {
 /**
  * struct drm_powervr_sgx_ext_sgx545_ta_kick - Extension %DRM_POWERVR_SGX_EXT_SGX545_TA_KICK
  *
- * For &struct drm_powervr_sgx_cmd_ta_kick, on sgx545.
+ * For &struct drm_powervr_sgx_cmd_ta_kick, on sgx545, sgx530.
  * Absent, its fields read as zero.
  */
 struct drm_powervr_sgx_ext_sgx545_ta_kick {
@@ -964,7 +968,37 @@ struct drm_powervr_sgx_ext_sgx545_ta_kick {
 	__u32 _padding_14;
 };
 
+/**
+ * struct drm_powervr_sgx_ext_sgx530_transfer - Extension %DRM_POWERVR_SGX_EXT_SGX530_TRANSFER
+ *
+ * For &struct drm_powervr_sgx_cmd_transfer, on sgx530.
+ * Absent, its fields read as zero.
+ */
+struct drm_powervr_sgx_ext_sgx530_transfer {
+	/** @base: The common head. */
+	struct drm_powervr_sgx_ext base;
+
+	/** @flags: Bit 0: render region_headers_addr's tiles (render type 0). */
+	__u32 flags;
+
+	/** @_padding_14: Reserved. This field must be zero. */
+	__u32 _padding_14;
+
+	/**
+	 * @region_headers_addr: Region headers, 12 bytes per tile; nonzero
+	 * exactly when bit 0 is set.
+	 */
+	__u64 region_headers_addr;
+};
+
 /* END commands */
+
+/*
+ * &drm_powervr_sgx_ext_sgx530_transfer.flags: render type 0. The 3D walks the
+ * region headers at region_headers_addr (12 bytes per tile, the last with bits
+ * 31 and 28 set) and their control streams instead of the transfer's tiles.
+ */
+#define DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED _BITUL(0)
 
 /**
  * DOC: PowerVR SGX IOCTL SUBMIT_JOBS interface

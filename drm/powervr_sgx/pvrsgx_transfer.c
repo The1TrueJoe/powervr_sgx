@@ -139,6 +139,7 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 {
 	struct pvrsgx_transfer_ctx *x = job->ctx->transfer;
 	const struct drm_powervr_sgx_cmd_transfer *in = &job->transfer.xfer.base;
+	const struct drm_powervr_sgx_ext_sgx530_transfer *ht = &job->transfer.xfer.sgx530_transfer;
 	u32 woff = x->ccb_woff, base = (u32)in->bg_block_addr & 0xfff00000;
 	struct pvrsgx_fw_transfer_cmd *cmd = (void *)((u8 *)kobj_cpu(x->ccb) + woff);
 	u32 *done = kobj_cpu(x->done);
@@ -162,6 +163,12 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 	cmd->unk_38 = 0x80;
 	/* Never the client's. */
 	cmd->pds_exec_base = pvrsgx_heaps(job->ctx->sdev)->pds_pixel.base;
+	/* SGX530 host tiling: the CPU's region headers and streams, not the tile range. */
+	if (ht->flags & DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED) {
+		cmd->unk_04 = 0x300;
+		cmd->unk_0c = 0;
+		cmd->rgn_base = ht->region_headers_addr;
+	}
 	cmd->size = sizeof(*cmd);
 	cmd->flags = job->transfer.dst_twiddled ? PVRSGX_TRANSFER_DST_TWIDDLED : 0;
 	/*
