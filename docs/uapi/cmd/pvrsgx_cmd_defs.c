@@ -597,7 +597,8 @@ static const struct pvrsgx_cmd_field sgx530_sgx530_transfer_fields[] = {
 		.heap = PVRSGX_CMD_HEAP_CLIENT,
 		.align = 16,
 		.optional = true,
-		.extent = PVRSGX_CMD_EXTENT_BYTES,
+		.extent = PVRSGX_CMD_EXTENT_TILE_RANGE,
+		.extent_field = offsetof(struct pvrsgx_cmd_transfer_all, base.first_tile_x),
 		.extent_bytes = 12,
 	},
 	{

@@ -434,6 +434,20 @@ static void test_sgx530_transfer(void)
 	e.flags = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED;
 	e._padding_14 = 1;
 	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "nonzero padding");
+	e._padding_14 = 0;
+
+	/* the whole header array is mapped: 12 bytes a tile of the tile range */
+	t.last_tile_x = 22;
+	t.last_tile_y = 29;	/* 23 x 30 tiles, 8280 bytes */
+	e.region_headers_addr = 0x0f400000 - 8288;	/* 16-aligned, 8 bytes to spare */
+	EXPECT_EQ(submit_transfer(c530, &t), 0, "a header array inside its BO");
+	e.region_headers_addr += 16;
+	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "a header array that runs past its BO");
+	t.first_tile_x = 10;	/* 13 x 30 tiles: fits again */
+	EXPECT_EQ(submit_transfer(c530, &t), 0, "a narrower tile range");
+	t.first_tile_x = 23;
+	t.last_tile_x = 3;
+	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "an inverted tile range");
 }
 
 int main(void)

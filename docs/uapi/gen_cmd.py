@@ -30,10 +30,12 @@ CHECKS = {"none", "range", "mask", "addr"}
 TYPES = {"u32": ("__u32", 4), "s32": ("__s32", 4), "u64": ("__u64", 8), "f32": ("__u32", 4)}
 HEAPS = {"client": "CLIENT", "pds_pixel": "PDS_PIXEL"}
 LIMITS = {"tiles_x": "TILES_X", "tiles_y": "TILES_Y"}
-EXTENTS = {"rt_depth": "RT_DEPTH", "rt_stencil": "RT_STENCIL", "pds_rows": "PDS_ROWS"}
+EXTENTS = {"rt_depth": "RT_DEPTH", "rt_stencil": "RT_STENCIL", "pds_rows": "PDS_ROWS",
+           "tile_range": "TILE_RANGE"}
+TILE_RANGE = ("first_tile_x", "first_tile_y", "last_tile_x", "last_tile_y")
 CORE_VALUES = ("va_bits", "pds_row_bytes", "max_samples")
 CHECK_ATTRS = ("min", "max", "max_limit", "mask", "heap", "align", "optional", "extent",
-               "extent_field")
+               "extent_field", "extent_tile_bytes")
 HEAD_SIZE = 16
 EXT_HEAD_SIZE = 16
 MAX_EXT_ID = 63
@@ -83,6 +85,8 @@ class Field:
             num(ext)
         if ext == "pds_rows" and not a.get("extent_field"):
             raise GenError(f"{owner}.{self.name}: pds_rows needs extent_field")
+        if (ext == "tile_range") != bool(a.get("extent_tile_bytes")):
+            raise GenError(f"{owner}.{self.name}: tile_range goes with extent_tile_bytes")
 
     def attrs_for(self, core):
         """The check attributes on a core, or None if one is unknown there."""
@@ -111,7 +115,12 @@ class Field:
             parts.append("0 = none")
         if a.get("extent"):
             e = a["extent"]
-            parts.append(f"{a['extent_field']} rows mapped" if e == "pds_rows" else f"{e} mapped")
+            if e == "pds_rows":
+                parts.append(f"{a['extent_field']} rows mapped")
+            elif e == "tile_range":
+                parts.append(f"{a['extent_tile_bytes']} per tile of the tile range mapped")
+            else:
+                parts.append(f"{e} mapped")
         return ", ".join(parts)
 
 
@@ -176,6 +185,17 @@ class Spec:
                 if c not in core_names:
                     raise GenError(f"extension {s.name}: core {c}")
             self.exts.append(s)
+        for st in self.commands + self.exts:
+            cmd = st if st.kind == "command" else \
+                next(c for c in self.commands if c.name == st.command)
+            for f in st.fields:
+                if f.attrs.get("extent") != "tile_range":
+                    continue
+                offs = {g.name: g.offset for g in cmd.fields}
+                if any(n not in offs for n in TILE_RANGE) or \
+                   [offs[n] - offs[TILE_RANGE[0]] for n in TILE_RANGE] != [0, 4, 8, 12]:
+                    raise GenError(f"{st.name}.{f.name}: tile_range needs {cmd.name}'s "
+                                   f"{', '.join(TILE_RANGE)} as four u32 in a row")
         for f in self.all_fields():
             for c in f.cores:
                 if c not in core_names:
@@ -371,6 +391,9 @@ def field_entry(all_t, member, f, a):
             if e == "pds_rows":
                 parts.append(f".extent_field = offsetof(struct {all_t}, "
                              f"{member}.{a['extent_field']})")
+            if e == "tile_range":
+                parts.append(f".extent_field = offsetof(struct {all_t}, base.{TILE_RANGE[0]})")
+                parts.append(f".extent_bytes = {a['extent_tile_bytes']}")
         elif e:
             parts.append(".extent = PVRSGX_CMD_EXTENT_BYTES")
             parts.append(f".extent_bytes = {e}")

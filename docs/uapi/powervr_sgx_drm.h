@@ -985,8 +985,8 @@ struct drm_powervr_sgx_ext_sgx530_transfer {
 	__u32 _padding_14;
 
 	/**
-	 * @region_headers_addr: Region headers, 12 bytes per tile; nonzero
-	 * exactly when bit 0 is set.
+	 * @region_headers_addr: Region headers, 12 bytes per tile of the tile
+	 * range; nonzero exactly when bit 0 is set.
 	 */
 	__u64 region_headers_addr;
 };

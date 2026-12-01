@@ -80,8 +80,14 @@ background object and an end-of-tile program, the job this path needs.
 `DRM_POWERVR_SGX_EXT_SGX530_TRANSFER` (id 3) on `drm_powervr_sgx_cmd_transfer` adds:
 - `flags`, bit 0 `HOST_TILED`: render type 0. A flag, not the render type itself, because an
   absent field reads as 0 and 0 is the host-tiled type;
-- `region_headers_addr`: the region headers, 16-byte aligned and checked to be mapped in the
-  client's VM. It is set exactly when the flag is.
+- `region_headers_addr`: the region headers, 16-byte aligned, with 12 bytes a tile of the
+  command's tile range checked mapped in the client's VM. It is set exactly when the flag is.
+
+**Bring-up only** until SGX530 client isolation is closed (the kernel's heaps and EDMPROTECT
+reachable from client page directories on this single-context core). The extension is accepted
+only under `allow_unisolated=1`, the parameter the SGX530 already needs to probe. The submit
+refuses it otherwise, and the query leaves it out. The header array is checked mapped for 12
+bytes a tile of the command's tile range.
 
 With the flag, the kernel writes command word 1 (`ISP_BGOBJ`) as 0x300, word 3 (the render type)
 as 0, and word 4 (`ISP_RGN_BASE`) as the address. The microkernel's `k_transfer` already

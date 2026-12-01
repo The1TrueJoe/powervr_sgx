@@ -33,8 +33,9 @@ from a command's head.extensions; id is its DRM_POWERVR_SGX_EXT_* number
            addr   below 2^va_bits, aligned to "align", inside "heap" (default:
                   any client heap); optional="true" lets 0 mean "none";
                   "extent": bytes from it that must be mapped at submit: a
-                  number, rt_depth, rt_stencil, or pds_rows (pds_row_bytes per
-                  row of extent_field)
+                  number, rt_depth, rt_stencil, pds_rows (pds_row_bytes per
+                  row of extent_field), or tile_range (extent_tile_bytes per
+                  tile of the command's first_tile_x..last_tile_y range)
   A <core name=""> child overrides any check attribute for that core, or
   "unknown" for a value not yet measured on it.
 
@@ -126,9 +127,9 @@ Rules (rev3-commands.md section 3):
   <extension name="SGX530_TRANSFER" id="3" command="transfer" cores="sgx530">
     <field name="flags" type="u32" check="mask" mask="0x00000001"
            doc="Bit 0: render region_headers_addr's tiles (render type 0)"/>
-    <field name="region_headers_addr" type="u64" check="addr" align="16" extent="12"
-           optional="true"
-           doc="Region headers, 12 bytes per tile; nonzero exactly when bit 0 is set"/>
+    <field name="region_headers_addr" type="u64" check="addr" align="16" extent="tile_range"
+           extent_tile_bytes="12" optional="true"
+           doc="Region headers, 12 bytes per tile of the tile range; nonzero exactly when bit 0 is set"/>
   </extension>
 
 </powervr_sgx_cmd>

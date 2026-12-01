@@ -114,6 +114,10 @@ int pvrsgx_transfer_job_init(struct drm_file *file, struct pvrsgx_job *job,
 	cctx.priv = vm;
 
 	err = pvrsgx_cmd_copy(def, in->cmd, &tj->xfer, &present);
+	/* Host tiling: bring-up only while SGX530 client isolation is open. */
+	if (!err && (present & BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER)) &&
+	    !pvrsgx_allow_unisolated)
+		err = -EOPNOTSUPP;
 	err = err ?: pvrsgx_cmd_take(sdev, def, &cctx, vm, &tj->xfer, present);
 	return err ?: pvrsgx_check_transfer(&tj->xfer);
 }

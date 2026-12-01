@@ -409,13 +409,22 @@ from the start of the struct. One column per core: an address must be below
 | | 0x10 | `ta_flags2` | u32 | mask `0x02c80000` | mask `0x02c80000` |
 | `ext_sgx530_transfer` (32 B, id 3, sgx530) | 0x00 | head | |  |  |
 | | 0x10 | `flags` | u32 | - | mask `0x00000001` |
-| | 0x18 | `region_headers_addr` | u64 | - | address, align 16, 0 = none, 12 mapped |
+| | 0x18 | `region_headers_addr` | u64 | - | address, align 16, 0 = none, 12 per tile of the tile range mapped |
 
 | core | va_bits | pds_row_bytes | max_samples | commands offered |
 |---|---|---|---|---|
 | sgx545 | 32 | 16 | 4 | render, ta_kick, transfer |
 | sgx530 | 28 | 16 | 1 | render, ta_kick, transfer |
 <!-- cmd-table end -->
+
+**`ext_sgx530_transfer` is bring-up only.** With it, the SGX530's ISP and TSP fetch
+client-built control streams and objects through the client's page directory. SGX530 client
+isolation is still open: the kernel's heaps and EDMPROTECT can be reached from client page
+directories on this single-context core. Until that is closed, the extension is accepted only
+under `allow_unisolated=1`. Without it, a submit that names the extension is -EOPNOTSUPP and
+`DEV_QUERY_COMMANDS_GET` leaves it out. `region_headers_addr` must have 12 bytes per tile of the
+command's tile range mapped. The microkernel walks headers until the one flagged last, so a
+client that flags none past that range reads its own VM beyond what was checked.
 
 Where a field says "mapped", that is a programming-error check made at submit time. A
 client can unmap afterwards, so this check is not a security boundary: section 7.1 says
