@@ -1,4 +1,4 @@
-# SGX530: host tiling through the transfer extension: colour, texture, streams
+# SGX530: host tiling through the transfer extension: colour, texture, streams, a textured quad
 
 **2026-12-01, the OMAP3630 test board, RAM only. Released clean.** Host tiling is being built
 ([design](../../porting/cores/sgx530-host-tiling.md)). It follows
@@ -50,23 +50,37 @@ The vertex format word (the low bits are the words per vertex) has to match. Tes
 With a wrong format, the object's coordinates are garbage: 0x02 or 0x43 for `[u, v]` or
 `[1.0, u, v]` sample row 0.
 
-## A textured object (C, but it stalls)
+## Textured objects: a textured quad works, mixed scenes stall (C)
 
-The copy's textured program, the background textured too, and the triangle's (u, v) set to
-the transposed position. Every pixel the triangle covers is exactly the texel it should be:
-1384 triangle pixels and 2648 copy pixels, none wrong, in a run that finished all 16 tiles.
+With the copy's textured program, an object samples exactly once its TSP record is right: every
+pixel it covers is the texel it should be. The tests, each sampling the 64x64 source transposed
+(u = y/64, v = x/64), with how many runs finished all 16 tiles:
 
-But most runs stop partway: the job times out after 5 or 10 of the 16 tiles. Three identical
-runs gave 5, 10 and 16. The first tile it stops at, (1,1), is the first one the triangle
-covers completely. Varying the pixel control word:
-- the pixel size: 1 to 4;
-- the USE task size: 1 to 3, where 0 renders nothing;
-- the PDS task size equal to the USE task's (0x08030001, img-sgx's rule, L): stops at tile 5
-  every time.
+| scene | runs finished |
+|---|---|
+| **a full-target quad: two textured triangles, both in every tile's stream** | **8 of 8**, every pixel exact |
+| one textured triangle covering the whole target | 3 of 3 |
+| a textured triangle inside tile 0, the textured background elsewhere | 3 of 3 |
+| a textured triangle over several tiles, the textured background around it | 2 of 7 |
+| the same over an untextured background (a constant program) | 3 of 4 |
+| the same over a full-screen untextured object (the background hidden) | 2 of 6 |
+| that, with the untextured object's program also sampling the texture (ignored by its shader) | 5 of 6 |
 
-None of them fixes it. Without the secondary PDS program, the object faults. The untextured
-object with iterated colour never stopped, over the same tiles, in six runs. The background
-alone, textured in render type 0, finished every tile.
+The runs that don't finish time out partway through the frame, at a different tile each time,
+with no fault. Textured-only and untextured-only scenes never stopped (and iterated colour
+alone never did, in six runs). What stalls is textured and untextured pixel tasks in one frame:
+- with the textured background, the background counts as textured;
+- giving the untextured program a texture issue cuts the stalls but doesn't end them.
+
+img-sgx (L) notes that the vendor driver gives every pixel program a texture issue, adding a
+dummy one where there is none.
+
+The pixel control word doesn't fix it:
+- pixel size 1 to 4;
+- USE task size 1 to 3;
+- the PDS task size equal to the USE task's (img-sgx's rule, L).
+
+These either stop at the same point or render nothing.
 
 ## Streams (C)
 
@@ -97,6 +111,7 @@ an object block per triangle, and a TSP record whose vertex format names word 0,
 
 ## Open
 
-- **The textured object's stall**, above: intermittent, with textured objects only.
+- **The mixed textured/untextured stall**, above: intermittent; the next thing to settle before
+  real scenes, which always mix.
 - **Strips and fans** in one object block: the vertex count, word 6 and the mask bits.
 - **An unpacked iterated value** (USE issue 0, two floats, pixel size 2) delivers 0.

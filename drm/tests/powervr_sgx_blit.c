@@ -49,6 +49,7 @@
  *   -o words   with -H, the object's own pixel shader (hex words, comma separated)
  *   -q n       with -H, n TSP words per vertex in the object (default 2), its vertex format 0x40 | n
  *   -x word    (SGX530) the textured primary program's DOUTI word
+ *   -z         with -o and a source, the object's program also samples it (ignored by its shader)
  *   -y word[:or[:first]]   with -o, its primary PDS program also issues a DOUTI with this
  *              iterator word; or: ORed into its DOUTU word 0; first: the DOUTI before the DOUTU
  *   -F val     tile (0,0) of the clear's destination starts as val, not 0
@@ -232,6 +233,9 @@ static uint32_t obj_words, obj_use;
 /* -y word (bring-up): the object's primary program also issues a DOUTI with this iterator word */
 static uint32_t obj_iter, obj_w0_or;
 static int obj_iter_set, obj_iter_first;
+/* -z (bring-up, SGX530): the object's own program takes the copy's texture issue too (a dummy
+ * sample its shader ignores), DOUTU waiting on it */
+static int obj_dummy_tex;
 static struct buf objb;
 /* -F val (bring-up): tile (0,0) of the clear's destination starts as val */
 static int prefill_set;
@@ -442,6 +446,10 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		uint32_t op[SGXTEX_BLIT_PDS_WORDS];
 
 		sgxtex_clear_pixel_program(op, obj_use);
+		if (obj_dummy_tex && !clr) {
+			memcpy(op, b.pds, sizeof(op));
+			op[0] = sgxtex_doutu(obj_use, 0) | 1u << 20;
+		}
 		if (obj_iter_set) {	/* DOUTU; DOUTI ds1[1] (with ds0[2], ds0[3] zero); HALT */
 			op[0] |= obj_w0_or;
 			op[3] = obj_iter;
@@ -764,7 +772,7 @@ int main(int argc, char **argv)
 	int opt, e, bad = 0, two = 0, clear_only = 0, copy_only = 0;
 	uint32_t pad = 0;
 
-	while ((opt = getopt(argc, argv, "vn:T2cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:o:Ly:q:x:")) != -1) {
+	while ((opt = getopt(argc, argv, "vn:T2cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:o:Ly:q:x:z")) != -1) {
 		switch (opt) {
 		case 'v': verbose = 1; break;
 		case 'T': src_heap = DRM_POWERVR_SGX_HEAP_TEXTURE; break;
@@ -803,6 +811,7 @@ int main(int argc, char **argv)
 		case 'Q': pbe_ptr = 1; break;
 		case 'G': pe_tile535 = 1; break;
 		case 'L': hpb_all_tiles = 1; break;
+		case 'z': obj_dummy_tex = 1; break;
 		case 'x': tex_douti = strtoul(optarg, NULL, 0); tex_douti_set = 1; break;
 		case 'q': hpb_tsp = strtoul(optarg, NULL, 0); break;
 		case 'y': {
