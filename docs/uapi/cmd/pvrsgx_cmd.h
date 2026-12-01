@@ -45,6 +45,7 @@ enum pvrsgx_cmd_extent {
 	PVRSGX_CMD_EXTENT_RT_DEPTH,
 	PVRSGX_CMD_EXTENT_RT_STENCIL,
 	PVRSGX_CMD_EXTENT_PDS_ROWS,
+	PVRSGX_CMD_EXTENT_TILE_RANGE,
 };
 
 /* One field's check. Offsets are into the command's all-struct (pvrsgx_cmd_defs.h). */
@@ -57,9 +58,9 @@ struct pvrsgx_cmd_field {
 	u8 heap;		/* ADDR */
 	u8 extent;		/* ADDR */
 	bool optional;		/* ADDR: 0 means none */
-	u16 extent_field;	/* PDS_ROWS: offset of the u32 row count */
+	u16 extent_field;	/* PDS_ROWS: the row count; TILE_RANGE: first x, y, last x, y */
 	u32 align;		/* ADDR */
-	u32 extent_bytes;	/* BYTES */
+	u32 extent_bytes;	/* BYTES; TILE_RANGE: per tile */
 	u64 min, max;		/* RANGE */
 	u64 mask;		/* MASK */
 };

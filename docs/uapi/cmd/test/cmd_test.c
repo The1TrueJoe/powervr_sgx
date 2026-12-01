@@ -38,11 +38,16 @@ static void race(void)
 
 #define UPTR(p) ((u64)(uintptr_t)(p))
 
-/* One VM: PDS pixel heap [0x2e000000, +32 MiB), 0x2000 of it mapped; 4 + 8 MiB of general. */
+/*
+ * One VM: PDS pixel heap [0x2e000000, +32 MiB), 0x2000 of it mapped; 4 + 8 MiB of general.
+ * Below 2^28 for the SGX530: PDS pixel heap [0x0e000000, +16 MiB), 0x2000 mapped; 4 MiB general.
+ */
 static bool mapped(const void *priv, u64 addr, u64 size)
 {
 	(void)priv;
-	return (addr >= 0x2e000000 && addr + size <= 0x2e002000) ||
+	return (addr >= 0x0e000000 && addr + size <= 0x0e002000) ||
+	       (addr >= 0x0f000000 && addr + size <= 0x0f400000) ||
+	       (addr >= 0x2e000000 && addr + size <= 0x2e002000) ||
 	       (addr >= 0x3e000000 && addr + size <= 0x3e400000) ||
 	       (addr >= 0x3e800000 && addr + size <= 0x3f000000);
 }
@@ -361,20 +366,88 @@ static void test_sgx530(void)
 	EXPECT_EQ(c->max_samples, 1, "the SGX530 is single-sampled");
 	EXPECT_EQ(core545->max_samples, 4, "the SGX545 renders 4x");
 	EXPECT_EQ(c->pds_row_bytes, 16, "the SGX530's PDS data row size");
-	/*
-	 * SGXMKIF-compatible: the 530 command layout is the 545's, so it enables
-	 * the same command defs (confirmed field-by-field by the 64x64 frame on
-	 * rev 0x00010205). Only the per-core constants above differ.
-	 */
+	/* The 545's command layout; only the transfer adds an extension. */
 	for (unsigned t = 0; t < PVRSGX_CMD_COUNT; t++) {
 		EXPECT_EQ(c->cmds[t]->supported, 1, "the SGX530 command is enabled");
-		EXPECT_EQ(c->cmds[t] == core545->cmds[t], 1, "the SGX530 uses the SGX545 command def");
+		EXPECT_EQ(c->cmds[t]->nr_fields, core545->cmds[t]->nr_fields,
+			  "the SGX530 checks the SGX545's fields");
 	}
 	EXPECT_EQ(pvrsgx_cmd_copy(c->cmds[PVRSGX_CMD_RENDER], UPTR(&r), &all, &present), 0,
 		  "an SGX530 render copies");
 	EXPECT_EQ(pvrsgx_cmd_ext_mask(c->cmds[PVRSGX_CMD_RENDER]),
 		  pvrsgx_cmd_ext_mask(core545->cmds[PVRSGX_CMD_RENDER]),
 		  "the SGX530 has the SGX545 render extension");
+	EXPECT_EQ(pvrsgx_cmd_ext_mask(c->cmds[PVRSGX_CMD_TRANSFER]),
+		  BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER), "the SGX530 transfer extension");
+}
+
+/* copy, checks and cross-field checks of a transfer on @core */
+static int submit_transfer(const struct pvrsgx_cmd_core *core,
+			   const struct drm_powervr_sgx_cmd_transfer *t)
+{
+	const struct pvrsgx_cmd_def *def = core->cmds[PVRSGX_CMD_TRANSFER];
+	struct pvrsgx_cmd_transfer_all all;
+	struct pvrsgx_cmd_ctx c = ctx();
+	u64 present;
+	int err;
+
+	if (core->va_bits == 28)
+		c.heaps[PVRSGX_CMD_HEAP_PDS_PIXEL].base = 0x0e000000;
+	err = pvrsgx_cmd_copy(def, UPTR(t), &all, &present);
+	if (!err)
+		err = pvrsgx_cmd_check(core, def, &c, &all, present);
+	if (!err)
+		err = pvrsgx_cmd_check_mapped(core, def, &c, &all, present);
+	return err ? err : pvrsgx_check_transfer(&all);
+}
+
+static void test_sgx530_transfer(void)
+{
+	const struct pvrsgx_cmd_core *c530 = &pvrsgx_cmd_core_sgx530;
+	struct drm_powervr_sgx_ext_sgx530_transfer e = {
+		.base.name = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER,
+		.flags = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED,
+		.region_headers_addr = 0x0f000400,
+	};
+	struct drm_powervr_sgx_cmd_transfer t = {
+		.head.size = sizeof(t),
+		.head.extensions = UPTR(&e),
+		.bg_block_addr = 0x0f000200,
+		.pixel_event_pds_addr = 0x0e000100,
+		.pixel_event_pds_rows = 5,
+		.last_tile_x = 3,
+		.last_tile_y = 3,
+	};
+
+	EXPECT_EQ(submit_transfer(c530, &t), 0, "a host-tiled transfer on the SGX530");
+	EXPECT_EQ(submit_transfer(core545, &t), -EOPNOTSUPP, "the SGX545 refuses it");
+	e.region_headers_addr = 0x0f000408;
+	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "region headers not 16-aligned");
+	e.region_headers_addr = 0;
+	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "host tiled without region headers");
+	e.flags = 0;
+	EXPECT_EQ(submit_transfer(c530, &t), 0, "the extension with both zero");
+	e.region_headers_addr = 0x0f000400;
+	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "region headers without the flag");
+	e.flags = 2;
+	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "an unknown flag");
+	e.flags = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED;
+	e._padding_14 = 1;
+	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "nonzero padding");
+	e._padding_14 = 0;
+
+	/* the whole header array is mapped: 12 bytes a tile of the tile range */
+	t.last_tile_x = 22;
+	t.last_tile_y = 29;	/* 23 x 30 tiles, 8280 bytes */
+	e.region_headers_addr = 0x0f400000 - 8288;	/* 16-aligned, 8 bytes to spare */
+	EXPECT_EQ(submit_transfer(c530, &t), 0, "a header array inside its BO");
+	e.region_headers_addr += 16;
+	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "a header array that runs past its BO");
+	t.first_tile_x = 10;	/* 13 x 30 tiles: fits again */
+	EXPECT_EQ(submit_transfer(c530, &t), 0, "a narrower tile range");
+	t.first_tile_x = 23;
+	t.last_tile_x = 3;
+	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "an inverted tile range");
 }
 
 int main(void)
@@ -386,6 +459,7 @@ int main(void)
 	test_ta_kick();
 	test_transfer();
 	test_sgx530();
+	test_sgx530_transfer();
 	if (failures) {
 		fprintf(stderr, "cmd_test: %d failures\n", failures);
 		return 1;

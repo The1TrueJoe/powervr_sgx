@@ -382,37 +382,49 @@ from the start of the struct. One column per core: an address must be below
 | `cmd_render` (80 B) | 0x00 | head | |  |  |
 | | 0x10 | `depth_addr` | u64 | address, 0 = none, rt_depth mapped | address, 0 = none, rt_depth mapped |
 | | 0x18 | `stencil_addr` | u64 | address, 0 = none, rt_stencil mapped | address, 0 = none, rt_stencil mapped |
-| | 0x20 | `pixel_event_pds_addr` | u64 | address, in pds_pixel, align 16, pixel_event_pds_rows rows mapped | unknown on this core |
-| | 0x28 | `bg_pds_secondary_addr` | u64 | address, in pds_pixel, align 16 | unknown on this core |
-| | 0x30 | `bg_pds_primary_addr` | u64 | address, in pds_pixel, align 16 | unknown on this core |
-| | 0x38 | `pixel_event_pds_rows` | u32 | 1..63 | unknown on this core |
-| | 0x3c | `bg_pds_secondary_rows` | u32 | 1..63 | unknown on this core |
-| | 0x40 | `bg_pds_primary_rows` | u32 | 1..63 | unknown on this core |
+| | 0x20 | `pixel_event_pds_addr` | u64 | address, in pds_pixel, align 16, pixel_event_pds_rows rows mapped | address, in pds_pixel, align 16, pixel_event_pds_rows rows mapped |
+| | 0x28 | `bg_pds_secondary_addr` | u64 | address, in pds_pixel, align 16, bg_pds_secondary_rows rows mapped | address, in pds_pixel, align 16, bg_pds_secondary_rows rows mapped |
+| | 0x30 | `bg_pds_primary_addr` | u64 | address, in pds_pixel, align 16, bg_pds_primary_rows rows mapped | address, in pds_pixel, align 16, bg_pds_primary_rows rows mapped |
+| | 0x38 | `pixel_event_pds_rows` | u32 | 1..63 | 1..63 |
+| | 0x3c | `bg_pds_secondary_rows` | u32 | 1..63 | 1..63 |
+| | 0x40 | `bg_pds_primary_rows` | u32 | 1..63 | 1..63 |
 | | 0x44 | `bg_depth_f32` | f32 | none | none |
 | | 0x48 | `depth_bias_units` | s32 | none | none |
 | | 0x4c | `depth_bias_factor_f32` | f32 | none | none |
 | `cmd_ta_kick` (24 B) | 0x00 | head | |  |  |
-| | 0x10 | `vdm_base` | u64 | address, align 4, 4 mapped | unknown on this core |
+| | 0x10 | `vdm_base` | u64 | address, align 4, 4 mapped | address, align 4, 4 mapped |
 | `cmd_transfer` (56 B) | 0x00 | head | |  |  |
-| | 0x10 | `bg_block_addr` | u64 | address, align 16, 0x200 mapped | unknown on this core |
-| | 0x18 | `pixel_event_pds_addr` | u64 | address, in pds_pixel, align 16, pixel_event_pds_rows rows mapped | unknown on this core |
-| | 0x20 | `pixel_event_pds_rows` | u32 | 1..63 | unknown on this core |
+| | 0x10 | `bg_block_addr` | u64 | address, align 16, 0x200 mapped | address, align 16, 0x200 mapped |
+| | 0x18 | `pixel_event_pds_addr` | u64 | address, in pds_pixel, align 16, pixel_event_pds_rows rows mapped | address, in pds_pixel, align 16, pixel_event_pds_rows rows mapped |
+| | 0x20 | `pixel_event_pds_rows` | u32 | 1..63 | 1..63 |
 | | 0x24 | `first_tile_x` | u32 | 0..tiles_x | 0..tiles_x |
 | | 0x28 | `first_tile_y` | u32 | 0..tiles_y | 0..tiles_y |
 | | 0x2c | `last_tile_x` | u32 | 0..tiles_x | 0..tiles_x |
 | | 0x30 | `last_tile_y` | u32 | 0..tiles_y | 0..tiles_y |
 | | 0x34 | `bg_depth_f32` | f32 | none | none |
-| `ext_sgx545_render` (24 B, id 1, sgx545) | 0x00 | head | |  |  |
-| | 0x10 | `zls_control` | u32 | mask `0x001ff007` | - |
-| | 0x14 | `flags_3d` | u32 | mask `0x00000180` | - |
-| `ext_sgx545_ta_kick` (24 B, id 2, sgx545) | 0x00 | head | |  |  |
-| | 0x10 | `ta_flags2` | u32 | mask `0x02c80000` | - |
+| `ext_sgx545_render` (24 B, id 1, sgx545 sgx530) | 0x00 | head | |  |  |
+| | 0x10 | `zls_control` | u32 | mask `0x001ff007` | mask `0x001ff007` |
+| | 0x14 | `flags_3d` | u32 | mask `0x00000180` | mask `0x00000180` |
+| `ext_sgx545_ta_kick` (24 B, id 2, sgx545 sgx530) | 0x00 | head | |  |  |
+| | 0x10 | `ta_flags2` | u32 | mask `0x02c80000` | mask `0x02c80000` |
+| `ext_sgx530_transfer` (32 B, id 3, sgx530) | 0x00 | head | |  |  |
+| | 0x10 | `flags` | u32 | - | mask `0x00000001` |
+| | 0x18 | `region_headers_addr` | u64 | - | address, align 16, 0 = none, 12 per tile of the tile range mapped |
 
 | core | va_bits | pds_row_bytes | max_samples | commands offered |
 |---|---|---|---|---|
 | sgx545 | 32 | 16 | 4 | render, ta_kick, transfer |
-| sgx530 | 28 | unknown | unknown | none |
+| sgx530 | 28 | 16 | 1 | render, ta_kick, transfer |
 <!-- cmd-table end -->
+
+**`ext_sgx530_transfer` is bring-up only.** With it, the SGX530's ISP and TSP fetch
+client-built control streams and objects through the client's page directory. SGX530 client
+isolation is still open: the kernel's heaps and EDMPROTECT can be reached from client page
+directories on this single-context core. Until that is closed, the extension is accepted only
+under `allow_unisolated=1`. Without it, a submit that names the extension is -EOPNOTSUPP and
+`DEV_QUERY_COMMANDS_GET` leaves it out. `region_headers_addr` must have 12 bytes per tile of the
+command's tile range mapped. The microkernel walks headers until the one flagged last, so a
+client that flags none past that range reads its own VM beyond what was checked.
 
 Where a field says "mapped", that is a programming-error check made at submit time. A
 client can unmap afterwards, so this check is not a security boundary: section 7.1 says
@@ -694,6 +706,7 @@ XML, the decoder compiles for both targets, and the stream test passes.
 | `drm_powervr_sgx_cmd_transfer` | 56 | `0x00 head (16)`, `0x10 bg_block_addr (8)`, `0x18 pixel_event_pds_addr (8)`, `0x20 pixel_event_pds_rows (4)`, `0x24 first_tile_x (4)`, `0x28 first_tile_y (4)`, `0x2c last_tile_x (4)`, `0x30 last_tile_y (4)`, `0x34 bg_depth_f32 (4)` |
 | `drm_powervr_sgx_ext_sgx545_render` | 24 | `0x00 base (16)`, `0x10 zls_control (4)`, `0x14 flags_3d (4)` |
 | `drm_powervr_sgx_ext_sgx545_ta_kick` | 24 | `0x00 base (16)`, `0x10 ta_flags2 (4)`, `0x14 _padding_14 (4)` |
+| `drm_powervr_sgx_ext_sgx530_transfer` | 32 | `0x00 base (16)`, `0x10 flags (4)`, `0x14 _padding_14 (4)`, `0x18 region_headers_addr (8)` |
 | `drm_powervr_sgx_sync_op` | 16 | `0x00 handle (4)`, `0x04 flags (4)`, `0x08 value (8)` |
 | `drm_powervr_sgx_cache_range` | 32 | `0x00 handle (4)`, `0x04 flags (4)`, `0x08 offset (8)`, `0x10 size (8)`, `0x18 stride (4)`, `0x1c rows (4)` |
 | `drm_powervr_sgx_job` | 80 | `0x00 type (4)`, `0x04 context_handle (4)`, `0x08 flags (4)`, `0x0c _padding_c (4)`, `0x10 cmd (8)`, `0x18 sync_ops (16)`, `0x28 cache_ranges (16)`, `0x38 ta_kicks (16)`, `0x48 rt_dataset_handle (4)`, `0x4c _padding_4c (4)` |

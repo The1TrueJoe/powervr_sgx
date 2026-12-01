@@ -1,11 +1,11 @@
-# SGX530: a host-tiled render path (design, not implemented)
+# SGX530: a host-tiled render path
 
-**Status: decided, not built. Joseph chose to wait for the TA (2026-11-30).** This stays the
-design on record in case the TA can't be made to run. It describes a 3D
+**Status: being built (option A). Joseph reversed the earlier "wait for the TA" on
+2026-12-01: "Revisit host tiling".** It describes a 3D
 path for the SGX530 that uses no TA. The CPU writes the parameter buffer (region headers,
 control streams, object blocks), and the GPU's ISP, TSP, USSE and PBE rasterize and shade it.
 The TA on this core is still blocked ([sgx530.md](sgx530.md), "The TA stream"). This path
-would give Mesa working 3D on the SGX530 in the meantime, and could be retired, or kept as a
+gives Mesa working 3D on the SGX530 while the TA stays parked, and can be retired, or kept as a
 fallback, once the TA runs. **Nothing changes on the SGX545.**
 
 Facts are tagged as in the rest of the porting docs:
@@ -40,8 +40,8 @@ own pixel program over the background object, and the render completes
   4. `0x46124612`;
   5. `0x40 | n`;
   6. `0x40000000` or 0;
-  7. three vertices: X and Y as 12.4 fixed point plus a 0x4000 bias (x in the low half), then
-     Z as a float.
+  7. three vertices: X and Y as 12.4 fixed point plus a 0x4000 bias (x in the high half, C
+     2026-12-01), then Z as a float.
 
   The stream entry points at word A. Word A's fields are img-sgx's (L): depth compare, depth
   write, tag write, pass type.
@@ -76,14 +76,24 @@ The TA state block carries those today. The host-tiled backend copies them into 
 block's PDS words and ISP words instead.
 
 **The kernel: one SGX530-only extension.** A transfer is already a 3D-only job with a
-background object and an end-of-tile program, the job this path needs. Two more
-fields would come in an extension on `drm_powervr_sgx_cmd_transfer`, as
-`DRM_POWERVR_SGX_EXT_SGX545_RENDER` is on the render command:
-- the render type;
-- the region headers' address, checked to be mapped in the client's VM.
+background object and an end-of-tile program, the job this path needs.
+`DRM_POWERVR_SGX_EXT_SGX530_TRANSFER` (id 3) on `drm_powervr_sgx_cmd_transfer` adds:
+- `flags`, bit 0 `HOST_TILED`: render type 0. A flag, not the render type itself, because an
+  absent field reads as 0 and 0 is the host-tiled type;
+- `region_headers_addr`: the region headers, 16-byte aligned, with 12 bytes a tile of the
+  command's tile range checked mapped in the client's VM. It is set exactly when the flag is.
 
-The microkernel's `k_transfer` already programs both (command words 3 and 4, `T3_CMD`), so
-it needs no change. The bring-up runs set exactly those words through `probe_xfer`.
+**Bring-up only** until SGX530 client isolation is closed (the kernel's heaps and EDMPROTECT
+reachable from client page directories on this single-context core). The extension is accepted
+only under `allow_unisolated=1`, the parameter the SGX530 already needs to probe. The submit
+refuses it otherwise, and the query leaves it out. The header array is checked mapped for 12
+bytes a tile of the command's tile range.
+
+With the flag, the kernel writes command word 1 (`ISP_BGOBJ`) as 0x300, word 3 (the render type)
+as 0, and word 4 (`ISP_RGN_BASE`) as the address. The microkernel's `k_transfer` already
+programs words 0-16 (`T3_CMD`), so it needs no change. The bring-up runs set the same words
+through `probe_xfer`. Other cores refuse the extension (-EOPNOTSUPP). The streams and objects
+the headers point at are read in the client's own VM, as a transfer's source already is.
 
 ## The vertex work
 
@@ -156,19 +166,20 @@ Nothing. The backend is chosen by core:
 ## Open before (or while) implementing
 
 Known gaps, each a short board test or an observation-only stock capture:
-- **Stray pixel words.** A fixed per-tile pattern of wrong pixels holds microkernel register
-  values. In a transfer it's about 5% of a 64x64 target when the shader writes r0 or pa0.
-  Writing o0 instead triggers a read at the colour's address (requestor b1). The fragment
-  output convention for this core has to be settled first: it affects every pixel program,
-  not only this path.
-- **Per-vertex TSP data.** Iterated colour and texture coordinates (DOUTI from the object's PDS
-  program) are untested here. So far each object's colour is a constant in its own pixel
-  program.
-- **Longer streams.** Whether a stream can continue in another page (a link entry), and how
-  many entries a tile can hold.
-- **The object-word bits.** The high bits of the stream entry (`0x44a8ffff` / `0x4488ffff` /
-  `0x4468ffff`), word 6 (`0x40000000` or 0), and the `0x46124612` word. Needed for strips,
-  fans, points and lines.
+- **Stray pixel words.** Fixed by the end-of-tile DMA (2026-12-01-1000): no stray words in
+  render type 0 either (C, 2026-12-01-1600). Pixel programs write o0.
+- **Per-vertex TSP data.** Iterated colour works (C,
+  [2026-12-01-1600](../../log/entries/2026-12-01-1600-sgx530-host-tiling-extension-colour.md)):
+  the iterator word, DOUTU's wait bit, and a pixel size of 2. Texture coordinates sample exactly
+  once the TSP record layout is right (word 0, the colour if b6 of the format, then u and v).
+  A textured quad of two triangles is exact and reliable (9 of 9). A frame with two pixel
+  programs (the background's and an object's, textured or not) stops partway in some runs;
+  that stall is open.
+- **Longer streams.** Solved (C): several entries per stream, and a link entry pair
+  (`0x80000000`, then the byte offset of the next part from the 3D base), also across pages.
+- **The object-word bits.** One triangle a block works with `0x44a8ffff` (bits 20-23 must be
+  0xa, the low 16 don't matter there). Strips and fans in one block, word 6 and `0x46124612`
+  are open; independent triangles cover lines and points too.
 - **Depth across frames.** ZLS loads and stores (`ISP_ZLSCTL`) for a depth buffer that
   outlives a flush; untested.
 - **Multiple render passes in one frame** (a render to texture, then a draw using it): one
@@ -176,13 +187,18 @@ Known gaps, each a short board test or an observation-only stock capture:
 
 ## The decision
 
-**Wait for the TA** (Joseph, 2026-11-30). The host-tiled path isn't built. Work goes to the
-SGX530's TA.
+**Build option A** (Joseph, 2026-12-01): CPU vertex shading through Gallium's draw module, the
+host-tiled winsys backend, and the SGX530 transfer extension, all chosen only on the SGX530.
+The TA stays parked; what host tiling teaches about it gets written down.
 
-The options were:
-- **build option A** (CPU vertex shading via Gallium's draw module, the host-tiled winsys
-  backend, the SGX530 transfer extension) behind an SGX530-only switch;
-- **or wait for the TA.**
+The order:
+1. close the gaps above that both paths need: the fragment output convention, per-vertex TSP
+   data, longer streams, the object-word bits;
+2. the kernel extension;
+3. the winsys backend;
+4. draw-module integration.
 
-The gaps above are needed either way: the fragment output convention and per-vertex TSP data
-are the same on the TA path.
+The first target is a glmark2-simple-class scene or a textured quad, with the fill rate
+measured against the CPU's vertex cost.
+
+An earlier call (2026-11-30) was to wait for the TA.
