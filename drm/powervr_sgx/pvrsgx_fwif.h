@@ -463,8 +463,11 @@ struct pvrsgx_fw_transfer_cmd {
 	u32 unk_0c;
 	/** @rgn_base: Host-tiled: the region headers; else 0. */
 	u32 rgn_base;
-	/** @unk_14: 0x100. */
-	u32 unk_14;
+	/**
+	 * @ipfmisc: ISP_IPFMISC: 0x100 (process empty tiles); host-tiled also
+	 * pass start 15 (b16-19).
+	 */
+	u32 ipfmisc;
 	/** @req_base_3d: 3D request base, 1 MiB aligned. */
 	u32 req_base_3d;
 	/** @rt_ctl: Bit 31. */

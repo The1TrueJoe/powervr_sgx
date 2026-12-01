@@ -155,7 +155,7 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 	cmd->unk_04 = 0x200;
 	cmd->bg_depth = in->bg_depth_f32;
 	cmd->unk_0c = 3;
-	cmd->unk_14 = 0x100;
+	cmd->ipfmisc = 0x100;
 	cmd->req_base_3d = base;
 	cmd->rt_ctl = BIT(31);
 	cmd->rt_flags = 0x88;
@@ -172,6 +172,8 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 		cmd->unk_04 = 0x300;
 		cmd->unk_0c = 0;
 		cmd->rgn_base = ht->region_headers_addr;
+		/* Pass start 15, as stock renders; at 0, partly hidden objects stall. */
+		cmd->ipfmisc = 0x000f0100;
 	}
 	cmd->size = sizeof(*cmd);
 	cmd->flags = job->transfer.dst_twiddled ? PVRSGX_TRANSFER_DST_TWIDDLED : 0;
