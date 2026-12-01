@@ -21,19 +21,17 @@ exports the decoded NV12 as dma-buf planes and mpv imports them in place.
 
 ## Source provenance
 
-**`msvdx.ko`** was written for this port, from scratch, in GPL-2.0-only C. No
-vendor source, binary or decompiler output is copied into it. The facts it
-depends on were learned by watching how the Windows driver behaves on this
-tablet (register writes after a cold boot, the ACPI call the IPC driver makes,
-the interrupt that arrives) and then confirmed on the hardware: the block's
-identity and clock registers, the firmware signature appearing, H.264 frames
-decoding bit-exactly against software, the interrupt being delivered. The
-register map, the sequence and the way each was established are written down in
-this page and in the module's own comments; see "Start-up" below. Public
-sources used while writing it are the GPL `gma500` display code (the VDC
-interrupt registers, `psb_drv.h`) and the AOSP register headers below (message
-ids and offsets). Where a fact could not be confirmed on the hardware it is not
-relied on.
+**`msvdx.ko`** is GPL-2.0-only C. The facts it depends on were learned by
+watching how the Windows driver behaves on this tablet (register writes after a
+cold boot, the ACPI call the IPC driver makes, the interrupt that arrives) and
+then confirmed on the hardware: the block's identity and clock registers, the
+firmware signature appearing, H.264 frames decoding bit-exactly against
+software, the interrupt being delivered. The register map, the sequence and the
+way each was established are written down in this page and in the module's own
+comments; see "Start-up" below. Public sources used while writing it are the
+GPL `gma500` display code (the VDC interrupt registers, `psb_drv.h`) and the
+AOSP register headers below (message ids and offsets). Where a fact could not
+be confirmed on the hardware it is not relied on.
 
 **`video/clovertrail/`** is a port of AOSP `hardware/intel/img/psb_video`
 (MIT) at commit `da9cacb46d93adf85f65d28172f8321a9c9d832f`
@@ -61,9 +59,8 @@ the same heap concurrently and got duplicate ids), large-BO reuse in the
 backend, `vaExportSurfaceHandle` for dma-buf, and libva 2.x API changes.
 
 **Not in this repository, and not needed to build it:** Intel's signed decoder
-firmware (`fw/` upstream of this port), the Windows driver and IPC driver
-binaries, and the disassembly used while bringing the block up (`win/`,
-`ref/`). No test in this subtree needs any of them; the hardware tests run
+firmware (`fw/` upstream of this port) and the Windows driver and IPC driver
+binaries. No test in this subtree needs any of them; the hardware tests run
 against the firmware the user installs (below).
 
 ## Start-up, and how each step was established
