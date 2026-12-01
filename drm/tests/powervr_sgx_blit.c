@@ -47,6 +47,10 @@
  *   -J off=val,...   words poked into it (byte offsets; from 0x3000, the background block)
  *   -L         with -H, a stream and region header for every tile of the 64x64 target
  *   -o words   with -H, the object's own pixel shader (hex words, comma separated)
+ *   -q n       with -H, n TSP words per vertex in the object (default 2), its vertex format 0x40 | n
+ *   -x word    (SGX530) the textured primary program's DOUTI word
+ *   -y word[:or[:first]]   with -o, its primary PDS program also issues a DOUTI with this
+ *              iterator word; or: ORed into its DOUTU word 0; first: the DOUTI before the DOUTU
  *   -F val     tile (0,0) of the clear's destination starts as val, not 0
  *   -M w0,w1,w2,w3[,ctl]   the end of tile DMAs these into pa0-pa3 (ctl default 0x80000003)
  *
@@ -217,9 +221,17 @@ static uint32_t hpb_poke[128][2];
 static int hpb_npoke;
 /* -L (bring-up): the host PB covers every tile, each stream holding the one object */
 static int hpb_all_tiles;
+/* -q n (bring-up): the host-PB object's TSP words per vertex (default 2: 1.0 and the colour) */
+static uint32_t hpb_tsp = 2;
+/* -x word (bring-up, SGX530): the textured primary program's DOUTI word (ds1[1]) */
+static uint32_t tex_douti;
+static int tex_douti_set;
 /* -o words (bring-up): the host-PB object's pixel shader, its PDS program at the clear's + 0x200 */
 static uint32_t obj_shader[64];
 static uint32_t obj_words, obj_use;
+/* -y word (bring-up): the object's primary program also issues a DOUTI with this iterator word */
+static uint32_t obj_iter, obj_w0_or;
+static int obj_iter_set, obj_iter_first;
 static struct buf objb;
 /* -F val (bring-up): tile (0,0) of the clear's destination starts as val */
 static int prefill_set;
@@ -423,11 +435,20 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		if (temps_set)
 			b.pds[0] = (b.pds[0] & 0x00ffffff) | temps_field << 24;
 	}
+	if (tex_douti_set && !clr)
+		b.pds[3] = tex_douti;
 	put_pds(&pdsp, X.pds_primary, b.pds, 3, 4);
 	if (obj_words) {
 		uint32_t op[SGXTEX_BLIT_PDS_WORDS];
 
 		sgxtex_clear_pixel_program(op, obj_use);
+		if (obj_iter_set) {	/* DOUTU; DOUTI ds1[1] (with ds0[2], ds0[3] zero); HALT */
+			op[0] |= obj_w0_or;
+			op[3] = obj_iter;
+			op[12 + !obj_iter_first] = 0x070418a2;
+			op[12 + obj_iter_first] = 0x07000305;
+			op[14] = 0xaf000000;
+		}
 		put_pds(&pdsp, X.pds_primary + 0x200, op, 3, 4);
 	}
 	if (host_pb)		/* -J offsets from 0x3000: the background block, right after the PB */
@@ -439,23 +460,25 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		/* at 3D_REQ_BASE, as the stock frame's PB: object page 0, control streams page 1,
 		 * region array 0x2000 and region headers 0x2640 */
 		static uint32_t w[0x3000 / 4];
-		uint32_t base = X.bg & 0xfff00000u, *o = w + 9;
+		uint32_t base = X.bg & 0xfff00000u, *o = w + 3 + 3 * hpb_tsp;
 		static const uint32_t isp[] = {
-			0x01d00200, 0x000000f0, 0x46124612, 0x00000042, 0x40000000,
+			0x01d00200, 0x000000f0, 0x46124612, 0x00000040, 0x40000000,
 			0x41004000, 0x3f000000, 0x40004100, 0x3f000000, 0x40004000, 0x3f000000,
 		};
 
 		memset(w, 0, sizeof(w));
-		o[-9] = b.bg[0];			/* PDS: the clear's secondary, control, primary */
-		o[-8] = b.bg[1];
-		o[-7] = b.bg[2] + (obj_words ? 0x200 >> 4 : 0);	/* -o: the object's own program */
-		for (int i = 0; i < 3; i++) {		/* per vertex: 1.0 and the colour */
-			o[-6 + 2 * i] = 0x3f800000;
-			o[-5 + 2 * i] = 0xff00ff00;
+		w[0] = b.bg[0];			/* PDS: the clear's secondary, control, primary */
+		w[1] = b.bg[1];
+		w[2] = b.bg[2] + (obj_words ? 0x200 >> 4 : 0);	/* -o: the object's own program */
+		for (uint32_t i = 0; i < 3; i++) {	/* per vertex: 1.0, the colour, then zeros */
+			w[3 + i * hpb_tsp] = 0x3f800000;
+			if (hpb_tsp > 1)
+				w[4 + i * hpb_tsp] = 0xff00ff00;
 		}
 		memcpy(o, isp, sizeof(isp));
-		w[0x1000 / 4] = 0x44a8ffff;		/* tile 0's stream: one object, at dword 9 */
-		w[0x1000 / 4 + 1] = 9;
+		o[3] |= hpb_tsp;		/* the vertex format: TSP words per vertex */
+		w[0x1000 / 4] = 0x44a8ffff;		/* tile 0's stream: one object, at its ISP word A */
+		w[0x1000 / 4 + 1] = o - w;
 		w[0x1000 / 4 + 2] = 0xc0000000;
 		w[0x2000 / 4] = 0x90000000 | hpb_ra_low;	/* region array: tile 0, the last */
 		w[0x2640 / 4] = 0x90000000;		/* region header: tile (0,0), the last */
@@ -467,7 +490,7 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 				uint32_t *st = w + (0x1000 + 0x40 * t) / 4, *h = w + 0x2640 / 4 + 3 * t;
 
 				st[0] = 0x44a8ffff;
-				st[1] = 9;
+				st[1] = o - w;
 				st[2] = 0xc0000000;
 				h[0] = (t % nx) * tw / 8 << 16 | (t / nx) * 16 / 8;
 				h[1] = 0x1000 + 0x40 * t;
@@ -482,7 +505,7 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		printf("host PB at 0x%08x (3D base 0x%08x): region array +0x2000, region header +0x2640; PDS %08x %08x %08x\n",
 		       hpb.va, base, b.bg[0], b.bg[1], b.bg[2]);
 		if (obj_words)
-			printf("object's own pixel program: PDS word 2 %08x, shader at 0x%08x\n", o[-7], obj_use);
+			printf("object's own pixel program: PDS word 2 %08x, shader at 0x%08x\n", w[2], obj_use);
 	}
 	if (verbose)
 		printf("background block at 0x%08x\n", X.bg);
@@ -615,7 +638,7 @@ static int check(const char *name, int e, const struct buf *b, uint32_t w, uint3
 		for (uint32_t i = 0; i < h * pitch; i++) {
 			if (!p[i])
 				continue;
-			if (n++ < 64)
+			if (n++ < 4096)	/* a whole 64x64 target */
 				printf("  nz %5u (%u,%u) %08x\n", i, i % pitch, i / pitch, p[i]);
 			x0 = i % pitch < x0 ? i % pitch : x0;
 			x1 = i % pitch > x1 ? i % pitch : x1;
@@ -741,7 +764,7 @@ int main(int argc, char **argv)
 	int opt, e, bad = 0, two = 0, clear_only = 0, copy_only = 0;
 	uint32_t pad = 0;
 
-	while ((opt = getopt(argc, argv, "vn:T2cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:o:L")) != -1) {
+	while ((opt = getopt(argc, argv, "vn:T2cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:o:Ly:q:x:")) != -1) {
 		switch (opt) {
 		case 'v': verbose = 1; break;
 		case 'T': src_heap = DRM_POWERVR_SGX_HEAP_TEXTURE; break;
@@ -780,6 +803,19 @@ int main(int argc, char **argv)
 		case 'Q': pbe_ptr = 1; break;
 		case 'G': pe_tile535 = 1; break;
 		case 'L': hpb_all_tiles = 1; break;
+		case 'x': tex_douti = strtoul(optarg, NULL, 0); tex_douti_set = 1; break;
+		case 'q': hpb_tsp = strtoul(optarg, NULL, 0); break;
+		case 'y': {
+			char *e;
+
+			obj_iter = strtoul(optarg, &e, 0);
+			obj_iter_set = 1;
+			if (*e == ':')
+				obj_w0_or = strtoul(e + 1, &e, 0);
+			if (*e == ':')
+				obj_iter_first = !!strtoul(e + 1, &e, 0);
+			break;
+		}
 		case 'o':
 			obj_words = 0;
 			for (char *t = strtok(optarg, ","); t && obj_words < 64; t = strtok(NULL, ","))
