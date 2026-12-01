@@ -2185,6 +2185,57 @@ TEST_F(sgx_compile_test, fragment_int_to_mediump_float)
    EXPECT_TRUE(has("fmad16")) << disasm();
 }
 
+/* int() of a varying iterated in F16 (dEQP's lowp/mediump ivec division):
+ * the interpolator gives the F16 value, and the truncation to int of one a
+ * pixel centre away from an integer boundary is the neighbouring integer,
+ * so the quotient (24 / -3 = -8 against 24 / -2 = -12) is another one: the
+ * loads that feed a conversion to an integer keep the varying in F32 */
+TEST_F(sgx_compile_test, fragment_int_divide_of_varyings)
+{
+   native = true;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *a =
+      var(nir_var_shader_in, glsl_vec4_type(), "v_in0", VARYING_SLOT_VAR0);
+   nir_variable *bv =
+      var(nir_var_shader_in, glsl_vec4_type(), "v_in1", VARYING_SLOT_VAR1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_COLOR);
+   a->data.precision = GLSL_PRECISION_MEDIUM;
+   bv->data.precision = GLSL_PRECISION_MEDIUM;
+   nir_def *na = nir_swizzle(&b, nir_load_var(&b, a), (unsigned[]){1, 2, 3, 0},
+                             4);
+   nir_def *nb = nir_swizzle(&b, nir_load_var(&b, bv),
+                             (unsigned[]){3, 2, 1, 0}, 4);
+   nir_def *q = nir_idiv(&b, nir_f2i32(&b, na), nir_f2i32(&b, nb));
+   nir_store_var(&b, col, nir_f2f32(&b, nir_i2f16(&b, q)), 0xf);
+   ASSERT_TRUE(compile(true)) << out.log;
+   expect_decodes();
+   ASSERT_GT(out.n_iters, 0u) << disasm();
+   for (unsigned i = 0; i < out.n_iters; i++)
+      EXPECT_EQ(out.iters[i].f16, 0u) << disasm();
+   /* and the value is not narrowed on its way to the conversion either */
+   EXPECT_EQ(disasm().find(".f16"), std::string::npos) << disasm();
+}
+
+/* ... while one only float math reads keeps the F16 iteration */
+TEST_F(sgx_compile_test, fragment_mediump_varying_iterated_in_f16)
+{
+   native = true;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *a =
+      var(nir_var_shader_in, glsl_vec4_type(), "v_in0", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_COLOR);
+   a->data.precision = GLSL_PRECISION_MEDIUM;
+   nir_store_var(&b, col,
+                 nir_fadd(&b, nir_load_var(&b, a), nir_imm_float(&b, 1.0)),
+                 0xf);
+   ASSERT_TRUE(compile(true)) << out.log;
+   expect_decodes();
+   ASSERT_EQ(out.n_iters, 1u) << disasm();
+   EXPECT_EQ(out.iters[0].f16, 1u) << disasm();
+}
+
 /* bool -> mediump float: a native integer boolean is 0 / ~0, and the low
  * half of that word is 0xffff (a NaN), not 1.0 (dEQP's bvec -> vec cases) */
 TEST_F(sgx_compile_test, fragment_bool_to_mediump_float)
