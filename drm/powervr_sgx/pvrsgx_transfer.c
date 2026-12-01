@@ -172,7 +172,7 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 		cmd->unk_04 = 0x300;
 		cmd->unk_0c = 0;
 		cmd->rgn_base = ht->region_headers_addr;
-		/* Pass start 15, as the stock's renders: at 0, partly hidden objects stall the 3D. */
+		/* Pass start 15, as stock renders; at 0, partly hidden objects stall. */
 		cmd->ipfmisc = 0x000f0100;
 	}
 	cmd->size = sizeof(*cmd);
