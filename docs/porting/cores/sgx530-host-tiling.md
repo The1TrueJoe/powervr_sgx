@@ -164,13 +164,14 @@ Known gaps, each a short board test or an observation-only stock capture:
   render type 0 either (C, 2026-12-01-1600). Pixel programs write o0.
 - **Per-vertex TSP data.** Iterated colour works (C,
   [2026-12-01-1600](../../log/entries/2026-12-01-1600-sgx530-host-tiling-extension-colour.md)):
-  the iterator word, DOUTU's wait bit, and a pixel size of 2. Texture coordinates for an
-  object don't: under the copy's textured program the object ignores its own TSP words.
-- **Longer streams.** Whether a stream can continue in another page (a link entry), and how
-  many entries a tile can hold.
-- **The object-word bits.** The high bits of the stream entry (`0x44a8ffff` / `0x4488ffff` /
-  `0x4468ffff`), word 6 (`0x40000000` or 0), and the `0x46124612` word. Needed for strips,
-  fans, points and lines.
+  the iterator word, DOUTU's wait bit, and a pixel size of 2. Texture coordinates sample exactly
+  once the TSP record layout is right (word 0, the colour if b6 of the format, then u and v).
+  But a textured object's transfer stops partway in most runs; that stall is open.
+- **Longer streams.** Solved (C): several entries per stream, and a link entry pair
+  (`0x80000000`, then the byte offset of the next part from the 3D base), also across pages.
+- **The object-word bits.** One triangle a block works with `0x44a8ffff` (bits 20-23 must be
+  0xa, the low 16 don't matter there). Strips and fans in one block, word 6 and `0x46124612`
+  are open; independent triangles cover lines and points too.
 - **Depth across frames.** ZLS loads and stores (`ISP_ZLSCTL`) for a depth buffer that
   outlives a flush; untested.
 - **Multiple render passes in one frame** (a render to texture, then a draw using it): one
