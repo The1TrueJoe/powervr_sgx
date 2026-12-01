@@ -111,7 +111,8 @@ an object block per triangle, and a TSP record whose vertex format names word 0,
 
 ## Open
 
-- **The stall with two pixel programs in a frame**, above: intermittent, textured or not. It's
-  the next thing to settle before real scenes, which always have more than one program.
+- **The stall**, above: intermittent, textured or not. Narrowed in
+  [2026-12-01-1900](2026-12-01-1900-sgx530-host-tiling-stall.md): not the program count; a pixel
+  covered twice in a tile.
 - **Strips and fans** in one object block: the vertex count, word 6 and the mask bits.
 - **An unpacked iterated value** (USE issue 0, two floats, pixel size 2) delivers 0.

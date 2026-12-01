@@ -49,6 +49,7 @@
  *   -o words   with -H, the object's own pixel shader (hex words, comma separated)
  *   -q n       with -H, n TSP words per vertex in the object (default 2), its vertex format 0x40 | n
  *   -x word    (SGX530) the textured primary program's DOUTI word
+ *   -u off     with -o, the object's shader at this offset (below 0x200) of the main shader buffer
  *   -z         with -o and a source, the object's program also samples it (ignored by its shader)
  *   -y word[:or[:first]]   with -o, its primary PDS program also issues a DOUTI with this
  *              iterator word; or: ORed into its DOUTU word 0; first: the DOUTI before the DOUTU
@@ -236,6 +237,8 @@ static int obj_iter_set, obj_iter_first;
 /* -z (bring-up, SGX530): the object's own program takes the copy's texture issue too (a dummy
  * sample its shader ignores), DOUTU waiting on it */
 static int obj_dummy_tex;
+/* -u off (bring-up): the object's shader at this offset (< 0x200) of the main shader buffer */
+static uint32_t obj_in_usse;
 static struct buf objb;
 /* -F val (bring-up): tile (0,0) of the clear's destination starts as val */
 static int prefill_set;
@@ -374,7 +377,10 @@ static void programs(void)
 	if (pe_tile535 || core_cfg.sgx530)
 		put(&usse, emit, (const uint32_t[2]){ 0, 0xf8348000 }, 2);
 	put(&usse, nop, sgxtex_nop_shader, 4);
-	if (obj_words) {
+	if (obj_words && obj_in_usse) {	/* below 0x200: uploaded with the static programs */
+		obj_use = usse.va + obj_in_usse;
+		put(&usse, obj_use, obj_shader, obj_words);
+	} else if (obj_words) {
 		objb = bo(DRM_POWERVR_SGX_HEAP_USSE_PIXEL, 0x200);
 		obj_use = objb.va;
 		put(&objb, obj_use, obj_shader, obj_words);
@@ -772,7 +778,7 @@ int main(int argc, char **argv)
 	int opt, e, bad = 0, two = 0, clear_only = 0, copy_only = 0;
 	uint32_t pad = 0;
 
-	while ((opt = getopt(argc, argv, "vn:T2cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:o:Ly:q:x:z")) != -1) {
+	while ((opt = getopt(argc, argv, "vn:T2cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:")) != -1) {
 		switch (opt) {
 		case 'v': verbose = 1; break;
 		case 'T': src_heap = DRM_POWERVR_SGX_HEAP_TEXTURE; break;
@@ -812,6 +818,7 @@ int main(int argc, char **argv)
 		case 'G': pe_tile535 = 1; break;
 		case 'L': hpb_all_tiles = 1; break;
 		case 'z': obj_dummy_tex = 1; break;
+		case 'u': obj_in_usse = strtoul(optarg, NULL, 0); break;
 		case 'x': tex_douti = strtoul(optarg, NULL, 0); tex_douti_set = 1; break;
 		case 'q': hpb_tsp = strtoul(optarg, NULL, 0); break;
 		case 'y': {

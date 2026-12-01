@@ -172,9 +172,11 @@ Known gaps, each a short board test or an observation-only stock capture:
   [2026-12-01-1600](../../log/entries/2026-12-01-1600-sgx530-host-tiling-extension-colour.md)):
   the iterator word, DOUTU's wait bit, and a pixel size of 2. Texture coordinates sample exactly
   once the TSP record layout is right (word 0, the colour if b6 of the format, then u and v).
-  A textured quad of two triangles is exact and reliable (9 of 9). A frame with two pixel
-  programs (the background's and an object's, textured or not) stops partway in some runs;
-  that stall is open.
+  A textured quad of two triangles is exact and reliable (9 of 9). A frame where a pixel is
+  covered twice in a tile (the background and an object, or two objects) stops partway in
+  about a third of runs. That stall is open: pixel tasks stop reaching the USE, and more
+  pixel partitions make it worse
+  ([2026-12-01-1900](../../log/entries/2026-12-01-1900-sgx530-host-tiling-stall.md)).
 - **Longer streams.** Solved (C): several entries per stream, and a link entry pair
   (`0x80000000`, then the byte offset of the next part from the 3D base), also across pages.
 - **The object-word bits.** One triangle a block works with `0x44a8ffff` (bits 20-23 must be
