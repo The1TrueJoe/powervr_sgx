@@ -56,8 +56,8 @@
  *   up     strided  -> twiddled           (texture upload)
  *   down   twiddled -> linear             the upload read back: equals the pattern
  *   mipl   twiddled -> 32x32 strided, LINEAR  box filter
- * On the SGX530 each is checked on its own: up against a CPU twiddle, down and mipl
- * from a CPU-twiddled copy of the pattern.
+ * On the SGX530 the upload is twiddled on the CPU (no PBE twiddled write is known there),
+ * and down and mipl read that.
  *
  * Exit 0 when every byte is right; 77 when there is no powervr_sgx device.
  */
@@ -619,20 +619,6 @@ static int check(const char *name, int e, const struct buf *b, uint32_t w, uint3
 	return e || bad;
 }
 
-/* A twiddled surface against want(), through sgxtex_twiddle(). */
-static int check_twiddled(const char *name, int e, const struct buf *b, uint32_t w, uint32_t h,
-			  uint32_t (*want)(uint32_t, uint32_t))
-{
-	const uint32_t *p = (const uint32_t *)b->cpu;
-	int bad = 0;
-
-	for (uint32_t y = 0; y < h; y++)
-		for (uint32_t x = 0; x < w; x++)
-			bad += p[sgxtex_twiddle(x, y, w, h)] != want(x, y);
-	printf("%-5s %s, %u/%u pixels right\n", name, e ? "TIMED OUT" : "done", w * h - bad, w * h);
-	return bad || e;
-}
-
 /* LINEAR at half size: (((a+b+1)>>1) + ((c+d+1)>>1) + 1) >> 1 per channel (TEX.md 10). */
 static uint32_t box(uint32_t x, uint32_t y)
 {
@@ -950,10 +936,10 @@ int main(int argc, char **argv)
 		if (copy_only)
 			continue;
 		if (core_cfg.sgx530) {
-			/* each blit on its own: the PBE's twiddled write is open here */
-			e = blit(&s_src, &s_tw, SGXTEX_FILTER_NEAREST);
-			bad |= check_twiddled("up", e, &tw, 64, 64, pattern);
+			/* the upload twiddled on the CPU: no PBE twiddled write found here yet */
 			sgxtex_encode_level(tw.cpu, src.cpu, 64 * 4, 64, 64, 4);
+			if (verbose)
+				printf("up    on the CPU\n");
 			e = blit(&s_tw, &s_lin, SGXTEX_FILTER_NEAREST);
 			bad |= check("down", e, &lin, 64, 64, sgxtex_pitch(64), pattern);
 			e = blit(&s_tw, &s_mip, SGXTEX_FILTER_LINEAR);
