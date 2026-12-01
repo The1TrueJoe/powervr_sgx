@@ -346,6 +346,31 @@ static int hostkick_show(struct seq_file *m, void *unused)
 	return 0;
 }
 
+/* Bring-up (wip only): debugfs regwrite writes probe_regwrite reg,value pairs (SGX530). */
+static unsigned int probe_regwrite[16];
+static int probe_regwrite_n;
+module_param_array(probe_regwrite, uint, &probe_regwrite_n, 0644);
+
+static int regwrite_show(struct seq_file *m, void *unused)
+{
+	struct drm_debugfs_entry *entry = m->private;
+	struct pvrsgx_device *sdev = to_pvrsgx_device(entry->dev);
+	int idx;
+
+	if (!drm_dev_enter(entry->dev, &idx))
+		return -ENODEV;
+	for (int i = 0; READ_ONCE(sdev->powered) && sdev->family->core == 530 &&
+	     i + 1 < probe_regwrite_n; i += 2) {
+		if (probe_regwrite[i] >= 0x4000 || (probe_regwrite[i] & 3))
+			continue;
+		sgx_wr(sdev, probe_regwrite[i], probe_regwrite[i + 1]);
+		seq_printf(m, "0x%03x = 0x%08x -> 0x%08x\n", probe_regwrite[i], probe_regwrite[i + 1],
+			   sgx_rd(sdev, probe_regwrite[i]));
+	}
+	drm_dev_exit(idx);
+	return 0;
+}
+
 static const struct drm_debugfs_info pvrsgx_debugfs_list[] = {
 	{ "status", status_show, 0 },
 	{ "ctlblk", ctlblk_show, 0 },
@@ -356,6 +381,7 @@ static const struct drm_debugfs_info pvrsgx_debugfs_list[] = {
 	{ "softreset", softreset_show, 0 },
 	{ "regpoll", regpoll_show, 0 },
 	{ "hostkick", hostkick_show, 0 },
+	{ "regwrite", regwrite_show, 0 },
 };
 
 void pvrsgx_debugfs_init(struct drm_minor *minor)
