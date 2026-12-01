@@ -3030,15 +3030,17 @@ vtx_unpack(struct sgx_ctx *c, nir_intrinsic_instr *in, int r, unsigned fmt)
       if (!(rd >> k & 1))
          continue;
       /* pck.f32.u8 [scale] takes byte n (/255), pck.f32.s16 half n / 2 */
+      bool s16 = fmt == SGX_VF_SSCALED16_2;
       struct sgx_ins *p = ins_alloc(
-         c, SGX_INS_ALU,
-         fmt == SGX_VF_UNORM8_4 ? SGX_OP_PCK_F32_U8 : SGX_OP_PCK_F32_S16);
+         c, SGX_INS_ALU, s16 ? SGX_OP_PCK_F32_S16 : SGX_OP_PCK_F32_U8);
       p->nops = 3;
       p->op[0] = vref(t, k);
       p->op[1] = ref(SGX_F_PA, base);
-      p->op[1].lane = fmt == SGX_VF_UNORM8_4 ? comp : 2 * comp;
+      p->op[1].lane = s16                                    ? 2 * comp
+                      : fmt == SGX_VF_BGRA8_4 && !(comp & 1) ? 2 - comp
+                                                             : comp;
       p->op[2] = ref(SGX_F_IMM, 0);
-      if (fmt == SGX_VF_UNORM8_4)
+      if (!s16)
          fld(p, SGX_FLD_SCALE, 1);
       emit(c, p);
    }
@@ -3119,6 +3121,29 @@ emit_clip_distance(struct sgx_ctx *c, unsigned p, struct sgx_ref x)
    emit(c, f);
 }
 
+/* nc words into v: ld from base (an address less one word) + 4 * (first +
+ * j + 1), then a wait for them */
+static void
+emit_ld_words(struct sgx_ctx *c, struct sgx_val *v, struct sgx_ref base,
+              int first, unsigned nc)
+{
+   unsigned t = new_vreg(c, nc);
+   for (unsigned j = 0; j < nc; j++) {
+      struct sgx_ins *ld = ins_alloc(c, SGX_INS_ALU, SGX_OP_LD);
+      ld->nops = 3;
+      ld->op[0] = vref(t, j);
+      ld->op[1] = base;
+      ld->op[2] = ref(SGX_F_IMM, first + j);
+      emit(c, ld);
+   }
+   struct sgx_ins *w = ins_alloc(c, SGX_INS_ALU, SGX_OP_WDF);
+   w->ndst = 0;
+   emit(c, w);
+   v->kind = VAL_V;
+   v->n = t;
+   v->comp = 0;
+}
+
 /* A uniform block's words: ld.a.d from its address, which the driver loads
  * as constant ubo_base_k + block. ld.a.d #i reads base + 4 * (i + 1), so a
  * word past the first 128, or at an offset in a register, gets its address
@@ -3156,21 +3181,25 @@ emit_load_ubo(struct sgx_ctx *c, nir_intrinsic_instr *in, struct sgx_val *v)
       emit_isub(c, a4, a, ref(SGX_F_K, 4));
       base = a4;
    }
-   unsigned t = new_vreg(c, nc);
-   for (unsigned j = 0; j < nc; j++) {
-      struct sgx_ins *ld = ins_alloc(c, SGX_INS_ALU, SGX_OP_LD);
-      ld->nops = 3;
-      ld->op[0] = vref(t, j);
-      ld->op[1] = base;
-      ld->op[2] = ref(SGX_F_IMM, first + j);
-      emit(c, ld);
+   emit_ld_words(c, v, base, first, nc);
+}
+
+/* A 32-bit address's words (the driver's buffer textures: an address it
+ * loads from a constant, plus the texel's offset): ld from the address less
+ * one word */
+static void
+emit_load_global(struct sgx_ctx *c, nir_intrinsic_instr *in, struct sgx_val *v)
+{
+   unsigned nc = in->def.num_components;
+   if (in->def.bit_size != 32 || in->src[0].ssa->bit_size != 32 ||
+       in->src[0].ssa->num_components != 1 || nc > 4) {
+      sgx_fail(c, "global load");
+      return;
    }
-   struct sgx_ins *w = ins_alloc(c, SGX_INS_ALU, SGX_OP_WDF);
-   w->ndst = 0;
-   emit(c, w);
-   v->kind = VAL_V;
-   v->n = t;
-   v->comp = 0;
+   nir_legacy_src ls = nir_legacy_chase_src(&in->src[0]);
+   struct sgx_ref a4 = vref(new_vreg(c, 1), 0);
+   emit_isub(c, a4, src_comp(c, &ls, 0), ref(SGX_F_K, 4));
+   emit_ld_words(c, v, a4, 0, nc);
 }
 
 static void
@@ -3442,6 +3471,9 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
       return;
    case nir_intrinsic_load_ubo:
       emit_load_ubo(c, in, v);
+      return;
+   case nir_intrinsic_load_global_constant:
+      emit_load_global(c, in, v);
       return;
    case nir_intrinsic_load_output: {
       /* the tile's packed word (rt_packed), for a blend in the program */
@@ -3766,7 +3798,9 @@ sample_only_load(struct sgx_ctx *c, nir_intrinsic_instr *ld, unsigned comps)
          return false;
       nir_tex_instr *t = nir_instr_as_tex(ui);
       int ci = nir_tex_instr_src_index(t, nir_tex_src_coord);
+      /* (a sample with its state in temporaries is dependent: emit_tex) */
       if (t->op != nir_texop_tex || (t->backend_flags & SGX_TEX_PLANAR) ||
+          nir_tex_instr_src_index(t, nir_tex_src_texture_handle) >= 0 ||
           ci < 0 || u != &t->src[ci].src ||
           nir_tex_instr_src_index(t, nir_tex_src_bias) >= 0 ||
           nir_tex_instr_src_index(t, nir_tex_src_projector) >= 0 ||
@@ -4045,6 +4079,7 @@ find_projected(struct sgx_ctx *c, nir_function_impl *impl)
          int pi = nir_tex_instr_src_index(tex, nir_tex_src_projector);
          if (ci < 0 || pi < 0 || tex->coord_components != 2 ||
              tex->op != nir_texop_tex ||
+             nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) >= 0 ||
              nir_tex_instr_src_index(tex, nir_tex_src_bias) >= 0)
             continue;
          const uint8_t *cs, *ps;
@@ -4611,6 +4646,13 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
       sgx_fail(c, "shadow sampler not lowered");
       return;
    }
+   /* a 2D array sample the driver didn't lower (sgx_program.c
+    * lower_tex_array): smp has no layer field and would read the first
+    * layer's texels for every layer, so refuse it rather than draw it */
+   if (tex->is_array) {
+      sgx_fail(c, "array sample not lowered");
+      return;
+   }
    struct sgx_sample *s = rzalloc(c, struct sgx_sample);
    s->id = c->n_samples;
    /* smp's 3D dimension takes cube maps and volumes, the texture state
@@ -4624,6 +4666,14 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
    s->fetch = tex->backend_flags & SGX_TEX_FETCH;
    bool planar = tex->backend_flags & SGX_TEX_PLANAR;
    s->plane = tex->backend_flags >> SGX_TEX_PLANE_SHIFT & 3;
+   /* the texture state as a value of the program's (a 2D array layer's
+    * address): a dependent sample whose state is in temporaries */
+   int hi = nir_tex_instr_src_index(tex, nir_tex_src_texture_handle);
+   if (hi >= 0 && (tex->src[hi].src.ssa->num_components != 4 ||
+                   tex->src[hi].src.ssa->bit_size != 32)) {
+      sgx_fail(c, "texture state source not 4 words");
+      return;
+   }
    /* non-dependent: the coordinate is (the start of) a varying the PDS
     * iterates, no bias; the PDS then samples and leaves the texel in pa */
    nir_legacy_src ls = nir_legacy_chase_src(&tex->src[ci].src);
@@ -4635,7 +4685,7 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
                 : NULL;
    if (he && !ss)
       ss = _mesa_hash_table_search(c->sample_set, he->data);
-   if (planar)
+   if (planar || hi >= 0)
       ss = he = NULL;
    if (ss) {
       /* a set only samples read: no plain iteration (drop_sample_only_iters) */
@@ -4659,7 +4709,7 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
          sgx_fail(c, "projected read of a varying that isn't iterated");
          return;
       }
-   } else if (!vertex && bi < 0 && pi < 0 && !planar && !grad) {
+   } else if (!vertex && bi < 0 && pi < 0 && !planar && !grad && hi < 0) {
       /* (a whole varying, or its first components; directly or through a
        * mov that takes its first components in order) */
       int pa = -1;
@@ -4694,7 +4744,7 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
    _mesa_hash_table_insert(c->tex_sample, tex, s);
    struct sgx_ins *i = ins_alloc(c, SGX_INS_SAMPLE, 0);
    i->smp = s;
-   struct sgx_ref raw;
+   struct sgx_ref raw, st = {0};
    if (!s->dependent) {
       /* a texel read at mediump returns F16 (f16_samples); one that is the
        * colour as it is keeps RGBA8 for the byte path */
@@ -4796,7 +4846,7 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
        * saves their two unpacks for one more register */
       unsigned rd = nir_def_components_read(&tex->def);
       s->f16_return = c->opts->f16_samples && c->opts->dep_f16_samples &&
-                      tex->def.bit_size == 16 &&
+                      tex->def.bit_size == 16 && hi < 0 &&
                       !raw_unit(c, tex->texture_index) &&
                       tex != c->colour_tex && (rd & 3) && (rd & 12) &&
                       !sgx_debug(c, SGX_DBG_NO_DEP_F16) &&
@@ -4806,6 +4856,19 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
       } else {
          unsigned rv = new_vreg(c, 1);
          raw = vref(rv, 0);
+      }
+      /* the state's 4 words, in consecutive temporaries */
+      if (hi >= 0) {
+         nir_legacy_src lh = nir_legacy_chase_src(&tex->src[hi].src);
+         unsigned t = new_vreg(c, 4);
+         struct sgx_ref td[4], ts[1][4];
+         for (unsigned k = 0; k < 4; k++) {
+            td[k] = vref(t, k);
+            ts[0][k] = src_comp(c, &lh, k);
+         }
+         emit_runs(c, SGX_OP_MOV, 0xf, td, 1, ts, &NOF, 0);
+         st = vref(t, 0);
+         s->state_reg = true;
       }
       i->ndst = 1;
       i->nops = 2;
@@ -4861,6 +4924,16 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
       struct sgx_ref m = materialize(c, i, i->op[2], 1);
       i->op[2] = m;
       i->op[2].step = 0;
+   }
+   /* (op[3]: the state's first temporary, all four read; op[2] the unused
+    * LOD's placeholder without one) */
+   if (s->state_reg) {
+      if (i->nops == 2) {
+         i->op[2] = cref(48);
+         i->op[2].step = 0;
+      }
+      i->op[3] = st;
+      i->nops = 4;
    }
 
    emit_texel(c, tex, s, raw);
@@ -6629,8 +6702,10 @@ place_in_pa(struct sgx_ctx *c, const BITSET_WORD *six, unsigned nins,
          unsigned n = r->step && i->rpt > 1 ? i->rpt : 1;
          if (i->kind == SGX_INS_SAMPLE && k < i->ndst && i->smp->f16_return)
             n = 2;
-         /* (a gradient sample reads four from its src2) */
-         if (i->kind == SGX_INS_SAMPLE && k == 2 && i->smp->lod == 3)
+         /* (a gradient sample reads four from its src2; a sample's state in
+          * temporaries, all four words) */
+         if (i->kind == SGX_INS_SAMPLE &&
+             ((k == 2 && i->smp->lod == 3) || (k == 3 && i->smp->state_reg)))
             n = 4;
          unsigned first = half ? r->comp / 2 : r->comp;
          bool early = (i->rpt > 1 && !is_fdp(i->form)) ||

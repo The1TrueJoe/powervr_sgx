@@ -3,6 +3,7 @@
 
 #include <drm/drm_file.h>
 
+#include <linux/module.h>
 #include <linux/seq_buf.h>
 #include <linux/slab.h>
 #include <linux/string.h>
@@ -117,6 +118,22 @@ int pvrsgx_transfer_job_init(struct drm_file *file, struct pvrsgx_job *job,
 	return err ?: pvrsgx_check_transfer(&tj->xfer);
 }
 
+/*
+ * Bring-up (SGX530, default off): idx,value pairs that replace words 0-16 of
+ * every transfer command, the ones the microkernel programs into the 3D.
+ */
+static unsigned int probe_xfer[16];
+static int probe_xfer_n;
+module_param_array(probe_xfer, uint, &probe_xfer_n, 0444);
+MODULE_PARM_DESC(probe_xfer, "Bring-up (SGX530): idx,value pairs for transfer command words 0-16 (default none)");
+
+static void probe_xfer_words(struct pvrsgx_device *sdev, struct pvrsgx_fw_transfer_cmd *cmd)
+{
+	for (int i = 0; sdev->family->core == 530 && i + 1 < probe_xfer_n; i += 2)
+		if (probe_xfer[i] < 17)
+			((u32 *)cmd)[probe_xfer[i]] = probe_xfer[i + 1];
+}
+
 /* Write the 0x1c0-byte transfer command into the context's ring. */
 void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 {
@@ -137,9 +154,9 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 	cmd->req_base_3d = base;
 	cmd->rt_ctl = BIT(31);
 	cmd->rt_flags = 0x88;
-	cmd->pixel_event_pds = (u32)in->pixel_event_pds_addr;
+	cmd->pixel_event_pds = pvrsgx_pds_event_addr(job->ctx->sdev, in->pixel_event_pds_addr);
 	cmd->pixel_event_rows = in->pixel_event_pds_rows;
-	cmd->unk_2c = 1;
+	cmd->unk_2c = job->ctx->sdev->family->pixel_event_cfg;
 	cmd->first_tile = in->first_tile_x << 16 | in->first_tile_y;
 	cmd->last_tile = in->last_tile_x << 16 | in->last_tile_y;
 	cmd->unk_38 = 0x80;
@@ -147,7 +164,12 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 	cmd->pds_exec_base = pvrsgx_heaps(job->ctx->sdev)->pds_pixel.base;
 	cmd->size = sizeof(*cmd);
 	cmd->flags = job->transfer.dst_twiddled ? PVRSGX_TRANSFER_DST_TWIDDLED : 0;
-	cmd->unk_194 = 0x07c00000;
+	/*
+	 * The microkernel ORs this into DMS_CTRL's partition fields (b22-26). On the SGX530,
+	 * 7 pixel partitions stall a transfer after a few tiles; 3 vertex and 3 pixel don't.
+	 */
+	cmd->unk_194 = job->ctx->sdev->family->core == 530 ? 0x06c00000 : 0x07c00000;
+	probe_xfer_words(job->ctx->sdev, cmd);
 
 	/* No source syncs; one destination, the kernel's completion sync. */
 	cmd->num_dst = 1;

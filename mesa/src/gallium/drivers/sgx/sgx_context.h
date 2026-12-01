@@ -50,11 +50,13 @@ struct sgx_const {
  * SGX_K_TEXSIZE + 2u (st's textureSize, as its rectangle lookups scale by
  * it); past every uniform's number (a uniform is its dword in constant
  * buffer 0) */
-#define SGX_K_TEXSIZE       2024
-#define SGX_K_TEXSIZE_UNITS 8
+#define SGX_K_TEXSIZE       2008
+#define SGX_K_TEXSIZE_UNITS 16
 /* the vertex constant the draw fills with gl_InstanceID, as a float
  * (sgx_program.c lower_instance_id) */
 #define SGX_K_INSTANCE 2040
+static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
+              "the texture sizes overlap gl_InstanceID");
 /* The driver's block of constant numbers for programs compiled with the
  * compiler's native integers (docs/GL3.md, "Crossing the driver/compiler
  * line"): unit u's base-level width, height and depth at SGX_K_SIZE + 3u,
@@ -69,11 +71,33 @@ struct sgx_const {
 /* unit u's level count (textureQueryLevels, and the compiler's own level
  * choice for word-by-word fetches) at SGX_K_LEVELS + u, a raw integer */
 #define SGX_K_LEVELS       2120
+/* unit u's texture state for a 2D array's layers (sgx_program.c
+ * lower_tex_array), raw words from SGX_K_TEXSTATE + 10u: T0-T3 for the
+ * bound sampler, T0-T3 for a texelFetch, the bytes from one layer to the
+ * next, the view's layer count. Filled for both stages (sgx_draw.c
+ * fill_consts): a vertex shader samples an array too */
+#define SGX_K_TEXSTATE     2136
+#define SGX_K_TEXSTATE_N   10
+/* unit u's sampler LOD bias, MIN_LOD and MAX_LOD as floats at SGX_K_LOD +
+ * 3u (lower_lod_ctl; past 2304, the 2D arrays' and transform feedback's) */
+#define SGX_K_LOD       2304
+#define SGX_K_LOD_UNITS 16
+/* unit u's buffer texture: its first texel's GPU address at SGX_K_TBO + u, a
+ * raw integer (sgx_program.c lower_tbo; its size in texels is SGX_K_SIZE +
+ * 3u's width) */
+#define SGX_K_TBO          2368
 
 static_assert(SGX_MAX_VS_CONST_DWORDS <= SGX_K_TEXSIZE,
               "the driver's constants are past every uniform");
-static_assert(SGX_K_LEVELS + SGX_K_SIZE_UNITS <= SGX_MAX_CONST_K,
+static_assert(SGX_K_LEVELS + SGX_K_SIZE_UNITS <= SGX_K_TEXSTATE,
+              "a unit's level count before the array state");
+static_assert(SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * SGX_K_SIZE_UNITS <=
+                 SGX_K_LOD,
+              "the array state ends before the LOD controls");
+static_assert(SGX_K_TBO + SGX_K_SIZE_UNITS <= SGX_MAX_CONST_K,
               "and under the compiler's limit");
+static_assert(SGX_K_LOD + 3 * SGX_K_LOD_UNITS <= SGX_K_TBO,
+              "the LOD controls end before the buffer textures");
 
 /* a fragment program's dependent samples, and their texture state blocks
  * (the compiler's sgx_sample_info.state: one per way a unit is read, 4 SA
@@ -128,8 +152,11 @@ struct sgx_pipe_shader {
    uint8_t dep_plane[SGX_MAX_DEP_STATES];
    /* a texelFetch (sgx_sample_info.fetch): sampled NEAREST, clamped */
    bool dep_fetch[SGX_MAX_DEP_STATES];
+   /* blended (key), or not, and for a 4x target (ms4: a discard's plane
+    * after the sample positions, sgxws_fs_feedback) */
    struct {
       struct sgxws_blend key;
+      bool blended, ms4;
       uint32_t code;
    } variants[32];
    unsigned n_variants, next_variant;
@@ -175,6 +202,8 @@ struct sgx_pipe_shader {
     * rt_blend and rt_blend_color say; the compiler's rt_packed), the sop2
     * epilogue left out.  reads_tile: it does read the tile (pass type) */
    uint8_t rt_srgb;
+   /* for lines: without its discards (drop_discards) */
+   bool no_discard;
    bool reads_tile;
    struct pipe_rt_blend_state rt_blend; /* colormask 0: the epilogue's */
    float rt_blend_color[4];             /* 0 unless a factor reads it */
@@ -188,6 +217,12 @@ struct sgx_pipe_shader {
     * mipmapped view and sampler: this variant's samples there take their
     * LOD from the coordinate's derivatives (lower_dep_lod) */
    uint32_t dep_lod_units, dep_mip;
+   /* the units whose sampler has a LOD bias, MIN_LOD or MAX_LOD: this
+    * variant's samples there take an explicit LOD (lower_lod_ctl) */
+   uint32_t lod_ctl;
+   /* the format of the buffer texture bound to each unit, which texelFetch
+    * unpacks (lower_tbo); PIPE_FORMAT_NONE: none, which reads 0 */
+   uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
    struct sgx_pipe_shader *variants_srgb[8];
    unsigned next_variant_srgb;
 };
@@ -270,6 +305,11 @@ struct sgx_context {
    bool queries_off, query_pending;
    struct sgxws_bo query_bo;
    uint32_t query_next, *query_seq, query_last;
+   /* the render condition (sgx_state.c): its query (NULL when none), the
+    * result that skips (inverted) and its mode */
+   struct sgx_query *cond_query;
+   bool cond_cond;
+   enum pipe_render_cond_flag cond_mode;
    uint64_t rt_used[SGX_MAX_RTS], rt_clock;       /* when each was last taken */
    unsigned num_rts;
    struct sgx_resource *recording; /* the target of the frame being recorded */
@@ -292,6 +332,7 @@ struct sgx_context {
       uint32_t gen;
       const void *fs;
       unsigned rt_index, rt_plane;
+      bool lines;
       void *out;
    } fs_memo;
    struct {
@@ -323,6 +364,12 @@ struct sgx_context {
    struct pipe_constant_buffer ubos[MESA_SHADER_STAGES][SGX_MAX_UBOS];
    struct sgxws_ubo draw_ubos[SGXWS_MAX_UBOS];
    unsigned n_draw_ubos;
+   /* the buffers a draw reads as buffer textures (fill_consts): each one's
+    * device copy marked with the kick that reads it once the draw is in; a
+    * device copy that can't be made skips the draw (tbo_failed) */
+   struct sgx_resource *draw_tbos[2 * PIPE_MAX_SAMPLERS];
+   unsigned n_draw_tbos;
+   bool tbo_failed;
    struct pipe_sampler_state *samplers[PIPE_MAX_SAMPLERS]; /* fragment */
    struct pipe_sampler_view *views[PIPE_MAX_SHADER_SAMPLER_VIEWS]; /* fragment */
    /* the vertex stage's (SGX_DEBUG=vtf: sgx_vtf) */
@@ -395,6 +442,8 @@ void sgx_state_init(struct sgx_context *ctx);
  * stores to the slot: the frame noted and the slot listed) */
 uint32_t sgx_query_va(const struct sgx_context *ctx);
 void sgx_query_drawn(struct sgx_context *ctx, bool stored);
+/* false when the render condition says a draw, clear or blit is skipped */
+bool sgx_render_condition_passes(struct sgx_context *ctx);
 void sgx_draw_init(struct sgx_context *ctx);
 void sgx_draw_fini(struct sgx_context *ctx);
 void sgx_program_init(struct sgx_context *ctx);

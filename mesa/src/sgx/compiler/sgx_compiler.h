@@ -132,6 +132,12 @@ struct sgx_compile_options {
    uint8_t rt_packed;
 };
 
+/* nir_tex_instr.backend_flags: a texelFetch lowered to txl (the driver's
+ * lower_tex_array reads it too) */
+#define SGX_TEX_FETCH 1
+#define SGX_TEX_PLANAR 2 /* a plane of a tex_r32x4 / x2 unit: always dependent */
+#define SGX_TEX_PLANE_SHIFT 2
+
 /* a vertex attribute's raw format in PA, unpacked by the shader. Components
  * a format doesn't hold read as 0, 0, 1 (y, z, w) */
 enum sgx_vtx_fmt {
@@ -142,6 +148,7 @@ enum sgx_vtx_fmt {
    SGX_VF_UNORM8_4,    /* one dword, x in the low byte, each / 255 */
    SGX_VF_SSCALED16_2, /* one dword, x the signed low half, y the high one, not
                           normalised */
+   SGX_VF_BGRA8_4,     /* UNORM8_4 with x in byte 2 and z in byte 0 */
 };
 
 /* varying -> texture coordinate set (sgx_assign_varyings) */
@@ -184,9 +191,9 @@ struct sgx_varyings {
 
 /* where the driver puts what the program reads (the USP's lists, decoded) */
 #define SGX_SLOT_NONE     0xffff
-/* constant numbers: uniforms from 0, the driver's own above them, from 2024
+/* constant numbers: uniforms from 0, the driver's own above them, from 2008
  * (docs/GL3.md) */
-#define SGX_MAX_CONST_K   2304
+#define SGX_MAX_CONST_K   2384
 #define SGX_MAX_CONST_MAP (SGX_MAX_CONST_K + 32) /* every constant and literal */
 /* a memory block window per 128 words (ld.a.d's offset is 7 bits): enough
  * for every constant a program can name (a vertex program's 1572 uniform
@@ -256,6 +263,9 @@ struct sgx_sample_info {
     * share one; the driver puts block k's four words in SA after the
     * constants, at 4k on */
    uint8_t state;
+   /* dependent: the state is the program's, its 4 words in r<state_r> on
+    * (a texture_handle source), not the block above */
+   uint8_t state_in_r, state_r;
    uint64_t smp; /* dependent: the smp, destination r0, texture state #0 */
 };
 
