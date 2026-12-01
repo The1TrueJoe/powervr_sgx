@@ -586,7 +586,14 @@ sgx_texture_barrier(struct pipe_context *pctx, unsigned flags)
  * blended draws, depth and colour mask included; the samples of a program
  * that discards are not
  * counted (punch-through objects: the visibility feedback's are not, with any
- * pcoeff register state tried), so a query that saw one says at least 1.
+ * pcoeff register state tried).
+ *
+ * The floor (the counters' punch-through): a query that saw a draw whose
+ * program discards reports at least the samples that draw covered
+ * (discarded_samples), never fewer than what was drawn -- #52's number, for
+ * the draws the counters can't see.  A draw that doesn't discard sets it in
+ * neither path: one hidden by an earlier draw would report a full
+ * framebuffer.
  * Transform feedback's queries count on the CPU (xfb_draw), from begin to
  * end; the other queries return 0.
  */
@@ -594,11 +601,13 @@ sgx_texture_barrier(struct pipe_context *pctx, unsigned flags)
 
 struct sgx_query {
    unsigned type;
-   /* the counters: its visibility register, its first and last frame, and
-    * whether one of its draws discarded (the ISP counts none of those) */
+   /* the counters: its visibility register, its first and last frame,
+    * whether one of its draws discarded (the ISP counts none of those) and
+    * what those draws covered (the floor it then reports) */
    unsigned reg;
    uint32_t seq_lo, seq_hi;
    bool vis, active, discards;
+   uint64_t discarded_samples;
    /* #52's store: its slot in ctx->query_bo since its last begin */
    unsigned slot;
    /* the frame its result waits for: the last it was drawn in, or (results
@@ -703,6 +712,7 @@ sgx_begin_query(struct pipe_context *pctx, struct pipe_query *pq)
    q->samples = 0;
    q->drawn = q->stored = false;
    q->discards = false;
+   q->discarded_samples = 0;
    q->vis = screen->dev && sgxws_vis_ok(screen->dev);
    if (q->vis) {
       q->reg = vis_reg(ctx);
@@ -763,12 +773,22 @@ uint8_t
 sgx_vis_draw(struct sgx_context *ctx, bool discards)
 {
    struct sgx_query *q = ctx->occlusion;
+   const struct pipe_framebuffer_state *fb = &ctx->framebuffer;
 
    if (!q || !q->vis || ctx->queries_off)
       return 0;
    /* the register stays the query's in each frame it reaches */
    ctx->vis_reg_seq[q->reg] = sgxws_next_seq(ctx->hw);
-   q->discards |= discards;
+   if (discards) {
+      /* the floor: what this draw covered, #52's number (a draw that
+       * doesn't discard leaves it: one hidden by an earlier draw would
+       * report a whole framebuffer) */
+      q->discards = true;
+      q->discarded_samples =
+         MAX2(q->discarded_samples, (uint64_t)MAX2(fb->width, 1) *
+                                        MAX2(fb->height, 1) *
+                                        MAX2(fb->samples, 1));
+   }
    return 1 + q->reg;
 }
 
@@ -848,8 +868,8 @@ vis_result(struct sgx_context *ctx, struct sgx_query *q, bool wait,
       sgxws_wait_seq(ctx->hw, q->seq_hi, 5000);
    ok = sgxws_vis_sum(ctx->hw, q->seq_lo, q->seq_hi, q->reg, samples);
    simple_mtx_unlock(&screen->lock);
-   if (ok && q->discards && !*samples)
-      *samples = 1;
+   if (ok && q->discards)
+      *samples = MAX2(*samples, q->discarded_samples);
    /* waited for, and still not there: its slot went to a later frame */
    if (!ok && wait) {
       *samples = 1;
