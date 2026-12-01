@@ -330,6 +330,22 @@ static int regpoll_show(struct seq_file *m, void *unused)
 	return 0;
 }
 
+/* Bring-up (wip only): debugfs hostkick writes EVENT_KICK once, with no CCB command. */
+static int hostkick_show(struct seq_file *m, void *unused)
+{
+	struct drm_debugfs_entry *entry = m->private;
+	struct pvrsgx_device *sdev = to_pvrsgx_device(entry->dev);
+	int idx;
+
+	if (!drm_dev_enter(entry->dev, &idx))
+		return -ENODEV;
+	if (READ_ONCE(sdev->powered))
+		sgx_wr(sdev, SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);
+	drm_dev_exit(idx);
+	seq_printf(m, "hostkick %d\n", READ_ONCE(sdev->powered));
+	return 0;
+}
+
 static const struct drm_debugfs_info pvrsgx_debugfs_list[] = {
 	{ "status", status_show, 0 },
 	{ "ctlblk", ctlblk_show, 0 },
@@ -339,6 +355,7 @@ static const struct drm_debugfs_info pvrsgx_debugfs_list[] = {
 	{ "restart", restart_show, 0 },
 	{ "softreset", softreset_show, 0 },
 	{ "regpoll", regpoll_show, 0 },
+	{ "hostkick", hostkick_show, 0 },
 };
 
 void pvrsgx_debugfs_init(struct drm_minor *minor)
