@@ -1198,7 +1198,9 @@ lower_unit_txp(nir_builder *b, nir_instr *instr, void *data)
  * texels are sampled at their centres (where the TPU's filter returns the
  * texel itself), decoded (nir_lower_tex's lower_srgb, after this) and mixed
  * here.  Only for textures sampled at one level (sgx_fs_for): the level a
- * minified lookup takes isn't known to the shader.  data: the units.
+ * minified lookup takes isn't known to the shader.  A 2D array's layer isn't
+ * filtered: the four taps are of the one layer the sample names.
+ * data: the units.
  */
 static bool
 lower_srgb_filter(nir_builder *b, nir_instr *instr, void *data)
@@ -1210,10 +1212,14 @@ lower_srgb_filter(nir_builder *b, nir_instr *instr, void *data)
    nir_tex_instr *tex = nir_instr_as_tex(instr);
    int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
    bool rect = tex->sampler_dim == GLSL_SAMPLER_DIM_RECT;
+   /* a 2D array: s and t are filtered, the layer isn't (a tap keeps the
+    * coordinate's third component as it is) */
+   bool array = tex->is_array && tex->sampler_dim == GLSL_SAMPLER_DIM_2D;
 
    if (tex->op != nir_texop_tex || tex->texture_index >= SGX_K_TEXSIZE_UNITS ||
        !(units & (1u << tex->texture_index)) || tex->is_shadow ||
-       tex->is_array || ci < 0 || tex->coord_components != 2 ||
+       (tex->is_array && !array) || ci < 0 ||
+       tex->coord_components != (array ? 3u : 2u) ||
        (tex->sampler_dim != GLSL_SAMPLER_DIM_2D && !rect) ||
        nir_tex_instr_src_index(tex, nir_tex_src_projector) >= 0 ||
        nir_tex_instr_src_index(tex, nir_tex_src_bias) >= 0 ||
@@ -1240,6 +1246,9 @@ lower_srgb_filter(nir_builder *b, nir_instr *instr, void *data)
       /* the coordinate before the tap that reads it */
       if (sz)
          c = nir_fdiv(b, c, sz);
+      if (array)
+         c = nir_vec3(b, nir_channel(b, c, 0), nir_channel(b, c, 1),
+                      nir_channel(b, coord, 2));
       nir_builder_instr_insert(b, &tap->instr);
       nir_src_rewrite(&tap->src[ci].src, c);
       t[k] = &tap->def;
@@ -1262,8 +1271,10 @@ lower_srgb_filter(nir_builder *b, nir_instr *instr, void *data)
  * wrapped here and the TPU clamps (sgx_texture.c).  After
  * lower_srgb_filter, so each of a LINEAR filter's taps is wrapped on its
  * own; exact for the texel a NEAREST read picks.  A projected sample comes
- * here divided (lower_unit_txp).  1D and array samples, and units from 16,
- * aren't wrapped: they keep the TPU's clamp.
+ * here divided (lower_unit_txp).  1D samples, and units from 16, aren't
+ * wrapped: they keep the TPU's clamp.  A 2D array's s and t are; its layer
+ * isn't (the coordinate's third component is left alone), as GL wraps the
+ * layer's lookup separately (clamped to the layers it has).
  * data: the shader variant (wrap_rep, wrap_mir). */
 static bool
 lower_word32_wrap(nir_builder *b, nir_instr *instr, void *data)
@@ -1277,8 +1288,9 @@ lower_word32_wrap(nir_builder *b, nir_instr *instr, void *data)
    unsigned u = tex->texture_index;
 
    if (u >= 16 || ci < 0 || tex->sampler_dim != GLSL_SAMPLER_DIM_2D ||
-       tex->is_array || nir_tex_instr_is_query(tex) ||
-       tex->op == nir_texop_txf || tex->op == nir_texop_txf_ms ||
+       tex->src[ci].src.ssa->num_components < 2 ||
+       nir_tex_instr_is_query(tex) || tex->op == nir_texop_txf ||
+       tex->op == nir_texop_txf_ms ||
        nir_tex_instr_src_index(tex, nir_tex_src_projector) >= 0 ||
        !((so->wrap_rep | so->wrap_mir) >> (2 * u) & 3))
       return false;
