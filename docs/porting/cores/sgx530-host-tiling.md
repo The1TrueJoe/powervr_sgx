@@ -90,7 +90,7 @@ refuses it otherwise, and the query leaves it out. The header array is checked m
 bytes a tile of the command's tile range.
 
 With the flag, the kernel writes command word 1 (`ISP_BGOBJ`) as 0x300, word 3 (the render type)
-as 0, and word 4 (`ISP_RGN_BASE`) as the address. The microkernel's `k_transfer` already
+as 0, word 4 (`ISP_RGN_BASE`) as the address, and word 5 (`ISP_IPFMISC`) as 0x000f0100. The microkernel's `k_transfer` already
 programs words 0-16 (`T3_CMD`), so it needs no change. The bring-up runs set the same words
 through `probe_xfer`. Other cores refuse the extension (-EOPNOTSUPP). The streams and objects
 the headers point at are read in the client's own VM, as a transfer's source already is.
@@ -172,11 +172,12 @@ Known gaps, each a short board test or an observation-only stock capture:
   [2026-12-01-1600](../../log/entries/2026-12-01-1600-sgx530-host-tiling-extension-colour.md)):
   the iterator word, DOUTU's wait bit, and a pixel size of 2. Texture coordinates sample exactly
   once the TSP record layout is right (word 0, the colour if b6 of the format, then u and v).
-  A textured quad of two triangles is exact and reliable (9 of 9). A frame with a source
-  partly hidden in a tile (the background behind part of an object, or one object behind part
-  of another) stops partway in about a third of runs. That stall is open: pixel tasks stop reaching the USE, and more
-  pixel partitions make it worse
-  ([2026-12-01-1900](../../log/entries/2026-12-01-1900-sgx530-host-tiling-stall.md)).
+  A textured quad of two triangles is exact and reliable (9 of 9). Frames with a source partly hidden in a tile stalled until host-tiled transfers set
+  `ISP_IPFMISC`'s pass start to 15, as the stock's renders do (C,
+  [2026-12-01-2100](../../log/entries/2026-12-01-2100-sgx530-host-tiling-pass-start.md)). Still open:
+  a textured object over the textured background stalls 2 of 5 (a real frame's clear is
+  untextured), and an empty stream hangs, so every tile's stream gets at least a zero-area
+  object.
 - **Longer streams.** Solved (C): several entries per stream, and a link entry pair
   (`0x80000000`, then the byte offset of the next part from the 3D base), also across pages.
 - **The object-word bits.** One triangle a block works with `0x44a8ffff` (bits 20-23 must be
