@@ -71,7 +71,8 @@ uint32_t sgxtex_twiddle(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 
 	if (log2u(h) < n)
 		n = log2u(h);
-	if (log2u(TILE) < n)
+	/* the SGX530 twiddles the whole level, as the SGX535 (L, img-sgx); C on an SGX530 */
+	if (log2u(TILE) < n && !core.sgx530)
 		n = log2u(TILE);
 	for (uint32_t b = 0; b < n; b++)
 		i |= (y >> b & 1) << (2 * b) | (x >> b & 1) << (2 * b + 1);
