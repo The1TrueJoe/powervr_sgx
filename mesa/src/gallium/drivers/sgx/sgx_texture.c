@@ -358,7 +358,9 @@ face_stride_levels(const struct pipe_resource *prsc, unsigned levels)
 static size_t
 face_stride(const struct pipe_resource *prsc)
 {
-   return face_stride_levels(prsc, prsc->last_level + 1);
+   /* (an array's layers carry the levels the sampler reads, the tail
+    * sgx_tex_dev_last fills included: no layer reads into the next) */
+   return face_stride_levels(prsc, sgx_tex_dev_last(prsc) + 1);
 }
 
 size_t
@@ -466,15 +468,19 @@ sgx_tex_offset(const struct pipe_resource *prsc, unsigned level, unsigned layer)
 }
 
 /* The last level of a texture's chain on the device.  The TPU takes the
- * level count from the size, so a mipmapped 2D texture with fewer levels
- * than its size has (GL_TEXTURE_MAX_LEVEL below the last: an atlas with a
- * few mip levels) gets the rest, filled from a level (fill_tail); otherwise
- * far-away draws read past the chain. */
+ * level count from the size, so a mipmapped texture with fewer levels than
+ * its size has (GL_TEXTURE_MAX_LEVEL below the last: an atlas with a few mip
+ * levels) gets the rest, filled from a level (fill_tail); otherwise far-away
+ * draws read past the chain.  A 2D array's layers are chains of their own
+ * (face_stride), so each of them gets the tail: a layer with the levels its
+ * view has and no more reads far-away draws into the layer after it. */
 unsigned
 sgx_tex_dev_last(const struct pipe_resource *prsc)
 {
-   if (prsc->target != PIPE_TEXTURE_2D || prsc->array_size > 1 ||
-       !prsc->last_level || !twiddled(prsc->width0, prsc->height0) ||
+   bool array = prsc->target == PIPE_TEXTURE_2D_ARRAY;
+
+   if ((prsc->target != PIPE_TEXTURE_2D && !array) || !prsc->last_level ||
+       !twiddled(prsc->width0, prsc->height0) ||
        (sgx_tex_word32(prsc->format) && !sgx_tex_word_chain(prsc)))
       return prsc->last_level;
    return util_logbase2(MAX2(prsc->width0, prsc->height0));
@@ -728,32 +734,23 @@ encode_volume_slice(struct sgx_resource *res, unsigned level, unsigned z,
    free(tmp);
 }
 
-/* The device levels past tail_from: each a 2x2 box filter of the one before,
- * from tail_from's CPU copy. */
+/* The device levels past tail_from, of one layer: each a 2x2 box filter of
+ * the one before, from tail_from's CPU copy. */
 static void
-fill_tail(struct sgx_resource *res)
+fill_tail_layer(struct sgx_resource *res, unsigned layer, unsigned last,
+                unsigned end, float *a, float *b, uint8_t *row)
 {
    const struct pipe_resource *prsc = &res->base;
    enum pipe_format f = prsc->format;
-   unsigned last = res->tail_from, end = sgx_tex_dev_last(prsc);
    unsigned w = u_minify(prsc->width0, last), h = u_minify(prsc->height0, last);
+   unsigned stride = util_format_get_stride(f, w);
    unsigned cbpp = util_format_get_blocksize(f);
-   float *a, *b;
-   uint8_t *row;
+   const uint8_t *src = (const uint8_t *)res->data + res->level_offset[last] +
+                        (size_t)layer * stride * h;
 
-   if (end == last)
-      return;
-   a = malloc((size_t)w * h * 4 * sizeof(float));
-   b = malloc((size_t)w * h * 4 * sizeof(float));
-   row = malloc((size_t)w * h * cbpp);
-   if (!a || !b || !row)
-      goto out;
    for (unsigned y = 0; y < h; y++)
       util_format_unpack_rgba(f, a + (size_t)y * w * 4,
-                              (const uint8_t *)res->data +
-                                 res->level_offset[last] +
-                                 (size_t)y * util_format_get_stride(f, w),
-                              w);
+                              src + (size_t)y * stride, w);
    for (unsigned l = last + 1; l <= end; l++) {
       unsigned nw = MAX2(w / 2, 1), nh = MAX2(h / 2, 1);
       float *t;
@@ -779,11 +776,34 @@ fill_tail(struct sgx_resource *res)
          util_format_pack_rgba(f, row + (size_t)y * nw * cbpp,
                                b + (size_t)y * nw * 4, nw);
       encode_rect(res, l, row,
-                  (uint8_t *)res->bo.map + sgx_tex_offset(prsc, l, 0), 0, 0, nw,
-                  nh);
+                  (uint8_t *)res->bo.map + sgx_tex_offset(prsc, l, layer), 0, 0,
+                  nw, nh);
       t = a, a = b, b = t;
       w = nw, h = nh;
    }
+}
+
+/* the tail of the texture, of every layer an array has */
+static void
+fill_tail(struct sgx_resource *res)
+{
+   const struct pipe_resource *prsc = &res->base;
+   unsigned last = res->tail_from, end = sgx_tex_dev_last(prsc);
+   unsigned w = u_minify(prsc->width0, last), h = u_minify(prsc->height0, last);
+   unsigned cbpp = util_format_get_blocksize(prsc->format);
+   unsigned layers = prsc->target == PIPE_TEXTURE_2D_ARRAY ? prsc->array_size : 1;
+   float *a, *b;
+   uint8_t *row;
+
+   if (end == last)
+      return;
+   a = malloc((size_t)w * h * 4 * sizeof(float));
+   b = malloc((size_t)w * h * 4 * sizeof(float));
+   row = malloc((size_t)w * h * cbpp);
+   if (!a || !b || !row)
+      goto out;
+   for (unsigned layer = 0; layer < layers; layer++)
+      fill_tail_layer(res, layer, last, end, a, b, row);
 out:
    free(a);
    free(b);
@@ -798,8 +818,10 @@ sgx_tex_encode_box(struct sgx_resource *res, unsigned level, unsigned layer,
       encode_volume_slice(res, level, layer, x0, y0, x1, y1);
       return;
    }
-   /* past tail_from the device holds the filtered tail instead */
-   if (level > res->tail_from && res->base.target == PIPE_TEXTURE_2D)
+   /* past tail_from the device holds the filtered tail instead (no level of
+    * the CPU copy is there to encode: an array's layers too) */
+   if (level > res->tail_from && (res->base.target == PIPE_TEXTURE_2D ||
+                                  res->base.target == PIPE_TEXTURE_2D_ARRAY))
       return;
    encode_box(res, level, layer,
               (uint8_t *)res->bo.map + sgx_tex_offset(&res->base, level, layer),

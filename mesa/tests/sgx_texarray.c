@@ -28,6 +28,8 @@
  *     program (the TPU clamps a strided word), the layer only clamped
  * 13. the same on a DEPTH_COMPONENT32F array, sampled without a compare
  * 14. an sRGB array with LINEAR: decoded, then mixed, of the named layer
+ * 15. an array of 32x32 with two levels: LOD 0, LOD 3 and an implicit LOD
+ *     of 3 all read the levels it has, never past a layer's chain
  *
  *   MESA_GLES_VERSION_OVERRIDE=3.0 SGX_DEBUG=glsl130,vtf sgx_texarray
  */
@@ -663,6 +665,74 @@ main(void)
       uv_at(oo, 32, 32, 0.25f, 0.5f);
       quad();
       check("14c sRGB array at texel 0: black", 32, 32, 0, 0, 0, 255, 3);
+   }
+
+   /* 15 an array of 32x32 with two levels: the TPU takes the level count
+    * from the size, so the levels past its last must be there in every
+    * layer (sgx_tex_dev_last, fill_tail: a layer's chain is its own) */
+   {
+      GLuint t15 = array_tex(32, 32, 2, 2);
+      GLuint p15 = prog2("#version 300 es\nprecision highp float;\n"
+                         "in vec2 a;\nout vec2 uv;\n"
+                         "void main() { uv = a * 0.5 + 0.5;"
+                         " gl_Position = vec4(a, 0.0, 1.0); }\n",
+                         "#version 300 es\nprecision highp float;\n"
+                         "uniform highp sampler2DArray s;\nuniform float z;\n"
+                         "uniform float lod;\nuniform vec2 oscale, ooff;\n"
+                         "in vec2 uv;\nout vec4 o;\n"
+                         "void main() { o = textureLod(s,"
+                         " vec3(uv * oscale + ooff, z), lod); }\n");
+      GLint zl, lo;
+      unsigned char got[4], want[4];
+      int bad = 0;
+
+      glBindTexture(GL_TEXTURE_2D_ARRAY, t15);
+      glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 1);
+      glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER,
+                      GL_NEAREST_MIPMAP_NEAREST);
+      glUseProgram(p15);
+      glUniform1i(glGetUniformLocation(p15, "s"), 0);
+      glUniform2f(glGetUniformLocation(p15, "oscale"), 1.0f, 1.0f);
+      glUniform2f(glGetUniformLocation(p15, "ooff"), 0.0f, 0.0f);
+      zl = glGetUniformLocation(p15, "z");
+      lo = glGetUniformLocation(p15, "lod");
+      glUniform1f(zl, 1.0f);
+      glUniform1f(lo, 0.0f);
+      quad();
+      want_layer("15a LOD 0: layer 1, level 0", 32, 32, 1);
+      glUniform1f(lo, 3.0f);
+      quad();
+      want_layer("15b LOD 3, clamped to level 1", 32, 32, 17);
+      /* an implicit LOD, as a minified draw takes: 32 texels over 4 pixels */
+      {
+         GLuint pi =
+            prog2("#version 300 es\nprecision highp float;\n"
+                  "in vec2 a;\nout vec2 uv;\n"
+                  "void main() { uv = a * 0.5 + 0.5;"
+                  " gl_Position = vec4(a, 0.0, 1.0); }\n",
+                  "#version 300 es\nprecision highp float;\n"
+                  "uniform highp sampler2DArray s;\nuniform float z;\n"
+                  "in vec2 uv;\nout vec4 o;\n"
+                  "void main() { o = texture(s, vec3(uv, z)); }\n");
+         GLint zi;
+
+         glUseProgram(pi);
+         glUniform1i(glGetUniformLocation(pi, "s"), 0);
+         zi = glGetUniformLocation(pi, "z");
+         glUniform1f(zi, 1.0f);
+         glViewport(0, 0, 4, 4);
+         quad();
+         glViewport(0, 0, W, H);
+         glReadPixels(2, 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
+         lc(17, want);
+         for (int c = 0; c < 3; c++)
+            bad |= abs(got[c] - want[c]) > 1;
+         printf("15c implicit LOD 3 (4x4 viewport): %u %u %u want %u %u %u: %s\n",
+                got[0], got[1], got[2], want[0], want[1], want[2],
+                bad ? "FAIL" : "OK");
+         fails += bad != 0;
+         glUseProgram(p15);
+      }
    }
 
    GLenum e = glGetError();
