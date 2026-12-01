@@ -330,7 +330,7 @@ static int regpoll_show(struct seq_file *m, void *unused)
 	return 0;
 }
 
-/* Bring-up (wip only): debugfs hostkick writes EVENT_KICK once, with no CCB command. */
+/* Bring-up (wip only): debugfs hostkick bumps the kicker count and writes EVENT_KICK, no CCB command. */
 static int hostkick_show(struct seq_file *m, void *unused)
 {
 	struct drm_debugfs_entry *entry = m->private;
@@ -339,8 +339,13 @@ static int hostkick_show(struct seq_file *m, void *unused)
 
 	if (!drm_dev_enter(entry->dev, &idx))
 		return -ENODEV;
-	if (READ_ONCE(sdev->powered))
+	if (READ_ONCE(sdev->powered)) {
+		/* the kicker count must change, as pvrsgx_ccb_send() does */
+		*(u32 *)sdev->fw.cpu[PVRSGX_FW_KICKER] =
+			(*(u32 *)sdev->fw.cpu[PVRSGX_FW_KICKER] + 1) & 0xff;
+		wmb();
 		sgx_wr(sdev, SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);
+	}
 	drm_dev_exit(idx);
 	seq_printf(m, "hostkick %d\n", READ_ONCE(sdev->powered));
 	return 0;
