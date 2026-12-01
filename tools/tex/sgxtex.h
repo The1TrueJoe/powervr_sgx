@@ -90,6 +90,10 @@ void sgxpbe_words(struct sgxpbe *p, uint32_t w, uint32_t h, uint32_t pitch, uint
 /* the end-of-tile USSE program: 14 words (7 instructions, low word first) */
 #define SGXPBE_EOT_WORDS 14
 void sgxpbe_eot_program(uint32_t *out, const struct sgxpbe *p);
+/* SGX530: the end-of-tile program that takes the PBE words from pa0-pa4, and those words */
+#define SGXPBE_DMA_WORDS 5
+void sgxpbe_eot_program_dma(uint32_t *out, const struct sgxpbe *p);
+void sgxpbe_dma_words(uint32_t out[SGXPBE_DMA_WORDS], const struct sgxpbe *p);
 
 /* ---- transfer-queue blit ---- */
 
@@ -146,6 +150,7 @@ struct sgxtex_blit {
 	uint32_t bg[SGXTEX_BLIT_BG_WORDS];	/* at ctx->bg */
 	uint32_t pds[SGXTEX_BLIT_PDS_WORDS];	/* at ctx->pds_primary */
 	uint32_t eot[SGXPBE_EOT_WORDS];		/* at ctx->eot_use */
+	struct sgxpbe pbe;			/* the destination's PBE words */
 };
 
 /*
@@ -228,6 +233,7 @@ void sgxtex_xctx_secondary(uint32_t *pds, uint32_t nop_use);
 #define SGXTEX_EVENT_WORDS 44
 #define SGXTEX_EVENT_ROWS 4
 void sgxtex_xctx_pixel_event(uint32_t *pds, uint32_t eot_use, uint32_t emit_use);
+void sgxtex_xctx_pixel_event_dma(uint32_t *pds, uint32_t eot_use, uint32_t emit_use, uint32_t pbe_va);
 
 /* small USSE programs the context needs (words, low word first) */
 extern const uint32_t sgxtex_nop_shader[4];	/* phas.i #0, #0; nop [end] */
