@@ -591,7 +591,8 @@ static const struct pvrsgx_cmd_field sgx530_sgx530_transfer_fields[] = {
 	},
 	{
 		.name = "region_headers_addr",
-		.offset = offsetof(struct pvrsgx_cmd_transfer_all, sgx530_transfer.region_headers_addr),
+		.offset = offsetof(struct pvrsgx_cmd_transfer_all,
+				   sgx530_transfer.region_headers_addr),
 		.size = 8,
 		.check = PVRSGX_CMD_CHECK_ADDR,
 		.heap = PVRSGX_CMD_HEAP_CLIENT,

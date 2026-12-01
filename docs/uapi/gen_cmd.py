@@ -397,7 +397,18 @@ def field_entry(all_t, member, f, a):
         elif e:
             parts.append(".extent = PVRSGX_CMD_EXTENT_BYTES")
             parts.append(f".extent_bytes = {e}")
-    return ["\t{"] + [f"\t\t{p}," for p in parts] + ["\t},"]
+    return ["\t{"] + [wrap(f"\t\t{p},") for p in parts] + ["\t},"]
+
+
+def wrap(line, width=100):
+    """A line over width breaks after offsetof's first argument, aligned to its parenthesis."""
+    cols = len(line.expandtabs(8))
+    i = line.find("offsetof(")
+    if cols <= width or i < 0:
+        return line
+    comma = line.index(", ", i)
+    col = len(line[:i + len("offsetof(")].expandtabs(8))
+    return line[:comma + 1] + "\n" + "\t" * (col // 8) + " " * (col % 8) + line[comma + 2:]
 
 
 def pad_entries(all_t, member, s):

@@ -58,7 +58,7 @@ struct pvrsgx_cmd_field {
 	u8 heap;		/* ADDR */
 	u8 extent;		/* ADDR */
 	bool optional;		/* ADDR: 0 means none */
-	u16 extent_field;	/* PDS_ROWS: the u32 row count; TILE_RANGE: first x, y, last x, y */
+	u16 extent_field;	/* PDS_ROWS: the row count; TILE_RANGE: first x, y, last x, y */
 	u32 align;		/* ADDR */
 	u32 extent_bytes;	/* BYTES; TILE_RANGE: per tile */
 	u64 min, max;		/* RANGE */
