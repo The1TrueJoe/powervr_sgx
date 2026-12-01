@@ -260,6 +260,76 @@ static int softreset_show(struct seq_file *m, void *unused)
 	return 0;
 }
 
+/*
+ * Bring-up (wip only): debugfs regpoll samples probe_regpoll_regs every
+ * 20-40 us for probe_regpoll_ms and prints each change ("t_us reg value").
+ * Read only; a register is read only while the GPU is powered.
+ */
+static unsigned int probe_regpoll_regs[8] = { 0x004, 0x12c, 0xb08, 0xb14, 0xb10, 0x138 };
+static int probe_regpoll_n = 6;
+module_param_array(probe_regpoll_regs, uint, &probe_regpoll_n, 0644);
+static unsigned int probe_regpoll_ms = 500;
+module_param(probe_regpoll_ms, uint, 0644);
+
+#define REGPOLL_MAX 4096
+
+static int regpoll_show(struct seq_file *m, void *unused)
+{
+	struct drm_debugfs_entry *entry = m->private;
+	struct pvrsgx_device *sdev = to_pvrsgx_device(entry->dev);
+	u32 last[8], (*rec)[3];
+	int n = min(probe_regpoll_n, 8), nrec = 0, idx;
+	ktime_t t0, end;
+	bool powered = false;
+
+	rec = kvmalloc_array(REGPOLL_MAX, sizeof(*rec), GFP_KERNEL);
+	if (!rec)
+		return -ENOMEM;
+	if (!drm_dev_enter(entry->dev, &idx)) {
+		kvfree(rec);
+		return -ENODEV;
+	}
+	for (int i = 0; i < n; i++)
+		last[i] = ~0u;
+	t0 = ktime_get();
+	end = ktime_add_ms(t0, probe_regpoll_ms);
+	while (ktime_before(ktime_get(), end) && nrec < REGPOLL_MAX - 8) {
+		u32 t = ktime_us_delta(ktime_get(), t0);
+
+		if (!READ_ONCE(sdev->powered)) {
+			if (powered && nrec < REGPOLL_MAX)
+				rec[nrec][0] = t, rec[nrec][1] = 0xffff, rec[nrec++][2] = 0;
+			powered = false;
+			for (int i = 0; i < n; i++)
+				last[i] = ~0u;
+			usleep_range(100, 200);
+			continue;
+		}
+		powered = true;
+		for (int i = 0; i < n; i++) {
+			u32 reg = probe_regpoll_regs[i], v;
+
+			if (reg >= 0x4000 || (reg & 3))
+				continue;
+			v = sgx_rd(sdev, reg);
+			if (v != last[i]) {
+				last[i] = v;
+				rec[nrec][0] = t, rec[nrec][1] = reg, rec[nrec++][2] = v;
+			}
+		}
+		usleep_range(20, 40);
+	}
+	drm_dev_exit(idx);
+	for (int i = 0; i < nrec; i++) {
+		if (rec[i][1] == 0xffff)
+			seq_printf(m, "%8u off\n", rec[i][0]);
+		else
+			seq_printf(m, "%8u 0x%03x 0x%08x\n", rec[i][0], rec[i][1], rec[i][2]);
+	}
+	kvfree(rec);
+	return 0;
+}
+
 static const struct drm_debugfs_info pvrsgx_debugfs_list[] = {
 	{ "status", status_show, 0 },
 	{ "ctlblk", ctlblk_show, 0 },
@@ -268,6 +338,7 @@ static const struct drm_debugfs_info pvrsgx_debugfs_list[] = {
 	{ "kmem", kmem_show, 0 },
 	{ "restart", restart_show, 0 },
 	{ "softreset", softreset_show, 0 },
+	{ "regpoll", regpoll_show, 0 },
 };
 
 void pvrsgx_debugfs_init(struct drm_minor *minor)
