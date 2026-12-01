@@ -59,7 +59,7 @@ inside tile 0 has only one such tile, and finished 3 of 3.
 ## Next
 
 - The data master's state at the hang: which resource the held tasks wait for. Partitions,
-  attribute space and the end-of-tile task are the candidates. A partly hidden source means
-  the ISP resolves the tile in more than one pass of tags. That is where to look first.
+  attribute space and the end-of-tile task are the candidates. A guess to test first: a
+  partly hidden source makes the ISP send the tile's pixels in more than one batch.
 - The stock's settings for a render with overdraw (an observation-only capture of the register
   values, as on 11-30), set against ours.
