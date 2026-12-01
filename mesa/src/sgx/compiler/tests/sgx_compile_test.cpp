@@ -12,6 +12,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <cctype>
+#include <sstream>
+#include <string>
+#include <vector>
 #include <gtest/gtest.h>
 
 #include "compiler/glsl_types.h"
@@ -2156,6 +2160,122 @@ TEST_F(sgx_compile_test, fragment_if_int_compare)
    expect_decodes();
    EXPECT_GT(out.n_flow, 0u) << disasm();
    EXPECT_TRUE(has("test.xor.ne p0")) << disasm();
+}
+
+/* an int -> mediump float conversion in a fragment program with the native
+ * integers: i2f16 is f2f16 of the 32-bit conversion (the 16-bit ALU has no
+ * i2f16: dEQP's shaders.operator*_int_fragment failed to compile) */
+TEST_F(sgx_compile_test, fragment_int_to_mediump_float)
+{
+   native = true;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec4_type(), "v_in0", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_COLOR);
+   nir_def *i = nir_f2i32(&b, nir_channel(&b, nir_load_var(&b, in), 2));
+   nir_def *f = nir_i2f16(&b, i);
+   nir_store_var(&b, col,
+                 nir_vec4(&b, nir_f2f32(&b, f), nir_imm_float(&b, 0),
+                          nir_imm_float(&b, 0), nir_imm_float(&b, 1)),
+                 0xf);
+   ASSERT_TRUE(compile(true)) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("pck.f32.s16")) << disasm();
+   EXPECT_TRUE(has("fmad16")) << disasm();
+}
+
+/* bool -> mediump float: a native integer boolean is 0 / ~0, and the low
+ * half of that word is 0xffff (a NaN), not 1.0 (dEQP's bvec -> vec cases) */
+TEST_F(sgx_compile_test, fragment_bool_to_mediump_float)
+{
+   native = true;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec4_type(), "v_in0", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_COLOR);
+   nir_def *v = nir_f2f16(&b, nir_load_var(&b, in));
+   nir_def *c = nir_fneu(&b, nir_channel(&b, v, 0), nir_imm_float16(&b, 0));
+   nir_def *f = nir_b2f16(&b, c);
+   nir_store_var(&b, col,
+                 nir_vec4(&b, nir_f2f32(&b, f), nir_f2f32(&b, f),
+                          nir_f2f32(&b, f), nir_imm_float(&b, 1)),
+                 0xf);
+   ASSERT_TRUE(compile(true)) << out.log;
+   expect_decodes();
+   /* 0x3c00 (1.0 in F16) out of the boolean's word, not its low half */
+   EXPECT_TRUE(has("#15360")) << disasm();
+}
+
+/* a component of an integer op reading a register an earlier component
+ * wrote (res = res.yzwx, a variable in a loop): the per-component integer
+ * instructions can't see each other, so the result is computed into a
+ * temporary */
+TEST_F(sgx_compile_test, vertex_int_rotate_in_place)
+{
+   native = true;
+   start(MESA_SHADER_VERTEX);
+   nir_variable *a = var(nir_var_shader_in, glsl_vec4_type(), "a_coords",
+                         VERT_ATTRIB_GENERIC0);
+   nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(), "gl_Position",
+                           VARYING_SLOT_POS);
+   nir_variable *r = var(nir_var_shader_out, glsl_ivec4_type(), "r",
+                         VARYING_SLOT_VAR0);
+   r->data.interpolation = INTERP_MODE_FLAT;
+   nir_variable *u = var(nir_var_uniform, glsl_int_type(), "u_n", -1);
+   nir_variable *res =
+      nir_local_variable_create(b.impl, glsl_ivec4_type(), "res");
+   nir_def *x = nir_f2i32(&b, nir_load_var(&b, a));
+   unsigned swz[4] = {1, 2, 3, 0};
+   nir_store_var(&b, pos, nir_imm_vec4(&b, 0, 0, 0, 1), 0xf);
+   nir_store_var(&b, res, x, 0xf);
+   /* (a runtime bound keeps the loop: its phi is the register the selects
+    * write in place) */
+   nir_push_loop(&b);
+   nir_push_if(&b, nir_ieq_imm(&b, nir_load_var(&b, u), 0));
+   nir_jump(&b, nir_jump_break);
+   nir_pop_if(&b, NULL);
+   nir_def *v = nir_load_var(&b, res);
+   nir_store_var(&b, res,
+                 nir_bcsel(&b, nir_ieq_imm(&b, nir_load_var(&b, u), 1), v,
+                           nir_swizzle(&b, v, swz, 4)),
+                 0xf);
+   nir_pop_loop(&b, NULL);
+   nir_store_var(&b, r, nir_load_var(&b, res), 0xf);
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("movc.nz.i32")) << disasm();
+   /* no component's select reads a register an earlier one wrote */
+   std::istringstream ls(disasm());
+   std::string line;
+   std::vector<std::string> written;
+   bool clash = false;
+   while (std::getline(ls, line)) {
+      if (line.find("movc.nz") == std::string::npos) {
+         written.clear();
+         continue;
+      }
+      std::vector<std::string> regs;
+      for (const char *p = line.c_str(); *p; p++) {
+         if ((p[0] != 'r' && p[0] != 'o') || !isdigit((unsigned char)p[1]))
+            continue;
+         if (p > line.c_str() && (isalnum((unsigned char)p[-1]) || p[-1] == '.'))
+            continue;
+         char name[16];
+         snprintf(name, sizeof name, "%c%lu", p[0], strtoul(p + 1, NULL, 10));
+         regs.push_back(name);
+         while (isdigit((unsigned char)p[1]))
+            p++;
+      }
+      if (regs.size() < 3)
+         continue;
+      for (unsigned k = 1; k < 3; k++)
+         for (const std::string &w : written)
+            clash |= w == regs[k];
+      written.push_back(regs[0]);
+   }
+   EXPECT_FALSE(clash) << disasm();
 }
 
 /* txs as the driver lowers it: a constant size */

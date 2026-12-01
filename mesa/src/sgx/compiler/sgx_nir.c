@@ -2716,6 +2716,10 @@ sgx_lower(struct sgx_ctx *c)
    if (c->opts->native_integers) {
       /* integers stay integers; booleans are 0 / ~0 (testmask's dword) */
       NIR_PASS(_, s, nir_lower_bool_to_int32);
+      /* int -> mediump float: i2f16 in a 16-bit program is f2f16 of the
+       * 32-bit conversion (the backend's 16-bit ALU has no i2f16) */
+      NIR_PASS(_, s, nir_shader_alu_pass, i2f16_instr,
+               nir_metadata_control_flow, NULL);
       NIR_PASS(_, s, nir_shader_alu_pass, isign_clamp_instr,
                nir_metadata_control_flow, NULL);
    } else {
