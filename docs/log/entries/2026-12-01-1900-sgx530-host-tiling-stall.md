@@ -47,17 +47,19 @@ still on. So pixel tasks stop reaching the USE: the PDS and the data master hold
 
 ## What works reliably (C)
 
-Frames where no tile has two sources of visible pixels that overlap:
-- the two-triangle quad (9 of 9);
+In these, each source in a tile is either wholly visible or wholly hidden:
+- the two-triangle quad (9 of 9), where the background is hidden everywhere;
 - one triangle over the whole target (3 of 3);
-- the plain transfers: the blit test, run hundreds of times.
+- the plain transfers: the blit test, run hundreds of times, with only the background.
 
-Every stalling scene has a pixel covered by two things in one tile: the background and an
-object, or two objects.
+Every stalling scene has a tile where a source is partly hidden: the background behind part of
+the triangle, or the full-screen object behind part of the textured one. The one triangle
+inside tile 0 has only one such tile, and finished 3 of 3.
 
 ## Next
 
 - The data master's state at the hang: which resource the held tasks wait for. Partitions,
-  attribute space and the end-of-tile task are the candidates.
+  attribute space and the end-of-tile task are the candidates. A partly hidden source means
+  the ISP resolves the tile in more than one pass of tags. That is where to look first.
 - The stock's settings for a render with overdraw (an observation-only capture of the register
   values, as on 11-30), set against ours.
