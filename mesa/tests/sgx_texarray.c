@@ -24,6 +24,12 @@
  * 11. a sample in the vertex shader (SGX_DEBUG=glsl130,vtf): four quads,
  *     each one's layer in its vertices; the layer must reach the sample, not
  *     stay on the first (the driver lowers vertex array samples too)
+ * 12. R32F array at REPEAT and MIRRORED_REPEAT: s and t wrapped in the
+ *     program (the TPU clamps a strided word), the layer only clamped
+ * 13. the same on a DEPTH_COMPONENT32F array, sampled without a compare
+ * 14. an sRGB array with LINEAR: decoded, then mixed, of the named layer
+ * 15. an array of 32x32 with two levels: LOD 0, LOD 3 and an implicit LOD
+ *     of 3 all read the levels it has, never past a layer's chain
  *
  *   MESA_GLES_VERSION_OVERRIDE=3.0 SGX_DEBUG=glsl130,vtf sgx_texarray
  */
@@ -178,6 +184,42 @@ want_layer(const char *name, int x, int y, int l)
    unsigned char c[4];
    lc(l, c);
    check(name, x, y, c[0], c[1], c[2], 255, 1);
+}
+
+/* the sample coordinate at pixel (px, py): the fragment program's uv there
+ * is ((px + 0.5) / W, (py + 0.5) / H), so this is the offset that makes it
+ * (u, v) exactly (uv * oscale + ooff, oscale (1, 1)) */
+static void
+uv_at(GLint loc, int px, int py, float u, float v)
+{
+   glUniform2f(loc, u - (px + 0.5f) / W, v - (py + 0.5f) / H);
+}
+
+/* one channel of a float sample, as the readback's unorm8 */
+static void
+check_r(const char *name, int x, int y, float want, int tol)
+{
+   check(name, x, y, (int)(want * 255.0f + 0.5f), -1, -1, -1, tol);
+}
+
+/* a program reading a float sample's r: o = vec4(texture(s, vec3(uv, z)).r,
+ * 0, 0, 1), its coordinate uv * oscale + ooff so a pixel's is set exactly */
+static GLuint
+prog_r(const char *sample)
+{
+   char fs[1024];
+
+   snprintf(fs, sizeof fs,
+            "#version 300 es\nprecision highp float;\n"
+            "uniform highp sampler2DArray s;\nuniform float z;\n"
+            "uniform vec2 oscale, ooff;\nin vec2 uv;\nout vec4 o;\n"
+            "void main() { o = vec4((%s).r, 0.0, 0.0, 1.0); }\n",
+            sample);
+   return prog2("#version 300 es\nprecision highp float;\n"
+                "in vec2 a;\nout vec2 uv;\n"
+                "void main() { uv = a * 0.5 + 0.5;"
+                " gl_Position = vec4(a, 0.0, 1.0); }\n",
+                fs);
 }
 
 int
@@ -472,6 +514,224 @@ main(void)
                 bad11 ? "FAIL" : "OK");
          fails += bad11 != 0;
          glDisableVertexAttribArray(0);
+      }
+   }
+
+   /* 12 R32F array with REPEAT and MIRRORED_REPEAT: read strided (T1 layout
+    * 6), the TPU clamps it whatever T0's codes say, so the program wraps s
+    * and t (lower_word32_wrap); the layer is never wrapped (the array's own
+    * clamp to the layers it has) */
+   {
+      GLuint t12;
+      GLuint p12 = prog_r("texture(s, vec3(uv * oscale + ooff, z))");
+      float f[4 * 4 * 4];
+      GLint zl, oo;
+
+      glGenTextures(1, &t12);
+      glBindTexture(GL_TEXTURE_2D_ARRAY, t12);
+      glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_R32F, 4, 4, 2);
+      /* layer 0: 0.25 x + 0.0625 y, each texel names itself; layer 1: 1 */
+      for (int l = 0; l < 2; l++) {
+         for (int y = 0; y < 4; y++)
+            for (int x = 0; x < 4; x++)
+               f[y * 4 + x] = l ? 1.0f : 0.25f * x + 0.0625f * y;
+         glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, l, 4, 4, 1, GL_RED,
+                         GL_FLOAT, f);
+      }
+      glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
+      glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
+      glUseProgram(p12);
+      glUniform1i(glGetUniformLocation(p12, "s"), 0);
+      glUniform2f(glGetUniformLocation(p12, "oscale"), 1.0f, 1.0f);
+      zl = glGetUniformLocation(p12, "z");
+      oo = glGetUniformLocation(p12, "ooff");
+      glUniform1f(zl, 0.0f);
+      uv_at(oo, 32, 32, 1.25f, 0.5078125f);
+      quad();
+      check_r("12a R32F array REPEAT s 1.25: texel 1", 32, 32, 0.375f, 2);
+      uv_at(oo, 32, 32, -0.25f, 0.5078125f);
+      quad();
+      check_r("12b REPEAT s -0.25: texel 3", 32, 32, 0.875f, 2);
+      glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S,
+                      GL_MIRRORED_REPEAT);
+      uv_at(oo, 32, 32, 1.75f, 0.5078125f);
+      quad();
+      check_r("12c MIRRORED_REPEAT s 1.75: texel 1", 32, 32, 0.375f, 2);
+      glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
+      uv_at(oo, 32, 32, 0.5078125f, 0.5078125f);
+      glUniform1f(zl, -0.5f);
+      quad();
+      check_r("12d layer -0.5 clamps to layer 0 (not wrapped)", 32, 32, 0.625f,
+              2);
+      glUniform1f(zl, 2.5f);
+      quad();
+      check_r("12e layer 2.5 clamps to layer 1", 32, 32, 1.0f, 2);
+      glUniform1f(zl, 0.0f);
+      uv_at(oo, 32, 32, 0.5078125f, 1.25f);
+      quad();
+      check_r("12f REPEAT t 1.25: texel row 1", 32, 32, 0.5625f, 2);
+   }
+
+   /* 13 the same on a DEPTH_COMPONENT32F array, sampled without a compare
+    * (r is the depth): a word32 texture too */
+   {
+      GLuint t13;
+      GLuint p13 = prog_r("texture(s, vec3(uv * oscale + ooff, z))");
+      float f[4 * 4];
+      GLint zl, oo;
+
+      glGenTextures(1, &t13);
+      glBindTexture(GL_TEXTURE_2D_ARRAY, t13);
+      glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_DEPTH_COMPONENT32F, 4, 4, 2);
+      for (int y = 0; y < 4; y++)
+         for (int x = 0; x < 4; x++)
+            f[y * 4 + x] = 0.25f * x + 0.0625f * y;
+      for (int l = 0; l < 2; l++)
+         glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, l, 4, 4, 1,
+                         GL_DEPTH_COMPONENT, GL_FLOAT, f);
+      glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
+      glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
+      glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+      glUseProgram(p13);
+      glUniform1i(glGetUniformLocation(p13, "s"), 0);
+      glUniform2f(glGetUniformLocation(p13, "oscale"), 1.0f, 1.0f);
+      zl = glGetUniformLocation(p13, "z");
+      oo = glGetUniformLocation(p13, "ooff");
+      glUniform1f(zl, 0.0f);
+      uv_at(oo, 32, 32, 1.25f, 0.5078125f);
+      quad();
+      check_r("13a D32F array REPEAT s 1.25: texel 1", 32, 32, 0.375f, 2);
+      uv_at(oo, 32, 32, 0.5078125f, 0.5078125f);
+      glUniform1f(zl, -0.5f);
+      quad();
+      check_r("13b D32F layer -0.5 clamps to layer 0", 32, 32, 0.625f, 2);
+   }
+
+   /* 14 an sRGB array with LINEAR: GL decodes before it filters, so the
+    * program takes four taps at the texels' centres and mixes them
+    * (lower_srgb_filter), of the one layer the sample names */
+   {
+      GLuint t14, p14;
+      static const char *fs14 =
+         "#version 300 es\nprecision mediump float;\n"
+         "uniform mediump sampler2DArray s;\nuniform float z;\n"
+         "uniform vec2 oscale, ooff;\nin vec2 uv;\nout vec4 o;\n"
+         "void main() { o = texture(s, vec3(uv * oscale + ooff, z)); }\n";
+      unsigned char px[2 * 2 * 4];
+      GLint zl, oo;
+
+      p14 = prog2("#version 300 es\nprecision highp float;\n"
+                  "in vec2 a;\nout vec2 uv;\n"
+                  "void main() { uv = a * 0.5 + 0.5;"
+                  " gl_Position = vec4(a, 0.0, 1.0); }\n", fs14);
+      glGenTextures(1, &t14);
+      glBindTexture(GL_TEXTURE_2D_ARRAY, t14);
+      glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_SRGB8_ALPHA8, 2, 2, 2);
+      for (int l = 0; l < 2; l++) {
+         /* layer 0: a black and a white column; layer 1: all white */
+         for (int y = 0; y < 2; y++)
+            for (int x = 0; x < 2; x++) {
+               unsigned char v = (l || x) ? 255 : 0;
+               unsigned char *q = px + 4 * (y * 2 + x);
+
+               q[0] = q[1] = q[2] = v;
+               q[3] = 255;
+            }
+         glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, l, 2, 2, 1, GL_RGBA,
+                         GL_UNSIGNED_BYTE, px);
+      }
+      glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glUseProgram(p14);
+      glUniform1i(glGetUniformLocation(p14, "s"), 0);
+      glUniform2f(glGetUniformLocation(p14, "oscale"), 1.0f, 1.0f);
+      zl = glGetUniformLocation(p14, "z");
+      oo = glGetUniformLocation(p14, "ooff");
+      glUniform1f(zl, 0.0f);
+      uv_at(oo, 32, 32, 0.5f, 0.5f);
+      quad();
+      /* half way between 0 and 1.0: 0.5, not the decode of 127 / 255 */
+      check("14a sRGB array LINEAR: layer 0, decoded then mixed", 32, 32, 128,
+            128, 128, 255, 3);
+      glUniform1f(zl, 1.0f);
+      quad();
+      check("14b sRGB array LINEAR: layer 1 (all white)", 32, 32, 255, 255, 255,
+            255, 3);
+      glUniform1f(zl, 0.0f);
+      uv_at(oo, 32, 32, 0.25f, 0.5f);
+      quad();
+      check("14c sRGB array at texel 0: black", 32, 32, 0, 0, 0, 255, 3);
+   }
+
+   /* 15 an array of 32x32 with two levels: the TPU takes the level count
+    * from the size, so the levels past its last must be there in every
+    * layer (sgx_tex_dev_last, fill_tail: a layer's chain is its own) */
+   {
+      GLuint t15 = array_tex(32, 32, 2, 2);
+      GLuint p15 = prog2("#version 300 es\nprecision highp float;\n"
+                         "in vec2 a;\nout vec2 uv;\n"
+                         "void main() { uv = a * 0.5 + 0.5;"
+                         " gl_Position = vec4(a, 0.0, 1.0); }\n",
+                         "#version 300 es\nprecision highp float;\n"
+                         "uniform highp sampler2DArray s;\nuniform float z;\n"
+                         "uniform float lod;\nuniform vec2 oscale, ooff;\n"
+                         "in vec2 uv;\nout vec4 o;\n"
+                         "void main() { o = textureLod(s,"
+                         " vec3(uv * oscale + ooff, z), lod); }\n");
+      GLint zl, lo;
+      unsigned char got[4], want[4];
+      int bad = 0;
+
+      glBindTexture(GL_TEXTURE_2D_ARRAY, t15);
+      glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 1);
+      glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER,
+                      GL_NEAREST_MIPMAP_NEAREST);
+      glUseProgram(p15);
+      glUniform1i(glGetUniformLocation(p15, "s"), 0);
+      glUniform2f(glGetUniformLocation(p15, "oscale"), 1.0f, 1.0f);
+      glUniform2f(glGetUniformLocation(p15, "ooff"), 0.0f, 0.0f);
+      zl = glGetUniformLocation(p15, "z");
+      lo = glGetUniformLocation(p15, "lod");
+      glUniform1f(zl, 1.0f);
+      glUniform1f(lo, 0.0f);
+      quad();
+      want_layer("15a LOD 0: layer 1, level 0", 32, 32, 1);
+      glUniform1f(lo, 3.0f);
+      quad();
+      want_layer("15b LOD 3, clamped to level 1", 32, 32, 17);
+      /* an implicit LOD, as a minified draw takes: 32 texels over 4 pixels */
+      {
+         GLuint pi =
+            prog2("#version 300 es\nprecision highp float;\n"
+                  "in vec2 a;\nout vec2 uv;\n"
+                  "void main() { uv = a * 0.5 + 0.5;"
+                  " gl_Position = vec4(a, 0.0, 1.0); }\n",
+                  "#version 300 es\nprecision highp float;\n"
+                  "uniform highp sampler2DArray s;\nuniform float z;\n"
+                  "in vec2 uv;\nout vec4 o;\n"
+                  "void main() { o = texture(s, vec3(uv, z)); }\n");
+         GLint zi;
+
+         glUseProgram(pi);
+         glUniform1i(glGetUniformLocation(pi, "s"), 0);
+         zi = glGetUniformLocation(pi, "z");
+         glUniform1f(zi, 1.0f);
+         glViewport(0, 0, 4, 4);
+         quad();
+         glViewport(0, 0, W, H);
+         glReadPixels(2, 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
+         lc(17, want);
+         for (int c = 0; c < 3; c++)
+            bad |= abs(got[c] - want[c]) > 1;
+         printf("15c implicit LOD 3 (4x4 viewport): %u %u %u want %u %u %u: %s\n",
+                got[0], got[1], got[2], want[0], want[1], want[2],
+                bad ? "FAIL" : "OK");
+         fails += bad != 0;
+         glUseProgram(p15);
       }
    }
 
