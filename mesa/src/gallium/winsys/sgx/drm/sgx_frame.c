@@ -993,7 +993,8 @@ sgxws_ctx_create(struct sgxws_dev *d, int priority)
 
    if (ring_init(d, &c->pds_pix, H_PDSPIXEL, 0x40000 + d->slots * 0x200000 / ht) ||
        ring_init(d, &c->pds_vtx, H_PDSVERTEX, 0x40000 + d->slots * 0x200000 / ht) ||
-       ring_init(d, &c->gen, H_GENERAL, 0x80000 + d->slots * 0x1000000 / ht / 2) ||
+       ring_init(d, &c->gen, H_GENERAL,
+                 0x80000 + d->slots * (ht > 1 ? 0x1000000 / 16 : 0x1000000)) ||
        ring_init(d, &c->vdm, H_GENERAL, d->slots * 0x80000 / ht + 0x1000) ||
        ring_init(d, &c->eot_pool[0], H_PIXSHADER,
                  SGXWS_EOT_CACHE * 0x80 + 0x100) ||
