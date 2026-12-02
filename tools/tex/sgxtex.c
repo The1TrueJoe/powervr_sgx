@@ -527,8 +527,14 @@ void sgxtex_xctx_pixel_event_dma(uint32_t *p, uint32_t eot_use, uint32_t emit_us
 
 static void pixel_event(uint32_t *p, uint32_t eot_use, uint32_t emit_use, uint32_t pbe_va)
 {
-	/* the SGX530's end-of-tile program uses r0-r7 */
-	const uint32_t eot = sgxtex_doutu(eot_use, core.sgx530 ? 8 : 4), emit = sgxtex_doutu(emit_use, 4);
+	/*
+	 * The SGX530's limm end-of-tile program uses r0-r7. Its DMA one and its `ptoff`
+	 * task use none, and asking for unused temporaries makes stalls likelier
+	 * (docs/log 2026-12-02).
+	 */
+	const int no_temps = core.sgx530 && pbe_va;
+	const uint32_t eot = sgxtex_doutu(eot_use, no_temps ? 0 : core.sgx530 ? 8 : 4);
+	const uint32_t emit = sgxtex_doutu(emit_use, no_temps ? 0 : 4);
 	/* rows of DS0 DS0 DS1 DS1 */
 	uint32_t data[4 * SGXTEX_EVENT_ROWS] = {
 		eot, 0x00800000, eot, 0,		/* ds0[0..1] ptoff; ds1[0] eot w0, ds1[1] DOUTA's control */
