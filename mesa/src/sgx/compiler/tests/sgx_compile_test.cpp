@@ -2585,9 +2585,10 @@ TEST_F(sgx_compile_test, r32_wide_texels_one_read_per_channel)
       tb.lod = nir_imm_int(&b, 0);
       tb.texture_deref = id;
       tb.sampler_deref = NULL;
-      tb.texture_index = 1;
       tb.dest_type = nir_type_int32;
       nir_def *f = nir_build_tex_struct(&b, nir_texop_txf, tb);
+      /* unit 1, set after the build: the builder takes a deref or an index */
+      nir_instr_as_tex(nir_def_instr(f))->texture_index = 1;
       nir_def *r = nir_iadd(&b, a, f);
       if (st)
          nir_store_var(&b, out_v, r, 0xf);
