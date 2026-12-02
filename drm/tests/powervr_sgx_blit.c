@@ -49,7 +49,9 @@
  *   -o words   with -H, the object's own pixel shader (hex words, comma separated)
  *   -q n       with -H, n TSP words per vertex in the object (default 2), its vertex format 0x40 | n
  *   -x word    (SGX530) the textured primary program's DOUTI word
- *   -e i=x,... (SGX530) bits x flipped in word i of the DMA end-of-tile program
+ *   -e i=x,... (SGX530) bits x flipped in word i of the end-of-tile program
+ *   -i n       the pixel-event program's task words get b24-31 = n (the clear's are left alone)
+ *   -h words   (SGX530, with -P) instructions before the limm end-of-tile program
  *   -u off     with -o, the object's shader at this offset (below 0x200) of the main shader buffer
  *   -z         with -o and a source, the object's program also samples it (ignored by its shader)
  *   -y word[:or[:first]]   with -o, its primary PDS program also issues a DOUTI with this
@@ -243,6 +245,9 @@ static uint32_t obj_in_usse;
 /* -e idx=xor,... (bring-up): bits flipped in end-of-tile program words after it is built */
 static uint32_t eot_xor[8][2];
 static int eot_nxor;
+/* -h words (bring-up, SGX530): instructions run before the limm end-of-tile program (with -P) */
+static uint32_t eot_pre[16];
+static uint32_t eot_npre;
 static struct buf objb;
 /* -F val (bring-up): tile (0,0) of the clear's destination starts as val */
 static int prefill_set;
@@ -294,6 +299,9 @@ static uint32_t clear_off = 0x140;
 /* -a off (bring-up): a clear shader in its own code object starts this far into it */
 static uint32_t clear_bo_off;
 static int temps_set;
+/* -i n (bring-up): the pixel-event program's task words get b24-31 = n, the clear's untouched */
+static int ev_temps_set;
+static uint32_t ev_temps;
 static uint32_t temps_field;
 static int pbe_set[5];
 static uint32_t pbe_val[5];
@@ -337,10 +345,12 @@ static void eot_place(void)
 		put_pds(event_at_0 ? &evb : &pdsc, X.pds_event, ev, SGXTEX_EVENT_ROWS, 2);
 		return;
 	}
-	if (temps_set) {
+	if (temps_set || ev_temps_set) {
+		uint32_t tf = ev_temps_set ? ev_temps : temps_field;
+
 		/* ds0[0] and ds1[0]: the end-of-tile task's word 0 (sgxtex_xctx_pixel_event) */
-		ev[0] = (ev[0] & 0x00ffffff) | temps_field << 24;
-		ev[2] = (ev[2] & 0x00ffffff) | temps_field << 24;
+		ev[0] = (ev[0] & 0x00ffffff) | tf << 24;
+		ev[2] = (ev[2] & 0x00ffffff) | tf << 24;
 	}
 	put_pds(event_at_0 ? &evb : &pdsc, X.pds_event, ev, SGXTEX_EVENT_ROWS,
 		SGXTEX_EVENT_WORDS - 4 * SGXTEX_EVENT_ROWS);
@@ -540,6 +550,13 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		if (verbose)
 			printf("PBE %08x %08x %08x %08x side %08x\n", p.w[0], p.w[1], p.w[2], p.w[3], p.side);
 		sgxpbe_eot_program(b.eot, &p);
+		for (int i = 0; i < eot_nxor; i++)
+			b.eot[eot_xor[i][0]] ^= eot_xor[i][1];
+		if (eot_npre) {
+			memcpy(eot_words, eot_pre, eot_npre * 4);
+			memcpy(eot_words + eot_npre, b.eot, SGXPBE_EOT_WORDS * 4);
+			eot_n = eot_npre + SGXPBE_EOT_WORDS;
+		}
 	}
 	if (pbe_ptr) {
 		struct sgxpbe p;
@@ -784,7 +801,10 @@ int main(int argc, char **argv)
 	int opt, e, bad = 0, two = 0, clear_only = 0, copy_only = 0;
 	uint32_t pad = 0;
 
-	while ((opt = getopt(argc, argv, "vn:T2cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:")) != -1) {
+	static const char *opts =
+		"vn:T2cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:";
+
+	while ((opt = getopt(argc, argv, opts)) != -1) {
 		switch (opt) {
 		case 'v': verbose = 1; break;
 		case 'T': src_heap = DRM_POWERVR_SGX_HEAP_TEXTURE; break;
@@ -824,6 +844,13 @@ int main(int argc, char **argv)
 		case 'G': pe_tile535 = 1; break;
 		case 'L': hpb_all_tiles = 1; break;
 		case 'z': obj_dummy_tex = 1; break;
+		case 'h':
+			eot_npre = 0;
+			for (char *t = strtok(optarg, ","); t && eot_npre < 16;
+			     t = strtok(NULL, ","))
+				eot_pre[eot_npre++] = strtoul(t, NULL, 16);
+			eot_npre &= ~1u;	/* whole instructions */
+			break;
 		case 'e':
 			for (char *t = strtok(optarg, ","); t && eot_nxor < 8; t = strtok(NULL, ",")) {
 				char *eq = strchr(t, '=');
@@ -882,6 +909,10 @@ int main(int argc, char **argv)
 		case 'g':
 			sscanf(optarg, "%i,%i,%i,%i,%i", (int *)&pe_tile[0], (int *)&pe_tile[1], (int *)&pe_tile[2],
 			       (int *)&pe_tile[3], (int *)&pe_tile[4]);
+			break;
+		case 'i':
+			ev_temps = strtoul(optarg, NULL, 0) & 0xff;
+			ev_temps_set = 1;
 			break;
 		case 't':
 			temps_set = 1;
