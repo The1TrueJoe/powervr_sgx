@@ -1757,13 +1757,30 @@ zc_draw_resident(struct sgx_context *ctx, const struct pipe_draw_info *info,
    struct sgx_resource *ib = sgx_resource(info->index.resource);
    /* whole triangles in a piece */
    const unsigned piece = SGXWS_MAX_INDICES / 3 * 3;
-   unsigned count = draw->count;
+   unsigned count = draw->count, lo = 0, hi = 0xffff;
+   bool mapped = false;
 
    if (!u_trim_pipe_prim(info->mode, &count) || !count ||
        !sgx_buffer_vbo(ctx, ib, draw->start * 2, count * 2))
       return false;
+   /* a buffer still mapped for writes (a persistent map: Source's vertex
+    * ring) is copied each draw: only the vertices the indices reach, not
+    * the whole buffer (issue #72) */
+   for (unsigned e = 0; e < n_fetch; e++)
+      mapped |= f[e].res->write_maps != 0;
+   if (mapped) {
+      const uint16_t *ix = (const uint16_t *)ib->data + draw->start;
+
+      lo = 0xffff, hi = 0;
+      for (unsigned i = 0; i < count; i++) {
+         lo = MIN2(lo, ix[i]);
+         hi = MAX2(hi, ix[i]);
+      }
+   }
    for (unsigned e = 0; e < n_fetch; e++) {
-      if (!sgx_buffer_vbo(ctx, f[e].res, f[e].offset, ~0u))
+      if (!sgx_buffer_vbo(ctx, f[e].res, f[e].offset + lo * f[e].stride,
+                          mapped ? (hi - lo) * f[e].stride + f[e].raw_bytes
+                                 : ~0u))
          return false;
       zf[e] = (struct sgxws_fetch){.stride = f[e].stride,
                                    .dwords = f[e].raw_bytes / 4,
