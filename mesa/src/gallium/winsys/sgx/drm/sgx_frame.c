@@ -286,10 +286,12 @@ ring_alloc(struct sgxws_ring *r, uint32_t size, uint32_t align)
    return p;
 }
 
+/* 64-byte aligned: the SGX530's 8-word PDS data is fetched in 16-word
+ * blocks, and a program at 16 bytes past one stalls the frame */
 uint32_t
 sgxws_pds_pix_alloc(struct sgxws_ctx *c, uint32_t bytes, uint32_t **cpu)
 {
-   struct sgxws_ptr p = ring_alloc(&c->pds_pix, bytes, 16);
+   struct sgxws_ptr p = ring_alloc(&c->pds_pix, bytes, 64);
 
    *cpu = p.p;
    return p.va;
@@ -983,13 +985,16 @@ sgxws_ctx_create(struct sgxws_dev *d, int priority)
 
    c->usse[0].heap = H_PIXSHADER;
    c->usse[1].heap = H_VTXSHADER;
-   if (/* the frame rings hold a whole frame of a game (~1500 draws, ~100K
-        * vertices): a ring that fills submits the frame so far and waits for
-        * it (heaps: PDS pixel 32 MB, PDS vertex 28 MB, general 2.8 GB) */
-       ring_init(d, &c->pds_pix, H_PDSPIXEL, 0x40000 + d->slots * 0x200000) ||
-       ring_init(d, &c->pds_vtx, H_PDSVERTEX, 0x40000 + d->slots * 0x200000) ||
-       ring_init(d, &c->gen, H_GENERAL, 0x80000 + d->slots * 0x1000000) ||
-       ring_init(d, &c->vdm, H_GENERAL, d->slots * 0x80000 + 0x1000) ||
+   /* the frame rings hold a whole frame of a game (~1500 draws, ~100K
+    * vertices): a ring that fills submits the frame so far and waits for
+    * it (heaps: PDS pixel 32 MB, PDS vertex 28 MB, general 2.8 GB).  A
+    * host-tiled core's heaps are 8, 8 and 56 MB, and it records no VDM. */
+   unsigned ht = d->core->host_tiled ? 8 : 1;
+
+   if (ring_init(d, &c->pds_pix, H_PDSPIXEL, 0x40000 + d->slots * 0x200000 / ht) ||
+       ring_init(d, &c->pds_vtx, H_PDSVERTEX, 0x40000 + d->slots * 0x200000 / ht) ||
+       ring_init(d, &c->gen, H_GENERAL, 0x80000 + d->slots * 0x1000000 / ht / 2) ||
+       ring_init(d, &c->vdm, H_GENERAL, d->slots * 0x80000 / ht + 0x1000) ||
        ring_init(d, &c->eot_pool[0], H_PIXSHADER,
                  SGXWS_EOT_CACHE * 0x80 + 0x100) ||
        ring_init(d, &c->eot_pool[1], H_PIXSHADER,
@@ -1009,6 +1014,14 @@ sgxws_ctx_create(struct sgxws_dev *d, int priority)
                               (skip << USSE_WINDOW_SHIFT) - SGXWS_CODE_CHUNK,
                               SGXWS_CODE_CHUNK))
          mesa_logw("sgx: SGX_CODE_WINDOW=%u: no room to hold", skip);
+   }
+
+   /* a host-tiled core: none of the TA's programs, only its own
+    * (sgx_frame530.c); the kernel's code check refuses some of the TA's */
+   if (d->core->host_tiled) {
+      if (sgxws_ht_init(c))
+         goto fail;
+      goto mark;
    }
 
    /* fixed USSE programs */
@@ -1074,8 +1087,8 @@ sgxws_ctx_create(struct sgxws_dev *d, int priority)
     * that frame had written there. */
    for (unsigned m = 0; m < 16; m++)
       clear_pds_masked(c, m);
-   if (d->core->host_tiled && sgxws_ht_init(c))
-      goto fail;
+
+mark:
 
    c->pds_pix.parts = c->pds_vtx.parts = c->gen.parts = c->vdm.parts = c->slots;
    ring_mark(&c->pds_pix);
@@ -2633,6 +2646,8 @@ sgxws_prog_builtin(struct sgxws_ctx *c, enum sgxws_builtin which,
                    struct sgxws_prog *s)
 {
    memset(s, 0, sizeof(*s));
+   if (c->dev->core->host_tiled) /* the TA's programs: none on this core */
+      return;
    switch (which) {
    case SGXWS_VS_XY:
    case SGXWS_VS_XYZ:
@@ -2677,6 +2692,9 @@ uint32_t
 sgxws_upload_vs(struct sgxws_ctx *c, const uint64_t *code, unsigned count,
                 unsigned temps)
 {
+   if (c->dev->core->host_tiled) /* vertices are shaded on the CPU */
+      return 0;
+
    /* fixed.vs_xy: [0] phas.i @p1, [1-4] the prologue, [7] phas.i @p2 [wait=2],
     * [9] emit.t3 r0, #0, #0 [end f12 f10], [10-11] the epilogue phase */
    const uint32_t *t = c->fixed.vs_xy.w;

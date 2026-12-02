@@ -809,22 +809,23 @@ psgx_code_reset(struct sgxws_dev *d, struct sgxws_bo *bo)
 
 /* ------------------------------------------------------------------ context */
 
+/* a host-tiled core's frames are transfers: a transfer context (no PB) */
 static int
-create_context(struct psgx_dev *dd, int priority, uint32_t *handle)
+create_context(struct psgx_dev *dd, int priority, bool transfer, uint32_t *handle)
 {
    struct drm_powervr_sgx_ioctl_create_context_args a = {
-      .type = DRM_POWERVR_SGX_CTX_TYPE_RENDER,
+      .type = transfer ? DRM_POWERVR_SGX_CTX_TYPE_TRANSFER : DRM_POWERVR_SGX_CTX_TYPE_RENDER,
       .priority = priority > 0   ? DRM_POWERVR_SGX_CTX_PRIORITY_HIGH
                   : priority < 0 ? DRM_POWERVR_SGX_CTX_PRIORITY_LOW
                                  : DRM_POWERVR_SGX_CTX_PRIORITY_NORMAL,
       .vm_context_handle = dd->vm,
-      .param_buffer_pages = dd->pb_pages,
+      .param_buffer_pages = transfer ? 0 : dd->pb_pages,
    };
    int e = xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_CREATE_CONTEXT, &a);
 
    /* high priority needs CAP_SYS_NICE: without it, normal */
    if ((e == -EACCES || e == -EPERM) && priority > 0)
-      return create_context(dd, 0, handle);
+      return create_context(dd, 0, transfer, handle);
    if (e)
       mesa_loge("sgx: CREATE_CONTEXT failed: %d", e);
    *handle = a.handle;
@@ -839,7 +840,8 @@ psgx_ctx_init(struct sgxws_ctx *c)
 
    if (!k)
       return -ENOMEM;
-   if ((e = create_context(ddev(c->dev), c->priority, &k->handle))) {
+   if ((e = create_context(ddev(c->dev), c->priority, c->dev->core->host_tiled,
+                           &k->handle))) {
       free(k);
       return e;
    }
@@ -873,7 +875,7 @@ replace_context(struct sgxws_ctx *c)
       c->reset == SGXWS_RESET_GUILTY ? "this context's job"
                                      : "another context's job");
    xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_DESTROY_CONTEXT, &d);
-   if (create_context(dd, c->priority, &handle)) {
+   if (create_context(dd, c->priority, c->dev->core->host_tiled, &handle)) {
       dd->lost = true;
       c->reset = SGXWS_RESET_LOST;
       return;

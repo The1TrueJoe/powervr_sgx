@@ -31,6 +31,7 @@
 #define HT_HEADERS 0x200    /* the region headers, 12 bytes a tile */
 #define HT_TILE_W 16
 #define HT_TILE_H 16
+#define HT_MAX_TILES 16     /* region headers a transfer takes (2026-12-02) */
 
 /* PDS data in 8-word blocks: DS0[k] / DS1[k] of rows of DS0 DS0 DS1 DS1 */
 static uint32_t
@@ -278,6 +279,12 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    }
    if (c->draws) {
       mesa_logw("sgx: draws aren't rendered on this core yet");
+      return -ENOTSUP;
+   }
+   /* a 17th region header stalls the 3D: any 16 render, more never finish */
+   if (nx * ny > HT_MAX_TILES) {
+      mesa_logw("sgx: a %ux%u target is over %u tiles: not rendered on this core yet",
+                s->w, s->h, HT_MAX_TILES);
       return -ENOTSUP;
    }
    if ((e = pb_room(c, HT_HEADERS + nx * ny * 12)))
