@@ -714,6 +714,30 @@ layout. Not done: multisampled window surfaces (EGL configs), depth/stencil reso
 GL_MULTISAMPLE off on a 4x target (the render target's samples are fixed
 per render), sample coverage and alpha to coverage.
 
+**GL_EXT_multisampled_render_to_texture** (`surface_sample_count`): st asks
+for a 4-sample surface over a 1-sample texture
+(`glFramebufferTexture2DMultisampleEXT`), and the frame renders 4x as a 4x
+renderbuffer's does, but with the surface's samples, not the resource's:
+`frame_samples` and `begin_frame` take `nr_samples` from the colour surface
+(a 4x renderbuffer's resource and surface agree), so the rt is the 4x one and
+the PBE resolves each tile into the 1-sample texture as it stores it (PBE
+word 2 downscale).  No 4x buffer exists: the texture holds the resolved
+pixels, `glReadPixels` reads them (the texture's `nr_samples` is still 1, so
+st's PBO readback path samples it), and so does any draw that samples it
+afterwards.  `is_format_supported` admits `PIPE_BIND_SAMPLER_VIEW` on a 4x
+surface for that reason; the 4x *storage* it doesn't make, and nothing asks
+for it in ES2.  A 4x tile loads a 1-sample texture's old contents the way any
+tile does, by copying the surface's pixels in (the background program), so a
+render that doesn't clear keeps them.  Measured on a Clover Trail tablet
+(2026-12-02): dEQP-GLES2 `multisampled_render_to_texture.readpixels` not
+supported -> pass; the 16 `multisample` cases on a 4x config stay 16/16; the
+`functional.fbo` group 620 pass, 91 not supported, 0 fail; the whole mustpass
+16,676 pass / 56 fail / 429 not supported, case for case the same as d67a1d8f
+except that one case (qpa-diff).  `mesa/tests/sgx_msrtt.c` (1x1 readback, the
+quarter steps at a 4x triangle's edges 311/461/311 and 126/197/123, the
+sampled texture equal to the readback, a 4x pass over a 1-sample one that
+keeps its pixels) passes.
+
 **3D textures** (`SGX_DEBUG=tex3d`: `MAX_3D_TEXTURE_SIZE` 256, TEX.md
 section 14; a CE5300 board, 2026-11-20):
 

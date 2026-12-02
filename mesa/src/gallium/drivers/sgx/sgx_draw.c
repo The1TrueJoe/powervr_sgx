@@ -137,15 +137,19 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
    return true;
 }
 
-/* the samples a pixel of the frame begin_frame renders: 1, or 4 */
+/* the samples a pixel of the frame begin_frame renders: 1, or 4.  The
+ * surface's and the resource's: EXT_multisampled_render_to_texture asks a
+ * 1-sample texture for a 4-sample render (the surface) and the PBE resolves
+ * each tile into the texture, while a 4x renderbuffer's resource holds 4 */
 static unsigned
 frame_samples(const struct sgx_context *ctx)
 {
-   const struct pipe_resource *res = sgx_cbuf(ctx)->texture;
+   const struct pipe_surface *cbuf = sgx_cbuf(ctx);
+   const struct pipe_resource *res = cbuf->texture;
 
    if (!res && ctx->framebuffer.zsbuf.texture)
       res = ctx->dummy_cb;
-   return res ? MAX2(res->nr_samples, 1) : 1;
+   return MAX3(res ? res->nr_samples : 1, cbuf->nr_samples, 1);
 }
 
 /* start (or continue) the frame into colour buffer 0; called with the lock
@@ -192,8 +196,10 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
       rh = MIN2(rh, ctx->framebuffer.height);
    }
    /* 4x: rendered at 2x2 samples a pixel and resolved as the tiles are
-    * stored, so the colour buffer holds the resolved pixels */
-   t.samples = MAX2(res->base.nr_samples, 1);
+    * stored, so the colour buffer holds the resolved pixels.  The surface's
+    * samples, not only the resource's: EXT_multisampled_render_to_texture
+    * renders 4x into the surface of a 1-sample texture (frame_samples) */
+   t.samples = frame_samples(ctx);
    rt = get_rt(ctx, rw, rh, t.va, t.samples);
    if (!rt)
       return false;
