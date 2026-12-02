@@ -121,6 +121,7 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
       sgxws_wait_idle(ctx->hw, 2000);
       sgxws_bo_free(screen->dev, &zs->zls);
       zs->zls_w = zs->zls_h = 0;
+      zs->zls_samples = 0;
    }
    if (!sgxws_bo_valid(&zs->zls)) {
       if (sgxws_bo_alloc(screen->dev, &zs->zls, SGXWS_MEM_ZLS, bytes, 0x1000))
@@ -128,12 +129,26 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
       zs->zls_bytes = bytes;
    }
    t->zls_va = zs->zls.va;
-   t->zls_load = !zs_cleared && zs->zls_w == w && zs->zls_h == h;
+   /* The buffer holds the last render's samples (the depth's store doesn't
+    * resolve, TEX.md section 7): a render at another count over the same size
+    * rewrites it on the CPU first, so its load reads what was stored.  4 -> 1
+    * keeps sample 0, 1 -> 4 replicates the pixel (sgx_resource_zls_recount) */
+   if (zs->zls_samples && zs->zls_samples != samples && zs->zls_w == w &&
+       zs->zls_h == h) {
+      sgxws_wait_idle(ctx->hw, 2000);
+      if (sgx_resource_zls_recount(zs, zs->zls_samples, samples, w, h))
+         zs->zls_samples = samples;
+      else
+         zs->zls_w = zs->zls_h = 0; /* nothing to load: depth starts at 1 */
+   }
+   t->zls_load = !zs_cleared && zs->zls_w == w && zs->zls_h == h &&
+                 zs->zls_samples == samples;
    SGX_DBG(SYNC, "depth/stencil %s %ux%u: ZLS buffer at %#x, %s\n",
            util_format_short_name(zs->base.format), w, h, t->zls_va,
            t->zls_load ? "load and store" : "store");
    zs->zls_w = w;
    zs->zls_h = h;
+   zs->zls_samples = samples;
    return true;
 }
 

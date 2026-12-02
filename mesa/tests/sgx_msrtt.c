@@ -112,7 +112,8 @@ program(const char *vs, const char *fs, const char *attr)
 
 #define VS_POS                                                              \
    "attribute vec2 pos;\n"                                                  \
-   "void main() { gl_Position = vec4(pos, 0.0, 1.0); }\n"
+   "uniform float z;\n"                                                     \
+   "void main() { gl_Position = vec4(pos, z, 1.0); }\n"
 #define FS_COLOUR                                                           \
    "precision mediump float;\n"                                             \
    "uniform vec4 colour;\n"                                                 \
@@ -127,6 +128,11 @@ program(const char *vs, const char *fs, const char *attr)
    "varying vec2 uv;\n"                                                     \
    "uniform sampler2D tex;\n"                                               \
    "void main() { gl_FragColor = texture2D(tex, uv); }\n"
+#define FS_DEPTH                                                            \
+   "precision mediump float;\n"                                             \
+   "varying vec2 uv;\n"                                                     \
+   "uniform sampler2D tex;\n"                                               \
+   "void main() { gl_FragColor = vec4(texture2D(tex, uv).r, 0.0, 0.0, 1.0); }\n"
 
 /* a 1-sample RGBA8 texture of w x h */
 static GLuint
@@ -188,6 +194,7 @@ triangle(int w, int h, GLuint prog)
    glClear(GL_COLOR_BUFFER_BIT);
    glUseProgram(prog);
    glUniform4f(glGetUniformLocation(prog, "colour"), 0, 1, 0, 1);
+   glUniform1f(glGetUniformLocation(prog, "z"), 0.0f);
    draw(prog, tri, 3);
 }
 
@@ -327,6 +334,114 @@ run_colour(int w, int h, int with_sample)
    free(px);
 }
 
+/* a 1-sample depth texture attached 4x: the store leaves the resolved depth
+ * in it (sample 0), which a later pass samples */
+static void
+run_depth(int w, int h)
+{
+   const GLfloat quad[] = {-1, -1, 1, -1, -1, 1, 1, -1, 1, 1, -1, 1};
+   const GLfloat left[] = {-1, -1, 0, -1, -1, 1, 0, -1, 0, 1, -1, 1};
+   const GLfloat right[] = {0, -1, 1, -1, 0, 1, 1, -1, 1, 1, 0, 1};
+   /* window depth 0.25 and 0.65: NDC z -0.5 and 0.3 */
+   const GLfloat zl = -0.5f, zr = 0.3f;
+   GLuint dt, ct = tex(w, h), f, srb = 0, sf;
+   GLuint prog = program(VS_POS, FS_COLOUR, "pos");
+   GLuint dp = program(VS_TEX, FS_DEPTH, "pos");
+   unsigned char *px = malloc((size_t)w * h * 4);
+   GLint samples = 0;
+   long l = 0, r = 0, other = 0;
+   int want_l = (int)(0.25f * 255 + 0.5f), want_r = (int)(0.65f * 255 + 0.5f);
+   char detail[192];
+
+   glGenTextures(1, &dt);
+   glBindTexture(GL_TEXTURE_2D, dt);
+   glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, w, h, 0,
+                GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+   glGenFramebuffers(1, &f);
+   glBindFramebuffer(GL_FRAMEBUFFER, f);
+   glFramebufferTexture2DMultisampleEXT_(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                         GL_TEXTURE_2D, ct, 0, 4);
+   glFramebufferTexture2DMultisampleEXT_(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                         GL_TEXTURE_2D, dt, 0, 4);
+   glGetIntegerv(GL_SAMPLES, &samples);
+   if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE ||
+       samples != 4) {
+      snprintf(detail, sizeof(detail),
+               "depth 4x framebuffer incomplete (GL_SAMPLES %d, 0x%x)",
+               samples, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+      check("depth 4x over a 1-sample texture", 0, detail);
+      return;
+   }
+   glViewport(0, 0, w, h);
+   glClearColor(0, 0, 0, 1);
+   glClearDepthf(0.9f);
+   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+   glEnable(GL_DEPTH_TEST);
+   glDepthFunc(GL_LESS);
+   glUseProgram(prog);
+   glUniform4f(glGetUniformLocation(prog, "colour"), 1, 1, 1, 1);
+   glUniform1f(glGetUniformLocation(prog, "z"), zl);
+   draw(prog, left, 6);
+   glUniform1f(glGetUniformLocation(prog, "z"), zr);
+   draw(prog, right, 6);
+   glDisable(GL_DEPTH_TEST);
+   glBindFramebuffer(GL_FRAMEBUFFER, 0);
+   glDeleteFramebuffers(1, &f);
+
+   /* the depth texture sampled by a 1-sample framebuffer */
+   glGenFramebuffers(1, &sf);
+   glBindFramebuffer(GL_FRAMEBUFFER, sf);
+   glGenRenderbuffers(1, &srb);
+   glBindRenderbuffer(GL_RENDERBUFFER, srb);
+   glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8_OES, w, h);
+   glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                             GL_RENDERBUFFER, srb);
+   glViewport(0, 0, w, h);
+   glClearColor(0, 0, 0, 1);
+   glClear(GL_COLOR_BUFFER_BIT);
+   glUseProgram(dp);
+   glActiveTexture(GL_TEXTURE0);
+   glBindTexture(GL_TEXTURE_2D, dt);
+   glUniform1i(glGetUniformLocation(dp, "tex"), 0);
+   draw(dp, quad, 6);
+   glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   GLenum err = glGetError();
+   for (int y = 0; y < h; y++)
+      for (int x = 0; x < w; x++) {
+         int v = px[4 * ((size_t)y * w + x)];
+
+         if (x < w / 2 - 1)
+            l += v >= want_l - 2 && v <= want_l + 2;
+         else if (x > w / 2)
+            r += v >= want_r - 2 && v <= want_r + 2;
+         else
+            continue;
+         if (!((x < w / 2 - 1 && v >= want_l - 2 && v <= want_l + 2) ||
+               (x > w / 2 && v >= want_r - 2 && v <= want_r + 2)))
+            other++;
+      }
+   snprintf(detail, sizeof(detail),
+            "left %ld/%d near %d, right %ld/%d near %d, other %ld, "
+            "glerror %#x",
+            l, (w / 2 - 1) * h, want_l, r, (w - w / 2 - 1) * h, want_r, other,
+            err);
+   check("depth 4x over a 1-sample texture",
+         !err && l == (long)(w / 2 - 1) * h && r == (long)(w - w / 2 - 1) * h,
+         detail);
+   glBindFramebuffer(GL_FRAMEBUFFER, 0);
+   glDeleteFramebuffers(1, &sf);
+   glDeleteRenderbuffers(1, &srb);
+   glDeleteTextures(1, &ct);
+   glDeleteTextures(1, &dt);
+   glDeleteProgram(prog);
+   glDeleteProgram(dp);
+   free(px);
+}
+
 /* a 1-sample pass, then the same texture attached 4x: the load replicates */
 static void
 run_load(int w, int h)
@@ -349,6 +464,7 @@ run_load(int w, int h)
    glClear(GL_COLOR_BUFFER_BIT);
    glUseProgram(prog);
    glUniform4f(glGetUniformLocation(prog, "colour"), 0, 1, 0, 1);
+   glUniform1f(glGetUniformLocation(prog, "z"), 0.0f);
    draw(prog, left, 6);
    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, before);
    glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -453,6 +569,7 @@ main(void)
    run_colour(720, 480, 0);
    run_colour(256, 256, 1);
    run_load(256, 256);
+   run_depth(256, 256);
    printf("%s: %d failure(s)\n", failures ? "FAIL" : "PASS", failures);
    return failures ? 1 : 0;
 }

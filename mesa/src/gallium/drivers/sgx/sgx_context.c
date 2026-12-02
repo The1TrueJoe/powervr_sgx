@@ -81,7 +81,8 @@ dump_zls(struct sgx_context *ctx)
    sgxws_wait_idle(ctx->hw, 2000);
    snprintf(name, sizeof(name), "/tmp/sgx-zls-%03u-%ux%u-%s-s%u.bin", n++,
             zs->zls_w, zs->zls_h, util_format_short_name(zs->base.format),
-            MAX2(zs->base.nr_samples, 1));
+            zs->zls_samples ? zs->zls_samples
+                            : MAX2(zs->base.nr_samples, 1));
    f = fopen(name, "wb");
    if (!f)
       return;

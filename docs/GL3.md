@@ -728,7 +728,12 @@ afterwards.  `is_format_supported` admits `PIPE_BIND_SAMPLER_VIEW` on a 4x
 surface for that reason; the 4x *storage* it doesn't make, and nothing asks
 for it in ES2.  A 4x tile loads a 1-sample texture's old contents the way any
 tile does, by copying the surface's pixels in (the background program), so a
-render that doesn't clear keeps them.  Measured on a Clover Trail tablet
+render that doesn't clear keeps them.  Depth is not resolved by the PBE: a
+1-sample depth texture attached the same way stores four samples a pixel in
+the per-sample ZLS buffer, so the driver converts that buffer when the sample
+count changes — 4 -> 1 keeps sample 0 (a depth resolve takes any one), 1 -> 4
+replicates the pixel — and the texture's CPU copy is brought up from sample 0
+(`sgx_resource_zls_recount`).  Measured on a Clover Trail tablet
 (2026-12-02): dEQP-GLES2 `multisampled_render_to_texture.readpixels` not
 supported -> pass; the 16 `multisample` cases on a 4x config stay 16/16; the
 `functional.fbo` group 620 pass, 91 not supported, 0 fail; the whole mustpass
