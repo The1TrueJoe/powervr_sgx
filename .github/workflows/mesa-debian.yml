@@ -298,7 +298,7 @@ jobs:
           set -eux
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -qq
-          apt-get install -y --no-install-recommends ca-certificates curl xz-utils git patch perl \
+          apt-get install -y --no-install-recommends ca-certificates curl xz-utils git patch perl binutils \
             meson ninja-build bison flex pkg-config python3 python3-mako python3-yaml python3-packaging glslang-tools
           curl -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
           mkdir -p /opt/zig && tar -C /opt/zig --strip-components=1 -xJf /tmp/zig.tar.xz
