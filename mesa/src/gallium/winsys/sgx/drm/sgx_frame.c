@@ -286,6 +286,15 @@ ring_alloc(struct sgxws_ring *r, uint32_t size, uint32_t align)
    return p;
 }
 
+uint32_t
+sgxws_pds_pix_alloc(struct sgxws_ctx *c, uint32_t bytes, uint32_t **cpu)
+{
+   struct sgxws_ptr p = ring_alloc(&c->pds_pix, bytes, 16);
+
+   *cpu = p.p;
+   return p.va;
+}
+
 /* ------------------------------------------------------------------ USSE */
 
 /* A USSE heap is cut into 512 KiB code base windows: a task runs from the
@@ -1065,6 +1074,8 @@ sgxws_ctx_create(struct sgxws_dev *d, int priority)
     * that frame had written there. */
    for (unsigned m = 0; m < 16; m++)
       clear_pds_masked(c, m);
+   if (d->core->host_tiled && sgxws_ht_init(c))
+      goto fail;
 
    c->pds_pix.parts = c->pds_vtx.parts = c->gen.parts = c->vdm.parts = c->slots;
    ring_mark(&c->pds_pix);
@@ -1084,6 +1095,7 @@ sgxws_ctx_destroy(struct sgxws_ctx *c)
 {
    sgxws_flush(c, 0);
    sgxws_wait_idle(c, 2000);
+   sgxws_ht_fini(c);
    ctx_free(c);
 }
 
@@ -1459,6 +1471,10 @@ sgxws_begin(struct sgxws_ctx *c, struct sgxws_rt *rt,
    c->clip = (struct sgxws_rect){0, 0, rt->w, rt->h};
    c->damage = (struct sgxws_rect){0, 0, 0, 0};
 
+   if (c->dev->core->host_tiled) {
+      sgxws_ht_begin(c);
+      return 0;
+   }
    /* the render details are the target's: written at the kick, once its
     * previous render is done */
    c->pixev = pixel_event(c, eot_program(c), &c->pixev_rows);
@@ -1798,6 +1814,10 @@ sgxws_clear(struct sgxws_ctx *c, const float rgba[4], float depth,
    /* nothing to write: no colour, and the depth a fresh render starts with */
    if (!(wmask & 0xf) && !zwrite && stencil < 0)
       return 0;
+   if (c->dev->core->host_tiled) {
+      sgxws_ht_clear(c, argb, depth);
+      return 0;
+   }
    if ((e = make_room(c, 3 * 16)))
       return e;
    apply_clip(c, &all);
@@ -1971,6 +1991,11 @@ sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
    uint32_t ubo_va[SGXWS_MAX_UBOS];
    bool fs_ubos = false;
    struct sgxws_fetch fetch[SGXWS_MAX_FETCH];
+
+   if (c->dev->core->host_tiled) { /* not built yet (sgxws_ht_build) */
+      c->draws++;
+      return 0;
+   }
    int e;
 
    if (d->n_ubos > SGXWS_MAX_UBOS)
@@ -2529,15 +2554,20 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
    const struct sgxws_kif *kif = c->dev->kif;
    struct sgxws_rt *s = c->rt;
    uint32_t seq = c->kicks + 1;
-   int e;
+   int e, built = 0;
 
    if (!s)
       return 0;
 
-   sgxws_vdm_end(c);
+   if (c->dev->core->host_tiled)
+      built = sgxws_ht_build(c, &c->ht_job);
+   else
+      sgxws_vdm_end(c);
    target_wait(c);
    if ((e = code_sync(c)))
       mesa_loge("sgx: shader upload refused: %d", e);
+   else if (built)
+      e = built == -ENOTSUP ? 0 : built; /* nothing this core renders yet */
    else
       e = kif->kick(c, seq);
    c->kicks = seq;

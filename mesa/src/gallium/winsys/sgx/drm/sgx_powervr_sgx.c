@@ -96,6 +96,7 @@ struct psgx_dev {
    struct sgxws_dev base;
    int fd;
    uint64_t render_exts; /* the render extensions this core accepts */
+   uint64_t transfer_exts; /* and the transfer's */
    bool lost;         /* -EIO: the GPU couldn't be recovered; nothing is sent */
    unsigned pb_pages; /* the parameter buffer's size (0: the kernel's) */
    uint32_t vm;       /* VM context */
@@ -897,6 +898,11 @@ static int
 psgx_rt_init(struct sgxws_ctx *c, struct sgxws_rt *rt)
 {
    struct psgx_ctx *k = c->k;
+
+   if (c->dev->core->host_tiled) { /* no TA, no RT dataset */
+      rt->ctx_gen = k->gen;
+      return 0;
+   }
    struct drm_powervr_sgx_ioctl_create_rt_dataset_args a = {
       .context_handle = k->handle,
       .width = rt->w,
@@ -918,6 +924,8 @@ psgx_rt_init(struct sgxws_ctx *c, struct sgxws_rt *rt)
 static void
 psgx_rt_fini(struct sgxws_ctx *c, struct sgxws_rt *rt)
 {
+   if (c->dev->core->host_tiled)
+      return;
    struct drm_powervr_sgx_ioctl_destroy_rt_dataset_args a = {
       .handle = (uint32_t)(uintptr_t)rt->k};
    int e =
@@ -1049,6 +1057,107 @@ cache_ranges(struct sgxws_ctx *c, const struct shared_use *sh, unsigned n_sh,
    return n;
 }
 
+/* A host-tiled core's frame (sgx_core.host_tiled, sgx_frame530.c): a 3D-only
+ * transfer over the parameter buffer the CPU wrote, through
+ * DRM_POWERVR_SGX_EXT_SGX530_TRANSFER */
+static int
+psgx_kick_transfer(struct sgxws_ctx *c, uint32_t seq)
+{
+   struct psgx_dev *dd = ddev(c->dev);
+   struct psgx_ctx *k = c->k;
+   const struct sgxws_ht_job *j = &c->ht_job;
+   struct drm_powervr_sgx_ext_sgx530_transfer ext = {
+      .base.name = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER,
+      .flags = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED,
+      .region_headers_addr = j->region_headers,
+   };
+   struct drm_powervr_sgx_cmd_transfer xfer = {
+      .head.size = sizeof(xfer),
+      .head.extensions = (uintptr_t)&ext,
+      .bg_block_addr = j->bg_block,
+      .pixel_event_pds_addr = j->pixel_event,
+      .pixel_event_pds_rows = j->pixel_event_rows,
+      .last_tile_x = j->last_tile_x,
+      .last_tile_y = j->last_tile_y,
+      .bg_depth_f32 = sgxws_f32(j->bg_depth),
+   };
+   struct shared_use sh[ARRAY_SIZE(c->use) + 2];
+   struct drm_powervr_sgx_cache_range ranges[ARRAY_SIZE(sh) + 1];
+   struct drm_powervr_sgx_sync_op ops[3];
+   struct drm_powervr_sgx_job job;
+   struct drm_powervr_sgx_ioctl_submit_jobs_args sj = {
+      .jobs = {.stride = sizeof(job), .count = 1, .array = (uintptr_t)&job},
+   };
+   unsigned n_sh = 0, n_ops = 0, n_ranges;
+   uint64_t point;
+   int e = 0;
+
+   if (!(dd->transfer_exts &
+         BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER))) {
+      mesa_loge("sgx: the kernel takes no host-tiled frame (allow_unisolated?)");
+      return -ENOTSUP;
+   }
+   if (c->target.bo)
+      add_shared(sh, &n_sh, c->target.bo, true);
+   if (j->pb)
+      add_shared(sh, &n_sh, j->pb, false);
+   n_ranges = cache_ranges(c, sh, n_sh, ranges);
+
+   simple_mtx_lock(&dd->lock);
+   point = ++dd->point;
+   ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
+      .handle = dd->timeline,
+      .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_TIMELINE_SYNCOBJ |
+               DRM_POWERVR_SGX_SYNC_OP_FLAG_SIGNAL,
+      .value = point,
+   };
+   if (n_sh) {
+      if (shared_wait(dd, sh, n_sh))
+         ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
+            .handle = dd->in_sync,
+            .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ |
+                     DRM_POWERVR_SGX_SYNC_OP_FLAG_WAIT,
+         };
+      ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
+         .handle = dd->out_sync,
+         .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ |
+                  DRM_POWERVR_SGX_SYNC_OP_FLAG_SIGNAL,
+      };
+   }
+   job = (struct drm_powervr_sgx_job){
+      .type = DRM_POWERVR_SGX_JOB_TYPE_TRANSFER,
+      .context_handle = k->handle,
+      .cmd = (uintptr_t)&xfer,
+      .sync_ops = {.stride = sizeof(ops[0]), .count = n_ops, .array = (uintptr_t)ops},
+      .cache_ranges = {.stride = sizeof(ranges[0]),
+                       .count = n_ranges,
+                       .array = (uintptr_t)ranges},
+   };
+   if (dd->lost) {
+      e = -EIO;
+   } else if ((e = xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_SUBMIT_JOBS, &sj))) {
+      if (e == -ECANCELED) {
+         replace_context(c);
+      } else if (e == -EIO) {
+         mesa_loge("sgx: the GPU is lost: nothing more is rendered");
+         dd->lost = true;
+         c->reset = SGXWS_RESET_LOST;
+      } else {
+         mesa_loge("sgx: SUBMIT_JOBS (transfer) failed: %d", e);
+      }
+   }
+   if (e)
+      drmSyncobjTimelineSignal(dd->fd, &dd->timeline, &point, 1);
+   else
+      shared_signal(dd, sh, n_sh);
+   simple_mtx_unlock(&dd->lock);
+
+   k->point[seq % c->slots] = point;
+   if (c->target.bo && c->target.bo->impl)
+      dbo(c->target.bo)->write_point = point;
+   return e == -ECANCELED || e == -EIO ? 0 : e;
+}
+
 static int
 psgx_kick(struct sgxws_ctx *c, uint32_t seq)
 {
@@ -1084,6 +1193,9 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
    unsigned n_sh = 0, n_ops = 0, n_ranges;
    uint64_t point, t0;
    int e = 0;
+
+   if (c->dev->core->host_tiled)
+      return psgx_kick_transfer(c, seq);
 
    /* a 4x render keeps a depth and a stencil per sample: the kernel refuses
     * one without its ZLS buffer (sgxws_target.samples) */
@@ -1329,6 +1441,7 @@ sgxws_powervr_sgx_dev_create(int fd, const struct sgxws_dev_options *opts,
       goto fail;
    }
    dd->render_exts = cq.render_exts;
+   dd->transfer_exts = cq.transfer_exts;
    if (!(dd->render_exts & BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX545_RENDER)))
       mesa_logw("sgx: no SGX545 render extension: depth and stencil aren't stored");
    d->info.core_id = gi.core_id;
@@ -1363,6 +1476,9 @@ sgxws_powervr_sgx_dev_create(int fd, const struct sgxws_dev_options *opts,
       (uint8_t)heaps[DRM_POWERVR_SGX_HEAP_USSE_PIXEL].usse_base_index;
    d->usse_base_index[1] =
       (uint8_t)heaps[DRM_POWERVR_SGX_HEAP_USSE_VERTEX].usse_base_index;
+   d->usse_window_log2 =
+      (uint8_t)heaps[DRM_POWERVR_SGX_HEAP_USSE_PIXEL].usse_window_log2;
+   d->doutu_offset_bytes = !!(li.caps & DRM_POWERVR_SGX_CAP_DOUTU_OFFSET_BYTES);
    if ((e = xioctl(fd, DRM_IOCTL_POWERVR_SGX_CREATE_VM_CONTEXT, &vm))) {
       mesa_loge("sgx: CREATE_VM_CONTEXT failed: %d", e);
       goto fail_heaps;

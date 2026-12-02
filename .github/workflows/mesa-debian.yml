@@ -286,6 +286,48 @@ jobs:
             dpkg -l "mesa-sgx*" | grep "^ii.*i386"
             sh mesa/debian/check.sh i386'
 
+  # The SGX530 board's kit: Mesa, libdrm and the GLES2 checks for musl armhf,
+  # cross-built with zig (mesa/build.sh armhf).
+  armhf:
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 90
+    steps:
+      - name: Build dependencies
+        run: |
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ca-certificates curl xz-utils git \
+            meson ninja-build bison flex pkg-config python3-mako python3-yaml
+          curl -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+          mkdir -p /opt/zig && tar -C /opt/zig --strip-components=1 -xJf /tmp/zig.tar.xz
+          /opt/zig/zig version
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          set -eux
+          export PATH=/opt/zig:$PATH
+          SGX_MESA_BUILD=$PWD/build/mesa sh mesa/build.sh armhf
+          I=build/mesa/armhf/install/usr/lib K=kit
+          mkdir -p $K/lib/gbm
+          for f in libEGL.so.1.0.0 libGLESv2.so.2.0.0 libgallium-*.so libdrm.so.2.*.0 libgbm.so.1.0.0; do
+            cp $I/$f $K/lib/
+          done
+          cp $I/gbm/dri_gbm.so $K/lib/gbm/
+          (cd $K/lib && ln -sf libEGL.so.1.0.0 libEGL.so.1 && ln -sf libGLESv2.so.2.0.0 libGLESv2.so.2 &&
+            ln -sf libdrm.so.2.*.0 libdrm.so.2 && ln -sf libgbm.so.1.0.0 libgbm.so.1)
+          for t in sgx_eglinfo sgx_clearcheck; do
+            zig cc -target arm-linux-musleabihf -mcpu=cortex_a8 -O2 -Wall \
+              -I build/mesa/mesa-*/include -o $K/$t mesa/tests/$t.c -L $I -lEGL -lGLESv2
+          done
+          tar -C $K -czf mesa-sgx-armhf-musl.tar.gz .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mesa-sgx-armhf-musl
+          path: mesa-sgx-armhf-musl.tar.gz
+          retention-days: 14
+
   # Both architectures in one trixie system, as a user installs them for a
   # 32-bit game, then the checksums and the artifact release.yml takes.
   packages:
