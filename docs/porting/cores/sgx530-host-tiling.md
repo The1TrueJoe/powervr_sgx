@@ -27,7 +27,11 @@ own pixel program over the background object, and the render completes
   - word 1: the stream's byte offset;
   - word 2: 0.
 
-  The last header also sets b31|b28.
+  The last header also sets b31|b28. A transfer takes at most **16 headers**: any 16 tiles
+  render, and a 17th stalls the 3D after the 16th (C,
+  [log](../../log/entries/2026-12-02-2200-sgx530-mesa-clear-frame.md)).
+- **PDS programs 64-byte aligned.** At 16 bytes past a 64-byte boundary, an 8-word-layout
+  program stalls the frame after a few tiles (C, the same log).
 - **Control streams**, one per tile. Each entry is two words: an object word (`0x44a8ffff`
   and similar; the high bits aren't decoded yet), then the object's dword offset. The
   stream ends with `0xc0000000`. The ISP walks every entry (C: `ISP_STATUS1` reads the last
