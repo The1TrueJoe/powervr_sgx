@@ -8,16 +8,22 @@
  * the CPU writes the parameter buffer the TA would have (region headers,
  * control streams, object blocks) and the frame runs as a 3D-only transfer
  * job with DRM_POWERVR_SGX_EXT_SGX530_TRANSFER (docs/porting/cores/
- * sgx530-host-tiling.md).  So far the frame is its clear: the background
- * object carries the clear colour, and every tile's stream holds one
- * zero-area object (an empty stream hangs the 3D).
+ * sgx530-host-tiling.md).  The background object carries the clear
+ * colour.  Triangles come shaded and clipped from the driver (the draw
+ * module, on the CPU) in window coordinates, each with a constant colour,
+ * and go in the streams of the tiles their bounding box touches; a tile no
+ * triangle touches holds one zero-area object (an empty stream hangs the
+ * 3D).
  */
 
 #include <errno.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "util/log.h"
+#include "util/macros.h"
+#include "util/u_math.h"
 
 #include "sgx_frame.h"
 
@@ -26,9 +32,12 @@
 #define HT_PB_ALIGN (1u << 20)
 #define HT_BG 0x000         /* the background object block */
 #define HT_PBE 0x080        /* the PBE words and the pitch, DMA'd at each tile's end */
-#define HT_OBJ 0x100        /* the zero-area object */
-#define HT_STREAM 0x180     /* the stream every tile shares */
-#define HT_HEADERS 0x200    /* the region headers, 12 bytes a tile */
+#define HT_CLEAR 0x100      /* the clear object, first in every tile's stream */
+#define HT_HEADERS 0x200    /* the region headers, 12 bytes a tile, then the
+                               triangles' objects and the tiles' streams */
+#define HT_OBJ_DWORDS 24    /* a triangle's object block (20 dwords), 16-byte aligned */
+#define HT_MAX_COLOURS 64   /* a frame's colour programs */
+#define HT_STREAM_ALIGN 64  /* a tile's stream, as the stock's (0x1000 + 0x40 x tile) */
 #define HT_TILE_W 16
 #define HT_TILE_H 16
 #define HT_MAX_TILES 16     /* region headers a transfer takes (2026-12-02) */
@@ -84,14 +93,6 @@ doutu(struct sgxws_ctx *c, uint32_t use_va, unsigned temps)
           (c->dev->doutu_offset_bytes ? (in & ~7u) << 4 : (in >> 3) << 4);
 }
 
-/* LIMM o0, #v [skipinv end] (ISA.md) */
-static void
-limm_o0_end(uint32_t *w, uint32_t v)
-{
-   w[0] = v & 0x1fffff;
-   w[1] = 0xfca40001 | (v >> 21 & 0x1f) << 4 | (v >> 26) << 12;
-}
-
 /* PDS encodings (PDS.md) */
 #define MOVS(r1, r2, a, b, dest)                                               \
    (0x07000000u | (r1) << 18 | (r2) << 13 | (a) << 11 | (b) << 9 | (dest))
@@ -127,6 +128,16 @@ struct sgxws_ht {
    bool clear;
    uint32_t clear_argb;
    float clear_depth;
+   /* the frame's triangles, in draw order (sgxws_ht_tri): the vertex words
+    * (x << 16 | y in 16ths of a pixel from 0x4000), depths, colour, and the
+    * tiles the bounding box touches */
+   struct ht_tri {
+      uint32_t v[3];
+      float z[3];
+      uint32_t argb;
+      uint16_t tx0, ty0, tx1, ty1;
+   } *tris;
+   unsigned n_tris, max_tris;
 };
 
 static const uint32_t nop_shader[4] = {0x00000000, 0xfa440700, 0x00000000, 0xf8040140};
@@ -174,6 +185,7 @@ sgxws_ht_fini(struct sgxws_ctx *c)
    for (unsigned i = 0; i < SGXWS_MAX_SLOTS; i++)
       if (h->pb_size[i])
          sgxws_bo_free(c->dev, &h->pb[i]);
+   free(h->tris);
    free(h);
    c->ht = NULL;
 }
@@ -182,6 +194,7 @@ void
 sgxws_ht_begin(struct sgxws_ctx *c)
 {
    c->ht->clear = false;
+   c->ht->n_tris = 0;
 }
 
 void
@@ -190,6 +203,62 @@ sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth)
    c->ht->clear = true;
    c->ht->clear_argb = argb;
    c->ht->clear_depth = depth;
+}
+
+static uint32_t
+unorm8(float x)
+{
+   return x >= 1.0f ? 255 : x > 0.0f ? (uint32_t)(x * 255.0f + 0.5f) : 0;
+}
+
+/* a vertex coordinate in 16ths of a pixel from 0x4000 (-1024 to 3071) */
+static uint32_t
+coord16(float p)
+{
+   long v = lroundf(CLAMP(p, -1024.0f, 3071.0f) * 16.0f) + 0x4000;
+
+   return (uint32_t)CLAMP(v, 0, 0xffff);
+}
+
+int
+sgxws_ht_tri(struct sgxws_ctx *c, const float xyz[3][3], const float rgba[4])
+{
+   struct sgxws_ht *h = c->ht;
+   const struct sgxws_rt *s = c->rt;
+   float x0 = INFINITY, y0 = INFINITY, x1 = -INFINITY, y1 = -INFINITY;
+   struct ht_tri *t;
+
+   if (!h || !s)
+      return -ENOTSUP;
+   for (int i = 0; i < 3; i++) {
+      x0 = MIN2(x0, xyz[i][0]), x1 = MAX2(x1, xyz[i][0]);
+      y0 = MIN2(y0, xyz[i][1]), y1 = MAX2(y1, xyz[i][1]);
+   }
+   /* off the target, or no pixel centre can be inside */
+   if (!(x1 > 0 && y1 > 0 && x0 < s->w && y0 < s->h) || x0 == x1 || y0 == y1)
+      return 0;
+   if (h->n_tris == h->max_tris) {
+      unsigned n = MAX2(64, 2 * h->max_tris);
+      void *p = realloc(h->tris, n * sizeof(*h->tris));
+
+      if (!p)
+         return -ENOMEM;
+      h->tris = p;
+      h->max_tris = n;
+   }
+   t = &h->tris[h->n_tris++];
+   for (int i = 0; i < 3; i++) {
+      t->v[i] = coord16(xyz[i][0]) << 16 | coord16(xyz[i][1]);
+      t->z[i] = CLAMP(xyz[i][2], 0.0f, 1.0f);
+   }
+   t->argb = unorm8(rgba[3]) << 24 | unorm8(rgba[0]) << 16 | unorm8(rgba[1]) << 8 |
+             unorm8(rgba[2]);
+   t->tx0 = (uint16_t)(MAX2(x0, 0.0f) / HT_TILE_W);
+   t->ty0 = (uint16_t)(MAX2(y0, 0.0f) / HT_TILE_H);
+   t->tx1 = (uint16_t)((MIN2(x1, (float)s->w) - 1e-3f) / HT_TILE_W);
+   t->ty1 = (uint16_t)((MIN2(y1, (float)s->h) - 1e-3f) / HT_TILE_H);
+   c->draws++;
+   return 0;
 }
 
 /* the transfer's pixel event program (sgxtex's, for the SGX530 with the
@@ -261,6 +330,26 @@ pb_room(struct sgxws_ctx *c, uint32_t size)
    return 0;
 }
 
+/* an object block (the stock layout): the PDS words, (1.0, colour) per
+ * vertex, ISP words A and B, 0x46124612, vertex format 0x42 (2 TSP words),
+ * 0x40000000, then the vertices (x << 16 | y in 16ths of a pixel from 0x4000)
+ * and their depths */
+static void
+object(uint32_t *o, const uint32_t pds[3], const uint32_t colour[3], uint32_t ispa,
+       const uint32_t vtx[3], const float z[3])
+{
+   memcpy(o, pds, 3 * 4);
+   for (int v = 0; v < 3; v++)
+      o[3 + 2 * v] = 0x3f800000, o[4 + 2 * v] = colour[v];
+   o[9] = ispa;
+   o[10] = 0x000000f0; /* ISP word B: colour mask RGBA */
+   o[11] = 0x46124612;
+   o[12] = 0x42;
+   o[13] = 0x40000000;
+   for (int v = 0; v < 3; v++)
+      o[14 + 2 * v] = vtx[v], o[15 + 2 * v] = fui(z[v]);
+}
+
 int
 sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
 {
@@ -269,55 +358,114 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    const struct sgxws_target *t = &c->target;
    unsigned nx = (s->w + HT_TILE_W - 1) / HT_TILE_W;
    unsigned ny = (s->h + HT_TILE_H - 1) / HT_TILE_H;
-   uint32_t sec[4 * 1 + 4], prim[4 * 3 + 4], clr[2];
-   uint32_t sec_rows, prim_rows, sec_va, prim_va, clear_use, *w, base;
+   unsigned tiles = nx * ny, n_entries = 0;
+   uint32_t sec[4 * 1 + 4], sec_rows, sec_va, *w, base;
+   uint32_t argbs[HT_MAX_COLOURS], prims[HT_MAX_COLOURS];
+   unsigned n_colours = 0;
    int e;
 
    if (!h->clear) {
       mesa_logw("sgx: a frame without a clear: not rendered on this core yet");
       return -ENOTSUP;
    }
-   if (c->draws) {
-      mesa_logw("sgx: draws aren't rendered on this core yet");
+   if (c->draws != h->n_tris) {
+      mesa_logw("sgx: draws the GPU would shade aren't rendered on this core");
+      return -ENOTSUP;
+   }
+   /* the PBE writes rows here: the side word's twiddled bit changes nothing
+    * (2026-12-02), so render targets are linear (sgx_tex_twiddled) */
+   if (t->t1_layout == 0) {
+      mesa_logw("sgx: a twiddled render target isn't written on this core");
       return -ENOTSUP;
    }
    /* a 17th region header stalls the 3D: any 16 render, more never finish */
-   if (nx * ny > HT_MAX_TILES) {
+   if (tiles > HT_MAX_TILES) {
       mesa_logw("sgx: a %ux%u target is over %u tiles: not rendered on this core yet",
                 s->w, s->h, HT_MAX_TILES);
       return -ENOTSUP;
    }
-   if ((e = pb_room(c, HT_HEADERS + nx * ny * 12)))
-      return e;
 
-   /* the background's programs: a nop secondary task, a primary task running
-    * `limm o0, #clear [skipinv end]` */
-   limm_o0_end(clr, h->clear_argb);
-   if (!(clear_use = sgxws_usse_upload(c, false, clr, 1, NULL, 0)))
+   /* the parameter buffer: the fixed blocks, the region headers, the
+    * triangles' objects, then each tile's stream: the clear object, the
+    * tile's triangles in draw order (2 words an entry), and the end */
+   uint32_t *cnt = calloc(tiles, sizeof(*cnt)), *at = calloc(tiles, sizeof(*at));
+
+   if (!cnt || !at) {
+      free(cnt), free(at);
       return -ENOMEM;
+   }
+   for (unsigned i = 0; i < h->n_tris; i++) {
+      const struct ht_tri *tri = &h->tris[i];
+
+      for (unsigned y = tri->ty0; y <= tri->ty1; y++)
+         for (unsigned x = tri->tx0; x <= tri->tx1; x++)
+            cnt[y * nx + x]++, n_entries++;
+   }
+   uint32_t objs = ALIGN_POT(HT_HEADERS + tiles * 12, 16);
+   uint32_t end = ALIGN_POT(objs + h->n_tris * HT_OBJ_DWORDS * 4, HT_STREAM_ALIGN);
+
+   for (unsigned i = 0; i < tiles; i++) {
+      at[i] = end;
+      end += ALIGN_POT((2 * (cnt[i] + 1) + 1) * 4, HT_STREAM_ALIGN);
+   }
+   if ((e = pb_room(c, end))) {
+      free(cnt), free(at);
+      return e;
+   }
+
+   /* the programs: a nop secondary task, and a primary task for each colour
+    * (the clear's first) running `limm o0, #colour [skipinv end]`.  (The
+    * iterated colour, `or o0, pa0, pa0` after DOUTI, stalls frames with two
+    * triangles in a tile and drops the colour of others: 2026-12-03.) */
    memset(sec, 0, sizeof(sec));
    sec[0] = doutu(c, h->nop_use, 0);
    sec[1] = 0x00000004;
    sec[4] = DOUTU_DS0;
    sec[5] = HALT;
    sec_va = pds_put(c, sec, 1, 2, &sec_rows);
-   memset(prim, 0, sizeof(prim));
-   prim[0] = doutu(c, clear_use, 0);
-   prim[1] = 0x00000004; /* an untextured pixel task */
-   prim[12] = DOUTU_DS0;
-   prim[13] = HALT;
-   prim_va = pds_put(c, prim, 3, 2, &prim_rows);
+   for (unsigned i = 0; i <= h->n_tris; i++) {
+      uint32_t argb = i ? h->tris[i - 1].argb : h->clear_argb;
+      uint32_t prim[4 * 3 + 4], code[2], use, prim_rows, prim_va;
+      unsigned k = 0;
+
+      while (k < n_colours && argbs[k] != argb)
+         k++;
+      if (k < n_colours)
+         continue;
+      if (n_colours == HT_MAX_COLOURS) {
+         mesa_logw("sgx: over %u colours in a frame: not rendered on this core yet",
+                   HT_MAX_COLOURS);
+         free(cnt), free(at);
+         return -ENOTSUP;
+      }
+      code[0] = argb & 0x1fffff;
+      code[1] = 0xfca40001 | (argb >> 21 & 0x1f) << 4 | (argb >> 26) << 12;
+      if (!(use = sgxws_usse_upload(c, false, code, 1, NULL, 0))) {
+         free(cnt), free(at);
+         return -ENOMEM;
+      }
+      memset(prim, 0, sizeof(prim));
+      prim[0] = doutu(c, use, 0);
+      prim[1] = 0x00000004; /* an untextured pixel task */
+      prim[12] = DOUTU_DS0;
+      prim[13] = HALT;
+      prim_va = pds_put(c, prim, 3, 2, &prim_rows);
+      argbs[n_colours] = argb;
+      prims[n_colours++] = pds_state(c, prim_va, prim_rows);
+   }
+
+   /* PDS secondary, control (PDSTASK 8, pixel size 1), primary */
+   const uint32_t clear_pds[3] = {pds_state(c, sec_va, sec_rows), 0x10030001, prims[0]};
 
    base = h->pb[c->slot].va;
    w = h->pb[c->slot].map;
-   memset(w, 0, HT_HEADERS);
+   memset(w, 0, end);
 
-   /* the background object (the stock render's form): PDS secondary, control
-    * (PDSTASK 8, pixel size 1), primary; (u, v) per vertex; vertex format 2;
-    * three vertices of x << 16 | y in 16ths of a pixel from 0x4000 */
-   w[HT_BG / 4 + 0] = pds_state(c, sec_va, sec_rows);
-   w[HT_BG / 4 + 1] = 0x10030001;
-   w[HT_BG / 4 + 2] = pds_state(c, prim_va, prim_rows);
+   /* the background object (the stock render's form): the clear's PDS words;
+    * (u, v) per vertex; vertex format 2; three vertices of x << 16 | y in
+    * 16ths of a pixel from 0x4000, each with depth 1.0.  The clear object
+    * hides it everywhere. */
+   memcpy(w + HT_BG / 4, clear_pds, sizeof(clear_pds));
    w[HT_BG / 4 + 5] = w[HT_BG / 4 + 8] = 0x3f800000;
    w[HT_BG / 4 + 9] = 2;
    w[HT_BG / 4 + 11] = 0x40004000;
@@ -333,39 +481,64 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    w[HT_PBE / 4 + 3] = t->va & ~3u;
    w[HT_PBE / 4 + 4] = (t->stride - 1) >> 1;
 
-   /* the zero-area object: the background's programs, (1.0, colour) per
-    * vertex, ISP words, vertex format 0x42, three vertices at (0, 0) */
+   /* The clear as an object, as the stock driver draws it: one triangle over
+    * the whole target, first in every tile's stream.  Tiles where the
+    * background object shows beside another object stall the 3D; with the
+    * clear object over it they don't (2026-12-03).  ISP word A: depth always,
+    * no depth write. */
    {
-      uint32_t *o = w + HT_OBJ / 4;
-      static const uint32_t isp[5] = {0x01d00200, 0x000000f0, 0x46124612, 0x00000042,
-                                      0x40000000};
+      const uint32_t colour[3] = {h->clear_argb, h->clear_argb, h->clear_argb};
+      const uint32_t vtx[3] = {(0x4000 + 32 * s->w) << 16 | 0x4000,
+                               0x40000000 | (0x4000 + 32 * s->h), 0x40004000};
+      const float z[3] = {h->clear_depth, h->clear_depth, h->clear_depth};
 
-      o[0] = w[HT_BG / 4 + 0];
-      o[1] = w[HT_BG / 4 + 1];
-      o[2] = w[HT_BG / 4 + 2];
-      for (int i = 0; i < 3; i++)
-         o[3 + 2 * i] = 0x3f800000;
-      memcpy(o + 9, isp, sizeof(isp));
-      for (int i = 0; i < 3; i++) {
-         o[14 + 2 * i] = 0x40004000;
-         o[15 + 2 * i] = 0x3f800000;
-      }
+      object(w + HT_CLEAR / 4, clear_pds, colour, 0x01d00200, vtx, z);
    }
-   /* the stream: the object (its ISP word A, in dwords), then the end */
-   w[HT_STREAM / 4 + 0] = 0x44a8ffff;
-   w[HT_STREAM / 4 + 1] = HT_OBJ / 4 + 9;
-   w[HT_STREAM / 4 + 2] = 0xc0000000;
-   /* a region header per tile, row by row at 8-pixel positions, all on the
-    * one stream; the last with b31 and b28 */
-   for (unsigned i = 0; i < nx * ny; i++) {
+   /* the triangles, each with its colour's program */
+   for (unsigned i = 0; i < h->n_tris; i++) {
+      const struct ht_tri *tri = &h->tris[i];
+      const uint32_t colour[3] = {tri->argb, tri->argb, tri->argb};
+      uint32_t pds[3] = {clear_pds[0], clear_pds[1], 0};
+      unsigned k = 0;
+
+      while (argbs[k] != tri->argb)
+         k++;
+      pds[2] = prims[k];
+      object(w + objs / 4 + i * HT_OBJ_DWORDS, pds, colour, 0x01d00200, tri->v, tri->z);
+   }
+   /* the streams */
+   for (unsigned i = 0; i < tiles; i++) {
+      w[at[i] / 4] = 0x44a8ffff;
+      w[at[i] / 4 + 1] = HT_CLEAR / 4 + 9;
+      cnt[i] = 1;
+   }
+   for (unsigned i = 0; i < h->n_tris; i++) {
+      const struct ht_tri *tri = &h->tris[i];
+
+      for (unsigned y = tri->ty0; y <= tri->ty1; y++)
+         for (unsigned x = tri->tx0; x <= tri->tx1; x++) {
+            uint32_t *st = w + at[y * nx + x] / 4 + 2 * cnt[y * nx + x]++;
+
+            st[0] = 0x44a8ffff;
+            st[1] = (objs + i * HT_OBJ_DWORDS * 4) / 4 + 9;
+         }
+   }
+   /* a region header per tile, row by row at 8-pixel positions, the last
+    * with b31 and b28 */
+   for (unsigned i = 0; i < tiles; i++) {
       uint32_t *r = w + HT_HEADERS / 4 + 3 * i;
 
+      w[at[i] / 4 + 2 * cnt[i]] = 0xc0000000;
       r[0] = (i % nx) * (HT_TILE_W / 8) << 16 | (i / nx) * (HT_TILE_H / 8);
-      r[1] = HT_STREAM;
+      r[1] = at[i];
       r[2] = 0;
    }
-   w[HT_HEADERS / 4 + 3 * (nx * ny - 1)] |= 0x90000000;
+   w[HT_HEADERS / 4 + 3 * (tiles - 1)] |= 0x90000000;
+   free(cnt), free(at);
    sgxws_bo_cpu_written(&h->pb[c->slot]);
+   if (c->dev->verbose)
+      mesa_logi("sgx: host-tiled frame: %u triangles, %u stream entries, parameter "
+                "buffer %#x bytes", h->n_tris, n_entries, end);
 
    j->bg_block = base + HT_BG;
    j->pixel_event = pixel_event(c, base + HT_PBE, &j->pixel_event_rows);

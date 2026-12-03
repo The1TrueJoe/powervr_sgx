@@ -2833,7 +2833,15 @@ sgx_create_shader_state(struct pipe_context *pctx,
    nir_foreach_shader_out_variable (var, nir)
       so->writes_psize |= var->data.location == VARYING_SLOT_PSIZ;
 
-   if (!nir->info.io_lowered) {
+   /* a host-tiled core: the draw module runs the vertex shader on the CPU,
+    * and the pixel program is a fixed one (sgx_draw530.c) */
+   bool host_tiled = sgx_screen(pctx->screen)->core->host_tiled;
+
+   if (host_tiled && nir->info.stage == MESA_SHADER_VERTEX) {
+      so->ht_nir = nir_shader_clone(NULL, nir);
+      return so;
+   }
+   if (!nir->info.io_lowered && !host_tiled) {
       uint64_t t = os_time_get_nano();
       /* a shader for several colour buffers (gl_FragData[1..]): the base is
        * the first buffer's variant (remap_outputs), so that a draw into one
@@ -2934,6 +2942,7 @@ sgx_delete_shader_state(struct pipe_context *pctx, void *hwcso)
       destroy_variant(ctx, so->variants_vs[i]);
    for (unsigned i = 0; i < ARRAY_SIZE(so->variants_srgb); i++)
       destroy_variant(ctx, so->variants_srgb[i]);
+   sgx_draw530_shader_deleted(ctx, so);
    ralloc_free(so->nir);
    so->nir = NULL;
    destroy_variant(ctx, so);

@@ -317,7 +317,7 @@ jobs:
           cp $I/gbm/dri_gbm.so $K/lib/gbm/
           (cd $K/lib && ln -sf libEGL.so.1.0.0 libEGL.so.1 && ln -sf libGLESv2.so.2.0.0 libGLESv2.so.2 &&
             ln -sf libdrm.so.2.*.0 libdrm.so.2 && ln -sf libgbm.so.1.0.0 libgbm.so.1)
-          for t in sgx_eglinfo sgx_clearcheck; do
+          for t in sgx_eglinfo sgx_clearcheck sgx_tricheck; do
             zig cc -target arm-linux-musleabihf -mcpu=cortex_a8 -O2 -Wall \
               -I build/mesa/mesa-*/include -o $K/$t mesa/tests/$t.c -L $I -lEGL -lGLESv2
           done

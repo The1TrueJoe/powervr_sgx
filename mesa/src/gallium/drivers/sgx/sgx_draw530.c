@@ -1,0 +1,232 @@
+/*
+ * Copyright © 2026 Joseph Telaak
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * Draws on a core whose frames are binned on the CPU (sgx_core.host_tiled):
+ * the draw module runs the vertex shader, clips and culls, and its last stage
+ * hands each triangle in window coordinates to the winsys (sgxws_ht_tri),
+ * which bins it into the tiles' streams.  So far a triangle is filled with
+ * one colour: the fragment shader's constant or uniform colour.
+ */
+
+#include "draw/draw_context.h"
+#include "draw/draw_pipe.h"
+#include "draw/draw_private.h"
+#include "nir.h"
+#include "util/u_memory.h"
+#include "util/u_prim.h"
+
+#include "sgx_context.h"
+#include "sgx_resource.h"
+#include "sgx_screen.h"
+
+struct ht_stage {
+   struct draw_stage base;
+   struct sgx_context *ctx;
+   float rgba[4];
+   int pos; /* the position output */
+   int err;
+};
+
+static struct ht_stage *
+ht_stage(struct draw_stage *s)
+{
+   return (struct ht_stage *)s;
+}
+
+static void
+ht_tri(struct draw_stage *s, struct prim_header *h)
+{
+   struct ht_stage *st = ht_stage(s);
+   float xyz[3][3];
+
+   for (int i = 0; i < 3; i++) {
+      const float *p = h->v[i]->data[st->pos];
+
+      xyz[i][0] = p[0], xyz[i][1] = p[1], xyz[i][2] = p[2];
+   }
+   if (!st->err)
+      st->err = sgxws_ht_tri(st->ctx->hw, xyz, st->rgba);
+}
+
+static void
+ht_not_yet(struct draw_stage *s, struct prim_header *h)
+{
+   struct sgx_context *ctx = ht_stage(s)->ctx;
+
+   if (!ctx->warned_prim) {
+      fprintf(stderr, "sgx: points and lines aren't drawn on this core yet\n");
+      ctx->warned_prim = true;
+   }
+}
+
+static void
+ht_flush(struct draw_stage *s, unsigned flags)
+{
+}
+
+static void
+ht_reset_stipple(struct draw_stage *s)
+{
+}
+
+static void
+ht_destroy(struct draw_stage *s)
+{
+   FREE(s);
+}
+
+static struct draw_context *
+ht_draw(struct sgx_context *ctx)
+{
+   struct ht_stage *st;
+
+   if (ctx->ht_draw)
+      return ctx->ht_draw;
+   if (!(ctx->ht_draw = draw_create(&ctx->base)))
+      return NULL;
+   if (!(st = CALLOC_STRUCT(ht_stage))) {
+      draw_destroy(ctx->ht_draw);
+      return ctx->ht_draw = NULL;
+   }
+   st->base.draw = ctx->ht_draw;
+   st->base.name = "sgx_ht";
+   st->base.point = ht_not_yet;
+   st->base.line = ht_not_yet;
+   st->base.tri = ht_tri;
+   st->base.flush = ht_flush;
+   st->base.reset_stipple_counter = ht_reset_stipple;
+   st->base.destroy = ht_destroy;
+   st->ctx = ctx;
+   draw_set_rasterize_stage(ctx->ht_draw, &st->base);
+   ctx->ht_stage = st;
+   return ctx->ht_draw;
+}
+
+/* the vertex shader for the draw module: from the shader's own NIR, kept for
+ * it (sgx_create_shader_state) */
+static struct draw_vertex_shader *
+ht_vs(struct sgx_context *ctx, struct sgx_pipe_shader *vs)
+{
+   struct pipe_shader_state state = {.type = PIPE_SHADER_IR_NIR};
+
+   if (vs->ht_dvs || !vs->ht_nir)
+      return vs->ht_dvs;
+   state.ir.nir = nir_shader_clone(NULL, vs->ht_nir);
+   vs->ht_dvs = draw_create_vertex_shader(ctx->ht_draw, &state);
+   return vs->ht_dvs;
+}
+
+void
+sgx_draw530_shader_deleted(struct sgx_context *ctx, struct sgx_pipe_shader *so)
+{
+   if (so->ht_dvs && ctx->ht_draw)
+      draw_delete_vertex_shader(ctx->ht_draw, so->ht_dvs);
+   so->ht_dvs = NULL;
+   ralloc_free(so->ht_nir);
+   so->ht_nir = NULL;
+}
+
+void
+sgx_draw530_fini(struct sgx_context *ctx)
+{
+   if (ctx->ht_draw)
+      draw_destroy(ctx->ht_draw); /* and its stages, ours too */
+   ctx->ht_draw = NULL;
+   ctx->ht_stage = NULL;
+}
+
+static const void *
+buffer_data(const struct pipe_vertex_buffer *vb, size_t *size)
+{
+   if (vb->is_user_buffer) {
+      *size = ~(size_t)0 >> 1; /* a client array: as long as the draw reads */
+      return vb->buffer.user;
+   }
+   if (!vb->buffer.resource)
+      return NULL;
+   *size = vb->buffer.resource->width0;
+   return sgx_resource(vb->buffer.resource)->data;
+}
+
+void
+sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
+                unsigned drawid_offset, const struct pipe_draw_indirect_info *indirect,
+                const struct pipe_draw_start_count_bias *draws, unsigned num_draws)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+   struct sgx_pipe_shader *vs = ctx->vs, *fs = ctx->fs;
+   struct draw_context *draw;
+   struct draw_vertex_shader *dvs;
+   struct ht_stage *st;
+
+   if (indirect || !vs || !fs || !ctx->rasterizer || !ctx->velems ||
+       ctx->rasterizer->base.rasterizer_discard || !(draw = ht_draw(ctx)) ||
+       !(dvs = ht_vs(ctx, vs)))
+      return;
+   st = ctx->ht_stage;
+   switch (fs->kind) {
+   case SGX_SHADER_FS_CONSTANT:
+      memcpy(st->rgba, fs->color, sizeof(st->rgba));
+      break;
+   case SGX_SHADER_FS_UNIFORM: {
+      const uint8_t *cb = sgx_draw_constants(ctx, MESA_SHADER_FRAGMENT);
+
+      if (!cb)
+         return;
+      memcpy(st->rgba, cb + fs->ubo_offset, sizeof(st->rgba));
+      break;
+   }
+   default:
+      if (!ctx->warned_shader) {
+         fprintf(stderr, "sgx: only a constant or uniform fragment colour is "
+                         "drawn on this core yet\n");
+         ctx->warned_shader = true;
+      }
+      return;
+   }
+
+   draw_set_viewport_states(draw, 0, 1, &ctx->viewport);
+   draw_set_rasterizer_state(draw, &ctx->rasterizer->base, ctx->rasterizer);
+   draw_bind_vertex_shader(draw, dvs);
+   draw_set_vertex_elements(draw, ctx->velems->num_elements, ctx->velems->elements);
+   draw_set_vertex_buffers(draw, ctx->num_vertex_buffers, ctx->vertex_buffers);
+   for (unsigned i = 0; i < ctx->num_vertex_buffers; i++) {
+      size_t size = 0;
+      const void *p = buffer_data(&ctx->vertex_buffers[i], &size);
+
+      draw_set_mapped_vertex_buffer(draw, i, p, size);
+   }
+   {
+      const struct pipe_constant_buffer *cb = &ctx->constants[MESA_SHADER_VERTEX];
+      const void *p = sgx_draw_constants(ctx, MESA_SHADER_VERTEX);
+
+      draw_set_mapped_constant_buffer(draw, MESA_SHADER_VERTEX, 0, p,
+                                      p ? cb->buffer_size : 0);
+   }
+   if (info->index_size) {
+      const void *idx = info->has_user_indices
+                           ? info->index.user
+                           : sgx_resource(info->index.resource)->data;
+      unsigned avail = info->has_user_indices ? ~0u : info->index.resource->width0;
+
+      draw_set_indexes(draw, idx, info->index_size, avail);
+   } else {
+      draw_set_indexes(draw, NULL, 0, 0);
+   }
+
+   simple_mtx_lock(&screen->lock);
+   if (sgx_draw_begin_frame(ctx)) {
+      st->pos = draw_current_shader_position_output(draw);
+      st->err = 0;
+      draw_vbo(draw, info, drawid_offset, NULL, draws, num_draws, 0);
+      draw_flush(draw);
+      if (st->err)
+         fprintf(stderr, "sgx: a draw's triangles weren't recorded: %d\n", st->err);
+   }
+   simple_mtx_unlock(&screen->lock);
+   for (unsigned i = 0; i < ctx->num_vertex_buffers; i++)
+      draw_set_mapped_vertex_buffer(draw, i, NULL, 0);
+}
