@@ -10,7 +10,7 @@ that ships needs a proprietary binary to build or run. It refines AGENTS.md §3.
 **Spec side.** Studies the hardware and the proprietary stack and writes what it learns
 into `docs/`, in its own words.
 - Sources it may use: traces of the DDK and Mesa-style A/B captures, hardware tests on
-  the EA boxes (`tools/isa/hwt_*`, replays with one field poked), black-box use of
+  the CE5300 boards (`tools/isa/hwt_*`, replays with one field poked), black-box use of
   proprietary binaries as oracles (encode this, draw that, compare), and static analysis
   of the DDK (disassembly, decompiles).
 - Every fact is tagged with how it was found (`hardware`, `capture`, `oracle`, `static`).

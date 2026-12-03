@@ -148,7 +148,7 @@ const latestVersion = latest?.id.replace(/^v/, '') ?? '';
 							<Meter level={g.level} delay={i * 70} />
 							<span class:list={['status-chip', `l${g.level}`]}>{g.label}</span>
 						</div>
-						<p class="lt-note" set:html={inlineMd(cap(g.note || ''), 'README.md', { links: false })} />
+						<p class="lt-note" set:html={inlineMd(cap(g.note || ''))} />
 					</div>
 				))
 			}
@@ -552,6 +552,11 @@ const latestVersion = latest?.id.replace(/^v/, '') ?? '';
 		font-size: 14px;
 		line-height: 1.5;
 		color: var(--muted);
+	}
+	.lt-note :global(a) {
+		color: var(--text);
+		text-decoration-color: var(--violet);
+		text-underline-offset: 3px;
 	}
 	.lt-note :global(code) {
 		font: 400 0.9em var(--mono);
