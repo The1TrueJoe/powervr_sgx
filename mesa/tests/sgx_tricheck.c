@@ -9,18 +9,17 @@
  * triangle's edge is counted apart, as an edge pixel (the fill rule isn't
  * settled yet); any other wrong pixel fails.  Exit 0 when none does.
  *
- *   sgx_tricheck [W H [SCENE]]   (default 64 64, scene full)
+ *   sgx_tricheck [W H [SCENE]]   (default 64 64, every scene but tris)
  *
  * Scenes, each over a clear:
- *   full     two triangles over the whole target, a uniform colour (default)
- * By name only, as on a host-tiled core a frame whose triangles cover tiles
- * in part still stalls now and then (docs/log 2026-12-03):
+ *   full     two triangles over the whole target, a uniform colour
  *   blit     one triangle, (4,4) (20,60) (60,20) (pixels, y down)
  *   slant    one triangle with slanted edges and fractional vertices
  *   half     one right triangle with a vertical and a horizontal edge
- *   rect, overlap, strip   a rectangle of two triangles, another over it,
- *            the rectangle as an indexed strip: they stall every time (a
- *            later triangle hiding part of an earlier one at x = 8 mod 16)
+ *   rect     a rectangle of two triangles
+ *   overlap  the rectangle, then another over part of it
+ *   strip    the rectangle as an indexed strip, from buffer objects
+ * By name only:
  *   tris     the triangles in SGX_TRICHECK_TRIS="x0,y0,x1,y1,x2,y2;..."
  *            (pixels, y down), red over blue, in order
  * SGX_TRICHECK_MAP=1 prints a map of the wrong pixels.
@@ -262,31 +261,31 @@ main(int argc, char **argv)
       draw_tris(full, 2);
       bad += check("full", want, px);
    }
-   if (scene("blit", 0)) {
+   if (scene("blit", 1)) {
       clear_to(want, blue);
       fill(want, blit[0], red);
       draw_tris(blit, 1);
       bad += check("blit", want, px);
    }
-   if (scene("slant", 0)) {
+   if (scene("slant", 1)) {
       clear_to(want, grey);
       fill(want, slant[0], red);
       draw_tris(slant, 1);
       bad += check("slant", want, px);
    }
-   if (scene("half", 0)) {
+   if (scene("half", 1)) {
       clear_to(want, blue);
       fill(want, rect[0], red);
       draw_tris(rect, 1);
       bad += check("half", want, px);
    }
-   if (scene("rect", 0)) {
+   if (scene("rect", 1)) {
       clear_to(want, blue);
       fill(want, rect[0], red), fill(want, rect[1], red);
       draw_tris(rect, 2);
       bad += check("rect", want, px);
    }
-   if (scene("overlap", 0)) { /* the rectangle, then another over it in green */
+   if (scene("overlap", 1)) { /* the rectangle, then another over it in green */
       clear_to(want, blue);
       fill(want, rect[0], red), fill(want, rect[1], red);
       fill(want, over[0], green), fill(want, over[1], green);
@@ -296,7 +295,7 @@ main(int argc, char **argv)
       glUseProgram(pu);
       bad += check("overlap", want, px);
    }
-   if (scene("strip", 0)) { /* the rectangle as an indexed strip, from buffer objects */
+   if (scene("strip", 1)) { /* the rectangle as an indexed strip, from buffer objects */
       float v[6][2] = {{x0, y1}, {x0, y0}, {(x0 + x1) / 2, y1},
                        {(x0 + x1) / 2, y0}, {x1, y1}, {x1, y0}};
       static const GLushort idx[6] = {0, 1, 2, 3, 4, 5};

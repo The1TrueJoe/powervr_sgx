@@ -42,6 +42,19 @@ own scenes:
 "Right" means every pixel, except the edge pixels while the fill rule is open (blit 40,
 half 32, slant 1, t5 9). Clears pass either way.
 
+## Back to back: the rare stall is left (C)
+
+`sgx_tricheck` with every scene in one process (seven frames in one context), at 0x2083f0:
+- 14 of 20 runs were all right, and so were 7 of 10 in another batch;
+- 4 timeouts in 140 frames, and a stall often costs the next frame too.
+
+These make it no better:
+- the end-of-tile attribute size at 64 (14 of 20) or 32 (4 of 10);
+- 2 pixel partitions (6 of 10) instead of 3 (5 of 10 through the same scratch-image route);
+- 4 or 6 partitions (0 of 10).
+
+That's the rare stall the blit tool had too (2026-12-01-2300).
+
 ## The change
 
 The SGX530 init table writes `DMS_CTRL` = 0x2083f0: 63 pixel tasks, 32 vertex and EDM tasks.
@@ -50,6 +63,7 @@ SGX545's init table is untouched.
 
 ## Still open
 
+- The rare stall, about 1 frame in 35 back to back.
 - The fill rule (edge pixels against pixel-centre sampling).
 - The iterated colour (Gouraud).
 - Targets over 16 tiles (16 region headers a transfer).
