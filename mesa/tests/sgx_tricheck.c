@@ -9,7 +9,8 @@
  * triangle's edge is counted apart, as an edge pixel (the fill rule isn't
  * settled yet); any other wrong pixel fails.  Exit 0 when none does.
  *
- *   sgx_tricheck [W H [SCENE]]   (default 64 64, every scene but tris)
+ *   sgx_tricheck [W H [SCENE[,SCENE...]]]   (default 64 64, every scene but
+ *                                             tris, in this order)
  *
  * Scenes, each over a clear:
  *   full     two triangles over the whole target, a uniform colour
@@ -19,7 +20,8 @@
  *   rect     a rectangle of two triangles
  *   overlap  the rectangle, then another over part of it
  *   strip    the rectangle as an indexed strip, from buffer objects
- * By name only:
+ * The scenes run in the order named, and may repeat (a frame after a scene
+ * that made the GPU reset must still be right).  By name only:
  *   tris     the triangles in SGX_TRICHECK_TRIS="x0,y0,x1,y1,x2,y2;..."
  *            (pixels, y down), red over blue, in order
  * SGX_TRICHECK_MAP=1 prints a map of the wrong pixels.
@@ -33,7 +35,7 @@
 #include <GLES2/gl2.h>
 
 static int W = 64, H = 64;
-static const char *only;
+static const char *cur; /* the scene being run */
 
 static const unsigned char blue[4] = {0, 0, 255, 255}, red[4] = {255, 0, 0, 255},
                            green[4] = {0, 255, 0, 255}, grey[4] = {51, 102, 153, 255};
@@ -194,9 +196,9 @@ check(const char *name, const unsigned char *want, unsigned char *px)
 }
 
 static int
-scene(const char *name, int by_default)
+scene(const char *name)
 {
-   return only ? !strcmp(only, name) : by_default;
+   return !strcmp(cur, name);
 }
 
 int
@@ -217,8 +219,10 @@ main(int argc, char **argv)
 
    if (argc > 2)
       W = atoi(argv[1]), H = atoi(argv[2]);
+   char list[256] = "full,blit,slant,half,rect,overlap,strip";
+
    if (argc > 3)
-      only = argv[3];
+      snprintf(list, sizeof(list), "%s", argv[3]);
    EGLint pb_attr[] = {EGL_WIDTH, W, EGL_HEIGHT, H, EGL_NONE};
 
    setvbuf(stdout, NULL, _IONBF, 0);
@@ -243,103 +247,107 @@ main(int argc, char **argv)
    glUseProgram(pu);
    glUniform4f(glGetUniformLocation(pu, "c"), 1, 0, 0, 1);
 
-   /* (pixels, y down) */
-   const float full[2][3][2] = {{{0, 0}, {W, 0}, {0, H}}, {{W, 0}, {W, H}, {0, H}}};
-   const float blit[1][3][2] = {{{W / 16.0f, H / 16.0f}, {W * 5 / 16.0f, H * 15 / 16.0f},
-                                 {W * 15 / 16.0f, H * 5 / 16.0f}}};
-   const float slant[1][3][2] = {{{W * 0.1f + 0.25f, H * 0.85f - 0.3f},
-                                  {W * 0.9f - 0.2f, H * 0.65f - 0.15f},
-                                  {W * 0.45f + 0.35f, H * 0.1f + 0.1f}}};
-   float x0 = W / 8.0f, x1 = W * 5 / 8.0f, y0 = H / 4.0f, y1 = H * 3 / 4.0f;
-   const float rect[2][3][2] = {{{x0, y1}, {x1, y1}, {x0, y0}}, {{x1, y1}, {x1, y0}, {x0, y0}}};
-   float u0 = W / 2.0f, u1 = W * 7 / 8.0f, v0 = H / 2.0f, v1 = H * 7 / 8.0f;
-   const float over[2][3][2] = {{{u0, v1}, {u1, v1}, {u0, v0}}, {{u1, v1}, {u1, v0}, {u0, v0}}};
+   for (char *tok = strtok(list, ","); tok; tok = strtok(NULL, ",")) {
+      cur = tok;
+      /* (pixels, y down) */
+      const float full[2][3][2] = {{{0, 0}, {W, 0}, {0, H}}, {{W, 0}, {W, H}, {0, H}}};
+      const float blit[1][3][2] = {{{W / 16.0f, H / 16.0f}, {W * 5 / 16.0f, H * 15 / 16.0f},
+                                    {W * 15 / 16.0f, H * 5 / 16.0f}}};
+      const float slant[1][3][2] = {{{W * 0.1f + 0.25f, H * 0.85f - 0.3f},
+                                     {W * 0.9f - 0.2f, H * 0.65f - 0.15f},
+                                     {W * 0.45f + 0.35f, H * 0.1f + 0.1f}}};
+      float x0 = W / 8.0f, x1 = W * 5 / 8.0f, y0 = H / 4.0f, y1 = H * 3 / 4.0f;
+      const float rect[2][3][2] = {{{x0, y1}, {x1, y1}, {x0, y0}}, {{x1, y1}, {x1, y0}, {x0, y0}}};
+      float u0 = W / 2.0f, u1 = W * 7 / 8.0f, v0 = H / 2.0f, v1 = H * 7 / 8.0f;
+      const float over[2][3][2] = {{{u0, v1}, {u1, v1}, {u0, v0}}, {{u1, v1}, {u1, v0}, {u0, v0}}};
 
-   if (scene("full", 1)) {
-      clear_to(want, blue);
-      fill(want, full[0], red), fill(want, full[1], red);
-      draw_tris(full, 2);
-      bad += check("full", want, px);
-   }
-   if (scene("blit", 1)) {
-      clear_to(want, blue);
-      fill(want, blit[0], red);
-      draw_tris(blit, 1);
-      bad += check("blit", want, px);
-   }
-   if (scene("slant", 1)) {
-      clear_to(want, grey);
-      fill(want, slant[0], red);
-      draw_tris(slant, 1);
-      bad += check("slant", want, px);
-   }
-   if (scene("half", 1)) {
-      clear_to(want, blue);
-      fill(want, rect[0], red);
-      draw_tris(rect, 1);
-      bad += check("half", want, px);
-   }
-   if (scene("rect", 1)) {
-      clear_to(want, blue);
-      fill(want, rect[0], red), fill(want, rect[1], red);
-      draw_tris(rect, 2);
-      bad += check("rect", want, px);
-   }
-   if (scene("overlap", 1)) { /* the rectangle, then another over it in green */
-      clear_to(want, blue);
-      fill(want, rect[0], red), fill(want, rect[1], red);
-      fill(want, over[0], green), fill(want, over[1], green);
-      draw_tris(rect, 2);
-      glUseProgram(pc);
-      draw_tris(over, 2);
-      glUseProgram(pu);
-      bad += check("overlap", want, px);
-   }
-   if (scene("strip", 1)) { /* the rectangle as an indexed strip, from buffer objects */
-      float v[6][2] = {{x0, y1}, {x0, y0}, {(x0 + x1) / 2, y1},
-                       {(x0 + x1) / 2, y0}, {x1, y1}, {x1, y0}};
-      static const GLushort idx[6] = {0, 1, 2, 3, 4, 5};
-      GLuint b[2];
-
-      for (int i = 0; i < 6; i++)
-         v[i][0] = nx(v[i][0]), v[i][1] = ny(v[i][1]);
-      clear_to(want, grey);
-      fill(want, rect[0], green), fill(want, rect[1], green);
-      glGenBuffers(2, b);
-      glBindBuffer(GL_ARRAY_BUFFER, b[0]);
-      glBufferData(GL_ARRAY_BUFFER, sizeof(v), v, GL_STATIC_DRAW);
-      glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, b[1]);
-      glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(idx), idx, GL_STATIC_DRAW);
-      glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, NULL);
-      glEnableVertexAttribArray(0);
-      glUseProgram(pc);
-      glDrawElements(GL_TRIANGLE_STRIP, 6, GL_UNSIGNED_SHORT, NULL);
-      glUseProgram(pu);
-      glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-      bad += check("strip", want, px);
-   }
-   if (scene("tris", 0) && getenv("SGX_TRICHECK_TRIS")) {
-      float t[16][3][2];
-      const char *q = getenv("SGX_TRICHECK_TRIS");
-      int k = 0;
-
-      while (k < 16 && *q) {
-         float c[6];
-
-         if (sscanf(q, "%f,%f,%f,%f,%f,%f", &c[0], &c[1], &c[2], &c[3], &c[4], &c[5]) != 6)
-            break;
-         for (int i = 0; i < 3; i++)
-            t[k][i][0] = c[2 * i], t[k][i][1] = c[2 * i + 1];
-         k++;
-         if (!(q = strchr(q, ';')))
-            break;
-         q++;
+      if (scene("full")) {
+         clear_to(want, blue);
+         fill(want, full[0], red), fill(want, full[1], red);
+         draw_tris(full, 2);
+         bad += check("full", want, px);
       }
-      clear_to(want, blue);
-      for (int i = 0; i < k; i++)
-         fill(want, t[i], red);
-      draw_tris((const float(*)[3][2])t, k);
-      bad += check("tris", want, px);
+      if (scene("blit")) {
+         clear_to(want, blue);
+         fill(want, blit[0], red);
+         draw_tris(blit, 1);
+         bad += check("blit", want, px);
+      }
+      if (scene("slant")) {
+         clear_to(want, grey);
+         fill(want, slant[0], red);
+         draw_tris(slant, 1);
+         bad += check("slant", want, px);
+      }
+      if (scene("half")) {
+         clear_to(want, blue);
+         fill(want, rect[0], red);
+         draw_tris(rect, 1);
+         bad += check("half", want, px);
+      }
+      if (scene("rect")) {
+         clear_to(want, blue);
+         fill(want, rect[0], red), fill(want, rect[1], red);
+         draw_tris(rect, 2);
+         bad += check("rect", want, px);
+      }
+      if (scene("overlap")) { /* the rectangle, then another over it in green */
+         clear_to(want, blue);
+         fill(want, rect[0], red), fill(want, rect[1], red);
+         fill(want, over[0], green), fill(want, over[1], green);
+         draw_tris(rect, 2);
+         glUseProgram(pc);
+         draw_tris(over, 2);
+         glUseProgram(pu);
+         bad += check("overlap", want, px);
+      }
+      if (scene("strip")) { /* the rectangle as an indexed strip, from buffer objects */
+         float v[6][2] = {{x0, y1}, {x0, y0}, {(x0 + x1) / 2, y1},
+                          {(x0 + x1) / 2, y0}, {x1, y1}, {x1, y0}};
+         static const GLushort idx[6] = {0, 1, 2, 3, 4, 5};
+         GLuint b[2];
+
+         for (int i = 0; i < 6; i++)
+            v[i][0] = nx(v[i][0]), v[i][1] = ny(v[i][1]);
+         clear_to(want, grey);
+         fill(want, rect[0], green), fill(want, rect[1], green);
+         glGenBuffers(2, b);
+         glBindBuffer(GL_ARRAY_BUFFER, b[0]);
+         glBufferData(GL_ARRAY_BUFFER, sizeof(v), v, GL_STATIC_DRAW);
+         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, b[1]);
+         glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(idx), idx, GL_STATIC_DRAW);
+         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+         glEnableVertexAttribArray(0);
+         glUseProgram(pc);
+         glDrawElements(GL_TRIANGLE_STRIP, 6, GL_UNSIGNED_SHORT, NULL);
+         glUseProgram(pu);
+         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+         bad += check("strip", want, px);
+      }
+      if (scene("tris") && getenv("SGX_TRICHECK_TRIS")) {
+         float t[16][3][2];
+         const char *q = getenv("SGX_TRICHECK_TRIS");
+         int k = 0;
+
+         while (k < 16 && *q) {
+            float c[6];
+
+            if (sscanf(q, "%f,%f,%f,%f,%f,%f", &c[0], &c[1], &c[2], &c[3], &c[4], &c[5]) != 6)
+               break;
+            for (int i = 0; i < 3; i++)
+               t[k][i][0] = c[2 * i], t[k][i][1] = c[2 * i + 1];
+            k++;
+            if (!(q = strchr(q, ';')))
+               break;
+            q++;
+         }
+         clear_to(want, blue);
+         for (int i = 0; i < k; i++)
+            fill(want, t[i], red);
+         draw_tris((const float(*)[3][2])t, k);
+         bad += check("tris", want, px);
+      }
+
    }
 
    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);

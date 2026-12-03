@@ -92,6 +92,14 @@ struct cached_bo {
 /* the uAPI this backend speaks: the driver's DRM major version */
 #define PSGX_UAPI_MAJOR 1
 
+struct psgx_bo;
+
+/* a shared buffer a job uses (dma-buf fences) */
+struct shared_use {
+   struct psgx_bo *bo;
+   bool write;
+};
+
 struct psgx_dev {
    struct sgxws_dev base;
    int fd;
@@ -116,6 +124,21 @@ struct psgx_dev {
    unsigned n_cache, max_cache;
    uint64_t cache_bytes;
    uint64_t done; /* the timeline's value when last read */
+   /* a host-tiled core's last transfers, to submit again when a reset loses
+    * them (ht_resubmit): each frame redraws its target whole */
+   struct ht_saved {
+      uint64_t point; /* 0: none */
+      struct sgxws_ctx *c;
+      unsigned slot; /* its kick number % c->slots */
+      uint32_t gen;  /* the context it went to (psgx_ctx.gen) */
+      struct drm_powervr_sgx_cmd_transfer xfer;
+      struct drm_powervr_sgx_ext_sgx530_transfer ext;
+      struct drm_powervr_sgx_cache_range ranges[4];
+      unsigned n_ranges, n_sh;
+      struct shared_use sh[2];
+      struct psgx_bo *target, *pb; /* a free of either drops the entry */
+   } ht_saved[8];
+   unsigned ht_next;
 };
 
 struct psgx_bo {
@@ -174,6 +197,41 @@ timeline_wait(struct psgx_dev *dd, uint64_t point, unsigned timeout_ms)
       return 0;
    e = drmSyncobjTimelineWait(dd->fd, &dd->timeline, &point, 1, abs, 0, NULL);
    return e == -ETIME ? -ETIMEDOUT : e;
+}
+
+/* A host-tiled core's hung transfer is reset by the kernel once its job
+ * timeout (2 s by default) runs out.  A wait that gives up first lets the
+ * next frame go to the hung GPU, and the reset loses it too: wait for the
+ * reset instead. */
+#define HT_RESET_WAIT_MS 3000
+
+static uint64_t ht_resubmit(struct psgx_dev *dd, uint64_t point);
+
+/* wait for a job's point.  On a host-tiled core a wait outlasts the reset
+ * of a hung job, and a job the reset lost goes again (at most twice): the
+ * wait is then for its new point, and *point is updated to it. */
+static int
+frame_wait(struct psgx_dev *dd, uint64_t *point, unsigned timeout_ms)
+{
+   int e = timeline_wait(dd, *point, timeout_ms);
+
+   if (!dd->base.core->host_tiled || !timeout_ms)
+      return e;
+   for (int tries = 0;; tries++) {
+      uint64_t again;
+
+      if (e == -ETIMEDOUT)
+         e = timeline_wait(dd, *point, HT_RESET_WAIT_MS);
+      if (e || tries == 2)
+         return e;
+      simple_mtx_lock(&dd->lock);
+      again = ht_resubmit(dd, *point);
+      simple_mtx_unlock(&dd->lock);
+      if (!again)
+         return 0;
+      *point = again;
+      e = timeline_wait(dd, again, timeout_ms);
+   }
 }
 
 static uint64_t
@@ -602,6 +660,18 @@ psgx_bo_free(struct sgxws_dev *d, struct sgxws_bo *bo)
       simple_mtx_unlock(&dd->lock);
       return;
    }
+   /* a host-tiled frame kept to go again after a reset (ht_resubmit) that
+    * uses it: nothing to redo */
+   for (unsigned i = 0; dd->base.core->host_tiled && i < ARRAY_SIZE(dd->ht_saved);
+        i++) {
+      struct ht_saved *sv = &dd->ht_saved[i];
+      bool uses = sv->target == impl || sv->pb == impl;
+
+      for (unsigned k = 0; k < sv->n_sh; k++)
+         uses |= sv->sh[k].bo == impl;
+      if (uses)
+         *sv = (struct ht_saved){0};
+   }
    if (impl->dmabuf_fd >= 0) {
       for (unsigned i = 0; i < dd->n_imports; i++) {
          if (dd->imports[i] == impl) {
@@ -754,7 +824,7 @@ static int
 psgx_bo_wait(const struct sgxws_bo *bo, unsigned timeout_ms)
 {
    struct psgx_bo *impl = dbo(bo);
-   int e = timeline_wait(impl->dev, impl->write_point, timeout_ms);
+   int e = frame_wait(impl->dev, &impl->write_point, timeout_ms);
 
    /* and whoever else writes an imported buffer: its dma-buf's write fences */
    if (!e && impl->dmabuf_fd >= 0) {
@@ -887,7 +957,16 @@ replace_context(struct sgxws_ctx *c)
 static void
 psgx_ctx_fini(struct sgxws_ctx *c)
 {
+   struct psgx_dev *dd = ddev(c->dev);
    struct psgx_ctx *k = c->k;
+
+   if (dd->base.core->host_tiled) {
+      simple_mtx_lock(&dd->lock);
+      for (unsigned i = 0; i < ARRAY_SIZE(dd->ht_saved); i++)
+         if (dd->ht_saved[i].c == c)
+            dd->ht_saved[i] = (struct ht_saved){0};
+      simple_mtx_unlock(&dd->lock);
+   }
    struct drm_powervr_sgx_ioctl_destroy_context_args a = {.handle = k->handle};
    int e = xioctl(ddev(c->dev)->fd, DRM_IOCTL_POWERVR_SGX_DESTROY_CONTEXT, &a);
 
@@ -940,11 +1019,6 @@ psgx_rt_fini(struct sgxws_ctx *c, struct sgxws_rt *rt)
 
 /* ------------------------------------------------------------------ submission
  */
-
-struct shared_use {
-   struct psgx_bo *bo;
-   bool write;
-};
 
 static void
 add_shared(struct shared_use *sh, unsigned *n, const struct sgxws_bo *bo,
@@ -1139,7 +1213,14 @@ psgx_kick_transfer(struct sgxws_ctx *c, uint32_t seq)
       e = -EIO;
    } else if ((e = xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_SUBMIT_JOBS, &sj))) {
       if (e == -ECANCELED) {
+         /* the context was reset: this frame never ran, so it goes again
+          * on a new one (each frame redraws its target whole) */
          replace_context(c);
+         job.context_handle = k->handle;
+         if (!dd->lost)
+            e = xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_SUBMIT_JOBS, &sj);
+      }
+      if (!e || e == -ECANCELED) {
       } else if (e == -EIO) {
          mesa_loge("sgx: the GPU is lost: nothing more is rendered");
          dd->lost = true;
@@ -1148,16 +1229,120 @@ psgx_kick_transfer(struct sgxws_ctx *c, uint32_t seq)
          mesa_loge("sgx: SUBMIT_JOBS (transfer) failed: %d", e);
       }
    }
-   if (e)
+   if (e) {
       drmSyncobjTimelineSignal(dd->fd, &dd->timeline, &point, 1);
-   else
+   } else {
+      struct ht_saved *sv = &dd->ht_saved[dd->ht_next++ % ARRAY_SIZE(dd->ht_saved)];
+
       shared_signal(dd, sh, n_sh);
+      *sv = (struct ht_saved){
+         .point = point, .c = c, .slot = seq % c->slots, .gen = k->gen, .xfer = xfer,
+         .ext = ext, .n_ranges = MIN2(n_ranges, ARRAY_SIZE(sv->ranges)),
+         .n_sh = MIN2(n_sh, ARRAY_SIZE(sv->sh)),
+         .target = c->target.bo && c->target.bo->impl ? dbo(c->target.bo) : NULL,
+         .pb = j->pb && j->pb->impl ? dbo(j->pb) : NULL,
+      };
+      memcpy(sv->ranges, ranges, sv->n_ranges * sizeof(ranges[0]));
+      memcpy(sv->sh, sh, sv->n_sh * sizeof(sh[0]));
+   }
    simple_mtx_unlock(&dd->lock);
 
    k->point[seq % c->slots] = point;
    if (c->target.bo && c->target.bo->impl)
       dbo(c->target.bo)->write_point = point;
    return e == -ECANCELED || e == -EIO ? 0 : e;
+}
+
+/* After a wait that outlasted the kernel's reset (frame_wait): if the job at
+ * point belonged to a context the reset marked, that job and the context's
+ * later ones were lost.  Submit them again, oldest first, on a new context.
+ * Returns the new point for point's job, or 0.  dd->lock held. */
+static uint64_t
+ht_resubmit(struct psgx_dev *dd, uint64_t point)
+{
+   struct ht_saved *first = NULL;
+   uint64_t again = 0;
+
+   for (unsigned i = 0; i < ARRAY_SIZE(dd->ht_saved); i++)
+      if (dd->ht_saved[i].point == point)
+         first = &dd->ht_saved[i];
+   if (!first || dd->lost)
+      return 0;
+
+   struct sgxws_ctx *c = first->c;
+   struct psgx_ctx *k = c->k;
+   struct drm_powervr_sgx_ioctl_get_context_state_args st = {.handle = k->handle};
+
+   /* lost: its context was reset, now or already (a later frame's submit
+    * replaced it) */
+   if (xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_GET_CONTEXT_STATE, &st))
+      return 0;
+   if (st.state != DRM_POWERVR_SGX_CONTEXT_STATE_OK)
+      replace_context(c);
+   else if (first->gen == k->gen)
+      return 0;
+   if (dd->lost)
+      return 0;
+   for (uint64_t p = point, end = dd->point; p <= end; p++) {
+      for (unsigned i = 0; i < ARRAY_SIZE(dd->ht_saved); i++) {
+         struct ht_saved *sv = &dd->ht_saved[i];
+         uint64_t np = dd->point + 1;
+         struct drm_powervr_sgx_sync_op ops[3] = {{
+            .handle = dd->timeline,
+            .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_TIMELINE_SYNCOBJ |
+                     DRM_POWERVR_SGX_SYNC_OP_FLAG_SIGNAL,
+            .value = np,
+         }};
+         unsigned n_ops = 1;
+         struct drm_powervr_sgx_job job = {
+            .type = DRM_POWERVR_SGX_JOB_TYPE_TRANSFER,
+            .context_handle = k->handle,
+            .cmd = (uintptr_t)&sv->xfer,
+            .cache_ranges = {.stride = sizeof(sv->ranges[0]),
+                             .count = sv->n_ranges,
+                             .array = (uintptr_t)sv->ranges},
+         };
+         struct drm_powervr_sgx_ioctl_submit_jobs_args sj = {
+            .jobs = {.stride = sizeof(job), .count = 1, .array = (uintptr_t)&job},
+         };
+
+         if (sv->point != p || sv->c != c)
+            continue;
+         sv->gen = k->gen;
+         /* as the first submit: its shared buffers' fences */
+         if (sv->n_sh) {
+            if (shared_wait(dd, sv->sh, sv->n_sh))
+               ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
+                  .handle = dd->in_sync,
+                  .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ |
+                           DRM_POWERVR_SGX_SYNC_OP_FLAG_WAIT,
+               };
+            ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
+               .handle = dd->out_sync,
+               .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ |
+                        DRM_POWERVR_SGX_SYNC_OP_FLAG_SIGNAL,
+            };
+         }
+         job.sync_ops = (struct drm_powervr_sgx_obj_array){
+            .stride = sizeof(ops[0]), .count = n_ops, .array = (uintptr_t)ops};
+         sv->xfer.head.extensions = (uintptr_t)&sv->ext;
+         dd->point = np;
+         if (xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_SUBMIT_JOBS, &sj)) {
+            drmSyncobjTimelineSignal(dd->fd, &dd->timeline, &np, 1);
+            mesa_loge("sgx: a frame lost to the reset couldn't go again");
+            continue;
+         }
+         shared_signal(dd, sv->sh, sv->n_sh);
+         mesa_logw("sgx: a frame lost to the reset went again");
+         sv->point = np;
+         k->point[sv->slot] = np;
+         if (sv->target && sv->target->write_point == p)
+            sv->target->write_point = np;
+         if (p == point)
+            again = np;
+      }
+   }
+   return again;
 }
 
 static int
@@ -1325,7 +1510,7 @@ psgx_wait_seq(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms)
 {
    struct psgx_ctx *k = c->k;
 
-   return timeline_wait(ddev(c->dev), k->point[seq % c->slots], timeout_ms);
+   return frame_wait(ddev(c->dev), &k->point[seq % c->slots], timeout_ms);
 }
 
 /* ------------------------------------------------------------------ device */
