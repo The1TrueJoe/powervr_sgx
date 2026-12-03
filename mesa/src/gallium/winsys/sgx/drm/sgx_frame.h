@@ -208,7 +208,10 @@ struct sgxws_ctx {
     * transfer the flush submits (sgx_frame530.c) */
    struct sgxws_ht *ht;
    struct sgxws_ht_job {
-      uint32_t bg_block, pixel_event, pixel_event_rows, region_headers;
+      uint32_t bg_block, pixel_event, pixel_event_rows;
+      /* n_parts transfers: part k's region headers at region_headers + k *
+       * part_stride */
+      uint32_t region_headers, n_parts, part_stride;
       uint32_t last_tile_x, last_tile_y;
       float bg_depth;
       const struct sgxws_bo *pb;
