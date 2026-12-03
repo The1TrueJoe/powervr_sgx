@@ -748,7 +748,7 @@ completion takes. The measure is the time from the end of the hardware work
 - TA: 13 k TSC cycles (median), 42 k at most;
 - 3D: 70 k TSC cycles (median), 77 k at most.
 
-That is tens of µs at the EA's TSC rate, so any latency of milliseconds is
+That is tens of µs at the CE5300's TSC rate, so any latency of milliseconds is
 elsewhere: in the host's completion path or in the GPU work itself.
 
 The open microkernel differs (`ukernel/`, um-re 1486d98):

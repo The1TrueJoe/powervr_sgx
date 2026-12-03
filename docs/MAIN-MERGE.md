@@ -69,7 +69,7 @@ Not covered by that run:
 - The Cedarview kernel package (`linux-image-7.1.8-sgx`): it needs a Cedarview computer. CI
   installs it with `apt` into the test stick's root on every `cedarview-live` run, and testers
   boot that kernel from the stick.
-- The CE5300 DKMS steps: the EA boards run their own system, not Debian, so the DKMS path has
+- The CE5300 DKMS steps: the CE5300 boards run their own system, not Debian, so the DKMS path has
   not been run on a Debian CE5300 host.
 
 ## Known issues to state with the merge

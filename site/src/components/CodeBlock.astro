@@ -1,0 +1,78 @@
+---
+// SPDX-License-Identifier: MIT
+// Shell commands with a copy button. The prompt isn't copied.
+interface Props {
+	lines: string[];
+}
+const { lines } = Astro.props;
+---
+
+<div class="codeblock">
+	<pre><code>{lines.map((l) => <span class="line"><span class="prompt" aria-hidden="true">$ </span>{l}</span>)}</code></pre>
+	<button type="button" class="copy" data-copy={lines.join('\n')}>copy</button>
+</div>
+
+<script>
+	for (const b of document.querySelectorAll<HTMLButtonElement>('.codeblock .copy')) {
+		b.addEventListener('click', async () => {
+			try {
+				await navigator.clipboard.writeText(b.dataset.copy ?? '');
+				b.textContent = 'copied';
+				b.classList.add('done');
+			} catch {
+				b.textContent = 'select it';
+			}
+			setTimeout(() => {
+				b.textContent = 'copy';
+				b.classList.remove('done');
+			}, 1600);
+		});
+	}
+</script>
+
+<style>
+	.codeblock {
+		position: relative;
+	}
+	pre {
+		margin: 0;
+		padding: 20px 84px 24px 22px;
+		font: 400 13px/1.75 var(--mono);
+		color: var(--text);
+		white-space: pre-wrap;
+		word-break: break-all;
+		overflow-x: auto;
+	}
+	.line {
+		display: block;
+		padding-left: 1.6em;
+		text-indent: -1.6em;
+	}
+	.line + .line {
+		margin-top: 10px;
+	}
+	.prompt {
+		color: var(--accent-text);
+		user-select: none;
+	}
+	.copy {
+		position: absolute;
+		top: 10px;
+		right: 10px;
+		padding: 6px 10px;
+		font: 500 11px var(--mono);
+		color: var(--muted);
+		background: var(--panel-2);
+		border: 1px solid var(--line);
+		cursor: pointer;
+		transition: color 140ms, border-color 140ms;
+	}
+	.copy:hover {
+		color: var(--text);
+		border-color: var(--line-strong);
+	}
+	.copy.done {
+		color: var(--accent-text);
+		border-color: var(--accent);
+	}
+</style>

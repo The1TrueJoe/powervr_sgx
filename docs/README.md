@@ -2,6 +2,19 @@
 
 What the SGX545 does, as learned by tracing the DDK and proving each finding on a CE5300 board.
 Each document tags its claims by evidence: encoder or DDK code, capture diffs, or hardware.
+The project site renders these same files: https://telaak.dev/powervr_sgx/docs/
+
+## Using it
+
+| Document | Covers |
+|---|---|
+| [INSTALL.md](INSTALL.md) | Installing the packages on Debian 13: the apt repository, Cedarview and CE5300 steps, and removing it all again |
+| [TESTING-CEDARVIEW.md](TESTING-CEDARVIEW.md) | The test USB stick for Cedarview computers: nothing to install, one results file to send |
+| [PERF.md](PERF.md) | The performance suite, the new stack against the old, and every result so far |
+| [PIGLIT.md](PIGLIT.md) | Building and running piglit for desktop GL, and what setting it up taught us |
+| [MAIN-MERGE.md](MAIN-MERGE.md) | The checklist for merging the open stack into `main`, with the known issues |
+
+## The hardware
 
 | Document | Covers |
 |---|---|
@@ -20,3 +33,26 @@ Each document tags its claims by evidence: encoder or DDK code, capture diffs, o
 | [MSVDX-CLOVERTRAIL.md](MSVDX-CLOVERTRAIL.md) | Clover Trail MSVDX: `drm/msvdx/`, the psb_video port, start-up and how each step was established, what is measured, firmware |
 | [porting/kernel.md](porting/kernel.md) | Bringing `powervr_sgx` up on a new SGX core or board: the stages, the tests that show each, the traps |
 | [log/](log/BUILDLOG.md) | The build log: how all of the above was found, with frames and data |
+
+## The drivers and the microkernel
+
+| Document | Covers |
+|---|---|
+| [DRM-DRIVER.md](DRM-DRIVER.md) | `powervr_sgx`, the DRM render driver: how it boots the GPU and runs submitted jobs |
+| [WINSYS.md](WINSYS.md) | The Mesa winsys: one frame recorder over two kernel drivers |
+| [UKERNEL.md](UKERNEL.md) | The open USSE microkernel: what it does on the GPU and how the host talks to it |
+| [UKERNEL-DECISIONS.md](UKERNEL-DECISIONS.md) | The microkernel's recorded decisions: license, build, host interface |
+| [UKERNEL-TOOLING.md](UKERNEL-TOOLING.md) | Microkernel tooling for the whole SGX family: core configs and the assembler |
+| [UKFW-FEATURES-MIGRATION.md](UKFW-FEATURES-MIGRATION.md) | Moving the shipped microkernel to per-job completion interrupts |
+| [COMPILER-GL3.md](COMPILER-GL3.md) | What the shader compiler needs past GLES 2.0, feature by feature |
+| [MSVDX-USERSPACE.md](MSVDX-USERSPACE.md) | The Cedarview MSVDX host and how decoded video reaches the screen |
+
+## Upstream and releases
+
+| Document | Covers |
+|---|---|
+| [UPSTREAM-READINESS.md](UPSTREAM-READINESS.md) | What has to be true before the stack goes to upstream review |
+| [COMPILER-UPSTREAM.md](COMPILER-UPSTREAM.md) | The shader compiler checked against Mesa's expectations |
+| [DRIVER-UPSTREAM.md](DRIVER-UPSTREAM.md) | The gallium driver and winsys checked the same way |
+| [RELEASING.md](RELEASING.md) | Making a release: the tag, the packages, the apt repository and the site |
+| [releases/](releases/) | The notes for each release |

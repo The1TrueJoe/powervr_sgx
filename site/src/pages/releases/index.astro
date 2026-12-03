@@ -1,0 +1,256 @@
+---
+// SPDX-License-Identifier: MIT
+// Release notes from docs/releases/, with dates and downloads from GitHub when it answers.
+import { getCollection, render } from 'astro:content';
+import Base from '../../layouts/Base.astro';
+import { GITHUB, byVersionDesc, fmtDate, githubReleases, withBase } from '../../lib/repo';
+
+const notes = (await getCollection('releases')).sort((a, b) => byVersionDesc(a.id, b.id));
+const gh = await githubReleases();
+const ghByTag = new Map(gh.map((r) => [r.tag, r]));
+const rendered = await Promise.all(notes.map(async (n) => ({ entry: n, ...(await render(n)), gh: ghByTag.get(n.id) })));
+const older = gh.filter((r) => !notes.some((n) => n.id === r.tag)).sort((a, b) => byVersionDesc(a.tag, b.tag));
+const latestTag = [...gh].filter((r) => !r.prerelease).sort((a, b) => byVersionDesc(a.tag, b.tag))[0]?.tag ?? notes[0]?.id;
+const anchor = (tag: string) => tag.replace(/\./g, '-');
+const mb = (n: number) => (n / 1048576).toFixed(n > 10485760 ? 0 : 1) + ' MB';
+---
+
+<Base title="Releases" description="Every release of the open PowerVR SGX driver stack: what changed, and the Debian packages." active="releases">
+	<section class="wrap head">
+		<h1 class="display">What changed,<br /><span class="soft">release by release.</span></h1>
+		<p class="lede">
+			Each release ships the kernel, the firmware and Mesa as Debian 13 packages,
+			through <a href={withBase('/install/')}>the apt repository</a> and
+			on <a href={`${GITHUB}/releases`} rel="noopener">GitHub</a>. <code>apt upgrade</code> keeps all three matched.
+		</p>
+	</section>
+
+	<div class="wrap timeline">
+		<nav class="rel-index" aria-label="Releases">
+			<p class="caption idx-title">Versions</p>
+			<ul>
+				{rendered.map((r) => <li><a href={`#${anchor(r.entry.id)}`}>{r.entry.id}</a></li>)}
+				{older.map((r) => <li><a href={`#${anchor(r.tag)}`}>{r.tag}</a></li>)}
+			</ul>
+		</nav>
+		<div class="rel-list">
+			{
+				rendered.map(({ entry, Content, gh }) => {
+					const debs = gh?.assets.filter((a) => a.name.endsWith('.deb')) ?? [];
+					return (
+						<article class="rel" id={anchor(entry.id)}>
+							<header class="rel-head">
+								<div class="rel-num pixel">{entry.id.replace(/^v/, '')}</div>
+								<div class="rel-meta">
+									<p class="caption">
+										{gh?.date ? fmtDate(gh.date) : entry.id}
+										{entry.id === latestTag && <span class="badge">latest</span>}
+										{gh?.prerelease && <span class="badge pre">pre-release</span>}
+									</p>
+									<h2 class="rel-title">powervr_sgx {entry.id.replace(/^v/, '')}</h2>
+									<p class="rel-links caption">
+										<a href={gh?.url ?? `${GITHUB}/releases/tag/${entry.id}`} rel="noopener">release page ↗</a>
+										<a href={`${GITHUB}/blob/main/docs/releases/${entry.id}.md`} rel="noopener">notes on GitHub ↗</a>
+									</p>
+								</div>
+							</header>
+							<div class="prose">
+								<Content />
+							</div>
+							{debs.length > 0 && (
+								<details class="assets">
+									<summary class="caption">{debs.length} packages</summary>
+									<ul>
+										{debs.map((a) => (
+											<li>
+												<a href={a.url} rel="noopener">{a.name}</a>
+												<span>{mb(a.size)}</span>
+											</li>
+										))}
+									</ul>
+								</details>
+							)}
+						</article>
+					);
+				})
+			}
+			{
+				older.map((r) => (
+					<article class="rel small" id={anchor(r.tag)}>
+						<header class="rel-head">
+							<div class="rel-num pixel">{r.tag.replace(/^v/, '')}</div>
+							<div class="rel-meta">
+								<p class="caption">
+									{fmtDate(r.date)}
+									{r.prerelease && <span class="badge pre">pre-release</span>}
+								</p>
+								<h2 class="rel-title">{r.name}</h2>
+								<p class="rel-links caption">
+									<a href={r.url} rel="noopener">release page ↗</a>
+								</p>
+							</div>
+						</header>
+					</article>
+				))
+			}
+		</div>
+	</div>
+</Base>
+
+<style>
+	.head {
+		padding-top: clamp(48px, 7vw, 92px);
+	}
+	.lede {
+		max-width: 620px;
+		margin: 26px 0 0;
+		font-size: 18px;
+		color: var(--muted);
+	}
+	.lede a {
+		color: var(--text);
+		text-decoration-color: var(--violet);
+		text-underline-offset: 4px;
+	}
+	.lede code {
+		font: 400 0.86em var(--mono);
+		color: var(--text);
+	}
+	.timeline {
+		display: grid;
+		grid-template-columns: 150px minmax(0, 1fr);
+		gap: clamp(24px, 5vw, 72px);
+		margin-top: 64px;
+		align-items: start;
+	}
+	.rel-index {
+		position: sticky;
+		top: 96px;
+	}
+	.idx-title {
+		margin: 0 0 10px;
+		text-transform: uppercase;
+		letter-spacing: 0.14em;
+		font-size: 10.5px;
+		color: var(--accent-text);
+	}
+	.rel-index ul {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+	.rel-index a {
+		display: block;
+		padding: 5px 0 5px 12px;
+		border-left: 1px solid var(--line);
+		font: 400 13px var(--mono);
+		color: var(--muted);
+		text-decoration: none;
+	}
+	.rel-index a:hover {
+		color: var(--text);
+		border-left-color: var(--accent);
+	}
+	.rel {
+		padding: 0 0 48px;
+		margin-bottom: 48px;
+		border-bottom: 1px solid var(--line);
+		max-width: 800px;
+		scroll-margin-top: 90px;
+	}
+	.rel.small {
+		padding-bottom: 28px;
+		margin-bottom: 28px;
+	}
+	.rel-head {
+		display: grid;
+		grid-template-columns: 150px 1fr;
+		gap: 24px;
+		align-items: start;
+		margin-bottom: 28px;
+	}
+	.rel-num {
+		font-size: 52px;
+		line-height: 0.95;
+		color: var(--accent-text);
+	}
+	.rel.small .rel-num {
+		font-size: 36px;
+		color: var(--dim);
+	}
+	.rel-meta .caption {
+		margin: 0;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 14px;
+	}
+	.rel-title {
+		margin: 6px 0 10px;
+		font-size: 26px;
+		font-weight: 620;
+		letter-spacing: -0.03em;
+	}
+	.rel.small .rel-title {
+		font-size: 20px;
+	}
+	.rel-links a {
+		color: var(--muted);
+		text-decoration: none;
+	}
+	.rel-links a:hover {
+		color: var(--text);
+	}
+	.badge {
+		padding: 3px 7px;
+		border: 1px solid var(--accent);
+		color: var(--accent-text);
+		font-size: 10px;
+		letter-spacing: 0.12em;
+		text-transform: uppercase;
+	}
+	.badge.pre {
+		border-color: var(--line-strong);
+		color: var(--dim);
+	}
+	.assets {
+		margin-top: 8px;
+		border: 1px solid var(--line);
+		background: var(--panel);
+	}
+	.assets summary {
+		padding: 12px 16px;
+		cursor: pointer;
+	}
+	.assets ul {
+		list-style: none;
+		margin: 0;
+		padding: 0 16px 12px;
+	}
+	.assets li {
+		display: flex;
+		justify-content: space-between;
+		gap: 16px;
+		padding: 6px 0;
+		border-top: 1px solid var(--line);
+		font: 400 12px var(--mono);
+		color: var(--dim);
+	}
+	.assets li a {
+		color: var(--muted);
+		overflow-wrap: anywhere;
+	}
+	@media (max-width: 860px) {
+		.timeline {
+			grid-template-columns: 1fr;
+			margin-top: 40px;
+		}
+		.rel-index {
+			display: none;
+		}
+		.rel-head {
+			grid-template-columns: 1fr;
+			gap: 8px;
+		}
+	}
+</style>

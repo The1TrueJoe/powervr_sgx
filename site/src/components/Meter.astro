@@ -1,0 +1,15 @@
+---
+// SPDX-License-Identifier: MIT
+// Four steps: wanted, bring-up, works, supported. The reached steps fill; the
+// current one is striped until it's the last.
+import { LEVELS, type Level } from '../lib/repo';
+interface Props {
+	level: Level;
+	delay?: number;
+}
+const { level, delay = 0 } = Astro.props;
+---
+
+<div class={`ladder l${level}`} role="img" aria-label={`Status: ${LEVELS[level]}`} style={`--d:${delay}ms`}>
+	{([1, 2, 3, 4] as const).map((n) => <i class:list={{ on: n <= level, at: n === level }} style={`--i:${n}`} />)}
+</div>
