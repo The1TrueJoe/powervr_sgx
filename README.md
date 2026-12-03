@@ -1,12 +1,53 @@
-# powervr_sgx
+<h1 align="center">powervr_sgx</h1>
 
-> **Status:** an out-of-tree driver.
+<p align="center">
+  <strong>Open graphics for the PowerVR SGX.</strong><br>
+  A Linux kernel driver, an open GPU microkernel and a Mesa OpenGL driver, with no binary blobs.
+</p>
 
-Open-source graphics for the PowerVR **SGX** GPUs: a Linux kernel driver, the GPU's firmware
-and a Mesa OpenGL driver, all built from this repository. It brings hardware 3D to old Intel
-Atom netbooks and nettops with **Cedarview** graphics (GMA 3600/3650) and to **Intel Atom
-CE5300** boards. No Intel or Imagination binary is needed anywhere: not in the kernel, the
+<p align="center">
+  <a href="https://github.com/The1TrueJoe/powervr_sgx/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/The1TrueJoe/powervr_sgx?style=flat-square&color=7ab800&label=release"></a>
+  <a href="https://telaak.dev/powervr_sgx/install/"><img alt="Debian 13 apt repository" src="https://img.shields.io/badge/apt-Debian%2013-6a46f0?style=flat-square"></a>
+  <a href="https://github.com/The1TrueJoe/powervr_sgx/actions/workflows/apt-repo.yml"><img alt="Site and apt repository" src="https://img.shields.io/github/actions/workflow/status/The1TrueJoe/powervr_sgx/apt-repo.yml?style=flat-square&label=pages"></a>
+  <a href="#licensing"><img alt="License: MIT and GPL-2.0" src="https://img.shields.io/badge/license-MIT%20%2B%20GPL--2.0-555?style=flat-square"></a>
+</p>
+
+<p align="center">
+  <a href="https://telaak.dev/powervr_sgx/"><b>Website</b></a> ·
+  <a href="https://telaak.dev/powervr_sgx/docs/">Docs</a> ·
+  <a href="https://telaak.dev/powervr_sgx/install/">Install</a> ·
+  <a href="https://telaak.dev/powervr_sgx/status/">Status</a> ·
+  <a href="https://github.com/The1TrueJoe/powervr_sgx/releases">Releases</a> ·
+  <a href="https://github.com/The1TrueJoe/powervr_sgx/discussions">Discussions</a>
+</p>
+
+<p align="center">
+  <img src="docs/log/img/2026-11-02-0700-mc-ours.png" width="49%" alt="Minecraft 1.7.10 drawn by the open stack on a CE5300 board">
+  <img src="docs/log/img/2026-11-04-0315-xorg-dri3-glxgears-scanout.png" width="49%" alt="glxgears under Xorg with DRI3, read back from scanout">
+</p>
+<p align="center"><sub>Frames read back from the GPU: Minecraft on a CE5300 board, and glxgears under Xorg.</sub></p>
+
+This is an out-of-tree driver stack for the PowerVR **SGX** GPUs, all built from this
+repository. It brings hardware 3D to old Intel Atom netbooks and nettops with **Cedarview**
+graphics (GMA 3600/3650) and to **Intel Atom CE5300** boards, with the **SGX530** in TI's
+OMAP3630 in bring-up. No Intel or Imagination binary is needed anywhere: not in the kernel, the
 firmware or userspace.
+
+## Quick start
+
+On Debian 13 with a Cedarview computer, add the apt repository and install the kernel, the
+firmware and Mesa:
+
+```bash
+sudo curl -fsSLo /usr/share/keyrings/powervr-sgx.gpg https://telaak.dev/powervr_sgx/powervr-sgx.gpg
+printf 'Types: deb\nURIs: https://telaak.dev/powervr_sgx\nSuites: trixie\nComponents: main\nSigned-By: /usr/share/keyrings/powervr-sgx.gpg\n' | sudo tee /etc/apt/sources.list.d/powervr-sgx.sources
+sudo apt update && sudo apt install linux-image-7.3.3-sgx sgx545-firmware mesa-sgx
+```
+
+Check the key first: `gpg --show-keys /usr/share/keyrings/powervr-sgx.gpg` must show
+`5C26DC64CAEC63910424E220E0DD2B7AD794C167`. Restart, and Debian's own kernel stays in the boot
+menu as a way back. [docs/INSTALL.md](docs/INSTALL.md) has every step, the CE5300 steps, and how
+to remove it all again.
 
 ## What works
 
@@ -15,7 +56,7 @@ firmware or userspace.
 | SGX545 | Intel Cedarview: Atom N2600, N2800, D2500, D2550, D2700 | **Supported.** Debian 13 packages |
 | SGX545 | Intel Atom CE5300 / CE5310 | **Supported** |
 | SGX545 | Intel Clover Trail: Atom Z2760 | **Works**, tested on an HP ElitePad 900; manual setup ([notes](https://github.com/The1TrueJoe/powervr_sgx/blob/dev/docs/porting/cores/clovertrail.md)) |
-| SGX530 | TI OMAP3 (OMAP3430, OMAP3630, DM3730), AM335x, AM3517 | **In bring-up:** the kernel driver powers the GPU and reads its ID; no frames yet |
+| SGX530 | TI OMAP3 (OMAP3430, OMAP3630, DM3730), AM335x, AM3517 | **In bring-up** on the OMAP3630 test board; not usable yet ([notes](docs/porting/cores/sgx530.md)) |
 | SGX535, SGX540, SGX543, SGX544, SGX554 | Intel Poulsbo, TI OMAP4/5, Allwinner A31/A83T, and others | Wanted: see [Contributing](#contributing) |
 
 On the SGX545:
@@ -69,13 +110,11 @@ and questions in [Q&A](https://github.com/The1TrueJoe/powervr_sgx/discussions/ca
 
 ## Installing
 
-On Debian 13 with a Cedarview computer, the packages come from our apt repository and stay up
-to date with `apt upgrade`. [docs/INSTALL.md](docs/INSTALL.md) has every step: checking your
-GPU, adding the repository and its key, the CE5300 steps, and how to remove it all again.
-Debian's own kernel and Mesa stay installed, so the boot menu always has a way back.
-
-The packages are also on the [Releases page](https://github.com/The1TrueJoe/powervr_sgx/releases)
-as `.deb` files.
+The packages come from the apt repository above and stay up to date with `apt upgrade`. They
+are also on the [Releases page](https://github.com/The1TrueJoe/powervr_sgx/releases) as `.deb`
+files. Debian's own kernel and Mesa stay installed, so the boot menu always has a way back.
+The whole guide, with checking your GPU first, is [docs/INSTALL.md](docs/INSTALL.md) and
+[on the website](https://telaak.dev/powervr_sgx/install/).
 
 ## Trying it without installing
 
@@ -108,6 +147,7 @@ Contributions are welcome, including support for other PowerVR SGX cores. Start 
 | Packages | [`.github/workflows/`](.github/workflows/) | Debian 13 packages built in CI: `mesa-sgx`, `sgx545-firmware`, and a kernel for Cedarview. |
 | Test sticks | [`kit/`](kit/) | The live Debian USB image for Cedarview testers. |
 | Tools | [`tools/`](tools/) | The ISA assembler and disassembler, the offline microkernel emulator, decoders, frame and blit generators, and hardware tests. |
+| Website | [`site/`](site/) | The project website, built with Astro from this README and `docs/`, and published with the apt repository. |
 | Documentation | [`docs/`](docs/) | The hardware as we understand it ([ISA](docs/ISA.md), [state](docs/STATE.md), [microkernel](docs/UKERNEL.md), [uAPI](docs/UAPI.md)), [performance](docs/PERF.md), and the [build log](docs/log/BUILDLOG.md). |
 
 The cores marked USSE in [docs/porting/](docs/porting/README.md) share an instruction set with

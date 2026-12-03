@@ -1,12 +1,12 @@
-# piglit on the EA: desktop GL for M6
+# piglit on a CE5300 board: desktop GL for M6
 
 The desktop GL milestone (AGENTS.md, M6) is gated on piglit's `gpu` profile,
-triaged the way dEQP-GLES2 was. This page is how piglit is built and run on an
-EA, and what was learned setting it up.
+triaged the way dEQP-GLES2 was. This page is how piglit is built and run on a
+CE5300 board, and what was learned setting it up.
 
 ## The stack
 
-The EA has no X, so desktop GL goes through EGL on the surfaceless platform,
+The CE5300 board has no X, so desktop GL goes through EGL on the surfaceless platform,
 with libglvnd as the GL library:
 
 | piece | what | built by |
@@ -189,7 +189,7 @@ the guard goes.
 The DDK ships a desktop GL: `libPVROGL_MESA.so` (IMG's GL built on Mesa, with
 its own GLSL compiler) and its helper `libegl4ogl.so`. It is a GLX driver:
 `libegl4ogl.so` exports no EGL entry points, and the DDK's `libEGL` rejects
-`EGL_OPENGL_API` (`EGL_BAD_PARAMETER`), so without X it can't be run on an EA,
+`EGL_OPENGL_API` (`EGL_BAD_PARAMETER`), so without X it can't be run on a CE5300 board,
 only read. Its extension strings (CE5310 board, 2026-11-02) are a GL 2.0 set:
 
 - **there:** `ARB_occlusion_query`, `EXT_texture3D`, `ARB_shadow` (+

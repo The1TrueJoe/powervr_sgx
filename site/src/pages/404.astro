@@ -1,0 +1,32 @@
+---
+// SPDX-License-Identifier: MIT
+import Base from '../layouts/Base.astro';
+import { withBase } from '../lib/repo';
+---
+
+<Base title="Not found">
+	<section class="wrap nf">
+		<h1 class="display">Nothing mapped<br /><span class="soft">at this address.</span></h1>
+		<p class="lede">The page may have moved when the docs were reorganized.</p>
+		<div class="actions">
+			<a class="button solid" href={withBase('/')}>home <span class="arrow">↗</span></a>
+			<a class="text-link" href={withBase('/docs/')}>the docs <span class="arrow">→</span></a>
+		</div>
+	</section>
+</Base>
+
+<style>
+	.nf {
+		padding-top: clamp(64px, 12vw, 160px);
+	}
+	.lede {
+		margin: 24px 0 32px;
+		color: var(--muted);
+		font-size: 18px;
+	}
+	.actions {
+		display: flex;
+		align-items: center;
+		gap: 24px;
+	}
+</style>
