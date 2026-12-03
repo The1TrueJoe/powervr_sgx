@@ -154,6 +154,11 @@ never appears in the repository or in CI output.
    gh api -X POST repos/The1TrueJoe/powervr_sgx/environments/github-pages/deployment-branch-policies -f name='v*' -f type=tag
    ```
 
+The same workflow builds the website from `site/` and publishes it in the same Pages
+artifact, so a deploy never drops the apt repository or the site. It also runs on pushes
+to `main` that touch `site/`, `docs/` or the README; those rebuild the repository from the
+releases as a release does. It checks that every apt file reaches Pages unchanged.
+
 The workflow publishes the public key itself, at
 `https://telaak.dev/powervr_sgx/powervr-sgx.gpg` (binary, for
 `/usr/share/keyrings`) and `powervr-sgx.asc` (armored). It checks the repository's

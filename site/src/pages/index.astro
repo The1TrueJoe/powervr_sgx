@@ -1,0 +1,770 @@
+---
+// SPDX-License-Identifier: MIT
+import { Image } from 'astro:assets';
+import { getCollection } from 'astro:content';
+import Base from '../layouts/Base.astro';
+import Window from '../components/Window.astro';
+import Meter from '../components/Meter.astro';
+import CodeBlock from '../components/CodeBlock.astro';
+import {
+	GITHUB,
+	LEVELS,
+	aptCommands,
+	byVersionDesc,
+	fmtDate,
+	githubReleases,
+	gpuTable,
+	inlineMd,
+	plainMd,
+	resultsTable,
+	summaryOf,
+	withBase,
+	type Level,
+} from '../lib/repo';
+import mcOurs from '../../../docs/log/img/2026-11-02-0700-mc-ours.png';
+import gears from '../../../docs/log/img/2026-11-04-0315-xorg-dri3-glxgears-scanout.png';
+import mcGlx from '../../../docs/log/img/2026-11-04-0325-minecraft-x64-glx-world.png';
+
+const frames = [
+	{ img: mcOurs, alt: 'Minecraft drawn by the open driver: a jungle shore and the sea', title: 'Minecraft 1.7.10', where: 'a CE5300 board, open stack end to end' },
+	{ img: gears, alt: 'glxgears: three gears, red, green and blue, in an X11 window', title: 'glxgears under Xorg', where: 'DRI3, read back from scanout memory' },
+	{ img: mcGlx, alt: 'Minecraft 64-bit Java over GLX: underwater terrain with the HUD', title: 'Minecraft, 64-bit Java on GLX', where: 'Xorg with glamor, no GL-to-GLES shim' },
+];
+
+const gpus = gpuTable();
+const apis: { name: string; level: Level; label: string; note: string }[] = [
+	{ name: 'OpenGL 2.1', level: 4, label: 'supported', note: 'GLSL 1.20, in 64-bit and 32-bit programs, through GLX and EGL.' },
+	{ name: 'OpenGL ES 2.0', level: 4, label: 'supported', note: 'dEQP-GLES2 passes more tests than Intel’s own driver.' },
+	{ name: 'Xorg desktop', level: 4, label: 'supported', note: 'Glamor and Xfce on the GPU; a hung program is recovered.' },
+	{ name: 'OpenGL ES 3.0', level: 2, label: 'in progress', note: 'Feature by feature, behind SGX_DEBUG switches.' },
+	{ name: 'OpenGL 3.1', level: 2, label: 'in progress', note: 'After ES 3.0. Buffer textures and GLSL 1.40 have started.' },
+	{ name: 'H.264 decoding', level: 2, label: 'in progress', note: 'Cedarview’s MSVDX through VA-API, as source for now.' },
+];
+
+const split = (cell: string) => {
+	const m = /^\*\*([^*]+)\*\*[,.]?\s*(.*)$/.exec(cell.trim());
+	return m ? { value: m[1], rest: m[2] } : { value: plainMd(cell), rest: '' };
+};
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const results = resultsTable();
+const deqp = split(results[0][1]);
+const latency = split(results[1][1]);
+const stats = [
+	{ value: deqp.value, label: 'dEQP-GLES2 tests passed', note: `${cap(deqp.rest)}. Intel’s driver: ${plainMd(results[0][2])}.` },
+	{ value: latency.value, label: 'one render job, submit to finish', note: `${cap(latency.rest)}. Intel’s: ${plainMd(results[1][2])}.` },
+	{ value: '30', unit: 'FPS', label: 'Doom 3 on an Atom N2600 netbook', note: 'About 30, and smoother than Intel’s Windows driver there.' },
+	{ value: '0', label: 'binary blobs', note: 'Kernel, firmware and userspace, all open.' },
+];
+
+const layers = [
+	{ tag: 'your program', name: 'OpenGL 2.1 · OpenGL ES 2.0', text: 'Through GLX or EGL, in 64-bit and 32-bit programs. Xorg with glamor runs on it.', path: 'status', href: '/status/' },
+	{ tag: 'user space', name: 'Mesa’s sgx driver', text: 'A gallium driver with its own NIR to USSE shader compiler, as a patch series on Mesa 26.2.5.', path: 'mesa/', href: '/docs/compiler-gl3/' },
+	{ tag: 'kernel', name: 'powervr_sgx', text: 'A DRM driver: GEM, drm_gpuvm, a drm_sched job queue, runtime PM and GPU recovery.', path: 'drm/', href: '/docs/drm-driver/' },
+	{ tag: 'gpu firmware', name: 'The open microkernel', text: 'Runs on the GPU’s own USSE processor. Written in USSE assembly with our own assembler.', path: 'ukernel/', href: '/docs/ukernel/' },
+	{ tag: 'silicon', name: 'PowerVR SGX545', text: 'In Intel Cedarview (GMA 3600/3650) and the Atom CE5300. The SGX530 is next.', path: 'docs/', href: '/docs/state/' },
+];
+
+const apt = aptCommands();
+const releases = (await getCollection('releases')).sort((a, b) => byVersionDesc(a.id, b.id));
+const latest = releases[0];
+const gh = (await githubReleases()).find((r) => r.tag === latest?.id);
+const latestVersion = latest?.id.replace(/^v/, '') ?? '';
+---
+
+<Base active="home">
+	<section class="hero wrap">
+		<div class="hero-copy">
+			<h1 class="display">Open graphics for the <span class="hl">PowerVR SGX</span>.</h1>
+			<p class="lede">
+				A kernel driver, an open GPU microkernel and a Mesa OpenGL driver for the SGX545 in Intel Cedarview
+				and CE5300, with the SGX530 in TI’s OMAP3630 coming up next. Nothing from Intel or Imagination needed.
+			</p>
+			<div class="actions">
+				<a class="button solid" href={withBase('/install/')}>install it <span class="arrow">↗</span></a>
+				<a class="button" href={withBase('/docs/')}>read the docs <span class="arrow">→</span></a>
+			</div>
+		</div>
+
+		<figure class="viewer" data-viewer>
+			<div class="viewer-screen">
+				<span class="crop tl"></span><span class="crop tr"></span><span class="crop bl"></span><span class="crop br"></span>
+				{
+					frames.map((f, i) => (
+						<div class:list={['frame', { on: i === 0 }]} data-frame>
+							<Image src={f.img} alt={f.alt} widths={[480, 720]} sizes="(max-width: 960px) 92vw, 620px" loading={i === 0 ? 'eager' : 'lazy'} />
+						</div>
+					))
+				}
+			</div>
+			<figcaption class="viewer-foot">
+				<div class="thumbs" role="group" aria-label="Frames">
+					{
+						frames.map((f, i) => (
+							<button type="button" aria-label={`Show ${f.title}`} aria-pressed={i === 0 ? 'true' : 'false'} data-go={i}>
+								<Image src={f.img} alt="" widths={[120]} sizes="72px" loading="eager" />
+							</button>
+						))
+					}
+				</div>
+				<div class="caps" aria-live="polite">
+					{
+						frames.map((f, i) => (
+							<p class:list={['cap', { on: i === 0 }]} data-cap>
+								<span class="cap-n">frame {i + 1}/{frames.length} · read back from the GPU</span>
+								<span class="cap-title">{f.title}</span>
+								<span class="cap-where">{f.where}</span>
+							</p>
+						))
+					}
+				</div>
+			</figcaption>
+		</figure>
+	</section>
+
+	<section class="section wrap reveal" aria-labelledby="status-h">
+		<div class="section-head">
+			<div>
+				<p class="eyebrow">status</p>
+				<h2 class="h2" id="status-h">Where it stands today.</h2>
+				<p class="caption">As of v{latestVersion}. Each row climbs four steps.</p>
+			</div>
+			<a class="text-link" href={withBase('/status/')}>full compatibility <span class="arrow">→</span></a>
+		</div>
+		<div class="ladder-table" data-inview>
+			<div class="lt-head" aria-hidden="true">
+				<span></span>
+				<span class="lt-steps">{([1, 2, 3, 4] as const).map((l) => <span>{LEVELS[l]}</span>)}</span>
+				<span></span>
+			</div>
+			<p class="lt-group">GPUs</p>
+			{
+				gpus.map((g, i) => (
+					<div class="lt-row">
+						<div class="lt-name">
+							<span class="pixel">{plainMd(g.gpu)}</span>
+							<span class="lt-sub" set:html={inlineMd(g.hardware)} />
+						</div>
+						<div class="lt-track">
+							<Meter level={g.level} delay={i * 70} />
+							<span class:list={['status-chip', `l${g.level}`]}>{g.label}</span>
+						</div>
+						<p class="lt-note" set:html={inlineMd(cap(g.note || ''), 'README.md', { links: false })} />
+					</div>
+				))
+			}
+			<p class="lt-group">On the SGX545</p>
+			{
+				apis.map((a, i) => (
+					<div class="lt-row">
+						<div class="lt-name">
+							<span class="lt-api">{a.name}</span>
+						</div>
+						<div class="lt-track">
+							<Meter level={a.level} delay={(i + gpus.length) * 70} />
+							<span class:list={['status-chip', `l${a.level}`]}>{a.label}</span>
+						</div>
+						<p class="lt-note">{a.note}</p>
+					</div>
+				))
+			}
+		</div>
+	</section>
+
+	<section class="section wrap why reveal" aria-labelledby="why-h">
+		<div class="why-head">
+			<p class="eyebrow">why</p>
+			<h2 class="h2" id="why-h">Good hardware, left behind.</h2>
+		</div>
+		<div class="prose why-body">
+			<p>
+				The PowerVR SGX545 sits in a lot of 2012-era machines: Intel’s Cedarview Atoms (the N2600, N2800,
+				D2500, D2550 and D2700, sold as GMA 3600 and 3650) and the Atom CE5300. Intel shipped a closed driver
+				for it once, then stopped. On a modern kernel these machines draw everything on the CPU.
+			</p>
+			<p>
+				I’m building the whole stack in the open instead, and holding it to upstream standards. Every hardware
+				fact the code relies on is written up in <a href={withBase('/docs/')}>the docs</a> first, with how it
+				was established, and confirmed on a real board.
+				The <a href={withBase('/docs/log/buildlog/')}>build log</a> tells the story frame by frame.
+			</p>
+			<p>
+				It runs real desktops and games today. If you have a Cedarview netbook,
+				the <a href={withBase('/docs/testing-cedarview/')}>test stick</a> is the most useful thing you can try.
+			</p>
+		</div>
+	</section>
+
+	<section class="section wrap reveal" aria-labelledby="stack-h">
+		<div class="section-head">
+			<div>
+				<p class="eyebrow">the stack</p>
+				<h2 class="h2" id="stack-h">Every layer, open.</h2>
+			</div>
+			<p class="caption">A cross-section, top to bottom.</p>
+		</div>
+		<ol class="layers">
+			{
+				layers.map((l, i) => (
+					<li style={`--n:${i}`}>
+						<a href={withBase(l.href)}>
+							<span class="layer-tag pixel">{l.tag}</span>
+							<span class="layer-body">
+								<span class="layer-name">{l.name}</span>
+								<span class="layer-text">{l.text}</span>
+							</span>
+							<span class="layer-path mono">{l.path} →</span>
+						</a>
+					</li>
+				))
+			}
+		</ol>
+	</section>
+
+	<section class="section wrap reveal" aria-labelledby="results-h">
+		<div class="section-head">
+			<div>
+				<p class="eyebrow">measured</p>
+				<h2 class="h2" id="results-h">Faster than the driver it replaces.</h2>
+				<p class="caption">On a CE5300 board against Intel’s own Linux driver, and on Cedarview netbooks.</p>
+			</div>
+			<a class="text-link" href={withBase('/docs/perf/')}>how it’s measured <span class="arrow">→</span></a>
+		</div>
+		<div class="stats">
+			{
+				stats.map((s) => (
+					<div class="stat">
+						<p class="stat-value">
+							{s.value}
+							{s.unit && <span class="unit">{s.unit}</span>}
+						</p>
+						<p class="stat-label">{s.label}</p>
+						<p class="caption">{s.note}</p>
+					</div>
+				))
+			}
+		</div>
+	</section>
+
+	<section class="section wrap install reveal" aria-labelledby="install-h">
+		<div class="install-copy">
+			<p class="eyebrow">install</p>
+			<h2 class="h2" id="install-h">Three commands on Debian 13.</h2>
+			<p class="caption">
+				For Cedarview, amd64 with i386 beside it. Debian’s own kernel and Mesa stay installed, so the boot menu
+				always has a way back. The key’s fingerprint must read:
+			</p>
+			<p class="fpr mono">{apt.fingerprint.replace(/(.{4})/g, '$1 ').trim()}</p>
+			<a class="text-link" href={withBase('/install/')}>the whole guide, CE5300 too <span class="arrow">→</span></a>
+		</div>
+		<Window label="bash">
+			<CodeBlock lines={[apt.key, apt.source, `sudo apt update && ${apt.install}`]} />
+		</Window>
+	</section>
+
+	{
+		latest && (
+			<section class="section wrap reveal" aria-labelledby="release-h">
+				<div class="section-head">
+					<div>
+						<p class="eyebrow">latest release</p>
+						<h2 class="h2" id="release-h">What’s new in {latestVersion}.</h2>
+					</div>
+					<a class="text-link" href={withBase('/releases/')}>all releases <span class="arrow">→</span></a>
+				</div>
+				<article class="release">
+					<div class="release-num pixel" aria-hidden="true">{latestVersion}</div>
+					<div class="release-body">
+						<p class="caption">
+							{gh?.date ? fmtDate(gh.date) : latest.id}
+							{gh ? ` · ${gh.assets.filter((a) => a.name.endsWith('.deb')).length} packages` : ''}
+						</p>
+						<p class="release-sum">{summaryOf(latest.body, 320)}</p>
+						<div class="actions">
+							<a class="text-link" href={withBase(`/releases/#${latest.id.replace(/\./g, '-')}`)}>read the notes <span class="arrow">→</span></a>
+							<a class="text-link" href={gh?.url ?? `${GITHUB}/releases/tag/${latest.id}`} rel="noopener">downloads <span class="arrow">↗</span></a>
+						</div>
+					</div>
+				</article>
+			</section>
+		)
+	}
+
+	<section class="section wrap reveal">
+		<div class="cta">
+			<p class="cta-text">Got a Cedarview netbook, a CE5300 board or another SGX? I’d love to hear how it runs.</p>
+			<div class="actions">
+				<a class="button" href={`${GITHUB}/discussions`} rel="noopener">discussions <span class="arrow">↗</span></a>
+				<a class="button" href={`${GITHUB}/blob/dev/CONTRIBUTING.md`} rel="noopener">contributing <span class="arrow">↗</span></a>
+			</div>
+		</div>
+	</section>
+</Base>
+
+<script>
+	for (const root of document.querySelectorAll<HTMLElement>('[data-viewer]')) {
+		const frames = [...root.querySelectorAll<HTMLElement>('[data-frame]')];
+		const caps = [...root.querySelectorAll<HTMLElement>('[data-cap]')];
+		const thumbs = [...root.querySelectorAll<HTMLButtonElement>('[data-go]')];
+		let at = 0;
+		let timer: number | undefined;
+		const show = (n: number) => {
+			at = (n + frames.length) % frames.length;
+			frames.forEach((f, i) => f.classList.toggle('on', i === at));
+			caps.forEach((c, i) => c.classList.toggle('on', i === at));
+			thumbs.forEach((t, i) => t.setAttribute('aria-pressed', String(i === at)));
+		};
+		const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+		const start = () => {
+			window.clearInterval(timer);
+			if (!reduced) timer = window.setInterval(() => show(at + 1), 5200);
+		};
+		thumbs.forEach((t) =>
+			t.addEventListener('click', () => {
+				show(Number(t.dataset.go));
+				start();
+			}),
+		);
+		root.addEventListener('mouseenter', () => window.clearInterval(timer));
+		root.addEventListener('mouseleave', start);
+		start();
+	}
+</script>
+
+<style>
+	.hero {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+		gap: clamp(32px, 6vw, 80px);
+		align-items: center;
+		padding-top: clamp(44px, 7vw, 96px);
+	}
+	.display {
+		font-size: clamp(42px, 6.2vw, 76px);
+		line-height: 1.02;
+	}
+	.hl {
+		font-family: var(--display);
+		font-weight: 400;
+		letter-spacing: 0.02em;
+		text-transform: uppercase;
+		font-size: 0.86em;
+		color: var(--accent-text);
+		white-space: nowrap;
+	}
+	.lede {
+		max-width: 500px;
+		margin: 26px 0 34px;
+		font-size: 18px;
+		line-height: 1.65;
+		color: var(--muted);
+	}
+	.actions {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 16px 22px;
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.hero-copy > * {
+			animation: rise 800ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+		}
+		.hero-copy > :nth-child(2) { animation-delay: 70ms; }
+		.hero-copy > :nth-child(3) { animation-delay: 140ms; }
+		.viewer {
+			animation: rise 900ms 200ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+		}
+	}
+	@keyframes rise {
+		from {
+			opacity: 0;
+			transform: translateY(16px);
+		}
+	}
+
+	.viewer {
+		margin: 0;
+		min-width: 0;
+	}
+	.viewer-screen {
+		position: relative;
+		aspect-ratio: 3 / 2;
+		background: #000;
+	}
+	.crop {
+		position: absolute;
+		width: 18px;
+		height: 18px;
+		border-color: var(--accent);
+		border-style: solid;
+		border-width: 0;
+		z-index: 2;
+	}
+	.crop.tl { top: -9px; left: -9px; border-top-width: 2px; border-left-width: 2px; }
+	.crop.tr { top: -9px; right: -9px; border-top-width: 2px; border-right-width: 2px; }
+	.crop.bl { bottom: -9px; left: -9px; border-bottom-width: 2px; border-left-width: 2px; }
+	.crop.br { bottom: -9px; right: -9px; border-bottom-width: 2px; border-right-width: 2px; }
+	.frame {
+		position: absolute;
+		inset: 0;
+		opacity: 0;
+		transition: opacity 900ms ease;
+		overflow: hidden;
+	}
+	.frame.on {
+		opacity: 1;
+	}
+	.frame :global(img) {
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+		image-rendering: pixelated;
+	}
+	.viewer-foot {
+		display: flex;
+		align-items: center;
+		gap: 18px;
+		margin-top: 18px;
+	}
+	.thumbs {
+		display: flex;
+		gap: 8px;
+		flex: none;
+	}
+	.thumbs button {
+		width: 64px;
+		aspect-ratio: 3 / 2;
+		padding: 0;
+		border: 1px solid var(--line-strong);
+		background: #000;
+		cursor: pointer;
+		opacity: 0.55;
+		transition: opacity 200ms, border-color 200ms, transform 200ms;
+	}
+	.thumbs button:hover {
+		opacity: 0.9;
+	}
+	.thumbs button[aria-pressed='true'] {
+		opacity: 1;
+		border-color: var(--accent);
+		transform: translateY(-2px);
+	}
+	.thumbs :global(img) {
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+	}
+	.caps {
+		display: grid;
+		min-width: 0;
+	}
+	.cap {
+		grid-area: 1 / 1;
+		margin: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		opacity: 0;
+		transition: opacity 400ms;
+	}
+	.cap.on {
+		opacity: 1;
+	}
+	.cap-n {
+		font: 400 10.5px var(--mono);
+		color: var(--dim);
+		letter-spacing: 0.04em;
+	}
+	.cap-title {
+		font-weight: 600;
+		font-size: 15px;
+		letter-spacing: -0.01em;
+	}
+	.cap-where {
+		font: 400 12px var(--mono);
+		color: var(--muted);
+	}
+
+	.ladder-table {
+		border-top: 1px solid var(--line-strong);
+	}
+	.lt-head,
+	.lt-row {
+		display: grid;
+		grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr) minmax(0, 1.05fr);
+		gap: 28px;
+		align-items: center;
+	}
+	.lt-head {
+		padding: 14px 0 10px;
+	}
+	.lt-steps {
+		display: grid;
+		grid-template-columns: repeat(4, 1fr);
+		gap: 4px;
+		font: 400 10.5px var(--mono);
+		color: var(--dim);
+	}
+	.lt-group {
+		margin: 18px 0 0;
+		padding: 8px 0;
+		font: 400 12px var(--display);
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		color: var(--dim);
+		border-bottom: 1px solid var(--line);
+	}
+	.lt-row {
+		padding: 16px 0;
+		border-bottom: 1px solid var(--line);
+		transition: background 160ms;
+	}
+	.lt-row:hover {
+		background: linear-gradient(90deg, var(--panel), transparent);
+	}
+	.lt-name {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		min-width: 0;
+	}
+	.lt-name .pixel {
+		font-size: 17px;
+	}
+	.lt-api {
+		font-weight: 600;
+		font-size: 16px;
+		letter-spacing: -0.015em;
+	}
+	.lt-sub {
+		font: 400 12px/1.5 var(--mono);
+		color: var(--muted);
+	}
+	.lt-sub :global(a) {
+		color: inherit;
+	}
+	.lt-track {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+	.lt-note {
+		margin: 0;
+		font-size: 14px;
+		line-height: 1.5;
+		color: var(--muted);
+	}
+	.lt-note :global(code) {
+		font: 400 0.9em var(--mono);
+	}
+
+	.why {
+		display: grid;
+		grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+		gap: clamp(28px, 6vw, 96px);
+		align-items: start;
+	}
+	.why-body {
+		font-size: 17.5px;
+	}
+
+	.layers {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+	.layers li {
+		border: 1px solid var(--line);
+		border-top-width: 0;
+		background: color-mix(in srgb, var(--panel-2) calc(var(--n) * 22%), var(--panel));
+	}
+	.layers li:first-child {
+		border-top-width: 1px;
+	}
+	.layers a {
+		display: grid;
+		grid-template-columns: 170px minmax(0, 1fr) auto;
+		gap: 24px;
+		align-items: center;
+		padding: 20px 24px;
+		text-decoration: none;
+		transition: padding 180ms ease, background 180ms;
+	}
+	.layers a:hover {
+		padding-left: 32px;
+		background: var(--violet-soft);
+	}
+	.layer-tag {
+		font-size: 14px;
+		color: var(--accent-text);
+		letter-spacing: 0.04em;
+	}
+	.layer-body {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+	.layer-name {
+		font-weight: 600;
+		font-size: 17px;
+		letter-spacing: -0.02em;
+	}
+	.layer-text {
+		font-size: 14.5px;
+		line-height: 1.5;
+		color: var(--muted);
+	}
+	.layer-path {
+		font-size: 12px;
+		color: var(--dim);
+		white-space: nowrap;
+	}
+	.layers a:hover .layer-path {
+		color: var(--violet);
+	}
+
+	.stats {
+		display: grid;
+		grid-template-columns: repeat(4, 1fr);
+		gap: 14px;
+	}
+	.stat {
+		padding: 24px 22px 22px;
+		border: 1px solid var(--line);
+		background: var(--panel);
+	}
+	.stat-value {
+		margin: 0;
+		font-family: var(--display);
+		font-size: clamp(36px, 4.2vw, 52px);
+		line-height: 1;
+		color: var(--accent-text);
+	}
+	.unit {
+		font-size: 0.42em;
+		margin-left: 6px;
+		color: var(--muted);
+	}
+	.stat-label {
+		margin: 16px 0 6px;
+		font-weight: 560;
+		font-size: 15.5px;
+		line-height: 1.35;
+	}
+	.stat .caption {
+		margin: 0;
+		font-size: 11.5px;
+	}
+
+	.install {
+		display: grid;
+		grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+		gap: clamp(28px, 6vw, 80px);
+		align-items: start;
+	}
+	.install-copy .caption {
+		margin: 16px 0 0;
+	}
+	.fpr {
+		margin: 10px 0 22px;
+		font-size: 12px;
+		line-height: 1.7;
+		word-spacing: 0.2em;
+		max-width: 290px;
+	}
+
+	.release {
+		display: grid;
+		grid-template-columns: auto 1fr;
+		gap: clamp(20px, 5vw, 64px);
+		align-items: center;
+		padding: 30px 0;
+		border-top: 1px solid var(--line);
+		border-bottom: 1px solid var(--line);
+	}
+	.release-num {
+		font-size: clamp(56px, 9vw, 112px);
+		line-height: 0.9;
+		color: transparent;
+		-webkit-text-stroke: 1px var(--line-strong);
+		transition: color 400ms;
+	}
+	.release:hover .release-num {
+		color: var(--accent);
+		-webkit-text-stroke-color: var(--accent);
+	}
+	.release-body .caption {
+		margin: 0 0 10px;
+	}
+	.release-sum {
+		margin: 0 0 20px;
+		color: var(--muted);
+		max-width: 680px;
+	}
+
+	.cta {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 28px;
+		flex-wrap: wrap;
+		padding: clamp(28px, 4vw, 44px);
+		border: 1px solid var(--line);
+		background:
+			linear-gradient(135deg, var(--violet-soft), transparent 60%),
+			var(--panel);
+	}
+	.cta-text {
+		margin: 0;
+		max-width: 560px;
+		font-size: clamp(20px, 2.4vw, 26px);
+		font-weight: 560;
+		letter-spacing: -0.025em;
+		line-height: 1.3;
+	}
+
+	@media (max-width: 960px) {
+		.hero,
+		.why,
+		.install {
+			grid-template-columns: 1fr;
+		}
+		.stats {
+			grid-template-columns: 1fr 1fr;
+		}
+		.lt-head {
+			display: none;
+		}
+		.lt-row {
+			grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+			gap: 10px 24px;
+		}
+		.lt-note {
+			grid-column: 1 / -1;
+		}
+		.layers a {
+			grid-template-columns: 1fr;
+			gap: 8px;
+		}
+		.layer-path {
+			display: none;
+		}
+	}
+	@media (max-width: 560px) {
+		.lt-row {
+			grid-template-columns: 1fr;
+		}
+		.stats {
+			grid-template-columns: 1fr;
+		}
+		.viewer-foot {
+			flex-direction: column;
+			align-items: flex-start;
+		}
+		.release {
+			grid-template-columns: 1fr;
+		}
+		.hl {
+			white-space: normal;
+		}
+	}
+</style>

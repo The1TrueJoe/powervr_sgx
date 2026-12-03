@@ -1,0 +1,20 @@
+---
+// SPDX-License-Identifier: MIT
+interface Props {
+	label: string;
+	right?: string;
+	class?: string;
+}
+const { label, right, class: cls } = Astro.props;
+---
+
+<div class:list={['window', cls]}>
+	<div class="window-bar">
+		<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+		<span>{label}</span>
+		<span class="spacer"></span>
+		{right && <span class="right">{right}</span>}
+		<slot name="bar" />
+	</div>
+	<slot />
+</div>
