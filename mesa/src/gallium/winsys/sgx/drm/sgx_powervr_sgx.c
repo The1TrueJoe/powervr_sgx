@@ -133,6 +133,8 @@ struct psgx_dev {
       uint32_t gen;  /* the context it went to (psgx_ctx.gen) */
       struct drm_powervr_sgx_cmd_transfer xfer;
       struct drm_powervr_sgx_ext_sgx530_transfer ext;
+      unsigned n_parts;     /* its transfers (ht_submit) */
+      uint32_t part_stride;
       struct drm_powervr_sgx_cache_range ranges[4];
       unsigned n_ranges, n_sh;
       struct shared_use sh[2];
@@ -1133,6 +1135,68 @@ cache_ranges(struct sgxws_ctx *c, const struct shared_use *sh, unsigned n_sh,
    return n;
 }
 
+/* A host-tiled frame's transfers, n_parts of them: part k reads the region
+ * headers at ext's address + k * stride (at most 16 a transfer:
+ * sgx_frame530.c).  They go in batches the kernel takes; the waits go on
+ * the first, the signals on the last, so the frame's point is its last
+ * part's.  One part submits ops as they are. */
+#define HT_JOBS_PER_SUBMIT 64
+
+static int
+ht_submit(struct psgx_dev *dd, uint32_t ctx, const struct drm_powervr_sgx_cmd_transfer *xfer,
+          const struct drm_powervr_sgx_ext_sgx530_transfer *ext, unsigned n_parts,
+          uint32_t stride, const struct drm_powervr_sgx_sync_op *ops, unsigned n_ops,
+          const struct drm_powervr_sgx_cache_range *ranges, unsigned n_ranges)
+{
+   struct drm_powervr_sgx_cmd_transfer x[HT_JOBS_PER_SUBMIT];
+   struct drm_powervr_sgx_ext_sgx530_transfer t[HT_JOBS_PER_SUBMIT];
+   struct drm_powervr_sgx_job jobs[HT_JOBS_PER_SUBMIT];
+   struct drm_powervr_sgx_sync_op waits[3], signals[3];
+   unsigned n_waits = 0, n_signals = 0;
+   int e = 0;
+
+   for (unsigned i = 0; i < n_ops && i < 3; i++) {
+      if (ops[i].flags & DRM_POWERVR_SGX_SYNC_OP_FLAG_SIGNAL)
+         signals[n_signals++] = ops[i];
+      else
+         waits[n_waits++] = ops[i];
+   }
+   for (unsigned p = 0; !e && p < n_parts; p += HT_JOBS_PER_SUBMIT) {
+      unsigned n = MIN2(n_parts - p, HT_JOBS_PER_SUBMIT);
+      struct drm_powervr_sgx_ioctl_submit_jobs_args sj = {
+         .jobs = {.stride = sizeof(jobs[0]), .count = n, .array = (uintptr_t)jobs},
+      };
+
+      for (unsigned i = 0; i < n; i++) {
+         t[i] = *ext;
+         t[i].region_headers_addr += (p + i) * stride;
+         x[i] = *xfer;
+         x[i].head.extensions = (uintptr_t)&t[i];
+         jobs[i] = (struct drm_powervr_sgx_job){
+            .type = DRM_POWERVR_SGX_JOB_TYPE_TRANSFER,
+            .context_handle = ctx,
+            .cmd = (uintptr_t)&x[i],
+            .cache_ranges = {.stride = sizeof(ranges[0]),
+                             .count = n_ranges,
+                             .array = (uintptr_t)ranges},
+         };
+      }
+      if (n_parts == 1) {
+         jobs[0].sync_ops = (struct drm_powervr_sgx_obj_array){
+            .stride = sizeof(ops[0]), .count = n_ops, .array = (uintptr_t)ops};
+      } else {
+         if (p == 0)
+            jobs[0].sync_ops = (struct drm_powervr_sgx_obj_array){
+               .stride = sizeof(waits[0]), .count = n_waits, .array = (uintptr_t)waits};
+         if (p + n == n_parts)
+            jobs[n - 1].sync_ops = (struct drm_powervr_sgx_obj_array){
+               .stride = sizeof(signals[0]), .count = n_signals, .array = (uintptr_t)signals};
+      }
+      e = xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_SUBMIT_JOBS, &sj);
+   }
+   return e;
+}
+
 /* A host-tiled core's frame (sgx_core.host_tiled, sgx_frame530.c): a 3D-only
  * transfer over the parameter buffer the CPU wrote, through
  * DRM_POWERVR_SGX_EXT_SGX530_TRANSFER */
@@ -1160,10 +1224,6 @@ psgx_kick_transfer(struct sgxws_ctx *c, uint32_t seq)
    struct shared_use sh[ARRAY_SIZE(c->use) + 2];
    struct drm_powervr_sgx_cache_range ranges[ARRAY_SIZE(sh) + 1];
    struct drm_powervr_sgx_sync_op ops[3];
-   struct drm_powervr_sgx_job job;
-   struct drm_powervr_sgx_ioctl_submit_jobs_args sj = {
-      .jobs = {.stride = sizeof(job), .count = 1, .array = (uintptr_t)&job},
-   };
    unsigned n_sh = 0, n_ops = 0, n_ranges;
    uint64_t point;
    int e = 0;
@@ -1200,25 +1260,17 @@ psgx_kick_transfer(struct sgxws_ctx *c, uint32_t seq)
                   DRM_POWERVR_SGX_SYNC_OP_FLAG_SIGNAL,
       };
    }
-   job = (struct drm_powervr_sgx_job){
-      .type = DRM_POWERVR_SGX_JOB_TYPE_TRANSFER,
-      .context_handle = k->handle,
-      .cmd = (uintptr_t)&xfer,
-      .sync_ops = {.stride = sizeof(ops[0]), .count = n_ops, .array = (uintptr_t)ops},
-      .cache_ranges = {.stride = sizeof(ranges[0]),
-                       .count = n_ranges,
-                       .array = (uintptr_t)ranges},
-   };
    if (dd->lost) {
       e = -EIO;
-   } else if ((e = xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_SUBMIT_JOBS, &sj))) {
+   } else if ((e = ht_submit(dd, k->handle, &xfer, &ext, j->n_parts, j->part_stride, ops,
+                             n_ops, ranges, n_ranges))) {
       if (e == -ECANCELED) {
-         /* the context was reset: this frame never ran, so it goes again
-          * on a new one (each frame redraws its target whole) */
+         /* the context was reset: this frame never ran whole, so it goes
+          * again on a new one (each frame redraws its target whole) */
          replace_context(c);
-         job.context_handle = k->handle;
          if (!dd->lost)
-            e = xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_SUBMIT_JOBS, &sj);
+            e = ht_submit(dd, k->handle, &xfer, &ext, j->n_parts, j->part_stride, ops,
+                          n_ops, ranges, n_ranges);
       }
       if (!e || e == -ECANCELED) {
       } else if (e == -EIO) {
@@ -1237,7 +1289,8 @@ psgx_kick_transfer(struct sgxws_ctx *c, uint32_t seq)
       shared_signal(dd, sh, n_sh);
       *sv = (struct ht_saved){
          .point = point, .c = c, .slot = seq % c->slots, .gen = k->gen, .xfer = xfer,
-         .ext = ext, .n_ranges = MIN2(n_ranges, ARRAY_SIZE(sv->ranges)),
+         .ext = ext, .n_parts = j->n_parts, .part_stride = j->part_stride,
+         .n_ranges = MIN2(n_ranges, ARRAY_SIZE(sv->ranges)),
          .n_sh = MIN2(n_sh, ARRAY_SIZE(sv->sh)),
          .target = c->target.bo && c->target.bo->impl ? dbo(c->target.bo) : NULL,
          .pb = j->pb && j->pb->impl ? dbo(j->pb) : NULL,
@@ -1294,17 +1347,6 @@ ht_resubmit(struct psgx_dev *dd, uint64_t point)
             .value = np,
          }};
          unsigned n_ops = 1;
-         struct drm_powervr_sgx_job job = {
-            .type = DRM_POWERVR_SGX_JOB_TYPE_TRANSFER,
-            .context_handle = k->handle,
-            .cmd = (uintptr_t)&sv->xfer,
-            .cache_ranges = {.stride = sizeof(sv->ranges[0]),
-                             .count = sv->n_ranges,
-                             .array = (uintptr_t)sv->ranges},
-         };
-         struct drm_powervr_sgx_ioctl_submit_jobs_args sj = {
-            .jobs = {.stride = sizeof(job), .count = 1, .array = (uintptr_t)&job},
-         };
 
          if (sv->point != p || sv->c != c)
             continue;
@@ -1323,11 +1365,9 @@ ht_resubmit(struct psgx_dev *dd, uint64_t point)
                         DRM_POWERVR_SGX_SYNC_OP_FLAG_SIGNAL,
             };
          }
-         job.sync_ops = (struct drm_powervr_sgx_obj_array){
-            .stride = sizeof(ops[0]), .count = n_ops, .array = (uintptr_t)ops};
-         sv->xfer.head.extensions = (uintptr_t)&sv->ext;
          dd->point = np;
-         if (xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_SUBMIT_JOBS, &sj)) {
+         if (ht_submit(dd, k->handle, &sv->xfer, &sv->ext, sv->n_parts, sv->part_stride, ops,
+                       n_ops, sv->ranges, sv->n_ranges)) {
             drmSyncobjTimelineSignal(dd->fd, &dd->timeline, &np, 1);
             mesa_loge("sgx: a frame lost to the reset couldn't go again");
             continue;

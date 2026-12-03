@@ -37,10 +37,29 @@
                                triangles' objects and the tiles' streams */
 #define HT_OBJ_DWORDS 24    /* a triangle's object block (20 dwords), 16-byte aligned */
 #define HT_MAX_COLOURS 64   /* a frame's colour programs */
-#define HT_STREAM_ALIGN 64  /* a tile's stream, as the stock's (0x1000 + 0x40 x tile) */
 #define HT_TILE_W 16
 #define HT_TILE_H 16
-#define HT_MAX_TILES 16     /* region headers a transfer takes (2026-12-02) */
+#define HT_PART_TILES 16    /* region headers a transfer takes: a 17th stalls
+                               the 3D, so a frame is a transfer per 16 tiles */
+#define HT_PAGE 4096        /* an object block crossing one stalls the 3D */
+#define HT_OBJS_PER_PAGE (HT_PAGE / (HT_OBJ_DWORDS * 4))
+#define HT_BLOCK 64         /* a stream block: 7 entries, then the end or a
+                               link; an 8th entry stalls the 3D */
+#define HT_BLOCK_ENTRIES 7
+
+/* triangle i's object block, objs page aligned: none crosses a page */
+static uint32_t
+ht_obj(uint32_t objs, unsigned i)
+{
+   return objs + i / HT_OBJS_PER_PAGE * HT_PAGE + i % HT_OBJS_PER_PAGE * HT_OBJ_DWORDS * 4;
+}
+
+/* entry e of the stream at byte offset `at`, in its blocks */
+static uint32_t *
+ht_entry(uint32_t *w, uint32_t at, unsigned e)
+{
+   return w + at / 4 + e / HT_BLOCK_ENTRIES * (HT_BLOCK / 4) + e % HT_BLOCK_ENTRIES * 2;
+}
 
 /* PDS data in 8-word blocks: DS0[k] / DS1[k] of rows of DS0 DS0 DS1 DS1 */
 static uint32_t
@@ -384,16 +403,11 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       mesa_logw("sgx: a twiddled render target isn't written on this core");
       return -ENOTSUP;
    }
-   /* a 17th region header stalls the 3D: any 16 render, more never finish */
-   if (tiles > HT_MAX_TILES) {
-      mesa_logw("sgx: a %ux%u target is over %u tiles: not rendered on this core yet",
-                s->w, s->h, HT_MAX_TILES);
-      return -ENOTSUP;
-   }
 
    /* the parameter buffer: the fixed blocks, the region headers, the
-    * triangles' objects, then each tile's stream: the clear object, the
-    * tile's triangles in draw order (2 words an entry), and the end */
+    * triangles' objects (page aligned, HT_OBJS_PER_PAGE a page), then each
+    * tile's stream: the clear object, the tile's triangles in draw order (2
+    * words an entry), and the end, in 64-byte blocks linked to the next */
    uint32_t *cnt = calloc(tiles, sizeof(*cnt)), *at = calloc(tiles, sizeof(*at));
 
    if (!cnt || !at) {
@@ -407,12 +421,12 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          for (unsigned x = tri->tx0; x <= tri->tx1; x++)
             cnt[y * nx + x]++, n_entries++;
    }
-   uint32_t objs = ALIGN_POT(HT_HEADERS + tiles * 12, 16);
-   uint32_t end = ALIGN_POT(objs + h->n_tris * HT_OBJ_DWORDS * 4, HT_STREAM_ALIGN);
+   uint32_t objs = ALIGN_POT(HT_HEADERS + tiles * 12, HT_PAGE);
+   uint32_t end = objs + DIV_ROUND_UP(h->n_tris, HT_OBJS_PER_PAGE) * HT_PAGE;
 
    for (unsigned i = 0; i < tiles; i++) {
       at[i] = end;
-      end += ALIGN_POT((2 * (cnt[i] + 1) + 1) * 4, HT_STREAM_ALIGN);
+      end += DIV_ROUND_UP(cnt[i] + 1, HT_BLOCK_ENTRIES) * HT_BLOCK;
    }
    if ((e = pb_room(c, end))) {
       free(cnt), free(at);
@@ -530,8 +544,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
             k++;
          pds[2] = prims[k];
       }
-      object(w + objs / 4 + i * HT_OBJ_DWORDS, pds, tri->argb, 0x01d00200, tri->v,
-             tri->z);
+      object(w + ht_obj(objs, i) / 4, pds, tri->argb, 0x01d00200, tri->v, tri->z);
    }
    /* the streams */
    for (unsigned i = 0; i < tiles; i++) {
@@ -544,22 +557,32 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
 
       for (unsigned y = tri->ty0; y <= tri->ty1; y++)
          for (unsigned x = tri->tx0; x <= tri->tx1; x++) {
-            uint32_t *st = w + at[y * nx + x] / 4 + 2 * cnt[y * nx + x]++;
+            uint32_t *st = ht_entry(w, at[y * nx + x], cnt[y * nx + x]++);
 
             st[0] = 0x44a8ffff;
-            st[1] = (objs + i * HT_OBJ_DWORDS * 4) / 4 + 9;
+            st[1] = ht_obj(objs, i) / 4 + 9;
          }
    }
-   /* a region header per tile, row by row at 8-pixel positions, the last
-    * with b31 and b28 */
+   /* a region header per tile, row by row at 8-pixel positions; each
+    * transfer's 16 (HT_PART_TILES) end with b31 and b28 on the last */
    for (unsigned i = 0; i < tiles; i++) {
       uint32_t *r = w + HT_HEADERS / 4 + 3 * i;
+      unsigned last = (cnt[i] - 1) / HT_BLOCK_ENTRIES;
 
-      w[at[i] / 4 + 2 * cnt[i]] = 0xc0000000;
+      /* each full block's link (the pair 0x80000000, the next block's
+       * byte offset), then the end after the last entry */
+      for (unsigned b = 0; b < last; b++) {
+         w[at[i] / 4 + b * (HT_BLOCK / 4) + 14] = 0x80000000;
+         w[at[i] / 4 + b * (HT_BLOCK / 4) + 15] = at[i] + (b + 1) * HT_BLOCK;
+      }
+      w[at[i] / 4 + last * (HT_BLOCK / 4) + ((cnt[i] - 1) % HT_BLOCK_ENTRIES + 1) * 2] =
+         0xc0000000;
       r[0] = (i % nx) * (HT_TILE_W / 8) << 16 | (i / nx) * (HT_TILE_H / 8);
       r[1] = at[i];
       r[2] = 0;
    }
+   for (unsigned i = HT_PART_TILES - 1; i < tiles - 1; i += HT_PART_TILES)
+      w[HT_HEADERS / 4 + 3 * i] |= 0x90000000;
    w[HT_HEADERS / 4 + 3 * (tiles - 1)] |= 0x90000000;
    free(cnt), free(at);
    sgxws_bo_cpu_written(&h->pb[c->slot]);
@@ -570,6 +593,8 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    j->bg_block = base + HT_BG;
    j->pixel_event = pixel_event(c, base + HT_PBE, &j->pixel_event_rows);
    j->region_headers = base + HT_HEADERS;
+   j->n_parts = DIV_ROUND_UP(tiles, HT_PART_TILES);
+   j->part_stride = HT_PART_TILES * 12;
    j->last_tile_x = nx - 1;
    j->last_tile_y = ny - 1;
    j->bg_depth = h->clear_depth;

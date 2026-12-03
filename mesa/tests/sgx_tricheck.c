@@ -28,6 +28,8 @@
  *   gmix     the rectangle in red, then a blended triangle over part of it
  *   ties     triangles with edges through pixel centres: a left, a right,
  *            a top and a bottom one, and slanted ones, in both windings
+ *   many     48 small triangles in a grid, then 8 over tile 0 (more objects
+ *            than a page holds; more entries than a stream block holds)
  * The scenes run in the order named, and may repeat (a frame after a scene
  * that made the GPU reset must still be right).  By name only:
  *   tris     the triangles in SGX_TRICHECK_TRIS="x0,y0,x1,y1,x2,y2;..."
@@ -222,9 +224,10 @@ clear_to(unsigned char *want, const unsigned char c[4])
 static void
 draw_tris(const float (*t)[3][2], int n)
 {
-   float v[48][2];
+   float v[192][2];
 
-   for (int i = 0; i < n && i < 16; i++)
+   n = n < 64 ? n : 64;
+   for (int i = 0; i < n; i++)
       for (int k = 0; k < 3; k++)
          v[3 * i + k][0] = nx(t[i][k][0]), v[3 * i + k][1] = ny(t[i][k][1]);
    glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -356,7 +359,7 @@ main(int argc, char **argv)
 
    if (argc > 2)
       W = atoi(argv[1]), H = atoi(argv[2]);
-   char list[256] = "full,blit,slant,half,rect,overlap,strip,gouraud,gquad,gmix";
+   char list[256] = "full,blit,slant,half,rect,overlap,strip,ties,many,gouraud,gquad,gmix";
 
    if (argc > 3)
       snprintf(list, sizeof(list), "%s", argv[3]);
@@ -513,15 +516,39 @@ main(int argc, char **argv)
             {{50.5f, 20.5f}, {56.5f, 29.5f}, {44.5f, 29.5f}}, /* bottom edge */
          };
 
-         /* the same, 32 pixels lower, in the other winding */
+         /* the same, 30 pixels lower, in the other winding (all within 60
+          * rows: a clipped edge moves off the centres) */
          for (int i = 0; i < 4; i++)
             for (int k = 0; k < 3; k++)
-               t[4 + i][k][0] = t[i][2 - k][0], t[4 + i][k][1] = t[i][2 - k][1] + 32;
+               t[4 + i][k][0] = t[i][2 - k][0], t[4 + i][k][1] = t[i][2 - k][1] + 30;
          clear_to(want, blue);
          for (int i = 0; i < 8; i++)
             fill(want, t[i], red);
          draw_tris((const float(*)[3][2])t, 8);
          bad += check("ties", want, px);
+      }
+      if (scene("many")) {
+         float t[56][3][2];
+         int k = 0;
+
+         for (int gy = 0; gy < 6; gy++)
+            for (int gx = 0; gx < 8; gx++, k++) {
+               float x = gx * W / 8.0f, y = gy * H / 6.0f;
+
+               t[k][0][0] = x + 1, t[k][0][1] = y + 1;
+               t[k][1][0] = x + W / 8.0f - 1, t[k][1][1] = y + 1;
+               t[k][2][0] = x + 1, t[k][2][1] = y + H / 6.0f - 1;
+            }
+         for (; k < 56; k++) {
+            t[k][0][0] = 0, t[k][0][1] = 0;
+            t[k][1][0] = 16, t[k][1][1] = 0;
+            t[k][2][0] = 0, t[k][2][1] = 16;
+         }
+         clear_to(want, blue);
+         for (int i = 0; i < 56; i++)
+            fill(want, t[i], red);
+         draw_tris((const float(*)[3][2])t, 56);
+         bad += check("many", want, px);
       }
       if (scene("tris") && getenv("SGX_TRICHECK_TRIS")) {
          float t[16][3][2];
