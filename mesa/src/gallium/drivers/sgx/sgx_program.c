@@ -133,7 +133,7 @@ match_vs(struct sgx_pipe_shader *so)
 }
 
 static void
-match_fs(struct sgx_pipe_shader *so)
+match_fs(struct sgx_pipe_shader *so, bool host_tiled)
 {
    nir_intrinsic_instr *st = single_output(so->nir), *load = NULL;
    unsigned loc;
@@ -158,6 +158,29 @@ match_fs(struct sgx_pipe_shader *so)
       memcpy(so->color, k, sizeof(k));
       so->kind = SGX_SHADER_FS_CONSTANT;
       return;
+   }
+   /* a host-tiled core: a varying, all four components in order, which the
+    * draw module hands over per vertex (sgx_draw530.c) */
+   if (host_tiled) {
+      for (unsigned c = 0; c < 4; c++) {
+         unsigned comp;
+         nir_intrinsic_instr *l = source_load(st, c, &comp);
+
+         if (!l || l->intrinsic != nir_intrinsic_load_input || comp != c ||
+             nir_intrinsic_component(l) || !nir_src_is_const(l->src[0]) ||
+             nir_src_as_uint(l->src[0]) || (load && l != load))
+            break;
+         load = l;
+         if (c < 3)
+            continue;
+         so->varying_loc = nir_intrinsic_io_semantics(l).location;
+         nir_foreach_shader_in_variable (var, so->nir)
+            if (var->data.location == (int)so->varying_loc)
+               so->varying_flat = var->data.interpolation == INTERP_MODE_FLAT;
+         so->kind = SGX_SHADER_FS_VARYING;
+         return;
+      }
+      load = NULL;
    }
    for (unsigned c = 0; c < 4; c++) {
       unsigned comp;
@@ -2870,7 +2893,7 @@ sgx_create_shader_state(struct pipe_context *pctx,
    if (nir->info.stage == MESA_SHADER_VERTEX)
       match_vs(so);
    else if (nir->info.stage == MESA_SHADER_FRAGMENT)
-      match_fs(so);
+      match_fs(so, host_tiled);
 
    if ((sgx_drv_debug & SGX_DEBUG_NIR) || (!so->kind && !ctx->warned_shader)) {
       if (!so->kind)

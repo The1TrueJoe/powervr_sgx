@@ -26,6 +26,7 @@ enum sgx_shader_kind {
    SGX_SHADER_VS_POSITION, /* gl_Position = attribute 0 */
    SGX_SHADER_FS_UNIFORM,  /* gl_FragColor = a vec4 uniform */
    SGX_SHADER_FS_CONSTANT, /* gl_FragColor = a constant */
+   SGX_SHADER_FS_VARYING,  /* gl_FragColor = a vec4 varying (host-tiled only) */
 };
 
 /* a constant in secondary attributes: sa[base + slot] = constant buffer 0 float
@@ -130,6 +131,8 @@ struct sgx_pipe_shader {
    unsigned
       ubo_offset; /* FS_UNIFORM: byte offset of the vec4 in constant buffer 0 */
    float color[4]; /* FS_CONSTANT */
+   unsigned varying_loc; /* FS_VARYING: its gl_varying_slot */
+   bool varying_flat;    /* FS_VARYING: flat-shaded */
    /* COMPILED: */
    struct sgxws_prog prog;
    unsigned n_consts, const_dwords;

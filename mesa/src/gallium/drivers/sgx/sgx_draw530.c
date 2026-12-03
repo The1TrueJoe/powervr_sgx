@@ -7,14 +7,16 @@
  * Draws on a core whose frames are binned on the CPU (sgx_core.host_tiled):
  * the draw module runs the vertex shader, clips and culls, and its last stage
  * hands each triangle in window coordinates to the winsys (sgxws_ht_tri),
- * which bins it into the tiles' streams.  So far a triangle is filled with
- * one colour: the fragment shader's constant or uniform colour.
+ * which bins it into the tiles' streams.  The fragment shader's colour is
+ * a constant, a uniform, or a varying the triangle's vertices carry (Gouraud,
+ * or the provoking vertex's when flat).
  */
 
 #include "draw/draw_context.h"
 #include "draw/draw_pipe.h"
 #include "draw/draw_private.h"
 #include "nir.h"
+#include "tgsi/tgsi_from_mesa.h"
 #include "util/u_memory.h"
 #include "util/u_prim.h"
 
@@ -26,7 +28,9 @@ struct ht_stage {
    struct draw_stage base;
    struct sgx_context *ctx;
    float rgba[4];
-   int pos; /* the position output */
+   int pos;  /* the position output */
+   int col;  /* the colour's output (a varying colour), else -1 */
+   int flat; /* flat: the provoking vertex, else -1 */
    int err;
 };
 
@@ -40,15 +44,19 @@ static void
 ht_tri(struct draw_stage *s, struct prim_header *h)
 {
    struct ht_stage *st = ht_stage(s);
-   float xyz[3][3];
+   float xyz[3][3], rgba[3][4];
 
    for (int i = 0; i < 3; i++) {
       const float *p = h->v[i]->data[st->pos];
+      const float *c = st->col < 0  ? st->rgba
+                       : st->flat < 0 ? h->v[i]->data[st->col]
+                                      : h->v[st->flat]->data[st->col];
 
       xyz[i][0] = p[0], xyz[i][1] = p[1], xyz[i][2] = p[2];
+      memcpy(rgba[i], c, sizeof(rgba[i]));
    }
    if (!st->err)
-      st->err = sgxws_ht_tri(st->ctx->hw, xyz, st->rgba);
+      st->err = sgxws_ht_tri(st->ctx->hw, xyz, rgba);
 }
 
 static void
@@ -167,6 +175,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
        !(dvs = ht_vs(ctx, vs)))
       return;
    st = ctx->ht_stage;
+   st->col = st->flat = -1;
    switch (fs->kind) {
    case SGX_SHADER_FS_CONSTANT:
       memcpy(st->rgba, fs->color, sizeof(st->rgba));
@@ -179,10 +188,12 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       memcpy(st->rgba, cb + fs->ubo_offset, sizeof(st->rgba));
       break;
    }
+   case SGX_SHADER_FS_VARYING:
+      break; /* the vertex shader's output, once bound */
    default:
       if (!ctx->warned_shader) {
-         fprintf(stderr, "sgx: only a constant or uniform fragment colour is "
-                         "drawn on this core yet\n");
+         fprintf(stderr, "sgx: only a constant, uniform or varying fragment "
+                         "colour is drawn on this core yet\n");
          ctx->warned_shader = true;
       }
       return;
@@ -221,6 +232,25 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    if (sgx_draw_begin_frame(ctx)) {
       st->pos = draw_current_shader_position_output(draw);
       st->err = 0;
+      if (fs->kind == SGX_SHADER_FS_VARYING) {
+         unsigned name, index;
+         bool colour = fs->varying_loc == VARYING_SLOT_COL0 ||
+                       fs->varying_loc == VARYING_SLOT_COL1;
+
+         /* the draw module's numbering (nir_to_tgsi's): VARn is GENERIC n */
+         if (fs->varying_loc >= VARYING_SLOT_VAR0 && fs->varying_loc < VARYING_SLOT_PATCH0)
+            name = TGSI_SEMANTIC_GENERIC, index = fs->varying_loc - VARYING_SLOT_VAR0;
+         else
+            tgsi_get_gl_varying_semantic(fs->varying_loc, true, &name, &index);
+         st->col = draw_find_shader_output(draw, name, index);
+         if (fs->varying_flat || (colour && ctx->rasterizer->base.flatshade))
+            st->flat = ctx->rasterizer->base.flatshade_first ? 0 : 2;
+         if (st->col < 0) { /* not written: undefined; black */
+            static const float black[4] = {0, 0, 0, 1};
+
+            memcpy(st->rgba, black, sizeof(black));
+         }
+      }
       draw_vbo(draw, info, drawid_offset, NULL, draws, num_draws, 0);
       draw_flush(draw);
       if (st->err)

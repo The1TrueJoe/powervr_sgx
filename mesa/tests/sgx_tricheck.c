@@ -7,7 +7,9 @@
  * sgx_tricheck: GLES2 triangles into a pbuffer, every pixel read back and
  * compared with a CPU rasterization (pixel centres).  A wrong pixel next to a
  * triangle's edge is counted apart, as an edge pixel (the fill rule isn't
- * settled yet); any other wrong pixel fails.  Exit 0 when none does.
+ * settled yet); any other wrong pixel fails.  A blended (Gouraud) colour
+ * may be off by SGX_TRICHECK_TOL (default 2) a channel, and the largest
+ * difference is printed.  Exit 0 when no pixel fails.
  *
  *   sgx_tricheck [W H [SCENE[,SCENE...]]]   (default 64 64, every scene but
  *                                             tris, in this order)
@@ -20,6 +22,9 @@
  *   rect     a rectangle of two triangles
  *   overlap  the rectangle, then another over part of it
  *   strip    the rectangle as an indexed strip, from buffer objects
+ *   gouraud  blit's triangle, its vertices red, green and blue (a varying)
+ *   gquad    two triangles over the whole target, a colour per corner
+ *   gmix     the rectangle in red, then a blended triangle over part of it
  * The scenes run in the order named, and may repeat (a frame after a scene
  * that made the GPU reset must still be right).  By name only:
  *   tris     the triangles in SGX_TRICHECK_TRIS="x0,y0,x1,y1,x2,y2;..."
@@ -28,6 +33,7 @@
  */
 
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +42,14 @@
 
 static int W = 64, H = 64;
 static const char *cur; /* the scene being run */
+static int tol = 2;     /* a blended pixel's allowed difference a channel */
+static uint32_t *cov;   /* what covers each pixel (GL rows): a flat colour,
+                           or a blended triangle's id; edges are where it
+                           changes */
+static unsigned next_id = 1u << 31;
+
+#define MAX2I(a, b) ((a) > (b) ? (a) : (b))
+#define CLAMPF(v) ((v) < 0.0f ? 0.0f : (v) > 255.0f ? 255.0f : (v))
 
 static const unsigned char blue[4] = {0, 0, 255, 255}, red[4] = {255, 0, 0, 255},
                            green[4] = {0, 255, 0, 255}, grey[4] = {51, 102, 153, 255};
@@ -47,11 +61,18 @@ static const char *fs_uniform_src = "precision mediump float;\n"
                                     "void main() { gl_FragColor = c; }\n";
 static const char *fs_const_src = "precision mediump float;\n"
                                   "void main() { gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }\n";
+static const char *vs_col_src = "attribute vec2 p;\n"
+                                "attribute vec4 col;\n"
+                                "varying vec4 v;\n"
+                                "void main() { v = col; gl_Position = vec4(p, 0.0, 1.0); }\n";
+static const char *fs_varying_src = "precision mediump float;\n"
+                                    "varying vec4 v;\n"
+                                    "void main() { gl_FragColor = v; }\n";
 
 static GLuint
-program(const char *fs)
+program2(const char *vs, const char *fs)
 {
-   const char *src[2] = {vs_src, fs};
+   const char *src[2] = {vs, fs};
    GLenum type[2] = {GL_VERTEX_SHADER, GL_FRAGMENT_SHADER};
    GLuint p = glCreateProgram();
    char log[512];
@@ -71,6 +92,7 @@ program(const char *fs)
       glAttachShader(p, s);
    }
    glBindAttribLocation(p, 0, "p");
+   glBindAttribLocation(p, 1, "col");
    glLinkProgram(p);
    glGetProgramiv(p, GL_LINK_STATUS, &ok);
    if (!ok) {
@@ -78,6 +100,12 @@ program(const char *fs)
       exit(2);
    }
    return p;
+}
+
+static GLuint
+program(const char *fs)
+{
+   return program2(vs_src, fs);
 }
 
 /* pixels, y down, to NDC */
@@ -112,17 +140,49 @@ inside(const float t[3][2], float px, float py)
 static void
 fill(unsigned char *want, const float t[3][2], const unsigned char c[4])
 {
+   uint32_t id = c[0] | c[1] << 8 | c[2] << 16 | (uint32_t)c[3] << 24;
+
    for (int y = 0; y < H; y++)
       for (int x = 0; x < W; x++)
-         if (inside(t, x + 0.5f, y + 0.5f))
+         if (inside(t, x + 0.5f, y + 0.5f)) {
             memcpy(want + 4 * ((H - 1 - y) * W + x), c, 4);
+            cov[(H - 1 - y) * W + x] = id;
+         }
+}
+
+/* a triangle blending its vertices' colours (screen-space barycentrics at
+ * pixel centres) */
+static void
+fill_blend(unsigned char *want, const float t[3][2], const unsigned char c[3][4])
+{
+   float d = (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) -
+             (t[2][0] - t[0][0]) * (t[1][1] - t[0][1]);
+   uint32_t id = next_id++;
+
+   for (int y = 0; y < H; y++)
+      for (int x = 0; x < W; x++) {
+         float px = x + 0.5f, py = y + 0.5f, l[3];
+         unsigned char *w = want + 4 * ((H - 1 - y) * W + x);
+
+         if (!inside(t, px, py))
+            continue;
+         l[1] = ((px - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (py - t[0][1])) / d;
+         l[2] = ((t[1][0] - t[0][0]) * (py - t[0][1]) - (px - t[0][0]) * (t[1][1] - t[0][1])) / d;
+         l[0] = 1.0f - l[1] - l[2];
+         for (int k = 0; k < 4; k++) {
+            float v = l[0] * c[0][k] + l[1] * c[1][k] + l[2] * c[2][k];
+
+            w[k] = (unsigned char)CLAMPF(v + 0.5f);
+         }
+         cov[(H - 1 - y) * W + x] = id;
+      }
 }
 
 static void
 clear_to(unsigned char *want, const unsigned char c[4])
 {
    for (int i = 0; i < W * H; i++)
-      memcpy(want + 4 * i, c, 4);
+      memcpy(want + 4 * i, c, 4), cov[i] = 0;
    glClearColor(c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f, c[3] / 255.0f);
    glClear(GL_COLOR_BUFFER_BIT);
 }
@@ -141,30 +201,68 @@ draw_tris(const float (*t)[3][2], int n)
    glDrawArrays(GL_TRIANGLES, 0, 3 * n);
 }
 
-/* a wrong pixel is an edge pixel when a 4-neighbour is expected another colour */
+/* triangles with a colour per vertex, through the varying program */
+static void
+draw_blend(const float (*t)[3][2], const unsigned char (*c)[3][4], int n)
+{
+   float v[48][2], col[48][4];
+
+   for (int i = 0; i < n && i < 16; i++)
+      for (int k = 0; k < 3; k++) {
+         v[3 * i + k][0] = nx(t[i][k][0]), v[3 * i + k][1] = ny(t[i][k][1]);
+         for (int j = 0; j < 4; j++)
+            col[3 * i + k][j] = c[i][k][j] / 255.0f;
+      }
+   glBindBuffer(GL_ARRAY_BUFFER, 0);
+   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, v);
+   glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 0, col);
+   glEnableVertexAttribArray(0);
+   glEnableVertexAttribArray(1);
+   glDrawArrays(GL_TRIANGLES, 0, 3 * n);
+   glDisableVertexAttribArray(1);
+}
+
+/* a wrong pixel is an edge pixel when a 4-neighbour is expected covered by
+ * something else */
 static int
 on_edge(const unsigned char *want, int x, int y)
 {
    static const int d[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-   const unsigned char *w = want + 4 * (y * W + x);
 
+   (void)want;
    for (int i = 0; i < 4; i++) {
       int u = x + d[i][0], v = y + d[i][1];
 
-      if (u >= 0 && v >= 0 && u < W && v < H && memcmp(want + 4 * (v * W + u), w, 4))
+      if (u >= 0 && v >= 0 && u < W && v < H && cov[v * W + u] != cov[y * W + x])
          return 1;
    }
    return 0;
 }
 
+/* how far a pixel is from what's wanted: 0 when exact; a blended pixel
+ * within tol counts as right */
+static int
+pixel_diff(const unsigned char *p, const unsigned char *w, int i, int *max)
+{
+   int d = 0;
+
+   for (int k = 0; k < 4; k++)
+      d = MAX2I(d, abs(p[k] - w[k]));
+   if (d && cov[i] >= 1u << 31 && d <= tol) {
+      *max = MAX2I(*max, d);
+      return 0;
+   }
+   return d;
+}
+
 static int
 check(const char *name, const unsigned char *want, unsigned char *px)
 {
-   int bad = 0, edge = 0, first = -1;
+   int bad = 0, edge = 0, first = -1, max = 0;
 
    glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
    for (int i = 0; i < W * H; i++) {
-      if (!memcmp(px + 4 * i, want + 4 * i, 4))
+      if (!pixel_diff(px + 4 * i, want + 4 * i, i, &max))
          continue;
       if (on_edge(want, i % W, i / W)) {
          edge++;
@@ -176,6 +274,8 @@ check(const char *name, const unsigned char *want, unsigned char *px)
    }
    printf("%-8s %d/%d pixels right, %d edge pixels differ", name, W * H - bad - edge, W * H,
           edge);
+   if (max)
+      printf(", blended within %d", max);
    if (first >= 0)
       printf(", first wrong (%d,%d) %02x%02x%02x%02x want %02x%02x%02x%02x", first % W,
              first / W, px[4 * first], px[4 * first + 1], px[4 * first + 2],
@@ -187,7 +287,9 @@ check(const char *name, const unsigned char *want, unsigned char *px)
          for (int x = 0; x < W; x++) {
             const unsigned char *p = px + 4 * (y * W + x), *w = want + 4 * (y * W + x);
 
-            putchar(!memcmp(p, w, 4) ? '.' : on_edge(want, x, y) ? 'e' : 'x');
+            int m = 0;
+
+            putchar(!pixel_diff(p, w, y * W + x, &m) ? '.' : on_edge(want, x, y) ? 'e' : 'x');
          }
          putchar('\n');
       }
@@ -214,12 +316,12 @@ main(int argc, char **argv)
    EGLSurface surf;
    EGLContext ctx;
    unsigned char *px, *want;
-   GLuint pu, pc;
+   GLuint pu, pc, pv;
    int bad = 0;
 
    if (argc > 2)
       W = atoi(argv[1]), H = atoi(argv[2]);
-   char list[256] = "full,blit,slant,half,rect,overlap,strip";
+   char list[256] = "full,blit,slant,half,rect,overlap,strip,gouraud,gquad,gmix";
 
    if (argc > 3)
       snprintf(list, sizeof(list), "%s", argv[3]);
@@ -228,8 +330,11 @@ main(int argc, char **argv)
    setvbuf(stdout, NULL, _IONBF, 0);
    px = malloc((size_t)W * H * 4);
    want = malloc((size_t)W * H * 4);
+   cov = calloc((size_t)W * H, sizeof(*cov));
+   if (getenv("SGX_TRICHECK_TOL"))
+      tol = atoi(getenv("SGX_TRICHECK_TOL"));
    dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-   if (!px || !want || !eglInitialize(dpy, NULL, NULL) ||
+   if (!px || !want || !cov || !eglInitialize(dpy, NULL, NULL) ||
        !eglChooseConfig(dpy, cattr, &cfg, 1, &n) || !n) {
       printf("no EGL config: %#x\n", eglGetError());
       return 2;
@@ -244,6 +349,7 @@ main(int argc, char **argv)
    glViewport(0, 0, W, H);
    pu = program(fs_uniform_src);
    pc = program(fs_const_src);
+   pv = program2(vs_col_src, fs_varying_src);
    glUseProgram(pu);
    glUniform4f(glGetUniformLocation(pu, "c"), 1, 0, 0, 1);
 
@@ -323,6 +429,44 @@ main(int argc, char **argv)
          glUseProgram(pu);
          glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
          bad += check("strip", want, px);
+      }
+      if (scene("gouraud")) {
+         static const unsigned char rgb[1][3][4] = {
+            {{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}}};
+
+         clear_to(want, grey);
+         fill_blend(want, blit[0], rgb[0]);
+         glUseProgram(pv);
+         draw_blend(blit, rgb, 1);
+         glUseProgram(pu);
+         bad += check("gouraud", want, px);
+      }
+      if (scene("gquad")) { /* corners: top left red, top right green, bottom
+                             * right blue, bottom left white */
+         static const unsigned char q[2][3][4] = {
+            {{255, 0, 0, 255}, {0, 255, 0, 255}, {255, 255, 255, 255}},
+            {{0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 255, 255}}};
+
+         clear_to(want, blue);
+         fill_blend(want, full[0], q[0]), fill_blend(want, full[1], q[1]);
+         glUseProgram(pv);
+         draw_blend(full, q, 2);
+         glUseProgram(pu);
+         bad += check("gquad", want, px);
+      }
+      if (scene("gmix")) { /* a flat program and the blended one in a tile */
+         const float t[1][3][2] = {{{u0, v1}, {u1, v0}, {x0, y0}}};
+         static const unsigned char c[1][3][4] = {
+            {{255, 255, 0, 255}, {0, 255, 255, 255}, {255, 0, 255, 255}}};
+
+         clear_to(want, blue);
+         fill(want, rect[0], red), fill(want, rect[1], red);
+         fill_blend(want, t[0], c[0]);
+         draw_tris(rect, 2);
+         glUseProgram(pv);
+         draw_blend(t, c, 1);
+         glUseProgram(pu);
+         bad += check("gmix", want, px);
       }
       if (scene("tris") && getenv("SGX_TRICHECK_TRIS")) {
          float t[16][3][2];
