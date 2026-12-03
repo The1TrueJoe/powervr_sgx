@@ -429,8 +429,15 @@ static void test_sgx530_transfer(void)
 	EXPECT_EQ(submit_transfer(c530, &t), 0, "the extension with both zero");
 	e.region_headers_addr = 0x0f000400;
 	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "region headers without the flag");
-	e.flags = 2;
+	e.flags = 4;
 	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "an unknown flag");
+	e.flags = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED |
+		  DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_ITERATED;
+	EXPECT_EQ(submit_transfer(c530, &t), 0, "host tiled with iterated programs");
+	e.flags = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_ITERATED;
+	e.region_headers_addr = 0;
+	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "iterated programs without host tiling");
+	e.region_headers_addr = 0x0f000400;
 	e.flags = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED;
 	e._padding_14 = 1;
 	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "nonzero padding");

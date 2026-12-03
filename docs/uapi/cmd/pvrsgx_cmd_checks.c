@@ -62,5 +62,9 @@ int pvrsgx_check_transfer(const struct pvrsgx_cmd_transfer_all *t)
 	if (!(t->sgx530_transfer.flags & DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED) !=
 	    !t->sgx530_transfer.region_headers_addr)
 		return -EINVAL;
+	/* Iterated programs: host-tiled only. */
+	if ((t->sgx530_transfer.flags & DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_ITERATED) &&
+	    !(t->sgx530_transfer.flags & DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED))
+		return -EINVAL;
 	return 0;
 }

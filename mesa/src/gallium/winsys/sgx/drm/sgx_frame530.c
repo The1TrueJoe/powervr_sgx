@@ -553,6 +553,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       }
       object(w + ht_obj(objs, i) / 4, pds, tri->argb, 0x01d00200, tri->v, tri->z);
    }
+   memset(j->iter_parts, 0, sizeof(j->iter_parts));
    /* the streams */
    for (unsigned i = 0; i < tiles; i++) {
       w[at[i] / 4] = 0x44a8ffff;
@@ -565,6 +566,10 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       for (unsigned y = tri->ty0; y <= tri->ty1; y++)
          for (unsigned x = tri->tx0; x <= tri->tx1; x++) {
             uint32_t *st = ht_entry(w, at[y * nx + x], cnt[y * nx + x]++);
+            unsigned part = MIN2((y * nx + x) / HT_PART_TILES, 511);
+
+            if (tri->argb[1] != tri->argb[0] || tri->argb[2] != tri->argb[0])
+               j->iter_parts[part / 64] |= 1ull << (part % 64);
 
             st[0] = 0x44a8ffff;
             st[1] = ht_obj(objs, i) / 4 + 9;

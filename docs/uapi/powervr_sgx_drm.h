@@ -199,6 +199,12 @@ struct drm_powervr_sgx_dev_query_limits {
 #define DRM_POWERVR_SGX_CAP_DOUTU_OFFSET_BYTES _BITUL(1)
 
 /**
+ * DRM_POWERVR_SGX_CAP_SGX530_ITERATED - The sgx530 transfer extension takes
+ * %DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_ITERATED.
+ */
+#define DRM_POWERVR_SGX_CAP_SGX530_ITERATED _BITUL(2)
+
+/**
  * struct drm_powervr_sgx_dev_query_quirks - Hardware fixes userspace has to know
  *
  * Fetched with %DRM_POWERVR_SGX_DEV_QUERY_QUIRKS_GET. A quirk, once reported
@@ -978,7 +984,10 @@ struct drm_powervr_sgx_ext_sgx530_transfer {
 	/** @base: The common head. */
 	struct drm_powervr_sgx_ext base;
 
-	/** @flags: Bit 0: render region_headers_addr's tiles (render type 0). */
+	/**
+	 * @flags: Bit 0: render region_headers_addr's tiles (render type 0);
+	 * bit 1: they run iterated pixel programs.
+	 */
 	__u32 flags;
 
 	/** @_padding_14: Reserved. This field must be zero. */
@@ -999,6 +1008,15 @@ struct drm_powervr_sgx_ext_sgx530_transfer {
  * 31 and 28 set) and their control streams instead of the transfer's tiles.
  */
 #define DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED _BITUL(0)
+
+/*
+ * &drm_powervr_sgx_ext_sgx530_transfer.flags, with HOST_TILED: some object in
+ * the transfer's tiles runs a pixel program that iterates (a DOUTI). The ISP's
+ * passes then start at 0 rather than 15: at 15 such a task can take another
+ * task's iterated values, and at 0 flat objects that partly hide each other
+ * stall. Taken when the core reports %DRM_POWERVR_SGX_CAP_SGX530_ITERATED.
+ */
+#define DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_ITERATED _BITUL(1)
 
 /**
  * DOC: PowerVR SGX IOCTL SUBMIT_JOBS interface

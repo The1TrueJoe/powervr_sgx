@@ -212,6 +212,9 @@ struct sgxws_ctx {
       /* n_parts transfers: part k's region headers at region_headers + k *
        * part_stride */
       uint32_t region_headers, n_parts, part_stride;
+      /* the parts whose tiles run an iterated program (the last bit stands
+       * for every part from it on) */
+      uint64_t iter_parts[8];
       uint32_t last_tile_x, last_tile_y;
       float bg_depth;
       const struct sgxws_bo *pb;

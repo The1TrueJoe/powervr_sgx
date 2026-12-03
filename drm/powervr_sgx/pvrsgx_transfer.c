@@ -172,8 +172,13 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 		cmd->unk_04 = 0x300;
 		cmd->unk_0c = 0;
 		cmd->rgn_base = ht->region_headers_addr;
-		/* Pass start 15, as stock renders; at 0, partly hidden objects stall. */
-		cmd->ipfmisc = 0x000f0100;
+		/*
+		 * Pass start 15, as stock renders; at 0, partly hidden objects
+		 * stall. Tiles with iterated programs take 0: at 15 a task there
+		 * can take another task's iterated values.
+		 */
+		cmd->ipfmisc = ht->flags & DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_ITERATED ?
+			       0x00000100 : 0x000f0100;
 	}
 	cmd->size = sizeof(*cmd);
 	cmd->flags = job->transfer.dst_twiddled ? PVRSGX_TRANSFER_DST_TWIDDLED : 0;

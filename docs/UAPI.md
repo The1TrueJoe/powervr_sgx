@@ -408,7 +408,7 @@ from the start of the struct. One column per core: an address must be below
 | `ext_sgx545_ta_kick` (24 B, id 2, sgx545 sgx530) | 0x00 | head | |  |  |
 | | 0x10 | `ta_flags2` | u32 | mask `0x02c80000` | mask `0x02c80000` |
 | `ext_sgx530_transfer` (32 B, id 3, sgx530) | 0x00 | head | |  |  |
-| | 0x10 | `flags` | u32 | - | mask `0x00000001` |
+| | 0x10 | `flags` | u32 | - | mask `0x00000003` |
 | | 0x18 | `region_headers_addr` | u64 | - | address, align 16, 0 = none, 12 per tile of the tile range mapped |
 
 | core | va_bits | pds_row_bytes | max_samples | commands offered |
