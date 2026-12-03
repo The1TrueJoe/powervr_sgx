@@ -24,6 +24,7 @@
 
 #include "sgx_compiler.h"
 #include "sgx_context.h"
+#include "sgx_core.h"
 #include "sgx_csb.h"
 #include "sgx_program.h"
 #include "sgx_resource.h"
@@ -242,6 +243,12 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
    if (res->texture)
       res->use_seq = sgxws_next_seq(ctx->hw);
    return true;
+}
+
+bool
+sgx_draw_begin_frame(struct sgx_context *ctx)
+{
+   return begin_frame(ctx, false);
 }
 
 static unsigned target_mask(const struct sgx_context *ctx);
@@ -645,6 +652,12 @@ constant_data(struct sgx_context *ctx, mesa_shader_stage stage)
       return (const float *)((const uint8_t *)sgx_resource(cb->buffer)->data +
                              cb->buffer_offset);
    return NULL;
+}
+
+const void *
+sgx_draw_constants(struct sgx_context *ctx, mesa_shader_stage stage)
+{
+   return constant_data(ctx, stage);
 }
 
 /* primitives the hardware doesn't have, drawn as lists of triangles or lines
@@ -1963,6 +1976,7 @@ sgx_draw_fini(struct sgx_context *ctx)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
 
+   sgx_draw530_fini(ctx);
    if (!ctx->vcache)
       return;
    simple_mtx_lock(&screen->lock);
@@ -2713,6 +2727,10 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
            ctx->framebuffer.width, ctx->framebuffer.height);
    if (!info->instance_count || !sgx_render_condition_passes(ctx))
       return;
+   if (sgx_screen(pctx->screen)->core->host_tiled) {
+      sgx_draw530_vbo(ctx, info, drawid_offset, indirect, draws, num_draws);
+      return;
+   }
    /* Primitive restart, split on the CPU: no restart index is known in the
     * VDM draw words (docs/GL3.md), and the indices are read here anyway.
     * The split comes back here as several draws without restart. */

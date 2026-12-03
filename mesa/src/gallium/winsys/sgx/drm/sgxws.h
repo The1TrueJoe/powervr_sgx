@@ -527,6 +527,11 @@ bool sgxws_use_bo_room(const struct sgxws_ctx *c,
 int sgxws_clear(struct sgxws_ctx *c, const float rgba[4], float depth,
                 bool write_depth, unsigned wmask, int stencil);
 int sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
+/* a core that bins frames on the CPU (sgx_core.host_tiled): a triangle the
+ * driver shaded and clipped, in window coordinates (x and y in pixels from
+ * the target's top left, z 0 to 1), filled with one colour, over what the
+ * frame drew before it */
+int sgxws_ht_tri(struct sgxws_ctx *c, const float xyz[3][3], const float rgba[4]);
 /* Submit the frame; with timeout_ms, wait up to that long for its render (0
  * when done), else return once it is submitted.  A no-op when nothing is
  * recorded. */

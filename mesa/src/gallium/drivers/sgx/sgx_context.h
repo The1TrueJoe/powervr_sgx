@@ -116,8 +116,16 @@ static_assert(SGX_K_LOD + 3 * SGX_K_LOD_UNITS <= SGX_K_TBO,
  * bit 0 clear when gallium's front_ccw is set (A/B against the DDK) */
 #define SGX_SA_FRONT 5
 
+struct draw_context;
+struct draw_vertex_shader;
+struct ht_stage;
+
 struct sgx_pipe_shader {
    struct nir_shader *nir;
+   /* a host-tiled core's vertex shader (sgx_draw530.c): st's NIR, kept for
+    * the draw module, and the draw module's shader from it */
+   struct nir_shader *ht_nir;
+   struct draw_vertex_shader *ht_dvs;
    enum sgx_shader_kind kind;
    unsigned
       ubo_offset; /* FS_UNIFORM: byte offset of the vec4 in constant buffer 0 */
@@ -401,6 +409,10 @@ struct sgx_context {
 
    struct blitter_context
       *blitter; /* GPU blits: a quad through our own shaders */
+   /* a host-tiled core's draws (sgx_draw530.c): the draw module, and its
+    * last stage, ours */
+   struct draw_context *ht_draw;
+   struct ht_stage *ht_stage;
 
    /* draws from unchanged buffers, their vertices gathered and indices
     * rebased once into device memory (sgx_draw.c) */
@@ -453,6 +465,18 @@ void sgx_query_drawn(struct sgx_context *ctx, bool stored);
 bool sgx_render_condition_passes(struct sgx_context *ctx);
 void sgx_draw_init(struct sgx_context *ctx);
 void sgx_draw_fini(struct sgx_context *ctx);
+/* the frame into colour buffer 0, started or going on (screen lock held) */
+bool sgx_draw_begin_frame(struct sgx_context *ctx);
+/* a stage's constant buffer 0, or NULL */
+const void *sgx_draw_constants(struct sgx_context *ctx, mesa_shader_stage stage);
+/* a host-tiled core's draws (sgx_draw530.c) */
+void sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
+                     unsigned drawid_offset,
+                     const struct pipe_draw_indirect_info *indirect,
+                     const struct pipe_draw_start_count_bias *draws,
+                     unsigned num_draws);
+void sgx_draw530_shader_deleted(struct sgx_context *ctx, struct sgx_pipe_shader *so);
+void sgx_draw530_fini(struct sgx_context *ctx);
 void sgx_program_init(struct sgx_context *ctx);
 
 void sgx_stats_report(struct sgx_context *ctx);
