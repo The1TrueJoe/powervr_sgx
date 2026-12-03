@@ -47,6 +47,21 @@ The winsys now handles both, for a host-tiled core only:
   replaced by a later submit, the frame and that context's later frames go again, oldest
   first, up to twice. Each frame redraws its target whole, so redoing one is safe.
 
+A frame that goes again is submitted as it was the first time. It carries the same cache
+ranges, which are saved with it, because the first submit clears the buffers' CPU-dirty
+marks. Its shared buffers (dma-buf) wait on the fences they hold now, and they get the new
+job's fence. A saved frame is dropped when its context is destroyed or its target is freed.
+The saving and its walks run on a host-tiled core only, so the SGX545 path doesn't change.
+The board tests use pbuffers, so the shared-buffer part isn't board-tested yet. It's the
+same code as the first submit's.
+
+Re-run with these changes:
+- **Forced resets, 3 runs** (pre-#171 setting, `full,rect,full,blit,half,full,slant,full,half,full`):
+  every frame after rect is right in all 3 runs. Rect itself went again and came out right in
+  run 1, and gave up after its tries in runs 2 and 3. No oops or warnings.
+- **#171, all scenes x 20:** 20 of 20, 4 timeouts, 7 frames redone, 0 that couldn't go
+  again. clearcheck PASS.
+
 | run | before | after |
 |---|---|---|
 | pre-#171 setting, rect then 8 frames | the frame after rect wrong, 3 of 3 | every frame after rect right; rect itself (always stalls) gives up after its tries |

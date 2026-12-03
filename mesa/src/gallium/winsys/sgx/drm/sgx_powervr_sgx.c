@@ -92,6 +92,14 @@ struct cached_bo {
 /* the uAPI this backend speaks: the driver's DRM major version */
 #define PSGX_UAPI_MAJOR 1
 
+struct psgx_bo;
+
+/* a shared buffer a job uses (dma-buf fences) */
+struct shared_use {
+   struct psgx_bo *bo;
+   bool write;
+};
+
 struct psgx_dev {
    struct sgxws_dev base;
    int fd;
@@ -125,7 +133,10 @@ struct psgx_dev {
       uint32_t gen;  /* the context it went to (psgx_ctx.gen) */
       struct drm_powervr_sgx_cmd_transfer xfer;
       struct drm_powervr_sgx_ext_sgx530_transfer ext;
-      struct psgx_bo *target;
+      struct drm_powervr_sgx_cache_range ranges[4];
+      unsigned n_ranges, n_sh;
+      struct shared_use sh[2];
+      struct psgx_bo *target, *pb; /* a free of either drops the entry */
    } ht_saved[8];
    unsigned ht_next;
 };
@@ -649,6 +660,18 @@ psgx_bo_free(struct sgxws_dev *d, struct sgxws_bo *bo)
       simple_mtx_unlock(&dd->lock);
       return;
    }
+   /* a host-tiled frame kept to go again after a reset (ht_resubmit) that
+    * uses it: nothing to redo */
+   for (unsigned i = 0; dd->base.core->host_tiled && i < ARRAY_SIZE(dd->ht_saved);
+        i++) {
+      struct ht_saved *sv = &dd->ht_saved[i];
+      bool uses = sv->target == impl || sv->pb == impl;
+
+      for (unsigned k = 0; k < sv->n_sh; k++)
+         uses |= sv->sh[k].bo == impl;
+      if (uses)
+         *sv = (struct ht_saved){0};
+   }
    if (impl->dmabuf_fd >= 0) {
       for (unsigned i = 0; i < dd->n_imports; i++) {
          if (dd->imports[i] == impl) {
@@ -937,11 +960,13 @@ psgx_ctx_fini(struct sgxws_ctx *c)
    struct psgx_dev *dd = ddev(c->dev);
    struct psgx_ctx *k = c->k;
 
-   simple_mtx_lock(&dd->lock);
-   for (unsigned i = 0; i < ARRAY_SIZE(dd->ht_saved); i++)
-      if (dd->ht_saved[i].c == c)
-         dd->ht_saved[i] = (struct ht_saved){0};
-   simple_mtx_unlock(&dd->lock);
+   if (dd->base.core->host_tiled) {
+      simple_mtx_lock(&dd->lock);
+      for (unsigned i = 0; i < ARRAY_SIZE(dd->ht_saved); i++)
+         if (dd->ht_saved[i].c == c)
+            dd->ht_saved[i] = (struct ht_saved){0};
+      simple_mtx_unlock(&dd->lock);
+   }
    struct drm_powervr_sgx_ioctl_destroy_context_args a = {.handle = k->handle};
    int e = xioctl(ddev(c->dev)->fd, DRM_IOCTL_POWERVR_SGX_DESTROY_CONTEXT, &a);
 
@@ -994,11 +1019,6 @@ psgx_rt_fini(struct sgxws_ctx *c, struct sgxws_rt *rt)
 
 /* ------------------------------------------------------------------ submission
  */
-
-struct shared_use {
-   struct psgx_bo *bo;
-   bool write;
-};
 
 static void
 add_shared(struct shared_use *sh, unsigned *n, const struct sgxws_bo *bo,
@@ -1217,9 +1237,13 @@ psgx_kick_transfer(struct sgxws_ctx *c, uint32_t seq)
       shared_signal(dd, sh, n_sh);
       *sv = (struct ht_saved){
          .point = point, .c = c, .slot = seq % c->slots, .gen = k->gen, .xfer = xfer,
-         .ext = ext,
+         .ext = ext, .n_ranges = MIN2(n_ranges, ARRAY_SIZE(sv->ranges)),
+         .n_sh = MIN2(n_sh, ARRAY_SIZE(sv->sh)),
          .target = c->target.bo && c->target.bo->impl ? dbo(c->target.bo) : NULL,
+         .pb = j->pb && j->pb->impl ? dbo(j->pb) : NULL,
       };
+      memcpy(sv->ranges, ranges, sv->n_ranges * sizeof(ranges[0]));
+      memcpy(sv->sh, sh, sv->n_sh * sizeof(sh[0]));
    }
    simple_mtx_unlock(&dd->lock);
 
@@ -1263,17 +1287,20 @@ ht_resubmit(struct psgx_dev *dd, uint64_t point)
       for (unsigned i = 0; i < ARRAY_SIZE(dd->ht_saved); i++) {
          struct ht_saved *sv = &dd->ht_saved[i];
          uint64_t np = dd->point + 1;
-         struct drm_powervr_sgx_sync_op op = {
+         struct drm_powervr_sgx_sync_op ops[3] = {{
             .handle = dd->timeline,
             .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_TIMELINE_SYNCOBJ |
                      DRM_POWERVR_SGX_SYNC_OP_FLAG_SIGNAL,
             .value = np,
-         };
+         }};
+         unsigned n_ops = 1;
          struct drm_powervr_sgx_job job = {
             .type = DRM_POWERVR_SGX_JOB_TYPE_TRANSFER,
             .context_handle = k->handle,
             .cmd = (uintptr_t)&sv->xfer,
-            .sync_ops = {.stride = sizeof(op), .count = 1, .array = (uintptr_t)&op},
+            .cache_ranges = {.stride = sizeof(sv->ranges[0]),
+                             .count = sv->n_ranges,
+                             .array = (uintptr_t)sv->ranges},
          };
          struct drm_powervr_sgx_ioctl_submit_jobs_args sj = {
             .jobs = {.stride = sizeof(job), .count = 1, .array = (uintptr_t)&job},
@@ -1282,6 +1309,22 @@ ht_resubmit(struct psgx_dev *dd, uint64_t point)
          if (sv->point != p || sv->c != c)
             continue;
          sv->gen = k->gen;
+         /* as the first submit: its shared buffers' fences */
+         if (sv->n_sh) {
+            if (shared_wait(dd, sv->sh, sv->n_sh))
+               ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
+                  .handle = dd->in_sync,
+                  .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ |
+                           DRM_POWERVR_SGX_SYNC_OP_FLAG_WAIT,
+               };
+            ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
+               .handle = dd->out_sync,
+               .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ |
+                        DRM_POWERVR_SGX_SYNC_OP_FLAG_SIGNAL,
+            };
+         }
+         job.sync_ops = (struct drm_powervr_sgx_obj_array){
+            .stride = sizeof(ops[0]), .count = n_ops, .array = (uintptr_t)ops};
          sv->xfer.head.extensions = (uintptr_t)&sv->ext;
          dd->point = np;
          if (xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_SUBMIT_JOBS, &sj)) {
@@ -1289,6 +1332,7 @@ ht_resubmit(struct psgx_dev *dd, uint64_t point)
             mesa_loge("sgx: a frame lost to the reset couldn't go again");
             continue;
          }
+         shared_signal(dd, sv->sh, sv->n_sh);
          mesa_logw("sgx: a frame lost to the reset went again");
          sv->point = np;
          k->point[sv->slot] = np;
