@@ -30,6 +30,7 @@
  *            a top and a bottom one, and slanted ones, in both windings
  *   many     48 small triangles in a grid, then 8 over tile 0 (more objects
  *            than a page holds; more entries than a stream block holds)
+ *            (SGX_TRICHECK_MANY=1: the grid only, 2: the 8 only)
  * The scenes run in the order named, and may repeat (a frame after a scene
  * that made the GPU reset must still be right).  By name only:
  *   tris     the triangles in SGX_TRICHECK_TRIS="x0,y0,x1,y1,x2,y2;..."
@@ -544,10 +545,14 @@ main(int argc, char **argv)
             t[k][1][0] = 16, t[k][1][1] = 0;
             t[k][2][0] = 0, t[k][2][1] = 16;
          }
+         /* SGX_TRICHECK_MANY: 1 the grid only, 2 the stack only */
+         int m = getenv("SGX_TRICHECK_MANY") ? atoi(getenv("SGX_TRICHECK_MANY")) : 0;
+         int i0 = m == 2 ? 48 : 0, i1 = m == 1 ? 48 : 56;
+
          clear_to(want, blue);
-         for (int i = 0; i < 56; i++)
+         for (int i = i0; i < i1; i++)
             fill(want, t[i], red);
-         draw_tris((const float(*)[3][2])t, 56);
+         draw_tris((const float(*)[3][2])t + i0, i1 - i0);
          bad += check("many", want, px);
       }
       if (scene("tris") && getenv("SGX_TRICHECK_TRIS")) {
