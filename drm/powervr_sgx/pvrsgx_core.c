@@ -129,8 +129,12 @@ static const struct pvrsgx_core_regs sgx530_regs = {
 static const struct pvrsgx_core_init_reg sgx530_init_regs[] = {
 	{ SGX_CR_EVENT_HOST_ENABLE, SGX_CR_EVENT_STATUS_SW_EVENT },
 	{ SGX_CR_EVENT_HOST_ENABLE2, 0 },
-	/* Unnamed; without it the PDS fetches nothing. */
-	{ 0xa74, 0x208200 },
+	/*
+	 * DMS_CTRL: 32 vertex and EDM tasks, 63 pixel tasks. Without it the PDS
+	 * fetches nothing; at 32 pixel tasks, frames whose objects hide part of
+	 * each other stall (docs/log 2026-12-03-0600).
+	 */
+	{ 0xa74, 0x2083f0 },
 };
 
 /*
