@@ -5,9 +5,10 @@
 
 /*
  * sgx_tricheck: GLES2 triangles into a pbuffer, every pixel read back and
- * compared with a CPU rasterization (pixel centres).  A wrong pixel next to a
- * triangle's edge is counted apart, as an edge pixel (the fill rule isn't
- * settled yet); any other wrong pixel fails.  A blended (Gouraud) colour
+ * compared with a CPU rasterization: pixel centres, vertices at 1/16 pixel,
+ * and a centre exactly on an edge drawn by the top-left rule (y down), as
+ * the SGX530 does.  A wrong pixel next to a triangle's edge is counted
+ * apart, as an edge pixel; it fails too.  A blended (Gouraud) colour
  * may be off by SGX_TRICHECK_TOL (default 2) a channel, and the largest
  * difference is printed.  Exit 0 when no pixel fails.
  *
@@ -25,11 +26,15 @@
  *   gouraud  blit's triangle, its vertices red, green and blue (a varying)
  *   gquad    two triangles over the whole target, a colour per corner
  *   gmix     the rectangle in red, then a blended triangle over part of it
+ *   ties     triangles with edges through pixel centres: a left, a right,
+ *            a top and a bottom one, and slanted ones, in both windings
  * The scenes run in the order named, and may repeat (a frame after a scene
  * that made the GPU reset must still be right).  By name only:
  *   tris     the triangles in SGX_TRICHECK_TRIS="x0,y0,x1,y1,x2,y2;..."
  *            (pixels, y down), red over blue, in order
- * SGX_TRICHECK_MAP=1 prints a map of the wrong pixels.
+ * SGX_TRICHECK_MAP=1 prints a map of the wrong pixels.  SGX_TRICHECK_RULE
+ * sets what a centre on an edge is: 0 inside, 1 the top-left rule (the
+ * default), 2 outside.
  */
 
 #include <math.h>
@@ -121,25 +126,49 @@ ny(float y)
    return 1.0f - 2.0f * y / H;
 }
 
+/* a pixel centre exactly on an edge (SGX_TRICHECK_RULE): 0 inside, 1 the
+ * top-left rule (y down: on a top or a left edge), 2 outside */
+static int rule = 1;
+
 /* is (px, py) inside the triangle (pixels, y down, either winding) */
 static int
 inside(const float t[3][2], float px, float py)
 {
-   int pos = 0, neg = 0;
+   float area = (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) -
+                (t[2][0] - t[0][0]) * (t[1][1] - t[0][1]);
+   int o[3] = {0, area > 0 ? 1 : 2, area > 0 ? 2 : 1}; /* clockwise on screen */
 
+   if (area == 0)
+      return 0;
    for (int i = 0; i < 3; i++) {
-      const float *a = t[i], *b = t[(i + 1) % 3];
-      float e = (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0]);
+      const float *a = t[o[i]], *b = t[o[(i + 1) % 3]];
+      float dx = b[0] - a[0], dy = b[1] - a[1];
+      float e = dx * (py - a[1]) - dy * (px - a[0]);
 
-      pos |= e > 0, neg |= e < 0;
+      if (e < 0)
+         return 0;
+      if (e == 0 && (rule == 2 || (rule == 1 && !((dy == 0 && dx > 0) || dy < 0))))
+         return 0;
    }
-   return !(pos && neg);
+   return 1;
+}
+
+/* a vertex as the GPU takes it: 1/16 pixel */
+static void
+snap(float d[3][2], const float t[3][2])
+{
+   for (int i = 0; i < 3; i++)
+      for (int k = 0; k < 2; k++)
+         d[i][k] = roundf(t[i][k] * 16.0f) / 16.0f;
 }
 
 /* the expected image, in GL's rows (bottom first) as glReadPixels returns them */
 static void
-fill(unsigned char *want, const float t[3][2], const unsigned char c[4])
+fill(unsigned char *want, const float t0[3][2], const unsigned char c[4])
 {
+   float t[3][2];
+
+   snap(t, t0);
    uint32_t id = c[0] | c[1] << 8 | c[2] << 16 | (uint32_t)c[3] << 24;
 
    for (int y = 0; y < H; y++)
@@ -153,8 +182,11 @@ fill(unsigned char *want, const float t[3][2], const unsigned char c[4])
 /* a triangle blending its vertices' colours (screen-space barycentrics at
  * pixel centres) */
 static void
-fill_blend(unsigned char *want, const float t[3][2], const unsigned char c[3][4])
+fill_blend(unsigned char *want, const float t0[3][2], const unsigned char c[3][4])
 {
+   float t[3][2];
+
+   snap(t, t0);
    float d = (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) -
              (t[2][0] - t[0][0]) * (t[1][1] - t[0][1]);
    uint32_t id = next_id++;
@@ -264,13 +296,12 @@ check(const char *name, const unsigned char *want, unsigned char *px)
    for (int i = 0; i < W * H; i++) {
       if (!pixel_diff(px + 4 * i, want + 4 * i, i, &max))
          continue;
-      if (on_edge(want, i % W, i / W)) {
+      if (first < 0)
+         first = i;
+      if (on_edge(want, i % W, i / W))
          edge++;
-      } else {
-         if (first < 0)
-            first = i;
+      else
          bad++;
-      }
    }
    printf("%-8s %d/%d pixels right, %d edge pixels differ", name, W * H - bad - edge, W * H,
           edge);
@@ -281,20 +312,24 @@ check(const char *name, const unsigned char *want, unsigned char *px)
              first / W, px[4 * first], px[4 * first + 1], px[4 * first + 2],
              px[4 * first + 3], want[4 * first], want[4 * first + 1], want[4 * first + 2],
              want[4 * first + 3]);
-   printf(", GL error %#x: %s\n", glGetError(), bad ? "FAIL" : "ok");
+   printf(", GL error %#x: %s\n", glGetError(), bad || edge ? "FAIL" : "ok");
    if ((bad || edge) && getenv("SGX_TRICHECK_MAP")) {
-      for (int y = H - 1; y >= 0; y--) { /* top row first: . right, e edge, x wrong */
+      for (int y = H - 1; y >= 0; y--) { /* top row first: . right, x wrong */
          for (int x = 0; x < W; x++) {
             const unsigned char *p = px + 4 * (y * W + x), *w = want + 4 * (y * W + x);
 
             int m = 0;
 
-            putchar(!pixel_diff(p, w, y * W + x, &m) ? '.' : on_edge(want, x, y) ? 'e' : 'x');
+            /* an edge pixel: + drawn where nothing was wanted, - not drawn */
+            putchar(!pixel_diff(p, w, y * W + x, &m) ? '.'
+                    : !on_edge(want, x, y)           ? 'x'
+                    : cov[y * W + x]                 ? '-'
+                                                     : '+');
          }
          putchar('\n');
       }
    }
-   return bad;
+   return bad + edge;
 }
 
 static int
@@ -331,6 +366,8 @@ main(int argc, char **argv)
    px = malloc((size_t)W * H * 4);
    want = malloc((size_t)W * H * 4);
    cov = calloc((size_t)W * H, sizeof(*cov));
+   if (getenv("SGX_TRICHECK_RULE"))
+      rule = atoi(getenv("SGX_TRICHECK_RULE"));
    if (getenv("SGX_TRICHECK_TOL"))
       tol = atoi(getenv("SGX_TRICHECK_TOL"));
    dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
@@ -467,6 +504,24 @@ main(int argc, char **argv)
          draw_blend(t, c, 1);
          glUseProgram(pu);
          bad += check("gmix", want, px);
+      }
+      if (scene("ties")) { /* edges through pixel centres (x.5, y.5) */
+         float t[8][3][2] = {
+            {{4.5f, 2.5f}, {4.5f, 14.5f}, {14.5f, 8.5f}},     /* left edge */
+            {{18.5f, 8.5f}, {27.5f, 2.5f}, {27.5f, 14.5f}},   /* right edge */
+            {{34.5f, 18.5f}, {46.5f, 18.5f}, {40.5f, 28.5f}}, /* top edge */
+            {{50.5f, 20.5f}, {56.5f, 29.5f}, {44.5f, 29.5f}}, /* bottom edge */
+         };
+
+         /* the same, 32 pixels lower, in the other winding */
+         for (int i = 0; i < 4; i++)
+            for (int k = 0; k < 3; k++)
+               t[4 + i][k][0] = t[i][2 - k][0], t[4 + i][k][1] = t[i][2 - k][1] + 32;
+         clear_to(want, blue);
+         for (int i = 0; i < 8; i++)
+            fill(want, t[i], red);
+         draw_tris((const float(*)[3][2])t, 8);
+         bad += check("ties", want, px);
       }
       if (scene("tris") && getenv("SGX_TRICHECK_TRIS")) {
          float t[16][3][2];
