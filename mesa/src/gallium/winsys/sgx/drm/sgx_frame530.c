@@ -46,6 +46,11 @@
 #define HT_BLOCK 64         /* a stream block: 7 entries, then the end or a
                                link; an 8th entry stalls the 3D */
 #define HT_BLOCK_ENTRIES 7
+/* an object's PDS control word, but its pixel size (b0-6): PDSTASK 16
+ * (b25-29).  At 8, an object whose vertical edge is at x = 8 (mod 16) and
+ * hides part of an earlier one in its tile stalls the 3D; at 16 none
+ * does, over 16 nothing renders (2026-12-03). */
+#define HT_OBJ_CTL 0x20030000u
 
 /* triangle i's object block, objs page aligned: none crosses a page */
 static uint32_t
@@ -491,7 +496,8 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       prims[n_colours++] = pds_state(c, prim_va, prim_rows);
    }
 
-   /* PDS secondary, control (PDSTASK 8, pixel size 1), primary */
+   /* PDS secondary, control (PDSTASK 8, pixel size 1: the background
+    * block's; objects take HT_OBJ_CTL), primary */
    const uint32_t clear_pds[3] = {pds_state(c, sec_va, sec_rows), 0x10030001, prims[0]};
 
    base = h->pb[c->slot].va;
@@ -528,15 +534,16 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       const uint32_t vtx[3] = {(0x4000 + 32 * s->w) << 16 | 0x4000,
                                0x40000000 | (0x4000 + 32 * s->h), 0x40004000};
       const float z[3] = {h->clear_depth, h->clear_depth, h->clear_depth};
+      const uint32_t pds[3] = {clear_pds[0], HT_OBJ_CTL | 1, clear_pds[2]};
 
-      object(w + HT_CLEAR / 4, clear_pds, colour, 0x01d00200, vtx, z);
+      object(w + HT_CLEAR / 4, pds, colour, 0x01d00200, vtx, z);
    }
    /* the triangles, each with its colour's program; an iterated one takes
     * two primary attributes a pixel (one never ends the render) */
    for (unsigned i = 0; i < h->n_tris; i++) {
       const struct ht_tri *tri = &h->tris[i];
       bool iter = tri->argb[1] != tri->argb[0] || tri->argb[2] != tri->argb[0];
-      uint32_t pds[3] = {clear_pds[0], iter ? 0x10030002 : clear_pds[1], iter_prim};
+      uint32_t pds[3] = {clear_pds[0], HT_OBJ_CTL | (iter ? 2 : 1), iter_prim};
       unsigned k = 0;
 
       if (!iter) {
