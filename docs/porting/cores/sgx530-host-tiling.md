@@ -34,6 +34,8 @@ own pixel program over the background object, and the render completes
   (2w,0) and (0,2h), as the stock driver draws it). With the background object visible beside
   another object, the 3D stalls. Render targets are linear: the PBE ignores the side word's
   twiddled bit (C, [log](../../log/entries/2026-12-03-0300-sgx530-mesa-triangles.md)).
+- **`DMS_CTRL` pixel tasks 63** (b4-9; the init script's 32 stall frames whose objects hide
+  part of each other, C, [log](../../log/entries/2026-12-03-0600-sgx530-pixel-task-limit.md)).
 - **PDS programs 64-byte aligned.** At 16 bytes past a 64-byte boundary, an 8-word-layout
   program stalls the frame after a few tiles (C, the same log).
 - **Control streams**, one per tile. Each entry is two words: an object word (`0x44a8ffff`
