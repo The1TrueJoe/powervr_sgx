@@ -752,7 +752,6 @@ feeds_int_conv(nir_def *d, unsigned depth)
    return false;
 }
 
-
 static bool
 demote_op(nir_op op)
 {

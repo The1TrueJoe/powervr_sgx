@@ -2604,7 +2604,7 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
       if (clash) {
          unsigned t = new_vreg(c, 4);
          for (unsigned k = 0; k < 4; k++)
-            d[k] = vref(t, base + k);
+            d[k] = vref(t, k);
       }
       for (unsigned k = 0; k < 4; k++) {
          if (!(wmask & (1u << k)))
