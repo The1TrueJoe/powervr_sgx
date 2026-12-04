@@ -164,7 +164,7 @@ Formats wider than 32 bits, and more than one draw buffer, need either:
 |---|---|---|---|---|
 | GLSL 1.30 | integer ALU, bitwise, int↔float conversion exist | gl3-compiler's work | ISA.md "What a backend would use beyond GLSL ES 1.0" (encoder; hardware for the bitwise ops, hwt_p7) | medium (compiler) |
 | 8 draw buffers (MRT), `EXT_draw_buffers2` | unknown how; **listed** (ICD: 8) | H1; fallback a 3D pass per target. Mesa accepts 4. `EXT_draw_buffers2` (per-target blend and mask) is free once MRT works: blend and mask are shader code per output | see "The pixel path" | medium |
-| float textures, RGBA32F / RGBA16F / R32F … (`ARB_texture_float`) | one F32 one-channel sampler format, 0x12, unfiltered | done (`SGX_DEBUG=glsl130`): RG32F / RGBA32F are F32 planes as RGBA32UI; R16F / RG16F / RGBA16F, R11G11B10F, RGB9E5 and RGB10_A2 converted to F32 planes on upload (`sgx_tex_f32_conv`), back on readback; LINEAR at one level by four taps in the shader (`lower_srgb_filter`, `OES_texture_half_float_linear`). A 2D one of power-of-two levels is a twiddled chain of planes sampled through 0x0c, NEAREST, so its levels are sampled (`sgx_tex_word_chain`, "Status"); others are strided F32, one level: a mipmapped NPOT or cube one samples its base level | `mesa/tests/sgx_es3fmt.c` on Clover Trail; TEX.md §15 (0x12 unfiltered) | done (glsl130), mips open |
+| float textures, RGBA32F / RGBA16F / R32F … (`ARB_texture_float`) | one F32 one-channel sampler format, 0x12, unfiltered | done (`SGX_DEBUG=glsl130`): RG32F / RGBA32F are F32 planes as RGBA32UI; R16F / RG16F / RGBA16F, R11G11B10F, RGB9E5 and RGB10_A2 converted to F32 planes on upload (`sgx_tex_f32_conv`), back on readback; LINEAR at one level by four taps in the shader (`lower_srgb_filter`, `OES_texture_half_float_linear`). A 2D one of power-of-two levels is a twiddled chain of planes sampled through 0x0c, NEAREST, so its levels are sampled (`sgx_tex_word_chain`, "Status"), and a cube one is six faces of such chains a plane (#187, TEX.md §8); others are strided F32, one level: a mipmapped NPOT one samples its base level | `mesa/tests/sgx_es3fmt.c` on Clover Trail; TEX.md §15 (0x12 unfiltered) | done (glsl130), mips open |
 | float render targets (`ARB_color_buffer_float`) | unknown PBE codes | 32-bit formats by shader packing (above); wider ones need H1. Clamping control is shader work | STATE.md §4 PBE words (o0 raw); listed | medium (≤ 32 bit: high) |
 | half-float vertex attributes (`ARB_half_float_vertex`) | — | the driver gathers vertices on the CPU (`sgx_draw.c`) and converts | hardware, open driver (the gather) | high |
 | integer textures (`EXT_texture_integer`) | no integer sampler format known | 8-bit: sample the unorm format (0x0d, 0x1a, 0x1b) NEAREST and scale by 255 in the shader; 32-bit one-channel: 0x12 if it returns the stored bits unchanged (**H2**); wider, or as a general path: `texelFetch` through `ld` from the texel's address. Integer textures are never filtered, so NEAREST is all GL asks | TEX.md §1 (formats), §15 (0x12); ISA.md `ld` (capture); the ICD doesn't list the extension | medium |
@@ -264,6 +264,25 @@ style), unless it says capture. In order of how much each unblocks:
 - **H4, a store from a vertex program.** A vertex program `st`s its outputs to
   a driver buffer at `index × stride` (index from in0 via DOUTA). Read the
   buffer. Unblocks transform feedback.
+  **Done** (Clover Trail tablet, SGX545, 2026-11-18, `tools/isa/hwt_h4.py`
+  through `sgx_hwt`'s `vs` lines): a vertex program's `st.a.d` to a
+  register address (`ima32 r1, index, #16, BUF`) lands exact for all 60
+  vertices of 20 triangles, with no write past the last slot and nothing in
+  dmesg; the same program without the stores leaves the buffer zero. The
+  stores are visible to the CPU after the frame's flush with no extra fence.
+  Used by transform feedback (SGX_DEBUG=xfb, `mesa/tests/sgx_xfb.c`): with
+  `SGX_DEBUG=glsl130,ubo,xfb` Mesa computes ES 3.0 itself, no override.
+  Varying packing, which st turns on with the extension, changes nothing in
+  dEQP-GLES2.functional.shaders (10196/3/53 with and without xfb; the 3
+  fail on dev too).
+  On a CE5300 board (2026-12-04, dev 04bec68b with `xfb`): dEQP-GLES3
+  `transform_feedback` and `rasterizer_discard` (1,371 cases, with
+  `glsl130,ubo,vtf,tex3d,xfb`) 849 pass, 189 fail, 333 not supported; the
+  fails are captures whose varyings don't fit the ten sets (with `bigvary`
+  they fail to link instead: 849 / 9 / 513). piglit `ext_transform_feedback`
+  141 pass, 4 fail. Open: a primitive past the room left in a buffer is
+  neither captured nor drawn (GL draws it; piglit's `*-bufferrange`), and
+  the copy of the capture into the buffer waits for the GPU.
 - **H5, occlusion queries.** No counter is known. A DDK desktop-GL capture
   of `glBeginQuery(GL_SAMPLES_PASSED)` would show it, but that DDK needs X
   (it's GLX only). Otherwise, look for a counter in the render details'
@@ -581,8 +600,20 @@ Runs 4 and 5 (the second CE5300 board, 2026-11-12; `docs/log/entries/2026-11-12-
     RGB32 (stored RGBA32) and RGBA32, signed and unsigned; none pass →
     fail. A single level of each already passed `texture.format.sized.2d`.
     Still failing there: 16-bit integer formats (no driver format: st has
-    no fallback for R16UI), cubes of the 32-bit ones (not offered), NPOT
-    mipmaps;
+    no fallback for R16UI), NPOT mipmaps; cubes of the 32-bit ones since
+    #187, below;
+  - **cube maps** (2026-12-04, #187): R32, RG32 and RGBA32 cubes, integer
+    and float, the half floats among them, are six faces of word chains a
+    plane, sampled through 0x0c with the face and level the sampler's
+    (TEX.md §8); the compiler's plane reads take a cube's direction as it is
+    (`tex_r32x2` / `x4`), and LINEAR on a float cube is four taps in the
+    shader (`lower_srgb_filter`). With the ES 3.0 switch (#64) and transform
+    feedback merged in for the run: dEQP-GLES2 `texture.*` (807 cases) 21
+    fail → pass, the half-float cubes of #187 and none other, none pass →
+    fail; dEQP-GLES3, the 1,137 cube cases of `texture.*` and
+    `texture_functions`, 417 → 535 pass (`format.sized.cube`,
+    `filtering.cube.formats`, `units.*.only_cube`, cube `texture_functions`
+    of float samplers, `specification` of the float cubes), none pass → fail;
   - rendered: RGBA8UI, RG8UI, R8UI (the word's B, G, R, A bytes, PBE format
     1), R32UI (format 0), RG32UI and RGBA32UI a pass a channel into their
     planes (a later pass tests depth EQUAL, writes no depth or stencil, stencil

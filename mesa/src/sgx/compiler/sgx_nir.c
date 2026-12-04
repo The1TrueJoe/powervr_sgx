@@ -2363,9 +2363,10 @@ txf_to_txl_instr(nir_builder *b, nir_tex_instr *tex, void *data)
 }
 
 /* a texel of a tex_r32x4 / tex_r32x2 unit: N planes, each an R32 texture
- * of the texel's size, channel c in plane c. One read per plane at the
- * read's own coordinate and LOD, tagged with its plane
- * (sgx_sample_info.plane); the driver points each at its plane */
+ * (or cube map) of the texel's size, channel c in plane c. One read per
+ * plane at the read's own coordinate and LOD, a cube's face chosen by the
+ * sampler as for any cube, tagged with its plane (sgx_sample_info.plane);
+ * the driver points each at its plane */
 static bool
 r32_instr(nir_builder *b, nir_tex_instr *tex, void *data)
 {
@@ -2373,7 +2374,6 @@ r32_instr(nir_builder *b, nir_tex_instr *tex, void *data)
    unsigned u = tex->texture_index;
    if (!o || u >= 32 || nir_tex_instr_is_query(tex) ||
        (tex->backend_flags & SGX_TEX_PLANAR) ||
-       tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE ||
        tex->sampler_dim == GLSL_SAMPLER_DIM_BUF ||
        tex->sampler_dim == GLSL_SAMPLER_DIM_MS ||
        (tex->op != nir_texop_tex && tex->op != nir_texop_txb &&

@@ -2,237 +2,143 @@
 // SPDX-License-Identifier: MIT
 // Read from README.md's "What works" and "Games" tables, so the two never disagree.
 import Base from '../layouts/Base.astro';
-import Meter from '../components/Meter.astro';
-import { GITHUB, LEVELS, gamesTable, gpuTable, inlineMd, plainMd, withBase } from '../lib/repo';
+import PageHead from '../components/PageHead.astro';
+import Mark from '../components/Mark.astro';
+import { GITHUB, gamesTable, gpuTable, inlineMd, plainMd, withBase, type Level } from '../lib/repo';
 
 const gpus = gpuTable();
 const games = gamesTable();
-const features = [
-	{ what: 'OpenGL 2.1 (GLSL 1.20)', state: 'Supported', note: 'Desktop GL through GLX and EGL, in 64-bit and 32-bit programs.' },
-	{ what: 'OpenGL ES 2.0', state: 'Supported', note: 'dEQP-GLES2: 16,587 tests pass, with no GPU hangs.' },
-	{ what: 'EGL, GBM, GLX, DRI3', state: 'Supported', note: 'Xorg’s modesetting driver with glamor runs on the GPU.' },
-	{ what: 'GPU recovery', state: 'Supported', note: 'A program that hangs the GPU is reset; the desktop keeps running.' },
-	{ what: 'Occlusion queries, conditional rendering', state: 'Supported', note: 'Since 0.2.4. SGX_DEBUG=noocclusion turns them off.' },
-	{ what: 'Wayland compositors', state: 'Untested', note: 'Same needs as Xorg with glamor; should work, not tested yet.' },
-	{ what: 'OpenGL ES 3.0', state: 'In progress', note: 'Feature by feature, behind SGX_DEBUG switches until they pass on hardware.' },
-	{ what: 'OpenGL 3.1', state: 'In progress', note: 'After ES 3.0. Buffer textures, GLSL 1.40 and float color buffers have started.' },
-	{ what: 'OpenGL 3.2', state: 'Not planned', note: 'No hardware path for geometry shaders is known.' },
-	{ what: 'H.264 decoding (Cedarview)', state: 'In progress', note: 'MSVDX through VA-API, as source; not in the packages yet.' },
+const features: { what: string; level: Level; state: string; note: string }[] = [
+	{ what: 'OpenGL 2.1 (GLSL 1.20)', level: 4, state: 'supported', note: 'Desktop GL through GLX and EGL, in 64-bit and 32-bit programs.' },
+	{ what: 'OpenGL ES 2.0', level: 4, state: 'supported', note: 'dEQP-GLES2: 16,587 tests pass, with no GPU hangs.' },
+	{ what: 'EGL, GBM, GLX, DRI3', level: 4, state: 'supported', note: 'Xorg’s modesetting driver with glamor runs on the GPU.' },
+	{ what: 'GPU recovery', level: 4, state: 'supported', note: 'A program that hangs the GPU is reset; the desktop keeps running.' },
+	{ what: 'Occlusion queries, conditional rendering', level: 4, state: 'supported', note: 'Since 0.2.4. SGX_DEBUG=noocclusion turns them off.' },
+	{ what: 'Wayland compositors', level: 1, state: 'untested', note: 'Same needs as Xorg with glamor; should work, not tested yet.' },
+	{ what: 'OpenGL ES 3.0', level: 2, state: 'in progress', note: 'Feature by feature, behind SGX_DEBUG switches until they pass on hardware.' },
+	{ what: 'OpenGL 3.1', level: 2, state: 'in progress', note: 'After ES 3.0. Buffer textures, GLSL 1.40 and float color buffers have started.' },
+	{ what: 'OpenGL 3.2', level: 1, state: 'not planned', note: 'No hardware path for geometry shaders is known.' },
+	{ what: 'H.264 decoding (Cedarview)', level: 2, state: 'in progress', note: 'MSVDX through VA-API, as source; not in the packages yet.' },
 ];
-const chip = (s: string) => (s === 'Supported' ? 'l4' : s === 'In progress' ? 'l2' : 'l1');
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 ---
 
 <Base title="Status" description="Which PowerVR SGX GPUs and machines the open driver supports, which OpenGL versions work, and how games run." active="status">
-	<section class="wrap head">
-		<h1 class="display">What runs,<br /><span class="soft">and how well.</span></h1>
-		<p class="lede">
+	<PageHead title="Compatibility">
+		<p>
 			The GPUs, the APIs and the games, as tested on real hardware. Something missing or wrong?
 			Open a <a href={`${GITHUB}/issues/new?template=bug.yml`} rel="noopener">bug report</a> or post your results
 			in <a href={`${GITHUB}/discussions/categories/show-and-tell`} rel="noopener">Show and tell</a>.
 		</p>
-	</section>
+	</PageHead>
 
-	<section class="section wrap" aria-labelledby="gpus">
-		<div class="section-head">
-			<div>
-				<p class="eyebrow">gpus</p>
-				<h2 class="h2" id="gpus">Cores and machines.</h2>
-			</div>
-			<p class="legend caption">
-				{([1, 2, 3, 4] as const).map((l) => <span class:list={['status-chip', `l${l}`]}>{LEVELS[l]}</span>)}
-			</p>
-		</div>
-		<div class="gpu-table" data-inview>
-			{
-				gpus.map((g, i) => (
-					<div class="gpu-row">
-						<div class="gpu-name pixel">{plainMd(g.gpu)}</div>
-						<div class="gpu-hw" set:html={inlineMd(g.hardware)} />
-						<div class="gpu-meter">
-							<Meter level={g.level} delay={i * 80} />
-							<span class:list={['status-chip', `l${g.level}`]}>{g.label}</span>
-						</div>
-						<div class="gpu-note" set:html={inlineMd(g.note || g.status)} />
-					</div>
-				))
-			}
-		</div>
-	</section>
+	<div class="wrap">
+		<p class="small legend">
+			<Mark level={4} /> <Mark level={3} /> <Mark level={2} label="bring-up or in progress" /> <Mark level={1} label="wanted, untested or not planned" />
+		</p>
 
-	<section class="section wrap" aria-labelledby="apis">
-		<div class="section-head">
-			<div>
-				<p class="eyebrow">on the sgx545</p>
-				<h2 class="h2" id="apis">APIs and features.</h2>
+		<section class="section" aria-labelledby="gpus">
+			<div class="section-head">
+				<h2 class="h2" id="gpus"><span class="sec">1</span>GPU cores</h2>
+				<a class="more" href={withBase('/docs/porting/')}>Port another core</a>
 			</div>
-			<a class="text-link" href={withBase('/docs/gl3/')}>the road to GL 3 <span class="arrow">→</span></a>
-		</div>
-		<table class="table">
-			<thead><tr><th>Feature</th><th>State</th><th>Notes</th></tr></thead>
-			<tbody>
-				{
-					features.map((f) => (
-						<tr>
-							<td>{f.what}</td>
-							<td><span class:list={['status-chip', chip(f.state)]}>{f.state}</span></td>
-							<td>{f.note}</td>
-						</tr>
-					))
-				}
-			</tbody>
-		</table>
-	</section>
+			<div class="table-scroll">
+				<table class="sheet-table">
+					<thead><tr><th>Core</th><th>Platforms</th><th>Status</th><th>Notes</th></tr></thead>
+					<tbody>
+						{
+							gpus.map((g) => (
+								<tr>
+									<td class="key mono">{plainMd(g.gpu)}</td>
+									<td set:html={inlineMd(g.hardware)} />
+									<td><Mark level={g.level} /></td>
+									<td set:html={inlineMd(cap(g.note || ''))} />
+								</tr>
+							))
+						}
+					</tbody>
+				</table>
+			</div>
+		</section>
 
-	<section class="section wrap" aria-labelledby="games">
-		<div class="section-head">
-			<div>
-				<p class="eyebrow">games</p>
-				<h2 class="h2" id="games">On Atom N2600 netbooks.</h2>
-				<p class="caption">Testers’ numbers. Your netbook may differ a little.</p>
+		<section class="section" aria-labelledby="apis">
+			<div class="section-head">
+				<h2 class="h2" id="apis"><span class="sec">2</span>APIs and features on the SGX545</h2>
+				<a class="more" href={withBase('/docs/gl3/')}>The road to OpenGL 3</a>
 			</div>
-		</div>
-		<table class="table games">
-			<thead><tr><th>Game</th><th>Result</th></tr></thead>
-			<tbody>
-				{
-					games.map((g) => (
-						<tr>
-							<td set:html={inlineMd(g.game)} />
-							<td set:html={inlineMd(g.result)} />
-						</tr>
-					))
-				}
-			</tbody>
-		</table>
-	</section>
+			<div class="table-scroll">
+				<table class="sheet-table">
+					<thead><tr><th>Feature</th><th>Status</th><th>Notes</th></tr></thead>
+					<tbody>
+						{
+							features.map((f) => (
+								<tr>
+									<td class="key">{f.what}</td>
+									<td><Mark level={f.level} label={f.state} /></td>
+									<td>{f.note}</td>
+								</tr>
+							))
+						}
+					</tbody>
+				</table>
+			</div>
+		</section>
+
+		<section class="section" aria-labelledby="games">
+			<div class="section-head">
+				<h2 class="h2" id="games"><span class="sec">3</span>Games on Atom N2600 netbooks</h2>
+				<p class="small">Testers’ numbers. Your netbook may differ a little.</p>
+			</div>
+			<div class="table-scroll">
+				<table class="sheet-table">
+					<thead><tr><th>Game</th><th>Result</th></tr></thead>
+					<tbody>
+						{
+							games.map((g) => (
+								<tr>
+									<td class="key" set:html={inlineMd(g.game)} />
+									<td set:html={inlineMd(g.result)} />
+								</tr>
+							))
+						}
+					</tbody>
+				</table>
+			</div>
+		</section>
+	</div>
 </Base>
 
 <style>
-	.head {
-		padding-top: clamp(48px, 7vw, 92px);
-	}
-	.lede {
-		max-width: 620px;
-		margin: 26px 0 0;
-		font-size: 18px;
-		color: var(--muted);
-	}
-	.lede a {
-		color: var(--text);
-		text-decoration-color: var(--violet);
-		text-underline-offset: 4px;
-	}
 	.legend {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 10px 18px;
+		gap: 8px 22px;
+		margin: 22px 0 0;
+	}
+	.section-head .small {
 		margin: 0;
 	}
-	.gpu-table {
-		border-top: 1px solid var(--line);
+	.sheet-table td.key {
+		width: 30%;
 	}
-	.gpu-row {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 220px;
-		grid-template-areas: 'name hw meter' 'name note meter';
-		gap: 6px 28px;
-		padding: 24px 0;
-		border-bottom: 1px solid var(--line);
-	}
-	.gpu-name {
-		grid-area: name;
-		font-size: 20px;
-	}
-	.gpu-hw {
-		grid-area: hw;
-		color: var(--text);
-		font-size: 15.5px;
-	}
-	.gpu-note {
-		grid-area: note;
-		font: 400 12.5px/1.6 var(--mono);
-		color: var(--dim);
-	}
-	.gpu-note :global(a),
-	.gpu-hw :global(a) {
-		color: inherit;
-		text-decoration-color: var(--violet);
-		text-underline-offset: 3px;
-	}
-	.gpu-meter {
-		grid-area: meter;
-		display: flex;
-		flex-direction: column;
-		gap: 10px;
-	}
-	.table {
-		width: 100%;
-		border-collapse: collapse;
-		font-size: 15px;
-	}
-	.table th {
-		text-align: left;
-		font: 500 10.5px var(--mono);
-		letter-spacing: 0.12em;
-		text-transform: uppercase;
-		color: var(--dim);
-		padding: 0 16px 12px 0;
-		border-bottom: 1px solid var(--line-strong);
-	}
-	.table td {
-		padding: 16px 16px 16px 0;
-		border-bottom: 1px solid var(--line);
-		vertical-align: top;
-		color: var(--muted);
-		line-height: 1.55;
-	}
-	.table td:first-child {
-		color: var(--text);
-		font-weight: 560;
-		width: 32%;
-	}
-	.table td :global(a) {
-		color: var(--text);
-		text-decoration-color: var(--violet);
-		text-underline-offset: 3px;
-	}
-	.table td :global(code) {
-		font: 400 0.88em var(--mono);
-	}
-	.table tbody tr {
-		transition: background 140ms;
-	}
-	.table tbody tr:hover {
-		background: var(--panel);
-	}
-	@media (max-width: 860px) {
-		.gpu-row {
-			grid-template-columns: 1fr;
-			grid-template-areas: 'name' 'hw' 'meter' 'note';
-			gap: 10px;
-		}
-		.gpu-meter {
-			margin: 6px 0;
-		}
-	}
-	@media (max-width: 600px) {
-		.table thead {
+	@media (max-width: 640px) {
+		.sheet-table thead {
 			display: none;
 		}
-		.table,
-		.table tbody,
-		.table tr,
-		.table td {
+		.sheet-table,
+		.sheet-table tbody,
+		.sheet-table tr,
+		.sheet-table td {
 			display: block;
 			width: auto !important;
 		}
-		.table tr {
-			padding: 14px 0;
-			border-bottom: 1px solid var(--line);
+		.sheet-table tr {
+			padding: 10px 0;
+			border-top: 1px solid var(--rule);
 		}
-		.table td {
-			border: 0;
-			padding: 2px 0;
+		.sheet-table td {
+			border: 0 !important;
+			padding: 3px 14px;
 		}
 	}
 </style>

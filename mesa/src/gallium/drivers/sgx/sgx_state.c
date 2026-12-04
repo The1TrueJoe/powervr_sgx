@@ -569,7 +569,8 @@ sgx_texture_barrier(struct pipe_context *pctx, unsigned flags)
  * 0.  An engine that culls what passes fewer than some number of samples
  * (Red Eclipse's oqfrags, 8) then draws what it can see.  Without a kernel
  * context nothing is stored, and a query with a draw counts as visible.
- * The other queries return 0.
+ * Transform feedback's queries count on the CPU (xfb_draw), from begin to
+ * end; the others return 0.
  */
 #define SGX_QUERY_SLOTS 4096
 
@@ -583,6 +584,8 @@ struct sgx_query {
    /* exact: its draws store to its slot; drawn: a draw was recorded since
     * its begin; stored: one of them stores */
    bool exact, pending, drawn, stored;
+   /* transform feedback's primitive counts at begin [0] and end [1] */
+   uint64_t written[2], generated[2];
 };
 
 static bool
@@ -615,6 +618,18 @@ sgx_destroy_query(struct pipe_context *pctx, struct pipe_query *q)
    FREE(q);
 }
 
+static void
+query_snap(struct pipe_context *pctx, struct pipe_query *pq, unsigned end)
+{
+   struct sgx_context *ctx = sgx_context(pctx);
+   struct sgx_query *q = (struct sgx_query *)pq;
+
+   q->written[end] = ctx->xfb_prims_written;
+   q->generated[end] = ctx->xfb_prims_generated;
+   if (!end)
+      q->written[1] = q->written[0], q->generated[1] = q->generated[0];
+}
+
 /*
  * Waits for a frame that stores query results.  The frame being recorded is
  * flushed only when seq is its own: an app reads last frame's queries while
@@ -642,6 +657,7 @@ sgx_begin_query(struct pipe_context *pctx, struct pipe_query *pq)
    struct sgx_screen *screen = sgx_screen(pctx->screen);
    struct sgx_query *q = (struct sgx_query *)pq;
 
+   query_snap(pctx, pq, 0);
    if (!occlusion(q->type))
       return true;
    q->samples = 0;
@@ -681,6 +697,7 @@ sgx_end_query(struct pipe_context *pctx, struct pipe_query *q)
 {
    struct sgx_context *ctx = sgx_context(pctx);
 
+   query_snap(pctx, q, 1);
    if (ctx->occlusion == (struct sgx_query *)q)
       ctx->occlusion = NULL;
    return true;
@@ -712,6 +729,33 @@ sgx_query_drawn(struct sgx_context *ctx, bool stored)
    sgxws_use_bo(ctx->hw, &ctx->query_bo, true);
 }
 
+/* a transform feedback query's result, from its CPU counts */
+static void
+xfb_query_result(const struct sgx_query *q, union pipe_query_result *result)
+{
+   uint64_t written = q->written[1] - q->written[0],
+            generated = q->generated[1] - q->generated[0];
+
+   switch (q->type) {
+   case PIPE_QUERY_PRIMITIVES_EMITTED:
+      result->u64 = written;
+      break;
+   case PIPE_QUERY_PRIMITIVES_GENERATED:
+      result->u64 = generated;
+      break;
+   case PIPE_QUERY_SO_STATISTICS:
+      result->so_statistics.num_primitives_written = written;
+      result->so_statistics.primitives_storage_needed = generated;
+      break;
+   case PIPE_QUERY_SO_OVERFLOW_PREDICATE:
+   case PIPE_QUERY_SO_OVERFLOW_ANY_PREDICATE:
+      result->b = generated > written;
+      break;
+   default:
+      break;
+   }
+}
+
 /* a query's result: false when it isn't in (wait: never; flush: its frame,
  * if still recorded, is flushed so it will be) */
 static bool
@@ -721,8 +765,10 @@ query_result(struct sgx_context *ctx, struct sgx_query *q, bool wait,
    bool visible;
 
    memset(result, 0, sizeof(*result));
-   if (!occlusion(q->type))
+   if (!occlusion(q->type)) {
+      xfb_query_result(q, result);
       return true;
+   }
    if (!q->exact) {
       visible = q->drawn;
    } else if (!q->pending) {
@@ -1393,6 +1439,54 @@ sgx_blit(struct pipe_context *pctx, const struct pipe_blit_info *info)
            util_format_short_name(info->dst.format));
 }
 
+static struct pipe_stream_output_target *
+sgx_create_so_target(struct pipe_context *pctx, struct pipe_resource *res,
+                     unsigned offset, unsigned size)
+{
+   struct sgx_so_target *t = CALLOC_STRUCT(sgx_so_target);
+
+   if (!t)
+      return NULL;
+   pipe_reference_init(&t->base.reference, 1);
+   pipe_resource_reference(&t->base.buffer, res);
+   t->base.context = pctx;
+   t->base.buffer_offset = offset;
+   t->base.buffer_size = size;
+   return &t->base;
+}
+
+static void
+sgx_so_target_destroy(struct pipe_context *pctx,
+                      struct pipe_stream_output_target *t)
+{
+   struct sgx_so_target *so = sgx_so_target(t);
+
+   if (sgxws_bo_valid(&so->bo)) {
+      sgx_finish(sgx_context(pctx));
+      sgxws_bo_free(sgx_screen(pctx->screen)->dev, &so->bo);
+   }
+   pipe_resource_reference(&t->buffer, NULL);
+   FREE(t);
+}
+
+/* offsets[i] == -1: append where the buffer's last capture stopped */
+static void
+sgx_set_so_targets(struct pipe_context *pctx, unsigned n,
+                   struct pipe_stream_output_target **targets,
+                   const unsigned *offsets, enum mesa_prim prim)
+{
+   struct sgx_context *ctx = sgx_context(pctx);
+
+   for (unsigned i = 0; i < PIPE_MAX_SO_BUFFERS; i++) {
+      struct pipe_stream_output_target *t = i < n ? targets[i] : NULL;
+
+      if (t && offsets[i] != (unsigned)-1)
+         sgx_so_target(t)->written = offsets[i];
+      pipe_so_target_reference(&ctx->so_targets[i], t);
+   }
+   ctx->num_so_targets = n;
+}
+
 void
 sgx_state_init(struct sgx_context *ctx)
 {
@@ -1411,6 +1505,9 @@ sgx_state_init(struct sgx_context *ctx)
    p->bind_vertex_elements_state = sgx_bind_vertex_elements;
    p->delete_vertex_elements_state = sgx_delete_state;
    p->set_vertex_buffers = sgx_set_vertex_buffers;
+   p->create_stream_output_target = sgx_create_so_target;
+   p->stream_output_target_destroy = sgx_so_target_destroy;
+   p->set_stream_output_targets = sgx_set_so_targets;
    p->set_constant_buffer = sgx_set_constant_buffer;
    p->set_framebuffer_state = sgx_set_framebuffer_state;
    p->set_viewport_states = sgx_set_viewport_states;

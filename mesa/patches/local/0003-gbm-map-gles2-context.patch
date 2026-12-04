@@ -1,0 +1,32 @@
+gbm: map a buffer through a GLES2 context when there is no desktop GL (not for upstream yet)
+
+gbm_dri_bo_map() creates a desktop GL context to map with, and maps
+through it unchecked. A driver with only GLES (the SGX530) gets NULL and
+the map dereferences it. Fall back to a GLES2 2.0 context, and fail the map if
+there is none.
+
+--- a/src/gbm/backends/dri/gbm_dri.c	2026-12-04 05:01:51
++++ b/src/gbm/backends/dri/gbm_dri.c	2026-12-04 05:02:02
+@@ -1061,9 +1061,20 @@
+                                              __DRI_API_OPENGL,
+                                              NULL, NULL, 0, NULL,
+                                              &error, NULL, true);
+-   }
+-   assert(dri->context);
++      /* a driver without desktop GL: any context maps a buffer */
++      if (!dri->context) {
++         static const uint32_t es2[] = {__DRI_CTX_ATTRIB_MAJOR_VERSION, 2,
++                                        __DRI_CTX_ATTRIB_MINOR_VERSION, 0};
++
++         dri->context = driCreateContextAttribs(dri->screen,
++                                                __DRI_API_GLES2,
++                                                NULL, NULL, 2, es2,
++                                                &error, NULL, true);
++      }
++   }
+    mtx_unlock(&dri->mutex);
++   if (!dri->context)
++      return NULL;
+ 
+    /* GBM flags and DRI flags are the same, so just pass them on */
+    return dri2_map_image(dri->context, bo->image, x, y,
