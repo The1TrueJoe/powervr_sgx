@@ -49,8 +49,10 @@
 /* an object's PDS control word, but its pixel size (b0-6): PDSTASK 16
  * (b25-29).  At 8, an object whose vertical edge is at x = 8 (mod 16) and
  * hides part of an earlier one in its tile stalls the 3D; at 16 none
- * does, over 16 nothing renders (2026-12-03). */
-#define HT_OBJ_CTL 0x20030000u
+ * does, over 16 nothing renders (2026-12-03).  b15, as on the stock
+ * driver's triangles: without it on every object, the clear's included, a
+ * tile where objects split 4x4 blocks stalls the 3D (2026-12-04). */
+#define HT_OBJ_CTL 0x20038000u
 
 /* triangle i's object block, objs page aligned: none crosses a page */
 static uint32_t
