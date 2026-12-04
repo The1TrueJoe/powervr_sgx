@@ -6,14 +6,15 @@
 # pbuffers through EGL_PLATFORM_SURFACELESS_MESA (mesa/patches/0003 lets it
 # find pvrsrvkm's primary node).
 #
-#   mesa/tests/deqp/build-deqp.sh [x86_64|i386]    (after mesa/build.sh for that arch)
+#   mesa/tests/deqp/build-deqp.sh [x86_64|i386|armhf]    (after mesa/build.sh for that arch)
 #
 # DEQP_MODULES picks the dEQP modules (default gles2; "gles2 gles3" adds
 # deqp-gles3, its data and mustpass/gles3-main.txt).
 #
 # x86_64 (the default) is ours; i386 is for the DDK (the DDK is an i386
 # client): it links against our i386 Mesa only for the sonames, and
-# run-deqp.sh runs it on the DDK's libraries.
+# run-deqp.sh runs it on the DDK's libraries.  armhf is the SGX530 board's
+# (musl, Cortex-A8): deqp-gles2-armhf alone, run without deqp-runner.
 #
 # Sources and build live in $DEQP_WORK (default ~/.cache/sgx545/deqp: a few
 # GB, kept out of the repo and out of /tmp); the result is $DEQP_WORK/out:
@@ -35,7 +36,8 @@ CI=$B/mesa-$MESA_VERSION/.gitlab-ci
 case $ARCH in
 x86_64) TARGET=x86_64-linux-gnu.2.36; CPU=x86_64; SUFFIX= ;;
 i386) TARGET=x86-linux-gnu.2.17; CPU=i686; SUFFIX=-i386 ;;    # the DDK's root, as the probe
-*) echo "build-deqp.sh: x86_64 or i386" >&2; exit 2 ;;
+armhf) TARGET="arm-linux-musleabihf -mcpu=cortex_a8"; CPU=armv7; SUFFIX=-armhf ;;
+*) echo "build-deqp.sh: x86_64, i386 or armhf" >&2; exit 2 ;;
 esac
 
 # what Mesa's CI uses (build-deqp.sh, build-deqp-runner.sh)
