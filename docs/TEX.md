@@ -586,6 +586,21 @@ of LINEAR samples a 0x1800 buffer (six 0x400 faces, level 0 only), the same
 cube with NEAREST_MIPMAP_NEAREST a 0x3000 one. The driver keeps a copy of
 the level-0 faces for that case (`res->cube0`; **hardware, open driver**).
 
+**Cube maps of the 32-bit word formats** (**hardware, open driver**: a
+CE5300 board, rev 1014, 2026-12-04; issue #187). R32, RG32 and RGBA32
+words (the integer formats, R32F to RGBA32F, and the half floats and packed
+floats stored as F32 planes) are a plane a channel, each plane laid out as
+an RGBA8 cube is (six faces of chains, the 0x800 alignment above),
+`sgx_tex_plane_stride` from one plane to the next; the level-0 copy keeps
+the same plane stride. A plane is sampled as T1 0x0c, which returns the
+word unchanged, layout 2, NEAREST: the sampler picks the face and the level.
+LINEAR on a float cube is four NEAREST taps in the shader on the face GL
+picks, each turned back into a direction (a tap past the edge reads the
+face beside it). `mesa/tests/sgx_cubeplanes`: every texel of every face
+and level of 8, 16 and 64 texel cubes in RGBA16F, RGB16F, LA16F, RGBA32F
+and L32F, mipmapped and through the level-0 copy, and a magnified half-float
+face with LINEAR against a bilinear filter: all right.
+
 **NPOT faces** (**capture**). The DDK samples a 12×12, 15×15 or 20×20 cube
 as one linear face (T1 layout 3, a buffer of one face's bytes at the 8-texel
 pitch) and fails every NPOT cube test in dEQP-GLES2 (**hardware**); layout 2
