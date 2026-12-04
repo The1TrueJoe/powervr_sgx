@@ -27,8 +27,8 @@ enum sgx_shader_kind {
    SGX_SHADER_FS_UNIFORM,  /* gl_FragColor = a vec4 uniform */
    SGX_SHADER_FS_CONSTANT, /* gl_FragColor = a constant */
    SGX_SHADER_FS_VARYING,  /* gl_FragColor = a vec4 varying (host-tiled only) */
-   SGX_SHADER_FS_TEXTURE,  /* gl_FragColor = texture2D(s, a varying's xy)
-                              (host-tiled only) */
+   SGX_SHADER_FS_TEXTURE,  /* gl_FragColor = texture2D(s, a varying's xy),
+                              or that times a vec4 varying (host-tiled only) */
 };
 
 /* a constant in secondary attributes: sa[base + slot] = constant buffer 0 float
@@ -141,6 +141,7 @@ struct sgx_pipe_shader {
    unsigned varying_loc; /* FS_VARYING: its gl_varying_slot */
    bool varying_flat;    /* FS_VARYING: flat-shaded */
    unsigned tex_unit;    /* FS_TEXTURE: the sampler; varying_loc the coordinates */
+   int tex_colour_loc;   /* FS_TEXTURE: the varying the texel is multiplied by, or -1 */
    /* COMPILED: */
    struct sgxws_prog prog;
    unsigned n_consts, const_dwords;

@@ -34,6 +34,7 @@ struct ht_stage {
    int col;  /* the colour's output (a varying colour), else -1 */
    int flat; /* flat: the provoking vertex, else -1 */
    bool textured; /* col is the texture coordinates' output */
+   int tcol;      /* textured: the colour's output it's multiplied by, else -1 */
    struct sgxws_ht_tex tex;
    int err;
 };
@@ -61,9 +62,12 @@ ht_tri(struct draw_stage *s, struct prim_header *h)
 
          xyz[i][0] = p[0], xyz[i][1] = p[1], xyz[i][2] = p[2];
          uv[i][0] = t[0], uv[i][1] = t[1];
+         if (st->tcol >= 0)
+            memcpy(rgba[i], h->v[i]->data[st->tcol], sizeof(rgba[i]));
       }
       if (!st->err)
-         st->err = sgxws_ht_tri_tex(st->ctx->hw, xyz, uv, &st->tex);
+         st->err = sgxws_ht_tri_tex(st->ctx->hw, xyz, uv, &st->tex,
+                                    st->tcol >= 0 ? (const float(*)[4])rgba : NULL);
       return;
    }
    for (int i = 0; i < 3; i++) {
@@ -210,6 +214,20 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    return t->t1_format != 0;
 }
 
+/* a varying's output in the draw module's numbering (nir_to_tgsi's: VARn is
+ * GENERIC n), or -1 */
+static int
+find_output(struct draw_context *draw, unsigned loc)
+{
+   unsigned name, index;
+
+   if (loc >= VARYING_SLOT_VAR0 && loc < VARYING_SLOT_PATCH0)
+      name = TGSI_SEMANTIC_GENERIC, index = loc - VARYING_SLOT_VAR0;
+   else
+      tgsi_get_gl_varying_semantic(loc, true, &name, &index);
+   return draw_find_shader_output(draw, name, index);
+}
+
 void
 sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
                 unsigned drawid_offset, const struct pipe_draw_indirect_info *indirect,
@@ -301,16 +319,14 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
             sgxws_use_bo(ctx->hw, &tex->bo, false);
       }
       if (fs->kind == SGX_SHADER_FS_VARYING || st->textured) {
-         unsigned name, index;
          bool colour = fs->varying_loc == VARYING_SLOT_COL0 ||
                        fs->varying_loc == VARYING_SLOT_COL1;
 
-         /* the draw module's numbering (nir_to_tgsi's): VARn is GENERIC n */
-         if (fs->varying_loc >= VARYING_SLOT_VAR0 && fs->varying_loc < VARYING_SLOT_PATCH0)
-            name = TGSI_SEMANTIC_GENERIC, index = fs->varying_loc - VARYING_SLOT_VAR0;
-         else
-            tgsi_get_gl_varying_semantic(fs->varying_loc, true, &name, &index);
-         st->col = draw_find_shader_output(draw, name, index);
+         st->col = find_output(draw, fs->varying_loc);
+         /* (a colour the texel is multiplied by that isn't written: white) */
+         st->tcol = st->textured && fs->tex_colour_loc >= 0
+                       ? find_output(draw, fs->tex_colour_loc)
+                       : -1;
          if (fs->varying_flat || (colour && ctx->rasterizer->base.flatshade))
             st->flat = ctx->rasterizer->base.flatshade_first ? 0 : 2;
          if (st->col < 0) { /* not written: undefined; black */

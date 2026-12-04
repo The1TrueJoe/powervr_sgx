@@ -539,9 +539,10 @@ struct sgxws_ht_tex {
    uint8_t t1_format;
    bool twiddled, linear;
 };
-/* the same, its pixels the texture sampled at (u, v) per vertex */
+/* the same, its pixels the texture sampled at (u, v) per vertex, times the
+ * colour per vertex (blended) when rgba isn't NULL */
 int sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyz[3][3], const float uv[3][2],
-                     const struct sgxws_ht_tex *tex);
+                     const struct sgxws_ht_tex *tex, const float rgba[3][4]);
 /* Submit the frame; with timeout_ms, wait up to that long for its render (0
  * when done), else return once it is submitted.  A no-op when nothing is
  * recorded. */

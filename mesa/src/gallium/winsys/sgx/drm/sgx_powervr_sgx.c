@@ -1321,8 +1321,10 @@ ht_resubmit(struct psgx_dev *dd, uint64_t point)
    struct ht_saved *first = NULL;
    uint64_t again = 0;
 
+   /* (an unused entry is zeroes: a wait for point 0, nothing submitted,
+    * mustn't find one) */
    for (unsigned i = 0; i < ARRAY_SIZE(dd->ht_saved); i++)
-      if (dd->ht_saved[i].point == point)
+      if (dd->ht_saved[i].c && dd->ht_saved[i].point == point)
          first = &dd->ht_saved[i];
    if (!first || dd->lost)
       return 0;
