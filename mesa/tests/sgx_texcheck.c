@@ -9,6 +9,8 @@
  * A pixel centre exactly on a texel edge may take the texel on either side
  * (counted apart, as ties); SGX_TEXCHECK_TOL widens that to centres within
  * that many texels of an edge (the coordinates' interpolated precision).
+ * SGX_TEXCHECK_MOD=1: the texel times a colour every vertex carries
+ * (0.5, 0.75, 1.0, 1.0), kmscube's form (each byte within 1).
  * The texture's texels are each a different colour.  Exit 0 when every pixel
  * is right.
  *
@@ -27,12 +29,32 @@
 
 static const char *vs_src = "attribute vec2 pos;\n"
                             "attribute vec2 tc;\n"
+                            "attribute vec4 col;\n"
                             "varying vec2 v;\n"
-                            "void main() { v = tc; gl_Position = vec4(pos, 0.0, 1.0); }\n";
+                            "varying vec4 c;\n"
+                            "void main() { v = tc; c = col; gl_Position = vec4(pos, 0.0, 1.0); }\n";
+static const char *fs_mod_src = "precision mediump float;\n"
+                                "uniform sampler2D s;\n"
+                                "varying vec2 v;\n"
+                                "varying vec4 c;\n"
+                                "void main() { gl_FragColor = c * texture2D(s, v); }\n";
 static const char *fs_src = "precision mediump float;\n"
                             "uniform sampler2D s;\n"
                             "varying vec2 v;\n"
                             "void main() { gl_FragColor = texture2D(s, v); }\n";
+
+/* the pixel g is texel t (times colour k, each byte within 1) */
+static bool
+same(const unsigned char *g, const unsigned char *t, const GLfloat *k)
+{
+   for (int i = 0; i < 4; i++) {
+      int want = k ? (int)(t[i] * k[i] + 0.5f) : t[i];
+
+      if (abs(g[i] - want) > (k ? 1 : 0))
+         return false;
+   }
+   return true;
+}
 
 static GLuint
 shader(GLenum type, const char *src)
@@ -63,6 +85,8 @@ main(int argc, char **argv)
    EGLint n = 0;
    unsigned char *tex = malloc((size_t)TW * TH * 4), *px = malloc((size_t)W * H * 4);
    int bad = 0, ties = 0, first = -1;
+   const int mod = getenv("SGX_TEXCHECK_MOD") ? atoi(getenv("SGX_TEXCHECK_MOD")) : 0;
+   static const GLfloat colour[4] = {0.5f, 0.75f, 1.0f, 1.0f};
    double tol = getenv("SGX_TEXCHECK_TOL") ? atof(getenv("SGX_TEXCHECK_TOL")) : 0;
 
    if (!eglInitialize(dpy, NULL, NULL) || !eglChooseConfig(dpy, cattr, &cfg, 1, &n) || !n)
@@ -97,9 +121,10 @@ main(int argc, char **argv)
 
    GLuint p = glCreateProgram();
    glAttachShader(p, shader(GL_VERTEX_SHADER, vs_src));
-   glAttachShader(p, shader(GL_FRAGMENT_SHADER, fs_src));
+   glAttachShader(p, shader(GL_FRAGMENT_SHADER, mod ? fs_mod_src : fs_src));
    glBindAttribLocation(p, 0, "pos");
    glBindAttribLocation(p, 1, "tc");
+   glBindAttribLocation(p, 2, "col");
    glLinkProgram(p);
    glUseProgram(p);
    glUniform1i(glGetUniformLocation(p, "s"), 0);
@@ -111,6 +136,7 @@ main(int argc, char **argv)
    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, quad + 2);
    glEnableVertexAttribArray(0);
    glEnableVertexAttribArray(1);
+   glVertexAttrib4fv(2, colour);
    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
    glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
 
@@ -128,13 +154,13 @@ main(int argc, char **argv)
             for (int dx = 0; dx <= ex && !tie; dx++) {
                const unsigned char *a = tex + ((size_t)(ty - dy) * TW + tx - dx) * 4;
 
-               tie = (dx || dy) && !memcmp(g, a, 4);
+               tie = (dx || dy) && same(g, a, mod ? colour : NULL);
             }
          if (tie) {
             ties++;
             continue;
          }
-         if (g[0] != w[0] || g[1] != w[1] || g[2] != w[2] || g[3] != w[3]) {
+         if (!same(g, w, mod ? colour : NULL)) {
             if (first < 0) {
                first = y * W + x;
                printf("first wrong (%d,%d): %02x%02x%02x%02x want texel (%d,%d) "

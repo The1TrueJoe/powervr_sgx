@@ -134,17 +134,39 @@ match_vs(struct sgx_pipe_shader *so)
 }
 
 /* a host-tiled core: the stored colour is one 2D texture's sample, all four
- * components in order, at a varying's x and y, which the PDS samples
- * (sgx_draw530.c) */
+ * components in order, at a varying's x and y, which the PDS samples, or
+ * that times a vec4 varying, component by component (sgx_draw530.c) */
 static bool
 match_tex(struct sgx_pipe_shader *so, nir_intrinsic_instr *st)
 {
    nir_tex_instr *tex = NULL;
-   nir_intrinsic_instr *load = NULL;
+   nir_intrinsic_instr *load = NULL, *colour = NULL;
 
    for (unsigned c = 0; c < 4; c++) {
       nir_scalar s = nir_scalar_chase_movs(nir_get_scalar(st->src[0].ssa, c));
 
+      /* texel * colour, either way round */
+      if (nir_scalar_is_alu(s) && nir_scalar_alu_op(s) == nir_op_fmul) {
+         nir_scalar a = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0)),
+                    b = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 1));
+
+         if (nir_def_instr_type(a.def) != nir_instr_type_tex) {
+            nir_scalar t = a;
+            a = b, b = t;
+         }
+         if (!nir_scalar_is_intrinsic(b))
+            return false;
+         nir_intrinsic_instr *l = nir_def_as_intrinsic(b.def);
+
+         if (l->intrinsic != nir_intrinsic_load_input || b.comp + nir_intrinsic_component(l) != c ||
+             !nir_src_is_const(l->src[0]) || nir_src_as_uint(l->src[0]) ||
+             (colour && l != colour) || (c && !colour))
+            return false;
+         colour = l;
+         s = a;
+      } else if (colour) {
+         return false;
+      }
       if (s.comp != c || nir_def_instr_type(s.def) != nir_instr_type_tex ||
           (tex && nir_def_as_tex(s.def) != tex))
          return false;
@@ -169,6 +191,7 @@ match_tex(struct sgx_pipe_shader *so, nir_intrinsic_instr *st)
       load = l;
    }
    so->varying_loc = nir_intrinsic_io_semantics(load).location;
+   so->tex_colour_loc = colour ? (int)nir_intrinsic_io_semantics(colour).location : -1;
    so->tex_unit = tex->texture_index;
    so->kind = SGX_SHADER_FS_TEXTURE;
    return true;
