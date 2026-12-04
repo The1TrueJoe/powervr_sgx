@@ -2131,8 +2131,9 @@ npot_sample(nir_builder *b, nir_tex_instr *tex, nir_def *st)
 {
    nir_tex_instr *t = nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
 
-   nir_tex_instr_add_src(t, nir_tex_src_texture_handle, st);
+   /* (in the shader before its sources change: their uses go with it) */
    nir_builder_instr_insert(b, &t->instr);
+   nir_tex_instr_add_src(t, nir_tex_src_texture_handle, st);
    return &t->def;
 }
 
