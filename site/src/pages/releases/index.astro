@@ -3,6 +3,7 @@
 // Release notes from docs/releases/, with dates and downloads from GitHub when it answers.
 import { getCollection, render } from 'astro:content';
 import Base from '../../layouts/Base.astro';
+import PageHead from '../../components/PageHead.astro';
 import { GITHUB, byVersionDesc, fmtDate, githubReleases, withBase } from '../../lib/repo';
 
 const notes = (await getCollection('releases')).sort((a, b) => byVersionDesc(a.id, b.id));
@@ -16,18 +17,17 @@ const mb = (n: number) => (n / 1048576).toFixed(n > 10485760 ? 0 : 1) + ' MB';
 ---
 
 <Base title="Releases" description="Every release of the open PowerVR SGX driver stack: what changed, and the Debian packages." active="releases">
-	<section class="wrap head">
-		<h1 class="display">What changed,<br /><span class="soft">release by release.</span></h1>
-		<p class="lede">
+	<PageHead title="Release notes">
+		<p>
 			Each release ships the kernel, the firmware and Mesa as Debian 13 packages,
 			through <a href={withBase('/install/')}>the apt repository</a> and
 			on <a href={`${GITHUB}/releases`} rel="noopener">GitHub</a>. <code>apt upgrade</code> keeps all three matched.
 		</p>
-	</section>
+	</PageHead>
 
 	<div class="wrap timeline">
 		<nav class="rel-index" aria-label="Releases">
-			<p class="caption idx-title">Versions</p>
+			<p class="small idx-title">Versions</p>
 			<ul>
 				{rendered.map((r) => <li><a href={`#${anchor(r.entry.id)}`}>{r.entry.id}</a></li>)}
 				{older.map((r) => <li><a href={`#${anchor(r.tag)}`}>{r.tag}</a></li>)}
@@ -40,34 +40,33 @@ const mb = (n: number) => (n / 1048576).toFixed(n > 10485760 ? 0 : 1) + ' MB';
 					return (
 						<article class="rel" id={anchor(entry.id)}>
 							<header class="rel-head">
-								<div class="rel-num pixel">{entry.id.replace(/^v/, '')}</div>
-								<div class="rel-meta">
-									<p class="caption">
-										{gh?.date ? fmtDate(gh.date) : entry.id}
-										{entry.id === latestTag && <span class="badge">latest</span>}
-										{gh?.prerelease && <span class="badge pre">pre-release</span>}
-									</p>
-									<h2 class="rel-title">powervr_sgx {entry.id.replace(/^v/, '')}</h2>
-									<p class="rel-links caption">
-										<a href={gh?.url ?? `${GITHUB}/releases/tag/${entry.id}`} rel="noopener">release page ↗</a>
-										<a href={`${GITHUB}/blob/main/docs/releases/${entry.id}.md`} rel="noopener">notes on GitHub ↗</a>
-									</p>
-								</div>
+								<h2 class="rel-title">
+									<span class="mono ver">{entry.id}</span>
+									{entry.id === latestTag && <span class="badge">latest</span>}
+									{gh?.prerelease && <span class="badge pre">pre-release</span>}
+								</h2>
+								<p class="rel-meta small">
+									{gh?.date && <span>{fmtDate(gh.date)}</span>}
+									<a href={gh?.url ?? `${GITHUB}/releases/tag/${entry.id}`} rel="noopener">Release page ↗</a>
+									<a href={`${GITHUB}/blob/main/docs/releases/${entry.id}.md`} rel="noopener">Notes on GitHub ↗</a>
+								</p>
 							</header>
 							<div class="prose">
 								<Content />
 							</div>
 							{debs.length > 0 && (
 								<details class="assets">
-									<summary class="caption">{debs.length} packages</summary>
-									<ul>
-										{debs.map((a) => (
-											<li>
-												<a href={a.url} rel="noopener">{a.name}</a>
-												<span>{mb(a.size)}</span>
-											</li>
-										))}
-									</ul>
+									<summary>{debs.length} packages</summary>
+									<table class="sheet-table">
+										<tbody>
+											{debs.map((a) => (
+												<tr>
+													<td><a href={a.url} rel="noopener" class="mono">{a.name}</a></td>
+													<td class="num">{mb(a.size)}</td>
+												</tr>
+											))}
+										</tbody>
+									</table>
 								</details>
 							)}
 						</article>
@@ -76,19 +75,16 @@ const mb = (n: number) => (n / 1048576).toFixed(n > 10485760 ? 0 : 1) + ' MB';
 			}
 			{
 				older.map((r) => (
-					<article class="rel small" id={anchor(r.tag)}>
+					<article class="rel small-rel" id={anchor(r.tag)}>
 						<header class="rel-head">
-							<div class="rel-num pixel">{r.tag.replace(/^v/, '')}</div>
-							<div class="rel-meta">
-								<p class="caption">
-									{fmtDate(r.date)}
-									{r.prerelease && <span class="badge pre">pre-release</span>}
-								</p>
-								<h2 class="rel-title">{r.name}</h2>
-								<p class="rel-links caption">
-									<a href={r.url} rel="noopener">release page ↗</a>
-								</p>
-							</div>
+							<h2 class="rel-title">
+								<span class="mono ver">{r.tag}</span>
+								{r.prerelease && <span class="badge pre">pre-release</span>}
+							</h2>
+							<p class="rel-meta small">
+								<span>{fmtDate(r.date)}</span>
+								<a href={r.url} rel="noopener">Release page ↗</a>
+							</p>
 						</header>
 					</article>
 				))
@@ -98,41 +94,24 @@ const mb = (n: number) => (n / 1048576).toFixed(n > 10485760 ? 0 : 1) + ' MB';
 </Base>
 
 <style>
-	.head {
-		padding-top: clamp(48px, 7vw, 92px);
-	}
-	.lede {
-		max-width: 620px;
-		margin: 26px 0 0;
-		font-size: 18px;
-		color: var(--muted);
-	}
-	.lede a {
-		color: var(--text);
-		text-decoration-color: var(--violet);
-		text-underline-offset: 4px;
-	}
-	.lede code {
-		font: 400 0.86em var(--mono);
-		color: var(--text);
-	}
 	.timeline {
 		display: grid;
-		grid-template-columns: 150px minmax(0, 1fr);
-		gap: clamp(24px, 5vw, 72px);
-		margin-top: 64px;
+		grid-template-columns: 140px minmax(0, 1fr);
+		gap: clamp(24px, 4vw, 56px);
+		margin-top: 36px;
 		align-items: start;
 	}
 	.rel-index {
 		position: sticky;
-		top: 96px;
+		top: 88px;
 	}
 	.idx-title {
-		margin: 0 0 10px;
+		margin: 0 0 8px;
+		padding-bottom: 6px;
+		border-bottom: 1px solid var(--rule);
 		text-transform: uppercase;
-		letter-spacing: 0.14em;
-		font-size: 10.5px;
-		color: var(--accent-text);
+		letter-spacing: 0.06em;
+		font-size: 11px;
 	}
 	.rel-index ul {
 		list-style: none;
@@ -141,116 +120,95 @@ const mb = (n: number) => (n / 1048576).toFixed(n > 10485760 ? 0 : 1) + ' MB';
 	}
 	.rel-index a {
 		display: block;
-		padding: 5px 0 5px 12px;
-		border-left: 1px solid var(--line);
-		font: 400 13px var(--mono);
-		color: var(--muted);
+		padding: 4px 8px;
+		margin: 0 -8px;
+		font: 400 13.5px var(--mono);
+		color: var(--ink-2);
 		text-decoration: none;
 	}
 	.rel-index a:hover {
-		color: var(--text);
-		border-left-color: var(--accent);
+		background: var(--ink);
+		color: var(--paper);
 	}
 	.rel {
-		padding: 0 0 48px;
-		margin-bottom: 48px;
-		border-bottom: 1px solid var(--line);
 		max-width: 800px;
-		scroll-margin-top: 90px;
+		margin-bottom: 56px;
+		scroll-margin-top: 84px;
 	}
-	.rel.small {
-		padding-bottom: 28px;
+	.small-rel {
 		margin-bottom: 28px;
 	}
 	.rel-head {
-		display: grid;
-		grid-template-columns: 150px 1fr;
-		gap: 24px;
-		align-items: start;
-		margin-bottom: 28px;
-	}
-	.rel-num {
-		font-size: 52px;
-		line-height: 0.95;
-		color: var(--accent-text);
-	}
-	.rel.small .rel-num {
-		font-size: 36px;
-		color: var(--dim);
-	}
-	.rel-meta .caption {
-		margin: 0;
 		display: flex;
 		flex-wrap: wrap;
-		align-items: center;
-		gap: 8px 14px;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 6px 20px;
+		padding-top: 12px;
+		margin-bottom: 22px;
+		border-top: 3px double var(--ink);
 	}
 	.rel-title {
-		margin: 6px 0 10px;
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		margin: 0;
+	}
+	.ver {
 		font-size: 26px;
-		font-weight: 620;
-		letter-spacing: -0.03em;
+		font-weight: 500;
+		color: var(--signal-ink);
 	}
-	.rel.small .rel-title {
+	.small-rel .ver {
 		font-size: 20px;
+		color: var(--ink-2);
 	}
-	.rel-links a {
-		color: var(--muted);
+	.rel-meta {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px 16px;
+		margin: 0;
+	}
+	.rel-meta a {
+		color: var(--ink-2);
 		text-decoration: none;
 	}
-	.rel-links a:hover {
-		color: var(--text);
+	.rel-meta a:hover {
+		color: var(--ink);
+		text-decoration: underline;
+		text-decoration-color: var(--signal);
 	}
 	.badge {
 		padding: 3px 7px;
-		border: 1px solid var(--accent);
-		color: var(--accent-text);
-		font-size: 10px;
-		letter-spacing: 0.12em;
+		font: 500 11px/1 var(--mono);
+		letter-spacing: 0.06em;
 		text-transform: uppercase;
+		background: var(--ink);
+		color: var(--paper);
 	}
 	.badge.pre {
-		border-color: var(--line-strong);
-		color: var(--dim);
-	}
-	.assets {
-		margin-top: 8px;
-		border: 1px solid var(--line);
-		background: var(--panel);
+		background: transparent;
+		color: var(--ink-3);
+		border: 1px solid var(--rule-strong);
 	}
 	.assets summary {
-		padding: 12px 16px;
 		cursor: pointer;
+		font: 500 13px var(--mono);
+		padding: 8px 0;
 	}
-	.assets ul {
-		list-style: none;
-		margin: 0;
-		padding: 0 16px 12px;
+	.assets .sheet-table {
+		font-size: 13px;
 	}
-	.assets li {
-		display: flex;
-		justify-content: space-between;
-		gap: 16px;
-		padding: 6px 0;
-		border-top: 1px solid var(--line);
-		font: 400 12px var(--mono);
-		color: var(--dim);
-	}
-	.assets li a {
-		color: var(--muted);
+	.assets a {
 		overflow-wrap: anywhere;
 	}
 	@media (max-width: 860px) {
 		.timeline {
 			grid-template-columns: 1fr;
-			margin-top: 40px;
+			margin-top: 24px;
 		}
 		.rel-index {
 			display: none;
-		}
-		.rel-head {
-			grid-template-columns: 1fr;
-			gap: 8px;
 		}
 	}
 </style>

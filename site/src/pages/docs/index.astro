@@ -1,188 +1,127 @@
 ---
 // SPDX-License-Identifier: MIT
 import Base from '../../layouts/Base.astro';
+import PageHead from '../../components/PageHead.astro';
 import { docNav } from '../../lib/nav';
 import { GITHUB, inlineMd, withBase } from '../../lib/repo';
 
 const { groups } = await docNav();
 const count = groups.reduce((n, g) => n + g.docs.length, 0);
 const start = [
-	{ n: '01', title: 'Install it', text: 'The apt repository, the key, and every step for Cedarview and CE5300.', href: '/install/' },
-	{ n: '02', title: 'Try it first', text: 'Boot the test stick on a Cedarview computer. Nothing is installed.', href: '/docs/testing-cedarview/' },
-	{ n: '03', title: 'Port a core', text: 'Bring up another SGX: the stages, the tests for each, the traps.', href: '/docs/porting/' },
+	{ title: 'Install it', text: 'The apt repository, the key, and every step for Cedarview and CE5300.', href: '/install/' },
+	{ title: 'Try it first', text: 'Boot the test stick on a Cedarview computer. Nothing is installed.', href: '/docs/testing-cedarview/' },
+	{ title: 'Port a core', text: 'Bring up another SGX: the stages, the tests for each, the traps.', href: '/docs/porting/' },
 ];
 ---
 
 <Base title="Docs" description="How the PowerVR SGX545 works, as learned and proven on real boards, and how to install, test and port the open driver stack." active="docs">
-	<section class="wrap head">
-		<h1 class="display">Everything I’ve<br /><span class="soft">learned, written down.</span></h1>
-		<p class="lede">
-			What the SGX545 does, as learned by tracing and proving each finding on a CE5300 board. Every
-			document tags its claims by evidence, and the shipping code is written from these pages. They’re the
-			same Markdown files as in <a href={`${GITHUB}/tree/main/docs`} rel="noopener">docs/</a>, rendered here.
+	<PageHead title="Documentation">
+		<p>
+			What the SGX545 does, as learned by tracing and proving each finding on a CE5300 board, and how to install,
+			test and port the stack. Every document tags its claims by evidence, and the shipping code is written from
+			these pages. They’re the Markdown files in <a href={`${GITHUB}/tree/main/docs`} rel="noopener">docs/</a>,
+			rendered here.
 		</p>
-	</section>
+	</PageHead>
 
-	<section class="wrap start">
-		{
-			start.map((s) => (
-				<a class="start-card" href={withBase(s.href)}>
-					<span class="caption">{s.n}</span>
-					<span class="start-title">{s.title} <span class="arrow">→</span></span>
-					<span class="start-text">{s.text}</span>
-				</a>
-			))
-		}
-	</section>
+	<div class="wrap">
+		<div class="start">
+			{
+				start.map((s) => (
+					<a class="start-card" href={withBase(s.href)}>
+						<span class="start-title">{s.title} →</span>
+						<span class="start-text">{s.text}</span>
+					</a>
+				))
+			}
+		</div>
 
-	<section class="wrap groups">
-		<p class="caption count">{count} documents in {groups.length} groups</p>
+		<p class="small count">{count} documents in {groups.length} sections</p>
 		{
 			groups.map((g, gi) => (
-				<div class="group reveal">
-					<div class="group-head">
-						<p class="caption">{String(gi + 1).padStart(2, '0')}</p>
-						<h2 class="h2">{g.title}</h2>
-						<p class="caption">{g.blurb}</p>
+				<section class="group" aria-labelledby={`g${gi}`}>
+					<div class="section-head">
+						<h2 class="h2" id={`g${gi}`}>
+							<span class="sec">{gi + 1}</span>
+							{g.title}
+						</h2>
+						<p class="small">{g.blurb}</p>
 					</div>
-					<ul class="doc-list">
-						{g.docs.map((d) => (
-							<li>
-								<a href={withBase(d.href)}>
-									<span class="doc-name">{d.title}</span>
-									<span class="doc-file mono">{d.file}</span>
-									<span class="doc-desc" set:html={inlineMd(d.description, 'docs/' + d.file, { links: false })} />
-								</a>
-							</li>
-						))}
-					</ul>
-				</div>
+					<div class="table-scroll">
+						<table class="sheet-table doc-table">
+							<tbody>
+								{g.docs.map((d) => (
+									<tr>
+										<td class="key">
+											<a href={withBase(d.href)}>{d.title}</a>
+										</td>
+										<td set:html={inlineMd(d.description, 'docs/' + d.file, { links: false })} />
+										<td class="num file">{d.file}</td>
+									</tr>
+								))}
+							</tbody>
+						</table>
+					</div>
+				</section>
 			))
 		}
-	</section>
+	</div>
 </Base>
 
 <style>
-	.head {
-		padding-top: clamp(48px, 7vw, 92px);
-	}
-	.lede {
-		max-width: 640px;
-		margin: 26px 0 0;
-		font-size: 18px;
-		color: var(--muted);
-	}
-	.lede a {
-		color: var(--text);
-		text-decoration-color: var(--violet);
-		text-underline-offset: 4px;
-	}
 	.start {
 		display: grid;
 		grid-template-columns: repeat(3, 1fr);
-		margin-top: 48px;
-		border: 1px solid var(--line);
-		background: var(--panel);
+		margin-top: 28px;
+		border: 1px solid var(--ink);
+		background: var(--sheet);
 	}
 	.start-card {
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
-		padding: 22px 24px 24px;
-		text-decoration: none;
-		transition: background 160ms;
-	}
-	.start-card + .start-card {
-		border-left: 1px solid var(--line);
-	}
-	.start-card:hover {
-		background: var(--panel-2);
-	}
-	.start-title {
-		font-size: 19px;
-		font-weight: 600;
-		letter-spacing: -0.02em;
-	}
-	.start-title .arrow {
-		color: var(--violet);
-		font-family: var(--mono);
-		display: inline-block;
-		transition: transform 160ms;
-	}
-	.start-card:hover .arrow {
-		transform: translateX(3px);
-	}
-	.start-text {
-		font-size: 14.5px;
-		color: var(--muted);
-		line-height: 1.55;
-	}
-	.groups {
-		margin-top: 64px;
-	}
-	.count {
-		margin: 0 0 8px;
-		text-transform: uppercase;
-		letter-spacing: 0.12em;
-		font-size: 10.5px;
-	}
-	.group {
-		display: grid;
-		grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.3fr);
-		gap: clamp(20px, 5vw, 72px);
-		padding: 40px 0;
-		border-top: 1px solid var(--line);
-	}
-	.group-head .caption {
-		margin: 0;
-	}
-	.group-head .h2 {
-		margin: 6px 0 12px;
-		font-size: clamp(24px, 2.6vw, 30px);
-	}
-	.doc-list {
-		list-style: none;
-		margin: 0;
-		padding: 0;
-	}
-	.doc-list li + li {
-		border-top: 1px solid var(--line);
-	}
-	.doc-list a {
-		display: grid;
-		grid-template-columns: 1fr auto;
-		gap: 4px 16px;
-		padding: 16px 12px;
-		margin: 0 -12px;
+		gap: 6px;
+		padding: 18px 20px;
 		text-decoration: none;
 		transition: background 140ms;
 	}
-	.doc-list a:hover {
-		background: var(--panel);
+	.start-card + .start-card {
+		border-left: 1px solid var(--rule);
 	}
-	.doc-name {
+	.start-card:hover {
+		background: var(--signal-soft);
+	}
+	.start-title {
+		font: 600 19px/1.2 var(--cond);
+	}
+	.start-text {
+		font-size: 14.5px;
+		color: var(--ink-2);
+		line-height: 1.5;
+	}
+	.count {
+		margin: 40px 0 0;
+	}
+	.group {
+		margin-top: 40px;
+	}
+	.section-head .small {
+		margin: 0;
+	}
+	.doc-table td.key {
+		width: 34%;
+	}
+	.doc-table td.key a {
 		font-weight: 600;
-		font-size: 16px;
-		letter-spacing: -0.015em;
+		text-decoration: none;
 	}
-	.doc-list a:hover .doc-name {
+	.doc-table tr:hover td.key a {
 		text-decoration: underline;
-		text-decoration-color: var(--accent);
-		text-underline-offset: 4px;
+		text-decoration-color: var(--signal);
 	}
-	.doc-file {
-		font-size: 11px;
-		color: var(--dim);
-		align-self: center;
-	}
-	.doc-desc {
-		grid-column: 1 / -1;
-		font-size: 14px;
-		line-height: 1.55;
-		color: var(--muted);
-	}
-	.doc-desc :global(code) {
-		font: 400 0.9em var(--mono);
+	.doc-table td.file {
+		width: 1%;
+		font-size: 12px;
+		color: var(--ink-3);
 	}
 	@media (max-width: 860px) {
 		.start {
@@ -190,15 +129,24 @@ const start = [
 		}
 		.start-card + .start-card {
 			border-left: 0;
-			border-top: 1px solid var(--line);
-		}
-		.group {
-			grid-template-columns: 1fr;
+			border-top: 1px solid var(--rule);
 		}
 	}
-	@media (max-width: 520px) {
-		.doc-file {
+	@media (max-width: 640px) {
+		.doc-table td.file {
 			display: none;
+		}
+		.doc-table tr {
+			display: grid;
+		}
+		.doc-table td {
+			display: block;
+			width: auto !important;
+			border-left: 0 !important;
+		}
+		.doc-table td + td {
+			border-top: 0;
+			padding-top: 0;
 		}
 	}
 </style>

@@ -12,9 +12,8 @@ interface Props {
 	headings: { depth: number; slug: string; text: string }[];
 	current: string;
 	active?: 'docs' | 'install';
-	eyebrow?: string;
 }
-const { title, description, file, headings, current, active = 'docs', eyebrow = 'docs' } = Astro.props;
+const { title, description, file, headings, current, active = 'docs' } = Astro.props;
 const { groups } = await docNav();
 const outline = headings.filter((h) => h.depth === 2 || h.depth === 3);
 ---
@@ -48,12 +47,11 @@ const outline = headings.filter((h) => h.depth === 2 || h.depth === 3);
 
 		<article class="doc">
 			<header class="doc-head">
-				<p class="eyebrow">{eyebrow} <span class="file">/ {file}</span></p>
 				<h1 class="doc-title">{title}</h1>
-				<p class="doc-meta caption">
-					<a href={`${GITHUB}/blob/main/${file}`} rel="noopener">view on GitHub ↗</a>
-					<span aria-hidden="true">·</span>
-					<a href={`${GITHUB}/edit/dev/${file}`} rel="noopener">suggest an edit ↗</a>
+				<p class="doc-meta">
+					<span class="file mono">{file}</span>
+					<a href={`${GITHUB}/blob/main/${file}`} rel="noopener">View on GitHub ↗</a>
+					<a href={`${GITHUB}/edit/dev/${file}`} rel="noopener">Suggest an edit ↗</a>
 				</p>
 				<slot name="head" />
 			</header>
@@ -106,39 +104,46 @@ const outline = headings.filter((h) => h.depth === 2 || h.depth === 3);
 <style>
 	.doc-layout {
 		display: grid;
-		grid-template-columns: 230px minmax(0, 1fr) 210px;
-		gap: clamp(28px, 4vw, 56px);
+		grid-template-columns: 236px minmax(0, 1fr) 210px;
+		gap: clamp(28px, 3.5vw, 48px);
 		align-items: start;
-		padding-top: 44px;
+		padding-top: 36px;
 	}
 	.sidebar,
 	.toc {
 		position: sticky;
-		top: 88px;
-		max-height: calc(100vh - 110px);
+		top: 84px;
+		max-height: calc(100vh - 104px);
 		overflow-y: auto;
 		scrollbar-width: thin;
 		padding-bottom: 24px;
+	}
+	.sidebar {
+		border-right: 1px solid var(--rule);
+		padding-right: 18px;
 	}
 	.side-summary {
 		display: none;
 	}
 	.side-home {
 		display: block;
-		margin-bottom: 18px;
-		font: 500 13px var(--mono);
-		color: var(--text);
+		margin-bottom: 16px;
+		font-weight: 600;
+		font-size: 14.5px;
+		color: var(--ink);
 		text-decoration: none;
 	}
 	.side-group {
-		margin-bottom: 22px;
+		margin-bottom: 18px;
 	}
 	.side-title {
-		margin: 0 0 8px;
-		font: 500 10.5px/1.4 var(--mono);
-		letter-spacing: 0.14em;
+		margin: 0 0 6px;
+		padding-bottom: 5px;
+		border-bottom: 1px solid var(--rule);
+		font: 500 11px/1.4 var(--mono);
+		letter-spacing: 0.06em;
 		text-transform: uppercase;
-		color: var(--accent-text);
+		color: var(--ink-3);
 	}
 	.sidebar ul,
 	.toc ul {
@@ -148,83 +153,84 @@ const outline = headings.filter((h) => h.depth === 2 || h.depth === 3);
 	}
 	.sidebar li a {
 		display: block;
-		padding: 5px 0 5px 12px;
-		border-left: 1px solid var(--line);
+		padding: 4px 8px;
+		margin: 0 -8px;
 		font-size: 13.5px;
 		line-height: 1.4;
-		color: var(--muted);
+		color: var(--ink-2);
 		text-decoration: none;
-		transition: color 120ms, border-color 120ms;
 	}
 	.sidebar li a:hover {
-		color: var(--text);
-		border-left-color: var(--line-strong);
+		color: var(--ink);
+		background: var(--tint);
 	}
 	.sidebar li a[aria-current='page'] {
-		color: var(--text);
-		border-left: 2px solid var(--accent);
-		padding-left: 11px;
-		font-weight: 560;
+		color: var(--paper);
+		background: var(--ink);
+		font-weight: 500;
 	}
 
 	.doc {
 		min-width: 0;
-		max-width: 760px;
+		max-width: 780px;
 	}
 	.doc-head {
-		padding-bottom: 28px;
-		margin-bottom: 36px;
-		border-bottom: 1px solid var(--line);
-	}
-	.file {
-		color: var(--dim);
-		text-transform: none;
-		letter-spacing: 0.04em;
+		padding-bottom: 20px;
+		margin-bottom: 32px;
+		border-bottom: 3px double var(--ink);
 	}
 	.doc-title {
 		margin: 0;
-		font-size: clamp(32px, 4.4vw, 48px);
-		font-weight: 640;
-		line-height: 1.06;
-		letter-spacing: -0.045em;
+		font: 600 clamp(32px, 4vw, 46px) / 1.06 var(--cond);
+		letter-spacing: -0.01em;
 		text-wrap: balance;
 	}
 	.doc-meta {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 10px;
-		margin: 18px 0 0;
+		align-items: center;
+		gap: 6px 18px;
+		margin: 16px 0 0;
+		font-size: 13.5px;
+	}
+	.doc-meta .file {
+		font-size: 12.5px;
+		padding: 3px 7px;
+		border: 1px solid var(--rule-strong);
+		color: var(--ink-2);
 	}
 	.doc-meta a {
-		color: var(--muted);
+		color: var(--ink-2);
 		text-decoration: none;
 	}
 	.doc-meta a:hover {
-		color: var(--text);
+		color: var(--ink);
+		text-decoration: underline;
+		text-decoration-color: var(--signal);
 	}
 
 	.toc li a {
 		display: block;
-		padding: 4px 0;
+		padding: 4px 0 4px 10px;
+		border-left: 1px solid var(--rule);
 		font-size: 12.5px;
 		line-height: 1.45;
-		color: var(--dim);
+		color: var(--ink-3);
 		text-decoration: none;
-		transition: color 120ms;
 	}
 	.toc li.d3 a {
-		padding-left: 12px;
+		padding-left: 22px;
 	}
-	.toc li a:hover,
-	.toc li a.on {
-		color: var(--text);
+	.toc li a:hover {
+		color: var(--ink);
 	}
 	.toc li a.on {
-		box-shadow: inset 2px 0 0 var(--accent);
-		padding-left: 10px;
+		color: var(--ink);
+		border-left: 2px solid var(--signal);
+		padding-left: 9px;
 	}
 	.toc li.d3 a.on {
-		padding-left: 20px;
+		padding-left: 21px;
 	}
 
 	@media (max-width: 1180px) {
@@ -238,24 +244,22 @@ const outline = headings.filter((h) => h.depth === 2 || h.depth === 3);
 	@media (max-width: 1000px) {
 		.doc-layout {
 			grid-template-columns: 1fr;
-			padding-top: 20px;
-			gap: 20px;
+			padding-top: 18px;
+			gap: 18px;
 		}
 		.sidebar {
 			position: static;
 			max-height: none;
 			padding: 0;
-			border: 1px solid var(--line);
-			background: var(--panel);
+			border: 1px solid var(--rule-strong);
+			background: var(--sheet);
 		}
 		.side-summary {
 			display: flex;
 			align-items: center;
 			justify-content: space-between;
-			padding: 12px 16px;
-			font: 500 12px var(--mono);
-			letter-spacing: 0.1em;
-			text-transform: uppercase;
+			padding: 12px 14px;
+			font: 500 13px var(--mono);
 			cursor: pointer;
 			list-style: none;
 		}
@@ -264,15 +268,18 @@ const outline = headings.filter((h) => h.depth === 2 || h.depth === 3);
 		}
 		.side-summary::after {
 			content: '+';
-			color: var(--violet);
+			color: var(--signal);
 			font-size: 16px;
 		}
 		.side-details[open] .side-summary::after {
 			content: '−';
 		}
 		.side-details nav {
-			padding: 8px 16px 8px;
-			border-top: 1px solid var(--line);
+			padding: 10px 14px 6px;
+			border-top: 1px solid var(--rule);
+		}
+		.sidebar li a {
+			margin: 0;
 		}
 	}
 </style>

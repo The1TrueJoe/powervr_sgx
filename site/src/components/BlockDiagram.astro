@@ -1,0 +1,177 @@
+---
+// SPDX-License-Identifier: MIT
+// The stack as a block diagram: a program at the top, the SGX at the bottom,
+// drawn as a chip package. Each box links to the doc for that layer.
+import { withBase } from '../lib/repo';
+
+const boxes = [
+	{ y: 14, title: 'Your program', sub: 'OpenGL 2.1 · OpenGL ES 2.0 · EGL · GLX', href: '/status/' },
+	{ y: 108, title: 'Mesa · sgx gallium driver', sub: 'NIR → USSE compiler · winsys', href: '/docs/winsys/' },
+	{ y: 222, title: 'powervr_sgx · DRM driver', sub: 'GEM · drm_gpuvm · drm_sched · recovery', href: '/docs/drm-driver/' },
+];
+const pins = Array.from({ length: 13 }, (_, i) => 66 + i * 32);
+---
+
+<svg class="bd" viewBox="0 0 520 470" role="img" aria-labelledby="bd-title bd-desc">
+	<title id="bd-title">Block diagram of the stack</title>
+	<desc id="bd-desc">A program calls OpenGL through Mesa's sgx driver, which submits jobs through the powervr_sgx kernel driver to the open microkernel running on the SGX545.</desc>
+
+	<!-- buses between the layers -->
+	<g class="bus">
+		<line x1="260" y1="72" x2="260" y2="108"></line>
+		<line x1="260" y1="166" x2="260" y2="222"></line>
+		<line x1="260" y1="280" x2="260" y2="338"></line>
+	</g>
+	<g class="flowing" aria-hidden="true">
+		<line x1="260" y1="72" x2="260" y2="108"></line>
+		<line x1="260" y1="166" x2="260" y2="222"></line>
+		<line x1="260" y1="280" x2="260" y2="338"></line>
+	</g>
+	<text class="bus-label" x="272" y="94">libGL · libEGL</text>
+	<text class="bus-label" x="272" y="188">ioctl · DRM uAPI</text>
+	<text class="bus-label" x="272" y="306">kernel CCB · IRQ</text>
+
+	<!-- the user/kernel boundary -->
+	<line class="boundary" x1="0" y1="198" x2="520" y2="198"></line>
+	<text class="zone" x="518" y="192" text-anchor="end">user space</text>
+	<text class="zone" x="518" y="214" text-anchor="end">kernel</text>
+
+	{
+		boxes.map((b) => (
+			<a href={withBase(b.href)} class="box">
+				<rect x="40" y={b.y} width="440" height="58" />
+				<text class="box-title" x="56" y={b.y + 25}>{b.title}</text>
+				<text class="box-sub" x="56" y={b.y + 44}>{b.sub}</text>
+			</a>
+		))
+	}
+
+	<!-- the GPU, as a package with pins -->
+	<g class="pins">
+		{pins.map((x) => <line x1={x} y1="330" x2={x} y2="338" />)}
+		{pins.map((x) => <line x1={x} y1="462" x2={x} y2="470" />)}
+		{[362, 386, 410, 434].map((y) => <line x1="32" y1={y} x2="40" y2={y} />)}
+		{[362, 386, 410, 434].map((y) => <line x1="480" y1={y} x2="488" y2={y} />)}
+	</g>
+	<rect class="package" x="40" y="338" width="440" height="124"></rect>
+	<circle class="pin1" cx="54" cy="352" r="3"></circle>
+	<text class="pkg-name" x="64" y="357">SGX545</text>
+	<text class="pkg-sub" x="466" y="357" text-anchor="end">Cedarview · CE5300</text>
+
+	<a href={withBase('/docs/ukernel/')} class="box inner">
+		<rect x="58" y="372" width="186" height="72" />
+		<text class="box-title" x="72" y="400">Microkernel</text>
+		<text class="box-sub" x="72" y="420">open USSE firmware</text>
+	</a>
+	<line class="bus" x1="244" y1="408" x2="262" y2="408"></line>
+	<a href={withBase('/docs/state/')} class="box inner">
+		<rect x="262" y="372" width="96" height="72" />
+		<text class="box-title" x="276" y="400">TA</text>
+		<text class="box-sub" x="276" y="420">tiling</text>
+	</a>
+	<line class="bus" x1="358" y1="408" x2="372" y2="408"></line>
+	<a href={withBase('/docs/isa/')} class="box inner">
+		<rect x="372" y="372" width="92" height="72" />
+		<text class="box-title" x="386" y="400">3D</text>
+		<text class="box-sub" x="386" y="420">USSE</text>
+	</a>
+</svg>
+
+<style>
+	.bd {
+		width: 100%;
+		height: auto;
+		display: block;
+		overflow: visible;
+	}
+	.bus line,
+	line.bus {
+		stroke: var(--rule-strong);
+		stroke-width: 2;
+	}
+	.flowing line {
+		stroke: var(--signal);
+		stroke-width: 2;
+		stroke-dasharray: 6 30;
+		stroke-dashoffset: 0;
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.flowing line {
+			animation: flow 1.6s linear infinite;
+		}
+		.flowing line:nth-child(2) {
+			animation-delay: -0.5s;
+		}
+		.flowing line:nth-child(3) {
+			animation-delay: -1s;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.flowing {
+			display: none;
+		}
+	}
+	@keyframes flow {
+		to {
+			stroke-dashoffset: -36;
+		}
+	}
+	.bus-label {
+		font: 400 11.5px var(--mono);
+		fill: var(--ink-3);
+	}
+	.boundary {
+		stroke: var(--trace);
+		stroke-width: 1;
+		stroke-dasharray: 5 4;
+	}
+	.zone {
+		font: 500 10.5px var(--mono);
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		fill: var(--trace);
+	}
+	.box rect {
+		fill: var(--sheet);
+		stroke: var(--ink);
+		stroke-width: 1.5;
+		transition: fill 140ms;
+	}
+	.box:hover rect,
+	.box:focus-visible rect {
+		fill: var(--signal-soft);
+		stroke: var(--signal);
+	}
+	.box-title {
+		font: 600 15px var(--cond);
+		fill: var(--ink);
+	}
+	.box-sub {
+		font: 400 11.5px var(--mono);
+		fill: var(--ink-3);
+	}
+	.package {
+		fill: var(--tint);
+		stroke: var(--ink);
+		stroke-width: 2;
+	}
+	.pins line {
+		stroke: var(--ink-2);
+		stroke-width: 3;
+	}
+	.pin1 {
+		fill: var(--ink);
+	}
+	.pkg-name {
+		font: 600 13px var(--mono);
+		fill: var(--ink);
+		letter-spacing: 0.04em;
+	}
+	.pkg-sub {
+		font: 400 11px var(--mono);
+		fill: var(--ink-3);
+	}
+	.inner rect {
+		stroke-width: 1.2;
+	}
+</style>
