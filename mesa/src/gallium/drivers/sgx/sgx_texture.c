@@ -282,16 +282,19 @@ sgx_tex_twiddled(const struct pipe_resource *prsc, unsigned w, unsigned h)
 #define twiddled(w, h) sgx_tex_twiddled(prsc, w, h)
 
 /* An R32, RG32 or RGBA32 2D texture (the 32-bit word formats but depth)
- * whose levels are twiddled: each plane is a twiddled chain to 1x1, as an
- * RGBA8 texture's, sampled as 0x0c, which returns the word unchanged
- * (docs/GL3.md H2), NEAREST, so the sampler picks the level.  The other
- * word textures are strided rows (sgx_tex_words), which have no chain: a
- * mipmapped one reads its base level at every LOD. */
+ * whose levels are twiddled, or a cube map of one: each plane is laid out as
+ * an RGBA8 texture is (a twiddled chain to 1x1; a cube's six faces, each a
+ * chain, linear faces when NPOT), sampled as 0x0c, which returns the word
+ * unchanged (docs/GL3.md H2), NEAREST, so the sampler picks the level and
+ * the face.  The other word textures are strided rows (sgx_tex_words),
+ * which have no chain: a mipmapped one reads its base level at every LOD. */
 bool
 sgx_tex_word_chain(const struct pipe_resource *prsc)
 {
-   return sgx_tex_raw32(prsc->format) && prsc->target == PIPE_TEXTURE_2D &&
-          sgx_tex_twiddled(prsc, prsc->width0, prsc->height0);
+   return sgx_tex_raw32(prsc->format) &&
+          ((prsc->target == PIPE_TEXTURE_2D &&
+            sgx_tex_twiddled(prsc, prsc->width0, prsc->height0)) ||
+           prsc->target == PIPE_TEXTURE_CUBE);
 }
 
 /* texel (x, y)'s index in a twiddled w x h level: tiles of min(w, h, 16)
@@ -313,7 +316,8 @@ word_index(const struct pipe_resource *prsc, unsigned w, unsigned h, unsigned x,
            unsigned y)
 {
    if (sgx_tex_word_chain(prsc))
-      return twiddle_index(w, h, x, y);
+      return twiddled(w, h) ? twiddle_index(w, h, x, y)
+                            : (size_t)y * align(w, 8) + x;
    return (size_t)y * depth_pitch(dev_width(prsc->format, w)) + x;
 }
 
@@ -367,9 +371,13 @@ face_stride(const struct pipe_resource *prsc)
    return face_stride_levels(prsc, sgx_tex_dev_last(prsc) + 1);
 }
 
+/* (a planar cube's level-0 copy has its planes sgx_tex_plane_stride apart,
+ * as the cube's: a plane read adds the same offset to either) */
 size_t
 sgx_tex_cube0_size(const struct pipe_resource *prsc)
 {
+   if (sgx_tex_raw32(prsc->format) > 1)
+      return sgx_tex_raw32(prsc->format) * sgx_tex_plane_stride(prsc);
    return prsc->array_size * face_stride_levels(prsc, 1);
 }
 
@@ -491,12 +499,15 @@ sgx_tex_dev_last(const struct pipe_resource *prsc)
 }
 
 /* the bytes from one channel's plane of an RG32 or RGBA32 texture to the
- * next (a whole R32 chain, on 4 KiB); 0 for other formats */
+ * next (a whole R32 chain, or a cube's six faces, on 4 KiB); 0 for other
+ * formats */
 size_t
 sgx_tex_plane_stride(const struct pipe_resource *prsc)
 {
    if (sgx_tex_raw32(prsc->format) < 2)
       return 0;
+   if (prsc->target == PIPE_TEXTURE_CUBE)
+      return align64(prsc->array_size * face_stride(prsc), 4096);
    return align64(chain_offset(prsc, sgx_tex_dev_last(prsc) + 1), 4096);
 }
 

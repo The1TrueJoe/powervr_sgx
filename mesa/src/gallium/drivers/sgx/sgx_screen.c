@@ -511,11 +511,6 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
    if ((usage & PIPE_BIND_SAMPLER_VIEW) && sgx_tex_raw32(format) > 1 &&
        !(sgx_drv_debug & SGX_DEBUG_GLSL130))
       return false;
-   /* no word format as a cube yet: a word chain is 2D (sgx_tex_word_chain),
-    * and a plane would be a whole cube */
-   if ((usage & PIPE_BIND_SAMPLER_VIEW) && sgx_tex_raw32(format) &&
-       target == PIPE_TEXTURE_CUBE)
-      return false;
    switch (target) {
    case PIPE_BUFFER:
    case PIPE_TEXTURE_1D: /* a 2D texture a texel high, sampled on that row
