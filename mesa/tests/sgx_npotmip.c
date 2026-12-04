@@ -15,7 +15,12 @@
  *     across the quad (a varying: the per-quad path), every pixel against
  *     the blend of the two levels its LOD falls between;
  *  3. an NPOT volume (OES_texture_3D), each level one colour, every level
- *     drawn in a viewport of its size.
+ *     drawn in a viewport of its size;
+ *  4. rendering into each level of an NPOT RGBA8 chain (a flat chain:
+ *     sgx_tex_flat_chain), a full pass then a half one, so the second reads
+ *     the first back; and glGenerateMipmap of a level 0 drawn on the GPU.
+ * RGBA8 and the 32-bit formats are a chain the sampler walks; L8 and RGB565
+ * pick their level in the program, as volumes do.
  * GLES2; needs SGX_DEBUG=glsl130 (the native integers) on a tree without
  * the ES 3.0 switch, and tex3d for the volume.
  *
@@ -398,6 +403,110 @@ check_volume(unsigned w, unsigned h, unsigned d)
    return bad != 0;
 }
 
+/* each level of an NPOT RGBA8 chain drawn into: all of it in a's colour,
+ * then its left half in b's in a second render (the right half loaded
+ * back), each level read back through the sampler; then level 0 drawn and
+ * the rest generated from it */
+static int
+check_render(unsigned w, unsigned h)
+{
+   static unsigned char px[W * W * 4];
+   unsigned n = levels_of(w, h);
+   GLuint t = solid2d(w, h, n), fb, p, draw_p;
+   int bad = 0, total = 0, gbad = 0;
+   const char *sample_fs = "precision mediump float; uniform sampler2D s;"
+                           " varying vec2 uv;\n"
+                           "void main(){ gl_FragColor = texture2D(s, uv); }\n";
+
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                   GL_NEAREST_MIPMAP_NEAREST);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+   glGenFramebuffers(1, &fb);
+   draw_p = prog("attribute vec2 a;"
+                 " void main(){ gl_Position = vec4(a, 0.0, 1.0); }\n",
+                 "precision mediump float; uniform vec4 c;\n"
+                 "void main(){ gl_FragColor = c; }\n");
+   for (unsigned l = 0; l < n; l++) {
+      unsigned lw = dim(w, l), lh = dim(h, l);
+      const unsigned char *a = level_col[(l + 3) % 12],
+                          *b = level_col[(l + 7) % 12];
+
+      glBindFramebuffer(GL_FRAMEBUFFER, fb);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                             GL_TEXTURE_2D, t, l);
+      if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+         printf("  render %ux%u level %u: incomplete framebuffer\n", w, h, l);
+         bad++;
+         continue;
+      }
+      glViewport(0, 0, lw, lh);
+      glUniform4f(glGetUniformLocation(draw_p, "c"), a[0] / 255.0f,
+                  a[1] / 255.0f, a[2] / 255.0f, 1.0f);
+      glDrawArrays(GL_TRIANGLES, 0, 6);
+      glFinish();
+      if (lw > 1) {
+         glEnable(GL_SCISSOR_TEST);
+         glScissor(0, 0, lw / 2, lh);
+         glUniform4f(glGetUniformLocation(draw_p, "c"), b[0] / 255.0f,
+                     b[1] / 255.0f, b[2] / 255.0f, 1.0f);
+         glDrawArrays(GL_TRIANGLES, 0, 6);
+         glDisable(GL_SCISSOR_TEST);
+      }
+      glFinish();
+   }
+   glBindFramebuffer(GL_FRAMEBUFFER, 0);
+   p = prog(vs2d, sample_fs);
+   for (unsigned l = 0; l < n; l++) {
+      unsigned lw = dim(w, l), lh = dim(h, l);
+      const unsigned char *a = level_col[(l + 3) % 12],
+                          *b = level_col[(l + 7) % 12];
+
+      draw(lw, lh, px);
+      for (unsigned y = 0; y < lh; y++)
+         for (unsigned x = 0; x < lw; x++) {
+            const unsigned char *e = lw > 1 && x < lw / 2 ? b : a;
+            const unsigned char *o = px + 4 * (y * lw + x);
+            int ok = o[0] == e[0] && o[1] == e[1] && o[2] == e[2];
+
+            if (!ok && bad < 4)
+               printf("  render %ux%u level %u (%u, %u): %u %u %u,"
+                      " want %u %u %u\n",
+                      w, h, l, x, y, o[0], o[1], o[2], e[0], e[1], e[2]);
+            bad += !ok;
+            total++;
+         }
+   }
+   printf("render  %3ux%-3u %2u levels, drawn into each: %d texels,"
+          " %d wrong: %s\n",
+          w, h, n, total, bad, bad ? "FAIL" : "OK");
+   glDeleteProgram(p);
+
+   glBindFramebuffer(GL_FRAMEBUFFER, fb);
+   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                          t, 0);
+   glUseProgram(draw_p);
+   glViewport(0, 0, w, h);
+   glUniform4f(glGetUniformLocation(draw_p, "c"), 0.0f, 1.0f, 0.0f, 1.0f);
+   glDrawArrays(GL_TRIANGLES, 0, 6);
+   glBindFramebuffer(GL_FRAMEBUFFER, 0);
+   glGenerateMipmap(GL_TEXTURE_2D);
+   p = prog(vs2d, sample_fs);
+   for (unsigned l = 0; l < n; l++) {
+      unsigned lw = dim(w, l), lh = dim(h, l);
+
+      draw(lw, lh, px);
+      for (unsigned i = 0; i < lw * lh; i++)
+         gbad += px[4 * i] != 0 || px[4 * i + 1] != 255 || px[4 * i + 2] != 0;
+   }
+   printf("mipgen  %3ux%-3u %2u levels from a drawn level 0: %d wrong: %s\n",
+          w, h, n, gbad, gbad ? "FAIL" : "OK");
+   glDeleteProgram(p);
+   glDeleteProgram(draw_p);
+   glDeleteFramebuffers(1, &fb);
+   glDeleteTextures(1, &t);
+   return (bad != 0) + (gbad != 0);
+}
+
 int
 main(void)
 {
@@ -461,6 +570,10 @@ main(void)
    } else {
       printf("explicit LOD skipped: no EXT_shader_texture_lod\n");
    }
+   fails += check_render(63, 29);
+   fails += check_render(13, 9);
+   fails += check_render(100, 30);
+   runs += 6;
    if (has_3d) {
       fails += check_volume(13, 9, 5);
       fails += check_volume(5, 7, 3);

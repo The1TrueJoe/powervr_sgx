@@ -58,6 +58,9 @@ void sgx_tex_decode_box(struct sgx_resource *res, unsigned level,
 /* a cube map's six level-0 faces alone (res->cube0), and whether a sampler
  * reads that copy: no mipmapping on a cube map that has levels */
 size_t sgx_tex_cube0_size(const struct pipe_resource *prsc);
+bool sgx_tex_flat_chain(const struct pipe_resource *prsc);
+unsigned sgx_tex_row_pitch(const struct pipe_resource *prsc, unsigned w,
+                           unsigned h);
 bool sgx_tex_level_select(const struct pipe_sampler_view *view,
                           const struct pipe_sampler_state *sampler);
 uint32_t sgx_tex_level_word(const struct pipe_sampler_view *view,
