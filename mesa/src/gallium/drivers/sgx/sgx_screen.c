@@ -78,6 +78,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "ARB_color_buffer_float, a GL 3.0 gate: Mesa clamps vertex and fragment colors in the shader when GL asks (compatibility contexts only), until piglit passes it on a board"},
    {"noocclusion", SGX_DEBUG_NO_OCCLUSION,
     "no occlusion queries: Mesa's stand-ins, which count 0 (0.2.3 and earlier; ARB_occlusion_query stays, with no counter bits)"},
+   {"nocounters", SGX_DEBUG_NO_COUNTERS,
+    "occlusion queries count with #52's store, not the ISP's visibility counters"},
    {"xfb", SGX_DEBUG_XFB,
     "transform feedback (EXT_transform_feedback: a vertex program st's what it captures, docs/GL3.md H4), 4 buffers of 4 separate or 64 interleaved components as Intel's ICD; st packs varyings with it on"},
    {"bigvary", SGX_DEBUG_BIGVARY,
@@ -113,6 +115,13 @@ static const char *
 sgx_get_name(struct pipe_screen *pscreen)
 {
    return sgx_screen(pscreen)->name;
+}
+
+bool
+sgx_vis_counters(const struct sgx_screen *screen)
+{
+   return screen->dev && sgxws_vis_ok(screen->dev) &&
+          !(sgx_drv_debug & SGX_DEBUG_NO_COUNTERS);
 }
 
 static const char *
@@ -304,8 +313,10 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * Mesa leaves the extension out of core contexts */
    caps->vertex_color_unclamped = !!(sgx_drv_debug & SGX_DEBUG_CBF);
    /* occlusion queries, ARB_occlusion_query2, EXT_occlusion_query_boolean
-    * (sgx_state.c).  Without the cap Mesa still exposes ARB_occlusion_query
-    * and answers every query 0 itself, and an engine culls what it sees */
+    * (sgx_state.c): in the ISP's visibility registers when the kernel and
+    * microkernel collect them (sgxws_vis_ok), else #52's store.  Without the
+    * cap Mesa still exposes ARB_occlusion_query and answers every query 0
+    * itself, and an engine culls what it sees */
    caps->occlusion_query = !(sgx_drv_debug & SGX_DEBUG_NO_OCCLUSION);
    /* NV_conditional_render and ARB_conditional_render_inverted on them,
     * checked on the CPU (sgx_state.c sgx_render_condition) */
@@ -630,8 +641,14 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
    /* the winsys refused a core without a description */
    screen->core =
       sgx_core_lookup(screen->info->core_id, screen->info->core_revision);
-   snprintf(screen->name, sizeof(screen->name), "PowerVR %s",
-            screen->core->name);
+   /* the name says which path occlusion queries count on: the ISP's
+    * visibility registers when the kernel and microkernel collect them
+    * (DRM_POWERVR_SGX_EXT_VIS_RESULTS), else #52's store from every pixel --
+    * mesa/tests/sgx_occ.c and sgx_occlusion.c read it to expect that path's
+    * answers */
+   snprintf(screen->name, sizeof(screen->name), "PowerVR %s%s",
+            screen->core->name,
+            sgx_vis_counters(screen) ? " (ISP counters)" : "");
    screen->ro = ro;
    screen->zero_copy =
       !(sgx_drv_debug & SGX_DEBUG_NO_ZERO_COPY) && screen->info->zero_copy;

@@ -2709,6 +2709,10 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       st.depth_func = 0;
       st.stencil = false;
    }
+   /* an occlusion query's draw (sgx_state.c); the ISP doesn't count the
+    * punch-through objects of a program that discards */
+   st.vis = sgx_vis_draw(ctx, st.pass_type == 2 || st.pass_type == 4 ||
+                                 st.pass_type == 5);
    d.state = &st;
    d.prim = prim;
 
