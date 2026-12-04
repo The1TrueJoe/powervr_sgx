@@ -19,19 +19,25 @@
  *  9. a query over two frames (a glFinish in the middle), hidden then
  *     visible: visible
  * 10. GL_QUERY_RESULT_AVAILABLE becomes true without a flush from the app
- * 11. a program that discards everything: visible (the ISP counts none of a
- *     punch-through object, so the query reports not fewer than what was
- *     drawn: the counter, desktop GL's GL_SAMPLES_PASSED, a floor of a whole
- *     target, and ANY_SAMPLES_PASSED nonzero), and under
- *     ANY_SAMPLES_PASSED_CONSERVATIVE 0 or 1
+ * 11. a program that discards everything: visible with the counters (the ISP
+ *     counts none of a punch-through object, so the query reports not fewer
+ *     than what was drawn: a floor of a whole target, ANY_SAMPLES_PASSED
+ *     nonzero) and hidden with #52's store (it stores nothing of a draw that
+ *     discards: GL's answer); under ANY_SAMPLES_PASSED_CONSERVATIVE 0 or 1
  * 12. a hidden quad, then the same query begun again over a visible one
  * 13. a quad, then (after the query, same frame) a nearer one that covers
- *     it: visible (its samples passed when it was drawn)
+ *     it: visible with the counters (its samples passed when it was drawn),
+ *     hidden with #52's store (the nearer quad isn't drawn while it counts)
+ *
+ *   The path is the screen name's ("(ISP counters)", sgx_screen.c): the
+ *   ISP's registers when the kernel and microkernel collect them, else #52's
+ *   store (SGX_DEBUG=nocounters forces it).
  *
  *   SGX_DEBUG=glsl130 sgx_occ
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 
@@ -45,6 +51,7 @@
 #define H 64
 
 static int fails;
+static int counters; /* the queries count on the ISP's registers (GL_RENDERER) */
 
 static GLuint
 prog(const char *fs_src)
@@ -112,6 +119,11 @@ main(void)
    if (c == EGL_NO_CONTEXT || !eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, c))
       return printf("no ES 3.0 context 0x%x\n", eglGetError()), 1;
    printf("%s\n", glGetString(GL_VERSION));
+   /* which path the queries count on, from the screen name (sgx_screen.c) */
+   counters = strstr((const char *)glGetString(GL_RENDERER),
+                     "(ISP counters)") != NULL;
+   printf("%-44s %s\n", "path",
+          counters ? "ISP visibility counters" : "#52's store");
 
    GLuint ct, rb, fb;
    glGenTextures(1, &ct);
@@ -223,7 +235,10 @@ main(void)
    quad(-1, -1, 1, 1, 0);
    glEndQuery(GL_ANY_SAMPLES_PASSED);
    glUseProgram(plain);
-   check("11 discards all", q[0], 1);
+   /* the counters count none of a punch-through object: their floor says the
+    * samples the draw covered; #52's store counts nothing of a draw that
+    * discards (GL's answer) */
+   check("11 discards all", q[0], counters ? 1 : 0);
 
    clear();
    glUseProgram(dis);
@@ -256,7 +271,10 @@ main(void)
    quad(-0.5f, -0.5f, 0.5f, 0.5f, 0.5f);
    glEndQuery(GL_ANY_SAMPLES_PASSED);
    quad(-1, -1, 1, 1, -0.5f);
-   check("13 covered later in the frame", q[0], 1);
+   /* its samples passed when it was drawn: the counters saw them; #52's store
+    * answers 0 here (measured: it counts a draw's own fragments, not what a
+    * later draw hides) */
+   check("13 covered later in the frame", q[0], counters ? 1 : 0);
 
    printf("%s: %d failed\n", fails ? "FAIL" : "PASS", fails);
    return fails != 0;
