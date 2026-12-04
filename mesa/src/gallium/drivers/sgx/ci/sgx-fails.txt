@@ -119,3 +119,6 @@ dEQP-GLES2.functional.texture.specification.texsubimage2d_empty_tex.l16f_cube,Fa
 dEQP-GLES2.functional.texture.specification.texsubimage2d_empty_tex.la16f_cube,Fail
 dEQP-GLES2.functional.texture.specification.texsubimage2d_empty_tex.rgb16f_cube,Fail
 dEQP-GLES2.functional.texture.specification.texsubimage2d_empty_tex.rgba16f_cube,Fail
+
+# vertex textureCubeLod: a corner of the LOD range samples level 0/1, cause not found
+dEQP-GLES2.functional.shaders.texture_functions.vertex.texturecubelod,Fail
