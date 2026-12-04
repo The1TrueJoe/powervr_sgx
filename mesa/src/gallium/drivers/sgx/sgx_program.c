@@ -4254,8 +4254,13 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
                << SGX_SEAM_MIP_SHIFT;
       }
       /* levels the program picks (npot_levels, after lower_lod_ctl's LOD;
-       * its state in temporaries needs the native integers) */
+       * its state in temporaries needs the native integers).  An array's
+       * layer state lives in the fragment program only: a vertex sample
+       * keeps the old path (a mipmapped array sampled there already fails,
+       * and building its state here crashes the compiler). */
       if (ints && unit < SGX_K_NPOT_UNITS && unit < SGX_K_LOD_UNITS &&
+          !(v->texture->target == PIPE_TEXTURE_2D_ARRAY &&
+            nir->info.stage != MESA_SHADER_FRAGMENT) &&
           sgx_tex_level_select(v, samplers[unit])) {
          k->lod_ctl |= 1u << unit;
          k->npot |= 1u << unit;
