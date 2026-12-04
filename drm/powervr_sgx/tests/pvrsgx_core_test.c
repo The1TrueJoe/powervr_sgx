@@ -97,7 +97,11 @@ static void core_test_sgx545_values(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, f->regs->cr_b30, 0x0b30);
 }
 
-/* The SGX530: one directory list, 28 bits, BRN_28889, a layout the EDM reaches. */
+/*
+ * The SGX530: one directory list, 28 bits, BRN_28889 and the kicker count that
+ * skips 0, imports synced through the DMA API, a layout the EDM reaches. No
+ * other family has the last two.
+ */
 static void core_test_sgx530(struct kunit *test)
 {
 	const struct pvrsgx_core_family *f = pvrsgx_core_family_get(530);
@@ -106,7 +110,15 @@ static void core_test_sgx530(struct kunit *test)
 	KUNIT_EXPECT_TRUE(test, pvrsgx_core_single_context(f));
 	KUNIT_EXPECT_EQ(test, f->num_dir_lists, 1);
 	KUNIT_EXPECT_EQ(test, f->va_bits, 28);
-	KUNIT_EXPECT_EQ(test, f->quirks, PVRSGX_QUIRK_BRN_28889);
+	KUNIT_EXPECT_EQ(test, f->quirks,
+			PVRSGX_QUIRK_BRN_28889 | PVRSGX_QUIRK_KICKER_SKIP_ZERO);
+	KUNIT_EXPECT_TRUE(test, f->features & PVRSGX_FEATURE_IMPORT_DMA_SYNC);
+	for (unsigned int i = 0; i < ARRAY_SIZE(families); i++) {
+		if (families[i].core == 530)
+			continue;
+		KUNIT_EXPECT_FALSE(test, families[i].quirks & PVRSGX_QUIRK_KICKER_SKIP_ZERO);
+		KUNIT_EXPECT_FALSE(test, families[i].features & PVRSGX_FEATURE_IMPORT_DMA_SYNC);
+	}
 	KUNIT_EXPECT_EQ(test, f->regs->event_kick2, 0);
 	KUNIT_EXPECT_EQ(test, f->regs->bif_bank0, 0);
 	KUNIT_EXPECT_EQ(test, f->regs->clkgatectl2, 0);
