@@ -2165,7 +2165,7 @@ lower_lod_ctl(nir_builder *b, nir_tex_instr *tex, void *data)
    return true;
 }
 
-/* transform feedback (SGX_DEBUG=xfb, docs/GL3.md H4): the compiler stores
+/* transform feedback (sgx_xfb, docs/GL3.md H4): the compiler stores
  * each captured component from the vertex program (sgx_compile.c emit_xfb)
  * at its buffer's address (SGX_K_XFB + b) + slot * stride, slot an input in
  * the attribute slot after the shader's own that the draw fills with the
@@ -2178,7 +2178,7 @@ setup_xfb(const nir_shader *nir, struct sgx_compile_options *opts,
    const nir_xfb_info *x = nir->xfb_info;
 
    so->xfb_slot = 0;
-   if (!(sgx_drv_debug & SGX_DEBUG_XFB) || !x || !x->output_count)
+   if (!sgx_xfb() || !x || !x->output_count)
       return;
    for (unsigned i = 0; i < x->output_count; i++) {
       const nir_xfb_output_info *o = &x->outputs[i];
@@ -2946,11 +2946,11 @@ sgx_create_shader_state(struct pipe_context *pctx,
                                0, NULL, 0);
 
       ctx->stats.compile_ns += os_time_get_nano() - t;
-      /* More varyings than the ten sets of four hold (SGX_DEBUG=bigvary
-       * reports ES 3.0's 60 components): the link fails, with the reason,
-       * rather than the draws drawing nothing.  Only with bigvary, so the
-       * default path links what it linked before */
-      if ((sgx_drv_debug & SGX_DEBUG_BIGVARY) &&
+      /* More varyings than the ten sets of four hold (sgx_bigvary reports
+       * ES 3.0's 60 components): the link fails, with the reason, rather
+       * than the draws drawing nothing.  Only with bigvary, so nobigvary
+       * links what 0.2 linked */
+      if (sgx_bigvary() &&
           nir->info.stage == MESA_SHADER_FRAGMENT && so->vary &&
           so->vary->overflow && cso->report_compile_error) {
          unsigned comps = 0;

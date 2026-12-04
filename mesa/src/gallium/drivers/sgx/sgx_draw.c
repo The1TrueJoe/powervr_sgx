@@ -2053,7 +2053,7 @@ sgx_draw_fini(struct sgx_context *ctx)
    ctx->vcache = NULL;
 }
 
-/* Transform feedback (SGX_DEBUG=xfb, docs/GL3.md H4): the draw as a list of
+/* Transform feedback (sgx_xfb, docs/GL3.md H4): the draw as a list of
  * its primitives' vertices in GL's order (expanded_vertex: a strip's odd
  * triangles t+1, t, t+2, a fan's 0, t+1, t+2), each gathered on its own with
  * its number in the capture in the slot input, so the vertex program runs
@@ -3026,8 +3026,8 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
       t = os_time_get_nano();
    ctx->base_instance = info->start_instance;
    /* PRIMITIVES_GENERATED counts the draws without a capture too
-    * (SGX_DEBUG=xfb; xfb_draw counts its own) */
-   if ((sgx_drv_debug & SGX_DEBUG_XFB) &&
+    * (sgx_xfb; xfb_draw counts its own) */
+   if (sgx_xfb() &&
        !(ctx->num_so_targets && ctx->vs && ctx->vs->xfb_slot)) {
       for (unsigned n = 0; n < num_draws; n++)
          ctx->xfb_prims_generated +=

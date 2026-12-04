@@ -44,8 +44,8 @@
 #define SGX_DEBUG_NO_TEX3D           (1 << 27)
 #define SGX_DEBUG_NO_OCCLUSION       (1 << 28)
 #define SGX_DEBUG_CPU_RESOLVE        (1 << 29)
-#define SGX_DEBUG_XFB                (1 << 30)
-#define SGX_DEBUG_BIGVARY            (1ull << 31)
+#define SGX_DEBUG_NO_XFB             (1 << 30)
+#define SGX_DEBUG_NO_BIGVARY         (1ull << 31)
 #define SGX_DEBUG_TBO                (1ull << 32)
 #define SGX_DEBUG_CBF                (1ull << 33)
 
@@ -53,7 +53,8 @@ extern uint64_t sgx_drv_debug;
 
 /* The ES 3.0 pieces, on unless SGX_DEBUG turns them off: GLSL 1.30 and the
  * compiler's native integers (noglsl130), and with them uniform blocks
- * (noubo), vertex texture fetch (novtf); 3D textures in the volume layout
+ * (noubo), vertex texture fetch (novtf), transform feedback (noxfb) and
+ * ES 3.0's varying limits (nobigvary); 3D textures in the volume layout
  * (notex3d) */
 static inline bool
 sgx_glsl130(void)
@@ -65,6 +66,18 @@ static inline bool
 sgx_tex3d(void)
 {
    return !(sgx_drv_debug & SGX_DEBUG_NO_TEX3D);
+}
+
+static inline bool
+sgx_xfb(void)
+{
+   return sgx_glsl130() && !(sgx_drv_debug & SGX_DEBUG_NO_XFB);
+}
+
+static inline bool
+sgx_bigvary(void)
+{
+   return sgx_glsl130() && !(sgx_drv_debug & SGX_DEBUG_NO_BIGVARY);
 }
 bool sgx_vtf(void);
 bool sgx_tbo(void);

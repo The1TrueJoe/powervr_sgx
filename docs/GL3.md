@@ -925,7 +925,8 @@ default yet): `SGX_DEBUG`'s `glsl130`, `ubo`, `vtf` and `tex3d` become
 `noglsl130`, `noubo`, `novtf` and `notex3d` on the same bits, and the screen's
 `essl_feature_level` is 300 with the native integers. Mesa reports ES 3.0 only
 with 2D arrays and transform feedback as well (servidorjarvis1-svg's, #61 and
-the coming `xfb`). Measured on dev alone against dev, default flags:
+#184); since 2026-12-04 `xfb` and `bigvary` (#185) are on with the rest
+(`noxfb`, `nobigvary`, bits 30 and 31). Measured on dev alone against dev, default flags:
 
 - **dEQP-GLES2 regresses:** 16,644 → 16,186 pass, 721 pass → fail, 263 skip →
   pass, 47 skip → fail. The pass → fail are nearly all fragment-shader integer

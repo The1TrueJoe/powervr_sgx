@@ -450,7 +450,7 @@ struct sgx_context {
    bool warned_shader, warned_prim, warned_blend, warned_varyings, warned_cube,
       warned_frag_depth;
 
-   /* transform feedback (SGX_DEBUG=xfb): the bound buffers */
+   /* transform feedback (sgx_xfb): the bound buffers */
    struct pipe_stream_output_target *so_targets[PIPE_MAX_SO_BUFFERS];
    unsigned num_so_targets;
    /* the draw's capture addresses (SGX_K_XFB), and where a pass that only

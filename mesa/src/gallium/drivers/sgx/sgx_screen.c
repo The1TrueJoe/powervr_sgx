@@ -78,10 +78,10 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "ARB_color_buffer_float, a GL 3.0 gate: Mesa clamps vertex and fragment colors in the shader when GL asks (compatibility contexts only), until piglit passes it on a board"},
    {"noocclusion", SGX_DEBUG_NO_OCCLUSION,
     "no occlusion queries: Mesa's stand-ins, which count 0 (0.2.3 and earlier; ARB_occlusion_query stays, with no counter bits)"},
-   {"xfb", SGX_DEBUG_XFB,
-    "transform feedback (EXT_transform_feedback: a vertex program st's what it captures, docs/GL3.md H4), 4 buffers of 4 separate or 64 interleaved components as Intel's ICD; st packs varyings with it on"},
-   {"bigvary", SGX_DEBUG_BIGVARY,
-    "ES 3.0's varying limits, 16 vec4 (64 components) out of a vertex program and into a fragment one, which Chromium's ES 3.0 contexts require; the hardware's ten texture coordinate sets hold 40: a program past them fails to link, with the reason"},
+   {"noxfb", SGX_DEBUG_NO_XFB,
+    "no transform feedback (EXT_transform_feedback: a vertex program st's what it captures, docs/GL3.md H4, 4 buffers of 4 separate or 64 interleaved components as Intel's ICD; st packs varyings with it on), and so no ES 3.0"},
+   {"nobigvary", SGX_DEBUG_NO_BIGVARY,
+    "ES 2.0's varying limits, not ES 3.0's 16 vec4 (64 components) out of a vertex program and into a fragment one (Chromium's ES 3.0 contexts require them; the hardware's ten texture coordinate sets hold 40, and a program past them fails to link, with the reason)"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
     "send SGX_FLUSH_HW_RENDER_TARGET at a target's destruction (hangs a srvinit microkernel)"},
    DEBUG_NAMED_VALUE_END};
@@ -177,16 +177,15 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
       caps->max_control_flow_depth = 32;
       /* ISA.md: 16 attributes, 10 texture coordinate sets on the SGX545 */
       caps->max_inputs = s == MESA_SHADER_VERTEX ? f->vs_inputs : f->fs_inputs;
-      /* SGX_DEBUG=bigvary: ES 3.0's 60 components into a fragment program
+      /* sgx_bigvary: ES 3.0's 60 components into a fragment program
        * and 64 out of a vertex one, over the ten sets' 40; a program they
        * don't hold fails at link (sgx_create_shader_state) */
-      if (s == MESA_SHADER_FRAGMENT && (sgx_drv_debug & SGX_DEBUG_BIGVARY))
+      if (s == MESA_SHADER_FRAGMENT && sgx_bigvary())
          caps->max_inputs = 16;
       /* fragment: one output a pass, so as many as colour buffers (MRT a
        * pass a buffer) */
       caps->max_outputs = s == MESA_SHADER_VERTEX
-                             ? ((sgx_drv_debug & SGX_DEBUG_BIGVARY) ? 17
-                                                                    : f->vs_outputs)
+                             ? (sgx_bigvary() ? 17 : f->vs_outputs)
                           : sgx_drv_debug & SGX_DEBUG_NO_MRT ? 1
                                                              : 4;
       /* Constants live in SA registers, sa9 (sa10 in a vertex program) to
@@ -254,9 +253,9 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
    caps->texture_swizzle = true;
    /* GPU resets reported (sgx_get_device_reset_status): ARB_robustness */
    caps->device_reset_status_query = true;
-   /* SGX_DEBUG=bigvary: ES 3.0's 15 varying vectors and more (the default,
-    * 8, is ES 2.0's) */
-   if (sgx_drv_debug & SGX_DEBUG_BIGVARY)
+   /* ES 3.0's 15 varying vectors and more (sgx_bigvary; SGX_DEBUG=nobigvary
+    * keeps ES 2.0's 8) */
+   if (sgx_bigvary())
       caps->max_varyings = 16;
    /* blending is shader code (STATE.md section 3): any equation per channel */
    caps->blend_equation_separate = true;
@@ -326,9 +325,9 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * doesn't filter; LINEAR at one level is four taps in the shader
     * (sgx_tex_float_planes, lower_srgb_filter).  With them (sgx_glsl130) */
    caps->texture_half_float_linear = sgx_glsl130();
-   /* EXT_transform_feedback (SGX_DEBUG=xfb): the vertex program stores the
+   /* EXT_transform_feedback (sgx_xfb): the vertex program stores the
     * captured outputs (docs/GL3.md H4), at the limits Intel's ICD gave */
-   if (sgx_drv_debug & SGX_DEBUG_XFB) {
+   if (sgx_xfb()) {
       caps->max_stream_output_buffers = 4;
       caps->max_stream_output_separate_components = 4;
       caps->max_stream_output_interleaved_components = 64;
