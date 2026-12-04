@@ -27,6 +27,8 @@ enum sgx_shader_kind {
    SGX_SHADER_FS_UNIFORM,  /* gl_FragColor = a vec4 uniform */
    SGX_SHADER_FS_CONSTANT, /* gl_FragColor = a constant */
    SGX_SHADER_FS_VARYING,  /* gl_FragColor = a vec4 varying (host-tiled only) */
+   SGX_SHADER_FS_TEXTURE,  /* gl_FragColor = texture2D(s, a varying's xy),
+                              or that times a vec4 varying (host-tiled only) */
 };
 
 /* a constant in secondary attributes: sa[base + slot] = constant buffer 0 float
@@ -84,6 +86,9 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
  * fill_consts): a vertex shader samples an array too */
 #define SGX_K_TEXSTATE     2136
 #define SGX_K_TEXSTATE_N   10
+/* transform feedback buffer b's capture address - 4 at SGX_K_XFB + b (the
+ * compiler's xfb_k: st.a.d #i writes base + 4 * (i + 1)), a raw word */
+#define SGX_K_XFB          2296
 /* unit u's sampler LOD bias, MIN_LOD and MAX_LOD as floats at SGX_K_LOD +
  * 3u (lower_lod_ctl; past 2304, the 2D arrays' and transform feedback's) */
 #define SGX_K_LOD       2304
@@ -100,8 +105,10 @@ static_assert(SGX_MAX_FS_CONST_DWORDS <= SGX_K_TEXSIZE,
 static_assert(SGX_K_LEVELS + SGX_K_SIZE_UNITS <= SGX_K_TEXSTATE,
               "a unit's level count before the array state");
 static_assert(SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * SGX_K_SIZE_UNITS <=
-                 SGX_K_LOD,
-              "the array state ends before the LOD controls");
+                 SGX_K_XFB,
+              "the array state ends before the capture addresses");
+static_assert(SGX_K_XFB + PIPE_MAX_SO_BUFFERS <= SGX_K_LOD,
+              "the capture addresses end before the LOD controls");
 static_assert(SGX_K_TBO + SGX_K_SIZE_UNITS <= SGX_MAX_CONST_K,
               "and under the compiler's limit");
 static_assert(SGX_K_LOD + 3 * SGX_K_LOD_UNITS <= SGX_K_TBO,
@@ -133,6 +140,8 @@ struct sgx_pipe_shader {
    float color[4]; /* FS_CONSTANT */
    unsigned varying_loc; /* FS_VARYING: its gl_varying_slot */
    bool varying_flat;    /* FS_VARYING: flat-shaded */
+   unsigned tex_unit;    /* FS_TEXTURE: the sampler; varying_loc the coordinates */
+   int tex_colour_loc;   /* FS_TEXTURE: the varying the texel is multiplied by, or -1 */
    /* COMPILED: */
    struct sgxws_prog prog;
    unsigned n_consts, const_dwords;
@@ -147,6 +156,11 @@ struct sgx_pipe_shader {
     * under native integers, otherwise a float */
    unsigned vertex_id_slot;
    bool vertex_id_int;
+   /* vertex: transform feedback's slot input (attribute slot + 1, 0: no
+    * capture), which the draw fills with each captured vertex's number,
+    * and the capture's dwords per vertex per buffer */
+   unsigned xfb_slot;
+   uint16_t xfb_stride[PIPE_MAX_SO_BUFFERS];
    /* fragment: the shader's code, kept for the blend variants (the colour
     * epilogue is the blend, sgxws_blend) */
    uint64_t *code; /* with the dependent samples' smp put in */
@@ -444,7 +458,34 @@ struct sgx_context {
    unsigned instance, base_instance;
    bool warned_shader, warned_prim, warned_blend, warned_varyings, warned_cube,
       warned_frag_depth;
+
+   /* transform feedback (SGX_DEBUG=xfb): the bound buffers */
+   struct pipe_stream_output_target *so_targets[PIPE_MAX_SO_BUFFERS];
+   unsigned num_so_targets;
+   /* the draw's capture addresses (SGX_K_XFB), and where a pass that only
+    * repeats a capture (MRT, planes) stores it instead */
+   uint32_t xfb_base[PIPE_MAX_SO_BUFFERS];
+   struct sgxws_bo xfb_scratch;
+   unsigned xfb_scratch_size;
+   /* primitives the capture wrote / the draws generated, for queries */
+   uint64_t xfb_prims_written, xfb_prims_generated;
 };
+
+/* a transform feedback buffer: where the next vertex goes, in bytes from
+ * buffer_offset (an append after a pause carries on from it) */
+struct sgx_so_target {
+   struct pipe_stream_output_target base;
+   unsigned written;
+   /* the device memory the vertex program stores into (buffer_size bytes
+    * from buffer_offset), copied into the buffer after the draw */
+   struct sgxws_bo bo;
+};
+
+static inline struct sgx_so_target *
+sgx_so_target(struct pipe_stream_output_target *t)
+{
+   return (struct sgx_so_target *)t;
+}
 
 /* the blend state's render target for the pass being drawn (rt_index) */
 static inline unsigned
@@ -494,6 +535,7 @@ void sgx_stats_report(struct sgx_context *ctx);
 void sgx_flush_frame(struct sgx_context *ctx);
 /* submit it and wait for every render submitted */
 void sgx_finish(struct sgx_context *ctx);
+void sgx_buffer_written(struct sgx_context *ctx, struct sgx_resource *res);
 /* before the CPU touches res: finish any frame that renders into it */
 void sgx_flush_resource_writes(struct sgx_context *ctx,
                                struct sgx_resource *res);

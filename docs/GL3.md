@@ -264,6 +264,25 @@ style), unless it says capture. In order of how much each unblocks:
 - **H4, a store from a vertex program.** A vertex program `st`s its outputs to
   a driver buffer at `index × stride` (index from in0 via DOUTA). Read the
   buffer. Unblocks transform feedback.
+  **Done** (Clover Trail tablet, SGX545, 2026-11-18, `tools/isa/hwt_h4.py`
+  through `sgx_hwt`'s `vs` lines): a vertex program's `st.a.d` to a
+  register address (`ima32 r1, index, #16, BUF`) lands exact for all 60
+  vertices of 20 triangles, with no write past the last slot and nothing in
+  dmesg; the same program without the stores leaves the buffer zero. The
+  stores are visible to the CPU after the frame's flush with no extra fence.
+  Used by transform feedback (SGX_DEBUG=xfb, `mesa/tests/sgx_xfb.c`): with
+  `SGX_DEBUG=glsl130,ubo,xfb` Mesa computes ES 3.0 itself, no override.
+  Varying packing, which st turns on with the extension, changes nothing in
+  dEQP-GLES2.functional.shaders (10196/3/53 with and without xfb; the 3
+  fail on dev too).
+  On a CE5300 board (2026-12-04, dev 04bec68b with `xfb`): dEQP-GLES3
+  `transform_feedback` and `rasterizer_discard` (1,371 cases, with
+  `glsl130,ubo,vtf,tex3d,xfb`) 849 pass, 189 fail, 333 not supported; the
+  fails are captures whose varyings don't fit the ten sets (with `bigvary`
+  they fail to link instead: 849 / 9 / 513). piglit `ext_transform_feedback`
+  141 pass, 4 fail. Open: a primitive past the room left in a buffer is
+  neither captured nor drawn (GL draws it; piglit's `*-bufferrange`), and
+  the copy of the capture into the buffer waits for the GPU.
 - **H5, occlusion queries.** No counter is known. A DDK desktop-GL capture
   of `glBeginQuery(GL_SAMPLES_PASSED)` would show it, but that DDK needs X
   (it's GLX only). Otherwise, look for a counter in the render details'
