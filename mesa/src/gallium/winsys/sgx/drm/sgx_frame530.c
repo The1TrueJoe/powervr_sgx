@@ -18,6 +18,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -596,12 +597,33 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       }
       code[0] = argb & 0x1fffff;
       code[1] = 0xfca40001 | (argb >> 21 & 0x1f) << 4 | (argb >> 26) << 12;
-      if (!(use = sgxws_usse_upload(c, false, code, 1, NULL, 0))) {
+      unsigned temps = 0;
+      { /* a test hook (tools/isa/hwt530.py): SGX_HT_HWT=file of hex USE
+         * words makes every flat object but the clear run that program,
+         * with SGX_HT_HWT_TEMPS (16) temporaries */
+         const char *hp = n_colours ? getenv("SGX_HT_HWT") : NULL;
+         static uint32_t hw[512];
+         static unsigned hn;
+         FILE *f;
+
+         if (hp && !hn && (f = fopen(hp, "r"))) {
+            while (hn < 512 && fscanf(f, "%x", &hw[hn]) == 1)
+               hn++;
+            fclose(f);
+         }
+         if (hp && hn >= 2) {
+            use = sgxws_usse_upload(c, false, hw, hn / 2, NULL, 0);
+            temps = getenv("SGX_HT_HWT_TEMPS") ? atoi(getenv("SGX_HT_HWT_TEMPS")) : 16;
+         } else {
+            use = sgxws_usse_upload(c, false, code, 1, NULL, 0);
+         }
+      }
+      if (!use) {
          free(cnt), free(at);
          return -ENOMEM;
       }
       memset(prim, 0, sizeof(prim));
-      prim[0] = doutu(c, use, 0);
+      prim[0] = doutu(c, use, temps);
       prim[1] = 0x00000004; /* an untextured pixel task */
       prim[12] = DOUTU_DS0;
       prim[13] = HALT;
