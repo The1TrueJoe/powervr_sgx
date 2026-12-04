@@ -643,6 +643,8 @@ static void emit_runs_raw(struct sgx_ctx *c, unsigned form, unsigned wmask,
                           struct sgx_ref dst[4], unsigned nsrc,
                           struct sgx_ref src[][4], const struct fieldset *fs,
                           uint8_t pred);
+static void emit_bw(struct sgx_ctx *c, unsigned form, struct sgx_ref d,
+                    struct sgx_ref a, struct sgx_ref b, bool inv);
 
 /* components are written in order, so a source naming a register an earlier
  * component already wrote (r = r.yzwx in a loop) would read the new value:
@@ -1313,6 +1315,24 @@ emit_alu16(struct sgx_ctx *c, nir_alu_instr *alu)
    if ((alu->op == nir_op_fcsel || alu->op == nir_op_b32csel) &&
        csel16(c, alu, s))
       return;
+   if (alu->op == nir_op_b2f16 && c->opts->native_integers) {
+      /* a boolean is 0 / ~0 with native integers, so the halves it names
+       * read as 0xffff (a NaN) or 0: 1.0's 0x3c00 masked out of it */
+      struct sgx_ref r[4];
+      for (unsigned k = 0; k < nc; k++) {
+         if (s[0][k].file == SGX_F_K) {
+            r[k] = ref(SGX_F_K, s[0][k].n ? 0x3c00 : 0);
+            r[k].h16 = 1;
+            continue;
+         }
+         unsigned t = new_vreg(c, 1);
+         emit_bw(c, SGX_OP_AND, vref(t, 0), s[0][k], ref(SGX_F_K, 0x3c00),
+                 false);
+         r[k] = href(t, 0);
+      }
+      set_refs(c, &alu->def, r, nc);
+      return;
+   }
    if (alu->op == nir_op_fmin || alu->op == nir_op_fmax ||
        alu->op == nir_op_fdot2 || alu->op == nir_op_fdot3 ||
        alu->op == nir_op_fdot4 || alu->op == nir_op_fsat ||
@@ -2565,7 +2585,27 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
    }
 
    if (c->opts->native_integers && int_op(alu->op)) {
-      /* one component at a time: the integer forms don't repeat */
+      /* one component at a time: the integer forms don't repeat. Each
+       * component is its own instruction, so emit_runs' guard can't see a
+       * component reading a register an earlier one wrote (r = r.yzwx in a
+       * loop): compute into a temporary, then copy */
+      struct sgx_ref od[4];
+      for (unsigned k = 0; k < 4; k++)
+         od[k] = d[k];
+      bool clash = false;
+      for (unsigned k = 0; k < 4 && !clash; k++) {
+         if (!(wmask & (1u << k)))
+            continue;
+         for (unsigned m = 0; m < 4; m++)
+            for (unsigned j = 0; j < nin && j < 3; j++)
+               if (m != k && same_vreg_reg(&d[k], &s[j][m]))
+                  clash = true;
+      }
+      if (clash) {
+         unsigned t = new_vreg(c, 4);
+         for (unsigned k = 0; k < 4; k++)
+            d[k] = vref(t, k);
+      }
       for (unsigned k = 0; k < 4; k++) {
          if (!(wmask & (1u << k)))
             continue;
@@ -2583,6 +2623,12 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
             ss[2][k] = ref(SGX_F_K, 0x3f800000);
          }
          emit_runs(c, SGX_OP_FMINMAX, wmask, d, 3, ss, &NOF, 0);
+      }
+      if (clash) {
+         struct sgx_ref ts[1][4];
+         for (unsigned k = 0; k < 4; k++)
+            ts[0][k] = d[k];
+         emit_runs(c, SGX_OP_MOV, wmask, od, 1, ts, &NOF, 0);
       }
       return;
    }
