@@ -100,3 +100,27 @@ dEQP-GLES2.functional.rasterization.interpolation.projected.lines_wide,Warn
 # uniform vectors, but the link fails with "Too many fragment shader default uniform block
 # components" (the 128 vec4 limit); skipped while there were 8 texture units
 dEQP-GLES2.functional.uniform_api.random.23,Fail
+
+# half-float cubes: no planar cube layout (sgx_tex_raw32 formats refuse PIPE_TEXTURE_CUBE), and
+# OES_texture_half_float is offered per format, not per target: #187
+dEQP-GLES2.functional.texture.specification.basic_teximage2d.a16f_cube,Fail
+dEQP-GLES2.functional.texture.specification.basic_teximage2d.l16f_cube,Fail
+dEQP-GLES2.functional.texture.specification.basic_teximage2d.la16f_cube,Fail
+dEQP-GLES2.functional.texture.specification.basic_teximage2d.rgb16f_cube,Fail
+dEQP-GLES2.functional.texture.specification.basic_teximage2d.rgba16f_cube,Fail
+dEQP-GLES2.functional.texture.specification.basic_texsubimage2d.a16f_cube,Fail
+dEQP-GLES2.functional.texture.specification.basic_texsubimage2d.l16f_cube,Fail
+dEQP-GLES2.functional.texture.specification.basic_texsubimage2d.la16f_cube,Fail
+dEQP-GLES2.functional.texture.specification.basic_texsubimage2d.rgb16f_cube,Fail
+dEQP-GLES2.functional.texture.specification.basic_texsubimage2d.rgba16f_cube,Fail
+dEQP-GLES2.functional.texture.specification.random_teximage2d.cube_1,Fail
+dEQP-GLES2.functional.texture.specification.random_teximage2d.cube_2,Fail
+dEQP-GLES2.functional.texture.specification.random_teximage2d.cube_3,Fail
+dEQP-GLES2.functional.texture.specification.random_teximage2d.cube_7,Fail
+dEQP-GLES2.functional.texture.specification.random_teximage2d.cube_8,Fail
+dEQP-GLES2.functional.texture.specification.random_teximage2d.cube_9,Fail
+dEQP-GLES2.functional.texture.specification.texsubimage2d_empty_tex.a16f_cube,Fail
+dEQP-GLES2.functional.texture.specification.texsubimage2d_empty_tex.l16f_cube,Fail
+dEQP-GLES2.functional.texture.specification.texsubimage2d_empty_tex.la16f_cube,Fail
+dEQP-GLES2.functional.texture.specification.texsubimage2d_empty_tex.rgb16f_cube,Fail
+dEQP-GLES2.functional.texture.specification.texsubimage2d_empty_tex.rgba16f_cube,Fail
