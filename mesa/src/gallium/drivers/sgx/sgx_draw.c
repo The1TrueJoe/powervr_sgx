@@ -2478,8 +2478,8 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
    } else if (ctx->vs->kind != SGX_SHADER_VS_POSITION) {
       SKIP("a vertex shader that isn't compiled");
    }
-   /* GL_RASTERIZER_DISCARD with a capture: the colour epilogue writes
-    * nothing (the ISPB colour mask alone doesn't stop it) and counts no
+   /* GL_RASTERIZER_DISCARD with a capture: the color epilogue writes
+    * nothing (the ISPB color mask alone doesn't stop it) and counts no
     * samples for a query */
    if (xfb && ctx->rasterizer && ctx->rasterizer->base.rasterizer_discard) {
       epi.wmask = 0;
