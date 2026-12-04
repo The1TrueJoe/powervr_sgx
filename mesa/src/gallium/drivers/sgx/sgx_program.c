@@ -1222,9 +1222,43 @@ lower_unit_txp(nir_builder *b, nir_instr *instr, void *data)
  * texel itself), decoded (nir_lower_tex's lower_srgb, after this) and mixed
  * here.  Only for textures sampled at one level (sgx_fs_for): the level a
  * minified lookup takes isn't known to the shader.  A 2D array's layer isn't
- * filtered: the four taps are of the one layer the sample names.
+ * filtered: the four taps are of the one layer the sample names.  A cube's
+ * taps are on the face GL picks for the direction (cube_face), each turned
+ * back into a direction; a tap past the face's edge points into the face
+ * beside it, where the sampler finds the texel across the edge.
  * data: the units.
  */
+
+/* A direction's cube face as GL picks it: the face's outward axis n and
+ * the axes u, v its s and t run along (s = (d.u / d.n + 1) / 2) */
+static void
+cube_face(nir_builder *b, nir_def *d, nir_def **n, nir_def **u, nir_def **v)
+{
+   nir_def *x = nir_channel(b, d, 0), *y = nir_channel(b, d, 1),
+           *z = nir_channel(b, d, 2);
+   nir_def *ax = nir_fabs(b, x), *ay = nir_fabs(b, y), *az = nir_fabs(b, z);
+   nir_def *xm = nir_iand(b, nir_fge(b, ax, ay), nir_fge(b, ax, az));
+   nir_def *ym = nir_fge(b, ay, az);
+   nir_def *one = nir_imm_float(b, 1.0f), *zero = nir_imm_float(b, 0.0f),
+           *neg = nir_imm_float(b, -1.0f);
+   nir_def *sx = nir_bcsel(b, nir_fge_imm(b, x, 0.0), one, neg),
+           *sy = nir_bcsel(b, nir_fge_imm(b, y, 0.0), one, neg),
+           *sz = nir_bcsel(b, nir_fge_imm(b, z, 0.0), one, neg);
+   nir_def *xm3 = nir_replicate(b, xm, 3), *ym3 = nir_replicate(b, ym, 3);
+   nir_def *down = nir_vec3(b, zero, neg, zero);
+
+   /* +-X: s along -+z, t along -y; +-Y: s along x, t along +-z; +-Z: s along
+    * +-x, t along -y */
+   *n = nir_bcsel(b, xm3, nir_vec3(b, sx, zero, zero),
+                  nir_bcsel(b, ym3, nir_vec3(b, zero, sy, zero),
+                            nir_vec3(b, zero, zero, sz)));
+   *u = nir_bcsel(b, xm3, nir_vec3(b, zero, zero, nir_fneg(b, sx)),
+                  nir_bcsel(b, ym3, nir_vec3(b, one, zero, zero),
+                            nir_vec3(b, sz, zero, zero)));
+   *v = nir_bcsel(b, xm3, down,
+                  nir_bcsel(b, ym3, nir_vec3(b, zero, zero, sy), down));
+}
+
 static bool
 lower_srgb_filter(nir_builder *b, nir_instr *instr, void *data)
 {
@@ -1238,12 +1272,13 @@ lower_srgb_filter(nir_builder *b, nir_instr *instr, void *data)
    /* a 2D array: s and t are filtered, the layer isn't (a tap keeps the
     * coordinate's third component as it is) */
    bool array = tex->is_array && tex->sampler_dim == GLSL_SAMPLER_DIM_2D;
+   bool cube = tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
 
    if (tex->op != nir_texop_tex || tex->texture_index >= SGX_K_TEXSIZE_UNITS ||
        !(units & (1u << tex->texture_index)) || tex->is_shadow ||
        (tex->is_array && !array) || ci < 0 ||
-       tex->coord_components != (array ? 3u : 2u) ||
-       (tex->sampler_dim != GLSL_SAMPLER_DIM_2D && !rect) ||
+       tex->coord_components != (array || cube ? 3u : 2u) ||
+       (tex->sampler_dim != GLSL_SAMPLER_DIM_2D && !rect && !cube) ||
        nir_tex_instr_src_index(tex, nir_tex_src_projector) >= 0 ||
        nir_tex_instr_src_index(tex, nir_tex_src_bias) >= 0 ||
        nir_tex_instr_src_index(tex, nir_tex_src_offset) >= 0)
@@ -1256,7 +1291,22 @@ lower_srgb_filter(nir_builder *b, nir_instr *instr, void *data)
                               .base = SGX_K_TEXSIZE + 2 * tex->texture_index,
                               .range = 2, .dest_type = nir_type_float32);
    nir_def *coord = tex->src[ci].src.ssa;
-   nir_def *u = nir_fadd_imm(b, sz ? nir_fmul(b, coord, sz) : coord, -0.5);
+   nir_def *fn = NULL, *fu = NULL, *fv = NULL, *st = coord;
+
+   if (cube) {
+      /* the face and (s, t) on it */
+      coord = nir_f2f32(b, coord);
+      cube_face(b, coord, &fn, &fu, &fv);
+      nir_def *ma = nir_frcp(b, nir_fdot(b, coord, fn));
+      st = nir_fadd_imm(
+         b,
+         nir_fmul_imm(b,
+                      nir_vec2(b, nir_fmul(b, nir_fdot(b, coord, fu), ma),
+                               nir_fmul(b, nir_fdot(b, coord, fv), ma)),
+                      0.5),
+         0.5);
+   }
+   nir_def *u = nir_fadd_imm(b, sz ? nir_fmul(b, st, sz) : st, -0.5);
    nir_def *i0 = nir_ffloor(b, u);
    nir_def *f = nir_fsub(b, u, i0);
    nir_def *t[4];
@@ -1272,6 +1322,15 @@ lower_srgb_filter(nir_builder *b, nir_instr *instr, void *data)
       if (array)
          c = nir_vec3(b, nir_channel(b, c, 0), nir_channel(b, c, 1),
                       nir_channel(b, coord, 2));
+      /* the tap's direction: n + (2s - 1) u + (2t - 1) v */
+      if (cube) {
+         nir_def *e = nir_fadd_imm(b, nir_fmul_imm(b, c, 2.0), -1.0);
+
+         c = nir_fadd(b, fn,
+                      nir_fadd(b, nir_fmul(b, fu, nir_channel(b, e, 0)),
+                               nir_fmul(b, fv, nir_channel(b, e, 1))));
+         c = nir_f2fN(b, c, tex->src[ci].src.ssa->bit_size);
+      }
       nir_builder_instr_insert(b, &tap->instr);
       nir_src_rewrite(&tap->src[ci].src, c);
       t[k] = &tap->def;

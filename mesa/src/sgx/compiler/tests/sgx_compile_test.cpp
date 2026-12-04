@@ -2847,6 +2847,56 @@ TEST_F(sgx_compile_test, r32_plane_reads_keep_coordinates)
    b.shader = NULL;
 }
 
+/* a cube map of r32 planes (an RGBA32F / RGBA16F cube): a textureCube of
+ * a varying is one dependent 3D read per plane, the direction as it is (the
+ * sampler picks the face) */
+TEST_F(sgx_compile_test, r32_cube_one_3d_read_per_plane)
+{
+   native = true;
+   tex_r32x4 = 1;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec_type(3), "v", VARYING_SLOT_VAR0);
+   nir_variable *cs = var(
+      nir_var_uniform,
+      glsl_sampler_type(GLSL_SAMPLER_DIM_CUBE, false, false, GLSL_TYPE_FLOAT),
+      "c", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_DATA0);
+   nir_deref_instr *cd = nir_build_deref_var(&b, cs);
+   struct nir_tex_builder tb = {};
+   tb.coord = nir_load_var(&b, in);
+   tb.texture_deref = cd;
+   tb.sampler_deref = cd;
+   tb.dim = GLSL_SAMPLER_DIM_CUBE;
+   tb.dest_type = nir_type_float32;
+   nir_store_var(&b, col, nir_build_tex_struct(&b, nir_texop_tex, tb), 0xf);
+   struct sgx_compile_options o = {};
+   o.tex_r32x4 = tex_r32x4;
+   EXPECT_TRUE(sgx_lower_tex(b.shader, &o));
+   nir_foreach_function_impl(impl, b.shader) {
+      nir_foreach_block(blk, impl) {
+         nir_foreach_instr(instr, blk) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            nir_tex_instr *t = nir_instr_as_tex(instr);
+            EXPECT_EQ(t->sampler_dim, GLSL_SAMPLER_DIM_CUBE);
+            EXPECT_EQ(t->coord_components, 3u);
+         }
+      }
+   }
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   ASSERT_EQ(out.n_samples, 4u);
+   unsigned planes = 0;
+   for (unsigned k = 0; k < out.n_samples; k++) {
+      EXPECT_TRUE(out.samples[k].dependent);
+      EXPECT_EQ(out.samples[k].dim, 3u);
+      planes |= 1u << out.samples[k].plane;
+   }
+   EXPECT_EQ(planes, 0xfu);
+}
+
 /* noperspective: the vertex shader writes v * gl_Position.w and w itself
  * (SGX_NOPERSPECTIVE_W), the fragment shader divides by w */
 TEST_F(sgx_compile_test, noperspective_through_w)
