@@ -2925,8 +2925,10 @@ sgx_create_shader_state(struct pipe_context *pctx,
       ctx->stats.compile_ns += os_time_get_nano() - t;
       /* More varyings than the ten sets of four hold (SGX_DEBUG=bigvary
        * reports ES 3.0's 60 components): the link fails, with the reason,
-       * rather than the draws drawing nothing */
-      if (nir->info.stage == MESA_SHADER_FRAGMENT && so->vary &&
+       * rather than the draws drawing nothing.  Only with bigvary, so the
+       * default path links what it linked before */
+      if ((sgx_drv_debug & SGX_DEBUG_BIGVARY) &&
+          nir->info.stage == MESA_SHADER_FRAGMENT && so->vary &&
           so->vary->overflow && cso->report_compile_error) {
          unsigned comps = 0;
          char msg[160];
