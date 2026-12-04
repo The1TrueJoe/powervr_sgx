@@ -49,9 +49,18 @@
 
 #define PVRSGX_MAX_JOBS		64
 #define PVRSGX_MAX_SYNC_OPS	64
-static unsigned int job_timeout_ms = 2000;
-module_param(job_timeout_ms, uint, 0444);
-MODULE_PARM_DESC(job_timeout_ms, "How long a job may run before the GPU is reset (default 2000 ms)");
+#define PVRSGX_JOB_TIMEOUT_MS	2000
+static int job_timeout_ms = -1;
+module_param(job_timeout_ms, int, 0444);
+MODULE_PARM_DESC(job_timeout_ms,
+		 "How long a job may run before the GPU is reset, in ms (-1, the default: the core's own, 100 on the SGX530, 2000 elsewhere)");
+
+static unsigned int pvrsgx_job_timeout_ms(const struct pvrsgx_device *sdev)
+{
+	if (job_timeout_ms >= 0)
+		return job_timeout_ms;
+	return sdev->family->job_timeout_ms ?: PVRSGX_JOB_TIMEOUT_MS;
+}
 static int cpu_latency_us = -1;
 module_param(cpu_latency_us, int, 0444);
 MODULE_PARM_DESC(cpu_latency_us,
@@ -703,7 +712,7 @@ int pvrsgx_job_init(struct pvrsgx_device *sdev)
 		.ops = &pvrsgx_sched_ops,
 		.num_rqs = DRM_SCHED_PRIORITY_COUNT,
 		.credit_limit = 1,
-		.timeout = msecs_to_jiffies(job_timeout_ms),
+		.timeout = msecs_to_jiffies(pvrsgx_job_timeout_ms(sdev)),
 		.name = "powervr_sgx",
 		.dev = sdev->base.dev,
 	};
@@ -785,7 +794,7 @@ void pvrsgx_job_unplug(struct pvrsgx_device *sdev)
  */
 int pvrsgx_job_quiesce(struct pvrsgx_device *sdev)
 {
-	long left = msecs_to_jiffies(job_timeout_ms) + HZ;
+	long left = msecs_to_jiffies(pvrsgx_job_timeout_ms(sdev)) + HZ;
 
 	/* A reset restarts submission; stop it again after one. */
 	for (int i = 0; i < 2; i++) {
