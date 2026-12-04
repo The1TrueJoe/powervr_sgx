@@ -198,6 +198,11 @@ static const struct pvrsgx_core_family families[] = {
 		.va_bits = 28,
 		.heaps = &sgx530_heaps,
 		.quirks = PVRSGX_QUIRK_BRN_28889 | PVRSGX_QUIRK_KICKER_SKIP_ZERO,
+		/*
+		 * Its jobs are transfers of at most 16 tiles, done in milliseconds;
+		 * a stalled one waits the whole timeout before its frame is redone.
+		 */
+		.job_timeout_ms = 100,
 		.event_pds_guessed = true,
 		/* Its task's stores to EDMPROTECT pages fault. */
 		.data_no_edmprotect = true,
