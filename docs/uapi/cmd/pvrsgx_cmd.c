@@ -201,6 +201,15 @@ static int mapped_fields(const struct pvrsgx_cmd_core *core, const struct pvrsgx
 			size = (u64)rows * core->pds_row_bytes;
 			break;
 		}
+		case PVRSGX_CMD_EXTENT_TILE_RANGE: {
+			u32 t[4];	/* first x, first y, last x, last y */
+
+			memcpy(t, all + f->extent_field, sizeof(t));
+			if (t[2] < t[0] || t[3] < t[1])
+				return -EINVAL;
+			size = (u64)f->extent_bytes * (t[2] - t[0] + 1) * (t[3] - t[1] + 1);
+			break;
+		}
 		default:
 			return -EINVAL;
 		}

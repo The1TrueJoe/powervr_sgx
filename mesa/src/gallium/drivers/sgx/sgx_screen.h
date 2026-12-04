@@ -44,8 +44,10 @@
 #define SGX_DEBUG_NO_TEX3D           (1 << 27)
 #define SGX_DEBUG_NO_OCCLUSION       (1 << 28)
 #define SGX_DEBUG_CPU_RESOLVE        (1 << 29)
+#define SGX_DEBUG_TBO                (1ull << 32)
+#define SGX_DEBUG_CBF                (1ull << 33)
 
-extern uint32_t sgx_drv_debug;
+extern uint64_t sgx_drv_debug;
 
 /* The ES 3.0 pieces, on unless SGX_DEBUG turns them off: GLSL 1.30 and the
  * compiler's native integers (noglsl130), and with them uniform blocks
@@ -63,6 +65,7 @@ sgx_tex3d(void)
    return !(sgx_drv_debug & SGX_DEBUG_NO_TEX3D);
 }
 bool sgx_vtf(void);
+bool sgx_tbo(void);
 /* SGX_DUMP_CODE=dir: every compiled program's instructions written there */
 const char *sgx_dump_code_dir(void);
 

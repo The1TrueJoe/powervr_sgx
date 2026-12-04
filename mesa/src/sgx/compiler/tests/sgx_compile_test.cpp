@@ -2364,6 +2364,31 @@ TEST_F(sgx_compile_test, vertex_ubo_loads)
    EXPECT_TRUE(k0 && k1);
 }
 
+/* a load from a 32-bit address (the driver's buffer textures: an address
+ * from a constant plus the texel's offset): ld from the address less one
+ * word, #0 onwards, then wdf */
+TEST_F(sgx_compile_test, vertex_global_loads)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      nir_def *base = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
+                                       .base = 2368, .range = 1,
+                                       .dest_type = nir_type_int32);
+      nir_def *addr = nir_iadd(b, base, nir_imul_imm(b, nir_channel(b, x, 0), 16));
+      nir_def *w = nir_load_global_constant(b, 4, 32, addr, .align_mul = 4);
+      return nir_iadd(b, w, y);
+   });
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("ld.a.d")) << disasm();
+   EXPECT_TRUE(has(", #3 ")) << disasm(); /* the fourth word */
+   EXPECT_TRUE(has("wdf")) << disasm();
+   bool k = false;
+   for (unsigned n = 0; n < out.n_consts; n++)
+      k |= out.consts[n].k == 2368;
+   EXPECT_TRUE(k);
+}
+
 /* vertex texture fetch: a dependent smp at LOD 0 (c48), as the vendor
  * compiler's vertex reads */
 TEST_F(sgx_compile_test, vertex_texture_fetch)
@@ -2390,6 +2415,48 @@ TEST_F(sgx_compile_test, vertex_texture_fetch)
    sgx_disasm_one(out.samples[0].smp, NULL, text, sizeof(text));
    EXPECT_NE(std::string(text).find(".lod"), std::string::npos) << text;
    EXPECT_NE(std::string(text).find("c48"), std::string::npos) << text;
+}
+
+/* a sample whose texture state is the program's (a texture_handle source:
+ * the driver's 2D array layers): dependent though its coordinate is a whole
+ * varying, the varying iterated, and the state's four words in consecutive
+ * temporaries (sgx_sample_info.state_in_r / state_r) */
+TEST_F(sgx_compile_test, fragment_sample_state_in_temporaries)
+{
+   native = true;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *uv =
+      var(nir_var_shader_in, glsl_vec_type(2), "uv", VARYING_SLOT_VAR0);
+   nir_variable *smp = var(
+      nir_var_uniform,
+      glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+      "t", -1);
+   nir_variable *st = var(nir_var_uniform, glsl_ivec4_type(), "st", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_COLOR);
+   nir_def *w = nir_load_var(&b, st);
+   nir_def *state = nir_vec4(&b, nir_channel(&b, w, 0), nir_channel(&b, w, 1),
+                             nir_iadd_imm(&b, nir_channel(&b, w, 2), 4096),
+                             nir_channel(&b, w, 3));
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   struct nir_tex_builder tb = {};
+   tb.coord = nir_load_var(&b, uv);
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = GLSL_SAMPLER_DIM_2D;
+   tb.dest_type = nir_type_float32;
+   nir_def *t = nir_build_tex_struct(&b, nir_texop_tex, tb);
+   /* (the builder takes one texture source: the handle added after, as
+    * lower_tex_array adds it) */
+   nir_tex_instr_add_src(nir_instr_as_tex(nir_def_instr(t)),
+                         nir_tex_src_texture_handle, state);
+   nir_store_var(&b, col, t, 0xf);
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   ASSERT_EQ(out.n_samples, 1u);
+   EXPECT_TRUE(out.samples[0].dependent);
+   EXPECT_TRUE(out.samples[0].state_in_r);
+   EXPECT_FALSE(out.samples[0].f16);
 }
 
 /* a render target word the driver packs (rt_packed): moved to the colour
@@ -2518,9 +2585,10 @@ TEST_F(sgx_compile_test, r32_wide_texels_one_read_per_channel)
       tb.lod = nir_imm_int(&b, 0);
       tb.texture_deref = id;
       tb.sampler_deref = NULL;
-      tb.texture_index = 1;
       tb.dest_type = nir_type_int32;
       nir_def *f = nir_build_tex_struct(&b, nir_texop_txf, tb);
+      /* unit 1, set after the build: the builder takes a deref or an index */
+      nir_instr_as_tex(nir_def_instr(f))->texture_index = 1;
       nir_def *r = nir_iadd(&b, a, f);
       if (st)
          nir_store_var(&b, out_v, r, 0xf);

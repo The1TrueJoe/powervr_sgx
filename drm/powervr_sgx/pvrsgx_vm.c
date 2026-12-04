@@ -66,7 +66,7 @@ static void client_heaps(const struct pvrsgx_device *sdev,
 			.size = from[i].r->end - from[i].r->base,
 			.page_size_log2 = SGX_MMU_PAGE_SHIFT,
 			.usse_base_index = from[i].usse_base_index,
-			.usse_window_log2 = usse ? PVRSGX_USSE_WINDOW_LOG2 : 0,
+			.usse_window_log2 = usse ? h->usse_window_log2 : 0,
 		};
 	}
 }
@@ -321,6 +321,82 @@ static void vm_put_work(struct work_struct *work)
 	drm_gpuvm_put(&container_of(work, struct pvrsgx_vm, put_work)->gpuvm);
 }
 
+/*
+ * Bring-up probe (SGX530, test only, default off): map a page at device address 0
+ * in every client VM, every word set to probe_va0, so an access there doesn't fault.
+ * The words the GPU changed are logged when the VM goes (what it wrote, and where).
+ */
+static unsigned int pvrsgx_probe_va0;
+module_param_named(probe_va0, pvrsgx_probe_va0, uint, 0444);
+MODULE_PARM_DESC(probe_va0, "Bring-up (SGX530): map a page at device address 0 in client VMs, filled with this pattern (default 0: off)");
+static unsigned int pvrsgx_probe_va0_addr;
+module_param_named(probe_va0_addr, pvrsgx_probe_va0_addr, uint, 0444);
+MODULE_PARM_DESC(probe_va0_addr, "Bring-up (SGX530): where probe_va0 maps its page instead of 0 (default 0)");
+static unsigned int pvrsgx_probe_va0_pages = 1;
+module_param_named(probe_va0_pages, pvrsgx_probe_va0_pages, uint, 0444);
+MODULE_PARM_DESC(probe_va0_pages, "Bring-up (SGX530): how many pages probe_va0 maps, at most 1024 (default 1)");
+
+static u32 probe_va0_bytes(void)
+{
+	return clamp(pvrsgx_probe_va0_pages, 1U, 1024U) * PAGE_SIZE;
+}
+
+static void probe_va0_map(struct pvrsgx_vm *vm, struct pvrsgx_device *sdev)
+{
+	struct pvrsgx_kmem *km;
+	u32 *p;
+
+	if (!pvrsgx_probe_va0 || sdev->family->core != 530)
+		return;
+	km = kzalloc_obj(*km);
+	if (!km)
+		return;
+	km->mmu = vm->mmu;
+	if (pvrsgx_kmem_alloc(sdev, km, pvrsgx_probe_va0_addr & PAGE_MASK,
+			      probe_va0_bytes(), 0, 0)) {
+		drm_warn(&sdev->base, "probe_va0: no pages\n");
+		kfree(km);
+		return;
+	}
+	p = km->cpu;
+	for (u32 i = 0; i < probe_va0_bytes() / 4; i++)
+		p[i] = pvrsgx_probe_va0;
+	/* The pattern is in memory before a job can read the pages. */
+	wmb();
+	vm->probe_va0 = km;
+}
+
+/* The words the GPU changed, as runs: first address, count, first and last value. */
+static void probe_va0_unmap(struct pvrsgx_vm *vm)
+{
+	struct pvrsgx_kmem *km = vm->probe_va0;
+	u32 n = probe_va0_bytes() / 4, changed = 0, runs = 0;
+	const u32 *p;
+
+	if (!km)
+		return;
+	/* The GPU's writes are read after the VM's last job. */
+	rmb();
+	p = km->cpu;
+	for (u32 i = 0; i < n; i++) {
+		u32 j = i;
+
+		if (p[i] == pvrsgx_probe_va0)
+			continue;
+		while (j + 1 < n && p[j + 1] != pvrsgx_probe_va0)
+			j++;
+		changed += j - i + 1;
+		if (runs++ < 128)
+			drm_info(&vm->sdev->base, "probe_va0: 0x%08x +%u words: 0x%08x .. 0x%08x\n",
+				 km->dev_addr + i * 4, j - i + 1, p[i], p[j]);
+		i = j;
+	}
+	drm_info(&vm->sdev->base, "probe_va0: %u words changed in %u runs\n", changed, runs);
+	pvrsgx_kmem_free(vm->sdev, km);
+	kfree(km);
+	vm->probe_va0 = NULL;
+}
+
 static void vm_release(struct kref *ref)
 {
 	struct pvrsgx_vm *vm = container_of(ref, struct pvrsgx_vm, ref);
@@ -329,6 +405,7 @@ static void vm_release(struct kref *ref)
 	/* No job holds this VM any more, so nothing on the GPU uses it. */
 	vm_unmap_all(vm, &freed);
 	vas_free(&freed);
+	probe_va0_unmap(vm);
 	if (vm->pb)
 		pvrsgx_pb_unmap(vm);
 	drm_mm_takedown(&vm->params);
@@ -431,6 +508,7 @@ struct pvrsgx_vm *pvrsgx_vm_create(struct pvrsgx_device *sdev)
 		       0, BIT_ULL(sdev->family->va_bits), 0, 0, &pvrsgx_gpuvm_ops);
 	drm_gem_object_put(r_obj);
 	vm->sdev = sdev;
+	probe_va0_map(vm, sdev);
 	drm_mm_init(&vm->params, pvrsgx_heaps(sdev)->params_3d.base,
 		    pvrsgx_heaps(sdev)->params_3d.end - pvrsgx_heaps(sdev)->params_3d.base);
 	mutex_init(&vm->lock);

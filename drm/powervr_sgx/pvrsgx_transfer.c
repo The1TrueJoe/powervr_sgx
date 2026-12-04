@@ -3,6 +3,7 @@
 
 #include <drm/drm_file.h>
 
+#include <linux/module.h>
 #include <linux/seq_buf.h>
 #include <linux/slab.h>
 #include <linux/string.h>
@@ -113,8 +114,28 @@ int pvrsgx_transfer_job_init(struct drm_file *file, struct pvrsgx_job *job,
 	cctx.priv = vm;
 
 	err = pvrsgx_cmd_copy(def, in->cmd, &tj->xfer, &present);
+	/* Host tiling: bring-up only while SGX530 client isolation is open. */
+	if (!err && (present & BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER)) &&
+	    !pvrsgx_allow_unisolated)
+		err = -EOPNOTSUPP;
 	err = err ?: pvrsgx_cmd_take(sdev, def, &cctx, vm, &tj->xfer, present);
 	return err ?: pvrsgx_check_transfer(&tj->xfer);
+}
+
+/*
+ * Bring-up (SGX530, default off): idx,value pairs that replace words 0-16 of
+ * every transfer command, the ones the microkernel programs into the 3D.
+ */
+static unsigned int probe_xfer[16];
+static int probe_xfer_n;
+module_param_array(probe_xfer, uint, &probe_xfer_n, 0444);
+MODULE_PARM_DESC(probe_xfer, "Bring-up (SGX530): idx,value pairs for transfer command words 0-16 (default none)");
+
+static void probe_xfer_words(struct pvrsgx_device *sdev, struct pvrsgx_fw_transfer_cmd *cmd)
+{
+	for (int i = 0; sdev->family->core == 530 && i + 1 < probe_xfer_n; i += 2)
+		if (probe_xfer[i] < 17)
+			((u32 *)cmd)[probe_xfer[i]] = probe_xfer[i + 1];
 }
 
 /* Write the 0x1c0-byte transfer command into the context's ring. */
@@ -122,6 +143,7 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 {
 	struct pvrsgx_transfer_ctx *x = job->ctx->transfer;
 	const struct drm_powervr_sgx_cmd_transfer *in = &job->transfer.xfer.base;
+	const struct drm_powervr_sgx_ext_sgx530_transfer *ht = &job->transfer.xfer.sgx530_transfer;
 	u32 woff = x->ccb_woff, base = (u32)in->bg_block_addr & 0xfff00000;
 	struct pvrsgx_fw_transfer_cmd *cmd = (void *)((u8 *)kobj_cpu(x->ccb) + woff);
 	u32 *done = kobj_cpu(x->done);
@@ -133,21 +155,34 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 	cmd->unk_04 = 0x200;
 	cmd->bg_depth = in->bg_depth_f32;
 	cmd->unk_0c = 3;
-	cmd->unk_14 = 0x100;
+	cmd->ipfmisc = 0x100;
 	cmd->req_base_3d = base;
 	cmd->rt_ctl = BIT(31);
 	cmd->rt_flags = 0x88;
-	cmd->pixel_event_pds = (u32)in->pixel_event_pds_addr;
+	cmd->pixel_event_pds = pvrsgx_pds_event_addr(job->ctx->sdev, in->pixel_event_pds_addr);
 	cmd->pixel_event_rows = in->pixel_event_pds_rows;
-	cmd->unk_2c = 1;
+	cmd->unk_2c = job->ctx->sdev->family->pixel_event_cfg;
 	cmd->first_tile = in->first_tile_x << 16 | in->first_tile_y;
 	cmd->last_tile = in->last_tile_x << 16 | in->last_tile_y;
 	cmd->unk_38 = 0x80;
 	/* Never the client's. */
 	cmd->pds_exec_base = pvrsgx_heaps(job->ctx->sdev)->pds_pixel.base;
+	/* SGX530 host tiling: the CPU's region headers and streams, not the tile range. */
+	if (ht->flags & DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED) {
+		cmd->unk_04 = 0x300;
+		cmd->unk_0c = 0;
+		cmd->rgn_base = ht->region_headers_addr;
+		/* Pass start 15, as stock renders; at 0, partly hidden objects stall. */
+		cmd->ipfmisc = 0x000f0100;
+	}
 	cmd->size = sizeof(*cmd);
 	cmd->flags = job->transfer.dst_twiddled ? PVRSGX_TRANSFER_DST_TWIDDLED : 0;
-	cmd->unk_194 = 0x07c00000;
+	/*
+	 * The microkernel ORs this into DMS_CTRL's partition fields (b22-26). On the SGX530,
+	 * 7 pixel partitions stall a transfer after a few tiles; 3 vertex and 3 pixel don't.
+	 */
+	cmd->unk_194 = job->ctx->sdev->family->core == 530 ? 0x06c00000 : 0x07c00000;
+	probe_xfer_words(job->ctx->sdev, cmd);
 
 	/* No source syncs; one destination, the kernel's completion sync. */
 	cmd->num_dst = 1;

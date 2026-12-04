@@ -58,5 +58,9 @@ int pvrsgx_check_transfer(const struct pvrsgx_cmd_transfer_all *t)
 	if (t->base.first_tile_x > t->base.last_tile_x ||
 	    t->base.first_tile_y > t->base.last_tile_y)
 		return -EINVAL;
+	/* Host-tiled (SGX530): region headers exactly when the flag is set. */
+	if (!(t->sgx530_transfer.flags & DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED) !=
+	    !t->sgx530_transfer.region_headers_addr)
+		return -EINVAL;
 	return 0;
 }

@@ -21,7 +21,7 @@
 #include "sgx_screen.h"
 #include "sgx_texture.h"
 
-uint32_t sgx_drv_debug;
+uint64_t sgx_drv_debug;
 
 static const struct debug_named_value sgx_drv_debug_options[] = {
    {"frame", SGX_DEBUG_FRAME, "print every frame the winsys submits"},
@@ -72,6 +72,10 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "no vertex texture fetch (16 sampler units in the vertex stage, which ES 3.0 asks for)"},
    {"notex3d", SGX_DEBUG_NO_TEX3D,
     "3D textures one texel, sampled as 2D ones (0.2.4 and earlier), not volumes up to 256 on a side (docs/TEX.md section 14), and so no ES 3.0"},
+   {"tbo", SGX_DEBUG_TBO,
+    "buffer textures (ARB_texture_buffer_object; with glsl130 only, as texelFetch takes an integer): each texel read with ld from the buffer's device copy (sgx_program.c lower_tbo), until they pass on a board"},
+   {"cbf", SGX_DEBUG_CBF,
+    "ARB_color_buffer_float, a GL 3.0 gate: Mesa clamps vertex and fragment colors in the shader when GL asks (compatibility contexts only), until piglit passes it on a board"},
    {"noocclusion", SGX_DEBUG_NO_OCCLUSION,
     "no occlusion queries: Mesa's stand-ins, which count 0 (0.2.3 and earlier; ARB_occlusion_query stays, with no counter bits)"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
@@ -141,6 +145,14 @@ sgx_vtf(void)
    return sgx_glsl130() && !(sgx_drv_debug & SGX_DEBUG_NO_VTF);
 }
 
+/* buffer textures: SGX_DEBUG=tbo, and only with the native integers (a
+ * texelFetch's integer coordinate, the unpacking's integer ops) */
+bool
+sgx_tbo(void)
+{
+   return sgx_glsl130() && (sgx_drv_debug & SGX_DEBUG_TBO);
+}
+
 static void
 sgx_init_shader_caps(struct pipe_screen *pscreen)
 {
@@ -172,16 +184,17 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
        * (dEQP's nested struct arrays of mat4 fit in a fragment program, and
        * failed at a limit of 24 vec4).  The constants that don't fit are
        * loaded from a block in memory (ld.a.d, sgxws_const_mem), so the
-       * limit is GLES2's minimum, 128 vec4, for a fragment program, and
-       * SGX_MAX_VS_UNIFORMS (384) for a vertex program: Direct3D 9's vs_2_0
-       * has 256 float constants, which games ported through a D3D9-to-GL
-       * layer declare as one vec4 array (mesa/tests/sgx_vconst), and
-       * librw's skinning takes 64 mat4 and its lights on top.  A vertex
+       * limit is SGX_MAX_FS_UNIFORMS (224, ES 3.0's) for a fragment program,
+       * and SGX_MAX_VS_UNIFORMS (384) for a vertex program: Direct3D 9's
+       * vs_2_0 has 256 float constants, which games ported through a
+       * D3D9-to-GL layer declare as one vec4 array (mesa/tests/sgx_vconst),
+       * and librw's skinning takes 64 mat4 and its lights on top.  A vertex
        * program gets the 9 vec4 st keeps for lowered clip planes and point
-       * size on top */
+       * size on top, a fragment one the 1 its alpha test keeps (mesa/tests/
+       * sgx_es3uniforms reads the 224th through an index from an attribute) */
       caps->max_const_buffer0_size =
          s == MESA_SHADER_VERTEX ? SGX_MAX_VS_CONST_DWORDS * sizeof(float)
-                                 : 128 * 4 * sizeof(float);
+                                 : SGX_MAX_FS_CONST_DWORDS * sizeof(float);
       /* and 12 uniform blocks (SGX_DEBUG=ubo, with the native integers: the
        * float path makes a block offset a float): the compiler's ld.a.d
        * from the address the driver puts in constant SGX_K_UBO + n, of a
@@ -258,10 +271,28 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
    if (sgx_ubos())
       caps->max_constant_buffer_size = SGX_UBO_BYTES;
    caps->constant_buffer_offset_alignment = 16;
+   /* buffer textures (SGX_DEBUG=tbo): texelFetch is ld from the buffer's
+    * device copy, every format unpacked in the shader (lower_tbo), so any
+    * swizzle (not rgba_only, which compatibility contexts refuse).  An
+    * offset of 16 keeps the texels' words aligned. 2^27 texels: GL asks for
+    * 65536, and a texel's byte offset stays in 32 bits */
+   if (sgx_tbo()) {
+      caps->texture_buffer_objects = true;
+      caps->max_texel_buffer_elements = SGX_TBO_MAX_TEXELS;
+      caps->texture_buffer_offset_alignment = 16;
+   }
+   /* ARB_color_buffer_float (SGX_DEBUG=cbf): the driver has no color clamp
+    * of its own, so st clamps with fsat in the shader as GL's state asks.
+    * Mesa leaves the extension out of core contexts */
+   caps->vertex_color_unclamped = !!(sgx_drv_debug & SGX_DEBUG_CBF);
    /* occlusion queries, ARB_occlusion_query2, EXT_occlusion_query_boolean
     * (sgx_state.c).  Without the cap Mesa still exposes ARB_occlusion_query
     * and answers every query 0 itself, and an engine culls what it sees */
    caps->occlusion_query = !(sgx_drv_debug & SGX_DEBUG_NO_OCCLUSION);
+   /* NV_conditional_render and ARB_conditional_render_inverted on them,
+    * checked on the CPU (sgx_state.c sgx_render_condition) */
+   caps->conditional_render = caps->conditional_render_inverted =
+      caps->occlusion_query;
    /* a pass a colour buffer (sgx_draw_vbo); SGX_DEBUG=nomrt for one */
    caps->max_render_targets = sgx_drv_debug & SGX_DEBUG_NO_MRT ? 1 : 4;
    /* each target's pass has its own colour epilogue (sgx_blend_rt): its own
@@ -272,6 +303,10 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
    /* textureLod (and textureGrad, lowered to it: sgx_lower_tex) in a fragment
     * shader: a dependent smp with its LOD (ARB_shader_texture_lod) */
    caps->fragment_shader_texture_lod = true;
+   /* EXT_texture_array (2D arrays; lower_tex_array), with the native
+    * integers (sgx_glsl130) */
+   if (sgx_glsl130())
+      caps->max_texture_array_layers = 256;
    /* OES_texture_half_float_linear: F16 textures are F32 planes the TPU
     * doesn't filter; LINEAR at one level is four taps in the shader
     * (sgx_tex_float_planes, lower_srgb_filter).  With them (sgx_glsl130) */
@@ -281,9 +316,13 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * render targets (sgx_glsl130) */
    caps->dest_surface_srgb_control = sgx_glsl130();
    /* GLSL 1.30 and GLSL ES 3.00 with the native integers
-    * (EXT_texture_integer); 1.20 and 1.00 with SGX_DEBUG=noglsl130 */
+    * (EXT_texture_integer); 1.40 with uniform blocks and buffer textures as
+    * well (SGX_DEBUG=tbo), Mesa taking it only with GL 3.1; 1.20 and 1.00
+    * with SGX_DEBUG=noglsl130 */
    caps->glsl_feature_level = caps->glsl_feature_level_compatibility =
-      sgx_glsl130() ? 130 : 120;
+      sgx_ubos() && sgx_tbo() ? 140
+      : sgx_glsl130()         ? 130
+                              : 120;
    caps->essl_feature_level = sgx_glsl130() ? 300 : 100;
    caps->max_viewports = 1;
    caps->vendor_id = screen->info->pci_vendor;
@@ -334,6 +373,14 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
                         enum pipe_texture_target target, unsigned sample_count,
                         unsigned storage_sample_count, unsigned usage)
 {
+   /* a buffer texture's format: unpacked in the shader (lower_tbo) */
+   if (target == PIPE_BUFFER && (usage & PIPE_BIND_SAMPLER_VIEW)) {
+      if (!sgx_tbo() || !sgx_tbo_format(format))
+         return false;
+      usage &= ~PIPE_BIND_SAMPLER_VIEW;
+      if (!usage)
+         return true;
+   }
    if (MAX2(1, sample_count) != MAX2(1, storage_sample_count))
       return false;
    /* 4x: 2x2 samples a pixel, resolved by the PBE as each tile is stored
@@ -431,12 +478,13 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
        (sgx_tex_float_planes(format) || sgx_tex_snorm(format)) &&
        format != PIPE_FORMAT_R32_FLOAT && !sgx_glsl130())
       return false;
-   /* RG32 and RGBA32 are stored for the compiler's word-by-word fetches
-    * (sgx_tex_raw32), which it doesn't do yet: not sampled until it does */
+   /* RG32 and RGBA32: a read a plane (the compiler's tex_r32x2 / x4), with
+    * the native integers */
    if ((usage & PIPE_BIND_SAMPLER_VIEW) && sgx_tex_raw32(format) > 1 &&
        !sgx_glsl130())
       return false;
-   /* a raw 32-bit format is sampled NEAREST only, the one level */
+   /* no word format as a cube yet: a word chain is 2D (sgx_tex_word_chain),
+    * and a plane would be a whole cube */
    if ((usage & PIPE_BIND_SAMPLER_VIEW) && sgx_tex_raw32(format) &&
        target == PIPE_TEXTURE_CUBE)
       return false;
@@ -458,6 +506,12 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
       return !sgx_tex3d() ||
              (!(usage & PIPE_BIND_DEPTH_STENCIL) && !sgx_tex_word32(format) &&
               !sgx_tex_raw32(format));
+   /* a 2D texture a layer at a layer stride, the program choosing the
+    * layer's address (sgx_program.c lower_tex_array): with the native
+    * integers it needs; not the planar formats (a plane is a whole chain) */
+   case PIPE_TEXTURE_2D_ARRAY:
+   case PIPE_TEXTURE_1D_ARRAY: /* a 2D one a texel high (lower_1d) */
+      return sgx_glsl130() && sgx_tex_raw32(format) < 2;
    default:
       return false;
    }

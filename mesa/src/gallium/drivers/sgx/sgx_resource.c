@@ -603,9 +603,11 @@ sgx_buffer_vbo(struct sgx_context *ctx, struct sgx_resource *res, uint32_t off,
    off = MIN2(off, res->base.width0);
    size = MIN2(size, res->base.width0 - off);
    if (sgxws_bo_valid(&res->vbo)) {
-      if (res->write_maps)
+      if (res->write_maps) {
          memcpy((uint8_t *)res->vbo.map + off, (const uint8_t *)res->data + off,
                 size);
+         ctx->stats.zc_mapped_bytes += size;
+      }
       return true;
    }
    /* a small one from a slab */
@@ -786,8 +788,11 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
       t->stride = twiddled ? w : align(w, 8);
       t->t1_layout = twiddled ? 0 : 3;
       /* F32 words (an R32 texture): rows of 32, strided, as it's sampled
-       * (sgx_tex_words) */
-      if (sgx_tex_word32(res->base.format)) {
+       * (sgx_tex_words); a word chain's level as an RGBA8 one's, its words
+       * loaded back through 0x0c (sgx_tex_word_chain) */
+      if (sgx_tex_word_chain(&res->base))
+         t->t1_format = 0x0c;
+      else if (sgx_tex_word32(res->base.format)) {
          t->stride = align(w, 32);
          t->t1_layout = SGX_TEXSTATE_LAYOUT_STRIDED;
       }
@@ -1289,14 +1294,25 @@ sgx_resource_cube0(struct sgx_context *ctx, struct sgx_resource *res)
    return true;
 }
 
-/* The device tail of a mipmapped 2D texture from the last level a sampler
- * view allows (sgx_tex_set_tail): rare, when GL_TEXTURE_MAX_LEVEL changes */
+/* The device tail of a 2D texture for a sampler view of levels first to
+ * last (sgx_tex_set_tail): mipmapped, from last; without mipmaps, first
+ * must be its own texels, not an earlier tail's.  Rare, when
+ * GL_TEXTURE_MAX_LEVEL changes (a tail from level 4 left level 5 of a
+ * 32x32 texture level 4's colour for a later BASE_LEVEL 5: piglit
+ * tex-miplevel-selection) */
 void
 sgx_resource_tail(struct sgx_context *ctx, struct sgx_resource *res,
-                  unsigned last)
+                  unsigned first, unsigned last, bool mips)
 {
-   if (!res->texture || res->base.target != PIPE_TEXTURE_2D ||
-       last == res->tail_from || last >= sgx_tex_dev_last(&res->base))
+   if (!res->texture || res->base.target != PIPE_TEXTURE_2D)
+      return;
+   last = MIN2(last, res->base.last_level);
+   if (!mips) {
+      if (first <= res->tail_from)
+         return;
+      last = MAX2(first, last);
+   }
+   if (last == res->tail_from)
       return;
    /* levels rendered into: the CPU copy catches up, as for a map */
    if (res->rendered) {
@@ -1456,6 +1472,9 @@ sgx_clear_render_target(struct pipe_context *pctx, struct pipe_surface *dst,
                         unsigned y, unsigned w, unsigned h,
                         bool render_condition_enabled)
 {
+   if (render_condition_enabled &&
+       !sgx_render_condition_passes(sgx_context(pctx)))
+      return;
    util_clear_render_target(pctx, dst, color, x, y, w, h);
 }
 
@@ -1465,6 +1484,9 @@ sgx_clear_depth_stencil(struct pipe_context *pctx, struct pipe_surface *dst,
                         unsigned x, unsigned y, unsigned w, unsigned h,
                         bool render_condition_enabled)
 {
+   if (render_condition_enabled &&
+       !sgx_render_condition_passes(sgx_context(pctx)))
+      return;
    util_clear_depth_stencil(pctx, dst, flags, depth, stencil, x, y, w, h);
 }
 

@@ -1,6 +1,20 @@
 <!-- SPDX-License-Identifier: MIT -->
 # NV12 DMA-BUF channel metadata in mpv
 
+Two patches, both presentation only, both for mpv 0.40 on GL 2.1/GLES 2.
+Either fixes the same symptom — GR88 chroma read as luminance-alpha, so V comes
+from constant alpha and the picture goes orange/magenta — and they do not
+conflict: with `0001` applied, `0002`'s condition is false and it does nothing.
+
+- `0001-vo_gpu-use-RG-channel-semantics-for-GR-dma-buf-imports.patch` is the
+  general fix (Cedarview stack, upstream candidate): imported textures get
+  their own format metadata and GR88/GR1616 imports stop being luminance-alpha.
+- `0002-vo_gpu-la8-swizzle-for-GR88-imports.patch` is the Clover Trail stack's
+  fix, validated bit-exact on the ElitePad 900: keep the metadata, and put
+  green into alpha with `GL_TEXTURE_SWIZZLE_A` when the plane is still imported
+  as `la8`. It needs a swizzle extension (core in GLES 3). Kept for builds that
+  do not carry `0001`.
+
 mpv 0.40 chooses luminance/alpha upload formats on GL2/GLES2. Its EGL
 DMA-BUF importer reused that metadata for GR88 imports, causing the renderer
 to read chroma from `.ra` instead of `.rg`. V then came from constant alpha,

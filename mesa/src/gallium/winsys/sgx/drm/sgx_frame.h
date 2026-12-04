@@ -73,6 +73,8 @@ struct sgxws_dev {
    uint32_t heap_base[16];        /* device address of each heap, by heap id */
    uint8_t usse_base_index[2];    /* the first code base register of the pixel,
                                      vertex USSE heap */
+   uint8_t usse_window_log2;      /* each code base's window (the pixel heap's) */
+   bool doutu_offset_bytes;       /* a DOUTU's code offset is in bytes */
    int verbose;
    bool flush_rt; /* sgxws_dev_options */
    unsigned frame_gap_us;
@@ -202,6 +204,18 @@ struct sgxws_ctx {
    uint32_t bg_pds[3];
    uint32_t pixev, pixev_rows; /* its pixel event program */
    unsigned draws;             /* objects recorded in this frame */
+   /* a host-tiled core (sgx_core.host_tiled): its frame state, and the
+    * transfer the flush submits (sgx_frame530.c) */
+   struct sgxws_ht *ht;
+   struct sgxws_ht_job {
+      uint32_t bg_block, pixel_event, pixel_event_rows;
+      /* n_parts transfers: part k's region headers at region_headers + k *
+       * part_stride */
+      uint32_t region_headers, n_parts, part_stride;
+      uint32_t last_tile_x, last_tile_y;
+      float bg_depth;
+      const struct sgxws_bo *pb;
+   } ht_job;
    /* kick_ta: the TA kicks of this frame's scene so far, and the objects
     * since the last one */
    unsigned ta_kicks, seg_draws;
@@ -327,6 +341,15 @@ int sgxws_bo_alloc_heap(struct sgxws_dev *d, struct sgxws_bo *bo,
  * Returns its device address. */
 uint32_t sgxws_usse_upload(struct sgxws_ctx *c, bool vertex, const uint32_t *w,
                            unsigned n, const uint8_t *reloc, unsigned nreloc);
+/* bytes of the PDS pixel ring for this frame: the device address, the CPU's in *cpu */
+uint32_t sgxws_pds_pix_alloc(struct sgxws_ctx *c, uint32_t bytes, uint32_t **cpu);
+
+/* host-tiled frames (sgx_frame530.c) */
+int sgxws_ht_init(struct sgxws_ctx *c);
+void sgxws_ht_fini(struct sgxws_ctx *c);
+void sgxws_ht_begin(struct sgxws_ctx *c);
+void sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth);
+int sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j);
 
 /* the words every VDM stream ends with */
 void sgxws_vdm_end(struct sgxws_ctx *c);
