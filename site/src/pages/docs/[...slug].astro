@@ -1,0 +1,22 @@
+---
+// SPDX-License-Identifier: MIT
+import { getCollection, render, type CollectionEntry } from 'astro:content';
+import Doc from '../../layouts/Doc.astro';
+import { summaryOf, titleOf } from '../../lib/repo';
+
+export async function getStaticPaths() {
+	const docs = await getCollection('docs');
+	return docs
+		.filter((d) => d.id !== 'index' && d.id !== 'install')
+		.map((entry) => ({ params: { slug: entry.id }, props: { entry } }));
+}
+
+const { entry } = Astro.props as { entry: CollectionEntry<'docs'> };
+const { Content, headings } = await render(entry);
+const file = 'docs/' + (entry.filePath ?? '').replace(/^.*?\bdocs\//, '');
+const title = titleOf(entry.body, file);
+---
+
+<Doc title={title} description={summaryOf(entry.body)} file={file} headings={headings} current={entry.id}>
+	<Content />
+</Doc>

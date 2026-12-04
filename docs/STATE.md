@@ -210,7 +210,7 @@ formulas.
 | 0x27c-0x298 | 0 | client values (multisample / output values) | guess |
 | 0x29c | 0 | number of RT data entries - 1 | capture |
 | 0x2a0 | 0 | a render-target value << 12 | capture (0); unconfirmed (the formula) |
-| 0x2a4 | 0x88 | a render-target value: 0x88 with no AA; `eaa26e26` in both 4x captures (meaning unknown) | capture |
+| 0x2a4 | 0x88 | the sample positions: 0x88 with no AA; `eaa26e26` in both 4x captures. The microkernel loads it into register 0x230. Read as (x, y) nibble pairs from the low byte, in 1/16 pixel: (8, 8), the center; (6, 2), (14, 6), (2, 10), (10, 14), a rotated 4x grid. On a 4x target the PDS hands it to a discarding program in front of the depth plane (ISA.md "Phases, visibility feedback and discard") | capture (the values); hardware (the PDS iteration, issue #89); guess (the positions) |
 | 0x2a8.. | | deferred render-details updates: (device address, value) pairs, `count` at +0x54 | capture |
 
 The deferred updates exist because the render details are written in full
@@ -845,6 +845,7 @@ vertex buffers), so CPU expansion costs a copy it already makes.
 | line width | native: ISPB b8-15 = width × 16, at most 16 | hardware |
 | point size, sprites | native: a vertex output; ISPA object type 4 generates gl_PointCoord | hardware |
 | line strips and loops | lowered: no strip primitive; expanded to line lists | hardware |
+| discard, alpha test on lines | dropped: a line drawn by a discarding program locks the 3D up, so lines get a variant without the discards; gl_FragDepth on lines works (ISA.md "Phases, visibility feedback and discard") | hardware |
 | scissor, viewport | native: region clip plus pass-type-3 objects | hardware |
 | user clip planes | native: `fdpc` into cp<n> in the vertex program, enabled by output select b0-5 | capture (`cp1`, `cp2`, `cp6`, `cpnone`) |
 | flat shading, provoking vertex | native for the color source (0x20): pixel PDS DOUTI b25-26 = 2; coordinate sets have no flat switch; the last vertex provokes | hardware (`fl-douti` replay); capture (`flat`) |
@@ -1137,7 +1138,7 @@ with a constant):
 | 10 | min filter linear | capture; hardware (open driver) |
 | 12 | mag filter linear | hardware |
 | 17-20 | 0xf without mipmaps, 0xd with (b18 = mipmapping off) | capture; hardware (open driver) |
-| 21-26 | **LOD bias**, one 6-bit field v in 1/8 levels: bias = (v - 63)/8, so the DDK's 0x3f is no bias. Level sampled = floor(λ + bias + 0.5). On a CE5300 board, for 16- to 128-texel chains, the shift is the same at every size: v 63..59 → 0, 58..51 → -1, 47/43 → -2, 39/35 → -3, 19 → -5, 3 → -7. Not a clamp: GL's MAX_LEVEL/MAX_LOD need another mechanism. Whether a positive bias reaches into b27 is untested | hardware |
+| 21-26 | **LOD bias**, one 6-bit field v in 1/8 levels: bias = (v - 63)/8, so the DDK's 0x3f is no bias. Level sampled = floor(λ + bias + 0.5). On a CE5300 board, for 16- to 128-texel chains, the shift is the same at every size: v 63..59 → 0, 58..51 → -1, 47/43 → -2, 39/35 → -3, 19 → -5, 3 → -7. Not a clamp: GL's MAX_LEVEL/MAX_LOD need another mechanism (the driver's: an explicit LOD from the program, `lower_lod_ctl`, docs/GL3.md "LOD bias and clamps"). Whether a positive bias reaches into b27 is untested | hardware |
 | 30 | set for L8, A8 and LA88 (channel replication?) | capture; hardware (open driver); guess (the meaning) |
 
 **T1:**
@@ -1287,6 +1288,10 @@ per pixel at the end of each tile (**capture**: `ms1` / `ms4` and `ms1d` /
 - **Other words:** 3D flags (+0x1c) 0x400 → 0x580 (b7 | b8, the ZLS
   bits), render details +0x10 `80000000` → `80000002` (b1), and the TA
   command grows to 0x300 bytes for the six deferred updates.
+- **A discarding program's depth plane** (source 0x22) arrives one register
+  later than with one sample: the PDS puts the sample positions word
+  (tail +0x2a4) in front of it (ISA.md "Phases, visibility feedback and
+  discard"; hardware, issue #89).
 - Not seen: 2 or 8 samples (only 4 was captured), a multisampled FBO, and
   whether the 2x-wide ZLS layout is sample-interleaved per pixel.
 

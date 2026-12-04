@@ -82,7 +82,7 @@ The driver hard-codes SGX545 values. `sgx_screen.c` has:
 
 - `max_texture_2d_size = 2048`;
 - `max_render_targets = 1`;
-- 8 samplers;
+- 16 fragment samplers;
 - VS inputs/outputs 16/11, FS inputs 10;
 - `vendor_id`/`device_id` 8086:089b.
 
@@ -492,9 +492,9 @@ moves to `docs/log/`. The replacements:
 Long bring-up narratives move to a dated `docs/log/entries/` file, with a
 pointer left in their place.
 
-Remaining box-specific references, counted on 2026-11-08 by
-`grep -E 'the vendor|\bEA[0-9]\b|EA-[0-9]|a Cedarview machine|10\.0\.0\.|remote power switch'` plus the
-downstream distribution's name (which must not appear anywhere in this
+Remaining box-specific references, counted on 2026-11-08 with a `grep -E` for "the vendor",
+the boards' model names, "a Cedarview machine", the lab's IP addresses and "remote power
+switch", plus the downstream distribution's name (which must not appear anywhere in this
 repository, 2026-11-08).
 The last column is the count of lines naming a branch, commit or log entry.
 
@@ -669,7 +669,7 @@ uAPI header `docs/uapi/powervr_sgx_drm.h`. Status as of m2-drm 2026-11-08.
 
 ### Tools (CI)
 
-`.github/workflows/powervr-sgx.yml` (the EA kernel) and
+`.github/workflows/powervr-sgx.yml` (the CE5300 kernel) and
 `.github/workflows/powervr-sgx-upstream.yml` (mainline with the gma500 patch,
 both configurations).
 
@@ -685,7 +685,7 @@ both configurations).
   `-Wpadded -Werror` (one layout, no implicit padding), and its negative case
   must fail.
 - [x] KUnit: the firmware file checks, under QEMU.
-- [ ] **Runtime checkers on the EA.** The EA workflow's `debug` input builds the
+- [ ] **Runtime checkers on the CE5300 board.** The CE5300 kernel workflow's `debug` input builds the
   RAM-boot kernel with lockdep (`PROVE_LOCKING`), KASAN, UBSAN, DMA-API debug,
   kmemleak and debug objects (`drm/ci/debug.fragment`). To run: the uAPI
   suite, the frame, blit, hang and PRIME tests on both microkernels, then

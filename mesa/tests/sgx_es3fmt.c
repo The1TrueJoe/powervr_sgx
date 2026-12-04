@@ -17,14 +17,20 @@
  *  7. RGB10_A2 sampled
  *  8. RGBA8_SNORM, R8_SNORM: -1..1, LINEAR by the TPU
  *  9. RGBA32F with mipmaps, NEAREST_MIPMAP_NEAREST, textureLod level 1
+ * 10. REPEAT and MIRRORED_REPEAT on RGBA16F, RGBA32F and R32F (stored as F32
+ *     words, read strided), sampled over [-0.5, 1.5]: NEAREST and LINEAR,
+ *     every pixel against a CPU reference; RGBA8 as the control; and the
+ *     same through textureProj (a projector that changes across the quad)
  *
  *   MESA_GLES_VERSION_OVERRIDE=3.0 SGX_DEBUG=glsl130 DISPLAY=:0 sgx_es3fmt
+ *   (or EGL_PLATFORM=surfaceless in place of DISPLAY)
  *
  * zig cc -target x86-linux-gnu.2.36 -isystem <root>/usr/include -o sgx_es3fmt
  * sgx_es3fmt.c <root>/usr/lib/i386-linux-gnu/libEGL.so.1
  * <root>/usr/lib/i386-linux-gnu/libGLESv2.so.2 -lm
  */
 #include <math.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +40,7 @@
 
 #define W 64
 #define H 64
+#define T10 16
 
 static int fails;
 
@@ -147,6 +154,58 @@ half(float f)
    return s | ne << 10 | (m + 0x1000) >> 13;
 }
 
+/* section 10's wrap of texel index i, and its texel (x / 15, y / 15, 0.25, 1) */
+static int
+wrap10(int i, GLenum m)
+{
+   if (m == GL_REPEAT)
+      return ((i % T10) + T10) % T10;
+   int k = ((i % (2 * T10)) + 2 * T10) % (2 * T10);
+   return k < T10 ? k : 2 * T10 - 1 - k;
+}
+
+static float
+texel10(int x, int y, int c)
+{
+   return c == 0 ? x / (T10 - 1.0f) : c == 1 ? y / (T10 - 1.0f) : c == 2 ? 0.25f : 1.0f;
+}
+
+/* the reference texel at (u, v), NEAREST or LINEAR, channel c */
+static float
+ref10(double u, double v, GLenum m, bool linear, int c)
+{
+   if (!linear)
+      return texel10(wrap10((int)floor(u * T10), m), wrap10((int)floor(v * T10), m), c);
+   double x = u * T10 - 0.5, y = v * T10 - 0.5;
+   int x0 = (int)floor(x), y0 = (int)floor(y);
+   double fx = x - x0, fy = y - y0;
+   float a = texel10(wrap10(x0, m), wrap10(y0, m), c),
+         b = texel10(wrap10(x0 + 1, m), wrap10(y0, m), c),
+         d = texel10(wrap10(x0, m), wrap10(y0 + 1, m), c),
+         e = texel10(wrap10(x0 + 1, m), wrap10(y0 + 1, m), c);
+   return (float)((a * (1 - fx) + b * fx) * (1 - fy) + (d * (1 - fx) + e * fx) * fy);
+}
+
+/* how far a LINEAR texel may stray from ref10 when the TPU filters it: its
+ * weights step by 1/64, truncated (measured: a projected coordinate a hair
+ * under u * 16 = -0.25, at REPEAT's seam between 255 and 0, reads 68 for 64),
+ * so up to 1/64 of the spread of the four taps */
+static int
+slack10(double u, double v, GLenum m, int c)
+{
+   double x = u * T10 - 0.5, y = v * T10 - 0.5;
+   int x0 = (int)floor(x), y0 = (int)floor(y);
+   float t[4] = {texel10(wrap10(x0, m), wrap10(y0, m), c),
+                 texel10(wrap10(x0 + 1, m), wrap10(y0, m), c),
+                 texel10(wrap10(x0, m), wrap10(y0 + 1, m), c),
+                 texel10(wrap10(x0 + 1, m), wrap10(y0 + 1, m), c)};
+   float lo = t[0], hi = t[0];
+
+   for (int k = 1; k < 4; k++)
+      lo = fminf(lo, t[k]), hi = fmaxf(hi, t[k]);
+   return (int)ceil((hi - lo) * 255.0 / 64.0);
+}
+
 int
 main(void)
 {
@@ -158,7 +217,8 @@ main(void)
       return 1;
    }
    eglBindAPI(EGL_OPENGL_ES_API);
-   const EGLint ca[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE};
+   const EGLint ca[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                        EGL_SURFACE_TYPE, 0, EGL_NONE};
    EGLConfig cfg;
    EGLint n = 0;
    eglChooseConfig(d, ca, &cfg, 1, &n);
@@ -424,12 +484,87 @@ main(void)
                       "out vec4 o;\n"
                       "void main() { o = (textureLod(s, uv, 1.0) - k.x) * k.y; }\n");
       draw(p, tx, k4);
-      /* informative: F32 planes are strided, one level (sgx_tex_words) */
-      unsigned char q[4];
-      glReadPixels(32, 32, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, q);
-      printf("9 RGBA32F mipmapped, textureLod level 1: got %u %u %u %u, level 1"
-             " is 159 96 128 159 (informative: one level, F32 planes strided)\n",
-             q[0], q[1], q[2], q[3]);
+      /* a POT 2D one's planes are twiddled chains (sgx_tex_word_chain) */
+      check("9 RGBA32F mipmapped, textureLod level 1", 32, 32, 159, 96, 128,
+            159, 2);
+   }
+
+   /* 10 */
+   {
+      static float f4[T10 * T10 * 4], f1[T10 * T10];
+      static unsigned char b4[T10 * T10 * 4];
+      static unsigned char px[W * H * 4];
+
+      for (int y = 0; y < T10; y++)
+         for (int x = 0; x < T10; x++)
+            for (int c = 0; c < 4; c++) {
+               f4[4 * (y * T10 + x) + c] = texel10(x, y, c);
+               b4[4 * (y * T10 + x) + c] =
+                  (unsigned char)lrintf(texel10(x, y, c) * 255.0f);
+               if (!c)
+                  f1[y * T10 + x] = texel10(x, y, 0);
+            }
+      GLuint pp[2] = {
+         prog("#version 300 es\nprecision highp float;\n"
+              "uniform highp sampler2D s;\nin vec2 uv;\nout vec4 o;\n"
+              "void main() { o = texture(s, uv * 2.0 - 0.5); }\n"),
+         prog("#version 300 es\nprecision highp float;\n"
+              "uniform highp sampler2D s;\nuniform vec4 k;\nin vec2 uv;\n"
+              "out vec4 o;\n"
+              "void main() { float q = k.x + uv.y;\n"
+              "  o = textureProj(s, vec3((uv * 2.0 - 0.5) * q, q)); }\n"),
+      };
+      static const float kq[4] = {1.5f, 0, 0, 0};
+      static const struct {
+         const char *name;
+         GLenum ifmt, fmt, type;
+         const void *data;
+         int comps;
+      } f[] = {
+         {"RGBA8 (control)", GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, b4, 2},
+         {"RGBA16F", GL_RGBA16F, GL_RGBA, GL_FLOAT, f4, 2},
+         {"RGBA32F", GL_RGBA32F, GL_RGBA, GL_FLOAT, f4, 2},
+         {"R32F", GL_R32F, GL_RED, GL_FLOAT, f1, 1},
+      };
+      static const GLenum mode[] = {GL_REPEAT, GL_MIRRORED_REPEAT};
+
+      for (int pr = 0; pr < 2; pr++)
+         for (unsigned i = 0; i < sizeof(f) / sizeof(f[0]); i++)
+            for (int lin = 0; lin < 2; lin++)
+               for (int m = 0; m < 2; m++) {
+                  GLuint tx = tex2d(f[i].ifmt, T10, T10, f[i].fmt, f[i].type,
+                                    f[i].data, lin ? GL_LINEAR : GL_NEAREST);
+                  int bad = 0, fx = -1, fy = -1;
+
+                  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, mode[m]);
+                  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, mode[m]);
+                  draw(pp[pr], tx, pr ? kq : NULL);
+                  glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
+                  for (int y = 0; y < H; y++)
+                     for (int x = 0; x < W; x++) {
+                        double u = ((x + 0.5) / W) * 2.0 - 0.5,
+                               v = ((y + 0.5) / H) * 2.0 - 0.5;
+                        int ok = 1;
+
+                        for (int c = 0; c < f[i].comps; c++) {
+                           int want = (int)lrint(ref10(u, v, mode[m], lin, c) * 255.0);
+                           /* the control is the TPU's to filter; the F32
+                            * words are filtered in the program, exactly */
+                           int slack =
+                              pr && lin && !i ? slack10(u, v, mode[m], c) : 0;
+                           if (abs(px[4 * (y * W + x) + c] - want) > t + 1 + slack)
+                              ok = 0;
+                        }
+                        if (!ok && !bad++)
+                           fx = x, fy = y;
+                     }
+                  printf("10%s %-15s %-7s %-15s %4d of %d pixels wrong (first %d,%d): %s\n",
+                         pr ? "p" : " ", f[i].name, lin ? "LINEAR" : "NEAREST",
+                         m ? "MIRRORED_REPEAT" : "REPEAT", bad, W * H, fx, fy,
+                         bad ? "FAIL" : "OK");
+                  fails += bad != 0;
+                  glDeleteTextures(1, &tx);
+               }
    }
 
    GLenum e = glGetError();
