@@ -11,8 +11,8 @@
  * level is drawn at its centre, NEAREST_MIPMAP_NEAREST in a viewport of the
  * level's size, and read back; then level 0 with NEAREST and no mipmaps
  * (the level-0 copy), and a 16x16 face magnified 4x with LINEAR (four taps
- * in the shader), whose interior is checked against a bilinear filter on
- * the CPU.  Sizes 8 (packed faces), 16 and 64.  GLES2; float textures need
+ * in the shader; where the format's _linear extension is offered), whose
+ * interior is checked against a bilinear filter on the CPU.  Sizes 8 (packed faces), 16 and 64.  GLES2; float textures need
  * SGX_DEBUG=glsl130 until the ES 3.0 switch.
  *
  *   sgx_cubeplanes
@@ -287,6 +287,8 @@ main(void)
    const char *ext = (const char *)glGetString(GL_EXTENSIONS);
    int has_half = ext && strstr(ext, "GL_OES_texture_half_float");
    int has_float = ext && strstr(ext, "GL_OES_texture_float");
+   int has_half_linear = ext && strstr(ext, "GL_OES_texture_half_float_linear");
+   int has_float_linear = ext && strstr(ext, "GL_OES_texture_float_linear");
 
    static const float q[] = {-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1};
    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, q);
@@ -332,7 +334,10 @@ main(void)
                          GL_NEAREST);
          fails += check_nearest(p, fm, size, 1, "level 0, no mipmaps");
          runs += 2;
-         if (size == 16) {
+         /* (LINEAR on a float32 texture is NEAREST without
+          * OES_texture_float_linear, which the driver doesn't offer) */
+         if (size == 16 &&
+             (fm->type == GL_FLOAT ? has_float_linear : has_half_linear)) {
             glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER,
                             GL_LINEAR);
             glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER,
