@@ -9,7 +9,8 @@
  * hands each triangle in window coordinates to the winsys (sgxws_ht_tri),
  * which bins it into the tiles' streams.  The fragment shader's colour is
  * a constant, a uniform, or a varying the triangle's vertices carry (Gouraud,
- * or the provoking vertex's when flat).
+ * or the provoking vertex's when flat), or a 2D texture's sample at a
+ * varying's x and y.
  */
 
 #include "draw/draw_context.h"
@@ -23,6 +24,7 @@
 #include "sgx_context.h"
 #include "sgx_resource.h"
 #include "sgx_screen.h"
+#include "sgx_texture.h"
 
 struct ht_stage {
    struct draw_stage base;
@@ -31,6 +33,8 @@ struct ht_stage {
    int pos;  /* the position output */
    int col;  /* the colour's output (a varying colour), else -1 */
    int flat; /* flat: the provoking vertex, else -1 */
+   bool textured; /* col is the texture coordinates' output */
+   struct sgxws_ht_tex tex;
    int err;
 };
 
@@ -46,6 +50,22 @@ ht_tri(struct draw_stage *s, struct prim_header *h)
    struct ht_stage *st = ht_stage(s);
    float xyz[3][3], rgba[3][4];
 
+   if (st->textured) {
+      float uv[3][2];
+
+      if (st->col < 0) /* no coordinates written: undefined; not drawn */
+         return;
+
+      for (int i = 0; i < 3; i++) {
+         const float *p = h->v[i]->data[st->pos], *t = h->v[i]->data[st->col];
+
+         xyz[i][0] = p[0], xyz[i][1] = p[1], xyz[i][2] = p[2];
+         uv[i][0] = t[0], uv[i][1] = t[1];
+      }
+      if (!st->err)
+         st->err = sgxws_ht_tri_tex(st->ctx->hw, xyz, uv, &st->tex);
+      return;
+   }
    for (int i = 0; i < 3; i++) {
       const float *p = h->v[i]->data[st->pos];
       const float *c = st->col < 0  ? st->rgba
@@ -159,6 +179,37 @@ buffer_data(const struct pipe_vertex_buffer *vb, size_t *size)
    return sgx_resource(vb->buffer.resource)->data;
 }
 
+/* the texture a host-tiled draw samples: level 0.  A linear level's rows
+ * are its width rounded up to 8 apart, as in the texture heap (2026-12-04);
+ * a buffer read in place (a render target, an import) has to have rows so
+ * far apart (its pitch, a multiple of 32) */
+static bool
+ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
+{
+   struct pipe_sampler_view *view = unit < PIPE_MAX_SAMPLERS ? ctx->views[unit] : NULL;
+   const struct pipe_sampler_state *sampler = ctx->samplers[unit];
+   struct sgx_resource *res;
+   unsigned w, h;
+
+   if (!view || !view->texture || view->target == PIPE_BUFFER ||
+       !sgx_resource_sampleable(res = sgx_resource(view->texture)))
+      return false;
+   w = view->texture->width0, h = view->texture->height0;
+   memset(t, 0, sizeof(*t));
+   t->w = w, t->h = h;
+   t->t1_format = res->plane_format ? res->plane_format : sgx_tex_format(view->texture->format);
+   t->linear = sampler && sampler->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
+   if (res->texture) {
+      t->twiddled = sgx_tex_twiddled(view->texture, w, h);
+      t->va = res->bo.va + sgx_tex_offset(view->texture, 0, 0);
+   } else {
+      t->va = res->bo.va + res->plane_offset;
+      if (res->pitch != ALIGN_POT(w, 8))
+         return false;
+   }
+   return t->t1_format != 0;
+}
+
 void
 sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
                 unsigned drawid_offset, const struct pipe_draw_indirect_info *indirect,
@@ -190,6 +241,15 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    }
    case SGX_SHADER_FS_VARYING:
       break; /* the vertex shader's output, once bound */
+   case SGX_SHADER_FS_TEXTURE:
+      if (!ht_texture(ctx, fs->tex_unit, &st->tex)) {
+         if (!ctx->warned_shader) {
+            fprintf(stderr, "sgx: a texture this core can't sample yet\n");
+            ctx->warned_shader = true;
+         }
+         return;
+      }
+      break;
    default:
       if (!ctx->warned_shader) {
          fprintf(stderr, "sgx: only a constant, uniform or varying fragment "
@@ -232,7 +292,15 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    if (sgx_draw_begin_frame(ctx)) {
       st->pos = draw_current_shader_position_output(draw);
       st->err = 0;
-      if (fs->kind == SGX_SHADER_FS_VARYING) {
+      st->textured = fs->kind == SGX_SHADER_FS_TEXTURE;
+      if (st->textured) {
+         struct sgx_resource *tex = sgx_resource(ctx->views[fs->tex_unit]->texture);
+
+         tex->use_seq = sgxws_next_seq(ctx->hw);
+         if (tex->shared)
+            sgxws_use_bo(ctx->hw, &tex->bo, false);
+      }
+      if (fs->kind == SGX_SHADER_FS_VARYING || st->textured) {
          unsigned name, index;
          bool colour = fs->varying_loc == VARYING_SLOT_COL0 ||
                        fs->varying_loc == VARYING_SLOT_COL1;

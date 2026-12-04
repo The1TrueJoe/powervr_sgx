@@ -133,6 +133,47 @@ match_vs(struct sgx_pipe_shader *so)
    so->kind = SGX_SHADER_VS_POSITION;
 }
 
+/* a host-tiled core: the stored colour is one 2D texture's sample, all four
+ * components in order, at a varying's x and y, which the PDS samples
+ * (sgx_draw530.c) */
+static bool
+match_tex(struct sgx_pipe_shader *so, nir_intrinsic_instr *st)
+{
+   nir_tex_instr *tex = NULL;
+   nir_intrinsic_instr *load = NULL;
+
+   for (unsigned c = 0; c < 4; c++) {
+      nir_scalar s = nir_scalar_chase_movs(nir_get_scalar(st->src[0].ssa, c));
+
+      if (s.comp != c || nir_def_instr_type(s.def) != nir_instr_type_tex ||
+          (tex && nir_def_as_tex(s.def) != tex))
+         return false;
+      tex = nir_def_as_tex(s.def);
+   }
+   if (tex->op != nir_texop_tex || tex->is_array || tex->is_shadow ||
+       (tex->sampler_dim != GLSL_SAMPLER_DIM_2D &&
+        tex->sampler_dim != GLSL_SAMPLER_DIM_EXTERNAL) ||
+       tex->num_srcs != 1 || tex->src[0].src_type != nir_tex_src_coord ||
+       tex->coord_components != 2)
+      return false;
+   for (unsigned c = 0; c < 2; c++) {
+      nir_scalar s = nir_scalar_chase_movs(nir_get_scalar(tex->src[0].src.ssa, c));
+
+      if (!nir_scalar_is_intrinsic(s))
+         return false;
+      nir_intrinsic_instr *l = nir_def_as_intrinsic(s.def);
+
+      if (l->intrinsic != nir_intrinsic_load_input || s.comp + nir_intrinsic_component(l) != c ||
+          !nir_src_is_const(l->src[0]) || nir_src_as_uint(l->src[0]) || (load && l != load))
+         return false;
+      load = l;
+   }
+   so->varying_loc = nir_intrinsic_io_semantics(load).location;
+   so->tex_unit = tex->texture_index;
+   so->kind = SGX_SHADER_FS_TEXTURE;
+   return true;
+}
+
 static void
 match_fs(struct sgx_pipe_shader *so, bool host_tiled)
 {
@@ -182,6 +223,8 @@ match_fs(struct sgx_pipe_shader *so, bool host_tiled)
          return;
       }
       load = NULL;
+      if (match_tex(so, st))
+         return;
    }
    for (unsigned c = 0; c < 4; c++) {
       unsigned comp;
