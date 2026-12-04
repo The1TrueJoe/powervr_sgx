@@ -2478,6 +2478,15 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
    } else if (ctx->vs->kind != SGX_SHADER_VS_POSITION) {
       SKIP("a vertex shader that isn't compiled");
    }
+   /* GL_RASTERIZER_DISCARD with a capture: the colour epilogue writes
+    * nothing (the ISPB colour mask alone doesn't stop it) and counts no
+    * samples for a query */
+   if (xfb && ctx->rasterizer && ctx->rasterizer->base.rasterizer_discard) {
+      epi.wmask = 0;
+      epi.visible = 0;
+      blend = &epi;
+      query_va = 0;
+   }
    if (fs->kind == SGX_SHADER_COMPILED) {
       /* a 4x target: a discard's depth plane comes after the sample
        * positions word, one more register (sgxws_fs_feedback) */
@@ -3016,6 +3025,16 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
    if (ctx->stats.on)
       t = os_time_get_nano();
    ctx->base_instance = info->start_instance;
+   /* PRIMITIVES_GENERATED counts the draws without a capture too
+    * (SGX_DEBUG=xfb; xfb_draw counts its own) */
+   if ((sgx_drv_debug & SGX_DEBUG_XFB) &&
+       !(ctx->num_so_targets && ctx->vs && ctx->vs->xfb_slot)) {
+      for (unsigned n = 0; n < num_draws; n++)
+         ctx->xfb_prims_generated +=
+            (uint64_t)u_decomposed_prims_for_vertices(info->mode,
+                                                      draws[n].count) *
+            info->instance_count;
+   }
    /* a planar colour buffer (RG32, RGBA32): the draw once a channel, into
     * its plane; the first pass the colour mask lets through tests and writes
     * depth and stencil, the later ones only test depth (build_state) */
