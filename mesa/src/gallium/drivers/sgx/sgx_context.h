@@ -406,6 +406,7 @@ struct sgx_context {
          fl_deferred;           /* flushes by cause */
       unsigned fl_switch_clear; /* of the switches, of a frame of clears only */
       unsigned vc_hits, vc_misses, vc_uncacheable, zc_draws;
+      uint64_t zc_mapped_bytes; /* copied from buffers mapped for writes */
       unsigned blit_gpu, blit_copy, blit_cpu;
       uint64_t blit_cpu_px, blit_cpu_ns;
    } stats;

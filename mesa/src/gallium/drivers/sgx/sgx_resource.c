@@ -603,9 +603,11 @@ sgx_buffer_vbo(struct sgx_context *ctx, struct sgx_resource *res, uint32_t off,
    off = MIN2(off, res->base.width0);
    size = MIN2(size, res->base.width0 - off);
    if (sgxws_bo_valid(&res->vbo)) {
-      if (res->write_maps)
+      if (res->write_maps) {
          memcpy((uint8_t *)res->vbo.map + off, (const uint8_t *)res->data + off,
                 size);
+         ctx->stats.zc_mapped_bytes += size;
+      }
       return true;
    }
    /* a small one from a slab */

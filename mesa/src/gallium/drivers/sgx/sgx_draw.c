@@ -1770,14 +1770,52 @@ zc_draw_resident(struct sgx_context *ctx, const struct pipe_draw_info *info,
    struct sgx_resource *ib = sgx_resource(info->index.resource);
    /* whole triangles in a piece */
    const unsigned piece = SGXWS_MAX_INDICES / 3 * 3;
-   unsigned count = draw->count;
+   unsigned count = draw->count, lo = 0, hi = 0xffff;
+   bool mapped = false;
 
    if (!u_trim_pipe_prim(info->mode, &count) || !count ||
        !sgx_buffer_vbo(ctx, ib, draw->start * 2, count * 2))
       return false;
+   /* a buffer still mapped for writes (a persistent map: Source's vertex
+    * ring) is copied each draw: only the vertices the indices reach, not
+    * the whole buffer (issue #72) */
+   for (unsigned e = 0; e < n_fetch; e++)
+      mapped |= f[e].res->write_maps != 0;
+   if (mapped) {
+      const uint16_t *ix = (const uint16_t *)ib->data + draw->start;
+
+      lo = 0xffff, hi = 0;
+      for (unsigned i = 0; i < count; i++) {
+         lo = MIN2(lo, ix[i]);
+         hi = MAX2(hi, ix[i]);
+      }
+   }
+   /* each buffer once, for the bytes all its fetches read (an interleaved
+    * vertex: one copy, not one per attribute) */
+   struct sgx_resource *res[PIPE_MAX_ATTRIBS];
+   uint32_t b0[PIPE_MAX_ATTRIBS], b1[PIPE_MAX_ATTRIBS];
+   unsigned n_res = 0, r;
+
    for (unsigned e = 0; e < n_fetch; e++) {
-      if (!sgx_buffer_vbo(ctx, f[e].res, f[e].offset, ~0u))
+      uint32_t s = f[e].offset + lo * f[e].stride;
+      uint32_t t = mapped ? s + (hi - lo) * f[e].stride + f[e].raw_bytes : ~0u;
+
+      for (r = 0; r < n_res && res[r] != f[e].res; r++)
+         ;
+      if (r == n_res) {
+         res[n_res] = f[e].res;
+         b0[n_res] = s;
+         b1[n_res++] = t;
+      } else {
+         b0[r] = MIN2(b0[r], s);
+         b1[r] = MAX2(b1[r], t);
+      }
+   }
+   for (r = 0; r < n_res; r++)
+      if (!sgx_buffer_vbo(ctx, res[r], b0[r],
+                          b1[r] == ~0u ? ~0u : b1[r] - b0[r]))
          return false;
+   for (unsigned e = 0; e < n_fetch; e++) {
       zf[e] = (struct sgxws_fetch){.stride = f[e].stride,
                                    .dwords = f[e].raw_bytes / 4,
                                    .reg = 4 * e,
