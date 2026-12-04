@@ -45,6 +45,7 @@
 #define SGX_DEBUG_NO_OCCLUSION       (1 << 28)
 #define SGX_DEBUG_CPU_RESOLVE        (1 << 29)
 #define SGX_DEBUG_XFB                (1 << 30)
+#define SGX_DEBUG_BIGVARY            (1ull << 31)
 #define SGX_DEBUG_TBO                (1ull << 32)
 #define SGX_DEBUG_CBF                (1ull << 33)
 
