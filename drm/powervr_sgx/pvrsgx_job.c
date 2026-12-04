@@ -61,6 +61,7 @@ static unsigned int pvrsgx_job_timeout_ms(const struct pvrsgx_device *sdev)
 		return job_timeout_ms;
 	return sdev->family->job_timeout_ms ?: PVRSGX_JOB_TIMEOUT_MS;
 }
+
 static int cpu_latency_us = -1;
 module_param(cpu_latency_us, int, 0444);
 MODULE_PARM_DESC(cpu_latency_us,
