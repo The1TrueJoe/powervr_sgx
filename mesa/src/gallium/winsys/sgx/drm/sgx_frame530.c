@@ -18,6 +18,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stdio.h> /* EXP */
 #include <stdlib.h>
 #include <string.h>
 
@@ -50,7 +51,29 @@
  * (b25-29).  At 8, an object whose vertical edge is at x = 8 (mod 16) and
  * hides part of an earlier one in its tile stalls the 3D; at 16 none
  * does, over 16 nothing renders (2026-12-03). */
-#define HT_OBJ_CTL 0x20030000u
+#define HT_OBJ_CTL ht_obj_ctl() /* EXP */
+static uint32_t
+ht_obj_ctl(void)
+{
+   const char *e = getenv("SGX_HT_CTL");
+
+   return e ? strtoul(e, NULL, 0) : 0x20030000u;
+}
+
+/* EXP: SGX_HT_TILES=x0,y0,x1,y1 bins triangles into those tiles only */
+static bool
+ht_tile_on(unsigned x, unsigned y)
+{
+   static int r[4] = {-1};
+
+   if (r[0] == -1) {
+      const char *e = getenv("SGX_HT_TILES");
+
+      if (!e || sscanf(e, "%d,%d,%d,%d", &r[0], &r[1], &r[2], &r[3]) != 4)
+         r[0] = 0, r[1] = 0, r[2] = 1 << 20, r[3] = 1 << 20;
+   }
+   return (int)x >= r[0] && (int)y >= r[1] && (int)x <= r[2] && (int)y <= r[3];
+}
 
 /* triangle i's object block, objs page aligned: none crosses a page */
 static uint32_t
@@ -398,6 +421,50 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       mesa_logw("sgx: a frame without a clear: not rendered on this core yet");
       return -ENOTSUP;
    }
+   { /* EXP: SGX_HT_REPLAY=file replaces the frame's triangles (one a line);
+      * SGX_HT_DUMP=dir writes each frame's to dir/<frame> */
+      static unsigned frame;
+      const char *rp = getenv("SGX_HT_REPLAY"), *dd = getenv("SGX_HT_DUMP");
+      FILE *f;
+
+      if (rp && h->n_tris && (f = fopen(rp, "r"))) {
+         struct ht_tri t;
+
+         h->n_tris = 0;
+         while (fscanf(f, "%x %x %x %f %f %f %x %x %x %hu %hu %hu %hu", &t.v[0], &t.v[1],
+                       &t.v[2], &t.z[0], &t.z[1], &t.z[2], &t.argb[0], &t.argb[1],
+                       &t.argb[2], &t.tx0, &t.ty0, &t.tx1, &t.ty1) == 13) {
+            if (h->n_tris == h->max_tris) {
+               unsigned n = MAX2(64, 2 * h->max_tris);
+               void *q = realloc(h->tris, n * sizeof(*h->tris));
+
+               if (!q)
+                  break;
+               h->tris = q;
+               h->max_tris = n;
+            }
+            h->tris[h->n_tris++] = t;
+         }
+         fclose(f);
+         c->draws = h->n_tris;
+      }
+      if (dd) {
+         char path[256];
+
+         snprintf(path, sizeof(path), "%s/%u", dd, frame);
+         if ((f = fopen(path, "w"))) {
+            for (unsigned i = 0; i < h->n_tris; i++) {
+               const struct ht_tri *t = &h->tris[i];
+
+               fprintf(f, "%08x %08x %08x %.9g %.9g %.9g %08x %08x %08x %u %u %u %u\n",
+                       t->v[0], t->v[1], t->v[2], t->z[0], t->z[1], t->z[2], t->argb[0],
+                       t->argb[1], t->argb[2], t->tx0, t->ty0, t->tx1, t->ty1);
+            }
+            fclose(f);
+         }
+      }
+      frame++;
+   }
    if (c->draws != h->n_tris) {
       mesa_logw("sgx: draws the GPU would shade aren't rendered on this core");
       return -ENOTSUP;
@@ -424,7 +491,8 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
 
       for (unsigned y = tri->ty0; y <= tri->ty1; y++)
          for (unsigned x = tri->tx0; x <= tri->tx1; x++)
-            cnt[y * nx + x]++, n_entries++;
+            if (ht_tile_on(x, y)) /* EXP */
+               cnt[y * nx + x]++, n_entries++;
    }
    uint32_t objs = ALIGN_POT(HT_HEADERS + tiles * 12, HT_PAGE);
    uint32_t end = objs + DIV_ROUND_UP(h->n_tris, HT_OBJS_PER_PAGE) * HT_PAGE;
@@ -536,7 +604,22 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       const float z[3] = {h->clear_depth, h->clear_depth, h->clear_depth};
       const uint32_t pds[3] = {clear_pds[0], HT_OBJ_CTL | 1, clear_pds[2]};
 
-      object(w + HT_CLEAR / 4, pds, colour, 0x01d00200, vtx, z);
+      unsigned X = getenv("SGX_HT_X") ? strtoul(getenv("SGX_HT_X"), NULL, 0) : 0; /* EXP */
+
+      object(w + HT_CLEAR / 4, pds, colour, X & 4 ? 0x01c00200 : 0x01d00200, vtx, z);
+      if (X & 3) { /* EXP: the stock's form: no ISP word B; X&1: no programs */
+         uint32_t *o = w + HT_CLEAR / 4;
+
+         if (X & 1)
+            o[0] = o[1] = o[2] = 0;
+         o[9] = 0x01e00000;
+         o[10] = 0x46124612;
+         o[11] = 0x42;
+         o[12] = 0x40000000;
+         for (int v = 0; v < 3; v++)
+            o[13 + 2 * v] = vtx[v], o[14 + 2 * v] = fui(z[v]);
+         o[19] = 0;
+      }
    }
    /* the triangles, each with its colour's program; an iterated one takes
     * two primary attributes a pixel (one never ends the render) */
@@ -551,11 +634,17 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
             k++;
          pds[2] = prims[k];
       }
+      if (getenv("SGX_HT_X") && (strtoul(getenv("SGX_HT_X"), NULL, 0) & 4)) { /* EXP */
+         float zz = 1.0f - (float)(i + 1) / (float)(h->n_tris + 2);
+         const float z3[3] = {zz, zz, zz};
+
+         object(w + ht_obj(objs, i) / 4, pds, tri->argb, 0x00400200, tri->v, z3);
+      } else
       object(w + ht_obj(objs, i) / 4, pds, tri->argb, 0x01d00200, tri->v, tri->z);
    }
    /* the streams */
    for (unsigned i = 0; i < tiles; i++) {
-      w[at[i] / 4] = 0x44a8ffff;
+      w[at[i] / 4] = getenv("SGX_HT_X") && (strtoul(getenv("SGX_HT_X"), NULL, 0) & 3) ? 0x4468ffff : 0x44a8ffff; /* EXP */
       w[at[i] / 4 + 1] = HT_CLEAR / 4 + 9;
       cnt[i] = 1;
    }
@@ -564,6 +653,8 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
 
       for (unsigned y = tri->ty0; y <= tri->ty1; y++)
          for (unsigned x = tri->tx0; x <= tri->tx1; x++) {
+            if (!ht_tile_on(x, y)) /* EXP */
+               continue;
             uint32_t *st = ht_entry(w, at[y * nx + x], cnt[y * nx + x]++);
 
             st[0] = 0x44a8ffff;
