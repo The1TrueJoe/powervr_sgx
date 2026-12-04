@@ -30,6 +30,8 @@
  * 14. an sRGB array with LINEAR: decoded, then mixed, of the named layer
  * 15. an array of 32x32 with two levels: LOD 0, LOD 3 and an implicit LOD
  *     of 3 all read the levels it has, never past a layer's chain
+ * 16. an NPOT array (57x44, 5 layers, 6 levels): textureLod at levels 0, 2
+ *     and 3, on layers 2 and 4, all read their own level and layer
  *
  *   MESA_GLES_VERSION_OVERRIDE=3.0 SGX_DEBUG=glsl130,vtf sgx_texarray
  */
@@ -733,6 +735,43 @@ main(void)
          fails += bad != 0;
          glUseProgram(p15);
       }
+   }
+
+   /* 16 an NPOT array (57x44, five layers, six levels): its levels are
+    * chains of their own, which the TPU can't walk as one (a POT array can't
+    * either: T3's depth is 0).  textureLod must name the level, at any layer */
+   {
+      GLuint t16 = array_tex(57, 44, 5, 6);
+      GLuint p16 = prog2("#version 300 es\nprecision highp float;\n"
+                         "in vec2 a;\nout vec2 uv;\n"
+                         "void main() { uv = a * 0.5 + 0.5;"
+                         " gl_Position = vec4(a, 0.0, 1.0); }\n",
+                         "#version 300 es\nprecision highp float;\n"
+                         "uniform highp sampler2DArray s;\nuniform float z;\n"
+                         "uniform float lod;\nin vec2 uv;\nout vec4 o;\n"
+                         "void main() { o = textureLod(s, vec3(uv, z), lod); }\n");
+      GLint zl, lo;
+      unsigned char c[4];
+
+      glBindTexture(GL_TEXTURE_2D_ARRAY, t16);
+      glUseProgram(p16);
+      glUniform1i(glGetUniformLocation(p16, "s"), 0);
+      zl = glGetUniformLocation(p16, "z");
+      lo = glGetUniformLocation(p16, "lod");
+      glUniform1f(zl, 2.0f);
+      glUniform1f(lo, 0.0f);
+      quad();
+      lc(2, c);
+      check("16a NPOT array LOD 0: layer 2", 32, 32, c[0], c[1], c[2], 255, 1);
+      glUniform1f(lo, 2.0f);
+      quad();
+      lc(2 + 16 * 2, c);
+      check("16b NPOT array LOD 2: layer 2", 32, 32, c[0], c[1], c[2], 255, 1);
+      glUniform1f(zl, 4.0f);
+      glUniform1f(lo, 3.0f);
+      quad();
+      lc(4 + 16 * 3, c);
+      check("16c NPOT array LOD 3: layer 4", 32, 32, c[0], c[1], c[2], 255, 1);
    }
 
    GLenum e = glGetError();

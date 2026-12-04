@@ -2679,7 +2679,8 @@ lod_ctl_unit(const struct pipe_sampler_view *v,
  * the level's size in T1 (a strided R32 one's pitch in T0, a volume's depth
  * in T3), and the level's address from the unit's table (SGX_K_NPOT) */
 static nir_def *
-npot_state(nir_builder *b, unsigned u, nir_def *l, bool strided, bool volume)
+npot_state(nir_builder *b, unsigned u, nir_def *l, bool strided, bool volume,
+           nir_def *layer_off)
 {
    unsigned base = SGX_K_NPOT + SGX_K_NPOT_N * u;
    nir_def *k = nir_load_uniform(b, 3, 32, nir_imm_int(b, 0), .base = base,
@@ -2719,6 +2720,10 @@ npot_state(nir_builder *b, unsigned u, nir_def *l, bool strided, bool volume)
 
       t2 = t2 ? nir_bcsel(b, nir_ieq_imm(b, l, i), a, t2) : a;
    }
+   /* a 2D array's level table addresses its layer 0: each layer is one more
+    * layer stride on (lower_tex_array's SGX_K_TEXSTATE + 8) */
+   if (layer_off)
+      t2 = nir_iadd(b, t2, layer_off);
    return nir_vec4(b, t0, t1, t2, t3);
 }
 
@@ -2760,35 +2765,61 @@ npot_sample(nir_builder *b, nir_tex_instr *tex, nir_def *st)
 /* the texel of levels l0 (and l1, weight f) at the sample's LOD */
 static nir_def *
 npot_texel(nir_builder *b, nir_tex_instr *tex, nir_def *l0, nir_def *l1,
-           nir_def *f, bool strided, bool volume)
+           nir_def *f, bool strided, bool volume, nir_def *layer_off)
 {
    unsigned u = tex->texture_index;
-   nir_def *a = npot_sample(b, tex, npot_state(b, u, l0, strided, volume));
+   nir_def *a = npot_sample(b, tex, npot_state(b, u, l0, strided, volume, layer_off));
 
    if (!l1)
       return a;
-   nir_def *c = npot_sample(b, tex, npot_state(b, u, l1, strided, volume));
+   nir_def *c = npot_sample(b, tex, npot_state(b, u, l1, strided, volume, layer_off));
 
    return nir_flrp(b, a, c,
                    nir_f2fN(b, nir_replicate(b, f, a->num_components),
                             a->bit_size));
 }
 
+/* A 2D array's sample must keep the layer of its own pixel: as in
+ * lower_tex_array, the state is read once a quad, so when the layer may change
+ * inside it each of the four is sampled and the pixel keeps its own. */
+static nir_def *
+npot_layered(nir_builder *b, nir_tex_instr *tex, nir_def *l0, nir_def *l1,
+             nir_def *f, bool strided, bool volume, nir_def *layer,
+             nir_def *ids[4], nir_def *offs[4], nir_def *off)
+{
+   /* ids is a pointer to a four-entry array even when every entry is the
+    * NULL of a non-array or same-layer-in-quad unit: test the layer itself,
+    * or nir_ieq gets a NULL source and the compiler segfaults. */
+   if (!layer || !ids[0])
+      return npot_texel(b, tex, l0, l1, f, strided, volume, off);
+   nir_def *res = NULL;
+
+   for (int i = 3; i >= 0; i--) {
+      nir_def *v = npot_texel(b, tex, l0, l1, f, strided, volume, offs[i]);
+
+      res = res ? nir_bcsel(b, nir_ieq(b, layer, ids[i]), v, res) : v;
+   }
+   return res;
+}
+
 /*
  * A mipmapped view the TPU can't mipmap through (sgx_tex_level_select: an
  * NPOT texture, whose linear chain locks the 3D; an NPOT volume; an NPOT
- * R32 texture's strided rows): the program picks the level from the LOD
- * lower_lod_ctl made, and samples it as a texture of its own, its state
- * built here (smp's state operand in temporaries, as lower_tex_array's) at
- * the same explicit LOD, so the TPU still chooses the minification or the
- * magnification filter.  With a linear mip filter, the two levels the LOD
- * falls between, blended in the shader.
+ * R32 texture's strided rows; a 2D array, whose layers are separate 2D
+ * textures): the program picks the level from the LOD lower_lod_ctl made,
+ * and samples it as a texture of its own, its state built here (smp's state
+ * operand in temporaries, as lower_tex_array's) at the same explicit LOD, so
+ * the TPU still chooses the minification or the magnification filter.  With a
+ * linear mip filter, the two levels the LOD falls between are blended in the
+ * shader.  An array's level addresses come from the level table on layer 0:
+ * the layer's stride is added to each (as lower_tex_array does at level 0).
  *
  * The TPU reads a sample's state once a quad: a LOD from coarse
  * derivatives is the same in all four pixels, but a shader's own LOD
  * (textureLod, textureGrad, a varying bias) may not be, so then the levels
  * of the quad's four pixels are made known to all of them (quad_values)
- * and each pixel keeps the samples of its own.
+ * and each pixel keeps the samples of its own.  The same holds of an
+ * array's layer.
  */
 static void
 npot_levels(nir_builder *b, nir_tex_instr *tex, nir_def *lod, bool quad_same,
@@ -2802,6 +2833,38 @@ npot_levels(nir_builder *b, nir_tex_instr *tex, nir_def *lod, bool quad_same,
                                    .base = SGX_K_NPOT + SGX_K_NPOT_N * u + 3,
                                    .range = 1, .dest_type = nir_type_int32);
    nir_def *l0, *l1, *f;
+   /* a 2D array: resolved here before its sample becomes a 2D one, since
+    * lower_tex_array runs after this pass and skips a handle it can't make */
+   bool array = tex->is_array && tex->sampler_dim == GLSL_SAMPLER_DIM_2D;
+   nir_def *layer = NULL, *off = NULL, *ids[4] = {NULL}, *offs[4] = {NULL};
+   bool layer_quad = false;
+
+   if (array) {
+      int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+      nir_def *sl = nir_load_uniform(b, 2, 32, nir_imm_int(b, 0),
+                                     .base = SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * u + 8,
+                                     .range = 2, .dest_type = nir_type_int32);
+      nir_def *z = nir_channel(b, tex->src[ci].src.ssa, 2),
+              *stride = nir_channel(b, sl, 0);
+
+      layer_quad = b->shader->info.stage == MESA_SHADER_FRAGMENT &&
+                   z->divergent && !tex->instr.block->divergent;
+      layer = array_layer(b, z, sl);
+      if (!layer_quad) {
+         off = nir_imul(b, layer, stride);
+      } else {
+         nir_def *zq[4];
+
+         quad_values(b, z, zq);
+         for (unsigned i = 0; i < 4; i++) {
+            ids[i] = array_layer(b, zq[i], sl);
+            offs[i] = nir_imul(b, ids[i], stride);
+         }
+      }
+      nir_src_rewrite(&tex->src[ci].src, nir_trim_vector(b, tex->src[ci].src.ssa, 2));
+      tex->coord_components = 2;
+      tex->is_array = false;
+   }
 
    /* (an integer texture has no linear mip filter: it isn't complete) */
    lin &= float_texel;
@@ -2809,7 +2872,8 @@ npot_levels(nir_builder *b, nir_tex_instr *tex, nir_def *lod, bool quad_same,
    if (quad_same || b->shader->info.stage != MESA_SHADER_FRAGMENT ||
        tex->instr.block->divergent) {
       nir_def_replace(&tex->def,
-                      npot_texel(b, tex, l0, l1, f, strided, volume));
+                      npot_layered(b, tex, l0, l1, f, strided, volume,
+                                   layer, ids, offs, off));
       return;
    }
    nir_def *lq[4], *res = NULL;
@@ -2819,9 +2883,11 @@ npot_levels(nir_builder *b, nir_tex_instr *tex, nir_def *lod, bool quad_same,
       nir_def *m0, *m1, *g;
 
       npot_pick(b, lq[q], top, lin, &m0, &m1, &g);
-      nir_def *a = npot_sample(b, tex, npot_state(b, u, m0, strided, volume));
+      nir_def *a = npot_layered(b, tex, m0, NULL, NULL, strided, volume,
+                                layer, ids, offs, off);
       nir_def *c =
-         m1 ? npot_sample(b, tex, npot_state(b, u, m1, strided, volume)) : NULL;
+         m1 ? npot_layered(b, tex, m1, NULL, NULL, strided, volume,
+                           layer, ids, offs, off) : NULL;
       nir_def *mine = nir_ieq(b, m0, l0);
 
       if (c) {
