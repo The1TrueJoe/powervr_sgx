@@ -537,6 +537,12 @@ and 34560/34560 samples at 4.
 - **FBOs** use the same order as windows: rows top-down (row 0 is the FBO's
   last row in GL's y-up terms), 32 × 16 tiles over the padded width, the
   same bits inside a tile, at 1 and 4 samples.
+- **A 4x render over a 1-sample depth texture** (an `EXT_multisampled_render_
+  to_texture` depth attachment) stores four samples a pixel too, and the
+  texture keeps one: the driver rewrites the buffer on the CPU when the
+  render's sample count changes, 4 -> 1 keeping sample 0 and 1 -> 4
+  replicating the pixel, so the load has the layout it reads
+  (`sgx_resource_zls_recount`).
 - **A 16-bit depth buffer is stored as float32 too**, in the same order (as
   the store proven above already showed for its values).
 - **The stencil** is one byte per sample right after the depth (at
