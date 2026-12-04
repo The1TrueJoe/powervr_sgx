@@ -45,6 +45,11 @@ struct pvrsgx_cmd_core;
 /* Errata the kernel works around (the GPL headers' FIX_HW_BRN_*). */
 /* A BIF directory or table invalidate and a data invalidate never in one command. */
 #define PVRSGX_QUIRK_BRN_28889			BIT(0)
+/*
+ * A kick whose kicker count is 0 (the count after a ring of 256, from the
+ * count's start at reset) is never taken: the count skips 0.
+ */
+#define PVRSGX_QUIRK_KICKER_SKIP_ZERO		BIT(1)
 
 /* The USSE instruction set, for the shader validator's tables. */
 enum pvrsgx_isa {
