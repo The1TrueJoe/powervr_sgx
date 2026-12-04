@@ -4,7 +4,7 @@
  */
 
 /*
- * ES 3.0's varying limits (SGX_DEBUG=glsl130,bigvary, an ES 3.0 context).
+ * ES 3.0's varying limits (an ES 3.0 context).
  * The SGX545's ten texture coordinate sets hold 40 components; ES 3.0 asks
  * 15 varying vectors and Chromium's ES 3.0 contexts 64 components out of a
  * vertex program and 60 into a fragment one:
@@ -15,7 +15,7 @@
  *  3. twelve vec4 varyings, which don't: the link fails, with a reason in
  *     the info log, instead of linking and drawing nothing
  *
- *   SGX_DEBUG=glsl130,bigvary DISPLAY=:0 sgx_varyings
+ *   DISPLAY=:0 sgx_varyings
  */
 #include <stdio.h>
 #include <stdlib.h>

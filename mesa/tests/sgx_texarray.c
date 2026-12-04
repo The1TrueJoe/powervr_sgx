@@ -4,7 +4,7 @@
  */
 
 /*
- * 2D texture arrays (SGX_DEBUG=glsl130, an ES 3.0 context): a layer a 2D
+ * 2D texture arrays (an ES 3.0 context): a layer a 2D
  * texture at a layer stride, the program moving the texture state's address
  * to the layer (sgx_program.c lower_tex_array).  Read back from a 64x64 RGBA8
  * FBO:
@@ -21,7 +21,7 @@
  * 10. the layer changing inside a 2x2 quad (floor(x / 3)): the texture
  *     state is read once a quad, so each pixel of it must still get its own
  *     layer; every pixel of the 64x64 target checked
- * 11. a sample in the vertex shader (SGX_DEBUG=glsl130,vtf): four quads,
+ * 11. a sample in the vertex shader: four quads,
  *     each one's layer in its vertices; the layer must reach the sample, not
  *     stay on the first (the driver lowers vertex array samples too)
  * 12. R32F array at REPEAT and MIRRORED_REPEAT: s and t wrapped in the
@@ -31,7 +31,7 @@
  * 15. an array of 32x32 with two levels: LOD 0, LOD 3 and an implicit LOD
  *     of 3 all read the levels it has, never past a layer's chain
  *
- *   MESA_GLES_VERSION_OVERRIDE=3.0 SGX_DEBUG=glsl130,vtf sgx_texarray
+ *   MESA_GLES_VERSION_OVERRIDE=3.0 sgx_texarray
  */
 #include <stdio.h>
 #include <stdlib.h>

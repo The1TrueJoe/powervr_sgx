@@ -647,7 +647,7 @@ lower_tex_array(nir_builder *b, nir_tex_instr *tex, void *data)
    return true;
 }
 
-/* Without SGX_DEBUG=tex3d a 3D texture is one texel (max_texture_3d_levels
+/* With SGX_DEBUG=notex3d a 3D texture is one texel (max_texture_3d_levels
  * = 1), kept as a 1x1 2D texture
  * (sgx_resource), which every (s, t, r) reads whatever the wrap and filter:
  * its samples become 2D ones at (s, t). Sizes and level counts keep the
@@ -2231,7 +2231,7 @@ lower_lod_ctl(nir_builder *b, nir_tex_instr *tex, void *data)
    return true;
 }
 
-/* transform feedback (SGX_DEBUG=xfb, docs/GL3.md H4): the compiler stores
+/* transform feedback (sgx_xfb, docs/GL3.md H4): the compiler stores
  * each captured component from the vertex program (sgx_compile.c emit_xfb)
  * at its buffer's address (SGX_K_XFB + b) + slot * stride, slot an input in
  * the attribute slot after the shader's own that the draw fills with the
@@ -2244,7 +2244,7 @@ setup_xfb(const nir_shader *nir, struct sgx_compile_options *opts,
    const nir_xfb_info *x = nir->xfb_info;
 
    so->xfb_slot = 0;
-   if (!(sgx_drv_debug & SGX_DEBUG_XFB) || !x || !x->output_count)
+   if (!sgx_xfb() || !x || !x->output_count)
       return;
    for (unsigned i = 0; i < x->output_count; i++) {
       const nir_xfb_output_info *o = &x->outputs[i];
@@ -2329,7 +2329,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
     * (sgx_tex_format): all of them unless the variant says otherwise */
    /* a unit sampled for a compare holds a depth texture */
    uint32_t shadow = shadow_units(nir);
-   /* (a vertex program's samples too, SGX_DEBUG=vtf: its units' variant from
+   /* (a vertex program's samples too, sgx_vtf: its units' variant from
     * sgx_vs_for) */
    opts.tex_bgra = ~not_bgra & ~(depth | shadow);
    opts.tex_f32 = depth | shadow;
@@ -2394,7 +2394,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       if (so->wrap_rep | so->wrap_mir)
          NIR_PASS(_, nir, nir_shader_instructions_pass, lower_word32_wrap,
                   nir_metadata_control_flow, so);
-      if (!(sgx_drv_debug & SGX_DEBUG_TEX3D))
+      if (!sgx_tex3d())
          NIR_PASS(_, nir, nir_shader_instructions_pass, lower_tex_3d,
                   nir_metadata_control_flow, NULL);
       NIR_PASS(_, nir, nir_lower_tex, &tex);
@@ -3012,11 +3012,11 @@ sgx_create_shader_state(struct pipe_context *pctx,
                                0, NULL, 0);
 
       ctx->stats.compile_ns += os_time_get_nano() - t;
-      /* More varyings than the ten sets of four hold (SGX_DEBUG=bigvary
-       * reports ES 3.0's 60 components): the link fails, with the reason,
-       * rather than the draws drawing nothing.  Only with bigvary, so the
-       * default path links what it linked before */
-      if ((sgx_drv_debug & SGX_DEBUG_BIGVARY) &&
+      /* More varyings than the ten sets of four hold (sgx_bigvary reports
+       * ES 3.0's 60 components): the link fails, with the reason, rather
+       * than the draws drawing nothing.  Only with bigvary, so nobigvary
+       * links what 0.2 linked */
+      if (sgx_bigvary() &&
           nir->info.stage == MESA_SHADER_FRAGMENT && so->vary &&
           so->vary->overflow && cso->report_compile_error) {
          unsigned comps = 0;

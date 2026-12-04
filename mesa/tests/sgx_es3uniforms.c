@@ -25,7 +25,7 @@
  * in an ES 2.0 one: the limits and case 2 measure this piece there too, as a
  * fragment program's constants take the same path in both.
  *
- *   SGX_DEBUG=hangabort,glsl130,ubo,xfb EGL_PLATFORM=surfaceless sgx_es3uniforms
+ *   SGX_DEBUG=hangabort EGL_PLATFORM=surfaceless sgx_es3uniforms
  *
  * On dev (a fragment program reports 127 vec4) the limit line and the
  * 224-vector program fail; with this piece they pass in both contexts.
