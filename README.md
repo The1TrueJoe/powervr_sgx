@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/The1TrueJoe/powervr_sgx/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/The1TrueJoe/powervr_sgx?style=flat-square&color=7ab800&label=release"></a>
-  <a href="https://telaak.dev/powervr_sgx/install/"><img alt="Debian 13 apt repository" src="https://img.shields.io/badge/apt-Debian%2013-6a46f0?style=flat-square"></a>
+  <a href="https://github.com/The1TrueJoe/powervr_sgx/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/The1TrueJoe/powervr_sgx?style=flat-square&color=d24a0f&label=release"></a>
+  <a href="https://telaak.dev/powervr_sgx/install/"><img alt="Debian 13 apt repository" src="https://img.shields.io/badge/apt-Debian%2013-1d5fd1?style=flat-square"></a>
   <a href="https://github.com/The1TrueJoe/powervr_sgx/actions/workflows/apt-repo.yml"><img alt="Site and apt repository" src="https://img.shields.io/github/actions/workflow/status/The1TrueJoe/powervr_sgx/apt-repo.yml?style=flat-square&label=pages"></a>
   <a href="#licensing"><img alt="License: MIT and GPL-2.0" src="https://img.shields.io/badge/license-MIT%20%2B%20GPL--2.0-555?style=flat-square"></a>
 </p>
