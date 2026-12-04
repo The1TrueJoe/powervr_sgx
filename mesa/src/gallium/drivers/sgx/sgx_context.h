@@ -92,6 +92,15 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
  * raw integer (sgx_program.c lower_tbo; its size in texels is SGX_K_SIZE +
  * 3u's width) */
 #define SGX_K_TBO          2368
+/* unit u's levels for a mipmapped view the TPU can't mipmap (an NPOT one:
+ * sgx_tex_level_select), raw words from SGX_K_NPOT + 16u: T0, T1 and T3 of
+ * its base level sampled alone, the view's last level counted from its base,
+ * then each level's address (T2), from the base on (sgx_program.c
+ * npot_levels) */
+#define SGX_K_NPOT        2384
+#define SGX_K_NPOT_N      16
+#define SGX_K_NPOT_LEVELS 12
+#define SGX_K_NPOT_UNITS  16
 
 static_assert(SGX_MAX_VS_CONST_DWORDS <= SGX_K_TEXSIZE,
               "the driver's constants are past every uniform");
@@ -106,6 +115,11 @@ static_assert(SGX_K_TBO + SGX_K_SIZE_UNITS <= SGX_MAX_CONST_K,
               "and under the compiler's limit");
 static_assert(SGX_K_LOD + 3 * SGX_K_LOD_UNITS <= SGX_K_TBO,
               "the LOD controls end before the buffer textures");
+static_assert(SGX_K_TBO + SGX_K_SIZE_UNITS <= SGX_K_NPOT &&
+                 SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS <=
+                    SGX_MAX_CONST_K &&
+                 4 + SGX_K_NPOT_LEVELS <= SGX_K_NPOT_N,
+              "the NPOT levels after the buffer textures, under the limit");
 
 /* a fragment program's dependent samples, and their texture state blocks
  * (the compiler's sgx_sample_info.state: one per way a unit is read, 4 SA
@@ -238,6 +252,10 @@ struct sgx_pipe_shader {
    /* the units whose sampler has a LOD bias, MIN_LOD or MAX_LOD: this
     * variant's samples there take an explicit LOD (lower_lod_ctl) */
    uint32_t lod_ctl;
+   /* of those, the units whose levels the program picks itself
+    * (sgx_tex_level_select, npot_levels), and the ones of them that blend
+    * two levels (LINEAR_MIPMAP_*) */
+   uint32_t npot, npot_lin;
    /* the format of the buffer texture bound to each unit, which texelFetch
     * unpacks (lower_tbo); PIPE_FORMAT_NONE: none, which reads 0 */
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
