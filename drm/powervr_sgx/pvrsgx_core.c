@@ -192,11 +192,12 @@ static const struct pvrsgx_core_family families[] = {
 		.core_id = 0x01120000,
 		.regs = &sgx530_regs,
 		.isa = PVRSGX_ISA_SGX545,
-		.features = PVRSGX_FEATURE_DOUTU_OFFSET_BYTES | PVRSGX_FEATURE_PDS_EVENT_OFFSET,
+		.features = PVRSGX_FEATURE_DOUTU_OFFSET_BYTES | PVRSGX_FEATURE_PDS_EVENT_OFFSET |
+			    PVRSGX_FEATURE_IMPORT_DMA_SYNC,
 		.num_dir_lists = 1,
 		.va_bits = 28,
 		.heaps = &sgx530_heaps,
-		.quirks = PVRSGX_QUIRK_BRN_28889,
+		.quirks = PVRSGX_QUIRK_BRN_28889 | PVRSGX_QUIRK_KICKER_SKIP_ZERO,
 		.event_pds_guessed = true,
 		/* Its task's stores to EDMPROTECT pages fault. */
 		.data_no_edmprotect = true,

@@ -1172,12 +1172,17 @@ ht_submit(struct psgx_dev *dd, uint32_t ctx, const struct drm_powervr_sgx_cmd_tr
          t[i].region_headers_addr += (p + i) * stride;
          x[i] = *xfer;
          x[i].head.extensions = (uintptr_t)&t[i];
+         /* the cache ranges on the first part (the CPU's writes reach
+          * memory before any) and the last (what the parts wrote, after
+          * all): the CPU doesn't touch the target between them */
+         bool ends = p + i == 0 || p + i == n_parts - 1;
+
          jobs[i] = (struct drm_powervr_sgx_job){
             .type = DRM_POWERVR_SGX_JOB_TYPE_TRANSFER,
             .context_handle = ctx,
             .cmd = (uintptr_t)&x[i],
             .cache_ranges = {.stride = sizeof(ranges[0]),
-                             .count = n_ranges,
+                             .count = ends ? n_ranges : 0,
                              .array = (uintptr_t)ranges},
          };
       }

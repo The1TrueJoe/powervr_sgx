@@ -35,10 +35,21 @@ struct pvrsgx_cmd_core;
  * not a device address (SGX530: docs/porting/cores/sgx530.md, 3D-only).
  */
 #define PVRSGX_FEATURE_PDS_EVENT_OFFSET		BIT(5)
+/*
+ * An import's cache maintenance goes through the DMA API on its attachment's
+ * mapping, not through the exporter's CPU mapping (SGX530: a non-coherent ARM
+ * SoC, where drm_clflush_virt_range() doesn't exist).
+ */
+#define PVRSGX_FEATURE_IMPORT_DMA_SYNC		BIT(6)
 
 /* Errata the kernel works around (the GPL headers' FIX_HW_BRN_*). */
 /* A BIF directory or table invalidate and a data invalidate never in one command. */
 #define PVRSGX_QUIRK_BRN_28889			BIT(0)
+/*
+ * A kick whose kicker count is 0 (the count after a ring of 256, from the
+ * count's start at reset) is never taken: the count skips 0.
+ */
+#define PVRSGX_QUIRK_KICKER_SKIP_ZERO		BIT(1)
 
 /* The USSE instruction set, for the shader validator's tables. */
 enum pvrsgx_isa {

@@ -38,6 +38,12 @@ struct pvrsgx_bo {
 	 * job are skipped (pvrsgx_prime.c).
 	 */
 	bool import_uncached;
+	/**
+	 * @import_dma_sync: The flushes around a job are DMA syncs of the
+	 * import's attachment mapping (%PVRSGX_FEATURE_IMPORT_DMA_SYNC); there is
+	 * no @import_map.
+	 */
+	bool import_dma_sync;
 };
 
 static inline struct pvrsgx_bo *to_pvrsgx_bo(struct drm_gem_object *obj)
