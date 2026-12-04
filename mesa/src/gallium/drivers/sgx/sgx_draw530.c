@@ -154,8 +154,13 @@ ht_vs(struct sgx_context *ctx, struct sgx_pipe_shader *vs)
 void
 sgx_draw530_shader_deleted(struct sgx_context *ctx, struct sgx_pipe_shader *so)
 {
-   if (so->ht_dvs && ctx->ht_draw)
+   if (so->ht_dvs && ctx->ht_draw) {
+      /* (the draw module keeps the shader it last bound: a later draw's
+       * viewport update reads it) */
+      if (ctx->ht_draw->vs.vertex_shader == so->ht_dvs)
+         draw_bind_vertex_shader(ctx->ht_draw, NULL);
       draw_delete_vertex_shader(ctx->ht_draw, so->ht_dvs);
+   }
    so->ht_dvs = NULL;
    ralloc_free(so->ht_nir);
    so->ht_nir = NULL;
