@@ -13,7 +13,7 @@
  *  - ES 3.0: a quarter of -Z's texels, blue about 64;
  *  - ES 2.0: +X's alone, blue 0.
  * Then a cube-heavy draw for the cost: a 256x256 target, four textureCube a
- * pixel at LOD about 1.5, 100 draws, ms a draw.
+ * pixel at LOD about 1.5, 100 draws blended (each one shaded), ms a draw.
  *
  *   EGL_PLATFORM=surfaceless SGX_DEBUG=glsl130,ubo,xfb sgx_cubeseam   (ES 3.0)
  *   EGL_PLATFORM=surfaceless sgx_cubeseam                             (ES 2.0)
@@ -167,6 +167,9 @@ main(void)
 
    /* the cost */
    glUseProgram(program(vs_src, fs_heavy));
+   /* (blended: hidden surface removal would shade the last quad alone) */
+   glEnable(GL_BLEND);
+   glBlendFunc(GL_ONE, GL_ONE);
    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
    glFinish();
    double t0 = now_ms();
