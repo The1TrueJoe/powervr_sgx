@@ -275,6 +275,14 @@ style), unless it says capture. In order of how much each unblocks:
   Varying packing, which st turns on with the extension, changes nothing in
   dEQP-GLES2.functional.shaders (10196/3/53 with and without xfb; the 3
   fail on dev too).
+  On a CE5300 board (2026-12-04, dev 04bec68b with `xfb`): dEQP-GLES3
+  `transform_feedback` and `rasterizer_discard` (1,371 cases, with
+  `glsl130,ubo,vtf,tex3d,xfb`) 849 pass, 189 fail, 333 not supported; the
+  fails are captures whose varyings don't fit the ten sets (with `bigvary`
+  they fail to link instead: 849 / 9 / 513). piglit `ext_transform_feedback`
+  141 pass, 4 fail. Open: a primitive past the room left in a buffer is
+  neither captured nor drawn (GL draws it; piglit's `*-bufferrange`), and
+  the copy of the capture into the buffer waits for the GPU.
 - **H5, occlusion queries.** No counter is known. A DDK desktop-GL capture
   of `glBeginQuery(GL_SAMPLES_PASSED)` would show it, but that DDK needs X
   (it's GLX only). Otherwise, look for a counter in the render details'
