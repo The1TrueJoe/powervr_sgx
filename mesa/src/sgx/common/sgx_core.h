@@ -72,6 +72,10 @@ struct sgx_core {
    bool pds_samples;      /* the PDS samples non-dependent textures [HW] */
    bool f16_sample_return; /* the TAG returns F16 texels (T3 01028800) [HW] */
 
+   /* ---- how frames are built ---- */
+   bool host_tiled; /* the TA isn't driven: frames are binned on the CPU and run
+                       as 3D-only transfers (sgx_frame530.c) */
+
    /* ---- what hangs it ---- */
    bool sample_texture_heap_only; /* sampling outside the texture heap hangs
                                      (the sample cache erratum) [D] */

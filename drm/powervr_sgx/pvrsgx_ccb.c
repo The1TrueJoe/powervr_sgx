@@ -68,7 +68,7 @@ u64 pvrsgx_ccb_consumed(struct pvrsgx_device *sdev)
 static int ccb_write(struct pvrsgx_device *sdev, enum pvrsgx_kcmd type, u32 cache_control,
 		     const u32 data[6], u64 *seq)
 {
-	u32 *ctl = ccbctl(sdev), *cmd, wo;
+	u32 *ctl = ccbctl(sdev), *cmd, wo, kick;
 	unsigned long timeout = jiffies + msecs_to_jiffies(500);
 
 	wo = ctl[CCB_WO];
@@ -94,8 +94,10 @@ static int ccb_write(struct pvrsgx_device *sdev, enum pvrsgx_kcmd type, u32 cach
 	if (seq)
 		*seq = sdev->ccb_issued;
 	spin_unlock_irq(&sdev->ccb_spin);
-	*(u32 *)sdev->fw.cpu[PVRSGX_FW_KICKER] =
-		(*(u32 *)sdev->fw.cpu[PVRSGX_FW_KICKER] + 1) & 0xff;
+	kick = (*(u32 *)sdev->fw.cpu[PVRSGX_FW_KICKER] + 1) & 0xff;
+	if (!kick && (sdev->family->quirks & PVRSGX_QUIRK_KICKER_SKIP_ZERO))
+		kick = 1;
+	*(u32 *)sdev->fw.cpu[PVRSGX_FW_KICKER] = kick;
 	/* The command and the kicker count reach memory before the kick. */
 	wmb();
 	sgx_wr(sdev, SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);

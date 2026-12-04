@@ -15,7 +15,7 @@ microkernel source. A new core is added as data in each of them, not by copying 
 |---|---|---|---|
 | SGX545 | USSE | Intel Cedarview (Atom N2600, N2800, D2500, D2550, D2700); Intel Atom CE5300/CE5310; Intel Clover Trail (Atom Z2760) | Supported |
 | SGX535 | USSE | Intel Poulsbo (GMA 500), Apple A4 | Wanted |
-| SGX530 | USSE | TI OMAP3, TI AM335x and AM3517 | In bring-up on an OMAP3630 board; fact sheet: [cores/sgx530.md](cores/sgx530.md) |
+| SGX530 | USSE | TI OMAP3, TI AM335x and AM3517 | In bring-up on an OMAP3630 board; fact sheet: [cores/sgx530.md](cores/sgx530.md); a host-tiled 3D path proposal: [cores/sgx530-host-tiling.md](cores/sgx530-host-tiling.md) |
 | SGX540 | USSE | TI OMAP4 | Wanted |
 | SGX543, SGX544, SGX554 | USSE2 | TI OMAP5 and AM57xx, Allwinner A31 and A83T, some MediaTek SoCs | Wanted; needs USSE2 support in the compiler and assembler |
 
@@ -35,6 +35,7 @@ larger project.
 |---|---|
 | [kernel.md](kernel.md) | Publishing the GPU, power, the MMU, loading the microkernel, kicks, interrupts, recovery, runtime PM |
 | [microkernel.md](microkernel.md) | Bringing the open microkernel up on a new core, from first boot to full frames |
+| [first-output.md](first-output.md) | First pixels in memory from a 3D-only render, before the TA works (the SGX530's recipe) |
 | [isa.md](isa.md) | Establishing a core's instruction set and getting the compiler to generate code for it |
 | [state.md](state.md) | Decoding command streams and GPU state, and checking them against the hardware |
 | [mesa.md](mesa.md) | The Mesa driver, from the first clear to a desktop, dEQP and performance |
@@ -55,7 +56,8 @@ earlier one.
    answering. ([microkernel.md](microkernel.md))
 5. **First kick, first tile pass, first frame.** Send work, watch the tiler (TA) build the
    scene, then the 3D pass render it, and compare the pixels. ([microkernel.md](microkernel.md),
-   [state.md](state.md))
+   [state.md](state.md)) If the TA won't finish, a 3D-only render still gets pixels into
+   memory and confirms most of the 3D side. ([first-output.md](first-output.md))
 6. **The kernel driver.** Buffers, GPU address spaces, the job queue, interrupts, and the
    tests that exercise them. ([kernel.md](kernel.md))
 7. **Mesa: the first clear and triangle**, then textures, the compiler, blending and

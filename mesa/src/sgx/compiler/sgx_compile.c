@@ -3030,15 +3030,17 @@ vtx_unpack(struct sgx_ctx *c, nir_intrinsic_instr *in, int r, unsigned fmt)
       if (!(rd >> k & 1))
          continue;
       /* pck.f32.u8 [scale] takes byte n (/255), pck.f32.s16 half n / 2 */
+      bool s16 = fmt == SGX_VF_SSCALED16_2;
       struct sgx_ins *p = ins_alloc(
-         c, SGX_INS_ALU,
-         fmt == SGX_VF_UNORM8_4 ? SGX_OP_PCK_F32_U8 : SGX_OP_PCK_F32_S16);
+         c, SGX_INS_ALU, s16 ? SGX_OP_PCK_F32_S16 : SGX_OP_PCK_F32_U8);
       p->nops = 3;
       p->op[0] = vref(t, k);
       p->op[1] = ref(SGX_F_PA, base);
-      p->op[1].lane = fmt == SGX_VF_UNORM8_4 ? comp : 2 * comp;
+      p->op[1].lane = s16                                    ? 2 * comp
+                      : fmt == SGX_VF_BGRA8_4 && !(comp & 1) ? 2 - comp
+                                                             : comp;
       p->op[2] = ref(SGX_F_IMM, 0);
-      if (fmt == SGX_VF_UNORM8_4)
+      if (!s16)
          fld(p, SGX_FLD_SCALE, 1);
       emit(c, p);
    }
@@ -3119,6 +3121,29 @@ emit_clip_distance(struct sgx_ctx *c, unsigned p, struct sgx_ref x)
    emit(c, f);
 }
 
+/* nc words into v: ld from base (an address less one word) + 4 * (first +
+ * j + 1), then a wait for them */
+static void
+emit_ld_words(struct sgx_ctx *c, struct sgx_val *v, struct sgx_ref base,
+              int first, unsigned nc)
+{
+   unsigned t = new_vreg(c, nc);
+   for (unsigned j = 0; j < nc; j++) {
+      struct sgx_ins *ld = ins_alloc(c, SGX_INS_ALU, SGX_OP_LD);
+      ld->nops = 3;
+      ld->op[0] = vref(t, j);
+      ld->op[1] = base;
+      ld->op[2] = ref(SGX_F_IMM, first + j);
+      emit(c, ld);
+   }
+   struct sgx_ins *w = ins_alloc(c, SGX_INS_ALU, SGX_OP_WDF);
+   w->ndst = 0;
+   emit(c, w);
+   v->kind = VAL_V;
+   v->n = t;
+   v->comp = 0;
+}
+
 /* A uniform block's words: ld.a.d from its address, which the driver loads
  * as constant ubo_base_k + block. ld.a.d #i reads base + 4 * (i + 1), so a
  * word past the first 128, or at an offset in a register, gets its address
@@ -3156,21 +3181,25 @@ emit_load_ubo(struct sgx_ctx *c, nir_intrinsic_instr *in, struct sgx_val *v)
       emit_isub(c, a4, a, ref(SGX_F_K, 4));
       base = a4;
    }
-   unsigned t = new_vreg(c, nc);
-   for (unsigned j = 0; j < nc; j++) {
-      struct sgx_ins *ld = ins_alloc(c, SGX_INS_ALU, SGX_OP_LD);
-      ld->nops = 3;
-      ld->op[0] = vref(t, j);
-      ld->op[1] = base;
-      ld->op[2] = ref(SGX_F_IMM, first + j);
-      emit(c, ld);
+   emit_ld_words(c, v, base, first, nc);
+}
+
+/* A 32-bit address's words (the driver's buffer textures: an address it
+ * loads from a constant, plus the texel's offset): ld from the address less
+ * one word */
+static void
+emit_load_global(struct sgx_ctx *c, nir_intrinsic_instr *in, struct sgx_val *v)
+{
+   unsigned nc = in->def.num_components;
+   if (in->def.bit_size != 32 || in->src[0].ssa->bit_size != 32 ||
+       in->src[0].ssa->num_components != 1 || nc > 4) {
+      sgx_fail(c, "global load");
+      return;
    }
-   struct sgx_ins *w = ins_alloc(c, SGX_INS_ALU, SGX_OP_WDF);
-   w->ndst = 0;
-   emit(c, w);
-   v->kind = VAL_V;
-   v->n = t;
-   v->comp = 0;
+   nir_legacy_src ls = nir_legacy_chase_src(&in->src[0]);
+   struct sgx_ref a4 = vref(new_vreg(c, 1), 0);
+   emit_isub(c, a4, src_comp(c, &ls, 0), ref(SGX_F_K, 4));
+   emit_ld_words(c, v, a4, 0, nc);
 }
 
 /* transform feedback (docs/GL3.md H4): this output's captured components,
@@ -3482,6 +3511,9 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
    case nir_intrinsic_load_ubo:
       emit_load_ubo(c, in, v);
       return;
+   case nir_intrinsic_load_global_constant:
+      emit_load_global(c, in, v);
+      return;
    case nir_intrinsic_load_output: {
       /* the tile's packed word (rt_packed), for a blend in the program */
       nir_io_semantics sem = nir_intrinsic_io_semantics(in);
@@ -3610,11 +3642,22 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
       unsigned nc = in->def.num_components, w = new_vreg(c, nc);
       struct sgx_ref r[4] = {0};
       for (unsigned j = 0; j < nc; j++) {
-         struct sgx_ins *d =
-            ins_alloc(c, SGX_INS_ALU, y ? SGX_OP_FDSY : SGX_OP_FDSX);
-         d->nops = 3;
-         d->op[0] = vref(w, j);
-         d->op[1] = d->op[2] = src_comp(c, &ls, j);
+         struct sgx_ref x = src_comp(c, &ls, j);
+         struct sgx_ins *d;
+
+         if (x.file == SGX_F_K) {
+            /* a constant's derivative is 0 (and an F16 constant has no
+             * format select in fdsx) */
+            d = ins_alloc(c, SGX_INS_ALU, SGX_OP_MOV);
+            d->nops = 2;
+            d->op[0] = vref(w, j);
+            d->op[1] = ref(SGX_F_K, 0);
+         } else {
+            d = ins_alloc(c, SGX_INS_ALU, y ? SGX_OP_FDSY : SGX_OP_FDSX);
+            d->nops = 3;
+            d->op[0] = vref(w, j);
+            d->op[1] = d->op[2] = x;
+         }
          emit(c, d);
          r[j] = in->def.bit_size == 16 ? f32_to_h(c, vref(w, j)) : vref(w, j);
       }
@@ -4622,8 +4665,11 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
                                             ? nir_tex_src_lod
                                             : nir_tex_src_bias);
    int pi = nir_tex_instr_src_index(tex, nir_tex_src_projector);
+   /* gradients: a 2D sample's (sgx_txd_lowered) */
+   bool grad = tex->op == nir_texop_txd;
    if ((tex->op != nir_texop_tex && tex->op != nir_texop_txb &&
-        tex->op != nir_texop_txl) ||
+        tex->op != nir_texop_txl && !grad) ||
+       (grad && (vertex || tex->sampler_dim != GLSL_SAMPLER_DIM_2D)) ||
        (vertex && tex->op == nir_texop_txb) || ci < 0) {
       sgx_fail(c, "texture op %d", tex->op);
       return;
@@ -4639,6 +4685,13 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
    if (tex->is_shadow ||
        nir_tex_instr_src_index(tex, nir_tex_src_comparator) >= 0) {
       sgx_fail(c, "shadow sampler not lowered");
+      return;
+   }
+   /* a 2D array sample the driver didn't lower (sgx_program.c
+    * lower_tex_array): smp has no layer field and would read the first
+    * layer's texels for every layer, so refuse it rather than draw it */
+   if (tex->is_array) {
+      sgx_fail(c, "array sample not lowered");
       return;
    }
    struct sgx_sample *s = rzalloc(c, struct sgx_sample);
@@ -4697,7 +4750,7 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
          sgx_fail(c, "projected read of a varying that isn't iterated");
          return;
       }
-   } else if (!vertex && bi < 0 && pi < 0 && !planar && hi < 0) {
+   } else if (!vertex && bi < 0 && pi < 0 && !planar && !grad && hi < 0) {
       /* (a whole varying, or its first components; directly or through a
        * mov that takes its first components in order) */
       int pa = -1;
@@ -4870,6 +4923,29 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
          i->op[2] = const_f32(src_comp(c, &lb, 0));
          i->op[2].step = 0;
          i->nops = 3;
+      } else if (grad) {
+         /* LOD mode 3: four registers from src2, ds/dx, ds/dy, dt/dx,
+          * dt/dy (hardware: hwt_grad, the LOD of each pair's length; which
+          * of x and y is first doesn't show in it) */
+         int xi = nir_tex_instr_src_index(tex, nir_tex_src_ddx),
+             yi = nir_tex_instr_src_index(tex, nir_tex_src_ddy);
+         nir_legacy_src lx = nir_legacy_chase_src(&tex->src[xi].src),
+                        ly = nir_legacy_chase_src(&tex->src[yi].src);
+         unsigned g = new_vreg(c, 4);
+         struct sgx_ref gd[4], gs[2][4];
+         unsigned form = SGX_OP_MOV;
+         for (unsigned k = 0; k < 4; k++) {
+            gd[k] = vref(g, k);
+            gs[0][k] = const_f32(src_comp(c, k & 1 ? &ly : &lx, k >> 1));
+            gs[1][k] = cref(48);
+            if (gs[0][k].h16)
+               form = SGX_OP_FSUBFLR; /* F16 beside f32: widen */
+         }
+         emit_runs(c, form, 0xf, gd, form == SGX_OP_MOV ? 1 : 2, gs, &NOF, 0);
+         s->lod = 3;
+         i->op[2] = vref(g, 0);
+         i->op[2].step = 0;
+         i->nops = 3;
       } else if (vertex) {
          /* no derivatives: the base level (ISA.md, vertex texture fetch) */
          s->lod = 2;
@@ -4882,8 +4958,9 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
    if (s->dependent && i->nops == 3 && i->op[2].file == SGX_F_K &&
        hw_const(i->op[2].n) >= 0)
       i->op[2] = cref(hw_const(i->op[2].n));
-   /* (the bias is an f32 source: a mediump one widens) */
-   if (s->dependent && i->nops == 3 &&
+   /* (the bias is an f32 source: a mediump one widens; gradients are four
+    * registers of their own already) */
+   if (s->dependent && i->nops == 3 && s->lod != 3 &&
        (i->op[2].h16 || !slot_ok(SGX_OP_SMP, 3, &i->op[2]))) {
       struct sgx_ref m = materialize(c, i, i->op[2], 1);
       i->op[2] = m;
@@ -6193,6 +6270,10 @@ mark_helpers(struct sgx_ctx *c)
          any = true;
       } else if (i->kind == SGX_INS_SAMPLE && i->smp->dependent) {
          need_ref(nd, &i->op[1], 1, true);
+         /* and a gradient sample's gradients: the quad's first instance's
+          * may be read */
+         if (i->smp->lod == 3)
+            need_ref(nd, &i->op[2], 1, true);
          any = true;
       }
    }
@@ -6255,7 +6336,9 @@ split_vregs(struct sgx_ctx *c)
    list_for_each_entry (struct sgx_ins, i, &c->ins, link)
       for (unsigned k = 0; k < i->nops; k++)
          if (i->op[k].file == SGX_F_V && i->op[k].n < nv &&
-             (i->op[k].h16 || (i->op[k].step && i->rpt > 1)))
+             (i->op[k].h16 || (i->op[k].step && i->rpt > 1) ||
+              /* (a gradient sample's four, read from its src2 on) */
+              (i->kind == SGX_INS_SAMPLE && k == 2 && i->smp->lod == 3)))
             run[i->op[k].n] = true;
    int *split = malloc(nv * 16 * sizeof(int));
    for (unsigned v = 0; v < nv * 16; v++)
@@ -6660,8 +6743,10 @@ place_in_pa(struct sgx_ctx *c, const BITSET_WORD *six, unsigned nins,
          unsigned n = r->step && i->rpt > 1 ? i->rpt : 1;
          if (i->kind == SGX_INS_SAMPLE && k < i->ndst && i->smp->f16_return)
             n = 2;
-         /* (a sample's state in temporaries: all four words) */
-         if (i->kind == SGX_INS_SAMPLE && k == 3 && i->smp->state_reg)
+         /* (a gradient sample reads four from its src2; a sample's state in
+          * temporaries, all four words) */
+         if (i->kind == SGX_INS_SAMPLE &&
+             ((k == 2 && i->smp->lod == 3) || (k == 3 && i->smp->state_reg)))
             n = 4;
          unsigned first = half ? r->comp / 2 : r->comp;
          bool early = (i->rpt > 1 && !is_fdp(i->form)) ||

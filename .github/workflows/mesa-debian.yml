@@ -1,12 +1,18 @@
 # Mesa with the sgx driver for Debian 13 (trixie) users: built natively in a
 # trixie container (mesa/build.sh debian) for /opt/sgx, packed with the two files
 # that put it ahead of Debian's Mesa (mesa/debian/package.sh, etc.<arch>), for
-# amd64 and for i386 (32-bit games; Multi-Arch: same, installed beside amd64's).
+# amd64 and for i386 (32-bit games; Multi-Arch: same, installed beside amd64's,
+# or alone on an i386 system).
 # docs/INSTALL.md.
 name: mesa-debian
 
 on:
   workflow_dispatch:
+    inputs:
+      aux_libdrm:
+        description: build against the private auxiliary-device libdrm (libdrm/), not Debian's
+        type: boolean
+        default: false
   # release.yml builds the release packages through this.
   workflow_call:
     inputs:
@@ -63,6 +69,14 @@ jobs:
             libexpat1-dev zlib1g-dev libzstd-dev libudev-dev llvm-19-dev libclang-cpp19-dev libelf-dev
 
       - uses: actions/checkout@v4
+
+      # Opt-in: the packages are built against Debian's libdrm.
+      - name: Build against the private auxiliary-device libdrm
+        if: inputs.aux_libdrm
+        run: |
+          sh libdrm/tools/build-libdrm-auxiliary.sh --install
+          echo "PKG_CONFIG_PATH=/opt/cedar-libdrm/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=/opt/cedar-libdrm/lib" >> "$GITHUB_ENV"
 
       - name: Build
         run: |
@@ -249,10 +263,75 @@ jobs:
           path: '*.deb'
           retention-days: 7
 
+  # mesa-sgx:i386 alone on an i386 trixie (a Cedarview whose BIOS turns 64-bit
+  # mode off), beside Debian's Mesa: mesa/debian/check.sh. A job container would
+  # need the runner's amd64 node, so docker run.
+  i386-alone:
+    needs: mesa-i386
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mesa-sgx-i386
+          path: debs
+      - name: Install on i386 alone and check
+        run: |
+          set -eux
+          docker run --rm --platform linux/386 -v "$PWD:/w" -w /w debian:trixie sh -euxc '
+            export DEBIAN_FRONTEND=noninteractive
+            [ -z "$(dpkg --print-foreign-architectures)" ]
+            apt-get update -qq
+            apt-get install -y --no-install-recommends libgbm1 libegl-mesa0 libglx-mesa0 mesa-utils ./debs/mesa-sgx_*_i386.deb
+            dpkg -l "mesa-sgx*" | grep "^ii.*i386"
+            sh mesa/debian/check.sh i386'
+
+  # The SGX530 board's kit: Mesa, libdrm and the GLES2 checks for musl armhf,
+  # cross-built with zig (mesa/build.sh armhf).
+  armhf:
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 90
+    steps:
+      - name: Build dependencies
+        run: |
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ca-certificates curl xz-utils git patch perl binutils \
+            meson ninja-build bison flex pkg-config python3 python3-mako python3-yaml python3-packaging glslang-tools
+          curl -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+          mkdir -p /opt/zig && tar -C /opt/zig --strip-components=1 -xJf /tmp/zig.tar.xz
+          /opt/zig/zig version
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          set -eux
+          export PATH=/opt/zig:$PATH
+          SGX_MESA_BUILD=$PWD/build/mesa sh mesa/build.sh armhf
+          I=build/mesa/armhf/install/usr/lib K=kit
+          mkdir -p $K/lib/gbm
+          for f in libEGL.so.1.0.0 libGLESv2.so.2.0.0 libgallium-*.so libdrm.so.2.*.0 libgbm.so.1.0.0; do
+            cp $I/$f $K/lib/
+          done
+          cp $I/gbm/dri_gbm.so $K/lib/gbm/
+          (cd $K/lib && ln -sf libEGL.so.1.0.0 libEGL.so.1 && ln -sf libGLESv2.so.2.0.0 libGLESv2.so.2 &&
+            ln -sf libdrm.so.2.*.0 libdrm.so.2 && ln -sf libgbm.so.1.0.0 libgbm.so.1)
+          for t in sgx_eglinfo sgx_clearcheck sgx_tricheck; do
+            zig cc -target arm-linux-musleabihf -mcpu=cortex_a8 -O2 -Wall \
+              -I build/mesa/mesa-*/include -o $K/$t mesa/tests/$t.c -L $I -lEGL -lGLESv2
+          done
+          tar -C $K -czf mesa-sgx-armhf-musl.tar.gz .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mesa-sgx-armhf-musl
+          path: mesa-sgx-armhf-musl.tar.gz
+          retention-days: 14
+
   # Both architectures in one trixie system, as a user installs them for a
   # 32-bit game, then the checksums and the artifact release.yml takes.
   packages:
-    needs: [mesa, mesa-i386]
+    needs: [mesa, mesa-i386, i386-alone]
     runs-on: ubuntu-24.04
     container: debian:trixie
     steps:

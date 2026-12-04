@@ -294,7 +294,7 @@ reserved fields, unknown flags and types, unaligned and empty ranges, every kern
 and heap boundary for `VM_MAP`, handles from another file, short and long query sizes,
 bad pointers, syncobjs that do not exist, a NULL job chain across contexts, 600 NULL jobs
 (more than the kernel CCB holds), and a job on a context whose VM was destroyed. It
-builds as a static binary and runs on an EA. The subtests map one to one onto an IGT
+builds as a static binary and runs on a CE5300 board. The subtests map one to one onto an IGT
 suite.
 
 The test kernel is built in CI (`.github/workflows/powervr-sgx.yml`): kernel.org 7.1.8

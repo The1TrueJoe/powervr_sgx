@@ -117,7 +117,9 @@ static int pvrsgx_ioctl_dev_query(struct drm_device *drm, void *data, struct drm
 			.pb_max_pages = pvrsgx_heaps(sdev)->pb_max_pages,
 			.max_ta_kicks = PVRSGX_MAX_TA_KICKS,
 			.va_bits = sdev->family->va_bits,
-			.caps = DRM_POWERVR_SGX_CAP_BACKWARD_BLITS,
+			.caps = DRM_POWERVR_SGX_CAP_BACKWARD_BLITS |
+				(sdev->family->features & PVRSGX_FEATURE_DOUTU_OFFSET_BYTES ?
+				 DRM_POWERVR_SGX_CAP_DOUTU_OFFSET_BYTES : 0),
 			.max_layers = 1,
 		};
 
@@ -157,6 +159,8 @@ static int pvrsgx_ioctl_dev_query(struct drm_device *drm, void *data, struct drm
 		c.render_exts = render ? pvrsgx_cmd_ext_mask(render) : 0;
 		c.ta_kick_exts = kick ? pvrsgx_cmd_ext_mask(kick) : 0;
 		c.transfer_exts = xfer ? pvrsgx_cmd_ext_mask(xfer) : 0;
+		if (!pvrsgx_allow_unisolated)	/* bring-up only, as the submit refuses it */
+			c.transfer_exts &= ~BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER);
 		return query_put(ptr, &args->size, &c, sizeof(c));
 	}
 	default:

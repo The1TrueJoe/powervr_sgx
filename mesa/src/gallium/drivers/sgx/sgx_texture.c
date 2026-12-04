@@ -25,6 +25,40 @@
 
 #define TILE 16u
 
+bool
+sgx_tbo_format(enum pipe_format format)
+{
+   const struct util_format_description *d = util_format_description(format);
+   unsigned bits = 0;
+
+   if (!d || d->layout != UTIL_FORMAT_LAYOUT_PLAIN || d->is_mixed ||
+       util_format_is_depth_or_stencil(format) || d->block.width != 1 ||
+       d->block.height != 1)
+      return false;
+   /* a texel of 1, 2, 4, 8, 12 or 16 bytes, a channel inside one word */
+   if (d->block.bits != 8 && d->block.bits != 16 && d->block.bits % 32)
+      return false;
+   if (d->block.bits > 128)
+      return false;
+   for (unsigned c = 0; c < d->nr_channels; c++) {
+      const struct util_format_channel_description *ch = &d->channel[c];
+
+      if (ch->type == UTIL_FORMAT_TYPE_VOID)
+         continue;
+      if ((ch->size != 8 && ch->size != 16 && ch->size != 32) ||
+          ch->shift % ch->size)
+         return false;
+      /* fixed point and scaled integers aren't buffer formats */
+      if (ch->type == UTIL_FORMAT_TYPE_FIXED ||
+          (ch->type == UTIL_FORMAT_TYPE_FLOAT && ch->size == 8) ||
+          (ch->type != UTIL_FORMAT_TYPE_FLOAT && !ch->normalized &&
+           !ch->pure_integer))
+         return false;
+      bits += ch->size;
+   }
+   return bits && !util_format_is_srgb(format);
+}
+
 unsigned
 sgx_tex_format(enum pipe_format format)
 {
@@ -229,7 +263,14 @@ sgx_tex_bpp(enum pipe_format format)
 bool
 sgx_tex_twiddled(const struct pipe_resource *prsc, unsigned w, unsigned h)
 {
-   if (!util_is_power_of_two_nonzero(w) || !util_is_power_of_two_nonzero(h))
+   /* (a volume's slice is converted as a linear one, then scattered into
+    * the volume's order: encode_volume_slice) */
+   if (!util_is_power_of_two_nonzero(w) || !util_is_power_of_two_nonzero(h) ||
+       sgx_tex_volume(prsc))
+      return false;
+   /* a host-tiled core's PBE writes rows only (sgx_frame530.c) */
+   if ((prsc->bind & PIPE_BIND_RENDER_TARGET) &&
+       sgx_screen(prsc->screen)->core->host_tiled)
       return false;
    /* (a 2D array's layers are rendered into as 2D textures) */
    return !((prsc->target == PIPE_TEXTURE_2D ||
@@ -239,6 +280,42 @@ sgx_tex_twiddled(const struct pipe_resource *prsc, unsigned w, unsigned h)
 }
 
 #define twiddled(w, h) sgx_tex_twiddled(prsc, w, h)
+
+/* An R32, RG32 or RGBA32 2D texture (the 32-bit word formats but depth)
+ * whose levels are twiddled: each plane is a twiddled chain to 1x1, as an
+ * RGBA8 texture's, sampled as 0x0c, which returns the word unchanged
+ * (docs/GL3.md H2), NEAREST, so the sampler picks the level.  The other
+ * word textures are strided rows (sgx_tex_words), which have no chain: a
+ * mipmapped one reads its base level at every LOD. */
+bool
+sgx_tex_word_chain(const struct pipe_resource *prsc)
+{
+   return sgx_tex_raw32(prsc->format) && prsc->target == PIPE_TEXTURE_2D &&
+          sgx_tex_twiddled(prsc, prsc->width0, prsc->height0);
+}
+
+/* texel (x, y)'s index in a twiddled w x h level: tiles of min(w, h, 16)
+ * square, Morton order inside (y in bit 0), the tiles row by row */
+static size_t
+twiddle_index(unsigned w, unsigned h, unsigned x, unsigned y)
+{
+   unsigned n = MIN3(util_logbase2(w), util_logbase2(h), util_logbase2(TILE));
+   unsigned t = 1u << n, m = 0;
+
+   for (unsigned b = 0; b < n; b++)
+      m |= (y >> b & 1) << (2 * b) | (x >> b & 1) << (2 * b + 1);
+   return ((size_t)(y >> n) * (w >> n) + (x >> n)) * t * t + m;
+}
+
+/* the word of texel (x, y) of a w x h level in a plane of a word format */
+static size_t
+word_index(const struct pipe_resource *prsc, unsigned w, unsigned h, unsigned x,
+           unsigned y)
+{
+   if (sgx_tex_word_chain(prsc))
+      return twiddle_index(w, h, x, y);
+   return (size_t)y * depth_pitch(dev_width(prsc->format, w)) + x;
+}
 
 static size_t
 level_bytes(const struct pipe_resource *prsc, unsigned w, unsigned h,
@@ -258,8 +335,9 @@ chain_offset(const struct pipe_resource *prsc, unsigned level)
    for (unsigned l = 0; l < level; l++) {
       unsigned w = u_minify(prsc->width0, l), h = u_minify(prsc->height0, l);
 
-      off += word32 ? (size_t)depth_pitch(dev_width(prsc->format, w)) * h * 4
-                    : level_bytes(prsc, w, h, bpp);
+      off += word32 && !sgx_tex_word_chain(prsc)
+                ? (size_t)depth_pitch(dev_width(prsc->format, w)) * h * 4
+                : level_bytes(prsc, w, h, bpp);
    }
    return off;
 }
@@ -284,7 +362,9 @@ face_stride_levels(const struct pipe_resource *prsc, unsigned levels)
 static size_t
 face_stride(const struct pipe_resource *prsc)
 {
-   return face_stride_levels(prsc, prsc->last_level + 1);
+   /* (an array's layers carry the levels the sampler reads, the tail
+    * sgx_tex_dev_last fills included: no layer reads into the next) */
+   return face_stride_levels(prsc, sgx_tex_dev_last(prsc) + 1);
 }
 
 size_t
@@ -293,23 +373,119 @@ sgx_tex_cube0_size(const struct pipe_resource *prsc)
    return prsc->array_size * face_stride_levels(prsc, 1);
 }
 
+/*
+ * A volume: a 3D texture of more than one slice (SGX_DEBUG=tex3d; without it
+ * a 3D texture is one texel, laid out as a 2D one).  T1 layout 1, T3's low
+ * bits the depth - 1, T0 b0-2 wrap R (TEX.md section 14, hwt_vol4/5).  A
+ * level is cubes of side t = min(w, h, d, 16), each side rounded up to a
+ * power of two, in Morton order with y first (index bits y0 x0 z0 y1 x1 z1
+ * ...); the cubes follow one another x first, then y, then z.  A
+ * power-of-two level is w * h * d texels and the next level follows it,
+ * which is the chain the sampler mipmaps through.  The sampler puts an NPOT
+ * level's successor w * h * d texels on too, inside its rounded-up cubes:
+ * NPOT levels are stored apart instead, each sampled alone.
+ */
+bool
+sgx_tex_volume(const struct pipe_resource *prsc)
+{
+   return prsc->target == PIPE_TEXTURE_3D && prsc->depth0 > 1;
+}
+
+static bool
+vol_pot(const struct pipe_resource *prsc)
+{
+   return util_is_power_of_two_nonzero(prsc->width0) &&
+          util_is_power_of_two_nonzero(prsc->height0) &&
+          util_is_power_of_two_nonzero(prsc->depth0);
+}
+
+static unsigned
+vol_side(unsigned w, unsigned h, unsigned d)
+{
+   return MIN2(util_next_power_of_two(MIN3(w, h, d)), 16);
+}
+
+/* a w x h x d level's texels, its cubes whole */
+static size_t
+vol_span(unsigned w, unsigned h, unsigned d)
+{
+   unsigned t = vol_side(w, h, d);
+
+   return (size_t)DIV_ROUND_UP(w, t) * DIV_ROUND_UP(h, t) *
+          DIV_ROUND_UP(d, t) * t * t * t;
+}
+
+/* each x, y and z's part of a texel's index in a w x h x d level */
+static void
+vol_tables(unsigned w, unsigned h, unsigned d, uint32_t *tx, uint32_t *ty,
+           uint32_t *tz)
+{
+   unsigned t = vol_side(w, h, d), n = util_logbase2(t);
+   uint32_t cube = t * t * t;
+   const uint32_t step[3] = {cube, DIV_ROUND_UP(w, t) * cube,
+                             DIV_ROUND_UP(w, t) * DIV_ROUND_UP(h, t) * cube};
+   const unsigned size[3] = {w, h, d};
+   const unsigned slot[3] = {1, 0, 2}; /* x, y, z: Morton bit 3b + slot */
+   uint32_t *tab[3] = {tx, ty, tz};
+
+   for (unsigned a = 0; a < 3; a++)
+      for (unsigned v = 0; v < size[a]; v++) {
+         uint32_t m = 0;
+
+         for (unsigned b = 0; b < n; b++)
+            m |= (v >> b & 1) << (3 * b + slot[a]);
+         tab[a][v] = m + (v >> n) * step[a];
+      }
+}
+
+static size_t
+vol_offset(const struct pipe_resource *prsc, unsigned level)
+{
+   unsigned bpp = sgx_tex_bpp(prsc->format);
+   size_t off = 0;
+
+   for (unsigned l = 0; l < level; l++)
+      off += vol_span(u_minify(prsc->width0, l), u_minify(prsc->height0, l),
+                      u_minify(prsc->depth0, l)) *
+             bpp;
+   return off;
+}
+
+/* The levels on the device: a power-of-two volume's whole chain, as the
+ * TPU takes the level count from the size (a mipmapped one with fewer
+ * levels reads past them, as fill_tail's 2D case, into zeroes here) */
+static unsigned
+vol_levels(const struct pipe_resource *prsc)
+{
+   return vol_pot(prsc) ? util_logbase2(MAX3(prsc->width0, prsc->height0,
+                                             prsc->depth0)) +
+                             1
+                        : prsc->last_level + 1;
+}
+
 size_t
 sgx_tex_offset(const struct pipe_resource *prsc, unsigned level, unsigned layer)
 {
+   if (sgx_tex_volume(prsc))
+      return vol_offset(prsc, level);
    return layer * face_stride(prsc) + chain_offset(prsc, level);
 }
 
 /* The last level of a texture's chain on the device.  The TPU takes the
- * level count from the size, so a mipmapped 2D texture with fewer levels
- * than its size has (GL_TEXTURE_MAX_LEVEL below the last: an atlas with a
- * few mip levels) gets the rest, filled from a level (fill_tail); otherwise
- * far-away draws read past the chain. */
+ * level count from the size, so a mipmapped texture with fewer levels than
+ * its size has (GL_TEXTURE_MAX_LEVEL below the last: an atlas with a few mip
+ * levels) gets the rest, filled from a level (fill_tail); otherwise far-away
+ * draws read past the chain.  A 2D array's layers are chains of their own
+ * (face_stride), so each of them gets the tail: a layer with the levels its
+ * view has and no more reads far-away draws into the layer after it. */
 unsigned
 sgx_tex_dev_last(const struct pipe_resource *prsc)
 {
-   if (prsc->target != PIPE_TEXTURE_2D || prsc->array_size > 1 ||
-       !prsc->last_level || !twiddled(prsc->width0, prsc->height0) ||
-       sgx_tex_word32(prsc->format))
+   bool array = prsc->target == PIPE_TEXTURE_2D_ARRAY;
+
+   if ((prsc->target != PIPE_TEXTURE_2D && !array) || !prsc->last_level ||
+       !twiddled(prsc->width0, prsc->height0) ||
+       (sgx_tex_word32(prsc->format) && !sgx_tex_word_chain(prsc)))
       return prsc->last_level;
    return util_logbase2(MAX2(prsc->width0, prsc->height0));
 }
@@ -327,6 +503,8 @@ sgx_tex_plane_stride(const struct pipe_resource *prsc)
 size_t
 sgx_tex_size(const struct pipe_resource *prsc)
 {
+   if (sgx_tex_volume(prsc))
+      return vol_offset(prsc, vol_levels(prsc));
    if (sgx_tex_raw32(prsc->format) > 1)
       return sgx_tex_raw32(prsc->format) * sgx_tex_plane_stride(prsc);
    return prsc->array_size > 1 ? prsc->array_size * face_stride(prsc)
@@ -381,32 +559,25 @@ encode_rect(struct sgx_resource *res, unsigned level, const uint8_t *src,
       return;
    }
    if (sgx_tex_raw32(prsc->format)) {
-      /* word c of each texel into plane c, an R32 row each */
-      size_t pitch = (size_t)depth_pitch(dev_width(prsc->format, w)) * 4,
-             ps = sgx_tex_plane_stride(prsc);
+      /* word c of each texel into plane c, an R32 row each or a twiddled
+       * level (sgx_tex_word_chain) */
+      size_t ps = sgx_tex_plane_stride(prsc);
       unsigned n = sgx_tex_raw32(prsc->format);
+      bool conv = sgx_tex_f32_conv(prsc->format);
 
-      if (sgx_tex_f32_conv(prsc->format)) {
-         /* channel c as an F32 into plane c */
-         for (unsigned y = y0; y < y1; y++)
-            for (unsigned x = x0; x < x1; x++) {
-               float f[4];
+      for (unsigned y = y0; y < y1; y++)
+         for (unsigned x = x0; x < x1; x++) {
+            const uint8_t *t = src + y * src_stride + (size_t)x * cbpp;
+            size_t at = word_index(prsc, w, h, x, y) * 4;
+            float f[4];
 
-               util_format_unpack_rgba(prsc->format, f,
-                                       src + y * src_stride + (size_t)x * cbpp,
-                                       1);
-               for (unsigned c = 0; c < n; c++)
-                  memcpy(dst + c * ps + y * pitch + (size_t)x * 4, &f[c], 4);
+            /* channel c as an F32 into plane c */
+            if (conv) {
+               util_format_unpack_rgba(prsc->format, f, t, 1);
+               t = (const uint8_t *)f;
             }
-         return;
-      }
-      for (unsigned c = 0; c < n; c++)
-         for (unsigned y = y0; y < y1; y++) {
-            uint32_t *d = (uint32_t *)(dst + c * ps + y * pitch);
-            const uint32_t *s = (const uint32_t *)(src + y * src_stride);
-
-            for (unsigned x = x0; x < x1; x++)
-               d[x] = s[x * n + c];
+            for (unsigned c = 0; c < n; c++)
+               memcpy(dst + c * ps + at, t + 4 * c, 4);
          }
       return;
    }
@@ -526,16 +697,105 @@ encode_box(struct sgx_resource *res, unsigned level, unsigned layer,
                dst, x0, y0, x1, y1);
 }
 
-/* The device levels past tail_from: each a 2x2 box filter of the one before,
- * from tail_from's CPU copy. */
+/* Slice z of a volume's level, the box x0..x1, y0..y1: converted from the CPU
+ * copy as a linear slice is (encode_rect), then each texel put at its index
+ * (vol_tables) */
+static void
+encode_volume_slice(struct sgx_resource *res, unsigned level, unsigned z,
+                    unsigned x0, unsigned y0, unsigned x1, unsigned y1)
+{
+   const struct pipe_resource *prsc = &res->base;
+   unsigned w = u_minify(prsc->width0, level),
+            h = u_minify(prsc->height0, level),
+            d = u_minify(prsc->depth0, level);
+   unsigned bpp = sgx_tex_bpp(prsc->format);
+   size_t pitch = (size_t)align(w, 8) * bpp;
+   uint32_t tx[256], ty[256], tz[256];
+   uint8_t *tmp, *dst;
+
+   x1 = MIN2(x1, w);
+   y1 = MIN2(y1, h);
+   if (z >= d || x0 >= x1 || y0 >= y1 || MAX3(w, h, d) > ARRAY_SIZE(tx))
+      return;
+   tmp = malloc(pitch * h);
+   if (!tmp)
+      return;
+   encode_box(res, level, z, tmp, x0, y0, x1, y1);
+   vol_tables(w, h, d, tx, ty, tz);
+   dst = (uint8_t *)res->bo.map + vol_offset(prsc, level);
+   for (unsigned y = y0; y < y1; y++) {
+      const uint8_t *s = tmp + y * pitch;
+      uint32_t i = ty[y] + tz[z];
+
+      if (bpp == 4) {
+         for (unsigned x = x0; x < x1; x++)
+            memcpy(dst + (size_t)(i + tx[x]) * 4, s + (size_t)x * 4, 4);
+      } else {
+         for (unsigned x = x0; x < x1; x++)
+            memcpy(dst + (size_t)(i + tx[x]) * bpp, s + (size_t)x * bpp, bpp);
+      }
+   }
+   free(tmp);
+}
+
+/* The device levels past tail_from, of one layer: each a 2x2 box filter of
+ * the one before, from tail_from's CPU copy. */
+static void
+fill_tail_layer(struct sgx_resource *res, unsigned layer, unsigned last,
+                unsigned end, float *a, float *b, uint8_t *row)
+{
+   const struct pipe_resource *prsc = &res->base;
+   enum pipe_format f = prsc->format;
+   unsigned w = u_minify(prsc->width0, last), h = u_minify(prsc->height0, last);
+   unsigned stride = util_format_get_stride(f, w);
+   unsigned cbpp = util_format_get_blocksize(f);
+   const uint8_t *src = (const uint8_t *)res->data + res->level_offset[last] +
+                        (size_t)layer * stride * h;
+
+   for (unsigned y = 0; y < h; y++)
+      util_format_unpack_rgba(f, a + (size_t)y * w * 4,
+                              src + (size_t)y * stride, w);
+   for (unsigned l = last + 1; l <= end; l++) {
+      unsigned nw = MAX2(w / 2, 1), nh = MAX2(h / 2, 1);
+      float *t;
+
+      for (unsigned y = 0; y < nh; y++) {
+         for (unsigned x = 0; x < nw; x++) {
+            unsigned x0 = MIN2(2 * x, w - 1), x1 = MIN2(2 * x + 1, w - 1),
+                     y0 = MIN2(2 * y, h - 1), y1 = MIN2(2 * y + 1, h - 1);
+
+            /* (an integer format's words decimated: they aren't floats) */
+            for (unsigned c = 0; c < 4; c++)
+               b[((size_t)y * nw + x) * 4 + c] =
+                  util_format_is_pure_integer(f)
+                     ? a[((size_t)y0 * w + x0) * 4 + c]
+                     : (a[((size_t)y0 * w + x0) * 4 + c] +
+                        a[((size_t)y0 * w + x1) * 4 + c] +
+                        a[((size_t)y1 * w + x0) * 4 + c] +
+                        a[((size_t)y1 * w + x1) * 4 + c]) *
+                          0.25f;
+         }
+      }
+      for (unsigned y = 0; y < nh; y++)
+         util_format_pack_rgba(f, row + (size_t)y * nw * cbpp,
+                               b + (size_t)y * nw * 4, nw);
+      encode_rect(res, l, row,
+                  (uint8_t *)res->bo.map + sgx_tex_offset(prsc, l, layer), 0, 0,
+                  nw, nh);
+      t = a, a = b, b = t;
+      w = nw, h = nh;
+   }
+}
+
+/* the tail of the texture, of every layer an array has */
 static void
 fill_tail(struct sgx_resource *res)
 {
    const struct pipe_resource *prsc = &res->base;
-   enum pipe_format f = prsc->format;
    unsigned last = res->tail_from, end = sgx_tex_dev_last(prsc);
    unsigned w = u_minify(prsc->width0, last), h = u_minify(prsc->height0, last);
-   unsigned cbpp = util_format_get_blocksize(f);
+   unsigned cbpp = util_format_get_blocksize(prsc->format);
+   unsigned layers = prsc->target == PIPE_TEXTURE_2D_ARRAY ? prsc->array_size : 1;
    float *a, *b;
    uint8_t *row;
 
@@ -546,39 +806,8 @@ fill_tail(struct sgx_resource *res)
    row = malloc((size_t)w * h * cbpp);
    if (!a || !b || !row)
       goto out;
-   for (unsigned y = 0; y < h; y++)
-      util_format_unpack_rgba(f, a + (size_t)y * w * 4,
-                              (const uint8_t *)res->data +
-                                 res->level_offset[last] +
-                                 (size_t)y * util_format_get_stride(f, w),
-                              w);
-   for (unsigned l = last + 1; l <= end; l++) {
-      unsigned nw = MAX2(w / 2, 1), nh = MAX2(h / 2, 1);
-      float *t;
-
-      for (unsigned y = 0; y < nh; y++) {
-         for (unsigned x = 0; x < nw; x++) {
-            unsigned x0 = MIN2(2 * x, w - 1), x1 = MIN2(2 * x + 1, w - 1),
-                     y0 = MIN2(2 * y, h - 1), y1 = MIN2(2 * y + 1, h - 1);
-
-            for (unsigned c = 0; c < 4; c++)
-               b[((size_t)y * nw + x) * 4 + c] =
-                  (a[((size_t)y0 * w + x0) * 4 + c] +
-                   a[((size_t)y0 * w + x1) * 4 + c] +
-                   a[((size_t)y1 * w + x0) * 4 + c] +
-                   a[((size_t)y1 * w + x1) * 4 + c]) *
-                  0.25f;
-         }
-      }
-      for (unsigned y = 0; y < nh; y++)
-         util_format_pack_rgba(f, row + (size_t)y * nw * cbpp,
-                               b + (size_t)y * nw * 4, nw);
-      encode_rect(res, l, row,
-                  (uint8_t *)res->bo.map + sgx_tex_offset(prsc, l, 0), 0, 0, nw,
-                  nh);
-      t = a, a = b, b = t;
-      w = nw, h = nh;
-   }
+   for (unsigned layer = 0; layer < layers; layer++)
+      fill_tail_layer(res, layer, last, end, a, b, row);
 out:
    free(a);
    free(b);
@@ -589,8 +818,14 @@ void
 sgx_tex_encode_box(struct sgx_resource *res, unsigned level, unsigned layer,
                    unsigned x0, unsigned y0, unsigned x1, unsigned y1)
 {
-   /* past tail_from the device holds the filtered tail instead */
-   if (level > res->tail_from && res->base.target == PIPE_TEXTURE_2D)
+   if (sgx_tex_volume(&res->base)) {
+      encode_volume_slice(res, level, layer, x0, y0, x1, y1);
+      return;
+   }
+   /* past tail_from the device holds the filtered tail instead (no level of
+    * the CPU copy is there to encode: an array's layers too) */
+   if (level > res->tail_from && (res->base.target == PIPE_TEXTURE_2D ||
+                                  res->base.target == PIPE_TEXTURE_2D_ARRAY))
       return;
    encode_box(res, level, layer,
               (uint8_t *)res->bo.map + sgx_tex_offset(&res->base, level, layer),
@@ -639,7 +874,11 @@ sgx_tex_uses_cube0(const struct pipe_sampler_view *view,
 void
 sgx_tex_encode_level(struct sgx_resource *res, unsigned level)
 {
-   for (unsigned layer = 0; layer < res->base.array_size; layer++)
+   unsigned n = sgx_tex_volume(&res->base)
+                   ? u_minify(res->base.depth0, level)
+                   : res->base.array_size;
+
+   for (unsigned layer = 0; layer < n; layer++)
       sgx_tex_encode_box(res, level, layer, 0, 0, ~0u, ~0u);
 }
 
@@ -663,35 +902,27 @@ sgx_tex_decode_box(struct sgx_resource *res, unsigned level, unsigned layer,
 
    x1 = MIN2(x1, w);
    y1 = MIN2(y1, h);
-   /* (nothing renders into a depth texture: the CPU copy is current) */
-   if (x0 >= x1 || y0 >= y1 || sgx_tex_depth(prsc->format))
+   /* (nothing renders into a depth texture or a volume: the CPU copy is
+    * current) */
+   if (x0 >= x1 || y0 >= y1 || sgx_tex_depth(prsc->format) ||
+       sgx_tex_volume(prsc))
       return;
    if (sgx_tex_raw32(prsc->format)) {
-      size_t pitch = (size_t)depth_pitch(dev_width(prsc->format, w)) * 4,
-             ps = sgx_tex_plane_stride(prsc);
+      size_t ps = sgx_tex_plane_stride(prsc);
       unsigned n = sgx_tex_raw32(prsc->format);
+      bool conv = sgx_tex_f32_conv(prsc->format);
 
-      if (sgx_tex_f32_conv(prsc->format)) {
-         unsigned cbpp = util_format_get_blocksize(prsc->format);
+      for (unsigned y = y0; y < y1; y++)
+         for (unsigned x = x0; x < x1; x++) {
+            uint8_t *t = dst + y * stride + (size_t)x * cbpp;
+            size_t at = word_index(prsc, w, h, x, y) * 4;
+            float f[4] = {0, 0, 0, 1};
 
-         for (unsigned y = y0; y < y1; y++)
-            for (unsigned x = x0; x < x1; x++) {
-               float f[4] = {0, 0, 0, 1};
-
-               for (unsigned c = 0; c < n; c++)
-                  memcpy(&f[c], src + c * ps + y * pitch + (size_t)x * 4, 4);
-               util_format_pack_rgba(prsc->format,
-                                     dst + y * stride + (size_t)x * cbpp, f, 1);
-            }
-         return;
-      }
-      for (unsigned c = 0; c < n; c++)
-         for (unsigned y = y0; y < y1; y++) {
-            uint32_t *d = (uint32_t *)(dst + y * stride);
-            const uint32_t *s = (const uint32_t *)(src + c * ps + y * pitch);
-
-            for (unsigned x = x0; x < x1; x++)
-               d[x * n + c] = s[x];
+            for (unsigned c = 0; c < n; c++)
+               memcpy(conv ? (uint8_t *)&f[c] : t + 4 * c, src + c * ps + at,
+                      4);
+            if (conv)
+               util_format_pack_rgba(prsc->format, t, f, 1);
          }
       return;
    }
@@ -766,13 +997,24 @@ wrap(enum pipe_tex_wrap w)
    }
 }
 
+/* The texture format an imported video plane is sampled as (L8, LA88), or 0
+ * (sgx_resource.plane_format) */
+unsigned
+sgx_tex_plane_format(const struct pipe_resource *prsc)
+{
+   return prsc ? ((const struct sgx_resource *)prsc)->plane_format : 0;
+}
+
 void
 sgx_tex_words(const struct pipe_sampler_view *view,
               const struct pipe_sampler_state *sampler, uint32_t t[4])
 {
    const struct pipe_resource *prsc = view->texture;
    const struct sgx_resource *res = (const struct sgx_resource *)prsc;
-   unsigned fmt = sgx_tex_format(prsc->format);
+   /* a word chain's words come back unchanged through 0x0c, never filtered
+    * (sgx_tex_word_chain) */
+   bool chain = sgx_tex_word_chain(prsc);
+   unsigned fmt = chain ? 0x0c : sgx_tex_format(prsc->format);
    /* A view from a later base level (GL_TEXTURE_BASE_LEVEL) of a 2D texture
     * starts at that level: the levels after it follow it as they follow
     * level 0 (TEX.md "Mipmaps"), so it reads as a texture of that size */
@@ -780,13 +1022,16 @@ sgx_tex_words(const struct pipe_sampler_view *view,
                       ? view->u.tex.first_level
                       : 0;
    unsigned w = u_minify(prsc->width0, base), h = u_minify(prsc->height0, base);
+   bool volume = sgx_tex_volume(prsc);
    /* a linear (NPOT) texture's levels aren't a chain the sampler knows (the
     * DDK's GLES2 has no NPOT mipmaps), and sampling one with mipmapping
-    * locks the 3D (piglit fbo-generatemipmap-formats NPOT): its base level */
+    * locks the 3D (piglit fbo-generatemipmap-formats NPOT): its base level;
+    * an NPOT volume's levels are stored apart (sgx_tex_volume) */
    bool mips = sampler && sampler->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
                view->u.tex.last_level > base &&
-               (prsc->target == PIPE_TEXTURE_CUBE || twiddled(w, h) ||
-                !sgx_screen(prsc->screen)->core->npot_mip_hangs);
+               (volume ? vol_pot(prsc)
+                       : prsc->target == PIPE_TEXTURE_CUBE || twiddled(w, h) ||
+                            !sgx_screen(prsc->screen)->core->npot_mip_hangs);
 
    sgx_pack(&t[0], TEXSTATE_WORD0, t0)
    {
@@ -795,18 +1040,23 @@ sgx_tex_words(const struct pipe_sampler_view *view,
                       fmt == SGX_TEXSTATE_FORMAT_L8 ||
                       fmt == SGX_TEXSTATE_FORMAT_LA88;
       if (sampler) {
+         if (volume)
+            t0.wrap_r = wrap(sampler->wrap_r);
          t0.wrap_t = wrap(sampler->wrap_t);
          t0.wrap_s = wrap(sampler->wrap_s);
-         t0.mip_linear =
-            mips && sampler->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
-         t0.min_linear = sampler->min_img_filter == PIPE_TEX_FILTER_LINEAR;
-         t0.mag_linear = sampler->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
+         t0.mip_linear = mips && !chain &&
+                         sampler->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
+         t0.min_linear =
+            !chain && sampler->min_img_filter == PIPE_TEX_FILTER_LINEAR;
+         t0.mag_linear =
+            !chain && sampler->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
       }
    }
    /* T1: a cube map's layout from a DDK capture */
    sgx_pack(&t[1], TEXSTATE_WORD1, t1)
    {
       t1.layout = prsc->target == PIPE_TEXTURE_CUBE ? SGX_TEXSTATE_LAYOUT_CUBE
+                  : volume         ? SGX_TEXSTATE_LAYOUT_VOLUME
                   : twiddled(w, h) ? SGX_TEXSTATE_LAYOUT_TWIDDLED
                                    : SGX_TEXSTATE_LAYOUT_LINEAR;
       t1.format = fmt;
@@ -819,7 +1069,7 @@ sgx_tex_words(const struct pipe_sampler_view *view,
       t2.address =
          SGX_DEV_ADDR(sgx_tex_uses_cube0(view, sampler) && res->cube0.va
                          ? res->cube0.va
-                         : res->bo.va + chain_offset(prsc, base));
+                         : res->bo.va + sgx_tex_offset(prsc, base, 0));
    }
    if (!res->texture) {
       /* A render target, read where it is: strided (T1 layout 6), the pitch
@@ -834,6 +1084,8 @@ sgx_tex_words(const struct pipe_sampler_view *view,
       {
          t0.pitch_lo = p & 7;
          t0.pitch_hi = p >> 3;
+         /* an imported video plane is L8 or LA88 (plane_format) */
+         t0.unknown_30 = res->plane_format != 0;
          if (sampler) {
             t0.wrap_t = wrap(sampler->wrap_t);
             t0.wrap_s = wrap(sampler->wrap_s);
@@ -843,12 +1095,18 @@ sgx_tex_words(const struct pipe_sampler_view *view,
       sgx_pack(&t[1], TEXSTATE_WORD1, t1)
       {
          t1.layout = SGX_TEXSTATE_LAYOUT_STRIDED;
-         t1.format = bgra ? 0x0c : 0x0d;
+         t1.format = res->plane_format ? res->plane_format : bgra ? 0x0c : 0x0d;
          t1.width = prsc->width0 - 1;
          t1.height = prsc->height0 - 1;
       }
+      if (res->plane_format) {
+         /* an imported video plane (sgx_resource.plane_format): its bytes
+          * at plane_offset, the pitch as for any strided surface */
+         sgx_pack(&t[2], TEXSTATE_WORD2, t2)
+            t2.address = SGX_DEV_ADDR(res->bo.va + res->plane_offset);
+      }
    }
-   if (sgx_tex_word32(prsc->format)) {
+   if (sgx_tex_word32(prsc->format) && !chain) {
       /* rows of depth_pitch texels, strided as a render target is read
        * (16x16: T0 00060e00, T1 d200f00f), base level only; an RG32 or
        * RGBA32 texture's plane 0 (a read of channel c adds c planes,
@@ -860,9 +1118,11 @@ sgx_tex_words(const struct pipe_sampler_view *view,
       {
          t0.pitch_lo = p & 7;
          t0.pitch_hi = p >> 3;
+         /* clamped: a fragment program wraps the coordinate itself
+          * (sgx_program.c lower_word32_wrap), the TPU doesn't here */
          if (sampler) {
-            t0.wrap_t = wrap(sampler->wrap_t);
-            t0.wrap_s = wrap(sampler->wrap_s);
+            t0.wrap_t = wrap(PIPE_TEX_WRAP_CLAMP_TO_EDGE);
+            t0.wrap_s = wrap(PIPE_TEX_WRAP_CLAMP_TO_EDGE);
          }
       }
       sgx_pack(&t[1], TEXSTATE_WORD1, t1)
@@ -873,6 +1133,12 @@ sgx_tex_words(const struct pipe_sampler_view *view,
          t1.height = h - 1;
       }
    }
-   /* T3: the sample instruction's half; 00800800 for a single 2-D sample [D] */
-   sgx_pack(&t[3], TEXSTATE_WORD3, t3) t3.unknown_11 = true;
+   /* T3: the sample instruction's half; 00800800 for a single 2-D sample [D];
+    * a volume's depth - 1 in the low bits */
+   sgx_pack(&t[3], TEXSTATE_WORD3, t3)
+   {
+      t3.unknown_11 = true;
+      if (volume)
+         t3.depth = u_minify(prsc->depth0, base) - 1;
+   }
 }

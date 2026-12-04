@@ -32,6 +32,18 @@ struct pvrsgx_bo {
 	atomic_t code_unmapping;
 	/** @import_map: An import's CPU mapping, from its exporter, for the cache flushes. */
 	struct iosys_map import_map;
+	/**
+	 * @import_uncached: The exporter maps the import write-combined or
+	 * uncached, so no CPU cache holds its bytes and the flushes around a
+	 * job are skipped (pvrsgx_prime.c).
+	 */
+	bool import_uncached;
+	/**
+	 * @import_dma_sync: The flushes around a job are DMA syncs of the
+	 * import's attachment mapping (%PVRSGX_FEATURE_IMPORT_DMA_SYNC); there is
+	 * no @import_map.
+	 */
+	bool import_dma_sync;
 };
 
 static inline struct pvrsgx_bo *to_pvrsgx_bo(struct drm_gem_object *obj)

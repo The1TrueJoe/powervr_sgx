@@ -186,7 +186,11 @@ struct sgxws_blend {
    /* the alpha side's products trade r0 and r1, so its subtract runs the
     * other way from the colour's (SUBTRACT against REVERSE_SUBTRACT) */
    uint8_t atrade;
+   /* every pixel shaded (past a discard's feedback) stores 1 at
+    * sa[SGXWS_VISIBLE_SA] + 4: occlusion queries */
+   uint8_t visible;
 };
+#define SGXWS_VISIBLE_SA 6
 
 /* a constant-colour blend's factors, in glBlendFunc's order */
 enum sgxws_bfactor {
@@ -298,7 +302,7 @@ struct sgxws_draw {
    struct sgxws_const_mem {
       const uint32_t *words;
       uint32_t dwords; /* 0: none */
-      uint8_t n_bases, base[12]; /* SGX_MAX_MEM_BASES */
+      uint8_t n_bases, base[16]; /* SGX_MAX_MEM_BASES */
    } vs_mem, fs_mem;
    /* Uniform blocks (the compiler's ld.a.d from a block's address): each
     * copied to frame memory, the copy's address written into the program's
@@ -454,10 +458,13 @@ uint32_t sgxws_upload_vs(struct sgxws_ctx *c, const uint64_t *code, unsigned n,
  *  - depth_pa >= 0: it writes gl_FragDepth, in pa<depth_pa> at the nop;
  *    depthf takes the nop's place, predicated on p1 when it also discards.
  *    Without a discard, pcoeff's slot is a no-op (`mov pa0, pa0`), as in
- *    the vendor driver's points path. The draw's pass type is 5. */
+ *    the vendor driver's points path. The draw's pass type is 5.
+ *  - ms4: for a 4x target, where the PDS puts the sample positions word in
+ *    pa<discard_pa> and the plane after it: pcoeff reads pa<discard_pa + 1>. */
 struct sgxws_fs_feedback {
    int discard_pa;
    int depth_pa;
+   bool ms4;
 };
 uint32_t sgxws_upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned n,
                          unsigned color_pa, const struct sgxws_blend *blend,
@@ -520,6 +527,11 @@ bool sgxws_use_bo_room(const struct sgxws_ctx *c,
 int sgxws_clear(struct sgxws_ctx *c, const float rgba[4], float depth,
                 bool write_depth, unsigned wmask, int stencil);
 int sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
+/* a core that bins frames on the CPU (sgx_core.host_tiled): a triangle the
+ * driver shaded and clipped, in window coordinates (x and y in pixels from
+ * the target's top left, z 0 to 1), with a colour per vertex (blended across
+ * it), over what the frame drew before it */
+int sgxws_ht_tri(struct sgxws_ctx *c, const float xyz[3][3], const float rgba[3][4]);
 /* Submit the frame; with timeout_ms, wait up to that long for its render (0
  * when done), else return once it is submitted.  A no-op when nothing is
  * recorded. */

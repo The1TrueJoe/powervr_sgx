@@ -9,7 +9,7 @@ For each piece of hardware knowledge the code uses, the tables give:
 
 - which `docs/` section describes it;
 - what the section rests on: `capture` (DDK captures and one-change diffs),
-  `hardware` (our own frames, replays or pokes on an EA) or `[G]` (a captured
+  `hardware` (our own frames, replays or pokes on a CE5300 board) or `[G]` (a captured
   value whose meaning is unknown);
 - what has to happen before upstream:
   - **keep:** the doc covers it and the code follows the doc;

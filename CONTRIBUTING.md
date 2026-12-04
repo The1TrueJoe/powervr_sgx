@@ -37,6 +37,23 @@ on the SGX545, and support for other SGX cores is welcome.
 - Comments are short; background belongs in `docs/`.
 - Documentation and messages are in American English.
 
+## Docs and the website
+
+The website at [telaak.dev/powervr_sgx](https://telaak.dev/powervr_sgx/) is built from this
+repository: `site/` holds the Astro project, and it renders `README.md`, `docs/` and the
+release notes in `docs/releases/` at build time. Edit the Markdown, not the site, and the site
+follows. Relative links between docs become links between pages.
+
+To preview it (Node 22 or newer):
+
+```bash
+cd site && npm ci && npm run dev
+```
+
+`npm run build && npm run check-links` is what CI runs on pull requests that touch `site/`,
+`docs/` or the README. The site is published from `main` together with the apt repository,
+by `.github/workflows/apt-repo.yml`.
+
 ## Adding a GPU core
 
 Adding a core means a set of table entries and configuration, plus evidence from real

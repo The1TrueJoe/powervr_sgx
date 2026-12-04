@@ -337,7 +337,7 @@ struct pvrsgx_fw_render_details {
 	u32 pixel_event_pds;
 	/** @pixel_event_rows: Its data rows. */
 	u32 pixel_event_rows;
-	/** @unk_64: 1. */
+	/** @unk_64: The core's pixel_event_cfg (1 on the SGX545). */
 	u32 unk_64;
 	/** @unk_68: 1. */
 	u32 unk_68;
@@ -455,17 +455,19 @@ static_assert(sizeof(struct pvrsgx_fw_hw_transfer_ctx) == 0xb4);
 struct pvrsgx_fw_transfer_cmd {
 	/** @bg_object: 0x2000000 | (background block - @req_base_3d) >> 4. */
 	u32 bg_object;
-	/** @unk_04: 0x200. */
+	/** @unk_04: 0x200; 0x300 host-tiled (the background object on). */
 	u32 unk_04;
 	/** @bg_depth: Depth every tile starts from, a float. */
 	u32 bg_depth;
-	/** @unk_0c: 3. */
+	/** @unk_0c: The render type: 3, or 0 host-tiled. */
 	u32 unk_0c;
-	/* private: */
-	u32 pad_10;
-	/* public: */
-	/** @unk_14: 0x100. */
-	u32 unk_14;
+	/** @rgn_base: Host-tiled: the region headers; else 0. */
+	u32 rgn_base;
+	/**
+	 * @ipfmisc: ISP_IPFMISC: 0x100 (process empty tiles); host-tiled also
+	 * pass start 15 (b16-19).
+	 */
+	u32 ipfmisc;
 	/** @req_base_3d: 3D request base, 1 MiB aligned. */
 	u32 req_base_3d;
 	/** @rt_ctl: Bit 31. */
@@ -476,7 +478,7 @@ struct pvrsgx_fw_transfer_cmd {
 	u32 pixel_event_pds;
 	/** @pixel_event_rows: Its data rows. */
 	u32 pixel_event_rows;
-	/** @unk_2c: 1. */
+	/** @unk_2c: The core's pixel_event_cfg (1 on the SGX545). */
 	u32 unk_2c;
 	/** @first_tile: First tile, x << 16 | y. */
 	u32 first_tile;

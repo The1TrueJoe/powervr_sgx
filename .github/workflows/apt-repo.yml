@@ -1,12 +1,17 @@
-# The apt repository: when a release is published (not a draft), rebuild a
-# signed repository for Debian 13 (trixie, amd64 and i386) from the .debs of every
-# published release and publish it to GitHub Pages:
+# GitHub Pages: the project site and the apt repository, published together as one
+# Pages artifact, because a Pages deploy replaces everything that was there.
 #
-#   https://<owner>.github.io/<repo>/        dists/trixie, pool/main
-#   https://<owner>.github.io/<repo>/powervr-sgx.gpg   the signing key (public)
+#   https://telaak.dev/powervr_sgx/                    the site (site/, Astro)
+#   https://telaak.dev/powervr_sgx/dists/trixie, pool/main   the apt repository
+#   https://telaak.dev/powervr_sgx/powervr-sgx.gpg      the signing key (public)
 #
+# The apt repository: a signed repository for Debian 13 (trixie, amd64 and i386, the
+# kernel and Mesa for each), rebuilt from the .debs of every published release.
 # Signing uses the secret APT_SIGNING_KEY: an ASCII-armored private key with no
 # passphrase, made for this repository only (docs/RELEASING.md).
+#
+# It runs when a release is published, when the site or the docs change on main, and
+# by hand. Pull requests that touch the site only build it and check its links.
 # Pages must be set to "GitHub Actions" as its source.
 name: apt-repo
 
@@ -14,16 +19,59 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - site/**
+      - docs/**
+      - README.md
+      - .github/workflows/apt-repo.yml
+  pull_request:
+    paths:
+      - site/**
+      - docs/**
+      - README.md
+      - .github/workflows/apt-repo.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: apt-repo
-  cancel-in-progress: false
+  group: apt-repo-${{ github.event_name == 'pull_request' && github.ref || 'pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  site:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: Build the site
+        working-directory: site
+        env:
+          # for the release dates and downloads; the site builds without them too
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npm run check-links
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: site/dist
+          retention-days: 7
+
   build:
+    if: github.event_name != 'pull_request'
+    needs: site
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -71,13 +119,44 @@ jobs:
           set -eux
           dirs=
           while read -r tag; do dirs="$dirs debs/$tag"; done < tags.txt
-          sh tools/release/apt-repo.sh site "$SIGNING_FPR" $dirs
+          sh tools/release/apt-repo.sh apt "$SIGNING_FPR" $dirs
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: site-dist
+
+      - name: The site and the repository, together
+        run: |
+          set -eu
+          # the site must not shadow anything apt clients fetch; apt-repo.sh's
+          # placeholder index.html is the one file the site replaces
+          clash=$(cd site-dist && find . -type f | sed 's|^\./||' | while read -r f; do
+            [ "$f" = index.html ] && continue
+            [ -e "../apt/$f" ] && echo "$f"
+            case $f in dists/*|pool/*|powervr-sgx.gpg|powervr-sgx.asc) echo "$f" ;; esac
+          done | sort -u)
+          [ -z "$clash" ] || { printf 'the site would replace apt files:\n%s\n' "$clash"; exit 1; }
+          mkdir pages
+          cp -R apt/. pages/
+          cp -R site-dist/. pages/
+          # every apt file reaches Pages byte for byte
+          (cd apt && find . -type f ! -name index.html) | while read -r f; do
+            cmp "apt/$f" "pages/$f"
+          done
+          test -s pages/dists/trixie/InRelease
+          test -s pages/powervr-sgx.gpg
+          test -s pages/index.html
+          find pages -type f | sort | sed 's|^pages/||' > pages.txt
+          wc -l pages.txt
+          grep -E '^(dists|pool)/|^powervr-sgx\.' pages.txt
 
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: pages
 
   deploy:
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-24.04
     permissions:

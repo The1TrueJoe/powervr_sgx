@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: MIT
+name: MSVDX userspace checks
+permissions:
+  contents: read
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['video/**', 'drm/msvdx/**', '.github/workflows/msvdx-userspace.yml']
+  push:
+    paths: ['video/**', 'drm/msvdx/**', '.github/workflows/msvdx-userspace.yml']
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libva-dev libdrm-dev python3
+      - name: Build and run CPU checks
+        run: make -C video -j2 check
+      - name: Stage userspace without installing it
+        run: make -C video DESTDIR="$PWD/build/video-package" install
+  clovertrail:
+    # drm/msvdx is built out of tree against the runner's headers; the VA
+    # driver is built natively and every unit is compiled again as i386,
+    # which is what the tablet loads.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gcc-multilib pkg-config \
+            libva-dev libdrm-dev linux-headers-"$(uname -r)"
+      - name: Build the kernel module
+        run: make -C drm/msvdx KDIR=/lib/modules/"$(uname -r)"/build
+      - name: Build the VA driver
+        run: make -C video/clovertrail -j2
+      - name: Compile the VA driver for i386
+        run: make -C video/clovertrail cc32
+      - name: Build the root-backend probe (no link against libva)
+        run: make -C video/clovertrail probe
+      - name: Check the test scripts parse
+        run: |
+          for s in video/clovertrail/tests/*.sh; do sh -n "$s"; done

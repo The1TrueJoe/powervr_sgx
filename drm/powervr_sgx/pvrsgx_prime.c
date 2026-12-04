@@ -14,13 +14,17 @@
 
 #include <linux/device.h>
 #include <linux/dma-buf.h>
+#include <linux/dma-mapping.h>
 #include <linux/ktime.h>
 #include <linux/overflow.h>
+#include <linux/pgtable.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
 
 #include <uapi/drm/powervr_sgx_drm.h>
 
+#include "pvrsgx_core.h"
+#include "pvrsgx_device.h"
 #include "pvrsgx_drv.h"
 #include "pvrsgx_gem.h"
 #include "pvrsgx_job.h"
@@ -119,12 +123,27 @@ out:
  * hides its output). An importer may not touch the attachment's pages, so the
  * flushes go through the exporter's own CPU mapping, taken at import.
  */
-static u64 range_flush(const struct pvrsgx_cache_range *r)
+static u64 range_flush(const struct pvrsgx_cache_range *r, bool after)
 {
-	const struct iosys_map *map = &to_pvrsgx_bo(r->obj)->import_map;
+	const struct pvrsgx_bo *bo = to_pvrsgx_bo(r->obj);
+	const struct iosys_map *map = &bo->import_map;
 
-	/* I/O memory isn't cached. */
-	if (!r->import || map->is_iomem)
+	/*
+	 * The whole attachment mapping, through the DMA API: written back before
+	 * the job, dropped after one that wrote it.
+	 */
+	if (r->import && bo->import_dma_sync) {
+		struct dma_buf_attachment *attach = r->obj->import_attach;
+
+		if (after)
+			dma_sync_sgtable_for_cpu(attach->dev, bo->base.sgt, DMA_BIDIRECTIONAL);
+		else
+			dma_sync_sgtable_for_device(attach->dev, bo->base.sgt, DMA_BIDIRECTIONAL);
+		return r->obj->size;
+	}
+
+	/* I/O memory isn't cached, and neither is an import its exporter maps uncached. */
+	if (!r->import || map->is_iomem || bo->import_uncached)
 		return 0;
 	/*
 	 * Rows less than a page apart: one flush of their span, which the range
@@ -142,6 +161,45 @@ static u64 range_flush(const struct pvrsgx_cache_range *r)
 	return (u64)r->size * r->rows;
 }
 
+#if IS_ENABLED(CONFIG_X86)
+/* A PTE's cache bits name a mode that never allocates lines (WC, UC-, UC). */
+static bool pte_uncached(pteval_t flags)
+{
+	pteval_t bits = flags & _PAGE_CACHE_MASK;
+
+	return bits == cachemode2protval(_PAGE_CACHE_MODE_WC) ||
+	       bits == cachemode2protval(_PAGE_CACHE_MODE_UC_MINUS) ||
+	       bits == cachemode2protval(_PAGE_CACHE_MODE_UC);
+}
+
+/*
+ * Whether every page of the exporter's kernel mapping is write-combined or
+ * uncached. x86 forbids mapping a page with two memory types (PAT), so an
+ * exporter that maps its pages WC for the kernel maps them WC everywhere
+ * (gma500 sets its pages WC with set_pages_array_wc(), TTM and the GEM shmem
+ * helpers map by the object's caching): the CPU never holds a line of them,
+ * and nothing is left to flush once the import's flush is done. A cached
+ * mapping, a large page or a hole: false, and every job flushes.
+ */
+static bool kmap_uncached(const void *vaddr, size_t size)
+{
+	for (size_t off = 0; off < size; off += PAGE_SIZE) {
+		unsigned int level;
+		pte_t *pte = lookup_address((unsigned long)vaddr + off, &level);
+
+		if (!pte || level != PG_LEVEL_4K || !pte_present(*pte) ||
+		    !pte_uncached(pte_flags(*pte)))
+			return false;
+	}
+	return true;
+}
+#else
+static bool kmap_uncached(const void *vaddr, size_t size)
+{
+	return false;
+}
+#endif
+
 /* The whole of an import, at import. */
 static void import_flush(struct drm_gem_object *obj)
 {
@@ -157,7 +215,7 @@ void pvrsgx_prime_flush(struct pvrsgx_job *job, bool after)
 
 	for (u32 i = 0; i < job->nranges; i++) {
 		if (!after || job->ranges[i].write)
-			bytes += range_flush(&job->ranges[i]);
+			bytes += range_flush(&job->ranges[i], after);
 	}
 	if (job->nranges)
 		trace_pvrsgx_flush_imports(job->hw_fence ? job->hw_fence->seqno : 0,
@@ -169,11 +227,22 @@ struct drm_gem_object *pvrsgx_prime_import_sg_table(struct drm_device *drm,
 						    struct dma_buf_attachment *attach,
 						    struct sg_table *sgt)
 {
+	struct pvrsgx_device *sdev = to_pvrsgx_device(drm);
 	struct drm_gem_object *obj;
 	struct iosys_map map;
 	int err;
 
-	/* An import's flushes are CPU cache flushes of its vmap, which only x86 has here. */
+	/*
+	 * Flushed through the DMA API (the attachment's mapping, which the
+	 * exporter's map_dma_buf synced for us), or else through a vmap with
+	 * CPU cache flushes, which only x86 has here.
+	 */
+	if (sdev->family->features & PVRSGX_FEATURE_IMPORT_DMA_SYNC) {
+		obj = drm_gem_shmem_prime_import_sg_table(drm, attach, sgt);
+		if (!IS_ERR(obj))
+			to_pvrsgx_bo(obj)->import_dma_sync = true;
+		return obj;
+	}
 	if (!IS_ENABLED(CONFIG_X86))
 		return ERR_PTR(-EOPNOTSUPP);
 	/*
@@ -198,6 +267,12 @@ struct drm_gem_object *pvrsgx_prime_import_sg_table(struct drm_device *drm,
 	 * could see the pages' earlier contents.
 	 */
 	import_flush(obj);
+	/*
+	 * Checked once here, against the mapping the flushes would go through:
+	 * one the exporter keeps uncached never needs them again.
+	 */
+	if (!map.is_iomem)
+		to_pvrsgx_bo(obj)->import_uncached = kmap_uncached(map.vaddr, obj->size);
 	return obj;
 }
 
