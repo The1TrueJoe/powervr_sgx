@@ -478,6 +478,10 @@ vol_span(unsigned w, unsigned h, unsigned d)
 {
    unsigned t = vol_side(w, h, d);
 
+   /* one slice deep: rows, each side even when both are over 1 (TEX.md
+    * section 1, "NPOT mipmaps") */
+   if (d == 1)
+      return (size_t)flat_even(w, h) * flat_even(h, w);
    return (size_t)DIV_ROUND_UP(w, t) * DIV_ROUND_UP(h, t) *
           DIV_ROUND_UP(d, t) * t * t * t;
 }
@@ -489,7 +493,10 @@ vol_tables(unsigned w, unsigned h, unsigned d, uint32_t *tx, uint32_t *ty,
 {
    unsigned t = vol_side(w, h, d), n = util_logbase2(t);
    uint32_t cube = t * t * t;
-   const uint32_t step[3] = {cube, DIV_ROUND_UP(w, t) * cube,
+   /* (one slice deep: t is 1, rows of the even pitch: vol_span) */
+   const uint32_t step[3] = {cube,
+                             d == 1 ? flat_even(w, h)
+                                    : DIV_ROUND_UP(w, t) * cube,
                              DIV_ROUND_UP(w, t) * DIV_ROUND_UP(h, t) * cube};
    const unsigned size[3] = {w, h, d};
    const unsigned slot[3] = {1, 0, 2}; /* x, y, z: Morton bit 3b + slot */

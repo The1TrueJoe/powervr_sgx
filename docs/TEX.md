@@ -133,6 +133,34 @@ at offset 0x556 reads 0x554, the 2x1 level's first texel; 128x8's 1x1 at
 0x55e reads 0x55c. 32x32's 1x1 at 0x554 reads right. So T2's low two bits
 look ignored (**guess**; not avoided by the driver yet).
 
+**NPOT mipmaps** (**hardware**: `tools/isa/hwt_npot2d.py` through
+`hwt_open.py`, a CE5300 board, rev 1014, 2026-12-04). A linear (layout 3)
+NPOT texture sampled through mipmaps locks the 3D (PIGLIT.md), and no NPOT
+form of layouts 0 or 3 is known. A volume (layout 1, section 14) one slice
+deep (T3's depth field 0) is an NPOT 2D chain the sampler walks instead:
+
+- each level is plain rows (texel (x, y) at y * pitch + x, no tiles), its
+  width and height each **rounded up to even when both are over 1** (5x7:
+  pitch 6, 8 rows; 3x1 and 1x2 as they are);
+- the next level starts right after the last row, no other padding; the
+  levels are GL's (floor halving, down to 1x1);
+- `smp.2d` and `smp.3d` (r = 0.5) read it alike; REPEAT and MIRRORED_REPEAT
+  wrap at the real size, LINEAR filters within a level and the mip filter
+  between levels, and nothing hangs.
+
+Checked: every level of 12 sizes (5x7, 2x3, 3x2, 6x10, 12x4, 13x9, 17x1,
+1x17, 31x33, 63x29, 100x30, 255x3), the first texels and the last of each,
+448 reads, all where the rule puts them; RGBA8888 texels from the `idx`
+heap. It also explains hwt_vol5's 5x7x3 (its 2x3x1 level 1 took 8 texels,
+not 6). 8- and 16-bit texels are not measured. The PBE writes a pitch of
+any even number of pixels (STATE.md: pitch / 2 - 1), so such a chain can be
+rendered into.
+
+The driver lays mipmapped linear 2D textures of 32-bit texels out so
+(`sgx_tex_flat_chain`). Other NPOT chains (8- and 16-bit texels, volumes,
+whose levels overlap: section 14) are sampled a level at a time, the
+program picking it (`sgx_program.c` `npot_levels`).
+
 **glGenerateMipmap runs on the GPU** (**capture**): one transfer per level
 (mg64: six, before the frame's kicks), each sampling the previous level as a
 twiddled texture (T0 `001e0090`: clamp, nearest, no mips) and writing the
@@ -1102,7 +1130,7 @@ until it is confirmed.
   find a PBE mode that writes the volume order.
 - An NPOT volume's mipmaps: the sampler's level offsets (w * h * d texels)
   overlap the levels' cubes; a level-offset or layout field that changes
-  this isn't known.
+  this isn't known. The program picks the level instead (`npot_levels`).
 
 ### 15. Depth textures
 

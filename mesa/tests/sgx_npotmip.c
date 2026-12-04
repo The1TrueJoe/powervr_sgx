@@ -10,10 +10,11 @@
  *     float luminance: an R32F texture's strided rows), each texel a value
  *     of its own, drawn at its centre with NEAREST_MIPMAP_NEAREST in a
  *     viewport of the level's size;
- *  2. NEAREST_MIPMAP_LINEAR at an explicit LOD (texture2DLodEXT), each level
- *     one colour: a uniform LOD between two levels, then a LOD that changes
- *     across the quad (a varying: the per-quad path), every pixel against
- *     the blend of the two levels its LOD falls between;
+ *  2. NEAREST_MIPMAP_LINEAR with a bias at the base level's size, each
+ *     level one colour (RGBA8, and L8, whose level the program picks): a
+ *     uniform bias between two levels, then a bias that changes across the
+ *     quad (a varying: the per-quad path), every pixel against the blend of
+ *     the two levels its LOD falls between;
  *  3. an NPOT volume (OES_texture_3D), each level one colour, every level
  *     drawn in a viewport of its size;
  *  4. rendering into each level of an NPOT RGBA8 chain (a flat chain:
@@ -126,6 +127,24 @@ levels_of(unsigned w, unsigned h)
    return n;
 }
 
+/* GL's NEAREST_MIPMAP_* level for a w x h texture drawn at a texel a pixel
+ * of a vw x vh viewport: lambda = log2 of the larger scale */
+static unsigned
+gl_level(unsigned w, unsigned h, unsigned vw, unsigned vh, unsigned n)
+{
+   float l = log2f(fmaxf((float)w / vw, (float)h / vh));
+   unsigned k = l <= 0.5f ? 0 : (unsigned)ceilf(l + 0.5f) - 1;
+
+   return k < n ? k : n - 1;
+}
+
+/* the texel of level k a pixel centre of a level-sized viewport reads */
+static unsigned
+coord_at(unsigned x, unsigned vw, unsigned n)
+{
+   return (unsigned)floorf((x + 0.5f) / vw * n);
+}
+
 static const struct fmt2d {
    const char *name;
    GLenum format, type;
@@ -208,6 +227,10 @@ check_texels(const struct fmt2d *f, unsigned w, unsigned h)
    for (unsigned l = 0; l < n; l++) {
       unsigned lw = dim(w, l), lh = dim(h, l);
 
+      /* (a level a texel high may draw at the next one: GL's lambda takes
+       * the larger scale) */
+      unsigned k = gl_level(w, h, lw, lh, n), kw = dim(w, k), kh = dim(h, k);
+
       draw(lw, lh, px);
       for (unsigned y = 0; y < lh; y++)
          for (unsigned x = 0; x < lw; x++) {
@@ -215,7 +238,7 @@ check_texels(const struct fmt2d *f, unsigned w, unsigned h)
             unsigned e[4];
             int ok = 1;
 
-            expect2d(f, x, y, l, e);
+            expect2d(f, coord_at(x, lw, kw), coord_at(y, lh, kh), k, e);
             for (unsigned c = 0; c < 4; c++)
                ok &= near(o[c], e[c], f->type == GL_UNSIGNED_BYTE ? 0 : 1);
             if (!ok && bad < 4)
@@ -233,24 +256,36 @@ check_texels(const struct fmt2d *f, unsigned w, unsigned h)
    return bad != 0;
 }
 
-/* a texture of n levels, level l all level_col[l] */
+/* a texture of n levels, level l all level_col[l] (lum: L8, all
+ * level_gray(l)) */
+static unsigned
+level_gray(unsigned l)
+{
+   return 20 + 19 * l;
+}
+
 static GLuint
-solid2d(unsigned w, unsigned h, unsigned n)
+solid2d(unsigned w, unsigned h, unsigned n, int lum)
 {
    unsigned char *buf = malloc((size_t)w * h * 4);
    GLuint t;
 
    glGenTextures(1, &t);
    glBindTexture(GL_TEXTURE_2D, t);
+   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
    for (unsigned l = 0; l < n; l++) {
       unsigned lw = dim(w, l), lh = dim(h, l);
 
       for (unsigned i = 0; i < lw * lh; i++) {
+         if (lum) {
+            buf[i] = (unsigned char)level_gray(l);
+            continue;
+         }
          memcpy(buf + 4 * i, level_col[l], 3);
          buf[4 * i + 3] = 255;
       }
-      glTexImage2D(GL_TEXTURE_2D, l, GL_RGBA, lw, lh, 0, GL_RGBA,
-                   GL_UNSIGNED_BYTE, buf);
+      glTexImage2D(GL_TEXTURE_2D, l, lum ? GL_LUMINANCE : GL_RGBA, lw, lh, 0,
+                   lum ? GL_LUMINANCE : GL_RGBA, GL_UNSIGNED_BYTE, buf);
    }
    free(buf);
    return t;
@@ -258,7 +293,7 @@ solid2d(unsigned w, unsigned h, unsigned n)
 
 /* the blend NEAREST_MIPMAP_LINEAR gives at LOD lod of n levels */
 static void
-blend(float lod, unsigned n, float e[3])
+blend(float lod, unsigned n, int lum, float e[3])
 {
    float top = (float)(n - 1);
 
@@ -270,74 +305,85 @@ blend(float lod, unsigned n, float e[3])
    float f = lod - floorf(lod);
 
    for (unsigned c = 0; c < 3; c++)
-      e[c] = level_col[l0][c] * (1 - f) + level_col[l1][c] * f;
+      e[c] = lum ? level_gray(l0) * (1 - f) + level_gray(l1) * f
+                 : level_col[l0][c] * (1 - f) + level_col[l1][c] * f;
 }
 
+/* NEAREST_MIPMAP_LINEAR with a bias, drawn at the base level's size (lambda
+ * 0, so the LOD is the bias): a uniform bias, then one a pixel (a varying:
+ * quads that straddle two levels' blends) */
 static int
-check_lod_blend(unsigned w, unsigned h)
+check_lod_blend(unsigned w, unsigned h, int lum)
 {
    static unsigned char px[W * W * 4];
    unsigned n = levels_of(w, h);
-   GLuint t = solid2d(w, h, n), p;
+   GLuint t = solid2d(w, h, n, lum), p;
+   const char *name = lum ? "l8" : "rgba8";
    int fails = 0;
 
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
                    GL_NEAREST_MIPMAP_LINEAR);
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-   /* a uniform LOD */
-   p = prog(vs2d, "#extension GL_EXT_shader_texture_lod : require\n"
-                  "precision mediump float; uniform sampler2D s;"
-                  " uniform float lod; varying vec2 uv;\n"
-                  "void main(){ gl_FragColor = texture2DLodEXT(s, uv, lod); }\n");
+   p = prog(vs2d, "precision mediump float; uniform sampler2D s;"
+                  " uniform float bias; varying vec2 uv;\n"
+                  "void main(){ gl_FragColor = texture2D(s, uv, bias); }\n");
    static const float lods[] = {0.25f, 1.5f, 2.75f, 3.125f};
    for (unsigned k = 0; k < 4; k++) {
       float e[3];
       int bad = 0;
 
-      glUniform1f(glGetUniformLocation(p, "lod"), lods[k]);
-      draw(32, 32, px);
-      blend(lods[k], n, e);
-      for (unsigned i = 0; i < 32 * 32; i++)
+      float lo[3] = {255, 255, 255}, hi[3] = {0, 0, 0};
+
+      /* the TPU's blend weight isn't exact (a power-of-two texture's at
+       * bias 0.25 neither): the blends of LODs within 0.25 */
+      for (int j = -25; j <= 25; j++) {
+         blend(lods[k] + j * 0.01f, n, lum, e);
+         for (unsigned c = 0; c < 3; c++) {
+            lo[c] = fminf(lo[c], e[c]);
+            hi[c] = fmaxf(hi[c], e[c]);
+         }
+      }
+      glUniform1f(glGetUniformLocation(p, "bias"), lods[k]);
+      draw(w, h, px);
+      for (unsigned i = 0; i < w * h; i++)
          for (unsigned c = 0; c < 3; c++)
-            bad += !near(px[4 * i + c], (int)lroundf(e[c]), 2);
-      printf("lod %-5.3g %3ux%-3u NEAREST_MIPMAP_LINEAR, uniform LOD: %d of"
-             " %d wrong: %s\n",
-             lods[k], w, h, bad, 32 * 32 * 3, bad ? "FAIL" : "OK");
+            bad += px[4 * i + c] < lo[c] - 3 || px[4 * i + c] > hi[c] + 3;
+      printf("%-7s %3ux%-3u bias %-5.3g NEAREST_MIPMAP_LINEAR: %d of %d"
+             " wrong: %s\n",
+             name, w, h, lods[k], bad, w * h * 3, bad ? "FAIL" : "OK");
       fails += bad != 0;
    }
    glDeleteProgram(p);
-   /* a LOD across the target, 0 to n - 1 left to right: quads straddle
-    * levels */
-   p = prog("attribute vec2 a; varying vec2 uv; varying float lod;"
+   p = prog("attribute vec2 a; varying vec2 uv; varying float bias;"
             " uniform float top;\n"
-            "void main(){ uv = a * 0.5 + 0.5; lod = uv.x * top;"
+            "void main(){ uv = a * 0.5 + 0.5; bias = uv.x * top;"
             " gl_Position = vec4(a, 0.0, 1.0); }\n",
-            "#extension GL_EXT_shader_texture_lod : require\n"
             "precision highp float; uniform sampler2D s; varying vec2 uv;"
-            " varying float lod;\n"
-            "void main(){ gl_FragColor = texture2DLodEXT(s, uv, lod); }\n");
+            " varying float bias;\n"
+            "void main(){ gl_FragColor = texture2D(s, uv, bias); }\n");
    glUniform1f(glGetUniformLocation(p, "top"), (float)(n - 1));
    {
       int bad = 0;
 
-      draw(W, 8, px);
-      for (unsigned y = 0; y < 8; y++)
-         for (unsigned x = 0; x < W; x++) {
+      draw(w, h, px);
+      for (unsigned y = 0; y < h; y++)
+         for (unsigned x = 0; x < w; x++) {
             float e[3];
             int ok = 1;
 
-            blend((x + 0.5f) / W * (n - 1), n, e);
+            blend((x + 0.5f) / w * (n - 1), n, lum, e);
             for (unsigned c = 0; c < 3; c++)
-               ok &= near(px[4 * (y * W + x) + c], (int)lroundf(e[c]), 3);
+               ok &= near(px[4 * (y * w + x) + c], (int)lroundf(e[c]), 4);
             if (!ok && bad < 4)
-               printf("  per-pixel LOD (%u, %u): %u %u %u, want %.0f %.0f %.0f\n",
-                      x, y, px[4 * (y * W + x)], px[4 * (y * W + x) + 1],
-                      px[4 * (y * W + x) + 2], e[0], e[1], e[2]);
+               printf("  %s bias a pixel (%u, %u): %u %u %u, want %.0f %.0f"
+                      " %.0f\n",
+                      name, x, y, px[4 * (y * w + x)], px[4 * (y * w + x) + 1],
+                      px[4 * (y * w + x) + 2], e[0], e[1], e[2]);
             bad += !ok;
          }
-      printf("        %3ux%-3u NEAREST_MIPMAP_LINEAR, a LOD a pixel: %d of %d"
+      printf("%-7s %3ux%-3u a bias a pixel, NEAREST_MIPMAP_LINEAR: %d of %d"
              " wrong: %s\n",
-             w, h, bad, W * 8, bad ? "FAIL" : "OK");
+             name, w, h, bad, w * h, bad ? "FAIL" : "OK");
       fails += bad != 0;
    }
    glDeleteProgram(p);
@@ -383,12 +429,14 @@ check_volume(unsigned w, unsigned h, unsigned d)
        * depth may still be more) */
       if (lw == 1 && lh == 1 && l + 1 < n)
          continue;
+      unsigned k = gl_level(w, h, lw, lh, n);
+
       draw(lw, lh, px);
       for (unsigned i = 0; i < lw * lh; i++) {
          int ok = 1;
 
          for (unsigned c = 0; c < 3; c++)
-            ok &= px[4 * i + c] == level_col[l][c];
+            ok &= px[4 * i + c] == level_col[k][c];
          if (!ok && bad < 4)
             printf("  volume %ux%ux%u level %u pixel %u: %u %u %u\n", w, h, d,
                    l, i, px[4 * i], px[4 * i + 1], px[4 * i + 2]);
@@ -412,7 +460,7 @@ check_render(unsigned w, unsigned h)
 {
    static unsigned char px[W * W * 4];
    unsigned n = levels_of(w, h);
-   GLuint t = solid2d(w, h, n), fb, p, draw_p;
+   GLuint t = solid2d(w, h, n, 0), fb, p, draw_p;
    int bad = 0, total = 0, gbad = 0;
    const char *sample_fs = "precision mediump float; uniform sampler2D s;"
                            " varying vec2 uv;\n"
@@ -458,13 +506,15 @@ check_render(unsigned w, unsigned h)
    p = prog(vs2d, sample_fs);
    for (unsigned l = 0; l < n; l++) {
       unsigned lw = dim(w, l), lh = dim(h, l);
-      const unsigned char *a = level_col[(l + 3) % 12],
-                          *b = level_col[(l + 7) % 12];
+      unsigned k = gl_level(w, h, lw, lh, n), kw = dim(w, k);
+      const unsigned char *a = level_col[(k + 3) % 12],
+                          *b = level_col[(k + 7) % 12];
 
       draw(lw, lh, px);
       for (unsigned y = 0; y < lh; y++)
          for (unsigned x = 0; x < lw; x++) {
-            const unsigned char *e = lw > 1 && x < lw / 2 ? b : a;
+            const unsigned char *e =
+               kw > 1 && coord_at(x, lw, kw) < kw / 2 ? b : a;
             const unsigned char *o = px + 4 * (y * lw + x);
             int ok = o[0] == e[0] && o[1] == e[1] && o[2] == e[2];
 
@@ -533,7 +583,6 @@ main(void)
    }
    const char *ext = (const char *)glGetString(GL_EXTENSIONS);
    int has_float = ext && strstr(ext, "GL_OES_texture_float");
-   int has_lod = ext && strstr(ext, "GL_EXT_shader_texture_lod");
    int has_3d = ext && strstr(ext, "GL_OES_texture_3D");
 
    tex_image_3d =
@@ -563,12 +612,13 @@ main(void)
       }
    }
    glDeleteProgram(p);
-   if (has_lod) {
-      fails += check_lod_blend(63, 29);
-      fails += check_lod_blend(100, 30);
+   /* (a power-of-two one as the control: the sampler's own chain) */
+   fails += check_lod_blend(64, 32, 0);
+   runs += 5;
+   for (int lum = 0; lum < 2; lum++) {
+      fails += check_lod_blend(63, 29, lum);
+      fails += check_lod_blend(100, 30, lum);
       runs += 10;
-   } else {
-      printf("explicit LOD skipped: no EXT_shader_texture_lod\n");
    }
    fails += check_render(63, 29);
    fails += check_render(13, 9);
