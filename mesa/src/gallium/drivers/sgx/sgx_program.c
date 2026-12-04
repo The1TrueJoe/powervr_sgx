@@ -744,20 +744,41 @@ lower_vertex_id(nir_builder *b, nir_intrinsic_instr *in, void *data)
  * two-sided colour reads the back colours in the fragment shader. */
 #define SGX_LEGACY_NAME "sgx_legacy"
 
+static const gl_varying_slot legacy_slots[] = {
+   VARYING_SLOT_COL0, VARYING_SLOT_COL1, VARYING_SLOT_BFC0,
+   VARYING_SLOT_BFC1, VARYING_SLOT_FOGC, VARYING_SLOT_TEX0,
+   VARYING_SLOT_TEX1, VARYING_SLOT_TEX2, VARYING_SLOT_TEX3,
+   VARYING_SLOT_TEX4, VARYING_SLOT_TEX5, VARYING_SLOT_TEX6,
+   VARYING_SLOT_TEX7,
+};
+
+/* where remap_legacy_varyings put a vertex output's built-in slot loc (loc
+ * itself when it isn't one, or wasn't moved) */
+static unsigned
+legacy_location(const nir_shader *nir, unsigned loc)
+{
+   for (unsigned i = 0; i < ARRAY_SIZE(legacy_slots); i++) {
+      char name[32];
+
+      if (loc != legacy_slots[i])
+         continue;
+      snprintf(name, sizeof(name), SGX_LEGACY_NAME "%u", i);
+      nir_foreach_shader_out_variable (var, nir) {
+         if (var->name && !strcmp(var->name, name))
+            return var->data.location;
+      }
+   }
+   return loc;
+}
+
 static void
 remap_legacy_varyings(nir_shader *nir)
 {
-   static const gl_varying_slot map[] = {
-      VARYING_SLOT_COL0, VARYING_SLOT_COL1, VARYING_SLOT_BFC0,
-      VARYING_SLOT_BFC1, VARYING_SLOT_FOGC, VARYING_SLOT_TEX0,
-      VARYING_SLOT_TEX1, VARYING_SLOT_TEX2, VARYING_SLOT_TEX3,
-      VARYING_SLOT_TEX4, VARYING_SLOT_TEX5, VARYING_SLOT_TEX6,
-      VARYING_SLOT_TEX7,
-   };
+   const gl_varying_slot *map = legacy_slots;
    nir_variable_mode mode = nir->info.stage == MESA_SHADER_VERTEX
                                ? nir_var_shader_out
                                : nir_var_shader_in;
-   int slot[ARRAY_SIZE(map)];
+   int slot[ARRAY_SIZE(legacy_slots)];
    uint32_t used = 0; /* VAR slots of the program's own varyings */
    bool changed = false;
 
@@ -770,13 +791,13 @@ remap_legacy_varyings(nir_shader *nir)
                BITFIELD_BIT((var->data.location - VARYING_SLOT_VAR0 + r) & 31);
       }
    }
-   for (unsigned i = 0, s = 0; i < ARRAY_SIZE(map); i++) {
+   for (unsigned i = 0, s = 0; i < ARRAY_SIZE(legacy_slots); i++) {
       while (s < 32 && (used & BITFIELD_BIT(s)))
          s++;
       slot[i] = s < 32 ? (int)s++ : -1;
    }
    nir_foreach_variable_with_modes (var, nir, mode) {
-      for (unsigned i = 0; i < ARRAY_SIZE(map); i++) {
+      for (unsigned i = 0; i < ARRAY_SIZE(legacy_slots); i++) {
          char name[32];
 
          if (var->data.location != (int)map[i])
@@ -2147,7 +2168,8 @@ lower_lod_ctl(nir_builder *b, nir_tex_instr *tex, void *data)
  * each captured component from the vertex program (sgx_compile.c emit_xfb)
  * at its buffer's address (SGX_K_XFB + b) + slot * stride, slot an input in
  * the attribute slot after the shader's own that the draw fills with the
- * vertex's number in the capture (sgx_draw.c) */
+ * vertex's number in the capture (sgx_draw.c).  A built-in varying's
+ * capture follows it to the VAR slot remap_legacy_varyings gave it */
 static void
 setup_xfb(const nir_shader *nir, struct sgx_compile_options *opts,
           struct sgx_pipe_shader *so)
@@ -2165,7 +2187,8 @@ setup_xfb(const nir_shader *nir, struct sgx_compile_options *opts,
          if (opts->xfb_n == SGX_MAX_XFB_COMPONENTS || dw >= 128)
             break;
          opts->xfb[opts->xfb_n++] = (struct sgx_xfb_out){
-            .at = o->location * 4 + j, .buffer = o->buffer, .dword = dw++};
+            .at = legacy_location(nir, o->location) * 4 + j,
+            .buffer = o->buffer, .dword = dw++};
       }
    }
    for (unsigned b = 0; b < PIPE_MAX_SO_BUFFERS; b++)
