@@ -148,9 +148,9 @@ struct sgxws_ht {
    struct sgxws_bo pb[SGXWS_MAX_SLOTS];
    uint32_t pb_size[SGXWS_MAX_SLOTS];
    /* the fixed programs: the background's secondary task, the end-of-tile
-    * task (its PBE words by DMA, so no temporaries), the ptoff task, the
-    * iterated colour's pixel task */
-   uint32_t nop_use, eot_use, ptoff_use, iter_use;
+    * task (its PBE words by DMA, so no temporaries), the pixel event's ptoff
+    * and emit tasks, the iterated colour's pixel task */
+   uint32_t nop_use, eot_use, ptoff_use, emit_use, iter_use;
    bool clear;
    uint32_t clear_argb;
    float clear_depth;
@@ -167,7 +167,12 @@ struct sgxws_ht {
 };
 
 static const uint32_t nop_shader[4] = {0x00000000, 0xfa440700, 0x00000000, 0xf8040140};
-static const uint32_t ptoff_shader[2] = {0x00000000, 0xf8348000};
+/* phas.i #0, #0 [wait=7]; ptoff [end] (the SGX545's pe_ptoff) */
+static const uint32_t ptoff_shader[4] = {0x00000000, 0xfa440700, 0x00000000, 0xf8348000};
+/* phas.i #0, #0 [wait=7]; limm r0, #0 [skipinv]; emit.t0 r0, #0, r0 [end
+ * f3_20 imm=512] (the SGX545's pe_emit) */
+static const uint32_t emit_shader[6] = {0x00000000, 0xfa440700, 0x00000000,
+                                        0xfca00000, 0x80200000, 0xfb260040};
 /* or o0, pa0, pa0 [skipinv end]: the iterated colour (mov hangs on this core) */
 static const uint32_t iter_shader[2] = {0xa0000000, 0x50841009};
 
@@ -194,9 +199,10 @@ sgxws_ht_init(struct sgxws_ctx *c)
    eot_program(eot, PBE_SIDE_ALWAYS | 4);
    h->nop_use = sgxws_usse_upload(c, false, nop_shader, 2, NULL, 0);
    h->eot_use = sgxws_usse_upload(c, false, eot, 7, NULL, 0);
-   h->ptoff_use = sgxws_usse_upload(c, false, ptoff_shader, 1, NULL, 0);
+   h->ptoff_use = sgxws_usse_upload(c, false, ptoff_shader, 2, NULL, 0);
+   h->emit_use = sgxws_usse_upload(c, false, emit_shader, 3, NULL, 0);
    h->iter_use = sgxws_usse_upload(c, false, iter_shader, 1, NULL, 0);
-   if (!h->nop_use || !h->eot_use || !h->ptoff_use || !h->iter_use) {
+   if (!h->nop_use || !h->eot_use || !h->ptoff_use || !h->emit_use || !h->iter_use) {
       free(h);
       return -ENOMEM;
    }
@@ -291,20 +297,22 @@ sgxws_ht_tri(struct sgxws_ctx *c, const float xyz[3][3], const float rgba[3][4])
    return 0;
 }
 
-/* the transfer's pixel event program (sgxtex's, for the SGX530 with the
- * end-of-tile's words by DMA): in1 & 8 -> the ptoff task; in1 & 2 -> DMA the
- * PBE words into pa0-pa4, then the end-of-tile task with the SGX535's tile
- * word (b28, the tile from in0 << 11, in1 b2 at b27) */
+/* the transfer's pixel event program (the SGX545's, with the end-of-tile's
+ * words by DMA): in1 & 8 -> the ptoff task; in1 & 2 without b8 -> DMA the PBE
+ * words into pa0-pa4, then the end-of-tile task with the SGX535's tile word
+ * (b28, the tile from in0 << 11, in1 b2 at b27); in1 & 2 with b8, or in1 & 4
+ * -> the emit task */
 static uint32_t
 pixel_event(struct sgxws_ctx *c, uint32_t pbe_va, uint32_t *rows)
 {
    const uint32_t eot = doutu(c, c->ht->eot_use, 0);
-   const uint32_t emit = doutu(c, c->ht->ptoff_use, 0);
+   const uint32_t ptoff = doutu(c, c->ht->ptoff_use, 0);
+   const uint32_t emit = doutu(c, c->ht->emit_use, 4);
    uint32_t p[16 + 28] = {
       /* rows of DS0 DS0 DS1 DS1 */
-      emit, 0x00800000, eot, 0,
+      ptoff, 0x00800000, eot, 0,
       emit, 0x00c00000, 8, 2,
-      0x07f7f800, 0x08000000, 0, 0,
+      0x07f7f800, 0x08000000, 4, 0x100,
       pbe_va, 0x80000004, 0x10000000, 0,
       /* code */
       AND(S1_IN(1), S2_DS1(2), U_DS1(0x30)),
