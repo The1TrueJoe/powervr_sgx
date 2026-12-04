@@ -1259,6 +1259,107 @@ cube_face(nir_builder *b, nir_def *d, nir_def **n, nir_def **u, nir_def **v)
                   nir_bcsel(b, ym3, nir_vec3(b, zero, zero, sy), down));
 }
 
+/* a direction's (s, t) on the face GL picks for it, and the face's basis
+ * (cube_face); d 32-bit */
+static nir_def *
+cube_face_st(nir_builder *b, nir_def *d, nir_def **n, nir_def **u,
+             nir_def **v)
+{
+   cube_face(b, d, n, u, v);
+   nir_def *ma = nir_frcp(b, nir_fdot(b, d, *n));
+
+   return nir_fadd_imm(
+      b,
+      nir_fmul_imm(b,
+                   nir_vec2(b, nir_fmul(b, nir_fdot(b, d, *u), ma),
+                            nir_fmul(b, nir_fdot(b, d, *v), ma)),
+                   0.5),
+      0.5);
+}
+
+/* where filter_taps' four taps read */
+struct taps_at {
+   nir_def *sz;    /* texels a side (2 floats); NULL: (s, t) in texels */
+   nir_def *coord; /* the sample's coordinate (a 2D array's layer) */
+   bool array;
+   nir_def *fn, *fu, *fv; /* a cube face's basis (cube_face); NULL: no cube */
+   /* the taps' level (they become txl, read with NEAREST: SGX_TEX_FETCH);
+    * NULL: the sample's own */
+   nir_def *lod;
+   /* a tap past a cube face's corner reads the mean of the other three, as
+    * GL's seamless filtering has it */
+   bool corners;
+};
+
+/* LINEAR as four taps of tex at the texel centres around (s, t), mixed
+ * here: each tap a copy of tex at its own coordinate.  A cube's taps are
+ * turned back into directions: a tap past the face's edge points into the
+ * face beside it, where the sampler finds the texel across the edge */
+static nir_def *
+filter_taps(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *st,
+            const struct taps_at *a)
+{
+   nir_def *u = nir_fadd_imm(b, a->sz ? nir_fmul(b, st, a->sz) : st, -0.5);
+   nir_def *i0 = nir_ffloor(b, u);
+   nir_def *f = nir_fsub(b, u, i0);
+   nir_def *t[4], *corner[4];
+   unsigned n = tex->def.num_components;
+
+   for (unsigned k = 0; k < 4; k++) {
+      nir_tex_instr *tap = nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
+      nir_def *c =
+         nir_fadd(b, i0, nir_imm_vec2(b, (k & 1) + 0.5f, (k >> 1) + 0.5f));
+
+      /* the coordinate before the tap that reads it */
+      if (a->sz)
+         c = nir_fdiv(b, c, a->sz);
+      if (a->array)
+         c = nir_vec3(b, nir_channel(b, c, 0), nir_channel(b, c, 1),
+                      nir_channel(b, a->coord, 2));
+      corner[k] = NULL;
+      /* the tap's direction: n + (2s - 1) u + (2t - 1) v */
+      if (a->fn) {
+         nir_def *e = nir_fadd_imm(b, nir_fmul_imm(b, c, 2.0), -1.0);
+
+         if (a->corners) {
+            nir_def *ae = nir_fabs(b, e);
+
+            nir_def *one = nir_imm_float(b, 1.0f);
+
+            /* past both edges */
+            corner[k] = nir_iand(b, nir_flt(b, one, nir_channel(b, ae, 0)),
+                                 nir_flt(b, one, nir_channel(b, ae, 1)));
+         }
+         c = nir_fadd(b, a->fn,
+                      nir_fadd(b, nir_fmul(b, a->fu, nir_channel(b, e, 0)),
+                               nir_fmul(b, a->fv, nir_channel(b, e, 1))));
+         c = nir_f2fN(b, c, tex->src[ci].src.ssa->bit_size);
+      }
+      nir_builder_instr_insert(b, &tap->instr);
+      nir_src_rewrite(&tap->src[ci].src, c);
+      if (a->lod) {
+         nir_src_rewrite(&tap->src[nir_tex_instr_src_index(tap, nir_tex_src_lod)].src,
+                         a->lod);
+         tap->backend_flags |= SGX_TEX_FETCH;
+      }
+      t[k] = &tap->def;
+   }
+   if (a->corners) {
+      nir_def *sum = nir_fadd(b, nir_fadd(b, t[0], t[1]), nir_fadd(b, t[2], t[3]));
+
+      for (unsigned k = 0; k < 4; k++)
+         t[k] = nir_bcsel(b, nir_replicate(b, corner[k], n),
+                          nir_fmul_imm(b, nir_fsub(b, sum, t[k]), 1.0 / 3.0),
+                          t[k]);
+   }
+   unsigned bits = tex->def.bit_size;
+   nir_def *fx = nir_f2fN(b, nir_replicate(b, nir_channel(b, f, 0), n), bits);
+   nir_def *fy = nir_f2fN(b, nir_replicate(b, nir_channel(b, f, 1), n), bits);
+
+   return nir_flrp(b, nir_flrp(b, t[0], t[1], fx), nir_flrp(b, t[2], t[3], fx),
+                   fy);
+}
+
 static bool
 lower_srgb_filter(nir_builder *b, nir_instr *instr, void *data)
 {
@@ -1290,58 +1391,15 @@ lower_srgb_filter(nir_builder *b, nir_instr *instr, void *data)
            : nir_load_uniform(b, 2, 32, nir_imm_int(b, 0),
                               .base = SGX_K_TEXSIZE + 2 * tex->texture_index,
                               .range = 2, .dest_type = nir_type_float32);
-   nir_def *coord = tex->src[ci].src.ssa;
-   nir_def *fn = NULL, *fu = NULL, *fv = NULL, *st = coord;
+   struct taps_at at = {.sz = sz, .coord = tex->src[ci].src.ssa,
+                        .array = array};
+   nir_def *st = at.coord;
 
    if (cube) {
-      /* the face and (s, t) on it */
-      coord = nir_f2f32(b, coord);
-      cube_face(b, coord, &fn, &fu, &fv);
-      nir_def *ma = nir_frcp(b, nir_fdot(b, coord, fn));
-      st = nir_fadd_imm(
-         b,
-         nir_fmul_imm(b,
-                      nir_vec2(b, nir_fmul(b, nir_fdot(b, coord, fu), ma),
-                               nir_fmul(b, nir_fdot(b, coord, fv), ma)),
-                      0.5),
-         0.5);
+      at.coord = nir_f2f32(b, at.coord);
+      st = cube_face_st(b, at.coord, &at.fn, &at.fu, &at.fv);
    }
-   nir_def *u = nir_fadd_imm(b, sz ? nir_fmul(b, st, sz) : st, -0.5);
-   nir_def *i0 = nir_ffloor(b, u);
-   nir_def *f = nir_fsub(b, u, i0);
-   nir_def *t[4];
-
-   for (unsigned k = 0; k < 4; k++) {
-      nir_tex_instr *tap = nir_instr_as_tex(nir_instr_clone(b->shader, instr));
-      nir_def *c =
-         nir_fadd(b, i0, nir_imm_vec2(b, (k & 1) + 0.5f, (k >> 1) + 0.5f));
-
-      /* the coordinate before the tap that reads it */
-      if (sz)
-         c = nir_fdiv(b, c, sz);
-      if (array)
-         c = nir_vec3(b, nir_channel(b, c, 0), nir_channel(b, c, 1),
-                      nir_channel(b, coord, 2));
-      /* the tap's direction: n + (2s - 1) u + (2t - 1) v */
-      if (cube) {
-         nir_def *e = nir_fadd_imm(b, nir_fmul_imm(b, c, 2.0), -1.0);
-
-         c = nir_fadd(b, fn,
-                      nir_fadd(b, nir_fmul(b, fu, nir_channel(b, e, 0)),
-                               nir_fmul(b, fv, nir_channel(b, e, 1))));
-         c = nir_f2fN(b, c, tex->src[ci].src.ssa->bit_size);
-      }
-      nir_builder_instr_insert(b, &tap->instr);
-      nir_src_rewrite(&tap->src[ci].src, c);
-      t[k] = &tap->def;
-   }
-   unsigned n = tex->def.num_components;
-   nir_def *fx = nir_replicate(b, nir_channel(b, f, 0), n);
-   nir_def *fy = nir_replicate(b, nir_channel(b, f, 1), n);
-   nir_def *r =
-      nir_flrp(b, nir_flrp(b, t[0], t[1], fx), nir_flrp(b, t[2], t[3], fx), fy);
-
-   nir_def_replace(&tex->def, r);
+   nir_def_replace(&tex->def, filter_taps(b, tex, ci, st, &at));
    return true;
 }
 
@@ -2201,6 +2259,141 @@ lower_lod_ctl(nir_builder *b, nir_tex_instr *tex, void *data)
    return true;
 }
 
+/* a seamless unit's filters (tex_key.seam_filt): mag and min LINEAR, and
+ * the mip filter */
+#define SGX_SEAM_MAG_LINEAR 1
+#define SGX_SEAM_MIN_LINEAR 2
+#define SGX_SEAM_MIP_SHIFT  2 /* 0 none, 1 nearest, 2 linear */
+
+struct seamless_data {
+   uint32_t units;
+   const uint8_t *filt;
+};
+
+/* tex at level lod (an integer as a float), filtered LINEAR across the
+ * faces (filter_taps with the corners) or NEAREST (one tap) */
+static nir_def *
+seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
+           nir_def *fn, nir_def *fu, nir_def *fv, nir_def *st, nir_def *size0,
+           nir_def *lod, bool linear)
+{
+   if (!linear) {
+      nir_tex_instr *tap =
+         nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
+
+      nir_builder_instr_insert(b, &tap->instr);
+      nir_src_rewrite(&tap->src[nir_tex_instr_src_index(tap, nir_tex_src_lod)].src,
+                      lod);
+      tap->backend_flags |= SGX_TEX_FETCH;
+      return &tap->def;
+   }
+   /* the level's size: the base level's halved lod times, at least 1 */
+   nir_def *sz = nir_fmax(
+      b, nir_ffloor(b, nir_fmul(b, size0, nir_fexp2(b, nir_fneg(b, lod)))),
+      nir_imm_float(b, 1.0f));
+   struct taps_at at = {.sz = nir_vec2(b, sz, sz), .coord = dir, .fn = fn,
+                        .fu = fu, .fv = fv, .lod = lod, .corners = true};
+
+   return filter_taps(b, tex, ci, st, &at);
+}
+
+/*
+ * Seamless cube maps (ES 3.0, and ARB_seamless_cube_map: the sampler's
+ * seamless_cube_map): a LINEAR sample takes texels across a face's edge,
+ * and a corner's missing one is the mean of the three beside it.  The TPU
+ * filters within a face (docs/GL3.md H8), so a sample on such a unit
+ * (data) is filtered here: the LOD from the direction's derivatives
+ * (cube_lod) or the sample's, clamped to the view's levels; each level GL's
+ * filters read is four taps turned back into directions (filter_taps), read
+ * NEAREST at their level (SGX_TEX_FETCH); LINEAR_MIPMAP_LINEAR mixes two
+ * levels.  A mipmapped LINEAR_MIPMAP_LINEAR sample is eight taps.  Units of
+ * a level-0 view only (a cube's words start at level 0, sgx_tex_words).
+ */
+static bool
+lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   const struct seamless_data *d = data;
+   unsigned unit = tex->texture_index;
+   bool vertex = b->shader->info.stage == MESA_SHADER_VERTEX;
+   int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+
+   if (tex->sampler_dim != GLSL_SAMPLER_DIM_CUBE || tex->is_array ||
+       tex->is_shadow || unit >= SGX_K_TEXSIZE_UNITS || !(d->units >> unit & 1) ||
+       ci < 0 || tex->coord_components != 3 ||
+       (tex->op != nir_texop_tex && tex->op != nir_texop_txb &&
+        tex->op != nir_texop_txl) ||
+       nir_tex_instr_src_index(tex, nir_tex_src_texture_deref) >= 0 ||
+       nir_tex_instr_src_index(tex, nir_tex_src_texture_offset) >= 0 ||
+       nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) >= 0 ||
+       nir_tex_instr_src_index(tex, nir_tex_src_projector) >= 0)
+      return false;
+   /* (implicit derivatives are undefined in divergent flow) */
+   bool implicit = tex->op != nir_texop_txl;
+   if (implicit && !vertex && tex->instr.block->divergent)
+      return false;
+   b->cursor = nir_before_instr(&tex->instr);
+
+   nir_def *dir = nir_f2f32(b, tex->src[ci].src.ssa);
+   nir_def *lod;
+   int li = nir_tex_instr_src_index(tex, nir_tex_src_lod);
+   int bi = nir_tex_instr_src_index(tex, nir_tex_src_bias);
+
+   if (!implicit) {
+      lod = nir_f2f32(b, tex->src[li].src.ssa);
+   } else if (vertex) {
+      lod = nir_imm_float(b, 0.0f);
+   } else {
+      lod = cube_lod(b, tex, dir, nir_ddx_coarse(b, dir),
+                     nir_ddy_coarse(b, dir));
+      if (bi >= 0)
+         lod = nir_fadd(b, lod, nir_f2f32(b, tex->src[bi].src.ssa));
+   }
+   /* the taps are copies of a txl */
+   if (bi >= 0)
+      nir_tex_instr_remove_src(tex, bi);
+   if (implicit) {
+      tex->op = nir_texop_txl;
+      nir_tex_instr_add_src(tex, nir_tex_src_lod, nir_imm_float(b, 0.0f));
+   }
+
+   unsigned f = d->filt[unit], mip = f >> SGX_SEAM_MIP_SHIFT;
+   bool mag = f & SGX_SEAM_MAG_LINEAR, min = f & SGX_SEAM_MIN_LINEAR;
+   nir_def *last = nir_fadd_imm(
+      b,
+      nir_i2f32(b, nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
+                                    .base = SGX_K_LEVELS + unit, .range = 1,
+                                    .dest_type = nir_type_int32)),
+      -1.0);
+   nir_def *lc = nir_fmin(b, nir_fmax(b, lod, nir_imm_float(b, 0.0f)), last);
+   nir_def *fn, *fu, *fv;
+   nir_def *st = cube_face_st(b, dir, &fn, &fu, &fv);
+   nir_def *size0 = tex_size_f(b, tex, 0);
+   nir_def *zero = nir_imm_float(b, 0.0f), *r;
+
+#define LEVEL(l, lin) seam_level(b, tex, ci, dir, fn, fu, fv, st, size0, l, lin)
+   if (!mip) {
+      r = LEVEL(zero, min);
+   } else if (mip == 1) {
+      r = LEVEL(nir_fmin(b, nir_ffloor(b, nir_fadd_imm(b, lc, 0.5)), last), min);
+   } else {
+      nir_def *l0 = nir_ffloor(b, lc);
+      nir_def *l1 = nir_fmin(b, nir_fadd_imm(b, l0, 1.0), last);
+      nir_def *w = nir_f2fN(b, nir_replicate(b, nir_fsub(b, lc, l0),
+                                             tex->def.num_components),
+                            tex->def.bit_size);
+
+      r = nir_flrp(b, LEVEL(l0, min), LEVEL(l1, min), w);
+   }
+   /* magnification (LOD 0 or less) by the mag filter, where it differs */
+   if (mag != min)
+      r = nir_bcsel(b, nir_replicate(b, nir_fle_imm(b, lod, 0.0),
+                                     tex->def.num_components),
+                    LEVEL(zero, mag), r);
+#undef LEVEL
+   nir_def_replace(&tex->def, r);
+   return true;
+}
+
 static bool
 compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                nir_shader *orig, const struct sgx_varyings *fs_vary,
@@ -2340,6 +2533,17 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       nir_divergence_analysis(nir);
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_lod_ctl,
                nir_metadata_control_flow, &so->lod_ctl);
+   }
+   /* seamless cube units (lower_seamless_cube), with the integer level
+    * count it clamps the LOD to */
+   if (so->seamless && opts.native_integers) {
+      struct seamless_data sd = {so->seamless, so->seam_filt};
+
+      if (!vertex)
+         nir_divergence_analysis(nir);
+      NIR_PASS(_, nir, nir_shader_tex_pass, lower_seamless_cube,
+               nir_metadata_control_flow, &sd);
+      dep_mip &= ~so->seamless;
    }
    dep_mip &= ~so->lod_ctl;
    if (dep_mip && !vertex) {
@@ -3043,6 +3247,8 @@ struct tex_key {
    uint8_t compare[PIPE_MAX_SAMPLERS];
    uint32_t dep_mip, lod_ctl;
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
+   uint32_t seamless;
+   uint8_t seam_filt[SGX_K_TEXSIZE_UNITS];
 };
 
 /* false when every unit reads as a variant-free program does; dep_lod the
@@ -3078,6 +3284,32 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod,
       /* a LOD bias or clamp: lower_lod_ctl's units */
       if (unit < SGX_K_LOD_UNITS && lod_ctl_unit(v, samplers[unit]))
          k->lod_ctl |= 1u << unit;
+      /* a seamless cube sampled LINEAR: filtered across the faces in the
+       * program (lower_seamless_cube); a level-0 view of a texel format
+       * the TPU samples (the planar, sRGB and depth ones have their own
+       * paths) */
+      const struct pipe_sampler_state *seam = samplers[unit];
+      if (seam && seam->seamless_cube_map && v->target == PIPE_TEXTURE_CUBE &&
+          unit < SGX_K_TEXSIZE_UNITS && !v->u.tex.first_level &&
+          (seam->mag_img_filter == PIPE_TEX_FILTER_LINEAR ||
+           seam->min_img_filter == PIPE_TEX_FILTER_LINEAR) &&
+          !sgx_tex_raw32(v->format) && !util_format_is_srgb(v->format) &&
+          !util_format_is_depth_or_stencil(v->format)) {
+         k->seamless |= 1u << unit;
+         k->seam_filt[unit] =
+            (seam->mag_img_filter == PIPE_TEX_FILTER_LINEAR
+                ? SGX_SEAM_MAG_LINEAR
+                : 0) |
+            (seam->min_img_filter == PIPE_TEX_FILTER_LINEAR
+                ? SGX_SEAM_MIN_LINEAR
+                : 0) |
+            (seam->min_mip_filter == PIPE_TEX_MIPFILTER_NONE ||
+                   v->u.tex.last_level == v->u.tex.first_level
+                ? 0
+             : seam->min_mip_filter == PIPE_TEX_MIPFILTER_NEAREST ? 1
+                                                                : 2)
+               << SGX_SEAM_MIP_SHIFT;
+      }
       if (util_format_is_srgb(v->format)) {
          const struct pipe_sampler_state *ss = samplers[unit];
 
@@ -3179,7 +3411,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod,
    /* (depth alone, as before: a depth unit is not B, G, R, A either) */
    return k->srgb || k->srgb_filter || any_swz || k->not_bgra || k->r32x4 ||
           k->r32x2 || k->snorm || k->wrap_rep || k->wrap_mir || k->dep_mip ||
-          k->lod_ctl || any_buf;
+          k->lod_ctl || k->seamless || any_buf;
 }
 
 static bool
@@ -3192,7 +3424,8 @@ tex_key_is(const struct sgx_pipe_shader *v, const struct tex_key *k)
           v->wrap_mir == k->wrap_mir &&
           !memcmp(v->compare, k->compare, sizeof(k->compare)) &&
           !memcmp(v->swz, k->swz, sizeof(k->swz)) && v->dep_mip == k->dep_mip &&
-          v->lod_ctl == k->lod_ctl &&
+          v->lod_ctl == k->lod_ctl && v->seamless == k->seamless &&
+          !memcmp(v->seam_filt, k->seam_filt, sizeof(k->seam_filt)) &&
           !memcmp(v->buf_fmt, k->buf_fmt, sizeof(k->buf_fmt));
 }
 
@@ -3212,6 +3445,8 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
    memcpy(v->compare, k->compare, sizeof(k->compare));
    v->dep_mip = k->dep_mip;
    v->lod_ctl = k->lod_ctl;
+   v->seamless = k->seamless;
+   memcpy(v->seam_filt, k->seam_filt, sizeof(k->seam_filt));
    memcpy(v->buf_fmt, k->buf_fmt, sizeof(k->buf_fmt));
 }
 

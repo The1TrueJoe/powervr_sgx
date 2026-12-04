@@ -238,6 +238,11 @@ struct sgx_pipe_shader {
    /* the units whose sampler has a LOD bias, MIN_LOD or MAX_LOD: this
     * variant's samples there take an explicit LOD (lower_lod_ctl) */
    uint32_t lod_ctl;
+   /* the cube units filtered across their faces in the program (ES 3.0's
+    * seamless cube maps, lower_seamless_cube), and each one's filters
+    * (SGX_SEAM_*) */
+   uint32_t seamless;
+   uint8_t seam_filt[SGX_K_TEXSIZE_UNITS];
    /* the format of the buffer texture bound to each unit, which texelFetch
     * unpacks (lower_tbo); PIPE_FORMAT_NONE: none, which reads 0 */
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
