@@ -2453,7 +2453,11 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
                                     .base = SGX_K_LEVELS + unit, .range = 1,
                                     .dest_type = nir_type_int32)),
       -1.0);
-   nir_def *lc = nir_fmin(b, nir_fmax(b, lod, nir_imm_float(b, 0.0f)), last);
+   /* (log2 of no derivative comes back a NaN, which fmax keeps: compared
+    * instead, so it counts as 0, magnification) */
+   nir_def *minify = nir_flt(b, nir_imm_float(b, 0.0f), lod);
+   nir_def *lc =
+      nir_bcsel(b, minify, nir_fmin(b, lod, last), nir_imm_float(b, 0.0f));
    nir_def *fn, *fu, *fv;
    nir_def *st = cube_face_st(b, dir, &fn, &fu, &fv);
    nir_def *size0 = tex_size_f(b, tex, 0);
@@ -2475,9 +2479,8 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
    }
    /* magnification (LOD 0 or less) by the mag filter, where it differs */
    if (mag != min)
-      r = nir_bcsel(b, nir_replicate(b, nir_fle_imm(b, lod, 0.0),
-                                     tex->def.num_components),
-                    LEVEL(zero, mag), r);
+      r = nir_bcsel(b, nir_replicate(b, minify, tex->def.num_components), r,
+                    LEVEL(zero, mag));
 #undef LEVEL
    nir_def_replace(&tex->def, r);
    return true;
