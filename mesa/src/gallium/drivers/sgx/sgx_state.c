@@ -713,7 +713,7 @@ sgx_begin_query(struct pipe_context *pctx, struct pipe_query *pq)
    q->drawn = q->stored = false;
    q->discards = false;
    q->discarded_samples = 0;
-   q->vis = screen->dev && sgxws_vis_ok(screen->dev);
+   q->vis = sgx_vis_counters(screen);
    if (q->vis) {
       q->reg = vis_reg(ctx);
       q->seq_lo = q->seq_hi = sgxws_next_seq(ctx->hw);
@@ -757,7 +757,7 @@ sgx_end_query(struct pipe_context *pctx, struct pipe_query *pq)
    struct sgx_context *ctx = sgx_context(pctx);
    struct sgx_query *q = (struct sgx_query *)pq;
 
-   query_snap(pctx, q, 1);
+   query_snap(pctx, pq, 1);
    if (q->vis && q->active) {
       q->seq_hi = sgxws_next_seq(ctx->hw);
       q->active = false;
@@ -848,10 +848,10 @@ xfb_query_result(const struct sgx_query *q, union pipe_query_result *result)
    }
 }
 
-/* the counters' result: false when it isn't in (wait: never; a query's last
- * frame, when still being recorded, is flushed so it will be) */
+/* the counters' result: false when it isn't in (wait: never; flush: a query's
+ * last frame, when still being recorded, is flushed so it will be) */
 static bool
-vis_result(struct sgx_context *ctx, struct sgx_query *q, bool wait,
+vis_result(struct sgx_context *ctx, struct sgx_query *q, bool wait, bool flush,
            uint64_t *samples)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
@@ -860,8 +860,8 @@ vis_result(struct sgx_context *ctx, struct sgx_query *q, bool wait,
    if (q->active)
       return false;
    /* its last frame on its way first: the one being recorded only when it is
-    * the query's own (#75) */
-   if (!sgxws_seq_after(sgxws_next_seq(ctx->hw), q->seq_hi))
+    * the query's own (#75), and only when the caller may flush one */
+   if (flush && !sgxws_seq_after(sgxws_next_seq(ctx->hw), q->seq_hi))
       sgx_flush_frame(ctx);
    simple_mtx_lock(&screen->lock);
    if (wait)
@@ -885,10 +885,21 @@ query_result(struct sgx_context *ctx, struct sgx_query *q, bool wait,
              bool flush, union pipe_query_result *result)
 {
    bool visible;
+   uint64_t samples;
 
    memset(result, 0, sizeof(*result));
    if (!occlusion(q->type)) {
       xfb_query_result(q, result);
+      return true;
+   }
+   if (q->vis) {
+      samples = 0;
+      if (!vis_result(ctx, q, wait, flush, &samples))
+         return false;
+      if (q->type == PIPE_QUERY_OCCLUSION_COUNTER)
+         result->u64 = samples;
+      else
+         result->b = samples != 0;
       return true;
    }
    if (!q->exact) {
@@ -921,18 +932,6 @@ sgx_get_query_result(struct pipe_context *pctx, struct pipe_query *pq,
    struct sgx_context *ctx = sgx_context(pctx);
    struct sgx_query *q = (struct sgx_query *)pq;
 
-   if (q->vis) {
-      uint64_t samples = 0;
-
-      memset(result, 0, sizeof(*result));
-      if (!vis_result(ctx, q, wait, &samples))
-         return false;
-      if (q->type == PIPE_QUERY_OCCLUSION_COUNTER)
-         result->u64 = samples;
-      else
-         result->b = samples != 0;
-      return true;
-   }
    return query_result(ctx, q, wait, true, result);
 }
 
@@ -941,8 +940,10 @@ sgx_get_query_result(struct pipe_context *pctx, struct pipe_query *pq,
  * known in the VDM or ISP, so the query's result is read on the CPU before
  * each draw, glClear and blit that honours it, as llvmpipe does.  A wait mode
  * flushes the query's frame and waits for it; a no-wait mode draws while the
- * result isn't in (GL allows it) and flushes nothing.  Only the result is
- * read: how the query counts is its own business.
+ * result isn't in (GL allows it) and flushes nothing -- the check passes
+ * flush=false only for no-wait modes, as #75 asks: ending the frame on every
+ * conditional draw is the split it removed.  Only the result is read: how the
+ * query counts is its own business.
  */
 static void
 sgx_render_condition(struct pipe_context *pctx, struct pipe_query *pq,
@@ -966,7 +967,10 @@ sgx_render_condition_passes(struct sgx_context *ctx)
       return true;
    wait = ctx->cond_mode == PIPE_RENDER_COND_WAIT ||
           ctx->cond_mode == PIPE_RENDER_COND_BY_REGION_WAIT;
-   if (!sgx_get_query_result(&ctx->base, (struct pipe_query *)q, wait, &r))
+   /* a wait must have the result in: on the counters' path its last frame
+    * is still being recorded, so submit it before waiting.  No-wait modes
+    * flush nothing (#75) and draw when the result isn't in (dev's path). */
+   if (!query_result(ctx, q, wait, wait, &r))
       return true;
    passed = q->type == PIPE_QUERY_OCCLUSION_COUNTER ? r.u64 != 0 : r.b;
    /* condition: draw when it didn't pass (ARB_conditional_render_inverted) */
