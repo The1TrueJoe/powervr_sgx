@@ -532,6 +532,16 @@ int sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
  * the target's top left, z 0 to 1), with a colour per vertex (blended across
  * it), over what the frame drew before it */
 int sgxws_ht_tri(struct sgxws_ctx *c, const float xyz[3][3], const float rgba[3][4]);
+/* a texture a host-tiled triangle samples (level 0, clamped): its address,
+ * size, the T1 format (sgx_tex_format), twiddled or linear rows, the filter */
+struct sgxws_ht_tex {
+   uint32_t va, w, h;
+   uint8_t t1_format;
+   bool twiddled, linear;
+};
+/* the same, its pixels the texture sampled at (u, v) per vertex */
+int sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyz[3][3], const float uv[3][2],
+                     const struct sgxws_ht_tex *tex);
 /* Submit the frame; with timeout_ms, wait up to that long for its render (0
  * when done), else return once it is submitted.  A no-op when nothing is
  * recorded. */
