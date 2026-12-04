@@ -1378,6 +1378,8 @@ struct taps_at {
    /* a tap past a cube face's corner reads the mean of the other three, as
     * GL's seamless filtering has it */
    bool corners;
+   /* where true, NEAREST: the tap nearest (s, t) alone (its weight rounded) */
+   nir_def *nearest;
 };
 
 /* LINEAR as four taps of tex at the texel centres around (s, t), mixed
@@ -1392,6 +1394,10 @@ filter_taps(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *st,
    nir_def *i0 = nir_ffloor(b, u);
    nir_def *f = nir_fsub(b, u, i0);
    nir_def *t[4], *corner[4];
+
+   if (a->nearest)
+      f = nir_bcsel(b, nir_replicate(b, a->nearest, 2),
+                    nir_ffloor(b, nir_fadd_imm(b, f, 0.5)), f);
    unsigned n = tex->def.num_components;
 
    for (unsigned k = 0; k < 4; k++) {
@@ -2364,7 +2370,7 @@ struct seamless_data {
 static nir_def *
 seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
            nir_def *fn, nir_def *fu, nir_def *fv, nir_def *st, nir_def *size0,
-           nir_def *lod, bool linear)
+           nir_def *lod, bool linear, nir_def *nearest)
 {
    if (!linear) {
       nir_tex_instr *tap =
@@ -2381,7 +2387,8 @@ seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
       b, nir_ffloor(b, nir_fmul(b, size0, nir_fexp2(b, nir_fneg(b, lod)))),
       nir_imm_float(b, 1.0f));
    struct taps_at at = {.sz = nir_vec2(b, sz, sz), .coord = dir, .fn = fn,
-                        .fu = fu, .fv = fv, .lod = lod, .corners = true};
+                        .fu = fu, .fv = fv, .lod = lod, .corners = true,
+                        .nearest = nearest};
 
    return filter_taps(b, tex, ci, st, &at);
 }
@@ -2444,6 +2451,8 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
       tex->op = nir_texop_txl;
       nir_tex_instr_add_src(tex, nir_tex_src_lod, nir_imm_float(b, 0.0f));
    }
+   /* (the sources moved) */
+   ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
 
    unsigned f = d->filt[unit], mip = f >> SGX_SEAM_MIP_SHIFT;
    bool mag = f & SGX_SEAM_MAG_LINEAR, min = f & SGX_SEAM_MIN_LINEAR;
@@ -2463,11 +2472,18 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
    nir_def *size0 = tex_size_f(b, tex, 0);
    nir_def *zero = nir_imm_float(b, 0.0f), *r;
 
-#define LEVEL(l, lin) seam_level(b, tex, ci, dir, fn, fu, fv, st, size0, l, lin)
+   /* Magnification (LOD 0 or less) by the mag filter.  With mag NEAREST and
+    * min LINEAR, the level-0 taps' weights rounded there (a minified sample
+    * at LOD 0 reads level 0 alone); with mag LINEAR and min NEAREST, the
+    * level-0 taps selected */
+   nir_def *near0 = !mag && min ? nir_inot(b, minify) : NULL;
+#define LEVEL(l, lin, nr)                                                      \
+   seam_level(b, tex, ci, dir, fn, fu, fv, st, size0, l, lin, nr)
    if (!mip) {
-      r = LEVEL(zero, min);
+      r = LEVEL(zero, min, near0);
    } else if (mip == 1) {
-      r = LEVEL(nir_fmin(b, nir_ffloor(b, nir_fadd_imm(b, lc, 0.5)), last), min);
+      r = LEVEL(nir_fmin(b, nir_ffloor(b, nir_fadd_imm(b, lc, 0.5)), last), min,
+                near0);
    } else {
       nir_def *l0 = nir_ffloor(b, lc);
       nir_def *l1 = nir_fmin(b, nir_fadd_imm(b, l0, 1.0), last);
@@ -2475,12 +2491,11 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
                                              tex->def.num_components),
                             tex->def.bit_size);
 
-      r = nir_flrp(b, LEVEL(l0, min), LEVEL(l1, min), w);
+      r = nir_flrp(b, LEVEL(l0, min, near0), LEVEL(l1, min, NULL), w);
    }
-   /* magnification (LOD 0 or less) by the mag filter, where it differs */
-   if (mag != min)
+   if (mag && !min)
       r = nir_bcsel(b, nir_replicate(b, minify, tex->def.num_components), r,
-                    LEVEL(zero, mag));
+                    LEVEL(zero, true, NULL));
 #undef LEVEL
    nir_def_replace(&tex->def, r);
    return true;
