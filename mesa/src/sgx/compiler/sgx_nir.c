@@ -713,6 +713,45 @@ feeds_coord(nir_def *d, unsigned depth)
    return false;
 }
 
+/* The load's value, through the moves and vectors the frontend puts between
+ * it and its reader, ends in a conversion to an integer: int(v) or uint(v)
+ * of a varying. Those can't be iterated in F16: the truncation is exact on
+ * the float, so a pixel whose interpolated value is an F16 ULP on the other
+ * side of an integer boundary gives the neighbouring integer (dEQP's
+ * lowp/mediump ivec division: 24 / int(-3.001) = -8, 24 / int(-2.999) = -12,
+ * and 24 is no special case -- any small quotient above it) */
+static bool
+feeds_int_conv(nir_def *d, unsigned depth)
+{
+   if (!d || depth > 8)
+      return false;
+   nir_foreach_use_including_if (u, d) {
+      if (nir_src_is_if(u))
+         continue;
+      nir_instr *ui = nir_src_use_instr(u);
+      if (ui->type != nir_instr_type_alu)
+         continue;
+      nir_alu_instr *a = nir_instr_as_alu(ui);
+      switch (a->op) {
+      case nir_op_f2i32:
+      case nir_op_f2u32:
+      case nir_op_f2i16:
+      case nir_op_f2u16:
+         return true;
+      case nir_op_mov:
+      case nir_op_vec2:
+      case nir_op_vec3:
+      case nir_op_vec4:
+         if (feeds_int_conv(&a->def, depth + 1))
+            return true;
+         break;
+      default:
+         break;
+      }
+   }
+   return false;
+}
+
 static bool
 demote_op(nir_op op)
 {
@@ -1021,7 +1060,8 @@ mediump_seed_instr(nir_builder *b, nir_instr *instr, void *data)
    }
    if (d && d->bit_size == 32 && !list_is_empty(&d->uses) &&
        float_value(instr) &&
-       (instr->type != nir_instr_type_tex || !feeds_coord(d, 0))) {
+       (instr->type != nir_instr_type_tex || !feeds_coord(d, 0)) &&
+       !feeds_int_conv(d, 0)) {
       seed16(b, d);
       progress = true;
    }
@@ -1960,16 +2000,20 @@ assign_io(struct sgx_ctx *c)
                if (instr->type == nir_instr_type_intrinsic &&
                    nir_instr_as_intrinsic(instr)->intrinsic ==
                       nir_intrinsic_load_deref) {
+                  nir_intrinsic_instr *li = nir_instr_as_intrinsic(instr);
                   nir_deref_instr *d =
                      nir_src_as_deref(nir_instr_as_intrinsic(instr)->src[0]);
                   nir_variable *v = nir_deref_instr_get_variable(d);
 
-                  /* (noperspective: v * w, iterated in F32) */
+                  /* (noperspective: v * w, iterated in F32; and int(v)):
+                   * the truncation of an F16 value is not the truncation of
+                   * the float, one ULP either side of an integer) */
                   if (v && v->data.mode == nir_var_shader_in &&
                       v->data.location >= 0 && v->data.location < 128)
                      ((v->data.precision == GLSL_PRECISION_MEDIUM ||
                        v->data.precision == GLSL_PRECISION_LOW) &&
-                            v->data.interpolation != INTERP_MODE_NOPERSPECTIVE
+                            v->data.interpolation != INTERP_MODE_NOPERSPECTIVE &&
+                            !feeds_int_conv(&li->def, 0)
                          ? mp
                          : hp)[v->data.location] = true;
                   continue;
@@ -1990,7 +2034,10 @@ assign_io(struct sgx_ctx *c)
                          nir_intrinsic_interp_mode(bary) ==
                             INTERP_MODE_NOPERSPECTIVE;
                if (sem.location < 128)
-                  (sem.medium_precision && !np ? mp : hp)[sem.location] = true;
+                  (sem.medium_precision && !np &&
+                          !feeds_int_conv(&li->def, 0)
+                      ? mp
+                      : hp)[sem.location] = true;
             }
          }
       }
@@ -2716,6 +2763,10 @@ sgx_lower(struct sgx_ctx *c)
    if (c->opts->native_integers) {
       /* integers stay integers; booleans are 0 / ~0 (testmask's dword) */
       NIR_PASS(_, s, nir_lower_bool_to_int32);
+      /* int -> mediump float: i2f16 in a 16-bit program is f2f16 of the
+       * 32-bit conversion (the backend's 16-bit ALU has no i2f16) */
+      NIR_PASS(_, s, nir_shader_alu_pass, i2f16_instr,
+               nir_metadata_control_flow, NULL);
       NIR_PASS(_, s, nir_shader_alu_pass, isign_clamp_instr,
                nir_metadata_control_flow, NULL);
    } else {
