@@ -207,6 +207,11 @@ struct pvrsgx_core_family {
 	/** @quirks: PVRSGX_QUIRK_*. */
 	u32 quirks;
 	/**
+	 * @job_timeout_ms: How long a job may run before the GPU is reset, or 0
+	 * for the driver's default (pvrsgx_job.c).
+	 */
+	u32 job_timeout_ms;
+	/**
 	 * @event_pds_guessed: The event PDS registers are a guess, not yet
 	 * confirmed on this core: refuse to kick if the program address
 	 * doesn't read back.

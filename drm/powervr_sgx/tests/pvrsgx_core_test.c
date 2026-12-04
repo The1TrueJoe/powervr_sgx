@@ -99,8 +99,9 @@ static void core_test_sgx545_values(struct kunit *test)
 
 /*
  * The SGX530: one directory list, 28 bits, BRN_28889 and the kicker count that
- * skips 0, imports synced through the DMA API, a layout the EDM reaches. No
- * other family has the last two.
+ * skips 0, imports synced through the DMA API, a 100 ms job timeout, a layout
+ * the EDM reaches. No other family has the kicker quirk, the DMA syncs or a
+ * timeout of its own.
  */
 static void core_test_sgx530(struct kunit *test)
 {
@@ -113,11 +114,13 @@ static void core_test_sgx530(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, f->quirks,
 			PVRSGX_QUIRK_BRN_28889 | PVRSGX_QUIRK_KICKER_SKIP_ZERO);
 	KUNIT_EXPECT_TRUE(test, f->features & PVRSGX_FEATURE_IMPORT_DMA_SYNC);
+	KUNIT_EXPECT_EQ(test, f->job_timeout_ms, 100);
 	for (unsigned int i = 0; i < ARRAY_SIZE(families); i++) {
 		if (families[i].core == 530)
 			continue;
 		KUNIT_EXPECT_FALSE(test, families[i].quirks & PVRSGX_QUIRK_KICKER_SKIP_ZERO);
 		KUNIT_EXPECT_FALSE(test, families[i].features & PVRSGX_FEATURE_IMPORT_DMA_SYNC);
+		KUNIT_EXPECT_EQ(test, families[i].job_timeout_ms, 0);
 	}
 	KUNIT_EXPECT_EQ(test, f->regs->event_kick2, 0);
 	KUNIT_EXPECT_EQ(test, f->regs->bif_bank0, 0);

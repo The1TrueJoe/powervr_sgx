@@ -96,11 +96,6 @@ dEQP-GLES2.functional.rasterization.interpolation.basic.lines,Warn
 dEQP-GLES2.functional.rasterization.interpolation.projected.lines,Warn
 dEQP-GLES2.functional.rasterization.interpolation.projected.lines_wide,Warn
 
-# 15 samplers and many fragment uniforms in structs: within dEQP's own count of the fragment
-# uniform vectors, but the link fails with "Too many fragment shader default uniform block
-# components" (the 128 vec4 limit); skipped while there were 8 texture units
-dEQP-GLES2.functional.uniform_api.random.23,Fail
-
 # half-float cubes: no planar cube layout (sgx_tex_raw32 formats refuse PIPE_TEXTURE_CUBE), and
 # OES_texture_half_float is offered per format, not per target: #187
 dEQP-GLES2.functional.texture.specification.basic_teximage2d.a16f_cube,Fail
