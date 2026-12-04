@@ -212,7 +212,10 @@ main(void)
       return 1;
    }
    eglBindAPI(EGL_OPENGL_ES_API);
-   const EGLint ca[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE};
+   /* (a surfaceless display has no window surface: a window config there is
+    * EGL_BAD_CONFIG, as sgx_es3fmt's EGL_SURFACE_TYPE 0) */
+   const EGLint ca[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                        EGL_SURFACE_TYPE, 0, EGL_NONE};
    EGLConfig cfg;
    EGLint n = 0;
    eglChooseConfig(d, ca, &cfg, 1, &n);
