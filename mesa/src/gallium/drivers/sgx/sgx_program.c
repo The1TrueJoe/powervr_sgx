@@ -3640,11 +3640,24 @@ lod_sample(nir_tex_instr *tex)
           nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) < 0;
 }
 
+/* a 2-D shadow compare: smp .pcf has no PDS form, so a sample of one is the
+ * program's however its coordinate arrives (sgx_compile.c) */
+static bool
+shadow_tex(nir_tex_instr *tex)
+{
+   return tex->sampler_dim == GLSL_SAMPLER_DIM_2D &&
+          (tex->is_shadow ||
+           nir_tex_instr_src_index(tex, nir_tex_src_comparator) >= 0);
+}
+
 /* one the program makes itself */
 static bool
 dep_lod_sample(nir_tex_instr *tex)
 {
-   return lod_sample(tex) && !pds_sample(tex);
+   /* (a shadow sample too: without its LOD from derivatives the TPU reads
+    * the base level at every LOD and a mip filter finds nothing, which is
+    * the whole texture.shadow.*_mipmap_nearest group) */
+   return lod_sample(tex) && (!pds_sample(tex) || shadow_tex(tex));
 }
 
 struct dep_lod_data {
@@ -3755,7 +3768,7 @@ lower_dep_lod(nir_builder *b, nir_tex_instr *tex, void *data)
    uint32_t u = tex_units(tex);
 
    if (!lod_sample(tex) || !(d->units & u) || tex->instr.block->divergent ||
-       (pds_sample(tex) && !(d->planar & u)))
+       (pds_sample(tex) && !shadow_tex(tex) && !(d->planar & u)))
       return false;
    b->cursor = nir_before_instr(&tex->instr);
    int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
