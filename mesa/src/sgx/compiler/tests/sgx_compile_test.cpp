@@ -1973,7 +1973,12 @@ TEST_F(sgx_compile_test, fragment_shadow_sample_is_pcf)
    nir_instr_as_tex(nir_def_instr(r))->backend_flags |= SGX_TEX_PCF;
    /* (the driver samples a shadow unit as one F32 word a texel) */
    tex_f32 = 1u << 0;
-   nir_store_var(&b, col, nir_vec4(&b, r, r, r, r), 0xf);
+   /* as GLSL's builtin expands it: vec4(sample, 0, 0, 1) with the three
+    * constants of one vec3, which the backend must still materialise */
+   nir_def *k = nir_imm_vec3(&b, 0.0f, 0.0f, 1.0f);
+   nir_store_var(&b, col,
+                 nir_vec4(&b, r, nir_channel(&b, k, 0),
+                          nir_channel(&b, k, 1), nir_channel(&b, k, 2)), 0xf);
 
    ASSERT_TRUE(compile()) << out.log;
    expect_decodes();
