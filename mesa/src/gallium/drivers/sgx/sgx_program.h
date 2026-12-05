@@ -22,19 +22,23 @@ uint32_t sgx_fs_program(struct sgx_context *ctx, struct sgx_pipe_shader *so,
  * varyings' sets agree and the inputs are f32 x 4, else a variant writing
  * fs's sets (gl_PointCoord's set 0 included) and unpacking vtx_fmt; NULL if
  * it can't.  For points it keeps the point size st's program writes, which
- * every other draw goes without */
+ * every other draw goes without.  poly_off: a variant adding the polygon
+ * offset's constant term, z += units*r*w (lower_poly_offset) */
 struct sgx_pipe_shader *sgx_vs_for(struct sgx_context *ctx,
                                    struct sgx_pipe_shader *vs,
                                    const struct sgx_pipe_shader *fs,
-                                   const uint8_t *vtx_fmt, bool points);
+                                   const uint8_t *vtx_fmt, bool points,
+                                   bool poly_off);
 
 /* the texture units a fragment shader samples (all, when it isn't known) */
 uint32_t sgx_fs_textures_used(const struct sgx_pipe_shader *fs);
 
 /* the bound fragment shader as the draw samples its textures: itself, or a
  * variant decoding the sRGB views it samples (for lines, one without its
- * discards); NULL if it can't */
+ * discards; poly_clamp, one computing the polygon offset and clamping it);
+ * NULL if it can't */
 struct sgx_pipe_shader *sgx_fs_for(struct sgx_context *ctx,
-                                   struct sgx_pipe_shader *fs, bool lines);
+                                   struct sgx_pipe_shader *fs, bool lines,
+                                   bool poly_clamp);
 
 #endif
