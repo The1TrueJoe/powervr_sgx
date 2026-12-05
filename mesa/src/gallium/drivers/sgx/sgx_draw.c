@@ -1229,9 +1229,13 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
       /* gl_InstanceID (sgx_program.c lower_instance_id) */
       if (stage == MESA_SHADER_VERTEX && k->k == SGX_K_INSTANCE)
          v = (float)ctx->instance;
-      /* the polygon offset's constant term (the compiler's lower_poly_offset) */
-      if (stage == MESA_SHADER_VERTEX && k->k == SGX_K_POLYOFF)
+      /* the polygon offset's constant term (the compiler's lower_poly_offset,
+       * or a fragment variant's add_poly_clamp) */
+      if (k->k == SGX_K_POLYOFF)
          v = ctx->poly_off;
+      /* and its slope factor (a fragment variant's add_poly_clamp) */
+      if (stage == MESA_SHADER_FRAGMENT && k->k == SGX_K_POLYFACTOR)
+         v = ctx->poly_factor;
       /* a 32-bit word as it is: a uniform's bits (an integer's too), or one
        * of the native-integer block's integers; the driver's other
        * constants are the float v */
@@ -2313,12 +2317,33 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
 
    if (indirect || !ctx->vs || !ctx->fs)
       SKIP("indirect, or no vertex or fragment shader");
+   /* The polygon offset of this draw.  Its terms are the ISP's by default:
+    * the constant one is wrong in a compiled vertex program (the ISP adds
+    * units*r to z before its divide by w, so the program adds it, poly_off)
+    * and the slope-scaled one is never clamped to the depth range, so a
+    * compiled fragment program computes both and writes the clamped depth
+    * (poly_clamp, add_poly_clamp) */
+   bool off = false;
+   float off_units = 0.0f, off_factor = 0.0f;
+   if (ctx->rasterizer) {
+      const struct pipe_rasterizer_state *rs = &ctx->rasterizer->base;
+      enum mesa_prim rp = u_reduced_prim(info->mode);
+
+      off = (rp == MESA_PRIM_TRIANGLES ? rs->offset_tri
+             : rp == MESA_PRIM_LINES   ? rs->offset_line
+                                       : rs->offset_point) &&
+            (rs->offset_units != 0.0f || rs->offset_scale != 0.0f);
+      off_units = rs->offset_units;
+      off_factor = rs->offset_scale;
+   }
+   bool poly_clamp =
+      off && off_factor != 0.0f && ctx->fs->kind == SGX_SHADER_COMPILED;
    /* the fragment shader as these textures need it (sRGB decoded) */
-   struct sgx_pipe_shader *fs = sgx_fs_for(ctx, ctx->fs, false);
+   struct sgx_pipe_shader *fs = sgx_fs_for(ctx, ctx->fs, false, poly_clamp);
    /* lines can't take a discarding program (drop_discards) */
    if (fs && u_reduced_prim(info->mode) == MESA_PRIM_LINES &&
        fs->discard_pa >= 0)
-      fs = sgx_fs_for(ctx, ctx->fs, true);
+      fs = sgx_fs_for(ctx, ctx->fs, true, poly_clamp);
    if (!fs)
       SKIP("no fragment shader variant");
    /* cube maps sampled without mipmapping, from their level-0 copy: brought
@@ -2369,26 +2394,25 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
    }
    build_state(ctx, &st);
    ctx->poly_off = 0.0f;
-   if (ctx->rasterizer) {
-      const struct pipe_rasterizer_state *rs = &ctx->rasterizer->base;
-      enum mesa_prim r = u_reduced_prim(info->mode);
-      bool on = (r == MESA_PRIM_TRIANGLES ? rs->offset_tri
-                 : r == MESA_PRIM_LINES   ? rs->offset_line
-                                          : rs->offset_point) &&
-                (rs->offset_units != 0.0f || rs->offset_scale != 0.0f);
-
-      st.depth_bias = on;
+   ctx->poly_factor = 0.0f;
+   if (off) {
+      st.depth_bias = true;
       /* The ISP's constant term is units * r added to z before its divide by
        * w, so a pixel gets units * r / w: the vertex program adds it after
        * the divide instead, z += units * r * w (lower_poly_offset, the
        * constant SGX_K_POLYOFF), and the ISP's units go 0.  The fixed
        * programs (a clear, a blit) have no such constant and keep them */
-      poly_off = on && ctx->vs->kind == SGX_SHADER_COMPILED &&
-                 lrintf(rs->offset_units) != 0;
-      st.bias_units = on && !poly_off ? lrintf(rs->offset_units) : 0;
-      st.bias_factor = on ? rs->offset_scale : 0.0f;
-      if (poly_off)
-         ctx->poly_off = lrintf(rs->offset_units) * depth_unit(ctx);
+      poly_off = !poly_clamp && ctx->vs->kind == SGX_SHADER_COMPILED &&
+                 lrintf(off_units) != 0;
+      /* A fragment program that computes the offset itself (add_poly_clamp)
+       * takes both terms: the ISP's go 0, and its depth stands in for the
+       * biased one */
+      st.bias_units = poly_clamp || poly_off ? 0 : lrintf(off_units);
+      st.bias_factor = poly_clamp ? 0.0f : off_factor;
+      if (off_units != 0.0f)
+         ctx->poly_off = lrintf(off_units) * depth_unit(ctx);
+      if (poly_clamp)
+         ctx->poly_factor = off_factor;
    }
    if (!build_clip(ctx, &st.clip))
       SKIP("a zero-area scissor or viewport");

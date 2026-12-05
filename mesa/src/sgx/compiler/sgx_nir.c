@@ -2656,6 +2656,62 @@ lower_noperspective(nir_shader *s, nir_variable *wv)
    return true;
 }
 
+/* The polygon offset's result, computed and clamped in the program.  The ISP
+ * adds its slope-scaled term to the fragment's depth and does not clamp the
+ * sum to the depth range: with the depth cleared to 1.0 a depth biased past 1
+ * still passes GL_GREATER, where GL 2.0 §3.5.4 clamps the sum to 1 and the
+ * fragment's depth compares equal (dEQP polygon_offset.*_factor_1_slope: the
+ * 100 px column at x = 99, where the triangle meets the far plane).  A
+ * program that writes gl_FragDepth replaces the ISP's depth, so this one
+ * computes the whole offset, clamp(window depth + units*r + factor*m, 0, 1),
+ * and the ISP's own units and factor go 0 (sgx_draw.c).  m is
+ * max(|dz/dx|, |dz/dy|) in window depth per pixel: the depth is linear in
+ * screen space, so its derivatives are the plane's own slope.  gl_FragCoord.z
+ * is the fragment's window depth (the DOUTI's z, docs/PDS.md).  The program
+ * now runs before the depth test (pass type 5, docs/ISA.md H10): these draws
+ * lose early-Z. */
+static void
+add_poly_clamp(struct sgx_ctx *c)
+{
+   nir_shader *s = c->nir;
+   nir_function_impl *impl = nir_shader_get_entrypoint(s);
+   nir_builder b = nir_builder_at(nir_after_impl(impl));
+   unsigned k = c->opts->poly_clamp;
+   nir_variable *fc =
+      nir_find_variable_with_location(s, nir_var_shader_in, VARYING_SLOT_POS);
+
+   if (!fc) {
+      fc = nir_variable_create(s, nir_var_shader_in, glsl_vec4_type(),
+                               "gl_FragCoord");
+      fc->data.location = VARYING_SLOT_POS;
+      fc->data.interpolation = INTERP_MODE_SMOOTH;
+   }
+   nir_def *pos =
+      nir_load_input(&b, 4, 32, nir_imm_int(&b, 0), .base = 0,
+                     .dest_type = nir_type_float32,
+                     .io_semantics.location = VARYING_SLOT_POS,
+                     .io_semantics.num_slots = 1);
+   nir_def *d = nir_channel(&b, pos, 2);
+   nir_def *units =
+      nir_load_uniform(&b, 1, 32, nir_imm_int(&b, 0), .base = k,
+                       .range = 1, .dest_type = nir_type_float32);
+   nir_def *factor =
+      nir_load_uniform(&b, 1, 32, nir_imm_int(&b, 0),
+                       .base = k + 1, .range = 1,
+                       .dest_type = nir_type_float32);
+   nir_def *slope =
+      nir_fmax(&b, nir_fabs(&b, nir_ddx(&b, d)), nir_fabs(&b, nir_ddy(&b, d)));
+
+   d = nir_fadd(&b, d, nir_fadd(&b, units, nir_fmul(&b, factor, slope)));
+   d = nir_fmin(&b, nir_fmax(&b, d, nir_imm_float(&b, 0.0f)),
+                nir_imm_float(&b, 1.0f));
+   nir_store_output(&b, d, nir_imm_int(&b, 0), .base = 0, .component = 0,
+                    .write_mask = 1, .src_type = nir_type_float32,
+                    .io_semantics.location = FRAG_RESULT_DEPTH,
+                    .io_semantics.num_slots = 1);
+   s->info.outputs_written |= BITFIELD64_BIT(FRAG_RESULT_DEPTH);
+}
+
 /* The constant term of the polygon offset, added after the divide by w (GL
  * 2.0 §3.5.4): the ISP adds units * r to z before its own divide by w, so a
  * pixel got units * r / w — nothing at w = 1 for one unit, thousands of
@@ -2710,6 +2766,9 @@ sgx_lower(struct sgx_ctx *c)
 
    /* the caller creates the shader with sgx_nir_options() */
    assert(s->options == &options);
+   /* (before assign_io: the program's gl_FragCoord is an iterator of its own) */
+   if (c->opts->poly_clamp && s->info.stage == MESA_SHADER_FRAGMENT)
+      add_poly_clamp(c);
    NIR_PASS(_, s, nir_shader_alu_pass, copysign_instr,
             nir_metadata_control_flow, NULL);
    if (c->p16 && s->info.stage == MESA_SHADER_FRAGMENT &&

@@ -35,8 +35,10 @@ uint32_t sgx_fs_textures_used(const struct sgx_pipe_shader *fs);
 
 /* the bound fragment shader as the draw samples its textures: itself, or a
  * variant decoding the sRGB views it samples (for lines, one without its
- * discards); NULL if it can't */
+ * discards; poly_clamp, one computing the polygon offset and clamping it);
+ * NULL if it can't */
 struct sgx_pipe_shader *sgx_fs_for(struct sgx_context *ctx,
-                                   struct sgx_pipe_shader *fs, bool lines);
+                                   struct sgx_pipe_shader *fs, bool lines,
+                                   bool poly_clamp);
 
 #endif
