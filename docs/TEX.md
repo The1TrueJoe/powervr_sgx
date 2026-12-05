@@ -567,6 +567,20 @@ So faces are packed when level 0 is smaller than one 16×16 tile and aligned
 otherwise. Every texel of all four captures sits where `check.py --cube
 --face-stride` predicts (384, 510, 2046 and 8190 texels).
 
+**A packed face's stride is its chain rounded up to 4 bytes** (**hardware,
+open driver**, 2026-12-01). The sampler is what decides it, and for a chain
+small enough to pack it does not use the DDK's 0x800 grid at all: a 16×16 L8
+cube with five levels (chain 0x155) samples every face and every level where
+they are written only at a 0x158 face stride — at 0x155 face f's levels slip
+3·f bytes and levels 2..4 of the later faces read the next face's level 0, and
+at 0x800 the five faces after +X read past the texture. An 8×8 L8 cube with
+four levels (chain 0x55) wants 0x58 the same way, and 0x154 (RGBA 8×8, four
+levels) is already a multiple of 4. Chains over it keep the 0x800 grid (16×16
+RGBA8 0x554, 16×16 LA88 0x682). The level offsets inside a packed face are
+the chain's own. `mesa/tests/sgx_cubel8` checks the six faces at all five
+levels; dEQP-GLES2 `texture.size.cube.16x16_l8_mipmap` read five faces black
+at 0x800 and the wrong texels at level 1 at 0x155.
+
 **The alignment is 0x800 bytes in every format** (**capture**, 2026-11-02:
 probe cubes with full chains and NEAREST_MIPMAP_NEAREST, the DDK's texture
 buffer divided by six):
