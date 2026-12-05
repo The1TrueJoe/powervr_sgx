@@ -352,13 +352,17 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
    /* EXT_transform_feedback (sgx_xfb): the vertex program stores the
     * captured outputs (docs/GL3.md H4), at the limits Intel's ICD gave.
     * A separate buffer holds one varying: its components are each a store
-    * of its own (sgx_compile.c emit_xfb), so a matrix of 16 fits, and 16 is
-    * what the fragment program can read back through the ten sets'
-    * 40 components (docs/STATE.md "TSP word 0").  The interleaved record is
-    * one vertex's dwords, bounded by the store's 7-bit offset (128) */
+    * of its own (sgx_compile.c emit_xfb), so the width of a varying is not
+    * a record width, and the store's 7-bit dword offset (128) is nowhere
+    * near.  What a varying does cost is a row per line of the matrix, one
+    * set of the ten the fragment program reads it back from (docs/STATE.md
+    * "TSP word 0"), so a mat4[2] is 32 components and eight sets: 32 is
+    * what one varying can be, and a program whose varyings together pass
+    * the forty components fails the link with that reason.  Interleaved
+    * stays at one vertex's 64 dwords under the same offset. */
    if (sgx_xfb()) {
       caps->max_stream_output_buffers = 4;
-      caps->max_stream_output_separate_components = 16;
+      caps->max_stream_output_separate_components = 32;
       caps->max_stream_output_interleaved_components = 64;
    }
    /* GL_FRAMEBUFFER_SRGB: st hands over a linear view of the buffer when it's
