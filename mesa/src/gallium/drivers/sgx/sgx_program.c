@@ -2708,21 +2708,41 @@ lower_shadow_sample(nir_builder *b, nir_tex_instr *tex, void *data)
       b->cursor = nir_before_instr(&tex->instr);
       nir_src_rewrite(&tex->src[mi].src, nir_fsat(b, tex->src[mi].src.ssa));
    }
+   tex->backend_flags |= SGX_TEX_PCF;
+   return true;
+}
+
+/* The view's swizzle on a shadow sample's result: the compiler reads a
+ * marked sample as GL's (r, 0, 0, 1), so only a view that says anything
+ * else is expanded (X the compare, Y and Z 0, W 1).  After the taps, so the
+ * swizzle goes on their mix.  data: the shader (swz). */
+static bool
+lower_shadow_swizzle(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   const struct sgx_pipe_shader *so = data;
+   unsigned u = tex->texture_index;
+
+   const unsigned ident = PIPE_SWIZZLE_X | PIPE_SWIZZLE_Y << 3 |
+                          PIPE_SWIZZLE_Z << 6 | PIPE_SWIZZLE_W << 9;
+
+   if (!(tex->backend_flags & SGX_TEX_PCF) || u >= PIPE_MAX_SAMPLERS ||
+       !so->swz[u] || so->swz[u] == ident)
+      return false;
    b->cursor = nir_after_instr(&tex->instr);
-   unsigned sw[4] = {PIPE_SWIZZLE_X, PIPE_SWIZZLE_Y, PIPE_SWIZZLE_Z,
-                     PIPE_SWIZZLE_W};
    nir_def *v = nir_channel(b, &tex->def, 0);
-   nir_def *zero = nir_imm_floatN_t(b, 0.0f, v->bit_size);
-   nir_def *one = nir_imm_floatN_t(b, 1.0f, v->bit_size);
-   nir_def *lookup[6] = {v, zero, zero, one, zero, one};
+   /* (a vec4 constant: the backend materialises 1, 2 and 4 components, and
+    * a vec3 of immediates reaches it as one) */
+   nir_def *k = nir_imm_vec4(b, 0.0f, 0.0f, 0.0f, 1.0f);
    nir_def *r[4];
 
-   if (so->swz[u])
-      for (unsigned c = 0; c < 4; c++)
-         sw[c] = so->swz[u] >> (3 * c) & 7;
-   for (unsigned c = 0; c < 4; c++)
-      r[c] = lookup[sw[c]];
-   tex->backend_flags |= SGX_TEX_PCF;
+   /* (GL's shadow sample: the compare in X, 0 in Y and Z, 1 in W) */
+   for (unsigned c = 0; c < 4; c++) {
+      unsigned sw = so->swz[u] >> (3 * c) & 7;
+
+      r[c] = sw == PIPE_SWIZZLE_X ? v
+             : nir_channel(b, k, (sw == PIPE_SWIZZLE_W ||
+                                  sw == PIPE_SWIZZLE_1) ? 3 : 0);
+   }
    nir_def_rewrite_uses_after(&tex->def, nir_vec(b, r, 4));
    return true;
 }
@@ -2774,8 +2794,9 @@ lower_shadow_filter(nir_builder *b, nir_tex_instr *tex, void *data)
       nir_src_rewrite(&tap->src[ci].src, c);
       t[k] = &tap->def;
    }
-   nir_def *fx = nir_replicate(b, nir_channel(b, f, 0), 4);
-   nir_def *fy = nir_replicate(b, nir_channel(b, f, 1), 4);
+   unsigned n = tex->def.num_components;
+   nir_def *fx = nir_replicate(b, nir_channel(b, f, 0), n);
+   nir_def *fy = nir_replicate(b, nir_channel(b, f, 1), n);
    nir_def *r = nir_flrp(b, nir_flrp(b, t[0], t[1], fx),
                          nir_flrp(b, t[2], t[3], fx), fy);
 
@@ -4689,9 +4710,13 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (shadow) {
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_shadow_sample,
                nir_metadata_control_flow, so);
+      /* (the taps clone the marked sample; the view's swizzle then goes on
+       * their mix) */
       if (shadow_lin)
          NIR_PASS(_, nir, nir_shader_tex_pass, lower_shadow_filter,
                   nir_metadata_control_flow, &shadow_lin);
+      NIR_PASS(_, nir, nir_shader_tex_pass, lower_shadow_swizzle,
+               nir_metadata_control_flow, so);
    }
    /* (a vertex program's sizes from its own units, fill_consts) */
    NIR_PASS(_, nir, nir_shader_instructions_pass, lower_txs,

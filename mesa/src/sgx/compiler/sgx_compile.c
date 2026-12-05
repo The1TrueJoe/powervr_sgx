@@ -4617,6 +4617,22 @@ emit_texel(struct sgx_ctx *c, nir_tex_instr *tex, struct sgx_sample *s,
       }
       return;
    }
+   if (s->pcf) {
+      /* the compare's result: one F32 in the register, GL's sample being
+       * (r, 0, 0, 1) (the driver's lower_shadow_sample expands anything the
+       * view's swizzle says differently, before this) */
+      struct sgx_ref r[4] = {raw, ref(SGX_F_K, 0), ref(SGX_F_K, 0),
+                             ref(SGX_F_K, 0x3f800000)};
+
+      if (tex->def.bit_size == 16)
+         for (unsigned k = 0; k < 4; k++) {
+            r[k].h16 = k != 0;
+            if (k == 3)
+               r[k].n = 0x3c00;
+         }
+      set_refs(c, &tex->def, r, 4);
+      return;
+   }
    if (raw_unit(c, s->sampler)) {
       /* one F32 value in the register, read as the first channel alone
        * (lower_f32_texel) */
