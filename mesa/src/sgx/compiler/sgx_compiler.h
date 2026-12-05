@@ -82,6 +82,11 @@ struct sgx_compile_options {
    /* vertex shader: what the PDS leaves in PA[4 * driver_location] for each
     * attribute (enum sgx_vtx_fmt); 0, f32 x 4, is the default */
    uint8_t vtx_fmt[16];
+   /* vertex shader: add the polygon offset's constant term to the position,
+    * z += k * w, where k is the constant number here, the draw's units * r,
+    * a float (the driver's lower_poly_offset: the ISP would add the term
+    * before the divide by w).  0: none */
+   unsigned poly_offset;
    /* fragment shader: bit n set, texture unit n's texels arrive with red and
     * blue swapped (an RGBA8 view sampled as T1 0x0d):
     * byte 0 is blue, 2 red, the colour output's order. A texel that is the

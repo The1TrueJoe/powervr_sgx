@@ -1229,6 +1229,9 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
       /* gl_InstanceID (sgx_program.c lower_instance_id) */
       if (stage == MESA_SHADER_VERTEX && k->k == SGX_K_INSTANCE)
          v = (float)ctx->instance;
+      /* the polygon offset's constant term (the compiler's lower_poly_offset) */
+      if (stage == MESA_SHADER_VERTEX && k->k == SGX_K_POLYOFF)
+         v = ctx->poly_off;
       /* a 32-bit word as it is: a uniform's bits (an integer's too), or one
        * of the native-integer block's integers; the driver's other
        * constants are the float v */
@@ -2257,6 +2260,21 @@ merged_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    return true;
 }
 
+/* the depth buffer's minimum resolvable difference r, the unit every polygon
+ * offset's constant term is a multiple of (GL 2.0 §3.5.4): one unit of the
+ * ISP's signed fixed-point depth, 2^-(n-1) for an n-bit target, four of them
+ * on the 24-bit one.  Measured (g2cprobe polyw2, polyq): a term of 2^-24
+ * added to a depth of 0.5 leaves the second draw's GL_EQUAL test passing,
+ * 2^-23 moves it at a flat depth but a pixel of a sloped one still compares
+ * equal (4 is where every pixel of the triangle moves) */
+static float
+depth_unit(const struct sgx_context *ctx)
+{
+   return ctx->framebuffer.zsbuf.format == PIPE_FORMAT_Z16_UNORM
+             ? 1.0f / 32768.0f
+             : 1.0f / 2097152.0f;
+}
+
 static void
 sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
                   unsigned drawid_offset,
@@ -2284,6 +2302,8 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
    uint64_t sampled = 0;
    bool compiled, raw = false;
    bool points = info->mode == MESA_PRIM_POINTS;
+   /* the polygon offset's constant term: emulated in the vertex program */
+   bool poly_off = false;
    uint8_t vfmt[16] = {0};
    unsigned raw_bytes[16];
    struct sgx_pipe_shader *cvs = NULL; /* the vertex program's variant */
@@ -2348,16 +2368,27 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       }
    }
    build_state(ctx, &st);
+   ctx->poly_off = 0.0f;
    if (ctx->rasterizer) {
       const struct pipe_rasterizer_state *rs = &ctx->rasterizer->base;
       enum mesa_prim r = u_reduced_prim(info->mode);
+      bool on = (r == MESA_PRIM_TRIANGLES ? rs->offset_tri
+                 : r == MESA_PRIM_LINES   ? rs->offset_line
+                                          : rs->offset_point) &&
+                (rs->offset_units != 0.0f || rs->offset_scale != 0.0f);
 
-      st.depth_bias = (r == MESA_PRIM_TRIANGLES ? rs->offset_tri
-                       : r == MESA_PRIM_LINES   ? rs->offset_line
-                                                : rs->offset_point) &&
-                      (rs->offset_units != 0.0f || rs->offset_scale != 0.0f);
-      st.bias_units = st.depth_bias ? lrintf(rs->offset_units) : 0;
-      st.bias_factor = st.depth_bias ? rs->offset_scale : 0.0f;
+      st.depth_bias = on;
+      /* The ISP's constant term is units * r added to z before its divide by
+       * w, so a pixel gets units * r / w: the vertex program adds it after
+       * the divide instead, z += units * r * w (lower_poly_offset, the
+       * constant SGX_K_POLYOFF), and the ISP's units go 0.  The fixed
+       * programs (a clear, a blit) have no such constant and keep them */
+      poly_off = on && ctx->vs->kind == SGX_SHADER_COMPILED &&
+                 lrintf(rs->offset_units) != 0;
+      st.bias_units = on && !poly_off ? lrintf(rs->offset_units) : 0;
+      st.bias_factor = on ? rs->offset_scale : 0.0f;
+      if (poly_off)
+         ctx->poly_off = lrintf(rs->offset_units) * depth_unit(ctx);
    }
    if (!build_clip(ctx, &st.clip))
       SKIP("a zero-area scissor or viewport");
@@ -2446,10 +2477,12 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       if (vfs && fs->reads_pointcoord && !ctx->vs->writes_psize)
          SKIP("gl_PointCoord without a point size");
       /* (and one for the views its units are bound to, sgx_vs_for) */
-      if (vfs || raw || points || sgx_vtf()) {
-         if (raw && !(vs = sgx_vs_for(ctx, ctx->vs, vfs, vfmt, points)))
+      if (vfs || raw || points || sgx_vtf() || poly_off) {
+         if (raw && !(vs = sgx_vs_for(ctx, ctx->vs, vfs, vfmt, points,
+                                     poly_off)))
             raw = false;
-         if (!raw && !(vs = sgx_vs_for(ctx, ctx->vs, vfs, NULL, points)))
+         if (!raw && !(vs = sgx_vs_for(ctx, ctx->vs, vfs, NULL, points,
+                                      poly_off)))
             SKIP("no vertex shader variant");
       }
       if (vfs)

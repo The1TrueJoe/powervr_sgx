@@ -2656,6 +2656,38 @@ lower_noperspective(nir_shader *s, nir_variable *wv)
    return true;
 }
 
+/* The constant term of the polygon offset, added after the divide by w (GL
+ * 2.0 §3.5.4): the ISP adds units * r to z before its own divide by w, so a
+ * pixel got units * r / w — nothing at w = 1 for one unit, thousands of
+ * pixels at w = 1.5 (measured on the SGX545, g2cprobe polyw2).  The program
+ * adds units * r * w to z instead, units * r of window depth whatever the w
+ * (dEQP-GLES2 functional.polygon_offset.*_displacement_with_units).  k, the
+ * draw's units * r, is a constant the driver fills (opts.poly_offset,
+ * sgx_draw.c fill_consts); the slope-scaled term stays the ISP's. */
+static bool
+lower_poly_offset(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   unsigned k = *(const unsigned *)data;
+   nir_def *p;
+
+   if (in->intrinsic != nir_intrinsic_store_output ||
+       nir_intrinsic_io_semantics(in).location != VARYING_SLOT_POS ||
+       !(nir_intrinsic_write_mask(in) & 0x4) ||
+       in->src[0].ssa->num_components != 4)
+      return false;
+   p = in->src[0].ssa;
+   b->cursor = nir_before_instr(&in->instr);
+   nir_def *u = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0), .base = k,
+                                 .range = 1, .dest_type = nir_type_float32);
+   nir_def *z =
+      nir_fadd(b, nir_channel(b, p, 2), nir_fmul(b, u, nir_channel(b, p, 3)));
+
+   nir_src_rewrite(&in->src[0],
+                   nir_vec4(b, nir_channel(b, p, 0), nir_channel(b, p, 1), z,
+                            nir_channel(b, p, 3)));
+   return true;
+}
+
 void
 sgx_lower(struct sgx_ctx *c)
 {
@@ -2714,6 +2746,9 @@ sgx_lower(struct sgx_ctx *c)
 
    NIR_PASS(_, s, nir_lower_io, nir_var_shader_in | nir_var_shader_out,
             type_size_vec4, 0);
+   if (c->opts->poly_offset)
+      NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_poly_offset,
+               nir_metadata_control_flow, (void *)&c->opts->poly_offset);
    if (w && lower_noperspective(s, w))
       NIR_PASS(_, s, nir_lower_vars_to_ssa);
    NIR_PASS(_, s, lower_uniforms, c);
