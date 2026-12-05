@@ -1241,6 +1241,14 @@ sgx_tex_words(const struct pipe_sampler_view *view,
                        : prsc->target == PIPE_TEXTURE_CUBE || twiddled(w, h) ||
                             flat ||
                             !sgx_screen(prsc->screen)->core->npot_mip_hangs);
+   /* sRGB LINEAR at one level: the shader samples the four texels at their
+    * centres, decodes each and mixes them (lower_srgb_filter).  The TPU must
+    * return the texel at the tap, not filter around it. */
+   bool shader_filter = util_format_is_srgb(view->format) && sampler &&
+      (sampler->mag_img_filter == PIPE_TEX_FILTER_LINEAR ||
+       sampler->min_img_filter == PIPE_TEX_FILTER_LINEAR) &&
+      (sampler->min_mip_filter == PIPE_TEX_MIPFILTER_NONE ||
+       view->u.tex.first_level == view->u.tex.last_level);
 
    sgx_pack(&t[0], TEXSTATE_WORD0, t0)
    {
@@ -1256,9 +1264,11 @@ sgx_tex_words(const struct pipe_sampler_view *view,
          t0.mip_linear = mips && !chain &&
                          sampler->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
          t0.min_linear =
-            !chain && sampler->min_img_filter == PIPE_TEX_FILTER_LINEAR;
+            !chain && !shader_filter &&
+            sampler->min_img_filter == PIPE_TEX_FILTER_LINEAR;
          t0.mag_linear =
-            !chain && sampler->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
+            !chain && !shader_filter &&
+            sampler->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
       }
    }
    /* T1: a cube map's layout from a DDK capture */
