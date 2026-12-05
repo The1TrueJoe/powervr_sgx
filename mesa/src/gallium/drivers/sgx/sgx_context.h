@@ -342,6 +342,12 @@ struct sgx_pipe_shader {
     * doesn't filter the compare's result either, so the four taps are the
     * shader's (lower_shadow_filter) */
    uint32_t shadow_lin;
+   /* the units a cube map's shadow sample reads: smp's 3D compare is
+    * unmeasured (TEX.md section 15), so that program keeps the compare in the
+    * shader (lower_shadow_in_shader) and its function is part of the key:
+    * compare_func + 1, 0 the unit's state unseen.  The array is Joe's
+    * shadow-sampler compare key, kept for this one path. */
+   uint8_t compare[PIPE_MAX_SAMPLERS];
    /* fragment: the units an implicit-LOD sample reads dependently
     * (dep_lod_units, the base shader's), and of those the ones bound to a
     * mipmapped view and sampler: this variant's samples there take their

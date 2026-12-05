@@ -2677,6 +2677,52 @@ shadow_units(nir_shader *nir)
    return units;
 }
 
+/* the shader takes a cube map's shadow sample: smp's 3D compare has no
+ * measured form (TEX.md section 15 leaves the cube open), so the program keeps
+ * the compare in the shader (lower_shadow_in_shader) rather than sampling a
+ * form the hardware may not have -- and rather than leaving the sample
+ * unlowered, which the compiler refuses (base draws those cases) */
+static bool
+has_cube_shadow(nir_shader *nir)
+{
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            nir_tex_instr *tex = nir_instr_as_tex(instr);
+
+            if (tex->is_shadow && tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE)
+               return true;
+         }
+      }
+   }
+   return false;
+}
+
+/* Every shadow sample as a plain sample and a compare of its reference
+ * against the texel, the function from the sampler's state (compare_func + 1
+ * per unit).  The reference is clamped, as for a fixed-point depth: the
+ * path of a program that keeps a cube map's compare in the shader. */
+static void
+lower_shadow_in_shader(nir_shader *nir, const uint8_t *compare,
+                       const uint16_t *swz)
+{
+   enum compare_func func[PIPE_MAX_SAMPLERS];
+   nir_lower_tex_shadow_swizzle sw[PIPE_MAX_SAMPLERS];
+
+   for (unsigned u = 0; u < PIPE_MAX_SAMPLERS; u++) {
+      func[u] = compare && compare[u] ? (enum compare_func)(compare[u] - 1)
+                                      : COMPARE_FUNC_LEQUAL;
+      sw[u] = (nir_lower_tex_shadow_swizzle){PIPE_SWIZZLE_X, PIPE_SWIZZLE_Y,
+                                             PIPE_SWIZZLE_Z, PIPE_SWIZZLE_W};
+      if (swz && swz[u])
+         sw[u] = (nir_lower_tex_shadow_swizzle){
+            swz[u] & 7, swz[u] >> 3 & 7, swz[u] >> 6 & 7, swz[u] >> 9 & 7};
+   }
+   NIR_PASS(_, nir, nir_lower_tex_shadow, PIPE_MAX_SAMPLERS, func, sw, true);
+}
+
 /* A shadow sample: the compare is the sampler's (smp .pcf, TEX.md section 15:
  * the reference is the coordinate's last component, the function the state's
  * T3 b29-31, so a change of compare_func costs no program).  What is left to
@@ -4477,7 +4523,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                uint32_t not_bgra, const uint8_t *vtx_fmt, bool points,
                uint32_t depth, const uint8_t *compare, uint32_t ref_clamp,
                uint32_t shadow_lin, uint32_t dep_mip,
-                uint32_t es2_mag, bool cov, bool poly_offset)
+               uint32_t es2_mag, bool cov, bool poly_offset)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
    nir_shader *nir = nir_shader_clone(NULL, orig);
@@ -4708,15 +4754,24 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
     * lower_tex_array: a 2D array's sample is a 2D one by now, its layer in
     * the state, so its coordinate is (s, t) and the reference follows. */
    if (shadow) {
-      NIR_PASS(_, nir, nir_shader_tex_pass, lower_shadow_sample,
-               nir_metadata_control_flow, so);
-      /* (the taps clone the marked sample; the view's swizzle then goes on
-       * their mix) */
-      if (shadow_lin)
-         NIR_PASS(_, nir, nir_shader_tex_pass, lower_shadow_filter,
-                  nir_metadata_control_flow, &shadow_lin);
-      NIR_PASS(_, nir, nir_shader_tex_pass, lower_shadow_swizzle,
-               nir_metadata_control_flow, so);
+      /* (a program with a cube map's shadow sample keeps the shader's
+       * compare: smp's 3D form with a reference is unmeasured, and the
+       * compiler refuses an unlowered shadow sample, so the base's path --
+       * every shadow sample as a plain sample plus its compare -- is what
+       * draws those cases) */
+      if (has_cube_shadow(nir)) {
+         lower_shadow_in_shader(nir, compare, swz);
+      } else {
+         NIR_PASS(_, nir, nir_shader_tex_pass, lower_shadow_sample,
+                  nir_metadata_control_flow, so);
+         /* (the taps clone the marked sample; the view's swizzle then goes on
+          * their mix) */
+         if (shadow_lin)
+            NIR_PASS(_, nir, nir_shader_tex_pass, lower_shadow_filter,
+                     nir_metadata_control_flow, &shadow_lin);
+         NIR_PASS(_, nir, nir_shader_tex_pass, lower_shadow_swizzle,
+                  nir_metadata_control_flow, so);
+      }
    }
    /* (a vertex program's sizes from its own units, fill_consts) */
    NIR_PASS(_, nir, nir_shader_instructions_pass, lower_txs,
@@ -5518,7 +5573,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
            struct pipe_sampler_view *const *views,
            struct pipe_sampler_state *const *samplers, struct tex_key *k)
 {
-   bool any_swz = false, any_buf = false;
+   bool any_swz = false, any_buf = false, any_cmp = false;
    unsigned unit;
 
    memset(k, 0, sizeof(*k));
@@ -5733,6 +5788,10 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
           * F32 one's isn't), and a LINEAR sampler's four comparisons are the
           * shader's (lower_shadow_sample, lower_shadow_filter) */
          if (ss && ss->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE) {
+            /* (a cube's compare stays in the shader: Joe's compare_func + 1
+             * key is what that program compiles with) */
+            if (v->target == PIPE_TEXTURE_CUBE)
+               any_cmp = true;
             if (!util_format_is_float(v->format))
                k->ref_clamp |= 1u << unit;
             /* (the four taps of lower_shadow_filter crash Mesa, not
@@ -5787,7 +5846,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
    return k->srgb || k->srgb_filter || k->plane || any_swz || k->not_bgra ||
           k->r32x4 || k->r32x2 || k->snorm || k->wrap_rep || k->wrap_mir ||
           k->border || k->dep_mip || k->lod_ctl || k->es2_mag || k->seamless ||
-          any_buf;
+          any_buf || any_cmp;
 }
 
 static bool
@@ -5901,8 +5960,7 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    if (!compile_shader(ctx, *slot, vs->nir, fs ? fs->vary : NULL, k.srgb,
                        k.srgb_filter, k.swz, k.not_bgra, vtx_fmt, points,
                        k.depth, k.compare, k.ref_clamp, k.shadow_lin, 0,
-                       k.es2_mag, false,
-                       poly_off) ||
+                       k.es2_mag, false, poly_off) ||
        !(*slot)->prog.code) {
       FREE((*slot)->vary);
       FREE(*slot);
