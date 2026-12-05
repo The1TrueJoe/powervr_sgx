@@ -214,6 +214,9 @@ struct sgx_pipe_shader {
     * stores in another, GL_R16 as RGBA8; 0: none) (sgx_fs_for) */
    unsigned srgb;
    uint32_t srgb_filter; /* of those, the ones it filters (lower_srgb_filter) */
+   /* float-plane word chains filtered in the shader (lower_plane_filter),
+    * with the sampler's mag, min and mip filters and whether it's mipmapped */
+   uint32_t plane, plane_mag, plane_min, plane_mip, plane_mipped;
    uint16_t swz[PIPE_MAX_SAMPLERS];
    uint32_t not_bgra; /* units bound to a texture not sampled B, G, R, A
                          ordered (sgx_tex_bgra) */
