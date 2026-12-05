@@ -468,6 +468,10 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
              format == PIPE_FORMAT_R16_FLOAT ||
              format == PIPE_FORMAT_R16G16_FLOAT ||
              format == PIPE_FORMAT_R16G16B16A16_FLOAT ||
+             /* F32: the plane's word is the value itself */
+             format == PIPE_FORMAT_R32_FLOAT ||
+             format == PIPE_FORMAT_R32G32_FLOAT ||
+             format == PIPE_FORMAT_R32G32B32A32_FLOAT ||
              format == PIPE_FORMAT_R32G32B32A32_UINT ||
              format == PIPE_FORMAT_R32G32B32A32_SINT ||
              format == PIPE_FORMAT_R32G32_UINT ||
