@@ -785,6 +785,18 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
       t->t1_format = SGX_TEXSTATE_FORMAT_F32;
       t->raw = true;
       break;
+   /* 16-bit integers: a plane a channel with the value extended
+    * (sgx_tex_int16), stored as RGBA32's are */
+   case PIPE_FORMAT_R16_UINT:
+   case PIPE_FORMAT_R16_SINT:
+   case PIPE_FORMAT_R16G16_UINT:
+   case PIPE_FORMAT_R16G16_SINT:
+   case PIPE_FORMAT_R16G16B16A16_UINT:
+   case PIPE_FORMAT_R16G16B16A16_SINT:
+      t->pbe_format = 0;
+      t->t1_format = SGX_TEXSTATE_FORMAT_F32;
+      t->raw = true;
+      break;
    default:
       return false;
    }

@@ -133,6 +133,41 @@ sgx_tex_format(enum pipe_format format)
    case PIPE_FORMAT_R9G9B9E5_FLOAT:
    case PIPE_FORMAT_R10G10B10A2_UNORM:
       return 0x12;
+   /* integer words of 16 bits a channel: the value sign- or zero-extended
+    * into the 32-bit plane the sampler reads as R32 (sgx_tex_int16,
+    * sgx_tex_raw32), which is also what the PBE stores a pass a channel */
+   case PIPE_FORMAT_R16_UINT:
+   case PIPE_FORMAT_R16_SINT:
+   case PIPE_FORMAT_R16G16_UINT:
+   case PIPE_FORMAT_R16G16_SINT:
+   case PIPE_FORMAT_R16G16B16A16_UINT:
+   case PIPE_FORMAT_R16G16B16A16_SINT:
+      return 0x12;
+   default:
+      return 0;
+   }
+}
+
+/* A 16-bit integer format (I or UI, 1, 2 or 4 channels): stored one 32-bit plane
+ * a channel with the value sign- or zero-extended (sgx_tex_raw32), the way an
+ * RG32 or RGBA32 texel is.  Every value of the format fits the plane's word
+ * exactly, so a pass a channel, the parameter buffer's clear and the
+ * readback keep it as it is; a 16-bit texel the PBE packs itself (its 16-bit
+ * formats: 0x0f and 0x12 in the ICD's table) needs no code we don't have.
+ * 0 for other formats. */
+unsigned
+sgx_tex_int16(enum pipe_format format)
+{
+   switch (format) {
+   case PIPE_FORMAT_R16_UINT:
+   case PIPE_FORMAT_R16_SINT:
+      return 1;
+   case PIPE_FORMAT_R16G16_UINT:
+   case PIPE_FORMAT_R16G16_SINT:
+      return 2;
+   case PIPE_FORMAT_R16G16B16A16_UINT:
+   case PIPE_FORMAT_R16G16B16A16_SINT:
+      return 4;
    default:
       return 0;
    }
@@ -146,6 +181,11 @@ sgx_tex_format(enum pipe_format format)
 unsigned
 sgx_tex_raw32(enum pipe_format format)
 {
+   /* a 16-bit integer texel: its channel's value, extended into the word */
+   unsigned i16 = sgx_tex_int16(format);
+
+   if (i16)
+      return i16;
    switch (format) {
    case PIPE_FORMAT_R32_UINT:
    case PIPE_FORMAT_R32_SINT:
@@ -178,8 +218,10 @@ bool
 sgx_tex_f32_conv(enum pipe_format format)
 {
    unsigned n = sgx_tex_raw32(format);
-
-   return n && util_format_get_blocksize(format) != n * 4;
+   /* (a 16-bit integer's plane is widened by sgx_tex_int16's rule, not
+    * converted: util_format's unpack would take its value for a float) */
+   return n && !sgx_tex_int16(format) &&
+          util_format_get_blocksize(format) != n * 4;
 }
 
 /* float texels of a planar format, filtered in the shader when LINEAR */
@@ -671,6 +713,10 @@ encode_rect(struct sgx_resource *res, unsigned level, const uint8_t *src,
       size_t ps = sgx_tex_plane_stride(prsc);
       unsigned n = sgx_tex_raw32(prsc->format);
       bool conv = sgx_tex_f32_conv(prsc->format);
+      unsigned i16 = sgx_tex_int16(prsc->format);
+      /* a 16-bit integer: the value sign- or zero-extended in the word */
+      bool sgn = i16 && util_format_description(prsc->format)->channel[0].type ==
+                            UTIL_FORMAT_TYPE_SIGNED;
 
       for (unsigned y = y0; y < y1; y++)
          for (unsigned x = x0; x < x1; x++) {
@@ -678,6 +724,15 @@ encode_rect(struct sgx_resource *res, unsigned level, const uint8_t *src,
             size_t at = word_index(prsc, w, h, x, y) * 4;
             float f[4];
 
+            if (i16) {
+               for (unsigned c = 0; c < n; c++) {
+                  uint32_t u = t[2 * c] | (uint32_t)t[2 * c + 1] << 8;
+                  int32_t v = sgn ? (int32_t)(int16_t)u : (int32_t)u;
+
+                  memcpy(dst + c * ps + at, &v, 4);
+               }
+               continue;
+            }
             /* channel c as an F32 into plane c */
             if (conv) {
                util_format_unpack_rgba(prsc->format, f, t, 1);
@@ -1018,6 +1073,7 @@ sgx_tex_decode_box(struct sgx_resource *res, unsigned level, unsigned layer,
       size_t ps = sgx_tex_plane_stride(prsc);
       unsigned n = sgx_tex_raw32(prsc->format);
       bool conv = sgx_tex_f32_conv(prsc->format);
+      unsigned i16 = sgx_tex_int16(prsc->format);
 
       for (unsigned y = y0; y < y1; y++)
          for (unsigned x = x0; x < x1; x++) {
@@ -1025,6 +1081,17 @@ sgx_tex_decode_box(struct sgx_resource *res, unsigned level, unsigned layer,
             size_t at = word_index(prsc, w, h, x, y) * 4;
             float f[4] = {0, 0, 0, 1};
 
+            if (i16) {
+               /* the word's low 16 bits, as the format keeps them */
+               for (unsigned c = 0; c < n; c++) {
+                  int32_t v;
+
+                  memcpy(&v, src + c * ps + at, 4);
+                  t[2 * c] = (uint8_t)v;
+                  t[2 * c + 1] = (uint8_t)((uint32_t)v >> 8);
+               }
+               continue;
+            }
             for (unsigned c = 0; c < n; c++)
                memcpy(conv ? (uint8_t *)&f[c] : t + 4 * c, src + c * ps + at,
                       4);

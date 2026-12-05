@@ -467,7 +467,10 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
              format == PIPE_FORMAT_R32G32B32A32_UINT ||
              format == PIPE_FORMAT_R32G32B32A32_SINT ||
              format == PIPE_FORMAT_R32G32_UINT ||
-             format == PIPE_FORMAT_R32G32_SINT)))
+             format == PIPE_FORMAT_R32G32_SINT ||
+             /* 16-bit integers: a plane a channel with the value extended
+              * (sgx_tex_int16), as RGBA32's */
+             sgx_tex_int16(format))))
          return false;
       /* integer render targets aren't multisampled */
       if (sample_count > 1 &&
