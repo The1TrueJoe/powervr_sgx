@@ -371,6 +371,19 @@ sgx_tex_twiddled(const struct pipe_resource *prsc, unsigned w, unsigned h)
 bool
 sgx_tex_word_chain(const struct pipe_resource *prsc)
 {
+   /* A depth texture with mip levels is a chain too: the sampler walks it
+    * (T1 layout 0, format 0x12, T0's mip bits) instead of the strided rows it
+    * reads at one level, so a mip filter finds the level the LOD picks
+    * (hwt_miplod2: .pcf on a twiddled F32 chain, LOD 2.9 reads level 3, and
+    * .pcf with gradients too).  An attachment is no exception: a depth
+    * render writes its ZLS buffer, never the texture heap (the PBE has no
+    * depth format, sgx_tex_set_target); sampling first brings the stored
+    * depth into the CPU copy and re-encodes it here (zls_sync_for_map,
+    * sgx_resource_zls_for_sampling), so the chain layout survives a render. */
+   if (sgx_tex_depth(prsc->format) && prsc->target == PIPE_TEXTURE_2D &&
+       prsc->last_level > 0 &&
+       sgx_tex_twiddled(prsc, prsc->width0, prsc->height0))
+      return true;
    return sgx_tex_raw32(prsc->format) &&
           ((prsc->target == PIPE_TEXTURE_2D &&
             (sgx_tex_twiddled(prsc, prsc->width0, prsc->height0) ||
@@ -798,12 +811,25 @@ encode_rect(struct sgx_resource *res, unsigned level, int plane,
    if (x0 >= x1 || y0 >= y1)
       return;
    if (sgx_tex_depth(prsc->format)) {
-      size_t pitch = (size_t)depth_pitch(w) * 4;
+      if (sgx_tex_word_chain(prsc)) {
+         /* a chain's level: each texel at its own index (word_index) */
+         for (unsigned y = y0; y < y1; y++)
+            for (unsigned x = x0; x < x1; x++) {
+               float f;
 
-      for (unsigned y = y0; y < y1; y++)
-         util_format_unpack_z_float(
-            prsc->format, (float *)(dst + y * pitch) + x0,
-            src + y * src_stride + (size_t)x0 * cbpp, x1 - x0);
+               util_format_unpack_z_float(prsc->format, &f,
+                                          src + y * src_stride +
+                                             (size_t)x * cbpp, 1);
+               memcpy(dst + word_index(prsc, w, h, x, y) * 4, &f, 4);
+            }
+      } else {
+         size_t pitch = (size_t)depth_pitch(w) * 4;
+
+         for (unsigned y = y0; y < y1; y++)
+            util_format_unpack_z_float(
+               prsc->format, (float *)(dst + y * pitch) + x0,
+               src + y * src_stride + (size_t)x0 * cbpp, x1 - x0);
+      }
       return;
    }
    if (sgx_tex_raw32(prsc->format)) {
@@ -1314,8 +1340,14 @@ sgx_tex_words(const struct pipe_sampler_view *view,
    /* a word chain's words come back unchanged through 0x0c, never filtered
     * (sgx_tex_word_chain) */
    bool chain = sgx_tex_word_chain(prsc);
+   /* 0x0c returns a word unchanged through B, G, R, A; a depth chain keeps
+    * its own 0x12, one F32 a texel.  Joe's B/G/R/A swap (host-tiled core)
+    * still takes 0x0c on its own. */
+   bool dchain = chain && sgx_tex_depth(prsc->format);
    unsigned fmt =
-      chain || sgx_tex_rb_swap(prsc) ? 0x0c : sgx_tex_format(prsc->format);
+      (chain && !dchain) || sgx_tex_rb_swap(prsc)
+         ? 0x0c
+         : sgx_tex_format(prsc->format);
    /* A view from a later base level (GL_TEXTURE_BASE_LEVEL) of a 2D texture
     * starts at that level: the levels after it follow it as they follow
     * level 0 (TEX.md "Mipmaps"), so it reads as a texture of that size */
