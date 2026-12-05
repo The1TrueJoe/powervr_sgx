@@ -847,7 +847,13 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
          res->level0_gen++;
       return true;
    }
+   /* a renderbuffer: one 32-bit word a texel, strided.  Not a planar format:
+    * its texels live in a plane a channel, sgx_tex_plane_stride apart, and
+    * the renderbuffer is as large as its format's texel (four bytes for
+    * 10:10:10:2 or R11G11B10, which are four planes here), so a pass a
+    * channel would write past it */
    if (!res->bo.va || !res->pitch || level || layer ||
+       sgx_tex_raw32(res->base.format) > 1 ||
        util_format_get_blocksize(res->base.format) != 4)
       return false;
    t->va = res->bo.va;
