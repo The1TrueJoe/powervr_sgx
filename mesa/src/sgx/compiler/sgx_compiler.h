@@ -392,6 +392,10 @@ const struct nir_shader_compiler_options *sgx_nir_options_ht(void);
 void sgx_assign_varyings(struct nir_shader *nir, bool vertex,
                          struct sgx_varyings *out);
 
+/* A lowp/mediump integer varying is carried in one exact F32 dword; the
+ * backend converts at the output / iterated input (sgn = signed int). */
+bool sgx_int_as_float(const struct nir_shader *nir, unsigned loc, bool *sgn);
+
 /* Varyings whose sets go past the ten (or past a set's four components):
  * re-placed in their order, sharing sets
  * (sgx_varying.comp); set_comps follows. Deterministic in the list, so two

@@ -3553,6 +3553,11 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
          vtx_unpack(c, in, r, c->opts->vtx_fmt[r / 4]);
          return;
       }
+      bool isgn = false;
+      bool ifloat = c->stage == MESA_SHADER_FRAGMENT &&
+                    sgx_int_as_float(c->nir,
+                                     nir_intrinsic_io_semantics(in).location,
+                                     &isgn);
       if (r & SGX_IN_U8) {
          colour_unpack(c, in, r & ~SGX_IN_U8);
          return;
@@ -3579,6 +3584,15 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
             hr[j].h16 = 1;
          }
          set_refs(c, &in->def, hr, in->def.num_components);
+      } else if (ifloat) {
+         /* the F32 dword holds the whole number exactly: convert once,
+          * before any integer ALU reads it */
+         unsigned w = new_vreg(c, in->def.num_components);
+         for (unsigned j = 0; j < in->def.num_components; j++)
+            emit_f2i(c, vref(w, j), ref(SGX_F_PA, r + j), isgn);
+         v->kind = VAL_V;
+         v->n = w;
+         v->comp = 0;
       }
       return;
    }
@@ -3679,6 +3693,11 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
          }
          return;
       }
+      bool vsgn = false;
+      bool ifloat = c->stage == MESA_SHADER_VERTEX &&
+                    sgx_int_as_float(c->nir,
+                                     nir_intrinsic_io_semantics(in).location,
+                                     &vsgn);
       for (unsigned k = 0; k < 4; k++) {
          d[k] = ss[0][k] = ref(SGX_F_C, 48);
          int r = slot * 4 + k < ARRAY_SIZE(c->out_reg)
@@ -3695,6 +3714,13 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
             emit_pck(c, SGX_OP_PCK_F32_U16, ref(SGX_F_O, h), half16(x, true),
                      ref(SGX_F_IMM, 0), &NOF);
             continue;
+         }
+         if (ifloat) {
+            /* transform feedback above captured the original integer: only
+             * the iterated o register carries the exact F32 conversion */
+            struct sgx_ref f = vref(new_vreg(c, 1), 0);
+            emit_i2f(c, f, x, vsgn);
+            x = f;
          }
          d[k] = ref(SGX_F_O, r);
          ss[0][k] = x;

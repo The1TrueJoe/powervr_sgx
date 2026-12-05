@@ -274,10 +274,11 @@ sgx_assign_varyings(nir_shader *nir, bool vertex, struct sgx_varyings *out)
       v->comps = glsl_get_vector_elements(e);
       v->precision = var->data.precision;
       if (glsl_base_type_is_integer(glsl_get_base_type(e))) {
-         v->split = true;
-         v->rows *= 2;
-         /* (whole numbers to 65535: F32 iteration) */
-         v->precision = GLSL_PRECISION_HIGH;
+         /* highp needs both exact halves; lowp/mediump fit one F32 dword */
+         if (v->precision == GLSL_PRECISION_HIGH) {
+            v->split = true;
+            v->rows *= 2;
+         }
       }
       v->set = set;
       for (unsigned r = 0; r < v->rows; r++, set++)
@@ -2366,6 +2367,31 @@ find_varying(const struct sgx_varyings *v, const char *name)
    return NULL;
 }
 
+/* A lowp/mediump integer varying travels as one exact F32 dword.  The VS
+ * converts with emit_i2f before the o register (transform feedback captures
+ * the original integer from the NIR source), the FS with emit_f2i after pa. */
+bool
+sgx_int_as_float(const nir_shader *s, unsigned loc, bool *sgn)
+{
+   nir_variable_mode mode = s->info.stage == MESA_SHADER_VERTEX
+                               ? nir_var_shader_out
+                               : nir_var_shader_in;
+
+   nir_foreach_variable_with_modes (var, s, mode) {
+      if (var->data.location != loc)
+         continue;
+      const struct glsl_type *t = glsl_without_array(var->type);
+      enum glsl_base_type bt = glsl_get_base_type(t);
+
+      if (!glsl_base_type_is_integer(bt) ||
+          var->data.precision == GLSL_PRECISION_HIGH)
+         return false;
+      *sgn = bt == GLSL_TYPE_INT;
+      return true;
+   }
+   return false;
+}
+
 /* per component of a varying variable, the register: base[set] + the
  * varying's component in the set */
 static bool
@@ -2374,17 +2400,15 @@ map_varying(int *tab, int *hi, nir_variable *var,
 {
    bool ok = true;
    char names[8][64];
+   (void)native;
    unsigned n = var_names(var, names, 8);
    unsigned comp = var->data.location_frac;
    for (unsigned i = 0; i < n; i++) {
       const struct sgx_varying *vy = find_varying(vary, names[i]);
       if (!vy)
          continue;
-      /* a raw integer word iterated as an F32 isn't kept exact (NaNs) */
-      if (native && !vy->split &&
-          glsl_base_type_is_integer(
-             glsl_get_base_type(glsl_without_array(var->type))))
-         ok = false;
+      /* an unsplit integer is a lowp/mediump one carried in an exact F32
+       * dword, converted at the o/pa boundary by the backend */
       unsigned step = vy->split ? 2 : 1;
       for (unsigned r = 0; r < vy->rows / step; r++) {
          unsigned set = vy->set + step * r;

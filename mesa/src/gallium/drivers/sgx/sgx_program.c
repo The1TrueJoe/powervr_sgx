@@ -1395,8 +1395,11 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
    for (unsigned i = 0; i < n; i++) {
       unsigned slot = vars[i]->data.location - VARYING_SLOT_VAR0;
 
+      /* only highp needs the two exact 16-bit rows: a lowp/mediump whole
+       * number is at most 16 bits (dEQP's data) and fits one F32 dword */
       if (!glsl_base_type_is_integer(
-             glsl_get_base_type(glsl_without_array(vars[i]->type))))
+             glsl_get_base_type(glsl_without_array(vars[i]->type))) ||
+          vars[i]->data.precision == GLSL_PRECISION_HIGH)
          continue;
       for (unsigned r = 0;
            r < glsl_count_vec4_slots(vars[i]->type, false, false); r++)
@@ -1429,7 +1432,11 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
       set = sprite ? 1 : 0;
       for (unsigned s = 0; s < slot && s < 64; s++)
          set += slot_sets[s];
-      bool split = glsl_base_type_is_integer(glsl_get_base_type(t));
+      /* highp integers travel as two exact 16-bit rows; lowp/mediump ones
+       * are converted to a single F32 dword by the compiler (emit_i2f /
+       * emit_f2i) and keep their declared precision */
+      bool split = glsl_base_type_is_integer(glsl_get_base_type(t)) &&
+                   var->data.precision == GLSL_PRECISION_HIGH;
       /* a float sharing an integer's slot (another location_frac) is in the
        * slot's first set; one over several such slots would need every
        * other set, which a varying can't say */

@@ -83,12 +83,6 @@ class sgx_compile_test : public ::testing::Test {
       opts.verbose = verbose;
       sgx_assign_varyings(b.shader, b.shader->info.stage == MESA_SHADER_VERTEX,
                           &vary);
-      for (unsigned i = 0; drop_split && i < vary.n; i++) {
-         if (vary.v[i].split) {
-            vary.v[i].split = false;
-            vary.v[i].rows /= 2;
-         }
-      }
       compiled = true;
       return sgx_compile(b.shader, &opts, &vary, &out) == 0;
    }
@@ -126,7 +120,6 @@ class sgx_compile_test : public ::testing::Test {
    bool pds_alone = false;
    bool f16_samples = false;
    bool split_phases = false;
-   bool drop_split = false; /* a layout that doesn't split integer varyings */
    bool dep_f16 = false;
    uint32_t tex_f32 = 0;
    uint32_t tex_r32x4 = 0, tex_r32x2 = 0;
@@ -2151,7 +2144,11 @@ TEST_F(sgx_compile_test, vertex_int_alu)
    EXPECT_TRUE(has(", #31 ")) << disasm();
    /* 0x0ff00000 as a rotated 16-bit immediate */
    EXPECT_TRUE(has("rot=")) << disasm();
-   EXPECT_FALSE(has("fmad")) << disasm();
+   /* the lowp/mediump varying now travels as one exact F32 dword: its i2f
+    * conversion uses fmad to put the two 16-bit halves back together, while
+    * the integer ALU above stays in the integer units */
+   EXPECT_TRUE(has("pck.f32.s16")) << disasm();
+   EXPECT_TRUE(has("pck.f32.u16")) << disasm();
 }
 
 /* bitfield_reverse (GLSL's bitfieldReverse, or nir_opt_algebraic's match of
@@ -2596,21 +2593,27 @@ TEST_F(sgx_compile_test, int_varying_constant_halves)
    EXPECT_TRUE(lo && hi) << disasm();
 }
 
-/* an integer varying in a layout without split: an error, not a raw word
- * iterated as an F32 */
-TEST_F(sgx_compile_test, int_varying_unsplit_fails)
+/* a lowp/mediump integer is now a single exact F32 dword, so a layout that
+ * doesn't split integer varyings compiles instead of failing */
+TEST_F(sgx_compile_test, int_varying_unsplit_is_f32)
 {
    native = true;
-   drop_split = true;
    int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
       return nir_imul(b, x, y);
    });
-   ASSERT_FALSE(compile());
-   EXPECT_NE(std::string(out.log ? out.log : "").find("not split"),
-             std::string::npos);
+   struct sgx_varyings vv;
+   sgx_assign_varyings(b.shader, true, &vv);
+   ASSERT_EQ(vv.n, 1u);
+   EXPECT_FALSE(vv.v[0].split);
+   EXPECT_EQ(vv.v[0].rows, 1u);
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   /* the integer is converted to an exact float on the way out */
+   EXPECT_TRUE(has("pck.f32.s16")) << disasm();
+   EXPECT_TRUE(has("pck.f32.u16")) << disasm();
 }
 
-/* integer varyings as two exact 16-bit halves: two sets per row, written
+/* highp integers as two exact 16-bit halves: two sets per row, written
  * with pck.f32.u16, joined with pck.u16.f32 */
 TEST_F(sgx_compile_test, int_varying_as_halves)
 {
@@ -2618,6 +2621,9 @@ TEST_F(sgx_compile_test, int_varying_as_halves)
    int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
       return nir_imul(b, x, y);
    });
+   nir_foreach_shader_out_variable (v, b.shader)
+      if (v->data.location == VARYING_SLOT_VAR0)
+         v->data.precision = GLSL_PRECISION_HIGH;
    struct sgx_varyings vv;
    sgx_assign_varyings(b.shader, true, &vv);
    ASSERT_EQ(vv.n, 1u);
@@ -2637,6 +2643,7 @@ TEST_F(sgx_compile_test, int_varying_as_halves)
    nir_variable *in =
       var(nir_var_shader_in, glsl_ivec4_type(), "r", VARYING_SLOT_VAR0);
    in->data.interpolation = INTERP_MODE_FLAT;
+   in->data.precision = GLSL_PRECISION_HIGH;
    nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
                            FRAG_RESULT_COLOR);
    nir_store_var(&b, col,
