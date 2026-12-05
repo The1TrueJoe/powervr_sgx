@@ -325,11 +325,17 @@ sgx_tex_twiddled(const struct pipe_resource *prsc, unsigned w, unsigned h)
    if ((prsc->bind & PIPE_BIND_RENDER_TARGET) &&
        sgx_screen(prsc->screen)->core->host_tiled)
       return false;
-   /* (a 2D array's layers are rendered into as 2D textures) */
+   /* (a 2D array's layers are rendered into as 2D textures).  A planar (word)
+    * format keeps the twiddled chain: its levels are a chain a plane
+    * (sgx_tex_word_chain) and the linear rows below are only a base level, so
+    * a renderable half-float texture with mipmaps would lose every level but
+    * the first.  A render into such a small planar target can land scrambled
+    * (the PBE's tiles are 16 high) and is left as the gap it is. */
    return !((prsc->target == PIPE_TEXTURE_2D ||
              prsc->target == PIPE_TEXTURE_2D_ARRAY) &&
             (prsc->bind & PIPE_BIND_RENDER_TARGET) && prsc->height0 > 1 &&
-            MIN2(prsc->width0, prsc->height0) < TILE);
+            MIN2(prsc->width0, prsc->height0) < TILE &&
+            !sgx_tex_raw32(prsc->format));
 }
 
 #define twiddled(w, h) sgx_tex_twiddled(prsc, w, h)
