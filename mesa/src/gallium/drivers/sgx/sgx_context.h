@@ -98,6 +98,17 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
  * 3u's width) */
 #define SGX_K_TBO          2368
 
+/* the sample coverage emulation's floats (sgx_program.c lower_coverage): the
+ * draw's sample mask, a float a bit of the emulated 2x2 lattice
+ * (GL_SAMPLE_COVERAGE), and 1 when the fragment's alpha is to coverage
+ * (GL_SAMPLE_ALPHA_TO_COVERAGE) (sgx_draw.c fill_consts) */
+#define SGX_K_COVERAGE     2000
+
+static_assert(SGX_MAX_VS_CONST_DWORDS <= SGX_K_COVERAGE,
+              "the coverage constants are past every uniform");
+static_assert(SGX_K_COVERAGE + 5 <= SGX_K_TEXSIZE,
+              "and before the texture sizes");
+
 static_assert(SGX_MAX_VS_CONST_DWORDS <= SGX_K_TEXSIZE,
               "the driver's constants are past every uniform");
 static_assert(SGX_MAX_FS_CONST_DWORDS <= SGX_K_TEXSIZE,
@@ -236,6 +247,10 @@ struct sgx_pipe_shader {
    uint8_t rt_srgb;
    /* for lines: without its discards (drop_discards) */
    bool no_discard;
+   /* fragment: with the sample coverage emulation's discard (lower_coverage,
+    * SGX_K_COVERAGE): GL_SAMPLE_COVERAGE or GL_SAMPLE_ALPHA_TO_COVERAGE on a
+    * 4x target */
+   bool cov;
    bool reads_tile;
    struct pipe_rt_blend_state rt_blend; /* colormask 0: the epilogue's */
    float rt_blend_color[4];             /* 0 unless a factor reads it */
@@ -377,6 +392,10 @@ struct sgx_context {
    unsigned rt_index;
    /* one past the highest view bound to the fragment and vertex stages */
    unsigned n_views, n_vs_views;
+   /* GL_SAMPLE_COVERAGE's mask (sgx_set_sample_mask), and whether this draw's
+    * fragment program emulates the coverage (sgx_draw_vbo, lower_coverage) */
+   unsigned sample_mask;
+   bool cov_need;
 
    struct pipe_framebuffer_state framebuffer;
    struct pipe_viewport_state viewport;

@@ -446,6 +446,14 @@ sgx_set_stencil_ref(struct pipe_context *pctx,
 static void
 sgx_set_sample_mask(struct pipe_context *pctx, unsigned sample_mask)
 {
+   struct sgx_context *ctx = sgx_context(pctx);
+
+   /* the masks st makes from GL_SAMPLE_COVERAGE (and GL_SAMPLE_MASK): the
+    * fragment program emulates the coverage (lower_coverage) */
+   if (ctx->sample_mask != sample_mask) {
+      ctx->sample_mask = sample_mask;
+      ctx->fs_gen++;
+   }
 }
 
 static void

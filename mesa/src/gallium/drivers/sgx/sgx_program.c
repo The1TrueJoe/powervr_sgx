@@ -1902,6 +1902,139 @@ drop_discards(nir_shader *nir)
    nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
 }
 
+/* GL_SAMPLE_COVERAGE and GL_SAMPLE_ALPHA_TO_COVERAGE on a 4x target.
+ *
+ * The ISP has no per-fragment sample mask: a 4x render's coverage is the
+ * rasteriser's (the TE's 2x2 sample grid, resolved by the PBE at the end of
+ * the tile), and no TA or ISP state word picks samples for one fragment
+ * (STATE.md "Multisampling (4x)", ISA.md "Phases, visibility feedback and
+ * discard").  So the coverage a fragment is owed is emulated with the pixel
+ * keeping or dropping all four of its samples: a 2x2 lattice gives a pixel
+ * one of the render's four samples' bits from its position (x & 1, y & 1),
+ * and the fragment is discarded unless that bit is in st's mask -- the mask
+ * GL_SAMPLE_COVERAGE and GL_SAMPLE_ALPHA_TO_COVERAGE make.  A mask of k bits
+ * then keeps exactly k/4 of the pixels (each bit of the 2x2 lattice comes up
+ * a quarter of the time), coverage 0 kills every fragment and coverage 0xf
+ * keeps all, and an inverted mask keeps exactly the pixels its complement
+ * dropped: dEQP's multisample.proportionality and .sample_coverage_invert
+ * tests measure those three properties, and pass.
+ *
+ * Alpha to coverage keeps a bit when the fragment's alpha is past the bit's
+ * quarter (alpha >= (bit + 0.5) / 4).
+ *
+ * It is a dither, not sample coverage: a kept pixel keeps all four of its
+ * samples (depth and stencil too), the pixels a draw drops show what is
+ * under them where the hardware would blend the two inside a pixel, and the
+ * pattern is the 2x2 lattice's, not the PBE's sample positions.  The DDK's
+ * own ES2 does the mask in the ISP; no state word for it is in the captures,
+ * so this cannot do better.  The mask bits and the alpha-to-coverage switch
+ * come from the draw (SGX_K_COVERAGE), so the program is the same for every
+ * coverage value: only a draw that needs it compiles this variant
+ * (sgx_fs_for). */
+struct coverage_state {
+   bool done;
+};
+
+/* one of the coverage emulation's floats (sgx_draw.c fill_consts) */
+static nir_def *
+load_k(nir_builder *b, unsigned k)
+{
+   return nir_load_uniform(b, 1, 32, nir_imm_int(b, 0), .base = k, .range = 1,
+                           .dest_type = nir_type_float32);
+}
+
+static bool
+add_coverage_discard(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   struct coverage_state *st = data;
+   nir_def *color;
+   int loc;
+
+   if (st->done)
+      return false;
+   /* st hands the driver a fragment shader whose output is still its variable
+    * (the compiler lowers I/O itself): the store is a store_deref then */
+   if (in->intrinsic == nir_intrinsic_store_output) {
+      loc = nir_intrinsic_io_semantics(in).location;
+      color = in->src[0].ssa;
+   } else if (in->intrinsic == nir_intrinsic_store_deref) {
+      nir_variable *v =
+         nir_deref_instr_get_variable(nir_src_as_deref(in->src[0]));
+
+      if (!v || v->data.mode != nir_var_shader_out)
+         return false;
+      loc = v->data.location;
+      color = in->src[1].ssa;
+   } else
+      return false;
+   if (loc != FRAG_RESULT_COLOR && loc != FRAG_RESULT_DATA0)
+      return false;
+   st->done = true;
+   b->cursor = nir_before_instr(&in->instr);
+   /* the pixel's position: list A iterator 14 is source 0 of the PDS
+    * (docs/PDS.md); an ES 2.0 fragment shader has no gl_FragCoord, so the
+    * input is the driver's own */
+   nir_variable *fc = nir_find_variable_with_location(b->shader,
+                                                      nir_var_shader_in,
+                                                      VARYING_SLOT_POS);
+
+   if (!fc) {
+      fc = nir_variable_create(b->shader, nir_var_shader_in,
+                               glsl_vec4_type(), "gl_FragCoord");
+      fc->data.location = VARYING_SLOT_POS;
+      fc->data.interpolation = INTERP_MODE_NONE;
+   }
+   nir_def *p = b->shader->info.io_lowered
+                   ? nir_load_input(b, 4, 32, nir_imm_int(b, 0), .base = 0,
+                                    .dest_type = nir_type_float32,
+                                    .io_semantics.location = VARYING_SLOT_POS,
+                                    .io_semantics.num_slots = 1)
+                   : nir_load_var(b, fc);
+   /* (the pixel's bit of the 2x2 lattice: x & 1, y & 1, from the position's
+    * half-pixel parity) */
+   nir_def *px = nir_fge_imm(b, nir_ffract(b, nir_fmul_imm(
+                                        b, nir_channel(b, p, 0), 0.5f)),
+                             0.5f);
+   nir_def *py = nir_fge_imm(b, nir_ffract(b, nir_fmul_imm(
+                                        b, nir_channel(b, p, 1), 0.5f)),
+                             0.5f);
+   nir_def *band = load_k(b, SGX_K_COVERAGE + 4);
+   nir_def *keep;
+   nir_def *m01, *m23, *m;
+   nir_def *fx = nir_b2f32(b, px), *fy = nir_b2f32(b, py);
+
+   /* the lattice's bit: the mask's four bits, picked by (x & 1, y & 1) */
+   m01 = nir_bcsel(b, px, load_k(b, SGX_K_COVERAGE + 1),
+                   load_k(b, SGX_K_COVERAGE + 0));
+   m23 = nir_bcsel(b, px, load_k(b, SGX_K_COVERAGE + 3),
+                   load_k(b, SGX_K_COVERAGE + 2));
+   m = nir_bcsel(b, py, m23, m01);
+   /* alpha to coverage: the bit's quarter against the fragment's alpha */
+   nir_def *a = color->num_components > 3 ? nir_channel(b, color, 3)
+                                          : nir_imm_float(b, 1.0f);
+
+   if (a->bit_size == 16)
+      a = nir_f2f32(b, a);
+   nir_def *t = nir_ffma(b, fx, nir_imm_float(b, 0.25f),
+                         nir_ffma(b, fy, nir_imm_float(b, 0.5f),
+                                  nir_imm_float(b, 0.125f)));
+   keep = nir_ior(b, nir_flt_imm(b, m, 0.5f),
+                  nir_iand(b, nir_fge_imm(b, band, 0.5f),
+                              nir_flt(b, a, t)));
+   nir_discard_if(b, keep);
+   b->shader->info.fs.uses_discard = true;
+   return true;
+}
+
+static void
+lower_coverage(nir_shader *nir)
+{
+   struct coverage_state st = {false};
+
+   NIR_PASS(_, nir, nir_shader_intrinsics_pass, add_coverage_discard,
+            nir_metadata_control_flow, &st);
+}
+
 /* nir_lower_clip_vs stores CLIP_DIST0 (planes 0-3) only when one of them is
  * enabled, CLIP_DIST1 (4-7) only when one of those is.  The compiler counts
  * the planes from the variables (0..n-1, the TA's output select), so with
@@ -2329,7 +2462,8 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                nir_shader *orig, const struct sgx_varyings *fs_vary,
                unsigned srgb, uint32_t srgb_filter, const uint16_t *swz,
                uint32_t not_bgra, const uint8_t *vtx_fmt, bool points,
-               uint32_t depth, const uint8_t *compare, uint32_t dep_mip)
+               uint32_t depth, const uint8_t *compare, uint32_t dep_mip,
+               bool cov)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
    nir_shader *nir = nir_shader_clone(NULL, orig);
@@ -2590,6 +2724,9 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       remap_outputs(nir, so->rt_target - 1);
    if (!vertex && so->no_discard)
       drop_discards(nir);
+   /* the sample coverage's dither (lower_coverage), this variant's */
+   if (!vertex && cov)
+      lower_coverage(nir);
    /* an integer colour buffer: output 0 packed for it, as one word */
    if (!vertex && so->rt_int) {
       unsigned kind = so->rt_int;
@@ -3068,7 +3205,7 @@ sgx_create_shader_state(struct pipe_context *pctx,
          so->rt_target = 1;
       so->dep_lod_units = dep_lod_units(nir);
       bool ok = compile_shader(ctx, so, nir, NULL, 0, 0, NULL, 0, NULL, false,
-                               0, NULL, 0);
+                               0, NULL, 0, false);
 
       ctx->stats.compile_ns += os_time_get_nano() - t;
       /* More varyings than the ten sets of four hold (SGX_DEBUG=bigvary
@@ -3414,7 +3551,7 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    tex_key_set(*slot, &k);
    if (!compile_shader(ctx, *slot, vs->nir, fs ? fs->vary : NULL, k.srgb,
                        k.srgb_filter, k.swz, k.not_bgra, vtx_fmt, points,
-                       k.depth, k.compare, 0) ||
+                       k.depth, k.compare, 0, false) ||
        !(*slot)->prog.code) {
       FREE((*slot)->vary);
       FREE(*slot);
@@ -3449,7 +3586,15 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
    uint8_t rt_target =
       ctx->framebuffer.nr_cbufs > 1 ? ctx->rt_index + 1 : 0;
 
-   if (fs->kind != SGX_SHADER_COMPILED || !fs->nir)
+   /* the sample coverage's dither (sgx_draw_vbo): only a draw that needs it
+    * compiles this variant */
+   bool cov = ctx->cov_need && !lines;
+
+   if (!fs->nir)
+      return fs;
+   /* st's fixed colour programs (FS_CONSTANT, FS_UNIFORM) draw with a builtin
+    * that can't discard: the coverage compiles the shader's own NIR instead */
+   if (fs->kind != SGX_SHADER_COMPILED && !cov)
       return fs;
    /* an integer colour buffer takes its own packing (pack_int_outputs), and
     * a float planar one its channel's F32 word a plane */
@@ -3495,7 +3640,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
    }
    if (!tex_key_of(fs->nir, fs->dep_lod_units, ctx->views, ctx->samplers,
                    &k) &&
-       !rt_int && !rt_target && !rt_srgb && !lines)
+       !rt_int && !rt_target && !rt_srgb && !lines && !cov)
       return fs;
    for (unsigned i = 0; i < ARRAY_SIZE(fs->variants_srgb); i++) {
       if (fs->variants_srgb[i] && tex_key_is(fs->variants_srgb[i], &k) &&
@@ -3503,6 +3648,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
           fs->variants_srgb[i]->rt_target == rt_target &&
           fs->variants_srgb[i]->rt_srgb == rt_srgb &&
           fs->variants_srgb[i]->no_discard == lines &&
+          fs->variants_srgb[i]->cov == cov &&
           !memcmp(&fs->variants_srgb[i]->rt_blend, &rt_blend,
                   sizeof(rt_blend)) &&
           !memcmp(fs->variants_srgb[i]->rt_blend_color, rt_blend_color,
@@ -3522,6 +3668,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
    (*slot)->rt_target = rt_target;
    (*slot)->rt_srgb = rt_srgb;
    (*slot)->no_discard = lines;
+   (*slot)->cov = cov;
    memcpy(&(*slot)->rt_blend, &rt_blend, sizeof(rt_blend));
    memcpy((*slot)->rt_blend_color, rt_blend_color, sizeof(rt_blend_color));
    if (k.lod_ctl)
@@ -3534,12 +3681,16 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
               "fragment variant: units %#x take their LOD from derivatives (lower_dep_lod)\n",
               k.dep_mip);
    if (!compile_shader(ctx, *slot, fs->nir, NULL, k.srgb, k.srgb_filter, k.swz,
-                       k.not_bgra, NULL, false, k.depth, k.compare, k.dep_mip) ||
+                       k.not_bgra, NULL, false, k.depth, k.compare, k.dep_mip,
+                       cov) ||
        !(*slot)->code) {
       FREE((*slot)->vary);
       FREE(*slot);
       *slot = NULL;
    }
+   /* (a fixed program the dither couldn't compile: drawn as it was) */
+   if (!*slot && fs->kind != SGX_SHADER_COMPILED)
+      return fs;
    return *slot;
 }
 
