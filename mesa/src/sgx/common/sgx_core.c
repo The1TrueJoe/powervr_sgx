@@ -37,7 +37,12 @@ static const struct sgx_core sgx_cores[] = {
       .rt_max_width = 2048,
       .rt_max_height = 2048,
       .rt_max_samples = 1,
-      .line_width_max = 16,
+      /* ISPB b8-15 is width * 16 truncated at 0xff (docs/STATE.md, "Lines and
+       * points"), so 15.9375 is the largest width the field takes and a
+       * 15.9375-wide line rasterizes 15 pixels across (mesa/tests/
+       * sgx_linewidth: width 16 -> 15 columns, 15 -> 15): the range stops at
+       * the widest one that comes out as it says */
+      .line_width_max = 15,
       .point_size_max = 511,
 
       .vertex_task_dwords = 128,
