@@ -3247,7 +3247,15 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod,
       }
       unsigned plane = sgx_tex_plane_format(v->texture);
 
-      if (!sgx_tex_bgra(v->format) || plane)
+      /* T1 0x05 hands the compiler's unpack B, G, R, A: the shader's even
+       * channels must be swapped for a layered 565 sample (a 2D one is
+       * already correct).  Clearing not_bgra sets the compiler's tex_bgra
+       * bit, whose TEXEL_LANE maps lanes 0 and 2 to each other. */
+      bool bgr565_layered = v->format == PIPE_FORMAT_B5G6R5_UNORM &&
+                            (v->texture->target == PIPE_TEXTURE_2D_ARRAY ||
+                             v->texture->target == PIPE_TEXTURE_3D);
+
+      if ((!sgx_tex_bgra(v->format) && !bgr565_layered) || plane)
          k->not_bgra |= 1u << unit;
       if (sgx_tex_snorm(v->format))
          k->snorm |= 1u << unit;
