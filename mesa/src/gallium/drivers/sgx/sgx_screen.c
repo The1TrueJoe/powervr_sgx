@@ -497,6 +497,11 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
           !((sgx_drv_debug & SGX_DEBUG_GLSL130) &&
             (format == PIPE_FORMAT_R8G8B8A8_SRGB ||
              format == PIPE_FORMAT_B8G8R8A8_SRGB ||
+             /* stored as RGBA8 with R (and G) written alone, as their
+              * linear twin is (sgx_resource_target), the program encoding
+              * them (lower_srgb_output) */
+             format == PIPE_FORMAT_R8_SRGB ||
+             format == PIPE_FORMAT_R8G8_SRGB ||
              /* F32 planes, as RGBA32 (EXT_packed_float wants it rendered;
               * sampled back converted, sgx_tex_f32_conv) */
              format == PIPE_FORMAT_R11G11B10_FLOAT ||
