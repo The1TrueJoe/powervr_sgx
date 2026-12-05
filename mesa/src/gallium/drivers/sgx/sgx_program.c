@@ -5735,8 +5735,10 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
          if (ss && ss->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE) {
             if (!util_format_is_float(v->format))
                k->ref_clamp |= 1u << unit;
-            if (ss->mag_img_filter == PIPE_TEX_FILTER_LINEAR ||
-                ss->min_img_filter == PIPE_TEX_FILTER_LINEAR)
+            /* (the four taps of lower_shadow_filter crash Mesa, not
+             * measured yet: off until they don't) */
+            if (0 && (ss->mag_img_filter == PIPE_TEX_FILTER_LINEAR ||
+                      ss->min_img_filter == PIPE_TEX_FILTER_LINEAR))
                k->shadow_lin |= 1u << unit;
          }
       }
