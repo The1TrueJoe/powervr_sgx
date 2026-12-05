@@ -2679,12 +2679,27 @@ lower_poly_offset(nir_builder *b, nir_intrinsic_instr *in, void *data)
    b->cursor = nir_before_instr(&in->instr);
    nir_def *u = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0), .base = k,
                                  .range = 1, .dest_type = nir_type_float32);
-   nir_def *z =
-      nir_fadd(b, nir_channel(b, p, 2), nir_fmul(b, u, nir_channel(b, p, 3)));
+   nir_def *w = nir_channel(b, p, 3);
+   nir_def *z0 = nir_channel(b, p, 2);
+   nir_def *z = nir_fadd(b, z0, nir_fmul(b, u, w));
+
+   /* The offset's result is clamped to the depth range (GL 2.0 §3.5.4, after
+    * the offset the depth is clamped to [0, 1]): in clip space that is the
+    * clip volume's z, [-w, w].  Without it a primitive on the near or far
+    * plane, offset to z = w + units*r*w, leaves the clip volume and the TA
+    * throws the whole primitive away, where GL clamps the fragment's depth
+    * and draws it (dEQP polygon_offset.*_result_depth_clamp: a quad on the
+    * far plane, 40000 px with no offset, 0 with 8 units before this).  A
+    * vertex already outside keeps its z: GL clips such a primitive before
+    * the offset, and the clamp must not drag it back into the volume. */
+   nir_def *inside = nir_fge(b, w, nir_fabs(b, z0));
+   nir_def *clamped = nir_fmin(b, nir_fmax(b, z, nir_fneg(b, w)), w);
+
+   z = nir_bcsel(b, inside, clamped, z);
 
    nir_src_rewrite(&in->src[0],
                    nir_vec4(b, nir_channel(b, p, 0), nir_channel(b, p, 1), z,
-                            nir_channel(b, p, 3)));
+                            w));
    return true;
 }
 
