@@ -1821,9 +1821,16 @@ sgxws_clear(struct sgxws_ctx *c, const float rgba[4], float depth,
    uint32_t blk[13], n = 0;
    int e;
 
-   /* a render that loads its depth (ZLS) doesn't start at 1.0 */
-   bool zwrite =
-      write_depth && (depth != 1.0f || c->draws || c->target.zls_load);
+   /* A render that loads its depth (ZLS) doesn't start at 1.0, and one that
+    * has a ZLS buffer to store into must leave that buffer holding this
+    * depth: the render starts at 1.0 and a later render at this size loads
+    * the buffer, so a 1.0 clear that wrote nothing left it with whatever
+    * the buffer had (dEQP's fbo.render.shared_colorbuffer.*_
+    * depth_component16: fbo B's depth is cleared before its first render,
+    * and the quadrant drawn later at z = 0.5 took the garbage).  Without a
+    * ZLS buffer there is nothing to keep. */
+   bool zwrite = write_depth && (depth != 1.0f || c->draws ||
+                                 c->target.zls_load || c->target.zls_va);
 
    /* nothing to write: no colour, and the depth a fresh render starts with */
    if (!(wmask & 0xf) && !zwrite && stencil < 0)
