@@ -1990,8 +1990,139 @@ TEST_F(sgx_compile_test, fragment_shadow_sample_is_pcf)
    EXPECT_NE(std::string(text).find("smp.2d.pcf"), std::string::npos) << text;
 }
 
-/* a volume sample is smp's 3D dimension, as a cube map's is: from the PDS
- * (a whole vec3 varying) and dependent */
+/* A shadow sample as the driver hands it over (sgx_program.c
+ * lower_shadow_sample after lower_tex_array): marked SGX_TEX_PCF, its
+ * coordinate a whole varying the PDS could sample from, and its reference a
+ * uniform clamped as a fixed-point depth's is (dEQP's u_ref).  The PDS has
+ * no .pcf, so the varying's plain iteration has to stay for the program's
+ * smp to read: dropping it as a sample-only set (drop_sample_only_iters,
+ * pds_samples_alone as the driver sets it) left the coordinate with no
+ * register ("use of a value with no register").  array: the 2D array form,
+ * (s, t) of a vec3 varying and the layer's state in a texture_handle.
+ * split: an alpha test on the compare, so the program is cut in two phases
+ * and both read the sample. */
+class sgx_shadow_test : public sgx_compile_test {
+ protected:
+   void run(bool array, bool split)
+   {
+      native = true;
+      pds_alone = true;
+      split_phases = split;
+      tex_f32 = 1u << 0;
+      start(MESA_SHADER_FRAGMENT);
+      nir_variable *uv = var(nir_var_shader_in, glsl_vec_type(array ? 3 : 2),
+                             "uv", VARYING_SLOT_VAR0);
+      nir_variable *ref = var(nir_var_uniform, glsl_float_type(), "u_ref", -1);
+      nir_variable *smp =
+         var(nir_var_uniform,
+             glsl_sampler_type(GLSL_SAMPLER_DIM_2D, true, false, GLSL_TYPE_FLOAT),
+             "t", -1);
+      nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
+                              "gl_FragColor", FRAG_RESULT_COLOR);
+      nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+      nir_def *c = nir_load_var(&b, uv);
+      nir_def *state = NULL;
+      if (array) {
+         /* (the unit's words, T2 moved on to the layer: array_state; built
+          * before the sample, as lower_tex_array does) */
+         nir_variable *st =
+            var(nir_var_uniform, glsl_ivec4_type(), "u_state", -1);
+         nir_def *w = nir_load_var(&b, st);
+         state = nir_vec4(&b, nir_channel(&b, w, 0), nir_channel(&b, w, 1),
+                          nir_iadd_imm(&b, nir_channel(&b, w, 2), 4096),
+                          nir_channel(&b, w, 3));
+      }
+      struct nir_tex_builder tb = {};
+      tb.coord = array ? nir_trim_vector(&b, c, 2) : c;
+      tb.comparator = nir_fsat(&b, nir_load_var(&b, ref));
+      tb.texture_deref = sd;
+      tb.sampler_deref = sd;
+      tb.dim = GLSL_SAMPLER_DIM_2D;
+      tb.dest_type = nir_type_float32;
+      nir_def *r = nir_build_tex_struct(&b, nir_texop_tex, tb);
+      nir_tex_instr *tex = nir_instr_as_tex(nir_def_instr(r));
+      tex->backend_flags |= SGX_TEX_PCF;
+      if (array)
+         nir_tex_instr_add_src(tex, nir_tex_src_texture_handle, state);
+      nir_def *x = nir_channel(&b, r, 0);
+      if (split)
+         nir_discard_if(&b, nir_flt_imm(&b, x, 0.5));
+      nir_def *k = nir_imm_vec3(&b, 0.0f, 0.0f, 1.0f);
+      nir_store_var(&b, col,
+                    nir_vec4(&b, x, nir_channel(&b, k, 0),
+                             nir_channel(&b, k, 1), nir_channel(&b, k, 2)),
+                    0xf);
+
+      ASSERT_TRUE(compile()) << out.log;
+      expect_decodes();
+      /* one sample, or one a phase */
+      ASSERT_EQ(out.n_samples, split ? 2u : 1u) << out.log;
+      if (split)
+         EXPECT_GT(out.n_code1, 0u);
+      for (unsigned i = 0; i < out.n_samples; i++) {
+         EXPECT_TRUE(out.samples[i].dependent);
+         EXPECT_EQ(out.samples[i].state_in_r, array);
+         char text[256];
+         ASSERT_TRUE(
+            sgx_disasm_one(out.samples[i].smp, NULL, text, sizeof(text)));
+         EXPECT_NE(std::string(text).find("smp.2d.pcf"), std::string::npos)
+            << text;
+      }
+   }
+};
+
+TEST_F(sgx_shadow_test, fragment_shadow_2d_clamped_is_pcf) { run(false, false); }
+TEST_F(sgx_shadow_test, fragment_shadow_2d_split_is_pcf) { run(false, true); }
+TEST_F(sgx_shadow_test, fragment_shadow_2d_array_clamped_is_pcf) { run(true, false); }
+TEST_F(sgx_shadow_test, fragment_shadow_2d_array_split_is_pcf) { run(true, true); }
+
+/* a projected shadow sample (shadow2DProj) of a vec4 varying: the compare
+ * is the program's, so find_projected leaves its coordinate's swizzles in
+ * the program for it to read */
+TEST_F(sgx_compile_test, fragment_shadow_projected_is_pcf)
+{
+   pds_alone = true;
+   tex_f32 = 1u << 0;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec4_type(), "v", VARYING_SLOT_VAR0);
+   nir_variable *smp =
+      var(nir_var_uniform,
+          glsl_sampler_type(GLSL_SAMPLER_DIM_2D, true, false, GLSL_TYPE_FLOAT),
+          "t", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_def *v = nir_load_var(&b, in);
+   nir_def *q = nir_channel(&b, v, 3);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   struct nir_tex_builder tb = {};
+   tb.coord = nir_trim_vector(&b, v, 2);
+   tb.comparator = nir_channel(&b, v, 2);
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = GLSL_SAMPLER_DIM_2D;
+   tb.dest_type = nir_type_float32;
+   nir_def *r = nir_build_tex_struct(&b, nir_texop_tex, tb);
+   nir_tex_instr *tex = nir_instr_as_tex(nir_def_instr(r));
+   tex->backend_flags |= SGX_TEX_PCF;
+   nir_tex_instr_add_src(tex, nir_tex_src_projector, q);
+   nir_store_var(&b, col, r, 0xf);
+
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   ASSERT_EQ(out.n_samples, 1u);
+   EXPECT_TRUE(out.samples[0].dependent);
+   char text[256];
+   sgx_disasm_one(out.samples[0].smp, NULL, text, sizeof(text));
+   EXPECT_NE(std::string(text).find("smp.2d.pcf"), std::string::npos) << text;
+}
+
+/* a volume sample is smp's 3D dimension: always a dependent smp, whether the
+ * coordinate is a whole varying or not.  The PDS's sample block is 2-D
+ * (0x200) or projected (0x400) only (ISA.md, "PDS DOUTI"), so with the
+ * coordinate in an iteration it read the first two components as a 2-D
+ * coordinate: the 3D samples the PDS took are the ones dEQP-GLES3's
+ * texture.sampler3d_* failed on. */
 TEST_F(sgx_compile_test, fragment_volume_sample_is_3d)
 {
    for (unsigned dep = 0; dep < 2; dep++) {

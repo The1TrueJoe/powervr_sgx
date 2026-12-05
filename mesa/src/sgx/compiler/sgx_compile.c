@@ -3927,8 +3927,13 @@ sample_only_load(struct sgx_ctx *c, nir_intrinsic_instr *ld, unsigned comps)
          return false;
       nir_tex_instr *t = nir_instr_as_tex(ui);
       int ci = nir_tex_instr_src_index(t, nir_tex_src_coord);
-      /* (a sample with its state in temporaries is dependent: emit_tex) */
-      if (t->op != nir_texop_tex || (t->backend_flags & SGX_TEX_PLANAR) ||
+      /* (a sample with its state in temporaries is dependent: emit_tex; so
+       * is one whose texel feeds a derivative, and so is a compare, the PDS
+       * having no .pcf: its coordinate is read from the registers the plain
+       * iteration fills) */
+      if (t->op != nir_texop_tex ||
+          (t->backend_flags & (SGX_TEX_PLANAR | SGX_TEX_PCF)) ||
+          nir_tex_instr_src_index(t, nir_tex_src_comparator) >= 0 ||
           nir_tex_instr_src_index(t, nir_tex_src_texture_handle) >= 0 ||
           ci < 0 || u != &t->src[ci].src ||
           nir_tex_instr_src_index(t, nir_tex_src_bias) >= 0 ||
@@ -4206,8 +4211,11 @@ find_projected(struct sgx_ctx *c, nir_function_impl *impl)
          nir_tex_instr *tex = nir_instr_as_tex(instr);
          int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
          int pi = nir_tex_instr_src_index(tex, nir_tex_src_projector);
+         /* (a compare is the program's sample, emit_tex: its coordinate's
+          * movs must stay in the program) */
          if (ci < 0 || pi < 0 || tex->coord_components != 2 ||
-             tex->op != nir_texop_tex ||
+             tex->op != nir_texop_tex || (tex->backend_flags & SGX_TEX_PCF) ||
+             nir_tex_instr_src_index(tex, nir_tex_src_comparator) >= 0 ||
              nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) >= 0 ||
              nir_tex_instr_src_index(tex, nir_tex_src_bias) >= 0)
             continue;
