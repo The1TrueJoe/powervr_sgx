@@ -1934,8 +1934,9 @@ sample_dim(nir_builder *b, nir_variable *smp, nir_def *c, bool shadow = false)
    return nir_build_tex_struct(b, nir_texop_tex, tb);
 }
 
-/* a compare sample reaching the compiler is refused (the driver lowers it) */
-TEST_F(sgx_compile_test, fragment_shadow_sampler_refused)
+/* a compare sample the driver didn't mark (no SGX_TEX_PCF) is refused: the
+ * driver's lower_shadow marks the ones the sampler compares */
+TEST_F(sgx_compile_test, fragment_shadow_sampler_unmarked_refused)
 {
    start(MESA_SHADER_FRAGMENT);
    nir_variable *in =
@@ -1951,6 +1952,37 @@ TEST_F(sgx_compile_test, fragment_shadow_sampler_refused)
    EXPECT_FALSE(compile());
    EXPECT_NE(std::string(out.log ? out.log : "").find("shadow"),
              std::string::npos);
+}
+
+/* a compare sample marked SGX_TEX_PCF is smp.2d.pcf: the reference is the
+ * coordinate's last value and the compare itself is the sampler's (TEX.md
+ * section 15: T3 b29-31 the function, the result in r0), so the program keeps
+ * one sample and a shader that only reads it */
+TEST_F(sgx_compile_test, fragment_shadow_sample_is_pcf)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec_type(3), "v", VARYING_SLOT_VAR0);
+   nir_variable *smp =
+      var(nir_var_uniform,
+          glsl_sampler_type(GLSL_SAMPLER_DIM_2D, true, false, GLSL_TYPE_FLOAT),
+          "t", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_def *r = sample_dim(&b, smp, nir_load_var(&b, in), true);
+   nir_instr_as_tex(nir_def_instr(r))->backend_flags |= SGX_TEX_PCF;
+   /* (the driver samples a shadow unit as one F32 word a texel) */
+   tex_f32 = 1u << 0;
+   nir_store_var(&b, col, nir_vec4(&b, r, r, r, r), 0xf);
+
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   ASSERT_EQ(out.n_samples, 1u);
+   EXPECT_TRUE(out.samples[0].dependent);
+   EXPECT_EQ(out.samples[0].dim, 2u);
+   char text[256];
+   sgx_disasm_one(out.samples[0].smp, NULL, text, sizeof(text));
+   EXPECT_NE(std::string(text).find("smp.2d.pcf"), std::string::npos) << text;
 }
 
 /* a volume sample is smp's 3D dimension, as a cube map's is: from the PDS
