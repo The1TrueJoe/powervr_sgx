@@ -596,10 +596,20 @@ the same plane stride. A plane is sampled as T1 0x0c, which returns the
 word unchanged, layout 2, NEAREST: the sampler picks the face and the level.
 LINEAR on a float cube is four NEAREST taps in the shader on the face GL
 picks, each turned back into a direction (a tap past the edge reads the
-face beside it). `mesa/tests/sgx_cubeplanes`: every texel of every face
+face beside it). A mipmapped sample's LOD is the shader's: log2 of the
+longer coarse derivative scaled by the base level's size (the direction's
+times the face's width over 2|ma| for a cube), plus the shader's bias and
+the sampler's bias, clamped to MIN_LOD / MAX_LOD; a NEAREST mip filter takes
+floor(lod + 0.5), a LINEAR one floor(lod) and floor(lod) + 1 mixed by lod's
+fraction, and lod at or below 0 takes the magnification filter at level 0.
+The taps are `texelFetch`-like lookups at those levels, so LINEAR_MIPMAP_*
+filters a mipmapped float texture (2D as well as cube) instead of reading
+one level. `mesa/tests/sgx_cubeplanes`: every texel of every face
 and level of 8, 16 and 64 texel cubes in RGBA16F, RGB16F, LA16F, RGBA32F
 and L32F, mipmapped and through the level-0 copy, and a magnified half-float
 face with LINEAR against a bilinear filter: all right.
+`mesa/tests/sgx_f16cube`: a cube's and a 2D texture's 3-level chain sampled
+at LOD 0.5, 1.0 and 1.5 with both mip modes and magnified: all right.
 
 **NPOT faces** (**capture**). The DDK samples a 12×12, 15×15 or 20×20 cube
 as one linear face (T1 layout 3, a buffer of one face's bytes at the 8-texel
