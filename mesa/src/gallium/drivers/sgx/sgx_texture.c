@@ -77,6 +77,10 @@ sgx_tex_format(enum pipe_format format)
    case PIPE_FORMAT_R8G8B8X8_SRGB:
    case PIPE_FORMAT_R8_UNORM: /* stored as RGBA8 (sgx_tex_bpp) */
    case PIPE_FORMAT_R8G8_UNORM:
+   /* the sRGB R and RG texels: the same bytes, decoded in the shader
+    * (lower_srgb), and rendered into as their linear twin */
+   case PIPE_FORMAT_R8_SRGB:
+   case PIPE_FORMAT_R8G8_SRGB:
    /* integer bytes, NEAREST: the compiler unpacks them (zero- or
     * sign-extended) from the RGBA8 texel */
    case PIPE_FORMAT_R8G8B8A8_UINT:
