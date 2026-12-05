@@ -2324,12 +2324,50 @@ setup_xfb(const nir_shader *nir, struct sgx_compile_options *opts,
    so->xfb_slot = ++so->n_attribs;
 }
 
+/* dEQP's GLES2 reference magnifies a sample whose LOD is at most 0.5 when the
+ * sampler's magnification filter is LINEAR and its minification filter is
+ * NEAREST with a mipmap mode (framework/common/tcuTexture.cpp,
+ * sampleLevelArray2DOffset: "es2 && magFilter == LINEAR && (minFilter ==
+ * NEAREST_MIPMAP_NEAREST || NEAREST_MIPMAP_LINEAR) => magnified = lod <=
+ * 0.5").  GLES 2.0 3.7.7 keeps the level-0 footprint of that range on the
+ * magnification filter, and the reference is what dEQP compares against.
+ * The TPU magnifies only below 0, so a level-0 LOD between 0 and 0.5 takes
+ * the minification filter here and the magnification one there:
+ * dEQP-GLES2.functional.texture.vertex.cube.filtering.{nearest_mipmap_nearest,
+ * nearest_mipmap_linear}_linear_{clamp,repeat,mirror} read a nearest texel
+ * where the reference has the filtered one (a vertex shader's explicit LOD is
+ * the only one that lands in the range: a fragment sample's LOD of 0.19 or
+ * less comes with a footprint the size of a texel, and the 2D twin's is 0.85).
+ * Half a level down keeps the level (floor(lod + 0.5) is 0 either way) and
+ * takes the magnification filter.  Only a txl: an implicit vertex sample's
+ * LOD is 0, which already magnifies. */
+static bool
+lower_es2_mag(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   uint32_t units = *(const uint32_t *)data;
+   int li = nir_tex_instr_src_index(tex, nir_tex_src_lod);
+
+   if (tex->op != nir_texop_txl || li < 0 ||
+       tex->texture_index >= 32 || !(units >> tex->texture_index & 1))
+      return false;
+   b->cursor = nir_before_instr(&tex->instr);
+   nir_def *lod = nir_f2fN(b, tex->src[li].src.ssa, 32);
+   /* (lod <= 0.5: nir_fge the other way round, this tree has no nir_fle) */
+   nir_def *shift =
+      nir_bcsel(b, nir_fge(b, nir_imm_float(b, 0.5f), lod),
+                nir_imm_float(b, -0.5f), nir_imm_float(b, 0.0f));
+
+   nir_src_rewrite(&tex->src[li].src, nir_fadd(b, lod, shift));
+   return true;
+}
+
 static bool
 compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                nir_shader *orig, const struct sgx_varyings *fs_vary,
                unsigned srgb, uint32_t srgb_filter, const uint16_t *swz,
                uint32_t not_bgra, const uint8_t *vtx_fmt, bool points,
-               uint32_t depth, const uint8_t *compare, uint32_t dep_mip)
+               uint32_t depth, const uint8_t *compare, uint32_t dep_mip,
+               uint32_t es2_mag)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
    nir_shader *nir = nir_shader_clone(NULL, orig);
@@ -2463,6 +2501,11 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          NIR_PASS(_, nir, nir_shader_instructions_pass, lower_snorm_texel,
                   nir_metadata_control_flow, &so->snorm);
    }
+   /* the ES2 magnification rule at a level-0 explicit LOD (lower_es2_mag);
+    * before lower_lod_ctl, whose clamps keep their own meaning */
+   if (es2_mag && vertex)
+      NIR_PASS(_, nir, nir_shader_tex_pass, lower_es2_mag,
+               nir_metadata_control_flow, &es2_mag);
    /* a sampler's LOD bias and clamps, and on the other units the dependent
     * samples' LOD from derivatives */
    if (so->lod_ctl) {
@@ -3068,7 +3111,7 @@ sgx_create_shader_state(struct pipe_context *pctx,
          so->rt_target = 1;
       so->dep_lod_units = dep_lod_units(nir);
       bool ok = compile_shader(ctx, so, nir, NULL, 0, 0, NULL, 0, NULL, false,
-                               0, NULL, 0);
+                               0, NULL, 0, 0);
 
       ctx->stats.compile_ns += os_time_get_nano() - t;
       /* More varyings than the ten sets of four hold (SGX_DEBUG=bigvary
@@ -3196,7 +3239,7 @@ struct tex_key {
    uint32_t snorm;
    uint32_t wrap_rep, wrap_mir;
    uint8_t compare[PIPE_MAX_SAMPLERS];
-   uint32_t dep_mip, lod_ctl;
+   uint32_t dep_mip, lod_ctl, es2_mag;
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
 };
 
@@ -3233,6 +3276,18 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod,
       /* a LOD bias or clamp: lower_lod_ctl's units */
       if (unit < SGX_K_LOD_UNITS && lod_ctl_unit(v, samplers[unit]))
          k->lod_ctl |= 1u << unit;
+      /* a LINEAR magnifier with a NEAREST in-level minifier and a mipmap
+       * mode: a level-0 explicit LOD magnifies (lower_es2_mag).  ES 2.0 only:
+       * ES 3.0 takes the minification filter at that LOD (GLES 3.0 section
+       * 3.8.10), and dEQP's reference uses lodThreshold = 0 there rather
+       * than 0.5.  st copies ctx->Texture.CubeMapSeamless, which Mesa sets
+       * from _mesa_is_gles3(), into every pipe sampler's seamless_cube_map,
+       * so the driver has the context's API without a core-Mesa change. */
+      if (samplers[unit] && !samplers[unit]->seamless_cube_map &&
+          samplers[unit]->mag_img_filter == PIPE_TEX_FILTER_LINEAR &&
+          samplers[unit]->min_img_filter == PIPE_TEX_FILTER_NEAREST &&
+          samplers[unit]->min_mip_filter != PIPE_TEX_MIPFILTER_NONE)
+         k->es2_mag |= 1u << unit;
       if (util_format_is_srgb(v->format)) {
          const struct pipe_sampler_state *ss = samplers[unit];
 
@@ -3334,7 +3389,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod,
    /* (depth alone, as before: a depth unit is not B, G, R, A either) */
    return k->srgb || k->srgb_filter || any_swz || k->not_bgra || k->r32x4 ||
           k->r32x2 || k->snorm || k->wrap_rep || k->wrap_mir || k->dep_mip ||
-          k->lod_ctl || any_buf;
+          k->lod_ctl || k->es2_mag || any_buf;
 }
 
 static bool
@@ -3347,7 +3402,7 @@ tex_key_is(const struct sgx_pipe_shader *v, const struct tex_key *k)
           v->wrap_mir == k->wrap_mir &&
           !memcmp(v->compare, k->compare, sizeof(k->compare)) &&
           !memcmp(v->swz, k->swz, sizeof(k->swz)) && v->dep_mip == k->dep_mip &&
-          v->lod_ctl == k->lod_ctl &&
+          v->lod_ctl == k->lod_ctl && v->es2_mag == k->es2_mag &&
           !memcmp(v->buf_fmt, k->buf_fmt, sizeof(k->buf_fmt));
 }
 
@@ -3367,6 +3422,7 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
    memcpy(v->compare, k->compare, sizeof(k->compare));
    v->dep_mip = k->dep_mip;
    v->lod_ctl = k->lod_ctl;
+   v->es2_mag = k->es2_mag;
    memcpy(v->buf_fmt, k->buf_fmt, sizeof(k->buf_fmt));
 }
 
@@ -3414,7 +3470,7 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    tex_key_set(*slot, &k);
    if (!compile_shader(ctx, *slot, vs->nir, fs ? fs->vary : NULL, k.srgb,
                        k.srgb_filter, k.swz, k.not_bgra, vtx_fmt, points,
-                       k.depth, k.compare, 0) ||
+                       k.depth, k.compare, 0, k.es2_mag) ||
        !(*slot)->prog.code) {
       FREE((*slot)->vary);
       FREE(*slot);
@@ -3534,7 +3590,8 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
               "fragment variant: units %#x take their LOD from derivatives (lower_dep_lod)\n",
               k.dep_mip);
    if (!compile_shader(ctx, *slot, fs->nir, NULL, k.srgb, k.srgb_filter, k.swz,
-                       k.not_bgra, NULL, false, k.depth, k.compare, k.dep_mip) ||
+                       k.not_bgra, NULL, false, k.depth, k.compare, k.dep_mip,
+                       k.es2_mag) ||
        !(*slot)->code) {
       FREE((*slot)->vary);
       FREE(*slot);
