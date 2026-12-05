@@ -762,6 +762,13 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
    case PIPE_FORMAT_B5G6R5_UNORM:
       t->pbe_format = 3;
       t->t1_format = 0x05;
+      /* PBE 3 also stores the BGRA word as R5G6B5, but its dither moves a
+       * channel by one 565 step: the array/MRT fragment_out cases compare
+       * against an exact fixed-point reference (threshold 1/63 in G) and
+       * dither put them one step over.  A render target must store the
+       * value the shader wrote; dither belongs to scanout, not to FBOs
+       * (sgx_frame.c's dither = !raw). */
+      t->raw = true;
       break;
    case PIPE_FORMAT_R8G8B8A8_UNORM:
    case PIPE_FORMAT_R8G8B8X8_UNORM:
