@@ -464,6 +464,10 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
              /* F32 planes, as RGBA32 (EXT_packed_float wants it rendered;
               * sampled back converted, sgx_tex_f32_conv) */
              format == PIPE_FORMAT_R11G11B10_FLOAT ||
+             /* half floats: F32 planes (sgx_tex_f32_conv), a pass a channel */
+             format == PIPE_FORMAT_R16_FLOAT ||
+             format == PIPE_FORMAT_R16G16_FLOAT ||
+             format == PIPE_FORMAT_R16G16B16A16_FLOAT ||
              format == PIPE_FORMAT_R32G32B32A32_UINT ||
              format == PIPE_FORMAT_R32G32B32A32_SINT ||
              format == PIPE_FORMAT_R32G32_UINT ||
