@@ -3368,12 +3368,19 @@ r32_instr(nir_builder *b, nir_tex_instr *tex, void *data)
 }
 
 /* A gradient sample smp takes as it is (LOD mode 3, the gradients in four
- * registers, ISA.md "LOD mode"): a 2D one; the others become an explicit
- * LOD (nir_lower_tex's lower_gradient) */
+ * registers, ISA.md "LOD mode"): a 2D one in a fragment shader.  The others
+ * become an explicit LOD (nir_lower_tex's lower_gradient), and a vertex
+ * program's 2D one too: there are no pixel quads to leave the derivatives
+ * to, and its gradients are the shader's own (textureGrad), so the LOD is
+ * the one lower_gradient computes.  Before this, emit_tex refused it
+ * ("texture op %d", textureGrad in a vertex shader) and the draw went
+ * without a program. */
 bool
 sgx_txd_lowered(const nir_tex_instr *tex, const void *data)
 {
-   return tex->sampler_dim != GLSL_SAMPLER_DIM_2D || tex->is_array ||
+   bool vertex = data && *(const bool *)data;
+
+   return vertex || tex->sampler_dim != GLSL_SAMPLER_DIM_2D || tex->is_array ||
           tex->is_shadow;
 }
 
@@ -3401,8 +3408,11 @@ project_offset_instr(nir_builder *b, nir_tex_instr *tex, void *data)
 bool
 sgx_lower_tex(nir_shader *s, const struct sgx_compile_options *opts)
 {
+   /* (a vertex program's gradient samples: see sgx_txd_lowered) */
+   bool vertex = s->info.stage == MESA_SHADER_VERTEX;
    nir_lower_tex_options to = {
       .lower_txd_cb = sgx_txd_lowered,
+      .lower_txd_data = &vertex,
       .lower_txd_clamp = true,
       .lower_txf_offset = true,
       .lower_rect_offset = true,
