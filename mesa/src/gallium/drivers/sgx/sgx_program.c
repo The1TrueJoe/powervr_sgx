@@ -1927,6 +1927,74 @@ fill_clip_dist0(nir_shader *nir)
    nir->info.outputs_written |= BITFIELD64_BIT(VARYING_SLOT_CLIP_DIST0);
 }
 
+/* GL_EXT_clip_control's [0,1] clip depth: the TA clips z to [-w, w] whichever
+ * the mode, so a vertex with z < 0 is not clipped there, reaches the ISP and
+ * its depth clamps to 0 instead of the clear's value.  The plane that mode
+ * needs is z >= 0, which the TA's user clip planes do: the vertex program
+ * writes z as a clip distance of its own and the TA keeps the fragments no
+ * plane rejects (the driver enables planes 0..n_clip-1, sgx_compile.c's
+ * emit_clip_distance).  Only for a [0,1] draw (rasterizer.clip_halfz): the
+ * [-1,1] one clips z < 0 already.  An application's own planes would come
+ * first and this only adds one when it has none (ES 2.0 has no
+ * gl_ClipDistance), rather than renumbering them. */
+static void
+add_halfz_clip_plane(nir_shader *nir)
+{
+   nir_foreach_shader_out_variable (v, nir) {
+      if (v->data.location == VARYING_SLOT_CLIP_DIST0 ||
+          v->data.location == VARYING_SLOT_CLIP_DIST1)
+         return; /* the application's planes */
+   }
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_variable *clip = NULL;
+
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr_safe (instr, block) {
+         nir_intrinsic_instr *st;
+         nir_def *pos = NULL;
+
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         st = nir_instr_as_intrinsic(instr);
+         if (st->intrinsic == nir_intrinsic_store_deref) {
+            nir_variable *pv =
+               nir_deref_instr_get_variable(nir_src_as_deref(st->src[0]));
+
+            if (pv && pv->data.mode == nir_var_shader_out &&
+                pv->data.location == VARYING_SLOT_POS)
+               pos = st->src[1].ssa;
+         } else if (st->intrinsic == nir_intrinsic_store_output &&
+                    nir_intrinsic_io_semantics(st).location ==
+                       VARYING_SLOT_POS &&
+                    nir_src_is_const(st->src[1]) &&
+                    nir_src_as_uint(st->src[1]) == 0) {
+            pos = st->src[0].ssa;
+         }
+         if (!pos || pos->num_components < 3)
+            continue;
+         if (!clip) {
+            clip = nir_variable_create(
+               nir, nir_var_shader_out,
+               glsl_array_type(glsl_float_type(), 1, sizeof(float)),
+               "gl_ClipDistance");
+            clip->data.location = VARYING_SLOT_CLIP_DIST0;
+            clip->data.compact = 1;
+            nir->info.outputs_written |= BITFIELD64_BIT(VARYING_SLOT_CLIP_DIST0);
+            nir->info.clip_distance_array_size = 1;
+         }
+         nir_builder b = nir_builder_at(nir_after_instr(instr));
+         nir_def *z = nir_channel(&b, pos, 2);
+
+         if (z->bit_size != 32)
+            z = nir_f2f32(&b, z);
+         nir_deref_instr *d = nir_build_deref_var(&b, clip);
+
+         d = nir_build_deref_array_imm(&b, d, 0);
+         nir_store_deref(&b, d, z, 0x1);
+      }
+   }
+}
+
 /* A non-dependent sample (the PDS samples it, the compiler's
  * sample_only_load): a plain one whose coordinate is a varying as loaded,
  * every use of that load a sample of the same kind.  Otherwise the program
@@ -2583,8 +2651,12 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
     * alpha-tested ones: the test before the visibility feedback, the colour
     * after it for the pixels that pass (out.code1); the compiler decides */
    opts.split_phases = !vertex && !(sgx_drv_debug & SGX_DEBUG_NO_PHASE_SPLIT);
-   if (vertex)
+   if (vertex) {
       fill_clip_dist0(nir);
+      /* (a [0,1] clip depth: z >= 0 as a plane of its own) */
+      if (so->clip_halfz)
+         add_halfz_clip_plane(nir);
+   }
    /* MRT: this variant's colour buffer's output as output 0 */
    if (!vertex && so->rt_target)
       remap_outputs(nir, so->rt_target - 1);
@@ -3375,7 +3447,8 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
  * samplers bound to its units (tex_key) */
 static struct sgx_pipe_shader *
 vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
-       const struct sgx_pipe_shader *fs, const uint8_t *vtx_fmt, bool points)
+       const struct sgx_pipe_shader *fs, const uint8_t *vtx_fmt, bool points,
+       bool clip_halfz)
 {
    static const uint8_t f32x4[16];
    const struct sgx_varyings *vary = fs && fs->vary ? fs->vary : vs->vary;
@@ -3388,14 +3461,15 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
       vtx_fmt = f32x4;
    points = points && vs->writes_psize;
    if ((!vs->vary || !vary || same_varyings(vs->vary, vary)) &&
-       !memcmp(vtx_fmt, f32x4, sizeof(f32x4)) && !points && !tex)
+       !memcmp(vtx_fmt, f32x4, sizeof(f32x4)) && !points && !tex &&
+       !clip_halfz)
       return vs;
    if (!tex)
       memset(&k, 0, sizeof(k));
    for (unsigned i = 0; i < ARRAY_SIZE(vs->variants_vs); i++) {
       struct sgx_pipe_shader *v = vs->variants_vs[i];
 
-      if (v && v->points == points &&
+      if (v && v->points == points && v->clip_halfz == clip_halfz &&
           (!vary || (same_varyings(v->vary, vary) &&
                      v->vary->point_size == vary->point_size)) &&
           !memcmp(v->vtx_fmt, vtx_fmt, sizeof(v->vtx_fmt)) && tex_key_is(v, &k))
@@ -3411,6 +3485,7 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    (*slot)->discard_pa = -1;
    (*slot)->depth_pa = -1;
    (*slot)->points = points;
+   (*slot)->clip_halfz = clip_halfz;
    tex_key_set(*slot, &k);
    if (!compile_shader(ctx, *slot, vs->nir, fs ? fs->vary : NULL, k.srgb,
                        k.srgb_filter, k.swz, k.not_bgra, vtx_fmt, points,
@@ -3546,7 +3621,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
 struct sgx_pipe_shader *
 sgx_vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
            const struct sgx_pipe_shader *fs, const uint8_t *vtx_fmt,
-           bool points)
+           bool points, bool clip_halfz)
 {
    static const uint8_t f32x4[16];
    const uint8_t *fmt = vtx_fmt ? vtx_fmt : f32x4;
@@ -3554,16 +3629,17 @@ sgx_vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
 
    if (ctx->vs_memo.out && ctx->vs_memo.gen == ctx->vs_gen &&
        ctx->vs_memo.vs == vs && ctx->vs_memo.fs == fs &&
-       ctx->vs_memo.points == points &&
+       ctx->vs_memo.points == points && ctx->vs_memo.clip_halfz == clip_halfz &&
        !memcmp(ctx->vs_memo.vtx_fmt, fmt, sizeof(ctx->vs_memo.vtx_fmt)))
       return ctx->vs_memo.out;
-   v = vs_for(ctx, vs, fs, vtx_fmt, points);
+   v = vs_for(ctx, vs, fs, vtx_fmt, points, clip_halfz);
    /* (the counter after the lookup: a variant it compiled may have ended
     * another) */
    ctx->vs_memo.gen = ctx->vs_gen;
    ctx->vs_memo.vs = vs;
    ctx->vs_memo.fs = fs;
    ctx->vs_memo.points = points;
+   ctx->vs_memo.clip_halfz = clip_halfz;
    memcpy(ctx->vs_memo.vtx_fmt, fmt, sizeof(ctx->vs_memo.vtx_fmt));
    ctx->vs_memo.out = v;
    return v;

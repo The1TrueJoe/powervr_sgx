@@ -209,6 +209,9 @@ struct sgx_pipe_shader {
    /* vertex: st's program writes gl_PointSize, and this variant keeps it as
     * an output (points draws; the others drop it, sgx_vs_for) */
    bool writes_psize, points;
+   /* vertex: compiled for a [0,1] clip depth (rasterizer.clip_halfz), with
+    * z >= 0 as a user clip plane of its own (add_halfz_clip_plane) */
+   bool clip_halfz;
    /* fragment: the same decoding what the samplers in its mask sample as
     * sRGB, and swizzling what each sampler view's swizzle says (formats st
     * stores in another, GL_R16 as RGBA8; 0: none) (sgx_fs_for) */
@@ -371,7 +374,7 @@ struct sgx_context {
       uint32_t gen;
       const void *vs, *fs;
       uint8_t vtx_fmt[16];
-      bool points;
+      bool points, clip_halfz;
       void *out;
    } vs_memo;
    unsigned rt_index;
