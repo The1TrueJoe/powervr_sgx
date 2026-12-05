@@ -731,18 +731,22 @@ included; a line draw takes no discard and keeps every pixel.
 viewport's z offset and scale, which st fills from the mode, and the clip
 origin is the sign of the y scale, which st flips (STATE.md "Viewport"), so
 the viewport goes through as it is.  dEQP-GLES2 `clip_control`: 8 not
-supported -> 7 pass (a CE5300 board, 2026-12-02).  `depth_mode_zero_to_one`
-stays failed, and not for the transform: the TA's clip box is [-w,w] in z
-whatever the mode, so a [0,1] clip's z < 0 reaches the ISP and the depth
-write clamps it to 0 instead of keeping the clear's 0.5.  A fragment discard
-on gl_FragCoord.z cannot see it -- the value is window depth, already
-clamped, and the same image comes back with and without one (measured) --
-what is left is a clip distance in the vertex program (a plane for z >= 0
-when clip_halfz, the app's own planes beside it) or a z field in the TA's
-clip box.  `GL_EXT_debug_marker` is not there to expose: this Mesa has no
-`glInsertEventMarkerEXT` / `glPushGroupMarkerEXT` entry point or extension bit
-at all (only the Khronos registry names them), so it is Mesa core work, not
-the driver's.  `GL_EXT_multisampled_render_to_texture` needs
+supported -> 8 pass (a CE5300 board, 2026-12-02).  `depth_mode_zero_to_one`
+is the clip box's: the TA clips to [-w,w] in z whatever the mode, so a
+[0,1] clip's z < 0 would reach the ISP and its depth write would clamp it to
+0 instead of keeping the clear's 0.5.  A fragment discard on gl_FragCoord.z
+cannot see it -- the value is window depth, already clamped, and the same
+image comes back with and without one (measured).  The TA's user clip planes
+do it: with `clip_halfz` the vertex program gets one more clip distance (a
+compact gl_ClipDistance[1], add_halfz_clip_plane) holding the position's z,
+stored beside every gl_Position store, and the outselect enables it, so the
+TA keeps only z >= 0.  The flag is part of the vertex variant's key
+(sgx_vs_for): [-1,1] draws keep the base program.  A vertex program writing
+clip distances of its own (an application's planes) is left alone.
+`GL_EXT_debug_marker` is the Mesa core's, not the driver's: Mesa 26.2.5 had
+no entry point or extension bit at all, and `0011-mesa-ext-debug-marker.patch`
+adds the three calls as no-ops (dEQP-GLES2 `debug_marker` 3 not supported ->
+3 pass).  `GL_EXT_multisampled_render_to_texture` needs
 `surface_sample_count` (a texture attachment rendered at 4x and resolved into
 the texture), which the driver does not do: its 4x targets are renderbuffers,
 resolved by the PBE as each tile is stored.
