@@ -350,10 +350,15 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * (sgx_tex_float_planes, lower_srgb_filter).  With them (sgx_glsl130) */
    caps->texture_half_float_linear = sgx_glsl130();
    /* EXT_transform_feedback (sgx_xfb): the vertex program stores the
-    * captured outputs (docs/GL3.md H4), at the limits Intel's ICD gave */
+    * captured outputs (docs/GL3.md H4), at the limits Intel's ICD gave.
+    * A separate buffer holds one varying: its components are each a store
+    * of its own (sgx_compile.c emit_xfb), so a matrix of 16 fits, and 16 is
+    * what the fragment program can read back through the ten sets'
+    * 40 components (docs/STATE.md "TSP word 0").  The interleaved record is
+    * one vertex's dwords, bounded by the store's 7-bit offset (128) */
    if (sgx_xfb()) {
       caps->max_stream_output_buffers = 4;
-      caps->max_stream_output_separate_components = 4;
+      caps->max_stream_output_separate_components = 16;
       caps->max_stream_output_interleaved_components = 64;
    }
    /* GL_FRAMEBUFFER_SRGB: st hands over a linear view of the buffer when it's
