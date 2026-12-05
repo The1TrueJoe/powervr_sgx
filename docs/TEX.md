@@ -575,11 +575,16 @@ they are written only at a 0x158 face stride — at 0x155 face f's levels slip
 3·f bytes and levels 2..4 of the later faces read the next face's level 0, and
 at 0x800 the five faces after +X read past the texture. An 8×8 L8 cube with
 four levels (chain 0x55) wants 0x58 the same way, and 0x154 (RGBA 8×8, four
-levels) is already a multiple of 4. Chains over it keep the 0x800 grid (16×16
-RGBA8 0x554, 16×16 LA88 0x682). The level offsets inside a packed face are
+levels) is already a multiple of 4. The boundary is the chain: one inside
+0x200 bytes packs (0x155 and 0x154 do), one at 0x200 or over keeps the 0x800
+grid in every format (16×16 LA88 0x2aa: at 0x2aa, 0x2ac, 0x2b0, 0x300 and
+0x400 the faces after +X slide, at 0x2ac by two bytes a face; 16×16 RGBA8
+0x554; 32×32 L8 0x555). The level offsets inside a packed face are
 the chain's own. `mesa/tests/sgx_cubel8` checks the six faces at all five
 levels; dEQP-GLES2 `texture.size.cube.16x16_l8_mipmap` read five faces black
-at 0x800 and the wrong texels at level 1 at 0x155.
+at 0x800 and the wrong texels at level 1 at 0x155. `mesa/tests/sgx_smallmip`
+sweeps the face stride over every format and side (0x158 L8/A8 16×16, 0xac
+LA88 8×8, 0x800 LA88 16×16).
 
 **The alignment is 0x800 bytes in every format** (**capture**, 2026-11-02:
 probe cubes with full chains and NEAREST_MIPMAP_NEAREST, the DDK's texture
