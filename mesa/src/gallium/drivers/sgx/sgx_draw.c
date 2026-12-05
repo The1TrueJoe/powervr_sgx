@@ -705,9 +705,11 @@ sgx_draw_colour_epilogue(const struct sgx_context *ctx, struct sgxws_blend *epi)
    unsigned br = sgx_blend_rt(ctx->blend, ctx->rt_index);
 
    enum pipe_format cf = sgx_cbuf(ctx)->format;
-   /* (a float planar target too: a word a plane, F32, not blended) */
-   bool int_rt = util_format_is_pure_integer(cf) || sgx_tex_raw32(cf) ||
-                 cf == PIPE_FORMAT_B5G6R5_UNORM;
+   /* (a float planar target too: a word a plane, F32, not blended).
+    * RGB565 is packed into one word by pack_565_outputs, but it is NOT an
+    * integer target: its word keeps the DDK's BGRA byte order and the PBE
+    * blends it as RGBA8888, so src_over must stay in hardware. */
+   bool int_rt = util_format_is_pure_integer(cf) || sgx_tex_raw32(cf);
 
    /* an integer target isn't blended (GL); its packed word is masked by
     * byte, an R32 word being all of R.  An sRGB one is blended by the
