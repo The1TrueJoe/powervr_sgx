@@ -471,10 +471,17 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
    /* 16- and 10-bit integers: a word a channel, as R32 and the RG32 /
     * RGBA32 planes (sgx_tex_int_conv); checked below */
    if ((usage & PIPE_BIND_RENDER_TARGET) && !sgx_tex_int_conv(format)) {
-      /* the PBE's formats (sgx_resource_target).  Not 565: st would then
-       * pick it for GL_RGB565 textures, and T1 0x05 hands the compiler's
-       * unpack R and B swapped; RGBA8 stands in */
-      if (format != PIPE_FORMAT_B8G8R8A8_UNORM &&
+      /* the PBE's formats (sgx_resource_target).  RGB565 is PBE 3; T1 0x05
+       * hands the compiler the channels in the colour word's B, G, R order
+       * (the tex_bgra key in tex_key_of), so both sampling and rendering
+       * agree.  A volume is
+       * not one: sgx_resource_target refuses it (a layer isn't a 2D image
+       * the PBE can write, TEX.md section 14), so promising PBE 3 here
+       * makes st build a framebuffer we cannot render into */
+      if (format == PIPE_FORMAT_B5G6R5_UNORM && target == PIPE_TEXTURE_3D)
+         return false;
+      if (format != PIPE_FORMAT_B5G6R5_UNORM &&
+          format != PIPE_FORMAT_B8G8R8A8_UNORM &&
           format != PIPE_FORMAT_B8G8R8X8_UNORM &&
           format != PIPE_FORMAT_R8G8B8A8_UNORM &&
           format != PIPE_FORMAT_R8G8B8X8_UNORM &&

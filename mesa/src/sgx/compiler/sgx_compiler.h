@@ -35,6 +35,8 @@ extern "C" {
 struct nir_shader;
 struct nir_shader_compiler_options;
 struct nir_tex_instr;
+struct nir_builder;
+struct nir_def;
 
 #define SGX_MAX_SETS 10
 
@@ -423,6 +425,11 @@ bool sgx_lower_tex(struct nir_shader *s,
 /* lower and compile; 0 on success */
 int sgx_compile(struct nir_shader *nir, const struct sgx_compile_options *opts,
                 const struct sgx_varyings *vary, struct sgx_shader *out);
+
+/* One colour word packed for the PBE (the driver's render-target packing).
+ * kind 0/1: B, G, R, A bytes; 2: R32; 3+c: channel c of an RG32/RGBA32 plane */
+struct nir_def *sgx_pack_word(struct nir_builder *b, struct nir_def *v,
+                              unsigned wm, unsigned kind);
 
 void sgx_shader_free(struct sgx_shader *s);
 

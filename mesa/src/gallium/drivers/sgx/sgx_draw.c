@@ -281,8 +281,11 @@ static unsigned
 word_mask(const struct sgx_context *ctx, unsigned mask)
 {
    if (!sgx_cbuf(ctx)->texture ||
-       !sgx_tex_raw32(sgx_cbuf(ctx)->format))
+       (!sgx_tex_raw32(sgx_cbuf(ctx)->format) &&
+        sgx_cbuf(ctx)->format != PIPE_FORMAT_B5G6R5_UNORM))
       return mask;
+   if (sgx_cbuf(ctx)->format == PIPE_FORMAT_B5G6R5_UNORM)
+      return mask ? PIPE_MASK_RGBA : 0;
    return mask >> ctx->rt_plane & 1 ? PIPE_MASK_RGBA : 0;
 }
 
@@ -703,7 +706,8 @@ sgx_draw_colour_epilogue(const struct sgx_context *ctx, struct sgxws_blend *epi)
 
    enum pipe_format cf = sgx_cbuf(ctx)->format;
    /* (a float planar target too: a word a plane, F32, not blended) */
-   bool int_rt = util_format_is_pure_integer(cf) || sgx_tex_raw32(cf);
+   bool int_rt = util_format_is_pure_integer(cf) || sgx_tex_raw32(cf) ||
+                 cf == PIPE_FORMAT_B5G6R5_UNORM;
 
    /* an integer target isn't blended (GL); its packed word is masked by
     * byte, an R32 word being all of R.  An sRGB one is blended by the

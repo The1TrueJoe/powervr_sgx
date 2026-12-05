@@ -755,6 +755,14 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
       t->pbe_format = 0;
       t->t1_format = 0x0c;
       break;
+   /* the DDK's native RGB565 FBO: PBE 3 stores R5G6B5, twiddled with the
+    * target's layout; T1 0x05 samples the same texel.  The shader
+    * supplies the colour dword in B, G, R, A byte order, as the DDK's clear
+    * does for all of formats 0/1/3/4/5 (STATE.md §4, TEX.md §4) */
+   case PIPE_FORMAT_B5G6R5_UNORM:
+      t->pbe_format = 3;
+      t->t1_format = 0x05;
+      break;
    case PIPE_FORMAT_R8G8B8A8_UNORM:
    case PIPE_FORMAT_R8G8B8X8_UNORM:
    case PIPE_FORMAT_R8_UNORM:   /* stored as RGBA8 (sgx_tex_bpp); the draws */

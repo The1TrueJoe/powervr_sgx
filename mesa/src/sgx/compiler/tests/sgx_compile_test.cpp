@@ -3129,6 +3129,43 @@ TEST_F(sgx_compile_test, noperspective_through_w)
    EXPECT_TRUE(has("frcp")) << disasm();
 }
 
+/* The PBE's colour word: red must land in byte 2, blue in byte 0, green in
+ * byte 1 and alpha in byte 3 for every packed target, including PBE 3 (565).
+ * A swapped red/blue here shows up as the 565 render target reading back
+ * with R and B interchanged. */
+TEST(sgx_pack_word, colour_channels_land_in_the_DDK_byte_order)
+{
+   glsl_type_singleton_init_or_ref();
+   nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT,
+                                                  sgx_nir_options(), "pack");
+   nir_def *channels = nir_vec4(&b, nir_imm_int(&b, 0x11),
+                                nir_imm_int(&b, 0x22),
+                                nir_imm_int(&b, 0x33),
+                                nir_imm_int(&b, 0xff));
+   nir_def *word = sgx_pack_word(&b, channels, 0xf, 1);
+   nir_function_impl *impl = nir_shader_get_entrypoint(b.shader);
+   nir_variable *tmp = nir_variable_create(b.shader, nir_var_function_temp,
+                                          glsl_uint_type(), "word");
+   nir_store_var(&b, tmp, word, 0x1);
+   NIR_PASS(_, b.shader, nir_opt_constant_folding);
+   nir_const_value *c = NULL;
+
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr (instr, block) {
+         if (instr->type == nir_instr_type_intrinsic) {
+            nir_intrinsic_instr *st = nir_instr_as_intrinsic(instr);
+
+            if (st->intrinsic == nir_intrinsic_store_deref &&
+                nir_deref_instr_get_variable(nir_src_as_deref(st->src[0])) == tmp)
+               c = nir_src_as_const_value(st->src[1]);
+         }
+      }
+   }
+   ASSERT_NE(c, nullptr);
+   EXPECT_EQ(c->u32, 0xff112233u); /* A in byte 3, R 2, G 1, B 0 */
+   ralloc_free(b.shader);
+   glsl_type_singleton_decref();
+}
 } /* namespace */
 
 /* The SGX530 option: a varying times itself plus a uniform-free constant,
