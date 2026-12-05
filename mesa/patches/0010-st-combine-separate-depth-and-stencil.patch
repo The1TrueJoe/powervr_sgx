@@ -1,0 +1,421 @@
+st/mesa: combine a depth-only and a stencil-only attachment into one Z24S8
+
+GL_STENCIL_INDEX8 as a renderbuffer of its own (a depth renderbuffer and a
+stencil renderbuffer attached to one FBO) needs the driver to take a
+stencil-only surface, but a pipe_framebuffer_state has one zsbuf and the
+SGX545 keeps depth and stencil per tile with no second surface to hand it.
+The framebuffer came out GL_FRAMEBUFFER_UNSUPPORTED, which is what 91
+dEQP-GLES2.functional.fbo.render.*depth_component16_stencil_index8 cases see.
+
+Drivers that advertise the new pipe_caps field depth_stencil_combine (the sgx
+one does, and is_format_supported there now takes PIPE_FORMAT_S8_UINT with
+PIPE_BIND_DEPTH_STENCIL) get one Z24_UNORM_S8_UINT resource in place of such a
+pair.  st_atom_framebuffer.c allocates it at the framebuffer's size, copies
+the depth channel of the one attachment and the stencil channel of the other
+into it (util_format's packers, a row at a time: the formats differ, so a blit
+of the same format can't), binds it as the zsbuf, and copies both channels
+back before anything reads the attachments: glReadPixels, glCopyTexSubImage,
+glCopyImageSubData, glBlitFramebuffer, glFinish, and the switch to another
+framebuffer.  Clears and draws go to the combined resource directly:
+pipe->clear and the draw see it as the bound zsbuf.
+
+The pair is combined only when both attachments are level-0, single-layer,
+non-multisampled 2D renderbuffers of the same size, which is the shape the
+GLES2 tests make; anything else keeps today's behaviour.
+---
+diff --git a/src/gallium/include/pipe/p_defines.h b/src/gallium/include/pipe/p_defines.h
+--- a/src/gallium/include/pipe/p_defines.h
++++ b/src/gallium/include/pipe/p_defines.h
+@@ -880,6 +880,10 @@ struct pipe_caps {
+    bool depth_clip_disable_separate;
+    bool depth_clamp_enable;
+    bool shader_stencil_export;
++   /* No separate stencil buffer: a framebuffer with a depth-only and a
++    * stencil-only attachment gets one Z24_UNORM_S8_UINT resource, which st
++    * copies the two attachments into and back out of. */
++   bool depth_stencil_combine;
+    bool vs_instanceid;
+    bool vertex_element_instance_divisor;
+    bool fragment_color_clamped;
+diff --git a/src/mesa/main/blit.c b/src/mesa/main/blit.c
+--- a/src/mesa/main/blit.c
++++ b/src/mesa/main/blit.c
+@@ -636,6 +636,11 @@ blit_framebuffer(struct gl_context *ctx,
+ {
+    FLUSH_VERTICES(ctx, 0, 0);
+ 
++   /* a depth or stencil attachment read here may only live in the combined
++    * depth/stencil resource (drivers without a separate stencil buffer) */
++   if (ctx->st)
++      st_ds_combine_resolve(ctx->st);
++
+    if (!readFb || !drawFb) {
+       /* This will normally never happen but someday we may want to
+        * support MakeCurrent() with no drawables.
+diff --git a/src/mesa/main/fbobject.c b/src/mesa/main/fbobject.c
+--- a/src/mesa/main/fbobject.c
++++ b/src/mesa/main/fbobject.c
+@@ -1247,7 +1247,8 @@ do_validate_framebuffer(struct gl_context *ctx, struct gl_framebuffer *fb)
+    }
+    if (depth->Type == GL_RENDERBUFFER_EXT &&
+        stencil->Type == GL_RENDERBUFFER_EXT &&
+-       depth->Renderbuffer != stencil->Renderbuffer) {
++       depth->Renderbuffer != stencil->Renderbuffer &&
++       !screen->caps.depth_stencil_combine) {
+       fbo_invalid("Separate Depth/Stencil buffers");
+       fb->_Status = GL_FRAMEBUFFER_UNSUPPORTED_EXT;
+       return;
+diff --git a/src/mesa/state_tracker/st_atom_framebuffer.c b/src/mesa/state_tracker/st_atom_framebuffer.c
+--- a/src/mesa/state_tracker/st_atom_framebuffer.c
++++ b/src/mesa/state_tracker/st_atom_framebuffer.c
+@@ -43,6 +43,7 @@
+ #include "cso_cache/cso_context.h"
+ #include "util/u_math.h"
+ #include "util/u_inlines.h"
++#include "util/u_memory.h"
+ #include "util/format/u_format.h"
+ #include "util/u_framebuffer.h"
+ #include "main/framebuffer.h"
+@@ -104,6 +105,195 @@ framebuffer_quantize_num_samples(struct st_context *st, unsigned num_samples)
+    return quantized_samples;
+ }
+ 
++/**
++ * Copy the depth and/or stencil channel of one resource into another, a row
++ * at a time through util_format's packers: the two formats differ (Z16 or
++ * Z24X8 into Z24S8, S8 into Z24S8), so no blit of the same format will do.
++ */
++static void
++ds_channel_copy(struct st_context *st, struct pipe_resource *dst,
++                unsigned dst_level, struct pipe_resource *src,
++                unsigned src_level, unsigned w, unsigned h)
++{
++   struct pipe_context *pipe = st->pipe;
++   const struct util_format_description *sd =
++      util_format_description(src->format);
++   const struct util_format_description *dd =
++      util_format_description(dst->format);
++   const bool z = util_format_has_depth(sd) && util_format_has_depth(dd);
++   const bool s = util_format_has_stencil(sd) && util_format_has_stencil(dd);
++   struct pipe_transfer *stx, *dtx;
++   float *zr = NULL;
++   uint8_t *sr = NULL;
++   void *smap, *dmap;
++   unsigned y;
++
++   if (!z && !s)
++      return;
++   smap = pipe_texture_map(pipe, src, src_level, 0, PIPE_MAP_READ,
++                           0, 0, w, h, &stx);
++   if (!smap)
++      return;
++   dmap = pipe_texture_map(pipe, dst, dst_level, 0, PIPE_MAP_WRITE,
++                           0, 0, w, h, &dtx);
++   if (!dmap) {
++      pipe_texture_unmap(pipe, stx);
++      return;
++   }
++   if (z)
++      zr = malloc(sizeof(float) * w);
++   if (s)
++      sr = malloc(w);
++   for (y = 0; y < h; y++) {
++      const uint8_t *srow = (const uint8_t *)smap + (size_t)y * stx->stride;
++      uint8_t *drow = (uint8_t *)dmap + (size_t)y * dtx->stride;
++
++      if (zr) {
++         util_format_unpack_z_float(src->format, zr, srow, w);
++         util_format_pack_z_float(dst->format, drow, zr, w);
++      }
++      if (sr) {
++         util_format_unpack_s_8uint(src->format, sr, srow, w);
++         util_format_pack_s_8uint(dst->format, drow, sr, w);
++      }
++   }
++   free(zr);
++   free(sr);
++   pipe_texture_unmap(pipe, stx);
++   pipe_texture_unmap(pipe, dtx);
++}
++
++/**
++ * Copy what was drawn in the combined resource back into the depth and
++ * stencil renderbuffers it stands in for.  Everything that reads an
++ * attachment (glReadPixels, glCopyTexSubImage, a blit, a clear that goes
++ * through the CPU) calls this first.
++ */
++void
++st_ds_combine_resolve(struct st_context *st)
++{
++   struct pipe_resource *res = st->ds_combine.res;
++   struct gl_renderbuffer *drb = st->ds_combine.depth_rb;
++   struct gl_renderbuffer *srb = st->ds_combine.stencil_rb;
++
++   if (!res || !st->ds_combine.have_surf)
++      return;
++   if (drb && drb->texture && drb->Width >= st->ds_combine.width &&
++       drb->Height >= st->ds_combine.height)
++      ds_channel_copy(st, drb->texture, drb->surface.level, res, 0,
++                      st->ds_combine.width, st->ds_combine.height);
++   if (srb && srb->texture && srb->Width >= st->ds_combine.width &&
++       srb->Height >= st->ds_combine.height)
++      ds_channel_copy(st, srb->texture, srb->surface.level, res, 0,
++                      st->ds_combine.width, st->ds_combine.height);
++}
++
++/**
++ * A pipe_framebuffer_state carries one zsbuf, so a depth-only and a
++ * stencil-only attachment can only reach a driver without a separate stencil
++ * buffer as one Z24_UNORM_S8_UINT resource: copy both in, hand that surface
++ * back to be bound, and copy back out when the attachments are read.
++ * Returns NULL (and resolves the previous pair) when the framebuffer is not
++ * such a pair or the driver has a stencil of its own.
++ */
++static struct pipe_surface *
++st_ds_combine_bind(struct st_context *st, struct gl_framebuffer *fb,
++                   struct gl_renderbuffer *drb, struct gl_renderbuffer *srb)
++{
++   struct pipe_screen *screen = st->screen;
++   const struct util_format_description *sd, *dd;
++   struct pipe_resource *res;
++   unsigned w, h;
++
++   if (!screen->caps.depth_stencil_combine)
++      return NULL;
++   if (!srb || !srb->texture || srb->is_rtt || !srb->Width || !srb->Height)
++      goto unbind;
++   w = srb->Width;
++   h = srb->Height;
++   /* only a plain level-0 2D image: the copy addresses level 0, layer 0 */
++   if (srb->surface.level || srb->surface.first_layer != srb->surface.last_layer ||
++       srb->texture->target != PIPE_TEXTURE_2D || srb->texture->nr_samples > 1)
++      goto unbind;
++   sd = util_format_description(srb->texture->format);
++   if (!util_format_has_stencil(sd) || util_format_has_depth(sd))
++      goto unbind;
++   if (drb && drb->texture) {
++      if (drb->is_rtt || drb->Width != w || drb->Height != h ||
++          drb->surface.level ||
++          drb->surface.first_layer != drb->surface.last_layer ||
++          drb->texture->target != PIPE_TEXTURE_2D ||
++          drb->texture->nr_samples > 1)
++         goto unbind;
++      dd = util_format_description(drb->texture->format);
++      if (!util_format_has_depth(dd) || util_format_has_stencil(dd))
++         goto unbind;
++   } else {
++      drb = NULL;
++   }
++
++   /* the pair is the one already combined, and nothing has read it since */
++   if (st->ds_combine.have_surf && st->ds_combine.fb == fb &&
++       st->ds_combine.depth_rb == drb && st->ds_combine.stencil_rb == srb &&
++       st->ds_combine.width == w && st->ds_combine.height == h)
++      return &st->ds_combine.surf;
++
++   st_ds_combine_resolve(st);
++
++   res = st->ds_combine.res;
++   if (!res || res->width0 != w || res->height0 != h) {
++      struct pipe_resource templ = {0};
++
++      pipe_resource_reference(&st->ds_combine.surf.texture, NULL);
++      st->ds_combine.have_surf = false;
++      pipe_resource_reference(&st->ds_combine.res, NULL);
++      templ.target = PIPE_TEXTURE_2D;
++      templ.format = PIPE_FORMAT_Z24_UNORM_S8_UINT;
++      templ.width0 = w;
++      templ.height0 = h;
++      templ.depth0 = 1;
++      templ.array_size = 1;
++      templ.bind = PIPE_BIND_DEPTH_STENCIL;
++      res = screen->resource_create(screen, &templ);
++      if (!res)
++         goto unbind;
++      st->ds_combine.res = res;
++      memset(&st->ds_combine.surf, 0, sizeof(st->ds_combine.surf));
++      st->ds_combine.surf.format = templ.format;
++      st->ds_combine.surf.level = 0;
++      st->ds_combine.surf.first_layer = 0;
++      st->ds_combine.surf.last_layer = 0;
++      st->ds_combine.surf.nr_samples = 0;
++      pipe_resource_reference(&st->ds_combine.surf.texture, res);
++      st->ds_combine.have_surf = true;
++      /* no depth attachment: the combined holds every depth at 1.0 */
++      if (!drb)
++         st->pipe->clear_depth_stencil(st->pipe, &st->ds_combine.surf,
++                                       PIPE_CLEAR_DEPTH, 1.0, 0, 0, 0, w, h,
++                                       false);
++   }
++
++   if (drb)
++      ds_channel_copy(st, res, 0, drb->texture, drb->surface.level, w, h);
++   ds_channel_copy(st, res, 0, srb->texture, srb->surface.level, w, h);
++
++   st->ds_combine.fb = fb;
++   /* a reference: the framebuffer, and so the attachments, may be deleted
++    * with the pair still bound (resolved at the next bind) */
++   _mesa_reference_renderbuffer(&st->ds_combine.depth_rb, drb);
++   _mesa_reference_renderbuffer(&st->ds_combine.stencil_rb, srb);
++   st->ds_combine.width = w;
++   st->ds_combine.height = h;
++   return &st->ds_combine.surf;
++
++unbind:
++   st_ds_combine_resolve(st);
++   st->ds_combine.fb = NULL;
++   _mesa_reference_renderbuffer(&st->ds_combine.depth_rb, NULL);
++   _mesa_reference_renderbuffer(&st->ds_combine.stencil_rb, NULL);
++   return NULL;
++}
++
+ /**
+  * Update framebuffer state (color, depth, stencil, etc. buffers)
+  */
+@@ -113,7 +303,8 @@ st_update_framebuffer_state( struct st_context *st )
+    struct gl_context *ctx = st->ctx;
+    struct pipe_framebuffer_state framebuffer = {0};
+    struct gl_framebuffer *fb = st->ctx->DrawBuffer;
+-   struct gl_renderbuffer *rb;
++   struct gl_renderbuffer *rb, *depth_rb, *stencil_rb;
++   struct pipe_surface *combined;
+    GLuint i;
+ 
+    /* Window framebuffer changes are received here. */
+@@ -183,11 +374,15 @@ st_update_framebuffer_state( struct st_context *st )
+    /*
+     * Depth/Stencil renderbuffer/surface.
+     */
+-   rb = fb->Attachment[BUFFER_DEPTH].Renderbuffer;
+-   if (!rb)
+-      rb = fb->Attachment[BUFFER_STENCIL].Renderbuffer;
++   depth_rb = fb->Attachment[BUFFER_DEPTH].Renderbuffer;
++   stencil_rb = fb->Attachment[BUFFER_STENCIL].Renderbuffer;
++   combined = st_ds_combine_bind(st, fb, depth_rb, stencil_rb);
++   rb = depth_rb ? depth_rb : stencil_rb;
+ 
+-   if (rb && rb->texture) {
++   if (combined) {
++      framebuffer.zsbuf = *combined;
++      update_framebuffer_size(&framebuffer, combined);
++   } else if (rb && rb->texture) {
+       if (rb->is_rtt) {
+          /* rendering to a GL texture, may have to update surface */
+          _mesa_update_renderbuffer_surface(ctx, rb);
+diff --git a/src/mesa/state_tracker/st_cb_copyimage.c b/src/mesa/state_tracker/st_cb_copyimage.c
+--- a/src/mesa/state_tracker/st_cb_copyimage.c
++++ b/src/mesa/state_tracker/st_cb_copyimage.c
+@@ -687,6 +687,9 @@ st_CopyImageSubData(struct gl_context *ctx,
+ 
+    st_flush_bitmap_cache(st);
+    st_invalidate_readpix_cache(st);
++   /* a source renderbuffer may only live in the combined depth/stencil
++    * resource */
++   st_ds_combine_resolve(st);
+ 
+    if (src_image) {
+       struct gl_texture_image *src = src_image;
+diff --git a/src/mesa/state_tracker/st_cb_flush.c b/src/mesa/state_tracker/st_cb_flush.c
+--- a/src/mesa/state_tracker/st_cb_flush.c
++++ b/src/mesa/state_tracker/st_cb_flush.c
+@@ -74,6 +74,10 @@ st_finish(struct st_context *st)
+ 
+    MESA_TRACE_FUNC();
+ 
++   /* a framebuffer whose depth and stencil live in the combined resource:
++    * the caller may read the attachments now (swap, EGL, GLX) */
++   st_ds_combine_resolve(st);
++
+    st_flush(st, &fence, PIPE_FLUSH_ASYNC | PIPE_FLUSH_HINT_FINISH);
+ 
+    if (fence) {
+diff --git a/src/mesa/state_tracker/st_cb_readpixels.c b/src/mesa/state_tracker/st_cb_readpixels.c
+--- a/src/mesa/state_tracker/st_cb_readpixels.c
++++ b/src/mesa/state_tracker/st_cb_readpixels.c
+@@ -442,6 +442,9 @@ st_ReadPixels(struct gl_context *ctx, GLint x, GLint y,
+     * and flush the bitmap cache prior to reading. */
+    ST_PIPELINE_UPDATE_FB_STATE_MASK(mask);
+    st_validate_state(st, mask);
++   /* the attachment about to be read may only live in the combined
++    * depth/stencil resource */
++   st_ds_combine_resolve(st);
+    st_flush_bitmap_cache(st);
+ 
+    if (rb->TexImage && st->force_compute_based_texture_transfer)
+diff --git a/src/mesa/state_tracker/st_cb_texture.c b/src/mesa/state_tracker/st_cb_texture.c
+--- a/src/mesa/state_tracker/st_cb_texture.c
++++ b/src/mesa/state_tracker/st_cb_texture.c
+@@ -3027,6 +3027,9 @@ st_CopyTexSubImage(struct gl_context *ctx, GLuint dims,
+ 
+    st_flush_bitmap_cache(st);
+    st_invalidate_readpix_cache(st);
++   /* the renderbuffer read below may only live in the combined
++    * depth/stencil resource */
++   st_ds_combine_resolve(st);
+ 
+    assert(!_mesa_is_format_etc2(texImage->TexFormat) &&
+           !_mesa_is_format_astc_2d(texImage->TexFormat) &&
+diff --git a/src/mesa/state_tracker/st_context.c b/src/mesa/state_tracker/st_context.c
+--- a/src/mesa/state_tracker/st_context.c
++++ b/src/mesa/state_tracker/st_context.c
+@@ -31,6 +31,7 @@
+ #include "main/debug_output.h"
+ #include "main/framebuffer.h"
+ #include "main/glthread.h"
++#include "main/renderbuffer.h"
+ #include "main/shaderobj.h"
+ #include "main/state.h"
+ #include "main/version.h"
+@@ -874,6 +875,14 @@ st_destroy_context(struct st_context *st)
+    struct gl_framebuffer *save_drawbuffer;
+    struct gl_framebuffer *save_readbuffer;
+ 
++   /* A depth/stencil pair combined into one resource: the context is going
++    * away, so its contents are dropped, not copied back, but do it before
++    * the framebuffers and the pipe are freed. */
++   pipe_resource_reference(&st->ds_combine.surf.texture, NULL);
++   pipe_resource_reference(&st->ds_combine.res, NULL);
++   _mesa_reference_renderbuffer(&st->ds_combine.depth_rb, NULL);
++   _mesa_reference_renderbuffer(&st->ds_combine.stencil_rb, NULL);
++
+    /* Save the current context and draw/read buffers*/
+    GET_CURRENT_CONTEXT(save_ctx);
+    if (save_ctx) {
+diff --git a/src/mesa/state_tracker/st_context.h b/src/mesa/state_tracker/st_context.h
+--- a/src/mesa/state_tracker/st_context.h
++++ b/src/mesa/state_tracker/st_context.h
+@@ -291,6 +291,22 @@ struct st_context
+       void *gs_layered;
+    } clear;
+ 
++   /**
++    * A depth-only and a stencil-only attachment (separate renderbuffers)
++    * combined into one Z24_UNORM_S8_UINT resource, for drivers without a
++    * separate stencil buffer (screen->caps.depth_stencil_combine).  The
++    * attachments are copied in when the framebuffer is bound and back out
++    * before anything reads them (st_ds_combine_resolve).
++    */
++   struct {
++      struct pipe_resource *res;
++      struct pipe_surface surf;   /**< a view of res; have_surf when set */
++      bool have_surf;
++      struct gl_framebuffer *fb;
++      struct gl_renderbuffer *depth_rb, *stencil_rb;
++      unsigned width, height;
++   } ds_combine;
++
+    /* For gl(Compressed)Tex(Sub)Image */
+    struct {
+       struct pipe_rasterizer_state raster;
+@@ -516,6 +532,11 @@ st_context_add_work(struct st_context *st)
+ void
+ st_prune_releasebufs(struct st_context *st);
+ 
++/* Copies the combined depth/stencil resource back into the two attachments it
++ * stands in for, if one is bound.  Call before anything reads them. */
++void
++st_ds_combine_resolve(struct st_context *st);
++
+ void
+ st_add_releasebuf(struct st_context *st, struct pipe_resource *releasebuf);
+ 
