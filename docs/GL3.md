@@ -712,7 +712,40 @@ takes the colour buffer's size, and a depth buffer's ZLS layout follows the
 render, so a depth buffer of another size would be stored in the wrong
 layout. Not done: multisampled window surfaces (EGL configs), depth/stencil resolves,
 GL_MULTISAMPLE off on a 4x target (the render target's samples are fixed
-per render), sample coverage and alpha to coverage.
+per render).
+
+**Sample coverage and alpha to coverage** (the fragment program, a dither):
+no TA or ISP state word picks samples per fragment (STATE.md "Multisampling
+(4x)"), so `lower_coverage` gives each pixel one of the render's four sample
+bits from its position (a 2x2 lattice) and discards the fragment unless that
+bit is in st's mask, with alpha to coverage keeping the bit when the alpha is
+past the bit's quarter.  k bits of mask keep k/4 of the pixels and an
+inverted mask keeps exactly the pixels its complement dropped: dEQP-GLES2
+`multisample`, 4x, 12/16 -> 16/16 (a CE5300 board, 2026-12-02).  It is a
+dither, not sample coverage: a kept pixel keeps its four samples (depth and
+stencil too), and a dropped one shows what is under it.  A draw that needs it
+compiles the variant, st's fixed colour programs (FS_CONSTANT / FS_UNIFORM)
+included; a line draw takes no discard and keeps every pixel.
+
+**GL_EXT_clip_control** (`clip_halfz`): both clip depth ranges are the
+viewport's z offset and scale, which st fills from the mode, and the clip
+origin is the sign of the y scale, which st flips (STATE.md "Viewport"), so
+the viewport goes through as it is.  dEQP-GLES2 `clip_control`: 8 not
+supported -> 7 pass (a CE5300 board, 2026-12-02).  `depth_mode_zero_to_one`
+stays failed, and not for the transform: the TA's clip box is [-w,w] in z
+whatever the mode, so a [0,1] clip's z < 0 reaches the ISP and the depth
+write clamps it to 0 instead of keeping the clear's 0.5.  A fragment discard
+on gl_FragCoord.z cannot see it -- the value is window depth, already
+clamped, and the same image comes back with and without one (measured) --
+what is left is a clip distance in the vertex program (a plane for z >= 0
+when clip_halfz, the app's own planes beside it) or a z field in the TA's
+clip box.  `GL_EXT_debug_marker` is not there to expose: this Mesa has no
+`glInsertEventMarkerEXT` / `glPushGroupMarkerEXT` entry point or extension bit
+at all (only the Khronos registry names them), so it is Mesa core work, not
+the driver's.  `GL_EXT_multisampled_render_to_texture` needs
+`surface_sample_count` (a texture attachment rendered at 4x and resolved into
+the texture), which the driver does not do: its 4x targets are renderbuffers,
+resolved by the PBE as each tile is stored.
 
 **3D textures** (`SGX_DEBUG=tex3d`: `MAX_3D_TEXTURE_SIZE` 256, TEX.md
 section 14; a CE5300 board, 2026-11-20):
