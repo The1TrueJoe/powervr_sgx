@@ -274,6 +274,10 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       caps->max_varyings = 16;
    /* blending is shader code (STATE.md section 3): any equation per channel */
    caps->blend_equation_separate = true;
+   /* no separate stencil surface: st combines a depth-only and a stencil-only
+    * attachment into one Z24_UNORM_S8_UINT resource (st_atom_framebuffer.c),
+    * which is what a GL_STENCIL_INDEX8 renderbuffer needs to be complete */
+   caps->depth_stencil_combine = true;
    caps->uma = true;
    /* the kernel's scheduler takes a context's priority (glamor asks for
     * high, so X's copies don't queue behind a game's frames) */
@@ -499,6 +503,11 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
       if (format != PIPE_FORMAT_Z16_UNORM &&
           format != PIPE_FORMAT_Z24X8_UNORM &&
           format != PIPE_FORMAT_Z24_UNORM_S8_UINT &&
+          /* GL_STENCIL_INDEX8's renderbuffer: never a zsbuf of its own (no
+           * separate stencil surface), st copies it into the combined
+           * Z24S8 when one is bound (caps.depth_stencil_combine) */
+          !(pscreen->caps.depth_stencil_combine &&
+            format == PIPE_FORMAT_S8_UINT && sample_count <= 1) &&
           /* ARB_depth_buffer_float: the ISP and the ZLS keep every depth as
            * float32 already, and the sampler reads it as F32 (sgx_tex_depth);
            * the CPU copy keeps its own format */
