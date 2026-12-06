@@ -801,8 +801,12 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
       bool twiddled = sgx_tex_twiddled(&res->base, w, h) && h > 1;
 
       t->va = res->bo.va + sgx_tex_offset(&res->base, level, layer);
-      t->stride = twiddled ? w : align(w, 8);
+      t->stride = twiddled ? w : sgx_tex_row_pitch(&res->base, w, h);
       t->t1_layout = twiddled ? 0 : 3;
+      /* a flat chain's level: rows of an even pitch, which the PBE takes
+       * (pitch / 2 - 1) and the background object reads back strided */
+      if (!twiddled && sgx_tex_flat_chain(&res->base))
+         t->t1_layout = SGX_TEXSTATE_LAYOUT_STRIDED;
       /* F32 words (an R32 texture): rows of 32, strided, as it's sampled
        * (sgx_tex_words); a word chain's level as an RGBA8 one's, its words
        * loaded back through 0x0c (sgx_tex_word_chain) */
