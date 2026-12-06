@@ -2523,14 +2523,17 @@ assign_io(struct sgx_ctx *c)
                   /* (noperspective: v * w, iterated in F32; and int(v)):
                    * the truncation of an F16 value is not the truncation of
                    * the float, one ULP either side of an integer) */
+                  bool sgn = false;
+                  bool asf32 = v && v->data.mode == nir_var_shader_in &&
+                               sgx_int_as_float(s, v->data.location, &sgn);
                   if (v && v->data.mode == nir_var_shader_in &&
                       v->data.location >= 0 && v->data.location < 128)
                      ((v->data.precision == GLSL_PRECISION_MEDIUM ||
                        v->data.precision == GLSL_PRECISION_LOW) &&
-                            v->data.interpolation != INTERP_MODE_NOPERSPECTIVE &&
-                            !feeds_int_conv(&li->def, 0)
-                         ? mp
-                         : hp)[v->data.location] = true;
+                           v->data.interpolation != INTERP_MODE_NOPERSPECTIVE &&
+                           !feeds_int_conv(&li->def, 0) && !asf32
+                        ? mp
+                        : hp)[v->data.location] = true;
                   continue;
                }
                if (instr->type != nir_instr_type_intrinsic ||
@@ -2548,8 +2551,11 @@ assign_io(struct sgx_ctx *c)
                bool np = bary && nir_intrinsic_has_interp_mode(bary) &&
                          nir_intrinsic_interp_mode(bary) ==
                             INTERP_MODE_NOPERSPECTIVE;
+               bool sgn = false;
+               bool asf32 = sem.location < 128 &&
+                            sgx_int_as_float(s, sem.location, &sgn);
                if (sem.location < 128)
-                  (sem.medium_precision && !np &&
+                  (sem.medium_precision && !np && asf32 == false &&
                           !feeds_int_conv(&li->def, 0)
                       ? mp
                       : hp)[sem.location] = true;
