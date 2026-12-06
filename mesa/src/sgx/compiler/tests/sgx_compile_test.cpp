@@ -2655,6 +2655,34 @@ TEST_F(sgx_compile_test, int_varying_as_halves)
    EXPECT_TRUE(has("pck.u16.f32")) << disasm();
 }
 
+/* st packs small varyings into one ivecN, taking the precision of the first
+ * contributor: a highp integer packed after a lowp one still needs both
+ * exact halves, not one F32 dword. */
+TEST_F(sgx_compile_test, int_varying_packed_keeps_high_half)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      return nir_imul(b, x, y);
+   });
+   nir_foreach_shader_out_variable (v, b.shader)
+      if (v->data.location == VARYING_SLOT_VAR0) {
+         nir_variable_set_name(b.shader, v, "packed:a,b");
+         v->data.precision = GLSL_PRECISION_LOW;
+      }
+   struct sgx_varyings vv;
+   sgx_assign_varyings(b.shader, true, &vv);
+   /* the driver renames the packed variable after taking its layout */
+   nir_foreach_shader_out_variable (v, b.shader)
+      if (v->data.location == VARYING_SLOT_VAR0)
+         nir_variable_set_name(b.shader, v, "sgx_v0");
+   ASSERT_EQ(vv.n, 1u);
+   EXPECT_TRUE(vv.v[0].split);
+   EXPECT_EQ(vv.v[0].rows, 2u);
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("pck.f32.u16 o")) << disasm();
+}
+
 /* uniform blocks: ld.a.d from the block's address (constant ubo_base_k +
  * block), the immediate counting words from base + 4; word 0 and offsets in
  * a register through an address computed first */

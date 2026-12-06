@@ -1346,25 +1346,6 @@ cmp_varying(const void *a, const void *b)
    return (int)x->data.location_frac - (int)y->data.location_frac;
 }
 
-/* Whether a varying travels as two exact 16-bit rows.  st packs small
- * varyings into a slot and gives the packed variable the precision of its
- * first contributor: a later highp integer in the same slot would lose its
- * upper bits in the one exact F32 dword (fragment_out.random.9/.18).  The
- * packed variable's name still lists every contributor, so keep both halves
- * whenever more than one was packed into it. */
-static bool
-split_integer_varying(const nir_variable *var)
-{
-   const struct glsl_type *t = glsl_without_array(var->type);
-
-   if (!glsl_base_type_is_integer(glsl_get_base_type(t)))
-      return false;
-   if (var->data.precision == GLSL_PRECISION_HIGH)
-      return true;
-   return var->name && !strncmp(var->name, "packed:", 7) &&
-          strchr(var->name + 7, ',');
-}
-
 /* The varyings' sets.  sprite: a fragment shader that reads gl_PointCoord
  * (found here), or a vertex shader to go with one: the ISP writes the
  * coordinate into set 0 (STATE.md "Lines and points"), so everything else
@@ -1413,7 +1394,7 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
       slot_sets[s] = rows_used & BITFIELD64_BIT(s) ? 1 : 0;
    unsigned integer_rows = 0;
    for (unsigned i = 0; i < n; i++) {
-      if (!split_integer_varying(vars[i]))
+      if (!sgx_split_integer_varying(vars[i]))
          continue;
       integer_rows += glsl_count_vec4_slots(vars[i]->type, false, false);
    }
@@ -1429,7 +1410,7 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
    for (unsigned i = 0; i < n; i++) {
       unsigned slot = vars[i]->data.location - VARYING_SLOT_VAR0;
 
-      if (!split_integer_varying(vars[i]) || !reserve_split)
+      if (!sgx_split_integer_varying(vars[i]) || !reserve_split)
          continue;
       for (unsigned r = 0;
            r < glsl_count_vec4_slots(vars[i]->type, false, false); r++)
@@ -1465,7 +1446,7 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
       /* highp integers travel as two exact 16-bit rows; lowp/mediump ones
        * are converted to a single F32 dword by the compiler (emit_i2f /
        * emit_f2i) and keep their declared precision */
-      bool split = split_integer_varying(var);
+      bool split = sgx_split_integer_varying(var);
       /* a float sharing an integer's slot (another location_frac) is in the
        * slot's first set; one over several such slots would need every
        * other set, which a varying can't say */

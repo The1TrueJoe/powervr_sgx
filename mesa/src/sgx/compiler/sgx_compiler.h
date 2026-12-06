@@ -32,6 +32,7 @@
 extern "C" {
 #endif
 
+struct nir_variable;
 struct nir_shader;
 struct nir_shader_compiler_options;
 struct nir_tex_instr;
@@ -389,6 +390,10 @@ const struct nir_shader_compiler_options *sgx_nir_options_ht(void);
 
 /* GLSL ES varyings to texture coordinate sets; call on each stage's NIR
  * before linking removes unused ones */
+/* Whether a varying is carried as two exact 16-bit rows instead of one
+ * F32 dword (highp, or a packed slot listing several contributors). */
+bool sgx_split_integer_varying(const struct nir_variable *var);
+
 void sgx_assign_varyings(struct nir_shader *nir, bool vertex,
                          struct sgx_varyings *out);
 

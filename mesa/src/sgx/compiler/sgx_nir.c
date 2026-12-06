@@ -210,6 +210,25 @@ has_noperspective(nir_shader *nir, bool vertex)
    return false;
 }
 
+/* Whether a varying travels as two exact 16-bit rows.  st packs small
+ * varyings into a slot and gives the packed variable the precision of its
+ * first contributor: a later highp integer in the same slot would lose its
+ * upper bits in the one exact F32 dword (fragment_out.random.9/.18).  The
+ * packed variable's name still lists every contributor, so keep both halves
+ * whenever more than one was packed into it. */
+bool
+sgx_split_integer_varying(const struct nir_variable *var)
+{
+   const struct glsl_type *t = glsl_without_array(var->type);
+
+   if (!glsl_base_type_is_integer(glsl_get_base_type(t)))
+      return false;
+   if (var->data.precision == GLSL_PRECISION_HIGH)
+      return true;
+   return var->name && !strncmp(var->name, "packed:", 7) &&
+          strchr(var->name + 7, ',');
+}
+
 void
 sgx_assign_varyings(nir_shader *nir, bool vertex, struct sgx_varyings *out)
 {
@@ -273,12 +292,12 @@ sgx_assign_varyings(nir_shader *nir, bool vertex, struct sgx_varyings *out)
       v->rows = len * cols;
       v->comps = glsl_get_vector_elements(e);
       v->precision = var->data.precision;
-      if (glsl_base_type_is_integer(glsl_get_base_type(e))) {
-         /* highp needs both exact halves; lowp/mediump fit one F32 dword */
-         if (v->precision == GLSL_PRECISION_HIGH) {
-            v->split = true;
-            v->rows *= 2;
-         }
+      if (glsl_base_type_is_integer(glsl_get_base_type(e)) &&
+          sgx_split_integer_varying(var)) {
+         var->data.precision = GLSL_PRECISION_HIGH;
+         v->precision = GLSL_PRECISION_HIGH;
+         v->split = true;
+         v->rows *= 2;
       }
       v->set = set;
       for (unsigned r = 0; r < v->rows; r++, set++)
