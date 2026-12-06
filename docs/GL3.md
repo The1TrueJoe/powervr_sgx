@@ -1087,6 +1087,12 @@ weights where the sample magnifies. Units of a level-0 view of an 8888-path
 format only; desktop GL 2.1 and ES 2.0 contexts never ask, and keep the
 TPU's filtering.
 
+A tap's level is read from a temporary (`emit_tex`): smp3d with a fetch's
+level in a constant register (c48 for level 0) read other texels, which
+failed the cases whose taps read level 0 at a constant level (no mipmaps,
+and mag LINEAR over a NEAREST min filter): 50 dEQP-GLES2 cases with xfb on,
+15 dEQP-GLES3 vertex cube cases.
+
 On a CE5300 board (2026-12-04, with the R11F fix of `mesa/patches/0010`):
 the 24 dEQP-GLES2 cases that failed with xfb on all pass; `mesa/tests/
 sgx_cubeseam`'s edge sample reads a quarter of the face across the edge

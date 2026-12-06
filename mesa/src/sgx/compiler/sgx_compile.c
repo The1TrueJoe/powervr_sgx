@@ -5001,13 +5001,18 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
       s->ins = i;
    }
    emit(c, i);
+   /* a cube map's fetch (the seamless filter's taps) with its level in a
+    * constant register reads other texels (on hardware: dEQP-GLES2 cube
+    * filtering at level 0): the level from a temporary */
+   bool lod_reg = s->fetch && tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
    if (s->dependent && i->nops == 3 && i->op[2].file == SGX_F_K &&
-       hw_const(i->op[2].n) >= 0)
+       hw_const(i->op[2].n) >= 0 && !lod_reg)
       i->op[2] = cref(hw_const(i->op[2].n));
    /* (the bias is an f32 source: a mediump one widens; gradients are four
     * registers of their own already) */
    if (s->dependent && i->nops == 3 && s->lod != 3 &&
-       (i->op[2].h16 || !slot_ok(SGX_OP_SMP, 3, &i->op[2]))) {
+       (i->op[2].h16 || !slot_ok(SGX_OP_SMP, 3, &i->op[2]) ||
+        (lod_reg && i->op[2].file != SGX_F_V))) {
       struct sgx_ref m = materialize(c, i, i->op[2], 1);
       i->op[2] = m;
       i->op[2].step = 0;
