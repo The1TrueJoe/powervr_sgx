@@ -561,10 +561,20 @@ array_layer(nir_builder *b, nir_def *z, nir_def *sl)
 }
 
 static nir_def *
-array_state(nir_builder *b, nir_def *words, nir_def *sl, nir_def *layer)
+array_state(nir_builder *b, nir_def *words, nir_def *sl, nir_def *layer,
+            nir_def *plane)
 {
-   nir_def *t2 = nir_iadd(b, nir_channel(b, words, 2),
-                          nir_imul(b, layer, nir_channel(b, sl, 0)));
+   nir_def *stride = nir_channel(b, sl, 0);
+   nir_def *at = nir_imul(b, layer, stride);
+
+   /* a planar (32-bit word) array: plane c of layer l sits at
+    * (c * layers + l) * stride (sgx_texture.c face_stride_levels and
+    * sgx_tex_plane_stride), so the whole plane stack is `plane` layer
+    * strides past the unit's; c is the sample's constant. */
+   if (plane)
+      at = nir_iadd(b, at,
+                    nir_imul(b, plane, nir_imul(b, nir_channel(b, sl, 1), stride)));
+   nir_def *t2 = nir_iadd(b, nir_channel(b, words, 2), at);
 
    return nir_vec4(b, nir_channel(b, words, 0), nir_channel(b, words, 1), t2,
                    nir_channel(b, words, 3));
@@ -621,13 +631,19 @@ lower_tex_array(nir_builder *b, nir_tex_instr *tex, void *data)
                        .dest_type = nir_type_int32);
    nir_def *z = nir_channel(b, coord, 2);
    nir_def *layer = array_layer(b, z, sl);
+   /* (the plane of a tex_r32x4 unit's read: the driver's dep_plane used to
+    * move the state it fills itself, and this one the program builds) */
+   nir_def *plane = tex->backend_flags & SGX_TEX_PLANAR
+                       ? nir_imm_int(b,
+                                     tex->backend_flags >> SGX_TEX_PLANE_SHIFT & 3)
+                       : NULL;
 
    nir_src_rewrite(&tex->src[ci].src, nir_trim_vector(b, coord, 2));
    tex->coord_components = 2;
    tex->is_array = false;
    if (!per_quad) {
       nir_tex_instr_add_src(tex, nir_tex_src_texture_handle,
-                            array_state(b, words, sl, layer));
+                            array_state(b, words, sl, layer, plane));
       return true;
    }
 
@@ -642,7 +658,7 @@ lower_tex_array(nir_builder *b, nir_tex_instr *tex, void *data)
    nir_tex_instr *tq[4] = {tex};
    for (unsigned q = 0; q < 4; q++) {
       lq[q] = array_layer(b, zq[q], sl);
-      st[q] = array_state(b, words, sl, lq[q]);
+      st[q] = array_state(b, words, sl, lq[q], plane);
    }
    b->cursor = nir_after_instr(&tex->instr);
    for (unsigned q = 1; q < 4; q++) {
