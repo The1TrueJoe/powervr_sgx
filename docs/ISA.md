@@ -514,6 +514,10 @@ object's pixel size (its PDS control word, b0-6), in fours. r<n> wraps modulo th
 size 1-4, r4 and r8 read r0; at 5-8, r8 reads r0; at 16, r16 reads r0 and r24 reads r8. The
 DOUTU count (word 0 b24-31) doesn't grant them, and no bit of the DOUTU's three words does.
 (Results before this used 4 registers, so r4 and up were aliases.)
+**SGX530 subset** (2026-12-07-0200 log): with h21 on hw 0/2/3/4/6 and 16 registers, 514 of
+762 hwt tests match the SGX545. The rest are efo/fdual, rint, fmad16 swizzles, C10 operands and
+`setfc`, sqrt/sin/cos, three-source min/max, call, and repeats stepping only some sources. A
+compiler for the SGX530 avoids those for now.
 
 h22 = fmt (format select, **oracle**): set when any source is F16; every
 source number then has 6 bits and number bit 6 marks that source as F16
