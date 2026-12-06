@@ -480,9 +480,13 @@ clear_one(struct pipe_context *pctx, unsigned buffers,
       }
       unsigned n0 = sgxws_frame_objects(ctx->hw);
 
+      /* (GL's stencil clear value is masked to the buffer's bits: gallium
+       * hands it sign-extended from glClearStencil's GLint, and a negative
+       * one is sgxws_clear's "leave the stencil" -1: dEQP's
+       * depth_stencil_clear.depth_stencil clears 0xffff..c0, reads 0) */
       sgxws_clear(ctx->hw, (buffers & PIPE_CLEAR_COLOR0) ? rgba : black,
                   (float)depth, have_depth && (buffers & PIPE_CLEAR_DEPTH),
-                  wmask, clear_stencil ? (int)stencil : -1);
+                  wmask, clear_stencil ? (int)(stencil & 0xff) : -1);
       ctx->frame_clears += sgxws_frame_objects(ctx->hw) - n0;
    }
    simple_mtx_unlock(&screen->lock);
