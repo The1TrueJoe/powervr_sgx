@@ -1131,6 +1131,89 @@ struct prog_info {
    unsigned n_branches;
 };
 
+/* A host-tiled core's fragment program (sgx_draw530.c): its iterations as
+ * the TSP's 2D sets, two for each of the compiler's sets (a set holds two
+ * components on this core; a DOUTI's USE issue k iterates set k into the
+ * next pa registers, 2026-12-07), its pixel size, and its code with the
+ * colour out.  What it doesn't run yet is refused, with the reason. */
+static bool
+ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct sgx_shader *out,
+             const struct prog_info *info, const struct sgx_varyings *vary)
+{
+   struct sgxws_ht_prog *p = &so->ht_prog;
+   uint8_t slot_of_set[SGX_MAX_SETS];
+   const char *why = NULL;
+   unsigned pa = 0, n = 0, psize;
+
+   memset(p, 0, sizeof(*p));
+   memset(slot_of_set, 0xff, sizeof(slot_of_set));
+   memset(so->ht_slot, 0xff, sizeof(so->ht_slot));
+   if (out->stage != MESA_SHADER_FRAGMENT)
+      why = "a vertex program";
+   else if (info->n_deps || out->n_samples)
+      why = "texture samples";
+   else if (out->discards || out->writes_depth || out->n_code1)
+      why = "discard or gl_FragDepth";
+   else if (out->uses_front_face)
+      why = "gl_FrontFacing";
+   else if (out->mem_dwords)
+      why = "constants past sa127";
+   else if (vary->point_size || vary->colour)
+      why = "gl_PointCoord or the vertex colour";
+   for (unsigned i = 0; !why && i < vary->n; i++) {
+      const struct sgx_varying *v = &vary->v[i];
+      unsigned slot;
+
+      if (sscanf(v->name, "sgx_v%u", &slot) != 1 || v->split) {
+         why = "a built-in varying";
+         break;
+      }
+      for (unsigned r = 0; r < v->rows && v->set + r < SGX_MAX_SETS; r++)
+         slot_of_set[v->set + r] = slot + r;
+   }
+   for (unsigned i = 0; !why && i < out->n_iters; i++) {
+      const struct sgx_iter_info *it = &out->iters[i];
+
+      if (it->sample || it->f16 || it->pointcoord || it->flat || it->pa != pa ||
+          it->regs != it->comps) {
+         why = "an iteration not plain F32";
+         break;
+      }
+      if (2 * it->set + 1 >= SGXWS_HT_MAX_SETS || slot_of_set[it->set] == 0xff) {
+         why = "more varyings than five sets";
+         break;
+      }
+      /* DOUTI: b0-3 15 (no sample), b12-15 the USE issue, b22-23 the
+       * components less 1, b26-27 3 (interpolated), b25 the last */
+      for (unsigned h = 0; 2 * h < it->comps; h++)
+         p->douti[n++] = 0x0c00000fu | (2 * it->set + h) << 12 |
+                         (MIN2(it->comps - 2 * h, 2) - 1) << 22;
+      pa += it->regs;
+      p->n_sets = MAX2(p->n_sets, 2 * (it->set + 1));
+   }
+   if (n)
+      p->douti[n - 1] |= 1u << 25;
+   p->n_iters = n;
+   for (unsigned s = 0; s < p->n_sets / 2; s++)
+      so->ht_slot[s] = slot_of_set[s];
+   /* the pixel size: the primary attributes and the temporaries together
+    * (the core rounds it up to fours, 2026-12-07); over 16 nothing renders
+    * (2026-12-03) */
+   psize = MAX2(out->n_pa + out->n_temps, 1);
+   if (!why && psize > 16)
+      why = "over 16 registers a pixel";
+   if (why) {
+      fprintf(stderr, "sgx: fragment shader: not run on this core yet (%s)\n", why);
+      return false;
+   }
+   p->psize = psize;
+   so->ht_n_sa = MAX2(so->const_dwords, out->sa_slots);
+   so->color_reg = out->colour_pa;
+   so->temps = out->n_temps;
+   p->code = so->prog.code = sgxws_ht_upload_fs(ctx->hw, out->code, out->n_code, out->colour_pa);
+   return p->code != 0;
+}
+
 /* The flat program with each dependent sample's smp and its wdf put in
  * (ISA.md "The texture-sample sequence"): the template with the raw texel's
  * temporary as destination (l21-27, h7 clear: r) and the sampler's 4 state
@@ -2794,6 +2877,15 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          nir_print_shader(nir, stderr);
       }
    }
+   /* a host-tiled core (the SGX530): its instruction subset, no F16, one
+    * phase (sgx_compiler.h, ht_finish_fs) */
+   if (screen->core->host_tiled) {
+      opts.sgx530 = true;
+      opts.f16 = opts.fs_mediump = false;
+      opts.f16_samples = opts.dep_f16_samples = false;
+      opts.pds_samples_alone = false;
+      opts.split_phases = false;
+   }
    if (sgx_compile(nir, &opts, &vary, &out)) {
       fprintf(stderr, "sgx: %s shader did not compile:\n%s\n",
               vertex ? "vertex" : "fragment", out.log ? out.log : "");
@@ -2870,6 +2962,21 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    memset(&so->prog, 0, sizeof(so->prog));
    simple_mtx_lock(&screen->lock);
    sgxws_code_free(ctx->hw, old_code);
+   if (screen->core->host_tiled) {
+      bool ok = ht_finish_fs(ctx, so, &out, &info, &vary);
+
+      simple_mtx_unlock(&screen->lock);
+      if (sgx_drv_debug & SGX_DEBUG_NIR)
+         fprintf(stderr,
+                 "sgx: compiled fragment shader for a host-tiled core: %u instructions, "
+                 "%u temps, %u pa, %u iterations, pixel size %u, %u SA words\n",
+                 out.n_code, out.n_temps, out.n_pa, so->ht_prog.n_iters, so->ht_prog.psize,
+                 so->ht_n_sa);
+      so->kind = ok ? SGX_SHADER_COMPILED : SGX_SHADER_UNSUPPORTED;
+      sgx_shader_free(&out);
+      ralloc_free(nir);
+      return ok;
+   }
    if (vertex) {
       unsigned dwords = 4, tsp[SGX_MAX_SETS] = {0};
 
@@ -3240,6 +3347,12 @@ sgx_create_shader_state(struct pipe_context *pctx,
       so->ht_nir = nir_shader_clone(NULL, nir);
       return so;
    }
+   /* and its fragment shader is compiled when no fixed program draws it
+    * (ht_finish_fs): from st's NIR, as the other cores' are */
+   nir_shader *ht_fs = host_tiled && nir->info.stage == MESA_SHADER_FRAGMENT &&
+                             !nir->info.io_lowered
+                          ? nir_shader_clone(NULL, nir)
+                          : NULL;
    if (!nir->info.io_lowered && !host_tiled) {
       uint64_t t = os_time_get_nano();
       /* a shader for several colour buffers (gl_FragData[1..]): the base is
@@ -3291,6 +3404,17 @@ sgx_create_shader_state(struct pipe_context *pctx,
       match_vs(so);
    else if (nir->info.stage == MESA_SHADER_FRAGMENT)
       match_fs(so, host_tiled);
+   if (ht_fs) {
+      if (!so->kind || (sgx_drv_debug & SGX_DEBUG_HT_COMPILE)) {
+         enum sgx_shader_kind fixed = so->kind;
+         uint64_t t = os_time_get_nano();
+
+         if (!compile_shader(ctx, so, ht_fs, NULL, 0, 0, NULL, 0, NULL, false, 0, NULL, 0))
+            so->kind = fixed;
+         ctx->stats.compile_ns += os_time_get_nano() - t;
+      }
+      ralloc_free(ht_fs);
+   }
 
    if ((sgx_drv_debug & SGX_DEBUG_NIR) || (!so->kind && !ctx->warned_shader)) {
       if (!so->kind)

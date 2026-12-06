@@ -547,6 +547,26 @@ struct sgxws_ht_tex {
  * colour per vertex (blended) when rgba isn't NULL */
 int sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyz[3][3], const float uv[3][2],
                      const struct sgxws_ht_tex *tex, const float rgba[3][4]);
+/* a compiled pixel program for host-tiled triangles (sgxws_ht_upload_fs):
+ * its code, the object's pixel size (registers a pixel, temporaries and
+ * primary attributes), the 2D coordinate sets a vertex carries, and the
+ * PDS's iterations (DOUTI words, in pa order) */
+#define SGXWS_HT_MAX_SETS 10
+struct sgxws_ht_prog {
+   uint32_t code;
+   uint8_t psize, n_sets, n_iters;
+   uint32_t douti[SGXWS_HT_MAX_SETS];
+};
+/* the compiler's code, then `mov o0, pa<colour_pa> [end]`: its address */
+uint32_t sgxws_ht_upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned n,
+                            unsigned colour_pa);
+/* a host-tiled triangle running a compiled program: sets[v] is vertex v's
+ * 2 * p->n_sets floats; sa, n_sa words for its secondary attributes from
+ * SGXWS_HT_SA_BASE (the program's constants) */
+#define SGXWS_HT_SA_BASE 9
+int sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyz[3][3],
+                      const float *const sets[3], const struct sgxws_ht_prog *p,
+                      const uint32_t *sa, unsigned n_sa);
 /* Submit the frame; with timeout_ms, wait up to that long for its render (0
  * when done), else return once it is submitted.  A no-op when nothing is
  * recorded. */
