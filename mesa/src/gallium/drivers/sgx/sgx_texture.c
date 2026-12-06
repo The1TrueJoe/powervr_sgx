@@ -379,8 +379,14 @@ sgx_tex_word_chain(const struct pipe_resource *prsc)
     * render writes its ZLS buffer, never the texture heap (the PBE has no
     * depth format, sgx_tex_set_target); sampling first brings the stored
     * depth into the CPU copy and re-encodes it here (zls_sync_for_map,
-    * sgx_resource_zls_for_sampling), so the chain layout survives a render. */
-   if (sgx_tex_depth(prsc->format) && prsc->target == PIPE_TEXTURE_2D &&
+    * sgx_resource_zls_for_sampling), so the chain layout survives a render.
+    * A 2D array's layers are chains of their own (face_stride, sgx_tex_offset
+    * layer by layer), which is what a sampled depth array needs: without the
+    * chain every layer read its base level at every LOD, the whole
+    * texture.shadow.2d_array.*_mipmap_nearest group (24 Fail). */
+   if (sgx_tex_depth(prsc->format) &&
+       (prsc->target == PIPE_TEXTURE_2D ||
+        prsc->target == PIPE_TEXTURE_2D_ARRAY) &&
        prsc->last_level > 0 &&
        sgx_tex_twiddled(prsc, prsc->width0, prsc->height0))
       return true;
