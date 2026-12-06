@@ -2828,6 +2828,37 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          }
          continue;
       }
+      /* A points draw through a 16-bit index list: the VDM's index list
+       * loses the vertex of some of its entries (dEQP's
+       * draw_elements.points.*: 5 of 25 points never rasterized, and which
+       * ones depends on the index sequence, not on the vertices: the same
+       * indices put in ascending order lose none, and the identity list
+       * glDrawArrays draws with never loses one).  The vertices are gathered
+       * in list order instead, the draw the identity list makes. */
+      if (points && info->index_size && !list &&
+          out_count <= SGXWS_MAX_INDICES) {
+         if (!(v = staging(ctx, (size_t)out_count * vertex_dwords)))
+            continue;
+         for (unsigned i = 0; i < out_count; i++) {
+            unsigned index =
+               get_index(info, indices, start + i) + draws[n].index_bias;
+            uint32_t *dst = v + (size_t)i * vertex_dwords;
+
+            for (unsigned e = 0; e < n_fetch; e++) {
+               fetch_vertex(&f[e], index, dst);
+               dst += f[e].dwords;
+            }
+         }
+         d.verts = v;
+         d.count = out_count;
+         d.indices = NULL;
+         d.n_indices = 0;
+         SGX_DBG(DRAW, "draw %s x%u gathered in list order\n",
+                 u_prim_name(info->mode), out_count);
+         if (sgxws_draw(ctx->hw, &d))
+            fprintf(stderr, "sgx: draw of %u vertices dropped\n", out_count);
+         continue;
+      }
       /* the vertex cache first: a display list drawn every frame is one DMA
        * a vertex from its cached gather and its quads' indices expanded
        * once, where zero-copy DMAs each input and expands them every draw
