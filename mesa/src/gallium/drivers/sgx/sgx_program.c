@@ -1392,19 +1392,33 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
    uint8_t slot_sets[64] = {0};
    for (unsigned s = 0; s < 64; s++)
       slot_sets[s] = rows_used & BITFIELD64_BIT(s) ? 1 : 0;
+   unsigned integer_rows = 0;
+   for (unsigned i = 0; i < n; i++) {
+      if (!glsl_base_type_is_integer(
+             glsl_get_base_type(glsl_without_array(vars[i]->type))) ||
+          vars[i]->data.precision != GLSL_PRECISION_HIGH)
+         continue;
+      integer_rows += glsl_count_vec4_slots(vars[i]->type, false, false);
+   }
+   /* A highp integer's high half gets the next set while the whole layout
+    * still fits in ten sets.  A wide interleaved array of them has to keep
+    * one set per row: giving each its own high set pushes it over ten and
+    * the linker refuses it (transform_feedback.array.interleaved.*).  A
+    * lowp/mediump integer needs no second set at all -- it travels in one
+    * exact F32 dword; reserving one for it would push other programs into
+    * the packer and make their rows overlap (fragment_out.array.int.*). */
+   bool reserve_split = __builtin_popcountll(rows_used) + integer_rows <=
+                        SGX_MAX_SETS;
    for (unsigned i = 0; i < n; i++) {
       unsigned slot = vars[i]->data.location - VARYING_SLOT_VAR0;
 
-      /* a highp integer keeps two exact 16-bit rows; a lowp/mediump one
-       * is one F32 dword.  Reserve as many TA sets as the varying has rows
-       * so the next slot cannot land on its high half. */
       if (!glsl_base_type_is_integer(
-             glsl_get_base_type(glsl_without_array(vars[i]->type))))
+             glsl_get_base_type(glsl_without_array(vars[i]->type))) ||
+          vars[i]->data.precision != GLSL_PRECISION_HIGH || !reserve_split)
          continue;
       for (unsigned r = 0;
            r < glsl_count_vec4_slots(vars[i]->type, false, false); r++)
-         if (vars[i]->data.precision == GLSL_PRECISION_HIGH)
-            slot_sets[(slot + r) & 63] = 2;
+         slot_sets[(slot + r) & 63] = 2;
    }
    unsigned n_sets = 0;
    for (unsigned s = 0; s < 64; s++)
