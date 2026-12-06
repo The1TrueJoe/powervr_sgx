@@ -482,6 +482,12 @@ struct sgx_context {
    unsigned xfb_scratch_size;
    /* primitives the capture wrote / the draws generated, for queries */
    uint64_t xfb_prims_written, xfb_prims_generated;
+
+   /* occlusion queries in the ISP's visibility registers (sgx_state.c): each
+    * register's last frame (kick) in use, so no other query takes it in that
+    * frame */
+   uint32_t vis_reg_seq[8];
+   bool vis_reg_used[8];
 };
 
 /* a transform feedback buffer: where the next vertex goes, in bytes from
@@ -499,6 +505,11 @@ sgx_so_target(struct pipe_stream_output_target *t)
 {
    return (struct sgx_so_target *)t;
 }
+
+struct sgx_query;
+/* the active occlusion query's register for a draw (sgxws_state.vis), and
+ * whether its fragment program discards (the ISP doesn't count those) */
+uint8_t sgx_vis_draw(struct sgx_context *ctx, bool discards);
 
 /* the blend state's render target for the pass being drawn (rt_index) */
 static inline unsigned

@@ -1474,6 +1474,18 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
       render.head.extensions = (uintptr_t)&zls;
    }
 
+   /* occlusion queries: the counters to the frame's result slot */
+   struct drm_powervr_sgx_ext_vis_results vis = {
+      .base.name = DRM_POWERVR_SGX_EXT_VIS_RESULTS,
+   };
+   if (c->vis_slot >= 0 && c->vis_bo.impl &&
+       (dd->render_exts & BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_VIS_RESULTS))) {
+      vis.results_handle = ((struct psgx_bo *)c->vis_bo.impl)->handle;
+      vis.results_offset = 32 * c->vis_slot;
+      vis.base.next = render.head.extensions;
+      render.head.extensions = (uintptr_t)&vis;
+   }
+
    if (c->target.bo)
       add_shared(sh, &n_sh, c->target.bo, true);
    for (unsigned i = 0; i < c->n_use; i++)
@@ -1586,6 +1598,13 @@ psgx_dev_destroy(struct sgxws_dev *d)
    free(dd);
 }
 
+static bool
+psgx_vis_ok(struct sgxws_dev *d)
+{
+   return ddev(d)->render_exts &
+          BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_VIS_RESULTS);
+}
+
 static const struct sgxws_kif psgx_kif = {
    .name = "powervr_sgx",
    .dev_destroy = psgx_dev_destroy,
@@ -1603,6 +1622,7 @@ static const struct sgxws_kif psgx_kif = {
    .rt_fini = psgx_rt_fini,
    .kick = psgx_kick,
    .wait_seq = psgx_wait_seq,
+   .vis_ok = psgx_vis_ok,
 };
 
 static int

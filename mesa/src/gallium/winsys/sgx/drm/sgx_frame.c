@@ -927,6 +927,7 @@ ctx_free(struct sgxws_ctx *c)
    code_fini(c, &c->usse[1]);
    for (unsigned v = 0; v < 2; v++)
       sgxws_bo_free(c->dev, &c->code_hold[v]);
+   sgxws_bo_free(c->dev, &c->vis_bo);
    free(c->pds_pix.memo);
    free(c->last_u);
    c->dev->kif->ctx_fini(c);
@@ -976,6 +977,7 @@ sgxws_ctx_create(struct sgxws_dev *d, int priority)
    c->dev = d;
    c->priority = priority;
    c->slots = d->slots;
+   c->vis_slot = -1;
    /* the kernel side first: under services, the kernel-data and sync
     * allocations come before the rings */
    if (d->kif->ctx_init(c)) {
@@ -1102,6 +1104,56 @@ fail:
    mesa_loge("sgx: context creation failed");
    ctx_free(c);
    return NULL;
+}
+
+bool
+sgxws_vis_ok(struct sgxws_dev *d)
+{
+   return d->kif->vis_ok && d->kif->vis_ok(d);
+}
+
+int
+sgxws_vis_slot(struct sgxws_ctx *c)
+{
+   if (c->vis_slot >= 0)
+      return c->vis_slot;
+   if (!sgxws_vis_ok(c->dev) ||
+       (!c->vis_bo.impl && sgxws_bo_alloc(c->dev, &c->vis_bo, SGXWS_MEM_VERTEX,
+                                          SGXWS_VIS_SLOTS * 32, 32)))
+      return -1;
+   c->vis_slot = c->vis_next++ % SGXWS_VIS_SLOTS;
+   c->vis_seq[c->vis_slot] = c->kicks + 1;
+   /* (the kernel writes all 8 at the frame's end; what a reader sees before) */
+   memset(c->vis_bo.map + 8 * c->vis_slot, 0, 32);
+   return c->vis_slot;
+}
+
+bool
+sgxws_vis_sum(struct sgxws_ctx *c, uint32_t lo, uint32_t hi, unsigned reg,
+              uint64_t *sum)
+{
+   uint32_t done = sgxws_done_seq(c);
+
+   *sum = 0;
+   if (sgxws_seq_after(hi, done))
+      return false;
+   /* the oldest slot still holding its frame is SGXWS_VIS_SLOTS back */
+   if (c->vis_next > SGXWS_VIS_SLOTS &&
+       sgxws_seq_after(c->vis_seq[c->vis_next % SGXWS_VIS_SLOTS], lo))
+      return false;
+   for (unsigned i = 0; i < SGXWS_VIS_SLOTS && i < c->vis_next; i++) {
+      uint32_t s = c->vis_seq[i];
+
+      if (!sgxws_seq_after(lo, s) && !sgxws_seq_after(s, hi))
+         *sum += c->vis_bo.map[8 * i + (reg & 7)];
+   }
+   return true;
+}
+
+const uint32_t *
+sgxws_vis_counts(const struct sgxws_ctx *c, unsigned slot)
+{
+   return c->vis_bo.map ? c->vis_bo.map + 8 * (slot % SGXWS_VIS_SLOTS) : NULL;
 }
 
 void
@@ -2193,6 +2245,11 @@ sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
                         : 16u;
       b.color_mask = st->color_mask & 0xf;
    }
+   /* an occlusion query's draw: its visible samples counted in ISP
+    * visibility register vis - 1 (ISPB b3 VISTEST, b0-2 VISREG), into the
+    * frame's result slot (taken here, past any flush for room) */
+   if (st->vis && sgxws_vis_slot(c) >= 0)
+      ispb |= 0x8u | ((st->vis - 1) & 7u);
    n++; /* the header, below */
    blk[n++] = ispa(st, d->prim, 0);
    blk[n++] = ispb;
@@ -2623,6 +2680,7 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
    s->frames++;
    c->frames++;
    c->rt = NULL;
+   c->vis_slot = -1;
    /* the next frame records into the next slot, once the render there is done */
    c->slot = (c->slot + 1) % c->slots;
    {

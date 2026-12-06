@@ -410,6 +410,9 @@ from the start of the struct. One column per core: an address must be below
 | `ext_sgx530_transfer` (32 B, id 3, sgx530) | 0x00 | head | |  |  |
 | | 0x10 | `flags` | u32 | - | mask `0x00000001` |
 | | 0x18 | `region_headers_addr` | u64 | - | address, align 16, 0 = none, 12 per tile of the tile range mapped |
+| `ext_vis_results` (24 B, id 4, sgx545) | 0x00 | head | |  |  |
+| | 0x10 | `results_handle` | u32 | none | - |
+| | 0x14 | `results_offset` | u32 | mask `0xffffffe0` | - |
 
 | core | va_bits | pds_row_bytes | max_samples | commands offered |
 |---|---|---|---|---|
