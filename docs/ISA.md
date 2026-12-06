@@ -504,9 +504,16 @@ the SGX545's single fmad (h21 and h12-15 zero) has mask 0 and writes nothing. Wi
 (count 1), fmad, fadm, fmsa and fsubflr give the SGX545's results with every source
 modifier, F16 sources and hardware-constant operands (hwt_p1, hwt_p5). The same holds for
 mov: `mov o0, r3 [end]` with mask 0 never writes o0 and hangs the pixel task, and with
-`mask=1` it writes o0. That is the "mov hangs" of the 2026-11-30 log. Repeats with h21
-set don't behave as the SGX545's (`fmad r12, r0, r4, r8` with count 4 left r12-r15 =
-r0-r3): open. `mov r4, r3 [mask=1]` into a temporary wrote 2.0: open.
+`mask=1` it writes o0. That is the "mov hangs" of the 2026-11-30 log.
+**SGX530 repeats** (hwt_p1 `rpt_*` with h21 set): a count (h12-15 = count - 1) steps every
+operand and the destination each iteration, the SGX545's `moe`/`inc0 inc1 inc2` result.
+h8/h14/h15 don't select operands: a repeat that steps only some sources has no SGX530 form,
+so it is split.
+**SGX530 registers** (**hardware**, 2026-12-06): a pixel task's temporaries come from the
+object's pixel size (its PDS control word, b0-6), in fours. r<n> wraps modulo that: at pixel
+size 1-4, r4 and r8 read r0; at 5-8, r8 reads r0; at 16, r16 reads r0 and r24 reads r8. The
+DOUTU count (word 0 b24-31) doesn't grant them, and no bit of the DOUTU's three words does.
+(Results before this used 4 registers, so r4 and up were aliases.)
 
 h22 = fmt (format select, **oracle**): set when any source is F16; every
 source number then has 6 bits and number bit 6 marks that source as F16
