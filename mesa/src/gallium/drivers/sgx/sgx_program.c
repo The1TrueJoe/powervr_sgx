@@ -1395,15 +1395,16 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
    for (unsigned i = 0; i < n; i++) {
       unsigned slot = vars[i]->data.location - VARYING_SLOT_VAR0;
 
-      /* only highp needs the two exact 16-bit rows: a lowp/mediump whole
-       * number is at most 16 bits (dEQP's data) and fits one F32 dword */
+      /* a highp integer keeps two exact 16-bit rows; a lowp/mediump one
+       * is one F32 dword.  Reserve as many TA sets as the varying has rows
+       * so the next slot cannot land on its high half. */
       if (!glsl_base_type_is_integer(
-             glsl_get_base_type(glsl_without_array(vars[i]->type))) ||
-          vars[i]->data.precision == GLSL_PRECISION_HIGH)
+             glsl_get_base_type(glsl_without_array(vars[i]->type))))
          continue;
       for (unsigned r = 0;
            r < glsl_count_vec4_slots(vars[i]->type, false, false); r++)
-         slot_sets[(slot + r) & 63] = 2;
+         if (vars[i]->data.precision == GLSL_PRECISION_HIGH)
+            slot_sets[(slot + r) & 63] = 2;
    }
    unsigned n_sets = 0;
    for (unsigned s = 0; s < 64; s++)
