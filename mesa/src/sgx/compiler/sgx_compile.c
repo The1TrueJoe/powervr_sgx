@@ -758,6 +758,27 @@ is_rpa(const struct sgx_ref *r)
 
 static const struct fieldset NOF = {0};
 
+/* d = min(max(s0, s1), s2).  One fminmax on the SGX545; the SGX530's
+ * min/max take two sources (sub 1 max, sub 0 min of src1 and src2, ISA.md
+ * "SGX530"), so there it is max into a temporary, then min */
+static void
+emit_clamp(struct sgx_ctx *c, unsigned wmask, struct sgx_ref d[4], struct sgx_ref s[3][4])
+{
+   if (!c->opts->sgx530) {
+      emit_runs(c, SGX_OP_FMINMAX, wmask, d, 3, s, &NOF, 0);
+      return;
+   }
+   unsigned t = new_vreg(c, 4);
+   struct sgx_ref td[4], mx[3][4], mn[3][4];
+   for (unsigned k = 0; k < 4; k++) {
+      td[k] = vref(t, k);
+      mx[0][k] = s[0][k], mx[1][k] = s[0][k], mx[2][k] = s[1][k];
+      mn[0][k] = td[k], mn[1][k] = td[k], mn[2][k] = s[2][k];
+   }
+   emit_runs(c, SGX_OP_FMINMAX, wmask, td, 3, mx, &NOF, 0);
+   emit_runs(c, SGX_OP_FMAXMIN, wmask, d, 3, mn, &NOF, 0);
+}
+
 /* ------------------------------------------------------------------------
  * float16 (mediump): values are F16 halves, two per
  * register; arithmetic is fmad16 on lane pairs (per-source swizzle
@@ -2514,7 +2535,7 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
                         ts[3][4] = {{res},
                                     {ref(SGX_F_K, 0)},
                                     {ref(SGX_F_K, 0x3f800000)}};
-         emit_runs(c, SGX_OP_FMINMAX, 1, td, 3, ts, &NOF, 0);
+         emit_clamp(c, 1, td, ts);
          res = vref(t, 0);
       }
       if (ld.dest.is_ssa) {
@@ -2622,7 +2643,7 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
             ss[1][k] = ref(SGX_F_K, 0);
             ss[2][k] = ref(SGX_F_K, 0x3f800000);
          }
-         emit_runs(c, SGX_OP_FMINMAX, wmask, d, 3, ss, &NOF, 0);
+         emit_clamp(c, wmask, d, ss);
       }
       if (clash) {
          struct sgx_ref ts[1][4];
@@ -2718,7 +2739,13 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
          a = &s[1];
          b = &s[0];
       }
-      if (alu->op == nir_op_fmin) {
+      if (c->opts->sgx530) {
+         /* sub 1 = max(s1, s2), sub 0 = min(s1, s2) (ISA.md "SGX530") */
+         form = alu->op == nir_op_fmin ? SGX_OP_FMAXMIN : SGX_OP_FMINMAX;
+         SRC(0, (*a)[k]);
+         SRC(1, (*a)[k]);
+         SRC(2, (*b)[k]);
+      } else if (alu->op == nir_op_fmin) {
          form = SGX_OP_FMINMAX;
          SRC(0, (*a)[k]);
          SRC(1, (*a)[k]);
@@ -2891,7 +2918,7 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
          ss[1][k] = ref(SGX_F_K, 0);
          ss[2][k] = ref(SGX_F_K, 0x3f800000);
       }
-      emit_runs(c, SGX_OP_FMINMAX, wmask, d, 3, ss, &NOF, 0);
+      emit_clamp(c, wmask, d, ss);
    }
 }
 
@@ -3644,7 +3671,7 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
             emit_runs(c, SGX_OP_MOV, 1, dd, 1, ks, &NOF, 0);
          } else {
             struct sgx_ref ts[3][4] = {{x}, {x}, {ref(SGX_F_K, max)}};
-            emit_runs(c, SGX_OP_FMINMAX, 1, dd, 3, ts, &NOF, 0);
+            emit_clamp(c, 1, dd, ts);
          }
          return;
       }
@@ -5718,7 +5745,7 @@ emit_depth(struct sgx_ctx *c)
    struct sgx_ref s[3][4] = {{c->depth},
                              {ref(SGX_F_K, 0)},
                              {ref(SGX_F_K, 0x3f800000)}};
-   emit_runs(c, SGX_OP_FMINMAX, 1, d, 3, s, &NOF, 0);
+   emit_clamp(c, 1, d, s);
 }
 
 /* The feedback point (USP labels 4/5), after the colour: p1 = keep for a
@@ -7263,6 +7290,17 @@ mem_index(struct sgx_ctx *c)
       cl->op[1] = vref(x0, 0);
       cl->op[2] = cref(48);
       cl->op[3] = vref(lim, 0);
+      if (c->opts->sgx530) {
+         /* two-source there: max(x, 0) (sub 1), then min(., lim) (sub 0) */
+         cl->op[3] = cref(48);
+         insert_before(pk, cl);
+         cl = ins_alloc(c, SGX_INS_ALU, SGX_OP_FMAXMIN);
+         cl->nops = 4;
+         cl->op[0] = vref(x0, 0);
+         cl->op[1] = vref(x0, 0);
+         cl->op[2] = vref(x0, 0);
+         cl->op[3] = vref(lim, 0);
+      }
       insert_before(pk, cl);
       pk->op[1] = vref(x0, 0);
 
@@ -7575,8 +7613,40 @@ phys_opd(struct sgx_ctx *c, const struct sgx_ref *r)
    return o;
 }
 
+static int encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, int lane, uint64_t *w);
+
 int
 sgx_encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, uint64_t *w)
+{
+   return encode_ins(c, i, -1, w);
+}
+
+/* The SGX530 steps every operand of a repeat (h21 is a count there): a
+ * repeat stepping only some of them is one instruction a lane, each
+ * operand that steps offset by the lane (sgx_encode_lane) */
+unsigned
+sgx_ins_lanes(const struct sgx_ctx *c, const struct sgx_ins *i)
+{
+   if (!c->opts->sgx530 || i->kind != SGX_INS_ALU || i->rpt < 2 ||
+       form_class(i->form) != CLS_INC || is_fdp(i->form))
+      return 1;
+   for (unsigned k = i->ndst; k < i->nops; k++)
+      if (!i->op[k].step)
+         return i->rpt;
+   return 1;
+}
+
+int
+sgx_encode_lane(struct sgx_ctx *c, const struct sgx_ins *i, unsigned lane, uint64_t *w)
+{
+   struct sgx_ins t = *i;
+
+   t.rpt = 1;
+   return encode_ins(c, &t, lane, w);
+}
+
+static int
+encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, int lane, uint64_t *w)
 {
    unsigned form = i->form;
    struct sgx_isa_instr x;
@@ -7625,6 +7695,8 @@ sgx_encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, uint64_t *w)
          assert(o.num >= i->rpt - 1u);
          o.num -= i->rpt - 1;
       }
+      if (lane > 0 && i->op[k].step)
+         o.num += lane;
       sgx_form_opd(&x, form, k, &o);
    }
    for (unsigned k = 0; k < i->nfld; k++)
@@ -7634,12 +7706,24 @@ sgx_encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, uint64_t *w)
       x.skipinv = true;
    if (i->pred)
       x.pred = i->pred;
+   if (c->opts->sgx530 && (form == SGX_OP_FMAD16 || form == SGX_OP_EFO ||
+                           form == SGX_OP_FDUAL || form == SGX_OP_FSQRT ||
+                           form == SGX_OP_FSIN || form == SGX_OP_FCOS || fmt)) {
+      sgx_fail(c, "%s: not on the SGX530 yet", sgx_form_name(form));
+      return -1;
+   }
    if (cls == CLS_INC) {
       x.rpt = i->rpt;
       bool all = true;
       for (unsigned k = i->ndst; k < i->nops; k++)
          all &= i->op[k].step || i->rpt == 1;
-      if (all) {
+      /* the SGX530 reads h21 as a count and steps every operand: a repeat
+       * that steps only some has no form there (ISA.md "SGX530") */
+      if (c->opts->sgx530 && !all) {
+         sgx_fail(c, "%s: a repeat stepping only some sources", sgx_form_name(form));
+         return -1;
+      }
+      if (all || c->opts->sgx530) {
          x.moe = true;
       } else {
          for (unsigned k = i->ndst; k < i->nops; k++) {
@@ -7932,14 +8016,15 @@ sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
    c->tex_sample = _mesa_pointer_hash_table_create(c);
    if (!sgx_debug(c, SGX_DBG_NO_IF_TEST))
       find_if_compares(c, impl);
-   if (!sgx_debug(c, SGX_DBG_NO_COISSUE))
+   if (!sgx_debug(c, SGX_DBG_NO_COISSUE) && !opts->sgx530)
       find_efo(c, impl);
    if (c->stage == MESA_SHADER_FRAGMENT) {
       find_projected(c, impl);
       drop_sample_only_iters(c, impl);
       find_discard(c, impl);
       if (!(opts->rt_packed & 1)) {
-         find_c10(c, impl);
+         if (!opts->sgx530)
+            find_c10(c, impl);
          if (!c->c10_root)
             find_colour_source(c, impl);
       }

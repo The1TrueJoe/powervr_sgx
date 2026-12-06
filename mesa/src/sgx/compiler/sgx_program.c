@@ -96,17 +96,23 @@ sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out)
       if (i->kind != SGX_INS_ALU)
          run = -1;
       switch (i->kind) {
-      case SGX_INS_ALU:
-         if (sgx_encode_ins(c, i, &w))
-            goto fail;
-         if (run < 0) {
-            run = util_dynarray_num_elements(&blocks, struct sgx_block);
-            block(&blocks, SGX_BLOCK_CODE, 0, at, 0);
+      case SGX_INS_ALU: {
+         /* (one instruction, or one a lane: sgx_ins_lanes) */
+         unsigned lanes = sgx_ins_lanes(c, i);
+
+         for (unsigned l = 0; l < lanes; l++) {
+            if (lanes > 1 ? sgx_encode_lane(c, i, l, &w) : sgx_encode_ins(c, i, &w))
+               goto fail;
+            if (run < 0) {
+               run = util_dynarray_num_elements(&blocks, struct sgx_block);
+               block(&blocks, SGX_BLOCK_CODE, 0, at, 0);
+            }
+            util_dynarray_element(&blocks, struct sgx_block, run)->n++;
+            util_dynarray_append_typed(&flat, uint64_t, w);
+            out->n_alu++;
          }
-         util_dynarray_element(&blocks, struct sgx_block, run)->n++;
-         util_dynarray_append_typed(&flat, uint64_t, w);
-         out->n_alu++;
          break;
+      }
       case SGX_INS_LABEL:
          block(&blocks, SGX_BLOCK_LABEL, i->label, at, 0);
          if (i->label < 512)
