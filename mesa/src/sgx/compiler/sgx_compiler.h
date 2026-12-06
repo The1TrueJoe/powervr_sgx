@@ -393,6 +393,9 @@ const struct nir_shader_compiler_options *sgx_nir_options_ht(void);
 /* Whether a varying is carried as two exact 16-bit rows instead of one
  * F32 dword (highp, or a packed slot listing several contributors). */
 bool sgx_split_integer_varying(const struct nir_variable *var);
+/* as above, but allow turning off the packed-slot rule when ten sets run out */
+bool sgx_split_integer_varying_ex(const struct nir_variable *var,
+                                  bool allow_packed);
 
 void sgx_assign_varyings(struct nir_shader *nir, bool vertex,
                          struct sgx_varyings *out);

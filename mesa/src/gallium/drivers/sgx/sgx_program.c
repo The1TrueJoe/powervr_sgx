@@ -1407,10 +1407,15 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
     * the packer and make their rows overlap (fragment_out.array.int.*). */
    bool reserve_split = __builtin_popcountll(rows_used) + integer_rows <=
                         SGX_MAX_SETS;
+   /* A packed slot that lists several contributors gets both halves too,
+    * but only while there are ten sets to put them in: one more row would
+    * make a full program fail to link. */
+   bool packed_split = reserve_split;
    for (unsigned i = 0; i < n; i++) {
       unsigned slot = vars[i]->data.location - VARYING_SLOT_VAR0;
 
-      if (!sgx_split_integer_varying(vars[i]) || !reserve_split)
+      if (!sgx_split_integer_varying_ex(vars[i], packed_split) ||
+          !reserve_split)
          continue;
       for (unsigned r = 0;
            r < glsl_count_vec4_slots(vars[i]->type, false, false); r++)
@@ -1446,7 +1451,7 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
       /* highp integers travel as two exact 16-bit rows; lowp/mediump ones
        * are converted to a single F32 dword by the compiler (emit_i2f /
        * emit_f2i) and keep their declared precision */
-      bool split = sgx_split_integer_varying(var);
+      bool split = sgx_split_integer_varying_ex(var, packed_split);
       /* a float sharing an integer's slot (another location_frac) is in the
        * slot's first set; one over several such slots would need every
        * other set, which a varying can't say */

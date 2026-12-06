@@ -219,13 +219,19 @@ has_noperspective(nir_shader *nir, bool vertex)
 bool
 sgx_split_integer_varying(const struct nir_variable *var)
 {
+   return sgx_split_integer_varying_ex(var, true);
+}
+
+bool
+sgx_split_integer_varying_ex(const struct nir_variable *var, bool allow_packed)
+{
    const struct glsl_type *t = glsl_without_array(var->type);
 
    if (!glsl_base_type_is_integer(glsl_get_base_type(t)))
       return false;
    if (var->data.precision == GLSL_PRECISION_HIGH)
       return true;
-   return var->name && !strncmp(var->name, "packed:", 7) &&
+   return allow_packed && var->name && !strncmp(var->name, "packed:", 7) &&
           strchr(var->name + 7, ',');
 }
 
