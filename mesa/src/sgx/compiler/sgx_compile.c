@@ -7613,8 +7613,40 @@ phys_opd(struct sgx_ctx *c, const struct sgx_ref *r)
    return o;
 }
 
+static int encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, int lane, uint64_t *w);
+
 int
 sgx_encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, uint64_t *w)
+{
+   return encode_ins(c, i, -1, w);
+}
+
+/* The SGX530 steps every operand of a repeat (h21 is a count there): a
+ * repeat stepping only some of them is one instruction a lane, each
+ * operand that steps offset by the lane (sgx_encode_lane) */
+unsigned
+sgx_ins_lanes(const struct sgx_ctx *c, const struct sgx_ins *i)
+{
+   if (!c->opts->sgx530 || i->kind != SGX_INS_ALU || i->rpt < 2 ||
+       form_class(i->form) != CLS_INC || is_fdp(i->form))
+      return 1;
+   for (unsigned k = i->ndst; k < i->nops; k++)
+      if (!i->op[k].step)
+         return i->rpt;
+   return 1;
+}
+
+int
+sgx_encode_lane(struct sgx_ctx *c, const struct sgx_ins *i, unsigned lane, uint64_t *w)
+{
+   struct sgx_ins t = *i;
+
+   t.rpt = 1;
+   return encode_ins(c, &t, lane, w);
+}
+
+static int
+encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, int lane, uint64_t *w)
 {
    unsigned form = i->form;
    struct sgx_isa_instr x;
@@ -7663,6 +7695,8 @@ sgx_encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, uint64_t *w)
          assert(o.num >= i->rpt - 1u);
          o.num -= i->rpt - 1;
       }
+      if (lane > 0 && i->op[k].step)
+         o.num += lane;
       sgx_form_opd(&x, form, k, &o);
    }
    for (unsigned k = 0; k < i->nfld; k++)
