@@ -413,16 +413,35 @@ chain_offset(const struct pipe_resource *prsc, unsigned level)
 }
 
 /* Cube faces follow one another, each a complete chain of the levels the
- * sampler sees: packed when level 0 is smaller than one 16x16 tile; a chain
- * of mip levels on 0x800 bytes whatever the format (docs/TEX.md: L8
- * 16/32/64 0x800/0x800/0x1800 a face, LA88 and RGBA4444
- * 0x800/0x1000/0x3000, RGBA8888 0x800/0x1800/0x5800); level 0 alone on a
- * tile's bytes (RGBA8888 16x16: 0x400; the other formats unmeasured, [G]) */
+ * sampler sees: a small chain packed face after face, a large one on 0x800
+ * bytes whatever the format (docs/TEX.md: L8 16/32/64 0x800/0x800/0x1800 a
+ * face, LA88 and RGBA4444 0x800/0x1000/0x3000, RGBA8888
+ * 0x800/0x1800/0x5800; the DDK's grid, not what the sampler packs); level 0
+ * alone on a tile's bytes (RGBA8888 16x16: 0x400; the other formats
+ * unmeasured, [G]) */
 static size_t
 face_stride_levels(const struct pipe_resource *prsc, unsigned levels)
 {
    size_t chain = chain_offset(prsc, levels);
 
+   /* A cube's face is packed on its chain when the chain fits in 0x200
+    * bytes: the sampler puts face f at f * align(chain, 4), the level
+    * offsets inside the face the chain's own (measured on a 16x16 L8 cube
+    * with five levels, chain 0x155: every face and level reads its own
+    * texels at a 0x158 face stride, the level 0..4 bytes at 0, 0x100, 0x140,
+    * 0x150 and 0x154; 0x155 moves face f by 3 * f and levels 2..4 of the
+    * later faces read the next face's level 0.  An 8x8 L8 cube with four
+    * levels, chain 0x55, wants 0x58 the same way, an 8x8 RGBA8 one, 0x154,
+    * and an 8x8 LA88 one, 0xac.)  Over it the sampler keeps the 0x800 grid,
+    * in every format: a 16x16 LA88 cube with five levels, chain 0x2aa,
+    * reads its faces from 0x800 apart (0x2aa, 0x2ac, 0x2b0, 0x300 and 0x400
+    * all slide the later faces, 0x2ac by two bytes a face and the rest
+    * further), and so do a 16x16 RGBA8 cube (chain 0x554) and a 32x32 L8 one
+    * (0x555).  dEQP-GLES2 texture.size.cube.16x16_l8_mipmap read five of its
+    * six faces black on the 0x800 grid and read the wrong texels at level 1
+    * on the chain. */
+   if (prsc->target == PIPE_TEXTURE_CUBE && levels > 1 && chain < 0x200)
+      return align64(chain, 4);
    if (prsc->width0 < TILE)
       return chain;
    return align64(chain,
