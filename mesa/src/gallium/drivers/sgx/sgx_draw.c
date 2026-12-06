@@ -1273,6 +1273,21 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          }
          raw = true;
       }
+      if (k->k >= SGX_K_NPOT &&
+          k->k < SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS) {
+         /* the levels of a view whose program picks them (sgx_program.c
+          * npot_levels) */
+         unsigned u = (k->k - SGX_K_NPOT) / SGX_K_NPOT_N,
+                  w = (k->k - SGX_K_NPOT) % SGX_K_NPOT_N;
+         const struct pipe_sampler_view *view = stage_views(ctx, stage)[u];
+         const struct pipe_sampler_state *ss =
+            stage == MESA_SHADER_VERTEX ? ctx->vs_samplers[u] : ctx->samplers[u];
+
+         word = view && ss && sgx_tex_level_select(view, ss)
+                   ? sgx_tex_level_word(view, ss, w)
+                   : 0;
+         raw = true;
+      }
       if (k->k >= SGX_K_LEVELS && k->k < SGX_K_LEVELS + SGX_K_SIZE_UNITS) {
          /* a view's level count (sgx_program.c lower_txs): a texture of F32
           * words is sampled at its base level alone (sgx_tex_words) */
