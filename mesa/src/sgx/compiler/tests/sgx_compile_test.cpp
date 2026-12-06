@@ -3019,8 +3019,9 @@ TEST_F(sgx_compile_test, sgx530_partial_repeat_split)
       n[k] = 0;
       for (size_t at = d.find("fmad"); at != std::string::npos; at = d.find("fmad", at + 1))
          n[k]++;
-      if (sgx530)
+      if (sgx530) {
          EXPECT_TRUE(all_h21()) << d;
+      }
       sgx_shader_free(&out);
       compiled = false;
       ralloc_free(b.shader);
