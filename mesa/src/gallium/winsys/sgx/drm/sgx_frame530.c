@@ -600,7 +600,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       unsigned temps = 0;
       { /* a test hook (tools/isa/hwt530.py): SGX_HT_HWT=file of hex USE
          * words makes every flat object but the clear run that program,
-         * with SGX_HT_HWT_TEMPS (16) temporaries */
+         * with SGX_HT_HWT_TEMPS (16) registers (its pixel size, below) */
          const char *hp = n_colours ? getenv("SGX_HT_HWT") : NULL;
          static uint32_t hw[512];
          static unsigned hn;
@@ -724,6 +724,13 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       const struct ht_tri *tri = &h->tris[i];
       bool iter = tri->argb[1] != tri->argb[0] || tri->argb[2] != tri->argb[0];
       uint32_t pds[3] = {clear_pds[0], HT_OBJ_CTL | (iter ? 2 : 1), iter_prim};
+
+      /* (the test hook's program: its registers, r0 up, come from the
+       * object's pixel size on the SGX530, in fours; the DOUTU word's count
+       * doesn't grant them, 2026-12-06) */
+      if (!iter && getenv("SGX_HT_HWT"))
+         pds[1] = (pds[1] & ~0x7fu) |
+                  (getenv("SGX_HT_HWT_TEMPS") ? atoi(getenv("SGX_HT_HWT_TEMPS")) : 16);
       unsigned k = 0;
 
       if (tri->tex >= 0) {
