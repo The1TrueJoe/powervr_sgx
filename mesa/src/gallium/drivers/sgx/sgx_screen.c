@@ -84,6 +84,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "transform feedback (EXT_transform_feedback: a vertex program st's what it captures, docs/GL3.md H4), 4 buffers of 4 separate or 64 interleaved components as Intel's ICD; st packs varyings with it on"},
    {"bigvary", SGX_DEBUG_BIGVARY,
     "ES 3.0's varying limits, 16 vec4 (64 components) out of a vertex program and into a fragment one, which Chromium's ES 3.0 contexts require; the hardware's ten texture coordinate sets hold 40: a program past them fails to link, with the reason"},
+   {"htcompile", SGX_DEBUG_HT_COMPILE,
+    "a host-tiled core (the SGX530): compile every fragment program, those a fixed program would draw too"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
     "send SGX_FLUSH_HW_RENDER_TARGET at a target's destruction (hangs a srvinit microkernel)"},
    DEBUG_NAMED_VALUE_END};

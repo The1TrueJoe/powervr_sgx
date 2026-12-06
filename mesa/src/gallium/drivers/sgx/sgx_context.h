@@ -148,6 +148,11 @@ struct sgx_pipe_shader {
     * the draw module, and the draw module's shader from it */
    struct nir_shader *ht_nir;
    struct draw_vertex_shader *ht_dvs;
+   /* and a compiled fragment program's: the winsys's record, and the VAR
+    * slot each of its varying sets (four components) comes from */
+   struct sgxws_ht_prog ht_prog;
+   uint8_t ht_slot[SGXWS_HT_MAX_SETS / 2];
+   unsigned ht_n_sa; /* its SA words from SGXWS_HT_SA_BASE */
    enum sgx_shader_kind kind;
    unsigned
       ubo_offset; /* FS_UNIFORM: byte offset of the vec4 in constant buffer 0 */
@@ -543,6 +548,9 @@ void sgx_draw_fini(struct sgx_context *ctx);
 bool sgx_draw_begin_frame(struct sgx_context *ctx);
 /* a stage's constant buffer 0, or NULL */
 const void *sgx_draw_constants(struct sgx_context *ctx, mesa_shader_stage stage);
+/* a compiled shader's SA image: block[base + slot] its constants' words */
+void sgx_draw_fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
+                          const struct sgx_pipe_shader *so, uint32_t *block, unsigned base);
 /* a host-tiled core's draws (sgx_draw530.c) */
 void sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
                      unsigned drawid_offset,

@@ -1416,6 +1416,13 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
    }
 }
 
+void
+sgx_draw_fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
+                     const struct sgx_pipe_shader *so, uint32_t *block, unsigned base)
+{
+   fill_consts(ctx, stage, so, block, base, NULL);
+}
+
 static_assert(ARRAY_SIZE(((struct sgxws_const_mem *)0)->base) ==
                  SGX_MAX_MEM_BASES,
               "a window base for each of the compiler's");

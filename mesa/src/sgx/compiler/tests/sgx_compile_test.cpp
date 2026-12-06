@@ -2995,3 +2995,37 @@ TEST_F(sgx_compile_test, sgx545_float_rules_unchanged)
    expect_decodes();
    EXPECT_TRUE(has("fsqrt")) << disasm();
 }
+
+/* v * v.x + v: a repeat over v that doesn't step v.x. The SGX530 steps every
+ * operand of a repeat, so its program has an instruction a lane there; the
+ * SGX545 keeps one repeat */
+TEST_F(sgx_compile_test, sgx530_partial_repeat_split)
+{
+   unsigned n[2];
+
+   for (int k = 0; k < 2; k++) {
+      start(MESA_SHADER_FRAGMENT);
+      nir_variable *in =
+         var(nir_var_shader_in, glsl_vec4_type(), "v", VARYING_SLOT_VAR0);
+      nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
+                              "gl_FragColor", FRAG_RESULT_COLOR);
+      nir_def *v = nir_load_var(&b, in);
+      nir_store_var(&b, col, nir_ffma(&b, v, nir_channel(&b, v, 0), v), 0xf);
+
+      sgx530 = k == 1;
+      ASSERT_TRUE(compile()) << out.log;
+      expect_decodes();
+      std::string d = disasm();
+      n[k] = 0;
+      for (size_t at = d.find("fmad"); at != std::string::npos; at = d.find("fmad", at + 1))
+         n[k]++;
+      if (sgx530)
+         EXPECT_TRUE(all_h21()) << d;
+      sgx_shader_free(&out);
+      compiled = false;
+      ralloc_free(b.shader);
+      b.shader = NULL;
+   }
+   EXPECT_GE(n[1], 4u);
+   EXPECT_LT(n[0], n[1]);
+}
