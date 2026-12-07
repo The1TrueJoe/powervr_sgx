@@ -121,6 +121,7 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
       sgxws_wait_idle(ctx->hw, 2000);
       sgxws_bo_free(screen->dev, &zs->zls);
       zs->zls_w = zs->zls_h = 0;
+      zs->zls_samples = 0;
    }
    if (!sgxws_bo_valid(&zs->zls)) {
       if (sgxws_bo_alloc(screen->dev, &zs->zls, SGXWS_MEM_ZLS, bytes, 0x1000))
@@ -128,24 +129,42 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
       zs->zls_bytes = bytes;
    }
    t->zls_va = zs->zls.va;
-   t->zls_load = !zs_cleared && zs->zls_w == w && zs->zls_h == h;
+   /* The buffer holds the last render's samples (the depth's store doesn't
+    * resolve, TEX.md section 7): a render at another count over the same size
+    * rewrites it on the CPU first, so its load reads what was stored.  4 -> 1
+    * keeps sample 0, 1 -> 4 replicates the pixel (sgx_resource_zls_recount) */
+   if (zs->zls_samples && zs->zls_samples != samples && zs->zls_w == w &&
+       zs->zls_h == h) {
+      sgxws_wait_idle(ctx->hw, 2000);
+      if (sgx_resource_zls_recount(zs, zs->zls_samples, samples, w, h))
+         zs->zls_samples = samples;
+      else
+         zs->zls_w = zs->zls_h = 0; /* nothing to load: depth starts at 1 */
+   }
+   t->zls_load = !zs_cleared && zs->zls_w == w && zs->zls_h == h &&
+                 zs->zls_samples == samples;
    SGX_DBG(SYNC, "depth/stencil %s %ux%u: ZLS buffer at %#x, %s\n",
            util_format_short_name(zs->base.format), w, h, t->zls_va,
            t->zls_load ? "load and store" : "store");
    zs->zls_w = w;
    zs->zls_h = h;
+   zs->zls_samples = samples;
    return true;
 }
 
-/* the samples a pixel of the frame begin_frame renders: 1, or 4 */
+/* the samples a pixel of the frame begin_frame renders: 1, or 4.  The
+ * surface's and the resource's: EXT_multisampled_render_to_texture asks a
+ * 1-sample texture for a 4-sample render (the surface) and the PBE resolves
+ * each tile into the texture, while a 4x renderbuffer's resource holds 4 */
 static unsigned
 frame_samples(const struct sgx_context *ctx)
 {
-   const struct pipe_resource *res = sgx_cbuf(ctx)->texture;
+   const struct pipe_surface *cbuf = sgx_cbuf(ctx);
+   const struct pipe_resource *res = cbuf->texture;
 
    if (!res && ctx->framebuffer.zsbuf.texture)
       res = ctx->dummy_cb;
-   return res ? MAX2(res->nr_samples, 1) : 1;
+   return MAX3(res ? res->nr_samples : 1, cbuf->nr_samples, 1);
 }
 
 /* start (or continue) the frame into colour buffer 0; called with the lock
@@ -192,8 +211,10 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
       rh = MIN2(rh, ctx->framebuffer.height);
    }
    /* 4x: rendered at 2x2 samples a pixel and resolved as the tiles are
-    * stored, so the colour buffer holds the resolved pixels */
-   t.samples = MAX2(res->base.nr_samples, 1);
+    * stored, so the colour buffer holds the resolved pixels.  The surface's
+    * samples, not only the resource's: EXT_multisampled_render_to_texture
+    * renders 4x into the surface of a 1-sample texture (frame_samples) */
+   t.samples = frame_samples(ctx);
    rt = get_rt(ctx, rw, rh, t.va, t.samples);
    if (!rt)
       return false;
