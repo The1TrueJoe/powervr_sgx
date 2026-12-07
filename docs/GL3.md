@@ -572,8 +572,8 @@ Runs 4 and 5 (the second CE5300 board, 2026-11-12; `docs/log/entries/2026-11-12-
   that buffer, with a fragment variant whose output 0 is `FRAG_RESULT_DATA0
   + t` (`remap_outputs`, `gl_FragData` split into a variable an element
   first); the first pass tests and writes depth and stencil, later ones test
-  depth EQUAL and write neither, stencil off (as the planes: an
-  approximation). Clears go a buffer at a time. On a CE5300 board (run 18,
+  depth EQUAL and write neither, stencil off unless its test writes nothing
+  (as the planes: an approximation). Clears go a buffer at a time. On a CE5300 board (run 18,
   2026-11-12): `sgx_mrt` exact in all four buffers with the near quad kept
   where the two overlap; piglit's draw-buffers list goes from 19 skip to 13
   pass, 6 skip, 0 fail under the option; dEQP, the gate, ms, ff and gl21 with
@@ -626,8 +626,8 @@ Runs 4 and 5 (the second CE5300 board, 2026-11-12; `docs/log/entries/2026-11-12-
     of float samplers, `specification` of the float cubes), none pass → fail;
   - rendered: RGBA8UI, RG8UI, R8UI (the word's B, G, R, A bytes, PBE format
     1), R32UI (format 0), RG32UI and RGBA32UI a pass a channel into their
-    planes (a later pass tests depth EQUAL, writes no depth or stencil, stencil
-    off: an approximation), no dither, no blending, integer clears;
+    planes (a later pass tests depth EQUAL, writes no depth or stencil, and
+    keeps a stencil test only when the test writes nothing: an approximation), no dither, no blending, integer clears;
   - piglit `EXT_texture_integer`: 7 of 24 pass under the overrides (run 9).
   - Not exposed: Mesa takes GLSL 1.30 only with GL 3.0, and st exposes
     `EXT_texture_integer` only with RGBA32UI/I render targets, which the
