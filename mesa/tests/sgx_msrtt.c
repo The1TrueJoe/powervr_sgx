@@ -1,5 +1,5 @@
 /*
- * Copyright © 2026 Joseph Telaak
+ * Copyright © 2026 servidorjarvis1-svg
  * SPDX-License-Identifier: MIT
  *
  * GL_EXT_multisampled_render_to_texture (docs/STATE.md "Multisampling (4x)"):
