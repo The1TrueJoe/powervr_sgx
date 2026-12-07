@@ -1078,14 +1078,16 @@ Agreed with the compiler (2026-11-11):
   sampler's filter or wrap; the compiler marks those samples.
 - **Driver constants**, numbered above every uniform (a uniform is its
   dword in constant buffer 0; a vertex program has 384 + 9 vec4, 1572
-  dwords) and under `SGX_MAX_CONST_K` = 2384: 2008 + 2u unit u's level-0
+  dwords) and under `SGX_MAX_CONST_K` = 2704: 2008 + 2u unit u's level-0
   width and height as floats (`SGX_K_TEXSIZE`, units 0-15); 2040
   gl_InstanceID as a float (`SGX_K_INSTANCE`); 2048 + 3u the base level's
   width, height and depth of unit u (0-15); 2096 gl_InstanceID; 2104 + n
   UBO n's GPU address (`ubo_base_k`, up to 12); 2120 + u unit u's level
   count (textureQueryLevels); 2304 + 3u unit u's sampler LOD bias, MIN_LOD
   and MAX_LOD as floats (`SGX_K_LOD`, `lower_lod_ctl`); 2368 + u unit u's
-  buffer texture address (`SGX_K_TBO`); the rest reserved. `sgx_context.h`
+  buffer texture address (`SGX_K_TBO`); 2640 + 4u unit u's border color,
+  raw words for an integer view (`SGX_K_BORDER`, units 0-15, `lower_border`);
+  the rest reserved. `sgx_context.h`
   checks that the block clears the uniforms. Until 0.2.4 the block began at 1000
   and the vertex limit was 256 + 9 vec4 (1060 dwords), so a vertex
   program's last 15 vec4 shared numbers with the block; librw's skinning

@@ -266,11 +266,10 @@ struct sgx_pipe_shader {
    /* bit 2 * unit + axis (s 0, t 1): a strided F32 texture's REPEAT and
     * MIRRORED_REPEAT axes, wrapped in the shader (lower_word32_wrap) */
    uint32_t wrap_rep, wrap_mir;
-   /* bit 3 * unit + axis (s, t, r): CLAMP_TO_BORDER axes, and GL_CLAMP ones
-    * under a LINEAR filter, whose samples outside the texture take the
-    * sampler's border color (lower_border, SGX_K_BORDER); border_clamp the
-    * GL_CLAMP ones, clamped to [0, 1] first */
-   uint64_t border, border_clamp;
+   /* bit 3 * unit + axis (s, t, r): CLAMP_TO_BORDER axes, whose samples
+    * outside the texture take the sampler's border color (lower_border,
+    * SGX_K_BORDER) */
+   uint64_t border;
    /* colour buffer 0 is an integer format (pack_int_outputs): 0 not, 1 one of
     * 8 bits a channel, 2 R32, 3 + c channel c's plane of RG32 / RGBA32 */
    uint8_t rt_int;

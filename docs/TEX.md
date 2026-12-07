@@ -933,12 +933,18 @@ NEAREST, so each tap that falls outside takes the border before the weights
 mix. The border color is a GL float color. For integer, sRGB and luminance
 formats it goes through the same conversion and swizzle as the texel.
 
-The driver does this since mesa-gallium c01cac3 (`lower_tex_filter`, the
-sRGB filter generalized; the border colors are driver constants at k 960 +
-4 per sampler), for a CLAMP_TO_BORDER texture sampled at one level: one
-tap for NEAREST, four for LINEAR, two in 1D. Mipmapped minification still
-clamps to the edge. It hasn't run on the board yet (**unconfirmed**). A
-native border mode, if the replays find one, replaces it.
+The open driver does this in `mesa/sgx` (`lower_border`, `sgx_program.c`).
+A unit's CLAMP_TO_BORDER axes are variant bits (`border`); st/mesa turns
+GL_CLAMP under LINEAR into CLAMP_TO_BORDER with the coordinate saturated,
+so the edge texel and the border mix half and half there. Per sample, a
+coordinate below 0 or at 1 and above (a rectangle's size) on a border axis
+takes the sampler's border color from driver constants `SGX_K_BORDER` +
+4u: raw words for an integer view, floats otherwise. LINEAR at one level
+goes through the four taps of `lower_srgb_filter`, each tap choosing on its
+own. Not lowered: cube maps (no border), depth
+and shadow samples, sRGB and snorm views (decoded after the sample),
+offsets, texelFetch and gather, and mipmapped minification, which still
+clamps to the edge.
 
 ## 14. Volume (3D) textures
 
@@ -1165,9 +1171,8 @@ until it is confirmed.
 
 ### 13. Border color
 
-- The open driver's CLAMP_TO_BORDER lowering (mesa-gallium c01cac3) has
-  not run on the board → piglit `texwrap formats bordercolor` on the
-  CE5300 board.
+- `lower_border` on the board → piglit `texwrap` (every format, bordercolor
+  and its swizzled form), on ea3v2.
 - Code 3 under LINEAR filtering and on mipmapped textures → a `bbase`-style
   replay with T0 b12 set and a mipmapped texture.
 

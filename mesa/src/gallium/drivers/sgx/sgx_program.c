@@ -1721,52 +1721,8 @@ lower_word32_wrap(nir_builder *b, nir_instr *instr, void *data)
    return true;
 }
 
-/* GL_CLAMP under a LINEAR filter: the coordinate clamped to [0, 1] (a
- * rectangle's to its size) on the variant's border_clamp axes, before
- * lower_srgb_filter's taps, so a tap past the edge takes the border color
- * (lower_border) and the edge texel and the border mix half and half
- * there.  data: the shader variant. */
-static bool
-lower_border_clamp(nir_builder *b, nir_instr *instr, void *data)
-{
-   const struct sgx_pipe_shader *so = data;
-
-   if (instr->type != nir_instr_type_tex)
-      return false;
-   nir_tex_instr *tex = nir_instr_as_tex(instr);
-   int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
-   unsigned u = tex->texture_index;
-   bool rect = tex->sampler_dim == GLSL_SAMPLER_DIM_RECT;
-
-   if (u >= SGX_K_BORDER_UNITS || ci < 0 || !(so->border_clamp >> (3 * u) & 7) ||
-       nir_tex_instr_is_query(tex) || tex->op == nir_texop_txf ||
-       tex->op == nir_texop_txf_ms ||
-       nir_tex_instr_src_index(tex, nir_tex_src_projector) >= 0)
-      return false;
-   b->cursor = nir_before_instr(instr);
-   nir_def *coord = tex->src[ci].src.ssa;
-   nir_def *c[NIR_MAX_VEC_COMPONENTS];
-   unsigned axes = MIN2(tex->coord_components - tex->is_array, 3);
-   nir_def *sz =
-      rect ? nir_load_uniform(b, 2, 32, nir_imm_int(b, 0),
-                              .base = SGX_K_TEXSIZE + 2 * u, .range = 2,
-                              .dest_type = nir_type_float32)
-           : NULL;
-
-   for (unsigned i = 0; i < coord->num_components; i++) {
-      c[i] = nir_channel(b, coord, i);
-      if (i >= axes || !(so->border_clamp >> (3 * u + i) & 1))
-         continue;
-      nir_def *hi = rect ? nir_f2fN(b, nir_channel(b, sz, i), c[i]->bit_size)
-                         : nir_imm_floatN_t(b, 1.0, c[i]->bit_size);
-      c[i] = nir_fmin(b, nir_fmax(b, c[i], nir_imm_floatN_t(b, 0.0, c[i]->bit_size)),
-                      hi);
-   }
-   nir_src_rewrite(&tex->src[ci].src, nir_vec(b, c, coord->num_components));
-   return true;
-}
-
-/* CLAMP_TO_BORDER (and GL_CLAMP under LINEAR): the TPU has no border mode
+/* CLAMP_TO_BORDER (st/mesa's GL_CLAMP under LINEAR too, the coordinate
+ * saturated first): the TPU has no border mode
  * (docs/TEX.md section 13), so it clamps and the program puts the
  * sampler's border color (SGX_K_BORDER + 4u, filled from the view's
  * format: floats, or an integer view's raw words) in place of a sample
@@ -3403,9 +3359,6 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       if (txp_units)
          NIR_PASS(_, nir, nir_shader_instructions_pass, lower_unit_txp,
                   nir_metadata_control_flow, &txp_units);
-      if (so->border_clamp)
-         NIR_PASS(_, nir, nir_shader_instructions_pass, lower_border_clamp,
-                  nir_metadata_control_flow, so);
       if (srgb_filter)
          NIR_PASS(_, nir, nir_shader_instructions_pass, lower_srgb_filter,
                   nir_metadata_control_flow, &srgb_filter);
@@ -4227,7 +4180,7 @@ struct tex_key {
    uint32_t r32x4, r32x2;
    uint32_t snorm;
    uint32_t wrap_rep, wrap_mir;
-   uint64_t border, border_clamp;
+   uint64_t border;
    uint8_t compare[PIPE_MAX_SAMPLERS];
    uint32_t dep_mip, lod_ctl, es2_mag, npot, npot_lin;
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
@@ -4356,7 +4309,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
                k->wrap_mir |= 1u << (2 * unit + i);
          }
       }
-      /* CLAMP_TO_BORDER, and GL_CLAMP under LINEAR: the border color in
+      /* CLAMP_TO_BORDER (st/mesa lowers GL_CLAMP to it): the border color in
        * the program (lower_border), LINEAR at one level as four taps
        * (lower_srgb_filter).  Not for a cube (no border), depth, or a view
        * decoded after the sample (sRGB, snorm) */
@@ -4373,11 +4326,8 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
          unsigned w[3] = {bs->wrap_s, bs->wrap_t, bs->wrap_r};
 
          for (unsigned i = 0; i < 3; i++) {
-            if (w[i] == PIPE_TEX_WRAP_CLAMP_TO_BORDER ||
-                (w[i] == PIPE_TEX_WRAP_CLAMP && lin))
+            if (w[i] == PIPE_TEX_WRAP_CLAMP_TO_BORDER)
                k->border |= 1ull << (3 * unit + i);
-            if (w[i] == PIPE_TEX_WRAP_CLAMP && lin)
-               k->border_clamp |= 1ull << (3 * unit + i);
          }
          if ((k->border >> (3 * unit) & 7) && lin &&
              (bs->min_mip_filter == PIPE_TEX_MIPFILTER_NONE ||
@@ -4465,7 +4415,6 @@ tex_key_is(const struct sgx_pipe_shader *v, const struct tex_key *k)
           v->r32x4 == k->r32x4 && v->r32x2 == k->r32x2 &&
           v->snorm == k->snorm && v->wrap_rep == k->wrap_rep &&
           v->wrap_mir == k->wrap_mir && v->border == k->border &&
-          v->border_clamp == k->border_clamp &&
           !memcmp(v->compare, k->compare, sizeof(k->compare)) &&
           !memcmp(v->swz, k->swz, sizeof(k->swz)) && v->dep_mip == k->dep_mip &&
           v->lod_ctl == k->lod_ctl && v->es2_mag == k->es2_mag &&
@@ -4489,7 +4438,6 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
    v->wrap_rep = k->wrap_rep;
    v->wrap_mir = k->wrap_mir;
    v->border = k->border;
-   v->border_clamp = k->border_clamp;
    memcpy(v->compare, k->compare, sizeof(k->compare));
    v->dep_mip = k->dep_mip;
    v->lod_ctl = k->lod_ctl;
