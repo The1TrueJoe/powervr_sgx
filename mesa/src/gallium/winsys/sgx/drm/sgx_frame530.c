@@ -258,6 +258,7 @@ void
 sgxws_ht_begin(struct sgxws_ctx *c)
 {
    c->ht->clear = false;
+   c->ht->clear_argb = 0;
    c->ht->clear_depth = 1.0f;
    c->ht->clear_stencil = -1;
    c->ht->n_tris = 0;
@@ -280,9 +281,9 @@ void
 sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour, bool write_depth,
                int stencil)
 {
-   /* (a depth or stencil clear keeps an earlier colour clear's colour; the
-    * frame's first one takes argb, as a colour clear) */
-   if (colour || !c->ht->clear) {
+   /* (without a color clear the frame starts from the target's pixels,
+    * sgxws_ht_build) */
+   if (colour) {
       c->ht->clear = true;
       c->ht->clear_argb = argb;
    }
@@ -296,6 +297,42 @@ static uint32_t
 unorm8(float x)
 {
    return x >= 1.0f ? 255 : x > 0.0f ? (uint32_t)(x * 255.0f + 0.5f) : 0;
+}
+
+/* A clear after draws: two triangles over the target, in the streams' order.
+ * The frame can't end there instead: this core's frames don't store their
+ * depth and stencil.  wmask: all of the colour or none */
+int
+sgxws_ht_clear_tris(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour,
+                    bool write_depth, int stencil)
+{
+   struct sgxws_ht *h = c->ht;
+   const float w = c->rt->w, ht = c->rt->h, z = depth;
+   const float xyz[2][3][3] = {{{0, 0, z}, {w, 0, z}, {0, ht, z}},
+                               {{w, 0, z}, {w, ht, z}, {0, ht, z}}};
+   const struct sgxws_ht_isp saved[2] = {h->isp[0], h->isp[1]};
+   struct sgxws_ht_isp isp = {HT_ISPA_CLEAR | (write_depth ? 0 : 1u << 20) |
+                                 (colour ? 0 : 1u << 21),
+                              colour ? HT_ISPB_DEFAULT : 0};
+   float rgba[3][4];
+   int e = 0;
+
+   for (int i = 0; i < 3; i++) {
+      rgba[i][0] = ((argb >> 16) & 0xff) / 255.0f;
+      rgba[i][1] = ((argb >> 8) & 0xff) / 255.0f;
+      rgba[i][2] = (argb & 0xff) / 255.0f;
+      rgba[i][3] = (argb >> 24) / 255.0f;
+   }
+   if (stencil >= 0) {
+      isp.a |= HT_ISPA_ISPC | (stencil & 0xff);
+      isp.c = HT_ISPC_CLEAR;
+   }
+   h->isp[0] = h->isp[1] = isp;
+   for (int t = 0; t < 2 && !e; t++)
+      e = sgxws_ht_tri(c, xyz[t], rgba);
+   h->isp[0] = saved[0];
+   h->isp[1] = saved[1];
+   return e;
 }
 
 /* a vertex coordinate in 16ths of a pixel from 0x4000 (-1024 to 3071) */
@@ -704,12 +741,8 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    uint32_t tex_prims[HT_MAX_TEXS], mod_prims[HT_MAX_TEXS];
    uint32_t prog_prims[HT_MAX_PROGS];
    unsigned n_colours = 0;
-   int e;
+   int e, load = -1;
 
-   if (!h->clear) {
-      mesa_logw("sgx: a frame without a clear: not rendered on this core yet");
-      return -ENOTSUP;
-   }
    if (c->draws != h->n_tris) {
       mesa_logw("sgx: draws the GPU would shade aren't rendered on this core");
       return -ENOTSUP;
@@ -719,6 +752,19 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    if (t->t1_layout == 0) {
       mesa_logw("sgx: a twiddled render target isn't written on this core");
       return -ENOTSUP;
+   }
+   /* A frame without a clear starts from the target's pixels: its clear
+    * object samples the target, a texture of linear rows (each tile its own
+    * pixels, before the PBE stores the tile) */
+   if (!h->clear) {
+      if (t->t1_layout != 3 || t->stride % 8 || h->n_texs == HT_MAX_TEXS) {
+         mesa_logw("sgx: a frame without a clear of this target isn't rendered on this "
+                   "core yet");
+         return -ENOTSUP;
+      }
+      h->texs[h->n_texs] = (struct sgxws_ht_tex){
+         .va = t->va, .w = t->stride, .h = s->h, .t1_format = t->t1_format};
+      load = h->n_texs++;
    }
 
    /* the parameter buffer: the fixed blocks, the region headers, the
@@ -949,13 +995,13 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
     * background object shows beside another object stall the 3D; with the
     * clear object over it they don't (2026-12-03).  It writes the clear's
     * depth, and the stencil when it's cleared. */
-   uint32_t clear_obj;
+   uint32_t clear_obj, clear_at = HT_CLEAR / 4 + HT_ISP;
    {
       const uint32_t colour[3] = {h->clear_argb, h->clear_argb, h->clear_argb};
       const uint32_t vtx[3] = {(0x4000 + 32 * s->w) << 16 | 0x4000,
                                0x40000000 | (0x4000 + 32 * s->h), 0x40004000};
       const float z[3] = {h->clear_depth, h->clear_depth, h->clear_depth};
-      const uint32_t pds[3] = {clear_pds[0], HT_OBJ_CTL | 1, clear_pds[2]};
+      uint32_t pds[3] = {clear_pds[0], HT_OBJ_CTL | 1, clear_pds[2]};
       struct sgxws_ht_isp clear_isp = {HT_ISPA_CLEAR, HT_ISPB_DEFAULT};
 
       if (h->clear_stencil >= 0) {
@@ -963,7 +1009,15 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          clear_isp.c = HT_ISPC_CLEAR;
       }
 
-      object(w + HT_CLEAR / 4, pds, colour, &clear_isp, vtx, z);
+      if (load >= 0) {
+         const float uv[3][2] = {{2.0f * s->w / t->stride, 0}, {0, 2}, {0, 0}};
+
+         pds[2] = tex_prims[load];
+         object_tex(w + HT_CLEAR / 4, pds, uv, NULL, &clear_isp, vtx, z);
+         clear_at = HT_CLEAR / 4 + tex_isp(false);
+      } else {
+         object(w + HT_CLEAR / 4, pds, colour, &clear_isp, vtx, z);
+      }
       clear_obj = HT_STREAM_OBJ(&clear_isp);
    }
    /* the triangles, each with its colour's program; an iterated one takes
@@ -1021,7 +1075,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    /* the streams */
    for (unsigned i = 0; i < tiles; i++) {
       w[at[i] / 4] = clear_obj;
-      w[at[i] / 4 + 1] = HT_CLEAR / 4 + HT_ISP;
+      w[at[i] / 4 + 1] = clear_at;
       cnt[i] = 1;
    }
    for (unsigned i = 0; i < h->n_tris; i++) {
