@@ -104,6 +104,11 @@ attribute count (b18-21, in 32s) is the words up to the last one, divided by 32,
 count of 1 doesn't reach sa31 (C,
 [log](../../log/entries/2026-12-07-2000-sgx530-pixel-registers.md)).
 
+**Flat colors** each get a program of their own, `limm o0, #color`: 64 a frame, the clear's
+among them. A flat color past those runs the iterated color's program, with its color at
+all three vertices. That's exact, and frames have no limit on colors (C,
+[log](../../log/entries/2026-12-07-2200-sgx530-flat-colors.md)).
+
 **The scissor is applied on the CPU:** each triangle is clipped to it in window space before
 it's binned. The SGX545's way, pass type 3 objects that write the ISP's visible bits (STATE.md
 "Scissor and partial viewports"), isn't tried on this core yet.
