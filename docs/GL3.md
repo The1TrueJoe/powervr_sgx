@@ -814,6 +814,23 @@ section 14; a CE5300 board, 2026-11-20):
   as for volumes (`sgx_tex3d`'s mip case through gl_FragCoord): not the
   volumes', and not looked at further here.
 
+**GL_EXT_clip_control** (`clip_halfz`): both clip depth ranges are the
+viewport's z offset and scale, which st fills from the mode, and the clip
+origin is the sign of the y scale, which st flips (STATE.md "Viewport"), so
+the viewport goes through as it is.  dEQP-GLES2 `clip_control`: 8 not
+supported -> 8 pass (a CE5300 board, 2026-12-02).  `depth_mode_zero_to_one`
+is the clip box's: the TA clips to [-w,w] in z whatever the mode, so a
+[0,1] clip's z < 0 would reach the ISP and its depth write would clamp it to
+0 instead of keeping the clear's 0.5.  A fragment discard on gl_FragCoord.z
+cannot see it -- the value is window depth, already clamped, and the same
+image comes back with and without one (measured).  The TA's user clip planes
+do it: with `clip_halfz` the vertex program gets one more clip distance (a
+compact gl_ClipDistance[1], add_halfz_clip_plane) holding the position's z,
+stored beside every gl_Position store, and the outselect enables it, so the
+TA keeps only z >= 0.  The flag is part of the vertex variant's key
+(sgx_vs_for): [-1,1] draws keep the base program.  A vertex program writing
+clip distances of its own (an application's planes) is left alone.
+
 **Occlusion queries** (`ARB_occlusion_query2` and
 `EXT_occlusion_query_boolean`; a CE5300 board, 2026-11-20, behind
 `SGX_DEBUG=occlusion` then; on by default since 0.2.4, off with

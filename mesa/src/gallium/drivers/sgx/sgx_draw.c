@@ -2504,10 +2504,16 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       if (vfs && fs->reads_pointcoord && !ctx->vs->writes_psize)
          SKIP("gl_PointCoord without a point size");
       /* (and one for the views its units are bound to, sgx_vs_for) */
-      if (vfs || raw || points || sgx_vtf()) {
-         if (raw && !(vs = sgx_vs_for(ctx, ctx->vs, vfs, vfmt, points)))
+      /* a [0,1] clip depth draws the vertex program that clips z < 0 with a
+       * plane of its own (add_halfz_clip_plane) */
+      bool clip_halfz = ctx->rasterizer && ctx->rasterizer->base.clip_halfz;
+
+      if (vfs || raw || points || sgx_vtf() || clip_halfz) {
+         if (raw && !(vs = sgx_vs_for(ctx, ctx->vs, vfs, vfmt, points,
+                                      clip_halfz)))
             raw = false;
-         if (!raw && !(vs = sgx_vs_for(ctx, ctx->vs, vfs, NULL, points)))
+         if (!raw && !(vs = sgx_vs_for(ctx, ctx->vs, vfs, NULL, points,
+                                      clip_halfz)))
             SKIP("no vertex shader variant");
       }
       if (vfs)

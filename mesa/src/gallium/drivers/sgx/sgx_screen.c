@@ -367,6 +367,14 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
                                           : 120;
    caps->essl_feature_level = 100;
    caps->max_viewports = 1;
+   /* EXT_clip_control (ARB_clip_control): both clip depth ranges, [-1,1] and
+    * [0,1], are the TA's viewport z offset and scale, which st fills from the
+    * mode ([0,1]: scale f-n, offset n; STATE.md "Viewport"), and the clip
+    * origin is the sign of the y scale, which st flips, so the viewport goes
+    * through as it is.  The TA clips to [-w,w] in z either way, so a [0,1]
+    * draw's vertex program clips z >= 0 itself (add_halfz_clip_plane;
+    * docs/GL3.md "GL_EXT_clip_control") */
+   caps->clip_halfz = true;
    caps->vendor_id = screen->info->pci_vendor;
    caps->device_id = screen->info->pci_device;
    caps->fs_coord_origin_upper_left = true;
