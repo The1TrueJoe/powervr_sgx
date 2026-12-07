@@ -560,17 +560,27 @@ int sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyz[3][3], const float uv[
 struct sgxws_ht_prog {
    uint32_t code;
    uint8_t psize, n_sets, n_iters;
+   /* the secondary attributes' first register: SGXWS_HT_SA_BASE, or
+    * SGXWS_BLEND_CONST_SA for a constant-color blend (the color, then the
+    * program's constants from SGXWS_HT_SA_BASE) */
+   uint8_t sa_base;
    uint32_t douti[SGXWS_HT_MAX_SETS];
 };
 /* the compiler's code, then its colour out (sgxws_fs_epilogue): its address */
 uint32_t sgxws_ht_upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned n,
                             unsigned colour_pa, const struct sgxws_blend *blend);
-/* the ISP words the triangles from here take (STATE.md "ISPA", "ISPB"): the
- * depth compare and write, the pass type, the colour mask */
-void sgxws_ht_state(struct sgxws_ctx *c, uint32_t ispa, uint32_t ispb);
+/* the ISP words the triangles from here take (STATE.md "ISPA", "ISPB",
+ * "ISPC"): the depth compare and write, the pass type, the color mask, and
+ * the stencil (c, when a's b8 is set).  face[0] for the triangles wound
+ * counterclockwise in the target's memory, row 0 at the bottom (as the
+ * SGX545's first group, STATE.md "ISPA"), face[1] for the others */
+struct sgxws_ht_isp {
+   uint32_t a, b, c;
+};
+void sgxws_ht_state(struct sgxws_ctx *c, const struct sgxws_ht_isp face[2]);
 /* a host-tiled triangle running a compiled program: sets[v] is vertex v's
  * 2 * p->n_sets floats; sa, n_sa words for its secondary attributes from
- * SGXWS_HT_SA_BASE (the program's constants) */
+ * p->sa_base (the program's constants from SGXWS_HT_SA_BASE) */
 #define SGXWS_HT_SA_BASE 9
 int sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyz[3][3],
                       const float *const sets[3], const struct sgxws_ht_prog *p,

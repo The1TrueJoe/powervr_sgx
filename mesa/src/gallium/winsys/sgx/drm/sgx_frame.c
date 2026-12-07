@@ -1917,7 +1917,7 @@ sgxws_clear(struct sgxws_ctx *c, const float rgba[4], float depth,
    if (!(wmask & 0xf) && !zwrite && stencil < 0)
       return 0;
    if (c->dev->core->host_tiled) {
-      sgxws_ht_clear(c, argb, depth, wmask & 0xf, write_depth);
+      sgxws_ht_clear(c, argb, depth, wmask & 0xf, write_depth, stencil);
       return 0;
    }
    if ((e = make_room(c, 3 * 16)))

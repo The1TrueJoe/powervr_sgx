@@ -19,6 +19,7 @@
 #include "draw/draw_private.h"
 #include "nir.h"
 #include "tgsi/tgsi_from_mesa.h"
+#include "util/u_math.h"
 #include "util/u_memory.h"
 #include "util/u_prim.h"
 
@@ -42,7 +43,7 @@ struct ht_stage {
    const struct sgx_pipe_shader *prog;
    struct sgxws_ht_prog prog_hw; /* its program, blended or masked for the draw */
    int set_out[SGXWS_HT_MAX_SETS / 2];
-   uint32_t sa[128]; /* and its constants, from SGXWS_HT_SA_BASE */
+   uint32_t sa[128]; /* and its constants, from prog_hw.sa_base */
    unsigned n_sa;
    int err;
 };
@@ -285,29 +286,28 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    struct sgxws_state hs;
    struct sgxws_blend epi = {0};
    bool epilogue = sgx_cbuf(ctx)->texture && sgx_draw_colour_epilogue(ctx, &epi);
-   uint32_t ispa, ispb;
+   struct sgxws_ht_isp isp[2];
 
    sgx_draw_build_state(ctx, &hs);
-   ispa = 0x200 | (hs.depth_func ? (hs.depth_func - SGXWS_NEVER) & 7 : 7) << 22 |
-          (hs.depth_write ? 0 : 1u << 20) | (epi.blend ? 1u << 25 : 0) |
-          (hs.color_mask ? 0 : 1u << 21);
-   ispb = hs.color_mask << 4;
-   /* (the stencil test: frames whose objects carry ISP word C stalled on
-    * this core, 2026-12-07; drawn without it) */
-   if (hs.stencil && !ctx->warned_stencil) {
-      fprintf(stderr, "sgx: the stencil test isn't applied on this core yet\n");
-      ctx->warned_stencil = true;
+   isp[0].a = 0x200 | (hs.depth_func ? (hs.depth_func - SGXWS_NEVER) & 7 : 7) << 22 |
+              (hs.depth_write ? 0 : 1u << 20) | (epi.blend ? 1u << 25 : 0) |
+              (hs.color_mask ? 0 : 1u << 21);
+   isp[0].b = hs.color_mask << 4;
+   isp[0].c = 0;
+   isp[1] = isp[0];
+   /* the stencil: ISPA b8 and the reference, ISPC; each triangle takes its
+    * face's words (sgxws_ht_state), so there's no two-sided bit */
+   if (hs.stencil) {
+      for (unsigned f = 0; f < 2; f++) {
+         unsigned g = hs.two_sided ? f : 0;
+
+         isp[f].a |= 1u << 8 | hs.stencil_ref[g];
+         isp[f].c = hs.ispc[g];
+      }
    }
    enum sgx_shader_kind kind = fs->kind;
 
    if (epilogue && hs.color_mask) {
-      if (epi.constant) {
-         if (!ctx->warned_shader) {
-            fprintf(stderr, "sgx: a constant-colour blend isn't drawn on this core yet\n");
-            ctx->warned_shader = true;
-         }
-         return;
-      }
       if (!fs->ht_compiled) {
          if (!ctx->warned_shader) {
             fprintf(stderr, "sgx: a blend or colour mask needs a program this core can't "
@@ -366,6 +366,31 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       if (epilogue && hs.color_mask &&
           !(st->prog_hw.code = sgx_fs_program(ctx, fs, &epi, false)))
          return;
+      /* a constant-color blend: the color, packed BGRA8, in sa2 ahead of
+       * the program's constants, and r0, r1 for the blend's products (the
+       * pixel size is the primary attributes and the temporaries) */
+      if (epilogue && hs.color_mask && epi.blend && epi.constant) {
+         const unsigned skip = SGXWS_HT_SA_BASE - SGXWS_BLEND_CONST_SA;
+         const float *k = ctx->blend_color.color;
+         unsigned psize = st->prog_hw.psize - fs->temps + MAX2(fs->temps, 2);
+
+         if (psize > 16 || st->n_sa + skip > ARRAY_SIZE(st->sa)) {
+            if (!ctx->warned_shader) {
+               fprintf(stderr, "sgx: a constant-color blend over this program's "
+                               "registers isn't drawn on this core yet\n");
+               ctx->warned_shader = true;
+            }
+            return;
+         }
+         memmove(st->sa + skip, st->sa, st->n_sa * 4);
+         memset(st->sa, 0, skip * 4);
+         st->sa[0] = (uint32_t)float_to_ubyte(k[3]) << 24 |
+                     (uint32_t)float_to_ubyte(k[0]) << 16 |
+                     (uint32_t)float_to_ubyte(k[1]) << 8 | float_to_ubyte(k[2]);
+         st->n_sa += skip;
+         st->prog_hw.sa_base = SGXWS_BLEND_CONST_SA;
+         st->prog_hw.psize = psize;
+      }
    }
    draw_set_viewport_states(draw, 0, 1, &ctx->viewport);
    draw_set_rasterizer_state(draw, &ctx->rasterizer->base, ctx->rasterizer);
@@ -402,7 +427,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       st->err = 0;
       st->textured = kind == SGX_SHADER_FS_TEXTURE;
       st->prog = kind == SGX_SHADER_COMPILED ? fs : NULL;
-      sgxws_ht_state(ctx->hw, ispa, ispb);
+      sgxws_ht_state(ctx->hw, isp);
       for (unsigned s = 0; st->prog && s < fs->ht_prog.n_sets / 2; s++)
          st->set_out[s] = fs->ht_slot[s] == 0xff
                              ? -1
