@@ -2287,7 +2287,7 @@ provoking_corner(enum mesa_prim mode, unsigned per, unsigned prim, bool first)
 
 /* A draw whose vertex program has flat outputs read from inputs nothing
  * else reads (sgx_pipe_shader.flat_inputs): the PDS iterates only the
- * colour source flat, so the draw is a list of its primitives' vertices,
+ * color source flat, so the draw is a list of its primitives' vertices,
  * each gathered on its own, those inputs from its primitive's provoking
  * vertex.  Every vertex of a primitive then computes the same flat outputs
  * and the plane through them is that value.  Lines and triangles. */

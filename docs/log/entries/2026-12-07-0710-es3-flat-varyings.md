@@ -9,7 +9,7 @@ The biggest group, 311 fails, is every 8- and 32-bit integer case of
 `fragment_out.basic` and `.array` (288) and 23 of `.random`. Their vertex program does
 `flat out highp ivec4 var0; var0 = in0;` and the grid of cells comes back as a gradient.
 
-The driver sets DOUTI b25-26 on a flat set, but only the vertex-colour source honours it
+The driver sets DOUTI b25-26 on a flat set, but only the vertex-color source honors it
 (GL3.md "Flat varyings"), so every other flat varying is interpolated.
 
 ## What changed
