@@ -471,7 +471,18 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
              format == PIPE_FORMAT_R32G32B32A32_UINT ||
              format == PIPE_FORMAT_R32G32B32A32_SINT ||
              format == PIPE_FORMAT_R32G32_UINT ||
-             format == PIPE_FORMAT_R32G32_SINT)))
+             format == PIPE_FORMAT_R32G32_SINT ||
+             /* float: R32F a word, the rest F32 planes, a pass a
+              * plane (EXT_color_buffer_float) */
+             format == PIPE_FORMAT_R32_FLOAT ||
+             format == PIPE_FORMAT_R16_FLOAT ||
+             format == PIPE_FORMAT_R32G32_FLOAT ||
+             format == PIPE_FORMAT_R16G16_FLOAT ||
+             format == PIPE_FORMAT_R32G32B32A32_FLOAT ||
+             format == PIPE_FORMAT_R16G16B16A16_FLOAT)))
+         return false;
+      /* a word or plane target isn't blended (sgx_draw_colour_epilogue) */
+      if ((usage & PIPE_BIND_BLENDABLE) && sgx_tex_raw32(format))
          return false;
       /* integer render targets aren't multisampled */
       if (sample_count > 1 &&
