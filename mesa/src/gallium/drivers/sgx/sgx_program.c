@@ -1739,7 +1739,7 @@ lower_shadow(nir_shader *nir, const uint8_t *compare, const uint16_t *swz)
  * those of them it filters itself (lower_srgb_filter) */
 /* An 8-bit integer target's channels clamped to their range, signed or not
  * (GL's conversion: piglit render-integer writes 1000), before pack_word
- * takes their low bytes */
+ * takes their low bytes; the signedness is the GLSL output's */
 static nir_def *
 clamp_bytes(nir_builder *b, nir_def *v, bool sint)
 {
@@ -1824,13 +1824,15 @@ pack_int_outputs(nir_shader *nir, unsigned kind)
          if (st->intrinsic != nir_intrinsic_store_deref ||
              nir_deref_instr_get_variable(nir_src_as_deref(st->src[0])) != out)
             continue;
-         if (kind == 1) {
+         /* a float output (st's and u_blitter's clear shaders) already
+          * holds the target's words: not clamped */
+         enum glsl_base_type bt =
+            glsl_get_base_type(glsl_without_array(out->type));
+         if (kind == 1 && (bt == GLSL_TYPE_INT || bt == GLSL_TYPE_UINT)) {
             b.cursor = nir_before_instr(instr);
-            nir_src_rewrite(
-               &st->src[1],
-               clamp_bytes(&b, st->src[1].ssa,
-                           glsl_get_base_type(glsl_without_array(out->type)) ==
-                              GLSL_TYPE_INT));
+            nir_src_rewrite(&st->src[1],
+                            clamp_bytes(&b, st->src[1].ssa,
+                                        bt == GLSL_TYPE_INT));
          }
          /* the new store goes in before the old one goes (the cursor is
           * the old one's place) */
