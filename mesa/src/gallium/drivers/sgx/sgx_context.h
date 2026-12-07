@@ -65,6 +65,13 @@ struct sgx_const {
 #define SGX_K_INSTANCE 2040
 static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
               "the texture sizes overlap gl_InstanceID");
+/* the vertex constant the draw fills with the polygon offset's constant term,
+ * units * r, a float (the compiler's lower_poly_offset); the fragment
+ * program's own offset emulation reads it too (sgx_program.c add_poly_clamp) */
+#define SGX_K_POLYOFF 2041
+/* the fragment constant the draw fills with the polygon offset's slope
+ * factor (add_poly_clamp) */
+#define SGX_K_POLYFACTOR 2042
 /* The driver's block of constant numbers for programs compiled with the
  * compiler's native integers (docs/GL3.md, "Crossing the driver/compiler
  * line"): unit u's base-level width, height and depth at SGX_K_SIZE + 3u,
@@ -72,6 +79,11 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
  * GPU address at SGX_K_UBO + n */
 #define SGX_K_SIZE         2048
 #define SGX_K_SIZE_UNITS   16
+static_assert(SGX_K_INSTANCE < SGX_K_POLYOFF && SGX_K_POLYOFF < SGX_K_SIZE,
+              "the offset's constant is past gl_InstanceID");
+static_assert(SGX_K_POLYOFF < SGX_K_POLYFACTOR &&
+                  SGX_K_POLYFACTOR < SGX_K_SIZE,
+              "the offset's factor is past its constant term");
 #define SGX_K_INSTANCE_INT 2096
 #define SGX_K_UBO          2104
 #define SGX_UBO_BYTES      65536 /* a block's size, GL_MAX_UNIFORM_BLOCK_SIZE */
@@ -305,6 +317,12 @@ struct sgx_pipe_shader {
     * (sgx_tex_level_select, npot_levels), and the ones of them that blend
     * two levels (LINEAR_MIPMAP_*) */
    uint32_t npot, npot_lin;
+   /* vertex: a variant adding the polygon offset's constant term to the
+    * position (lower_poly_offset) */
+   bool poly_off;
+   /* fragment: a variant computing the polygon offset and clamping its
+    * result, writing gl_FragDepth (add_poly_clamp) */
+   bool poly_clamp;
    /* the format of the buffer texture bound to each unit, which texelFetch
     * unpacks (lower_tbo); PIPE_FORMAT_NONE: none, which reads 0 */
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
@@ -417,14 +435,14 @@ struct sgx_context {
       uint32_t gen;
       const void *fs;
       unsigned rt_index, rt_plane;
-      bool lines;
+      bool lines, poly_clamp;
       void *out;
    } fs_memo;
    struct {
       uint32_t gen;
       const void *vs, *fs;
       uint8_t vtx_fmt[16];
-      bool points, clip_halfz;
+       bool points, clip_halfz, poly_off;
       void *out;
    } vs_memo;
    unsigned rt_index;
@@ -505,6 +523,12 @@ struct sgx_context {
    uint32_t *mem_consts[2]; /* a draw's constants in memory, vertex and fragment
                                (sgx_draw.c) */
    unsigned idx_staging_size;
+   /* the polygon offset's constant term for this draw, units * r as a float:
+    * the vertex program's SGX_K_POLYOFF (sgx_draw.c, fill_consts) */
+   float poly_off;
+   /* the polygon offset's slope factor for this draw: SGX_K_POLYFACTOR, the
+    * fragment variant that computes and clamps the offset (add_poly_clamp) */
+   float poly_factor;
    /* the instance this draw is (an instanced draw is one draw per instance,
     * sgx_draw_vbo): gl_InstanceID, and the draw's first instance */
    unsigned instance, base_instance;

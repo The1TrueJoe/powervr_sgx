@@ -87,6 +87,18 @@ struct sgx_compile_options {
    /* vertex shader: what the PDS leaves in PA[4 * driver_location] for each
     * attribute (enum sgx_vtx_fmt); 0, f32 x 4, is the default */
    uint8_t vtx_fmt[16];
+   /* vertex shader: add the polygon offset's constant term to the position,
+    * z += k * w, where k is twice the draw's units * r (the map from NDC to
+    * window depth halves it), a float (the driver's lower_poly_offset: the
+    * ISP would add the term before the divide by w).  0: none */
+   unsigned poly_offset;
+   /* fragment shader: the program computes the polygon offset itself and
+    * clamps the result to the depth range, storing it as gl_FragDepth: the
+    * offset's constant term, units * r, is the constant number here, and its
+    * slope factor the one after it, both floats the draw fills (the driver's
+    * add_poly_clamp: the ISP's own terms go 0 and its slope term is never
+    * clamped).  0: none */
+   unsigned poly_clamp;
    /* fragment shader: bit n set, texture unit n's texels arrive with red and
     * blue swapped (an RGBA8 view sampled as T1 0x0d):
     * byte 0 is blue, 2 red, the colour output's order. A texel that is the
