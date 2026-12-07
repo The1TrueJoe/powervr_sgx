@@ -9,6 +9,7 @@
  * (every word decodes) and through what struct sgx_shader reports.
  */
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2091,6 +2092,24 @@ TEST_F(sgx_compile_test, vertex_int_alu_as_floats)
    ASSERT_TRUE(compile()) << out.log;
    expect_decodes();
    EXPECT_FALSE(has("ima32")) << disasm();
+}
+
+/* isinf, abs(x) == inf: an integer compare of the bits (a float compare
+ * tests a - b, and inf - inf is NaN) */
+TEST_F(sgx_compile_test, vertex_isinf_compares_bits)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      nir_def *inf = nir_imm_float(b, INFINITY);
+      nir_def *i = nir_feq(b, nir_fabs(b, x), nir_vec4(b, inf, inf, inf, inf));
+      nir_def *n = nir_fneu(b, y, nir_imm_vec4(b, -INFINITY, -INFINITY,
+                                                -INFINITY, -INFINITY));
+      return nir_b2i32(b, nir_iand(b, i, n));
+   });
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("testmask.xor.eq.dword")) << disasm();
+   EXPECT_FALSE(has("testmask.fsub")) << disasm();
 }
 
 /* signed and unsigned compares as 0 / ~0 masks, selects on them */

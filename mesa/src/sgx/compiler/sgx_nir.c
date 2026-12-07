@@ -2460,6 +2460,34 @@ alu_src_is_k(nir_alu_instr *alu, unsigned i, int64_t k)
    return true;
 }
 
+/* x == ±inf and x != ±inf (GLSL's isinf is abs(x) == inf): an integer
+ * compare of the bits.  The float compare is a test of a - b, and
+ * inf - inf is NaN, so it never finds an infinity equal */
+static bool
+inf_cmp_instr(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   if ((alu->op != nir_op_feq && alu->op != nir_op_fneu) ||
+       nir_src_bit_size(alu->src[0].src) != 32)
+      return false;
+   for (unsigned i = 0; i < 2; i++) {
+      if (!nir_src_is_const(alu->src[i].src))
+         continue;
+      bool inf = true;
+      for (unsigned c = 0; c < alu->def.num_components; c++)
+         inf &= isinf(nir_src_comp_as_float(alu->src[i].src,
+                                            alu->src[i].swizzle[c]));
+      if (!inf)
+         continue;
+      b->cursor = nir_before_instr(&alu->instr);
+      nir_def *x = nir_ssa_for_alu_src(b, alu, 1 - i);
+      nir_def *k = nir_ssa_for_alu_src(b, alu, i);
+      nir_def_replace(&alu->def, alu->op == nir_op_feq ? nir_ieq(b, x, k)
+                                                       : nir_ine(b, x, k));
+      return true;
+   }
+   return false;
+}
+
 /* imin(imax(x, -1), 1) (lower_isign's, for the float path) back to isign:
  * the integer units' isign is two movc */
 static bool
@@ -2787,6 +2815,8 @@ sgx_lower(struct sgx_ctx *c)
    NIR_PASS(_, s, nir_opt_constant_folding);
    NIR_PASS(_, s, nir_opt_dce);
    if (c->opts->native_integers) {
+      NIR_PASS(_, s, nir_shader_alu_pass, inf_cmp_instr,
+               nir_metadata_control_flow, NULL);
       /* integers stay integers; booleans are 0 / ~0 (testmask's dword) */
       NIR_PASS(_, s, nir_lower_bool_to_int32);
       /* int -> mediump float: i2f16 in a 16-bit program is f2f16 of the
