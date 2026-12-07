@@ -233,7 +233,7 @@ rotation of each triangle's vertices on the CPU before step 2.
 |---|---|---|---|---|
 | geometry shaders (GLSL 1.50) | an `emit.t1` "geometry vertex emit" and a USP program type 2 exist in the encoder; nothing shows where a geometry program runs or how vertices reach it. Not in the ICD (GL 3.0) | gallium's `draw` module on the CPU: a draw with a geometry shader runs its vertex and geometry shaders on the CPU, then the hardware draws the result with a pass-through vertex program. Slow, correct, and how softpipe and i915g run them | ISA.md hw 1f (encoder); program type 2 unconfirmed | low (native: none) |
 | depth clamp (`ARB_depth_clamp`) | no z-clip control known | the vertex program keeps z inside the clip volume and passes the real depth as a varying; the fragment program writes the clamped depth. Needs gl_FragDepth, which isn't written yet (PIGLIT.md) | STATE.md §3 | low |
-| seamless cube maps (`ARB_seamless_cube_map`) | unknown | **H8**: look for a T-word bit that filters across faces. Fallback: LINEAR cube sampling in the shader, four taps that cross faces | TEX.md §8 | low |
+| seamless cube maps (`ARB_seamless_cube_map`) | none found: no T0 or T3 bit and no T1 layout filters across faces (**H8**, done) | in the program when the sampler asks (`seamless_cube_map`: ES 3.0 contexts): `lower_seamless_cube`, four NEAREST taps a level turned back into directions, corners averaged | TEX.md §8; `tools/isa/hwt_cubeseam.py` | done (ES 3.0) |
 | multisample textures (`ARB_texture_multisample`) | depends on MSAA (above) | with 2×2 supersampling, an unresolved surface is a texture at twice the size and `texelFetch(s, p, i)` reads texel `2p + offset(i)` | — | follows MSAA |
 | `EXT_provoking_vertex` (first vertex) | the last vertex provokes; no word selects it | rotate each triangle's vertices on the CPU (a, b, c → b, c, a keeps the winding); lines swap | STATE.md §3 (the MTE and VDM words don't select it: hardware) | high |
 | `ARB_draw_elements_base_vertex` | — | already: the draw adds `index_bias` on the CPU (`sgx_draw.c`) | hardware, open driver | high |
@@ -299,6 +299,16 @@ style), unless it says capture. In order of how much each unblocks:
   path needs nothing.
 - **H8, seamless cube filtering.** A LINEAR sample on a cube map's face edge,
   with the T0 and T3 bits that no capture sets swept one at a time.
+  **Done, no bit** (a CE5300 board, rev 1014, 2026-12-04,
+  `tools/isa/hwt_cubeseam.py`, results in `hwt_out/open/hwt_cubeseam.txt`):
+  an 8x8 LINEAR cube over the `idx` heap, sampled on +X a quarter texel from
+  its edge with -Z, reads +X's texels alone with every unknown T0 bit (0-2,
+  11, 13-16, 27-29, 31), every T3 bit but the return's b11 and b23, and T1
+  layouts 1, 4, 5 and 7. Along the way: T0 b13 samples NEAREST, T0 b27 and
+  T3 b10 return 0, T3 b13 and b14 return the filtered channel with eight
+  more fraction bits in the byte below it (0x35 becomes 0x3540), T3 b16,
+  b18 and b19 shift or scale the result. So seamless filtering is the
+  program's (`lower_seamless_cube`, "Seamless cube maps" below).
 - **H9, the ZLS buffer's layout** (`mesa/tests/sgx_zls_layout.c`,
   `SGX_DEBUG=zlsdump`, `tools/zls_layout.py`). The depth and stencil a render
   stores exist only in its ZLS buffer. TEX.md section 7 gives the depth's
@@ -1055,3 +1065,37 @@ Still open:
   packing only while `EXT_transform_feedback` is off (`st_extensions.c`, next
   to `max_tex_indirections`). The compiler's varying map has to handle packed
   slots first.
+
+### Seamless cube maps
+
+ES 3.0 filters cube maps across their faces; st asks for it in every ES 3.0
+context (`pipe_sampler_state.seamless_cube_map`), and the TPU filters within
+a face (H8). With `SGX_DEBUG=xfb` Mesa computes ES 3.0 and dEQP-GLES2 gets
+an ES 3.0 context, whose cube references filter seamlessly: 21 of its
+LINEAR cube cases failed there and passed with xfb off.
+
+`lower_seamless_cube` (`sgx_program.c`) filters a LINEAR sample on such a
+unit in the program: the LOD from the direction's coarse derivatives
+(`cube_lod`, a NaN from no derivative counting as 0) or the sample's,
+clamped to the view's levels; each level GL reads is four taps at texel
+centres turned back into directions (`filter_taps`, shared with
+`lower_srgb_filter`), read NEAREST at an explicit level (the taps carry
+`SGX_TEX_FETCH`, so the driver gives them `fetch_sampler`'s words); a tap
+past a corner reads the mean of the other three. LINEAR_MIPMAP_LINEAR is
+eight taps; mag NEAREST beside a LINEAR min filter rounds the level-0 taps'
+weights where the sample magnifies. Units of a level-0 view of an 8888-path
+format only; desktop GL 2.1 and ES 2.0 contexts never ask, and keep the
+TPU's filtering.
+
+A tap's level is read from a temporary (`emit_tex`): smp3d with a fetch's
+level in a constant register (c48 for level 0) read other texels, which
+failed the cases whose taps read level 0 at a constant level (no mipmaps,
+and mag LINEAR over a NEAREST min filter): 50 dEQP-GLES2 cases with xfb on,
+15 dEQP-GLES3 vertex cube cases.
+
+On a CE5300 board (2026-12-04, with the R11F fix of `mesa/patches/0010`):
+the 24 dEQP-GLES2 cases that failed with xfb on all pass; `mesa/tests/
+sgx_cubeseam`'s edge sample reads a quarter of the face across the edge
+(191, 0, 64); four LINEAR_MIPMAP_LINEAR cube samples a pixel over 256x256
+take 20.3 ms a draw against the TPU's 5.55 (3.7 times).
+
