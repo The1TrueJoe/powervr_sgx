@@ -188,15 +188,11 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
       caps->max_control_flow_depth = 32;
       /* ISA.md: 16 attributes, 10 texture coordinate sets on the SGX545 */
       caps->max_inputs = s == MESA_SHADER_VERTEX ? f->vs_inputs : f->fs_inputs;
-      /* sgx_bigvary: ES 3.0's 60 components into a fragment program
-       * and 64 out of a vertex one, over the ten sets' 40; a program they
-       * don't hold fails at link (sgx_create_shader_state) */
-      if (s == MESA_SHADER_FRAGMENT && sgx_bigvary())
-         caps->max_inputs = 16;
+      /* (sgx_bigvary's ES 3.0 counts: st's max_varyings_es) */
       /* fragment: one output a pass, so as many as colour buffers (MRT a
        * pass a buffer) */
       caps->max_outputs = s == MESA_SHADER_VERTEX
-                             ? (sgx_bigvary() ? 17 : f->vs_outputs)
+                             ? f->vs_outputs
                           : sgx_drv_debug & SGX_DEBUG_NO_MRT ? 1
                                                              : 4;
       /* Constants live in SA registers, sa9 (sa10 in a vertex program) to
@@ -264,10 +260,13 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
    caps->texture_swizzle = true;
    /* GPU resets reported (sgx_get_device_reset_status): ARB_robustness */
    caps->device_reset_status_query = true;
-   /* ES 3.0's 15 varying vectors and more (sgx_bigvary; SGX_DEBUG=nobigvary
-    * keeps ES 2.0's 8) */
+   /* ES 3.0's 15 varying vectors and more, over the ten sets' 40
+    * components: an ES program they don't hold fails at link
+    * (sgx_create_shader_state).  ES only (patch 0012): desktop GL programs
+    * size themselves to the limit, so it keeps 8 (SGX_DEBUG=nobigvary: ES
+    * too) */
    if (sgx_bigvary())
-      caps->max_varyings = 16;
+      caps->max_varyings_es = 16;
    /* blending is shader code (STATE.md section 3): any equation per channel */
    caps->blend_equation_separate = true;
    caps->uma = true;
