@@ -1917,7 +1917,19 @@ sgxws_clear(struct sgxws_ctx *c, const float rgba[4], float depth,
    if (!(wmask & 0xf) && !zwrite && stencil < 0)
       return 0;
    if (c->dev->core->host_tiled) {
-      sgxws_ht_clear(c, argb, depth, wmask & 0xf, write_depth);
+      /* after draws: drawn in order (the clear object goes first in every
+       * stream); a partial colour mask ends the frame first, and the next
+       * starts from its pixels */
+      if (c->draws && (wmask & 0xf) % 0xf == 0)
+         return sgxws_ht_clear_tris(c, argb, depth, wmask & 0xf, write_depth, stencil);
+      if (c->draws) {
+         struct sgxws_rt *rt = c->rt;
+         struct sgxws_target target = c->target;
+
+         if ((e = sgxws_flush(c, 0)) || (e = sgxws_begin(c, rt, &target)))
+            return e;
+      }
+      sgxws_ht_clear(c, argb, depth, wmask & 0xf, write_depth, stencil);
       return 0;
    }
    if ((e = make_room(c, 3 * 16)))

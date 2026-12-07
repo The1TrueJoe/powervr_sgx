@@ -19,6 +19,7 @@
 #include "draw/draw_private.h"
 #include "nir.h"
 #include "tgsi/tgsi_from_mesa.h"
+#include "util/u_math.h"
 #include "util/u_memory.h"
 #include "util/u_prim.h"
 
@@ -42,8 +43,10 @@ struct ht_stage {
    const struct sgx_pipe_shader *prog;
    struct sgxws_ht_prog prog_hw; /* its program, blended or masked for the draw */
    int set_out[SGXWS_HT_MAX_SETS / 2];
-   uint32_t sa[128]; /* and its constants, from SGXWS_HT_SA_BASE */
+   uint32_t sa[128]; /* and its constants, from prog_hw.sa_base */
    unsigned n_sa;
+   bool scissored;
+   float scissor[4]; /* x0, y0, x1, y1, in window coordinates */
    int err;
 };
 
@@ -53,61 +56,127 @@ ht_stage(struct draw_stage *s)
    return (struct ht_stage *)s;
 }
 
+/* x, y, z, then the attributes: a compiled program's sets, a texture's
+ * coordinates and colour, or a colour */
+#define HT_ATTRS (2 * SGXWS_HT_MAX_SETS)
+struct ht_vtx {
+   float v[3 + HT_ATTRS];
+};
+
+static void
+ht_emit(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
+        const struct ht_vtx *c)
+{
+   const struct ht_vtx *t[3] = {a, b, c};
+   float xyz[3][3], uv[3][2], rgba[3][4];
+
+   if (st->err)
+      return;
+   for (int i = 0; i < 3; i++)
+      memcpy(xyz[i], t[i]->v, sizeof(xyz[i]));
+   if (st->prog) {
+      const float *v[3] = {a->v + 3, b->v + 3, c->v + 3};
+
+      st->err = sgxws_ht_tri_prog(st->ctx->hw, xyz, v, &st->prog_hw, st->sa, st->n_sa);
+      return;
+   }
+   if (st->textured) {
+      for (int i = 0; i < 3; i++) {
+         memcpy(uv[i], t[i]->v + 3, sizeof(uv[i]));
+         memcpy(rgba[i], t[i]->v + 5, sizeof(rgba[i]));
+      }
+      st->err = sgxws_ht_tri_tex(st->ctx->hw, xyz, uv, &st->tex,
+                                 st->tcol >= 0 ? (const float(*)[4])rgba : NULL);
+      return;
+   }
+   for (int i = 0; i < 3; i++)
+      memcpy(rgba[i], t[i]->v + 3, sizeof(rgba[i]));
+   st->err = sgxws_ht_tri(st->ctx->hw, xyz, rgba);
+}
+
+/* The scissor (this core's ISP has none): the triangle clipped to it, a fan.
+ * Its attributes are interpolated in window space, as the core does, so the
+ * pieces draw the pixels of the whole the scissor keeps */
+static void
+ht_clip(struct ht_stage *st, const struct ht_vtx in[3], unsigned n)
+{
+   struct ht_vtx buf[2][8];
+   unsigned cnt = 3;
+
+   memcpy(buf[0], in, 3 * sizeof(*in));
+   /* x >= x0, y >= y0, x <= x1, y <= y1 */
+   for (unsigned p = 0; p < 4; p++) {
+      const struct ht_vtx *src = buf[p & 1];
+      struct ht_vtx *dst = buf[~p & 1];
+      unsigned axis = p & 1, out = 0;
+      float sign = p < 2 ? 1 : -1;
+
+      for (unsigned i = 0; i < cnt; i++) {
+         const struct ht_vtx *a = &src[i], *b = &src[(i + 1) % cnt];
+         float da = sign * (a->v[axis] - st->scissor[p]),
+               db = sign * (b->v[axis] - st->scissor[p]);
+
+         if (da >= 0)
+            dst[out++] = *a;
+         if ((da >= 0) != (db >= 0)) {
+            float t = da / (da - db);
+
+            for (unsigned k = 0; k < 3 + n; k++)
+               dst[out].v[k] = a->v[k] + t * (b->v[k] - a->v[k]);
+            out++;
+         }
+      }
+      if ((cnt = out) < 3)
+         return;
+   }
+   for (unsigned i = 1; i + 1 < cnt; i++)
+      ht_emit(st, &buf[0][0], &buf[0][i], &buf[0][i + 1]);
+}
+
 static void
 ht_tri(struct draw_stage *s, struct prim_header *h)
 {
    struct ht_stage *st = ht_stage(s);
-   float xyz[3][3], rgba[3][4];
+   struct ht_vtx v[3] = {0};
+   unsigned n = 0;
+   bool inside = true;
 
-   if (st->prog) {
-      static const float zero[4];
-      const struct sgxws_ht_prog *p = &st->prog_hw;
-      float sets[3][2 * SGXWS_HT_MAX_SETS];
-      const float *v[3] = {sets[0], sets[1], sets[2]};
-
-      for (int i = 0; i < 3; i++) {
-         const float *pos = h->v[i]->data[st->pos];
-
-         xyz[i][0] = pos[0], xyz[i][1] = pos[1], xyz[i][2] = pos[2];
-         for (unsigned s = 0; s < p->n_sets / 2; s++)
-            memcpy(sets[i] + 4 * s,
-                   st->set_out[s] >= 0 ? h->v[i]->data[st->set_out[s]] : zero,
-                   4 * sizeof(float));
-      }
-      if (!st->err)
-         st->err = sgxws_ht_tri_prog(st->ctx->hw, xyz, v, p, st->sa, st->n_sa);
+   /* (a texture's coordinates not written: undefined; not drawn) */
+   if (st->textured && st->col < 0)
       return;
-   }
-   if (st->textured) {
-      float uv[3][2];
-
-      if (st->col < 0) /* no coordinates written: undefined; not drawn */
-         return;
-
-      for (int i = 0; i < 3; i++) {
-         const float *p = h->v[i]->data[st->pos], *t = h->v[i]->data[st->col];
-
-         xyz[i][0] = p[0], xyz[i][1] = p[1], xyz[i][2] = p[2];
-         uv[i][0] = t[0], uv[i][1] = t[1];
-         if (st->tcol >= 0)
-            memcpy(rgba[i], h->v[i]->data[st->tcol], sizeof(rgba[i]));
-      }
-      if (!st->err)
-         st->err = sgxws_ht_tri_tex(st->ctx->hw, xyz, uv, &st->tex,
-                                    st->tcol >= 0 ? (const float(*)[4])rgba : NULL);
-      return;
-   }
    for (int i = 0; i < 3; i++) {
       const float *p = h->v[i]->data[st->pos];
-      const float *c = st->col < 0  ? st->rgba
-                       : st->flat < 0 ? h->v[i]->data[st->col]
-                                      : h->v[st->flat]->data[st->col];
 
-      xyz[i][0] = p[0], xyz[i][1] = p[1], xyz[i][2] = p[2];
-      memcpy(rgba[i], c, sizeof(rgba[i]));
+      memcpy(v[i].v, p, 3 * sizeof(float));
+      if (st->prog) {
+         static const float zero[4];
+
+         n = 2 * st->prog_hw.n_sets;
+         for (unsigned s = 0; s < st->prog_hw.n_sets / 2; s++)
+            memcpy(v[i].v + 3 + 4 * s,
+                   st->set_out[s] >= 0 ? h->v[i]->data[st->set_out[s]] : zero,
+                   4 * sizeof(float));
+      } else if (st->textured) {
+         n = 6;
+         memcpy(v[i].v + 3, h->v[i]->data[st->col], 2 * sizeof(float));
+         if (st->tcol >= 0)
+            memcpy(v[i].v + 5, h->v[i]->data[st->tcol], 4 * sizeof(float));
+      } else {
+         const float *c = st->col < 0    ? st->rgba
+                          : st->flat < 0 ? h->v[i]->data[st->col]
+                                         : h->v[st->flat]->data[st->col];
+
+         n = 4;
+         memcpy(v[i].v + 3, c, 4 * sizeof(float));
+      }
+      if (st->scissored)
+         inside &= p[0] >= st->scissor[0] && p[1] >= st->scissor[1] &&
+                   p[0] <= st->scissor[2] && p[1] <= st->scissor[3];
    }
-   if (!st->err)
-      st->err = sgxws_ht_tri(st->ctx->hw, xyz, rgba);
+   if (inside)
+      ht_emit(st, &v[0], &v[1], &v[2]);
+   else
+      ht_clip(st, v, n);
 }
 
 static void
@@ -277,6 +346,16 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       return;
    st = ctx->ht_stage;
    st->col = st->flat = -1;
+   /* the scissor: each triangle is clipped to it (ht_clip) */
+   st->scissored = ctx->rasterizer->base.scissor;
+   if (st->scissored) {
+      const struct pipe_scissor_state *sc = &ctx->scissor;
+
+      if (sc->minx >= sc->maxx || sc->miny >= sc->maxy)
+         return;
+      st->scissor[0] = sc->minx, st->scissor[1] = sc->miny;
+      st->scissor[2] = sc->maxx, st->scissor[3] = sc->maxy;
+   }
 
    /* the ISP words (STATE.md "ISPA", "ISPB"): the depth compare and write,
     * the colour mask; a blend's pass is translucent (o0 starts as the
@@ -285,29 +364,28 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    struct sgxws_state hs;
    struct sgxws_blend epi = {0};
    bool epilogue = sgx_cbuf(ctx)->texture && sgx_draw_colour_epilogue(ctx, &epi);
-   uint32_t ispa, ispb;
+   struct sgxws_ht_isp isp[2];
 
    sgx_draw_build_state(ctx, &hs);
-   ispa = 0x200 | (hs.depth_func ? (hs.depth_func - SGXWS_NEVER) & 7 : 7) << 22 |
-          (hs.depth_write ? 0 : 1u << 20) | (epi.blend ? 1u << 25 : 0) |
-          (hs.color_mask ? 0 : 1u << 21);
-   ispb = hs.color_mask << 4;
-   /* (the stencil test: frames whose objects carry ISP word C stalled on
-    * this core, 2026-12-07; drawn without it) */
-   if (hs.stencil && !ctx->warned_stencil) {
-      fprintf(stderr, "sgx: the stencil test isn't applied on this core yet\n");
-      ctx->warned_stencil = true;
+   isp[0].a = 0x200 | (hs.depth_func ? (hs.depth_func - SGXWS_NEVER) & 7 : 7) << 22 |
+              (hs.depth_write ? 0 : 1u << 20) | (epi.blend ? 1u << 25 : 0) |
+              (hs.color_mask ? 0 : 1u << 21);
+   isp[0].b = hs.color_mask << 4;
+   isp[0].c = 0;
+   isp[1] = isp[0];
+   /* the stencil: ISPA b8 and the reference, ISPC; each triangle takes its
+    * face's words (sgxws_ht_state), so there's no two-sided bit */
+   if (hs.stencil) {
+      for (unsigned f = 0; f < 2; f++) {
+         unsigned g = hs.two_sided ? f : 0;
+
+         isp[f].a |= 1u << 8 | hs.stencil_ref[g];
+         isp[f].c = hs.ispc[g];
+      }
    }
    enum sgx_shader_kind kind = fs->kind;
 
    if (epilogue && hs.color_mask) {
-      if (epi.constant) {
-         if (!ctx->warned_shader) {
-            fprintf(stderr, "sgx: a constant-colour blend isn't drawn on this core yet\n");
-            ctx->warned_shader = true;
-         }
-         return;
-      }
       if (!fs->ht_compiled) {
          if (!ctx->warned_shader) {
             fprintf(stderr, "sgx: a blend or colour mask needs a program this core can't "
@@ -366,6 +444,31 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       if (epilogue && hs.color_mask &&
           !(st->prog_hw.code = sgx_fs_program(ctx, fs, &epi, false)))
          return;
+      /* a constant-color blend: the color, packed BGRA8, in sa2 ahead of
+       * the program's constants, and r0, r1 for the blend's products (the
+       * pixel size is the primary attributes and the temporaries) */
+      if (epilogue && hs.color_mask && epi.blend && epi.constant) {
+         const unsigned skip = SGXWS_HT_SA_BASE - SGXWS_BLEND_CONST_SA;
+         const float *k = ctx->blend_color.color;
+         unsigned psize = st->prog_hw.psize - fs->temps + MAX2(fs->temps, 2);
+
+         if (psize > 16 || st->n_sa + skip > ARRAY_SIZE(st->sa)) {
+            if (!ctx->warned_shader) {
+               fprintf(stderr, "sgx: a constant-color blend over this program's "
+                               "registers isn't drawn on this core yet\n");
+               ctx->warned_shader = true;
+            }
+            return;
+         }
+         memmove(st->sa + skip, st->sa, st->n_sa * 4);
+         memset(st->sa, 0, skip * 4);
+         st->sa[0] = (uint32_t)float_to_ubyte(k[3]) << 24 |
+                     (uint32_t)float_to_ubyte(k[0]) << 16 |
+                     (uint32_t)float_to_ubyte(k[1]) << 8 | float_to_ubyte(k[2]);
+         st->n_sa += skip;
+         st->prog_hw.sa_base = SGXWS_BLEND_CONST_SA;
+         st->prog_hw.psize = psize;
+      }
    }
    draw_set_viewport_states(draw, 0, 1, &ctx->viewport);
    draw_set_rasterizer_state(draw, &ctx->rasterizer->base, ctx->rasterizer);
@@ -402,7 +505,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       st->err = 0;
       st->textured = kind == SGX_SHADER_FS_TEXTURE;
       st->prog = kind == SGX_SHADER_COMPILED ? fs : NULL;
-      sgxws_ht_state(ctx->hw, ispa, ispb);
+      sgxws_ht_state(ctx->hw, isp);
       for (unsigned s = 0; st->prog && s < fs->ht_prog.n_sets / 2; s++)
          st->set_out[s] = fs->ht_slot[s] == 0xff
                              ? -1

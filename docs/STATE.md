@@ -349,8 +349,11 @@ which groups follow, in this order:
 
 The SGX530's host-tiled objects read ISPA and ISPB the same way: the depth compare and write
 disable, pass type 1 for a blend (o0 starts as the tile's colour), b21 and ISPB b4-7 for the
-colour mask, each checked pixel by pixel (log 2026-12-07-0600). Its stencil isn't working
-yet: objects carrying ISPC stalled the 3D.
+colour mask, each checked pixel by pixel (log 2026-12-07-0600). ISPC is the same too (b8,
+the reference in b0-7). Its stream entry has to count it: the object word's b22-23 are the
+ISP words, 2 (`0x44a8ffff`) for A and B and 3 (`0x44e8ffff`) with C. Left at 2, the objects
+with ISPC stalled the 3D. There is no two-sided bit: each triangle carries its own face's words
+(log 2026-12-07-0800).
 
 ### ISPB
 

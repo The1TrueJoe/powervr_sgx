@@ -107,6 +107,17 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
 #define SGX_K_NPOT_LEVELS 12
 #define SGX_K_NPOT_UNITS  16
 
+/* the sample coverage emulation's floats (sgx_program.c lower_coverage): the
+ * draw's sample mask, a float a bit of the emulated 2x2 lattice
+ * (GL_SAMPLE_COVERAGE), and 1 when the fragment's alpha is to coverage
+ * (GL_SAMPLE_ALPHA_TO_COVERAGE) (sgx_draw.c fill_consts) */
+#define SGX_K_COVERAGE     2000
+
+static_assert(SGX_MAX_VS_CONST_DWORDS <= SGX_K_COVERAGE,
+              "the coverage constants are past every uniform");
+static_assert(SGX_K_COVERAGE + 5 <= SGX_K_TEXSIZE,
+              "and before the texture sizes");
+
 static_assert(SGX_MAX_VS_CONST_DWORDS <= SGX_K_TEXSIZE,
               "the driver's constants are past every uniform");
 static_assert(SGX_MAX_FS_CONST_DWORDS <= SGX_K_TEXSIZE,
@@ -230,6 +241,9 @@ struct sgx_pipe_shader {
    /* vertex: st's program writes gl_PointSize, and this variant keeps it as
     * an output (points draws; the others drop it, sgx_vs_for) */
    bool writes_psize, points;
+   /* vertex: compiled for a [0,1] clip depth (rasterizer.clip_halfz), with
+    * z >= 0 as a user clip plane of its own (add_halfz_clip_plane) */
+   bool clip_halfz;
    /* fragment: the same decoding what the samplers in its mask sample as
     * sRGB, and swizzling what each sampler view's swizzle says (formats st
     * stores in another, GL_R16 as RGBA8; 0: none) (sgx_fs_for) */
@@ -257,6 +271,10 @@ struct sgx_pipe_shader {
    uint8_t rt_srgb;
    /* for lines: without its discards (drop_discards) */
    bool no_discard;
+   /* fragment: with the sample coverage emulation's discard (lower_coverage,
+    * SGX_K_COVERAGE): GL_SAMPLE_COVERAGE or GL_SAMPLE_ALPHA_TO_COVERAGE on a
+    * 4x target */
+   bool cov;
    bool reads_tile;
    struct pipe_rt_blend_state rt_blend; /* colormask 0: the epilogue's */
    float rt_blend_color[4];             /* 0 unless a factor reads it */
@@ -277,6 +295,11 @@ struct sgx_pipe_shader {
     * minifier with a mipmap mode: an explicit LOD at most 0.5 magnifies
     * there, as dEQP's GLES2 reference does (lower_es2_mag) */
    uint32_t es2_mag;
+   /* the cube units filtered across their faces in the program (ES 3.0's
+    * seamless cube maps, lower_seamless_cube), and each one's filters
+    * (SGX_SEAM_*) */
+   uint32_t seamless;
+   uint8_t seam_filt[SGX_K_TEXSIZE_UNITS];
    /* of those, the units whose levels the program picks itself
     * (sgx_tex_level_select, npot_levels), and the ones of them that blend
     * two levels (LINEAR_MIPMAP_*) */
@@ -400,12 +423,16 @@ struct sgx_context {
       uint32_t gen;
       const void *vs, *fs;
       uint8_t vtx_fmt[16];
-      bool points;
+      bool points, clip_halfz;
       void *out;
    } vs_memo;
    unsigned rt_index;
    /* one past the highest view bound to the fragment and vertex stages */
    unsigned n_views, n_vs_views;
+   /* GL_SAMPLE_COVERAGE's mask (sgx_set_sample_mask), and whether this draw's
+    * fragment program emulates the coverage (sgx_draw_vbo, lower_coverage) */
+   unsigned sample_mask;
+   bool cov_need;
 
    struct pipe_framebuffer_state framebuffer;
    struct pipe_viewport_state viewport;
@@ -481,7 +508,7 @@ struct sgx_context {
     * sgx_draw_vbo): gl_InstanceID, and the draw's first instance */
    unsigned instance, base_instance;
    bool warned_shader, warned_prim, warned_blend, warned_varyings, warned_cube,
-      warned_frag_depth, warned_stencil;
+      warned_frag_depth;
 
    /* transform feedback (SGX_DEBUG=xfb): the bound buffers */
    struct pipe_stream_output_target *so_targets[PIPE_MAX_SO_BUFFERS];

@@ -39,7 +39,8 @@ own pixel program over the background object, and the render completes
 - **PDS programs 64-byte aligned.** At 16 bytes past a 64-byte boundary, an 8-word-layout
   program stalls the frame after a few tiles (C, the same log).
 - **Control streams**, one per tile. Each entry is two words: an object word (`0x44a8ffff`
-  and similar; the high bits aren't decoded yet), then the object's dword offset. The
+  and similar; b22-23 count the object's ISP words, 3 with ISPC: `0x44e8ffff`, C 2026-12-07;
+  the other high bits aren't decoded yet), then the object's dword offset. The
   stream ends with `0xc0000000`. The ISP walks every entry (C: `ISP_STATUS1` reads the last
   entry it read).
 - **Object blocks**, the stock layout (O, decoded in
@@ -76,6 +77,17 @@ when the device is an SGX530:
 | `sgxws_draw` | a state block and a draw in the VDM stream | transformed vertices in, triangles out: an object block each, appended to the streams of the tiles it touches |
 | `sgxws_clear` | a full-screen object | the background object's colour and depth (already a single 3D register set), or a full-screen object |
 | `sgxws_flush` | TA kick, then 3D | terminate every stream, set the last header's b31/b28, submit one 3D-only job |
+
+**A frame without a color clear** (draws after a flush or a readback, or only a depth or
+stencil clear) starts from the target's pixels. Its clear object samples the target as a
+linear texture, and each tile reads its own pixels before the PBE stores them. A clear after
+draws is two triangles over the target, in draw order. It can't end the frame and go first in
+the next one, because these frames don't store their depth and stencil (C,
+[log](../../log/entries/2026-12-07-1200-sgx530-frames-without-a-clear.md)).
+
+**The scissor is applied on the CPU:** each triangle is clipped to it in window space before
+it's binned. The SGX545's way, pass type 3 objects that write the ISP's visible bits (STATE.md
+"Scissor and partial viewports"), isn't tried on this core yet.
 
 The pixel side doesn't change. The driver already makes, per draw:
 - the fragment program and its PDS programs;
@@ -192,8 +204,8 @@ Known gaps, each a short board test or an observation-only stock capture:
   object.
 - **Longer streams.** Solved (C): several entries per stream, and a link entry pair
   (`0x80000000`, then the byte offset of the next part from the 3D base), also across pages.
-- **The object-word bits.** One triangle a block works with `0x44a8ffff` (bits 20-23 must be
-  0xa, the low 16 don't matter there). Strips and fans in one block, word 6 and `0x46124612`
+- **The object-word bits.** One triangle a block works with `0x44a8ffff` (bits 20-23 are 0xa
+  for ISP words A and B, 0xe with C; the low 16 don't matter there). Strips and fans in one block, word 6 and `0x46124612`
   are open; independent triangles cover lines and points too.
 - **Depth across frames.** ZLS loads and stores (`ISP_ZLSCTL`) for a depth buffer that
   outlives a flush; untested.
