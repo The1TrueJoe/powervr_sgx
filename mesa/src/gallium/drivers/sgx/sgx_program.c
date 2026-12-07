@@ -1818,6 +1818,8 @@ load_k(nir_builder *b, unsigned k)
                            .dest_type = nir_type_float32);
 }
 
+static void emit_coverage_discard(nir_builder *b, nir_def *color);
+
 static bool
 add_coverage_discard(nir_builder *b, nir_intrinsic_instr *in, void *data)
 {
@@ -1846,6 +1848,15 @@ add_coverage_discard(nir_builder *b, nir_intrinsic_instr *in, void *data)
       return false;
    st->done = true;
    b->cursor = nir_before_instr(&in->instr);
+   emit_coverage_discard(b, color);
+   return true;
+}
+
+/* the discard itself, at b's cursor; color is the fragment's final color
+ * (its alpha is alpha to coverage's) */
+static void
+emit_coverage_discard(nir_builder *b, nir_def *color)
+{
    /* the pixel's position: list A iterator 14 is source 0 of the PDS
     * (docs/PDS.md); an ES 2.0 fragment shader has no gl_FragCoord, so the
     * input is the driver's own */
@@ -1898,7 +1909,6 @@ add_coverage_discard(nir_builder *b, nir_intrinsic_instr *in, void *data)
                               nir_flt(b, a, t)));
    nir_discard_if(b, keep);
    b->shader->info.fs.uses_discard = true;
-   return true;
 }
 
 static void
@@ -1906,8 +1916,22 @@ lower_coverage(nir_shader *nir)
 {
    struct coverage_state st = {false};
 
+   /* one store of the color, at the program's end (colour_output): the
+    * discard before it covers every path, and alpha to coverage reads the
+    * final alpha.  (A program with its I/O already lowered is one of st's
+    * straight-line builtins: one store.) */
+   if (!nir->info.io_lowered)
+      colour_output(nir);
    NIR_PASS(_, nir, nir_shader_intrinsics_pass, add_coverage_discard,
             nir_metadata_control_flow, &st);
+   /* no color output: the mask alone, at the end */
+   if (!st.done) {
+      nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+      nir_builder b = nir_builder_at(nir_after_impl(impl));
+
+      emit_coverage_discard(&b, nir_imm_float(&b, 1.0f));
+      nir_progress(true, impl, nir_metadata_none);
+   }
 }
 
 /* nir_lower_clip_vs stores CLIP_DIST0 (planes 0-3) only when one of them is

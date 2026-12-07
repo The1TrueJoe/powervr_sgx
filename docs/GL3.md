@@ -712,7 +712,22 @@ takes the colour buffer's size, and a depth buffer's ZLS layout follows the
 render, so a depth buffer of another size would be stored in the wrong
 layout. Not done: multisampled window surfaces (EGL configs), depth/stencil resolves,
 GL_MULTISAMPLE off on a 4x target (the render target's samples are fixed
-per render), sample coverage and alpha to coverage.
+per render).
+
+**Sample coverage and alpha to coverage** (the fragment program, a dither):
+no TA or ISP state word picks samples per fragment (STATE.md "Multisampling
+(4x)"), so `lower_coverage` gives each pixel one of the render's four sample
+bits from its position (a 2x2 lattice) and discards the fragment unless that
+bit is in st's mask, with alpha to coverage keeping the bit when the alpha is
+past the bit's quarter.  The discard sits before the program's one color
+store, at its end, so every path takes it and alpha to coverage reads the
+final alpha.  k bits of mask keep k/4 of the pixels and an inverted mask
+keeps exactly the pixels its complement dropped: dEQP-GLES2 `multisample`,
+4x, 12/16 -> 16/16 (a CE5300 board, 2026-12-02).  It is a dither, not
+sample coverage: a kept pixel keeps its four samples (depth and stencil
+too), and a dropped one shows what is under it.  A draw that needs it
+compiles the variant, st's fixed color programs (FS_CONSTANT / FS_UNIFORM)
+included; a line draw takes no discard and keeps every pixel.
 
 **3D textures** (`SGX_DEBUG=tex3d`: `MAX_3D_TEXTURE_SIZE` 256, TEX.md
 section 14; a CE5300 board, 2026-11-20):
