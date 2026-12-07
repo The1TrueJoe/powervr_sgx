@@ -66,3 +66,13 @@ Such a draw now goes twice (`sgx_draw_vbo_impl`, `ctx->xfb_pass`):
 
 A later plane or MRT pass does only the second. Draws that don't capture,
 and captures without flat-only inputs, are unchanged.
+
+That left `triangle_fan flat_first` and `triangle_strip flat_first`: the replay
+took its flat color from each captured triangle's first vertex, and the
+capture's order (`expanded_vertex`) put GL's provoking vertex second. The
+spec leaves the order open. Each expanded primitive is now captured turned
+so that `provoking_corner` lands where a list's convention finds it: first
+with `flatshade_first`, last otherwise. The turn keeps the winding. It moves
+a fan's and an odd strip triangle's vertices under first-vertex, and a
+polygon's under last-vertex (piglit's polygon `flat_last`, a warning with
+the two passes alone, passes).
