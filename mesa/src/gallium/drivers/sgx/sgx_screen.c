@@ -209,14 +209,14 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
        * (dEQP's nested struct arrays of mat4 fit in a fragment program, and
        * failed at a limit of 24 vec4).  The constants that don't fit are
        * loaded from a block in memory (ld.a.d, sgxws_const_mem), so the
-       * limit is SGX_MAX_FS_UNIFORMS (224, ES 3.0's) for a fragment program,
+       * limit is SGX_MAX_FS_UNIFORMS (256, GL 3.0's) for a fragment program,
        * and SGX_MAX_VS_UNIFORMS (384) for a vertex program: Direct3D 9's
        * vs_2_0 has 256 float constants, which games ported through a
        * D3D9-to-GL layer declare as one vec4 array (mesa/tests/sgx_vconst),
        * and librw's skinning takes 64 mat4 and its lights on top.  A vertex
        * program gets the 9 vec4 st keeps for lowered clip planes and point
        * size on top, a fragment one the 1 its alpha test keeps (mesa/tests/
-       * sgx_es3uniforms reads the 224th through an index from an attribute) */
+       * sgx_es3uniforms reads the 256th through an index from an attribute) */
       caps->max_const_buffer0_size =
          s == MESA_SHADER_VERTEX ? SGX_MAX_VS_CONST_DWORDS * sizeof(float)
                                  : SGX_MAX_FS_CONST_DWORDS * sizeof(float);
