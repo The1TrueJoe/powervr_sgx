@@ -816,6 +816,12 @@ section 14; a CE5300 board, 2026-11-20):
   (both targets, all 8 modes, visible and hidden, a quad and a glClear)
   (log 2026-11-26 "Conditional render").
 
+**GL_EXT_debug_marker** (the Mesa core's, not the driver's): Mesa 26.2.5
+has no entry point or extension bit for it, and
+`0011-mesa-ext-debug-marker.patch` adds the three calls as no-ops.
+dEQP-GLES2 `debug_marker`: 3 not supported -> 3 pass (a CE5300 board,
+2026-12-02).
+
 **Buffer textures** (`SGX_DEBUG=tbo`, with `glsl130`; a CE5300 board,
 SGX545 rev 1014, 2026-11-26, `docs/log/entries/2026-11-26-0500-buffer-textures.md`):
 
