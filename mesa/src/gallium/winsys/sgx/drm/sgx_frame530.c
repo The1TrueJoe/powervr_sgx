@@ -54,6 +54,14 @@
  * driver's triangles: without it on every object, the clear's included, a
  * tile where objects split 4x4 blocks stalls the 3D (2026-12-04). */
 #define HT_OBJ_CTL 0x20038000u
+/* the PDSTASK a pixel size takes: the size in fours times PDSTASK at most
+ * 256.  Programs over that reset the GPU from about 290 (36 x 8; 20 x 16
+ * now and then); PDSTASK over 16 always does (2026-12-07) */
+static uint32_t
+ht_obj_ctl(unsigned psize)
+{
+   return (HT_OBJ_CTL & ~(0x1fu << 25)) | MIN2(16u, 256u / align(psize, 4)) << 25 | psize;
+}
 /* ISP word A: depth always, no depth write, ISPB follows; B: RGBA written */
 #define HT_ISPA_DEFAULT 0x01d00200u
 #define HT_ISPB_DEFAULT 0x000000f0u
@@ -418,7 +426,8 @@ tex_eq(const struct sgxws_ht_tex *a, const struct sgxws_ht_tex *b)
    return a->va == b->va && a->w == b->w && a->h == b->h &&
           a->t1_format == b->t1_format && a->twiddled == b->twiddled &&
           a->linear == b->linear && a->min_linear == b->min_linear &&
-          a->wrap_s == b->wrap_s && a->wrap_t == b->wrap_t;
+          a->wrap_s == b->wrap_s && a->wrap_t == b->wrap_t && a->cube == b->cube &&
+          a->mips == b->mips && a->mip_linear == b->mip_linear;
 }
 
 int
@@ -719,17 +728,22 @@ object_sets(uint32_t *o, const uint32_t pds[3], unsigned n, const float *sets,
 }
 
 /* A texture's DOUTT words, the SGX535 form (no T3):
- * - T0 (tex.xml WORD0): no mipmaps, the wrap of S and T, the filters;
- * - T1: twiddled, the log2 sizes; or linear (type 3), the size less 1 at 12
+ * - T0 (tex.xml WORD0): mipmaps or not, the wrap of S and T, the filters;
+ *   b21-26 the LOD bias in eighths of a level, 32 for none (the SGX545's
+ *   0x3f; 0 read level 0 to LOD 4 and mixed up the min and mag filters,
+ *   2026-12-07);
+ * - T1: twiddled, the log2 sizes, type 2 for a cube map (its faces one
+ *   after the other from T2); or linear (type 3), the size less 1 at 12
  *   bits a field, rows of the width rounded up to 8 (2026-12-04);
  * - T2: the address. */
-static void
-tex_words(const struct sgxws_ht_tex *x, uint32_t t[3])
+void
+sgxws_ht_tex_words(const struct sgxws_ht_tex *x, uint32_t t[3])
 {
-   t[0] = 0x001e0000 | (uint32_t)x->wrap_s << 6 | (uint32_t)x->wrap_t << 3 |
-          (x->min_linear ? 0x400 : 0) | (x->linear ? 0x1000 : 0);
-   t[1] = x->twiddled ? (uint32_t)(x->t1_format & 0x1f) << 24 | util_logbase2(x->w) << 16 |
-                           util_logbase2(x->h)
+   t[0] = 32u << 21 | 0x001a0000 | (x->mips ? 0 : 0x40000) | (uint32_t)x->wrap_s << 6 |
+          (uint32_t)x->wrap_t << 3 | (x->mip_linear ? 0x200 : 0) | (x->min_linear ? 0x400 : 0) |
+          (x->linear ? 0x1000 : 0);
+   t[1] = x->twiddled ? (x->cube ? 2u << 29 : 0) | (uint32_t)(x->t1_format & 0x1f) << 24 |
+                           util_logbase2(x->w) << 16 | util_logbase2(x->h)
                       : 3u << 29 | (uint32_t)(x->t1_format & 0x1f) << 24 | (x->w - 1) << 12 |
                            (x->h - 1);
    t[2] = x->va;
@@ -833,7 +847,9 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    /* the programs: a nop secondary task, a primary task for each flat colour
     * (the clear's first) running `limm o0, #colour [skipinv end]`, and one
     * for triangles whose vertices differ: the iterator's packed colour
-    * (DOUTI), and `or o0, pa0, pa0` once it has landed (DOUTU b19) */
+    * (DOUTI), and `or o0, pa0, pa0` once it has landed (DOUTU b19).  Flat
+    * colors past HT_MAX_COLOURS take the iterated one too, the same color at
+    * each vertex (2026-12-07) */
    memset(sec, 0, sizeof(sec));
    sec[0] = doutu(c, h->nop_use, 0);
    sec[1] = 0x00000004;
@@ -848,7 +864,11 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
 
       if (i && (h->tris[i - 1].tex >= 0 || h->tris[i - 1].prog >= 0))
          continue;
-      if (v && (v[1] != argb || v[2] != argb)) {
+      while (k < n_colours && argbs[k] != argb)
+         k++;
+      if (k < n_colours && !(v && (v[1] != argb || v[2] != argb)))
+         continue;
+      if (v && (v[1] != argb || v[2] != argb || n_colours == HT_MAX_COLOURS)) {
          if (iter_prim)
             continue;
          memset(prim, 0, sizeof(prim));
@@ -863,16 +883,6 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          prim_va = pds_put(c, prim, 3, 3, &prim_rows);
          iter_prim = pds_state(c, prim_va, prim_rows);
          continue;
-      }
-      while (k < n_colours && argbs[k] != argb)
-         k++;
-      if (k < n_colours)
-         continue;
-      if (n_colours == HT_MAX_COLOURS) {
-         mesa_logw("sgx: over %u colours in a frame: not rendered on this core yet",
-                   HT_MAX_COLOURS);
-         free(cnt), free(at);
-         return -ENOTSUP;
       }
       code[0] = argb & 0x1fffff;
       code[1] = 0xfca40001 | (argb >> 21 & 0x1f) << 4 | (argb >> 26) << 12;
@@ -926,7 +936,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       prim[0] = doutu(c, h->iter_use, 0) | 1u << 20;
       prim[1] = 0x00000004;
       prim[3] = 0x0c00f900;
-      tex_words(x, tw);
+      sgxws_ht_tex_words(x, tw);
       prim[4] = tw[0], prim[5] = tw[1], prim[6] = tw[2];
       prim[12] = 0x07000345; /* DOUTU ds0[0], ds0[1], ds1[0] */
       prim[13] = DOUTI_DS1;
@@ -973,7 +983,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       prim[0] = doutu(c, p->code, 0) | (iterates ? 1u << 19 : 0) | (p->n_tex ? 1u << 20 : 0);
       prim[1] = 0x00000004;
       for (unsigned i = 0; i < p->n_tex; i++)
-         tex_words(&p->tex[i], prim + 4 * (tex_row + i));
+         sgxws_ht_tex_words(&p->tex[i], prim + 4 * (tex_row + i));
       prim[4 * rows + n++] = DOUTU_DS0;
       for (unsigned i = 0; i < p->n_iters; i++) {
          prim[4 * rows + n++] = DOUTI_DS1 | i << 13; /* src2 row i */
@@ -1057,7 +1067,14 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    for (unsigned i = 0; i < h->n_tris; i++) {
       const struct ht_tri *tri = &h->tris[i];
       bool iter = tri->argb[1] != tri->argb[0] || tri->argb[2] != tri->argb[0];
-      uint32_t pds[3] = {clear_pds[0], HT_OBJ_CTL | (iter ? 2 : 1), iter_prim};
+      unsigned k = 0;
+
+      if (!iter && tri->prog < 0 && tri->tex < 0) {
+         while (k < n_colours && argbs[k] != tri->argb[0])
+            k++;
+         iter = k == n_colours;
+      }
+      uint32_t pds[3] = {clear_pds[0], HT_OBJ_CTL | (iter ? 2 : 1), iter ? iter_prim : prims[k]};
 
       /* (the test hook's program: its registers, r0 up, come from the
        * object's pixel size on the SGX530, in fours; the DOUTU word's count
@@ -1065,7 +1082,6 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       if (!iter && getenv("SGX_HT_HWT"))
          pds[1] = (pds[1] & ~0x7fu) |
                   (getenv("SGX_HT_HWT_TEMPS") ? atoi(getenv("SGX_HT_HWT_TEMPS")) : 16);
-      unsigned k = 0;
 
       if (tri->prog >= 0) {
          const struct sgxws_ht_prog *p = &h->progs[tri->prog];
@@ -1078,9 +1094,8 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          if (tri->n_sa)
             pds[0] = last_sec;
          /* b18-21: the secondary attributes, sa0 on, in 32s (1 the stock
-          * triangles'; 2026-12-07) */
-         pds[1] = HT_OBJ_CTL | MAX2(DIV_ROUND_UP(p->sa_base + tri->n_sa, 32), 1) << 18 |
-                  p->psize;
+          * triangles'; 2026-12-07); 1 doesn't reach sa31 (2026-12-07) */
+         pds[1] = ht_obj_ctl(p->psize) | ((p->sa_base + tri->n_sa) / 32 + 1) << 18;
          pds[2] = prog_prims[tri->prog];
          object_sets(w + tri->obj / 4, pds, 2 * p->n_sets, h->set_data + tri->sets,
                      &tri->isp, tri->v, tri->z);
@@ -1094,11 +1109,6 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          continue;
       }
 
-      if (!iter) {
-         while (argbs[k] != tri->argb[0])
-            k++;
-         pds[2] = prims[k];
-      }
       object(w + tri->obj / 4, pds, tri->argb, &tri->isp, tri->v, tri->z);
    }
    /* the streams */
