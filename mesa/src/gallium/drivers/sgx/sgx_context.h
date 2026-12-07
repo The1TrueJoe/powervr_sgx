@@ -177,6 +177,9 @@ struct sgx_pipe_shader {
     * under native integers, otherwise a float */
    unsigned vertex_id_slot;
    bool vertex_id_int;
+   /* vertex: the attribute slots only flat outputs read, which the draw
+    * takes from each primitive's provoking vertex (flat_only_inputs) */
+   uint32_t flat_inputs;
    /* vertex: transform feedback's slot input (attribute slot + 1, 0: no
     * capture), which the draw fills with each captured vertex's number,
     * and the capture's dwords per vertex per buffer */

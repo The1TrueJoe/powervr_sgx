@@ -2267,6 +2267,90 @@ xfb_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    return repeat ? 0 : out;
 }
 
+/* The corner of an expanded primitive (expanded_vertex's order) that is
+ * GL's provoking vertex: the last, as listed, for every primitive (a strip's
+ * odd triangle t+1, t, t+2 ends on t+2, a line loop's closing line on 0);
+ * a polygon's first; the first with flatshade_first (a fan's t+1, a
+ * strip's odd triangle t) */
+static unsigned
+provoking_corner(enum mesa_prim mode, unsigned per, unsigned prim, bool first)
+{
+   if (mode == MESA_PRIM_POLYGON)
+      return 0;
+   if (!first)
+      return per - 1;
+   if (mode == MESA_PRIM_TRIANGLE_FAN ||
+       (mode == MESA_PRIM_TRIANGLE_STRIP && (prim & 1)))
+      return 1;
+   return 0;
+}
+
+/* A draw whose vertex program has flat outputs read from inputs nothing
+ * else reads (sgx_pipe_shader.flat_inputs): the PDS iterates only the
+ * colour source flat, so the draw is a list of its primitives' vertices,
+ * each gathered on its own, those inputs from its primitive's provoking
+ * vertex.  Every vertex of a primitive then computes the same flat outputs
+ * and the plane through them is that value.  Lines and triangles. */
+static void
+flat_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
+          const struct pipe_draw_start_count_bias *draw, const void *indices,
+          const struct fetch *f, unsigned n_fetch, unsigned vertex_dwords,
+          struct sgxws_draw *d, uint32_t flat_inputs)
+{
+   enum mesa_prim mode = info->mode;
+   unsigned count = draw->count, per, out;
+   bool list = mode == MESA_PRIM_LINES || mode == MESA_PRIM_TRIANGLES;
+   bool first = ctx->rasterizer && ctx->rasterizer->base.flatshade_first;
+
+   if (!u_trim_pipe_prim(mode, &count))
+      return;
+   out = list ? count : expanded_count(mode, count);
+   if (u_reduced_prim(mode) == MESA_PRIM_LINES) {
+      d->prim = SGXWS_LINES;
+      per = 2;
+   } else {
+      d->prim = SGXWS_TRIANGLES;
+      per = 3;
+   }
+
+   const unsigned piece = 3072; /* whole lines and triangles */
+   for (unsigned p0 = 0; p0 < out; p0 += piece) {
+      unsigned np = MIN2(piece, out - p0);
+      uint32_t *v = staging(ctx, (size_t)np * vertex_dwords);
+
+      if (!v)
+         return;
+      for (unsigned i = p0; i < p0 + np; i++) {
+         unsigned prim = i / per,
+                  pv = prim * per + provoking_corner(mode, per, prim, first);
+         unsigned k = list ? i : expanded_vertex(mode, i, out),
+                  kp = list ? pv : expanded_vertex(mode, pv, out);
+         uint32_t index = info->index_size
+                             ? get_index(info, indices, draw->start + k) +
+                                  draw->index_bias
+                             : draw->start + k;
+         uint32_t pindex = info->index_size
+                              ? get_index(info, indices, draw->start + kp) +
+                                   draw->index_bias
+                              : draw->start + kp;
+         uint32_t *dst = v + (size_t)(i - p0) * vertex_dwords;
+
+         for (unsigned e = 0; e < n_fetch; e++) {
+            fetch_vertex(&f[e], flat_inputs >> e & 1 ? pindex : index, dst);
+            dst += f[e].dwords;
+         }
+      }
+      d->verts = v;
+      d->count = np;
+      d->indices = NULL;
+      d->n_indices = 0;
+      SGX_DBG(DRAW, "flat draw %s: vertices %u-%u of %u, inputs %#x provoking\n",
+              u_prim_name(mode), p0, p0 + np - 1, out, flat_inputs);
+      if (sgxws_draw(ctx->hw, d))
+         fprintf(stderr, "sgx: draw of %u vertices dropped\n", np);
+   }
+}
+
 /* a draw that records nothing, and why (SGX_DEBUG=draw) */
 #define SKIP(why)                                                              \
    do {                                                                        \
@@ -2802,7 +2886,11 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
    }
    if (ctx->occlusion && !ctx->queries_off)
       sgx_query_drawn(ctx, query_va != 0);
-   if (num_draws > 1 && prim != SGXWS_POINTS &&
+   /* flat outputs from inputs of their own (flat_draw); not with a capture */
+   uint32_t flat_inputs = compiled && !xfb && prim != SGXWS_POINTS
+                             ? cvs->flat_inputs
+                             : 0;
+   if (num_draws > 1 && prim != SGXWS_POINTS && !flat_inputs &&
        !(sgx_drv_debug & SGX_DEBUG_NO_MERGE) &&
        merged_draw(ctx, info, draws, num_draws, indices, f, n_fetch,
                    vertex_dwords, &d))
@@ -2848,6 +2936,11 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
                                                                       : 3);
             xfb_captured = true;
          }
+         continue;
+      }
+      if (flat_inputs) {
+         flat_draw(ctx, info, &draws[n], indices, f, n_fetch, vertex_dwords,
+                   &d, flat_inputs);
          continue;
       }
       /* A points draw through a 16-bit index list: the VDM's index list

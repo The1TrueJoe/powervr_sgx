@@ -761,6 +761,140 @@ lower_instance_id(nir_builder *b, nir_intrinsic_instr *in, void *data)
    return true;
 }
 
+/* The vertex inputs (bit: attribute slot) only the flat outputs read.  The
+ * PDS iterates a texcoord set flat in name only (DOUTI b25-26 does nothing
+ * there, docs/GL3.md "Flat varyings"), so the draw gives each primitive's
+ * vertices its provoking vertex's values of these inputs (sgx_draw.c
+ * flat_draw), and every vertex then computes that vertex's flat outputs.
+ * 0 when no flat output reads an input, or one shares an input with
+ * another output or the position (that needs a variant per GL3.md, not
+ * done).  Conservative: a value takes every input it is computed from, a
+ * local variable every value stored in it, and any if's condition counts
+ * for everything after it. */
+struct src_dep {
+   const uint32_t *dep;
+   uint32_t m;
+};
+
+static bool
+src_dep_or(nir_src *src, void *data)
+{
+   struct src_dep *sd = data;
+
+   sd->m |= sd->dep[src->ssa->index];
+   return true;
+}
+
+static uint32_t
+flat_only_inputs(nir_shader *nir)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   bool any = false;
+
+   nir_foreach_shader_out_variable (var, nir)
+      any |= var->data.location >= VARYING_SLOT_VAR0 &&
+             var->data.interpolation == INTERP_MODE_FLAT;
+   if (!any || !impl)
+      return 0;
+   nir_index_ssa_defs(impl);
+
+   void *mem = ralloc_context(NULL);
+   uint32_t *dep = rzalloc_array(mem, uint32_t, impl->ssa_alloc);
+   struct hash_table *local = _mesa_pointer_hash_table_create(mem);
+   uint32_t cf = 0, flat = 0, smooth = 0;
+   bool progress = true, bail = false;
+
+   for (unsigned pass = 0; progress && !bail && pass < 16; pass++) {
+      progress = false;
+      nir_foreach_block (block, impl) {
+         nir_if *nif = nir_block_get_following_if(block);
+
+         nir_foreach_instr (instr, block) {
+            uint32_t m = instr->type == nir_instr_type_phi ? cf : 0;
+
+            if (instr->type == nir_instr_type_intrinsic) {
+               nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+
+               if (in->intrinsic == nir_intrinsic_copy_deref) {
+                  bail = true;
+                  break;
+               }
+               if (in->intrinsic == nir_intrinsic_load_deref ||
+                   in->intrinsic == nir_intrinsic_store_deref) {
+                  nir_deref_instr *d = nir_src_as_deref(in->src[0]);
+                  nir_variable *var = nir_deref_instr_get_variable(d);
+
+                  if (!var) {
+                     bail = true;
+                     break;
+                  }
+                  /* (an array index's inputs: the deref's own sources) */
+                  m |= dep[d->def.index];
+                  if (in->intrinsic == nir_intrinsic_load_deref) {
+                     if (var->data.mode == nir_var_shader_in) {
+                        unsigned n = glsl_count_attribute_slots(var->type, true);
+
+                        m |= BITFIELD_RANGE(var->data.driver_location, n);
+                     } else if (var->data.mode != nir_var_uniform &&
+                                var->data.mode != nir_var_mem_ubo) {
+                        struct hash_entry *e = _mesa_hash_table_search(local, var);
+
+                        m |= e ? (uint32_t)(uintptr_t)e->data : 0;
+                     }
+                  } else {
+                     m |= dep[in->src[1].ssa->index] | cf;
+                     if (var->data.mode == nir_var_shader_out) {
+                        if (var->data.location >= VARYING_SLOT_VAR0 &&
+                            var->data.interpolation == INTERP_MODE_FLAT)
+                           flat |= m;
+                        else
+                           smooth |= m;
+                     } else {
+                        struct hash_entry *e = _mesa_hash_table_search(local, var);
+                        uint32_t old = e ? (uint32_t)(uintptr_t)e->data : 0;
+
+                        if ((old | m) != old) {
+                           _mesa_hash_table_insert(local, var,
+                                                   (void *)(uintptr_t)(old | m));
+                           progress = true;
+                        }
+                     }
+                     continue;
+                  }
+               } else {
+                  for (unsigned i = 0; i < nir_intrinsic_infos[in->intrinsic].num_srcs; i++)
+                     m |= dep[in->src[i].ssa->index];
+               }
+            } else if (instr->type == nir_instr_type_phi) {
+               nir_foreach_phi_src (ps, nir_instr_as_phi(instr))
+                  m |= dep[ps->src.ssa->index];
+            } else {
+               struct src_dep sd = {dep, 0};
+
+               nir_foreach_src(instr, src_dep_or, &sd);
+               m |= sd.m;
+            }
+            nir_def *def = nir_instr_def(instr);
+
+            if (def && (dep[def->index] | m) != dep[def->index]) {
+               dep[def->index] |= m;
+               progress = true;
+            }
+         }
+         if (bail)
+            break;
+         if (nif && (cf | dep[nif->condition.ssa->index]) != cf) {
+            cf |= dep[nif->condition.ssa->index];
+            progress = true;
+         }
+      }
+   }
+   ralloc_free(mem);
+   if (bail || progress || (flat & smooth))
+      return 0;
+   return flat;
+}
+
 /* gl_VertexID of a vertex program (docs/GL3.md, "Crossing the
  * driver/compiler line"): not the PDS's in0, as the draw rebases or expands
  * the indices it gathers, but an extra vertex input the draw fills with the
@@ -3008,6 +3142,8 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       so->vertex_id_int = vid.ints;
    }
    NIR_PASS(_, nir, nir_opt_dce);
+   if (vertex)
+      so->flat_inputs = flat_only_inputs(nir);
    remap_legacy_varyings(nir);
    /* (names the variables the way the list does) */
    assign_varyings(nir, &vary, false);
