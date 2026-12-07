@@ -84,6 +84,10 @@ the Morton interleave of x and y with **y in the lowest bit**
 
     i = morton_y_first(x mod t, y mod t) + t*t * ((y / t) * (w / t) + x / t)
 
+The SGX530 orders the tiles of each `min(w, h)` square in Morton order too, so the square
+is one Morton order (**hardware, open driver**: a 64×64 cube map on an OMAP3630 board,
+[log](log/entries/2026-12-07-1600-sgx530-cube-maps.md)).
+
 | capture | bit map read off the capture (index bit = coordinate bit) |
 |---|---|
 | p8x32 | y0 x0 y1 x1 y2 x2 \| y3 y4 |

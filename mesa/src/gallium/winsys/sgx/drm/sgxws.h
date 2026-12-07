@@ -544,15 +544,17 @@ int sgxws_ht_tri(struct sgxws_ctx *c, const float xyz[3][3], const float rgba[3]
 int sgxws_ht_clear_tris(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour,
                         bool write_depth, int stencil);
 /* a texture a host-tiled triangle samples (level 0): its address, size, the
- * T1 format (sgx_tex_format), twiddled or linear rows, the magnification and
- * minification filters, and the wrap of S and T (T0's: 0 repeat, 1 mirrored,
- * 2 clamped) */
+ * T1 format (sgx_tex_format), twiddled or linear rows or a cube map's six
+ * twiddled faces, the magnification and minification filters, and the wrap
+ * of S and T (T0's: 0 repeat, 1 mirrored, 2 clamped) */
 struct sgxws_ht_tex {
    uint32_t va, w, h;
    uint8_t t1_format;
-   bool twiddled, linear, min_linear;
+   bool twiddled, linear, min_linear, cube;
    uint8_t wrap_s, wrap_t;
 };
+/* its three texture words (T0, T1, T2): a DOUTT's, or an smp's in SA */
+void sgxws_ht_tex_words(const struct sgxws_ht_tex *x, uint32_t t[3]);
 /* the same, its pixels the texture sampled at (u, v) per vertex, times the
  * colour per vertex (blended) when rgba isn't NULL */
 int sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyz[3][3], const float uv[3][2],
