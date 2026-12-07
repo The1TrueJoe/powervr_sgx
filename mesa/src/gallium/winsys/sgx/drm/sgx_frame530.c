@@ -843,8 +843,8 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
     * (the clear's first) running `limm o0, #colour [skipinv end]`, and one
     * for triangles whose vertices differ: the iterator's packed colour
     * (DOUTI), and `or o0, pa0, pa0` once it has landed (DOUTU b19).  Flat
-    * colours past HT_MAX_COLOURS take the iterated one too, the same colour
-    * at each vertex (2026-12-07) */
+    * colors past HT_MAX_COLOURS take the iterated one too, the same color at
+    * each vertex (2026-12-07) */
    memset(sec, 0, sizeof(sec));
    sec[0] = doutu(c, h->nop_use, 0);
    sec[1] = 0x00000004;
