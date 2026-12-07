@@ -1156,7 +1156,7 @@ sgx_blit_cpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
    int ow = dx1 - dx0;
    float *row = malloc(sizeof(float) * 4 * ow);
 
-   /* a destination pixel's centre at fraction t of its box is the source's
+   /* a destination pixel's center at fraction t of its box is the source's
     * sb->x + t * sb->width (a negative size flips) */
    for (int y = dy0; y < dy1 && row; y++) {
       float py = sb->y + (y + 0.5f - db->y) / db->height * sb->height;
