@@ -2138,6 +2138,24 @@ sgx_draw_fini(struct sgx_context *ctx)
    ctx->vcache = NULL;
 }
 
+/* The corner of an expanded primitive (expanded_vertex's order) that is
+ * GL's provoking vertex: the last, as listed, for every primitive (a strip's
+ * odd triangle t+1, t, t+2 ends on t+2, a line loop's closing line on 0);
+ * a polygon's first; the first with flatshade_first (a fan's t+1, a
+ * strip's odd triangle t) */
+static unsigned
+provoking_corner(enum mesa_prim mode, unsigned per, unsigned prim, bool first)
+{
+   if (mode == MESA_PRIM_POLYGON)
+      return 0;
+   if (!first)
+      return per - 1;
+   if (mode == MESA_PRIM_TRIANGLE_FAN ||
+       (mode == MESA_PRIM_TRIANGLE_STRIP && (prim & 1)))
+      return 1;
+   return 0;
+}
+
 /* a repeat's stores: as much room as the largest buffer, made once (a
  * larger buffer later repeats fewer primitives) */
 static bool
@@ -2178,6 +2196,7 @@ xfb_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    unsigned count = draw->count, per, full, out;
    bool list = mode == MESA_PRIM_POINTS || mode == MESA_PRIM_LINES ||
                mode == MESA_PRIM_TRIANGLES;
+   bool first = ctx->rasterizer && ctx->rasterizer->base.flatshade_first;
 
    if (!u_trim_pipe_prim(mode, &count))
       return 0;
@@ -2237,7 +2256,18 @@ xfb_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
       if (!v)
          return p0;
       for (unsigned i = p0; i < p0 + np; i++) {
-         unsigned k = list ? i : expanded_vertex(mode, i, full);
+         unsigned k = i;
+         /* a primitive turned so that flat_draw's provoking corner is where
+          * a replay as a list finds it (first or last), winding kept */
+         if (!list) {
+            unsigned prim = i / per, c = i % per,
+                     pc = provoking_corner(mode, per, prim, first);
+
+            k = expanded_vertex(mode,
+                                prim * per +
+                                   (c + pc + 1 + (first ? per - 1 : 0)) % per,
+                                full);
+         }
          uint32_t index = info->index_size
                              ? get_index(info, indices, draw->start + k) +
                                   draw->index_bias
@@ -2273,24 +2303,6 @@ xfb_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
          fprintf(stderr, "sgx: capture of %u vertices dropped\n", np);
    }
    return repeat ? 0 : out;
-}
-
-/* The corner of an expanded primitive (expanded_vertex's order) that is
- * GL's provoking vertex: the last, as listed, for every primitive (a strip's
- * odd triangle t+1, t, t+2 ends on t+2, a line loop's closing line on 0);
- * a polygon's first; the first with flatshade_first (a fan's t+1, a
- * strip's odd triangle t) */
-static unsigned
-provoking_corner(enum mesa_prim mode, unsigned per, unsigned prim, bool first)
-{
-   if (mode == MESA_PRIM_POLYGON)
-      return 0;
-   if (!first)
-      return per - 1;
-   if (mode == MESA_PRIM_TRIANGLE_FAN ||
-       (mode == MESA_PRIM_TRIANGLE_STRIP && (prim & 1)))
-      return 1;
-   return 0;
 }
 
 /* A draw whose vertex program has flat outputs read from inputs nothing
