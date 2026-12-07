@@ -198,6 +198,13 @@ struct sgx_varying {
    /* flat in the fragment layout: the draw gives the vertex program the
     * provoking vertex's inputs (sgx_draw.c flat_draw) */
    bool flat;
+   /* the fragment layout reads this integer varying's bits into a highp
+    * unsigned output (a float bitcast): keep all 32 bits of the value, do
+    * not narrow to the declared lowp/mediump number.  Also set for a vector
+    * carrier, which has no two rows of its own. */
+   bool bits;
+   /* the varying slot, for the compiler to look bits up from the layout */
+   unsigned location;
 };
 
 /* noperspective: the vertex shader writes v * w (gl_Position.w) and w
@@ -397,12 +404,31 @@ bool sgx_split_integer_varying(const struct nir_variable *var);
 bool sgx_split_integer_varying_ex(const struct nir_variable *var,
                                   bool allow_packed);
 
+/* A flat integer varying read straight into a *highp* unsigned output carries
+ * a bit pattern (st lowers floatBitsToUint and dEQP compares the raw bits);
+ * a mediump output wants the integer value and its declared precision. */
+bool sgx_bitcast_carrier(const struct nir_shader *nir,
+                         const struct nir_variable *var);
+/* the layout's bit-carriers, looked up by the varying slot in the VS */
+bool sgx_varying_bits(const struct sgx_varyings *vary, unsigned loc);
+
 void sgx_assign_varyings(struct nir_shader *nir, bool vertex,
                          struct sgx_varyings *out);
 
 /* A lowp/mediump integer varying is carried in one exact F32 dword; the
  * backend converts at the output / iterated input (sgn = signed int). */
 bool sgx_int_as_float(const struct nir_shader *nir, unsigned loc, bool *sgn);
+/* as above, and also reports whether the VS computed the value with integer
+ * ALU (a mediump result can then overflow 16 bits and needs narrowing) */
+bool sgx_int_as_float_ex(const struct nir_shader *nir, unsigned loc,
+                         bool *sgn, bool *narrow);
+
+/* In the vertex shader, before the layout, zero a NaN bit pattern in a
+ * scalar int output whose value came from a float: the one-dword path this
+ * replaced did the same through i2f/f2i, and dEQP's builtin vertex precision
+ * cases depend on it.  The check follows the stored value's float origin,
+ * not the fragment consumer. */
+bool sgx_nir_sanitize_nan_varyings(struct nir_shader *nir);
 
 /* Varyings whose sets go past the ten (or past a set's four components):
  * re-placed in their order, sharing sets

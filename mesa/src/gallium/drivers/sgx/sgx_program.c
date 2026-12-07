@@ -1478,6 +1478,9 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
       v->set = set;
       v->comp = frac;
       v->comps = comps;
+      v->location = var->data.location;
+      v->bits = glsl_base_type_is_integer(glsl_get_base_type(t)) &&
+                sgx_bitcast_carrier(nir, var);
       v->precision = var->data.precision;
       v->noperspective =
          var->data.interpolation == INTERP_MODE_NOPERSPECTIVE;
@@ -4391,6 +4394,68 @@ lower_es2_mag(nir_builder *b, nir_tex_instr *tex, void *data)
    return true;
 }
 
+/* A flat mediump integer written straight into an unsigned output is
+ * carrying a bit pattern, not a number: dEQP's float precision cases pass a
+ * flat mediump float through floatBitsToUint() and st lowers that to a flat
+ * mediump int varying.  The one-exact-F32-dword path converts the bits as a
+ * number, so mark only these variables highp: they keep the two exact 16-bit
+ * rows.  Ordinary flat mediump integers keep the cheaper F32 path.
+ *
+ * Only the scalar form is safe to split.  A vector's second row is iterated
+ * from the neighbouring vertices (the hardware flattens only the colour
+ * source), so its high 16 bits are another vertex's: dEQP's
+ * builtin_functions.precision.{cos,exp,exp2}.*_vertex cases then assembled a
+ * float out of two different values and got NaN.  Vectors keep the one-dword
+ * path they had before, scalars keep the exact two rows. */
+static bool
+mark_bitcast_varyings(nir_shader *nir)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   bool progress = false;
+
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr (instr, block) {
+         nir_intrinsic_instr *st;
+         nir_intrinsic_instr *ld;
+         nir_deref_instr *deref;
+         nir_variable *out, *var;
+         nir_def *v;
+
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         st = nir_instr_as_intrinsic(instr);
+         if (st->intrinsic != nir_intrinsic_store_deref)
+            continue;
+         deref = nir_src_as_deref(st->src[0]);
+         if (!deref)
+            continue;
+         out = nir_deref_instr_get_variable(deref);
+         if (!out || glsl_get_base_type(glsl_without_array(out->type)) !=
+                        GLSL_TYPE_UINT ||
+             glsl_get_vector_elements(glsl_without_array(out->type)) != 1 ||
+             out->data.precision != GLSL_PRECISION_HIGH)
+            continue;
+         v = st->src[1].ssa;
+         if (nir_def_instr_type(v) != nir_instr_type_intrinsic)
+            continue;
+         ld = nir_instr_as_intrinsic(nir_def_instr(v));
+         if (ld->intrinsic != nir_intrinsic_load_deref)
+            continue;
+         deref = nir_src_as_deref(ld->src[0]);
+         var = deref ? nir_deref_instr_get_variable(deref) : NULL;
+         if (!var || var->data.mode != nir_var_shader_in ||
+             var->data.interpolation != INTERP_MODE_FLAT ||
+             glsl_get_base_type(glsl_without_array(var->type)) != GLSL_TYPE_INT ||
+             glsl_get_vector_elements(glsl_without_array(var->type)) != 1 ||
+             var->data.precision == GLSL_PRECISION_HIGH)
+            continue;
+         var->data.precision = GLSL_PRECISION_HIGH;
+         progress = true;
+      }
+   }
+   return progress;
+}
+
 static bool
 compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                nir_shader *orig, const struct sgx_varyings *fs_vary,
@@ -4640,6 +4705,12 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (vertex)
       so->flat_inputs = flat_only_inputs(nir, fs_vary);
    remap_legacy_varyings(nir, fs_vary);
+   /* A flat int carrying float bits must keep both exact rows before the
+    * layout picks one F32 dword for ordinary mediump integers */
+   if (!vertex) {
+      if (mark_bitcast_varyings(nir))
+         sgx_nir_sanitize_nan_varyings(nir);
+   }
    /* (names the variables the way the list does) */
    assign_varyings(nir, &vary, false, !screen->core->host_tiled);
    bool sprite = fs_vary && fs_vary->point_size;

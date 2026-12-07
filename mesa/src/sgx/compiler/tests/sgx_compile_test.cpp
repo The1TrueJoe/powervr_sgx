@@ -2144,11 +2144,12 @@ TEST_F(sgx_compile_test, vertex_int_alu)
    EXPECT_TRUE(has(", #31 ")) << disasm();
    /* 0x0ff00000 as a rotated 16-bit immediate */
    EXPECT_TRUE(has("rot=")) << disasm();
-   /* the lowp/mediump varying now travels as one exact F32 dword: its i2f
-    * conversion uses fmad to put the two 16-bit halves back together, while
-    * the integer ALU above stays in the integer units */
+   /* the lowp/mediump varying now travels as one exact F32 dword, and the
+    * product's only defined half is its low one: the i2f conversion narrows
+    * it to that half with a single pck, while the integer ALU above stays in
+    * the integer units */
    EXPECT_TRUE(has("pck.f32.s16")) << disasm();
-   EXPECT_TRUE(has("pck.f32.u16")) << disasm();
+   EXPECT_FALSE(has("pck.f32.u16")) << disasm();
 }
 
 /* bitfield_reverse (GLSL's bitfieldReverse, or nir_opt_algebraic's match of
@@ -2608,9 +2609,125 @@ TEST_F(sgx_compile_test, int_varying_unsplit_is_f32)
    EXPECT_EQ(vv.v[0].rows, 1u);
    ASSERT_TRUE(compile()) << out.log;
    expect_decodes();
-   /* the integer is converted to an exact float on the way out */
+   /* the integer is converted to an exact float on the way out, narrowed to
+    * the low half a mediump value defines (one pck, no halves to rejoin) */
+   EXPECT_TRUE(has("pck.f32.s16")) << disasm();
+   EXPECT_FALSE(has("pck.f32.u16")) << disasm();
+}
+
+/* dEQP's builtin_functions.precision.*_vertex cases leave a float in a flat
+ * mediump int varying (st lowers floatBitsToUint).  A float operation is not
+ * integer ALU, so the value must keep both 16-bit halves in the one exact
+ * F32 dword: narrowing it, or splitting the vector into two rows, changes
+ * the bits the fragment shader reads back. */
+TEST_F(sgx_compile_test, vertex_float_bits_vector_keeps_both_halves)
+{
+   native = true;
+   start(MESA_SHADER_VERTEX);
+   nir_variable *a = var(nir_var_shader_in, glsl_vector_type(GLSL_TYPE_FLOAT, 3), "a",
+                         VERT_ATTRIB_GENERIC0);
+   nir_variable *bv = var(nir_var_shader_in, glsl_vector_type(GLSL_TYPE_FLOAT, 3), "b",
+                          VERT_ATTRIB_GENERIC1);
+   nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(),
+                           "gl_Position", VARYING_SLOT_POS);
+   nir_variable *r = var(nir_var_shader_out, glsl_vector_type(GLSL_TYPE_INT, 3), "r",
+                         VARYING_SLOT_VAR0);
+   r->data.interpolation = INTERP_MODE_FLAT;
+   nir_store_var(&b, pos, nir_imm_vec4(&b, 0, 0, 0, 1), 0xf);
+   nir_store_var(&b, r,
+                 nir_fadd(&b, nir_load_var(&b, a), nir_load_var(&b, bv)),
+                 0x7);
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
    EXPECT_TRUE(has("pck.f32.s16")) << disasm();
    EXPECT_TRUE(has("pck.f32.u16")) << disasm();
+   /* both packs feed the fmad that rebuilds one dword, not two TA rows */
+   EXPECT_FALSE(has("pck.f32.s16 o")) << disasm();
+   EXPECT_FALSE(has("pck.f32.u16 o")) << disasm();
+}
+
+/* c3cd8559's exact two-row carrier preserves the VS's NaN bit patterns that
+ * the one-dword i2f/f2i path used to zero; dEQP's builtin vertex precision
+ * cases then flip QW/P -> F.  The promoted input is guarded on the way in. */
+TEST_F(sgx_compile_test, flat_int_bitcast_carrier_zeroes_nan_bits)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *v = var(nir_var_shader_in, glsl_int_type(), "v",
+                         VARYING_SLOT_VAR0);
+   v->data.interpolation = INTERP_MODE_FLAT;
+   v->data.precision = GLSL_PRECISION_HIGH;
+   nir_variable *o = var(nir_var_shader_out, glsl_uint_type(), "o",
+                         FRAG_RESULT_DATA0);
+   o->data.precision = GLSL_PRECISION_HIGH; /* raw bits: the guard applies */
+   nir_store_var(&b, o, nir_load_var(&b, v), 1);
+
+   EXPECT_TRUE(sgx_nir_sanitize_nan_varyings(b.shader));
+
+   unsigned nsel = 0, nieq = 0, niand = 0;
+   nir_foreach_block (block, nir_shader_get_entrypoint(b.shader)) {
+      nir_foreach_instr (instr, block) {
+         if (instr->type == nir_instr_type_alu) {
+            nir_alu_instr *alu = nir_instr_as_alu(instr);
+            if (alu->op == nir_op_bcsel)
+               nsel++;
+            if (alu->op == nir_op_ieq)
+               nieq++;
+            if (alu->op == nir_op_iand)
+               niand++;
+         }
+      }
+   }
+   EXPECT_EQ(nsel, 1u);
+   EXPECT_EQ(nieq, 1u);
+   EXPECT_GE(niand, 2u);
+
+   /* an unpromoted (mediump) flat int is left alone */
+   start(MESA_SHADER_FRAGMENT);
+   v = var(nir_var_shader_in, glsl_int_type(), "v", VARYING_SLOT_VAR0);
+   v->data.interpolation = INTERP_MODE_FLAT;
+   v->data.precision = GLSL_PRECISION_MEDIUM;
+   o = var(nir_var_shader_out, glsl_uint_type(), "o", FRAG_RESULT_DATA0);
+   nir_store_var(&b, o, nir_load_var(&b, v), 1);
+   EXPECT_FALSE(sgx_nir_sanitize_nan_varyings(b.shader));
+}
+
+/* A mediump unsigned output wants the integer value, not the bits: wrapping
+ * subtractions (uint.lowp_sub_vertex) produce 0xfffffffd, which matches the
+ * float NaN pattern but is a perfectly good number.  Only a highp unsigned
+ * output is a float bitcast and gets the NaN guard / the un-narrowed path. */
+TEST_F(sgx_compile_test, flat_int_value_carrier_keeps_its_bits)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *v = var(nir_var_shader_in, glsl_int_type(), "v",
+                         VARYING_SLOT_VAR0);
+   v->data.interpolation = INTERP_MODE_FLAT;
+   v->data.precision = GLSL_PRECISION_HIGH;
+   nir_variable *o = var(nir_var_shader_out, glsl_uint_type(), "o",
+                         FRAG_RESULT_DATA0);
+   o->data.precision = GLSL_PRECISION_MEDIUM;
+   nir_store_var(&b, o, nir_load_var(&b, v), 1);
+
+   EXPECT_FALSE(sgx_bitcast_carrier(b.shader, v));
+   EXPECT_FALSE(sgx_nir_sanitize_nan_varyings(b.shader));
+   struct sgx_varyings fv;
+   sgx_assign_varyings(b.shader, false, &fv);
+   ASSERT_EQ(fv.n, 1u);
+   EXPECT_FALSE(fv.v[0].bits);
+   EXPECT_FALSE(sgx_varying_bits(&fv, VARYING_SLOT_VAR0));
+
+   /* the same carrier read into a highp uint is raw float bits */
+   start(MESA_SHADER_FRAGMENT);
+   v = var(nir_var_shader_in, glsl_int_type(), "v", VARYING_SLOT_VAR0);
+   v->data.interpolation = INTERP_MODE_FLAT;
+   v->data.precision = GLSL_PRECISION_MEDIUM;
+   o = var(nir_var_shader_out, glsl_uint_type(), "o", FRAG_RESULT_DATA0);
+   o->data.precision = GLSL_PRECISION_HIGH;
+   nir_store_var(&b, o, nir_load_var(&b, v), 1);
+   EXPECT_TRUE(sgx_bitcast_carrier(b.shader, v));
+   sgx_assign_varyings(b.shader, false, &fv);
+   ASSERT_EQ(fv.n, 1u);
+   EXPECT_TRUE(fv.v[0].bits);
+   EXPECT_TRUE(sgx_varying_bits(&fv, VARYING_SLOT_VAR0));
 }
 
 /* highp integers as two exact 16-bit halves: two sets per row, written

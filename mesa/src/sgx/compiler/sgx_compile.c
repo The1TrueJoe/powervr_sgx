@@ -2120,6 +2120,15 @@ emit_i2f(struct sgx_ctx *c, struct sgx_ref d, struct sgx_ref a, bool sgn)
    emit_fmad(c, d, h, ref(SGX_F_K, 0x47800000), l);
 }
 
+/* A lowp/mediump whole number travels in one exact F32 dword: only its low
+ * 16 bits are meaningful, even when the ALU computed a wider product. */
+static void
+emit_i2f_narrow(struct sgx_ctx *c, struct sgx_ref d, struct sgx_ref a, bool sgn)
+{
+   emit_pck(c, sgn ? SGX_OP_PCK_F32_S16 : SGX_OP_PCK_F32_U16, d,
+            half16(a, false), ref(SGX_F_IMM, 0), &NOF);
+}
+
 /* uint(x) of |trunc(x)|, x = trunc'd value t: the high half floor(|t| /
  * 65536) and the low half |t| - 65536 * high, both exact, packed as u16 */
 static void
@@ -3693,11 +3702,11 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
          }
          return;
       }
-      bool vsgn = false;
+      bool vsgn = false, vnarrow = false;
       bool ifloat = c->stage == MESA_SHADER_VERTEX &&
-                    sgx_int_as_float(c->nir,
+                    sgx_int_as_float_ex(c->nir,
                                      nir_intrinsic_io_semantics(in).location,
-                                     &vsgn);
+                                     &vsgn, &vnarrow);
       for (unsigned k = 0; k < 4; k++) {
          d[k] = ss[0][k] = ref(SGX_F_C, 48);
          int r = slot * 4 + k < ARRAY_SIZE(c->out_reg)
@@ -3717,9 +3726,19 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
          }
          if (ifloat) {
             /* transform feedback above captured the original integer: only
-             * the iterated o register carries the exact F32 conversion */
+             * the iterated o register carries the exact F32 conversion, and
+             * a lowp/mediump value is its low 16 bits even after a wider
+             * product (dEQP's mediump_mul_vertex) */
             struct sgx_ref f = vref(new_vreg(c, 1), 0);
-            emit_i2f(c, f, x, vsgn);
+            /* a highp unsigned fragment output reads the raw bits: a float
+             * bitcast computed with integer ALU (unpackHalf2x16) then keeps
+             * its high 16 bits instead of the lowp/mediump narrow path */
+            if (vnarrow && !(c->vary && sgx_varying_bits(
+                                c->vary,
+                                nir_intrinsic_io_semantics(in).location)))
+               emit_i2f_narrow(c, f, x, vsgn);
+            else
+               emit_i2f(c, f, x, vsgn);
             x = f;
          }
          d[k] = ref(SGX_F_O, r);
