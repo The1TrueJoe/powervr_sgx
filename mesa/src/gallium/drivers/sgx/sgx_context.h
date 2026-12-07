@@ -293,6 +293,9 @@ struct sgx_pipe_shader {
    uint8_t rt_int;
    /* and an unsigned float one (R11G11B10F's planes): negative stored 0 */
    bool rt_ufloat;
+   /* an 8-bit one is signed: its channels clamped to [-128, 127], else to
+    * [0, 255], whatever the output's type (clamp_bytes) */
+   bool rt_sint;
    /* MRT: 1 + the colour buffer this variant draws into, its DATA output
     * made output 0 (remap_outputs); 0 a single buffer */
    uint8_t rt_target;

@@ -2341,7 +2341,8 @@ lower_shadow(nir_shader *nir, const uint8_t *compare, const uint16_t *swz)
  * those of them it filters itself (lower_srgb_filter) */
 /* An 8-bit integer target's channels clamped to their range, signed or not
  * (GL's conversion: piglit render-integer writes 1000), before pack_word
- * takes their low bytes; the signedness is the GLSL output's */
+ * takes their low bytes; the signedness is the target's (rt_sint), since
+ * render-integer writes an ivec4 into its UI targets too */
 static nir_def *
 clamp_bytes(nir_builder *b, nir_def *v, bool sint)
 {
@@ -2496,8 +2497,7 @@ pack_int_outputs(nir_shader *nir, unsigned kind,
          if (kind == 1 && (bt == GLSL_TYPE_INT || bt == GLSL_TYPE_UINT)) {
             b.cursor = nir_before_instr(instr);
             nir_src_rewrite(&st->src[1],
-                            clamp_bytes(&b, st->src[1].ssa,
-                                        bt == GLSL_TYPE_INT));
+                            clamp_bytes(&b, st->src[1].ssa, so->rt_sint));
          }
          /* the new store goes in before the old one goes (the cursor is
           * the old one's place) */
@@ -5233,6 +5233,8 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
                                                                  : 1;
    bool rt_ufloat =
       rt_int && sgx_cbuf(ctx)->format == PIPE_FORMAT_R11G11B10_FLOAT;
+   bool rt_sint =
+      rt_int == 1 && util_format_is_pure_sint(sgx_cbuf(ctx)->format);
    /* an sRGB colour buffer: encoded, and blended in the program
     * (lower_srgb_output), with the blend the variant's */
    memset(&rt_blend, 0, sizeof(rt_blend));
@@ -5284,6 +5286,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
       if (fs->variants_srgb[i] && tex_key_is(fs->variants_srgb[i], &k) &&
           fs->variants_srgb[i]->rt_int == rt_int &&
           fs->variants_srgb[i]->rt_ufloat == rt_ufloat &&
+          fs->variants_srgb[i]->rt_sint == rt_sint &&
           fs->variants_srgb[i]->rt_target == rt_target &&
           fs->variants_srgb[i]->rt_srgb == rt_srgb &&
           fs->variants_srgb[i]->no_discard == lines &&
@@ -5306,6 +5309,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
    tex_key_set(*slot, &k);
    (*slot)->rt_int = rt_int;
    (*slot)->rt_ufloat = rt_ufloat;
+   (*slot)->rt_sint = rt_sint;
    (*slot)->rt_target = rt_target;
    (*slot)->rt_srgb = rt_srgb;
    (*slot)->no_discard = lines;
