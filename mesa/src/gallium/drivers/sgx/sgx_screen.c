@@ -481,8 +481,13 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
              format == PIPE_FORMAT_R32G32B32A32_FLOAT ||
              format == PIPE_FORMAT_R16G16B16A16_FLOAT)))
          return false;
-      /* a word or plane target isn't blended (sgx_draw_colour_epilogue) */
-      if ((usage & PIPE_BIND_BLENDABLE) && sgx_tex_raw32(format))
+      /* a float word or plane target is blended by the program
+       * (blend_plane), but not a 32-bit float one: EXT_float_blend stays
+       * off */
+      if ((usage & PIPE_BIND_BLENDABLE) && sgx_tex_raw32(format) &&
+          (!util_format_is_float(format) ||
+           util_format_get_component_bits(format, UTIL_FORMAT_COLORSPACE_RGB,
+                                          0) == 32))
          return false;
       /* integer render targets aren't multisampled */
       if (sample_count > 1 &&
