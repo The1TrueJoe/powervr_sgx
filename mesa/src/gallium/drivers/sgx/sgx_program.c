@@ -1871,7 +1871,8 @@ tex_units(nir_tex_instr *tex)
    return first < 32 ? BITFIELD_RANGE(first, MIN2(n, 32 - first)) : 0;
 }
 
-/* an implicit-LOD 2D or cube sample */
+/* an implicit-LOD 2D or cube sample; a projected one only with a bias
+ * (lower_dep_lod divides it), the others keep the PDS's projection */
 static bool
 lod_sample(nir_tex_instr *tex)
 {
@@ -1881,6 +1882,8 @@ lod_sample(nir_tex_instr *tex)
              tex->sampler_dim == GLSL_SAMPLER_DIM_3D) &&
             !tex->is_array)) &&
           nir_tex_instr_src_index(tex, nir_tex_src_coord) >= 0 &&
+          (nir_tex_instr_src_index(tex, nir_tex_src_projector) < 0 ||
+           nir_tex_instr_src_index(tex, nir_tex_src_bias) >= 0) &&
           nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) < 0;
 }
 
@@ -2031,6 +2034,11 @@ lower_dep_lod(nir_builder *b, nir_tex_instr *tex, void *data)
          comp[i] = nir_fmul(b, nir_f2f32(b, nir_channel(b, coord, i)), q);
       coord = nir_vec(b, comp, nc);
       nir_src_rewrite(&tex->src[ci].src, coord);
+      /* (shadow2DProj: the comparison value is divided too) */
+      int si = nir_tex_instr_src_index(tex, nir_tex_src_comparator);
+      if (si >= 0)
+         nir_src_rewrite(&tex->src[si].src,
+                         nir_fmul(b, nir_f2f32(b, tex->src[si].src.ssa), q));
       nir_tex_instr_remove_src(tex, pi);
    }
    nir_def *dx = nir_ddx_coarse(b, coord), *dy = nir_ddy_coarse(b, coord);
