@@ -1383,6 +1383,20 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
                    : 0;
          raw = true;
       }
+      /* a sampler's border color (sgx_program.c lower_border), as st gave
+       * it for the view's format: an integer view's raw words */
+      if (k->k >= SGX_K_BORDER &&
+          k->k < SGX_K_BORDER + 4 * SGX_K_BORDER_UNITS) {
+         unsigned u = (k->k - SGX_K_BORDER) / 4, c = (k->k - SGX_K_BORDER) % 4;
+         const struct pipe_sampler_view *view = stage_views(ctx, stage)[u];
+         const struct pipe_sampler_state *ss = stage == MESA_SHADER_VERTEX
+                                                  ? ctx->vs_samplers[u]
+                                                  : ctx->samplers[u];
+
+         v = ss ? ss->border_color.f[c] : 0.0f;
+         word = ss ? ss->border_color.ui[c] : 0;
+         raw = view && util_format_is_pure_integer(view->format);
+      }
       if (k->k >= SGX_K_LEVELS && k->k < SGX_K_LEVELS + SGX_K_SIZE_UNITS) {
          /* a view's level count (sgx_program.c lower_txs): a texture of F32
           * words is sampled at its base level alone (sgx_tex_words) */

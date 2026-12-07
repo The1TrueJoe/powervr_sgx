@@ -106,6 +106,10 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
 #define SGX_K_NPOT_N      16
 #define SGX_K_NPOT_LEVELS 12
 #define SGX_K_NPOT_UNITS  16
+/* unit u's border color at SGX_K_BORDER + 4u, R, G, B, A: floats, or raw
+ * integers for an integer view (sgx_program.c lower_border) */
+#define SGX_K_BORDER       2640
+#define SGX_K_BORDER_UNITS 16
 
 /* the sample coverage emulation's floats (sgx_program.c lower_coverage): the
  * draw's sample mask, a float a bit of the emulated 2x2 lattice
@@ -138,6 +142,9 @@ static_assert(SGX_K_TBO + SGX_K_SIZE_UNITS <= SGX_K_NPOT &&
                     SGX_MAX_CONST_K &&
                  4 + SGX_K_NPOT_LEVELS <= SGX_K_NPOT_N,
               "the NPOT levels after the buffer textures, under the limit");
+static_assert(SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS <= SGX_K_BORDER &&
+                 SGX_K_BORDER + 4 * SGX_K_BORDER_UNITS <= SGX_MAX_CONST_K,
+              "the border colors after the NPOT levels, under the limit");
 
 /* a fragment program's dependent samples, and their texture state blocks
  * (the compiler's sgx_sample_info.state: one per way a unit is read, 4 SA
@@ -259,6 +266,11 @@ struct sgx_pipe_shader {
    /* bit 2 * unit + axis (s 0, t 1): a strided F32 texture's REPEAT and
     * MIRRORED_REPEAT axes, wrapped in the shader (lower_word32_wrap) */
    uint32_t wrap_rep, wrap_mir;
+   /* bit 3 * unit + axis (s, t, r): CLAMP_TO_BORDER axes, and GL_CLAMP ones
+    * under a LINEAR filter, whose samples outside the texture take the
+    * sampler's border color (lower_border, SGX_K_BORDER); border_clamp the
+    * GL_CLAMP ones, clamped to [0, 1] first */
+   uint64_t border, border_clamp;
    /* colour buffer 0 is an integer format (pack_int_outputs): 0 not, 1 one of
     * 8 bits a channel, 2 R32, 3 + c channel c's plane of RG32 / RGBA32 */
    uint8_t rt_int;
