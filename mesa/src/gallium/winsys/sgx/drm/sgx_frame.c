@@ -317,9 +317,21 @@ code_chunk_init(struct sgxws_dev *d, struct sgxws_code_chunk *k,
 {
    /* aligned to its size: a chunk never straddles a 512K code base window */
    uint32_t al = 1u << util_logbase2_ceil(size);
+   /* Smaller windows (the SGX530's 32 KiB): a chunk stays in one
+    * (code_chunk_size), so no program straddles two, and the pixel heap's
+    * code reaches only as many windows as it has code base registers, up to
+    * the vertex heap's first.  Past them a DOUTU names the vertex heap's
+    * windows: page faults. */
+   bool small = d->usse_window_log2 && d->usse_window_log2 < USSE_WINDOW_SHIFT;
 
    if (sgxws_bo_alloc_heap(d, &k->r.bo, heap, 0x1, size, al))
       return false;
+   if (small && heap == H_PIXSHADER &&
+       (k->r.bo.va - d->heap_base[heap]) >> d->usse_window_log2 >=
+          (uint32_t)(d->usse_base_index[1] - d->usse_base_index[0])) {
+      sgxws_bo_free(d, &k->r.bo);
+      return false;
+   }
    if ((k->r.bo.va - d->heap_base[heap]) >> USSE_WINDOW_SHIFT) {
       static bool once;
 
@@ -343,6 +355,22 @@ code_chunk_reset(struct sgxws_ctx *c, struct sgxws_code_chunk *k)
    memset(k->r.bo.map, 0, k->r.size);
    k->r.used = 0x100;
    k->r.uploaded = 0;
+}
+
+/* a new chunk's size for need bytes.  Where the windows are small (the
+ * SGX530's 32 KiB, ten of them for pixel code) a chunk is a page or a power
+ * of two up to a window: aligned to its size it stays in one, and a chunk a
+ * long-lived program keeps (one is reused only once all its programs are
+ * freed) holds little.  0 when need doesn't fit in a window. */
+static uint32_t
+code_chunk_size(const struct sgxws_dev *d, uint32_t need)
+{
+   if (d->usse_window_log2 && d->usse_window_log2 < USSE_WINDOW_SHIFT) {
+      uint32_t size = MAX2(0x1000u, util_next_power_of_two(need + 0x100));
+
+      return size <= 1u << d->usse_window_log2 ? size : 0;
+   }
+   return MAX2(SGXWS_CODE_CHUNK, align(need, 0x1000));
 }
 
 /* room for size bytes of code: the current chunk, an emptied one, a new one,
@@ -379,10 +407,11 @@ code_room(struct sgxws_ctx *c, struct sgxws_code *code, uint32_t size)
          break;
       k = calloc(1, sizeof(*k));
       grown = realloc(code->chunk, (code->n + 1) * sizeof(*grown));
+      uint32_t chunk = code_chunk_size(c->dev, need);
+
       if (k && grown) {
          code->chunk = grown;
-         if (code_chunk_init(c->dev, k, code->heap,
-                             MAX2(SGXWS_CODE_CHUNK, align(need, 0x1000)))) {
+         if (chunk && code_chunk_init(c->dev, k, code->heap, chunk)) {
             code->chunk[code->n] = k;
             code->cur = code->n++;
             return k;
@@ -1888,7 +1917,7 @@ sgxws_clear(struct sgxws_ctx *c, const float rgba[4], float depth,
    if (!(wmask & 0xf) && !zwrite && stencil < 0)
       return 0;
    if (c->dev->core->host_tiled) {
-      sgxws_ht_clear(c, argb, depth);
+      sgxws_ht_clear(c, argb, depth, wmask & 0xf, write_depth);
       return 0;
    }
    if ((e = make_room(c, 3 * 16)))
@@ -2970,6 +2999,26 @@ upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned count,
           const struct sgxws_blend *blend, const struct sgxws_fs_feedback *fb,
           unsigned temps);
 
+unsigned
+sgxws_fs_epilogue(uint32_t *w, const struct sgxws_blend *blend, unsigned color_pa)
+{
+   bool masked = blend && blend->wmask != 0xf;
+   unsigned n = 0;
+   uint32_t b[2];
+
+   if (blend && blend->blend)
+      put_blend(w, &n, blend, color_pa, !masked, false);
+   if (masked) {
+      wmask_words(blend->wmask, color_pa, b);
+      put(w, &n, b[0], b[1]);
+   } else if (!blend || !blend->blend) {
+      /* mov o0, pa<c> [skipinv end mask=1]; without the mask this mov locks
+       * the GPU up */
+      put(w, &n, 0xa0000000u | color_pa << 7, 0x28851001u);
+   }
+   return n;
+}
+
 uint32_t
 sgxws_upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned count,
                 unsigned color_pa, const struct sgxws_blend *blend,
@@ -3071,16 +3120,7 @@ upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned count,
    if (visible)
       put(w, &n, ST_VISIBLE_LO, ST_VISIBLE_HI);
    put_code(w, &n, code, count);
-   if (blend && blend->blend)
-      put_blend(w, &n, blend, color_pa, !masked, false);
-   if (masked) {
-      wmask_words(blend->wmask, color_pa, b);
-      put(w, &n, b[0], b[1]);
-   } else if (!blend || !blend->blend) {
-      /* mov o0, pa<c> [skipinv end mask=1]; without the mask this mov locks
-       * the GPU up */
-      put(w, &n, 0xa0000000u | color_pa << 7, 0x28851001u);
-   }
+   n += sgxws_fs_epilogue(w + 2 * n, blend, color_pa);
    va = sgxws_usse_upload(c, false, w, n, NULL, 0);
    free(w);
    return va;

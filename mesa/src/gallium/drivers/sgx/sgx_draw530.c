@@ -23,6 +23,7 @@
 #include "util/u_prim.h"
 
 #include "sgx_context.h"
+#include "sgx_program.h"
 #include "sgx_resource.h"
 #include "sgx_screen.h"
 #include "sgx_texture.h"
@@ -39,6 +40,7 @@ struct ht_stage {
    struct sgxws_ht_tex tex;
    /* a compiled program, else NULL; each of its varying sets' output */
    const struct sgx_pipe_shader *prog;
+   struct sgxws_ht_prog prog_hw; /* its program, blended or masked for the draw */
    int set_out[SGXWS_HT_MAX_SETS / 2];
    uint32_t sa[128]; /* and its constants, from SGXWS_HT_SA_BASE */
    unsigned n_sa;
@@ -59,7 +61,7 @@ ht_tri(struct draw_stage *s, struct prim_header *h)
 
    if (st->prog) {
       static const float zero[4];
-      const struct sgxws_ht_prog *p = &st->prog->ht_prog;
+      const struct sgxws_ht_prog *p = &st->prog_hw;
       float sets[3][2 * SGXWS_HT_MAX_SETS];
       const float *v[3] = {sets[0], sets[1], sets[2]};
 
@@ -275,7 +277,48 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       return;
    st = ctx->ht_stage;
    st->col = st->flat = -1;
-   switch (fs->kind) {
+
+   /* the ISP words (STATE.md "ISPA", "ISPB"): the depth compare and write,
+    * the colour mask; a blend's pass is translucent (o0 starts as the
+    * tile's colour).  A blend or a partial mask is the program's epilogue,
+    * so such a draw takes the compiled program, a fixed kind's too */
+   struct sgxws_state hs;
+   struct sgxws_blend epi = {0};
+   bool epilogue = sgx_cbuf(ctx)->texture && sgx_draw_colour_epilogue(ctx, &epi);
+   uint32_t ispa, ispb;
+
+   sgx_draw_build_state(ctx, &hs);
+   ispa = 0x200 | (hs.depth_func ? (hs.depth_func - SGXWS_NEVER) & 7 : 7) << 22 |
+          (hs.depth_write ? 0 : 1u << 20) | (epi.blend ? 1u << 25 : 0) |
+          (hs.color_mask ? 0 : 1u << 21);
+   ispb = hs.color_mask << 4;
+   /* (the stencil test: frames whose objects carry ISP word C stalled on
+    * this core, 2026-12-07; drawn without it) */
+   if (hs.stencil && !ctx->warned_stencil) {
+      fprintf(stderr, "sgx: the stencil test isn't applied on this core yet\n");
+      ctx->warned_stencil = true;
+   }
+   enum sgx_shader_kind kind = fs->kind;
+
+   if (epilogue && hs.color_mask) {
+      if (epi.constant) {
+         if (!ctx->warned_shader) {
+            fprintf(stderr, "sgx: a constant-colour blend isn't drawn on this core yet\n");
+            ctx->warned_shader = true;
+         }
+         return;
+      }
+      if (!fs->ht_compiled) {
+         if (!ctx->warned_shader) {
+            fprintf(stderr, "sgx: a blend or colour mask needs a program this core can't "
+                            "run yet\n");
+            ctx->warned_shader = true;
+         }
+         return;
+      }
+      kind = SGX_SHADER_COMPILED;
+   }
+   switch (kind) {
    case SGX_SHADER_FS_CONSTANT:
       memcpy(st->rgba, fs->color, sizeof(st->rgba));
       break;
@@ -317,6 +360,13 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       return;
    }
 
+   /* (its variant: sgx_fs_program takes the screen's lock) */
+   if (kind == SGX_SHADER_COMPILED) {
+      st->prog_hw = fs->ht_prog;
+      if (epilogue && hs.color_mask &&
+          !(st->prog_hw.code = sgx_fs_program(ctx, fs, &epi, false)))
+         return;
+   }
    draw_set_viewport_states(draw, 0, 1, &ctx->viewport);
    draw_set_rasterizer_state(draw, &ctx->rasterizer->base, ctx->rasterizer);
    draw_bind_vertex_shader(draw, dvs);
@@ -350,8 +400,9 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    if (sgx_draw_begin_frame(ctx)) {
       st->pos = draw_current_shader_position_output(draw);
       st->err = 0;
-      st->textured = fs->kind == SGX_SHADER_FS_TEXTURE;
-      st->prog = fs->kind == SGX_SHADER_COMPILED ? fs : NULL;
+      st->textured = kind == SGX_SHADER_FS_TEXTURE;
+      st->prog = kind == SGX_SHADER_COMPILED ? fs : NULL;
+      sgxws_ht_state(ctx->hw, ispa, ispb);
       for (unsigned s = 0; st->prog && s < fs->ht_prog.n_sets / 2; s++)
          st->set_out[s] = fs->ht_slot[s] == 0xff
                              ? -1
@@ -363,7 +414,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          if (tex->shared)
             sgxws_use_bo(ctx->hw, &tex->bo, false);
       }
-      if (fs->kind == SGX_SHADER_FS_VARYING || st->textured) {
+      if (kind == SGX_SHADER_FS_VARYING || st->textured) {
          bool colour = fs->varying_loc == VARYING_SLOT_COL0 ||
                        fs->varying_loc == VARYING_SLOT_COL1;
 

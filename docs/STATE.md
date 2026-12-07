@@ -347,6 +347,11 @@ which groups follow, in this order:
 | 22-24 | depth compare, `GL enum - 0x200`: never, less, equal, lequal, greater, notequal, gequal, always. Depth test off, or no depth buffer, gives always + no write (`0x01d00000`) | hardware (greater); capture (`dless`, `dnever`, `dgreater`); hardware (open driver) |
 | 25-27 | pass type: 0 opaque, 1 translucent (any glBlendFunc; `b1`/`b2`/`b3` captures), 2 translucent + discard, **3 viewport/scissor generate** (`viewport`/`scissor` captures), 4 punch-through (discard/alpha test), 5 depth-only (stencil/discard special case) | capture (0, 1, 3); hardware (4: run a5; 0, 1, 3, 4: open driver); unconfirmed (2, 5) |
 
+The SGX530's host-tiled objects read ISPA and ISPB the same way: the depth compare and write
+disable, pass type 1 for a blend (o0 starts as the tile's colour), b21 and ISPB b4-7 for the
+colour mask, each checked pixel by pixel (log 2026-12-07-0600). Its stencil isn't working
+yet: objects carrying ISPC stalled the 3D.
+
 ### ISPB
 
 | bits | field | tag |

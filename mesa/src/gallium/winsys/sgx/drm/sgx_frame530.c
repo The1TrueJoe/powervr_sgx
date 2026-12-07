@@ -54,6 +54,12 @@
  * driver's triangles: without it on every object, the clear's included, a
  * tile where objects split 4x4 blocks stalls the 3D (2026-12-04). */
 #define HT_OBJ_CTL 0x20038000u
+/* ISP word A: depth always, no depth write, ISPB follows; B: RGBA written */
+#define HT_ISPA_DEFAULT 0x01d00200u
+#define HT_ISPB_DEFAULT 0x000000f0u
+/* the clear's: depth always, written (the depth the later triangles test) */
+#define HT_ISPA_CLEAR 0x01c00200u
+#define HT_ISP 9 /* the ISP words' dword in a colour object */
 
 /* entry e of the stream at byte offset `at`, in its blocks */
 static uint32_t *
@@ -150,6 +156,10 @@ struct sgxws_ht {
    bool clear;
    uint32_t clear_argb;
    float clear_depth;
+   /* the ISP words the next triangles take (sgxws_ht_state) */
+   struct ht_isp {
+      uint32_t a, b;
+   } isp;
    /* the frame's triangles, in draw order (sgxws_ht_tri): the vertex words
     * (x << 16 | y in 16ths of a pixel from 0x4000), depths, colours or the
     * texture (an index into texs, else -1) and its coordinates, and the
@@ -165,6 +175,7 @@ struct sgxws_ht {
       unsigned sets; /* prog: its vertices' coordinate sets, in set_data */
       unsigned sa, n_sa; /* prog: its secondary attributes' words, in sa_data */
       bool modulate; /* textured: the texel times argb */
+      struct ht_isp isp;
       uint16_t tx0, ty0, tx1, ty1;
    } *tris;
    unsigned n_tris, max_tris;
@@ -242,20 +253,33 @@ void
 sgxws_ht_begin(struct sgxws_ctx *c)
 {
    c->ht->clear = false;
+   c->ht->clear_depth = 1.0f;
    c->ht->n_tris = 0;
    c->ht->n_texs = 0;
    c->ht->n_progs = 0;
    c->ht->n_set_data = 0;
    c->ht->n_sa_data = 0;
    c->ht->last_n_sa = 0;
+   c->ht->isp = (struct ht_isp){HT_ISPA_DEFAULT, HT_ISPB_DEFAULT};
 }
 
 void
-sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth)
+sgxws_ht_state(struct sgxws_ctx *c, uint32_t ispa, uint32_t ispb)
 {
-   c->ht->clear = true;
-   c->ht->clear_argb = argb;
-   c->ht->clear_depth = depth;
+   c->ht->isp = (struct ht_isp){ispa, ispb};
+}
+
+void
+sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour, bool write_depth)
+{
+   /* (a depth or stencil clear keeps an earlier colour clear's colour; the
+    * frame's first one takes argb, as a colour clear) */
+   if (colour || !c->ht->clear) {
+      c->ht->clear = true;
+      c->ht->clear_argb = argb;
+   }
+   if (write_depth)
+      c->ht->clear_depth = depth;
 }
 
 static uint32_t
@@ -310,6 +334,7 @@ add_tri(struct sgxws_ctx *c, const float xyz[3][3], int *e)
    memset(t, 0, sizeof(*t));
    t->tex = -1;
    t->prog = -1;
+   t->isp = h->isp;
    for (int i = 0; i < 3; i++) {
       t->v[i] = coord16(xyz[i][0]) << 16 | coord16(xyz[i][1]);
       t->z[i] = CLAMP(xyz[i][2], 0.0f, 1.0f);
@@ -380,19 +405,18 @@ sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyz[3][3], const float uv[3][2
 }
 
 uint32_t
-sgxws_ht_upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned n, unsigned colour_pa)
+sgxws_ht_upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned n, unsigned colour_pa,
+                   const struct sgxws_blend *blend)
 {
-   uint32_t *w = malloc((n + 1) * 8), va;
+   uint32_t *w = malloc((n + SGXWS_EPILOGUE_MAX) * 8), va;
 
    if (!w)
       return 0;
    for (unsigned i = 0; i < n; i++)
       w[2 * i] = (uint32_t)code[i], w[2 * i + 1] = (uint32_t)(code[i] >> 32);
-   /* mov o0, pa<c> [skipinv end mask=1]: the colour out (no phas: a pixel
-    * task on this core runs without one) */
-   w[2 * n] = 0xa0000000u | colour_pa << 7;
-   w[2 * n + 1] = 0x28851001u;
-   va = sgxws_usse_upload(c, false, w, n + 1, NULL, 0);
+   /* the colour out (no phas: a pixel task on this core runs without one) */
+   n += sgxws_fs_epilogue(w + 2 * n, blend, colour_pa);
+   va = sgxws_usse_upload(c, false, w, n, NULL, 0);
    free(w);
    return va;
 }
@@ -542,30 +566,39 @@ pb_room(struct sgxws_ctx *c, uint32_t size)
    return 0;
 }
 
+/* the ISP words A and B, 0x46124612, the vertex format,
+ * 0x40000000, then the vertices (x << 16 | y in 16ths of a pixel from 0x4000)
+ * and their depths */
+static void
+put_isp(uint32_t *o, const struct ht_isp *isp, uint32_t format, const uint32_t vtx[3],
+        const float z[3])
+{
+   *o++ = isp->a;
+   *o++ = isp->b;
+   *o++ = 0x46124612;
+   *o++ = format;
+   *o++ = 0x40000000;
+   for (int v = 0; v < 3; v++)
+      *o++ = vtx[v], *o++ = fui(z[v]);
+}
+
 /* an object block (the stock layout): the PDS words, (1.0, colour) per
  * vertex, ISP words A and B, 0x46124612, vertex format 0x42 (2 TSP words),
  * 0x40000000, then the vertices (x << 16 | y in 16ths of a pixel from 0x4000)
  * and their depths */
 static void
-object(uint32_t *o, const uint32_t pds[3], const uint32_t colour[3], uint32_t ispa,
+object(uint32_t *o, const uint32_t pds[3], const uint32_t colour[3], const struct ht_isp *isp,
        const uint32_t vtx[3], const float z[3])
 {
    memcpy(o, pds, 3 * 4);
    for (int v = 0; v < 3; v++)
       o[3 + 2 * v] = 0x3f800000, o[4 + 2 * v] = colour[v];
-   o[9] = ispa;
-   o[10] = 0x000000f0; /* ISP word B: colour mask RGBA */
-   o[11] = 0x46124612;
-   o[12] = 0x42;
-   o[13] = 0x40000000;
-   for (int v = 0; v < 3; v++)
-      o[14 + 2 * v] = vtx[v], o[15 + 2 * v] = fui(z[v]);
+   put_isp(o + HT_ISP, isp, 0x42, vtx, z);
 }
 
 /* a textured object: (1.0, u, v) per vertex, vertex format 3, or (1.0,
  * colour, u, v), format 0x44 (b6 the colour; 2026-12-01-1600); its ISP
  * words follow the vertices' TSP words (tex_isp) */
-#define HT_ISP 9
 static unsigned
 tex_isp(bool colour)
 {
@@ -574,9 +607,9 @@ tex_isp(bool colour)
 
 static void
 object_tex(uint32_t *o, const uint32_t pds[3], const float uv[3][2], const uint32_t *argb,
-           uint32_t ispa, const uint32_t vtx[3], const float z[3])
+           const struct ht_isp *isp, const uint32_t vtx[3], const float z[3])
 {
-   const unsigned n = argb ? 4 : 3, isp = tex_isp(argb);
+   const unsigned n = argb ? 4 : 3;
    uint32_t *t = o + 3;
 
    memcpy(o, pds, 3 * 4);
@@ -586,13 +619,7 @@ object_tex(uint32_t *o, const uint32_t pds[3], const float uv[3][2], const uint3
          *t++ = argb[v];
       *t++ = fui(uv[v][0]), *t++ = fui(uv[v][1]);
    }
-   o[isp] = ispa;
-   o[isp + 1] = 0x000000f0;
-   o[isp + 2] = 0x46124612;
-   o[isp + 3] = argb ? 0x44 : n;
-   o[isp + 4] = 0x40000000;
-   for (int v = 0; v < 3; v++)
-      o[isp + 5 + 2 * v] = vtx[v], o[isp + 6 + 2 * v] = fui(z[v]);
+   put_isp(o + tex_isp(argb), isp, argb ? 0x44 : n, vtx, z);
 }
 
 /* a secondary task loading n words from va into sa9 on, 16 a DOUTD
@@ -623,10 +650,9 @@ sa_secondary(struct sgxws_ctx *c, uint32_t va, unsigned n)
  * first in pairs, set 0 first, a DOUTI's issue k iterating set k
  * (2026-12-07) */
 static void
-object_sets(uint32_t *o, const uint32_t pds[3], unsigned n, const float *sets, uint32_t ispa,
-            const uint32_t vtx[3], const float z[3])
+object_sets(uint32_t *o, const uint32_t pds[3], unsigned n, const float *sets,
+            const struct ht_isp *isp, const uint32_t vtx[3], const float z[3])
 {
-   unsigned isp = 3 + 3 * (1 + n);
    uint32_t *t = o + 3;
 
    memcpy(o, pds, 3 * 4);
@@ -635,13 +661,7 @@ object_sets(uint32_t *o, const uint32_t pds[3], unsigned n, const float *sets, u
       for (unsigned k = 0; k < n; k++)
          *t++ = fui(sets[v * n + k]);
    }
-   o[isp] = ispa;
-   o[isp + 1] = 0x000000f0;
-   o[isp + 2] = 0x46124612;
-   o[isp + 3] = 1 + n;
-   o[isp + 4] = 0x40000000;
-   for (int v = 0; v < 3; v++)
-      o[isp + 5 + 2 * v] = vtx[v], o[isp + 6 + 2 * v] = fui(z[v]);
+   put_isp(t, isp, 1 + n, vtx, z);
 }
 
 /* a triangle's ISP words' dword offset in its object block (eleven words
@@ -799,6 +819,9 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          free(cnt), free(at);
          return -ENOMEM;
       }
+      /* this frame's: reused once its render is done (each frame uploads
+       * its colours anew; kept, they filled the code windows) */
+      sgxws_code_free(c, use);
       memset(prim, 0, sizeof(prim));
       prim[0] = doutu(c, use, temps);
       prim[1] = 0x00000004; /* an untextured pixel task */
@@ -907,16 +930,17 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    /* The clear as an object, as the stock driver draws it: one triangle over
     * the whole target, first in every tile's stream.  Tiles where the
     * background object shows beside another object stall the 3D; with the
-    * clear object over it they don't (2026-12-03).  ISP word A: depth always,
-    * no depth write. */
+    * clear object over it they don't (2026-12-03).  It writes the clear's
+    * depth. */
    {
       const uint32_t colour[3] = {h->clear_argb, h->clear_argb, h->clear_argb};
       const uint32_t vtx[3] = {(0x4000 + 32 * s->w) << 16 | 0x4000,
                                0x40000000 | (0x4000 + 32 * s->h), 0x40004000};
       const float z[3] = {h->clear_depth, h->clear_depth, h->clear_depth};
       const uint32_t pds[3] = {clear_pds[0], HT_OBJ_CTL | 1, clear_pds[2]};
+      const struct ht_isp clear_isp = {HT_ISPA_CLEAR, HT_ISPB_DEFAULT};
 
-      object(w + HT_CLEAR / 4, pds, colour, 0x01d00200, vtx, z);
+      object(w + HT_CLEAR / 4, pds, colour, &clear_isp, vtx, z);
    }
    /* the triangles, each with its colour's program; an iterated one takes
     * two primary attributes a pixel (one never ends the render) */
@@ -951,14 +975,14 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
                   p->psize;
          pds[2] = prog_prims[tri->prog];
          object_sets(w + tri->obj / 4, pds, 2 * p->n_sets, h->set_data + tri->sets,
-                     0x01d00200, tri->v, tri->z);
+                     &tri->isp, tri->v, tri->z);
          continue;
       }
       if (tri->tex >= 0) {
          pds[1] = HT_OBJ_CTL | (tri->modulate ? 2 : 1);
          pds[2] = tri->modulate ? mod_prims[tri->tex] : tex_prims[tri->tex];
          object_tex(w + tri->obj / 4, pds, tri->uv, tri->modulate ? tri->argb : NULL,
-                    0x01d00200, tri->v, tri->z);
+                    &tri->isp, tri->v, tri->z);
          continue;
       }
 
@@ -967,7 +991,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
             k++;
          pds[2] = prims[k];
       }
-      object(w + tri->obj / 4, pds, tri->argb, 0x01d00200, tri->v, tri->z);
+      object(w + tri->obj / 4, pds, tri->argb, &tri->isp, tri->v, tri->z);
    }
    /* the streams */
    for (unsigned i = 0; i < tiles; i++) {

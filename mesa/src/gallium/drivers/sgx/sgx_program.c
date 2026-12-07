@@ -1202,15 +1202,22 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
    psize = MAX2(out->n_pa + out->n_temps, 1);
    if (!why && psize > 16)
       why = "over 16 registers a pixel";
-   if (why) {
-      fprintf(stderr, "sgx: fragment shader: not run on this core yet (%s)\n", why);
+   so->ht_why = why;
+   if (why)
       return false;
-   }
    p->psize = psize;
    so->ht_n_sa = MAX2(so->const_dwords, out->sa_slots);
    so->color_reg = out->colour_pa;
    so->temps = out->n_temps;
-   p->code = so->prog.code = sgxws_ht_upload_fs(ctx->hw, out->code, out->n_code, out->colour_pa);
+   /* (kept for its blended and masked variants, sgx_fs_program) */
+   free(so->code);
+   so->n_code = 0;
+   if (!(so->code = malloc(MAX2(out->n_code, 1) * sizeof(*so->code))))
+      return false;
+   memcpy(so->code, out->code, out->n_code * sizeof(*so->code));
+   so->n_code = out->n_code;
+   p->code = so->prog.code =
+      sgxws_ht_upload_fs(ctx->hw, out->code, out->n_code, out->colour_pa, NULL);
    return p->code != 0;
 }
 
@@ -3347,8 +3354,9 @@ sgx_create_shader_state(struct pipe_context *pctx,
       so->ht_nir = nir_shader_clone(NULL, nir);
       return so;
    }
-   /* and its fragment shader is compiled when no fixed program draws it
-    * (ht_finish_fs): from st's NIR, as the other cores' are */
+   /* and its fragment shader is compiled (ht_finish_fs), from st's NIR as the
+    * other cores' are: the program when no fixed one draws it, and for a
+    * fixed one's draws that blend or mask the colour */
    nir_shader *ht_fs = host_tiled && nir->info.stage == MESA_SHADER_FRAGMENT &&
                              !nir->info.io_lowered
                           ? nir_shader_clone(NULL, nir)
@@ -3405,14 +3413,17 @@ sgx_create_shader_state(struct pipe_context *pctx,
    else if (nir->info.stage == MESA_SHADER_FRAGMENT)
       match_fs(so, host_tiled);
    if (ht_fs) {
-      if (!so->kind || (sgx_drv_debug & SGX_DEBUG_HT_COMPILE)) {
-         enum sgx_shader_kind fixed = so->kind;
-         uint64_t t = os_time_get_nano();
+      enum sgx_shader_kind fixed = so->kind;
+      uint64_t t = os_time_get_nano();
 
-         if (!compile_shader(ctx, so, ht_fs, NULL, 0, 0, NULL, 0, NULL, false, 0, NULL, 0))
-            so->kind = fixed;
-         ctx->stats.compile_ns += os_time_get_nano() - t;
-      }
+      so->ht_compiled =
+         compile_shader(ctx, so, ht_fs, NULL, 0, 0, NULL, 0, NULL, false, 0, NULL, 0);
+      ctx->stats.compile_ns += os_time_get_nano() - t;
+      if (!so->ht_compiled || (fixed && !(sgx_drv_debug & SGX_DEBUG_HT_COMPILE)))
+         so->kind = fixed;
+      if (!fixed && so->ht_why)
+         fprintf(stderr, "sgx: fragment shader: not run on this core yet (%s)\n",
+                 so->ht_why);
       ralloc_free(ht_fs);
    }
 
@@ -3935,7 +3946,9 @@ sgx_fs_program(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       return 0;
    simple_mtx_lock(&screen->lock);
    struct sgxws_fs_feedback fb = {so->discard_pa, so->depth_pa, ms4};
-   va = so->code1 && so->discard_pa >= 0
+   va = screen->core->host_tiled
+           ? sgxws_ht_upload_fs(ctx->hw, so->code, so->n_code, so->color_reg, b)
+        : so->code1 && so->discard_pa >= 0
            ? sgxws_upload_fs_split(ctx->hw, so->code, so->n_code, so->code1,
                                    so->n_code1, so->color_reg, b, &fb,
                                    so->temps)
