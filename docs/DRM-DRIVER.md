@@ -180,6 +180,13 @@ VM so far before it lets go of the pages.
   guilty job, `-ECANCELED` otherwise, and for that context's queued jobs, which never run), and the microkernel is stopped and started from a
   clean control block and an empty CCB. This is the "discard" recovery of UKERNEL.md 5a.
   If it does not start again, the device is lost and every later job fails with `-EIO`.
+- A render bigger than the parameter buffer is drawn in pieces (UKERNEL.md "Out of
+  memory") and may outlast one timeout while it works. At a render's timeout the driver
+  reads the DPM's page state (the TA's and 3D's free-list heads, 0x700 and 0x70c, and
+  the page counts, 0x724 and 0x72c) and the kicks the microkernel has taken. If any of
+  them moved since the kick or the last timeout, the job isn't hung and gets another
+  timeout, up to 5 timeouts from its kick (10 s). A GPU that stops
+  moving is reset at its next timeout.
   Before the restart the driver does what an unload does: deinit script, cores held in
   reset, bus mastering dropped (`restart_quiesce`). With the per-VM PB, **14 forced
   hangs in a row** (TA page faults from an unmapped vertex address, `SGXGEN_FAULT=1`,

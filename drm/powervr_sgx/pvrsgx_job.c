@@ -67,26 +67,16 @@ static unsigned int pvrsgx_job_timeout_ms(const struct pvrsgx_device *sdev)
  * out of pages, the microkernel renders what is binned to free them, and the
  * TA goes on (docs/UKERNEL.md "Out of memory"). Such a frame can take longer
  * than one timeout and still be working. A job whose GPU has moved since the
- * last look gets another timeout, up to job_max_ms from its kick.
+ * last look gets another timeout, up to PVRSGX_JOB_MAX_TIMEOUTS in all.
  */
-static int job_max_ms = -1;
-module_param(job_max_ms, int, 0444);
-MODULE_PARM_DESC(job_max_ms,
-		 "How long a job that keeps the GPU working may run before the GPU is reset, in ms (-1, the default: 5 job timeouts; 0: one timeout)");
+#define PVRSGX_JOB_MAX_TIMEOUTS	5
 
-static u64 pvrsgx_job_max_ns(const struct pvrsgx_device *sdev)
-{
-	u64 timeout = pvrsgx_job_timeout_ms(sdev);
-
-	return (job_max_ms >= 0 ? max_t(u64, job_max_ms, timeout) : 5 * timeout) * NSEC_PER_MSEC;
-}
+static_assert(PVRSGX_JOB_PROGRESS_WORDS == PVRSGX_DPM_PROGRESS_REGS + 1);
 
 /*
  * What moves while the GPU works on a render: the DPM's page state, as the TA
  * allocates and the 3D frees, and the kicks the microkernel has taken.
  */
-static_assert(PVRSGX_JOB_PROGRESS_WORDS == PVRSGX_DPM_PROGRESS_REGS + 1);
-
 static void pvrsgx_job_progress(struct pvrsgx_device *sdev, u32 *p)
 {
 	const u32 *regs = sdev->cr->dpm_progress;
@@ -104,7 +94,7 @@ static bool pvrsgx_job_progressed(struct pvrsgx_device *sdev, struct pvrsgx_job 
 
 	if (job->type != DRM_POWERVR_SGX_JOB_TYPE_RENDER || !sdev->cr->dpm_progress[0] ||
 	    job->sent_in_part || sdev->faulted || !READ_ONCE(sdev->powered) ||
-	    ran >= pvrsgx_job_max_ns(sdev))
+	    ran >= (u64)PVRSGX_JOB_MAX_TIMEOUTS * pvrsgx_job_timeout_ms(sdev) * NSEC_PER_MSEC)
 		return false;
 	pvrsgx_job_progress(sdev, now);
 	if (!memcmp(now, job->progress, sizeof(now)))
