@@ -300,12 +300,14 @@ ht_wrap(enum pipe_tex_wrap w)
    }
 }
 
-/* The texture a unit samples: level 0 of a 2D texture without mipmaps
- * sampled, or a cube map of one level, not A8, L8 or LA88; false when this
- * core can't sample it yet.  A linear level's rows are its width rounded up
- * to 8 apart, as in the texture heap (2026-12-04); a buffer read in place (a
- * render target, an import) has to have rows so far apart (its pitch, a
- * multiple of 32).  A cube's faces are twiddled, square and a power of two,
+/* The texture a unit samples: a 2D texture or a cube map, not A8, L8 or
+ * LA88; false when this core can't sample it yet.  Mipmaps are sampled from
+ * a twiddled chain (each level after the last, TEX.md "Mipmaps"), so a
+ * linear texture's are refused: an NPOT one, or a render target made
+ * without mipmaps (sgx_tex_twiddled).  A linear level's rows are its width
+ * rounded up to 8 apart, as in the texture heap (2026-12-04); a buffer read
+ * in place (a render target, an import) has to have rows so far apart (its
+ * pitch, a multiple of 32).  A cube's faces are twiddled, square and a power of two,
  * one after the other (sgx_tex_offset) */
 static bool
 ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
@@ -313,27 +315,30 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    struct pipe_sampler_view *view = unit < PIPE_MAX_SAMPLERS ? ctx->views[unit] : NULL;
    const struct pipe_sampler_state *sampler = unit < PIPE_MAX_SAMPLERS ? ctx->samplers[unit] : NULL;
    struct sgx_resource *res;
-   unsigned w, h;
-   bool cube;
+   unsigned w, h, base;
+   bool cube, mips;
 
    if (!view || !view->texture ||
        (view->target != PIPE_TEXTURE_2D && view->target != PIPE_TEXTURE_RECT &&
         view->target != PIPE_TEXTURE_CUBE) ||
        !sgx_resource_sampleable(res = sgx_resource(view->texture)))
       return false;
-   /* (a cube with more levels: its faces are further apart, unmeasured
-    * here) */
    cube = view->target == PIPE_TEXTURE_CUBE;
-   if (cube && (view->texture->target != PIPE_TEXTURE_CUBE || view->texture->last_level ||
-                !res->texture || !sgx_tex_twiddled(view->texture, view->texture->width0,
-                                                   view->texture->height0)))
+   if (cube && (view->texture->target != PIPE_TEXTURE_CUBE || !res->texture ||
+                !sgx_tex_twiddled(view->texture, view->texture->width0,
+                                  view->texture->height0)))
       return false;
-   if (view->u.tex.first_level ||
-       (sampler && sampler->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
-        view->u.tex.last_level > view->u.tex.first_level))
+   base = cube ? 0 : view->u.tex.first_level;
+   w = u_minify(view->texture->width0, base), h = u_minify(view->texture->height0, base);
+   mips = sampler && sampler->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
+          view->u.tex.last_level > base;
+   if (mips && (!res->texture || !sgx_tex_twiddled(view->texture, w, h)))
       return false;
-   w = view->texture->width0, h = view->texture->height0;
+   if (base && !sgx_tex_twiddled(view->texture, w, h))
+      return false;
    memset(t, 0, sizeof(*t));
+   t->mips = mips;
+   t->mip_linear = mips && sampler->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
    t->w = w, t->h = h;
    t->cube = cube;
    t->t1_format = res->plane_format ? res->plane_format : sgx_tex_format(view->texture->format);
@@ -351,7 +356,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    }
    if (res->texture) {
       t->twiddled = cube || sgx_tex_twiddled(view->texture, w, h);
-      t->va = res->bo.va + sgx_tex_offset(view->texture, 0, 0);
+      t->va = res->bo.va + sgx_tex_offset(view->texture, base, 0);
    } else {
       t->va = res->bo.va + res->plane_offset;
       if (res->pitch != ALIGN_POT(w, 8))
@@ -365,8 +370,8 @@ static void
 ht_cant_sample(struct sgx_context *ctx)
 {
    if (!ctx->warned_shader) {
-      fprintf(stderr, "sgx: a texture this core can't sample yet (mipmaps, not 2D or a "
-                      "cube of one level, A8, L8 or LA88)\n");
+      fprintf(stderr, "sgx: a texture this core can't sample yet (linear mipmaps, not 2D "
+                      "or a cube, A8, L8 or LA88)\n");
       ctx->warned_shader = true;
    }
 }
