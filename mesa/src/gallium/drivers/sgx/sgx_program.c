@@ -1206,6 +1206,7 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
    if (why)
       return false;
    p->psize = psize;
+   p->sa_base = SGXWS_HT_SA_BASE;
    so->ht_n_sa = MAX2(so->const_dwords, out->sa_slots);
    so->color_reg = out->colour_pa;
    so->temps = out->n_temps;

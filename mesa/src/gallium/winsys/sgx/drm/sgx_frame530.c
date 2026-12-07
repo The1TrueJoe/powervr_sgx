@@ -638,10 +638,10 @@ object_tex(uint32_t *o, const uint32_t pds[3], const float uv[3][2], const uint3
    put_isp(o + tex_isp(argb), isp, argb ? 0x44 : n, vtx, z);
 }
 
-/* a secondary task loading n words from va into sa9 on, 16 a DOUTD
+/* a secondary task loading n words from va into sa<base> on, 16 a DOUTD
  * (2026-12-07: a longer one loads nothing), then running the nop task */
 static uint32_t
-sa_secondary(struct sgxws_ctx *c, uint32_t va, unsigned n)
+sa_secondary(struct sgxws_ctx *c, uint32_t va, unsigned n, unsigned base)
 {
    unsigned dmas = DIV_ROUND_UP(n, 16), rows = 1 + dmas, k = 0;
    uint32_t p[4 * 9 + 10], at;
@@ -651,7 +651,7 @@ sa_secondary(struct sgxws_ctx *c, uint32_t va, unsigned n)
    p[1] = 0x00000004;
    for (unsigned d = 0; d < dmas; d++) {
       p[4 * (d + 1)] = va + 64 * d;
-      p[4 * (d + 1) + 1] = (MIN2(n - 16 * d, 16) - 1) | (SGXWS_HT_SA_BASE + 16 * d) << 8;
+      p[4 * (d + 1) + 1] = (MIN2(n - 16 * d, 16) - 1) | (base + 16 * d) << 8;
    }
    for (unsigned d = 0; d < dmas; d++)
       p[4 * rows + k++] = MOVS(d + 1, 0, 0, 1, DOUTD);
@@ -969,7 +969,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    /* the triangles, each with its colour's program; an iterated one takes
     * two primary attributes a pixel (one never ends the render) */
    uint32_t last_sec = 0;
-   unsigned last_sa = 0;
+   unsigned last_sa = 0, last_base = 0;
 
    for (unsigned i = 0; i < h->n_tris; i++) {
       const struct ht_tri *tri = &h->tris[i];
@@ -987,15 +987,16 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       if (tri->prog >= 0) {
          const struct sgxws_ht_prog *p = &h->progs[tri->prog];
 
-         if (tri->n_sa && (!last_sec || tri->sa != last_sa)) {
-            last_sec = sa_secondary(c, base + sa_at + tri->sa * 4, tri->n_sa);
+         if (tri->n_sa && (!last_sec || tri->sa != last_sa || p->sa_base != last_base)) {
+            last_sec = sa_secondary(c, base + sa_at + tri->sa * 4, tri->n_sa, p->sa_base);
             last_sa = tri->sa;
+            last_base = p->sa_base;
          }
          if (tri->n_sa)
             pds[0] = last_sec;
          /* b18-21: the secondary attributes, sa0 on, in 32s (1 the stock
           * triangles'; 2026-12-07) */
-         pds[1] = HT_OBJ_CTL | MAX2(DIV_ROUND_UP(SGXWS_HT_SA_BASE + tri->n_sa, 32), 1) << 18 |
+         pds[1] = HT_OBJ_CTL | MAX2(DIV_ROUND_UP(p->sa_base + tri->n_sa, 32), 1) << 18 |
                   p->psize;
          pds[2] = prog_prims[tri->prog];
          object_sets(w + tri->obj / 4, pds, 2 * p->n_sets, h->set_data + tri->sets,
