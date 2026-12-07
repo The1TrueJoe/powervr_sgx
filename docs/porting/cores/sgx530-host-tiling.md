@@ -85,6 +85,11 @@ draws is two triangles over the target, in draw order. It can't end the frame an
 the next one, because these frames don't store their depth and stencil (C,
 [log](../../log/entries/2026-12-07-1200-sgx530-frames-without-a-clear.md)).
 
+**A compiled program's texture samples** (non-dependent ones, 2D) are the PDS's: a DOUTI
+with the sample's coordinate set in b0-3 and b11 on the last sample, then a DOUTT of the
+texture's three words, the SGX535 form (C,
+[log](../../log/entries/2026-12-07-1400-sgx530-texture-samples.md)).
+
 **The scissor is applied on the CPU:** each triangle is clipped to it in window space before
 it's binned. The SGX545's way, pass type 3 objects that write the ISP's visible bits (STATE.md
 "Scissor and partial viewports"), isn't tried on this core yet.

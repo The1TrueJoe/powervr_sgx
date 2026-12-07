@@ -24,6 +24,7 @@
 #include "util/u_prim.h"
 
 #include "sgx_context.h"
+#include "sgx_csb.h"
 #include "sgx_program.h"
 #include "sgx_resource.h"
 #include "sgx_screen.h"
@@ -284,26 +285,58 @@ buffer_data(const struct pipe_vertex_buffer *vb, size_t *size)
    return sgx_resource(vb->buffer.resource)->data;
 }
 
-/* the texture a host-tiled draw samples: level 0.  A linear level's rows
- * are its width rounded up to 8 apart, as in the texture heap (2026-12-04);
- * a buffer read in place (a render target, an import) has to have rows so
- * far apart (its pitch, a multiple of 32) */
+static unsigned
+ht_wrap(enum pipe_tex_wrap w)
+{
+   switch (w) {
+   case PIPE_TEX_WRAP_MIRROR_REPEAT:
+      return 1;
+   case PIPE_TEX_WRAP_CLAMP:
+   case PIPE_TEX_WRAP_CLAMP_TO_EDGE:
+   case PIPE_TEX_WRAP_CLAMP_TO_BORDER:
+      return 2;
+   default:
+      return 0;
+   }
+}
+
+/* The texture a unit samples: level 0 of a 2D texture without mipmaps
+ * sampled, not A8, L8 or LA88; false when this core can't sample it yet.
+ * A linear level's rows are its width rounded up to 8 apart, as in the
+ * texture heap (2026-12-04); a buffer read in place (a render target, an
+ * import) has to have rows so far apart (its pitch, a multiple of 32) */
 static bool
 ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
 {
    struct pipe_sampler_view *view = unit < PIPE_MAX_SAMPLERS ? ctx->views[unit] : NULL;
-   const struct pipe_sampler_state *sampler = ctx->samplers[unit];
+   const struct pipe_sampler_state *sampler = unit < PIPE_MAX_SAMPLERS ? ctx->samplers[unit] : NULL;
    struct sgx_resource *res;
    unsigned w, h;
 
-   if (!view || !view->texture || view->target == PIPE_BUFFER ||
+   if (!view || !view->texture ||
+       (view->target != PIPE_TEXTURE_2D && view->target != PIPE_TEXTURE_RECT) ||
        !sgx_resource_sampleable(res = sgx_resource(view->texture)))
+      return false;
+   if (view->u.tex.first_level ||
+       (sampler && sampler->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
+        view->u.tex.last_level > view->u.tex.first_level))
       return false;
    w = view->texture->width0, h = view->texture->height0;
    memset(t, 0, sizeof(*t));
    t->w = w, t->h = h;
    t->t1_format = res->plane_format ? res->plane_format : sgx_tex_format(view->texture->format);
-   t->linear = sampler && sampler->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
+   /* (A8, L8 and LA88 read as other formats here, and past the texture:
+    * the SGX545's T1 numbers aren't this core's for them, 2026-12-07) */
+   if (t->t1_format == SGX_TEXSTATE_FORMAT_A8 || t->t1_format == SGX_TEXSTATE_FORMAT_L8 ||
+       t->t1_format == SGX_TEXSTATE_FORMAT_LA88)
+      return false;
+   t->wrap_s = t->wrap_t = 2;
+   if (sampler) {
+      t->linear = sampler->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
+      t->min_linear = sampler->min_img_filter == PIPE_TEX_FILTER_LINEAR;
+      t->wrap_s = ht_wrap(sampler->wrap_s);
+      t->wrap_t = ht_wrap(sampler->wrap_t);
+   }
    if (res->texture) {
       t->twiddled = sgx_tex_twiddled(view->texture, w, h);
       t->va = res->bo.va + sgx_tex_offset(view->texture, 0, 0);
@@ -313,6 +346,17 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
          return false;
    }
    return t->t1_format != 0;
+}
+
+/* a sampled texture's buffer, as the frame reads it */
+static void
+ht_use_texture(struct sgx_context *ctx, unsigned unit)
+{
+   struct sgx_resource *tex = sgx_resource(ctx->views[unit]->texture);
+
+   tex->use_seq = sgxws_next_seq(ctx->hw);
+   if (tex->shared)
+      sgxws_use_bo(ctx->hw, &tex->bo, false);
 }
 
 /* a varying's output in the draw module's numbering (nir_to_tgsi's: VARn is
@@ -441,6 +485,17 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    /* (its variant: sgx_fs_program takes the screen's lock) */
    if (kind == SGX_SHADER_COMPILED) {
       st->prog_hw = fs->ht_prog;
+      /* its samples' textures, the units' now */
+      for (unsigned k = 0; k < st->prog_hw.n_tex; k++) {
+         if (!ht_texture(ctx, fs->ht_tex_unit[k], &st->prog_hw.tex[k])) {
+            if (!ctx->warned_shader) {
+               fprintf(stderr, "sgx: a texture this core can't sample yet (mipmaps, "
+                               "not 2D, A8, L8 or LA88)\n");
+               ctx->warned_shader = true;
+            }
+            return;
+         }
+      }
       if (epilogue && hs.color_mask &&
           !(st->prog_hw.code = sgx_fs_program(ctx, fs, &epi, false)))
          return;
@@ -510,13 +565,10 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          st->set_out[s] = fs->ht_slot[s] == 0xff
                              ? -1
                              : find_output(draw, VARYING_SLOT_VAR0 + fs->ht_slot[s]);
-      if (st->textured) {
-         struct sgx_resource *tex = sgx_resource(ctx->views[fs->tex_unit]->texture);
-
-         tex->use_seq = sgxws_next_seq(ctx->hw);
-         if (tex->shared)
-            sgxws_use_bo(ctx->hw, &tex->bo, false);
-      }
+      if (st->textured)
+         ht_use_texture(ctx, fs->tex_unit);
+      for (unsigned k = 0; st->prog && k < st->prog_hw.n_tex; k++)
+         ht_use_texture(ctx, fs->ht_tex_unit[k]);
       if (kind == SGX_SHADER_FS_VARYING || st->textured) {
          bool colour = fs->varying_loc == VARYING_SLOT_COL0 ||
                        fs->varying_loc == VARYING_SLOT_COL1;
