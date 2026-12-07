@@ -18,7 +18,7 @@ among them.
   `glsl130`, as R11G11B10F is.
 - **Blending.** The epilogue blends bytes, so these targets were drawn unblended. The
   16F ones and R11G11B10F are now blended in the program, like sRGB: each plane's channel
-  with the tile's F32 word, unclamped (`blend_plane`). The blend colour is unclamped too.
+  with the tile's F32 word, unclamped (`blend_plane`). The blend color is unclamped too.
   The 32F ones don't claim `PIPE_BIND_BLENDABLE`, so `EXT_float_blend` stays off. Before
   this, `fbo.color.blend.*16f*`, `r11f_g11f_b10f_src_over` and the 30
   `render.shared_colorbuffer` cases on these formats failed.

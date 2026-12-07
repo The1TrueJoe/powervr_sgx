@@ -4120,7 +4120,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
    bool srgb =
       sgx_cbuf(ctx)->texture && util_format_is_srgb(sgx_cbuf(ctx)->format);
    /* a float word or plane: blended in the program too (blend_plane), with
-    * the colour unclamped */
+    * the color unclamped */
    bool fblend =
       rt_int >= 2 && !util_format_is_pure_integer(sgx_cbuf(ctx)->format);
    if (srgb || fblend) {
@@ -4140,7 +4140,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
          rt_blend.alpha_func = rb->alpha_func;
          rt_blend.alpha_src_factor = rb->alpha_src_factor;
          rt_blend.alpha_dst_factor = rb->alpha_dst_factor;
-         /* the blend colour, clamped for sRGB (fixed point), only when
+         /* the blend color, clamped for sRGB (fixed point), only when
           * read */
          for (unsigned i = 0; i < 4; i++) {
             unsigned u = util_blendfactor_without_invert(f[i]);
