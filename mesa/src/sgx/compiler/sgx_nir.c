@@ -2363,9 +2363,10 @@ txf_to_txl_instr(nir_builder *b, nir_tex_instr *tex, void *data)
 }
 
 /* a texel of a tex_r32x4 / tex_r32x2 unit: N planes, each an R32 texture
- * of the texel's size, channel c in plane c. One read per plane at the
- * read's own coordinate and LOD, tagged with its plane
- * (sgx_sample_info.plane); the driver points each at its plane */
+ * (or cube map) of the texel's size, channel c in plane c. One read per
+ * plane at the read's own coordinate and LOD, a cube's face chosen by the
+ * sampler as for any cube, tagged with its plane (sgx_sample_info.plane);
+ * the driver points each at its plane */
 static bool
 r32_instr(nir_builder *b, nir_tex_instr *tex, void *data)
 {
@@ -2373,7 +2374,6 @@ r32_instr(nir_builder *b, nir_tex_instr *tex, void *data)
    unsigned u = tex->texture_index;
    if (!o || u >= 32 || nir_tex_instr_is_query(tex) ||
        (tex->backend_flags & SGX_TEX_PLANAR) ||
-       tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE ||
        tex->sampler_dim == GLSL_SAMPLER_DIM_BUF ||
        tex->sampler_dim == GLSL_SAMPLER_DIM_MS ||
        (tex->op != nir_texop_tex && tex->op != nir_texop_txb &&
@@ -2656,6 +2656,24 @@ lower_noperspective(nir_shader *s, nir_variable *wv)
    return true;
 }
 
+/* The SGX530 has no fsqrt and no three-source clamp (ISA.md "SGX530"):
+ * sqrt(x) = rcp(rsq(x)) (0 -> rcp(inf) = 0), fsat(x) = min(max(x, 0), 1).
+ * After the last algebraic pass, which would fold the clamp back. */
+static bool
+sgx530_instr(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   if (alu->op != nir_op_fsqrt && alu->op != nir_op_fsat)
+      return false;
+   b->cursor = nir_before_instr(&alu->instr);
+   nir_def *x = nir_ssa_for_alu_src(b, alu, 0);
+   nir_def *r = alu->op == nir_op_fsqrt
+                   ? nir_frcp(b, nir_frsq(b, x))
+                   : nir_fmin(b, nir_fmax(b, x, nir_imm_floatN_t(b, 0.0, x->bit_size)),
+                              nir_imm_floatN_t(b, 1.0, x->bit_size));
+   nir_def_replace(&alu->def, r);
+   return true;
+}
+
 void
 sgx_lower(struct sgx_ctx *c)
 {
@@ -2791,6 +2809,10 @@ sgx_lower(struct sgx_ctx *c)
    NIR_PASS(_, s, nir_opt_constant_folding);
    NIR_PASS(_, s, nir_opt_cse);
    NIR_PASS(_, s, nir_opt_dce);
+
+   if (c->opts->sgx530)
+      NIR_PASS(_, s, nir_shader_alu_pass, sgx530_instr,
+               nir_metadata_control_flow, NULL);
 
    NIR_PASS(_, s, nir_convert_from_ssa, true, false);
    /* 16-bit vectors stay vecN: the backend packs F16 halves itself */

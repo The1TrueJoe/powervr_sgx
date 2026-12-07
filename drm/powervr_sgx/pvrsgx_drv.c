@@ -157,6 +157,9 @@ static int pvrsgx_ioctl_dev_query(struct drm_device *drm, void *data, struct drm
 		if (xfer && xfer->supported)
 			c.job_types |= BIT(DRM_POWERVR_SGX_JOB_TYPE_TRANSFER);
 		c.render_exts = render ? pvrsgx_cmd_ext_mask(render) : 0;
+		/* Occlusion-query results need a microkernel that collects them. */
+		if (!(sdev->fw.features & PVRSGX_UKFW_VIS_RESULTS))
+			c.render_exts &= ~BIT_ULL(DRM_POWERVR_SGX_EXT_VIS_RESULTS);
 		c.ta_kick_exts = kick ? pvrsgx_cmd_ext_mask(kick) : 0;
 		c.transfer_exts = xfer ? pvrsgx_cmd_ext_mask(xfer) : 0;
 		if (!pvrsgx_allow_unisolated)	/* bring-up only, as the submit refuses it */

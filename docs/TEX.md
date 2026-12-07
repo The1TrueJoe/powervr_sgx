@@ -133,6 +133,34 @@ at offset 0x556 reads 0x554, the 2x1 level's first texel; 128x8's 1x1 at
 0x55e reads 0x55c. 32x32's 1x1 at 0x554 reads right. So T2's low two bits
 look ignored (**guess**; not avoided by the driver yet).
 
+**NPOT mipmaps** (**hardware**: `tools/isa/hwt_npot2d.py` through
+`hwt_open.py`, a CE5300 board, rev 1014, 2026-12-04). A linear (layout 3)
+NPOT texture sampled through mipmaps locks the 3D (PIGLIT.md), and no NPOT
+form of layouts 0 or 3 is known. A volume (layout 1, section 14) one slice
+deep (T3's depth field 0) is an NPOT 2D chain the sampler walks instead:
+
+- each level is plain rows (texel (x, y) at y * pitch + x, no tiles), its
+  width and height each **rounded up to even when both are over 1** (5x7:
+  pitch 6, 8 rows; 3x1 and 1x2 as they are);
+- the next level starts right after the last row, no other padding; the
+  levels are GL's (floor halving, down to 1x1);
+- `smp.2d` and `smp.3d` (r = 0.5) read it alike; REPEAT and MIRRORED_REPEAT
+  wrap at the real size, LINEAR filters within a level and the mip filter
+  between levels, and nothing hangs.
+
+Checked: every level of 12 sizes (5x7, 2x3, 3x2, 6x10, 12x4, 13x9, 17x1,
+1x17, 31x33, 63x29, 100x30, 255x3), the first texels and the last of each,
+448 reads, all where the rule puts them; RGBA8888 texels from the `idx`
+heap. It also explains hwt_vol5's 5x7x3 (its 2x3x1 level 1 took 8 texels,
+not 6). 8- and 16-bit texels are not measured. The PBE writes a pitch of
+any even number of pixels (STATE.md: pitch / 2 - 1), so such a chain can be
+rendered into.
+
+The driver lays mipmapped linear 2D textures of 32-bit texels out so
+(`sgx_tex_flat_chain`). Other NPOT chains (8- and 16-bit texels, volumes,
+whose levels overlap: section 14) are sampled a level at a time, the
+program picking it (`sgx_program.c` `npot_levels`).
+
 **glGenerateMipmap runs on the GPU** (**capture**): one transfer per level
 (mg64: six, before the frame's kicks), each sampling the previous level as a
 twiddled texture (T0 `001e0090`: clamp, nearest, no mips) and writing the
@@ -567,6 +595,25 @@ So faces are packed when level 0 is smaller than one 16×16 tile and aligned
 otherwise. Every texel of all four captures sits where `check.py --cube
 --face-stride` predicts (384, 510, 2046 and 8190 texels).
 
+**A packed face's stride is its chain rounded up to 4 bytes** (**hardware,
+open driver**, 2026-12-01). The sampler is what decides it, and for a chain
+small enough to pack it does not use the DDK's 0x800 grid at all: a 16×16 L8
+cube with five levels (chain 0x155) samples every face and every level where
+they are written only at a 0x158 face stride — at 0x155 face f's levels slip
+3·f bytes and levels 2..4 of the later faces read the next face's level 0, and
+at 0x800 the five faces after +X read past the texture. An 8×8 L8 cube with
+four levels (chain 0x55) wants 0x58 the same way, and 0x154 (RGBA 8×8, four
+levels) is already a multiple of 4. The boundary is the chain: one inside
+0x200 bytes packs (0x155 and 0x154 do), one at 0x200 or over keeps the 0x800
+grid in every format (16×16 LA88 0x2aa: at 0x2aa, 0x2ac, 0x2b0, 0x300 and
+0x400 the faces after +X slide, at 0x2ac by two bytes a face; 16×16 RGBA8
+0x554; 32×32 L8 0x555). The level offsets inside a packed face are
+the chain's own. `mesa/tests/sgx_cubel8` checks the six faces at all five
+levels; dEQP-GLES2 `texture.size.cube.16x16_l8_mipmap` read five faces black
+at 0x800 and the wrong texels at level 1 at 0x155. `mesa/tests/sgx_smallmip`
+sweeps the face stride over every format and side (0x158 L8/A8 16×16, 0xac
+LA88 8×8, 0x800 LA88 16×16).
+
 **The alignment is 0x800 bytes in every format** (**capture**, 2026-11-02:
 probe cubes with full chains and NEAREST_MIPMAP_NEAREST, the DDK's texture
 buffer divided by six):
@@ -585,6 +632,21 @@ changes that (**hardware**). The DDK keeps such a cube in different storage
 of LINEAR samples a 0x1800 buffer (six 0x400 faces, level 0 only), the same
 cube with NEAREST_MIPMAP_NEAREST a 0x3000 one. The driver keeps a copy of
 the level-0 faces for that case (`res->cube0`; **hardware, open driver**).
+
+**Cube maps of the 32-bit word formats** (**hardware, open driver**: a
+CE5300 board, rev 1014, 2026-12-04; issue #187). R32, RG32 and RGBA32
+words (the integer formats, R32F to RGBA32F, and the half floats and packed
+floats stored as F32 planes) are a plane a channel, each plane laid out as
+an RGBA8 cube is (six faces of chains, the 0x800 alignment above),
+`sgx_tex_plane_stride` from one plane to the next; the level-0 copy keeps
+the same plane stride. A plane is sampled as T1 0x0c, which returns the
+word unchanged, layout 2, NEAREST: the sampler picks the face and the level.
+LINEAR on a float cube is four NEAREST taps in the shader on the face GL
+picks, each turned back into a direction (a tap past the edge reads the
+face beside it). `mesa/tests/sgx_cubeplanes`: every texel of every face
+and level of 8, 16 and 64 texel cubes in RGBA16F, RGB16F, LA16F, RGBA32F
+and L32F, mipmapped and through the level-0 copy, and a magnified half-float
+face with LINEAR against a bilinear filter: all right.
 
 **NPOT faces** (**capture**). The DDK samples a 12×12, 15×15 or 20×20 cube
 as one linear face (T1 layout 3, a buffer of one face's bytes at the 8-texel
@@ -1102,7 +1164,7 @@ until it is confirmed.
   find a PBE mode that writes the volume order.
 - An NPOT volume's mipmaps: the sampler's level offsets (w * h * d texels)
   overlap the levels' cubes; a level-offset or layout field that changes
-  this isn't known.
+  this isn't known. The program picks the level instead (`npot_levels`).
 
 ### 15. Depth textures
 

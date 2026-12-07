@@ -132,4 +132,15 @@ Rules (rev3-commands.md section 3):
            doc="Region headers, 12 bytes per tile of the tile range; nonzero exactly when bit 0 is set"/>
   </extension>
 
+  <!-- Occlusion queries: the ISP's eight visibility counters, summed over the
+       render (its partial renders too), written into a buffer object at the
+       render's completion. Only with a microkernel that collects them
+       (PVRSGX_UKFW_VIS_RESULTS); the kernel then lists the extension. -->
+  <extension name="VIS_RESULTS" id="4" command="render" cores="sgx545">
+    <field name="results_handle" type="u32" check="none"
+           doc="GEM handle of the buffer the eight 32-bit counters go to, or 0 for none"/>
+    <field name="results_offset" type="u32" check="mask" mask="0xffffffe0"
+           doc="Byte offset of the 32 bytes in it, a multiple of 32"/>
+  </extension>
+
 </powervr_sgx_cmd>

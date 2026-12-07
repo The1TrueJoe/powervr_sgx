@@ -837,11 +837,13 @@ struct drm_powervr_sgx_ext {
 #define DRM_POWERVR_SGX_EXT_SGX545_TA_KICK 2
 /* &struct drm_powervr_sgx_ext_sgx530_transfer, for sgx530 */
 #define DRM_POWERVR_SGX_EXT_SGX530_TRANSFER 3
+/* &struct drm_powervr_sgx_ext_vis_results, for sgx545 */
+#define DRM_POWERVR_SGX_EXT_VIS_RESULTS 4
 
 /**
  * struct drm_powervr_sgx_cmd_render - A render command
  *
- * Extensions: &struct drm_powervr_sgx_ext_sgx545_render.
+ * Extensions: &struct drm_powervr_sgx_ext_sgx545_render, &struct drm_powervr_sgx_ext_vis_results.
  */
 struct drm_powervr_sgx_cmd_render {
 	/** @head: The common head. */
@@ -949,6 +951,26 @@ struct drm_powervr_sgx_ext_sgx545_render {
 
 	/** @flags_3d: 3D flags; bit 8 uses the stencil buffer. */
 	__u32 flags_3d;
+};
+
+/**
+ * struct drm_powervr_sgx_ext_vis_results - Extension %DRM_POWERVR_SGX_EXT_VIS_RESULTS
+ *
+ * For &struct drm_powervr_sgx_cmd_render, on sgx545.
+ * Absent, its fields read as zero.
+ */
+struct drm_powervr_sgx_ext_vis_results {
+	/** @base: The common head. */
+	struct drm_powervr_sgx_ext base;
+
+	/**
+	 * @results_handle: GEM handle of the buffer the eight 32-bit counters
+	 * go to, or 0 for none.
+	 */
+	__u32 results_handle;
+
+	/** @results_offset: Byte offset of the 32 bytes in it, a multiple of 32. */
+	__u32 results_offset;
 };
 
 /**

@@ -414,6 +414,8 @@ static void rtds_release(struct kref *ref)
 	pvrsgx_kobj_drop_sent(sdev, &s->tailptr, sent);
 	pvrsgx_kobj_drop_sent(sdev, &s->ta40, sent);
 	pvrsgx_kobj_drop_sent(sdev, &s->ta50, sent);
+	if (s->vis)
+		pvrsgx_kobj_drop_sent(sdev, &s->vis, sent);
 	for (int i = 0; i < 2; i++) {
 		pvrsgx_kobj_drop_sent(sdev, &s->bgblock[i], sent);
 		pvrsgx_kobj_drop_sent(sdev, &s->rd[i], sent);
@@ -549,6 +551,10 @@ struct pvrsgx_rt_dataset *pvrsgx_rtds_create(struct pvrsgx_context *ctx, u32 w, 
 				     s->n.tailptr_bytes, 0, vm);
 	err = err ?: pvrsgx_kobj_new(sdev, &s->ta40, PVRSGX_KRANGE_TADATA, 0x40, 0, vm);
 	err = err ?: pvrsgx_kobj_new(sdev, &s->ta50, PVRSGX_KRANGE_TADATA, 0x50, 0, vm);
+	/* Occlusion-query result blocks, which the microkernel writes. */
+	if (sdev->fw.features & PVRSGX_UKFW_VIS_RESULTS)
+		err = err ?: pvrsgx_kobj_new(sdev, &s->vis, PVRSGX_KRANGE_KDATA,
+					     PVRSGX_VIS_SLOTS * 32, 0, NULL);
 	for (int i = 0; i < 2; i++) {
 		err = err ?: pvrsgx_kobj_new(sdev, &s->bgblock[i], PVRSGX_KRANGE_3DPARAMS, 0x200,
 					     r->pb->base, vm);
@@ -723,6 +729,8 @@ static void dbg_kicked(struct pvrsgx_render_dbg *d, struct pvrsgx_rt_dataset *s,
 }
 #endif
 
+static int vis_results_init(struct drm_file *file, struct pvrsgx_job *job);
+
 int pvrsgx_render_job_init(struct drm_file *file, struct pvrsgx_job *job,
 			   const struct drm_powervr_sgx_job *in)
 {
@@ -781,6 +789,7 @@ int pvrsgx_render_job_init(struct drm_file *file, struct pvrsgx_job *job,
 		err = err ?: pvrsgx_cmd_take(sdev, kdef, &cctx, vm, &rj->kick[k], present);
 	}
 	kvfree(kicks);
+	err = err ?: vis_results_init(file, job);
 #if IS_ENABLED(CONFIG_DEBUG_FS)
 	if (!err)
 		pvrsgx_rtds_put(dbg_track(&sdev->dbg_render, rj->rtds));
@@ -790,8 +799,69 @@ int pvrsgx_render_job_init(struct drm_file *file, struct pvrsgx_job *job,
 
 void pvrsgx_render_job_fini(struct pvrsgx_job *job)
 {
-	pvrsgx_rtds_put(job->render.rtds);
-	job->render.rtds = NULL;
+	struct pvrsgx_render_job *rj = &job->render;
+
+	if (rj->vis_obj) {
+		drm_gem_vunmap(rj->vis_obj, &rj->vis_map);
+		drm_gem_object_put(rj->vis_obj);
+		rj->vis_obj = NULL;
+	}
+	pvrsgx_rtds_put(rj->rtds);
+	rj->rtds = NULL;
+}
+
+/*
+ * Where the render's visibility counters go (DRM_POWERVR_SGX_EXT_VIS_RESULTS):
+ * the buffer is mapped here, at submit, as completion runs in the fence
+ * signalling path, where a mapping can't be taken.
+ */
+static int vis_results_init(struct drm_file *file, struct pvrsgx_job *job)
+{
+	struct pvrsgx_render_job *rj = &job->render;
+	const struct drm_powervr_sgx_ext_vis_results *v = &rj->render.vis_results;
+	struct drm_gem_object *obj;
+	int err;
+
+	if (!v->results_handle)
+		return 0;
+	if (!rj->rtds->vis)
+		return -EOPNOTSUPP;
+	obj = drm_gem_object_lookup(file, v->results_handle);
+	if (!obj)
+		return -ENOENT;
+	if ((u64)v->results_offset + 32 > obj->size) {
+		drm_gem_object_put(obj);
+		return -EINVAL;
+	}
+	err = drm_gem_vmap(obj, &rj->vis_map);
+	if (err) {
+		drm_gem_object_put(obj);
+		return err;
+	}
+	rj->vis_obj = obj;
+	rj->vis_off = v->results_offset;
+	return 0;
+}
+
+/*
+ * A render done: its counters, which the microkernel summed into the
+ * dataset's result block, to the client's buffer. In the fence signalling
+ * path: no allocation, no lock that waits.
+ */
+void pvrsgx_render_job_done(struct pvrsgx_job *job)
+{
+	struct pvrsgx_render_job *rj = &job->render;
+	u32 counts[8];
+
+	if (!rj->vis_obj)
+		return;
+	memcpy(counts, kobj_cpu(rj->rtds->vis) + 8 * rj->vis_slot, sizeof(counts));
+	iosys_map_memcpy_to(&rj->vis_map, rj->vis_off, counts, sizeof(counts));
+	/*
+	 * The client's counters are in its buffer before a later render's
+	 * completion can write over them.
+	 */
+	wmb();
 }
 
 static u32 pds_word(u64 pds, u64 addr, u32 rows)
@@ -879,6 +949,18 @@ int pvrsgx_render_job_build(struct pvrsgx_job *job, u32 k, u32 data[6])
 							    in->pixel_event_pds_addr);
 		rd->pixel_event_rows = in->pixel_event_pds_rows;
 		rd->rt_data_entry = entry;
+		/* A fresh result block for the counters, or none */
+		rd->vis_results = 0;
+		if (rj->vis_obj) {
+			rj->vis_slot = s->vis_next++ % PVRSGX_VIS_SLOTS;
+			memset(kobj_cpu(s->vis) + 8 * rj->vis_slot, 0, 32);
+			/*
+			 * The cleared block is in memory before the render
+			 * details that name it are given to the microkernel.
+			 */
+			wmb();
+			rd->vis_results = kobj_va(s->vis) + 32 * rj->vis_slot;
+		}
 		kobj_cpu(s->rd_w4[p])[0] = pds_word(pds, in->bg_pds_primary_addr,
 						    in->bg_pds_primary_rows);
 

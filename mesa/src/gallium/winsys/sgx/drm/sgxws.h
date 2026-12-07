@@ -246,6 +246,10 @@ struct sgxws_state {
    bool depth_bias;
    int32_t bias_units;
    float bias_factor;
+   /* occlusion queries: 0, or 1 + the ISP visibility register (0-7) the
+    * draw's visible samples are counted in (ISPB VISTEST and VISREG); the
+    * frame's counters reach sgxws_vis_counts(sgxws_vis_slot()) */
+   uint8_t vis;
 };
 
 #define SGXWS_MAX_INDICES 0xffff
@@ -480,6 +484,11 @@ uint32_t sgxws_upload_fs_split(struct sgxws_ctx *c, const uint64_t *code,
                                unsigned temps);
 void sgxws_blend_words(const struct sgxws_blend *b, unsigned color_pa, bool end,
                        uint32_t w[2]);
+/* a program's colour out, with no phase after it: the blend (NULL: none),
+ * then the colour mask, or `mov o0, pa<c> [end]`; at most
+ * SGXWS_EPILOGUE_MAX instructions into w, their count returned */
+#define SGXWS_EPILOGUE_MAX 6
+unsigned sgxws_fs_epilogue(uint32_t *w, const struct sgxws_blend *blend, unsigned color_pa);
 uint32_t sgxws_upload_fs_secondary(struct sgxws_ctx *c, const uint64_t *code,
                                    unsigned n);
 
@@ -532,6 +541,40 @@ int sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
  * the target's top left, z 0 to 1), with a colour per vertex (blended across
  * it), over what the frame drew before it */
 int sgxws_ht_tri(struct sgxws_ctx *c, const float xyz[3][3], const float rgba[3][4]);
+/* a texture a host-tiled triangle samples (level 0, clamped): its address,
+ * size, the T1 format (sgx_tex_format), twiddled or linear rows, the filter */
+struct sgxws_ht_tex {
+   uint32_t va, w, h;
+   uint8_t t1_format;
+   bool twiddled, linear;
+};
+/* the same, its pixels the texture sampled at (u, v) per vertex, times the
+ * colour per vertex (blended) when rgba isn't NULL */
+int sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyz[3][3], const float uv[3][2],
+                     const struct sgxws_ht_tex *tex, const float rgba[3][4]);
+/* a compiled pixel program for host-tiled triangles (sgxws_ht_upload_fs):
+ * its code, the object's pixel size (registers a pixel, temporaries and
+ * primary attributes), the 2D coordinate sets a vertex carries, and the
+ * PDS's iterations (DOUTI words, in pa order) */
+#define SGXWS_HT_MAX_SETS 10
+struct sgxws_ht_prog {
+   uint32_t code;
+   uint8_t psize, n_sets, n_iters;
+   uint32_t douti[SGXWS_HT_MAX_SETS];
+};
+/* the compiler's code, then its colour out (sgxws_fs_epilogue): its address */
+uint32_t sgxws_ht_upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned n,
+                            unsigned colour_pa, const struct sgxws_blend *blend);
+/* the ISP words the triangles from here take (STATE.md "ISPA", "ISPB"): the
+ * depth compare and write, the pass type, the colour mask */
+void sgxws_ht_state(struct sgxws_ctx *c, uint32_t ispa, uint32_t ispb);
+/* a host-tiled triangle running a compiled program: sets[v] is vertex v's
+ * 2 * p->n_sets floats; sa, n_sa words for its secondary attributes from
+ * SGXWS_HT_SA_BASE (the program's constants) */
+#define SGXWS_HT_SA_BASE 9
+int sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyz[3][3],
+                      const float *const sets[3], const struct sgxws_ht_prog *p,
+                      const uint32_t *sa, unsigned n_sa);
 /* Submit the frame; with timeout_ms, wait up to that long for its render (0
  * when done), else return once it is submitted.  A no-op when nothing is
  * recorded. */
@@ -544,6 +587,20 @@ int sgxws_wait_seq(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms);
  * frame being recorded will get (renders finish in kick order) */
 uint32_t sgxws_done_seq(struct sgxws_ctx *c);
 uint32_t sgxws_next_seq(const struct sgxws_ctx *c);
+/* Occlusion queries (powervr_sgx with a microkernel that collects the ISP's
+ * visibility counters).  sgxws_vis_ok: whether the kernel takes them.
+ * sgxws_vis_slot: the result slot of the frame being recorded, which
+ * sgxws_vis_counts reads once the frame (sgxws_next_seq when it was
+ * recorded) is done: eight counters, one a visibility register.  A slot is
+ * used again SGXWS_VIS_SLOTS frames later.  -1: none (no memory). */
+#define SGXWS_VIS_SLOTS 128
+bool sgxws_vis_ok(struct sgxws_dev *d);
+int sgxws_vis_slot(struct sgxws_ctx *c);
+const uint32_t *sgxws_vis_counts(const struct sgxws_ctx *c, unsigned slot);
+/* visibility register reg's samples over the frames (kicks) lo to hi; false
+ * when one of them isn't done (or its slot was used again since) */
+bool sgxws_vis_sum(struct sgxws_ctx *c, uint32_t lo, uint32_t hi, unsigned reg,
+                   uint64_t *sum);
 static inline bool
 sgxws_seq_after(uint32_t a, uint32_t b)
 {
