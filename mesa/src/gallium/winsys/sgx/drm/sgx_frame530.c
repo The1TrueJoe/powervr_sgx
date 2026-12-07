@@ -54,6 +54,14 @@
  * driver's triangles: without it on every object, the clear's included, a
  * tile where objects split 4x4 blocks stalls the 3D (2026-12-04). */
 #define HT_OBJ_CTL 0x20038000u
+/* the PDSTASK a pixel size takes: the size in fours times PDSTASK at most
+ * 256.  Programs over that reset the GPU from about 290 (36 x 8; 20 x 16
+ * now and then); PDSTASK over 16 always does (2026-12-07) */
+static uint32_t
+ht_obj_ctl(unsigned psize)
+{
+   return (HT_OBJ_CTL & ~(0x1fu << 25)) | MIN2(16u, 256u / align(psize, 4)) << 25 | psize;
+}
 /* ISP word A: depth always, no depth write, ISPB follows; B: RGBA written */
 #define HT_ISPA_DEFAULT 0x01d00200u
 #define HT_ISPB_DEFAULT 0x000000f0u
@@ -1079,9 +1087,8 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          if (tri->n_sa)
             pds[0] = last_sec;
          /* b18-21: the secondary attributes, sa0 on, in 32s (1 the stock
-          * triangles'; 2026-12-07) */
-         pds[1] = HT_OBJ_CTL | MAX2(DIV_ROUND_UP(p->sa_base + tri->n_sa, 32), 1) << 18 |
-                  p->psize;
+          * triangles'; 2026-12-07); 1 doesn't reach sa31 (2026-12-07) */
+         pds[1] = ht_obj_ctl(p->psize) | ((p->sa_base + tri->n_sa) / 32 + 1) << 18;
          pds[2] = prog_prims[tri->prog];
          object_sets(w + tri->obj / 4, pds, 2 * p->n_sets, h->set_data + tri->sets,
                      &tri->isp, tri->v, tri->z);
