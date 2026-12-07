@@ -430,6 +430,111 @@ Outside contributions go in the same way: small PRs on dev, one feature
 each, behind its own cap.
 
 
+## Default-on ledger: GL 3.1 and ES 3.0 with no `SGX_DEBUG`
+
+What still stands between dev and Mesa reporting OpenGL 3.1 (core and
+compatibility) and OpenGL ES 3.0 with no switches, and between that and an
+honest 3.1 / 3.0. Checked: on dev by default. Measured on a CE5300 board
+(SGX545 rev 1014) unless it says otherwise; the piglit numbers are the GL 3.0
+and 3.1 lists (3,721 tests) on dev 44f883b4 with every switch, 2026-12-07:
+3,049 pass, 502 fail, 17 crash, 5 flake, 4 missing, 144 skip.
+
+### The switches
+
+Today ES 3.0 needs `SGX_DEBUG=glsl130,ubo,vtf,tex3d,xfb,bigvary` and GL 3.1
+needs `tbo,cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL 1.40 in
+both profiles and ES 3.0 with no version override.
+
+- [ ] `glsl130`, `ubo`, `vtf`, `tex3d`, `xfb`, `bigvary` on by default, each
+  with a `no…` switch to turn it off (#64, "The ES 3.0 switch" in "Status").
+  dEQP-GLES2 against dev: no pass → fail, 319 skip → pass. What it still
+  costs on the GL 2.1 piglit list (default switches against all of them, 43
+  pass → not pass on the 7,209 tests both run):
+  - [ ] 26 `glsl-1.10` `varying-packing` cases and 2 `glsl-max-varyings`:
+    `bigvary` advertises more varyings than desktop GL can pack (class J
+    below);
+  - [ ] 7 format subtests go to skip (RGB10, RGB10_A2, SRGB, SRGB8 alpha test
+    and blending, `fbo-srgb`);
+  - [ ] `generatemipmap` RGB565 NPOT and R3_G3_B2 NPOT,
+    `user-clip-all-planes`, `sized-texture-format-channels`,
+    `temp-array-indexing` in a loop, and `streaming-texture-leak` (a
+    timeout).
+- [ ] `tbo` on by default. GLSL 1.40 needs buffer textures, so GL 3.1 does.
+  piglit's buffer-texture lists pass with it (97 pass, 11 skip, no fail;
+  "Buffer textures" in "Status"); no regression list has been run with it
+  on by itself.
+- [ ] `cbf` on by default: `ARB_color_buffer_float` is a GL 3.0 gate. st
+  clamps colors in the shader; Mesa leaves it out of core contexts.
+
+### GL 3.1's features
+
+- [x] `ARB_draw_instanced` (a draw per instance), instance divisors
+- [x] primitive restart (split on the CPU)
+- [x] `NV_texture_rectangle`
+- [x] `EXT_texture_snorm` (with `glsl130`)
+- [x] `ARB_copy_buffer` (gallium's copy)
+- [ ] `ARB_uniform_buffer_object` (`ubo`, #64); dEQP-GLES3 `ubo` 2,357 of
+  2,357
+- [ ] 16 vertex texture units (`vtf`, #64)
+- [ ] buffer textures (`tbo`)
+- [ ] GLSL 1.40 (follows from `ubo` and `tbo`)
+
+### Limits GL 3.0 and 3.1 ask for that Mesa doesn't check
+
+- [ ] `MAX_FRAGMENT_UNIFORM_COMPONENTS` 1024: 896 (ES 3.0's 224 vectors).
+  Constants past SA already load from memory, so 256 vectors cost nothing
+  new.
+- [ ] `MAX_DRAW_BUFFERS` 8: 4. A draw already runs once a buffer it writes.
+- [ ] `MAX_VARYING_COMPONENTS` 64: 32 on desktop GL. The ten coordinate sets
+  hold 40; 16 vectors need varying packing past them (class J).
+- [x] `MAX_ARRAY_TEXTURE_LAYERS` 256, 16 vertex and fragment texture units,
+  32 combined, 12 uniform blocks a stage, 2^27 buffer texels, 8 clip
+  distances, `MAX_SAMPLES` 4.
+
+piglit's `minmax` (3.0, 3.1, `arb_uniform_buffer_object`), `bound-resource-limits`
+and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
+`gl_MaxFragmentUniformComponents`, GLSL 1.30 and 1.40) are class G below.
+
+### Conformance: the piglit GL 3.0 / 3.1 failures by class
+
+| class | tests | what | with |
+|---|---:|---|---|
+| A | 225 | non-2D texture levels: 1D, 1D/2D arrays, 3D and cube pick or fetch the wrong level; `*Offset` on 2D; cube `textureSize`; 2DShadow `tex-miplevel-selection` crashes (16) | open |
+| B | 188 | integer textures: 16-bit formats draw nothing, border colors, 32-bit LA/RGB | #234, #238 |
+| D | 44 | `flat` ignored (interpolated) | #232 |
+| F | 19 | transform feedback: `BindBufferRange`, `order`, structs, primitive restart with xfb, max varyings | open |
+| C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238 |
+| E | 10 | clip distances that vary per vertex don't clip | open |
+| G | 10 | limits (above) | below |
+| H | 10 | compiler: `isinf` (6), open-coded `bitfieldReverse`, mixed-type varying packing, a `uint` loop that wraps, `fs-discard-exit-2` | below |
+| I | 3+1 | `BindFragDataLocation` / `GetFragDataLocation`; `gl30basic` aborts | below |
+| J | — | desktop GL's 64 varying components (above) | open |
+
+Class G, H and I, test by test:
+
+- [ ] G `built-in constants` (1.30, 1.40) `gl_MaxDrawBuffers`: 8 draw buffers
+- [ ] G `built-in constants` (1.30, 1.40) `gl_MaxFragmentUniformComponents`:
+  1024 components
+- [ ] G `minmax` (3.0, 3.1, `arb_uniform_buffer_object`),
+  `bound-resource-limits`
+- [ ] H `fs-isinf-vec2/3/4`, `vs-isinf-vec2/3/4`
+- [ ] H `open-coded-bitfieldReverse`: `nir_opt_algebraic` makes a
+  `bitfield_reverse` the backend lacks
+- [ ] H `vs-loop-uint-induction-overflow`
+- [ ] H `varying-packing-mixed-types`
+- [ ] H `fs-discard-exit-2`
+- [ ] I `bindfragdata-link-error`, `bindfragdata-nonexistent-variable`,
+  `getfragdatalocation`
+- [ ] I `gl30basic` (SIGABRT, on screen)
+
+### ES 3.0
+
+- [ ] The switches above (#64).
+- [ ] dEQP-GLES3, full mustpass (44,768), on dev 613141d6 with the switches:
+  39,239 pass, 3,593 fail. Most of the fails are `texture` (2,414: class A
+  and B's ES side), `fragment_out` (311, `flat`: #232) and `fbo` (253: #234,
+  #235), `shaders` (501).
+
 ## Status
 
 Done in the driver and run on a CE5300 board (2026-11-11): the piglit gate
