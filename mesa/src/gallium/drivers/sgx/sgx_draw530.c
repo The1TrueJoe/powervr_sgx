@@ -285,18 +285,24 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    struct sgxws_state hs;
    struct sgxws_blend epi = {0};
    bool epilogue = sgx_cbuf(ctx)->texture && sgx_draw_colour_epilogue(ctx, &epi);
-   uint32_t ispa, ispb;
+   struct sgxws_ht_isp isp[2];
 
    sgx_draw_build_state(ctx, &hs);
-   ispa = 0x200 | (hs.depth_func ? (hs.depth_func - SGXWS_NEVER) & 7 : 7) << 22 |
-          (hs.depth_write ? 0 : 1u << 20) | (epi.blend ? 1u << 25 : 0) |
-          (hs.color_mask ? 0 : 1u << 21);
-   ispb = hs.color_mask << 4;
-   /* (the stencil test: frames whose objects carry ISP word C stalled on
-    * this core, 2026-12-07; drawn without it) */
-   if (hs.stencil && !ctx->warned_stencil) {
-      fprintf(stderr, "sgx: the stencil test isn't applied on this core yet\n");
-      ctx->warned_stencil = true;
+   isp[0].a = 0x200 | (hs.depth_func ? (hs.depth_func - SGXWS_NEVER) & 7 : 7) << 22 |
+              (hs.depth_write ? 0 : 1u << 20) | (epi.blend ? 1u << 25 : 0) |
+              (hs.color_mask ? 0 : 1u << 21);
+   isp[0].b = hs.color_mask << 4;
+   isp[0].c = 0;
+   isp[1] = isp[0];
+   /* the stencil: ISPA b8 and the reference, ISPC; each triangle takes its
+    * face's words (sgxws_ht_state), so there's no two-sided bit */
+   if (hs.stencil) {
+      for (unsigned f = 0; f < 2; f++) {
+         unsigned g = hs.two_sided ? f : 0;
+
+         isp[f].a |= 1u << 8 | hs.stencil_ref[g];
+         isp[f].c = hs.ispc[g];
+      }
    }
    enum sgx_shader_kind kind = fs->kind;
 
@@ -402,7 +408,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       st->err = 0;
       st->textured = kind == SGX_SHADER_FS_TEXTURE;
       st->prog = kind == SGX_SHADER_COMPILED ? fs : NULL;
-      sgxws_ht_state(ctx->hw, ispa, ispb);
+      sgxws_ht_state(ctx->hw, isp);
       for (unsigned s = 0; st->prog && s < fs->ht_prog.n_sets / 2; s++)
          st->set_out[s] = fs->ht_slot[s] == 0xff
                              ? -1

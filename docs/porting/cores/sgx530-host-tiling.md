@@ -39,7 +39,8 @@ own pixel program over the background object, and the render completes
 - **PDS programs 64-byte aligned.** At 16 bytes past a 64-byte boundary, an 8-word-layout
   program stalls the frame after a few tiles (C, the same log).
 - **Control streams**, one per tile. Each entry is two words: an object word (`0x44a8ffff`
-  and similar; the high bits aren't decoded yet), then the object's dword offset. The
+  and similar; b22-23 count the object's ISP words, 3 with ISPC: `0x44e8ffff`, C 2026-12-07;
+  the other high bits aren't decoded yet), then the object's dword offset. The
   stream ends with `0xc0000000`. The ISP walks every entry (C: `ISP_STATUS1` reads the last
   entry it read).
 - **Object blocks**, the stock layout (O, decoded in
@@ -192,8 +193,8 @@ Known gaps, each a short board test or an observation-only stock capture:
   object.
 - **Longer streams.** Solved (C): several entries per stream, and a link entry pair
   (`0x80000000`, then the byte offset of the next part from the 3D base), also across pages.
-- **The object-word bits.** One triangle a block works with `0x44a8ffff` (bits 20-23 must be
-  0xa, the low 16 don't matter there). Strips and fans in one block, word 6 and `0x46124612`
+- **The object-word bits.** One triangle a block works with `0x44a8ffff` (bits 20-23 are 0xa
+  for ISP words A and B, 0xe with C; the low 16 don't matter there). Strips and fans in one block, word 6 and `0x46124612`
   are open; independent triangles cover lines and points too.
 - **Depth across frames.** ZLS loads and stores (`ISP_ZLSCTL`) for a depth buffer that
   outlives a flush; untested.

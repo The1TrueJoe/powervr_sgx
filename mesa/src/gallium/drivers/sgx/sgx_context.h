@@ -477,7 +477,7 @@ struct sgx_context {
     * sgx_draw_vbo): gl_InstanceID, and the draw's first instance */
    unsigned instance, base_instance;
    bool warned_shader, warned_prim, warned_blend, warned_varyings, warned_cube,
-      warned_frag_depth, warned_stencil;
+      warned_frag_depth;
 
    /* transform feedback (SGX_DEBUG=xfb): the bound buffers */
    struct pipe_stream_output_target *so_targets[PIPE_MAX_SO_BUFFERS];
