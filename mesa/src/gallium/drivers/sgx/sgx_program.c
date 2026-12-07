@@ -785,8 +785,9 @@ src_dep_or(nir_src *src, void *data)
    return true;
 }
 
-/* (a vertex output carries no interpolation: the fragment shader's input
- * of its slot says flat, assign_varyings' name for it) */
+/* The fragment shader's input of the slot says flat (assign_varyings'
+ * name for it).  Not the vertex output: a GLSL one carries no
+ * interpolation, and a TGSI one (u_blitter's, st's) reads flat */
 static bool
 out_flat(const nir_variable *var, const struct sgx_varyings *fs_vary)
 {
@@ -796,8 +797,6 @@ out_flat(const nir_variable *var, const struct sgx_varyings *fs_vary)
 
    if (var->data.location < VARYING_SLOT_VAR0)
       return false;
-   if (var->data.interpolation == INTERP_MODE_FLAT)
-      return true;
    snprintf(name, sizeof(name), frac ? "sgx_v%u_%u" : "sgx_v%u", slot, frac);
    for (unsigned i = 0; fs_vary && i < fs_vary->n; i++)
       if (!strcmp(fs_vary->v[i].name, name))
@@ -1168,7 +1167,8 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite)
       v->precision = var->data.precision;
       v->noperspective =
          var->data.interpolation == INTERP_MODE_NOPERSPECTIVE;
-      v->flat = !legacy && var->data.interpolation == INTERP_MODE_FLAT;
+      v->flat = !legacy && nir->info.stage == MESA_SHADER_FRAGMENT &&
+                var->data.interpolation == INTERP_MODE_FLAT;
       if (split) {
          /* (whole numbers to 65535: an F32 iteration) */
          v->split = true;
