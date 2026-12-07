@@ -1,0 +1,30 @@
+draw: forget a deleted vertex shader's tokens in the TGSI machine
+
+vs_exec_prepare binds a shader to the shared TGSI exec machine only when
+machine->Tokens differs from the shader's tokens.  vs_exec_delete freed
+the tokens but left machine->Tokens pointing at them, so a later shader
+whose tokens malloc places at the same address was never bound: the
+machine ran the deleted shader's decoded instructions instead.  Whether
+that happens depends only on the heap's layout.  piglit's
+rasterpos@glsl_vs_uniforms (glRasterPos runs the vertex shader in the
+draw module) passed or failed with the size of unrelated driver
+allocations.  Clear machine->Tokens on delete, as draw_gs.c already does
+for the geometry shader.
+
+--- a/src/gallium/auxiliary/draw/draw_vs_exec.c
++++ b/src/gallium/auxiliary/draw/draw_vs_exec.c
+@@ -210,6 +210,14 @@
+ static void
+ vs_exec_delete(UNUSED struct draw_context *draw, struct draw_vertex_shader *dvs)
+ {
++   struct exec_vertex_shader *evs = exec_vertex_shader(dvs);
++
++   /* A later shader's tokens can be allocated at this address, and then
++    * vs_exec_prepare would skip binding them and run this shader instead.
++    */
++   if (evs->machine->Tokens == dvs->state.tokens)
++      evs->machine->Tokens = NULL;
++
+    FREE((void*) dvs->state.tokens);
+    FREE(dvs);
+ }
