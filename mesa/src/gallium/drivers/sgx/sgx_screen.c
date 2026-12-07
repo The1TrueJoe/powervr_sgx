@@ -439,7 +439,9 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
           format != PIPE_FORMAT_B8G8R8X8_UNORM)
          return false;
    }
-   if (usage & PIPE_BIND_RENDER_TARGET) {
+   /* 16- and 10-bit integers: a word a channel, as R32 and the RG32 /
+    * RGBA32 planes (sgx_tex_int_conv); checked below */
+   if ((usage & PIPE_BIND_RENDER_TARGET) && !sgx_tex_int_conv(format)) {
       /* the PBE's formats (sgx_resource_target).  Not 565: st would then
        * pick it for GL_RGB565 textures, and T1 0x05 hands the compiler's
        * unpack R and B swapped; RGBA8 stands in */
@@ -518,6 +520,12 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
        (sgx_tex_float_planes(format) || sgx_tex_snorm(format)) &&
        format != PIPE_FORMAT_R32_FLOAT &&
        !(sgx_drv_debug & SGX_DEBUG_GLSL130))
+      return false;
+   /* 16- and 10-bit integers widened to words: with the native integers,
+    * one sample */
+   if (sgx_tex_int_conv(format) &&
+       (usage & (PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET)) &&
+       (!(sgx_drv_debug & SGX_DEBUG_GLSL130) || sample_count > 1))
       return false;
    /* RG32 and RGBA32: a read a plane (the compiler's tex_r32x2 / x4), with
     * the native integers */

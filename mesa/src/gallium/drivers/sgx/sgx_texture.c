@@ -132,6 +132,14 @@ sgx_tex_format(enum pipe_format format)
    case PIPE_FORMAT_R11G11B10_FLOAT:
    case PIPE_FORMAT_R9G9B9E5_FLOAT:
    case PIPE_FORMAT_R10G10B10A2_UNORM:
+   /* 16-bit and 10-bit integers: a word a channel, widened on upload */
+   case PIPE_FORMAT_R16_UINT:
+   case PIPE_FORMAT_R16_SINT:
+   case PIPE_FORMAT_R16G16_UINT:
+   case PIPE_FORMAT_R16G16_SINT:
+   case PIPE_FORMAT_R16G16B16A16_UINT:
+   case PIPE_FORMAT_R16G16B16A16_SINT:
+   case PIPE_FORMAT_R10G10B10A2_UINT:
       return 0x12;
    default:
       return 0;
@@ -151,11 +159,15 @@ sgx_tex_raw32(enum pipe_format format)
    case PIPE_FORMAT_R32_SINT:
    case PIPE_FORMAT_R32_FLOAT:
    case PIPE_FORMAT_R16_FLOAT:
+   case PIPE_FORMAT_R16_UINT:
+   case PIPE_FORMAT_R16_SINT:
       return 1;
    case PIPE_FORMAT_R32G32_UINT:
    case PIPE_FORMAT_R32G32_SINT:
    case PIPE_FORMAT_R32G32_FLOAT:
    case PIPE_FORMAT_R16G16_FLOAT:
+   case PIPE_FORMAT_R16G16_UINT:
+   case PIPE_FORMAT_R16G16_SINT:
       return 2;
    case PIPE_FORMAT_R32G32B32A32_UINT:
    case PIPE_FORMAT_R32G32B32A32_SINT:
@@ -164,6 +176,9 @@ sgx_tex_raw32(enum pipe_format format)
    case PIPE_FORMAT_R11G11B10_FLOAT:
    case PIPE_FORMAT_R9G9B9E5_FLOAT:
    case PIPE_FORMAT_R10G10B10A2_UNORM:
+   case PIPE_FORMAT_R16G16B16A16_UINT:
+   case PIPE_FORMAT_R16G16B16A16_SINT:
+   case PIPE_FORMAT_R10G10B10A2_UINT:
       return 4;
    default:
       return 0;
@@ -172,7 +187,9 @@ sgx_tex_raw32(enum pipe_format format)
 
 /* A float (or 10-bit) format no sampler format is known for (docs/GL3.md,
  * H2): stored as the F32 planes of its channels, converted from the CPU
- * copy's format on upload and back on readback.  The TPU doesn't filter F32:
+ * copy's format on upload and back on readback.  A 16- or 10-bit integer
+ * one the same way, its channels as 32-bit integers (unpack_rgba gives
+ * them so).  The TPU doesn't filter F32:
  * LINEAR is four taps in the shader (lower_srgb_filter) */
 bool
 sgx_tex_f32_conv(enum pipe_format format)
@@ -180,6 +197,13 @@ sgx_tex_f32_conv(enum pipe_format format)
    unsigned n = sgx_tex_raw32(format);
 
    return n && util_format_get_blocksize(format) != n * 4;
+}
+
+/* a 16- or 10-bit integer format stored a 32-bit word a channel */
+bool
+sgx_tex_int_conv(enum pipe_format format)
+{
+   return sgx_tex_f32_conv(format) && util_format_is_pure_integer(format);
 }
 
 /* float texels of a planar format, filtered in the shader when LINEAR */
