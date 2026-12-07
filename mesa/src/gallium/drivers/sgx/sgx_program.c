@@ -1150,8 +1150,8 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
    memset(so->ht_slot, 0xff, sizeof(so->ht_slot));
    if (out->stage != MESA_SHADER_FRAGMENT)
       why = "a vertex program";
-   else if (info->n_deps || out->n_samples)
-      why = "texture samples";
+   else if (info->n_deps)
+      why = "dependent texture samples";
    else if (out->discards || out->writes_depth || out->n_code1)
       why = "discard or gl_FragDepth";
    else if (out->uses_front_face)
@@ -1171,28 +1171,52 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       for (unsigned r = 0; r < v->rows && v->set + r < SGX_MAX_SETS; r++)
          slot_of_set[v->set + r] = slot + r;
    }
+   int last_iter = -1, last_sample = -1;
+
    for (unsigned i = 0; !why && i < out->n_iters; i++) {
       const struct sgx_iter_info *it = &out->iters[i];
 
-      if (it->sample || it->f16 || it->pointcoord || it->flat || it->pa != pa ||
-          it->regs != it->comps) {
-         why = "an iteration not plain F32";
+      if (it->f16 || it->pointcoord || it->flat || it->pa != pa ||
+          (it->sample ? it->proj || it->regs != 1 : it->regs != it->comps)) {
+         why = it->sample ? "a projected texture sample" : "an iteration not plain F32";
          break;
       }
-      if (2 * it->set + 1 >= SGXWS_HT_MAX_SETS || slot_of_set[it->set] == 0xff) {
+      if (2 * it->set + 1 >= SGXWS_HT_MAX_SETS || slot_of_set[it->set] == 0xff ||
+          n + 2 > ARRAY_SIZE(p->douti)) {
          why = "more varyings than five sets";
          break;
       }
-      /* DOUTI: b0-3 15 (no sample), b12-15 the USE issue, b22-23 the
-       * components less 1, b26-27 3 (interpolated), b25 the last */
-      for (unsigned h = 0; 2 * h < it->comps; h++)
-         p->douti[n++] = 0x0c00000fu | (2 * it->set + h) << 12 |
-                         (MIN2(it->comps - 2 * h, 2) - 1) << 22;
+      if (it->sample) {
+         /* a sample of the set's x and y (the TSP's set 2k): the raw texel
+          * into one pa register.  DOUTI b0-3 the sample's set, b8 set, b12-15
+          * 15 (nothing to the USE), b11 the last sample: the textured draws'
+          * 0x0c00f900 (2026-12-04-1900), its set in b0-3 */
+         if (p->n_tex == SGXWS_HT_MAX_SAMPLES) {
+            why = "more than four texture samples";
+            break;
+         }
+         so->ht_tex_unit[p->n_tex] = it->sampler;
+         p->douti_tex[n] = ++p->n_tex;
+         last_sample = n;
+         p->douti[n++] = 0x0c00f100u | 2 * it->set;
+      } else {
+         /* DOUTI: b0-3 15 (no sample), b12-15 the USE issue, b22-23 the
+          * components less 1, b26-27 3 (interpolated), b25 the last */
+         for (unsigned h = 0; 2 * h < it->comps; h++) {
+            last_iter = n;
+            p->douti[n++] = 0x0c00000fu | (2 * it->set + h) << 12 |
+                            (MIN2(it->comps - 2 * h, 2) - 1) << 22;
+         }
+      }
       pa += it->regs;
       p->n_sets = MAX2(p->n_sets, 2 * (it->set + 1));
    }
-   if (n)
-      p->douti[n - 1] |= 1u << 25;
+   /* (b25 on the last iteration, as with the textured draws' colour times
+    * texel, 2026-12-04-2100) */
+   if (last_iter >= 0)
+      p->douti[last_iter] |= 1u << 25;
+   if (last_sample >= 0)
+      p->douti[last_sample] |= 1u << 11;
    p->n_iters = n;
    for (unsigned s = 0; s < p->n_sets / 2; s++)
       so->ht_slot[s] = slot_of_set[s];

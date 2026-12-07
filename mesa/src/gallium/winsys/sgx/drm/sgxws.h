@@ -543,12 +543,15 @@ int sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
 int sgxws_ht_tri(struct sgxws_ctx *c, const float xyz[3][3], const float rgba[3][4]);
 int sgxws_ht_clear_tris(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour,
                         bool write_depth, int stencil);
-/* a texture a host-tiled triangle samples (level 0, clamped): its address,
- * size, the T1 format (sgx_tex_format), twiddled or linear rows, the filter */
+/* a texture a host-tiled triangle samples (level 0): its address, size, the
+ * T1 format (sgx_tex_format), twiddled or linear rows, the magnification and
+ * minification filters, and the wrap of S and T (T0's: 0 repeat, 1 mirrored,
+ * 2 clamped) */
 struct sgxws_ht_tex {
    uint32_t va, w, h;
    uint8_t t1_format;
-   bool twiddled, linear;
+   bool twiddled, linear, min_linear;
+   uint8_t wrap_s, wrap_t;
 };
 /* the same, its pixels the texture sampled at (u, v) per vertex, times the
  * colour per vertex (blended) when rgba isn't NULL */
@@ -559,6 +562,7 @@ int sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyz[3][3], const float uv[
  * primary attributes), the 2D coordinate sets a vertex carries, and the
  * PDS's iterations (DOUTI words, in pa order) */
 #define SGXWS_HT_MAX_SETS 10
+#define SGXWS_HT_MAX_SAMPLES 4
 struct sgxws_ht_prog {
    uint32_t code;
    uint8_t psize, n_sets, n_iters;
@@ -566,7 +570,11 @@ struct sgxws_ht_prog {
     * SGXWS_BLEND_CONST_SA for a constant-color blend (the color, then the
     * program's constants from SGXWS_HT_SA_BASE) */
    uint8_t sa_base;
-   uint32_t douti[SGXWS_HT_MAX_SETS];
+   uint32_t douti[SGXWS_HT_MAX_SETS + SGXWS_HT_MAX_SAMPLES];
+   /* a sampling DOUTI's texture: k + 1 for tex[k], else 0 */
+   uint8_t douti_tex[SGXWS_HT_MAX_SETS + SGXWS_HT_MAX_SAMPLES];
+   uint8_t n_tex;
+   struct sgxws_ht_tex tex[SGXWS_HT_MAX_SAMPLES];
 };
 /* the compiler's code, then its colour out (sgxws_fs_epilogue): its address */
 uint32_t sgxws_ht_upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned n,

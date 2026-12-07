@@ -165,6 +165,7 @@ struct sgx_pipe_shader {
    bool ht_compiled;   /* ht_prog runs it (a fixed kind's too) */
    const char *ht_why; /* else why not (ht_finish_fs) */
    uint8_t ht_slot[SGXWS_HT_MAX_SETS / 2];
+   uint8_t ht_tex_unit[SGXWS_HT_MAX_SAMPLES]; /* ht_prog.tex[k]'s sampler unit */
    unsigned ht_n_sa; /* its SA words from SGXWS_HT_SA_BASE */
    enum sgx_shader_kind kind;
    unsigned

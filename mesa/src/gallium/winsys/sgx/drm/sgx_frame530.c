@@ -417,7 +417,8 @@ tex_eq(const struct sgxws_ht_tex *a, const struct sgxws_ht_tex *b)
 {
    return a->va == b->va && a->w == b->w && a->h == b->h &&
           a->t1_format == b->t1_format && a->twiddled == b->twiddled &&
-          a->linear == b->linear;
+          a->linear == b->linear && a->min_linear == b->min_linear &&
+          a->wrap_s == b->wrap_s && a->wrap_t == b->wrap_t;
 }
 
 int
@@ -717,6 +718,23 @@ object_sets(uint32_t *o, const uint32_t pds[3], unsigned n, const float *sets,
    put_isp(t, isp, 1 + n, vtx, z);
 }
 
+/* A texture's DOUTT words, the SGX535 form (no T3):
+ * - T0 (tex.xml WORD0): no mipmaps, the wrap of S and T, the filters;
+ * - T1: twiddled, the log2 sizes; or linear (type 3), the size less 1 at 12
+ *   bits a field, rows of the width rounded up to 8 (2026-12-04);
+ * - T2: the address. */
+static void
+tex_words(const struct sgxws_ht_tex *x, uint32_t t[3])
+{
+   t[0] = 0x001e0000 | (uint32_t)x->wrap_s << 6 | (uint32_t)x->wrap_t << 3 |
+          (x->min_linear ? 0x400 : 0) | (x->linear ? 0x1000 : 0);
+   t[1] = x->twiddled ? (uint32_t)(x->t1_format & 0x1f) << 24 | util_logbase2(x->w) << 16 |
+                           util_logbase2(x->h)
+                      : 3u << 29 | (uint32_t)(x->t1_format & 0x1f) << 24 | (x->w - 1) << 12 |
+                           (x->h - 1);
+   t[2] = x->va;
+}
+
 /* a triangle's ISP words' dword offset in its object block (eleven words
  * from there: ISP A, B, the format words, the vertices) */
 static unsigned
@@ -763,7 +781,8 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          return -ENOTSUP;
       }
       h->texs[h->n_texs] = (struct sgxws_ht_tex){
-         .va = t->va, .w = t->stride, .h = s->h, .t1_format = t->t1_format};
+         .va = t->va, .w = t->stride, .h = s->h, .t1_format = t->t1_format, .wrap_s = 2,
+         .wrap_t = 2};
       load = h->n_texs++;
    }
 
@@ -901,21 +920,14 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
     * `or o0, pa0, pa0` (the copy's program, 2026-12-01-1600) */
    for (unsigned k = 0; k < h->n_texs; k++) {
       const struct sgxws_ht_tex *x = &h->texs[k];
-      uint32_t prim[4 * 3 + 5], prim_rows, prim_va;
+      uint32_t prim[4 * 3 + 5], prim_rows, prim_va, tw[3];
 
       memset(prim, 0, sizeof(prim));
       prim[0] = doutu(c, h->iter_use, 0) | 1u << 20;
       prim[1] = 0x00000004;
       prim[3] = 0x0c00f900;
-      /* T0: clamp S and T, no mipmaps; min/mag linear at b10/b12 */
-      prim[4] = 0x001e0090 | (x->linear ? 0x1400 : 0);
-      /* T1: twiddled, log2 sizes; linear (type 3), the size less 1 at 12
-       * bits a field, rows of the width rounded up to 8 (2026-12-04) */
-      prim[5] = x->twiddled ? (uint32_t)(x->t1_format & 0x1f) << 24 |
-                                 util_logbase2(x->w) << 16 | util_logbase2(x->h)
-                            : 3u << 29 | (uint32_t)(x->t1_format & 0x1f) << 24 |
-                                 (x->w - 1) << 12 | (x->h - 1);
-      prim[6] = x->va;
+      tex_words(x, tw);
+      prim[4] = tw[0], prim[5] = tw[1], prim[6] = tw[2];
       prim[12] = 0x07000345; /* DOUTU ds0[0], ds0[1], ds1[0] */
       prim[13] = DOUTI_DS1;
       prim[14] = 0x07042364; /* DOUTT ds0[2], ds0[3], ds1[2] */
@@ -940,21 +952,38 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    }
 
    /* a primary task for each compiled program: DOUTU (waiting on the
-    * iterator when there are iterations, b19), a DOUTI a 2D set, each
-    * issue's word in ds1[2k + 1] with ds0[2] (0) after it, then HALT */
+    * iterator when a DOUTI iterates, b19, and on the texture when one
+    * samples, b20), a DOUTI a 2D set or a sample, each one's word in
+    * ds1[2k + 1] with ds0[2] (0) after it, after a sampling one the DOUTT of
+    * its texture's words (ds0 and ds1[0] of a row of their own), then HALT */
    for (unsigned k = 0; k < h->n_progs; k++) {
       const struct sgxws_ht_prog *p = &h->progs[k];
-      unsigned rows = MAX2(p->n_iters, 2), n = 0;
-      uint32_t prim[4 * SGXWS_HT_MAX_SETS + SGXWS_HT_MAX_SETS + 2], prim_rows, prim_va;
+      const unsigned tex_row = MAX2(p->n_iters, 2), rows = tex_row + p->n_tex;
+      uint32_t prim[4 * (SGXWS_HT_MAX_SETS + 2 * SGXWS_HT_MAX_SAMPLES) + 2 * SGXWS_HT_MAX_SETS +
+                    2 * SGXWS_HT_MAX_SAMPLES + 2],
+         prim_rows, prim_va;
+      bool iterates = false;
+      unsigned n = 0;
 
       memset(prim, 0, sizeof(prim));
-      prim[0] = doutu(c, p->code, 0) | (p->n_iters ? 1u << 19 : 0);
-      prim[1] = 0x00000004;
-      for (unsigned i = 0; i < p->n_iters; i++)
+      for (unsigned i = 0; i < p->n_iters; i++) {
          prim[4 * i + 3] = p->douti[i];
+         iterates |= !p->douti_tex[i];
+      }
+      prim[0] = doutu(c, p->code, 0) | (iterates ? 1u << 19 : 0) | (p->n_tex ? 1u << 20 : 0);
+      prim[1] = 0x00000004;
+      for (unsigned i = 0; i < p->n_tex; i++)
+         tex_words(&p->tex[i], prim + 4 * (tex_row + i));
       prim[4 * rows + n++] = DOUTU_DS0;
-      for (unsigned i = 0; i < p->n_iters; i++)
+      for (unsigned i = 0; i < p->n_iters; i++) {
          prim[4 * rows + n++] = DOUTI_DS1 | i << 13; /* src2 row i */
+         if (p->douti_tex[i]) {
+            /* DOUTT ds0[2r], ds0[2r + 1], ds1[2r] */
+            unsigned r = tex_row + p->douti_tex[i] - 1;
+
+            prim[4 * rows + n++] = 0x07000364 | r << 18 | r << 13;
+         }
+      }
       prim[4 * rows + n++] = HALT;
       prim_va = pds_put(c, prim, rows, n, &prim_rows);
       prog_prims[k] = pds_state(c, prim_va, prim_rows);
