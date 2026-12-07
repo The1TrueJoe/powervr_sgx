@@ -484,6 +484,11 @@ uint32_t sgxws_upload_fs_split(struct sgxws_ctx *c, const uint64_t *code,
                                unsigned temps);
 void sgxws_blend_words(const struct sgxws_blend *b, unsigned color_pa, bool end,
                        uint32_t w[2]);
+/* a program's colour out, with no phase after it: the blend (NULL: none),
+ * then the colour mask, or `mov o0, pa<c> [end]`; at most
+ * SGXWS_EPILOGUE_MAX instructions into w, their count returned */
+#define SGXWS_EPILOGUE_MAX 6
+unsigned sgxws_fs_epilogue(uint32_t *w, const struct sgxws_blend *blend, unsigned color_pa);
 uint32_t sgxws_upload_fs_secondary(struct sgxws_ctx *c, const uint64_t *code,
                                    unsigned n);
 
@@ -557,9 +562,12 @@ struct sgxws_ht_prog {
    uint8_t psize, n_sets, n_iters;
    uint32_t douti[SGXWS_HT_MAX_SETS];
 };
-/* the compiler's code, then `mov o0, pa<colour_pa> [end]`: its address */
+/* the compiler's code, then its colour out (sgxws_fs_epilogue): its address */
 uint32_t sgxws_ht_upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned n,
-                            unsigned colour_pa);
+                            unsigned colour_pa, const struct sgxws_blend *blend);
+/* the ISP words the triangles from here take (STATE.md "ISPA", "ISPB"): the
+ * depth compare and write, the pass type, the colour mask */
+void sgxws_ht_state(struct sgxws_ctx *c, uint32_t ispa, uint32_t ispb);
 /* a host-tiled triangle running a compiled program: sets[v] is vertex v's
  * 2 * p->n_sets floats; sa, n_sa words for its secondary attributes from
  * SGXWS_HT_SA_BASE (the program's constants) */

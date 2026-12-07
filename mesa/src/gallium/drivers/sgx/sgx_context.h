@@ -151,6 +151,8 @@ struct sgx_pipe_shader {
    /* and a compiled fragment program's: the winsys's record, and the VAR
     * slot each of its varying sets (four components) comes from */
    struct sgxws_ht_prog ht_prog;
+   bool ht_compiled;   /* ht_prog runs it (a fixed kind's too) */
+   const char *ht_why; /* else why not (ht_finish_fs) */
    uint8_t ht_slot[SGXWS_HT_MAX_SETS / 2];
    unsigned ht_n_sa; /* its SA words from SGXWS_HT_SA_BASE */
    enum sgx_shader_kind kind;
@@ -475,7 +477,7 @@ struct sgx_context {
     * sgx_draw_vbo): gl_InstanceID, and the draw's first instance */
    unsigned instance, base_instance;
    bool warned_shader, warned_prim, warned_blend, warned_varyings, warned_cube,
-      warned_frag_depth;
+      warned_frag_depth, warned_stencil;
 
    /* transform feedback (SGX_DEBUG=xfb): the bound buffers */
    struct pipe_stream_output_target *so_targets[PIPE_MAX_SO_BUFFERS];
@@ -551,6 +553,10 @@ const void *sgx_draw_constants(struct sgx_context *ctx, mesa_shader_stage stage)
 /* a compiled shader's SA image: block[base + slot] its constants' words */
 void sgx_draw_fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
                           const struct sgx_pipe_shader *so, uint32_t *block, unsigned base);
+/* the bound colour buffer's blend and colour mask (false: neither), and the
+ * draw's depth, stencil and mask state, as the other cores' draws take them */
+bool sgx_draw_colour_epilogue(const struct sgx_context *ctx, struct sgxws_blend *epi);
+void sgx_draw_build_state(struct sgx_context *ctx, struct sgxws_state *st);
 /* a host-tiled core's draws (sgx_draw530.c) */
 void sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
                      unsigned drawid_offset,

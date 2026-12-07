@@ -357,7 +357,8 @@ uint32_t sgxws_pds_pix_alloc(struct sgxws_ctx *c, uint32_t bytes, uint32_t **cpu
 int sgxws_ht_init(struct sgxws_ctx *c);
 void sgxws_ht_fini(struct sgxws_ctx *c);
 void sgxws_ht_begin(struct sgxws_ctx *c);
-void sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth);
+void sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour,
+                    bool write_depth);
 int sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j);
 
 /* the words every VDM stream ends with */
