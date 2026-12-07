@@ -1313,10 +1313,21 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
       /* gl_InstanceID (sgx_program.c lower_instance_id) */
       if (stage == MESA_SHADER_VERTEX && k->k == SGX_K_INSTANCE)
          v = (float)ctx->instance;
+      /* the sample coverage's emulated mask, a float a bit of the 2x2 lattice
+       * (sgx_program.c lower_coverage), and whether alpha is to coverage */
+      if (k->k >= SGX_K_COVERAGE && k->k < SGX_K_COVERAGE + 4) {
+         unsigned n = frame_samples(ctx), all = (1u << n) - 1;
+
+         v = (ctx->sample_mask & all) >> (k->k - SGX_K_COVERAGE) & 1 ? 1.0f
+                                                                     : 0.0f;
+      }
+      if (k->k == SGX_K_COVERAGE + 4)
+         v = ctx->blend && ctx->blend->base.alpha_to_coverage ? 1.0f : 0.0f;
       /* a 32-bit word as it is: a uniform's bits (an integer's too), or one
        * of the native-integer block's integers; the driver's other
        * constants are the float v */
-      bool raw = cb && k->k < avail;
+      bool raw = cb && k->k < avail &&
+                 !(k->k >= SGX_K_COVERAGE && k->k <= SGX_K_COVERAGE + 4);
       uint32_t word = raw ? ((const uint32_t *)cb)[k->k] : 0;
 
       /* uniform block n's address: the winsys's copy of it, written in
@@ -2399,6 +2410,15 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
 
    if (indirect || !ctx->vs || !ctx->fs)
       SKIP("indirect, or no vertex or fragment shader");
+   /* GL_SAMPLE_COVERAGE or GL_SAMPLE_ALPHA_TO_COVERAGE on a 4x target: the
+    * fragment program emulates the coverage (lower_coverage) */
+   {
+      unsigned n = frame_samples(ctx), all = (1u << n) - 1;
+
+      ctx->cov_need = n > 1 &&
+                      ((ctx->sample_mask & all) != all ||
+                       (ctx->blend && ctx->blend->base.alpha_to_coverage));
+   }
    /* the fragment shader as these textures need it (sRGB decoded) */
    struct sgx_pipe_shader *fs = sgx_fs_for(ctx, ctx->fs, false);
    /* lines can't take a discarding program (drop_discards) */
