@@ -18,6 +18,12 @@ again, through `util_format`'s integer unpack and pack (`sgx_tex_int_conv`, alon
 and render as the 32-bit ones do: R16 one word, the others a pass a plane. Behind
 `glsl130`, one sample.
 
+**8-bit integer targets clamp.** The packed word took each channel's low byte, so piglit
+`render-integer`'s 1000 came back as 233 (RGBA8UI) and -23 (RGBA8I) where GL's conversion
+gives 255 and 127. The channels are now clamped to the byte's range first, signed by the
+output's type (`clamp_bytes`). The 16-bit ones already clamped when narrowed on readback.
+Found by es3-xfb's piglit GL 3.0 run (class C, "render-target formats").
+
 ## Numbers
 
 `fragment_out` + `fbo`, ES 3.0 flags:
@@ -37,3 +43,8 @@ On its own: 65 fail → pass, 35 skip → pass, and 317 skip → fail, none pass
 With those two merged, all 417 cases that change here pass. Still failing, as on dev:
 2D array and volume layers of these formats (`fbo.color.tex2darray`, `tex3d`), since a
 planar format isn't a layer yet. Merge this after `es3/flat-provoking` and `es3/int-blit`.
+
+piglit (every switch, `glsl130,ubo,vtf,tex3d,xfb,bigvary,tbo,cbf`, another CE5300
+board): `render-integer`'s 16- and 32-bit subtests pass on dev and here; the 8-bit ones
+with the clamp: see the PR. Those numbers came after the dEQP ones above, which predate the
+clamp (it changes only values outside a byte's range).
