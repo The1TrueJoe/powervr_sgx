@@ -773,8 +773,9 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
       t->raw = true;
       break;
    /* R32: the program's word is the value, which format 0 stores as it is;
-    * RG32 and RGBA32 a plane a pass (the draw's rt_plane, begin_frame) */
-   /* 16- and 10-bit integers: a word a channel (sgx_tex_int_conv) */
+    * RG32 and RGBA32 a plane a pass (the draw's rt_plane, begin_frame);
+    * 16- and 10-bit integers the same, a word a channel
+    * (sgx_tex_int_conv) */
    case PIPE_FORMAT_R16_UINT:
    case PIPE_FORMAT_R16_SINT:
    case PIPE_FORMAT_R16G16_UINT:
