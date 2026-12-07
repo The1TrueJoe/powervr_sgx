@@ -536,7 +536,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          const float *k = ctx->blend_color.color;
          unsigned psize = st->prog_hw.psize - fs->temps + MAX2(fs->temps, 2);
 
-         if (psize > 16 || st->n_sa + skip > ARRAY_SIZE(st->sa)) {
+         if (psize > 48 || st->n_sa + skip > ARRAY_SIZE(st->sa)) {
             if (!ctx->warned_shader) {
                fprintf(stderr, "sgx: a constant-color blend over this program's "
                                "registers isn't drawn on this core yet\n");

@@ -95,6 +95,15 @@ coordinates. The `smp`s have skipinv clear: with it set, a sample that works out
 resets the GPU. Twiddled tiles are in Morton order on this core, not row by row (C,
 [log](../../log/entries/2026-12-07-1600-sgx530-cube-maps.md)).
 
+**A compiled program's registers** come from its object's pixel size (PDS control word
+b0-6): its primary attributes and temporaries together, in fours. The pixel size times
+`PDSTASK` (b25-29) stays at or under 256, so a program over 16 registers gets a smaller
+`PDSTASK`: 12 at 20, 8 at 32, 5 at 48. Above that, the GPU resets. Programs over 48 registers
+are refused, since frames at 64 reset now and then whatever the `PDSTASK`. The secondary
+attribute count (b18-21, in 32s) is the words up to the last one, divided by 32, plus 1: a
+count of 1 doesn't reach sa31 (C,
+[log](../../log/entries/2026-12-07-2000-sgx530-pixel-registers.md)).
+
 **The scissor is applied on the CPU:** each triangle is clipped to it in window space before
 it's binned. The SGX545's way, pass type 3 objects that write the ISP's visible bits (STATE.md
 "Scissor and partial viewports"), isn't tried on this core yet.

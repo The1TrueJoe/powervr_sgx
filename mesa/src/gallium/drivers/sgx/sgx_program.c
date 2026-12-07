@@ -1231,11 +1231,12 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
    for (unsigned s = 0; s < p->n_sets / 2; s++)
       so->ht_slot[s] = slot_of_set[s];
    /* the pixel size: the primary attributes and the temporaries together
-    * (the core rounds it up to fours, 2026-12-07); over 16 nothing renders
-    * (2026-12-03) */
+    * (the core rounds it up to fours, 2026-12-07); over 16 with a smaller
+    * PDSTASK (sgx_frame530.c).  At 64 frames reset now and then whatever
+    * the PDSTASK (2026-12-07) */
    psize = MAX2(out->n_pa + out->n_temps, 1);
-   if (!why && psize > 16)
-      why = "over 16 registers a pixel";
+   if (!why && psize > 48)
+      why = "over 48 registers a pixel";
    so->ht_why = why;
    if (why)
       return false;
