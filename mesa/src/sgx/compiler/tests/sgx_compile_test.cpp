@@ -1984,7 +1984,9 @@ TEST_F(sgx_compile_test, vertex_clip_planes_fdpc)
       EXPECT_EQ(out.clip_o + n + psize, out.n_out_regs) << enables;
       EXPECT_GE(out.clip_o, 4u);
       std::string s = disasm();
-      for (unsigned p = 0; p < n; p++) {
+      /* (none of planes 0-3 enabled: no CLIP_DIST0 store here, the driver's
+       * fill_clip_dist0 adds one) */
+      for (unsigned p = enables & 0xf ? 0 : 4; p < n; p++) {
          /* fdp's operand names the register below its result (rpt=2) */
          std::string want = "fdpc o" + std::to_string(out.clip_o + p - 1) +
                             ", cp" + std::to_string(p) + ",";
