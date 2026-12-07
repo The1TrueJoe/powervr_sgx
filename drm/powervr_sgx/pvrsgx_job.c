@@ -62,6 +62,58 @@ static unsigned int pvrsgx_job_timeout_ms(const struct pvrsgx_device *sdev)
 	return sdev->family->job_timeout_ms ?: PVRSGX_JOB_TIMEOUT_MS;
 }
 
+/*
+ * A render bigger than the parameter buffer is drawn in pieces: the TA runs
+ * out of pages, the microkernel renders what is binned to free them, and the
+ * TA goes on (docs/UKERNEL.md "Out of memory"). Such a frame can take longer
+ * than one timeout and still be working. A job whose GPU has moved since the
+ * last look gets another timeout, up to job_max_ms from its kick.
+ */
+static int job_max_ms = -1;
+module_param(job_max_ms, int, 0444);
+MODULE_PARM_DESC(job_max_ms,
+		 "How long a job that keeps the GPU working may run before the GPU is reset, in ms (-1, the default: 5 job timeouts; 0: one timeout)");
+
+static u64 pvrsgx_job_max_ns(const struct pvrsgx_device *sdev)
+{
+	u64 timeout = pvrsgx_job_timeout_ms(sdev);
+
+	return (job_max_ms >= 0 ? max_t(u64, job_max_ms, timeout) : 5 * timeout) * NSEC_PER_MSEC;
+}
+
+/*
+ * What moves while the GPU works on a render: the DPM's page state, as the TA
+ * allocates and the 3D frees, and the kicks the microkernel has taken.
+ */
+static_assert(PVRSGX_JOB_PROGRESS_WORDS == PVRSGX_DPM_PROGRESS_REGS + 1);
+
+static void pvrsgx_job_progress(struct pvrsgx_device *sdev, u32 *p)
+{
+	const u32 *regs = sdev->cr->dpm_progress;
+
+	for (unsigned int i = 0; i < PVRSGX_DPM_PROGRESS_REGS; i++)
+		p[i] = regs[i] ? sgx_rd(sdev, regs[i]) : 0;
+	p[PVRSGX_DPM_PROGRESS_REGS] = pvrsgx_ccb_consumed(sdev);
+}
+
+/* Has @job's GPU moved since the last look, within the job's longest time? */
+static bool pvrsgx_job_progressed(struct pvrsgx_device *sdev, struct pvrsgx_job *job)
+{
+	u32 now[ARRAY_SIZE(job->progress)];
+	u64 ran = ktime_get_ns() - job->start_ns;
+
+	if (job->type != DRM_POWERVR_SGX_JOB_TYPE_RENDER || !sdev->cr->dpm_progress[0] ||
+	    job->sent_in_part || sdev->faulted || !READ_ONCE(sdev->powered) ||
+	    ran >= pvrsgx_job_max_ns(sdev))
+		return false;
+	pvrsgx_job_progress(sdev, now);
+	if (!memcmp(now, job->progress, sizeof(now)))
+		return false;
+	memcpy(job->progress, now, sizeof(now));
+	drm_dbg_driver(&sdev->base, "render still drawing after %llu ms\n", ran / NSEC_PER_MSEC);
+	return true;
+}
+
 static int cpu_latency_us = -1;
 module_param(cpu_latency_us, int, 0444);
 MODULE_PARM_DESC(cpu_latency_us,
@@ -461,6 +513,8 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 	}
 
 	job->start_ns = ktime_get_ns();
+	if (job->type == DRM_POWERVR_SGX_JOB_TYPE_RENDER && sdev->cr->dpm_progress[0])
+		pvrsgx_job_progress(sdev, job->progress);
 	/* After the send, so every no-op ahead of it counts; one just after only delays it. */
 	job->noops_before = READ_ONCE(sdev->noops_sent);
 	trace_pvrsgx_kick(job->type, job->ccb_seq, fence->seqno);
@@ -477,6 +531,7 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 		 */
 		drm_err_ratelimited(&sdev->base, "render sent in part (%u of %u kicks, %d); resetting\n",
 				    sent, job->render.nkicks, err);
+		job->sent_in_part = true;
 		drm_sched_fault(&sdev->sched);
 	} else {
 		mod_delayed_work(sdev->wq, &sdev->poll_work, 0);
@@ -512,6 +567,16 @@ static enum drm_gpu_sched_stat pvrsgx_timedout_job(struct drm_sched_job *sched_j
 	if (sdev->quiesced || (bad->hw_fence && dma_fence_is_signaled(bad->hw_fence))) {
 		mutex_unlock(&sdev->reset_lock);
 		return DRM_GPU_SCHED_STAT_NO_HANG;
+	}
+	/* Still working, in pieces: not a hang yet. */
+	if (!sdev->lost && drm_dev_enter(&sdev->base, &idx)) {
+		bool moving = pvrsgx_job_progressed(sdev, bad);
+
+		drm_dev_exit(idx);
+		if (moving) {
+			mutex_unlock(&sdev->reset_lock);
+			return DRM_GPU_SCHED_STAT_NO_HANG;
+		}
 	}
 	drm_sched_wqueue_stop(&sdev->sched);
 	fault = sdev->faulted;

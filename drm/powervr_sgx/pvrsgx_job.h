@@ -13,6 +13,9 @@
 #include "pvrsgx_render.h"
 #include "pvrsgx_transfer.h"
 
+/* The DPM registers of pvrsgx_core_regs.dpm_progress, and the kicks taken. */
+#define PVRSGX_JOB_PROGRESS_WORDS	5
+
 struct drm_device;
 struct drm_file;
 struct drm_syncobj;
@@ -106,6 +109,13 @@ struct pvrsgx_job {
 	u64 ccb_seq;
 	/** @noops_before: pvrsgx_device.noops_sent once the job was sent. */
 	u32 noops_before;
+	/**
+	 * @progress: The GPU's state at the kick, then at each timeout that
+	 * found it moving (pvrsgx_job_progressed()).
+	 */
+	u32 progress[PVRSGX_JOB_PROGRESS_WORDS];
+	/** @sent_in_part: Some of its kicks never reached the microkernel. */
+	bool sent_in_part;
 	/** @node: In pvrsgx_device.active while on the GPU. */
 	struct list_head node;
 	/**
