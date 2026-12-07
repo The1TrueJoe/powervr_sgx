@@ -50,4 +50,19 @@ The plane through three equal values was unconfirmed in GL3.md. It is exact for 
 
 - A flat output that shares an input with a smooth one, or the position, still
   interpolates. That needs the variant of GL3.md's step 2.
-- Points (nothing to do) and transform feedback captures keep the old path.
+- Points need nothing.
+
+## Transform feedback
+
+The first version left a draw that captures on the old path, since the
+capture has to hold each vertex's own outputs. piglit's
+`ext_transform_feedback-tessellation * flat_first` and `flat_last` (18 tests)
+then failed. They compare the capturing draw's image, still interpolated,
+with a replay of the capture, now flat; on dev both were interpolated alike.
+Such a draw now goes twice (`sgx_draw_vbo_impl`, `ctx->xfb_pass`):
+1. The capture, with nothing drawn, through the `GL_RASTERIZER_DISCARD` path.
+   It counts no occlusion samples.
+2. The flat draw. Its stores go to `xfb_scratch`, every vertex to record 0.
+
+A later plane or MRT pass does only the second. Draws that don't capture,
+and captures without flat-only inputs, are unchanged.

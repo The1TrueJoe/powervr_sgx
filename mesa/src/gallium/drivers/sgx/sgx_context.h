@@ -495,6 +495,10 @@ struct sgx_context {
    uint32_t xfb_base[PIPE_MAX_SO_BUFFERS];
    struct sgxws_bo xfb_scratch;
    unsigned xfb_scratch_size;
+   /* a capture with flat_draw's inputs, drawn twice (sgx_draw_vbo_impl):
+    * the capture with nothing drawn, then the draw with its stores in
+    * xfb_scratch */
+   enum { SGX_XFB_BOTH, SGX_XFB_CAPTURE, SGX_XFB_DRAW } xfb_pass;
    /* primitives the capture wrote / the draws generated, for queries */
    uint64_t xfb_prims_written, xfb_prims_generated;
 

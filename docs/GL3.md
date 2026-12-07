@@ -225,7 +225,9 @@ and a TGSI one (u_blitter's) reads flat. The plane through three equal
 values is exact for the 16-bit halves integers travel as: dEQP-GLES3
 `fragment_out`'s 8- and 32-bit integer outputs pass. A flat output that
 shares an input with a smooth one still interpolates (the variant of
-step 2 isn't done), and so do points' (nothing to do) and captures'.
+step 2 isn't done). A draw that captures goes twice: the capture with
+nothing drawn (each vertex's own outputs), then the flat draw with its
+stores in the scratch buffer. Points need nothing.
 
 ## GL 3.1
 
