@@ -1069,15 +1069,19 @@ sgx_blit_cpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
        info->num_window_rectangles || sb->depth != 1 || db->depth != 1 ||
        !sw || !sh || !dw || !dh ||
        util_format_is_depth_or_stencil(info->src.format) ||
-       !util_format_unpack_description(info->src.format)->unpack_rgba ||
-       !util_format_pack_description(info->dst.format)->pack_rgba_float)
+       !util_format_unpack_description(info->src.format)->unpack_rgba)
       return false;
    /* integer to integer of the same signedness only (GL's rule); the
     * texel's words go through as they are, nearest */
+   const struct util_format_pack_description *pack =
+      util_format_pack_description(info->dst.format);
    bool is_int = util_format_is_pure_integer(info->src.format);
+   bool sint = util_format_is_pure_sint(info->dst.format);
+   bool packs = !is_int ? pack->pack_rgba_float != NULL
+                : sint  ? pack->pack_rgba_sint != NULL
+                        : pack->pack_rgba_uint != NULL;
    if (is_int != util_format_is_pure_integer(info->dst.format) ||
-       util_format_is_pure_sint(info->src.format) !=
-          util_format_is_pure_sint(info->dst.format))
+       util_format_is_pure_sint(info->src.format) != sint || !packs)
       return false;
 
    /* the destination pixels written: the box, in the scissor and the level */
