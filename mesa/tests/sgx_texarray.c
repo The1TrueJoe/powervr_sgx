@@ -477,7 +477,7 @@ main(void)
       glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, &vu);
       if (vu < 1) {
          printf("11 a sample in the vertex shader, layer per vertex: skipped"
-                " (no vertex texture units: SGX_DEBUG=vtf)\n");
+                " (no vertex texture units: SGX_DEBUG=novtf)\n");
       } else {
          for (int q = 0; q < 4; q++) {
             float x0 = -1 + q * 0.5f, x1 = x0 + 0.5f;

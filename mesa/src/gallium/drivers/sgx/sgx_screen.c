@@ -216,7 +216,7 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
       caps->max_const_buffer0_size =
          s == MESA_SHADER_VERTEX ? SGX_MAX_VS_CONST_DWORDS * sizeof(float)
                                  : SGX_MAX_FS_CONST_DWORDS * sizeof(float);
-      /* and 12 uniform blocks (SGX_DEBUG=ubo, with the native integers: the
+      /* and 12 uniform blocks (unless SGX_DEBUG=noubo, with the native integers: the
        * float path makes a block offset a float): the compiler's ld.a.d
        * from the address the driver puts in constant SGX_K_UBO + n, of a
        * copy the winsys makes in the frame (sgxws_ubo) */
@@ -525,8 +525,8 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
    case PIPE_TEXTURE_RECT:
    case PIPE_TEXTURE_CUBE:
       return true;
-   /* A volume holds 8-, 16- and 32-bit texels (sgx_tex_volume); without
-    * SGX_DEBUG=tex3d, one texel, kept as a 2D texture (max_texture_3d_levels).
+   /* A volume holds 8-, 16- and 32-bit texels (sgx_tex_volume); with
+    * SGX_DEBUG=notex3d, one texel, kept as a 2D texture (max_texture_3d_levels).
     * Render targets answer as a 2D texture's: st picks GL_RGB 565's and
     * GL_RGBA 4444's format only among renderable ones, and checks a layer
     * attached to a framebuffer as a 2D texture anyway (rendering into a

@@ -15,8 +15,8 @@
  * Then a cube-heavy draw for the cost: a 256x256 target, four textureCube a
  * pixel at LOD about 1.5, 100 draws blended (each one shaded), ms a draw.
  *
- *   EGL_PLATFORM=surfaceless SGX_DEBUG=glsl130,ubo,xfb sgx_cubeseam   (ES 3.0)
- *   EGL_PLATFORM=surfaceless sgx_cubeseam                             (ES 2.0)
+ *   EGL_PLATFORM=surfaceless sgx_cubeseam                        (ES 3.0)
+ *   EGL_PLATFORM=surfaceless SGX_DEBUG=noglsl130 sgx_cubeseam    (ES 2.0)
  */
 #include <stdio.h>
 #include <stdlib.h>

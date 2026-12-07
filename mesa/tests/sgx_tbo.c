@@ -599,7 +599,7 @@ main(void)
       bad += !!wrong;
       free(a);
    } else {
-      printf("skip vertex program texelFetch: no vertex units (SGX_DEBUG=vtf)\n");
+      printf("skip vertex program texelFetch: no vertex units (SGX_DEBUG=novtf)\n");
    }
    if (glGetError_())
       printf("GL error\n");
