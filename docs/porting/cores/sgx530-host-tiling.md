@@ -78,6 +78,17 @@ when the device is an SGX530:
 | `sgxws_clear` | a full-screen object | the background object's colour and depth (already a single 3D register set), or a full-screen object |
 | `sgxws_flush` | TA kick, then 3D | terminate every stream, set the last header's b31/b28, submit one 3D-only job |
 
+**A frame without a color clear** (draws after a flush or a readback, or only a depth or
+stencil clear) starts from the target's pixels. Its clear object samples the target as a
+linear texture, and each tile reads its own pixels before the PBE stores them. A clear after
+draws is two triangles over the target, in draw order. It can't end the frame and go first in
+the next one, because these frames don't store their depth and stencil (C,
+[log](../../log/entries/2026-12-07-1200-sgx530-frames-without-a-clear.md)).
+
+**The scissor is applied on the CPU:** each triangle is clipped to it in window space before
+it's binned. The SGX545's way, pass type 3 objects that write the ISP's visible bits (STATE.md
+"Scissor and partial viewports"), isn't tried on this core yet.
+
 The pixel side doesn't change. The driver already makes, per draw:
 - the fragment program and its PDS programs;
 - the ISP words A and B (depth, stencil, cull, blend);

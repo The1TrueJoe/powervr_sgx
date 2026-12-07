@@ -541,6 +541,8 @@ int sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
  * the target's top left, z 0 to 1), with a colour per vertex (blended across
  * it), over what the frame drew before it */
 int sgxws_ht_tri(struct sgxws_ctx *c, const float xyz[3][3], const float rgba[3][4]);
+int sgxws_ht_clear_tris(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour,
+                        bool write_depth, int stencil);
 /* a texture a host-tiled triangle samples (level 0, clamped): its address,
  * size, the T1 format (sgx_tex_format), twiddled or linear rows, the filter */
 struct sgxws_ht_tex {
