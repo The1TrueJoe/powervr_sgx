@@ -551,6 +551,9 @@ struct sgxws_ht_tex {
    uint32_t va, w, h;
    uint8_t t1_format;
    bool twiddled, linear, min_linear, cube;
+   /* a twiddled chain sampled with mipmaps (its levels after T2), the
+    * levels blended */
+   bool mips, mip_linear;
    uint8_t wrap_s, wrap_t;
 };
 /* its three texture words (T0, T1, T2): a DOUTT's, or an smp's in SA */

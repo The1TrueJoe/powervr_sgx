@@ -124,6 +124,10 @@ powers of two). m16 (16×16, 5 levels, 0x554 bytes), m32x8 (32×8 → 16×4 →
 texel for texel. T2 is the base; nothing else in the texture words moves
 with the level count (STATE.md).
 
+The SGX530 walks the same chain (**hardware**, `mip530` on the OMAP3630 test
+board, 2026-12-07), but its T0 b21-26 LOD bias has no bias at 32, not 0x3f
+(porting/cores/sgx530-host-tiling.md).
+
 **A chain from any level** (**hardware**, open driver:
 `mesa/tests/sgx_baselevel`, a CE5300 board, 2026-11-25): T2 at a level's
 offset in the chain and T1 that level's size sample that level, and with

@@ -19,8 +19,10 @@
 #include "util/u_surface.h"
 
 #include "sgx_context.h"
+#include "sgx_core.h"
 #include "sgx_resource.h"
 #include "sgx_screen.h"
+#include "sgx_texture.h"
 
 /* A blend factor as a sop2 selector (sgxws_bsel), s1 the shader's colour and
  * s2 the tile's; -1 for the constant and dual-source factors (the selectors
@@ -1224,6 +1226,11 @@ blit_dst_ok(struct pipe_screen *pscreen, const struct sgx_resource *dst,
    if (!dst->texture)
       return dst->bo.va && dst->pitch;
    if (sgx_drv_debug & SGX_DEBUG_NO_TEX_BLITS)
+      return false;
+   /* (a host-tiled core's PBE writes rows only: a mipmapped texture's
+    * twiddled level 0 is written on the CPU) */
+   if (sgx_screen(pscreen)->core->host_tiled &&
+       sgx_tex_twiddled(&dst->base, dst->base.width0, dst->base.height0))
       return false;
    return dst->base.target == PIPE_TEXTURE_2D && dst->base.array_size == 1 &&
           dst->base.nr_samples <= 1 &&
