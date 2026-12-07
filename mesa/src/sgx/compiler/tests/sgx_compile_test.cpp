@@ -2125,7 +2125,8 @@ TEST_F(sgx_compile_test, vertex_int_sign)
    EXPECT_FALSE(has("testmask")) << disasm();
 }
 
-/* division: nir_lower_idiv, the high word of a product through i1 */
+/* division: nir_lower_idiv, the high word of a product as 16x16 partial
+ * products (lower_mul_high), never through i1 */
 TEST_F(sgx_compile_test, vertex_int_divide)
 {
    native = true;
@@ -2135,8 +2136,15 @@ TEST_F(sgx_compile_test, vertex_int_divide)
    ASSERT_TRUE(compile()) << out.log;
    expect_decodes();
    EXPECT_TRUE(has("frcp")) << disasm();
-   EXPECT_TRUE(has("hi=i1")) << disasm();
-   EXPECT_TRUE(has(", i1 ")) << disasm();
+   /* the high word is no longer handed over in i1: an internal register
+    * does not survive a deschedule */
+   EXPECT_FALSE(has("hi=i1")) << disasm();
+   EXPECT_FALSE(has(", i1 ")) << disasm();
+   /* instead the 16x16 partial products: the halves of both operands masked
+    * and shifted out, then multiplied */
+   EXPECT_TRUE(has("ima32")) << disasm();
+   EXPECT_TRUE(has(", #65535 ")) << disasm();
+   EXPECT_TRUE(has(", #16 ")) << disasm();
 }
 
 /* int <-> float: 16-bit halves through pck */
