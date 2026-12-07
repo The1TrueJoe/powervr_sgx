@@ -1,0 +1,493 @@
+---
+// SPDX-License-Identifier: MIT
+// The overview, laid out like a datasheet's first pages.
+import { Image } from 'astro:assets';
+import { getCollection } from 'astro:content';
+import Base from '../layouts/Base.astro';
+import BlockDiagram from '../components/BlockDiagram.astro';
+import CodeBlock from '../components/CodeBlock.astro';
+import Mark from '../components/Mark.astro';
+import {
+	GITHUB,
+	aptCommands,
+	byVersionDesc,
+	fmtDate,
+	githubReleases,
+	gpuTable,
+	inlineMd,
+	plainMd,
+	resultsTable,
+	summaryOf,
+	withBase,
+	type Level,
+} from '../lib/repo';
+import mcOurs from '../../../docs/log/img/2026-11-02-0700-mc-ours.png';
+import gears from '../../../docs/log/img/2026-11-04-0315-xorg-dri3-glxgears-scanout.png';
+import mcGlx from '../../../docs/log/img/2026-11-04-0325-minecraft-x64-glx-world.png';
+
+const gpus = gpuTable();
+const apis: { name: string; level: Level; label: string; note: string }[] = [
+	{ name: 'OpenGL 2.1', level: 4, label: 'supported', note: 'GLSL 1.20, in 64-bit and 32-bit programs, through GLX and EGL.' },
+	{ name: 'OpenGL ES 2.0', level: 4, label: 'supported', note: 'dEQP-GLES2 passes more tests than Intel’s own driver.' },
+	{ name: 'Xorg with glamor', level: 4, label: 'supported', note: 'DRI3, GBM and EGL; a program that hangs the GPU is recovered.' },
+	{ name: 'OpenGL ES 3.0', level: 2, label: 'in progress', note: 'Feature by feature, behind SGX_DEBUG switches.' },
+	{ name: 'OpenGL 3.1', level: 2, label: 'in progress', note: 'After ES 3.0. Buffer textures and GLSL 1.40 have started.' },
+	{ name: 'H.264 decoding', level: 2, label: 'in progress', note: 'Cedarview’s MSVDX through VA-API, as source for now.' },
+];
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const results = resultsTable();
+
+const figures = [
+	{ img: mcOurs, alt: 'Minecraft drawn by the open driver: a jungle shore and the sea', caption: 'Minecraft 1.7.10 on a CE5300 board, open stack end to end.' },
+	{ img: gears, alt: 'glxgears: three gears, red, green and blue, in an X11 window', caption: 'glxgears under Xorg with DRI3, read back from scanout memory.' },
+	{ img: mcGlx, alt: 'Minecraft 64-bit Java over GLX: underwater terrain with the HUD', caption: 'Minecraft, 64-bit Java on GLX under Xorg with glamor.' },
+];
+
+const apt = aptCommands();
+const notes = (await getCollection('releases')).sort((a, b) => byVersionDesc(a.id, b.id));
+const gh = await githubReleases();
+const ghByTag = new Map(gh.map((r) => [r.tag, r]));
+const latest = notes[0];
+const latestGh = latest ? ghByTag.get(latest.id) : undefined;
+// "A bug-fix release of the open graphics stack for … . It fixes …" → "Bug-fix release. It fixes …"
+const whatChanged = (body?: string) => {
+	const [first = '', second = ''] = summaryOf(body, 2000).split(/(?<=[.!?])\s+(?=[A-Z(])/);
+	const kind = /^(?:A|An|The)\s+(.*?)\s*release of /.exec(first)?.[1] ?? '';
+	if (!second) return first;
+	return kind ? `${kind.charAt(0).toUpperCase()}${kind.slice(1)} release. ${second}` : second;
+};
+
+const specs = [
+	{ k: 'GPU cores', v: 'SGX545 · SGX530 in bring-up' },
+	{ k: 'Graphics APIs', v: 'OpenGL 2.1 · OpenGL ES 2.0' },
+	{ k: 'Kernel', v: 'powervr_sgx, a DRM driver' },
+	{ k: 'Firmware', v: 'Open, in USSE assembly' },
+	{ k: 'Latest release', v: latest ? `${latest.id}${latestGh?.date ? `, ${fmtDate(latestGh.date)}` : ''}` : '' },
+];
+---
+
+<Base active="home">
+	<section class="hero wrap">
+		<div class="hero-text">
+			<h1 class="title">Open graphics for PowerVR SGX GPUs</h1>
+			<p class="lede">
+				A Linux kernel driver, an open microkernel for the GPU, and a Mesa OpenGL driver for the SGX545 in Intel
+				Cedarview and the Atom CE5300. The SGX530 in TI’s OMAP3630 is next. No binary from Intel or Imagination
+				is needed anywhere.
+			</p>
+			<ul class="features">
+				<li>Hardware 3D on Cedarview netbooks and nettops (GMA 3600 and 3650) and CE5300 boards</li>
+				<li>OpenGL 2.1 and OpenGL ES 2.0, in 64-bit and 32-bit programs</li>
+				<li>Xorg with glamor, DRI3, EGL and GBM; hung programs are recovered</li>
+				<li>Debian 13 packages from a signed apt repository</li>
+			</ul>
+			<div class="actions">
+				<a class="button primary" href={withBase('/install/')}>Install on Debian 13 <span aria-hidden="true">→</span></a>
+				<a class="button" href={withBase('/docs/')}>Read the docs</a>
+			</div>
+		</div>
+		<figure class="diagram">
+			<BlockDiagram />
+			<figcaption class="small"><b>Figure 1.</b> The stack, top to bottom. Each block links to its documentation.</figcaption>
+		</figure>
+	</section>
+
+	<div class="wrap">
+		<dl class="specs">
+			{
+				specs.map((s) => (
+					<div>
+						<dt>{s.k}</dt>
+						<dd>{s.v}</dd>
+					</div>
+				))
+			}
+		</dl>
+	</div>
+
+	<section class="section wrap" aria-labelledby="s1">
+		<div class="section-head">
+			<h2 class="h2" id="s1"><span class="sec">1</span>General description</h2>
+		</div>
+		<div class="prose description">
+			<p>
+				The PowerVR SGX545 sits in a lot of 2012-era machines: Intel’s Cedarview Atoms (the N2600, N2800, D2500,
+				D2550 and D2700) and the Atom CE5300. Intel shipped a closed driver for it once, then stopped, and on a
+				modern kernel these machines draw everything on the CPU.
+			</p>
+			<p>
+				I’m building the whole stack in the open instead: <strong>powervr_sgx</strong>, a DRM kernel driver;
+				an <strong>open microkernel</strong> that runs on the GPU’s own USSE processor, written in USSE assembly
+				with our own assembler; and <strong>sgx</strong>, a Mesa gallium driver with a NIR to USSE compiler.
+			</p>
+			<p>
+				Every hardware fact the code relies on is written up in <a href={withBase('/docs/')}>the docs</a> first,
+				with how it was established, and confirmed on a real board.
+				The <a href={withBase('/docs/log/buildlog/')}>build log</a> tells the story frame by frame.
+			</p>
+			<p>
+				It runs real desktops and games today. If you have a Cedarview computer,
+				the <a href={withBase('/docs/testing-cedarview/')}>test stick</a> is the most useful thing you can try:
+				nothing is installed, and the results file helps a lot.
+			</p>
+		</div>
+	</section>
+
+	<section class="section wrap" aria-labelledby="s2">
+		<div class="section-head">
+			<h2 class="h2" id="s2"><span class="sec">2</span>Compatibility</h2>
+			<a class="more" href={withBase('/status/')}>Full table, with games</a>
+		</div>
+		<div class="table-scroll">
+			<table class="sheet-table compat">
+				<thead>
+					<tr><th>Core / feature</th><th>Platforms</th><th>Status</th><th>Notes</th></tr>
+				</thead>
+				<tbody>
+					<tr class="group"><td colspan="4">GPU cores</td></tr>
+					{
+						gpus.map((g) => (
+							<tr>
+								<td class="key mono">{plainMd(g.gpu)}</td>
+								<td set:html={inlineMd(g.hardware)} />
+								<td><Mark level={g.level} /></td>
+								<td set:html={inlineMd(cap(g.note || ''))} />
+							</tr>
+						))
+					}
+					<tr class="group"><td colspan="4">On the SGX545</td></tr>
+					{
+						apis.map((a) => (
+							<tr>
+								<td class="key">{a.name}</td>
+								<td>Cedarview, CE5300</td>
+								<td><Mark level={a.level} label={a.label} /></td>
+								<td>{a.note}</td>
+							</tr>
+						))
+					}
+				</tbody>
+			</table>
+		</div>
+		<p class="small legend">
+			<Mark level={4} /> <Mark level={3} /> <Mark level={2} label="bring-up or in progress" /> <Mark level={1} />
+		</p>
+	</section>
+
+	<section class="section wrap" aria-labelledby="s3">
+		<div class="section-head">
+			<h2 class="h2" id="s3"><span class="sec">3</span>Characteristics</h2>
+			<a class="more" href={withBase('/docs/perf/')}>How it’s measured</a>
+		</div>
+		<div class="table-scroll">
+			<table class="sheet-table">
+				<thead>
+					<tr><th>Parameter</th><th>This driver</th><th>Intel’s driver</th></tr>
+				</thead>
+				<tbody>
+					{
+						results.map(([what, ours, theirs]) => (
+							<tr>
+								<td class="key" set:html={inlineMd(what)} />
+								<td class="ours" set:html={inlineMd(ours)} />
+								<td set:html={inlineMd(theirs)} />
+							</tr>
+						))
+					}
+				</tbody>
+			</table>
+		</div>
+		<p class="small">Measured on a CE5300 board against Intel’s own Linux driver for this GPU.</p>
+	</section>
+
+	<section class="section wrap" aria-labelledby="s4">
+		<div class="section-head">
+			<h2 class="h2" id="s4"><span class="sec">4</span>Frames from the GPU</h2>
+			<a class="more" href={withBase('/docs/log/buildlog/')}>The build log</a>
+		</div>
+		<div class="figures">
+			{
+				figures.map((f, i) => (
+					<figure>
+						<div class="frame">
+							<Image src={f.img} alt={f.alt} widths={[400, 720]} sizes="(max-width: 860px) 92vw, 380px" />
+						</div>
+						<figcaption class="small">
+							<b>Figure {i + 2}.</b> {f.caption}
+						</figcaption>
+					</figure>
+				))
+			}
+		</div>
+	</section>
+
+	<section class="section wrap" aria-labelledby="s5">
+		<div class="section-head">
+			<h2 class="h2" id="s5"><span class="sec">5</span>Installation</h2>
+			<a class="more" href={withBase('/install/')}>The whole guide, CE5300 too</a>
+		</div>
+		<div class="install">
+			<div class="install-text">
+				<p>
+					On Debian 13 with a Cedarview computer, add the apt repository and install the kernel, the firmware
+					and Mesa. <code>apt upgrade</code> keeps all three matched.
+				</p>
+				<p>
+					Debian’s own kernel and Mesa stay installed, so the boot menu always has a way back.
+				</p>
+				<div class="note">
+					<span class="note-label">Check</span>
+					<p>
+						Before you install, <code>gpg --show-keys</code> on the key must
+						show <span class="fpr mono">{apt.fingerprint.replace(/(.{4})/g, '$1 ').trim()}</span>.
+					</p>
+				</div>
+			</div>
+			<CodeBlock label="Debian 13 · amd64 and i386" lines={[apt.key, apt.source, `sudo apt update && ${apt.install}`]} />
+		</div>
+	</section>
+
+	<section class="section wrap" aria-labelledby="s6">
+		<div class="section-head">
+			<h2 class="h2" id="s6"><span class="sec">6</span>Revision history</h2>
+			<a class="more" href={withBase('/releases/')}>All release notes</a>
+		</div>
+		<div class="table-scroll">
+			<table class="sheet-table revs">
+				<thead>
+					<tr><th>Version</th><th>Date</th><th>Summary</th></tr>
+				</thead>
+				<tbody>
+					{
+						notes.slice(0, 4).map((n) => (
+							<tr>
+								<td class="num">
+									<a href={withBase(`/releases/#${n.id.replace(/\./g, '-')}`)}>{n.id}</a>
+								</td>
+								<td class="num">{ghByTag.get(n.id)?.date ? fmtDate(ghByTag.get(n.id)?.date) : '—'}</td>
+								<td>{whatChanged(n.body)}</td>
+							</tr>
+						))
+					}
+				</tbody>
+			</table>
+		</div>
+		<p class="small">
+			Something wrong on your machine? Open a <a href={`${GITHUB}/issues/new?template=bug.yml`} rel="noopener">bug report</a>,
+			or post results in <a href={`${GITHUB}/discussions`} rel="noopener">Discussions</a>.
+		</p>
+	</section>
+</Base>
+
+<style>
+	.hero {
+		display: grid;
+		grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+		gap: clamp(32px, 5vw, 72px);
+		align-items: start;
+		padding-top: clamp(40px, 6vw, 80px);
+		padding-bottom: 36px;
+		background-image:
+			linear-gradient(var(--grid) 1px, transparent 1px),
+			linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+		background-size: 24px 24px;
+		background-position: -1px -1px;
+	}
+	.lede {
+		max-width: 560px;
+		margin: 22px 0 22px;
+		font-size: 18.5px;
+		line-height: 1.6;
+		color: var(--ink-2);
+	}
+	.features {
+		list-style: none;
+		margin: 0 0 30px;
+		padding: 0;
+		max-width: 560px;
+		border-top: 1px solid var(--rule);
+	}
+	.features li {
+		display: grid;
+		grid-template-columns: 22px 1fr;
+		padding: 9px 0;
+		font-size: 15px;
+		line-height: 1.45;
+		border-bottom: 1px solid var(--rule);
+	}
+	.features li::before {
+		content: '';
+		width: 7px;
+		height: 7px;
+		margin-top: 7px;
+		background: var(--signal);
+	}
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 12px;
+	}
+	.diagram {
+		margin: 0;
+		padding: 22px 22px 14px;
+		background: var(--sheet);
+		border: 1px solid var(--rule-strong);
+	}
+	.diagram figcaption {
+		margin-top: 14px;
+		padding-top: 10px;
+		border-top: 1px solid var(--rule);
+	}
+	figcaption b {
+		color: var(--ink);
+		font-weight: 600;
+	}
+
+	.specs {
+		display: grid;
+		grid-template-columns: repeat(5, 1fr);
+		margin: 0;
+		border: 1px solid var(--ink);
+		background: var(--sheet);
+	}
+	.specs div {
+		padding: 12px 16px 14px;
+		min-width: 0;
+	}
+	.specs div + div {
+		border-left: 1px solid var(--rule);
+	}
+	.specs dt {
+		font: 500 11px/1.3 var(--mono);
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--ink-3);
+	}
+	.specs dd {
+		margin: 6px 0 0;
+		font-weight: 500;
+		font-size: 15px;
+		line-height: 1.35;
+	}
+
+	.description {
+		columns: 2 320px;
+		column-gap: 48px;
+		column-rule: 1px solid var(--rule);
+	}
+	.description p {
+		break-inside: avoid;
+	}
+
+	.compat td:first-child {
+		white-space: nowrap;
+	}
+	.legend {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px 22px;
+		margin: 12px 0 0;
+	}
+	.sheet-table td.ours :global(strong) {
+		color: var(--signal-ink);
+		font-family: var(--mono);
+		font-weight: 600;
+	}
+
+	.figures {
+		display: grid;
+		grid-template-columns: repeat(3, 1fr);
+		gap: 20px;
+	}
+	.figures figure {
+		margin: 0;
+	}
+	.frame {
+		aspect-ratio: 3 / 2;
+		background: #000;
+		border: 1px solid var(--ink);
+		overflow: hidden;
+	}
+	.frame :global(img) {
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+		image-rendering: pixelated;
+		transition: transform 400ms ease;
+	}
+	.figures figure:hover .frame :global(img) {
+		transform: scale(1.03);
+	}
+	.figures figcaption {
+		margin-top: 10px;
+	}
+
+	.install {
+		display: grid;
+		grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+		gap: 32px;
+		align-items: start;
+	}
+	.install-text p {
+		margin: 0 0 14px;
+		color: var(--ink-2);
+	}
+	.install-text code {
+		font: 400 0.9em var(--mono);
+		background: var(--tint);
+		padding: 0.1em 0.3em;
+	}
+	.fpr {
+		color: var(--ink);
+		overflow-wrap: anywhere;
+	}
+	.revs td:nth-child(3) {
+		min-width: 280px;
+	}
+	p.small a {
+		color: var(--ink);
+		text-decoration-color: var(--trace);
+	}
+
+	@media (max-width: 960px) {
+		.hero,
+		.install {
+			grid-template-columns: 1fr;
+		}
+		.specs {
+			grid-template-columns: 1fr 1fr;
+		}
+		.specs div + div {
+			border-left: 0;
+		}
+		.specs div {
+			border-top: 1px solid var(--rule);
+		}
+		.specs div:nth-child(-n + 2) {
+			border-top: 0;
+		}
+		.specs div:nth-child(even) {
+			border-left: 1px solid var(--rule);
+		}
+		.figures {
+			grid-template-columns: 1fr 1fr;
+		}
+	}
+	@media (max-width: 560px) {
+		.specs {
+			grid-template-columns: 1fr;
+		}
+		.specs div:nth-child(even) {
+			border-left: 0;
+		}
+		.specs div:nth-child(2) {
+			border-top: 1px solid var(--rule);
+		}
+		.figures {
+			grid-template-columns: 1fr;
+		}
+		.diagram {
+			padding: 14px 12px 10px;
+		}
+	}
+</style>

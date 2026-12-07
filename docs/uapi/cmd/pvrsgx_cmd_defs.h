@@ -23,6 +23,7 @@ enum pvrsgx_cmd_type {
 struct pvrsgx_cmd_render_all {
 	struct drm_powervr_sgx_cmd_render base;
 	struct drm_powervr_sgx_ext_sgx545_render sgx545_render;
+	struct drm_powervr_sgx_ext_vis_results vis_results;
 };
 
 struct pvrsgx_cmd_ta_kick_all {
@@ -32,6 +33,7 @@ struct pvrsgx_cmd_ta_kick_all {
 
 struct pvrsgx_cmd_transfer_all {
 	struct drm_powervr_sgx_cmd_transfer base;
+	struct drm_powervr_sgx_ext_sgx530_transfer sgx530_transfer;
 };
 
 /* Extension name -> 1 + the command it belongs to, 0 for none. */

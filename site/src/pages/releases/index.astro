@@ -1,0 +1,214 @@
+---
+// SPDX-License-Identifier: MIT
+// Release notes from docs/releases/, with dates and downloads from GitHub when it answers.
+import { getCollection, render } from 'astro:content';
+import Base from '../../layouts/Base.astro';
+import PageHead from '../../components/PageHead.astro';
+import { GITHUB, byVersionDesc, fmtDate, githubReleases, withBase } from '../../lib/repo';
+
+const notes = (await getCollection('releases')).sort((a, b) => byVersionDesc(a.id, b.id));
+const gh = await githubReleases();
+const ghByTag = new Map(gh.map((r) => [r.tag, r]));
+const rendered = await Promise.all(notes.map(async (n) => ({ entry: n, ...(await render(n)), gh: ghByTag.get(n.id) })));
+const older = gh.filter((r) => !notes.some((n) => n.id === r.tag)).sort((a, b) => byVersionDesc(a.tag, b.tag));
+const latestTag = [...gh].filter((r) => !r.prerelease).sort((a, b) => byVersionDesc(a.tag, b.tag))[0]?.tag ?? notes[0]?.id;
+const anchor = (tag: string) => tag.replace(/\./g, '-');
+const mb = (n: number) => (n / 1048576).toFixed(n > 10485760 ? 0 : 1) + ' MB';
+---
+
+<Base title="Releases" description="Every release of the open PowerVR SGX driver stack: what changed, and the Debian packages." active="releases">
+	<PageHead title="Release notes">
+		<p>
+			Each release ships the kernel, the firmware and Mesa as Debian 13 packages,
+			through <a href={withBase('/install/')}>the apt repository</a> and
+			on <a href={`${GITHUB}/releases`} rel="noopener">GitHub</a>. <code>apt upgrade</code> keeps all three matched.
+		</p>
+	</PageHead>
+
+	<div class="wrap timeline">
+		<nav class="rel-index" aria-label="Releases">
+			<p class="small idx-title">Versions</p>
+			<ul>
+				{rendered.map((r) => <li><a href={`#${anchor(r.entry.id)}`}>{r.entry.id}</a></li>)}
+				{older.map((r) => <li><a href={`#${anchor(r.tag)}`}>{r.tag}</a></li>)}
+			</ul>
+		</nav>
+		<div class="rel-list">
+			{
+				rendered.map(({ entry, Content, gh }) => {
+					const debs = gh?.assets.filter((a) => a.name.endsWith('.deb')) ?? [];
+					return (
+						<article class="rel" id={anchor(entry.id)}>
+							<header class="rel-head">
+								<h2 class="rel-title">
+									<span class="mono ver">{entry.id}</span>
+									{entry.id === latestTag && <span class="badge">latest</span>}
+									{gh?.prerelease && <span class="badge pre">pre-release</span>}
+								</h2>
+								<p class="rel-meta small">
+									{gh?.date && <span>{fmtDate(gh.date)}</span>}
+									<a href={gh?.url ?? `${GITHUB}/releases/tag/${entry.id}`} rel="noopener">Release page ↗</a>
+									<a href={`${GITHUB}/blob/main/docs/releases/${entry.id}.md`} rel="noopener">Notes on GitHub ↗</a>
+								</p>
+							</header>
+							<div class="prose">
+								<Content />
+							</div>
+							{debs.length > 0 && (
+								<details class="assets">
+									<summary>{debs.length} packages</summary>
+									<table class="sheet-table">
+										<tbody>
+											{debs.map((a) => (
+												<tr>
+													<td><a href={a.url} rel="noopener" class="mono">{a.name}</a></td>
+													<td class="num">{mb(a.size)}</td>
+												</tr>
+											))}
+										</tbody>
+									</table>
+								</details>
+							)}
+						</article>
+					);
+				})
+			}
+			{
+				older.map((r) => (
+					<article class="rel small-rel" id={anchor(r.tag)}>
+						<header class="rel-head">
+							<h2 class="rel-title">
+								<span class="mono ver">{r.tag}</span>
+								{r.prerelease && <span class="badge pre">pre-release</span>}
+							</h2>
+							<p class="rel-meta small">
+								<span>{fmtDate(r.date)}</span>
+								<a href={r.url} rel="noopener">Release page ↗</a>
+							</p>
+						</header>
+					</article>
+				))
+			}
+		</div>
+	</div>
+</Base>
+
+<style>
+	.timeline {
+		display: grid;
+		grid-template-columns: 140px minmax(0, 1fr);
+		gap: clamp(24px, 4vw, 56px);
+		margin-top: 36px;
+		align-items: start;
+	}
+	.rel-index {
+		position: sticky;
+		top: 88px;
+	}
+	.idx-title {
+		margin: 0 0 8px;
+		padding-bottom: 6px;
+		border-bottom: 1px solid var(--rule);
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		font-size: 11px;
+	}
+	.rel-index ul {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+	.rel-index a {
+		display: block;
+		padding: 4px 8px;
+		margin: 0 -8px;
+		font: 400 13.5px var(--mono);
+		color: var(--ink-2);
+		text-decoration: none;
+	}
+	.rel-index a:hover {
+		background: var(--ink);
+		color: var(--paper);
+	}
+	.rel {
+		max-width: 800px;
+		margin-bottom: 56px;
+		scroll-margin-top: 84px;
+	}
+	.small-rel {
+		margin-bottom: 28px;
+	}
+	.rel-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 6px 20px;
+		padding-top: 12px;
+		margin-bottom: 22px;
+		border-top: 3px double var(--ink);
+	}
+	.rel-title {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		margin: 0;
+	}
+	.ver {
+		font-size: 26px;
+		font-weight: 500;
+		color: var(--signal-ink);
+	}
+	.small-rel .ver {
+		font-size: 20px;
+		color: var(--ink-2);
+	}
+	.rel-meta {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px 16px;
+		margin: 0;
+	}
+	.rel-meta a {
+		color: var(--ink-2);
+		text-decoration: none;
+	}
+	.rel-meta a:hover {
+		color: var(--ink);
+		text-decoration: underline;
+		text-decoration-color: var(--signal);
+	}
+	.badge {
+		padding: 3px 7px;
+		font: 500 11px/1 var(--mono);
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		background: var(--ink);
+		color: var(--paper);
+	}
+	.badge.pre {
+		background: transparent;
+		color: var(--ink-3);
+		border: 1px solid var(--rule-strong);
+	}
+	.assets summary {
+		cursor: pointer;
+		font: 500 13px var(--mono);
+		padding: 8px 0;
+	}
+	.assets .sheet-table {
+		font-size: 13px;
+	}
+	.assets a {
+		overflow-wrap: anywhere;
+	}
+	@media (max-width: 860px) {
+		.timeline {
+			grid-template-columns: 1fr;
+			margin-top: 24px;
+		}
+		.rel-index {
+			display: none;
+		}
+	}
+</style>

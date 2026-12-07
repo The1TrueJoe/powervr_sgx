@@ -1,0 +1,293 @@
+---
+// SPDX-License-Identifier: MIT
+import '../styles/global.css';
+import { getCollection } from 'astro:content';
+import { GITHUB, byVersionDesc, withBase } from '../lib/repo';
+
+interface Props {
+	title?: string;
+	description?: string;
+	active?: 'home' | 'docs' | 'install' | 'status' | 'releases';
+}
+const {
+	title,
+	description = 'An open Linux graphics stack for PowerVR SGX GPUs: a DRM kernel driver, an open GPU microkernel and a Mesa OpenGL driver, for the SGX545 in Intel Cedarview and CE5300, with the SGX530 on the way.',
+	active,
+} = Astro.props;
+const fullTitle = title ? `${title} · powervr_sgx` : 'powervr_sgx · open graphics for PowerVR SGX';
+const canonical = new URL(Astro.url.pathname, Astro.site);
+const nav = [
+	{ id: 'home', label: 'Overview', href: '/' },
+	{ id: 'docs', label: 'Docs', href: '/docs/' },
+	{ id: 'install', label: 'Install', href: '/install/' },
+	{ id: 'status', label: 'Status', href: '/status/' },
+	{ id: 'releases', label: 'Releases', href: '/releases/' },
+] as const;
+const rev = (await getCollection('releases')).map((r) => r.id).sort(byVersionDesc)[0] ?? '';
+const year = new Date().getUTCFullYear();
+---
+
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>{fullTitle}</title>
+		<meta name="description" content={description} />
+		<link rel="canonical" href={canonical} />
+		<link rel="icon" href={withBase('/favicon.svg')} type="image/svg+xml" />
+		<meta name="theme-color" content="#0d131b" media="(prefers-color-scheme: dark)" />
+		<meta name="theme-color" content="#f6f5f0" media="(prefers-color-scheme: light)" />
+		<meta property="og:title" content={fullTitle} />
+		<meta property="og:description" content={description} />
+		<meta property="og:type" content="website" />
+		<meta property="og:url" content={canonical} />
+		<meta name="twitter:card" content="summary" />
+		<script is:inline>
+			(() => {
+				try {
+					const t = localStorage.getItem('theme');
+					if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+				} catch {}
+			})();
+		</script>
+	</head>
+	<body>
+		<a class="skip-link" href="#main">Skip to content</a>
+		<header class="site-header">
+			<div class="wrap bar">
+				<a class="brand" href={withBase('/')} aria-label="powervr_sgx, overview">
+					<svg class="chip" viewBox="0 0 28 28" width="28" height="28" aria-hidden="true">
+						<rect x="6" y="6" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6"></rect>
+						<rect x="10" y="10" width="8" height="8" fill="var(--signal)"></rect>
+						<path stroke="currentColor" stroke-width="1.6" d="M10 6V2M14 6V2M18 6V2M10 26v-4M14 26v-4M18 26v-4M6 10H2M6 14H2M6 18H2M26 10h-4M26 14h-4M26 18h-4"></path>
+					</svg>
+					<span class="brand-name">powervr_sgx</span>
+					{rev && <span class="brand-rev">{rev}</span>}
+				</a>
+				<nav class="main-nav" aria-label="Site">
+					{
+						nav.map((n) => (
+							<a href={withBase(n.href)} aria-current={active === n.id ? 'page' : undefined}>
+								{n.label}
+							</a>
+						))
+					}
+					<a href={GITHUB} rel="noopener" class="ext">GitHub ↗</a>
+				</nav>
+				<button class="theme-toggle" type="button" aria-label="Switch between light and dark">
+					<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+						<circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.5"></circle>
+						<path d="M8 1.8a6.2 6.2 0 0 1 0 12.4z" fill="currentColor"></path>
+					</svg>
+				</button>
+			</div>
+		</header>
+
+		<main id="main">
+			<slot />
+		</main>
+
+		<footer class="site-footer">
+			<div class="wrap foot">
+				<div class="foot-id">
+					<span class="brand-name">powervr_sgx</span>
+					<span class="small">Open driver stack for PowerVR SGX GPUs{rev && ` · ${rev}`}</span>
+				</div>
+				<nav class="foot-links" aria-label="Footer">
+					<a href={withBase('/docs/')}>Docs</a>
+					<a href={withBase('/install/')}>Install</a>
+					<a href={withBase('/releases/')}>Releases</a>
+					<a href={`${GITHUB}/discussions`} rel="noopener">Discussions ↗</a>
+					<a href={`${GITHUB}/issues`} rel="noopener">Issues ↗</a>
+					<a href={`${GITHUB}/blob/dev/CONTRIBUTING.md`} rel="noopener">Contributing ↗</a>
+				</nav>
+				<p class="small foot-note">
+					© {year} the powervr_sgx contributors. MIT, with the kernel driver under GPL-2.0. PowerVR is a
+					trademark of Imagination Technologies; this project isn’t affiliated with Imagination or Intel.
+				</p>
+			</div>
+		</footer>
+
+		<script>
+			const root = document.documentElement;
+			document.querySelector('.theme-toggle')?.addEventListener('click', () => {
+				const dark =
+					root.dataset.theme === 'dark' ||
+					(!root.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+				root.dataset.theme = dark ? 'light' : 'dark';
+				try {
+					localStorage.setItem('theme', root.dataset.theme);
+				} catch {}
+			});
+		</script>
+	</body>
+</html>
+
+<style>
+	.site-header {
+		position: sticky;
+		top: 0;
+		z-index: 50;
+		background: var(--paper);
+		border-bottom: 1px solid var(--ink);
+	}
+	.bar {
+		display: flex;
+		align-items: stretch;
+		gap: 24px;
+		height: 60px;
+	}
+	.brand {
+		display: inline-flex;
+		align-items: center;
+		gap: 10px;
+		text-decoration: none;
+		flex: none;
+	}
+	.chip {
+		color: var(--ink);
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.brand:hover .chip rect:last-child {
+			animation: blink 0.9s steps(2) 2;
+		}
+	}
+	@keyframes blink {
+		50% {
+			opacity: 0.2;
+		}
+	}
+	.brand-name {
+		font: 600 17px/1 var(--mono);
+		letter-spacing: -0.01em;
+	}
+	.brand-rev {
+		font: 500 11px/1 var(--mono);
+		padding: 4px 6px;
+		border: 1px solid var(--rule-strong);
+		color: var(--ink-3);
+	}
+	.main-nav {
+		display: flex;
+		align-items: stretch;
+		margin-left: auto;
+	}
+	.main-nav a {
+		display: flex;
+		align-items: center;
+		padding: 0 16px;
+		font: 500 14px/1 var(--sans);
+		text-decoration: none;
+		color: var(--ink-2);
+		border-left: 1px solid var(--rule);
+		transition:
+			background 120ms,
+			color 120ms;
+		white-space: nowrap;
+	}
+	.main-nav a:last-child {
+		border-right: 1px solid var(--rule);
+	}
+	.main-nav a:hover {
+		color: var(--ink);
+		background: var(--tint);
+	}
+	.main-nav a[aria-current='page'] {
+		color: var(--paper);
+		background: var(--ink);
+	}
+	.main-nav .ext {
+		font-family: var(--mono);
+		font-size: 13px;
+	}
+	.theme-toggle {
+		align-self: center;
+		display: grid;
+		place-items: center;
+		width: 36px;
+		height: 36px;
+		flex: none;
+		border: 1px solid var(--rule-strong);
+		background: var(--sheet);
+		color: var(--ink);
+		cursor: pointer;
+	}
+	.theme-toggle:hover {
+		border-color: var(--ink);
+	}
+
+	@media (max-width: 860px) {
+		.bar {
+			flex-wrap: wrap;
+			height: auto;
+			gap: 0;
+		}
+		.brand {
+			height: 56px;
+		}
+		.theme-toggle {
+			margin-left: auto;
+		}
+		.main-nav {
+			order: 3;
+			width: calc(100% + 2 * var(--gutter));
+			margin: 0 calc(-1 * var(--gutter));
+			overflow-x: auto;
+			scrollbar-width: none;
+			border-top: 1px solid var(--rule);
+		}
+		.main-nav::-webkit-scrollbar {
+			display: none;
+		}
+		.main-nav a {
+			padding: 13px 14px;
+		}
+		.main-nav a:first-child {
+			border-left: 0;
+		}
+	}
+
+	.site-footer {
+		margin-top: clamp(72px, 9vw, 112px);
+		border-top: 3px double var(--ink);
+	}
+	.foot {
+		display: grid;
+		grid-template-columns: 1fr auto;
+		gap: 16px 40px;
+		padding-top: 24px;
+		padding-bottom: 36px;
+	}
+	.foot-id {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+	.foot-links {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px 20px;
+		font-size: 14px;
+		align-content: start;
+	}
+	.foot-links a {
+		color: var(--ink-2);
+		text-decoration: none;
+	}
+	.foot-links a:hover {
+		color: var(--ink);
+		text-decoration: underline;
+		text-decoration-color: var(--signal);
+	}
+	.foot-note {
+		grid-column: 1 / -1;
+		margin: 6px 0 0;
+		font-size: 11.5px;
+	}
+	@media (max-width: 700px) {
+		.foot {
+			grid-template-columns: 1fr;
+		}
+	}
+</style>

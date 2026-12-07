@@ -100,6 +100,10 @@ struct sgx_resource {
     * last stored at (0: nothing stored yet, so nothing to load). */
    struct sgxws_bo zls;
    uint32_t zls_bytes, zls_w, zls_h;
+   /* the samples its last store kept (1 or 4): the layout of the buffer, and
+    * the count a load has to match (zls_target converts it, the PBE doesn't
+    * resolve depth) */
+   uint8_t zls_samples;
    /* a render stored into zls after the CPU copy (data) was last brought
     * up from it: a map reads it back first (sgx_transfer_map) */
    bool zls_stored;
@@ -148,6 +152,11 @@ bool sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
                          unsigned level, unsigned layer,
                          struct sgxws_target *t);
 
+/* the ZLS buffer laid out from one sample count to another (1 <-> 4), with
+ * the buffer idle; a render at the new count then loads what was stored */
+bool sgx_resource_zls_recount(struct sgx_resource *res, unsigned from,
+                              unsigned to, uint32_t w, uint32_t h);
+
 /* before a draw samples res: a depth texture's stored depth (ZLS) into its
  * sampled copy */
 void sgx_resource_zls_for_sampling(struct sgx_context *ctx,
@@ -157,6 +166,6 @@ void sgx_resource_zls_for_sampling(struct sgx_context *ctx,
 bool sgx_resource_cube0(struct sgx_context *ctx, struct sgx_resource *res);
 
 void sgx_resource_tail(struct sgx_context *ctx, struct sgx_resource *res,
-                       unsigned last);
+                       unsigned first, unsigned last, bool mips);
 
 #endif

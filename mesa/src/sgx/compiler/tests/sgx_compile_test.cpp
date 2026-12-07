@@ -12,6 +12,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <cctype>
+#include <sstream>
+#include <string>
+#include <vector>
 #include <gtest/gtest.h>
 
 #include "compiler/glsl_types.h"
@@ -71,6 +75,7 @@ class sgx_compile_test : public ::testing::Test {
       opts.native_integers = native;
       opts.ubo_base_k = ubo_base_k;
       opts.rt_packed = rt_packed;
+      opts.sgx530 = sgx530;
       sgx_assign_varyings(b.shader, b.shader->info.stage == MESA_SHADER_VERTEX,
                           &vary);
       for (unsigned i = 0; drop_split && i < vary.n; i++) {
@@ -123,6 +128,20 @@ class sgx_compile_test : public ::testing::Test {
    bool native = false;
    unsigned ubo_base_k = 0;
    uint8_t rt_packed = 0;
+   bool sgx530 = false;
+
+   /* every float 3-source, dot and min/max word (hw 0, 2, 3, 4) has h21
+    * set: the SGX530's count form */
+   bool all_h21()
+   {
+      for (unsigned i = 0; i < out.n_code; i++) {
+         uint32_t hi = (uint32_t)(out.code[i] >> 32);
+         unsigned op = hi >> 27;
+         if ((op == 0 || op == 2 || op == 3 || op == 4) && !(hi & (1u << 21)))
+            return false;
+      }
+      return true;
+   }
 
    /* a vertex shader with ivec4 attributes a, b (pa0-3, pa4-7) storing
     * fn(a, b) to a flat ivec4 varying */
@@ -2116,7 +2135,8 @@ TEST_F(sgx_compile_test, vertex_int_sign)
    EXPECT_FALSE(has("testmask")) << disasm();
 }
 
-/* division: nir_lower_idiv, the high word of a product through i1 */
+/* division: nir_lower_idiv, the high word of a product as 16x16 partial
+ * products (lower_mul_high), never through i1 */
 TEST_F(sgx_compile_test, vertex_int_divide)
 {
    native = true;
@@ -2126,8 +2146,15 @@ TEST_F(sgx_compile_test, vertex_int_divide)
    ASSERT_TRUE(compile()) << out.log;
    expect_decodes();
    EXPECT_TRUE(has("frcp")) << disasm();
-   EXPECT_TRUE(has("hi=i1")) << disasm();
-   EXPECT_TRUE(has(", i1 ")) << disasm();
+   /* the high word is no longer handed over in i1: an internal register
+    * does not survive a deschedule */
+   EXPECT_FALSE(has("hi=i1")) << disasm();
+   EXPECT_FALSE(has(", i1 ")) << disasm();
+   /* instead the 16x16 partial products: the halves of both operands masked
+    * and shifted out, then multiplied */
+   EXPECT_TRUE(has("ima32")) << disasm();
+   EXPECT_TRUE(has(", #65535 ")) << disasm();
+   EXPECT_TRUE(has(", #16 ")) << disasm();
 }
 
 /* int <-> float: 16-bit halves through pck */
@@ -2166,6 +2193,173 @@ TEST_F(sgx_compile_test, fragment_if_int_compare)
    expect_decodes();
    EXPECT_GT(out.n_flow, 0u) << disasm();
    EXPECT_TRUE(has("test.xor.ne p0")) << disasm();
+}
+
+/* an int -> mediump float conversion in a fragment program with the native
+ * integers: i2f16 is f2f16 of the 32-bit conversion (the 16-bit ALU has no
+ * i2f16: dEQP's shaders.operator*_int_fragment failed to compile) */
+TEST_F(sgx_compile_test, fragment_int_to_mediump_float)
+{
+   native = true;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec4_type(), "v_in0", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_COLOR);
+   nir_def *i = nir_f2i32(&b, nir_channel(&b, nir_load_var(&b, in), 2));
+   nir_def *f = nir_i2f16(&b, i);
+   nir_store_var(&b, col,
+                 nir_vec4(&b, nir_f2f32(&b, f), nir_imm_float(&b, 0),
+                          nir_imm_float(&b, 0), nir_imm_float(&b, 1)),
+                 0xf);
+   ASSERT_TRUE(compile(true)) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("pck.f32.s16")) << disasm();
+   EXPECT_TRUE(has("fmad16")) << disasm();
+}
+
+/* int() of a varying iterated in F16 (dEQP's lowp/mediump ivec division):
+ * the interpolator gives the F16 value, and the truncation to int of one a
+ * pixel centre away from an integer boundary is the neighbouring integer,
+ * so the quotient (24 / -3 = -8 against 24 / -2 = -12) is another one: the
+ * loads that feed a conversion to an integer keep the varying in F32 */
+TEST_F(sgx_compile_test, fragment_int_divide_of_varyings)
+{
+   native = true;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *a =
+      var(nir_var_shader_in, glsl_vec4_type(), "v_in0", VARYING_SLOT_VAR0);
+   nir_variable *bv =
+      var(nir_var_shader_in, glsl_vec4_type(), "v_in1", VARYING_SLOT_VAR1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_COLOR);
+   a->data.precision = GLSL_PRECISION_MEDIUM;
+   bv->data.precision = GLSL_PRECISION_MEDIUM;
+   nir_def *na = nir_swizzle(&b, nir_load_var(&b, a), (unsigned[]){1, 2, 3, 0},
+                             4);
+   nir_def *nb = nir_swizzle(&b, nir_load_var(&b, bv),
+                             (unsigned[]){3, 2, 1, 0}, 4);
+   nir_def *q = nir_idiv(&b, nir_f2i32(&b, na), nir_f2i32(&b, nb));
+   nir_store_var(&b, col, nir_f2f32(&b, nir_i2f16(&b, q)), 0xf);
+   ASSERT_TRUE(compile(true)) << out.log;
+   expect_decodes();
+   ASSERT_GT(out.n_iters, 0u) << disasm();
+   for (unsigned i = 0; i < out.n_iters; i++)
+      EXPECT_EQ(out.iters[i].f16, 0u) << disasm();
+   /* and the value is not narrowed on its way to the conversion either */
+   EXPECT_EQ(disasm().find(".f16"), std::string::npos) << disasm();
+}
+
+/* ... while one only float math reads keeps the F16 iteration */
+TEST_F(sgx_compile_test, fragment_mediump_varying_iterated_in_f16)
+{
+   native = true;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *a =
+      var(nir_var_shader_in, glsl_vec4_type(), "v_in0", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_COLOR);
+   a->data.precision = GLSL_PRECISION_MEDIUM;
+   nir_store_var(&b, col,
+                 nir_fadd(&b, nir_load_var(&b, a), nir_imm_float(&b, 1.0)),
+                 0xf);
+   ASSERT_TRUE(compile(true)) << out.log;
+   expect_decodes();
+   ASSERT_EQ(out.n_iters, 1u) << disasm();
+   EXPECT_EQ(out.iters[0].f16, 1u) << disasm();
+}
+
+/* bool -> mediump float: a native integer boolean is 0 / ~0, and the low
+ * half of that word is 0xffff (a NaN), not 1.0 (dEQP's bvec -> vec cases) */
+TEST_F(sgx_compile_test, fragment_bool_to_mediump_float)
+{
+   native = true;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec4_type(), "v_in0", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_COLOR);
+   nir_def *v = nir_f2f16(&b, nir_load_var(&b, in));
+   nir_def *c = nir_fneu(&b, nir_channel(&b, v, 0), nir_imm_float16(&b, 0));
+   nir_def *f = nir_b2f16(&b, c);
+   nir_store_var(&b, col,
+                 nir_vec4(&b, nir_f2f32(&b, f), nir_f2f32(&b, f),
+                          nir_f2f32(&b, f), nir_imm_float(&b, 1)),
+                 0xf);
+   ASSERT_TRUE(compile(true)) << out.log;
+   expect_decodes();
+   /* 0x3c00 (1.0 in F16) out of the boolean's word, not its low half */
+   EXPECT_TRUE(has("#15360")) << disasm();
+}
+
+/* a component of an integer op reading a register an earlier component
+ * wrote (res = res.yzwx, a variable in a loop): the per-component integer
+ * instructions can't see each other, so the result is computed into a
+ * temporary */
+TEST_F(sgx_compile_test, vertex_int_rotate_in_place)
+{
+   native = true;
+   start(MESA_SHADER_VERTEX);
+   nir_variable *a = var(nir_var_shader_in, glsl_vec4_type(), "a_coords",
+                         VERT_ATTRIB_GENERIC0);
+   nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(), "gl_Position",
+                           VARYING_SLOT_POS);
+   nir_variable *r = var(nir_var_shader_out, glsl_ivec4_type(), "r",
+                         VARYING_SLOT_VAR0);
+   r->data.interpolation = INTERP_MODE_FLAT;
+   nir_variable *u = var(nir_var_uniform, glsl_int_type(), "u_n", -1);
+   nir_variable *res =
+      nir_local_variable_create(b.impl, glsl_ivec4_type(), "res");
+   nir_def *x = nir_f2i32(&b, nir_load_var(&b, a));
+   unsigned swz[4] = {1, 2, 3, 0};
+   nir_store_var(&b, pos, nir_imm_vec4(&b, 0, 0, 0, 1), 0xf);
+   nir_store_var(&b, res, x, 0xf);
+   /* (a runtime bound keeps the loop: its phi is the register the selects
+    * write in place) */
+   nir_push_loop(&b);
+   nir_push_if(&b, nir_ieq_imm(&b, nir_load_var(&b, u), 0));
+   nir_jump(&b, nir_jump_break);
+   nir_pop_if(&b, NULL);
+   nir_def *v = nir_load_var(&b, res);
+   nir_store_var(&b, res,
+                 nir_bcsel(&b, nir_ieq_imm(&b, nir_load_var(&b, u), 1), v,
+                           nir_swizzle(&b, v, swz, 4)),
+                 0xf);
+   nir_pop_loop(&b, NULL);
+   nir_store_var(&b, r, nir_load_var(&b, res), 0xf);
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("movc.nz.i32")) << disasm();
+   /* no component's select reads a register an earlier one wrote */
+   std::istringstream ls(disasm());
+   std::string line;
+   std::vector<std::string> written;
+   bool clash = false;
+   while (std::getline(ls, line)) {
+      if (line.find("movc.nz") == std::string::npos) {
+         written.clear();
+         continue;
+      }
+      std::vector<std::string> regs;
+      for (const char *p = line.c_str(); *p; p++) {
+         if ((p[0] != 'r' && p[0] != 'o') || !isdigit((unsigned char)p[1]))
+            continue;
+         if (p > line.c_str() && (isalnum((unsigned char)p[-1]) || p[-1] == '.'))
+            continue;
+         char name[16];
+         snprintf(name, sizeof name, "%c%lu", p[0], strtoul(p + 1, NULL, 10));
+         regs.push_back(name);
+         while (isdigit((unsigned char)p[1]))
+            p++;
+      }
+      if (regs.size() < 3)
+         continue;
+      for (unsigned k = 1; k < 3; k++)
+         for (const std::string &w : written)
+            clash |= w == regs[k];
+      written.push_back(regs[0]);
+   }
+   EXPECT_FALSE(clash) << disasm();
 }
 
 /* txs as the driver lowers it: a constant size */
@@ -2374,6 +2568,31 @@ TEST_F(sgx_compile_test, vertex_ubo_loads)
    EXPECT_TRUE(k0 && k1);
 }
 
+/* a load from a 32-bit address (the driver's buffer textures: an address
+ * from a constant plus the texel's offset): ld from the address less one
+ * word, #0 onwards, then wdf */
+TEST_F(sgx_compile_test, vertex_global_loads)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      nir_def *base = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
+                                       .base = 2368, .range = 1,
+                                       .dest_type = nir_type_int32);
+      nir_def *addr = nir_iadd(b, base, nir_imul_imm(b, nir_channel(b, x, 0), 16));
+      nir_def *w = nir_load_global_constant(b, 4, 32, addr, .align_mul = 4);
+      return nir_iadd(b, w, y);
+   });
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("ld.a.d")) << disasm();
+   EXPECT_TRUE(has(", #3 ")) << disasm(); /* the fourth word */
+   EXPECT_TRUE(has("wdf")) << disasm();
+   bool k = false;
+   for (unsigned n = 0; n < out.n_consts; n++)
+      k |= out.consts[n].k == 2368;
+   EXPECT_TRUE(k);
+}
+
 /* vertex texture fetch: a dependent smp at LOD 0 (c48), as the vendor
  * compiler's vertex reads */
 TEST_F(sgx_compile_test, vertex_texture_fetch)
@@ -2400,6 +2619,48 @@ TEST_F(sgx_compile_test, vertex_texture_fetch)
    sgx_disasm_one(out.samples[0].smp, NULL, text, sizeof(text));
    EXPECT_NE(std::string(text).find(".lod"), std::string::npos) << text;
    EXPECT_NE(std::string(text).find("c48"), std::string::npos) << text;
+}
+
+/* a sample whose texture state is the program's (a texture_handle source:
+ * the driver's 2D array layers): dependent though its coordinate is a whole
+ * varying, the varying iterated, and the state's four words in consecutive
+ * temporaries (sgx_sample_info.state_in_r / state_r) */
+TEST_F(sgx_compile_test, fragment_sample_state_in_temporaries)
+{
+   native = true;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *uv =
+      var(nir_var_shader_in, glsl_vec_type(2), "uv", VARYING_SLOT_VAR0);
+   nir_variable *smp = var(
+      nir_var_uniform,
+      glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+      "t", -1);
+   nir_variable *st = var(nir_var_uniform, glsl_ivec4_type(), "st", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_COLOR);
+   nir_def *w = nir_load_var(&b, st);
+   nir_def *state = nir_vec4(&b, nir_channel(&b, w, 0), nir_channel(&b, w, 1),
+                             nir_iadd_imm(&b, nir_channel(&b, w, 2), 4096),
+                             nir_channel(&b, w, 3));
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   struct nir_tex_builder tb = {};
+   tb.coord = nir_load_var(&b, uv);
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = GLSL_SAMPLER_DIM_2D;
+   tb.dest_type = nir_type_float32;
+   nir_def *t = nir_build_tex_struct(&b, nir_texop_tex, tb);
+   /* (the builder takes one texture source: the handle added after, as
+    * lower_tex_array adds it) */
+   nir_tex_instr_add_src(nir_instr_as_tex(nir_def_instr(t)),
+                         nir_tex_src_texture_handle, state);
+   nir_store_var(&b, col, t, 0xf);
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   ASSERT_EQ(out.n_samples, 1u);
+   EXPECT_TRUE(out.samples[0].dependent);
+   EXPECT_TRUE(out.samples[0].state_in_r);
+   EXPECT_FALSE(out.samples[0].f16);
 }
 
 /* a render target word the driver packs (rt_packed): moved to the colour
@@ -2528,9 +2789,10 @@ TEST_F(sgx_compile_test, r32_wide_texels_one_read_per_channel)
       tb.lod = nir_imm_int(&b, 0);
       tb.texture_deref = id;
       tb.sampler_deref = NULL;
-      tb.texture_index = 1;
       tb.dest_type = nir_type_int32;
       nir_def *f = nir_build_tex_struct(&b, nir_texop_txf, tb);
+      /* unit 1, set after the build: the builder takes a deref or an index */
+      nir_instr_as_tex(nir_def_instr(f))->texture_index = 1;
       nir_def *r = nir_iadd(&b, a, f);
       if (st)
          nir_store_var(&b, out_v, r, 0xf);
@@ -2618,6 +2880,56 @@ TEST_F(sgx_compile_test, r32_plane_reads_keep_coordinates)
    b.shader = NULL;
 }
 
+/* a cube map of r32 planes (an RGBA32F / RGBA16F cube): a textureCube of
+ * a varying is one dependent 3D read per plane, the direction as it is (the
+ * sampler picks the face) */
+TEST_F(sgx_compile_test, r32_cube_one_3d_read_per_plane)
+{
+   native = true;
+   tex_r32x4 = 1;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec_type(3), "v", VARYING_SLOT_VAR0);
+   nir_variable *cs = var(
+      nir_var_uniform,
+      glsl_sampler_type(GLSL_SAMPLER_DIM_CUBE, false, false, GLSL_TYPE_FLOAT),
+      "c", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_DATA0);
+   nir_deref_instr *cd = nir_build_deref_var(&b, cs);
+   struct nir_tex_builder tb = {};
+   tb.coord = nir_load_var(&b, in);
+   tb.texture_deref = cd;
+   tb.sampler_deref = cd;
+   tb.dim = GLSL_SAMPLER_DIM_CUBE;
+   tb.dest_type = nir_type_float32;
+   nir_store_var(&b, col, nir_build_tex_struct(&b, nir_texop_tex, tb), 0xf);
+   struct sgx_compile_options o = {};
+   o.tex_r32x4 = tex_r32x4;
+   EXPECT_TRUE(sgx_lower_tex(b.shader, &o));
+   nir_foreach_function_impl(impl, b.shader) {
+      nir_foreach_block(blk, impl) {
+         nir_foreach_instr(instr, blk) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            nir_tex_instr *t = nir_instr_as_tex(instr);
+            EXPECT_EQ(t->sampler_dim, GLSL_SAMPLER_DIM_CUBE);
+            EXPECT_EQ(t->coord_components, 3u);
+         }
+      }
+   }
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   ASSERT_EQ(out.n_samples, 4u);
+   unsigned planes = 0;
+   for (unsigned k = 0; k < out.n_samples; k++) {
+      EXPECT_TRUE(out.samples[k].dependent);
+      EXPECT_EQ(out.samples[k].dim, 3u);
+      planes |= 1u << out.samples[k].plane;
+   }
+   EXPECT_EQ(planes, 0xfu);
+}
+
 /* noperspective: the vertex shader writes v * gl_Position.w and w itself
  * (SGX_NOPERSPECTIVE_W), the fragment shader divides by w */
 TEST_F(sgx_compile_test, noperspective_through_w)
@@ -2662,3 +2974,77 @@ TEST_F(sgx_compile_test, noperspective_through_w)
 }
 
 } /* namespace */
+
+/* The SGX530 option: a varying times itself plus a uniform-free constant,
+ * fmin/fmax, sqrt and saturate (ISA.md "SGX530") */
+TEST_F(sgx_compile_test, sgx530_float_rules)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec4_type(), "v", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_def *v = nir_load_var(&b, in);
+   nir_def *x = nir_ffma(&b, v, v, nir_fsqrt(&b, v));
+   x = nir_fmin(&b, x, nir_fmax(&b, v, nir_imm_float(&b, 0.25)));
+   nir_store_var(&b, col, nir_fsat(&b, x), 0xf);
+
+   sgx530 = true;
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(all_h21()) << disasm();
+   EXPECT_FALSE(has("fsqrt")) << disasm();
+   EXPECT_TRUE(has("frsq")) << disasm();
+   EXPECT_TRUE(has("frcp")) << disasm();
+}
+
+/* the same program for the SGX545 keeps its own forms */
+TEST_F(sgx_compile_test, sgx545_float_rules_unchanged)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec4_type(), "v", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_def *v = nir_load_var(&b, in);
+   nir_store_var(&b, col, nir_fsat(&b, nir_fsqrt(&b, v)), 0xf);
+
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("fsqrt")) << disasm();
+}
+
+/* v * v.x + v: a repeat over v that doesn't step v.x. The SGX530 steps every
+ * operand of a repeat, so its program has an instruction a lane there; the
+ * SGX545 keeps one repeat */
+TEST_F(sgx_compile_test, sgx530_partial_repeat_split)
+{
+   unsigned n[2];
+
+   for (int k = 0; k < 2; k++) {
+      start(MESA_SHADER_FRAGMENT);
+      nir_variable *in =
+         var(nir_var_shader_in, glsl_vec4_type(), "v", VARYING_SLOT_VAR0);
+      nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
+                              "gl_FragColor", FRAG_RESULT_COLOR);
+      nir_def *v = nir_load_var(&b, in);
+      nir_store_var(&b, col, nir_ffma(&b, v, nir_channel(&b, v, 0), v), 0xf);
+
+      sgx530 = k == 1;
+      ASSERT_TRUE(compile()) << out.log;
+      expect_decodes();
+      std::string d = disasm();
+      n[k] = 0;
+      for (size_t at = d.find("fmad"); at != std::string::npos; at = d.find("fmad", at + 1))
+         n[k]++;
+      if (sgx530) {
+         EXPECT_TRUE(all_h21()) << d;
+      }
+      sgx_shader_free(&out);
+      compiled = false;
+      ralloc_free(b.shader);
+      b.shader = NULL;
+   }
+   EXPECT_GE(n[1], 4u);
+   EXPECT_LT(n[0], n[1]);
+}

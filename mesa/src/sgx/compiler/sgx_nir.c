@@ -39,6 +39,10 @@ static const nir_shader_compiler_options options = {
    .lower_fround_even = true,
    .lower_fdph = true,
    .lower_bitops = true,
+   /* SGX545: ima32's high word goes through internal I1, read by the next
+    * mov; I1 does not survive a deschedule and the hand-off is unreliable.
+    * Do the 16x16 partial products in NIR instead. */
+   .lower_mul_high = true,
    .lower_extract_byte = true,
    .lower_extract_word = true,
    .lower_insert_byte = true,
@@ -713,6 +717,45 @@ feeds_coord(nir_def *d, unsigned depth)
    return false;
 }
 
+/* The load's value, through the moves and vectors the frontend puts between
+ * it and its reader, ends in a conversion to an integer: int(v) or uint(v)
+ * of a varying. Those can't be iterated in F16: the truncation is exact on
+ * the float, so a pixel whose interpolated value is an F16 ULP on the other
+ * side of an integer boundary gives the neighbouring integer (dEQP's
+ * lowp/mediump ivec division: 24 / int(-3.001) = -8, 24 / int(-2.999) = -12,
+ * and 24 is no special case -- any small quotient above it) */
+static bool
+feeds_int_conv(nir_def *d, unsigned depth)
+{
+   if (!d || depth > 8)
+      return false;
+   nir_foreach_use_including_if (u, d) {
+      if (nir_src_is_if(u))
+         continue;
+      nir_instr *ui = nir_src_use_instr(u);
+      if (ui->type != nir_instr_type_alu)
+         continue;
+      nir_alu_instr *a = nir_instr_as_alu(ui);
+      switch (a->op) {
+      case nir_op_f2i32:
+      case nir_op_f2u32:
+      case nir_op_f2i16:
+      case nir_op_f2u16:
+         return true;
+      case nir_op_mov:
+      case nir_op_vec2:
+      case nir_op_vec3:
+      case nir_op_vec4:
+         if (feeds_int_conv(&a->def, depth + 1))
+            return true;
+         break;
+      default:
+         break;
+      }
+   }
+   return false;
+}
+
 static bool
 demote_op(nir_op op)
 {
@@ -1021,7 +1064,8 @@ mediump_seed_instr(nir_builder *b, nir_instr *instr, void *data)
    }
    if (d && d->bit_size == 32 && !list_is_empty(&d->uses) &&
        float_value(instr) &&
-       (instr->type != nir_instr_type_tex || !feeds_coord(d, 0))) {
+       (instr->type != nir_instr_type_tex || !feeds_coord(d, 0)) &&
+       !feeds_int_conv(d, 0)) {
       seed16(b, d);
       progress = true;
    }
@@ -1960,16 +2004,20 @@ assign_io(struct sgx_ctx *c)
                if (instr->type == nir_instr_type_intrinsic &&
                    nir_instr_as_intrinsic(instr)->intrinsic ==
                       nir_intrinsic_load_deref) {
+                  nir_intrinsic_instr *li = nir_instr_as_intrinsic(instr);
                   nir_deref_instr *d =
                      nir_src_as_deref(nir_instr_as_intrinsic(instr)->src[0]);
                   nir_variable *v = nir_deref_instr_get_variable(d);
 
-                  /* (noperspective: v * w, iterated in F32) */
+                  /* (noperspective: v * w, iterated in F32; and int(v)):
+                   * the truncation of an F16 value is not the truncation of
+                   * the float, one ULP either side of an integer) */
                   if (v && v->data.mode == nir_var_shader_in &&
                       v->data.location >= 0 && v->data.location < 128)
                      ((v->data.precision == GLSL_PRECISION_MEDIUM ||
                        v->data.precision == GLSL_PRECISION_LOW) &&
-                            v->data.interpolation != INTERP_MODE_NOPERSPECTIVE
+                            v->data.interpolation != INTERP_MODE_NOPERSPECTIVE &&
+                            !feeds_int_conv(&li->def, 0)
                          ? mp
                          : hp)[v->data.location] = true;
                   continue;
@@ -1990,7 +2038,10 @@ assign_io(struct sgx_ctx *c)
                          nir_intrinsic_interp_mode(bary) ==
                             INTERP_MODE_NOPERSPECTIVE;
                if (sem.location < 128)
-                  (sem.medium_precision && !np ? mp : hp)[sem.location] = true;
+                  (sem.medium_precision && !np &&
+                          !feeds_int_conv(&li->def, 0)
+                      ? mp
+                      : hp)[sem.location] = true;
             }
          }
       }
@@ -2292,8 +2343,14 @@ txf_to_txl_instr(nir_builder *b, nir_tex_instr *tex, void *data)
       b, nir_fadd_imm(b, nir_i2f32(b, nir_channels(b, coord, nir_component_mask(n))),
                       0.5),
       nir_frcp(b, nir_u2f32(b, size)));
-   if (tex->is_array)
-      uv = nir_vec2(b, uv, nir_i2f32(b, nir_channel(b, coord, n)));
+   if (tex->is_array) {
+      /* (uv's components, then the layer) */
+      nir_def *cc[4];
+      for (unsigned k = 0; k < n; k++)
+         cc[k] = nir_channel(b, uv, k);
+      cc[n] = nir_i2f32(b, nir_channel(b, coord, n));
+      uv = nir_vec(b, cc, n + 1);
+   }
    nir_src_rewrite(&tex->src[ci].src, uv);
    if (li >= 0)
       nir_src_rewrite(&tex->src[li].src, nir_i2f32(b, lod));
@@ -2310,9 +2367,10 @@ txf_to_txl_instr(nir_builder *b, nir_tex_instr *tex, void *data)
 }
 
 /* a texel of a tex_r32x4 / tex_r32x2 unit: N planes, each an R32 texture
- * of the texel's size, channel c in plane c. One read per plane at the
- * read's own coordinate and LOD, tagged with its plane
- * (sgx_sample_info.plane); the driver points each at its plane */
+ * (or cube map) of the texel's size, channel c in plane c. One read per
+ * plane at the read's own coordinate and LOD, a cube's face chosen by the
+ * sampler as for any cube, tagged with its plane (sgx_sample_info.plane);
+ * the driver points each at its plane */
 static bool
 r32_instr(nir_builder *b, nir_tex_instr *tex, void *data)
 {
@@ -2320,11 +2378,11 @@ r32_instr(nir_builder *b, nir_tex_instr *tex, void *data)
    unsigned u = tex->texture_index;
    if (!o || u >= 32 || nir_tex_instr_is_query(tex) ||
        (tex->backend_flags & SGX_TEX_PLANAR) ||
-       tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE ||
        tex->sampler_dim == GLSL_SAMPLER_DIM_BUF ||
        tex->sampler_dim == GLSL_SAMPLER_DIM_MS ||
        (tex->op != nir_texop_tex && tex->op != nir_texop_txb &&
-        tex->op != nir_texop_txl && tex->op != nir_texop_txf))
+        tex->op != nir_texop_txl && tex->op != nir_texop_txd &&
+        tex->op != nir_texop_txf))
       return false;
    unsigned n = o->tex_r32x4 >> u & 1 ? 4 : o->tex_r32x2 >> u & 1 ? 2 : 0;
    if (!n)
@@ -2602,6 +2660,24 @@ lower_noperspective(nir_shader *s, nir_variable *wv)
    return true;
 }
 
+/* The SGX530 has no fsqrt and no three-source clamp (ISA.md "SGX530"):
+ * sqrt(x) = rcp(rsq(x)) (0 -> rcp(inf) = 0), fsat(x) = min(max(x, 0), 1).
+ * After the last algebraic pass, which would fold the clamp back. */
+static bool
+sgx530_instr(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   if (alu->op != nir_op_fsqrt && alu->op != nir_op_fsat)
+      return false;
+   b->cursor = nir_before_instr(&alu->instr);
+   nir_def *x = nir_ssa_for_alu_src(b, alu, 0);
+   nir_def *r = alu->op == nir_op_fsqrt
+                   ? nir_frcp(b, nir_frsq(b, x))
+                   : nir_fmin(b, nir_fmax(b, x, nir_imm_floatN_t(b, 0.0, x->bit_size)),
+                              nir_imm_floatN_t(b, 1.0, x->bit_size));
+   nir_def_replace(&alu->def, r);
+   return true;
+}
+
 void
 sgx_lower(struct sgx_ctx *c)
 {
@@ -2687,6 +2763,10 @@ sgx_lower(struct sgx_ctx *c)
          optimize(s);
    }
 
+   /* nir_lower_idiv emits umul_high; lower it here, after idiv, so the
+    * backend never sees the ima32 [hi=i1] + mov hand-off. */
+   NIR_PASS(_, s, nir_lower_alu);
+
    optimize_late(s);
 
    if (c->p16 && s->info.stage == MESA_SHADER_FRAGMENT &&
@@ -2709,6 +2789,10 @@ sgx_lower(struct sgx_ctx *c)
    if (c->opts->native_integers) {
       /* integers stay integers; booleans are 0 / ~0 (testmask's dword) */
       NIR_PASS(_, s, nir_lower_bool_to_int32);
+      /* int -> mediump float: i2f16 in a 16-bit program is f2f16 of the
+       * 32-bit conversion (the backend's 16-bit ALU has no i2f16) */
+      NIR_PASS(_, s, nir_shader_alu_pass, i2f16_instr,
+               nir_metadata_control_flow, NULL);
       NIR_PASS(_, s, nir_shader_alu_pass, isign_clamp_instr,
                nir_metadata_control_flow, NULL);
    } else {
@@ -2733,6 +2817,10 @@ sgx_lower(struct sgx_ctx *c)
    NIR_PASS(_, s, nir_opt_constant_folding);
    NIR_PASS(_, s, nir_opt_cse);
    NIR_PASS(_, s, nir_opt_dce);
+
+   if (c->opts->sgx530)
+      NIR_PASS(_, s, nir_shader_alu_pass, sgx530_instr,
+               nir_metadata_control_flow, NULL);
 
    NIR_PASS(_, s, nir_convert_from_ssa, true, false);
    /* 16-bit vectors stay vecN: the backend packs F16 halves itself */

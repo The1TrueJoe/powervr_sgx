@@ -20,6 +20,7 @@
 #include <drm/drm_syncobj.h>
 
 #include <linux/capability.h>
+#include <linux/delay.h>
 #include <linux/dma-fence-chain.h>
 #include <linux/dma-resv.h>
 #include <linux/ktime.h>
@@ -41,19 +42,54 @@
 #include "pvrsgx_job.h"
 #include "pvrsgx_prime.h"
 #include "pvrsgx_kobj.h"
+#include "pvrsgx_mmu.h"
 #include "pvrsgx_trace.h"
 #include "pvrsgx_validate.h"
 #include "pvrsgx_vm.h"
 
 #define PVRSGX_MAX_JOBS		64
 #define PVRSGX_MAX_SYNC_OPS	64
-static unsigned int job_timeout_ms = 2000;
-module_param(job_timeout_ms, uint, 0444);
-MODULE_PARM_DESC(job_timeout_ms, "How long a job may run before the GPU is reset (default 2000 ms)");
+#define PVRSGX_JOB_TIMEOUT_MS	2000
+static int job_timeout_ms = -1;
+module_param(job_timeout_ms, int, 0444);
+MODULE_PARM_DESC(job_timeout_ms,
+		 "How long a job may run before the GPU is reset, in ms (-1, the default: the core's own, 100 on the SGX530, 2000 elsewhere)");
+
+static unsigned int pvrsgx_job_timeout_ms(const struct pvrsgx_device *sdev)
+{
+	if (job_timeout_ms >= 0)
+		return job_timeout_ms;
+	return sdev->family->job_timeout_ms ?: PVRSGX_JOB_TIMEOUT_MS;
+}
+
 static int cpu_latency_us = -1;
 module_param(cpu_latency_us, int, 0444);
 MODULE_PARM_DESC(cpu_latency_us,
 		 "CPU latency limit while jobs are in flight, in us (-1, the default: the core's own, 50 on Cedarview, none elsewhere; 0: none)");
+
+/*
+ * Bring-up, SGX530 with allow_unisolated only (off unless probe_unmap_size is
+ * set): clear the job VM's page-table entries for [probe_unmap_va, +size) just
+ * before each job is pushed, so that a GPU read there faults (BIF_FAULT gives
+ * the address) instead of stalling unseen. The VM's own ranges only: the
+ * firmware heaps, whose tables are the kernel directory's, are left alone.
+ */
+static unsigned int probe_unmap_va, probe_unmap_size;
+module_param(probe_unmap_va, uint, 0444);
+MODULE_PARM_DESC(probe_unmap_va, "Bring-up (SGX530): GPU address to unmap before each job");
+module_param(probe_unmap_size, uint, 0444);
+MODULE_PARM_DESC(probe_unmap_size, "Bring-up (SGX530): bytes to unmap at probe_unmap_va (default 0, off)");
+
+static void probe_unmap(struct pvrsgx_job *job)
+{
+	struct pvrsgx_vm *vm = job->ctx->vm;
+
+	if (!probe_unmap_size || vm->sdev->family->core != 530 || !pvrsgx_allow_unisolated)
+		return;
+	drm_warn(&vm->sdev->base, "probe: unmapping 0x%08x +0x%x for job type %u\n",
+		 probe_unmap_va, probe_unmap_size, job->type);
+	pvrsgx_mmu_unmap(vm->mmu, probe_unmap_va & ~(SGX_MMU_PAGE_SIZE - 1), probe_unmap_size);
+}
 
 /*
  * Two jobs on the GPU at once, so one render's TA runs while another's 3D
@@ -258,8 +294,11 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 	more = !list_empty(&sdev->active);
 	spin_unlock_irqrestore(&sdev->fence_lock, flags);
 
-	list_for_each_entry(job, &finished, node)
+	list_for_each_entry(job, &finished, node) {
 		pvrsgx_prime_flush(job, true);
+		if (job->type == DRM_POWERVR_SGX_JOB_TYPE_RENDER)
+			pvrsgx_render_job_done(job);
+	}
 	spin_lock_irqsave(&sdev->fence_lock, flags);
 	list_for_each_entry_safe(job, tmp, &finished, node) {
 		list_del_init(&job->node);
@@ -307,6 +346,42 @@ static void poll_work_fn(struct work_struct *work)
 						  poll_work);
 
 	pvrsgx_job_process_done(sdev);
+}
+
+/*
+ * SGX530: a transfer leaves the USE holding a resource; reset until the
+ * missing free is found. Only when idle: no job, and the ISP's (b4) and
+ * 2D's (b0) clocks off. The USE's, TSP's and TA's stay on with no job
+ * (idle, after a copy, after a TA timeout). The USE reset is bit 4.
+ */
+static void sgx530_use_reset(struct pvrsgx_device *sdev)
+{
+	const struct pvrsgx_core_regs *cr = sdev->cr;
+	const u32 busy = BIT(4) | BIT(0);
+	unsigned long flags;
+	bool idle;
+
+	if (sdev->family->core != 530)
+		return;
+	spin_lock_irqsave(&sdev->fence_lock, flags);
+	idle = list_empty(&sdev->active);
+	spin_unlock_irqrestore(&sdev->fence_lock, flags);
+	if (!idle)
+		return;
+	for (int i = 0; sgx_rd(sdev, cr->clkgatestatus) & busy; i++) {
+		if (i == 50) {
+			drm_dbg_ratelimited(&sdev->base, "SGX530 USE reset skipped: clocks 0x%08x\n",
+					    sgx_rd(sdev, cr->clkgatestatus));
+			return;
+		}
+		usleep_range(20, 40);
+	}
+	sgx_wr(sdev, SGX_CR_SOFT_RESET, BIT(4));
+	sgx_rd(sdev, SGX_CR_SOFT_RESET);
+	usleep_range(10, 20);
+	sgx_wr(sdev, SGX_CR_SOFT_RESET, 0);
+	sgx_rd(sdev, SGX_CR_SOFT_RESET);
+	usleep_range(10, 20);
 }
 
 static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
@@ -368,6 +443,7 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 		mutex_lock(&sdev->kobj_lock);
 		sdev->transfers_submitted++;
 		mutex_unlock(&sdev->kobj_lock);
+		sgx530_use_reset(sdev);
 		pvrsgx_transfer_job_build(job, data);
 		err = pvrsgx_ccb_send(sdev, PVRSGX_KCMD_TRANSFER, data, &job->ccb_seq);
 		if (err) {
@@ -640,7 +716,7 @@ int pvrsgx_job_init(struct pvrsgx_device *sdev)
 		.ops = &pvrsgx_sched_ops,
 		.num_rqs = DRM_SCHED_PRIORITY_COUNT,
 		.credit_limit = 1,
-		.timeout = msecs_to_jiffies(job_timeout_ms),
+		.timeout = msecs_to_jiffies(pvrsgx_job_timeout_ms(sdev)),
 		.name = "powervr_sgx",
 		.dev = sdev->base.dev,
 	};
@@ -722,7 +798,7 @@ void pvrsgx_job_unplug(struct pvrsgx_device *sdev)
  */
 int pvrsgx_job_quiesce(struct pvrsgx_device *sdev)
 {
-	long left = msecs_to_jiffies(job_timeout_ms) + HZ;
+	long left = msecs_to_jiffies(pvrsgx_job_timeout_ms(sdev)) + HZ;
 
 	/* A reset restarts submission; stop it again after one. */
 	for (int i = 0; i < 2; i++) {
@@ -1225,6 +1301,7 @@ int pvrsgx_ioctl_submit_jobs(struct drm_device *drm, void *data, struct drm_file
 				drm_syncobj_replace_fence(sig->syncobj, done);
 			}
 		}
+		probe_unmap(job);
 		drm_sched_entity_push_job(&job->base);
 		ja[i].job = NULL;	/* the scheduler owns it now */
 		pushed++;

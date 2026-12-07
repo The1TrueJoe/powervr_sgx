@@ -7,6 +7,12 @@ firmware, MMU, RENDEC and owned storage. It does not reset shared SGX/display
 state. See the kernel patch's `Documentation/gpu/gma500-msvdx.rst` for interface
 and lifetime details and [the companion cedar-video project](https://github.com/thesame/n2800_msvdx/tree/main) for userspace.
 
+Clover Trail (Atom Z2760) has the same decoder behind the same kind of PCI
+owner but no gma500, so it is hosted by a separate module,
+[`drm/msvdx/`](../drm/msvdx/), with its [VA-API driver](../video/clovertrail/)
+and its own page, [MSVDX-CLOVERTRAIL.md](MSVDX-CLOVERTRAIL.md). Same firmware
+interface (DE2), different start-up: the SCU loads the image on Clover Trail.
+
 ## Source provenance
 
 Published source inputs and hardware evidence:

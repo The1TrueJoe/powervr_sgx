@@ -1,0 +1,12 @@
+---
+// SPDX-License-Identifier: MIT
+// A status mark: ● supported, ◐ works, ○ bring-up or in progress, — wanted.
+import { LEVELS, type Level } from '../lib/repo';
+interface Props {
+	level: Level;
+	label?: string;
+}
+const { level, label = LEVELS[level] } = Astro.props;
+---
+
+<span class={`mark l${level}`}>{label}</span>

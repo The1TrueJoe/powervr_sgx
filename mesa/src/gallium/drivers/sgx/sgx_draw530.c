@@ -1,0 +1,633 @@
+/*
+ * Copyright © 2026 Joseph Telaak
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * Draws on a core whose frames are binned on the CPU (sgx_core.host_tiled):
+ * the draw module runs the vertex shader, clips and culls, and its last stage
+ * hands each triangle in window coordinates to the winsys (sgxws_ht_tri),
+ * which bins it into the tiles' streams.  The fragment shader's colour is
+ * a constant, a uniform, or a varying the triangle's vertices carry (Gouraud,
+ * or the provoking vertex's when flat), or a 2D texture's sample at a
+ * varying's x and y; or a compiled program's (ht_finish_fs), its varyings
+ * the vertices carry as coordinate sets.
+ */
+
+#include "draw/draw_context.h"
+#include "draw/draw_pipe.h"
+#include "draw/draw_private.h"
+#include "nir.h"
+#include "tgsi/tgsi_from_mesa.h"
+#include "util/u_math.h"
+#include "util/u_memory.h"
+#include "util/u_prim.h"
+
+#include "sgx_context.h"
+#include "sgx_csb.h"
+#include "sgx_program.h"
+#include "sgx_resource.h"
+#include "sgx_screen.h"
+#include "sgx_texture.h"
+
+struct ht_stage {
+   struct draw_stage base;
+   struct sgx_context *ctx;
+   float rgba[4];
+   int pos;  /* the position output */
+   int col;  /* the colour's output (a varying colour), else -1 */
+   int flat; /* flat: the provoking vertex, else -1 */
+   bool textured; /* col is the texture coordinates' output */
+   int tcol;      /* textured: the colour's output it's multiplied by, else -1 */
+   struct sgxws_ht_tex tex;
+   /* a compiled program, else NULL; each of its varying sets' output */
+   const struct sgx_pipe_shader *prog;
+   struct sgxws_ht_prog prog_hw; /* its program, blended or masked for the draw */
+   int set_out[SGXWS_HT_MAX_SETS / 2];
+   uint32_t sa[128]; /* and its constants, from prog_hw.sa_base */
+   unsigned n_sa;
+   bool scissored;
+   float scissor[4]; /* x0, y0, x1, y1, in window coordinates */
+   int err;
+};
+
+static struct ht_stage *
+ht_stage(struct draw_stage *s)
+{
+   return (struct ht_stage *)s;
+}
+
+/* x, y, z, then the attributes: a compiled program's sets, a texture's
+ * coordinates and colour, or a colour */
+#define HT_ATTRS (2 * SGXWS_HT_MAX_SETS)
+struct ht_vtx {
+   float v[3 + HT_ATTRS];
+};
+
+static void
+ht_emit(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
+        const struct ht_vtx *c)
+{
+   const struct ht_vtx *t[3] = {a, b, c};
+   float xyz[3][3], uv[3][2], rgba[3][4];
+
+   if (st->err)
+      return;
+   for (int i = 0; i < 3; i++)
+      memcpy(xyz[i], t[i]->v, sizeof(xyz[i]));
+   if (st->prog) {
+      const float *v[3] = {a->v + 3, b->v + 3, c->v + 3};
+
+      st->err = sgxws_ht_tri_prog(st->ctx->hw, xyz, v, &st->prog_hw, st->sa, st->n_sa);
+      return;
+   }
+   if (st->textured) {
+      for (int i = 0; i < 3; i++) {
+         memcpy(uv[i], t[i]->v + 3, sizeof(uv[i]));
+         memcpy(rgba[i], t[i]->v + 5, sizeof(rgba[i]));
+      }
+      st->err = sgxws_ht_tri_tex(st->ctx->hw, xyz, uv, &st->tex,
+                                 st->tcol >= 0 ? (const float(*)[4])rgba : NULL);
+      return;
+   }
+   for (int i = 0; i < 3; i++)
+      memcpy(rgba[i], t[i]->v + 3, sizeof(rgba[i]));
+   st->err = sgxws_ht_tri(st->ctx->hw, xyz, rgba);
+}
+
+/* The scissor (this core's ISP has none): the triangle clipped to it, a fan.
+ * Its attributes are interpolated in window space, as the core does, so the
+ * pieces draw the pixels of the whole the scissor keeps */
+static void
+ht_clip(struct ht_stage *st, const struct ht_vtx in[3], unsigned n)
+{
+   struct ht_vtx buf[2][8];
+   unsigned cnt = 3;
+
+   memcpy(buf[0], in, 3 * sizeof(*in));
+   /* x >= x0, y >= y0, x <= x1, y <= y1 */
+   for (unsigned p = 0; p < 4; p++) {
+      const struct ht_vtx *src = buf[p & 1];
+      struct ht_vtx *dst = buf[~p & 1];
+      unsigned axis = p & 1, out = 0;
+      float sign = p < 2 ? 1 : -1;
+
+      for (unsigned i = 0; i < cnt; i++) {
+         const struct ht_vtx *a = &src[i], *b = &src[(i + 1) % cnt];
+         float da = sign * (a->v[axis] - st->scissor[p]),
+               db = sign * (b->v[axis] - st->scissor[p]);
+
+         if (da >= 0)
+            dst[out++] = *a;
+         if ((da >= 0) != (db >= 0)) {
+            float t = da / (da - db);
+
+            for (unsigned k = 0; k < 3 + n; k++)
+               dst[out].v[k] = a->v[k] + t * (b->v[k] - a->v[k]);
+            out++;
+         }
+      }
+      if ((cnt = out) < 3)
+         return;
+   }
+   for (unsigned i = 1; i + 1 < cnt; i++)
+      ht_emit(st, &buf[0][0], &buf[0][i], &buf[0][i + 1]);
+}
+
+static void
+ht_tri(struct draw_stage *s, struct prim_header *h)
+{
+   struct ht_stage *st = ht_stage(s);
+   struct ht_vtx v[3] = {0};
+   unsigned n = 0;
+   bool inside = true;
+
+   /* (a texture's coordinates not written: undefined; not drawn) */
+   if (st->textured && st->col < 0)
+      return;
+   for (int i = 0; i < 3; i++) {
+      const float *p = h->v[i]->data[st->pos];
+
+      memcpy(v[i].v, p, 3 * sizeof(float));
+      if (st->prog) {
+         static const float zero[4];
+
+         n = 2 * st->prog_hw.n_sets;
+         for (unsigned s = 0; s < st->prog_hw.n_sets / 2; s++)
+            memcpy(v[i].v + 3 + 4 * s,
+                   st->set_out[s] >= 0 ? h->v[i]->data[st->set_out[s]] : zero,
+                   4 * sizeof(float));
+      } else if (st->textured) {
+         n = 6;
+         memcpy(v[i].v + 3, h->v[i]->data[st->col], 2 * sizeof(float));
+         if (st->tcol >= 0)
+            memcpy(v[i].v + 5, h->v[i]->data[st->tcol], 4 * sizeof(float));
+      } else {
+         const float *c = st->col < 0    ? st->rgba
+                          : st->flat < 0 ? h->v[i]->data[st->col]
+                                         : h->v[st->flat]->data[st->col];
+
+         n = 4;
+         memcpy(v[i].v + 3, c, 4 * sizeof(float));
+      }
+      if (st->scissored)
+         inside &= p[0] >= st->scissor[0] && p[1] >= st->scissor[1] &&
+                   p[0] <= st->scissor[2] && p[1] <= st->scissor[3];
+   }
+   if (inside)
+      ht_emit(st, &v[0], &v[1], &v[2]);
+   else
+      ht_clip(st, v, n);
+}
+
+static void
+ht_not_yet(struct draw_stage *s, struct prim_header *h)
+{
+   struct sgx_context *ctx = ht_stage(s)->ctx;
+
+   if (!ctx->warned_prim) {
+      fprintf(stderr, "sgx: points and lines aren't drawn on this core yet\n");
+      ctx->warned_prim = true;
+   }
+}
+
+static void
+ht_flush(struct draw_stage *s, unsigned flags)
+{
+}
+
+static void
+ht_reset_stipple(struct draw_stage *s)
+{
+}
+
+static void
+ht_destroy(struct draw_stage *s)
+{
+   FREE(s);
+}
+
+static struct draw_context *
+ht_draw(struct sgx_context *ctx)
+{
+   struct ht_stage *st;
+
+   if (ctx->ht_draw)
+      return ctx->ht_draw;
+   if (!(ctx->ht_draw = draw_create(&ctx->base)))
+      return NULL;
+   if (!(st = CALLOC_STRUCT(ht_stage))) {
+      draw_destroy(ctx->ht_draw);
+      return ctx->ht_draw = NULL;
+   }
+   st->base.draw = ctx->ht_draw;
+   st->base.name = "sgx_ht";
+   st->base.point = ht_not_yet;
+   st->base.line = ht_not_yet;
+   st->base.tri = ht_tri;
+   st->base.flush = ht_flush;
+   st->base.reset_stipple_counter = ht_reset_stipple;
+   st->base.destroy = ht_destroy;
+   st->ctx = ctx;
+   draw_set_rasterize_stage(ctx->ht_draw, &st->base);
+   ctx->ht_stage = st;
+   return ctx->ht_draw;
+}
+
+/* the vertex shader for the draw module: from the shader's own NIR, kept for
+ * it (sgx_create_shader_state) */
+static struct draw_vertex_shader *
+ht_vs(struct sgx_context *ctx, struct sgx_pipe_shader *vs)
+{
+   struct pipe_shader_state state = {.type = PIPE_SHADER_IR_NIR};
+
+   if (vs->ht_dvs || !vs->ht_nir)
+      return vs->ht_dvs;
+   state.ir.nir = nir_shader_clone(NULL, vs->ht_nir);
+   vs->ht_dvs = draw_create_vertex_shader(ctx->ht_draw, &state);
+   return vs->ht_dvs;
+}
+
+void
+sgx_draw530_shader_deleted(struct sgx_context *ctx, struct sgx_pipe_shader *so)
+{
+   if (so->ht_dvs && ctx->ht_draw) {
+      /* (the draw module keeps the shader it last bound: a later draw's
+       * viewport update reads it) */
+      if (ctx->ht_draw->vs.vertex_shader == so->ht_dvs)
+         draw_bind_vertex_shader(ctx->ht_draw, NULL);
+      draw_delete_vertex_shader(ctx->ht_draw, so->ht_dvs);
+   }
+   so->ht_dvs = NULL;
+   ralloc_free(so->ht_nir);
+   so->ht_nir = NULL;
+}
+
+void
+sgx_draw530_fini(struct sgx_context *ctx)
+{
+   if (ctx->ht_draw)
+      draw_destroy(ctx->ht_draw); /* and its stages, ours too */
+   ctx->ht_draw = NULL;
+   ctx->ht_stage = NULL;
+}
+
+static const void *
+buffer_data(const struct pipe_vertex_buffer *vb, size_t *size)
+{
+   if (vb->is_user_buffer) {
+      *size = ~(size_t)0 >> 1; /* a client array: as long as the draw reads */
+      return vb->buffer.user;
+   }
+   if (!vb->buffer.resource)
+      return NULL;
+   *size = vb->buffer.resource->width0;
+   return sgx_resource(vb->buffer.resource)->data;
+}
+
+static unsigned
+ht_wrap(enum pipe_tex_wrap w)
+{
+   switch (w) {
+   case PIPE_TEX_WRAP_MIRROR_REPEAT:
+      return 1;
+   case PIPE_TEX_WRAP_CLAMP:
+   case PIPE_TEX_WRAP_CLAMP_TO_EDGE:
+   case PIPE_TEX_WRAP_CLAMP_TO_BORDER:
+      return 2;
+   default:
+      return 0;
+   }
+}
+
+/* The texture a unit samples: a 2D texture or a cube map, not A8, L8 or
+ * LA88; false when this core can't sample it yet.  Mipmaps are sampled from
+ * a twiddled chain (each level after the last, TEX.md "Mipmaps"), so a
+ * linear texture's are refused: an NPOT one, or a render target made
+ * without mipmaps (sgx_tex_twiddled).  A linear level's rows are its width
+ * rounded up to 8 apart, as in the texture heap (2026-12-04); a buffer read
+ * in place (a render target, an import) has to have rows so far apart (its
+ * pitch, a multiple of 32).  A cube's faces are twiddled, square and a power of two,
+ * one after the other (sgx_tex_offset) */
+static bool
+ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
+{
+   struct pipe_sampler_view *view = unit < PIPE_MAX_SAMPLERS ? ctx->views[unit] : NULL;
+   const struct pipe_sampler_state *sampler = unit < PIPE_MAX_SAMPLERS ? ctx->samplers[unit] : NULL;
+   struct sgx_resource *res;
+   unsigned w, h, base;
+   bool cube, mips;
+
+   if (!view || !view->texture ||
+       (view->target != PIPE_TEXTURE_2D && view->target != PIPE_TEXTURE_RECT &&
+        view->target != PIPE_TEXTURE_CUBE) ||
+       !sgx_resource_sampleable(res = sgx_resource(view->texture)))
+      return false;
+   cube = view->target == PIPE_TEXTURE_CUBE;
+   if (cube && (view->texture->target != PIPE_TEXTURE_CUBE || !res->texture ||
+                !sgx_tex_twiddled(view->texture, view->texture->width0,
+                                  view->texture->height0)))
+      return false;
+   base = cube ? 0 : view->u.tex.first_level;
+   w = u_minify(view->texture->width0, base), h = u_minify(view->texture->height0, base);
+   mips = sampler && sampler->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
+          view->u.tex.last_level > base;
+   if (mips && (!res->texture || !sgx_tex_twiddled(view->texture, w, h)))
+      return false;
+   if (base && !sgx_tex_twiddled(view->texture, w, h))
+      return false;
+   memset(t, 0, sizeof(*t));
+   t->mips = mips;
+   t->mip_linear = mips && sampler->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
+   t->w = w, t->h = h;
+   t->cube = cube;
+   t->t1_format = res->plane_format ? res->plane_format : sgx_tex_format(view->texture->format);
+   /* (A8, L8 and LA88 read as other formats here, and past the texture:
+    * the SGX545's T1 numbers aren't this core's for them, 2026-12-07) */
+   if (t->t1_format == SGX_TEXSTATE_FORMAT_A8 || t->t1_format == SGX_TEXSTATE_FORMAT_L8 ||
+       t->t1_format == SGX_TEXSTATE_FORMAT_LA88)
+      return false;
+   t->wrap_s = t->wrap_t = 2;
+   if (sampler) {
+      t->linear = sampler->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
+      t->min_linear = sampler->min_img_filter == PIPE_TEX_FILTER_LINEAR;
+      t->wrap_s = ht_wrap(sampler->wrap_s);
+      t->wrap_t = ht_wrap(sampler->wrap_t);
+   }
+   if (res->texture) {
+      t->twiddled = cube || sgx_tex_twiddled(view->texture, w, h);
+      t->va = res->bo.va + sgx_tex_offset(view->texture, base, 0);
+   } else {
+      t->va = res->bo.va + res->plane_offset;
+      if (res->pitch != ALIGN_POT(w, 8))
+         return false;
+   }
+   return t->t1_format != 0;
+}
+
+/* (once a context) */
+static void
+ht_cant_sample(struct sgx_context *ctx)
+{
+   if (!ctx->warned_shader) {
+      fprintf(stderr, "sgx: a texture this core can't sample yet (linear mipmaps, not 2D "
+                      "or a cube, A8, L8 or LA88)\n");
+      ctx->warned_shader = true;
+   }
+}
+
+/* a sampled texture's buffer, as the frame reads it */
+static void
+ht_use_texture(struct sgx_context *ctx, unsigned unit)
+{
+   struct sgx_resource *tex = sgx_resource(ctx->views[unit]->texture);
+
+   tex->use_seq = sgxws_next_seq(ctx->hw);
+   if (tex->shared)
+      sgxws_use_bo(ctx->hw, &tex->bo, false);
+}
+
+/* a varying's output in the draw module's numbering (nir_to_tgsi's: VARn is
+ * GENERIC n), or -1 */
+static int
+find_output(struct draw_context *draw, unsigned loc)
+{
+   unsigned name, index;
+
+   if (loc >= VARYING_SLOT_VAR0 && loc < VARYING_SLOT_PATCH0)
+      name = TGSI_SEMANTIC_GENERIC, index = loc - VARYING_SLOT_VAR0;
+   else
+      tgsi_get_gl_varying_semantic(loc, true, &name, &index);
+   return draw_find_shader_output(draw, name, index);
+}
+
+void
+sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
+                unsigned drawid_offset, const struct pipe_draw_indirect_info *indirect,
+                const struct pipe_draw_start_count_bias *draws, unsigned num_draws)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+   struct sgx_pipe_shader *vs = ctx->vs, *fs = ctx->fs;
+   struct draw_context *draw;
+   struct draw_vertex_shader *dvs;
+   struct ht_stage *st;
+
+   if (indirect || !vs || !fs || !ctx->rasterizer || !ctx->velems ||
+       ctx->rasterizer->base.rasterizer_discard || !(draw = ht_draw(ctx)) ||
+       !(dvs = ht_vs(ctx, vs)))
+      return;
+   st = ctx->ht_stage;
+   st->col = st->flat = -1;
+   /* the scissor: each triangle is clipped to it (ht_clip) */
+   st->scissored = ctx->rasterizer->base.scissor;
+   if (st->scissored) {
+      const struct pipe_scissor_state *sc = &ctx->scissor;
+
+      if (sc->minx >= sc->maxx || sc->miny >= sc->maxy)
+         return;
+      st->scissor[0] = sc->minx, st->scissor[1] = sc->miny;
+      st->scissor[2] = sc->maxx, st->scissor[3] = sc->maxy;
+   }
+
+   /* the ISP words (STATE.md "ISPA", "ISPB"): the depth compare and write,
+    * the colour mask; a blend's pass is translucent (o0 starts as the
+    * tile's colour).  A blend or a partial mask is the program's epilogue,
+    * so such a draw takes the compiled program, a fixed kind's too */
+   struct sgxws_state hs;
+   struct sgxws_blend epi = {0};
+   bool epilogue = sgx_cbuf(ctx)->texture && sgx_draw_colour_epilogue(ctx, &epi);
+   struct sgxws_ht_isp isp[2];
+
+   sgx_draw_build_state(ctx, &hs);
+   isp[0].a = 0x200 | (hs.depth_func ? (hs.depth_func - SGXWS_NEVER) & 7 : 7) << 22 |
+              (hs.depth_write ? 0 : 1u << 20) | (epi.blend ? 1u << 25 : 0) |
+              (hs.color_mask ? 0 : 1u << 21);
+   isp[0].b = hs.color_mask << 4;
+   isp[0].c = 0;
+   isp[1] = isp[0];
+   /* the stencil: ISPA b8 and the reference, ISPC; each triangle takes its
+    * face's words (sgxws_ht_state), so there's no two-sided bit */
+   if (hs.stencil) {
+      for (unsigned f = 0; f < 2; f++) {
+         unsigned g = hs.two_sided ? f : 0;
+
+         isp[f].a |= 1u << 8 | hs.stencil_ref[g];
+         isp[f].c = hs.ispc[g];
+      }
+   }
+   enum sgx_shader_kind kind = fs->kind;
+
+   if (epilogue && hs.color_mask) {
+      if (!fs->ht_compiled) {
+         if (!ctx->warned_shader) {
+            fprintf(stderr, "sgx: a blend or colour mask needs a program this core can't "
+                            "run yet\n");
+            ctx->warned_shader = true;
+         }
+         return;
+      }
+      kind = SGX_SHADER_COMPILED;
+   }
+   switch (kind) {
+   case SGX_SHADER_FS_CONSTANT:
+      memcpy(st->rgba, fs->color, sizeof(st->rgba));
+      break;
+   case SGX_SHADER_FS_UNIFORM: {
+      const uint8_t *cb = sgx_draw_constants(ctx, MESA_SHADER_FRAGMENT);
+
+      if (!cb)
+         return;
+      memcpy(st->rgba, cb + fs->ubo_offset, sizeof(st->rgba));
+      break;
+   }
+   case SGX_SHADER_COMPILED: {
+      uint32_t block[SGXWS_HT_SA_BASE + ARRAY_SIZE(st->sa)] = {0};
+
+      st->n_sa = MIN2(fs->ht_n_sa, ARRAY_SIZE(st->sa));
+      if (st->n_sa) {
+         sgx_draw_fill_consts(ctx, MESA_SHADER_FRAGMENT, fs, block, SGXWS_HT_SA_BASE);
+         memcpy(st->sa, block + SGXWS_HT_SA_BASE, st->n_sa * 4);
+      }
+      /* its dependent samples' texture states, the units' now */
+      for (unsigned k = 0; k < fs->n_deps; k++) {
+         struct sgxws_ht_tex t;
+
+         if (!ht_texture(ctx, fs->dep_sampler[k], &t)) {
+            ht_cant_sample(ctx);
+            return;
+         }
+         sgxws_ht_tex_words(&t, st->sa + fs->dep_sa[k] - SGXWS_HT_SA_BASE);
+      }
+      break;
+   }
+   case SGX_SHADER_FS_VARYING:
+      break; /* the vertex shader's output, once bound */
+   case SGX_SHADER_FS_TEXTURE:
+      if (!ht_texture(ctx, fs->tex_unit, &st->tex)) {
+         if (!ctx->warned_shader) {
+            fprintf(stderr, "sgx: a texture this core can't sample yet\n");
+            ctx->warned_shader = true;
+         }
+         return;
+      }
+      break;
+   default:
+      if (!ctx->warned_shader) {
+         fprintf(stderr, "sgx: only a constant, uniform or varying fragment "
+                         "colour is drawn on this core yet\n");
+         ctx->warned_shader = true;
+      }
+      return;
+   }
+
+   /* (its variant: sgx_fs_program takes the screen's lock) */
+   if (kind == SGX_SHADER_COMPILED) {
+      st->prog_hw = fs->ht_prog;
+      /* its samples' textures, the units' now */
+      for (unsigned k = 0; k < st->prog_hw.n_tex; k++) {
+         if (!ht_texture(ctx, fs->ht_tex_unit[k], &st->prog_hw.tex[k])) {
+            ht_cant_sample(ctx);
+            return;
+         }
+      }
+      if (epilogue && hs.color_mask &&
+          !(st->prog_hw.code = sgx_fs_program(ctx, fs, &epi, false)))
+         return;
+      /* a constant-color blend: the color, packed BGRA8, in sa2 ahead of
+       * the program's constants, and r0, r1 for the blend's products (the
+       * pixel size is the primary attributes and the temporaries) */
+      if (epilogue && hs.color_mask && epi.blend && epi.constant) {
+         const unsigned skip = SGXWS_HT_SA_BASE - SGXWS_BLEND_CONST_SA;
+         const float *k = ctx->blend_color.color;
+         unsigned psize = st->prog_hw.psize - fs->temps + MAX2(fs->temps, 2);
+
+         if (psize > 48 || st->n_sa + skip > ARRAY_SIZE(st->sa)) {
+            if (!ctx->warned_shader) {
+               fprintf(stderr, "sgx: a constant-color blend over this program's "
+                               "registers isn't drawn on this core yet\n");
+               ctx->warned_shader = true;
+            }
+            return;
+         }
+         memmove(st->sa + skip, st->sa, st->n_sa * 4);
+         memset(st->sa, 0, skip * 4);
+         st->sa[0] = (uint32_t)float_to_ubyte(k[3]) << 24 |
+                     (uint32_t)float_to_ubyte(k[0]) << 16 |
+                     (uint32_t)float_to_ubyte(k[1]) << 8 | float_to_ubyte(k[2]);
+         st->n_sa += skip;
+         st->prog_hw.sa_base = SGXWS_BLEND_CONST_SA;
+         st->prog_hw.psize = psize;
+      }
+   }
+   draw_set_viewport_states(draw, 0, 1, &ctx->viewport);
+   draw_set_rasterizer_state(draw, &ctx->rasterizer->base, ctx->rasterizer);
+   draw_bind_vertex_shader(draw, dvs);
+   draw_set_vertex_elements(draw, ctx->velems->num_elements, ctx->velems->elements);
+   draw_set_vertex_buffers(draw, ctx->num_vertex_buffers, ctx->vertex_buffers);
+   for (unsigned i = 0; i < ctx->num_vertex_buffers; i++) {
+      size_t size = 0;
+      const void *p = buffer_data(&ctx->vertex_buffers[i], &size);
+
+      draw_set_mapped_vertex_buffer(draw, i, p, size);
+   }
+   {
+      const struct pipe_constant_buffer *cb = &ctx->constants[MESA_SHADER_VERTEX];
+      const void *p = sgx_draw_constants(ctx, MESA_SHADER_VERTEX);
+
+      draw_set_mapped_constant_buffer(draw, MESA_SHADER_VERTEX, 0, p,
+                                      p ? cb->buffer_size : 0);
+   }
+   if (info->index_size) {
+      const void *idx = info->has_user_indices
+                           ? info->index.user
+                           : sgx_resource(info->index.resource)->data;
+      unsigned avail = info->has_user_indices ? ~0u : info->index.resource->width0;
+
+      draw_set_indexes(draw, idx, info->index_size, avail);
+   } else {
+      draw_set_indexes(draw, NULL, 0, 0);
+   }
+
+   simple_mtx_lock(&screen->lock);
+   if (sgx_draw_begin_frame(ctx)) {
+      st->pos = draw_current_shader_position_output(draw);
+      st->err = 0;
+      st->textured = kind == SGX_SHADER_FS_TEXTURE;
+      st->prog = kind == SGX_SHADER_COMPILED ? fs : NULL;
+      sgxws_ht_state(ctx->hw, isp);
+      for (unsigned s = 0; st->prog && s < fs->ht_prog.n_sets / 2; s++)
+         st->set_out[s] = fs->ht_slot[s] == 0xff
+                             ? -1
+                             : find_output(draw, VARYING_SLOT_VAR0 + fs->ht_slot[s]);
+      if (st->textured)
+         ht_use_texture(ctx, fs->tex_unit);
+      for (unsigned k = 0; st->prog && k < st->prog_hw.n_tex; k++)
+         ht_use_texture(ctx, fs->ht_tex_unit[k]);
+      for (unsigned k = 0; st->prog && k < fs->n_deps; k++)
+         ht_use_texture(ctx, fs->dep_sampler[k]);
+      if (kind == SGX_SHADER_FS_VARYING || st->textured) {
+         bool colour = fs->varying_loc == VARYING_SLOT_COL0 ||
+                       fs->varying_loc == VARYING_SLOT_COL1;
+
+         st->col = find_output(draw, fs->varying_loc);
+         /* (a colour the texel is multiplied by that isn't written: white) */
+         st->tcol = st->textured && fs->tex_colour_loc >= 0
+                       ? find_output(draw, fs->tex_colour_loc)
+                       : -1;
+         if (fs->varying_flat || (colour && ctx->rasterizer->base.flatshade))
+            st->flat = ctx->rasterizer->base.flatshade_first ? 0 : 2;
+         if (st->col < 0) { /* not written: undefined; black */
+            static const float black[4] = {0, 0, 0, 1};
+
+            memcpy(st->rgba, black, sizeof(black));
+         }
+      }
+      draw_vbo(draw, info, drawid_offset, NULL, draws, num_draws, 0);
+      draw_flush(draw);
+      if (st->err)
+         fprintf(stderr, "sgx: a draw's triangles weren't recorded: %d\n", st->err);
+   }
+   simple_mtx_unlock(&screen->lock);
+   for (unsigned i = 0; i < ctx->num_vertex_buffers; i++)
+      draw_set_mapped_vertex_buffer(draw, i, NULL, 0);
+}

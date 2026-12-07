@@ -81,6 +81,7 @@ uint32_t sgxtex_t0_stride(uint32_t pitch);
 struct sgxpbe {
 	uint32_t w[4];	/* clip min, clip max, stride, address */
 	uint32_t side;	/* sideband: format | flags */
+	uint32_t pitch;	/* SGX530: the emits' third operand, pitch in pixels / 2 - 1 */
 };
 
 /* w x h at addr, pitch in pixels; twiddled for a power-of-two texture target */
@@ -89,6 +90,10 @@ void sgxpbe_words(struct sgxpbe *p, uint32_t w, uint32_t h, uint32_t pitch, uint
 /* the end-of-tile USSE program: 14 words (7 instructions, low word first) */
 #define SGXPBE_EOT_WORDS 14
 void sgxpbe_eot_program(uint32_t *out, const struct sgxpbe *p);
+/* SGX530: the end-of-tile program that takes the PBE words from pa0-pa4, and those words */
+#define SGXPBE_DMA_WORDS 5
+void sgxpbe_eot_program_dma(uint32_t *out, const struct sgxpbe *p);
+void sgxpbe_dma_words(uint32_t out[SGXPBE_DMA_WORDS], const struct sgxpbe *p);
 
 /* ---- transfer-queue blit ---- */
 
@@ -107,6 +112,7 @@ struct sgxtex_blit_ctx {
 
 /* the copy shader, 4 words */
 extern const uint32_t sgxtex_copy_shader[4];
+extern const uint32_t sgxtex_copy_shader_530[2];
 
 /* the transfer command's client words 0-15 (at the CCB offset of the command; shared part at +0xac) */
 void sgxtex_blit_command(uint32_t *cmd, const struct sgxtex_blit_ctx *c, uint32_t w, uint32_t h);
@@ -144,6 +150,7 @@ struct sgxtex_blit {
 	uint32_t bg[SGXTEX_BLIT_BG_WORDS];	/* at ctx->bg */
 	uint32_t pds[SGXTEX_BLIT_PDS_WORDS];	/* at ctx->pds_primary */
 	uint32_t eot[SGXPBE_EOT_WORDS];		/* at ctx->eot_use */
+	struct sgxpbe pbe;			/* the destination's PBE words */
 };
 
 /*
@@ -226,6 +233,7 @@ void sgxtex_xctx_secondary(uint32_t *pds, uint32_t nop_use);
 #define SGXTEX_EVENT_WORDS 44
 #define SGXTEX_EVENT_ROWS 4
 void sgxtex_xctx_pixel_event(uint32_t *pds, uint32_t eot_use, uint32_t emit_use);
+void sgxtex_xctx_pixel_event_dma(uint32_t *pds, uint32_t eot_use, uint32_t emit_use, uint32_t pbe_va);
 
 /* small USSE programs the context needs (words, low word first) */
 extern const uint32_t sgxtex_nop_shader[4];	/* phas.i #0, #0; nop [end] */
@@ -233,5 +241,40 @@ extern const uint32_t sgxtex_emit_shader[6];	/* phas.i #0, #0; limm r0, #0; emit
 
 /* DOUTU word 0 for a pixel-shader-heap program (PDS.md): temporaries in fours at b24 */
 uint32_t sgxtex_doutu(uint32_t use_addr, uint32_t temps);
+
+/* ---- another core ---- */
+
+/*
+ * What differs on a core other than the SGX545 (an SGX530: docs/porting/cores/sgx530.md).
+ * The builders above take it from sgxtex_set_core(); the default is the SGX545's.
+ */
+struct sgxtex_core {
+	uint32_t pds_base;		/* the PDS pixel heap: PDS_EXEC_BASE */
+	uint32_t use_base;		/* the USSE pixel heap: code base 0 */
+	uint32_t use_window_log2;	/* each code base's window (drm_powervr_sgx_heap) */
+	int doutu_offset_bytes;		/* DRM_POWERVR_SGX_CAP_DOUTU_OFFSET_BYTES */
+	int pds_8word;			/* PDS data in 8-word blocks, not 2-dword rows */
+	uint32_t tile_w_log2;		/* tile width: 32 on the SGX545, 16 on the SGX530 */
+	int pe_tile535;			/* bring-up: the end-of-tile task's tile word in the SGX535's form */
+	int sgx530;			/* the SGX530's transfer: PBE words, end-of-tile program, tile word, 0xa64 */
+	uint32_t pe_tile[5];		/* bring-up: in0 shift, mask, in1 shift, mask, constant (all 0: off) */
+	uint32_t pe_ptoff_mask;		/* bring-up: in1 bits that run the ptoff task (0: the default, b3) */
+	uint32_t pe_dma[2];		/* bring-up: end of tile DMAs these (address, control) into pa, not DOUTA */
+	int pe_ptoff_eot;		/* bring-up: the ptoff event runs the end-of-tile program too */
+	uint32_t pe_eot_w0_or;		/* bring-up: bits ORed into the end-of-tile task's DOUTU word 0 */
+};
+void sgxtex_set_core(const struct sgxtex_core *c);
+
+/*
+ * The PDS programs above are built with rows of DS0 DS0 DS1 DS1. For the core's
+ * layout: the data rows a program of `rows` such rows takes, and the program
+ * itself (its data, then code_words of code) moved into dst. dst takes
+ * sgxtex_pds_rows(rows) * 4 + code_words words. Returns the data rows.
+ */
+uint32_t sgxtex_pds_rows(uint32_t rows);
+uint32_t sgxtex_pds_layout(uint32_t *dst, const uint32_t *src, uint32_t rows, uint32_t code_words);
+
+/* a background pixel program (3 data rows, as the blit's) that runs use_addr's shader, no iterations */
+void sgxtex_clear_pixel_program(uint32_t *pds, uint32_t use_addr);
 
 #endif

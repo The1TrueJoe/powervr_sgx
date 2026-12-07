@@ -1,0 +1,52 @@
+---
+// SPDX-License-Identifier: MIT
+// The install guide is docs/INSTALL.md; this page puts the apt quick start above it.
+import { getEntry, render } from 'astro:content';
+import Doc from '../layouts/Doc.astro';
+import CodeBlock from '../components/CodeBlock.astro';
+import { aptCommands, summaryOf, titleOf } from '../lib/repo';
+
+const entry = await getEntry('docs', 'install');
+if (!entry) throw new Error('docs/INSTALL.md is missing');
+const { Content, headings } = await render(entry);
+const apt = aptCommands();
+---
+
+<Doc
+	title={titleOf(entry.body, 'Install')}
+	description={summaryOf(entry.body)}
+	file="docs/INSTALL.md"
+	headings={headings}
+	current="install"
+	active="install"
+>
+	<div slot="head" class="quick">
+		<CodeBlock label="apt quick start · Debian 13 · Cedarview" lines={[apt.key, apt.source, 'sudo apt update', apt.install]} />
+		<div class="note">
+			<span class="note-label">Check</span>
+			<p>
+				The key’s fingerprint must read <span class="fpr mono">{apt.fingerprint}</span>. Check it with
+				<code>gpg --show-keys /usr/share/keyrings/powervr-sgx.gpg</code> before you install. On a CE5300 board, or
+				to remove it all again, read on.
+			</p>
+		</div>
+	</div>
+	<Content />
+</Doc>
+
+<style>
+	.quick {
+		display: grid;
+		gap: 14px;
+		margin-top: 26px;
+	}
+	.fpr {
+		color: var(--ink);
+		overflow-wrap: anywhere;
+	}
+	.quick code {
+		font: 400 0.92em var(--mono);
+		color: var(--ink);
+		overflow-wrap: anywhere;
+	}
+</style>

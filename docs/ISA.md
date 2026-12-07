@@ -438,6 +438,10 @@ name r124 / r125 read and write i0 / i1).
 | hw4 | h9 | 0 fdsx, 1 fdsy |
 | hw6 | - | fmad16 |
 
+**SGX530** (**hardware**, 2026-12-06, hwt_p3): frcp, frsq, flog2 and fexp2 give the
+SGX545's results. Sub-ops 4-6 alias to them: fsqrt computes rcp, fsin rsq and fcos log2
+(h16 ignored), so a compiler lowers sqrt, sin and cos on the SGX530.
+
 All sub-op values **oracle**; hw1 names **corpus** (one-op shaders), values
 **hardware** (hwt_p3); hw0 fmad/fsubflr **corpus**. Semantics **hardware**
 (hwt_p1, hwt_p5): fmad = s0*s1 + s2; **fadm = (s0 + s1) * s2**; **fmsa =
@@ -450,6 +454,8 @@ fminmax/fmaxmin: the vendor assembler encodes fmin(a, b) as hw3 sub 1 on
 (hwt_p4, all six orderings of (1, 2, 3)): **fminmax (sub 1) = min(max(s0,
 s1), s2)**, **fmaxmin (sub 0) = max(min(s0, s2), s1)**: a clamp is one
 instruction, `fminmax d, x, lo, hi`.
+**SGX530** (**hardware**, hwt_p4 with h21 set, all six orderings): sub 1 = max(s1, s2) and
+sub 0 = min(s1, s2): two sources, s0 unused.
 
 Modifiers, 3-source ops (**oracle**; each bit **hardware**, hwt_p1 `fmad_*`:
 -|src1| and -|src2| combine as expected): h7 = |src0|; src0 negate has no bit
@@ -491,6 +497,29 @@ write mask. **hardware** (hwt_p3 `frcp_rpt4_*`, `frcp_mask*`): rcnt rpt=4
 on r0-r3 writes 1/r0..1/r3 to r4-r7; mask=5 writes r4 = 1/r0 and r6 = 1/r2
 only (bit n enables iteration n; source and destination step over all four);
 mask=0 writes nothing.
+
+**SGX530** (**hardware**, an OMAP3630 board, 2026-12-06, `tools/isa/hwt530.py`): hw0
+follows hw1's form. h21 is rcnt, not moe, and with h21 clear h12-15 is the write mask. So
+the SGX545's single fmad (h21 and h12-15 zero) has mask 0 and writes nothing. With h21 set
+(count 1), fmad, fadm, fmsa and fsubflr give the SGX545's results with every source
+modifier, F16 sources and hardware-constant operands (hwt_p1, hwt_p5). The same holds for
+mov: `mov o0, r3 [end]` with mask 0 never writes o0 and hangs the pixel task, and with
+`mask=1` it writes o0. That is the "mov hangs" of the 2026-11-30 log.
+**SGX530 repeats** (hwt_p1 `rpt_*` with h21 set): a count (h12-15 = count - 1) steps every
+operand and the destination each iteration, the SGX545's `moe`/`inc0 inc1 inc2` result.
+h8/h14/h15 don't select operands: a repeat that steps only some sources has no SGX530 form,
+so it is split.
+**SGX530 registers** (**hardware**, 2026-12-06): a pixel task's temporaries come from the
+object's pixel size (its PDS control word, b0-6), in fours. r<n> wraps modulo that: at pixel
+size 1-4, r4 and r8 read r0; at 5-8, r8 reads r0; at 16, r16 reads r0 and r24 reads r8. The
+DOUTU count (word 0 b24-31) doesn't grant them, and no bit of the DOUTU's three words does.
+(Results before this used 4 registers, so r4 and up were aliases.) Over 16 it holds as well
+(r20 reads r0 at 20; r40 reads r16 at 24), with a smaller `PDSTASK` in the same word: the
+pixel size times `PDSTASK` at most 256 (2026-12-07-2000 log).
+**SGX530 subset** (2026-12-07-0200 log): with h21 on hw 0/2/3/4/6 and 16 registers, 514 of
+762 hwt tests match the SGX545. The rest are efo/fdual, rint, fmad16 swizzles, C10 operands and
+`setfc`, sqrt/sin/cos, three-source min/max, call, and repeats stepping only some sources. A
+compiler for the SGX530 avoids those for now.
 
 h22 = fmt (format select, **oracle**): set when any source is F16; every
 source number then has 6 bits and number bit 6 marks that source as F16
@@ -1494,6 +1523,13 @@ into the low half, zero-extended (#0 -> 0x0302, #3 -> 0x0908); `ld.a.b #i`
 reads the byte at base + (i + 1), zero-extended (#0 -> 0x01, #5 -> 0x06).
 `ld.a.d #0`/`#2` read words 1 and 3 again. Untested: register offsets, modes
 l/t, and offsets past #127.
+A base computed in a temporary reaches any buffer of the client's VM
+(**hardware**, `mesa/tests/sgx_tbo.c`, a CE5300 board, SGX545 rev 1014,
+2026-11-26): fragment and vertex programs read buffer textures' texels from
+the buffers' vertex-heap copies with `ld.a.d rN, r<address - 4>, #0`-`#3`
+and a `wdf`, the address a driver constant plus the texel's byte offset.
+Every word read back as written, for 34 formats, at offsets of 16 bytes, and
+after a rewrite between two draws of one frame.
 
 ### hw 1d: eld, h22 = 1
 
@@ -1910,15 +1946,29 @@ level 1). Which of x and y comes first doesn't show in an isotropic LOD.
 with its chains, every texel naming its face and level). `smp.3d.grad`
 returns the last level whatever r11-r27 hold, zeros included, so it
 isn't a gradient read we can use. `smp.2d.grad` with the cube's state
-words still picks the face from (x, y, z) and reads four registers from
-src2, r12-r15, and nothing after them. They act as the x and y derivatives
-of the direction, in the 2D form's order (dx/dx, dx/dy, dy/dx, dy/dy),
-taken as they are, with no projection onto the face. On +X only r14-r15
-change the level, on -Y only r12-r13, and on +Z all four; 0.5 gives level
-2 of 8 texels, as on a 2D texture, where the face's own derivative would
-be 0.25. The z derivatives can't be given. So neither form takes a cube's
-gradients the way GL defines them, and the driver computes a cube's LOD in
-the program.
+words reads four registers from src2, r12-r15, and nothing after them.
+They act as the x and y derivatives of the direction, in the 2D form's
+order (dx/dx, dx/dy, dy/dx, dy/dy), taken as they are, with no projection
+onto the face. On +X only r14-r15 change the level, on -Y only r12-r13;
+0.5 gives level 2 of 8 texels, as on a 2D texture, where the face's own
+derivative would be 0.25. The z derivatives can't be given. So neither
+form takes a cube's gradients the way GL defines them, and the driver
+computes a cube's LOD in the program.
+
+A 2D sample (`smp.2d`, `.lod`, `.grad`) on a cube's state words reads two
+coordinate registers, and the cube unit takes the direction as (x, y, 0)
+(**hardware**, `tools/isa/hwt_cube2d.py` on Clover Trail, the same cube):
+the face and texel follow x and y only. Garbage in the third register
+changes nothing, where `smp.3d` turns to the z faces; (0, 0, 1) and
+(0, 0, -1) read the same texel; (0.25, 0, 1) reads +X's center, where
+`smp.3d` reads +Z right of its center; (1, 0.5, -0.25) reads texel 36 of
++X, the one at z = 0, where `smp.3d` reads 38. On a +Z or -Z direction the
+unit sees (0, 0, 0): no major axis. It then picks +Z, reads texel 0 of the
+level, and a plain sample reads the last level. Our reading, not measured
+further: s and t are 0 / 0, and the implicit LOD's scale 1 / ma is
+infinite. That accounts for `hwt_cubegrad`'s +Z cases reading texel 0, and
+for all four of its gradient registers acting there. A cube is sampled
+with `smp.3d`, as the compiler does.
 
 A dependent sample's implicit LOD is wrong in a quad its primitive covers
 only in part (**hardware**, `mesa/tests/sgx_deplod.c`: 128 of 4096 pixels
@@ -2182,6 +2232,16 @@ With feedback (discard on triangles):
   `0x7c11000` (4 components) (**unconfirmed**). That source 0x22 is the triangle's depth plane, so
   `pcoeff` = hand the ISP its plane coefficients, is a **guess** from the
   name.
+- **On a 4x target the same DOUTI fills four registers**: pa<n> holds the
+  render's sample positions word (`eaa26e26`, STATE.md "Multisampling
+  (4x)"), and the plane follows in pa<n+1>..pa<n+3>. With one sample,
+  pa<n>..pa<n+2> hold the plane (a flat quad at depth 0.5: 0, 0, 0.5).
+  `pcoeff` must then read pa<n+1>, pa<n+2> (lo `0xb0000004 | (n+1)<<14 |
+  (n+2)<<7`), and the PDS size word must give the pixel n + 4 registers.
+  With 3 the fourth register lands in the next pixel's pa0, and with
+  `pcoeff pa<n>` the stored depth is about 0 (**hardware**, issue #89:
+  `mesa/tests/sgx_msaa_discard.c`; the registers were read back by
+  moving pa<k> into o0).
 - **Which predicate kills**: atst8's h9-10, a PRED2 predicate (0 none,
   1 p0, 2 p1, 3 !p0, as in depthf). The vendor assembler never sets it
   (**oracle**; `{?h10}` in dis.py); the driver's word has 2 = p1, the keep
@@ -2230,6 +2290,15 @@ On hardware (2026-10-28; `tools/isa/discard/results.txt`):
   program with lines (pcoeff's plane-coefficient iteration, or the ISP's
   line handling), not the kill. Lines without discard draw normally. Not
   explained; avoid discard on lines (or draw lines as thin triangles).
+- On the open stack (powervr_sgx) the same draw locks the 3D core up:
+  every frame times out, and the job is reset (hardware, 2026-11-26:
+  `mesa/tests/sgx_lines.c` cases `alpha`, `alphalist`, `discard`). st
+  lowers GL's alpha test to a discard, so a line drawn with alpha test on
+  is one (Minecraft 1.8.9's fishing line, issue #5). The same line drawn
+  by a program that writes gl_FragDepth (pass type 5, depthf, no discard)
+  renders correctly (case `fragdepth`). The gallium driver draws lines with
+  a variant of the program without its discards (`drop_discards`), so every
+  pixel of the line is kept.
 
 ### What a compiler must emit to discard
 
@@ -2338,6 +2407,15 @@ backed above; this section only collects it.
   index, signed 18 bits, in instructions; `ba` is absolute: the instruction
   index from the task's USE code base (the program's load offset / 8 plus
   the label). Conditions are a `test` writing p0-p3, then a predicated `br`.
+- **A divergent branch** (hardware, 2026-11-26, a CE5300 board, rev 1014,
+  piglit `arb_texture_buffer_range-ranges`): an `if` kept as `(p0) br`
+  around an `ld.a.d` and the code using its result gave the then-side's
+  value to pixels whose condition was false, wherever they shared a block
+  of pixels (about 4 rows high) with pixels whose condition was true.
+  Whether a `br` whose instances disagree falls through for all of them,
+  or the `ld` ignores the instance mask, is **unconfirmed**. Our compiler
+  flattens every `if` it can (`nir_opt_peephole_select`); a load is only
+  flattened when it is marked speculatable.
 - **Calls**: `br [link]` to the function's label; the function returns with
   `lapc`; arguments and results in ordinary registers.
 - **Loops**: do-while with a float counter (`fmad r, r, c52, c52` = +1) and

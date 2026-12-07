@@ -1,0 +1,152 @@
+---
+// SPDX-License-Identifier: MIT
+import Base from '../../layouts/Base.astro';
+import PageHead from '../../components/PageHead.astro';
+import { docNav } from '../../lib/nav';
+import { GITHUB, inlineMd, withBase } from '../../lib/repo';
+
+const { groups } = await docNav();
+const count = groups.reduce((n, g) => n + g.docs.length, 0);
+const start = [
+	{ title: 'Install it', text: 'The apt repository, the key, and every step for Cedarview and CE5300.', href: '/install/' },
+	{ title: 'Try it first', text: 'Boot the test stick on a Cedarview computer. Nothing is installed.', href: '/docs/testing-cedarview/' },
+	{ title: 'Port a core', text: 'Bring up another SGX: the stages, the tests for each, the traps.', href: '/docs/porting/' },
+];
+---
+
+<Base title="Docs" description="How the PowerVR SGX545 works, as learned and proven on real boards, and how to install, test and port the open driver stack." active="docs">
+	<PageHead title="Documentation">
+		<p>
+			What the SGX545 does, as learned by tracing and proving each finding on a CE5300 board, and how to install,
+			test and port the stack. Every document tags its claims by evidence, and the shipping code is written from
+			these pages. They’re the Markdown files in <a href={`${GITHUB}/tree/main/docs`} rel="noopener">docs/</a>,
+			rendered here.
+		</p>
+	</PageHead>
+
+	<div class="wrap">
+		<div class="start">
+			{
+				start.map((s) => (
+					<a class="start-card" href={withBase(s.href)}>
+						<span class="start-title">{s.title} →</span>
+						<span class="start-text">{s.text}</span>
+					</a>
+				))
+			}
+		</div>
+
+		<p class="small count">{count} documents in {groups.length} sections</p>
+		{
+			groups.map((g, gi) => (
+				<section class="group" aria-labelledby={`g${gi}`}>
+					<div class="section-head">
+						<h2 class="h2" id={`g${gi}`}>
+							<span class="sec">{gi + 1}</span>
+							{g.title}
+						</h2>
+						<p class="small">{g.blurb}</p>
+					</div>
+					<div class="table-scroll">
+						<table class="sheet-table doc-table">
+							<tbody>
+								{g.docs.map((d) => (
+									<tr>
+										<td class="key">
+											<a href={withBase(d.href)}>{d.title}</a>
+										</td>
+										<td set:html={inlineMd(d.description, 'docs/' + d.file, { links: false })} />
+										<td class="num file">{d.file}</td>
+									</tr>
+								))}
+							</tbody>
+						</table>
+					</div>
+				</section>
+			))
+		}
+	</div>
+</Base>
+
+<style>
+	.start {
+		display: grid;
+		grid-template-columns: repeat(3, 1fr);
+		margin-top: 28px;
+		border: 1px solid var(--ink);
+		background: var(--sheet);
+	}
+	.start-card {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		padding: 18px 20px;
+		text-decoration: none;
+		transition: background 140ms;
+	}
+	.start-card + .start-card {
+		border-left: 1px solid var(--rule);
+	}
+	.start-card:hover {
+		background: var(--signal-soft);
+	}
+	.start-title {
+		font: 600 19px/1.2 var(--cond);
+	}
+	.start-text {
+		font-size: 14.5px;
+		color: var(--ink-2);
+		line-height: 1.5;
+	}
+	.count {
+		margin: 40px 0 0;
+	}
+	.group {
+		margin-top: 40px;
+	}
+	.section-head .small {
+		margin: 0;
+	}
+	.doc-table td.key {
+		width: 34%;
+	}
+	.doc-table td.key a {
+		font-weight: 600;
+		text-decoration: none;
+	}
+	.doc-table tr:hover td.key a {
+		text-decoration: underline;
+		text-decoration-color: var(--signal);
+	}
+	.doc-table td.file {
+		width: 1%;
+		font-size: 12px;
+		color: var(--ink-3);
+	}
+	@media (max-width: 860px) {
+		.start {
+			grid-template-columns: 1fr;
+		}
+		.start-card + .start-card {
+			border-left: 0;
+			border-top: 1px solid var(--rule);
+		}
+	}
+	@media (max-width: 640px) {
+		.doc-table td.file {
+			display: none;
+		}
+		.doc-table tr {
+			display: grid;
+		}
+		.doc-table td {
+			display: block;
+			width: auto !important;
+			border-left: 0 !important;
+		}
+		.doc-table td + td {
+			border-top: 0;
+			padding-top: 0;
+		}
+	}
+</style>

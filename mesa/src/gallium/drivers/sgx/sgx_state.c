@@ -19,8 +19,10 @@
 #include "util/u_surface.h"
 
 #include "sgx_context.h"
+#include "sgx_core.h"
 #include "sgx_resource.h"
 #include "sgx_screen.h"
+#include "sgx_texture.h"
 
 /* A blend factor as a sop2 selector (sgxws_bsel), s1 the shader's colour and
  * s2 the tile's; -1 for the constant and dual-source factors (the selectors
@@ -446,6 +448,14 @@ sgx_set_stencil_ref(struct pipe_context *pctx,
 static void
 sgx_set_sample_mask(struct pipe_context *pctx, unsigned sample_mask)
 {
+   struct sgx_context *ctx = sgx_context(pctx);
+
+   /* the masks st makes from GL_SAMPLE_COVERAGE (and GL_SAMPLE_MASK): the
+    * fragment program emulates the coverage (lower_coverage) */
+   if (ctx->sample_mask != sample_mask) {
+      ctx->sample_mask = sample_mask;
+      ctx->fs_gen++;
+   }
 }
 
 static void
@@ -558,24 +568,58 @@ sgx_texture_barrier(struct pipe_context *pctx, unsigned flags)
 }
 
 /*
- * Queries.  Occlusion queries (docs/GL3.md H5): while one counts, each
- * draw's fragment program stores 1 to the query's slot from every pixel it
- * shades (sgxws_blend.visible), past the depth and stencil tests and a
- * discard, in a translucent pass, which shades in submission order: a pixel
- * a later draw hides has still counted.  ANY_SAMPLES_PASSED is exact.  No
- * counter is known in the hardware, so SAMPLES_PASSED is conservative: when
- * the slot is set, the most samples any of the query's draws' framebuffers
- * has (width x height x samples, what a draw covering it once passes), else
- * 0.  An engine that culls what passes fewer than some number of samples
- * (Red Eclipse's oqfrags, 8) then draws what it can see.  Without a kernel
- * context nothing is stored, and a query with a draw counts as visible.
- * The other queries return 0.
+ * Queries.  Occlusion queries count two ways, chosen at begin from what the
+ * kernel offers (sgxws_vis_ok):
+ *
+ * - The ISP's eight visibility registers: an object whose ISPB says so
+ *   (VISTEST b3, VISREG b0-2) adds the samples that pass its depth and
+ *   stencil tests to a register, and with a microkernel that collects them
+ *   (PVRSGX_UKFW_VIS_RESULTS) the kernel writes a frame's eight to that
+ *   frame's result slot.  A query has one of the eight from its begin to its
+ *   end, one no other query has had in the frame being recorded (eight in a
+ *   frame end it); its result is its register's samples over the frames it
+ *   spanned (sgxws_vis_sum).  Exact, in submission order, whether HSR keeps
+ *   the object or not (docs/GL3.md H5) -- except that the ISP doesn't count
+ *   a punch-through object's samples (a program that discards; no pcoeff
+ *   register state tried counts them), which the floor below covers.
+ * - #52's store, when the kernel lists no counters: each draw's fragment
+ *   program stores 1 to the query's slot from every pixel it shades
+ *   (sgxws_blend.visible), past the depth and stencil tests and a discard, in
+ *   a translucent pass, which shades in submission order: a pixel a later
+ *   draw hides has still counted.  ANY_SAMPLES_PASSED is exact;
+ *   SAMPLES_PASSED is the most samples any of the query's draws'
+ *   framebuffers has (width x height x samples, what a draw covering it once
+ *   passes).  Without a kernel context nothing is stored, and a query with a
+ *   draw counts as visible.
+ *
+ * Measured on the SGX545 (a probe of the counters, #165): exact for opaque and
+ * blended draws, depth and colour mask included; the samples of a program
+ * that discards are not
+ * counted (punch-through objects: the visibility feedback's are not, with any
+ * pcoeff register state tried).
+ *
+ * The floor (the counters' punch-through): a query that saw a draw whose
+ * program discards reports at least the samples that draw covered
+ * (discarded_samples), never fewer than what was drawn -- #52's number, for
+ * the draws the counters can't see.  A draw that doesn't discard sets it in
+ * neither path: one hidden by an earlier draw would report a full
+ * framebuffer.
+ * Transform feedback's queries count on the CPU (xfb_draw), from begin to
+ * end; the other queries return 0.
  */
 #define SGX_QUERY_SLOTS 4096
 
 struct sgx_query {
    unsigned type;
-   unsigned slot; /* its slot in ctx->query_bo since its last begin */
+   /* the counters: its visibility register, its first and last frame,
+    * whether one of its draws discarded (the ISP counts none of those) and
+    * what those draws covered (the floor it then reports) */
+   unsigned reg;
+   uint32_t seq_lo, seq_hi;
+   bool vis, active, discards;
+   uint64_t discarded_samples;
+   /* #52's store: its slot in ctx->query_bo since its last begin */
+   unsigned slot;
    /* the frame its result waits for: the last it was drawn in, or (results
     * come in order) the last an earlier query was */
    uint32_t seq;
@@ -583,6 +627,8 @@ struct sgx_query {
    /* exact: its draws store to its slot; drawn: a draw was recorded since
     * its begin; stored: one of them stores */
    bool exact, pending, drawn, stored;
+   /* transform feedback's primitive counts at begin [0] and end [1] */
+   uint64_t written[2], generated[2];
 };
 
 static bool
@@ -610,7 +656,57 @@ sgx_destroy_query(struct pipe_context *pctx, struct pipe_query *q)
 
    if (ctx->occlusion == (struct sgx_query *)q)
       ctx->occlusion = NULL;
+   if (ctx->cond_query == (struct sgx_query *)q)
+      ctx->cond_query = NULL;
    FREE(q);
+}
+
+static void
+query_snap(struct pipe_context *pctx, struct pipe_query *pq, unsigned end)
+{
+   struct sgx_context *ctx = sgx_context(pctx);
+   struct sgx_query *q = (struct sgx_query *)pq;
+
+   q->written[end] = ctx->xfb_prims_written;
+   q->generated[end] = ctx->xfb_prims_generated;
+   if (!end)
+      q->written[1] = q->written[0], q->generated[1] = q->generated[0];
+}
+
+/*
+ * Waits for a frame that stores query results.  The frame being recorded is
+ * flushed only when seq is its own: an app reads last frame's queries while
+ * it records the next one, and ending that frame early halves its frame rate
+ * (#75).  Everything submitted is waited for, not seq alone: a frame split
+ * over several TA kicks stores at its last.
+ */
+static void
+query_wait(struct sgx_context *ctx, uint32_t seq)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+
+   if (seq == sgxws_next_seq(ctx->hw))
+      sgx_flush_frame(ctx);
+   simple_mtx_lock(&screen->lock);
+   if (sgxws_wait_idle(ctx->hw, 2000))
+      fprintf(stderr, "sgx: a render did not finish\n");
+   simple_mtx_unlock(&screen->lock);
+}
+
+/* a visibility register no query has had in the frame being recorded; the
+ * frame ends when all eight have (a query each) */
+static unsigned
+vis_reg(struct sgx_context *ctx)
+{
+   for (int pass = 0; pass < 2; pass++) {
+      uint32_t seq = sgxws_next_seq(ctx->hw);
+
+      for (unsigned r = 0; r < 8; r++)
+         if (!ctx->vis_reg_used[r] || ctx->vis_reg_seq[r] != seq)
+            return r;
+      sgx_flush_frame(ctx);
+   }
+   return 0;
 }
 
 static bool
@@ -620,13 +716,24 @@ sgx_begin_query(struct pipe_context *pctx, struct pipe_query *pq)
    struct sgx_screen *screen = sgx_screen(pctx->screen);
    struct sgx_query *q = (struct sgx_query *)pq;
 
+   query_snap(pctx, pq, 0);
    if (!occlusion(q->type))
       return true;
    q->samples = 0;
    q->drawn = q->stored = false;
+   q->discards = false;
+   q->discarded_samples = 0;
+   q->vis = sgx_vis_counters(screen);
+   if (q->vis) {
+      q->reg = vis_reg(ctx);
+      q->seq_lo = q->seq_hi = sgxws_next_seq(ctx->hw);
+      q->active = true;
+      ctx->vis_reg_used[q->reg] = true;
+      ctx->vis_reg_seq[q->reg] = q->seq_lo;
+   }
    q->exact = ctx->hw != NULL;
    ctx->occlusion = q;
-   if (!q->exact)
+   if (!q->exact || q->vis)
       return true;
    if (!sgxws_bo_valid(&ctx->query_bo)) {
       int e;
@@ -644,7 +751,7 @@ sgx_begin_query(struct pipe_context *pctx, struct pipe_query *pq)
    q->slot = ctx->query_next++ % SGX_QUERY_SLOTS;
    /* a slot a frame in flight may still store to: that frame first */
    if (sgxws_seq_after(ctx->query_seq[q->slot], sgxws_done_seq(ctx->hw)))
-      sgx_finish(ctx);
+      query_wait(ctx, ctx->query_seq[q->slot]);
    ctx->query_bo.map[q->slot] = 0;
    q->pending = ctx->query_pending;
    q->seq = ctx->query_last;
@@ -655,19 +762,51 @@ fail:
 }
 
 static bool
-sgx_end_query(struct pipe_context *pctx, struct pipe_query *q)
+sgx_end_query(struct pipe_context *pctx, struct pipe_query *pq)
 {
    struct sgx_context *ctx = sgx_context(pctx);
+   struct sgx_query *q = (struct sgx_query *)pq;
 
-   if (ctx->occlusion == (struct sgx_query *)q)
+   query_snap(pctx, pq, 1);
+   if (q->vis && q->active) {
+      q->seq_hi = sgxws_next_seq(ctx->hw);
+      q->active = false;
+      /* (none other takes its register in the frame it ended in) */
+      ctx->vis_reg_seq[q->reg] = q->seq_hi;
+   }
+   if (ctx->occlusion == q)
       ctx->occlusion = NULL;
    return true;
+}
+
+uint8_t
+sgx_vis_draw(struct sgx_context *ctx, bool discards)
+{
+   struct sgx_query *q = ctx->occlusion;
+   const struct pipe_framebuffer_state *fb = &ctx->framebuffer;
+
+   if (!q || !q->vis || ctx->queries_off)
+      return 0;
+   /* the register stays the query's in each frame it reaches */
+   ctx->vis_reg_seq[q->reg] = sgxws_next_seq(ctx->hw);
+   if (discards) {
+      /* the floor: what this draw covered, #52's number (a draw that
+       * doesn't discard leaves it: one hidden by an earlier draw would
+       * report a whole framebuffer) */
+      q->discards = true;
+      q->discarded_samples =
+         MAX2(q->discarded_samples, (uint64_t)MAX2(fb->width, 1) *
+                                        MAX2(fb->height, 1) *
+                                        MAX2(fb->samples, 1));
+   }
+   return 1 + q->reg;
 }
 
 uint32_t
 sgx_query_va(const struct sgx_context *ctx)
 {
-   if (!ctx->occlusion || !ctx->occlusion->exact || ctx->queries_off)
+   if (!ctx->occlusion || !ctx->occlusion->exact || ctx->occlusion->vis ||
+       ctx->queries_off)
       return 0;
    return ctx->query_bo.va + ctx->occlusion->slot * 4 - 4;
 }
@@ -680,6 +819,8 @@ sgx_query_drawn(struct sgx_context *ctx, bool stored)
    uint64_t samples = (uint64_t)MAX2(fb->width, 1) * MAX2(fb->height, 1) *
                       MAX2(fb->samples, 1);
 
+   if (q->vis) /* the counters count it (sgx_vis_draw) */
+      return;
    q->samples = MAX2(q->samples, samples);
    q->drawn = true;
    if (!stored)
@@ -690,17 +831,87 @@ sgx_query_drawn(struct sgx_context *ctx, bool stored)
    sgxws_use_bo(ctx->hw, &ctx->query_bo, true);
 }
 
-static bool
-sgx_get_query_result(struct pipe_context *pctx, struct pipe_query *pq,
-                     bool wait, union pipe_query_result *result)
+/* a transform feedback query's result, from its CPU counts */
+static void
+xfb_query_result(const struct sgx_query *q, union pipe_query_result *result)
 {
-   struct sgx_context *ctx = sgx_context(pctx);
-   struct sgx_query *q = (struct sgx_query *)pq;
+   uint64_t written = q->written[1] - q->written[0],
+            generated = q->generated[1] - q->generated[0];
+
+   switch (q->type) {
+   case PIPE_QUERY_PRIMITIVES_EMITTED:
+      result->u64 = written;
+      break;
+   case PIPE_QUERY_PRIMITIVES_GENERATED:
+      result->u64 = generated;
+      break;
+   case PIPE_QUERY_SO_STATISTICS:
+      result->so_statistics.num_primitives_written = written;
+      result->so_statistics.primitives_storage_needed = generated;
+      break;
+   case PIPE_QUERY_SO_OVERFLOW_PREDICATE:
+   case PIPE_QUERY_SO_OVERFLOW_ANY_PREDICATE:
+      result->b = generated > written;
+      break;
+   default:
+      break;
+   }
+}
+
+/* the counters' result: false when it isn't in (wait: never; flush: a query's
+ * last frame, when still being recorded, is flushed so it will be) */
+static bool
+vis_result(struct sgx_context *ctx, struct sgx_query *q, bool wait, bool flush,
+           uint64_t *samples)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+   bool ok;
+
+   if (q->active)
+      return false;
+   /* its last frame on its way first: the one being recorded only when it is
+    * the query's own (#75), and only when the caller may flush one */
+   if (flush && !sgxws_seq_after(sgxws_next_seq(ctx->hw), q->seq_hi))
+      sgx_flush_frame(ctx);
+   simple_mtx_lock(&screen->lock);
+   if (wait)
+      sgxws_wait_seq(ctx->hw, q->seq_hi, 5000);
+   ok = sgxws_vis_sum(ctx->hw, q->seq_lo, q->seq_hi, q->reg, samples);
+   simple_mtx_unlock(&screen->lock);
+   if (ok && q->discards)
+      *samples = MAX2(*samples, q->discarded_samples);
+   /* waited for, and still not there: its slot went to a later frame */
+   if (!ok && wait) {
+      *samples = 1;
+      ok = true;
+   }
+   return ok;
+}
+
+/* a query's result: false when it isn't in (wait: never; flush: its frame,
+ * if still recorded, is flushed so it will be) */
+static bool
+query_result(struct sgx_context *ctx, struct sgx_query *q, bool wait,
+             bool flush, union pipe_query_result *result)
+{
    bool visible;
+   uint64_t samples;
 
    memset(result, 0, sizeof(*result));
-   if (!occlusion(q->type))
+   if (!occlusion(q->type)) {
+      xfb_query_result(q, result);
       return true;
+   }
+   if (q->vis) {
+      samples = 0;
+      if (!vis_result(ctx, q, wait, flush, &samples))
+         return false;
+      if (q->type == PIPE_QUERY_OCCLUSION_COUNTER)
+         result->u64 = samples;
+      else
+         result->b = samples != 0;
+      return true;
+   }
    if (!q->exact) {
       visible = q->drawn;
    } else if (!q->pending) {
@@ -708,11 +919,12 @@ sgx_get_query_result(struct pipe_context *pctx, struct pipe_query *pq,
    } else {
       if (sgxws_seq_after(q->seq, sgxws_done_seq(ctx->hw))) {
          /* its frame: still recorded, or in flight */
-         if (q->seq == sgxws_next_seq(ctx->hw))
-            sgx_flush_frame(ctx);
-         if (!wait)
+         if (!wait) {
+            if (flush && q->seq == sgxws_next_seq(ctx->hw))
+               sgx_flush_frame(ctx);
             return false;
-         sgx_finish(ctx);
+         }
+         query_wait(ctx, q->seq);
       }
       visible = q->stored && ctx->query_bo.map[q->slot];
    }
@@ -721,6 +933,58 @@ sgx_get_query_result(struct pipe_context *pctx, struct pipe_query *pq,
    else
       result->b = visible;
    return true;
+}
+
+static bool
+sgx_get_query_result(struct pipe_context *pctx, struct pipe_query *pq,
+                     bool wait, union pipe_query_result *result)
+{
+   struct sgx_context *ctx = sgx_context(pctx);
+   struct sgx_query *q = (struct sgx_query *)pq;
+
+   return query_result(ctx, q, wait, true, result);
+}
+
+/*
+ * Conditional rendering (NV_conditional_render, GL 3.0): no predicate is
+ * known in the VDM or ISP, so the query's result is read on the CPU before
+ * each draw, glClear and blit that honours it, as llvmpipe does.  A wait mode
+ * flushes the query's frame and waits for it; a no-wait mode draws while the
+ * result isn't in (GL allows it) and flushes nothing -- the check passes
+ * flush=false only for no-wait modes, as #75 asks: ending the frame on every
+ * conditional draw is the split it removed.  Only the result is read: how the
+ * query counts is its own business.
+ */
+static void
+sgx_render_condition(struct pipe_context *pctx, struct pipe_query *pq,
+                     bool condition, enum pipe_render_cond_flag mode)
+{
+   struct sgx_context *ctx = sgx_context(pctx);
+
+   ctx->cond_query = (struct sgx_query *)pq;
+   ctx->cond_cond = condition;
+   ctx->cond_mode = mode;
+}
+
+bool
+sgx_render_condition_passes(struct sgx_context *ctx)
+{
+   struct sgx_query *q = ctx->cond_query;
+   union pipe_query_result r;
+   bool wait, passed;
+
+   if (!q)
+      return true;
+   wait = ctx->cond_mode == PIPE_RENDER_COND_WAIT ||
+          ctx->cond_mode == PIPE_RENDER_COND_BY_REGION_WAIT;
+   /* a wait must have the result in: on the counters' path its last frame
+    * is still being recorded, so submit it before waiting.  No-wait modes
+    * flush nothing (#75) and draw when the result isn't in (dev's path). */
+   if (!query_result(ctx, q, wait, wait, &r))
+      return true;
+   passed = q->type == PIPE_QUERY_OCCLUSION_COUNTER ? r.u64 != 0 : r.b;
+   /* condition: draw when it didn't pass (ARB_conditional_render_inverted) */
+   return passed != ctx->cond_cond;
 }
 
 /* st turns queries off around its own draws (blits, util_blitter) */
@@ -742,11 +1006,64 @@ sgx_resource_copy_region(struct pipe_context *pctx, struct pipe_resource *dst,
                              src_level, src_box);
 }
 
+/* A mip level from the one above (glGenerateMipmap, credit danilolc, #131):
+ * the same format, every channel 8-bit UNORM and linear, exactly 2:1 on each
+ * axis, bilinear.  Each byte is the average of its 2x2 block, ties to even,
+ * where the float path unpacked every texel (and was off by one on ~10% of
+ * the bytes). */
+static bool
+box_mip_ok(const struct pipe_blit_info *info)
+{
+   const struct pipe_box *sb = &info->src.box, *db = &info->dst.box;
+   const struct util_format_description *d =
+      util_format_description(info->src.format);
+
+   if (info->src.format != info->dst.format ||
+       info->filter != PIPE_TEX_FILTER_LINEAR || info->mask != PIPE_MASK_RGBA ||
+       sb->width <= 0 || sb->height <= 0 || db->width <= 0 || db->height <= 0 ||
+       sb->width != 2 * db->width || sb->height != 2 * db->height || !d ||
+       d->layout != UTIL_FORMAT_LAYOUT_PLAIN ||
+       d->colorspace != UTIL_FORMAT_COLORSPACE_RGB || d->block.width != 1 ||
+       d->block.height != 1 || d->block.bits != 8 * d->nr_channels)
+      return false;
+   for (unsigned i = 0; i < d->nr_channels; i++) {
+      const struct util_format_channel_description *c = &d->channel[i];
+
+      if (c->size != 8 ||
+          (c->type != UTIL_FORMAT_TYPE_VOID &&
+           (c->type != UTIL_FORMAT_TYPE_UNSIGNED || !c->normalized)))
+         return false;
+   }
+   return true;
+}
+
+static void
+box_mip(uint8_t *dst, unsigned dstride, const uint8_t *src, unsigned sstride,
+        unsigned dw, unsigned dh, unsigned bpp)
+{
+   for (unsigned y = 0; y < dh; y++) {
+      const uint8_t *s0 = src + 2 * y * sstride, *s1 = s0 + sstride;
+      uint8_t *o = dst + y * dstride;
+
+      for (unsigned x = 0; x < dw; x++, s0 += 2 * bpp, s1 += 2 * bpp) {
+         for (unsigned c = 0; c < bpp; c++) {
+            unsigned sum = s0[c] + s0[bpp + c] + s1[c] + s1[bpp + c];
+
+            /* sum / 4, an exact half to even */
+            *o++ = (sum + 1 + ((sum >> 2) & 1)) >> 2;
+         }
+      }
+   }
+}
+
 /* A colour blit on the CPU, through the resources' transfers (which wait for
  * the GPU and re-lay textures out): nearest or bilinear, any scale, any pair
- * of formats util_format can unpack and pack. What st/mesa blits are mostly
- * mipmap levels (generated a level from the one above) and glCopyTexImage;
- * the driver has no GPU blit yet. */
+ * of formats util_format can unpack and pack, integer ones included
+ * (nearest). What st/mesa blits are mostly mipmap levels (generated a level
+ * from the one above) and glCopyTexImage.  A blit st clipped against the
+ * source keeps its boxes and comes with the clipped destination as its
+ * scissor (a scaled blit can't be clipped in whole pixels): only the pixels
+ * inside it are written, the source read clamped to its level. */
 static bool
 sgx_blit_cpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
 {
@@ -758,34 +1075,78 @@ sgx_blit_cpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
 
    if (info->mask != PIPE_MASK_RGBA && (info->mask & ~PIPE_MASK_RGBA))
       return false;
-   if (info->scissor_enable || info->render_condition_enable ||
-       info->alpha_blend || info->num_window_rectangles || sb->depth != 1 ||
-       db->depth != 1 || !sw || !sh || !dw || !dh ||
+   if (info->alpha_blend ||
+       info->num_window_rectangles || sb->depth != 1 || db->depth != 1 ||
+       !sw || !sh || !dw || !dh ||
        util_format_is_depth_or_stencil(info->src.format) ||
-       util_format_is_pure_integer(info->src.format) ||
-       !util_format_unpack_description(info->src.format)->unpack_rgba ||
-       !util_format_pack_description(info->dst.format)->pack_rgba_float)
+       !util_format_unpack_description(info->src.format)->unpack_rgba)
       return false;
+   /* integer to integer of the same signedness only (GL's rule); the
+    * texel's words go through as they are, nearest */
+   const struct util_format_pack_description *pack =
+      util_format_pack_description(info->dst.format);
+   bool is_int = util_format_is_pure_integer(info->src.format);
+   bool sint = util_format_is_pure_sint(info->dst.format);
+   bool packs = !is_int ? pack->pack_rgba_float != NULL
+                : sint  ? pack->pack_rgba_sint != NULL
+                        : pack->pack_rgba_uint != NULL;
+   if (is_int != util_format_is_pure_integer(info->dst.format) ||
+       util_format_is_pure_sint(info->src.format) != sint || !packs)
+      return false;
+
+   /* the destination pixels written: the box, in the scissor and the level */
+   int slw = u_minify(info->src.resource->width0, info->src.level),
+       slh = u_minify(info->src.resource->height0, info->src.level),
+       dlw = u_minify(info->dst.resource->width0, info->dst.level),
+       dlh = u_minify(info->dst.resource->height0, info->dst.level);
+   int dx0 = MIN2(db->x, db->x + db->width), dy0 = MIN2(db->y, db->y + db->height);
+   int dx1 = dx0 + dw, dy1 = dy0 + dh;
+   int bx0 = dx0, by0 = dy0;
+
+   if (info->scissor_enable) {
+      dx0 = MAX2(dx0, (int)info->scissor.minx);
+      dy0 = MAX2(dy0, (int)info->scissor.miny);
+      dx1 = MIN2(dx1, (int)info->scissor.maxx);
+      dy1 = MIN2(dy1, (int)info->scissor.maxy);
+   }
+   dx0 = MAX2(dx0, 0);
+   dy0 = MAX2(dy0, 0);
+   dx1 = MIN2(dx1, dlw);
+   dy1 = MIN2(dy1, dlh);
+   if (dx0 >= dx1 || dy0 >= dy1)
+      return true;
+   /* the source read: its box inside its level (at least a texel) */
+   int sbx = MIN2(sb->x, sb->x + sb->width), sby = MIN2(sb->y, sb->y + sb->height);
+   int sx0 = CLAMP(sbx, 0, slw - 1), sy0 = CLAMP(sby, 0, slh - 1);
+   int sx1 = CLAMP(sbx + sw, sx0 + 1, slw), sy1 = CLAMP(sby + sh, sy0 + 1, slh);
+   bool whole = dx0 == bx0 && dy0 == by0 && dx1 - dx0 == dw &&
+                dy1 - dy0 == dh && sx0 == sbx && sy0 == sby &&
+                sx1 - sx0 == sw && sy1 - sy0 == sh;
+
    src = pipe_texture_map(pctx, info->src.resource, info->src.level, sb->z,
-                          PIPE_MAP_READ, MIN2(sb->x, sb->x + sb->width),
-                          MIN2(sb->y, sb->y + sb->height), sw, sh, &st);
+                          PIPE_MAP_READ, sx0, sy0, sx1 - sx0, sy1 - sy0, &st);
    if (!src)
       return false;
    dst = pipe_texture_map(pctx, info->dst.resource, info->dst.level, db->z,
-                          PIPE_MAP_WRITE, MIN2(db->x, db->x + db->width),
-                          MIN2(db->y, db->y + db->height), dw, dh, &dt);
+                          PIPE_MAP_WRITE, dx0, dy0, dx1 - dx0, dy1 - dy0, &dt);
    if (!dst) {
       pipe_texture_unmap(pctx, st);
       return false;
    }
 
-   unsigned sbpp = util_format_get_blocksize(info->src.format),
-            dbpp = util_format_get_blocksize(info->dst.format);
+   unsigned sbpp = util_format_get_blocksize(info->src.format);
+
+   if (whole && box_mip_ok(info)) {
+      box_mip(dst, dt->stride, src, st->stride, dw, dh, sbpp);
+      pipe_texture_unmap(pctx, st);
+      pipe_texture_unmap(pctx, dt);
+      return true;
+   }
 
    /* the same size, not mirrored left to right (glCopyTexSubImage): a row at
     * a time through util_format's row converters, a vertical flip by the
     * order of the rows */
-   if (sw == dw && sh == dh && (sb->width < 0) == (db->width < 0) &&
+   if (whole && sw == dw && sh == dh && (sb->width < 0) == (db->width < 0) &&
        util_format_translate(info->dst.format, dst, dt->stride, 0, 0,
                              info->src.format, src, st->stride, 0, 0, 0, 0)) {
       for (int y = 0; y < dh; y++) {
@@ -800,31 +1161,33 @@ sgx_blit_cpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
       return true;
    }
 
-   bool linear =
-      info->filter == PIPE_TEX_FILTER_LINEAR && (sw != dw || sh != dh);
-   float *row = malloc(sizeof(float) * 4 * dw);
+   bool linear = !is_int && info->filter == PIPE_TEX_FILTER_LINEAR &&
+                 (sw != dw || sh != dh);
+   int ow = dx1 - dx0;
+   float *row = malloc(sizeof(float) * 4 * ow);
 
-   for (int y = 0; y < dh && row; y++) {
-      /* the destination row's centre in source pixels; a negative size flips */
-      float fy = (y + 0.5f) * sh / dh - 0.5f;
-      int yy = db->height < 0 ? dh - 1 - y : y;
+   /* a destination pixel's center at fraction t of its box is the source's
+    * sb->x + t * sb->width (a negative size flips) */
+   for (int y = dy0; y < dy1 && row; y++) {
+      float py = sb->y + (y + 0.5f - db->y) / db->height * sb->height;
 
-      for (int x = 0; x < dw; x++) {
-         float fx = (x + 0.5f) * sw / dw - 0.5f, c[4] = {0};
-         int xx = db->width < 0 ? dw - 1 - x : x;
+      for (int x = dx0; x < dx1; x++) {
+         float px = sb->x + (x + 0.5f - db->x) / db->width * sb->width;
+         /* (an integer texel's words: unpack_rgba gives ints) */
+         float c[4] = {0};
 
          if (linear) {
-            int x0 = MAX2((int)floorf(fx), 0), y0 = MAX2((int)floorf(fy), 0);
-            int x1 = MIN2(x0 + 1, sw - 1), y1 = MIN2(y0 + 1, sh - 1);
-            float ax = CLAMP(fx - x0, 0.0f, 1.0f),
-                  ay = CLAMP(fy - y0, 0.0f, 1.0f), t[4][4];
-            const int px[4] = {x0, x1, x0, x1}, py[4] = {y0, y0, y1, y1};
+            float fx = px - 0.5f, fy = py - 0.5f;
+            int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
+            float ax = fx - x0, ay = fy - y0, t[4][4];
+            const int px4[4] = {x0, x0 + 1, x0, x0 + 1},
+                      py4[4] = {y0, y0, y0 + 1, y0 + 1};
             const float wt[4] = {(1 - ax) * (1 - ay), ax * (1 - ay),
                                  (1 - ax) * ay, ax * ay};
 
             for (int k = 0; k < 4; k++) {
-               int sx = sb->width < 0 ? sw - 1 - px[k] : px[k],
-                   sy = sb->height < 0 ? sh - 1 - py[k] : py[k];
+               int sx = CLAMP(px4[k], sx0, sx1 - 1) - sx0,
+                   sy = CLAMP(py4[k], sy0, sy1 - 1) - sy0;
 
                util_format_unpack_rgba(info->src.format, t[k],
                                        src + sy * st->stride + sx * sbpp, 1);
@@ -832,21 +1195,17 @@ sgx_blit_cpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
                   c[i] += wt[k] * t[k][i];
             }
          } else {
-            int sx = CLAMP((int)floorf(fx + 0.5f), 0, sw - 1),
-                sy = CLAMP((int)floorf(fy + 0.5f), 0, sh - 1);
+            int sx = CLAMP((int)floorf(px), sx0, sx1 - 1) - sx0,
+                sy = CLAMP((int)floorf(py), sy0, sy1 - 1) - sy0;
 
-            if (sb->width < 0)
-               sx = sw - 1 - sx;
-            if (sb->height < 0)
-               sy = sh - 1 - sy;
             util_format_unpack_rgba(info->src.format, c,
                                     src + sy * st->stride + sx * sbpp, 1);
          }
-         memcpy(&row[4 * xx], c, sizeof(c));
+         memcpy(&row[4 * (x - dx0)], c, sizeof(c));
       }
-      util_format_pack_rgba(info->dst.format, dst + yy * dt->stride, row, dw);
+      util_format_pack_rgba(info->dst.format, dst + (y - dy0) * dt->stride,
+                            row, ow);
    }
-   (void)dbpp;
    free(row);
    pipe_texture_unmap(pctx, st);
    pipe_texture_unmap(pctx, dt);
@@ -868,6 +1227,11 @@ blit_dst_ok(struct pipe_screen *pscreen, const struct sgx_resource *dst,
       return dst->bo.va && dst->pitch;
    if (sgx_drv_debug & SGX_DEBUG_NO_TEX_BLITS)
       return false;
+   /* (a host-tiled core's PBE writes rows only: a mipmapped texture's
+    * twiddled level 0 is written on the CPU) */
+   if (sgx_screen(pscreen)->core->host_tiled &&
+       sgx_tex_twiddled(&dst->base, dst->base.width0, dst->base.height0))
+      return false;
    return dst->base.target == PIPE_TEXTURE_2D && dst->base.array_size == 1 &&
           dst->base.nr_samples <= 1 &&
           pscreen->is_format_supported(pscreen, format, PIPE_TEXTURE_2D, 0, 0,
@@ -884,8 +1248,8 @@ sgx_blit_gpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
    struct pipe_stencil_ref ref = {0};
    unsigned n_samplers = 0, n_views = 0;
 
-   if (!ctx->blitter || info->mask != PIPE_MASK_RGBA || info->scissor_enable ||
-       info->render_condition_enable || info->alpha_blend ||
+   /* (a scissor, st's clip of a scaled blit: the blitter draws in it) */
+   if (!ctx->blitter || info->mask != PIPE_MASK_RGBA || info->alpha_blend ||
        info->num_window_rectangles || info->src.box.depth != 1 ||
        info->dst.box.depth != 1 || info->dst.level || info->src.level ||
        !sgx_resource_sampleable(src) || src == dst ||
@@ -919,7 +1283,10 @@ sgx_blit_gpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
    util_blitter_save_fragment_sampler_views(ctx->blitter, n_views, ctx->views);
    util_blitter_save_fragment_constant_buffer_slot(
       ctx->blitter, &ctx->constants[MESA_SHADER_FRAGMENT]);
-   util_blitter_save_render_condition(ctx->blitter, NULL, false, 0);
+   /* (sgx_blit checked it: the blitter's own draws drop it) */
+   util_blitter_save_render_condition(ctx->blitter,
+                                      (struct pipe_query *)ctx->cond_query,
+                                      ctx->cond_cond, ctx->cond_mode);
    SGX_DBG(DRAW, "GPU blit %s %ux%u (%d,%d %dx%d) -> %s %ux%u (%d,%d %dx%d)\n",
            util_format_short_name(info->src.format), info->src.resource->width0,
            info->src.resource->height0, info->src.box.x, info->src.box.y,
@@ -1202,8 +1569,18 @@ static void
 sgx_blit(struct pipe_context *pctx, const struct pipe_blit_info *info)
 {
    struct sgx_context *ctx = sgx_context(pctx);
+   struct pipe_blit_info b;
    uint64_t t0;
 
+   /* the render condition, once: the blits below and their own draws
+    * ignore it */
+   if (info->render_condition_enable) {
+      if (!sgx_render_condition_passes(ctx))
+         return;
+      b = *info;
+      b.render_condition_enable = false;
+      info = &b;
+   }
    if (info->src.resource->nr_samples > 1 &&
        sgx_blit_resolve(pctx, info))
       return;
@@ -1255,6 +1632,54 @@ sgx_blit(struct pipe_context *pctx, const struct pipe_blit_info *info)
            util_format_short_name(info->dst.format));
 }
 
+static struct pipe_stream_output_target *
+sgx_create_so_target(struct pipe_context *pctx, struct pipe_resource *res,
+                     unsigned offset, unsigned size)
+{
+   struct sgx_so_target *t = CALLOC_STRUCT(sgx_so_target);
+
+   if (!t)
+      return NULL;
+   pipe_reference_init(&t->base.reference, 1);
+   pipe_resource_reference(&t->base.buffer, res);
+   t->base.context = pctx;
+   t->base.buffer_offset = offset;
+   t->base.buffer_size = size;
+   return &t->base;
+}
+
+static void
+sgx_so_target_destroy(struct pipe_context *pctx,
+                      struct pipe_stream_output_target *t)
+{
+   struct sgx_so_target *so = sgx_so_target(t);
+
+   if (sgxws_bo_valid(&so->bo)) {
+      sgx_finish(sgx_context(pctx));
+      sgxws_bo_free(sgx_screen(pctx->screen)->dev, &so->bo);
+   }
+   pipe_resource_reference(&t->buffer, NULL);
+   FREE(t);
+}
+
+/* offsets[i] == -1: append where the buffer's last capture stopped */
+static void
+sgx_set_so_targets(struct pipe_context *pctx, unsigned n,
+                   struct pipe_stream_output_target **targets,
+                   const unsigned *offsets, enum mesa_prim prim)
+{
+   struct sgx_context *ctx = sgx_context(pctx);
+
+   for (unsigned i = 0; i < PIPE_MAX_SO_BUFFERS; i++) {
+      struct pipe_stream_output_target *t = i < n ? targets[i] : NULL;
+
+      if (t && offsets[i] != (unsigned)-1)
+         sgx_so_target(t)->written = offsets[i];
+      pipe_so_target_reference(&ctx->so_targets[i], t);
+   }
+   ctx->num_so_targets = n;
+}
+
 void
 sgx_state_init(struct sgx_context *ctx)
 {
@@ -1273,6 +1698,9 @@ sgx_state_init(struct sgx_context *ctx)
    p->bind_vertex_elements_state = sgx_bind_vertex_elements;
    p->delete_vertex_elements_state = sgx_delete_state;
    p->set_vertex_buffers = sgx_set_vertex_buffers;
+   p->create_stream_output_target = sgx_create_so_target;
+   p->stream_output_target_destroy = sgx_so_target_destroy;
+   p->set_stream_output_targets = sgx_set_so_targets;
    p->set_constant_buffer = sgx_set_constant_buffer;
    p->set_framebuffer_state = sgx_set_framebuffer_state;
    p->set_viewport_states = sgx_set_viewport_states;
@@ -1297,6 +1725,7 @@ sgx_state_init(struct sgx_context *ctx)
    p->end_query = sgx_end_query;
    p->get_query_result = sgx_get_query_result;
    p->set_active_query_state = sgx_set_active_query_state;
+   p->render_condition = sgx_render_condition;
    p->resource_copy_region = sgx_resource_copy_region;
    p->blit = sgx_blit;
 }

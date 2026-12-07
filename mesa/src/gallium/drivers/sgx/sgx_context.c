@@ -81,7 +81,8 @@ dump_zls(struct sgx_context *ctx)
    sgxws_wait_idle(ctx->hw, 2000);
    snprintf(name, sizeof(name), "/tmp/sgx-zls-%03u-%ux%u-%s-s%u.bin", n++,
             zs->zls_w, zs->zls_h, util_format_short_name(zs->base.format),
-            MAX2(zs->base.nr_samples, 1));
+            zs->zls_samples ? zs->zls_samples
+                            : MAX2(zs->base.nr_samples, 1));
    f = fopen(name, "wb");
    if (!f)
       return;
@@ -162,10 +163,11 @@ sgx_stats_report(struct sgx_context *ctx)
    fprintf(
       stderr,
       "sgx stats: renders by cause: end of frame %u, other flush %u, target switch %u "
-      "(%u of clears only), readback %u, deferred %u; zero-copy draws %u; vertex cache %u hits, %u misses, %u not cacheable, %u KB; fence waits %.0f ms; render latency (kick to done, renders a wait saw end) %.1f ms over %u, into scanout %.1f ms over %u\n",
+      "(%u of clears only), readback %u, deferred %u; zero-copy draws %u (%llu KB copied from mapped buffers); vertex cache %u hits, %u misses, %u not cacheable, %u KB; fence waits %.0f ms; render latency (kick to done, renders a wait saw end) %.1f ms over %u, into scanout %.1f ms over %u\n",
       ctx->stats.fl_eof, ctx->stats.fl_other, ctx->stats.fl_switch,
       ctx->stats.fl_switch_clear, ctx->stats.fl_read, ctx->stats.fl_deferred,
-      ctx->stats.zc_draws, ctx->stats.vc_hits, ctx->stats.vc_misses,
+      ctx->stats.zc_draws,
+      (unsigned long long)(ctx->stats.zc_mapped_bytes >> 10), ctx->stats.vc_hits, ctx->stats.vc_misses,
       ctx->stats.vc_uncacheable, (unsigned)(ctx->vcache_bytes >> 10),
       ws.ns_fence_wait * ms,
       ws.n_latency ? ws.ns_latency * ms / ws.n_latency : 0, ws.n_latency,
@@ -284,6 +286,10 @@ sgx_context_destroy(struct pipe_context *pctx)
       pipe_sampler_view_reference(&ctx->views[i], NULL);
       pipe_sampler_view_reference(&ctx->vs_views[i], NULL);
    }
+   for (unsigned i = 0; i < PIPE_MAX_SO_BUFFERS; i++)
+      pipe_so_target_reference(&ctx->so_targets[i], NULL);
+   if (sgxws_bo_valid(&ctx->xfb_scratch))
+      sgxws_bo_free(screen->dev, &ctx->xfb_scratch);
    if (pctx->stream_uploader)
       u_upload_destroy(pctx->stream_uploader);
 
@@ -391,6 +397,7 @@ sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
       screen->hw = sgxws_ctx_create(screen->dev, prio);
    }
    ctx->hw = screen->hw;
+   ctx->sample_mask = ~0u; /* every sample, GL_SAMPLE_COVERAGE off */
    if (ctx->hw) {
       sgxws_prog_builtin(ctx->hw, SGXWS_VS_XY, &ctx->vs_xy);
       sgxws_prog_builtin(ctx->hw, SGXWS_VS_XYZ, &ctx->vs_xyz);

@@ -1,0 +1,144 @@
+---
+// SPDX-License-Identifier: MIT
+// Read from README.md's "What works" and "Games" tables, so the two never disagree.
+import Base from '../layouts/Base.astro';
+import PageHead from '../components/PageHead.astro';
+import Mark from '../components/Mark.astro';
+import { GITHUB, gamesTable, gpuTable, inlineMd, plainMd, withBase, type Level } from '../lib/repo';
+
+const gpus = gpuTable();
+const games = gamesTable();
+const features: { what: string; level: Level; state: string; note: string }[] = [
+	{ what: 'OpenGL 2.1 (GLSL 1.20)', level: 4, state: 'supported', note: 'Desktop GL through GLX and EGL, in 64-bit and 32-bit programs.' },
+	{ what: 'OpenGL ES 2.0', level: 4, state: 'supported', note: 'dEQP-GLES2: 16,587 tests pass, with no GPU hangs.' },
+	{ what: 'EGL, GBM, GLX, DRI3', level: 4, state: 'supported', note: 'Xorg’s modesetting driver with glamor runs on the GPU.' },
+	{ what: 'GPU recovery', level: 4, state: 'supported', note: 'A program that hangs the GPU is reset; the desktop keeps running.' },
+	{ what: 'Occlusion queries, conditional rendering', level: 4, state: 'supported', note: 'Since 0.2.4. SGX_DEBUG=noocclusion turns them off.' },
+	{ what: 'Wayland compositors', level: 1, state: 'untested', note: 'Same needs as Xorg with glamor; should work, not tested yet.' },
+	{ what: 'OpenGL ES 3.0', level: 2, state: 'in progress', note: 'Feature by feature, behind SGX_DEBUG switches until they pass on hardware.' },
+	{ what: 'OpenGL 3.1', level: 2, state: 'in progress', note: 'After ES 3.0. Buffer textures, GLSL 1.40 and float color buffers have started.' },
+	{ what: 'OpenGL 3.2', level: 1, state: 'not planned', note: 'No hardware path for geometry shaders is known.' },
+	{ what: 'H.264 decoding (Cedarview)', level: 2, state: 'in progress', note: 'MSVDX through VA-API, as source; not in the packages yet.' },
+];
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+---
+
+<Base title="Status" description="Which PowerVR SGX GPUs and machines the open driver supports, which OpenGL versions work, and how games run." active="status">
+	<PageHead title="Compatibility">
+		<p>
+			The GPUs, the APIs and the games, as tested on real hardware. Something missing or wrong?
+			Open a <a href={`${GITHUB}/issues/new?template=bug.yml`} rel="noopener">bug report</a> or post your results
+			in <a href={`${GITHUB}/discussions/categories/show-and-tell`} rel="noopener">Show and tell</a>.
+		</p>
+	</PageHead>
+
+	<div class="wrap">
+		<p class="small legend">
+			<Mark level={4} /> <Mark level={3} /> <Mark level={2} label="bring-up or in progress" /> <Mark level={1} label="wanted, untested or not planned" />
+		</p>
+
+		<section class="section" aria-labelledby="gpus">
+			<div class="section-head">
+				<h2 class="h2" id="gpus"><span class="sec">1</span>GPU cores</h2>
+				<a class="more" href={withBase('/docs/porting/')}>Port another core</a>
+			</div>
+			<div class="table-scroll">
+				<table class="sheet-table">
+					<thead><tr><th>Core</th><th>Platforms</th><th>Status</th><th>Notes</th></tr></thead>
+					<tbody>
+						{
+							gpus.map((g) => (
+								<tr>
+									<td class="key mono">{plainMd(g.gpu)}</td>
+									<td set:html={inlineMd(g.hardware)} />
+									<td><Mark level={g.level} /></td>
+									<td set:html={inlineMd(cap(g.note || ''))} />
+								</tr>
+							))
+						}
+					</tbody>
+				</table>
+			</div>
+		</section>
+
+		<section class="section" aria-labelledby="apis">
+			<div class="section-head">
+				<h2 class="h2" id="apis"><span class="sec">2</span>APIs and features on the SGX545</h2>
+				<a class="more" href={withBase('/docs/gl3/')}>The road to OpenGL 3</a>
+			</div>
+			<div class="table-scroll">
+				<table class="sheet-table">
+					<thead><tr><th>Feature</th><th>Status</th><th>Notes</th></tr></thead>
+					<tbody>
+						{
+							features.map((f) => (
+								<tr>
+									<td class="key">{f.what}</td>
+									<td><Mark level={f.level} label={f.state} /></td>
+									<td>{f.note}</td>
+								</tr>
+							))
+						}
+					</tbody>
+				</table>
+			</div>
+		</section>
+
+		<section class="section" aria-labelledby="games">
+			<div class="section-head">
+				<h2 class="h2" id="games"><span class="sec">3</span>Games on Atom N2600 netbooks</h2>
+				<p class="small">Testers’ numbers. Your netbook may differ a little.</p>
+			</div>
+			<div class="table-scroll">
+				<table class="sheet-table">
+					<thead><tr><th>Game</th><th>Result</th></tr></thead>
+					<tbody>
+						{
+							games.map((g) => (
+								<tr>
+									<td class="key" set:html={inlineMd(g.game)} />
+									<td set:html={inlineMd(g.result)} />
+								</tr>
+							))
+						}
+					</tbody>
+				</table>
+			</div>
+		</section>
+	</div>
+</Base>
+
+<style>
+	.legend {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px 22px;
+		margin: 22px 0 0;
+	}
+	.section-head .small {
+		margin: 0;
+	}
+	.sheet-table td.key {
+		width: 30%;
+	}
+	@media (max-width: 640px) {
+		.sheet-table thead {
+			display: none;
+		}
+		.sheet-table,
+		.sheet-table tbody,
+		.sheet-table tr,
+		.sheet-table td {
+			display: block;
+			width: auto !important;
+		}
+		.sheet-table tr {
+			padding: 10px 0;
+			border-top: 1px solid var(--rule);
+		}
+		.sheet-table td {
+			border: 0 !important;
+			padding: 3px 14px;
+		}
+	}
+</style>

@@ -1,0 +1,94 @@
+---
+// SPDX-License-Identifier: MIT
+// Numbered shell commands with a copy button. Only the commands are copied.
+interface Props {
+	lines: string[];
+	label?: string;
+}
+const { lines, label = 'shell' } = Astro.props;
+---
+
+<figure class="listing">
+	<figcaption>
+		<span>{label}</span>
+		<button type="button" class="copy" data-copy={lines.join('\n')}>Copy</button>
+	</figcaption>
+	<ol>
+		{lines.map((l) => <li><code>{l}</code></li>)}
+	</ol>
+</figure>
+
+<script>
+	for (const b of document.querySelectorAll<HTMLButtonElement>('.listing .copy')) {
+		b.addEventListener('click', async () => {
+			try {
+				await navigator.clipboard.writeText(b.dataset.copy ?? '');
+				b.textContent = 'Copied';
+			} catch {
+				b.textContent = 'Select to copy';
+			}
+			setTimeout(() => (b.textContent = 'Copy'), 1600);
+		});
+	}
+</script>
+
+<style>
+	.listing {
+		margin: 0;
+		background: var(--sheet);
+		border: 1px solid var(--rule-strong);
+		min-width: 0;
+	}
+	figcaption {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		padding: 6px 8px 6px 14px;
+		background: var(--tint);
+		border-bottom: 1px solid var(--rule-strong);
+		font: 500 11.5px var(--mono);
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--ink-2);
+	}
+	.copy {
+		padding: 5px 10px;
+		font: 500 12px var(--mono);
+		color: var(--ink);
+		background: var(--sheet);
+		border: 1px solid var(--rule-strong);
+		cursor: pointer;
+	}
+	.copy:hover {
+		border-color: var(--ink);
+	}
+	ol {
+		margin: 0;
+		padding: 6px 0;
+		list-style: none;
+		counter-reset: line;
+	}
+	li {
+		counter-increment: line;
+		display: grid;
+		grid-template-columns: 3em 1fr;
+		padding: 6px 14px 6px 0;
+	}
+	li + li {
+		border-top: 1px dashed var(--rule);
+	}
+	li::before {
+		content: counter(line);
+		text-align: right;
+		padding-right: 14px;
+		font: 400 12px/1.7 var(--mono);
+		color: var(--ink-3);
+		user-select: none;
+	}
+	code {
+		font: 400 13px/1.7 var(--mono);
+		color: var(--ink);
+		white-space: pre-wrap;
+		word-break: break-all;
+	}
+</style>

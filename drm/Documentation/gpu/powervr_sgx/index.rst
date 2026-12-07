@@ -221,7 +221,9 @@ Module parameters
 =================
 
 ``job_timeout_ms``
-    how long a job may run before the GPU is reset (default 2000).
+    how long a job may run before the GPU is reset, in milliseconds. The
+    default, -1, takes the core's own: 100 on the SGX530, whose jobs are
+    transfers of at most 16 tiles, and 2000 elsewhere.
 
 ``allow_unisolated``
     run a single-context core (the OMAP3630's SGX530), whose clients can

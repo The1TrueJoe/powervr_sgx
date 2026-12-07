@@ -1,0 +1,285 @@
+---
+// SPDX-License-Identifier: MIT
+// A page of rendered Markdown with the docs sidebar and an outline.
+import Base from './Base.astro';
+import { docNav } from '../lib/nav';
+import { GITHUB, withBase } from '../lib/repo';
+
+interface Props {
+	title: string;
+	description?: string;
+	file: string;
+	headings: { depth: number; slug: string; text: string }[];
+	current: string;
+	active?: 'docs' | 'install';
+}
+const { title, description, file, headings, current, active = 'docs' } = Astro.props;
+const { groups } = await docNav();
+const outline = headings.filter((h) => h.depth === 2 || h.depth === 3);
+---
+
+<Base title={title} description={description} active={active}>
+	<div class="wrap doc-layout">
+		<aside class="sidebar" aria-label="Docs">
+			<details class="side-details" open>
+				<summary class="side-summary">All docs</summary>
+				<nav>
+					<a class="side-home" href={withBase('/docs/')}>Overview</a>
+					{
+						groups.map((g) => (
+							<div class="side-group">
+								<p class="side-title">{g.title}</p>
+								<ul>
+									{g.docs.map((d) => (
+										<li>
+											<a href={withBase(d.href)} aria-current={d.id === current ? 'page' : undefined}>
+												{d.title}
+											</a>
+										</li>
+									))}
+								</ul>
+							</div>
+						))
+					}
+				</nav>
+			</details>
+		</aside>
+
+		<article class="doc">
+			<header class="doc-head">
+				<h1 class="doc-title">{title}</h1>
+				<p class="doc-meta">
+					<span class="file mono">{file}</span>
+					<a href={`${GITHUB}/blob/main/${file}`} rel="noopener">View on GitHub ↗</a>
+					<a href={`${GITHUB}/edit/dev/${file}`} rel="noopener">Suggest an edit ↗</a>
+				</p>
+				<slot name="head" />
+			</header>
+			<div class="prose">
+				<slot />
+			</div>
+		</article>
+
+		{
+			outline.length > 2 && (
+				<aside class="toc" aria-label="On this page">
+					<p class="side-title">On this page</p>
+					<ul>
+						{outline.map((h) => (
+							<li class={`d${h.depth}`}>
+								<a href={`#${h.slug}`}>{h.text}</a>
+							</li>
+						))}
+					</ul>
+				</aside>
+			)
+		}
+	</div>
+</Base>
+
+<script>
+	// Highlight the outline entry for the section in view.
+	const links = new Map<string, HTMLAnchorElement>();
+	document.querySelectorAll<HTMLAnchorElement>('.toc a').forEach((a) => links.set(decodeURIComponent(a.hash.slice(1)), a));
+	if (links.size) {
+		const heads = [...document.querySelectorAll<HTMLElement>('.prose h2[id], .prose h3[id]')].filter((h) => links.has(h.id));
+		const onScroll = () => {
+			let cur: HTMLElement | undefined;
+			for (const h of heads) {
+				if (h.getBoundingClientRect().top < 120) cur = h;
+				else break;
+			}
+			links.forEach((a) => a.classList.remove('on'));
+			if (cur) links.get(cur.id)?.classList.add('on');
+		};
+		addEventListener('scroll', onScroll, { passive: true });
+		onScroll();
+	}
+	// Close the docs list on phones.
+	if (matchMedia('(max-width: 1000px)').matches) {
+		document.querySelector('.side-details')?.removeAttribute('open');
+	}
+</script>
+
+<style>
+	.doc-layout {
+		display: grid;
+		grid-template-columns: 236px minmax(0, 1fr) 210px;
+		gap: clamp(28px, 3.5vw, 48px);
+		align-items: start;
+		padding-top: 36px;
+	}
+	.sidebar,
+	.toc {
+		position: sticky;
+		top: 84px;
+		max-height: calc(100vh - 104px);
+		overflow-y: auto;
+		scrollbar-width: thin;
+		padding-bottom: 24px;
+	}
+	.sidebar {
+		border-right: 1px solid var(--rule);
+		padding-right: 18px;
+	}
+	.side-summary {
+		display: none;
+	}
+	.side-home {
+		display: block;
+		margin-bottom: 16px;
+		font-weight: 600;
+		font-size: 14.5px;
+		color: var(--ink);
+		text-decoration: none;
+	}
+	.side-group {
+		margin-bottom: 18px;
+	}
+	.side-title {
+		margin: 0 0 6px;
+		padding-bottom: 5px;
+		border-bottom: 1px solid var(--rule);
+		font: 500 11px/1.4 var(--mono);
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--ink-3);
+	}
+	.sidebar ul,
+	.toc ul {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+	.sidebar li a {
+		display: block;
+		padding: 4px 8px;
+		margin: 0 -8px;
+		font-size: 13.5px;
+		line-height: 1.4;
+		color: var(--ink-2);
+		text-decoration: none;
+	}
+	.sidebar li a:hover {
+		color: var(--ink);
+		background: var(--tint);
+	}
+	.sidebar li a[aria-current='page'] {
+		color: var(--paper);
+		background: var(--ink);
+		font-weight: 500;
+	}
+
+	.doc {
+		min-width: 0;
+		max-width: 780px;
+	}
+	.doc-head {
+		padding-bottom: 20px;
+		margin-bottom: 32px;
+		border-bottom: 3px double var(--ink);
+	}
+	.doc-title {
+		margin: 0;
+		font: 600 clamp(32px, 4vw, 46px) / 1.06 var(--cond);
+		letter-spacing: -0.01em;
+		text-wrap: balance;
+	}
+	.doc-meta {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px 18px;
+		margin: 16px 0 0;
+		font-size: 13.5px;
+	}
+	.doc-meta .file {
+		font-size: 12.5px;
+		padding: 3px 7px;
+		border: 1px solid var(--rule-strong);
+		color: var(--ink-2);
+	}
+	.doc-meta a {
+		color: var(--ink-2);
+		text-decoration: none;
+	}
+	.doc-meta a:hover {
+		color: var(--ink);
+		text-decoration: underline;
+		text-decoration-color: var(--signal);
+	}
+
+	.toc li a {
+		display: block;
+		padding: 4px 0 4px 10px;
+		border-left: 1px solid var(--rule);
+		font-size: 12.5px;
+		line-height: 1.45;
+		color: var(--ink-3);
+		text-decoration: none;
+	}
+	.toc li.d3 a {
+		padding-left: 22px;
+	}
+	.toc li a:hover {
+		color: var(--ink);
+	}
+	.toc li a.on {
+		color: var(--ink);
+		border-left: 2px solid var(--signal);
+		padding-left: 9px;
+	}
+	.toc li.d3 a.on {
+		padding-left: 21px;
+	}
+
+	@media (max-width: 1180px) {
+		.doc-layout {
+			grid-template-columns: 220px minmax(0, 1fr);
+		}
+		.toc {
+			display: none;
+		}
+	}
+	@media (max-width: 1000px) {
+		.doc-layout {
+			grid-template-columns: 1fr;
+			padding-top: 18px;
+			gap: 18px;
+		}
+		.sidebar {
+			position: static;
+			max-height: none;
+			padding: 0;
+			border: 1px solid var(--rule-strong);
+			background: var(--sheet);
+		}
+		.side-summary {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			padding: 12px 14px;
+			font: 500 13px var(--mono);
+			cursor: pointer;
+			list-style: none;
+		}
+		.side-summary::-webkit-details-marker {
+			display: none;
+		}
+		.side-summary::after {
+			content: '+';
+			color: var(--signal);
+			font-size: 16px;
+		}
+		.side-details[open] .side-summary::after {
+			content: '−';
+		}
+		.side-details nav {
+			padding: 10px 14px 6px;
+			border-top: 1px solid var(--rule);
+		}
+		.sidebar li a {
+			margin: 0;
+		}
+	}
+</style>

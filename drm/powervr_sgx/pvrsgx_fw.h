@@ -56,6 +56,11 @@ struct seq_buf;
  * directory back on list 0 before any completion (single-context cores).
  */
 #define PVRSGX_UKFW_SINGLE_CONTEXT	BIT(3)
+/*
+ * At a render's completion (partial ones too), adds the ISP's eight
+ * visibility counters into the 8 words render_details.vis_results names.
+ */
+#define PVRSGX_UKFW_VIS_RESULTS		BIT(4)
 
 #define HOSTCTL_INIT_COMPLETE		BIT(0)
 #define HOSTCTL_POWMAN_POWEROFF_COMPLETE BIT(3)
@@ -73,5 +78,8 @@ u32 pvrsgx_fw_hostctl(struct pvrsgx_device *sdev, unsigned int word);
 void pvrsgx_fw_hostctl_set(struct pvrsgx_device *sdev, unsigned int word, u32 v);
 void pvrsgx_fw_dump(struct seq_buf *sb, struct pvrsgx_device *sdev, unsigned int b,
 		    const char *name);
+
+/* Word i of the probe_kpage page: an address in the hole below the kernel code heap. */
+#define PROBE_KPAGE_WORD(i)	(0x0e900000u + (i) * 0x100)
 
 #endif /* PVRSGX_FW_H */

@@ -211,6 +211,34 @@ def test_xfer_counter_32bit(code, man):
     print("  transfer completion: write-ops complete counts over 32 bits  OK")
 
 
+def test_vis_results(code, man):
+    """a render whose details carry a results block (word 0x1c0 / 4) gets the
+    eight ISP visibility counters ADDED to it at its completion, over all 32
+    bits (occlusion queries, docs/GL3.md H5); a render with none leaves memory
+    alone"""
+    counts = (0, 1, 0xffff, 0x10000, 0x3f0000, 7, 0x12345678, 0xfffffff0)
+    for block in (0x2d040000, 0):
+        u, mem, regs = machine(code)
+        mem.wr(HOSTCTL, 1)
+        rd, rtentry, ctx, rtdata = 0x32041a00, 0x32041cf0, 0x3000e000, 0x32041d60
+        mem.wr(CTLBLK + 4 * 0x32, rd)
+        mem.wr(CTLBLK + 4 * 0x34, rtentry)
+        mem.wr(CTLBLK + 4 * 0x30, ctx)
+        mem.wr(CTLBLK + 4 * 0x14, rtentry)
+        mem.wr(rtentry + 0x30, rtdata)
+        mem.wr(rd + 0x1c0, block)
+        for n, v in enumerate(counts):
+            regs.v[0x498 + 4 * n] = v
+            mem.wr(0x2d040000 + 4 * n, 0x10 * n + 0xfffff)   # what earlier (partial) renders left
+        regs.v[CR_EVENT_STATUS] = EV_3D_END
+        u.task(man["entries"]["event"] // 8)
+        for n, v in enumerate(counts):
+            got = mem.rd(0x2d040000 + 4 * n)
+            want = (0x10 * n + 0xfffff + (v if block else 0)) & 0xffffffff
+            assert got == want, f"block {block:#x}, counter {n}: {got:#x}, want {want:#x}"
+    print("  render completion: visibility counters added to the results block over 32 bits  OK")
+
+
 def main():
     code, man = load()
     print("microkernel offline tests:")
@@ -221,6 +249,7 @@ def main():
     test_xfer_done(code, man)
     test_render_counter_32bit(code, man)
     test_xfer_counter_32bit(code, man)
+    test_vis_results(code, man)
     print("all OK")
     print("(the registers a whole frame programs: ukernel/run_ours.py TRACE)")
 

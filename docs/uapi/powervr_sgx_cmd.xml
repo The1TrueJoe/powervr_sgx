@@ -33,8 +33,9 @@ from a command's head.extensions; id is its DRM_POWERVR_SGX_EXT_* number
            addr   below 2^va_bits, aligned to "align", inside "heap" (default:
                   any client heap); optional="true" lets 0 mean "none";
                   "extent": bytes from it that must be mapped at submit: a
-                  number, rt_depth, rt_stencil, or pds_rows (pds_row_bytes per
-                  row of extent_field)
+                  number, rt_depth, rt_stencil, pds_rows (pds_row_bytes per
+                  row of extent_field), or tile_range (extent_tile_bytes per
+                  tile of the command's first_tile_x..last_tile_y range)
   A <core name=""> child overrides any check attribute for that core, or
   "unknown" for a value not yet measured on it.
 
@@ -49,7 +50,7 @@ Rules (rev3-commands.md section 3):
 <powervr_sgx_cmd>
 
   <core name="sgx545" va_bits="32" pds_row_bytes="16" max_samples="4"/>
-  <core name="sgx530" va_bits="28" pds_row_bytes="unknown" max_samples="unknown"/>
+  <core name="sgx530" va_bits="28" pds_row_bytes="16" max_samples="1"/>
 
   <!-- The 3D part of a render job (drm_powervr_sgx_job.cmd). -->
   <command name="render" job_type="RENDER">
@@ -59,29 +60,19 @@ Rules (rev3-commands.md section 3):
            doc="Stencil buffer the ZLS loads and stores, or 0"/>
     <field name="pixel_event_pds_addr" type="u64" check="addr" heap="pds_pixel" align="16"
            extent="pds_rows" extent_field="pixel_event_pds_rows"
-           doc="PDS program run at the end of each tile (the pixel event)">
-      <core name="sgx530" align="unknown"/>
-    </field>
+           doc="PDS program run at the end of each tile (the pixel event)"/>
     <field name="bg_pds_secondary_addr" type="u64" check="addr" heap="pds_pixel" align="16"
-           doc="Background object: secondary PDS program">
-      <core name="sgx530" align="unknown"/>
-    </field>
+           extent="pds_rows" extent_field="bg_pds_secondary_rows"
+           doc="Background object: secondary PDS program"/>
     <field name="bg_pds_primary_addr" type="u64" check="addr" heap="pds_pixel" align="16"
-           doc="Background object: primary PDS program">
-      <core name="sgx530" align="unknown"/>
-    </field>
+           extent="pds_rows" extent_field="bg_pds_primary_rows"
+           doc="Background object: primary PDS program"/>
     <field name="pixel_event_pds_rows" type="u32" check="range" min="1" max="63"
-           doc="Data rows of the pixel event program">
-      <core name="sgx530" max="unknown"/>
-    </field>
+           doc="Data rows of the pixel event program"/>
     <field name="bg_pds_secondary_rows" type="u32" check="range" min="1" max="63"
-           doc="Data rows of the background secondary program">
-      <core name="sgx530" max="unknown"/>
-    </field>
+           doc="Data rows of the background secondary program"/>
     <field name="bg_pds_primary_rows" type="u32" check="range" min="1" max="63"
-           doc="Data rows of the background primary program">
-      <core name="sgx530" max="unknown"/>
-    </field>
+           doc="Data rows of the background primary program"/>
     <field name="bg_depth_f32" type="f32" check="none"
            doc="Depth the background object clears to"/>
     <field name="depth_bias_units" type="s32" check="none"
@@ -93,26 +84,18 @@ Rules (rev3-commands.md section 3):
   <!-- One TA kick of a render job (an element of drm_powervr_sgx_job.ta_kicks). -->
   <command name="ta_kick">
     <field name="vdm_base" type="u64" check="addr" align="4" extent="4"
-           doc="Start of the kick's VDM control stream">
-      <core name="sgx530" align="unknown"/>
-    </field>
+           doc="Start of the kick's VDM control stream"/>
   </command>
 
   <!-- A transfer job (drm_powervr_sgx_job.cmd). -->
   <command name="transfer" job_type="TRANSFER">
     <field name="bg_block_addr" type="u64" check="addr" align="16" extent="0x200"
-           doc="Background block: the blit's PDS program triple">
-      <core name="sgx530" align="unknown" extent="unknown"/>
-    </field>
+           doc="Background block: the blit's PDS program triple"/>
     <field name="pixel_event_pds_addr" type="u64" check="addr" heap="pds_pixel" align="16"
            extent="pds_rows" extent_field="pixel_event_pds_rows"
-           doc="PDS program run at the end of each tile">
-      <core name="sgx530" align="unknown"/>
-    </field>
+           doc="PDS program run at the end of each tile"/>
     <field name="pixel_event_pds_rows" type="u32" check="range" min="1" max="63"
-           doc="Data rows of the pixel event program">
-      <core name="sgx530" max="unknown"/>
-    </field>
+           doc="Data rows of the pixel event program"/>
     <field name="first_tile_x" type="u32" check="range" min="0" max_limit="tiles_x"
            doc="First tile column to blit"/>
     <field name="first_tile_y" type="u32" check="range" min="0" max_limit="tiles_y"
@@ -126,7 +109,7 @@ Rules (rev3-commands.md section 3):
   </command>
 
   <!-- SGX545 register images: absent reads as all zero, rev 1's "off". -->
-  <extension name="SGX545_RENDER" id="1" command="render" cores="sgx545">
+  <extension name="SGX545_RENDER" id="1" command="render" cores="sgx545 sgx530">
     <!-- Bits 3-11 are the tile count, which the kernel fills. -->
     <field name="zls_control" type="u32" check="mask" mask="0x001ff007"
            doc="ZLS control register image; bits 3-11 are the kernel's"/>
@@ -134,10 +117,30 @@ Rules (rev3-commands.md section 3):
            doc="3D flags; bit 8 uses the stencil buffer"/>
   </extension>
 
-  <extension name="SGX545_TA_KICK" id="2" command="ta_kick" cores="sgx545">
+  <extension name="SGX545_TA_KICK" id="2" command="ta_kick" cores="sgx545 sgx530">
     <!-- Bits 19, 22, 23 and 25. -->
     <field name="ta_flags2" type="u32" check="mask" mask="0x02c80000"
            doc="TA flags register image"/>
+  </extension>
+
+  <!-- SGX530 host tiling: the CPU writes the region headers, streams and objects (no TA). -->
+  <extension name="SGX530_TRANSFER" id="3" command="transfer" cores="sgx530">
+    <field name="flags" type="u32" check="mask" mask="0x00000001"
+           doc="Bit 0: render region_headers_addr's tiles (render type 0)"/>
+    <field name="region_headers_addr" type="u64" check="addr" align="16" extent="tile_range"
+           extent_tile_bytes="12" optional="true"
+           doc="Region headers, 12 bytes per tile of the tile range; nonzero exactly when bit 0 is set"/>
+  </extension>
+
+  <!-- Occlusion queries: the ISP's eight visibility counters, summed over the
+       render (its partial renders too), written into a buffer object at the
+       render's completion. Only with a microkernel that collects them
+       (PVRSGX_UKFW_VIS_RESULTS); the kernel then lists the extension. -->
+  <extension name="VIS_RESULTS" id="4" command="render" cores="sgx545">
+    <field name="results_handle" type="u32" check="none"
+           doc="GEM handle of the buffer the eight 32-bit counters go to, or 0 for none"/>
+    <field name="results_offset" type="u32" check="mask" mask="0xffffffe0"
+           doc="Byte offset of the 32 bytes in it, a multiple of 32"/>
   </extension>
 
 </powervr_sgx_cmd>

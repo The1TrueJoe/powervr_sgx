@@ -1,0 +1,24 @@
+---
+// SPDX-License-Identifier: MIT
+import Base from '../layouts/Base.astro';
+import PageHead from '../components/PageHead.astro';
+import { withBase } from '../lib/repo';
+---
+
+<Base title="Not found">
+	<PageHead title="Nothing mapped at this address">
+		<p>That page doesn’t exist, or it moved when the docs were reorganized.</p>
+	</PageHead>
+	<div class="wrap actions">
+		<a class="button primary" href={withBase('/')}>Overview</a>
+		<a class="button" href={withBase('/docs/')}>Docs</a>
+	</div>
+</Base>
+
+<style>
+	.actions {
+		display: flex;
+		gap: 12px;
+		margin-top: 28px;
+	}
+</style>
