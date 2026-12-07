@@ -308,7 +308,9 @@ struct sgx_pipe_shader {
    /* the format of the buffer texture bound to each unit, which texelFetch
     * unpacks (lower_tbo); PIPE_FORMAT_NONE: none, which reads 0 */
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
-   struct sgx_pipe_shader *variants_srgb[8];
+   /* (room for a variant each of 8 colour buffers and a few more, so a draw
+    * into all 8 doesn't compile them again every time) */
+   struct sgx_pipe_shader *variants_srgb[16];
    unsigned next_variant_srgb;
 };
 
