@@ -2462,12 +2462,12 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
        off_units = rs->offset_units;
        off_factor = rs->offset_scale;
     }
-    /* Polygon offset is the ISP's job, as in the Windows DDK: ISPB b23 plus
-     * render details +0x14/+0x18.  REA F29 (igdogl32 0x10010930 -> 0x10007e10)
-     * and the DDK capture in docs/STATE.md:1665 show no fragment program; that
-     * keeps early-Z.  Measured on the tablet with this path forced: 1.83 vs
-     * 24.00 ms/frame for 64 overlapping quads, and GLES2 49/49, GLES3 merge
-     * 28/30 with 0 Pass->Fail, i.e. the same results as the shader path. */
+    /* Polygon offset is the ISP's job: ISPB b23 plus render details
+     * +0x14/+0x18.  The capture in docs/STATE.md:1665 shows no fragment
+     * program for it; that keeps early-Z.  Measured on the tablet with this
+     * path forced: 1.83 vs 24.00 ms/frame for 64 overlapping quads, and GLES2
+     * 49/49, GLES3 merge 28/30 with 0 Pass->Fail, i.e. the same results as the
+     * shader path. */
     bool poly_clamp = false;
    /* the fragment shader as these textures need it (sRGB decoded) */
    struct sgx_pipe_shader *fs = sgx_fs_for(ctx, ctx->fs, false, poly_clamp);
