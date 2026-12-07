@@ -541,13 +541,23 @@ int sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
  * the target's top left, z 0 to 1), with a colour per vertex (blended across
  * it), over what the frame drew before it */
 int sgxws_ht_tri(struct sgxws_ctx *c, const float xyz[3][3], const float rgba[3][4]);
-/* a texture a host-tiled triangle samples (level 0, clamped): its address,
- * size, the T1 format (sgx_tex_format), twiddled or linear rows, the filter */
+int sgxws_ht_clear_tris(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour,
+                        bool write_depth, int stencil);
+/* a texture a host-tiled triangle samples (level 0): its address, size, the
+ * T1 format (sgx_tex_format), twiddled or linear rows or a cube map's six
+ * twiddled faces, the magnification and minification filters, and the wrap
+ * of S and T (T0's: 0 repeat, 1 mirrored, 2 clamped) */
 struct sgxws_ht_tex {
    uint32_t va, w, h;
    uint8_t t1_format;
-   bool twiddled, linear;
+   bool twiddled, linear, min_linear, cube;
+   /* a twiddled chain sampled with mipmaps (its levels after T2), the
+    * levels blended */
+   bool mips, mip_linear;
+   uint8_t wrap_s, wrap_t;
 };
+/* its three texture words (T0, T1, T2): a DOUTT's, or an smp's in SA */
+void sgxws_ht_tex_words(const struct sgxws_ht_tex *x, uint32_t t[3]);
 /* the same, its pixels the texture sampled at (u, v) per vertex, times the
  * colour per vertex (blended) when rgba isn't NULL */
 int sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyz[3][3], const float uv[3][2],
@@ -557,20 +567,35 @@ int sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyz[3][3], const float uv[
  * primary attributes), the 2D coordinate sets a vertex carries, and the
  * PDS's iterations (DOUTI words, in pa order) */
 #define SGXWS_HT_MAX_SETS 10
+#define SGXWS_HT_MAX_SAMPLES 4
 struct sgxws_ht_prog {
    uint32_t code;
    uint8_t psize, n_sets, n_iters;
-   uint32_t douti[SGXWS_HT_MAX_SETS];
+   /* the secondary attributes' first register: SGXWS_HT_SA_BASE, or
+    * SGXWS_BLEND_CONST_SA for a constant-color blend (the color, then the
+    * program's constants from SGXWS_HT_SA_BASE) */
+   uint8_t sa_base;
+   uint32_t douti[SGXWS_HT_MAX_SETS + SGXWS_HT_MAX_SAMPLES];
+   /* a sampling DOUTI's texture: k + 1 for tex[k], else 0 */
+   uint8_t douti_tex[SGXWS_HT_MAX_SETS + SGXWS_HT_MAX_SAMPLES];
+   uint8_t n_tex;
+   struct sgxws_ht_tex tex[SGXWS_HT_MAX_SAMPLES];
 };
 /* the compiler's code, then its colour out (sgxws_fs_epilogue): its address */
 uint32_t sgxws_ht_upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned n,
                             unsigned colour_pa, const struct sgxws_blend *blend);
-/* the ISP words the triangles from here take (STATE.md "ISPA", "ISPB"): the
- * depth compare and write, the pass type, the colour mask */
-void sgxws_ht_state(struct sgxws_ctx *c, uint32_t ispa, uint32_t ispb);
+/* the ISP words the triangles from here take (STATE.md "ISPA", "ISPB",
+ * "ISPC"): the depth compare and write, the pass type, the color mask, and
+ * the stencil (c, when a's b8 is set).  face[0] for the triangles wound
+ * counterclockwise in the target's memory, row 0 at the bottom (as the
+ * SGX545's first group, STATE.md "ISPA"), face[1] for the others */
+struct sgxws_ht_isp {
+   uint32_t a, b, c;
+};
+void sgxws_ht_state(struct sgxws_ctx *c, const struct sgxws_ht_isp face[2]);
 /* a host-tiled triangle running a compiled program: sets[v] is vertex v's
  * 2 * p->n_sets floats; sa, n_sa words for its secondary attributes from
- * SGXWS_HT_SA_BASE (the program's constants) */
+ * p->sa_base (the program's constants from SGXWS_HT_SA_BASE) */
 #define SGXWS_HT_SA_BASE 9
 int sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyz[3][3],
                       const float *const sets[3], const struct sgxws_ht_prog *p,

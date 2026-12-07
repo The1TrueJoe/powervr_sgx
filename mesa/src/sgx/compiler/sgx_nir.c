@@ -39,6 +39,10 @@ static const nir_shader_compiler_options options = {
    .lower_fround_even = true,
    .lower_fdph = true,
    .lower_bitops = true,
+   /* SGX545: ima32's high word goes through internal I1, read by the next
+    * mov; I1 does not survive a deschedule and the hand-off is unreliable.
+    * Do the 16x16 partial products in NIR instead. */
+   .lower_mul_high = true,
    .lower_extract_byte = true,
    .lower_extract_word = true,
    .lower_insert_byte = true,
@@ -2758,6 +2762,10 @@ sgx_lower(struct sgx_ctx *c)
       if (idiv)
          optimize(s);
    }
+
+   /* nir_lower_idiv emits umul_high; lower it here, after idiv, so the
+    * backend never sees the ima32 [hi=i1] + mov hand-off. */
+   NIR_PASS(_, s, nir_lower_alu);
 
    optimize_late(s);
 
