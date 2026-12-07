@@ -480,9 +480,13 @@ clear_one(struct pipe_context *pctx, unsigned buffers,
       }
       unsigned n0 = sgxws_frame_objects(ctx->hw);
 
+      /* (GL's stencil clear value is masked to the buffer's bits: gallium
+       * hands it sign-extended from glClearStencil's GLint, and a negative
+       * one is sgxws_clear's "leave the stencil" -1: dEQP's
+       * depth_stencil_clear.depth_stencil clears 0xffff..c0, reads 0) */
       sgxws_clear(ctx->hw, (buffers & PIPE_CLEAR_COLOR0) ? rgba : black,
                   (float)depth, have_depth && (buffers & PIPE_CLEAR_DEPTH),
-                  wmask, clear_stencil ? (int)stencil : -1);
+                  wmask, clear_stencil ? (int)(stencil & 0xff) : -1);
       ctx->frame_clears += sgxws_frame_objects(ctx->hw) - n0;
    }
    simple_mtx_unlock(&screen->lock);
@@ -638,6 +642,65 @@ build_clip(const struct sgx_context *ctx, struct sgxws_rect *clip)
       clip->y1 = MIN2(clip->y1, ctx->scissor.maxy);
    }
    return clip->x0 < clip->x1 && clip->y0 < clip->y1;
+}
+
+/* The colour epilogue of a draw into the bound colour buffer: its blend,
+ * then its colour mask (sgxws_blend).  False when it needs neither. */
+bool
+sgx_draw_colour_epilogue(const struct sgx_context *ctx, struct sgxws_blend *epi)
+{
+   bool has_alpha = util_format_has_alpha(sgx_cbuf(ctx)->format);
+   unsigned mask = colour_mask(ctx) & target_mask(ctx);
+   unsigned br = sgx_blend_rt(ctx->blend, ctx->rt_index);
+
+   enum pipe_format cf = sgx_cbuf(ctx)->format;
+   /* (a float planar target too: a word a plane, F32, not blended) */
+   bool int_rt = util_format_is_pure_integer(cf) || sgx_tex_raw32(cf);
+
+   /* an integer target isn't blended (GL); its packed word is masked by
+    * byte, an R32 word being all of R.  An sRGB one is blended by the
+    * program, in linear (lower_srgb_output) */
+   if (ctx->blend && ctx->blend->enable[br] && !int_rt &&
+       !util_format_is_srgb(cf))
+      *epi = ctx->blend->hw[br][has_alpha];
+   if (int_rt && sgx_tex_raw32(cf))
+      mask = word_mask(ctx, mask);
+   else if (int_rt && !has_alpha)
+      mask &= ~PIPE_MASK_A; /* the 1 it was created and cleared with */
+   if (!has_alpha && !int_rt)
+      mask |= PIPE_MASK_A;
+   /* A window's X byte takes whatever alpha came out.  A texture's is read
+    * as alpha where it's sampled, so it keeps the 1 it was created and
+    * cleared with: the blend's alpha is the tile's (tile * 1 + colour * 0) */
+   if (!has_alpha && !int_rt &&
+       sgx_resource(sgx_cbuf(ctx)->texture)->texture) {
+      if (!epi->blend) {
+         epi->blend = 1;
+         epi->c1 = SGXWS_BS_ZERO | SGXWS_BS_INV;
+         epi->c2 = SGXWS_BS_ZERO;
+         epi->cop = SGXWS_BOP_ADD;
+      }
+      epi->aop = SGXWS_BOP_ADD;
+      epi->atrade = 0;
+      if (epi->constant) {
+         epi->fsa = SGXWS_BF_ZERO;
+         epi->fda = SGXWS_BF_ONE;
+      } else {
+         /* with swap the tile is the first source */
+         epi->a1 = epi->swap ? SGXWS_BS_ZERO | SGXWS_BS_INV : SGXWS_BS_ZERO;
+         epi->a2 = epi->swap ? SGXWS_BS_ZERO : SGXWS_BS_ZERO | SGXWS_BS_INV;
+      }
+   }
+   /* bytes of the packed BGRA8 colour */
+   epi->wmask = (mask & PIPE_MASK_B ? 1 : 0) | (mask & PIPE_MASK_G ? 2 : 0) |
+               (mask & PIPE_MASK_R ? 4 : 0) | (mask & PIPE_MASK_A ? 8 : 0);
+   return epi->blend || epi->wmask != 0xf;
+}
+
+void
+sgx_draw_build_state(struct sgx_context *ctx, struct sgxws_state *st)
+{
+   build_state(ctx, st);
 }
 
 static const float *
@@ -1284,6 +1347,21 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          }
          raw = true;
       }
+      if (k->k >= SGX_K_NPOT &&
+          k->k < SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS) {
+         /* the levels of a view whose program picks them (sgx_program.c
+          * npot_levels) */
+         unsigned u = (k->k - SGX_K_NPOT) / SGX_K_NPOT_N,
+                  w = (k->k - SGX_K_NPOT) % SGX_K_NPOT_N;
+         const struct pipe_sampler_view *view = stage_views(ctx, stage)[u];
+         const struct pipe_sampler_state *ss =
+            stage == MESA_SHADER_VERTEX ? ctx->vs_samplers[u] : ctx->samplers[u];
+
+         word = view && ss && sgx_tex_level_select(view, ss)
+                   ? sgx_tex_level_word(view, ss, w)
+                   : 0;
+         raw = true;
+      }
       if (k->k >= SGX_K_LEVELS && k->k < SGX_K_LEVELS + SGX_K_SIZE_UNITS) {
          /* a view's level count (sgx_program.c lower_txs): a texture of F32
           * words is sampled at its base level alone (sgx_tex_words) */
@@ -1406,6 +1484,13 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
               k->slot != 0xffff ? (int)(base + k->slot) : -1, k->mem, k->fmt,
               k->shift, v);
    }
+}
+
+void
+sgx_draw_fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
+                     const struct sgx_pipe_shader *so, uint32_t *block, unsigned base)
+{
+   fill_consts(ctx, stage, so, block, base, NULL);
 }
 
 static_assert(ARRAY_SIZE(((struct sgxws_const_mem *)0)->base) ==
@@ -2386,56 +2471,8 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
        ctx->rasterizer->base.cull_face == PIPE_FACE_FRONT_AND_BACK &&
        u_reduced_prim(info->mode) == MESA_PRIM_TRIANGLES)
       return;
-   if (sgx_cbuf(ctx)->texture) {
-      /* the colour epilogue: blend, then the colour mask (sgxws_blend) */
-      bool has_alpha = util_format_has_alpha(sgx_cbuf(ctx)->format);
-      unsigned mask = colour_mask(ctx) & target_mask(ctx);
-      unsigned br = sgx_blend_rt(ctx->blend, ctx->rt_index);
-
-      enum pipe_format cf = sgx_cbuf(ctx)->format;
-      /* (a float planar target too: a word a plane, F32, not blended) */
-      bool int_rt = util_format_is_pure_integer(cf) || sgx_tex_raw32(cf);
-
-      /* an integer target isn't blended (GL); its packed word is masked by
-       * byte, an R32 word being all of R.  An sRGB one is blended by the
-       * program, in linear (lower_srgb_output) */
-      if (ctx->blend && ctx->blend->enable[br] && !int_rt &&
-          !util_format_is_srgb(cf))
-         epi = ctx->blend->hw[br][has_alpha];
-      if (int_rt && sgx_tex_raw32(cf))
-         mask = word_mask(ctx, mask);
-      else if (int_rt && !has_alpha)
-         mask &= ~PIPE_MASK_A; /* the 1 it was created and cleared with */
-      if (!has_alpha && !int_rt)
-         mask |= PIPE_MASK_A;
-      /* A window's X byte takes whatever alpha came out.  A texture's is read
-       * as alpha where it's sampled, so it keeps the 1 it was created and
-       * cleared with: the blend's alpha is the tile's (tile * 1 + colour * 0) */
-      if (!has_alpha && !int_rt &&
-          sgx_resource(sgx_cbuf(ctx)->texture)->texture) {
-         if (!epi.blend) {
-            epi.blend = 1;
-            epi.c1 = SGXWS_BS_ZERO | SGXWS_BS_INV;
-            epi.c2 = SGXWS_BS_ZERO;
-            epi.cop = SGXWS_BOP_ADD;
-         }
-         epi.aop = SGXWS_BOP_ADD;
-         epi.atrade = 0;
-         if (epi.constant) {
-            epi.fsa = SGXWS_BF_ZERO;
-            epi.fda = SGXWS_BF_ONE;
-         } else {
-            /* with swap the tile is the first source */
-            epi.a1 = epi.swap ? SGXWS_BS_ZERO | SGXWS_BS_INV : SGXWS_BS_ZERO;
-            epi.a2 = epi.swap ? SGXWS_BS_ZERO : SGXWS_BS_ZERO | SGXWS_BS_INV;
-         }
-      }
-      /* bytes of the packed BGRA8 colour */
-      epi.wmask = (mask & PIPE_MASK_B ? 1 : 0) | (mask & PIPE_MASK_G ? 2 : 0) |
-                  (mask & PIPE_MASK_R ? 4 : 0) | (mask & PIPE_MASK_A ? 8 : 0);
-      if (epi.blend || epi.wmask != 0xf)
-         blend = &epi;
-   }
+   if (sgx_cbuf(ctx)->texture && sgx_draw_colour_epilogue(ctx, &epi))
+      blend = &epi;
    /* an occlusion query counting: the program stores to its slot from every
     * pixel it shades (sgx_state.c) */
    query_va = fs->kind == SGX_SHADER_COMPILED ? sgx_query_va(ctx) : 0;
@@ -2729,6 +2766,10 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       st.depth_func = 0;
       st.stencil = false;
    }
+   /* an occlusion query's draw (sgx_state.c); the ISP doesn't count the
+    * punch-through objects of a program that discards */
+   st.vis = sgx_vis_draw(ctx, st.pass_type == 2 || st.pass_type == 4 ||
+                                 st.pass_type == 5);
    d.state = &st;
    d.prim = prim;
 
@@ -2827,6 +2868,37 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
                                                                       : 3);
             xfb_captured = true;
          }
+         continue;
+      }
+      /* A points draw through a 16-bit index list: the VDM's index list
+       * loses the vertex of some of its entries (dEQP's
+       * draw_elements.points.*: 5 of 25 points never rasterized, and which
+       * ones depends on the index sequence, not on the vertices: the same
+       * indices put in ascending order lose none, and the identity list
+       * glDrawArrays draws with never loses one).  The vertices are gathered
+       * in list order instead, the draw the identity list makes. */
+      if (points && info->index_size && !list &&
+          out_count <= SGXWS_MAX_INDICES) {
+         if (!(v = staging(ctx, (size_t)out_count * vertex_dwords)))
+            continue;
+         for (unsigned i = 0; i < out_count; i++) {
+            unsigned index =
+               get_index(info, indices, start + i) + draws[n].index_bias;
+            uint32_t *dst = v + (size_t)i * vertex_dwords;
+
+            for (unsigned e = 0; e < n_fetch; e++) {
+               fetch_vertex(&f[e], index, dst);
+               dst += f[e].dwords;
+            }
+         }
+         d.verts = v;
+         d.count = out_count;
+         d.indices = NULL;
+         d.n_indices = 0;
+         SGX_DBG(DRAW, "draw %s x%u gathered in list order\n",
+                 u_prim_name(info->mode), out_count);
+         if (sgxws_draw(ctx->hw, &d))
+            fprintf(stderr, "sgx: draw of %u vertices dropped\n", out_count);
          continue;
       }
       /* the vertex cache first: a display list drawn every frame is one DMA

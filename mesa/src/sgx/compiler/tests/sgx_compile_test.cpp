@@ -75,6 +75,7 @@ class sgx_compile_test : public ::testing::Test {
       opts.native_integers = native;
       opts.ubo_base_k = ubo_base_k;
       opts.rt_packed = rt_packed;
+      opts.sgx530 = sgx530;
       sgx_assign_varyings(b.shader, b.shader->info.stage == MESA_SHADER_VERTEX,
                           &vary);
       for (unsigned i = 0; drop_split && i < vary.n; i++) {
@@ -127,6 +128,20 @@ class sgx_compile_test : public ::testing::Test {
    bool native = false;
    unsigned ubo_base_k = 0;
    uint8_t rt_packed = 0;
+   bool sgx530 = false;
+
+   /* every float 3-source, dot and min/max word (hw 0, 2, 3, 4) has h21
+    * set: the SGX530's count form */
+   bool all_h21()
+   {
+      for (unsigned i = 0; i < out.n_code; i++) {
+         uint32_t hi = (uint32_t)(out.code[i] >> 32);
+         unsigned op = hi >> 27;
+         if ((op == 0 || op == 2 || op == 3 || op == 4) && !(hi & (1u << 21)))
+            return false;
+      }
+      return true;
+   }
 
    /* a vertex shader with ivec4 attributes a, b (pa0-3, pa4-7) storing
     * fn(a, b) to a flat ivec4 varying */
@@ -2847,6 +2862,56 @@ TEST_F(sgx_compile_test, r32_plane_reads_keep_coordinates)
    b.shader = NULL;
 }
 
+/* a cube map of r32 planes (an RGBA32F / RGBA16F cube): a textureCube of
+ * a varying is one dependent 3D read per plane, the direction as it is (the
+ * sampler picks the face) */
+TEST_F(sgx_compile_test, r32_cube_one_3d_read_per_plane)
+{
+   native = true;
+   tex_r32x4 = 1;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec_type(3), "v", VARYING_SLOT_VAR0);
+   nir_variable *cs = var(
+      nir_var_uniform,
+      glsl_sampler_type(GLSL_SAMPLER_DIM_CUBE, false, false, GLSL_TYPE_FLOAT),
+      "c", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_DATA0);
+   nir_deref_instr *cd = nir_build_deref_var(&b, cs);
+   struct nir_tex_builder tb = {};
+   tb.coord = nir_load_var(&b, in);
+   tb.texture_deref = cd;
+   tb.sampler_deref = cd;
+   tb.dim = GLSL_SAMPLER_DIM_CUBE;
+   tb.dest_type = nir_type_float32;
+   nir_store_var(&b, col, nir_build_tex_struct(&b, nir_texop_tex, tb), 0xf);
+   struct sgx_compile_options o = {};
+   o.tex_r32x4 = tex_r32x4;
+   EXPECT_TRUE(sgx_lower_tex(b.shader, &o));
+   nir_foreach_function_impl(impl, b.shader) {
+      nir_foreach_block(blk, impl) {
+         nir_foreach_instr(instr, blk) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            nir_tex_instr *t = nir_instr_as_tex(instr);
+            EXPECT_EQ(t->sampler_dim, GLSL_SAMPLER_DIM_CUBE);
+            EXPECT_EQ(t->coord_components, 3u);
+         }
+      }
+   }
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   ASSERT_EQ(out.n_samples, 4u);
+   unsigned planes = 0;
+   for (unsigned k = 0; k < out.n_samples; k++) {
+      EXPECT_TRUE(out.samples[k].dependent);
+      EXPECT_EQ(out.samples[k].dim, 3u);
+      planes |= 1u << out.samples[k].plane;
+   }
+   EXPECT_EQ(planes, 0xfu);
+}
+
 /* noperspective: the vertex shader writes v * gl_Position.w and w itself
  * (SGX_NOPERSPECTIVE_W), the fragment shader divides by w */
 TEST_F(sgx_compile_test, noperspective_through_w)
@@ -2891,3 +2956,77 @@ TEST_F(sgx_compile_test, noperspective_through_w)
 }
 
 } /* namespace */
+
+/* The SGX530 option: a varying times itself plus a uniform-free constant,
+ * fmin/fmax, sqrt and saturate (ISA.md "SGX530") */
+TEST_F(sgx_compile_test, sgx530_float_rules)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec4_type(), "v", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_def *v = nir_load_var(&b, in);
+   nir_def *x = nir_ffma(&b, v, v, nir_fsqrt(&b, v));
+   x = nir_fmin(&b, x, nir_fmax(&b, v, nir_imm_float(&b, 0.25)));
+   nir_store_var(&b, col, nir_fsat(&b, x), 0xf);
+
+   sgx530 = true;
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(all_h21()) << disasm();
+   EXPECT_FALSE(has("fsqrt")) << disasm();
+   EXPECT_TRUE(has("frsq")) << disasm();
+   EXPECT_TRUE(has("frcp")) << disasm();
+}
+
+/* the same program for the SGX545 keeps its own forms */
+TEST_F(sgx_compile_test, sgx545_float_rules_unchanged)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec4_type(), "v", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_def *v = nir_load_var(&b, in);
+   nir_store_var(&b, col, nir_fsat(&b, nir_fsqrt(&b, v)), 0xf);
+
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("fsqrt")) << disasm();
+}
+
+/* v * v.x + v: a repeat over v that doesn't step v.x. The SGX530 steps every
+ * operand of a repeat, so its program has an instruction a lane there; the
+ * SGX545 keeps one repeat */
+TEST_F(sgx_compile_test, sgx530_partial_repeat_split)
+{
+   unsigned n[2];
+
+   for (int k = 0; k < 2; k++) {
+      start(MESA_SHADER_FRAGMENT);
+      nir_variable *in =
+         var(nir_var_shader_in, glsl_vec4_type(), "v", VARYING_SLOT_VAR0);
+      nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
+                              "gl_FragColor", FRAG_RESULT_COLOR);
+      nir_def *v = nir_load_var(&b, in);
+      nir_store_var(&b, col, nir_ffma(&b, v, nir_channel(&b, v, 0), v), 0xf);
+
+      sgx530 = k == 1;
+      ASSERT_TRUE(compile()) << out.log;
+      expect_decodes();
+      std::string d = disasm();
+      n[k] = 0;
+      for (size_t at = d.find("fmad"); at != std::string::npos; at = d.find("fmad", at + 1))
+         n[k]++;
+      if (sgx530) {
+         EXPECT_TRUE(all_h21()) << d;
+      }
+      sgx_shader_free(&out);
+      compiled = false;
+      ralloc_free(b.shader);
+      b.shader = NULL;
+   }
+   EXPECT_GE(n[1], 4u);
+   EXPECT_LT(n[0], n[1]);
+}

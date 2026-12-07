@@ -164,7 +164,7 @@ Formats wider than 32 bits, and more than one draw buffer, need either:
 |---|---|---|---|---|
 | GLSL 1.30 | integer ALU, bitwise, int↔float conversion exist | gl3-compiler's work | ISA.md "What a backend would use beyond GLSL ES 1.0" (encoder; hardware for the bitwise ops, hwt_p7) | medium (compiler) |
 | 8 draw buffers (MRT), `EXT_draw_buffers2` | unknown how; **listed** (ICD: 8) | H1; fallback a 3D pass per target. Mesa accepts 4. `EXT_draw_buffers2` (per-target blend and mask) is free once MRT works: blend and mask are shader code per output | see "The pixel path" | medium |
-| float textures, RGBA32F / RGBA16F / R32F … (`ARB_texture_float`) | one F32 one-channel sampler format, 0x12, unfiltered | done (`SGX_DEBUG=glsl130`): RG32F / RGBA32F are F32 planes as RGBA32UI; R16F / RG16F / RGBA16F, R11G11B10F, RGB9E5 and RGB10_A2 converted to F32 planes on upload (`sgx_tex_f32_conv`), back on readback; LINEAR at one level by four taps in the shader (`lower_srgb_filter`, `OES_texture_half_float_linear`). A 2D one of power-of-two levels is a twiddled chain of planes sampled through 0x0c, NEAREST, so its levels are sampled (`sgx_tex_word_chain`, "Status"); others are strided F32, one level: a mipmapped NPOT or cube one samples its base level | `mesa/tests/sgx_es3fmt.c` on Clover Trail; TEX.md §15 (0x12 unfiltered) | done (glsl130), mips open |
+| float textures, RGBA32F / RGBA16F / R32F … (`ARB_texture_float`) | one F32 one-channel sampler format, 0x12, unfiltered | done (`SGX_DEBUG=glsl130`): RG32F / RGBA32F are F32 planes as RGBA32UI; R16F / RG16F / RGBA16F, R11G11B10F, RGB9E5 and RGB10_A2 converted to F32 planes on upload (`sgx_tex_f32_conv`), back on readback; LINEAR at one level by four taps in the shader (`lower_srgb_filter`, `OES_texture_half_float_linear`). A 2D one of power-of-two levels is a twiddled chain of planes sampled through 0x0c, NEAREST, so its levels are sampled (`sgx_tex_word_chain`, "Status"), and a cube one is six faces of such chains a plane (#187, TEX.md §8); others are strided F32, one level: a mipmapped NPOT one samples its base level | `mesa/tests/sgx_es3fmt.c` on Clover Trail; TEX.md §15 (0x12 unfiltered) | done (glsl130), mips open |
 | float render targets (`ARB_color_buffer_float`) | unknown PBE codes | 32-bit formats by shader packing (above); wider ones need H1. Clamping control is shader work | STATE.md §4 PBE words (o0 raw); listed | medium (≤ 32 bit: high) |
 | half-float vertex attributes (`ARB_half_float_vertex`) | — | the driver gathers vertices on the CPU (`sgx_draw.c`) and converts | hardware, open driver (the gather) | high |
 | integer textures (`EXT_texture_integer`) | no integer sampler format known | 8-bit: sample the unorm format (0x0d, 0x1a, 0x1b) NEAREST and scale by 255 in the shader; 32-bit one-channel: 0x12 if it returns the stored bits unchanged (**H2**); wider, or as a general path: `texelFetch` through `ld` from the texel's address. Integer textures are never filtered, so NEAREST is all GL asks | TEX.md §1 (formats), §15 (0x12); ISA.md `ld` (capture); the ICD doesn't list the extension | medium |
@@ -600,8 +600,20 @@ Runs 4 and 5 (the second CE5300 board, 2026-11-12; `docs/log/entries/2026-11-12-
     RGB32 (stored RGBA32) and RGBA32, signed and unsigned; none pass →
     fail. A single level of each already passed `texture.format.sized.2d`.
     Still failing there: 16-bit integer formats (no driver format: st has
-    no fallback for R16UI), cubes of the 32-bit ones (not offered), NPOT
-    mipmaps;
+    no fallback for R16UI), NPOT mipmaps; cubes of the 32-bit ones since
+    #187, below;
+  - **cube maps** (2026-12-04, #187): R32, RG32 and RGBA32 cubes, integer
+    and float, the half floats among them, are six faces of word chains a
+    plane, sampled through 0x0c with the face and level the sampler's
+    (TEX.md §8); the compiler's plane reads take a cube's direction as it is
+    (`tex_r32x2` / `x4`), and LINEAR on a float cube is four taps in the
+    shader (`lower_srgb_filter`). With the ES 3.0 switch (#64) and transform
+    feedback merged in for the run: dEQP-GLES2 `texture.*` (807 cases) 21
+    fail → pass, the half-float cubes of #187 and none other, none pass →
+    fail; dEQP-GLES3, the 1,137 cube cases of `texture.*` and
+    `texture_functions`, 417 → 535 pass (`format.sized.cube`,
+    `filtering.cube.formats`, `units.*.only_cube`, cube `texture_functions`
+    of float samplers, `specification` of the float cubes), none pass → fail;
   - rendered: RGBA8UI, RG8UI, R8UI (the word's B, G, R, A bytes, PBE format
     1), R32UI (format 0), RG32UI and RGBA32UI a pass a channel into their
     planes (a later pass tests depth EQUAL, writes no depth or stencil, stencil
@@ -737,8 +749,8 @@ section 14; a CE5300 board, 2026-11-20):
   min(w, h, d, 16) in Morton order, the cubes in raster order; levels one
   after another. LINEAR filters across r.
 - An NPOT volume's levels overlap in the sampler's addressing, so the
-  driver stores them apart and samples its view's base level only (as
-  NPOT 2D textures on cores whose NPOT mipmaps hang).
+  driver stores them apart; since 2026-12-04 the program picks the level
+  ("NPOT mipmaps" below), where it sampled the view's base level only.
 - Sampled only: rendering into a volume's layer isn't done (its draws are
   skipped). Not the 32-bit word formats (depth, R32, the planar float and
   integer ones).
@@ -765,7 +777,8 @@ section 14; a CE5300 board, 2026-11-20):
   and fails: NPOT mipmaps); 7 more time out at 60 s. What still fails:
   - NPOT volumes with mipmaps (`specification.basic_teximage3d` and
     `texstorage3d` are 63x29x11-like, `filtering.3d.combinations` 63x57x67,
-    `mipmap.3d.basic.*_npot`): the base level only, as above;
+    `mipmap.3d.basic.*_npot`): the base level only, as above (since
+    done: "NPOT mipmaps" below);
   - the float, integer and 16-bit-a-channel formats (`format.sized.3d`,
     `texture.units`, most `texture_functions`): not volume formats yet;
   - `mipmap.3d.bias`, `min_lod`, `max_lod`, `max_level`: LOD bias and
@@ -930,8 +943,50 @@ worse. dEQP-GLES2 with the default switches is the same as dev.
   nothing from pass to fail. Fail → pass: 2D, 3D and cube `min_lod` and
   `max_lod`, 2D and 3D `max_level`, 3D `bias`, cube `base_level` and
   `max_level` with NEAREST minification. Still failing: NPOT mipmaps (the
-  base level only), and every cube case with LINEAR minification, `basic`
-  among them (not LOD control: not looked at).
+  base level only; since done, below), and every cube case with LINEAR
+  minification, `basic` among them (not LOD control: not looked at).
+
+**NPOT mipmaps** (a CE5300 board, rev 1014, 2026-12-04; on by default):
+
+- The sampler mipmaps an NPOT 2D chain stored as a volume one slice deep
+  (TEX.md section 1, "NPOT mipmaps": hwt_npot2d), where a linear chain locks
+  the 3D. A mipmapped linear 2D texture of 32-bit texels is laid out so
+  (`sgx_tex_flat_chain`): RGBA8 and its kin, R8 and RG8 (stored as RGBA8),
+  and the R32 and planar word formats, whose planes become such chains
+  (sampled through 0x0c). It costs the program nothing and needs no native
+  integers. Rendering into a level gives the PBE the chain's even pitch;
+  the background object reads it back strided.
+- Other mipmapped views the TPU can't mipmap pick their level in the
+  program (`sgx_tex_level_select`, `npot_levels`): 8- and 16-bit NPOT 2D
+  textures (their chain isn't measured) and NPOT volumes (whose levels
+  overlap: TEX.md section 14). lower_lod_ctl's explicit LOD, clamped to the
+  view, chooses GL's level (two, blended, for LINEAR_MIPMAP_*), and each is
+  sampled as a texture of its own, its state built in the program from the
+  base level's words and the level's size and address (`SGX_K_NPOT`). A
+  LOD that may differ inside a quad reads the four pixels' levels. Needs
+  the native integers; without them those views read their base level.
+- An NPOT volume's levels one slice deep are even rows as the flat chain's
+  (a 63x29x11 volume's 7x3x1 level 3 read at pitch 8).
+- `mesa/tests/sgx_npotmip`: every texel of every level of 63x29, 13x9,
+  100x30, 5x7, 1x17 and 20x16 chains in RGBA8, L8, RGB 565 uploads and
+  L32F; bias
+  blends (uniform, and one a pixel) on RGBA8 and L8; rendering into each
+  level of an RGBA8 chain in two passes; glGenerateMipmap of a level 0
+  drawn on the GPU; three NPOT volumes: 58 of 58. The TPU's mip blend
+  weight is coarse at some LODs, on power-of-two textures too (bias 0.25
+  and 3.125 off by more than 3 of 255).
+- dEQP-GLES3 `texture.mipmap`, `specification` and `vertex` (not cubes) and
+  the NPOT `filtering` cases, 1,253 (with transform feedback and the ES 3.0
+  switch merged in): 705 → 837 pass, none pass → fail (`mipmap.2d.basic`
+  36 of 36, `mipmap.3d.basic` 24 of 24, `mipmap.2d.generate` 48 of 48,
+  `texstorage2d`, `basic_teximage3d` of 8-bit-a-channel and RGBA8 volumes).
+  dEQP-GLES2: `texture.*` with the ES 3.0 switch, and the full list with the
+  default switches against dev: the same, case for case.
+- Still failing there: `basic_teximage3d.rgb565_3d` and the other 16-bit
+  volumes (not diagnosed; their levels one slice deep are unmeasured), the
+  volume and
+  2D array formats that aren't ones yet, and 2D arrays' NPOT mipmaps (an
+  array's levels aren't picked in the program).
 - `mesa/tests/sgx_baselevel`: BASE_LEVEL and MAX_LEVEL at every level of
   uploaded chains (TEX.md "A chain from any level"), and the tail case.
 

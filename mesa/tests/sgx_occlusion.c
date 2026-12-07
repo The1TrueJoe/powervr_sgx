@@ -18,6 +18,8 @@
  *   colormask     colour mask 0, depth writes off (a bounding
  *                 box), in front / behind                        true / false
  *   discard       every pixel discarded / half of them           false / true
+ *                 (with the ISP's counters a discarded draw says its covered
+ *                 samples: 1 here, the counters' floor -- see "path")
  *   stencil       the stencil test failing everywhere            false
  *   scissor       a scissor box the quad misses / hits           false / true
  *   sliver        a triangle that covers no pixel centre         false
@@ -98,6 +100,7 @@ G(glGetQueryObjectuivEXT, PFNGLGETQUERYOBJECTUIVEXTPROC);
 #define glDisable glDisable_
 
 static int failures, cases;
+static int counters; /* the queries count on the ISP's registers (GL_RENDERER) */
 static GLuint prog[2]; /* plain, discarding x < 0.5 when "cut" > 0.5 */
 static GLint u_z[2], u_cut;
 
@@ -287,6 +290,13 @@ main(int argc, char **argv)
    GET(glEndQueryEXT);
    GET(glGetQueryObjectuivEXT);
    printf("%s\n", glGetString_(GL_RENDERER));
+   /* which path the queries count on, from the screen name (sgx_screen.c):
+    * the ISP's counters, or #52's store from every pixel (SGX_DEBUG=nocounters
+    * or a kernel without DRM_POWERVR_SGX_EXT_VIS_RESULTS) */
+   counters = strstr((const char *)glGetString_(GL_RENDERER),
+                     "(ISP counters)") != NULL;
+   printf("%-44s %s\n", "path",
+          counters ? "ISP visibility counters" : "#52's store");
 
    prog[0] = program("precision mediump float;\n"
                      "void main() { gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }\n");
@@ -351,7 +361,7 @@ main(int argc, char **argv)
    glUseProgram_(prog[1]);
    glUniform1f_(u_cut, 0.5f);
    Q(9), rect(1, -1, -1, 1, 1, -0.5f), E();
-   check("discard all", q[8], 0);
+   check("discard all", q[8], counters ? 1 : 0);
    check("discard half", q[9], 1);
 
    reset();

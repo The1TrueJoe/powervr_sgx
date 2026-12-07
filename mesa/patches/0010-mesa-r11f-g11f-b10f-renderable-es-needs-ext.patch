@@ -1,0 +1,32 @@
+mesa: R11F_G11F_B10F is color-renderable in GLES only with EXT_color_buffer_float
+
+_mesa_base_fbo_format took every OpenGL ES 3.0 context to have
+EXT_color_buffer_float, and is_format_color_renderable, which a texture
+attachment goes through, didn't name the format among the GLES formats
+that need it.  ES 3.0 itself doesn't make R11F_G11F_B10F color-renderable;
+the extension does.  A driver that renders the format for desktop GL's
+EXT_packed_float but doesn't offer EXT_color_buffer_float (no 16 or 32-bit
+float render targets) then had an ES 3.0 framebuffer with it, renderbuffer
+or texture, checked complete, where dEQP's fbo.completeness.renderable
+...color0.r11f_g11f_b10f expects it incomplete or unsupported.  Ask for
+the extension in both, as both already do for GL_RGBA32F.
+
+--- a/src/mesa/main/fbobject.c
++++ b/src/mesa/main/fbobject.c
+@@ -863,6 +863,7 @@
+       return _mesa_is_gles3(ctx) ||
+              _mesa_has_EXT_color_buffer_half_float(ctx);
+    case GL_RGBA32F:
++   case GL_R11F_G11F_B10F:
+       return _mesa_has_EXT_color_buffer_float(ctx);
+    case GL_RGB16F:
+       return _mesa_has_EXT_color_buffer_half_float(ctx);
+@@ -2628,7 +2629,7 @@
+              ctx->Extensions.ARB_framebuffer_object ? GL_INTENSITY : 0;
+    case GL_R11F_G11F_B10F:
+       return ((_mesa_is_desktop_gl(ctx) && ctx->Extensions.EXT_packed_float) ||
+-              _mesa_is_gles3(ctx) /* EXT_color_buffer_float */ )
++              _mesa_has_EXT_color_buffer_float(ctx))
+          ? GL_RGB : 0;
+ 
+    case GL_RGBA8UI_EXT:

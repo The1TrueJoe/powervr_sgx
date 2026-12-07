@@ -45,6 +45,10 @@ static_assert(sizeof(struct drm_powervr_sgx_ext_sgx545_render) == 24);
 static_assert(sizeof(struct drm_powervr_sgx_ext_sgx545_render) % 8 == 0);
 static_assert(offsetof(struct drm_powervr_sgx_ext_sgx545_render, zls_control) == 16);
 static_assert(offsetof(struct drm_powervr_sgx_ext_sgx545_render, flags_3d) == 20);
+static_assert(sizeof(struct drm_powervr_sgx_ext_vis_results) == 24);
+static_assert(sizeof(struct drm_powervr_sgx_ext_vis_results) % 8 == 0);
+static_assert(offsetof(struct drm_powervr_sgx_ext_vis_results, results_handle) == 16);
+static_assert(offsetof(struct drm_powervr_sgx_ext_vis_results, results_offset) == 20);
 static_assert(sizeof(struct drm_powervr_sgx_ext_sgx545_ta_kick) == 24);
 static_assert(sizeof(struct drm_powervr_sgx_ext_sgx545_ta_kick) % 8 == 0);
 static_assert(offsetof(struct drm_powervr_sgx_ext_sgx545_ta_kick, ta_flags2) == 16);
@@ -55,6 +59,7 @@ static_assert(offsetof(struct drm_powervr_sgx_ext_sgx530_transfer, region_header
 
 const u8 pvrsgx_cmd_ext_owner[64] = {
 	[DRM_POWERVR_SGX_EXT_SGX545_RENDER] = 1 + PVRSGX_CMD_RENDER,
+	[DRM_POWERVR_SGX_EXT_VIS_RESULTS] = 1 + PVRSGX_CMD_RENDER,
 	[DRM_POWERVR_SGX_EXT_SGX545_TA_KICK] = 1 + PVRSGX_CMD_TA_KICK,
 	[DRM_POWERVR_SGX_EXT_SGX530_TRANSFER] = 1 + PVRSGX_CMD_TRANSFER,
 };
@@ -97,8 +102,6 @@ static const struct pvrsgx_cmd_field sgx545_render_fields[] = {
 		.check = PVRSGX_CMD_CHECK_ADDR,
 		.heap = PVRSGX_CMD_HEAP_PDS_PIXEL,
 		.align = 16,
-		.extent = PVRSGX_CMD_EXTENT_PDS_ROWS,
-		.extent_field = offsetof(struct pvrsgx_cmd_render_all, base.bg_pds_secondary_rows),
 	},
 	{
 		.name = "bg_pds_primary_addr",
@@ -107,8 +110,6 @@ static const struct pvrsgx_cmd_field sgx545_render_fields[] = {
 		.check = PVRSGX_CMD_CHECK_ADDR,
 		.heap = PVRSGX_CMD_HEAP_PDS_PIXEL,
 		.align = 16,
-		.extent = PVRSGX_CMD_EXTENT_PDS_ROWS,
-		.extent_field = offsetof(struct pvrsgx_cmd_render_all, base.bg_pds_primary_rows),
 	},
 	{
 		.name = "pixel_event_pds_rows",
@@ -168,6 +169,21 @@ static const struct pvrsgx_cmd_field sgx545_sgx545_render_fields[] = {
 	},
 };
 
+static const struct pvrsgx_cmd_field sgx545_vis_results_fields[] = {
+	{
+		.name = "results_handle",
+		.offset = offsetof(struct pvrsgx_cmd_render_all, vis_results.results_handle),
+		.size = 4,
+	},
+	{
+		.name = "results_offset",
+		.offset = offsetof(struct pvrsgx_cmd_render_all, vis_results.results_offset),
+		.size = 4,
+		.check = PVRSGX_CMD_CHECK_MASK,
+		.mask = 0xffffffe0,
+	},
+};
+
 static const struct pvrsgx_cmd_ext_def sgx545_render_exts[] = {
 	{
 		.id = DRM_POWERVR_SGX_EXT_SGX545_RENDER,
@@ -175,6 +191,13 @@ static const struct pvrsgx_cmd_ext_def sgx545_render_exts[] = {
 		.offset = offsetof(struct pvrsgx_cmd_render_all, sgx545_render),
 		.fields = sgx545_sgx545_render_fields,
 		.nr_fields = ARRAY_SIZE(sgx545_sgx545_render_fields),
+	},
+	{
+		.id = DRM_POWERVR_SGX_EXT_VIS_RESULTS,
+		.size = sizeof(struct drm_powervr_sgx_ext_vis_results),
+		.offset = offsetof(struct pvrsgx_cmd_render_all, vis_results),
+		.fields = sgx545_vis_results_fields,
+		.nr_fields = ARRAY_SIZE(sgx545_vis_results_fields),
 	},
 };
 

@@ -19,7 +19,7 @@ import zlib
 MAGIC = (0x35584753, 0x4E524B55)
 HEADER = struct.Struct("<2I10I4I32s")
 VALUES = {"ta3dctl": 1, "hostctl": 2, "ccbctl": 3, "ccb": 4, "misc": 5, "pdtable": 6}
-FEATURES = 0xf  # CLEANUP_V2 | SECURE | DONE_SEQ | SINGLE_CONTEXT, the driver's UKFW_FEATURES
+FEATURES = 0x1f  # CLEANUP_V2 | SECURE | DONE_SEQ | SINGLE_CONTEXT | VIS_RESULTS, the driver's UKFW_FEATURES
 SINGLE_CONTEXT = 0x8  # feature bit 3; such an image must carry a pdtable patch
 PRIVATE = 0xffff0000  # the microkernel's own build variants, as the driver's UKFW_FEATURES_PRIVATE
 MAX_IMAGE = 0xE000 - 0x200 - 0x10

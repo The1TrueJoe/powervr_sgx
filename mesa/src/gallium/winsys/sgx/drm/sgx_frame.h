@@ -271,6 +271,12 @@ struct sgxws_ctx {
    uint64_t gpu_indices,
       gpu_verts; /* stats: the VDM's indices and the vertices behind them */
    unsigned state_sent, state_skipped; /* stats: draws' TA state blocks */
+   /* occlusion-query results: SGXWS_VIS_SLOTS of 32 bytes the kernel writes
+    * a frame's counters to; the recording frame's slot (-1: none) */
+   struct sgxws_bo vis_bo;
+   int vis_slot;
+   unsigned vis_next;
+   uint32_t vis_seq[SGXWS_VIS_SLOTS]; /* the kick each slot's frame was */
 };
 
 /*
@@ -322,6 +328,9 @@ struct sgxws_kif {
    int (*wait_seq)(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms);
    /* the frame line SGX_DEBUG=frame prints, the backend's part */
    void (*frame_info)(struct sgxws_ctx *c, char *buf, unsigned size);
+   /* optional: the kernel writes a frame's visibility counters
+    * (sgxws_vis_slot) */
+   bool (*vis_ok)(struct sgxws_dev *d);
 };
 
 /* the backends: 0 and *d, or -ENODEV when fd isn't their kernel driver */
@@ -348,7 +357,8 @@ uint32_t sgxws_pds_pix_alloc(struct sgxws_ctx *c, uint32_t bytes, uint32_t **cpu
 int sgxws_ht_init(struct sgxws_ctx *c);
 void sgxws_ht_fini(struct sgxws_ctx *c);
 void sgxws_ht_begin(struct sgxws_ctx *c);
-void sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth);
+void sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour,
+                    bool write_depth);
 int sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j);
 
 /* the words every VDM stream ends with */
