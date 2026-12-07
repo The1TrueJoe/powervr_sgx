@@ -506,8 +506,8 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 | C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238 |
 | E | 10 | clip distances that vary per vertex don't clip | open |
 | G | 10 | limits (above) | below |
-| H | 10 | compiler: `isinf` (6), open-coded `bitfieldReverse`, mixed-type varying packing, a `uint` loop that wraps, `fs-discard-exit-2` | below |
-| I | 3+1 | `BindFragDataLocation` / `GetFragDataLocation`; `gl30basic` aborts | below |
+| H | 10 | compiler: `isinf` (6), open-coded `bitfieldReverse`, a `uint` loop that wraps, `fs-discard-exit-2`; `varying-packing-mixed-types` is D and J (flat varyings packed to the limit) | below |
+| I | 3+1 | `BindFragDataLocation` / `GetFragDataLocation` (each stops at `MAX_DRAW_BUFFERS` < 8); `gl30basic` aborts | below |
 | J | — | desktop GL's 64 varying components (above) | open |
 
 Class G, H and I, test by test:
@@ -517,15 +517,19 @@ Class G, H and I, test by test:
   1024 components
 - [ ] G `minmax` (3.0, 3.1, `arb_uniform_buffer_object`),
   `bound-resource-limits`
-- [ ] H `fs-isinf-vec2/3/4`, `vs-isinf-vec2/3/4`
+- [ ] H `fs-isinf-vec2/3/4`, `vs-isinf-vec2/3/4`: a float compare is a test
+  of a - b, and inf - inf is NaN, so `abs(x) == inf` is never true
 - [ ] H `open-coded-bitfieldReverse`: `nir_opt_algebraic` makes a
   `bitfield_reverse` the backend lacks
 - [ ] H `vs-loop-uint-induction-overflow`
-- [ ] H `varying-packing-mixed-types`
-- [ ] H `fs-discard-exit-2`
+- [ ] H `fs-discard-exit-2`: a discarded pixel runs on to the end of the
+  program (the keep flag only stops its writes), so its loop, which never
+  ends there, has to stop for it: a loop needs to break when the pixel is
+  discarded
 - [ ] I `bindfragdata-link-error`, `bindfragdata-nonexistent-variable`,
-  `getfragdatalocation`
-- [ ] I `gl30basic` (SIGABRT, on screen)
+  `getfragdatalocation`: 8 draw buffers
+- [ ] I `gl30basic` (SIGABRT): it asks for a displayed window, which the
+  surfaceless runs don't have
 
 ### ES 3.0
 
