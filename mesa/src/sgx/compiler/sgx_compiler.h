@@ -189,6 +189,9 @@ struct sgx_varying {
     * (SGX_NOPERSPECTIVE_W) though its own output doesn't say noperspective,
     * as a TGSI vertex shader's never do */
    bool noperspective;
+   /* flat in the fragment layout: the draw gives the vertex program the
+    * provoking vertex's inputs (sgx_draw.c flat_draw) */
+   bool flat;
 };
 
 /* noperspective: the vertex shader writes v * w (gl_Position.w) and w

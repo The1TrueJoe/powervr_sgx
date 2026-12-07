@@ -785,15 +785,34 @@ src_dep_or(nir_src *src, void *data)
    return true;
 }
 
+/* (a vertex output carries no interpolation: the fragment shader's input
+ * of its slot says flat, assign_varyings' name for it) */
+static bool
+out_flat(const nir_variable *var, const struct sgx_varyings *fs_vary)
+{
+   unsigned slot = var->data.location - VARYING_SLOT_VAR0,
+            frac = var->data.location_frac;
+   char name[32];
+
+   if (var->data.location < VARYING_SLOT_VAR0)
+      return false;
+   if (var->data.interpolation == INTERP_MODE_FLAT)
+      return true;
+   snprintf(name, sizeof(name), frac ? "sgx_v%u_%u" : "sgx_v%u", slot, frac);
+   for (unsigned i = 0; fs_vary && i < fs_vary->n; i++)
+      if (!strcmp(fs_vary->v[i].name, name))
+         return fs_vary->v[i].flat;
+   return false;
+}
+
 static uint32_t
-flat_only_inputs(nir_shader *nir)
+flat_only_inputs(nir_shader *nir, const struct sgx_varyings *fs_vary)
 {
    nir_function_impl *impl = nir_shader_get_entrypoint(nir);
    bool any = false;
 
    nir_foreach_shader_out_variable (var, nir)
-      any |= var->data.location >= VARYING_SLOT_VAR0 &&
-             var->data.interpolation == INTERP_MODE_FLAT;
+      any |= out_flat(var, fs_vary);
    if (!any || !impl)
       return 0;
    nir_index_ssa_defs(impl);
@@ -844,8 +863,7 @@ flat_only_inputs(nir_shader *nir)
                   } else {
                      m |= dep[in->src[1].ssa->index] | cf;
                      if (var->data.mode == nir_var_shader_out) {
-                        if (var->data.location >= VARYING_SLOT_VAR0 &&
-                            var->data.interpolation == INTERP_MODE_FLAT)
+                        if (out_flat(var, fs_vary))
                            flat |= m;
                         else
                            smooth |= m;
@@ -1150,6 +1168,7 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite)
       v->precision = var->data.precision;
       v->noperspective =
          var->data.interpolation == INTERP_MODE_NOPERSPECTIVE;
+      v->flat = !legacy && var->data.interpolation == INTERP_MODE_FLAT;
       if (split) {
          /* (whole numbers to 65535: an F32 iteration) */
          v->split = true;
@@ -1233,7 +1252,7 @@ same_varyings(const struct sgx_varyings *a, const struct sgx_varyings *b)
 
       if (strcmp(x->name, y->name) || x->set != y->set || x->comp != y->comp ||
           x->rows != y->rows || x->comps != y->comps ||
-          x->noperspective != y->noperspective)
+          x->noperspective != y->noperspective || x->flat != y->flat)
          return false;
    }
    return true;
@@ -3143,7 +3162,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    }
    NIR_PASS(_, nir, nir_opt_dce);
    if (vertex)
-      so->flat_inputs = flat_only_inputs(nir);
+      so->flat_inputs = flat_only_inputs(nir, fs_vary);
    remap_legacy_varyings(nir);
    /* (names the variables the way the list does) */
    assign_varyings(nir, &vary, false);
