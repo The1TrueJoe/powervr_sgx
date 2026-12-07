@@ -734,7 +734,51 @@ takes the colour buffer's size, and a depth buffer's ZLS layout follows the
 render, so a depth buffer of another size would be stored in the wrong
 layout. Not done: multisampled window surfaces (EGL configs), depth/stencil resolves,
 GL_MULTISAMPLE off on a 4x target (the render target's samples are fixed
-per render), sample coverage and alpha to coverage.
+per render).
+
+**Sample coverage and alpha to coverage** (the fragment program, a dither):
+no TA or ISP state word picks samples per fragment (STATE.md "Multisampling
+(4x)"), so `lower_coverage` gives each pixel one of the render's four sample
+bits from its position (a 2x2 lattice) and discards the fragment unless that
+bit is in st's mask, with alpha to coverage keeping the bit when the alpha is
+past the bit's quarter.  The discard sits before the program's one color
+store, at its end, so every path takes it and alpha to coverage reads the
+final alpha.  k bits of mask keep k/4 of the pixels and an inverted mask
+keeps exactly the pixels its complement dropped: dEQP-GLES2 `multisample`,
+4x, 12/16 -> 16/16 (a CE5300 board, 2026-12-02).  It is a dither, not
+sample coverage: a kept pixel keeps its four samples (depth and stencil
+too), and a dropped one shows what is under it.  A draw that needs it
+compiles the variant, st's fixed color programs (FS_CONSTANT / FS_UNIFORM)
+included; a line draw takes no discard and keeps every pixel.
+
+**GL_EXT_multisampled_render_to_texture** (`surface_sample_count`): st asks
+for a 4-sample surface over a 1-sample texture
+(`glFramebufferTexture2DMultisampleEXT`), and the frame renders 4x as a 4x
+renderbuffer's does, but with the surface's samples, not the resource's:
+`frame_samples` and `begin_frame` take `nr_samples` from the colour surface
+(a 4x renderbuffer's resource and surface agree), so the rt is the 4x one and
+the PBE resolves each tile into the 1-sample texture as it stores it (PBE
+word 2 downscale).  No 4x buffer exists: the texture holds the resolved
+pixels, `glReadPixels` reads them (the texture's `nr_samples` is still 1, so
+st's PBO readback path samples it), and so does any draw that samples it
+afterwards.  `is_format_supported` admits `PIPE_BIND_SAMPLER_VIEW` on a 4x
+surface for that reason; the 4x *storage* it doesn't make, and nothing asks
+for it in ES2.  A 4x tile loads a 1-sample texture's old contents the way any
+tile does, by copying the surface's pixels in (the background program), so a
+render that doesn't clear keeps them.  Depth is not resolved by the PBE: a
+1-sample depth texture attached the same way stores four samples a pixel in
+the per-sample ZLS buffer, so the driver converts that buffer when the sample
+count changes — 4 -> 1 keeps sample 0 (a depth resolve takes any one), 1 -> 4
+replicates the pixel — and the texture's CPU copy is brought up from sample 0
+(`sgx_resource_zls_recount`).  Measured on a Clover Trail tablet
+(2026-12-02): dEQP-GLES2 `multisampled_render_to_texture.readpixels` not
+supported -> pass; the 16 `multisample` cases on a 4x config stay 16/16; the
+`functional.fbo` group 620 pass, 91 not supported, 0 fail; the whole mustpass
+16,676 pass / 56 fail / 429 not supported, case for case the same as d67a1d8f
+except that one case (qpa-diff).  `mesa/tests/sgx_msrtt.c` (1x1 readback, the
+quarter steps at a 4x triangle's edges 311/461/311 and 126/197/123, the
+sampled texture equal to the readback, a 4x pass over a 1-sample one that
+keeps its pixels) passes.
 
 **3D textures** (`SGX_DEBUG=tex3d`: `MAX_3D_TEXTURE_SIZE` 256, TEX.md
 section 14; a CE5300 board, 2026-11-20):
@@ -784,6 +828,23 @@ section 14; a CE5300 board, 2026-11-20):
 - A computed coordinate's LOD is wrong on some 2x2 quads, for 2D textures
   as for volumes (`sgx_tex3d`'s mip case through gl_FragCoord): not the
   volumes', and not looked at further here.
+
+**GL_EXT_clip_control** (`clip_halfz`): both clip depth ranges are the
+viewport's z offset and scale, which st fills from the mode, and the clip
+origin is the sign of the y scale, which st flips (STATE.md "Viewport"), so
+the viewport goes through as it is.  dEQP-GLES2 `clip_control`: 8 not
+supported -> 8 pass (a CE5300 board, 2026-12-02).  `depth_mode_zero_to_one`
+is the clip box's: the TA clips to [-w,w] in z whatever the mode, so a
+[0,1] clip's z < 0 would reach the ISP and its depth write would clamp it to
+0 instead of keeping the clear's 0.5.  A fragment discard on gl_FragCoord.z
+cannot see it -- the value is window depth, already clamped, and the same
+image comes back with and without one (measured).  The TA's user clip planes
+do it: with `clip_halfz` the vertex program gets one more clip distance (a
+compact gl_ClipDistance[1], add_halfz_clip_plane) holding the position's z,
+stored beside every gl_Position store, and the outselect enables it, so the
+TA keeps only z >= 0.  The flag is part of the vertex variant's key
+(sgx_vs_for): [-1,1] draws keep the base program.  A vertex program writing
+clip distances of its own (an application's planes) is left alone.
 
 **Occlusion queries** (`ARB_occlusion_query2` and
 `EXT_occlusion_query_boolean`; a CE5300 board, 2026-11-20, behind
@@ -838,6 +899,12 @@ section 14; a CE5300 board, 2026-11-20):
   tests go from skip to pass; `mesa/tests/sgx_condrender.c` passes 64 of 64
   (both targets, all 8 modes, visible and hidden, a quad and a glClear)
   (log 2026-11-26 "Conditional render").
+
+**GL_EXT_debug_marker** (the Mesa core's, not the driver's): Mesa 26.2.5
+has no entry point or extension bit for it, and
+`0011-mesa-ext-debug-marker.patch` adds the three calls as no-ops.
+dEQP-GLES2 `debug_marker`: 3 not supported -> 3 pass (a CE5300 board,
+2026-12-02).
 
 **Buffer textures** (`SGX_DEBUG=tbo`, with `glsl130`; a CE5300 board,
 SGX545 rev 1014, 2026-11-26, `docs/log/entries/2026-11-26-0500-buffer-textures.md`):

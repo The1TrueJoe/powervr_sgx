@@ -121,6 +121,7 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
       sgxws_wait_idle(ctx->hw, 2000);
       sgxws_bo_free(screen->dev, &zs->zls);
       zs->zls_w = zs->zls_h = 0;
+      zs->zls_samples = 0;
    }
    if (!sgxws_bo_valid(&zs->zls)) {
       if (sgxws_bo_alloc(screen->dev, &zs->zls, SGXWS_MEM_ZLS, bytes, 0x1000))
@@ -128,24 +129,42 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
       zs->zls_bytes = bytes;
    }
    t->zls_va = zs->zls.va;
-   t->zls_load = !zs_cleared && zs->zls_w == w && zs->zls_h == h;
+   /* The buffer holds the last render's samples (the depth's store doesn't
+    * resolve, TEX.md section 7): a render at another count over the same size
+    * rewrites it on the CPU first, so its load reads what was stored.  4 -> 1
+    * keeps sample 0, 1 -> 4 replicates the pixel (sgx_resource_zls_recount) */
+   if (zs->zls_samples && zs->zls_samples != samples && zs->zls_w == w &&
+       zs->zls_h == h) {
+      sgxws_wait_idle(ctx->hw, 2000);
+      if (sgx_resource_zls_recount(zs, zs->zls_samples, samples, w, h))
+         zs->zls_samples = samples;
+      else
+         zs->zls_w = zs->zls_h = 0; /* nothing to load: depth starts at 1 */
+   }
+   t->zls_load = !zs_cleared && zs->zls_w == w && zs->zls_h == h &&
+                 zs->zls_samples == samples;
    SGX_DBG(SYNC, "depth/stencil %s %ux%u: ZLS buffer at %#x, %s\n",
            util_format_short_name(zs->base.format), w, h, t->zls_va,
            t->zls_load ? "load and store" : "store");
    zs->zls_w = w;
    zs->zls_h = h;
+   zs->zls_samples = samples;
    return true;
 }
 
-/* the samples a pixel of the frame begin_frame renders: 1, or 4 */
+/* the samples a pixel of the frame begin_frame renders: 1, or 4.  The
+ * surface's and the resource's: EXT_multisampled_render_to_texture asks a
+ * 1-sample texture for a 4-sample render (the surface) and the PBE resolves
+ * each tile into the texture, while a 4x renderbuffer's resource holds 4 */
 static unsigned
 frame_samples(const struct sgx_context *ctx)
 {
-   const struct pipe_resource *res = sgx_cbuf(ctx)->texture;
+   const struct pipe_surface *cbuf = sgx_cbuf(ctx);
+   const struct pipe_resource *res = cbuf->texture;
 
    if (!res && ctx->framebuffer.zsbuf.texture)
       res = ctx->dummy_cb;
-   return res ? MAX2(res->nr_samples, 1) : 1;
+   return MAX3(res ? res->nr_samples : 1, cbuf->nr_samples, 1);
 }
 
 /* start (or continue) the frame into colour buffer 0; called with the lock
@@ -192,8 +211,10 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
       rh = MIN2(rh, ctx->framebuffer.height);
    }
    /* 4x: rendered at 2x2 samples a pixel and resolved as the tiles are
-    * stored, so the colour buffer holds the resolved pixels */
-   t.samples = MAX2(res->base.nr_samples, 1);
+    * stored, so the colour buffer holds the resolved pixels.  The surface's
+    * samples, not only the resource's: EXT_multisampled_render_to_texture
+    * renders 4x into the surface of a 1-sample texture (frame_samples) */
+   t.samples = frame_samples(ctx);
    rt = get_rt(ctx, rw, rh, t.va, t.samples);
    if (!rt)
       return false;
@@ -1292,10 +1313,21 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
       /* gl_InstanceID (sgx_program.c lower_instance_id) */
       if (stage == MESA_SHADER_VERTEX && k->k == SGX_K_INSTANCE)
          v = (float)ctx->instance;
+      /* the sample coverage's emulated mask, a float a bit of the 2x2 lattice
+       * (sgx_program.c lower_coverage), and whether alpha is to coverage */
+      if (k->k >= SGX_K_COVERAGE && k->k < SGX_K_COVERAGE + 4) {
+         unsigned n = frame_samples(ctx), all = (1u << n) - 1;
+
+         v = (ctx->sample_mask & all) >> (k->k - SGX_K_COVERAGE) & 1 ? 1.0f
+                                                                     : 0.0f;
+      }
+      if (k->k == SGX_K_COVERAGE + 4)
+         v = ctx->blend && ctx->blend->base.alpha_to_coverage ? 1.0f : 0.0f;
       /* a 32-bit word as it is: a uniform's bits (an integer's too), or one
        * of the native-integer block's integers; the driver's other
        * constants are the float v */
-      bool raw = cb && k->k < avail;
+      bool raw = cb && k->k < avail &&
+                 !(k->k >= SGX_K_COVERAGE && k->k <= SGX_K_COVERAGE + 4);
       uint32_t word = raw ? ((const uint32_t *)cb)[k->k] : 0;
 
       /* uniform block n's address: the winsys's copy of it, written in
@@ -2378,6 +2410,15 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
 
    if (indirect || !ctx->vs || !ctx->fs)
       SKIP("indirect, or no vertex or fragment shader");
+   /* GL_SAMPLE_COVERAGE or GL_SAMPLE_ALPHA_TO_COVERAGE on a 4x target: the
+    * fragment program emulates the coverage (lower_coverage) */
+   {
+      unsigned n = frame_samples(ctx), all = (1u << n) - 1;
+
+      ctx->cov_need = n > 1 &&
+                      ((ctx->sample_mask & all) != all ||
+                       (ctx->blend && ctx->blend->base.alpha_to_coverage));
+   }
    /* the fragment shader as these textures need it (sRGB decoded) */
    struct sgx_pipe_shader *fs = sgx_fs_for(ctx, ctx->fs, false);
    /* lines can't take a discarding program (drop_discards) */
@@ -2483,10 +2524,16 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       if (vfs && fs->reads_pointcoord && !ctx->vs->writes_psize)
          SKIP("gl_PointCoord without a point size");
       /* (and one for the views its units are bound to, sgx_vs_for) */
-      if (vfs || raw || points || sgx_vtf()) {
-         if (raw && !(vs = sgx_vs_for(ctx, ctx->vs, vfs, vfmt, points)))
+      /* a [0,1] clip depth draws the vertex program that clips z < 0 with a
+       * plane of its own (add_halfz_clip_plane) */
+      bool clip_halfz = ctx->rasterizer && ctx->rasterizer->base.clip_halfz;
+
+      if (vfs || raw || points || sgx_vtf() || clip_halfz) {
+         if (raw && !(vs = sgx_vs_for(ctx, ctx->vs, vfs, vfmt, points,
+                                      clip_halfz)))
             raw = false;
-         if (!raw && !(vs = sgx_vs_for(ctx, ctx->vs, vfs, NULL, points)))
+         if (!raw && !(vs = sgx_vs_for(ctx, ctx->vs, vfs, NULL, points,
+                                      clip_halfz)))
             SKIP("no vertex shader variant");
       }
       if (vfs)

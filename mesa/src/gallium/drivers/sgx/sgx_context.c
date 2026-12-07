@@ -81,7 +81,8 @@ dump_zls(struct sgx_context *ctx)
    sgxws_wait_idle(ctx->hw, 2000);
    snprintf(name, sizeof(name), "/tmp/sgx-zls-%03u-%ux%u-%s-s%u.bin", n++,
             zs->zls_w, zs->zls_h, util_format_short_name(zs->base.format),
-            MAX2(zs->base.nr_samples, 1));
+            zs->zls_samples ? zs->zls_samples
+                            : MAX2(zs->base.nr_samples, 1));
    f = fopen(name, "wb");
    if (!f)
       return;
@@ -396,6 +397,7 @@ sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
       screen->hw = sgxws_ctx_create(screen->dev, prio);
    }
    ctx->hw = screen->hw;
+   ctx->sample_mask = ~0u; /* every sample, GL_SAMPLE_COVERAGE off */
    if (ctx->hw) {
       sgxws_prog_builtin(ctx->hw, SGXWS_VS_XY, &ctx->vs_xy);
       sgxws_prog_builtin(ctx->hw, SGXWS_VS_XYZ, &ctx->vs_xyz);

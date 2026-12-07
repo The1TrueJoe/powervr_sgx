@@ -277,6 +277,11 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       caps->context_priority_mask = PIPE_CONTEXT_PRIORITY_LOW |
                                     PIPE_CONTEXT_PRIORITY_MEDIUM |
                                     PIPE_CONTEXT_PRIORITY_HIGH;
+   /* EXT_multisampled_render_to_texture: a surface asks for 4 samples over
+    * a texture that keeps one.  The frame renders 4x (rt->samples) and the
+    * PBE resolves each tile into the 1-sample texture as it stores it
+    * (docs/STATE.md "Multisampling (4x)"), so no 4-sample storage exists */
+   caps->surface_sample_count = true;
    /* a texture can be a render target: no bigger than the kernel takes one */
    caps->max_texture_2d_size =
       MIN3(f->max_texture_size, screen->info->rt_max_width,
@@ -359,6 +364,14 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
                               : 120;
    caps->essl_feature_level = sgx_glsl130() ? 300 : 100;
    caps->max_viewports = 1;
+   /* EXT_clip_control (ARB_clip_control): both clip depth ranges, [-1,1] and
+    * [0,1], are the TA's viewport z offset and scale, which st fills from the
+    * mode ([0,1]: scale f-n, offset n; STATE.md "Viewport"), and the clip
+    * origin is the sign of the y scale, which st flips, so the viewport goes
+    * through as it is.  The TA clips to [-w,w] in z either way, so a [0,1]
+    * draw's vertex program clips z >= 0 itself (add_halfz_clip_plane;
+    * docs/GL3.md "GL_EXT_clip_control") */
+   caps->clip_halfz = true;
    caps->vendor_id = screen->info->pci_vendor;
    caps->device_id = screen->info->pci_device;
    caps->fs_coord_origin_upper_left = true;
@@ -419,13 +432,15 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
       return false;
    /* 4x: 2x2 samples a pixel, resolved by the PBE as each tile is stored
     * (STATE.md "Multisampling (4x)"), when the kernel makes 4x targets.  A
-    * colour or depth/stencil renderbuffer only: its samples don't outlive
-    * the render, so nothing samples or displays them */
+    * colour or depth/stencil target (a renderbuffer, no sampler), or the
+    * surface of EXT_multisampled_render_to_texture over a 1-sample texture:
+    * that texture is sampled, but what it holds is the resolved pixel */
    if (sample_count > 1) {
       if (sample_count != 4 ||
           sgx_screen(pscreen)->info->rt_max_samples < 4 ||
           target != PIPE_TEXTURE_2D ||
-          (usage & ~(PIPE_BIND_RENDER_TARGET | PIPE_BIND_DEPTH_STENCIL)))
+          (usage & ~(PIPE_BIND_RENDER_TARGET | PIPE_BIND_DEPTH_STENCIL |
+                     PIPE_BIND_SAMPLER_VIEW)))
          return false;
    }
 
