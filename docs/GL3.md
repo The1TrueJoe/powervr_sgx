@@ -1035,8 +1035,8 @@ microkernel v0.2.1, 2026-12-04; `xfb` and `bigvary` on with the rest, no
   0 / 438). #164 removed the 721 pass → fail above. What's left, 8 pass → fail
   and 15 skip → fail, is transform feedback being on: the same cases fail on
   dev with `SGX_DEBUG=xfb` and pass with `noxfb`. The 21 half-float cubes
-  (#187) and `texture_functions.vertex.texturecubelod` are in
-  `ci/sgx-fails.txt`.
+  (#187) and `texture_functions.vertex.texturecubelod` were in
+  `ci/sgx-fails.txt` until they passed (below).
   - `fbo.completeness.renderable.{renderbuffer,texture}.color0.r11f_g11f_b10f`
   - `texture.mipmap.cube.{basic,bias,projected}.linear_{linear,nearest}`
   - `texture.vertex.cube.filtering.linear_mipmap_linear_*` (6) and
@@ -1068,6 +1068,17 @@ microkernel v0.2.1, 2026-12-04; `xfb` and `bigvary` on with the rest, no
 | `pbo` | 54 | 34 | 10 | 10 | 0 |
 | `polygon_offset` | 20 | 16 | 4 | 0 | 0 |
 | the other 18 groups | 808 | 792 | 1 | 14 | 1 |
+
+**The switch on dev 44f883b4** (a CE5300 board, 7.3.3, open microkernel
+v0.2.2, 2026-12-07; dev and the switch on the same board):
+
+- **dEQP-GLES2 against dev:** 16,971 pass, 56 expected fails, 119 skip
+  (dev 16,652 / 56 / 438). Nothing goes from pass to fail, the expected
+  fails are the same, and 319 skips pass (`uniform_api` 135, `texture` 131,
+  `shaders` 53). The fixes on dev since 2026-12-04 took the 45 fails:
+  R11F_G11F_B10F renderable only with `EXT_color_buffer_float` (#209), the
+  seamless cube filter (#212), and the cube planes (#193) for the 21
+  half-float cubes. `ci/sgx-fails.txt` is dev's again.
 
 Provoking vertex first waits for flat shading, which the driver doesn't do
 yet (DOUTI b25-26, STATE.md §3).
