@@ -560,6 +560,10 @@ int sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyz[3][3], const float uv[
 struct sgxws_ht_prog {
    uint32_t code;
    uint8_t psize, n_sets, n_iters;
+   /* the secondary attributes' first register: SGXWS_HT_SA_BASE, or
+    * SGXWS_BLEND_CONST_SA for a constant-color blend (the color, then the
+    * program's constants from SGXWS_HT_SA_BASE) */
+   uint8_t sa_base;
    uint32_t douti[SGXWS_HT_MAX_SETS];
 };
 /* the compiler's code, then its colour out (sgxws_fs_epilogue): its address */
@@ -576,7 +580,7 @@ struct sgxws_ht_isp {
 void sgxws_ht_state(struct sgxws_ctx *c, const struct sgxws_ht_isp face[2]);
 /* a host-tiled triangle running a compiled program: sets[v] is vertex v's
  * 2 * p->n_sets floats; sa, n_sa words for its secondary attributes from
- * SGXWS_HT_SA_BASE (the program's constants) */
+ * p->sa_base (the program's constants from SGXWS_HT_SA_BASE) */
 #define SGXWS_HT_SA_BASE 9
 int sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyz[3][3],
                       const float *const sets[3], const struct sgxws_ht_prog *p,
