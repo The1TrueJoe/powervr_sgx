@@ -1643,13 +1643,10 @@ plane_texels(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *fn,
 }
 
 static bool
-lower_plane_filter(nir_builder *b, nir_instr *instr, void *data)
+lower_plane_filter_one(nir_builder *b, nir_tex_instr *tex,
+                       const struct plane_filter_data *d)
 {
-   const struct plane_filter_data *d = data;
-
-   if (instr->type != nir_instr_type_tex)
-      return false;
-   nir_tex_instr *tex = nir_instr_as_tex(instr);
+   nir_instr *instr = &tex->instr;
    unsigned u = tex->texture_index;
    bool rect = tex->sampler_dim == GLSL_SAMPLER_DIM_RECT;
    bool array = tex->is_array && tex->sampler_dim == GLSL_SAMPLER_DIM_2D;
@@ -1743,40 +1740,99 @@ lower_plane_filter(nir_builder *b, nir_instr *instr, void *data)
    lod = nir_fmin(b, nir_fmax(b, lod, lo_min), lo_max);
    bool mag_lin = d->mag_lin >> u & 1, min_lin = d->min_lin >> u & 1;
    bool mip_lin = d->mip_lin >> u & 1, mipped = d->mipped >> u & 1;
-   nir_def *l0, *l1 = NULL, *mw = NULL;
-
-   if (mip_lin) {
-      l0 = nir_ffloor(b, lod);
-      l1 = nir_fmin(b, nir_fadd_imm(b, l0, 1.0f), lo_max);
-      mw = nir_fsub(b, lod, l0);
-   } else {
-      /* a hair over: a level between two rounds up, as floor(lod + 0.5) */
-      l0 = nir_ffloor(b, nir_fadd_imm(b, lod, 0.501f));
-   }
-   l0 = nir_fmax(b, l0, lo_min);
-   nir_def *minr = plane_texels(b, tex, coord, fn, fu, fv, st, sz, rect,
-                                array, cube, l0, min_lin);
-
-   if (mip_lin) {
-      nir_def *l1r = plane_texels(b, tex, coord, fn, fu, fv, st, sz, rect,
-                                  array, cube, l1, min_lin);
-      unsigned n = tex->def.num_components;
-
-      minr = nir_flrp(b, minr, l1r, nir_replicate(b, mw, n));
-   }
-   nir_def *magr = minr;
-
-   if (mag_lin != min_lin)
-      magr = plane_texels(b, tex, coord, fn, fu, fv, st, sz, rect, array,
-                          cube, nir_imm_float(b, 0.0f), mag_lin);
    /* dEQP's GLES2 reference: mag up to half a level when the mag filter is
     * LINEAR and the min filter NEAREST with a mipmap mode */
    float mag_top = mag_lin && !min_lin && mipped ? 0.501f : 0.0f;
-   nir_def *r = nir_bcsel(b, nir_fge(b, nir_imm_float(b, mag_top), lod), magr,
-                          minr);
+   nir_def *l0, *l1 = NULL, *mw = NULL;
 
+   if (mip_lin) {
+      nir_def *fl = nir_ffloor(b, lod);
+
+      /* a level below 0 is level 0, where a magnified sample's taps read */
+      l0 = nir_fmax(b, nir_fmax(b, fl, lo_min), nir_imm_float(b, 0.0f));
+      l1 = nir_fmax(b, nir_fmin(b, nir_fadd_imm(b, fl, 1.0f), lo_max),
+                    nir_imm_float(b, 0.0f));
+      mw = nir_fsub(b, lod, fl);
+   } else {
+      /* a hair over: a level between two rounds up, as floor(lod + 0.5) */
+      l0 = nir_ffloor(b, nir_fadd_imm(b, lod, 0.501f));
+      l0 = nir_fmax(b, nir_fmax(b, l0, lo_min), nir_imm_float(b, 0.0f));
+   }
+   nir_def *r = plane_texels(b, tex, coord, fn, fu, fv, st, sz, rect, array,
+                             cube, l0, min_lin);
+
+   /* The second level's weight, and 0 wherever the level-0 filter alone is
+    * the answer: a magnified sample (lod at or below the cutoff) and one on
+    * a level's texels (fraction 0).  Its taps are read when it isn't 0 --
+    * each is a dependent read of four word chains, and the magnification
+    * case is the common one (a full-screen quad of a texture smaller than
+    * the viewport: dEQP's texture.filtering.*, a model viewer's near
+    * geometry).  The mix goes on with this same 0, so a pixel that runs the
+    * then-side anyway -- which a branch whose instances disagree may
+    * (docs/ISA.md, "a divergent branch") -- is mixed to the level-0 value
+    * and the branch can only save reads, not change a value. */
+   if (mip_lin) {
+      nir_def *w = nir_bcsel(b, nir_flt(b, nir_imm_float(b, mag_top), lod),
+                             mw, nir_imm_float(b, 0.0f));
+      nir_if *nif = nir_push_if(b, nir_flt(b, nir_imm_float(b, 0.0f), w));
+      nir_def *l1r = plane_texels(b, tex, coord, fn, fu, fv, st, sz, rect,
+                                  array, cube, l1, min_lin);
+      unsigned n = tex->def.num_components;
+      nir_def *blend = nir_flrp(b, r, l1r, nir_replicate(b, w, n));
+
+      nir_pop_if(b, nif);
+      r = nir_if_phi(b, blend, r);
+   }
+   if (mag_lin != min_lin) {
+      /* (both filters, picked: the two differ, which is the rarer case, and a
+       * branch here would hand a minified pixel the magnification filter) */
+      nir_def *magr = plane_texels(b, tex, coord, fn, fu, fv, st, sz, rect,
+                                   array, cube, nir_imm_float(b, 0.0f),
+                                   mag_lin);
+
+      r = nir_bcsel(b, nir_fge(b, nir_imm_float(b, mag_top), lod), magr, r);
+   }
    nir_def_replace(&tex->def, r);
    return true;
+}
+
+/* lower_plane_filter_one over a whole shader.  Not a
+ * nir_shader_instructions_pass: a lowered sample's work splits its block
+ * around the ifs that guard the taps, so the samples are taken first (a
+ * lowered one adds tex instructions of its own -- the taps -- and they are
+ * not to be lowered again) and then each is done. */
+static bool
+lower_plane_filter(nir_function_impl *impl, const struct plane_filter_data *d)
+{
+   bool progress = false;
+   unsigned n = 0, max = 0;
+   nir_instr **todo = NULL;
+
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr (instr, block) {
+         if (instr->type != nir_instr_type_tex)
+            continue;
+         if (n == max) {
+            nir_instr **bigger;
+
+            max = max ? max * 2 : 8;
+            if (!(bigger = realloc(todo, max * sizeof(*todo)))) {
+               free(todo);
+               return nir_progress(false, impl, nir_metadata_none);
+            }
+            todo = bigger;
+         }
+         todo[n++] = instr;
+      }
+   }
+   nir_builder b = nir_builder_create(impl);
+
+   for (unsigned i = 0; i < n; i++) {
+      b.cursor = nir_before_instr(todo[i]);
+      progress |= lower_plane_filter_one(&b, nir_instr_as_tex(todo[i]), d);
+   }
+   free(todo);
+   return nir_progress(progress, impl, nir_metadata_none);
 }
 
 /* REPEAT and MIRRORED_REPEAT on a texture stored as F32 words
@@ -2985,8 +3041,8 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                                         so->plane_min, so->plane_mip,
                                         so->plane_mipped};
 
-         NIR_PASS(_, nir, nir_shader_instructions_pass, lower_plane_filter,
-                  nir_metadata_control_flow, &pd);
+         nir_foreach_function_impl (impl, nir)
+            lower_plane_filter(impl, &pd);
          lod_ctl &= ~(so->plane & BITFIELD_MASK(SGX_K_LOD_UNITS));
          dep_mip &= ~so->plane;
       }

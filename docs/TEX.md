@@ -651,7 +651,18 @@ floor(lod + 0.5), a LINEAR one floor(lod) and floor(lod) + 1 mixed by lod's
 fraction, and lod at or below 0 takes the magnification filter at level 0.
 The taps are `texelFetch`-like lookups at those levels, so LINEAR_MIPMAP_*
 filters a mipmapped float texture (2D as well as cube) instead of reading
-one level. `mesa/tests/sgx_cubeplanes`: every texel of every face
+one level. A level's tap is four dependent reads (one a chain), so the second
+level's taps sit in an if and are read only where its weight isn't 0 --
+neither for a magnified sample (the first level alone is the answer) nor for
+one on a level's texels. The mix uses that same weight, so a pixel that runs
+the then-side anyway (a branch whose instances disagree may, ISA.md "a
+divergent branch") still gets the level-0 value: the branch can save reads,
+not change a value -- an A/B of the two framebuffers with a footprint whose
+LOD crosses the cutoff across the screen is pixel for pixel identical. On a
+512x512 quad of RGBA16F a magnified LINEAR_MIPMAP_LINEAR sample is 0.95 ms a
+frame against 1.74 (16 reads instead of 32; LINEAR_MIPMAP_NEAREST, the four
+taps of one level, is 0.83), and the LOD arithmetic is a tenth of that.
+`mesa/tests/sgx_cubeplanes`: every texel of every face
 and level of 8, 16 and 64 texel cubes in RGBA16F, RGB16F, LA16F, RGBA32F
 and L32F, mipmapped and through the level-0 copy, and a magnified half-float
 face with LINEAR against a bilinear filter: all right.
