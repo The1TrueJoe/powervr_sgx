@@ -2611,9 +2611,10 @@ setup_xfb(const nir_shader *nir, struct sgx_compile_options *opts,
  * where the reference has the filtered one (a vertex shader's explicit LOD is
  * the only one that lands in the range: a fragment sample's LOD of 0.19 or
  * less comes with a footprint the size of a texel, and the 2D twin's is 0.85).
- * Half a level down keeps the level (floor(lod + 0.5) is 0 either way) and
- * takes the magnification filter.  Only a txl: an implicit vertex sample's
- * LOD is 0, which already magnifies. */
+ * A LOD in that range becomes one at most -0.5, which the TPU magnifies
+ * (level 0, the magnification filter; the magnified result doesn't depend
+ * on the LOD).  Only a txl: an implicit vertex sample's LOD is 0, which
+ * already magnifies. */
 static bool
 lower_es2_mag(nir_builder *b, nir_tex_instr *tex, void *data)
 {
@@ -2625,12 +2626,14 @@ lower_es2_mag(nir_builder *b, nir_tex_instr *tex, void *data)
       return false;
    b->cursor = nir_before_instr(&tex->instr);
    nir_def *lod = nir_f2fN(b, tex->src[li].src.ssa, 32);
-   /* (lod <= 0.5: nir_fge the other way round, this tree has no nir_fle) */
-   nir_def *shift =
-      nir_bcsel(b, nir_fge(b, nir_imm_float(b, 0.5f), lod),
-                nir_imm_float(b, -0.5f), nir_imm_float(b, 0.0f));
+   /* (lod <= 0.5: nir_fge the other way round, this tree has no nir_fle).
+    * GLES 2.0 3.7.7 magnifies at lod <= c, 0.5 itself included, so the
+    * whole range goes to min(lod, 0) - 0.5, at most -0.5 */
+   nir_def *mag = nir_fge(b, nir_imm_float(b, 0.5f), lod);
+   nir_def *neg = nir_fadd_imm(b, nir_fmin(b, lod, nir_imm_float(b, 0.0f)),
+                               -0.5f);
 
-   nir_src_rewrite(&tex->src[li].src, nir_fadd(b, lod, shift));
+   nir_src_rewrite(&tex->src[li].src, nir_bcsel(b, mag, neg, lod));
    return true;
 }
 
@@ -3602,7 +3605,8 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
        * than 0.5.  st copies ctx->Texture.CubeMapSeamless, which Mesa sets
        * from _mesa_is_gles3(), into every pipe sampler's seamless_cube_map,
        * so the driver has the context's API without a core-Mesa change. */
-      if (samplers[unit] && !samplers[unit]->seamless_cube_map &&
+      if (nir->info.stage == MESA_SHADER_VERTEX && samplers[unit] &&
+          !samplers[unit]->seamless_cube_map &&
           samplers[unit]->mag_img_filter == PIPE_TEX_FILTER_LINEAR &&
           samplers[unit]->min_img_filter == PIPE_TEX_FILTER_NEAREST &&
           samplers[unit]->min_mip_filter != PIPE_TEX_MIPFILTER_NONE)
