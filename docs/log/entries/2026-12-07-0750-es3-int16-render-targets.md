@@ -22,6 +22,8 @@ and render as the 32-bit ones do: R16 one word, the others a pass a plane. Behin
 `render-integer`'s 1000 came back as 233 (RGBA8UI) and -23 (RGBA8I) where GL's conversion
 gives 255 and 127. The channels are now clamped to the byte's range first, signed by the
 output's type (`clamp_bytes`). The 16-bit ones already clamped when narrowed on readback.
+Only integer-typed outputs are clamped: st's clear shader writes an integer clear's words
+through a float output, and clamping those as unsigned broke `fbo.color.clear.{r,rg,rgba}8i`.
 Found by es3-xfb's piglit GL 3.0 run (class C, "render-target formats").
 
 ## Numbers
