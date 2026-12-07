@@ -7,8 +7,9 @@
  * Textures in the SGX545's texture heap, as docs/TEX.md measured them (and
  * the textures session's tools/tex/sgxtex.c checks): power-of-two levels
  * twiddled (square tiles of min(w, h, 16), Morton order with y in the lowest
- * bit), anything else linear with the pitch rounded up to 8 texels; mip
- * level n+1 right after level n.
+ * bit; on the SGX530 the tiles in Morton order too, tile_at), anything else
+ * linear with the pitch rounded up to 8 texels; mip level n+1 right after
+ * level n.
  */
 
 #include <stdlib.h>
@@ -275,8 +276,9 @@ sgx_tex_twiddled(const struct pipe_resource *prsc, unsigned w, unsigned h)
        (!util_is_power_of_two_nonzero(prsc->width0) ||
         !util_is_power_of_two_nonzero(prsc->height0)))
       return false;
-   /* a host-tiled core's PBE writes rows only (sgx_frame530.c) */
-   if ((prsc->bind & PIPE_BIND_RENDER_TARGET) &&
+   /* a host-tiled core's PBE writes rows only (sgx_frame530.c); a cube map
+    * has no linear form, so it stays twiddled and isn't rendered to */
+   if ((prsc->bind & PIPE_BIND_RENDER_TARGET) && prsc->target != PIPE_TEXTURE_CUBE &&
        sgx_screen(prsc->screen)->core->host_tiled)
       return false;
    /* (a 2D array's layers are rendered into as 2D textures) */
@@ -346,17 +348,36 @@ row_count(const struct pipe_resource *prsc, unsigned w, unsigned h)
    return sgx_tex_flat_chain(prsc) ? flat_even(h, w) : h;
 }
 
-/* texel (x, y)'s index in a twiddled w x h level: tiles of min(w, h, 16)
- * square, Morton order inside (y in bit 0), the tiles row by row */
+/* tile (tx, ty)'s place among a twiddled w x h level's tiles of 2^n texels
+ * square: row by row; on a host-tiled core (the SGX530) the tiles of each
+ * min(w, h) square in Morton order (y in bit 0), the squares row by row, so
+ * the square is one Morton order (a 64x64 cube's faces, 2026-12-07) */
 static size_t
-twiddle_index(unsigned w, unsigned h, unsigned x, unsigned y)
+tile_at(const struct pipe_resource *prsc, unsigned w, unsigned h, unsigned n,
+        unsigned tx, unsigned ty)
+{
+   if (!sgx_screen(prsc->screen)->core->host_tiled)
+      return (size_t)ty * (w >> n) + tx;
+
+   unsigned q = util_logbase2(MIN2(w, h)) - n, m = 0;
+
+   for (unsigned b = 0; b < q; b++)
+      m |= (ty >> b & 1) << (2 * b) | (tx >> b & 1) << (2 * b + 1);
+   return (((size_t)(ty >> q) * (w >> n >> q) + (tx >> q)) << 2 * q) + m;
+}
+
+/* texel (x, y)'s index in a twiddled w x h level: tiles of min(w, h, 16)
+ * square, Morton order inside (y in bit 0), the tiles in tile_at's order */
+static size_t
+twiddle_index(const struct pipe_resource *prsc, unsigned w, unsigned h,
+              unsigned x, unsigned y)
 {
    unsigned n = MIN3(util_logbase2(w), util_logbase2(h), util_logbase2(TILE));
    unsigned t = 1u << n, m = 0;
 
    for (unsigned b = 0; b < n; b++)
       m |= (y >> b & 1) << (2 * b) | (x >> b & 1) << (2 * b + 1);
-   return ((size_t)(y >> n) * (w >> n) + (x >> n)) * t * t + m;
+   return tile_at(prsc, w, h, n, x >> n, y >> n) * t * t + m;
 }
 
 /* the word of texel (x, y) of a w x h level in a plane of a word format */
@@ -365,7 +386,7 @@ word_index(const struct pipe_resource *prsc, unsigned w, unsigned h, unsigned x,
            unsigned y)
 {
    if (sgx_tex_word_chain(prsc))
-      return twiddled(w, h) ? twiddle_index(w, h, x, y)
+      return twiddled(w, h) ? twiddle_index(prsc, w, h, x, y)
                             : (size_t)y * sgx_tex_row_pitch(prsc, w, h) + x;
    return (size_t)y * depth_pitch(dev_width(prsc->format, w)) + x;
 }
@@ -732,7 +753,7 @@ encode_rect(struct sgx_resource *res, unsigned level, const uint8_t *src,
    for (unsigned ty = y0 >> n; ty <= (y1 - 1) >> n; ty++) {
       for (unsigned tx = x0 >> n; tx <= (x1 - 1) >> n; tx++) {
          unsigned bx = tx << n, by = ty << n;
-         uint8_t *d = dst + ((size_t)ty * (w >> n) + tx) * t * t * bpp;
+         uint8_t *d = dst + tile_at(prsc, w, h, n, tx, ty) * t * t * bpp;
          bool whole = bx >= x0 && by >= y0 && bx + t <= x1 && by + t <= y1;
          unsigned xa = MAX2(bx, x0), xb = MIN2(bx + t, x1), ya = MAX2(by, y0),
                   yb = MIN2(by + t, y1);
@@ -1049,13 +1070,15 @@ sgx_tex_decode_box(struct sgx_resource *res, unsigned level, unsigned layer,
       return;
    }
    /* a row of tiles in one sequential copy, then reordered in cached memory
-    * (a texel at a time from the heap is a bus read each) */
+    * (a texel at a time from the heap is a bus read each); tiles in Morton
+    * order (tile_at) a texel at a time */
    unsigned n = MIN3(util_logbase2(w), util_logbase2(h), util_logbase2(TILE)),
             t = 1u << n;
    unsigned tx0 = x0 >> n, tx1 = (x1 - 1) >> n;
    size_t tile_bytes = (size_t)t * t * bpp, span = (tx1 - tx0 + 1) * tile_bytes;
    uint32_t spread[TILE];
-   uint8_t *tmp = malloc(span);
+   bool rows = tile_at(prsc, w, h, n, 1, 0) == 1;
+   uint8_t *tmp = rows ? malloc(span) : NULL;
 
    for (unsigned i = 0; i < t; i++) {
       spread[i] = 0;
@@ -1071,11 +1094,14 @@ sgx_tex_decode_box(struct sgx_resource *res, unsigned level, unsigned layer,
       }
       for (unsigned y = MAX2(ty << n, y0); y < MIN2((ty + 1) << n, y1); y++) {
          for (unsigned x = x0; x < x1; x++) {
-            size_t at =
-               ((x >> n) - tx0) * tile_bytes +
-               (size_t)(spread[y & (t - 1)] | spread[x & (t - 1)] << 1) * bpp;
+            size_t in = (size_t)(spread[y & (t - 1)] | spread[x & (t - 1)] << 1) * bpp;
 
-            memcpy(dst + y * stride + (size_t)x * cbpp, s + at, cbpp);
+            if (rows)
+               memcpy(dst + y * stride + (size_t)x * cbpp,
+                      s + ((x >> n) - tx0) * tile_bytes + in, cbpp);
+            else
+               memcpy(dst + y * stride + (size_t)x * cbpp,
+                      src + tile_at(prsc, w, h, n, x >> n, ty) * tile_bytes + in, cbpp);
          }
       }
    }

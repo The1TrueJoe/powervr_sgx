@@ -1131,11 +1131,15 @@ struct prog_info {
    unsigned n_branches;
 };
 
+static uint64_t *insert_samples(const uint64_t *code, unsigned count,
+                                const struct prog_info *info, const unsigned *sa, unsigned *n);
+
 /* A host-tiled core's fragment program (sgx_draw530.c): its iterations as
  * the TSP's 2D sets, two for each of the compiler's sets (a set holds two
  * components on this core; a DOUTI's USE issue k iterates set k into the
  * next pa registers, 2026-12-07), its pixel size, and its code with the
- * colour out.  What it doesn't run yet is refused, with the reason. */
+ * color out and its dependent samples' smps (a cube map's among them).
+ * What it doesn't run yet is refused, with the reason. */
 static bool
 ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct sgx_shader *out,
              const struct prog_info *info, const struct sgx_varyings *vary)
@@ -1150,8 +1154,6 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
    memset(so->ht_slot, 0xff, sizeof(so->ht_slot));
    if (out->stage != MESA_SHADER_FRAGMENT)
       why = "a vertex program";
-   else if (info->n_deps)
-      why = "dependent texture samples";
    else if (out->discards || out->writes_depth || out->n_code1)
       why = "discard or gl_FragDepth";
    else if (out->uses_front_face)
@@ -1160,6 +1162,14 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       why = "constants past sa127";
    else if (vary->point_size || vary->colour)
       why = "gl_PointCoord or the vertex colour";
+   for (unsigned j = 0; !why && j < info->n_deps; j++)
+      if (info->deps[j].fetch || info->deps[j].f16 || info->deps[j].plane ||
+          info->deps[j].state_in_r)
+         why = "a texelFetch, a planar texture or a texture state in registers";
+      /* (a bias or a level, smp h8-9: texture2DProj's with a bias drew
+       * wrong, 2026-12-07) */
+      else if (info->deps[j].smp >> 40 & 3)
+         why = "a texture sample with a bias or a level";
    for (unsigned i = 0; !why && i < vary->n; i++) {
       const struct sgx_varying *v = &vary->v[i];
       unsigned slot;
@@ -1232,17 +1242,48 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
    p->psize = psize;
    p->sa_base = SGXWS_HT_SA_BASE;
    so->ht_n_sa = MAX2(so->const_dwords, out->sa_slots);
+   /* each dependent texture state's three words (T0-T2, the draw's) in SA
+    * after the constants, four apart; the smps that share one read it */
+   if (SGXWS_HT_SA_BASE + so->ht_n_sa + 4 * info->n_states > 128) {
+      so->ht_why = "constants and texture states past sa127";
+      return false;
+   }
+   unsigned sa[SGX_MAX_DEP_SAMPLES];
+
+   for (unsigned k = 0; k < info->n_states; k++)
+      so->dep_sa[k] = SGXWS_HT_SA_BASE + so->ht_n_sa + 4 * k;
+   for (unsigned j = 0; j < info->n_deps; j++) {
+      so->dep_sampler[info->deps[j].state] = info->deps[j].sampler;
+      sa[j] = so->dep_sa[info->deps[j].state];
+   }
+   so->n_deps = info->n_states;
+   so->ht_n_sa += 4 * info->n_states;
    so->color_reg = out->colour_pa;
    so->temps = out->n_temps;
    /* (kept for its blended and masked variants, sgx_fs_program) */
    free(so->code);
    so->n_code = 0;
-   if (!(so->code = malloc(MAX2(out->n_code, 1) * sizeof(*so->code))))
+   if (info->n_deps) {
+      /* each smp with skipinv (h23) clear: a sample whose level it works
+       * out (min and mag filters apart) waits on all four pixels of its
+       * quad, and with it set the GPU resets (2026-12-07) */
+      struct prog_info *pi = malloc(sizeof(*pi));
+
+      if (pi) {
+         *pi = *info;
+         for (unsigned j = 0; j < pi->n_deps; j++)
+            pi->deps[j].smp &= ~(1ull << 55);
+         so->code = insert_samples(out->code, out->n_code, pi, sa, &so->n_code);
+         free(pi);
+      }
+   } else if ((so->code = malloc(MAX2(out->n_code, 1) * sizeof(*so->code)))) {
+      memcpy(so->code, out->code, out->n_code * sizeof(*so->code));
+      so->n_code = out->n_code;
+   }
+   if (!so->code)
       return false;
-   memcpy(so->code, out->code, out->n_code * sizeof(*so->code));
-   so->n_code = out->n_code;
    p->code = so->prog.code =
-      sgxws_ht_upload_fs(ctx->hw, out->code, out->n_code, out->colour_pa, NULL);
+      sgxws_ht_upload_fs(ctx->hw, so->code, so->n_code, out->colour_pa, NULL);
    return p->code != 0;
 }
 

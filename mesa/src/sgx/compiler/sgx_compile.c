@@ -4823,7 +4823,10 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
          sgx_fail(c, "projected read of a varying that isn't iterated");
          return;
       }
-   } else if (!vertex && bi < 0 && pi < 0 && !planar && !grad && hi < 0) {
+   } else if (!vertex && bi < 0 && pi < 0 && !planar && !grad && hi < 0 &&
+              !(c->opts->sgx530 && s->dim == 3)) {
+      /* (the SGX530's PDS hands a sample two coordinates: a cube or a
+       * volume is an smp) */
       /* (a whole varying, or its first components; directly or through a
        * mov that takes its first components in order) */
       int pa = -1;

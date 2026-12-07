@@ -301,10 +301,12 @@ ht_wrap(enum pipe_tex_wrap w)
 }
 
 /* The texture a unit samples: level 0 of a 2D texture without mipmaps
- * sampled, not A8, L8 or LA88; false when this core can't sample it yet.
- * A linear level's rows are its width rounded up to 8 apart, as in the
- * texture heap (2026-12-04); a buffer read in place (a render target, an
- * import) has to have rows so far apart (its pitch, a multiple of 32) */
+ * sampled, or a cube map of one level, not A8, L8 or LA88; false when this
+ * core can't sample it yet.  A linear level's rows are its width rounded up
+ * to 8 apart, as in the texture heap (2026-12-04); a buffer read in place (a
+ * render target, an import) has to have rows so far apart (its pitch, a
+ * multiple of 32).  A cube's faces are twiddled, square and a power of two,
+ * one after the other (sgx_tex_offset) */
 static bool
 ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
 {
@@ -312,10 +314,19 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    const struct pipe_sampler_state *sampler = unit < PIPE_MAX_SAMPLERS ? ctx->samplers[unit] : NULL;
    struct sgx_resource *res;
    unsigned w, h;
+   bool cube;
 
    if (!view || !view->texture ||
-       (view->target != PIPE_TEXTURE_2D && view->target != PIPE_TEXTURE_RECT) ||
+       (view->target != PIPE_TEXTURE_2D && view->target != PIPE_TEXTURE_RECT &&
+        view->target != PIPE_TEXTURE_CUBE) ||
        !sgx_resource_sampleable(res = sgx_resource(view->texture)))
+      return false;
+   /* (a cube with more levels: its faces are further apart, unmeasured
+    * here) */
+   cube = view->target == PIPE_TEXTURE_CUBE;
+   if (cube && (view->texture->target != PIPE_TEXTURE_CUBE || view->texture->last_level ||
+                !res->texture || !sgx_tex_twiddled(view->texture, view->texture->width0,
+                                                   view->texture->height0)))
       return false;
    if (view->u.tex.first_level ||
        (sampler && sampler->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
@@ -324,6 +335,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    w = view->texture->width0, h = view->texture->height0;
    memset(t, 0, sizeof(*t));
    t->w = w, t->h = h;
+   t->cube = cube;
    t->t1_format = res->plane_format ? res->plane_format : sgx_tex_format(view->texture->format);
    /* (A8, L8 and LA88 read as other formats here, and past the texture:
     * the SGX545's T1 numbers aren't this core's for them, 2026-12-07) */
@@ -338,7 +350,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
       t->wrap_t = ht_wrap(sampler->wrap_t);
    }
    if (res->texture) {
-      t->twiddled = sgx_tex_twiddled(view->texture, w, h);
+      t->twiddled = cube || sgx_tex_twiddled(view->texture, w, h);
       t->va = res->bo.va + sgx_tex_offset(view->texture, 0, 0);
    } else {
       t->va = res->bo.va + res->plane_offset;
@@ -346,6 +358,17 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
          return false;
    }
    return t->t1_format != 0;
+}
+
+/* (once a context) */
+static void
+ht_cant_sample(struct sgx_context *ctx)
+{
+   if (!ctx->warned_shader) {
+      fprintf(stderr, "sgx: a texture this core can't sample yet (mipmaps, not 2D or a "
+                      "cube of one level, A8, L8 or LA88)\n");
+      ctx->warned_shader = true;
+   }
 }
 
 /* a sampled texture's buffer, as the frame reads it */
@@ -460,6 +483,16 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          sgx_draw_fill_consts(ctx, MESA_SHADER_FRAGMENT, fs, block, SGXWS_HT_SA_BASE);
          memcpy(st->sa, block + SGXWS_HT_SA_BASE, st->n_sa * 4);
       }
+      /* its dependent samples' texture states, the units' now */
+      for (unsigned k = 0; k < fs->n_deps; k++) {
+         struct sgxws_ht_tex t;
+
+         if (!ht_texture(ctx, fs->dep_sampler[k], &t)) {
+            ht_cant_sample(ctx);
+            return;
+         }
+         sgxws_ht_tex_words(&t, st->sa + fs->dep_sa[k] - SGXWS_HT_SA_BASE);
+      }
       break;
    }
    case SGX_SHADER_FS_VARYING:
@@ -488,11 +521,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       /* its samples' textures, the units' now */
       for (unsigned k = 0; k < st->prog_hw.n_tex; k++) {
          if (!ht_texture(ctx, fs->ht_tex_unit[k], &st->prog_hw.tex[k])) {
-            if (!ctx->warned_shader) {
-               fprintf(stderr, "sgx: a texture this core can't sample yet (mipmaps, "
-                               "not 2D, A8, L8 or LA88)\n");
-               ctx->warned_shader = true;
-            }
+            ht_cant_sample(ctx);
             return;
          }
       }
@@ -569,6 +598,8 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          ht_use_texture(ctx, fs->tex_unit);
       for (unsigned k = 0; st->prog && k < st->prog_hw.n_tex; k++)
          ht_use_texture(ctx, fs->ht_tex_unit[k]);
+      for (unsigned k = 0; st->prog && k < fs->n_deps; k++)
+         ht_use_texture(ctx, fs->dep_sampler[k]);
       if (kind == SGX_SHADER_FS_VARYING || st->textured) {
          bool colour = fs->varying_loc == VARYING_SLOT_COL0 ||
                        fs->varying_loc == VARYING_SLOT_COL1;

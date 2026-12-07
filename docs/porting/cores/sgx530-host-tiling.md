@@ -89,6 +89,11 @@ the next one, because these frames don't store their depth and stencil (C,
 with the sample's coordinate set in b0-3 and b11 on the last sample, then a DOUTT of the
 texture's three words, the SGX535 form (C,
 [log](../../log/entries/2026-12-07-1400-sgx530-texture-samples.md)).
+A cube map's sample, and any other dependent one, is an `smp` in the program, its texture's
+three words in SA after the constants (T1 type 2 for a cube). The PDS hands a sample only two
+coordinates. The `smp`s have skipinv clear: with it set, a sample that works out its level
+resets the GPU. Twiddled tiles are in Morton order on this core, not row by row (C,
+[log](../../log/entries/2026-12-07-1600-sgx530-cube-maps.md)).
 
 **The scissor is applied on the CPU:** each triangle is clipped to it in window space before
 it's binned. The SGX545's way, pass type 3 objects that write the ISP's visible bits (STATE.md
