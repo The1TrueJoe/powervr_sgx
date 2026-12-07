@@ -438,6 +438,10 @@ name r124 / r125 read and write i0 / i1).
 | hw4 | h9 | 0 fdsx, 1 fdsy |
 | hw6 | - | fmad16 |
 
+**SGX530** (**hardware**, 2026-12-06, hwt_p3): frcp, frsq, flog2 and fexp2 give the
+SGX545's results. Sub-ops 4-6 alias to them: fsqrt computes rcp, fsin rsq and fcos log2
+(h16 ignored), so a compiler lowers sqrt, sin and cos on the SGX530.
+
 All sub-op values **oracle**; hw1 names **corpus** (one-op shaders), values
 **hardware** (hwt_p3); hw0 fmad/fsubflr **corpus**. Semantics **hardware**
 (hwt_p1, hwt_p5): fmad = s0*s1 + s2; **fadm = (s0 + s1) * s2**; **fmsa =
@@ -450,6 +454,8 @@ fminmax/fmaxmin: the vendor assembler encodes fmin(a, b) as hw3 sub 1 on
 (hwt_p4, all six orderings of (1, 2, 3)): **fminmax (sub 1) = min(max(s0,
 s1), s2)**, **fmaxmin (sub 0) = max(min(s0, s2), s1)**: a clamp is one
 instruction, `fminmax d, x, lo, hi`.
+**SGX530** (**hardware**, hwt_p4 with h21 set, all six orderings): sub 1 = max(s1, s2) and
+sub 0 = min(s1, s2): two sources, s0 unused.
 
 Modifiers, 3-source ops (**oracle**; each bit **hardware**, hwt_p1 `fmad_*`:
 -|src1| and -|src2| combine as expected): h7 = |src0|; src0 negate has no bit
@@ -491,6 +497,27 @@ write mask. **hardware** (hwt_p3 `frcp_rpt4_*`, `frcp_mask*`): rcnt rpt=4
 on r0-r3 writes 1/r0..1/r3 to r4-r7; mask=5 writes r4 = 1/r0 and r6 = 1/r2
 only (bit n enables iteration n; source and destination step over all four);
 mask=0 writes nothing.
+
+**SGX530** (**hardware**, an OMAP3630 board, 2026-12-06, `tools/isa/hwt530.py`): hw0
+follows hw1's form. h21 is rcnt, not moe, and with h21 clear h12-15 is the write mask. So
+the SGX545's single fmad (h21 and h12-15 zero) has mask 0 and writes nothing. With h21 set
+(count 1), fmad, fadm, fmsa and fsubflr give the SGX545's results with every source
+modifier, F16 sources and hardware-constant operands (hwt_p1, hwt_p5). The same holds for
+mov: `mov o0, r3 [end]` with mask 0 never writes o0 and hangs the pixel task, and with
+`mask=1` it writes o0. That is the "mov hangs" of the 2026-11-30 log.
+**SGX530 repeats** (hwt_p1 `rpt_*` with h21 set): a count (h12-15 = count - 1) steps every
+operand and the destination each iteration, the SGX545's `moe`/`inc0 inc1 inc2` result.
+h8/h14/h15 don't select operands: a repeat that steps only some sources has no SGX530 form,
+so it is split.
+**SGX530 registers** (**hardware**, 2026-12-06): a pixel task's temporaries come from the
+object's pixel size (its PDS control word, b0-6), in fours. r<n> wraps modulo that: at pixel
+size 1-4, r4 and r8 read r0; at 5-8, r8 reads r0; at 16, r16 reads r0 and r24 reads r8. The
+DOUTU count (word 0 b24-31) doesn't grant them, and no bit of the DOUTU's three words does.
+(Results before this used 4 registers, so r4 and up were aliases.)
+**SGX530 subset** (2026-12-07-0200 log): with h21 on hw 0/2/3/4/6 and 16 registers, 514 of
+762 hwt tests match the SGX545. The rest are efo/fdual, rint, fmad16 swizzles, C10 operands and
+`setfc`, sqrt/sin/cos, three-source min/max, call, and repeats stepping only some sources. A
+compiler for the SGX530 avoids those for now.
 
 h22 = fmt (format select, **oracle**): set when any source is F16; every
 source number then has 6 bits and number bit 6 marks that source as F16

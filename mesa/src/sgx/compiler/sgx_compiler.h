@@ -61,6 +61,11 @@ struct sgx_layout {
 
 struct sgx_compile_options {
    const struct sgx_layout *layout; /* NULL: the compiler's own numbering */
+   /* code for the SGX530 (ISA.md "SGX530"): the float 3-source and dot
+    * classes with h21 (a count) set, repeats only where every operand
+    * steps, two-source min/max, sqrt and saturate lowered, and none of
+    * F16, C10, efo or fdual (the caller leaves f16 off) */
+   bool sgx530;
    bool verbose;
    /* mediump/lowp arithmetic in F16 (NIR from Mesa's precision lowering):
     * F16 iteration, fmad16, F16/C10 uniforms */
@@ -212,7 +217,7 @@ struct sgx_varyings {
 #define SGX_SLOT_NONE     0xffff
 /* constant numbers: uniforms from 0, the driver's own above them, from 2008
  * (docs/GL3.md) */
-#define SGX_MAX_CONST_K   2384
+#define SGX_MAX_CONST_K   2640
 #define SGX_MAX_CONST_MAP (SGX_MAX_CONST_K + 32) /* every constant and literal */
 /* a memory block window per 128 words (ld.a.d's offset is 7 bits): enough
  * for every constant a program can name (a vertex program's 1572 uniform
