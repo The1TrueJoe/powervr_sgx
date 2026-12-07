@@ -2388,7 +2388,8 @@ tex_units(nir_tex_instr *tex)
    return first < 32 ? BITFIELD_RANGE(first, MIN2(n, 32 - first)) : 0;
 }
 
-/* an implicit-LOD 2D or cube sample */
+/* an implicit-LOD 2D or cube sample; a projected one only with a bias
+ * (lower_dep_lod divides it), the others keep the PDS's projection */
 static bool
 lod_sample(nir_tex_instr *tex)
 {
@@ -2398,7 +2399,8 @@ lod_sample(nir_tex_instr *tex)
              tex->sampler_dim == GLSL_SAMPLER_DIM_3D) &&
             !tex->is_array)) &&
           nir_tex_instr_src_index(tex, nir_tex_src_coord) >= 0 &&
-          nir_tex_instr_src_index(tex, nir_tex_src_projector) < 0 &&
+          (nir_tex_instr_src_index(tex, nir_tex_src_projector) < 0 ||
+           nir_tex_instr_src_index(tex, nir_tex_src_bias) >= 0) &&
           nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) < 0;
 }
 
@@ -2531,6 +2533,30 @@ lower_dep_lod(nir_builder *b, nir_tex_instr *tex, void *data)
    if ((cube || vol) && coord->bit_size != 32) {
       coord = nir_f2f32(b, coord);
       nir_src_rewrite(&tex->src[ci].src, coord);
+   }
+   /* A projected sample (texture2DProj with a bias): the LOD is the divided
+    * coordinate's, so the GLSL divide happens here, as lower_lod_ctl's, and
+    * the sample takes the coordinate as one.  The hardware's own projection
+    * is the PDS's (find_projected), which has no bias; left to the sample's
+    * dependent path the divide stayed in the program and the LOD came out of
+    * the quad's coordinate registers instead (dEQP texture2dproj_vec4_bias:
+    * the whole frame at the last level). */
+   int pi = nir_tex_instr_src_index(tex, nir_tex_src_projector);
+   if (pi >= 0) {
+      nir_def *q = nir_frcp(b, nir_f2f32(b, tex->src[pi].src.ssa));
+      unsigned nc = coord->num_components;
+      nir_def *comp[3];
+
+      for (unsigned i = 0; i < nc; i++)
+         comp[i] = nir_fmul(b, nir_f2f32(b, nir_channel(b, coord, i)), q);
+      coord = nir_vec(b, comp, nc);
+      nir_src_rewrite(&tex->src[ci].src, coord);
+      /* (shadow2DProj: the comparison value is divided too) */
+      int si = nir_tex_instr_src_index(tex, nir_tex_src_comparator);
+      if (si >= 0)
+         nir_src_rewrite(&tex->src[si].src,
+                         nir_fmul(b, nir_f2f32(b, tex->src[si].src.ssa), q));
+      nir_tex_instr_remove_src(tex, pi);
    }
    nir_def *dx = nir_ddx_coarse(b, coord), *dy = nir_ddy_coarse(b, coord);
    int bi = nir_tex_instr_src_index(tex, nir_tex_src_bias);
