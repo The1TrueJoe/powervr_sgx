@@ -1883,6 +1883,8 @@ pack_int_outputs(nir_shader *nir, unsigned kind,
          nir_def *v = st->src[1].ssa;
          if (blend)
             v = blend_plane(&b, out, v, kind, so);
+         if (so->rt_ufloat)
+            v = nir_fmax(&b, v, nir_imm_floatN_t(&b, 0.0, v->bit_size));
          nir_def *word = pack_word(&b, v, nir_intrinsic_write_mask(st), kind);
          out->type = glsl_uint_type();
          nir_store_deref(&b, nir_build_deref_var(&b, out), word, 0x1);
@@ -4110,6 +4112,8 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
                   ? 3 + ctx->rt_plane /* a plane: channel rt_plane */
                : sgx_tex_raw32(sgx_cbuf(ctx)->format) ? 2
                                                                  : 1;
+   bool rt_ufloat =
+      rt_int && sgx_cbuf(ctx)->format == PIPE_FORMAT_R11G11B10_FLOAT;
    /* an sRGB colour buffer: encoded, and blended in the program
     * (lower_srgb_output), with the blend the variant's */
    memset(&rt_blend, 0, sizeof(rt_blend));
@@ -4160,6 +4164,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
    for (unsigned i = 0; i < ARRAY_SIZE(fs->variants_srgb); i++) {
       if (fs->variants_srgb[i] && tex_key_is(fs->variants_srgb[i], &k) &&
           fs->variants_srgb[i]->rt_int == rt_int &&
+          fs->variants_srgb[i]->rt_ufloat == rt_ufloat &&
           fs->variants_srgb[i]->rt_target == rt_target &&
           fs->variants_srgb[i]->rt_srgb == rt_srgb &&
           fs->variants_srgb[i]->no_discard == lines &&
@@ -4179,6 +4184,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
    (*slot)->depth_pa = -1;
    tex_key_set(*slot, &k);
    (*slot)->rt_int = rt_int;
+   (*slot)->rt_ufloat = rt_ufloat;
    (*slot)->rt_target = rt_target;
    (*slot)->rt_srgb = rt_srgb;
    (*slot)->no_discard = lines;

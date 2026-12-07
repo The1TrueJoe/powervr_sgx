@@ -247,6 +247,8 @@ struct sgx_pipe_shader {
    /* colour buffer 0 is an integer format (pack_int_outputs): 0 not, 1 one of
     * 8 bits a channel, 2 R32, 3 + c channel c's plane of RG32 / RGBA32 */
    uint8_t rt_int;
+   /* and an unsigned float one (R11G11B10F's planes): negative stored 0 */
+   bool rt_ufloat;
    /* MRT: 1 + the colour buffer this variant draws into, its DATA output
     * made output 0 (remap_outputs); 0 a single buffer */
    uint8_t rt_target;
