@@ -347,6 +347,11 @@ which groups follow, in this order:
 | 22-24 | depth compare, `GL enum - 0x200`: never, less, equal, lequal, greater, notequal, gequal, always. Depth test off, or no depth buffer, gives always + no write (`0x01d00000`) | hardware (greater); capture (`dless`, `dnever`, `dgreater`); hardware (open driver) |
 | 25-27 | pass type: 0 opaque, 1 translucent (any glBlendFunc; `b1`/`b2`/`b3` captures), 2 translucent + discard, **3 viewport/scissor generate** (`viewport`/`scissor` captures), 4 punch-through (discard/alpha test), 5 depth-only (stencil/discard special case) | capture (0, 1, 3); hardware (4: run a5; 0, 1, 3, 4: open driver); unconfirmed (2, 5) |
 
+The SGX530's host-tiled objects read ISPA and ISPB the same way: the depth compare and write
+disable, pass type 1 for a blend (o0 starts as the tile's colour), b21 and ISPB b4-7 for the
+colour mask, each checked pixel by pixel (log 2026-12-07-0600). Its stencil isn't working
+yet: objects carrying ISPC stalled the 3D.
+
 ### ISPB
 
 | bits | field | tag |
@@ -830,6 +835,48 @@ largest point size [capture; no draw of ours has run this yet].
 - A point's square is `[c - size/2, c + size/2)` around its center
   [hardware: p1-p3].
 - Without gl_PointSize written (`pt1`) the DDK draws nothing [capture].
+
+**An indexed point list drops entries** [hardware, 2026-12-02: a fragment
+counter, `plistb`/`plists` in `~/work-g2/g2cprobe.c`, additive blending and
+stencil INCR agree]. A `GL_POINTS` draw whose indices come from a 16-bit
+list does not rasterize every entry, and nothing in the six draw words
+changes it:
+
+- dEQP's `draw_elements.points` list (25 indices over 23 vertices, one
+  1-pixel point a draw) rasterizes **14 fragments**: 14 of its 19 distinct
+  values, and none of its 6 repeats (no pixel takes a second fragment).
+  dEQP's 25-index list loses entries 11 (v13), 14 (v12), 15 (v19), 22 (v20)
+  and 23 (v7).
+- The control is exact: 25 copies of one index draw **25 fragments on one
+  pixel**, and the identity list 0..24 draws 25 in 25 pixels. `glDrawArrays`
+  goes through the identity list and never loses one, which is why dEQP's
+  `drawArrays` cases pass.
+- Which entries go follows the *sequence*, not the vertex or the address:
+  16 rotations of the list keep the loss on the same entries, and a vertex's
+  data can be swapped without moving it [hardware].
+- The list has to continue past an entry for it to drop: in prefixes of the
+  failing list position 11 drops from n=12, 14 from n=15, 15 from n=16, 22
+  from n=23, 23 from n=25, and in 416 lists (the list's first L entries plus
+  one appended x, L 0..12, x 0..31) no appended entry drops. The VDM drains
+  at the end of a list.
+- A single new vertex earlier in the list changes the fate of later entries,
+  even ones before it; a value already fetched changes nothing (160
+  single-entry perturbations).
+- Repeats are not dropped in general, but they are not reliable either: 23
+  copies of index 5 after one 0 draw 24 fragments (all of them), `0,1`
+  twelve times draws 13 (one of the two values 12 times, the other once) and
+  `0..7` three times draws 10. So the count depends on the whole sequence,
+  not on a per-index rule.
+- 8-, 16- and 32-bit indices lose identically (`UNSIGNED_BYTE`,
+  `UNSIGNED_SHORT`, `UNSIGNED_INT`), so it is not the 16-bit packing; the
+  batch word (16 → 1), the max-index word and zero-copy vs the CPU gather
+  change nothing either.
+
+So the VDM's index list cannot be handed a point draw as it is: the driver
+gathers the vertices in list order and draws the identity list for
+`GL_POINTS` with an index buffer (`sgx_draw.c`, `sgx_draw_vbo_impl`). The
+DDK has no capture of a non-ascending point list to compare with (its point
+draws use the identity buffer), so there is no known-correct word to match.
 
 ### Clip planes, shading, polygon and line state: native or lowered
 

@@ -133,6 +133,70 @@ match_vs(struct sgx_pipe_shader *so)
    so->kind = SGX_SHADER_VS_POSITION;
 }
 
+/* a host-tiled core: the stored colour is one 2D texture's sample, all four
+ * components in order, at a varying's x and y, which the PDS samples, or
+ * that times a vec4 varying, component by component (sgx_draw530.c) */
+static bool
+match_tex(struct sgx_pipe_shader *so, nir_intrinsic_instr *st)
+{
+   nir_tex_instr *tex = NULL;
+   nir_intrinsic_instr *load = NULL, *colour = NULL;
+
+   for (unsigned c = 0; c < 4; c++) {
+      nir_scalar s = nir_scalar_chase_movs(nir_get_scalar(st->src[0].ssa, c));
+
+      /* texel * colour, either way round */
+      if (nir_scalar_is_alu(s) && nir_scalar_alu_op(s) == nir_op_fmul) {
+         nir_scalar a = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0)),
+                    b = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 1));
+
+         if (nir_def_instr_type(a.def) != nir_instr_type_tex) {
+            nir_scalar t = a;
+            a = b, b = t;
+         }
+         if (!nir_scalar_is_intrinsic(b))
+            return false;
+         nir_intrinsic_instr *l = nir_def_as_intrinsic(b.def);
+
+         if (l->intrinsic != nir_intrinsic_load_input || b.comp + nir_intrinsic_component(l) != c ||
+             !nir_src_is_const(l->src[0]) || nir_src_as_uint(l->src[0]) ||
+             (colour && l != colour) || (c && !colour))
+            return false;
+         colour = l;
+         s = a;
+      } else if (colour) {
+         return false;
+      }
+      if (s.comp != c || nir_def_instr_type(s.def) != nir_instr_type_tex ||
+          (tex && nir_def_as_tex(s.def) != tex))
+         return false;
+      tex = nir_def_as_tex(s.def);
+   }
+   if (tex->op != nir_texop_tex || tex->is_array || tex->is_shadow ||
+       (tex->sampler_dim != GLSL_SAMPLER_DIM_2D &&
+        tex->sampler_dim != GLSL_SAMPLER_DIM_EXTERNAL) ||
+       tex->num_srcs != 1 || tex->src[0].src_type != nir_tex_src_coord ||
+       tex->coord_components != 2)
+      return false;
+   for (unsigned c = 0; c < 2; c++) {
+      nir_scalar s = nir_scalar_chase_movs(nir_get_scalar(tex->src[0].src.ssa, c));
+
+      if (!nir_scalar_is_intrinsic(s))
+         return false;
+      nir_intrinsic_instr *l = nir_def_as_intrinsic(s.def);
+
+      if (l->intrinsic != nir_intrinsic_load_input || s.comp + nir_intrinsic_component(l) != c ||
+          !nir_src_is_const(l->src[0]) || nir_src_as_uint(l->src[0]) || (load && l != load))
+         return false;
+      load = l;
+   }
+   so->varying_loc = nir_intrinsic_io_semantics(load).location;
+   so->tex_colour_loc = colour ? (int)nir_intrinsic_io_semantics(colour).location : -1;
+   so->tex_unit = tex->texture_index;
+   so->kind = SGX_SHADER_FS_TEXTURE;
+   return true;
+}
+
 static void
 match_fs(struct sgx_pipe_shader *so, bool host_tiled)
 {
@@ -182,6 +246,8 @@ match_fs(struct sgx_pipe_shader *so, bool host_tiled)
          return;
       }
       load = NULL;
+      if (match_tex(so, st))
+         return;
    }
    for (unsigned c = 0; c < 4; c++) {
       unsigned comp;
@@ -458,6 +524,31 @@ array_frag_xy(nir_builder *b)
                          .io_semantics.num_slots = 1);
 }
 
+/* v as each pixel of a fragment's 2x2 quad has it, for all four: the
+ * first pixel's, the one beside it, the one below, and the fourth's as
+ * v10 + v01 - v00 (lower_tex_array says how, and when that is exact) */
+static void
+quad_values(nir_builder *b, nir_def *v, nir_def *vq[4])
+{
+   nir_def *xy = nir_ffloor(b, array_frag_xy(b));
+   nir_def *xo = nir_ffract(b, nir_fmul_imm(b, nir_channel(b, xy, 0), 0.5f));
+   nir_def *yo = nir_ffract(b, nir_fmul_imm(b, nir_channel(b, xy, 1), 0.5f));
+   nir_def *zero = nir_imm_float(b, 0.0f);
+   /* 0.5 for an odd x or y: xo, yo in {0, 0.5} */
+   nir_def *r0 = nir_ddx_coarse(b, nir_fmul(b, yo, xo)); /* row0's yo * 0.5 */
+   nir_def *row0 = nir_feq(b, nir_fmul_imm(b, yo, 0.5f), r0);
+   nir_def *left = nir_feq(b, xo, zero);
+   nir_def *rs = nir_ddy_coarse(b, nir_bcsel(b, row0, zero, nir_imm_float(b, 1.0f)));
+
+   vq[0] = nir_fneg(b, nir_ddx_coarse(b, nir_bcsel(b, nir_iand(b, row0, left), v, zero)));
+   vq[1] = nir_ddx_coarse(
+      b, nir_bcsel(b, nir_iand(b, row0, nir_inot(b, left)), v, zero));
+   vq[2] = nir_fdiv(
+      b, nir_ddy_coarse(b, nir_bcsel(b, nir_iand(b, nir_inot(b, row0), left), v, zero)),
+      rs);
+   vq[3] = nir_fsub(b, nir_fadd(b, vq[1], vq[2]), vq[0]);
+}
+
 /* layer clamp(floor(z + 0.5), 0, n - 1), and the state with T2, the
  * address, moved on to it */
 static nir_def *
@@ -540,22 +631,9 @@ lower_tex_array(nir_builder *b, nir_tex_instr *tex, void *data)
       return true;
    }
 
-   nir_def *xy = nir_ffloor(b, array_frag_xy(b));
-   nir_def *xo = nir_ffract(b, nir_fmul_imm(b, nir_channel(b, xy, 0), 0.5f));
-   nir_def *yo = nir_ffract(b, nir_fmul_imm(b, nir_channel(b, xy, 1), 0.5f));
-   nir_def *zero = nir_imm_float(b, 0.0f);
-   /* 0.5 for an odd x or y: xo, yo in {0, 0.5} */
-   nir_def *r0 = nir_ddx_coarse(b, nir_fmul(b, yo, xo)); /* row0's yo * 0.5 */
-   nir_def *row0 = nir_feq(b, nir_fmul_imm(b, yo, 0.5f), r0);
-   nir_def *left = nir_feq(b, xo, zero);
-   nir_def *rs = nir_ddy_coarse(b, nir_bcsel(b, row0, zero, nir_imm_float(b, 1.0f)));
-   nir_def *z00 = nir_fneg(b, nir_ddx_coarse(b, nir_bcsel(b, nir_iand(b, row0, left), z, zero)));
-   nir_def *z10 = nir_ddx_coarse(
-      b, nir_bcsel(b, nir_iand(b, row0, nir_inot(b, left)), z, zero));
-   nir_def *z01 = nir_fdiv(
-      b, nir_ddy_coarse(b, nir_bcsel(b, nir_iand(b, nir_inot(b, row0), left), z, zero)),
-      rs);
-   nir_def *zq[4] = {z00, z10, z01, nir_fsub(b, nir_fadd(b, z10, z01), z00)};
+   nir_def *zq[4];
+
+   quad_values(b, z, zq);
 
    /* the four samples: the instruction itself the first, three clones put
     * after it, each in the shader before its sources change; their states
@@ -1053,6 +1131,96 @@ struct prog_info {
    unsigned n_branches;
 };
 
+/* A host-tiled core's fragment program (sgx_draw530.c): its iterations as
+ * the TSP's 2D sets, two for each of the compiler's sets (a set holds two
+ * components on this core; a DOUTI's USE issue k iterates set k into the
+ * next pa registers, 2026-12-07), its pixel size, and its code with the
+ * colour out.  What it doesn't run yet is refused, with the reason. */
+static bool
+ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct sgx_shader *out,
+             const struct prog_info *info, const struct sgx_varyings *vary)
+{
+   struct sgxws_ht_prog *p = &so->ht_prog;
+   uint8_t slot_of_set[SGX_MAX_SETS];
+   const char *why = NULL;
+   unsigned pa = 0, n = 0, psize;
+
+   memset(p, 0, sizeof(*p));
+   memset(slot_of_set, 0xff, sizeof(slot_of_set));
+   memset(so->ht_slot, 0xff, sizeof(so->ht_slot));
+   if (out->stage != MESA_SHADER_FRAGMENT)
+      why = "a vertex program";
+   else if (info->n_deps || out->n_samples)
+      why = "texture samples";
+   else if (out->discards || out->writes_depth || out->n_code1)
+      why = "discard or gl_FragDepth";
+   else if (out->uses_front_face)
+      why = "gl_FrontFacing";
+   else if (out->mem_dwords)
+      why = "constants past sa127";
+   else if (vary->point_size || vary->colour)
+      why = "gl_PointCoord or the vertex colour";
+   for (unsigned i = 0; !why && i < vary->n; i++) {
+      const struct sgx_varying *v = &vary->v[i];
+      unsigned slot;
+
+      if (sscanf(v->name, "sgx_v%u", &slot) != 1 || v->split) {
+         why = "a built-in varying";
+         break;
+      }
+      for (unsigned r = 0; r < v->rows && v->set + r < SGX_MAX_SETS; r++)
+         slot_of_set[v->set + r] = slot + r;
+   }
+   for (unsigned i = 0; !why && i < out->n_iters; i++) {
+      const struct sgx_iter_info *it = &out->iters[i];
+
+      if (it->sample || it->f16 || it->pointcoord || it->flat || it->pa != pa ||
+          it->regs != it->comps) {
+         why = "an iteration not plain F32";
+         break;
+      }
+      if (2 * it->set + 1 >= SGXWS_HT_MAX_SETS || slot_of_set[it->set] == 0xff) {
+         why = "more varyings than five sets";
+         break;
+      }
+      /* DOUTI: b0-3 15 (no sample), b12-15 the USE issue, b22-23 the
+       * components less 1, b26-27 3 (interpolated), b25 the last */
+      for (unsigned h = 0; 2 * h < it->comps; h++)
+         p->douti[n++] = 0x0c00000fu | (2 * it->set + h) << 12 |
+                         (MIN2(it->comps - 2 * h, 2) - 1) << 22;
+      pa += it->regs;
+      p->n_sets = MAX2(p->n_sets, 2 * (it->set + 1));
+   }
+   if (n)
+      p->douti[n - 1] |= 1u << 25;
+   p->n_iters = n;
+   for (unsigned s = 0; s < p->n_sets / 2; s++)
+      so->ht_slot[s] = slot_of_set[s];
+   /* the pixel size: the primary attributes and the temporaries together
+    * (the core rounds it up to fours, 2026-12-07); over 16 nothing renders
+    * (2026-12-03) */
+   psize = MAX2(out->n_pa + out->n_temps, 1);
+   if (!why && psize > 16)
+      why = "over 16 registers a pixel";
+   so->ht_why = why;
+   if (why)
+      return false;
+   p->psize = psize;
+   so->ht_n_sa = MAX2(so->const_dwords, out->sa_slots);
+   so->color_reg = out->colour_pa;
+   so->temps = out->n_temps;
+   /* (kept for its blended and masked variants, sgx_fs_program) */
+   free(so->code);
+   so->n_code = 0;
+   if (!(so->code = malloc(MAX2(out->n_code, 1) * sizeof(*so->code))))
+      return false;
+   memcpy(so->code, out->code, out->n_code * sizeof(*so->code));
+   so->n_code = out->n_code;
+   p->code = so->prog.code =
+      sgxws_ht_upload_fs(ctx->hw, out->code, out->n_code, out->colour_pa, NULL);
+   return p->code != 0;
+}
+
 /* The flat program with each dependent sample's smp and its wdf put in
  * (ISA.md "The texture-sample sequence"): the template with the raw texel's
  * temporary as destination (l21-27, h7 clear: r) and the sampler's 4 state
@@ -1245,9 +1413,150 @@ lower_unit_txp(nir_builder *b, nir_instr *instr, void *data)
  * texel itself), decoded (nir_lower_tex's lower_srgb, after this) and mixed
  * here.  Only for textures sampled at one level (sgx_fs_for): the level a
  * minified lookup takes isn't known to the shader.  A 2D array's layer isn't
- * filtered: the four taps are of the one layer the sample names.
+ * filtered: the four taps are of the one layer the sample names.  A cube's
+ * taps are on the face GL picks for the direction (cube_face), each turned
+ * back into a direction; a tap past the face's edge points into the face
+ * beside it, where the sampler finds the texel across the edge.
  * data: the units.
  */
+
+/* A direction's cube face as GL picks it: the face's outward axis n and
+ * the axes u, v its s and t run along (s = (d.u / d.n + 1) / 2) */
+static void
+cube_face(nir_builder *b, nir_def *d, nir_def **n, nir_def **u, nir_def **v)
+{
+   nir_def *x = nir_channel(b, d, 0), *y = nir_channel(b, d, 1),
+           *z = nir_channel(b, d, 2);
+   nir_def *ax = nir_fabs(b, x), *ay = nir_fabs(b, y), *az = nir_fabs(b, z);
+   nir_def *xm = nir_iand(b, nir_fge(b, ax, ay), nir_fge(b, ax, az));
+   nir_def *ym = nir_fge(b, ay, az);
+   nir_def *one = nir_imm_float(b, 1.0f), *zero = nir_imm_float(b, 0.0f),
+           *neg = nir_imm_float(b, -1.0f);
+   nir_def *sx = nir_bcsel(b, nir_fge_imm(b, x, 0.0), one, neg),
+           *sy = nir_bcsel(b, nir_fge_imm(b, y, 0.0), one, neg),
+           *sz = nir_bcsel(b, nir_fge_imm(b, z, 0.0), one, neg);
+   nir_def *xm3 = nir_replicate(b, xm, 3), *ym3 = nir_replicate(b, ym, 3);
+   nir_def *down = nir_vec3(b, zero, neg, zero);
+
+   /* +-X: s along -+z, t along -y; +-Y: s along x, t along +-z; +-Z: s along
+    * +-x, t along -y */
+   *n = nir_bcsel(b, xm3, nir_vec3(b, sx, zero, zero),
+                  nir_bcsel(b, ym3, nir_vec3(b, zero, sy, zero),
+                            nir_vec3(b, zero, zero, sz)));
+   *u = nir_bcsel(b, xm3, nir_vec3(b, zero, zero, nir_fneg(b, sx)),
+                  nir_bcsel(b, ym3, nir_vec3(b, one, zero, zero),
+                            nir_vec3(b, sz, zero, zero)));
+   *v = nir_bcsel(b, xm3, down,
+                  nir_bcsel(b, ym3, nir_vec3(b, zero, zero, sy), down));
+}
+
+/* a direction's (s, t) on the face GL picks for it, and the face's basis
+ * (cube_face); d 32-bit */
+static nir_def *
+cube_face_st(nir_builder *b, nir_def *d, nir_def **n, nir_def **u,
+             nir_def **v)
+{
+   cube_face(b, d, n, u, v);
+   nir_def *ma = nir_frcp(b, nir_fdot(b, d, *n));
+
+   return nir_fadd_imm(
+      b,
+      nir_fmul_imm(b,
+                   nir_vec2(b, nir_fmul(b, nir_fdot(b, d, *u), ma),
+                            nir_fmul(b, nir_fdot(b, d, *v), ma)),
+                   0.5),
+      0.5);
+}
+
+/* where filter_taps' four taps read */
+struct taps_at {
+   nir_def *sz;    /* texels a side (2 floats); NULL: (s, t) in texels */
+   nir_def *coord; /* the sample's coordinate (a 2D array's layer) */
+   bool array;
+   nir_def *fn, *fu, *fv; /* a cube face's basis (cube_face); NULL: no cube */
+   /* the taps' level (they become txl, read with NEAREST: SGX_TEX_FETCH);
+    * NULL: the sample's own */
+   nir_def *lod;
+   /* a tap past a cube face's corner reads the mean of the other three, as
+    * GL's seamless filtering has it */
+   bool corners;
+   /* where true, NEAREST: the tap nearest (s, t) alone (its weight rounded) */
+   nir_def *nearest;
+};
+
+/* LINEAR as four taps of tex at the texel centres around (s, t), mixed
+ * here: each tap a copy of tex at its own coordinate.  A cube's taps are
+ * turned back into directions: a tap past the face's edge points into the
+ * face beside it, where the sampler finds the texel across the edge */
+static nir_def *
+filter_taps(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *st,
+            const struct taps_at *a)
+{
+   nir_def *u = nir_fadd_imm(b, a->sz ? nir_fmul(b, st, a->sz) : st, -0.5);
+   nir_def *i0 = nir_ffloor(b, u);
+   nir_def *f = nir_fsub(b, u, i0);
+   nir_def *t[4], *corner[4];
+
+   if (a->nearest)
+      f = nir_bcsel(b, nir_replicate(b, a->nearest, 2),
+                    nir_ffloor(b, nir_fadd_imm(b, f, 0.5)), f);
+   unsigned n = tex->def.num_components;
+
+   for (unsigned k = 0; k < 4; k++) {
+      nir_tex_instr *tap = nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
+      nir_def *c =
+         nir_fadd(b, i0, nir_imm_vec2(b, (k & 1) + 0.5f, (k >> 1) + 0.5f));
+
+      /* the coordinate before the tap that reads it */
+      if (a->sz)
+         c = nir_fdiv(b, c, a->sz);
+      if (a->array)
+         c = nir_vec3(b, nir_channel(b, c, 0), nir_channel(b, c, 1),
+                      nir_channel(b, a->coord, 2));
+      corner[k] = NULL;
+      /* the tap's direction: n + (2s - 1) u + (2t - 1) v */
+      if (a->fn) {
+         nir_def *e = nir_fadd_imm(b, nir_fmul_imm(b, c, 2.0), -1.0);
+
+         if (a->corners) {
+            nir_def *ae = nir_fabs(b, e);
+
+            nir_def *one = nir_imm_float(b, 1.0f);
+
+            /* past both edges */
+            corner[k] = nir_iand(b, nir_flt(b, one, nir_channel(b, ae, 0)),
+                                 nir_flt(b, one, nir_channel(b, ae, 1)));
+         }
+         c = nir_fadd(b, a->fn,
+                      nir_fadd(b, nir_fmul(b, a->fu, nir_channel(b, e, 0)),
+                               nir_fmul(b, a->fv, nir_channel(b, e, 1))));
+         c = nir_f2fN(b, c, tex->src[ci].src.ssa->bit_size);
+      }
+      nir_builder_instr_insert(b, &tap->instr);
+      nir_src_rewrite(&tap->src[ci].src, c);
+      if (a->lod) {
+         nir_src_rewrite(&tap->src[nir_tex_instr_src_index(tap, nir_tex_src_lod)].src,
+                         a->lod);
+         tap->backend_flags |= SGX_TEX_FETCH;
+      }
+      t[k] = &tap->def;
+   }
+   if (a->corners) {
+      nir_def *sum = nir_fadd(b, nir_fadd(b, t[0], t[1]), nir_fadd(b, t[2], t[3]));
+
+      for (unsigned k = 0; k < 4; k++)
+         t[k] = nir_bcsel(b, nir_replicate(b, corner[k], n),
+                          nir_fmul_imm(b, nir_fsub(b, sum, t[k]), 1.0 / 3.0),
+                          t[k]);
+   }
+   unsigned bits = tex->def.bit_size;
+   nir_def *fx = nir_f2fN(b, nir_replicate(b, nir_channel(b, f, 0), n), bits);
+   nir_def *fy = nir_f2fN(b, nir_replicate(b, nir_channel(b, f, 1), n), bits);
+
+   return nir_flrp(b, nir_flrp(b, t[0], t[1], fx), nir_flrp(b, t[2], t[3], fx),
+                   fy);
+}
+
 static bool
 lower_srgb_filter(nir_builder *b, nir_instr *instr, void *data)
 {
@@ -1261,12 +1570,13 @@ lower_srgb_filter(nir_builder *b, nir_instr *instr, void *data)
    /* a 2D array: s and t are filtered, the layer isn't (a tap keeps the
     * coordinate's third component as it is) */
    bool array = tex->is_array && tex->sampler_dim == GLSL_SAMPLER_DIM_2D;
+   bool cube = tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
 
    if (tex->op != nir_texop_tex || tex->texture_index >= SGX_K_TEXSIZE_UNITS ||
        !(units & (1u << tex->texture_index)) || tex->is_shadow ||
        (tex->is_array && !array) || ci < 0 ||
-       tex->coord_components != (array ? 3u : 2u) ||
-       (tex->sampler_dim != GLSL_SAMPLER_DIM_2D && !rect) ||
+       tex->coord_components != (array || cube ? 3u : 2u) ||
+       (tex->sampler_dim != GLSL_SAMPLER_DIM_2D && !rect && !cube) ||
        nir_tex_instr_src_index(tex, nir_tex_src_projector) >= 0 ||
        nir_tex_instr_src_index(tex, nir_tex_src_bias) >= 0 ||
        nir_tex_instr_src_index(tex, nir_tex_src_offset) >= 0)
@@ -1278,34 +1588,15 @@ lower_srgb_filter(nir_builder *b, nir_instr *instr, void *data)
            : nir_load_uniform(b, 2, 32, nir_imm_int(b, 0),
                               .base = SGX_K_TEXSIZE + 2 * tex->texture_index,
                               .range = 2, .dest_type = nir_type_float32);
-   nir_def *coord = tex->src[ci].src.ssa;
-   nir_def *u = nir_fadd_imm(b, sz ? nir_fmul(b, coord, sz) : coord, -0.5);
-   nir_def *i0 = nir_ffloor(b, u);
-   nir_def *f = nir_fsub(b, u, i0);
-   nir_def *t[4];
+   struct taps_at at = {.sz = sz, .coord = tex->src[ci].src.ssa,
+                        .array = array};
+   nir_def *st = at.coord;
 
-   for (unsigned k = 0; k < 4; k++) {
-      nir_tex_instr *tap = nir_instr_as_tex(nir_instr_clone(b->shader, instr));
-      nir_def *c =
-         nir_fadd(b, i0, nir_imm_vec2(b, (k & 1) + 0.5f, (k >> 1) + 0.5f));
-
-      /* the coordinate before the tap that reads it */
-      if (sz)
-         c = nir_fdiv(b, c, sz);
-      if (array)
-         c = nir_vec3(b, nir_channel(b, c, 0), nir_channel(b, c, 1),
-                      nir_channel(b, coord, 2));
-      nir_builder_instr_insert(b, &tap->instr);
-      nir_src_rewrite(&tap->src[ci].src, c);
-      t[k] = &tap->def;
+   if (cube) {
+      at.coord = nir_f2f32(b, at.coord);
+      st = cube_face_st(b, at.coord, &at.fn, &at.fu, &at.fv);
    }
-   unsigned n = tex->def.num_components;
-   nir_def *fx = nir_replicate(b, nir_channel(b, f, 0), n);
-   nir_def *fy = nir_replicate(b, nir_channel(b, f, 1), n);
-   nir_def *r =
-      nir_flrp(b, nir_flrp(b, t[0], t[1], fx), nir_flrp(b, t[2], t[3], fx), fy);
-
-   nir_def_replace(&tex->def, r);
+   nir_def_replace(&tex->def, filter_taps(b, tex, ci, st, &at));
    return true;
 }
 
@@ -2065,6 +2356,169 @@ lod_ctl_unit(const struct pipe_sampler_view *v,
           s->max_lod < (float)(v->u.tex.last_level - v->u.tex.first_level);
 }
 
+/* The texture state of level l (an integer, from the view's base) of an
+ * npot unit (sgx_tex_level_select): the base level's T0, T1 and T3 with
+ * the level's size in T1 (a strided R32 one's pitch in T0, a volume's depth
+ * in T3), and the level's address from the unit's table (SGX_K_NPOT) */
+static nir_def *
+npot_state(nir_builder *b, unsigned u, nir_def *l, bool strided, bool volume)
+{
+   unsigned base = SGX_K_NPOT + SGX_K_NPOT_N * u;
+   nir_def *k = nir_load_uniform(b, 3, 32, nir_imm_int(b, 0), .base = base,
+                                 .range = 3, .dest_type = nir_type_int32);
+   nir_def *sz =
+      nir_load_uniform(b, 3, 32, nir_imm_int(b, 0), .base = SGX_K_SIZE + 3 * u,
+                       .range = 3, .dest_type = nir_type_int32);
+   nir_def *one = nir_imm_int(b, 1);
+   nir_def *w = nir_imax(b, nir_ushr(b, nir_channel(b, sz, 0), l), one);
+   nir_def *h = nir_imax(b, nir_ushr(b, nir_channel(b, sz, 1), l), one);
+   nir_def *t0 = nir_channel(b, k, 0), *t3 = nir_channel(b, k, 2);
+   nir_def *t1 = nir_ior(
+      b, nir_iand_imm(b, nir_channel(b, k, 1), 0xff000000u),
+      nir_ior(b, nir_ishl_imm(b, nir_iadd_imm(b, w, -1), 12),
+              nir_iadd_imm(b, h, -1)));
+
+   if (strided) {
+      /* rows of a multiple of 32 words (depth_pitch): the pitch - 1 in
+       * b9-11 and b17-26 */
+      nir_def *p = nir_iadd_imm(b, nir_iand_imm(b, nir_iadd_imm(b, w, 31), ~31u), -1);
+
+      t0 = nir_ior(b, nir_iand_imm(b, t0, ~(7u << 9 | 0x3ffu << 17)),
+                   nir_ior(b, nir_ishl_imm(b, nir_iand_imm(b, p, 7), 9),
+                           nir_ishl_imm(b, nir_ushr_imm(b, p, 3), 17)));
+   }
+   if (volume) {
+      nir_def *d = nir_imax(b, nir_ushr(b, nir_channel(b, sz, 2), l), one);
+
+      t3 = nir_ior(b, nir_iand_imm(b, t3, ~SGX_TEX_T3_DEPTH),
+                   nir_iadd_imm(b, d, -1));
+   }
+   nir_def *t2 = NULL;
+   for (unsigned i = 0; i < SGX_K_NPOT_LEVELS; i++) {
+      nir_def *a = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
+                                    .base = base + 4 + i, .range = 1,
+                                    .dest_type = nir_type_int32);
+
+      t2 = t2 ? nir_bcsel(b, nir_ieq_imm(b, l, i), a, t2) : a;
+   }
+   return nir_vec4(b, t0, t1, t2, t3);
+}
+
+/* the levels a sample at LOD lod (clamped to the view's) reads: GL's
+ * nearest level, or the two LINEAR_MIPMAP_* blends and the weight of the
+ * second; as integers from the base */
+static void
+npot_pick(nir_builder *b, nir_def *lod, nir_def *top, bool lin, nir_def **l0,
+          nir_def **l1, nir_def **f)
+{
+   if (!lin) {
+      /* the base level up to 0.5, then ceil(lod + 0.5) - 1 */
+      nir_def *n = nir_f2i32(b, nir_fadd_imm(b, nir_fceil(b, nir_fadd_imm(b, lod, 0.5f)), -1.0f));
+
+      *l0 = nir_imin(b, nir_bcsel(b, nir_fle_imm(b, lod, 0.5f), nir_imm_int(b, 0), n), top);
+      *l1 = NULL;
+      *f = NULL;
+      return;
+   }
+   nir_def *fl = nir_ffloor(b, nir_fmax(b, lod, nir_imm_float(b, 0.0f)));
+
+   *l0 = nir_imin(b, nir_f2i32(b, fl), top);
+   *l1 = nir_imin(b, nir_iadd_imm(b, *l0, 1), top);
+   *f = nir_fsub(b, nir_fmax(b, lod, nir_imm_float(b, 0.0f)), fl);
+}
+
+/* a copy of txl sample tex reading state st, put before tex */
+static nir_def *
+npot_sample(nir_builder *b, nir_tex_instr *tex, nir_def *st)
+{
+   nir_tex_instr *t = nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
+
+   /* (in the shader before its sources change: their uses go with it) */
+   nir_builder_instr_insert(b, &t->instr);
+   nir_tex_instr_add_src(t, nir_tex_src_texture_handle, st);
+   return &t->def;
+}
+
+/* the texel of levels l0 (and l1, weight f) at the sample's LOD */
+static nir_def *
+npot_texel(nir_builder *b, nir_tex_instr *tex, nir_def *l0, nir_def *l1,
+           nir_def *f, bool strided, bool volume)
+{
+   unsigned u = tex->texture_index;
+   nir_def *a = npot_sample(b, tex, npot_state(b, u, l0, strided, volume));
+
+   if (!l1)
+      return a;
+   nir_def *c = npot_sample(b, tex, npot_state(b, u, l1, strided, volume));
+
+   return nir_flrp(b, a, c,
+                   nir_f2fN(b, nir_replicate(b, f, a->num_components),
+                            a->bit_size));
+}
+
+/*
+ * A mipmapped view the TPU can't mipmap through (sgx_tex_level_select: an
+ * NPOT texture, whose linear chain locks the 3D; an NPOT volume; an NPOT
+ * R32 texture's strided rows): the program picks the level from the LOD
+ * lower_lod_ctl made, and samples it as a texture of its own, its state
+ * built here (smp's state operand in temporaries, as lower_tex_array's) at
+ * the same explicit LOD, so the TPU still chooses the minification or the
+ * magnification filter.  With a linear mip filter, the two levels the LOD
+ * falls between, blended in the shader.
+ *
+ * The TPU reads a sample's state once a quad: a LOD from coarse
+ * derivatives is the same in all four pixels, but a shader's own LOD
+ * (textureLod, textureGrad, a varying bias) may not be, so then the levels
+ * of the quad's four pixels are made known to all of them (quad_values)
+ * and each pixel keeps the samples of its own.
+ */
+static void
+npot_levels(nir_builder *b, nir_tex_instr *tex, nir_def *lod, bool quad_same,
+            const struct sgx_pipe_shader *so)
+{
+   unsigned u = tex->texture_index;
+   bool lin = so->npot_lin >> u & 1, strided = so->depth >> u & 1,
+        volume = tex->sampler_dim == GLSL_SAMPLER_DIM_3D;
+   bool float_texel = nir_alu_type_get_base_type(tex->dest_type) == nir_type_float;
+   nir_def *top = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
+                                   .base = SGX_K_NPOT + SGX_K_NPOT_N * u + 3,
+                                   .range = 1, .dest_type = nir_type_int32);
+   nir_def *l0, *l1, *f;
+
+   /* (an integer texture has no linear mip filter: it isn't complete) */
+   lin &= float_texel;
+   npot_pick(b, lod, top, lin, &l0, &l1, &f);
+   if (quad_same || b->shader->info.stage != MESA_SHADER_FRAGMENT ||
+       tex->instr.block->divergent) {
+      nir_def_replace(&tex->def,
+                      npot_texel(b, tex, l0, l1, f, strided, volume));
+      return;
+   }
+   nir_def *lq[4], *res = NULL;
+
+   quad_values(b, lod, lq);
+   for (unsigned q = 0; q < 4; q++) {
+      nir_def *m0, *m1, *g;
+
+      npot_pick(b, lq[q], top, lin, &m0, &m1, &g);
+      nir_def *a = npot_sample(b, tex, npot_state(b, u, m0, strided, volume));
+      nir_def *c =
+         m1 ? npot_sample(b, tex, npot_state(b, u, m1, strided, volume)) : NULL;
+      nir_def *mine = nir_ieq(b, m0, l0);
+
+      if (c) {
+         /* (l1 is l0 + 1 or the top: a quad's levels a's or c's) */
+         nir_def *v = nir_flrp(
+            b, a, c, nir_f2fN(b, nir_replicate(b, f, a->num_components), a->bit_size));
+
+         mine = nir_iand(b, mine, nir_ieq(b, m1, l1));
+         a = v;
+      }
+      res = res ? nir_bcsel(b, mine, a, res) : a;
+   }
+   nir_def_replace(&tex->def, res);
+}
+
 /* A sample on a lod_ctl_unit takes an explicit LOD (smp's LOD mode 2): the
  * shader's (textureLod), else log2 of the longer of the coordinate's coarse
  * derivatives scaled by the base level's size (as lower_dep_lod), plus the
@@ -2075,7 +2529,8 @@ lod_ctl_unit(const struct pipe_sampler_view *v,
 static bool
 lower_lod_ctl(nir_builder *b, nir_tex_instr *tex, void *data)
 {
-   uint32_t units = *(const uint32_t *)data;
+   const struct sgx_pipe_shader *so = data;
+   uint32_t units = so->lod_ctl;
    bool vertex = b->shader->info.stage == MESA_SHADER_VERTEX;
    int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
 
@@ -2145,6 +2600,11 @@ lower_lod_ctl(nir_builder *b, nir_tex_instr *tex, void *data)
       if (bi >= 0)
          lod = nir_fadd(b, lod, nir_f2fN(b, tex->src[bi].src.ssa, 32));
    }
+   /* the LOD the same in a quad's four pixels: coarse derivatives and a
+    * bias that is (npot_levels) */
+   int bi = nir_tex_instr_src_index(tex, nir_tex_src_bias);
+   bool quad_same = (implicit && (bi < 0 || !tex->src[bi].src.ssa->divergent)) ||
+                    (tex->op == nir_texop_txl && !tex->src[li].src.ssa->divergent);
    nir_def *k[3];
    for (unsigned i = 0; i < 3; i++)
       k[i] = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
@@ -2162,6 +2622,155 @@ lower_lod_ctl(nir_builder *b, nir_tex_instr *tex, void *data)
    }
    tex->op = nir_texop_txl;
    nir_tex_instr_add_src(tex, nir_tex_src_lod, lod);
+   if (so->npot >> tex->texture_index & 1)
+      npot_levels(b, tex, lod, quad_same, so);
+   return true;
+}
+
+/* a seamless unit's filters (tex_key.seam_filt): mag and min LINEAR, and
+ * the mip filter */
+#define SGX_SEAM_MAG_LINEAR 1
+#define SGX_SEAM_MIN_LINEAR 2
+#define SGX_SEAM_MIP_SHIFT  2 /* 0 none, 1 nearest, 2 linear */
+
+struct seamless_data {
+   uint32_t units;
+   const uint8_t *filt;
+};
+
+/* tex at level lod (an integer as a float), filtered LINEAR across the
+ * faces (filter_taps with the corners) or NEAREST (one tap) */
+static nir_def *
+seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
+           nir_def *fn, nir_def *fu, nir_def *fv, nir_def *st, nir_def *size0,
+           nir_def *lod, bool linear, nir_def *nearest)
+{
+   if (!linear) {
+      nir_tex_instr *tap =
+         nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
+
+      nir_builder_instr_insert(b, &tap->instr);
+      nir_src_rewrite(&tap->src[nir_tex_instr_src_index(tap, nir_tex_src_lod)].src,
+                      lod);
+      tap->backend_flags |= SGX_TEX_FETCH;
+      return &tap->def;
+   }
+   /* the level's size: the base level's halved lod times, at least 1 */
+   nir_def *sz = nir_fmax(
+      b, nir_ffloor(b, nir_fmul(b, size0, nir_fexp2(b, nir_fneg(b, lod)))),
+      nir_imm_float(b, 1.0f));
+   struct taps_at at = {.sz = nir_vec2(b, sz, sz), .coord = dir, .fn = fn,
+                        .fu = fu, .fv = fv, .lod = lod, .corners = true,
+                        .nearest = nearest};
+
+   return filter_taps(b, tex, ci, st, &at);
+}
+
+/*
+ * Seamless cube maps (ES 3.0, and ARB_seamless_cube_map: the sampler's
+ * seamless_cube_map): a LINEAR sample takes texels across a face's edge,
+ * and a corner's missing one is the mean of the three beside it.  The TPU
+ * filters within a face (docs/GL3.md H8), so a sample on such a unit
+ * (data) is filtered here: the LOD from the direction's derivatives
+ * (cube_lod) or the sample's, clamped to the view's levels; each level GL's
+ * filters read is four taps turned back into directions (filter_taps), read
+ * NEAREST at their level (SGX_TEX_FETCH); LINEAR_MIPMAP_LINEAR mixes two
+ * levels.  A mipmapped LINEAR_MIPMAP_LINEAR sample is eight taps.  Units of
+ * a level-0 view only (a cube's words start at level 0, sgx_tex_words).
+ */
+static bool
+lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   const struct seamless_data *d = data;
+   unsigned unit = tex->texture_index;
+   bool vertex = b->shader->info.stage == MESA_SHADER_VERTEX;
+   int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+
+   if (tex->sampler_dim != GLSL_SAMPLER_DIM_CUBE || tex->is_array ||
+       tex->is_shadow || unit >= SGX_K_TEXSIZE_UNITS || !(d->units >> unit & 1) ||
+       ci < 0 || tex->coord_components != 3 ||
+       (tex->op != nir_texop_tex && tex->op != nir_texop_txb &&
+        tex->op != nir_texop_txl) ||
+       nir_tex_instr_src_index(tex, nir_tex_src_texture_deref) >= 0 ||
+       nir_tex_instr_src_index(tex, nir_tex_src_texture_offset) >= 0 ||
+       nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) >= 0 ||
+       nir_tex_instr_src_index(tex, nir_tex_src_projector) >= 0)
+      return false;
+   /* (implicit derivatives are undefined in divergent flow) */
+   bool implicit = tex->op != nir_texop_txl;
+   if (implicit && !vertex && tex->instr.block->divergent)
+      return false;
+   b->cursor = nir_before_instr(&tex->instr);
+
+   nir_def *dir = nir_f2f32(b, tex->src[ci].src.ssa);
+   nir_def *lod;
+   int li = nir_tex_instr_src_index(tex, nir_tex_src_lod);
+   int bi = nir_tex_instr_src_index(tex, nir_tex_src_bias);
+
+   if (!implicit) {
+      lod = nir_f2f32(b, tex->src[li].src.ssa);
+   } else if (vertex) {
+      lod = nir_imm_float(b, 0.0f);
+   } else {
+      lod = cube_lod(b, tex, dir, nir_ddx_coarse(b, dir),
+                     nir_ddy_coarse(b, dir));
+      if (bi >= 0)
+         lod = nir_fadd(b, lod, nir_f2f32(b, tex->src[bi].src.ssa));
+   }
+   /* the taps are copies of a txl */
+   if (bi >= 0)
+      nir_tex_instr_remove_src(tex, bi);
+   if (implicit) {
+      tex->op = nir_texop_txl;
+      nir_tex_instr_add_src(tex, nir_tex_src_lod, nir_imm_float(b, 0.0f));
+   }
+   /* (the sources moved) */
+   ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+
+   unsigned f = d->filt[unit], mip = f >> SGX_SEAM_MIP_SHIFT;
+   bool mag = f & SGX_SEAM_MAG_LINEAR, min = f & SGX_SEAM_MIN_LINEAR;
+   nir_def *last = nir_fadd_imm(
+      b,
+      nir_i2f32(b, nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
+                                    .base = SGX_K_LEVELS + unit, .range = 1,
+                                    .dest_type = nir_type_int32)),
+      -1.0);
+   /* (log2 of no derivative comes back a NaN, which fmax keeps: compared
+    * instead, so it counts as 0, magnification) */
+   nir_def *minify = nir_flt(b, nir_imm_float(b, 0.0f), lod);
+   nir_def *lc =
+      nir_bcsel(b, minify, nir_fmin(b, lod, last), nir_imm_float(b, 0.0f));
+   nir_def *fn, *fu, *fv;
+   nir_def *st = cube_face_st(b, dir, &fn, &fu, &fv);
+   nir_def *size0 = tex_size_f(b, tex, 0);
+   nir_def *zero = nir_imm_float(b, 0.0f), *r;
+
+   /* Magnification (LOD 0 or less) by the mag filter.  With mag NEAREST and
+    * min LINEAR, the level-0 taps' weights rounded there (a minified sample
+    * at LOD 0 reads level 0 alone); with mag LINEAR and min NEAREST, the
+    * level-0 taps selected */
+   nir_def *near0 = !mag && min ? nir_inot(b, minify) : NULL;
+#define LEVEL(l, lin, nr)                                                      \
+   seam_level(b, tex, ci, dir, fn, fu, fv, st, size0, l, lin, nr)
+   if (!mip) {
+      r = LEVEL(zero, min, near0);
+   } else if (mip == 1) {
+      r = LEVEL(nir_fmin(b, nir_ffloor(b, nir_fadd_imm(b, lc, 0.5)), last), min,
+                near0);
+   } else {
+      nir_def *l0 = nir_ffloor(b, lc);
+      nir_def *l1 = nir_fmin(b, nir_fadd_imm(b, l0, 1.0), last);
+      nir_def *w = nir_f2fN(b, nir_replicate(b, nir_fsub(b, lc, l0),
+                                             tex->def.num_components),
+                            tex->def.bit_size);
+
+      r = nir_flrp(b, LEVEL(l0, min, near0), LEVEL(l1, min, NULL), w);
+   }
+   if (mag && !min)
+      r = nir_bcsel(b, nir_replicate(b, minify, tex->def.num_components), r,
+                    LEVEL(zero, true, NULL));
+#undef LEVEL
+   nir_def_replace(&tex->def, r);
    return true;
 }
 
@@ -2343,7 +2952,19 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (so->lod_ctl) {
       nir_divergence_analysis(nir);
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_lod_ctl,
-               nir_metadata_control_flow, &so->lod_ctl);
+               nir_metadata_control_flow, so);
+   }
+   /* seamless cube units (lower_seamless_cube), with the integer level
+    * count it clamps the LOD to */
+   if (so->seamless && opts.native_integers) {
+      /* (an NPOT unit's levels are npot_levels') */
+      struct seamless_data sd = {so->seamless & ~so->npot, so->seam_filt};
+
+      if (!vertex)
+         nir_divergence_analysis(nir);
+      NIR_PASS(_, nir, nir_shader_tex_pass, lower_seamless_cube,
+               nir_metadata_control_flow, &sd);
+      dep_mip &= ~so->seamless;
    }
    dep_mip &= ~so->lod_ctl;
    if (dep_mip && !vertex) {
@@ -2486,6 +3107,15 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          nir_print_shader(nir, stderr);
       }
    }
+   /* a host-tiled core (the SGX530): its instruction subset, no F16, one
+    * phase (sgx_compiler.h, ht_finish_fs) */
+   if (screen->core->host_tiled) {
+      opts.sgx530 = true;
+      opts.f16 = opts.fs_mediump = false;
+      opts.f16_samples = opts.dep_f16_samples = false;
+      opts.pds_samples_alone = false;
+      opts.split_phases = false;
+   }
    if (sgx_compile(nir, &opts, &vary, &out)) {
       fprintf(stderr, "sgx: %s shader did not compile:\n%s\n",
               vertex ? "vertex" : "fragment", out.log ? out.log : "");
@@ -2562,6 +3192,21 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    memset(&so->prog, 0, sizeof(so->prog));
    simple_mtx_lock(&screen->lock);
    sgxws_code_free(ctx->hw, old_code);
+   if (screen->core->host_tiled) {
+      bool ok = ht_finish_fs(ctx, so, &out, &info, &vary);
+
+      simple_mtx_unlock(&screen->lock);
+      if (sgx_drv_debug & SGX_DEBUG_NIR)
+         fprintf(stderr,
+                 "sgx: compiled fragment shader for a host-tiled core: %u instructions, "
+                 "%u temps, %u pa, %u iterations, pixel size %u, %u SA words\n",
+                 out.n_code, out.n_temps, out.n_pa, so->ht_prog.n_iters, so->ht_prog.psize,
+                 so->ht_n_sa);
+      so->kind = ok ? SGX_SHADER_COMPILED : SGX_SHADER_UNSUPPORTED;
+      sgx_shader_free(&out);
+      ralloc_free(nir);
+      return ok;
+   }
    if (vertex) {
       unsigned dwords = 4, tsp[SGX_MAX_SETS] = {0};
 
@@ -2932,6 +3577,13 @@ sgx_create_shader_state(struct pipe_context *pctx,
       so->ht_nir = nir_shader_clone(NULL, nir);
       return so;
    }
+   /* and its fragment shader is compiled (ht_finish_fs), from st's NIR as the
+    * other cores' are: the program when no fixed one draws it, and for a
+    * fixed one's draws that blend or mask the colour */
+   nir_shader *ht_fs = host_tiled && nir->info.stage == MESA_SHADER_FRAGMENT &&
+                             !nir->info.io_lowered
+                          ? nir_shader_clone(NULL, nir)
+                          : NULL;
    if (!nir->info.io_lowered && !host_tiled) {
       uint64_t t = os_time_get_nano();
       /* a shader for several colour buffers (gl_FragData[1..]): the base is
@@ -2983,6 +3635,20 @@ sgx_create_shader_state(struct pipe_context *pctx,
       match_vs(so);
    else if (nir->info.stage == MESA_SHADER_FRAGMENT)
       match_fs(so, host_tiled);
+   if (ht_fs) {
+      enum sgx_shader_kind fixed = so->kind;
+      uint64_t t = os_time_get_nano();
+
+      so->ht_compiled =
+         compile_shader(ctx, so, ht_fs, NULL, 0, 0, NULL, 0, NULL, false, 0, NULL, 0);
+      ctx->stats.compile_ns += os_time_get_nano() - t;
+      if (!so->ht_compiled || (fixed && !(sgx_drv_debug & SGX_DEBUG_HT_COMPILE)))
+         so->kind = fixed;
+      if (!fixed && so->ht_why)
+         fprintf(stderr, "sgx: fragment shader: not run on this core yet (%s)\n",
+                 so->ht_why);
+      ralloc_free(ht_fs);
+   }
 
    if ((sgx_drv_debug & SGX_DEBUG_NIR) || (!so->kind && !ctx->warned_shader)) {
       if (!so->kind)
@@ -3071,14 +3737,16 @@ struct tex_key {
    uint32_t snorm;
    uint32_t wrap_rep, wrap_mir;
    uint8_t compare[PIPE_MAX_SAMPLERS];
-   uint32_t dep_mip, lod_ctl;
+   uint32_t dep_mip, lod_ctl, npot, npot_lin;
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
+   uint32_t seamless;
+   uint8_t seam_filt[SGX_K_TEXSIZE_UNITS];
 };
 
 /* false when every unit reads as a variant-free program does; dep_lod the
  * units an implicit-LOD dependent sample reads (dep_lod_units) */
 static bool
-tex_key_of(const nir_shader *nir, uint32_t dep_lod,
+tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
            struct pipe_sampler_view *const *views,
            struct pipe_sampler_state *const *samplers, struct tex_key *k)
 {
@@ -3108,6 +3776,41 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod,
       /* a LOD bias or clamp: lower_lod_ctl's units */
       if (unit < SGX_K_LOD_UNITS && lod_ctl_unit(v, samplers[unit]))
          k->lod_ctl |= 1u << unit;
+      /* a seamless cube sampled LINEAR: filtered across the faces in the
+       * program (lower_seamless_cube); a level-0 view of a texel format
+       * the TPU samples (the planar, sRGB and depth ones have their own
+       * paths) */
+      const struct pipe_sampler_state *seam = samplers[unit];
+      if (seam && seam->seamless_cube_map && v->target == PIPE_TEXTURE_CUBE &&
+          unit < SGX_K_TEXSIZE_UNITS && !v->u.tex.first_level &&
+          (seam->mag_img_filter == PIPE_TEX_FILTER_LINEAR ||
+           seam->min_img_filter == PIPE_TEX_FILTER_LINEAR) &&
+          !sgx_tex_raw32(v->format) && !util_format_is_srgb(v->format) &&
+          !util_format_is_depth_or_stencil(v->format)) {
+         k->seamless |= 1u << unit;
+         k->seam_filt[unit] =
+            (seam->mag_img_filter == PIPE_TEX_FILTER_LINEAR
+                ? SGX_SEAM_MAG_LINEAR
+                : 0) |
+            (seam->min_img_filter == PIPE_TEX_FILTER_LINEAR
+                ? SGX_SEAM_MIN_LINEAR
+                : 0) |
+            (seam->min_mip_filter == PIPE_TEX_MIPFILTER_NONE ||
+                   v->u.tex.last_level == v->u.tex.first_level
+                ? 0
+             : seam->min_mip_filter == PIPE_TEX_MIPFILTER_NEAREST ? 1
+                                                                : 2)
+               << SGX_SEAM_MIP_SHIFT;
+      }
+      /* levels the program picks (npot_levels, after lower_lod_ctl's LOD;
+       * its state in temporaries needs the native integers) */
+      if (ints && unit < SGX_K_NPOT_UNITS && unit < SGX_K_LOD_UNITS &&
+          sgx_tex_level_select(v, samplers[unit])) {
+         k->lod_ctl |= 1u << unit;
+         k->npot |= 1u << unit;
+         if (samplers[unit]->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR)
+            k->npot_lin |= 1u << unit;
+      }
       if (util_format_is_srgb(v->format)) {
          const struct pipe_sampler_state *ss = samplers[unit];
 
@@ -3209,7 +3912,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod,
    /* (depth alone, as before: a depth unit is not B, G, R, A either) */
    return k->srgb || k->srgb_filter || any_swz || k->not_bgra || k->r32x4 ||
           k->r32x2 || k->snorm || k->wrap_rep || k->wrap_mir || k->dep_mip ||
-          k->lod_ctl || any_buf;
+          k->lod_ctl || k->seamless || any_buf;
 }
 
 static bool
@@ -3222,7 +3925,10 @@ tex_key_is(const struct sgx_pipe_shader *v, const struct tex_key *k)
           v->wrap_mir == k->wrap_mir &&
           !memcmp(v->compare, k->compare, sizeof(k->compare)) &&
           !memcmp(v->swz, k->swz, sizeof(k->swz)) && v->dep_mip == k->dep_mip &&
-          v->lod_ctl == k->lod_ctl &&
+          v->lod_ctl == k->lod_ctl && v->seamless == k->seamless &&
+          !memcmp(v->seam_filt, k->seam_filt, sizeof(k->seam_filt)) &&
+          v->lod_ctl == k->lod_ctl && v->npot == k->npot &&
+          v->npot_lin == k->npot_lin &&
           !memcmp(v->buf_fmt, k->buf_fmt, sizeof(k->buf_fmt));
 }
 
@@ -3242,6 +3948,10 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
    memcpy(v->compare, k->compare, sizeof(k->compare));
    v->dep_mip = k->dep_mip;
    v->lod_ctl = k->lod_ctl;
+   v->seamless = k->seamless;
+   memcpy(v->seam_filt, k->seam_filt, sizeof(k->seam_filt));
+   v->npot = k->npot;
+   v->npot_lin = k->npot_lin;
    memcpy(v->buf_fmt, k->buf_fmt, sizeof(k->buf_fmt));
 }
 
@@ -3257,7 +3967,10 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    struct sgx_pipe_shader **slot;
    struct tex_key k;
    bool tex =
-      vs->nir && tex_key_of(vs->nir, 0, ctx->vs_views, ctx->vs_samplers, &k);
+      vs->nir &&
+      tex_key_of(vs->nir, 0,
+                 ctx->base.screen->shader_caps[MESA_SHADER_VERTEX].integers,
+                 ctx->vs_views, ctx->vs_samplers, &k);
 
    if (!vtx_fmt)
       vtx_fmt = f32x4;
@@ -3368,7 +4081,9 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
          }
       }
    }
-   if (!tex_key_of(fs->nir, fs->dep_lod_units, ctx->views, ctx->samplers,
+   if (!tex_key_of(fs->nir, fs->dep_lod_units,
+                   ctx->base.screen->shader_caps[MESA_SHADER_FRAGMENT].integers,
+                   ctx->views, ctx->samplers,
                    &k) &&
        !rt_int && !rt_target && !rt_srgb && !lines)
       return fs;
@@ -3486,7 +4201,9 @@ sgx_fs_program(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       return 0;
    simple_mtx_lock(&screen->lock);
    struct sgxws_fs_feedback fb = {so->discard_pa, so->depth_pa, ms4};
-   va = so->code1 && so->discard_pa >= 0
+   va = screen->core->host_tiled
+           ? sgxws_ht_upload_fs(ctx->hw, so->code, so->n_code, so->color_reg, b)
+        : so->code1 && so->discard_pa >= 0
            ? sgxws_upload_fs_split(ctx->hw, so->code, so->n_code, so->code1,
                                    so->n_code1, so->color_reg, b, &fb,
                                    so->temps)

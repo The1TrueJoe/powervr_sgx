@@ -269,6 +269,8 @@ void sgx_logf(struct sgx_ctx *c, const char *fmt, ...);
 void sgx_fail(struct sgx_ctx *c, const char *fmt, ...);
 int sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out);
 int sgx_encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, uint64_t *w);
+unsigned sgx_ins_lanes(const struct sgx_ctx *c, const struct sgx_ins *i);
+int sgx_encode_lane(struct sgx_ctx *c, const struct sgx_ins *i, unsigned lane, uint64_t *w);
 
 static inline struct sgx_vreg *
 sgx_vreg(struct sgx_ctx *c, unsigned i)

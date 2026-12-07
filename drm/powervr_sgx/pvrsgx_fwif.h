@@ -373,8 +373,19 @@ struct pvrsgx_fw_render_details {
 	/** @unk_13c: 0x7c00000. */
 	u32 unk_13c;
 	/* private: */
-	u32 pad_140[43];
+	u32 pad_140[32];
+	/* public: */
+	/**
+	 * @vis_results: 0, or the device address of the 8 words the microkernel
+	 * adds the ISP visibility counters into at the render's completion
+	 * (PVRSGX_UKFW_VIS_RESULTS).
+	 */
+	u32 vis_results;
+	/* private: */
+	u32 pad_1c4[10];
 };
+
+static_assert(offsetof(struct pvrsgx_fw_render_details, vis_results) == 0x1c0);
 
 static_assert(offsetof(struct pvrsgx_fw_render_details, unk_cc) == 0xcc);
 static_assert(offsetof(struct pvrsgx_fw_render_details, unk_104) == 0x104);

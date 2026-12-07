@@ -48,8 +48,15 @@
 #define SGX_DEBUG_NO_BIGVARY         (1ull << 31)
 #define SGX_DEBUG_TBO                (1ull << 32)
 #define SGX_DEBUG_CBF                (1ull << 33)
+#define SGX_DEBUG_NO_COUNTERS        (1ull << 34)
+#define SGX_DEBUG_HT_COMPILE         (1ull << 35)
 
 extern uint64_t sgx_drv_debug;
+struct sgx_screen;
+/* whether occlusion queries count in the ISP's visibility counters (the
+ * kernel and microkernel collect them, and SGX_DEBUG=nocounters doesn't ask
+ * for #52's store instead): sgx_state.c's q->vis, and the screen name */
+bool sgx_vis_counters(const struct sgx_screen *screen);
 
 /* The ES 3.0 pieces, on unless SGX_DEBUG turns them off: GLSL 1.30 and the
  * compiler's native integers (noglsl130), and with them uniform blocks

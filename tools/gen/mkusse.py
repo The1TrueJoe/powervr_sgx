@@ -149,7 +149,7 @@ for n in range(1, 33):
 
 
 # SGX530 forms (a probe, picked by SGXGEN_EMIT530). The SGX535's public driver
-# (poulsback, MIT) ends a TA state task with one "emit.t1 r0, #n, #0 [end f3_20]"
+# (MIT) ends a TA state task with one "emit.t1 r0, #n, #0 [end f3_20]"
 # (n = the words in o0..) and a vertex task with "emit.t1 r0, #0, #0 [end f12
 # f3_20]", each in one phase; the SGX545's are the emit.t3 forms above. Leads
 # for the SGX530 until the board confirms them.
