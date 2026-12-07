@@ -1048,7 +1048,8 @@ box_mip(uint8_t *dst, unsigned dstride, const uint8_t *src, unsigned sstride,
 
 /* A colour blit on the CPU, through the resources' transfers (which wait for
  * the GPU and re-lay textures out): nearest or bilinear, any scale, any pair
- * of formats util_format can unpack and pack. What st/mesa blits are mostly
+ * of formats util_format can unpack and pack, integer ones included
+ * (nearest). What st/mesa blits are mostly
  * mipmap levels (generated a level from the one above) and glCopyTexImage;
  * the driver has no GPU blit yet. */
 static bool
@@ -1066,9 +1067,15 @@ sgx_blit_cpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
        info->num_window_rectangles || sb->depth != 1 || db->depth != 1 ||
        !sw || !sh || !dw || !dh ||
        util_format_is_depth_or_stencil(info->src.format) ||
-       util_format_is_pure_integer(info->src.format) ||
        !util_format_unpack_description(info->src.format)->unpack_rgba ||
        !util_format_pack_description(info->dst.format)->pack_rgba_float)
+      return false;
+   /* integer to integer of the same signedness only (GL's rule); the
+    * texel's words go through as they are, nearest */
+   bool is_int = util_format_is_pure_integer(info->src.format);
+   if (is_int != util_format_is_pure_integer(info->dst.format) ||
+       util_format_is_pure_sint(info->src.format) !=
+          util_format_is_pure_sint(info->dst.format))
       return false;
    src = pipe_texture_map(pctx, info->src.resource, info->src.level, sb->z,
                           PIPE_MAP_READ, MIN2(sb->x, sb->x + sb->width),
@@ -1111,8 +1118,8 @@ sgx_blit_cpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
       return true;
    }
 
-   bool linear =
-      info->filter == PIPE_TEX_FILTER_LINEAR && (sw != dw || sh != dh);
+   bool linear = !is_int && info->filter == PIPE_TEX_FILTER_LINEAR &&
+                 (sw != dw || sh != dh);
    float *row = malloc(sizeof(float) * 4 * dw);
 
    for (int y = 0; y < dh && row; y++) {
@@ -1121,6 +1128,7 @@ sgx_blit_cpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
       int yy = db->height < 0 ? dh - 1 - y : y;
 
       for (int x = 0; x < dw; x++) {
+         /* (an integer texel's words: unpack_rgba gives ints) */
          float fx = (x + 0.5f) * sw / dw - 0.5f, c[4] = {0};
          int xx = db->width < 0 ? dw - 1 - x : x;
 
