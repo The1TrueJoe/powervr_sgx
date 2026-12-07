@@ -43,6 +43,9 @@ static const nir_shader_compiler_options options = {
     * mov; I1 does not survive a deschedule and the hand-off is unreliable.
     * Do the 16x16 partial products in NIR instead. */
    .lower_mul_high = true,
+   /* no bit reverse instruction: shifts and masks (nir_lower_alu), and
+    * nir_opt_algebraic leaves an open-coded one as it is */
+   .lower_bitfield_reverse = true,
    .lower_extract_byte = true,
    .lower_extract_word = true,
    .lower_insert_byte = true,
