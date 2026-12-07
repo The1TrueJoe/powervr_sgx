@@ -33,8 +33,8 @@ The same runner as 2026-12-05-0300, `fragment_ops`:
 | all of `fragment_ops` | 1,923 | 1,206 | 1,718 |
 
 `blend` is all there. The 12 non-constant cases that failed in 2026-12-07-0600 (`reverse_subtract`
-with `SRC_ALPHA_SATURATE`, the two mixed equations) pass now too. Each warning prints once a
-context, so they had been failing on an earlier refused draw's leftovers.
+with `SRC_ALPHA_SATURATE`, the two mixed equations) pass now too. Why they failed then isn't
+known: they run in the same process as the constant-color cases, which were refused then.
 
 One case had a GPU reset, the rare stall, and its frame was redrawn.
 
