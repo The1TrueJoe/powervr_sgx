@@ -81,6 +81,13 @@ when the device is an SGX530:
 | `sgxws_clear` | a full-screen object | the background object's colour and depth (already a single 3D register set), or a full-screen object |
 | `sgxws_flush` | TA kick, then 3D | terminate every stream, set the last header's b31/b28, submit one 3D-only job |
 
+**ES 2.0 and GLSL 1.00 only:** a host-tiled screen sets `noglsl130` and `nocbf` itself, so
+its programs take the float path, with no native integers and no ES 3.0 or GL 3.1. On the
+native-integer path the shaders list lost 257 cases and reset the GPU 90 times. Its fragment
+stage reports more than 8 texture indirections, so st packs varyings without transform
+feedback: seven unpacked floats need seven sets, and the core has five (C,
+[log](../../log/entries/2026-12-08-1300-sgx530-es2-only.md)).
+
 **A frame without a color clear** (draws after a flush or a readback, or only a depth or
 stencil clear) starts from the target's pixels. Its clear object samples the target as a
 linear texture, and each tile reads its own pixels before the PBE stores them. A clear after
