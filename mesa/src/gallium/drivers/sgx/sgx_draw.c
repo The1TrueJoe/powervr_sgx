@@ -575,6 +575,23 @@ stencil_word(const struct pipe_stencil_state *s)
    return w;
 }
 
+/* does the stencil test write stencil (a later plane pass can't test
+ * against what the first one wrote) */
+static bool
+stencil_writes(const struct pipe_depth_stencil_alpha_state *dsa)
+{
+   for (unsigned i = 0; i < 2; i++) {
+      const struct pipe_stencil_state *s = &dsa->stencil[i];
+
+      if (s->enabled && s->writemask &&
+          (s->fail_op != PIPE_STENCIL_OP_KEEP ||
+           s->zfail_op != PIPE_STENCIL_OP_KEEP ||
+           s->zpass_op != PIPE_STENCIL_OP_KEEP))
+         return true;
+   }
+   return false;
+}
+
 static void
 build_stencil(const struct sgx_context *ctx, struct sgxws_state *st)
 {
@@ -626,14 +643,16 @@ build_state(struct sgx_context *ctx, struct sgxws_state *st)
    st->line_width = rs ? rs->line_width : 1.0f;
    build_stencil(ctx, st);
    /* a later pass of a planar colour buffer: the fragments the first pass
-    * kept, near enough (depth EQUAL; stencil off, a fragment that failed it
-    * there passes here when its depth is equal: docs/GL3.md), writing
+    * kept, near enough (depth EQUAL; a stencil test that writes off, a
+    * fragment that failed it there passes here when its depth is equal:
+    * docs/GL3.md; one that only reads is the same test again), writing
     * neither */
    if (ctx->rt_later_pass) {
       if (st->depth_func)
          st->depth_func = SGXWS_NEVER + PIPE_FUNC_EQUAL;
       st->depth_write = false;
-      st->stencil = false;
+      if (st->stencil && stencil_writes(&ctx->dsa->base))
+         st->stencil = false;
    }
 }
 
@@ -1313,16 +1332,23 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
       /* gl_InstanceID (sgx_program.c lower_instance_id) */
       if (stage == MESA_SHADER_VERTEX && k->k == SGX_K_INSTANCE)
          v = (float)ctx->instance;
-      /* the sample coverage's emulated mask, a float a bit of the 2x2 lattice
-       * (sgx_program.c lower_coverage), and whether alpha is to coverage */
-      if (k->k >= SGX_K_COVERAGE && k->k < SGX_K_COVERAGE + 4) {
-         unsigned n = frame_samples(ctx), all = (1u << n) - 1;
+        /* the sample coverage's emulated mask, a float a bit of the 2x2 lattice
+         * (sgx_program.c lower_coverage), and whether alpha is to coverage */
+        if (k->k >= SGX_K_COVERAGE && k->k < SGX_K_COVERAGE + 4) {
+           unsigned n = frame_samples(ctx), all = (1u << n) - 1;
 
-         v = (ctx->sample_mask & all) >> (k->k - SGX_K_COVERAGE) & 1 ? 1.0f
-                                                                     : 0.0f;
-      }
-      if (k->k == SGX_K_COVERAGE + 4)
-         v = ctx->blend && ctx->blend->base.alpha_to_coverage ? 1.0f : 0.0f;
+           v = (ctx->sample_mask & all) >> (k->k - SGX_K_COVERAGE) & 1 ? 1.0f
+                                                                      : 0.0f;
+        }
+        if (k->k == SGX_K_COVERAGE + 4)
+           v = ctx->blend && ctx->blend->base.alpha_to_coverage ? 1.0f : 0.0f;
+        /* the polygon offset's constant term (the compiler's lower_poly_offset,
+         * or a fragment variant's add_poly_clamp) */
+        if (k->k == SGX_K_POLYOFF)
+           v = ctx->poly_off;
+        /* and its slope factor (a fragment variant's add_poly_clamp) */
+        if (stage == MESA_SHADER_FRAGMENT && k->k == SGX_K_POLYFACTOR)
+           v = ctx->poly_factor;
       /* a 32-bit word as it is: a uniform's bits (an integer's too), or one
        * of the native-integer block's integers; the driver's other
        * constants are the float v */
@@ -2170,6 +2196,44 @@ sgx_draw_fini(struct sgx_context *ctx)
    ctx->vcache = NULL;
 }
 
+/* The corner of an expanded primitive (expanded_vertex's order) that is
+ * GL's provoking vertex: the last, as listed, for every primitive (a strip's
+ * odd triangle t+1, t, t+2 ends on t+2, a line loop's closing line on 0);
+ * a polygon's first; the first with flatshade_first (a fan's t+1, a
+ * strip's odd triangle t) */
+static unsigned
+provoking_corner(enum mesa_prim mode, unsigned per, unsigned prim, bool first)
+{
+   if (mode == MESA_PRIM_POLYGON)
+      return 0;
+   if (!first)
+      return per - 1;
+   if (mode == MESA_PRIM_TRIANGLE_FAN ||
+       (mode == MESA_PRIM_TRIANGLE_STRIP && (prim & 1)))
+      return 1;
+   return 0;
+}
+
+/* a repeat's stores: as much room as the largest buffer, made once (a
+ * larger buffer later repeats fewer primitives) */
+static bool
+xfb_scratch(struct sgx_context *ctx)
+{
+   unsigned size = 0;
+
+   if (sgxws_bo_valid(&ctx->xfb_scratch))
+      return true;
+   for (unsigned b = 0; b < ctx->num_so_targets; b++)
+      if (ctx->so_targets[b])
+         size = MAX2(size, ctx->so_targets[b]->buffer_size);
+   size = align(MAX2(size, 4096), 4096);
+   if (sgxws_bo_alloc(sgx_screen(ctx->base.screen)->dev, &ctx->xfb_scratch,
+                      SGXWS_MEM_VERTEX, size, 0x1000))
+      return false;
+   ctx->xfb_scratch_size = size;
+   return true;
+}
+
 /* Transform feedback (sgx_xfb, docs/GL3.md H4): the draw as a list of
  * its primitives' vertices in GL's order (expanded_vertex: a strip's odd
  * triangles t+1, t, t+2, a fan's 0, t+1, t+2), each gathered on its own with
@@ -2190,6 +2254,7 @@ xfb_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    unsigned count = draw->count, per, full, out;
    bool list = mode == MESA_PRIM_POINTS || mode == MESA_PRIM_LINES ||
                mode == MESA_PRIM_TRIANGLES;
+   bool first = ctx->rasterizer && ctx->rasterizer->base.flatshade_first;
 
    if (!u_trim_pipe_prim(mode, &count))
       return 0;
@@ -2208,20 +2273,8 @@ xfb_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
       per = 3;
       break;
    }
-   /* a repeat's stores: as much room as the largest buffer, made once (a
-    * larger buffer later repeats fewer primitives) */
-   if (repeat && !sgxws_bo_valid(&ctx->xfb_scratch)) {
-      unsigned size = 0;
-
-      for (unsigned b = 0; b < ctx->num_so_targets; b++)
-         if (ctx->so_targets[b])
-            size = MAX2(size, ctx->so_targets[b]->buffer_size);
-      size = align(MAX2(size, 4096), 4096);
-      if (sgxws_bo_alloc(screen->dev, &ctx->xfb_scratch, SGXWS_MEM_VERTEX, size,
-                         0x1000))
-         return 0;
-      ctx->xfb_scratch_size = size;
-   }
+   if (repeat && !xfb_scratch(ctx))
+      return 0;
    for (unsigned b = 0; b < ctx->num_so_targets; b++) {
       struct pipe_stream_output_target *t = ctx->so_targets[b];
       unsigned stride = vs->xfb_stride[b] * 4;
@@ -2261,7 +2314,18 @@ xfb_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
       if (!v)
          return p0;
       for (unsigned i = p0; i < p0 + np; i++) {
-         unsigned k = list ? i : expanded_vertex(mode, i, full);
+         unsigned k = i;
+         /* a primitive turned so that flat_draw's provoking corner is where
+          * a replay as a list finds it (first or last), winding kept */
+         if (!list) {
+            unsigned prim = i / per, c = i % per,
+                     pc = provoking_corner(mode, per, prim, first);
+
+            k = expanded_vertex(mode,
+                                prim * per +
+                                   (c + pc + 1 + (first ? per - 1 : 0)) % per,
+                                full);
+         }
          uint32_t index = info->index_size
                              ? get_index(info, indices, draw->start + k) +
                                   draw->index_bias
@@ -2297,6 +2361,72 @@ xfb_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
          fprintf(stderr, "sgx: capture of %u vertices dropped\n", np);
    }
    return repeat ? 0 : out;
+}
+
+/* A draw whose vertex program has flat outputs read from inputs nothing
+ * else reads (sgx_pipe_shader.flat_inputs): the PDS iterates only the
+ * color source flat, so the draw is a list of its primitives' vertices,
+ * each gathered on its own, those inputs from its primitive's provoking
+ * vertex.  Every vertex of a primitive then computes the same flat outputs
+ * and the plane through them is that value.  Lines and triangles. */
+static void
+flat_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
+          const struct pipe_draw_start_count_bias *draw, const void *indices,
+          const struct fetch *f, unsigned n_fetch, unsigned vertex_dwords,
+          struct sgxws_draw *d, uint32_t flat_inputs)
+{
+   enum mesa_prim mode = info->mode;
+   unsigned count = draw->count, per, out;
+   bool list = mode == MESA_PRIM_LINES || mode == MESA_PRIM_TRIANGLES;
+   bool first = ctx->rasterizer && ctx->rasterizer->base.flatshade_first;
+
+   if (!u_trim_pipe_prim(mode, &count))
+      return;
+   out = list ? count : expanded_count(mode, count);
+   if (u_reduced_prim(mode) == MESA_PRIM_LINES) {
+      d->prim = SGXWS_LINES;
+      per = 2;
+   } else {
+      d->prim = SGXWS_TRIANGLES;
+      per = 3;
+   }
+
+   const unsigned piece = 3072; /* whole lines and triangles */
+   for (unsigned p0 = 0; p0 < out; p0 += piece) {
+      unsigned np = MIN2(piece, out - p0);
+      uint32_t *v = staging(ctx, (size_t)np * vertex_dwords);
+
+      if (!v)
+         return;
+      for (unsigned i = p0; i < p0 + np; i++) {
+         unsigned prim = i / per,
+                  pv = prim * per + provoking_corner(mode, per, prim, first);
+         unsigned k = list ? i : expanded_vertex(mode, i, out),
+                  kp = list ? pv : expanded_vertex(mode, pv, out);
+         uint32_t index = info->index_size
+                             ? get_index(info, indices, draw->start + k) +
+                                  draw->index_bias
+                             : draw->start + k;
+         uint32_t pindex = info->index_size
+                              ? get_index(info, indices, draw->start + kp) +
+                                   draw->index_bias
+                              : draw->start + kp;
+         uint32_t *dst = v + (size_t)(i - p0) * vertex_dwords;
+
+         for (unsigned e = 0; e < n_fetch; e++) {
+            fetch_vertex(&f[e], flat_inputs >> e & 1 ? pindex : index, dst);
+            dst += f[e].dwords;
+         }
+      }
+      d->verts = v;
+      d->count = np;
+      d->indices = NULL;
+      d->n_indices = 0;
+      SGX_DBG(DRAW, "flat draw %s: vertices %u-%u of %u, inputs %#x provoking\n",
+              u_prim_name(mode), p0, p0 + np - 1, out, flat_inputs);
+      if (sgxws_draw(ctx->hw, d))
+         fprintf(stderr, "sgx: draw of %u vertices dropped\n", np);
+   }
 }
 
 /* a draw that records nothing, and why (SGX_DEBUG=draw) */
@@ -2374,6 +2504,21 @@ merged_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    return true;
 }
 
+/* The offset's constant term is units * r of window depth (GL 2.0 §3.5.4).
+ * r is not one stored step: on the 24-bit target the EQUAL probe of
+ * sgx_polyr2 sees origin/dev's ISP put units 8 at 0.5 + 8*2^-24, but one
+ * step (2^-24) is not reliably resolvable -- dEQP-GLES2's
+ * default_displacement_with_units fails at that scale and passes at four
+ * steps.  r = 2^-22 here (and 2^-14 on a Z16 target) is the smallest step
+ * that moves every pixel of a sloped primitive too. */
+static float
+depth_unit(const struct sgx_context *ctx)
+{
+   return ctx->framebuffer.zsbuf.format == PIPE_FORMAT_Z16_UNORM
+             ? 1.0f / 16384.0f
+             : 1.0f / 4194304.0f;
+}
+
 static void
 sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
                   unsigned drawid_offset,
@@ -2401,6 +2546,8 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
    uint64_t sampled = 0;
    bool compiled, raw = false;
    bool points = info->mode == MESA_PRIM_POINTS;
+   /* the polygon offset's constant term: emulated in the vertex program */
+   bool poly_off = false;
    uint8_t vfmt[16] = {0};
    unsigned raw_bytes[16];
    struct sgx_pipe_shader *cvs = NULL; /* the vertex program's variant */
@@ -2410,21 +2557,47 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
 
    if (indirect || !ctx->vs || !ctx->fs)
       SKIP("indirect, or no vertex or fragment shader");
-   /* GL_SAMPLE_COVERAGE or GL_SAMPLE_ALPHA_TO_COVERAGE on a 4x target: the
-    * fragment program emulates the coverage (lower_coverage) */
-   {
-      unsigned n = frame_samples(ctx), all = (1u << n) - 1;
+    /* GL_SAMPLE_COVERAGE or GL_SAMPLE_ALPHA_TO_COVERAGE on a 4x target: the
+     * fragment program emulates the coverage (lower_coverage) */
+    {
+       unsigned n = frame_samples(ctx), all = (1u << n) - 1;
 
-      ctx->cov_need = n > 1 &&
-                      ((ctx->sample_mask & all) != all ||
-                       (ctx->blend && ctx->blend->base.alpha_to_coverage));
-   }
+       ctx->cov_need = n > 1 &&
+                       ((ctx->sample_mask & all) != all ||
+                        (ctx->blend && ctx->blend->base.alpha_to_coverage));
+    }
+    /* The polygon offset of this draw.  Its terms are the ISP's by default:
+     * the constant one is wrong in a compiled vertex program (the ISP adds
+     * units*r to z before its divide by w, so the program adds it, poly_off)
+     * and the slope-scaled one is never clamped to the depth range, so a
+     * compiled fragment program computes both and writes the clamped depth
+     * (poly_clamp, add_poly_clamp) */
+    bool off = false;
+    float off_units = 0.0f, off_factor = 0.0f;
+    if (ctx->rasterizer) {
+       const struct pipe_rasterizer_state *rs = &ctx->rasterizer->base;
+       enum mesa_prim rp = u_reduced_prim(info->mode);
+
+       off = (rp == MESA_PRIM_TRIANGLES ? rs->offset_tri
+              : rp == MESA_PRIM_LINES   ? rs->offset_line
+                                        : rs->offset_point) &&
+             (rs->offset_units != 0.0f || rs->offset_scale != 0.0f);
+       off_units = rs->offset_units;
+       off_factor = rs->offset_scale;
+    }
+    /* Polygon offset is the ISP's job: ISPB b23 plus render details
+     * +0x14/+0x18.  The capture in docs/STATE.md:1665 shows no fragment
+     * program for it; that keeps early-Z.  Measured on the tablet with this
+     * path forced: 1.83 vs 24.00 ms/frame for 64 overlapping quads, and GLES2
+     * 49/49, GLES3 merge 28/30 with 0 Pass->Fail, i.e. the same results as the
+     * shader path. */
+    bool poly_clamp = false;
    /* the fragment shader as these textures need it (sRGB decoded) */
-   struct sgx_pipe_shader *fs = sgx_fs_for(ctx, ctx->fs, false);
+   struct sgx_pipe_shader *fs = sgx_fs_for(ctx, ctx->fs, false, poly_clamp);
    /* lines can't take a discarding program (drop_discards) */
    if (fs && u_reduced_prim(info->mode) == MESA_PRIM_LINES &&
        fs->discard_pa >= 0)
-      fs = sgx_fs_for(ctx, ctx->fs, true);
+      fs = sgx_fs_for(ctx, ctx->fs, true, poly_clamp);
    if (!fs)
       SKIP("no fragment shader variant");
    /* cube maps sampled without mipmapping, from their level-0 copy: brought
@@ -2474,16 +2647,28 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       }
    }
    build_state(ctx, &st);
-   if (ctx->rasterizer) {
-      const struct pipe_rasterizer_state *rs = &ctx->rasterizer->base;
-      enum mesa_prim r = u_reduced_prim(info->mode);
-
-      st.depth_bias = (r == MESA_PRIM_TRIANGLES ? rs->offset_tri
-                       : r == MESA_PRIM_LINES   ? rs->offset_line
-                                                : rs->offset_point) &&
-                      (rs->offset_units != 0.0f || rs->offset_scale != 0.0f);
-      st.bias_units = st.depth_bias ? lrintf(rs->offset_units) : 0;
-      st.bias_factor = st.depth_bias ? rs->offset_scale : 0.0f;
+   ctx->poly_off = 0.0f;
+   ctx->poly_factor = 0.0f;
+   if (off) {
+      st.depth_bias = true;
+      /* The ISP's constant term is units * r added to z before its divide by
+       * w, so a pixel gets units * r / w: the vertex program adds it after
+       * the divide instead, z += units * r * w (lower_poly_offset, the
+       * constant SGX_K_POLYOFF), and the ISP's units go 0.  The fixed
+       * programs (a clear, a blit) have no such constant and keep them */
+      poly_off = !poly_clamp && ctx->vs->kind == SGX_SHADER_COMPILED &&
+                 lrintf(off_units) != 0;
+      /* A fragment program that computes the offset itself (add_poly_clamp)
+       * takes both terms: the ISP's go 0, and its depth stands in for the
+       * biased one */
+      st.bias_units = poly_clamp || poly_off ? 0 : lrintf(off_units);
+      st.bias_factor = poly_clamp ? 0.0f : off_factor;
+      /* The vertex program adds its constant to clip z; after the divide by
+       * w and the map to window depth the fragment gets half of it, so the
+       * constant put in z is 2*units*r (EQUAL probe: units 8 -> k 32).  The
+       * slope term stays the ISP's, as in the DDK. */
+      if (off_units != 0.0f)
+         ctx->poly_off = 2.0f * lrintf(off_units) * depth_unit(ctx);
    }
    if (!build_clip(ctx, &st.clip))
       SKIP("a zero-area scissor or viewport");
@@ -2528,12 +2713,12 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
        * plane of its own (add_halfz_clip_plane) */
       bool clip_halfz = ctx->rasterizer && ctx->rasterizer->base.clip_halfz;
 
-      if (vfs || raw || points || sgx_vtf() || clip_halfz) {
+      if (vfs || raw || points || sgx_vtf() || clip_halfz || poly_off) {
          if (raw && !(vs = sgx_vs_for(ctx, ctx->vs, vfs, vfmt, points,
-                                      clip_halfz)))
+                                      clip_halfz, poly_off)))
             raw = false;
          if (!raw && !(vs = sgx_vs_for(ctx, ctx->vs, vfs, NULL, points,
-                                      clip_halfz)))
+                                      clip_halfz, poly_off)))
             SKIP("no vertex shader variant");
       }
       if (vfs)
@@ -2562,10 +2747,34 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
    } else if (ctx->vs->kind != SGX_SHADER_VS_POSITION) {
       SKIP("a vertex shader that isn't compiled");
    }
+   bool discard = ctx->rasterizer && ctx->rasterizer->base.rasterizer_discard;
+   /* A capture with flat outputs from inputs of their own: the capture
+    * wants each vertex's own outputs and the raster the provoking vertex's
+    * (flat_draw), so the draw goes twice: the capture with nothing drawn,
+    * then the flat draw with its stores in the scratch buffer.  A later
+    * plane or MRT pass only draws. */
+   if (xfb && !discard && !ctx->xfb_pass && cvs->flat_inputs &&
+       u_reduced_prim(info->mode) != MESA_PRIM_POINTS) {
+      if (!ctx->rt_later_pass) {
+         ctx->xfb_pass = SGX_XFB_CAPTURE;
+         sgx_draw_vbo_impl(pctx, info, drawid_offset, indirect, draws,
+                           num_draws);
+      }
+      if (xfb_scratch(ctx)) {
+         for (unsigned b = 0; b < PIPE_MAX_SO_BUFFERS; b++)
+            ctx->xfb_base[b] = ctx->xfb_scratch.va;
+         ctx->xfb_pass = SGX_XFB_DRAW;
+         sgx_draw_vbo_impl(pctx, info, drawid_offset, indirect, draws,
+                           num_draws);
+      }
+      ctx->xfb_pass = 0;
+      return;
+   }
+   discard |= ctx->xfb_pass == SGX_XFB_CAPTURE;
    /* GL_RASTERIZER_DISCARD with a capture: the color epilogue writes
     * nothing (the ISPB color mask alone doesn't stop it) and counts no
     * samples for a query */
-   if (xfb && ctx->rasterizer && ctx->rasterizer->base.rasterizer_discard) {
+   if (xfb && discard) {
       epi.wmask = 0;
       epi.visible = 0;
       blend = &epi;
@@ -2785,7 +2994,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
    }
    /* GL_RASTERIZER_DISCARD: no draw, or only the vertex program's capture
     * (nothing written: no colour, depth or stencil) */
-   if (ctx->rasterizer && ctx->rasterizer->base.rasterizer_discard) {
+   if (discard) {
       if (!xfb)
          return;
       st.color_mask = 0;
@@ -2795,8 +3004,10 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
    }
    /* an occlusion query's draw (sgx_state.c); the ISP doesn't count the
     * punch-through objects of a program that discards */
-   st.vis = sgx_vis_draw(ctx, st.pass_type == 2 || st.pass_type == 4 ||
-                                 st.pass_type == 5);
+   st.vis = ctx->xfb_pass == SGX_XFB_CAPTURE
+               ? 0
+               : sgx_vis_draw(ctx, st.pass_type == 2 || st.pass_type == 4 ||
+                                      st.pass_type == 5);
    d.state = &st;
    d.prim = prim;
 
@@ -2849,7 +3060,16 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
    }
    if (ctx->occlusion && !ctx->queries_off)
       sgx_query_drawn(ctx, query_va != 0);
-   if (num_draws > 1 && prim != SGXWS_POINTS &&
+   /* flat outputs from inputs of their own (flat_draw); a capture's draw
+    * pass only (its stores in the scratch buffer) */
+   uint32_t flat_inputs =
+      compiled && (!xfb || ctx->xfb_pass == SGX_XFB_DRAW) &&
+            prim != SGXWS_POINTS
+         ? cvs->flat_inputs
+         : 0;
+   if (ctx->xfb_pass == SGX_XFB_DRAW)
+      sgxws_use_bo(ctx->hw, &ctx->xfb_scratch, true);
+   if (num_draws > 1 && prim != SGXWS_POINTS && !flat_inputs &&
        !(sgx_drv_debug & SGX_DEBUG_NO_MERGE) &&
        merged_draw(ctx, info, draws, num_draws, indices, f, n_fetch,
                    vertex_dwords, &d))
@@ -2872,7 +3092,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       out_count = list ? expanded_count(info->mode, count) : count;
       if (!out_count)
          continue;
-      if (xfb) {
+      if (xfb && ctx->xfb_pass != SGX_XFB_DRAW) {
          bool repeat = ctx->rt_later_pass;
          unsigned got = xfb_draw(ctx, info, &draws[n], indices, f, n_fetch,
                                  vertex_dwords, &d, cvs, vsc, repeat);
@@ -2895,6 +3115,11 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
                                                                       : 3);
             xfb_captured = true;
          }
+         continue;
+      }
+      if (flat_inputs) {
+         flat_draw(ctx, info, &draws[n], indices, f, n_fetch, vertex_dwords,
+                   &d, flat_inputs);
          continue;
       }
       /* A points draw through a 16-bit index list: the VDM's index list
