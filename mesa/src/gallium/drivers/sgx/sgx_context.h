@@ -288,6 +288,9 @@ struct sgx_pipe_shader {
     * outside the texture take the sampler's border color (lower_border,
     * SGX_K_BORDER) */
    uint64_t border;
+   /* units of those filtered LINEAR at one level by the TPU, the border
+    * mixed in by its weight (lower_border) */
+   uint32_t border_lin;
    /* colour buffer 0 is an integer format (pack_int_outputs): 0 not, 1 one of
     * 8 bits a channel, 2 R32, 3 + c channel c's plane of RG32 / RGBA32 */
    uint8_t rt_int;

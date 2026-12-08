@@ -961,8 +961,16 @@ so the edge texel and the border mix half and half there. Per sample, a
 coordinate below 0 or at 1 and above (a rectangle's size) on a border axis
 takes the sampler's border color from driver constants `SGX_K_BORDER` +
 4u: raw words for an integer view, floats otherwise. LINEAR at one level
-goes through the four taps of `lower_srgb_filter`, each tap choosing on its
-own. Not lowered: cube maps (no border), depth
+on s and t keeps the texture unit's own filter, clamped to the edge, and
+mixes the border in by its weight (`border_lin`). Past the edge, the
+clamped taps repeat the edge texel. So per axis the border's weight is
+0.5 − x below half a texel and x − (w − 0.5) above w − 0.5 (x in texels).
+The sample keeps the product of 1 minus each, and the border takes the rest.
+That costs one sample and a few ALU ops. Four taps (`lower_srgb_filter`,
+each tap choosing on its own) cost 2.6× the frame time in
+`sgx_gl1bench -c 2`. The four taps stay for a 3D texture's r axis, a
+sampler with one filter NEAREST, and float planes, which the unit doesn't
+filter. Not lowered: cube maps (no border), depth
 and shadow samples, sRGB and snorm views (decoded after the sample),
 offsets, texelFetch and gather, and mipmapped minification, which still
 clamps to the edge.

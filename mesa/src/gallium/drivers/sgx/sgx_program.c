@@ -2195,9 +2195,10 @@ lower_word32_wrap(nir_builder *b, nir_instr *instr, void *data)
  * sampler's border color (SGX_K_BORDER + 4u, filled from the view's
  * format: floats, or an integer view's raw words) in place of a sample
  * outside the texture on a border axis: s < 0 or s >= 1 (a rectangle's
- * size).  That is the texel NEAREST picks at any level; LINEAR at one level
- * comes here as lower_srgb_filter's four taps, each a NEAREST read, so
- * each tap past the edge takes the border before the weights mix.  Before
+ * size).  That is the texel NEAREST picks at any level.  LINEAR at one
+ * level mixes the border in by its weight (border_lin), or comes here as
+ * lower_srgb_filter's four taps (a 3D texture's r, one filter NEAREST, float
+ * planes), each tap past the edge taking the border before the weights mix.  Before
  * nir_lower_tex: the view's swizzle reads the border as it reads a texel.
  * A projected sample comes here divided (lower_unit_txp); one with an
  * offset, a shadow sample and a cube map keep the clamp.
@@ -2239,6 +2240,35 @@ lower_border(nir_builder *b, nir_instr *instr, void *data)
 
       out = nir_ior(b, out, nir_ior(b, nir_flt_imm(b, c, 0.0), nir_fge(b, c, hi)));
    }
+   /* LINEAR at one level, the TPU clamping to the edge: a texel's weight
+    * past the edge is the border's.  Per axis that is 0.5 - x below 0.5
+    * texel and x - (w - 0.5) above w - 0.5 (x in texels), so the sample keeps
+    * the product of 1 minus each */
+   nir_def *keep = NULL;
+
+   if ((so->border_lin >> u & 1) &&
+       (tex->op == nir_texop_tex || tex->op == nir_texop_txb ||
+        tex->op == nir_texop_txl || tex->op == nir_texop_txd)) {
+      nir_def *tsz =
+         sz ? sz
+            : nir_load_uniform(b, 2, 32, nir_imm_int(b, 0),
+                               .base = SGX_K_TEXSIZE + 2 * u, .range = 2,
+                               .dest_type = nir_type_float32);
+
+      keep = nir_imm_float(b, 1.0f);
+      for (unsigned i = 0; i < MIN2(axes, 2); i++) {
+         if (!(so->border >> (3 * u + i) & 1))
+            continue;
+         nir_def *w = nir_channel(b, tsz, i);
+         nir_def *c = nir_f2f32(b, nir_channel(b, coord, i));
+         nir_def *x = rect ? c : nir_fmul(b, c, w);
+         nir_def *f = nir_fmax(
+            b, nir_fsub(b, nir_imm_float(b, 0.5f), x),
+            nir_fsub(b, x, nir_fadd_imm(b, w, -0.5f)));
+
+         keep = nir_fmul(b, keep, nir_fsub_imm(b, 1.0f, nir_fsat(b, f)));
+      }
+   }
    b->cursor = nir_after_instr(instr);
    nir_alu_type t = nir_alu_type_get_base_type(tex->dest_type);
    unsigned n = tex->def.num_components, bits = tex->def.bit_size;
@@ -2251,7 +2281,10 @@ lower_border(nir_builder *b, nir_instr *instr, void *data)
       bc = nir_f2fN(b, bc, bits);
    else if (bits != 32)
       bc = nir_u2uN(b, bc, bits);
-   nir_def *v = nir_bcsel(b, out, bc, &tex->def);
+   nir_def *v =
+      keep ? nir_flrp(b, bc, &tex->def,
+                      nir_f2fN(b, nir_replicate(b, keep, n), bits))
+           : nir_bcsel(b, out, bc, &tex->def);
 
    nir_def_rewrite_uses_after(&tex->def, v);
    return true;
@@ -4821,6 +4854,7 @@ struct tex_key {
    uint32_t snorm;
    uint32_t wrap_rep, wrap_mir;
    uint64_t border;
+   uint32_t border_lin;
    uint8_t compare[PIPE_MAX_SAMPLERS];
    uint32_t dep_mip, lod_ctl, es2_mag, npot, npot_lin;
    /* the vertex stage's: a program adding the polygon offset's constant term
@@ -4958,8 +4992,8 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
          }
       }
       /* CLAMP_TO_BORDER (st/mesa lowers GL_CLAMP to it): the border color in
-       * the program (lower_border), LINEAR at one level as four taps
-       * (lower_srgb_filter).  Not for a cube (no border), depth, or a view
+       * the program (lower_border), LINEAR at one level mixed in by weight
+       * or as four taps (lower_srgb_filter).  Not for a cube (no border), depth, or a view
        * decoded after the sample (sRGB, snorm) */
       const struct pipe_sampler_state *bs = samplers[unit];
 
@@ -4979,8 +5013,16 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
          }
          if ((k->border >> (3 * unit) & 7) && lin &&
              (bs->min_mip_filter == PIPE_TEX_MIPFILTER_NONE ||
-              v->u.tex.first_level == v->u.tex.last_level))
-            k->srgb_filter |= 1u << unit;
+              v->u.tex.first_level == v->u.tex.last_level)) {
+            /* s and t only, LINEAR both ways: the TPU's own filter */
+            if (bs->mag_img_filter == PIPE_TEX_FILTER_LINEAR &&
+                bs->min_img_filter == PIPE_TEX_FILTER_LINEAR &&
+                !(k->border >> (3 * unit + 2) & 1) &&
+                v->target != PIPE_TEXTURE_3D && unit < SGX_K_TEXSIZE_UNITS)
+               k->border_lin |= 1u << unit;
+            else
+               k->srgb_filter |= 1u << unit;
+         }
       }
       /* float planes, which the TPU doesn't filter: a LINEAR filter's texels
        * are taken in the shader.  The LOD-aware path (lower_plane_filter)
@@ -5065,6 +5107,8 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
          any_swz = true;
       }
    }
+   /* a unit filtered in the program (float planes) takes the border a tap */
+   k->border_lin &= ~k->srgb_filter;
    /* (depth alone, as before: a depth unit is not B, G, R, A either) */
    return k->srgb || k->srgb_filter || k->plane || any_swz || k->not_bgra ||
           k->r32x4 || k->r32x2 || k->snorm || k->wrap_rep || k->wrap_mir ||
@@ -5083,6 +5127,7 @@ tex_key_is(const struct sgx_pipe_shader *v, const struct tex_key *k)
           v->r32x4 == k->r32x4 && v->r32x2 == k->r32x2 &&
           v->snorm == k->snorm && v->wrap_rep == k->wrap_rep &&
           v->wrap_mir == k->wrap_mir && v->border == k->border &&
+          v->border_lin == k->border_lin &&
           !memcmp(v->compare, k->compare, sizeof(k->compare)) &&
           !memcmp(v->swz, k->swz, sizeof(k->swz)) && v->dep_mip == k->dep_mip &&
           v->lod_ctl == k->lod_ctl && v->es2_mag == k->es2_mag &&
@@ -5112,6 +5157,7 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
    v->wrap_rep = k->wrap_rep;
    v->wrap_mir = k->wrap_mir;
    v->border = k->border;
+   v->border_lin = k->border_lin;
    memcpy(v->compare, k->compare, sizeof(k->compare));
    v->dep_mip = k->dep_mip;
    v->lod_ctl = k->lod_ctl;
