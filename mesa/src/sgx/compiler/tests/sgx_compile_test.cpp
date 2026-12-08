@@ -2136,6 +2136,20 @@ TEST_F(sgx_compile_test, vertex_int_alu)
    EXPECT_FALSE(has("fmad")) << disasm();
 }
 
+/* ima32's src2 negate subtracts, so a constant found negated is the two's
+ * complement: x + 0x7fffffff isn't x - c56 (0xffffffff, so x + 1) */
+TEST_F(sgx_compile_test, vertex_int_add_negated_constant)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      return nir_iadd(b, nir_iadd_imm(b, x, 0x7fffffff), y);
+   });
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("ima32")) << disasm();
+   EXPECT_FALSE(has("-c56")) << disasm();
+}
+
 /* the same shader without native integers computes in floats */
 TEST_F(sgx_compile_test, vertex_int_alu_as_floats)
 {
