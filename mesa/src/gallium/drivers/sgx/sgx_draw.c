@@ -2623,7 +2623,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
    struct sgx_pipe_shader *cvs = NULL; /* the vertex program's variant */
    /* transform feedback: the bytes of each buffer this call captured */
    uint32_t xfb_from[PIPE_MAX_SO_BUFFERS] = {0}, xfb_to[PIPE_MAX_SO_BUFFERS] = {0};
-   bool xfb = false, xfb_captured = false;
+   bool xfb = false, xfb_captured = false, xfb_idle = false;
 
    if (indirect || !ctx->vs || !ctx->fs)
       SKIP("indirect, or no vertex or fragment shader");
@@ -2802,6 +2802,18 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       d.ubos = ctx->draw_ubos;
       ctx->n_draw_tbos = 0;
       ctx->tbo_failed = false;
+      /* a vertex program that captures with no capture on (not begun, or
+       * paused): its stores go to the scratch buffer, not to 0 or an old
+       * capture's buffer.  Every vertex stores at the same place: the slot
+       * input reads 0 outside xfb_draw (fetch_vertex; zero-copy and the
+       * vertex cache don't take a slot input) */
+      if (ctx->vs->xfb_slot && !ctx->num_so_targets) {
+         if (!xfb_scratch(ctx))
+            SKIP("no room for a vertex program's stores");
+         for (unsigned b = 0; b < PIPE_MAX_SO_BUFFERS; b++)
+            ctx->xfb_base[b] = ctx->xfb_scratch.va;
+         xfb_idle = true;
+      }
       if (vs->mem_dwords)
          mem_consts(ctx, MESA_SHADER_VERTEX, vs, vsc, 0, &d.vs_mem);
       else
@@ -3141,7 +3153,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
             prim != SGXWS_POINTS
          ? cvs->flat_inputs
          : 0;
-   if (ctx->xfb_pass == SGX_XFB_DRAW)
+   if (ctx->xfb_pass == SGX_XFB_DRAW || xfb_idle)
       sgxws_use_bo(ctx->hw, &ctx->xfb_scratch, true);
    /* (not a capture: xfb_draw sets the buffers' addresses a draw at a time,
     * and the vertex program's stores went to 0 without them) */
