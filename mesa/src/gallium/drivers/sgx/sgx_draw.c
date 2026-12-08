@@ -575,6 +575,23 @@ stencil_word(const struct pipe_stencil_state *s)
    return w;
 }
 
+/* does the stencil test write stencil (a later plane pass can't test
+ * against what the first one wrote) */
+static bool
+stencil_writes(const struct pipe_depth_stencil_alpha_state *dsa)
+{
+   for (unsigned i = 0; i < 2; i++) {
+      const struct pipe_stencil_state *s = &dsa->stencil[i];
+
+      if (s->enabled && s->writemask &&
+          (s->fail_op != PIPE_STENCIL_OP_KEEP ||
+           s->zfail_op != PIPE_STENCIL_OP_KEEP ||
+           s->zpass_op != PIPE_STENCIL_OP_KEEP))
+         return true;
+   }
+   return false;
+}
+
 static void
 build_stencil(const struct sgx_context *ctx, struct sgxws_state *st)
 {
@@ -626,14 +643,16 @@ build_state(struct sgx_context *ctx, struct sgxws_state *st)
    st->line_width = rs ? rs->line_width : 1.0f;
    build_stencil(ctx, st);
    /* a later pass of a planar colour buffer: the fragments the first pass
-    * kept, near enough (depth EQUAL; stencil off, a fragment that failed it
-    * there passes here when its depth is equal: docs/GL3.md), writing
+    * kept, near enough (depth EQUAL; a stencil test that writes off, a
+    * fragment that failed it there passes here when its depth is equal:
+    * docs/GL3.md; one that only reads is the same test again), writing
     * neither */
    if (ctx->rt_later_pass) {
       if (st->depth_func)
          st->depth_func = SGXWS_NEVER + PIPE_FUNC_EQUAL;
       st->depth_write = false;
-      st->stencil = false;
+      if (st->stencil && stencil_writes(&ctx->dsa->base))
+         st->stencil = false;
    }
 }
 

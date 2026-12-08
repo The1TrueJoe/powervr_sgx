@@ -165,7 +165,7 @@ Formats wider than 32 bits, and more than one draw buffer, need either:
 | GLSL 1.30 | integer ALU, bitwise, int↔float conversion exist | gl3-compiler's work | ISA.md "What a backend would use beyond GLSL ES 1.0" (encoder; hardware for the bitwise ops, hwt_p7) | medium (compiler) |
 | 8 draw buffers (MRT), `EXT_draw_buffers2` | unknown how; **listed** (ICD: 8) | H1; fallback a 3D pass per target. Mesa accepts 4. `EXT_draw_buffers2` (per-target blend and mask) is free once MRT works: blend and mask are shader code per output | see "The pixel path" | medium |
 | float textures, RGBA32F / RGBA16F / R32F … (`ARB_texture_float`) | one F32 one-channel sampler format, 0x12, unfiltered | done (`SGX_DEBUG=glsl130`): RG32F / RGBA32F are F32 planes as RGBA32UI; R16F / RG16F / RGBA16F, R11G11B10F, RGB9E5 and RGB10_A2 converted to F32 planes on upload (`sgx_tex_f32_conv`), back on readback; LINEAR at one level by four taps in the shader (`lower_srgb_filter`, `OES_texture_half_float_linear`). A 2D one of power-of-two levels is a twiddled chain of planes sampled through 0x0c, NEAREST, so its levels are sampled (`sgx_tex_word_chain`, "Status"), and a cube one is six faces of such chains a plane (#187, TEX.md §8); others are strided F32, one level: a mipmapped NPOT one samples its base level | `mesa/tests/sgx_es3fmt.c` on Clover Trail; TEX.md §15 (0x12 unfiltered) | done (glsl130), mips open |
-| float render targets (`ARB_color_buffer_float`) | unknown PBE codes | 32-bit formats by shader packing (above); wider ones need H1. Clamping control is shader work | STATE.md §4 PBE words (o0 raw); listed | medium (≤ 32 bit: high) |
+| float render targets (`ARB_color_buffer_float`) | unknown PBE codes | 32-bit formats by shader packing (above); wider ones need H1. Clamping control is shader work. Done (glsl130, `EXT_color_buffer_float`): R32F and R16F a word, RG16F / RG32F / RGBA16F / RGBA32F F32 planes a pass a plane, as R11G11B10F; the 16F ones and R11G11B10F blended in the program, the plane's channel with the tile's word (`blend_plane`), the 32F ones not (no `EXT_float_blend`); R11G11B10F's negatives stored 0. Not multisampled (dEQP wants 4× of R16F, RG16F and R11G11B10F), not array or volume layers | STATE.md §4 PBE words (o0 raw); listed; dEQP-GLES3 `fbo`, `fragment_out` (2026-12-07) | done (glsl130) |
 | half-float vertex attributes (`ARB_half_float_vertex`) | — | the driver gathers vertices on the CPU (`sgx_draw.c`) and converts | hardware, open driver (the gather) | high |
 | integer textures (`EXT_texture_integer`) | no integer sampler format known | 8-bit: sample the unorm format (0x0d, 0x1a, 0x1b) NEAREST and scale by 255 in the shader; 32-bit one-channel: 0x12 if it returns the stored bits unchanged (**H2**); wider, or as a general path: `texelFetch` through `ld` from the texel's address. Integer textures are never filtered, so NEAREST is all GL asks | TEX.md §1 (formats), §15 (0x12); ISA.md `ld` (capture); the ICD doesn't list the extension | medium |
 | integer render targets | — | ≤ 32 bits per pixel by shader packing; no blending, no dither | STATE.md §4 | high (≤ 32 bit) |
@@ -588,8 +588,8 @@ Runs 4 and 5 (the second CE5300 board, 2026-11-12; `docs/log/entries/2026-11-12-
   that buffer, with a fragment variant whose output 0 is `FRAG_RESULT_DATA0
   + t` (`remap_outputs`, `gl_FragData` split into a variable an element
   first); the first pass tests and writes depth and stencil, later ones test
-  depth EQUAL and write neither, stencil off (as the planes: an
-  approximation). Clears go a buffer at a time. On a CE5300 board (run 18,
+  depth EQUAL and write neither, stencil off unless its test writes nothing
+  (as the planes: an approximation). Clears go a buffer at a time. On a CE5300 board (run 18,
   2026-11-12): `sgx_mrt` exact in all four buffers with the near quad kept
   where the two overlap; piglit's draw-buffers list goes from 19 skip to 13
   pass, 6 skip, 0 fail under the option; dEQP, the gate, ms, ff and gl21 with
@@ -645,8 +645,8 @@ Runs 4 and 5 (the second CE5300 board, 2026-11-12; `docs/log/entries/2026-11-12-
     of float samplers, `specification` of the float cubes), none pass → fail;
   - rendered: RGBA8UI, RG8UI, R8UI (the word's B, G, R, A bytes, PBE format
     1), R32UI (format 0), RG32UI and RGBA32UI a pass a channel into their
-    planes (a later pass tests depth EQUAL, writes no depth or stencil, stencil
-    off: an approximation), no dither, no blending, integer clears;
+    planes (a later pass tests depth EQUAL, writes no depth or stencil, and
+    keeps a stencil test only when the test writes nothing: an approximation), no dither, no blending, integer clears;
   - piglit `EXT_texture_integer`: 7 of 24 pass under the overrides (run 9).
   - Not exposed: Mesa takes GLSL 1.30 only with GL 3.0, and st exposes
     `EXT_texture_integer` only with RGBA32UI/I render targets, which the

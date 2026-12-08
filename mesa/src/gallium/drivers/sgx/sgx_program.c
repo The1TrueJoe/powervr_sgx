@@ -2335,16 +2335,79 @@ colour_output(nir_shader *nir)
    return out;
 }
 
+static nir_def *blend_factor(nir_builder *b, unsigned f, nir_def *s,
+                             nir_def *d, nir_def *k, unsigned c);
+static nir_def *blend_func(nir_builder *b, unsigned func, nir_def *s,
+                           nir_def *fs, nir_def *d, nir_def *fd);
+
+/* the tile's word (o0) as the compiler reads it: a load_output itself, as
+ * a load of the variable would read the temporary
+ * nir_lower_io_vars_to_temporaries makes of it, undefined here */
+static nir_def *
+load_tile(nir_builder *b, const nir_variable *out)
+{
+   nir_intrinsic_instr *lo =
+      nir_intrinsic_instr_create(b->shader, nir_intrinsic_load_output);
+   nir_io_semantics sem = {0};
+
+   lo->num_components = 1;
+   lo->src[0] = nir_src_for_ssa(nir_imm_int(b, 0));
+   sem.location = out->data.location;
+   sem.num_slots = 1;
+   nir_intrinsic_set_io_semantics(lo, sem);
+   nir_def_init(&lo->instr, &lo->def, 1, 32);
+   nir_builder_instr_insert(b, &lo->instr);
+   return &lo->def;
+}
+
+/* A float word or plane target (R32F, a 16F / 32F plane: kind 2, 3 + c)
+ * blended: its channel with the tile's F32 word, unclamped (the epilogue
+ * blends bytes).  Another plane's channel isn't here: the tile's alpha
+ * reads 1 but in the alpha plane. */
+static nir_def *
+blend_plane(nir_builder *b, const nir_variable *out, nir_def *v,
+            unsigned kind, const struct sgx_pipe_shader *so)
+{
+   unsigned c = kind == 2 ? 0 : kind - 3, n = v->num_components;
+   const struct pipe_rt_blend_state *rb = &so->rt_blend;
+   nir_def *sc[4], *dc[4];
+
+   if (c >= n)
+      return v;
+   for (unsigned i = 0; i < 4; i++) {
+      sc[i] = i < n ? nir_channel(b, v, i)
+                    : nir_imm_float(b, i == 3 ? 1.0f : 0.0f);
+      dc[i] = nir_imm_float(b, 1.0f);
+   }
+   dc[c] = load_tile(b, out);
+   nir_def *s = nir_vec(b, sc, 4), *d = nir_vec(b, dc, 4);
+   nir_def *k = nir_imm_vec4(b, so->rt_blend_color[0], so->rt_blend_color[1],
+                             so->rt_blend_color[2], so->rt_blend_color[3]);
+   bool a = c == 3;
+   unsigned func = a ? rb->alpha_func : rb->rgb_func;
+   unsigned fsrc = a ? rb->alpha_src_factor : rb->rgb_src_factor;
+   unsigned fdst = a ? rb->alpha_dst_factor : rb->rgb_dst_factor;
+   nir_def *r = blend_func(b, func, sc[c], blend_factor(b, fsrc, s, d, k, c),
+                           dc[c], blend_factor(b, fdst, s, d, k, c));
+
+   return nir_vector_insert_imm(b, v, r, c);
+}
+
 /* Output 0's store becomes one of the packed word, the variable a uint (the
- * compiler's rt_packed: one word, mask 1). */
+ * compiler's rt_packed: one word, mask 1).  A float word or plane is
+ * blended first when the variant's rt_blend says (blend_plane). */
 static bool
-pack_int_outputs(nir_shader *nir, unsigned kind)
+pack_int_outputs(nir_shader *nir, unsigned kind,
+                 const struct sgx_pipe_shader *so)
 {
    nir_function_impl *impl = nir_shader_get_entrypoint(nir);
    nir_variable *out = colour_output(nir);
 
    if (!out || !glsl_type_is_32bit(glsl_without_array(out->type)))
       return false;
+   bool blend = so->rt_blend.blend_enable && kind >= 2 &&
+                glsl_get_base_type(glsl_without_array(out->type)) ==
+                   GLSL_TYPE_FLOAT;
 
    nir_builder b = nir_builder_create(impl);
    bool progress = false;
@@ -2371,8 +2434,12 @@ pack_int_outputs(nir_shader *nir, unsigned kind)
          /* the new store goes in before the old one goes (the cursor is
           * the old one's place) */
          b.cursor = nir_before_instr(instr);
-         nir_def *word = pack_word(&b, st->src[1].ssa,
-                                   nir_intrinsic_write_mask(st), kind);
+         nir_def *v = st->src[1].ssa;
+         if (blend)
+            v = blend_plane(&b, out, v, kind, so);
+         if (so->rt_ufloat)
+            v = nir_fmax(&b, v, nir_imm_floatN_t(&b, 0.0, v->bit_size));
+         nir_def *word = pack_word(&b, v, nir_intrinsic_write_mask(st), kind);
          out->type = glsl_uint_type();
          nir_store_deref(&b, nir_build_deref_var(&b, out), word, 0x1);
          nir_instr_remove(instr);
@@ -2495,21 +2562,7 @@ lower_srgb_output(nir_shader *nir, const struct sgx_pipe_shader *so)
          }
          nir_def *s = nir_vec(&b, ch, 4);
          out->type = glsl_uint_type();
-         /* the tile's word as the compiler reads it (o0): a load_output
-          * itself, as a load of the variable would read the temporary
-          * nir_lower_io_vars_to_temporaries makes of it, undefined here */
-         nir_intrinsic_instr *lo =
-            nir_intrinsic_instr_create(b.shader, nir_intrinsic_load_output);
-         nir_io_semantics sem = {0};
-
-         lo->num_components = 1;
-         lo->src[0] = nir_src_for_ssa(nir_imm_int(&b, 0));
-         sem.location = out->data.location;
-         sem.num_slots = 1;
-         nir_intrinsic_set_io_semantics(lo, sem);
-         nir_def_init(&lo->instr, &lo->def, 1, 32);
-         nir_builder_instr_insert(&b, &lo->instr);
-         nir_def *tile = &lo->def;
+         nir_def *tile = load_tile(&b, out);
          static const unsigned shift[4] = {16, 8, 0, 24}; /* r, g, b, a */
          nir_def *dc[4];
 
@@ -4045,8 +4098,10 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (!vertex && so->rt_int) {
       unsigned kind = so->rt_int;
 
-      if (pack_int_outputs(nir, kind))
+      if (pack_int_outputs(nir, kind, so)) {
          opts.rt_packed = 1;
+         so->reads_tile = so->rt_blend.blend_enable && kind >= 2;
+      }
       if (sgx_drv_debug & SGX_DEBUG_NIR) {
          fprintf(stderr, "sgx: after pack_int_outputs (kind %u):\n", kind);
          nir_print_shader(nir, stderr);
@@ -5076,19 +5131,27 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
                   ? 3 + ctx->rt_plane /* a plane: channel rt_plane */
                : sgx_tex_raw32(sgx_cbuf(ctx)->format) ? 2
                                                                  : 1;
+   bool rt_ufloat =
+      rt_int && sgx_cbuf(ctx)->format == PIPE_FORMAT_R11G11B10_FLOAT;
    /* an sRGB colour buffer: encoded, and blended in the program
     * (lower_srgb_output), with the blend the variant's */
    memset(&rt_blend, 0, sizeof(rt_blend));
-   if (sgx_cbuf(ctx)->texture && util_format_is_srgb(sgx_cbuf(ctx)->format)) {
+   bool srgb =
+      sgx_cbuf(ctx)->texture && util_format_is_srgb(sgx_cbuf(ctx)->format);
+   /* a float word or plane: blended in the program too (blend_plane), with
+    * the color unclamped */
+   bool fblend =
+      rt_int >= 2 && !util_format_is_pure_integer(sgx_cbuf(ctx)->format);
+   if (srgb || fblend) {
       unsigned br = sgx_blend_rt(ctx->blend, ctx->rt_index);
 
-      rt_srgb = 1;
+      rt_srgb = srgb ? 1 : 0;
       if (ctx->blend && ctx->blend->base.rt[br].blend_enable) {
          const struct pipe_rt_blend_state *rb = &ctx->blend->base.rt[br];
          unsigned f[4] = {rb->rgb_src_factor, rb->rgb_dst_factor,
                           rb->alpha_src_factor, rb->alpha_dst_factor};
 
-         rt_srgb = 2;
+         rt_srgb = srgb ? 2 : 0;
          rt_blend.blend_enable = 1;
          rt_blend.rgb_func = rb->rgb_func;
          rt_blend.rgb_src_factor = rb->rgb_src_factor;
@@ -5096,7 +5159,8 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
          rt_blend.alpha_func = rb->alpha_func;
          rt_blend.alpha_src_factor = rb->alpha_src_factor;
          rt_blend.alpha_dst_factor = rb->alpha_dst_factor;
-         /* the blend colour, clamped (a fixed-point target), only when read */
+         /* the blend color, clamped for sRGB (fixed point), only when
+          * read */
          for (unsigned i = 0; i < 4; i++) {
             unsigned u = util_blendfactor_without_invert(f[i]);
 
@@ -5104,7 +5168,8 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
                 u == PIPE_BLENDFACTOR_CONST_ALPHA) {
                for (unsigned c = 0; c < 4; c++)
                   rt_blend_color[c] =
-                     CLAMP(ctx->blend_color.color[c], 0.0f, 1.0f);
+                     srgb ? CLAMP(ctx->blend_color.color[c], 0.0f, 1.0f)
+                          : ctx->blend_color.color[c];
             }
          }
       }
@@ -5118,6 +5183,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
    for (unsigned i = 0; i < ARRAY_SIZE(fs->variants_srgb); i++) {
       if (fs->variants_srgb[i] && tex_key_is(fs->variants_srgb[i], &k) &&
           fs->variants_srgb[i]->rt_int == rt_int &&
+          fs->variants_srgb[i]->rt_ufloat == rt_ufloat &&
           fs->variants_srgb[i]->rt_target == rt_target &&
           fs->variants_srgb[i]->rt_srgb == rt_srgb &&
           fs->variants_srgb[i]->no_discard == lines &&
@@ -5139,6 +5205,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
    (*slot)->depth_pa = -1;
    tex_key_set(*slot, &k);
    (*slot)->rt_int = rt_int;
+   (*slot)->rt_ufloat = rt_ufloat;
    (*slot)->rt_target = rt_target;
    (*slot)->rt_srgb = rt_srgb;
    (*slot)->no_discard = lines;
