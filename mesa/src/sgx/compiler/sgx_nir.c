@@ -59,8 +59,10 @@ static const nir_shader_compiler_options options = {
    .float_mul_add16 =
       nir_float_muladd_support_has_fmad | nir_float_muladd_support_fuse,
    .no_integers = true,
-   .max_unroll_iterations = 8, /* (a 16-trip loop with a break unrolled to
-                                  125 instructions) */
+   /* 16: a loop over a sampler array as long as the 16 texture units must
+    * unroll, or GLSL 1.10 refuses its indexing at link
+    * (force_indirect_unrolling_sampler) */
+   .max_unroll_iterations = 16,
    .lower_int64_options = ~0,
    /* (not lower_doubles_options = ~0: GLSL ES has no doubles, and with it
     * 144 dEQP fragment loops came out wrong on hardware) */
