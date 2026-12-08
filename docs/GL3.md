@@ -369,6 +369,22 @@ so four fetches cost nothing in filtering. 0x0e shows that the sampler can
 write two result registers. The register count follows the format, so the
 wider float formats may have their own codes outside this T3.
 
+**H2, filtering** (a CE5300 board, 2026-12-08, `tools/isa/hwt_filt16.py` and
+`hwt_filt32.py`; strided 2x2 textures, LINEAR halfway between two texels):
+
+| codes | texel | halfway between 0x0000 and 0x5a5a (16-bit) or 0x000 and 0x100 (low half of 32) |
+|---|---|---|
+| 0x07-0x0a | 16 bits | 0x2d2d: **filtered as unorm16** |
+| 0x0b | 16 bits | 0x565a: **filtered as F16** (half of 203.25) |
+| 0x0f, 0x10, 0x15, 0x16 | 32 bits | 0x0080: a 16-bit low channel filtered |
+| 0x11 | 32 bits | 0x0000 (F16 pair? 0x100 is an F16 denormal) |
+| 0x0c, 0x0d, 0x12, 0x13, 0x14, 0x1e, 0x1f | 32 bits | unfiltered here, or bytes (the carry is lost) |
+
+So the TPU filters 16-bit channels. Not yet checked: the high half of the
+32-bit codes, signedness, and mipmapped or twiddled layouts. This could hold
+sRGB textures decoded to 16 bits, which the TPU would then filter right
+(sRGB is filtered before it's decoded today, so mipmapped sRGB fails).
+
 **H1.** Hook: a test-supplied end-of-tile program that writes the frame's own
 target works (`eot_own`: RT 0x11111111). One that ends on RT2 alone works
 too (`eot_rt2_only`: RT2 0x11111111), so the second target's PBE words are
