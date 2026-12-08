@@ -2421,13 +2421,17 @@ backed above; this section only collects it.
   pixels whose condition was false: the same thing. Our compiler flattens
   every `if` it can (`nir_opt_peephole_select`); a load is only flattened
   when it is marked speculatable.
-  Branch flags, on the predicated `br`s of those loops: `f1_22` (h10)
-  timed out every draw (the GPU reset each time); `syncend` on the
-  forward branch over the break timed out too; `syncend` on a break taken
-  straight to the loop's exit (`(!p0) br [syncend]`) changed nothing.
-  What `syncs` (h20) and `xsyncend` do with a branch is still open; the
-  vendor compiler's `(!p0) br` then `(!p0) br [syncend]` over a dependent
-  sample (tx_dep_if) suggests they are the divergence mechanism.
+  Branch flags, on the predicated `br`s of those loops (an experiment
+  build): `f1_22` (h10) timed out every draw. `syncs` on the `test` feeding
+  the branch timed out, alone, with `syncend` on the branch and with the
+  extended sync-end (`syncend` + `xsyncend`). The extended sync-end alone on
+  the forward branch over the break drew a quarter of the pixels, then
+  timed out; plain `syncend` there timed out. The vendor compiler's pair
+  over a dependent sample (tx_dep_if: `(!p0) br` then `(!p0) br [syncend]`
+  to the same label), used as the skip over the break or as the break to
+  the loop's exit, behaves like one plain branch, and with `syncs` added
+  it timed out. Every timeout reset cleanly. None of them made a branch
+  per pixel, so what the sync bits are for is still open.
 - **Calls**: `br [link]` to the function's label; the function returns with
   `lapc`; arguments and results in ordinary registers.
 - **Loops**: do-while with a float counter (`fmad r, r, c52, c52` = +1) and
