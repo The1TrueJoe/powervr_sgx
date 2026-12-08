@@ -500,6 +500,9 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
              /* F32 planes, as RGBA32 (EXT_packed_float wants it rendered;
               * sampled back converted, sgx_tex_f32_conv) */
              format == PIPE_FORMAT_R11G11B10_FLOAT ||
+             /* RGB10_A2 the same way, clamped and rounded to its steps by
+              * the program (rt_unorm10): GL 3.0 and ES 3.0 render it */
+             format == PIPE_FORMAT_R10G10B10A2_UNORM ||
              format == PIPE_FORMAT_R32G32B32A32_UINT ||
              format == PIPE_FORMAT_R32G32B32A32_SINT ||
              format == PIPE_FORMAT_R32G32_UINT ||
@@ -514,10 +517,11 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
              format == PIPE_FORMAT_R16G16B16A16_FLOAT)))
          return false;
       /* a float word or plane target is blended by the program
-       * (blend_plane), but not a 32-bit float one: EXT_float_blend stays
-       * off */
+       * (blend_plane), RGB10_A2's too, but not a 32-bit float one:
+       * EXT_float_blend stays off */
       if ((usage & PIPE_BIND_BLENDABLE) && sgx_tex_raw32(format) &&
-          (!util_format_is_float(format) ||
+          ((!util_format_is_float(format) &&
+            format != PIPE_FORMAT_R10G10B10A2_UNORM) ||
            util_format_get_component_bits(format, UTIL_FORMAT_COLORSPACE_RGB,
                                           0) == 32))
          return false;

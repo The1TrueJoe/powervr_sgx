@@ -282,6 +282,9 @@ struct sgx_pipe_shader {
    uint8_t rt_int;
    /* and an unsigned float one (R11G11B10F's planes): negative stored 0 */
    bool rt_ufloat;
+   /* and RGB10_A2's planes: clamped to [0, 1] before and after the blend,
+    * then rounded to the 10- or 2-bit step the format holds */
+   bool rt_unorm10;
    /* MRT: 1 + the colour buffer this variant draws into, its DATA output
     * made output 0 (remap_outputs); 0 a single buffer */
    uint8_t rt_target;

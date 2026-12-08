@@ -2393,6 +2393,25 @@ blend_plane(nir_builder *b, const nir_variable *out, nir_def *v,
    return nir_vector_insert_imm(b, v, r, c);
 }
 
+/* RGB10_A2's channels at the step its 10-bit RGB and 2-bit alpha hold, so a
+ * later blend reads back what readback packs: floor(v * max + 0.5) / max,
+ * v already in [0, 1] */
+static nir_def *
+round_unorm10(nir_builder *b, nir_def *v)
+{
+   nir_def *m[4], *r[4];
+
+   for (unsigned i = 0; i < v->num_components; i++) {
+      m[i] = nir_imm_floatN_t(b, i == 3 ? 3.0 : 1023.0, v->bit_size);
+      r[i] = nir_imm_floatN_t(b, i == 3 ? 1.0 / 3.0 : 1.0 / 1023.0,
+                              v->bit_size);
+   }
+   unsigned n = v->num_components;
+   nir_def *k =
+      nir_ffloor(b, nir_fadd_imm(b, nir_fmul(b, v, nir_vec(b, m, n)), 0.5));
+   return nir_fmul(b, k, nir_vec(b, r, n));
+}
+
 /* Output 0's store becomes one of the packed word, the variable a uint (the
  * compiler's rt_packed: one word, mask 1).  A float word or plane is
  * blended first when the variant's rt_blend says (blend_plane). */
@@ -2435,10 +2454,14 @@ pack_int_outputs(nir_shader *nir, unsigned kind,
           * the old one's place) */
          b.cursor = nir_before_instr(instr);
          nir_def *v = st->src[1].ssa;
+         if (so->rt_unorm10)
+            v = nir_fsat(&b, v);
          if (blend)
             v = blend_plane(&b, out, v, kind, so);
          if (so->rt_ufloat)
             v = nir_fmax(&b, v, nir_imm_floatN_t(&b, 0.0, v->bit_size));
+         if (so->rt_unorm10)
+            v = round_unorm10(&b, nir_fsat(&b, v));
          nir_def *word = pack_word(&b, v, nir_intrinsic_write_mask(st), kind);
          out->type = glsl_uint_type();
          nir_store_deref(&b, nir_build_deref_var(&b, out), word, 0x1);
@@ -5133,6 +5156,8 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
                                                                  : 1;
    bool rt_ufloat =
       rt_int && sgx_cbuf(ctx)->format == PIPE_FORMAT_R11G11B10_FLOAT;
+   bool rt_unorm10 =
+      rt_int && sgx_cbuf(ctx)->format == PIPE_FORMAT_R10G10B10A2_UNORM;
    /* an sRGB colour buffer: encoded, and blended in the program
     * (lower_srgb_output), with the blend the variant's */
    memset(&rt_blend, 0, sizeof(rt_blend));
@@ -5159,8 +5184,8 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
          rt_blend.alpha_func = rb->alpha_func;
          rt_blend.alpha_src_factor = rb->alpha_src_factor;
          rt_blend.alpha_dst_factor = rb->alpha_dst_factor;
-         /* the blend color, clamped for sRGB (fixed point), only when
-          * read */
+         /* the blend color, clamped for sRGB and RGB10_A2 (fixed point),
+          * only when read */
          for (unsigned i = 0; i < 4; i++) {
             unsigned u = util_blendfactor_without_invert(f[i]);
 
@@ -5168,7 +5193,8 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
                 u == PIPE_BLENDFACTOR_CONST_ALPHA) {
                for (unsigned c = 0; c < 4; c++)
                   rt_blend_color[c] =
-                     srgb ? CLAMP(ctx->blend_color.color[c], 0.0f, 1.0f)
+                     srgb || rt_unorm10
+                        ? CLAMP(ctx->blend_color.color[c], 0.0f, 1.0f)
                           : ctx->blend_color.color[c];
             }
          }
@@ -5184,6 +5210,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
       if (fs->variants_srgb[i] && tex_key_is(fs->variants_srgb[i], &k) &&
           fs->variants_srgb[i]->rt_int == rt_int &&
           fs->variants_srgb[i]->rt_ufloat == rt_ufloat &&
+          fs->variants_srgb[i]->rt_unorm10 == rt_unorm10 &&
           fs->variants_srgb[i]->rt_target == rt_target &&
           fs->variants_srgb[i]->rt_srgb == rt_srgb &&
           fs->variants_srgb[i]->no_discard == lines &&
@@ -5206,6 +5233,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
    tex_key_set(*slot, &k);
    (*slot)->rt_int = rt_int;
    (*slot)->rt_ufloat = rt_ufloat;
+   (*slot)->rt_unorm10 = rt_unorm10;
    (*slot)->rt_target = rt_target;
    (*slot)->rt_srgb = rt_srgb;
    (*slot)->no_discard = lines;
