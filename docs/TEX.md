@@ -657,10 +657,31 @@ the same plane stride. A plane is sampled as T1 0x0c, which returns the
 word unchanged, layout 2, NEAREST: the sampler picks the face and the level.
 LINEAR on a float cube is four NEAREST taps in the shader on the face GL
 picks, each turned back into a direction (a tap past the edge reads the
-face beside it). `mesa/tests/sgx_cubeplanes`: every texel of every face
+face beside it). A mipmapped sample's LOD is the shader's: log2 of the
+longer coarse derivative scaled by the base level's size (the direction's
+times the face's width over 2|ma| for a cube), plus the shader's bias and
+the sampler's bias, clamped to MIN_LOD / MAX_LOD; a NEAREST mip filter takes
+floor(lod + 0.5), a LINEAR one floor(lod) and floor(lod) + 1 mixed by lod's
+fraction, and lod at or below 0 takes the magnification filter at level 0.
+The taps are `texelFetch`-like lookups at those levels, so LINEAR_MIPMAP_*
+filters a mipmapped float texture (2D as well as cube) instead of reading
+one level. A level's tap is four dependent reads (one a chain), so the second
+level's taps sit in an if and are read only where its weight isn't 0 --
+neither for a magnified sample (the first level alone is the answer) nor for
+one on a level's texels. The mix uses that same weight, so a pixel that runs
+the then-side anyway (a branch whose instances disagree may, ISA.md "a
+divergent branch") still gets the level-0 value: the branch can save reads,
+not change a value -- an A/B of the two framebuffers with a footprint whose
+LOD crosses the cutoff across the screen is pixel for pixel identical. On a
+512x512 quad of RGBA16F a magnified LINEAR_MIPMAP_LINEAR sample is 0.95 ms a
+frame against 1.74 (16 reads instead of 32; LINEAR_MIPMAP_NEAREST, the four
+taps of one level, is 0.83), and the LOD arithmetic is a tenth of that.
+`mesa/tests/sgx_cubeplanes`: every texel of every face
 and level of 8, 16 and 64 texel cubes in RGBA16F, RGB16F, LA16F, RGBA32F
 and L32F, mipmapped and through the level-0 copy, and a magnified half-float
 face with LINEAR against a bilinear filter: all right.
+`mesa/tests/sgx_f16cube`: a cube's and a 2D texture's 3-level chain sampled
+at LOD 0.5, 1.0 and 1.5 with both mip modes and magnified: all right.
 
 **NPOT faces** (**capture**). The DDK samples a 12×12, 15×15 or 20×20 cube
 as one linear face (T1 layout 3, a buffer of one face's bytes at the 8-texel
@@ -1017,8 +1038,12 @@ whole chain, as the TPU takes the level count from the size); an upload
 converts the slice as a linear one would be (`encode_rect`), then puts each
 texel at its index (`encode_volume_slice`). The texture words: T1 layout 1,
 T3 depth - 1, T0 wrap R; an F16 return's T3 keeps the depth. The 8-, 16- and
-32-bit formats with a sampler code (RGBA8 and RGB565 tested), not the 32-bit
-word formats (depth, R32, the planar ones).
+32-bit formats with a sampler code (RGBA8 and RGB565 tested) and the 32-bit
+word formats (R32 and the planar ones, an F32 plane a channel): those are one
+volume a plane at `sgx_tex_plane_stride` (4 KiB-aligned), the slice encoded
+into each plane's copy, layout 1 with format F32 (0x12); a read of channel c
+is a sample of plane c, which the compiler makes one dependent read a plane
+(`tex_r32x4`). A depth format's rows are a 2D layout: no volume of one.
 
 **Tests** on a CE5300 board (2026-11-20; `mesa/tests/sgx_tex3d.c`, every
 texel read back through `texture3D`): 15 sizes from 4x4x4 to 256x256x256

@@ -120,6 +120,14 @@ core. glGenerateMipmap fills its levels on the CPU. Cube maps keep their levels 
 chain, the faces `sgx_tex_offset` apart, and read right (C,
 [log](../../log/entries/2026-12-07-2330-sgx530-mipmaps.md)).
 
+**A8, L8 and LA88** are kept as RGBA8888 on this core: the driver reports them unsampleable
+on a host-tiled core, so st picks RGBA8 and expands the texels on upload, (0, 0, 0, A),
+(L, L, L, 1) and (L, L, L, A). None of this core's T1 codes returns GL's channels for them.
+With T0 b30 set, code 19 (20-22 the same) reads an 8-bit texel as (x, x, x, x), and code 7
+reads a 16-bit one as (lo, hi, lo, hi). Each would need a swizzle in the program, and this
+core's programs don't take the view's swizzle yet. The SGX545's codes 0x19-0x1b read as
+other formats (C, [log](../../log/entries/2026-12-07-2345-sgx530-luminance-alpha.md)).
+
 **The scissor is applied on the CPU:** each triangle is clipped to it in window space before
 it's binned. The SGX545's way, pass type 3 objects that write the ISP's visible bits (STATE.md
 "Scissor and partial viewports"), isn't tried on this core yet.
