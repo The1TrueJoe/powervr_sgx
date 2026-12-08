@@ -1106,8 +1106,8 @@ compiler needed nothing more. piglit's `glsl-1.40` at GL 3.1 by override:
 90 pass, 13 fail, 17 skip, 1 crash (dev before #58 with the same switches and
 the override: 83 pass, 14 fail). The fails are limits (`built-in constants`:
 draw buffers, fragment uniforms, varyings) and the cube `textureSize` tests,
-whose 32-texel NPOT cube maps the driver doesn't draw (PIGLIT.md, "Open bug:
-NPOT cube maps lock the 3D"); the crash is `tf-no-position` (transform
+whose 32-texel NPOT cube maps the driver didn't draw then (PIGLIT.md, "Open
+bug: NPOT cube maps lock the 3D"; drawn since 2026-12-08); the crash is `tf-no-position` (transform
 feedback). The whole list (GL 3.0 and 3.1, buffer textures, rectangle
 textures, uniform blocks, instancing, `arb_color_buffer_float`): 649 pass, 46
 fail, 81 skip and 2 crash, against 467, 49, 114 and 2 on dev, with no test
