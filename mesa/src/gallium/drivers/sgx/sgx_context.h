@@ -69,6 +69,11 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
 /* the vertex constant the draw fills with the polygon offset's constant term,
  * units * r, a float (the compiler's lower_poly_offset) */
 #define SGX_K_POLYOFF 2041
+/* 1 / the colour buffer's width and height, floats: an R, G or B plane's
+ * blend reads the alpha plane at the pixel (blend_plane, SGX_RT_ALPHA_UNIT) */
+#define SGX_K_RT_SIZE 2042
+/* the sampler unit that alpha plane is read through, past the API's */
+#define SGX_RT_ALPHA_UNIT (PIPE_MAX_SAMPLERS - 1)
 /* The driver's block of constant numbers for programs compiled with the
  * compiler's native integers (docs/GL3.md, "Crossing the driver/compiler
  * line"): unit u's base-level width, height and depth at SGX_K_SIZE + 3u,
@@ -78,6 +83,8 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
 #define SGX_K_SIZE_UNITS   16
 static_assert(SGX_K_INSTANCE < SGX_K_POLYOFF && SGX_K_POLYOFF < SGX_K_SIZE,
               "the offset's constant is past gl_InstanceID");
+static_assert(SGX_K_POLYOFF < SGX_K_RT_SIZE && SGX_K_RT_SIZE + 2 <= SGX_K_SIZE,
+              "the colour buffer's size overlaps the native-integer block");
 #define SGX_K_INSTANCE_INT 2096
 #define SGX_K_UBO          2104
 #define SGX_UBO_BYTES      65536 /* a block's size, GL_MAX_UNIFORM_BLOCK_SIZE */
@@ -112,6 +119,13 @@ static_assert(SGX_K_INSTANCE < SGX_K_POLYOFF && SGX_K_POLYOFF < SGX_K_SIZE,
 #define SGX_K_NPOT_N      16
 #define SGX_K_NPOT_LEVELS 12
 #define SGX_K_NPOT_UNITS  16
+/* unit u's border color at SGX_K_BORDER + 4u, R, G, B, A: floats, or raw
+ * integers for an integer view (sgx_program.c lower_border) */
+#define SGX_K_BORDER       2640
+#define SGX_K_BORDER_UNITS 16
+/* and its LINEAR border weights' constants (lower_border): -w, 0.5 + w / 2
+ * for s, then for t, w the base level's size */
+#define SGX_K_BORDER_W     2704
 
 /* the sample coverage emulation's floats (sgx_program.c lower_coverage): the
  * draw's sample mask, a float a bit of the emulated 2x2 lattice
@@ -144,6 +158,11 @@ static_assert(SGX_K_TBO + SGX_K_SIZE_UNITS <= SGX_K_NPOT &&
                     SGX_MAX_CONST_K &&
                  4 + SGX_K_NPOT_LEVELS <= SGX_K_NPOT_N,
               "the NPOT levels after the buffer textures, under the limit");
+static_assert(SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS <= SGX_K_BORDER &&
+                 SGX_K_BORDER + 4 * SGX_K_BORDER_UNITS <= SGX_K_BORDER_W &&
+                 SGX_K_BORDER_W + 4 * SGX_K_BORDER_UNITS <= SGX_MAX_CONST_K,
+              "the border colors and weights after the NPOT levels, under the "
+              "limit");
 
 /* a fragment program's dependent samples, and their texture state blocks
  * (the compiler's sgx_sample_info.state: one per way a unit is read, 4 SA
@@ -271,14 +290,29 @@ struct sgx_pipe_shader {
    /* bit 2 * unit + axis (s 0, t 1): a strided F32 texture's REPEAT and
     * MIRRORED_REPEAT axes, wrapped in the shader (lower_word32_wrap) */
    uint32_t wrap_rep, wrap_mir;
+   /* bit 3 * unit + axis (s, t, r): CLAMP_TO_BORDER axes, whose samples
+    * outside the texture take the sampler's border color (lower_border,
+    * SGX_K_BORDER) */
+   uint64_t border;
+   /* units of those filtered LINEAR at one level by the TPU, the border
+    * mixed in by its weight (lower_border), and those whose border color
+    * is 0 */
+   uint32_t border_lin, border_zero;
    /* colour buffer 0 is an integer format (pack_int_outputs): 0 not, 1 one of
     * 8 bits a channel, 2 R32, 3 + c channel c's plane of RG32 / RGBA32 */
    uint8_t rt_int;
    /* and an unsigned float one (R11G11B10F's planes): negative stored 0 */
    bool rt_ufloat;
+   /* an 8-bit one is signed: its channels clamped to [-128, 127], else to
+    * [0, 255], whatever the output's type (clamp_bytes) */
+   bool rt_sint;
    /* and RGB10_A2's planes: clamped to [0, 1] before and after the blend,
     * then rounded to the 10- or 2-bit step the format holds */
    bool rt_unorm10;
+   /* 1 + the alpha plane, when this R, G or B plane's blend reads the
+    * destination alpha (DST_ALPHA, SRC_ALPHA_SATURATE): it is read there
+    * as the previous draw stored it */
+   uint8_t rt_dst_alpha;
    /* MRT: 1 + the colour buffer this variant draws into, its DATA output
     * made output 0 (remap_outputs); 0 a single buffer */
    uint8_t rt_target;
@@ -322,6 +356,8 @@ struct sgx_pipe_shader {
     * (sgx_tex_level_select, npot_levels), and the ones of them that blend
     * two levels (LINEAR_MIPMAP_*) */
    uint32_t npot, npot_lin;
+   /* NPOT cube units, read by taps of their faces' levels (lower_npot_cube) */
+   uint32_t npot_cube;
    /* vertex: a variant adding the polygon offset's constant term to the
     * position (lower_poly_offset) */
    bool poly_off;

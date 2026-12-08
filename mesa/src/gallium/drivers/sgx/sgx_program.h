@@ -6,6 +6,7 @@
 #ifndef SGX_PROGRAM_H
 #define SGX_PROGRAM_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 struct nir_shader_compiler_options;
@@ -13,7 +14,7 @@ struct sgx_context;
 struct sgx_pipe_shader;
 struct sgxws_blend;
 
-const struct nir_shader_compiler_options *sgx_get_nir_options(void);
+const struct nir_shader_compiler_options *sgx_get_nir_options(bool host_tiled);
 uint32_t sgx_fs_program(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                         const struct sgxws_blend *b, bool ms4);
 

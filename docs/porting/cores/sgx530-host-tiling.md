@@ -46,11 +46,14 @@ own pixel program over the background object, and the render completes
 - **Object blocks**, the stock layout (O, decoded in
   [2026-11-29-2240](../../log/entries/2026-11-29-2240-sgx530-render-mode-objects.md)):
   1. three PDS words: secondary, control, primary;
-  2. the TSP data, n words per vertex;
+  2. the TSP data, n words per vertex, the first 1/w;
   3. ISP word A, then word B if A's b9 is set;
   4. `0x46124612`;
-  5. `0x40 | n`;
-  6. `0x40000000` or 0;
+  5. the vertex format: b6 when the first TSP word is 1/w, and in the low bits 1 plus the
+     attributes' components (a packed color counts one; 2026-12-08, O);
+  6. the sets' word: b30 when a packed color follows 1/w; for coordinate set k, b2k-2k+1
+     its size (0 two components, 1 three, 3 four) and b(20 + k) when it's packed as halves
+     (2026-12-08, O);
   7. three vertices: X and Y as 12.4 fixed point plus a 0x4000 bias (x in the high half, C
      2026-12-01), then Z as a float.
 
@@ -77,6 +80,13 @@ when the device is an SGX530:
 | `sgxws_draw` | a state block and a draw in the VDM stream | transformed vertices in, triangles out: an object block each, appended to the streams of the tiles it touches |
 | `sgxws_clear` | a full-screen object | the background object's colour and depth (already a single 3D register set), or a full-screen object |
 | `sgxws_flush` | TA kick, then 3D | terminate every stream, set the last header's b31/b28, submit one 3D-only job |
+
+**ES 2.0 and GLSL 1.00 only:** a host-tiled screen sets `noglsl130` and `nocbf` itself, so
+its programs take the float path, with no native integers and no ES 3.0 or GL 3.1. On the
+native-integer path the shaders list lost 257 cases and reset the GPU 90 times. Its fragment
+stage reports more than 8 texture indirections, so st packs varyings without transform
+feedback: seven unpacked floats need seven sets, and the core has five (C,
+[log](../../log/entries/2026-12-08-1300-sgx530-es2-only.md)).
 
 **A frame without a color clear** (draws after a flush or a readback, or only a depth or
 stencil clear) starts from the target's pixels. Its clear object samples the target as a
@@ -135,15 +145,14 @@ reads a 16-bit one as (lo, hi, lo, hi). Each would need a swizzle in the program
 core's programs don't take the view's swizzle yet. The SGX545's codes 0x19-0x1b read as
 other formats (C, [log](../../log/entries/2026-12-07-2345-sgx530-luminance-alpha.md)).
 
-**Perspective comes from the vertices' depth:** the TSP divides the attributes it iterates
-by the ISP vertex's z as 1/w, as in older PowerVR cores. The divide doesn't see the scale of
-the three z values. The first TSP word of each vertex (1.0 in the stock objects) changes
-nothing. With z the depth, a draw whose w varies, or whose depth slopes at w = 1, iterates its
-attributes wrongly. No bit tried in the object's words, the stream entry, the ISP words, the
-PDS control word or the DOUTIs makes the TSP divide by anything else. So when the depth test
-always passes and nothing is written, the vertices' z is 1/w, scaled per triangle into
-(0, 1], and attributes are exact. With depth in use, z stays the depth (C,
-[log](../../log/entries/2026-12-08-0100-sgx530-perspective.md)).
+**Perspective comes from the first TSP word:** with format b6 set, the TSP divides the
+attributes it iterates by each vertex's first TSP word, and the stock stack writes 1/w there,
+unscaled, with the depth in the ISP z (O, 2026-12-08: triangles with w 1, 2 and 4, with and
+without a depth test, read back perspective-correct). Without b6 the TSP divides by the ISP z
+instead, so a depth-tested draw iterated its attributes by its depth (C). Every host-tiled
+object now carries 1/w (the clears 1), and the attributes are exact with any depth state (C,
+[log](../../log/entries/2026-12-08-0400-sgx530-rhw.md)). The earlier way, z as 1/w when depth
+was unused, is in [2026-12-08-0100](../../log/entries/2026-12-08-0100-sgx530-perspective.md).
 
 **The scissor is applied on the CPU:** each triangle is clipped to it in window space before
 it's binned. The SGX545's way, pass type 3 objects that write the ISP's visible bits (STATE.md

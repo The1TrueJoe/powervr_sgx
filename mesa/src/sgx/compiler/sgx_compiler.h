@@ -225,7 +225,7 @@ struct sgx_varyings {
 #define SGX_SLOT_NONE     0xffff
 /* constant numbers: uniforms from 0, the driver's own above them, from 2008
  * (docs/GL3.md) */
-#define SGX_MAX_CONST_K   2640
+#define SGX_MAX_CONST_K   2768
 #define SGX_MAX_CONST_MAP (SGX_MAX_CONST_K + 32) /* every constant and literal */
 /* a memory block window per 128 words (ld.a.d's offset is 7 bits): enough
  * for every constant a program can name (a vertex program's 1572 uniform
@@ -384,6 +384,8 @@ struct sgx_shader {
 };
 
 const struct nir_shader_compiler_options *sgx_nir_options(void);
+/* the host-tiled core's (fewer unrolled trips) */
+const struct nir_shader_compiler_options *sgx_nir_options_ht(void);
 
 /* GLSL ES varyings to texture coordinate sets; call on each stage's NIR
  * before linking removes unused ones */

@@ -1216,6 +1216,27 @@ dep_states(struct sgx_context *ctx, const struct sgx_pipe_shader *so,
       struct pipe_sampler_view *view =
          unit < PIPE_MAX_SAMPLERS ? views[unit] : NULL;
       uint32_t *w = &block[so->dep_sa[j] - first];
+      /* the colour buffer's alpha plane (blend_plane): a view of its level
+       * and layer, read with fetch_sampler */
+      struct pipe_sampler_view rt_view;
+
+      if (unit == SGX_RT_ALPHA_UNIT && !so->prog.vertex &&
+          sgx_cbuf(ctx)->texture) {
+         const struct pipe_surface *cb = sgx_cbuf(ctx);
+
+         memset(&rt_view, 0, sizeof(rt_view));
+         rt_view.texture = cb->texture;
+         rt_view.format = cb->format;
+         rt_view.target = PIPE_TEXTURE_2D;
+         rt_view.u.tex.first_level = rt_view.u.tex.last_level = cb->level;
+         rt_view.u.tex.first_layer = rt_view.u.tex.last_layer =
+            cb->first_layer;
+         rt_view.swizzle_r = PIPE_SWIZZLE_X;
+         rt_view.swizzle_g = PIPE_SWIZZLE_Y;
+         rt_view.swizzle_b = PIPE_SWIZZLE_Z;
+         rt_view.swizzle_a = PIPE_SWIZZLE_W;
+         view = &rt_view;
+      }
 
       if (!view || !sgx_resource_sampleable(sgx_resource(view->texture))) {
          SGX_DBG(DRAW,
@@ -1236,7 +1257,8 @@ dep_states(struct sgx_context *ctx, const struct sgx_pipe_shader *so,
       if (so->dep_f16[j])
          w[3] = 0x01028800u | (w[3] & SGX_TEX_T3_DEPTH);
       sgx_resource(view->texture)->use_seq = sgxws_next_seq(ctx->hw);
-      *sampled |= 1ull << (bit + unit);
+      if (view != &rt_view)
+         *sampled |= 1ull << (bit + unit);
       SGX_DBG(
          DRAW,
          "  %sdependent sample %u: unit %u %s %ux%u target %u levels %u, state sa%u %08x %08x %08x %08x\n",
@@ -1337,6 +1359,15 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
                 : (float)u_minify(view->texture->width0,
                                   view->u.tex.first_level);
       }
+      /* 1 / the colour buffer's size (sgx_program.c blend_plane) */
+      if (k->k == SGX_K_RT_SIZE || k->k == SGX_K_RT_SIZE + 1) {
+         const struct pipe_surface *cb = sgx_cbuf(ctx);
+
+         v = !cb->texture ? 1.0f
+             : 1.0f / (k->k == SGX_K_RT_SIZE
+                          ? u_minify(cb->texture->width0, cb->level)
+                          : u_minify(cb->texture->height0, cb->level));
+      }
       /* gl_InstanceID (sgx_program.c lower_instance_id) */
       if (stage == MESA_SHADER_VERTEX && k->k == SGX_K_INSTANCE)
          v = (float)ctx->instance;
@@ -1409,10 +1440,38 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          const struct pipe_sampler_state *ss =
             stage == MESA_SHADER_VERTEX ? ctx->vs_samplers[u] : ctx->samplers[u];
 
-         word = view && ss && sgx_tex_level_select(view, ss)
+         word = view && ss && (sgx_tex_level_select(view, ss) ||
+                               sgx_tex_npot_cube(view->texture))
                    ? sgx_tex_level_word(view, ss, w)
                    : 0;
          raw = true;
+      }
+      /* a sampler's border color (sgx_program.c lower_border), as st gave
+       * it for the view's format: an integer view's raw words */
+      if (k->k >= SGX_K_BORDER &&
+          k->k < SGX_K_BORDER + 4 * SGX_K_BORDER_UNITS) {
+         unsigned u = (k->k - SGX_K_BORDER) / 4, c = (k->k - SGX_K_BORDER) % 4;
+         const struct pipe_sampler_view *view = stage_views(ctx, stage)[u];
+         const struct pipe_sampler_state *ss = stage == MESA_SHADER_VERTEX
+                                                  ? ctx->vs_samplers[u]
+                                                  : ctx->samplers[u];
+
+         v = ss ? ss->border_color.f[c] : 0.0f;
+         word = ss ? ss->border_color.ui[c] : 0;
+         raw = view && util_format_is_pure_integer(view->format);
+      }
+      /* its weights' constants: -w and 0.5 + w / 2 an axis */
+      if (k->k >= SGX_K_BORDER_W &&
+          k->k < SGX_K_BORDER_W + 4 * SGX_K_BORDER_UNITS) {
+         unsigned c = (k->k - SGX_K_BORDER_W) % 4;
+         const struct pipe_sampler_view *view =
+            stage_views(ctx, stage)[(k->k - SGX_K_BORDER_W) / 4];
+         float w = !view ? 1.0f
+                   : (float)u_minify(c < 2 ? view->texture->width0
+                                           : view->texture->height0,
+                                     view->u.tex.first_level);
+
+         v = c & 1 ? 0.5f + 0.5f * w : -w;
       }
       if (k->k >= SGX_K_LEVELS && k->k < SGX_K_LEVELS + SGX_K_SIZE_UNITS) {
          /* a view's level count (sgx_program.c lower_txs): a texture of F32
@@ -2619,10 +2678,22 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          /* (a buffer texture is read by loads: lower_tbo) */
          if (view && view->target == PIPE_BUFFER)
             continue;
-         /* stopgap: no layout is known for NPOT cube faces, and sampling one
-          * of 16 texels or more, or its mipmaps, locks the 3D (piglit cubemap
+         /* an NPOT cube is read by the fragment program's taps alone
+          * (lower_npot_cube): the TPU's own read of one locks the 3D */
+         if (view && sgx_tex_npot_cube(view->texture) &&
+             (vtx || !(fs->npot_cube >> unit & 1))) {
+            if (!ctx->warned_cube)
+               fprintf(stderr, "sgx: an NPOT cube map sampled where the "
+                               "program can't read it, not drawn\n");
+            ctx->warned_cube = true;
+            return;
+         }
+         /* stopgap for the other NPOT cubes (32-bit words, depth): no
+          * layout is known for NPOT cube faces, and sampling one of 16
+          * texels or more, or its mipmaps, locks the 3D (piglit cubemap
           * npot: a recovery a draw) */
          if (view && view->texture->target == PIPE_TEXTURE_CUBE &&
+             !sgx_tex_npot_cube(view->texture) &&
              !util_is_power_of_two_or_zero(view->texture->width0) &&
              (view->texture->width0 >= 16 ||
               (samplers[unit] &&
@@ -3066,7 +3137,10 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          : 0;
    if (ctx->xfb_pass == SGX_XFB_DRAW)
       sgxws_use_bo(ctx->hw, &ctx->xfb_scratch, true);
+   /* (not a capture: xfb_draw sets the buffers' addresses a draw at a time,
+    * and the vertex program's stores went to 0 without them) */
    if (num_draws > 1 && prim != SGXWS_POINTS && !flat_inputs &&
+       !(xfb && ctx->xfb_pass != SGX_XFB_DRAW) &&
        !(sgx_drv_debug & SGX_DEBUG_NO_MERGE) &&
        merged_draw(ctx, info, draws, num_draws, indices, f, n_fetch,
                    vertex_dwords, &d))
