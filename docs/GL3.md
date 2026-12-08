@@ -86,11 +86,11 @@ Mesa's ES gate (`compute_version_es2()`, Mesa 26.2.5) is 24 conditions, marked
   `ARB_map_buffer_range`, `ARB_texture_rg`, `EXT_texture_sRGB`,
   `ARB_framebuffer_object`, `ARB_draw_instanced`, `ARB_instanced_arrays`,
   primitive restart, `MaxColorAttachments` ≥ 4 (a pass per target).
-- **Behind `SGX_DEBUG`:** `ARB_uniform_buffer_object` (`ubo`); 16 vertex
-  texture units (`vtf`), which ES 3.0 needs though the gate doesn't check
-  them.
-- **Free with GLSL 1.30 (`glsl130`):** `OES_depth_texture_cube_map` (st
-  turns it on in its GLSL ≥ 1.30 block).
+- **On by default since the ES 3.0 switch (2026-11-25; off with
+  `SGX_DEBUG=noubo`, `novtf`):** `ARB_uniform_buffer_object`; 16 vertex
+  texture units, which ES 3.0 needs though the gate doesn't check them.
+- **Free with GLSL 1.30 (off with `noglsl130`):** `OES_depth_texture_cube_map`
+  (st turns it on in its GLSL ≥ 1.30 block).
 - **Driver work, no hardware unknown:** `EXT_texture_snorm`, `EXT_sRGB`,
   `EXT_texture_shared_exponent` (sampling only), `OES_texture_float`,
   `OES_texture_half_float`, `OES_texture_half_float_linear` (four taps),
@@ -101,11 +101,11 @@ Mesa's ES gate (`compute_version_es2()`, Mesa 26.2.5) is 24 conditions, marked
 
 What the gate doesn't check but ES 3.0 needs:
 - **GLSL ES 3.00 with native integers.** st sets `NativeIntegers` only at
-  GLSL ≥ 1.30, so the `glsl130` path has to be on by default, and
-  `essl_feature_level` goes from 100 to 300.
+  GLSL ≥ 1.30, so the integer path is on by default since 2026-11-25
+  (`SGX_DEBUG=noglsl130` turns it off), and `essl_feature_level` is 300.
 - **ES 3.0 core features beyond the gate:**
-  - 3D textures with `MAX_3D_TEXTURE_SIZE` ≥ 256: 256 with
-    `SGX_DEBUG=tex3d` (TEX.md section 14, "Status"), one texel without;
+  - 3D textures with `MAX_3D_TEXTURE_SIZE` ≥ 256: 256 by default
+    (TEX.md section 14, "Status"), one texel with `SGX_DEBUG=notex3d`;
   - occlusion queries (`ANY_SAMPLES_PASSED`): a store from every pixel
     shaded ("Status"); ES 3.0 contexts also need the cap for their state
     (dEQP's state reset asks for the query);
@@ -1192,6 +1192,101 @@ worse. dEQP-GLES2 with the default switches is the same as dev.
   array's levels aren't picked in the program).
 - `mesa/tests/sgx_baselevel`: BASE_LEVEL and MAX_LEVEL at every level of
   uploaded chains (TEX.md "A chain from any level"), and the tail case.
+
+**The ES 3.0 switch** (a CE5300 board, 2026-11-26; a draft, not on by
+default yet): `SGX_DEBUG`'s `glsl130`, `ubo`, `vtf` and `tex3d` become
+`noglsl130`, `noubo`, `novtf` and `notex3d` on the same bits, and the screen's
+`essl_feature_level` is 300 with the native integers. Mesa reports ES 3.0 only
+with 2D arrays and transform feedback as well (servidorjarvis1-svg's, #61 and
+#184); since 2026-12-04 `xfb` and `bigvary` (#185) are on with the rest
+(`noxfb`, `nobigvary`, bits 30 and 31). Measured on dev alone against dev, default flags:
+
+- **dEQP-GLES2 regresses:** 16,644 → 16,186 pass, 721 pass → fail, 263 skip →
+  pass, 47 skip → fail. The pass → fail are nearly all fragment-shader integer
+  and boolean cases (`shaders.operator.*`, `conversions`, `conditionals.if`, at
+  every precision), plus about 20 vertex-shader loops with a `continue` or a
+  conditional body. It's the compiler's native integers in a fragment program
+  that computes mediump in F16: with `SGX_DEBUG=nof16`, 289 of the first 300
+  pass, and the 10 left are the vertex loops. GLSL ES 1.00 programs get the
+  native integers too, since the cap is screen-wide ("Crossing the
+  driver/compiler line"). This blocks the switch.
+- piglit, against dev: fixed-function list 7 pass → fail (`texwrap formats`
+  RGB10 and RGB10_A2, now F32 planes) and 50 skip → pass. GL 2.1 list 10 pass
+  → fail (the same `texwrap formats`, `gl-1.0-user-clip-all-planes`,
+  `max-samplers` and its `border` case), 6 fail → pass (`tex3d`, `tex3d-npot`,
+  `texwrap 3d` and its `proj` case, `minmax`, `fixed-clip-enables`). Depth and
+  stencil list 31 skip → pass, nothing lost. Multisample list unchanged.
+- dEQP-GLES3, full mustpass, on dev with #61, transform feedback (merged by
+  hand against the occlusion queries), the LOD control and word-chain changes
+  and this switch, `SGX_DEBUG=xfb`, on a CE5300 board (rev 1014),
+  2026-11-26: 34,052 pass, 8,745 fail, 1,555 skip, 252 warn, 157 flake, 7
+  timeouts of 44,768, with no crashes or hangs. Dev has no ES 3.0 context, so
+  there is nothing to compare with. The largest failing groups:
+  - `shaders.*` (2,442 of 21,239): operators, matrices, conversions and
+    texture functions, at every precision and in both stages.
+  - `texture.*` (2,821 of 5,895): specification, filtering, wrap, shadow,
+    format and units. The 7 timeouts: 6 are 3D `linear_mipmap_linear`
+    filtering, 1 is `flush_finish.flush_wait`.
+  - `ubo.*` (1,685 of 2,357): `ubo.random` fails all 325 of its cases.
+  - `fbo`, `fragment_out` and `fragment_ops.blend` (955): float and
+    integer render targets, blits.
+  - `transform_feedback` (279 of 1,320).
+  Parts of it measured earlier: the 648 integer-format texture cases, 192
+  pass with the switch alone and 216 with the word-chain and LOD changes;
+  `texture.mipmap` 183 of 236.
+
+**The switch on dev 613141d6** (a CE5300 board, rev 1014, 7.3.3, open
+microkernel v0.2.1, 2026-12-04; `xfb` and `bigvary` on with the rest, no
+`MESA_GLES_VERSION_OVERRIDE`: Mesa reports ES 3.0):
+
+- **dEQP-GLES2 against dev:** 16,925 pass, 45 fail, 119 skip (dev 16,651 /
+  0 / 438). #164 removed the 721 pass → fail above. What's left, 8 pass → fail
+  and 15 skip → fail, is transform feedback being on: the same cases fail on
+  dev with `SGX_DEBUG=xfb` and pass with `noxfb`. The 21 half-float cubes
+  (#187) and `texture_functions.vertex.texturecubelod` were in
+  `ci/sgx-fails.txt` until they passed (below).
+  - `fbo.completeness.renderable.{renderbuffer,texture}.color0.r11f_g11f_b10f`
+  - `texture.mipmap.cube.{basic,bias,projected}.linear_{linear,nearest}`
+  - `texture.vertex.cube.filtering.linear_mipmap_linear_*` (6) and
+    `texture.vertex.cube.wrap.*` (9)
+- **dEQP-GLES3, full mustpass (44,768):** 39,239 pass, 3,593 fail, 1,664
+  skip, 200 warn, 61 timeouts, 11 flakes; no crashes or hangs.
+
+| group | cases | pass | fail | skip | other |
+|---|---:|---:|---:|---:|---:|
+| `shaders` | 21,239 | 20,642 | 501 | 0 | 96 |
+| `texture` | 5,895 | 3,251 | 2,414 | 64 | 166 |
+| `fragment_ops` | 3,174 | 3,139 | 35 | 0 | 0 |
+| `ubo` | 2,357 | 2,357 | 0 | 0 | 0 |
+| `uniform_api` | 2,181 | 2,181 | 0 | 0 | 0 |
+| `fbo` | 2,075 | 1,214 | 253 | 608 | 0 |
+| `transform_feedback` | 1,320 | 798 | 9 | 513 | 0 |
+| `vertex_arrays` | 1,005 | 1,005 | 0 | 0 | 0 |
+| `state_query` | 952 | 948 | 2 | 2 | 0 |
+| `fragment_out` | 940 | 218 | 311 | 411 | 0 |
+| `buffer` | 695 | 695 | 0 | 0 | 0 |
+| `clipping` | 602 | 602 | 0 | 0 | 0 |
+| `primitive_restart` | 504 | 504 | 0 | 0 | 0 |
+| `draw` | 323 | 320 | 3 | 0 | 0 |
+| `negative_api` | 314 | 313 | 1 | 0 | 0 |
+| `rasterization` | 108 | 85 | 14 | 0 | 9 |
+| `draw_buffers_indexed` | 76 | 41 | 25 | 10 | 0 |
+| `multisample` | 64 | 22 | 10 | 32 | 0 |
+| `occlusion_query` | 62 | 62 | 0 | 0 | 0 |
+| `pbo` | 54 | 34 | 10 | 10 | 0 |
+| `polygon_offset` | 20 | 16 | 4 | 0 | 0 |
+| the other 18 groups | 808 | 792 | 1 | 14 | 1 |
+
+**The switch on dev 44f883b4** (a CE5300 board, 7.3.3, open microkernel
+v0.2.2, 2026-12-07; dev and the switch on the same board):
+
+- **dEQP-GLES2 against dev:** 16,971 pass, 56 expected fails, 119 skip
+  (dev 16,652 / 56 / 438). Nothing goes from pass to fail, the expected
+  fails are the same, and 319 skips pass (`uniform_api` 135, `texture` 131,
+  `shaders` 53). The fixes on dev since 2026-12-04 took the 45 fails:
+  R11F_G11F_B10F renderable only with `EXT_color_buffer_float` (#209), the
+  seamless cube filter (#212), and the cube planes (#193) for the 21
+  half-float cubes. `ci/sgx-fails.txt` is dev's again.
 
 Provoking vertex first waits for flat shading of the color source, which
 stays the last vertex's (DOUTI b25-26, STATE.md §3); the other flat

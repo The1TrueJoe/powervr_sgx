@@ -4,7 +4,7 @@
  */
 
 /*
- * Transform feedback (SGX_DEBUG=xfb, an ES 3.0 context): the vertex program
+ * Transform feedback (an ES 3.0 context): the vertex program
  * stores what it captures with st.a.d (docs/GL3.md H4), the draw expands
  * strips and fans into their primitives on the CPU, one slot a vertex.
  * Each case reads the buffer back with glMapBufferRange:
@@ -26,7 +26,7 @@
  * 14. gl_PointSize captured from triangles (a program not drawn as points
  *     keeps the output when it's captured)
  *
- *   MESA_GLES_VERSION_OVERRIDE=3.0 SGX_DEBUG=glsl130,xfb DISPLAY=:0 sgx_xfb
+ *   DISPLAY=:0 sgx_xfb
  */
 #include <math.h>
 #include <stdio.h>

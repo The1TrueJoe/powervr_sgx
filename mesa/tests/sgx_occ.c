@@ -33,7 +33,7 @@
  *   ISP's registers when the kernel and microkernel collect them, else #52's
  *   store (SGX_DEBUG=nocounters forces it).
  *
- *   SGX_DEBUG=glsl130 sgx_occ
+ *   sgx_occ
  */
 #include <stdio.h>
 #include <stdlib.h>
