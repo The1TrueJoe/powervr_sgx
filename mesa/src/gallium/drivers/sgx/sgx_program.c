@@ -1082,9 +1082,12 @@ cmp_varying(const void *a, const void *b)
 /* The varyings' sets.  sprite: a fragment shader that reads gl_PointCoord
  * (found here), or a vertex shader to go with one: the ISP writes the
  * coordinate into set 0 (STATE.md "Lines and points"), so everything else
- * moves up one set. */
+ * moves up one set.  legacy_flat: a flat built-in is flat (flat_only_inputs
+ * fetches it from the provoking vertex); not on the SGX530, whose draw
+ * module handles flat shading itself. */
 static void
-assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite)
+assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
+                bool legacy_flat)
 {
    nir_variable_mode mode = nir->info.stage == MESA_SHADER_VERTEX
                                ? nir_var_shader_out
@@ -1189,7 +1192,8 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite)
       v->precision = var->data.precision;
       v->noperspective =
          var->data.interpolation == INTERP_MODE_NOPERSPECTIVE;
-      v->flat = nir->info.stage == MESA_SHADER_FRAGMENT &&
+      v->flat = (!legacy || legacy_flat) &&
+                nir->info.stage == MESA_SHADER_FRAGMENT &&
                 var->data.interpolation == INTERP_MODE_FLAT;
       if (split) {
          /* (whole numbers to 65535: an F32 iteration) */
@@ -4082,7 +4086,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       so->flat_inputs = flat_only_inputs(nir, fs_vary);
    remap_legacy_varyings(nir);
    /* (names the variables the way the list does) */
-   assign_varyings(nir, &vary, false);
+   assign_varyings(nir, &vary, false, !screen->core->host_tiled);
    bool sprite = fs_vary && fs_vary->point_size;
    if (fs_vary) {
       bool psize = vary.point_size;
