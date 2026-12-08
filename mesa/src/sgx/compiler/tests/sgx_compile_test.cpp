@@ -3124,6 +3124,29 @@ TEST_F(sgx_compile_test, sgx545_float_rules_unchanged)
    EXPECT_TRUE(has("fsqrt")) << disasm();
 }
 
+/* sin and cos: a polynomial on the SGX530, which has no fsin; fsin on the
+ * SGX545 */
+TEST_F(sgx_compile_test, sgx530_sin_cos)
+{
+   for (unsigned k = 0; k < 2; k++) {
+      start(MESA_SHADER_FRAGMENT);
+      nir_variable *in =
+         var(nir_var_shader_in, glsl_vec4_type(), "v", VARYING_SLOT_VAR0);
+      nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
+                              "gl_FragColor", FRAG_RESULT_COLOR);
+      nir_def *v = nir_load_var(&b, in);
+      nir_store_var(&b, col, nir_fadd(&b, nir_fsin(&b, v), nir_fcos(&b, v)), 0xf);
+
+      sgx530 = k == 1;
+      ASSERT_TRUE(compile()) << out.log;
+      expect_decodes();
+      EXPECT_EQ(has("fsin"), !sgx530) << disasm();
+      EXPECT_FALSE(has("fcos")) << disasm();
+      sgx_shader_free(&out);
+      compiled = false;
+   }
+}
+
 /* v * v.x + v: a repeat over v that doesn't step v.x. The SGX530 steps every
  * operand of a repeat, so its program has an instruction a lane there; the
  * SGX545 keeps one repeat */
