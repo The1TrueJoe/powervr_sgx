@@ -119,6 +119,13 @@ stays twiddled even when something may render into it, so it isn't a render targ
 core. glGenerateMipmap fills its levels on the CPU. Cube maps keep their levels in each face's
 chain, the faces `sgx_tex_offset` apart, and read right (C,
 [log](../../log/entries/2026-12-07-2330-sgx530-mipmaps.md)).
+A cube with levels that's sampled without mipmaps reads its level-0 copy
+(`sgx_resource_cube0`), as on the SGX545. A sampler without mipmaps steps from face to face as
+if each were level 0 alone, so with the chain in place it read the next face's levels (C,
+[log](../../log/entries/2026-12-08-0000-sgx530-cube-levels.md)).
+A shader's bias runs as the compiler emits it: for 2D, gradients scaled by 2^bias, and for a
+cube, an explicit LOD. Both read the right level (C,
+[log](../../log/entries/2026-12-08-0300-sgx530-bias.md)).
 
 **A8, L8 and LA88** are kept as RGBA8888 on this core: the driver reports them unsampleable
 on a host-tiled core, so st picks RGBA8 and expands the texels on upload, (0, 0, 0, A),
@@ -127,6 +134,16 @@ With T0 b30 set, code 19 (20-22 the same) reads an 8-bit texel as (x, x, x, x), 
 reads a 16-bit one as (lo, hi, lo, hi). Each would need a swizzle in the program, and this
 core's programs don't take the view's swizzle yet. The SGX545's codes 0x19-0x1b read as
 other formats (C, [log](../../log/entries/2026-12-07-2345-sgx530-luminance-alpha.md)).
+
+**Perspective comes from the vertices' depth:** the TSP divides the attributes it iterates
+by the ISP vertex's z as 1/w, as in older PowerVR cores. The divide doesn't see the scale of
+the three z values. The first TSP word of each vertex (1.0 in the stock objects) changes
+nothing. With z the depth, a draw whose w varies, or whose depth slopes at w = 1, iterates its
+attributes wrongly. No bit tried in the object's words, the stream entry, the ISP words, the
+PDS control word or the DOUTIs makes the TSP divide by anything else. So when the depth test
+always passes and nothing is written, the vertices' z is 1/w, scaled per triangle into
+(0, 1], and attributes are exact. With depth in use, z stays the depth (C,
+[log](../../log/entries/2026-12-08-0100-sgx530-perspective.md)).
 
 **The scissor is applied on the CPU:** each triangle is clipped to it in window space before
 it's binned. The SGX545's way, pass type 3 objects that write the ISP's visible bits (STATE.md

@@ -78,6 +78,10 @@ sgx_tex_format(enum pipe_format format)
    case PIPE_FORMAT_R8G8B8X8_SRGB:
    case PIPE_FORMAT_R8_UNORM: /* stored as RGBA8 (sgx_tex_bpp) */
    case PIPE_FORMAT_R8G8_UNORM:
+   /* the sRGB R and RG texels: the same bytes, decoded in the shader
+    * (lower_srgb), and rendered into as their linear twin */
+   case PIPE_FORMAT_R8_SRGB:
+   case PIPE_FORMAT_R8G8_SRGB:
    /* integer bytes, NEAREST: the compiler unpacks them (zero- or
     * sign-extended) from the RGBA8 texel */
    case PIPE_FORMAT_R8G8B8A8_UINT:
@@ -523,7 +527,7 @@ sgx_tex_cube0_size(const struct pipe_resource *prsc)
 }
 
 /*
- * A volume: a 3D texture of more than one slice (SGX_DEBUG=tex3d; without it
+ * A volume: a 3D texture of more than one slice (with SGX_DEBUG=notex3d
  * a 3D texture is one texel, laid out as a 2D one).  T1 layout 1, T3's low
  * bits the depth - 1, T0 b0-2 wrap R (TEX.md section 14, hwt_vol4/5).  A
  * level is cubes of side t = min(w, h, d, 16), each side rounded up to a

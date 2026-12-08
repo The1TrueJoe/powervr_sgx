@@ -5,7 +5,8 @@
 
 /*
  * MRT a pass a colour buffer (docs/GL3.md): a 64x64 FBO with
- * four RGBA8 colour textures and a 24-bit depth buffer.  A shader writes a
+ * eight RGBA8 colour textures (GL 3.0's draw buffers) and a 24-bit depth
+ * buffer.  A shader writes a
  * different colour into each gl_FragData[i]; a quad near the eye over the
  * left two thirds, then one farther away over the right two thirds with
  * depth LESS.  Each buffer must have the near quad's colour on the left,
@@ -83,7 +84,7 @@ G(glEnableVertexAttribArray);
 G(glDrawArrays);
 
 #define S 64
-#define N 4
+#define N 8
 
 static const char *vs = "#version 110\n"
                         "attribute vec2 p;\n"
@@ -96,6 +97,10 @@ static const char *fs = "#version 110\n"
                         "   gl_FragData[1] = vec4(0.0, 1.0, far, 1.0);\n"
                         "   gl_FragData[2] = vec4(far, 0.0, 1.0, 1.0);\n"
                         "   gl_FragData[3] = vec4(1.0, 1.0, far, 1.0);\n"
+                        "   gl_FragData[4] = vec4(0.0, far, 1.0, 1.0);\n"
+                        "   gl_FragData[5] = vec4(far, 1.0, 0.0, 1.0);\n"
+                        "   gl_FragData[6] = vec4(1.0, 0.0, far, 1.0);\n"
+                        "   gl_FragData[7] = vec4(far, far, 0.0, 1.0);\n"
                         "}\n";
 
 /* buffer i's colour for the near (far = 0) or far (far = 1) quad */
@@ -103,7 +108,9 @@ static void
 want(unsigned i, int far, unsigned char c[4])
 {
    const float f = far ? 1.0f : 0.0f;
-   const float v[N][4] = {{1, f, 0, 1}, {0, 1, f, 1}, {f, 0, 1, 1}, {1, 1, f, 1}};
+   const float v[N][4] = {{1, f, 0, 1}, {0, 1, f, 1}, {f, 0, 1, 1},
+                          {1, 1, f, 1}, {0, f, 1, 1}, {f, 1, 0, 1},
+                          {1, 0, f, 1}, {f, f, 0, 1}};
 
    for (unsigned k = 0; k < 4; k++)
       c[k] = v[i][k] > 0.5f ? 255 : 0;
@@ -202,7 +209,9 @@ main(void)
 
    GLuint tex[N], fb, ds;
    const GLenum bufs[N] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
-                           GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
+                           GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3,
+                           GL_COLOR_ATTACHMENT4, GL_COLOR_ATTACHMENT5,
+                           GL_COLOR_ATTACHMENT6, GL_COLOR_ATTACHMENT7};
    glGenFramebuffers_(1, &fb);
    glBindFramebuffer_(GL_FRAMEBUFFER, fb);
    glGenTextures_(N, tex);

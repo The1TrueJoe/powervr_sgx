@@ -4,19 +4,20 @@
  */
 
 /*
- * ES 3.0's uniform limits, each reported and then used:
+ * The uniform limits, each reported and then used:
  *  1. GL_MAX_VERTEX_UNIFORM_VECTORS >= 256 and
- *     GL_MAX_FRAGMENT_UNIFORM_VECTORS >= 224 (with their components, 1024
- *     and 896, in an ES 3.0 context)
- *  2. a fragment program with 224 vec4 uniforms, every one read, so the
- *     linker can't drop any and the 224th is live: the whole fragment
- *     budget.  In an ES 3.0 context the 224th is also read through an index
+ *     GL_MAX_FRAGMENT_UNIFORM_VECTORS >= 256 (with their components, 1024
+ *     each, in an ES 3.0 context): ES 3.0 asks 224 fragment vectors, GL 3.0
+ *     1024 components
+ *  2. a fragment program with 256 vec4 uniforms, every one read, so the
+ *     linker can't drop any and the 256th is live: the whole fragment
+ *     budget.  In an ES 3.0 context the 256th is also read through an index
  *     taken from an attribute, which no linker can fold.
  *  3. a vertex program with 256 vec4, the 256th chosen the same way
  *     (ES 3.0 only: a vertex program has had 384 on this driver all along)
  *
  * The index comes from an attribute, not a uniform and not a literal: a
- * uniform int would be a 225th vector (one over the limit, so a correct
+ * uniform int would be a 257th vector (one over the limit, so a correct
  * driver refuses the program), and a constant index lets the linker keep
  * only the element that is read.  All four components are read back.
  *
@@ -25,10 +26,10 @@
  * in an ES 2.0 one: the limits and case 2 measure this piece there too, as a
  * fragment program's constants take the same path in both.
  *
- *   SGX_DEBUG=hangabort,glsl130,ubo,xfb EGL_PLATFORM=surfaceless sgx_es3uniforms
+ *   SGX_DEBUG=hangabort EGL_PLATFORM=surfaceless sgx_es3uniforms
  *
- * On dev (a fragment program reports 127 vec4) the limit line and the
- * 224-vector program fail; with this piece they pass in both contexts.
+ * Before 224 vec4 (and 127 before that) the limit line and the 256-vector
+ * program fail; with 256 they pass in both contexts.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +39,7 @@
 
 #define W 16
 #define H 16
+#define FS_N 256 /* fragment vec4: GL 3.0's 1024 components */
 
 static int fails;
 
@@ -197,12 +199,12 @@ main(void)
    /* 1 */
    limit("1 MAX_VERTEX_UNIFORM_VECTORS", GL_MAX_VERTEX_UNIFORM_VECTORS, 256);
    limit("1 MAX_FRAGMENT_UNIFORM_VECTORS", GL_MAX_FRAGMENT_UNIFORM_VECTORS,
-         224);
+         FS_N);
    if (es3) {
       limit("1 MAX_VERTEX_UNIFORM_COMPONENTS",
             GL_MAX_VERTEX_UNIFORM_COMPONENTS, 1024);
       limit("1 MAX_FRAGMENT_UNIFORM_COMPONENTS",
-            GL_MAX_FRAGMENT_UNIFORM_COMPONENTS, 896);
+            GL_MAX_FRAGMENT_UNIFORM_COMPONENTS, FS_N * 4);
    }
 
    GLuint ct, fb;
@@ -237,33 +239,34 @@ main(void)
       "#version 300 es\nprecision highp float;\n"
       "in vec4 c;\nout vec4 o;\nvoid main() { o = c; }\n";
 
-   /* 2a, 2b: all 224 read, either end hot: the whole fragment budget */
+   /* 2a, 2b: all 256 read, either end hot: the whole fragment budget */
    {
-      char *fs = sum_shader(224, es3);
+      char *fs = sum_shader(FS_N, es3);
       int linked;
       GLuint p = prog(es3 ? vs_plain3 : vs_plain, fs, &linked);
-      float *v = calloc(224 * 4, sizeof(float));
+      float *v = calloc(FS_N * 4, sizeof(float));
       static const unsigned char want[4] = {32, 64, 128, 255};
 
-      one_hot(p, linked, v, 224, 223, want);
-      draw_check("2a fragment 224 vec4, u[223]", p, linked, 0.0f, want);
-      one_hot(p, linked, v, 224, 0, want);
-      draw_check("2b fragment 224 vec4, u[0]", p, linked, 0.0f, want);
+      one_hot(p, linked, v, FS_N, FS_N - 1, want);
+      draw_check("2a fragment 256 vec4, u[255]", p, linked, 0.0f, want);
+      one_hot(p, linked, v, FS_N, 0, want);
+      draw_check("2b fragment 256 vec4, u[0]", p, linked, 0.0f, want);
       free(v);
       free(fs);
    }
-   /* 2c: u[223], one of the 224 the limit allows, chosen from an attribute */
+   /* 2c: u[255], one of the 256 the limit allows, chosen from an attribute */
    if (es3) {
       static const char *fs =
-         "#version 300 es\nprecision highp float;\nuniform vec4 u[224];\n"
+         "#version 300 es\nprecision highp float;\nuniform vec4 u[256];\n"
          "in float fi;\nout vec4 o;\nvoid main() { o = u[int(fi + 0.5)]; }\n";
       int linked;
       GLuint p = prog(vs_f, fs, &linked);
-      float *v = calloc(224 * 4, sizeof(float));
+      float *v = calloc(FS_N * 4, sizeof(float));
       static const unsigned char want[4] = {32, 64, 128, 255};
 
-      one_hot(p, linked, v, 224, 223, want);
-      draw_check("2c fragment u[223] of 224, indexed", p, linked, 223.0f, want);
+      one_hot(p, linked, v, FS_N, FS_N - 1, want);
+      draw_check("2c fragment u[255] of 256, indexed", p, linked, 255.0f,
+                 want);
       free(v);
    }
    /* 3: the vertex program's 256, the 256th chosen the same way */

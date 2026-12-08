@@ -43,6 +43,44 @@ How each stack runs the shared measures:
 | 2026-11-04 | aee60b3 | DDK | minecraft-standing (mc-oldnew.sh only) | 13.5 | 6.1 | 0.45 |
 | 2026-11-04 | aee60b3 | DDK | minecraft-walking (mc-oldnew.sh only) | 16.3 | 6.4 | 0.39 |
 
+## The standing baseline
+
+A short set, run on dev and again after each GL3/ES3 merge, to catch regressions:
+`mesa/tests/perf/baseline.sh MESA_LIBDIR [ROUNDS]` on a CE5300 board, EGL surfaceless,
+nothing else on the GPU, 3 rounds, medians. A run with a job timeout is void.
+
+| measure | what | unit |
+|---|---|---|
+| `micro-fill`, `-fill-blend`, `-tex`, `-verts`, `-rows` | `sgx_perfmicro -c -s 5` at 720x480 | frames a second |
+| `es2gears` | `sgx_es2gears -p 720 480 -n 1500`, default EGL platform | frames a second |
+| `bigscene` | `sgx_bigscene 120000 8`: 120,000 quads a frame, several times the parameter buffer, so it is drawn in pieces (partial renders); median of frames 1-7 | ms a frame |
+
+| date | board | Mesa | kernel | fill | fill-blend | tex | verts | rows | es2gears | bigscene |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-08 | a CE5300 board, v1 | dev 90091281 | installed 7.3.3, powervr_sgx built in | 676.4 | 191.1 | 847.1 | 342.7 | 82.8 | 2790 | 100 |
+| 2026-12-08 | a CE5300 board, v2 | dev 90091281 | installed 7.3.3, powervr_sgx built in | 474.5 | 164.6 | 478.4 | 250.5 | 75.4 | n/a | 101 |
+
+Rounds varied by under 1% (es2gears 2743-2878) on v1 and by under 3% on v2. 0 job
+timeouts. es2gears doesn't run on v2: its image has no `/dev/fb0`, so the default EGL
+platform has nothing to open.
+
+The two rows are the same Mesa build and the same kernel version on two different
+CE5300 boards. The vertex-bound bigscene is the same on both, so the GPU runs at the
+same rate. Fill and tex are 30% and 44% lower on v2, and blend 14% lower: the work
+that reads and writes the most memory loses the most. So the difference is the
+board's memory, not the driver, and a row compares only with rows from the same board.
+
+The frames drawn in pieces cost what their size says, on the same board and Mesa
+(`sgx_bigscene N 6`, frames 1-5):
+
+| quads a frame | 30,000 | 60,000 | 120,000 | 240,000 | 400,000 |
+|---|---|---|---|---|---|
+| ms a frame | 29 | 51 | 100 | 196 | 325 |
+
+About 0.8-1.0 us a quad throughout. A frame several times the parameter buffer adds no
+visible cost for its partial renders: it is bound by the vertex rate. So a long frame
+(issue #74) needs a timeout that allows for its size more than cheaper pieces.
+
 ## Where the time goes on the new stack
 
 `mesa/tests/perf/profile-new.sh` runs glmark2 and the microbenchmark under `perf record` on the

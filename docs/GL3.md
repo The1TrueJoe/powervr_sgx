@@ -86,11 +86,11 @@ Mesa's ES gate (`compute_version_es2()`, Mesa 26.2.5) is 24 conditions, marked
   `ARB_map_buffer_range`, `ARB_texture_rg`, `EXT_texture_sRGB`,
   `ARB_framebuffer_object`, `ARB_draw_instanced`, `ARB_instanced_arrays`,
   primitive restart, `MaxColorAttachments` ≥ 4 (a pass per target).
-- **Behind `SGX_DEBUG`:** `ARB_uniform_buffer_object` (`ubo`); 16 vertex
-  texture units (`vtf`), which ES 3.0 needs though the gate doesn't check
-  them.
-- **Free with GLSL 1.30 (`glsl130`):** `OES_depth_texture_cube_map` (st
-  turns it on in its GLSL ≥ 1.30 block).
+- **On by default since the ES 3.0 switch (2026-11-25; off with
+  `SGX_DEBUG=noubo`, `novtf`):** `ARB_uniform_buffer_object`; 16 vertex
+  texture units, which ES 3.0 needs though the gate doesn't check them.
+- **Free with GLSL 1.30 (off with `noglsl130`):** `OES_depth_texture_cube_map`
+  (st turns it on in its GLSL ≥ 1.30 block).
 - **Driver work, no hardware unknown:** `EXT_texture_snorm`, `EXT_sRGB`,
   `EXT_texture_shared_exponent` (sampling only), `OES_texture_float`,
   `OES_texture_half_float`, `OES_texture_half_float_linear` (four taps),
@@ -101,11 +101,11 @@ Mesa's ES gate (`compute_version_es2()`, Mesa 26.2.5) is 24 conditions, marked
 
 What the gate doesn't check but ES 3.0 needs:
 - **GLSL ES 3.00 with native integers.** st sets `NativeIntegers` only at
-  GLSL ≥ 1.30, so the `glsl130` path has to be on by default, and
-  `essl_feature_level` goes from 100 to 300.
+  GLSL ≥ 1.30, so the integer path is on by default since 2026-11-25
+  (`SGX_DEBUG=noglsl130` turns it off), and `essl_feature_level` is 300.
 - **ES 3.0 core features beyond the gate:**
-  - 3D textures with `MAX_3D_TEXTURE_SIZE` ≥ 256: 256 with
-    `SGX_DEBUG=tex3d` (TEX.md section 14, "Status"), one texel without;
+  - 3D textures with `MAX_3D_TEXTURE_SIZE` ≥ 256: 256 by default
+    (TEX.md section 14, "Status"), one texel with `SGX_DEBUG=notex3d`;
   - occlusion queries (`ANY_SAMPLES_PASSED`): a store from every pixel
     shaded ("Status"); ES 3.0 contexts also need the cap for their state
     (dEQP's state reset asks for the query);
@@ -165,7 +165,7 @@ Formats wider than 32 bits, and more than one draw buffer, need either:
 | GLSL 1.30 | integer ALU, bitwise, int↔float conversion exist | gl3-compiler's work | ISA.md "What a backend would use beyond GLSL ES 1.0" (encoder; hardware for the bitwise ops, hwt_p7) | medium (compiler) |
 | 8 draw buffers (MRT), `EXT_draw_buffers2` | unknown how; **listed** (ICD: 8) | H1; fallback a 3D pass per target. Mesa accepts 4. `EXT_draw_buffers2` (per-target blend and mask) is free once MRT works: blend and mask are shader code per output | see "The pixel path" | medium |
 | float textures, RGBA32F / RGBA16F / R32F … (`ARB_texture_float`) | one F32 one-channel sampler format, 0x12, unfiltered | done (`SGX_DEBUG=glsl130`): RG32F / RGBA32F are F32 planes as RGBA32UI; R16F / RG16F / RGBA16F, R11G11B10F, RGB9E5 and RGB10_A2 converted to F32 planes on upload (`sgx_tex_f32_conv`), back on readback; LINEAR at one level by four taps in the shader (`lower_srgb_filter`, `OES_texture_half_float_linear`). A 2D one of power-of-two levels is a twiddled chain of planes sampled through 0x0c, NEAREST, so its levels are sampled (`sgx_tex_word_chain`, "Status"), and a cube one is six faces of such chains a plane (#187, TEX.md §8); others are strided F32, one level: a mipmapped NPOT one samples its base level | `mesa/tests/sgx_es3fmt.c` on Clover Trail; TEX.md §15 (0x12 unfiltered) | done (glsl130), mips open |
-| float render targets (`ARB_color_buffer_float`) | unknown PBE codes | 32-bit formats by shader packing (above); wider ones need H1. Clamping control is shader work. Done (glsl130, `EXT_color_buffer_float`): R32F and R16F a word, RG16F / RG32F / RGBA16F / RGBA32F F32 planes a pass a plane, as R11G11B10F; the 16F ones and R11G11B10F blended in the program, the plane's channel with the tile's word (`blend_plane`), the 32F ones not (no `EXT_float_blend`); R11G11B10F's negatives stored 0. Not multisampled (dEQP wants 4× of R16F, RG16F and R11G11B10F), not array or volume layers | STATE.md §4 PBE words (o0 raw); listed; dEQP-GLES3 `fbo`, `fragment_out` (2026-12-07) | done (glsl130) |
+| float render targets (`ARB_color_buffer_float`) | unknown PBE codes | 32-bit formats by shader packing (above); wider ones need H1. Clamping control is shader work. Done (glsl130, `EXT_color_buffer_float`): R32F and R16F a word, RG16F / RG32F / RGBA16F / RGBA32F F32 planes a pass a plane, as R11G11B10F; the 16F ones and R11G11B10F blended in the program, the plane's channel with the tile's word (`blend_plane`), the 32F ones not (no `EXT_float_blend`); R11G11B10F's negatives stored 0. RGB10_A2 as F32 planes too, blended in the program, clamped to [0, 1] before and after the blend and rounded to its 10- and 2-bit steps (`rt_unorm10`), so a later blend and readback see the stored value; an R, G or B plane's blend reads the destination alpha from the alpha plane at the pixel, as the previous draw stored it (`rt_dst_alpha`, `SGX_RT_ALPHA_UNIT`). Not multisampled (dEQP wants 4× of R16F, RG16F and R11G11B10F), not array or volume layers | STATE.md §4 PBE words (o0 raw); listed; dEQP-GLES3 `fbo`, `fragment_out` (2026-12-07) | done (glsl130) |
 | half-float vertex attributes (`ARB_half_float_vertex`) | — | the driver gathers vertices on the CPU (`sgx_draw.c`) and converts | hardware, open driver (the gather) | high |
 | integer textures (`EXT_texture_integer`) | no integer sampler format known | 8-bit: sample the unorm format (0x0d, 0x1a, 0x1b) NEAREST and scale by 255 in the shader; 32-bit one-channel: 0x12 if it returns the stored bits unchanged (**H2**); wider, or as a general path: `texelFetch` through `ld` from the texel's address. Integer textures are never filtered, so NEAREST is all GL asks | TEX.md §1 (formats), §15 (0x12); ISA.md `ld` (capture); the ICD doesn't list the extension | medium |
 | integer render targets | — | ≤ 32 bits per pixel by shader packing; no blending, no dither | STATE.md §4 | high (≤ 32 bit) |
@@ -181,7 +181,7 @@ Formats wider than 32 bits, and more than one draw buffer, need either:
 | `ARB_shader_texture_lod` | `smp .lod` and `.grad` forms exist | done: `fragment_shader_texture_lod`; a 2D textureGrad is smp's gradient form, the others an explicit LOD (`sgx_txd_lowered`) | `mesa/tests/sgx_es3fmt.c` 1a/1b | done |
 | `ARB_map_buffer_range`, `ARB_framebuffer_object` | — | gallium generic; FBO needs mixed attachment sizes, which the render target handles by its own size | — | high |
 | `MAX_SAMPLES` ≥ 4 (`EXT_framebuffer_multisample`) | **native 4×**: 2×2 samples a pixel, resolved by the PBE at the end of the tile (box filter). TE AA b31 + b30 (`e0000000`), PBE word 2 b30-31 = 1 (downscale), X macrotile boundaries 6/12/18 and 0x30 tiles a macrotile, TA flags 2 b25, region headers and tail pointers 3× and 4×, per-sample depth/stencil (4× the 1-sample buffer) stored through ZLS. The colour target, its pitch and the tile grid stay the pixels' | the TA tail, RT data, region arrays and ZLS words as STATE.md "Multisampling (4x)" lists them. Under powervr_sgx the kernel computes TE AA, MTILE and the region arrays: uAPI rev 3 adds a samples field (1 or 4, 0 = 1, behind a per-core cap bit) and the kernel's K-calc follows it (`CREATE_RT_DATASET` samples 1 or 4, `rt_max_samples` 4, depth/stencil extents scaled by the samples; KUnit matches every captured 1×/4× word at 720×480). A 4× render then needs, from the client, a per-sample depth/stencil buffer on every 4× render (`depth_addr` mapped for 4·pad_w·pad_h·4 bytes of depth, 4·pad_w·pad_h of stencil, and a nonzero `zls_control`; the kernel refuses a 4× render without them, so a target with no depth buffer gets an internal one, as the DDK's 0x6bd000 bytes at 720×480), PBE word 2 b30 for the resolve in the end-of-tile program, and the ZLS 3D flags (b7, b8). TE AA, the macrotiles, the region and tail-pointer sizes, RT +0x10/+0x14/+0x18 and the ZLS tile count are the kernel's. The driver's part, on rev 3's winsys: MSAA renderbuffers and FBOs, the resolve, the per-sample ZLS allocation, a replay of `ms4` and a smaller 4× surface (256×256) on hardware. 2 and 8 samples, MSAA FBOs and the per-sample ZLS layout are not captured | capture (`ms1`/`ms4`, `ms1d`/`ms4d`: 480 edge pixels at exactly 1/4, 2/4 and 3/4 coverage); STATE.md "Multisampling (4x)" (dev ba9c83a4) | high (window surfaces); medium (FBOs, resolve blits) |
-| 8 clip distances | 6 planes in the TA (`fdpc` → cp0-5, output select b0-5) | 7 and 8 lowered to a discard (`nir_lower_clip_fs`) | STATE.md §3 "Clip planes" (capture) | high |
+| 8 clip distances | 8 planes in the TA (`fdpc` → cp0-7, output select b0-7) | done: all 8 in the TA, the results before the point size | STATE.md §3 "Clip planes" (capture; hardware, `mesa/tests/sgx_ucp.c`) | done |
 | flat varyings (GLSL 1.30 `flat`; every integer varying is flat) | flat iteration works only on the TA's vertex-color source, one vec4: DOUTI b25-26 on a texcoord set's iteration does nothing | one flat vec4 through the color source; the rest by making the provoking vertex's values reach all three vertices (see "Flat varyings" below). Done (glsl130) for flat outputs whose inputs no other output reads: the draw gives those inputs from the provoking vertex (`flat_draw`) | hardware (2026-11-11: the color source flat, a texcoord set's flat bit no effect); STATE.md §3 "Clip planes, shading…" (DOUTI b25-26); dEQP-GLES3 `fragment_out` (2026-12-07) | done (inputs of their own); medium (the rest) |
 
 ### Flat varyings
@@ -445,6 +445,128 @@ behind its cap only when piglit and dEQP pass it.
 Outside contributions go in the same way: small PRs on dev, one feature
 each, behind its own cap.
 
+
+## Default-on ledger: GL 3.1 and ES 3.0 with no `SGX_DEBUG`
+
+What still stands between dev and Mesa reporting OpenGL 3.1 (core and
+compatibility) and OpenGL ES 3.0 with no switches, and between that and an
+honest 3.1 / 3.0. Checked: on dev by default. Measured on a CE5300 board
+(SGX545 rev 1014) unless it says otherwise; the piglit numbers are the GL 3.0
+and 3.1 lists (3,721 tests) on dev 44f883b4 with every switch, 2026-12-07:
+3,049 pass, 502 fail, 17 crash, 5 flake, 4 missing, 144 skip.
+
+### The switches
+
+Today ES 3.0 needs `SGX_DEBUG=glsl130,ubo,vtf,tex3d,xfb,bigvary` and GL 3.1
+needs `tbo,cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL 1.40 in
+both profiles and ES 3.0 with no version override.
+
+- [ ] `glsl130`, `ubo`, `vtf`, `tex3d`, `xfb`, `bigvary` on by default, each
+  with a `no…` switch to turn it off (#64, "The ES 3.0 switch" in "Status").
+  dEQP-GLES2 against dev: no pass → fail, 319 skip → pass. What it still
+  costs on the GL 2.1 piglit list (default switches against all of them, 43
+  pass → not pass on the 7,209 tests both run):
+  - [ ] 26 `glsl-1.10` `varying-packing` cases and 2 `glsl-max-varyings`:
+    `bigvary` advertises more varyings than desktop GL can pack (class J
+    below);
+  - [ ] 7 format subtests go to skip (RGB10, RGB10_A2, SRGB, SRGB8 alpha test
+    and blending, `fbo-srgb`);
+  - [ ] `generatemipmap` RGB565 NPOT and R3_G3_B2 NPOT,
+    `user-clip-all-planes`, `sized-texture-format-channels`,
+    `temp-array-indexing` in a loop, and `streaming-texture-leak` (a
+    timeout).
+- [ ] `tbo` on by default. GLSL 1.40 needs buffer textures, so GL 3.1 does.
+  piglit's buffer-texture lists pass with it (97 pass, 11 skip, no fail;
+  "Buffer textures" in "Status"); no regression list has been run with it
+  on by itself.
+- [ ] `cbf` on by default: `ARB_color_buffer_float` is a GL 3.0 gate. st
+  clamps colors in the shader; Mesa leaves it out of core contexts.
+
+### GL 3.1's features
+
+- [x] `ARB_draw_instanced` (a draw per instance), instance divisors
+- [x] primitive restart (split on the CPU)
+- [x] `NV_texture_rectangle`
+- [x] `EXT_texture_snorm` (with `glsl130`)
+- [x] `ARB_copy_buffer` (gallium's copy)
+- [ ] `ARB_uniform_buffer_object` (`ubo`, #64); dEQP-GLES3 `ubo` 2,357 of
+  2,357
+- [ ] 16 vertex texture units (`vtf`, #64)
+- [ ] buffer textures (`tbo`)
+- [ ] GLSL 1.40 (follows from `ubo` and `tbo`)
+
+### Limits GL 3.0 and 3.1 ask for that Mesa doesn't check
+
+- [ ] `MAX_FRAGMENT_UNIFORM_COMPONENTS` 1024: 896 (ES 3.0's 224 vectors).
+  Constants past SA already load from memory, so 256 vectors cost nothing
+  new (#244).
+- [ ] `MAX_DRAW_BUFFERS` 8: 4. A draw already runs once a buffer it writes
+  (#245).
+- [ ] `MAX_VARYING_COMPONENTS` 64: 32 on desktop GL. The ten coordinate sets
+  hold 40; 16 vectors need varying packing past them (class J).
+- [x] `MAX_ARRAY_TEXTURE_LAYERS` 256, 16 vertex and fragment texture units,
+  32 combined, 12 uniform blocks a stage, 2^27 buffer texels, 8 clip
+  distances, `MAX_SAMPLES` 4.
+
+piglit's `minmax` (3.0, 3.1, `arb_uniform_buffer_object`), `bound-resource-limits`
+and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
+`gl_MaxFragmentUniformComponents`, GLSL 1.30 and 1.40) are class G below.
+
+### Conformance: the piglit GL 3.0 / 3.1 failures by class
+
+| class | tests | what | with |
+|---|---:|---|---|
+| A | 225 | non-2D texture levels: 1D, 1D/2D arrays, 3D and cube pick or fetch the wrong level; `*Offset` on 2D; cube `textureSize`; 2DShadow `tex-miplevel-selection` crashes (16) | open |
+| B | 188 | integer textures: 16-bit formats draw nothing, border colors, 32-bit LA/RGB | #234, #238 |
+| D | 44 | `flat` ignored (interpolated) | #232 |
+| F | 19 | transform feedback: `BindBufferRange`, `order`, structs, primitive restart with xfb, max varyings | open |
+| C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238 |
+| E | 10 | clip distances that vary per vertex don't clip | open |
+| G | 10 | limits (above) | below |
+| H | 10 | compiler: `isinf` (6) and `isnan`, open-coded `bitfieldReverse`, a `uint` loop that wraps, `fs-discard-exit-2`; `varying-packing-mixed-types` is D and J (flat varyings packed to the limit) | below |
+| I | 3+1 | `BindFragDataLocation` / `GetFragDataLocation` (each stops at `MAX_DRAW_BUFFERS` < 8); `gl30basic` aborts | below |
+| J | — | desktop GL's 64 varying components (above) | open |
+
+Class G, H and I, test by test. #244 to #247 together, against dev
+2b204289 on a CE5300 board with every switch: 20 fail → pass, 0 pass → fail
+on 778 piglit tests, none on dEQP-GLES2.
+
+- [ ] G `built-in constants` (1.30, 1.40) `gl_MaxDrawBuffers`: 8 draw buffers
+  (#245)
+- [ ] G `built-in constants` (1.30, 1.40) `gl_MaxFragmentUniformComponents`:
+  1024 components (#244)
+- [ ] G `minmax` (3.0, 3.1, `arb_uniform_buffer_object`): #244 and #245
+- [ ] G `bound-resource-limits`: still fails with #244 and #245; cause open
+- [ ] G `!opengl 2.0` `max-samplers` and `max-samplers border`: binding a
+  texture to the last combined unit raises `GL_INVALID_VALUE`; cause open
+- [ ] H `fs-isinf-vec2/3/4`, `vs-isinf-vec2/3/4`: a float compare is a test
+  of a - b, and inf - inf is NaN, so `abs(x) == inf` is never true. Compare
+  with infinity as integers (#247)
+- [ ] H `isinf-and-isnan`: `x != x` is true of an infinity for the same
+  reason; once `isinf` works the test sees both. Test the magnitude bits
+  (#247)
+- [ ] H `open-coded-bitfieldReverse`: `nir_opt_algebraic` makes a
+  `bitfield_reverse` the backend lacks; lower it (#246)
+- [ ] H `vs-loop-uint-induction-overflow` hung the GPU (job timeout and
+  reset): ima32's src2 negate subtracts, but a constant found with its float
+  sign bit flipped was used negated there, so `i += 0x7fffffffu` became
+  `i += 1` and the loop ran 2^31 times. Use the two's complement (#250)
+- [ ] H `fs-discard-exit-2`: a discarded pixel runs on to the end of the
+  program (the keep flag only stops its writes), so its loop, which never
+  ends there, has to stop for it: a loop needs to break when the pixel is
+  discarded
+- [ ] I `bindfragdata-link-error`, `bindfragdata-nonexistent-variable`,
+  `getfragdatalocation`: 8 draw buffers (#245)
+- [ ] I `gl30basic` crashes: it asks for a displayed window, which the
+  surfaceless runs don't have
+
+### ES 3.0
+
+- [ ] The switches above (#64).
+- [ ] dEQP-GLES3, full mustpass (44,768), on dev 613141d6 with the switches:
+  39,239 pass, 3,593 fail. Most of the fails are `texture` (2,414: class A
+  and B's ES side), `fragment_out` (311, `flat`: #232) and `fbo` (253: #234,
+  #235), `shaders` (501).
 
 ## Status
 
@@ -1070,6 +1192,101 @@ worse. dEQP-GLES2 with the default switches is the same as dev.
   array's levels aren't picked in the program).
 - `mesa/tests/sgx_baselevel`: BASE_LEVEL and MAX_LEVEL at every level of
   uploaded chains (TEX.md "A chain from any level"), and the tail case.
+
+**The ES 3.0 switch** (a CE5300 board, 2026-11-26; a draft, not on by
+default yet): `SGX_DEBUG`'s `glsl130`, `ubo`, `vtf` and `tex3d` become
+`noglsl130`, `noubo`, `novtf` and `notex3d` on the same bits, and the screen's
+`essl_feature_level` is 300 with the native integers. Mesa reports ES 3.0 only
+with 2D arrays and transform feedback as well (servidorjarvis1-svg's, #61 and
+#184); since 2026-12-04 `xfb` and `bigvary` (#185) are on with the rest
+(`noxfb`, `nobigvary`, bits 30 and 31). Measured on dev alone against dev, default flags:
+
+- **dEQP-GLES2 regresses:** 16,644 → 16,186 pass, 721 pass → fail, 263 skip →
+  pass, 47 skip → fail. The pass → fail are nearly all fragment-shader integer
+  and boolean cases (`shaders.operator.*`, `conversions`, `conditionals.if`, at
+  every precision), plus about 20 vertex-shader loops with a `continue` or a
+  conditional body. It's the compiler's native integers in a fragment program
+  that computes mediump in F16: with `SGX_DEBUG=nof16`, 289 of the first 300
+  pass, and the 10 left are the vertex loops. GLSL ES 1.00 programs get the
+  native integers too, since the cap is screen-wide ("Crossing the
+  driver/compiler line"). This blocks the switch.
+- piglit, against dev: fixed-function list 7 pass → fail (`texwrap formats`
+  RGB10 and RGB10_A2, now F32 planes) and 50 skip → pass. GL 2.1 list 10 pass
+  → fail (the same `texwrap formats`, `gl-1.0-user-clip-all-planes`,
+  `max-samplers` and its `border` case), 6 fail → pass (`tex3d`, `tex3d-npot`,
+  `texwrap 3d` and its `proj` case, `minmax`, `fixed-clip-enables`). Depth and
+  stencil list 31 skip → pass, nothing lost. Multisample list unchanged.
+- dEQP-GLES3, full mustpass, on dev with #61, transform feedback (merged by
+  hand against the occlusion queries), the LOD control and word-chain changes
+  and this switch, `SGX_DEBUG=xfb`, on a CE5300 board (rev 1014),
+  2026-11-26: 34,052 pass, 8,745 fail, 1,555 skip, 252 warn, 157 flake, 7
+  timeouts of 44,768, with no crashes or hangs. Dev has no ES 3.0 context, so
+  there is nothing to compare with. The largest failing groups:
+  - `shaders.*` (2,442 of 21,239): operators, matrices, conversions and
+    texture functions, at every precision and in both stages.
+  - `texture.*` (2,821 of 5,895): specification, filtering, wrap, shadow,
+    format and units. The 7 timeouts: 6 are 3D `linear_mipmap_linear`
+    filtering, 1 is `flush_finish.flush_wait`.
+  - `ubo.*` (1,685 of 2,357): `ubo.random` fails all 325 of its cases.
+  - `fbo`, `fragment_out` and `fragment_ops.blend` (955): float and
+    integer render targets, blits.
+  - `transform_feedback` (279 of 1,320).
+  Parts of it measured earlier: the 648 integer-format texture cases, 192
+  pass with the switch alone and 216 with the word-chain and LOD changes;
+  `texture.mipmap` 183 of 236.
+
+**The switch on dev 613141d6** (a CE5300 board, rev 1014, 7.3.3, open
+microkernel v0.2.1, 2026-12-04; `xfb` and `bigvary` on with the rest, no
+`MESA_GLES_VERSION_OVERRIDE`: Mesa reports ES 3.0):
+
+- **dEQP-GLES2 against dev:** 16,925 pass, 45 fail, 119 skip (dev 16,651 /
+  0 / 438). #164 removed the 721 pass → fail above. What's left, 8 pass → fail
+  and 15 skip → fail, is transform feedback being on: the same cases fail on
+  dev with `SGX_DEBUG=xfb` and pass with `noxfb`. The 21 half-float cubes
+  (#187) and `texture_functions.vertex.texturecubelod` were in
+  `ci/sgx-fails.txt` until they passed (below).
+  - `fbo.completeness.renderable.{renderbuffer,texture}.color0.r11f_g11f_b10f`
+  - `texture.mipmap.cube.{basic,bias,projected}.linear_{linear,nearest}`
+  - `texture.vertex.cube.filtering.linear_mipmap_linear_*` (6) and
+    `texture.vertex.cube.wrap.*` (9)
+- **dEQP-GLES3, full mustpass (44,768):** 39,239 pass, 3,593 fail, 1,664
+  skip, 200 warn, 61 timeouts, 11 flakes; no crashes or hangs.
+
+| group | cases | pass | fail | skip | other |
+|---|---:|---:|---:|---:|---:|
+| `shaders` | 21,239 | 20,642 | 501 | 0 | 96 |
+| `texture` | 5,895 | 3,251 | 2,414 | 64 | 166 |
+| `fragment_ops` | 3,174 | 3,139 | 35 | 0 | 0 |
+| `ubo` | 2,357 | 2,357 | 0 | 0 | 0 |
+| `uniform_api` | 2,181 | 2,181 | 0 | 0 | 0 |
+| `fbo` | 2,075 | 1,214 | 253 | 608 | 0 |
+| `transform_feedback` | 1,320 | 798 | 9 | 513 | 0 |
+| `vertex_arrays` | 1,005 | 1,005 | 0 | 0 | 0 |
+| `state_query` | 952 | 948 | 2 | 2 | 0 |
+| `fragment_out` | 940 | 218 | 311 | 411 | 0 |
+| `buffer` | 695 | 695 | 0 | 0 | 0 |
+| `clipping` | 602 | 602 | 0 | 0 | 0 |
+| `primitive_restart` | 504 | 504 | 0 | 0 | 0 |
+| `draw` | 323 | 320 | 3 | 0 | 0 |
+| `negative_api` | 314 | 313 | 1 | 0 | 0 |
+| `rasterization` | 108 | 85 | 14 | 0 | 9 |
+| `draw_buffers_indexed` | 76 | 41 | 25 | 10 | 0 |
+| `multisample` | 64 | 22 | 10 | 32 | 0 |
+| `occlusion_query` | 62 | 62 | 0 | 0 | 0 |
+| `pbo` | 54 | 34 | 10 | 10 | 0 |
+| `polygon_offset` | 20 | 16 | 4 | 0 | 0 |
+| the other 18 groups | 808 | 792 | 1 | 14 | 1 |
+
+**The switch on dev 44f883b4** (a CE5300 board, 7.3.3, open microkernel
+v0.2.2, 2026-12-07; dev and the switch on the same board):
+
+- **dEQP-GLES2 against dev:** 16,971 pass, 56 expected fails, 119 skip
+  (dev 16,652 / 56 / 438). Nothing goes from pass to fail, the expected
+  fails are the same, and 319 skips pass (`uniform_api` 135, `texture` 131,
+  `shaders` 53). The fixes on dev since 2026-12-04 took the 45 fails:
+  R11F_G11F_B10F renderable only with `EXT_color_buffer_float` (#209), the
+  seamless cube filter (#212), and the cube planes (#193) for the 21
+  half-float cubes. `ci/sgx-fails.txt` is dev's again.
 
 Provoking vertex first waits for flat shading of the color source, which
 stays the last vertex's (DOUTI b25-26, STATE.md §3); the other flat
