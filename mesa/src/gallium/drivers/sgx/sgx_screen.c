@@ -274,6 +274,10 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       caps->max_varyings = 16;
    /* blending is shader code (STATE.md section 3): any equation per channel */
    caps->blend_equation_separate = true;
+   /* no separate stencil surface: st combines a depth-only and a stencil-only
+    * attachment into one Z24_UNORM_S8_UINT resource (st_atom_framebuffer.c),
+    * which is what a GL_STENCIL_INDEX8 renderbuffer needs to be complete */
+   caps->depth_stencil_combine = true;
    caps->uma = true;
    /* the kernel's scheduler takes a context's priority (glamor asks for
     * high, so X's copies don't queue behind a game's frames) */
@@ -418,6 +422,17 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       caps->dmabuf = DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT;
 }
 
+/* A planar format's planes are read back as they were stored, one channel a
+ * plane.  A packed 10:10:10:2 is one plane a channel too, but its planes would
+ * have to come back packed, which no piece gives it yet (docs/GL3.md: "10:10:10:2
+ * retired, the packed word is missing"), so an array or a volume of one keeps
+ * the answer a 2D texture gets (st degrades it, as it did before) */
+static bool
+tex_planes_sampled(enum pipe_format format)
+{
+   return format != PIPE_FORMAT_R10G10B10A2_UNORM;
+}
+
 static bool
 sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
                         enum pipe_texture_target target, unsigned sample_count,
@@ -454,7 +469,9 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
           format != PIPE_FORMAT_B8G8R8X8_UNORM)
          return false;
    }
-   if (usage & PIPE_BIND_RENDER_TARGET) {
+   /* 16- and 10-bit integers: a word a channel, as R32 and the RG32 /
+    * RGBA32 planes (sgx_tex_int_conv); checked below */
+   if ((usage & PIPE_BIND_RENDER_TARGET) && !sgx_tex_int_conv(format)) {
       /* the PBE's formats (sgx_resource_target).  Not 565: st would then
        * pick it for GL_RGB565 textures, and T1 0x05 hands the compiler's
        * unpack R and B swapped; RGBA8 stands in */
@@ -486,7 +503,23 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
              format == PIPE_FORMAT_R32G32B32A32_UINT ||
              format == PIPE_FORMAT_R32G32B32A32_SINT ||
              format == PIPE_FORMAT_R32G32_UINT ||
-             format == PIPE_FORMAT_R32G32_SINT)))
+             format == PIPE_FORMAT_R32G32_SINT ||
+             /* float: R32F a word, the rest F32 planes, a pass a
+              * plane (EXT_color_buffer_float) */
+             format == PIPE_FORMAT_R32_FLOAT ||
+             format == PIPE_FORMAT_R16_FLOAT ||
+             format == PIPE_FORMAT_R32G32_FLOAT ||
+             format == PIPE_FORMAT_R16G16_FLOAT ||
+             format == PIPE_FORMAT_R32G32B32A32_FLOAT ||
+             format == PIPE_FORMAT_R16G16B16A16_FLOAT)))
+         return false;
+      /* a float word or plane target is blended by the program
+       * (blend_plane), but not a 32-bit float one: EXT_float_blend stays
+       * off */
+      if ((usage & PIPE_BIND_BLENDABLE) && sgx_tex_raw32(format) &&
+          (!util_format_is_float(format) ||
+           util_format_get_component_bits(format, UTIL_FORMAT_COLORSPACE_RGB,
+                                          0) == 32))
          return false;
       /* integer render targets aren't multisampled */
       if (sample_count > 1 &&
@@ -499,6 +532,11 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
       if (format != PIPE_FORMAT_Z16_UNORM &&
           format != PIPE_FORMAT_Z24X8_UNORM &&
           format != PIPE_FORMAT_Z24_UNORM_S8_UINT &&
+          /* GL_STENCIL_INDEX8's renderbuffer: never a zsbuf of its own (no
+           * separate stencil surface), st copies it into the combined
+           * Z24S8 when one is bound (caps.depth_stencil_combine) */
+          !(pscreen->caps.depth_stencil_combine &&
+            format == PIPE_FORMAT_S8_UINT && sample_count <= 1) &&
           /* ARB_depth_buffer_float: the ISP and the ZLS keep every depth as
            * float32 already, and the sampler reads it as F32 (sgx_tex_depth);
            * the CPU copy keeps its own format */
@@ -526,6 +564,14 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
    if ((usage & PIPE_BIND_SAMPLER_VIEW) && !sgx_tex_format(format) &&
        !(usage & PIPE_BIND_RENDER_TARGET))
       return false;
+   /* A8, L8 and LA88 on a host-tiled core: no T1 code of its returns GL's
+    * channels for them (sgx530-host-tiling.md), so st keeps them as RGBA8,
+    * the texels expanded on upload */
+   if ((usage & PIPE_BIND_SAMPLER_VIEW) && sgx_screen(pscreen)->core->host_tiled &&
+       (format == PIPE_FORMAT_A8_UNORM || format == PIPE_FORMAT_L8_UNORM ||
+        format == PIPE_FORMAT_L8_SRGB || format == PIPE_FORMAT_L8A8_UNORM ||
+        format == PIPE_FORMAT_L8A8_SRGB))
+      return false;
    /* float and snorm textures (F32 planes, sgx_tex_float_planes; offset
     * binary bytes, sgx_tex_snorm): with the GL 3.0 work, until they pass on
     * a board */
@@ -533,6 +579,12 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
        (sgx_tex_float_planes(format) || sgx_tex_snorm(format)) &&
        format != PIPE_FORMAT_R32_FLOAT &&
        !(sgx_drv_debug & SGX_DEBUG_GLSL130))
+      return false;
+   /* 16- and 10-bit integers widened to words: with the native integers,
+    * one sample */
+   if (sgx_tex_int_conv(format) &&
+       (usage & (PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET)) &&
+       (!(sgx_drv_debug & SGX_DEBUG_GLSL130) || sample_count > 1))
       return false;
    /* RG32 and RGBA32: a read a plane (the compiler's tex_r32x2 / x4), with
     * the native integers */
@@ -554,13 +606,20 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
     * attached to a framebuffer as a 2D texture anyway (rendering into a
     * volume's layer isn't done: TEX.md section 14) */
    case PIPE_TEXTURE_3D:
+      /* (the 32-bit word formats as well: one plane a channel, each plane a
+       * whole volume at sgx_tex_plane_stride, T1 layout 1 and format F32;
+       * a depth format's rows are a 2D layout, no volume of one) */
       return !(sgx_drv_debug & SGX_DEBUG_TEX3D) ||
-             (!(usage & PIPE_BIND_DEPTH_STENCIL) && !sgx_tex_word32(format) &&
-              !sgx_tex_raw32(format));
+             (!(usage & PIPE_BIND_DEPTH_STENCIL) && !sgx_tex_depth(format) &&
+              tex_planes_sampled(format));
    /* a 2D texture a layer at a layer stride, the program choosing the
     * layer's address (sgx_program.c lower_tex_array): with the native
-    * integers it needs; not the planar formats (a plane is a whole chain) */
+    * integers it needs.  A planar (32-bit word) one too: its planes are a
+    * layer stack each, layer-major (sgx_texture.c face_stride_levels), so
+    * the program moves T2 on by plane * layers * the layer stride.  A 1D
+    * array stays non-planar (lower_1d makes it 2D before that) */
    case PIPE_TEXTURE_2D_ARRAY:
+      return !!(sgx_drv_debug & SGX_DEBUG_GLSL130) && tex_planes_sampled(format);
    case PIPE_TEXTURE_1D_ARRAY: /* a 2D one a texel high (lower_1d) */
       return (sgx_drv_debug & SGX_DEBUG_GLSL130) && sgx_tex_raw32(format) < 2;
    default:

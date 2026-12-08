@@ -16,6 +16,8 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <fcntl.h>
+#include <unistd.h>
 #include <gtest/gtest.h>
 
 #include "compiler/glsl_types.h"
@@ -76,6 +78,8 @@ class sgx_compile_test : public ::testing::Test {
       opts.ubo_base_k = ubo_base_k;
       opts.rt_packed = rt_packed;
       opts.sgx530 = sgx530;
+      opts.poly_offset = poly_offset;
+      opts.verbose = verbose;
       sgx_assign_varyings(b.shader, b.shader->info.stage == MESA_SHADER_VERTEX,
                           &vary);
       for (unsigned i = 0; drop_split && i < vary.n; i++) {
@@ -129,6 +133,31 @@ class sgx_compile_test : public ::testing::Test {
    unsigned ubo_base_k = 0;
    uint8_t rt_packed = 0;
    bool sgx530 = false;
+   unsigned poly_offset = 0;
+   bool verbose = false;
+
+   /* the lowered NIR: sgx_compile dumps it to stderr when verbose is set */
+   std::string nir_dump(bool *ok)
+   {
+      int copy = dup(2), f = open("/tmp/sgx-p200-nir.txt",
+                                  O_WRONLY | O_CREAT | O_TRUNC, 0600);
+      fflush(stderr);
+      dup2(f, 2);
+      verbose = true;
+      *ok = compile();
+      verbose = false;
+      fflush(stderr);
+      dup2(copy, 2);
+      close(copy); close(f);
+      FILE *in = fopen("/tmp/sgx-p200-nir.txt", "r");
+      std::string s;
+      char buf[4096];
+      size_t n;
+      while ((n = fread(buf, 1, sizeof(buf), in)) > 0)
+         s.append(buf, n);
+      fclose(in);
+      return s;
+   }
 
    /* every float 3-source, dot and min/max word (hw 0, 2, 3, 4) has h21
     * set: the SGX530's count form */
@@ -1571,6 +1600,31 @@ TEST_F(sgx_depth_test, fragment_depth_constant)
    expect_decodes();
    EXPECT_TRUE(out.writes_depth);
    EXPECT_LT(out.depth_pa, out.n_pa);
+}
+
+/* PR200 Q1: the vertex path adds the draw's units constant to clip z as
+ * u * w (z' = z + u*w), so window depth gets u/2; the fragment path adds u
+ * straight to window depth.  Both are visible in the lowered NIR. */
+TEST_F(sgx_compile_test, vertex_poly_offset_adds_units_times_w)
+{
+   start(MESA_SHADER_VERTEX);
+   nir_variable *v = var(nir_var_shader_in, glsl_vec4_type(), "v",
+                         VERT_ATTRIB_GENERIC0);
+   nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(),
+                           "gl_Position", VARYING_SLOT_POS);
+   nir_store_var(&b, pos, nir_load_var(&b, v), 0xf);
+   poly_offset = 2041 /* SGX_K_POLYOFF from sgx_context.h */;
+   bool ok = false;
+   std::string s = nir_dump(&ok);
+   ASSERT_TRUE(ok) << out.log;
+   size_t fmad = s.find("fmad");
+
+   ASSERT_NE(fmad, std::string::npos) << s;
+   std::string line = s.substr(fmad, s.find('\n', fmad) - fmad);
+   /* fmad %unit, %2.w, %2.z = z + units * r * w */
+   EXPECT_NE(line.find(".w"), std::string::npos) << line;
+   EXPECT_NE(line.find(".z"), std::string::npos) << line;
+   expect_decodes();
 }
 
 /* split_phases: a program that writes depth stays one phase (the depth is
