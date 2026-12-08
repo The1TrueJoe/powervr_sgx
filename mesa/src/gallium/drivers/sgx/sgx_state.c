@@ -19,8 +19,10 @@
 #include "util/u_surface.h"
 
 #include "sgx_context.h"
+#include "sgx_core.h"
 #include "sgx_resource.h"
 #include "sgx_screen.h"
+#include "sgx_texture.h"
 
 /* A blend factor as a sop2 selector (sgxws_bsel), s1 the shader's colour and
  * s2 the tile's; -1 for the constant and dual-source factors (the selectors
@@ -446,6 +448,14 @@ sgx_set_stencil_ref(struct pipe_context *pctx,
 static void
 sgx_set_sample_mask(struct pipe_context *pctx, unsigned sample_mask)
 {
+   struct sgx_context *ctx = sgx_context(pctx);
+
+   /* the masks st makes from GL_SAMPLE_COVERAGE (and GL_SAMPLE_MASK): the
+    * fragment program emulates the coverage (lower_coverage) */
+   if (ctx->sample_mask != sample_mask) {
+      ctx->sample_mask = sample_mask;
+      ctx->fs_gen++;
+   }
 }
 
 static void
@@ -1048,9 +1058,12 @@ box_mip(uint8_t *dst, unsigned dstride, const uint8_t *src, unsigned sstride,
 
 /* A colour blit on the CPU, through the resources' transfers (which wait for
  * the GPU and re-lay textures out): nearest or bilinear, any scale, any pair
- * of formats util_format can unpack and pack. What st/mesa blits are mostly
- * mipmap levels (generated a level from the one above) and glCopyTexImage;
- * the driver has no GPU blit yet. */
+ * of formats util_format can unpack and pack, integer ones included
+ * (nearest). What st/mesa blits are mostly mipmap levels (generated a level
+ * from the one above) and glCopyTexImage.  A blit st clipped against the
+ * source keeps its boxes and comes with the clipped destination as its
+ * scissor (a scaled blit can't be clipped in whole pixels): only the pixels
+ * inside it are written, the source read clamped to its level. */
 static bool
 sgx_blit_cpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
 {
@@ -1062,31 +1075,68 @@ sgx_blit_cpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
 
    if (info->mask != PIPE_MASK_RGBA && (info->mask & ~PIPE_MASK_RGBA))
       return false;
-   if (info->scissor_enable || info->alpha_blend ||
+   if (info->alpha_blend ||
        info->num_window_rectangles || sb->depth != 1 || db->depth != 1 ||
        !sw || !sh || !dw || !dh ||
        util_format_is_depth_or_stencil(info->src.format) ||
-       util_format_is_pure_integer(info->src.format) ||
-       !util_format_unpack_description(info->src.format)->unpack_rgba ||
-       !util_format_pack_description(info->dst.format)->pack_rgba_float)
+       !util_format_unpack_description(info->src.format)->unpack_rgba)
       return false;
+   /* integer to integer of the same signedness only (GL's rule); the
+    * texel's words go through as they are, nearest */
+   const struct util_format_pack_description *pack =
+      util_format_pack_description(info->dst.format);
+   bool is_int = util_format_is_pure_integer(info->src.format);
+   bool sint = util_format_is_pure_sint(info->dst.format);
+   bool packs = !is_int ? pack->pack_rgba_float != NULL
+                : sint  ? pack->pack_rgba_sint != NULL
+                        : pack->pack_rgba_uint != NULL;
+   if (is_int != util_format_is_pure_integer(info->dst.format) ||
+       util_format_is_pure_sint(info->src.format) != sint || !packs)
+      return false;
+
+   /* the destination pixels written: the box, in the scissor and the level */
+   int slw = u_minify(info->src.resource->width0, info->src.level),
+       slh = u_minify(info->src.resource->height0, info->src.level),
+       dlw = u_minify(info->dst.resource->width0, info->dst.level),
+       dlh = u_minify(info->dst.resource->height0, info->dst.level);
+   int dx0 = MIN2(db->x, db->x + db->width), dy0 = MIN2(db->y, db->y + db->height);
+   int dx1 = dx0 + dw, dy1 = dy0 + dh;
+   int bx0 = dx0, by0 = dy0;
+
+   if (info->scissor_enable) {
+      dx0 = MAX2(dx0, (int)info->scissor.minx);
+      dy0 = MAX2(dy0, (int)info->scissor.miny);
+      dx1 = MIN2(dx1, (int)info->scissor.maxx);
+      dy1 = MIN2(dy1, (int)info->scissor.maxy);
+   }
+   dx0 = MAX2(dx0, 0);
+   dy0 = MAX2(dy0, 0);
+   dx1 = MIN2(dx1, dlw);
+   dy1 = MIN2(dy1, dlh);
+   if (dx0 >= dx1 || dy0 >= dy1)
+      return true;
+   /* the source read: its box inside its level (at least a texel) */
+   int sbx = MIN2(sb->x, sb->x + sb->width), sby = MIN2(sb->y, sb->y + sb->height);
+   int sx0 = CLAMP(sbx, 0, slw - 1), sy0 = CLAMP(sby, 0, slh - 1);
+   int sx1 = CLAMP(sbx + sw, sx0 + 1, slw), sy1 = CLAMP(sby + sh, sy0 + 1, slh);
+   bool whole = dx0 == bx0 && dy0 == by0 && dx1 - dx0 == dw &&
+                dy1 - dy0 == dh && sx0 == sbx && sy0 == sby &&
+                sx1 - sx0 == sw && sy1 - sy0 == sh;
+
    src = pipe_texture_map(pctx, info->src.resource, info->src.level, sb->z,
-                          PIPE_MAP_READ, MIN2(sb->x, sb->x + sb->width),
-                          MIN2(sb->y, sb->y + sb->height), sw, sh, &st);
+                          PIPE_MAP_READ, sx0, sy0, sx1 - sx0, sy1 - sy0, &st);
    if (!src)
       return false;
    dst = pipe_texture_map(pctx, info->dst.resource, info->dst.level, db->z,
-                          PIPE_MAP_WRITE, MIN2(db->x, db->x + db->width),
-                          MIN2(db->y, db->y + db->height), dw, dh, &dt);
+                          PIPE_MAP_WRITE, dx0, dy0, dx1 - dx0, dy1 - dy0, &dt);
    if (!dst) {
       pipe_texture_unmap(pctx, st);
       return false;
    }
 
-   unsigned sbpp = util_format_get_blocksize(info->src.format),
-            dbpp = util_format_get_blocksize(info->dst.format);
+   unsigned sbpp = util_format_get_blocksize(info->src.format);
 
-   if (box_mip_ok(info)) {
+   if (whole && box_mip_ok(info)) {
       box_mip(dst, dt->stride, src, st->stride, dw, dh, sbpp);
       pipe_texture_unmap(pctx, st);
       pipe_texture_unmap(pctx, dt);
@@ -1096,7 +1146,7 @@ sgx_blit_cpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
    /* the same size, not mirrored left to right (glCopyTexSubImage): a row at
     * a time through util_format's row converters, a vertical flip by the
     * order of the rows */
-   if (sw == dw && sh == dh && (sb->width < 0) == (db->width < 0) &&
+   if (whole && sw == dw && sh == dh && (sb->width < 0) == (db->width < 0) &&
        util_format_translate(info->dst.format, dst, dt->stride, 0, 0,
                              info->src.format, src, st->stride, 0, 0, 0, 0)) {
       for (int y = 0; y < dh; y++) {
@@ -1111,31 +1161,33 @@ sgx_blit_cpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
       return true;
    }
 
-   bool linear =
-      info->filter == PIPE_TEX_FILTER_LINEAR && (sw != dw || sh != dh);
-   float *row = malloc(sizeof(float) * 4 * dw);
+   bool linear = !is_int && info->filter == PIPE_TEX_FILTER_LINEAR &&
+                 (sw != dw || sh != dh);
+   int ow = dx1 - dx0;
+   float *row = malloc(sizeof(float) * 4 * ow);
 
-   for (int y = 0; y < dh && row; y++) {
-      /* the destination row's centre in source pixels; a negative size flips */
-      float fy = (y + 0.5f) * sh / dh - 0.5f;
-      int yy = db->height < 0 ? dh - 1 - y : y;
+   /* a destination pixel's center at fraction t of its box is the source's
+    * sb->x + t * sb->width (a negative size flips) */
+   for (int y = dy0; y < dy1 && row; y++) {
+      float py = sb->y + (y + 0.5f - db->y) / db->height * sb->height;
 
-      for (int x = 0; x < dw; x++) {
-         float fx = (x + 0.5f) * sw / dw - 0.5f, c[4] = {0};
-         int xx = db->width < 0 ? dw - 1 - x : x;
+      for (int x = dx0; x < dx1; x++) {
+         float px = sb->x + (x + 0.5f - db->x) / db->width * sb->width;
+         /* (an integer texel's words: unpack_rgba gives ints) */
+         float c[4] = {0};
 
          if (linear) {
-            int x0 = MAX2((int)floorf(fx), 0), y0 = MAX2((int)floorf(fy), 0);
-            int x1 = MIN2(x0 + 1, sw - 1), y1 = MIN2(y0 + 1, sh - 1);
-            float ax = CLAMP(fx - x0, 0.0f, 1.0f),
-                  ay = CLAMP(fy - y0, 0.0f, 1.0f), t[4][4];
-            const int px[4] = {x0, x1, x0, x1}, py[4] = {y0, y0, y1, y1};
+            float fx = px - 0.5f, fy = py - 0.5f;
+            int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
+            float ax = fx - x0, ay = fy - y0, t[4][4];
+            const int px4[4] = {x0, x0 + 1, x0, x0 + 1},
+                      py4[4] = {y0, y0, y0 + 1, y0 + 1};
             const float wt[4] = {(1 - ax) * (1 - ay), ax * (1 - ay),
                                  (1 - ax) * ay, ax * ay};
 
             for (int k = 0; k < 4; k++) {
-               int sx = sb->width < 0 ? sw - 1 - px[k] : px[k],
-                   sy = sb->height < 0 ? sh - 1 - py[k] : py[k];
+               int sx = CLAMP(px4[k], sx0, sx1 - 1) - sx0,
+                   sy = CLAMP(py4[k], sy0, sy1 - 1) - sy0;
 
                util_format_unpack_rgba(info->src.format, t[k],
                                        src + sy * st->stride + sx * sbpp, 1);
@@ -1143,21 +1195,17 @@ sgx_blit_cpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
                   c[i] += wt[k] * t[k][i];
             }
          } else {
-            int sx = CLAMP((int)floorf(fx + 0.5f), 0, sw - 1),
-                sy = CLAMP((int)floorf(fy + 0.5f), 0, sh - 1);
+            int sx = CLAMP((int)floorf(px), sx0, sx1 - 1) - sx0,
+                sy = CLAMP((int)floorf(py), sy0, sy1 - 1) - sy0;
 
-            if (sb->width < 0)
-               sx = sw - 1 - sx;
-            if (sb->height < 0)
-               sy = sh - 1 - sy;
             util_format_unpack_rgba(info->src.format, c,
                                     src + sy * st->stride + sx * sbpp, 1);
          }
-         memcpy(&row[4 * xx], c, sizeof(c));
+         memcpy(&row[4 * (x - dx0)], c, sizeof(c));
       }
-      util_format_pack_rgba(info->dst.format, dst + yy * dt->stride, row, dw);
+      util_format_pack_rgba(info->dst.format, dst + (y - dy0) * dt->stride,
+                            row, ow);
    }
-   (void)dbpp;
    free(row);
    pipe_texture_unmap(pctx, st);
    pipe_texture_unmap(pctx, dt);
@@ -1179,6 +1227,11 @@ blit_dst_ok(struct pipe_screen *pscreen, const struct sgx_resource *dst,
       return dst->bo.va && dst->pitch;
    if (sgx_drv_debug & SGX_DEBUG_NO_TEX_BLITS)
       return false;
+   /* (a host-tiled core's PBE writes rows only: a mipmapped texture's
+    * twiddled level 0 is written on the CPU) */
+   if (sgx_screen(pscreen)->core->host_tiled &&
+       sgx_tex_twiddled(&dst->base, dst->base.width0, dst->base.height0))
+      return false;
    return dst->base.target == PIPE_TEXTURE_2D && dst->base.array_size == 1 &&
           dst->base.nr_samples <= 1 &&
           pscreen->is_format_supported(pscreen, format, PIPE_TEXTURE_2D, 0, 0,
@@ -1195,8 +1248,8 @@ sgx_blit_gpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
    struct pipe_stencil_ref ref = {0};
    unsigned n_samplers = 0, n_views = 0;
 
-   if (!ctx->blitter || info->mask != PIPE_MASK_RGBA || info->scissor_enable ||
-       info->alpha_blend ||
+   /* (a scissor, st's clip of a scaled blit: the blitter draws in it) */
+   if (!ctx->blitter || info->mask != PIPE_MASK_RGBA || info->alpha_blend ||
        info->num_window_rectangles || info->src.box.depth != 1 ||
        info->dst.box.depth != 1 || info->dst.level || info->src.level ||
        !sgx_resource_sampleable(src) || src == dst ||

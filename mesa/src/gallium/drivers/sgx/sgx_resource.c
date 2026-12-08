@@ -773,7 +773,16 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
       t->raw = true;
       break;
    /* R32: the program's word is the value, which format 0 stores as it is;
-    * RG32 and RGBA32 a plane a pass (the draw's rt_plane, begin_frame) */
+    * RG32 and RGBA32 a plane a pass (the draw's rt_plane, begin_frame);
+    * 16- and 10-bit integers the same, a word a channel
+    * (sgx_tex_int_conv) */
+   case PIPE_FORMAT_R16_UINT:
+   case PIPE_FORMAT_R16_SINT:
+   case PIPE_FORMAT_R16G16_UINT:
+   case PIPE_FORMAT_R16G16_SINT:
+   case PIPE_FORMAT_R16G16B16A16_UINT:
+   case PIPE_FORMAT_R16G16B16A16_SINT:
+   case PIPE_FORMAT_R10G10B10A2_UINT:
    case PIPE_FORMAT_R32_UINT:
    case PIPE_FORMAT_R32_SINT:
    case PIPE_FORMAT_R32G32_UINT:
@@ -781,6 +790,12 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
    case PIPE_FORMAT_R32G32B32A32_UINT:
    case PIPE_FORMAT_R32G32B32A32_SINT:
    case PIPE_FORMAT_R11G11B10_FLOAT: /* F32 planes (sgx_tex_f32_conv) */
+   case PIPE_FORMAT_R32_FLOAT:
+   case PIPE_FORMAT_R16_FLOAT:
+   case PIPE_FORMAT_R32G32_FLOAT:
+   case PIPE_FORMAT_R16G16_FLOAT:
+   case PIPE_FORMAT_R32G32B32A32_FLOAT:
+   case PIPE_FORMAT_R16G16B16A16_FLOAT:
       t->pbe_format = 0;
       t->t1_format = SGX_TEXSTATE_FORMAT_F32;
       t->raw = true;
@@ -880,7 +895,11 @@ zls_read(struct sgx_resource *res)
 {
    enum pipe_format f = res->base.format;
    const struct util_format_description *d = util_format_description(f);
-   unsigned samples = MAX2(res->base.nr_samples, 1);
+   /* the layout the render stored with, which is the surface's: a 4x render
+    * over a 1-sample texture stored four samples a pixel and its resolve is
+    * sample 0 (a depth resolve takes any one) */
+   unsigned samples = res->zls_samples ? res->zls_samples
+                                       : MAX2(res->base.nr_samples, 1);
    uint32_t w = MIN2(res->zls_w, res->base.width0),
             h = MIN2(res->zls_h, res->base.height0);
    const float *depth = (const float *)res->zls.map;
@@ -966,8 +985,48 @@ zls_write(struct sgx_context *ctx, struct sgx_resource *res)
    free(sr);
    res->zls_w = w;
    res->zls_h = h;
+   res->zls_samples = samples;
    res->zls_stored = false;
    return 0;
+}
+
+/* The ZLS buffer a render stored, laid out for another sample count: what a
+ * render at that count loads then reads.  The PBE resolves colour, not depth,
+ * so a 4x render over a 1-sample depth texture leaves four samples a pixel in
+ * the buffer while the texture keeps one: 4 -> 1 writes sample 0 (a depth
+ * resolve takes any one sample) and 1 -> 4 replicates the pixel to its four.
+ * The caller has the buffer idle; false leaves it as it was. */
+bool
+sgx_resource_zls_recount(struct sgx_resource *res, unsigned from, unsigned to,
+                         uint32_t w, uint32_t h)
+{
+   uint32_t px = sgxws_zls_pixels(w, h);
+   size_t bytes = (size_t)px * 5 * to;
+   const float *depth = (const float *)res->zls.map;
+   const uint8_t *st = (const uint8_t *)res->zls.map + (size_t)px * from * 4;
+   uint8_t *buf;
+
+   if (!res->zls.map || from == to || !w || !h)
+      return false;
+   if (!(buf = malloc(bytes)))
+      return false;
+   for (uint32_t i = 0; i < px * to; i++)
+      ((float *)buf)[i] = 1.0f; /* the padding: far */
+   memset(buf + (size_t)px * to * 4, 0, (size_t)px * to);
+   for (uint32_t y = 0; y < h; y++)
+      for (uint32_t x = 0; x < w; x++) {
+         uint32_t i = zls_index(w, h, from, x, y, 0);
+
+         for (unsigned s = 0; s < to; s++) {
+            uint32_t j = zls_index(w, h, to, x, y, s);
+
+            memcpy(buf + 4 * (size_t)j, depth + i, 4);
+            buf[(size_t)px * to * 4 + j] = st[i];
+         }
+      }
+   memcpy(res->zls.map, buf, bytes);
+   free(buf);
+   return true;
 }
 
 /* before a map of a depth/stencil buffer: what renders stored is brought

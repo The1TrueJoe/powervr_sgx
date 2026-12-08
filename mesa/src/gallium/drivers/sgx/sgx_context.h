@@ -50,9 +50,10 @@ struct sgx_const {
 #define SGX_MAX_VS_UNIFORMS 384
 #define SGX_MAX_VS_CONST_DWORDS ((SGX_MAX_VS_UNIFORMS + 9) * 4)
 /* a fragment program's uniforms, in vec4 (GL_MAX_FRAGMENT_UNIFORM_VECTORS):
- * ES 3.0's 224, and the 1 st keeps on top for the lowered alpha test (its 4
- * components come off the limit, so the application's 224 stay) */
-#define SGX_MAX_FS_UNIFORMS 224
+ * GL 3.0's 1024 components (ES 3.0 asks 224 vec4), and the 1 st keeps on
+ * top for the lowered alpha test (its 4 components come off the limit, so
+ * the application's 256 stay) */
+#define SGX_MAX_FS_UNIFORMS 256
 #define SGX_MAX_FS_CONST_DWORDS ((SGX_MAX_FS_UNIFORMS + 1) * 4)
 /* constants the driver fills: texture unit u's level-0 width and height at
  * SGX_K_TEXSIZE + 2u (st's textureSize, as its rectangle lookups scale by
@@ -65,6 +66,9 @@ struct sgx_const {
 #define SGX_K_INSTANCE 2040
 static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
               "the texture sizes overlap gl_InstanceID");
+/* the vertex constant the draw fills with the polygon offset's constant term,
+ * units * r, a float (the compiler's lower_poly_offset) */
+#define SGX_K_POLYOFF 2041
 /* The driver's block of constant numbers for programs compiled with the
  * compiler's native integers (docs/GL3.md, "Crossing the driver/compiler
  * line"): unit u's base-level width, height and depth at SGX_K_SIZE + 3u,
@@ -72,6 +76,8 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
  * GPU address at SGX_K_UBO + n */
 #define SGX_K_SIZE         2048
 #define SGX_K_SIZE_UNITS   16
+static_assert(SGX_K_INSTANCE < SGX_K_POLYOFF && SGX_K_POLYOFF < SGX_K_SIZE,
+              "the offset's constant is past gl_InstanceID");
 #define SGX_K_INSTANCE_INT 2096
 #define SGX_K_UBO          2104
 #define SGX_UBO_BYTES      65536 /* a block's size, GL_MAX_UNIFORM_BLOCK_SIZE */
@@ -106,6 +112,17 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
 #define SGX_K_NPOT_N      16
 #define SGX_K_NPOT_LEVELS 12
 #define SGX_K_NPOT_UNITS  16
+
+/* the sample coverage emulation's floats (sgx_program.c lower_coverage): the
+ * draw's sample mask, a float a bit of the emulated 2x2 lattice
+ * (GL_SAMPLE_COVERAGE), and 1 when the fragment's alpha is to coverage
+ * (GL_SAMPLE_ALPHA_TO_COVERAGE) (sgx_draw.c fill_consts) */
+#define SGX_K_COVERAGE     2000
+
+static_assert(SGX_MAX_VS_CONST_DWORDS <= SGX_K_COVERAGE,
+              "the coverage constants are past every uniform");
+static_assert(SGX_K_COVERAGE + 5 <= SGX_K_TEXSIZE,
+              "and before the texture sizes");
 
 static_assert(SGX_MAX_VS_CONST_DWORDS <= SGX_K_TEXSIZE,
               "the driver's constants are past every uniform");
@@ -154,6 +171,7 @@ struct sgx_pipe_shader {
    bool ht_compiled;   /* ht_prog runs it (a fixed kind's too) */
    const char *ht_why; /* else why not (ht_finish_fs) */
    uint8_t ht_slot[SGXWS_HT_MAX_SETS / 2];
+   uint8_t ht_tex_unit[SGXWS_HT_MAX_SAMPLES]; /* ht_prog.tex[k]'s sampler unit */
    unsigned ht_n_sa; /* its SA words from SGXWS_HT_SA_BASE */
    enum sgx_shader_kind kind;
    unsigned
@@ -177,6 +195,9 @@ struct sgx_pipe_shader {
     * under native integers, otherwise a float */
    unsigned vertex_id_slot;
    bool vertex_id_int;
+   /* vertex: the attribute slots only flat outputs read, which the draw
+    * takes from each primitive's provoking vertex (flat_only_inputs) */
+   uint32_t flat_inputs;
    /* vertex: transform feedback's slot input (attribute slot + 1, 0: no
     * capture), which the draw fills with each captured vertex's number,
     * and the capture's dwords per vertex per buffer */
@@ -230,11 +251,17 @@ struct sgx_pipe_shader {
    /* vertex: st's program writes gl_PointSize, and this variant keeps it as
     * an output (points draws; the others drop it, sgx_vs_for) */
    bool writes_psize, points;
+   /* vertex: compiled for a [0,1] clip depth (rasterizer.clip_halfz), with
+    * z >= 0 as a user clip plane of its own (add_halfz_clip_plane) */
+   bool clip_halfz;
    /* fragment: the same decoding what the samplers in its mask sample as
     * sRGB, and swizzling what each sampler view's swizzle says (formats st
     * stores in another, GL_R16 as RGBA8; 0: none) (sgx_fs_for) */
    unsigned srgb;
    uint32_t srgb_filter; /* of those, the ones it filters (lower_srgb_filter) */
+   /* float-plane word chains filtered in the shader (lower_plane_filter),
+    * with the sampler's mag, min and mip filters and whether it's mipmapped */
+   uint32_t plane, plane_mag, plane_min, plane_mip, plane_mipped;
    uint16_t swz[PIPE_MAX_SAMPLERS];
    uint32_t not_bgra; /* units bound to a texture not sampled B, G, R, A
                          ordered (sgx_tex_bgra) */
@@ -247,6 +274,8 @@ struct sgx_pipe_shader {
    /* colour buffer 0 is an integer format (pack_int_outputs): 0 not, 1 one of
     * 8 bits a channel, 2 R32, 3 + c channel c's plane of RG32 / RGBA32 */
    uint8_t rt_int;
+   /* and an unsigned float one (R11G11B10F's planes): negative stored 0 */
+   bool rt_ufloat;
    /* MRT: 1 + the colour buffer this variant draws into, its DATA output
     * made output 0 (remap_outputs); 0 a single buffer */
    uint8_t rt_target;
@@ -257,6 +286,10 @@ struct sgx_pipe_shader {
    uint8_t rt_srgb;
    /* for lines: without its discards (drop_discards) */
    bool no_discard;
+   /* fragment: with the sample coverage emulation's discard (lower_coverage,
+    * SGX_K_COVERAGE): GL_SAMPLE_COVERAGE or GL_SAMPLE_ALPHA_TO_COVERAGE on a
+    * 4x target */
+   bool cov;
    bool reads_tile;
    struct pipe_rt_blend_state rt_blend; /* colormask 0: the epilogue's */
    float rt_blend_color[4];             /* 0 unless a factor reads it */
@@ -273,6 +306,10 @@ struct sgx_pipe_shader {
    /* the units whose sampler has a LOD bias, MIN_LOD or MAX_LOD: this
     * variant's samples there take an explicit LOD (lower_lod_ctl) */
    uint32_t lod_ctl;
+   /* the units whose sampler has a LINEAR magnifier and a NEAREST in-level
+    * minifier with a mipmap mode: an explicit LOD at most 0.5 magnifies
+    * there, as dEQP's GLES2 reference does (lower_es2_mag) */
+   uint32_t es2_mag;
    /* the cube units filtered across their faces in the program (ES 3.0's
     * seamless cube maps, lower_seamless_cube), and each one's filters
     * (SGX_SEAM_*) */
@@ -282,10 +319,15 @@ struct sgx_pipe_shader {
     * (sgx_tex_level_select, npot_levels), and the ones of them that blend
     * two levels (LINEAR_MIPMAP_*) */
    uint32_t npot, npot_lin;
+   /* vertex: a variant adding the polygon offset's constant term to the
+    * position (lower_poly_offset) */
+   bool poly_off;
    /* the format of the buffer texture bound to each unit, which texelFetch
     * unpacks (lower_tbo); PIPE_FORMAT_NONE: none, which reads 0 */
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
-   struct sgx_pipe_shader *variants_srgb[8];
+   /* (room for a variant each of 8 colour buffers and a few more, so a draw
+    * into all 8 doesn't compile them again every time) */
+   struct sgx_pipe_shader *variants_srgb[16];
    unsigned next_variant_srgb;
 };
 
@@ -401,12 +443,16 @@ struct sgx_context {
       uint32_t gen;
       const void *vs, *fs;
       uint8_t vtx_fmt[16];
-      bool points;
+       bool points, clip_halfz, poly_off;
       void *out;
    } vs_memo;
    unsigned rt_index;
    /* one past the highest view bound to the fragment and vertex stages */
    unsigned n_views, n_vs_views;
+   /* GL_SAMPLE_COVERAGE's mask (sgx_set_sample_mask), and whether this draw's
+    * fragment program emulates the coverage (sgx_draw_vbo, lower_coverage) */
+   unsigned sample_mask;
+   bool cov_need;
 
    struct pipe_framebuffer_state framebuffer;
    struct pipe_viewport_state viewport;
@@ -478,6 +524,9 @@ struct sgx_context {
    uint32_t *mem_consts[2]; /* a draw's constants in memory, vertex and fragment
                                (sgx_draw.c) */
    unsigned idx_staging_size;
+   /* the polygon offset's constant term for this draw, units * r as a float:
+    * the vertex program's SGX_K_POLYOFF (sgx_draw.c, fill_consts) */
+   float poly_off;
    /* the instance this draw is (an instanced draw is one draw per instance,
     * sgx_draw_vbo): gl_InstanceID, and the draw's first instance */
    unsigned instance, base_instance;
@@ -492,6 +541,10 @@ struct sgx_context {
    uint32_t xfb_base[PIPE_MAX_SO_BUFFERS];
    struct sgxws_bo xfb_scratch;
    unsigned xfb_scratch_size;
+   /* a capture with flat_draw's inputs, drawn twice (sgx_draw_vbo_impl):
+    * the capture with nothing drawn, then the draw with its stores in
+    * xfb_scratch */
+   enum { SGX_XFB_BOTH, SGX_XFB_CAPTURE, SGX_XFB_DRAW } xfb_pass;
    /* primitives the capture wrote / the draws generated, for queries */
    uint64_t xfb_prims_written, xfb_prims_generated;
 

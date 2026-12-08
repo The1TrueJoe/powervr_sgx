@@ -188,31 +188,27 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
       caps->max_control_flow_depth = 32;
       /* ISA.md: 16 attributes, 10 texture coordinate sets on the SGX545 */
       caps->max_inputs = s == MESA_SHADER_VERTEX ? f->vs_inputs : f->fs_inputs;
-      /* sgx_bigvary: ES 3.0's 60 components into a fragment program
-       * and 64 out of a vertex one, over the ten sets' 40; a program they
-       * don't hold fails at link (sgx_create_shader_state) */
-      if (s == MESA_SHADER_FRAGMENT && sgx_bigvary())
-         caps->max_inputs = 16;
+      /* (sgx_bigvary's ES 3.0 counts: st's max_varyings_es) */
       /* fragment: one output a pass, so as many as colour buffers (MRT a
-       * pass a buffer) */
+       * pass a buffer): GL 3.0's 8 */
       caps->max_outputs = s == MESA_SHADER_VERTEX
-                             ? (sgx_bigvary() ? 17 : f->vs_outputs)
+                             ? f->vs_outputs
                           : sgx_drv_debug & SGX_DEBUG_NO_MRT ? 1
-                                                             : 4;
+                                                             : 8;
       /* Constants live in SA registers, sa9 (sa10 in a vertex program) to
        * sa127.  How many uniforms that holds depends on the program: only
        * the constants it uses go there, and mediump ones two to a register
        * (dEQP's nested struct arrays of mat4 fit in a fragment program, and
        * failed at a limit of 24 vec4).  The constants that don't fit are
        * loaded from a block in memory (ld.a.d, sgxws_const_mem), so the
-       * limit is SGX_MAX_FS_UNIFORMS (224, ES 3.0's) for a fragment program,
+       * limit is SGX_MAX_FS_UNIFORMS (256, GL 3.0's) for a fragment program,
        * and SGX_MAX_VS_UNIFORMS (384) for a vertex program: Direct3D 9's
        * vs_2_0 has 256 float constants, which games ported through a
        * D3D9-to-GL layer declare as one vec4 array (mesa/tests/sgx_vconst),
        * and librw's skinning takes 64 mat4 and its lights on top.  A vertex
        * program gets the 9 vec4 st keeps for lowered clip planes and point
        * size on top, a fragment one the 1 its alpha test keeps (mesa/tests/
-       * sgx_es3uniforms reads the 224th through an index from an attribute) */
+       * sgx_es3uniforms reads the 256th through an index from an attribute) */
       caps->max_const_buffer0_size =
          s == MESA_SHADER_VERTEX ? SGX_MAX_VS_CONST_DWORDS * sizeof(float)
                                  : SGX_MAX_FS_CONST_DWORDS * sizeof(float);
@@ -264,12 +260,19 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
    caps->texture_swizzle = true;
    /* GPU resets reported (sgx_get_device_reset_status): ARB_robustness */
    caps->device_reset_status_query = true;
-   /* ES 3.0's 15 varying vectors and more (sgx_bigvary; SGX_DEBUG=nobigvary
-    * keeps ES 2.0's 8) */
+   /* ES 3.0's 15 varying vectors and more, over the ten sets' 40
+    * components: an ES program they don't hold fails at link
+    * (sgx_create_shader_state).  ES only (patch 0012): desktop GL programs
+    * size themselves to the limit, so it keeps 8 (SGX_DEBUG=nobigvary: ES
+    * too) */
    if (sgx_bigvary())
-      caps->max_varyings = 16;
+      caps->max_varyings_es = 16;
    /* blending is shader code (STATE.md section 3): any equation per channel */
    caps->blend_equation_separate = true;
+   /* no separate stencil surface: st combines a depth-only and a stencil-only
+    * attachment into one Z24_UNORM_S8_UINT resource (st_atom_framebuffer.c),
+    * which is what a GL_STENCIL_INDEX8 renderbuffer needs to be complete */
+   caps->depth_stencil_combine = true;
    caps->uma = true;
    /* the kernel's scheduler takes a context's priority (glamor asks for
     * high, so X's copies don't queue behind a game's frames) */
@@ -277,6 +280,11 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       caps->context_priority_mask = PIPE_CONTEXT_PRIORITY_LOW |
                                     PIPE_CONTEXT_PRIORITY_MEDIUM |
                                     PIPE_CONTEXT_PRIORITY_HIGH;
+   /* EXT_multisampled_render_to_texture: a surface asks for 4 samples over
+    * a texture that keeps one.  The frame renders 4x (rt->samples) and the
+    * PBE resolves each tile into the 1-sample texture as it stores it
+    * (docs/STATE.md "Multisampling (4x)"), so no 4-sample storage exists */
+   caps->surface_sample_count = true;
    /* a texture can be a render target: no bigger than the kernel takes one */
    caps->max_texture_2d_size =
       MIN3(f->max_texture_size, screen->info->rt_max_width,
@@ -320,8 +328,9 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * checked on the CPU (sgx_state.c sgx_render_condition) */
    caps->conditional_render = caps->conditional_render_inverted =
       caps->occlusion_query;
-   /* a pass a colour buffer (sgx_draw_vbo); SGX_DEBUG=nomrt for one */
-   caps->max_render_targets = sgx_drv_debug & SGX_DEBUG_NO_MRT ? 1 : 4;
+   /* a pass a colour buffer (sgx_draw_vbo), so GL 3.0's 8 (a draw runs once
+    * for each buffer its shader writes); SGX_DEBUG=nomrt for one */
+   caps->max_render_targets = sgx_drv_debug & SGX_DEBUG_NO_MRT ? 1 : 8;
    /* each target's pass has its own colour epilogue (sgx_blend_rt): its own
     * blend and colour mask, GL_EXT_draw_buffers2 and
     * GL_ARB_draw_buffers_blend (Portal and other Source games use
@@ -359,6 +368,14 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
                               : 120;
    caps->essl_feature_level = sgx_glsl130() ? 300 : 100;
    caps->max_viewports = 1;
+   /* EXT_clip_control (ARB_clip_control): both clip depth ranges, [-1,1] and
+    * [0,1], are the TA's viewport z offset and scale, which st fills from the
+    * mode ([0,1]: scale f-n, offset n; STATE.md "Viewport"), and the clip
+    * origin is the sign of the y scale, which st flips, so the viewport goes
+    * through as it is.  The TA clips to [-w,w] in z either way, so a [0,1]
+    * draw's vertex program clips z >= 0 itself (add_halfz_clip_plane;
+    * docs/GL3.md "GL_EXT_clip_control") */
+   caps->clip_halfz = true;
    caps->vendor_id = screen->info->pci_vendor;
    caps->device_id = screen->info->pci_device;
    caps->fs_coord_origin_upper_left = true;
@@ -402,6 +419,17 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       caps->dmabuf = DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT;
 }
 
+/* A planar format's planes are read back as they were stored, one channel a
+ * plane.  A packed 10:10:10:2 is one plane a channel too, but its planes would
+ * have to come back packed, which no piece gives it yet (docs/GL3.md: "10:10:10:2
+ * retired, the packed word is missing"), so an array or a volume of one keeps
+ * the answer a 2D texture gets (st degrades it, as it did before) */
+static bool
+tex_planes_sampled(enum pipe_format format)
+{
+   return format != PIPE_FORMAT_R10G10B10A2_UNORM;
+}
+
 static bool
 sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
                         enum pipe_texture_target target, unsigned sample_count,
@@ -419,13 +447,15 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
       return false;
    /* 4x: 2x2 samples a pixel, resolved by the PBE as each tile is stored
     * (STATE.md "Multisampling (4x)"), when the kernel makes 4x targets.  A
-    * colour or depth/stencil renderbuffer only: its samples don't outlive
-    * the render, so nothing samples or displays them */
+    * colour or depth/stencil target (a renderbuffer, no sampler), or the
+    * surface of EXT_multisampled_render_to_texture over a 1-sample texture:
+    * that texture is sampled, but what it holds is the resolved pixel */
    if (sample_count > 1) {
       if (sample_count != 4 ||
           sgx_screen(pscreen)->info->rt_max_samples < 4 ||
           target != PIPE_TEXTURE_2D ||
-          (usage & ~(PIPE_BIND_RENDER_TARGET | PIPE_BIND_DEPTH_STENCIL)))
+          (usage & ~(PIPE_BIND_RENDER_TARGET | PIPE_BIND_DEPTH_STENCIL |
+                     PIPE_BIND_SAMPLER_VIEW)))
          return false;
    }
 
@@ -436,7 +466,9 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
           format != PIPE_FORMAT_B8G8R8X8_UNORM)
          return false;
    }
-   if (usage & PIPE_BIND_RENDER_TARGET) {
+   /* 16- and 10-bit integers: a word a channel, as R32 and the RG32 /
+    * RGBA32 planes (sgx_tex_int_conv); checked below */
+   if ((usage & PIPE_BIND_RENDER_TARGET) && !sgx_tex_int_conv(format)) {
       /* the PBE's formats (sgx_resource_target).  Not 565: st would then
        * pick it for GL_RGB565 textures, and T1 0x05 hands the compiler's
        * unpack R and B swapped; RGBA8 stands in */
@@ -461,13 +493,32 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
           !(sgx_glsl130() &&
             (format == PIPE_FORMAT_R8G8B8A8_SRGB ||
              format == PIPE_FORMAT_B8G8R8A8_SRGB ||
+             /* (st's GL_SRGB8: sampled already, so renderable too) */
+             format == PIPE_FORMAT_R8G8B8X8_SRGB ||
+             format == PIPE_FORMAT_B8G8R8X8_SRGB ||
              /* F32 planes, as RGBA32 (EXT_packed_float wants it rendered;
               * sampled back converted, sgx_tex_f32_conv) */
              format == PIPE_FORMAT_R11G11B10_FLOAT ||
              format == PIPE_FORMAT_R32G32B32A32_UINT ||
              format == PIPE_FORMAT_R32G32B32A32_SINT ||
              format == PIPE_FORMAT_R32G32_UINT ||
-             format == PIPE_FORMAT_R32G32_SINT)))
+             format == PIPE_FORMAT_R32G32_SINT ||
+             /* float: R32F a word, the rest F32 planes, a pass a
+              * plane (EXT_color_buffer_float) */
+             format == PIPE_FORMAT_R32_FLOAT ||
+             format == PIPE_FORMAT_R16_FLOAT ||
+             format == PIPE_FORMAT_R32G32_FLOAT ||
+             format == PIPE_FORMAT_R16G16_FLOAT ||
+             format == PIPE_FORMAT_R32G32B32A32_FLOAT ||
+             format == PIPE_FORMAT_R16G16B16A16_FLOAT)))
+         return false;
+      /* a float word or plane target is blended by the program
+       * (blend_plane), but not a 32-bit float one: EXT_float_blend stays
+       * off */
+      if ((usage & PIPE_BIND_BLENDABLE) && sgx_tex_raw32(format) &&
+          (!util_format_is_float(format) ||
+           util_format_get_component_bits(format, UTIL_FORMAT_COLORSPACE_RGB,
+                                          0) == 32))
          return false;
       /* integer render targets aren't multisampled */
       if (sample_count > 1 &&
@@ -480,6 +531,11 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
       if (format != PIPE_FORMAT_Z16_UNORM &&
           format != PIPE_FORMAT_Z24X8_UNORM &&
           format != PIPE_FORMAT_Z24_UNORM_S8_UINT &&
+          /* GL_STENCIL_INDEX8's renderbuffer: never a zsbuf of its own (no
+           * separate stencil surface), st copies it into the combined
+           * Z24S8 when one is bound (caps.depth_stencil_combine) */
+          !(pscreen->caps.depth_stencil_combine &&
+            format == PIPE_FORMAT_S8_UINT && sample_count <= 1) &&
           /* ARB_depth_buffer_float: the ISP and the ZLS keep every depth as
            * float32 already, and the sampler reads it as F32 (sgx_tex_depth);
            * the CPU copy keeps its own format */
@@ -506,11 +562,25 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
    if ((usage & PIPE_BIND_SAMPLER_VIEW) && !sgx_tex_format(format) &&
        !(usage & PIPE_BIND_RENDER_TARGET))
       return false;
+   /* A8, L8 and LA88 on a host-tiled core: no T1 code of its returns GL's
+    * channels for them (sgx530-host-tiling.md), so st keeps them as RGBA8,
+    * the texels expanded on upload */
+   if ((usage & PIPE_BIND_SAMPLER_VIEW) && sgx_screen(pscreen)->core->host_tiled &&
+       (format == PIPE_FORMAT_A8_UNORM || format == PIPE_FORMAT_L8_UNORM ||
+        format == PIPE_FORMAT_L8_SRGB || format == PIPE_FORMAT_L8A8_UNORM ||
+        format == PIPE_FORMAT_L8A8_SRGB))
+      return false;
    /* float and snorm textures (F32 planes, sgx_tex_float_planes; offset
     * binary bytes, sgx_tex_snorm): with the native integers (sgx_glsl130) */
    if ((usage & PIPE_BIND_SAMPLER_VIEW) &&
        (sgx_tex_float_planes(format) || sgx_tex_snorm(format)) &&
        format != PIPE_FORMAT_R32_FLOAT && !sgx_glsl130())
+      return false;
+   /* 16- and 10-bit integers widened to words: with the native integers,
+    * one sample */
+   if (sgx_tex_int_conv(format) &&
+       (usage & (PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET)) &&
+       (!sgx_glsl130() || sample_count > 1))
       return false;
    /* RG32 and RGBA32: a read a plane (the compiler's tex_r32x2 / x4), with
     * the native integers */
@@ -532,13 +602,20 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
     * attached to a framebuffer as a 2D texture anyway (rendering into a
     * volume's layer isn't done: TEX.md section 14) */
    case PIPE_TEXTURE_3D:
+      /* (the 32-bit word formats as well: one plane a channel, each plane a
+       * whole volume at sgx_tex_plane_stride, T1 layout 1 and format F32;
+       * a depth format's rows are a 2D layout, no volume of one) */
       return !sgx_tex3d() ||
-             (!(usage & PIPE_BIND_DEPTH_STENCIL) && !sgx_tex_word32(format) &&
-              !sgx_tex_raw32(format));
+             (!(usage & PIPE_BIND_DEPTH_STENCIL) && !sgx_tex_depth(format) &&
+              tex_planes_sampled(format));
    /* a 2D texture a layer at a layer stride, the program choosing the
     * layer's address (sgx_program.c lower_tex_array): with the native
-    * integers it needs; not the planar formats (a plane is a whole chain) */
+    * integers it needs.  A planar (32-bit word) one too: its planes are a
+    * layer stack each, layer-major (sgx_texture.c face_stride_levels), so
+    * the program moves T2 on by plane * layers * the layer stride.  A 1D
+    * array stays non-planar (lower_1d makes it 2D before that) */
    case PIPE_TEXTURE_2D_ARRAY:
+      return sgx_glsl130() && tex_planes_sampled(format);
    case PIPE_TEXTURE_1D_ARRAY: /* a 2D one a texel high (lower_1d) */
       return sgx_glsl130() && sgx_tex_raw32(format) < 2;
    default:

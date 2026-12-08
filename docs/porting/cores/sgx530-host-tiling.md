@@ -78,6 +78,74 @@ when the device is an SGX530:
 | `sgxws_clear` | a full-screen object | the background object's colour and depth (already a single 3D register set), or a full-screen object |
 | `sgxws_flush` | TA kick, then 3D | terminate every stream, set the last header's b31/b28, submit one 3D-only job |
 
+**A frame without a color clear** (draws after a flush or a readback, or only a depth or
+stencil clear) starts from the target's pixels. Its clear object samples the target as a
+linear texture, and each tile reads its own pixels before the PBE stores them. A clear after
+draws is two triangles over the target, in draw order. It can't end the frame and go first in
+the next one, because these frames don't store their depth and stencil (C,
+[log](../../log/entries/2026-12-07-1200-sgx530-frames-without-a-clear.md)).
+
+**A compiled program's texture samples** (non-dependent ones, 2D) are the PDS's: a DOUTI
+with the sample's coordinate set in b0-3 and b11 on the last sample, then a DOUTT of the
+texture's three words, the SGX535 form (C,
+[log](../../log/entries/2026-12-07-1400-sgx530-texture-samples.md)).
+A cube map's sample, and any other dependent one, is an `smp` in the program, its texture's
+three words in SA after the constants (T1 type 2 for a cube). The PDS hands a sample only two
+coordinates. The `smp`s have skipinv clear: with it set, a sample that works out its level
+resets the GPU. Twiddled tiles are in Morton order on this core, not row by row (C,
+[log](../../log/entries/2026-12-07-1600-sgx530-cube-maps.md)).
+
+**A compiled program's registers** come from its object's pixel size (PDS control word
+b0-6): its primary attributes and temporaries together, in fours. The pixel size times
+`PDSTASK` (b25-29) stays at or under 256, so a program over 16 registers gets a smaller
+`PDSTASK`: 12 at 20, 8 at 32, 5 at 48. Above that, the GPU resets. Programs over 48 registers
+are refused, since frames at 64 reset now and then whatever the `PDSTASK`. The secondary
+attribute count (b18-21, in 32s) is the words up to the last one, divided by 32, plus 1: a
+count of 1 doesn't reach sa31 (C,
+[log](../../log/entries/2026-12-07-2000-sgx530-pixel-registers.md)).
+
+**Flat colors** each get a program of their own, `limm o0, #color`: 64 a frame, the clear's
+among them. A flat color past those runs the iterated color's program, with its color at
+all three vertices. That's exact, and frames have no limit on colors (C,
+[log](../../log/entries/2026-12-07-2200-sgx530-flat-colors.md)).
+
+**Mipmaps** are sampled from a twiddled chain, each level right after the one before
+(TEX.md "Mipmaps"), the same layout as on the SGX545. T0 b18 clear turns them on and b9 blends
+the levels. T0 b21-26 is the LOD bias, in eighths of a level, with 32 meaning no bias: 24 is one
+level finer, and 48 two levels coarser. The SGX545 has no bias at 0x3f, and 0 on this core
+reads level 0 up to LOD 4. That also picks the min or mag filter from the biased LOD, so before
+this, a texture whose min and mag filters differed filtered wrongly too. A mipmapped 2D texture
+stays twiddled even when something may render into it, so it isn't a render target on this
+core. glGenerateMipmap fills its levels on the CPU. Cube maps keep their levels in each face's
+chain, the faces `sgx_tex_offset` apart, and read right (C,
+[log](../../log/entries/2026-12-07-2330-sgx530-mipmaps.md)).
+A cube with levels that's sampled without mipmaps reads its level-0 copy
+(`sgx_resource_cube0`), as on the SGX545. A sampler without mipmaps steps from face to face as
+if each were level 0 alone, so with the chain in place it read the next face's levels (C,
+[log](../../log/entries/2026-12-08-0000-sgx530-cube-levels.md)).
+
+**A8, L8 and LA88** are kept as RGBA8888 on this core: the driver reports them unsampleable
+on a host-tiled core, so st picks RGBA8 and expands the texels on upload, (0, 0, 0, A),
+(L, L, L, 1) and (L, L, L, A). None of this core's T1 codes returns GL's channels for them.
+With T0 b30 set, code 19 (20-22 the same) reads an 8-bit texel as (x, x, x, x), and code 7
+reads a 16-bit one as (lo, hi, lo, hi). Each would need a swizzle in the program, and this
+core's programs don't take the view's swizzle yet. The SGX545's codes 0x19-0x1b read as
+other formats (C, [log](../../log/entries/2026-12-07-2345-sgx530-luminance-alpha.md)).
+
+**Perspective comes from the vertices' depth:** the TSP divides the attributes it iterates
+by the ISP vertex's z as 1/w, as in older PowerVR cores. The divide doesn't see the scale of
+the three z values. The first TSP word of each vertex (1.0 in the stock objects) changes
+nothing. With z the depth, a draw whose w varies, or whose depth slopes at w = 1, iterates its
+attributes wrongly. No bit tried in the object's words, the stream entry, the ISP words, the
+PDS control word or the DOUTIs makes the TSP divide by anything else. So when the depth test
+always passes and nothing is written, the vertices' z is 1/w, scaled per triangle into
+(0, 1], and attributes are exact. With depth in use, z stays the depth (C,
+[log](../../log/entries/2026-12-08-0100-sgx530-perspective.md)).
+
+**The scissor is applied on the CPU:** each triangle is clipped to it in window space before
+it's binned. The SGX545's way, pass type 3 objects that write the ISP's visible bits (STATE.md
+"Scissor and partial viewports"), isn't tried on this core yet.
+
 The pixel side doesn't change. The driver already makes, per draw:
 - the fragment program and its PDS programs;
 - the ISP words A and B (depth, stencil, cull, blend);
