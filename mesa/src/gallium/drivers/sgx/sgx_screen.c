@@ -535,6 +535,14 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
    if ((usage & PIPE_BIND_SAMPLER_VIEW) && !sgx_tex_format(format) &&
        !(usage & PIPE_BIND_RENDER_TARGET))
       return false;
+   /* A8, L8 and LA88 on a host-tiled core: no T1 code of its returns GL's
+    * channels for them (sgx530-host-tiling.md), so st keeps them as RGBA8,
+    * the texels expanded on upload */
+   if ((usage & PIPE_BIND_SAMPLER_VIEW) && sgx_screen(pscreen)->core->host_tiled &&
+       (format == PIPE_FORMAT_A8_UNORM || format == PIPE_FORMAT_L8_UNORM ||
+        format == PIPE_FORMAT_L8_SRGB || format == PIPE_FORMAT_L8A8_UNORM ||
+        format == PIPE_FORMAT_L8A8_SRGB))
+      return false;
    /* float and snorm textures (F32 planes, sgx_tex_float_planes; offset
     * binary bytes, sgx_tex_snorm): with the GL 3.0 work, until they pass on
     * a board */
