@@ -561,13 +561,6 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
    if ((usage & PIPE_BIND_SAMPLER_VIEW) && !sgx_tex_format(format) &&
        !(usage & PIPE_BIND_RENDER_TARGET))
       return false;
-   /* RGB10_A2 as F32 planes is sampled but not rendered, and st picks it for
-    * GL_RGB10 and GL_RGB10_A2 textures without asking for a render target,
-    * which framebuffers then refuse: RGBA8 instead, until a planar render
-    * target clamps and blends it */
-   if ((usage & PIPE_BIND_SAMPLER_VIEW) &&
-       format == PIPE_FORMAT_R10G10B10A2_UNORM)
-      return false;
    /* A8, L8 and LA88 on a host-tiled core: no T1 code of its returns GL's
     * channels for them (sgx530-host-tiling.md), so st keeps them as RGBA8,
     * the texels expanded on upload */
