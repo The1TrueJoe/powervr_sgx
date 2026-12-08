@@ -2462,13 +2462,24 @@ alu_src_is_k(nir_alu_instr *alu, unsigned i, int64_t k)
 
 /* x == ±inf and x != ±inf (GLSL's isinf is abs(x) == inf): an integer
  * compare of the bits.  The float compare is a test of a - b, and
- * inf - inf is NaN, so it never finds an infinity equal */
+ * inf - inf is NaN, so it never finds an infinity equal.  For the same
+ * reason x != x (isnan) is true of an infinity: a NaN's magnitude bits are
+ * above inf's */
 static bool
 inf_cmp_instr(nir_builder *b, nir_alu_instr *alu, void *data)
 {
    if ((alu->op != nir_op_feq && alu->op != nir_op_fneu) ||
        nir_src_bit_size(alu->src[0].src) != 32)
       return false;
+   if (nir_alu_srcs_equal(alu, alu, 0, 1)) {
+      b->cursor = nir_before_instr(&alu->instr);
+      nir_def *mag = nir_iand_imm(b, nir_ssa_for_alu_src(b, alu, 0),
+                                  0x7fffffff);
+      nir_def *inf = nir_imm_int(b, 0x7f800000);
+      nir_def_replace(&alu->def, alu->op == nir_op_fneu ? nir_ult(b, inf, mag)
+                                                        : nir_uge(b, inf, mag));
+      return true;
+   }
    for (unsigned i = 0; i < 2; i++) {
       if (!nir_src_is_const(alu->src[i].src))
          continue;
