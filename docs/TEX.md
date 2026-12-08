@@ -1011,8 +1011,12 @@ whole chain, as the TPU takes the level count from the size); an upload
 converts the slice as a linear one would be (`encode_rect`), then puts each
 texel at its index (`encode_volume_slice`). The texture words: T1 layout 1,
 T3 depth - 1, T0 wrap R; an F16 return's T3 keeps the depth. The 8-, 16- and
-32-bit formats with a sampler code (RGBA8 and RGB565 tested), not the 32-bit
-word formats (depth, R32, the planar ones).
+32-bit formats with a sampler code (RGBA8 and RGB565 tested) and the 32-bit
+word formats (R32 and the planar ones, an F32 plane a channel): those are one
+volume a plane at `sgx_tex_plane_stride` (4 KiB-aligned), the slice encoded
+into each plane's copy, layout 1 with format F32 (0x12); a read of channel c
+is a sample of plane c, which the compiler makes one dependent read a plane
+(`tex_r32x4`). A depth format's rows are a 2D layout: no volume of one.
 
 **Tests** on a CE5300 board (2026-11-20; `mesa/tests/sgx_tex3d.c`, every
 texel read back through `texture3D`): 15 sizes from 4x4x4 to 256x256x256

@@ -422,6 +422,17 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       caps->dmabuf = DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT;
 }
 
+/* A planar format's planes are read back as they were stored, one channel a
+ * plane.  A packed 10:10:10:2 is one plane a channel too, but its planes would
+ * have to come back packed, which no piece gives it yet (docs/GL3.md: "10:10:10:2
+ * retired, the packed word is missing"), so an array or a volume of one keeps
+ * the answer a 2D texture gets (st degrades it, as it did before) */
+static bool
+tex_planes_sampled(enum pipe_format format)
+{
+   return format != PIPE_FORMAT_R10G10B10A2_UNORM;
+}
+
 static bool
 sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
                         enum pipe_texture_target target, unsigned sample_count,
@@ -563,13 +574,20 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
     * attached to a framebuffer as a 2D texture anyway (rendering into a
     * volume's layer isn't done: TEX.md section 14) */
    case PIPE_TEXTURE_3D:
+      /* (the 32-bit word formats as well: one plane a channel, each plane a
+       * whole volume at sgx_tex_plane_stride, T1 layout 1 and format F32;
+       * a depth format's rows are a 2D layout, no volume of one) */
       return !(sgx_drv_debug & SGX_DEBUG_TEX3D) ||
-             (!(usage & PIPE_BIND_DEPTH_STENCIL) && !sgx_tex_word32(format) &&
-              !sgx_tex_raw32(format));
+             (!(usage & PIPE_BIND_DEPTH_STENCIL) && !sgx_tex_depth(format) &&
+              tex_planes_sampled(format));
    /* a 2D texture a layer at a layer stride, the program choosing the
     * layer's address (sgx_program.c lower_tex_array): with the native
-    * integers it needs; not the planar formats (a plane is a whole chain) */
+    * integers it needs.  A planar (32-bit word) one too: its planes are a
+    * layer stack each, layer-major (sgx_texture.c face_stride_levels), so
+    * the program moves T2 on by plane * layers * the layer stride.  A 1D
+    * array stays non-planar (lower_1d makes it 2D before that) */
    case PIPE_TEXTURE_2D_ARRAY:
+      return !!(sgx_drv_debug & SGX_DEBUG_GLSL130) && tex_planes_sampled(format);
    case PIPE_TEXTURE_1D_ARRAY: /* a 2D one a texel high (lower_1d) */
       return (sgx_drv_debug & SGX_DEBUG_GLSL130) && sgx_tex_raw32(format) < 2;
    default:
