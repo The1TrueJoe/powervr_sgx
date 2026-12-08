@@ -11,6 +11,8 @@
  *                [-l lightmap updates] [-s sprites] [-1 (one texture unit)]
  *                [-t (GL_TRIANGLE_FAN, not GL_POLYGON)] [-a (glDrawArrays from
  *                client arrays, one call a face)] [-w width -h height]
+ *                [-c wrap (the lightmaps': 1 GL_CLAMP, 2 CLAMP_TO_BORDER,
+ *                3 CLAMP_TO_EDGE; REPEAT without it)]
  *
  * Surfaceless EGL, desktop GL (compatibility) on a pbuffer.
  * zig cc -target x86_64-linux-gnu.2.36 -O2 -I<mesa include> -o sgx_gl1bench sgx_gl1bench.c -ldl
@@ -94,9 +96,12 @@ static unsigned rnd(void)
 int main(int argc, char **argv)
 {
    int faces = 1500, verts = 5, frames = 100, per_bind = 6, lm_updates = 8, sprites = 100;
-   int one_unit = 0, fans = 0, arrays = 0, w = 640, h = 480, c;
+   int one_unit = 0, fans = 0, arrays = 0, w = 640, h = 480, c, lm_wrap = 0;
+   static const GLenum wraps[4] = {GL_REPEAT, 0x2900 /* GL_CLAMP */,
+                                   0x812D /* CLAMP_TO_BORDER */,
+                                   0x812F /* CLAMP_TO_EDGE */};
 
-   while ((c = getopt(argc, argv, "f:v:n:b:l:s:1taw:h:")) != -1) {
+   while ((c = getopt(argc, argv, "f:v:n:b:l:s:1taw:h:c:")) != -1) {
       switch (c) {
       case 'f': faces = atoi(optarg); break;
       case 'v': verts = atoi(optarg); break;
@@ -109,6 +114,7 @@ int main(int argc, char **argv)
       case 'a': arrays = 1; break;
       case 'w': w = atoi(optarg); break;
       case 'h': h = atoi(optarg); break;
+      case 'c': lm_wrap = atoi(optarg) & 3; break;
       default: return 2;
       }
    }
@@ -147,9 +153,10 @@ int main(int argc, char **argv)
    if (!ctx || !p_eglMakeCurrent(d, s, s, ctx))
       return printf("no context\n"), 1;
    printf("%s / %s\n", p_glGetString(GL_RENDERER), p_glGetString(GL_VERSION));
-   printf("faces %d x %d verts, bind every %d, %d lightmap updates, %d sprites, %s, %s%s\n",
+   printf("faces %d x %d verts, bind every %d, %d lightmap updates, %d sprites, %s, %s%s, "
+          "lightmap wrap %d\n",
           faces, verts, per_bind, lm_updates, sprites, one_unit ? "1 unit" : "2 units",
-          fans ? "fans" : "polygons", arrays ? ", glDrawArrays" : "");
+          fans ? "fans" : "polygons", arrays ? ", glDrawArrays" : "", lm_wrap);
 
    /* 32 base textures 64x64 and 16 lightmap blocks 128x128, as GoldSrc */
    enum { NBASE = 32, NLM = 16 };
@@ -172,6 +179,8 @@ int main(int argc, char **argv)
       p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 128, 128, 0, GL_RGBA, GL_UNSIGNED_BYTE, pix);
       p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
       p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wraps[lm_wrap]);
+      p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wraps[lm_wrap]);
    }
 
    /* the faces: small polygons scattered in front of the camera */
