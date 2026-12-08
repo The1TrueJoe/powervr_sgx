@@ -995,14 +995,19 @@ static const gl_varying_slot legacy_slots[] = {
    VARYING_SLOT_TEX1, VARYING_SLOT_TEX2, VARYING_SLOT_TEX3,
    VARYING_SLOT_TEX4, VARYING_SLOT_TEX5, VARYING_SLOT_TEX6,
    VARYING_SLOT_TEX7,
+   /* GLSL 1.30's gl_ClipDistance as the fragment shader reads it (planes 0-3,
+    * 4-7): the vertex program's distances go to the TA (emit_clip_distance),
+    * not to a set, so it writes them again here (copy_clip_distances) */
+   VARYING_SLOT_CLIP_DIST0, VARYING_SLOT_CLIP_DIST1,
 };
+#define SGX_LEGACY_CLIP 13 /* legacy_slots' CLIP_DIST0 */
 
 /* where remap_legacy_varyings put a vertex output's built-in slot loc (loc
  * itself when it isn't one, or wasn't moved) */
 static unsigned
 legacy_location(const nir_shader *nir, unsigned loc)
 {
-   for (unsigned i = 0; i < ARRAY_SIZE(legacy_slots); i++) {
+   for (unsigned i = 0; i < SGX_LEGACY_CLIP; i++) {
       char name[32];
 
       if (loc != legacy_slots[i])
@@ -1016,8 +1021,151 @@ legacy_location(const nir_shader *nir, unsigned loc)
    return loc;
 }
 
+/* A clip distance deref: its variable, the vec4 it names (the variable's
+ * plane set, CLIP_DIST0 or 1, plus an array index: idx NULL when constant)
+ * and the component deref under it, if any. False: not a clip distance */
+static bool
+clip_deref(nir_deref_instr *d, nir_variable_mode mode, nir_variable **var,
+           unsigned *vec, nir_def **idx, nir_deref_instr **comp)
+{
+   *comp = NULL;
+   *idx = NULL;
+   *vec = 0;
+   if (d->deref_type == nir_deref_type_array &&
+       glsl_type_is_vector_or_scalar(nir_deref_instr_parent(d)->type)) {
+      *comp = d;
+      d = nir_deref_instr_parent(d);
+   }
+   if (d->deref_type == nir_deref_type_array) {
+      if (nir_src_is_const(d->arr.index))
+         *vec = nir_src_as_uint(d->arr.index);
+      else
+         *idx = d->arr.index.ssa;
+      d = nir_deref_instr_parent(d);
+   }
+   if (d->deref_type != nir_deref_type_var || !(d->var->data.mode & mode) ||
+       (d->var->data.location != VARYING_SLOT_CLIP_DIST0 &&
+        d->var->data.location != VARYING_SLOT_CLIP_DIST1))
+      return false;
+   *var = d->var;
+   *vec += d->var->data.location - VARYING_SLOT_CLIP_DIST0;
+   return *vec < 2;
+}
+
+/* The fragment shader's gl_ClipDistance (vec4 or vec4[2] by then,
+ * nir_lower_clip_cull_distance_to_vec4s) as a vec4 input per plane set at
+ * CLIP_DIST0 and 1, for remap_legacy_varyings to place */
 static void
-remap_legacy_varyings(nir_shader *nir)
+split_clip_inputs(nir_shader *nir)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_variable *in[2] = {NULL, NULL};
+   bool need[2] = {false, false};
+
+   nir_foreach_shader_in_variable (var, nir) {
+      if (var->data.location != VARYING_SLOT_CLIP_DIST0 &&
+          var->data.location != VARYING_SLOT_CLIP_DIST1)
+         continue;
+      unsigned n = glsl_type_is_array(var->type) ? glsl_get_length(var->type)
+                                                 : 1;
+      for (unsigned k = var->data.location - VARYING_SLOT_CLIP_DIST0;
+           k < 2 && n; k++, n--)
+         need[k] = true;
+   }
+   if (!need[0] && !need[1])
+      return;
+   for (unsigned h = 0; h < 2; h++) {
+      if (!need[h])
+         continue;
+      in[h] = nir_variable_create(nir, nir_var_shader_in, glsl_vec4_type(),
+                                  h ? "sgx_clipdist1" : "sgx_clipdist0");
+      in[h]->data.location = VARYING_SLOT_CLIP_DIST0 + h;
+      in[h]->data.interpolation = INTERP_MODE_SMOOTH;
+   }
+   nir_builder b = nir_builder_create(impl);
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr_safe (instr, block) {
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         nir_intrinsic_instr *ld = nir_instr_as_intrinsic(instr);
+         nir_variable *var;
+         nir_deref_instr *comp;
+         nir_def *idx;
+         unsigned vec;
+
+         if (ld->intrinsic != nir_intrinsic_load_deref ||
+             !clip_deref(nir_src_as_deref(ld->src[0]), nir_var_shader_in,
+                         &var, &vec, &idx, &comp) ||
+             var == in[0] || var == in[1])
+            continue;
+         b.cursor = nir_before_instr(instr);
+         /* (an index past the array reads planes 0-3, undefined in GLSL) */
+         nir_def *v = nir_load_var(&b, in[vec] ? in[vec] : in[!vec]);
+         if (idx && vec == 0 && in[1])
+            v = nir_bcsel(&b, nir_ieq_imm(&b, idx, 0), v,
+                          nir_load_var(&b, in[1]));
+         if (comp)
+            v = nir_vector_extract(&b, v, comp->arr.index.ssa);
+         nir_def_replace(&ld->def, v);
+      }
+   }
+   nir_foreach_shader_in_variable (var, nir) {
+      if (var != in[0] && var != in[1] &&
+          (var->data.location == VARYING_SLOT_CLIP_DIST0 ||
+           var->data.location == VARYING_SLOT_CLIP_DIST1))
+         var->data.mode = nir_var_shader_temp;
+   }
+   nir_fixup_deref_modes(nir);
+   nir_progress(true, impl, nir_metadata_none);
+   NIR_PASS(_, nir, nir_opt_dce);
+   NIR_PASS(_, nir, nir_remove_dead_variables, nir_var_shader_temp, NULL);
+}
+
+/* Each store of a clip distance stored again in out[set], the vertex shader's
+ * copies of them for a fragment shader that reads gl_ClipDistance */
+static void
+copy_clip_distances(nir_shader *nir, nir_variable *out[2])
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_builder b = nir_builder_create(impl);
+
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr_safe (instr, block) {
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         nir_intrinsic_instr *st = nir_instr_as_intrinsic(instr);
+         nir_variable *var;
+         nir_deref_instr *comp;
+         nir_def *idx;
+         unsigned vec;
+
+         if (st->intrinsic != nir_intrinsic_store_deref ||
+             !clip_deref(nir_src_as_deref(st->src[0]), nir_var_shader_out,
+                         &var, &vec, &idx, &comp) ||
+             var == out[0] || var == out[1])
+            continue;
+         b.cursor = nir_after_instr(instr);
+         for (unsigned h = 0; h < 2; h++) {
+            if (!out[h] || (!idx && h != vec))
+               continue;
+            if (idx)
+               nir_push_if(&b, nir_ieq_imm(&b, idx, h - vec));
+            nir_deref_instr *d = nir_build_deref_var(&b, out[h]);
+            if (comp)
+               d = nir_build_deref_array(&b, d, comp->arr.index.ssa);
+            nir_store_deref(&b, d, st->src[1].ssa,
+                            nir_intrinsic_write_mask(st));
+            if (idx)
+               nir_pop_if(&b, NULL);
+         }
+      }
+   }
+   nir_progress(true, impl, nir_metadata_none);
+}
+
+/* fs_vary: the fragment shader's sets, for a vertex shader compiled to them */
+static void
+remap_legacy_varyings(nir_shader *nir, const struct sgx_varyings *fs_vary)
 {
    const gl_varying_slot *map = legacy_slots;
    nir_variable_mode mode = nir->info.stage == MESA_SHADER_VERTEX
@@ -1026,7 +1174,10 @@ remap_legacy_varyings(nir_shader *nir)
    int slot[ARRAY_SIZE(legacy_slots)];
    uint32_t used = 0; /* VAR slots of the program's own varyings */
    bool changed = false;
+   bool vertex = nir->info.stage == MESA_SHADER_VERTEX;
 
+   if (!vertex)
+      split_clip_inputs(nir);
    nir_foreach_variable_with_modes (var, nir, mode) {
       if (var->data.location >= VARYING_SLOT_VAR0 &&
           var->data.location < VARYING_SLOT_VAR0 + 32) {
@@ -1045,7 +1196,9 @@ remap_legacy_varyings(nir_shader *nir)
       for (unsigned i = 0; i < ARRAY_SIZE(legacy_slots); i++) {
          char name[32];
 
-         if (var->data.location != (int)map[i])
+         /* (a vertex shader's clip distances stay for the TA) */
+         if (var->data.location != (int)map[i] ||
+             (vertex && i >= SGX_LEGACY_CLIP))
             continue;
          if (slot[i] < 0) {
             fprintf(stderr, "sgx: no VAR slot left for a built-in varying\n");
@@ -1057,6 +1210,25 @@ remap_legacy_varyings(nir_shader *nir)
          changed = true;
          break;
       }
+   }
+   /* the copies, where the fragment shader reads them */
+   nir_variable *clip[2] = {NULL, NULL};
+   for (unsigned h = 0; vertex && fs_vary && h < 2; h++) {
+      char name[32];
+
+      snprintf(name, sizeof(name), SGX_LEGACY_NAME "%u", SGX_LEGACY_CLIP + h);
+      for (unsigned i = 0; i < fs_vary->n; i++) {
+         if (strcmp(fs_vary->v[i].name, name) || slot[SGX_LEGACY_CLIP + h] < 0)
+            continue;
+         clip[h] = nir_variable_create(nir, nir_var_shader_out,
+                                       glsl_vec4_type(), name);
+         clip[h]->data.location = VARYING_SLOT_VAR0 + slot[SGX_LEGACY_CLIP + h];
+         break;
+      }
+   }
+   if (clip[0] || clip[1]) {
+      copy_clip_distances(nir, clip);
+      changed = true;
    }
    if (changed)
       nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
@@ -4007,7 +4179,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    NIR_PASS(_, nir, nir_opt_dce);
    if (vertex)
       so->flat_inputs = flat_only_inputs(nir, fs_vary);
-   remap_legacy_varyings(nir);
+   remap_legacy_varyings(nir, fs_vary);
    /* (names the variables the way the list does) */
    assign_varyings(nir, &vary, false);
    bool sprite = fs_vary && fs_vary->point_size;
