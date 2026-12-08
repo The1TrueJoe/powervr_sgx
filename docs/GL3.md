@@ -626,8 +626,11 @@ Runs 4 and 5 (the second CE5300 board, 2026-11-12; `docs/log/entries/2026-11-12-
     RGB32 (stored RGBA32) and RGBA32, signed and unsigned; none pass →
     fail. A single level of each already passed `texture.format.sized.2d`.
     Still failing there: 16-bit integer formats (no driver format: st has
-    no fallback for R16UI), NPOT mipmaps; cubes of the 32-bit ones since
-    #187, below;
+    no fallback for R16UI; since 2026-12-07 R16, RG16 and RGBA16 UI/I and
+    RGB10_A2UI are a 32-bit word a channel, as R32 and the RG32 / RGBA32
+    planes, widened on upload and narrowed on readback
+    (`sgx_tex_int_conv`), sampled and rendered, one sample), NPOT mipmaps;
+    cubes of the 32-bit ones since #187, below;
   - **cube maps** (2026-12-04, #187): R32, RG32 and RGBA32 cubes, integer
     and float, the half floats among them, are six faces of word chains a
     plane, sampled through 0x0c with the face and level the sampler's

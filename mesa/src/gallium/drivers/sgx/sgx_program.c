@@ -2271,6 +2271,16 @@ lower_shadow(nir_shader *nir, const uint8_t *compare, const uint16_t *swz)
 /* fs_vary: a vertex shader compiled to a fragment shader's sets; srgb: the
  * samplers whose texels a fragment shader decodes from sRGB, srgb_filter
  * those of them it filters itself (lower_srgb_filter) */
+/* An 8-bit integer target's channels clamped to their range, signed or not
+ * (GL's conversion: piglit render-integer writes 1000), before pack_word
+ * takes their low bytes; the signedness is the GLSL output's */
+static nir_def *
+clamp_bytes(nir_builder *b, nir_def *v, bool sint)
+{
+   return sint ? nir_imax_imm(b, nir_imin_imm(b, v, 127), -128)
+               : nir_umin_imm(b, v, 255);
+}
+
 /* An integer colour buffer's word, which the PBE stores unchanged
  * (sgx_resource_target; the compiler's rt_packed): output 0's channels as
  * the colour word's B, G, R, A bytes for a target of 8 bits a channel, their
@@ -2348,6 +2358,16 @@ pack_int_outputs(nir_shader *nir, unsigned kind)
          if (st->intrinsic != nir_intrinsic_store_deref ||
              nir_deref_instr_get_variable(nir_src_as_deref(st->src[0])) != out)
             continue;
+         /* a float output (st's and u_blitter's clear shaders) already
+          * holds the target's words: not clamped */
+         enum glsl_base_type bt =
+            glsl_get_base_type(glsl_without_array(out->type));
+         if (kind == 1 && (bt == GLSL_TYPE_INT || bt == GLSL_TYPE_UINT)) {
+            b.cursor = nir_before_instr(instr);
+            nir_src_rewrite(&st->src[1],
+                            clamp_bytes(&b, st->src[1].ssa,
+                                        bt == GLSL_TYPE_INT));
+         }
          /* the new store goes in before the old one goes (the cursor is
           * the old one's place) */
          b.cursor = nir_before_instr(instr);
