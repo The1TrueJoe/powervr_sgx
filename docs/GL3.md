@@ -564,7 +564,7 @@ on 778 piglit tests, none on dEQP-GLES2.
   reset): ima32's src2 negate subtracts, but a constant found with its float
   sign bit flipped was used negated there, so `i += 0x7fffffffu` became
   `i += 1` and the loop ran 2^31 times. Use the two's complement (#250)
-- [ ] H `fs-discard-exit-2` (parked): not discard. Its loop count differs
+- [ ] H `fs-discard-exit-2` (#279): not discard. Its loop count differs
   from pixel to pixel, and the hardware decides a branch once per 2x2 quad,
   from one pixel of it (ISA.md, "A divergent branch";
   `mesa/tests/sgx_divloop.c`). Every pixel of a quad runs the loop as many
@@ -577,7 +577,9 @@ on 778 piglit tests, none on dEQP-GLES2.
   looping while any of its pixels runs, and nothing known gives one pixel
   the other three's state: the derivatives never read the fourth pixel, and
   `f1_22`, `syncs`, `syncend` and `xsyncend` on the branch don't change it
-  (they time out or behave like a plain branch)
+  (they time out or behave like a plain branch). The fix in progress runs
+  a loop with a known maximum trip count that many times for the whole
+  quad, each pixel's values held once it is done
 - [x] I `bindfragdata-link-error`, `bindfragdata-nonexistent-variable`,
   `getfragdatalocation`: 8 draw buffers (#245)
 - [ ] I `gl30basic` crashes: it asks for a displayed window, which the
