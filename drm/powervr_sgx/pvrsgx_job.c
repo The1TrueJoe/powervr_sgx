@@ -67,7 +67,9 @@ static unsigned int pvrsgx_job_timeout_ms(const struct pvrsgx_device *sdev)
  * out of pages, the microkernel renders what is binned to free them, and the
  * TA goes on (docs/UKERNEL.md "Out of memory"). Such a frame can take longer
  * than one timeout and still be working. A job whose GPU has moved since the
- * last look gets another timeout, up to PVRSGX_JOB_MAX_TIMEOUTS in all.
+ * last look gets another timeout, up to PVRSGX_JOB_MAX_TIMEOUTS in all. The
+ * state is read only at a timeout, never on the kick path, so the first look
+ * compares with zero and a render's first timeout gets a second.
  */
 #define PVRSGX_JOB_MAX_TIMEOUTS	5
 
@@ -504,8 +506,6 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 	}
 
 	job->start_ns = ktime_get_ns();
-	if (job->type == DRM_POWERVR_SGX_JOB_TYPE_RENDER && sdev->cr->dpm_progress[0])
-		pvrsgx_job_progress(sdev, job->progress);
 	/* After the send, so every no-op ahead of it counts; one just after only delays it. */
 	job->noops_before = READ_ONCE(sdev->noops_sent);
 	trace_pvrsgx_kick(job->type, job->ccb_seq, fence->seqno);

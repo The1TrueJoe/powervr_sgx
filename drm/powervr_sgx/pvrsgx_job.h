@@ -110,8 +110,8 @@ struct pvrsgx_job {
 	/** @noops_before: pvrsgx_device.noops_sent once the job was sent. */
 	u32 noops_before;
 	/**
-	 * @progress: The GPU's state at the kick, then at each timeout that
-	 * found it moving (pvrsgx_job_progressed()).
+	 * @progress: The GPU's state at the last timeout that found it moving
+	 * (pvrsgx_job_progressed()), zero before the first.
 	 */
 	u32 progress[PVRSGX_JOB_PROGRESS_WORDS];
 	/** @sent_in_part: Some of its kicks never reached the microkernel. */
