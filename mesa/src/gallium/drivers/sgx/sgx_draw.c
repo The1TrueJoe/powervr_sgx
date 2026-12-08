@@ -2758,7 +2758,9 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       ctx->tbo_failed = false;
       /* a vertex program that captures with no capture on (not begun, or
        * paused): its stores go to the scratch buffer, not to 0 or an old
-       * capture's buffer */
+       * capture's buffer.  Every vertex stores at the same place: the slot
+       * input reads 0 outside xfb_draw (fetch_vertex; zero-copy and the
+       * vertex cache don't take a slot input) */
       if (ctx->vs->xfb_slot && !ctx->num_so_targets) {
          if (!xfb_scratch(ctx))
             SKIP("no room for a vertex program's stores");
