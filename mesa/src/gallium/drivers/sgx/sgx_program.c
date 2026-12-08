@@ -2376,8 +2376,9 @@ load_tile(nir_builder *b, const nir_variable *out)
 
 /* A float word or plane target (R32F, a 16F / 32F plane: kind 2, 3 + c)
  * blended: its channel with the tile's F32 word, unclamped (the epilogue
- * blends bytes).  Another plane's channel isn't here: the tile's alpha
- * reads 1 but in the alpha plane. */
+ * blends bytes).  Another plane's channel isn't in the tile: the
+ * destination alpha is read from the alpha plane when a factor needs it
+ * (rt_dst_alpha), and R, G and B read 1. */
 static nir_def *
 blend_plane(nir_builder *b, const nir_variable *out, nir_def *v,
             unsigned kind, const struct sgx_pipe_shader *so)
@@ -2394,6 +2395,29 @@ blend_plane(nir_builder *b, const nir_variable *out, nir_def *v,
       dc[i] = nir_imm_float(b, 1.0f);
    }
    dc[c] = load_tile(b, out);
+   /* the alpha plane at this pixel: its pass is the draw's last, so it
+    * holds the previous draw's alpha, stored when this pass began */
+   if (so->rt_dst_alpha && c != so->rt_dst_alpha - 1u) {
+      nir_def *rs = nir_load_uniform(b, 2, 32, nir_imm_int(b, 0),
+                                     .base = SGX_K_RT_SIZE, .range = 2,
+                                     .dest_type = nir_type_float32);
+      nir_def *uv =
+         nir_fmul(b, nir_fadd_imm(b, nir_ffloor(b, array_frag_xy(b)), 0.5f), rs);
+      nir_tex_instr *t = nir_tex_instr_create(b->shader, 2);
+
+      t->op = nir_texop_txl;
+      t->sampler_dim = GLSL_SAMPLER_DIM_2D;
+      t->dest_type = nir_type_float32;
+      t->coord_components = 2;
+      t->texture_index = t->sampler_index = SGX_RT_ALPHA_UNIT;
+      t->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, uv);
+      t->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_float(b, 0.0f));
+      t->backend_flags = SGX_TEX_FETCH | SGX_TEX_PLANAR |
+                         (so->rt_dst_alpha - 1u) << SGX_TEX_PLANE_SHIFT;
+      nir_def_init(&t->instr, &t->def, 4, 32);
+      nir_builder_instr_insert(b, &t->instr);
+      dc[3] = nir_channel(b, &t->def, 0);
+   }
    nir_def *s = nir_vec(b, sc, 4), *d = nir_vec(b, dc, 4);
    nir_def *k = nir_imm_vec4(b, so->rt_blend_color[0], so->rt_blend_color[1],
                              so->rt_blend_color[2], so->rt_blend_color[3]);
@@ -3894,6 +3918,12 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    /* RGBA32 and RG32: a read of each channel's R32 plane (each read's
     * plane in its sample info, sgx_draw.c adds it to the address) */
    opts.tex_r32x4 = so->r32x4;
+   /* the colour buffer's alpha plane (blend_plane): one F32 plane read
+    * raw, as a tex_r32x4 unit's (the read is tagged with its plane) */
+   if (!vertex && so->rt_dst_alpha) {
+      opts.tex_bgra &= ~(1u << SGX_RT_ALPHA_UNIT);
+      opts.tex_r32x4 |= 1u << SGX_RT_ALPHA_UNIT;
+   }
    opts.tex_r32x2 = so->r32x2;
    if (nir->info.stage == MESA_SHADER_FRAGMENT) {
       /* a coordinate only samples read: the PDS samples from the set
@@ -5172,6 +5202,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
       rt_int && sgx_cbuf(ctx)->format == PIPE_FORMAT_R11G11B10_FLOAT;
    bool rt_unorm10 =
       rt_int && sgx_cbuf(ctx)->format == PIPE_FORMAT_R10G10B10A2_UNORM;
+   uint8_t rt_dst_alpha = 0;
    /* an sRGB colour buffer: encoded, and blended in the program
     * (lower_srgb_output), with the blend the variant's */
    memset(&rt_blend, 0, sizeof(rt_blend));
@@ -5198,6 +5229,20 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
          rt_blend.alpha_func = rb->alpha_func;
          rt_blend.alpha_src_factor = rb->alpha_src_factor;
          rt_blend.alpha_dst_factor = rb->alpha_dst_factor;
+         /* an R, G or B plane whose factors read the destination alpha:
+          * the format's alpha plane */
+         const struct util_format_description *fd =
+            util_format_description(sgx_cbuf(ctx)->format);
+         unsigned ap = fd->swizzle[3];
+
+         if (rt_int >= 3 && ap <= PIPE_SWIZZLE_W && rt_int - 3u != ap) {
+            for (unsigned i = 0; i < 2; i++) {
+               if (f[i] == PIPE_BLENDFACTOR_SRC_ALPHA_SATURATE ||
+                   util_blendfactor_without_invert(f[i]) ==
+                      PIPE_BLENDFACTOR_DST_ALPHA)
+                  rt_dst_alpha = 1 + ap;
+            }
+         }
          /* the blend color, clamped for sRGB and RGB10_A2 (fixed point),
           * only when read */
          for (unsigned i = 0; i < 4; i++) {
@@ -5225,6 +5270,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
           fs->variants_srgb[i]->rt_int == rt_int &&
           fs->variants_srgb[i]->rt_ufloat == rt_ufloat &&
           fs->variants_srgb[i]->rt_unorm10 == rt_unorm10 &&
+          fs->variants_srgb[i]->rt_dst_alpha == rt_dst_alpha &&
           fs->variants_srgb[i]->rt_target == rt_target &&
           fs->variants_srgb[i]->rt_srgb == rt_srgb &&
           fs->variants_srgb[i]->no_discard == lines &&
@@ -5247,6 +5293,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
    (*slot)->rt_int = rt_int;
    (*slot)->rt_ufloat = rt_ufloat;
    (*slot)->rt_unorm10 = rt_unorm10;
+   (*slot)->rt_dst_alpha = rt_dst_alpha;
    (*slot)->rt_target = rt_target;
    (*slot)->rt_srgb = rt_srgb;
    (*slot)->no_discard = lines;

@@ -1216,6 +1216,27 @@ dep_states(struct sgx_context *ctx, const struct sgx_pipe_shader *so,
       struct pipe_sampler_view *view =
          unit < PIPE_MAX_SAMPLERS ? views[unit] : NULL;
       uint32_t *w = &block[so->dep_sa[j] - first];
+      /* the colour buffer's alpha plane (blend_plane): a view of its level
+       * and layer, read with fetch_sampler */
+      struct pipe_sampler_view rt_view;
+
+      if (unit == SGX_RT_ALPHA_UNIT && !so->prog.vertex &&
+          sgx_cbuf(ctx)->texture) {
+         const struct pipe_surface *cb = sgx_cbuf(ctx);
+
+         memset(&rt_view, 0, sizeof(rt_view));
+         rt_view.texture = cb->texture;
+         rt_view.format = cb->format;
+         rt_view.target = PIPE_TEXTURE_2D;
+         rt_view.u.tex.first_level = rt_view.u.tex.last_level = cb->level;
+         rt_view.u.tex.first_layer = rt_view.u.tex.last_layer =
+            cb->first_layer;
+         rt_view.swizzle_r = PIPE_SWIZZLE_X;
+         rt_view.swizzle_g = PIPE_SWIZZLE_Y;
+         rt_view.swizzle_b = PIPE_SWIZZLE_Z;
+         rt_view.swizzle_a = PIPE_SWIZZLE_W;
+         view = &rt_view;
+      }
 
       if (!view || !sgx_resource_sampleable(sgx_resource(view->texture))) {
          SGX_DBG(DRAW,
@@ -1236,7 +1257,8 @@ dep_states(struct sgx_context *ctx, const struct sgx_pipe_shader *so,
       if (so->dep_f16[j])
          w[3] = 0x01028800u | (w[3] & SGX_TEX_T3_DEPTH);
       sgx_resource(view->texture)->use_seq = sgxws_next_seq(ctx->hw);
-      *sampled |= 1ull << (bit + unit);
+      if (view != &rt_view)
+         *sampled |= 1ull << (bit + unit);
       SGX_DBG(
          DRAW,
          "  %sdependent sample %u: unit %u %s %ux%u target %u levels %u, state sa%u %08x %08x %08x %08x\n",
@@ -1336,6 +1358,15 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
                                   view->u.tex.first_level)
                 : (float)u_minify(view->texture->width0,
                                   view->u.tex.first_level);
+      }
+      /* 1 / the colour buffer's size (sgx_program.c blend_plane) */
+      if (k->k == SGX_K_RT_SIZE || k->k == SGX_K_RT_SIZE + 1) {
+         const struct pipe_surface *cb = sgx_cbuf(ctx);
+
+         v = !cb->texture ? 1.0f
+             : 1.0f / (k->k == SGX_K_RT_SIZE
+                          ? u_minify(cb->texture->width0, cb->level)
+                          : u_minify(cb->texture->height0, cb->level));
       }
       /* gl_InstanceID (sgx_program.c lower_instance_id) */
       if (stage == MESA_SHADER_VERTEX && k->k == SGX_K_INSTANCE)
