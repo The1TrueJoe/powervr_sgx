@@ -145,6 +145,16 @@ reads a 16-bit one as (lo, hi, lo, hi). Each would need a swizzle in the program
 core's programs don't take the view's swizzle yet. The SGX545's codes 0x19-0x1b read as
 other formats (C, [log](../../log/entries/2026-12-07-2345-sgx530-luminance-alpha.md)).
 
+**RGBA8 textures are stored B, G, R, A:** this core's PBE stores B, G, R, A bytes whatever
+the sideband says. Codes 5 and 7 change the texel size, not the order, so a render into an
+R8G8B8A8 texture (an FBO, or a GPU blit for glCopyTexImage) came out with R and B swapped. On
+a host-tiled core, every texture sampled as T1 0x0d (RGBA8 and RGBX8, and R8 and RG8, which
+are widened to RGBA8) keeps B, G, R, A bytes instead. It is sampled as 0x0c, which delivers
+the same texel, and the CPU copy swaps R and B on encode and decode. A GPU blit into a texture
+without alpha goes through the CPU: the X byte stays 1 only through a compiled program's
+epilogue, and u_blitter's program has a noperspective varying, which this core's compiled
+path doesn't take (C, [log](../../log/entries/2026-12-08-1900-sgx530-rgba-targets.md)).
+
 **Perspective comes from the first TSP word:** with format b6 set, the TSP divides the
 attributes it iterates by each vertex's first TSP word, and the stock stack writes 1/w there,
 unscaled, with the depth in the ISP z (O, 2026-12-08: triangles with w 1, 2 and 4, with and
