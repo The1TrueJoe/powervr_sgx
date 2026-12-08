@@ -75,6 +75,8 @@ bool sgx_tex_uses_cube0(const struct pipe_sampler_view *view,
 /* T3's volume depth - 1 (TEX.md section 14), which a sample's own T3 keeps */
 #define SGX_TEX_T3_DEPTH 0x7ffu
 
+bool sgx_tex_srgb_taps(const struct pipe_sampler_view *view,
+                       const struct pipe_sampler_state *ss);
 /* the four DOUTT words for a view and sampler (docs/STATE.md section 5) */
 void sgx_tex_words(const struct pipe_sampler_view *view,
                    const struct pipe_sampler_state *sampler, uint32_t t[4]);

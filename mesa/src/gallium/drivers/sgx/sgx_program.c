@@ -1964,26 +1964,35 @@ filter_taps(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *st,
 static bool
 lower_srgb_filter(nir_builder *b, nir_instr *instr, void *data)
 {
-   uint32_t units = *(const uint32_t *)data;
+   /* [0]: the units; [1]: those of them the TPU reads NEAREST for the taps
+    * (sRGB, sgx_tex_srgb_taps), where every sample must be lowered */
+   const uint32_t *units = data;
 
    if (instr->type != nir_instr_type_tex)
       return false;
    nir_tex_instr *tex = nir_instr_as_tex(instr);
    int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
    bool rect = tex->sampler_dim == GLSL_SAMPLER_DIM_RECT;
+   bool all = tex->texture_index < 32 && (units[1] >> tex->texture_index & 1);
    /* a 2D array: s and t are filtered, the layer isn't (a tap keeps the
     * coordinate's third component as it is) */
    bool array = tex->is_array && tex->sampler_dim == GLSL_SAMPLER_DIM_2D;
    bool cube = tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
 
-   if (tex->op != nir_texop_tex || tex->texture_index >= SGX_K_TEXSIZE_UNITS ||
-       !(units & (1u << tex->texture_index)) || tex->is_shadow ||
+   int oi = nir_tex_instr_src_index(tex, nir_tex_src_offset);
+
+   /* a bias, an explicit LOD or gradients stay on the taps: at one level
+    * they can't move the TPU off it */
+   if ((tex->op != nir_texop_tex &&
+        (!all || (tex->op != nir_texop_txb && tex->op != nir_texop_txl &&
+                  tex->op != nir_texop_txd))) ||
+       (oi >= 0 && !all) || tex->texture_index >= SGX_K_TEXSIZE_UNITS ||
+       !(units[0] & (1u << tex->texture_index)) || tex->is_shadow ||
        (tex->is_array && !array) || ci < 0 ||
        tex->coord_components != (array || cube ? 3u : 2u) ||
        (tex->sampler_dim != GLSL_SAMPLER_DIM_2D && !rect && !cube) ||
        nir_tex_instr_src_index(tex, nir_tex_src_projector) >= 0 ||
-       nir_tex_instr_src_index(tex, nir_tex_src_bias) >= 0 ||
-       nir_tex_instr_src_index(tex, nir_tex_src_offset) >= 0)
+       (cube && oi >= 0))
       return false;
    b->cursor = nir_before_instr(instr);
    /* in texels: a rectangle texture's coordinates already are */
@@ -1996,6 +2005,16 @@ lower_srgb_filter(nir_builder *b, nir_instr *instr, void *data)
                         .array = array};
    nir_def *st = at.coord;
 
+   /* textureOffset: moves the taps, in texels (the taps don't add it) */
+   if (oi >= 0) {
+      nir_def *off = nir_i2f32(b, tex->src[oi].src.ssa);
+      nir_def *xy = nir_f2f32(b, nir_trim_vector(b, st, 2));
+
+      xy = nir_fadd(b, xy, sz ? nir_fdiv(b, off, sz) : off);
+      st = nir_f2fN(b, xy, st->bit_size);
+      nir_tex_instr_remove_src(tex, oi);
+      ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+   }
    if (cube) {
       at.coord = nir_f2f32(b, at.coord);
       st = cube_face_st(b, at.coord, &at.fn, &at.fu, &at.fv);
@@ -4395,9 +4414,12 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       if (txp_units)
          NIR_PASS(_, nir, nir_shader_instructions_pass, lower_unit_txp,
                   nir_metadata_control_flow, &txp_units);
-      if (srgb_filter)
+      if (srgb_filter) {
+         uint32_t units[2] = {srgb_filter, srgb_filter & srgb};
+
          NIR_PASS(_, nir, nir_shader_instructions_pass, lower_srgb_filter,
-                  nir_metadata_control_flow, &srgb_filter);
+                  nir_metadata_control_flow, units);
+      }
       /* a planar texture's LINEAR filter, at the LOD worked out here: the
        * taps are txl's, so the LOD passes below have nothing left to do on
        * those units (their bias and clamps were folded in above) */
@@ -5372,11 +5394,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
 
          k->srgb |= 1u << unit;
          /* filtered at one level: decoded before it's filtered */
-         if (ss &&
-             (ss->mag_img_filter == PIPE_TEX_FILTER_LINEAR ||
-              ss->min_img_filter == PIPE_TEX_FILTER_LINEAR) &&
-             (ss->min_mip_filter == PIPE_TEX_MIPFILTER_NONE ||
-              v->u.tex.first_level == v->u.tex.last_level))
+         if (sgx_tex_srgb_taps(v, ss))
             k->srgb_filter |= 1u << unit;
       }
       unsigned plane = sgx_tex_plane_format(v->texture);
