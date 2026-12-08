@@ -197,12 +197,12 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
       if (s == MESA_SHADER_FRAGMENT && (sgx_drv_debug & SGX_DEBUG_BIGVARY))
          caps->max_inputs = 16;
       /* fragment: one output a pass, so as many as colour buffers (MRT a
-       * pass a buffer) */
+       * pass a buffer): GL 3.0's 8 */
       caps->max_outputs = s == MESA_SHADER_VERTEX
                              ? ((sgx_drv_debug & SGX_DEBUG_BIGVARY) ? 17
                                                                     : f->vs_outputs)
                           : sgx_drv_debug & SGX_DEBUG_NO_MRT ? 1
-                                                             : 4;
+                                                             : 8;
       /* Constants live in SA registers, sa9 (sa10 in a vertex program) to
        * sa127.  How many uniforms that holds depends on the program: only
        * the constants it uses go there, and mediump ones two to a register
@@ -333,8 +333,9 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * checked on the CPU (sgx_state.c sgx_render_condition) */
    caps->conditional_render = caps->conditional_render_inverted =
       caps->occlusion_query;
-   /* a pass a colour buffer (sgx_draw_vbo); SGX_DEBUG=nomrt for one */
-   caps->max_render_targets = sgx_drv_debug & SGX_DEBUG_NO_MRT ? 1 : 4;
+   /* a pass a colour buffer (sgx_draw_vbo), so GL 3.0's 8 (a draw runs once
+    * for each buffer its shader writes); SGX_DEBUG=nomrt for one */
+   caps->max_render_targets = sgx_drv_debug & SGX_DEBUG_NO_MRT ? 1 : 8;
    /* each target's pass has its own colour epilogue (sgx_blend_rt): its own
     * blend and colour mask, GL_EXT_draw_buffers2 and
     * GL_ARB_draw_buffers_blend (Portal and other Source games use
