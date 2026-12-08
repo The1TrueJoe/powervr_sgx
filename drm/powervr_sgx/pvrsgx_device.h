@@ -269,6 +269,21 @@ struct pvrsgx_device {
 	/** @pb_lock: Serializes @pb's creation. */
 	struct mutex pb_lock;
 
+	/**
+	 * @pool: Write-combined pages kept for the next kmem (pvrsgx_kmem_alloc()),
+	 * at most PVRSGX_POOL_MAX, given back under memory pressure (@pool.shrinker).
+	 */
+	struct {
+		/** @pool.lock: Protects @pool.pages and @pool.count. */
+		spinlock_t lock;
+		/** @pool.pages: The pages, on their lru. */
+		struct list_head pages;
+		/** @pool.count: How many. */
+		unsigned long count;
+		/** @pool.shrinker: Gives them back to the system. */
+		struct shrinker *shrinker;
+	} pool;
+
 	/** @kobj_lock: Protects @krange, @graveyard and @kobj_unmapped. */
 	struct mutex kobj_lock;
 	/** @krange: Allocators of the device-wide kernel object ranges. */
@@ -430,7 +445,9 @@ static inline u32 pvrsgx_dirlist_edm(const struct pvrsgx_device *sdev)
 int pvrsgx_kmem_alloc(struct pvrsgx_device *sdev, struct pvrsgx_kmem *km,
 		      u32 dev_addr, u32 size, u32 pte_flags, gfp_t gfp);
 void pvrsgx_kmem_free(struct pvrsgx_device *sdev, struct pvrsgx_kmem *km);
-void pvrsgx_kmem_release(struct pvrsgx_kmem *km);
+void pvrsgx_kmem_release(struct pvrsgx_device *sdev, struct pvrsgx_kmem *km);
+int pvrsgx_kmem_pool_init(struct pvrsgx_device *sdev);
+void pvrsgx_kmem_pool_fini(struct pvrsgx_device *sdev);
 void pvrsgx_share_fw_heaps(struct pvrsgx_device *sdev, struct pvrsgx_mmu *mmu);
 
 int pvrsgx_device_init(struct pvrsgx_device *sdev);

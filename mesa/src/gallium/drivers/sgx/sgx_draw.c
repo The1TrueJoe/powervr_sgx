@@ -3137,7 +3137,10 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          : 0;
    if (ctx->xfb_pass == SGX_XFB_DRAW)
       sgxws_use_bo(ctx->hw, &ctx->xfb_scratch, true);
+   /* (not a capture: xfb_draw sets the buffers' addresses a draw at a time,
+    * and the vertex program's stores went to 0 without them) */
    if (num_draws > 1 && prim != SGXWS_POINTS && !flat_inputs &&
+       !(xfb && ctx->xfb_pass != SGX_XFB_DRAW) &&
        !(sgx_drv_debug & SGX_DEBUG_NO_MERGE) &&
        merged_draw(ctx, info, draws, num_draws, indices, f, n_fetch,
                    vertex_dwords, &d))
