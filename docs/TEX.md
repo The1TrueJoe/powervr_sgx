@@ -1205,7 +1205,7 @@ until it is confirmed.
 ### 13. Border color
 
 - `lower_border` on the board → piglit `texwrap` (every format, bordercolor
-  and its swizzled form), on ea3v2.
+  and its swizzled form), on a CE5300 board.
 - Code 3 under LINEAR filtering and on mipmapped textures → a `bbase`-style
   replay with T0 b12 set and a mipmapped texture.
 
