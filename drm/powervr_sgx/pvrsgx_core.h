@@ -129,6 +129,9 @@ struct pvrsgx_part {
 	u32 flags;
 };
 
+/* Registers whose values move while the GPU works (pvrsgx_core_regs.dpm_progress). */
+#define PVRSGX_DPM_PROGRESS_REGS	4
+
 /*
  * struct pvrsgx_core_regs - Registers that move or change between SGX5xx cores
  *
@@ -171,6 +174,8 @@ struct pvrsgx_core_regs {
 	u32 event_pds_data1;
 	u32 edm_task_reg0;
 	u32 edm_task_reg1;
+	/* The DPM's page state, which moves while the GPU works (0: unknown). */
+	u32 dpm_progress[PVRSGX_DPM_PROGRESS_REGS];
 };
 
 /* One write of a core's init script. */

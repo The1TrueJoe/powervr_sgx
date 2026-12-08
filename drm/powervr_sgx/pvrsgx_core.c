@@ -54,6 +54,8 @@ static const struct pvrsgx_core_regs sgx545_regs = {
 	.event_pds_data1 = SGX545_CR_EVENT_PDS_DATA1,
 	.edm_task_reg0 = SGX545_CR_EDM_TASK_REG0,
 	.edm_task_reg1 = SGX545_CR_EDM_TASK_REG1,
+	.dpm_progress = { SGX545_CR_DPM_TA_HEAD, SGX545_CR_DPM_3D_HEAD,
+			  SGX545_CR_DPM_TA_PAGES, SGX545_CR_DPM_GBL_PAGES },
 };
 
 /* Each heap runs to the next one's base. */
