@@ -2268,13 +2268,15 @@ sgx_draw_fini(struct sgx_context *ctx)
  * GL's provoking vertex: the last, as listed, for every primitive (a strip's
  * odd triangle t+1, t, t+2 ends on t+2, a line loop's closing line on 0);
  * a polygon's first; the first with flatshade_first (a fan's t+1, a
- * strip's odd triangle t) */
+ * strip's odd triangle t), except a quad's */
 static unsigned
 provoking_corner(enum mesa_prim mode, unsigned per, unsigned prim, bool first)
 {
    if (mode == MESA_PRIM_POLYGON)
       return 0;
-   if (!first)
+   /* (a quad's is its last vertex either way: the screen doesn't say quads
+    * follow the provoking vertex convention) */
+   if (!first || mode == MESA_PRIM_QUADS || mode == MESA_PRIM_QUAD_STRIP)
       return per - 1;
    if (mode == MESA_PRIM_TRIANGLE_FAN ||
        (mode == MESA_PRIM_TRIANGLE_STRIP && (prim & 1)))
