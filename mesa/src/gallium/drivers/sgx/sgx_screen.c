@@ -739,7 +739,8 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
    screen->base.is_format_supported = sgx_is_format_supported;
    screen->base.context_create = sgx_context_create;
    for (unsigned i = 0; i < MESA_SHADER_STAGES; i++)
-      screen->base.nir_options[i] = sgx_get_nir_options();
+      screen->base.nir_options[i] =
+         sgx_get_nir_options(screen->core->host_tiled);
 
    sgx_resource_screen_init(screen);
    sgx_fence_screen_init(screen);
