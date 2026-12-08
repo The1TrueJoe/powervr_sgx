@@ -244,6 +244,29 @@ dev_width(enum pipe_format format, unsigned w)
    return w;
 }
 
+/* A host-tiled core's PBE stores B, G, R, A bytes only (sgx_frame530.c), so
+ * its textures of R, G, B, A bytes (T1 0x0d: RGBA8, and R8 and RG8 widened
+ * to it) are kept as B, G, R, A bytes and sampled as 0x0c, which delivers
+ * the same texel; encode_rect and decode_box swap R and B */
+bool
+sgx_tex_rb_swap(const struct pipe_resource *prsc)
+{
+   const struct sgx_resource *res = (const struct sgx_resource *)prsc;
+
+   return res->texture && !res->plane_format &&
+          sgx_tex_format(prsc->format) == 0x0d &&
+          sgx_screen(prsc->screen)->core->host_tiled;
+}
+
+static inline void
+swap_rb(uint8_t *t)
+{
+   uint8_t r = t[0];
+
+   t[0] = t[2];
+   t[2] = r;
+}
+
 /* sampled B, G, R, A ordered (sgx_tex_format): the compiler unpacks zyxw */
 bool
 sgx_tex_bgra(enum pipe_format format)
@@ -761,6 +784,7 @@ encode_rect(struct sgx_resource *res, unsigned level, int plane,
             cbpp = util_format_get_blocksize(prsc->format);
    unsigned src_stride = util_format_get_stride(prsc->format, w);
    bool rgbx = prsc->format == PIPE_FORMAT_R8G8B8X8_UNORM;
+   bool rbs = sgx_tex_rb_swap(prsc);
    bool widen = cbpp != bpp; /* R8, RG8: the texel made RGBA8 */
    uint8_t alpha = util_format_is_pure_integer(prsc->format) ? 1 : 0xff;
    /* snorm: offset binary, the channels it has and the missing (0) ones; a
@@ -825,6 +849,9 @@ encode_rect(struct sgx_resource *res, unsigned level, int plane,
          if (rgbx)
             for (unsigned x = x0; x < x1; x++)
                dst[y * pitch + x * 4 + 3] = 0xff;
+         if (rbs)
+            for (unsigned x = x0; x < x1; x++)
+               swap_rb(dst + y * pitch + (size_t)x * 4);
          if (flip)
             for (unsigned x = x0; x < x1; x++) {
                uint32_t v;
@@ -873,6 +900,8 @@ encode_rect(struct sgx_resource *res, unsigned level, int plane,
 
                   memcpy(&v, s, 4);
                   v = (v | set) ^ flip;
+                  if (rbs)
+                     v = (v & 0xff00ff00u) | (v >> 16 & 0xffu) | (v & 0xffu) << 16;
                   memcpy(out + (size_t)(sy | spread[x - bx] << 1) * 4, &v, 4);
                }
             }
@@ -893,6 +922,8 @@ encode_rect(struct sgx_resource *res, unsigned level, int plane,
                   memcpy(o, s + (size_t)x * bpp, bpp);
                if (rgbx)
                   o[3] = 0xff;
+               if (rbs)
+                  swap_rb(o);
                if (flip) {
                   uint32_t v;
 
@@ -1128,6 +1159,22 @@ sgx_tex_encode_level(struct sgx_resource *res, unsigned level)
       sgx_tex_encode_box(res, level, layer, 0, 0, ~0u, ~0u);
 }
 
+/* a device texel's first cbpp bytes into the CPU copy, R and B back in
+ * place (sgx_tex_rb_swap) */
+static inline void
+decode_texel(uint8_t *o, const uint8_t *d, unsigned cbpp, bool rbs)
+{
+   uint8_t t[4];
+
+   if (!rbs) {
+      memcpy(o, d, cbpp);
+      return;
+   }
+   memcpy(t, d, 4);
+   swap_rb(t);
+   memcpy(o, t, cbpp);
+}
+
 /* what a render left in a box of a level, into the CPU copy (the heap is read
  * across the bus: only for a transfer of a texture rendered into, and only
  * what it covers) */
@@ -1145,6 +1192,7 @@ sgx_tex_decode_box(struct sgx_resource *res, unsigned level, unsigned layer,
                   (size_t)layer * stride * h;
    const uint8_t *src =
       (const uint8_t *)res->bo.map + sgx_tex_offset(prsc, level, layer);
+   bool rbs = sgx_tex_rb_swap(prsc);
 
    x1 = MIN2(x1, w);
    y1 = MIN2(y1, h);
@@ -1176,10 +1224,10 @@ sgx_tex_decode_box(struct sgx_resource *res, unsigned level, unsigned layer,
       size_t pitch = (size_t)sgx_tex_row_pitch(prsc, w, h) * bpp;
 
       for (unsigned y = y0; y < y1; y++) {
-         if (cbpp != bpp) {
+         if (cbpp != bpp || rbs) {
             for (unsigned x = x0; x < x1; x++)
-               memcpy(dst + y * stride + (size_t)x * cbpp,
-                      src + y * pitch + (size_t)x * bpp, cbpp);
+               decode_texel(dst + y * stride + (size_t)x * cbpp,
+                            src + y * pitch + (size_t)x * bpp, cbpp, rbs);
             continue;
          }
          memcpy(dst + y * stride + (size_t)x0 * bpp,
@@ -1215,11 +1263,12 @@ sgx_tex_decode_box(struct sgx_resource *res, unsigned level, unsigned layer,
             size_t in = (size_t)(spread[y & (t - 1)] | spread[x & (t - 1)] << 1) * bpp;
 
             if (rows)
-               memcpy(dst + y * stride + (size_t)x * cbpp,
-                      s + ((x >> n) - tx0) * tile_bytes + in, cbpp);
+               decode_texel(dst + y * stride + (size_t)x * cbpp,
+                            s + ((x >> n) - tx0) * tile_bytes + in, cbpp, rbs);
             else
-               memcpy(dst + y * stride + (size_t)x * cbpp,
-                      src + tile_at(prsc, w, h, n, x >> n, ty) * tile_bytes + in, cbpp);
+               decode_texel(dst + y * stride + (size_t)x * cbpp,
+                            src + tile_at(prsc, w, h, n, x >> n, ty) * tile_bytes + in,
+                            cbpp, rbs);
          }
       }
    }
@@ -1265,7 +1314,8 @@ sgx_tex_words(const struct pipe_sampler_view *view,
    /* a word chain's words come back unchanged through 0x0c, never filtered
     * (sgx_tex_word_chain) */
    bool chain = sgx_tex_word_chain(prsc);
-   unsigned fmt = chain ? 0x0c : sgx_tex_format(prsc->format);
+   unsigned fmt =
+      chain || sgx_tex_rb_swap(prsc) ? 0x0c : sgx_tex_format(prsc->format);
    /* A view from a later base level (GL_TEXTURE_BASE_LEVEL) of a 2D texture
     * starts at that level: the levels after it follow it as they follow
     * level 0 (TEX.md "Mipmaps"), so it reads as a texture of that size */
