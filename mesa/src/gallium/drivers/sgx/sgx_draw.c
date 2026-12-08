@@ -1440,7 +1440,8 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          const struct pipe_sampler_state *ss =
             stage == MESA_SHADER_VERTEX ? ctx->vs_samplers[u] : ctx->samplers[u];
 
-         word = view && ss && sgx_tex_level_select(view, ss)
+         word = view && ss && (sgx_tex_level_select(view, ss) ||
+                               sgx_tex_npot_cube(view->texture))
                    ? sgx_tex_level_word(view, ss, w)
                    : 0;
          raw = true;
@@ -2677,10 +2678,22 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          /* (a buffer texture is read by loads: lower_tbo) */
          if (view && view->target == PIPE_BUFFER)
             continue;
-         /* stopgap: no layout is known for NPOT cube faces, and sampling one
-          * of 16 texels or more, or its mipmaps, locks the 3D (piglit cubemap
+         /* an NPOT cube is read by the fragment program's taps alone
+          * (lower_npot_cube): the TPU's own read of one locks the 3D */
+         if (view && sgx_tex_npot_cube(view->texture) &&
+             (vtx || !(fs->npot_cube >> unit & 1))) {
+            if (!ctx->warned_cube)
+               fprintf(stderr, "sgx: an NPOT cube map sampled where the "
+                               "program can't read it, not drawn\n");
+            ctx->warned_cube = true;
+            return;
+         }
+         /* stopgap for the other NPOT cubes (32-bit words, depth): no
+          * layout is known for NPOT cube faces, and sampling one of 16
+          * texels or more, or its mipmaps, locks the 3D (piglit cubemap
           * npot: a recovery a draw) */
          if (view && view->texture->target == PIPE_TEXTURE_CUBE &&
+             !sgx_tex_npot_cube(view->texture) &&
              !util_is_power_of_two_or_zero(view->texture->width0) &&
              (view->texture->width0 >= 16 ||
               (samplers[unit] &&

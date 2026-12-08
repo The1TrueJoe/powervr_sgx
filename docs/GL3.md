@@ -233,14 +233,14 @@ stores in the scratch buffer. Points need nothing.
 
 | feature | hardware | the driver's path | evidence | confidence |
 |---|---|---|---|---|
-| GLSL 1.40 | — | done (`SGX_DEBUG=glsl130,ubo,tbo`): the driver reports 1.40 with uniform blocks and buffer textures on; the compiler needed nothing more. See "Status" | piglit `glsl-1.40` ("Status") | done (ubo, tbo) |
+| GLSL 1.40 | — | done, on by default (#262): the driver reports 1.40 with uniform blocks and buffer textures on; the compiler needed nothing more. See "Status" | piglit `glsl-1.40` ("Status") | done |
 | instancing, `gl_InstanceID` (`ARB_draw_instanced`) | the PDS vertex program's `in1` is the instance index (**unconfirmed**); no instance count is known in the VDM draw words | one VDM draw per instance, each with its own small PDS vertex program that writes the instance number with DOUTA into the primary attribute the compiler reads `gl_InstanceID` from. Native instancing, if H7 finds the count, replaces it | PDS.md (DOUTA: hardware; `in1`: unconfirmed); STATE.md §2 VDM draw | high (per-instance draws) |
 | instance divisors (`ARB_instanced_arrays`, 3.3, but cheap here) | PDS has the divisor's reciprocal sequence (capture) | per-instance draws: the per-instance stream's base moves on the CPU | PDS.md | high |
 | uniform buffers (`ARB_uniform_buffer_object`, 16 KiB, 12 per stage) | `ld.a.d` from a driver address: the state-emit programs the driver runs already use it | the driver puts the address of each block's copy in the frame in the constant the compiler loads from; the compiler loads with `ld.a.d` (in, `SGX_DEBUG=ubo,glsl130`: see "Status"). Small UBOs could be copied into SA, but 16 KiB doesn't fit | STATE.md §2 (the state-emit program's `ld.a.d`: hardware, open driver); `sgxws_const_mem` already loads constants that don't fit in SA | high |
 | `EXT_texture_snorm` | no signed sampler format known | done (glsl130): R8 / RG8 / RGBA8 snorm stored offset binary (each byte XOR 0x80) in the RGBA8 format, the TPU filtering it right (the map is linear), decoded in the shader after the view swizzle, max(v·255/127 − 128/127, −1) (`lower_snorm_texel`) | `mesa/tests/sgx_es3fmt.c` 8a-8d | done (glsl130) |
 | primitive restart (`NV_primitive_restart`) | none known | split on the CPU (`util_draw_vbo_without_prim_restart`); the driver already reads indices on the CPU | `sgx_draw.c` | high |
 | rectangle textures (`NV_texture_rectangle`) | NPOT linear layout (T1 layout 3) | unnormalized coordinates scaled in NIR (`nir_lower_tex` `lower_rect`) | TEX.md §1 (hardware) | high |
-| texture buffer objects (3.1 core; Mesa doesn't gate on them) | `ld.a.d` from a computed address reads a buffer's device copy | done (`SGX_DEBUG=tbo,glsl130`): `texelFetch` is `ld.a.d` from the buffer's vertex-heap copy, whose address the driver puts in constant `SGX_K_TBO` + u; the program unpacks the texel's channels for the view's format and swizzles them (`lower_tbo`), and a texel past the end reads 0. See "Status" | ISA.md "Address" (hardware, `mesa/tests/sgx_tbo.c`) | done (tbo) |
+| texture buffer objects (3.1 core; Mesa doesn't gate on them) | `ld.a.d` from a computed address reads a buffer's device copy | done, on by default (#262): `texelFetch` is `ld.a.d` from the buffer's vertex-heap copy, whose address the driver puts in constant `SGX_K_TBO` + u; the program unpacks the texel's channels for the view's format and swizzles them (`lower_tbo`), and a texel past the end reads 0. See "Status" | ISA.md "Address" (hardware, `mesa/tests/sgx_tbo.c`) | done (tbo) |
 | 16 vertex texture units | the vertex program samples with `smp` (h8-9 = 2) | the compiler emits vertex samples (dependent `smp`); the driver's vertex sampler views and states, their DOUTT words in the vertex program's SA, and the size constants (lower_txs_int) for vertex units (in, `SGX_DEBUG=vtf,glsl130`: see "Status") | ISA.md "Vertex texture fetch" (corpus; hardware, open stack: `mesa/tests/sgx_vtf.c`); listed (ICD: 16) | high |
 
 ## GL 3.2
@@ -457,12 +457,14 @@ and 3.1 lists (3,721 tests) on dev 44f883b4 with every switch, 2026-12-07:
 
 ### The switches
 
-Today ES 3.0 needs `SGX_DEBUG=glsl130,ubo,vtf,tex3d,xfb,bigvary` and GL 3.1
-needs `tbo,cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL 1.40 in
-both profiles and ES 3.0 with no version override.
+ES 3.0 is on by default (#64): `glsl130`, `ubo`, `vtf`, `tex3d`, `xfb` and
+`bigvary` need no switch. GL 3.1 / GLSL 1.40 is on by default (#262), which
+turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
+1.40 in both profiles and ES 3.0 with no version override.
 
-- [ ] `glsl130`, `ubo`, `vtf`, `tex3d`, `xfb`, `bigvary` on by default, each
-  with a `no…` switch to turn it off (#64, "The ES 3.0 switch" in "Status").
+- [x] `glsl130`, `ubo`, `vtf`, `tex3d`, `xfb`, `bigvary` on by default, each
+  with a `no…` switch to turn it off: ES 3.0 default on (#64, "The ES 3.0
+  switch" in "Status").
   dEQP-GLES2 against dev: no pass → fail, 319 skip → pass. What it still
   costs on the GL 2.1 piglit list (default switches against all of them, 43
   pass → not pass on the 7,209 tests both run):
@@ -475,12 +477,15 @@ both profiles and ES 3.0 with no version override.
     `user-clip-all-planes`, `sized-texture-format-channels`,
     `temp-array-indexing` in a loop, and `streaming-texture-leak` (a
     timeout).
-- [ ] `tbo` on by default. GLSL 1.40 needs buffer textures, so GL 3.1 does.
-  piglit's buffer-texture lists pass with it (97 pass, 11 skip, no fail;
-  "Buffer textures" in "Status"); no regression list has been run with it
-  on by itself.
-- [ ] `cbf` on by default: `ARB_color_buffer_float` is a GL 3.0 gate. st
-  clamps colors in the shader; Mesa leaves it out of core contexts.
+- [x] `tbo` on by default (#262), `notbo` to turn it off. GLSL 1.40
+  needs buffer textures, so GL 3.1 does. piglit's buffer-texture lists pass
+  with it (97 pass, 11 skip, no fail; "Buffer textures" in "Status").
+- [x] `cbf` on by default (#262), `nocbf` to turn it off:
+  `ARB_color_buffer_float` is a GL 3.0 gate. st clamps colors in the shader;
+  Mesa leaves it out of core contexts.
+  With both, dev reports GL 3.1 / GLSL 1.40 with no switch. On the GL 3.0
+  and 3.1 lists against dev ac28cf9d (GL 2.1 there): 2,497 skip → pass and
+  no pass → fail; dEQP-GLES2 is test for test the same.
 
 ### GL 3.1's features
 
@@ -489,18 +494,18 @@ both profiles and ES 3.0 with no version override.
 - [x] `NV_texture_rectangle`
 - [x] `EXT_texture_snorm` (with `glsl130`)
 - [x] `ARB_copy_buffer` (gallium's copy)
-- [ ] `ARB_uniform_buffer_object` (`ubo`, #64); dEQP-GLES3 `ubo` 2,357 of
+- [x] `ARB_uniform_buffer_object` (`ubo`, #64); dEQP-GLES3 `ubo` 2,357 of
   2,357
-- [ ] 16 vertex texture units (`vtf`, #64)
-- [ ] buffer textures (`tbo`)
-- [ ] GLSL 1.40 (follows from `ubo` and `tbo`)
+- [x] 16 vertex texture units (`vtf`, #64)
+- [x] buffer textures (`tbo`, #262)
+- [x] GLSL 1.40 (follows from `ubo` and `tbo`, #262)
 
 ### Limits GL 3.0 and 3.1 ask for that Mesa doesn't check
 
-- [ ] `MAX_FRAGMENT_UNIFORM_COMPONENTS` 1024: 896 (ES 3.0's 224 vectors).
+- [x] `MAX_FRAGMENT_UNIFORM_COMPONENTS` 1024: 896 (ES 3.0's 224 vectors).
   Constants past SA already load from memory, so 256 vectors cost nothing
   new (#244).
-- [ ] `MAX_DRAW_BUFFERS` 8: 4. A draw already runs once a buffer it writes
+- [x] `MAX_DRAW_BUFFERS` 8: 4. A draw already runs once a buffer it writes
   (#245).
 - [ ] `MAX_VARYING_COMPONENTS` 64: 32 on desktop GL. The ten coordinate sets
   hold 40; 16 vectors need varying packing past them (class J).
@@ -531,42 +536,55 @@ Class G, H and I, test by test. #244 to #247 together, against dev
 2b204289 on a CE5300 board with every switch: 20 fail → pass, 0 pass → fail
 on 778 piglit tests, none on dEQP-GLES2.
 
-- [ ] G `built-in constants` (1.30, 1.40) `gl_MaxDrawBuffers`: 8 draw buffers
+- [x] G `built-in constants` (1.30, 1.40) `gl_MaxDrawBuffers`: 8 draw buffers
   (#245)
-- [ ] G `built-in constants` (1.30, 1.40) `gl_MaxFragmentUniformComponents`:
+- [x] G `built-in constants` (1.30, 1.40) `gl_MaxFragmentUniformComponents`:
   1024 components (#244)
-- [ ] G `minmax` (3.0, 3.1, `arb_uniform_buffer_object`): #244 and #245
-- [ ] G `bound-resource-limits`: still fails with #244 and #245; cause open
-- [ ] G `!opengl 2.0` `max-samplers` and `max-samplers border`: binding a
-  texture to the last combined unit raises `GL_INVALID_VALUE`; cause open
-- [ ] H `fs-isinf-vec2/3/4`, `vs-isinf-vec2/3/4`: a float compare is a test
+- [x] G `minmax` (3.0, 3.1, `arb_uniform_buffer_object`): #244 and #245
+- [ ] G `bound-resource-limits`: its vertex program samples 8 `RGBA32F`
+  textures. Each is four R32 planes (`tex_r32x4`), and each plane has its
+  own dependent texture state, so 32 states take 128 SA words after sa10 and
+  the program would need up to sa137. The driver skips the draw. The counts
+  agree; SA just can't hold that much state. To fix it, keep the states that
+  don't fit in memory and load each into temps before its `smp`, the way
+  the compiler already samples with a state in registers (`state_reg`)
+- [ ] G `!opengl 2.0` `max-samplers` and `max-samplers border`: a loop over
+  the 16 sampler units stays a loop past `max_unroll_iterations` 8, and
+  GLSL 1.10 refuses its sampler indexing at link. Unroll up to 16
+  (#268)
+- [x] H `fs-isinf-vec2/3/4`, `vs-isinf-vec2/3/4`: a float compare is a test
   of a - b, and inf - inf is NaN, so `abs(x) == inf` is never true. Compare
   with infinity as integers (#247)
-- [ ] H `isinf-and-isnan`: `x != x` is true of an infinity for the same
+- [x] H `isinf-and-isnan`: `x != x` is true of an infinity for the same
   reason; once `isinf` works the test sees both. Test the magnitude bits
   (#247)
-- [ ] H `open-coded-bitfieldReverse`: `nir_opt_algebraic` makes a
+- [x] H `open-coded-bitfieldReverse`: `nir_opt_algebraic` makes a
   `bitfield_reverse` the backend lacks; lower it (#246)
-- [ ] H `vs-loop-uint-induction-overflow` hung the GPU (job timeout and
+- [x] H `vs-loop-uint-induction-overflow` hung the GPU (job timeout and
   reset): ima32's src2 negate subtracts, but a constant found with its float
   sign bit flipped was used negated there, so `i += 0x7fffffffu` became
   `i += 1` and the loop ran 2^31 times. Use the two's complement (#250)
-- [ ] H `fs-discard-exit-2`: a discarded pixel runs on to the end of the
-  program (the keep flag only stops its writes), so its loop, which never
-  ends there, has to stop for it: a loop needs to break when the pixel is
-  discarded
-- [ ] I `bindfragdata-link-error`, `bindfragdata-nonexistent-variable`,
+- [ ] H `fs-discard-exit-2`: not discard. Pixels that should loop 10 times
+  loop once (b 0.1, not 1.0), next to pixels whose loop ends after one trip:
+  a loop's back branch where the pixels of a block disagree. Whether a
+  divergent `br` falls through for all of them is the open question in
+  ISA.md ("A divergent branch"); it needs a hardware test
+- [x] I `bindfragdata-link-error`, `bindfragdata-nonexistent-variable`,
   `getfragdatalocation`: 8 draw buffers (#245)
 - [ ] I `gl30basic` crashes: it asks for a displayed window, which the
   surfaceless runs don't have
 
 ### ES 3.0
 
-- [ ] The switches above (#64).
-- [ ] dEQP-GLES3, full mustpass (44,768), on dev 613141d6 with the switches:
-  39,239 pass, 3,593 fail. Most of the fails are `texture` (2,414: class A
-  and B's ES side), `fragment_out` (311, `flat`: #232) and `fbo` (253: #234,
-  #235), `shaders` (501).
+- [x] The switches above (#64).
+- [ ] dEQP-GLES3, full mustpass (44,768), on dev ac28cf9d with no switch:
+  42,173 pass, 1,682 fail, 4 timeouts. The fails are mostly `texture`
+  (1,220: class A and B's ES side) and `shaders` (368), then `fbo` (43) and
+  `fragment_ops` (33); `fragment_out` has none left. The timeouts are 3D
+  `linear_mipmap_linear` filtering of `r11f_g11f_b10f`, `rgb9_e5`,
+  `rgba16f` and `srgb8_alpha8`: each job page-faults at address 0 and the
+  GPU resets. (On dev 613141d6 with the switches: 39,239 pass, 3,593
+  fail.)
 
 ## Status
 
@@ -1106,8 +1124,8 @@ compiler needed nothing more. piglit's `glsl-1.40` at GL 3.1 by override:
 90 pass, 13 fail, 17 skip, 1 crash (dev before #58 with the same switches and
 the override: 83 pass, 14 fail). The fails are limits (`built-in constants`:
 draw buffers, fragment uniforms, varyings) and the cube `textureSize` tests,
-whose 32-texel NPOT cube maps the driver doesn't draw (PIGLIT.md, "Open bug:
-NPOT cube maps lock the 3D"); the crash is `tf-no-position` (transform
+whose 32-texel NPOT cube maps the driver didn't draw then (PIGLIT.md, "Open
+bug: NPOT cube maps lock the 3D"; drawn since 2026-12-08); the crash is `tf-no-position` (transform
 feedback). The whole list (GL 3.0 and 3.1, buffer textures, rectangle
 textures, uniform blocks, instancing, `arb_color_buffer_float`): 649 pass, 46
 fail, 81 skip and 2 crash, against 467, 49, 114 and 2 on dev, with no test
