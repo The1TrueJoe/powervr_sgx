@@ -288,11 +288,15 @@ sgx_tex_bpp(enum pipe_format format)
  * the 3D (TEX.md section 8).  Instead each level is an atlas: its six faces
  * one under the other, a linear w x 6h 2D texture the program reads
  * (sgx_program.c lower_npot_cube).  The atlas fits T1's height up to faces
- * of 341 texels */
+ * of 341 texels.  Only where the program can read it: the native integers
+ * (its state in temporaries), and not on a host-tiled core, whose NPOT cubes
+ * are untested on this path */
 bool
 sgx_tex_npot_cube(const struct pipe_resource *prsc)
 {
    return prsc->target == PIPE_TEXTURE_CUBE &&
+          prsc->screen->shader_caps[MESA_SHADER_FRAGMENT].integers &&
+          !sgx_screen(prsc->screen)->core->host_tiled &&
           !util_is_power_of_two_nonzero(prsc->width0) &&
           prsc->height0 * 6 <= 2048 && !sgx_tex_word32(prsc->format) &&
           !util_format_is_depth_or_stencil(prsc->format);
