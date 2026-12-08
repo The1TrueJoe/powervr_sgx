@@ -2037,18 +2037,23 @@ struct plane_filter_data {
 };
 
 /* one level's texel a NEAREST sample reads at (s, t), or the four a LINEAR
- * one mixes, as txl taps at that level */
+ * one mixes (eight across a volume's (s, t, r)), as txl taps at that level */
 static nir_def *
 plane_texels(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *fn,
              nir_def *fu, nir_def *fv, nir_def *st, nir_def *sz, bool rect,
-             bool array, bool cube, nir_def *level, bool linear)
+             bool array, bool cube, bool vol, nir_def *level, bool linear)
 {
+   unsigned nc = vol ? 3 : 2, ntap = linear ? 1u << nc : 1;
    nir_def *size = rect ? NULL
                         : nir_fmul(b, sz,
                                    nir_replicate(
                                       b, nir_fexp2(b, nir_fmul_imm(b, level,
                                                                    -1.0f)),
-                                      2));
+                                      nc));
+
+   /* (a volume's sides go to 1 at different levels) */
+   if (vol)
+      size = nir_fmax(b, size, nir_imm_float(b, 1.0f));
    nir_def *uv = rect ? st : nir_fmul(b, st, size);
    nir_def *u = nir_fadd_imm(b, uv, -0.5f);
    /* LINEAR mixes the two taps around a centre, the lower one at
@@ -2056,11 +2061,14 @@ plane_texels(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *fn,
     * texel a coordinate selects (half a texel over). */
    nir_def *i0 = nir_ffloor(b, linear ? u : uv);
    nir_def *f = nir_fsub(b, u, i0);
-   nir_def *tap[4];
+   nir_def *tap[8];
 
-   for (unsigned k = 0; k < (linear ? 4 : 1); k++) {
+   for (unsigned k = 0; k < ntap; k++) {
       nir_def *c = nir_fadd(
-         b, i0, nir_imm_vec2(b, (k & 1) + 0.5f, (k >> 1) + 0.5f));
+         b, i0,
+         vol ? nir_imm_vec3(b, (k & 1) + 0.5f, (k >> 1 & 1) + 0.5f,
+                            (k >> 2) + 0.5f)
+             : nir_imm_vec2(b, (k & 1) + 0.5f, (k >> 1) + 0.5f));
 
       if (!rect)
          c = nir_fdiv(b, c, size);
@@ -2105,9 +2113,16 @@ plane_texels(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *fn,
    unsigned n = tex->def.num_components;
    nir_def *fx = nir_replicate(b, nir_channel(b, f, 0), n);
    nir_def *fy = nir_replicate(b, nir_channel(b, f, 1), n);
+   nir_def *r = nir_flrp(b, nir_flrp(b, tap[0], tap[1], fx),
+                         nir_flrp(b, tap[2], tap[3], fx), fy);
 
-   return nir_flrp(b, nir_flrp(b, tap[0], tap[1], fx),
-                   nir_flrp(b, tap[2], tap[3], fx), fy);
+   if (vol) {
+      nir_def *r1 = nir_flrp(b, nir_flrp(b, tap[4], tap[5], fx),
+                             nir_flrp(b, tap[6], tap[7], fx), fy);
+
+      r = nir_flrp(b, r, r1, nir_replicate(b, nir_channel(b, f, 2), n));
+   }
+   return r;
 }
 
 static bool
@@ -2119,19 +2134,20 @@ lower_plane_filter_one(nir_builder *b, nir_tex_instr *tex,
    bool rect = tex->sampler_dim == GLSL_SAMPLER_DIM_RECT;
    bool array = tex->is_array && tex->sampler_dim == GLSL_SAMPLER_DIM_2D;
    bool cube = tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
+   bool vol = tex->sampler_dim == GLSL_SAMPLER_DIM_3D;
 
    if ((tex->op != nir_texop_tex && tex->op != nir_texop_txb &&
         tex->op != nir_texop_txl && tex->op != nir_texop_txd) ||
        u >= SGX_K_TEXSIZE_UNITS || !(d->units >> u & 1) || tex->is_shadow ||
        (tex->is_array && !array) ||
-       (tex->sampler_dim != GLSL_SAMPLER_DIM_2D && !rect && !cube) ||
+       (tex->sampler_dim != GLSL_SAMPLER_DIM_2D && !rect && !cube && !vol) ||
        nir_tex_instr_src_index(tex, nir_tex_src_projector) >= 0 ||
        nir_tex_instr_src_index(tex, nir_tex_src_offset) >= 0 ||
        nir_tex_instr_src_index(tex, nir_tex_src_min_lod) >= 0)
       return false;
    int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
 
-   if (ci < 0 || tex->coord_components != (array || cube ? 3u : 2u))
+   if (ci < 0 || tex->coord_components != (array || cube || vol ? 3u : 2u))
       return false;
    b->cursor = nir_before_instr(instr);
    nir_def *coord = nir_f2f32(b, tex->src[ci].src.ssa);
@@ -2142,6 +2158,11 @@ lower_plane_filter_one(nir_builder *b, nir_tex_instr *tex,
                               .dest_type = nir_type_float32);
    nir_def *fn = NULL, *fu = NULL, *fv = NULL, *st = coord;
    bool vertex = b->shader->info.stage != MESA_SHADER_FRAGMENT;
+
+   /* (a volume's depth: the base level's, from textureSize) */
+   if (vol)
+      sz = nir_vec3(b, nir_channel(b, sz, 0), nir_channel(b, sz, 1),
+                    tex_size_f(b, tex, 2));
 
    if (cube) {
       cube_face(b, coord, &fn, &fu, &fv);
@@ -2213,7 +2234,10 @@ lower_plane_filter_one(nir_builder *b, nir_tex_instr *tex,
    float mag_top = mag_lin && !min_lin && mipped ? 0.501f : 0.0f;
    nir_def *l0, *l1 = NULL, *mw = NULL;
 
-   if (mip_lin) {
+   if (!mipped) {
+      /* (a volume sampled without a mipmap mode: its base level) */
+      l0 = nir_imm_float(b, 0.0f);
+   } else if (mip_lin) {
       nir_def *fl = nir_ffloor(b, lod);
 
       /* a level below 0 is level 0, where a magnified sample's taps read */
@@ -2227,7 +2251,7 @@ lower_plane_filter_one(nir_builder *b, nir_tex_instr *tex,
       l0 = nir_fmax(b, nir_fmax(b, l0, lo_min), nir_imm_float(b, 0.0f));
    }
    nir_def *r = plane_texels(b, tex, coord, fn, fu, fv, st, sz, rect, array,
-                             cube, l0, min_lin);
+                             cube, vol, l0, min_lin);
 
    /* The second level's weight, and 0 wherever the level-0 filter alone is
     * the answer: a magnified sample (lod at or below the cutoff) and one on
@@ -2239,12 +2263,12 @@ lower_plane_filter_one(nir_builder *b, nir_tex_instr *tex,
     * then-side anyway -- which a branch whose instances disagree may
     * (docs/ISA.md, "a divergent branch") -- is mixed to the level-0 value
     * and the branch can only save reads, not change a value. */
-   if (mip_lin) {
+   if (mip_lin && mipped) {
       nir_def *w = nir_bcsel(b, nir_flt(b, nir_imm_float(b, mag_top), lod),
                              mw, nir_imm_float(b, 0.0f));
       nir_if *nif = nir_push_if(b, nir_flt(b, nir_imm_float(b, 0.0f), w));
       nir_def *l1r = plane_texels(b, tex, coord, fn, fu, fv, st, sz, rect,
-                                  array, cube, l1, min_lin);
+                                  array, cube, vol, l1, min_lin);
       unsigned n = tex->def.num_components;
       nir_def *blend = nir_flrp(b, r, l1r, nir_replicate(b, w, n));
 
@@ -2255,7 +2279,7 @@ lower_plane_filter_one(nir_builder *b, nir_tex_instr *tex,
       /* (both filters, picked: the two differ, which is the rarer case, and a
        * branch here would hand a minified pixel the magnification filter) */
       nir_def *magr = plane_texels(b, tex, coord, fn, fu, fv, st, sz, rect,
-                                   array, cube, nir_imm_float(b, 0.0f),
+                                   array, cube, vol, nir_imm_float(b, 0.0f),
                                    mag_lin);
 
       r = nir_bcsel(b, nir_fge(b, nir_imm_float(b, mag_top), lod), magr, r);
@@ -5275,8 +5299,23 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
          bool mip = ss && ss->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
          bool mipped = ss && ss->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
                        v->u.tex.last_level > v->u.tex.first_level;
+         /* A volume's taps are all done here, at level 0 when it has one
+          * level (lower_srgb_filter is 2D only).  Mipmapped, only sides
+          * that are powers of two: those are the chain the TPU reads txl's
+          * levels from (sgx_tex_volume). */
+         const struct pipe_resource *t = v->texture;
+         bool vol = t->target == PIPE_TEXTURE_3D;
+         bool vol_chain = util_is_power_of_two_nonzero(t->width0) &&
+                          util_is_power_of_two_nonzero(t->height0) &&
+                          util_is_power_of_two_nonzero(t->depth0);
 
-         if (mipped && (mag || min || mip)) {
+         if (vol && !mipped && (mag || min)) {
+            k->plane |= 1u << unit;
+            if (mag)
+               k->plane_mag |= 1u << unit;
+            if (min)
+               k->plane_min |= 1u << unit;
+         } else if (mipped && (mag || min || mip) && (!vol || vol_chain)) {
             k->plane |= 1u << unit;
             if (mag)
                k->plane_mag |= 1u << unit;
