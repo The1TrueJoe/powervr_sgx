@@ -801,6 +801,24 @@ src_dep_or(nir_src *src, void *data)
    return true;
 }
 
+/* Desktop GL's built-in varyings (colours, back colours, fog, texture
+ * coordinates; also st's fixed-function shaders and GLES1 translation layers)
+ * are in the legacy slots, which the compiler doesn't assign: move them to VAR
+ * slots the program's own varyings leave free, each built-in its own whether
+ * this stage has it or not, so that two stages with the same varyings (a linked
+ * program's) place them alike; named after the built-in, so that a vertex
+ * shader compiled to its fragment shader's sets finds them anyway. st's
+ * two-sided colour reads the back colours in the fragment shader. */
+#define SGX_LEGACY_NAME "sgx_legacy"
+
+static const gl_varying_slot legacy_slots[] = {
+   VARYING_SLOT_COL0, VARYING_SLOT_COL1, VARYING_SLOT_BFC0,
+   VARYING_SLOT_BFC1, VARYING_SLOT_FOGC, VARYING_SLOT_TEX0,
+   VARYING_SLOT_TEX1, VARYING_SLOT_TEX2, VARYING_SLOT_TEX3,
+   VARYING_SLOT_TEX4, VARYING_SLOT_TEX5, VARYING_SLOT_TEX6,
+   VARYING_SLOT_TEX7,
+};
+
 /* The fragment shader's input of the slot says flat (assign_varyings'
  * name for it).  Not the vertex output: a GLSL one carries no
  * interpolation, and a TGSI one (u_blitter's, st's) reads flat */
@@ -809,11 +827,17 @@ out_flat(const nir_variable *var, const struct sgx_varyings *fs_vary)
 {
    unsigned slot = var->data.location - VARYING_SLOT_VAR0,
             frac = var->data.location_frac;
-   char name[32];
+   char name[32] = "";
 
-   if (var->data.location < VARYING_SLOT_VAR0)
+   /* (a built-in by the name remap_legacy_varyings gives it) */
+   for (unsigned i = 0; i < ARRAY_SIZE(legacy_slots); i++)
+      if (var->data.location == (int)legacy_slots[i])
+         snprintf(name, sizeof(name), SGX_LEGACY_NAME "%u", i);
+   if (!name[0] && var->data.location < VARYING_SLOT_VAR0)
       return false;
-   snprintf(name, sizeof(name), frac ? "sgx_v%u_%u" : "sgx_v%u", slot, frac);
+   if (!name[0])
+      snprintf(name, sizeof(name), frac ? "sgx_v%u_%u" : "sgx_v%u", slot,
+               frac);
    for (unsigned i = 0; fs_vary && i < fs_vary->n; i++)
       if (!strcmp(fs_vary->v[i].name, name))
          return fs_vary->v[i].flat;
@@ -979,24 +1003,6 @@ lower_vertex_id(nir_builder *b, nir_intrinsic_instr *in, void *data)
  * the way the compiler looks varyings up (sgx_nir.c var_names): st names a
  * packed varying "packed:a,b", one name per varying it holds.
  */
-/* Desktop GL's built-in varyings (colours, back colours, fog, texture
- * coordinates; also st's fixed-function shaders and GLES1 translation layers)
- * are in the legacy slots, which the compiler doesn't assign: move them to VAR
- * slots the program's own varyings leave free, each built-in its own whether
- * this stage has it or not, so that two stages with the same varyings (a linked
- * program's) place them alike; named after the built-in, so that a vertex
- * shader compiled to its fragment shader's sets finds them anyway. st's
- * two-sided colour reads the back colours in the fragment shader. */
-#define SGX_LEGACY_NAME "sgx_legacy"
-
-static const gl_varying_slot legacy_slots[] = {
-   VARYING_SLOT_COL0, VARYING_SLOT_COL1, VARYING_SLOT_BFC0,
-   VARYING_SLOT_BFC1, VARYING_SLOT_FOGC, VARYING_SLOT_TEX0,
-   VARYING_SLOT_TEX1, VARYING_SLOT_TEX2, VARYING_SLOT_TEX3,
-   VARYING_SLOT_TEX4, VARYING_SLOT_TEX5, VARYING_SLOT_TEX6,
-   VARYING_SLOT_TEX7,
-};
-
 /* where remap_legacy_varyings put a vertex output's built-in slot loc (loc
  * itself when it isn't one, or wasn't moved) */
 static unsigned
@@ -1183,7 +1189,7 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite)
       v->precision = var->data.precision;
       v->noperspective =
          var->data.interpolation == INTERP_MODE_NOPERSPECTIVE;
-      v->flat = !legacy && nir->info.stage == MESA_SHADER_FRAGMENT &&
+      v->flat = nir->info.stage == MESA_SHADER_FRAGMENT &&
                 var->data.interpolation == INTERP_MODE_FLAT;
       if (split) {
          /* (whole numbers to 65535: an F32 iteration) */
