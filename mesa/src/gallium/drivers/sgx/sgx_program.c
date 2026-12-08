@@ -675,7 +675,7 @@ lower_tex_array(nir_builder *b, nir_tex_instr *tex, void *data)
    return true;
 }
 
-/* Without SGX_DEBUG=tex3d a 3D texture is one texel (max_texture_3d_levels
+/* With SGX_DEBUG=notex3d a 3D texture is one texel (max_texture_3d_levels
  * = 1), kept as a 1x1 2D texture
  * (sgx_resource), which every (s, t, r) reads whatever the wrap and filter:
  * its samples become 2D ones at (s, t). Sizes and level counts keep the
@@ -3707,7 +3707,7 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
    return true;
 }
 
-/* transform feedback (SGX_DEBUG=xfb, docs/GL3.md H4): the compiler stores
+/* transform feedback (sgx_xfb, docs/GL3.md H4): the compiler stores
  * each captured component from the vertex program (sgx_compile.c emit_xfb)
  * at its buffer's address (SGX_K_XFB + b) + slot * stride, slot an input in
  * the attribute slot after the shader's own that the draw fills with the
@@ -3720,7 +3720,7 @@ setup_xfb(const nir_shader *nir, struct sgx_compile_options *opts,
    const nir_xfb_info *x = nir->xfb_info;
 
    so->xfb_slot = 0;
-   if (!(sgx_drv_debug & SGX_DEBUG_XFB) || !x || !x->output_count)
+   if (!sgx_xfb() || !x || !x->output_count)
       return;
    for (unsigned i = 0; i < x->output_count; i++) {
       const nir_xfb_output_info *o = &x->outputs[i];
@@ -3787,7 +3787,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                unsigned srgb, uint32_t srgb_filter, const uint16_t *swz,
                uint32_t not_bgra, const uint8_t *vtx_fmt, bool points,
                uint32_t depth, const uint8_t *compare, uint32_t dep_mip,
-                uint32_t es2_mag, bool cov, bool poly_offset, bool poly_clamp)
+                uint32_t es2_mag, bool cov, bool poly_offset)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
    nir_shader *nir = nir_shader_clone(NULL, orig);
@@ -3832,7 +3832,6 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
     * F16 and literals in SA, where libusc converts in a secondary program */
    opts.driver_consts = true;
    opts.poly_offset = poly_offset ? SGX_K_POLYOFF : 0;
-   opts.poly_clamp = poly_clamp ? SGX_K_POLYOFF : 0;
    /* GLSL 1.30's integers, once the screen has them: the cap is the
     * screen's, so GLSL ES 1.00 programs come with integers then too */
    opts.native_integers = so->native_integers =
@@ -3851,7 +3850,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
     * (sgx_tex_format): all of them unless the variant says otherwise */
    /* a unit sampled for a compare holds a depth texture */
    uint32_t shadow = shadow_units(nir);
-   /* (a vertex program's samples too, SGX_DEBUG=vtf: its units' variant from
+   /* (a vertex program's samples too, sgx_vtf: its units' variant from
     * sgx_vs_for) */
    opts.tex_bgra = ~not_bgra & ~(depth | shadow);
    opts.tex_f32 = depth | shadow;
@@ -3929,7 +3928,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       if (so->wrap_rep | so->wrap_mir)
          NIR_PASS(_, nir, nir_shader_instructions_pass, lower_word32_wrap,
                   nir_metadata_control_flow, so);
-      if (!(sgx_drv_debug & SGX_DEBUG_TEX3D))
+      if (!sgx_tex3d())
          NIR_PASS(_, nir, nir_shader_instructions_pass, lower_tex_3d,
                   nir_metadata_control_flow, NULL);
       NIR_PASS(_, nir, nir_lower_tex, &tex);
@@ -4280,9 +4279,9 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
        * in it, the TPU samples at a constant coordinate; the DDK's for a
        * sprite's coordinate set (`sprite`) is 1 */
       sgx_pack(&so->prog.tsp_prec, TA_STATE_TSP1, t1) t1.f16 = sprite ? 1 : 0;
-      /* user clip planes 0..n_clip-1 (st's clip distances), their results
-       * after the point size */
-      so->prog.clip_planes = BITFIELD_MASK(MIN2(out.n_clip, 6));
+      /* user clip planes 0..n_clip-1 (st's clip distances, up to 8 with
+       * GLSL 1.30), their results after the sets, before the point size */
+      so->prog.clip_planes = BITFIELD_MASK(out.n_clip);
       so->prog.out_dwords = dwords + (vary.point_size ? 1 : 0) + out.n_clip;
       so->prog.const_dwords = so->const_dwords;
    } else {
@@ -4605,14 +4604,14 @@ sgx_create_shader_state(struct pipe_context *pctx,
          so->rt_target = 1;
       so->dep_lod_units = dep_lod_units(nir);
       bool ok = compile_shader(ctx, so, nir, NULL, 0, 0, NULL, 0, NULL, false,
-                                0, NULL, 0, 0, false, false, false);
+                                0, NULL, 0, 0, false, false);
 
       ctx->stats.compile_ns += os_time_get_nano() - t;
-      /* More varyings than the ten sets of four hold (SGX_DEBUG=bigvary
-       * reports ES 3.0's 60 components): the link fails, with the reason,
-       * rather than the draws drawing nothing.  Only with bigvary, so the
-       * default path links what it linked before */
-      if ((sgx_drv_debug & SGX_DEBUG_BIGVARY) &&
+      /* More varyings than the ten sets of four hold (sgx_bigvary reports
+       * ES 3.0's 60 components): the link fails, with the reason, rather
+       * than the draws drawing nothing.  Only with bigvary, so nobigvary
+       * links what 0.2 linked */
+      if (sgx_bigvary() &&
           nir->info.stage == MESA_SHADER_FRAGMENT && so->vary &&
           so->vary->overflow && cso->report_compile_error) {
          unsigned comps = 0;
@@ -4651,7 +4650,7 @@ sgx_create_shader_state(struct pipe_context *pctx,
 
       so->ht_compiled =
          compile_shader(ctx, so, ht_fs, NULL, 0, 0, NULL, 0, NULL, false, 0, NULL, 0,
-                        0, false, false, false);
+                        0, false, false);
       ctx->stats.compile_ns += os_time_get_nano() - t;
       if (!so->ht_compiled || (fixed && !(sgx_drv_debug & SGX_DEBUG_HT_COMPILE)))
          so->kind = fixed;
@@ -4859,12 +4858,15 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
       unsigned plane = sgx_tex_plane_format(v->texture);
 
       /* T1 0x05 hands the compiler's unpack B, G, R, A: the shader's even
-       * channels must be swapped for a layered 565 sample (a 2D one is
-       * already correct).  Clearing not_bgra sets the compiler's tex_bgra
-       * bit, whose TEXEL_LANE maps lanes 0 and 2 to each other. */
+       * channels must be swapped for a layered 565 sample, or one whose
+       * level the program picks (npot_levels), both with their state in
+       * temporaries (a plain 2D one is already correct).  Clearing not_bgra
+       * sets the compiler's tex_bgra bit, whose TEXEL_LANE maps lanes 0 and
+       * 2 to each other. */
       bool bgr565_layered = v->format == PIPE_FORMAT_B5G6R5_UNORM &&
                             (v->texture->target == PIPE_TEXTURE_2D_ARRAY ||
-                             v->texture->target == PIPE_TEXTURE_3D);
+                             v->texture->target == PIPE_TEXTURE_3D ||
+                             (k->npot & (1u << unit)));
 
       if ((!sgx_tex_bgra(v->format) && !bgr565_layered) || plane)
          k->not_bgra |= 1u << unit;
@@ -5075,8 +5077,7 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    tex_key_set(*slot, &k);
    if (!compile_shader(ctx, *slot, vs->nir, fs ? fs->vary : NULL, k.srgb,
                        k.srgb_filter, k.swz, k.not_bgra, vtx_fmt, points,
-                         k.depth, k.compare, 0, k.es2_mag, false, poly_off,
-                         false) ||
+                         k.depth, k.compare, 0, k.es2_mag, false, poly_off) ||
        !(*slot)->prog.code) {
       FREE((*slot)->vary);
       FREE(*slot);
@@ -5100,8 +5101,7 @@ sgx_fs_textures_used(const struct sgx_pipe_shader *fs)
 }
 
 static struct sgx_pipe_shader *
-fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
-       bool poly_clamp)
+fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
 {
    struct sgx_pipe_shader **slot;
    struct tex_key k;
@@ -5178,7 +5178,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
                    ctx->base.screen->shader_caps[MESA_SHADER_FRAGMENT].integers,
                    ctx->views, ctx->samplers,
                    &k) &&
-        !rt_int && !rt_target && !rt_srgb && !lines && !cov && !poly_clamp)
+        !rt_int && !rt_target && !rt_srgb && !lines && !cov)
       return fs;
    for (unsigned i = 0; i < ARRAY_SIZE(fs->variants_srgb); i++) {
       if (fs->variants_srgb[i] && tex_key_is(fs->variants_srgb[i], &k) &&
@@ -5188,7 +5188,6 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
           fs->variants_srgb[i]->rt_srgb == rt_srgb &&
           fs->variants_srgb[i]->no_discard == lines &&
            fs->variants_srgb[i]->cov == cov &&
-           fs->variants_srgb[i]->poly_clamp == poly_clamp &&
           !memcmp(&fs->variants_srgb[i]->rt_blend, &rt_blend,
                   sizeof(rt_blend)) &&
           !memcmp(fs->variants_srgb[i]->rt_blend_color, rt_blend_color,
@@ -5210,7 +5209,6 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
    (*slot)->rt_srgb = rt_srgb;
    (*slot)->no_discard = lines;
     (*slot)->cov = cov;
-    (*slot)->poly_clamp = poly_clamp;
    memcpy(&(*slot)->rt_blend, &rt_blend, sizeof(rt_blend));
    memcpy((*slot)->rt_blend_color, rt_blend_color, sizeof(rt_blend_color));
    if (k.plane)
@@ -5229,7 +5227,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
               k.dep_mip);
    if (!compile_shader(ctx, *slot, fs->nir, NULL, k.srgb, k.srgb_filter, k.swz,
                        k.not_bgra, NULL, false, k.depth, k.compare, k.dep_mip,
-                         k.es2_mag, cov, false, poly_clamp) ||
+                         k.es2_mag, cov, false) ||
        !(*slot)->code) {
       FREE((*slot)->vary);
       FREE(*slot);
@@ -5271,23 +5269,20 @@ sgx_vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
 }
 
 struct sgx_pipe_shader *
-sgx_fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
-           bool poly_clamp)
+sgx_fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
 {
    struct sgx_pipe_shader *v;
 
    if (ctx->fs_memo.out && ctx->fs_memo.gen == ctx->fs_gen &&
        ctx->fs_memo.fs == fs && ctx->fs_memo.rt_index == ctx->rt_index &&
-       ctx->fs_memo.rt_plane == ctx->rt_plane && ctx->fs_memo.lines == lines &&
-       ctx->fs_memo.poly_clamp == poly_clamp)
+       ctx->fs_memo.rt_plane == ctx->rt_plane && ctx->fs_memo.lines == lines)
       return ctx->fs_memo.out;
-   v = fs_for(ctx, fs, lines, poly_clamp);
+   v = fs_for(ctx, fs, lines);
    ctx->fs_memo.gen = ctx->fs_gen;
    ctx->fs_memo.fs = fs;
    ctx->fs_memo.rt_index = ctx->rt_index;
    ctx->fs_memo.rt_plane = ctx->rt_plane;
    ctx->fs_memo.lines = lines;
-   ctx->fs_memo.poly_clamp = poly_clamp;
    ctx->fs_memo.out = v;
    return v;
 }

@@ -13,7 +13,7 @@
  * (the level-0 copy), and a 16x16 face magnified 4x with LINEAR (four taps
  * in the shader; where the format's _linear extension is offered), whose
  * interior is checked against a bilinear filter on the CPU.  Sizes 8 (packed faces), 16 and 64.  GLES2; float textures need
- * SGX_DEBUG=glsl130 until the ES 3.0 switch.
+ * the native integers (off with SGX_DEBUG=noglsl130).
  *
  *   sgx_cubeplanes
  *

@@ -6,17 +6,17 @@
 /*
  * PR #200, Joe's Q1 and Q3 on the SGX545 tablet.
  *
- * Q1: write a depth at window 0.5 with the same glPolygonOffset units through
- * the two paths the PR takes -- the vertex program (factor 0, so lower_poly_offset
- * adds units*r*w to clip z) and the fragment program (factor != 0, flat quad,
- * so add_poly_clamp adds units*r to window depth) -- then probe the stored
- * depth back with GL_EQUAL at 0.5 + k*2^-24.  The k that matches is the
- * offset in units of 2^-24 of window depth; the two paths have to agree.
+ * Q1: write a depth at window 0.5 with the same glPolygonOffset units, with
+ * factor 0 and with factor != 0 on a flat quad (the vertex program's
+ * lower_poly_offset adds units*r*w to clip z either way; the factor is the
+ * ISP's), then probe the stored depth back with GL_EQUAL at 0.5 + k*2^-24.
+ * The k that matches is the offset in units of 2^-24 of window depth; the two
+ * have to agree.
  *
- * Q3: many overlapping quads at the same depth with GL_LESS.  With no offset
- * (or units only) the depth test rejects the later quads before the shader;
- * with a slope factor the fragment program writes gl_FragDepth, so every
- * fragment is shaded (pass type 5, ISA.md H10).  Print ms/frame for both.
+ * Q3: many overlapping quads at the same depth with GL_LESS, with no offset
+ * and with a slope factor.  The PR's first fragment-program path wrote
+ * gl_FragDepth, so every fragment was shaded (pass type 5, ISA.md H10); the
+ * ISP's keeps early-Z.  Print ms/frame for both.
  *
  *   zig cc -target x86-linux-gnu.2.36 -O2 -isystem <root>/usr/include \
  *     -o sgx_polyr2 sgx_polyr2.c \

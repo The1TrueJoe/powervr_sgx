@@ -50,9 +50,10 @@ struct sgx_const {
 #define SGX_MAX_VS_UNIFORMS 384
 #define SGX_MAX_VS_CONST_DWORDS ((SGX_MAX_VS_UNIFORMS + 9) * 4)
 /* a fragment program's uniforms, in vec4 (GL_MAX_FRAGMENT_UNIFORM_VECTORS):
- * ES 3.0's 224, and the 1 st keeps on top for the lowered alpha test (its 4
- * components come off the limit, so the application's 224 stay) */
-#define SGX_MAX_FS_UNIFORMS 224
+ * GL 3.0's 1024 components (ES 3.0 asks 224 vec4), and the 1 st keeps on
+ * top for the lowered alpha test (its 4 components come off the limit, so
+ * the application's 256 stay) */
+#define SGX_MAX_FS_UNIFORMS 256
 #define SGX_MAX_FS_CONST_DWORDS ((SGX_MAX_FS_UNIFORMS + 1) * 4)
 /* constants the driver fills: texture unit u's level-0 width and height at
  * SGX_K_TEXSIZE + 2u (st's textureSize, as its rectangle lookups scale by
@@ -66,12 +67,8 @@ struct sgx_const {
 static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
               "the texture sizes overlap gl_InstanceID");
 /* the vertex constant the draw fills with the polygon offset's constant term,
- * units * r, a float (the compiler's lower_poly_offset); the fragment
- * program's own offset emulation reads it too (sgx_program.c add_poly_clamp) */
+ * units * r, a float (the compiler's lower_poly_offset) */
 #define SGX_K_POLYOFF 2041
-/* the fragment constant the draw fills with the polygon offset's slope
- * factor (add_poly_clamp) */
-#define SGX_K_POLYFACTOR 2042
 /* The driver's block of constant numbers for programs compiled with the
  * compiler's native integers (docs/GL3.md, "Crossing the driver/compiler
  * line"): unit u's base-level width, height and depth at SGX_K_SIZE + 3u,
@@ -81,9 +78,6 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
 #define SGX_K_SIZE_UNITS   16
 static_assert(SGX_K_INSTANCE < SGX_K_POLYOFF && SGX_K_POLYOFF < SGX_K_SIZE,
               "the offset's constant is past gl_InstanceID");
-static_assert(SGX_K_POLYOFF < SGX_K_POLYFACTOR &&
-                  SGX_K_POLYFACTOR < SGX_K_SIZE,
-              "the offset's factor is past its constant term");
 #define SGX_K_INSTANCE_INT 2096
 #define SGX_K_UBO          2104
 #define SGX_UBO_BYTES      65536 /* a block's size, GL_MAX_UNIFORM_BLOCK_SIZE */
@@ -328,13 +322,12 @@ struct sgx_pipe_shader {
    /* vertex: a variant adding the polygon offset's constant term to the
     * position (lower_poly_offset) */
    bool poly_off;
-   /* fragment: a variant computing the polygon offset and clamping its
-    * result, writing gl_FragDepth (add_poly_clamp) */
-   bool poly_clamp;
    /* the format of the buffer texture bound to each unit, which texelFetch
     * unpacks (lower_tbo); PIPE_FORMAT_NONE: none, which reads 0 */
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
-   struct sgx_pipe_shader *variants_srgb[8];
+   /* (room for a variant each of 8 colour buffers and a few more, so a draw
+    * into all 8 doesn't compile them again every time) */
+   struct sgx_pipe_shader *variants_srgb[16];
    unsigned next_variant_srgb;
 };
 
@@ -443,7 +436,7 @@ struct sgx_context {
       uint32_t gen;
       const void *fs;
       unsigned rt_index, rt_plane;
-      bool lines, poly_clamp;
+      bool lines;
       void *out;
    } fs_memo;
    struct {
@@ -487,7 +480,7 @@ struct sgx_context {
    bool tbo_failed;
    struct pipe_sampler_state *samplers[PIPE_MAX_SAMPLERS]; /* fragment */
    struct pipe_sampler_view *views[PIPE_MAX_SHADER_SAMPLER_VIEWS]; /* fragment */
-   /* the vertex stage's (SGX_DEBUG=vtf: sgx_vtf) */
+   /* the vertex stage's (sgx_vtf) */
    struct pipe_sampler_state *vs_samplers[PIPE_MAX_SAMPLERS];
    struct pipe_sampler_view *vs_views[PIPE_MAX_SHADER_SAMPLER_VIEWS];
 
@@ -534,16 +527,13 @@ struct sgx_context {
    /* the polygon offset's constant term for this draw, units * r as a float:
     * the vertex program's SGX_K_POLYOFF (sgx_draw.c, fill_consts) */
    float poly_off;
-   /* the polygon offset's slope factor for this draw: SGX_K_POLYFACTOR, the
-    * fragment variant that computes and clamps the offset (add_poly_clamp) */
-   float poly_factor;
    /* the instance this draw is (an instanced draw is one draw per instance,
     * sgx_draw_vbo): gl_InstanceID, and the draw's first instance */
    unsigned instance, base_instance;
    bool warned_shader, warned_prim, warned_blend, warned_varyings, warned_cube,
       warned_frag_depth;
 
-   /* transform feedback (SGX_DEBUG=xfb): the bound buffers */
+   /* transform feedback (sgx_xfb): the bound buffers */
    struct pipe_stream_output_target *so_targets[PIPE_MAX_SO_BUFFERS];
    unsigned num_so_targets;
    /* the draw's capture addresses (SGX_K_XFB), and where a pass that only

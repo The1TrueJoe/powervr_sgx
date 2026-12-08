@@ -1240,7 +1240,7 @@ dep_states(struct sgx_context *ctx, const struct sgx_pipe_shader *so,
    return true;
 }
 
-/* the views bound to a stage's units (the vertex stage's: SGX_DEBUG=vtf) */
+/* the views bound to a stage's units (the vertex stage's: sgx_vtf) */
 static struct pipe_sampler_view **
 stage_views(struct sgx_context *ctx, mesa_shader_stage stage)
 {
@@ -1342,13 +1342,10 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
         }
         if (k->k == SGX_K_COVERAGE + 4)
            v = ctx->blend && ctx->blend->base.alpha_to_coverage ? 1.0f : 0.0f;
-        /* the polygon offset's constant term (the compiler's lower_poly_offset,
-         * or a fragment variant's add_poly_clamp) */
+        /* the polygon offset's constant term (the compiler's
+         * lower_poly_offset) */
         if (k->k == SGX_K_POLYOFF)
            v = ctx->poly_off;
-        /* and its slope factor (a fragment variant's add_poly_clamp) */
-        if (stage == MESA_SHADER_FRAGMENT && k->k == SGX_K_POLYFACTOR)
-           v = ctx->poly_factor;
       /* a 32-bit word as it is: a uniform's bits (an integer's too), or one
        * of the native-integer block's integers; the driver's other
        * constants are the float v */
@@ -2234,7 +2231,7 @@ xfb_scratch(struct sgx_context *ctx)
    return true;
 }
 
-/* Transform feedback (SGX_DEBUG=xfb, docs/GL3.md H4): the draw as a list of
+/* Transform feedback (sgx_xfb, docs/GL3.md H4): the draw as a list of
  * its primitives' vertices in GL's order (expanded_vertex: a strip's odd
  * triangles t+1, t, t+2, a fan's 0, t+1, t+2), each gathered on its own with
  * its number in the capture in the slot input, so the vertex program runs
@@ -2566,12 +2563,10 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
                        ((ctx->sample_mask & all) != all ||
                         (ctx->blend && ctx->blend->base.alpha_to_coverage));
     }
-    /* The polygon offset of this draw.  Its terms are the ISP's by default:
-     * the constant one is wrong in a compiled vertex program (the ISP adds
-     * units*r to z before its divide by w, so the program adds it, poly_off)
-     * and the slope-scaled one is never clamped to the depth range, so a
-     * compiled fragment program computes both and writes the clamped depth
-     * (poly_clamp, add_poly_clamp) */
+    /* The polygon offset of this draw.  Its terms are the ISP's, but the
+     * constant one is wrong in a compiled vertex program (the ISP adds
+     * units*r to z before its divide by w), so the program adds it
+     * (poly_off) */
     bool off = false;
     float off_units = 0.0f, off_factor = 0.0f;
     if (ctx->rasterizer) {
@@ -2587,17 +2582,15 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
     }
     /* Polygon offset is the ISP's job: ISPB b23 plus render details
      * +0x14/+0x18.  The capture in docs/STATE.md:1665 shows no fragment
-     * program for it; that keeps early-Z.  Measured on the tablet with this
-     * path forced: 1.83 vs 24.00 ms/frame for 64 overlapping quads, and GLES2
-     * 49/49, GLES3 merge 28/30 with 0 Pass->Fail, i.e. the same results as the
-     * shader path. */
-    bool poly_clamp = false;
+     * program for it; that keeps early-Z (a fragment program writing the
+     * offset depth measured 24.00 vs 1.83 ms/frame for 64 overlapping quads,
+     * with the same dEQP results). */
    /* the fragment shader as these textures need it (sRGB decoded) */
-   struct sgx_pipe_shader *fs = sgx_fs_for(ctx, ctx->fs, false, poly_clamp);
+   struct sgx_pipe_shader *fs = sgx_fs_for(ctx, ctx->fs, false);
    /* lines can't take a discarding program (drop_discards) */
    if (fs && u_reduced_prim(info->mode) == MESA_PRIM_LINES &&
        fs->discard_pa >= 0)
-      fs = sgx_fs_for(ctx, ctx->fs, true, poly_clamp);
+      fs = sgx_fs_for(ctx, ctx->fs, true);
    if (!fs)
       SKIP("no fragment shader variant");
    /* cube maps sampled without mipmapping, from their level-0 copy: brought
@@ -2605,7 +2598,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
     * Only the units the shader samples: a view left bound to another unit
     * is not this draw's */
    for (unsigned stage = 0; stage < 2; stage++) {
-      /* the fragment units, then the vertex ones (SGX_DEBUG=vtf) */
+      /* the fragment units, then the vertex ones (sgx_vtf) */
       bool vtx = stage == 1;
       uint32_t used = sgx_fs_textures_used(vtx ? ctx->vs : ctx->fs);
       struct pipe_sampler_view **views = vtx ? ctx->vs_views : ctx->views;
@@ -2648,7 +2641,6 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
    }
    build_state(ctx, &st);
    ctx->poly_off = 0.0f;
-   ctx->poly_factor = 0.0f;
    if (off) {
       st.depth_bias = true;
       /* The ISP's constant term is units * r added to z before its divide by
@@ -2656,13 +2648,10 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
        * the divide instead, z += units * r * w (lower_poly_offset, the
        * constant SGX_K_POLYOFF), and the ISP's units go 0.  The fixed
        * programs (a clear, a blit) have no such constant and keep them */
-      poly_off = !poly_clamp && ctx->vs->kind == SGX_SHADER_COMPILED &&
+      poly_off = ctx->vs->kind == SGX_SHADER_COMPILED &&
                  lrintf(off_units) != 0;
-      /* A fragment program that computes the offset itself (add_poly_clamp)
-       * takes both terms: the ISP's go 0, and its depth stands in for the
-       * biased one */
-      st.bias_units = poly_clamp || poly_off ? 0 : lrintf(off_units);
-      st.bias_factor = poly_clamp ? 0.0f : off_factor;
+      st.bias_units = poly_off ? 0 : lrintf(off_units);
+      st.bias_factor = off_factor;
       /* The vertex program adds its constant to clip z; after the divide by
        * w and the map to window depth the fragment gets half of it, so the
        * constant put in z is 2*units*r (EQUAL probe: units 8 -> k 32).  The
@@ -3370,8 +3359,8 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
       t = os_time_get_nano();
    ctx->base_instance = info->start_instance;
    /* PRIMITIVES_GENERATED counts the draws without a capture too
-    * (SGX_DEBUG=xfb; xfb_draw counts its own) */
-   if ((sgx_drv_debug & SGX_DEBUG_XFB) &&
+    * (sgx_xfb; xfb_draw counts its own) */
+   if (sgx_xfb() &&
        !(ctx->num_so_targets && ctx->vs && ctx->vs->xfb_slot)) {
       for (unsigned n = 0; n < num_draws; n++)
          ctx->xfb_prims_generated +=

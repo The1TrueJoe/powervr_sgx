@@ -4,7 +4,7 @@
  */
 
 /*
- * EXT_texture_compression_rgtc on an ES 3.0 context (SGX_DEBUG=glsl130).
+ * EXT_texture_compression_rgtc on an ES 3.0 context.
  * The driver has no RGTC format: st offers the extension through its
  * compressed fallback (allow_compressed_fallback, on by default) once
  * R8 / RG8 UNORM and SNORM sample, and decodes each upload on the CPU into
@@ -17,7 +17,7 @@
  *  2. the same through glCompressedTexSubImage2D into an 8x8 corner
  *  3. LINEAR between two texels of RED_RGTC1
  *
- *   MESA_GLES_VERSION_OVERRIDE=3.0 SGX_DEBUG=glsl130 EGL_PLATFORM=surfaceless
+ *   MESA_GLES_VERSION_OVERRIDE=3.0 EGL_PLATFORM=surfaceless
  *   sgx_rgtc
  *
  * zig cc -target x86-linux-gnu.2.36 -isystem <root>/usr/include -o sgx_rgtc

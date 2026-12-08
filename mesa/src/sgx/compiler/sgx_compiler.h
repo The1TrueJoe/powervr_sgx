@@ -92,13 +92,6 @@ struct sgx_compile_options {
     * window depth halves it), a float (the driver's lower_poly_offset: the
     * ISP would add the term before the divide by w).  0: none */
    unsigned poly_offset;
-   /* fragment shader: the program computes the polygon offset itself and
-    * clamps the result to the depth range, storing it as gl_FragDepth: the
-    * offset's constant term, units * r, is the constant number here, and its
-    * slope factor the one after it, both floats the draw fills (the driver's
-    * add_poly_clamp: the ISP's own terms go 0 and its slope term is never
-    * clamped).  0: none */
-   unsigned poly_clamp;
    /* fragment shader: bit n set, texture unit n's texels arrive with red and
     * blue swapped (an RGBA8 view sampled as T1 0x0d):
     * byte 0 is blue, 2 red, the colour output's order. A texel that is the
@@ -350,11 +343,12 @@ struct sgx_shader {
    uint32_t in_mask[4];
    /* vertex: output set sizes (o4 on); 0 = unused */
    unsigned set_comps[SGX_MAX_SETS];
-   bool point_size; /* vertex: writes the point size (f32), after the sets */
+   bool point_size; /* vertex: writes the point size (f32), the last output */
    unsigned n_out_regs; /* vertex: o registers written */
    /* vertex: user clip distances 0..n_clip-1, plane p's in o<clip_o + p>
-    * through fdpc into cp<p>; the driver enables planes 0..n_clip-1 in the
-    * TA's output select (b0-5) and counts n_clip more output dwords */
+    * through fdpc into cp<p>, after the sets; the driver enables planes
+    * 0..n_clip-1 in the TA's output select (b0-7) and counts n_clip more
+    * output dwords */
    unsigned n_clip, clip_o;
    /* SA registers used from sa_base on (constants and the compiler's own) */
    unsigned sa_slots;

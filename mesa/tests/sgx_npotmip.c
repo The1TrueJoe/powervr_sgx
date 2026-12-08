@@ -22,8 +22,8 @@
  *     the first back; and glGenerateMipmap of a level 0 drawn on the GPU.
  * RGBA8 and the 32-bit formats are a chain the sampler walks; L8 and RGB565
  * pick their level in the program, as volumes do.
- * GLES2; needs SGX_DEBUG=glsl130 (the native integers) on a tree without
- * the ES 3.0 switch, and tex3d for the volume.
+ * GLES2; needs the native integers and 3D textures for the volume (off
+ * with SGX_DEBUG=noglsl130 and notex3d).
  *
  *   sgx_npotmip
  *

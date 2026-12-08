@@ -48,6 +48,9 @@ struct ht_stage {
    unsigned n_sa;
    bool scissored;
    float scissor[4]; /* x0, y0, x1, y1, in window coordinates */
+   /* the depth test always passes and nothing's written: the vertices' z
+    * is 1/w, the TSP's perspective divide (ht_emit) */
+   bool z_rhw;
    int err;
 };
 
@@ -57,11 +60,11 @@ ht_stage(struct draw_stage *s)
    return (struct ht_stage *)s;
 }
 
-/* x, y, z, then the attributes: a compiled program's sets, a texture's
- * coordinates and colour, or a colour */
+/* x, y, z and 1/w, then the attributes: a compiled program's sets, a
+ * texture's coordinates and colour, or a colour */
 #define HT_ATTRS (2 * SGXWS_HT_MAX_SETS)
 struct ht_vtx {
-   float v[3 + HT_ATTRS];
+   float v[4 + HT_ATTRS];
 };
 
 static void
@@ -70,34 +73,42 @@ ht_emit(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
 {
    const struct ht_vtx *t[3] = {a, b, c};
    float xyz[3][3], uv[3][2], rgba[3][4];
+   float rmax = MAX3(a->v[3], b->v[3], c->v[3]);
 
    if (st->err)
       return;
-   for (int i = 0; i < 3; i++)
+   for (int i = 0; i < 3; i++) {
       memcpy(xyz[i], t[i]->v, sizeof(xyz[i]));
+      /* the TSP divides the attributes by z as 1/w (classic PowerVR):
+       * with depth unused, z carries 1/w, scaled per triangle into (0, 1]
+       * (the divide doesn't see the scale) */
+      if (st->z_rhw && rmax > 0.0f)
+         xyz[i][2] = t[i]->v[3] / rmax;
+   }
    if (st->prog) {
-      const float *v[3] = {a->v + 3, b->v + 3, c->v + 3};
+      const float *v[3] = {a->v + 4, b->v + 4, c->v + 4};
 
       st->err = sgxws_ht_tri_prog(st->ctx->hw, xyz, v, &st->prog_hw, st->sa, st->n_sa);
       return;
    }
    if (st->textured) {
       for (int i = 0; i < 3; i++) {
-         memcpy(uv[i], t[i]->v + 3, sizeof(uv[i]));
-         memcpy(rgba[i], t[i]->v + 5, sizeof(rgba[i]));
+         memcpy(uv[i], t[i]->v + 4, sizeof(uv[i]));
+         memcpy(rgba[i], t[i]->v + 6, sizeof(rgba[i]));
       }
       st->err = sgxws_ht_tri_tex(st->ctx->hw, xyz, uv, &st->tex,
                                  st->tcol >= 0 ? (const float(*)[4])rgba : NULL);
       return;
    }
    for (int i = 0; i < 3; i++)
-      memcpy(rgba[i], t[i]->v + 3, sizeof(rgba[i]));
+      memcpy(rgba[i], t[i]->v + 4, sizeof(rgba[i]));
    st->err = sgxws_ht_tri(st->ctx->hw, xyz, rgba);
 }
 
 /* The scissor (this core's ISP has none): the triangle clipped to it, a fan.
- * Its attributes are interpolated in window space, as the core does, so the
- * pieces draw the pixels of the whole the scissor keeps */
+ * Its attributes are interpolated as the core does, in window space, or
+ * perspective-correct when z carries 1/w, so the pieces draw the pixels of
+ * the whole the scissor keeps */
 static void
 ht_clip(struct ht_stage *st, const struct ht_vtx in[3], unsigned n)
 {
@@ -120,10 +131,13 @@ ht_clip(struct ht_stage *st, const struct ht_vtx in[3], unsigned n)
          if (da >= 0)
             dst[out++] = *a;
          if ((da >= 0) != (db >= 0)) {
-            float t = da / (da - db);
+            float t = da / (da - db), ra = st->z_rhw ? a->v[3] : 1.0f,
+                  rb = st->z_rhw ? b->v[3] : 1.0f, r = ra + t * (rb - ra);
 
-            for (unsigned k = 0; k < 3 + n; k++)
+            for (unsigned k = 0; k < 4; k++)
                dst[out].v[k] = a->v[k] + t * (b->v[k] - a->v[k]);
+            for (unsigned k = 4; k < 4 + n; k++)
+               dst[out].v[k] = (ra * a->v[k] + t * (rb * b->v[k] - ra * a->v[k])) / r;
             out++;
          }
       }
@@ -148,27 +162,27 @@ ht_tri(struct draw_stage *s, struct prim_header *h)
    for (int i = 0; i < 3; i++) {
       const float *p = h->v[i]->data[st->pos];
 
-      memcpy(v[i].v, p, 3 * sizeof(float));
+      memcpy(v[i].v, p, 4 * sizeof(float));
       if (st->prog) {
          static const float zero[4];
 
          n = 2 * st->prog_hw.n_sets;
          for (unsigned s = 0; s < st->prog_hw.n_sets / 2; s++)
-            memcpy(v[i].v + 3 + 4 * s,
+            memcpy(v[i].v + 4 + 4 * s,
                    st->set_out[s] >= 0 ? h->v[i]->data[st->set_out[s]] : zero,
                    4 * sizeof(float));
       } else if (st->textured) {
          n = 6;
-         memcpy(v[i].v + 3, h->v[i]->data[st->col], 2 * sizeof(float));
+         memcpy(v[i].v + 4, h->v[i]->data[st->col], 2 * sizeof(float));
          if (st->tcol >= 0)
-            memcpy(v[i].v + 5, h->v[i]->data[st->tcol], 4 * sizeof(float));
+            memcpy(v[i].v + 6, h->v[i]->data[st->tcol], 4 * sizeof(float));
       } else {
          const float *c = st->col < 0    ? st->rgba
                           : st->flat < 0 ? h->v[i]->data[st->col]
                                          : h->v[st->flat]->data[st->col];
 
          n = 4;
-         memcpy(v[i].v + 3, c, 4 * sizeof(float));
+         memcpy(v[i].v + 4, c, 4 * sizeof(float));
       }
       if (st->scissored)
          inside &= p[0] >= st->scissor[0] && p[1] >= st->scissor[1] &&
@@ -357,6 +371,14 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    if (res->texture) {
       t->twiddled = cube || sgx_tex_twiddled(view->texture, w, h);
       t->va = res->bo.va + sgx_tex_offset(view->texture, base, 0);
+      /* a cube with levels sampled without mipmaps: its faces are a chain
+       * apart, a single level's sampler steps from one face to the next as
+       * if each were level 0 alone, so it reads the level-0 copy */
+      if (cube && sgx_tex_uses_cube0(view, sampler)) {
+         if (!sgx_resource_cube0(ctx, res))
+            return false;
+         t->va = res->cube0.va;
+      }
    } else {
       t->va = res->bo.va + res->plane_offset;
       if (res->pitch != ALIGN_POT(w, 8))
@@ -445,6 +467,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    isp[0].b = hs.color_mask << 4;
    isp[0].c = 0;
    isp[1] = isp[0];
+   st->z_rhw = (isp[0].a >> 22 & 7) == 7 && (isp[0].a & 1u << 20);
    /* the stencil: ISPA b8 and the reference, ISPC; each triangle takes its
     * face's words (sgxws_ht_state), so there's no two-sided bit */
    if (hs.stencil) {
