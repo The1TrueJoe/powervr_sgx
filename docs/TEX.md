@@ -963,18 +963,32 @@ takes the sampler's border color from driver constants `SGX_K_BORDER` +
 4u: raw words for an integer view, floats otherwise. LINEAR at one level
 on s and t keeps the texture unit's own filter, clamped to the edge, and
 mixes the border in by its weight (`border_lin`). Past the edge, the
-clamped taps repeat the edge texel. So per axis the border's weight is
-0.5 − x below half a texel and x − (w − 0.5) above w − 0.5 (x in texels).
-The sample keeps the product of 1 minus each, and the border takes the rest.
-That costs one sample and the ALU for the weights. In `sgx_gl1bench -c 2`
-(every lightmap sample CLAMP_TO_BORDER) a frame takes 34 ms without the
-border (dev before this, drawing the edge texel), 87 ms with four taps
-(`lower_srgb_filter`, each tap choosing on its own), and 56 ms this way. The four taps stay for a 3D texture's r axis, a
-sampler with one filter NEAREST, and float planes, which the unit doesn't
-filter. Not lowered: cube maps (no border), depth
-and shadow samples, sRGB and snorm views (decoded after the sample),
-offsets, texelFetch and gather, and mipmapped minification, which still
-clamps to the edge.
+clamped taps repeat the edge texel, so per axis the sample keeps
+sat(0.5 + w/2 − w·|s − 0.5|) (s normalized, w the level's size). That is
+one FMA and a saturate an axis, from `SGX_K_BORDER_W` + 4u (−w and
+0.5 + w/2 for s, then t); a rectangle keeps sat(w/2 + 0.5 − |x − w/2|). The
+border takes 1 minus the product of the axes. Three things keep it cheap:
+
+- A projected sample stays projected. The unit divides by q; the shader
+  takes 1/q only for the weight and the outside tests. Dividing in the
+  shader made the read dependent.
+- In fixed-function programs (mediump) the weight is rounded through F16.
+  An F32 weight kept the multiply F32 and the sample unpacked to F32, four
+  more instructions a texture.
+- A border color of all zeros (variant bit `border_zero`) is just the
+  sample times the weight, with no constant load or mix.
+
+In `sgx_gl1bench -c 2` (every lightmap sample CLAMP_TO_BORDER) a frame
+takes 34.7 ms without the border (dev, drawing the edge texel), 87 ms with
+four taps (`lower_srgb_filter`, each tap choosing on its own), 56 ms with
+the first weighted version and 41.0 ms now. The rest is about 5 ms of GPU
+ALU a frame: 1/q, two axes, the product and the mix.
+
+The four taps stay for a 3D texture's r axis, a sampler with one filter
+NEAREST, and float planes, which the unit doesn't filter. Not lowered:
+cube maps (no border), depth and shadow samples, sRGB and snorm views
+(decoded after the sample), offsets, texelFetch and gather, and mipmapped
+minification, which still clamps to the edge.
 
 ## 14. Volume (3D) textures
 
