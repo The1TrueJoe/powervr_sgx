@@ -105,7 +105,6 @@ struct pvrsgx_kobj *pvrsgx_kobj_create(struct pvrsgx_device *sdev, enum pvrsgx_k
 				__GFP_ACCOUNT);
 	if (err)
 		goto err_node;
-	memset(o->km.cpu, 0, o->km.size);
 
 	if (per_vm) {
 		o->vm = pvrsgx_vm_get(vm);
@@ -145,7 +144,7 @@ static void kobj_free(struct pvrsgx_device *sdev, struct pvrsgx_kobj *o)
 {
 	struct pvrsgx_vm *vm = o->vm;
 
-	pvrsgx_kmem_release(&o->km);
+	pvrsgx_kmem_release(sdev, &o->km);
 	mutex_lock(&sdev->kobj_lock);
 	drm_mm_remove_node(&o->node);
 	mutex_unlock(&sdev->kobj_lock);
