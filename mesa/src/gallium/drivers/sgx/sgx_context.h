@@ -69,6 +69,11 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
 /* the vertex constant the draw fills with the polygon offset's constant term,
  * units * r, a float (the compiler's lower_poly_offset) */
 #define SGX_K_POLYOFF 2041
+/* 1 / the colour buffer's width and height, floats: an R, G or B plane's
+ * blend reads the alpha plane at the pixel (blend_plane, SGX_RT_ALPHA_UNIT) */
+#define SGX_K_RT_SIZE 2042
+/* the sampler unit that alpha plane is read through, past the API's */
+#define SGX_RT_ALPHA_UNIT (PIPE_MAX_SAMPLERS - 1)
 /* The driver's block of constant numbers for programs compiled with the
  * compiler's native integers (docs/GL3.md, "Crossing the driver/compiler
  * line"): unit u's base-level width, height and depth at SGX_K_SIZE + 3u,
@@ -78,6 +83,8 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
 #define SGX_K_SIZE_UNITS   16
 static_assert(SGX_K_INSTANCE < SGX_K_POLYOFF && SGX_K_POLYOFF < SGX_K_SIZE,
               "the offset's constant is past gl_InstanceID");
+static_assert(SGX_K_POLYOFF < SGX_K_RT_SIZE && SGX_K_RT_SIZE + 2 <= SGX_K_SIZE,
+              "the colour buffer's size overlaps the native-integer block");
 #define SGX_K_INSTANCE_INT 2096
 #define SGX_K_UBO          2104
 #define SGX_UBO_BYTES      65536 /* a block's size, GL_MAX_UNIFORM_BLOCK_SIZE */
@@ -276,6 +283,13 @@ struct sgx_pipe_shader {
    uint8_t rt_int;
    /* and an unsigned float one (R11G11B10F's planes): negative stored 0 */
    bool rt_ufloat;
+   /* and RGB10_A2's planes: clamped to [0, 1] before and after the blend,
+    * then rounded to the 10- or 2-bit step the format holds */
+   bool rt_unorm10;
+   /* 1 + the alpha plane, when this R, G or B plane's blend reads the
+    * destination alpha (DST_ALPHA, SRC_ALPHA_SATURATE): it is read there
+    * as the previous draw stored it */
+   uint8_t rt_dst_alpha;
    /* MRT: 1 + the colour buffer this variant draws into, its DATA output
     * made output 0 (remap_outputs); 0 a single buffer */
    uint8_t rt_target;
@@ -480,7 +494,7 @@ struct sgx_context {
    bool tbo_failed;
    struct pipe_sampler_state *samplers[PIPE_MAX_SAMPLERS]; /* fragment */
    struct pipe_sampler_view *views[PIPE_MAX_SHADER_SAMPLER_VIEWS]; /* fragment */
-   /* the vertex stage's (SGX_DEBUG=vtf: sgx_vtf) */
+   /* the vertex stage's (sgx_vtf) */
    struct pipe_sampler_state *vs_samplers[PIPE_MAX_SAMPLERS];
    struct pipe_sampler_view *vs_views[PIPE_MAX_SHADER_SAMPLER_VIEWS];
 
@@ -533,7 +547,7 @@ struct sgx_context {
    bool warned_shader, warned_prim, warned_blend, warned_varyings, warned_cube,
       warned_frag_depth;
 
-   /* transform feedback (SGX_DEBUG=xfb): the bound buffers */
+   /* transform feedback (sgx_xfb): the bound buffers */
    struct pipe_stream_output_target *so_targets[PIPE_MAX_SO_BUFFERS];
    unsigned num_so_targets;
    /* the draw's capture addresses (SGX_K_XFB), and where a pass that only

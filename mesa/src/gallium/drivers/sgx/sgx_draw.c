@@ -383,6 +383,14 @@ clear_target(struct pipe_context *pctx, unsigned buffers,
    }
    for (unsigned c = 0; c < planes; c++) {
       union pipe_color_union v = {.ui = {color->ui[c]}};
+
+      /* RGB10_A2: the value its 10- or 2-bit channel holds, as a draw
+       * writes it (rt_unorm10) */
+      if (sgx_cbuf(ctx)->format == PIPE_FORMAT_R10G10B10A2_UNORM) {
+         float m = c == 3 ? 3.0f : 1023.0f;
+
+         v.f[0] = floorf(CLAMP(color->f[c], 0.0f, 1.0f) * m + 0.5f) / m;
+      }
       unsigned b = c ? buffers & PIPE_CLEAR_COLOR0 : buffers;
 
       if (!(buffers & PIPE_CLEAR_COLOR0) && c)
@@ -1208,6 +1216,27 @@ dep_states(struct sgx_context *ctx, const struct sgx_pipe_shader *so,
       struct pipe_sampler_view *view =
          unit < PIPE_MAX_SAMPLERS ? views[unit] : NULL;
       uint32_t *w = &block[so->dep_sa[j] - first];
+      /* the colour buffer's alpha plane (blend_plane): a view of its level
+       * and layer, read with fetch_sampler */
+      struct pipe_sampler_view rt_view;
+
+      if (unit == SGX_RT_ALPHA_UNIT && !so->prog.vertex &&
+          sgx_cbuf(ctx)->texture) {
+         const struct pipe_surface *cb = sgx_cbuf(ctx);
+
+         memset(&rt_view, 0, sizeof(rt_view));
+         rt_view.texture = cb->texture;
+         rt_view.format = cb->format;
+         rt_view.target = PIPE_TEXTURE_2D;
+         rt_view.u.tex.first_level = rt_view.u.tex.last_level = cb->level;
+         rt_view.u.tex.first_layer = rt_view.u.tex.last_layer =
+            cb->first_layer;
+         rt_view.swizzle_r = PIPE_SWIZZLE_X;
+         rt_view.swizzle_g = PIPE_SWIZZLE_Y;
+         rt_view.swizzle_b = PIPE_SWIZZLE_Z;
+         rt_view.swizzle_a = PIPE_SWIZZLE_W;
+         view = &rt_view;
+      }
 
       if (!view || !sgx_resource_sampleable(sgx_resource(view->texture))) {
          SGX_DBG(DRAW,
@@ -1228,7 +1257,8 @@ dep_states(struct sgx_context *ctx, const struct sgx_pipe_shader *so,
       if (so->dep_f16[j])
          w[3] = 0x01028800u | (w[3] & SGX_TEX_T3_DEPTH);
       sgx_resource(view->texture)->use_seq = sgxws_next_seq(ctx->hw);
-      *sampled |= 1ull << (bit + unit);
+      if (view != &rt_view)
+         *sampled |= 1ull << (bit + unit);
       SGX_DBG(
          DRAW,
          "  %sdependent sample %u: unit %u %s %ux%u target %u levels %u, state sa%u %08x %08x %08x %08x\n",
@@ -1240,7 +1270,7 @@ dep_states(struct sgx_context *ctx, const struct sgx_pipe_shader *so,
    return true;
 }
 
-/* the views bound to a stage's units (the vertex stage's: SGX_DEBUG=vtf) */
+/* the views bound to a stage's units (the vertex stage's: sgx_vtf) */
 static struct pipe_sampler_view **
 stage_views(struct sgx_context *ctx, mesa_shader_stage stage)
 {
@@ -1328,6 +1358,15 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
                                   view->u.tex.first_level)
                 : (float)u_minify(view->texture->width0,
                                   view->u.tex.first_level);
+      }
+      /* 1 / the colour buffer's size (sgx_program.c blend_plane) */
+      if (k->k == SGX_K_RT_SIZE || k->k == SGX_K_RT_SIZE + 1) {
+         const struct pipe_surface *cb = sgx_cbuf(ctx);
+
+         v = !cb->texture ? 1.0f
+             : 1.0f / (k->k == SGX_K_RT_SIZE
+                          ? u_minify(cb->texture->width0, cb->level)
+                          : u_minify(cb->texture->height0, cb->level));
       }
       /* gl_InstanceID (sgx_program.c lower_instance_id) */
       if (stage == MESA_SHADER_VERTEX && k->k == SGX_K_INSTANCE)
@@ -2231,7 +2270,7 @@ xfb_scratch(struct sgx_context *ctx)
    return true;
 }
 
-/* Transform feedback (SGX_DEBUG=xfb, docs/GL3.md H4): the draw as a list of
+/* Transform feedback (sgx_xfb, docs/GL3.md H4): the draw as a list of
  * its primitives' vertices in GL's order (expanded_vertex: a strip's odd
  * triangles t+1, t, t+2, a fan's 0, t+1, t+2), each gathered on its own with
  * its number in the capture in the slot input, so the vertex program runs
@@ -2598,7 +2637,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
     * Only the units the shader samples: a view left bound to another unit
     * is not this draw's */
    for (unsigned stage = 0; stage < 2; stage++) {
-      /* the fragment units, then the vertex ones (SGX_DEBUG=vtf) */
+      /* the fragment units, then the vertex ones (sgx_vtf) */
       bool vtx = stage == 1;
       uint32_t used = sgx_fs_textures_used(vtx ? ctx->vs : ctx->fs);
       struct pipe_sampler_view **views = vtx ? ctx->vs_views : ctx->views;
@@ -3359,8 +3398,8 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
       t = os_time_get_nano();
    ctx->base_instance = info->start_instance;
    /* PRIMITIVES_GENERATED counts the draws without a capture too
-    * (SGX_DEBUG=xfb; xfb_draw counts its own) */
-   if ((sgx_drv_debug & SGX_DEBUG_XFB) &&
+    * (sgx_xfb; xfb_draw counts its own) */
+   if (sgx_xfb() &&
        !(ctx->num_so_targets && ctx->vs && ctx->vs->xfb_slot)) {
       for (unsigned n = 0; n < num_draws; n++)
          ctx->xfb_prims_generated +=

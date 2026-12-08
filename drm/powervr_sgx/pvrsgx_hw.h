@@ -27,6 +27,15 @@
 #define SGX545_CR_EVENT_PDS_DATA1		0x0a70
 #define SGX545_CR_EDM_TASK_REG0			0x0b14	/* where the microkernel is */
 #define SGX545_CR_EDM_TASK_REG1			0x0b20
+/*
+ * The DPM's live page state (docs/UKERNEL.md "Out of memory"): the TA's and
+ * the 3D's free-list heads, and the TA's and the global page counts. They move
+ * while the TA allocates and the 3D frees.
+ */
+#define SGX545_CR_DPM_TA_HEAD			0x0700
+#define SGX545_CR_DPM_3D_HEAD			0x070c
+#define SGX545_CR_DPM_TA_PAGES			0x0724
+#define SGX545_CR_DPM_GBL_PAGES			0x072c
 
 /* Directory lists 1 and up are consecutive; 0 sits apart. */
 #define SGX_BIF_MAX_DIRLISTS			16

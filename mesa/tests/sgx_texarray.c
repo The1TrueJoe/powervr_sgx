@@ -4,7 +4,7 @@
  */
 
 /*
- * 2D texture arrays (SGX_DEBUG=glsl130, an ES 3.0 context): a layer a 2D
+ * 2D texture arrays (an ES 3.0 context): a layer a 2D
  * texture at a layer stride, the program moving the texture state's address
  * to the layer (sgx_program.c lower_tex_array).  Read back from a 64x64 RGBA8
  * FBO:
@@ -21,7 +21,7 @@
  * 10. the layer changing inside a 2x2 quad (floor(x / 3)): the texture
  *     state is read once a quad, so each pixel of it must still get its own
  *     layer; every pixel of the 64x64 target checked
- * 11. a sample in the vertex shader (SGX_DEBUG=glsl130,vtf): four quads,
+ * 11. a sample in the vertex shader: four quads,
  *     each one's layer in its vertices; the layer must reach the sample, not
  *     stay on the first (the driver lowers vertex array samples too)
  * 12. R32F array at REPEAT and MIRRORED_REPEAT: s and t wrapped in the
@@ -35,7 +35,7 @@
  * 17. an RGBA32F array: a 32-bit word a texel, a channel a plane, a plane a
  *     layer stack; every channel of every layer by texture() and texelFetch
  *
- *   MESA_GLES_VERSION_OVERRIDE=3.0 SGX_DEBUG=glsl130,vtf sgx_texarray
+ *   MESA_GLES_VERSION_OVERRIDE=3.0 sgx_texarray
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -481,7 +481,7 @@ main(void)
       glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, &vu);
       if (vu < 1) {
          printf("11 a sample in the vertex shader, layer per vertex: skipped"
-                " (no vertex texture units: SGX_DEBUG=vtf)\n");
+                " (no vertex texture units: SGX_DEBUG=novtf)\n");
       } else {
          for (int q = 0; q < 4; q++) {
             float x0 = -1 + q * 0.5f, x1 = x0 + 0.5f;
