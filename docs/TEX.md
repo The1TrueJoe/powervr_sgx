@@ -966,9 +966,10 @@ mixes the border in by its weight (`border_lin`). Past the edge, the
 clamped taps repeat the edge texel. So per axis the border's weight is
 0.5 − x below half a texel and x − (w − 0.5) above w − 0.5 (x in texels).
 The sample keeps the product of 1 minus each, and the border takes the rest.
-That costs one sample and a few ALU ops. Four taps (`lower_srgb_filter`,
-each tap choosing on its own) cost 2.6× the frame time in
-`sgx_gl1bench -c 2`. The four taps stay for a 3D texture's r axis, a
+That costs one sample and the ALU for the weights. In `sgx_gl1bench -c 2`
+(every lightmap sample CLAMP_TO_BORDER) a frame takes 34 ms without the
+border (dev before this, drawing the edge texel), 87 ms with four taps
+(`lower_srgb_filter`, each tap choosing on its own), and 56 ms this way. The four taps stay for a 3D texture's r axis, a
 sampler with one filter NEAREST, and float planes, which the unit doesn't
 filter. Not lowered: cube maps (no border), depth
 and shadow samples, sRGB and snorm views (decoded after the sample),
