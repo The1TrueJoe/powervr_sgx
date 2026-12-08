@@ -3787,7 +3787,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                unsigned srgb, uint32_t srgb_filter, const uint16_t *swz,
                uint32_t not_bgra, const uint8_t *vtx_fmt, bool points,
                uint32_t depth, const uint8_t *compare, uint32_t dep_mip,
-                uint32_t es2_mag, bool cov, bool poly_offset, bool poly_clamp)
+                uint32_t es2_mag, bool cov, bool poly_offset)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
    nir_shader *nir = nir_shader_clone(NULL, orig);
@@ -3832,7 +3832,6 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
     * F16 and literals in SA, where libusc converts in a secondary program */
    opts.driver_consts = true;
    opts.poly_offset = poly_offset ? SGX_K_POLYOFF : 0;
-   opts.poly_clamp = poly_clamp ? SGX_K_POLYOFF : 0;
    /* GLSL 1.30's integers, once the screen has them: the cap is the
     * screen's, so GLSL ES 1.00 programs come with integers then too */
    opts.native_integers = so->native_integers =
@@ -4605,7 +4604,7 @@ sgx_create_shader_state(struct pipe_context *pctx,
          so->rt_target = 1;
       so->dep_lod_units = dep_lod_units(nir);
       bool ok = compile_shader(ctx, so, nir, NULL, 0, 0, NULL, 0, NULL, false,
-                                0, NULL, 0, 0, false, false, false);
+                                0, NULL, 0, 0, false, false);
 
       ctx->stats.compile_ns += os_time_get_nano() - t;
       /* More varyings than the ten sets of four hold (SGX_DEBUG=bigvary
@@ -4651,7 +4650,7 @@ sgx_create_shader_state(struct pipe_context *pctx,
 
       so->ht_compiled =
          compile_shader(ctx, so, ht_fs, NULL, 0, 0, NULL, 0, NULL, false, 0, NULL, 0,
-                        0, false, false, false);
+                        0, false, false);
       ctx->stats.compile_ns += os_time_get_nano() - t;
       if (!so->ht_compiled || (fixed && !(sgx_drv_debug & SGX_DEBUG_HT_COMPILE)))
          so->kind = fixed;
@@ -5075,8 +5074,7 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    tex_key_set(*slot, &k);
    if (!compile_shader(ctx, *slot, vs->nir, fs ? fs->vary : NULL, k.srgb,
                        k.srgb_filter, k.swz, k.not_bgra, vtx_fmt, points,
-                         k.depth, k.compare, 0, k.es2_mag, false, poly_off,
-                         false) ||
+                         k.depth, k.compare, 0, k.es2_mag, false, poly_off) ||
        !(*slot)->prog.code) {
       FREE((*slot)->vary);
       FREE(*slot);
@@ -5100,8 +5098,7 @@ sgx_fs_textures_used(const struct sgx_pipe_shader *fs)
 }
 
 static struct sgx_pipe_shader *
-fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
-       bool poly_clamp)
+fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
 {
    struct sgx_pipe_shader **slot;
    struct tex_key k;
@@ -5178,7 +5175,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
                    ctx->base.screen->shader_caps[MESA_SHADER_FRAGMENT].integers,
                    ctx->views, ctx->samplers,
                    &k) &&
-        !rt_int && !rt_target && !rt_srgb && !lines && !cov && !poly_clamp)
+        !rt_int && !rt_target && !rt_srgb && !lines && !cov)
       return fs;
    for (unsigned i = 0; i < ARRAY_SIZE(fs->variants_srgb); i++) {
       if (fs->variants_srgb[i] && tex_key_is(fs->variants_srgb[i], &k) &&
@@ -5188,7 +5185,6 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
           fs->variants_srgb[i]->rt_srgb == rt_srgb &&
           fs->variants_srgb[i]->no_discard == lines &&
            fs->variants_srgb[i]->cov == cov &&
-           fs->variants_srgb[i]->poly_clamp == poly_clamp &&
           !memcmp(&fs->variants_srgb[i]->rt_blend, &rt_blend,
                   sizeof(rt_blend)) &&
           !memcmp(fs->variants_srgb[i]->rt_blend_color, rt_blend_color,
@@ -5210,7 +5206,6 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
    (*slot)->rt_srgb = rt_srgb;
    (*slot)->no_discard = lines;
     (*slot)->cov = cov;
-    (*slot)->poly_clamp = poly_clamp;
    memcpy(&(*slot)->rt_blend, &rt_blend, sizeof(rt_blend));
    memcpy((*slot)->rt_blend_color, rt_blend_color, sizeof(rt_blend_color));
    if (k.plane)
@@ -5229,7 +5224,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
               k.dep_mip);
    if (!compile_shader(ctx, *slot, fs->nir, NULL, k.srgb, k.srgb_filter, k.swz,
                        k.not_bgra, NULL, false, k.depth, k.compare, k.dep_mip,
-                         k.es2_mag, cov, false, poly_clamp) ||
+                         k.es2_mag, cov, false) ||
        !(*slot)->code) {
       FREE((*slot)->vary);
       FREE(*slot);
@@ -5271,23 +5266,20 @@ sgx_vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
 }
 
 struct sgx_pipe_shader *
-sgx_fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines,
-           bool poly_clamp)
+sgx_fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
 {
    struct sgx_pipe_shader *v;
 
    if (ctx->fs_memo.out && ctx->fs_memo.gen == ctx->fs_gen &&
        ctx->fs_memo.fs == fs && ctx->fs_memo.rt_index == ctx->rt_index &&
-       ctx->fs_memo.rt_plane == ctx->rt_plane && ctx->fs_memo.lines == lines &&
-       ctx->fs_memo.poly_clamp == poly_clamp)
+       ctx->fs_memo.rt_plane == ctx->rt_plane && ctx->fs_memo.lines == lines)
       return ctx->fs_memo.out;
-   v = fs_for(ctx, fs, lines, poly_clamp);
+   v = fs_for(ctx, fs, lines);
    ctx->fs_memo.gen = ctx->fs_gen;
    ctx->fs_memo.fs = fs;
    ctx->fs_memo.rt_index = ctx->rt_index;
    ctx->fs_memo.rt_plane = ctx->rt_plane;
    ctx->fs_memo.lines = lines;
-   ctx->fs_memo.poly_clamp = poly_clamp;
    ctx->fs_memo.out = v;
    return v;
 }
