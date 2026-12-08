@@ -383,6 +383,14 @@ clear_target(struct pipe_context *pctx, unsigned buffers,
    }
    for (unsigned c = 0; c < planes; c++) {
       union pipe_color_union v = {.ui = {color->ui[c]}};
+
+      /* RGB10_A2: the value its 10- or 2-bit channel holds, as a draw
+       * writes it (rt_unorm10) */
+      if (sgx_cbuf(ctx)->format == PIPE_FORMAT_R10G10B10A2_UNORM) {
+         float m = c == 3 ? 3.0f : 1023.0f;
+
+         v.f[0] = floorf(CLAMP(color->f[c], 0.0f, 1.0f) * m + 0.5f) / m;
+      }
       unsigned b = c ? buffers & PIPE_CLEAR_COLOR0 : buffers;
 
       if (!(buffers & PIPE_CLEAR_COLOR0) && c)
