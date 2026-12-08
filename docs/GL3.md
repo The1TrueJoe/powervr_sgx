@@ -536,10 +536,10 @@ on 778 piglit tests, none on dEQP-GLES2.
   (#247)
 - [ ] H `open-coded-bitfieldReverse`: `nir_opt_algebraic` makes a
   `bitfield_reverse` the backend lacks; lower it (#246)
-- [ ] H `vs-loop-uint-induction-overflow` hangs the GPU: the job times out
-  and the kernel resets the core. The NIR is right; the program is 33
-  instructions. A client shader must never hang the GPU, so it's skipped in
-  every gate until it's fixed
+- [ ] H `vs-loop-uint-induction-overflow` hung the GPU (job timeout and
+  reset): ima32's src2 negate subtracts, but a constant found with its float
+  sign bit flipped was used negated there, so `i += 0x7fffffffu` became
+  `i += 1` and the loop ran 2^31 times. Use the two's complement (#250)
 - [ ] H `fs-discard-exit-2`: a discarded pixel runs on to the end of the
   program (the keep flag only stops its writes), so its loop, which never
   ends there, has to stop for it: a loop needs to break when the pixel is
