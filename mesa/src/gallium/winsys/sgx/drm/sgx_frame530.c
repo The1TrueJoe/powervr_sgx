@@ -180,6 +180,7 @@ struct sgxws_ht {
    struct ht_tri {
       uint32_t v[3];
       float z[3];
+      float rhw[3]; /* 1/w, the TSP's first word */
       uint32_t argb[3];
       float uv[3][2];
       int tex;
@@ -316,8 +317,8 @@ sgxws_ht_clear_tris(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour
 {
    struct sgxws_ht *h = c->ht;
    const float w = c->rt->w, ht = c->rt->h, z = depth;
-   const float xyz[2][3][3] = {{{0, 0, z}, {w, 0, z}, {0, ht, z}},
-                               {{w, 0, z}, {w, ht, z}, {0, ht, z}}};
+   const float xyz[2][3][4] = {{{0, 0, z, 1}, {w, 0, z, 1}, {0, ht, z, 1}},
+                               {{w, 0, z, 1}, {w, ht, z, 1}, {0, ht, z, 1}}};
    const struct sgxws_ht_isp saved[2] = {h->isp[0], h->isp[1]};
    struct sgxws_ht_isp isp = {HT_ISPA_CLEAR | (write_depth ? 0 : 1u << 20) |
                                  (colour ? 0 : 1u << 21),
@@ -355,7 +356,7 @@ coord16(float p)
 /* a triangle's place in the frame, its vertices and tiles set; NULL with
  * *e = 0 when it can't cover a pixel */
 static struct ht_tri *
-add_tri(struct sgxws_ctx *c, const float xyz[3][3], int *e)
+add_tri(struct sgxws_ctx *c, const float xyzw[3][4], int *e)
 {
    struct sgxws_ht *h = c->ht;
    const struct sgxws_rt *s = c->rt;
@@ -368,8 +369,8 @@ add_tri(struct sgxws_ctx *c, const float xyz[3][3], int *e)
       return NULL;
    }
    for (int i = 0; i < 3; i++) {
-      x0 = MIN2(x0, xyz[i][0]), x1 = MAX2(x1, xyz[i][0]);
-      y0 = MIN2(y0, xyz[i][1]), y1 = MAX2(y1, xyz[i][1]);
+      x0 = MIN2(x0, xyzw[i][0]), x1 = MAX2(x1, xyzw[i][0]);
+      y0 = MIN2(y0, xyzw[i][1]), y1 = MAX2(y1, xyzw[i][1]);
    }
    /* off the target, or no pixel centre can be inside */
    if (!(x1 > 0 && y1 > 0 && x0 < s->w && y0 < s->h) || x0 == x1 || y0 == y1)
@@ -391,12 +392,13 @@ add_tri(struct sgxws_ctx *c, const float xyz[3][3], int *e)
    t->prog = -1;
    /* its face's ISP words: [0] for a positive area here (y down), which is
     * counterclockwise with row 0 at the bottom */
-   float area = (xyz[1][0] - xyz[0][0]) * (xyz[2][1] - xyz[0][1]) -
-                (xyz[2][0] - xyz[0][0]) * (xyz[1][1] - xyz[0][1]);
+   float area = (xyzw[1][0] - xyzw[0][0]) * (xyzw[2][1] - xyzw[0][1]) -
+                (xyzw[2][0] - xyzw[0][0]) * (xyzw[1][1] - xyzw[0][1]);
    t->isp = h->isp[area <= 0.0f];
    for (int i = 0; i < 3; i++) {
-      t->v[i] = coord16(xyz[i][0]) << 16 | coord16(xyz[i][1]);
-      t->z[i] = CLAMP(xyz[i][2], 0.0f, 1.0f);
+      t->v[i] = coord16(xyzw[i][0]) << 16 | coord16(xyzw[i][1]);
+      t->z[i] = CLAMP(xyzw[i][2], 0.0f, 1.0f);
+      t->rhw[i] = xyzw[i][3];
    }
    t->tx0 = (uint16_t)(MAX2(x0, 0.0f) / HT_TILE_W);
    t->ty0 = (uint16_t)(MAX2(y0, 0.0f) / HT_TILE_H);
@@ -407,10 +409,10 @@ add_tri(struct sgxws_ctx *c, const float xyz[3][3], int *e)
 }
 
 int
-sgxws_ht_tri(struct sgxws_ctx *c, const float xyz[3][3], const float rgba[3][4])
+sgxws_ht_tri(struct sgxws_ctx *c, const float xyzw[3][4], const float rgba[3][4])
 {
    int e;
-   struct ht_tri *t = add_tri(c, xyz, &e);
+   struct ht_tri *t = add_tri(c, xyzw, &e);
 
    if (!t)
       return e;
@@ -431,7 +433,7 @@ tex_eq(const struct sgxws_ht_tex *a, const struct sgxws_ht_tex *b)
 }
 
 int
-sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyz[3][3], const float uv[3][2],
+sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyzw[3][4], const float uv[3][2],
                  const struct sgxws_ht_tex *tex, const float rgba[3][4])
 {
    struct sgxws_ht *h = c->ht;
@@ -448,7 +450,7 @@ sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyz[3][3], const float uv[3][2
       return -ENOTSUP;
    }
 
-   struct ht_tri *t = add_tri(c, xyz, &e);
+   struct ht_tri *t = add_tri(c, xyzw, &e);
 
    if (!t)
       return e;
@@ -511,7 +513,7 @@ add_sa(struct sgxws_ht *h, const uint32_t *sa, unsigned n, unsigned *at)
 }
 
 int
-sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyz[3][3], const float *const sets[3],
+sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyzw[3][4], const float *const sets[3],
                   const struct sgxws_ht_prog *p, const uint32_t *sa, unsigned n_sa)
 {
    struct sgxws_ht *h = c->ht;
@@ -542,7 +544,7 @@ sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyz[3][3], const float *const
    if (n_sa && (e = add_sa(h, sa, n_sa, &sa_at)))
       return e;
 
-   struct ht_tri *t = add_tri(c, xyz, &e);
+   struct ht_tri *t = add_tri(c, xyzw, &e);
 
    if (!t)
       return e;
@@ -628,11 +630,16 @@ pb_room(struct sgxws_ctx *c, uint32_t size)
 }
 
 /* the ISP words A, B and C (with A's b8, the stencil), 0x46124612, the
- * vertex format, 0x40000000, then the vertices (x << 16 | y in 16ths of a
- * pixel from 0x4000) and their depths */
+ * vertex format and its sets' word, then the vertices (x << 16 | y in 16ths
+ * of a pixel from 0x4000) and their depths.  Format b6: the TSP's first word
+ * is 1/w, which the TSP divides the attributes by; without it, the vertices'
+ * z.  The low bits count it and the attributes' floats, a packed color one.
+ * The sets' word: b30 a packed color after 1/w (2026-12-08) */
+#define HT_VFMT_RHW 0x40
+#define HT_VSETS_COLOR 0x40000000u
 static void
-put_isp(uint32_t *o, const struct sgxws_ht_isp *isp, uint32_t format, const uint32_t vtx[3],
-        const float z[3])
+put_isp(uint32_t *o, const struct sgxws_ht_isp *isp, uint32_t format, uint32_t sets,
+        const uint32_t vtx[3], const float z[3])
 {
    *o++ = isp->a;
    *o++ = isp->b;
@@ -640,28 +647,25 @@ put_isp(uint32_t *o, const struct sgxws_ht_isp *isp, uint32_t format, const uint
       *o++ = isp->c;
    *o++ = 0x46124612;
    *o++ = format;
-   *o++ = 0x40000000;
+   *o++ = sets;
    for (int v = 0; v < 3; v++)
       *o++ = vtx[v], *o++ = fui(z[v]);
 }
 
-/* an object block (the stock layout): the PDS words, (1.0, colour) per
- * vertex, ISP words A and B, 0x46124612, vertex format 0x42 (2 TSP words),
- * 0x40000000, then the vertices (x << 16 | y in 16ths of a pixel from 0x4000)
- * and their depths */
+/* an object block (the stock layout): the PDS words, (1/w, colour) per
+ * vertex, then put_isp's */
 static void
 object(uint32_t *o, const uint32_t pds[3], const uint32_t colour[3], const struct sgxws_ht_isp *isp,
-       const uint32_t vtx[3], const float z[3])
+       const uint32_t vtx[3], const float z[3], const float rhw[3])
 {
    memcpy(o, pds, 3 * 4);
    for (int v = 0; v < 3; v++)
-      o[3 + 2 * v] = 0x3f800000, o[4 + 2 * v] = colour[v];
-   put_isp(o + HT_ISP, isp, 0x42, vtx, z);
+      o[3 + 2 * v] = fui(rhw[v]), o[4 + 2 * v] = colour[v];
+   put_isp(o + HT_ISP, isp, HT_VFMT_RHW | 2, HT_VSETS_COLOR, vtx, z);
 }
 
-/* a textured object: (1.0, u, v) per vertex, vertex format 3, or (1.0,
- * colour, u, v), format 0x44 (b6 the colour; 2026-12-01-1600); its ISP
- * words follow the vertices' TSP words (tex_isp) */
+/* a textured object: (1/w, u, v) per vertex, or (1/w, colour, u, v); its
+ * ISP words follow the vertices' TSP words (tex_isp) */
 static unsigned
 tex_isp(bool colour)
 {
@@ -670,19 +674,20 @@ tex_isp(bool colour)
 
 static void
 object_tex(uint32_t *o, const uint32_t pds[3], const float uv[3][2], const uint32_t *argb,
-           const struct sgxws_ht_isp *isp, const uint32_t vtx[3], const float z[3])
+           const struct sgxws_ht_isp *isp, const uint32_t vtx[3], const float z[3],
+           const float rhw[3])
 {
    const unsigned n = argb ? 4 : 3;
    uint32_t *t = o + 3;
 
    memcpy(o, pds, 3 * 4);
    for (int v = 0; v < 3; v++) {
-      *t++ = 0x3f800000;
+      *t++ = fui(rhw[v]);
       if (argb)
          *t++ = argb[v];
       *t++ = fui(uv[v][0]), *t++ = fui(uv[v][1]);
    }
-   put_isp(o + tex_isp(argb), isp, argb ? 0x44 : n, vtx, z);
+   put_isp(o + tex_isp(argb), isp, HT_VFMT_RHW | n, argb ? HT_VSETS_COLOR : 0, vtx, z);
 }
 
 /* a secondary task loading n words from va into sa<base> on, 16 a DOUTD
@@ -708,23 +713,24 @@ sa_secondary(struct sgxws_ctx *c, uint32_t va, unsigned n, unsigned base)
    return pds_state(c, at, rows);
 }
 
-/* a compiled program's object: (1.0, the n words of its coordinate sets)
- * per vertex, vertex format 1 + n.  The TSP reads the words after the
- * first in pairs, set 0 first, a DOUTI's issue k iterating set k
- * (2026-12-07) */
+/* a compiled program's object: (1/w, the n words of its coordinate sets)
+ * per vertex.  The TSP reads the words after the first in pairs, set 0
+ * first, a DOUTI's issue k iterating set k (2026-12-07); the sets' word
+ * is 0, every set 2D */
 static void
 object_sets(uint32_t *o, const uint32_t pds[3], unsigned n, const float *sets,
-            const struct sgxws_ht_isp *isp, const uint32_t vtx[3], const float z[3])
+            const struct sgxws_ht_isp *isp, const uint32_t vtx[3], const float z[3],
+            const float rhw[3])
 {
    uint32_t *t = o + 3;
 
    memcpy(o, pds, 3 * 4);
    for (int v = 0; v < 3; v++) {
-      *t++ = 0x3f800000;
+      *t++ = fui(rhw[v]);
       for (unsigned k = 0; k < n; k++)
          *t++ = fui(sets[v * n + k]);
    }
-   put_isp(t, isp, 1 + n, vtx, z);
+   put_isp(t, isp, HT_VFMT_RHW | (1 + n), 0, vtx, z);
 }
 
 /* A texture's DOUTT words, the SGX535 form (no T3):
@@ -1040,6 +1046,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       const uint32_t vtx[3] = {(0x4000 + 32 * s->w) << 16 | 0x4000,
                                0x40000000 | (0x4000 + 32 * s->h), 0x40004000};
       const float z[3] = {h->clear_depth, h->clear_depth, h->clear_depth};
+      const float one[3] = {1, 1, 1};
       uint32_t pds[3] = {clear_pds[0], HT_OBJ_CTL | 1, clear_pds[2]};
       struct sgxws_ht_isp clear_isp = {HT_ISPA_CLEAR, HT_ISPB_DEFAULT};
 
@@ -1052,10 +1059,10 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          const float uv[3][2] = {{2.0f * s->w / t->stride, 0}, {0, 2}, {0, 0}};
 
          pds[2] = tex_prims[load];
-         object_tex(w + HT_CLEAR / 4, pds, uv, NULL, &clear_isp, vtx, z);
+         object_tex(w + HT_CLEAR / 4, pds, uv, NULL, &clear_isp, vtx, z, one);
          clear_at = HT_CLEAR / 4 + tex_isp(false);
       } else {
-         object(w + HT_CLEAR / 4, pds, colour, &clear_isp, vtx, z);
+         object(w + HT_CLEAR / 4, pds, colour, &clear_isp, vtx, z, one);
       }
       clear_obj = HT_STREAM_OBJ(&clear_isp);
    }
@@ -1098,18 +1105,18 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          pds[1] = ht_obj_ctl(p->psize) | ((p->sa_base + tri->n_sa) / 32 + 1) << 18;
          pds[2] = prog_prims[tri->prog];
          object_sets(w + tri->obj / 4, pds, 2 * p->n_sets, h->set_data + tri->sets,
-                     &tri->isp, tri->v, tri->z);
+                     &tri->isp, tri->v, tri->z, tri->rhw);
          continue;
       }
       if (tri->tex >= 0) {
          pds[1] = HT_OBJ_CTL | (tri->modulate ? 2 : 1);
          pds[2] = tri->modulate ? mod_prims[tri->tex] : tex_prims[tri->tex];
          object_tex(w + tri->obj / 4, pds, tri->uv, tri->modulate ? tri->argb : NULL,
-                    &tri->isp, tri->v, tri->z);
+                    &tri->isp, tri->v, tri->z, tri->rhw);
          continue;
       }
 
-      object(w + tri->obj / 4, pds, tri->argb, &tri->isp, tri->v, tri->z);
+      object(w + tri->obj / 4, pds, tri->argb, &tri->isp, tri->v, tri->z, tri->rhw);
    }
    /* the streams */
    for (unsigned i = 0; i < tiles; i++) {
