@@ -183,8 +183,10 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
       /* 8: st then doesn't pack varyings (st_extensions.c), so every varying
        * keeps a texture coordinate set of its own, as the DDK's compiler
        * allocates them; a projected or plain read of a whole varying is then
-       * sampled by the PDS before the shader runs, not by the shader */
-      caps->max_tex_indirections = 8;
+       * sampled by the PDS before the shader runs, not by the shader.  A
+       * host-tiled core has five sets: 9, so st packs them (with no
+       * transform feedback to make it) */
+      caps->max_tex_indirections = f->host_tiled ? 9 : 8;
       caps->max_control_flow_depth = 32;
       /* ISA.md: 16 attributes, 10 texture coordinate sets on the SGX545 */
       caps->max_inputs = s == MESA_SHADER_VERTEX ? f->vs_inputs : f->fs_inputs;
@@ -717,6 +719,10 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
    /* the winsys refused a core without a description */
    screen->core =
       sgx_core_lookup(screen->info->core_id, screen->info->core_revision);
+   /* a host-tiled core (the SGX530): ES 2.0's float path, no GLSL 1.30 or
+    * color buffer float (its host-tiled path is proven only there) */
+   if (screen->core->host_tiled)
+      sgx_drv_debug |= SGX_DEBUG_NO_GLSL130 | SGX_DEBUG_NO_CBF;
    /* the name says which path occlusion queries count on: the ISP's
     * visibility registers when the kernel and microkernel collect them
     * (DRM_POWERVR_SGX_EXT_VIS_RESULTS), else #52's store from every pixel --
