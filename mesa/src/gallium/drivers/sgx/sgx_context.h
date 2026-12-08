@@ -201,6 +201,9 @@ struct sgx_pipe_shader {
     * under native integers, otherwise a float */
    unsigned vertex_id_slot;
    bool vertex_id_int;
+   /* vertex: the attribute slots only flat outputs read, which the draw
+    * takes from each primitive's provoking vertex (flat_only_inputs) */
+   uint32_t flat_inputs;
    /* vertex: transform feedback's slot input (attribute slot + 1, 0: no
     * capture), which the draw fills with each captured vertex's number,
     * and the capture's dwords per vertex per buffer */
@@ -546,6 +549,10 @@ struct sgx_context {
    uint32_t xfb_base[PIPE_MAX_SO_BUFFERS];
    struct sgxws_bo xfb_scratch;
    unsigned xfb_scratch_size;
+   /* a capture with flat_draw's inputs, drawn twice (sgx_draw_vbo_impl):
+    * the capture with nothing drawn, then the draw with its stores in
+    * xfb_scratch */
+   enum { SGX_XFB_BOTH, SGX_XFB_CAPTURE, SGX_XFB_DRAW } xfb_pass;
    /* primitives the capture wrote / the draws generated, for queries */
    uint64_t xfb_prims_written, xfb_prims_generated;
 
