@@ -72,10 +72,10 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "no vertex texture fetch (16 sampler units in the vertex stage, which ES 3.0 asks for)"},
    {"notex3d", SGX_DEBUG_NO_TEX3D,
     "3D textures one texel, sampled as 2D ones (0.2.4 and earlier), not volumes up to 256 on a side (docs/TEX.md section 14), and so no ES 3.0"},
-   {"tbo", SGX_DEBUG_TBO,
-    "buffer textures (ARB_texture_buffer_object; with glsl130 only, as texelFetch takes an integer): each texel read with ld from the buffer's device copy (sgx_program.c lower_tbo), until they pass on a board"},
-   {"cbf", SGX_DEBUG_CBF,
-    "ARB_color_buffer_float, a GL 3.0 gate: Mesa clamps vertex and fragment colors in the shader when GL asks (compatibility contexts only), until piglit passes it on a board"},
+   {"notbo", SGX_DEBUG_NO_TBO,
+    "no buffer textures (ARB_texture_buffer_object, each texel read with ld from the buffer's device copy: sgx_program.c lower_tbo), and so no GLSL 1.40 or GL 3.1"},
+   {"nocbf", SGX_DEBUG_NO_CBF,
+    "no ARB_color_buffer_float (Mesa clamping vertex and fragment colors in the shader when GL asks, compatibility contexts only), and so no GL 3.0"},
    {"noocclusion", SGX_DEBUG_NO_OCCLUSION,
     "no occlusion queries: Mesa's stand-ins, which count 0 (0.2.3 and earlier; ARB_occlusion_query stays, with no counter bits)"},
    {"nocounters", SGX_DEBUG_NO_COUNTERS,
@@ -160,12 +160,12 @@ sgx_vtf(void)
    return sgx_glsl130() && !(sgx_drv_debug & SGX_DEBUG_NO_VTF);
 }
 
-/* buffer textures: SGX_DEBUG=tbo, and only with the native integers (a
- * texelFetch's integer coordinate, the unpacking's integer ops) */
+/* buffer textures unless SGX_DEBUG=notbo, and only with the native integers
+ * (a texelFetch's integer coordinate, the unpacking's integer ops) */
 bool
 sgx_tbo(void)
 {
-   return sgx_glsl130() && (sgx_drv_debug & SGX_DEBUG_TBO);
+   return sgx_glsl130() && !(sgx_drv_debug & SGX_DEBUG_NO_TBO);
 }
 
 static void
@@ -304,7 +304,7 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
    if (sgx_ubos())
       caps->max_constant_buffer_size = SGX_UBO_BYTES;
    caps->constant_buffer_offset_alignment = 16;
-   /* buffer textures (SGX_DEBUG=tbo): texelFetch is ld from the buffer's
+   /* buffer textures (sgx_tbo): texelFetch is ld from the buffer's
     * device copy, every format unpacked in the shader (lower_tbo), so any
     * swizzle (not rgba_only, which compatibility contexts refuse).  An
     * offset of 16 keeps the texels' words aligned. 2^27 texels: GL asks for
@@ -314,10 +314,10 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       caps->max_texel_buffer_elements = SGX_TBO_MAX_TEXELS;
       caps->texture_buffer_offset_alignment = 16;
    }
-   /* ARB_color_buffer_float (SGX_DEBUG=cbf): the driver has no color clamp
-    * of its own, so st clamps with fsat in the shader as GL's state asks.
-    * Mesa leaves the extension out of core contexts */
-   caps->vertex_color_unclamped = !!(sgx_drv_debug & SGX_DEBUG_CBF);
+   /* ARB_color_buffer_float unless SGX_DEBUG=nocbf: the driver has no color
+    * clamp of its own, so st clamps with fsat in the shader as GL's state
+    * asks. Mesa leaves the extension out of core contexts */
+   caps->vertex_color_unclamped = !(sgx_drv_debug & SGX_DEBUG_NO_CBF);
    /* occlusion queries, ARB_occlusion_query2, EXT_occlusion_query_boolean
     * (sgx_state.c): in the ISP's visibility registers when the kernel and
     * microkernel collect them (sgxws_vis_ok), else #52's store.  Without the
@@ -360,8 +360,8 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
    caps->dest_surface_srgb_control = sgx_glsl130();
    /* GLSL 1.30 and GLSL ES 3.00 with the native integers
     * (EXT_texture_integer); 1.40 with uniform blocks and buffer textures as
-    * well (SGX_DEBUG=tbo), Mesa taking it only with GL 3.1; 1.20 and 1.00
-    * with SGX_DEBUG=noglsl130 */
+    * well (SGX_DEBUG=notbo keeps 1.30), Mesa taking it only with GL 3.1;
+    * 1.20 and 1.00 with SGX_DEBUG=noglsl130 */
    caps->glsl_feature_level = caps->glsl_feature_level_compatibility =
       sgx_ubos() && sgx_tbo() ? 140
       : sgx_glsl130()         ? 130
@@ -504,6 +504,9 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
              /* F32 planes, as RGBA32 (EXT_packed_float wants it rendered;
               * sampled back converted, sgx_tex_f32_conv) */
              format == PIPE_FORMAT_R11G11B10_FLOAT ||
+             /* RGB10_A2 the same way, clamped and rounded to its steps by
+              * the program (rt_unorm10): GL 3.0 and ES 3.0 render it */
+             format == PIPE_FORMAT_R10G10B10A2_UNORM ||
              format == PIPE_FORMAT_R32G32B32A32_UINT ||
              format == PIPE_FORMAT_R32G32B32A32_SINT ||
              format == PIPE_FORMAT_R32G32_UINT ||
@@ -518,10 +521,11 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
              format == PIPE_FORMAT_R16G16B16A16_FLOAT)))
          return false;
       /* a float word or plane target is blended by the program
-       * (blend_plane), but not a 32-bit float one: EXT_float_blend stays
-       * off */
+       * (blend_plane), RGB10_A2's too, but not a 32-bit float one:
+       * EXT_float_blend stays off */
       if ((usage & PIPE_BIND_BLENDABLE) && sgx_tex_raw32(format) &&
-          (!util_format_is_float(format) ||
+          ((!util_format_is_float(format) &&
+            format != PIPE_FORMAT_R10G10B10A2_UNORM) ||
            util_format_get_component_bits(format, UTIL_FORMAT_COLORSPACE_RGB,
                                           0) == 32))
          return false;

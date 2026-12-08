@@ -688,6 +688,30 @@ as one linear face (T1 layout 3, a buffer of one face's bytes at the 8-texel
 pitch) and fails every NPOT cube test in dEQP-GLES2 (**hardware**); layout 2
 has no NPOT form that we know of.
 
+So the driver never lets the sampler read an NPOT cube (**hardware, open
+driver**, 2026-12-08). Each level is an atlas: the six faces one under the
+other in GL order, a linear w×6h texture at the 8-texel pitch, the levels
+apart on 64 bytes (`sgx_tex_npot_cube`, `sgx_tex_offset`). The fragment
+program's seamless taps (the four of a LINEAR filter, at one or two levels)
+each become a NEAREST read of that atlas at (s, (face + t)/6)
+(`lower_npot_cube`), with t clamped to the face's texel centers so that a
+corner tap doesn't spill into the next face. The level is in the state the
+shader builds (from the `SGX_K_NPOT` table), and the TPU reads a sample's
+state once per 2×2 quad, from its first pixel: the quad takes that pixel's
+LOD, which is the same as GL's for an affine footprint.
+
+A first try kept the faces apart and picked the face in the state, per quad.
+It took 31 GPU resets in 93 dEQP cases: the face of the quad's fourth pixel is
+extrapolated from coarse derivatives, which is exact only for an affine value,
+and an extrapolated face key past 5 reads outside the texture. With the face
+in the coordinate, every pixel picks its own.
+
+Not covered, and still not drawn: sRGB, depth and the 32-bit word formats,
+faces over 341 texels (T1's 12-bit height holds 6h − 1 up to 2047), views from
+a later base level, and vertex shader samples. Nor without the native integers
+(`SGX_DEBUG=noglsl130`) or on a host-tiled core: there an NPOT cube keeps its
+old faces and the stopgap guard (PIGLIT.md).
+
 ## 9. What is proven on hardware, pixel for pixel
 
 Every row is **hardware**.

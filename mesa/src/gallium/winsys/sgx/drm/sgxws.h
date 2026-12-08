@@ -538,9 +538,9 @@ int sgxws_clear(struct sgxws_ctx *c, const float rgba[4], float depth,
 int sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
 /* a core that bins frames on the CPU (sgx_core.host_tiled): a triangle the
  * driver shaded and clipped, in window coordinates (x and y in pixels from
- * the target's top left, z 0 to 1), with a colour per vertex (blended across
- * it), over what the frame drew before it */
-int sgxws_ht_tri(struct sgxws_ctx *c, const float xyz[3][3], const float rgba[3][4]);
+ * the target's top left, z 0 to 1, then 1/w), with a colour per vertex
+ * (blended across it), over what the frame drew before it */
+int sgxws_ht_tri(struct sgxws_ctx *c, const float xyzw[3][4], const float rgba[3][4]);
 int sgxws_ht_clear_tris(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour,
                         bool write_depth, int stencil);
 /* a texture a host-tiled triangle samples (level 0): its address, size, the
@@ -560,7 +560,7 @@ struct sgxws_ht_tex {
 void sgxws_ht_tex_words(const struct sgxws_ht_tex *x, uint32_t t[3]);
 /* the same, its pixels the texture sampled at (u, v) per vertex, times the
  * colour per vertex (blended) when rgba isn't NULL */
-int sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyz[3][3], const float uv[3][2],
+int sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyzw[3][4], const float uv[3][2],
                      const struct sgxws_ht_tex *tex, const float rgba[3][4]);
 /* a compiled pixel program for host-tiled triangles (sgxws_ht_upload_fs):
  * its code, the object's pixel size (registers a pixel, temporaries and
@@ -597,7 +597,7 @@ void sgxws_ht_state(struct sgxws_ctx *c, const struct sgxws_ht_isp face[2]);
  * 2 * p->n_sets floats; sa, n_sa words for its secondary attributes from
  * p->sa_base (the program's constants from SGXWS_HT_SA_BASE) */
 #define SGXWS_HT_SA_BASE 9
-int sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyz[3][3],
+int sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyzw[3][4],
                       const float *const sets[3], const struct sgxws_ht_prog *p,
                       const uint32_t *sa, unsigned n_sa);
 /* Submit the frame; with timeout_ms, wait up to that long for its render (0

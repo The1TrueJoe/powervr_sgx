@@ -55,11 +55,20 @@ nothing else on the GPU, 3 rounds, medians. A run with a job timeout is void.
 | `es2gears` | `sgx_es2gears -p 720 480 -n 1500`, default EGL platform | frames a second |
 | `bigscene` | `sgx_bigscene 120000 8`: 120,000 quads a frame, several times the parameter buffer, so it is drawn in pieces (partial renders); median of frames 1-7 | ms a frame |
 
-| date | Mesa | kernel | fill | fill-blend | tex | verts | rows | es2gears | bigscene |
-|---|---|---|---|---|---|---|---|---|---|
-| 2026-12-08 | dev 90091281 | installed 7.3.3, powervr_sgx built in | 676.4 | 191.1 | 847.1 | 342.7 | 82.8 | 2790 | 100 |
+| date | board | Mesa | kernel | fill | fill-blend | tex | verts | rows | es2gears | bigscene |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-08 | a CE5300 board, v1 | dev 90091281 | installed 7.3.3, powervr_sgx built in | 676.4 | 191.1 | 847.1 | 342.7 | 82.8 | 2790 | 100 |
+| 2026-12-08 | a CE5300 board, v2 | dev 90091281 | installed 7.3.3, powervr_sgx built in | 474.5 | 164.6 | 478.4 | 250.5 | 75.4 | n/a | 101 |
 
-Rounds varied by under 1% (es2gears 2743-2878). 0 job timeouts.
+Rounds varied by under 1% (es2gears 2743-2878) on v1 and by under 3% on v2. 0 job
+timeouts. es2gears doesn't run on v2: its image has no `/dev/fb0`, so the default EGL
+platform has nothing to open.
+
+The two rows are the same Mesa build and the same kernel version on two different
+CE5300 boards. The vertex-bound bigscene is the same on both, so the GPU runs at the
+same rate. Fill and tex are 30% and 44% lower on v2, and blend 14% lower: the work
+that reads and writes the most memory loses the most. So the difference is the
+board's memory, not the driver, and a row compares only with rows from the same board.
 
 The frames drawn in pieces cost what their size says, on the same board and Mesa
 (`sgx_bigscene N 6`, frames 1-5):
