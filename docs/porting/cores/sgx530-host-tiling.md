@@ -119,6 +119,10 @@ stays twiddled even when something may render into it, so it isn't a render targ
 core. glGenerateMipmap fills its levels on the CPU. Cube maps keep their levels in each face's
 chain, the faces `sgx_tex_offset` apart, and read right (C,
 [log](../../log/entries/2026-12-07-2330-sgx530-mipmaps.md)).
+A cube with levels that's sampled without mipmaps reads its level-0 copy
+(`sgx_resource_cube0`), as on the SGX545. A sampler without mipmaps steps from face to face as
+if each were level 0 alone, so with the chain in place it read the next face's levels (C,
+[log](../../log/entries/2026-12-08-0000-sgx530-cube-levels.md)).
 
 **The scissor is applied on the CPU:** each triangle is clipped to it in window space before
 it's binned. The SGX545's way, pass type 3 objects that write the ISP's visible bits (STATE.md
