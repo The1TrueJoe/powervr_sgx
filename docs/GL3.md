@@ -481,11 +481,6 @@ both profiles and ES 3.0 with no version override.
   on by itself.
 - [ ] `cbf` on by default: `ARB_color_buffer_float` is a GL 3.0 gate. st
   clamps colors in the shader; Mesa leaves it out of core contexts.
-- [ ] `ARB_depth_buffer_float`, a GL 3.0 gate, isn't exposed on one CE5300
-  board at 2b204289 with all eight switches, so Mesa stays at GL 2.1 /
-  GLSL 1.20 there; another board reported GL 3.1 at 44f883b4. With
-  `MESA_EXTENSION_OVERRIDE=+GL_ARB_depth_buffer_float` the first board
-  reports GL 3.1. Why it's missing is open.
 
 ### GL 3.1's features
 
