@@ -99,6 +99,11 @@ static bool pvrsgx_job_progressed(struct pvrsgx_device *sdev, struct pvrsgx_job 
 	    job->sent_in_part || sdev->faulted || !READ_ONCE(sdev->powered) ||
 	    ran >= (u64)PVRSGX_JOB_MAX_TIMEOUTS * pvrsgx_job_timeout_ms(sdev) * NSEC_PER_MSEC)
 		return false;
+	/* A page fault stalls the TA while the microkernel goes on: never more time. */
+	if (sgx_rd(sdev, SGX_CR_BIF_INT_STAT) & sdev->cr->bif_int_stat_fault_req) {
+		WRITE_ONCE(sdev->faulted, true);
+		return false;
+	}
 	pvrsgx_job_progress(sdev, now);
 	if (!memcmp(now, job->progress, sizeof(now)))
 		return false;
