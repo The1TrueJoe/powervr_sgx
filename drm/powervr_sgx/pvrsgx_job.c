@@ -71,7 +71,8 @@ static unsigned int pvrsgx_job_timeout_ms(const struct pvrsgx_device *sdev)
  */
 #define PVRSGX_JOB_MAX_TIMEOUTS	5
 
-static_assert(PVRSGX_JOB_PROGRESS_WORDS == PVRSGX_DPM_PROGRESS_REGS + 1);
+static_assert(sizeof_field(struct pvrsgx_job, progress) ==
+	      (PVRSGX_DPM_PROGRESS_REGS + 1) * sizeof(u32));
 
 /*
  * What moves while the GPU works on a render: the DPM's page state, as the TA
