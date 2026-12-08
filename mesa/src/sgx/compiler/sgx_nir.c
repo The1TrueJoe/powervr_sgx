@@ -371,7 +371,24 @@ lower_sincos_instr(nir_builder *b, nir_alu_instr *alu, void *data)
    nir_def *u = nir_ffract(
       b, nir_fmad(b, x, nir_imm_float(b, 0.5 / M_PI), nir_imm_float(b, c)));
    nir_def *t = nir_fmad(b, u, nir_imm_float(b, 4.0), nir_imm_float(b, -2.0));
-   nir_def *r = nir_fsin_agx(b, t);
+   nir_def *r;
+   if (*(const bool *)data) {
+      /* the SGX530 has no fsin (ISA.md "SGX530"): fold t onto [-1, 1]
+       * (sin(t * pi/2) = sin((2 - t) * pi/2)), then sin's odd Taylor
+       * polynomial to f^11, within 2e-7 there */
+      static const float k[] = {-3.598843235e-06f, 1.604411848e-04f, -4.681754135e-03f,
+                                7.969262625e-02f, -6.459640975e-01f, 1.570796327f};
+      nir_def *f = nir_fmad(
+         b, nir_fmin(b, nir_fmax(b, t, nir_imm_float(b, -1.0)), nir_imm_float(b, 1.0)),
+         nir_imm_float(b, 2.0), nir_fneg(b, t));
+      nir_def *g = nir_fmul(b, f, f);
+      r = nir_imm_float(b, k[0]);
+      for (unsigned i = 1; i < ARRAY_SIZE(k); i++)
+         r = nir_fmad(b, r, g, nir_imm_float(b, k[i]));
+      r = nir_fmul(b, r, f);
+   } else {
+      r = nir_fsin_agx(b, t);
+   }
    if (alu->def.bit_size == 16)
       r = nir_f2f16(b, r);
    nir_def_replace(&alu->def, r);
@@ -379,10 +396,10 @@ lower_sincos_instr(nir_builder *b, nir_alu_instr *alu, void *data)
 }
 
 static bool
-lower_sincos(nir_shader *s)
+lower_sincos(nir_shader *s, bool sgx530)
 {
    return nir_shader_alu_pass(s, lower_sincos_instr, nir_metadata_control_flow,
-                              NULL);
+                              &sgx530);
 }
 
 /* sampler derefs -> texture/sampler indices: the caller's unit for the
@@ -2867,7 +2884,7 @@ sgx_lower(struct sgx_ctx *c)
       NIR_PASS(_, s, uniform_formats, c);
    }
    NIR_PASS(_, s, nir_opt_dce);
-   NIR_PASS(_, s, lower_sincos);
+   NIR_PASS(_, s, lower_sincos, c->opts->sgx530);
    optimize(s);
    if (c->opts->native_integers) {
       /* no integer divide: a reciprocal and a fix-up */
