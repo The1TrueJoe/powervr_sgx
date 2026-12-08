@@ -265,11 +265,15 @@ sgx_resource_create(struct pipe_screen *pscreen,
        * B and A a render into them leaves alone */
       if (sgx_tex_bpp(templ->format) !=
              util_format_get_blocksize(templ->format) &&
-          !sgx_tex_word32(templ->format))
-         for (size_t i = 0; i < sgx_tex_size(prsc) / 4; i++)
-            res->bo.map[i] = util_format_is_pure_integer(templ->format)
-                                ? 0x01000000
-                                : 0xff000000;
+          !sgx_tex_word32(templ->format)) {
+         /* (the size and the word once: X makes these per glyph mask, #36) */
+         size_t n = sgx_tex_size(prsc) / 4;
+         uint32_t a = util_format_is_pure_integer(templ->format) ? 0x01000000
+                                                                 : 0xff000000;
+
+         for (size_t i = 0; i < n; i++)
+            res->bo.map[i] = a;
+      }
    }
    return prsc;
 
