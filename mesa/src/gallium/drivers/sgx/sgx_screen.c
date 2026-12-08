@@ -475,6 +475,9 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
           !(sgx_glsl130() &&
             (format == PIPE_FORMAT_R8G8B8A8_SRGB ||
              format == PIPE_FORMAT_B8G8R8A8_SRGB ||
+             /* (st's GL_SRGB8: sampled already, so renderable too) */
+             format == PIPE_FORMAT_R8G8B8X8_SRGB ||
+             format == PIPE_FORMAT_B8G8R8X8_SRGB ||
              /* F32 planes, as RGBA32 (EXT_packed_float wants it rendered;
               * sampled back converted, sgx_tex_f32_conv) */
              format == PIPE_FORMAT_R11G11B10_FLOAT ||
