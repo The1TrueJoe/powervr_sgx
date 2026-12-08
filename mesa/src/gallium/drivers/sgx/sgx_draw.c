@@ -1459,6 +1459,19 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          word = ss ? ss->border_color.ui[c] : 0;
          raw = view && util_format_is_pure_integer(view->format);
       }
+      /* its weights' constants: -w and 0.5 + w / 2 an axis */
+      if (k->k >= SGX_K_BORDER_W &&
+          k->k < SGX_K_BORDER_W + 4 * SGX_K_BORDER_UNITS) {
+         unsigned c = (k->k - SGX_K_BORDER_W) % 4;
+         const struct pipe_sampler_view *view =
+            stage_views(ctx, stage)[(k->k - SGX_K_BORDER_W) / 4];
+         float w = !view ? 1.0f
+                   : (float)u_minify(c < 2 ? view->texture->width0
+                                           : view->texture->height0,
+                                     view->u.tex.first_level);
+
+         v = c & 1 ? 0.5f + 0.5f * w : -w;
+      }
       if (k->k >= SGX_K_LEVELS && k->k < SGX_K_LEVELS + SGX_K_SIZE_UNITS) {
          /* a view's level count (sgx_program.c lower_txs): a texture of F32
           * words is sampled at its base level alone (sgx_tex_words) */

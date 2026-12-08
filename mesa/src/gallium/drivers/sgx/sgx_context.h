@@ -123,6 +123,9 @@ static_assert(SGX_K_POLYOFF < SGX_K_RT_SIZE && SGX_K_RT_SIZE + 2 <= SGX_K_SIZE,
  * integers for an integer view (sgx_program.c lower_border) */
 #define SGX_K_BORDER       2640
 #define SGX_K_BORDER_UNITS 16
+/* and its LINEAR border weights' constants (lower_border): -w, 0.5 + w / 2
+ * for s, then for t, w the base level's size */
+#define SGX_K_BORDER_W     2704
 
 /* the sample coverage emulation's floats (sgx_program.c lower_coverage): the
  * draw's sample mask, a float a bit of the emulated 2x2 lattice
@@ -156,8 +159,10 @@ static_assert(SGX_K_TBO + SGX_K_SIZE_UNITS <= SGX_K_NPOT &&
                  4 + SGX_K_NPOT_LEVELS <= SGX_K_NPOT_N,
               "the NPOT levels after the buffer textures, under the limit");
 static_assert(SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS <= SGX_K_BORDER &&
-                 SGX_K_BORDER + 4 * SGX_K_BORDER_UNITS <= SGX_MAX_CONST_K,
-              "the border colors after the NPOT levels, under the limit");
+                 SGX_K_BORDER + 4 * SGX_K_BORDER_UNITS <= SGX_K_BORDER_W &&
+                 SGX_K_BORDER_W + 4 * SGX_K_BORDER_UNITS <= SGX_MAX_CONST_K,
+              "the border colors and weights after the NPOT levels, under the "
+              "limit");
 
 /* a fragment program's dependent samples, and their texture state blocks
  * (the compiler's sgx_sample_info.state: one per way a unit is read, 4 SA
@@ -290,8 +295,9 @@ struct sgx_pipe_shader {
     * SGX_K_BORDER) */
    uint64_t border;
    /* units of those filtered LINEAR at one level by the TPU, the border
-    * mixed in by its weight (lower_border) */
-   uint32_t border_lin;
+    * mixed in by its weight (lower_border), and those whose border color
+    * is 0 */
+   uint32_t border_lin, border_zero;
    /* colour buffer 0 is an integer format (pack_int_outputs): 0 not, 1 one of
     * 8 bits a channel, 2 R32, 3 + c channel c's plane of RG32 / RGBA32 */
    uint8_t rt_int;

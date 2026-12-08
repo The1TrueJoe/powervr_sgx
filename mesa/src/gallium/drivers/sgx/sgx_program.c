@@ -2214,13 +2214,24 @@ lower_word32_wrap(nir_builder *b, nir_instr *instr, void *data)
  * lower_srgb_filter's four taps (a 3D texture's r, one filter NEAREST, float
  * planes), each tap past the edge taking the border before the weights mix.  Before
  * nir_lower_tex: the view's swizzle reads the border as it reads a texel.
- * A projected sample comes here divided (lower_unit_txp); one with an
- * offset, a shadow sample and a cube map keep the clamp.
- * data: the shader variant. */
+ * A projected sample stays projected, so the TPU's read isn't a dependent
+ * one: only the tests and weights here divide.  One with an offset, a
+ * shadow sample and a cube map keep the clamp.  A border of 0 (GL's
+ * default, border_zero) needs no constant: the sample times its weight.
+ * In a program whose arithmetic the compiler runs in F16 (fs_mediump) the
+ * weight is rounded to F16 once, so that the texel and what it feeds stay
+ * F16 (an F32 operand keeps the whole product F32).
+ * data: struct border_data. */
+struct border_data {
+   const struct sgx_pipe_shader *so;
+   bool mediump;
+};
+
 static bool
 lower_border(nir_builder *b, nir_instr *instr, void *data)
 {
-   const struct sgx_pipe_shader *so = data;
+   const struct border_data *bd = data;
+   const struct sgx_pipe_shader *so = bd->so;
 
    if (instr->type != nir_instr_type_tex)
       return false;
@@ -2233,11 +2244,18 @@ lower_border(nir_builder *b, nir_instr *instr, void *data)
        tex->is_shadow || tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE ||
        nir_tex_instr_is_query(tex) || tex->op == nir_texop_txf ||
        tex->op == nir_texop_txf_ms || tex->op == nir_texop_tg4 ||
-       nir_tex_instr_src_index(tex, nir_tex_src_projector) >= 0 ||
        nir_tex_instr_src_index(tex, nir_tex_src_offset) >= 0)
       return false;
    b->cursor = nir_before_instr(instr);
-   nir_def *coord = tex->src[ci].src.ssa;
+   nir_def *coord = nir_f2f32(b, tex->src[ci].src.ssa);
+   int pi = nir_tex_instr_src_index(tex, nir_tex_src_projector);
+
+   nir_def *raw = coord, *rq = NULL;
+
+   if (pi >= 0) {
+      rq = nir_frcp(b, nir_f2f32(b, tex->src[pi].src.ssa));
+      coord = nir_fmul(b, coord, rq);
+   }
    unsigned axes = MIN2(tex->coord_components - tex->is_array, 3);
    nir_def *sz =
       rect ? nir_load_uniform(b, 2, 32, nir_imm_int(b, 0),
@@ -2249,7 +2267,7 @@ lower_border(nir_builder *b, nir_instr *instr, void *data)
    for (unsigned i = 0; i < axes; i++) {
       if (!(so->border >> (3 * u + i) & 1))
          continue;
-      nir_def *c = nir_f2f32(b, nir_channel(b, coord, i));
+      nir_def *c = nir_channel(b, coord, i);
       nir_def *hi = rect ? nir_channel(b, sz, i) : nir_imm_float(b, 1.0f);
 
       out = nir_ior(b, out, nir_ior(b, nir_flt_imm(b, c, 0.0), nir_fge(b, c, hi)));
@@ -2257,35 +2275,57 @@ lower_border(nir_builder *b, nir_instr *instr, void *data)
    /* LINEAR at one level, the TPU clamping to the edge: a texel's weight
     * past the edge is the border's.  Per axis that is 0.5 - x below 0.5
     * texel and x - (w - 0.5) above w - 0.5 (x in texels), so the sample keeps
-    * the product of 1 minus each */
+    * the product of 1 minus each: sat(0.5 + w / 2 - w |s - 0.5|), the
+    * constants from SGX_K_BORDER_W and s - 0.5 one fmad of the projected
+    * coordinate, or sat(0.5 + w / 2 - |x - w / 2|) for a rectangle */
    nir_def *keep = NULL;
 
    if ((so->border_lin >> u & 1) &&
        (tex->op == nir_texop_tex || tex->op == nir_texop_txb ||
         tex->op == nir_texop_txl || tex->op == nir_texop_txd)) {
-      nir_def *tsz =
-         sz ? sz
-            : nir_load_uniform(b, 2, 32, nir_imm_int(b, 0),
-                               .base = SGX_K_TEXSIZE + 2 * u, .range = 2,
-                               .dest_type = nir_type_float32);
+      nir_def *wk =
+         rect ? NULL
+              : nir_load_uniform(b, 4, 32, nir_imm_int(b, 0),
+                                 .base = SGX_K_BORDER_W + 4 * u, .range = 4,
+                                 .dest_type = nir_type_float32);
 
-      keep = nir_imm_float(b, 1.0f);
       for (unsigned i = 0; i < MIN2(axes, 2); i++) {
          if (!(so->border >> (3 * u + i) & 1))
             continue;
-         nir_def *w = nir_channel(b, tsz, i);
-         nir_def *c = nir_f2f32(b, nir_channel(b, coord, i));
-         nir_def *x = rect ? c : nir_fmul(b, c, w);
-         nir_def *f = nir_fmax(
-            b, nir_fsub(b, nir_imm_float(b, 0.5f), x),
-            nir_fsub(b, x, nir_fadd_imm(b, w, -0.5f)));
+         nir_def *k;
 
-         keep = nir_fmul(b, keep, nir_fsub_imm(b, 1.0f, nir_fsat(b, f)));
+         if (rect) {
+            nir_def *hw = nir_fmul_imm(b, nir_channel(b, sz, i), 0.5f);
+
+            k = nir_fsub(b, nir_fadd_imm(b, hw, 0.5f),
+                         nir_fabs(b, nir_fsub(b, nir_channel(b, coord, i), hw)));
+         } else {
+            nir_def *c = nir_channel(b, raw, i);
+            nir_def *d = rq ? nir_ffma(b, c, rq, nir_imm_float(b, -0.5f))
+                            : nir_fadd_imm(b, c, -0.5f);
+
+            k = nir_ffma(b, nir_fabs(b, d), nir_channel(b, wk, 2 * i),
+                         nir_channel(b, wk, 2 * i + 1));
+         }
+         k = nir_fsat(b, k);
+         keep = keep ? nir_fmul(b, keep, k) : k;
       }
+      if (keep && bd->mediump)
+         keep = nir_f2f32(b, nir_f2f16(b, keep));
    }
    b->cursor = nir_after_instr(instr);
    nir_alu_type t = nir_alu_type_get_base_type(tex->dest_type);
    unsigned n = tex->def.num_components, bits = tex->def.bit_size;
+
+   if (so->border_zero >> u & 1) {
+      nir_def *v =
+         keep ? nir_fmul(b, &tex->def,
+                         nir_f2fN(b, nir_replicate(b, keep, n), bits))
+              : nir_bcsel(b, out, nir_imm_zero(b, n, bits), &tex->def);
+
+      nir_def_rewrite_uses_after(&tex->def, v);
+      return true;
+   }
    nir_def *bc = nir_load_uniform(
       b, 4, 32, nir_imm_int(b, 0), .base = SGX_K_BORDER + 4 * u, .range = 4,
       .dest_type = t == nir_type_float ? nir_type_float32 : nir_type_int32);
@@ -4071,8 +4111,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       uint32_t txp_units = srgb_filter | so->plane;
 
       for (unsigned u = 0; u < 16; u++) {
-         if (((so->wrap_rep | so->wrap_mir) >> (2 * u) & 3) ||
-             (so->border >> (3 * u) & 7))
+         if ((so->wrap_rep | so->wrap_mir) >> (2 * u) & 3)
             txp_units |= 1u << u;
       }
       if (txp_units)
@@ -4094,9 +4133,16 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          lod_ctl &= ~(so->plane & BITFIELD_MASK(SGX_K_LOD_UNITS));
          dep_mip &= ~so->plane;
       }
-      if (so->border)
+      if (so->border) {
+         /* (compile_shader's fs_mediump, below) */
+         struct border_data bd = {
+            so, opts.f16 && !vertex && !screen->core->host_tiled &&
+                   nir->info.name && !strcmp(nir->info.name, "ff-fs") &&
+                   !(sgx_drv_debug & SGX_DEBUG_NO_FF_MEDIUMP)};
+
          NIR_PASS(_, nir, nir_shader_instructions_pass, lower_border,
-                  nir_metadata_control_flow, so);
+                  nir_metadata_control_flow, &bd);
+      }
       if (so->wrap_rep | so->wrap_mir)
          NIR_PASS(_, nir, nir_shader_instructions_pass, lower_word32_wrap,
                   nir_metadata_control_flow, so);
@@ -4920,7 +4966,7 @@ struct tex_key {
    uint32_t snorm;
    uint32_t wrap_rep, wrap_mir;
    uint64_t border;
-   uint32_t border_lin;
+   uint32_t border_lin, border_zero;
    uint8_t compare[PIPE_MAX_SAMPLERS];
    uint32_t dep_mip, lod_ctl, es2_mag, npot, npot_lin;
    /* the vertex stage's: a program adding the polygon offset's constant term
@@ -5080,6 +5126,10 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
             if (w[i] == PIPE_TEX_WRAP_CLAMP_TO_BORDER)
                k->border |= 1ull << (3 * unit + i);
          }
+         if ((k->border >> (3 * unit) & 7) && !bs->border_color.ui[0] &&
+             !bs->border_color.ui[1] && !bs->border_color.ui[2] &&
+             !bs->border_color.ui[3])
+            k->border_zero |= 1u << unit;
          if ((k->border >> (3 * unit) & 7) && lin &&
              (bs->min_mip_filter == PIPE_TEX_MIPFILTER_NONE ||
               v->u.tex.first_level == v->u.tex.last_level)) {
@@ -5196,7 +5246,7 @@ tex_key_is(const struct sgx_pipe_shader *v, const struct tex_key *k)
           v->r32x4 == k->r32x4 && v->r32x2 == k->r32x2 &&
           v->snorm == k->snorm && v->wrap_rep == k->wrap_rep &&
           v->wrap_mir == k->wrap_mir && v->border == k->border &&
-          v->border_lin == k->border_lin &&
+          v->border_lin == k->border_lin && v->border_zero == k->border_zero &&
           !memcmp(v->compare, k->compare, sizeof(k->compare)) &&
           !memcmp(v->swz, k->swz, sizeof(k->swz)) && v->dep_mip == k->dep_mip &&
           v->lod_ctl == k->lod_ctl && v->es2_mag == k->es2_mag &&
@@ -5227,6 +5277,7 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
    v->wrap_mir = k->wrap_mir;
    v->border = k->border;
    v->border_lin = k->border_lin;
+   v->border_zero = k->border_zero;
    memcpy(v->compare, k->compare, sizeof(k->compare));
    v->dep_mip = k->dep_mip;
    v->lod_ctl = k->lod_ctl;
