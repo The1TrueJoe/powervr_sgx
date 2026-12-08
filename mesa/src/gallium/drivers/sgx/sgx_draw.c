@@ -1424,7 +1424,11 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
             tw[2] += (uint32_t)(view->u.tex.first_layer * stride);
             word = tw[w & 3];
          } else if (t && w == 8) {
-            word = (uint32_t)(sgx_tex_offset(t, 0, 1) - sgx_tex_offset(t, 0, 0));
+            /* (a planar texture that isn't an array: its plane stride, one
+             * layer, for sgx_program.c lower_tex_state_room) */
+            word = t->target != PIPE_TEXTURE_2D_ARRAY && sgx_tex_raw32(t->format) > 1
+                      ? (uint32_t)sgx_tex_plane_stride(t)
+                      : (uint32_t)(sgx_tex_offset(t, 0, 1) - sgx_tex_offset(t, 0, 0));
          } else if (t && w == 9) {
             word = view->u.tex.last_layer - view->u.tex.first_layer + 1;
          }

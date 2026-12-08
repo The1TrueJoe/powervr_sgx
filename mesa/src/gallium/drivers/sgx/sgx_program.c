@@ -675,6 +675,101 @@ lower_tex_array(nir_builder *b, nir_tex_instr *tex, void *data)
    return true;
 }
 
+/* A program's dependent samples read their texture state from 4 SA words
+ * a block after its constants, a block for each way a unit is read, and a
+ * planar (RG32 / RGBA32) unit's planes a block each: 8 RGBA32F vertex
+ * textures want 32 blocks, all of SA (piglit bound-resource-limits).  Past
+ * SGX_STATE_ROOM blocks the planar 2D samples build their state from the
+ * unit's constants instead (SGX_K_TEXSTATE, as lower_tex_array does, plane c
+ * one plane stride on: sgx_draw.c fill_consts) and take it in registers,
+ * which costs a unit one block (the compiler's dep_states); constants that
+ * don't fit in SA go to memory. */
+#define SGX_STATE_ROOM 16
+
+static bool
+state_from_consts(const nir_tex_instr *tex)
+{
+   return (tex->backend_flags & SGX_TEX_PLANAR) &&
+          tex->sampler_dim == GLSL_SAMPLER_DIM_2D && !tex->is_array &&
+          tex->texture_index < SGX_K_SIZE_UNITS &&
+          nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) < 0 &&
+          (tex->op == nir_texop_tex || tex->op == nir_texop_txb ||
+           tex->op == nir_texop_txl);
+}
+
+static bool
+lower_tex_state_room(nir_shader *nir)
+{
+   bool vertex = nir->info.stage == MESA_SHADER_VERTEX;
+   /* the blocks: (unit, texelFetch, plane) of the dependent samples (a
+    * vertex program's all, a fragment program's planar ones), and a unit's
+    * one for those with their state in registers */
+   BITSET_DECLARE(blocks, PIPE_MAX_SAMPLERS * 9) = {0};
+   unsigned n = 0;
+
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            nir_tex_instr *tex = nir_instr_as_tex(instr);
+            unsigned u = tex->texture_index, k;
+
+            if (nir_tex_instr_is_query(tex) || u >= PIPE_MAX_SAMPLERS)
+               continue;
+            if (nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) >= 0)
+               k = u * 9 + 8;
+            else if (vertex || (tex->backend_flags & SGX_TEX_PLANAR))
+               k = u * 9 + !!(tex->backend_flags & SGX_TEX_FETCH) * 4 +
+                   (tex->backend_flags >> SGX_TEX_PLANE_SHIFT & 3);
+            else
+               continue;
+            if (!BITSET_TEST(blocks, k)) {
+               BITSET_SET(blocks, k);
+               n++;
+            }
+         }
+      }
+   }
+   if (n <= SGX_STATE_ROOM)
+      return false;
+
+   nir_builder b;
+   bool progress = false;
+
+   nir_foreach_function_impl (impl, nir) {
+      b = nir_builder_create(impl);
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            nir_tex_instr *tex = nir_instr_as_tex(instr);
+
+            if (!state_from_consts(tex))
+               continue;
+            b.cursor = nir_before_instr(instr);
+            unsigned base = SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * tex->texture_index;
+            bool fetch = tex->backend_flags & SGX_TEX_FETCH;
+            nir_def *words = nir_load_uniform(&b, 4, 32, nir_imm_int(&b, 0),
+                                              .base = base + (fetch ? 4 : 0),
+                                              .range = 4,
+                                              .dest_type = nir_type_int32);
+            nir_def *sl = nir_load_uniform(&b, 2, 32, nir_imm_int(&b, 0),
+                                           .base = base + 8, .range = 2,
+                                           .dest_type = nir_type_int32);
+            nir_def *plane =
+               nir_imm_int(&b, tex->backend_flags >> SGX_TEX_PLANE_SHIFT & 3);
+
+            nir_tex_instr_add_src(tex, nir_tex_src_texture_handle,
+                                  array_state(&b, words, sl, nir_imm_int(&b, 0), plane));
+            progress = true;
+         }
+      }
+      nir_progress(progress, impl, nir_metadata_control_flow);
+   }
+   return progress;
+}
+
 /* With SGX_DEBUG=notex3d a 3D texture is one texel (max_texture_3d_levels
  * = 1), kept as a 1x1 2D texture
  * (sgx_resource), which every (s, t, r) reads whatever the wrap and filter:
@@ -4057,6 +4152,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          nir_divergence_analysis(nir);
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_tex_array,
                nir_metadata_control_flow, NULL);
+      NIR_PASS(_, nir, lower_tex_state_room);
    }
    /* (a vertex program's sizes from its own units, fill_consts) */
    NIR_PASS(_, nir, nir_shader_instructions_pass, lower_txs,
