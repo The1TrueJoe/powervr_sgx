@@ -2104,9 +2104,9 @@ TEST_F(sgx_compile_test, vertex_isinf_compares_bits)
       nir_def *i = nir_feq(b, nir_fabs(b, x), nir_vec4(b, inf, inf, inf, inf));
       nir_def *n = nir_fneu(b, y, nir_imm_vec4(b, -INFINITY, -INFINITY,
                                                 -INFINITY, -INFINITY));
-      /* isnan(x) is x != x */
+      /* isnan(x) is x != x (or'd: isinf && isnan folds to false) */
       nir_def *nan = nir_fneu(b, x, x);
-      return nir_b2i32(b, nir_iand(b, nir_iand(b, i, n), nan));
+      return nir_b2i32(b, nir_ior(b, nir_iand(b, i, n), nan));
    });
    ASSERT_TRUE(compile()) << out.log;
    expect_decodes();
