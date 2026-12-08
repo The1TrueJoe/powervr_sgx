@@ -5037,8 +5037,12 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
    emit(c, i);
    /* a cube map's fetch (the seamless filter's taps) with its level in a
     * constant register reads other texels (on hardware: dEQP-GLES2 cube
-    * filtering at level 0): the level from a temporary */
-   bool lod_reg = s->fetch && tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
+    * filtering at level 0): the level from a temporary.  So does a
+    * mipmapped volume's txl (the float-plane filter's level-0 taps, dEQP
+    * units.2_units.only_3d.6). */
+   bool lod_reg = (s->fetch && tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE) ||
+                  (tex->sampler_dim == GLSL_SAMPLER_DIM_3D &&
+                   tex->op == nir_texop_txl);
    if (s->dependent && i->nops == 3 && i->op[2].file == SGX_F_K &&
        hw_const(i->op[2].n) >= 0 && !lod_reg)
       i->op[2] = cref(hw_const(i->op[2].n));
