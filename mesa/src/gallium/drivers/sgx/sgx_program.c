@@ -1335,10 +1335,6 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       if (info->deps[j].fetch || info->deps[j].f16 || info->deps[j].plane ||
           info->deps[j].state_in_r)
          why = "a texelFetch, a planar texture or a texture state in registers";
-      /* (a bias or a level, smp h8-9: texture2DProj's with a bias drew
-       * wrong, 2026-12-07) */
-      else if (info->deps[j].smp >> 40 & 3)
-         why = "a texture sample with a bias or a level";
    for (unsigned i = 0; !why && i < vary->n; i++) {
       const struct sgx_varying *v = &vary->v[i];
       unsigned slot;
