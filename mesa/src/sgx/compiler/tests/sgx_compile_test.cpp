@@ -2136,6 +2136,20 @@ TEST_F(sgx_compile_test, vertex_int_alu)
    EXPECT_FALSE(has("fmad")) << disasm();
 }
 
+/* bitfield_reverse (GLSL's bitfieldReverse, or nir_opt_algebraic's match of
+ * an open-coded one) is shifts and masks: there is no reverse instruction */
+TEST_F(sgx_compile_test, vertex_bitfield_reverse_lowered)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      return nir_iadd(b, nir_bitfield_reverse(b, x), y);
+   });
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("shr")) << disasm();
+   EXPECT_TRUE(has("and")) << disasm();
+}
+
 /* the same shader without native integers computes in floats */
 TEST_F(sgx_compile_test, vertex_int_alu_as_floats)
 {
