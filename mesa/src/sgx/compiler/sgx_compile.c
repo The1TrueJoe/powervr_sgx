@@ -7145,7 +7145,9 @@ operand_slots(const struct sgx_ctx *c, const struct sgx_ins *i,
 /* The dependent samples' texture state blocks: one for each way a unit is
  * read (sampler, F16 return, texelFetch, plane), shared by the samples that
  * read it that way (a blur's taps of one texture use one block, not one
- * each). Returns the number of blocks. */
+ * each). A sample with its state in registers reads no block, but the driver
+ * still binds its unit through one: one block a unit for those. Returns the
+ * number of blocks. */
 static unsigned
 dep_states(struct sgx_ctx *c)
 {
@@ -7158,8 +7160,9 @@ dep_states(struct sgx_ctx *c)
       for (unsigned j = 0; j < i; j++) {
          const struct sgx_sample *t = c->samples[j];
          if (t->dependent && t->sampler == s->sampler &&
-             t->f16_return == s->f16_return && t->fetch == s->fetch &&
-             t->plane == s->plane) {
+             t->state_reg == s->state_reg &&
+             (s->state_reg || (t->f16_return == s->f16_return &&
+                               t->fetch == s->fetch && t->plane == s->plane))) {
             s->state = t->state;
             break;
          }

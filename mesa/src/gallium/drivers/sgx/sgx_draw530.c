@@ -48,9 +48,6 @@ struct ht_stage {
    unsigned n_sa;
    bool scissored;
    float scissor[4]; /* x0, y0, x1, y1, in window coordinates */
-   /* the depth test always passes and nothing's written: the vertices' z
-    * is 1/w, the TSP's perspective divide (ht_emit) */
-   bool z_rhw;
    int err;
 };
 
@@ -72,19 +69,12 @@ ht_emit(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
         const struct ht_vtx *c)
 {
    const struct ht_vtx *t[3] = {a, b, c};
-   float xyz[3][3], uv[3][2], rgba[3][4];
-   float rmax = MAX3(a->v[3], b->v[3], c->v[3]);
+   float xyz[3][4], uv[3][2], rgba[3][4];
 
    if (st->err)
       return;
-   for (int i = 0; i < 3; i++) {
+   for (int i = 0; i < 3; i++)
       memcpy(xyz[i], t[i]->v, sizeof(xyz[i]));
-      /* the TSP divides the attributes by z as 1/w (classic PowerVR):
-       * with depth unused, z carries 1/w, scaled per triangle into (0, 1]
-       * (the divide doesn't see the scale) */
-      if (st->z_rhw && rmax > 0.0f)
-         xyz[i][2] = t[i]->v[3] / rmax;
-   }
    if (st->prog) {
       const float *v[3] = {a->v + 4, b->v + 4, c->v + 4};
 
@@ -106,9 +96,8 @@ ht_emit(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
 }
 
 /* The scissor (this core's ISP has none): the triangle clipped to it, a fan.
- * Its attributes are interpolated as the core does, in window space, or
- * perspective-correct when z carries 1/w, so the pieces draw the pixels of
- * the whole the scissor keeps */
+ * Its attributes are interpolated perspective-correct, as the core does, so
+ * the pieces draw the pixels of the whole the scissor keeps */
 static void
 ht_clip(struct ht_stage *st, const struct ht_vtx in[3], unsigned n)
 {
@@ -131,8 +120,7 @@ ht_clip(struct ht_stage *st, const struct ht_vtx in[3], unsigned n)
          if (da >= 0)
             dst[out++] = *a;
          if ((da >= 0) != (db >= 0)) {
-            float t = da / (da - db), ra = st->z_rhw ? a->v[3] : 1.0f,
-                  rb = st->z_rhw ? b->v[3] : 1.0f, r = ra + t * (rb - ra);
+            float t = da / (da - db), ra = a->v[3], rb = b->v[3], r = ra + t * (rb - ra);
 
             for (unsigned k = 0; k < 4; k++)
                dst[out].v[k] = a->v[k] + t * (b->v[k] - a->v[k]);
@@ -355,7 +343,9 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    t->mip_linear = mips && sampler->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
    t->w = w, t->h = h;
    t->cube = cube;
-   t->t1_format = res->plane_format ? res->plane_format : sgx_tex_format(view->texture->format);
+   t->t1_format = res->plane_format        ? res->plane_format
+                  : sgx_tex_rb_swap(&res->base) ? 0x0c
+                                               : sgx_tex_format(view->texture->format);
    /* (A8, L8 and LA88 read as other formats here, and past the texture:
     * the SGX545's T1 numbers aren't this core's for them, 2026-12-07) */
    if (t->t1_format == SGX_TEXSTATE_FORMAT_A8 || t->t1_format == SGX_TEXSTATE_FORMAT_L8 ||
@@ -467,7 +457,6 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    isp[0].b = hs.color_mask << 4;
    isp[0].c = 0;
    isp[1] = isp[0];
-   st->z_rhw = (isp[0].a >> 22 & 7) == 7 && (isp[0].a & 1u << 20);
    /* the stencil: ISPA b8 and the reference, ISPC; each triangle takes its
     * face's words (sgxws_ht_state), so there's no two-sided bit */
    if (hs.stencil) {

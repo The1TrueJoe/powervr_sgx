@@ -19,6 +19,7 @@ unsigned sgx_tex_format(enum pipe_format format);
 unsigned sgx_tex_bpp(enum pipe_format format);
 unsigned sgx_tex_plane_format(const struct pipe_resource *prsc);
 bool sgx_tex_bgra(enum pipe_format format);
+bool sgx_tex_rb_swap(const struct pipe_resource *prsc);
 bool sgx_tex_depth(enum pipe_format format);
 unsigned sgx_tex_raw32(enum pipe_format format);
 bool sgx_tex_word32(enum pipe_format format);
@@ -60,6 +61,7 @@ void sgx_tex_decode_box(struct sgx_resource *res, unsigned level,
  * reads that copy: no mipmapping on a cube map that has levels */
 size_t sgx_tex_cube0_size(const struct pipe_resource *prsc);
 bool sgx_tex_flat_chain(const struct pipe_resource *prsc);
+bool sgx_tex_npot_cube(const struct pipe_resource *prsc);
 unsigned sgx_tex_row_pitch(const struct pipe_resource *prsc, unsigned w,
                            unsigned h);
 bool sgx_tex_level_select(const struct pipe_sampler_view *view,

@@ -265,11 +265,15 @@ sgx_resource_create(struct pipe_screen *pscreen,
        * B and A a render into them leaves alone */
       if (sgx_tex_bpp(templ->format) !=
              util_format_get_blocksize(templ->format) &&
-          !sgx_tex_word32(templ->format))
-         for (size_t i = 0; i < sgx_tex_size(prsc) / 4; i++)
-            res->bo.map[i] = util_format_is_pure_integer(templ->format)
-                                ? 0x01000000
-                                : 0xff000000;
+          !sgx_tex_word32(templ->format)) {
+         /* (the size and the word once: X makes these per glyph mask, #36) */
+         size_t n = sgx_tex_size(prsc) / 4;
+         uint32_t a = util_format_is_pure_integer(templ->format) ? 0x01000000
+                                                                 : 0xff000000;
+
+         for (size_t i = 0; i < n; i++)
+            res->bo.map[i] = a;
+      }
    }
    return prsc;
 
@@ -756,8 +760,9 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
    case PIPE_FORMAT_R8_UNORM:   /* stored as RGBA8 (sgx_tex_bpp); the draws */
    case PIPE_FORMAT_R8G8_UNORM: /* write R (and G) alone (sgx_target_mask) */
       t->pbe_format = 1;
-      t->t1_format =
-         0x0d; /* swaps R and B against 0x0c: the PBE's order back */
+      /* (0x0d swaps R and B against 0x0c: the PBE's order back; a
+       * host-tiled core's are stored B, G, R, A: sgx_tex_rb_swap) */
+      t->t1_format = sgx_tex_rb_swap(&res->base) ? 0x0c : 0x0d;
       break;
    /* integer: the program packs the word (rt_packed, sgx_program.c
     * pack_int_outputs), B, G, R, A bytes, which format 1 stores R, G, B, A;
