@@ -283,6 +283,25 @@ sgx_tex_bpp(enum pipe_format format)
    return util_format_get_blocksize(format);
 }
 
+/* An NPOT cube map of a format the TPU samples (not the 32-bit word formats
+ * or depth).  Layout 2 has no NPOT form we know of, and sampling one locks
+ * the 3D (TEX.md section 8).  Instead each level is an atlas: its six faces
+ * one under the other, a linear w x 6h 2D texture the program reads
+ * (sgx_program.c lower_npot_cube).  The atlas fits T1's height up to faces
+ * of 341 texels.  Only where the program can read it: the native integers
+ * (its state in temporaries), and not on a host-tiled core, whose NPOT cubes
+ * are untested on this path */
+bool
+sgx_tex_npot_cube(const struct pipe_resource *prsc)
+{
+   return prsc->target == PIPE_TEXTURE_CUBE &&
+          prsc->screen->shader_caps[MESA_SHADER_FRAGMENT].integers &&
+          !sgx_screen(prsc->screen)->core->host_tiled &&
+          !util_is_power_of_two_nonzero(prsc->width0) &&
+          prsc->height0 * 6 <= 2048 && !sgx_tex_word32(prsc->format) &&
+          !util_format_is_depth_or_stencil(prsc->format);
+}
+
 /* Power-of-two levels are twiddled, except in a texture something may render
  * into whose level 0 is under a 16x16 tile on a side and more than a row: the
  * sampler's tiles are min(w, h) square, but the PBE twiddles a destination in
@@ -300,7 +319,7 @@ sgx_tex_twiddled(const struct pipe_resource *prsc, unsigned w, unsigned h)
       return false;
    /* an NPOT texture's levels are linear all the way down, a 2x2 one too:
     * each is sampled alone, its T1 made from its size (npot_levels) */
-   if (prsc->target != PIPE_TEXTURE_CUBE &&
+   if ((prsc->target != PIPE_TEXTURE_CUBE || sgx_tex_npot_cube(prsc)) &&
        (!util_is_power_of_two_nonzero(prsc->width0) ||
         !util_is_power_of_two_nonzero(prsc->height0)))
       return false;
@@ -627,11 +646,33 @@ vol_levels(const struct pipe_resource *prsc)
                         : prsc->last_level + 1;
 }
 
+/* an NPOT cube's level: the atlas of its faces (sgx_tex_npot_cube), the
+ * levels on 64 bytes, as an NPOT texture's (LEVEL_ALIGN) */
+static size_t
+atlas_bytes(const struct pipe_resource *prsc, unsigned level)
+{
+   return level_bytes(prsc, u_minify(prsc->width0, level),
+                      u_minify(prsc->height0, level),
+                      sgx_tex_bpp(prsc->format));
+}
+
+static size_t
+atlas_offset(const struct pipe_resource *prsc, unsigned level)
+{
+   size_t off = 0;
+
+   for (unsigned l = 0; l < level; l++)
+      off = align64(off + 6 * atlas_bytes(prsc, l), LEVEL_ALIGN);
+   return off;
+}
+
 size_t
 sgx_tex_offset(const struct pipe_resource *prsc, unsigned level, unsigned layer)
 {
    if (sgx_tex_volume(prsc))
       return vol_offset(prsc, level);
+   if (sgx_tex_npot_cube(prsc))
+      return atlas_offset(prsc, level) + layer * atlas_bytes(prsc, level);
    return layer * face_stride(prsc) + chain_offset(prsc, level);
 }
 
@@ -684,6 +725,8 @@ sgx_tex_size(const struct pipe_resource *prsc)
                 : vol_offset(prsc, vol_levels(prsc));
    if (sgx_tex_raw32(prsc->format) > 1)
       return sgx_tex_raw32(prsc->format) * sgx_tex_plane_stride(prsc);
+   if (sgx_tex_npot_cube(prsc))
+      return atlas_offset(prsc, prsc->last_level + 1);
    return prsc->array_size > 1 ? prsc->array_size * face_stride(prsc)
                                : chain_offset(prsc, sgx_tex_dev_last(prsc) + 1);
 }
@@ -1069,6 +1112,7 @@ sgx_tex_uses_cube0(const struct pipe_sampler_view *view,
    const struct pipe_resource *prsc = view->texture;
 
    return prsc->target == PIPE_TEXTURE_CUBE && prsc->last_level > 0 &&
+          !sgx_tex_npot_cube(prsc) &&
           ((const struct sgx_resource *)prsc)->texture &&
           !(sampler && sampler->min_mip_filter != PIPE_TEX_MIPFILTER_NONE);
 }
@@ -1235,10 +1279,14 @@ sgx_tex_words(const struct pipe_sampler_view *view,
     * locks the 3D (piglit fbo-generatemipmap-formats NPOT): its base level;
     * an NPOT volume's levels are stored apart (sgx_tex_volume) */
    bool flat = sgx_tex_flat_chain(prsc);
+   /* an NPOT cube reads as its base level's first face, a linear 2D
+    * texture (sgx_tex_npot_cube) */
+   bool npot_cube = sgx_tex_npot_cube(prsc);
+   bool cube = prsc->target == PIPE_TEXTURE_CUBE && !npot_cube;
    bool mips = sampler && sampler->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
-               view->u.tex.last_level > base &&
+               view->u.tex.last_level > base && !npot_cube &&
                (volume ? vol_pot(prsc)
-                       : prsc->target == PIPE_TEXTURE_CUBE || twiddled(w, h) ||
+                       : cube || twiddled(w, h) ||
                             flat ||
                             !sgx_screen(prsc->screen)->core->npot_mip_hangs);
 
@@ -1251,8 +1299,10 @@ sgx_tex_words(const struct pipe_sampler_view *view,
       if (sampler) {
          if (volume)
             t0.wrap_r = wrap(sampler->wrap_r);
-         t0.wrap_t = wrap(sampler->wrap_t);
-         t0.wrap_s = wrap(sampler->wrap_s);
+         t0.wrap_t = wrap(npot_cube ? PIPE_TEX_WRAP_CLAMP_TO_EDGE
+                                    : sampler->wrap_t);
+         t0.wrap_s = wrap(npot_cube ? PIPE_TEX_WRAP_CLAMP_TO_EDGE
+                                    : sampler->wrap_s);
          t0.mip_linear = mips && !chain &&
                          sampler->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
          t0.min_linear =
@@ -1264,7 +1314,7 @@ sgx_tex_words(const struct pipe_sampler_view *view,
    /* T1: a cube map's layout from a DDK capture */
    sgx_pack(&t[1], TEXSTATE_WORD1, t1)
    {
-      t1.layout = prsc->target == PIPE_TEXTURE_CUBE ? SGX_TEXSTATE_LAYOUT_CUBE
+      t1.layout = cube ? SGX_TEXSTATE_LAYOUT_CUBE
                   : volume || flat ? SGX_TEXSTATE_LAYOUT_VOLUME
                   : twiddled(w, h) ? SGX_TEXSTATE_LAYOUT_TWIDDLED
                                    : SGX_TEXSTATE_LAYOUT_LINEAR;
@@ -1421,6 +1471,9 @@ sgx_tex_level_word(const struct pipe_sampler_view *view,
 
    one.u.tex.last_level = base;
    alone.min_mip_filter = PIPE_TEX_MIPFILTER_NONE;
+   /* an NPOT cube's reads are the program's taps, each a texel */
+   if (sgx_tex_npot_cube(prsc))
+      alone.min_img_filter = alone.mag_img_filter = PIPE_TEX_FILTER_NEAREST;
    sgx_tex_words(&one, &alone, t);
    return t[w == 2 ? 3 : w];
 }
