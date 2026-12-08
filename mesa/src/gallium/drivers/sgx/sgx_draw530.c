@@ -357,6 +357,14 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    if (res->texture) {
       t->twiddled = cube || sgx_tex_twiddled(view->texture, w, h);
       t->va = res->bo.va + sgx_tex_offset(view->texture, base, 0);
+      /* a cube with levels sampled without mipmaps: its faces are a chain
+       * apart, a single level's sampler steps from one face to the next as
+       * if each were level 0 alone, so it reads the level-0 copy */
+      if (cube && sgx_tex_uses_cube0(view, sampler)) {
+         if (!sgx_resource_cube0(ctx, res))
+            return false;
+         t->va = res->cube0.va;
+      }
    } else {
       t->va = res->bo.va + res->plane_offset;
       if (res->pitch != ALIGN_POT(w, 8))
