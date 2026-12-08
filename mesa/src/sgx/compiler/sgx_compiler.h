@@ -384,6 +384,8 @@ struct sgx_shader {
 };
 
 const struct nir_shader_compiler_options *sgx_nir_options(void);
+/* the host-tiled core's (fewer unrolled trips) */
+const struct nir_shader_compiler_options *sgx_nir_options_ht(void);
 
 /* GLSL ES varyings to texture coordinate sets; call on each stage's NIR
  * before linking removes unused ones */

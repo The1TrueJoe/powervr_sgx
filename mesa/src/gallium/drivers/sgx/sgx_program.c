@@ -39,11 +39,11 @@
 #include "sgx_texture.h"
 
 const nir_shader_compiler_options *
-sgx_get_nir_options(void)
+sgx_get_nir_options(bool host_tiled)
 {
    /* the compiler's own, so the frontend builds what the compiler (and sgxc)
     * expect */
-   return sgx_nir_options();
+   return host_tiled ? sgx_nir_options_ht() : sgx_nir_options();
 }
 
 static unsigned

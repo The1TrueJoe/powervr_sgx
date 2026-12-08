@@ -18,6 +18,7 @@
 #include "nir_builtin_builder.h"
 #include "nir_deref.h"
 #include "nir_legacy.h"
+#include "util/u_call_once.h"
 
 #include "sgx_priv.h"
 
@@ -61,7 +62,8 @@ static const nir_shader_compiler_options options = {
    .no_integers = true,
    /* 16: a loop over a sampler array as long as the 16 texture units must
     * unroll, or GLSL 1.10 refuses its indexing at link
-    * (force_indirect_unrolling_sampler) */
+    * (force_indirect_unrolling_sampler); 8 on the host-tiled core
+    * (sgx_nir_options_ht) */
    .max_unroll_iterations = 16,
    .lower_int64_options = ~0,
    /* (not lower_doubles_options = ~0: GLSL ES has no doubles, and with it
@@ -77,6 +79,24 @@ const nir_shader_compiler_options *
 sgx_nir_options(void)
 {
    return &options;
+}
+
+/* the host-tiled core: as above, unrolling up to 8 trips */
+static nir_shader_compiler_options options_ht;
+
+static void
+init_options_ht(void)
+{
+   options_ht = options;
+   options_ht.max_unroll_iterations = 8;
+}
+
+const nir_shader_compiler_options *
+sgx_nir_options_ht(void)
+{
+   static util_once_flag once = UTIL_ONCE_FLAG_INIT;
+   util_call_once(&once, init_options_ht);
+   return &options_ht;
 }
 
 /* ------------------------------------------------------------------------
