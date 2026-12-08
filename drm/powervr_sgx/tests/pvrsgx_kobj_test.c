@@ -220,12 +220,47 @@ static void kobj_test_after_invalidate(struct kunit *test)
 	kobj_test_fini(test, sdev);
 }
 
+/* Freed kmem stays in the pool, comes back zeroed, and the shrinker empties it. */
+static void kobj_test_kmem_pool(struct kunit *test)
+{
+	struct pvrsgx_device *sdev = kobj_test_device(test);
+	struct shrinker *s = sdev->pool.shrinker;
+	struct shrink_control sc = { .gfp_mask = GFP_KERNEL, .nr_to_scan = 2 };
+	struct pvrsgx_kmem km = {};
+	u32 *w;
+
+	KUNIT_ASSERT_EQ(test, pvrsgx_kmem_alloc(sdev, &km, 0x0f000000, 4 * PAGE_SIZE, 0, 0), 0);
+	memset(km.cpu, 0xa5, km.size);
+	pvrsgx_kmem_free(sdev, &km);
+	KUNIT_EXPECT_EQ(test, sdev->pool.count, 4UL);
+
+	KUNIT_ASSERT_EQ(test, pvrsgx_kmem_alloc(sdev, &km, 0x0f000000, 3 * PAGE_SIZE, 0, 0), 0);
+	KUNIT_EXPECT_EQ(test, sdev->pool.count, 1UL);
+	w = km.cpu;
+	for (unsigned int i = 0; i < km.size / 4; i++) {
+		if (w[i]) {
+			KUNIT_FAIL(test, "word %u of a pooled page is 0x%x", i, w[i]);
+			break;
+		}
+	}
+	pvrsgx_kmem_free(sdev, &km);
+
+	KUNIT_EXPECT_EQ(test, s->count_objects(s, &sc), 4UL);
+	KUNIT_EXPECT_EQ(test, s->scan_objects(s, &sc), 2UL);
+	KUNIT_EXPECT_EQ(test, sdev->pool.count, 2UL);
+	sc.nr_to_scan = 8;
+	KUNIT_EXPECT_EQ(test, s->scan_objects(s, &sc), 2UL);
+	KUNIT_EXPECT_EQ(test, s->count_objects(s, &sc), SHRINK_EMPTY);
+	kobj_test_fini(test, sdev);
+}
+
 static struct kunit_case pvrsgx_kobj_test_cases[] = {
 	KUNIT_CASE(kobj_test_vm_held_by_graveyard),
 	KUNIT_CASE(kobj_test_vm_gone_first),
 	KUNIT_CASE(kobj_test_free_after_invalidate),
 	KUNIT_CASE(kobj_test_after_invalidate),
 	KUNIT_CASE(kobj_test_kinds),
+	KUNIT_CASE(kobj_test_kmem_pool),
 	{}
 };
 
