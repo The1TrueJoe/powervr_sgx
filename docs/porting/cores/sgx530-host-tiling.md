@@ -132,6 +132,16 @@ reads a 16-bit one as (lo, hi, lo, hi). Each would need a swizzle in the program
 core's programs don't take the view's swizzle yet. The SGX545's codes 0x19-0x1b read as
 other formats (C, [log](../../log/entries/2026-12-07-2345-sgx530-luminance-alpha.md)).
 
+**Perspective comes from the vertices' depth:** the TSP divides the attributes it iterates
+by the ISP vertex's z as 1/w, as in older PowerVR cores. The divide doesn't see the scale of
+the three z values. The first TSP word of each vertex (1.0 in the stock objects) changes
+nothing. With z the depth, a draw whose w varies, or whose depth slopes at w = 1, iterates its
+attributes wrongly. No bit tried in the object's words, the stream entry, the ISP words, the
+PDS control word or the DOUTIs makes the TSP divide by anything else. So when the depth test
+always passes and nothing is written, the vertices' z is 1/w, scaled per triangle into
+(0, 1], and attributes are exact. With depth in use, z stays the depth (C,
+[log](../../log/entries/2026-12-08-0100-sgx530-perspective.md)).
+
 **The scissor is applied on the CPU:** each triangle is clipped to it in window space before
 it's binned. The SGX545's way, pass type 3 objects that write the ISP's visible bits (STATE.md
 "Scissor and partial viewports"), isn't tried on this core yet.
