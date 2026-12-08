@@ -6580,7 +6580,13 @@ place_in_o(struct sgx_ctx *c, const BITSET_WORD *six, unsigned nins,
          const struct sgx_ref *r = &i->op[k];
          if (r->file != SGX_F_O)
             continue;
-         unsigned n = r->step && i->rpt > 1 ? i->rpt : 1;
+         /* (an fdp's or fdpc's destination is its result register alone:
+          * counted upward by rpt, plane 7's distance ran one past the last
+          * output, and a temporary placed there read back garbage) */
+         unsigned n = r->step && i->rpt > 1 &&
+                            !(k < i->ndst && is_fdp(i->form))
+                         ? i->rpt
+                         : 1;
          int at = 2 * i->ip + (k < i->ndst && (i->rpt == 1 || is_fdp(i->form)));
          for (unsigned j = r->n; j < r->n + n && j < 128; j++) {
             if (from[j] < 0 || at < from[j])

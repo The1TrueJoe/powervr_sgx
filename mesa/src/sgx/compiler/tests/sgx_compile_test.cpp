@@ -9,6 +9,7 @@
  * (every word decodes) and through what struct sgx_shader reports.
  */
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1989,9 +1990,9 @@ TEST_F(sgx_compile_test, fragment_volume_sample_is_3d)
 
 /* user clip planes in the TA: gl_ClipVertex through st's lowering
  * (nir_lower_clip_vs, planes 0..n-1), each distance an fdpc into cp<p> and
- * o<clip_o + p>, after every other output */
+ * o<clip_o + p>, after the sets and before the point size */
 static void
-clip_vs(nir_builder *b, unsigned enables)
+clip_vs(nir_builder *b, unsigned enables, bool psize)
 {
    nir_variable *a =
       nir_variable_create(b->shader, nir_var_shader_in, glsl_vec4_type(), "a");
@@ -2007,6 +2008,13 @@ clip_vs(nir_builder *b, unsigned enables)
    nir_store_var(b, cv, nir_fmul_imm(b, p, 2.0), 0xf);
    b->shader->info.outputs_written =
       VARYING_BIT_POS | BITFIELD64_BIT(VARYING_SLOT_CLIP_VERTEX);
+   if (psize) {
+      nir_variable *ps = nir_variable_create(
+         b->shader, nir_var_shader_out, glsl_float_type(), "gl_PointSize");
+      ps->data.location = VARYING_SLOT_PSIZ;
+      nir_store_var(b, ps, nir_imm_float(b, 3.0), 0x1);
+      b->shader->info.outputs_written |= VARYING_BIT_PSIZ;
+   }
    /* (st's STATE_CLIPPLANE; only the uniforms' names matter here) */
    gl_state_index16 state[8][STATE_LENGTH] = {};
    for (unsigned i = 0; i < 8; i++) {
@@ -2018,23 +2026,33 @@ clip_vs(nir_builder *b, unsigned enables)
 
 TEST_F(sgx_compile_test, vertex_clip_planes_fdpc)
 {
-   for (unsigned enables : {0x1u, 0x3u, 0x21u, 0x3fu}) {
+   for (unsigned enables : {0x1u, 0x3u, 0x21u, 0x3fu, 0x40u, 0x80u, 0xffu})
+   for (bool psize : {false, true}) {
       start(MESA_SHADER_VERTEX);
-      clip_vs(&b, enables);
+      clip_vs(&b, enables, psize);
       ASSERT_TRUE(compile()) << out.log;
       expect_decodes();
       unsigned n = util_last_bit(enables);
       EXPECT_EQ(out.n_clip, n) << enables;
-      EXPECT_EQ(out.clip_o + n, out.n_out_regs);
+      /* the TA takes the last output as the point size */
+      EXPECT_EQ(out.point_size, psize);
+      EXPECT_EQ(out.clip_o + n + psize, out.n_out_regs) << enables;
       EXPECT_GE(out.clip_o, 4u);
       std::string s = disasm();
-      for (unsigned p = 0; p < n; p++) {
+      /* (none of planes 0-3 enabled: no CLIP_DIST0 store here, the driver's
+       * fill_clip_dist0 adds one) */
+      for (unsigned p = enables & 0xf ? 0 : 4; p < n; p++) {
          /* fdp's operand names the register below its result (rpt=2) */
          std::string want = "fdpc o" + std::to_string(out.clip_o + p - 1) +
                             ", cp" + std::to_string(p) + ",";
          EXPECT_NE(s.find(want), std::string::npos) << want << "\n" << s;
       }
       EXPECT_EQ(s.find("cp" + std::to_string(n) + ","), std::string::npos) << s;
+      /* a plane's dot product (rpt=4, named 3 below its result) stays
+       * within the outputs when it is placed in one */
+      for (size_t at = 0; (at = s.find("fdp o", at)) != std::string::npos;
+           at++)
+         EXPECT_LT(std::stoul(s.substr(at + 5)) + 3, out.n_out_regs) << s;
       sgx_shader_free(&out);
       compiled = false;
       ralloc_free(b.shader);
@@ -2136,6 +2154,20 @@ TEST_F(sgx_compile_test, vertex_int_alu)
    EXPECT_FALSE(has("fmad")) << disasm();
 }
 
+/* bitfield_reverse (GLSL's bitfieldReverse, or nir_opt_algebraic's match of
+ * an open-coded one) is shifts and masks: there is no reverse instruction */
+TEST_F(sgx_compile_test, vertex_bitfield_reverse_lowered)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      return nir_iadd(b, nir_bitfield_reverse(b, x), y);
+   });
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("shr")) << disasm();
+   EXPECT_TRUE(has("and")) << disasm();
+}
+
 /* ima32's src2 negate subtracts, so a constant found negated is the two's
  * complement: x + 0x7fffffff isn't x - c56 (0xffffffff, so x + 1) */
 TEST_F(sgx_compile_test, vertex_int_add_negated_constant)
@@ -2159,6 +2191,26 @@ TEST_F(sgx_compile_test, vertex_int_alu_as_floats)
    ASSERT_TRUE(compile()) << out.log;
    expect_decodes();
    EXPECT_FALSE(has("ima32")) << disasm();
+}
+
+/* isinf, abs(x) == inf: an integer compare of the bits (a float compare
+ * tests a - b, and inf - inf is NaN) */
+TEST_F(sgx_compile_test, vertex_isinf_compares_bits)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      nir_def *inf = nir_imm_float(b, INFINITY);
+      nir_def *i = nir_feq(b, nir_fabs(b, x), nir_vec4(b, inf, inf, inf, inf));
+      nir_def *n = nir_fneu(b, y, nir_imm_vec4(b, -INFINITY, -INFINITY,
+                                                -INFINITY, -INFINITY));
+      /* isnan(x) is x != x (or'd: isinf && isnan folds to false) */
+      nir_def *nan = nir_fneu(b, x, x);
+      return nir_b2i32(b, nir_ior(b, nir_iand(b, i, n), nan));
+   });
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("testmask.xor.eq.dword")) << disasm();
+   EXPECT_FALSE(has("testmask.fsub")) << disasm();
 }
 
 /* signed and unsigned compares as 0 / ~0 masks, selects on them */

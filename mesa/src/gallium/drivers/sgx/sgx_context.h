@@ -50,9 +50,10 @@ struct sgx_const {
 #define SGX_MAX_VS_UNIFORMS 384
 #define SGX_MAX_VS_CONST_DWORDS ((SGX_MAX_VS_UNIFORMS + 9) * 4)
 /* a fragment program's uniforms, in vec4 (GL_MAX_FRAGMENT_UNIFORM_VECTORS):
- * ES 3.0's 224, and the 1 st keeps on top for the lowered alpha test (its 4
- * components come off the limit, so the application's 224 stay) */
-#define SGX_MAX_FS_UNIFORMS 224
+ * GL 3.0's 1024 components (ES 3.0 asks 224 vec4), and the 1 st keeps on
+ * top for the lowered alpha test (its 4 components come off the limit, so
+ * the application's 256 stay) */
+#define SGX_MAX_FS_UNIFORMS 256
 #define SGX_MAX_FS_CONST_DWORDS ((SGX_MAX_FS_UNIFORMS + 1) * 4)
 /* constants the driver fills: texture unit u's level-0 width and height at
  * SGX_K_TEXSIZE + 2u (st's textureSize, as its rectangle lookups scale by
@@ -324,7 +325,9 @@ struct sgx_pipe_shader {
    /* the format of the buffer texture bound to each unit, which texelFetch
     * unpacks (lower_tbo); PIPE_FORMAT_NONE: none, which reads 0 */
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
-   struct sgx_pipe_shader *variants_srgb[8];
+   /* (room for a variant each of 8 colour buffers and a few more, so a draw
+    * into all 8 doesn't compile them again every time) */
+   struct sgx_pipe_shader *variants_srgb[16];
    unsigned next_variant_srgb;
 };
 

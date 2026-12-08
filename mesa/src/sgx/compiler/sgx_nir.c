@@ -44,6 +44,9 @@ static const nir_shader_compiler_options options = {
     * mov; I1 does not survive a deschedule and the hand-off is unreliable.
     * Do the 16x16 partial products in NIR instead. */
    .lower_mul_high = true,
+   /* no bit reverse instruction: shifts and masks (nir_lower_alu), and
+    * nir_opt_algebraic leaves an open-coded one as it is */
+   .lower_bitfield_reverse = true,
    .lower_extract_byte = true,
    .lower_extract_word = true,
    .lower_insert_byte = true,
@@ -1959,14 +1962,10 @@ assign_io(struct sgx_ctx *c)
          obase[i] = c->vary->set_comps[i] ? (int)k : -1;
          k += c->vary->set_comps[i];
       }
-      c->psize_reg = k;
-      c->n_out_regs = k + (c->vary->point_size ? 1 : 0);
       for (unsigned j = 0; j < 4; j++)
          c->out_reg[VARYING_SLOT_POS * 4 + j] = j;
-      if (c->vary->point_size)
-         c->out_reg[VARYING_SLOT_PSIZ * 4] = c->psize_reg;
       /* the clip distances (nir_lower_clip_vs: planes 0..n-1, a disabled one
-       * below the last 0.0) after everything else, one o register each */
+       * below the last 0.0) after the sets, one o register each */
       unsigned nclip = 0;
       nir_foreach_shader_out_variable (var, s) {
          if (var->data.location == VARYING_SLOT_CLIP_DIST0 ||
@@ -1983,10 +1982,14 @@ assign_io(struct sgx_ctx *c)
       if (s->info.clip_distance_array_size)
          nclip = MIN2(nclip, s->info.clip_distance_array_size);
       c->n_clip = nclip;
-      c->clip_o = c->n_out_regs;
+      c->clip_o = k;
       for (unsigned p = 0; p < nclip; p++)
          c->out_reg[VARYING_SLOT_CLIP_DIST0 * 4 + p] = c->clip_o + p;
-      c->n_out_regs += nclip;
+      /* then the point size: the TA takes the last output dword as it */
+      c->psize_reg = k + nclip;
+      c->n_out_regs = c->psize_reg + (c->vary->point_size ? 1 : 0);
+      if (c->vary->point_size)
+         c->out_reg[VARYING_SLOT_PSIZ * 4] = c->psize_reg;
       nir_foreach_shader_out_variable (var, s)
          if (var->data.location >= VARYING_SLOT_VAR0)
             if (!map_varying(c->out_reg, c->out_hi, var, c->vary, obase,
@@ -2461,6 +2464,45 @@ alu_src_is_k(nir_alu_instr *alu, unsigned i, int64_t k)
    return true;
 }
 
+/* x == ±inf and x != ±inf (GLSL's isinf is abs(x) == inf): an integer
+ * compare of the bits.  The float compare is a test of a - b, and
+ * inf - inf is NaN, so it never finds an infinity equal.  For the same
+ * reason x != x (isnan) is true of an infinity: a NaN's magnitude bits are
+ * above inf's */
+static bool
+inf_cmp_instr(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   if ((alu->op != nir_op_feq && alu->op != nir_op_fneu) ||
+       nir_src_bit_size(alu->src[0].src) != 32)
+      return false;
+   if (nir_alu_srcs_equal(alu, alu, 0, 1)) {
+      b->cursor = nir_before_instr(&alu->instr);
+      nir_def *mag = nir_iand_imm(b, nir_ssa_for_alu_src(b, alu, 0),
+                                  0x7fffffff);
+      nir_def *inf = nir_imm_int(b, 0x7f800000);
+      nir_def_replace(&alu->def, alu->op == nir_op_fneu ? nir_ult(b, inf, mag)
+                                                        : nir_uge(b, inf, mag));
+      return true;
+   }
+   for (unsigned i = 0; i < 2; i++) {
+      if (!nir_src_is_const(alu->src[i].src))
+         continue;
+      bool inf = true;
+      for (unsigned c = 0; c < alu->def.num_components; c++)
+         inf &= isinf(nir_src_comp_as_float(alu->src[i].src,
+                                            alu->src[i].swizzle[c]));
+      if (!inf)
+         continue;
+      b->cursor = nir_before_instr(&alu->instr);
+      nir_def *x = nir_ssa_for_alu_src(b, alu, 1 - i);
+      nir_def *k = nir_ssa_for_alu_src(b, alu, i);
+      nir_def_replace(&alu->def, alu->op == nir_op_feq ? nir_ieq(b, x, k)
+                                                       : nir_ine(b, x, k));
+      return true;
+   }
+   return false;
+}
+
 /* imin(imax(x, -1), 1) (lower_isign's, for the float path) back to isign:
  * the integer units' isign is two movc */
 static bool
@@ -2838,6 +2880,8 @@ sgx_lower(struct sgx_ctx *c)
    NIR_PASS(_, s, nir_opt_constant_folding);
    NIR_PASS(_, s, nir_opt_dce);
    if (c->opts->native_integers) {
+      NIR_PASS(_, s, nir_shader_alu_pass, inf_cmp_instr,
+               nir_metadata_control_flow, NULL);
       /* integers stay integers; booleans are 0 / ~0 (testmask's dword) */
       NIR_PASS(_, s, nir_lower_bool_to_int32);
       /* int -> mediump float: i2f16 in a 16-bit program is f2f16 of the
