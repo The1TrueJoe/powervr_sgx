@@ -11,7 +11,10 @@
  * every pixel's count is its own n. When it doesn't, the counts and the map
  * of the first 32x8 pixels show what a branch does when its pixels disagree
  * (ISA.md, "A divergent branch": every pixel of a 2x2 quad follows one of
- * them, so patterns 3 and 4 pass and the others fail today).
+ * them). The compiler runs a loop with a bound to that bound for the whole
+ * quad, so each pixel stops counting at its own n; `noquadloops` in
+ * SGX_COMPILER_DEBUG turns that off. The vs- shapes run the loop in the
+ * vertex shader, one point per pixel.
  *
  * `sgx_divloop d` prints dFdx and dFdy of a value distinct at each pixel of
  * a 2x2 quad instead, to show which pixels a derivative reads.
@@ -47,8 +50,28 @@ static const char *vs =
    "   return ((x & 15) == 0 && (y & 3) == 0) ? 8 : 1;\n"                     \
    "}\n"
 
-/* shape 0: for (i < n) */
-static const char *fs_for =
+/* the loops: each adds 1 to a, n times */
+static const struct {
+   const char *name, *loop;
+   int vertex; /* run in the vertex shader, one point per pixel */
+} shapes[] = {
+   {"for", "for (int i = 0; i < n; i++) a += 1.0;", 0},
+   /* a break in the middle of an endless loop */
+   {"break",
+    "int i = 0; while (true) { a += 1.0; i++; if (i >= n) break; }", 0},
+   /* a constant bound and a break */
+   {"bound",
+    "for (int i = 0; i < 16; i++) { if (i >= n) break; a += 1.0; }", 0},
+   /* a discard no pixel reaches while it runs */
+   {"kill",
+    "for (int i = 0; i < 16; i++) { if (i >= n) break; a += 1.0;"
+    " if (i >= 7 && n < 8) discard; }", 0},
+   {"vs-for", "for (int i = 0; i < n; i++) a += 1.0;", 1},
+   {"vs-bound",
+    "for (int i = 0; i < 16; i++) { if (i >= n) break; a += 1.0; }", 1},
+};
+
+static const char *fs_tmpl =
    "#version 300 es\n"
    "precision highp float;\n"
    "precision highp int;\n"
@@ -58,31 +81,33 @@ static const char *fs_for =
    "   ivec2 p = ivec2(gl_FragCoord.xy);\n"
    "   int n = nof(p.x, p.y);\n"
    "   float a = 0.0;\n"
-   "   for (int i = 0; i < n; i++)\n"
-   "      a += 1.0;\n"
+   "   %s\n"
    "   c = vec4(a / 255.0, float(n) / 255.0, 0.0, 1.0);\n"
    "}\n";
 
-/* shape 1: a break in the middle of an endless loop */
-static const char *fs_brk =
+/* a point at the center of pixel (x, y) for vertex y * W + x */
+static const char *vs_tmpl =
    "#version 300 es\n"
    "precision highp float;\n"
    "precision highp int;\n"
    "uniform int pat;\n"
-   "out vec4 c;\n" NFUNC
+   "flat out vec2 cv;\n" NFUNC
    "void main() {\n"
-   "   ivec2 p = ivec2(gl_FragCoord.xy);\n"
-   "   int n = nof(p.x, p.y);\n"
+   "   int x = gl_VertexID %% 64, y = gl_VertexID / 64;\n"
+   "   int n = nof(x, y);\n"
    "   float a = 0.0;\n"
-   "   int i = 0;\n"
-   "   while (true) {\n"
-   "      a += 1.0;\n"
-   "      i++;\n"
-   "      if (i >= n)\n"
-   "         break;\n"
-   "   }\n"
-   "   c = vec4(a / 255.0, float(n) / 255.0, 0.0, 1.0);\n"
+   "   %s\n"
+   "   cv = vec2(a, float(n)) / 255.0;\n"
+   "   gl_Position = vec4((vec2(x, y) + 0.5) / 32.0 - 1.0, 0.0, 1.0);\n"
+   "   gl_PointSize = 1.0;\n"
    "}\n";
+
+static const char *fs_point =
+   "#version 300 es\n"
+   "precision highp float;\n"
+   "flat in vec2 cv;\n"
+   "out vec4 c;\n"
+   "void main() { c = vec4(cv, 0.0, 1.0); }\n";
 
 /* per-pixel derivatives: v = a distinct value per pixel; r = dFdx(v),
  * g = dFdy(v) (offset by 128), b = v */
@@ -138,12 +163,12 @@ shader(GLenum type, const char *src)
 }
 
 static GLuint
-program(const char *fs)
+program(const char *v, const char *fs)
 {
    GLuint p = glCreateProgram();
    GLint ok;
 
-   glAttachShader(p, shader(GL_VERTEX_SHADER, vs));
+   glAttachShader(p, shader(GL_VERTEX_SHADER, v));
    glAttachShader(p, shader(GL_FRAGMENT_SHADER, fs));
    glLinkProgram(p);
    glGetProgramiv(p, GL_LINK_STATUS, &ok);
@@ -160,7 +185,7 @@ program(const char *fs)
 /* draw one pattern; print the (n, count) pairs, and a map of the top-left
  * 32x8 pixels' counts; return the number of wrong pixels */
 static int
-run(GLuint prog, const char *shape, int pat)
+run(GLuint prog, const char *shape, int vertex, int pat)
 {
    static unsigned char px[W * H * 4];
    int hist[256][256];
@@ -170,7 +195,13 @@ run(GLuint prog, const char *shape, int pat)
    glUniform1i(glGetUniformLocation(prog, "pat"), pat);
    glClearColor(0, 0, 1, 1);
    glClear(GL_COLOR_BUFFER_BIT);
-   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+   if (vertex) {
+      glDisableVertexAttribArray(0);
+      glDrawArrays(GL_POINTS, 0, W * H);
+      glEnableVertexAttribArray(0);
+   } else {
+      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+   }
    glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
 
    memset(hist, 0, sizeof(hist));
@@ -178,7 +209,7 @@ run(GLuint prog, const char *shape, int pat)
       hist[px[i * 4 + 1]][px[i * 4]]++;
       wrong += px[i * 4] != px[i * 4 + 1] || px[i * 4 + 1] == 0;
    }
-   printf("%s pattern %d: %d wrong of %d;", shape, pat, wrong, W * H);
+   printf("%-8s pattern %d: %d wrong of %d;", shape, pat, wrong, W * H);
    for (int n = 0; n < 256; n++)
       for (int k = 0; k < 256; k++)
          if (hist[n][k])
@@ -248,16 +279,24 @@ main(int argc, char **argv)
    glDisable(GL_BLEND);
 
    if (argc > 1 && argv[1][0] == 'd') {
-      glUseProgram(program(fs_deriv));
+      glUseProgram(program(vs, fs_deriv));
       deriv();
       return 0;
    }
-   GLuint pf = program(fs_for), pb = program(fs_brk);
+   int ns = sizeof(shapes) / sizeof(shapes[0]);
+   GLuint progs[sizeof(shapes) / sizeof(shapes[0])];
+   for (int k = 0; k < ns; k++) {
+      static char src[4096];
+
+      snprintf(src, sizeof(src), shapes[k].vertex ? vs_tmpl : fs_tmpl,
+               shapes[k].loop);
+      progs[k] = shapes[k].vertex ? program(src, fs_point) : program(vs, src);
+   }
    for (int p = 0; p < 8; p++) {
       if (only >= 0 && p != only)
          continue;
-      fails += run(pf, "for", p) != 0;
-      fails += run(pb, "break", p) != 0;
+      for (int k = 0; k < ns; k++)
+         fails += run(progs[k], shapes[k].name, shapes[k].vertex, p) != 0;
    }
    printf("gl error: %#x\n", glGetError());
    printf("RESULT %s\n", fails ? "FAIL" : "PASS");

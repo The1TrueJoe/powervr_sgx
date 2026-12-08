@@ -18,6 +18,7 @@
 #include "nir_builtin_builder.h"
 #include "nir_deref.h"
 #include "nir_legacy.h"
+#include "util/log.h"
 #include "util/u_call_once.h"
 
 #include "sgx_priv.h"
@@ -1733,6 +1734,449 @@ keep_early_exit_loops(nir_shader *s)
    return progress;
 }
 
+/* A branch is decided once per 2x2 quad, by one pixel of it (ISA.md, "A
+ * divergent branch"), so a loop whose pixels leave it at different trips
+ * runs that pixel's count for all four. A loop with a known bound that a
+ * pixel can leave early runs to its bound for the whole quad instead: a
+ * break on a divergent condition clears the pixel's "running" flag, the
+ * loop's values stop changing for a pixel once it is clear, and a value
+ * the loop hands out is the one it had when the pixel left. Breaks on
+ * uniform conditions stay breaks. */
+
+/* the side of nif that is one block ending in a break, the other side
+ * empty, or NULL */
+static nir_jump_instr *
+quad_site(nir_if *nif, bool *in_then)
+{
+   for (int side = 0; side < 2; side++) {
+      struct exec_list *l = side ? &nif->else_list : &nif->then_list;
+      struct exec_list *o = side ? &nif->then_list : &nif->else_list;
+      if (!exec_list_is_singular(l) || !exec_list_is_singular(o))
+         continue;
+      nir_block *b = nir_cf_node_as_block(
+         exec_node_data(nir_cf_node, exec_list_get_head(l), node));
+      nir_block *ob = nir_cf_node_as_block(
+         exec_node_data(nir_cf_node, exec_list_get_head(o), node));
+      if (!nir_block_ends_in_break(b) || !exec_list_is_empty(&ob->instr_list))
+         continue;
+      nir_foreach_instr (i, b) {
+         if (i->type != nir_instr_type_alu &&
+             i->type != nir_instr_type_load_const &&
+             i->type != nir_instr_type_undef &&
+             i->type != nir_instr_type_jump)
+            return NULL;
+      }
+      *in_then = !side;
+      return nir_instr_as_jump(nir_block_last_instr(b));
+   }
+   return NULL;
+}
+
+static bool
+quad_kill(nir_instr *i)
+{
+   if (i->type != nir_instr_type_intrinsic)
+      return false;
+   nir_intrinsic_op op = nir_instr_as_intrinsic(i)->intrinsic;
+   return op == nir_intrinsic_terminate_if || op == nir_intrinsic_demote_if;
+}
+
+static bool
+quad_side_effect(nir_instr *i)
+{
+   return i->type == nir_instr_type_intrinsic &&
+          !nir_intrinsic_has_semantic(nir_instr_as_intrinsic(i),
+                                      NIR_INTRINSIC_CAN_ELIMINATE);
+}
+
+static nir_loop *
+quad_innermost(nir_block *blk)
+{
+   for (nir_cf_node *p = blk->cf_node.parent; p; p = p->parent) {
+      if (p->type == nir_cf_node_loop)
+         return nir_cf_node_as_loop(p);
+   }
+   return NULL;
+}
+
+/* how the loop runs to its bound: header passes, and whether it needs a
+ * trip counter of its own (its limit is divergent) */
+struct quad_plan {
+   unsigned trips;
+   bool counted;
+};
+
+/* a counter from a constant up by a constant step: its start and step */
+static bool
+quad_counter(nir_loop *loop, nir_def *d, int64_t *k0, int64_t *step)
+{
+   nir_block *header = nir_loop_first_block(loop);
+   nir_block *cont = nir_loop_last_block(loop);
+   if (d->num_components != 1 || d->bit_size != 32 ||
+       nir_def_instr(d)->type != nir_instr_type_phi ||
+       nir_def_block(d) != header)
+      return false;
+   nir_phi_instr *phi = nir_def_as_phi(d);
+   nir_phi_src *in = NULL, *back = NULL;
+   nir_foreach_phi_src (ps, phi) {
+      if (ps->pred == cont)
+         back = ps;
+      else
+         in = ps;
+   }
+   if (!in || !back || !nir_src_is_const(in->src))
+      return false;
+   nir_def *u = back->src.ssa;
+   if (nir_def_instr(u)->type != nir_instr_type_alu)
+      return false;
+   nir_alu_instr *add = nir_def_as_alu(u);
+   if (add->op != nir_op_iadd)
+      return false;
+   for (unsigned i = 0; i < 2; i++) {
+      if (add->src[i].src.ssa == d && add->src[i].swizzle[0] == 0 &&
+          nir_src_is_const(add->src[!i].src)) {
+         *k0 = nir_src_as_int(in->src);
+         *step = nir_src_comp_as_int(add->src[!i].src, add->src[!i].swizzle[0]);
+         return *k0 >= 0 && *step > 0;
+      }
+   }
+   return false;
+}
+
+/* NIR's analysis bounds `i < n` by n's range, but not a break on
+ * `i >= n` (`for (i < n)` once it is lowered): a counter against a limit
+ * whose range is known */
+static bool
+quad_range_bound(nir_shader *s, nir_loop *loop, struct quad_plan *plan)
+{
+   bool found = false;
+   struct hash_table *ht = _mesa_pointer_hash_table_create(NULL);
+   list_for_each_entry (nir_loop_terminator, t,
+                        &loop->info->loop_terminator_list,
+                        loop_terminator_link) {
+      nir_def *c = t->nif->condition.ssa;
+      if (nir_def_instr(c)->type != nir_instr_type_alu)
+         continue;
+      nir_alu_instr *cmp = nir_def_as_alu(c);
+      /* it breaks once x >= n */
+      if (!((cmp->op == nir_op_ige && !t->continue_from_then) ||
+            (cmp->op == nir_op_ilt && t->continue_from_then)))
+         continue;
+      nir_scalar x = nir_scalar_resolved(cmp->src[0].src.ssa,
+                                         cmp->src[0].swizzle[0]);
+      nir_scalar n = nir_scalar_resolved(cmp->src[1].src.ssa,
+                                         cmp->src[1].swizzle[0]);
+      if (x.def->num_components != 1)
+         continue;
+      /* x is the counter, or the counter plus its step */
+      int64_t k0, step;
+      nir_def *ctr = x.def;
+      if (!quad_counter(loop, ctr, &k0, &step)) {
+         if (nir_def_instr(ctr)->type != nir_instr_type_alu)
+            continue;
+         nir_alu_instr *add = nir_def_as_alu(ctr);
+         if (add->op != nir_op_iadd || add->src[0].swizzle[0] != 0 ||
+             !quad_counter(loop, add->src[0].src.ssa, &k0, &step) ||
+             !nir_src_is_const(add->src[1].src) ||
+             nir_src_comp_as_int(add->src[1].src, add->src[1].swizzle[0]) != step)
+            continue;
+      }
+      uint32_t u = nir_unsigned_upper_bound(s, ht, n);
+      if ((int32_t)u < 0)
+         continue;
+      /* x reaches u within (u - k0) / step steps; one pass more */
+      unsigned trips =
+         (u > k0 ? (unsigned)((u - k0 + step - 1) / step) : 0) + 2;
+      if (!found || trips < plan->trips) {
+         plan->trips = trips;
+         plan->counted = nir_src_is_divergent(&t->nif->condition);
+         found = true;
+      }
+   }
+   _mesa_hash_table_destroy(ht, NULL);
+   return found;
+}
+
+/* a loop's longest run longer than this runs as it does without the
+ * pass: as long as its first pixel's */
+#define QUAD_MAX_TRIPS 256
+
+/* why the loop can't run to its bound for the whole quad, or NULL */
+static const char *
+quad_why(nir_shader *s, nir_loop *loop, unsigned *n_sites,
+         struct quad_plan *plan)
+{
+   *n_sites = 0;
+   if (loop->divergent_continue || nir_loop_has_continue_construct(loop))
+      return "a continue";
+   if (!loop->info)
+      return "no bound";
+   if (loop->info->limiting_terminator) {
+      plan->trips = loop->info->max_trip_count + 1;
+      plan->counted = nir_src_is_divergent(
+         &loop->info->limiting_terminator->nif->condition);
+   } else if (!quad_range_bound(s, loop, plan)) {
+      return "no bound";
+   }
+   if (plan->trips > QUAD_MAX_TRIPS)
+      return "a bound past 256";
+   foreach_list_typed (nir_cf_node, node, node, &loop->body) {
+      bool t;
+      switch (node->type) {
+      case nir_cf_node_block: {
+         nir_block *blk = nir_cf_node_as_block(node);
+         if (nir_block_ends_in_jump(blk))
+            return "a jump";
+         nir_foreach_instr (i, blk) {
+            if (quad_side_effect(i) && !quad_kill(i))
+               return "a side effect";
+         }
+         break;
+      }
+      case nir_cf_node_if:
+         if (quad_site(nir_cf_node_as_if(node), &t)) {
+            (*n_sites)++;
+            break;
+         }
+         FALLTHROUGH;
+      case nir_cf_node_loop:
+         /* a jump in an if leaves this loop; a nested loop's are its own */
+         nir_foreach_block_in_cf_node (blk, node) {
+            nir_foreach_instr (i, blk) {
+               if (quad_side_effect(i))
+                  return "a side effect";
+               if (i->type == nir_instr_type_jump &&
+                   quad_innermost(blk) == loop)
+                  return "a jump in an if";
+            }
+         }
+         break;
+      default:
+         return "unknown control flow";
+      }
+   }
+   return *n_sites ? NULL : "no break";
+}
+
+static nir_phi_instr *
+quad_phi(nir_builder *b, nir_block *header, unsigned comps, unsigned bits)
+{
+   nir_phi_instr *phi = nir_phi_instr_create(b->shader);
+   nir_def_init(&phi->instr, &phi->def, comps, bits);
+   nir_instr_insert(nir_before_block(header), &phi->instr);
+   return phi;
+}
+
+/* a source of a phi already in the shader */
+static void
+quad_add_src(nir_phi_instr *phi, nir_block *pred, nir_def *d)
+{
+   nir_phi_src *ps = nir_phi_instr_add_src(phi, pred, d);
+   list_addtail(&ps->src.use_link, &d->uses);
+}
+
+static bool
+quad_loop(nir_loop *loop, const struct quad_plan *plan)
+{
+   bool counted = plan->counted;
+   unsigned trips = plan->trips;
+
+   nir_convert_loop_to_lcssa(loop);
+   nir_builder b =
+      nir_builder_create(nir_cf_node_get_function(&loop->cf_node));
+   nir_block *pre = nir_cf_node_as_block(nir_cf_node_prev(&loop->cf_node));
+   nir_block *header = nir_loop_first_block(loop);
+   nir_block *exit = nir_cf_node_as_block(nir_cf_node_next(&loop->cf_node));
+   nir_block *cont = nir_loop_last_block(loop);
+
+   unsigned n_own = 0, n_out = 0;
+   nir_foreach_phi (phi, header)
+      n_own++;
+   nir_foreach_phi (phi, exit)
+      n_out++;
+   nir_phi_instr **own = malloc(sizeof(*own) * (n_own + 1));
+   nir_phi_instr **outs = malloc(sizeof(*outs) * (n_out + 1));
+   nir_phi_instr **keep = malloc(sizeof(*keep) * (n_out + 1));
+   nir_def **held = malloc(sizeof(*held) * (n_out + 1));
+   n_own = n_out = 0;
+   nir_foreach_phi (phi, header)
+      own[n_own++] = phi;
+   nir_foreach_phi (phi, exit)
+      outs[n_out++] = phi;
+
+   nir_phi_instr *live = quad_phi(&b, header, 1, 1);
+   nir_phi_instr *trip = counted ? quad_phi(&b, header, 1, 32) : NULL;
+   for (unsigned i = 0; i < n_out; i++) {
+      keep[i] = quad_phi(&b, header, outs[i]->def.num_components,
+                         outs[i]->def.bit_size);
+      held[i] = &keep[i]->def;
+   }
+
+   /* the body in order: the flag as it stands at each point */
+   nir_def *run = &live->def;
+   foreach_list_typed_safe (nir_cf_node, node, node, &loop->body) {
+      if (node->type == nir_cf_node_block) {
+         nir_foreach_instr (i, nir_cf_node_as_block(node)) {
+            if (!quad_kill(i))
+               continue;
+            nir_intrinsic_instr *in = nir_instr_as_intrinsic(i);
+            b.cursor = nir_before_instr(i);
+            nir_src_rewrite(&in->src[0], nir_iand(&b, in->src[0].ssa, run));
+         }
+         continue;
+      }
+      bool in_then;
+      nir_jump_instr *brk = node->type == nir_cf_node_if
+                               ? quad_site(nir_cf_node_as_if(node), &in_then)
+                               : NULL;
+      if (!brk)
+         continue;
+      nir_if *nif = nir_cf_node_as_if(node);
+      nir_block *bb = brk->instr.block;
+      /* what the break's block computes, ahead of the if */
+      nir_foreach_instr_safe (i, bb) {
+         if (i->type != nir_instr_type_jump)
+            nir_instr_move(nir_before_cf_node(&nif->cf_node), i);
+      }
+      b.cursor = nir_before_cf_node(&nif->cf_node);
+      if (!nir_src_is_divergent(&nif->condition)) {
+         /* every pixel leaves here: those still running with this trip's
+          * values */
+         for (unsigned i = 0; i < n_out; i++) {
+            nir_phi_src *ps = nir_phi_get_src_from_block(outs[i], bb);
+            nir_src_rewrite(&ps->src,
+                            nir_bcsel(&b, run, ps->src.ssa, held[i]));
+         }
+         continue;
+      }
+      nir_def *c = nif->condition.ssa;
+      if (!in_then)
+         c = nir_inot(&b, c);
+      nir_def *leave = nir_iand(&b, run, c);
+      for (unsigned i = 0; i < n_out; i++) {
+         nir_phi_src *ps = nir_phi_get_src_from_block(outs[i], bb);
+         held[i] = nir_bcsel(&b, leave, ps->src.ssa, held[i]);
+      }
+      run = nir_iand(&b, run, nir_inot(&b, c));
+      nir_instr_remove(&brk->instr);
+   }
+
+   /* a pixel that has left keeps its values */
+   b.cursor = nir_after_block(cont);
+   for (unsigned i = 0; i < n_own; i++) {
+      if (!own[i]->def.divergent)
+         continue;
+      nir_phi_src *ps = nir_phi_get_src_from_block(own[i], cont);
+      nir_src_rewrite(&ps->src,
+                      nir_bcsel(&b, run, ps->src.ssa, &own[i]->def));
+   }
+   nir_def *next = counted ? nir_iadd_imm(&b, &trip->def, 1) : NULL;
+
+   b.cursor = nir_after_block_before_jump(pre);
+   quad_add_src(live, pre, nir_imm_true(&b));
+   quad_add_src(live, cont, run);
+   for (unsigned i = 0; i < n_out; i++) {
+      quad_add_src(keep[i], pre,
+                            nir_undef(&b, outs[i]->def.num_components,
+                                      outs[i]->def.bit_size));
+      quad_add_src(keep[i], cont, held[i]);
+   }
+   if (counted) {
+      quad_add_src(trip, pre, nir_imm_int(&b, 0));
+      quad_add_src(trip, cont, next);
+      /* the bound, for every pixel at once: each has left by then */
+      b.cursor = nir_after_phis(header);
+      nir_push_if(&b, nir_uge_imm(&b, &trip->def, trips));
+      nir_jump(&b, nir_jump_break);
+      nir_block *last = nir_cursor_current_block(b.cursor);
+      nir_pop_if(&b, NULL);
+      for (unsigned i = 0; i < n_out; i++)
+         quad_add_src(outs[i], last, &keep[i]->def);
+   }
+   free(own);
+   free(outs);
+   free(keep);
+   free(held);
+   return true;
+}
+
+static void
+quad_report(nir_shader *s, const struct quad_plan *plan, const char *why)
+{
+   const uint8_t *h = s->info.source_blake3;
+   mesa_logi("sgx: %s %02x%02x%02x%02x loop, divergent break, %d passes%s: %s",
+             _mesa_shader_stage_to_abbrev(s->info.stage), h[0], h[1], h[2],
+             h[3], plan->trips ? (int)plan->trips : -1,
+             plan->counted ? ", counted" : "",
+             why ? why : "runs to its bound for the whole quad");
+}
+
+/* the innermost loop with a divergent break that quad_loop applies to;
+ * with report, none: each such loop left is printed with the reason */
+static nir_loop *
+quad_find(nir_shader *s, struct exec_list *list, bool report,
+          struct quad_plan *plan)
+{
+   foreach_list_typed (nir_cf_node, node, node, list) {
+      nir_loop *found = NULL;
+      if (node->type == nir_cf_node_if) {
+         nir_if *nif = nir_cf_node_as_if(node);
+         found = quad_find(s, &nif->then_list, report, plan);
+         if (!found)
+            found = quad_find(s, &nif->else_list, report, plan);
+      } else if (node->type == nir_cf_node_loop) {
+         nir_loop *l = nir_cf_node_as_loop(node);
+         found = quad_find(s, &l->body, report, plan);
+         if (!found && l->divergent_break) {
+            unsigned n;
+            *plan = (struct quad_plan){0};
+            const char *why = quad_why(s, l, &n, plan);
+            if (report)
+               quad_report(s, plan, why);
+            else if (!why)
+               found = l;
+         }
+      }
+      if (found)
+         return found;
+   }
+   return NULL;
+}
+
+static void
+quad_analyze(nir_shader *s, nir_function_impl *impl)
+{
+   nir_metadata_require(impl, nir_metadata_loop_analysis,
+                        s->options->force_indirect_unrolling,
+                        (int)s->options->force_indirect_unrolling_sampler);
+   nir_divergence_analysis_impl(impl, s->options->divergence_analysis_options);
+}
+
+static bool
+quad_loops(nir_shader *s, bool report)
+{
+   bool progress = false;
+   nir_foreach_function_impl (impl, s) {
+      for (;;) {
+         quad_analyze(s, impl);
+         struct quad_plan plan;
+         nir_loop *l = quad_find(s, &impl->body, false, &plan);
+         if (!l)
+            break;
+         if (report)
+            quad_report(s, &plan, NULL);
+         quad_loop(l, &plan);
+         nir_progress(true, impl, nir_metadata_none);
+         progress = true;
+      }
+      if (report) {
+         struct quad_plan plan;
+         quad_find(s, &impl->body, true, &plan);
+      }
+   }
+   return progress;
+}
+
 /* An if on a uniform condition takes one way for every instance of a draw:
  * a branch over the side not taken costs a test and a br, where flattening
  * computes both sides on every pixel (glamor's composite programs branch on
@@ -2818,6 +3262,12 @@ sgx_lower(struct sgx_ctx *c)
    }
    NIR_PASS(_, s, uniform_derivatives);
    optimize(s);
+   if (c->opts->native_integers && !sgx_debug(c, SGX_DBG_NO_QUAD_LOOPS)) {
+      bool q = false;
+      NIR_PASS(q, s, quad_loops, sgx_debug(c, SGX_DBG_LOOPS));
+      if (q)
+         optimize(s);
+   }
    if (s->info.stage == MESA_SHADER_FRAGMENT &&
        nir_shader_intrinsics_pass(s, colour_sat_instr,
                                   nir_metadata_control_flow, NULL))
