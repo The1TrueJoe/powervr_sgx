@@ -25,6 +25,7 @@ static struct pvrsgx_device *kobj_test_device(struct kunit *test)
 	sdev->family = pvrsgx_core_family_get(545);
 	KUNIT_ASSERT_NOT_NULL(test, sdev->family);
 	sdev->cr = sdev->family->regs;
+	KUNIT_ASSERT_EQ(test, pvrsgx_kmem_pool_init(sdev), 0);
 	sdev->kernel_mmu = pvrsgx_mmu_create(sdev);
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, sdev->kernel_mmu);
 	mutex_init(&sdev->ccb_lock);
@@ -47,6 +48,7 @@ static void kobj_test_fini(struct kunit *test, struct pvrsgx_device *sdev)
 	for (int r = 0; r < PVRSGX_KRANGE_COUNT; r++)
 		KUNIT_EXPECT_TRUE_MSG(test, drm_mm_clean(&sdev->krange[r]), "range %d", r);
 	pvrsgx_mmu_destroy(sdev->kernel_mmu);
+	pvrsgx_kmem_pool_fini(sdev);
 	mutex_destroy(&sdev->pb_lock);
 	mutex_destroy(&sdev->ccb_lock);
 }
