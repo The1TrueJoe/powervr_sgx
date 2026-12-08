@@ -4929,12 +4929,15 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
        * sample, as a volume's), or one whose level the program picks
        * (npot_levels), both with their state in temporaries (a plain 2D one
        * is already correct).  Clearing not_bgra sets the compiler's
-       * tex_bgra bit, whose TEXEL_LANE maps lanes 0 and 2 to each other. */
-      bool bgr565_layered = v->format == PIPE_FORMAT_B5G6R5_UNORM &&
-                            (v->texture->target == PIPE_TEXTURE_2D_ARRAY ||
-                             v->texture->target == PIPE_TEXTURE_3D ||
-                             v->texture->target == PIPE_TEXTURE_CUBE ||
-                             (k->npot & (1u << unit)));
+       * tex_bgra bit, whose TEXEL_LANE maps lanes 0 and 2 to each other.
+       * (The cube's swap is measured on the SGX545 only.) */
+      bool bgr565_layered =
+         v->format == PIPE_FORMAT_B5G6R5_UNORM &&
+         (v->texture->target == PIPE_TEXTURE_2D_ARRAY ||
+          v->texture->target == PIPE_TEXTURE_3D ||
+          (v->texture->target == PIPE_TEXTURE_CUBE &&
+           !sgx_screen(v->texture->screen)->core->host_tiled) ||
+          (k->npot & (1u << unit)));
 
       if ((!sgx_tex_bgra(v->format) && !bgr565_layered) || plane)
          k->not_bgra |= 1u << unit;
