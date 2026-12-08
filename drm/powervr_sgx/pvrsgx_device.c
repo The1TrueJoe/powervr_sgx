@@ -182,6 +182,9 @@ err_give:
 	pool_give(sdev, km->pages, km->npages);
 	goto err_out;
 err_free:
+	/* Only the pooled pages are surely write-combined: the new ones go back write-back. */
+	if (i > pooled)
+		pvrsgx_pages_wb(km->pages + pooled, i - pooled);
 	while (i-- > pooled)
 		__free_page(km->pages[i]);
 	pool_give(sdev, km->pages, pooled);
