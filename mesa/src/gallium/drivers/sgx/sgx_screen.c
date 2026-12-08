@@ -523,6 +523,13 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
    if ((usage & PIPE_BIND_SAMPLER_VIEW) && !sgx_tex_format(format) &&
        !(usage & PIPE_BIND_RENDER_TARGET))
       return false;
+   /* RGB10_A2 as F32 planes is sampled but not rendered, and st picks it for
+    * GL_RGB10 and GL_RGB10_A2 textures without asking for a render target,
+    * which framebuffers then refuse: RGBA8 instead, until a planar render
+    * target clamps and blends it */
+   if ((usage & PIPE_BIND_SAMPLER_VIEW) &&
+       format == PIPE_FORMAT_R10G10B10A2_UNORM)
+      return false;
    /* float and snorm textures (F32 planes, sgx_tex_float_planes; offset
     * binary bytes, sgx_tex_snorm): with the native integers (sgx_glsl130) */
    if ((usage & PIPE_BIND_SAMPLER_VIEW) &&
