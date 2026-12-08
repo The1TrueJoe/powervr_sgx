@@ -1993,6 +1993,11 @@ TEST_F(sgx_compile_test, vertex_clip_planes_fdpc)
          EXPECT_NE(s.find(want), std::string::npos) << want << "\n" << s;
       }
       EXPECT_EQ(s.find("cp" + std::to_string(n) + ","), std::string::npos) << s;
+      /* a plane's dot product (rpt=4, named 3 below its result) stays
+       * within the outputs when it is placed in one */
+      for (size_t at = 0; (at = s.find("fdp o", at)) != std::string::npos;
+           at++)
+         EXPECT_LT(std::stoul(s.substr(at + 5)) + 3, out.n_out_regs) << s;
       sgx_shader_free(&out);
       compiled = false;
       ralloc_free(b.shader);
