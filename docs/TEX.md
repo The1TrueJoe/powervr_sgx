@@ -1063,6 +1063,18 @@ into each plane's copy, layout 1 with format F32 (0x12); a read of channel c
 is a sample of plane c, which the compiler makes one dependent read a plane
 (`tex_r32x4`). A depth format's rows are a 2D layout: no volume of one.
 
+**Filtering the planar volumes.** The TPU doesn't filter F32 (0x12), so a
+float-plane volume (RGBA16F, R11F_G11F_B10F, RGB9_E5) is filtered in the
+shader (`lower_plane_filter`), as its 2D and cube textures are: eight taps at
+a level, each a txl, mixed by the fractions of s, t and r. A LINEAR mip
+filter takes two levels, at the LOD the shader works out from the
+derivatives. A level's size is the base size halved each level, at least 1
+on each side. Only power-of-two volumes take the mipmapped path, since an
+NPOT volume's levels aren't a chain the TPU reads (above). A volume with one
+level reads level 0. Before this, LINEAR was NEAREST and every sample read
+level 0. dEQP's check of those wrong images took over 9 minutes for each
+`3d.formats.*_linear_mipmap_linear` case, past the runner's 60 s timeout.
+
 **Tests** on a CE5300 board (2026-11-20; `mesa/tests/sgx_tex3d.c`, every
 texel read back through `texture3D`): 15 sizes from 4x4x4 to 256x256x256
 (5x7x3, 24x40x20 and 63x63x63 among them), the levels of two mipmapped

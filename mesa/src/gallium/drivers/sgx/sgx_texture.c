@@ -1303,12 +1303,17 @@ sgx_tex_words(const struct pipe_sampler_view *view,
                                     : sampler->wrap_t);
          t0.wrap_s = wrap(npot_cube ? PIPE_TEX_WRAP_CLAMP_TO_EDGE
                                     : sampler->wrap_s);
-         t0.mip_linear = mips && !chain &&
+         /* A volume of F32 words is read NEAREST: the shader filters it
+          * (lower_plane_filter), and the TPU's filter mixes the words' bits,
+          * noise wherever a tap is off a texel centre */
+         bool filt = !chain && !(volume && sgx_tex_word32(prsc->format));
+
+         t0.mip_linear = mips && filt &&
                          sampler->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
          t0.min_linear =
-            !chain && sampler->min_img_filter == PIPE_TEX_FILTER_LINEAR;
+            filt && sampler->min_img_filter == PIPE_TEX_FILTER_LINEAR;
          t0.mag_linear =
-            !chain && sampler->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
+            filt && sampler->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
       }
    }
    /* T1: a cube map's layout from a DDK capture */
