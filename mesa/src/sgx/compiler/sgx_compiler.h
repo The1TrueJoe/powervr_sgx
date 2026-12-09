@@ -167,6 +167,11 @@ struct sgx_compile_options {
 #define SGX_TEX_FETCH 1
 #define SGX_TEX_PLANAR 2 /* a plane of a tex_r32x4 / x2 unit: always dependent */
 #define SGX_TEX_PLANE_SHIFT 2
+/* its texel feeds a ddx/ddy (or fwidth): the sample must run on the quad's
+ * helper instances, or the neighbour holds another pixel's texel. Bit 4:
+ * bits 2-3 are the r32 plane index (SGX_TEX_PLANE_SHIFT), so this must not
+ * share them or every marked plane read samples the next channel. */
+#define SGX_TEX_DERIV 16
 
 /* a vertex attribute's raw format in PA, unpacked by the shader. Components
  * a format doesn't hold read as 0, 0, 1 (y, z, w) */

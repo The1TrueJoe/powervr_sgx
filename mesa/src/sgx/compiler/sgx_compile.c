@@ -3917,7 +3917,8 @@ sample_only_load(struct sgx_ctx *c, nir_intrinsic_instr *ld, unsigned comps)
       nir_tex_instr *t = nir_instr_as_tex(ui);
       int ci = nir_tex_instr_src_index(t, nir_tex_src_coord);
       /* (a sample with its state in temporaries is dependent: emit_tex) */
-      if (t->op != nir_texop_tex || (t->backend_flags & SGX_TEX_PLANAR) ||
+      if (t->op != nir_texop_tex ||
+          (t->backend_flags & (SGX_TEX_PLANAR | SGX_TEX_DERIV)) ||
           nir_tex_instr_src_index(t, nir_tex_src_texture_handle) >= 0 ||
           ci < 0 || u != &t->src[ci].src ||
           nir_tex_instr_src_index(t, nir_tex_src_bias) >= 0 ||
@@ -4803,7 +4804,7 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
                 : NULL;
    if (he && !ss)
       ss = _mesa_hash_table_search(c->sample_set, he->data);
-   if (planar || hi >= 0)
+   if (planar || hi >= 0 || (tex->backend_flags & SGX_TEX_DERIV))
       ss = he = NULL;
    if (ss) {
       /* a set only samples read: no plain iteration (drop_sample_only_iters) */
@@ -4828,7 +4829,8 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
          return;
       }
    } else if (!vertex && bi < 0 && pi < 0 && !planar && !grad && hi < 0 &&
-              !(c->opts->sgx530 && s->dim == 3)) {
+              !(c->opts->sgx530 && s->dim == 3) &&
+              !(tex->backend_flags & SGX_TEX_DERIV)) {
       /* (the SGX530's PDS hands a sample two coordinates: a cube or a
        * volume is an smp) */
       /* (a whole varying, or its first components; directly or through a
@@ -6370,6 +6372,20 @@ mark_helpers(struct sgx_ctx *c)
    for (bool progress = true; progress;) {
       progress = false;
       list_for_each_entry (struct sgx_ins, i, &c->ins, link) {
+         if (!c->opts->sgx530 && i->kind == SGX_INS_SAMPLE &&
+             i->smp->dependent && !i->noskip &&
+             need_ref(nd, &i->op[0], i->rpt, false)) {
+            /* the texel the derivative reads: emit it with skipinv clear
+             * and keep its coordinate, LOD/bias, gradients and state live
+             * in the helper instances too */
+            i->noskip = true;
+            progress = true;
+            for (unsigned k = 1; k < i->nops; k++)
+               need_ref(nd, &i->op[k], i->rpt, true);
+            if (i->pred)
+               BITSET_SET(nd, NEED_P + (i->pred & 3) - 1);
+            continue;
+         }
          if (i->kind != SGX_INS_ALU || i->noskip)
             continue;
          bool hit =
