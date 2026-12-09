@@ -371,20 +371,15 @@ sgx_tex_twiddled(const struct pipe_resource *prsc, unsigned w, unsigned h)
 bool
 sgx_tex_word_chain(const struct pipe_resource *prsc)
 {
-   /* A depth texture with mip levels is a chain too: the sampler walks it
-    * (T1 layout 0, format 0x12, T0's mip bits) instead of the strided rows it
-    * reads at one level, so a mip filter finds the level the LOD picks
-    * (hwt_miplod2: .pcf on a twiddled F32 chain, LOD 2.9 reads level 3, and
-    * .pcf with gradients too).  An attachment is no exception: a depth
-    * render writes its ZLS buffer, never the texture heap (the PBE has no
-    * depth format, sgx_tex_set_target); sampling first brings the stored
-    * depth into the CPU copy and re-encodes it here (zls_sync_for_map,
-    * sgx_resource_zls_for_sampling), so the chain layout survives a render.
-    * A 2D array's layers are chains of their own (face_stride, sgx_tex_offset
-    * layer by layer), which is what a sampled depth array needs: without the
-    * chain every layer read its base level at every LOD, the whole
-    * texture.shadow.2d_array.*_mipmap_nearest group (24 Fail). */
+   /* A mipmapped depth 2D texture or array whose levels reach 1x1 is a
+    * twiddled F32 chain sampled as 0x12 (T1 layout 0, T0's mip bits), so a
+    * mip filter reads the level the LOD picks; the strided rows read the
+    * base level at every LOD.  A render into it goes to its ZLS buffer and
+    * is re-encoded before sampling (sgx_resource_zls_for_sampling).  A short
+    * chain keeps the rows, its tail can't be filtered (fill_tail); so does a
+    * host-tiled core, untested there. */
    if (sgx_tex_depth(prsc->format) &&
+       !sgx_screen(prsc->screen)->core->host_tiled &&
        (prsc->target == PIPE_TEXTURE_2D ||
         prsc->target == PIPE_TEXTURE_2D_ARRAY) &&
        prsc->last_level > 0 &&
@@ -1349,8 +1344,8 @@ sgx_tex_words(const struct pipe_sampler_view *view,
     * (sgx_tex_word_chain) */
    bool chain = sgx_tex_word_chain(prsc);
    /* 0x0c returns a word unchanged through B, G, R, A; a depth chain keeps
-    * its own 0x12, one F32 a texel.  Joe's B/G/R/A swap (host-tiled core)
-    * still takes 0x0c on its own. */
+    * its own 0x12, one F32 a texel.  The host-tiled core's B/G/R/A swap
+    * (sgx_tex_rb_swap) still takes 0x0c on its own. */
    bool dchain = chain && sgx_tex_depth(prsc->format);
    unsigned fmt =
       (chain && !dchain) || sgx_tex_rb_swap(prsc)
