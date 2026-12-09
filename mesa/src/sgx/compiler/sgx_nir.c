@@ -2871,7 +2871,11 @@ r32_instr(nir_builder *b, nir_tex_instr *tex, void *data)
         tex->op != nir_texop_txl && tex->op != nir_texop_txd &&
         tex->op != nir_texop_txf))
       return false;
-   unsigned n = o->tex_r32x4 >> u & 1 ? 4 : o->tex_r32x2 >> u & 1 ? 2 : 0;
+   bool s16 = o->tex_srgb16 >> u & 1;
+   unsigned n = o->tex_r32x4 >> u & 1   ? 4
+                : o->tex_r32x2 >> u & 1 ? 2
+                : s16                   ? 2
+                                        : 0;
    if (!n)
       return false;
    b->cursor = nir_before_instr(&tex->instr);
@@ -2885,6 +2889,22 @@ r32_instr(nir_builder *b, nir_tex_instr *tex, void *data)
    }
    unsigned bits = tex->def.bit_size;
    nir_def *res[4];
+   /* a decoded sRGB copy's plane k: channels 2k and 2k + 1, as F32 (the
+    * compiler unpacks the two halves, emit_texel) */
+   if (s16) {
+      for (unsigned k = 0; k < 2; k++) {
+         nir_tex_instr *t =
+            nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
+         t->backend_flags |= SGX_TEX_PLANAR | k << SGX_TEX_PLANE_SHIFT;
+         t->def.bit_size = 32;
+         t->dest_type = nir_type_float32;
+         nir_builder_instr_insert(b, &t->instr);
+         for (unsigned i = 0; i < 2; i++)
+            res[2 * k + i] = nir_f2fN(b, nir_channel(b, &t->def, i), bits);
+      }
+      nir_def_replace(&tex->def, nir_vec(b, res, tex->def.num_components));
+      return true;
+   }
    for (unsigned k = 0; k < 4; k++) {
       if (k < n) {
          nir_tex_instr *t =
