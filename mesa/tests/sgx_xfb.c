@@ -26,6 +26,8 @@
  * 14. gl_PointSize captured from triangles (a program not drawn as points
  *     keeps the output when it's captured)
  * 15. a whole mat4 in a separate buffer (16 components)
+ * 16. a mat4x3[2] in a separate buffer (24 components, past a mat4; the
+ *     separate mode's limit is 32)
  *
  *   DISPLAY=:0 sgx_xfb
  */
@@ -558,8 +560,8 @@ main(void)
       expect("14 gl_PointSize from triangles", b, 0, want, 6, 0.0f);
    }
 
-   /* 15: separate attributes, a whole mat4 in one buffer (16 components:
-    * the separate mode's limit, sgx_screen.c) next to gl_Position */
+   /* 15: separate attributes, a whole mat4 in one buffer (16 components,
+    * half the separate mode's limit, sgx_screen.c) next to gl_Position */
    {
       static const char *vs_m =
          "#version 300 es\nin vec2 a;\nin float k;\nout mat4 m;\n"

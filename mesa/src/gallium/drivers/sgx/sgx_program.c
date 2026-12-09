@@ -4292,13 +4292,33 @@ lower_npot_cube(nir_builder *b, nir_tex_instr *tex, void *data)
    return true;
 }
 
+/* the capture fits the compiler's table and each store's 7-bit dword offset
+ * (the caps keep a GL program inside both, sgx_screen.c) */
+static bool
+xfb_fits(const nir_shader *nir)
+{
+   const nir_xfb_info *x = nir->xfb_info;
+   unsigned n = 0;
+
+   for (unsigned i = 0; x && i < x->output_count; i++) {
+      unsigned c = util_bitcount(x->outputs[i].component_mask);
+
+      n += c;
+      if (x->outputs[i].offset / 4 + c > 128)
+         return false;
+   }
+   return n <= SGX_MAX_XFB_COMPONENTS;
+}
+
 /* transform feedback (sgx_xfb, docs/GL3.md H4): the compiler stores
  * each captured component from the vertex program (sgx_compile.c emit_xfb)
  * at its buffer's address (SGX_K_XFB + b) + slot * stride, slot an input in
  * the attribute slot after the shader's own that the draw fills with the
  * vertex's number in the capture (sgx_draw.c).  A built-in varying's
- * capture follows it to the VAR slot remap_legacy_varyings gave it */
-static void
+ * capture follows it to the VAR slot remap_legacy_varyings gave it.  False:
+ * a capture that doesn't fit (xfb_fits), which fails the compile rather than
+ * drop outputs */
+static bool
 setup_xfb(const nir_shader *nir, struct sgx_compile_options *opts,
           struct sgx_pipe_shader *so)
 {
@@ -4306,14 +4326,14 @@ setup_xfb(const nir_shader *nir, struct sgx_compile_options *opts,
 
    so->xfb_slot = 0;
    if (!sgx_xfb() || !x || !x->output_count)
-      return;
+      return true;
+   if (!xfb_fits(nir))
+      return false;
    for (unsigned i = 0; i < x->output_count; i++) {
       const nir_xfb_output_info *o = &x->outputs[i];
       unsigned dw = o->offset / 4;
 
       u_foreach_bit (j, o->component_mask) {
-         if (opts->xfb_n == SGX_MAX_XFB_COMPONENTS || dw >= 128)
-            break;
          opts->xfb[opts->xfb_n++] = (struct sgx_xfb_out){
             .at = legacy_location(nir, o->location) * 4 + j,
             .buffer = o->buffer, .dword = dw++};
@@ -4324,6 +4344,7 @@ setup_xfb(const nir_shader *nir, struct sgx_compile_options *opts,
    opts->xfb_slot_pa = 4 * so->n_attribs;
    opts->xfb_k = SGX_K_XFB;
    so->xfb_slot = ++so->n_attribs;
+   return true;
 }
 
 /* dEQP's GLES2 reference magnifies a sample whose LOD is at most 0.5 when the
@@ -4678,7 +4699,12 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                so->n_attribs, var->data.driver_location +
                                  glsl_count_attribute_slots(var->type, true));
       }
-      setup_xfb(nir, &opts, so);
+      if (!setup_xfb(nir, &opts, so)) {
+         fprintf(stderr, "sgx: vertex shader: more transform feedback "
+                         "components than the capture holds\n");
+         ralloc_free(nir);
+         return false;
+      }
    }
    if (sgx_drv_debug & SGX_DEBUG_NIR)
       nir_print_shader(nir, stderr);
@@ -5210,6 +5236,22 @@ sgx_create_shader_state(struct pipe_context *pctx,
            BITFIELD64_RANGE(FRAG_RESULT_DATA1, 7)))
          so->rt_target = 1;
       so->dep_lod_units = dep_lod_units(nir);
+      /* a capture past what the vertex program can store (xfb_fits): the
+       * link fails, with the reason, rather than the capture dropping
+       * outputs */
+      if (nir->info.stage == MESA_SHADER_VERTEX && sgx_xfb() &&
+          !xfb_fits(nir) && cso->report_compile_error) {
+         char msg[160];
+
+         snprintf(msg, sizeof(msg),
+                  "too many transform feedback components for the SGX545: "
+                  "its vertex program stores %u at most",
+                  SGX_MAX_XFB_COMPONENTS);
+         /* (st frees it) */
+         ((struct pipe_shader_state *)cso)->error_message = strdup(msg);
+         sgx_delete_shader_state(pctx, so);
+         return NULL;
+      }
       bool ok = compile_shader(ctx, so, nir, NULL, 0, 0, NULL, 0, NULL, false,
                                 0, NULL, 0, 0, false, false);
 

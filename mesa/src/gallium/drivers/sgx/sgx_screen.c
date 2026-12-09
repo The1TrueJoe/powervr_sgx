@@ -83,7 +83,7 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
    {"htcompile", SGX_DEBUG_HT_COMPILE,
     "a host-tiled core (the SGX530): compile every fragment program, those a fixed program would draw too"},
    {"noxfb", SGX_DEBUG_NO_XFB,
-    "no transform feedback (EXT_transform_feedback: a vertex program st's what it captures, docs/GL3.md H4, 4 buffers of 4 separate or 64 interleaved components as Intel's ICD; st packs varyings with it on), and so no ES 3.0"},
+    "no transform feedback (EXT_transform_feedback: a vertex program st's what it captures, docs/GL3.md H4, 4 buffers of 32 separate or 64 interleaved components; st packs varyings with it on), and so no ES 3.0"},
    {"nobigvary", SGX_DEBUG_NO_BIGVARY,
     "ES 2.0's varying limits, not ES 3.0's 16 vec4 (64 components) out of a vertex program and into a fragment one (Chromium's ES 3.0 contexts require them; the hardware's ten texture coordinate sets hold 40, and a program past them fails to link, with the reason)"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
@@ -350,7 +350,8 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * (sgx_tex_float_planes, lower_srgb_filter).  With them (sgx_glsl130) */
    caps->texture_half_float_linear = sgx_glsl130();
    /* EXT_transform_feedback (sgx_xfb): the vertex program stores the
-    * captured outputs (docs/GL3.md H4), at the limits Intel's ICD gave.
+    * captured outputs (docs/GL3.md H4), at Intel's ICD's four buffers and
+    * 64 interleaved components.
     * A separate buffer holds one varying: its components are each a store
     * of its own (sgx_compile.c emit_xfb), so the width of a varying is not
     * a record width, and the store's 7-bit dword offset (128) is nowhere
@@ -359,7 +360,13 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * "TSP word 0"), so a mat4[2] is 32 components and eight sets: 32 is
     * what one varying can be, and a program whose varyings together pass
     * the forty components fails the link with that reason.  Interleaved
-    * stays at one vertex's 64 dwords under the same offset. */
+    * stays at one vertex's 64 dwords under the same offset.  The compiler's
+    * table (SGX_MAX_XFB_COMPONENTS) holds the most a program captures: four
+    * separate buffers full, or one interleaved one (no
+    * ARB_transform_feedback3 or ARB_enhanced_layouts to fill four) */
+   static_assert(4 * 32 <= SGX_MAX_XFB_COMPONENTS &&
+                 64 <= SGX_MAX_XFB_COMPONENTS,
+                 "a capture the transform feedback caps allow fits the table");
    if (sgx_xfb()) {
       caps->max_stream_output_buffers = 4;
       caps->max_stream_output_separate_components = 32;
