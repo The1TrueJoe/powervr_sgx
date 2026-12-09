@@ -3,7 +3,6 @@
 
 #include <drm/drm_file.h>
 
-#include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/seq_buf.h>
 #include <linux/slab.h>
@@ -155,7 +154,6 @@ static void probe_xfer_words(struct pvrsgx_device *sdev, struct pvrsgx_fw_transf
 #define ZLSCTL_EXTENT_SHIFT	8	/* the last tile column, 16-pixel tiles */
 #define ZLS_STENCIL_ON		BIT(31)
 #define ZLS_ADDR_MASK		0x03fffff0
-#define ZLS_REQ_BASE_MASK	0x0ff00000
 
 /*
  * SGX530 host tiling: depth and stencil loaded and stored, from the checked
@@ -166,16 +164,11 @@ static void transfer_zls(struct pvrsgx_fw_transfer_cmd *cmd,
 {
 	const struct drm_powervr_sgx_ext_sgx530_zls *z = &t->sgx530_zls;
 	bool load = z->flags & DRM_POWERVR_SGX_EXT_SGX530_ZLS_LOAD;
-	u64 base;
-	u32 ctl;
+	u32 base, ctl;
 
 	if (!z->depth_addr && !z->stencil_addr)
 		return;
-	if (z->depth_addr && z->stencil_addr)
-		base = min(z->depth_addr, z->stencil_addr);
-	else
-		base = z->depth_addr ?: z->stencil_addr;
-	base &= ZLS_REQ_BASE_MASK;
+	base = pvrsgx_zls530_base(z);
 	ctl = ZLSCTL_LOADTILED | ZLSCTL_STORETILED | t->base.last_tile_x << ZLSCTL_EXTENT_SHIFT;
 	if (z->depth_addr) {
 		ctl |= ZLSCTL_ZSTOREEN | ZLSCTL_FORCEZSTORE;

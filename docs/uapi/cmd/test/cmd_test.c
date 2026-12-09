@@ -504,7 +504,13 @@ static void test_sgx530_zls(void)
 	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "a load with nothing to load");
 	z.flags = 0;
 	EXPECT_EQ(submit_transfer(c530, &t), 0, "the extension with all zero");
+	/* mapped, but BIF_ZLS_REQ_BASE holds only bits 27:20 */
+	z.depth_addr = 0x3e100000;
+	z.stencil_addr = 0x3e104000;
+	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "ZLS buffers at or above 256 MiB");
 	z.depth_addr = 0x0f100000;
+	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "stencil at or above 256 MiB");
+	z.stencil_addr = 0;
 	e.flags = 0;
 	e.region_headers_addr = 0;
 	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "ZLS without host tiling");

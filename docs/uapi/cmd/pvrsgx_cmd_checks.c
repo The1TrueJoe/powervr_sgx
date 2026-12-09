@@ -18,8 +18,6 @@
 /* ZLS addresses are offsets from a 1 MiB-aligned base; the 1 GiB limit is assumed. */
 #define ZLS_BASE_MASK 0xfff00000U
 #define ZLS_OFFSET_LIMIT_LOG2 30
-/* SGX530 ZLS: the load and store bases are 26-bit offsets from BIF_ZLS_REQ_BASE. */
-#define ZLS530_OFFSET_LIMIT_LOG2 26
 
 int pvrsgx_check_render(const struct pvrsgx_cmd_core *core, const struct pvrsgx_cmd_render_all *r,
 			u32 samples)
@@ -55,25 +53,26 @@ int pvrsgx_check_render(const struct pvrsgx_cmd_core *core, const struct pvrsgx_
 	return 0;
 }
 
-/* SGX530 ZLS: host-tiled only, and both buffers reachable from one 1 MiB-aligned base. */
+/*
+ * SGX530 ZLS: host-tiled only, both buffers below 256 MiB and reachable from
+ * one BIF_ZLS_REQ_BASE (pvrsgx_zls530_base, as the kernel programs it).
+ */
 static int check_transfer_zls(const struct pvrsgx_cmd_transfer_all *t)
 {
-	u64 depth = t->sgx530_zls.depth_addr, stencil = t->sgx530_zls.stencil_addr, base;
+	const struct drm_powervr_sgx_ext_sgx530_zls *z = &t->sgx530_zls;
+	u64 base;
 
-	if (!depth && !stencil)
-		return t->sgx530_zls.flags ? -EINVAL : 0;
+	if (!z->depth_addr && !z->stencil_addr)
+		return z->flags ? -EINVAL : 0;
 	if (!(t->sgx530_transfer.flags & DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED))
 		return -EINVAL;
-	if (!depth)
-		base = stencil;
-	else if (!stencil)
-		base = depth;
-	else
-		base = depth < stencil ? depth : stencil;
-	base &= ZLS_BASE_MASK;
-	if (depth && depth - base >= BIT_ULL(ZLS530_OFFSET_LIMIT_LOG2))
+	if (z->depth_addr >= PVRSGX_ZLS530_ADDR_LIMIT ||
+	    z->stencil_addr >= PVRSGX_ZLS530_ADDR_LIMIT)
 		return -EINVAL;
-	if (stencil && stencil - base >= BIT_ULL(ZLS530_OFFSET_LIMIT_LOG2))
+	base = pvrsgx_zls530_base(z);
+	if (z->depth_addr && z->depth_addr - base >= PVRSGX_ZLS530_OFFSET_LIMIT)
+		return -EINVAL;
+	if (z->stencil_addr && z->stencil_addr - base >= PVRSGX_ZLS530_OFFSET_LIMIT)
 		return -EINVAL;
 	return 0;
 }
