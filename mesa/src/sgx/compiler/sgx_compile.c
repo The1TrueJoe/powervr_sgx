@@ -4643,12 +4643,22 @@ emit_texel(struct sgx_ctx *c, nir_tex_instr *tex, struct sgx_sample *s,
       struct sgx_ref r[4] = {raw, ref(SGX_F_K, 0), ref(SGX_F_K, 0),
                              ref(SGX_F_K, 0x3f800000)};
 
-      if (tex->def.bit_size == 16)
-         for (unsigned k = 0; k < 4; k++) {
-            r[k].h16 = k != 0;
+      if (tex->def.bit_size == 16) {
+         /* (the F32 result to F16, as a raw unit's below) */
+         unsigned t = new_vreg16(c, 2);
+         struct sgx_ins *pk = ins_alloc(c, SGX_INS_ALU, SGX_OP_PCK_F16_F32);
+         pk->nops = 3;
+         pk->op[0] = href(t, 0);
+         pk->op[1] = raw;
+         pk->op[2] = raw;
+         emit(c, pk);
+         r[0] = href(t, 0);
+         for (unsigned k = 1; k < 4; k++) {
+            r[k].h16 = 1;
             if (k == 3)
                r[k].n = 0x3c00;
          }
+      }
       set_refs(c, &tex->def, r, 4);
       return;
    }
