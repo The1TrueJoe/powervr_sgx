@@ -2703,7 +2703,8 @@ has_cube_shadow(nir_shader *nir)
 /* Every shadow sample as a plain sample and a compare of its reference
  * against the texel, the function from the sampler's state (compare_func + 1
  * per unit).  The reference is clamped, as for a fixed-point depth: the
- * path of a program that keeps a cube map's compare in the shader. */
+ * path of a program that keeps a cube map's compare in the shader, and of
+ * every shadow sample on the SGX530. */
 static void
 lower_shadow_in_shader(nir_shader *nir, const uint8_t *compare,
                        const uint16_t *swz)
@@ -4641,7 +4642,10 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
 
       /* a sampler view's swizzle, as the texel comes out (sgx_fs_for); a
        * shadow sample's goes on its result (lower_shadow_sample, below, once
-       * an array sample is a 2D one) */
+       * an array sample is a 2D one).  The SGX530 compares in the shader:
+       * smp .pcf and T3's compare bits are measured on the SGX545 alone */
+      if (shadow && screen->core->host_tiled)
+         lower_shadow_in_shader(nir, compare, swz);
       for (unsigned u = 0; swz && u < PIPE_MAX_SAMPLERS; u++) {
          if (!swz[u] || (shadow >> u & 1))
             continue;
@@ -4766,7 +4770,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
     * swizzle on the result; then a LINEAR sampler's four taps.  After
     * lower_tex_array: a 2D array's sample is a 2D one by now, its layer in
     * the state, so its coordinate is (s, t) and the reference follows. */
-   if (shadow) {
+   if (shadow && !screen->core->host_tiled) {
       /* (a program with a cube map's shadow sample keeps the shader's
        * compare: smp's 3D form with a reference is unmeasured, and the
        * compiler refuses an unlowered shadow sample, so the base's path --

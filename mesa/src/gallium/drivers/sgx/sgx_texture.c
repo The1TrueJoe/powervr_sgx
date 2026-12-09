@@ -1447,14 +1447,15 @@ sgx_tex_words(const struct pipe_sampler_view *view,
    /* T3: the sample instruction's half; 00800800 for a single 2-D sample [D];
     * a volume's depth - 1 in the low bits; a shadow compare's function in
     * b29-31 (TEX.md section 15: measured on a CE5300, in GL's ref OP texel
-    * order, which is not the pipe enum's) */
+    * order, which is not the pipe enum's; the SGX530 compares in the shader) */
    sgx_pack(&t[3], TEXSTATE_WORD3, t3)
    {
       t3.unknown_11 = true;
       if (volume)
          t3.depth = u_minify(prsc->depth0, base) - 1;
       if (sampler && sgx_tex_depth(prsc->format) &&
-          sampler->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE) {
+          sampler->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE &&
+          !sgx_screen(prsc->screen)->core->host_tiled) {
          /* 0 NEVER, 1 GREATER, 2 EQUAL, 3 GEQUAL, 4 LESS, 5 LEQUAL,
           * 6 NOTEQUAL, 7 ALWAYS */
          static const uint8_t code[PIPE_FUNC_ALWAYS + 1] = {0, 4, 2, 5, 1,
