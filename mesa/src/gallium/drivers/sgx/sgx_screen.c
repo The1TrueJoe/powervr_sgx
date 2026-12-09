@@ -573,6 +573,13 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
    if ((usage & PIPE_BIND_SAMPLER_VIEW) && !sgx_tex_format(format) &&
        !(usage & PIPE_BIND_RENDER_TARGET))
       return false;
+   /* 16-bit norm R and RG: st's ETC2 EAC stand-ins, which it creates
+    * without asking (st_mesa_format_to_pipe_format).  Answered no, so st
+    * keeps GL_R16 and GL_RG16 textures on a format that renders (GL 3.0),
+    * and ARB_ES3_compatibility stays off on desktop */
+   if (format == PIPE_FORMAT_R16_UNORM || format == PIPE_FORMAT_R16G16_UNORM ||
+       format == PIPE_FORMAT_R16_SNORM || format == PIPE_FORMAT_R16G16_SNORM)
+      return false;
    /* A8, L8 and LA88 on a host-tiled core: no T1 code of its returns GL's
     * channels for them (sgx530-host-tiling.md), so st keeps them as RGBA8,
     * the texels expanded on upload */
