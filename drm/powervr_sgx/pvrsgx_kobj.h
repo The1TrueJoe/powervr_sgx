@@ -45,15 +45,26 @@ struct pvrsgx_kobj {
 	u64 flush_seq;
 	/** @grave_restarts: pvrsgx_device.restarts when it was released. */
 	u32 grave_restarts;
+	/**
+	 * @pack: The object this one is a slice of, or NULL. A slice has no
+	 * memory of its own: it is @pack's at @off, and goes with @pack.
+	 */
+	struct pvrsgx_kobj *pack;
+	/** @off: The slice's offset in @pack. */
+	u32 off;
 };
 
 static inline u32 *kobj_cpu(struct pvrsgx_kobj *o)
 {
+	if (o->pack)
+		return (u32 *)((u8 *)o->pack->km.cpu + o->off);
 	return o->km.cpu;
 }
 
 static inline u32 kobj_va(struct pvrsgx_kobj *o)
 {
+	if (o->pack)
+		return o->pack->km.dev_addr + o->off;
 	return o->km.dev_addr;
 }
 

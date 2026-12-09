@@ -60,6 +60,9 @@ struct pvrsgx_rt_numbers {
 	u32 te_aa, rt_flags;
 };
 
+/* A dataset's slices of @kdata and @sync (pvrsgx_rtds_create()). */
+#define PVRSGX_RTDS_SLICES	17
+
 struct pvrsgx_rt_dataset {
 	struct kref ref;
 	struct pvrsgx_context *ctx;
@@ -75,6 +78,12 @@ struct pvrsgx_rt_dataset {
 	struct pvrsgx_kobj *rd_sync[2], *hwsync_access[2], *bgblock[2];
 	struct pvrsgx_kobj *rtword, *rtdata, *entword[2], *done;
 	struct pvrsgx_kobj *tailptr, *ta40, *ta50, *rgn[2], *ta88[2];
+	/*
+	 * What only the microkernel reads, small, as slices of one object a
+	 * range (@kdata, @sync) instead of a page each (#36).
+	 */
+	struct pvrsgx_kobj *kdata, *sync;
+	struct pvrsgx_kobj slices[PVRSGX_RTDS_SLICES];
 	/**
 	 * @vis: Occlusion-query result blocks, PVRSGX_VIS_SLOTS of 32 bytes,
 	 * taken in turn by the renders that ask for one.
