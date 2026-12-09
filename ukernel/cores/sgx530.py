@@ -70,15 +70,10 @@ INV_DONE_TA = 0x23
 INV_DONE_3D = 0x45
 WAIT_BOUND = 0xffff          # every wait gives up after 65535 polls and logs itself
                              # in WAIT_TIMEOUT_ID/CT (the manifest's "waits" names it)
-FEATURES = 0x4              # PVRSGX_UKFW_SINGLE_CONTEXT (bit 2, proposed): EDM on list
-                             # 0, the PD table, the firmware PD restored, init on
-                             # EVENT_KICK. Not SECURE: the firmware heaps are in every PD.
-                             # BIT COLLISION (sgx530-kernel, for the main port): on m2-drm
-                             # PVRSGX_UKFW_DONE_SEQ already owns bit 2 (0x4), so wip/multicore
-                             # (the 530-on-main series) moves SINGLE_CONTEXT to bit 3 (0x8),
-                             # patch value 6 still the PD table. When the 530 image lands on
-                             # main this must become 0x8. The sgx530 branch driver stays at
-                             # 0x4, so these images keep loading there; don't change it yet.
+FEATURES = 0x28             # PVRSGX_UKFW_SINGLE_CONTEXT (bit 3): EDM on list 0, the PD table,
+                             # the firmware PD restored, init on EVENT_KICK; and
+                             # PVRSGX_UKFW_SGX530_ZLS (bit 5, T3_CMD below). Not SECURE: the
+                             # firmware heaps are in every PD.
 # The DPM free-list selector (0x664) and the SGX545's PDS threshold offset (0x668) aren't in
 # TI's sgx530defs.h; its PDS page threshold is 0x614 (L). Null on the board, 2026-11-27.
 CR_DPM_FL_MODE = None
@@ -90,8 +85,7 @@ XFER_KICK_LAST = True
 # Host-tiled depth and stencil across transfers (ZLS): transfer command words 17-22 are
 # ISP_ZLSCTL, the depth load and store bases, the stencil load and store bases, and
 # BIF_ZLS_REQ_BASE. The kernel fills them (0: no ZLS, as the constant 0 was) and lists the
-# extension only for an image with PVRSGX_UKFW_SGX530_ZLS (bit 5): for dev's driver, build with
-# UK_FEATURES=0x28 (SINGLE_CONTEXT is bit 3 there, see FEATURES) and package with dev's mkukfw.
+# extension only for an image with PVRSGX_UKFW_SGX530_ZLS (bit 5, FEATURES).
 T3_CMD = T3_CMD + [(0x480, 17), (0x484, 18), (0x488, 19), (0x48c, 20), (0x490, 21),  # noqa: F405
                    (0xcb0, 22)]
 T3_CONST = [e for e in T3_CONST if e[0] != 0x480]  # noqa: F405
