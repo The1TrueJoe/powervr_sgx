@@ -2293,6 +2293,80 @@ uniform_derivatives(nir_shader *s)
                                      nir_metadata_control_flow, NULL);
 }
 
+/* A derivative reads its 2x2 neighbours. If its value came from a texture,
+ * the sample has to be dependent and run on helper instances, or the neighbour
+ * holds a stale/wrong texel. Walk backwards from the derivative's source and
+ * flag the tex instructions it comes from. Run this after uniform_derivatives
+ * (a derivative of a uniform is 0: nothing to mark) and after all the texture
+ * lowering, so the flag lands on the instruction the backend will emit.
+ * Stop at anything that isn't ALU: a phi/load/if doesn't have one texel per
+ * quad the backend could mark. */
+#define SGX_DERIV_TEX_DEPTH 64
+
+static bool
+deriv_tex_def(nir_def *d, unsigned depth);
+
+struct deriv_tex_state {
+   unsigned depth;
+   bool progress;
+};
+
+static bool
+deriv_tex_src(nir_src *src, void *data)
+{
+   struct deriv_tex_state *st = data;
+   if (src->ssa)
+      st->progress |= deriv_tex_def(src->ssa, st->depth + 1);
+   return false;
+}
+
+static bool
+deriv_tex_def(nir_def *d, unsigned depth)
+{
+   if (!d || depth > SGX_DERIV_TEX_DEPTH)
+      return false;
+   nir_instr *ins = nir_def_instr(d);
+   if (!ins)
+      return false;
+   if (ins->type == nir_instr_type_tex) {
+      nir_tex_instr *tex = nir_instr_as_tex(ins);
+      if (tex->backend_flags & SGX_TEX_DERIV)
+         return false;
+      tex->backend_flags |= SGX_TEX_DERIV;
+      return true;
+   }
+   if (ins->type != nir_instr_type_alu)
+      return false;
+   struct deriv_tex_state st = { .depth = depth };
+   nir_foreach_src(ins, deriv_tex_src, &st);
+   return st.progress;
+}
+
+static bool
+deriv_tex_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   switch (in->intrinsic) {
+   case nir_intrinsic_ddx:
+   case nir_intrinsic_ddx_fine:
+   case nir_intrinsic_ddx_coarse:
+   case nir_intrinsic_ddy:
+   case nir_intrinsic_ddy_fine:
+   case nir_intrinsic_ddy_coarse:
+      return deriv_tex_def(in->src[0].ssa, 0);
+   default:
+      return false;
+   }
+}
+
+static bool
+derivative_tex(nir_shader *s)
+{
+   if (s->info.stage != MESA_SHADER_FRAGMENT)
+      return false;
+   return nir_shader_intrinsics_pass(s, deriv_tex_instr,
+                                     nir_metadata_control_flow, NULL);
+}
+
 static void
 optimize(nir_shader *s)
 {
@@ -3278,6 +3352,7 @@ sgx_lower(struct sgx_ctx *c)
       NIR_PASS(_, s, keep_uniform_ifs);
    }
    NIR_PASS(_, s, uniform_derivatives);
+   NIR_PASS(_, s, derivative_tex);
    optimize(s);
    if (c->opts->native_integers && !sgx_debug(c, SGX_DBG_NO_QUAD_LOOPS)) {
       bool q = false;

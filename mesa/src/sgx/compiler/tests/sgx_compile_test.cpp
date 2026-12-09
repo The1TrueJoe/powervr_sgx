@@ -1171,6 +1171,8 @@ TEST_F(sgx_compile_test, fragment_dependent_sample)
    char text[256];
    ASSERT_TRUE(sgx_disasm_one(out.samples[0].smp, NULL, text, sizeof(text)));
    EXPECT_EQ(std::string(text).find("smp"), 0u) << text;
+   /* no derivative: the smp still skips helper instances */
+   EXPECT_NE(std::string(text).find("skipinv"), std::string::npos) << text;
    for (unsigned i = 0; i < out.n_iters; i++)
       EXPECT_FALSE(out.iters[i].sample) << "a PDS sample";
 }
@@ -1458,6 +1460,69 @@ TEST_F(sgx_compile_test, fragment_derivative_source_no_skipinv)
    ASSERT_NE(m, std::string::npos) << s;
    std::string line = s.substr(m, s.find('\n', m) - m);
    EXPECT_EQ(line.find("skipinv"), std::string::npos) << s;
+}
+
+/* the texel of a sample that feeds a derivative must exist in the quad's
+ * helper instances: the sample is dependent and its smp has skipinv clear
+ * (a plain PDS sample leaves no instruction to mark) */
+TEST_F(sgx_compile_test, fragment_derivative_of_texture_no_skipinv)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *uv =
+      var(nir_var_shader_in, glsl_vec_type(2), "uv", VARYING_SLOT_VAR0);
+   nir_variable *smp =
+      var(nir_var_uniform,
+          glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+          "t", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   struct nir_tex_builder tb = {};
+   tb.coord = nir_load_var(&b, uv);
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = GLSL_SAMPLER_DIM_2D;
+   tb.dest_type = nir_type_float32;
+   nir_def *t = nir_build_tex_struct(&b, nir_texop_tex, tb);
+   nir_store_var(&b, col, nir_ddx(&b, t), 0xf);
+
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   ASSERT_EQ(out.n_samples, 1u) << out.log;
+   EXPECT_TRUE(out.samples[0].dependent) << out.log;
+   char text[256];
+   ASSERT_TRUE(sgx_disasm_one(out.samples[0].smp, NULL, text, sizeof(text)));
+   EXPECT_EQ(std::string(text).find("smp"), 0u) << text;
+   /* the template is the only source of the smp's skipinv bit */
+   EXPECT_EQ(std::string(text).find("skipinv"), std::string::npos) << text;
+}
+
+/* without a derivative the fast PDS path stays: no smp at all */
+TEST_F(sgx_compile_test, fragment_texture_without_derivative_stays_pds)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *uv =
+      var(nir_var_shader_in, glsl_vec_type(2), "uv", VARYING_SLOT_VAR0);
+   nir_variable *smp =
+      var(nir_var_uniform,
+          glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+          "t", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   struct nir_tex_builder tb = {};
+   tb.coord = nir_load_var(&b, uv);
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = GLSL_SAMPLER_DIM_2D;
+   tb.dest_type = nir_type_float32;
+   nir_store_var(&b, col, nir_build_tex_struct(&b, nir_texop_tex, tb), 0xf);
+
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   ASSERT_EQ(out.n_samples, 1u) << out.log;
+   EXPECT_FALSE(out.samples[0].dependent) << out.log;
+   EXPECT_EQ(disasm().find("smp"), std::string::npos) << disasm();
 }
 
 /* a derivative of a vector with a constant component: that component's is
@@ -3127,6 +3192,39 @@ TEST_F(sgx_compile_test, noperspective_through_w)
    ASSERT_TRUE(compile()) << out.log;
    expect_decodes();
    EXPECT_TRUE(has("frcp")) << disasm();
+}
+
+/* the derivative flag must not eat the r32 plane index: a float texture is
+ * read as four F32 planes, and shifting their index makes every component
+ * sample the next channel (dEQP's highp dFdx of texture sampled plane 1) */
+TEST_F(sgx_compile_test, derivative_of_r32_plane_keeps_plane_index)
+{
+   native = true;
+   tex_r32x4 = 1;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *uv =
+      var(nir_var_shader_in, glsl_vec_type(2), "uv", VARYING_SLOT_VAR0);
+   nir_variable *smp =
+      var(nir_var_uniform,
+          glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+          "t", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   struct nir_tex_builder tb = {};
+   tb.coord = nir_load_var(&b, uv);
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = GLSL_SAMPLER_DIM_2D;
+   tb.dest_type = nir_type_float32;
+   nir_def *t = nir_build_tex_struct(&b, nir_texop_tex, tb);
+   nir_store_var(&b, col, nir_ddx(&b, nir_channel(&b, t, 0)), 0xf);
+   struct sgx_compile_options o = {};
+   o.tex_r32x4 = tex_r32x4;
+   ASSERT_TRUE(sgx_lower_tex(b.shader, &o));
+   ASSERT_TRUE(compile()) << out.log;
+   ASSERT_EQ(out.n_samples, 1u) << out.log;
+   EXPECT_EQ(out.samples[0].plane, 0u) << out.log;
 }
 
 } /* namespace */
