@@ -395,12 +395,13 @@ const struct nir_shader_compiler_options *sgx_nir_options(void);
 /* the host-tiled core's (fewer unrolled trips) */
 const struct nir_shader_compiler_options *sgx_nir_options_ht(void);
 
+/* An ES lowp/mediump precision: the only integers that may narrow to one
+ * exact F32 dword (desktop GLSL's have none, and keep 32 bits) */
+bool sgx_narrow_precision(unsigned precision);
 /* Whether a varying is carried as two exact 16-bit rows instead of one
- * F32 dword (highp, or a packed slot listing several contributors). */
+ * F32 dword (not lowp/mediump, or a packed slot listing several
+ * contributors). */
 bool sgx_split_integer_varying(const struct nir_variable *var);
-/* as above, but allow turning off the packed-slot rule when ten sets run out */
-bool sgx_split_integer_varying_ex(const struct nir_variable *var,
-                                  bool allow_packed);
 
 /* A flat integer varying read straight into a *highp* unsigned output carries
  * a bit pattern (st lowers floatBitsToUint and dEQP compares the raw bits);

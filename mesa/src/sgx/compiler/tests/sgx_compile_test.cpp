@@ -2144,12 +2144,8 @@ TEST_F(sgx_compile_test, vertex_int_alu)
    EXPECT_TRUE(has(", #31 ")) << disasm();
    /* 0x0ff00000 as a rotated 16-bit immediate */
    EXPECT_TRUE(has("rot=")) << disasm();
-   /* the lowp/mediump varying now travels as one exact F32 dword, and the
-    * product's only defined half is its low one: the i2f conversion narrows
-    * it to that half with a single pck, while the integer ALU above stays in
-    * the integer units */
-   EXPECT_TRUE(has("pck.f32.s16")) << disasm();
-   EXPECT_FALSE(has("pck.f32.u16")) << disasm();
+   /* (no precision: a desktop integer, two exact rows) */
+   EXPECT_FALSE(has("fmad")) << disasm();
 }
 
 /* bitfield_reverse (GLSL's bitfieldReverse, or nir_opt_algebraic's match of
@@ -2602,6 +2598,9 @@ TEST_F(sgx_compile_test, int_varying_unsplit_is_f32)
    int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
       return nir_imul(b, x, y);
    });
+   nir_find_variable_with_location(b.shader, nir_var_shader_out,
+                                   VARYING_SLOT_VAR0)
+      ->data.precision = GLSL_PRECISION_MEDIUM;
    struct sgx_varyings vv;
    sgx_assign_varyings(b.shader, true, &vv);
    ASSERT_EQ(vv.n, 1u);
@@ -2613,6 +2612,52 @@ TEST_F(sgx_compile_test, int_varying_unsplit_is_f32)
     * the low half a mediump value defines (one pck, no halves to rejoin) */
    EXPECT_TRUE(has("pck.f32.s16")) << disasm();
    EXPECT_FALSE(has("pck.f32.u16")) << disasm();
+}
+
+/* desktop GLSL's integers have no precision: 32 bits, two exact rows, never
+ * the narrowed dword; and a highp one likewise */
+TEST_F(sgx_compile_test, int_varying_desktop_and_highp_keep_both_halves)
+{
+   for (unsigned p = 0; p < 2; p++) {
+      native = true;
+      int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+         return nir_imul(b, x, y);
+      });
+      nir_find_variable_with_location(b.shader, nir_var_shader_out,
+                                      VARYING_SLOT_VAR0)
+         ->data.precision = p ? GLSL_PRECISION_HIGH : GLSL_PRECISION_NONE;
+      struct sgx_varyings vv;
+      sgx_assign_varyings(b.shader, true, &vv);
+      ASSERT_EQ(vv.n, 1u);
+      EXPECT_TRUE(vv.v[0].split) << p;
+      EXPECT_EQ(vv.v[0].rows, 2u) << p;
+      ASSERT_TRUE(compile()) << out.log;
+      expect_decodes();
+      EXPECT_TRUE(has("pck.f32.u16 o")) << disasm();
+      sgx_shader_free(&out);
+      compiled = false;
+      ralloc_free(b.shader);
+      b.shader = NULL;
+   }
+}
+
+/* the NaN guard is the narrowed dword's: a highp output carrying float bits
+ * keeps them */
+TEST_F(sgx_compile_test, highp_float_bits_output_is_not_guarded)
+{
+   start(MESA_SHADER_VERTEX);
+   nir_variable *a = var(nir_var_shader_in, glsl_float_type(), "a",
+                         VERT_ATTRIB_GENERIC0);
+   nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(),
+                           "gl_Position", VARYING_SLOT_POS);
+   nir_variable *v = var(nir_var_shader_out, glsl_int_type(), "v",
+                         VARYING_SLOT_VAR0);
+   v->data.interpolation = INTERP_MODE_FLAT;
+   v->data.precision = GLSL_PRECISION_HIGH;
+   nir_store_var(&b, pos, nir_imm_vec4(&b, 0, 0, 0, 1), 0xf);
+   nir_store_var(&b, v,
+                 nir_fadd(&b, nir_load_var(&b, a), nir_load_var(&b, a)), 1);
+   EXPECT_FALSE(sgx_nir_sanitize_nan_varyings(b.shader));
 }
 
 /* dEQP's builtin_functions.precision.*_vertex cases leave a float in a flat
@@ -2633,6 +2678,7 @@ TEST_F(sgx_compile_test, vertex_float_bits_vector_keeps_both_halves)
    nir_variable *r = var(nir_var_shader_out, glsl_vector_type(GLSL_TYPE_INT, 3), "r",
                          VARYING_SLOT_VAR0);
    r->data.interpolation = INTERP_MODE_FLAT;
+   r->data.precision = GLSL_PRECISION_MEDIUM;
    nir_store_var(&b, pos, nir_imm_vec4(&b, 0, 0, 0, 1), 0xf);
    nir_store_var(&b, r,
                  nir_fadd(&b, nir_load_var(&b, a), nir_load_var(&b, bv)),

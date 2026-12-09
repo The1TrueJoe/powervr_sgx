@@ -210,28 +210,31 @@ has_noperspective(nir_shader *nir, bool vertex)
    return false;
 }
 
-/* Whether a varying travels as two exact 16-bit rows.  st packs small
- * varyings into a slot and gives the packed variable the precision of its
- * first contributor: a later highp integer in the same slot would lose its
- * upper bits in the one exact F32 dword (fragment_out.random.9/.18).  The
- * packed variable's name still lists every contributor, so keep both halves
- * whenever more than one was packed into it. */
+/* Whether a varying travels as two exact 16-bit rows.  Only an ES lowp or
+ * mediump integer may narrow to one F32 dword: highp, and desktop GLSL's
+ * (no precision), keep 32 bits.  st packs small varyings into a slot and
+ * gives the packed variable the precision of its first contributor: a later
+ * highp integer in the same slot would lose its upper bits in the one exact
+ * F32 dword (fragment_out.random.9/.18).  The packed variable's name still
+ * lists every contributor, so keep both halves whenever more than one was
+ * packed into it. */
 bool
-sgx_split_integer_varying(const struct nir_variable *var)
+sgx_narrow_precision(unsigned precision)
 {
-   return sgx_split_integer_varying_ex(var, true);
+   return precision == GLSL_PRECISION_MEDIUM ||
+          precision == GLSL_PRECISION_LOW;
 }
 
 bool
-sgx_split_integer_varying_ex(const struct nir_variable *var, bool allow_packed)
+sgx_split_integer_varying(const struct nir_variable *var)
 {
    const struct glsl_type *t = glsl_without_array(var->type);
 
    if (!glsl_base_type_is_integer(glsl_get_base_type(t)))
       return false;
-   if (var->data.precision == GLSL_PRECISION_HIGH)
+   if (!sgx_narrow_precision(var->data.precision))
       return true;
-   return allow_packed && var->name && !strncmp(var->name, "packed:", 7) &&
+   return var->name && !strncmp(var->name, "packed:", 7) &&
           strchr(var->name + 7, ',');
 }
 
@@ -2548,7 +2551,8 @@ def_float_bits(const nir_def *v, unsigned depth)
  * and only on scalar outputs: a vector's two rows come from neighbouring
  * vertices and must keep the halves it computed.  Transform feedback reads
  * the value through this same store, so it captures the sanitized zero as
- * well.  An integer number with a NaN-shaped value is never touched. */
+ * well.  An integer number with a NaN-shaped value is never touched, nor a
+ * highp or desktop output: those keep every bit. */
 bool
 sgx_nir_sanitize_nan_varyings(nir_shader *nir)
 {
@@ -2571,6 +2575,7 @@ sgx_nir_sanitize_nan_varyings(nir_shader *nir)
          deref = nir_src_as_deref(st->src[0]);
          var = deref ? nir_deref_instr_get_variable(deref) : NULL;
          if (!var || var->data.mode != nir_var_shader_out ||
+             !sgx_narrow_precision(var->data.precision) ||
              glsl_get_base_type(glsl_without_array(var->type)) !=
                         GLSL_TYPE_INT ||
              glsl_get_vector_elements(glsl_without_array(var->type)) != 1)
@@ -2660,7 +2665,7 @@ sgx_int_as_float_ex(const nir_shader *s, unsigned loc, bool *sgn, bool *narrow)
       enum glsl_base_type bt = glsl_get_base_type(t);
 
       if (!glsl_base_type_is_integer(bt) ||
-          var->data.precision == GLSL_PRECISION_HIGH)
+          !sgx_narrow_precision(var->data.precision))
          return false;
       *sgn = bt == GLSL_TYPE_INT;
       if (narrow)
@@ -2684,7 +2689,6 @@ map_varying(int *tab, int *hi, nir_variable *var,
 {
    bool ok = true;
    char names[8][64];
-   (void)native;
    unsigned n = var_names(var, names, 8);
    unsigned comp = var->data.location_frac;
    for (unsigned i = 0; i < n; i++) {
@@ -2692,7 +2696,12 @@ map_varying(int *tab, int *hi, nir_variable *var,
       if (!vy)
          continue;
       /* an unsplit integer is a lowp/mediump one carried in an exact F32
-       * dword, converted at the o/pa boundary by the backend */
+       * dword, converted at the o/pa boundary by the backend; any other
+       * raw integer word iterated as an F32 isn't kept exact (NaNs) */
+      if (native && !vy->split && !sgx_narrow_precision(var->data.precision) &&
+          glsl_base_type_is_integer(
+             glsl_get_base_type(glsl_without_array(var->type))))
+         ok = false;
       unsigned step = vy->split ? 2 : 1;
       for (unsigned r = 0; r < vy->rows / step; r++) {
          unsigned set = vy->set + step * r;
