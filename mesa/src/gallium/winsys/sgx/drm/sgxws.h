@@ -121,7 +121,13 @@ sgxws_zls_pixels(uint32_t w, uint32_t h)
 /* The pixel program's DOUTIs (sgxws_prog.douti): one per varying set,
  * gl_FragCoord, non-dependent sample that can't share one, and a discard's
  * depth plane.  Ten is what has been run; past it is unmeasured */
-#define SGXWS_MAX_DOUTI 10
+#define SGXWS_MAX_DOUTI 12
+/* The pixel program's primary attribute registers (sgxws_prog.pa_dwords):
+ * 47 drew, 49 timed the job out (docs/ISA.md "How many DOUTIs").  A
+ * measured bound, not the hardware's.  (At 49 the PDS size word's b25-28,
+ * 12 over the 4-register units, is 0, sgxws_draw; a 4x target's
+ * sample word makes 47 48, 12 units) */
+#define SGXWS_MAX_PA 47
 
 struct sgxws_prog {
    bool vertex;

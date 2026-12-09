@@ -234,6 +234,8 @@ struct sgx_pipe_shader {
    /* fragment: the inputs need more DOUTIs than SGXWS_MAX_DOUTI (no program);
     * no_pds_samples: compiled with every sample dependent, which needs none */
    bool douti_overflow, no_pds_samples;
+   /* fragment: the inputs take more than SGXWS_MAX_PA registers (no program) */
+   bool pa_overflow;
    /* writes gl_FragDepth: in pa<depth_pa> at the feedback nop for a depthf;
     * -1 doesn't */
    int depth_pa;

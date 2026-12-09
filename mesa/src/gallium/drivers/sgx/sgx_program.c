@@ -5194,19 +5194,22 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
             so->prog.sec_dwords = 9 + so->const_dwords;
          }
       }
-      /* more than the table holds: no program, rather than one whose last
-       * inputs never arrive (the caller compiles again with the samples
-       * dependent, or fails the link) */
-      if (so->douti_overflow) {
-         free(so->code);
-         free(so->code1);
-         so->code = so->code1 = NULL;
-         so->n_code = so->n_code1 = 0;
-      }
       if (so->code && so->depth_pa >= 0) {
          /* depthf reads its depth, and the depth words in sa3, sa4 */
          so->prog.pa_dwords = MAX2(so->prog.pa_dwords, so->depth_pa + 1);
          so->prog.sec_dwords = 9 + so->const_dwords;
+      }
+      so->pa_overflow = !so->douti_overflow && so->code &&
+                        so->prog.pa_dwords > SGXWS_MAX_PA;
+      /* more than the table holds, or more pa than has drawn: no program,
+       * rather than one whose last inputs never arrive or that times out
+       * (the caller compiles again with the samples dependent, or fails
+       * the link) */
+      if (so->douti_overflow || so->pa_overflow) {
+         free(so->code);
+         free(so->code1);
+         so->code = so->code1 = NULL;
+         so->n_code = so->n_code1 = 0;
       }
       struct sgxws_fs_feedback fb = {so->discard_pa, so->depth_pa};
       so->prog.code =
@@ -5287,7 +5290,7 @@ sgx_create_shader_state(struct pipe_context *pctx,
 
       /* more inputs than the pixel program's DOUTIs: the samples dependent
        * (the program samples them; no DOUTI each), the variants too */
-      if (!ok && so->douti_overflow) {
+      if (!ok && (so->douti_overflow || so->pa_overflow)) {
          so->no_pds_samples = true;
          so->dep_lod_units = dep_lod_units(nir, true);
          ok = compile_shader(ctx, so, nir, NULL, 0, 0, NULL, 0, NULL, false, 0,
@@ -5319,13 +5322,21 @@ sgx_create_shader_state(struct pipe_context *pctx,
       /* still too many: the varying sets, gl_FragCoord and a discard's
        * depth plane alone.  The link fails, with the reason, rather than
        * the draws drawing without the last inputs (or nothing) */
-      if (!ok && so->douti_overflow && cso->report_compile_error) {
+      if (!ok && (so->douti_overflow || so->pa_overflow) &&
+          cso->report_compile_error) {
          char msg[160];
 
-         snprintf(msg, sizeof(msg),
-                  "too many fragment shader inputs for the SGX545: its pixel "
-                  "program iterates %d (each varying set, gl_FragCoord and a "
-                  "discard's depth plane one)", SGXWS_MAX_DOUTI);
+         if (so->douti_overflow)
+            snprintf(msg, sizeof(msg),
+                     "too many fragment shader inputs for the SGX545: its "
+                     "pixel program iterates %d (each varying set, "
+                     "gl_FragCoord and a discard's depth plane one)",
+                     SGXWS_MAX_DOUTI);
+         else
+            snprintf(msg, sizeof(msg),
+                     "too many fragment shader inputs for the SGX545: they "
+                     "take %u registers, where %d is the most that has drawn",
+                     so->prog.pa_dwords, SGXWS_MAX_PA);
          ((struct pipe_shader_state *)cso)->error_message = strdup(msg);
          sgx_delete_shader_state(pctx, so);
          return NULL;
