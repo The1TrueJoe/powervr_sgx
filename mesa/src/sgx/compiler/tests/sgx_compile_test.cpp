@@ -2155,12 +2155,8 @@ TEST_F(sgx_compile_test, fragment_shadow_vec4_varying_is_pcf)
    EXPECT_NE(std::string(text).find("smp.2d.pcf"), std::string::npos) << text;
 }
 
-/* a volume sample is smp's 3D dimension: always a dependent smp, whether the
- * coordinate is a whole varying or not.  The PDS's sample block is 2-D
- * (0x200) or projected (0x400) only (ISA.md, "PDS DOUTI"), so with the
- * coordinate in an iteration it read the first two components as a 2-D
- * coordinate: the 3D samples the PDS took are the ones dEQP-GLES3's
- * texture.sampler3d_* failed on. */
+/* a volume sample is smp's 3D dimension, as a cube map's is: from the PDS
+ * (a whole vec3 varying) and dependent */
 TEST_F(sgx_compile_test, fragment_volume_sample_is_3d)
 {
    for (unsigned dep = 0; dep < 2; dep++) {

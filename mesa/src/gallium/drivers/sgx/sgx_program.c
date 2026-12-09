@@ -2726,18 +2726,19 @@ lower_shadow_in_shader(nir_shader *nir, const uint8_t *compare,
 
 /* A shadow sample: the compare is the sampler's (smp .pcf, TEX.md section 15:
  * the reference is the coordinate's last component, the function the state's
- * T3 b29-31, so a change of compare_func costs no program).  What is left to
- * the shader is the sample's mark (SGX_TEX_PCF, so the compiler writes the
- * .pcf form), the reference's clamp -- GL clamps that of a fixed-point depth
- * and not of an F32 one, which dEQP's shadow tests check with references
- * outside [0, 1] on depth_component32f -- and the view's swizzle on the
- * result, which the sampler leaves in the texel's first channel: X the
- * compare, Y and Z 0, W 1, as GL reads a shadow sample.
- * data: the shader (ref_clamp, swz). */
+ * T3 b29-31; the variant key still holds compare_func, which
+ * lower_shadow_in_shader reads).  What is left to the shader is the sample's
+ * mark (SGX_TEX_PCF, so the compiler writes the .pcf form), the reference's
+ * clamp -- GL clamps that of a fixed-point depth and not of an F32 one,
+ * which dEQP's shadow tests check with references outside [0, 1] on
+ * depth_component32f -- and the view's swizzle on the result, which the
+ * sampler leaves in the texel's first channel: X the compare, Y and Z 0,
+ * W 1, as GL reads a shadow sample.
+ * data: the units whose reference is clamped (ref_clamp). */
 static bool
 lower_shadow_sample(nir_builder *b, nir_tex_instr *tex, void *data)
 {
-   const struct sgx_pipe_shader *so = data;
+   uint32_t ref_clamp = *(const uint32_t *)data;
    unsigned u = tex->texture_index;
    int mi = nir_tex_instr_src_index(tex, nir_tex_src_comparator);
 
@@ -2753,7 +2754,7 @@ lower_shadow_sample(nir_builder *b, nir_tex_instr *tex, void *data)
     * coordinate, the reference included.  Where the reference is clamped,
     * GL clamps r / q: the divide is done here first, as lower_unit_txp
     * does, and the compiler sees no projector) */
-   if (so->ref_clamp >> u & 1) {
+   if (ref_clamp >> u & 1) {
       b->cursor = nir_before_instr(&tex->instr);
       nir_def *q = nir_steal_tex_src(tex, nir_tex_src_projector);
 
@@ -2788,7 +2789,7 @@ lower_shadow_swizzle(nir_builder *b, nir_tex_instr *tex, void *data)
                           PIPE_SWIZZLE_Z << 6 | PIPE_SWIZZLE_W << 9;
 
    if (!(tex->backend_flags & SGX_TEX_PCF) || u >= PIPE_MAX_SAMPLERS ||
-       !so->swz[u] || so->swz[u] == ident)
+       !so->swz[u] || (so->swz[u] & 0x7fff) == ident)
       return false;
    b->cursor = nir_after_instr(&tex->instr);
    nir_def *v = nir_channel(b, &tex->def, 0);
@@ -4797,7 +4798,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          lower_shadow_in_shader(nir, compare, swz);
       } else {
          NIR_PASS(_, nir, nir_shader_tex_pass, lower_shadow_sample,
-                  nir_metadata_control_flow, so);
+                  nir_metadata_control_flow, &ref_clamp);
          /* (the taps clone the marked sample; the view's swizzle then goes on
           * their mix) */
          if (shadow_lin)
@@ -5813,9 +5814,11 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
          const struct pipe_sampler_state *ss = samplers[unit];
 
          k->depth |= 1u << unit;
-         /* the compare function stays a variant key of a cube's shadow
-          * sample, whose compare is kept in the shader (PIPE_FUNC + 1,
-          * 0 LEQUAL) */
+         /* the compare function, for a program that keeps its compares in
+          * the shader (a cube's shadow sample, lower_shadow_in_shader):
+          * PIPE_FUNC + 1, 0 LEQUAL.  Every shadow unit's, as that program
+          * compares its 2D samples there too; in the key, so a change of it
+          * is a new variant wherever the unit has one */
          if (ss && ss->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE)
             k->compare[unit] = ss->compare_func + 1;
          /* a shadow sample: a fixed-point depth's reference is clamped (an
@@ -5880,7 +5883,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
    return k->srgb || k->srgb_filter || k->plane || any_swz || k->not_bgra ||
           k->r32x4 || k->r32x2 || k->snorm || k->wrap_rep || k->wrap_mir ||
           k->border || k->dep_mip || k->lod_ctl || k->es2_mag || k->seamless ||
-          any_buf || any_cmp;
+          any_buf || any_cmp || k->ref_clamp;
 }
 
 static bool

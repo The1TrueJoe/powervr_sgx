@@ -334,9 +334,10 @@ struct sgx_pipe_shader {
     * compiler's tex_r32x4 / tex_r32x2) */
    uint32_t r32x4, r32x2;
    /* shadow samples: the units whose depth texture is a fixed-point format,
-    * whose reference GL clamps to [0, 1] (lower_shadow).  The compare's
-    * function is the state's (T3 b29-31, sgx_tex_words), so changing it
-    * costs no variant */
+    * whose reference GL clamps to [0, 1] (lower_shadow_sample).  A .pcf
+    * compare's function is the state's (T3 b29-31, sgx_tex_words), but
+    * compare[] below is in the key too, so changing it is still a new
+    * variant */
    uint32_t ref_clamp;
    /* ... and of those, the ones whose sampler has a LINEAR filter: the TPU
     * doesn't filter the compare's result either, so the four taps are the
