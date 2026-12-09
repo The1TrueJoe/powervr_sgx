@@ -1244,7 +1244,7 @@ psgx_kick_transfer(struct sgxws_ctx *c, uint32_t seq)
    /* depth and stencil kept across frames: the target's ZLS buffer, depth
     * then stencil in 32 x 32 blocks (sgxws_zls_pixels).  Without the
     * extension (an older kernel or microkernel) they live in the frame */
-   if (c->target.zls_va &&
+   if (c->target.zls_va && !c->target.zls_nostore &&
        (dd->transfer_exts & BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX530_ZLS))) {
       zls.depth_addr = c->target.zls_va;
       zls.stencil_addr =
@@ -1476,7 +1476,7 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
          sgxws_vdm_end(c);
       }
    }
-   if (c->target.zls_va &&
+   if (c->target.zls_va && !c->target.zls_nostore &&
        (dd->render_exts & BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX545_RENDER))) {
       /* the kernel adds the tile count and the ZLS base */
       render.depth_addr = c->target.zls_va;
