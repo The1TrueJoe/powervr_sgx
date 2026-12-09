@@ -313,8 +313,7 @@ unorm8(float x)
 }
 
 /* A clear after draws: two triangles over the target, in the streams' order.
- * The frame can't end there instead: this core's frames don't store their
- * depth and stencil.  wmask: all of the colour or none */
+ * wmask: all of the colour or none */
 int
 sgxws_ht_clear_tris(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour,
                     bool write_depth, int stencil)
