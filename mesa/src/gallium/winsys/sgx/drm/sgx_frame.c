@@ -1577,6 +1577,14 @@ sgxws_begin(struct sgxws_ctx *c, struct sgxws_rt *rt,
    return 0;
 }
 
+void
+sgxws_zls_nostore(struct sgxws_ctx *c, bool on)
+{
+   if (c->rt)
+      c->target.zls_nostore =
+         on && !c->target.zls_load && c->target.samples <= 1;
+}
+
 static uint32_t *
 vdm_slot(struct sgxws_ctx *c)
 {

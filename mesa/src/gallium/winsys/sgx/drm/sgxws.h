@@ -85,6 +85,9 @@ struct sgxws_target {
     * depth and stencil live only within the render. */
    uint32_t zls_va;
    bool zls_load;
+   /* no ZLS load (zls_load false) and no store: depth and stencil live only
+    * within the render (sgxws_zls_nostore) */
+   bool zls_nostore;
    /* 4: the render target is 4x multisampled (its rt made with 4 samples):
     * the PBE resolves each pixel's 2x2 samples (PBE word 2 downscale), and
     * zls_va is then required, a buffer of 4x the bytes, a depth and a
@@ -516,6 +519,12 @@ uint32_t sgxws_f16(float x);
 int sgxws_begin(struct sgxws_ctx *c, struct sgxws_rt *rt,
                 const struct sgxws_target *t);
 bool sgxws_recording(struct sgxws_ctx *c);
+/* The frame being recorded needn't store its depth and stencil (on): their
+ * contents are undefined (invalidate_resource).  Off again when something is
+ * drawn into it.  Only a render that loads nothing drops its ZLS: one that
+ * loaded needs it for the load (the SGX530's stores whenever it loads), and a
+ * 4x render keeps it, as the kernel needs it. */
+void sgxws_zls_nostore(struct sgxws_ctx *c, bool on);
 
 /* Hardware tests only (sgx_hwt): the frames begun from now on end their
  * tiles with these words as the end-of-tile program instead of the

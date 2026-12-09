@@ -203,8 +203,8 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
       else
          zs->zls_w = zs->zls_h = 0; /* nothing to load: depth starts at 1 */
    }
-   t->zls_load = !zs_cleared && zs->zls_w == w && zs->zls_h == h &&
-                 zs->zls_samples == samples;
+   t->zls_load = !zs_cleared && !zs->zls_invalid && zs->zls_w == w &&
+                 zs->zls_h == h && zs->zls_samples == samples;
    SGX_DBG(SYNC, "depth/stencil %s %ux%u: ZLS buffer at %#x, %s\n",
            util_format_short_name(zs->base.format), w, h, t->zls_va,
            t->zls_load ? "load and store" : "store");
@@ -325,6 +325,11 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
    /* a write to the texture waits for this render, as for one that samples it */
    if (res->texture)
       res->use_seq = sgxws_next_seq(ctx->hw);
+   /* drawn into after an invalidate: the render stores what it now holds */
+   if (zs && zs->zls_invalid) {
+      zs->zls_invalid = false;
+      sgxws_zls_nostore(ctx->hw, false);
+   }
    return true;
 }
 
