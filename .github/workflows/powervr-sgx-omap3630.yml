@@ -8,16 +8,31 @@ name: powervr-sgx-omap3630
 permissions:
   contents: read
 
+# The driver's command checker and uAPI header are symlinks into docs/uapi. Pull
+# requests run it too, so a change that breaks the ARM module shows before merge.
 on:
   workflow_dispatch:
   push:
     branches: [dev, sgx530, wip/multicore, 'wip/sgx530-*']
     paths:
       - drm/powervr_sgx/**
+      - docs/uapi/cmd/**
+      - docs/uapi/powervr_sgx_drm.h
+      - drm/ci/omap3630*
+      - drm/ci/compat*
+      - .github/workflows/powervr-sgx-omap3630.yml
+  pull_request:
+    branches: [dev, sgx530]
+    paths:
+      - drm/powervr_sgx/**
+      - docs/uapi/cmd/**
+      - docs/uapi/powervr_sgx_drm.h
       - drm/ci/omap3630*
       - drm/ci/compat*
       - .github/workflows/powervr-sgx-omap3630.yml
 
+# Per ref: a pull request's runs (refs/pull/N/merge) and its branch's push runs
+# are separate groups, and a new push cancels only its own group's older run.
 concurrency:
   group: powervr-sgx-omap3630-${{ github.ref }}
   cancel-in-progress: true
