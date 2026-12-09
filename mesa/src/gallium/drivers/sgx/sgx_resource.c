@@ -899,8 +899,6 @@ zls_index(bool ht, uint32_t w, uint32_t h, unsigned samples, uint32_t x,
           (iy >> 3 & 1) << 6 | x3 << 7 | (ix >> 4 & 1) << 8;
 }
 
-/* the CPU copy of level 0 from the ZLS buffer, sample 0 (a 4x buffer's
- * resolve: GL lets a depth/stencil resolve take any one sample) */
 /* the resource's ZLS buffer is a host-tiled core's (zls_index) */
 static bool
 zls_ht(const struct sgx_resource *res)
@@ -908,6 +906,8 @@ zls_ht(const struct sgx_resource *res)
    return sgx_screen(res->base.screen)->core->host_tiled;
 }
 
+/* the CPU copy of level 0 from the ZLS buffer, sample 0 (a 4x buffer's
+ * resolve: GL lets a depth/stencil resolve take any one sample) */
 static void
 zls_read(struct sgx_resource *res)
 {
