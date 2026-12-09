@@ -5825,8 +5825,8 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
           * F32 one's isn't), and a LINEAR sampler's four comparisons are the
           * shader's (lower_shadow_sample, lower_shadow_filter) */
          if (ss && ss->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE) {
-            /* (a cube's compare stays in the shader: Joe's compare_func + 1
-             * key is what that program compiles with) */
+            /* (a cube's compare stays in the shader: compare[] is what
+             * that program compiles with) */
             if (v->target == PIPE_TEXTURE_CUBE)
                any_cmp = true;
             if (!util_format_is_float(v->format))
