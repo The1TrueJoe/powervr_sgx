@@ -399,7 +399,11 @@ struct sgx_blend {
 };
 
 /* one render target's TA/3D structures, by size (sgxws_rt) */
-#define SGX_MAX_RTS 8
+#define SGX_MAX_RTS 32
+#define SGX_MAX_RTS_HOST_TILED 8 /* boards with far less memory: as before */
+#define SGX_MIN_RTS 8   /* a context may always have */
+#define SGX_FILE_RTS 64 /* the kernel's limit a file (PVRSGX_MAX_FILE_RTDS) */
+#define SGX_STATS_RT_SIZES 256
 
 struct vcache_chunk;
 
@@ -457,7 +461,7 @@ struct sgx_context {
    bool cond_cond;
    enum pipe_render_cond_flag cond_mode;
    uint64_t rt_used[SGX_MAX_RTS], rt_clock;       /* when each was last taken */
-   unsigned num_rts;
+   unsigned num_rts, max_rts;
    struct sgx_resource *recording; /* the target of the frame being recorded */
    struct sgx_resource *recording_zs; /* and its depth/stencil buffer */
    /* An RG32 or RGBA32 colour buffer is rendered a pass a channel into its
@@ -541,6 +545,10 @@ struct sgx_context {
       uint64_t zc_mapped_bytes; /* copied from buffers mapped for writes */
       unsigned blit_gpu, blit_copy, blit_cpu;
       uint64_t blit_cpu_px, blit_cpu_ns;
+      /* render-target sets: taken, made, made by evicting one; the
+       * sizes asked for (w << 16 | h), up to SGX_STATS_RT_SIZES */
+      unsigned rt_gets, rt_made, rt_evicted, rt_nsizes;
+      uint32_t rt_sizes[SGX_STATS_RT_SIZES];
    } stats;
 
    struct blitter_context
