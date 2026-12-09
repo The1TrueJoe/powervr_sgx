@@ -380,10 +380,23 @@ wider float formats may have their own codes outside this T3.
 | 0x11 | 32 bits | 0x0000 (F16 pair? 0x100 is an F16 denormal) |
 | 0x0c, 0x0d, 0x12, 0x13, 0x14, 0x1e, 0x1f | 32 bits | unfiltered here, or bytes (the carry is lost) |
 
-So the TPU filters 16-bit channels. Not yet checked: the high half of the
-32-bit codes, signedness, and mipmapped or twiddled layouts. This could hold
-sRGB textures decoded to 16 bits, which the TPU would then filter right
-(sRGB is filtered before it's decoded today, so mipmapped sRGB fails).
+So the TPU filters 16-bit channels.
+
+**Both halves** (2026-12-09, `hwt_filt32h.py`). The 2x2 texture's row 0 is
+0x00000000 then 0xa5a55a5a. LINEAR halfway between them gives:
+
+| code | halfway | the two halves |
+|---|---|---|
+| 0x0f | 0x52d32d2d | **two unorm16** (0xa5a5 / 2, 0x5a5a / 2) |
+| 0x10 | 0xd2d32d2d | **two snorm16**: 0xa5a5 is negative, and half of it is 0xd2d3 |
+| 0x11 | 0xa1a5565a | **two F16** (half of -0.0222 and of 203.25) |
+| 0x15 | 0x0052ad2d | top byte forced to 0, the rest not 16-bit |
+| 0x16 | 0x5352ad2d | not two 16-bit halves |
+
+NEAREST returns the texel unchanged with each of these codes. So 0x0f holds
+two unorm16 channels that the TPU filters. An sRGB texture stored decoded as
+two such planes (R and G, B and A) would be filtered after the decode, as GL
+asks. Not yet checked: twiddled and mipmapped layouts with 0x0f.
 
 **H1.** Hook: a test-supplied end-of-tile program that writes the frame's own
 target works (`eot_own`: RT 0x11111111). One that ends on RT2 alone works
