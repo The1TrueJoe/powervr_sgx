@@ -20,6 +20,7 @@
 #include "pvrsgx_ccb.h"
 #include "pvrsgx_core.h"
 #include "pvrsgx_device.h"
+#include "pvrsgx_drv.h"
 #include "pvrsgx_fw.h"
 #include "pvrsgx_job.h"
 #include "pvrsgx_trace.h"
@@ -556,6 +557,7 @@ static void pvrsgx_device_release(struct drm_device *drm, void *arg)
 {
 	struct pvrsgx_device *sdev = arg;
 
+	/* Unbind dropped it already; a device that never bound may still hold one. */
 	pvrsgx_render_dbg_fini(sdev);
 	pvrsgx_job_fini(sdev);
 	pvrsgx_ccb_inval_reap(sdev, true);
@@ -569,6 +571,7 @@ static void pvrsgx_device_release(struct drm_device *drm, void *arg)
 	pvrsgx_mmu_destroy(sdev->idle_mmu);
 	pvrsgx_mmu_destroy(sdev->kernel_mmu);
 	pvrsgx_kmem_pool_fini(sdev);
+	pvrsgx_live_put();
 }
 
 int pvrsgx_device_init(struct pvrsgx_device *sdev)
@@ -619,6 +622,7 @@ int pvrsgx_device_init(struct pvrsgx_device *sdev)
 		goto err_fw;
 
 	/* From here the release frees the software state, on success or failure. */
+	pvrsgx_live_get();
 	err = drmm_add_action_or_reset(&sdev->base, pvrsgx_device_release, sdev);
 	if (err)
 		return err;
