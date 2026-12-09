@@ -2117,6 +2117,44 @@ TEST_F(sgx_compile_test, fragment_shadow_projected_is_pcf)
    EXPECT_NE(std::string(text).find("smp.2d.pcf"), std::string::npos) << text;
 }
 
+/* a shadow sample of the first two components of a vec4 varying, its
+ * reference a uniform: with the reference counted in, the coordinate is
+ * three of an iteration's four, which the PDS could take, but the PDS has
+ * no .pcf, so the sample is the program's */
+TEST_F(sgx_compile_test, fragment_shadow_vec4_varying_is_pcf)
+{
+   tex_f32 = 1u << 0;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec4_type(), "v", VARYING_SLOT_VAR0);
+   nir_variable *ref = var(nir_var_uniform, glsl_float_type(), "u_ref", -1);
+   nir_variable *smp =
+      var(nir_var_uniform,
+          glsl_sampler_type(GLSL_SAMPLER_DIM_2D, true, false, GLSL_TYPE_FLOAT),
+          "t", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   struct nir_tex_builder tb = {};
+   tb.coord = nir_trim_vector(&b, nir_load_var(&b, in), 2);
+   tb.comparator = nir_load_var(&b, ref);
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = GLSL_SAMPLER_DIM_2D;
+   tb.dest_type = nir_type_float32;
+   nir_def *r = nir_build_tex_struct(&b, nir_texop_tex, tb);
+   nir_instr_as_tex(nir_def_instr(r))->backend_flags |= SGX_TEX_PCF;
+   nir_store_var(&b, col, r, 0xf);
+
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   ASSERT_EQ(out.n_samples, 1u);
+   EXPECT_TRUE(out.samples[0].dependent);
+   char text[256];
+   sgx_disasm_one(out.samples[0].smp, NULL, text, sizeof(text));
+   EXPECT_NE(std::string(text).find("smp.2d.pcf"), std::string::npos) << text;
+}
+
 /* a volume sample is smp's 3D dimension: always a dependent smp, whether the
  * coordinate is a whole varying or not.  The PDS's sample block is 2-D
  * (0x200) or projected (0x400) only (ISA.md, "PDS DOUTI"), so with the

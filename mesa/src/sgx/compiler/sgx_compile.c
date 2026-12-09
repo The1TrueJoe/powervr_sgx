@@ -4882,9 +4882,10 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
          return;
       }
    } else if (!vertex && bi < 0 && pi < 0 && !planar && !grad && hi < 0 &&
-              !(c->opts->sgx530 && s->dim == 3)) {
+              !s->pcf && !(c->opts->sgx530 && s->dim == 3)) {
       /* (the SGX530's PDS hands a sample two coordinates: a cube or a
-       * volume is an smp) */
+       * volume is an smp; a compare is the program's, the PDS has no
+       * .pcf) */
       /* (a whole varying, or its first components; directly or through a
        * mov that takes its first components in order) */
       int pa = -1;
