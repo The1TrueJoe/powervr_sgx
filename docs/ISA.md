@@ -1098,6 +1098,28 @@ I0 = 7, I1 = 17 beforehand. The unit wiring in the table above holds:
   The previous chain's last efo is then `nosched` too (I1 must survive to the
   next word).
 
+**efo in pixel programs** (**hardware**, 2026-12-09, dEQP-GLES3
+`texture.units`, a CE5300 board). A pixel program's efo runs (a texture
+matrix times the coordinate: four efos, then `mov rN, i1`) gave results
+that changed from run to run: speckled images, 0-3 passes in 6.
+
+- **Size.** It shows in large programs only: 44, 51 and 90 temporaries
+  failed, and 12 and 16 passed.
+- **Padding.** Padding the declared temporaries (DOUTU word 0 b24-31 and
+  `phas.i`) to 97 or more gave 6/6 every time. 96 still failed, and so did
+  every pad from 52 to 96. The step is at 25 fours.
+- **Without the efos.** The same programs with the efos as fmads passed 6/6
+  at 44 and 51 temporaries.
+- **`nosched`.** Putting `nosched` on the last efo as well changed nothing.
+- **What it isn't.** No instruction writes above the declared count, and no
+  `ld` result is read before its `wdf`.
+
+One explanation fits these results, but it is **unconfirmed**: I0-I3 are
+the slots r124-r127 of the register window (above), so a program with fewer
+temporaries shares them with another task's registers. 97 or more is
+about the size where only one task fits. The compiler doesn't emit efo in
+pixel programs (vertex programs keep it).
+
 Operands (**oracle**):
 - dst: l21-27, bank h0-1 (r o pa ix), no ext.
 - src0: l14-20, bank h2, ext h6 (r pa o sa).

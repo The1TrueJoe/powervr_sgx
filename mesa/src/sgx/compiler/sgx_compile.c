@@ -8043,7 +8043,11 @@ sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
    c->tex_sample = _mesa_pointer_hash_table_create(c);
    if (!sgx_debug(c, SGX_DBG_NO_IF_TEST))
       find_if_compares(c, impl);
-   if (!sgx_debug(c, SGX_DBG_NO_COISSUE) && !opts->sgx530)
+   /* not in a pixel program: there its efo runs' results vary from run to
+    * run unless it has 97 or more temporaries (ISA.md "efo in pixel
+    * programs") */
+   if (!sgx_debug(c, SGX_DBG_NO_COISSUE) && !opts->sgx530 &&
+       c->stage != MESA_SHADER_FRAGMENT)
       find_efo(c, impl);
    if (c->stage == MESA_SHADER_FRAGMENT) {
       find_projected(c, impl);
