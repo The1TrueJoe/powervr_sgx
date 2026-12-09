@@ -409,8 +409,8 @@ static void rtds_release(struct kref *ref)
 	bool sent = READ_ONCE(s->sent);
 
 	/* The slices' memory goes with them. */
-	pvrsgx_kobj_drop_sent(sdev, &s->kdata, sent);
-	pvrsgx_kobj_drop_sent(sdev, &s->sync, sent);
+	for (u32 i = 0; i < s->npacks; i++)
+		pvrsgx_kobj_drop_sent(sdev, &s->packs[i], sent);
 	kfree(s->slices);
 	pvrsgx_kobj_drop_sent(sdev, &s->tailptr, sent);
 	pvrsgx_kobj_drop_sent(sdev, &s->ta40, sent);
@@ -523,30 +523,38 @@ struct rtds_slice {
 	u32 size;
 };
 
-/* Each slice on its own cache line. */
-#define RTDS_SLICE_ALIGN	64
-
-/* One object of @range for the slices @sl, in @s->slices from *@next. */
-static int rtds_pack(struct pvrsgx_rt_dataset *s, struct pvrsgx_kobj **pack,
-		     enum pvrsgx_krange range, const struct rtds_slice *sl, int n, int *next)
+/*
+ * The slices @sl in objects of @range, in @s->slices from *@next: one object
+ * for all, each slice on its own line, where the core packs them; else an
+ * object each.
+ */
+static int rtds_pack(struct pvrsgx_rt_dataset *s, enum pvrsgx_krange range,
+		     const struct rtds_slice *sl, int n, int *next)
 {
-	u32 size = 0, off = 0;
-	int err;
+	u32 line = s->ctx->sdev->family->rtds_line;
 
 	if (WARN_ON(*next + n > PVRSGX_RTDS_SLICES))
 		return -EINVAL;
-	for (int i = 0; i < n; i++)
-		size += ALIGN(sl[i].size, RTDS_SLICE_ALIGN);
-	err = pvrsgx_kobj_new(s->ctx->sdev, pack, range, size, 0, NULL);
-	if (err)
-		return err;
-	for (int i = 0; i < n; i++) {
-		struct pvrsgx_kobj *o = &s->slices[(*next)++];
+	for (int i = 0, k; i < n; i += k) {
+		struct pvrsgx_kobj **pack = &s->packs[s->npacks];
+		u32 size = 0, off = 0;
+		int err;
 
-		o->pack = *pack;
-		o->off = off;
-		*sl[i].dst = o;
-		off += ALIGN(sl[i].size, RTDS_SLICE_ALIGN);
+		k = line ? n : 1;
+		for (int j = i; j < i + k; j++)
+			size += line ? ALIGN(sl[j].size, line) : sl[j].size;
+		err = pvrsgx_kobj_new(s->ctx->sdev, pack, range, size, 0, NULL);
+		if (err)
+			return err;
+		s->npacks++;
+		for (int j = i; j < i + k; j++) {
+			struct pvrsgx_kobj *o = &s->slices[(*next)++];
+
+			o->pack = *pack;
+			o->off = off;
+			*sl[j].dst = o;
+			off += line ? ALIGN(sl[j].size, line) : 0;
+		}
 	}
 	return 0;
 }
@@ -579,8 +587,8 @@ static int rtds_pack_all(struct pvrsgx_rt_dataset *s)
 	s->slices = kcalloc(PVRSGX_RTDS_SLICES, sizeof(*s->slices), GFP_KERNEL);
 	if (!s->slices)
 		return -ENOMEM;
-	err = rtds_pack(s, &s->kdata, PVRSGX_KRANGE_KDATA, kdata, ARRAY_SIZE(kdata), &next);
-	return err ?: rtds_pack(s, &s->sync, PVRSGX_KRANGE_SYNC, sync, ARRAY_SIZE(sync), &next);
+	err = rtds_pack(s, PVRSGX_KRANGE_KDATA, kdata, ARRAY_SIZE(kdata), &next);
+	return err ?: rtds_pack(s, PVRSGX_KRANGE_SYNC, sync, ARRAY_SIZE(sync), &next);
 }
 
 struct pvrsgx_rt_dataset *pvrsgx_rtds_create(struct pvrsgx_context *ctx, u32 w, u32 h, u32 samples)
