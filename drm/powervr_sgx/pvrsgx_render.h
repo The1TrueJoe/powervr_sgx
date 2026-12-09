@@ -83,7 +83,8 @@ struct pvrsgx_rt_dataset {
 	 * range (@kdata, @sync) instead of a page each (#36).
 	 */
 	struct pvrsgx_kobj *kdata, *sync;
-	struct pvrsgx_kobj slices[PVRSGX_RTDS_SLICES];
+	/** @slices: PVRSGX_RTDS_SLICES of them, in one allocation. */
+	struct pvrsgx_kobj *slices;
 	/**
 	 * @vis: Occlusion-query result blocks, PVRSGX_VIS_SLOTS of 32 bytes,
 	 * taken in turn by the renders that ask for one.

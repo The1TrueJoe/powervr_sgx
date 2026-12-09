@@ -408,9 +408,10 @@ static void rtds_release(struct kref *ref)
 	struct pvrsgx_device *sdev = s->ctx->sdev;
 	bool sent = READ_ONCE(s->sent);
 
-	/* The slices go with them. */
+	/* The slices' memory goes with them. */
 	pvrsgx_kobj_drop_sent(sdev, &s->kdata, sent);
 	pvrsgx_kobj_drop_sent(sdev, &s->sync, sent);
+	kfree(s->slices);
 	pvrsgx_kobj_drop_sent(sdev, &s->tailptr, sent);
 	pvrsgx_kobj_drop_sent(sdev, &s->ta40, sent);
 	pvrsgx_kobj_drop_sent(sdev, &s->ta50, sent);
@@ -575,6 +576,9 @@ static int rtds_pack_all(struct pvrsgx_rt_dataset *s)
 	};
 	int next = 0, err;
 
+	s->slices = kcalloc(PVRSGX_RTDS_SLICES, sizeof(*s->slices), GFP_KERNEL);
+	if (!s->slices)
+		return -ENOMEM;
 	err = rtds_pack(s, &s->kdata, PVRSGX_KRANGE_KDATA, kdata, ARRAY_SIZE(kdata), &next);
 	return err ?: rtds_pack(s, &s->sync, PVRSGX_KRANGE_SYNC, sync, ARRAY_SIZE(sync), &next);
 }
