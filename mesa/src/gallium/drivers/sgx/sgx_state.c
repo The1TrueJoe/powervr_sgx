@@ -750,7 +750,7 @@ sgx_begin_query(struct pipe_context *pctx, struct pipe_query *pq)
    }
    q->slot = ctx->query_next++ % SGX_QUERY_SLOTS;
    /* a slot a frame in flight may still store to: that frame first */
-   if (sgxws_seq_after(ctx->query_seq[q->slot], sgxws_done_seq(ctx->hw)))
+   if (!sgxws_seq_done(ctx->hw, ctx->query_seq[q->slot]))
       query_wait(ctx, ctx->query_seq[q->slot]);
    ctx->query_bo.map[q->slot] = 0;
    q->pending = ctx->query_pending;
@@ -917,7 +917,7 @@ query_result(struct sgx_context *ctx, struct sgx_query *q, bool wait,
    } else if (!q->pending) {
       visible = false;
    } else {
-      if (sgxws_seq_after(q->seq, sgxws_done_seq(ctx->hw))) {
+      if (!sgxws_seq_done(ctx->hw, q->seq)) {
          /* its frame: still recorded, or in flight */
          if (!wait) {
             if (flush && q->seq == sgxws_next_seq(ctx->hw))

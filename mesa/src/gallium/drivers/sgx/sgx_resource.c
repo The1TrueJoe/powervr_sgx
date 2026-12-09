@@ -515,7 +515,7 @@ vbo_can_reclaim(void *priv, struct pb_slab_entry *entry)
    struct sgx_screen *screen = priv;
    const struct sgx_vbo_entry *e = (const struct sgx_vbo_entry *)entry;
 
-   return !screen->hw || !sgxws_seq_after(e->seq, screen->vbo_done);
+   return !screen->hw || sgxws_seq_done(screen->hw, e->seq);
 }
 
 /* (called with the screen lock held: from pb_slab_alloc and pb_slab_free) */
@@ -636,8 +636,6 @@ sgx_buffer_vbo(struct sgx_context *ctx, struct sgx_resource *res, uint32_t off,
        res->base.width0 <= (1u << VBO_SLAB_MAX_ORDER)) {
       struct pb_slab_entry *pe;
 
-      screen->vbo_done =
-         screen->hw ? sgxws_done_seq(screen->hw) : screen->vbo_done;
       pe = pb_slab_alloc(&screen->vbo_slabs, MAX2(res->base.width0, 16), 0);
       if (pe) {
          struct sgx_vbo_entry *e = (struct sgx_vbo_entry *)pe;
@@ -1183,8 +1181,7 @@ sgx_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
             struct sgx_screen *screen = sgx_screen(pctx->screen);
 
             simple_mtx_lock(&screen->lock);
-            if (screen->hw &&
-                sgxws_seq_after(res->vbo_seq, sgxws_done_seq(screen->hw)))
+            if (screen->hw && !sgxws_seq_done(screen->hw, res->vbo_seq))
                vbo_release(screen, res);
             simple_mtx_unlock(&screen->lock);
          }
@@ -1387,7 +1384,7 @@ sgx_resource_cube0(struct sgx_context *ctx, struct sgx_resource *res)
       res->rendered &= ~1u;
    }
    /* (rare: a render in flight may still sample the old copy) */
-   if (ctx->hw && sgxws_seq_after(res->use_seq, sgxws_done_seq(ctx->hw)))
+   if (ctx->hw && !sgxws_seq_done(ctx->hw, res->use_seq))
       sgx_finish(ctx);
    sgx_tex_encode_cube0(res);
    res->cube0_gen = res->level0_gen;
@@ -1425,7 +1422,7 @@ sgx_resource_tail(struct sgx_context *ctx, struct sgx_resource *res,
             sgx_tex_decode_level(res, l);
       res->rendered = 0;
    }
-   if (ctx->hw && sgxws_seq_after(res->use_seq, sgxws_done_seq(ctx->hw)))
+   if (ctx->hw && !sgxws_seq_done(ctx->hw, res->use_seq))
       sgx_finish(ctx);
    sgx_tex_set_tail(res, last);
    spares_stale(res); /* the spares have the old tail */
