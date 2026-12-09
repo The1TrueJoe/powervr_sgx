@@ -7987,6 +7987,8 @@ static const struct debug_named_value sgx_debug_options[] = {
     "Leave loops whose pixels can leave at different trips as they are"},
    {"loops", SGX_DBG_LOOPS,
     "Print each loop with a divergent break and what became of it"},
+   {"noubocl", SGX_DBG_NO_UBO_CLAMP,
+    "Leave a uniform block load's offset in a register unclamped, and an if around it a branch"},
    {"notexcolor", SGX_DBG_NO_TEX_COLOR,
     "Unpack a texel that is the colour instead of moving its bytes"},
    {"nopackedcolor", SGX_DBG_NO_PACKED_COLOR,
