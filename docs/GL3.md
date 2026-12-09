@@ -521,7 +521,7 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 
 | class | tests | what | with |
 |---|---:|---|---|
-| A | 225 | non-2D texture levels: 1D, 1D/2D arrays, 3D and cube pick or fetch the wrong level; `*Offset` on 2D; cube `textureSize`; 2DShadow `tex-miplevel-selection` crashes (16) | open |
+| A | 225 | non-2D texture levels: 1D, 1D/2D arrays, 3D and cube pick or fetch the wrong level; `*Offset` on 2D; cube `textureSize`; 2DShadow `tex-miplevel-selection` crashes (16) | #289, below |
 | B | 188 | integer textures: 16-bit formats draw nothing, border colors, 32-bit LA/RGB | #234, #238 |
 | D | 44 | `flat` ignored (interpolated) | #232 |
 | F | 19 | transform feedback: `BindBufferRange`, `order`, structs, primitive restart with xfb, max varyings | open |
@@ -531,6 +531,31 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 | H | 10 | compiler: `isinf` (6) and `isnan`, open-coded `bitfieldReverse`, a `uint` loop that wraps, `fs-discard-exit-2`; `varying-packing-mixed-types` is D and J (flat varyings packed to the limit) | below |
 | I | 3+1 | `BindFragDataLocation` / `GetFragDataLocation` (each stops at `MAX_DRAW_BUFFERS` < 8); `gl30basic` aborts | below |
 | J | — | desktop GL's 64 varying components (above) | open |
+
+Class A, by part. On ac28cf9d the GL 3.1 list fails 127
+`tex-miplevel-selection` cases, about 60 `texelFetch` / `texelFetchOffset`
+and 8 `textureSize`.
+
+- [x] A 1D and 1D array levels (`tex-miplevel-selection` without an offset
+  or a shadow sampler, 16 cases). A 1D texture is a 2D one a texel high
+  (`lower_1d`), but its samples missed two of the 2D paths. MAX_LEVEL below
+  the chain: a 2D texture gets a tail, a cube or volume the shader's LOD
+  clamp (`lod_ctl_unit`), a 1D view neither, so it read past MAX_LEVEL; it
+  takes the clamp now. Implicit LOD: `lower_1d` builds the coordinate, so
+  the sample is dependent, and the hardware takes a dependent sample's LOD
+  from the covered pixels of a quad only (base level on a small primitive);
+  1D samples take theirs from the derivatives now (`lower_dep_lod`), a
+  projected one divided in NIR first (#289)
+- [ ] A `*Offset` on every target (piglit, and 133 dEQP-GLES3
+  `texture_functions.*offset` cases): `nir_lower_tex`'s `lower_offset`
+  divides the offset by the base level's size, where GL takes it in texels
+  of the level the sample reads. Right at level 0 only
+- [ ] A `1DShadow` and `1DArrayShadow`: every comparison fails, the base
+  level and MAX_LEVEL 0 too, so not a level problem. The test clears the
+  depth texture through an FBO; not diagnosed further
+- [ ] A 2DShadow `tex-miplevel-selection` crashes (16)
+- [ ] A 3D and cube levels (es3-rt's queue)
+- [ ] A `texelFetch` on 1D, 1D array, 2D array and 3D, every sampler type
 
 Class G, H and I, test by test. #244 to #247 together, against dev
 2b204289 on a CE5300 board with every switch: 20 fail → pass, 0 pass → fail
@@ -577,9 +602,14 @@ on 778 piglit tests, none on dEQP-GLES2.
   looping while any of its pixels runs, and nothing known gives one pixel
   the other three's state: the derivatives never read the fourth pixel, and
   `f1_22`, `syncs`, `syncend` and `xsyncend` on the branch don't change it
-  (they time out or behave like a plain branch). The fix in progress runs
-  a loop with a known maximum trip count that many times for the whole
-  quad, each pixel's values held once it is done
+  (they time out or behave like a plain branch). The compiler now runs a
+  loop with a divergent break and a known bound to that bound for the
+  whole quad, each pixel's values held once it is done (`quad_loops`;
+  vertex shader loops are grouped too and get the same). The bound is
+  NIR's, or a counter's against a limit whose range is known.
+  `sgx_divloop` passes. This test's loop is still wrong: it steps by a
+  per-pixel `inc` that is 0 at one pixel (the one it discards), so no
+  bound can be proven, and loops without one keep the plain break
 - [x] I `bindfragdata-link-error`, `bindfragdata-nonexistent-variable`,
   `getfragdatalocation`: 8 draw buffers (#245)
 - [ ] I `gl30basic` crashes: it asks for a displayed window, which the
@@ -817,6 +847,16 @@ Runs 4 and 5 (the second CE5300 board, 2026-11-12; `docs/log/entries/2026-11-12-
     uniforms as buffer 0 (`load_uniform`) and block i as 1 + i, and nothing
     lowers the default uniforms to a block. So a fixed fragment program
     never reads a `load_ubo` as buffer 0.
+  - A load at an offset in a register is clamped to the array it indexes
+    (NIR's range; `umin`, so a negative index clamps too), so it can't
+    leave the block's copy (#279; `noubocl` turns it off). A pixel that has
+    left a loop `quad_loops` runs on reads at its last index, which for
+    `a[i]` after `i < n` is one past the array. Such a load, and one at a
+    constant offset inside the block, is marked speculatable, so an `if`
+    around it is flattened: kept as a branch, it followed one pixel of its
+    quad, and a loop of up to 16 trips unrolled into nested `if`s gave the
+    quad one pixel's sum (`mesa/tests/sgx_uboclamp`). A block whose bound
+    range is smaller than its declaration is not covered.
   - Only with the native integers: the float path's `nir_lower_int_to_float`
     turns a block's byte offset into a float (1280 arrives as 0x44a00000).
   - On a CE5300 board (runs 20-22, 2026-11-12): `mesa/tests/sgx_ubo` exact
@@ -1105,30 +1145,38 @@ SGX545 rev 1014, 2026-11-26, `docs/log/entries/2026-11-26-0500-buffer-textures.m
 - dEQP-GLES2 with the default switches: the same as dev (16,636 pass, 70
   expected fails).
 
-**GL 3.0 and 3.1 gates** (`compute_version`, read back with a program that
-prints each gate, on a CE5300 board, SGX545 rev 1014, 2026-11-26):
+**GL 3.0 and 3.1 gates** (`compute_version`, read back by
+`mesa/tests/sgx_glversion.c` with no version override, on a CE5300 board,
+dev 0c90066b, 2026-12-08):
 
-- With `SGX_DEBUG=glsl130,ubo,vtf,tex3d` Mesa offers GL 2.1. GL 3.0 lacks
-  `ARB_color_buffer_float`, `EXT_texture_array`, `EXT_transform_feedback`
-  and `NV_conditional_render`. GL 3.1 lacks GLSL 1.40, which needs buffer
-  textures.
-- With `tbo` and `cbf` as well, every GL 3.1 gate is met. Three GL 3.0
-  gates are left, all elsewhere: texture arrays (#61), transform feedback
-  (issue #16) and conditional render.
+- With the default switches Mesa offers GL 3.1 and GLSL 1.40, as a
+  compatibility context and as a 3.1 core one. Every GL 3.0 and 3.1 gate
+  is met. `SGX_DEBUG=glsl130,ubo,vtf,tex3d,xfb,bigvary,tbo,cbf` reads back
+  the same: those switches are on by default (#64, #262).
+- GL 3.2 lacks GLSL 1.50, `ARB_depth_clamp`, `ARB_seamless_cube_map` and
+  `ARB_texture_multisample`.
 - `cbf` is `ARB_color_buffer_float`: the driver sets
   `vertex_color_unclamped`, and st clamps vertex and fragment colors with
   `fsat` in the shader when GL's clamp state asks. The driver had no clamp
-  before (it ignored the rasterizer's). Mesa turns the extension off in
-  core contexts, so GL 3.1 comes as a compatibility context.
-- Limits GL 3.x asks for that Mesa doesn't check:
-  - 1024 fragment uniform components: 508 (128 vec4);
-  - 64 varying components: 32;
-  - 256 array layers: 32 (with texture arrays);
-  - 8 draw buffers: 4 (Mesa accepts 4).
+  before (it ignored the rasterizer's). Mesa leaves the extension out of
+  core contexts and doesn't gate them on it.
+- Limits GL 3.x asks for that Mesa doesn't check, still short:
+  - 64 varying components: 32 (`bigvary` raises ES 3.0's count only;
+    class J).
 
-  Met: 16 fragment and vertex texture units, 32 combined, 12 uniform blocks
-  a stage, 2^27 texels a buffer texture, 2048 for a rectangle texture, 8
-  clip distances.
+  Met: 1024 fragment uniform components (#244), 8 draw buffers (#245), 256
+  array layers, 16 fragment and vertex texture units, 32 combined, 12
+  uniform blocks a stage, 2^27 texels a buffer texture, 2048 for a
+  rectangle texture, 8 clip distances.
+
+2026-12-07, dev 44f883b4: GL 3.1 with every switch on, GL 2.1 and GLSL 1.20
+with the defaults; 896 fragment uniform components, 4 draw buffers, and 64
+varying components while `bigvary` still raised desktop GL's.
+
+2026-11-26 (an earlier program, not kept): with `glsl130,ubo,vtf,tex3d` GL 2.1;
+with `tbo` and `cbf` as well every GL 3.1 gate but three GL 3.0 ones
+(texture arrays, transform feedback, conditional render); 508 fragment
+uniform components, 32 varying components, 32 layers.
 
 **GLSL 1.40** (`glsl130,ubo,tbo`): the driver reports 1.40, and the
 compiler needed nothing more. piglit's `glsl-1.40` at GL 3.1 by override:

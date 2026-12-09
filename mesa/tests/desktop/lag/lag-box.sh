@@ -99,8 +99,8 @@ mkdir -p "$OUT/rig"
 cp "$RIG/desktop-up.sh" "$RIG/xorg.conf" "$OUT/rig/"
 [ $V = software ] && sed -i 's/"AccelMethod" "glamor"/"AccelMethod" "none"/' "$OUT/rig/xorg.conf"
 # into the box's /tmp, which desktop-up.sh binds over the root's
-cp "$RIG/lag-wl.sh" /tmp/lag-wl.sh
-chmod 755 /tmp/lag-wl.sh
+cp "$RIG/lag-wl.sh" "$RIG/gtkstack.py" /tmp/
+chmod 755 /tmp/lag-wl.sh /tmp/gtkstack.py
 
 XENV="$xenv" XARGS="$xargs" CORES="${CORES:-}" sh "$OUT/rig/desktop-up.sh" "$R" start > "$OUT/up.txt" 2>&1 || { cat "$OUT/up.txt"; exit 1; }
 # whatever happens next, the box is left without X, perf or the sampler

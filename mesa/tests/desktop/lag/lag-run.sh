@@ -44,7 +44,7 @@ E "uname -a; cat /proc/cpuinfo | grep -m1 'model name'; cat /sys/class/drm/card0
 (cd "$MESA" && COPYFILE_DISABLE=1 tar cf - lib share) | E "rm -rf $DESK/opt/sgx && mkdir -m 755 -p $DESK/opt/sgx && \
 	tar xf - -C $DESK/opt/sgx && { chmod -R a+rX $DESK/opt/sgx 2>/dev/null; true; }"
 E "rm -rf /tmp/lagrig && mkdir -p /tmp/lagrig"
-for f in ../desktop-up.sh ../xorg.conf lag-wl.sh lag-box.sh; do
+for f in ../desktop-up.sh ../xorg.conf lag-wl.sh lag-box.sh gtkstack.py; do
 	E "cat > /tmp/lagrig/$(basename $f)" < "$here/$f"
 done
 # a variant starts from a box with no X and nothing of the last one running

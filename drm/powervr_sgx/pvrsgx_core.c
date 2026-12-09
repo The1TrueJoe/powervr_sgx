@@ -178,6 +178,7 @@ static const struct pvrsgx_core_family families[] = {
 		.va_bits = 32,
 		.heaps = &sgx545_heaps,
 		.tile_w_log2 = 5,
+		.rtds_line = 64,
 		.screen_y_shift = 16,
 		.te_aa = 0x20000000,
 		.vdm_ctl = 0xa2,

@@ -19,6 +19,7 @@
 
 #include "util/u_atomic.h"
 #include "sgx_context.h"
+#include "sgx_core.h"
 #include "sgx_resource.h"
 #include "sgx_screen.h"
 
@@ -174,6 +175,11 @@ sgx_stats_report(struct sgx_context *ctx)
       ws.n_latency_scanout ? ws.ns_latency_scanout * ms / ws.n_latency_scanout
                            : 0,
       ws.n_latency_scanout);
+   fprintf(stderr,
+           "sgx stats: render-target sets: %u taken, %u made (%u by evicting one), %u%s sizes asked for\n",
+           ctx->stats.rt_gets, ctx->stats.rt_made, ctx->stats.rt_evicted,
+           ctx->stats.rt_nsizes,
+           ctx->stats.rt_nsizes == SGX_STATS_RT_SIZES ? "+" : "");
    fprintf(
       stderr,
       "sgx stats: blits: GPU %u, copy %u, CPU %u (%llu px, %.0f ms); textures read back %.0f ms (%llu KB)\n",
@@ -298,6 +304,8 @@ sgx_context_destroy(struct pipe_context *pctx)
    if (sgxws_bo_valid(&ctx->query_bo))
       sgxws_bo_free(screen->dev, &ctx->query_bo); /* (finished above) */
    free(ctx->query_seq);
+   p_atomic_dec(&screen->rt_ctxs);
+   p_atomic_add(&screen->rt_sets, -(int)ctx->num_rts);
    if (ctx->hw) {
       for (unsigned i = 0; i < ctx->num_rts; i++)
          sgxws_rt_destroy(ctx->hw,
@@ -421,6 +429,8 @@ sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
    slab_create_child(&ctx->transfer_pool, &screen->transfer_pool);
    ctx->stats.on = (sgx_drv_debug & SGX_DEBUG_STATS) != 0;
    ctx->stats.t0 = os_time_get_nano();
+   ctx->max_rts = screen->core->host_tiled ? SGX_MAX_RTS_HOST_TILED : SGX_MAX_RTS;
+   p_atomic_inc(&screen->rt_ctxs);
    sgx_resource_context_init(ctx);
    sgx_state_init(ctx);
    sgx_draw_init(ctx);
