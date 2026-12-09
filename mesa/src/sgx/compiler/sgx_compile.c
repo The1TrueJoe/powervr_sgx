@@ -531,16 +531,14 @@ src_comp(struct sgx_ctx *c, nir_legacy_src *ls, unsigned comp)
       }
       return ref(SGX_F_K, v->lc ? v->lc->value[comp].u32 : 0);
    default: {
-      /* a constant no pass recorded (a vec3 load_const a lowering left
-       * behind, e.g. the 0, 0, 1 of a shadow sample's vec4): still a
-       * constant, whatever its width */
+      /* a 32-bit constant no pass recorded (a vec3 load_const a lowering
+       * left behind, e.g. the 0, 0, 1 of a shadow sample's vec4): still a
+       * constant */
       nir_instr *in = nir_def_instr(ls->ssa);
 
-      if (in && in->type == nir_instr_type_load_const) {
-         nir_load_const_instr *lc = nir_instr_as_load_const(in);
-
-         return ref(SGX_F_K, lc->value[MIN2(comp, lc->def.num_components - 1)].u32);
-      }
+      if (in && in->type == nir_instr_type_load_const &&
+          ls->ssa->bit_size == 32 && comp < ls->ssa->num_components)
+         return ref(SGX_F_K, nir_instr_as_load_const(in)->value[comp].u32);
       sgx_fail(c, "use of a value with no register (ssa %u)", ls->ssa->index);
       return ref(SGX_F_C, 48);
    }
