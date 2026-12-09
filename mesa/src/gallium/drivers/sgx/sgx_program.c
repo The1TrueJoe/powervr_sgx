@@ -2750,9 +2750,24 @@ lower_shadow_sample(nir_builder *b, nir_tex_instr *tex, void *data)
    if (tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE)
       return false;
    /* (a projector divides the reference too: the compiler divides the whole
-    * coordinate, the reference included) */
+    * coordinate, the reference included.  Where the reference is clamped,
+    * GL clamps r / q: the divide is done here first, as lower_unit_txp
+    * does, and the compiler sees no projector) */
    if (so->ref_clamp >> u & 1) {
       b->cursor = nir_before_instr(&tex->instr);
+      nir_def *q = nir_steal_tex_src(tex, nir_tex_src_projector);
+
+      if (q) {
+         nir_def *inv = nir_frcp(b, q);
+
+         for (unsigned i = 0; i < tex->num_srcs; i++) {
+            if (tex->src[i].src_type == nir_tex_src_coord ||
+                tex->src[i].src_type == nir_tex_src_comparator)
+               nir_src_rewrite(&tex->src[i].src,
+                               nir_fmul(b, tex->src[i].src.ssa, inv));
+         }
+         mi = nir_tex_instr_src_index(tex, nir_tex_src_comparator);
+      }
       nir_src_rewrite(&tex->src[mi].src, nir_fsat(b, tex->src[mi].src.ssa));
    }
    tex->backend_flags |= SGX_TEX_PCF;
