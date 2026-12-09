@@ -280,11 +280,14 @@ static unsigned target_mask(const struct sgx_context *ctx);
 static unsigned
 word_mask(const struct sgx_context *ctx, unsigned mask)
 {
+   /* (an RGB565 target, PBE 3, is a host-tiled core's never) */
+   bool rgb565 = sgx_cbuf(ctx)->format == PIPE_FORMAT_B5G6R5_UNORM &&
+                 !sgx_screen(ctx->base.screen)->core->host_tiled;
+
    if (!sgx_cbuf(ctx)->texture ||
-       (!sgx_tex_raw32(sgx_cbuf(ctx)->format) &&
-        sgx_cbuf(ctx)->format != PIPE_FORMAT_B5G6R5_UNORM))
+       (!sgx_tex_raw32(sgx_cbuf(ctx)->format) && !rgb565))
       return mask;
-   if (sgx_cbuf(ctx)->format == PIPE_FORMAT_B5G6R5_UNORM)
+   if (rgb565)
       return mask ? PIPE_MASK_RGBA : 0;
    return mask >> ctx->rt_plane & 1 ? PIPE_MASK_RGBA : 0;
 }

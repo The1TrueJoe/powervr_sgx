@@ -20,6 +20,7 @@
 #include "util/u_transfer.h"
 
 #include "sgx_context.h"
+#include "sgx_core.h"
 #include "sgx_csb.h"
 #include "sgx_resource.h"
 #include "sgx_screen.h"
@@ -760,6 +761,9 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
     * supplies the colour dword in B, G, R, A byte order, as the DDK's clear
     * does for all of formats 0/1/3/4/5 (STATE.md §4, TEX.md §4) */
    case PIPE_FORMAT_B5G6R5_UNORM:
+      /* (a host-tiled core's PBE stores BGRA8888 only: not a target) */
+      if (screen->core->host_tiled)
+         return false;
       t->pbe_format = 3;
       t->t1_format = 0x05;
       /* PBE 3 also stores the BGRA word as R5G6B5, but its dither moves a

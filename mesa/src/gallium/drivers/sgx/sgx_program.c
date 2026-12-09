@@ -5833,9 +5833,11 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
     * compiles this variant */
    bool cov = ctx->cov_need && !lines;
    /* st's fixed colour programs send a vec4 float to the builtin fragment
-    * program; PBE 3 needs the packed word, so even they take a variant. */
+    * program; PBE 3 needs the packed word, so even they take a variant.
+    * (a host-tiled core renders no RGB565: sgx_resource_target) */
    bool rt_565 = sgx_cbuf(ctx)->texture &&
-                 sgx_cbuf(ctx)->format == PIPE_FORMAT_B5G6R5_UNORM;
+                 sgx_cbuf(ctx)->format == PIPE_FORMAT_B5G6R5_UNORM &&
+                 !sgx_screen(ctx->base.screen)->core->host_tiled;
 
    if (!fs->nir)
       return fs;

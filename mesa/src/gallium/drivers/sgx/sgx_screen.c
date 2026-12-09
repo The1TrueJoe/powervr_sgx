@@ -474,11 +474,14 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
       /* the PBE's formats (sgx_resource_target).  RGB565 is PBE 3; T1 0x05
        * hands the compiler the channels in the colour word's B, G, R order
        * (the tex_bgra key in tex_key_of), so both sampling and rendering
-       * agree.  A volume is
-       * not one: sgx_resource_target refuses it (a layer isn't a 2D image
-       * the PBE can write, TEX.md section 14), so promising PBE 3 here
-       * makes st build a framebuffer we cannot render into */
-      if (format == PIPE_FORMAT_B5G6R5_UNORM && target == PIPE_TEXTURE_3D)
+       * agree.  A volume is not one: sgx_resource_target refuses it (a
+       * layer isn't a 2D image the PBE can write, TEX.md section 14), so
+       * promising PBE 3 here makes st build a framebuffer we cannot render
+       * into.  Nor a host-tiled core's: its PBE stores BGRA8888 whatever
+       * the target, so RGBA8 stands in */
+      if (format == PIPE_FORMAT_B5G6R5_UNORM &&
+          (target == PIPE_TEXTURE_3D ||
+           sgx_screen(pscreen)->core->host_tiled))
          return false;
       if (format != PIPE_FORMAT_B5G6R5_UNORM &&
           format != PIPE_FORMAT_B8G8R8A8_UNORM &&
