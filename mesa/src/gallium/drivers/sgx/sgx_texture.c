@@ -1472,6 +1472,16 @@ sgx_tex_srgb16(const struct pipe_sampler_view *view,
        ss->min_img_filter != PIPE_TEX_FILTER_LINEAR &&
        !(mipped && ss->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR))
       return false;
+   /* an NPOT one REPEAT or MIRRORED_REPEAT: 0x0f filters the wrong texels
+    * across the seam (dEQP-GLES3 texture.wrap.astc_*_srgb.*repeat*_linear,
+    * which pass as RGBA8 through 0x0d), so the old path's taps wrap */
+   if ((!util_is_power_of_two_or_zero(prsc->width0) ||
+        !util_is_power_of_two_or_zero(prsc->height0)) &&
+       (ss->wrap_s == PIPE_TEX_WRAP_REPEAT ||
+        ss->wrap_s == PIPE_TEX_WRAP_MIRROR_REPEAT ||
+        ss->wrap_t == PIPE_TEX_WRAP_REPEAT ||
+        ss->wrap_t == PIPE_TEX_WRAP_MIRROR_REPEAT))
+      return false;
    return !sgx_tex_uses_cube0(view, ss) && !sgx_tex_level_select(view, ss);
 }
 
