@@ -304,8 +304,8 @@ struct sgx_pipe_shader {
    /* and an unsigned float one (R11G11B10F's planes): negative stored 0 */
    bool rt_ufloat;
    /* colour buffer 0 is native RGB565 (PBE 3): output 0's channels packed
-    * as the DDK's colour word (pack_565_outputs); 0 not, 1 yes */
-   uint8_t rt_565;
+    * as the DDK's colour word (pack_565_outputs) */
+   bool rt_565;
    /* an 8-bit one is signed: its channels clamped to [-128, 127], else to
     * [0, 255], whatever the output's type (clamp_bytes) */
    bool rt_sint;

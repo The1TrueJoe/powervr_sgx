@@ -2918,10 +2918,11 @@ pack_int_outputs(nir_shader *nir, unsigned kind,
 }
 
 /* A native RGB565 render target: the DDK's PBE 3 takes the colour dword in
- * its B, G, R, A byte order and stores R5G6B5 (dithered, TEX.md §4).  The
- * shader must therefore hand it the 8-bit channels packed exactly like an
- * RGBA8 integer word; unlike a plain float output, PBE 3 gets no 4-channel
- * conversion.  Output 0 becomes one uint word, the compiler's rt_packed. */
+ * its B, G, R, A byte order and stores R5G6B5 (TEX.md §4), undithered
+ * (sgx_resource_target's raw).  The shader must therefore hand it the 8-bit
+ * channels packed exactly like an RGBA8 integer word; unlike a plain float
+ * output, PBE 3 gets no 4-channel conversion.  Output 0 becomes one uint
+ * word, the compiler's rt_packed. */
 static bool
 pack_565_outputs(nir_shader *nir)
 {
@@ -5526,13 +5527,14 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
       }
       unsigned plane = sgx_tex_plane_format(v->texture);
 
-      /* T1 0x05 hands the compiler's unpack B, G, R, A: on this core every
+      /* T1 0x05 hands the compiler's unpack B, G, R, A: on the SGX545 every
        * 565 sample needs its even channels swapped, plain 2D ones too, not
        * only layered, cube or npot_levels samples.  Clearing not_bgra sets
        * the compiler's tex_bgra bit, whose TEXEL_LANE maps lanes 0 and 2 to
        * each other.  A host-tiled core reads a plain 2D 565 sample right,
        * so it keeps the old key: only its layered, volume and NPOT samples
-       * swap, not its cubes (Joe's commit). */
+       * swap, not its cubes (the cube's swap is measured on the SGX545
+       * only). */
       bool bgr565_swap =
          v->format == PIPE_FORMAT_B5G6R5_UNORM &&
          (!sgx_screen(v->texture->screen)->core->host_tiled ||
@@ -5853,7 +5855,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
       rt_int = sgx_tex_raw32(sgx_cbuf(ctx)->format) > 1
                   ? 3 + ctx->rt_plane /* a plane: channel rt_plane */
                : sgx_tex_raw32(sgx_cbuf(ctx)->format) ? 2
-                                                              : 1;
+                                                                 : 1;
    bool rt_ufloat =
       rt_int && sgx_cbuf(ctx)->format == PIPE_FORMAT_R11G11B10_FLOAT;
    bool rt_sint =
@@ -5921,7 +5923,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
                    ctx->base.screen->shader_caps[MESA_SHADER_FRAGMENT].integers,
                    ctx->views, ctx->samplers,
                    &k) &&
-       !rt_int && !rt_565 && !rt_target && !rt_srgb && !lines && !cov)
+        !rt_int && !rt_565 && !rt_target && !rt_srgb && !lines && !cov)
       return fs;
    for (unsigned i = 0; i < ARRAY_SIZE(fs->variants_srgb); i++) {
       if (fs->variants_srgb[i] && tex_key_is(fs->variants_srgb[i], &k) &&
