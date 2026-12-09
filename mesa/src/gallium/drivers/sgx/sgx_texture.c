@@ -146,6 +146,13 @@ sgx_tex_format(enum pipe_format format)
    case PIPE_FORMAT_R16G16B16A16_SINT:
    case PIPE_FORMAT_R10G10B10A2_UINT:
       return 0x12;
+   /* ETC2 EAC is decompressed by st into these 16-bit R and RG formats
+    * (st_format.c): one F32 plane a channel, as the 16-bit floats are */
+   case PIPE_FORMAT_R16_UNORM:
+   case PIPE_FORMAT_R16G16_UNORM:
+   case PIPE_FORMAT_R16_SNORM:
+   case PIPE_FORMAT_R16G16_SNORM:
+      return 0x12;
    default:
       return 0;
    }
@@ -166,6 +173,8 @@ sgx_tex_raw32(enum pipe_format format)
    case PIPE_FORMAT_R16_FLOAT:
    case PIPE_FORMAT_R16_UINT:
    case PIPE_FORMAT_R16_SINT:
+   case PIPE_FORMAT_R16_UNORM:
+   case PIPE_FORMAT_R16_SNORM:
       return 1;
    case PIPE_FORMAT_R32G32_UINT:
    case PIPE_FORMAT_R32G32_SINT:
@@ -173,6 +182,8 @@ sgx_tex_raw32(enum pipe_format format)
    case PIPE_FORMAT_R16G16_FLOAT:
    case PIPE_FORMAT_R16G16_UINT:
    case PIPE_FORMAT_R16G16_SINT:
+   case PIPE_FORMAT_R16G16_UNORM:
+   case PIPE_FORMAT_R16G16_SNORM:
       return 2;
    case PIPE_FORMAT_R32G32B32A32_UINT:
    case PIPE_FORMAT_R32G32B32A32_SINT:
