@@ -136,6 +136,13 @@ if each were level 0 alone, so with the chain in place it read the next face's l
 A shader's bias runs as the compiler emits it: for 2D, gradients scaled by 2^bias, and for a
 cube, an explicit LOD. Both read the right level (C,
 [log](../../log/entries/2026-12-08-0300-sgx530-bias.md)).
+A cube whose faces aren't a power of two is stored as the SGX545 stores it, each level an
+atlas of the six faces one under another (`sgx_tex_npot_cube`). The draw binds level 0's
+atlas as a linear 2D texture, and a variant of the fragment program, compiled only while
+such a cube is bound (`sgx_fs_for_ht`), reads it at (s, (face + t) / 6) with float math
+(`lower_npot_cube_ht`). Two of dEQP's 15x15 LINEAR size cases are still a little outside
+its threshold (C,
+[log](../../log/entries/2026-12-09-1800-sgx530-npot-cubes.md)).
 
 **A8, L8 and LA88** are kept as RGBA8888 on this core: the driver reports them unsampleable
 on a host-tiled core, so st picks RGBA8 and expands the texels on upload, (0, 0, 0, A),

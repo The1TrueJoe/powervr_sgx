@@ -310,7 +310,9 @@ ht_wrap(enum pipe_tex_wrap w)
  * rounded up to 8 apart, as in the texture heap (2026-12-04); a buffer read
  * in place (a render target, an import) has to have rows so far apart (its
  * pitch, a multiple of 32).  A cube's faces are twiddled, square and a power of two,
- * one after the other (sgx_tex_offset) */
+ * one after the other (sgx_tex_offset); an NPOT cube's level 0 is an atlas,
+ * its faces one under the other, read as a linear w x 6h 2D texture
+ * (sgx_program.c lower_npot_cube_ht) */
 static bool
 ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
 {
@@ -318,7 +320,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    const struct pipe_sampler_state *sampler = unit < PIPE_MAX_SAMPLERS ? ctx->samplers[unit] : NULL;
    struct sgx_resource *res;
    unsigned w, h, base;
-   bool cube, mips;
+   bool cube, mips, atlas;
 
    if (!view || !view->texture ||
        (view->target != PIPE_TEXTURE_2D && view->target != PIPE_TEXTURE_RECT &&
@@ -326,13 +328,21 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
        !sgx_resource_sampleable(res = sgx_resource(view->texture)))
       return false;
    cube = view->target == PIPE_TEXTURE_CUBE;
+   atlas = cube && sgx_tex_npot_cube(view->texture);
+   if (atlas) {
+      if (!res->texture || view->u.tex.first_level)
+         return false;
+      cube = false;
+   }
    if (cube && (view->texture->target != PIPE_TEXTURE_CUBE || !res->texture ||
                 !sgx_tex_twiddled(view->texture, view->texture->width0,
                                   view->texture->height0)))
       return false;
    base = cube ? 0 : view->u.tex.first_level;
    w = u_minify(view->texture->width0, base), h = u_minify(view->texture->height0, base);
-   mips = sampler && sampler->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
+   if (atlas)
+      h *= 6;
+   mips = !atlas && sampler && sampler->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
           view->u.tex.last_level > base;
    if (mips && (!res->texture || !sgx_tex_twiddled(view->texture, w, h)))
       return false;
@@ -358,6 +368,8 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
       t->wrap_s = ht_wrap(sampler->wrap_s);
       t->wrap_t = ht_wrap(sampler->wrap_t);
    }
+   if (atlas)
+      t->wrap_s = t->wrap_t = ht_wrap(PIPE_TEX_WRAP_CLAMP_TO_EDGE);
    if (res->texture) {
       t->twiddled = cube || sgx_tex_twiddled(view->texture, w, h);
       t->va = res->bo.va + sgx_tex_offset(view->texture, base, 0);
@@ -424,6 +436,10 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    struct draw_vertex_shader *dvs;
    struct ht_stage *st;
 
+   if (fs && !(fs = sgx_fs_for_ht(ctx, fs))) {
+      ht_cant_sample(ctx);
+      return;
+   }
    if (indirect || !vs || !fs || !ctx->rasterizer || !ctx->velems ||
        ctx->rasterizer->base.rasterizer_discard || !(draw = ht_draw(ctx)) ||
        !(dvs = ht_vs(ctx, vs)))

@@ -4339,6 +4339,58 @@ lower_npot_cube(nir_builder *b, nir_tex_instr *tex, void *data)
    return true;
 }
 
+/*
+ * The same on a host-tiled core, without the native integers (the SGX530's
+ * GLSL ES 1.00): an NPOT cube there is sampled at level 0 alone (GLES 2.0
+ * has no NPOT mipmaps), whose atlas (sgx_tex_npot_cube) the draw binds as a
+ * linear 2D texture (sgx_draw530.c ht_texture).  A sample reads it at (s, (face + t) / 6), t kept half a texel
+ * inside the face so no filter reads the next face's rows; the TPU filters
+ * within the face, as a cube's non-seamless sample does.  Float ops only.
+ */
+static bool
+lower_npot_cube_ht(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   const struct sgx_pipe_shader *so = data;
+   unsigned u = tex->texture_index;
+   int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+
+   if (tex->sampler_dim != GLSL_SAMPLER_DIM_CUBE || tex->is_array || tex->is_shadow ||
+       ci < 0 || u >= SGX_K_TEXSIZE_UNITS || !(so->npot_cube >> u & 1) ||
+       (tex->op != nir_texop_tex && tex->op != nir_texop_txb &&
+        tex->op != nir_texop_txl))
+      return false;
+   b->cursor = nir_before_instr(&tex->instr);
+
+   nir_def *dir = nir_f2f32(b, nir_trim_vector(b, tex->src[ci].src.ssa, 3));
+   nir_def *fn, *fu, *fv;
+   nir_def *st = cube_face_st(b, dir, &fn, &fu, &fv);
+   /* the face in GL's order (+X, -X, +Y, -Y, +Z, -Z), as a float */
+   nir_def *x = nir_channel(b, fn, 0), *y = nir_channel(b, fn, 1),
+           *z = nir_channel(b, fn, 2);
+   nir_def *face = nir_bcsel(
+      b, nir_fneu_imm(b, x, 0.0),
+      nir_bcsel(b, nir_flt_imm(b, x, 0.0), nir_imm_float(b, 1.0f), nir_imm_float(b, 0.0f)),
+      nir_bcsel(b, nir_fneu_imm(b, y, 0.0),
+                nir_bcsel(b, nir_flt_imm(b, y, 0.0), nir_imm_float(b, 3.0f),
+                          nir_imm_float(b, 2.0f)),
+                nir_bcsel(b, nir_flt_imm(b, z, 0.0), nir_imm_float(b, 5.0f),
+                          nir_imm_float(b, 4.0f))));
+   nir_def *h = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
+                                 .base = SGX_K_TEXSIZE + 2 * u + 1, .range = 1,
+                                 .dest_type = nir_type_float32);
+   nir_def *e = nir_frcp(b, nir_fmul_imm(b, h, 2.0));
+   nir_def *t = nir_fmin(b, nir_fmax(b, nir_channel(b, st, 1), e),
+                         nir_fsub_imm(b, 1.0, e));
+   /* (32-bit: a mediump t can't tell 2048 rows apart) */
+   nir_def *at = nir_vec2(b, nir_channel(b, st, 0),
+                          nir_fmul_imm(b, nir_fadd(b, face, t), 1.0 / 6.0));
+
+   nir_src_rewrite(&tex->src[ci].src, at);
+   tex->coord_components = 2;
+   tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
+   return true;
+}
+
 /* transform feedback (sgx_xfb, docs/GL3.md H4): the compiler stores
  * each captured component from the vertex program (sgx_compile.c emit_xfb)
  * at its buffer's address (SGX_K_XFB + b) + slot * stride, slot an input in
@@ -4622,6 +4674,9 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    /* the NPOT cubes' taps, each a read of its level's atlas */
    if (so->npot_cube && opts.native_integers && !vertex) {
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_npot_cube,
+               nir_metadata_control_flow, (void *)so);
+   } else if (so->npot_cube && !vertex && screen->core->host_tiled) {
+      NIR_PASS(_, nir, nir_shader_tex_pass, lower_npot_cube_ht,
                nir_metadata_control_flow, (void *)so);
    }
    dep_mip &= ~lod_ctl;
@@ -5318,7 +5373,17 @@ sgx_create_shader_state(struct pipe_context *pctx,
       if (!fixed && so->ht_why)
          fprintf(stderr, "sgx: fragment shader: not run on this core yet (%s)\n",
                  so->ht_why);
-      ralloc_free(ht_fs);
+      /* (kept for an NPOT cube's variant, sgx_fs_for_ht) */
+      bool cube = false;
+
+      nir_foreach_uniform_variable (var, ht_fs)
+         cube |= glsl_type_is_sampler(glsl_without_array(var->type)) &&
+                 glsl_get_sampler_dim(glsl_without_array(var->type)) ==
+                    GLSL_SAMPLER_DIM_CUBE;
+      if (cube)
+         so->ht_nir = ht_fs;
+      else
+         ralloc_free(ht_fs);
    }
 
    if ((sgx_drv_debug & SGX_DEBUG_NIR) || (!so->kind && !ctx->warned_shader)) {
@@ -6040,6 +6105,43 @@ sgx_fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
    ctx->fs_memo.lines = lines;
    ctx->fs_memo.out = v;
    return v;
+}
+
+struct sgx_pipe_shader *
+sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
+{
+   struct sgx_pipe_shader **slot;
+   uint32_t m = 0;
+   unsigned unit;
+
+   if (!fs->ht_nir)
+      return fs;
+   BITSET_FOREACH_SET (unit, fs->ht_nir->info.textures_used, SGX_K_TEXSIZE_UNITS) {
+      const struct pipe_sampler_view *v = ctx->views[unit];
+
+      if (v && v->target == PIPE_TEXTURE_CUBE && sgx_tex_npot_cube(v->texture))
+         m |= 1u << unit;
+   }
+   if (!m)
+      return fs;
+   for (unsigned i = 0; i < ARRAY_SIZE(fs->variants_srgb); i++) {
+      if (fs->variants_srgb[i] && fs->variants_srgb[i]->npot_cube == m)
+         return fs->variants_srgb[i];
+   }
+   slot = &fs->variants_srgb[fs->next_variant_srgb++ % ARRAY_SIZE(fs->variants_srgb)];
+   destroy_variant(ctx, *slot);
+   if (!(*slot = CALLOC_STRUCT(sgx_pipe_shader)))
+      return NULL;
+   (*slot)->discard_pa = -1;
+   (*slot)->depth_pa = -1;
+   (*slot)->npot_cube = m;
+   (*slot)->ht_compiled = compile_shader(ctx, *slot, fs->ht_nir, NULL, 0, 0, NULL, 0, NULL,
+                                         false, 0, NULL, 0, 0, false, false);
+   if (!(*slot)->ht_compiled) {
+      destroy_variant(ctx, *slot);
+      *slot = NULL;
+   }
+   return *slot;
 }
 
 /* the compiled fragment shader's program with its colour blended (b), or
