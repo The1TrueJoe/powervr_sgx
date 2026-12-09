@@ -3515,27 +3515,32 @@ tex_units(nir_tex_instr *tex)
    return first < 32 ? BITFIELD_RANGE(first, MIN2(n, 32 - first)) : 0;
 }
 
-/* an implicit-LOD 2D or cube sample; a projected one only with a bias
- * (lower_dep_lod divides it), the others keep the PDS's projection */
+/* an implicit-LOD 1D, 2D or cube sample; a projected one only with a bias
+ * (lower_dep_lod divides it) or 1D (nir_lower_tex divides it), the others
+ * keep the PDS's projection */
 static bool
 lod_sample(nir_tex_instr *tex)
 {
    return (tex->op == nir_texop_tex || tex->op == nir_texop_txb) &&
-          (tex->sampler_dim == GLSL_SAMPLER_DIM_2D ||
+          (tex->sampler_dim == GLSL_SAMPLER_DIM_1D ||
+           tex->sampler_dim == GLSL_SAMPLER_DIM_2D ||
            ((tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE ||
              tex->sampler_dim == GLSL_SAMPLER_DIM_3D) &&
             !tex->is_array)) &&
           nir_tex_instr_src_index(tex, nir_tex_src_coord) >= 0 &&
           (nir_tex_instr_src_index(tex, nir_tex_src_projector) < 0 ||
-           nir_tex_instr_src_index(tex, nir_tex_src_bias) >= 0) &&
+           nir_tex_instr_src_index(tex, nir_tex_src_bias) >= 0 ||
+           tex->sampler_dim == GLSL_SAMPLER_DIM_1D) &&
           nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) < 0;
 }
 
-/* one the program makes itself */
+/* one the program makes itself: a 1D one always, a 2D one a texel high
+ * whose coordinate lower_1d builds */
 static bool
 dep_lod_sample(nir_tex_instr *tex)
 {
-   return lod_sample(tex) && !pds_sample(tex);
+   return lod_sample(tex) &&
+          (tex->sampler_dim == GLSL_SAMPLER_DIM_1D || !pds_sample(tex));
 }
 
 struct dep_lod_data {
@@ -3710,9 +3715,10 @@ lower_dep_lod(nir_builder *b, nir_tex_instr *tex, void *data)
 
 /* A unit whose sampler asks for a LOD bias, MIN_LOD or MAX_LOD the texture
  * words can't give (STATE.md: T0 b21-26 biases down only, and nothing
- * clamps): a mipmapped view (lower_lod_ctl).  Also a cube or volume view
- * whose MAX_LEVEL is short of the chain the TPU takes from the size (2D
- * textures get a tail instead, sgx_resource_tail), and a cube view from a
+ * clamps): a mipmapped view (lower_lod_ctl).  Also a 1D, 1D array, cube
+ * or volume view whose MAX_LEVEL is short of the chain the TPU takes from
+ * the size (2D textures get a tail instead, sgx_resource_tail; a 2D array's
+ * level is the program's, npot_levels), and a cube view from a
  * later BASE_LEVEL (its words start at level 0: sgx_tex_words) */
 static bool
 lod_ctl_unit(const struct pipe_sampler_view *v,
@@ -3727,7 +3733,7 @@ lod_ctl_unit(const struct pipe_sampler_view *v,
       return true;
    if (v->u.tex.last_level <= v->u.tex.first_level)
       return false;
-   if ((cube || t->target == PIPE_TEXTURE_3D) &&
+   if (t->target != PIPE_TEXTURE_2D && t->target != PIPE_TEXTURE_2D_ARRAY &&
        v->u.tex.last_level <
           util_logbase2(MAX3(t->width0, t->height0, t->depth0)))
       return true;
@@ -4509,10 +4515,13 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
             nir_metadata_control_flow, NULL);
    {
       /* a 1D texture is a 2D one a texel high (sgx_resource): its samples
-       * become 2D ones on that row; a rectangle texture's coordinates are
-       * divided by its size (lower_txs), which st's fixed-function programs
-       * leave to the driver (TFP's rectangle binding: xfwm4's compositor) */
+       * become 2D ones on that row, dependent, so a projected one is divided
+       * here and takes its LOD from lower_dep_lod; a rectangle texture's
+       * coordinates are divided by its size (lower_txs), which st's
+       * fixed-function programs leave to the driver (TFP's rectangle
+       * binding: xfwm4's compositor) */
       nir_lower_tex_options tex = {.lower_1d = true,
+                                   .lower_txp = 1u << GLSL_SAMPLER_DIM_1D,
                                    .lower_srgb = srgb,
                                    .lower_rect = true};
 
