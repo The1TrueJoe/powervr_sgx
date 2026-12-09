@@ -19,6 +19,7 @@ unsigned sgx_tex_format(enum pipe_format format);
 unsigned sgx_tex_bpp(enum pipe_format format);
 unsigned sgx_tex_plane_format(const struct pipe_resource *prsc);
 bool sgx_tex_bgra(enum pipe_format format);
+bool sgx_tex_rb_swap(const struct pipe_resource *prsc);
 bool sgx_tex_depth(enum pipe_format format);
 unsigned sgx_tex_raw32(enum pipe_format format);
 bool sgx_tex_word32(enum pipe_format format);

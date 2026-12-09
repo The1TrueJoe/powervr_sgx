@@ -1228,9 +1228,12 @@ blit_dst_ok(struct pipe_screen *pscreen, const struct sgx_resource *dst,
    if (sgx_drv_debug & SGX_DEBUG_NO_TEX_BLITS)
       return false;
    /* (a host-tiled core's PBE writes rows only: a mipmapped texture's
-    * twiddled level 0 is written on the CPU) */
+    * twiddled level 0 is written on the CPU; and an X8 texture's X byte
+    * stays 1 only through a compiled program's epilogue, which u_blitter's
+    * noperspective one isn't) */
    if (sgx_screen(pscreen)->core->host_tiled &&
-       sgx_tex_twiddled(&dst->base, dst->base.width0, dst->base.height0))
+       (sgx_tex_twiddled(&dst->base, dst->base.width0, dst->base.height0) ||
+        !util_format_has_alpha(format)))
       return false;
    return dst->base.target == PIPE_TEXTURE_2D && dst->base.array_size == 1 &&
           dst->base.nr_samples <= 1 &&
@@ -1244,7 +1247,12 @@ sgx_blit_gpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
    struct sgx_context *ctx = sgx_context(pctx);
    struct sgx_resource *src = sgx_resource(info->src.resource);
    struct sgx_resource *dst = sgx_resource(info->dst.resource);
-   struct pipe_scissor_state scissor = {0};
+   /* st hands the clipped destination of a blit to the driver as info->scissor
+    * (it clips against the scissor and the framebuffer bounds), and the
+    * blitter draws in it.  save_scissor must restore the context's scissor,
+    * not {0}: with {0}, later draws of the context, until st re-sends the
+    * scissor (GL_SCISSOR_TEST on, same rectangle), are clipped to nothing. */
+   struct pipe_scissor_state scissor = ctx->scissor;
    struct pipe_stencil_ref ref = {0};
    unsigned n_samplers = 0, n_views = 0;
 

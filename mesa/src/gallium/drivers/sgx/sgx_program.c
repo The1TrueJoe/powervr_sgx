@@ -675,6 +675,101 @@ lower_tex_array(nir_builder *b, nir_tex_instr *tex, void *data)
    return true;
 }
 
+/* A program's dependent samples read their texture state from 4 SA words
+ * a block after its constants, a block for each way a unit is read, and a
+ * planar (RG32 / RGBA32) unit's planes a block each: 8 RGBA32F vertex
+ * textures want 32 blocks, all of SA (piglit bound-resource-limits).  Past
+ * SGX_STATE_ROOM blocks the planar 2D samples build their state from the
+ * unit's constants instead (SGX_K_TEXSTATE, as lower_tex_array does, plane c
+ * one plane stride on: sgx_draw.c fill_consts) and take it in registers,
+ * which costs a unit one block (the compiler's dep_states); constants that
+ * don't fit in SA go to memory. */
+#define SGX_STATE_ROOM 16
+
+static bool
+state_from_consts(const nir_tex_instr *tex)
+{
+   return (tex->backend_flags & SGX_TEX_PLANAR) &&
+          tex->sampler_dim == GLSL_SAMPLER_DIM_2D && !tex->is_array &&
+          tex->texture_index < SGX_K_SIZE_UNITS &&
+          nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) < 0 &&
+          (tex->op == nir_texop_tex || tex->op == nir_texop_txb ||
+           tex->op == nir_texop_txl);
+}
+
+static bool
+lower_tex_state_room(nir_shader *nir)
+{
+   bool vertex = nir->info.stage == MESA_SHADER_VERTEX;
+   /* the blocks: (unit, texelFetch, plane) of the dependent samples (a
+    * vertex program's all, a fragment program's planar ones), and a unit's
+    * one for those with their state in registers */
+   BITSET_DECLARE(blocks, PIPE_MAX_SAMPLERS * 9) = {0};
+   unsigned n = 0;
+
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            nir_tex_instr *tex = nir_instr_as_tex(instr);
+            unsigned u = tex->texture_index, k;
+
+            if (nir_tex_instr_is_query(tex) || u >= PIPE_MAX_SAMPLERS)
+               continue;
+            if (nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) >= 0)
+               k = u * 9 + 8;
+            else if (vertex || (tex->backend_flags & SGX_TEX_PLANAR))
+               k = u * 9 + !!(tex->backend_flags & SGX_TEX_FETCH) * 4 +
+                   (tex->backend_flags >> SGX_TEX_PLANE_SHIFT & 3);
+            else
+               continue;
+            if (!BITSET_TEST(blocks, k)) {
+               BITSET_SET(blocks, k);
+               n++;
+            }
+         }
+      }
+   }
+   if (n <= SGX_STATE_ROOM)
+      return false;
+
+   nir_builder b;
+   bool progress = false;
+
+   nir_foreach_function_impl (impl, nir) {
+      b = nir_builder_create(impl);
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            nir_tex_instr *tex = nir_instr_as_tex(instr);
+
+            if (!state_from_consts(tex))
+               continue;
+            b.cursor = nir_before_instr(instr);
+            unsigned base = SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * tex->texture_index;
+            bool fetch = tex->backend_flags & SGX_TEX_FETCH;
+            nir_def *words = nir_load_uniform(&b, 4, 32, nir_imm_int(&b, 0),
+                                              .base = base + (fetch ? 4 : 0),
+                                              .range = 4,
+                                              .dest_type = nir_type_int32);
+            nir_def *sl = nir_load_uniform(&b, 2, 32, nir_imm_int(&b, 0),
+                                           .base = base + 8, .range = 2,
+                                           .dest_type = nir_type_int32);
+            nir_def *plane =
+               nir_imm_int(&b, tex->backend_flags >> SGX_TEX_PLANE_SHIFT & 3);
+
+            nir_tex_instr_add_src(tex, nir_tex_src_texture_handle,
+                                  array_state(&b, words, sl, nir_imm_int(&b, 0), plane));
+            progress = true;
+         }
+      }
+      nir_progress(progress, impl, nir_metadata_control_flow);
+   }
+   return progress;
+}
+
 /* With SGX_DEBUG=notex3d a 3D texture is one texel (max_texture_3d_levels
  * = 1), kept as a 1x1 2D texture
  * (sgx_resource), which every (s, t, r) reads whatever the wrap and filter:
@@ -801,6 +896,29 @@ src_dep_or(nir_src *src, void *data)
    return true;
 }
 
+/* Desktop GL's built-in varyings (colours, back colours, fog, texture
+ * coordinates; also st's fixed-function shaders and GLES1 translation layers)
+ * are in the legacy slots, which the compiler doesn't assign: move them to VAR
+ * slots the program's own varyings leave free, each built-in its own whether
+ * this stage has it or not, so that two stages with the same varyings (a linked
+ * program's) place them alike; named after the built-in, so that a vertex
+ * shader compiled to its fragment shader's sets finds them anyway. st's
+ * two-sided colour reads the back colours in the fragment shader. */
+#define SGX_LEGACY_NAME "sgx_legacy"
+
+static const gl_varying_slot legacy_slots[] = {
+   VARYING_SLOT_COL0, VARYING_SLOT_COL1, VARYING_SLOT_BFC0,
+   VARYING_SLOT_BFC1, VARYING_SLOT_FOGC, VARYING_SLOT_TEX0,
+   VARYING_SLOT_TEX1, VARYING_SLOT_TEX2, VARYING_SLOT_TEX3,
+   VARYING_SLOT_TEX4, VARYING_SLOT_TEX5, VARYING_SLOT_TEX6,
+   VARYING_SLOT_TEX7,
+   /* GLSL 1.30's gl_ClipDistance as the fragment shader reads it (planes 0-3,
+    * 4-7): the vertex program's distances go to the TA (emit_clip_distance),
+    * not to a set, so it writes them again here (copy_clip_distances) */
+   VARYING_SLOT_CLIP_DIST0, VARYING_SLOT_CLIP_DIST1,
+};
+#define SGX_LEGACY_CLIP 13 /* legacy_slots' CLIP_DIST0 */
+
 /* The fragment shader's input of the slot says flat (assign_varyings'
  * name for it).  Not the vertex output: a GLSL one carries no
  * interpolation, and a TGSI one (u_blitter's, st's) reads flat */
@@ -809,11 +927,17 @@ out_flat(const nir_variable *var, const struct sgx_varyings *fs_vary)
 {
    unsigned slot = var->data.location - VARYING_SLOT_VAR0,
             frac = var->data.location_frac;
-   char name[32];
+   char name[32] = "";
 
-   if (var->data.location < VARYING_SLOT_VAR0)
+   /* (a built-in by the name remap_legacy_varyings gives it) */
+   for (unsigned i = 0; i < ARRAY_SIZE(legacy_slots); i++)
+      if (var->data.location == (int)legacy_slots[i])
+         snprintf(name, sizeof(name), SGX_LEGACY_NAME "%u", i);
+   if (!name[0] && var->data.location < VARYING_SLOT_VAR0)
       return false;
-   snprintf(name, sizeof(name), frac ? "sgx_v%u_%u" : "sgx_v%u", slot, frac);
+   if (!name[0])
+      snprintf(name, sizeof(name), frac ? "sgx_v%u_%u" : "sgx_v%u", slot,
+               frac);
    for (unsigned i = 0; fs_vary && i < fs_vary->n; i++)
       if (!strcmp(fs_vary->v[i].name, name))
          return fs_vary->v[i].flat;
@@ -979,29 +1103,6 @@ lower_vertex_id(nir_builder *b, nir_intrinsic_instr *in, void *data)
  * the way the compiler looks varyings up (sgx_nir.c var_names): st names a
  * packed varying "packed:a,b", one name per varying it holds.
  */
-/* Desktop GL's built-in varyings (colours, back colours, fog, texture
- * coordinates; also st's fixed-function shaders and GLES1 translation layers)
- * are in the legacy slots, which the compiler doesn't assign: move them to VAR
- * slots the program's own varyings leave free, each built-in its own whether
- * this stage has it or not, so that two stages with the same varyings (a linked
- * program's) place them alike; named after the built-in, so that a vertex
- * shader compiled to its fragment shader's sets finds them anyway. st's
- * two-sided colour reads the back colours in the fragment shader. */
-#define SGX_LEGACY_NAME "sgx_legacy"
-
-static const gl_varying_slot legacy_slots[] = {
-   VARYING_SLOT_COL0, VARYING_SLOT_COL1, VARYING_SLOT_BFC0,
-   VARYING_SLOT_BFC1, VARYING_SLOT_FOGC, VARYING_SLOT_TEX0,
-   VARYING_SLOT_TEX1, VARYING_SLOT_TEX2, VARYING_SLOT_TEX3,
-   VARYING_SLOT_TEX4, VARYING_SLOT_TEX5, VARYING_SLOT_TEX6,
-   VARYING_SLOT_TEX7,
-   /* GLSL 1.30's gl_ClipDistance as the fragment shader reads it (planes 0-3,
-    * 4-7): the vertex program's distances go to the TA (emit_clip_distance),
-    * not to a set, so it writes them again here (copy_clip_distances) */
-   VARYING_SLOT_CLIP_DIST0, VARYING_SLOT_CLIP_DIST1,
-};
-#define SGX_LEGACY_CLIP 13 /* legacy_slots' CLIP_DIST0 */
-
 /* where remap_legacy_varyings put a vertex output's built-in slot loc (loc
  * itself when it isn't one, or wasn't moved) */
 static unsigned
@@ -1248,9 +1349,12 @@ cmp_varying(const void *a, const void *b)
 /* The varyings' sets.  sprite: a fragment shader that reads gl_PointCoord
  * (found here), or a vertex shader to go with one: the ISP writes the
  * coordinate into set 0 (STATE.md "Lines and points"), so everything else
- * moves up one set. */
+ * moves up one set.  legacy_flat: a flat built-in is flat (flat_only_inputs
+ * fetches it from the provoking vertex); not on the SGX530, whose draw
+ * module handles flat shading itself. */
 static void
-assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite)
+assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
+                bool legacy_flat)
 {
    nir_variable_mode mode = nir->info.stage == MESA_SHADER_VERTEX
                                ? nir_var_shader_out
@@ -1355,7 +1459,8 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite)
       v->precision = var->data.precision;
       v->noperspective =
          var->data.interpolation == INTERP_MODE_NOPERSPECTIVE;
-      v->flat = !legacy && nir->info.stage == MESA_SHADER_FRAGMENT &&
+      v->flat = (!legacy || legacy_flat) &&
+                nir->info.stage == MESA_SHADER_FRAGMENT &&
                 var->data.interpolation == INTERP_MODE_FLAT;
       if (split) {
          /* (whole numbers to 65535: an F32 iteration) */
@@ -4491,6 +4596,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          nir_divergence_analysis(nir);
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_tex_array,
                nir_metadata_control_flow, NULL);
+      NIR_PASS(_, nir, lower_tex_state_room);
    }
    /* (a vertex program's sizes from its own units, fill_consts) */
    NIR_PASS(_, nir, nir_shader_instructions_pass, lower_txs,
@@ -4510,7 +4616,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       so->flat_inputs = flat_only_inputs(nir, fs_vary);
    remap_legacy_varyings(nir, fs_vary);
    /* (names the variables the way the list does) */
-   assign_varyings(nir, &vary, false);
+   assign_varyings(nir, &vary, false, !screen->core->host_tiled);
    bool sprite = fs_vary && fs_vary->point_size;
    if (fs_vary) {
       bool psize = vary.point_size;

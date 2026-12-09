@@ -1424,7 +1424,11 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
             tw[2] += (uint32_t)(view->u.tex.first_layer * stride);
             word = tw[w & 3];
          } else if (t && w == 8) {
-            word = (uint32_t)(sgx_tex_offset(t, 0, 1) - sgx_tex_offset(t, 0, 0));
+            /* (a planar texture that isn't an array: its plane stride, one
+             * layer, for sgx_program.c lower_tex_state_room) */
+            word = t->target != PIPE_TEXTURE_2D_ARRAY && sgx_tex_raw32(t->format) > 1
+                      ? (uint32_t)sgx_tex_plane_stride(t)
+                      : (uint32_t)(sgx_tex_offset(t, 0, 1) - sgx_tex_offset(t, 0, 0));
          } else if (t && w == 9) {
             word = view->u.tex.last_layer - view->u.tex.first_layer + 1;
          }
@@ -2264,13 +2268,15 @@ sgx_draw_fini(struct sgx_context *ctx)
  * GL's provoking vertex: the last, as listed, for every primitive (a strip's
  * odd triangle t+1, t, t+2 ends on t+2, a line loop's closing line on 0);
  * a polygon's first; the first with flatshade_first (a fan's t+1, a
- * strip's odd triangle t) */
+ * strip's odd triangle t), except a quad's */
 static unsigned
 provoking_corner(enum mesa_prim mode, unsigned per, unsigned prim, bool first)
 {
    if (mode == MESA_PRIM_POLYGON)
       return 0;
-   if (!first)
+   /* (a quad's is its last vertex either way: the screen doesn't say quads
+    * follow the provoking vertex convention) */
+   if (!first || mode == MESA_PRIM_QUADS || mode == MESA_PRIM_QUAD_STRIP)
       return per - 1;
    if (mode == MESA_PRIM_TRIANGLE_FAN ||
        (mode == MESA_PRIM_TRIANGLE_STRIP && (prim & 1)))
@@ -2617,7 +2623,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
    struct sgx_pipe_shader *cvs = NULL; /* the vertex program's variant */
    /* transform feedback: the bytes of each buffer this call captured */
    uint32_t xfb_from[PIPE_MAX_SO_BUFFERS] = {0}, xfb_to[PIPE_MAX_SO_BUFFERS] = {0};
-   bool xfb = false, xfb_captured = false;
+   bool xfb = false, xfb_captured = false, xfb_idle = false;
 
    if (indirect || !ctx->vs || !ctx->fs)
       SKIP("indirect, or no vertex or fragment shader");
@@ -2796,6 +2802,18 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       d.ubos = ctx->draw_ubos;
       ctx->n_draw_tbos = 0;
       ctx->tbo_failed = false;
+      /* a vertex program that captures with no capture on (not begun, or
+       * paused): its stores go to the scratch buffer, not to 0 or an old
+       * capture's buffer.  Every vertex stores at the same place: the slot
+       * input reads 0 outside xfb_draw (fetch_vertex; zero-copy and the
+       * vertex cache don't take a slot input) */
+      if (ctx->vs->xfb_slot && !ctx->num_so_targets) {
+         if (!xfb_scratch(ctx))
+            SKIP("no room for a vertex program's stores");
+         for (unsigned b = 0; b < PIPE_MAX_SO_BUFFERS; b++)
+            ctx->xfb_base[b] = ctx->xfb_scratch.va;
+         xfb_idle = true;
+      }
       if (vs->mem_dwords)
          mem_consts(ctx, MESA_SHADER_VERTEX, vs, vsc, 0, &d.vs_mem);
       else
@@ -3135,7 +3153,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
             prim != SGXWS_POINTS
          ? cvs->flat_inputs
          : 0;
-   if (ctx->xfb_pass == SGX_XFB_DRAW)
+   if (ctx->xfb_pass == SGX_XFB_DRAW || xfb_idle)
       sgxws_use_bo(ctx->hw, &ctx->xfb_scratch, true);
    /* (not a capture: xfb_draw sets the buffers' addresses a draw at a time,
     * and the vertex program's stores went to 0 without them) */

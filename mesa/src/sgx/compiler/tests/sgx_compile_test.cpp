@@ -2773,6 +2773,52 @@ TEST_F(sgx_compile_test, fragment_sample_state_in_temporaries)
    EXPECT_FALSE(out.samples[0].f16);
 }
 
+/* samples of one unit with their states in temporaries (the driver's
+ * planes of a planar unit past SA's room, sgx_program.c
+ * lower_tex_state_room): the unit keeps one texture state block for all of
+ * them, not one a plane */
+TEST_F(sgx_compile_test, fragment_states_in_temporaries_share_a_block)
+{
+   native = true;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *uv =
+      var(nir_var_shader_in, glsl_vec_type(2), "uv", VARYING_SLOT_VAR0);
+   nir_variable *smp = var(
+      nir_var_uniform,
+      glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+      "t", -1);
+   nir_variable *st = var(nir_var_uniform, glsl_ivec4_type(), "st", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_COLOR);
+   nir_def *w = nir_load_var(&b, st);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   nir_def *c[4];
+   for (unsigned k = 0; k < 4; k++) {
+      nir_def *state =
+         nir_vec4(&b, nir_channel(&b, w, 0), nir_channel(&b, w, 1),
+                  nir_iadd_imm(&b, nir_channel(&b, w, 2), 4096 * k),
+                  nir_channel(&b, w, 3));
+      struct nir_tex_builder tb = {};
+      tb.coord = nir_load_var(&b, uv);
+      tb.texture_deref = sd;
+      tb.sampler_deref = sd;
+      tb.dim = GLSL_SAMPLER_DIM_2D;
+      tb.dest_type = nir_type_float32;
+      nir_def *t = nir_build_tex_struct(&b, nir_texop_tex, tb);
+      nir_tex_instr *ti = nir_instr_as_tex(nir_def_instr(t));
+      ti->backend_flags |= SGX_TEX_PLANAR | k << SGX_TEX_PLANE_SHIFT;
+      nir_tex_instr_add_src(ti, nir_tex_src_texture_handle, state);
+      c[k] = nir_channel(&b, t, 0);
+   }
+   nir_store_var(&b, col, nir_vec(&b, c, 4), 0xf);
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   ASSERT_EQ(out.n_samples, 4u);
+   for (unsigned i = 0; i < out.n_samples; i++)
+      EXPECT_TRUE(out.samples[i].state_in_r);
+   EXPECT_EQ(out.n_dep_states, 1u);
+}
+
 /* a render target word the driver packs (rt_packed): moved to the colour
  * register as it is, and the tile's word read from o0 */
 TEST_F(sgx_compile_test, fragment_packed_render_target)
@@ -3122,6 +3168,29 @@ TEST_F(sgx_compile_test, sgx545_float_rules_unchanged)
    ASSERT_TRUE(compile()) << out.log;
    expect_decodes();
    EXPECT_TRUE(has("fsqrt")) << disasm();
+}
+
+/* sin and cos: a polynomial on the SGX530, which has no fsin; fsin on the
+ * SGX545 */
+TEST_F(sgx_compile_test, sgx530_sin_cos)
+{
+   for (unsigned k = 0; k < 2; k++) {
+      start(MESA_SHADER_FRAGMENT);
+      nir_variable *in =
+         var(nir_var_shader_in, glsl_vec4_type(), "v", VARYING_SLOT_VAR0);
+      nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
+                              "gl_FragColor", FRAG_RESULT_COLOR);
+      nir_def *v = nir_load_var(&b, in);
+      nir_store_var(&b, col, nir_fadd(&b, nir_fsin(&b, v), nir_fcos(&b, v)), 0xf);
+
+      sgx530 = k == 1;
+      ASSERT_TRUE(compile()) << out.log;
+      expect_decodes();
+      EXPECT_EQ(has("fsin"), !sgx530) << disasm();
+      EXPECT_FALSE(has("fcos")) << disasm();
+      sgx_shader_free(&out);
+      compiled = false;
+   }
 }
 
 /* v * v.x + v: a repeat over v that doesn't step v.x. The SGX530 steps every

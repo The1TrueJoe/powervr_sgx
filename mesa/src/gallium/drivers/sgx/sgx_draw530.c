@@ -343,7 +343,9 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    t->mip_linear = mips && sampler->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
    t->w = w, t->h = h;
    t->cube = cube;
-   t->t1_format = res->plane_format ? res->plane_format : sgx_tex_format(view->texture->format);
+   t->t1_format = res->plane_format        ? res->plane_format
+                  : sgx_tex_rb_swap(&res->base) ? 0x0c
+                                               : sgx_tex_format(view->texture->format);
    /* (A8, L8 and LA88 read as other formats here, and past the texture:
     * the SGX545's T1 numbers aren't this core's for them, 2026-12-07) */
    if (t->t1_format == SGX_TEXSTATE_FORMAT_A8 || t->t1_format == SGX_TEXSTATE_FORMAT_L8 ||

@@ -564,11 +564,27 @@ on 778 piglit tests, none on dEQP-GLES2.
   reset): ima32's src2 negate subtracts, but a constant found with its float
   sign bit flipped was used negated there, so `i += 0x7fffffffu` became
   `i += 1` and the loop ran 2^31 times. Use the two's complement (#250)
-- [ ] H `fs-discard-exit-2`: not discard. Pixels that should loop 10 times
-  loop once (b 0.1, not 1.0), next to pixels whose loop ends after one trip:
-  a loop's back branch where the pixels of a block disagree. Whether a
-  divergent `br` falls through for all of them is the open question in
-  ISA.md ("A divergent branch"); it needs a hardware test
+- [ ] H `fs-discard-exit-2` (#279): not discard. Its loop count differs
+  from pixel to pixel, and the hardware decides a branch once per 2x2 quad,
+  from one pixel of it (ISA.md, "A divergent branch";
+  `mesa/tests/sgx_divloop.c`). Every pixel of a quad runs the loop as many
+  times as that pixel does. That holds for any loop whose trip count
+  differs inside a quad, with or without discard (`for (i = 0; i < n; i++)`
+  with n per pixel), so such loops are wrong in GL 3.1 and ES 3.0 today;
+  loops with a uniform count are right. Pixels that should stop earlier
+  could be kept right by predicating the loop's values on a per-pixel
+  "still running" flag. Pixels that should run longer need the quad to keep
+  looping while any of its pixels runs, and nothing known gives one pixel
+  the other three's state: the derivatives never read the fourth pixel, and
+  `f1_22`, `syncs`, `syncend` and `xsyncend` on the branch don't change it
+  (they time out or behave like a plain branch). The compiler now runs a
+  loop with a divergent break and a known bound to that bound for the
+  whole quad, each pixel's values held once it is done (`quad_loops`;
+  vertex shader loops are grouped too and get the same). The bound is
+  NIR's, or a counter's against a limit whose range is known.
+  `sgx_divloop` passes. This test's loop is still wrong: it steps by a
+  per-pixel `inc` that is 0 at one pixel (the one it discards), so no
+  bound can be proven, and loops without one keep the plain break
 - [x] I `bindfragdata-link-error`, `bindfragdata-nonexistent-variable`,
   `getfragdatalocation`: 8 draw buffers (#245)
 - [ ] I `gl30basic` crashes: it asks for a displayed window, which the
@@ -1094,30 +1110,38 @@ SGX545 rev 1014, 2026-11-26, `docs/log/entries/2026-11-26-0500-buffer-textures.m
 - dEQP-GLES2 with the default switches: the same as dev (16,636 pass, 70
   expected fails).
 
-**GL 3.0 and 3.1 gates** (`compute_version`, read back with a program that
-prints each gate, on a CE5300 board, SGX545 rev 1014, 2026-11-26):
+**GL 3.0 and 3.1 gates** (`compute_version`, read back by
+`mesa/tests/sgx_glversion.c` with no version override, on a CE5300 board,
+dev 0c90066b, 2026-12-08):
 
-- With `SGX_DEBUG=glsl130,ubo,vtf,tex3d` Mesa offers GL 2.1. GL 3.0 lacks
-  `ARB_color_buffer_float`, `EXT_texture_array`, `EXT_transform_feedback`
-  and `NV_conditional_render`. GL 3.1 lacks GLSL 1.40, which needs buffer
-  textures.
-- With `tbo` and `cbf` as well, every GL 3.1 gate is met. Three GL 3.0
-  gates are left, all elsewhere: texture arrays (#61), transform feedback
-  (issue #16) and conditional render.
+- With the default switches Mesa offers GL 3.1 and GLSL 1.40, as a
+  compatibility context and as a 3.1 core one. Every GL 3.0 and 3.1 gate
+  is met. `SGX_DEBUG=glsl130,ubo,vtf,tex3d,xfb,bigvary,tbo,cbf` reads back
+  the same: those switches are on by default (#64, #262).
+- GL 3.2 lacks GLSL 1.50, `ARB_depth_clamp`, `ARB_seamless_cube_map` and
+  `ARB_texture_multisample`.
 - `cbf` is `ARB_color_buffer_float`: the driver sets
   `vertex_color_unclamped`, and st clamps vertex and fragment colors with
   `fsat` in the shader when GL's clamp state asks. The driver had no clamp
-  before (it ignored the rasterizer's). Mesa turns the extension off in
-  core contexts, so GL 3.1 comes as a compatibility context.
-- Limits GL 3.x asks for that Mesa doesn't check:
-  - 1024 fragment uniform components: 508 (128 vec4);
-  - 64 varying components: 32;
-  - 256 array layers: 32 (with texture arrays);
-  - 8 draw buffers: 4 (Mesa accepts 4).
+  before (it ignored the rasterizer's). Mesa leaves the extension out of
+  core contexts and doesn't gate them on it.
+- Limits GL 3.x asks for that Mesa doesn't check, still short:
+  - 64 varying components: 32 (`bigvary` raises ES 3.0's count only;
+    class J).
 
-  Met: 16 fragment and vertex texture units, 32 combined, 12 uniform blocks
-  a stage, 2^27 texels a buffer texture, 2048 for a rectangle texture, 8
-  clip distances.
+  Met: 1024 fragment uniform components (#244), 8 draw buffers (#245), 256
+  array layers, 16 fragment and vertex texture units, 32 combined, 12
+  uniform blocks a stage, 2^27 texels a buffer texture, 2048 for a
+  rectangle texture, 8 clip distances.
+
+2026-12-07, dev 44f883b4: GL 3.1 with every switch on, GL 2.1 and GLSL 1.20
+with the defaults; 896 fragment uniform components, 4 draw buffers, and 64
+varying components while `bigvary` still raised desktop GL's.
+
+2026-11-26 (an earlier program, not kept): with `glsl130,ubo,vtf,tex3d` GL 2.1;
+with `tbo` and `cbf` as well every GL 3.1 gate but three GL 3.0 ones
+(texture arrays, transform feedback, conditional render); 508 fragment
+uniform components, 32 varying components, 32 layers.
 
 **GLSL 1.40** (`glsl130,ubo,tbo`): the driver reports 1.40, and the
 compiler needed nothing more. piglit's `glsl-1.40` at GL 3.1 by override:
