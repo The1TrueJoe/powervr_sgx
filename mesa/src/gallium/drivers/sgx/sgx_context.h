@@ -399,7 +399,7 @@ struct sgx_blend {
 };
 
 /* one render target's TA/3D structures, by size (sgxws_rt) */
-#define SGX_MAX_RTS 8
+#define SGX_MAX_RTS 32
 #define SGX_STATS_RT_SIZES 256
 
 struct vcache_chunk;

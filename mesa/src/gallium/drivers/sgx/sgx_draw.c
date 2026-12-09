@@ -31,12 +31,43 @@
 #include "sgx_screen.h"
 #include "sgx_texture.h"
 
+/* Gives back set j: the last set moves into its place. */
+static void
+rt_drop(struct sgx_context *ctx, unsigned j)
+{
+   unsigned last = --ctx->num_rts;
+
+   if (ctx->rts[j])
+      sgxws_rt_destroy(ctx->hw, ctx->rts[j]); /* waits for its renders */
+   ctx->rts[j] = ctx->rts[last];
+   ctx->rt_va[j] = ctx->rt_va[last];
+   ctx->rt_w[j] = ctx->rt_w[last];
+   ctx->rt_h[j] = ctx->rt_h[last];
+   ctx->rt_samples[j] = ctx->rt_samples[last];
+   ctx->rt_used[j] = ctx->rt_used[last];
+}
+
+/* The set used longest ago, other than set i. */
+static unsigned
+rt_oldest(const struct sgx_context *ctx, unsigned i)
+{
+   unsigned o = i ? 0 : 1;
+
+   for (unsigned j = o + 1; j < ctx->num_rts; j++)
+      if (j != i && ctx->rt_used[j] < ctx->rt_used[o])
+         o = j;
+   return o;
+}
+
 /* A target's TA/3D structures, one set per target address while there are
  * few: a target has one render in flight, so the back buffer and fb0 (the
  * swap's copy) need sets of their own to render one after the other without
  * waiting.  Past SGX_MAX_RTS targets share by size, and a size none has
  * takes the place of the set used longest ago (never the frame being
- * recorded, which was taken last). */
+ * recorded, which was taken last).  glamor asks for about 25 sizes (#36).
+ * The kernel's limit on sets is per file, shared by the screen's contexts:
+ * a set it refuses gives back this context's oldest and tries again
+ * (never the newest, the frame being recorded). */
 static struct sgxws_rt *
 get_rt(struct sgx_context *ctx, uint32_t w, uint32_t h, uint32_t va,
        unsigned samples)
@@ -78,14 +109,18 @@ get_rt(struct sgx_context *ctx, uint32_t w, uint32_t h, uint32_t va,
    ctx->rt_w[i] = w;
    ctx->rt_h[i] = h;
    ctx->rt_samples[i] = samples;
+   /* (two: the other may be the frame being recorded) */
+   while (!ctx->rts[i] && ctx->num_rts > 2) {
+      unsigned j = rt_oldest(ctx, i);
+
+      rt_drop(ctx, j);
+      ctx->stats.rt_evicted++;
+      if (i == ctx->num_rts) /* it was the last: it moved into j */
+         i = j;
+      ctx->rts[i] = sgxws_rt_create_samples(ctx->hw, w, h, samples);
+   }
    if (!ctx->rts[i]) {
-      /* none made: the place goes (the last set moves into it) */
-      ctx->rts[i] = ctx->rts[--ctx->num_rts];
-      ctx->rt_va[i] = ctx->rt_va[ctx->num_rts];
-      ctx->rt_w[i] = ctx->rt_w[ctx->num_rts];
-      ctx->rt_h[i] = ctx->rt_h[ctx->num_rts];
-      ctx->rt_samples[i] = ctx->rt_samples[ctx->num_rts];
-      ctx->rt_used[i] = ctx->rt_used[ctx->num_rts];
+      rt_drop(ctx, i); /* none made: the place goes */
       return NULL;
    }
 found:
