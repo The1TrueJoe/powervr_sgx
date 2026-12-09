@@ -388,6 +388,7 @@ sgx_tex_word_chain(const struct pipe_resource *prsc)
        (prsc->target == PIPE_TEXTURE_2D ||
         prsc->target == PIPE_TEXTURE_2D_ARRAY) &&
        prsc->last_level > 0 &&
+       prsc->last_level == util_logbase2(MAX2(prsc->width0, prsc->height0)) &&
        sgx_tex_twiddled(prsc, prsc->width0, prsc->height0))
       return true;
    return sgx_tex_raw32(prsc->format) &&
@@ -1107,7 +1108,8 @@ fill_tail(struct sgx_resource *res)
    float *a, *b;
    uint8_t *row;
 
-   if (end == last)
+   /* (no RGBA unpack for depth or stencil: its levels keep their own texels) */
+   if (end == last || util_format_is_depth_or_stencil(prsc->format))
       return;
    a = malloc((size_t)w * h * 4 * sizeof(float));
    b = malloc((size_t)w * h * 4 * sizeof(float));
