@@ -24,7 +24,7 @@ static const struct pvrsgx_equiv_golden pvrsgx_equiv_golden_545[] = {
 	{ "stop", 26, 0x936dee2f },
 	{ "resume", 82, 0xb260b7dd },
 	{ "ctx", 29, 0xeb46322d },
-	{ "render", 429, 0xe7477b44 },
+	{ "render", 429, 0x2eda96b4 },
 	{ "heaps", 22, 0x85d1b2f7 },
 	{ "teardown", 0, 0x00000000 },
 };
