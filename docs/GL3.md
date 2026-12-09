@@ -521,7 +521,7 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 
 | class | tests | what | with |
 |---|---:|---|---|
-| A | 225 | non-2D texture levels: 1D, 1D/2D arrays, 3D and cube pick or fetch the wrong level; `*Offset` on 2D; cube `textureSize`; 2DShadow `tex-miplevel-selection` crashes (16) | below |
+| A | 225 | non-2D texture levels: 1D, 1D/2D arrays, 3D and cube pick or fetch the wrong level; `*Offset` on 2D; cube `textureSize`; 2DShadow `tex-miplevel-selection` crashes (16) | #289, below |
 | B | 188 | integer textures: 16-bit formats draw nothing, border colors, 32-bit LA/RGB | #234, #238 |
 | D | 44 | `flat` ignored (interpolated) | #232 |
 | F | 19 | transform feedback: `BindBufferRange`, `order`, structs, primitive restart with xfb, max varyings | open |
@@ -545,7 +545,7 @@ and 8 `textureSize`.
   the sample is dependent, and the hardware takes a dependent sample's LOD
   from the covered pixels of a quad only (base level on a small primitive);
   1D samples take theirs from the derivatives now (`lower_dep_lod`), a
-  projected one divided in NIR first (@PR@)
+  projected one divided in NIR first (#289)
 - [ ] A `*Offset` on every target (piglit, and 133 dEQP-GLES3
   `texture_functions.*offset` cases): `nir_lower_tex`'s `lower_offset`
   divides the offset by the base level's size, where GL takes it in texels
