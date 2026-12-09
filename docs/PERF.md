@@ -739,6 +739,28 @@ a running X server.
 The fragment secondary preamble isn't worth building for the desktop. The gradients
 (15-34 ops a program, above) are the only glamor programs it would help, and those are rare.
 
+### GTK page transitions under glamor (#36), CE5300 board, 2026-12-08/09
+
+`tests/desktop/lag/gtkstack.py` is a GTK3 window with a GtkStack of three pages of
+buttons, switched every second with a crossfade or a slide, as Mint's Software Manager
+switches its pages. On a bare Xorg (modesetting, 720x480), GTK draws 5 frames in 15
+crossfades under glamor, against 61 with `AccelMethod "none"`. Xorg is CPU-bound:
+about 11 s of CPU in an 18 s run. In 3.4 s it makes 1596 draws (0.45 ms of driver
+time each) and 483 renders for target switches.
+
+Each step was measured on one board and one boot, against dev:
+
+| step | PR | measure | dev | step |
+|---|---|---|---|---|
+| fill an R8/RG8 texture's device copy without its layout a texel | #270 | Xorg CPU, 16 s crossfade / slide | 12.0-12.2 / 12.3-12.4 s | 10.8 / 10.1 s |
+| keep write-combined kernel pages in a pool | #273 | `sgx_rtchurn 2000 64`, a target | 4737-4783 us | 3015-3035 us |
+| evict a render target without waiting for the GPU | none | `sgx_rtchurn 3000 64` / `3000 8`, a target, ABBA | 2946, 3031 / 483, 431 us | 3014, 3022 / 422, 414 us |
+
+The last row was not merged: the change is within noise on the 64-size churn, where
+almost every target evicts, and the standing baseline didn't move. What's left of a
+target that needs a new RT dataset is making the dataset: about 2.5 ms (the 64-size
+churn against the 8-size one).
+
 ## GoldSrc's immediate mode (CE5300 board, 2026-11-20)
 
 Counter-Strike 1.6's renderer draws every world face as its own `glBegin(GL_POLYGON)`.
