@@ -1,0 +1,43 @@
+st/mesa: an ES varying limit above the driver's
+
+A driver may hold fewer varyings than ES 3.0's minimum of 15 vectors and
+still want ES 3.0, with a program past what it holds failing at link.
+Desktop GL programs size themselves to GL_MAX_VARYING_COMPONENTS (piglit's
+varying-packing and glsl-max-varyings), so telling them the ES number
+fails programs that would fit.  Add max_varyings_es: ES contexts get it
+(and vertex outputs and fragment inputs to match), desktop GL keeps
+max_varyings.
+
+--- a/src/gallium/include/pipe/p_defines.h
++++ b/src/gallium/include/pipe/p_defines.h
+@@ -1128,6 +1128,8 @@
+    unsigned max_texture_upload_memory_budget;
+    unsigned max_vertex_element_src_offset;
+    unsigned max_varyings;
++   /* ES contexts' max_varyings, when above it (0: the same) */
++   unsigned max_varyings_es;
+    unsigned dmabuf;
+    unsigned clip_planes;
+    unsigned max_vertex_buffers;
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -396,6 +396,19 @@
+ 
+    c->MaxVarying = screen->caps.max_varyings;
+    c->MaxVarying = MIN2(c->MaxVarying, MAX_VARYING);
++   /* A driver that holds fewer varyings than ES 3.0's minimum, a program
++    * past what it holds failing at link: ES gets the minimum, desktop GL,
++    * whose programs size themselves to the limit, what it holds */
++   if (api == API_OPENGLES2 &&
++       screen->caps.max_varyings_es > c->MaxVarying) {
++      c->MaxVarying = MIN2(screen->caps.max_varyings_es, MAX_VARYING);
++      c->Program[MESA_SHADER_VERTEX].MaxOutputComponents =
++         MAX2(c->Program[MESA_SHADER_VERTEX].MaxOutputComponents,
++              (c->MaxVarying + 1) * 4);
++      c->Program[MESA_SHADER_FRAGMENT].MaxInputComponents =
++         MAX2(c->Program[MESA_SHADER_FRAGMENT].MaxInputComponents,
++              c->MaxVarying * 4);
++   }
+    c->MaxGeometryOutputVertices =
+       screen->caps.max_geometry_output_vertices;
+    c->MaxGeometryTotalOutputComponents =

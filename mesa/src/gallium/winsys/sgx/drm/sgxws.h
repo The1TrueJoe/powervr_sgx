@@ -131,7 +131,7 @@ struct sgxws_prog {
    uint32_t tsp_sizes;   /* TA state: texcoord sizes, 3 bits per set */
    uint32_t tsp_prec;    /* TA state: sets with precision value <= 2 */
    bool point_size;      /* vertex: the last output dword is the point size */
-   uint32_t clip_planes; /* vertex: user clip planes, output select b0-5 */
+   uint32_t clip_planes; /* vertex: user clip planes, output select b0-7 */
    bool colour; /* vertex: set 0 is the vertex colour (output select b11) */
    /* fragment: */
    uint32_t sec_dwords; /* constant dwords DMA'd for the secondary program */
@@ -538,25 +538,36 @@ int sgxws_clear(struct sgxws_ctx *c, const float rgba[4], float depth,
 int sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
 /* a core that bins frames on the CPU (sgx_core.host_tiled): a triangle the
  * driver shaded and clipped, in window coordinates (x and y in pixels from
- * the target's top left, z 0 to 1), with a colour per vertex (blended across
- * it), over what the frame drew before it */
-int sgxws_ht_tri(struct sgxws_ctx *c, const float xyz[3][3], const float rgba[3][4]);
-/* a texture a host-tiled triangle samples (level 0, clamped): its address,
- * size, the T1 format (sgx_tex_format), twiddled or linear rows, the filter */
+ * the target's top left, z 0 to 1, then 1/w), with a colour per vertex
+ * (blended across it), over what the frame drew before it */
+int sgxws_ht_tri(struct sgxws_ctx *c, const float xyzw[3][4], const float rgba[3][4]);
+int sgxws_ht_clear_tris(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour,
+                        bool write_depth, int stencil);
+/* a texture a host-tiled triangle samples (level 0): its address, size, the
+ * T1 format (sgx_tex_format), twiddled or linear rows or a cube map's six
+ * twiddled faces, the magnification and minification filters, and the wrap
+ * of S and T (T0's: 0 repeat, 1 mirrored, 2 clamped) */
 struct sgxws_ht_tex {
    uint32_t va, w, h;
    uint8_t t1_format;
-   bool twiddled, linear;
+   bool twiddled, linear, min_linear, cube;
+   /* a twiddled chain sampled with mipmaps (its levels after T2), the
+    * levels blended */
+   bool mips, mip_linear;
+   uint8_t wrap_s, wrap_t;
 };
+/* its three texture words (T0, T1, T2): a DOUTT's, or an smp's in SA */
+void sgxws_ht_tex_words(const struct sgxws_ht_tex *x, uint32_t t[3]);
 /* the same, its pixels the texture sampled at (u, v) per vertex, times the
  * colour per vertex (blended) when rgba isn't NULL */
-int sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyz[3][3], const float uv[3][2],
+int sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyzw[3][4], const float uv[3][2],
                      const struct sgxws_ht_tex *tex, const float rgba[3][4]);
 /* a compiled pixel program for host-tiled triangles (sgxws_ht_upload_fs):
  * its code, the object's pixel size (registers a pixel, temporaries and
  * primary attributes), the 2D coordinate sets a vertex carries, and the
  * PDS's iterations (DOUTI words, in pa order) */
 #define SGXWS_HT_MAX_SETS 10
+#define SGXWS_HT_MAX_SAMPLES 4
 struct sgxws_ht_prog {
    uint32_t code;
    uint8_t psize, n_sets, n_iters;
@@ -564,7 +575,11 @@ struct sgxws_ht_prog {
     * SGXWS_BLEND_CONST_SA for a constant-color blend (the color, then the
     * program's constants from SGXWS_HT_SA_BASE) */
    uint8_t sa_base;
-   uint32_t douti[SGXWS_HT_MAX_SETS];
+   uint32_t douti[SGXWS_HT_MAX_SETS + SGXWS_HT_MAX_SAMPLES];
+   /* a sampling DOUTI's texture: k + 1 for tex[k], else 0 */
+   uint8_t douti_tex[SGXWS_HT_MAX_SETS + SGXWS_HT_MAX_SAMPLES];
+   uint8_t n_tex;
+   struct sgxws_ht_tex tex[SGXWS_HT_MAX_SAMPLES];
 };
 /* the compiler's code, then its colour out (sgxws_fs_epilogue): its address */
 uint32_t sgxws_ht_upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned n,
@@ -582,7 +597,7 @@ void sgxws_ht_state(struct sgxws_ctx *c, const struct sgxws_ht_isp face[2]);
  * 2 * p->n_sets floats; sa, n_sa words for its secondary attributes from
  * p->sa_base (the program's constants from SGXWS_HT_SA_BASE) */
 #define SGXWS_HT_SA_BASE 9
-int sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyz[3][3],
+int sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyzw[3][4],
                       const float *const sets[3], const struct sgxws_ht_prog *p,
                       const uint32_t *sa, unsigned n_sa);
 /* Submit the frame; with timeout_ms, wait up to that long for its render (0

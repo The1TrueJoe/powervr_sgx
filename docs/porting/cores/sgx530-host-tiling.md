@@ -46,11 +46,14 @@ own pixel program over the background object, and the render completes
 - **Object blocks**, the stock layout (O, decoded in
   [2026-11-29-2240](../../log/entries/2026-11-29-2240-sgx530-render-mode-objects.md)):
   1. three PDS words: secondary, control, primary;
-  2. the TSP data, n words per vertex;
+  2. the TSP data, n words per vertex, the first 1/w;
   3. ISP word A, then word B if A's b9 is set;
   4. `0x46124612`;
-  5. `0x40 | n`;
-  6. `0x40000000` or 0;
+  5. the vertex format: b6 when the first TSP word is 1/w, and in the low bits 1 plus the
+     attributes' components (a packed color counts one; 2026-12-08, O);
+  6. the sets' word: b30 when a packed color follows 1/w; for coordinate set k, b2k-2k+1
+     its size (0 two components, 1 three, 3 four) and b(20 + k) when it's packed as halves
+     (2026-12-08, O);
   7. three vertices: X and Y as 12.4 fixed point plus a 0x4000 bias (x in the high half, C
      2026-12-01), then Z as a float.
 
@@ -77,6 +80,93 @@ when the device is an SGX530:
 | `sgxws_draw` | a state block and a draw in the VDM stream | transformed vertices in, triangles out: an object block each, appended to the streams of the tiles it touches |
 | `sgxws_clear` | a full-screen object | the background object's colour and depth (already a single 3D register set), or a full-screen object |
 | `sgxws_flush` | TA kick, then 3D | terminate every stream, set the last header's b31/b28, submit one 3D-only job |
+
+**ES 2.0 and GLSL 1.00 only:** a host-tiled screen sets `noglsl130` and `nocbf` itself, so
+its programs take the float path, with no native integers and no ES 3.0 or GL 3.1. On the
+native-integer path the shaders list lost 257 cases and reset the GPU 90 times. Its fragment
+stage reports more than 8 texture indirections, so st packs varyings without transform
+feedback: seven unpacked floats need seven sets, and the core has five (C,
+[log](../../log/entries/2026-12-08-1300-sgx530-es2-only.md)).
+
+**A frame without a color clear** (draws after a flush or a readback, or only a depth or
+stencil clear) starts from the target's pixels. Its clear object samples the target as a
+linear texture, and each tile reads its own pixels before the PBE stores them. A clear after
+draws is two triangles over the target, in draw order. It can't end the frame and go first in
+the next one, because these frames don't store their depth and stencil (C,
+[log](../../log/entries/2026-12-07-1200-sgx530-frames-without-a-clear.md)).
+
+**A compiled program's texture samples** (non-dependent ones, 2D) are the PDS's: a DOUTI
+with the sample's coordinate set in b0-3 and b11 on the last sample, then a DOUTT of the
+texture's three words, the SGX535 form (C,
+[log](../../log/entries/2026-12-07-1400-sgx530-texture-samples.md)).
+A cube map's sample, and any other dependent one, is an `smp` in the program, its texture's
+three words in SA after the constants (T1 type 2 for a cube). The PDS hands a sample only two
+coordinates. The `smp`s have skipinv clear: with it set, a sample that works out its level
+resets the GPU. Twiddled tiles are in Morton order on this core, not row by row (C,
+[log](../../log/entries/2026-12-07-1600-sgx530-cube-maps.md)).
+
+**A compiled program's registers** come from its object's pixel size (PDS control word
+b0-6): its primary attributes and temporaries together, in fours. The pixel size times
+`PDSTASK` (b25-29) stays at or under 256, so a program over 16 registers gets a smaller
+`PDSTASK`: 12 at 20, 8 at 32, 5 at 48. Above that, the GPU resets. Programs over 48 registers
+are refused, since frames at 64 reset now and then whatever the `PDSTASK`. The secondary
+attribute count (b18-21, in 32s) is the words up to the last one, divided by 32, plus 1: a
+count of 1 doesn't reach sa31 (C,
+[log](../../log/entries/2026-12-07-2000-sgx530-pixel-registers.md)).
+
+**Flat colors** each get a program of their own, `limm o0, #color`: 64 a frame, the clear's
+among them. A flat color past those runs the iterated color's program, with its color at
+all three vertices. That's exact, and frames have no limit on colors (C,
+[log](../../log/entries/2026-12-07-2200-sgx530-flat-colors.md)).
+
+**Mipmaps** are sampled from a twiddled chain, each level right after the one before
+(TEX.md "Mipmaps"), the same layout as on the SGX545. T0 b18 clear turns them on and b9 blends
+the levels. T0 b21-26 is the LOD bias, in eighths of a level, with 32 meaning no bias: 24 is one
+level finer, and 48 two levels coarser. The SGX545 has no bias at 0x3f, and 0 on this core
+reads level 0 up to LOD 4. That also picks the min or mag filter from the biased LOD, so before
+this, a texture whose min and mag filters differed filtered wrongly too. A mipmapped 2D texture
+stays twiddled even when something may render into it, so it isn't a render target on this
+core. glGenerateMipmap fills its levels on the CPU. Cube maps keep their levels in each face's
+chain, the faces `sgx_tex_offset` apart, and read right (C,
+[log](../../log/entries/2026-12-07-2330-sgx530-mipmaps.md)).
+A cube with levels that's sampled without mipmaps reads its level-0 copy
+(`sgx_resource_cube0`), as on the SGX545. A sampler without mipmaps steps from face to face as
+if each were level 0 alone, so with the chain in place it read the next face's levels (C,
+[log](../../log/entries/2026-12-08-0000-sgx530-cube-levels.md)).
+A shader's bias runs as the compiler emits it: for 2D, gradients scaled by 2^bias, and for a
+cube, an explicit LOD. Both read the right level (C,
+[log](../../log/entries/2026-12-08-0300-sgx530-bias.md)).
+
+**A8, L8 and LA88** are kept as RGBA8888 on this core: the driver reports them unsampleable
+on a host-tiled core, so st picks RGBA8 and expands the texels on upload, (0, 0, 0, A),
+(L, L, L, 1) and (L, L, L, A). None of this core's T1 codes returns GL's channels for them.
+With T0 b30 set, code 19 (20-22 the same) reads an 8-bit texel as (x, x, x, x), and code 7
+reads a 16-bit one as (lo, hi, lo, hi). Each would need a swizzle in the program, and this
+core's programs don't take the view's swizzle yet. The SGX545's codes 0x19-0x1b read as
+other formats (C, [log](../../log/entries/2026-12-07-2345-sgx530-luminance-alpha.md)).
+
+**RGBA8 textures are stored B, G, R, A:** this core's PBE stores B, G, R, A bytes whatever
+the sideband says. Codes 5 and 7 change the texel size, not the order, so a render into an
+R8G8B8A8 texture (an FBO, or a GPU blit for glCopyTexImage) came out with R and B swapped. On
+a host-tiled core, every texture sampled as T1 0x0d (RGBA8 and RGBX8, and R8 and RG8, which
+are widened to RGBA8) keeps B, G, R, A bytes instead. It is sampled as 0x0c, which delivers
+the same texel, and the CPU copy swaps R and B on encode and decode. A GPU blit into a texture
+without alpha goes through the CPU: the X byte stays 1 only through a compiled program's
+epilogue, and u_blitter's program has a noperspective varying, which this core's compiled
+path doesn't take (C, [log](../../log/entries/2026-12-08-1900-sgx530-rgba-targets.md)).
+
+**Perspective comes from the first TSP word:** with format b6 set, the TSP divides the
+attributes it iterates by each vertex's first TSP word, and the stock stack writes 1/w there,
+unscaled, with the depth in the ISP z (O, 2026-12-08: triangles with w 1, 2 and 4, with and
+without a depth test, read back perspective-correct). Without b6 the TSP divides by the ISP z
+instead, so a depth-tested draw iterated its attributes by its depth (C). Every host-tiled
+object now carries 1/w (the clears 1), and the attributes are exact with any depth state (C,
+[log](../../log/entries/2026-12-08-0400-sgx530-rhw.md)). The earlier way, z as 1/w when depth
+was unused, is in [2026-12-08-0100](../../log/entries/2026-12-08-0100-sgx530-perspective.md).
+
+**The scissor is applied on the CPU:** each triangle is clipped to it in window space before
+it's binned. The SGX545's way, pass type 3 objects that write the ISP's visible bits (STATE.md
+"Scissor and partial viewports"), isn't tried on this core yet.
 
 The pixel side doesn't change. The driver already makes, per draw:
 - the fragment program and its PDS programs;

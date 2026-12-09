@@ -9,6 +9,7 @@
  * (every word decodes) and through what struct sgx_shader reports.
  */
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,8 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <fcntl.h>
+#include <unistd.h>
 #include <gtest/gtest.h>
 
 #include "compiler/glsl_types.h"
@@ -76,6 +79,8 @@ class sgx_compile_test : public ::testing::Test {
       opts.ubo_base_k = ubo_base_k;
       opts.rt_packed = rt_packed;
       opts.sgx530 = sgx530;
+      opts.poly_offset = poly_offset;
+      opts.verbose = verbose;
       sgx_assign_varyings(b.shader, b.shader->info.stage == MESA_SHADER_VERTEX,
                           &vary);
       for (unsigned i = 0; drop_split && i < vary.n; i++) {
@@ -129,6 +134,31 @@ class sgx_compile_test : public ::testing::Test {
    unsigned ubo_base_k = 0;
    uint8_t rt_packed = 0;
    bool sgx530 = false;
+   unsigned poly_offset = 0;
+   bool verbose = false;
+
+   /* the lowered NIR: sgx_compile dumps it to stderr when verbose is set */
+   std::string nir_dump(bool *ok)
+   {
+      int copy = dup(2), f = open("/tmp/sgx-p200-nir.txt",
+                                  O_WRONLY | O_CREAT | O_TRUNC, 0600);
+      fflush(stderr);
+      dup2(f, 2);
+      verbose = true;
+      *ok = compile();
+      verbose = false;
+      fflush(stderr);
+      dup2(copy, 2);
+      close(copy); close(f);
+      FILE *in = fopen("/tmp/sgx-p200-nir.txt", "r");
+      std::string s;
+      char buf[4096];
+      size_t n;
+      while ((n = fread(buf, 1, sizeof(buf), in)) > 0)
+         s.append(buf, n);
+      fclose(in);
+      return s;
+   }
 
    /* every float 3-source, dot and min/max word (hw 0, 2, 3, 4) has h21
     * set: the SGX530's count form */
@@ -1573,6 +1603,31 @@ TEST_F(sgx_depth_test, fragment_depth_constant)
    EXPECT_LT(out.depth_pa, out.n_pa);
 }
 
+/* PR200 Q1: the vertex path adds the draw's units constant to clip z as
+ * u * w (z' = z + u*w), so window depth gets u/2; the fragment path adds u
+ * straight to window depth.  Both are visible in the lowered NIR. */
+TEST_F(sgx_compile_test, vertex_poly_offset_adds_units_times_w)
+{
+   start(MESA_SHADER_VERTEX);
+   nir_variable *v = var(nir_var_shader_in, glsl_vec4_type(), "v",
+                         VERT_ATTRIB_GENERIC0);
+   nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(),
+                           "gl_Position", VARYING_SLOT_POS);
+   nir_store_var(&b, pos, nir_load_var(&b, v), 0xf);
+   poly_offset = 2041 /* SGX_K_POLYOFF from sgx_context.h */;
+   bool ok = false;
+   std::string s = nir_dump(&ok);
+   ASSERT_TRUE(ok) << out.log;
+   size_t fmad = s.find("fmad");
+
+   ASSERT_NE(fmad, std::string::npos) << s;
+   std::string line = s.substr(fmad, s.find('\n', fmad) - fmad);
+   /* fmad %unit, %2.w, %2.z = z + units * r * w */
+   EXPECT_NE(line.find(".w"), std::string::npos) << line;
+   EXPECT_NE(line.find(".z"), std::string::npos) << line;
+   expect_decodes();
+}
+
 /* split_phases: a program that writes depth stays one phase (the depth is
  * read at the feedback point, where phase 0 would end), with the depth
  * written before the feedback nop */
@@ -1935,9 +1990,9 @@ TEST_F(sgx_compile_test, fragment_volume_sample_is_3d)
 
 /* user clip planes in the TA: gl_ClipVertex through st's lowering
  * (nir_lower_clip_vs, planes 0..n-1), each distance an fdpc into cp<p> and
- * o<clip_o + p>, after every other output */
+ * o<clip_o + p>, after the sets and before the point size */
 static void
-clip_vs(nir_builder *b, unsigned enables)
+clip_vs(nir_builder *b, unsigned enables, bool psize)
 {
    nir_variable *a =
       nir_variable_create(b->shader, nir_var_shader_in, glsl_vec4_type(), "a");
@@ -1953,6 +2008,13 @@ clip_vs(nir_builder *b, unsigned enables)
    nir_store_var(b, cv, nir_fmul_imm(b, p, 2.0), 0xf);
    b->shader->info.outputs_written =
       VARYING_BIT_POS | BITFIELD64_BIT(VARYING_SLOT_CLIP_VERTEX);
+   if (psize) {
+      nir_variable *ps = nir_variable_create(
+         b->shader, nir_var_shader_out, glsl_float_type(), "gl_PointSize");
+      ps->data.location = VARYING_SLOT_PSIZ;
+      nir_store_var(b, ps, nir_imm_float(b, 3.0), 0x1);
+      b->shader->info.outputs_written |= VARYING_BIT_PSIZ;
+   }
    /* (st's STATE_CLIPPLANE; only the uniforms' names matter here) */
    gl_state_index16 state[8][STATE_LENGTH] = {};
    for (unsigned i = 0; i < 8; i++) {
@@ -1964,23 +2026,33 @@ clip_vs(nir_builder *b, unsigned enables)
 
 TEST_F(sgx_compile_test, vertex_clip_planes_fdpc)
 {
-   for (unsigned enables : {0x1u, 0x3u, 0x21u, 0x3fu}) {
+   for (unsigned enables : {0x1u, 0x3u, 0x21u, 0x3fu, 0x40u, 0x80u, 0xffu})
+   for (bool psize : {false, true}) {
       start(MESA_SHADER_VERTEX);
-      clip_vs(&b, enables);
+      clip_vs(&b, enables, psize);
       ASSERT_TRUE(compile()) << out.log;
       expect_decodes();
       unsigned n = util_last_bit(enables);
       EXPECT_EQ(out.n_clip, n) << enables;
-      EXPECT_EQ(out.clip_o + n, out.n_out_regs);
+      /* the TA takes the last output as the point size */
+      EXPECT_EQ(out.point_size, psize);
+      EXPECT_EQ(out.clip_o + n + psize, out.n_out_regs) << enables;
       EXPECT_GE(out.clip_o, 4u);
       std::string s = disasm();
-      for (unsigned p = 0; p < n; p++) {
+      /* (none of planes 0-3 enabled: no CLIP_DIST0 store here, the driver's
+       * fill_clip_dist0 adds one) */
+      for (unsigned p = enables & 0xf ? 0 : 4; p < n; p++) {
          /* fdp's operand names the register below its result (rpt=2) */
          std::string want = "fdpc o" + std::to_string(out.clip_o + p - 1) +
                             ", cp" + std::to_string(p) + ",";
          EXPECT_NE(s.find(want), std::string::npos) << want << "\n" << s;
       }
       EXPECT_EQ(s.find("cp" + std::to_string(n) + ","), std::string::npos) << s;
+      /* a plane's dot product (rpt=4, named 3 below its result) stays
+       * within the outputs when it is placed in one */
+      for (size_t at = 0; (at = s.find("fdp o", at)) != std::string::npos;
+           at++)
+         EXPECT_LT(std::stoul(s.substr(at + 5)) + 3, out.n_out_regs) << s;
       sgx_shader_free(&out);
       compiled = false;
       ralloc_free(b.shader);
@@ -2082,6 +2154,34 @@ TEST_F(sgx_compile_test, vertex_int_alu)
    EXPECT_FALSE(has("fmad")) << disasm();
 }
 
+/* bitfield_reverse (GLSL's bitfieldReverse, or nir_opt_algebraic's match of
+ * an open-coded one) is shifts and masks: there is no reverse instruction */
+TEST_F(sgx_compile_test, vertex_bitfield_reverse_lowered)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      return nir_iadd(b, nir_bitfield_reverse(b, x), y);
+   });
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("shr")) << disasm();
+   EXPECT_TRUE(has("and")) << disasm();
+}
+
+/* ima32's src2 negate subtracts, so a constant found negated is the two's
+ * complement: x + 0x7fffffff isn't x - c56 (0xffffffff, so x + 1) */
+TEST_F(sgx_compile_test, vertex_int_add_negated_constant)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      return nir_iadd(b, nir_iadd_imm(b, x, 0x7fffffff), y);
+   });
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("ima32")) << disasm();
+   EXPECT_FALSE(has("-c56")) << disasm();
+}
+
 /* the same shader without native integers computes in floats */
 TEST_F(sgx_compile_test, vertex_int_alu_as_floats)
 {
@@ -2091,6 +2191,26 @@ TEST_F(sgx_compile_test, vertex_int_alu_as_floats)
    ASSERT_TRUE(compile()) << out.log;
    expect_decodes();
    EXPECT_FALSE(has("ima32")) << disasm();
+}
+
+/* isinf, abs(x) == inf: an integer compare of the bits (a float compare
+ * tests a - b, and inf - inf is NaN) */
+TEST_F(sgx_compile_test, vertex_isinf_compares_bits)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      nir_def *inf = nir_imm_float(b, INFINITY);
+      nir_def *i = nir_feq(b, nir_fabs(b, x), nir_vec4(b, inf, inf, inf, inf));
+      nir_def *n = nir_fneu(b, y, nir_imm_vec4(b, -INFINITY, -INFINITY,
+                                                -INFINITY, -INFINITY));
+      /* isnan(x) is x != x (or'd: isinf && isnan folds to false) */
+      nir_def *nan = nir_fneu(b, x, x);
+      return nir_b2i32(b, nir_ior(b, nir_iand(b, i, n), nan));
+   });
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("testmask.xor.eq.dword")) << disasm();
+   EXPECT_FALSE(has("testmask.fsub")) << disasm();
 }
 
 /* signed and unsigned compares as 0 / ~0 masks, selects on them */
@@ -2653,6 +2773,52 @@ TEST_F(sgx_compile_test, fragment_sample_state_in_temporaries)
    EXPECT_FALSE(out.samples[0].f16);
 }
 
+/* samples of one unit with their states in temporaries (the driver's
+ * planes of a planar unit past SA's room, sgx_program.c
+ * lower_tex_state_room): the unit keeps one texture state block for all of
+ * them, not one a plane */
+TEST_F(sgx_compile_test, fragment_states_in_temporaries_share_a_block)
+{
+   native = true;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *uv =
+      var(nir_var_shader_in, glsl_vec_type(2), "uv", VARYING_SLOT_VAR0);
+   nir_variable *smp = var(
+      nir_var_uniform,
+      glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+      "t", -1);
+   nir_variable *st = var(nir_var_uniform, glsl_ivec4_type(), "st", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_COLOR);
+   nir_def *w = nir_load_var(&b, st);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   nir_def *c[4];
+   for (unsigned k = 0; k < 4; k++) {
+      nir_def *state =
+         nir_vec4(&b, nir_channel(&b, w, 0), nir_channel(&b, w, 1),
+                  nir_iadd_imm(&b, nir_channel(&b, w, 2), 4096 * k),
+                  nir_channel(&b, w, 3));
+      struct nir_tex_builder tb = {};
+      tb.coord = nir_load_var(&b, uv);
+      tb.texture_deref = sd;
+      tb.sampler_deref = sd;
+      tb.dim = GLSL_SAMPLER_DIM_2D;
+      tb.dest_type = nir_type_float32;
+      nir_def *t = nir_build_tex_struct(&b, nir_texop_tex, tb);
+      nir_tex_instr *ti = nir_instr_as_tex(nir_def_instr(t));
+      ti->backend_flags |= SGX_TEX_PLANAR | k << SGX_TEX_PLANE_SHIFT;
+      nir_tex_instr_add_src(ti, nir_tex_src_texture_handle, state);
+      c[k] = nir_channel(&b, t, 0);
+   }
+   nir_store_var(&b, col, nir_vec(&b, c, 4), 0xf);
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   ASSERT_EQ(out.n_samples, 4u);
+   for (unsigned i = 0; i < out.n_samples; i++)
+      EXPECT_TRUE(out.samples[i].state_in_r);
+   EXPECT_EQ(out.n_dep_states, 1u);
+}
+
 /* a render target word the driver packs (rt_packed): moved to the colour
  * register as it is, and the tile's word read from o0 */
 TEST_F(sgx_compile_test, fragment_packed_render_target)
@@ -3002,6 +3168,29 @@ TEST_F(sgx_compile_test, sgx545_float_rules_unchanged)
    ASSERT_TRUE(compile()) << out.log;
    expect_decodes();
    EXPECT_TRUE(has("fsqrt")) << disasm();
+}
+
+/* sin and cos: a polynomial on the SGX530, which has no fsin; fsin on the
+ * SGX545 */
+TEST_F(sgx_compile_test, sgx530_sin_cos)
+{
+   for (unsigned k = 0; k < 2; k++) {
+      start(MESA_SHADER_FRAGMENT);
+      nir_variable *in =
+         var(nir_var_shader_in, glsl_vec4_type(), "v", VARYING_SLOT_VAR0);
+      nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
+                              "gl_FragColor", FRAG_RESULT_COLOR);
+      nir_def *v = nir_load_var(&b, in);
+      nir_store_var(&b, col, nir_fadd(&b, nir_fsin(&b, v), nir_fcos(&b, v)), 0xf);
+
+      sgx530 = k == 1;
+      ASSERT_TRUE(compile()) << out.log;
+      expect_decodes();
+      EXPECT_EQ(has("fsin"), !sgx530) << disasm();
+      EXPECT_FALSE(has("fcos")) << disasm();
+      sgx_shader_free(&out);
+      compiled = false;
+   }
 }
 
 /* v * v.x + v: a repeat over v that doesn't step v.x. The SGX530 steps every

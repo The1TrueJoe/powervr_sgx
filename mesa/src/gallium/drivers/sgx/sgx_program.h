@@ -6,6 +6,7 @@
 #ifndef SGX_PROGRAM_H
 #define SGX_PROGRAM_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 struct nir_shader_compiler_options;
@@ -13,7 +14,7 @@ struct sgx_context;
 struct sgx_pipe_shader;
 struct sgxws_blend;
 
-const struct nir_shader_compiler_options *sgx_get_nir_options(void);
+const struct nir_shader_compiler_options *sgx_get_nir_options(bool host_tiled);
 uint32_t sgx_fs_program(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                         const struct sgxws_blend *b, bool ms4);
 
@@ -22,11 +23,13 @@ uint32_t sgx_fs_program(struct sgx_context *ctx, struct sgx_pipe_shader *so,
  * varyings' sets agree and the inputs are f32 x 4, else a variant writing
  * fs's sets (gl_PointCoord's set 0 included) and unpacking vtx_fmt; NULL if
  * it can't.  For points it keeps the point size st's program writes, which
- * every other draw goes without */
+ * every other draw goes without.  poly_off: a variant adding the polygon
+ * offset's constant term, z += units*r*w (lower_poly_offset) */
 struct sgx_pipe_shader *sgx_vs_for(struct sgx_context *ctx,
                                    struct sgx_pipe_shader *vs,
                                    const struct sgx_pipe_shader *fs,
-                                   const uint8_t *vtx_fmt, bool points);
+                                   const uint8_t *vtx_fmt, bool points,
+                                    bool clip_halfz, bool poly_off);
 
 /* the texture units a fragment shader samples (all, when it isn't known) */
 uint32_t sgx_fs_textures_used(const struct sgx_pipe_shader *fs);

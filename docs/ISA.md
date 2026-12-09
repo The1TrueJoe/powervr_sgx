@@ -513,7 +513,9 @@ so it is split.
 object's pixel size (its PDS control word, b0-6), in fours. r<n> wraps modulo that: at pixel
 size 1-4, r4 and r8 read r0; at 5-8, r8 reads r0; at 16, r16 reads r0 and r24 reads r8. The
 DOUTU count (word 0 b24-31) doesn't grant them, and no bit of the DOUTU's three words does.
-(Results before this used 4 registers, so r4 and up were aliases.)
+(Results before this used 4 registers, so r4 and up were aliases.) Over 16 it holds as well
+(r20 reads r0 at 20; r40 reads r16 at 24), with a smaller `PDSTASK` in the same word: the
+pixel size times `PDSTASK` at most 256 (2026-12-07-2000 log).
 **SGX530 subset** (2026-12-07-0200 log): with h21 on hw 0/2/3/4/6 and 16 registers, 514 of
 762 hwt tests match the SGX545. The rest are efo/fdual, rint, fmad16 swizzles, C10 operands and
 `setfc`, sqrt/sin/cos, three-source min/max, call, and repeats stepping only some sources. A
@@ -2405,15 +2407,31 @@ backed above; this section only collects it.
   index, signed 18 bits, in instructions; `ba` is absolute: the instruction
   index from the task's USE code base (the program's load offset / 8 plus
   the label). Conditions are a `test` writing p0-p3, then a predicated `br`.
-- **A divergent branch** (hardware, 2026-11-26, a CE5300 board, rev 1014,
-  piglit `arb_texture_buffer_range-ranges`): an `if` kept as `(p0) br`
-  around an `ld.a.d` and the code using its result gave the then-side's
-  value to pixels whose condition was false, wherever they shared a block
-  of pixels (about 4 rows high) with pixels whose condition was true.
-  Whether a `br` whose instances disagree falls through for all of them,
-  or the `ld` ignores the instance mask, is **unconfirmed**. Our compiler
-  flattens every `if` it can (`nir_opt_peephole_select`); a load is only
-  flattened when it is marked speculatable.
+- **A divergent branch** (hardware, 2026-12-08, a CE5300 board,
+  `mesa/tests/sgx_divloop.c`): a predicated `br` is decided once per 2x2
+  quad, by one pixel of it, and the other three follow, whatever their own
+  predicate says. With each pixel running a loop n(x, y) times, every pixel
+  of a quad ran the loop as many times as the pixel at even x, odd y in
+  `gl_FragCoord` (a pbuffer surface), more or fewer than its own n.
+  Neighbouring quads never mix: n alternating every 8 columns or every 4
+  rows came out right. That pixel is also the one the derivatives start
+  from (below). The `for` and the break-in-the-middle forms behave the
+  same. Earlier (2026-11-26, piglit `arb_texture_buffer_range-ranges`) an
+  `if` kept as `(p0) br` around an `ld.a.d` gave the then-side's value to
+  pixels whose condition was false: the same thing. Our compiler flattens
+  every `if` it can (`nir_opt_peephole_select`); a load is only flattened
+  when it is marked speculatable.
+  Branch flags, on the predicated `br`s of those loops (an experiment
+  build): `f1_22` (h10) timed out every draw. `syncs` on the `test` feeding
+  the branch timed out, alone, with `syncend` on the branch and with the
+  extended sync-end (`syncend` + `xsyncend`). The extended sync-end alone on
+  the forward branch over the break drew a quarter of the pixels, then
+  timed out; plain `syncend` there timed out. The vendor compiler's pair
+  over a dependent sample (tx_dep_if: `(!p0) br` then `(!p0) br [syncend]`
+  to the same label), used as the skip over the break or as the break to
+  the loop's exit, behaves like one plain branch, and with `syncs` added
+  it timed out. Every timeout reset cleanly. None of them made a branch
+  per pixel, so what the sync bits are for is still open.
 - **Calls**: `br [link]` to the function's label; the function returns with
   `lapc`; arguments and results in ordinary registers.
 - **Loops**: do-while with a float counter (`fmad r, r, c52, c52` = +1) and
@@ -2494,8 +2512,12 @@ backed above; this section only collects it.
   `fs-dfdx-accuracy` and `fs-dfdy-accuracy` give Warn: they expect
   `dFdx(x * y)` of gl_FragCoord to be exactly `y` under the NICEST hint,
   which only per-pixel differencing gives. That fits fdsx/fdsy differencing
-  per 2x2 quad (coarse; **guess**, not yet read back per pixel), which GL
-  allows. No fine form is known.
+  per 2x2 quad (coarse), which GL allows. No fine form is known.
+  **Hardware** (2026-12-08, `sgx_divloop d`, a value distinct at each
+  pixel of the quad): all four pixels get the same `dFdx` and `dFdy`.
+  `dFdx` is the difference along the row of the pixel at even x, odd y,
+  and `dFdy` along its column; the fourth pixel (odd x, even y) is in
+  neither, so no derivative reads it.
 - **Logic ops** (GL 1.1 `glLogicOp`; piglit `gl-1.0-logicop`, 16 subtests,
   `gl-1.1-xor`, `gl-1.1-xor-copypixels`): there is no fixed-function logic
   op, as there is no blender. Like blending they are code after the colour,
@@ -2547,12 +2569,13 @@ backed above; this section only collects it.
     distances in the vertex shader (`nir_lower_clip_vs`, driver
     `clip_planes` 0: planes 0..n-1, a disabled one below the last 0.0), and
     each distance becomes `fdpc o<clip_o + p - 1>, cp<p>, (d, 0), c52
-    [rpt=2]` after every other output (`sgx_shader.n_clip`, `clip_o`). The
-    driver sets output select b0-5 to planes 0..n_clip-1 and counts n_clip
-    more dwords. Lines clip too: no discard.
-  - **Guesses** until a hardware draw: that a plane enabled with a 0.0
-    distance keeps everything (a point on the plane is inside); that the
-    result registers follow the enabled bits in order.
+    [rpt=2]` after the sets and before the point size, which the TA takes
+    from the last output (`sgx_shader.n_clip`, `clip_o`). The driver sets
+    output select b0-7 to planes 0..n_clip-1 and counts n_clip more dwords.
+    Lines clip too: no discard.
+  - Hardware (`mesa/tests/sgx_ucp.c`, a CE5300 board, rev 1014): a plane
+    enabled with a 0.0 distance keeps everything; the result registers
+    follow the enabled bits in order; b6-7 are planes 6 and 7.
   - `sgx_lower_clip_fs` (the per-pixel fallback) stays for a core without
     the TA path.
 - **Polygon stipple**: `nir_lower_pstipple_fs` (a 32x32 texture read at

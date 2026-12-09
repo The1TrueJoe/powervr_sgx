@@ -415,15 +415,19 @@ legalize(struct sgx_ctx *c, struct sgx_ins *i)
             if (cls != CLS_INC && cls != CLS_ALL && cls != CLS_TESTMASK)
                h = -1;
          }
+         /* ima's src2 negate subtracts: -x is two's complement there */
+         bool ineg = i->form == SGX_OP_IMA32 || i->form == SGX_OP_IMA16;
          uint32_t want = r->n;
          if (r->abs)
             want &= 0x7fffffff;
          if (r->neg)
-            want ^= 0x80000000u;
+            want = ineg ? -want : want ^ 0x80000000u;
+         uint32_t nwant = ineg ? -want : want ^ 0x80000000u;
          if ((h = hw_const(want)) >= 0) {
             *r = cref(h);
             r->step = i->rpt > 1 && (h == 48 || h == 52) ? 1 : 0;
-         } else if (negok && (h = hw_const(want ^ 0x80000000u)) >= 0) {
+         } else if (negok && i->form != SGX_OP_IMA16 &&
+                    (h = hw_const(nwant)) >= 0) {
             bool st = r->step;
             *r = cref(h);
             r->neg = 1;
@@ -4823,7 +4827,10 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
          sgx_fail(c, "projected read of a varying that isn't iterated");
          return;
       }
-   } else if (!vertex && bi < 0 && pi < 0 && !planar && !grad && hi < 0) {
+   } else if (!vertex && bi < 0 && pi < 0 && !planar && !grad && hi < 0 &&
+              !(c->opts->sgx530 && s->dim == 3)) {
+      /* (the SGX530's PDS hands a sample two coordinates: a cube or a
+       * volume is an smp) */
       /* (a whole varying, or its first components; directly or through a
        * mov that takes its first components in order) */
       int pa = -1;
@@ -6573,7 +6580,13 @@ place_in_o(struct sgx_ctx *c, const BITSET_WORD *six, unsigned nins,
          const struct sgx_ref *r = &i->op[k];
          if (r->file != SGX_F_O)
             continue;
-         unsigned n = r->step && i->rpt > 1 ? i->rpt : 1;
+         /* (an fdp's or fdpc's destination is its result register alone:
+          * counted upward by rpt, plane 7's distance ran one past the last
+          * output, and a temporary placed there read back garbage) */
+         unsigned n = r->step && i->rpt > 1 &&
+                            !(k < i->ndst && is_fdp(i->form))
+                         ? i->rpt
+                         : 1;
          int at = 2 * i->ip + (k < i->ndst && (i->rpt == 1 || is_fdp(i->form)));
          for (unsigned j = r->n; j < r->n + n && j < 128; j++) {
             if (from[j] < 0 || at < from[j])
@@ -7132,7 +7145,9 @@ operand_slots(const struct sgx_ctx *c, const struct sgx_ins *i,
 /* The dependent samples' texture state blocks: one for each way a unit is
  * read (sampler, F16 return, texelFetch, plane), shared by the samples that
  * read it that way (a blur's taps of one texture use one block, not one
- * each). Returns the number of blocks. */
+ * each). A sample with its state in registers reads no block, but the driver
+ * still binds its unit through one: one block a unit for those. Returns the
+ * number of blocks. */
 static unsigned
 dep_states(struct sgx_ctx *c)
 {
@@ -7145,8 +7160,9 @@ dep_states(struct sgx_ctx *c)
       for (unsigned j = 0; j < i; j++) {
          const struct sgx_sample *t = c->samples[j];
          if (t->dependent && t->sampler == s->sampler &&
-             t->f16_return == s->f16_return && t->fetch == s->fetch &&
-             t->plane == s->plane) {
+             t->state_reg == s->state_reg &&
+             (s->state_reg || (t->f16_return == s->f16_return &&
+                               t->fetch == s->fetch && t->plane == s->plane))) {
             s->state = t->state;
             break;
          }

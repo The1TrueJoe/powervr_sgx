@@ -60,32 +60,32 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "a sample is merged only into the previous iteration of its own set, not of another"},
    {"nozls", SGX_DEBUG_NO_ZLS,
     "depth and stencil not kept across renders (no ZLS load or store)"},
-   {"glsl130", SGX_DEBUG_GLSL130,
-    "GLSL 1.30 and native integers, and so EXT_texture_integer: for the GL 3.0 work's tests"},
+   {"noglsl130", SGX_DEBUG_NO_GLSL130,
+    "no GLSL 1.30 or native integers, and so no ES 3.0, EXT_texture_integer, uniform blocks or vertex texture fetch: GLSL ES 1.00's float path alone, as 0.2 did"},
    {"nomrt", SGX_DEBUG_NO_MRT,
     "one colour buffer, as before MRT (a draw a pass a buffer, H1: a second PBE emit hangs the GPU)"},
-   {"ubo", SGX_DEBUG_UBO,
-    "uniform blocks, 12 a stage of 64 KiB, each copied into the frame for a draw (ARB_uniform_buffer_object; with glsl130 only, as their offsets are integers): until that passes on a board"},
+   {"noubo", SGX_DEBUG_NO_UBO,
+    "no uniform blocks (ARB_uniform_buffer_object: 12 a stage of 64 KiB, each copied into the frame for a draw), and so no ES 3.0"},
    {"zlsdump", SGX_DEBUG_ZLS_DUMP,
     "after every flushed render with a depth buffer, wait for it and write its ZLS buffer to /tmp/sgx-zls-<n>-<w>x<h>-<format>-s<samples>.bin (the layout test, docs/TEX.md section 7)"},
-   {"vtf", SGX_DEBUG_VTF,
-    "vertex texture fetch: 16 sampler units in the vertex stage (with glsl130 only, as the compiler samples in a vertex program with native integers): until it passes on a board"},
-   {"tex3d", SGX_DEBUG_TEX3D,
-    "3D textures up to 256 on a side, in the volume layout (docs/TEX.md section 14): until piglit and dEQP pass them"},
-   {"tbo", SGX_DEBUG_TBO,
-    "buffer textures (ARB_texture_buffer_object; with glsl130 only, as texelFetch takes an integer): each texel read with ld from the buffer's device copy (sgx_program.c lower_tbo), until they pass on a board"},
-   {"cbf", SGX_DEBUG_CBF,
-    "ARB_color_buffer_float, a GL 3.0 gate: Mesa clamps vertex and fragment colors in the shader when GL asks (compatibility contexts only), until piglit passes it on a board"},
+   {"novtf", SGX_DEBUG_NO_VTF,
+    "no vertex texture fetch (16 sampler units in the vertex stage, which ES 3.0 asks for)"},
+   {"notex3d", SGX_DEBUG_NO_TEX3D,
+    "3D textures one texel, sampled as 2D ones (0.2.4 and earlier), not volumes up to 256 on a side (docs/TEX.md section 14), and so no ES 3.0"},
+   {"notbo", SGX_DEBUG_NO_TBO,
+    "no buffer textures (ARB_texture_buffer_object, each texel read with ld from the buffer's device copy: sgx_program.c lower_tbo), and so no GLSL 1.40 or GL 3.1"},
+   {"nocbf", SGX_DEBUG_NO_CBF,
+    "no ARB_color_buffer_float (Mesa clamping vertex and fragment colors in the shader when GL asks, compatibility contexts only), and so no GL 3.0"},
    {"noocclusion", SGX_DEBUG_NO_OCCLUSION,
     "no occlusion queries: Mesa's stand-ins, which count 0 (0.2.3 and earlier; ARB_occlusion_query stays, with no counter bits)"},
    {"nocounters", SGX_DEBUG_NO_COUNTERS,
     "occlusion queries count with #52's store, not the ISP's visibility counters"},
-   {"xfb", SGX_DEBUG_XFB,
-    "transform feedback (EXT_transform_feedback: a vertex program st's what it captures, docs/GL3.md H4), 4 buffers of 4 separate or 64 interleaved components as Intel's ICD; st packs varyings with it on"},
-   {"bigvary", SGX_DEBUG_BIGVARY,
-    "ES 3.0's varying limits, 16 vec4 (64 components) out of a vertex program and into a fragment one, which Chromium's ES 3.0 contexts require; the hardware's ten texture coordinate sets hold 40: a program past them fails to link, with the reason"},
    {"htcompile", SGX_DEBUG_HT_COMPILE,
     "a host-tiled core (the SGX530): compile every fragment program, those a fixed program would draw too"},
+   {"noxfb", SGX_DEBUG_NO_XFB,
+    "no transform feedback (EXT_transform_feedback: a vertex program st's what it captures, docs/GL3.md H4, 4 buffers of 4 separate or 64 interleaved components as Intel's ICD; st packs varyings with it on), and so no ES 3.0"},
+   {"nobigvary", SGX_DEBUG_NO_BIGVARY,
+    "ES 2.0's varying limits, not ES 3.0's 16 vec4 (64 components) out of a vertex program and into a fragment one (Chromium's ES 3.0 contexts require them; the hardware's ten texture coordinate sets hold 40, and a program past them fails to link, with the reason)"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
     "send SGX_FLUSH_HW_RENDER_TARGET at a target's destruction (hangs a srvinit microkernel)"},
    DEBUG_NAMED_VALUE_END};
@@ -144,31 +144,28 @@ sgx_get_screen_fd(struct pipe_screen *pscreen)
    return sgx_screen(pscreen)->fd;
 }
 
-/* uniform blocks: SGX_DEBUG=ubo, and only with the native integers */
+/* uniform blocks unless SGX_DEBUG=noubo, and only with the native integers */
 static bool
 sgx_ubos(void)
 {
-   return (sgx_drv_debug & (SGX_DEBUG_UBO | SGX_DEBUG_GLSL130)) ==
-          (SGX_DEBUG_UBO | SGX_DEBUG_GLSL130);
+   return sgx_glsl130() && !(sgx_drv_debug & SGX_DEBUG_NO_UBO);
 }
 
-/* vertex texture fetch: SGX_DEBUG=vtf, and only with the native integers (the
- * compiler samples in a vertex program on that path, and the sizes come from
- * its integer block) */
+/* vertex texture fetch unless SGX_DEBUG=novtf, and only with the native
+ * integers (the compiler samples in a vertex program on that path, and the
+ * sizes come from its integer block) */
 bool
 sgx_vtf(void)
 {
-   return (sgx_drv_debug & (SGX_DEBUG_VTF | SGX_DEBUG_GLSL130)) ==
-          (SGX_DEBUG_VTF | SGX_DEBUG_GLSL130);
+   return sgx_glsl130() && !(sgx_drv_debug & SGX_DEBUG_NO_VTF);
 }
 
-/* buffer textures: SGX_DEBUG=tbo, and only with the native integers (a
- * texelFetch's integer coordinate, the unpacking's integer ops) */
+/* buffer textures unless SGX_DEBUG=notbo, and only with the native integers
+ * (a texelFetch's integer coordinate, the unpacking's integer ops) */
 bool
 sgx_tbo(void)
 {
-   return (sgx_drv_debug & (SGX_DEBUG_TBO | SGX_DEBUG_GLSL130)) ==
-          (SGX_DEBUG_TBO | SGX_DEBUG_GLSL130);
+   return sgx_glsl130() && !(sgx_drv_debug & SGX_DEBUG_NO_TBO);
 }
 
 static void
@@ -186,41 +183,38 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
       /* 8: st then doesn't pack varyings (st_extensions.c), so every varying
        * keeps a texture coordinate set of its own, as the DDK's compiler
        * allocates them; a projected or plain read of a whole varying is then
-       * sampled by the PDS before the shader runs, not by the shader */
-      caps->max_tex_indirections = 8;
+       * sampled by the PDS before the shader runs, not by the shader.  A
+       * host-tiled core has five sets: 9, so st packs them (with no
+       * transform feedback to make it) */
+      caps->max_tex_indirections = f->host_tiled ? 9 : 8;
       caps->max_control_flow_depth = 32;
       /* ISA.md: 16 attributes, 10 texture coordinate sets on the SGX545 */
       caps->max_inputs = s == MESA_SHADER_VERTEX ? f->vs_inputs : f->fs_inputs;
-      /* SGX_DEBUG=bigvary: ES 3.0's 60 components into a fragment program
-       * and 64 out of a vertex one, over the ten sets' 40; a program they
-       * don't hold fails at link (sgx_create_shader_state) */
-      if (s == MESA_SHADER_FRAGMENT && (sgx_drv_debug & SGX_DEBUG_BIGVARY))
-         caps->max_inputs = 16;
+      /* (sgx_bigvary's ES 3.0 counts: st's max_varyings_es) */
       /* fragment: one output a pass, so as many as colour buffers (MRT a
-       * pass a buffer) */
+       * pass a buffer): GL 3.0's 8 */
       caps->max_outputs = s == MESA_SHADER_VERTEX
-                             ? ((sgx_drv_debug & SGX_DEBUG_BIGVARY) ? 17
-                                                                    : f->vs_outputs)
+                             ? f->vs_outputs
                           : sgx_drv_debug & SGX_DEBUG_NO_MRT ? 1
-                                                             : 4;
+                                                             : 8;
       /* Constants live in SA registers, sa9 (sa10 in a vertex program) to
        * sa127.  How many uniforms that holds depends on the program: only
        * the constants it uses go there, and mediump ones two to a register
        * (dEQP's nested struct arrays of mat4 fit in a fragment program, and
        * failed at a limit of 24 vec4).  The constants that don't fit are
        * loaded from a block in memory (ld.a.d, sgxws_const_mem), so the
-       * limit is SGX_MAX_FS_UNIFORMS (224, ES 3.0's) for a fragment program,
+       * limit is SGX_MAX_FS_UNIFORMS (256, GL 3.0's) for a fragment program,
        * and SGX_MAX_VS_UNIFORMS (384) for a vertex program: Direct3D 9's
        * vs_2_0 has 256 float constants, which games ported through a
        * D3D9-to-GL layer declare as one vec4 array (mesa/tests/sgx_vconst),
        * and librw's skinning takes 64 mat4 and its lights on top.  A vertex
        * program gets the 9 vec4 st keeps for lowered clip planes and point
        * size on top, a fragment one the 1 its alpha test keeps (mesa/tests/
-       * sgx_es3uniforms reads the 224th through an index from an attribute) */
+       * sgx_es3uniforms reads the 256th through an index from an attribute) */
       caps->max_const_buffer0_size =
          s == MESA_SHADER_VERTEX ? SGX_MAX_VS_CONST_DWORDS * sizeof(float)
                                  : SGX_MAX_FS_CONST_DWORDS * sizeof(float);
-      /* and 12 uniform blocks (SGX_DEBUG=ubo, with the native integers: the
+      /* and 12 uniform blocks (unless SGX_DEBUG=noubo, with the native integers: the
        * float path makes a block offset a float): the compiler's ld.a.d
        * from the address the driver puts in constant SGX_K_UBO + n, of a
        * copy the winsys makes in the frame (sgxws_ubo) */
@@ -229,10 +223,10 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
        * (without it GLSL selects over the whole array, a load per element) */
       caps->indirect_const_addr = true;
       caps->max_temps = f->gl_max_temps;
-      /* GLSL 1.30's integers (the compiler's native_integers): only with
-       * SGX_DEBUG=glsl130 until the GL 3.0 work passes on a board */
-      caps->integers = !!(sgx_drv_debug & SGX_DEBUG_GLSL130);
-      /* vertex texture fetch (SGX_DEBUG=vtf): the compiler's dependent smp at
+      /* GLSL 1.30's integers (the compiler's native_integers), unless
+       * SGX_DEBUG=noglsl130 */
+      caps->integers = sgx_glsl130();
+      /* vertex texture fetch (sgx_vtf): the compiler's dependent smp at
        * LOD 0 with its state in the vertex program's SA (ISA.md "Vertex
        * texture fetch"); the 16 units docs/GL3.md lists, their sizes in the
        * native-integer block (SGX_K_SIZE_UNITS) */
@@ -268,12 +262,19 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
    caps->texture_swizzle = true;
    /* GPU resets reported (sgx_get_device_reset_status): ARB_robustness */
    caps->device_reset_status_query = true;
-   /* SGX_DEBUG=bigvary: ES 3.0's 15 varying vectors and more (the default,
-    * 8, is ES 2.0's) */
-   if (sgx_drv_debug & SGX_DEBUG_BIGVARY)
-      caps->max_varyings = 16;
+   /* ES 3.0's 15 varying vectors and more, over the ten sets' 40
+    * components: an ES program they don't hold fails at link
+    * (sgx_create_shader_state).  ES only (patch 0012): desktop GL programs
+    * size themselves to the limit, so it keeps 8 (SGX_DEBUG=nobigvary: ES
+    * too) */
+   if (sgx_bigvary())
+      caps->max_varyings_es = 16;
    /* blending is shader code (STATE.md section 3): any equation per channel */
    caps->blend_equation_separate = true;
+   /* no separate stencil surface: st combines a depth-only and a stencil-only
+    * attachment into one Z24_UNORM_S8_UINT resource (st_atom_framebuffer.c),
+    * which is what a GL_STENCIL_INDEX8 renderbuffer needs to be complete */
+   caps->depth_stencil_combine = true;
    caps->uma = true;
    /* the kernel's scheduler takes a context's priority (glamor asks for
     * high, so X's copies don't queue behind a game's frames) */
@@ -281,18 +282,23 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       caps->context_priority_mask = PIPE_CONTEXT_PRIORITY_LOW |
                                     PIPE_CONTEXT_PRIORITY_MEDIUM |
                                     PIPE_CONTEXT_PRIORITY_HIGH;
+   /* EXT_multisampled_render_to_texture: a surface asks for 4 samples over
+    * a texture that keeps one.  The frame renders 4x (rt->samples) and the
+    * PBE resolves each tile into the 1-sample texture as it stores it
+    * (docs/STATE.md "Multisampling (4x)"), so no 4-sample storage exists */
+   caps->surface_sample_count = true;
    /* a texture can be a render target: no bigger than the kernel takes one */
    caps->max_texture_2d_size =
       MIN3(f->max_texture_size, screen->info->rt_max_width,
            screen->info->rt_max_height);
    caps->max_texture_cube_levels = f->max_cube_levels;
-   /* 3D textures: volumes to 256 (ES 3.0's minimum, the ICD's size) with
-    * SGX_DEBUG=tex3d (sgx_tex_volume); otherwise one texel, sampled as a 1x1
+   /* 3D textures: volumes to 256 (ES 3.0's minimum, the ICD's size)
+    * (sgx_tex_volume); with SGX_DEBUG=notex3d one texel, sampled as a 1x1
     * 2D texture (sgx_program.c lower_tex_3d).  0 would refuse every
     * glTexImage3D, and wined3d makes 1x1x1 ones at start-up for its unbound
     * units (issue #5) */
-   caps->max_texture_3d_levels = sgx_drv_debug & SGX_DEBUG_TEX3D ? 9 : 1;
-   /* uniform blocks (SGX_DEBUG=ubo): 64 KiB, as most drivers have (GL 3.1
+   caps->max_texture_3d_levels = sgx_tex3d() ? 9 : 1;
+   /* uniform blocks (sgx_ubos): 64 KiB, as most drivers have (GL 3.1
     * asks 16 KiB, and st takes ARB_uniform_buffer_object at no less; piglit's
     * generated blocks reach 32 KiB). Each is copied into the frame
     * (sgx_draw.c record_ubo) and read by ld.a.d from any offset, so the
@@ -300,7 +306,7 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
    if (sgx_ubos())
       caps->max_constant_buffer_size = SGX_UBO_BYTES;
    caps->constant_buffer_offset_alignment = 16;
-   /* buffer textures (SGX_DEBUG=tbo): texelFetch is ld from the buffer's
+   /* buffer textures (sgx_tbo): texelFetch is ld from the buffer's
     * device copy, every format unpacked in the shader (lower_tbo), so any
     * swizzle (not rgba_only, which compatibility contexts refuse).  An
     * offset of 16 keeps the texels' words aligned. 2^27 texels: GL asks for
@@ -310,10 +316,10 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       caps->max_texel_buffer_elements = SGX_TBO_MAX_TEXELS;
       caps->texture_buffer_offset_alignment = 16;
    }
-   /* ARB_color_buffer_float (SGX_DEBUG=cbf): the driver has no color clamp
-    * of its own, so st clamps with fsat in the shader as GL's state asks.
-    * Mesa leaves the extension out of core contexts */
-   caps->vertex_color_unclamped = !!(sgx_drv_debug & SGX_DEBUG_CBF);
+   /* ARB_color_buffer_float unless SGX_DEBUG=nocbf: the driver has no color
+    * clamp of its own, so st clamps with fsat in the shader as GL's state
+    * asks. Mesa leaves the extension out of core contexts */
+   caps->vertex_color_unclamped = !(sgx_drv_debug & SGX_DEBUG_NO_CBF);
    /* occlusion queries, ARB_occlusion_query2, EXT_occlusion_query_boolean
     * (sgx_state.c): in the ISP's visibility registers when the kernel and
     * microkernel collect them (sgxws_vis_ok), else #52's store.  Without the
@@ -324,8 +330,9 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * checked on the CPU (sgx_state.c sgx_render_condition) */
    caps->conditional_render = caps->conditional_render_inverted =
       caps->occlusion_query;
-   /* a pass a colour buffer (sgx_draw_vbo); SGX_DEBUG=nomrt for one */
-   caps->max_render_targets = sgx_drv_debug & SGX_DEBUG_NO_MRT ? 1 : 4;
+   /* a pass a colour buffer (sgx_draw_vbo), so GL 3.0's 8 (a draw runs once
+    * for each buffer its shader writes); SGX_DEBUG=nomrt for one */
+   caps->max_render_targets = sgx_drv_debug & SGX_DEBUG_NO_MRT ? 1 : 8;
    /* each target's pass has its own colour epilogue (sgx_blend_rt): its own
     * blend and colour mask, GL_EXT_draw_buffers2 and
     * GL_ARB_draw_buffers_blend (Portal and other Source games use
@@ -334,34 +341,43 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
    /* textureLod (and textureGrad, lowered to it: sgx_lower_tex) in a fragment
     * shader: a dependent smp with its LOD (ARB_shader_texture_lod) */
    caps->fragment_shader_texture_lod = true;
-   /* EXT_texture_array (2D arrays; lower_tex_array), with glsl130 */
-   if (sgx_drv_debug & SGX_DEBUG_GLSL130)
+   /* EXT_texture_array (2D arrays; lower_tex_array), with the native
+    * integers (sgx_glsl130) */
+   if (sgx_glsl130())
       caps->max_texture_array_layers = 256;
    /* OES_texture_half_float_linear: F16 textures are F32 planes the TPU
     * doesn't filter; LINEAR at one level is four taps in the shader
-    * (sgx_tex_float_planes, lower_srgb_filter).  With them (glsl130) */
-   caps->texture_half_float_linear = !!(sgx_drv_debug & SGX_DEBUG_GLSL130);
-   /* EXT_transform_feedback (SGX_DEBUG=xfb): the vertex program stores the
+    * (sgx_tex_float_planes, lower_srgb_filter).  With them (sgx_glsl130) */
+   caps->texture_half_float_linear = sgx_glsl130();
+   /* EXT_transform_feedback (sgx_xfb): the vertex program stores the
     * captured outputs (docs/GL3.md H4), at the limits Intel's ICD gave */
-   if (sgx_drv_debug & SGX_DEBUG_XFB) {
+   if (sgx_xfb()) {
       caps->max_stream_output_buffers = 4;
       caps->max_stream_output_separate_components = 4;
       caps->max_stream_output_interleaved_components = 64;
    }
    /* GL_FRAMEBUFFER_SRGB: st hands over a linear view of the buffer when it's
     * off, the sRGB one (encoded: lower_srgb_output) when on; with the sRGB
-    * render targets (SGX_DEBUG=glsl130) */
-   caps->dest_surface_srgb_control = !!(sgx_drv_debug & SGX_DEBUG_GLSL130);
-   /* 1.30 with SGX_DEBUG=glsl130 (native integers, EXT_texture_integer),
-    * for the GL 3.0 work's tests on a board; 1.40 with its uniform blocks
-    * and buffer textures as well (SGX_DEBUG=glsl130,ubo,tbo).  Mesa takes
-    * either only with the GL version it belongs to (GL 3.0, 3.1) */
+    * render targets (sgx_glsl130) */
+   caps->dest_surface_srgb_control = sgx_glsl130();
+   /* GLSL 1.30 and GLSL ES 3.00 with the native integers
+    * (EXT_texture_integer); 1.40 with uniform blocks and buffer textures as
+    * well (SGX_DEBUG=notbo keeps 1.30), Mesa taking it only with GL 3.1;
+    * 1.20 and 1.00 with SGX_DEBUG=noglsl130 */
    caps->glsl_feature_level = caps->glsl_feature_level_compatibility =
-      sgx_ubos() && sgx_tbo()                ? 140
-      : sgx_drv_debug & SGX_DEBUG_GLSL130 ? 130
-                                          : 120;
-   caps->essl_feature_level = 100;
+      sgx_ubos() && sgx_tbo() ? 140
+      : sgx_glsl130()         ? 130
+                              : 120;
+   caps->essl_feature_level = sgx_glsl130() ? 300 : 100;
    caps->max_viewports = 1;
+   /* EXT_clip_control (ARB_clip_control): both clip depth ranges, [-1,1] and
+    * [0,1], are the TA's viewport z offset and scale, which st fills from the
+    * mode ([0,1]: scale f-n, offset n; STATE.md "Viewport"), and the clip
+    * origin is the sign of the y scale, which st flips, so the viewport goes
+    * through as it is.  The TA clips to [-w,w] in z either way, so a [0,1]
+    * draw's vertex program clips z >= 0 itself (add_halfz_clip_plane;
+    * docs/GL3.md "GL_EXT_clip_control") */
+   caps->clip_halfz = true;
    caps->vendor_id = screen->info->pci_vendor;
    caps->device_id = screen->info->pci_device;
    caps->fs_coord_origin_upper_left = true;
@@ -405,6 +421,17 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       caps->dmabuf = DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT;
 }
 
+/* A planar format's planes are read back as they were stored, one channel a
+ * plane.  A packed 10:10:10:2 is one plane a channel too, but its planes would
+ * have to come back packed, which no piece gives it yet (docs/GL3.md: "10:10:10:2
+ * retired, the packed word is missing"), so an array or a volume of one keeps
+ * the answer a 2D texture gets (st degrades it, as it did before) */
+static bool
+tex_planes_sampled(enum pipe_format format)
+{
+   return format != PIPE_FORMAT_R10G10B10A2_UNORM;
+}
+
 static bool
 sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
                         enum pipe_texture_target target, unsigned sample_count,
@@ -422,13 +449,15 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
       return false;
    /* 4x: 2x2 samples a pixel, resolved by the PBE as each tile is stored
     * (STATE.md "Multisampling (4x)"), when the kernel makes 4x targets.  A
-    * colour or depth/stencil renderbuffer only: its samples don't outlive
-    * the render, so nothing samples or displays them */
+    * colour or depth/stencil target (a renderbuffer, no sampler), or the
+    * surface of EXT_multisampled_render_to_texture over a 1-sample texture:
+    * that texture is sampled, but what it holds is the resolved pixel */
    if (sample_count > 1) {
       if (sample_count != 4 ||
           sgx_screen(pscreen)->info->rt_max_samples < 4 ||
           target != PIPE_TEXTURE_2D ||
-          (usage & ~(PIPE_BIND_RENDER_TARGET | PIPE_BIND_DEPTH_STENCIL)))
+          (usage & ~(PIPE_BIND_RENDER_TARGET | PIPE_BIND_DEPTH_STENCIL |
+                     PIPE_BIND_SAMPLER_VIEW)))
          return false;
    }
 
@@ -439,7 +468,9 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
           format != PIPE_FORMAT_B8G8R8X8_UNORM)
          return false;
    }
-   if (usage & PIPE_BIND_RENDER_TARGET) {
+   /* 16- and 10-bit integers: a word a channel, as R32 and the RG32 /
+    * RGBA32 planes (sgx_tex_int_conv); checked below */
+   if ((usage & PIPE_BIND_RENDER_TARGET) && !sgx_tex_int_conv(format)) {
       /* the PBE's formats (sgx_resource_target).  Not 565: st would then
        * pick it for GL_RGB565 textures, and T1 0x05 hands the compiler's
        * unpack R and B swapped; RGBA8 stands in */
@@ -460,18 +491,45 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
           format != PIPE_FORMAT_R32_UINT && format != PIPE_FORMAT_R32_SINT &&
           /* RG32 and RGBA32: a pass a channel into their planes; and sRGB
            * (encoded by the program, blended in it with integer ops:
-           * lower_srgb_output); under SGX_DEBUG=glsl130 until they pass on
-           * a board */
-          !((sgx_drv_debug & SGX_DEBUG_GLSL130) &&
+           * lower_srgb_output); with the native integers (sgx_glsl130) */
+          !(sgx_glsl130() &&
             (format == PIPE_FORMAT_R8G8B8A8_SRGB ||
              format == PIPE_FORMAT_B8G8R8A8_SRGB ||
+             /* stored as RGBA8 with R (and G) written alone, as their
+              * linear twin is (sgx_resource_target), the program encoding
+              * them (lower_srgb_output) */
+             format == PIPE_FORMAT_R8_SRGB ||
+             format == PIPE_FORMAT_R8G8_SRGB ||
+             /* (st's GL_SRGB8: sampled already, so renderable too) */
+             format == PIPE_FORMAT_R8G8B8X8_SRGB ||
+             format == PIPE_FORMAT_B8G8R8X8_SRGB ||
              /* F32 planes, as RGBA32 (EXT_packed_float wants it rendered;
               * sampled back converted, sgx_tex_f32_conv) */
              format == PIPE_FORMAT_R11G11B10_FLOAT ||
+             /* RGB10_A2 the same way, clamped and rounded to its steps by
+              * the program (rt_unorm10): GL 3.0 and ES 3.0 render it */
+             format == PIPE_FORMAT_R10G10B10A2_UNORM ||
              format == PIPE_FORMAT_R32G32B32A32_UINT ||
              format == PIPE_FORMAT_R32G32B32A32_SINT ||
              format == PIPE_FORMAT_R32G32_UINT ||
-             format == PIPE_FORMAT_R32G32_SINT)))
+             format == PIPE_FORMAT_R32G32_SINT ||
+             /* float: R32F a word, the rest F32 planes, a pass a
+              * plane (EXT_color_buffer_float) */
+             format == PIPE_FORMAT_R32_FLOAT ||
+             format == PIPE_FORMAT_R16_FLOAT ||
+             format == PIPE_FORMAT_R32G32_FLOAT ||
+             format == PIPE_FORMAT_R16G16_FLOAT ||
+             format == PIPE_FORMAT_R32G32B32A32_FLOAT ||
+             format == PIPE_FORMAT_R16G16B16A16_FLOAT)))
+         return false;
+      /* a float word or plane target is blended by the program
+       * (blend_plane), RGB10_A2's too, but not a 32-bit float one:
+       * EXT_float_blend stays off */
+      if ((usage & PIPE_BIND_BLENDABLE) && sgx_tex_raw32(format) &&
+          ((!util_format_is_float(format) &&
+            format != PIPE_FORMAT_R10G10B10A2_UNORM) ||
+           util_format_get_component_bits(format, UTIL_FORMAT_COLORSPACE_RGB,
+                                          0) == 32))
          return false;
       /* integer render targets aren't multisampled */
       if (sample_count > 1 &&
@@ -484,12 +542,16 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
       if (format != PIPE_FORMAT_Z16_UNORM &&
           format != PIPE_FORMAT_Z24X8_UNORM &&
           format != PIPE_FORMAT_Z24_UNORM_S8_UINT &&
+          /* GL_STENCIL_INDEX8's renderbuffer: never a zsbuf of its own (no
+           * separate stencil surface), st copies it into the combined
+           * Z24S8 when one is bound (caps.depth_stencil_combine) */
+          !(pscreen->caps.depth_stencil_combine &&
+            format == PIPE_FORMAT_S8_UINT && sample_count <= 1) &&
           /* ARB_depth_buffer_float: the ISP and the ZLS keep every depth as
            * float32 already, and the sampler reads it as F32 (sgx_tex_depth);
            * the CPU copy keeps its own format */
-          !((sgx_drv_debug & SGX_DEBUG_GLSL130) &&
-            (format == PIPE_FORMAT_Z32_FLOAT ||
-             format == PIPE_FORMAT_Z32_FLOAT_S8X24_UINT)))
+          !(sgx_glsl130() && (format == PIPE_FORMAT_Z32_FLOAT ||
+                              format == PIPE_FORMAT_Z32_FLOAT_S8X24_UINT)))
          return false;
    }
    if (usage & PIPE_BIND_VERTEX_BUFFER) {
@@ -511,18 +573,30 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
    if ((usage & PIPE_BIND_SAMPLER_VIEW) && !sgx_tex_format(format) &&
        !(usage & PIPE_BIND_RENDER_TARGET))
       return false;
+   /* A8, L8 and LA88 on a host-tiled core: no T1 code of its returns GL's
+    * channels for them (sgx530-host-tiling.md), so st keeps them as RGBA8,
+    * the texels expanded on upload */
+   if ((usage & PIPE_BIND_SAMPLER_VIEW) && sgx_screen(pscreen)->core->host_tiled &&
+       (format == PIPE_FORMAT_A8_UNORM || format == PIPE_FORMAT_L8_UNORM ||
+        format == PIPE_FORMAT_L8_SRGB || format == PIPE_FORMAT_L8A8_UNORM ||
+        format == PIPE_FORMAT_L8A8_SRGB))
+      return false;
    /* float and snorm textures (F32 planes, sgx_tex_float_planes; offset
-    * binary bytes, sgx_tex_snorm): with the GL 3.0 work, until they pass on
-    * a board */
+    * binary bytes, sgx_tex_snorm): with the native integers (sgx_glsl130) */
    if ((usage & PIPE_BIND_SAMPLER_VIEW) &&
        (sgx_tex_float_planes(format) || sgx_tex_snorm(format)) &&
-       format != PIPE_FORMAT_R32_FLOAT &&
-       !(sgx_drv_debug & SGX_DEBUG_GLSL130))
+       format != PIPE_FORMAT_R32_FLOAT && !sgx_glsl130())
+      return false;
+   /* 16- and 10-bit integers widened to words: with the native integers,
+    * one sample */
+   if (sgx_tex_int_conv(format) &&
+       (usage & (PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET)) &&
+       (!sgx_glsl130() || sample_count > 1))
       return false;
    /* RG32 and RGBA32: a read a plane (the compiler's tex_r32x2 / x4), with
     * the native integers */
    if ((usage & PIPE_BIND_SAMPLER_VIEW) && sgx_tex_raw32(format) > 1 &&
-       !(sgx_drv_debug & SGX_DEBUG_GLSL130))
+       !sgx_glsl130())
       return false;
    switch (target) {
    case PIPE_BUFFER:
@@ -532,22 +606,29 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
    case PIPE_TEXTURE_RECT:
    case PIPE_TEXTURE_CUBE:
       return true;
-   /* A volume holds 8-, 16- and 32-bit texels (sgx_tex_volume); without
-    * SGX_DEBUG=tex3d, one texel, kept as a 2D texture (max_texture_3d_levels).
+   /* A volume holds 8-, 16- and 32-bit texels (sgx_tex_volume); with
+    * SGX_DEBUG=notex3d, one texel, kept as a 2D texture (max_texture_3d_levels).
     * Render targets answer as a 2D texture's: st picks GL_RGB 565's and
     * GL_RGBA 4444's format only among renderable ones, and checks a layer
     * attached to a framebuffer as a 2D texture anyway (rendering into a
     * volume's layer isn't done: TEX.md section 14) */
    case PIPE_TEXTURE_3D:
-      return !(sgx_drv_debug & SGX_DEBUG_TEX3D) ||
-             (!(usage & PIPE_BIND_DEPTH_STENCIL) && !sgx_tex_word32(format) &&
-              !sgx_tex_raw32(format));
+      /* (the 32-bit word formats as well: one plane a channel, each plane a
+       * whole volume at sgx_tex_plane_stride, T1 layout 1 and format F32;
+       * a depth format's rows are a 2D layout, no volume of one) */
+      return !sgx_tex3d() ||
+             (!(usage & PIPE_BIND_DEPTH_STENCIL) && !sgx_tex_depth(format) &&
+              tex_planes_sampled(format));
    /* a 2D texture a layer at a layer stride, the program choosing the
     * layer's address (sgx_program.c lower_tex_array): with the native
-    * integers it needs; not the planar formats (a plane is a whole chain) */
+    * integers it needs.  A planar (32-bit word) one too: its planes are a
+    * layer stack each, layer-major (sgx_texture.c face_stride_levels), so
+    * the program moves T2 on by plane * layers * the layer stride.  A 1D
+    * array stays non-planar (lower_1d makes it 2D before that) */
    case PIPE_TEXTURE_2D_ARRAY:
+      return sgx_glsl130() && tex_planes_sampled(format);
    case PIPE_TEXTURE_1D_ARRAY: /* a 2D one a texel high (lower_1d) */
-      return (sgx_drv_debug & SGX_DEBUG_GLSL130) && sgx_tex_raw32(format) < 2;
+      return sgx_glsl130() && sgx_tex_raw32(format) < 2;
    default:
       return false;
    }
@@ -638,6 +719,10 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
    /* the winsys refused a core without a description */
    screen->core =
       sgx_core_lookup(screen->info->core_id, screen->info->core_revision);
+   /* a host-tiled core (the SGX530): ES 2.0's float path, no GLSL 1.30 or
+    * color buffer float (its host-tiled path is proven only there) */
+   if (screen->core->host_tiled)
+      sgx_drv_debug |= SGX_DEBUG_NO_GLSL130 | SGX_DEBUG_NO_CBF;
    /* the name says which path occlusion queries count on: the ISP's
     * visibility registers when the kernel and microkernel collect them
     * (DRM_POWERVR_SGX_EXT_VIS_RESULTS), else #52's store from every pixel --
@@ -660,7 +745,8 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
    screen->base.is_format_supported = sgx_is_format_supported;
    screen->base.context_create = sgx_context_create;
    for (unsigned i = 0; i < MESA_SHADER_STAGES; i++)
-      screen->base.nir_options[i] = sgx_get_nir_options();
+      screen->base.nir_options[i] =
+         sgx_get_nir_options(screen->core->host_tiled);
 
    sgx_resource_screen_init(screen);
    sgx_fence_screen_init(screen);

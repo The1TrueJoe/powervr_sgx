@@ -84,6 +84,10 @@ the Morton interleave of x and y with **y in the lowest bit**
 
     i = morton_y_first(x mod t, y mod t) + t*t * ((y / t) * (w / t) + x / t)
 
+The SGX530 orders the tiles of each `min(w, h)` square in Morton order too, so the square
+is one Morton order (**hardware, open driver**: a 64×64 cube map on an OMAP3630 board,
+[log](log/entries/2026-12-07-1600-sgx530-cube-maps.md)).
+
 | capture | bit map read off the capture (index bit = coordinate bit) |
 |---|---|
 | p8x32 | y0 x0 y1 x1 y2 x2 \| y3 y4 |
@@ -119,6 +123,10 @@ powers of two). m16 (16×16, 5 levels, 0x554 bytes), m32x8 (32×8 → 16×4 →
 8×2 → 4×1 → 2×1 → 1×1, 0x55c bytes) and m565 (RGB565, 0x2aa bytes) match
 texel for texel. T2 is the base; nothing else in the texture words moves
 with the level count (STATE.md).
+
+The SGX530 walks the same chain (**hardware**, `mip530` on the OMAP3630 test
+board, 2026-12-07), but its T0 b21-26 LOD bias has no bias at 32, not 0x3f
+(porting/cores/sgx530-host-tiling.md).
 
 **A chain from any level** (**hardware**, open driver:
 `mesa/tests/sgx_baselevel`, a CE5300 board, 2026-11-25): T2 at a level's
@@ -565,6 +573,12 @@ and 34560/34560 samples at 4.
 - **FBOs** use the same order as windows: rows top-down (row 0 is the FBO's
   last row in GL's y-up terms), 32 × 16 tiles over the padded width, the
   same bits inside a tile, at 1 and 4 samples.
+- **A 4x render over a 1-sample depth texture** (an `EXT_multisampled_render_
+  to_texture` depth attachment) stores four samples a pixel too, and the
+  texture keeps one: the driver rewrites the buffer on the CPU when the
+  render's sample count changes, 4 -> 1 keeping sample 0 and 1 -> 4
+  replicating the pixel, so the load has the layout it reads
+  (`sgx_resource_zls_recount`).
 - **A 16-bit depth buffer is stored as float32 too**, in the same order (as
   the store proven above already showed for its values).
 - **The stencil** is one byte per sample right after the depth (at
@@ -643,15 +657,60 @@ the same plane stride. A plane is sampled as T1 0x0c, which returns the
 word unchanged, layout 2, NEAREST: the sampler picks the face and the level.
 LINEAR on a float cube is four NEAREST taps in the shader on the face GL
 picks, each turned back into a direction (a tap past the edge reads the
-face beside it). `mesa/tests/sgx_cubeplanes`: every texel of every face
+face beside it). A mipmapped sample's LOD is the shader's: log2 of the
+longer coarse derivative scaled by the base level's size (the direction's
+times the face's width over 2|ma| for a cube), plus the shader's bias and
+the sampler's bias, clamped to MIN_LOD / MAX_LOD; a NEAREST mip filter takes
+floor(lod + 0.5), a LINEAR one floor(lod) and floor(lod) + 1 mixed by lod's
+fraction, and lod at or below 0 takes the magnification filter at level 0.
+The taps are `texelFetch`-like lookups at those levels, so LINEAR_MIPMAP_*
+filters a mipmapped float texture (2D as well as cube) instead of reading
+one level. A level's tap is four dependent reads (one a chain), so the second
+level's taps sit in an if and are read only where its weight isn't 0 --
+neither for a magnified sample (the first level alone is the answer) nor for
+one on a level's texels. The mix uses that same weight, so a pixel that runs
+the then-side anyway (a branch whose instances disagree may, ISA.md "a
+divergent branch") still gets the level-0 value: the branch can save reads,
+not change a value -- an A/B of the two framebuffers with a footprint whose
+LOD crosses the cutoff across the screen is pixel for pixel identical. On a
+512x512 quad of RGBA16F a magnified LINEAR_MIPMAP_LINEAR sample is 0.95 ms a
+frame against 1.74 (16 reads instead of 32; LINEAR_MIPMAP_NEAREST, the four
+taps of one level, is 0.83), and the LOD arithmetic is a tenth of that.
+`mesa/tests/sgx_cubeplanes`: every texel of every face
 and level of 8, 16 and 64 texel cubes in RGBA16F, RGB16F, LA16F, RGBA32F
 and L32F, mipmapped and through the level-0 copy, and a magnified half-float
 face with LINEAR against a bilinear filter: all right.
+`mesa/tests/sgx_f16cube`: a cube's and a 2D texture's 3-level chain sampled
+at LOD 0.5, 1.0 and 1.5 with both mip modes and magnified: all right.
 
 **NPOT faces** (**capture**). The DDK samples a 12×12, 15×15 or 20×20 cube
 as one linear face (T1 layout 3, a buffer of one face's bytes at the 8-texel
 pitch) and fails every NPOT cube test in dEQP-GLES2 (**hardware**); layout 2
 has no NPOT form that we know of.
+
+So the driver never lets the sampler read an NPOT cube (**hardware, open
+driver**, 2026-12-08). Each level is an atlas: the six faces one under the
+other in GL order, a linear w×6h texture at the 8-texel pitch, the levels
+apart on 64 bytes (`sgx_tex_npot_cube`, `sgx_tex_offset`). The fragment
+program's seamless taps (the four of a LINEAR filter, at one or two levels)
+each become a NEAREST read of that atlas at (s, (face + t)/6)
+(`lower_npot_cube`), with t clamped to the face's texel centers so that a
+corner tap doesn't spill into the next face. The level is in the state the
+shader builds (from the `SGX_K_NPOT` table), and the TPU reads a sample's
+state once per 2×2 quad, from its first pixel: the quad takes that pixel's
+LOD, which is the same as GL's for an affine footprint.
+
+A first try kept the faces apart and picked the face in the state, per quad.
+It took 31 GPU resets in 93 dEQP cases: the face of the quad's fourth pixel is
+extrapolated from coarse derivatives, which is exact only for an affine value,
+and an extrapolated face key past 5 reads outside the texture. With the face
+in the coordinate, every pixel picks its own.
+
+Not covered, and still not drawn: sRGB, depth and the 32-bit word formats,
+faces over 341 texels (T1's 12-bit height holds 6h − 1 up to 2047), views from
+a later base level, and vertex shader samples. Nor without the native integers
+(`SGX_DEBUG=noglsl130`) or on a host-tiled core: there an NPOT cube keeps its
+old faces and the stopgap guard (PIGLIT.md).
 
 ## 9. What is proven on hardware, pixel for pixel
 
@@ -919,12 +978,41 @@ NEAREST, so each tap that falls outside takes the border before the weights
 mix. The border color is a GL float color. For integer, sRGB and luminance
 formats it goes through the same conversion and swizzle as the texel.
 
-The driver does this since mesa-gallium c01cac3 (`lower_tex_filter`, the
-sRGB filter generalized; the border colors are driver constants at k 960 +
-4 per sampler), for a CLAMP_TO_BORDER texture sampled at one level: one
-tap for NEAREST, four for LINEAR, two in 1D. Mipmapped minification still
-clamps to the edge. It hasn't run on the board yet (**unconfirmed**). A
-native border mode, if the replays find one, replaces it.
+The open driver does this in `mesa/sgx` (`lower_border`, `sgx_program.c`).
+A unit's CLAMP_TO_BORDER axes are variant bits (`border`); st/mesa turns
+GL_CLAMP under LINEAR into CLAMP_TO_BORDER with the coordinate saturated,
+so the edge texel and the border mix half and half there. Per sample, a
+coordinate below 0 or at 1 and above (a rectangle's size) on a border axis
+takes the sampler's border color from driver constants `SGX_K_BORDER` +
+4u: raw words for an integer view, floats otherwise. LINEAR at one level
+on s and t keeps the texture unit's own filter, clamped to the edge, and
+mixes the border in by its weight (`border_lin`). Past the edge, the
+clamped taps repeat the edge texel, so per axis the sample keeps
+sat(0.5 + w/2 − w·|s − 0.5|) (s normalized, w the level's size). That is
+one FMA and a saturate an axis, from `SGX_K_BORDER_W` + 4u (−w and
+0.5 + w/2 for s, then t); a rectangle keeps sat(w/2 + 0.5 − |x − w/2|). The
+border takes 1 minus the product of the axes. Three things keep it cheap:
+
+- A projected sample stays projected. The unit divides by q; the shader
+  takes 1/q only for the weight and the outside tests. Dividing in the
+  shader made the read dependent.
+- In fixed-function programs (mediump) the weight is rounded through F16.
+  An F32 weight kept the multiply F32 and the sample unpacked to F32, four
+  more instructions a texture.
+- A border color of all zeros (variant bit `border_zero`) is just the
+  sample times the weight, with no constant load or mix.
+
+In `sgx_gl1bench -c 2` (every lightmap sample CLAMP_TO_BORDER) a frame
+takes 34.7 ms without the border (dev, drawing the edge texel), 87 ms with
+four taps (`lower_srgb_filter`, each tap choosing on its own), 56 ms with
+the first weighted version and 41.0 ms now. The rest is about 5 ms of GPU
+ALU a frame: 1/q, two axes, the product and the mix.
+
+The four taps stay for a 3D texture's r axis, a sampler with one filter
+NEAREST, and float planes, which the unit doesn't filter. Not lowered:
+cube maps (no border), depth and shadow samples, sRGB and snorm views
+(decoded after the sample), offsets, texelFetch and gather, and mipmapped
+minification, which still clamps to the edge.
 
 ## 14. Volume (3D) textures
 
@@ -997,8 +1085,12 @@ whole chain, as the TPU takes the level count from the size); an upload
 converts the slice as a linear one would be (`encode_rect`), then puts each
 texel at its index (`encode_volume_slice`). The texture words: T1 layout 1,
 T3 depth - 1, T0 wrap R; an F16 return's T3 keeps the depth. The 8-, 16- and
-32-bit formats with a sampler code (RGBA8 and RGB565 tested), not the 32-bit
-word formats (depth, R32, the planar ones).
+32-bit formats with a sampler code (RGBA8 and RGB565 tested) and the 32-bit
+word formats (R32 and the planar ones, an F32 plane a channel): those are one
+volume a plane at `sgx_tex_plane_stride` (4 KiB-aligned), the slice encoded
+into each plane's copy, layout 1 with format F32 (0x12); a read of channel c
+is a sample of plane c, which the compiler makes one dependent read a plane
+(`tex_r32x4`). A depth format's rows are a 2D layout: no volume of one.
 
 **Tests** on a CE5300 board (2026-11-20; `mesa/tests/sgx_tex3d.c`, every
 texel read back through `texture3D`): 15 sizes from 4x4x4 to 256x256x256
@@ -1151,9 +1243,8 @@ until it is confirmed.
 
 ### 13. Border color
 
-- The open driver's CLAMP_TO_BORDER lowering (mesa-gallium c01cac3) has
-  not run on the board → piglit `texwrap formats bordercolor` on the
-  CE5300 board.
+- `lower_border` on the board → piglit `texwrap` (every format, bordercolor
+  and its swizzled form), on a CE5300 board.
 - Code 3 under LINEAR filtering and on mipmapped textures → a `bbase`-style
   replay with T0 b12 set and a mipmapped texture.
 

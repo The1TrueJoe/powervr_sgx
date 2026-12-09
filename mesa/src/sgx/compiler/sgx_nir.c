@@ -13,10 +13,12 @@
 #include <string.h>
 
 #include "nir.h"
+#include "nir_intrinsics.h"
 #include "nir_builder.h"
 #include "nir_builtin_builder.h"
 #include "nir_deref.h"
 #include "nir_legacy.h"
+#include "util/u_call_once.h"
 
 #include "sgx_priv.h"
 
@@ -43,6 +45,9 @@ static const nir_shader_compiler_options options = {
     * mov; I1 does not survive a deschedule and the hand-off is unreliable.
     * Do the 16x16 partial products in NIR instead. */
    .lower_mul_high = true,
+   /* no bit reverse instruction: shifts and masks (nir_lower_alu), and
+    * nir_opt_algebraic leaves an open-coded one as it is */
+   .lower_bitfield_reverse = true,
    .lower_extract_byte = true,
    .lower_extract_word = true,
    .lower_insert_byte = true,
@@ -55,8 +60,11 @@ static const nir_shader_compiler_options options = {
    .float_mul_add16 =
       nir_float_muladd_support_has_fmad | nir_float_muladd_support_fuse,
    .no_integers = true,
-   .max_unroll_iterations = 8, /* (a 16-trip loop with a break unrolled to
-                                  125 instructions) */
+   /* 16: a loop over a sampler array as long as the 16 texture units must
+    * unroll, or GLSL 1.10 refuses its indexing at link
+    * (force_indirect_unrolling_sampler); 8 on the host-tiled core
+    * (sgx_nir_options_ht) */
+   .max_unroll_iterations = 16,
    .lower_int64_options = ~0,
    /* (not lower_doubles_options = ~0: GLSL ES has no doubles, and with it
     * 144 dEQP fragment loops came out wrong on hardware) */
@@ -71,6 +79,24 @@ const nir_shader_compiler_options *
 sgx_nir_options(void)
 {
    return &options;
+}
+
+/* the host-tiled core: as above, unrolling up to 8 trips */
+static nir_shader_compiler_options options_ht;
+
+static void
+init_options_ht(void)
+{
+   options_ht = options;
+   options_ht.max_unroll_iterations = 8;
+}
+
+const nir_shader_compiler_options *
+sgx_nir_options_ht(void)
+{
+   static util_once_flag once = UTIL_ONCE_FLAG_INIT;
+   util_call_once(&once, init_options_ht);
+   return &options_ht;
 }
 
 /* ------------------------------------------------------------------------
@@ -345,7 +371,24 @@ lower_sincos_instr(nir_builder *b, nir_alu_instr *alu, void *data)
    nir_def *u = nir_ffract(
       b, nir_fmad(b, x, nir_imm_float(b, 0.5 / M_PI), nir_imm_float(b, c)));
    nir_def *t = nir_fmad(b, u, nir_imm_float(b, 4.0), nir_imm_float(b, -2.0));
-   nir_def *r = nir_fsin_agx(b, t);
+   nir_def *r;
+   if (*(const bool *)data) {
+      /* the SGX530 has no fsin (ISA.md "SGX530"): fold t onto [-1, 1]
+       * (sin(t * pi/2) = sin((2 - t) * pi/2)), then sin's odd Taylor
+       * polynomial to f^11, within 2e-7 there */
+      static const float k[] = {-3.598843235e-06f, 1.604411848e-04f, -4.681754135e-03f,
+                                7.969262625e-02f, -6.459640975e-01f, 1.570796327f};
+      nir_def *f = nir_fmad(
+         b, nir_fmin(b, nir_fmax(b, t, nir_imm_float(b, -1.0)), nir_imm_float(b, 1.0)),
+         nir_imm_float(b, 2.0), nir_fneg(b, t));
+      nir_def *g = nir_fmul(b, f, f);
+      r = nir_imm_float(b, k[0]);
+      for (unsigned i = 1; i < ARRAY_SIZE(k); i++)
+         r = nir_fmad(b, r, g, nir_imm_float(b, k[i]));
+      r = nir_fmul(b, r, f);
+   } else {
+      r = nir_fsin_agx(b, t);
+   }
    if (alu->def.bit_size == 16)
       r = nir_f2f16(b, r);
    nir_def_replace(&alu->def, r);
@@ -353,10 +396,10 @@ lower_sincos_instr(nir_builder *b, nir_alu_instr *alu, void *data)
 }
 
 static bool
-lower_sincos(nir_shader *s)
+lower_sincos(nir_shader *s, bool sgx530)
 {
    return nir_shader_alu_pass(s, lower_sincos_instr, nir_metadata_control_flow,
-                              NULL);
+                              &sgx530);
 }
 
 /* sampler derefs -> texture/sampler indices: the caller's unit for the
@@ -1958,14 +2001,10 @@ assign_io(struct sgx_ctx *c)
          obase[i] = c->vary->set_comps[i] ? (int)k : -1;
          k += c->vary->set_comps[i];
       }
-      c->psize_reg = k;
-      c->n_out_regs = k + (c->vary->point_size ? 1 : 0);
       for (unsigned j = 0; j < 4; j++)
          c->out_reg[VARYING_SLOT_POS * 4 + j] = j;
-      if (c->vary->point_size)
-         c->out_reg[VARYING_SLOT_PSIZ * 4] = c->psize_reg;
       /* the clip distances (nir_lower_clip_vs: planes 0..n-1, a disabled one
-       * below the last 0.0) after everything else, one o register each */
+       * below the last 0.0) after the sets, one o register each */
       unsigned nclip = 0;
       nir_foreach_shader_out_variable (var, s) {
          if (var->data.location == VARYING_SLOT_CLIP_DIST0 ||
@@ -1982,10 +2021,14 @@ assign_io(struct sgx_ctx *c)
       if (s->info.clip_distance_array_size)
          nclip = MIN2(nclip, s->info.clip_distance_array_size);
       c->n_clip = nclip;
-      c->clip_o = c->n_out_regs;
+      c->clip_o = k;
       for (unsigned p = 0; p < nclip; p++)
          c->out_reg[VARYING_SLOT_CLIP_DIST0 * 4 + p] = c->clip_o + p;
-      c->n_out_regs += nclip;
+      /* then the point size: the TA takes the last output dword as it */
+      c->psize_reg = k + nclip;
+      c->n_out_regs = c->psize_reg + (c->vary->point_size ? 1 : 0);
+      if (c->vary->point_size)
+         c->out_reg[VARYING_SLOT_PSIZ * 4] = c->psize_reg;
       nir_foreach_shader_out_variable (var, s)
          if (var->data.location >= VARYING_SLOT_VAR0)
             if (!map_varying(c->out_reg, c->out_hi, var, c->vary, obase,
@@ -2460,6 +2503,45 @@ alu_src_is_k(nir_alu_instr *alu, unsigned i, int64_t k)
    return true;
 }
 
+/* x == ±inf and x != ±inf (GLSL's isinf is abs(x) == inf): an integer
+ * compare of the bits.  The float compare is a test of a - b, and
+ * inf - inf is NaN, so it never finds an infinity equal.  For the same
+ * reason x != x (isnan) is true of an infinity: a NaN's magnitude bits are
+ * above inf's */
+static bool
+inf_cmp_instr(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   if ((alu->op != nir_op_feq && alu->op != nir_op_fneu) ||
+       nir_src_bit_size(alu->src[0].src) != 32)
+      return false;
+   if (nir_alu_srcs_equal(alu, alu, 0, 1)) {
+      b->cursor = nir_before_instr(&alu->instr);
+      nir_def *mag = nir_iand_imm(b, nir_ssa_for_alu_src(b, alu, 0),
+                                  0x7fffffff);
+      nir_def *inf = nir_imm_int(b, 0x7f800000);
+      nir_def_replace(&alu->def, alu->op == nir_op_fneu ? nir_ult(b, inf, mag)
+                                                        : nir_uge(b, inf, mag));
+      return true;
+   }
+   for (unsigned i = 0; i < 2; i++) {
+      if (!nir_src_is_const(alu->src[i].src))
+         continue;
+      bool inf = true;
+      for (unsigned c = 0; c < alu->def.num_components; c++)
+         inf &= isinf(nir_src_comp_as_float(alu->src[i].src,
+                                            alu->src[i].swizzle[c]));
+      if (!inf)
+         continue;
+      b->cursor = nir_before_instr(&alu->instr);
+      nir_def *x = nir_ssa_for_alu_src(b, alu, 1 - i);
+      nir_def *k = nir_ssa_for_alu_src(b, alu, i);
+      nir_def_replace(&alu->def, alu->op == nir_op_feq ? nir_ieq(b, x, k)
+                                                       : nir_ine(b, x, k));
+      return true;
+   }
+   return false;
+}
+
 /* imin(imax(x, -1), 1) (lower_isign's, for the float path) back to isign:
  * the integer units' isign is two movc */
 static bool
@@ -2678,6 +2760,53 @@ sgx530_instr(nir_builder *b, nir_alu_instr *alu, void *data)
    return true;
 }
 
+/* The constant term of the polygon offset, added after the divide by w (GL
+ * 2.0 §3.5.4): the ISP adds units * r to z before its own divide by w, so a
+ * pixel got units * r / w — nothing at w = 1 for one unit, thousands of
+ * pixels at w = 1.5 (measured on the SGX545, g2cprobe polyw2).  The program
+ * adds 2*units*r*w to z instead, units*r of window depth whatever the w
+ * (dEQP-GLES2 functional.polygon_offset.*_displacement_with_units).  k, twice
+ * the draw's units*r, is a constant the driver fills (opts.poly_offset,
+ * sgx_draw.c fill_consts); the slope-scaled term stays the ISP's. */
+static bool
+lower_poly_offset(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   unsigned k = *(const unsigned *)data;
+   nir_def *p;
+
+   if (in->intrinsic != nir_intrinsic_store_output ||
+       nir_intrinsic_io_semantics(in).location != VARYING_SLOT_POS ||
+       !(nir_intrinsic_write_mask(in) & 0x4) ||
+       in->src[0].ssa->num_components != 4)
+      return false;
+   p = in->src[0].ssa;
+   b->cursor = nir_before_instr(&in->instr);
+   nir_def *u = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0), .base = k,
+                                 .range = 1, .dest_type = nir_type_float32);
+   nir_def *w = nir_channel(b, p, 3);
+   nir_def *z0 = nir_channel(b, p, 2);
+   nir_def *z = nir_fadd(b, z0, nir_fmul(b, u, w));
+
+   /* The offset's result is clamped to the depth range (GL 2.0 §3.5.4, after
+    * the offset the depth is clamped to [0, 1]): in clip space that is the
+    * clip volume's z, [-w, w].  Without it a primitive on the near or far
+    * plane, offset to z = w + units*r*w, leaves the clip volume and the TA
+    * throws the whole primitive away, where GL clamps the fragment's depth
+    * and draws it (dEQP polygon_offset.*_result_depth_clamp: a quad on the
+    * far plane, 40000 px with no offset, 0 with 8 units before this).  A
+    * vertex already outside keeps its z: GL clips such a primitive before
+    * the offset, and the clamp must not drag it back into the volume. */
+   nir_def *inside = nir_fge(b, w, nir_fabs(b, z0));
+   nir_def *clamped = nir_fmin(b, nir_fmax(b, z, nir_fneg(b, w)), w);
+
+   z = nir_bcsel(b, inside, clamped, z);
+
+   nir_src_rewrite(&in->src[0],
+                   nir_vec4(b, nir_channel(b, p, 0), nir_channel(b, p, 1), z,
+                            w));
+   return true;
+}
+
 void
 sgx_lower(struct sgx_ctx *c)
 {
@@ -2736,6 +2865,9 @@ sgx_lower(struct sgx_ctx *c)
 
    NIR_PASS(_, s, nir_lower_io, nir_var_shader_in | nir_var_shader_out,
             type_size_vec4, 0);
+   if (c->opts->poly_offset)
+      NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_poly_offset,
+               nir_metadata_control_flow, (void *)&c->opts->poly_offset);
    if (w && lower_noperspective(s, w))
       NIR_PASS(_, s, nir_lower_vars_to_ssa);
    NIR_PASS(_, s, lower_uniforms, c);
@@ -2752,7 +2884,7 @@ sgx_lower(struct sgx_ctx *c)
       NIR_PASS(_, s, uniform_formats, c);
    }
    NIR_PASS(_, s, nir_opt_dce);
-   NIR_PASS(_, s, lower_sincos);
+   NIR_PASS(_, s, lower_sincos, c->opts->sgx530);
    optimize(s);
    if (c->opts->native_integers) {
       /* no integer divide: a reciprocal and a fix-up */
@@ -2787,6 +2919,8 @@ sgx_lower(struct sgx_ctx *c)
    NIR_PASS(_, s, nir_opt_constant_folding);
    NIR_PASS(_, s, nir_opt_dce);
    if (c->opts->native_integers) {
+      NIR_PASS(_, s, nir_shader_alu_pass, inf_cmp_instr,
+               nir_metadata_control_flow, NULL);
       /* integers stay integers; booleans are 0 / ~0 (testmask's dword) */
       NIR_PASS(_, s, nir_lower_bool_to_int32);
       /* int -> mediump float: i2f16 in a 16-bit program is f2f16 of the

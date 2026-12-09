@@ -87,6 +87,11 @@ struct sgx_compile_options {
    /* vertex shader: what the PDS leaves in PA[4 * driver_location] for each
     * attribute (enum sgx_vtx_fmt); 0, f32 x 4, is the default */
    uint8_t vtx_fmt[16];
+   /* vertex shader: add the polygon offset's constant term to the position,
+    * z += k * w, where k is twice the draw's units * r (the map from NDC to
+    * window depth halves it), a float (the driver's lower_poly_offset: the
+    * ISP would add the term before the divide by w).  0: none */
+   unsigned poly_offset;
    /* fragment shader: bit n set, texture unit n's texels arrive with red and
     * blue swapped (an RGBA8 view sampled as T1 0x0d):
     * byte 0 is blue, 2 red, the colour output's order. A texel that is the
@@ -189,6 +194,9 @@ struct sgx_varying {
     * (SGX_NOPERSPECTIVE_W) though its own output doesn't say noperspective,
     * as a TGSI vertex shader's never do */
    bool noperspective;
+   /* flat in the fragment layout: the draw gives the vertex program the
+    * provoking vertex's inputs (sgx_draw.c flat_draw) */
+   bool flat;
 };
 
 /* noperspective: the vertex shader writes v * w (gl_Position.w) and w
@@ -217,7 +225,7 @@ struct sgx_varyings {
 #define SGX_SLOT_NONE     0xffff
 /* constant numbers: uniforms from 0, the driver's own above them, from 2008
  * (docs/GL3.md) */
-#define SGX_MAX_CONST_K   2640
+#define SGX_MAX_CONST_K   2768
 #define SGX_MAX_CONST_MAP (SGX_MAX_CONST_K + 32) /* every constant and literal */
 /* a memory block window per 128 words (ld.a.d's offset is 7 bits): enough
  * for every constant a program can name (a vertex program's 1572 uniform
@@ -335,11 +343,12 @@ struct sgx_shader {
    uint32_t in_mask[4];
    /* vertex: output set sizes (o4 on); 0 = unused */
    unsigned set_comps[SGX_MAX_SETS];
-   bool point_size; /* vertex: writes the point size (f32), after the sets */
+   bool point_size; /* vertex: writes the point size (f32), the last output */
    unsigned n_out_regs; /* vertex: o registers written */
    /* vertex: user clip distances 0..n_clip-1, plane p's in o<clip_o + p>
-    * through fdpc into cp<p>; the driver enables planes 0..n_clip-1 in the
-    * TA's output select (b0-5) and counts n_clip more output dwords */
+    * through fdpc into cp<p>, after the sets; the driver enables planes
+    * 0..n_clip-1 in the TA's output select (b0-7) and counts n_clip more
+    * output dwords */
    unsigned n_clip, clip_o;
    /* SA registers used from sa_base on (constants and the compiler's own) */
    unsigned sa_slots;
@@ -375,6 +384,8 @@ struct sgx_shader {
 };
 
 const struct nir_shader_compiler_options *sgx_nir_options(void);
+/* the host-tiled core's (fewer unrolled trips) */
+const struct nir_shader_compiler_options *sgx_nir_options_ht(void);
 
 /* GLSL ES varyings to texture coordinate sets; call on each stage's NIR
  * before linking removes unused ones */
