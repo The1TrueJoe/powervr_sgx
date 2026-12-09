@@ -57,7 +57,8 @@ struct sgx_layout {
 };
 
 #define SGX_MAX_XFB_BUFFERS    4
-#define SGX_MAX_XFB_COMPONENTS 64
+/* four separate buffers of 32 components each */
+#define SGX_MAX_XFB_COMPONENTS 128
 
 struct sgx_compile_options {
    const struct sgx_layout *layout; /* NULL: the compiler's own numbering */
