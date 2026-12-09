@@ -5608,7 +5608,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
            struct pipe_sampler_view *const *views,
            struct pipe_sampler_state *const *samplers, struct tex_key *k)
 {
-   bool any_swz = false, any_buf = false, any_cmp = false;
+   bool any_swz = false, any_buf = false, any_cmp = false, host_tiled = false;
    unsigned unit;
 
    memset(k, 0, sizeof(*k));
@@ -5814,11 +5814,12 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
          const struct pipe_sampler_state *ss = samplers[unit];
 
          k->depth |= 1u << unit;
+         host_tiled = sgx_screen(v->texture->screen)->core->host_tiled;
          /* the compare function, for a program that keeps its compares in
-          * the shader (a cube's shadow sample, lower_shadow_in_shader):
-          * PIPE_FUNC + 1, 0 LEQUAL.  Every shadow unit's, as that program
-          * compares its 2D samples there too; in the key, so a change of it
-          * is a new variant wherever the unit has one */
+          * the shader (a cube's shadow sample, or any on the SGX530:
+          * lower_shadow_in_shader): PIPE_FUNC + 1, 0 LEQUAL.  Every shadow
+          * unit's, as that program compares its 2D samples there too;
+          * cleared below where the compares are the sampler's */
          if (ss && ss->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE)
             k->compare[unit] = ss->compare_func + 1;
          /* a shadow sample: a fixed-point depth's reference is clamped (an
@@ -5880,10 +5881,13 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
    /* a unit filtered in the program (float planes) takes the border a tap */
    k->border_lin &= ~k->srgb_filter;
    /* (depth alone, as before: a depth unit is not B, G, R, A either) */
+   /* (a .pcf compare's function is T3's: no variant a function) */
+   if (!any_cmp && !host_tiled)
+      memset(k->compare, 0, sizeof(k->compare));
    return k->srgb || k->srgb_filter || k->plane || any_swz || k->not_bgra ||
           k->r32x4 || k->r32x2 || k->snorm || k->wrap_rep || k->wrap_mir ||
           k->border || k->dep_mip || k->lod_ctl || k->es2_mag || k->seamless ||
-          any_buf || any_cmp || k->ref_clamp;
+          any_buf || (!host_tiled && (any_cmp || k->ref_clamp));
 }
 
 static bool
