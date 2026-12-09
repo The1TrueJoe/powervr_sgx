@@ -23,6 +23,33 @@
 
 #include "sgx_priv.h"
 
+/* A packed colour word from a shader's output: kind 0/1 places the 8-bit
+ * channels as B, G, R, A bytes (the DDK's colour order: PBE 0 writes them
+ * unchanged, PBE 1/3 stores them as it does for RGBA8888/RGB565); kind 2 is
+ * R32 and kind 3+c a channel c of an RG32/RGBA32 plane.
+ * Exported so the driver and the compiler tests use the very same lanes. */
+nir_def *
+sgx_pack_word(nir_builder *b, nir_def *v, unsigned wm, unsigned kind)
+{
+   unsigned n = v->num_components;
+
+   if (kind >= 2) {
+      unsigned c = kind == 2 ? 0 : kind - 3;
+      return c < n ? nir_channel(b, v, c) : nir_imm_int(b, 0);
+   }
+   static const unsigned shift[4] = {16, 8, 0, 24}; /* r, g, b, a */
+   nir_def *word = nir_imm_int(b, 0);
+
+   for (unsigned c = 0; c < n; c++) {
+      if (!(wm >> c & 1))
+         continue;
+      word = nir_ior(b, word,
+                     nir_ishl_imm(b, nir_iand_imm(b, nir_channel(b, v, c), 0xff),
+                                  shift[c]));
+   }
+   return word;
+}
+
 static int place(const struct sgx_compile_options *o, enum sgx_layout_kind k,
                  const char *name);
 static unsigned first_free(const struct sgx_compile_options *o,

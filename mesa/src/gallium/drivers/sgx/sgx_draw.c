@@ -347,9 +347,15 @@ static unsigned target_mask(const struct sgx_context *ctx);
 static unsigned
 word_mask(const struct sgx_context *ctx, unsigned mask)
 {
+   /* (an RGB565 target, PBE 3, is a host-tiled core's never) */
+   bool rgb565 = sgx_cbuf(ctx)->format == PIPE_FORMAT_B5G6R5_UNORM &&
+                 !sgx_screen(ctx->base.screen)->core->host_tiled;
+
    if (!sgx_cbuf(ctx)->texture ||
-       !sgx_tex_raw32(sgx_cbuf(ctx)->format))
+       (!sgx_tex_raw32(sgx_cbuf(ctx)->format) && !rgb565))
       return mask;
+   if (rgb565)
+      return mask ? PIPE_MASK_RGBA : 0;
    return mask >> ctx->rt_plane & 1 ? PIPE_MASK_RGBA : 0;
 }
 
@@ -769,7 +775,10 @@ sgx_draw_colour_epilogue(const struct sgx_context *ctx, struct sgxws_blend *epi)
    unsigned br = sgx_blend_rt(ctx->blend, ctx->rt_index);
 
    enum pipe_format cf = sgx_cbuf(ctx)->format;
-   /* (a float planar target too: a word a plane, F32, not blended) */
+   /* (a float planar target too: a word a plane, F32, not blended).
+    * RGB565 is packed into one word by pack_565_outputs, but it is NOT an
+    * integer target: its word keeps the DDK's BGRA byte order and the PBE
+    * blends it as RGBA8888, so src_over must stay in hardware. */
    bool int_rt = util_format_is_pure_integer(cf) || sgx_tex_raw32(cf);
 
    /* an integer target isn't blended (GL); its packed word is masked by

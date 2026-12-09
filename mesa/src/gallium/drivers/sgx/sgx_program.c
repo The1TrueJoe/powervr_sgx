@@ -2755,33 +2755,18 @@ clamp_bytes(nir_builder *b, nir_def *v, bool sint)
                : nir_umin_imm(b, v, 255);
 }
 
-/* An integer colour buffer's word, which the PBE stores unchanged
- * (sgx_resource_target; the compiler's rt_packed): output 0's channels as
- * the colour word's B, G, R, A bytes for a target of 8 bits a channel, their
- * low bytes (PBE format 1 stores them R, G, B, A); for R32 the value
- * itself; for plane c of an RG32 or RGBA32 one, channel c (kind: the
- * variant's rt_int). */
+/* An integer (or 565) colour buffer's word: the shared packing helper lives
+ * in the compiler (sgx_pack_word) so it can be tested there; the DDK's colour
+ * order is B, G, R, A bytes, which PBE 0/1/3 store as their format needs.
+ * The PBE stores the word unchanged (sgx_resource_target; the compiler's
+ * rt_packed): for a target of 8 bits a channel, output 0's channels are the
+ * colour word's B, G, R, A bytes, their low bytes (PBE format 1 stores them
+ * R, G, B, A); for R32 the value itself; for plane c of an RG32 or RGBA32
+ * one, channel c (kind: the variant's rt_int). */
 static nir_def *
 pack_word(nir_builder *b, nir_def *v, unsigned wm, unsigned kind)
 {
-   unsigned n = v->num_components;
-
-   if (kind >= 2) {
-      /* R32: the value; a plane of RG32 / RGBA32 (kind 3 + c): channel c */
-      unsigned c = kind == 2 ? 0 : kind - 3;
-      return c < n ? nir_channel(b, v, c) : nir_imm_int(b, 0);
-   }
-   static const unsigned shift[4] = {16, 8, 0, 24}; /* r, g, b, a */
-   nir_def *word = nir_imm_int(b, 0);
-
-   for (unsigned c = 0; c < n; c++) {
-      if (!(wm >> c & 1))
-         continue;
-      word = nir_ior(b, word,
-                     nir_ishl_imm(b, nir_iand_imm(b, nir_channel(b, v, c), 0xff),
-                                  shift[c]));
-   }
-   return word;
+   return sgx_pack_word(b, v, wm, kind);
 }
 
 /* The program as the compiler takes it still has its outputs as variables
@@ -2960,6 +2945,53 @@ pack_int_outputs(nir_shader *nir, unsigned kind,
          if (so->rt_unorm10)
             v = round_unorm10(&b, nir_fsat(&b, v));
          nir_def *word = pack_word(&b, v, nir_intrinsic_write_mask(st), kind);
+         out->type = glsl_uint_type();
+         nir_store_deref(&b, nir_build_deref_var(&b, out), word, 0x1);
+         nir_instr_remove(instr);
+         progress = true;
+      }
+   }
+   if (progress) {
+      out->type = glsl_uint_type();
+      NIR_PASS(_, nir, nir_opt_dce);
+   }
+   return progress;
+}
+
+/* A native RGB565 render target: the DDK's PBE 3 takes the colour dword in
+ * its B, G, R, A byte order and stores R5G6B5 (TEX.md §4), undithered
+ * (sgx_resource_target's raw).  The shader must therefore hand it the 8-bit
+ * channels packed exactly like an RGBA8 integer word; unlike a plain float
+ * output, PBE 3 gets no 4-channel conversion.  Output 0 becomes one uint
+ * word, the compiler's rt_packed. */
+static bool
+pack_565_outputs(nir_shader *nir)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_variable *out = colour_output(nir);
+
+   if (!out || !glsl_type_is_32bit(glsl_without_array(out->type)) ||
+       !glsl_type_is_float(glsl_without_array(out->type)))
+      return false;
+
+   nir_builder b = nir_builder_create(impl);
+   bool progress = false;
+
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr_safe (instr, block) {
+         nir_intrinsic_instr *st;
+         nir_def *v, *word;
+         static const unsigned bits[4] = {8, 8, 8, 8};
+
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         st = nir_instr_as_intrinsic(instr);
+         if (st->intrinsic != nir_intrinsic_store_deref ||
+             nir_deref_instr_get_variable(nir_src_as_deref(st->src[0])) != out)
+            continue;
+         b.cursor = nir_before_instr(instr);
+         v = nir_format_float_to_unorm(&b, st->src[1].ssa, bits);
+         word = pack_word(&b, v, nir_intrinsic_write_mask(st), 1);
          out->type = glsl_uint_type();
          nir_store_deref(&b, nir_build_deref_var(&b, out), word, 0x1);
          nir_instr_remove(instr);
@@ -4848,6 +4880,14 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          nir_print_shader(nir, stderr);
       }
    }
+   if (!vertex && so->rt_565) {
+      if (pack_565_outputs(nir))
+         opts.rt_packed = 1;
+      if (sgx_drv_debug & SGX_DEBUG_NIR) {
+         fprintf(stderr, "sgx: after pack_565_outputs:\n");
+         nir_print_shader(nir, stderr);
+      }
+   }
    /* an sRGB colour buffer: output 0 encoded, or blended and packed */
    if (!vertex && so->rt_srgb) {
       so->reads_tile = lower_srgb_output(nir, so) && so->rt_srgb == 2;
@@ -5644,22 +5684,22 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
       }
       unsigned plane = sgx_tex_plane_format(v->texture);
 
-      /* T1 0x05 hands the compiler's unpack B, G, R, A: the shader's even
-       * channels must be swapped for a layered 565 sample, a cube's (a 3D
-       * sample, as a volume's), or one whose level the program picks
-       * (npot_levels), both with their state in temporaries (a plain 2D one
-       * is already correct).  Clearing not_bgra sets the compiler's
-       * tex_bgra bit, whose TEXEL_LANE maps lanes 0 and 2 to each other.
-       * (The cube's swap is measured on the SGX545 only.) */
-      bool bgr565_layered =
+      /* T1 0x05 hands the compiler's unpack B, G, R, A: on the SGX545 every
+       * 565 sample needs its even channels swapped, plain 2D ones too, not
+       * only layered, cube or npot_levels samples.  Clearing not_bgra sets
+       * the compiler's tex_bgra bit, whose TEXEL_LANE maps lanes 0 and 2 to
+       * each other.  A host-tiled core reads a plain 2D 565 sample right,
+       * so it keeps the old key: only its layered, volume and NPOT samples
+       * swap, not its cubes (the cube's swap is measured on the SGX545
+       * only). */
+      bool bgr565_swap =
          v->format == PIPE_FORMAT_B5G6R5_UNORM &&
-         (v->texture->target == PIPE_TEXTURE_2D_ARRAY ||
+         (!sgx_screen(v->texture->screen)->core->host_tiled ||
+          v->texture->target == PIPE_TEXTURE_2D_ARRAY ||
           v->texture->target == PIPE_TEXTURE_3D ||
-          (v->texture->target == PIPE_TEXTURE_CUBE &&
-           !sgx_screen(v->texture->screen)->core->host_tiled) ||
           (k->npot & (1u << unit)));
 
-      if ((!sgx_tex_bgra(v->format) && !bgr565_layered) || plane)
+      if ((!sgx_tex_bgra(v->format) && !bgr565_swap) || plane)
          k->not_bgra |= 1u << unit;
       if (sgx_tex_snorm(v->format))
          k->snorm |= 1u << unit;
@@ -5951,12 +5991,18 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
    /* the sample coverage's dither (sgx_draw_vbo): only a draw that needs it
     * compiles this variant */
    bool cov = ctx->cov_need && !lines;
+   /* st's fixed colour programs send a vec4 float to the builtin fragment
+    * program; PBE 3 needs the packed word, so even they take a variant.
+    * (a host-tiled core renders no RGB565: sgx_resource_target) */
+   bool rt_565 = sgx_cbuf(ctx)->texture &&
+                 sgx_cbuf(ctx)->format == PIPE_FORMAT_B5G6R5_UNORM &&
+                 !sgx_screen(ctx->base.screen)->core->host_tiled;
 
    if (!fs->nir)
       return fs;
    /* st's fixed colour programs (FS_CONSTANT, FS_UNIFORM) draw with a builtin
     * that can't discard: the coverage compiles the shader's own NIR instead */
-   if (fs->kind != SGX_SHADER_COMPILED && !cov)
+   if (fs->kind != SGX_SHADER_COMPILED && !cov && !rt_565)
       return fs;
    /* an integer colour buffer takes its own packing (pack_int_outputs), and
     * a float planar one its channel's F32 word a plane */
@@ -6034,13 +6080,14 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
                    ctx->base.screen->shader_caps[MESA_SHADER_FRAGMENT].integers,
                    ctx->views, ctx->samplers,
                    &k) &&
-        !rt_int && !rt_target && !rt_srgb && !lines && !cov)
+        !rt_int && !rt_565 && !rt_target && !rt_srgb && !lines && !cov)
       return fs;
    for (unsigned i = 0; i < ARRAY_SIZE(fs->variants_srgb); i++) {
       if (fs->variants_srgb[i] && tex_key_is(fs->variants_srgb[i], &k) &&
           fs->variants_srgb[i]->rt_int == rt_int &&
           fs->variants_srgb[i]->rt_ufloat == rt_ufloat &&
           fs->variants_srgb[i]->rt_sint == rt_sint &&
+          fs->variants_srgb[i]->rt_565 == rt_565 &&
           fs->variants_srgb[i]->rt_unorm10 == rt_unorm10 &&
           fs->variants_srgb[i]->rt_dst_alpha == rt_dst_alpha &&
           fs->variants_srgb[i]->rt_target == rt_target &&
@@ -6065,6 +6112,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
    (*slot)->rt_int = rt_int;
    (*slot)->rt_ufloat = rt_ufloat;
    (*slot)->rt_sint = rt_sint;
+   (*slot)->rt_565 = rt_565;
    (*slot)->rt_unorm10 = rt_unorm10;
    (*slot)->rt_dst_alpha = rt_dst_alpha;
    (*slot)->rt_target = rt_target;
