@@ -3251,6 +3251,41 @@ lower_poly_offset(nir_builder *b, nir_intrinsic_instr *in, void *data)
    return true;
 }
 
+/* A uniform block load at an offset in a register reads the array it
+ * indexes, which NIR gives as range_base and range: the offset is clamped to
+ * its last element (umin, so a negative index clamps too).  A read past the
+ * array would leave the draw's copy of the block, sized to the bound range
+ * (sgxws ubo_copy), and could reach an unmapped page; a pixel that has left
+ * a loop quad_loops runs on keeps stepping its index (#279).  A load that
+ * stays in its range (clamped, or at a constant offset inside it) can then
+ * be read by every pixel: it is marked speculatable, so an if around it is
+ * flattened rather than kept as a branch, which follows one pixel of the
+ * quad (ISA.md, "A divergent branch") */
+static bool
+clamp_ubo_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   if (in->intrinsic != nir_intrinsic_load_ubo ||
+       nir_intrinsic_range(in) == ~0u)
+      return false;
+   unsigned bytes = in->def.num_components * in->def.bit_size / 8;
+   unsigned end = nir_intrinsic_range_base(in) + nir_intrinsic_range(in);
+
+   if (end < bytes)
+      return false;
+   if (nir_src_is_const(in->src[1])) {
+      if (nir_src_as_uint(in->src[1]) > end - bytes)
+         return false;
+   } else {
+      b->cursor = nir_before_instr(&in->instr);
+      nir_src_rewrite(&in->src[1],
+                      nir_umin(b, in->src[1].ssa,
+                               nir_imm_intN_t(b, end - bytes,
+                                              in->src[1].ssa->bit_size)));
+   }
+   nir_intrinsic_set_access(in, nir_intrinsic_access(in) | ACCESS_CAN_SPECULATE);
+   return true;
+}
+
 void
 sgx_lower(struct sgx_ctx *c)
 {
@@ -3277,6 +3312,9 @@ sgx_lower(struct sgx_ctx *c)
       NIR_PASS(_, s, nir_opt_copy_prop);
       NIR_PASS(_, s, keep_uniform_ifs);
    }
+   if (!sgx_debug(c, SGX_DBG_NO_UBO_CLAMP))
+      NIR_PASS(_, s, nir_shader_intrinsics_pass, clamp_ubo_instr,
+               nir_metadata_control_flow, NULL);
    NIR_PASS(_, s, uniform_derivatives);
    optimize(s);
    if (c->opts->native_integers && !sgx_debug(c, SGX_DBG_NO_QUAD_LOOPS)) {
