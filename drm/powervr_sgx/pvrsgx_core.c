@@ -200,6 +200,8 @@ static const struct pvrsgx_core_family families[] = {
 		.num_dir_lists = 1,
 		.va_bits = 28,
 		.heaps = &sgx530_heaps,
+		/* the dataset's structures packed as the SGX545's (equivalent on the board) */
+		.rtds_line = 64,
 		.quirks = PVRSGX_QUIRK_BRN_28889 | PVRSGX_QUIRK_KICKER_SKIP_ZERO,
 		/*
 		 * Its jobs are transfers of at most 16 tiles, done in milliseconds;
