@@ -312,14 +312,14 @@ sgx_tex_bpp(enum pipe_format format)
  * one under the other, a linear w x 6h 2D texture the program reads
  * (sgx_program.c lower_npot_cube).  The atlas fits T1's height up to faces
  * of 341 texels.  Only where the program can read it: the native integers
- * (its state in temporaries), and not on a host-tiled core, whose NPOT cubes
- * are untested on this path */
+ * (its state in temporaries), or a host-tiled core, whose program reads
+ * level 0's atlas as a 2D texture without them (lower_npot_cube_ht) */
 bool
 sgx_tex_npot_cube(const struct pipe_resource *prsc)
 {
    return prsc->target == PIPE_TEXTURE_CUBE &&
-          prsc->screen->shader_caps[MESA_SHADER_FRAGMENT].integers &&
-          !sgx_screen(prsc->screen)->core->host_tiled &&
+          (sgx_screen(prsc->screen)->core->host_tiled ||
+           prsc->screen->shader_caps[MESA_SHADER_FRAGMENT].integers) &&
           !util_is_power_of_two_nonzero(prsc->width0) &&
           prsc->height0 * 6 <= 2048 && !sgx_tex_word32(prsc->format) &&
           !util_format_is_depth_or_stencil(prsc->format);
@@ -1305,9 +1305,26 @@ sgx_tex_plane_format(const struct pipe_resource *prsc)
    return prsc ? ((const struct sgx_resource *)prsc)->plane_format : 0;
 }
 
-void
-sgx_tex_words(const struct pipe_sampler_view *view,
-              const struct pipe_sampler_state *sampler, uint32_t t[4])
+/* sRGB LINEAR at one level, but not a volume: the shader samples the four
+ * texels at their centres, decodes each and mixes them (lower_srgb_filter).
+ * The program key's srgb_filter follows this, and the TPU's NEAREST too when
+ * the program takes every sample of the unit (srgb_near). */
+bool
+sgx_tex_srgb_taps(const struct pipe_sampler_view *view,
+                  const struct pipe_sampler_state *ss)
+{
+   return util_format_is_srgb(view->format) && ss &&
+          view->target != PIPE_TEXTURE_3D &&
+          (ss->mag_img_filter == PIPE_TEX_FILTER_LINEAR ||
+           ss->min_img_filter == PIPE_TEX_FILTER_LINEAR) &&
+          (ss->min_mip_filter == PIPE_TEX_MIPFILTER_NONE ||
+           view->u.tex.first_level == view->u.tex.last_level);
+}
+
+/* taps: the shader filters (sgx_tex_srgb_taps), so the TPU reads NEAREST */
+static void
+tex_words(const struct pipe_sampler_view *view,
+          const struct pipe_sampler_state *sampler, uint32_t t[4], bool taps)
 {
    const struct pipe_resource *prsc = view->texture;
    const struct sgx_resource *res = (const struct sgx_resource *)prsc;
@@ -1339,6 +1356,8 @@ sgx_tex_words(const struct pipe_sampler_view *view,
                        : cube || twiddled(w, h) ||
                             flat ||
                             !sgx_screen(prsc->screen)->core->npot_mip_hangs);
+   /* the shader filters: the TPU must return the texel at each tap */
+   bool shader_filter = taps;
 
    sgx_pack(&t[0], TEXSTATE_WORD0, t0)
    {
@@ -1356,9 +1375,11 @@ sgx_tex_words(const struct pipe_sampler_view *view,
          t0.mip_linear = mips && !chain &&
                          sampler->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
          t0.min_linear =
-            !chain && sampler->min_img_filter == PIPE_TEX_FILTER_LINEAR;
+            !chain && !shader_filter &&
+            sampler->min_img_filter == PIPE_TEX_FILTER_LINEAR;
          t0.mag_linear =
-            !chain && sampler->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
+            !chain && !shader_filter &&
+            sampler->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
       }
    }
    /* T1: a cube map's layout from a DDK capture */
@@ -1454,6 +1475,14 @@ sgx_tex_words(const struct pipe_sampler_view *view,
    }
 }
 
+void
+sgx_tex_words(const struct pipe_sampler_view *view,
+              const struct pipe_sampler_state *sampler, uint32_t t[4],
+              bool near)
+{
+   tex_words(view, sampler, t, near && sgx_tex_srgb_taps(view, sampler));
+}
+
 /* A mipmapped view the TPU can't mipmap through, whose program picks the
  * level itself (sgx_program.c npot_levels) and samples each as a texture of
  * its own: a linear 2D one (an NPOT texture, or a small one something
@@ -1524,6 +1553,7 @@ sgx_tex_level_word(const struct pipe_sampler_view *view,
    /* an NPOT cube's reads are the program's taps, each a texel */
    if (sgx_tex_npot_cube(prsc))
       alone.min_img_filter = alone.mag_img_filter = PIPE_TEX_FILTER_NEAREST;
-   sgx_tex_words(&one, &alone, t);
+   /* (the view itself is mipmapped: the shader doesn't filter it) */
+   tex_words(&one, &alone, t, false);
    return t[w == 2 ? 3 : w];
 }

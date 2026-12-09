@@ -7983,6 +7983,12 @@ static const struct debug_named_value sgx_debug_options[] = {
     "Keep 1 * k - x as is (a limm for src0), not x * -1 + k"},
    {"unrollexits", SGX_DBG_UNROLL_EXITS,
     "Unroll loops that can exit early (into select trees)"},
+   {"noquadloops", SGX_DBG_NO_QUAD_LOOPS,
+    "Leave loops whose pixels can leave at different trips as they are"},
+   {"loops", SGX_DBG_LOOPS,
+    "Print each loop with a divergent break and what became of it"},
+   {"noubocl", SGX_DBG_NO_UBO_CLAMP,
+    "Leave a uniform block load's offset in a register unclamped, and an if around it a branch"},
    {"notexcolor", SGX_DBG_NO_TEX_COLOR,
     "Unpack a texel that is the colour instead of moving its bytes"},
    {"nopackedcolor", SGX_DBG_NO_PACKED_COLOR,
@@ -8037,7 +8043,11 @@ sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
    c->tex_sample = _mesa_pointer_hash_table_create(c);
    if (!sgx_debug(c, SGX_DBG_NO_IF_TEST))
       find_if_compares(c, impl);
-   if (!sgx_debug(c, SGX_DBG_NO_COISSUE) && !opts->sgx530)
+   /* not in a pixel program: there its efo runs' results vary from run to
+    * run unless it has 97 or more temporaries (ISA.md "efo in pixel
+    * programs") */
+   if (!sgx_debug(c, SGX_DBG_NO_COISSUE) && !opts->sgx530 &&
+       c->stage != MESA_SHADER_FRAGMENT)
       find_efo(c, impl);
    if (c->stage == MESA_SHADER_FRAGMENT) {
       find_projected(c, impl);

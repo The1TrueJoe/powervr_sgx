@@ -159,7 +159,7 @@ static void kobj_free(struct pvrsgx_device *sdev, struct pvrsgx_kobj *o)
  */
 void pvrsgx_kobj_free_unused(struct pvrsgx_device *sdev, struct pvrsgx_kobj **o)
 {
-	if (IS_ERR_OR_NULL(*o))
+	if (IS_ERR_OR_NULL(*o) || WARN_ON((*o)->pack))
 		return;
 	kobj_unmap(*o);
 	kobj_free(sdev, *o);
@@ -168,7 +168,7 @@ void pvrsgx_kobj_free_unused(struct pvrsgx_device *sdev, struct pvrsgx_kobj **o)
 
 void pvrsgx_kobj_release(struct pvrsgx_device *sdev, struct pvrsgx_kobj *o)
 {
-	if (IS_ERR_OR_NULL(o))
+	if (IS_ERR_OR_NULL(o) || WARN_ON(o->pack))
 		return;
 	mutex_lock(&sdev->kobj_lock);
 	o->grave_seq = o->transfer ? sdev->transfers_submitted : sdev->renders_submitted;
