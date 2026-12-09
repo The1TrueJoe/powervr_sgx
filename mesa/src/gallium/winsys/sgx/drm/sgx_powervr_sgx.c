@@ -1211,6 +1211,9 @@ psgx_kick_transfer(struct sgxws_ctx *c, uint32_t seq)
    struct psgx_dev *dd = ddev(c->dev);
    struct psgx_ctx *k = c->k;
    const struct sgxws_ht_job *j = &c->ht_job;
+   struct drm_powervr_sgx_ext_sgx530_zls zls = {
+      .base.name = DRM_POWERVR_SGX_EXT_SGX530_ZLS,
+   };
    struct drm_powervr_sgx_ext_sgx530_transfer ext = {
       .base.name = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER,
       .flags = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED,
@@ -1237,6 +1240,17 @@ psgx_kick_transfer(struct sgxws_ctx *c, uint32_t seq)
          BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER))) {
       mesa_loge("sgx: the kernel takes no host-tiled frame (allow_unisolated?)");
       return -ENOTSUP;
+   }
+   /* depth and stencil kept across frames: the target's ZLS buffer, depth
+    * then stencil in 32 x 32 blocks (sgxws_zls_pixels).  Without the
+    * extension (an older kernel or microkernel) they live in the frame */
+   if (c->target.zls_va &&
+       (dd->transfer_exts & BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX530_ZLS))) {
+      zls.depth_addr = c->target.zls_va;
+      zls.stencil_addr =
+         c->target.zls_va + (uint64_t)sgxws_zls_pixels(c->rt->w, c->rt->h, true) * 4;
+      zls.flags = c->target.zls_load ? DRM_POWERVR_SGX_EXT_SGX530_ZLS_LOAD : 0;
+      ext.base.next = (uintptr_t)&zls;
    }
    if (c->target.bo)
       add_shared(sh, &n_sh, c->target.bo, true);
@@ -1414,7 +1428,7 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
       .base.name = DRM_POWERVR_SGX_EXT_SGX545_RENDER,
    };
    /* the ZLS buffer's depths: a float each, per sample (4x: 4 a pixel) */
-   uint32_t pad = sgxws_zls_pixels(c->rt->w, c->rt->h) *
+   uint32_t pad = sgxws_zls_pixels(c->rt->w, c->rt->h, false) *
                   (c->rt->samples ? c->rt->samples : 1);
    struct drm_powervr_sgx_cmd_ta_kick kicks[TA_KICKS];
    struct shared_use sh[ARRAY_SIZE(c->use) + 1];
