@@ -1453,8 +1453,12 @@ sgx_tex_words(const struct pipe_sampler_view *view,
       t3.unknown_11 = true;
       if (volume)
          t3.depth = u_minify(prsc->depth0, base) - 1;
-      if (sampler && sgx_tex_depth(prsc->format) &&
+      /* (the view's format: a stencil view of a depth-stencil texture
+       * compares nothing; a cube's compare is the shader's) */
+      if (sampler && sgx_tex_depth(view->format) &&
           sampler->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE &&
+          view->target != PIPE_TEXTURE_CUBE &&
+          view->target != PIPE_TEXTURE_CUBE_ARRAY &&
           !sgx_screen(prsc->screen)->core->host_tiled) {
          /* 0 NEVER, 1 GREATER, 2 EQUAL, 3 GEQUAL, 4 LESS, 5 LEQUAL,
           * 6 NOTEQUAL, 7 ALWAYS */
