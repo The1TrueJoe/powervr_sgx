@@ -3537,20 +3537,21 @@ lod_sample(nir_tex_instr *tex)
 /* one the program makes itself: a 1D one always, a 2D one a texel high
  * whose coordinate lower_1d builds */
 static bool
-dep_lod_sample(nir_tex_instr *tex)
+dep_lod_sample(nir_tex_instr *tex, bool no_pds)
 {
-   return lod_sample(tex) &&
-          (tex->sampler_dim == GLSL_SAMPLER_DIM_1D || !pds_sample(tex));
+   return lod_sample(tex) && (tex->sampler_dim == GLSL_SAMPLER_DIM_1D ||
+                              no_pds || !pds_sample(tex));
 }
 
 struct dep_lod_data {
    uint32_t units;  /* dep_mip */
    uint32_t planar; /* units read a plane at a time: dependent anyway */
+   bool no_pds;     /* every sample dependent (no_pds_samples) */
 };
 
 /* the units a fragment shader's implicit-LOD dependent samples read */
 static uint32_t
-dep_lod_units(nir_shader *nir)
+dep_lod_units(nir_shader *nir, bool no_pds)
 {
    uint32_t units = 0;
 
@@ -3560,7 +3561,7 @@ dep_lod_units(nir_shader *nir)
       nir_foreach_block (b, impl) {
          nir_foreach_instr (instr, b) {
             if (instr->type == nir_instr_type_tex &&
-                dep_lod_sample(nir_instr_as_tex(instr)))
+                dep_lod_sample(nir_instr_as_tex(instr), no_pds))
                units |= tex_units(nir_instr_as_tex(instr));
          }
       }
@@ -3651,7 +3652,7 @@ lower_dep_lod(nir_builder *b, nir_tex_instr *tex, void *data)
    uint32_t u = tex_units(tex);
 
    if (!lod_sample(tex) || !(d->units & u) || tex->instr.block->divergent ||
-       (pds_sample(tex) && !(d->planar & u)))
+       (!d->no_pds && pds_sample(tex) && !(d->planar & u)))
       return false;
    b->cursor = nir_before_instr(&tex->instr);
    int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
@@ -4499,7 +4500,8 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (nir->info.stage == MESA_SHADER_FRAGMENT) {
       /* a coordinate only samples read: the PDS samples from the set
        * itself (a pure-sample DOUTI, source 0x24, below) */
-      opts.pds_samples_alone = screen->core->pds_samples;
+      opts.pds_samples_alone = screen->core->pds_samples && !so->no_pds_samples;
+      opts.no_pds_samples = so->no_pds_samples;
    }
    /* texels a mediump read takes come back F16 (the sample's T3, below) */
    opts.f16_samples = opts.f16 && nir->info.stage == MESA_SHADER_FRAGMENT &&
@@ -4629,7 +4631,8 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       nir_lower_tex_options txd = {.lower_txd_cb = sgx_txd_lowered,
                                    .lower_txd_clamp = true};
 
-      struct dep_lod_data d = {dep_mip, so->r32x4 | so->r32x2};
+      struct dep_lod_data d = {dep_mip, so->r32x4 | so->r32x2,
+                               so->no_pds_samples};
 
       nir_divergence_analysis(nir);
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_dep_lod,
@@ -5073,8 +5076,9 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
        * never do, so there is none. */
       int last_plain = -1, last_sample = -1;
 
-      for (unsigned i = 0; i < out.n_iters && i < ARRAY_SIZE(so->prog.douti);
-           i++) {
+      /* (more than the table holds: douti_overflow, below) */
+      so->douti_overflow = false;
+      for (unsigned i = 0; i < out.n_iters; i++) {
          unsigned it = out.iters[i].set + 1;
          unsigned tc = out.iters[i].set + (vary.colour ? 0 : 1);
 
@@ -5103,6 +5107,9 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                d->proj = proj;
                so->prog.douti_tex[prev] = out.iters[i].sampler + 1;
                last_sample = prev;
+            } else if (so->prog.n_douti == SGXWS_MAX_DOUTI) {
+               so->douti_overflow = true;
+               break;
             } else {
                last_sample = so->prog.n_douti;
                so->prog.douti_tex[so->prog.n_douti] = out.iters[i].sampler + 1;
@@ -5127,6 +5134,10 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
           * centres in the target's memory order, z, 1/w (docs/PDS.md "DOUTI") */
          if (it == SGX_FRAGCOORD_ITER)
             tc = 0;
+         if (so->prog.n_douti == SGXWS_MAX_DOUTI) {
+            so->douti_overflow = true;
+            break;
+         }
          /* set 0 as the vertex colour: source 0x20, four components into
           * one register as BGRA8 */
          bool colour =
@@ -5144,7 +5155,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
             .w1 = out.iters[i].pointcoord ? 0x10 : 0,
          };
       }
-      if (so->code && out.discards) {
+      if (so->code && out.discards && !so->douti_overflow) {
          /* the triangle's depth plane (source 0x22, 3 components) after the
           * inputs: pa<n> on, n = the registers the iterations above fill (an
           * F32 component 1, an F16 pair 1, a sampled texel or the vertex
@@ -5166,10 +5177,8 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          /* (an F16 sample fills two) */
          for (unsigned i = 0; i < out.n_iters; i++)
             pa = MAX2(pa, (unsigned)out.iters[i].pa + out.iters[i].regs);
-         if (so->prog.n_douti == ARRAY_SIZE(so->prog.douti)) {
-            free(so->code);
-            free(so->code1);
-            so->code = so->code1 = NULL;
+         if (so->prog.n_douti == SGXWS_MAX_DOUTI) {
+            so->douti_overflow = true;
          } else {
             last_plain = so->prog.n_douti;
             so->prog.douti[so->prog.n_douti++] = (struct sgx_pds_douti){
@@ -5184,6 +5193,15 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
              * DMA */
             so->prog.sec_dwords = 9 + so->const_dwords;
          }
+      }
+      /* more than the table holds: no program, rather than one whose last
+       * inputs never arrive (the caller compiles again with the samples
+       * dependent, or fails the link) */
+      if (so->douti_overflow) {
+         free(so->code);
+         free(so->code1);
+         so->code = so->code1 = NULL;
+         so->n_code = so->n_code1 = 0;
       }
       if (so->code && so->depth_pa >= 0) {
          /* depthf reads its depth, and the depth words in sa3, sa4 */
@@ -5263,9 +5281,18 @@ sgx_create_shader_state(struct pipe_context *pctx,
           (nir->info.outputs_written &
            BITFIELD64_RANGE(FRAG_RESULT_DATA1, 7)))
          so->rt_target = 1;
-      so->dep_lod_units = dep_lod_units(nir);
+      so->dep_lod_units = dep_lod_units(nir, false);
       bool ok = compile_shader(ctx, so, nir, NULL, 0, 0, NULL, 0, NULL, false,
                                 0, NULL, 0, 0, false, false);
+
+      /* more inputs than the pixel program's DOUTIs: the samples dependent
+       * (the program samples them; no DOUTI each), the variants too */
+      if (!ok && so->douti_overflow) {
+         so->no_pds_samples = true;
+         so->dep_lod_units = dep_lod_units(nir, true);
+         ok = compile_shader(ctx, so, nir, NULL, 0, 0, NULL, 0, NULL, false, 0,
+                             NULL, 0, 0, false, false);
+      }
 
       ctx->stats.compile_ns += os_time_get_nano() - t;
       /* More varyings than the ten sets of four hold (sgx_bigvary reports
@@ -5285,6 +5312,20 @@ sgx_create_shader_state(struct pipe_context *pctx,
                   "them out (an integer's take two), where its ten texture "
                   "coordinate sets hold 40", comps);
          /* (st frees it) */
+         ((struct pipe_shader_state *)cso)->error_message = strdup(msg);
+         sgx_delete_shader_state(pctx, so);
+         return NULL;
+      }
+      /* still too many: the varying sets, gl_FragCoord and a discard's
+       * depth plane alone.  The link fails, with the reason, rather than
+       * the draws drawing without the last inputs (or nothing) */
+      if (!ok && so->douti_overflow && cso->report_compile_error) {
+         char msg[160];
+
+         snprintf(msg, sizeof(msg),
+                  "too many fragment shader inputs for the SGX545: its pixel "
+                  "program iterates %d (each varying set, gl_FragCoord and a "
+                  "discard's depth plane one)", SGXWS_MAX_DOUTI);
          ((struct pipe_shader_state *)cso)->error_message = strdup(msg);
          sgx_delete_shader_state(pctx, so);
          return NULL;
@@ -5980,6 +6021,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
       SGX_DBG(DRAW,
               "fragment variant: units %#x take their LOD from derivatives (lower_dep_lod)\n",
               k.dep_mip);
+   (*slot)->no_pds_samples = fs->no_pds_samples;
    if (!compile_shader(ctx, *slot, fs->nir, NULL, k.srgb, k.srgb_filter, k.swz,
                        k.not_bgra, NULL, false, k.depth, k.compare, k.dep_mip,
                          k.es2_mag, cov, false) ||

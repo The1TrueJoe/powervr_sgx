@@ -231,6 +231,9 @@ struct sgx_pipe_shader {
    uint64_t *code1;
    unsigned n_code1;
    int discard_pa; /* discards: the depth plane's first PA register; -1 doesn't */
+   /* fragment: the inputs need more DOUTIs than SGXWS_MAX_DOUTI (no program);
+    * no_pds_samples: compiled with every sample dependent, which needs none */
+   bool douti_overflow, no_pds_samples;
    /* writes gl_FragDepth: in pa<depth_pa> at the feedback nop for a depthf;
     * -1 doesn't */
    int depth_pa;

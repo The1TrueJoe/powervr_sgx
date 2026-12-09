@@ -110,6 +110,9 @@ struct sgx_compile_options {
     * plain iteration of its own (one PDS sample, no iteration).
     * Off when other code may read that iteration */
    bool pds_samples_alone;
+   /* fragment shader: every sample dependent (the program samples), none by
+    * the PDS: the driver's DOUTIs would overflow (sgxws.h SGXWS_MAX_DOUTI) */
+   bool no_pds_samples;
    /* fragment shader: the driver can have a non-dependent sample return F16
     * (the T3 word's F16-return bits):
     * a texel read at mediump then arrives as F16, two channels per register

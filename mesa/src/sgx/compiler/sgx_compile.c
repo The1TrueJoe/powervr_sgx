@@ -4828,7 +4828,7 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
          return;
       }
    } else if (!vertex && bi < 0 && pi < 0 && !planar && !grad && hi < 0 &&
-              !(c->opts->sgx530 && s->dim == 3)) {
+              !(c->opts->sgx530 && s->dim == 3) && !c->opts->no_pds_samples) {
       /* (the SGX530's PDS hands a sample two coordinates: a cube or a
        * volume is an smp) */
       /* (a whole varying, or its first components; directly or through a
@@ -8046,7 +8046,9 @@ sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
    if (!sgx_debug(c, SGX_DBG_NO_COISSUE) && !opts->sgx530)
       find_efo(c, impl);
    if (c->stage == MESA_SHADER_FRAGMENT) {
-      find_projected(c, impl);
+      /* (no_pds_samples: a projected read divides in the program) */
+      if (!opts->no_pds_samples)
+         find_projected(c, impl);
       drop_sample_only_iters(c, impl);
       find_discard(c, impl);
       if (!(opts->rt_packed & 1)) {
