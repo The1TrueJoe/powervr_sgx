@@ -174,6 +174,11 @@ sgx_stats_report(struct sgx_context *ctx)
       ws.n_latency_scanout ? ws.ns_latency_scanout * ms / ws.n_latency_scanout
                            : 0,
       ws.n_latency_scanout);
+   fprintf(stderr,
+           "sgx stats: render-target sets: %u taken, %u made (%u by evicting one), %u%s sizes asked for\n",
+           ctx->stats.rt_gets, ctx->stats.rt_made, ctx->stats.rt_evicted,
+           ctx->stats.rt_nsizes,
+           ctx->stats.rt_nsizes == SGX_STATS_RT_SIZES ? "+" : "");
    fprintf(
       stderr,
       "sgx stats: blits: GPU %u, copy %u, CPU %u (%llu px, %.0f ms); textures read back %.0f ms (%llu KB)\n",

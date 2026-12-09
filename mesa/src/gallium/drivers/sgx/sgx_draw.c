@@ -43,6 +43,17 @@ get_rt(struct sgx_context *ctx, uint32_t w, uint32_t h, uint32_t va,
 {
    unsigned i, n = ctx->num_rts;
 
+   if (ctx->stats.on) {
+      uint32_t key = w << 16 | h;
+      unsigned k;
+
+      ctx->stats.rt_gets++;
+      for (k = 0; k < ctx->stats.rt_nsizes; k++)
+         if (ctx->stats.rt_sizes[k] == key)
+            break;
+      if (k == ctx->stats.rt_nsizes && k < SGX_STATS_RT_SIZES)
+         ctx->stats.rt_sizes[ctx->stats.rt_nsizes++] = key;
+   }
    for (i = 0; i < n; i++)
       if (ctx->rt_w[i] == w && ctx->rt_h[i] == h && ctx->rt_va[i] == va &&
           ctx->rt_samples[i] == samples)
@@ -57,9 +68,11 @@ get_rt(struct sgx_context *ctx, uint32_t w, uint32_t h, uint32_t va,
          if (ctx->rt_used[j] < ctx->rt_used[i])
             i = j;
       sgxws_rt_destroy(ctx->hw, ctx->rts[i]); /* waits for its renders */
+      ctx->stats.rt_evicted++;
    } else {
       i = ctx->num_rts++;
    }
+   ctx->stats.rt_made++;
    ctx->rts[i] = sgxws_rt_create_samples(ctx->hw, w, h, samples);
    ctx->rt_va[i] = va;
    ctx->rt_w[i] = w;

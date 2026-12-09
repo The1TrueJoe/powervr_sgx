@@ -400,6 +400,7 @@ struct sgx_blend {
 
 /* one render target's TA/3D structures, by size (sgxws_rt) */
 #define SGX_MAX_RTS 8
+#define SGX_STATS_RT_SIZES 256
 
 struct vcache_chunk;
 
@@ -541,6 +542,10 @@ struct sgx_context {
       uint64_t zc_mapped_bytes; /* copied from buffers mapped for writes */
       unsigned blit_gpu, blit_copy, blit_cpu;
       uint64_t blit_cpu_px, blit_cpu_ns;
+      /* render-target sets: taken, made, made by evicting one; the
+       * sizes asked for (w << 16 | h), up to SGX_STATS_RT_SIZES */
+      unsigned rt_gets, rt_made, rt_evicted, rt_nsizes;
+      uint32_t rt_sizes[SGX_STATS_RT_SIZES];
    } stats;
 
    struct blitter_context
