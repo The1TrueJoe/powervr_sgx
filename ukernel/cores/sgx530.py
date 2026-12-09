@@ -87,6 +87,14 @@ CR_DPM_FL_MODE = None
 # address (requestor b1). So the transfer advances its CCB first and starts the 3D last
 # (C, an OMAP3630 board, 2026-11-30).
 XFER_KICK_LAST = True
+# Host-tiled depth and stencil across transfers (ZLS): transfer command words 17-22 are
+# ISP_ZLSCTL, the depth load and store bases, the stencil load and store bases, and
+# BIF_ZLS_REQ_BASE. The kernel fills them (0: no ZLS, as the constant 0 was) and lists the
+# extension only for an image with PVRSGX_UKFW_SGX530_ZLS (bit 5): for dev's driver, build with
+# UK_FEATURES=0x28 (SINGLE_CONTEXT is bit 3 there, see FEATURES) and package with dev's mkukfw.
+T3_CMD = T3_CMD + [(0x480, 17), (0x484, 18), (0x488, 19), (0x48c, 20), (0x490, 21),  # noqa: F405
+                   (0xcb0, 22)]
+T3_CONST = [e for e in T3_CONST if e[0] != 0x480]  # noqa: F405
 TA_PB = [e if e[0] != 0x668 else (0x614,) + tuple(e[1:]) for e in TA_PB]  # noqa: F405
 # On the SGX530, 0x230/0x234 are the MTE's OTPM CSM flush and load bases and 0x62c/0x634 the
 # DPM state and control table bases, not the SGX545's TE word and render-target regions. The

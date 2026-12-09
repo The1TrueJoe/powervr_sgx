@@ -8,7 +8,7 @@ refactors meant to preserve the image are caught automatically.
 
 - `sgx545.sha256` — SGX545 serial image (14400 B / 1800 instructions), built by
   `ukernel/build.py` with `UK_OVERLAP` unset.
-- `sgx530.sha256` — SGX530 image (17120 B), built by
+- `sgx530.sha256` — SGX530 image (17248 B), built by
   `ukernel/build.py sgx530`. It is still being brought up, so it changes on
   purpose; the golden catches a shared change that moves it unintentionally.
 
