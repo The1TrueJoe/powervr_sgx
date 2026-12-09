@@ -395,8 +395,6 @@ const struct nir_shader_compiler_options *sgx_nir_options(void);
 /* the host-tiled core's (fewer unrolled trips) */
 const struct nir_shader_compiler_options *sgx_nir_options_ht(void);
 
-/* GLSL ES varyings to texture coordinate sets; call on each stage's NIR
- * before linking removes unused ones */
 /* Whether a varying is carried as two exact 16-bit rows instead of one
  * F32 dword (highp, or a packed slot listing several contributors). */
 bool sgx_split_integer_varying(const struct nir_variable *var);
@@ -412,6 +410,8 @@ bool sgx_bitcast_carrier(const struct nir_shader *nir,
 /* the layout's bit-carriers, looked up by the varying slot in the VS */
 bool sgx_varying_bits(const struct sgx_varyings *vary, unsigned loc);
 
+/* GLSL ES varyings to texture coordinate sets; call on each stage's NIR
+ * before linking removes unused ones */
 void sgx_assign_varyings(struct nir_shader *nir, bool vertex,
                          struct sgx_varyings *out);
 

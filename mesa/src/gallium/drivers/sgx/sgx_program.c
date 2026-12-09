@@ -1383,11 +1383,13 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
             BITFIELD64_BIT((var->data.location - VARYING_SLOT_VAR0 + r) & 63);
    }
    /* a set per slot in slot order (after gl_PointCoord's set 0), each
-    * variable at its component in the slot; two for a slot that holds an
-    * integer: the compiler passes an integer row as its 16-bit halves, exact
-    * floats, the low ones in the first set and the high ones in the next
-    * (sgx_varying.split). A raw word iterated as an F32 doesn't survive: -1
-    * is a NaN, and small ones are denormals */
+    * variable at its component in the slot; two for a highp integer, or a
+    * packed slot: the compiler passes an integer row as its 16-bit halves,
+    * exact floats, the low ones in the first set and the high ones in the
+    * next (sgx_varying.split). A raw word iterated as an F32 doesn't
+    * survive: -1 is a NaN, and small ones are denormals. A lowp/mediump
+    * integer is at most 16 bits and travels in one exact F32 dword instead
+    * (bits set for a float bitcast) */
    qsort(vars, n, sizeof(vars[0]), cmp_varying);
    uint8_t slot_sets[64] = {0};
    for (unsigned s = 0; s < 64; s++)
@@ -4705,12 +4707,13 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (vertex)
       so->flat_inputs = flat_only_inputs(nir, fs_vary);
    remap_legacy_varyings(nir, fs_vary);
-   /* A flat int carrying float bits must keep both exact rows before the
-    * layout picks one F32 dword for ordinary mediump integers */
-   if (!vertex) {
-      if (mark_bitcast_varyings(nir))
-         sgx_nir_sanitize_nan_varyings(nir);
-   }
+   /* A scalar flat int read into a highp uint keeps two exact rows: that is
+    * a layout decision, made here from the fragment consumer.  The NaN guard
+    * is not: it runs in the VS, where the float origin is still known. */
+   if (!vertex)
+      mark_bitcast_varyings(nir);
+   if (vertex)
+      sgx_nir_sanitize_nan_varyings(nir);
    /* (names the variables the way the list does) */
    assign_varyings(nir, &vary, false, !screen->core->host_tiled);
    bool sprite = fs_vary && fs_vary->point_size;

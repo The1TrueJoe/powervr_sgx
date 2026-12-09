@@ -2397,7 +2397,69 @@ find_varying(const struct sgx_varyings *v, const char *name)
 
 /* Did the VS compute this integer varying with ALU (a mediump product can
  * overflow 16 bits), rather than just pass a value through?  Only the former
- * needs narrowing when it is carried in one F32 dword. */
+ * needs narrowing when it is carried in one F32 dword.  quad_loops wraps a
+ * loop's computed value in bcsel/phi after the ALU was made, so follow those
+ * wrappers too: the top-level operation is then a select, not an iadd.
+ * nir_opt_algebraic may have folded a trip's ALU into constants by then; a
+ * constant reached through a wrapper is a computed trip, not a passthrough. */
+static bool
+computed_def(const nir_def *v, unsigned depth);
+
+static bool
+computed_src(const nir_def *v, unsigned depth)
+{
+   const nir_instr *instr = v ? nir_def_instr(v) : NULL;
+
+   return (instr && instr->type == nir_instr_type_load_const) ||
+          computed_def(v, depth);
+}
+
+static bool
+computed_def(const nir_def *v, unsigned depth)
+{
+   const nir_instr *instr;
+   const nir_alu_instr *alu;
+
+   if (!v || depth > 8)
+      return false;
+   instr = nir_def_instr(v);
+   if (!instr)
+      return false;
+   if (instr->type == nir_instr_type_phi) {
+      nir_foreach_phi_src (src, nir_instr_as_phi(instr))
+         if (computed_src(src->src.ssa, depth + 1))
+            return true;
+      return false;
+   }
+   if (instr->type != nir_instr_type_alu)
+      return false;
+   alu = nir_instr_as_alu(instr);
+   if (alu->op == nir_op_mov)
+      return computed_def(alu->src[0].src.ssa, depth + 1);
+   if (alu->op == nir_op_bcsel)
+      return computed_src(alu->src[1].src.ssa, depth + 1) ||
+             computed_src(alu->src[2].src.ssa, depth + 1);
+   switch (alu->op) {
+   case nir_op_iadd:
+   case nir_op_isub:
+   case nir_op_imul:
+   case nir_op_idiv:
+   case nir_op_imod:
+   case nir_op_irem:
+   case nir_op_ineg:
+   case nir_op_inot:
+   case nir_op_iand:
+   case nir_op_ior:
+   case nir_op_ixor:
+   case nir_op_ishl:
+   case nir_op_ishr:
+   case nir_op_ushr:
+      return true;
+   default:
+      return false;
+   }
+}
+
 static bool
 computed_int_varying(const nir_shader *s, unsigned loc)
 {
@@ -2405,7 +2467,6 @@ computed_int_varying(const nir_shader *s, unsigned loc)
       nir_foreach_instr (instr, block) {
          nir_intrinsic_instr *st;
          nir_def *v;
-         nir_alu_instr *alu;
 
          if (instr->type != nir_instr_type_intrinsic)
             continue;
@@ -2425,40 +2486,69 @@ computed_int_varying(const nir_shader *s, unsigned loc)
          } else {
             continue;
          }
-         if (nir_def_instr_type(v) != nir_instr_type_alu)
-            continue;
-         alu = nir_instr_as_alu(nir_def_instr(v));
-         switch (alu->op) {
-         case nir_op_iadd:
-         case nir_op_isub:
-         case nir_op_imul:
-         case nir_op_idiv:
-         case nir_op_imod:
-         case nir_op_irem:
-         case nir_op_ineg:
-         case nir_op_inot:
-         case nir_op_iand:
-         case nir_op_ior:
-         case nir_op_ixor:
-         case nir_op_ishl:
-         case nir_op_ishr:
-         case nir_op_ushr:
+         if (computed_def(v, 0))
             return true;
-         default:
-            break;
-         }
       }
    }
    return false;
 }
 
-/* A promoted flat-int carrier keeps the exact bits of the VS's float result.
- * The old one-exact-F32-dword path packed NaN/Inf bit patterns through
+/* The value of a float-bit carrier is a bit pattern, not a number.  st folds
+ * floatBitsToUint(v) into the IO store: the store asks for int32 while the
+ * value is still a float-typed ALU result.  pack/unpackHalf2x16 is a carrier
+ * too.  Knowing this in the VS is what lets the guard ignore an ordinary
+ * integer that happens to look like a NaN. */
+static bool
+def_float_bits(const nir_def *v, unsigned depth)
+{
+   const nir_instr *instr;
+   const nir_alu_instr *alu;
+
+   if (!v || depth > 8)
+      return false;
+   instr = nir_def_instr(v);
+   if (!instr)
+      return false;
+   if (instr->type == nir_instr_type_phi) {
+      nir_foreach_phi_src (src, nir_instr_as_phi(instr))
+         if (def_float_bits(src->src.ssa, depth + 1))
+            return true;
+      return false;
+   }
+   if (instr->type != nir_instr_type_alu)
+      return false;
+   alu = nir_instr_as_alu(instr);
+   switch (alu->op) {
+   case nir_op_f2i32:
+   case nir_op_f2u32:
+   case nir_op_i2f32:
+   case nir_op_u2f32:
+      return false;
+   case nir_op_mov:
+      return def_float_bits(alu->src[0].src.ssa, depth + 1);
+   case nir_op_bcsel:
+      return def_float_bits(alu->src[1].src.ssa, depth + 1) ||
+             def_float_bits(alu->src[2].src.ssa, depth + 1);
+   case nir_op_unpack_half_2x16:
+   case nir_op_pack_half_2x16:
+   case nir_op_pack_half_2x16_split:
+   case nir_op_pack_half_2x16_rtz_split:
+      return true;
+   default:
+      return nir_alu_type_get_base_type(
+                nir_op_infos[alu->op].output_type) == nir_type_float;
+   }
+}
+
+/* The old one-exact-F32-dword path packed NaN/Inf bit patterns through
  * i2f/f2i, which turned a NaN into zero.  dEQP's builtin-precision vertex
  * cases rely on that: with the exact two rows a NaN from sqrt/log2/... of an
- * out-of-domain input reaches the framebuffer and the case becomes Fail
- * (b was QualityWarning or Pass).  Zero the NaN bit patterns on the way in,
- * so the exact path carries finite values just like the old one did. */
+ * out-of-domain input reaches the framebuffer and the case becomes Fail.
+ * Zero those patterns in the VS, where the float origin is still visible,
+ * and only on scalar outputs: a vector's two rows come from neighbouring
+ * vertices and must keep the halves it computed.  Transform feedback reads
+ * the value through this same store, so it captures the sanitized zero as
+ * well.  An integer number with a NaN-shaped value is never touched. */
 bool
 sgx_nir_sanitize_nan_varyings(nir_shader *nir)
 {
@@ -2467,9 +2557,9 @@ sgx_nir_sanitize_nan_varyings(nir_shader *nir)
 
    nir_foreach_block (block, impl) {
       nir_foreach_instr_safe (instr, block) {
-         nir_intrinsic_instr *st, *ld;
+         nir_intrinsic_instr *st;
          nir_deref_instr *deref;
-         nir_variable *out, *var;
+         nir_variable *var;
          nir_def *v, *exp, *mant, *is_nan, *safe;
          nir_builder b;
 
@@ -2479,27 +2569,14 @@ sgx_nir_sanitize_nan_varyings(nir_shader *nir)
          if (st->intrinsic != nir_intrinsic_store_deref)
             continue;
          deref = nir_src_as_deref(st->src[0]);
-         if (!deref)
-            continue;
-         out = nir_deref_instr_get_variable(deref);
-         if (!out || glsl_get_base_type(glsl_without_array(out->type)) !=
-                        GLSL_TYPE_UINT ||
-             glsl_get_vector_elements(glsl_without_array(out->type)) != 1 ||
-             out->data.precision != GLSL_PRECISION_HIGH)
+         var = deref ? nir_deref_instr_get_variable(deref) : NULL;
+         if (!var || var->data.mode != nir_var_shader_out ||
+             glsl_get_base_type(glsl_without_array(var->type)) !=
+                        GLSL_TYPE_INT ||
+             glsl_get_vector_elements(glsl_without_array(var->type)) != 1)
             continue;
          v = st->src[1].ssa;
-         if (nir_def_instr_type(v) != nir_instr_type_intrinsic)
-            continue;
-         ld = nir_instr_as_intrinsic(nir_def_instr(v));
-         if (ld->intrinsic != nir_intrinsic_load_deref)
-            continue;
-         deref = nir_src_as_deref(ld->src[0]);
-         var = deref ? nir_deref_instr_get_variable(deref) : NULL;
-         if (!var || var->data.mode != nir_var_shader_in ||
-             var->data.interpolation != INTERP_MODE_FLAT ||
-             glsl_get_base_type(glsl_without_array(var->type)) != GLSL_TYPE_INT ||
-             glsl_get_vector_elements(glsl_without_array(var->type)) != 1 ||
-             var->data.precision != GLSL_PRECISION_HIGH)
+         if (!def_float_bits(v, 0))
             continue;
 
          b = nir_builder_at(nir_before_instr(instr));
