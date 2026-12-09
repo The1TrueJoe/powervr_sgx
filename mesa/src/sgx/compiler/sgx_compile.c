@@ -6372,7 +6372,8 @@ mark_helpers(struct sgx_ctx *c)
    for (bool progress = true; progress;) {
       progress = false;
       list_for_each_entry (struct sgx_ins, i, &c->ins, link) {
-         if (i->kind == SGX_INS_SAMPLE && i->smp->dependent && !i->noskip &&
+         if (!c->opts->sgx530 && i->kind == SGX_INS_SAMPLE &&
+             i->smp->dependent && !i->noskip &&
              need_ref(nd, &i->op[0], i->rpt, false)) {
             /* the texel the derivative reads: emit it with skipinv clear
              * and keep its coordinate, LOD/bias, gradients and state live

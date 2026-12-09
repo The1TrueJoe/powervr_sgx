@@ -2303,10 +2303,18 @@ uniform_derivatives(nir_shader *s)
  * quad the backend could mark. */
 #define SGX_DERIV_TEX_DEPTH 64
 
+struct deriv_tex_walk {
+   /* the shallowest depth each def was walked at (UINT8_MAX: never): a def
+    * is walked again only from nearer the derivative, so a shared
+    * subexpression costs at most SGX_DERIV_TEX_DEPTH walks, not one per path */
+   uint8_t *seen;
+};
+
 static bool
-deriv_tex_def(nir_def *d, unsigned depth);
+deriv_tex_def(struct deriv_tex_walk *w, nir_def *d, unsigned depth);
 
 struct deriv_tex_state {
+   struct deriv_tex_walk *w;
    unsigned depth;
    bool progress;
 };
@@ -2316,15 +2324,16 @@ deriv_tex_src(nir_src *src, void *data)
 {
    struct deriv_tex_state *st = data;
    if (src->ssa)
-      st->progress |= deriv_tex_def(src->ssa, st->depth + 1);
+      st->progress |= deriv_tex_def(st->w, src->ssa, st->depth + 1);
    return false;
 }
 
 static bool
-deriv_tex_def(nir_def *d, unsigned depth)
+deriv_tex_def(struct deriv_tex_walk *w, nir_def *d, unsigned depth)
 {
-   if (!d || depth > SGX_DERIV_TEX_DEPTH)
+   if (!d || depth > SGX_DERIV_TEX_DEPTH || depth >= w->seen[d->index])
       return false;
+   w->seen[d->index] = depth;
    nir_instr *ins = nir_def_instr(d);
    if (!ins)
       return false;
@@ -2337,7 +2346,7 @@ deriv_tex_def(nir_def *d, unsigned depth)
    }
    if (ins->type != nir_instr_type_alu)
       return false;
-   struct deriv_tex_state st = { .depth = depth };
+   struct deriv_tex_state st = { .w = w, .depth = depth };
    nir_foreach_src(ins, deriv_tex_src, &st);
    return st.progress;
 }
@@ -2352,7 +2361,7 @@ deriv_tex_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
    case nir_intrinsic_ddy:
    case nir_intrinsic_ddy_fine:
    case nir_intrinsic_ddy_coarse:
-      return deriv_tex_def(in->src[0].ssa, 0);
+      return deriv_tex_def(data, in->src[0].ssa, 0);
    default:
       return false;
    }
@@ -2363,8 +2372,18 @@ derivative_tex(nir_shader *s)
 {
    if (s->info.stage != MESA_SHADER_FRAGMENT)
       return false;
-   return nir_shader_intrinsics_pass(s, deriv_tex_instr,
-                                     nir_metadata_control_flow, NULL);
+   nir_function_impl *impl = nir_shader_get_entrypoint(s);
+   nir_index_ssa_defs(impl);
+   struct deriv_tex_walk w = {
+      .seen = malloc(MAX2(impl->ssa_alloc, 1)),
+   };
+   if (!w.seen)
+      return false;
+   memset(w.seen, UINT8_MAX, MAX2(impl->ssa_alloc, 1));
+   bool progress = nir_shader_intrinsics_pass(s, deriv_tex_instr,
+                                              nir_metadata_control_flow, &w);
+   free(w.seen);
+   return progress;
 }
 
 static void
@@ -3352,7 +3371,9 @@ sgx_lower(struct sgx_ctx *c)
       NIR_PASS(_, s, keep_uniform_ifs);
    }
    NIR_PASS(_, s, uniform_derivatives);
-   NIR_PASS(_, s, derivative_tex);
+   /* (the SGX545's: the SGX530 keeps its PDS samples) */
+   if (!c->opts->sgx530)
+      NIR_PASS(_, s, derivative_tex);
    optimize(s);
    if (c->opts->native_integers && !sgx_debug(c, SGX_DBG_NO_QUAD_LOOPS)) {
       bool q = false;

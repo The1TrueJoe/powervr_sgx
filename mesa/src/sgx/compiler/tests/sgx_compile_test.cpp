@@ -1497,6 +1497,66 @@ TEST_F(sgx_compile_test, fragment_derivative_of_texture_no_skipinv)
    EXPECT_EQ(std::string(text).find("skipinv"), std::string::npos) << text;
 }
 
+/* the walk from a derivative back to its texels visits a shared
+ * subexpression once per depth, not once per path: 48 squarings of a texel
+ * are 2^48 paths, which hung the compile before */
+TEST_F(sgx_compile_test, fragment_derivative_walk_is_not_exponential)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *uv =
+      var(nir_var_shader_in, glsl_vec_type(2), "uv", VARYING_SLOT_VAR0);
+   nir_variable *smp =
+      var(nir_var_uniform,
+          glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+          "t", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   struct nir_tex_builder tb = {};
+   tb.coord = nir_load_var(&b, uv);
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = GLSL_SAMPLER_DIM_2D;
+   tb.dest_type = nir_type_float32;
+   nir_def *v = nir_build_tex_struct(&b, nir_texop_tex, tb);
+   for (unsigned k = 0; k < 48; k++)
+      v = nir_fmul(&b, v, v);
+   nir_store_var(&b, col, nir_ddx(&b, v), 0xf);
+
+   ASSERT_TRUE(compile()) << out.log;
+   ASSERT_EQ(out.n_samples, 1u) << out.log;
+   EXPECT_TRUE(out.samples[0].dependent) << out.log;
+}
+
+/* the SGX530 keeps a derivative's texel on the PDS: helper instances there
+ * are unmeasured */
+TEST_F(sgx_compile_test, sgx530_derivative_of_texture_stays_pds)
+{
+   sgx530 = true;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *uv =
+      var(nir_var_shader_in, glsl_vec_type(2), "uv", VARYING_SLOT_VAR0);
+   nir_variable *smp =
+      var(nir_var_uniform,
+          glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+          "t", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   struct nir_tex_builder tb = {};
+   tb.coord = nir_load_var(&b, uv);
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = GLSL_SAMPLER_DIM_2D;
+   tb.dest_type = nir_type_float32;
+   nir_def *t = nir_build_tex_struct(&b, nir_texop_tex, tb);
+   nir_store_var(&b, col, nir_ddx(&b, t), 0xf);
+
+   ASSERT_TRUE(compile()) << out.log;
+   ASSERT_EQ(out.n_samples, 1u) << out.log;
+   EXPECT_FALSE(out.samples[0].dependent) << out.log;
+}
+
 /* without a derivative the fast PDS path stays: no smp at all */
 TEST_F(sgx_compile_test, fragment_texture_without_derivative_stays_pds)
 {
