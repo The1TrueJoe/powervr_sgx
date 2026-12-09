@@ -31,7 +31,8 @@ TYPES = {"u32": ("__u32", 4), "s32": ("__s32", 4), "u64": ("__u64", 8), "f32": (
 HEAPS = {"client": "CLIENT", "pds_pixel": "PDS_PIXEL"}
 LIMITS = {"tiles_x": "TILES_X", "tiles_y": "TILES_Y"}
 EXTENTS = {"rt_depth": "RT_DEPTH", "rt_stencil": "RT_STENCIL", "pds_rows": "PDS_ROWS",
-           "tile_range": "TILE_RANGE"}
+           "tile_range": "TILE_RANGE", "zls_blocks": "ZLS_BLOCKS"}
+TILED = ("tile_range", "zls_blocks")  # the extents counted over the command's tile range
 TILE_RANGE = ("first_tile_x", "first_tile_y", "last_tile_x", "last_tile_y")
 CORE_VALUES = ("va_bits", "pds_row_bytes", "max_samples")
 CHECK_ATTRS = ("min", "max", "max_limit", "mask", "heap", "align", "optional", "extent",
@@ -85,8 +86,8 @@ class Field:
             num(ext)
         if ext == "pds_rows" and not a.get("extent_field"):
             raise GenError(f"{owner}.{self.name}: pds_rows needs extent_field")
-        if (ext == "tile_range") != bool(a.get("extent_tile_bytes")):
-            raise GenError(f"{owner}.{self.name}: tile_range goes with extent_tile_bytes")
+        if (ext in TILED) != bool(a.get("extent_tile_bytes")):
+            raise GenError(f"{owner}.{self.name}: {ext or 'no extent'} and extent_tile_bytes")
 
     def attrs_for(self, core):
         """The check attributes on a core, or None if one is unknown there."""
@@ -119,6 +120,8 @@ class Field:
                 parts.append(f"{a['extent_field']} rows mapped")
             elif e == "tile_range":
                 parts.append(f"{a['extent_tile_bytes']} per tile of the tile range mapped")
+            elif e == "zls_blocks":
+                parts.append(f"{a['extent_tile_bytes']} per 2x2 tiles from tile 0 to the last mapped")
             else:
                 parts.append(f"{e} mapped")
         return ", ".join(parts)
@@ -189,7 +192,7 @@ class Spec:
             cmd = st if st.kind == "command" else \
                 next(c for c in self.commands if c.name == st.command)
             for f in st.fields:
-                if f.attrs.get("extent") != "tile_range":
+                if f.attrs.get("extent") not in TILED:
                     continue
                 offs = {g.name: g.offset for g in cmd.fields}
                 if any(n not in offs for n in TILE_RANGE) or \
@@ -391,7 +394,7 @@ def field_entry(all_t, member, f, a):
             if e == "pds_rows":
                 parts.append(f".extent_field = offsetof(struct {all_t}, "
                              f"{member}.{a['extent_field']})")
-            if e == "tile_range":
+            if e in TILED:
                 parts.append(f".extent_field = offsetof(struct {all_t}, base.{TILE_RANGE[0]})")
                 parts.append(f".extent_bytes = {a['extent_tile_bytes']}")
         elif e:

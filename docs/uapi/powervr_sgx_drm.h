@@ -840,6 +840,9 @@ struct drm_powervr_sgx_ext {
 /* &struct drm_powervr_sgx_ext_vis_results, for sgx545 */
 #define DRM_POWERVR_SGX_EXT_VIS_RESULTS 4
 
+/* &struct drm_powervr_sgx_ext_sgx530_zls, for sgx530 */
+#define DRM_POWERVR_SGX_EXT_SGX530_ZLS 5
+
 /**
  * struct drm_powervr_sgx_cmd_render - A render command
  *
@@ -905,7 +908,8 @@ struct drm_powervr_sgx_cmd_ta_kick {
 /**
  * struct drm_powervr_sgx_cmd_transfer - A transfer command
  *
- * Extensions: &struct drm_powervr_sgx_ext_sgx530_transfer.
+ * Extensions: &struct drm_powervr_sgx_ext_sgx530_transfer,
+ * &struct drm_powervr_sgx_ext_sgx530_zls.
  */
 struct drm_powervr_sgx_cmd_transfer {
 	/** @head: The common head. */
@@ -1013,6 +1017,35 @@ struct drm_powervr_sgx_ext_sgx530_transfer {
 	__u64 region_headers_addr;
 };
 
+/**
+ * struct drm_powervr_sgx_ext_sgx530_zls - Extension %DRM_POWERVR_SGX_EXT_SGX530_ZLS
+ *
+ * For &struct drm_powervr_sgx_cmd_transfer, on sgx530.
+ * Absent, its fields read as zero.
+ */
+struct drm_powervr_sgx_ext_sgx530_zls {
+	/** @base: The common head. */
+	struct drm_powervr_sgx_ext base;
+
+	/**
+	 * @flags: Bit 0: load depth and stencil before the tiles render, else
+	 * start from the background object's.
+	 */
+	__u32 flags;
+
+	/** @_padding_14: Reserved. This field must be zero. */
+	__u32 _padding_14;
+
+	/** @depth_addr: Depth, a float per pixel in 32x32 blocks, loaded and stored; 0 for none. */
+	__u64 depth_addr;
+
+	/**
+	 * @stencil_addr: Stencil, a byte per pixel in 32x32 blocks, loaded and
+	 * stored; 0 for none.
+	 */
+	__u64 stencil_addr;
+};
+
 /* END commands */
 
 /*
@@ -1021,6 +1054,13 @@ struct drm_powervr_sgx_ext_sgx530_transfer {
  * 31 and 28 set) and their control streams instead of the transfer's tiles.
  */
 #define DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED _BITUL(0)
+
+/*
+ * &drm_powervr_sgx_ext_sgx530_zls.flags: load depth_addr's depth and
+ * stencil_addr's stencil before the tiles render. Both are stored at the end
+ * either way.
+ */
+#define DRM_POWERVR_SGX_EXT_SGX530_ZLS_LOAD _BITUL(0)
 
 /**
  * DOC: PowerVR SGX IOCTL SUBMIT_JOBS interface

@@ -210,6 +210,14 @@ static int mapped_fields(const struct pvrsgx_cmd_core *core, const struct pvrsgx
 			size = (u64)f->extent_bytes * (t[2] - t[0] + 1) * (t[3] - t[1] + 1);
 			break;
 		}
+		case PVRSGX_CMD_EXTENT_ZLS_BLOCKS: {
+			u32 t[4];	/* first x, first y, last x, last y */
+
+			/* The ZLS addresses tile (x, y) from tile 0, in 32x32 blocks. */
+			memcpy(t, all + f->extent_field, sizeof(t));
+			size = (u64)f->extent_bytes * (t[2] / 2 + 1) * (t[3] / 2 + 1);
+			break;
+		}
 		default:
 			return -EINVAL;
 		}

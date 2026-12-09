@@ -20,6 +20,7 @@
 #include "util/u_transfer.h"
 
 #include "sgx_context.h"
+#include "sgx_core.h"
 #include "sgx_csb.h"
 #include "sgx_resource.h"
 #include "sgx_screen.h"
@@ -868,14 +869,18 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
  * Y = 2y + sy, 2 * align(w, 32) wide), with tile bits y0 x1 y1 x2 y2 x3 y3
  * x0 x4.  Its stencil byte is at the same index, after the last depth
  * (sgxws_zls_pixels(w, h) * samples * 4 bytes in); FBOs and 16-bit depth
- * (stored as float32) use the same order (TEX.md section 7, H9). */
+ * (stored as float32) use the same order (TEX.md section 7, H9).  A
+ * host-tiled core (ht, one sample) keeps 32 x 32 blocks, row-major over the
+ * padded width, each its rows in order (sgx530-host-tiling.md). */
 static uint32_t
-zls_index(uint32_t w, uint32_t h, unsigned samples, uint32_t x, uint32_t y,
-          unsigned s)
+zls_index(bool ht, uint32_t w, uint32_t h, unsigned samples, uint32_t x,
+          uint32_t y, unsigned s)
 {
    uint32_t X = x, Y = y, across = align(w, 32) / 32, t;
 
    (void)h;
+   if (ht)
+      return ((y >> 5) * across + (x >> 5)) * 1024 + (y & 31) * 32 + (x & 31);
    if (samples > 1) {
       X = 2 * x + (s & 1);
       Y = 2 * y + (s >> 1);
@@ -896,9 +901,17 @@ zls_index(uint32_t w, uint32_t h, unsigned samples, uint32_t x, uint32_t y,
 
 /* the CPU copy of level 0 from the ZLS buffer, sample 0 (a 4x buffer's
  * resolve: GL lets a depth/stencil resolve take any one sample) */
+/* the resource's ZLS buffer is a host-tiled core's (zls_index) */
+static bool
+zls_ht(const struct sgx_resource *res)
+{
+   return sgx_screen(res->base.screen)->core->host_tiled;
+}
+
 static void
 zls_read(struct sgx_resource *res)
 {
+   bool ht = zls_ht(res);
    enum pipe_format f = res->base.format;
    const struct util_format_description *d = util_format_description(f);
    /* the layout the render stored with, which is the surface's: a 4x render
@@ -910,7 +923,7 @@ zls_read(struct sgx_resource *res)
             h = MIN2(res->zls_h, res->base.height0);
    const float *depth = (const float *)res->zls.map;
    const uint8_t *st = (const uint8_t *)res->zls.map +
-                       sgxws_zls_pixels(res->zls_w, res->zls_h) * samples * 4;
+                       sgxws_zls_pixels(res->zls_w, res->zls_h, ht) * samples * 4;
    float *zr = malloc(sizeof(float) * w);
    uint8_t *sr = malloc(w);
 
@@ -918,7 +931,7 @@ zls_read(struct sgx_resource *res)
       uint8_t *row = (uint8_t *)res->data + y * res->stride;
 
       for (uint32_t x = 0; x < w; x++) {
-         uint32_t i = zls_index(res->zls_w, res->zls_h, samples, x, y, 0);
+         uint32_t i = zls_index(ht, res->zls_w, res->zls_h, samples, x, y, 0);
 
          zr[x] = depth[i];
          sr[x] = st[i];
@@ -942,7 +955,8 @@ zls_write(struct sgx_context *ctx, struct sgx_resource *res)
    const struct util_format_description *d = util_format_description(f);
    unsigned samples = MAX2(res->base.nr_samples, 1);
    uint32_t w = res->base.width0, h = res->base.height0;
-   uint32_t bytes = align(sgxws_zls_pixels(w, h) * 5 * samples, 4096);
+   bool ht = zls_ht(res);
+   uint32_t bytes = align(sgxws_zls_pixels(w, h, ht) * 5 * samples, 4096);
 
    simple_mtx_lock(&screen->lock);
    /* the renders that load or store it are done first */
@@ -963,7 +977,7 @@ zls_write(struct sgx_context *ctx, struct sgx_resource *res)
    simple_mtx_unlock(&screen->lock);
 
    float *depth = (float *)res->zls.map;
-   uint8_t *st = (uint8_t *)res->zls.map + sgxws_zls_pixels(w, h) * samples * 4;
+   uint8_t *st = (uint8_t *)res->zls.map + sgxws_zls_pixels(w, h, ht) * samples * 4;
    float *zr = malloc(sizeof(float) * w);
    uint8_t *sr = malloc(w);
 
@@ -981,7 +995,7 @@ zls_write(struct sgx_context *ctx, struct sgx_resource *res)
          memset(sr, 0, w);
       for (unsigned s = 0; s < samples; s++)
          for (uint32_t x = 0; x < w; x++) {
-            uint32_t i = zls_index(w, h, samples, x, y, s);
+            uint32_t i = zls_index(ht, w, h, samples, x, y, s);
 
             depth[i] = zr[x];
             st[i] = sr[x];
@@ -1006,7 +1020,8 @@ bool
 sgx_resource_zls_recount(struct sgx_resource *res, unsigned from, unsigned to,
                          uint32_t w, uint32_t h)
 {
-   uint32_t px = sgxws_zls_pixels(w, h);
+   bool ht = zls_ht(res);
+   uint32_t px = sgxws_zls_pixels(w, h, ht);
    size_t bytes = (size_t)px * 5 * to;
    const float *depth = (const float *)res->zls.map;
    const uint8_t *st = (const uint8_t *)res->zls.map + (size_t)px * from * 4;
@@ -1021,10 +1036,10 @@ sgx_resource_zls_recount(struct sgx_resource *res, unsigned from, unsigned to,
    memset(buf + (size_t)px * to * 4, 0, (size_t)px * to);
    for (uint32_t y = 0; y < h; y++)
       for (uint32_t x = 0; x < w; x++) {
-         uint32_t i = zls_index(w, h, from, x, y, 0);
+         uint32_t i = zls_index(ht, w, h, from, x, y, 0);
 
          for (unsigned s = 0; s < to; s++) {
-            uint32_t j = zls_index(w, h, to, x, y, s);
+            uint32_t j = zls_index(ht, w, h, to, x, y, s);
 
             memcpy(buf + 4 * (size_t)j, depth + i, 4);
             buf[(size_t)px * to * 4 + j] = st[i];

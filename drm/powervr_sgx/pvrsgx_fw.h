@@ -61,6 +61,11 @@ struct seq_buf;
  * visibility counters into the 8 words render_details.vis_results names.
  */
 #define PVRSGX_UKFW_VIS_RESULTS		BIT(4)
+/*
+ * SGX530: transfer command words 17-22 are ISP_ZLSCTL, the depth and stencil
+ * load and store bases and BIF_ZLS_REQ_BASE (struct pvrsgx_fw_transfer_cmd).
+ */
+#define PVRSGX_UKFW_SGX530_ZLS		BIT(5)
 
 #define HOSTCTL_INIT_COMPLETE		BIT(0)
 #define HOSTCTL_POWMAN_POWEROFF_COMPLETE BIT(3)

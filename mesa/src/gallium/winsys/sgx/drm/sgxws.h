@@ -103,11 +103,12 @@ enum sgxws_reset {
    SGXWS_RESET_LOST,
 };
 
-/* the pixels of a w x h render's tile-padded size (32 x 16 tiles) */
+/* the pixels of a w x h render's tile-padded size: 32 x 16 tiles, or the
+ * 32 x 32 blocks of a host-tiled core's ZLS (ht, sgx_frame530.c) */
 static inline uint32_t
-sgxws_zls_pixels(uint32_t w, uint32_t h)
+sgxws_zls_pixels(uint32_t w, uint32_t h, bool ht)
 {
-   return ((w + 31) & ~31u) * ((h + 15) & ~15u);
+   return ((w + 31) & ~31u) * (ht ? (h + 31) & ~31u : (h + 15) & ~15u);
 }
 
 /* ZLS control (render details +0x2c, STATE.md section 6) without the tile

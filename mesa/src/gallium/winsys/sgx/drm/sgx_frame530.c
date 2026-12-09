@@ -170,6 +170,7 @@ struct sgxws_ht {
    bool clear;
    uint32_t clear_argb;
    float clear_depth;
+   bool clear_z;      /* the depth is cleared */
    int clear_stencil; /* -1: not cleared */
    /* the ISP words the next triangles take, by face (sgxws_ht_state) */
    struct sgxws_ht_isp isp[2];
@@ -269,6 +270,7 @@ sgxws_ht_begin(struct sgxws_ctx *c)
    c->ht->clear = false;
    c->ht->clear_argb = 0;
    c->ht->clear_depth = 1.0f;
+   c->ht->clear_z = false;
    c->ht->clear_stencil = -1;
    c->ht->n_tris = 0;
    c->ht->n_texs = 0;
@@ -296,8 +298,10 @@ sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour, boo
       c->ht->clear = true;
       c->ht->clear_argb = argb;
    }
-   if (write_depth)
+   if (write_depth) {
       c->ht->clear_depth = depth;
+      c->ht->clear_z = true;
+   }
    if (stencil >= 0)
       c->ht->clear_stencil = stencil;
 }
@@ -1039,7 +1043,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
     * the whole target, first in every tile's stream.  Tiles where the
     * background object shows beside another object stall the 3D; with the
     * clear object over it they don't (2026-12-03).  It writes the clear's
-    * depth, and the stencil when it's cleared. */
+    * depth unless the frame loads it, and the stencil when it's cleared. */
    uint32_t clear_obj, clear_at = HT_CLEAR / 4 + HT_ISP;
    {
       const uint32_t colour[3] = {h->clear_argb, h->clear_argb, h->clear_argb};
@@ -1054,6 +1058,9 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          clear_isp.a |= HT_ISPA_ISPC | (h->clear_stencil & 0xff);
          clear_isp.c = HT_ISPC_CLEAR;
       }
+      /* the depth the ZLS loaded stays: no depth write (b20) */
+      if (!h->clear_z && t->zls_load)
+         clear_isp.a |= 1u << 20;
 
       if (load >= 0) {
          const float uv[3][2] = {{2.0f * s->w / t->stride, 0}, {0, 2}, {0, 0}};

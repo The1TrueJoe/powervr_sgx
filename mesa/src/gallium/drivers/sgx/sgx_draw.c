@@ -92,7 +92,8 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
            uint32_t h, bool zs_cleared, unsigned samples, struct sgxws_target *t)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
-   uint32_t bytes = align(sgxws_zls_pixels(w, h) * 5 * samples, 4096);
+   uint32_t bytes =
+      align(sgxws_zls_pixels(w, h, screen->core->host_tiled) * 5 * samples, 4096);
 
    if (!zs && samples > 1) {
       if (sgxws_bo_valid(&ctx->ms_zls) && ctx->ms_zls_bytes < bytes) {

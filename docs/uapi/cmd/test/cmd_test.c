@@ -378,7 +378,8 @@ static void test_sgx530(void)
 		  pvrsgx_cmd_ext_mask(core545->cmds[PVRSGX_CMD_RENDER]),
 		  "the SGX530 has the SGX545 render extension");
 	EXPECT_EQ(pvrsgx_cmd_ext_mask(c->cmds[PVRSGX_CMD_TRANSFER]),
-		  BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER), "the SGX530 transfer extension");
+		  BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER) | BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_ZLS),
+		  "the SGX530 transfer extensions");
 }
 
 /* copy, checks and cross-field checks of a transfer on @core */
@@ -450,6 +451,68 @@ static void test_sgx530_transfer(void)
 	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "an inverted tile range");
 }
 
+static void test_sgx530_zls(void)
+{
+	const struct pvrsgx_cmd_core *c530 = &pvrsgx_cmd_core_sgx530;
+	struct drm_powervr_sgx_ext_sgx530_zls z = {
+		.base.name = DRM_POWERVR_SGX_EXT_SGX530_ZLS,
+		.flags = DRM_POWERVR_SGX_EXT_SGX530_ZLS_LOAD,
+		.depth_addr = 0x0f100000,
+		.stencil_addr = 0x0f104000,
+	};
+	struct drm_powervr_sgx_ext_sgx530_transfer e = {
+		.base.name = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER,
+		.base.next = UPTR(&z),
+		.flags = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED,
+		.region_headers_addr = 0x0f000400,
+	};
+	struct drm_powervr_sgx_cmd_transfer t = {
+		.head.size = sizeof(t),
+		.head.extensions = UPTR(&e),
+		.bg_block_addr = 0x0f000200,
+		.pixel_event_pds_addr = 0x0e000100,
+		.pixel_event_pds_rows = 5,
+		.last_tile_x = 3,
+		.last_tile_y = 3,
+	};
+
+	EXPECT_EQ(submit_transfer(c530, &t), 0, "a host-tiled transfer with ZLS");
+	EXPECT_EQ(submit_transfer(core545, &t), -EOPNOTSUPP, "the SGX545 refuses it");
+	/* 4 x 4 tiles: 2 x 2 blocks, 16 KiB of depth and 4 KiB of stencil */
+	z.depth_addr = 0x0f400000 - 0x4000;
+	EXPECT_EQ(submit_transfer(c530, &t), 0, "depth that ends at its BO's end");
+	z.depth_addr += 16;
+	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "depth that runs past its BO");
+	z.depth_addr = 0x0f100008;
+	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "depth not 16-aligned");
+	z.depth_addr = 0x0f100000;
+	z.stencil_addr = 0x0f400000 - 0x1000;
+	EXPECT_EQ(submit_transfer(c530, &t), 0, "stencil that ends at its BO's end");
+	/* 5 x 3 tiles round up to 3 x 2 blocks: 24 KiB of depth, 6 KiB of stencil */
+	t.last_tile_x = 4;
+	t.last_tile_y = 2;
+	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "stencil short of a padded block");
+	z.stencil_addr = 0x0f400000 - 0x1800;
+	z.depth_addr = 0x0f400000 - 0x1800 - 0x6000;
+	EXPECT_EQ(submit_transfer(c530, &t), 0, "padded depth and stencil, end to end");
+	z.stencil_addr = 0;
+	EXPECT_EQ(submit_transfer(c530, &t), 0, "depth only");
+	z.flags = 2;
+	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "an unknown flag");
+	z.flags = DRM_POWERVR_SGX_EXT_SGX530_ZLS_LOAD;
+	z.depth_addr = 0;
+	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "a load with nothing to load");
+	z.flags = 0;
+	EXPECT_EQ(submit_transfer(c530, &t), 0, "the extension with all zero");
+	z.depth_addr = 0x0f100000;
+	e.flags = 0;
+	e.region_headers_addr = 0;
+	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "ZLS without host tiling");
+	e.base.name = 0;	/* only the ZLS extension, first in the chain */
+	t.head.extensions = UPTR(&z);
+	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "ZLS alone");
+}
+
 int main(void)
 {
 	test_render_copy();
@@ -460,6 +523,7 @@ int main(void)
 	test_transfer();
 	test_sgx530();
 	test_sgx530_transfer();
+	test_sgx530_zls();
 	if (failures) {
 		fprintf(stderr, "cmd_test: %d failures\n", failures);
 		return 1;

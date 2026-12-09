@@ -3,6 +3,7 @@
 
 #include <drm/drm_file.h>
 
+#include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/seq_buf.h>
 #include <linux/slab.h>
@@ -118,6 +119,10 @@ int pvrsgx_transfer_job_init(struct drm_file *file, struct pvrsgx_job *job,
 	if (!err && (present & BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER)) &&
 	    !pvrsgx_allow_unisolated)
 		err = -EOPNOTSUPP;
+	/* ZLS needs a microkernel that programs it. */
+	if (!err && (present & BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_ZLS)) &&
+	    !(sdev->fw.features & PVRSGX_UKFW_SGX530_ZLS))
+		err = -EOPNOTSUPP;
 	err = err ?: pvrsgx_cmd_take(sdev, def, &cctx, vm, &tj->xfer, present);
 	return err ?: pvrsgx_check_transfer(&tj->xfer);
 }
@@ -136,6 +141,58 @@ static void probe_xfer_words(struct pvrsgx_device *sdev, struct pvrsgx_fw_transf
 	for (int i = 0; sdev->family->core == 530 && i + 1 < probe_xfer_n; i += 2)
 		if (probe_xfer[i] < 17)
 			((u32 *)cmd)[probe_xfer[i]] = probe_xfer[i + 1];
+}
+
+/* ISP_ZLSCTL on the SGX530, as the stock driver's renders set it (O, 2026-12-08). */
+#define ZLSCTL_LOADTILED	BIT(0)
+#define ZLSCTL_SLOADEN		BIT(1)
+#define ZLSCTL_ZLOADEN		BIT(2)
+#define ZLSCTL_STORETILED	BIT(3)
+#define ZLSCTL_ZSTOREEN		BIT(4)
+#define ZLSCTL_FORCEZLOAD	BIT(5)
+#define ZLSCTL_FORCEZSTORE	BIT(6)
+#define ZLSCTL_SSTOREEN		BIT(7)
+#define ZLSCTL_EXTENT_SHIFT	8	/* the last tile column, 16-pixel tiles */
+#define ZLS_STENCIL_ON		BIT(31)
+#define ZLS_ADDR_MASK		0x03fffff0
+#define ZLS_REQ_BASE_MASK	0x0ff00000
+
+/*
+ * SGX530 host tiling: depth and stencil loaded and stored, from the checked
+ * addresses (pvrsgx_check_transfer). Userspace never sets the registers.
+ */
+static void transfer_zls(struct pvrsgx_fw_transfer_cmd *cmd,
+			 const struct pvrsgx_cmd_transfer_all *t)
+{
+	const struct drm_powervr_sgx_ext_sgx530_zls *z = &t->sgx530_zls;
+	bool load = z->flags & DRM_POWERVR_SGX_EXT_SGX530_ZLS_LOAD;
+	u64 base;
+	u32 ctl;
+
+	if (!z->depth_addr && !z->stencil_addr)
+		return;
+	if (z->depth_addr && z->stencil_addr)
+		base = min(z->depth_addr, z->stencil_addr);
+	else
+		base = z->depth_addr ?: z->stencil_addr;
+	base &= ZLS_REQ_BASE_MASK;
+	ctl = ZLSCTL_LOADTILED | ZLSCTL_STORETILED | t->base.last_tile_x << ZLSCTL_EXTENT_SHIFT;
+	if (z->depth_addr) {
+		ctl |= ZLSCTL_ZSTOREEN | ZLSCTL_FORCEZSTORE;
+		if (load)
+			ctl |= ZLSCTL_ZLOADEN | ZLSCTL_FORCEZLOAD;
+		cmd->zload_base = (z->depth_addr - base) & ZLS_ADDR_MASK;
+		cmd->zstore_base = cmd->zload_base;
+	}
+	if (z->stencil_addr) {
+		ctl |= ZLSCTL_SSTOREEN;
+		if (load)
+			ctl |= ZLSCTL_SLOADEN;
+		cmd->sload_base = ZLS_STENCIL_ON | ((z->stencil_addr - base) & ZLS_ADDR_MASK);
+		cmd->sstore_base = cmd->sload_base;
+	}
+	cmd->zls_ctl = ctl;
+	cmd->zls_req_base = base;
 }
 
 /* Write the 0x1c0-byte transfer command into the context's ring. */
@@ -174,6 +231,7 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 		cmd->rgn_base = ht->region_headers_addr;
 		/* Pass start 15, as stock renders; at 0, partly hidden objects stall. */
 		cmd->ipfmisc = 0x000f0100;
+		transfer_zls(cmd, &job->transfer.xfer);
 	}
 	cmd->size = sizeof(*cmd);
 	cmd->flags = job->transfer.dst_twiddled ? PVRSGX_TRANSFER_DST_TWIDDLED : 0;
