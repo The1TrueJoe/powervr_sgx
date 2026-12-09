@@ -77,8 +77,10 @@ bool sgx_tex_uses_cube0(const struct pipe_sampler_view *view,
 
 bool sgx_tex_srgb_taps(const struct pipe_sampler_view *view,
                        const struct pipe_sampler_state *ss);
-/* the four DOUTT words for a view and sampler (docs/STATE.md section 5) */
+/* the four DOUTT words for a view and sampler (docs/STATE.md section 5);
+ * near: the program filters every sample of the unit (srgb_near) */
 void sgx_tex_words(const struct pipe_sampler_view *view,
-                   const struct pipe_sampler_state *sampler, uint32_t t[4]);
+                   const struct pipe_sampler_state *sampler, uint32_t t[4],
+                   bool near);
 
 #endif

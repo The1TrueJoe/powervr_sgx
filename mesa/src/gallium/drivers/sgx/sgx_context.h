@@ -278,6 +278,9 @@ struct sgx_pipe_shader {
     * stores in another, GL_R16 as RGBA8; 0: none) (sgx_fs_for) */
    unsigned srgb;
    uint32_t srgb_filter; /* of those, the ones it filters (lower_srgb_filter) */
+   /* the sRGB units whose every sample it filters: the TPU reads them
+    * NEAREST (sgx_tex_words) */
+   uint32_t srgb_near;
    /* float-plane word chains filtered in the shader (lower_plane_filter),
     * with the sampler's mag, min and mip filters and whether it's mipmapped */
    uint32_t plane, plane_mag, plane_min, plane_mip, plane_mipped;
@@ -413,7 +416,7 @@ struct sgx_sampler {
 struct sgx_view {
    struct pipe_sampler_view base;
    uint32_t words_sampler, words_va, words_cube0_va;
-   bool words_valid;
+   bool words_valid, words_near;
    uint32_t words[4];
 };
 

@@ -1258,7 +1258,8 @@ sgx_tex_plane_format(const struct pipe_resource *prsc)
 
 /* sRGB LINEAR at one level, but not a volume: the shader samples the four
  * texels at their centres, decodes each and mixes them (lower_srgb_filter).
- * The program key's srgb_filter and the TPU's NEAREST both follow this. */
+ * The program key's srgb_filter follows this, and the TPU's NEAREST too when
+ * the program takes every sample of the unit (srgb_near). */
 bool
 sgx_tex_srgb_taps(const struct pipe_sampler_view *view,
                   const struct pipe_sampler_state *ss)
@@ -1426,9 +1427,10 @@ tex_words(const struct pipe_sampler_view *view,
 
 void
 sgx_tex_words(const struct pipe_sampler_view *view,
-              const struct pipe_sampler_state *sampler, uint32_t t[4])
+              const struct pipe_sampler_state *sampler, uint32_t t[4],
+              bool near)
 {
-   tex_words(view, sampler, t, sgx_tex_srgb_taps(view, sampler));
+   tex_words(view, sampler, t, near && sgx_tex_srgb_taps(view, sampler));
 }
 
 /* A mipmapped view the TPU can't mipmap through, whose program picks the

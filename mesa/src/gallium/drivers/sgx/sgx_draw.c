@@ -1246,7 +1246,7 @@ dep_states(struct sgx_context *ctx, const struct sgx_pipe_shader *so,
       }
       /* (a texelFetch: fetch_sampler) */
       sgx_tex_words(view, so->dep_fetch[j] ? &fetch_sampler : samplers[unit],
-                    w);
+                    w, so->srgb_near >> unit & 1);
       /* a read of plane c of an RG32 / RGBA32 texture: c planes on
        * (T2 is the address, unshifted) */
       if (so->dep_plane[j])
@@ -1420,7 +1420,8 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          if (t && w < 8) {
             size_t stride = sgx_tex_offset(t, 0, 1) - sgx_tex_offset(t, 0, 0);
 
-            sgx_tex_words(view, w < 4 ? ss : &fetch_sampler, tw);
+            sgx_tex_words(view, w < 4 ? ss : &fetch_sampler, tw,
+                          so->srgb_near >> u & 1);
             tw[2] += (uint32_t)(view->u.tex.first_layer * stride);
             word = tw[w & 3];
          } else if (t && w == 8) {
@@ -2944,9 +2945,13 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          const struct pipe_sampler_state *smp = ctx->samplers[unit - 1];
          uint32_t sid = smp ? ((const struct sgx_sampler *)smp)->id : 0;
 
+         bool near = d.fs->srgb_near >> (unit - 1) & 1;
+
          if (!sv->words_valid || sv->words_sampler != sid ||
-             sv->words_va != tr->bo.va || sv->words_cube0_va != tr->cube0.va) {
-            sgx_tex_words(view, smp, sv->words);
+             sv->words_va != tr->bo.va || sv->words_cube0_va != tr->cube0.va ||
+             sv->words_near != near) {
+            sgx_tex_words(view, smp, sv->words, near);
+            sv->words_near = near;
             sv->words_sampler = sid;
             sv->words_va = tr->bo.va;
             sv->words_cube0_va = tr->cube0.va;

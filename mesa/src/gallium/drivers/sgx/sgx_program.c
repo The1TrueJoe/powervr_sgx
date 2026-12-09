@@ -1961,39 +1961,71 @@ filter_taps(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *st,
                    fy);
 }
 
+/* whether lower_srgb_filter takes a sample of one of the units: a plain
+ * texture() of a 2D, 2D array, rectangle or cube texture */
+static bool
+srgb_tap_ok(const nir_tex_instr *tex, uint32_t units)
+{
+   bool rect = tex->sampler_dim == GLSL_SAMPLER_DIM_RECT;
+   bool array = tex->is_array && tex->sampler_dim == GLSL_SAMPLER_DIM_2D;
+   bool cube = tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
+
+   return tex->op == nir_texop_tex &&
+          tex->texture_index < SGX_K_TEXSIZE_UNITS &&
+          (units & (1u << tex->texture_index)) && !tex->is_shadow &&
+          (!tex->is_array || array) &&
+          nir_tex_instr_src_index(tex, nir_tex_src_coord) >= 0 &&
+          tex->coord_components == (array || cube ? 3u : 2u) &&
+          (tex->sampler_dim == GLSL_SAMPLER_DIM_2D || rect || cube) &&
+          nir_tex_instr_src_index(tex, nir_tex_src_projector) < 0 &&
+          nir_tex_instr_src_index(tex, nir_tex_src_bias) < 0 &&
+          nir_tex_instr_src_index(tex, nir_tex_src_offset) < 0;
+}
+
+/* The units with a filtered sample lower_srgb_filter doesn't take
+ * (textureOffset, textureLod, a bias, a vertex shader's txl): the TPU
+ * filters every sample of those, before the decode */
+static uint32_t
+srgb_untapped(nir_shader *nir, uint32_t units)
+{
+   uint32_t out = 0;
+
+   nir_foreach_function_impl(impl, nir) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            nir_tex_instr *tex = nir_instr_as_tex(instr);
+
+            if ((tex->op == nir_texop_tex || tex->op == nir_texop_txb ||
+                 tex->op == nir_texop_txl || tex->op == nir_texop_txd) &&
+                tex->texture_index < 32 &&
+                (units >> tex->texture_index & 1) && !srgb_tap_ok(tex, units))
+               out |= 1u << tex->texture_index;
+         }
+      }
+   }
+   return out;
+}
+
 static bool
 lower_srgb_filter(nir_builder *b, nir_instr *instr, void *data)
 {
-   /* [0]: the units; [1]: those of them the TPU reads NEAREST for the taps
-    * (sRGB, sgx_tex_srgb_taps), where every sample must be lowered */
-   const uint32_t *units = data;
+   uint32_t units = *(const uint32_t *)data;
 
    if (instr->type != nir_instr_type_tex)
       return false;
    nir_tex_instr *tex = nir_instr_as_tex(instr);
+
+   if (!srgb_tap_ok(tex, units))
+      return false;
    int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
    bool rect = tex->sampler_dim == GLSL_SAMPLER_DIM_RECT;
-   bool all = tex->texture_index < 32 && (units[1] >> tex->texture_index & 1);
    /* a 2D array: s and t are filtered, the layer isn't (a tap keeps the
     * coordinate's third component as it is) */
    bool array = tex->is_array && tex->sampler_dim == GLSL_SAMPLER_DIM_2D;
    bool cube = tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
 
-   int oi = nir_tex_instr_src_index(tex, nir_tex_src_offset);
-
-   /* a bias, an explicit LOD or gradients stay on the taps: at one level
-    * they can't move the TPU off it */
-   if ((tex->op != nir_texop_tex &&
-        (!all || (tex->op != nir_texop_txb && tex->op != nir_texop_txl &&
-                  tex->op != nir_texop_txd))) ||
-       (oi >= 0 && !all) || tex->texture_index >= SGX_K_TEXSIZE_UNITS ||
-       !(units[0] & (1u << tex->texture_index)) || tex->is_shadow ||
-       (tex->is_array && !array) || ci < 0 ||
-       tex->coord_components != (array || cube ? 3u : 2u) ||
-       (tex->sampler_dim != GLSL_SAMPLER_DIM_2D && !rect && !cube) ||
-       nir_tex_instr_src_index(tex, nir_tex_src_projector) >= 0 ||
-       (cube && oi >= 0))
-      return false;
    b->cursor = nir_before_instr(instr);
    /* in texels: a rectangle texture's coordinates already are */
    nir_def *sz =
@@ -2005,16 +2037,6 @@ lower_srgb_filter(nir_builder *b, nir_instr *instr, void *data)
                         .array = array};
    nir_def *st = at.coord;
 
-   /* textureOffset: moves the taps, in texels (the taps don't add it) */
-   if (oi >= 0) {
-      nir_def *off = nir_i2f32(b, tex->src[oi].src.ssa);
-      nir_def *xy = nir_f2f32(b, nir_trim_vector(b, st, 2));
-
-      xy = nir_fadd(b, xy, sz ? nir_fdiv(b, off, sz) : off);
-      st = nir_f2fN(b, xy, st->bit_size);
-      nir_tex_instr_remove_src(tex, oi);
-      ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
-   }
    if (cube) {
       at.coord = nir_f2f32(b, at.coord);
       st = cube_face_st(b, at.coord, &at.fn, &at.fu, &at.fv);
@@ -4414,12 +4436,13 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       if (txp_units)
          NIR_PASS(_, nir, nir_shader_instructions_pass, lower_unit_txp,
                   nir_metadata_control_flow, &txp_units);
-      if (srgb_filter) {
-         uint32_t units[2] = {srgb_filter, srgb_filter & srgb};
-
+      /* an sRGB unit with a sample the taps don't take is left to the TPU
+       * whole; the others' TPU reads NEAREST (sgx_tex_words) */
+      srgb_filter &= ~srgb_untapped(nir, srgb_filter & srgb);
+      so->srgb_near = srgb_filter & srgb;
+      if (srgb_filter)
          NIR_PASS(_, nir, nir_shader_instructions_pass, lower_srgb_filter,
-                  nir_metadata_control_flow, units);
-      }
+                  nir_metadata_control_flow, &srgb_filter);
       /* a planar texture's LINEAR filter, at the LOD worked out here: the
        * taps are txl's, so the LOD passes below have nothing left to do on
        * those units (their bias and clamps were folded in above) */
