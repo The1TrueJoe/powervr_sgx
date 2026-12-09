@@ -577,9 +577,14 @@ on 778 piglit tests, none on dEQP-GLES2.
   looping while any of its pixels runs, and nothing known gives one pixel
   the other three's state: the derivatives never read the fourth pixel, and
   `f1_22`, `syncs`, `syncend` and `xsyncend` on the branch don't change it
-  (they time out or behave like a plain branch). The fix in progress runs
-  a loop with a known maximum trip count that many times for the whole
-  quad, each pixel's values held once it is done
+  (they time out or behave like a plain branch). The compiler now runs a
+  loop with a divergent break and a known bound to that bound for the
+  whole quad, each pixel's values held once it is done (`quad_loops`;
+  vertex shader loops are grouped too and get the same). The bound is
+  NIR's, or a counter's against a limit whose range is known.
+  `sgx_divloop` passes. This test's loop is still wrong: it steps by a
+  per-pixel `inc` that is 0 at one pixel (the one it discards), so no
+  bound can be proven, and loops without one keep the plain break
 - [x] I `bindfragdata-link-error`, `bindfragdata-nonexistent-variable`,
   `getfragdatalocation`: 8 draw buffers (#245)
 - [ ] I `gl30basic` crashes: it asks for a displayed window, which the
