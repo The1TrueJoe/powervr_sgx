@@ -1351,10 +1351,12 @@ cmp_varying(const void *a, const void *b)
  * coordinate into set 0 (STATE.md "Lines and points"), so everything else
  * moves up one set.  legacy_flat: a flat built-in is flat (flat_only_inputs
  * fetches it from the provoking vertex); not on the SGX530, whose draw
- * module handles flat shading itself. */
+ * module handles flat shading itself.  narrow: lowp/mediump integers take
+ * one F32 dword (sgx_split_integer_varying); otherwise every integer keeps
+ * its two exact rows.  quiet: no overflow warning (a narrow pass follows). */
 static void
-assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
-                bool legacy_flat)
+assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
+                     bool legacy_flat, bool narrow, bool quiet)
 {
    nir_variable_mode mode = nir->info.stage == MESA_SHADER_VERTEX
                                ? nir_var_shader_out
@@ -1383,20 +1385,28 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
             BITFIELD64_BIT((var->data.location - VARYING_SLOT_VAR0 + r) & 63);
    }
    /* a set per slot in slot order (after gl_PointCoord's set 0), each
-    * variable at its component in the slot; two for a slot that holds an
-    * integer: the compiler passes an integer row as its 16-bit halves, exact
-    * floats, the low ones in the first set and the high ones in the next
-    * (sgx_varying.split). A raw word iterated as an F32 doesn't survive: -1
-    * is a NaN, and small ones are denormals */
+    * variable at its component in the slot; two for a highp integer, or a
+    * packed slot: the compiler passes an integer row as its 16-bit halves,
+    * exact floats, the low ones in the first set and the high ones in the
+    * next (sgx_varying.split). A raw word iterated as an F32 doesn't
+    * survive: -1 is a NaN, and small ones are denormals. A lowp/mediump
+    * integer is at most 16 bits and travels in one exact F32 dword instead
+    * (bits set for a float bitcast) */
    qsort(vars, n, sizeof(vars[0]), cmp_varying);
    uint8_t slot_sets[64] = {0};
    for (unsigned s = 0; s < 64; s++)
       slot_sets[s] = rows_used & BITFIELD64_BIT(s) ? 1 : 0;
+   /* (a full-width layout: every integer is highp to the compiler) */
+   for (unsigned i = 0; !narrow && i < n; i++)
+      if (glsl_base_type_is_integer(
+             glsl_get_base_type(glsl_without_array(vars[i]->type))))
+         vars[i]->data.precision = GLSL_PRECISION_HIGH;
+   /* A split integer always has its high set: one that doesn't fit makes
+    * the layout overflow (sgx_pack_varyings), never share another's set */
    for (unsigned i = 0; i < n; i++) {
       unsigned slot = vars[i]->data.location - VARYING_SLOT_VAR0;
 
-      if (!glsl_base_type_is_integer(
-             glsl_get_base_type(glsl_without_array(vars[i]->type))))
+      if (!sgx_split_integer_varying(vars[i]))
          continue;
       for (unsigned r = 0;
            r < glsl_count_vec4_slots(vars[i]->type, false, false); r++)
@@ -1429,7 +1439,10 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
       set = sprite ? 1 : 0;
       for (unsigned s = 0; s < slot && s < 64; s++)
          set += slot_sets[s];
-      bool split = glsl_base_type_is_integer(glsl_get_base_type(t));
+      /* highp integers travel as two exact 16-bit rows; lowp/mediump ones
+       * are converted to a single F32 dword by the compiler (emit_i2f /
+       * emit_f2i) and keep their declared precision */
+      bool split = sgx_split_integer_varying(var);
       /* a float sharing an integer's slot (another location_frac) is in the
        * slot's first set; one over several such slots would need every
        * other set, which a varying can't say */
@@ -1456,6 +1469,9 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
       v->set = set;
       v->comp = frac;
       v->comps = comps;
+      v->location = var->data.location;
+      v->bits = glsl_base_type_is_integer(glsl_get_base_type(t)) &&
+                sgx_bitcast_carrier(nir, var);
       v->precision = var->data.precision;
       v->noperspective =
          var->data.interpolation == INTERP_MODE_NOPERSPECTIVE;
@@ -1463,7 +1479,10 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
                 nir->info.stage == MESA_SHADER_FRAGMENT &&
                 var->data.interpolation == INTERP_MODE_FLAT;
       if (split) {
-         /* (whole numbers to 65535: an F32 iteration) */
+         /* whole numbers to 65535: an F32 iteration; the compiler must not
+          * take the F32-dword path for a packed slot that lists more than
+          * one varying (one of them may be highp) */
+         var->data.precision = GLSL_PRECISION_HIGH;
          v->split = true;
          rows *= 2;
          v->precision = GLSL_PRECISION_HIGH;
@@ -1526,11 +1545,48 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
    if (sprite)
       vary->set_comps[0] = 2;
    vary->overflow = !sgx_pack_varyings(vary);
-   if (vary->overflow && !warned) {
+   if (vary->overflow && !quiet && !warned) {
       fprintf(stderr, "sgx: varyings past ten sets of four components\n");
       warned = true;
    }
    vary->point_size = sprite || psize;
+}
+
+/* Integers at full width first; only if that layout runs past the ten sets
+ * do ES lowp/mediump integers narrow to one F32 dword each (ES allows it: a
+ * program that would not link otherwise).  full_width: never narrow (a
+ * host-tiled core, or a separable program, whose other stage can't be
+ * relied on to choose alike). */
+static void
+assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
+                bool legacy_flat, bool full_width)
+{
+   nir_variable_mode mode = nir->info.stage == MESA_SHADER_VERTEX
+                               ? nir_var_shader_out
+                               : nir_var_shader_in;
+   struct {
+      nir_variable *var;
+      char *name;
+      unsigned precision;
+   } saved[ARRAY_SIZE(vary->v)];
+   unsigned n = 0;
+
+   nir_foreach_variable_with_modes (var, nir, mode) {
+      if (var->data.location < VARYING_SLOT_VAR0 || n == ARRAY_SIZE(saved))
+         continue;
+      saved[n].var = var;
+      saved[n].name = var->name;
+      saved[n].precision = var->data.precision;
+      n++;
+   }
+   assign_varyings_pass(nir, vary, sprite, legacy_flat, false, !full_width);
+   if (!vary->overflow || full_width)
+      return;
+   for (unsigned i = 0; i < n; i++) {
+      saved[i].var->name = saved[i].name;
+      saved[i].var->data.precision = saved[i].precision;
+   }
+   assign_varyings_pass(nir, vary, sprite, legacy_flat, true, false);
 }
 
 /* the same sets for the same varyings (the stages' precisions may differ) */
@@ -4518,6 +4574,68 @@ lower_es2_mag(nir_builder *b, nir_tex_instr *tex, void *data)
    return true;
 }
 
+/* A flat mediump integer written straight into an unsigned output is
+ * carrying a bit pattern, not a number: dEQP's float precision cases pass a
+ * flat mediump float through floatBitsToUint() and st lowers that to a flat
+ * mediump int varying.  The one-exact-F32-dword path converts the bits as a
+ * number, so mark only these variables highp: they keep the two exact 16-bit
+ * rows.  Ordinary flat mediump integers keep the cheaper F32 path.
+ *
+ * Only the scalar form is safe to split.  A vector's second row is iterated
+ * from the neighbouring vertices (the hardware flattens only the colour
+ * source), so its high 16 bits are another vertex's: dEQP's
+ * builtin_functions.precision.{cos,exp,exp2}.*_vertex cases then assembled a
+ * float out of two different values and got NaN.  Vectors keep the one-dword
+ * path they had before, scalars keep the exact two rows. */
+static bool
+mark_bitcast_varyings(nir_shader *nir)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   bool progress = false;
+
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr (instr, block) {
+         nir_intrinsic_instr *st;
+         nir_intrinsic_instr *ld;
+         nir_deref_instr *deref;
+         nir_variable *out, *var;
+         nir_def *v;
+
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         st = nir_instr_as_intrinsic(instr);
+         if (st->intrinsic != nir_intrinsic_store_deref)
+            continue;
+         deref = nir_src_as_deref(st->src[0]);
+         if (!deref)
+            continue;
+         out = nir_deref_instr_get_variable(deref);
+         if (!out || glsl_get_base_type(glsl_without_array(out->type)) !=
+                        GLSL_TYPE_UINT ||
+             glsl_get_vector_elements(glsl_without_array(out->type)) != 1 ||
+             out->data.precision != GLSL_PRECISION_HIGH)
+            continue;
+         v = st->src[1].ssa;
+         if (nir_def_instr_type(v) != nir_instr_type_intrinsic)
+            continue;
+         ld = nir_instr_as_intrinsic(nir_def_instr(v));
+         if (ld->intrinsic != nir_intrinsic_load_deref)
+            continue;
+         deref = nir_src_as_deref(ld->src[0]);
+         var = deref ? nir_deref_instr_get_variable(deref) : NULL;
+         if (!var || var->data.mode != nir_var_shader_in ||
+             var->data.interpolation != INTERP_MODE_FLAT ||
+             glsl_get_base_type(glsl_without_array(var->type)) != GLSL_TYPE_INT ||
+             glsl_get_vector_elements(glsl_without_array(var->type)) != 1 ||
+             var->data.precision == GLSL_PRECISION_HIGH)
+            continue;
+         var->data.precision = GLSL_PRECISION_HIGH;
+         progress = true;
+      }
+   }
+   return progress;
+}
+
 static bool
 compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                nir_shader *orig, const struct sgx_varyings *fs_vary,
@@ -4777,8 +4895,16 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (vertex)
       so->flat_inputs = flat_only_inputs(nir, fs_vary);
    remap_legacy_varyings(nir, fs_vary);
+   /* A scalar flat int read into a highp uint keeps two exact rows: that is
+    * a layout decision, made here from the fragment consumer.  The NaN guard
+    * is not: it runs in the VS, where the float origin is still known. */
+   if (!vertex && !screen->core->host_tiled)
+      mark_bitcast_varyings(nir);
+   if (vertex && !screen->core->host_tiled)
+      sgx_nir_sanitize_nan_varyings(nir);
    /* (names the variables the way the list does) */
-   assign_varyings(nir, &vary, false, !screen->core->host_tiled);
+   assign_varyings(nir, &vary, false, !screen->core->host_tiled,
+                   screen->core->host_tiled || nir->info.separate_shader);
    bool sprite = fs_vary && fs_vary->point_size;
    if (fs_vary) {
       bool psize = vary.point_size;
@@ -4796,6 +4922,21 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
             if (fs_vary->v[i].noperspective &&
                 !strcmp(var->name, fs_vary->v[i].name))
                var->data.interpolation = INTERP_MODE_NOPERSPECTIVE;
+      }
+      /* an integer's width is the fragment layout's: two rows, or one
+       * F32 dword (lowp/mediump narrowed when the sets ran out) */
+      nir_foreach_shader_out_variable (var, nir) {
+         if (!glsl_base_type_is_integer(
+                glsl_get_base_type(glsl_without_array(var->type))))
+            continue;
+         for (unsigned i = 0; var->name && i < fs_vary->n; i++) {
+            if (strcmp(var->name, fs_vary->v[i].name))
+               continue;
+            if (fs_vary->v[i].split)
+               var->data.precision = GLSL_PRECISION_HIGH;
+            else if (!sgx_narrow_precision(var->data.precision))
+               var->data.precision = GLSL_PRECISION_MEDIUM;
+         }
       }
    }
    so->reads_pointcoord =
@@ -5419,7 +5560,7 @@ sgx_create_shader_state(struct pipe_context *pctx,
             comps += so->vary->v[i].rows * so->vary->v[i].comps;
          snprintf(msg, sizeof(msg),
                   "too many varyings for the SGX545: %u components as it lays "
-                  "them out (an integer's take two), where its ten texture "
+                  "them out (a full-width integer's take two), where its ten texture "
                   "coordinate sets hold 40", comps);
          /* (st frees it) */
          ((struct pipe_shader_state *)cso)->error_message = strdup(msg);
