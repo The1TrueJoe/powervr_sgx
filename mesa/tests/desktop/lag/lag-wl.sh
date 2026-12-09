@@ -6,7 +6,7 @@
 # drives input with xdotool at 60 Hz, the way a person would, and prints one
 # "metric NAME VALUE" line where the workload has a throughput of its own.
 #
-#   lag-wl.sh idle|drag|term|firefox|menus|drag-gl|glstress
+#   lag-wl.sh idle|drag|term|firefox|menus|drag-gl|glstress|gtkstack
 set -u
 W=${1:?workload}
 DT=0.016
@@ -97,6 +97,13 @@ firefox)   # a long page scrolled by key and by wheel
 	for i in $(seq 1 120); do xdotool click 4; sleep 0.03; done
 	echo "metric firefox_scroll_s $(awk -v a="$t0" -v b="$(date +%s.%N)" 'BEGIN { print b - a }')"
 	pkill -f 'firefox-esr --new-instance'
+	;;
+gtkstack)   # GTK3 page transitions, as Mint's Software Manager's (issue #36)
+	for t in crossfade slide-left; do
+		python3 "$(dirname "$0")/gtkstack.py" $t 16 | awk -v t=$t '/^gtkstack/ {
+			for (i = 1; i <= NF; i++) { if ($i == "transition)") f = $(i - 1); if ($i == "mean") m = $(i + 1) }
+			gsub(/[(]/, "", f); print "metric gtkstack_" t "_frames " f; print "metric gtkstack_" t "_ms " m }'
+	done
 	;;
 menus)   # the panel's applications menu and the desktop menu, opened and closed
 	for i in $(seq 1 10); do

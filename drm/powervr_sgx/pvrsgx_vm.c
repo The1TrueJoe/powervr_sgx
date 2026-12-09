@@ -254,7 +254,7 @@ static void vm_free_cb(struct dma_fence *fence, struct dma_fence_cb *cb)
 {
 	struct pvrsgx_vm_free *f = container_of(cb, struct pvrsgx_vm_free, cb);
 
-	queue_work(system_dfl_wq, &f->work);
+	queue_work(pvrsgx_put_wq, &f->work);
 }
 
 /*
@@ -281,7 +281,7 @@ static void vm_free_after_jobs(struct pvrsgx_vm *vm, struct pvrsgx_vm_free *f, b
 	if (now)
 		vm_free_work(&f->work);
 	else
-		queue_work(system_dfl_wq, &f->work);
+		queue_work(pvrsgx_put_wq, &f->work);
 }
 
 static struct pvrsgx_vm_free *vm_free_alloc(void)

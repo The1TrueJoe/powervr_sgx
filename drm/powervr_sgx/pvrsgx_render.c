@@ -1153,10 +1153,21 @@ void pvrsgx_render_dump_last(struct seq_buf *sb, struct pvrsgx_device *sdev)
 	pvrsgx_rtds_put(s);
 }
 
+/*
+ * At unbind: the dataset holds its context, VM and so the DRM device, whose
+ * release would otherwise wait for it. No submit runs after the unplug.
+ */
 void pvrsgx_render_dbg_fini(struct pvrsgx_device *sdev)
 {
-	pvrsgx_rtds_put(sdev->dbg_render.rtds);
-	sdev->dbg_render.rtds = NULL;
+	struct pvrsgx_render_dbg *d = &sdev->dbg_render;
+	struct pvrsgx_rt_dataset *s;
+
+	spin_lock(&d->lock);
+	s = d->rtds;
+	d->rtds = NULL;
+	d->kicked = NULL;
+	spin_unlock(&d->lock);
+	pvrsgx_rtds_put(s);
 }
 #endif
 
