@@ -2432,6 +2432,14 @@ backed above; this section only collects it.
   the loop's exit, behaves like one plain branch, and with `syncs` added
   it timed out. Every timeout reset cleanly. None of them made a branch
   per pixel, so what the sync bits are for is still open.
+  Vertex shader instances are grouped too (hardware, 2026-12-08, the
+  `vs-` shapes of `sgx_divloop`, one point per pixel): with n alternating
+  from one vertex ID to the next, every vertex looped as many times as the
+  even one. The groups don't follow the IDs in fours or eights: n
+  alternating every 8 IDs still came out wrong for 408 of 4,096 vertices.
+  Our compiler runs a loop with a divergent break and a known bound to that
+  bound for every instance and holds each instance's values once it is
+  done (`sgx_nir.c`, `quad_loops`).
 - **Calls**: `br [link]` to the function's label; the function returns with
   `lapc`; arguments and results in ordinary registers.
 - **Loops**: do-while with a float counter (`fmad r, r, c52, c52` = +1) and
