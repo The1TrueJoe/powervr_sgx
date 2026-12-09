@@ -19,6 +19,7 @@
 
 #include "util/u_atomic.h"
 #include "sgx_context.h"
+#include "sgx_core.h"
 #include "sgx_resource.h"
 #include "sgx_screen.h"
 
@@ -426,6 +427,7 @@ sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
    slab_create_child(&ctx->transfer_pool, &screen->transfer_pool);
    ctx->stats.on = (sgx_drv_debug & SGX_DEBUG_STATS) != 0;
    ctx->stats.t0 = os_time_get_nano();
+   ctx->max_rts = screen->core->host_tiled ? SGX_MAX_RTS_HOST_TILED : SGX_MAX_RTS;
    sgx_resource_context_init(ctx);
    sgx_state_init(ctx);
    sgx_draw_init(ctx);

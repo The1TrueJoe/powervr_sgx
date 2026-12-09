@@ -62,7 +62,7 @@ rt_oldest(const struct sgx_context *ctx, unsigned i)
 /* A target's TA/3D structures, one set per target address while there are
  * few: a target has one render in flight, so the back buffer and fb0 (the
  * swap's copy) need sets of their own to render one after the other without
- * waiting.  Past SGX_MAX_RTS targets share by size, and a size none has
+ * waiting.  Past max_rts targets share by size, and a size none has
  * takes the place of the set used longest ago (never the frame being
  * recorded, which was taken last).  glamor asks for about 25 sizes (#36).
  * The kernel's limit on sets is per file, shared by the screen's contexts:
@@ -89,7 +89,7 @@ get_rt(struct sgx_context *ctx, uint32_t w, uint32_t h, uint32_t va,
       if (ctx->rt_w[i] == w && ctx->rt_h[i] == h && ctx->rt_va[i] == va &&
           ctx->rt_samples[i] == samples)
          goto found;
-   if (n == SGX_MAX_RTS) {
+   if (n == ctx->max_rts) {
       for (i = 0; i < n; i++)
          if (ctx->rt_w[i] == w && ctx->rt_h[i] == h &&
              ctx->rt_samples[i] == samples)

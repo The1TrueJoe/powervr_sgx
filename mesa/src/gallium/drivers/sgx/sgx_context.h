@@ -400,6 +400,7 @@ struct sgx_blend {
 
 /* one render target's TA/3D structures, by size (sgxws_rt) */
 #define SGX_MAX_RTS 32
+#define SGX_MAX_RTS_HOST_TILED 8 /* boards with far less memory: as before */
 #define SGX_STATS_RT_SIZES 256
 
 struct vcache_chunk;
@@ -458,7 +459,7 @@ struct sgx_context {
    bool cond_cond;
    enum pipe_render_cond_flag cond_mode;
    uint64_t rt_used[SGX_MAX_RTS], rt_clock;       /* when each was last taken */
-   unsigned num_rts;
+   unsigned num_rts, max_rts;
    struct sgx_resource *recording; /* the target of the frame being recorded */
    struct sgx_resource *recording_zs; /* and its depth/stencil buffer */
    /* An RG32 or RGBA32 colour buffer is rendered a pass a channel into its
