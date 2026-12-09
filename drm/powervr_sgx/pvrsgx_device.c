@@ -140,6 +140,26 @@ void pvrsgx_kmem_pool_fini(struct pvrsgx_device *sdev)
 }
 
 /*
+ * One page needs no mapping of its own: on x86 its linear map is already
+ * write-combined. A render target's dataset is mostly one-page objects
+ * (#36), and every vmap's vunmap adds to the lazy purges.
+ */
+static void *kmem_map(struct pvrsgx_kmem *km)
+{
+	if (km->npages == 1)
+		return pvrsgx_table_map(km->pages[0]);
+	return vmap(km->pages, km->npages, VM_MAP, pgprot_writecombine(PAGE_KERNEL));
+}
+
+static void kmem_unmap(struct pvrsgx_kmem *km)
+{
+	if (km->npages == 1)
+		pvrsgx_table_unmap(km->cpu);
+	else
+		vunmap(km->cpu);
+}
+
+/*
  * Kernel-owned memory at a fixed device address, mapped in the firmware's
  * directory, zeroed. Pages below 4 GiB, write-combined in every CPU mapping,
  * from the pool first. gfp adds to GFP_KERNEL: __GFP_ACCOUNT for what a
@@ -165,7 +185,7 @@ int pvrsgx_kmem_alloc(struct pvrsgx_device *sdev, struct pvrsgx_kmem *km,
 	}
 	if (pvrsgx_pages_wc(sdev->base.dev, km->pages + pooled, km->npages - pooled))
 		goto err_free;
-	km->cpu = vmap(km->pages, km->npages, VM_MAP, pgprot_writecombine(PAGE_KERNEL));
+	km->cpu = kmem_map(km);
 	if (!km->cpu)
 		goto err_give;
 	/* (the new pages came zeroed) */
@@ -178,7 +198,7 @@ int pvrsgx_kmem_alloc(struct pvrsgx_device *sdev, struct pvrsgx_kmem *km,
 	return 0;
 
 err_unmap:
-	vunmap(km->cpu);
+	kmem_unmap(km);
 err_give:
 	pool_give(sdev, km->pages, km->npages);
 	goto err_out;
@@ -208,7 +228,7 @@ void pvrsgx_kmem_release(struct pvrsgx_device *sdev, struct pvrsgx_kmem *km)
 {
 	if (!km->pages)
 		return;
-	vunmap(km->cpu);
+	kmem_unmap(km);
 	pool_give(sdev, km->pages, km->npages);
 	kvfree(km->pages);
 	km->pages = NULL;
