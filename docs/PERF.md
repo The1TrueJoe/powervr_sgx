@@ -59,13 +59,15 @@ nothing else on the GPU, 3 rounds, medians. A run with a job timeout is void.
 |---|---|---|---|---|---|---|---|---|---|---|
 | 2026-12-08 | a CE5300 board, v1 | dev 90091281 | installed 7.3.3, powervr_sgx built in (v0.2.2's interrupt bug) | 676.4 | 191.1 | 847.1 | 342.7 | 82.8 | 2790 | 100 |
 | 2026-12-08 | a CE5300 board, v2 | dev 90091281 | installed 7.3.3, powervr_sgx built in (v0.2.2's interrupt bug) | 474.5 | 164.6 | 478.4 | 250.5 | 75.4 | n/a | 101 |
+| 2026-12-09 | a CE5300 board, v2 | dev d333e7da | dev 47c39d50 (CI kernel, RAM boot) | 675.8 | 191.6 | 838.6 | 342.0 | 81.2 | n/a | 100 |
 
-Both rows were measured on a driver with v0.2.2's interrupt bug (806cacaa, fixed by
-fd1285f1 in v0.2.3): each job waited for the poll to be seen done. They are to be measured
-again on dev; until then, don't compare against them.
+The first two rows were measured on a driver with v0.2.2's interrupt bug (806cacaa, fixed
+by fd1285f1 in v0.2.3): each job waited for the poll to be seen done. Don't compare against
+them. On dev, the v2 board's row matches v1's: the gap between the boards was the bug.
+v1 is still to be measured again on dev.
 
-Rounds varied by under 1% (es2gears 2743-2878) on v1 and by under 3% on v2. 0 job
-timeouts. es2gears doesn't run on v2: its image has no `/dev/fb0`, so the default EGL
+Rounds varied by under 1% (es2gears 2743-2878) on v1 and by under 3% on v2 (2026-12-09:
+under 3%). 0 job timeouts. es2gears doesn't run on v2: its image has no `/dev/fb0`, so the default EGL
 platform has nothing to open.
 
 The two rows are the same Mesa build and the same kernel version on two different
@@ -792,6 +794,19 @@ bytes, its header changed, on dev 47c39d50, order 2 6 6 2) changed nothing measu
 `-k 1` 226.0 / 224.2 / 228.7 / 225.9 µs, `sgx_rtchurn 3000 8` 460 / 437 / 452 / 432 µs a
 target, and GLES2 the same on both (17046 pass, 8 fail, 4 warn). The interrupt already
 finds the job done, so the shipped image stays at features 2.
+
+Where that CPU goes (Mesa dev d333e7da, the same kernel, 2026-12-09; a SIGPROF sampler
+every 250 µs of CPU, user and kernel time, about 8,000 samples a run):
+
+- `-k 0` (66 µs a draw): 84% in libgallium, spread thin. Nothing is over 8%:
+  `sgx_draw_vbo_impl` 7.6%, `sgxws_draw` 3.4%, `tex_key_of` 2.3%, `st_update_rasterizer`
+  2.2%, `fill_consts` 2.0%, `pds_emit` 1.8%, `update_program` 1.7%. libc is 12%, mostly
+  `memcpy` and its neighbors.
+- `-k 3` (148 µs) and `-k 1` (233 µs): the ioctls, kernel time included, take 28% and
+  38%, about 90-120 µs a render. The rest is the `-k 0` spread.
+
+So a draw has no single hot spot. A render's submission is the largest piece, and it
+is mostly kernel time.
 
 ## GoldSrc's immediate mode (CE5300 board, 2026-11-20)
 
