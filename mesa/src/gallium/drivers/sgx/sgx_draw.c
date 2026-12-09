@@ -2945,7 +2945,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          const struct pipe_sampler_state *smp = ctx->samplers[unit - 1];
          uint32_t sid = smp ? ((const struct sgx_sampler *)smp)->id : 0;
 
-         bool near = d.fs->srgb_near >> (unit - 1) & 1;
+         bool near = fs->srgb_near >> (unit - 1) & 1;
 
          if (!sv->words_valid || sv->words_sampler != sid ||
              sv->words_va != tr->bo.va || sv->words_cube0_va != tr->cube0.va ||
