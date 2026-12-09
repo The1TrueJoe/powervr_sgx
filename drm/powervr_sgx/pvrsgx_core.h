@@ -212,6 +212,11 @@ struct pvrsgx_core_family {
 	/** @quirks: PVRSGX_QUIRK_*. */
 	u32 quirks;
 	/**
+	 * @rtds_line: The line a dataset's microkernel structures are packed
+	 * to, each slice on its own, or 0 for an object each (pvrsgx_render.c).
+	 */
+	u32 rtds_line;
+	/**
 	 * @job_timeout_ms: How long a job may run before the GPU is reset, or 0
 	 * for the driver's default (pvrsgx_job.c).
 	 */
