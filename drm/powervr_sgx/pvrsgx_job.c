@@ -24,6 +24,7 @@
 #include <linux/dma-fence-chain.h>
 #include <linux/dma-resv.h>
 #include <linux/ktime.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/pm_qos.h>
 #include <linux/sched/mm.h>
@@ -108,7 +109,8 @@ static bool pvrsgx_job_progressed(struct pvrsgx_device *sdev, struct pvrsgx_job 
 	if (!memcmp(now, job->progress, sizeof(now)))
 		return false;
 	memcpy(job->progress, now, sizeof(now));
-	drm_dbg_driver(&sdev->base, "render still drawing after %llu ms\n", ran / NSEC_PER_MSEC);
+	drm_dbg_driver(&sdev->base, "render still drawing after %llu ms\n",
+		       div_u64(ran, NSEC_PER_MSEC));
 	return true;
 }
 
