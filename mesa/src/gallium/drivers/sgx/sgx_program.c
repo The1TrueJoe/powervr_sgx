@@ -2796,16 +2796,18 @@ lower_shadow_swizzle(nir_builder *b, nir_tex_instr *tex, void *data)
     * a vec3 of immediates reaches it as one) */
    nir_def *k = nir_imm_vec4(b, 0.0f, 0.0f, 0.0f, 1.0f);
    nir_def *r[4];
+   /* (a GLSL 1.30 / ES 3.0 shadow sample's result is one component) */
+   unsigned n = tex->def.num_components;
 
    /* (GL's shadow sample: the compare in X, 0 in Y and Z, 1 in W) */
-   for (unsigned c = 0; c < 4; c++) {
+   for (unsigned c = 0; c < n; c++) {
       unsigned sw = so->swz[u] >> (3 * c) & 7;
 
       r[c] = sw == PIPE_SWIZZLE_X ? v
              : nir_channel(b, k, (sw == PIPE_SWIZZLE_W ||
                                   sw == PIPE_SWIZZLE_1) ? 3 : 0);
    }
-   nir_def_rewrite_uses_after(&tex->def, nir_vec(b, r, 4));
+   nir_def_rewrite_uses_after(&tex->def, nir_vec(b, r, n));
    return true;
 }
 
