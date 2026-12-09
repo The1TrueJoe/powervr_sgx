@@ -37,8 +37,10 @@ rt_drop(struct sgx_context *ctx, unsigned j)
 {
    unsigned last = --ctx->num_rts;
 
-   if (ctx->rts[j])
+   if (ctx->rts[j]) {
       sgxws_rt_destroy(ctx->hw, ctx->rts[j]); /* waits for its renders */
+      p_atomic_dec(&sgx_screen(ctx->base.screen)->rt_sets);
+   }
    ctx->rts[j] = ctx->rts[last];
    ctx->rt_va[j] = ctx->rt_va[last];
    ctx->rt_w[j] = ctx->rt_w[last];
@@ -66,13 +68,17 @@ rt_oldest(const struct sgx_context *ctx, unsigned i)
  * takes the place of the set used longest ago (never the frame being
  * recorded, which was taken last).  glamor asks for about 25 sizes (#36).
  * The kernel's limit on sets is per file, shared by the screen's contexts:
- * a set it refuses gives back this context's oldest and tries again
- * (never the newest, the frame being recorded). */
+ * past SGX_MIN_RTS a context takes more only while the screen's contexts
+ * could all still have SGX_MIN_RTS, and a set the kernel refuses anyway
+ * gives back this context's oldest and tries again (never the newest, the
+ * frame being recorded). */
 static struct sgxws_rt *
 get_rt(struct sgx_context *ctx, uint32_t w, uint32_t h, uint32_t va,
        unsigned samples)
 {
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
    unsigned i, n = ctx->num_rts;
+   bool full;
 
    if (ctx->stats.on) {
       uint32_t key = w << 16 | h;
@@ -89,7 +95,12 @@ get_rt(struct sgx_context *ctx, uint32_t w, uint32_t h, uint32_t va,
       if (ctx->rt_w[i] == w && ctx->rt_h[i] == h && ctx->rt_va[i] == va &&
           ctx->rt_samples[i] == samples)
          goto found;
-   if (n == ctx->max_rts) {
+   full = n == ctx->max_rts ||
+          (n >= SGX_MIN_RTS &&
+           p_atomic_read(&screen->rt_sets) +
+                 SGX_MIN_RTS * p_atomic_read(&screen->rt_ctxs) >=
+              SGX_FILE_RTS);
+   if (full) {
       for (i = 0; i < n; i++)
          if (ctx->rt_w[i] == w && ctx->rt_h[i] == h &&
              ctx->rt_samples[i] == samples)
@@ -99,6 +110,7 @@ get_rt(struct sgx_context *ctx, uint32_t w, uint32_t h, uint32_t va,
          if (ctx->rt_used[j] < ctx->rt_used[i])
             i = j;
       sgxws_rt_destroy(ctx->hw, ctx->rts[i]); /* waits for its renders */
+      p_atomic_dec(&screen->rt_sets);
       ctx->stats.rt_evicted++;
    } else {
       i = ctx->num_rts++;
@@ -123,6 +135,7 @@ get_rt(struct sgx_context *ctx, uint32_t w, uint32_t h, uint32_t va,
       rt_drop(ctx, i); /* none made: the place goes */
       return NULL;
    }
+   p_atomic_inc(&screen->rt_sets);
 found:
    ctx->rt_used[i] = ++ctx->rt_clock;
    return ctx->rts[i];

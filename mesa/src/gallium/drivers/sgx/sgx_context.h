@@ -401,6 +401,8 @@ struct sgx_blend {
 /* one render target's TA/3D structures, by size (sgxws_rt) */
 #define SGX_MAX_RTS 32
 #define SGX_MAX_RTS_HOST_TILED 8 /* boards with far less memory: as before */
+#define SGX_MIN_RTS 8   /* a context may always have */
+#define SGX_FILE_RTS 64 /* the kernel's limit a file (PVRSGX_MAX_FILE_RTDS) */
 #define SGX_STATS_RT_SIZES 256
 
 struct vcache_chunk;

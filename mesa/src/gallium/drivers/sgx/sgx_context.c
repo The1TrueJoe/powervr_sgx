@@ -304,6 +304,8 @@ sgx_context_destroy(struct pipe_context *pctx)
    if (sgxws_bo_valid(&ctx->query_bo))
       sgxws_bo_free(screen->dev, &ctx->query_bo); /* (finished above) */
    free(ctx->query_seq);
+   p_atomic_dec(&screen->rt_ctxs);
+   p_atomic_add(&screen->rt_sets, -(int)ctx->num_rts);
    if (ctx->hw) {
       for (unsigned i = 0; i < ctx->num_rts; i++)
          sgxws_rt_destroy(ctx->hw,
@@ -428,6 +430,7 @@ sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
    ctx->stats.on = (sgx_drv_debug & SGX_DEBUG_STATS) != 0;
    ctx->stats.t0 = os_time_get_nano();
    ctx->max_rts = screen->core->host_tiled ? SGX_MAX_RTS_HOST_TILED : SGX_MAX_RTS;
+   p_atomic_inc(&screen->rt_ctxs);
    sgx_resource_context_init(ctx);
    sgx_state_init(ctx);
    sgx_draw_init(ctx);
