@@ -396,7 +396,14 @@ So the TPU filters 16-bit channels.
 NEAREST returns the texel unchanged with each of these codes. So 0x0f holds
 two unorm16 channels that the TPU filters. An sRGB texture stored decoded as
 two such planes (R and G, B and A) would be filtered after the decode, as GL
-asks. Not yet checked: twiddled and mipmapped layouts with 0x0f.
+asks.
+
+**In use** (2026-12-09, dEQP-GLES3 on hardware). The driver now does that
+(`sgx_tex_srgb16`). Twiddled, mipmapped (trilinear), 2D array and cube
+layouts all filter right with 0x0f. An NPOT texture with REPEAT or
+MIRRORED_REPEAT doesn't. In `texture.wrap.astc_*_srgb.*repeat*_linear`, 19 of
+the cases fail with 0x0f and pass when the same texels are sampled as RGBA8
+through 0x0d. So those textures keep the shader's taps.
 
 **H1.** Hook: a test-supplied end-of-tile program that writes the frame's own
 target works (`eot_own`: RT 0x11111111). One that ends on RT2 alone works
