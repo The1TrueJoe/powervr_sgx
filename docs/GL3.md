@@ -847,6 +847,16 @@ Runs 4 and 5 (the second CE5300 board, 2026-11-12; `docs/log/entries/2026-11-12-
     uniforms as buffer 0 (`load_uniform`) and block i as 1 + i, and nothing
     lowers the default uniforms to a block. So a fixed fragment program
     never reads a `load_ubo` as buffer 0.
+  - A load at an offset in a register is clamped to the array it indexes
+    (NIR's range; `umin`, so a negative index clamps too), so it can't
+    leave the block's copy (#279; `noubocl` turns it off). A pixel that has
+    left a loop `quad_loops` runs on reads at its last index, which for
+    `a[i]` after `i < n` is one past the array. Such a load, and one at a
+    constant offset inside the block, is marked speculatable, so an `if`
+    around it is flattened: kept as a branch, it followed one pixel of its
+    quad, and a loop of up to 16 trips unrolled into nested `if`s gave the
+    quad one pixel's sum (`mesa/tests/sgx_uboclamp`). A block whose bound
+    range is smaller than its declaration is not covered.
   - Only with the native integers: the float path's `nir_lower_int_to_float`
     turns a block's byte offset into a float (1280 arrives as 0x44a00000).
   - On a CE5300 board (runs 20-22, 2026-11-12): `mesa/tests/sgx_ubo` exact

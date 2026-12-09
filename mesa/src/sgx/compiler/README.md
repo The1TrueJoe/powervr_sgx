@@ -88,6 +88,7 @@ one optimization, so a miscompile can be bisected without rebuilding.
 | `noconstswap` | `1 * k - x` in F16 as `x * -1 + k` (no `limm` for src0) |
 | `unrollexits` | keeping loops that can exit early as loops (unrolls them into select trees instead) |
 | `noquadloops` | running a loop with a bound and a divergent break to its bound for the whole quad, so each pixel leaves at its own trip (keeps the break) |
+| `noubocl` | clamping a uniform block load's register offset to the array it indexes, and marking such loads speculatable (an `if` around one then stays a branch, which follows one pixel of its quad) |
 | `notexcolor` | writing a texel that is the color with byte moves (unpacks and repacks it instead) |
 | `nopackedcolor` | a uniform color packed to BGRA8 by the driver (packs it in the shader instead) |
 
