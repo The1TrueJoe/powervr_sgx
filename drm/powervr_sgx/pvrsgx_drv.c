@@ -307,6 +307,7 @@ void pvrsgx_remove_common(struct pvrsgx_device *sdev)
 	/* No new ioctl, and the running ones done, before the hardware goes. */
 	drm_dev_unplug(&sdev->base);
 	hw_stop(sdev);
+	pvrsgx_render_dbg_fini(sdev);
 }
 
 /*

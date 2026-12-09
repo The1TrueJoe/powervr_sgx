@@ -557,6 +557,7 @@ static void pvrsgx_device_release(struct drm_device *drm, void *arg)
 {
 	struct pvrsgx_device *sdev = arg;
 
+	/* Unbind dropped it already; a device that never bound may still hold one. */
 	pvrsgx_render_dbg_fini(sdev);
 	pvrsgx_job_fini(sdev);
 	pvrsgx_ccb_inval_reap(sdev, true);
