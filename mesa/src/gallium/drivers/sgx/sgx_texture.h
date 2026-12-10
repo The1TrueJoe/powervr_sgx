@@ -78,10 +78,17 @@ bool sgx_tex_uses_cube0(const struct pipe_sampler_view *view,
 
 bool sgx_tex_srgb_taps(const struct pipe_sampler_view *view,
                        const struct pipe_sampler_state *ss);
+/* An sRGB texture's decoded copy (res->srgb16): two planes of unorm16
+ * pairs, R and G then B and A, each laid out as the texture is */
+bool sgx_tex_srgb16(const struct pipe_sampler_view *view,
+                    const struct pipe_sampler_state *ss);
+size_t sgx_tex_srgb16_stride(const struct pipe_resource *prsc);
+void sgx_tex_encode_srgb16(struct sgx_resource *res);
 /* the four DOUTT words for a view and sampler (docs/STATE.md section 5);
- * near: the program filters every sample of the unit (srgb_near) */
+ * near: the program filters every sample of the unit (srgb_near); s16:
+ * plane 0 of the decoded copy (sgx_tex_srgb16) */
 void sgx_tex_words(const struct pipe_sampler_view *view,
                    const struct pipe_sampler_state *sampler, uint32_t t[4],
-                   bool near);
+                   bool near, bool s16);
 
 #endif

@@ -339,6 +339,9 @@ struct sgx_pipe_shader {
    /* units bound to an RGBA32 / RG32 texture, read a plane at a time (the
     * compiler's tex_r32x4 / tex_r32x2) */
    uint32_t r32x4, r32x2;
+   /* units bound to an sRGB texture read from its decoded copy, two planes
+    * of unorm16 pairs (sgx_tex_srgb16, the compiler's tex_srgb16) */
+   uint32_t srgb16;
    /* shadow samples: the units whose depth texture is a fixed-point format,
     * whose reference GL clamps to [0, 1] (lower_shadow_sample).  A .pcf
     * compare's function is the state's (T3 b29-31, sgx_tex_words), so

@@ -3092,7 +3092,9 @@ static bool
 raw_unit(const struct sgx_ctx *c, unsigned unit)
 {
    return unit < 32 && ((c->opts->tex_f32 | c->opts->tex_r32x4 |
-                         c->opts->tex_r32x2) >> unit & 1);
+                         c->opts->tex_r32x2 | c->opts->tex_srgb16) >>
+                            unit &
+                         1);
 }
 
 /* A vertex attribute in a raw format (opts.vtx_fmt): the components the
@@ -4677,6 +4679,23 @@ emit_texel(struct sgx_ctx *c, nir_tex_instr *tex, struct sgx_sample *s,
          _mesa_set_add(c->skip, u);
          d = &nir_instr_as_alu(u)->def;
       }
+      return;
+   }
+   if (raw_unit(c, s->sampler) && (c->opts->tex_srgb16 >> s->sampler & 1)) {
+      /* a plane of a decoded sRGB copy: two unorm16 halves, each to F32
+       * and scaled (sgx_lower_tex made the read 32-bit) */
+      struct sgx_ref r[4];
+      for (unsigned k = 0; k < 2; k++) {
+         struct sgx_ref t = vref(new_vreg(c, 1), 0);
+         r[k] = vref(new_vreg(c, 1), 0);
+         emit_pck(c, SGX_OP_PCK_F32_U16, t, half16(raw, k), ref(SGX_F_IMM, 0),
+                  &NOF);
+         emit_fmad(c, r[k], t, ref(SGX_F_K, 0x37800080) /* 1 / 65535 */,
+                   ref(SGX_F_K, 0));
+      }
+      r[2] = r[0];
+      r[3] = r[1];
+      set_refs(c, &tex->def, r, 4);
       return;
    }
    if (s->pcf) {

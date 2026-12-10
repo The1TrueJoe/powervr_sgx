@@ -369,6 +369,42 @@ so four fetches cost nothing in filtering. 0x0e shows that the sampler can
 write two result registers. The register count follows the format, so the
 wider float formats may have their own codes outside this T3.
 
+**H2, filtering** (a CE5300 board, 2026-12-08, `tools/isa/hwt_filt16.py` and
+`hwt_filt32.py`; strided 2x2 textures, LINEAR halfway between two texels):
+
+| codes | texel | halfway between 0x0000 and 0x5a5a (16-bit) or 0x000 and 0x100 (low half of 32) |
+|---|---|---|
+| 0x07-0x0a | 16 bits | 0x2d2d: **filtered as unorm16** |
+| 0x0b | 16 bits | 0x565a: **filtered as F16** (half of 203.25) |
+| 0x0f, 0x10, 0x15, 0x16 | 32 bits | 0x0080: a 16-bit low channel filtered |
+| 0x11 | 32 bits | 0x0000 (F16 pair? 0x100 is an F16 denormal) |
+| 0x0c, 0x0d, 0x12, 0x13, 0x14, 0x1e, 0x1f | 32 bits | unfiltered here, or bytes (the carry is lost) |
+
+So the TPU filters 16-bit channels.
+
+**Both halves** (2026-12-09, `hwt_filt32h.py`). The 2x2 texture's row 0 is
+0x00000000 then 0xa5a55a5a. LINEAR halfway between them gives:
+
+| code | halfway | the two halves |
+|---|---|---|
+| 0x0f | 0x52d32d2d | **two unorm16** (0xa5a5 / 2, 0x5a5a / 2) |
+| 0x10 | 0xd2d32d2d | **two snorm16**: 0xa5a5 is negative, and half of it is 0xd2d3 |
+| 0x11 | 0xa1a5565a | **two F16** (half of -0.0222 and of 203.25) |
+| 0x15 | 0x0052ad2d | top byte forced to 0, the rest not 16-bit |
+| 0x16 | 0x5352ad2d | not two 16-bit halves |
+
+NEAREST returns the texel unchanged with each of these codes. So 0x0f holds
+two unorm16 channels that the TPU filters. An sRGB texture stored decoded as
+two such planes (R and G, B and A) would be filtered after the decode, as GL
+asks.
+
+**In use** (2026-12-09, dEQP-GLES3 on hardware). The driver now does that
+(`sgx_tex_srgb16`). Twiddled, mipmapped (trilinear), 2D array and cube
+layouts all filter right with 0x0f. An NPOT texture with REPEAT or
+MIRRORED_REPEAT doesn't. In `texture.wrap.astc_*_srgb.*repeat*_linear`, 19 of
+the cases fail with 0x0f and pass when the same texels are sampled as RGBA8
+through 0x0d. So those textures keep the shader's taps.
+
 **H1.** Hook: a test-supplied end-of-tile program that writes the frame's own
 target works (`eot_own`: RT 0x11111111). One that ends on RT2 alone works
 too (`eot_rt2_only`: RT2 0x11111111), so the second target's PBE words are

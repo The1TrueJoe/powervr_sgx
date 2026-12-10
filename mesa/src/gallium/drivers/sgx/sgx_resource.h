@@ -89,6 +89,13 @@ struct sgx_resource {
    struct sgxws_bo cube0;
    uint32_t level0_gen, cube0_gen;
 
+   /* An sRGB texture's decoded copy (sgx_tex_srgb16), which the TPU filters
+    * after the decode.  Writes keep it current while srgb16_ok; one under a
+    * render that may sample it clears srgb16_ok, and the next draw rebuilds
+    * it.  targeted: ever a render target, so sampled the old way. */
+   struct sgxws_bo srgb16;
+   bool srgb16_ok, targeted;
+
    /* A mipmapped 2D texture's device chain runs to 1x1 (sgx_tex_dev_last);
     * its levels past tail_from are box-filtered from that level, so sampling
     * past GL_TEXTURE_MAX_LEVEL reads (a smaller copy of) the last level a
@@ -168,6 +175,7 @@ void sgx_resource_zls_for_sampling(struct sgx_context *ctx,
 
 /* brings res->cube0 up to date with level 0 (sgx_tex_words samples it) */
 bool sgx_resource_cube0(struct sgx_context *ctx, struct sgx_resource *res);
+bool sgx_resource_srgb16(struct sgx_context *ctx, struct sgx_resource *res);
 
 void sgx_resource_tail(struct sgx_context *ctx, struct sgx_resource *res,
                        unsigned first, unsigned last, bool mips);
