@@ -2552,6 +2552,52 @@ TEST_F(sgx_compile_test, fragment_tex_lod_fetch)
    EXPECT_TRUE(has("#255")) << disasm();
 }
 
+/* textureProjOffset: the projector divides the coordinate before the
+ * offset goes in (nir_lower_tex's lower_offset would add it to the
+ * undivided coordinate, the offset then divided too) */
+TEST_F(sgx_compile_test, projected_offset_divides_first)
+{
+   native = true;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec_type(3), "v", VARYING_SLOT_VAR0);
+   nir_variable *smp = var(
+      nir_var_uniform,
+      glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+      "t", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_COLOR);
+   nir_def *v = nir_load_var(&b, in);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   struct nir_tex_builder tb = {};
+   tb.coord = nir_trim_vector(&b, v, 2);
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = GLSL_SAMPLER_DIM_2D;
+   tb.dest_type = nir_type_float32;
+   nir_def *r = nir_build_tex_struct(&b, nir_texop_tex, tb);
+   nir_tex_instr *tex = nir_instr_as_tex(nir_def_instr(r));
+   nir_tex_instr_add_src(tex, nir_tex_src_projector, nir_channel(&b, v, 2));
+   nir_tex_instr_add_src(tex, nir_tex_src_offset, nir_imm_ivec2(&b, -8, 7));
+   nir_store_var(&b, col, r, 0xf);
+   EXPECT_TRUE(sgx_lower_tex(b.shader, NULL));
+   EXPECT_LT(nir_tex_instr_src_index(tex, nir_tex_src_projector), 0);
+   EXPECT_LT(nir_tex_instr_src_index(tex, nir_tex_src_offset), 0);
+   /* the coordinate is the divided one plus the offset's share */
+   nir_def *c = tex->src[nir_tex_instr_src_index(tex, nir_tex_src_coord)].src.ssa;
+   nir_alu_instr *add = nir_def_as_alu(c);
+   ASSERT_EQ(add->op, nir_op_fadd);
+   /* (lower_offset: the coordinate is the add's first source) */
+   nir_instr *p = nir_def_instr(add->src[0].src.ssa);
+   ASSERT_EQ(p->type, nir_instr_type_alu);
+   nir_alu_instr *mul = nir_instr_as_alu(p);
+   ASSERT_EQ(mul->op, nir_op_fmul);
+   nir_instr *q = nir_def_instr(mul->src[1].src.ssa);
+   bool divided = q->type == nir_instr_type_alu &&
+                  nir_instr_as_alu(q)->op == nir_op_frcp;
+   EXPECT_TRUE(divided) << "the offset added to an undivided coordinate";
+}
+
 /* a loop that only runs once (a switch from GLSL) has no branches */
 TEST_F(sgx_compile_test, vertex_loop_once_no_branches)
 {
