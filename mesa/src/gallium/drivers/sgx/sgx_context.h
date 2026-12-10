@@ -365,6 +365,11 @@ struct sgx_pipe_shader {
    /* the units whose sampler has a LOD bias, MIN_LOD or MAX_LOD: this
     * variant's samples there take an explicit LOD (lower_lod_ctl) */
    uint32_t lod_ctl;
+   /* the units a sample with a texel offset reads (offset_units, the base
+    * shader's), and of those the ones bound to a mipmapped view and
+    * sampler, whose offset is scaled by the level read (lower_offset_level),
+    * and the ones of them that blend two levels (LINEAR_MIPMAP_*) */
+   uint32_t offset_units, ofs, ofs_lin;
    /* the units whose sampler has a LINEAR magnifier and a NEAREST in-level
     * minifier with a mipmap mode: an explicit LOD at most 0.5 magnifies
     * there, as dEQP's GLES2 reference does (lower_es2_mag) */
