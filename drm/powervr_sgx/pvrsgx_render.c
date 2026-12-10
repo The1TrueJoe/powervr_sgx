@@ -408,9 +408,10 @@ static void rtds_release(struct kref *ref)
 	struct pvrsgx_device *sdev = s->ctx->sdev;
 	bool sent = READ_ONCE(s->sent);
 
-	pvrsgx_kobj_drop_sent(sdev, &s->rtword, sent);
-	pvrsgx_kobj_drop_sent(sdev, &s->rtdata, sent);
-	pvrsgx_kobj_drop_sent(sdev, &s->done, sent);
+	/* The slices' memory goes with them. */
+	for (u32 i = 0; i < s->npacks; i++)
+		pvrsgx_kobj_drop_sent(sdev, &s->packs[i], sent);
+	kfree(s->slices);
 	pvrsgx_kobj_drop_sent(sdev, &s->tailptr, sent);
 	pvrsgx_kobj_drop_sent(sdev, &s->ta40, sent);
 	pvrsgx_kobj_drop_sent(sdev, &s->ta50, sent);
@@ -418,13 +419,6 @@ static void rtds_release(struct kref *ref)
 		pvrsgx_kobj_drop_sent(sdev, &s->vis, sent);
 	for (int i = 0; i < 2; i++) {
 		pvrsgx_kobj_drop_sent(sdev, &s->bgblock[i], sent);
-		pvrsgx_kobj_drop_sent(sdev, &s->rd[i], sent);
-		pvrsgx_kobj_drop_sent(sdev, &s->rd_w8[i], sent);
-		pvrsgx_kobj_drop_sent(sdev, &s->rd_w4[i], sent);
-		pvrsgx_kobj_drop_sent(sdev, &s->hwsync[i], sent);
-		pvrsgx_kobj_drop_sent(sdev, &s->rd_sync[i], sent);
-		pvrsgx_kobj_drop_sent(sdev, &s->hwsync_access[i], sent);
-		pvrsgx_kobj_drop_sent(sdev, &s->entword[i], sent);
 		pvrsgx_kobj_drop_sent(sdev, &s->rgn[i], sent);
 		pvrsgx_kobj_drop_sent(sdev, &s->ta88[i], sent);
 	}
@@ -524,6 +518,79 @@ static void rtds_init(struct pvrsgx_rt_dataset *s)
 	}
 }
 
+struct rtds_slice {
+	struct pvrsgx_kobj **dst;
+	u32 size;
+};
+
+/*
+ * The slices @sl in objects of @range, in @s->slices from *@next: one object
+ * for all, each slice on its own line, where the core packs them; else an
+ * object each.
+ */
+static int rtds_pack(struct pvrsgx_rt_dataset *s, enum pvrsgx_krange range,
+		     const struct rtds_slice *sl, int n, int *next)
+{
+	u32 line = s->ctx->sdev->family->rtds_line;
+
+	if (WARN_ON(*next + n > PVRSGX_RTDS_SLICES))
+		return -EINVAL;
+	for (int i = 0, k; i < n; i += k) {
+		struct pvrsgx_kobj **pack = &s->packs[s->npacks];
+		u32 size = 0, off = 0;
+		int err;
+
+		k = line ? n : 1;
+		for (int j = i; j < i + k; j++)
+			size += line ? ALIGN(sl[j].size, line) : sl[j].size;
+		err = pvrsgx_kobj_new(s->ctx->sdev, pack, range, size, 0, NULL);
+		if (err)
+			return err;
+		s->npacks++;
+		for (int j = i; j < i + k; j++) {
+			struct pvrsgx_kobj *o = &s->slices[(*next)++];
+
+			o->pack = *pack;
+			o->off = off;
+			*sl[j].dst = o;
+			off += line ? ALIGN(sl[j].size, line) : 0;
+		}
+	}
+	return 0;
+}
+
+static int rtds_pack_all(struct pvrsgx_rt_dataset *s)
+{
+	const struct rtds_slice kdata[] = {
+		{ &s->rtword, 4 },
+		{ &s->rtdata, sizeof(struct pvrsgx_fw_rt_data) },
+		{ &s->entword[0], 4 },
+		{ &s->entword[1], 4 },
+		{ &s->rd[0], sizeof(struct pvrsgx_fw_render_details) },
+		{ &s->rd[1], sizeof(struct pvrsgx_fw_render_details) },
+		{ &s->rd_w8[0], 8 },
+		{ &s->rd_w8[1], 8 },
+		{ &s->rd_w4[0], 4 },
+		{ &s->rd_w4[1], 4 },
+		{ &s->hwsync[0], sizeof(struct pvrsgx_fw_rt_deps) },
+		{ &s->hwsync[1], sizeof(struct pvrsgx_fw_rt_deps) },
+	};
+	const struct rtds_slice sync[] = {
+		{ &s->done, SYNC_DATA_BYTES },
+		{ &s->rd_sync[0], 8 },
+		{ &s->rd_sync[1], 8 },
+		{ &s->hwsync_access[0], 8 },
+		{ &s->hwsync_access[1], 8 },
+	};
+	int next = 0, err;
+
+	s->slices = kcalloc(PVRSGX_RTDS_SLICES, sizeof(*s->slices), GFP_KERNEL);
+	if (!s->slices)
+		return -ENOMEM;
+	err = rtds_pack(s, PVRSGX_KRANGE_KDATA, kdata, ARRAY_SIZE(kdata), &next);
+	return err ?: rtds_pack(s, PVRSGX_KRANGE_SYNC, sync, ARRAY_SIZE(sync), &next);
+}
+
 struct pvrsgx_rt_dataset *pvrsgx_rtds_create(struct pvrsgx_context *ctx, u32 w, u32 h, u32 samples)
 {
 	struct pvrsgx_device *sdev = ctx->sdev;
@@ -542,10 +609,7 @@ struct pvrsgx_rt_dataset *pvrsgx_rtds_create(struct pvrsgx_context *ctx, u32 w, 
 	s->samples = samples;
 	rt_numbers(&s->n, w, h, samples, core_tile_w_log2(sdev->family));
 
-	err = pvrsgx_kobj_new(sdev, &s->rtword, PVRSGX_KRANGE_KDATA, 4, 0, NULL);
-	err = err ?: pvrsgx_kobj_new(sdev, &s->rtdata, PVRSGX_KRANGE_KDATA,
-				     sizeof(struct pvrsgx_fw_rt_data), 0, NULL);
-	err = err ?: pvrsgx_kobj_new(sdev, &s->done, PVRSGX_KRANGE_SYNC, SYNC_DATA_BYTES, 0, NULL);
+	err = rtds_pack_all(s);
 	/* What the TA writes and the 3D reads, under the VM's directory too. */
 	err = err ?: pvrsgx_kobj_new(sdev, &s->tailptr, PVRSGX_KRANGE_TADATA,
 				     s->n.tailptr_bytes, 0, vm);
@@ -561,16 +625,6 @@ struct pvrsgx_rt_dataset *pvrsgx_rtds_create(struct pvrsgx_context *ctx, u32 w, 
 		err = err ?: pvrsgx_kobj_new(sdev, &s->rgn[i], PVRSGX_KRANGE_TADATA,
 					     s->n.region_bytes, 0, vm);
 		err = err ?: pvrsgx_kobj_new(sdev, &s->ta88[i], PVRSGX_KRANGE_TADATA, 0x88, 0, vm);
-		err = err ?: pvrsgx_kobj_new(sdev, &s->entword[i], PVRSGX_KRANGE_KDATA, 4, 0, NULL);
-		err = err ?: pvrsgx_kobj_new(sdev, &s->rd[i], PVRSGX_KRANGE_KDATA,
-					     sizeof(struct pvrsgx_fw_render_details), 0, NULL);
-		err = err ?: pvrsgx_kobj_new(sdev, &s->rd_w8[i], PVRSGX_KRANGE_KDATA, 8, 0, NULL);
-		err = err ?: pvrsgx_kobj_new(sdev, &s->rd_w4[i], PVRSGX_KRANGE_KDATA, 4, 0, NULL);
-		err = err ?: pvrsgx_kobj_new(sdev, &s->hwsync[i], PVRSGX_KRANGE_KDATA,
-					     sizeof(struct pvrsgx_fw_rt_deps), 0, NULL);
-		err = err ?: pvrsgx_kobj_new(sdev, &s->rd_sync[i], PVRSGX_KRANGE_SYNC, 8, 0, NULL);
-		err = err ?: pvrsgx_kobj_new(sdev, &s->hwsync_access[i], PVRSGX_KRANGE_SYNC, 8, 0,
-					     NULL);
 	}
 	if (err)
 		goto fail;
@@ -1153,10 +1207,21 @@ void pvrsgx_render_dump_last(struct seq_buf *sb, struct pvrsgx_device *sdev)
 	pvrsgx_rtds_put(s);
 }
 
+/*
+ * At unbind: the dataset holds its context, VM and so the DRM device, whose
+ * release would otherwise wait for it. No submit runs after the unplug.
+ */
 void pvrsgx_render_dbg_fini(struct pvrsgx_device *sdev)
 {
-	pvrsgx_rtds_put(sdev->dbg_render.rtds);
-	sdev->dbg_render.rtds = NULL;
+	struct pvrsgx_render_dbg *d = &sdev->dbg_render;
+	struct pvrsgx_rt_dataset *s;
+
+	spin_lock(&d->lock);
+	s = d->rtds;
+	d->rtds = NULL;
+	d->kicked = NULL;
+	spin_unlock(&d->lock);
+	pvrsgx_rtds_put(s);
 }
 #endif
 

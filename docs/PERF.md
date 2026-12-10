@@ -57,11 +57,17 @@ nothing else on the GPU, 3 rounds, medians. A run with a job timeout is void.
 
 | date | board | Mesa | kernel | fill | fill-blend | tex | verts | rows | es2gears | bigscene |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 2026-12-08 | a CE5300 board, v1 | dev 90091281 | installed 7.3.3, powervr_sgx built in | 676.4 | 191.1 | 847.1 | 342.7 | 82.8 | 2790 | 100 |
-| 2026-12-08 | a CE5300 board, v2 | dev 90091281 | installed 7.3.3, powervr_sgx built in | 474.5 | 164.6 | 478.4 | 250.5 | 75.4 | n/a | 101 |
+| 2026-12-08 | a CE5300 board, v1 | dev 90091281 | installed 7.3.3, powervr_sgx built in (v0.2.2's interrupt bug) | 676.4 | 191.1 | 847.1 | 342.7 | 82.8 | 2790 | 100 |
+| 2026-12-08 | a CE5300 board, v2 | dev 90091281 | installed 7.3.3, powervr_sgx built in (v0.2.2's interrupt bug) | 474.5 | 164.6 | 478.4 | 250.5 | 75.4 | n/a | 101 |
+| 2026-12-09 | a CE5300 board, v2 | dev d333e7da | dev 47c39d50 (CI kernel, RAM boot) | 675.8 | 191.6 | 838.6 | 342.0 | 81.2 | n/a | 100 |
 
-Rounds varied by under 1% (es2gears 2743-2878) on v1 and by under 3% on v2. 0 job
-timeouts. es2gears doesn't run on v2: its image has no `/dev/fb0`, so the default EGL
+The first two rows were measured on a driver with v0.2.2's interrupt bug (806cacaa, fixed
+by fd1285f1 in v0.2.3): each job waited for the poll to be seen done. Don't compare against
+them. On dev, the v2 board's row matches v1's: the gap between the boards was the bug.
+v1 is still to be measured again on dev.
+
+Rounds varied by under 1% (es2gears 2743-2878) on v1 and by under 3% on v2 (2026-12-09:
+under 3%). 0 job timeouts. es2gears doesn't run on v2: its image has no `/dev/fb0`, so the default EGL
 platform has nothing to open.
 
 The two rows are the same Mesa build and the same kernel version on two different
@@ -738,6 +744,69 @@ a running X server.
 
 The fragment secondary preamble isn't worth building for the desktop. The gradients
 (15-34 ops a program, above) are the only glamor programs it would help, and those are rare.
+
+### GTK page transitions under glamor (#36), CE5300 board, 2026-12-08/09
+
+`tests/desktop/lag/gtkstack.py` is a GTK3 window with a GtkStack of three pages of
+buttons, switched every second with a crossfade or a slide, as Mint's Software Manager
+switches its pages. The description and the #270 row below were measured on a board's
+installed kernel, whose powervr_sgx had v0.2.2's interrupt bug (see "A render's cost"
+below): each of the target-switch renders took about 2 ms instead of 0.2. They are to be
+measured again on dev; until then, don't quote them. On a bare Xorg (modesetting, 720x480), GTK draws 5 frames in 15
+crossfades under glamor, against 61 with `AccelMethod "none"`. Xorg is CPU-bound:
+about 11 s of CPU in an 18 s run. In 3.4 s it makes 1596 draws (0.45 ms of driver
+time each) and 483 renders for target switches.
+
+Each step was measured on one board and one boot, against dev:
+
+| step | PR | measure | dev | step |
+|---|---|---|---|---|
+| fill an R8/RG8 texture's device copy without its layout a texel | #270 | Xorg CPU, 16 s crossfade / slide | 12.0-12.2 / 12.3-12.4 s | 10.8 / 10.1 s |
+| keep write-combined kernel pages in a pool | #273 | `sgx_rtchurn 2000 64`, a target | 4737-4783 us | 3015-3035 us |
+| evict a render target without waiting for the GPU | none | `sgx_rtchurn 3000 64` / `3000 8`, a target, ABBA | 2946, 3031 / 483, 431 us | 3014, 3022 / 422, 414 us |
+
+The last row was not merged: the change is within noise on the 64-size churn, where
+almost every target evicts, and the standing baseline didn't move. What's left of a
+target that needs a new RT dataset is making the dataset: about 2.5 ms (the 64-size
+churn against the 8-size one).
+
+### A render's cost, and the completion count (CE5300 board, 2026-12-09)
+
+`mesa/tests/perf/sgx_drawcpu` draws the way glamor does: every draw changes its program,
+texture, colour and blend state and streams its four vertices, into one of sixteen
+small FBOs, switched every K draws. With `-k 1` every draw is a render of its own. Same
+Mesa (dev 668d1a95) and the same board for every row; wall µs a draw, and the share of
+the time the GPU has a job (fdinfo's `drm-engine-render`):
+
+| kernel | `-k 1` | GPU busy | `-k 3` | `-k 0` |
+|---|---|---|---|---|
+| installed 7.3.3, powervr_sgx of 2026-11-20 (v0.2.2's interrupt bug) | 2052-2113 | 96-97% | 695-716 | 67.6-68.8 |
+| dev 47c39d50 (CI kernel, RAM boot) | 224-229 | 64-67% | 134-139 | 64-70 |
+
+On the installed kernel every interrupt was returned unhandled (806cacaa, fixed by
+fd1285f1 in v0.2.3; `docs/log/entries/2026-11-24-0000-irq-unhandled-0.2.2.md`), so a job
+was seen done only by the poll: about 2 ms from kick to done for a render of one quad.
+On dev a render costs about 0.2 ms, and with no target switches (`-k 0`) a draw is
+62-68 µs of CPU.
+
+The microkernel's completion count (`DONE_SEQ`, features 6 instead of 2: the same image
+bytes, its header changed, on dev 47c39d50, order 2 6 6 2) changed nothing measurable:
+`-k 1` 226.0 / 224.2 / 228.7 / 225.9 µs, `sgx_rtchurn 3000 8` 460 / 437 / 452 / 432 µs a
+target, and GLES2 the same on both (17046 pass, 8 fail, 4 warn). The interrupt already
+finds the job done, so the shipped image stays at features 2.
+
+Where that CPU goes (Mesa dev d333e7da, the same kernel, 2026-12-09; a SIGPROF sampler
+every 250 µs of CPU, user and kernel time, about 8,000 samples a run):
+
+- `-k 0` (66 µs a draw): 84% in libgallium, spread thin. Nothing is over 8%:
+  `sgx_draw_vbo_impl` 7.6%, `sgxws_draw` 3.4%, `tex_key_of` 2.3%, `st_update_rasterizer`
+  2.2%, `fill_consts` 2.0%, `pds_emit` 1.8%, `update_program` 1.7%. libc is 12%, mostly
+  `memcpy` and its neighbors.
+- `-k 3` (148 µs) and `-k 1` (233 µs): the ioctls, kernel time included, take 28% and
+  38%, about 90-120 µs a render. The rest is the `-k 0` spread.
+
+So a draw has no single hot spot. A render's submission is the largest piece, and it
+is mostly kernel time.
 
 ## GoldSrc's immediate mode (CE5300 board, 2026-11-20)
 

@@ -278,6 +278,9 @@ struct sgx_pipe_shader {
     * stores in another, GL_R16 as RGBA8; 0: none) (sgx_fs_for) */
    unsigned srgb;
    uint32_t srgb_filter; /* of those, the ones it filters (lower_srgb_filter) */
+   /* the sRGB units whose every sample it filters: the TPU reads them
+    * NEAREST (sgx_tex_words) */
+   uint32_t srgb_near;
    /* float-plane word chains filtered in the shader (lower_plane_filter),
     * with the sampler's mag, min and mip filters and whether it's mipmapped */
    uint32_t plane, plane_mag, plane_min, plane_mip, plane_mipped;
@@ -303,6 +306,9 @@ struct sgx_pipe_shader {
    uint8_t rt_int;
    /* and an unsigned float one (R11G11B10F's planes): negative stored 0 */
    bool rt_ufloat;
+   /* colour buffer 0 is native RGB565 (PBE 3): output 0's channels packed
+    * as the DDK's colour word (pack_565_outputs) */
+   bool rt_565;
    /* an 8-bit one is signed: its channels clamped to [-128, 127], else to
     * [0, 255], whatever the output's type (clamp_bytes) */
    bool rt_sint;
@@ -333,7 +339,20 @@ struct sgx_pipe_shader {
    /* units bound to an RGBA32 / RG32 texture, read a plane at a time (the
     * compiler's tex_r32x4 / tex_r32x2) */
    uint32_t r32x4, r32x2;
-   /* shadow samples: each unit's compare function (lower_shadow) */
+   /* shadow samples: the units whose depth texture is a fixed-point format,
+    * whose reference GL clamps to [0, 1] (lower_shadow_sample).  A .pcf
+    * compare's function is the state's (T3 b29-31, sgx_tex_words), so
+    * changing it costs no variant */
+   uint32_t ref_clamp;
+   /* ... and of those, the ones whose sampler has a LINEAR filter: the TPU
+    * doesn't filter the compare's result either, so the four taps are the
+    * shader's (lower_shadow_filter) */
+   uint32_t shadow_lin;
+   /* each shadow unit's compare function, compare_func + 1, 0 the unit's
+    * state unseen: smp's 3D compare is unmeasured (TEX.md section 15), so a
+    * program with a cube map's shadow sample keeps every compare in the
+    * shader (lower_shadow_in_shader), which reads the functions from here,
+    * as the SGX530's does; 0 in every other program (tex_key_of) */
    uint8_t compare[PIPE_MAX_SAMPLERS];
    /* fragment: the units an implicit-LOD sample reads dependently
     * (dep_lod_units, the base shader's), and of those the ones bound to a
@@ -401,7 +420,11 @@ struct sgx_blend {
 };
 
 /* one render target's TA/3D structures, by size (sgxws_rt) */
-#define SGX_MAX_RTS 8
+#define SGX_MAX_RTS 32
+#define SGX_MAX_RTS_HOST_TILED 8 /* boards with far less memory: as before */
+#define SGX_MIN_RTS 8   /* a context may always have */
+#define SGX_FILE_RTS 64 /* the kernel's limit a file (PVRSGX_MAX_FILE_RTDS) */
+#define SGX_STATS_RT_SIZES 256
 
 struct vcache_chunk;
 
@@ -418,7 +441,7 @@ struct sgx_sampler {
 struct sgx_view {
    struct pipe_sampler_view base;
    uint32_t words_sampler, words_va, words_cube0_va;
-   bool words_valid;
+   bool words_valid, words_near;
    uint32_t words[4];
 };
 
@@ -459,7 +482,7 @@ struct sgx_context {
    bool cond_cond;
    enum pipe_render_cond_flag cond_mode;
    uint64_t rt_used[SGX_MAX_RTS], rt_clock;       /* when each was last taken */
-   unsigned num_rts;
+   unsigned num_rts, max_rts;
    struct sgx_resource *recording; /* the target of the frame being recorded */
    struct sgx_resource *recording_zs; /* and its depth/stencil buffer */
    /* An RG32 or RGBA32 colour buffer is rendered a pass a channel into its
@@ -543,6 +566,10 @@ struct sgx_context {
       uint64_t zc_mapped_bytes; /* copied from buffers mapped for writes */
       unsigned blit_gpu, blit_copy, blit_cpu;
       uint64_t blit_cpu_px, blit_cpu_ns;
+      /* render-target sets: taken, made, made by evicting one; the
+       * sizes asked for (w << 16 | h), up to SGX_STATS_RT_SIZES */
+      unsigned rt_gets, rt_made, rt_evicted, rt_nsizes;
+      uint32_t rt_sizes[SGX_STATS_RT_SIZES];
    } stats;
 
    struct blitter_context

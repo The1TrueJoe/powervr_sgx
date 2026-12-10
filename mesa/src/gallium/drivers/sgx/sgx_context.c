@@ -19,6 +19,7 @@
 
 #include "util/u_atomic.h"
 #include "sgx_context.h"
+#include "sgx_core.h"
 #include "sgx_resource.h"
 #include "sgx_screen.h"
 
@@ -174,6 +175,11 @@ sgx_stats_report(struct sgx_context *ctx)
       ws.n_latency_scanout ? ws.ns_latency_scanout * ms / ws.n_latency_scanout
                            : 0,
       ws.n_latency_scanout);
+   fprintf(stderr,
+           "sgx stats: render-target sets: %u taken, %u made (%u by evicting one), %u%s sizes asked for\n",
+           ctx->stats.rt_gets, ctx->stats.rt_made, ctx->stats.rt_evicted,
+           ctx->stats.rt_nsizes,
+           ctx->stats.rt_nsizes == SGX_STATS_RT_SIZES ? "+" : "");
    fprintf(
       stderr,
       "sgx stats: blits: GPU %u, copy %u, CPU %u (%llu px, %.0f ms); textures read back %.0f ms (%llu KB)\n",
@@ -264,6 +270,29 @@ sgx_flush_resource(struct pipe_context *pctx, struct pipe_resource *prsc)
    sgx_flush_resource_writes(sgx_context(pctx), sgx_resource(prsc));
 }
 
+/* The resource's contents are undefined from here (a window's depth/stencil
+ * at a swap, glInvalidateFramebuffer).  A depth/stencil's live in its ZLS
+ * buffer across renders: the next render starts at the clear values without
+ * a load, and the frame being recorded into it doesn't store them unless
+ * something more is drawn into it (begin_frame).  Nothing else to do for
+ * the rest. */
+static void
+sgx_invalidate_resource(struct pipe_context *pctx, struct pipe_resource *prsc)
+{
+   struct sgx_context *ctx = sgx_context(pctx);
+   struct sgx_screen *screen = sgx_screen(pctx->screen);
+   struct sgx_resource *res = sgx_resource(prsc);
+
+   if (prsc->target == PIPE_BUFFER ||
+       !util_format_is_depth_or_stencil(prsc->format))
+      return;
+   simple_mtx_lock(&screen->lock);
+   res->zls_invalid = true;
+   if (sgx_recording(ctx) && ctx->recording_zs == res)
+      sgxws_zls_nostore(ctx->hw, true);
+   simple_mtx_unlock(&screen->lock);
+}
+
 static void
 sgx_context_destroy(struct pipe_context *pctx)
 {
@@ -298,6 +327,8 @@ sgx_context_destroy(struct pipe_context *pctx)
    if (sgxws_bo_valid(&ctx->query_bo))
       sgxws_bo_free(screen->dev, &ctx->query_bo); /* (finished above) */
    free(ctx->query_seq);
+   p_atomic_dec(&screen->rt_ctxs);
+   p_atomic_add(&screen->rt_sets, -(int)ctx->num_rts);
    if (ctx->hw) {
       for (unsigned i = 0; i < ctx->num_rts; i++)
          sgxws_rt_destroy(ctx->hw,
@@ -414,6 +445,7 @@ sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
    ctx->base.destroy = sgx_context_destroy;
    ctx->base.flush = sgx_flush;
    ctx->base.flush_resource = sgx_flush_resource;
+   ctx->base.invalidate_resource = sgx_invalidate_resource;
    ctx->base.get_device_reset_status = sgx_get_device_reset_status;
    ctx->base.set_device_reset_callback = sgx_set_device_reset_callback;
    ctx->base.set_debug_callback = u_default_set_debug_callback;
@@ -421,6 +453,8 @@ sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
    slab_create_child(&ctx->transfer_pool, &screen->transfer_pool);
    ctx->stats.on = (sgx_drv_debug & SGX_DEBUG_STATS) != 0;
    ctx->stats.t0 = os_time_get_nano();
+   ctx->max_rts = screen->core->host_tiled ? SGX_MAX_RTS_HOST_TILED : SGX_MAX_RTS;
+   p_atomic_inc(&screen->rt_ctxs);
    sgx_resource_context_init(ctx);
    sgx_state_init(ctx);
    sgx_draw_init(ctx);

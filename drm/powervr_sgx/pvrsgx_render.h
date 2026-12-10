@@ -60,6 +60,9 @@ struct pvrsgx_rt_numbers {
 	u32 te_aa, rt_flags;
 };
 
+/* A dataset's slices of its packs (pvrsgx_rtds_create()). */
+#define PVRSGX_RTDS_SLICES	17
+
 struct pvrsgx_rt_dataset {
 	struct kref ref;
 	struct pvrsgx_context *ctx;
@@ -75,6 +78,16 @@ struct pvrsgx_rt_dataset {
 	struct pvrsgx_kobj *rd_sync[2], *hwsync_access[2], *bgblock[2];
 	struct pvrsgx_kobj *rtword, *rtdata, *entword[2], *done;
 	struct pvrsgx_kobj *tailptr, *ta40, *ta50, *rgn[2], *ta88[2];
+	/**
+	 * @packs: What only the microkernel reads, small: slices of one object
+	 * a range where the core packs them (its rtds_line), else of an object
+	 * each (#36). @npacks of them.
+	 */
+	struct pvrsgx_kobj *packs[PVRSGX_RTDS_SLICES];
+	/** @npacks: Objects in @packs. */
+	u32 npacks;
+	/** @slices: PVRSGX_RTDS_SLICES of them, in one allocation. */
+	struct pvrsgx_kobj *slices;
 	/**
 	 * @vis: Occlusion-query result blocks, PVRSGX_VIS_SLOTS of 32 bytes,
 	 * taken in turn by the renders that ask for one.

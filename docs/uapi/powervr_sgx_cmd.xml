@@ -34,8 +34,10 @@ from a command's head.extensions; id is its DRM_POWERVR_SGX_EXT_* number
                   any client heap); optional="true" lets 0 mean "none";
                   "extent": bytes from it that must be mapped at submit: a
                   number, rt_depth, rt_stencil, pds_rows (pds_row_bytes per
-                  row of extent_field), or tile_range (extent_tile_bytes per
-                  tile of the command's first_tile_x..last_tile_y range)
+                  row of extent_field), tile_range (extent_tile_bytes per
+                  tile of the command's first_tile_x..last_tile_y range), or
+                  zls_blocks (extent_tile_bytes per 2x2 tiles, tile 0 to
+                  last_tile_x, last_tile_y, each rounded up to even)
   A <core name=""> child overrides any check attribute for that core, or
   "unknown" for a value not yet measured on it.
 
@@ -141,6 +143,21 @@ Rules (rev3-commands.md section 3):
            doc="GEM handle of the buffer the eight 32-bit counters go to, or 0 for none"/>
     <field name="results_offset" type="u32" check="mask" mask="0xffffffe0"
            doc="Byte offset of the 32 bytes in it, a multiple of 32"/>
+  </extension>
+
+  <!-- SGX530 host tiling: depth and stencil kept across transfers (ZLS). With
+       SGX530_TRANSFER's host-tiled flag, and only with a microkernel that programs
+       the ZLS registers (PVRSGX_UKFW_SGX530_ZLS); the kernel then lists it. The
+       kernel writes the registers from these fields. -->
+  <extension name="SGX530_ZLS" id="5" command="transfer" cores="sgx530">
+    <field name="flags" type="u32" check="mask" mask="0x00000001"
+           doc="Bit 0: load depth and stencil before the tiles render, else start from the background object's"/>
+    <field name="depth_addr" type="u64" check="addr" align="16" optional="true"
+           extent="zls_blocks" extent_tile_bytes="4096"
+           doc="Depth, a float per pixel in 32x32 blocks, loaded and stored; 0 for none"/>
+    <field name="stencil_addr" type="u64" check="addr" align="16" optional="true"
+           extent="zls_blocks" extent_tile_bytes="1024"
+           doc="Stencil, a byte per pixel in 32x32 blocks, loaded and stored; 0 for none"/>
   </extension>
 
 </powervr_sgx_cmd>
