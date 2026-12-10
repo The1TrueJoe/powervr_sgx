@@ -2239,11 +2239,12 @@ struct plane_filter_data {
 };
 
 /* one level's texel a NEAREST sample reads at (s, t), or the four a LINEAR
- * one mixes, as txl taps at that level */
+ * one mixes, as txl taps at that level; off, the texel offset (or NULL), in
+ * that level's texels */
 static nir_def *
 plane_texels(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *fn,
-             nir_def *fu, nir_def *fv, nir_def *st, nir_def *sz, bool rect,
-             bool array, bool cube, nir_def *level, bool linear)
+             nir_def *fu, nir_def *fv, nir_def *st, nir_def *sz, nir_def *off,
+             bool rect, bool array, bool cube, nir_def *level, bool linear)
 {
    nir_def *size = rect ? NULL
                         : nir_fmul(b, sz,
@@ -2252,6 +2253,8 @@ plane_texels(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *fn,
                                                                    -1.0f)),
                                       2));
    nir_def *uv = rect ? st : nir_fmul(b, st, size);
+   if (off)
+      uv = nir_fadd(b, uv, off);
    nir_def *u = nir_fadd_imm(b, uv, -0.5f);
    /* LINEAR mixes the two taps around a centre, the lower one at
     * floor(s * size - 0.5); a NEAREST tap takes floor(s * size), GL's
@@ -2288,7 +2291,7 @@ plane_texels(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *fn,
       nir_builder_instr_insert(b, &tt->instr);
       static const nir_tex_src_type drop[] = {
          nir_tex_src_lod, nir_tex_src_ddx, nir_tex_src_ddy,
-         nir_tex_src_bias, nir_tex_src_min_lod};
+         nir_tex_src_bias, nir_tex_src_min_lod, nir_tex_src_offset};
 
       for (unsigned i = 0; i < ARRAY_SIZE(drop); i++) {
          int j = nir_tex_instr_src_index(tt, drop[i]);
@@ -2328,10 +2331,10 @@ lower_plane_filter_one(nir_builder *b, nir_tex_instr *tex,
        (tex->is_array && !array) ||
        (tex->sampler_dim != GLSL_SAMPLER_DIM_2D && !rect && !cube) ||
        nir_tex_instr_src_index(tex, nir_tex_src_projector) >= 0 ||
-       nir_tex_instr_src_index(tex, nir_tex_src_offset) >= 0 ||
        nir_tex_instr_src_index(tex, nir_tex_src_min_lod) >= 0)
       return false;
    int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+   int oi = nir_tex_instr_src_index(tex, nir_tex_src_offset);
 
    if (ci < 0 || tex->coord_components != (array || cube ? 3u : 2u))
       return false;
@@ -2344,6 +2347,10 @@ lower_plane_filter_one(nir_builder *b, nir_tex_instr *tex,
                               .dest_type = nir_type_float32);
    nir_def *fn = NULL, *fu = NULL, *fv = NULL, *st = coord;
    bool vertex = b->shader->info.stage != MESA_SHADER_FRAGMENT;
+   /* (a cube sample has no offset) */
+   nir_def *off = oi >= 0 && !cube
+                     ? nir_i2f32(b, nir_trim_vector(b, tex->src[oi].src.ssa, 2))
+                     : NULL;
 
    if (cube) {
       cube_face(b, coord, &fn, &fu, &fv);
@@ -2428,8 +2435,8 @@ lower_plane_filter_one(nir_builder *b, nir_tex_instr *tex,
       l0 = nir_ffloor(b, nir_fadd_imm(b, lod, 0.501f));
       l0 = nir_fmax(b, nir_fmax(b, l0, lo_min), nir_imm_float(b, 0.0f));
    }
-   nir_def *r = plane_texels(b, tex, coord, fn, fu, fv, st, sz, rect, array,
-                             cube, l0, min_lin);
+   nir_def *r = plane_texels(b, tex, coord, fn, fu, fv, st, sz, off, rect,
+                             array, cube, l0, min_lin);
 
    /* The second level's weight, and 0 wherever the level-0 filter alone is
     * the answer: a magnified sample (lod at or below the cutoff) and one on
@@ -2445,8 +2452,8 @@ lower_plane_filter_one(nir_builder *b, nir_tex_instr *tex,
       nir_def *w = nir_bcsel(b, nir_flt(b, nir_imm_float(b, mag_top), lod),
                              mw, nir_imm_float(b, 0.0f));
       nir_if *nif = nir_push_if(b, nir_flt(b, nir_imm_float(b, 0.0f), w));
-      nir_def *l1r = plane_texels(b, tex, coord, fn, fu, fv, st, sz, rect,
-                                  array, cube, l1, min_lin);
+      nir_def *l1r = plane_texels(b, tex, coord, fn, fu, fv, st, sz, off,
+                                  rect, array, cube, l1, min_lin);
       unsigned n = tex->def.num_components;
       nir_def *blend = nir_flrp(b, r, l1r, nir_replicate(b, w, n));
 
@@ -2456,8 +2463,8 @@ lower_plane_filter_one(nir_builder *b, nir_tex_instr *tex,
    if (mag_lin != min_lin) {
       /* (both filters, picked: the two differ, which is the rarer case, and a
        * branch here would hand a minified pixel the magnification filter) */
-      nir_def *magr = plane_texels(b, tex, coord, fn, fu, fv, st, sz, rect,
-                                   array, cube, nir_imm_float(b, 0.0f),
+      nir_def *magr = plane_texels(b, tex, coord, fn, fu, fv, st, sz, off,
+                                   rect, array, cube, nir_imm_float(b, 0.0f),
                                    mag_lin);
 
       r = nir_bcsel(b, nir_fge(b, nir_imm_float(b, mag_top), lod), magr, r);
@@ -4115,14 +4122,29 @@ npot_pick(nir_builder *b, nir_def *lod, nir_def *top, bool lin, nir_def **l0,
    *f = nir_fsub(b, nir_fmax(b, lod, nir_imm_float(b, 0.0f)), fl);
 }
 
-/* a copy of txl sample tex reading state st, put before tex */
+static nir_def *offset_coord(nir_builder *b, nir_tex_instr *tex,
+                             nir_def *coord, nir_def *off, nir_def *l);
+
+/* a copy of txl sample tex reading state st, level l's, put before tex; its
+ * texel offset in texels of level l (lower_offset_level) */
 static nir_def *
-npot_sample(nir_builder *b, nir_tex_instr *tex, nir_def *st)
+npot_sample(nir_builder *b, nir_tex_instr *tex, nir_def *st, nir_def *l)
 {
    nir_tex_instr *t = nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
+   int oi = nir_tex_instr_src_index(t, nir_tex_src_offset);
 
    /* (in the shader before its sources change: their uses go with it) */
    nir_builder_instr_insert(b, &t->instr);
+   if (oi >= 0) {
+      int ci = nir_tex_instr_src_index(t, nir_tex_src_coord);
+      nir_def *off = t->src[oi].src.ssa;
+
+      b->cursor = nir_before_instr(&t->instr);
+      nir_src_rewrite(&t->src[ci].src,
+                      offset_coord(b, t, t->src[ci].src.ssa, off, l));
+      nir_tex_instr_remove_src(t, oi);
+      b->cursor = nir_after_instr(&t->instr);
+   }
    nir_tex_instr_add_src(t, nir_tex_src_texture_handle, st);
    return &t->def;
 }
@@ -4133,11 +4155,11 @@ npot_texel(nir_builder *b, nir_tex_instr *tex, nir_def *l0, nir_def *l1,
            nir_def *f, bool strided, bool volume, nir_def *layer_off)
 {
    unsigned u = tex->texture_index;
-   nir_def *a = npot_sample(b, tex, npot_state(b, u, l0, strided, volume, layer_off));
+   nir_def *a = npot_sample(b, tex, npot_state(b, u, l0, strided, volume, layer_off), l0);
 
    if (!l1)
       return a;
-   nir_def *c = npot_sample(b, tex, npot_state(b, u, l1, strided, volume, layer_off));
+   nir_def *c = npot_sample(b, tex, npot_state(b, u, l1, strided, volume, layer_off), l1);
 
    return nir_flrp(b, a, c,
                    nir_f2fN(b, nir_replicate(b, f, a->num_components),
