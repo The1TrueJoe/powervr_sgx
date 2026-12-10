@@ -614,7 +614,8 @@ int sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyzw[3][4],
  * when done), else return once it is submitted.  A no-op when nothing is
  * recorded. */
 int sgxws_flush(struct sgxws_ctx *c, unsigned timeout_ms);
-/* wait for every submitted render */
+/* wait for every submitted render.  On a core that isn't host-tiled the
+ * waits go on past timeout_ms while jobs finish (frame_wait) */
 int sgxws_wait_idle(struct sgxws_ctx *c, unsigned timeout_ms);
 /* wait for the renders up to kick number seq (0 when done; timeout 0 polls) */
 int sgxws_wait_seq(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms);

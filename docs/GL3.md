@@ -618,14 +618,22 @@ on 778 piglit tests, none on dEQP-GLES2.
 ### ES 3.0
 
 - [x] The switches above (#64).
-- [ ] dEQP-GLES3, full mustpass (44,768), on dev ac28cf9d with no switch:
-  42,173 pass, 1,682 fail, 4 timeouts. The fails are mostly `texture`
-  (1,220: class A and B's ES side) and `shaders` (368), then `fbo` (43) and
-  `fragment_ops` (33); `fragment_out` has none left. The timeouts are 3D
-  `linear_mipmap_linear` filtering of `r11f_g11f_b10f`, `rgb9_e5`,
-  `rgba16f` and `srgb8_alpha8`: each job page-faults at address 0 and the
-  GPU resets. (On dev 613141d6 with the switches: 39,239 pass, 3,593
-  fail.)
+- [x] A map or readback waits for the renders it needs until the kernel
+  ends them. It gave up after 2 s and decoded what was there before:
+  glReadPixels after a render of 4 s returned the old pixels
+  (`mesa/tests/sgx_readback_deep`). The wait now goes on while jobs finish
+  and gives up only after 12 s with none, past the kernel's five 2 s
+  timeouts for a render still drawing (`frame_wait`, SGX545 only).
+- [ ] dEQP-GLES3, full mustpass (44,768), on dev 32cfa62a (kernel d333e7da) with
+  no switch: 42,705 pass, 1,229 fail, 6 timeouts (the four named below, plus
+  `srgb_r8` and `srgb_rg8`), no GPU reset. Earlier, on dev ac28cf9d: 42,173
+  pass, 1,682 fail, 4 timeouts. The fails are mostly `texture` (1,220: class
+  A and B's ES side) and `shaders` (368), then `fbo` (43) and `fragment_ops`
+  (33); `fragment_out` has none left. The timeouts are 3D
+  `linear_mipmap_linear` filtering of `r11f_g11f_b10f`, `rgb9_e5`, `rgba16f`
+  and `srgb8_alpha8`: on ac28cf9d each job page-faulted at address 0 and the
+  GPU reset.
+  (On dev 613141d6 with the switches: 39,239 pass, 3,593 fail.)
 
 ## Status
 

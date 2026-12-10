@@ -208,6 +208,10 @@ timeline_wait(struct psgx_dev *dd, uint64_t point, unsigned timeout_ms)
 #define HT_RESET_WAIT_MS 3000
 
 static uint64_t ht_resubmit(struct psgx_dev *dd, uint64_t point);
+static uint64_t timeline_value(struct psgx_dev *dd);
+
+/* longer than the kernel lets a job run (five 2 s job timeouts) and reset */
+#define WAIT_STALL_MS 12000
 
 /* wait for a job's point.  On a host-tiled core a wait outlasts the reset
  * of a hung job, and a job the reset lost goes again (at most twice): the
@@ -217,8 +221,28 @@ frame_wait(struct psgx_dev *dd, uint64_t *point, unsigned timeout_ms)
 {
    int e = timeline_wait(dd, *point, timeout_ms);
 
-   if (!dd->base.core->host_tiled || !timeout_ms)
+   if (!timeout_ms)
       return e;
+   /* The kernel signals every job's point: done, at its timeout with an
+    * error, or with -ENODEV once the GPU is lost.  A render still drawing
+    * gets up to five 2 s timeouts (pvrsgx_job.c), so a queue can take far
+    * longer than timeout_ms and still finish, and a map read before then
+    * gets stale texels: the wait goes on in timeout_ms steps, and gives up
+    * only after WAIT_STALL_MS in which no job finished. */
+   if (!dd->base.core->host_tiled) {
+      uint64_t seen = timeline_value(dd);
+      unsigned still = timeout_ms;
+
+      while (e == -ETIMEDOUT && still < WAIT_STALL_MS) {
+         uint64_t v;
+
+         e = timeline_wait(dd, *point, timeout_ms);
+         v = timeline_value(dd);
+         still = v == seen ? still + timeout_ms : 0;
+         seen = v;
+      }
+      return e;
+   }
    for (int tries = 0;; tries++) {
       uint64_t again;
 
