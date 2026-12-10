@@ -1176,12 +1176,13 @@ sgx_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
          res->written_ns = os_time_get_nano();
          /* a device copy a render may still read is left to it; the next
           * draw makes another (an unsynchronized write promises to miss
-          * what renders read, and goes in at the unmap) */
+          * what renders read, and goes in at the unmap). Not polled: a
+          * slab entry costs less than asking the kernel */
          if (sgxws_bo_valid(&res->vbo) && !(usage & PIPE_MAP_UNSYNCHRONIZED)) {
             struct sgx_screen *screen = sgx_screen(pctx->screen);
 
             simple_mtx_lock(&screen->lock);
-            if (screen->hw && !sgxws_seq_done(screen->hw, res->vbo_seq))
+            if (screen->hw && !sgxws_seq_known_done(screen->hw, res->vbo_seq))
                vbo_release(screen, res);
             simple_mtx_unlock(&screen->lock);
          }

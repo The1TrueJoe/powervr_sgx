@@ -625,6 +625,8 @@ uint32_t sgxws_next_seq(const struct sgxws_ctx *c);
 /* whether kick seq is done, looking without waiting: polls only when it
  * isn't known done yet, and only the kicks up to it */
 bool sgxws_seq_done(struct sgxws_ctx *c, uint32_t seq);
+/* whether kick seq is known done, from what earlier polls saw: never polls */
+bool sgxws_seq_known_done(struct sgxws_ctx *c, uint32_t seq);
 /* Occlusion queries (powervr_sgx with a microkernel that collects the ISP's
  * visibility counters).  sgxws_vis_ok: whether the kernel takes them.
  * sgxws_vis_slot: the result slot of the frame being recorded, which

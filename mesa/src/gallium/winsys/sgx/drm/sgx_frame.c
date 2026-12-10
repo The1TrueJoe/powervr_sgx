@@ -2542,6 +2542,12 @@ sgxws_done_seq(struct sgxws_ctx *c)
 }
 
 bool
+sgxws_seq_known_done(struct sgxws_ctx *c, uint32_t seq)
+{
+   return !sgxws_seq_after(seq, c->done_seq);
+}
+
+bool
 sgxws_seq_done(struct sgxws_ctx *c, uint32_t seq)
 {
    if (!sgxws_seq_after(seq, c->done_seq))
