@@ -133,10 +133,9 @@ struct sgx_screen {
     * (sgx_buffer_vbo): a game that re-specifies its vertex buffer every draw
     * (glBufferData, GL_STREAM_DRAW) made and freed a BO each, thousands a
     * second (issue #5).  An entry freed is used again once the kick it was
-    * last read by is done: vbo_done, the done kick at the allocation */
+    * last read by is done */
    struct pb_slabs vbo_slabs;
    bool vbo_slabs_ok;
-   uint32_t vbo_done;
 
    /* kmsro: the display device scanout buffers are allocated on */
    bool zero_copy; /* sgxws_device_info.zero_copy, unless SGX_DEBUG=nozerocopy */

@@ -505,6 +505,11 @@ the SGX545's single fmad (h21 and h12-15 zero) has mask 0 and writes nothing. Wi
 modifier, F16 sources and hardware-constant operands (hwt_p1, hwt_p5). The same holds for
 mov: `mov o0, r3 [end]` with mask 0 never writes o0 and hangs the pixel task, and with
 `mask=1` it writes o0. That is the "mov hangs" of the 2026-11-30 log.
+One exception (**hardware**, 2026-12-10, fragment programs from the compiler on the same board):
+h7 negates src0 there instead of taking its absolute value. `fmad pa0, |pa0|, c52, c5` gives
+(-x) * s1 + s2 for every x, where |x| * s1 + s2 is expected. hwt_p1's `fmad_abs0` can't tell the two
+apart: its src0 is -3, and |-3| and -(-3) are both 3. -|src1| and -|src2| (h5/h6, h3/h4) are
+right. The compiler doesn't use h7 on the SGX530: it takes max(x, -x) into a register first.
 **SGX530 repeats** (hwt_p1 `rpt_*` with h21 set): a count (h12-15 = count - 1) steps every
 operand and the destination each iteration, the SGX545's `moe`/`inc0 inc1 inc2` result.
 h8/h14/h15 don't select operands: a repeat that steps only some sources has no SGX530 form,

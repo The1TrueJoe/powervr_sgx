@@ -1798,7 +1798,8 @@ TEST_F(sgx_compile_test, derivative_of_r32_plane_keeps_plane_index)
    tb.dim = GLSL_SAMPLER_DIM_2D;
    tb.dest_type = nir_type_float32;
    nir_def *t = nir_build_tex_struct(&b, nir_texop_tex, tb);
-   nir_store_var(&b, col, nir_ddx(&b, nir_channel(&b, t, 0)), 0xf);
+   nir_store_var(&b, col, nir_replicate(&b, nir_ddx(&b, nir_channel(&b, t, 0)), 4),
+                 0xf);
    struct sgx_compile_options o = {};
    o.tex_r32x4 = tex_r32x4;
    ASSERT_TRUE(sgx_lower_tex(b.shader, &o));
@@ -2258,7 +2259,7 @@ TEST_F(sgx_compile_test, fragment_shadow_projected_is_pcf)
    nir_tex_instr *tex = nir_instr_as_tex(nir_def_instr(r));
    tex->backend_flags |= SGX_TEX_PCF;
    nir_tex_instr_add_src(tex, nir_tex_src_projector, q);
-   nir_store_var(&b, col, r, 0xf);
+   nir_store_var(&b, col, nir_replicate(&b, r, 4), 0xf);
 
    ASSERT_TRUE(compile()) << out.log;
    expect_decodes();
@@ -2296,7 +2297,7 @@ TEST_F(sgx_compile_test, fragment_shadow_vec4_varying_is_pcf)
    tb.dest_type = nir_type_float32;
    nir_def *r = nir_build_tex_struct(&b, nir_texop_tex, tb);
    nir_instr_as_tex(nir_def_instr(r))->backend_flags |= SGX_TEX_PCF;
-   nir_store_var(&b, col, r, 0xf);
+   nir_store_var(&b, col, nir_replicate(&b, r, 4), 0xf);
 
    ASSERT_TRUE(compile()) << out.log;
    expect_decodes();
@@ -2930,10 +2931,12 @@ TEST_F(sgx_compile_test, projected_offset_divides_first)
    tb.sampler_deref = sd;
    tb.dim = GLSL_SAMPLER_DIM_2D;
    tb.dest_type = nir_type_float32;
+   nir_def *proj = nir_channel(&b, v, 2);
+   nir_def *off = nir_imm_ivec2(&b, -8, 7);
    nir_def *r = nir_build_tex_struct(&b, nir_texop_tex, tb);
    nir_tex_instr *tex = nir_instr_as_tex(nir_def_instr(r));
-   nir_tex_instr_add_src(tex, nir_tex_src_projector, nir_channel(&b, v, 2));
-   nir_tex_instr_add_src(tex, nir_tex_src_offset, nir_imm_ivec2(&b, -8, 7));
+   nir_tex_instr_add_src(tex, nir_tex_src_projector, proj);
+   nir_tex_instr_add_src(tex, nir_tex_src_offset, off);
    nir_store_var(&b, col, r, 0xf);
    EXPECT_TRUE(sgx_lower_tex(b.shader, NULL));
    EXPECT_LT(nir_tex_instr_src_index(tex, nir_tex_src_projector), 0);
@@ -3886,8 +3889,7 @@ TEST(sgx_pack_word, colour_channels_land_in_the_DDK_byte_order)
                                 nir_imm_int(&b, 0xff));
    nir_def *word = sgx_pack_word(&b, channels, 0xf, 1);
    nir_function_impl *impl = nir_shader_get_entrypoint(b.shader);
-   nir_variable *tmp = nir_variable_create(b.shader, nir_var_function_temp,
-                                          glsl_uint_type(), "word");
+   nir_variable *tmp = nir_local_variable_create(impl, glsl_uint_type(), "word");
    nir_store_var(&b, tmp, word, 0x1);
    NIR_PASS(_, b.shader, nir_opt_constant_folding);
    nir_const_value *c = NULL;

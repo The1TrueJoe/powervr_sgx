@@ -667,6 +667,41 @@ emit_runs(struct sgx_ctx *c, unsigned form, unsigned wmask,
           struct sgx_ref dst[4], unsigned nsrc, struct sgx_ref src[][4],
           const struct fieldset *fs, uint8_t pred)
 {
+   /* the SGX530 reads src0's abs bit of fmad, fadm and fmsa as a negate
+    * (ISA.md "SGX530"): src0 takes |x| from a register, max(x, -x) */
+   struct sgx_ref s530[3][4];
+   if (c->opts->sgx530 && nsrc == 3 &&
+       (form == SGX_OP_FMAD || form == SGX_OP_FADM || form == SGX_OP_FMSA)) {
+      bool abs0 = false;
+      for (unsigned k = 0; k < 4; k++)
+         abs0 |= (wmask >> k & 1) && src[0][k].abs;
+      if (abs0) {
+         unsigned t = new_vreg(c, 4);
+         struct sgx_ref td[4], mx[3][4];
+         memcpy(s530, src, sizeof(s530));
+         for (unsigned k = 0; k < 4; k++) {
+            bool ab = src[0][k].abs;
+
+            td[k] = vref(t, k);
+            mx[0][k] = mx[1][k] = mx[2][k] = src[0][k];
+            mx[0][k].abs = mx[1][k].abs = mx[2][k].abs = 0;
+            if (ab) {
+               mx[0][k].neg = mx[1][k].neg = 0;
+               mx[2][k].neg = 1;
+            }
+            s530[0][k] = td[k];
+            if (ab && src[0][k].neg) {
+               /* src0 has no negate: -|x| * y = |x| * -y */
+               if (form != SGX_OP_FMAD)
+                  sgx_fail(c, "%s: -|src0|", sgx_form_name(form));
+               s530[1][k].neg ^= 1;
+            }
+         }
+         /* (sub 1 is max(src1, src2) there) */
+         emit_runs_raw(c, SGX_OP_FMINMAX, wmask, td, 3, mx, &(struct fieldset){0}, 0);
+         src = s530;
+      }
+   }
    bool clash = false;
    for (unsigned w = 0; w < 4; w++)
       for (unsigned k = w + 1; k < 4; k++)
@@ -3092,7 +3127,9 @@ static bool
 raw_unit(const struct sgx_ctx *c, unsigned unit)
 {
    return unit < 32 && ((c->opts->tex_f32 | c->opts->tex_r32x4 |
-                         c->opts->tex_r32x2) >> unit & 1);
+                         c->opts->tex_r32x2 | c->opts->tex_srgb16) >>
+                            unit &
+                         1);
 }
 
 /* A vertex attribute in a raw format (opts.vtx_fmt): the components the
@@ -4677,6 +4714,23 @@ emit_texel(struct sgx_ctx *c, nir_tex_instr *tex, struct sgx_sample *s,
          _mesa_set_add(c->skip, u);
          d = &nir_instr_as_alu(u)->def;
       }
+      return;
+   }
+   if (raw_unit(c, s->sampler) && (c->opts->tex_srgb16 >> s->sampler & 1)) {
+      /* a plane of a decoded sRGB copy: two unorm16 halves, each to F32
+       * and scaled (sgx_lower_tex made the read 32-bit) */
+      struct sgx_ref r[4];
+      for (unsigned k = 0; k < 2; k++) {
+         struct sgx_ref t = vref(new_vreg(c, 1), 0);
+         r[k] = vref(new_vreg(c, 1), 0);
+         emit_pck(c, SGX_OP_PCK_F32_U16, t, half16(raw, k), ref(SGX_F_IMM, 0),
+                  &NOF);
+         emit_fmad(c, r[k], t, ref(SGX_F_K, 0x37800080) /* 1 / 65535 */,
+                   ref(SGX_F_K, 0));
+      }
+      r[2] = r[0];
+      r[3] = r[1];
+      set_refs(c, &tex->def, r, 4);
       return;
    }
    if (s->pcf) {

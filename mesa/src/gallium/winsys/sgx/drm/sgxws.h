@@ -626,7 +626,8 @@ int sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyzw[3][4],
  * when done), else return once it is submitted.  A no-op when nothing is
  * recorded. */
 int sgxws_flush(struct sgxws_ctx *c, unsigned timeout_ms);
-/* wait for every submitted render */
+/* wait for every submitted render.  On a core that isn't host-tiled the
+ * waits go on past timeout_ms while jobs finish (frame_wait) */
 int sgxws_wait_idle(struct sgxws_ctx *c, unsigned timeout_ms);
 /* wait for the renders up to kick number seq (0 when done; timeout 0 polls) */
 int sgxws_wait_seq(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms);
@@ -634,6 +635,11 @@ int sgxws_wait_seq(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms);
  * frame being recorded will get (renders finish in kick order) */
 uint32_t sgxws_done_seq(struct sgxws_ctx *c);
 uint32_t sgxws_next_seq(const struct sgxws_ctx *c);
+/* whether kick seq is done, looking without waiting: polls only when it
+ * isn't known done yet, and only the kicks up to it */
+bool sgxws_seq_done(struct sgxws_ctx *c, uint32_t seq);
+/* whether kick seq is known done, from what earlier polls saw: never polls */
+bool sgxws_seq_known_done(struct sgxws_ctx *c, uint32_t seq);
 /* Occlusion queries (powervr_sgx with a microkernel that collects the ISP's
  * visibility counters).  sgxws_vis_ok: whether the kernel takes them.
  * sgxws_vis_slot: the result slot of the frame being recorded, which

@@ -2541,6 +2541,26 @@ sgxws_done_seq(struct sgxws_ctx *c)
    return c->done_seq;
 }
 
+bool
+sgxws_seq_known_done(struct sgxws_ctx *c, uint32_t seq)
+{
+   return !sgxws_seq_after(seq, c->done_seq);
+}
+
+bool
+sgxws_seq_done(struct sgxws_ctx *c, uint32_t seq)
+{
+   if (!sgxws_seq_after(seq, c->done_seq))
+      return true;
+   for (unsigned n = 1; n <= c->slots; n++) {
+      unsigned i = (c->slot + n) % c->slots;
+
+      if (!sgxws_seq_after(c->slot_kick[i].seq, seq) && slot_wait(c, i, 0))
+         return false;
+   }
+   return !sgxws_seq_after(seq, c->done_seq);
+}
+
 static int sgxws_wait_seq_(struct sgxws_ctx *c, uint32_t seq,
                            unsigned timeout_ms);
 

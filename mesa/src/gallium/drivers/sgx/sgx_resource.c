@@ -515,7 +515,7 @@ vbo_can_reclaim(void *priv, struct pb_slab_entry *entry)
    struct sgx_screen *screen = priv;
    const struct sgx_vbo_entry *e = (const struct sgx_vbo_entry *)entry;
 
-   return !screen->hw || !sgxws_seq_after(e->seq, screen->vbo_done);
+   return !screen->hw || sgxws_seq_done(screen->hw, e->seq);
 }
 
 /* (called with the screen lock held: from pb_slab_alloc and pb_slab_free) */
@@ -636,8 +636,6 @@ sgx_buffer_vbo(struct sgx_context *ctx, struct sgx_resource *res, uint32_t off,
        res->base.width0 <= (1u << VBO_SLAB_MAX_ORDER)) {
       struct pb_slab_entry *pe;
 
-      screen->vbo_done =
-         screen->hw ? sgxws_done_seq(screen->hw) : screen->vbo_done;
       pe = pb_slab_alloc(&screen->vbo_slabs, MAX2(res->base.width0, 16), 0);
       if (pe) {
          struct sgx_vbo_entry *e = (struct sgx_vbo_entry *)pe;
@@ -709,6 +707,7 @@ sgx_resource_destroy(struct pipe_screen *pscreen, struct pipe_resource *prsc)
                          (int64_t)align(MAX2(sgx_tex_size(&res->base), 1), 4096));
       free(res->spare);
       sgxws_bo_free(screen->dev, &res->cube0);
+      sgxws_bo_free(screen->dev, &res->srgb16);
       simple_mtx_unlock(&screen->lock);
    }
    if (sgxws_bo_valid(&res->zls)) {
@@ -828,6 +827,8 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
    default:
       return false;
    }
+   /* (its samples leave the decoded copy for good: sgx_tex_srgb16) */
+   res->targeted = true;
    if (res->texture) {
       unsigned w = u_minify(res->base.width0, level),
                h = u_minify(res->base.height0, level);
@@ -1196,13 +1197,13 @@ sgx_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
          res->written_ns = os_time_get_nano();
          /* a device copy a render may still read is left to it; the next
           * draw makes another (an unsynchronized write promises to miss
-          * what renders read, and goes in at the unmap) */
+          * what renders read, and goes in at the unmap). Not polled: a
+          * slab entry costs less than asking the kernel */
          if (sgxws_bo_valid(&res->vbo) && !(usage & PIPE_MAP_UNSYNCHRONIZED)) {
             struct sgx_screen *screen = sgx_screen(pctx->screen);
 
             simple_mtx_lock(&screen->lock);
-            if (screen->hw &&
-                sgxws_seq_after(res->vbo_seq, sgxws_done_seq(screen->hw)))
+            if (screen->hw && !sgxws_seq_known_done(screen->hw, res->vbo_seq))
                vbo_release(screen, res);
             simple_mtx_unlock(&screen->lock);
          }
@@ -1331,6 +1332,9 @@ tex_write(struct sgx_context *ctx, struct sgx_resource *res, unsigned level,
    if (ctx->hw && sgxws_seq_after(res->use_seq, done)) {
       struct sgx_tex_copy *sp = spare_get(ctx, res, done);
 
+      /* a render may sample the decoded copy: the next draw rebuilds it */
+      res->srgb16_ok = false;
+
       if (!sp) {
          /* every copy busy: wait for the renders, then write in place */
          ctx->stats.tex_flushes += ctx->stats.on;
@@ -1405,10 +1409,39 @@ sgx_resource_cube0(struct sgx_context *ctx, struct sgx_resource *res)
       res->rendered &= ~1u;
    }
    /* (rare: a render in flight may still sample the old copy) */
-   if (ctx->hw && sgxws_seq_after(res->use_seq, sgxws_done_seq(ctx->hw)))
+   if (ctx->hw && !sgxws_seq_done(ctx->hw, res->use_seq))
       sgx_finish(ctx);
    sgx_tex_encode_cube0(res);
    res->cube0_gen = res->level0_gen;
+   return true;
+}
+
+/* An sRGB texture's decoded copy (sgx_tex_srgb16), current: built from the
+ * CPU copy when a write under a render left it behind (tex_write) */
+bool
+sgx_resource_srgb16(struct sgx_context *ctx, struct sgx_resource *res)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+
+   if (!res->srgb16.va) {
+      simple_mtx_lock(&screen->lock);
+      if (sgxws_bo_alloc(screen->dev, &res->srgb16, SGXWS_MEM_TEXTURE,
+                         2 * align(sgx_tex_srgb16_stride(&res->base), 4096),
+                         0x1000)) {
+         memset(&res->srgb16, 0, sizeof(res->srgb16));
+         simple_mtx_unlock(&screen->lock);
+         return false;
+      }
+      simple_mtx_unlock(&screen->lock);
+      res->srgb16_ok = false;
+   }
+   if (res->srgb16_ok)
+      return true;
+   /* (a render in flight may still sample the old copy) */
+   if (ctx->hw && sgxws_seq_after(res->use_seq, sgxws_done_seq(ctx->hw)))
+      sgx_finish(ctx);
+   sgx_tex_encode_srgb16(res);
+   res->srgb16_ok = true;
    return true;
 }
 
@@ -1445,7 +1478,7 @@ sgx_resource_tail(struct sgx_context *ctx, struct sgx_resource *res,
             sgx_tex_decode_level(res, l);
       res->rendered = 0;
    }
-   if (ctx->hw && sgxws_seq_after(res->use_seq, sgxws_done_seq(ctx->hw)))
+   if (ctx->hw && !sgxws_seq_done(ctx->hw, res->use_seq))
       sgx_finish(ctx);
    sgx_tex_set_tail(res, last);
    spares_stale(res); /* the spares have the old tail */
