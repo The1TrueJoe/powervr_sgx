@@ -105,7 +105,7 @@ def test_static(man):
         if m and int(m.group(2)) * 4 in ABSENT:
             bad.append(f"{text} ({ABSENT[int(m.group(2)) * 4]})")
     assert not bad, "the SGX530 image names SGX545-only registers: " + "; ".join(bad)
-    assert man["core"] == "sgx530" and man["features"] == 0x4
+    assert man["core"] == "sgx530" and man["features"] == 0x28  # SINGLE_CONTEXT | SGX530_ZLS
     assert set(man["patches"]) == {"ctlblk", "pdtable"}, man["patches"]
     print(f"  static: no SGX545-only register in {man['instructions']} instructions, "
           f"{len(man['waits'])} bounded waits  OK")

@@ -75,7 +75,7 @@ FEATURES = 0x28             # PVRSGX_UKFW_SINGLE_CONTEXT (bit 3): EDM on list 0,
                              # PVRSGX_UKFW_SGX530_ZLS (bit 5, T3_CMD below). Not SECURE: the
                              # firmware heaps are in every PD.
 # The DPM free-list selector (0x664) and the SGX545's PDS threshold offset (0x668) aren't in
-# TI's sgx530defs.h; its PDS page threshold is 0x614 (L). Null on the board, 2026-11-27.
+# the GPL kernel's sgx530defs.h; its PDS page threshold is 0x614 (L). Null on the board, 2026-11-27.
 CR_DPM_FL_MODE = None
 # The microkernel's temporaries share storage with pixel output partition 0: a pixel task
 # writing o0 there overwrites them, and a load through one then reads the colour as an
