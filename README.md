@@ -1,5 +1,8 @@
 # powervr_sgx
 
+> **This branch is history.** The SGX530 microkernel core moved to `dev` in #318, and its
+> development continues there. This branch keeps the bring-up probe builds it was developed with.
+
 > **Status:** this is an out-of-tree driver, maintained for the people who use it on Cedarview
 > and CE5300 hardware. It was written with heavy use of an AI coding assistant. An RFC for the
 > kernel driver and a draft merge request for the Mesa driver were posted in November 2026; Mesa
