@@ -1853,14 +1853,12 @@ vcache_free(struct sgx_context *ctx, struct vcache_entry *v)
 static bool
 vcache_room(struct sgx_context *ctx, uint32_t bytes)
 {
-   uint32_t done = sgxws_done_seq(ctx->hw);
-
    while (ctx->vcache_bytes + bytes > VCACHE_BUDGET &&
           !list_is_empty(&ctx->vcache_lru)) {
       struct vcache_entry *v =
          list_last_entry(&ctx->vcache_lru, struct vcache_entry, link);
 
-      if (sgxws_seq_after(v->last_seq, done))
+      if (!sgxws_seq_done(ctx->hw, v->last_seq))
          return false;
       vcache_free(ctx, v);
    }
