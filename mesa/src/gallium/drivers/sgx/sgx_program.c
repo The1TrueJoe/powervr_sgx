@@ -3987,9 +3987,10 @@ lower_dep_lod(nir_builder *b, nir_tex_instr *tex, void *data)
  * words can't give (STATE.md: T0 b21-26 biases down only, and nothing
  * clamps): a mipmapped view (lower_lod_ctl).  Also a 1D, 1D array, cube
  * or volume view whose MAX_LEVEL is short of the chain the TPU takes from
- * the size (2D textures get a tail instead, sgx_resource_tail; a 2D array's
- * level is the program's, npot_levels), and a cube view from a
- * later BASE_LEVEL (its words start at level 0: sgx_tex_words) */
+ * the size (2D textures get a tail instead, sgx_resource_tail, but not a
+ * depth chain; a 2D array's level is the program's, npot_levels), and a
+ * cube view from a later BASE_LEVEL (its words start at level 0:
+ * sgx_tex_words) */
 static bool
 lod_ctl_unit(const struct pipe_sampler_view *v,
              const struct pipe_sampler_state *s)
@@ -4000,6 +4001,11 @@ lod_ctl_unit(const struct pipe_sampler_view *v,
    const struct pipe_resource *t = v->texture;
    bool cube = t->target == PIPE_TEXTURE_CUBE;
    if (cube && v->u.tex.first_level)
+      return true;
+   /* a depth chain has no tail (fill_tail): past MAX_LEVEL the TPU reads
+    * the levels it holds there, or zeroes */
+   if (sgx_tex_depth(t->format) && sgx_tex_word_chain(t) &&
+       v->u.tex.last_level < util_logbase2(MAX2(t->width0, t->height0)))
       return true;
    if (v->u.tex.last_level <= v->u.tex.first_level)
       return false;

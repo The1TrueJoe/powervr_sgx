@@ -1422,7 +1422,9 @@ void
 sgx_resource_tail(struct sgx_context *ctx, struct sgx_resource *res,
                   unsigned first, unsigned last, bool mips)
 {
-   if (!res->texture || res->base.target != PIPE_TEXTURE_2D)
+   /* (a depth texture has no tail: fill_tail) */
+   if (!res->texture || res->base.target != PIPE_TEXTURE_2D ||
+       util_format_is_depth_or_stencil(res->base.format))
       return;
    last = MIN2(last, res->base.last_level);
    if (!mips) {

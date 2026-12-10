@@ -3357,6 +3357,27 @@ sgx_txd_lowered(const nir_tex_instr *tex, const void *data)
           tex->is_shadow;
 }
 
+/* A projected sample with an offset: divided by its projector first, as
+ * nir_lower_tex's lower_offset adds the offset to the coordinate it is
+ * given, and the projector would then divide the offset too */
+static bool
+project_offset_instr(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   if (nir_tex_instr_src_index(tex, nir_tex_src_offset) < 0 ||
+       nir_tex_instr_src_index(tex, nir_tex_src_projector) < 0)
+      return false;
+   b->cursor = nir_before_instr(&tex->instr);
+   nir_def *inv = nir_frcp(b, nir_steal_tex_src(tex, nir_tex_src_projector));
+
+   for (unsigned i = 0; i < tex->num_srcs; i++) {
+      if (tex->src[i].src_type == nir_tex_src_coord ||
+          tex->src[i].src_type == nir_tex_src_comparator)
+         nir_src_rewrite(&tex->src[i].src,
+                         nir_fmul(b, tex->src[i].src.ssa, inv));
+   }
+   return true;
+}
+
 bool
 sgx_lower_tex(nir_shader *s, const struct sgx_compile_options *opts)
 {
@@ -3370,6 +3391,9 @@ sgx_lower_tex(nir_shader *s, const struct sgx_compile_options *opts)
       .lower_offset_filter = all_offsets,
    };
    bool progress = false;
+   if (!opts || !opts->sgx530)
+      NIR_PASS(progress, s, nir_shader_tex_pass, project_offset_instr,
+               nir_metadata_control_flow, NULL);
    NIR_PASS(progress, s, nir_lower_tex, &to);
    NIR_PASS(progress, s, nir_shader_tex_pass, r32_instr,
             nir_metadata_control_flow, (void *)opts);
