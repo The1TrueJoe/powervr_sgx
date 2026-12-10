@@ -2208,8 +2208,9 @@ class sgx_shadow_test : public sgx_compile_test {
       expect_decodes();
       /* one sample, or one a phase */
       ASSERT_EQ(out.n_samples, split ? 2u : 1u) << out.log;
-      if (split)
+      if (split) {
          EXPECT_GT(out.n_code1, 0u);
+      }
       for (unsigned i = 0; i < out.n_samples; i++) {
          EXPECT_TRUE(out.samples[i].dependent);
          EXPECT_EQ(out.samples[i].state_in_r, array);

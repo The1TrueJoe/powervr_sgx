@@ -6612,7 +6612,7 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
    (*slot)->depth_pa = -1;
    (*slot)->npot_cube = m;
    (*slot)->ht_compiled = compile_shader(ctx, *slot, fs->ht_nir, NULL, 0, 0, NULL, 0, NULL,
-                                         false, 0, NULL, 0, 0, false, false);
+                                         false, 0, NULL, 0, 0, 0, 0, false, false);
    if (!(*slot)->ht_compiled) {
       destroy_variant(ctx, *slot);
       *slot = NULL;
