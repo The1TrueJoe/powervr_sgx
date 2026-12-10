@@ -884,8 +884,9 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          prim[0] = doutu(c, h->iter_use, 0) | 1u << 19;
          prim[1] = 0x00000004;
          /* ds1[1]: no coordinate set, USE issue 10 (packed), four
-          * components, gouraud, the last issue (2026-12-01) */
-         prim[3] = 0x0ec0a00f;
+          * components, perspective-correct (b24), gouraud, the last issue
+          * (2026-12-01) */
+         prim[3] = 0x0fc0a00f;
          prim[12] = DOUTU_DS0;
          prim[13] = DOUTI_DS1;
          prim[14] = HALT;
@@ -959,7 +960,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
        * ds1[4] the sample, DOUTT, then `sop2 o0, pa0, pa1` (a byte by byte
        * multiply); two primary attributes a pixel */
       prim[0] = doutu(c, h->mod_use, 0) | 1u << 19 | 1u << 20;
-      prim[3] = 0x0ec0a00f;
+      prim[3] = 0x0fc0a00f;
       prim[10] = 0x0c00f900;
       prim[12] = 0x07000345; /* DOUTU ds0[0], ds0[1], ds1[0] */
       prim[13] = 0x070818a2; /* DOUTI ds1[1], ds0[4] (0) */

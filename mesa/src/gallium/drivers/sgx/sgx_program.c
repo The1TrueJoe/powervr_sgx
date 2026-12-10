@@ -1709,10 +1709,12 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
          p->douti[n++] = 0x0c00f100u | 2 * it->set;
       } else {
          /* DOUTI: b0-3 15 (no sample), b12-15 the USE issue, b22-23 the
-          * components less 1, b26-27 3 (interpolated), b25 the last */
+          * components less 1, b24 perspective-correct (without it the set
+          * is iterated affine, 2026-12-10), b26-27 3 (interpolated), b25 the
+          * last */
          for (unsigned h = 0; 2 * h < it->comps; h++) {
             last_iter = n;
-            p->douti[n++] = 0x0c00000fu | (2 * it->set + h) << 12 |
+            p->douti[n++] = 0x0d00000fu | (2 * it->set + h) << 12 |
                             (MIN2(it->comps - 2 * h, 2) - 1) << 22;
          }
       }
