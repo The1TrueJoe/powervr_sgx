@@ -148,11 +148,17 @@ CORE = os.environ.get("SGX_CORE", "sgx545")
 _core = importlib.import_module("cores." + CORE)
 globals().update({k: v for k, v in vars(_core).items() if not k.startswith("_")})
 del _core
+# the directory list a job's page directory goes in: list 1 with BANK0 routing, or
+# on a one-context core the only list, switched per job and restored after it
+CTX_DIR_LIST = CR_BIF_DIR_LIST_BASE1 if MULTI_MEM_CONTEXTS else CR_BIF_DIR_LIST_BASE0
+if OVERLAP and not MULTI_MEM_CONTEXTS:
+    raise SystemExit(f"UK_OVERLAP needs MULTI_MEM_CONTEXTS ({CORE} has one memory context)")
 
 
 class Asm:
     def __init__(self):
         self.lines = []
+        self.waits = []           # (id, poll, mask) of each bounded wait (WAIT_BOUND)
 
     def label(self, name):
         self.lines.append(("label", name))
@@ -229,6 +235,8 @@ class Asm:
         The load offset field is 7 dwords wide, so when a table's offsets run
         past 127 the pointer is rebased by `limm`+`imae` first (as the DDK
         does), and the loads use offsets relative to that base."""
+        if not table:
+            return
         minw = min(e[1] for e in table)
         rebase = max(e[1] for e in table) > 127
         src = base_reg
@@ -262,16 +270,92 @@ class Asm:
             self.i(f"limm r5, #{Asm._wl}")
             self.st_sa(SA_SELF, 0x35, 5)
         self.i(f"limm r6, #{mask}")
+        if WAIT_BOUND:
+            self.waits.append((Asm._wl, poll, mask, "set"))
+            self.i(f"limm r15, #{WAIT_BOUND}")      # r15: only the bounded wait uses it
         self.label(lbl)
         self.i(f"ldr r5, #{poll // 4}")
         self.i("wdf")
         self.i("and r5, r5, r6")
         self.i(f"test.xor.ne p0, r5, r6")
-        self.i(f"(p0) ba {lbl}")
+        if WAIT_BOUND:
+            # an unverified core: a bit it lacks must not freeze the EDM. Give up,
+            # name the wait in the control block, count it, and carry on.
+            self.i(f"(!p0) ba {lbl}_ok")
+            self.i("test.isubu16.ne p0, r15, r15, #1")
+            self.i(f"(p0) ba {lbl}")
+            self.timed_out(Asm._wl)
+            self.label(f"{lbl}_ok")
+        else:
+            self.i(f"(p0) ba {lbl}")
         self.i(f"str #{ack // 4}, r6")
         if WAIT_LOG:                                   # wait returned -> clear the id
             self.i("limm r5, #0")
             self.st_sa(SA_SELF, 0x35, 5)
+
+    def timed_out(self, wid):
+        """a bounded wait gave up: name it and count it in the control block (r5)"""
+        self.i(f"limm r5, #{wid}")
+        self.i(f"st.a.d r17, #{WAIT_TIMEOUT_ID}, r5 [moe]")
+        self.i(f"ld.a.d r5, r17, #{WAIT_TIMEOUT_CT} [moe]")
+        self.i("wdf")
+        self.i("imae r5, r5, #1, #1 [t2=u32]")
+        self.i(f"st.a.d r17, #{WAIT_TIMEOUT_CT}, r5 [moe]")
+        self.i("idf")
+        self.i("wdf")
+
+    def job_pd(self, dst, ctx):
+        """dst = the PD a one-context core loads for the HW context in r<ctx>. The
+        context's CTX_PD word is a slot in the host's read-only PD table (r14), not
+        an address, masked to the table so any value names a host-written entry."""
+        self.i(f"ld.a.d r{dst}, r{ctx}, #{CTX_PD} [moe]")
+        self.i("wdf")
+        self.i(f"limm r5, #{PD_TABLE_SLOTS - 1}")
+        self.i(f"and r{dst}, r{dst}, r5")
+        self.i(f"imae r{dst}, r{dst}, #4, r14 [t2=u32]")
+        self.i(f"ld.a.d r{dst}, r{dst}, #0 [moe]")
+        self.i("wdf")
+
+    def bif_settle(self):
+        """BRN_28889: after a BIF directory invalidate, let the BIF drain before any
+        data invalidate follows: read BIF_CTRL back, then spin (bounded) until
+        BIF_MEM_REQ_STAT shows no request outstanding. Uses r5, r15, p0."""
+        Asm._wl += 1
+        lbl = f"_wait{Asm._wl}"
+        self.waits.append((Asm._wl, CR_BIF_MEM_REQ_STAT, BIF_MEM_REQ_MASK, "clear"))
+        self.i(f"ldr r5, #{CR_BIF_CTRL // 4}")
+        self.i("wdf")
+        self.i(f"limm r15, #{WAIT_BOUND or 0xffff}")
+        self.label(lbl)
+        self.i(f"ldr r5, #{CR_BIF_MEM_REQ_STAT // 4}")
+        self.i("wdf")
+        self.i(f"limm r6, #{BIF_MEM_REQ_MASK}")
+        self.i("and r5, r5, r6")
+        self.i("test.and.eq p0, r5, r5")
+        self.i(f"(p0) ba {lbl}_ok")
+        self.i("test.isubu16.ne p0, r15, r15, #1")
+        self.i(f"(p0) ba {lbl}")
+        self.timed_out(Asm._wl)
+        self.label(f"{lbl}_ok")
+
+    _rl = 0
+
+    def restore_fw_pd(self):
+        """one-context cores: DIR_LIST_BASE0 = the firmware PD (PD table slot 0),
+        with an INVALDC, unless it already holds it. Uses r4, r5, p0."""
+        Asm._rl += 1
+        lbl = f"_fwpd{Asm._rl}"
+        self.i("ld.a.d r4, r14, #0 [moe]")
+        self.i(f"ldr r5, #{CR_BIF_DIR_LIST_BASE0 // 4}")
+        self.i("wdf")
+        self.i("test.xor.eq p0, r4, r5")
+        self.i(f"(p0) ba {lbl}")
+        self.i(f"str #{CR_BIF_DIR_LIST_BASE0 // 4}, r4")
+        self.i(f"limm r5, #{BIF_CTRL_INVALDC}")
+        self.i(f"str #{CR_BIF_CTRL // 4}, r5")
+        self.i("limm r5, #0")
+        self.i(f"str #{CR_BIF_CTRL // 4}, r5")
+        self.label(lbl)
 
     def invalidate(self, inv_reg, done_mask):
         """request a BIF/USE cache invalidate and wait for it (docs/UKERNEL.md
@@ -352,8 +436,9 @@ class Asm:
         EUR_CR_EVENT_STATUS2 (TA bit 0, 3D bit 1). Without this the free list is
         empty, the parameter buffer's pages-in-use stays 0 and the TA never runs
         (docs/UKERNEL.md §6 "Load the free-list")."""
-        self.i(f"limm r5, #{mode}")
-        self.i(f"str #{CR_DPM_FL_MODE // 4}, r5")
+        if CR_DPM_FL_MODE is not None:              # the SGX530 has no selector
+            self.i(f"limm r5, #{mode}")
+            self.i(f"str #{CR_DPM_FL_MODE // 4}, r5")
         self.i("limm r5, #1")
         self.i(f"str #{kick_reg // 4}, r5")
         self.wait(CR_EVENT_STATUS2, done_bit, CR_EVENT_HOST_CLEAR2)
@@ -365,10 +450,20 @@ class Asm:
         self.i(f"str #{CR_DPM_STATE // 4}, r5")        # DPM state load
         self.i(f"str #{CR_DPM_CONTROL // 4}, r5")      # DPM control load
         self.wait(CR_EVENT_STATUS, 0x240, CR_EVENT_HOST_CLEAR)
-        self.i("limm r5, #9")
+        self.i(f"limm r5, #{1 if 'otpm1' in UK530_VAR else 9}")
         self.i(f"str #{CR_OTPM // 4}, r5")             # OTPM invalidate + clear
-        self.wait(CR_EVENT_STATUS, 0x100000, CR_EVENT_HOST_CLEAR)
-        self.wait(CR_EVENT_STATUS2, 0x1000, CR_EVENT_HOST_CLEAR2)
+        for poll, mask, ack in OTPM_CLEAR_WAITS:
+            self.wait(poll, mask, ack)
+
+
+# Bring-up switches for the SGX530's TA kick (docs/porting/cores/sgx530.md, "The kick
+# itself"). All off by default, and the default build is unchanged. UK530_VAR is a comma
+# list: noreset (no TA soft reset at a first kick), nofl (no TA free-list load), nodpmload
+# (no DPM state/control load or OTPM clear), noinv (no TA-side PDS_INV0 invalidates),
+# otpm1 (OTPM clear value 1, not 9), kick2 (write TA_KICK twice). UK530_KICKVAL is the
+# TA_KICK value (default 1).
+UK530_VAR = set(filter(None, os.environ.get("UK530_VAR", "").split(",")))
+UK530_KICKVAL = int(os.environ.get("UK530_KICKVAL", "1"), 0)
 
 
 def build(a):
@@ -384,13 +479,252 @@ def build(a):
     # handler is reached from here by a branch (one task), so only this entry
     # has the phase/end wrapper.
     a.label("event")
-    a.phas()
+    if USSE_PROBE:
+        # bring-up only (cores/sgx530_usse.py): the smallest event task that runs
+        # one of each early instruction and self-loops, to find which first derails
+        # on real hardware. No phas.i (V0 showed limm runs without it). Read back:
+        # ctlblk 0x28 = A -> st.a.d runs; EVENT_TIMER = 0xa5a -> str runs; ctlblk
+        # 0x18 = B -> ran past str; a self-loop with no fault -> the USSE executes.
+        # USSE_PHAS puts phas.i first (the real entry's order), to test whether the
+        # SGX530 needs it before any work (no USE_UNLIMITED_PHASES).
+        if USSE_PHAS:
+            if USSE_PHAS_TEMPS4:
+                # phas.i with a nonzero temps4 (temporaries/4): does the 530 take the
+                # task's temps from phas.i, not the DOUTU? Our normal entry has #0 here.
+                a.i(f"phas.i #0, #{USSE_PHAS_TEMPS4} [wait=7]")
+            else:
+                a.phas()
+        if USSE_PA_READ:
+            # does the task see a primary attribute the PDS wrote (DOUTA)? read pa0 as the
+            # ld base. A fault at the PDS-written value means attributes are visible where
+            # USSE-written temporaries are not (probe (c), attempt 39).
+            a.i("ld.a.d r3, pa0, #0")
+            a.label("usse_loop")
+            a.i("ba usse_loop")
+            a.end()
+            return a
+        if USSE_LDLOOP_PA0:
+            # gap-19 test T2 (sgx530-kernel): the pa0 load issued forever, so a directory
+            # switch on list 0 under the running task shows as a fault at PA0's page.
+            # phas.i first (USSE_PHAS), then L: ld.a.d r3, pa0, #0; wdf; ba L.
+            a.label("usse_loop")
+            a.i("ld.a.d r3, pa0, #0")
+            a.i("wdf")
+            a.i("ba usse_loop")
+            a.end()
+            return a
+        if USSE_ALUWRITE:
+            # does a non-limm ALU write land? or r5, r5, r17 = r5's leftover (0x0c004000)
+            # | r17's (0x0fd79000) = 0x0fd7d000, then ld.a.d r3, r5, #0. Fault at
+            # 0x0fd7d000 => the ALU wrote r5; at 0x0c004000 => it did not. No limm.
+            a.patch(17, "ctlblk")
+            dst = USSE_ALU_DSTOP or f"r{USSE_ALU_DST}"   # the or dest / ld base operand
+            if USSE_ALU_NOWRITE:
+                a.i("nop")                     # control: no write, so the ld reads dst's raw leftover.
+                                               # aluwr (or) vs this (nop) isolates the or's effect on dst,
+                                               # comparing the same register, no cross-probe leftover math.
+            else:
+                a.i(f"{USSE_ALU_OP} {dst}, r5, r17")  # 'or' = r5|r17; 'xor' = r5^r17 (non-identity even
+                                               # when r17 is a subset of r5, where 'or' can't show a retire)
+            for _ in range(USSE_ALU_NOPS):     # space the write from the dependent read:
+                a.i("nop")                     # if the 530 pairs/schedules them, nops break it
+            a.i(f"ld.a.d r3, {dst}, #0")
+            a.i("wdf")
+            a.i(f"limm r0, #{DIAG_TIMER}")
+            a.i(f"str #{CR_EVENT_TIMER // 4}, r0")
+            a.label("usse_loop")
+            a.i("ba usse_loop")
+            a.end()
+            return a
+        if USSE_LDRETIRE is not None:
+            # coordinator: confirm LOADS retire (the microkernel loads the CCB/control
+            # block into temps). r17 is loader-patched to ctlblk; the driver pre-writes a
+            # distinctive UNMAPPED sentinel at [ctlblk + 4*(off+1)] (e.g. 0x0dddd000).
+            # ld that word into r5, then fault-read r5: fault at the sentinel => the loaded
+            # value landed in r5 (loads retire, C); fault at r5's leftover 0x0fa93000 => it
+            # did not. Now that temps retire (xorr5), this is the last register-file fact
+            # the EDM-with-host-memory path needs.
+            a.patch(17, "ctlblk")
+            a.i(f"ld.a.d r5, r17, #{USSE_LDRETIRE}")
+            a.i("wdf")
+            a.i("ld.a.d r3, r5, #0")
+            a.i("wdf")
+            a.label("usse_loop")
+            a.i("ba usse_loop")
+            a.end()
+            return a
+        if USSE_STOR_SA is not None:
+            # coordinator lead (a): the vendor's stores use addresses held in SECONDARY
+            # ATTRIBUTES (filled by the control-block DOUTD), not temps — vendor-setup
+            # §5/§6. stor5 used a temp base (r17) and dropped; stage-1 stout used pa0 and
+            # dropped. Here the base is sa{N}, which the DRIVER fills via DOUTD (the
+            # vendor's secondary-update route) with a mapped EDMPROTECT scratch address.
+            # Store r5 (reads give 0x0fa93000) to [sa{N}]; the host reads that address:
+            # 0x0fa93000 => a SA-held store commits (the store path needs an SA base, as
+            # the vendor uses); 0/unchanged => SA isn't the key either; BIF 0x4004 =>
+            # EDMPROTECT rejected it. The driver fills sa{N} and names the scratch addr.
+            a.i(f"st.a.d sa{USSE_STOR_SA}, #0, r5")
+            a.i("idf")
+            a.i("wdf")
+            a.label("usse_loop")
+            a.i("ba usse_loop")
+            a.end()
+            return a
+        if USSE_STOR_OFF is not None:
+            # §9-valid store test (coordinator priority 1): does a task store COMMIT to
+            # EDMPROTECT memory under the vendor launch? stout stored to [pa0], but §9
+            # seeds pa0, so its fault was spurious. Here r17 is loader-patched to ctlblk
+            # (a mapped EDMPROTECT address §9 does NOT seed), and we store r5 (reads give
+            # its known leftover 0x0fa93000) to [ctlblk + 4*(off+1)] (st.a.d dword units,
+            # ISA.md). The host reads that dword: 0x0fa93000 => the store committed to
+            # EDMPROTECT memory (the task IS the EDM requestor under §9); 0/unchanged =>
+            # silently dropped; a BIF store fault (0x4004) => it reached the MMU and
+            # EDMPROTECT rejected it (not the EDM requestor). off targets a scratch dword
+            # past the control block's live fields; the driver confirms it is mapped.
+            a.patch(17, "ctlblk")
+            a.i(f"st.a.d r17, #{USSE_STOR_OFF}, r5")
+            a.i("idf")
+            a.i("wdf")
+            a.label("usse_loop")
+            a.i("ba usse_loop")
+            a.end()
+            return a
+        if USSE_STOUT:
+            # does st read an output as its data source? That needs a mapped store
+            # base, which limm cannot provide on the 530, so use PA0: a standalone
+            # DOUTA (driver-set, persists) holds a mapped control-block scratch
+            # address. Write the output, then st it to [pa0]; the host reads that
+            # scratch word. 0x0fd7d000 => st-from-output works (and the output took
+            # the write). USSE_STOUT names the output operand ('o0'). Self-loops; no
+            # fault expected, since pa0 is mapped. Pair with the driver's DOUTA that
+            # sets PA0 = the scratch address. Bring-up only.
+            a.i(f"or {USSE_STOUT}, r5, r17")
+            a.i(f"st.a.d pa0, #0, {USSE_STOUT}")
+            a.i("idf")
+            a.i("wdf")
+            a.label("usse_loop")
+            a.i("ba usse_loop")
+            a.end()
+            return a
+        if USSE_ODIST is not None:
+            # are the outputs distinct physical registers, or aliases? Attempt 42 showed
+            # o0..o10 all writable but each got the SAME value (0x0fd7d000), which can't
+            # tell aliasing apart. Write o0..o9 each a DISTINCT value -- rN's own leftover
+            # via `or oK, rN, rN` (no r17, whose bits would mask the difference) -- then
+            # ld through the one output USSE_ODIST names. It must read its own source's
+            # leftover (o0 -> r0 0x0055d000, o9 -> r31 0x0d04f000); any other page means a
+            # later write clobbered it == the outputs alias. Bring-up only.
+            # eleven distinct confirmed leftovers; USSE_ODIST_N picks how many outputs
+            # to write (10 for o0..o9, 11 to include o10 for the margin-1 check).
+            srcs = [0, 1, 2, 3, 4, 5, 6, 8, 16, 31, 17][:USSE_ODIST_N]
+            for k, s in enumerate(srcs):
+                a.i(f"or o{k}, r{s}, r{s}")
+            a.i(f"ld.a.d r3, o{USSE_ODIST}, #0")
+            a.label("usse_loop")
+            a.i("ba usse_loop")
+            a.end()
+            return a
+        if USSE_LIMMTEST is not None:
+            # does limm write its destination on the 530? limm rK, #0xa5a then
+            # str rK to EVENT_TIMER (str reads the register). EVENT_TIMER = 0xa5a =>
+            # limm wrote rK; rK's stable leftover (r5 0x0c004000, r17 0x0fd79000) =>
+            # limm did not write it. No ld before it, so nothing faults first.
+            k = USSE_LIMMTEST
+            a.i(f"limm r{k}, #{DIAG_TIMER}")
+            a.i(f"str #{CR_EVENT_TIMER // 4}, r{k}")
+            a.label("usse_loop")
+            a.i("ba usse_loop")
+            a.end()
+            return a
+        a.patch(17, "ctlblk")
+        if USSE_LDGATE:
+            # isolate one ld.a.d: load from base at USSE_LDOFF, then signal with str
+            # (a register write, not a.d addressing). EVENT_TIMER = 0xa5a means the load
+            # did not fault; a fault names the effective address. USSE_LDBASE picks the
+            # base: None = the patched r17 (ctlblk); an int = limm that value into r5.
+            a.patch(14, "pdtable")
+            base = "r17"
+            if USSE_LDPRELOAD:
+                # preload r0..r22 with distinct unmapped values rN = (N+1)<<16, so the
+                # fault page names which register the 530 actually read for operand rK
+                for n in range(23):
+                    if n != 3:                     # r3 is the ld destination
+                        a.i(f"limm r{n}, #{(n + 1) << 16}")
+            if USSE_LDREG is not None:
+                base = f"r{USSE_LDREG}"             # name this register
+            elif USSE_LDBASE is not None:
+                a.i(f"limm r5, #{USSE_LDBASE}")
+                base = "r5"
+            moe = " [moe]" if USSE_MOE else ""
+            a.i(f"ld.a.d r3, {base}, #{USSE_LDOFF}{moe}")
+            a.i("wdf")
+            a.i(f"limm r0, #{DIAG_TIMER}")
+            a.i(f"str #{CR_EVENT_TIMER // 4}, r0")
+            a.label("usse_loop")
+            a.i("ba usse_loop")
+            a.end()
+            return a
+        if USSE_MIRROR:
+            # mirror the real entry's preamble exactly (both patches, the heartbeat
+            # load) to isolate the real image's first-load fault, then store what was
+            # read to a readable marker and loop
+            a.patch(14, "pdtable")
+            moe = " [moe]" if USSE_MOE else ""           # USSE_MOE=False drops [moe]
+            a.i(f"ld.a.d r3, r17, #{HEARTBEAT}{moe}")      # the real entry's first load
+            a.i("wdf")
+            a.i(f"st.a.d r17, #{WAIT_TIMEOUT_ID}, r3{moe}")   # 0x28 = what the load read
+            a.i("idf")
+            a.i("wdf")
+            a.i(f"limm r0, #{DIAG_TIMER}")
+            a.i(f"str #{CR_EVENT_TIMER // 4}, r0")          # EVENT_TIMER, if we get here
+            a.label("usse_loop")
+            a.i("ba usse_loop")
+            a.end()
+            return a
+        a.i(f"limm r0, #{USSE_MARK_A}")
+        a.i(f"st.a.d r17, #{WAIT_TIMEOUT_ID}, r0 [moe]")   # 0x28, before str
+        a.i("idf")
+        a.i("wdf")
+        a.i(f"limm r0, #{DIAG_TIMER}")
+        a.i(f"str #{CR_EVENT_TIMER // 4}, r0")             # EVENT_TIMER via str
+        a.i(f"limm r0, #{USSE_MARK_B}")
+        a.i(f"st.a.d r17, #{SC_VERSION}, r0 [moe]")        # 0x18, after str
+        a.i("idf")
+        a.i("wdf")
+        a.label("usse_loop")
+        a.i("ba usse_loop")
+        a.end()
+        return a
+    if DIAG_ENTRY is not None:
+        # bring-up only (cores/sgx530_diag.py): markers before phas.i. A register
+        # store, then memory: two stores, a ld/add/st, then the normal entry (+1 again)
+        a.i(f"limm r0, #{DIAG_TIMER}")
+        a.i(f"str #{CR_EVENT_TIMER // 4}, r0")
+        a.patch(17, "ctlblk")
+        if not MULTI_MEM_CONTEXTS:
+            a.patch(14, "pdtable")
+        a.i(f"limm r0, #{DIAG_ENTRY}")
+        a.i(f"st.a.d r17, #{WAIT_TIMEOUT_ID}, r0 [moe]")
+        a.i("idf")
+        a.i("wdf")
+        a.i(f"ldr r1, #{CR_CORE_ID // 4}")
+        a.i("wdf")
+        a.i(f"st.a.d r17, #{SC_VERSION}, r1 [moe]")   # CORE_ID; init overwrites it
+        a.i(f"ld.a.d r2, r17, #{HEARTBEAT} [moe]")
+        a.i("wdf")
+        a.i("imae r2, r2, #1, #1 [t2=u32]")
+        a.i(f"st.a.d r17, #{HEARTBEAT}, r2 [moe]")
+        a.i("idf")
+        a.i("wdf")
+    if DIAG_ENTRY is None or DIAG_PHAS:
+        a.phas()
     # (A `lock #1`/`release #1` task mutex was tried here + in a.end() to serialise
     # concurrent event tasks. It is offline-perfect (race_interleave 358/358) but
     # HW-neutral — the lockup_TA is unchanged with it, so the two-task
     # interleave is not what fails on hardware. Held out: a lock held across an
     # HWR reset is an unknown risk, for no measured benefit.)
-    a.patch(17, "ctlblk")                          # r17 = control block base, reserved for the
+    if DIAG_ENTRY is None:
+        a.patch(17, "ctlblk")                      # r17 = control block base, reserved for the
                                                    # whole task. A task can write its own secondary
                                                    # attributes, but only after the emit-triggered
                                                    # pds1 DMA sets sa up; this event program is a
@@ -398,6 +732,19 @@ def build(a):
                                                    # entry (writing it here wedges init). The
                                                    # handlers therefore derive host-control / CCB
                                                    # pointers from r17.
+    if not MULTI_MEM_CONTEXTS and DIAG_ENTRY is None:
+        a.patch(14, "pdtable")                     # r14 = the host's PD table: read-only to the
+                                                   # GPU, so its base lives in the (read-only)
+                                                   # code, not in the writable control block
+    if HEARTBEAT is not None:
+        # a progress word for the host's watchdog, on a core whose EDM task
+        # registers we can't name: +1 on every event
+        a.i(f"ld.a.d r3, r17, #{HEARTBEAT} [moe]")
+        a.i("wdf")
+        a.i("imae r3, r3, #1, #1 [t2=u32]")
+        a.i(f"st.a.d r17, #{HEARTBEAT}, r3 [moe]")
+        a.i("idf")
+        a.i("wdf")
     # init not done yet (ui32InitStatus == 0) -> init. host control = *(ctlblk + 1).
     a.i(f"ld.a.d r2, r17, #{SA_HOSTCTL} [moe]")
     a.i("wdf")
@@ -416,8 +763,9 @@ def build(a):
     # core (STATUS2=0x400, event re-entered 16+
     # times, the kick never serviced). Clearing a bit that is not set is a
     # no-op, so the acknowledge is unconditional and no handler reads it.
-    a.i(f"limm r3, #{DCU_INVALID}")
-    a.i(f"str #{CR_EVENT_HOST_CLEAR2 // 4}, r3")
+    if DCU_INVALID:                                # a core whose STATUS2 has the bit
+        a.i(f"limm r3, #{DCU_INVALID}")
+        a.i(f"str #{CR_EVENT_HOST_CLEAR2 // 4}, r3")
     # acknowledge the TA-finish (0x2000) and 3D-end (0x40000 pixel back-end,
     # 0x800000 ISP end-of-tile) events in EUR_CR_EVENT_STATUS the same way: the
     # dispatch() below only tests the r2 snapshot and branches, it never clears
@@ -482,7 +830,7 @@ def build(a):
             # per-tick snapshot, last wins: the hang state as of the last tick
             a.i(f"ldr r4, #{CR_EVENT_STATUS // 4}"); a.i("wdf"); a.st_sa(SA_SELF, 0x37, 4)
             a.i(f"ldr r4, #{CR_EVENT_STATUS2 // 4}"); a.i("wdf"); a.st_sa(SA_SELF, 0x38, 4)
-            a.i("ldr r4, #%d" % (0x008 // 4)); a.i("wdf"); a.st_sa(SA_SELF, 0x39, 4)  # CLKGATESTATUS
+            a.i("ldr r4, #%d" % (CR_CLKGATESTATUS // 4)); a.i("wdf"); a.st_sa(SA_SELF, 0x39, 4)
             a.i("ld.a.d r4, r17, #0x3b [moe]"); a.i("wdf")
             a.i("imae r4, r4, #1, #1 [t2=u32]"); a.st_sa(SA_SELF, 0x3b, 4)  # tick counter
         a.i("ba tmr_tick_check")                   # timer event: check for a coincident doorbell
@@ -556,9 +904,9 @@ def build(a):
     a.i(f"st.a.d r17, #{STAGE1_FLAG}, r0 [moe]")          # no stage-1 raise outstanding
     a.i(f"st.a.d r17, #{STAGE1_SAVED_628}, r0 [moe]")
     a.i(f"st.a.d r17, #{SLOT1_INIT}, r0 [moe]")           # slot 1's DPM control is whatever reset left: unset
-    a.i(f"str #{CR_DPM_LOADSEL // 4}, r0")                # 0x65c = 0: clean DPM load-select, so a reset
-    a.i(f"str #{0x630 // 4}, r0")                         # 0x630 = 0: and slot select, leave no stale
-                                                          # OOM-shuffle state for the first post-reset 3D
+    for r in INIT_DPM_CLEAR:                              # 0x65c, 0x630 = 0: clean DPM load-select and
+        a.i(f"str #{r // 4}, r0")                         # slot select, no stale OOM-shuffle state for
+                                                          # the first post-reset 3D
     a.i(f"st.a.d r17, #{PB_TA_LOADED}, r0 [moe]")         # no PB free list loaded yet: an HWR
     a.i(f"st.a.d r17, #{PB_3D_LOADED}, r0 [moe]")         # wiped the HW DPM, so force a reload
     # Enable EUR_CR_EVENT_TIMER (0xacc) = host timer period | ENABLE, as the DDK does
@@ -647,6 +995,17 @@ def build(a):
     a.i(f"str #{0xc00 // 4}, r2")
     a.i("limm r2, #0")
     a.i(f"str #{0xc00 // 4}, r2")
+    if FIX_HW_BRN_28889:
+        # BRN_28889: no data invalidate in the same pass as a BIF one. Leave the
+        # command queued with only its data bit; the next event services it.
+        a.i("test.and.eq p0, r4, #8")
+        a.i("(p0) ba cc_data")
+        a.i("limm r2, #8")
+        a.i("and r4, r4, r2")
+        a.i(f"st.a.d r6, #{CMD_CACHECTL}, r4 [moe]")
+        a.i("idf")
+        a.i("wdf")
+        a.i("ba kick_end")
     a.i("ba cc_data")
     a.label("cc_pt")
     a.i("test.and.eq p0, r4, #1")                        # PT clear? -> data
@@ -655,6 +1014,17 @@ def build(a):
     a.i(f"str #{0xc00 // 4}, r2")
     a.i("limm r2, #0")
     a.i(f"str #{0xc00 // 4}, r2")
+    if FIX_HW_BRN_28889:
+        # BRN_28889: no data invalidate in the same pass as a BIF one. Leave the
+        # command queued with only its data bit; the next event services it.
+        a.i("test.and.eq p0, r4, #8")
+        a.i("(p0) ba cc_data")
+        a.i("limm r2, #8")
+        a.i("and r4, r4, r2")
+        a.i(f"st.a.d r6, #{CMD_CACHECTL}, r4 [moe]")
+        a.i("idf")
+        a.i("wdf")
+        a.i("ba kick_end")
     a.label("cc_data")
     a.i("test.and.eq p0, r4, #8")                        # DATA clear? -> dispatch
     a.i("(p0) ba cc_done")
@@ -1111,9 +1481,12 @@ def build(a):
     a.i("ld.a.d r3, r2, #1 [moe]")                  # read offset (bytes)
     a.i("wdf")
     a.i("imae r9, r3, #1, r1 [t2=u32]")             # r9 = transfer command base
-    a.i("ld.a.d r4, r16, #%d [moe]" % CTX_PD)       # context page directory
-    a.i("wdf")
-    a.i(f"str #{0xc38 // 4}, r4")                   # DIR_LIST_BASE1 = ctx PD (slot 1), list 0 (kernel PD) left intact
+    if MULTI_MEM_CONTEXTS:
+        a.i("ld.a.d r4, r16, #%d [moe]" % CTX_PD)   # context page directory
+        a.i("wdf")
+    else:
+        a.job_pd(4, 16)                             # from the read-only PD table
+    a.i(f"str #{CTX_DIR_LIST // 4}, r4")            # DIR_LIST_BASE1 = ctx PD (slot 1), list 0 (kernel PD) left intact
     # BIF directory-cache invalidate after the PD switch (EUR_CR_BIF_CTRL 0xc00 bit 3 =
     # INVALDC), as do_ta does on its PD load. The transfer path omitted it, so a 2nd
     # client's first transfer translated through the 1st client's cached list-1 PD entries
@@ -1124,6 +1497,8 @@ def build(a):
     a.i(f"str #{0xc00 // 4}, r5")
     a.i("limm r5, #0")
     a.i(f"str #{0xc00 // 4}, r5")                   # restore BIF_CTRL = 0
+    if FIX_HW_BRN_28889:
+        a.bif_settle()                              # the BIF invalidate drains before the MADD one
     a.invalidate(CR_PDS_INV1, INV_DONE_3D)
     # transfer's 3D field (b22-26) into 0xa74: xfer cmd word 101
     # (+0x194), masked replace like the render 3D field. r9 = transfer cmd base.
@@ -1145,10 +1520,25 @@ def build(a):
     # address (BANK0=0x0f, DIR_LIST_BASE0=idle, FAULT on 0x3e001000). We do
     # NOT write the ctx PD into list 0 -- that clobbers the kernel PD the 3D/ISP/PBE read
     # through and wedged srvinit (do_ta note); routing via BANK0 avoids that.
-    a.i(f"limm r5, #{0x1111f if XFER_BANK_ALL else 0x101f}")
-    a.i(f"str #{0xc78 // 4}, r5")                    # BIF_BANK0: TA/3D (or all DMs if XFER_BANK_ALL) -> list 1 (ctx PD)
-    a.i(f"ldr r5, #{0xc78 // 4}")                    # read-back + fence
-    a.i("wdf")
+    if MULTI_MEM_CONTEXTS:                           # one context: every requestor is on list 0
+        a.i(f"limm r5, #{0x1111f if XFER_BANK_ALL else 0x101f}")
+        a.i(f"str #{0xc78 // 4}, r5")                # BIF_BANK0: TA/3D (or all DMs if XFER_BANK_ALL) -> list 1 (ctx PD)
+        a.i(f"ldr r5, #{0xc78 // 4}")                # read-back + fence
+        a.i("wdf")
+    if XFER_KICK_LAST:
+        # advance the kernel CCB, then start the 3D and end: no register after the kick
+        a.i(f"ld.a.d r1, r17, #{SA_KCCBCTL} [moe]")
+        a.i("wdf")
+        a.i("ld.a.d r3, r1, #1 [moe]")
+        a.i("wdf")
+        a.i("imae r3, r3, #1, #1 [t2=u32]")
+        a.i("and r3, r3, #255")
+        a.i("st.a.d r1, #1, r3 [moe]")
+        a.i("idf")
+        a.i("wdf")
+        a.i("limm r5, #1")
+        a.i(f"str #{CR_3D_KICK // 4}, r5")          # start the 3D
+        a.i("ba kick_idle_done")
     a.i("limm r5, #1")
     a.i(f"str #{CR_3D_KICK // 4}, r5")              # start the 3D
     a.i("ba kick_adv")
@@ -1345,11 +1735,18 @@ def build(a):
     # it begins the scene clean (the DDK does this early, ddk-ref line 22).
     a.i("test.and.eq p0, r13, r13")                 # render kick (r13 == 0)? skip
     a.i("(p0) ba skip_ta_reset")
-    a.i("limm r5, #4")
-    a.i(f"str #{0x80 // 4}, r5")
-    a.i("limm r5, #0")
-    a.i(f"str #{0x80 // 4}, r5")
+    if "noreset" not in UK530_VAR:
+        a.i(f"limm r5, #{SOFT_RESET_TA}")
+        a.i(f"str #{CR_SOFT_RESET // 4}, r5")
+        a.i("limm r5, #0")
+        a.i(f"str #{CR_SOFT_RESET // 4}, r5")
     a.label("skip_ta_reset")
+    # UK530_POKE=reg:val,... (bring-up switch, SGX530; off by default): register writes
+    # right after the TA soft reset, e.g. to test a register the reset restores
+    for _pk in filter(None, os.environ.get("UK530_POKE", "").split(",")):
+        _r, _v = (int(x, 0) for x in _pk.split(":"))
+        a.i(f"limm r5, #{_v}")
+        a.i(f"str #{_r // 4}, r5")
     # remember context, command, and the pointers the 3D phase needs
     a.i("ld.a.d r10, r9, #%d [moe]" % CMDTA_RD)     # render details
     a.i("ld.a.d r11, r9, #%d [moe]" % CMDTA_PB)     # PB descriptor
@@ -1413,9 +1810,12 @@ def build(a):
         a.i(f"str #{0xc38 // 4}, r4")               # real PD change (miss): load list 1
         a.i("limm r7, #1")                          # and do the INVALDC
     else:
-        a.i("ld.a.d r4, r16, #%d [moe]" % CTX_PD)
-        a.i("wdf")
-        a.i(f"str #{0xc38 // 4}, r4")               # BIF_DIR_LIST_BASE1 = client PD (slot 1)
+        if MULTI_MEM_CONTEXTS:
+            a.i("ld.a.d r4, r16, #%d [moe]" % CTX_PD)
+            a.i("wdf")
+        else:
+            a.job_pd(4, 16)                         # from the read-only PD table
+        a.i(f"str #{CTX_DIR_LIST // 4}, r4")        # BIF_DIR_LIST_BASE1 = client PD (slot 1)
     a.label("skip_bif_pd")
     if OVERLAP:
         # PRESERVE the 3D nibble (BANK0 b12-15). On a host kick arriving while a previous render's 3D is still
@@ -1429,9 +1829,10 @@ def build(a):
         a.i("and r5, r5, r6")
         a.i("limm r6, #0x1f")
         a.i("or r5, r5, r6")
-    else:
+    elif MULTI_MEM_CONTEXTS:
         a.i("limm r5, #0x1f")                       # BIF_BANK0: EDM=list 15, TA=list 1
-    a.i(f"str #{0xc78 // 4}, r5")
+    if MULTI_MEM_CONTEXTS:
+        a.i(f"str #{0xc78 // 4}, r5")
     # directory-cache invalidate (INVALDC): first kick only, and under OVERLAP only on a real PD
     # change (r7 set above) -- never under a live 3D on a PD hit (the queued-kick fix).
     if OVERLAP:
@@ -1443,8 +1844,11 @@ def build(a):
     a.i(f"str #{0xc00 // 4}, r5")
     a.i("limm r5, #0")
     a.i(f"str #{0xc00 // 4}, r5")
+    if FIX_HW_BRN_28889:
+        a.bif_settle()                              # the BIF invalidate drains before the MADD one
     a.label("skip_bif_invaldc")
-    a.invalidate(CR_PDS_INV0, INV_DONE_TA)
+    if "noinv" not in UK530_VAR:
+        a.invalidate(CR_PDS_INV0, INV_DONE_TA)
     # 0xa74's TA-flags field (b27-31) is written below, read-modify-write so
     # srvinit's init bits (0x00208200, b9/b15/b21 — TA/ISP config the 3D needs)
     # are PRESERVED. We used to clear 0xa74 to 0 first, which dropped 0x208200:
@@ -1467,7 +1871,8 @@ def build(a):
     a.i("test.xor.eq p0, r5, r11")              # same PB already loaded -> skip the reload
     a.i("(p0) ba skip_pb_fl")
     a.program(11, TA_PB)
-    a.dpm_freelist(3, CR_DPM_TA_FL, 0x1)        # load the TA free list before the kick
+    if "nofl" not in UK530_VAR:
+        a.dpm_freelist(3, CR_DPM_TA_FL, 0x1)    # load the TA free list before the kick
     a.i(f"st.a.d r17, #{PB_TA_LOADED}, r11 [moe]")   # remember the loaded PB
     a.i("idf")
     a.i("wdf")
@@ -1476,6 +1881,7 @@ def build(a):
     a.label("skip_pb_fl")
     # TE / macrotile / screen layout from the command tail
     a.program(9, TA_TE)
+    a.consts([(reg, 0) for reg in TA_ZERO])      # registers this core keeps at 0 for a TA
     # 0xa74's TA field (b27-31) = the command's flags word (cmd+0x14), as the DDK
     # writes it after the TE registers and before the kick (ddk-ref;
     # STATE.md cmd+0x14 = 0x50000000 when kick flag 0x2000000 is clear). Masked
@@ -1574,10 +1980,12 @@ def build(a):
     # render kick). Done before the TE registers, dpm_load's 0x240 done event
     # never fired and do_ta stalled, so it stays
     # after them (ddk-ref-frame-registers.txt lines 102-127).
-    a.invalidate(CR_PDS_INV0, INV_DONE_TA)
+    if "noinv" not in UK530_VAR:
+        a.invalidate(CR_PDS_INV0, INV_DONE_TA)
     a.i("test.and.eq p0, r13, r13")             # render kick? skip DPM state load
     a.i("(p0) ba skip_dpm_load")
-    a.dpm_load()
+    if "nodpmload" not in UK530_VAR:
+        a.dpm_load()
     if DPM_LOG:                                 # point B: 0x700 after dpm_load (kick 1)
         a.i(f"ldr r5, #{0x700 // 4}"); a.i("wdf"); a.st_sa(SA_SELF, 0x37, 5)
     a.label("skip_dpm_load")
@@ -1609,7 +2017,11 @@ def build(a):
     # while it runs is deferred, not dispatched on top of it.
     a.i("limm r5, #1")
     a.st_sa(SA_SELF, SC_TAFLIGHT, 5)            # TA in flight
+    if UK530_KICKVAL != 1:
+        a.i(f"limm r5, #{UK530_KICKVAL}")
     a.i(f"str #{CR_TA_KICK // 4}, r5")
+    if "kick2" in UK530_VAR:
+        a.i(f"str #{CR_TA_KICK // 4}, r5")
     if FRAMEPROF:
         a.i(f"ld.a.d r4, r17, #{FP_TICK} [moe]"); a.i("wdf"); a.st_sa(SA_SELF, FP_TA_KICK, 4)  # frameprof: TA kick
     if DEBUG_SENTINEL:
@@ -2074,10 +2486,11 @@ def build(a):
     # 0x101f, bg pulse 0x1011->0x101f, c84 never touched.
     # BANK0: route the 3D requestor to list 1 (the client PD) -- the render needs this
     # whether or not the EDM writes the bgblock below.
-    a.i("limm r5, #0x101f")                           # BANK0: EDM=15, TA=1, 3D -> list 1
-    a.i(f"str #{0xc78 // 4}, r5")
-    a.i(f"ldr r5, #{0xc78 // 4}")                     # read-back + fence
-    a.i("wdf")
+    if MULTI_MEM_CONTEXTS:
+        a.i("limm r5, #0x101f")                       # BANK0: EDM=15, TA=1, 3D -> list 1
+        a.i(f"str #{0xc78 // 4}, r5")
+        a.i(f"ldr r5, #{0xc78 // 4}")                 # read-back + fence
+        a.i("wdf")
     # Background-object PDS block. The EDM writes bgblock[0..2] into the CLIENT PD, which
     # needs a transient EDM->list-1 pulse (0x1011) -- but that routes the EDM's own
     # instruction fetch onto the client PD and faults it under secure/no-share
@@ -2105,19 +2518,21 @@ def build(a):
     a.i("imae r6, r7, #4, r6 [t2=u32]")               # list base + 4*index
     a.i("ld.a.d r6, r6, #0 [moe]")                    # word2 (bg PDS primary)
     a.i("wdf")
-    a.i("limm r5, #0x1011")                           # BANK0: EDM -> list 1 for the bg stores
-    a.i(f"str #{0xc78 // 4}, r5")
-    a.i(f"ldr r5, #{0xc78 // 4}")                     # read-back + fence
-    a.i("wdf")
+    if MULTI_MEM_CONTEXTS:                            # one context: the EDM is already on the job's PD
+        a.i("limm r5, #0x1011")                       # BANK0: EDM -> list 1 for the bg stores
+        a.i(f"str #{0xc78 // 4}, r5")
+        a.i(f"ldr r5, #{0xc78 // 4}")                 # read-back + fence
+        a.i("wdf")
     a.i("st.a.d r2, #0, r3 [moe]")                    # bgblock[0] = cmd+0x08
     a.i("st.a.d r2, #1, r4 [moe]")                    # bgblock[1] = cmd+0x0c
     a.i("st.a.d r2, #2, r6 [moe]")                    # bgblock[2] = list word
     a.i("idf")
     a.i("wdf")
-    a.i("limm r5, #0x101f")                           # BANK0: EDM -> list 15, 3D stays list 1
-    a.i(f"str #{0xc78 // 4}, r5")
-    a.i(f"ldr r5, #{0xc78 // 4}")
-    a.i("wdf")
+    if MULTI_MEM_CONTEXTS:
+        a.i("limm r5, #0x101f")                       # BANK0: EDM -> list 15, 3D stays list 1
+        a.i(f"str #{0xc78 // 4}, r5")
+        a.i(f"ldr r5, #{0xc78 // 4}")
+        a.i("wdf")
     a.label("skip_bgblock")
     # arm the completion rendezvous: this render is not done until BOTH the 3D writeout
     # (pixel_done, 0x40000 + ISP idle) and the DPM free (free_done, 0x1) have happened.
@@ -2145,23 +2560,26 @@ def build(a):
     a.i("wdf")
     a.i("test.and.ne p0, r1, r1")
     a.i("(p0) ba xfer_done")
-    a.i(f"ld.a.d r1, r17, #{SC_INFLIGHT} [moe]")      # a render in flight?
-    a.i("wdf")
-    a.i("test.and.eq p0, r1, r1")
-    a.i("(p0) ba pixel_done_end")                     # no render: spurious 3D-end
+    if not EDM_HOST_MEMORY:
+        a.i(f"ld.a.d r1, r17, #{SC_INFLIGHT} [moe]")      # a render in flight?
+        a.i("wdf")
+        a.i("test.and.eq p0, r1, r1")
+        a.i("(p0) ba pixel_done_end")                     # no render: spurious 3D-end
+        # EDM_HOST_MEMORY: SC_INFLIGHT is a dropped marker (always 0), so skip this
+        # check — else every PIXELBE_END looks spurious and we never raise SW_EVENT.
     # ISP-idle rendezvous: if CLKGATECTL&3==2 (clock-on-demand; 0xA6AA,
     # so always), poll CLKGATESTATUS (0x008) bit 0 until it reads 0. Bounded,
     # so a stuck clock can never wedge the EDM; after the bound we proceed anyway.
-    a.i(f"ldr r5, #{0x0 // 4}")                        # EUR_CR_CLKGATECTL
+    a.i(f"ldr r5, #{CR_CLKGATECTL // 4}")              # EUR_CR_CLKGATECTL
     a.i("wdf")
-    a.i("limm r7, #3"); a.i("and r5, r5, r7")
-    a.i("limm r7, #2"); a.i("test.xor.ne p0, r5, r7") # &3 != 2 -> no ISP wait
+    a.i(f"limm r7, #{CLKGATE_ISP_MASK}"); a.i("and r5, r5, r7")
+    a.i(f"limm r7, #{CLKGATE_ISP_AUTO}"); a.i("test.xor.ne p0, r5, r7") # ISP not on demand -> no ISP wait
     a.i("(p0) ba pixel_isp_done")
     a.i("limm r6, #0")                                 # spin counter
     a.label("pixel_isp_loop")
-    a.i(f"ldr r5, #{0x8 // 4}")                        # EUR_CR_CLKGATESTATUS
+    a.i(f"ldr r5, #{CR_CLKGATESTATUS // 4}")           # EUR_CR_CLKGATESTATUS
     a.i("wdf")
-    a.i("limm r7, #1"); a.i("and r5, r5, r7")         # ISP clock bit
+    a.i(f"limm r7, #{CLKGATESTATUS_ISP}"); a.i("and r5, r5, r7")   # ISP clock bit
     a.i("test.and.eq p0, r5, r5")                     # bit 0 == 0 -> ISP idle
     a.i("(p0) ba pixel_isp_done")
     if OVERLAP:
@@ -2177,18 +2595,32 @@ def build(a):
         a.i("test.xor.ne p0, r6, r7")                 # under the bound -> keep polling
         a.i("(p0) ba pixel_isp_loop")
     a.label("pixel_isp_done")
-    a.i("limm r4, #0")
-    a.i(f"st.a.d r17, #{WAIT_3D}, r4 [moe]")           # WAIT_3D = 0 (3D writeout done)
-    a.i("idf")
-    a.i("wdf")
-    a.i(f"ld.a.d r1, r17, #{WAIT_FREE} [moe]")         # DPM free already done?
-    a.i("wdf")
-    a.i("test.and.eq p0, r1, r1")
-    a.i("(p0) ba render_complete")                     # both halves done -> complete
-    a.label("pixel_done_end")
-    a.i("idf")
-    a.i("wdf")
-    a.end()                                            # 3D writeout done; await 0x1
+    if EDM_HOST_MEMORY:
+        # host-owned completion: the WAIT_3D/WAIT_FREE rendezvous can't run (both st.a.d
+        # drop on the 530), so raise ONE SW_EVENT per render. The host's SW_EVENT IRQ
+        # signals the oldest job's dma_fence and advances the CCB read offset. free_done
+        # (DPM free) acks and ends on its own (SC_INFLIGHT=0 -> render_done_noop), so there
+        # is exactly one SW_EVENT per render and no double-complete.
+        if not MULTI_MEM_CONTEXTS:
+            a.restore_fw_pd()                          # firmware PD back before signalling
+        a.i(f"limm r0, #{SW_EVENT}")
+        a.i(f"str #{CR_EVENT_STATUS // 4}, r0")        # raise the host IRQ
+        a.i("idf")
+        a.i("wdf")
+        a.end()
+    else:
+        a.i("limm r4, #0")
+        a.i(f"st.a.d r17, #{WAIT_3D}, r4 [moe]")           # WAIT_3D = 0 (3D writeout done)
+        a.i("idf")
+        a.i("wdf")
+        a.i(f"ld.a.d r1, r17, #{WAIT_FREE} [moe]")         # DPM free already done?
+        a.i("wdf")
+        a.i("test.and.eq p0, r1, r1")
+        a.i("(p0) ba render_complete")                     # both halves done -> complete
+        a.label("pixel_done_end")
+        a.i("idf")
+        a.i("wdf")
+        a.end()                                            # 3D writeout done; await 0x1
 
     # ======================================================================
     # free_done: 0x1 (DPM 3D memory free) -- rendezvous half 2
@@ -2342,6 +2774,8 @@ def build(a):
     a.i(f"st.a.d r17, #{SC_OOM}, r4 [moe]")           # clear SC_OOM
     a.i(f"st.a.d r17, #{SC_OOM_PENDING}, r4 [moe]")   # any queued overlap is moot: the scene finished
     a.label("render_complete_normal")
+    if not MULTI_MEM_CONTEXTS:
+        a.restore_fw_pd()                           # before the first completion write
     if OVERLAP:
         a.i(f"ld.a.d r0, r17, #{TD_RD} [moe]")   # the completing 3D's render details (SC_RD may now be N+1's TA)
     else:
@@ -2471,6 +2905,8 @@ def build(a):
     # the transfer's SGXMKIF_TRANSFERCMD_SHARED is the next increment; docs/TEX.md.)
     # ======================================================================
     a.label("xfer_done")
+    if not MULTI_MEM_CONTEXTS:
+        a.restore_fw_pd()                           # before the first completion write (keeps r1)
     a.i("ld.a.d r5, r1, #%d [moe]" % CTX_CCB)            # transfer context CCB base
     a.i("ld.a.d r2, r1, #%d [moe]" % CTX_CCBCTL)         # CCB control
     a.i("wdf")
@@ -2531,6 +2967,8 @@ def build(a):
     a.i("idf")
     a.i("wdf")
     a.label("raise_host_irq")
+    if not MULTI_MEM_CONTEXTS:
+        a.restore_fw_pd()                           # and on the idle path, in case
     a.i(f"limm r0, #{SW_EVENT}")
     a.i(f"str #{CR_EVENT_STATUS // 4}, r0")        # raise the host IRQ
     # After a completion (render_complete/xfer_done just cleared SC_INFLIGHT/SC_XFER),
@@ -2547,6 +2985,31 @@ def build(a):
     a.i("test.xor.ne p0, r6, r7")                  # WO != RO -> a command is queued
     a.i("(p0) ba kick")                            # drain it now, don't wait a tick
     a.end()
+
+    if PROBES:
+        # bring-up only (cores/sgx530_probe.py): one probe per page past the image,
+        # for the host to map at the address another code-base unit would start at.
+        # Each writes its own EVENT_TIMER value (b24 clear) and ends
+        page = 0x1000 // 8
+        for k in PROBES:
+            n = sum(1 for kind, _ in a.lines if kind != "label")
+            a.lines.extend([("raw", (0, 0))] * (-n % page))   # zeros up to the page
+            a.label(f"probe_{k}")
+            a.i(f"limm r0, #{PROBE_TIMER + k}")
+            a.i(f"str #{CR_EVENT_TIMER // 4}, r0")
+            a.end()
+
+    if BASE_PADS:
+        # bring-up only (cores/sgx530_bases.py): a pad per USE code base, on
+        # 128 B boundaries past the image, for the host to point code base n at.
+        # Each writes EVENT_TIMER = PAD_TIMER + n (b24 clear) and ends
+        for n in BASE_PADS:
+            k = sum(1 for kind, _ in a.lines if kind != "label")
+            a.lines.extend([("raw", (0, 0))] * (-k % 16))   # 16 instructions = 128 B
+            a.label(f"pad_{n}")
+            a.i(f"limm r0, #{PAD_TIMER + n}")
+            a.i(f"str #{CR_EVENT_TIMER // 4}, r0")
+            a.end()
 
     return a
 
