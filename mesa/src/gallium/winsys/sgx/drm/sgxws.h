@@ -122,6 +122,17 @@ sgxws_zls_pixels(uint32_t w, uint32_t h, bool ht)
 
 /* A shader as the hardware runs it: USSE code plus what the PDS programs
  * need to know about it. */
+/* The pixel program's DOUTIs (sgxws_prog.douti): one per varying set,
+ * gl_FragCoord, non-dependent sample that can't share one, and a discard's
+ * depth plane.  Ten is what has been run; past it is unmeasured */
+#define SGXWS_MAX_DOUTI 12
+/* The pixel program's primary attribute registers (sgxws_prog.pa_dwords):
+ * 47 drew, 49 timed the job out (docs/ISA.md "How many DOUTIs").  A
+ * measured bound, not the hardware's.  (At 49 the PDS size word's b25-28,
+ * 12 over the 4-register units, is 0, sgxws_draw; a 4x target's
+ * sample word makes 47 48, 12 units) */
+#define SGXWS_MAX_PA 47
+
 struct sgxws_prog {
    bool vertex;
    uint32_t code;      /* USSE main program (device address) */
@@ -139,11 +150,12 @@ struct sgxws_prog {
    bool colour; /* vertex: set 0 is the vertex colour (output select b11) */
    /* fragment: */
    uint32_t sec_dwords; /* constant dwords DMA'd for the secondary program */
-   struct sgx_pds_douti douti[10]; /* DOUTIs, one per iterated input or sample */
-   uint8_t douti_tex[10]; /* 0, or the sampler unit + 1 whose DOUTT follows it */
+   /* DOUTIs, one per iterated input or sample (and the depth plane) */
+   struct sgx_pds_douti douti[SGXWS_MAX_DOUTI];
+   uint8_t douti_tex[SGXWS_MAX_DOUTI]; /* 0, or the sampler unit + 1 whose DOUTT follows it */
    /* that DOUTT's T3 for this sample: the unit's word with these bits
     * cleared, then these set (an F16 return, sgx_program.c) */
-   uint32_t douti_t3_clr[10], douti_t3_set[10];
+   uint32_t douti_t3_clr[SGXWS_MAX_DOUTI], douti_t3_set[SGXWS_MAX_DOUTI];
    uint32_t n_douti;
    uint32_t pds_middle; /* TA state PDS middle word (0: the default) */
    uint32_t

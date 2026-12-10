@@ -2657,6 +2657,26 @@ backed above; this section only collects it.
 - Iterators: each list-A entry is one DOUTI in PA order; a varying's
   iterator is its *fragment-side* texture coordinate set + 1, and GL's
   linker maps it to the vertex shader's set (below).
+- **How many DOUTIs, and how many pa registers**: the pixel program takes
+  one DOUTI per varying set and one for gl_FragCoord. It takes one for each
+  non-dependent sample that can't share the DOUTI before it, and one for a
+  discard's depth plane. Our driver's table held 10 and dropped the rest
+  without a word. With 8 vec4 varyings, gl_FragCoord and two textures, the
+  inputs after the tenth never arrived. With a discard on top, nothing was
+  drawn. The hardware takes more: with the table at 16, 10 vec4 +
+  gl_FragCoord + discard (12 DOUTIs) and 9 vec4 + gl_FragCoord + 4 textures
+  drew right (**hardware**, a CE5300 board, 2026-12-09). One case did not:
+  10 vec4 + gl_FragCoord + discard + two textures the PDS sampled (14 DOUTIs)
+  timed the job out ("job timed out ... resetting"). That is 49 pa registers
+  (40, 4 for gl_FragCoord, 2 texels, 3 for the depth plane); every case that
+  drew used 47 or fewer. The PDS size word gives the attributes in units of
+  4 registers and b25-28 = 12 over the units: at 49 that is 13 units and 0,
+  at 48 or fewer 1 or more, the likely cause (unmeasured past 47). So the
+  table holds 12 and 47 pa registers is the bound, a measured one: past
+  either, the driver makes the program's samples dependent, and a program
+  that still doesn't fit fails at link with the reason. A 4x target's sample
+  positions word adds one, 48 (12 units). With both, the case that timed out
+  draws right.
 - Texture reads: see "The texture-sample sequence a compiler must emit"
   above: `smp` (dimension, LOD mode, coordinate, 4 texture-state words in
   sa), `wdf`, unpack with `pck`. Projection has no bit: divide first.
