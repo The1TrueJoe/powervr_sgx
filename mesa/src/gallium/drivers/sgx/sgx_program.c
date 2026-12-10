@@ -2774,12 +2774,37 @@ shadow_units(nir_shader *nir)
    return units;
 }
 
-/* A shadow sample: the depth sampled as a value, compared in the shader
- * (the TPU doesn't filter the F32 depth, so a compare of the nearest texel)
- * with the sampler's function (compare: PIPE_FUNC + 1 by unit, 0 or NULL
- * LEQUAL, GL's default) and swizzled as the view says (swz, sgx_fs_for). */
+/* the shader takes a cube map's shadow sample: smp's 3D compare has no
+ * measured form (TEX.md section 15 leaves the cube open), so the program keeps
+ * the compare in the shader (lower_shadow_in_shader) rather than sampling a
+ * form the hardware may not have -- and rather than leaving the sample
+ * unlowered, which the compiler refuses (base draws those cases) */
+static bool
+has_cube_shadow(nir_shader *nir)
+{
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            nir_tex_instr *tex = nir_instr_as_tex(instr);
+
+            if (tex->is_shadow && tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE)
+               return true;
+         }
+      }
+   }
+   return false;
+}
+
+/* Every shadow sample as a plain sample and a compare of its reference
+ * against the texel, the function from the sampler's state (compare_func + 1
+ * per unit).  The reference is clamped, as for a fixed-point depth: the
+ * path of a program that keeps a cube map's compare in the shader, and of
+ * every shadow sample on the SGX530. */
 static void
-lower_shadow(nir_shader *nir, const uint8_t *compare, const uint16_t *swz)
+lower_shadow_in_shader(nir_shader *nir, const uint8_t *compare,
+                       const uint16_t *swz)
 {
    enum compare_func func[PIPE_MAX_SAMPLERS];
    nir_lower_tex_shadow_swizzle sw[PIPE_MAX_SAMPLERS];
@@ -2793,8 +2818,152 @@ lower_shadow(nir_shader *nir, const uint8_t *compare, const uint16_t *swz)
          sw[u] = (nir_lower_tex_shadow_swizzle){
             swz[u] & 7, swz[u] >> 3 & 7, swz[u] >> 6 & 7, swz[u] >> 9 & 7};
    }
-   /* (the reference clamped to [0, 1], as for the fixed-point depths) */
    NIR_PASS(_, nir, nir_lower_tex_shadow, PIPE_MAX_SAMPLERS, func, sw, true);
+}
+
+/* A shadow sample: the compare is the sampler's (smp .pcf, TEX.md section 15:
+ * the reference is the coordinate's last component, the function the state's
+ * T3 b29-31; the variant key still holds compare_func, which
+ * lower_shadow_in_shader reads).  What is left to the shader is the sample's
+ * mark (SGX_TEX_PCF, so the compiler writes the .pcf form), the reference's
+ * clamp -- GL clamps that of a fixed-point depth and not of an F32 one,
+ * which dEQP's shadow tests check with references outside [0, 1] on
+ * depth_component32f -- and the view's swizzle on the result, which the
+ * sampler leaves in the texel's first channel: X the compare, Y and Z 0,
+ * W 1, as GL reads a shadow sample.
+ * data: the units whose reference is clamped (ref_clamp). */
+static bool
+lower_shadow_sample(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   uint32_t ref_clamp = *(const uint32_t *)data;
+   unsigned u = tex->texture_index;
+   int mi = nir_tex_instr_src_index(tex, nir_tex_src_comparator);
+
+   if (!tex->is_shadow || mi < 0 || u >= PIPE_MAX_SAMPLERS)
+      return false;
+   /* A cube map's compare: smp's 3D form with a reference is unmeasured
+    * (TEX.md section 15 leaves cube shadow open), so a cube sample stays
+    * unlowered and the compiler refuses it rather than sampling a form the
+    * hardware may not have */
+   if (tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE)
+      return false;
+   /* (a projector divides the reference too: the compiler divides the whole
+    * coordinate, the reference included.  Where the reference is clamped,
+    * GL clamps r / q: the divide is done here first, as lower_unit_txp
+    * does, and the compiler sees no projector) */
+   if (ref_clamp >> u & 1) {
+      b->cursor = nir_before_instr(&tex->instr);
+      nir_def *q = nir_steal_tex_src(tex, nir_tex_src_projector);
+
+      if (q) {
+         nir_def *inv = nir_frcp(b, q);
+
+         for (unsigned i = 0; i < tex->num_srcs; i++) {
+            if (tex->src[i].src_type == nir_tex_src_coord ||
+                tex->src[i].src_type == nir_tex_src_comparator)
+               nir_src_rewrite(&tex->src[i].src,
+                               nir_fmul(b, tex->src[i].src.ssa, inv));
+         }
+         mi = nir_tex_instr_src_index(tex, nir_tex_src_comparator);
+      }
+      nir_src_rewrite(&tex->src[mi].src, nir_fsat(b, tex->src[mi].src.ssa));
+   }
+   tex->backend_flags |= SGX_TEX_PCF;
+   return true;
+}
+
+/* The view's swizzle on a shadow sample's result: the compiler reads a
+ * marked sample as GL's (r, 0, 0, 1), so only a view that says anything
+ * else is expanded (X the compare, Y and Z 0, W 1).  After the taps, so the
+ * swizzle goes on their mix.  data: the shader (swz). */
+static bool
+lower_shadow_swizzle(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   const struct sgx_pipe_shader *so = data;
+   unsigned u = tex->texture_index;
+
+   const unsigned ident = PIPE_SWIZZLE_X | PIPE_SWIZZLE_Y << 3 |
+                          PIPE_SWIZZLE_Z << 6 | PIPE_SWIZZLE_W << 9;
+
+   if (!(tex->backend_flags & SGX_TEX_PCF) || u >= PIPE_MAX_SAMPLERS ||
+       !so->swz[u] || (so->swz[u] & 0x7fff) == ident)
+      return false;
+   b->cursor = nir_after_instr(&tex->instr);
+   nir_def *v = nir_channel(b, &tex->def, 0);
+   /* (a vec4 constant: the backend materialises 1, 2 and 4 components, and
+    * a vec3 of immediates reaches it as one) */
+   nir_def *k = nir_imm_vec4(b, 0.0f, 0.0f, 0.0f, 1.0f);
+   nir_def *r[4];
+   /* (a GLSL 1.30 / ES 3.0 shadow sample's result is one component) */
+   unsigned n = tex->def.num_components;
+
+   /* (GL's shadow sample: the compare in X, 0 in Y and Z, 1 in W) */
+   for (unsigned c = 0; c < n; c++) {
+      unsigned sw = so->swz[u] >> (3 * c) & 7;
+
+      r[c] = sw == PIPE_SWIZZLE_X ? v
+             : nir_channel(b, k, (sw == PIPE_SWIZZLE_W ||
+                                  sw == PIPE_SWIZZLE_1) ? 3 : 0);
+   }
+   nir_def_rewrite_uses_after(&tex->def, nir_vec(b, r, n));
+   return true;
+}
+
+/* A shadow sample of a LINEAR sampler: GL averages four comparisons, the
+ * four texels of the bilinear filter, with the filter's own weights.  The
+ * TPU filters neither the F32 depth nor the compare's result (TEX.md section
+ * 15: a LINEAR mag filter still returns the nearest texel), so the four taps
+ * and the mix are the shader's, as for an sRGB-filtered unit
+ * (lower_srgb_filter).  After lower_shadow_sample, so each tap is a .pcf.
+ * data: the units (shadow_lin). */
+static bool
+lower_shadow_filter(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   uint32_t units = *(const uint32_t *)data;
+   int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+
+   if (!(tex->backend_flags & SGX_TEX_PCF) || ci < 0 ||
+       tex->texture_index >= SGX_K_TEXSIZE_UNITS ||
+       !(units >> tex->texture_index & 1))
+      return false;
+   b->cursor = nir_before_instr(&tex->instr);
+   nir_def *coord = tex->src[ci].src.ssa;
+   /* 2-D only: a cube's four taps need the face's frame (a compare of a
+    * cube is the sampler's, one texel) */
+   if (coord->num_components < 2 || tex->sampler_dim != GLSL_SAMPLER_DIM_2D)
+      return false;
+   nir_def *sz = nir_load_uniform(
+      b, 2, 32, nir_imm_int(b, 0),
+      .base = SGX_K_TEXSIZE + 2 * tex->texture_index, .range = 2,
+      .dest_type = nir_type_float32);
+   nir_def *st = nir_trim_vector(b, coord, 2);
+   nir_def *u = nir_fadd_imm(b, nir_fmul(b, st, sz), -0.5);
+   nir_def *i0 = nir_ffloor(b, u);
+   nir_def *f = nir_fsub(b, u, i0);
+   nir_def *t[4];
+   /* a tap: the same sample at one of the four texels' centres, the
+    * coordinate in the 0..1 the state's words are indexed in */
+   for (unsigned k = 0; k < 4; k++) {
+      nir_tex_instr *tap = nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
+      nir_def *c = nir_fadd(b, i0,
+                            nir_imm_vec2(b, (k & 1) + 0.5f, (k >> 1) + 0.5f));
+
+      c = nir_fdiv(b, c, sz);
+      if (coord->num_components > 2)
+         c = nir_vec3(b, nir_channel(b, c, 0), nir_channel(b, c, 1),
+                      nir_channel(b, coord, 2));
+      nir_builder_instr_insert(b, &tap->instr);
+      nir_src_rewrite(&tap->src[ci].src, c);
+      t[k] = &tap->def;
+   }
+   unsigned n = tex->def.num_components;
+   nir_def *fx = nir_replicate(b, nir_channel(b, f, 0), n);
+   nir_def *fy = nir_replicate(b, nir_channel(b, f, 1), n);
+   nir_def *r = nir_flrp(b, nir_flrp(b, t[0], t[1], fx),
+                         nir_flrp(b, t[2], t[3], fx), fy);
+
+   nir_def_rewrite_uses_after(&tex->def, r);
+   return true;
 }
 
 /* fs_vary: a vertex shader compiled to a fragment shader's sets; srgb: the
@@ -3622,13 +3791,26 @@ lod_sample(nir_tex_instr *tex)
           nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) < 0;
 }
 
+/* a 2-D shadow compare: smp .pcf has no PDS form, so a sample of one is the
+ * program's however its coordinate arrives (sgx_compile.c) */
+static bool
+shadow_tex(nir_tex_instr *tex)
+{
+   return tex->sampler_dim == GLSL_SAMPLER_DIM_2D &&
+          (tex->is_shadow ||
+           nir_tex_instr_src_index(tex, nir_tex_src_comparator) >= 0);
+}
+
 /* one the program makes itself: a 1D one always, a 2D one a texel high
- * whose coordinate lower_1d builds */
+ * whose coordinate lower_1d builds; and a shadow sample (without its LOD
+ * from derivatives the TPU reads the base level at every LOD and a mip
+ * filter finds nothing, the whole texture.shadow.*_mipmap_nearest group) */
 static bool
 dep_lod_sample(nir_tex_instr *tex)
 {
    return lod_sample(tex) &&
-          (tex->sampler_dim == GLSL_SAMPLER_DIM_1D || !pds_sample(tex));
+          (tex->sampler_dim == GLSL_SAMPLER_DIM_1D || !pds_sample(tex) ||
+           shadow_tex(tex));
 }
 
 struct dep_lod_data {
@@ -3739,7 +3921,7 @@ lower_dep_lod(nir_builder *b, nir_tex_instr *tex, void *data)
    uint32_t u = tex_units(tex);
 
    if (!lod_sample(tex) || !(d->units & u) || tex->instr.block->divergent ||
-       (pds_sample(tex) && !(d->planar & u)))
+       (pds_sample(tex) && !shadow_tex(tex) && !(d->planar & u)))
       return false;
    b->cursor = nir_before_instr(&tex->instr);
    int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
@@ -4641,8 +4823,9 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                nir_shader *orig, const struct sgx_varyings *fs_vary,
                unsigned srgb, uint32_t srgb_filter, const uint16_t *swz,
                uint32_t not_bgra, const uint8_t *vtx_fmt, bool points,
-               uint32_t depth, const uint8_t *compare, uint32_t dep_mip,
-                uint32_t es2_mag, bool cov, bool poly_offset)
+               uint32_t depth, const uint8_t *compare, uint32_t ref_clamp,
+               uint32_t shadow_lin, uint32_t dep_mip,
+               uint32_t es2_mag, bool cov, bool poly_offset)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
    nir_shader *nir = nir_shader_clone(NULL, orig);
@@ -4749,9 +4932,11 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                                    .lower_rect = true};
 
       /* a sampler view's swizzle, as the texel comes out (sgx_fs_for); a
-       * shadow sample's goes on its result (lower_shadow) */
-      if (shadow)
-         lower_shadow(nir, compare, swz);
+       * shadow sample's goes on its result (lower_shadow_sample, below, once
+       * an array sample is a 2D one).  The SGX530 compares in the shader:
+       * smp .pcf and T3's compare bits are measured on the SGX545 alone */
+      if (shadow && screen->core->host_tiled)
+         lower_shadow_in_shader(nir, compare, swz);
       for (unsigned u = 0; swz && u < PIPE_MAX_SAMPLERS; u++) {
          if (!swz[u] || (shadow >> u & 1))
             continue;
@@ -4877,6 +5062,31 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_tex_array,
                nir_metadata_control_flow, NULL);
       NIR_PASS(_, nir, lower_tex_state_room);
+   }
+   /* a shadow compare is the sampler's: the sample marked SGX_TEX_PCF (the
+    * compiler's .pcf), its reference clamped where GL clamps it, the view's
+    * swizzle on the result; then a LINEAR sampler's four taps.  After
+    * lower_tex_array: a 2D array's sample is a 2D one by now, its layer in
+    * the state, so its coordinate is (s, t) and the reference follows. */
+   if (shadow && !screen->core->host_tiled) {
+      /* (a program with a cube map's shadow sample keeps the shader's
+       * compare: smp's 3D form with a reference is unmeasured, and the
+       * compiler refuses an unlowered shadow sample, so the base's path --
+       * every shadow sample as a plain sample plus its compare -- is what
+       * draws those cases) */
+      if (has_cube_shadow(nir)) {
+         lower_shadow_in_shader(nir, compare, swz);
+      } else {
+         NIR_PASS(_, nir, nir_shader_tex_pass, lower_shadow_sample,
+                  nir_metadata_control_flow, &ref_clamp);
+         /* (the taps clone the marked sample; the view's swizzle then goes on
+          * their mix) */
+         if (shadow_lin)
+            NIR_PASS(_, nir, nir_shader_tex_pass, lower_shadow_filter,
+                     nir_metadata_control_flow, &shadow_lin);
+         NIR_PASS(_, nir, nir_shader_tex_pass, lower_shadow_swizzle,
+                  nir_metadata_control_flow, so);
+      }
    }
    /* (a vertex program's sizes from its own units, fill_consts) */
    NIR_PASS(_, nir, nir_shader_instructions_pass, lower_txs,
@@ -5543,7 +5753,7 @@ sgx_create_shader_state(struct pipe_context *pctx,
          return NULL;
       }
       bool ok = compile_shader(ctx, so, nir, NULL, 0, 0, NULL, 0, NULL, false,
-                                0, NULL, 0, 0, false, false);
+                               0, NULL, 0, 0, 0, 0, false, false);
 
       ctx->stats.compile_ns += os_time_get_nano() - t;
       /* More varyings than the ten sets of four hold (sgx_bigvary reports
@@ -5588,8 +5798,8 @@ sgx_create_shader_state(struct pipe_context *pctx,
       uint64_t t = os_time_get_nano();
 
       so->ht_compiled =
-         compile_shader(ctx, so, ht_fs, NULL, 0, 0, NULL, 0, NULL, false, 0, NULL, 0,
-                        0, false, false);
+         compile_shader(ctx, so, ht_fs, NULL, 0, 0, NULL, 0, NULL, false, 0,
+                        NULL, 0, 0, 0, 0, false, false);
       ctx->stats.compile_ns += os_time_get_nano() - t;
       if (!so->ht_compiled || (fixed && !(sgx_drv_debug & SGX_DEBUG_HT_COMPILE)))
          so->kind = fixed;
@@ -5698,7 +5908,13 @@ struct tex_key {
    uint32_t wrap_rep, wrap_mir;
    uint64_t border;
    uint32_t border_lin, border_zero;
+   /* the compare functions of a unit's shadow sampler (compare_func + 1,
+    * 0 or NULL LEQUAL): a cube's compare stays in the shader, so its
+    * function is still a program variant */
    uint8_t compare[PIPE_MAX_SAMPLERS];
+   /* and the shadow state the sampler now owns: fixed-point reference clamps
+    * and the units whose LINEAR comparisons are four taps in the shader */
+   uint32_t ref_clamp, shadow_lin;
    uint32_t dep_mip, lod_ctl, es2_mag, npot, npot_lin;
    /* the vertex stage's: a program adding the polygon offset's constant term
     * (lower_poly_offset), the draw's rasterizer state */
@@ -5734,7 +5950,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
            struct pipe_sampler_view *const *views,
            struct pipe_sampler_state *const *samplers, struct tex_key *k)
 {
-   bool any_swz = false, any_buf = false;
+   bool any_swz = false, any_buf = false, any_cmp = false, host_tiled = false;
    unsigned unit;
 
    memset(k, 0, sizeof(*k));
@@ -5936,8 +6152,30 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
          const struct pipe_sampler_state *ss = samplers[unit];
 
          k->depth |= 1u << unit;
+         host_tiled = sgx_screen(v->texture->screen)->core->host_tiled;
+         /* the compare function, for a program that keeps its compares in
+          * the shader (a cube's shadow sample, or any on the SGX530:
+          * lower_shadow_in_shader): PIPE_FUNC + 1, 0 LEQUAL.  Every shadow
+          * unit's, as that program compares its 2D samples there too;
+          * cleared below where the compares are the sampler's */
          if (ss && ss->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE)
             k->compare[unit] = ss->compare_func + 1;
+         /* a shadow sample: a fixed-point depth's reference is clamped (an
+          * F32 one's isn't), and a LINEAR sampler's four comparisons are the
+          * shader's (lower_shadow_sample, lower_shadow_filter) */
+         if (ss && ss->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE) {
+            /* (a cube's compare stays in the shader: compare[] is what
+             * that program compiles with) */
+            if (v->target == PIPE_TEXTURE_CUBE)
+               any_cmp = true;
+            if (!util_format_is_float(v->format))
+               k->ref_clamp |= 1u << unit;
+            /* (the four taps of lower_shadow_filter crash Mesa, not
+             * measured yet: off until they don't) */
+            if (0 && (ss->mag_img_filter == PIPE_TEX_FILTER_LINEAR ||
+                      ss->min_img_filter == PIPE_TEX_FILTER_LINEAR))
+               k->shadow_lin |= 1u << unit;
+         }
       }
       /* An X8 colour format is sampled as its alpha twin (sgx_tex_format), so
        * the X byte would come back as alpha: GL reads it as 1.  The state
@@ -5981,10 +6219,13 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
    /* a unit filtered in the program (float planes) takes the border a tap */
    k->border_lin &= ~k->srgb_filter;
    /* (depth alone, as before: a depth unit is not B, G, R, A either) */
+   /* (a .pcf compare's function is T3's: no variant a function) */
+   if (!any_cmp && !host_tiled)
+      memset(k->compare, 0, sizeof(k->compare));
    return k->srgb || k->srgb_filter || k->plane || any_swz || k->not_bgra ||
           k->r32x4 || k->r32x2 || k->snorm || k->wrap_rep || k->wrap_mir ||
           k->border || k->dep_mip || k->lod_ctl || k->es2_mag || k->seamless ||
-          any_buf;
+          any_buf || (!host_tiled && (any_cmp || k->ref_clamp));
 }
 
 static bool
@@ -6000,6 +6241,7 @@ tex_key_is(const struct sgx_pipe_shader *v, const struct tex_key *k)
           v->wrap_mir == k->wrap_mir && v->border == k->border &&
           v->border_lin == k->border_lin && v->border_zero == k->border_zero &&
           !memcmp(v->compare, k->compare, sizeof(k->compare)) &&
+          v->ref_clamp == k->ref_clamp && v->shadow_lin == k->shadow_lin &&
           !memcmp(v->swz, k->swz, sizeof(k->swz)) && v->dep_mip == k->dep_mip &&
           v->lod_ctl == k->lod_ctl && v->es2_mag == k->es2_mag &&
           v->seamless == k->seamless &&
@@ -6031,6 +6273,8 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
    v->border_lin = k->border_lin;
    v->border_zero = k->border_zero;
    memcpy(v->compare, k->compare, sizeof(k->compare));
+   v->ref_clamp = k->ref_clamp;
+   v->shadow_lin = k->shadow_lin;
    v->dep_mip = k->dep_mip;
    v->lod_ctl = k->lod_ctl;
    v->es2_mag = k->es2_mag;
@@ -6094,7 +6338,8 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    tex_key_set(*slot, &k);
    if (!compile_shader(ctx, *slot, vs->nir, fs ? fs->vary : NULL, k.srgb,
                        k.srgb_filter, k.swz, k.not_bgra, vtx_fmt, points,
-                         k.depth, k.compare, 0, k.es2_mag, false, poly_off) ||
+                       k.depth, k.compare, k.ref_clamp, k.shadow_lin, 0,
+                       k.es2_mag, false, poly_off) ||
        !(*slot)->prog.code) {
       FREE((*slot)->vary);
       FREE(*slot);
@@ -6277,8 +6522,8 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
               "fragment variant: units %#x take their LOD from derivatives (lower_dep_lod)\n",
               k.dep_mip);
    if (!compile_shader(ctx, *slot, fs->nir, NULL, k.srgb, k.srgb_filter, k.swz,
-                       k.not_bgra, NULL, false, k.depth, k.compare, k.dep_mip,
-                         k.es2_mag, cov, false) ||
+                       k.not_bgra, NULL, false, k.depth, k.compare, k.ref_clamp,
+                       k.shadow_lin, k.dep_mip, k.es2_mag, cov, false) ||
        !(*slot)->code) {
       FREE((*slot)->vary);
       FREE(*slot);
@@ -6367,7 +6612,7 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
    (*slot)->depth_pa = -1;
    (*slot)->npot_cube = m;
    (*slot)->ht_compiled = compile_shader(ctx, *slot, fs->ht_nir, NULL, 0, 0, NULL, 0, NULL,
-                                         false, 0, NULL, 0, 0, false, false);
+                                         false, 0, NULL, 0, 0, 0, 0, false, false);
    if (!(*slot)->ht_compiled) {
       destroy_variant(ctx, *slot);
       *slot = NULL;

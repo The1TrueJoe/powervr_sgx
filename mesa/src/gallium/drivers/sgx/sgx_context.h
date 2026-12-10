@@ -339,7 +339,20 @@ struct sgx_pipe_shader {
    /* units bound to an RGBA32 / RG32 texture, read a plane at a time (the
     * compiler's tex_r32x4 / tex_r32x2) */
    uint32_t r32x4, r32x2;
-   /* shadow samples: each unit's compare function (lower_shadow) */
+   /* shadow samples: the units whose depth texture is a fixed-point format,
+    * whose reference GL clamps to [0, 1] (lower_shadow_sample).  A .pcf
+    * compare's function is the state's (T3 b29-31, sgx_tex_words), so
+    * changing it costs no variant */
+   uint32_t ref_clamp;
+   /* ... and of those, the ones whose sampler has a LINEAR filter: the TPU
+    * doesn't filter the compare's result either, so the four taps are the
+    * shader's (lower_shadow_filter) */
+   uint32_t shadow_lin;
+   /* each shadow unit's compare function, compare_func + 1, 0 the unit's
+    * state unseen: smp's 3D compare is unmeasured (TEX.md section 15), so a
+    * program with a cube map's shadow sample keeps every compare in the
+    * shader (lower_shadow_in_shader), which reads the functions from here,
+    * as the SGX530's does; 0 in every other program (tex_key_of) */
    uint8_t compare[PIPE_MAX_SAMPLERS];
    /* fragment: the units an implicit-LOD sample reads dependently
     * (dep_lod_units, the base shader's), and of those the ones bound to a

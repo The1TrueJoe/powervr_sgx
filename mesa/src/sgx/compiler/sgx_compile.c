@@ -530,9 +530,18 @@ src_comp(struct sgx_ctx *c, nir_legacy_src *ls, unsigned comp)
          return r;
       }
       return ref(SGX_F_K, v->lc ? v->lc->value[comp].u32 : 0);
-   default:
+   default: {
+      /* a 32-bit constant no pass recorded (a vec3 load_const a lowering
+       * left behind, e.g. the 0, 0, 1 of a shadow sample's vec4): still a
+       * constant */
+      nir_instr *in = nir_def_instr(ls->ssa);
+
+      if (in && in->type == nir_instr_type_load_const &&
+          ls->ssa->bit_size == 32 && comp < ls->ssa->num_components)
+         return ref(SGX_F_K, nir_instr_as_load_const(in)->value[comp].u32);
       sgx_fail(c, "use of a value with no register (ssa %u)", ls->ssa->index);
       return ref(SGX_F_C, 48);
+   }
    }
 }
 
@@ -3961,9 +3970,13 @@ sample_only_load(struct sgx_ctx *c, nir_intrinsic_instr *ld, unsigned comps)
          return false;
       nir_tex_instr *t = nir_instr_as_tex(ui);
       int ci = nir_tex_instr_src_index(t, nir_tex_src_coord);
-      /* (a sample with its state in temporaries is dependent: emit_tex) */
+      /* (a sample with its state in temporaries is dependent: emit_tex; so
+       * is one whose texel feeds a derivative, and so is a compare, the PDS
+       * having no .pcf: its coordinate is read from the registers the plain
+       * iteration fills) */
       if (t->op != nir_texop_tex ||
-          (t->backend_flags & (SGX_TEX_PLANAR | SGX_TEX_DERIV)) ||
+          (t->backend_flags & (SGX_TEX_PLANAR | SGX_TEX_PCF | SGX_TEX_DERIV)) ||
+          nir_tex_instr_src_index(t, nir_tex_src_comparator) >= 0 ||
           nir_tex_instr_src_index(t, nir_tex_src_texture_handle) >= 0 ||
           ci < 0 || u != &t->src[ci].src ||
           nir_tex_instr_src_index(t, nir_tex_src_bias) >= 0 ||
@@ -4241,8 +4254,11 @@ find_projected(struct sgx_ctx *c, nir_function_impl *impl)
          nir_tex_instr *tex = nir_instr_as_tex(instr);
          int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
          int pi = nir_tex_instr_src_index(tex, nir_tex_src_projector);
+         /* (a compare is the program's sample, emit_tex: its coordinate's
+          * movs must stay in the program) */
          if (ci < 0 || pi < 0 || tex->coord_components != 2 ||
-             tex->op != nir_texop_tex ||
+             tex->op != nir_texop_tex || (tex->backend_flags & SGX_TEX_PCF) ||
+             nir_tex_instr_src_index(tex, nir_tex_src_comparator) >= 0 ||
              nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) >= 0 ||
              nir_tex_instr_src_index(tex, nir_tex_src_bias) >= 0)
             continue;
@@ -4663,6 +4679,32 @@ emit_texel(struct sgx_ctx *c, nir_tex_instr *tex, struct sgx_sample *s,
       }
       return;
    }
+   if (s->pcf) {
+      /* the compare's result: one F32 in the register, GL's sample being
+       * (r, 0, 0, 1) (the driver's lower_shadow_sample expands anything the
+       * view's swizzle says differently, before this) */
+      struct sgx_ref r[4] = {raw, ref(SGX_F_K, 0), ref(SGX_F_K, 0),
+                             ref(SGX_F_K, 0x3f800000)};
+
+      if (tex->def.bit_size == 16) {
+         /* (the F32 result to F16, as a raw unit's below) */
+         unsigned t = new_vreg16(c, 2);
+         struct sgx_ins *pk = ins_alloc(c, SGX_INS_ALU, SGX_OP_PCK_F16_F32);
+         pk->nops = 3;
+         pk->op[0] = href(t, 0);
+         pk->op[1] = raw;
+         pk->op[2] = raw;
+         emit(c, pk);
+         r[0] = href(t, 0);
+         for (unsigned k = 1; k < 4; k++) {
+            r[k].h16 = 1;
+            if (k == 3)
+               r[k].n = 0x3c00;
+         }
+      }
+      set_refs(c, &tex->def, r, 4);
+      return;
+   }
    if (raw_unit(c, s->sampler)) {
       /* one F32 value in the register, read as the first channel alone
        * (lower_f32_texel) */
@@ -4804,9 +4846,12 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
       emit_texel(c, tex, ps, ref(SGX_F_PA, ps->pa));
       return;
    }
-   /* (a compare sample is the driver's to lower: nir_lower_tex_shadow) */
-   if (tex->is_shadow ||
-       nir_tex_instr_src_index(tex, nir_tex_src_comparator) >= 0) {
+   /* (a compare sample is the sampler's: smp .pcf, the driver's lower_shadow
+    * marking it SGX_TEX_PCF and its reference the coordinate's last
+    * component.  Anything else is the driver's to lower) */
+   if ((tex->is_shadow ||
+        nir_tex_instr_src_index(tex, nir_tex_src_comparator) >= 0) &&
+       !(tex->backend_flags & SGX_TEX_PCF)) {
       sgx_fail(c, "shadow sampler not lowered");
       return;
    }
@@ -4828,6 +4873,7 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
    s->coord_pa = -1;
    s->sampler = tex->texture_index;
    s->fetch = tex->backend_flags & SGX_TEX_FETCH;
+   s->pcf = tex->backend_flags & SGX_TEX_PCF;
    bool planar = tex->backend_flags & SGX_TEX_PLANAR;
    s->plane = tex->backend_flags >> SGX_TEX_PLANE_SHIFT & 3;
    /* the texture state as a value of the program's (a 2D array layer's
@@ -4842,6 +4888,16 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
     * iterates, no bias; the PDS then samples and leaves the texel in pa */
    nir_legacy_src ls = nir_legacy_chase_src(&tex->src[ci].src);
    unsigned ncoord = tex->coord_components;
+   /* a compare's reference: the coordinate's last component (TEX.md 15: the
+    * third of a 2-D sample, r10 for r8-r10), divided by a projector with
+    * the rest of it below */
+   int mi = s->pcf ? nir_tex_instr_src_index(tex, nir_tex_src_comparator) : -1;
+   if (s->pcf && mi < 0) {
+      sgx_fail(c, "compare sample without a reference");
+      return;
+   }
+   if (mi >= 0)
+      ncoord++;
    s->dependent = true;
    struct hash_entry *he = _mesa_hash_table_search(c->proj, tex);
    struct hash_entry *ss =
@@ -4851,6 +4907,11 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
       ss = _mesa_hash_table_search(c->sample_set, he->data);
    if (planar || hi >= 0 || (tex->backend_flags & SGX_TEX_DERIV))
       ss = he = NULL;
+   /* (a compare sample is the program's: the PDS has no .pcf) */
+   if (s->pcf) {
+      ss = he = NULL;
+      s->dependent = true;
+   }
    if (ss) {
       /* a set only samples read: no plain iteration (drop_sample_only_iters) */
       s->dependent = false;
@@ -4874,10 +4935,11 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
          return;
       }
    } else if (!vertex && bi < 0 && pi < 0 && !planar && !grad && hi < 0 &&
-              !(c->opts->sgx530 && s->dim == 3) &&
+              !s->pcf && !(c->opts->sgx530 && s->dim == 3) &&
               !(tex->backend_flags & SGX_TEX_DERIV)) {
       /* (the SGX530's PDS hands a sample two coordinates: a cube or a
-       * volume is an smp) */
+       * volume is an smp; a compare is the program's, the PDS has no
+       * .pcf) */
       /* (a whole varying, or its first components; directly or through a
        * mov that takes its first components in order) */
       int pa = -1;
@@ -4935,8 +4997,14 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
       /* the smp the finalizer writes: raw texel -> a temporary; coordinate
        * in consecutive registers of one bank */
       struct sgx_ref cr[4] = {0};
-      for (unsigned k = 0; k < ncoord; k++)
+      for (unsigned k = 0; k < tex->coord_components; k++)
          cr[k] = src_comp(c, &ls, k);
+      if (mi >= 0) {
+         /* the compare's reference, the coordinate's last component */
+         nir_legacy_src lm = nir_legacy_chase_src(&tex->src[mi].src);
+
+         cr[ncoord - 1] = src_comp(c, &lm, 0);
+      }
       if (pi >= 0) {
          /* projective: no smp bit for it, divide first */
          nir_legacy_src lp = nir_legacy_chase_src(&tex->src[pi].src);
@@ -4956,7 +5024,7 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
          for (unsigned k = 0; k < ncoord; k++)
             cr[k] = vref(t, k);
       }
-      bool h16 = pi < 0;
+      bool h16 = pi < 0 && !s->pcf;
       for (unsigned k = 0; k < ncoord; k++)
          h16 &= cr[k].h16;
       bool run = !cr[0].neg && !cr[0].abs && cr[0].file != SGX_F_K &&

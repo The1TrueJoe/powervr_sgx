@@ -36,6 +36,9 @@ smp_template(struct sgx_ctx *c, const struct sgx_sample *s, uint64_t *w)
    m.skipinv = !i->noskip;
    m.dim = s->dim == 3 ? 2 : 1;
    m.lod = s->lod;
+   /* the shadow compare (TEX.md section 15): the coordinate's last value is
+    * the reference and the state's T3 b29-31 the function */
+   m.pcf = s->pcf;
    m.dst = (struct sgx_isa_src){.file = SGX_ISA_FILE_R};
    struct sgx_ref cr = i->op[1];
    unsigned cn = cr.file == SGX_F_U ? sgx_const_sa(c, cr.n) : phys(c, &cr);

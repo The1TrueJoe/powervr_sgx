@@ -174,6 +174,12 @@ struct sgx_compile_options {
  * share them or every marked plane read samples the next channel. */
 #define SGX_TEX_DERIV 16
 
+/* a shadow compare the sampler does (smp .pcf, TEX.md section 15): the
+ * reference is the coordinate's last component, the function is the state's
+ * T3 and the texel's first channel is the compare's result (bit 5: bits 2-3
+ * are the plane, bit 4 is the derivative mark) */
+#define SGX_TEX_PCF 32
+
 /* a vertex attribute's raw format in PA, unpacked by the shader. Components
  * a format doesn't hold read as 0, 0, 1 (y, z, w) */
 enum sgx_vtx_fmt {
