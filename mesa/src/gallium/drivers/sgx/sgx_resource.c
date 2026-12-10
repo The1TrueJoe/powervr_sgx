@@ -561,9 +561,15 @@ vbo_slab_free(void *priv, struct pb_slab *pslab)
    FREE(slab);
 }
 
+static void doomed_reap(struct sgx_screen *screen, bool all);
+
 void
 sgx_resource_screen_fini(struct sgx_screen *screen)
 {
+   doomed_reap(screen, true);
+   free(screen->doomed);
+   screen->doomed = NULL;
+   screen->n_doomed = screen->max_doomed = 0;
    if (!screen->vbo_slabs_ok)
       return;
    simple_mtx_lock(&screen->lock);
@@ -679,25 +685,27 @@ spare_in_frame(struct sgx_screen *screen, struct sgx_resource *res)
    return false;
 }
 
-static void
-sgx_resource_destroy(struct pipe_screen *pscreen, struct pipe_resource *prsc)
+/* a texture the frame being recorded samples, directly or through a spare */
+static bool
+in_frame(struct sgx_screen *screen, struct sgx_resource *res)
 {
-   struct sgx_screen *screen = sgx_screen(pscreen);
-   struct sgx_resource *res = sgx_resource(prsc);
+   return screen->hw && sgxws_bo_valid(&res->bo) &&
+          (res->use_seq == sgxws_next_seq(screen->hw) ||
+           spare_in_frame(screen, res));
+}
 
+static void
+resource_free(struct sgx_screen *screen, struct sgx_resource *res)
+{
    if (sgxws_bo_valid(&res->bo)) {
       simple_mtx_lock(&screen->lock);
-      /* a frame still being recorded into it or sampling it goes now (st
-       * draws its bitmap cache at teardown and then frees the bitmap: the
-       * frame went to the GPU after the texture was freed, a 3D lockup), and
-       * renders in flight may still use it (and a target's last render keeps
-       * a pointer to its sync data) */
+      /* The frame recording into it goes now; one that samples it was
+       * submitted before this (sgx_resource_destroy), or goes now at
+       * teardown.  The winsys keeps the BO's address and handle until the
+       * renders submitted so far are done. */
       if (screen->hw && (sgxws_target_bo(screen->hw) == &res->bo ||
-                         res->use_seq == sgxws_next_seq(screen->hw) ||
-                         spare_in_frame(screen, res)))
+                         in_frame(screen, res)))
          sgxws_flush(screen->hw, 0);
-      if (screen->hw)
-         sgxws_wait_idle(screen->hw, 2000);
       sgxws_bo_free(screen->dev, &res->bo);
       for (unsigned i = 0; i < res->n_spares; i++)
          sgxws_bo_free(screen->dev, &res->spare[i].bo);
@@ -731,6 +739,67 @@ sgx_resource_destroy(struct pipe_screen *pscreen, struct pipe_resource *prsc)
    if (res->data)
       align_free(res->data);
    FREE(res);
+}
+
+/* the destroyed resources whose frame has been submitted go; all of them
+ * (all, at teardown) */
+static void
+doomed_reap(struct sgx_screen *screen, bool all)
+{
+   struct sgx_resource *done[64];
+   unsigned n;
+
+   do {
+      n = 0;
+      simple_mtx_lock(&screen->lock);
+      for (unsigned i = 0; i < screen->n_doomed && n < ARRAY_SIZE(done);) {
+         struct sgx_resource *res = screen->doomed[i];
+
+         if (all || !in_frame(screen, res)) {
+            done[n++] = res;
+            screen->doomed[i] = screen->doomed[--screen->n_doomed];
+         } else {
+            i++;
+         }
+      }
+      simple_mtx_unlock(&screen->lock);
+      for (unsigned i = 0; i < n; i++)
+         resource_free(screen, done[i]);
+   } while (n == ARRAY_SIZE(done));
+}
+
+static void
+sgx_resource_destroy(struct pipe_screen *pscreen, struct pipe_resource *prsc)
+{
+   struct sgx_screen *screen = sgx_screen(pscreen);
+   struct sgx_resource *res = sgx_resource(prsc);
+
+   if (screen->n_doomed)
+      doomed_reap(screen, false);
+   /* A texture the frame being recorded samples waits for that frame's
+    * submission, which keeps what the frame points at, instead of cutting the
+    * frame short and waiting for the GPU to go idle (glamor frees a texture
+    * or two a draw). */
+   simple_mtx_lock(&screen->lock);
+   if (in_frame(screen, res) && sgxws_target_bo(screen->hw) != &res->bo) {
+      if (screen->n_doomed == screen->max_doomed) {
+         unsigned max = screen->max_doomed ? 2 * screen->max_doomed : 64;
+         struct sgx_resource **d =
+            realloc(screen->doomed, max * sizeof(*d));
+
+         if (d) {
+            screen->doomed = d;
+            screen->max_doomed = max;
+         }
+      }
+      if (screen->n_doomed < screen->max_doomed) {
+         screen->doomed[screen->n_doomed++] = res;
+         simple_mtx_unlock(&screen->lock);
+         return;
+      }
+   }
+   simple_mtx_unlock(&screen->lock);
+   resource_free(screen, res);
 }
 
 bool

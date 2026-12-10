@@ -129,6 +129,11 @@ struct sgx_screen {
    } retired[32];
    unsigned n_retired;
 
+   /* resources destroyed while the frame being recorded uses them: freed once
+    * that frame is submitted (sgx_resource_destroy) */
+   struct sgx_resource **doomed;
+   unsigned n_doomed, max_doomed;
+
    /* Small buffers' device copies, cut from slabs of device memory
     * (sgx_buffer_vbo): a game that re-specifies its vertex buffer every draw
     * (glBufferData, GL_STREAM_DRAW) made and freed a BO each, thousands a
