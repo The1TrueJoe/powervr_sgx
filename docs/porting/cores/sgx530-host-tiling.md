@@ -191,6 +191,13 @@ object now carries 1/w (the clears 1), and the attributes are exact with any dep
 [log](../../log/entries/2026-12-08-0400-sgx530-rhw.md)). The earlier way, z as 1/w when depth
 was unused, is in [2026-12-08-0100](../../log/entries/2026-12-08-0100-sgx530-perspective.md).
 
+**That division needs DOUTI b24, except for samples:** a plain iteration (a varying the
+program reads, or the vertex color) with b24 clear is iterated affine, whatever 1/w is. The
+texture coordinates the PDS samples come out perspective-correct either way, and 2026-12-08's
+check (`persp530`) sampled them. With b24 on every plain iteration, a vec2 varying read by
+the program and a varying color are both exact at w 1 to 3 and 1 to 0.4 (C, 2026-12-10, a
+sweep of the DOUTI bits no field was known for, [log](../../log/entries/2026-12-10-1400-sgx530-iter-perspective.md)).
+
 **The scissor is applied on the CPU:** each triangle is clipped to it in window space before
 it's binned. The SGX545's way, pass type 3 objects that write the ISP's visible bits (STATE.md
 "Scissor and partial viewports"), isn't tried on this core yet.
