@@ -259,6 +259,17 @@ reads it back and bins.
 
 Worth it only if A's measured vertex cost dominates.
 
+**Points and lines** (C, 2026-12-10,
+[log](../../log/entries/2026-12-10-0500-sgx530-lines-points.md)). The binner takes only
+triangles, so the draw module's last stage turns each point and line into triangles. A
+point becomes a square its size wide (`gl_PointSize`, clamped to the size range, or the
+rasterizer's). A line becomes a band its width wide across its major axis, moved half a
+pixel back along that axis so its first pixel is drawn and its last isn't. The moved end
+takes the line's own z and attributes at its new place. The half pixel before the start
+keeps the start's attributes rather than extrapolating past them. A color at a vertex
+clamps to [0, 1], so a saturated end color extrapolated past it shifted every pixel's color
+along the line by up to half a pixel (C).
+
 ## Building the parameter buffer
 
 Per frame:
