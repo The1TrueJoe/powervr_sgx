@@ -675,6 +675,34 @@ lower_tex_array(nir_builder *b, nir_tex_instr *tex, void *data)
    return true;
 }
 
+/* A plane of a planar volume's read whose state the program built
+ * (npot_levels, then sgx_lower_tex split it by plane): the state addresses
+ * plane 0, so plane c moves on c plane strides (SGX_K_TEXSTATE + 8, the
+ * driver's dep_plane for the states it fills). */
+static bool
+lower_plane_handle(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   int hi = nir_tex_instr_src_index(tex, nir_tex_src_texture_handle);
+   unsigned plane = tex->backend_flags >> SGX_TEX_PLANE_SHIFT & 3;
+
+   if (!(tex->backend_flags & SGX_TEX_PLANAR) || hi < 0 || !plane ||
+       tex->sampler_dim != GLSL_SAMPLER_DIM_3D ||
+       tex->texture_index >= SGX_K_SIZE_UNITS)
+      return false;
+   b->cursor = nir_before_instr(&tex->instr);
+   nir_def *st = tex->src[hi].src.ssa;
+   nir_def *ps = nir_load_uniform(
+      b, 1, 32, nir_imm_int(b, 0),
+      .base = SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * tex->texture_index + 8,
+      .range = 1, .dest_type = nir_type_int32);
+   nir_def *t2 = nir_iadd(b, nir_channel(b, st, 2), nir_imul_imm(b, ps, plane));
+
+   nir_src_rewrite(&tex->src[hi].src,
+                   nir_vec4(b, nir_channel(b, st, 0), nir_channel(b, st, 1), t2,
+                            nir_channel(b, st, 3)));
+   return true;
+}
+
 /* A program's dependent samples read their texture state from 4 SA words
  * a block after its constants, a block for each way a unit is read, and a
  * planar (RG32 / RGBA32) unit's planes a block each: 8 RGBA32F vertex
@@ -4169,8 +4197,10 @@ npot_levels(nir_builder *b, nir_tex_instr *tex, nir_def *lod, bool quad_same,
             const struct sgx_pipe_shader *so)
 {
    unsigned u = tex->texture_index;
-   bool lin = so->npot_lin >> u & 1, strided = so->depth >> u & 1,
-        volume = tex->sampler_dim == GLSL_SAMPLER_DIM_3D;
+   /* (a volume of F32 words keeps layout 1: no pitch) */
+   bool volume = tex->sampler_dim == GLSL_SAMPLER_DIM_3D;
+   bool lin = so->npot_lin >> u & 1,
+        strided = (so->depth >> u & 1) && !volume;
    bool float_texel = nir_alu_type_get_base_type(tex->dest_type) == nir_type_float;
    nir_def *top = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
                                    .base = SGX_K_NPOT + SGX_K_NPOT_N * u + 3,
@@ -5060,6 +5090,9 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
     * the sizes they ask for are lower_txs's */
    if (opts.native_integers) {
       NIR_PASS(_, nir, sgx_lower_tex, &opts);
+      if (so->npot & (so->r32x4 | so->r32x2))
+         NIR_PASS(_, nir, nir_shader_tex_pass, lower_plane_handle,
+                  nir_metadata_control_flow, NULL);
       /* (after it: a texelFetch of an array is a txl at the texel's centre
        * by then, its layer the coordinate's z).  In the vertex stage too:
        * a vertex shader samples an array, and the layer is a constant of the
@@ -6140,7 +6173,10 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, bool ints,
          bool mipped = ss && ss->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
                        v->u.tex.last_level > v->u.tex.first_level;
 
-         if (mipped && (mag || min || mip)) {
+         /* (lower_plane_filter takes no volume: an NPOT one's levels are
+          * npot_levels', which this would leave out of lower_lod_ctl) */
+         if (mipped && (mag || min || mip) &&
+             v->texture->target != PIPE_TEXTURE_3D) {
             k->plane |= 1u << unit;
             if (mag)
                k->plane_mag |= 1u << unit;
