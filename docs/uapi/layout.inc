@@ -187,6 +187,18 @@ FIELD(drm_powervr_sgx_ext_sgx530_transfer, flags, 0x10, 4)
 FIELD(drm_powervr_sgx_ext_sgx530_transfer, _padding_14, 0x14, 4)
 FIELD(drm_powervr_sgx_ext_sgx530_transfer, region_headers_addr, 0x18, 8)
 
+STRUCT(drm_powervr_sgx_ext_vis_results, 24)
+FIELD(drm_powervr_sgx_ext_vis_results, base, 0x00, 16)
+FIELD(drm_powervr_sgx_ext_vis_results, results_handle, 0x10, 4)
+FIELD(drm_powervr_sgx_ext_vis_results, results_offset, 0x14, 4)
+
+STRUCT(drm_powervr_sgx_ext_sgx530_zls, 40)
+FIELD(drm_powervr_sgx_ext_sgx530_zls, base, 0x00, 16)
+FIELD(drm_powervr_sgx_ext_sgx530_zls, flags, 0x10, 4)
+FIELD(drm_powervr_sgx_ext_sgx530_zls, _padding_14, 0x14, 4)
+FIELD(drm_powervr_sgx_ext_sgx530_zls, depth_addr, 0x18, 8)
+FIELD(drm_powervr_sgx_ext_sgx530_zls, stencil_addr, 0x20, 8)
+
 STRUCT(drm_powervr_sgx_sync_op, 16)
 FIELD(drm_powervr_sgx_sync_op, handle, 0x00, 4)
 FIELD(drm_powervr_sgx_sync_op, flags, 0x04, 4)

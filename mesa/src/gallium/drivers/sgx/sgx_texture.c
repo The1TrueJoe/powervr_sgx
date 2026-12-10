@@ -146,6 +146,13 @@ sgx_tex_format(enum pipe_format format)
    case PIPE_FORMAT_R16G16B16A16_SINT:
    case PIPE_FORMAT_R10G10B10A2_UINT:
       return 0x12;
+   /* ETC2 EAC is decompressed by st into these 16-bit R and RG formats
+    * (st_format.c): one F32 plane a channel, as the 16-bit floats are */
+   case PIPE_FORMAT_R16_UNORM:
+   case PIPE_FORMAT_R16G16_UNORM:
+   case PIPE_FORMAT_R16_SNORM:
+   case PIPE_FORMAT_R16G16_SNORM:
+      return 0x12;
    default:
       return 0;
    }
@@ -166,6 +173,8 @@ sgx_tex_raw32(enum pipe_format format)
    case PIPE_FORMAT_R16_FLOAT:
    case PIPE_FORMAT_R16_UINT:
    case PIPE_FORMAT_R16_SINT:
+   case PIPE_FORMAT_R16_UNORM:
+   case PIPE_FORMAT_R16_SNORM:
       return 1;
    case PIPE_FORMAT_R32G32_UINT:
    case PIPE_FORMAT_R32G32_SINT:
@@ -173,6 +182,8 @@ sgx_tex_raw32(enum pipe_format format)
    case PIPE_FORMAT_R16G16_FLOAT:
    case PIPE_FORMAT_R16G16_UINT:
    case PIPE_FORMAT_R16G16_SINT:
+   case PIPE_FORMAT_R16G16_UNORM:
+   case PIPE_FORMAT_R16G16_SNORM:
       return 2;
    case PIPE_FORMAT_R32G32B32A32_UINT:
    case PIPE_FORMAT_R32G32B32A32_SINT:
@@ -312,14 +323,14 @@ sgx_tex_bpp(enum pipe_format format)
  * one under the other, a linear w x 6h 2D texture the program reads
  * (sgx_program.c lower_npot_cube).  The atlas fits T1's height up to faces
  * of 341 texels.  Only where the program can read it: the native integers
- * (its state in temporaries), and not on a host-tiled core, whose NPOT cubes
- * are untested on this path */
+ * (its state in temporaries), or a host-tiled core, whose program reads
+ * level 0's atlas as a 2D texture without them (lower_npot_cube_ht) */
 bool
 sgx_tex_npot_cube(const struct pipe_resource *prsc)
 {
    return prsc->target == PIPE_TEXTURE_CUBE &&
-          prsc->screen->shader_caps[MESA_SHADER_FRAGMENT].integers &&
-          !sgx_screen(prsc->screen)->core->host_tiled &&
+          (sgx_screen(prsc->screen)->core->host_tiled ||
+           prsc->screen->shader_caps[MESA_SHADER_FRAGMENT].integers) &&
           !util_is_power_of_two_nonzero(prsc->width0) &&
           prsc->height0 * 6 <= 2048 && !sgx_tex_word32(prsc->format) &&
           !util_format_is_depth_or_stencil(prsc->format);
