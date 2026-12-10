@@ -546,14 +546,19 @@ and 8 `textureSize`.
   from the covered pixels of a quad only (base level on a small primitive);
   1D samples take theirs from the derivatives now (`lower_dep_lod`), a
   projected one divided in NIR first (#289)
-- [ ] A `*Offset` on every target (piglit, and 133 dEQP-GLES3
-  `texture_functions.*offset` cases): `nir_lower_tex`'s `lower_offset`
-  divides the offset by the base level's size, where GL takes it in texels
-  of the level the sample reads. Right at level 0 only
+- [x] A `*Offset` on 2D, 2D array and float (planar) textures: an offset is
+  in texels of the level the sample reads, where `nir_lower_tex`'s
+  `lower_offset` divided it by the base level's size. The program picks the
+  level from an explicit LOD and adds offset / max(size >> level, 1)
+  (`lower_offset_level`, `npot_sample`, `plane_texels`). dEQP-GLES3
+  `texture_functions` 445 → 541 of 586 on dev adea4e0b; the 45 left fail
+  without an offset too (vertex `textureGrad`, float 2D-array and 3D LOD,
+  `samplerCubeShadow`). SGX545 only
 - [ ] A `1DShadow` and `1DArrayShadow`: every comparison fails, the base
   level and MAX_LEVEL 0 too, so not a level problem. The test clears the
   depth texture through an FBO; not diagnosed further
-- [ ] A 2DShadow `tex-miplevel-selection` crashes (16)
+- [ ] A 2DShadow `tex-miplevel-selection` (16): no longer crashes since the
+  depth chain (#291), but every case fails (dev adea4e0b)
 - [ ] A 3D and cube levels (es3-rt's queue)
 - [ ] A `texelFetch` on 1D, 1D array, 2D array and 3D, every sampler type
 
