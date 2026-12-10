@@ -118,6 +118,8 @@ struct sgx_sample {
    unsigned sampler;
    bool dependent, proj;
    bool fetch; /* a texelFetch (SGX_TEX_FETCH) */
+   bool pcf; /* a shadow compare (SGX_TEX_PCF): smp .pcf, the reference the
+                coordinate's last component, r0 the result */
    unsigned plane; /* SGX_TEX_PLANAR: its plane */
    unsigned dim; /* 2 = 2D, 3 = cube */
    unsigned set; /* non-dependent: the coordinate's texture coordinate set */

@@ -270,6 +270,29 @@ sgx_flush_resource(struct pipe_context *pctx, struct pipe_resource *prsc)
    sgx_flush_resource_writes(sgx_context(pctx), sgx_resource(prsc));
 }
 
+/* The resource's contents are undefined from here (a window's depth/stencil
+ * at a swap, glInvalidateFramebuffer).  A depth/stencil's live in its ZLS
+ * buffer across renders: the next render starts at the clear values without
+ * a load, and the frame being recorded into it doesn't store them unless
+ * something more is drawn into it (begin_frame).  Nothing else to do for
+ * the rest. */
+static void
+sgx_invalidate_resource(struct pipe_context *pctx, struct pipe_resource *prsc)
+{
+   struct sgx_context *ctx = sgx_context(pctx);
+   struct sgx_screen *screen = sgx_screen(pctx->screen);
+   struct sgx_resource *res = sgx_resource(prsc);
+
+   if (prsc->target == PIPE_BUFFER ||
+       !util_format_is_depth_or_stencil(prsc->format))
+      return;
+   simple_mtx_lock(&screen->lock);
+   res->zls_invalid = true;
+   if (sgx_recording(ctx) && ctx->recording_zs == res)
+      sgxws_zls_nostore(ctx->hw, true);
+   simple_mtx_unlock(&screen->lock);
+}
+
 static void
 sgx_context_destroy(struct pipe_context *pctx)
 {
@@ -422,6 +445,7 @@ sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
    ctx->base.destroy = sgx_context_destroy;
    ctx->base.flush = sgx_flush;
    ctx->base.flush_resource = sgx_flush_resource;
+   ctx->base.invalidate_resource = sgx_invalidate_resource;
    ctx->base.get_device_reset_status = sgx_get_device_reset_status;
    ctx->base.set_device_reset_callback = sgx_set_device_reset_callback;
    ctx->base.set_debug_callback = u_default_set_debug_callback;

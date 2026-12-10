@@ -275,6 +275,8 @@ TA_TE = [(0x204, 0x238 // 4), (0x208, 0x23c // 4), (0x20c, 0x240 // 4), (0x210, 
          (0x2b0, 0x278 // 4), (0x2d4, 0x27c // 4), (0x2d0, 0x280 // 4), (0x2b4, 0x284 // 4),
          (0x324, 0x288 // 4), (0x368, 0x28c // 4), (0x364, 0x290 // 4), (0x370, 0x294 // 4),
          (0x374, 0x298 // 4), (0x74c, 0x29c // 4), (0x2a8, 0x2a0 // 4), (0x230, 0x2a4 // 4)]
+# registers written 0 before each TA (none here)
+TA_ZERO = []
 # base = rtentry (RT-data entry)
 TA_RT = [(0x62c, 0x14 // 4), (0x634, 0x18 // 4), (0x234, 0x1c // 4)]
 # base = rd (render details)
@@ -310,4 +312,101 @@ T3_CMD = [(0x4c4, 0), (0x4bc, 1), (0x4b8, 2), (0x404, 3), (0x408, 4), (0x414, 5)
 # capture). Word 4 (depth/stencil block) is 0 in every capture.
 # fixed transfer-start constants (the render's 0x63c=3 is 0 for a transfer; no PB)
 T3_CONST = [(0x480, 0), (0x63c, 0), (0x43c, 1)]
+# start a transfer's 3D as the task's last register use (the SGX530 needs it, below)
+XFER_KICK_LAST = False
 TRANSFERCMD_SHARED = 0xac     # ui32SharedCmdCCBOffset points here; command base is 0xac before
+
+# ---- per-core handler features (docs/porting/cores/) ------------------------
+# Each flag selects a path in ukernel.py's handlers; these are the SGX545 values,
+# and another core overrides only what differs. The defaults emit the code the
+# SGX545 always had, so its image is unchanged.
+MULTI_MEM_CONTEXTS = True    # BIF directory lists 1-15 + BANK0 routing. False: one
+                             # list (DIR_LIST_BASE0), switched per job (sgx530.py)
+MULTI_EVENT_KICK = True      # host side only: the host's init kick uses EVENT_KICK2.
+                             # The event entry tells init from a kick by
+                             # ui32InitStatus, so the microkernel is the same either way
+EDM_HOST_MEMORY = False      # SGX530 EDM path: st.a.d drops, so the host owns memory +
+                             # completion. Only pixel_done changes — it can't run the
+                             # WAIT_3D/WAIT_FREE rendezvous (markers drop) and would exit
+                             # early on SC_INFLIGHT=0, so it raises ONE SW_EVENT per render
+                             # and the host signals the fence + advances the CCB read offset.
+                             # Everything else works as-is (dropped stores are harmless no-ops,
+                             # the kick path is command-driven). (cores/sgx530_edm.py)
+FIX_HW_BRN_28889 = False     # never issue a BIF and a data-cache invalidate together
+WAIT_BOUND = 0               # 0: a wait() spins until its bits set. N: give up after N
+                             # polls (16-bit), log it (WAIT_TIMEOUT_*) and go on
+WAIT_TIMEOUT_ID = 0x28       # control block +0xa0: the last wait that timed out
+WAIT_TIMEOUT_CT = 0x29       # control block +0xa4: how many waits timed out
+HEARTBEAT = None             # a control block word the event entry increments, for
+                             # a host watchdog that can't read EDM task registers
+PD_TABLE_SLOTS = 1024        # one-context cores: the host's read-only PD table (a 4 KiB
+                             # page of DIR_LIST_BASE0 values; slot 0 = the firmware PD)
+
+INIT_DPM_CLEAR = [CR_DPM_LOADSEL, 0x630]  # init zeroes the DPM load-select and slot
+                             # select, so an HWR leaves no stale OOM-shuffle state
+
+ISA_CORE = 545               # the instruction encodings: sgx-asm -c sgx<ISA_CORE>
+DIAG_ENTRY = None            # a bring-up marker: the event entry stores markers before
+                             # phas.i (cores/sgx530_diag.py); None = the normal entry
+DIAG_PHAS = True             # False drops the event entry's phas.i (diagnostic builds only)
+PROBES = None                # code-base-unit probes past the image (cores/sgx530_probe.py)
+BASE_PADS = None             # code-base pads past the image (cores/sgx530_bases.py)
+USSE_PROBE = None            # a minimal self-looping event task (cores/sgx530_usse.py)
+USSE_PHAS = False            # USSE probe: emit phas.i first (cores/sgx530_usse_phas.py)
+USSE_MIRROR = False          # USSE probe: mirror the real entry preamble (cores/sgx530_usse_mirror.py)
+USSE_MOE = True              # USSE mirror probe: False drops [moe] (cores/sgx530_usse_nomoe.py)
+USSE_LDGATE = False          # isolate one ld.a.d, str-gated (cores/sgx530_usse_ld*.py)
+USSE_LDOFF = 0x2a            # the ld.a.d offset for USSE_LDGATE (default HEARTBEAT)
+USSE_LDBASE = None           # None = r17 (ctlblk); an int = limm it into r5 as the base
+USSE_LDREG = None            # ld-gate: name register rN as the base, value unused (reg sweep)
+USSE_LDPRELOAD = False       # ld-gate: preload r0..r22 = (N+1)<<16 first (which-register probe)
+USSE_LIMMTEST = None         # limm rK then str rK to EVENT_TIMER: does limm write? (cores/sgx530_limmwr_r*.py)
+USSE_ALUWRITE = False        # or r5,r5,r17 then ld r5: does a non-limm ALU write land? (cores/sgx530_aluwr.py)
+USSE_PHAS_TEMPS4 = 0         # phas.i temps4 field (temporaries/4); 0 = the normal phas.i #0,#0
+USSE_ALU_NOPS = 0            # aluwr: nops between the or and the ld (pairing/latency test)
+USSE_ALU_DST = 5             # aluwr: the register the or writes and the ld reads back
+USSE_PA_READ = False         # read pa0 as the ld base: are PDS-set attributes visible? (cores/sgx530_pa0.py)
+USSE_LDLOOP_PA0 = False      # loop ld.a.d r3,pa0; wdf forever: a list-0 PD switch under the task faults at PA0 (gap-19 T2; cores/sgx530_ldloop_pa0.py)
+USSE_ALU_DSTOP = None        # aluwr: an explicit dest/base operand (e.g. 'o0','pa0') for the write-file test
+USSE_ALU_NOWRITE = False     # aluwr control: emit a nop in place of the or, so the ld reads the dst's raw
+                             # leftover. aluwr vs this isolates whether the or changed the register at all
+                             # (within one register, no cross-probe leftover compare). (cores/sgx530_ldr5_ctl.py)
+USSE_ALU_OP = "or"           # aluwr: the bitwise op. 'xor' makes the write a non-identity on the value even
+                             # when r17 (ctlblk) is a subset of r5's leftover, where 'or' is a value-no-op
+                             # and can't detect a retire. (cores/sgx530_xorr5.py)
+USSE_STOUT = None           # 'o0': or it then st it to [pa0] (a driver-DOUTA-set scratch addr): st-from-output (cores/sgx530_stout_o0.py)
+USSE_STOR_OFF = None        # §9-valid store test: st r5 to [ctlblk + 4*(off+1)], r17 patched to ctlblk (a
+                            # mapped EDMPROTECT addr §9 does NOT seed, unlike pa0). Does a store commit to
+                            # EDMPROTECT memory under §9's launch? (cores/sgx530_stor5.py)
+USSE_STOR_SA = None         # store with a SECONDARY-ATTRIBUTE base: st r5 to [sa{N}], the driver fills sa{N}
+                            # via DOUTD (the vendor's route, vendor-setup §5/§6) with a mapped EDMPROTECT
+                            # scratch addr. stor5 (temp base) and stout (pa base) dropped; does the SA-held
+                            # address commit? (cores/sgx530_stor_sa.py)
+USSE_LDRETIRE = None        # load-retire check: ld [ctlblk+4*(off+1)] into r5 (a driver-placed sentinel),
+                            # then fault-read r5. Fault at the sentinel => the LOADED VALUE landed in the
+                            # temp (loads retire); fault at r5's leftover => it did not. (cores/sgx530_ldret.py)
+USSE_ODIST = None           # read o{N} after writing o0..o9 distinct values: are the outputs distinct regs or aliases? (cores/sgx530_odist0.py)
+USSE_ODIST_N = 10           # how many outputs the odist sweep writes (11 includes o10 for the margin-1 check)
+
+# ---- clock gating, reset, BIF (EUR_CR byte offsets and fields) --------------
+CR_CLKGATECTL = 0x000
+CR_CLKGATESTATUS = 0x008
+CLKGATE_ISP_MASK = 0x3       # CLKGATECTL's ISP field (b0-1)
+CLKGATE_ISP_AUTO = 0x2       # ... set to clock-on-demand
+CLKGATESTATUS_ISP = 0x1      # CLKGATESTATUS's ISP bit (b0)
+CR_SOFT_RESET = 0x080
+SOFT_RESET_TA = 0x4          # SOFT_RESET b2
+CR_BIF_CTRL = 0xC00
+BIF_CTRL_FLUSH = 0x4
+BIF_CTRL_INVALDC = 0x8
+CR_BIF_DIR_LIST_BASE0 = 0xC84
+CR_BIF_DIR_LIST_BASE1 = 0xC38
+CR_BIF_BANK0 = 0xC78
+CR_BIF_MEM_REQ_STAT = 0xCA8
+BIF_MEM_REQ_MASK = 0x7ff     # reads b0-10
+# the waits after the OTPM invalidate + clear in dpm_load: (poll reg, bits, ack reg)
+OTPM_CLEAR_WAITS = [(CR_EVENT_STATUS, 0x100000, CR_EVENT_HOST_CLEAR),
+                    (CR_EVENT_STATUS2, 0x1000, CR_EVENT_HOST_CLEAR2)]
+FEATURES = 2                 # default PVRSGX_UKFW_* bits in the manifest (UK_FEATURES
+                             # overrides): SECURE, the host writes the background block,
+                             # so powervr_sgx needn't map its heaps into client PDs
