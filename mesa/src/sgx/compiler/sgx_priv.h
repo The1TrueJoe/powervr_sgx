@@ -118,6 +118,8 @@ struct sgx_sample {
    unsigned sampler;
    bool dependent, proj;
    bool fetch; /* a texelFetch (SGX_TEX_FETCH) */
+   bool pcf; /* a shadow compare (SGX_TEX_PCF): smp .pcf, the reference the
+                coordinate's last component, r0 the result */
    unsigned plane; /* SGX_TEX_PLANAR: its plane */
    unsigned dim; /* 2 = 2D, 3 = cube */
    unsigned set; /* non-dependent: the coordinate's texture coordinate set */
@@ -312,6 +314,7 @@ enum sgx_debug {
    SGX_DBG_FLATTEN_UNIFORM = BITFIELD64_BIT(29),
    SGX_DBG_NO_QUAD_LOOPS = BITFIELD64_BIT(30),
    SGX_DBG_LOOPS = BITFIELD64_BIT(31),
+   SGX_DBG_NO_UBO_CLAMP = BITFIELD64_BIT(32),
    SGX_DBG_NO_TEX_COLOR = BITFIELD64_BIT(16),
    SGX_DBG_NO_PACKED_COLOR = BITFIELD64_BIT(17),
 };

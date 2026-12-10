@@ -25,6 +25,9 @@
  * 13. glBindBufferRange at an offset
  * 14. gl_PointSize captured from triangles (a program not drawn as points
  *     keeps the output when it's captured)
+ * 15. a whole mat4 in a separate buffer (16 components)
+ * 16. a mat4x3[2] in a separate buffer (24 components, past a mat4; the
+ *     separate mode's limit is 32)
  *
  *   DISPLAY=:0 sgx_xfb
  */
@@ -555,6 +558,95 @@ main(void)
       glDisable(GL_RASTERIZER_DISCARD);
       glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
       expect("14 gl_PointSize from triangles", b, 0, want, 6, 0.0f);
+   }
+
+   /* 15: separate attributes, a whole mat4 in one buffer (16 components,
+    * half the separate mode's limit, sgx_screen.c) next to gl_Position */
+   {
+      static const char *vs_m =
+         "#version 300 es\nin vec2 a;\nin float k;\nout mat4 m;\n"
+         "void main() { m = mat4(vec4(a, k, 0.0), vec4(k, 1.0, 2.0, 3.0),"
+         " vec4(4.0), vec4(vec2(k * 2.0), vec2(6.0, 7.0)));"
+         " gl_Position = vec4(a, 0.0, 1.0); }\n";
+      const char *vars[] = {"gl_Position", "m"};
+      GLuint p = prog(vs_m, fs_white, vars, 2, GL_SEPARATE_ATTRIBS);
+      GLuint b0 = buffer(256), b1 = buffer(256);
+      float w0[4 * 4 + 1], w1[16 * 3 + 1];
+
+      glUseProgram(p);
+      attribs(xy, k);
+      glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, b0);
+      glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 1, b1);
+      glEnable(GL_RASTERIZER_DISCARD);
+      glBeginTransformFeedback(GL_TRIANGLES);
+      glDrawArrays(GL_TRIANGLES, 0, 3);
+      glEndTransformFeedback();
+      glDisable(GL_RASTERIZER_DISCARD);
+      glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+      glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 1, 0);
+      for (int i = 0; i < 3; i++) {
+         float *w = w1 + 16 * i;
+
+         w0[4 * i] = xy[2 * i], w0[4 * i + 1] = xy[2 * i + 1];
+         w0[4 * i + 2] = 0, w0[4 * i + 3] = 1;
+         /* a matrix column by column */
+         w[0] = xy[2 * i], w[1] = xy[2 * i + 1], w[2] = k[i], w[3] = 0;
+         w[4] = k[i], w[5] = 1, w[6] = 2, w[7] = 3;
+         w[8] = w[9] = w[10] = w[11] = 4;
+         w[12] = k[i] * 2, w[13] = k[i] * 2, w[14] = 6, w[15] = 7;
+      }
+      w0[12] = w1[48] = NA;
+      expect("15 separate: gl_Position (buffer 0)", b0, 0, w0, 13, 1e-5f);
+      expect("15 separate: mat4, 16 components (buffer 1)", b1, 0, w1, 49,
+             1e-5f);
+   }
+
+   /* 16: separate, a matrix array: mat4x3[2] is 24 components, past the 16 a
+    * mat4 has.  A varying costs a row per column, so 24 is eight of the ten
+    * sets the fragment program reads it back from, and the cap
+    * MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS says 32 (sgx_screen.c) */
+   {
+      static const char *vs_ma =
+         "#version 300 es\nin vec2 a;\nin float k;\nout mat4x3 m2[2];\n"
+         "void main() {\n"
+         " for (int e = 0; e < 2; e++)\n"
+         "  for (int c = 0; c < 4; c++)\n"
+         "   m2[e][c] = vec3(k + float(10 * (2 * c + e)),\n"
+         "                   k + float(10 * (2 * c + e) + 1),\n"
+         "                   k + float(10 * (2 * c + e) + 2));\n"
+         " gl_Position = vec4(a, 0.0, 1.0); }\n";
+      const char *vars[] = {"gl_Position", "m2"};
+      GLuint p = prog(vs_ma, fs_white, vars, 2, GL_SEPARATE_ATTRIBS);
+      GLuint b0 = buffer(256), b1 = buffer(512);
+      float w0[4 * 3 + 1], w1[24 * 3 + 1];
+
+      glUseProgram(p);
+      attribs(xy, k);
+      glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, b0);
+      glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 1, b1);
+      glEnable(GL_RASTERIZER_DISCARD);
+      glBeginTransformFeedback(GL_TRIANGLES);
+      glDrawArrays(GL_TRIANGLES, 0, 3);
+      glEndTransformFeedback();
+      glDisable(GL_RASTERIZER_DISCARD);
+      glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+      glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 1, 0);
+      for (int i = 0; i < 3; i++) {
+         w0[4 * i] = xy[2 * i], w0[4 * i + 1] = xy[2 * i + 1];
+         w0[4 * i + 2] = 0, w0[4 * i + 3] = 1;
+         /* an array of matrices, element by element, a column at a time */
+         for (int e = 0; e < 2; e++)
+            for (int c = 0; c < 4; c++) {
+               float *w = w1 + 24 * i + 3 * (4 * e + c);
+
+               for (int r = 0; r < 3; r++)
+                  w[r] = k[i] + (float)(10 * (2 * c + e) + r);
+            }
+      }
+      w0[12] = w1[72] = NA;
+      expect("16 separate: gl_Position (buffer 0)", b0, 0, w0, 13, 1e-5f);
+      expect("16 separate: mat4x3[2], 24 components (buffer 1)", b1, 0, w1, 73,
+             1e-5f);
    }
 
    GLenum e = glGetError();

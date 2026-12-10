@@ -413,6 +413,10 @@ from the start of the struct. One column per core: an address must be below
 | `ext_vis_results` (24 B, id 4, sgx545) | 0x00 | head | |  |  |
 | | 0x10 | `results_handle` | u32 | none | - |
 | | 0x14 | `results_offset` | u32 | mask `0xffffffe0` | - |
+| `ext_sgx530_zls` (40 B, id 5, sgx530) | 0x00 | head | |  |  |
+| | 0x10 | `flags` | u32 | - | mask `0x00000001` |
+| | 0x18 | `depth_addr` | u64 | - | address, align 16, 0 = none, 4096 per 2x2 tiles from tile 0 to the last mapped |
+| | 0x20 | `stencil_addr` | u64 | - | address, align 16, 0 = none, 1024 per 2x2 tiles from tile 0 to the last mapped |
 
 | core | va_bits | pds_row_bytes | max_samples | commands offered |
 |---|---|---|---|---|
@@ -515,6 +519,7 @@ Transfer words the kernel fills, with no client field (capture, TEX.md 3 and 10)
 | 14 | `0x80` | meaning gap |
 | 15 | PDS pixel heap base | **Patched, never client-supplied:** this is `EUR_CR_PDS_EXEC_BASE` |
 | 16 | 0 | 0 in every capture |
+| 17-22 | 0 | SGX530 ZLS, from `ext_sgx530_zls` (below) |
 | +0xa4 | `0x1c0` | command size |
 | +0xac.. | `SGXMKIF_TRANSFERCMD_SHARED` | kernel: sync |
 | +0x194 | `0x07c00000` | meaning gap |
@@ -522,6 +527,27 @@ Transfer words the kernel fills, with no client field (capture, TEX.md 3 and 10)
 Everything else about a blit is client memory, read by the hardware under its page
 directory: the background block with its PDS triple, the pixel program with the source's
 texture words, and the end-of-tile program with the destination's PBE words (TEX.md 3).
+
+**`ext_sgx530_zls`** keeps depth and stencil across SGX530 host-tiled transfers. It needs
+`ext_sgx530_transfer`'s host-tiled flag and a microkernel that declares
+`PVRSGX_UKFW_SGX530_ZLS`. Without that microkernel, a submit that names the extension is
+-EOPNOTSUPP and `DEV_QUERY_COMMANDS_GET` leaves it out. The kernel writes the registers from
+the checked fields; userspace never supplies register values (O: the stock driver's values,
+2026-12-08).
+
+| field | goes to |
+|---|---|
+| `flags` bit 0 (`..._SGX530_ZLS_LOAD`) | word 17, `ISP_ZLSCTL`: the depth and stencil load enables and the forced depth load |
+| `depth_addr` | words 18 and 19, the depth load and store bases; word 17's depth store enables |
+| `stencil_addr` | words 20 and 21, the stencil load and store bases with bit 31; word 17's stencil store enable |
+| `last_tile_x` | word 17 bits 8-15, the stride in 16-pixel tiles |
+
+Word 22 is `BIF_ZLS_REQ_BASE`: the lower address rounded down to 1 MiB. Both addresses must
+be within 64 MiB of it, as the bases are 26-bit offsets. Depth is a float per pixel and
+stencil a byte, in 32x32-pixel blocks of 4 KiB and 1 KiB, row-major, with rows linear inside
+a block. Each buffer must have the blocks of tile 0 through the tile range's last tile mapped,
+with both tile counts rounded up to even. A region header outside the tile range moves the
+loads and stores past that, but only within the client's own VM.
 
 ### 3.6 One definition, both sides
 
@@ -710,6 +736,8 @@ XML, the decoder compiles for both targets, and the stream test passes.
 | `drm_powervr_sgx_ext_sgx545_render` | 24 | `0x00 base (16)`, `0x10 zls_control (4)`, `0x14 flags_3d (4)` |
 | `drm_powervr_sgx_ext_sgx545_ta_kick` | 24 | `0x00 base (16)`, `0x10 ta_flags2 (4)`, `0x14 _padding_14 (4)` |
 | `drm_powervr_sgx_ext_sgx530_transfer` | 32 | `0x00 base (16)`, `0x10 flags (4)`, `0x14 _padding_14 (4)`, `0x18 region_headers_addr (8)` |
+| `drm_powervr_sgx_ext_vis_results` | 24 | `0x00 base (16)`, `0x10 results_handle (4)`, `0x14 results_offset (4)` |
+| `drm_powervr_sgx_ext_sgx530_zls` | 40 | `0x00 base (16)`, `0x10 flags (4)`, `0x14 _padding_14 (4)`, `0x18 depth_addr (8)`, `0x20 stencil_addr (8)` |
 | `drm_powervr_sgx_sync_op` | 16 | `0x00 handle (4)`, `0x04 flags (4)`, `0x08 value (8)` |
 | `drm_powervr_sgx_cache_range` | 32 | `0x00 handle (4)`, `0x04 flags (4)`, `0x08 offset (8)`, `0x10 size (8)`, `0x18 stride (4)`, `0x1c rows (4)` |
 | `drm_powervr_sgx_job` | 80 | `0x00 type (4)`, `0x04 context_handle (4)`, `0x08 flags (4)`, `0x0c _padding_c (4)`, `0x10 cmd (8)`, `0x18 sync_ops (16)`, `0x28 cache_ranges (16)`, `0x38 ta_kicks (16)`, `0x48 rt_dataset_handle (4)`, `0x4c _padding_4c (4)` |

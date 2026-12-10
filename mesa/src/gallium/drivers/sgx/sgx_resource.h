@@ -117,6 +117,10 @@ struct sgx_resource {
    /* a depth texture's CPU copy brought up from zls by a map, which its
     * sampled copy doesn't have yet (sgx_resource_zls_for_sampling) */
    bool zls_unsampled;
+   /* its depth and stencil are undefined since the last render into it
+    * (invalidate_resource): the next render loads neither, and the one being
+    * recorded, if nothing more is drawn, doesn't store them */
+   bool zls_invalid;
 };
 
 static inline struct sgx_resource *

@@ -40,4 +40,8 @@ uint32_t sgx_fs_textures_used(const struct sgx_pipe_shader *fs);
 struct sgx_pipe_shader *sgx_fs_for(struct sgx_context *ctx,
                                    struct sgx_pipe_shader *fs, bool lines);
 
+/* a host-tiled core's: itself, or a variant reading the NPOT cubes it
+ * samples as their atlases (lower_npot_cube_ht); NULL if it can't */
+struct sgx_pipe_shader *sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs);
+
 #endif

@@ -56,12 +56,18 @@ static_assert(sizeof(struct drm_powervr_sgx_ext_sgx530_transfer) == 32);
 static_assert(sizeof(struct drm_powervr_sgx_ext_sgx530_transfer) % 8 == 0);
 static_assert(offsetof(struct drm_powervr_sgx_ext_sgx530_transfer, flags) == 16);
 static_assert(offsetof(struct drm_powervr_sgx_ext_sgx530_transfer, region_headers_addr) == 24);
+static_assert(sizeof(struct drm_powervr_sgx_ext_sgx530_zls) == 40);
+static_assert(sizeof(struct drm_powervr_sgx_ext_sgx530_zls) % 8 == 0);
+static_assert(offsetof(struct drm_powervr_sgx_ext_sgx530_zls, flags) == 16);
+static_assert(offsetof(struct drm_powervr_sgx_ext_sgx530_zls, depth_addr) == 24);
+static_assert(offsetof(struct drm_powervr_sgx_ext_sgx530_zls, stencil_addr) == 32);
 
 const u8 pvrsgx_cmd_ext_owner[64] = {
 	[DRM_POWERVR_SGX_EXT_SGX545_RENDER] = 1 + PVRSGX_CMD_RENDER,
 	[DRM_POWERVR_SGX_EXT_VIS_RESULTS] = 1 + PVRSGX_CMD_RENDER,
 	[DRM_POWERVR_SGX_EXT_SGX545_TA_KICK] = 1 + PVRSGX_CMD_TA_KICK,
 	[DRM_POWERVR_SGX_EXT_SGX530_TRANSFER] = 1 + PVRSGX_CMD_TRANSFER,
+	[DRM_POWERVR_SGX_EXT_SGX530_ZLS] = 1 + PVRSGX_CMD_TRANSFER,
 };
 
 static const struct pvrsgx_cmd_field sgx545_render_fields[] = {
@@ -633,6 +639,46 @@ static const struct pvrsgx_cmd_field sgx530_sgx530_transfer_fields[] = {
 	},
 };
 
+static const struct pvrsgx_cmd_field sgx530_sgx530_zls_fields[] = {
+	{
+		.name = "flags",
+		.offset = offsetof(struct pvrsgx_cmd_transfer_all, sgx530_zls.flags),
+		.size = 4,
+		.check = PVRSGX_CMD_CHECK_MASK,
+		.mask = 0x00000001,
+	},
+	{
+		.name = "depth_addr",
+		.offset = offsetof(struct pvrsgx_cmd_transfer_all, sgx530_zls.depth_addr),
+		.size = 8,
+		.check = PVRSGX_CMD_CHECK_ADDR,
+		.heap = PVRSGX_CMD_HEAP_CLIENT,
+		.align = 16,
+		.optional = true,
+		.extent = PVRSGX_CMD_EXTENT_ZLS_BLOCKS,
+		.extent_field = offsetof(struct pvrsgx_cmd_transfer_all, base.first_tile_x),
+		.extent_bytes = 4096,
+	},
+	{
+		.name = "stencil_addr",
+		.offset = offsetof(struct pvrsgx_cmd_transfer_all, sgx530_zls.stencil_addr),
+		.size = 8,
+		.check = PVRSGX_CMD_CHECK_ADDR,
+		.heap = PVRSGX_CMD_HEAP_CLIENT,
+		.align = 16,
+		.optional = true,
+		.extent = PVRSGX_CMD_EXTENT_ZLS_BLOCKS,
+		.extent_field = offsetof(struct pvrsgx_cmd_transfer_all, base.first_tile_x),
+		.extent_bytes = 1024,
+	},
+	{
+		.name = "_padding_14",
+		.offset = offsetof(struct pvrsgx_cmd_transfer_all, sgx530_zls._padding_14),
+		.size = 4,
+		.check = PVRSGX_CMD_CHECK_ZERO,
+	},
+};
+
 static const struct pvrsgx_cmd_ext_def sgx530_transfer_exts[] = {
 	{
 		.id = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER,
@@ -640,6 +686,13 @@ static const struct pvrsgx_cmd_ext_def sgx530_transfer_exts[] = {
 		.offset = offsetof(struct pvrsgx_cmd_transfer_all, sgx530_transfer),
 		.fields = sgx530_sgx530_transfer_fields,
 		.nr_fields = ARRAY_SIZE(sgx530_sgx530_transfer_fields),
+	},
+	{
+		.id = DRM_POWERVR_SGX_EXT_SGX530_ZLS,
+		.size = sizeof(struct drm_powervr_sgx_ext_sgx530_zls),
+		.offset = offsetof(struct pvrsgx_cmd_transfer_all, sgx530_zls),
+		.fields = sgx530_sgx530_zls_fields,
+		.nr_fields = ARRAY_SIZE(sgx530_sgx530_zls_fields),
 	},
 };
 

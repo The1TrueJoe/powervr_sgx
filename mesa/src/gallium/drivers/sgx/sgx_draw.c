@@ -31,23 +31,76 @@
 #include "sgx_screen.h"
 #include "sgx_texture.h"
 
+/* Gives back set j: the last set moves into its place. */
+static void
+rt_drop(struct sgx_context *ctx, unsigned j)
+{
+   unsigned last = --ctx->num_rts;
+
+   if (ctx->rts[j]) {
+      sgxws_rt_destroy(ctx->hw, ctx->rts[j]); /* waits for its renders */
+      p_atomic_dec(&sgx_screen(ctx->base.screen)->rt_sets);
+   }
+   ctx->rts[j] = ctx->rts[last];
+   ctx->rt_va[j] = ctx->rt_va[last];
+   ctx->rt_w[j] = ctx->rt_w[last];
+   ctx->rt_h[j] = ctx->rt_h[last];
+   ctx->rt_samples[j] = ctx->rt_samples[last];
+   ctx->rt_used[j] = ctx->rt_used[last];
+}
+
+/* The set used longest ago, other than set i. */
+static unsigned
+rt_oldest(const struct sgx_context *ctx, unsigned i)
+{
+   unsigned o = i ? 0 : 1;
+
+   for (unsigned j = o + 1; j < ctx->num_rts; j++)
+      if (j != i && ctx->rt_used[j] < ctx->rt_used[o])
+         o = j;
+   return o;
+}
+
 /* A target's TA/3D structures, one set per target address while there are
  * few: a target has one render in flight, so the back buffer and fb0 (the
  * swap's copy) need sets of their own to render one after the other without
- * waiting.  Past SGX_MAX_RTS targets share by size, and a size none has
+ * waiting.  Past max_rts targets share by size, and a size none has
  * takes the place of the set used longest ago (never the frame being
- * recorded, which was taken last). */
+ * recorded, which was taken last).  glamor asks for about 25 sizes (#36).
+ * The kernel's limit on sets is per file, shared by the screen's contexts:
+ * past SGX_MIN_RTS a context takes more only while the screen's contexts
+ * could all still have SGX_MIN_RTS, and a set the kernel refuses anyway
+ * gives back this context's oldest and tries again (never the newest, the
+ * frame being recorded). */
 static struct sgxws_rt *
 get_rt(struct sgx_context *ctx, uint32_t w, uint32_t h, uint32_t va,
        unsigned samples)
 {
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
    unsigned i, n = ctx->num_rts;
+   bool full;
 
+   if (ctx->stats.on) {
+      uint32_t key = w << 16 | h;
+      unsigned k;
+
+      ctx->stats.rt_gets++;
+      for (k = 0; k < ctx->stats.rt_nsizes; k++)
+         if (ctx->stats.rt_sizes[k] == key)
+            break;
+      if (k == ctx->stats.rt_nsizes && k < SGX_STATS_RT_SIZES)
+         ctx->stats.rt_sizes[ctx->stats.rt_nsizes++] = key;
+   }
    for (i = 0; i < n; i++)
       if (ctx->rt_w[i] == w && ctx->rt_h[i] == h && ctx->rt_va[i] == va &&
           ctx->rt_samples[i] == samples)
          goto found;
-   if (n == SGX_MAX_RTS) {
+   full = n == ctx->max_rts ||
+          (n >= SGX_MIN_RTS &&
+           p_atomic_read(&screen->rt_sets) +
+                 SGX_MIN_RTS * p_atomic_read(&screen->rt_ctxs) >=
+              SGX_FILE_RTS);
+   if (full) {
       for (i = 0; i < n; i++)
          if (ctx->rt_w[i] == w && ctx->rt_h[i] == h &&
              ctx->rt_samples[i] == samples)
@@ -57,24 +110,32 @@ get_rt(struct sgx_context *ctx, uint32_t w, uint32_t h, uint32_t va,
          if (ctx->rt_used[j] < ctx->rt_used[i])
             i = j;
       sgxws_rt_destroy(ctx->hw, ctx->rts[i]); /* waits for its renders */
+      p_atomic_dec(&screen->rt_sets);
+      ctx->stats.rt_evicted++;
    } else {
       i = ctx->num_rts++;
    }
+   ctx->stats.rt_made++;
    ctx->rts[i] = sgxws_rt_create_samples(ctx->hw, w, h, samples);
    ctx->rt_va[i] = va;
    ctx->rt_w[i] = w;
    ctx->rt_h[i] = h;
    ctx->rt_samples[i] = samples;
+   /* (two: the other may be the frame being recorded) */
+   while (!ctx->rts[i] && ctx->num_rts > 2) {
+      unsigned j = rt_oldest(ctx, i);
+
+      rt_drop(ctx, j);
+      ctx->stats.rt_evicted++;
+      if (i == ctx->num_rts) /* it was the last: it moved into j */
+         i = j;
+      ctx->rts[i] = sgxws_rt_create_samples(ctx->hw, w, h, samples);
+   }
    if (!ctx->rts[i]) {
-      /* none made: the place goes (the last set moves into it) */
-      ctx->rts[i] = ctx->rts[--ctx->num_rts];
-      ctx->rt_va[i] = ctx->rt_va[ctx->num_rts];
-      ctx->rt_w[i] = ctx->rt_w[ctx->num_rts];
-      ctx->rt_h[i] = ctx->rt_h[ctx->num_rts];
-      ctx->rt_samples[i] = ctx->rt_samples[ctx->num_rts];
-      ctx->rt_used[i] = ctx->rt_used[ctx->num_rts];
+      rt_drop(ctx, i); /* none made: the place goes */
       return NULL;
    }
+   p_atomic_inc(&screen->rt_sets);
 found:
    ctx->rt_used[i] = ++ctx->rt_clock;
    return ctx->rts[i];
@@ -92,7 +153,8 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
            uint32_t h, bool zs_cleared, unsigned samples, struct sgxws_target *t)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
-   uint32_t bytes = align(sgxws_zls_pixels(w, h) * 5 * samples, 4096);
+   uint32_t bytes =
+      align(sgxws_zls_pixels(w, h, screen->core->host_tiled) * 5 * samples, 4096);
 
    if (!zs && samples > 1) {
       if (sgxws_bo_valid(&ctx->ms_zls) && ctx->ms_zls_bytes < bytes) {
@@ -141,8 +203,8 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
       else
          zs->zls_w = zs->zls_h = 0; /* nothing to load: depth starts at 1 */
    }
-   t->zls_load = !zs_cleared && zs->zls_w == w && zs->zls_h == h &&
-                 zs->zls_samples == samples;
+   t->zls_load = !zs_cleared && !zs->zls_invalid && zs->zls_w == w &&
+                 zs->zls_h == h && zs->zls_samples == samples;
    SGX_DBG(SYNC, "depth/stencil %s %ux%u: ZLS buffer at %#x, %s\n",
            util_format_short_name(zs->base.format), w, h, t->zls_va,
            t->zls_load ? "load and store" : "store");
@@ -263,6 +325,11 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
    /* a write to the texture waits for this render, as for one that samples it */
    if (res->texture)
       res->use_seq = sgxws_next_seq(ctx->hw);
+   /* drawn into after an invalidate: the render stores what it now holds */
+   if (zs && zs->zls_invalid) {
+      zs->zls_invalid = false;
+      sgxws_zls_nostore(ctx->hw, false);
+   }
    return true;
 }
 
@@ -280,9 +347,15 @@ static unsigned target_mask(const struct sgx_context *ctx);
 static unsigned
 word_mask(const struct sgx_context *ctx, unsigned mask)
 {
+   /* (an RGB565 target, PBE 3, is a host-tiled core's never) */
+   bool rgb565 = sgx_cbuf(ctx)->format == PIPE_FORMAT_B5G6R5_UNORM &&
+                 !sgx_screen(ctx->base.screen)->core->host_tiled;
+
    if (!sgx_cbuf(ctx)->texture ||
-       !sgx_tex_raw32(sgx_cbuf(ctx)->format))
+       (!sgx_tex_raw32(sgx_cbuf(ctx)->format) && !rgb565))
       return mask;
+   if (rgb565)
+      return mask ? PIPE_MASK_RGBA : 0;
    return mask >> ctx->rt_plane & 1 ? PIPE_MASK_RGBA : 0;
 }
 
@@ -702,7 +775,10 @@ sgx_draw_colour_epilogue(const struct sgx_context *ctx, struct sgxws_blend *epi)
    unsigned br = sgx_blend_rt(ctx->blend, ctx->rt_index);
 
    enum pipe_format cf = sgx_cbuf(ctx)->format;
-   /* (a float planar target too: a word a plane, F32, not blended) */
+   /* (a float planar target too: a word a plane, F32, not blended).
+    * RGB565 is packed into one word by pack_565_outputs, but it is NOT an
+    * integer target: its word keeps the DDK's BGRA byte order and the PBE
+    * blends it as RGBA8888, so src_over must stay in hardware. */
    bool int_rt = util_format_is_pure_integer(cf) || sgx_tex_raw32(cf);
 
    /* an integer target isn't blended (GL); its packed word is masked by
@@ -2316,9 +2392,11 @@ xfb_scratch(struct sgx_context *ctx)
  * triangles t+1, t, t+2, a fan's 0, t+1, t+2), each gathered on its own with
  * its number in the capture in the slot input, so the vertex program runs
  * once for each and stores it at its buffers' address (SGX_K_XFB) + number *
- * stride.  Only whole primitives that fit in every buffer are drawn.  A
- * pass that repeats the draw (MRT, planes: repeat) stores into
- * ctx->xfb_scratch instead.  Returns the vertices captured. */
+ * stride.  Only whole primitives that fit in every buffer are captured;
+ * unless nothing is drawn, the rest follow with their stores in
+ * ctx->xfb_scratch, all at slot 0 (GL draws them).  A pass that repeats the
+ * draw (MRT, planes: repeat) stores into the scratch too.  Returns the
+ * vertices captured. */
 static unsigned
 xfb_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
          const struct pipe_draw_start_count_bias *draw, const void *indices,
@@ -2372,24 +2450,37 @@ xfb_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
       sgxws_use_bo(ctx->hw, repeat ? &ctx->xfb_scratch : &so->bo, true);
    }
    ctx->xfb_prims_generated += repeat ? 0 : full / per;
-   if (!out)
-      return 0;
-   /* the vertex constants again, with these addresses */
-   ctx->n_draw_ubos = 0;
-   if (vs->mem_dwords)
-      mem_consts(ctx, MESA_SHADER_VERTEX, vs, vsc, 0, &d->vs_mem);
-   else
-      fill_consts(ctx, MESA_SHADER_VERTEX, vs, vsc, 0, NULL);
-   d->n_ubos = ctx->n_draw_ubos;
-   d->vs_consts = vsc;
+   /* the primitives past the room: drawn unless nothing is (discard, or
+    * the capture pass of a flat draw) */
+   unsigned total = out;
+   if (out < full && ctx->xfb_pass != SGX_XFB_CAPTURE &&
+       !(ctx->rasterizer && ctx->rasterizer->base.rasterizer_discard) &&
+       xfb_scratch(ctx))
+      total = full;
 
    const unsigned piece = 3072; /* whole points, lines and triangles */
-   for (unsigned p0 = 0; p0 < out; p0 += piece) {
-      unsigned np = MIN2(piece, out - p0);
+   for (unsigned p0 = 0, np; p0 < total; p0 += np) {
+      /* the vertex constants again, with these addresses: the buffers', then
+       * the scratch's past the room */
+      if (p0 == 0 || (p0 == out && !repeat)) {
+         if (p0 == out) {
+            for (unsigned b = 0; b < PIPE_MAX_SO_BUFFERS; b++)
+               ctx->xfb_base[b] = ctx->xfb_scratch.va;
+            sgxws_use_bo(ctx->hw, &ctx->xfb_scratch, true);
+         }
+         ctx->n_draw_ubos = 0;
+         if (vs->mem_dwords)
+            mem_consts(ctx, MESA_SHADER_VERTEX, vs, vsc, 0, &d->vs_mem);
+         else
+            fill_consts(ctx, MESA_SHADER_VERTEX, vs, vsc, 0, NULL);
+         d->n_ubos = ctx->n_draw_ubos;
+         d->vs_consts = vsc;
+      }
+      np = MIN2(piece, (p0 < out ? out : total) - p0);
       uint32_t *v = staging(ctx, (size_t)np * vertex_dwords);
 
       if (!v)
-         return p0;
+         return repeat ? 0 : MIN2(p0, out);
       for (unsigned i = p0; i < p0 + np; i++) {
          unsigned k = i;
          /* a primitive turned so that flat_draw's provoking corner is where
@@ -2412,15 +2503,16 @@ xfb_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
          for (unsigned e = 0; e < n_fetch; e++) {
             fetch_vertex(&f[e], index, dst);
             if (f[e].xfb_slot)
-               dst[0] = i;
+               dst[0] = i < out ? i : 0;
             dst += f[e].dwords;
          }
       }
       d->verts = v;
       d->count = np;
       d->indices = NULL;
-      SGX_DBG(DRAW, "xfb draw %s: vertices %u-%u of %u%s\n", u_prim_name(mode),
-              p0, p0 + np - 1, out, repeat ? " (repeat)" : "");
+      SGX_DBG(DRAW, "xfb draw %s: vertices %u-%u of %u, %u captured%s\n",
+              u_prim_name(mode), p0, p0 + np - 1, total, out,
+              repeat ? " (repeat)" : "");
       if (sgx_drv_debug & SGX_DEBUG_DRAW) {
          for (unsigned e = 0; e < n_fetch; e++)
             fprintf(stderr, "sgx:   input %u: %s stride %u%s%s%s\n", e,

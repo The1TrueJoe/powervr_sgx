@@ -100,6 +100,23 @@ jobs:
           # the driver's own tests (compiler gtest, ISA, PDS, csb), as the i386 job runs them
           LC_ALL=C.UTF-8 meson test -C build/mesa/debian/build --suite sgx --print-errorlogs
 
+      # The release build has asserts and NIR validation off, so a test (or a
+      # pass) that builds invalid NIR passes there. The same tests again on the
+      # unpacked tree with asserts on, which turns on NIR validation.
+      - name: The driver's tests with asserts and NIR validation
+        run: |
+          set -eux
+          . mesa/VERSION
+          meson setup build/mesa/debian/check "$PWD/build/mesa/mesa-$MESA_VERSION" \
+            --buildtype=debugoptimized -Db_ndebug=false -Dbuild-tests=true \
+            -Dgallium-drivers=sgx -Dvulkan-drivers= -Dplatforms= -Dglx=disabled \
+            -Degl=disabled -Dgbm=disabled -Dllvm=disabled -Dopengl=true -Dgles2=enabled \
+            -Dvalgrind=disabled -Dlibunwind=disabled -Dzstd=disabled
+          ninja -C build/mesa/debian/check src/sgx/isa/tests/sgx_isa_test \
+            src/sgx/pds/tests/sgx_pds_test src/sgx/csbgen/tests/sgx_csb_test \
+            src/sgx/compiler/sgx_compiler_test src/sgx/isa/sgx-asm src/sgx/isa/sgx-disasm
+          LC_ALL=C.UTF-8 meson test -C build/mesa/debian/check --suite sgx --no-rebuild --print-errorlogs
+
       - name: The firmware (the open microkernel, secure mode, assembled through sgx-asm)
         env:
           RELEASE: ${{ inputs.release_version }}

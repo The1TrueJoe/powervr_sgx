@@ -208,6 +208,10 @@ timeline_wait(struct psgx_dev *dd, uint64_t point, unsigned timeout_ms)
 #define HT_RESET_WAIT_MS 3000
 
 static uint64_t ht_resubmit(struct psgx_dev *dd, uint64_t point);
+static uint64_t timeline_value(struct psgx_dev *dd);
+
+/* longer than the kernel lets a job run (five 2 s job timeouts) and reset */
+#define WAIT_STALL_MS 12000
 
 /* wait for a job's point.  On a host-tiled core a wait outlasts the reset
  * of a hung job, and a job the reset lost goes again (at most twice): the
@@ -217,8 +221,28 @@ frame_wait(struct psgx_dev *dd, uint64_t *point, unsigned timeout_ms)
 {
    int e = timeline_wait(dd, *point, timeout_ms);
 
-   if (!dd->base.core->host_tiled || !timeout_ms)
+   if (!timeout_ms)
       return e;
+   /* The kernel signals every job's point: done, at its timeout with an
+    * error, or with -ENODEV once the GPU is lost.  A render still drawing
+    * gets up to five 2 s timeouts (pvrsgx_job.c), so a queue can take far
+    * longer than timeout_ms and still finish, and a map read before then
+    * gets stale texels: the wait goes on in timeout_ms steps, and gives up
+    * only after WAIT_STALL_MS in which no job finished. */
+   if (!dd->base.core->host_tiled) {
+      uint64_t seen = timeline_value(dd);
+      unsigned still = timeout_ms;
+
+      while (e == -ETIMEDOUT && still < WAIT_STALL_MS) {
+         uint64_t v;
+
+         e = timeline_wait(dd, *point, timeout_ms);
+         v = timeline_value(dd);
+         still = v == seen ? still + timeout_ms : 0;
+         seen = v;
+      }
+      return e;
+   }
    for (int tries = 0;; tries++) {
       uint64_t again;
 
@@ -1211,6 +1235,9 @@ psgx_kick_transfer(struct sgxws_ctx *c, uint32_t seq)
    struct psgx_dev *dd = ddev(c->dev);
    struct psgx_ctx *k = c->k;
    const struct sgxws_ht_job *j = &c->ht_job;
+   struct drm_powervr_sgx_ext_sgx530_zls zls = {
+      .base.name = DRM_POWERVR_SGX_EXT_SGX530_ZLS,
+   };
    struct drm_powervr_sgx_ext_sgx530_transfer ext = {
       .base.name = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER,
       .flags = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED,
@@ -1237,6 +1264,17 @@ psgx_kick_transfer(struct sgxws_ctx *c, uint32_t seq)
          BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER))) {
       mesa_loge("sgx: the kernel takes no host-tiled frame (allow_unisolated?)");
       return -ENOTSUP;
+   }
+   /* depth and stencil kept across frames: the target's ZLS buffer, depth
+    * then stencil in 32 x 32 blocks (sgxws_zls_pixels).  Without the
+    * extension (an older kernel or microkernel) they live in the frame */
+   if (c->target.zls_va && !c->target.zls_nostore &&
+       (dd->transfer_exts & BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX530_ZLS))) {
+      zls.depth_addr = c->target.zls_va;
+      zls.stencil_addr =
+         c->target.zls_va + (uint64_t)sgxws_zls_pixels(c->rt->w, c->rt->h, true) * 4;
+      zls.flags = c->target.zls_load ? DRM_POWERVR_SGX_EXT_SGX530_ZLS_LOAD : 0;
+      ext.base.next = (uintptr_t)&zls;
    }
    if (c->target.bo)
       add_shared(sh, &n_sh, c->target.bo, true);
@@ -1414,7 +1452,7 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
       .base.name = DRM_POWERVR_SGX_EXT_SGX545_RENDER,
    };
    /* the ZLS buffer's depths: a float each, per sample (4x: 4 a pixel) */
-   uint32_t pad = sgxws_zls_pixels(c->rt->w, c->rt->h) *
+   uint32_t pad = sgxws_zls_pixels(c->rt->w, c->rt->h, false) *
                   (c->rt->samples ? c->rt->samples : 1);
    struct drm_powervr_sgx_cmd_ta_kick kicks[TA_KICKS];
    struct shared_use sh[ARRAY_SIZE(c->use) + 1];
@@ -1462,7 +1500,7 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
          sgxws_vdm_end(c);
       }
    }
-   if (c->target.zls_va &&
+   if (c->target.zls_va && !c->target.zls_nostore &&
        (dd->render_exts & BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX545_RENDER))) {
       /* the kernel adds the tile count and the ZLS base */
       render.depth_addr = c->target.zls_va;
