@@ -1729,8 +1729,9 @@ sgx_tex_words(const struct pipe_sampler_view *view,
  * renders into), whose chain locks the 3D on cores with npot_mip_hangs; an
  * NPOT volume, whose levels the sampler would overlap (sgx_tex_volume); and
  * an NPOT R32 or R32F texture, read as strided rows (sgx_tex_word_chain).
- * Not the planar RG32 / RGBA32 ones (the compiler splits their reads by
- * plane: tex_r32x2 / x4) or depth textures. */
+ * Not depth textures, or the planar RG32 / RGBA32 2D and 2D array ones
+ * (the compiler splits their reads by plane: tex_r32x2 / x4); a planar
+ * volume's planes are moved in the program (lower_plane_handle). */
 bool
 sgx_tex_level_select(const struct pipe_sampler_view *view,
                      const struct pipe_sampler_state *sampler)
@@ -1744,9 +1745,9 @@ sgx_tex_level_select(const struct pipe_sampler_view *view,
        view->u.tex.last_level - base >= SGX_K_NPOT_LEVELS ||
        util_format_is_depth_or_stencil(prsc->format))
       return false;
+   /* (a planar one's planes: sgx_program.c lower_plane_handle) */
    if (prsc->target == PIPE_TEXTURE_3D)
-      return sgx_tex_volume(prsc) && !vol_pot(prsc) &&
-             !sgx_tex_word32(prsc->format);
+      return sgx_tex_volume(prsc) && !vol_pot(prsc);
    /* A 2D array is a set of layers, each a 2D texture of its own at a layer
     * stride: the sampler has no chain across the layers to walk (it reads T3's
     * depth as 0 here), so a mipmapped view needs the program's level pick as
