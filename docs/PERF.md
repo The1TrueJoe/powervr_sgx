@@ -808,6 +808,24 @@ every 250 µs of CPU, user and kernel time, about 8,000 samples a run):
 So a draw has no single hot spot. A render's submission is the largest piece, and it
 is mostly kernel time.
 
+Don't drop the kernel's 1 ms completion poll (tried in #316, 2026-12-10, closed). The
+interrupt does report every render and transfer: over a GLES2 run, 37,528 jobs were
+signalled by the interrupt and 11 by a 100 ms backstop poll. But without the 1 ms poll,
+`-k 1` was 11% slower in wall time on two CE5300 boards, with no change in the
+results. Same boot, same Mesa, dev module against #316's, wall / process CPU / all
+cores' CPU in µs a draw:
+
+| board, microkernel | dev | without the 1 ms poll |
+|---|---|---|
+| v0.2.1, 6 runs a side | 224.7 / 222.1 / 431.3 | 250.1 / 247.4 / 442.3 |
+| v0.2.2, 4 runs a side | 223.8 / 217.7 / 420.2 | 250.0 / 245.4 / 462.9 |
+
+`-k 3` was 3% slower, `-k 0` and `sgx_rtchurn` the same. Neither board has cpufreq or a
+cpuidle driver, so this isn't a governor. Under a profiler that samples every core
+every 250 µs, the two ran the same (320 µs a draw). The poll's regular wakeups help the
+single-threaded submit path, and they cost less than they save: all cores' CPU a draw is
+lower with the poll.
+
 ## GoldSrc's immediate mode (CE5300 board, 2026-11-20)
 
 Counter-Strike 1.6's renderer draws every world face as its own `glBegin(GL_POLYGON)`.
