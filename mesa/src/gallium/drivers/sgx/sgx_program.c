@@ -5031,6 +5031,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       opts.tex_r32x4 |= 1u << SGX_RT_ALPHA_UNIT;
    }
    opts.tex_r32x2 = so->r32x2;
+   opts.tex_srgb16 = so->srgb16;
    if (nir->info.stage == MESA_SHADER_FRAGMENT) {
       /* a coordinate only samples read: the PDS samples from the set
        * itself (a pure-sample DOUTI, source 0x24, below) */
@@ -5169,7 +5170,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       nir_lower_tex_options txd = {.lower_txd_cb = sgx_txd_lowered,
                                    .lower_txd_clamp = true};
 
-      struct dep_lod_data d = {dep_mip, so->r32x4 | so->r32x2};
+      struct dep_lod_data d = {dep_mip, so->r32x4 | so->r32x2 | so->srgb16};
 
       nir_divergence_analysis(nir);
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_dep_lod,
@@ -6035,6 +6036,7 @@ struct tex_key {
    uint16_t swz[PIPE_MAX_SAMPLERS];
    uint32_t not_bgra, depth;
    uint32_t r32x4, r32x2;
+   uint32_t srgb16;
    uint32_t snorm;
    uint32_t wrap_rep, wrap_mir;
    uint64_t border;
@@ -6097,9 +6099,15 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
          any_buf = true;
          continue;
       }
+      /* an sRGB unit the TPU filters from its decoded copy: no decode in
+       * the program, two planes read dependently (tex_srgb16) */
+      bool s16 = nir->info.stage == MESA_SHADER_FRAGMENT &&
+                 sgx_tex_srgb16(v, samplers[unit]);
+      if (s16)
+         k->srgb16 |= 1u << unit;
       /* mipmapped: lower_dep_lod's units, and an RG32 / RGBA32 one, whose
-       * planes are read dependently (tex_r32x2 / x4) */
-      if (((dep_lod >> unit & 1) || sgx_tex_raw32(v->format) > 1) &&
+       * planes are read dependently (tex_r32x2 / x4), or a decoded copy's */
+      if (((dep_lod >> unit & 1) || sgx_tex_raw32(v->format) > 1 || s16) &&
           samplers[unit] &&
           samplers[unit]->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
           v->u.tex.last_level > v->u.tex.first_level)
@@ -6173,7 +6181,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
          if (samplers[unit]->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR)
             k->npot_lin |= 1u << unit;
       }
-      if (util_format_is_srgb(v->format)) {
+      if (util_format_is_srgb(v->format) && !s16) {
          const struct pipe_sampler_state *ss = samplers[unit];
 
          k->srgb |= 1u << unit;
@@ -6365,9 +6373,9 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
    if (!any_cmp && !host_tiled)
       memset(k->compare, 0, sizeof(k->compare));
    return k->srgb || k->srgb_filter || k->plane || any_swz || k->not_bgra ||
-          k->r32x4 || k->r32x2 || k->snorm || k->wrap_rep || k->wrap_mir ||
-          k->border || k->dep_mip || k->lod_ctl || k->es2_mag || k->seamless ||
-          any_buf || (!host_tiled && (any_cmp || k->ref_clamp));
+          k->r32x4 || k->r32x2 || k->srgb16 || k->snorm || k->wrap_rep ||
+          k->wrap_mir || k->border || k->dep_mip || k->lod_ctl || k->es2_mag ||
+          k->seamless || any_buf || (!host_tiled && (any_cmp || k->ref_clamp));
 }
 
 static bool
@@ -6379,7 +6387,7 @@ tex_key_is(const struct sgx_pipe_shader *v, const struct tex_key *k)
           v->plane_mipped == k->plane_mipped &&
           v->not_bgra == k->not_bgra && v->depth == k->depth &&
           v->r32x4 == k->r32x4 && v->r32x2 == k->r32x2 &&
-          v->snorm == k->snorm && v->wrap_rep == k->wrap_rep &&
+          v->srgb16 == k->srgb16 && v->snorm == k->snorm && v->wrap_rep == k->wrap_rep &&
           v->wrap_mir == k->wrap_mir && v->border == k->border &&
           v->border_lin == k->border_lin && v->border_zero == k->border_zero &&
           !memcmp(v->compare, k->compare, sizeof(k->compare)) &&
@@ -6409,6 +6417,7 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
    v->depth = k->depth;
    v->r32x4 = k->r32x4;
    v->r32x2 = k->r32x2;
+   v->srgb16 = k->srgb16;
    v->snorm = k->snorm;
    v->wrap_rep = k->wrap_rep;
    v->wrap_mir = k->wrap_mir;

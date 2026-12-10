@@ -1321,13 +1321,16 @@ dep_states(struct sgx_context *ctx, const struct sgx_pipe_shader *so,
          return false;
       }
       /* (a texelFetch: fetch_sampler) */
+      bool s16 = so->srgb16 >> unit & 1;
+
       sgx_tex_words(view, so->dep_fetch[j] ? &fetch_sampler : samplers[unit],
-                    w, so->srgb_near >> unit & 1);
-      /* a read of plane c of an RG32 / RGBA32 texture: c planes on
-       * (T2 is the address, unshifted) */
+                    w, so->srgb_near >> unit & 1, s16);
+      /* a read of plane c of an RG32 / RGBA32 texture or a decoded sRGB
+       * copy: c planes on (T2 is the address, unshifted) */
       if (so->dep_plane[j])
-         w[2] +=
-            so->dep_plane[j] * (uint32_t)sgx_tex_plane_stride(view->texture);
+         w[2] += so->dep_plane[j] *
+                 (uint32_t)(s16 ? sgx_tex_srgb16_stride(view->texture)
+                                : sgx_tex_plane_stride(view->texture));
       /* an F16 texel: the whole T3, as for a PDS sample's, but a volume's
        * depth */
       if (so->dep_f16[j])
@@ -1497,13 +1500,16 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
             size_t stride = sgx_tex_offset(t, 0, 1) - sgx_tex_offset(t, 0, 0);
 
             sgx_tex_words(view, w < 4 ? ss : &fetch_sampler, tw,
-                          so->srgb_near >> u & 1);
+                          so->srgb_near >> u & 1, so->srgb16 >> u & 1);
             tw[2] += (uint32_t)(view->u.tex.first_layer * stride);
             word = tw[w & 3];
          } else if (t && w == 8) {
             /* (a planar texture that isn't an array: its plane stride, one
              * layer, for sgx_program.c lower_tex_state_room) */
-            word = t->target != PIPE_TEXTURE_2D_ARRAY && sgx_tex_raw32(t->format) > 1
+            word = t->target == PIPE_TEXTURE_2D_ARRAY
+                      ? (uint32_t)(sgx_tex_offset(t, 0, 1) - sgx_tex_offset(t, 0, 0))
+                   : so->srgb16 >> u & 1 ? (uint32_t)sgx_tex_srgb16_stride(t)
+                   : sgx_tex_raw32(t->format) > 1
                       ? (uint32_t)sgx_tex_plane_stride(t)
                       : (uint32_t)(sgx_tex_offset(t, 0, 1) - sgx_tex_offset(t, 0, 0));
          } else if (t && w == 9) {
@@ -1853,14 +1859,12 @@ vcache_free(struct sgx_context *ctx, struct vcache_entry *v)
 static bool
 vcache_room(struct sgx_context *ctx, uint32_t bytes)
 {
-   uint32_t done = sgxws_done_seq(ctx->hw);
-
    while (ctx->vcache_bytes + bytes > VCACHE_BUDGET &&
           !list_is_empty(&ctx->vcache_lru)) {
       struct vcache_entry *v =
          list_last_entry(&ctx->vcache_lru, struct vcache_entry, link);
 
-      if (sgxws_seq_after(v->last_seq, done))
+      if (!sgxws_seq_done(ctx->hw, v->last_seq))
          return false;
       vcache_free(ctx, v);
    }
@@ -2815,6 +2819,10 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          if (view && sgx_tex_uses_cube0(view, samplers[unit]) &&
              !sgx_resource_cube0(ctx, sgx_resource(view->texture)))
             SKIP("no level-0 copy of a cube map");
+         /* the decoded copy the program samples, current */
+         if (view && !vtx && (fs->srgb16 >> unit & 1) &&
+             !sgx_resource_srgb16(ctx, sgx_resource(view->texture)))
+            SKIP("no decoded copy of an sRGB texture");
       }
    }
    build_state(ctx, &st);
@@ -3060,7 +3068,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          if (!sv->words_valid || sv->words_sampler != sid ||
              sv->words_va != tr->bo.va || sv->words_cube0_va != tr->cube0.va ||
              sv->words_near != near) {
-            sgx_tex_words(view, smp, sv->words, near);
+            sgx_tex_words(view, smp, sv->words, near, false);
             sv->words_near = near;
             sv->words_sampler = sid;
             sv->words_va = tr->bo.va;
