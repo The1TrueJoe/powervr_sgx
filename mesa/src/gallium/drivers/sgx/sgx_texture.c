@@ -400,8 +400,10 @@ sgx_tex_word_chain(const struct pipe_resource *prsc)
        prsc->last_level == util_logbase2(MAX2(prsc->width0, prsc->height0)) &&
        sgx_tex_twiddled(prsc, prsc->width0, prsc->height0))
       return true;
+   /* a 2D array's layers each such a chain, at the layer stride */
    return sgx_tex_raw32(prsc->format) &&
-          ((prsc->target == PIPE_TEXTURE_2D &&
+          (((prsc->target == PIPE_TEXTURE_2D ||
+             prsc->target == PIPE_TEXTURE_2D_ARRAY) &&
             (sgx_tex_twiddled(prsc, prsc->width0, prsc->height0) ||
              sgx_tex_flat_chain(prsc))) ||
            prsc->target == PIPE_TEXTURE_CUBE);
@@ -420,7 +422,12 @@ sgx_tex_word_chain(const struct pipe_resource *prsc)
 bool
 sgx_tex_flat_chain(const struct pipe_resource *prsc)
 {
-   return prsc->target == PIPE_TEXTURE_2D && prsc->last_level > 0 &&
+   /* (a 2D array of word texels: each layer one; other arrays' levels are
+    * the program's, sgx_tex_level_select) */
+   return (prsc->target == PIPE_TEXTURE_2D ||
+           (prsc->target == PIPE_TEXTURE_2D_ARRAY &&
+            sgx_tex_raw32(prsc->format))) &&
+          prsc->last_level > 0 &&
           sgx_tex_bpp(prsc->format) == 4 &&
           !util_format_is_depth_or_stencil(prsc->format) &&
           !sgx_tex_twiddled(prsc, prsc->width0, prsc->height0) &&
