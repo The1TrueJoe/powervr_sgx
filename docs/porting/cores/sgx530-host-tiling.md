@@ -91,9 +91,29 @@ feedback: seven unpacked floats need seven sets, and the core has five (C,
 **A frame without a color clear** (draws after a flush or a readback, or only a depth or
 stencil clear) starts from the target's pixels. Its clear object samples the target as a
 linear texture, and each tile reads its own pixels before the PBE stores them. A clear after
-draws is two triangles over the target, in draw order. It can't end the frame and go first in
-the next one, because these frames don't store their depth and stencil (C,
+draws is two triangles over the target, in draw order (C,
 [log](../../log/entries/2026-12-07-1200-sgx530-frames-without-a-clear.md)).
+
+**Depth and stencil across frames (ZLS).** The stock driver's renders store depth and stencil
+at the end of every render and load them when the next one doesn't clear (O, 2026-12-08):
+
+- `ISP_ZLSCTL` is 0x3d9 for a 64-pixel-wide store: tiled loads and stores, the depth store
+  and forced depth store, the stencil store, and `ZLSEXTENT` (b8-15) 3. To load as well it
+  is 0x3ff, which adds the depth and stencil loads and the forced depth load. `ZLSEXTENT` is
+  the last 16-pixel tile column: 5 at 96 wide.
+- The depth load and store bases are the same buffer, and so are the stencil's (bit 31 on).
+  `BIF_ZLS_REQ_BASE` was 0. The region headers carry no load bit.
+- Depth is a float per pixel and stencil a byte. Both are in 32x32-pixel blocks (4 KiB and
+  1 KiB), row-major over the width rounded up to 32, with the rows linear inside a block. The
+  height is rounded up to 32 too: at 96x48 the stencil starts 0x6000 past the depth.
+- A `glFinish` alone between two draws doesn't end the render: the stock driver merges both
+  into one scene. A readback does.
+
+The transfer extension `DRM_POWERVR_SGX_EXT_SGX530_ZLS` passes the buffer's two addresses
+and a load flag, and the kernel writes these registers through transfer command words 17-22
+(UAPI.md 3.5). Mesa gives it the depth/stencil surface's ZLS buffer, padded to 32x32 blocks.
+A frame that loads keeps its clear object from writing depth (ISPA b20), so the loaded depth
+stays (C, [log](../../log/entries/2026-12-09-0100-sgx530-zls.md)).
 
 **A compiled program's texture samples** (non-dependent ones, 2D) are the PDS's: a DOUTI
 with the sample's coordinate set in b0-3 and b11 on the last sample, then a DOUTT of the
@@ -136,6 +156,13 @@ if each were level 0 alone, so with the chain in place it read the next face's l
 A shader's bias runs as the compiler emits it: for 2D, gradients scaled by 2^bias, and for a
 cube, an explicit LOD. Both read the right level (C,
 [log](../../log/entries/2026-12-08-0300-sgx530-bias.md)).
+A cube whose faces aren't a power of two is stored as the SGX545 stores it, each level an
+atlas of the six faces one under another (`sgx_tex_npot_cube`). The draw binds level 0's
+atlas as a linear 2D texture, and a variant of the fragment program, compiled only while
+such a cube is bound (`sgx_fs_for_ht`), reads it at (s, (face + t) / 6) with float math
+(`lower_npot_cube_ht`). Two of dEQP's 15x15 LINEAR size cases are still a little outside
+its threshold (C,
+[log](../../log/entries/2026-12-09-1800-sgx530-npot-cubes.md)).
 
 **A8, L8 and LA88** are kept as RGBA8888 on this core: the driver reports them unsampleable
 on a host-tiled core, so st picks RGBA8 and expands the texels on upload, (0, 0, 0, A),
@@ -286,8 +313,6 @@ Known gaps, each a short board test or an observation-only stock capture:
 - **The object-word bits.** One triangle a block works with `0x44a8ffff` (bits 20-23 are 0xa
   for ISP words A and B, 0xe with C; the low 16 don't matter there). Strips and fans in one block, word 6 and `0x46124612`
   are open; independent triangles cover lines and points too.
-- **Depth across frames.** ZLS loads and stores (`ISP_ZLSCTL`) for a depth buffer that
-  outlives a flush; untested.
 - **Multiple render passes in one frame** (a render to texture, then a draw using it): one
   3D job each, ordered by the existing syncs.
 

@@ -31,23 +31,76 @@
 #include "sgx_screen.h"
 #include "sgx_texture.h"
 
+/* Gives back set j: the last set moves into its place. */
+static void
+rt_drop(struct sgx_context *ctx, unsigned j)
+{
+   unsigned last = --ctx->num_rts;
+
+   if (ctx->rts[j]) {
+      sgxws_rt_destroy(ctx->hw, ctx->rts[j]); /* waits for its renders */
+      p_atomic_dec(&sgx_screen(ctx->base.screen)->rt_sets);
+   }
+   ctx->rts[j] = ctx->rts[last];
+   ctx->rt_va[j] = ctx->rt_va[last];
+   ctx->rt_w[j] = ctx->rt_w[last];
+   ctx->rt_h[j] = ctx->rt_h[last];
+   ctx->rt_samples[j] = ctx->rt_samples[last];
+   ctx->rt_used[j] = ctx->rt_used[last];
+}
+
+/* The set used longest ago, other than set i. */
+static unsigned
+rt_oldest(const struct sgx_context *ctx, unsigned i)
+{
+   unsigned o = i ? 0 : 1;
+
+   for (unsigned j = o + 1; j < ctx->num_rts; j++)
+      if (j != i && ctx->rt_used[j] < ctx->rt_used[o])
+         o = j;
+   return o;
+}
+
 /* A target's TA/3D structures, one set per target address while there are
  * few: a target has one render in flight, so the back buffer and fb0 (the
  * swap's copy) need sets of their own to render one after the other without
- * waiting.  Past SGX_MAX_RTS targets share by size, and a size none has
+ * waiting.  Past max_rts targets share by size, and a size none has
  * takes the place of the set used longest ago (never the frame being
- * recorded, which was taken last). */
+ * recorded, which was taken last).  glamor asks for about 25 sizes (#36).
+ * The kernel's limit on sets is per file, shared by the screen's contexts:
+ * past SGX_MIN_RTS a context takes more only while the screen's contexts
+ * could all still have SGX_MIN_RTS, and a set the kernel refuses anyway
+ * gives back this context's oldest and tries again (never the newest, the
+ * frame being recorded). */
 static struct sgxws_rt *
 get_rt(struct sgx_context *ctx, uint32_t w, uint32_t h, uint32_t va,
        unsigned samples)
 {
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
    unsigned i, n = ctx->num_rts;
+   bool full;
 
+   if (ctx->stats.on) {
+      uint32_t key = w << 16 | h;
+      unsigned k;
+
+      ctx->stats.rt_gets++;
+      for (k = 0; k < ctx->stats.rt_nsizes; k++)
+         if (ctx->stats.rt_sizes[k] == key)
+            break;
+      if (k == ctx->stats.rt_nsizes && k < SGX_STATS_RT_SIZES)
+         ctx->stats.rt_sizes[ctx->stats.rt_nsizes++] = key;
+   }
    for (i = 0; i < n; i++)
       if (ctx->rt_w[i] == w && ctx->rt_h[i] == h && ctx->rt_va[i] == va &&
           ctx->rt_samples[i] == samples)
          goto found;
-   if (n == SGX_MAX_RTS) {
+   full = n == ctx->max_rts ||
+          (n >= SGX_MIN_RTS &&
+           p_atomic_read(&screen->rt_sets) +
+                 SGX_MIN_RTS * p_atomic_read(&screen->rt_ctxs) >=
+              SGX_FILE_RTS);
+   if (full) {
       for (i = 0; i < n; i++)
          if (ctx->rt_w[i] == w && ctx->rt_h[i] == h &&
              ctx->rt_samples[i] == samples)
@@ -57,24 +110,32 @@ get_rt(struct sgx_context *ctx, uint32_t w, uint32_t h, uint32_t va,
          if (ctx->rt_used[j] < ctx->rt_used[i])
             i = j;
       sgxws_rt_destroy(ctx->hw, ctx->rts[i]); /* waits for its renders */
+      p_atomic_dec(&screen->rt_sets);
+      ctx->stats.rt_evicted++;
    } else {
       i = ctx->num_rts++;
    }
+   ctx->stats.rt_made++;
    ctx->rts[i] = sgxws_rt_create_samples(ctx->hw, w, h, samples);
    ctx->rt_va[i] = va;
    ctx->rt_w[i] = w;
    ctx->rt_h[i] = h;
    ctx->rt_samples[i] = samples;
+   /* (two: the other may be the frame being recorded) */
+   while (!ctx->rts[i] && ctx->num_rts > 2) {
+      unsigned j = rt_oldest(ctx, i);
+
+      rt_drop(ctx, j);
+      ctx->stats.rt_evicted++;
+      if (i == ctx->num_rts) /* it was the last: it moved into j */
+         i = j;
+      ctx->rts[i] = sgxws_rt_create_samples(ctx->hw, w, h, samples);
+   }
    if (!ctx->rts[i]) {
-      /* none made: the place goes (the last set moves into it) */
-      ctx->rts[i] = ctx->rts[--ctx->num_rts];
-      ctx->rt_va[i] = ctx->rt_va[ctx->num_rts];
-      ctx->rt_w[i] = ctx->rt_w[ctx->num_rts];
-      ctx->rt_h[i] = ctx->rt_h[ctx->num_rts];
-      ctx->rt_samples[i] = ctx->rt_samples[ctx->num_rts];
-      ctx->rt_used[i] = ctx->rt_used[ctx->num_rts];
+      rt_drop(ctx, i); /* none made: the place goes */
       return NULL;
    }
+   p_atomic_inc(&screen->rt_sets);
 found:
    ctx->rt_used[i] = ++ctx->rt_clock;
    return ctx->rts[i];
@@ -92,7 +153,8 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
            uint32_t h, bool zs_cleared, unsigned samples, struct sgxws_target *t)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
-   uint32_t bytes = align(sgxws_zls_pixels(w, h) * 5 * samples, 4096);
+   uint32_t bytes =
+      align(sgxws_zls_pixels(w, h, screen->core->host_tiled) * 5 * samples, 4096);
 
    if (!zs && samples > 1) {
       if (sgxws_bo_valid(&ctx->ms_zls) && ctx->ms_zls_bytes < bytes) {
@@ -141,8 +203,8 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
       else
          zs->zls_w = zs->zls_h = 0; /* nothing to load: depth starts at 1 */
    }
-   t->zls_load = !zs_cleared && zs->zls_w == w && zs->zls_h == h &&
-                 zs->zls_samples == samples;
+   t->zls_load = !zs_cleared && !zs->zls_invalid && zs->zls_w == w &&
+                 zs->zls_h == h && zs->zls_samples == samples;
    SGX_DBG(SYNC, "depth/stencil %s %ux%u: ZLS buffer at %#x, %s\n",
            util_format_short_name(zs->base.format), w, h, t->zls_va,
            t->zls_load ? "load and store" : "store");
@@ -263,6 +325,11 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
    /* a write to the texture waits for this render, as for one that samples it */
    if (res->texture)
       res->use_seq = sgxws_next_seq(ctx->hw);
+   /* drawn into after an invalidate: the render stores what it now holds */
+   if (zs && zs->zls_invalid) {
+      zs->zls_invalid = false;
+      sgxws_zls_nostore(ctx->hw, false);
+   }
    return true;
 }
 
@@ -280,9 +347,15 @@ static unsigned target_mask(const struct sgx_context *ctx);
 static unsigned
 word_mask(const struct sgx_context *ctx, unsigned mask)
 {
+   /* (an RGB565 target, PBE 3, is a host-tiled core's never) */
+   bool rgb565 = sgx_cbuf(ctx)->format == PIPE_FORMAT_B5G6R5_UNORM &&
+                 !sgx_screen(ctx->base.screen)->core->host_tiled;
+
    if (!sgx_cbuf(ctx)->texture ||
-       !sgx_tex_raw32(sgx_cbuf(ctx)->format))
+       (!sgx_tex_raw32(sgx_cbuf(ctx)->format) && !rgb565))
       return mask;
+   if (rgb565)
+      return mask ? PIPE_MASK_RGBA : 0;
    return mask >> ctx->rt_plane & 1 ? PIPE_MASK_RGBA : 0;
 }
 
@@ -702,7 +775,10 @@ sgx_draw_colour_epilogue(const struct sgx_context *ctx, struct sgxws_blend *epi)
    unsigned br = sgx_blend_rt(ctx->blend, ctx->rt_index);
 
    enum pipe_format cf = sgx_cbuf(ctx)->format;
-   /* (a float planar target too: a word a plane, F32, not blended) */
+   /* (a float planar target too: a word a plane, F32, not blended).
+    * RGB565 is packed into one word by pack_565_outputs, but it is NOT an
+    * integer target: its word keeps the DDK's BGRA byte order and the PBE
+    * blends it as RGBA8888, so src_over must stay in hardware. */
    bool int_rt = util_format_is_pure_integer(cf) || sgx_tex_raw32(cf);
 
    /* an integer target isn't blended (GL); its packed word is masked by
@@ -1246,7 +1322,7 @@ dep_states(struct sgx_context *ctx, const struct sgx_pipe_shader *so,
       }
       /* (a texelFetch: fetch_sampler) */
       sgx_tex_words(view, so->dep_fetch[j] ? &fetch_sampler : samplers[unit],
-                    w);
+                    w, so->srgb_near >> unit & 1);
       /* a read of plane c of an RG32 / RGBA32 texture: c planes on
        * (T2 is the address, unshifted) */
       if (so->dep_plane[j])
@@ -1420,7 +1496,8 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          if (t && w < 8) {
             size_t stride = sgx_tex_offset(t, 0, 1) - sgx_tex_offset(t, 0, 0);
 
-            sgx_tex_words(view, w < 4 ? ss : &fetch_sampler, tw);
+            sgx_tex_words(view, w < 4 ? ss : &fetch_sampler, tw,
+                          so->srgb_near >> u & 1);
             tw[2] += (uint32_t)(view->u.tex.first_layer * stride);
             word = tw[w & 3];
          } else if (t && w == 8) {
@@ -2962,9 +3039,13 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          const struct pipe_sampler_state *smp = ctx->samplers[unit - 1];
          uint32_t sid = smp ? ((const struct sgx_sampler *)smp)->id : 0;
 
+         bool near = fs->srgb_near >> (unit - 1) & 1;
+
          if (!sv->words_valid || sv->words_sampler != sid ||
-             sv->words_va != tr->bo.va || sv->words_cube0_va != tr->cube0.va) {
-            sgx_tex_words(view, smp, sv->words);
+             sv->words_va != tr->bo.va || sv->words_cube0_va != tr->cube0.va ||
+             sv->words_near != near) {
+            sgx_tex_words(view, smp, sv->words, near);
+            sv->words_near = near;
             sv->words_sampler = sid;
             sv->words_va = tr->bo.va;
             sv->words_cube0_va = tr->cube0.va;

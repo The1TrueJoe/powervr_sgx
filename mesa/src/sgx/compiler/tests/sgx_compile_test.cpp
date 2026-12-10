@@ -83,12 +83,6 @@ class sgx_compile_test : public ::testing::Test {
       opts.verbose = verbose;
       sgx_assign_varyings(b.shader, b.shader->info.stage == MESA_SHADER_VERTEX,
                           &vary);
-      for (unsigned i = 0; drop_split && i < vary.n; i++) {
-         if (vary.v[i].split) {
-            vary.v[i].split = false;
-            vary.v[i].rows /= 2;
-         }
-      }
       compiled = true;
       return sgx_compile(b.shader, &opts, &vary, &out) == 0;
    }
@@ -126,7 +120,6 @@ class sgx_compile_test : public ::testing::Test {
    bool pds_alone = false;
    bool f16_samples = false;
    bool split_phases = false;
-   bool drop_split = false; /* a layout that doesn't split integer varyings */
    bool dep_f16 = false;
    uint32_t tex_f32 = 0;
    uint32_t tex_r32x4 = 0, tex_r32x2 = 0;
@@ -1171,6 +1164,8 @@ TEST_F(sgx_compile_test, fragment_dependent_sample)
    char text[256];
    ASSERT_TRUE(sgx_disasm_one(out.samples[0].smp, NULL, text, sizeof(text)));
    EXPECT_EQ(std::string(text).find("smp"), 0u) << text;
+   /* no derivative: the smp still skips helper instances */
+   EXPECT_NE(std::string(text).find("skipinv"), std::string::npos) << text;
    for (unsigned i = 0; i < out.n_iters; i++)
       EXPECT_FALSE(out.iters[i].sample) << "a PDS sample";
 }
@@ -1460,6 +1455,129 @@ TEST_F(sgx_compile_test, fragment_derivative_source_no_skipinv)
    EXPECT_EQ(line.find("skipinv"), std::string::npos) << s;
 }
 
+/* the texel of a sample that feeds a derivative must exist in the quad's
+ * helper instances: the sample is dependent and its smp has skipinv clear
+ * (a plain PDS sample leaves no instruction to mark) */
+TEST_F(sgx_compile_test, fragment_derivative_of_texture_no_skipinv)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *uv =
+      var(nir_var_shader_in, glsl_vec_type(2), "uv", VARYING_SLOT_VAR0);
+   nir_variable *smp =
+      var(nir_var_uniform,
+          glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+          "t", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   struct nir_tex_builder tb = {};
+   tb.coord = nir_load_var(&b, uv);
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = GLSL_SAMPLER_DIM_2D;
+   tb.dest_type = nir_type_float32;
+   nir_def *t = nir_build_tex_struct(&b, nir_texop_tex, tb);
+   nir_store_var(&b, col, nir_ddx(&b, t), 0xf);
+
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   ASSERT_EQ(out.n_samples, 1u) << out.log;
+   EXPECT_TRUE(out.samples[0].dependent) << out.log;
+   char text[256];
+   ASSERT_TRUE(sgx_disasm_one(out.samples[0].smp, NULL, text, sizeof(text)));
+   EXPECT_EQ(std::string(text).find("smp"), 0u) << text;
+   /* the template is the only source of the smp's skipinv bit */
+   EXPECT_EQ(std::string(text).find("skipinv"), std::string::npos) << text;
+}
+
+/* the walk from a derivative back to its texels visits a shared
+ * subexpression once per depth, not once per path: 48 squarings of a texel
+ * are 2^48 paths, which hung the compile before */
+TEST_F(sgx_compile_test, fragment_derivative_walk_is_not_exponential)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *uv =
+      var(nir_var_shader_in, glsl_vec_type(2), "uv", VARYING_SLOT_VAR0);
+   nir_variable *smp =
+      var(nir_var_uniform,
+          glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+          "t", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   struct nir_tex_builder tb = {};
+   tb.coord = nir_load_var(&b, uv);
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = GLSL_SAMPLER_DIM_2D;
+   tb.dest_type = nir_type_float32;
+   nir_def *v = nir_build_tex_struct(&b, nir_texop_tex, tb);
+   for (unsigned k = 0; k < 48; k++)
+      v = nir_fmul(&b, v, v);
+   nir_store_var(&b, col, nir_ddx(&b, v), 0xf);
+
+   ASSERT_TRUE(compile()) << out.log;
+   ASSERT_EQ(out.n_samples, 1u) << out.log;
+   EXPECT_TRUE(out.samples[0].dependent) << out.log;
+}
+
+/* the SGX530 keeps a derivative's texel on the PDS: helper instances there
+ * are unmeasured */
+TEST_F(sgx_compile_test, sgx530_derivative_of_texture_stays_pds)
+{
+   sgx530 = true;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *uv =
+      var(nir_var_shader_in, glsl_vec_type(2), "uv", VARYING_SLOT_VAR0);
+   nir_variable *smp =
+      var(nir_var_uniform,
+          glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+          "t", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   struct nir_tex_builder tb = {};
+   tb.coord = nir_load_var(&b, uv);
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = GLSL_SAMPLER_DIM_2D;
+   tb.dest_type = nir_type_float32;
+   nir_def *t = nir_build_tex_struct(&b, nir_texop_tex, tb);
+   nir_store_var(&b, col, nir_ddx(&b, t), 0xf);
+
+   ASSERT_TRUE(compile()) << out.log;
+   ASSERT_EQ(out.n_samples, 1u) << out.log;
+   EXPECT_FALSE(out.samples[0].dependent) << out.log;
+}
+
+/* without a derivative the fast PDS path stays: no smp at all */
+TEST_F(sgx_compile_test, fragment_texture_without_derivative_stays_pds)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *uv =
+      var(nir_var_shader_in, glsl_vec_type(2), "uv", VARYING_SLOT_VAR0);
+   nir_variable *smp =
+      var(nir_var_uniform,
+          glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+          "t", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   struct nir_tex_builder tb = {};
+   tb.coord = nir_load_var(&b, uv);
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = GLSL_SAMPLER_DIM_2D;
+   tb.dest_type = nir_type_float32;
+   nir_store_var(&b, col, nir_build_tex_struct(&b, nir_texop_tex, tb), 0xf);
+
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   ASSERT_EQ(out.n_samples, 1u) << out.log;
+   EXPECT_FALSE(out.samples[0].dependent) << out.log;
+   EXPECT_EQ(disasm().find("smp"), std::string::npos) << disasm();
+}
+
 /* a derivative of a vector with a constant component: that component's is
  * 0, not an fdsx of the constant (an F16 one had no format select in fdsx:
  * "16-bit constant in a 32-bit instruction"; the cube LOD lowering builds
@@ -1654,6 +1772,39 @@ TEST_F(sgx_depth_test, fragment_depth_not_split)
          wrote = i;
    }
    EXPECT_GE(wrote, 0) << disasm();
+}
+
+/* the derivative flag must not eat the r32 plane index: a float texture is
+ * read as four F32 planes, and shifting their index makes every component
+ * sample the next channel (dEQP's highp dFdx of texture sampled plane 1) */
+TEST_F(sgx_compile_test, derivative_of_r32_plane_keeps_plane_index)
+{
+   native = true;
+   tex_r32x4 = 1;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *uv =
+      var(nir_var_shader_in, glsl_vec_type(2), "uv", VARYING_SLOT_VAR0);
+   nir_variable *smp =
+      var(nir_var_uniform,
+          glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+          "t", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   struct nir_tex_builder tb = {};
+   tb.coord = nir_load_var(&b, uv);
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = GLSL_SAMPLER_DIM_2D;
+   tb.dest_type = nir_type_float32;
+   nir_def *t = nir_build_tex_struct(&b, nir_texop_tex, tb);
+   nir_store_var(&b, col, nir_ddx(&b, nir_channel(&b, t, 0)), 0xf);
+   struct sgx_compile_options o = {};
+   o.tex_r32x4 = tex_r32x4;
+   ASSERT_TRUE(sgx_lower_tex(b.shader, &o));
+   ASSERT_TRUE(compile()) << out.log;
+   ASSERT_EQ(out.n_samples, 1u) << out.log;
+   EXPECT_EQ(out.samples[0].plane, 0u) << out.log;
 }
 
 /* a derivative never writes a register it reads: the neighbours of a quad
@@ -2151,6 +2302,7 @@ TEST_F(sgx_compile_test, vertex_int_alu)
    EXPECT_TRUE(has(", #31 ")) << disasm();
    /* 0x0ff00000 as a rotated 16-bit immediate */
    EXPECT_TRUE(has("rot=")) << disasm();
+   /* (no precision: a desktop integer, two exact rows) */
    EXPECT_FALSE(has("fmad")) << disasm();
 }
 
@@ -2642,21 +2794,330 @@ TEST_F(sgx_compile_test, int_varying_constant_halves)
    EXPECT_TRUE(lo && hi) << disasm();
 }
 
-/* an integer varying in a layout without split: an error, not a raw word
- * iterated as an F32 */
-TEST_F(sgx_compile_test, int_varying_unsplit_fails)
+/* a lowp/mediump integer is now a single exact F32 dword, so a layout that
+ * doesn't split integer varyings compiles instead of failing */
+TEST_F(sgx_compile_test, int_varying_unsplit_is_f32)
 {
    native = true;
-   drop_split = true;
    int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
       return nir_imul(b, x, y);
    });
-   ASSERT_FALSE(compile());
-   EXPECT_NE(std::string(out.log ? out.log : "").find("not split"),
-             std::string::npos);
+   nir_find_variable_with_location(b.shader, nir_var_shader_out,
+                                   VARYING_SLOT_VAR0)
+      ->data.precision = GLSL_PRECISION_MEDIUM;
+   struct sgx_varyings vv;
+   sgx_assign_varyings(b.shader, true, &vv);
+   ASSERT_EQ(vv.n, 1u);
+   EXPECT_FALSE(vv.v[0].split);
+   EXPECT_EQ(vv.v[0].rows, 1u);
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   /* the integer is converted to an exact float on the way out, narrowed to
+    * the low half a mediump value defines (one pck, no halves to rejoin) */
+   EXPECT_TRUE(has("pck.f32.s16")) << disasm();
+   EXPECT_FALSE(has("pck.f32.u16")) << disasm();
 }
 
-/* integer varyings as two exact 16-bit halves: two sets per row, written
+/* desktop GLSL's integers have no precision: 32 bits, two exact rows, never
+ * the narrowed dword; and a highp one likewise */
+TEST_F(sgx_compile_test, int_varying_desktop_and_highp_keep_both_halves)
+{
+   for (unsigned p = 0; p < 2; p++) {
+      native = true;
+      int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+         return nir_imul(b, x, y);
+      });
+      nir_find_variable_with_location(b.shader, nir_var_shader_out,
+                                      VARYING_SLOT_VAR0)
+         ->data.precision = p ? GLSL_PRECISION_HIGH : GLSL_PRECISION_NONE;
+      struct sgx_varyings vv;
+      sgx_assign_varyings(b.shader, true, &vv);
+      ASSERT_EQ(vv.n, 1u);
+      EXPECT_TRUE(vv.v[0].split) << p;
+      EXPECT_EQ(vv.v[0].rows, 2u) << p;
+      ASSERT_TRUE(compile()) << out.log;
+      expect_decodes();
+      EXPECT_TRUE(has("pck.f32.u16 o")) << disasm();
+      sgx_shader_free(&out);
+      compiled = false;
+      ralloc_free(b.shader);
+      b.shader = NULL;
+   }
+}
+
+/* the NaN guard is the narrowed dword's: a highp output carrying float bits
+ * keeps them */
+TEST_F(sgx_compile_test, highp_float_bits_output_is_not_guarded)
+{
+   start(MESA_SHADER_VERTEX);
+   nir_variable *a = var(nir_var_shader_in, glsl_float_type(), "a",
+                         VERT_ATTRIB_GENERIC0);
+   nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(),
+                           "gl_Position", VARYING_SLOT_POS);
+   nir_variable *v = var(nir_var_shader_out, glsl_int_type(), "v",
+                         VARYING_SLOT_VAR0);
+   v->data.interpolation = INTERP_MODE_FLAT;
+   v->data.precision = GLSL_PRECISION_HIGH;
+   nir_store_var(&b, pos, nir_imm_vec4(&b, 0, 0, 0, 1), 0xf);
+   nir_store_var(&b, v,
+                 nir_fadd(&b, nir_load_var(&b, a), nir_load_var(&b, a)), 1);
+   EXPECT_FALSE(sgx_nir_sanitize_nan_varyings(b.shader));
+}
+
+/* dEQP's builtin_functions.precision.*_vertex cases leave a float in a flat
+ * mediump int varying (st lowers floatBitsToUint).  A float operation is not
+ * integer ALU, so the value must keep both 16-bit halves in the one exact
+ * F32 dword: narrowing it, or splitting the vector into two rows, changes
+ * the bits the fragment shader reads back. */
+TEST_F(sgx_compile_test, vertex_float_bits_vector_keeps_both_halves)
+{
+   native = true;
+   start(MESA_SHADER_VERTEX);
+   nir_variable *a = var(nir_var_shader_in, glsl_vector_type(GLSL_TYPE_FLOAT, 3), "a",
+                         VERT_ATTRIB_GENERIC0);
+   nir_variable *bv = var(nir_var_shader_in, glsl_vector_type(GLSL_TYPE_FLOAT, 3), "b",
+                          VERT_ATTRIB_GENERIC1);
+   nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(),
+                           "gl_Position", VARYING_SLOT_POS);
+   nir_variable *r = var(nir_var_shader_out, glsl_vector_type(GLSL_TYPE_INT, 3), "r",
+                         VARYING_SLOT_VAR0);
+   r->data.interpolation = INTERP_MODE_FLAT;
+   r->data.precision = GLSL_PRECISION_MEDIUM;
+   nir_store_var(&b, pos, nir_imm_vec4(&b, 0, 0, 0, 1), 0xf);
+   nir_store_var(&b, r,
+                 nir_fadd(&b, nir_load_var(&b, a), nir_load_var(&b, bv)),
+                 0x7);
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("pck.f32.s16")) << disasm();
+   EXPECT_TRUE(has("pck.f32.u16")) << disasm();
+   /* both packs feed the fmad that rebuilds one dword, not two TA rows */
+   EXPECT_FALSE(has("pck.f32.s16 o")) << disasm();
+   EXPECT_FALSE(has("pck.f32.u16 o")) << disasm();
+}
+
+/* st folds floatBitsToUint(v) into the VS's IO store: the store asks for
+ * int32 while the value is still a float result.  That is the only kind of
+ * flat int a NaN guard may touch.  An integer subtraction that happens to
+ * produce 0xfffffffd is a number and must keep its bits. */
+TEST_F(sgx_compile_test, flat_int_bitcast_carrier_zeroes_nan_bits)
+{
+   start(MESA_SHADER_VERTEX);
+   nir_variable *a = var(nir_var_shader_in, glsl_float_type(), "a",
+                         VERT_ATTRIB_GENERIC0);
+   nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(),
+                           "gl_Position", VARYING_SLOT_POS);
+   nir_variable *v = var(nir_var_shader_out, glsl_int_type(), "v",
+                         VARYING_SLOT_VAR0);
+   v->data.interpolation = INTERP_MODE_FLAT;
+   v->data.precision = GLSL_PRECISION_MEDIUM;
+   nir_store_var(&b, pos, nir_imm_vec4(&b, 0, 0, 0, 1), 0xf);
+   nir_store_var(&b, v,
+                 nir_fadd(&b, nir_load_var(&b, a), nir_load_var(&b, a)), 1);
+
+   EXPECT_TRUE(sgx_nir_sanitize_nan_varyings(b.shader));
+
+   unsigned nsel = 0, nieq = 0, niand = 0;
+   nir_foreach_block (block, nir_shader_get_entrypoint(b.shader)) {
+      nir_foreach_instr (instr, block) {
+         if (instr->type == nir_instr_type_alu) {
+            nir_alu_instr *alu = nir_instr_as_alu(instr);
+            if (alu->op == nir_op_bcsel)
+               nsel++;
+            if (alu->op == nir_op_ieq)
+               nieq++;
+            if (alu->op == nir_op_iand)
+               niand++;
+         }
+      }
+   }
+   EXPECT_EQ(nsel, 1u);
+   EXPECT_EQ(nieq, 1u);
+   EXPECT_GE(niand, 2u);
+
+   /* an integer number with a NaN-shaped value is not a carrier */
+   start(MESA_SHADER_VERTEX);
+   a = var(nir_var_shader_in, glsl_uint_type(), "a", VERT_ATTRIB_GENERIC0);
+   pos = var(nir_var_shader_out, glsl_vec4_type(), "gl_Position",
+             VARYING_SLOT_POS);
+   v = var(nir_var_shader_out, glsl_int_type(), "v", VARYING_SLOT_VAR0);
+   v->data.interpolation = INTERP_MODE_FLAT;
+   nir_store_var(&b, pos, nir_imm_vec4(&b, 0, 0, 0, 1), 0xf);
+   nir_store_var(&b, v,
+                 nir_isub(&b, nir_load_var(&b, a), nir_imm_int(&b, 3)), 1);
+   EXPECT_FALSE(sgx_nir_sanitize_nan_varyings(b.shader));
+}
+
+/* A mediump unsigned output wants the integer value, not the bits: wrapping
+ * subtractions (uint.lowp_sub_vertex) produce 0xfffffffd, which matches the
+ * float NaN pattern but is a perfectly good number.  Only the transport flag
+ * follows the output's precision; the NaN guard is keyed to the VS's float
+ * origin and is never applied here. */
+TEST_F(sgx_compile_test, flat_int_value_carrier_keeps_its_bits)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *v = var(nir_var_shader_in, glsl_int_type(), "v",
+                         VARYING_SLOT_VAR0);
+   v->data.interpolation = INTERP_MODE_FLAT;
+   v->data.precision = GLSL_PRECISION_HIGH;
+   nir_variable *o = var(nir_var_shader_out, glsl_uint_type(), "o",
+                         FRAG_RESULT_DATA0);
+   o->data.precision = GLSL_PRECISION_MEDIUM;
+   nir_store_var(&b, o, nir_load_var(&b, v), 1);
+
+   EXPECT_FALSE(sgx_bitcast_carrier(b.shader, v));
+   EXPECT_FALSE(sgx_nir_sanitize_nan_varyings(b.shader));
+   struct sgx_varyings fv;
+   sgx_assign_varyings(b.shader, false, &fv);
+   ASSERT_EQ(fv.n, 1u);
+   EXPECT_FALSE(fv.v[0].bits);
+   EXPECT_FALSE(sgx_varying_bits(&fv, VARYING_SLOT_VAR0));
+
+   /* the same carrier read into a highp uint is raw float bits */
+   start(MESA_SHADER_FRAGMENT);
+   v = var(nir_var_shader_in, glsl_int_type(), "v", VARYING_SLOT_VAR0);
+   v->data.interpolation = INTERP_MODE_FLAT;
+   v->data.precision = GLSL_PRECISION_MEDIUM;
+   o = var(nir_var_shader_out, glsl_uint_type(), "o", FRAG_RESULT_DATA0);
+   o->data.precision = GLSL_PRECISION_HIGH;
+   nir_store_var(&b, o, nir_load_var(&b, v), 1);
+   EXPECT_TRUE(sgx_bitcast_carrier(b.shader, v));
+   sgx_assign_varyings(b.shader, false, &fv);
+   ASSERT_EQ(fv.n, 1u);
+   EXPECT_TRUE(fv.v[0].bits);
+   EXPECT_TRUE(sgx_varying_bits(&fv, VARYING_SLOT_VAR0));
+}
+
+/* A negative highp int next to a float-bit carrier keeps its own bits: the
+ * guard follows the origin of each varying, not the other one's presence. */
+TEST_F(sgx_compile_test, highp_negative_int_next_to_carrier_is_not_guarded)
+{
+   start(MESA_SHADER_VERTEX);
+   nir_variable *a = var(nir_var_shader_in, glsl_float_type(), "a",
+                         VERT_ATTRIB_GENERIC0);
+   nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(),
+                           "gl_Position", VARYING_SLOT_POS);
+   nir_variable *hi = var(nir_var_shader_out, glsl_int_type(), "hi",
+                          VARYING_SLOT_VAR1);
+   nir_variable *c = var(nir_var_shader_out, glsl_int_type(), "c",
+                         VARYING_SLOT_VAR0);
+   hi->data.interpolation = INTERP_MODE_FLAT;
+   c->data.interpolation = INTERP_MODE_FLAT;
+   c->data.precision = GLSL_PRECISION_MEDIUM;
+   nir_store_var(&b, pos, nir_imm_vec4(&b, 0, 0, 0, 1), 0xf);
+   nir_store_var(&b, hi, nir_imm_int(&b, -3), 1);
+   nir_store_var(&b, c, nir_fadd(&b, nir_load_var(&b, a),
+                                 nir_load_var(&b, a)), 1);
+
+   EXPECT_TRUE(sgx_nir_sanitize_nan_varyings(b.shader));
+   unsigned nsel = 0;
+   nir_foreach_block (block, nir_shader_get_entrypoint(b.shader)) {
+      nir_foreach_instr (instr, block) {
+         if (instr->type == nir_instr_type_alu &&
+             nir_instr_as_alu(instr)->op == nir_op_bcsel)
+            nsel++;
+      }
+   }
+   EXPECT_EQ(nsel, 1u); /* only the float carrier is guarded */
+}
+
+/* unpackHalf2x16's ivec carrier travels in one F32 dword with a 24-bit
+ * rounding: exact for half bit patterns, not for arbitrary ints.  No NaN
+ * guard is applied to a vector (its rows come from several vertices). */
+TEST_F(sgx_compile_test, ivec_bitcast_carrier_is_not_guarded)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *v = var(nir_var_shader_in, glsl_ivec2_type(), "v",
+                         VARYING_SLOT_VAR0);
+   v->data.interpolation = INTERP_MODE_FLAT;
+   v->data.precision = GLSL_PRECISION_MEDIUM;
+   nir_variable *o = var(nir_var_shader_out, glsl_uvec2_type(), "o",
+                         FRAG_RESULT_DATA0);
+   o->data.precision = GLSL_PRECISION_HIGH;
+   nir_store_var(&b, o, nir_load_var(&b, v), 0x3);
+   EXPECT_FALSE(sgx_nir_sanitize_nan_varyings(b.shader));
+   EXPECT_TRUE(sgx_bitcast_carrier(b.shader, v));
+   struct sgx_varyings fv;
+   sgx_assign_varyings(b.shader, false, &fv);
+   ASSERT_EQ(fv.n, 1u);
+   EXPECT_TRUE(fv.v[0].bits);
+
+   start(MESA_SHADER_VERTEX);
+   nir_variable *a = var(nir_var_shader_in, glsl_vec2_type(), "a",
+                         VERT_ATTRIB_GENERIC0);
+   nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(),
+                           "gl_Position", VARYING_SLOT_POS);
+   nir_variable *r = var(nir_var_shader_out, glsl_ivec2_type(), "r",
+                         VARYING_SLOT_VAR0);
+   r->data.interpolation = INTERP_MODE_FLAT;
+   nir_store_var(&b, pos, nir_imm_vec4(&b, 0, 0, 0, 1), 0xf);
+   nir_store_var(&b, r, nir_fadd(&b, nir_load_var(&b, a),
+                                 nir_load_var(&b, a)), 0x3);
+   EXPECT_FALSE(sgx_nir_sanitize_nan_varyings(b.shader));
+}
+
+/* quad_loops wraps a loop's computed value in bcsel/phi after the integer
+ * ALU was made.  The narrow path must see through the wrapper: otherwise a
+ * mediump product computed in a loop stops being narrowed. */
+TEST_F(sgx_compile_test, mediump_int_varying_from_bcsel_and_phi_is_narrowed)
+{
+   start(MESA_SHADER_VERTEX);
+   nir_variable *a = var(nir_var_shader_in, glsl_uint_type(), "a",
+                         VERT_ATTRIB_GENERIC0);
+   nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(),
+                           "gl_Position", VARYING_SLOT_POS);
+   nir_variable *r = var(nir_var_shader_out, glsl_int_type(), "r",
+                         VARYING_SLOT_VAR0);
+   r->data.interpolation = INTERP_MODE_FLAT;
+   r->data.precision = GLSL_PRECISION_MEDIUM;
+   nir_store_var(&b, pos, nir_imm_vec4(&b, 0, 0, 0, 1), 0xf);
+
+   nir_def *x = nir_load_var(&b, a);
+   nir_def *prod = nir_imul(&b, x, nir_imm_int(&b, 3));
+   nir_def *sel = nir_bcsel(&b, nir_ige(&b, x, nir_imm_int(&b, 5)),
+                            prod, nir_imm_int(&b, 7));
+   nir_block *blk = nir_cursor_current_block(b.cursor);
+   nir_phi_instr *phi = nir_phi_instr_create(b.shader);
+   nir_def_init(&phi->instr, &phi->def, 1, 32);
+   nir_instr_insert(nir_before_block(blk), &phi->instr);
+   nir_phi_src *ps = nir_phi_instr_add_src(phi, blk, sel);
+   list_addtail(&ps->src.use_link, &sel->uses);
+   nir_store_var(&b, r, &phi->def, 1);
+
+   bool sgn = false, narrow = false;
+   ASSERT_TRUE(sgx_int_as_float_ex(b.shader, VARYING_SLOT_VAR0,
+                                   &sgn, &narrow));
+   EXPECT_TRUE(sgn);
+   EXPECT_TRUE(narrow);
+
+   /* nir_opt_algebraic folds a loop trip's ALU into constants; the wrapper
+    * is all that is left of the computation, and must still narrow. */
+   start(MESA_SHADER_VERTEX);
+   a = var(nir_var_shader_in, glsl_uint_type(), "a", VERT_ATTRIB_GENERIC0);
+   pos = var(nir_var_shader_out, glsl_vec4_type(), "gl_Position",
+             VARYING_SLOT_POS);
+   r = var(nir_var_shader_out, glsl_int_type(), "r", VARYING_SLOT_VAR0);
+   r->data.interpolation = INTERP_MODE_FLAT;
+   r->data.precision = GLSL_PRECISION_MEDIUM;
+   nir_store_var(&b, pos, nir_imm_vec4(&b, 0, 0, 0, 1), 0xf);
+   nir_def *folded = nir_bcsel(&b, nir_ige(&b, nir_load_var(&b, a),
+                                           nir_imm_int(&b, 5)),
+                               nir_imm_int(&b, 0x2d3c2d12),
+                               nir_imm_int(&b, 0xf1e1e0f));
+   blk = nir_cursor_current_block(b.cursor);
+   phi = nir_phi_instr_create(b.shader);
+   nir_def_init(&phi->instr, &phi->def, 1, 32);
+   nir_instr_insert(nir_before_block(blk), &phi->instr);
+   ps = nir_phi_instr_add_src(phi, blk, folded);
+   list_addtail(&ps->src.use_link, &folded->uses);
+   nir_store_var(&b, r, &phi->def, 1);
+   sgn = narrow = false;
+   ASSERT_TRUE(sgx_int_as_float_ex(b.shader, VARYING_SLOT_VAR0,
+                                   &sgn, &narrow));
+   EXPECT_TRUE(narrow);
+}
+
+/* highp integers as two exact 16-bit halves: two sets per row, written
  * with pck.f32.u16, joined with pck.u16.f32 */
 TEST_F(sgx_compile_test, int_varying_as_halves)
 {
@@ -2664,6 +3125,9 @@ TEST_F(sgx_compile_test, int_varying_as_halves)
    int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
       return nir_imul(b, x, y);
    });
+   nir_foreach_shader_out_variable (v, b.shader)
+      if (v->data.location == VARYING_SLOT_VAR0)
+         v->data.precision = GLSL_PRECISION_HIGH;
    struct sgx_varyings vv;
    sgx_assign_varyings(b.shader, true, &vv);
    ASSERT_EQ(vv.n, 1u);
@@ -2683,6 +3147,7 @@ TEST_F(sgx_compile_test, int_varying_as_halves)
    nir_variable *in =
       var(nir_var_shader_in, glsl_ivec4_type(), "r", VARYING_SLOT_VAR0);
    in->data.interpolation = INTERP_MODE_FLAT;
+   in->data.precision = GLSL_PRECISION_HIGH;
    nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
                            FRAG_RESULT_COLOR);
    nir_store_var(&b, col,
@@ -2692,6 +3157,34 @@ TEST_F(sgx_compile_test, int_varying_as_halves)
    expect_decodes();
    EXPECT_EQ(out.n_iters, 2u);
    EXPECT_TRUE(has("pck.u16.f32")) << disasm();
+}
+
+/* st packs small varyings into one ivecN, taking the precision of the first
+ * contributor: a highp integer packed after a lowp one still needs both
+ * exact halves, not one F32 dword. */
+TEST_F(sgx_compile_test, int_varying_packed_keeps_high_half)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      return nir_imul(b, x, y);
+   });
+   nir_foreach_shader_out_variable (v, b.shader)
+      if (v->data.location == VARYING_SLOT_VAR0) {
+         nir_variable_set_name(b.shader, v, "packed:a,b");
+         v->data.precision = GLSL_PRECISION_LOW;
+      }
+   struct sgx_varyings vv;
+   sgx_assign_varyings(b.shader, true, &vv);
+   /* the driver renames the packed variable after taking its layout */
+   nir_foreach_shader_out_variable (v, b.shader)
+      if (v->data.location == VARYING_SLOT_VAR0)
+         nir_variable_set_name(b.shader, v, "sgx_v0");
+   ASSERT_EQ(vv.n, 1u);
+   EXPECT_TRUE(vv.v[0].split);
+   EXPECT_EQ(vv.v[0].rows, 2u);
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("pck.f32.u16 o")) << disasm();
 }
 
 /* uniform blocks: ld.a.d from the block's address (constant ubo_base_k +
@@ -3175,6 +3668,43 @@ TEST_F(sgx_compile_test, noperspective_through_w)
    EXPECT_TRUE(has("frcp")) << disasm();
 }
 
+/* The PBE's colour word: red must land in byte 2, blue in byte 0, green in
+ * byte 1 and alpha in byte 3 for every packed target, including PBE 3 (565).
+ * A swapped red/blue here shows up as the 565 render target reading back
+ * with R and B interchanged. */
+TEST(sgx_pack_word, colour_channels_land_in_the_DDK_byte_order)
+{
+   glsl_type_singleton_init_or_ref();
+   nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT,
+                                                  sgx_nir_options(), "pack");
+   nir_def *channels = nir_vec4(&b, nir_imm_int(&b, 0x11),
+                                nir_imm_int(&b, 0x22),
+                                nir_imm_int(&b, 0x33),
+                                nir_imm_int(&b, 0xff));
+   nir_def *word = sgx_pack_word(&b, channels, 0xf, 1);
+   nir_function_impl *impl = nir_shader_get_entrypoint(b.shader);
+   nir_variable *tmp = nir_variable_create(b.shader, nir_var_function_temp,
+                                          glsl_uint_type(), "word");
+   nir_store_var(&b, tmp, word, 0x1);
+   NIR_PASS(_, b.shader, nir_opt_constant_folding);
+   nir_const_value *c = NULL;
+
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr (instr, block) {
+         if (instr->type == nir_instr_type_intrinsic) {
+            nir_intrinsic_instr *st = nir_instr_as_intrinsic(instr);
+
+            if (st->intrinsic == nir_intrinsic_store_deref &&
+                nir_deref_instr_get_variable(nir_src_as_deref(st->src[0])) == tmp)
+               c = nir_src_as_const_value(st->src[1]);
+         }
+      }
+   }
+   ASSERT_NE(c, nullptr);
+   EXPECT_EQ(c->u32, 0xff112233u); /* A in byte 3, R 2, G 1, B 0 */
+   ralloc_free(b.shader);
+   glsl_type_singleton_decref();
+}
 } /* namespace */
 
 /* The SGX530 option: a varying times itself plus a uniform-free constant,

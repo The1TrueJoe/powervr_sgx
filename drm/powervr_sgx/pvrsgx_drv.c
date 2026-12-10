@@ -163,7 +163,11 @@ static int pvrsgx_ioctl_dev_query(struct drm_device *drm, void *data, struct drm
 		c.ta_kick_exts = kick ? pvrsgx_cmd_ext_mask(kick) : 0;
 		c.transfer_exts = xfer ? pvrsgx_cmd_ext_mask(xfer) : 0;
 		if (!pvrsgx_allow_unisolated)	/* bring-up only, as the submit refuses it */
-			c.transfer_exts &= ~BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER);
+			c.transfer_exts &= ~(BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER) |
+					     BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_ZLS));
+		/* ZLS needs a microkernel that programs it. */
+		if (!(sdev->fw.features & PVRSGX_UKFW_SGX530_ZLS))
+			c.transfer_exts &= ~BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_ZLS);
 		return query_put(ptr, &args->size, &c, sizeof(c));
 	}
 	default:
@@ -307,6 +311,7 @@ void pvrsgx_remove_common(struct pvrsgx_device *sdev)
 	/* No new ioctl, and the running ones done, before the hardware goes. */
 	drm_dev_unplug(&sdev->base);
 	hw_stop(sdev);
+	pvrsgx_render_dbg_fini(sdev);
 }
 
 /*
@@ -449,6 +454,21 @@ static struct pci_driver pvrsgx_pci_driver = {
 
 struct workqueue_struct *pvrsgx_put_wq;
 
+/* Devices whose release hasn't run: an unbound one lives on until its last job, VM and file go. */
+static atomic_t pvrsgx_live = ATOMIC_INIT(0);
+static DECLARE_WAIT_QUEUE_HEAD(pvrsgx_live_wait);
+
+void pvrsgx_live_get(void)
+{
+	atomic_inc(&pvrsgx_live);
+}
+
+void pvrsgx_live_put(void)
+{
+	if (atomic_dec_and_test(&pvrsgx_live))
+		wake_up_all(&pvrsgx_live_wait);
+}
+
 static int __init pvrsgx_init(void)
 {
 	int err;
@@ -482,7 +502,8 @@ static void __exit pvrsgx_exit(void)
 	pvrsgx_of_unregister();
 	pvrsgx_aux_unregister();
 	pci_unregister_driver(&pvrsgx_pci_driver);
-	/* After every device: drains the puts that release them. */
+	wait_event(pvrsgx_live_wait, !atomic_read(&pvrsgx_live));
+	/* Then: drains the puts that released them, still returning. */
 	destroy_workqueue(pvrsgx_put_wq);
 }
 module_exit(pvrsgx_exit);

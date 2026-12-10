@@ -2120,6 +2120,15 @@ emit_i2f(struct sgx_ctx *c, struct sgx_ref d, struct sgx_ref a, bool sgn)
    emit_fmad(c, d, h, ref(SGX_F_K, 0x47800000), l);
 }
 
+/* A lowp/mediump whole number travels in one exact F32 dword: only its low
+ * 16 bits are meaningful, even when the ALU computed a wider product. */
+static void
+emit_i2f_narrow(struct sgx_ctx *c, struct sgx_ref d, struct sgx_ref a, bool sgn)
+{
+   emit_pck(c, sgn ? SGX_OP_PCK_F32_S16 : SGX_OP_PCK_F32_U16, d,
+            half16(a, false), ref(SGX_F_IMM, 0), &NOF);
+}
+
 /* uint(x) of |trunc(x)|, x = trunc'd value t: the high half floor(|t| /
  * 65536) and the low half |t| - 65536 * high, both exact, packed as u16 */
 static void
@@ -3553,6 +3562,11 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
          vtx_unpack(c, in, r, c->opts->vtx_fmt[r / 4]);
          return;
       }
+      bool isgn = false;
+      bool ifloat = c->stage == MESA_SHADER_FRAGMENT &&
+                    sgx_int_as_float(c->nir,
+                                     nir_intrinsic_io_semantics(in).location,
+                                     &isgn);
       if (r & SGX_IN_U8) {
          colour_unpack(c, in, r & ~SGX_IN_U8);
          return;
@@ -3579,6 +3593,15 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
             hr[j].h16 = 1;
          }
          set_refs(c, &in->def, hr, in->def.num_components);
+      } else if (ifloat) {
+         /* the F32 dword holds the whole number exactly: convert once,
+          * before any integer ALU reads it */
+         unsigned w = new_vreg(c, in->def.num_components);
+         for (unsigned j = 0; j < in->def.num_components; j++)
+            emit_f2i(c, vref(w, j), ref(SGX_F_PA, r + j), isgn);
+         v->kind = VAL_V;
+         v->n = w;
+         v->comp = 0;
       }
       return;
    }
@@ -3679,6 +3702,11 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
          }
          return;
       }
+      bool vsgn = false, vnarrow = false;
+      bool ifloat = c->stage == MESA_SHADER_VERTEX &&
+                    sgx_int_as_float_ex(c->nir,
+                                     nir_intrinsic_io_semantics(in).location,
+                                     &vsgn, &vnarrow);
       for (unsigned k = 0; k < 4; k++) {
          d[k] = ss[0][k] = ref(SGX_F_C, 48);
          int r = slot * 4 + k < ARRAY_SIZE(c->out_reg)
@@ -3695,6 +3723,23 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
             emit_pck(c, SGX_OP_PCK_F32_U16, ref(SGX_F_O, h), half16(x, true),
                      ref(SGX_F_IMM, 0), &NOF);
             continue;
+         }
+         if (ifloat) {
+            /* transform feedback above captured the original integer: only
+             * the iterated o register carries the exact F32 conversion, and
+             * a lowp/mediump value is its low 16 bits even after a wider
+             * product (dEQP's mediump_mul_vertex) */
+            struct sgx_ref f = vref(new_vreg(c, 1), 0);
+            /* a highp unsigned fragment output reads the raw bits: a float
+             * bitcast computed with integer ALU (unpackHalf2x16) then keeps
+             * its high 16 bits instead of the lowp/mediump narrow path */
+            if (vnarrow && !(c->vary && sgx_varying_bits(
+                                c->vary,
+                                nir_intrinsic_io_semantics(in).location)))
+               emit_i2f_narrow(c, f, x, vsgn);
+            else
+               emit_i2f(c, f, x, vsgn);
+            x = f;
          }
          d[k] = ref(SGX_F_O, r);
          ss[0][k] = x;
@@ -3917,7 +3962,8 @@ sample_only_load(struct sgx_ctx *c, nir_intrinsic_instr *ld, unsigned comps)
       nir_tex_instr *t = nir_instr_as_tex(ui);
       int ci = nir_tex_instr_src_index(t, nir_tex_src_coord);
       /* (a sample with its state in temporaries is dependent: emit_tex) */
-      if (t->op != nir_texop_tex || (t->backend_flags & SGX_TEX_PLANAR) ||
+      if (t->op != nir_texop_tex ||
+          (t->backend_flags & (SGX_TEX_PLANAR | SGX_TEX_DERIV)) ||
           nir_tex_instr_src_index(t, nir_tex_src_texture_handle) >= 0 ||
           ci < 0 || u != &t->src[ci].src ||
           nir_tex_instr_src_index(t, nir_tex_src_bias) >= 0 ||
@@ -4803,7 +4849,7 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
                 : NULL;
    if (he && !ss)
       ss = _mesa_hash_table_search(c->sample_set, he->data);
-   if (planar || hi >= 0)
+   if (planar || hi >= 0 || (tex->backend_flags & SGX_TEX_DERIV))
       ss = he = NULL;
    if (ss) {
       /* a set only samples read: no plain iteration (drop_sample_only_iters) */
@@ -4828,7 +4874,8 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
          return;
       }
    } else if (!vertex && bi < 0 && pi < 0 && !planar && !grad && hi < 0 &&
-              !(c->opts->sgx530 && s->dim == 3)) {
+              !(c->opts->sgx530 && s->dim == 3) &&
+              !(tex->backend_flags & SGX_TEX_DERIV)) {
       /* (the SGX530's PDS hands a sample two coordinates: a cube or a
        * volume is an smp) */
       /* (a whole varying, or its first components; directly or through a
@@ -6370,6 +6417,20 @@ mark_helpers(struct sgx_ctx *c)
    for (bool progress = true; progress;) {
       progress = false;
       list_for_each_entry (struct sgx_ins, i, &c->ins, link) {
+         if (!c->opts->sgx530 && i->kind == SGX_INS_SAMPLE &&
+             i->smp->dependent && !i->noskip &&
+             need_ref(nd, &i->op[0], i->rpt, false)) {
+            /* the texel the derivative reads: emit it with skipinv clear
+             * and keep its coordinate, LOD/bias, gradients and state live
+             * in the helper instances too */
+            i->noskip = true;
+            progress = true;
+            for (unsigned k = 1; k < i->nops; k++)
+               need_ref(nd, &i->op[k], i->rpt, true);
+            if (i->pred)
+               BITSET_SET(nd, NEED_P + (i->pred & 3) - 1);
+            continue;
+         }
          if (i->kind != SGX_INS_ALU || i->noskip)
             continue;
          bool hit =
@@ -7983,6 +8044,12 @@ static const struct debug_named_value sgx_debug_options[] = {
     "Keep 1 * k - x as is (a limm for src0), not x * -1 + k"},
    {"unrollexits", SGX_DBG_UNROLL_EXITS,
     "Unroll loops that can exit early (into select trees)"},
+   {"noquadloops", SGX_DBG_NO_QUAD_LOOPS,
+    "Leave loops whose pixels can leave at different trips as they are"},
+   {"loops", SGX_DBG_LOOPS,
+    "Print each loop with a divergent break and what became of it"},
+   {"noubocl", SGX_DBG_NO_UBO_CLAMP,
+    "Leave a uniform block load's offset in a register unclamped, and an if around it a branch"},
    {"notexcolor", SGX_DBG_NO_TEX_COLOR,
     "Unpack a texel that is the colour instead of moving its bytes"},
    {"nopackedcolor", SGX_DBG_NO_PACKED_COLOR,
@@ -8037,7 +8104,11 @@ sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
    c->tex_sample = _mesa_pointer_hash_table_create(c);
    if (!sgx_debug(c, SGX_DBG_NO_IF_TEST))
       find_if_compares(c, impl);
-   if (!sgx_debug(c, SGX_DBG_NO_COISSUE) && !opts->sgx530)
+   /* not in a pixel program: there its efo runs' results vary from run to
+    * run unless it has 97 or more temporaries (ISA.md "efo in pixel
+    * programs") */
+   if (!sgx_debug(c, SGX_DBG_NO_COISSUE) && !opts->sgx530 &&
+       c->stage != MESA_SHADER_FRAGMENT)
       find_efo(c, impl);
    if (c->stage == MESA_SHADER_FRAGMENT) {
       find_projected(c, impl);

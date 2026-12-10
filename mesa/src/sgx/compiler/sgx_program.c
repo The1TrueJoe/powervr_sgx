@@ -31,7 +31,9 @@ smp_template(struct sgx_ctx *c, const struct sgx_sample *s, uint64_t *w)
    struct sgx_ins *i = s->ins;
    struct sgx_isa_instr m;
    sgx_form_init(&m, SGX_OP_SMP);
-   m.skipinv = true;
+   /* a sample feeding a derivative runs on the quad's helper instances too:
+    * the neighbour must hold a real texel, not a stale register */
+   m.skipinv = !i->noskip;
    m.dim = s->dim == 3 ? 2 : 1;
    m.lod = s->lod;
    m.dst = (struct sgx_isa_src){.file = SGX_ISA_FILE_R};
