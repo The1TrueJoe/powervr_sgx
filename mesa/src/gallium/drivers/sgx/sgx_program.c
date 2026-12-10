@@ -5843,7 +5843,8 @@ sgx_create_shader_state(struct pipe_context *pctx,
            BITFIELD64_RANGE(FRAG_RESULT_DATA1, 7)))
          so->rt_target = 1;
       so->dep_lod_units = dep_lod_units(nir);
-      so->offset_units = offset_units(nir);
+      /* (the SGX545 only: the SGX530 keeps nir_lower_tex's offsets) */
+      so->offset_units = host_tiled ? 0 : offset_units(nir);
       /* a capture past what the vertex program can store (xfb_fits): the
        * link fails, with the reason, rather than the capture dropping
        * outputs */
