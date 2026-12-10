@@ -4,10 +4,11 @@
 /*
  * Contexts, jobs and the scheduler. One drm_sched scheduler with a credit limit
  * of one: a single job on the GPU at a time. Each job becomes one kernel CCB
- * command and is complete when the microkernel has finished it. A microkernel
- * that counts finished jobs (PVRSGX_UKFW_DONE_SEQ) interrupts for each one, and
- * a slow poll is only a backstop; with an older one, completion is also polled
- * every jiffy while jobs are out.
+ * command and is complete when the microkernel has finished it. It interrupts
+ * for each finished render and transfer, and a slow poll is only a backstop.
+ * A null job does no GPU work, and only a microkernel that counts finished jobs
+ * (PVRSGX_UKFW_DONE_SEQ) interrupts for it: with an older one, completion is
+ * polled every jiffy while a null job is the oldest out.
  */
 
 #include <drm/drm_auth.h>
@@ -305,12 +306,22 @@ static bool pvrsgx_job_fault_check(struct pvrsgx_device *sdev)
 	return fault;
 }
 
+/* How long the poll waits while jobs are out: a backstop to the interrupt. */
+#define PVRSGX_POLL_BACKSTOP (HZ / 10)
+
+/* Whether @job's completion raises no interrupt, so must be polled for soon. */
+static bool job_polled(struct pvrsgx_device *sdev, struct pvrsgx_job *job)
+{
+	return job->type == DRM_POWERVR_SGX_JOB_TYPE_NULL &&
+	       !(sdev->fw.features & PVRSGX_UKFW_DONE_SEQ);
+}
+
 /* Signal every job the firmware has finished. Runs in the IRQ thread and the poll work. */
 void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 {
 	struct pvrsgx_job *job, *tmp;
 	unsigned long flags;
-	bool more, reap = false;
+	bool more, soon, reap = false;
 	LIST_HEAD(finished);
 	bool cookie;
 	u64 consumed;
@@ -343,7 +354,9 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 			reap = true;
 		}
 	}
-	more = !list_empty(&sdev->active);
+	job = list_first_entry_or_null(&sdev->active, struct pvrsgx_job, node);
+	more = job;
+	soon = job && job_polled(sdev, job);
 	spin_unlock_irqrestore(&sdev->fence_lock, flags);
 
 	list_for_each_entry(job, &finished, node) {
@@ -367,10 +380,8 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 
 	if (more && pvrsgx_job_fault_check(sdev))
 		return;
-	/* With a count the interrupt does it, and the poll is only a backstop. */
 	if (more)
-		mod_delayed_work(sdev->wq, &sdev->poll_work,
-				 sdev->fw.features & PVRSGX_UKFW_DONE_SEQ ? HZ / 10 : 1);
+		mod_delayed_work(sdev->wq, &sdev->poll_work, soon ? 1 : PVRSGX_POLL_BACKSTOP);
 }
 
 static void reap_work_fn(struct work_struct *work)
@@ -531,8 +542,11 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 				    sent, job->render.nkicks, err);
 		job->sent_in_part = true;
 		drm_sched_fault(&sdev->sched);
-	} else {
+	} else if (job_polled(sdev, job)) {
 		mod_delayed_work(sdev->wq, &sdev->poll_work, 0);
+	} else {
+		/* The interrupt reports it; a poll already due sooner stays. */
+		queue_delayed_work(sdev->wq, &sdev->poll_work, PVRSGX_POLL_BACKSTOP);
 	}
 	drm_dev_exit(idx);
 	return fence;
