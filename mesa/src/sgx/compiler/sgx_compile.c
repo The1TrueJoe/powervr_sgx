@@ -667,6 +667,41 @@ emit_runs(struct sgx_ctx *c, unsigned form, unsigned wmask,
           struct sgx_ref dst[4], unsigned nsrc, struct sgx_ref src[][4],
           const struct fieldset *fs, uint8_t pred)
 {
+   /* the SGX530 reads src0's abs bit of fmad, fadm and fmsa as a negate
+    * (ISA.md "SGX530"): src0 takes |x| from a register, max(x, -x) */
+   struct sgx_ref s530[3][4];
+   if (c->opts->sgx530 && nsrc == 3 &&
+       (form == SGX_OP_FMAD || form == SGX_OP_FADM || form == SGX_OP_FMSA)) {
+      bool abs0 = false;
+      for (unsigned k = 0; k < 4; k++)
+         abs0 |= (wmask >> k & 1) && src[0][k].abs;
+      if (abs0) {
+         unsigned t = new_vreg(c, 4);
+         struct sgx_ref td[4], mx[3][4];
+         memcpy(s530, src, sizeof(s530));
+         for (unsigned k = 0; k < 4; k++) {
+            bool ab = src[0][k].abs;
+
+            td[k] = vref(t, k);
+            mx[0][k] = mx[1][k] = mx[2][k] = src[0][k];
+            mx[0][k].abs = mx[1][k].abs = mx[2][k].abs = 0;
+            if (ab) {
+               mx[0][k].neg = mx[1][k].neg = 0;
+               mx[2][k].neg = 1;
+            }
+            s530[0][k] = td[k];
+            if (ab && src[0][k].neg) {
+               /* src0 has no negate: -|x| * y = |x| * -y */
+               if (form != SGX_OP_FMAD)
+                  sgx_fail(c, "%s: -|src0|", sgx_form_name(form));
+               s530[1][k].neg ^= 1;
+            }
+         }
+         /* (sub 1 is max(src1, src2) there) */
+         emit_runs_raw(c, SGX_OP_FMINMAX, wmask, td, 3, mx, &(struct fieldset){0}, 0);
+         src = s530;
+      }
+   }
    bool clash = false;
    for (unsigned w = 0; w < 4; w++)
       for (unsigned k = w + 1; k < 4; k++)
