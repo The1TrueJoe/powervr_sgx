@@ -3393,6 +3393,59 @@ TEST_F(sgx_compile_test, int_varying_packed_keeps_high_half)
    EXPECT_TRUE(has("pck.f32.u16 o")) << disasm();
 }
 
+/* Past ten sets the layout narrows what ES allows, and a packed slot goes by
+ * its own precision, the widest of what it holds (mesa/patches/0014): a slot
+ * of lowp/mediump integers narrows (dEQP's transform_feedback.array.
+ * interleaved.*.lowp_ivec3, 21 components that st packs into six slots, and
+ * the columns of precision.matrixcompmult.*_fragment.mat4x3's flat inputs),
+ * one holding a highp or desktop integer keeps both halves.  At full width the
+ * packed-name rule still keeps every packed slot at two rows. */
+TEST_F(sgx_compile_test, int_varying_packed_narrows_by_its_precision)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *v = var(nir_var_shader_in, glsl_vector_type(GLSL_TYPE_INT, 4),
+                         "packed:v_varA[0],v_varA[1]", VARYING_SLOT_VAR0);
+   v->data.interpolation = INTERP_MODE_FLAT;
+   const unsigned narrow[] = {GLSL_PRECISION_LOW, GLSL_PRECISION_MEDIUM};
+   for (unsigned p : narrow) {
+      v->data.precision = p;
+      EXPECT_FALSE(sgx_split_integer_varying_narrowing(v)) << p;
+      EXPECT_TRUE(sgx_split_integer_varying(v)) << p;
+   }
+   const unsigned wide[] = {GLSL_PRECISION_HIGH, GLSL_PRECISION_NONE};
+   for (unsigned p : wide) {
+      v->data.precision = p;
+      EXPECT_TRUE(sgx_split_integer_varying_narrowing(v)) << p;
+      EXPECT_TRUE(sgx_split_integer_varying(v)) << p;
+   }
+   /* a float is never split */
+   nir_variable *f = var(nir_var_shader_in, glsl_vec4_type(), "f",
+                         VARYING_SLOT_VAR1);
+   f->data.precision = GLSL_PRECISION_HIGH;
+   EXPECT_FALSE(sgx_split_integer_varying_narrowing(f));
+}
+
+/* A flat float packed into the ivec is a bit pattern, not a number.  The
+ * narrow layout carries a lowp/mediump integer through i2f/f2i in one F32
+ * dword, which rounds that payload away (a flat mediump float reads as zero,
+ * a flat lowp vec2 loses Inf/NaN).  lower_packed_varyings puts "~f" in the
+ * slot's name (0015, so it survives st's IO re-lowering); it must keep both
+ * exact 16-bit rows like a highp integer, while a slot of real lowp/mediump
+ * integers still narrows. */
+TEST_F(sgx_compile_test, int_varying_packed_float_bits_keep_both_halves)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *v = var(nir_var_shader_in, glsl_vector_type(GLSL_TYPE_INT, 4),
+                         "packed:a,b~f", VARYING_SLOT_VAR0);
+   v->data.interpolation = INTERP_MODE_FLAT;
+   v->data.precision = GLSL_PRECISION_MEDIUM;
+   EXPECT_TRUE(sgx_split_integer_varying_narrowing(v));
+   v->data.precision = GLSL_PRECISION_LOW;
+   EXPECT_TRUE(sgx_split_integer_varying_narrowing(v));
+   nir_variable_set_name(b.shader, v, "packed:a,b");
+   EXPECT_FALSE(sgx_split_integer_varying_narrowing(v));
+}
+
 /* uniform blocks: ld.a.d from the block's address (constant ubo_base_k +
  * block), the immediate counting words from base + 4; word 0 and offsets in
  * a register through an address computed first */

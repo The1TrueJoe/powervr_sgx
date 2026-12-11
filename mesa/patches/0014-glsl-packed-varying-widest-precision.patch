@@ -1,0 +1,35 @@
+glsl: a flat packed varying takes the widest precision of what it holds
+
+lower_packed_varyings gave a packed varying the precision of the first
+varying packed into it and only appended the names of the others, so a
+highp integer packed after a lowp one sat in a "lowp" slot.  A driver that
+carries a lowp/mediump integer narrower than a highp one could not tell
+from the packed variable whether it may: every packed slot had to be
+taken as highp.
+
+Keep the widest precision of the varyings packed into a flat slot (the
+ivec that holds integers and flat floats): none (desktop GLSL) over highp
+over mediump over lowp.  Precision only allows an implementation less, so
+a wider one is always correct.  An interpolated slot keeps its first
+varying's, as before.
+
+--- a/src/compiler/glsl/gl_nir_lower_packed_varyings.c
++++ b/src/compiler/glsl/gl_nir_lower_packed_varyings.c
+@@ -312,6 +312,17 @@
+        */
+       var->data.always_active_io |= unpacked_var->data.always_active_io;
+ 
++      /* A flat slot (integers and flat floats, an ivec) takes the widest
++       * precision of the varyings packed here (none, then highp, mediump,
++       * lowp: GLSL_PRECISION_* in that order), not the first one's: a highp
++       * integer after a lowp one keeps the slot highp.
++       */
++      if (var->data.interpolation == INTERP_MODE_FLAT &&
++          var->data.precision != GLSL_PRECISION_NONE &&
++          (unpacked_var->data.precision == GLSL_PRECISION_NONE ||
++           unpacked_var->data.precision < var->data.precision))
++         var->data.precision = unpacked_var->data.precision;
++
+       /* For geometry shader inputs, only update the packed variable name the
+        * first time we visit each component.
+        */

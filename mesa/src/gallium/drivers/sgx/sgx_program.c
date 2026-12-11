@@ -1352,8 +1352,21 @@ cmp_varying(const void *a, const void *b)
  * moves up one set.  legacy_flat: a flat built-in is flat (flat_only_inputs
  * fetches it from the provoking vertex); not on the SGX530, whose draw
  * module handles flat shading itself.  narrow: lowp/mediump integers take
- * one F32 dword (sgx_split_integer_varying); otherwise every integer keeps
- * its two exact rows.  quiet: no overflow warning (a narrow pass follows). */
+ * one F32 dword (sgx_split_integer_varying_narrowing), a packed slot of them
+ * too; otherwise every integer keeps its two exact rows.  quiet: no overflow
+ * warning (a narrow pass follows). */
+/* Whether an integer varying keeps two rows: at full width every one does;
+ * a narrowing layout narrows a packed slot by its widest precision, where
+ * the packed-name rule would keep a slot of lowp ivec3 array elements (or of
+ * a lowp flat mat4x3's columns, which st packs as ints) at two rows each and
+ * the layout over ten sets */
+static bool
+split_integer(const nir_variable *var, bool narrow)
+{
+   return narrow ? sgx_split_integer_varying_narrowing(var)
+                 : sgx_split_integer_varying(var);
+}
+
 static void
 assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
                      bool legacy_flat, bool narrow, bool quiet)
@@ -1406,7 +1419,7 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
    for (unsigned i = 0; i < n; i++) {
       unsigned slot = vars[i]->data.location - VARYING_SLOT_VAR0;
 
-      if (!sgx_split_integer_varying(vars[i]))
+      if (!split_integer(vars[i], narrow))
          continue;
       for (unsigned r = 0;
            r < glsl_count_vec4_slots(vars[i]->type, false, false); r++)
@@ -1442,7 +1455,7 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
       /* highp integers travel as two exact 16-bit rows; lowp/mediump ones
        * are converted to a single F32 dword by the compiler (emit_i2f /
        * emit_f2i) and keep their declared precision */
-      bool split = sgx_split_integer_varying(var);
+      bool split = split_integer(var, narrow);
       /* a float sharing an integer's slot (another location_frac) is in the
        * slot's first set; one over several such slots would need every
        * other set, which a varying can't say */
