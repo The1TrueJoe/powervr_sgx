@@ -2343,6 +2343,50 @@ TEST_F(sgx_compile_test, fragment_volume_sample_is_3d)
    }
 }
 
+/* textureGrad in a vertex shader: a vertex sample's gradients are the
+ * shader's own, so the LOD is lower_gradient's (sgx_txd_lowered); before
+ * this emit_tex refused it ("texture op 3") and the whole draw went without
+ * a program */
+TEST_F(sgx_compile_test, vertex_gradient_sample_is_a_lod)
+{
+   native = true;
+   start(MESA_SHADER_VERTEX);
+   nir_variable *uv =
+      var(nir_var_shader_in, glsl_vec_type(2), "uv", VERT_ATTRIB_GENERIC0);
+   nir_variable *smp =
+      var(nir_var_uniform,
+          glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+          "t", -1);
+   nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(), "gl_Position",
+                           VARYING_SLOT_POS);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   nir_tex_instr *tx = nir_tex_instr_create(b.shader, 5);
+   tx->op = nir_texop_txd;
+   tx->sampler_dim = GLSL_SAMPLER_DIM_2D;
+   tx->dest_type = nir_type_float32;
+   tx->coord_components = 2;
+   tx->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, nir_load_var(&b, uv));
+   tx->src[1] =
+      nir_tex_src_for_ssa(nir_tex_src_ddx, nir_imm_vec2(&b, 0.01f, 0.0f));
+   tx->src[2] =
+      nir_tex_src_for_ssa(nir_tex_src_ddy, nir_imm_vec2(&b, 0.0f, 0.01f));
+   tx->src[3] = nir_tex_src_for_ssa(nir_tex_src_texture_deref, &sd->def);
+   tx->src[4] = nir_tex_src_for_ssa(nir_tex_src_sampler_deref, &sd->def);
+   nir_def_init(&tx->instr, &tx->def, 4, 32);
+   nir_builder_instr_insert(&b, &tx->instr);
+   nir_store_var(&b, pos, &tx->def, 0xf);
+
+   struct sgx_compile_options o = {};
+   o.native_integers = true;
+   EXPECT_TRUE(sgx_lower_tex(b.shader, &o));
+   /* (the LOD's txs is the driver's lower_txs to rewrite, so the program
+    * itself is the tablet's measure) */
+   EXPECT_EQ(tx->op, nir_texop_txl);
+   EXPECT_NE(nir_tex_instr_src_index(tx, nir_tex_src_lod), -1);
+   EXPECT_EQ(nir_tex_instr_src_index(tx, nir_tex_src_ddx), -1);
+   EXPECT_EQ(nir_tex_instr_src_index(tx, nir_tex_src_ddy), -1);
+}
+
 /* user clip planes in the TA: gl_ClipVertex through st's lowering
  * (nir_lower_clip_vs, planes 0..n-1), each distance an fdpc into cp<p> and
  * o<clip_o + p>, after the sets and before the point size */
