@@ -265,6 +265,24 @@ sgx_split_integer_varying(const struct nir_variable *var)
           strchr(var->name + 7, ',');
 }
 
+bool
+sgx_split_integer_varying_narrowing(const struct nir_variable *var)
+{
+   const struct glsl_type *t = glsl_without_array(var->type);
+
+   /* A flat float packed into an ivec travels as its bit pattern (0015).
+    * The narrow layout carries a lowp/mediump integer as one exact F32
+    * dword through i2f/f2i, which rounds a float's 32-bit payload: a
+    * `flat mediump float` read back as zero, and Inf/NaN lost in a
+    * `flat lowp vec2`.  lower_packed_varyings marks such a slot with "~f"
+    * in its name, which survives st's IO re-lowering; only a slot of real
+    * integer numbers may narrow.  One carrying float bits keeps the two
+    * exact 16-bit rows, the route a highp integer already uses. */
+   return glsl_base_type_is_integer(glsl_get_base_type(t)) &&
+          (!sgx_narrow_precision(var->data.precision) ||
+           (var->name && strstr(var->name, "~f")));
+}
+
 void
 sgx_assign_varyings(nir_shader *nir, bool vertex, struct sgx_varyings *out)
 {

@@ -21,6 +21,8 @@
 | 0011 | mesa: GL_EXT_debug_marker, the three calls as no-ops |
 | 0012 | st/mesa: an ES varying limit above the driver's |
 | 0013 | mesa/fbobject: check a texture attachment's real target in the format query |
+| 0014 | glsl: a flat packed varying takes the widest precision of what it holds |
+| 0015 | glsl: mark a flat packed varying that carries a float bit pattern |
 
 ## Why 0013 is core and not the driver's
 

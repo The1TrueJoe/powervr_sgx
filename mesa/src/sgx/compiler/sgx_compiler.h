@@ -423,6 +423,15 @@ bool sgx_narrow_precision(unsigned precision);
  * F32 dword (not lowp/mediump, or a packed slot listing several
  * contributors). */
 bool sgx_split_integer_varying(const struct nir_variable *var);
+/* The same in a layout past its ten sets, which narrows what ES allows: a
+ * packed slot goes by its own precision, the widest of the varyings it
+ * holds (mesa/patches/0014), so one holding only lowp/mediump integers or
+ * flat floats narrows like a single varying, and one holding a highp or
+ * desktop varying keeps its two rows.  A slot carrying a float's bit
+ * pattern keeps its rows whatever its precision (0015): i2f/f2i of a
+ * 32-bit float payload is not exact, and the marker is in the name so
+ * it survives st's IO re-lowering. */
+bool sgx_split_integer_varying_narrowing(const struct nir_variable *var);
 
 /* A flat integer varying read straight into a *highp* unsigned output carries
  * a bit pattern (st lowers floatBitsToUint and dEQP compares the raw bits);
