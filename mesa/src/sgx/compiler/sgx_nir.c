@@ -23,6 +23,63 @@
 
 #include "sgx_priv.h"
 
+/* The units a 3D sample with a texel offset reads.  lower_plane_filter
+ * leaves a sampler3D alone, so these units must keep lower_lod_ctl (and
+ * lower_offset_level): nir_lower_tex would fold the offset at level 0
+ * instead of the level smp reads.  The caller gates on host_tiled: the
+ * SGX530 has no offset units at all and must keep dev's program bit a bit.
+ * Exported so the driver and the compiler tests use the very same rule. */
+uint32_t
+sgx_vol_offset_units(const nir_shader *nir, bool host_tiled)
+{
+   if (host_tiled)
+      return 0;
+
+   uint32_t units = 0;
+
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            const nir_tex_instr *tex = nir_instr_as_tex(instr);
+            if (tex->sampler_dim != GLSL_SAMPLER_DIM_3D ||
+                nir_tex_instr_src_index(tex, nir_tex_src_offset) < 0)
+               continue;
+            /* the units a sample may read, as the driver's tex_units(): its
+             * texture_index, or a sampler variable's binding (an array
+             * indexed by a value: all of its units) */
+            int d = nir_tex_instr_src_index(tex, nir_tex_src_texture_deref);
+
+            if (d < 0) {
+               if (tex->texture_index < 32)
+                  units |= 1u << tex->texture_index;
+               continue;
+            }
+            nir_deref_instr *deref = nir_src_as_deref(tex->src[d].src);
+            nir_variable *var = nir_deref_instr_get_variable(deref);
+            if (!var) {
+               units = ~0u;
+               continue;
+            }
+            unsigned first = var->data.binding, n = 1;
+
+            if (deref->deref_type == nir_deref_type_array) {
+               if (nir_src_is_const(deref->arr.index))
+                  first += nir_src_as_uint(deref->arr.index);
+               else
+                  n = MAX2(glsl_get_aoa_size(var->type), 1);
+            }
+            if (first < 32) {
+               unsigned count = MIN2(n, 32 - first);
+               units |= count == 32 ? ~0u : ((1u << count) - 1u) << first;
+            }
+         }
+      }
+   }
+   return units;
+}
+
 /* A packed colour word from a shader's output: kind 0/1 places the 8-bit
  * channels as B, G, R, A bytes (the DDK's colour order: PBE 0 writes them
  * unchanged, PBE 1/3 stores them as it does for RGBA8888/RGB565); kind 2 is
