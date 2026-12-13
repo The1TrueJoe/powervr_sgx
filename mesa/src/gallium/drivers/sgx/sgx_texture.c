@@ -394,10 +394,8 @@ sgx_tex_word_chain(const struct pipe_resource *prsc)
     * chain keeps the rows, its tail can't be filtered (fill_tail); so does a
     * host-tiled core, untested there. */
    if (sgx_tex_depth(prsc->format) &&
-       (prsc->target == PIPE_TEXTURE_2D ||
-        prsc->target == PIPE_TEXTURE_2D_ARRAY ||
-        prsc->target == PIPE_TEXTURE_CUBE) &&
        sgx_tex_depth_chain(
+          prsc->target,
           prsc->last_level > 0 &&
              prsc->last_level == util_logbase2(MAX2(prsc->width0, prsc->height0)),
           sgx_tex_twiddled(prsc, prsc->width0, prsc->height0),

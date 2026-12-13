@@ -9,6 +9,7 @@
 #define SGX_TEX_LAYOUT_H
 
 #include <stdbool.h>
+#include "pipe/p_defines.h"
 
 static inline bool
 sgx_tex_word_strided(bool cube, bool chain, bool volume, bool host_tiled)
@@ -24,9 +25,12 @@ sgx_tex_word_strided(bool cube, bool chain, bool volume, bool host_tiled)
  * 0x12) on the SGX545, now also for a cube: the sampler walks the chain
  * and its faces on the same grid.  Host-tiled cores keep the old rows. */
 static inline bool
-sgx_tex_depth_chain(bool full_chain, bool twiddled, bool host_tiled)
+sgx_tex_depth_chain(enum pipe_texture_target target, bool full_chain,
+                    bool twiddled, bool host_tiled)
 {
-   return !host_tiled && full_chain && twiddled;
+   return !host_tiled && full_chain && twiddled &&
+          (target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY ||
+           target == PIPE_TEXTURE_CUBE);
 }
 
 #endif /* SGX_TEX_LAYOUT_H */
