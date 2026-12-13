@@ -12,6 +12,12 @@ when that file exists (generic notes otherwise). Nothing is public until a perso
 publishes the draft on GitHub. Publishing runs `.github/workflows/apt-repo.yml`, which
 rebuilds the signed apt repository on GitHub Pages from every published release.
 
+Between releases, `.github/workflows/nightly.yml` builds the same seven packages from
+`dev` once a day when `dev` has moved, as `<release>+git<date>.<time>.<commit>`, and runs
+`apt-repo` again, which serves the newest of them as the `trixie-nightly` suite. Its
+schedule runs on `main` and only dispatches the build on `dev`, so the workflow file has
+to be on both branches.
+
 The packages take their versions from the tag:
 
 | package | version for `v0.1.0` |
