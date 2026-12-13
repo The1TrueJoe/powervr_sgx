@@ -26,6 +26,7 @@
 #include "sgx_csb.h"
 #include "sgx_resource.h"
 #include "sgx_screen.h"
+#include "sgx_tex_layout.h"
 #include "sgx_texture.h"
 
 #define TILE 16u
@@ -393,12 +394,14 @@ sgx_tex_word_chain(const struct pipe_resource *prsc)
     * chain keeps the rows, its tail can't be filtered (fill_tail); so does a
     * host-tiled core, untested there. */
    if (sgx_tex_depth(prsc->format) &&
-       !sgx_screen(prsc->screen)->core->host_tiled &&
        (prsc->target == PIPE_TEXTURE_2D ||
-        prsc->target == PIPE_TEXTURE_2D_ARRAY) &&
-       prsc->last_level > 0 &&
-       prsc->last_level == util_logbase2(MAX2(prsc->width0, prsc->height0)) &&
-       sgx_tex_twiddled(prsc, prsc->width0, prsc->height0))
+        prsc->target == PIPE_TEXTURE_2D_ARRAY ||
+        prsc->target == PIPE_TEXTURE_CUBE) &&
+       sgx_tex_depth_chain(
+          prsc->last_level > 0 &&
+             prsc->last_level == util_logbase2(MAX2(prsc->width0, prsc->height0)),
+          sgx_tex_twiddled(prsc, prsc->width0, prsc->height0),
+          sgx_screen(prsc->screen)->core->host_tiled))
       return true;
    /* a 2D array's layers each such a chain, at the layer stride */
    return sgx_tex_raw32(prsc->format) &&
@@ -1657,7 +1660,15 @@ tex_words(const struct pipe_sampler_view *view,
             t2.address = SGX_DEV_ADDR(res->bo.va + res->plane_offset);
       }
    }
-   if (sgx_tex_word32(prsc->format) && !chain && !volume) {
+   /* A depth cube keeps the cube layout: its six faces are face_stride()
+    * bytes apart (sgx_tex_offset, sgx_tex_encode_cube0), and a strided T1
+    * has no face offset at all, so every face would read face 0.  Its F32
+    * texels are stored on the cube's chain grid (TEX.md section 8), which
+    * the sampler walks from the cube words.  A host-tiled core is left
+    * alone: the SGX530 keeps its old words bit for bit. */
+   if (sgx_tex_word32(prsc->format) &&
+       sgx_tex_word_strided(cube, chain, volume,
+                            sgx_screen(prsc->screen)->core->host_tiled)) {
       /* rows of depth_pitch texels, strided as a render target is read
        * (16x16: T0 00060e00, T1 d200f00f), base level only; an RG32 or
        * RGBA32 texture's plane 0 (a read of channel c adds c planes,
