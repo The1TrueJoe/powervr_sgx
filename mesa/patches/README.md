@@ -21,6 +21,7 @@
 | 0011 | mesa: GL_EXT_debug_marker, the three calls as no-ops |
 | 0012 | st/mesa: an ES varying limit above the driver's |
 | 0013 | mesa/fbobject: check a texture attachment's real target in the format query |
+| 0014 | glx/dri3: invalidate the depth and stencil buffers at a swap, as EGL does |
 
 ## Why 0013 is core and not the driver's
 
