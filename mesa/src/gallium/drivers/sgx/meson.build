@@ -48,6 +48,7 @@ if with_tests
       ],
       dependencies : [driver_sgx, idep_mesautil, idep_sgx_core,
                       idep_sgx_compiler, idep_sgx_isa],
+      link_with : [libgallium],
     ),
     suite : ['sgx'],
   )

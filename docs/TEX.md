@@ -712,9 +712,11 @@ extrapolated from coarse derivatives, which is exact only for an affine value,
 and an extrapolated face key past 5 reads outside the texture. With the face
 in the coordinate, every pixel picks its own.
 
-Not covered, and still not drawn: sRGB, depth and the 32-bit word formats,
-faces over 341 texels (T1's 12-bit height holds 6h − 1 up to 2047), views from
-a later base level, and vertex shader samples. Nor without the native integers
+Not covered, and still not drawn: sRGB, (depth and the 32-bit word formats
+take the atlas since cube-npot-planar-atlas: 29 of the 52 dEQP NPOT cases
+pass, the sRGB ones do not), faces over 341 texels (T1's 12-bit height holds
+6h − 1 up to 2047), views from a later base level, and vertex shader
+samples. Nor without the native integers
 (`SGX_DEBUG=noglsl130`) or on a host-tiled core: there an NPOT cube keeps its
 old faces and the stopgap guard (PIGLIT.md).
 

@@ -4729,7 +4729,7 @@ cube_face_index(nir_builder *b, nir_def *n)
  * a shader's own LOD varying inside one reads the first pixel's level.  A
  * sample the seamless filter left (divergent flow) reads level 0.
  */
-static bool
+bool
 lower_npot_cube(nir_builder *b, nir_tex_instr *tex, void *data)
 {
    const struct sgx_pipe_shader *so = data;
@@ -4751,6 +4751,11 @@ lower_npot_cube(nir_builder *b, nir_tex_instr *tex, void *data)
                                    .range = 1, .dest_type = nir_type_int32);
    nir_def *l = nir_imm_int(b, 0);
 
+   /* The level lives in the sample state (npot_state), so a sample with an
+    * explicit LOD has to put it there: leaving l at 0 would make textureLod
+    * read level 0 whatever level the shader asked for, including for the byte
+    * formats that already used the atlas.  Clamp to the chain's top: the
+    * atlas has no level past it. */
    if (li >= 0)
       l = nir_imin(b, nir_imax(b, nir_f2i32(b, nir_f2f32(b, tex->src[li].src.ssa)),
                                nir_imm_int(b, 0)),
@@ -4811,23 +4816,29 @@ lower_npot_cube(nir_builder *b, nir_tex_instr *tex, void *data)
                           .base = SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * u + 8,
                           .range = 1, .dest_type = nir_type_int32);
       nir_def *res[4];
+      int hi = nir_tex_instr_src_index(tex, nir_tex_src_texture_handle);
+      nir_def *st[4];
 
+      /* nir_builder_instr_insert moves the cursor past what it inserts, so a
+       * plane's state built after its own clone would not dominate the read:
+       * the compiler emits the clone first, finds its state's SSA with no
+       * register and fails ("use of a value with no register").  Build all the
+       * states first, as lower_tex_array does before its four clones. */
       b->cursor = nir_after_instr(&tex->instr);
+      st[0] = tex->src[hi].src.ssa;
+      for (unsigned c = 1; c < np; c++) {
+         nir_def *t2 = nir_iadd(b, nir_channel(b, st[0], 2),
+                                nir_imul(b, nir_imm_int(b, c), ps));
+
+         st[c] = nir_vector_insert_imm(b, st[0], t2, 2);
+      }
       for (unsigned c = 0; c < np; c++) {
          nir_tex_instr *pt =
             nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
 
          nir_builder_instr_insert(b, &pt->instr);
          pt->backend_flags |= SGX_TEX_PLANAR | c << SGX_TEX_PLANE_SHIFT;
-         if (c) {
-            int hi = nir_tex_instr_src_index(pt, nir_tex_src_texture_handle);
-            nir_def *st = pt->src[hi].src.ssa;
-            nir_def *t2 = nir_iadd(b, nir_channel(b, st, 2),
-                                   nir_imul(b, nir_imm_int(b, c), ps));
-
-            nir_src_rewrite(&pt->src[hi].src,
-                            nir_vector_insert_imm(b, st, t2, 2));
-         }
+         nir_src_rewrite(&pt->src[hi].src, st[c]);
          res[c] = nir_channel(b, &pt->def, 0);
       }
       for (unsigned c = np; c < 3; c++)
