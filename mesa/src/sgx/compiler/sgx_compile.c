@@ -1576,17 +1576,39 @@ emit_alu16(struct sgx_ctx *c, nir_alu_instr *alu)
             struct sgx_ins *i = ins_alloc(c, SGX_INS_ALU, SGX_OP_FSUBFLR);
             i->nops = 3;
             i->op[0] = vref(f, 0);
-            i->op[1] = s[0][li];
+            /* hw (hwt_pfs, F16 format select): fsubflr(0, -inf) = +inf,
+             * whereas fsubflr(-inf, -inf) is NaN and fmad16 flushes it to
+             * 0.0 (dEQP floor.lowp_vertex.scalar). Keep -floor(x) and
+             * negate it with a second free source negation. */
+            i->op[1] = ref(SGX_F_C, 48);
             i->op[2] = s[0][li];
             emit(c, i);
+            unsigned nf = new_vreg(c, 1);
+            struct sgx_ins *j = ins_alloc(c, SGX_INS_ALU, SGX_OP_FSUBFLR);
+            j->nops = 3;
+            j->op[0] = vref(nf, 0);
+            j->op[1] = vref(f, 0);
+            j->op[1].neg = 1;
+            j->op[2] = ref(SGX_F_C, 48);
+            emit(c, j);
+            /* -floor(x) is -0 for 0 <= x < 1; fmad16 would keep that sign
+             * and dEQP's common.floor.* lowp expects +0. movc.z maps -0 to
+             * the hardware +0, leaving infinities and NaNs untouched. */
+            unsigned zf = new_vreg(c, 1);
+            struct fieldset fz = {1, {{SGX_FLD_COND, SGX_ISA_MOVC_COND_Z}}};
+            struct sgx_ref zd[4] = {vref(zf, 0)};
+            struct sgx_ref zs[3][4] = {{vref(nf, 0)}, {cref(48)}, {vref(nf, 0)}};
+            emit_runs(c, SGX_OP_MOVC_F32, 1, zd, 3, zs, &fz, 0);
             unsigned t = new_vreg16(c, 2);
             struct sgx_ref mm[3][2];
             if (alu->op == nir_op_ffloor) {
-               mm[0][0] = mm[0][1] = vref(f, 0);
-               mm[1][0] = ref(SGX_F_K, 0xbc00);
+               mm[0][0] = mm[0][1] = vref(zf, 0);
+               mm[1][0] = ref(SGX_F_K, 0x3c00);
                mm[1][0].h16 = 1;
                mm[1][1] = mm[1][0];
-               mm[2][0] = mm[2][1] = s[0][li];
+               mm[2][0] = mm[2][1] = ref(SGX_F_K, 0);
+               mm[2][0].h16 = 1;
+               mm[2][1] = mm[2][0];
             } else {
                mm[0][0] = mm[0][1] = vref(f, 0);
                mm[1][0] = ref(SGX_F_K, 0x3c00);
@@ -2640,7 +2662,10 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
        negated_ok(&alu->def)) {
       /* fsubflr t, c48, x = -floor(x), one instruction (ceil is
        * fsubflr d, c48, -x); readers take t negated, and ceil's own
-       * negations (lower_fceil: -floor(-x)) cancel into it */
+       * negations (lower_fceil: -floor(-x)) cancel into it.
+       * sin gate: both forms use the FSUBFLR opcode already emitted here;
+       * emit_runs applies the SGX530 count form (h21) the same way, so this
+       * changes operand choice only, not the instruction set. */
       unsigned t = new_vreg(c, 4);
       struct sgx_ref td[4], ts[2][4], r[4];
       for (unsigned k = 0; k < 4; k++) {
@@ -2853,48 +2878,71 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
       n = 2;
       break;
    case nir_op_ffloor: {
-      /* x - fract(x) */
+      /* floor(x) = -fsubflr(0, x). The generic x - fract(x) form below
+       * computes fsubflr(x, x) = x - floor(x), which is inf - inf = NaN for
+       * x = +/-inf. fsubflr(0, x) keeps the infinity; negating the result
+       * (free on the fsubflr source) gives floor(inf) = inf. */
       unsigned t = new_vreg(c, 4);
-      struct sgx_ref td[4], ts[2][4];
+      struct sgx_ref td[4], ts[2][4], nd[4];
       for (unsigned k = 0; k < 4; k++) {
          td[k] = vref(t, k);
-         ts[0][k] = ts[1][k] = s[0][k];
+         ts[0][k] = ref(SGX_F_C, 48);
+         ts[1][k] = s[0][k];
+         nd[k] = vref(t, k);
+         nd[k].neg = 1;
       }
       emit_runs(c, SGX_OP_FSUBFLR, wmask, td, 2, ts, &NOF, 0);
-      form = SGX_OP_FMAD;
-      SRC(0, td[k]);
-      SRC(1, ref(SGX_F_K, 0xbf800000));
-      SRC(2, s[0][k]);
-      n = 3;
-      break;
+      /* fsubflr(0, x) is -0 for 0 <= x < 1; negating it would leave -0,
+       * which GLSL floor and dEQP's common.floor.* expect to be +0. */
+      unsigned z = new_vreg(c, 4);
+      struct sgx_ref zd[4], zs[2][4], ms[3][4];
+      for (unsigned k = 0; k < 4; k++) {
+         zd[k] = vref(z, k);
+         zs[0][k] = nd[k];
+         zs[1][k] = ref(SGX_F_C, 48);
+         ms[0][k] = vref(z, k);
+         ms[1][k] = cref(48);
+         ms[2][k] = vref(z, k);
+      }
+      emit_runs(c, SGX_OP_FSUBFLR, wmask, zd, 2, zs, &NOF, 0);
+      struct fieldset fz = {1, {{SGX_FLD_COND, SGX_ISA_MOVC_COND_Z}}};
+      emit_runs(c, SGX_OP_MOVC_F32, wmask, d, 3, ms, &fz, 0);
+      if (ld.fsat) {
+         struct sgx_ref ss[3][4];
+         for (unsigned k = 0; k < 4; k++) {
+            ss[0][k] = d[k];
+            ss[1][k] = ref(SGX_F_K, 0);
+            ss[2][k] = ref(SGX_F_K, 0x3f800000);
+         }
+         emit_clamp(c, wmask, d, ss);
+      }
+      return;
    }
    case nir_op_ftrunc: {
-      /* sign(x) * floor(|x|): f = fract(|x|); a = |x| - f; x < 0 ? -a : a */
+      /* sign(x) * floor(|x|): f = -floor(|x|) from fsubflr(0, |x|), then
+       * negate it twice with free source negations instead of subtracting
+       * fract(|x|) from |x| (inf - inf = NaN for x = +/-inf). */
       unsigned f = new_vreg(c, 4), a = new_vreg(c, 4), na = new_vreg(c, 4);
-      struct sgx_ref fd[4], ad[4], nd[4], ts[3][4];
+      struct sgx_ref fd[4], ad[4], nd[4], ts[2][4], ns[2][4];
       for (unsigned k = 0; k < 4; k++) {
          fd[k] = vref(f, k);
          ad[k] = vref(a, k);
          nd[k] = vref(na, k);
-         ts[0][k] = ts[1][k] = s[0][k];
-         ts[0][k].abs = ts[1][k].abs = 1;
-         ts[0][k].neg = ts[1][k].neg = 0;
+         ts[0][k] = ref(SGX_F_C, 48);
+         ts[1][k] = s[0][k];
+         ts[1][k].abs = 1;
+         ts[1][k].neg = 0;
+         ns[0][k] = vref(f, k);
+         ns[0][k].neg = 1;
+         ns[1][k] = ref(SGX_F_C, 48);
       }
       emit_runs(c, SGX_OP_FSUBFLR, wmask, fd, 2, ts, &NOF, 0);
+      emit_runs(c, SGX_OP_FSUBFLR, wmask, ad, 2, ns, &NOF, 0);
       for (unsigned k = 0; k < 4; k++) {
-         ts[0][k] = fd[k];
-         ts[1][k] = ref(SGX_F_K, 0xbf800000);
-         ts[2][k] = s[0][k];
-         ts[2][k].abs = 1;
-         ts[2][k].neg = 0;
+         ns[0][k] = vref(a, k);
+         ns[0][k].neg = 1;
       }
-      emit_runs(c, SGX_OP_FMAD, wmask, ad, 3, ts, &NOF, 0);
-      for (unsigned k = 0; k < 4; k++) {
-         ts[0][k] = ad[k];
-         ts[1][k] = ref(SGX_F_K, 0xbf800000);
-         ts[2][k] = ref(SGX_F_K, 0x80000000);
-      }
-      emit_runs(c, SGX_OP_FMAD, wmask, nd, 3, ts, &NOF, 0);
+      emit_runs(c, SGX_OP_FSUBFLR, wmask, nd, 2, ns, &NOF, 0);
       form = SGX_OP_MOVC_F32;
       fs.n = 1;
       fs.f[0].id = SGX_FLD_COND;
