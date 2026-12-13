@@ -3327,8 +3327,9 @@ TEST_F(sgx_compile_test, mediump_int_varying_from_bcsel_and_phi_is_narrowed)
 
 /* a loop with a divergent break and no bound (the hailstone sequence of a
  * per-vertex input): with the instance slots, each trip stores the
- * instance's flag at its slot (from g17) and reads its group's four; with
- * none, the loop keeps its plain break */
+ * instance's flag at its slot (from g17) and reads its group's four, both
+ * only when the slot address isn't 0; with none, the loop keeps its plain
+ * break */
 TEST_F(sgx_compile_test, unbounded_divergent_loop_votes_through_the_slots)
 {
    for (unsigned k : {0u, 2044u}) {
@@ -3367,8 +3368,11 @@ TEST_F(sgx_compile_test, unbounded_divergent_loop_votes_through_the_slots)
       std::string s = disasm();
       EXPECT_GT(out.n_flow, 0u) << s;
       EXPECT_EQ(s.find("g17") != std::string::npos, k != 0) << s;
-      EXPECT_EQ(s.find("  st.") != std::string::npos, k != 0) << s;
-      EXPECT_EQ(s.find("  ld.") != std::string::npos, k != 0) << s;
+      EXPECT_EQ(s.find("st.a.d") != std::string::npos, k != 0) << s;
+      EXPECT_EQ(s.find("ld.a.d") != std::string::npos, k != 0) << s;
+      /* with no slots (the address 0) no store or load happens */
+      EXPECT_EQ(s.find("st.a.d"), s.find("(!p0) st.a.d") + 6 * (k != 0)) << s;
+      EXPECT_EQ(s.find("ld.a.d"), s.find("(!p0) ld.a.d") + 6 * (k != 0)) << s;
       sgx_shader_free(&out);
       compiled = false;
       ralloc_free(b.shader);
@@ -3406,7 +3410,7 @@ TEST_F(sgx_compile_test, unbounded_divergent_loop_after_a_discard)
    expect_decodes();
    std::string s = disasm();
    EXPECT_NE(s.find("g17"), std::string::npos) << s;
-   EXPECT_NE(s.find("  st."), std::string::npos) << s;
+   EXPECT_NE(s.find("(!p0) st.a.d"), std::string::npos) << s;
 }
 
 /* highp integers as two exact 16-bit halves: two sets per row, written

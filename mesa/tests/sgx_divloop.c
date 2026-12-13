@@ -21,7 +21,9 @@
  * a 2x2 quad instead, to show which pixels a derivative reads.
  *
  *   SGX_DEBUG=hangabort EGL_PLATFORM=surfaceless LD_LIBRARY_PATH=<lib> \
- *     ./sgx_divloop [pattern | d]
+ *     ./sgx_divloop [pattern | d] [shape]
+ *
+ * A pattern of -1 runs them all; a shape name runs that shape alone.
  */
 
 #include <EGL/egl.h>
@@ -242,6 +244,7 @@ main(int argc, char **argv)
    EGLint n, major, minor;
    GLuint vao, vbo;
    int only = argc > 1 ? atoi(argv[1]) : -1;
+   const char *shape = argc > 2 ? argv[2] : NULL;
    int fails = 0;
 
    if (!eglInitialize(d, &major, &minor)) {
@@ -302,7 +305,8 @@ main(int argc, char **argv)
       if (only >= 0 && p != only)
          continue;
       for (int k = 0; k < ns; k++)
-         fails += run(progs[k], shapes[k].name, shapes[k].vertex, p) != 0;
+         if (!shape || !strcmp(shape, shapes[k].name))
+            fails += run(progs[k], shapes[k].name, shapes[k].vertex, p) != 0;
    }
    printf("gl error: %#x\n", glGetError());
    printf("RESULT %s\n", fails ? "FAIL" : "PASS");

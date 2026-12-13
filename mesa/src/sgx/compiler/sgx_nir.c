@@ -1977,6 +1977,9 @@ quad_range_bound(nir_shader *s, nir_loop *loop, struct quad_plan *plan)
 /* a loop's longest run longer than this runs as it does without the
  * pass: as long as its first pixel's */
 #define QUAD_MAX_TRIPS 256
+/* a loop run until none of its group's four runs stops here all the same: a
+ * vote gone wrong can't run it away (a GPU timeout) */
+#define QUAD_ANY_TRIPS 65536
 
 /* why the loop can't run to its bound for the whole quad, or NULL; with
  * any_ok, a loop without one runs until none of its group's four does */
@@ -2090,7 +2093,8 @@ quad_loop(nir_loop *loop, const struct quad_plan *plan, nir_variable *alive)
       outs[n_out++] = phi;
 
    nir_phi_instr *live = quad_phi(&b, header, 1, 1);
-   nir_phi_instr *trip = counted ? quad_phi(&b, header, 1, 32) : NULL;
+   bool tripped = counted || plan->any;
+   nir_phi_instr *trip = tripped ? quad_phi(&b, header, 1, 32) : NULL;
    for (unsigned i = 0; i < n_out; i++) {
       keep[i] = quad_phi(&b, header, outs[i]->def.num_components,
                          outs[i]->def.bit_size);
@@ -2155,7 +2159,7 @@ quad_loop(nir_loop *loop, const struct quad_plan *plan, nir_variable *alive)
       nir_src_rewrite(&ps->src,
                       nir_bcsel(&b, run, ps->src.ssa, &own[i]->def));
    }
-   nir_def *next = counted ? nir_iadd_imm(&b, &trip->def, 1) : NULL;
+   nir_def *next = tripped ? nir_iadd_imm(&b, &trip->def, 1) : NULL;
 
    b.cursor = nir_after_block_before_jump(pre);
    quad_add_src(live, pre, nir_imm_true(&b));
@@ -2166,9 +2170,11 @@ quad_loop(nir_loop *loop, const struct quad_plan *plan, nir_variable *alive)
                                       outs[i]->def.bit_size));
       quad_add_src(keep[i], cont, held[i]);
    }
-   if (counted) {
+   if (tripped) {
       quad_add_src(trip, pre, nir_imm_int(&b, 0));
       quad_add_src(trip, cont, next);
+   }
+   if (counted) {
       /* the bound, for every pixel at once: each has left by then */
       b.cursor = nir_after_phis(header);
       nir_push_if(&b, nir_uge_imm(&b, &trip->def, trips));
@@ -2186,7 +2192,8 @@ quad_loop(nir_loop *loop, const struct quad_plan *plan, nir_variable *alive)
       nir_def *mine = &live->def;
       if (alive)
          mine = nir_iand(&b, mine, nir_load_var(&b, alive));
-      nir_push_if(&b, nir_inot(&b, nir_quad_vote_any(&b, 1, mine)));
+      nir_push_if(&b, nir_ior(&b, nir_inot(&b, nir_quad_vote_any(&b, 1, mine)),
+                              nir_uge_imm(&b, &trip->def, QUAD_ANY_TRIPS)));
       nir_jump(&b, nir_jump_break);
       nir_block *last = nir_cursor_current_block(b.cursor);
       nir_pop_if(&b, NULL);
