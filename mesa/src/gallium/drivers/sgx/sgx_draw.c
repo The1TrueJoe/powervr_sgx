@@ -1473,9 +1473,9 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
 
       /* an integer or boolean uniform of a program that runs its integers
        * as floats (sgx_program.c float_ints): st uploads it as an integer
-       * word (a boolean's true ~0), the program reads a float */
+       * word (a boolean's true ~0), the program reads a float, true 1.0 */
       if (k->int_word && raw) {
-         v = (float)(int32_t)word;
+         v = k->int_word == 2 ? (word ? 1.0f : 0.0f) : (float)(int32_t)word;
          raw = false;
       }
 

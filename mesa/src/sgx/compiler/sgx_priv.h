@@ -187,8 +187,8 @@ struct sgx_ctx {
    uint8_t const_lowp[SGX_MAX_CONST_K];
    /* GLSL precision of the uniform behind constant k (0 unknown) */
    uint8_t const_prec[SGX_MAX_CONST_K];
-   /* an integer or boolean uniform's word, uploaded as a float (the map's
-    * int_word) */
+   /* an integer (1) or boolean (2) uniform's word, uploaded as a float
+    * (the map's int_word) */
    uint8_t const_int[SGX_MAX_CONST_K];
    /* dynamically indexed arrays: first constant, constants it spans */
    struct {

@@ -1450,7 +1450,7 @@ lower_uniform_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
    snprintf(name, sizeof name, "%s", var->name);
    unsigned k = var->data.driver_location;
    nir_def *dyn = NULL; /* a dynamic offset in components (one level) */
-   unsigned dyn_range = 0;
+   unsigned dyn_range = 0, dyn_stride = 0;
    b->cursor = nir_before_instr(&in->instr);
    unsigned prec = var->data.precision;
    const struct glsl_type *t = var->type;
@@ -1491,6 +1491,7 @@ lower_uniform_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
          nir_def *i = nir_u2u32(b, p->arr.index.ssa);
          dyn = nir_imul_imm(b, i, slots4(e));
          dyn_range = len * slots4(e);
+         dyn_stride = slots4(e);
          t = e;
       } else {
          u->failed = true;
@@ -1504,9 +1505,14 @@ lower_uniform_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
    enum glsl_base_type bt = glsl_get_base_type(glsl_without_array(t));
    if (!u->c->opts->native_integers && u->c->opts->int_uniform_words &&
        (bt == GLSL_TYPE_INT || bt == GLSL_TYPE_UINT || bt == GLSL_TYPE_BOOL)) {
-      unsigned span = dyn ? dyn_range : in->def.num_components;
-      for (unsigned j = 0; j < span && k + j < ARRAY_SIZE(u->c->const_int); j++)
-         u->c->const_int[k + j] = 1;
+      /* this leaf's words alone, in every element a[i] may read */
+      unsigned elems = dyn ? dyn_range / dyn_stride : 1;
+      for (unsigned e = 0; e < elems; e++)
+         for (unsigned j = 0; j < in->def.num_components; j++) {
+            unsigned w = k + e * dyn_stride + j;
+            if (w < ARRAY_SIZE(u->c->const_int))
+               u->c->const_int[w] = bt == GLSL_TYPE_BOOL ? 2 : 1;
+         }
    }
    if (dyn) {
       unsigned n = in->def.num_components;
@@ -1591,7 +1597,7 @@ mark_int_uniform_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
    unsigned k = nir_intrinsic_base(in) + (direct ? nir_src_as_uint(in->src[0]) : 0);
    unsigned span = direct ? in->def.num_components : nir_intrinsic_range(in);
    for (unsigned j = 0; j < span && k + j < ARRAY_SIZE(c->const_int); j++)
-      c->const_int[k + j] = 1;
+      c->const_int[k + j] = t == nir_type_bool ? 2 : 1;
    return false;
 }
 

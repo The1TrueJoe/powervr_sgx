@@ -279,8 +279,9 @@ struct sgx_const_map {
     * BGRA8, A << 24 | R << 16 | G << 8 | B, each channel clamped to [0, 1]
     * and rounded to nearest (the whole slot, shift 0) */
    uint8_t fmt;
-   /* an integer or boolean uniform's word, read as a float: the driver
-    * uploads (float)(int32_t)word (int_uniform_words) */
+   /* an integer (1) or boolean (2) uniform's word, read as a float
+    * (int_uniform_words): the driver uploads (float)(int32_t)word, or a
+    * boolean's 1.0 or 0.0 (the float path's true, where st's is ~0) */
    uint8_t int_word;
    uint32_t value; /* fmt 0x11 */
 };
