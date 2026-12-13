@@ -49,6 +49,9 @@ struct ht_stage {
    unsigned n_sa;
    bool scissored;
    float scissor[4]; /* x0, y0, x1, y1, in window coordinates */
+   /* a varying color's program, for a triangle whose color leaves [0, 1]:
+    * the core clamps a vertex's color before it interpolates */
+   const struct sgxws_ht_prog *wide;
    int psize;  /* gl_PointSize's output, else -1 */
    bool front; /* the front's ISP words are [1] (ht_quad) */
    int err;
@@ -93,8 +96,19 @@ ht_emit(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
                                  st->tcol >= 0 ? (const float(*)[4])rgba : NULL);
       return;
    }
-   for (int i = 0; i < 3; i++)
+   bool wide = false;
+
+   for (int i = 0; i < 3; i++) {
       memcpy(rgba[i], t[i]->v + 4, sizeof(rgba[i]));
+      for (int k = 0; k < 4; k++)
+         wide |= !(rgba[i][k] >= 0.0f && rgba[i][k] <= 1.0f);
+   }
+   if (wide && st->wide) {
+      const float *v[3] = {a->v + 4, b->v + 4, c->v + 4};
+
+      st->err = sgxws_ht_tri_prog(st->ctx->hw, xyz, v, st->wide, NULL, 0);
+      return;
+   }
    st->err = sgxws_ht_tri(st->ctx->hw, xyz, rgba);
 }
 
@@ -570,6 +584,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       return;
    st = ctx->ht_stage;
    st->col = st->flat = -1;
+   st->wide = NULL;
    /* the scissor: each triangle is clipped to it (ht_clip) */
    st->scissored = ctx->rasterizer->base.scissor;
    if (st->scissored) {
@@ -777,6 +792,13 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
 
             memcpy(st->rgba, black, sizeof(black));
          }
+         /* its compiled program reads the same four floats a vertex as one
+          * set (a flat color isn't interpolated: nothing to clamp) */
+         if (kind == SGX_SHADER_FS_VARYING && st->col >= 0 && st->flat < 0 &&
+             fs->ht_compiled && fs->ht_prog.n_sets == 2 && !fs->ht_prog.n_tex &&
+             !fs->ht_n_sa && fs->ht_slot[0] != 0xff &&
+             VARYING_SLOT_VAR0 + fs->ht_slot[0] == fs->varying_loc)
+            st->wide = &fs->ht_prog;
       }
       draw_vbo(draw, info, drawid_offset, NULL, draws, num_draws, 0);
       draw_flush(draw);
