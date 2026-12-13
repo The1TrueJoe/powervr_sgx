@@ -1582,8 +1582,35 @@ lower_uniform_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
    return true;
 }
 
+/* an integer or boolean leaf's words of a uniform laid out a vec4 slot a
+ * vector (type_size_vec4), from word k */
+static void
+mark_int_leaves(struct sgx_ctx *c, const struct glsl_type *t, unsigned k)
+{
+   if (glsl_type_is_struct_or_ifc(t)) {
+      for (unsigned f = 0; f < glsl_get_length(t); f++) {
+         const struct glsl_type *ft = glsl_get_struct_field(t, f);
+         mark_int_leaves(c, ft, k);
+         k += 4 * glsl_count_vec4_slots(ft, false, false);
+      }
+   } else if (glsl_type_is_array(t)) {
+      const struct glsl_type *e = glsl_get_array_element(t);
+      unsigned n = 4 * glsl_count_vec4_slots(e, false, false);
+      for (unsigned i = 0; i < glsl_get_length(t); i++)
+         mark_int_leaves(c, e, k + i * n);
+   } else {
+      enum glsl_base_type bt = glsl_get_base_type(t);
+      if (bt != GLSL_TYPE_INT && bt != GLSL_TYPE_UINT && bt != GLSL_TYPE_BOOL)
+         return;
+      for (unsigned j = 0; j < glsl_get_vector_elements(t); j++)
+         if (k + j < ARRAY_SIZE(c->const_int))
+            c->const_int[k + j] = bt == GLSL_TYPE_BOOL ? 2 : 1;
+   }
+}
+
 /* the same for a load_uniform the driver hands over already lowered (st's,
- * typed from the variable) */
+ * typed from the variable).  An indirect one's range may mix types (s[i] of
+ * a struct): its words are marked from the variable's own type */
 static bool
 mark_int_uniform_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
 {
@@ -1593,11 +1620,20 @@ mark_int_uniform_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
    nir_alu_type t = nir_alu_type_get_base_type(nir_intrinsic_dest_type(in));
    if (t != nir_type_int && t != nir_type_uint && t != nir_type_bool)
       return false;
-   bool direct = nir_src_is_const(in->src[0]);
-   unsigned k = nir_intrinsic_base(in) + (direct ? nir_src_as_uint(in->src[0]) : 0);
-   unsigned span = direct ? in->def.num_components : nir_intrinsic_range(in);
-   for (unsigned j = 0; j < span && k + j < ARRAY_SIZE(c->const_int); j++)
-      c->const_int[k + j] = t == nir_type_bool ? 2 : 1;
+   unsigned k = nir_intrinsic_base(in);
+   if (!nir_src_is_const(in->src[0])) {
+      nir_foreach_variable_with_modes (var, b->shader, nir_var_uniform) {
+         unsigned base = var->data.driver_location;
+         if (k >= base &&
+             k < base + 4 * glsl_count_vec4_slots(var->type, false, false))
+            mark_int_leaves(c, var->type, base);
+      }
+      return false;
+   }
+   k += nir_src_as_uint(in->src[0]);
+   for (unsigned j = 0; j < in->def.num_components; j++)
+      if (k + j < ARRAY_SIZE(c->const_int))
+         c->const_int[k + j] = t == nir_type_bool ? 2 : 1;
    return false;
 }
 

@@ -4994,8 +4994,10 @@ float_int_op(const nir_alu_instr *alu)
  * integer arithmetic costs more (#336: a loop counter's ige32 and iadd).
  * Not one that uses what only integers do -- integer inputs, outputs or
  * texels, uniform blocks, ops the float path has no form for -- nor a
- * variant whose lowering is the native integers' (seamless and NPOT cubes,
- * a vertex program's samples). */
+ * variant whose texture lowering is the native integers' (sgx_lower_tex
+ * and the program-side filtering, addressing and compares: float planes,
+ * sRGB filtering, wraps, borders, NPOT levels, LOD control, a vertex
+ * program's samples). */
 static bool
 float_ints(const nir_shader *nir, const struct sgx_pipe_shader *so)
 {
@@ -5005,7 +5007,11 @@ float_ints(const nir_shader *nir, const struct sgx_pipe_shader *so)
        (sgx_drv_debug & SGX_DEBUG_NATIVE_INTS))
       return false;
    if (nir->info.num_ubos || nir->info.num_ssbos || nir->info.num_images ||
-       so->seamless || so->npot_cube ||
+       so->seamless || so->npot_cube || so->npot || so->plane ||
+       so->srgb_filter || so->srgb16 || so->r32x4 || so->r32x2 ||
+       so->depth || so->snorm || so->wrap_rep || so->wrap_mir ||
+       so->border_lin || so->border_zero || so->ref_clamp ||
+       so->dep_mip || so->lod_ctl || so->offset_units || so->es2_mag ||
        (nir->info.stage == MESA_SHADER_VERTEX &&
         !BITSET_IS_EMPTY(nir->info.textures_used)))
       return false;
