@@ -4508,6 +4508,7 @@ lower_lod_ctl(nir_builder *b, nir_tex_instr *tex, void *data)
 struct seamless_data {
    uint32_t units;
    const uint8_t *filt;
+   uint32_t npot_cube;
 };
 
 /* tex at level lod (an integer as a float), filtered LINEAR across the
@@ -4610,6 +4611,16 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
    /* (log2 of no derivative comes back a NaN, which fmax keeps: compared
     * instead, so it counts as 0, magnification) */
    nir_def *minify = nir_flt(b, nir_imm_float(b, 0.0f), lod);
+   /* lower_lod_ctl clamps an NPOT cube's LOD to its one level (0), so at
+    * this point it can't say whether the face was magnified or minified.
+    * GL picks the filter from the footprint, not from the clamped LOD:
+    * measure it from the direction's own coarse derivatives, as the TPU
+    * does for a POT cube.  A mixed NEAREST/LINEAR cube was taking the
+    * magnification filter on a minified face. */
+   if ((d->npot_cube >> unit & 1) && !tex->instr.block->divergent)
+      minify = nir_flt(b, nir_imm_float(b, 0.0f),
+                       cube_lod(b, tex, dir, nir_ddx_coarse(b, dir),
+                                nir_ddy_coarse(b, dir)));
    nir_def *lc =
       nir_bcsel(b, minify, nir_fmin(b, lod, last), nir_imm_float(b, 0.0f));
    nir_def *fn, *fu, *fv;
@@ -5154,7 +5165,8 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
     * count it clamps the LOD to */
    if (so->seamless && opts.native_integers) {
       /* (an NPOT unit's levels are npot_levels') */
-      struct seamless_data sd = {so->seamless & ~so->npot, so->seam_filt};
+      struct seamless_data sd = {so->seamless & ~so->npot, so->seam_filt,
+                                 so->npot_cube};
 
       if (!vertex)
          nir_divergence_analysis(nir);
