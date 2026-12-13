@@ -25,6 +25,7 @@
 | 0015 | st/mesa: record the program's GLSL version in shader_info, so a driver can run older GLSL's integers as floats |
 | 0016 | glsl: a flat packed varying takes the widest precision of what it holds |
 | 0017 | glsl: mark a flat packed varying that carries a float bit pattern |
+| 0018 | mesa/fbobject: let depth_stencil_combine satisfy the ES3 "same image" rule |
 
 ## Why 0013 is core and not the driver's
 

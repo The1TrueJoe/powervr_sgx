@@ -1,0 +1,37 @@
+mesa/fbobject: let depth_stencil_combine satisfy the ES3 "same image" rule
+
+ES 3.0's framebuffer completeness forbids a depth-only and a stencil-only
+attachment unless they are the same image.  A driver that advertises
+screen->caps.depth_stencil_combine turns exactly that pair into one
+Z24_UNORM_S8_UINT resource in st (mesa/patches/0010), copying each channel in
+at bind and back out before the attachments are read: from the pipe's point
+of view the pair IS the same image.  The rule was added to Mesa core, is not
+conditioned on that cap, and rejects the pair before st can combine it.
+
+This only relaxed the ES2-only check in 0010.  ES 3.0 became the default in
+dev (commit ac28cf9d), so dEQP-GLES2 now runs on an ES3 context and all 91
+dEQP-GLES2.functional.fbo.render.*depth_component16_stencil_index8 cases
+came back NotSupported with GL_FRAMEBUFFER_UNSUPPORTED.  Gate the ES3 rule on
+the same cap as the ES2 one, which keeps ES3 on by default and leaves the
+rule intact for drivers without the cap.
+
+--- a/src/mesa/main/fbobject.c
++++ b/src/mesa/main/fbobject.c
+@@ -1750,10 +1750,16 @@
+     *    "Depth and stencil attachments, if present, are the same image."
+     *
+     * This restriction is not present in the OpenGL ES2 spec.
++    *
++    * A driver that advertises depth_stencil_combine satisfies it: st binds
++    * the depth-only and the stencil-only attachments as one Z24_UNORM_S8_UINT
++    * resource (mesa/patches/0010), so from the pipe's point of view they are
++    * the same image.
+     */
+    if (_mesa_is_gles3(ctx) &&
+        has_stencil_attachment && has_depth_attachment &&
+-       !_mesa_has_depthstencil_combined(fb)) {
++       !_mesa_has_depthstencil_combined(fb) &&
++       !ctx->screen->caps.depth_stencil_combine) {
+       fb->_Status = GL_FRAMEBUFFER_UNSUPPORTED;
+       fbo_incomplete(ctx, "Depth and stencil attachments must be the same image", -1);
+       return;
