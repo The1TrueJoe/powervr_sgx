@@ -320,23 +320,29 @@ sgx_tex_bpp(enum pipe_format format)
    return util_format_get_blocksize(format);
 }
 
-/* An NPOT cube map of a format the TPU samples (not the 32-bit word formats
- * or depth).  Layout 2 has no NPOT form we know of, and sampling one locks
- * the 3D (TEX.md section 8).  Instead each level is an atlas: its six faces
- * one under the other, a linear w x 6h 2D texture the program reads
- * (sgx_program.c lower_npot_cube).  The atlas fits T1's height up to faces
- * of 341 texels.  Only where the program can read it: the native integers
- * (its state in temporaries), or a host-tiled core, whose program reads
- * level 0's atlas as a 2D texture without them (lower_npot_cube_ht) */
+/* An NPOT cube map: each level is an atlas, its six faces one under the
+ * other, a w x 6h 2D texture the program reads (sgx_program.c
+ * lower_npot_cube).  Layout 2 has no NPOT form we know of, and sampling one
+ * locks the 3D (TEX.md section 8), so every format takes this path, including
+ * the 32-bit words and depth (cube-npot-planar-atlas): word planes and depth
+ * are stored as F32 rows, linear at the 8-texel pitch for the word-chain
+ * formats or strided at depth_pitch for depth (docs/TEX.md).  The atlas fits
+ * T1's height up to faces of 341 texels.  Only where the program can read it:
+ * the native integers (its state in temporaries), or a host-tiled core,
+ * whose program reads level 0's atlas as a 2D texture without them
+ * (lower_npot_cube_ht) */
 bool
 sgx_tex_npot_cube(const struct pipe_resource *prsc)
 {
    return prsc->target == PIPE_TEXTURE_CUBE &&
-          (sgx_screen(prsc->screen)->core->host_tiled ||
-           prsc->screen->shader_caps[MESA_SHADER_FRAGMENT].integers) &&
+          /* SGX530 (host_tiled) has no native integers and its level-0 path
+           * (lower_npot_cube_ht) has no plane offset: keep the word formats
+           * on its old stopgap.  On the SGX545 they take the atlas. */
+          (sgx_screen(prsc->screen)->core->host_tiled
+              ? !sgx_tex_word32(prsc->format)
+              : prsc->screen->shader_caps[MESA_SHADER_FRAGMENT].integers) &&
           !util_is_power_of_two_nonzero(prsc->width0) &&
-          prsc->height0 * 6 <= 2048 && !sgx_tex_word32(prsc->format) &&
-          !util_format_is_depth_or_stencil(prsc->format);
+          prsc->height0 * 6 <= 2048;
 }
 
 /* Power-of-two levels are twiddled, except in a texture something may render
@@ -706,13 +712,20 @@ vol_levels(const struct pipe_resource *prsc)
 }
 
 /* an NPOT cube's level: the atlas of its faces (sgx_tex_npot_cube), the
- * levels on 64 bytes, as an NPOT texture's (LEVEL_ALIGN) */
+ * levels on 64 bytes, as an NPOT texture's (LEVEL_ALIGN).  A depth cube's
+ * face is strided rows of depth_pitch words (word_index, tex_words), so its
+ * atlas is a strided w x 6h surface; a word-chain cube's faces are linear
+ * rows at the 8-texel pitch. */
 static size_t
 atlas_bytes(const struct pipe_resource *prsc, unsigned level)
 {
-   return level_bytes(prsc, u_minify(prsc->width0, level),
-                      u_minify(prsc->height0, level),
-                      sgx_tex_bpp(prsc->format));
+   unsigned w = u_minify(prsc->width0, level),
+            h = u_minify(prsc->height0, level);
+   unsigned bpp = sgx_tex_bpp(prsc->format);
+
+   if (sgx_tex_word32(prsc->format) && !sgx_tex_word_chain(prsc))
+      return (size_t)depth_pitch(dev_width(prsc->format, w)) * h * 4;
+   return level_bytes(prsc, w, h, bpp);
 }
 
 static size_t
@@ -762,6 +775,11 @@ sgx_tex_plane_stride(const struct pipe_resource *prsc)
 {
    if (sgx_tex_raw32(prsc->format) < 2)
       return 0;
+   /* an NPOT cube's planes are whole atlases (six faces, all levels), not
+    * the face chains a power-of-two cube has; the program adds plane c's
+    * stride to the atlas state's address (lower_npot_cube) */
+   if (sgx_tex_npot_cube(prsc))
+      return align64(atlas_offset(prsc, prsc->last_level + 1), 4096);
    if (prsc->target == PIPE_TEXTURE_CUBE)
       return align64(prsc->array_size * face_stride(prsc), 4096);
    /* a 2D array's plane is the whole layer stack (a layer's face_stride is
@@ -782,10 +800,15 @@ sgx_tex_size(const struct pipe_resource *prsc)
                 ? (size_t)sgx_tex_raw32(prsc->format) *
                      sgx_tex_plane_stride(prsc)
                 : vol_offset(prsc, vol_levels(prsc));
+   /* a planar NPOT cube's planes are whole atlases: its size is the plane
+    * stack, not the face chains the power-of-two cube has */
+   if (sgx_tex_npot_cube(prsc))
+      return sgx_tex_raw32(prsc->format) > 1
+                ? (size_t)sgx_tex_raw32(prsc->format) *
+                     sgx_tex_plane_stride(prsc)
+                : atlas_offset(prsc, prsc->last_level + 1);
    if (sgx_tex_raw32(prsc->format) > 1)
       return sgx_tex_raw32(prsc->format) * sgx_tex_plane_stride(prsc);
-   if (sgx_tex_npot_cube(prsc))
-      return atlas_offset(prsc, prsc->last_level + 1);
    return prsc->array_size > 1 ? prsc->array_size * face_stride(prsc)
                                : chain_offset(prsc, sgx_tex_dev_last(prsc) + 1);
 }
@@ -1663,7 +1686,9 @@ tex_words(const struct pipe_sampler_view *view,
        * RGBA32 texture's plane 0 (a read of channel c adds c planes,
        * sgx_tex_plane_stride).  A volume keeps layout 1 and its depth
        * (T3), its plane 0 per channel likewise: the volume's texels are
-       * the cubes' order whatever the word's format */
+       * the cubes' order whatever the word's format.  A depth NPOT cube's
+       * atlas is this strided surface six faces tall (lower_npot_cube), so
+       * its words carry the pitch the program's level state needs. */
       unsigned dw = dev_width(prsc->format, w);
       unsigned p = depth_pitch(dw) - 1;
 

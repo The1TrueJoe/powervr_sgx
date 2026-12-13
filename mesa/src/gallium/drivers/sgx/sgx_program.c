@@ -4751,7 +4751,7 @@ lower_npot_cube(nir_builder *b, nir_tex_instr *tex, void *data)
                                    .range = 1, .dest_type = nir_type_int32);
    nir_def *l = nir_imm_int(b, 0);
 
-   if ((tex->backend_flags & SGX_TEX_FETCH) && li >= 0)
+   if (li >= 0)
       l = nir_imin(b, nir_imax(b, nir_f2i32(b, nir_f2f32(b, tex->src[li].src.ssa)),
                                nir_imm_int(b, 0)),
                    top);
@@ -4770,8 +4770,10 @@ lower_npot_cube(nir_builder *b, nir_tex_instr *tex, void *data)
    nir_def *at = nir_vec2(b, nir_channel(b, st, 0),
                           nir_fmul_imm(b, nir_fadd(b, face, t), 1.0 / 6.0));
 
-   /* the level's state with its height the atlas's: six faces */
-   nir_def *state = npot_state(b, u, l, false, false, NULL);
+   /* the level's state with its height the atlas's: six faces.  A depth
+    * cube's atlas is strided at depth_pitch, so npot_state puts the level's
+    * pitch in T0; a word-chain cube's is linear at the 8-texel pitch. */
+   nir_def *state = npot_state(b, u, l, so->cube_strided >> u & 1, false, NULL);
    nir_def *t1 = nir_ior(b, nir_iand_imm(b, nir_channel(b, state, 1), ~0xfffu),
                          nir_iadd_imm(b, nir_imul_imm(b, h, 6), -1));
    state = nir_vector_insert_imm(b, state, t1, 1);
@@ -4794,6 +4796,48 @@ lower_npot_cube(nir_builder *b, nir_tex_instr *tex, void *data)
    tex->backend_flags &= ~SGX_TEX_FETCH;
    nir_tex_instr_add_src(tex, nir_tex_src_lod, nir_imm_float(b, 0.0f));
    nir_tex_instr_add_src(tex, nir_tex_src_texture_handle, state);
+
+   /* A planar (RG32 / RGBA32) cube's sample is split by the compiler into
+    * one R32 read per channel, with this state (r32_instr).  A cube's planes
+    * are whole atlases (sgx_tex_plane_stride), not faces of one, so split
+    * them here, where the plane is known, and give each read a state of its
+    * own: plane c's atlas is c plane strides on.  Reads already tagged
+    * planar are left alone by r32_instr. */
+   unsigned np = (so->r32x4 >> u & 1) ? 4 : (so->r32x2 >> u & 1) ? 2 : 0;
+
+   if (np) {
+      nir_def *ps =
+         nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
+                          .base = SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * u + 8,
+                          .range = 1, .dest_type = nir_type_int32);
+      nir_def *res[4];
+
+      b->cursor = nir_after_instr(&tex->instr);
+      for (unsigned c = 0; c < np; c++) {
+         nir_tex_instr *pt =
+            nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
+
+         nir_builder_instr_insert(b, &pt->instr);
+         pt->backend_flags |= SGX_TEX_PLANAR | c << SGX_TEX_PLANE_SHIFT;
+         if (c) {
+            int hi = nir_tex_instr_src_index(pt, nir_tex_src_texture_handle);
+            nir_def *st = pt->src[hi].src.ssa;
+            nir_def *t2 = nir_iadd(b, nir_channel(b, st, 2),
+                                   nir_imul(b, nir_imm_int(b, c), ps));
+
+            nir_src_rewrite(&pt->src[hi].src,
+                            nir_vector_insert_imm(b, st, t2, 2));
+         }
+         res[c] = nir_channel(b, &pt->def, 0);
+      }
+      for (unsigned c = np; c < 3; c++)
+         res[c] = nir_imm_intN_t(b, 0, tex->def.bit_size);
+      if (tex->def.num_components > 3)
+         res[3] = nir_alu_type_get_base_type(tex->dest_type) == nir_type_float
+                     ? nir_imm_floatN_t(b, 1, tex->def.bit_size)
+                     : nir_imm_intN_t(b, 1, tex->def.bit_size);
+      nir_def_replace(&tex->def, nir_vec(b, res, tex->def.num_components));
+   }
    return true;
 }
 
@@ -6309,6 +6353,7 @@ struct tex_key {
    uint32_t seamless;
    uint8_t seam_filt[SGX_K_TEXSIZE_UNITS];
    uint32_t npot_cube;
+   uint32_t cube_strided;
 };
 
 /* a seamless unit's filters (SGX_SEAM_*) */
@@ -6416,6 +6461,8 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
           unit < SGX_K_NPOT_UNITS && unit < SGX_K_LOD_UNITS &&
           unit < SGX_K_TEXSIZE_UNITS && unit < SGX_K_SIZE_UNITS) {
          k->npot_cube |= 1u << unit;
+         if (sgx_tex_word32(v->format) && !sgx_tex_word_chain(v->texture))
+            k->cube_strided |= 1u << unit;
          k->lod_ctl |= 1u << unit;
          k->seamless |= 1u << unit;
          k->seam_filt[unit] = seam_filt_of(v, seam);
@@ -6653,7 +6700,8 @@ tex_key_is(const struct sgx_pipe_shader *v, const struct tex_key *k)
           v->seamless == k->seamless &&
           !memcmp(v->seam_filt, k->seam_filt, sizeof(k->seam_filt)) &&
           v->npot == k->npot && v->npot_lin == k->npot_lin &&
-          v->npot_cube == k->npot_cube && v->poly_off == k->poly_off &&
+          v->npot_cube == k->npot_cube &&
+          v->cube_strided == k->cube_strided && v->poly_off == k->poly_off &&
           v->ofs == k->ofs && v->ofs_lin == k->ofs_lin &&
           !memcmp(v->buf_fmt, k->buf_fmt, sizeof(k->buf_fmt));
 }
@@ -6691,6 +6739,7 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
    v->npot = k->npot;
    v->npot_lin = k->npot_lin;
    v->npot_cube = k->npot_cube;
+   v->cube_strided = k->cube_strided;
    v->ofs = k->ofs;
    v->ofs_lin = k->ofs_lin;
    v->poly_off = k->poly_off;

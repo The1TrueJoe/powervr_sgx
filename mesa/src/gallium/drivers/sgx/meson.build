@@ -33,3 +33,22 @@ driver_sgx = declare_dependency(
   link_with : [libsgx, libsgxwinsys, libsgx_compiler, libsgx_core],
   dependencies : idep_nir,
 )
+
+if with_tests
+  test(
+    'sgx_cube_atlas',
+    executable(
+      'sgx_cube_atlas',
+      files('tests/sgx_cube_atlas.c'),
+      include_directories : [
+        inc_src, inc_include, inc_gallium, inc_gallium_aux, inc_gallium_drivers,
+        include_directories('../../winsys/sgx/drm', '../../../sgx/pds',
+                            '../../../sgx', '../../../sgx/common',
+                            '../../../sgx/compiler', '../../../sgx/csbgen'),
+      ],
+      dependencies : [driver_sgx, idep_mesautil, idep_sgx_core,
+                      idep_sgx_compiler, idep_sgx_isa],
+    ),
+    suite : ['sgx'],
+  )
+endif
