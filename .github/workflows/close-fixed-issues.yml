@@ -3,6 +3,8 @@
 # It reads "Fixes #N" / "Closes #N" / "Resolves #N" (any tense) from the PR body.
 # pull_request_target, so PRs from forks get a token that can close issues; it
 # never checks out or runs the PR's code.
+# GitHub reads pull_request_target workflows from the default branch only, so
+# this file has to be on main as well as dev.
 name: close-fixed-issues
 
 on:
