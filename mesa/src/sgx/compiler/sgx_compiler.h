@@ -144,6 +144,11 @@ struct sgx_compile_options {
     * integer units. Off: GLSL ES 1.00, whose integers and booleans are
     * computed as floats, as the DDK's compiler does */
    bool native_integers;
+   /* the uniforms' integers and booleans arrive as 32-bit integer words
+    * (the screen's native integers): without native_integers the program
+    * reads them as floats, so the constant map marks their words (int_word)
+    * for the driver to convert */
+   bool int_uniform_words;
    /* the constant number whose word the driver loads with uniform block
     * 0's GPU address; block n's is constant ubo_base_k + n (raw 32 bits).
     * 0: the program has no uniform blocks */
@@ -274,6 +279,9 @@ struct sgx_const_map {
     * BGRA8, A << 24 | R << 16 | G << 8 | B, each channel clamped to [0, 1]
     * and rounded to nearest (the whole slot, shift 0) */
    uint8_t fmt;
+   /* an integer or boolean uniform's word, read as a float: the driver
+    * uploads (float)(int32_t)word (int_uniform_words) */
+   uint8_t int_word;
    uint32_t value; /* fmt 0x11 */
 };
 

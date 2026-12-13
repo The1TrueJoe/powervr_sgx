@@ -1499,6 +1499,15 @@ lower_uniform_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
       }
    }
    nir_deref_path_finish(&path);
+   /* an integer or boolean the program reads as a float: its words marked
+    * for the driver to convert (int_uniform_words) */
+   enum glsl_base_type bt = glsl_get_base_type(glsl_without_array(t));
+   if (!u->c->opts->native_integers && u->c->opts->int_uniform_words &&
+       (bt == GLSL_TYPE_INT || bt == GLSL_TYPE_UINT || bt == GLSL_TYPE_BOOL)) {
+      unsigned span = dyn ? dyn_range : in->def.num_components;
+      for (unsigned j = 0; j < span && k + j < ARRAY_SIZE(u->c->const_int); j++)
+         u->c->const_int[k + j] = 1;
+   }
    if (dyn) {
       unsigned n = in->def.num_components;
       for (unsigned j = 0; j < dyn_range && k + j < ARRAY_SIZE(u->c->const_fmt);
@@ -1565,6 +1574,25 @@ lower_uniform_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
       v = nir_ine_imm(b, v, 0);
    nir_def_replace(&in->def, v);
    return true;
+}
+
+/* the same for a load_uniform the driver hands over already lowered (st's,
+ * typed from the variable) */
+static bool
+mark_int_uniform_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   struct sgx_ctx *c = data;
+   if (in->intrinsic != nir_intrinsic_load_uniform)
+      return false;
+   nir_alu_type t = nir_alu_type_get_base_type(nir_intrinsic_dest_type(in));
+   if (t != nir_type_int && t != nir_type_uint && t != nir_type_bool)
+      return false;
+   bool direct = nir_src_is_const(in->src[0]);
+   unsigned k = nir_intrinsic_base(in) + (direct ? nir_src_as_uint(in->src[0]) : 0);
+   unsigned span = direct ? in->def.num_components : nir_intrinsic_range(in);
+   for (unsigned j = 0; j < span && k + j < ARRAY_SIZE(c->const_int); j++)
+      c->const_int[k + j] = 1;
+   return false;
 }
 
 static bool
@@ -3849,6 +3877,8 @@ sgx_lower(struct sgx_ctx *c)
    if (w && lower_noperspective(s, w))
       NIR_PASS(_, s, nir_lower_vars_to_ssa);
    NIR_PASS(_, s, lower_uniforms, c);
+   if (!c->opts->native_integers && c->opts->int_uniform_words)
+      nir_shader_intrinsics_pass(s, mark_int_uniform_instr, nir_metadata_all, c);
    if (c->p16 && s->info.stage == MESA_SHADER_FRAGMENT) {
       /* a mediump read of a texel: the texture's result in F16 (the
        * finalizer's unpack, pck.f16.u8), not f32 then converted */

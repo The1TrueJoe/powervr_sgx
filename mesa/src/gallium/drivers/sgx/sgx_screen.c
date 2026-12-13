@@ -62,6 +62,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "depth and stencil not kept across renders (no ZLS load or store)"},
    {"noglsl130", SGX_DEBUG_NO_GLSL130,
     "no GLSL 1.30 or native integers, and so no ES 3.0, EXT_texture_integer, uniform blocks or vertex texture fetch: GLSL ES 1.00's float path alone, as 0.2 did"},
+   {"nativeints", SGX_DEBUG_NATIVE_INTS,
+    "GLSL 1.10/1.20 and GLSL ES 1.00 programs get the native integers too, not floats (#336)"},
    {"nomrt", SGX_DEBUG_NO_MRT,
     "one colour buffer, as before MRT (a draw a pass a buffer, H1: a second PBE emit hangs the GPU)"},
    {"noubo", SGX_DEBUG_NO_UBO,

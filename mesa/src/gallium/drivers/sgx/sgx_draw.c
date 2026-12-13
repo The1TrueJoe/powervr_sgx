@@ -1471,6 +1471,14 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
                  !(k->k >= SGX_K_COVERAGE && k->k <= SGX_K_COVERAGE + 4);
       uint32_t word = raw ? ((const uint32_t *)cb)[k->k] : 0;
 
+      /* an integer or boolean uniform of a program that runs its integers
+       * as floats (sgx_program.c float_ints): st uploads it as an integer
+       * word (a boolean's true ~0), the program reads a float */
+      if (k->int_word && raw) {
+         v = (float)(int32_t)word;
+         raw = false;
+      }
+
       /* uniform block n's address: the winsys's copy of it, written in
        * where the constant lives (sgxws_ubo); 0 until then */
       if (k->k >= SGX_K_UBO && k->k < SGX_K_UBO + SGX_MAX_UBOS) {

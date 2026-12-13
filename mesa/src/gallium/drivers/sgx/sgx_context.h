@@ -39,6 +39,9 @@ struct sgx_const {
                   * 0x10 F16 half of the C10 value, 0x11 the literal `value`;
                   * slot 0xffff: in the memory block only */
    uint16_t mem; /* word of the constant memory block, 0 none */
+   /* an integer or boolean uniform a float-integer program reads: its word
+    * uploaded as (float)(int32_t)word */
+   uint8_t int_word;
    uint32_t value;
 };
 
