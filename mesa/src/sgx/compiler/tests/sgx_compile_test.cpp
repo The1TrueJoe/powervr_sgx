@@ -2343,10 +2343,8 @@ TEST_F(sgx_compile_test, fragment_volume_sample_is_3d)
    }
 }
 
-/* textureGrad in a vertex shader: a vertex sample's gradients are the
- * shader's own, so the LOD is lower_gradient's (sgx_txd_lowered); before
- * this emit_tex refused it ("texture op 3") and the whole draw went without
- * a program */
+/* textureGrad in a vertex shader becomes lower_gradient's explicit LOD
+ * (sgx_txd_lowered): emit_tex has no gradient sample there */
 TEST_F(sgx_compile_test, vertex_gradient_sample_is_a_lod)
 {
    native = true;
@@ -2379,8 +2377,6 @@ TEST_F(sgx_compile_test, vertex_gradient_sample_is_a_lod)
    struct sgx_compile_options o = {};
    o.native_integers = true;
    EXPECT_TRUE(sgx_lower_tex(b.shader, &o));
-   /* (the LOD's txs is the driver's lower_txs to rewrite, so the program
-    * itself is the tablet's measure) */
    EXPECT_EQ(tx->op, nir_texop_txl);
    EXPECT_NE(nir_tex_instr_src_index(tx, nir_tex_src_lod), -1);
    EXPECT_EQ(nir_tex_instr_src_index(tx, nir_tex_src_ddx), -1);
