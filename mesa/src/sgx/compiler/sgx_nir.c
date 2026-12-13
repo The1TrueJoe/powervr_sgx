@@ -23,12 +23,9 @@
 
 #include "sgx_priv.h"
 
-/* The units a 3D sample with a texel offset reads.  lower_plane_filter
- * leaves a sampler3D alone, so these units must keep lower_lod_ctl (and
- * lower_offset_level): nir_lower_tex would fold the offset at level 0
- * instead of the level smp reads.  The caller gates on host_tiled: the
- * SGX530 has no offset units at all and must keep dev's program bit a bit.
- * Exported so the driver and the compiler tests use the very same rule. */
+/* The units a 3D sample with a texel offset reads (texelFetchOffset's is
+ * exact as it is), as the driver's tex_units() counts them.  None on the
+ * SGX530, which keeps nir_lower_tex's offsets. */
 uint32_t
 sgx_vol_offset_units(const nir_shader *nir, bool host_tiled)
 {
@@ -44,11 +41,9 @@ sgx_vol_offset_units(const nir_shader *nir, bool host_tiled)
                continue;
             const nir_tex_instr *tex = nir_instr_as_tex(instr);
             if (tex->sampler_dim != GLSL_SAMPLER_DIM_3D ||
+                tex->op == nir_texop_txf ||
                 nir_tex_instr_src_index(tex, nir_tex_src_offset) < 0)
                continue;
-            /* the units a sample may read, as the driver's tex_units(): its
-             * texture_index, or a sampler variable's binding (an array
-             * indexed by a value: all of its units) */
             int d = nir_tex_instr_src_index(tex, nir_tex_src_texture_deref);
 
             if (d < 0) {
@@ -70,10 +65,8 @@ sgx_vol_offset_units(const nir_shader *nir, bool host_tiled)
                else
                   n = MAX2(glsl_get_aoa_size(var->type), 1);
             }
-            if (first < 32) {
-               unsigned count = MIN2(n, 32 - first);
-               units |= count == 32 ? ~0u : ((1u << count) - 1u) << first;
-            }
+            if (first < 32)
+               units |= BITFIELD_RANGE(first, MIN2(n, 32 - first));
          }
       }
    }

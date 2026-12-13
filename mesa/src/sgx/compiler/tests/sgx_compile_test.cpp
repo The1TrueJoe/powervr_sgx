@@ -3831,10 +3831,7 @@ TEST_F(sgx_compile_test, r32_cube_one_3d_read_per_plane)
    EXPECT_EQ(planes, 0xfu);
 }
 
-/* keeping lod_ctl for a 3D float sample with an offset is a driver decision:
- * both the driver and this test call sgx_vol_offset_units(), so the test
- * cannot go green on a rule the driver does not use.  The SGX530 gate is
- * part of the rule: without it that core runs a pass dev never ran. */
+/* a sample of smp, with a texel offset (1, 0, 0) or without */
 static nir_def *
 sample_with_offset(nir_builder *b, nir_variable *smp, nir_def *c,
                    bool with_offset)
@@ -3878,10 +3875,9 @@ TEST_F(sgx_compile_test, volume_offset_keeps_lod_on_sgx545)
    nir_def *r3 = sample_with_offset(&b, smp, c, false);
    nir_store_var(&b, col, nir_fadd(&b, nir_fadd(&b, r, r2), r3), 0xf);
 
-   /* the 3D float unit keeps lower_lod_ctl; a 2D unit and a 3D sample
-    * without an offset do not change */
+   /* the 3D unit's offset sample; not the 2D unit's */
    EXPECT_EQ(sgx_vol_offset_units(b.shader, false), 1u << 3);
-   /* host_tiled (SGX530) has no offset units: dev's program, bit a bit */
+   /* none on the SGX530 */
    EXPECT_EQ(sgx_vol_offset_units(b.shader, true), 0u);
 }
 

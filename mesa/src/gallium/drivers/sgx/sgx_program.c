@@ -5110,17 +5110,11 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
 
          nir_foreach_function_impl (impl, nir)
             lower_plane_filter(impl, &pd);
-         /* lower_plane_filter_one takes only a 2D/rect/cube sample: a 3D one
-          * whose offset must be in the level smp reads is NOT lowered here, so
-          * it still needs lower_lod_ctl.  Keep its LOD pass (the float-plane
-          * units are otherwise removed below) or its offset gets folded at
-          * level 0 by nir_lower_tex like any other unit.  The SGX530
-          * (host_tiled) has no offset units at all: leave it with dev's
-          * program bit a bit. */
-         uint32_t vol_ofs = 0;
+         /* a 3D sample isn't lower_plane_filter's: one with an offset keeps
+          * lower_lod_ctl, or nir_lower_tex folds the offset at level 0 */
+         uint32_t vol_ofs =
+            sgx_vol_offset_units(nir, screen->core->host_tiled);
 
-         if (!screen->core->host_tiled)
-            vol_ofs = sgx_vol_offset_units(nir, false);
          lod_ctl &= ~(so->plane & ~vol_ofs & BITFIELD_MASK(SGX_K_LOD_UNITS));
          dep_mip &= ~so->plane;
       }
