@@ -19,6 +19,8 @@
  *
  * `sgx_divloop d` prints dFdx and dFdy of a value distinct at each pixel of
  * a 2x2 quad instead, to show which pixels a derivative reads.
+ * `sgx_divloop g` with SGX_COMPILER_DEBUG=g17colour prints each pixel's g17
+ * (the instance slots the loops above share their flags through).
  *
  *   SGX_DEBUG=hangabort EGL_PLATFORM=surfaceless LD_LIBRARY_PATH=<lib> \
  *     ./sgx_divloop [pattern | d] [shape]
@@ -28,6 +30,7 @@
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -147,6 +150,58 @@ deriv(void)
       }
       printf("\n");
    }
+}
+
+/* run with SGX_COMPILER_DEBUG=g17colour: each pixel's colour word is its
+ * instance's g17 (BGRA8: B the low byte). Prints the words of an 8x4 block,
+ * the bits seen, and whether each 2x2 quad's four share g17 >> 2 with
+ * distinct low bits */
+static void
+g17(void)
+{
+   static unsigned char px[W * H * 4];
+   uint32_t all = 0, hi = 0;
+   int same = 0, distinct = 0, nq = 0, pos[4][4] = {{0}};
+
+   glClearColor(0, 0, 0, 0);
+   glClear(GL_COLOR_BUFFER_BIT);
+   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+   glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
+#define WORD(x, y)                                                            \
+   ((uint32_t)px[((y) * W + (x)) * 4 + 2] |                                  \
+    (uint32_t)px[((y) * W + (x)) * 4 + 1] << 8 |                             \
+    (uint32_t)px[((y) * W + (x)) * 4] << 16 |                                \
+    (uint32_t)px[((y) * W + (x)) * 4 + 3] << 24)
+   for (int y = 3; y >= 0; y--) {
+      printf("  y%d", y);
+      for (int x = 0; x < 8; x++)
+         printf(" %08x", WORD(x, y));
+      printf("\n");
+   }
+   for (int y = 0; y < H; y += 2) {
+      for (int x = 0; x < W; x += 2) {
+         uint32_t w[4] = {WORD(x, y), WORD(x + 1, y), WORD(x, y + 1),
+                          WORD(x + 1, y + 1)};
+         unsigned low = 0;
+         for (int k = 0; k < 4; k++) {
+            all |= w[k];
+            hi = w[k] > hi ? w[k] : hi;
+            low |= 1u << (w[k] & 3);
+            pos[k][w[k] & 3]++;
+         }
+         nq++;
+         same += (w[0] >> 2) == (w[1] >> 2) && (w[0] >> 2) == (w[2] >> 2) &&
+                 (w[0] >> 2) == (w[3] >> 2);
+         distinct += low == 0xf;
+      }
+   }
+   printf("g17: bits seen %08x, highest %08x; of %d quads, %d share g17 >> 2, "
+          "%d have four distinct low bits\n",
+          all, hi, nq, same, distinct);
+   for (int k = 0; k < 4; k++)
+      printf("  pixel %d of a quad (x%+d, y%+d): low bits 0 x%d, 1 x%d, "
+             "2 x%d, 3 x%d\n",
+             k, k & 1, k >> 1, pos[k][0], pos[k][1], pos[k][2], pos[k][3]);
 }
 
 static const float quad[] = {-1, -1, 1, -1, -1, 1, 1, 1};
@@ -287,6 +342,11 @@ main(int argc, char **argv)
    glDisable(GL_DEPTH_TEST);
    glDisable(GL_BLEND);
 
+   if (argc > 1 && argv[1][0] == 'g') {
+      glUseProgram(program(vs, fs_deriv));
+      g17();
+      return 0;
+   }
    if (argc > 1 && argv[1][0] == 'd') {
       glUseProgram(program(vs, fs_deriv));
       deriv();

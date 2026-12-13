@@ -6054,6 +6054,15 @@ emit_feedback(struct sgx_ctx *c)
 {
    if (c->phase1)
       return; /* (phase 0 ended in it) */
+   if (sgx_debug(c, SGX_DBG_G17_COLOUR)) {
+      /* the instance's g17 as the colour's word, for every instance */
+      struct sgx_ins *m = ins_alloc(c, SGX_INS_ALU, SGX_OP_MOV);
+      m->nops = 2;
+      m->noskip = true;
+      m->op[0] = ref(SGX_F_PA, c->colour_pa);
+      m->op[1] = ref(SGX_F_G, 17);
+      emit(c, m);
+   }
    if (c->discards && !c->keep_pred)
       emit_test(c, 1, vref(c->keep_vreg, 0), ref(SGX_F_K, 0), 0, 24);
    emit_depth(c);
@@ -8288,6 +8297,8 @@ static const struct debug_named_value sgx_debug_options[] = {
     "Leave loops whose pixels can leave at different trips as they are"},
    {"loops", SGX_DBG_LOOPS,
     "Print each loop with a divergent break and what became of it"},
+   {"g17colour", SGX_DBG_G17_COLOUR,
+    "Write a fragment program's g17 as its colour word (to read the instance numbers)"},
    {"noanyloops", SGX_DBG_NO_ANY_LOOPS,
     "Leave loops whose pixels can leave at different trips and that have no bound as they are"},
    {"noubocl", SGX_DBG_NO_UBO_CLAMP,
