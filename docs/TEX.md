@@ -698,12 +698,13 @@ each become a NEAREST read of that atlas at (s, (face + t)/6)
 corner tap doesn't spill into the next face. The level is in the state the
 shader builds (from the `SGX_K_NPOT` table), and the TPU reads a sample's
 state once per 2×2 quad, from its first pixel: the quad takes that pixel's
-LOD, which is the same as GL's for an affine footprint.  That LOD is clamped
-to the view's single level, so it cannot tell a magnified face from a
-minified one: on an NPOT cube the program picks the filter from the footprint
-of the direction's own coarse derivatives (`cube_lod`), the rule GL applies
-(`sgx_program.c lower_seamless_cube`).  A mixed NEAREST/LINEAR pair took the
-magnification filter on a minified face before that.
+LOD, which is the same as GL's for an affine footprint.  GL picks the
+magnification or minification filter from that LOD after the bias and
+MIN_LOD, before it is clamped to the view's levels: `lower_lod_ctl` leaves an
+NPOT cube's LOD unclamped above, and `lower_seamless_cube` picks the filter
+from it, then clamps it to MAX_LOD.  When the clamp came first, a cube
+with one level always read as magnified, and a mixed NEAREST/LINEAR pair took
+the magnification filter on a minified face.
 
 A first try kept the faces apart and picked the face in the state, per quad.
 It took 31 GPU resets in 93 dEQP cases: the face of the quad's fourth pixel is

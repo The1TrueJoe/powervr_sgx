@@ -4470,7 +4470,11 @@ lower_lod_ctl(nir_builder *b, nir_tex_instr *tex, void *data)
       k[i] = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
                               .base = SGX_K_LOD + 3 * tex->texture_index + i,
                               .range = 1, .dest_type = nir_type_float32);
-   lod = nir_fmin(b, nir_fmax(b, nir_fadd(b, lod, k[0]), k[1]), k[2]);
+   lod = nir_fmax(b, nir_fadd(b, lod, k[0]), k[1]);
+   /* (an NPOT cube's MAX_LOD is lower_seamless_cube's, after it picks the
+    * filter: GL picks it before the clamp to the view's levels) */
+   if (!(so->npot_cube >> tex->texture_index & 1))
+      lod = nir_fmin(b, lod, k[2]);
    /* an NPOT cube's level is in the state the TPU reads once a quad
     * (lower_npot_cube): the quad's first pixel's LOD for all four, as a
     * coarse LOD (a cube's varies with |ma| inside a quad) */
@@ -4611,18 +4615,16 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
    /* (log2 of no derivative comes back a NaN, which fmax keeps: compared
     * instead, so it counts as 0, magnification) */
    nir_def *minify = nir_flt(b, nir_imm_float(b, 0.0f), lod);
-   /* lower_lod_ctl clamps an NPOT cube's LOD to its one level (0), so at
-    * this point it can't say whether the face was magnified or minified.
-    * GL picks the filter from the footprint, not from the clamped LOD:
-    * measure it from the direction's own coarse derivatives, as the TPU
-    * does for a POT cube.  A mixed NEAREST/LINEAR cube was taking the
-    * magnification filter on a minified face. */
-   if ((d->npot_cube >> unit & 1) && !tex->instr.block->divergent)
-      minify = nir_flt(b, nir_imm_float(b, 0.0f),
-                       cube_lod(b, tex, dir, nir_ddx_coarse(b, dir),
-                                nir_ddy_coarse(b, dir)));
+   /* an NPOT cube's LOD comes unclamped above (lower_lod_ctl), so the
+    * filter is picked from it; then MAX_LOD, which is no further than the
+    * view's last level (SGX_K_LOD + 3u + 2) */
+   nir_def *top = last;
+   if (d->npot_cube >> unit & 1)
+      top = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
+                             .base = SGX_K_LOD + 3 * unit + 2, .range = 1,
+                             .dest_type = nir_type_float32);
    nir_def *lc =
-      nir_bcsel(b, minify, nir_fmin(b, lod, last), nir_imm_float(b, 0.0f));
+      nir_bcsel(b, minify, nir_fmin(b, lod, top), nir_imm_float(b, 0.0f));
    nir_def *fn, *fu, *fv;
    nir_def *st = cube_face_st(b, dir, &fn, &fu, &fv);
    nir_def *size0 = tex_size_f(b, tex, 0);

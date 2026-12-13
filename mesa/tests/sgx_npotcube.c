@@ -25,7 +25,7 @@
  * SGX_DEBUG as the run being checked.
  *
  * 3. a minified face drawn with mag NEAREST / min LINEAR must read the same
- * texels as one drawn with both filters LINEAR.  lower_lod_ctl clamps the
+ * texels as one drawn with both filters LINEAR.  lower_lod_ctl clamped the
  * cube's LOD to its single level, so the mag/min choice used to see 0 and
  * rounded the LINEAR taps to NEAREST on a minified face.  The two draws
  * share the geometry, so their difference needs no CPU reference.
