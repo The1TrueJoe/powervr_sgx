@@ -7,7 +7,8 @@
  * Draws on a core whose frames are binned on the CPU (sgx_core.host_tiled):
  * the draw module runs the vertex shader, clips and culls, and its last stage
  * hands each triangle in window coordinates to the winsys (sgxws_ht_tri),
- * which bins it into the tiles' streams.  The fragment shader's colour is
+ * which bins it into the tiles' streams; a point or a line is one quad or two
+ * (ht_point, ht_line).  The fragment shader's colour is
  * a constant, a uniform, or a varying the triangle's vertices carry (Gouraud,
  * or the provoking vertex's when flat), or a 2D texture's sample at a
  * varying's x and y; or a compiled program's (ht_finish_fs), its varyings
@@ -48,6 +49,8 @@ struct ht_stage {
    unsigned n_sa;
    bool scissored;
    float scissor[4]; /* x0, y0, x1, y1, in window coordinates */
+   int psize;  /* gl_PointSize's output, else -1 */
+   bool front; /* the front's ISP words are [1] (ht_quad) */
    int err;
 };
 
@@ -136,61 +139,182 @@ ht_clip(struct ht_stage *st, const struct ht_vtx in[3], unsigned n)
       ht_emit(st, &buf[0][0], &buf[0][i], &buf[0][i + 1]);
 }
 
+/* a vertex's position and attributes (a color, the provoking vertex pv's
+ * when flat), the attributes' count */
+static unsigned
+ht_load(const struct ht_stage *st, const struct vertex_header *vh,
+        const struct vertex_header *pv, struct ht_vtx *v)
+{
+   memcpy(v->v, vh->data[st->pos], 4 * sizeof(float));
+   if (st->prog) {
+      static const float zero[4];
+
+      for (unsigned s = 0; s < st->prog_hw.n_sets / 2; s++)
+         memcpy(v->v + 4 + 4 * s, st->set_out[s] >= 0 ? vh->data[st->set_out[s]] : zero,
+                4 * sizeof(float));
+      return 2 * st->prog_hw.n_sets;
+   }
+   if (st->textured) {
+      memcpy(v->v + 4, vh->data[st->col], 2 * sizeof(float));
+      if (st->tcol >= 0)
+         memcpy(v->v + 6, vh->data[st->tcol], 4 * sizeof(float));
+      return 6;
+   }
+   memcpy(v->v + 4, st->col < 0 ? st->rgba : (pv ? pv : vh)->data[st->col],
+          4 * sizeof(float));
+   return 4;
+}
+
+/* a triangle, clipped to the scissor if it crosses it */
+static void
+ht_put(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
+       const struct ht_vtx *c, unsigned n)
+{
+   const struct ht_vtx *t[3] = {a, b, c};
+
+   for (int i = 0; st->scissored && i < 3; i++) {
+      const float *p = t[i]->v;
+
+      if (p[0] < st->scissor[0] || p[1] < st->scissor[1] || p[0] > st->scissor[2] ||
+          p[1] > st->scissor[3]) {
+         struct ht_vtx in[3] = {*a, *b, *c};
+
+         ht_clip(st, in, n);
+         return;
+      }
+   }
+   ht_emit(st, a, b, c);
+}
+
 static void
 ht_tri(struct draw_stage *s, struct prim_header *h)
 {
    struct ht_stage *st = ht_stage(s);
    struct ht_vtx v[3] = {0};
    unsigned n = 0;
-   bool inside = true;
 
    /* (a texture's coordinates not written: undefined; not drawn) */
    if (st->textured && st->col < 0)
       return;
-   for (int i = 0; i < 3; i++) {
-      const float *p = h->v[i]->data[st->pos];
-
-      memcpy(v[i].v, p, 4 * sizeof(float));
-      if (st->prog) {
-         static const float zero[4];
-
-         n = 2 * st->prog_hw.n_sets;
-         for (unsigned s = 0; s < st->prog_hw.n_sets / 2; s++)
-            memcpy(v[i].v + 4 + 4 * s,
-                   st->set_out[s] >= 0 ? h->v[i]->data[st->set_out[s]] : zero,
-                   4 * sizeof(float));
-      } else if (st->textured) {
-         n = 6;
-         memcpy(v[i].v + 4, h->v[i]->data[st->col], 2 * sizeof(float));
-         if (st->tcol >= 0)
-            memcpy(v[i].v + 6, h->v[i]->data[st->tcol], 4 * sizeof(float));
-      } else {
-         const float *c = st->col < 0    ? st->rgba
-                          : st->flat < 0 ? h->v[i]->data[st->col]
-                                         : h->v[st->flat]->data[st->col];
-
-         n = 4;
-         memcpy(v[i].v + 4, c, 4 * sizeof(float));
-      }
-      if (st->scissored)
-         inside &= p[0] >= st->scissor[0] && p[1] >= st->scissor[1] &&
-                   p[0] <= st->scissor[2] && p[1] <= st->scissor[3];
-   }
-   if (inside)
-      ht_emit(st, &v[0], &v[1], &v[2]);
-   else
-      ht_clip(st, v, n);
+   for (int i = 0; i < 3; i++)
+      n = ht_load(st, h->v[i], st->flat < 0 ? NULL : h->v[st->flat], &v[i]);
+   ht_put(st, &v[0], &v[1], &v[2], n);
 }
 
+/* A point or a line is a quad, q its corners in order around, front facing:
+ * its triangles take the front's ISP words (sgxws_ht_state takes [0] for a
+ * positive area, y down; gallium's front is [1] when two-sided with
+ * front_ccw, sgx_draw.c) */
 static void
-ht_not_yet(struct draw_stage *s, struct prim_header *h)
+ht_quad(struct ht_stage *st, const struct ht_vtx q[4], unsigned n)
 {
-   struct sgx_context *ctx = ht_stage(s)->ctx;
+   float area = (q[1].v[0] - q[0].v[0]) * (q[2].v[1] - q[0].v[1]) -
+                (q[2].v[0] - q[0].v[0]) * (q[1].v[1] - q[0].v[1]);
 
-   if (!ctx->warned_prim) {
-      fprintf(stderr, "sgx: points and lines aren't drawn on this core yet\n");
-      ctx->warned_prim = true;
+   if ((area <= 0.0f) == st->front) {
+      ht_put(st, &q[0], &q[1], &q[2], n);
+      ht_put(st, &q[0], &q[2], &q[3], n);
+   } else {
+      ht_put(st, &q[0], &q[2], &q[1], n);
+      ht_put(st, &q[0], &q[3], &q[2], n);
    }
+}
+
+/* a point: a square its size wide (gl_PointSize, clamped, or the
+ * rasterizer's), nudged as the draw module's wide points are */
+static void
+ht_point(struct draw_stage *s, struct prim_header *h)
+{
+   static const float dx[4] = {-1, 1, 1, -1}, dy[4] = {-1, -1, 1, 1};
+   struct ht_stage *st = ht_stage(s);
+   const struct pipe_rasterizer_state *rs = s->draw->rasterizer;
+   struct ht_vtx q[4] = {0};
+   float r, b = rs->half_pixel_center ? 0.125f : 0.0f;
+   unsigned n;
+
+   if (st->textured && st->col < 0)
+      return;
+   n = ht_load(st, h->v[0], NULL, &q[0]);
+   /* (clamped to the size range: no fixed-function clamp on this path) */
+   r = 0.5f * CLAMP(st->psize >= 0 ? h->v[0]->data[st->psize][0] : rs->point_size, 1.0f,
+                    st->ctx->base.screen->caps.max_point_size);
+   for (int i = 3; i >= 0; i--) {
+      q[i] = q[0];
+      q[i].v[0] += dx[i] * r + b;
+      q[i].v[1] += dy[i] * r - b;
+   }
+   ht_quad(st, q, n);
+}
+
+/* o: the line a to b's vertex g along it (0 at a, 1 at b) in window
+ * coordinates, z and 1/w, its attributes perspective-correct; its x and y a's */
+static void
+ht_along(const struct ht_vtx *a, const struct ht_vtx *b, float g, unsigned n,
+         struct ht_vtx *o)
+{
+   float ra = a->v[3], rb = b->v[3], r = ra + g * (rb - ra);
+
+   *o = *a;
+   o->v[2] = a->v[2] + g * (b->v[2] - a->v[2]);
+   o->v[3] = r;
+   for (unsigned k = 4; k < 4 + n; k++)
+      o->v[k] = (ra * a->v[k] + g * (rb * b->v[k] - ra * a->v[k])) / r;
+}
+
+/* a band from a to b, r either side of it across axis w and nudged by bias
+ * there, as the draw module draws a wide line; its ends' attributes a's and
+ * b's */
+static void
+ht_band(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b, unsigned w,
+        float r, float bias, unsigned n)
+{
+   struct ht_vtx q[4] = {*a, *b, *b, *a};
+
+   for (int i = 0; i < 4; i++)
+      q[i].v[w] += (i < 2 ? -r : r) + bias;
+   ht_quad(st, q, n);
+}
+
+/* a line: a band its width wide across its major axis, moved half a pixel
+ * back along that axis so its first pixel is drawn and its last isn't. The
+ * moved end takes the line's z and attributes there, so each pixel takes its
+ * own; the half pixel before the start keeps the start's, not extrapolated
+ * past it (a color at a vertex clamps to [0, 1]) */
+static void
+ht_line(struct draw_stage *s, struct prim_header *h)
+{
+   struct ht_stage *st = ht_stage(s);
+   const struct pipe_rasterizer_state *rs = s->draw->rasterizer;
+   const struct vertex_header *pv = st->flat < 0 ? NULL : h->v[st->flat ? 1 : 0];
+   struct ht_vtx e[2] = {0};
+   float r = 0.5f * rs->line_width, b = rs->half_pixel_center ? 0.125f : 0.0f;
+   unsigned n;
+
+   if (st->textured && st->col < 0)
+      return;
+   n = ht_load(st, h->v[0], pv, &e[0]);
+   ht_load(st, h->v[1], pv, &e[1]);
+
+   /* w: the axis it's widened along, l: the one it runs along */
+   bool xmajor = fabsf(e[1].v[0] - e[0].v[0]) > fabsf(e[1].v[1] - e[0].v[1]);
+   unsigned w = xmajor ? 1 : 0, l = !w;
+   float shift = !rs->half_pixel_center ? 0.0f : e[0].v[l] < e[1].v[l] ? -0.5f : 0.5f;
+   float d = e[1].v[l] - e[0].v[l], bias = xmajor ? -b : b;
+
+   if (shift != 0.0f && fabsf(d) >= 1.0f) {
+      struct ht_vtx end, pre = e[0];
+
+      ht_along(&e[0], &e[1], 1.0f + shift / d, n, &end);
+      memcpy(end.v, e[1].v, 2 * sizeof(float));
+      end.v[l] += shift;
+      pre.v[l] += shift;
+      ht_band(st, &e[0], &end, w, r, bias, n);
+      ht_band(st, &pre, &e[0], w, r, bias, n);
+      return;
+   }
+   e[0].v[l] += shift;
+   e[1].v[l] += shift;
+   ht_band(st, &e[0], &e[1], w, r, bias, n);
 }
 
 static void
@@ -224,8 +348,8 @@ ht_draw(struct sgx_context *ctx)
    }
    st->base.draw = ctx->ht_draw;
    st->base.name = "sgx_ht";
-   st->base.point = ht_not_yet;
-   st->base.line = ht_not_yet;
+   st->base.point = ht_point;
+   st->base.line = ht_line;
    st->base.tri = ht_tri;
    st->base.flush = ht_flush;
    st->base.reset_stipple_counter = ht_reset_stipple;
@@ -619,6 +743,10 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    simple_mtx_lock(&screen->lock);
    if (sgx_draw_begin_frame(ctx)) {
       st->pos = draw_current_shader_position_output(draw);
+      st->psize = ctx->rasterizer->base.point_size_per_vertex
+                     ? draw_find_shader_output(draw, TGSI_SEMANTIC_PSIZE, 0)
+                     : -1;
+      st->front = hs.stencil && hs.two_sided && ctx->rasterizer->base.front_ccw;
       st->err = 0;
       st->textured = kind == SGX_SHADER_FS_TEXTURE;
       st->prog = kind == SGX_SHADER_COMPILED ? fs : NULL;

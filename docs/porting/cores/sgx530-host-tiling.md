@@ -191,6 +191,13 @@ object now carries 1/w (the clears 1), and the attributes are exact with any dep
 [log](../../log/entries/2026-12-08-0400-sgx530-rhw.md)). The earlier way, z as 1/w when depth
 was unused, is in [2026-12-08-0100](../../log/entries/2026-12-08-0100-sgx530-perspective.md).
 
+**That division needs DOUTI b24, except for samples:** a plain iteration (a varying the
+program reads, or the vertex color) with b24 clear is iterated affine, whatever 1/w is. The
+texture coordinates the PDS samples come out perspective-correct either way, and 2026-12-08's
+check (`persp530`) sampled them. With b24 on every plain iteration, a vec2 varying read by
+the program and a varying color are both exact at w 1 to 3 and 1 to 0.4 (C, 2026-12-10, a
+sweep of the DOUTI bits no field was known for, [log](../../log/entries/2026-12-10-1400-sgx530-iter-perspective.md)).
+
 **The scissor is applied on the CPU:** each triangle is clipped to it in window space before
 it's binned. The SGX545's way, pass type 3 objects that write the ISP's visible bits (STATE.md
 "Scissor and partial viewports"), isn't tried on this core yet.
@@ -251,6 +258,17 @@ reads it back and bins.
 - It needs fragment-program output wider than one colour, which isn't done on this core.
 
 Worth it only if A's measured vertex cost dominates.
+
+**Points and lines** (C, 2026-12-10,
+[log](../../log/entries/2026-12-10-0500-sgx530-lines-points.md)). The binner takes only
+triangles, so the draw module's last stage turns each point and line into triangles. A
+point becomes a square its size wide (`gl_PointSize`, clamped to the size range, or the
+rasterizer's). A line becomes a band its width wide across its major axis, moved half a
+pixel back along that axis so its first pixel is drawn and its last isn't. The moved end
+takes the line's own z and attributes at its new place. The half pixel before the start
+keeps the start's attributes rather than extrapolating past them. A color at a vertex
+clamps to [0, 1], so a saturated end color extrapolated past it shifted every pixel's color
+along the line by up to half a pixel (C).
 
 ## Building the parameter buffer
 
