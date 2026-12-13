@@ -239,12 +239,10 @@ has_noperspective(nir_shader *nir, bool vertex)
 
 /* Whether a varying travels as two exact 16-bit rows.  Only an ES lowp or
  * mediump integer may narrow to one F32 dword: highp, and desktop GLSL's
- * (no precision), keep 32 bits.  st packs small varyings into a slot and
- * gives the packed variable the precision of its first contributor: a later
- * highp integer in the same slot would lose its upper bits in the one exact
- * F32 dword (fragment_out.random.9/.18).  The packed variable's name still
- * lists every contributor, so keep both halves whenever more than one was
- * packed into it. */
+ * (no precision), keep 32 bits.  A packed slot whose name lists several
+ * contributors keeps both halves: a highp one among them would lose its
+ * upper bits (fragment_out.random.9/.18).  The narrowing layout's rule is
+ * sgx_split_integer_varying_narrowing. */
 bool
 sgx_narrow_precision(unsigned precision)
 {
@@ -270,14 +268,9 @@ sgx_split_integer_varying_narrowing(const struct nir_variable *var)
 {
    const struct glsl_type *t = glsl_without_array(var->type);
 
-   /* A flat float packed into an ivec travels as its bit pattern (0015).
-    * The narrow layout carries a lowp/mediump integer as one exact F32
-    * dword through i2f/f2i, which rounds a float's 32-bit payload: a
-    * `flat mediump float` read back as zero, and Inf/NaN lost in a
-    * `flat lowp vec2`.  lower_packed_varyings marks such a slot with "~f"
-    * in its name, which survives st's IO re-lowering; only a slot of real
-    * integer numbers may narrow.  One carrying float bits keeps the two
-    * exact 16-bit rows, the route a highp integer already uses. */
+   /* a packed slot's precision is the widest it holds (mesa/patches/0014);
+    * one carrying a flat float's bits ("~f" in its name, 0015) keeps both
+    * rows: i2f/f2i would round the payload */
    return glsl_base_type_is_integer(glsl_get_base_type(t)) &&
           (!sgx_narrow_precision(var->data.precision) ||
            (var->name && strstr(var->name, "~f")));

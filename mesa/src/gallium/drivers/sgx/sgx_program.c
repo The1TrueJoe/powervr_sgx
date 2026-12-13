@@ -1346,6 +1346,16 @@ cmp_varying(const void *a, const void *b)
    return (int)x->data.location_frac - (int)y->data.location_frac;
 }
 
+/* Whether an integer varying keeps two rows: at full width every one does
+ * (all highp there); a narrowing layout goes by a packed slot's own
+ * precision (sgx_split_integer_varying_narrowing) */
+static bool
+split_integer(const nir_variable *var, bool narrow)
+{
+   return narrow ? sgx_split_integer_varying_narrowing(var)
+                 : sgx_split_integer_varying(var);
+}
+
 /* The varyings' sets.  sprite: a fragment shader that reads gl_PointCoord
  * (found here), or a vertex shader to go with one: the ISP writes the
  * coordinate into set 0 (STATE.md "Lines and points"), so everything else
@@ -1355,18 +1365,6 @@ cmp_varying(const void *a, const void *b)
  * one F32 dword (sgx_split_integer_varying_narrowing), a packed slot of them
  * too; otherwise every integer keeps its two exact rows.  quiet: no overflow
  * warning (a narrow pass follows). */
-/* Whether an integer varying keeps two rows: at full width every one does;
- * a narrowing layout narrows a packed slot by its widest precision, where
- * the packed-name rule would keep a slot of lowp ivec3 array elements (or of
- * a lowp flat mat4x3's columns, which st packs as ints) at two rows each and
- * the layout over ten sets */
-static bool
-split_integer(const nir_variable *var, bool narrow)
-{
-   return narrow ? sgx_split_integer_varying_narrowing(var)
-                 : sgx_split_integer_varying(var);
-}
-
 static void
 assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
                      bool legacy_flat, bool narrow, bool quiet)
