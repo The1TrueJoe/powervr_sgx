@@ -13,7 +13,8 @@
  * (ISA.md, "A divergent branch": every pixel of a 2x2 quad follows one of
  * them). The compiler runs a loop with a bound to that bound for the whole
  * quad, so each pixel stops counting at its own n; `noquadloops` in
- * SGX_COMPILER_DEBUG turns that off. The vs- shapes run the loop in the
+ * SGX_COMPILER_DEBUG turns that off. A loop without one (`while`) runs until
+ * none of the quad's pixels does (`noanyloops` turns that off). The vs- shapes run the loop in the
  * vertex shader, one point per pixel.
  *
  * `sgx_divloop d` prints dFdx and dFdy of a value distinct at each pixel of
@@ -66,16 +67,21 @@ static const struct {
    {"kill",
     "for (int i = 0; i < 16; i++) { if (i >= n) break; a += 1.0;"
     " if (i >= 7 && n < 8) discard; }", 0},
+   /* no bound the compiler knows (zero is 0, but a uniform): the loop runs
+    * until none of the quad's pixels does */
+   {"while", "int m = n ^ zero, i = 0; while (i < m) { a += 1.0; i++; }", 0},
    {"vs-for", "for (int i = 0; i < n; i++) a += 1.0;", 1},
    {"vs-bound",
     "for (int i = 0; i < 16; i++) { if (i >= n) break; a += 1.0; }", 1},
+   {"vs-while", "int m = n ^ zero, i = 0; while (i < m) { a += 1.0; i++; }",
+    1},
 };
 
 static const char *fs_tmpl =
    "#version 300 es\n"
    "precision highp float;\n"
    "precision highp int;\n"
-   "uniform int pat;\n"
+   "uniform int pat, zero;\n"
    "out vec4 c;\n" NFUNC
    "void main() {\n"
    "   ivec2 p = ivec2(gl_FragCoord.xy);\n"
@@ -90,7 +96,7 @@ static const char *vs_tmpl =
    "#version 300 es\n"
    "precision highp float;\n"
    "precision highp int;\n"
-   "uniform int pat;\n"
+   "uniform int pat, zero;\n"
    "flat out vec2 cv;\n" NFUNC
    "void main() {\n"
    "   int x = gl_VertexID %% 64, y = gl_VertexID / 64;\n"

@@ -319,6 +319,8 @@ sgx_context_destroy(struct pipe_context *pctx)
       pipe_so_target_reference(&ctx->so_targets[i], NULL);
    if (sgxws_bo_valid(&ctx->xfb_scratch))
       sgxws_bo_free(screen->dev, &ctx->xfb_scratch);
+   if (sgxws_bo_valid(&ctx->group_slots))
+      sgxws_bo_free(screen->dev, &ctx->group_slots);
    if (pctx->stream_uploader)
       u_upload_destroy(pctx->stream_uploader);
 

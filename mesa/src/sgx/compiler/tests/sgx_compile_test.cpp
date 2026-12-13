@@ -80,6 +80,7 @@ class sgx_compile_test : public ::testing::Test {
       opts.rt_packed = rt_packed;
       opts.sgx530 = sgx530;
       opts.poly_offset = poly_offset;
+      opts.group_k = group_k;
       opts.verbose = verbose;
       sgx_assign_varyings(b.shader, b.shader->info.stage == MESA_SHADER_VERTEX,
                           &vary);
@@ -128,6 +129,7 @@ class sgx_compile_test : public ::testing::Test {
    uint8_t rt_packed = 0;
    bool sgx530 = false;
    unsigned poly_offset = 0;
+   unsigned group_k = 0;
    bool verbose = false;
 
    /* the lowered NIR: sgx_compile dumps it to stderr when verbose is set */
@@ -3321,6 +3323,90 @@ TEST_F(sgx_compile_test, mediump_int_varying_from_bcsel_and_phi_is_narrowed)
    ASSERT_TRUE(sgx_int_as_float_ex(b.shader, VARYING_SLOT_VAR0,
                                    &sgn, &narrow));
    EXPECT_TRUE(narrow);
+}
+
+/* a loop with a divergent break and no bound (the hailstone sequence of a
+ * per-vertex input): with the instance slots, each trip stores the
+ * instance's flag at its slot (from g17) and reads its group's four; with
+ * none, the loop keeps its plain break */
+TEST_F(sgx_compile_test, unbounded_divergent_loop_votes_through_the_slots)
+{
+   for (unsigned k : {0u, 2044u}) {
+      start(MESA_SHADER_VERTEX);
+      native = true;
+      group_k = k;
+      nir_variable *a = var(nir_var_shader_in, glsl_uint_type(), "a",
+                            VERT_ATTRIB_GENERIC0);
+      nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(),
+                              "gl_Position", VARYING_SLOT_POS);
+      nir_variable *r = var(nir_var_shader_out, glsl_uint_type(), "r",
+                            VARYING_SLOT_VAR0);
+      r->data.interpolation = INTERP_MODE_FLAT;
+      nir_variable *x =
+         nir_local_variable_create(b.impl, glsl_uint_type(), "x");
+      nir_variable *n =
+         nir_local_variable_create(b.impl, glsl_uint_type(), "n");
+      nir_store_var(&b, pos, nir_imm_vec4(&b, 0, 0, 0, 1), 0xf);
+      nir_store_var(&b, x, nir_load_var(&b, a), 1);
+      nir_store_var(&b, n, nir_imm_int(&b, 0), 1);
+      nir_push_loop(&b);
+      nir_def *v = nir_load_var(&b, x);
+      nir_push_if(&b, nir_ieq_imm(&b, v, 1));
+      nir_jump(&b, nir_jump_break);
+      nir_pop_if(&b, NULL);
+      nir_store_var(&b, x,
+                    nir_bcsel(&b, nir_i2b(&b, nir_iand_imm(&b, v, 1)),
+                              nir_iadd_imm(&b, nir_imul_imm(&b, v, 3), 1),
+                              nir_ushr_imm(&b, v, 1)),
+                    1);
+      nir_store_var(&b, n, nir_iadd_imm(&b, nir_load_var(&b, n), 1), 1);
+      nir_pop_loop(&b, NULL);
+      nir_store_var(&b, r, nir_load_var(&b, n), 1);
+      ASSERT_TRUE(compile()) << out.log;
+      expect_decodes();
+      std::string s = disasm();
+      EXPECT_GT(out.n_flow, 0u) << s;
+      EXPECT_EQ(s.find("g17") != std::string::npos, k != 0) << s;
+      EXPECT_EQ(s.find("  st.") != std::string::npos, k != 0) << s;
+      EXPECT_EQ(s.find("  ld.") != std::string::npos, k != 0) << s;
+      sgx_shader_free(&out);
+      compiled = false;
+      ralloc_free(b.shader);
+   }
+   b = {};
+}
+
+/* the same in a fragment program with a discard ahead of the loop: a
+ * discarded pixel runs on, so its flag must leave the vote (an endless loop
+ * otherwise, piglit fs-discard-exit-2) */
+TEST_F(sgx_compile_test, unbounded_divergent_loop_after_a_discard)
+{
+   start(MESA_SHADER_FRAGMENT);
+   native = true;
+   group_k = 2044;
+   nir_variable *c = var(nir_var_shader_out, glsl_vec4_type(), "c",
+                         FRAG_RESULT_DATA0);
+   nir_variable *t = var(nir_var_shader_in, glsl_float_type(), "t",
+                         VARYING_SLOT_VAR0);
+   nir_variable *i = nir_local_variable_create(b.impl, glsl_int_type(), "i");
+   nir_def *inc = nir_iand_imm(&b, nir_f2i32(&b, nir_load_var(&b, t)), 1);
+   nir_terminate_if(&b, nir_ieq_imm(&b, inc, 0));
+   nir_store_var(&b, i, nir_imm_int(&b, 0), 1);
+   nir_push_loop(&b);
+   nir_push_if(&b, nir_ige_imm(&b, nir_load_var(&b, i), 10));
+   nir_jump(&b, nir_jump_break);
+   nir_pop_if(&b, NULL);
+   nir_store_var(&b, i, nir_iadd(&b, nir_load_var(&b, i), inc), 1);
+   nir_pop_loop(&b, NULL);
+   nir_store_var(&b, c, nir_vec4(&b, nir_i2f32(&b, nir_load_var(&b, i)),
+                                 nir_imm_float(&b, 0), nir_imm_float(&b, 0),
+                                 nir_imm_float(&b, 1)),
+                 0xf);
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   std::string s = disasm();
+   EXPECT_NE(s.find("g17"), std::string::npos) << s;
+   EXPECT_NE(s.find("  st."), std::string::npos) << s;
 }
 
 /* highp integers as two exact 16-bit halves: two sets per row, written

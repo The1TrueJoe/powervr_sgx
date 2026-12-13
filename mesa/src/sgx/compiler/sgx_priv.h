@@ -223,6 +223,9 @@ struct sgx_ctx {
    /* emit_alu writes its def, never the register NIR stores it to */
    bool def_dest;
    int face_vreg; /* gl_FrontFacing as made at entry; -1 none */
+   /* quad_vote_any: the instance's slot address - 4 and its group's, made
+    * at entry; -1 none */
+   int group_own, group_base;
    bool face_int; /* ... as (g16 ^ sa) & 1, read only by selects */
    int face_f32;  /* ... as 1.0 / 0.0 (face_int: made when a select needs it) */
    struct sgx_ins *face_and; /* the and that makes face_int */
@@ -315,6 +318,7 @@ enum sgx_debug {
    SGX_DBG_NO_QUAD_LOOPS = BITFIELD64_BIT(30),
    SGX_DBG_LOOPS = BITFIELD64_BIT(31),
    SGX_DBG_NO_UBO_CLAMP = BITFIELD64_BIT(32),
+   SGX_DBG_NO_ANY_LOOPS = BITFIELD64_BIT(33),
    SGX_DBG_NO_TEX_COLOR = BITFIELD64_BIT(16),
    SGX_DBG_NO_PACKED_COLOR = BITFIELD64_BIT(17),
 };

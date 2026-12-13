@@ -72,6 +72,10 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
 /* 1 / the colour buffer's width and height, floats: an R, G or B plane's
  * blend reads the alpha plane at the pixel (blend_plane, SGX_RT_ALPHA_UNIT) */
 #define SGX_K_RT_SIZE 2042
+/* the instance slots' address - 4, a raw word (the compiler's group_k:
+ * quad_vote_any, a loop whose instances leave at different trips and that
+ * has no bound) */
+#define SGX_K_GROUP 2044
 /* the sampler unit that alpha plane is read through, past the API's */
 #define SGX_RT_ALPHA_UNIT (PIPE_MAX_SAMPLERS - 1)
 /* The driver's block of constant numbers for programs compiled with the
@@ -83,6 +87,8 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
 #define SGX_K_SIZE_UNITS   16
 static_assert(SGX_K_INSTANCE < SGX_K_POLYOFF && SGX_K_POLYOFF < SGX_K_SIZE,
               "the offset's constant is past gl_InstanceID");
+static_assert(SGX_K_RT_SIZE + 2 <= SGX_K_GROUP && SGX_K_GROUP < SGX_K_SIZE,
+              "the instance slots' address between them");
 static_assert(SGX_K_POLYOFF < SGX_K_RT_SIZE && SGX_K_RT_SIZE + 2 <= SGX_K_SIZE,
               "the colour buffer's size overlaps the native-integer block");
 #define SGX_K_INSTANCE_INT 2096
@@ -620,6 +626,9 @@ struct sgx_context {
    uint32_t xfb_base[PIPE_MAX_SO_BUFFERS];
    struct sgxws_bo xfb_scratch;
    unsigned xfb_scratch_size;
+   /* SGX_K_GROUP's memory, SGX_GROUP_BYTES for each stage, made at the
+    * first draw that needs it */
+   struct sgxws_bo group_slots;
    /* a capture with flat_draw's inputs, drawn twice (sgx_draw_vbo_impl):
     * the capture with nothing drawn, then the draw with its stores in
     * xfb_scratch */

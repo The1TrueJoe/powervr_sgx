@@ -3373,6 +3373,91 @@ emit_xfb(struct sgx_ctx *c, unsigned slot, unsigned wmask, unsigned comp0,
    }
 }
 
+/* Whether any of the instance's group of four has its flag (0 / ~0) set:
+ * one instance decides each branch for its group (ISA.md "A divergent
+ * branch"), so a loop whose instances leave at different trips runs on this
+ * (sgx_nir.c quad_loop). Each instance has a dword at group_k's address +
+ * 4 * g17, and its group's four are the aligned four (ISA.md "Instance
+ * slots"). At entry every instance clears its own, the invalid ones too, so
+ * those read 0; each vote stores the flag of the valid ones and reads the
+ * four with skipinv clear, so whichever instance decides has them */
+static void
+emit_quad_vote_any(struct sgx_ctx *c, nir_intrinsic_instr *in,
+                   struct sgx_val *v)
+{
+   const struct sgx_compile_options *o = c->opts;
+   if (!o->group_k) {
+      sgx_fail(c, "quad vote without the instance slots");
+      return;
+   }
+   if (c->group_own < 0) {
+      struct list_head *last = c->ins.prev;
+      unsigned s = new_vreg(c, 1), q = new_vreg(c, 1), z = new_vreg(c, 1);
+      c->group_own = new_vreg(c, 1);
+      c->group_base = new_vreg(c, 1);
+      c->const_used[o->group_k] = 1;
+      emit_bw(c, SGX_OP_SHL, vref(s, 0), ref(SGX_F_G, 17), ref(SGX_F_K, 2),
+              false);
+      emit_bw(c, SGX_OP_AND, vref(q, 0), vref(s, 0), ref(SGX_F_K, ~15u),
+              false);
+      emit_ima32(c, vref(c->group_own, 0), vref(s, 0), ref(SGX_F_K, 1),
+                 ref(SGX_F_U, o->group_k), 0);
+      emit_ima32(c, vref(c->group_base, 0), vref(q, 0), ref(SGX_F_K, 1),
+                 ref(SGX_F_U, o->group_k), 0);
+      struct sgx_ref zd[4] = {vref(z, 0)}, zs[1][4] = {{ref(SGX_F_K, 0)}};
+      emit_runs(c, SGX_OP_MOV, 1, zd, 1, zs, &NOF, 0);
+      struct sgx_ins *st = ins_alloc(c, SGX_INS_ALU, SGX_OP_ST);
+      st->nops = 3;
+      st->ndst = 0;
+      st->op[0] = vref(c->group_own, 0);
+      st->op[1] = ref(SGX_F_IMM, 0);
+      st->op[2] = vref(z, 0);
+      emit(c, st);
+      /* to the program's start, in order, all on invalid instances too */
+      struct list_head moved;
+      list_inithead(&moved);
+      while (c->ins.prev != last) {
+         struct sgx_ins *i = list_last_entry(&c->ins, struct sgx_ins, link);
+         i->noskip = true;
+         list_del(&i->link);
+         list_add(&i->link, &moved);
+      }
+      list_splice(&moved, &c->ins);
+   }
+   nir_legacy_src ls = nir_legacy_chase_src(&in->src[0]);
+   struct sgx_ref f[4] = {vref(new_vreg(c, 1), 0)};
+   struct sgx_ref fs[1][4] = {{src_comp(c, &ls, 0)}};
+   emit_runs(c, SGX_OP_MOV, 1, f, 1, fs, &NOF, 0);
+   struct sgx_ins *st = ins_alloc(c, SGX_INS_ALU, SGX_OP_ST);
+   st->nops = 3;
+   st->ndst = 0;
+   st->op[0] = vref(c->group_own, 0);
+   st->op[1] = ref(SGX_F_IMM, 0);
+   st->op[2] = f[0];
+   emit(c, st);
+   struct list_head *last = c->ins.prev;
+   unsigned w = new_vreg(c, 4), t = new_vreg(c, 2), d = new_vreg(c, 1);
+   for (unsigned j = 0; j < 4; j++) {
+      struct sgx_ins *ld = ins_alloc(c, SGX_INS_ALU, SGX_OP_LD);
+      ld->nops = 3;
+      ld->op[0] = vref(w, j);
+      ld->op[1] = vref(c->group_base, 0);
+      ld->op[2] = ref(SGX_F_IMM, j);
+      emit(c, ld);
+   }
+   struct sgx_ins *wdf = ins_alloc(c, SGX_INS_ALU, SGX_OP_WDF);
+   wdf->ndst = 0;
+   emit(c, wdf);
+   emit_bw(c, SGX_OP_OR, vref(t, 0), vref(w, 0), vref(w, 1), false);
+   emit_bw(c, SGX_OP_OR, vref(t, 1), vref(w, 2), vref(w, 3), false);
+   emit_bw(c, SGX_OP_OR, vref(d, 0), vref(t, 0), vref(t, 1), false);
+   list_for_each_entry_from (struct sgx_ins, i, last->next, &c->ins, link)
+      i->noskip = true;
+   v->kind = VAL_V;
+   v->n = d;
+   v->comp = 0;
+}
+
 static void
 emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
 {
@@ -3653,6 +3738,9 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
    }
    case nir_intrinsic_load_front_face:
       front_face(c, v, &in->def);
+      return;
+   case nir_intrinsic_quad_vote_any:
+      emit_quad_vote_any(c, in, v);
       return;
    case nir_intrinsic_load_ubo:
       emit_load_ubo(c, in, v);
@@ -6516,7 +6604,9 @@ mark_helpers(struct sgx_ctx *c)
 {
    unsigned nv = util_dynarray_num_elements(&c->vregs, struct sgx_vreg);
    BITSET_WORD *nd = rzalloc_array(c, BITSET_WORD, BITSET_WORDS(NEED_V + nv));
-   bool any = false;
+   /* (a quad vote's branch: whichever instance decides it must have its
+    * predicate) */
+   bool any = c->group_own >= 0;
    list_for_each_entry (struct sgx_ins, i, &c->ins, link) {
       if (i->kind == SGX_INS_ALU &&
           (i->form == SGX_OP_FDSX || i->form == SGX_OP_FDSY)) {
@@ -8171,6 +8261,8 @@ static const struct debug_named_value sgx_debug_options[] = {
     "Leave loops whose pixels can leave at different trips as they are"},
    {"loops", SGX_DBG_LOOPS,
     "Print each loop with a divergent break and what became of it"},
+   {"noanyloops", SGX_DBG_NO_ANY_LOOPS,
+    "Leave loops whose pixels can leave at different trips and that have no bound as they are"},
    {"noubocl", SGX_DBG_NO_UBO_CLAMP,
     "Leave a uniform block load's offset in a register unclamped, and an if around it a branch"},
    {"notexcolor", SGX_DBG_NO_TEX_COLOR,
@@ -8197,6 +8289,7 @@ sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
    c->stage = nir->info.stage;
    c->keep_vreg = -1;
    c->face_vreg = -1;
+   c->group_own = c->group_base = -1;
    c->face_f32 = -1;
    c->colour_k = -1;
    memset(c->lit_packed_k, 0xff, sizeof(c->lit_packed_k));
@@ -8280,7 +8373,7 @@ sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
       mem_index(c);
    if (!c->failed)
       mem_uniforms(c);
-   if (!c->failed && c->stage == MESA_SHADER_FRAGMENT)
+   if (!c->failed && (c->stage == MESA_SHADER_FRAGMENT || c->group_own >= 0))
       mark_helpers(c);
    if (!c->failed)
       efo_runs(c);
