@@ -1,0 +1,38 @@
+# Close the issues a PR fixes when it merges into dev. GitHub closes them on its
+# own only for merges into the default branch (main), which here is only at a release.
+# It reads "Fixes #N" / "Closes #N" / "Resolves #N" (any tense) from the PR body.
+# pull_request_target, so PRs from forks get a token that can close issues; it
+# never checks out or runs the PR's code.
+# GitHub reads pull_request_target workflows from the default branch only, so
+# this file has to be on main as well as dev.
+name: close-fixed-issues
+
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [dev]
+
+permissions:
+  issues: write
+
+jobs:
+  close:
+    if: github.event.pull_request.merged
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Close the issues it fixes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BODY: ${{ github.event.pull_request.body }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -eu
+          nums=$(printf '%s\n' "$BODY" |
+            grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?):?[[:space:]]+#[0-9]+' |
+            grep -oE '[0-9]+$' | sort -un) || true
+          for n in $nums; do
+            j=$(gh api "repos/$GITHUB_REPOSITORY/issues/$n" --jq '"\(.state) \(.pull_request != null)"') || continue
+            [ "$j" = "open false" ] || { echo "#$n: $j, skipped"; continue; }
+            gh issue close "$n" -R "$GITHUB_REPOSITORY" --reason completed \
+              -c "Fixed by #$PR, now in \`dev\`. It goes out in the next nightly build (\`trixie-nightly\`, see docs/INSTALL.md) and in the next release. If it still happens with that, please reopen this."
+          done
