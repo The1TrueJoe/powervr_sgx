@@ -1,0 +1,147 @@
+# Nightly packages from dev: the kernel, the firmware and Mesa at dev's head, as
+# <last release>+git<date>.<time>.<commit>, which sorts above that release and below
+# the next one. apt-repo.yml serves the newest as the trixie-nightly suite.
+#
+# The schedule runs on the default branch (main) and only dispatches this workflow
+# on dev, so the packages come from dev's tree and dev's workflows. A night when dev
+# hasn't moved since the last nightly builds nothing.
+name: nightly
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: build even if dev hasn't moved since the last nightly
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    if: github.ref != 'refs/heads/dev'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Run on dev
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force || false }}
+        run: gh workflow run nightly.yml --repo "$GITHUB_REPOSITORY" --ref dev -f force="$FORCE"
+
+  version:
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      build: ${{ steps.v.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -eu
+          # the commit the last nightly built, from the artifact it left
+          last=
+          for id in $(gh run list -R "$GITHUB_REPOSITORY" -w nightly.yml -b dev -s success -L 30 \
+                        --json databaseId --jq '.[].databaseId'); do
+            [ "$id" = "$GITHUB_RUN_ID" ] && continue
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts" \
+                 --jq '.artifacts[] | select(.name == "nightly-debs") | .name' | grep -q .; then
+              last=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .head_sha)
+              break
+            fi
+          done
+          echo "last nightly: ${last:-none}, dev: $GITHUB_SHA"
+          if [ "$last" = "$GITHUB_SHA" ] && [ "$FORCE" != true ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # the newest published release: v0.2.4 -> 0.2.4, v0.3.0-rc1 -> 0.3.0~rc1
+          tag=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --limit 50 \
+                  --json tagName,createdAt --jq 'sort_by(.createdAt) | last | .tagName')
+          rel=$(printf '%s' "${tag#v}" | tr '-' '~')
+          # the commit's time keeps nightlies in dev's order
+          t=$(git log -1 --format=%cd --date=format-local:%Y%m%d.%H%M%S)
+          v=$rel+git$t.$(git rev-parse --short=8 HEAD)
+          case $v in *[!0-9A-Za-z.+~]* | [!0-9]* ) echo "$v is not a version"; exit 1 ;; esac
+          echo "version $v"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "build=true" >> "$GITHUB_OUTPUT"
+
+  kernel:
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    uses: ./.github/workflows/powervr-sgx-deb.yml
+    with:
+      flavor: release
+      pkg_version: 7.3.3-sgx${{ needs.version.outputs.version }}
+
+  mesa:
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    uses: ./.github/workflows/mesa-debian.yml
+    with:
+      release_version: ${{ needs.version.outputs.version }}
+
+  publish:
+    needs: [version, kernel, mesa]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: powervr-sgx-deb-cedarview-release
+          path: assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: powervr-sgx-deb-cedarview-release-i386
+          path: assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.mesa.outputs.artifact }}
+          path: assets
+
+      - name: The nightly's packages
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -eux
+          sh tools/release/assets.sh assets
+          # the kernel image and headers for amd64 and i386, the firmware, Mesa for
+          # amd64 and i386, all at this nightly's version
+          set -- assets/*.deb
+          [ $# = 7 ]
+          for f in assets/*.deb; do dpkg-deb -f "$f" Version; done | tee versions.txt
+          [ "$(grep -c -- "$VERSION\$" versions.txt)" = 7 ]
+          (cd assets && sha256sum -c SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-debs
+          path: |
+            assets/*.deb
+            assets/SHA256SUMS
+          retention-days: 30
+
+      - name: Publish (apt-repo.yml on main)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run apt-repo.yml --repo "$GITHUB_REPOSITORY" --ref main
