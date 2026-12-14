@@ -1,5 +1,6 @@
 # 2026-12-14: dev 5e6ae266, 44768 tests: Fail 556, Flake 1, Pass 43586, Skip 339, Timeout 6, Warn 280
 # dEQP-GLES3 (VK-GL-CTS 4.6.8.0) on a CE5300 board (SGX545), pbuffer 256x256 rgba8888d24s8, mesa/tests/deqp/run-deqp.sh, 3 jobs, two full passes
+# 2026-12-14: 66 floor/ceil/trunc/round/mod/modf precision cases pass since #369 (dev d34c8b76)
 # grouped by test group; none of these is diagnosed yet
 
 # fbo.blit
@@ -104,77 +105,11 @@ dEQP-GLES3.functional.polygon_offset.fixed24_displacement_with_units,Fail
 dEQP-GLES3.functional.polygon_offset.float32_displacement_with_units,Fail
 
 # shaders.builtin_functions
-dEQP-GLES3.functional.shaders.builtin_functions.precision.ceil.lowp_fragment.scalar,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.ceil.lowp_fragment.vec2,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.ceil.lowp_fragment.vec3,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.ceil.lowp_fragment.vec4,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.ceil.mediump_fragment.scalar,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.ceil.mediump_fragment.vec2,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.ceil.mediump_fragment.vec3,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.ceil.mediump_fragment.vec4,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.highp_fragment.scalar,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.highp_fragment.vec2,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.highp_fragment.vec3,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.highp_fragment.vec4,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.highp_vertex.scalar,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.highp_vertex.vec2,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.highp_vertex.vec3,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.highp_vertex.vec4,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.lowp_fragment.scalar,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.lowp_fragment.vec2,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.lowp_fragment.vec3,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.lowp_fragment.vec4,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.lowp_vertex.vec2,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.lowp_vertex.vec3,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.lowp_vertex.vec4,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.mediump_fragment.scalar,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.mediump_fragment.vec2,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.mediump_fragment.vec3,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.mediump_fragment.vec4,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.mediump_vertex.vec2,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.mediump_vertex.vec3,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.floor.mediump_vertex.vec4,Fail
 dEQP-GLES3.functional.shaders.builtin_functions.precision.matrixcompmult.highp_fragment.mat4x3,Fail
 dEQP-GLES3.functional.shaders.builtin_functions.precision.matrixcompmult.lowp_fragment.mat4x3,Fail
 dEQP-GLES3.functional.shaders.builtin_functions.precision.matrixcompmult.mediump_fragment.mat4x3,Fail
 dEQP-GLES3.functional.shaders.builtin_functions.precision.mix.lowp_fragment.scalar,Fail
 dEQP-GLES3.functional.shaders.builtin_functions.precision.mix.mediump_fragment.scalar,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.mod.mediump_fragment.scalar,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.mod.mediump_fragment.vec2,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.mod.mediump_fragment.vec3,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.mod.mediump_fragment.vec4,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.modf.highp_fragment,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.modf.highp_vertex,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.modf.lowp_fragment,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.modf.lowp_vertex,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.modf.mediump_fragment,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.modf.mediump_vertex,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.round.lowp_fragment.vec4,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.round.mediump_fragment.vec4,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.roundeven.lowp_fragment.vec4,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.roundeven.mediump_fragment.vec4,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.highp_fragment.scalar,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.highp_fragment.vec2,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.highp_fragment.vec3,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.highp_fragment.vec4,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.highp_vertex.scalar,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.highp_vertex.vec2,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.highp_vertex.vec3,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.highp_vertex.vec4,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.lowp_fragment.scalar,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.lowp_fragment.vec2,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.lowp_fragment.vec3,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.lowp_fragment.vec4,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.lowp_vertex.vec2,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.lowp_vertex.vec3,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.lowp_vertex.vec4,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.mediump_fragment.scalar,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.mediump_fragment.vec2,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.mediump_fragment.vec3,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.mediump_fragment.vec4,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.mediump_vertex.vec2,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.mediump_vertex.vec3,Fail
-dEQP-GLES3.functional.shaders.builtin_functions.precision.trunc.mediump_vertex.vec4,Fail
 
 # shaders.metamorphic
 dEQP-GLES3.functional.shaders.metamorphic.bubblesort_flag.variant_1,Fail
