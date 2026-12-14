@@ -5,17 +5,20 @@
 
 /*
  * sgx_fbonarrow: a full-target quad into small RGBA8 FBOs (#360: on the
- * SGX530 the packing program below resets the GPU at any size, and tiles
- * of the frame that went again after the reset come back unwritten; the
- * plain one doesn't).  A highp varying carries the pixel's position into
- * its color; every pixel is read back and checked, and the wrong ones are
+ * SGX530 a program with SA constants, a uniform's, resets the GPU when the
+ * target's height isn't a multiple of 16, and tiles of the frame that went
+ * again after the reset can come back unwritten; without SA constants, or
+ * at a height of 16, it doesn't).  A highp varying carries the pixel's
+ * position into its color; every pixel is read back and checked, and the wrong ones are
  * counted per 16x16 tile.  The readback's time is printed (a GPU reset
  * shows as a long one).  Exit 0 when every pixel is right.
  *
- *   sgx_fbonarrow [WxH[p][r][,...]]   (default 64x4,4x64,32x4,64x16,64x4p,16x4p)
+ *   sgx_fbonarrow [WxH[u|p][r][,...]]
+ *      (default 64x4,4x64,32x4,64x16,64x16u,4x64u,64x4u,64x12u)
  *
- * p: a longer program, x packed into 16 bits (red high, green low) through
- * clamp and floor; r: a renderbuffer, not a texture.
+ * u: the plain program's color through a uniform, (1, 1); p: #360's probe
+ * program, x packed into 16 bits (red high, green low) through clamp and
+ * floor; r: a renderbuffer, not a texture.
  */
 
 #include <stdio.h>
@@ -32,6 +35,10 @@ static const char *vs_src = "attribute vec2 p;\n"
 static const char *fs_src = "precision highp float;\n"
                             "varying highp vec2 v;\n"
                             "void main() { gl_FragColor = vec4(v.x, v.y, 0.25, 1.0); }\n";
+static const char *fs_uniform_src = "precision highp float;\n"
+                                    "varying highp vec2 v;\n"
+                                    "uniform highp vec2 k;\n"
+                                    "void main() { gl_FragColor = vec4(v * k, 0.25, 1.0); }\n";
 static const char *fs_pack_src =
    "precision highp float;\n"
    "varying highp vec2 v;\n"
@@ -85,10 +92,10 @@ now_ms(void)
 }
 
 /* one target: 0 when every pixel is right */
-static GLuint prog_plain, prog_pack;
+static GLuint prog_plain, prog_uniform, prog_pack;
 
 static int
-run(int w, int h, int pack, int rb)
+run(int w, int h, int uniform, int pack, int rb)
 {
    static const GLfloat quad[] = {-1, -1, 1, -1, -1, 1, 1, 1};
    unsigned char *px = malloc((size_t)w * h * 4);
@@ -115,7 +122,7 @@ run(int w, int h, int pack, int rb)
       printf("%dx%d: FBO incomplete\n", w, h);
       return 1;
    }
-   glUseProgram(pack ? prog_pack : prog_plain);
+   glUseProgram(pack ? prog_pack : uniform ? prog_uniform : prog_plain);
    glViewport(0, 0, w, h);
    glClearColor(1, 0, 1, 1);
    glClear(GL_COLOR_BUFFER_BIT);
@@ -145,8 +152,9 @@ run(int w, int h, int pack, int rb)
             tbad[(y / 16) * tx + x / 16]++;
          }
       }
-   printf("%dx%d%s%s: %d wrong, readback %.1f ms, GL error %#x\n", w, h, pack ? " pack" : "",
-          rb ? " renderbuffer" : "", bad, ms, glGetError());
+   printf("%dx%d%s%s: %d wrong, readback %.1f ms, GL error %#x\n", w, h,
+          pack ? " pack" : uniform ? " uniform" : "", rb ? " renderbuffer" : "", bad, ms,
+          glGetError());
    for (int j = 0; bad && j < ty; j++) {
       printf("  tiles row %d:", j);
       for (int i = 0; i < tx; i++)
@@ -172,7 +180,7 @@ main(int argc, char **argv)
                                   EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE};
    static const EGLint ctx_attr[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
    static const EGLint pb_attr[] = {EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE};
-   char list[256] = "64x4,4x64,32x4,64x16,64x4p,16x4p";
+   char list[256] = "64x4,4x64,32x4,64x16,64x16u,4x64u,64x4u,64x12u";
    EGLDisplay dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
    EGLConfig cfg;
    EGLint n = 0;
@@ -195,6 +203,9 @@ main(int argc, char **argv)
    }
    printf("%s\n", (const char *)glGetString(GL_RENDERER));
    prog_plain = program(fs_src);
+   prog_uniform = program(fs_uniform_src);
+   glUseProgram(prog_uniform);
+   glUniform2f(glGetUniformLocation(prog_uniform, "k"), 1, 1);
    prog_pack = program(fs_pack_src);
    for (char *tok = strtok(list, ","); tok; tok = strtok(NULL, ",")) {
       int w, h, k = 0;
@@ -203,7 +214,8 @@ main(int argc, char **argv)
          printf("bad size %s\n", tok);
          return 2;
       }
-      fails += run(w, h, strchr(tok + k, 'p') != NULL, strchr(tok + k, 'r') != NULL);
+      fails += run(w, h, strchr(tok + k, 'u') != NULL, strchr(tok + k, 'p') != NULL,
+                   strchr(tok + k, 'r') != NULL);
    }
    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
    eglTerminate(dpy);
