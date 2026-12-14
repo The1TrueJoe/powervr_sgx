@@ -3044,8 +3044,14 @@ lower_shadow_filter(nir_builder *b, nir_tex_instr *tex, void *data)
                          nir_flrp(b, t[2], t[3], fx), fy);
    /* A NEAREST in-level minifier takes one tap when the sample is
     * minified; the LINEAR magnifier's four taps are only for LOD <= 0.
-    * lower_dep_lod has already turned the mipmapped sample into a txd,
-    * so its gradients give the same LOD the TPU uses. */
+    * A mipmapped depth texture does not take lower_dep_lod -- a depth
+    * chain has no tail, so it takes lower_lod_ctl, whose sample is a txl
+    * with the LOD already worked out from the derivatives and clamped to
+    * the sampler's MIN_LOD/MAX_LOD.  Reading only ddx/ddy here left those
+    * samples with the four taps at every level (dEQP-GLES3
+    * texture.shadow.*_nearest_mipmap_nearest: 36 QualityWarning->Fail).
+    * Use whichever LOD the sample carries, or the coordinate's own coarse
+    * derivatives when neither pass put one on it. */
    if (d->mag >> unit & 1) {
       nir_def *hi = nir_fge_imm(b, f, 0.5f);
       nir_def *sx = nir_channel(b, hi, 0), *sy = nir_channel(b, hi, 1);
@@ -3053,13 +3059,21 @@ lower_shadow_filter(nir_builder *b, nir_tex_instr *tex, void *data)
                                     nir_bcsel(b, sx, t[1], t[0]));
       int xi = nir_tex_instr_src_index(tex, nir_tex_src_ddx);
       int yi = nir_tex_instr_src_index(tex, nir_tex_src_ddy);
+      int li = nir_tex_instr_src_index(tex, nir_tex_src_lod);
+      nir_def *lod = NULL;
 
-      if (xi >= 0 && yi >= 0) {
-         nir_def *lod = grad_lod(b, tex, tex->src[xi].src.ssa,
-                                 tex->src[yi].src.ssa);
+      if (xi >= 0 && yi >= 0)
+         lod = grad_lod(b, tex, tex->src[xi].src.ssa,
+                        tex->src[yi].src.ssa);
+      else if (li >= 0) {
+         nir_def *l = tex->src[li].src.ssa;
 
+         lod = l->bit_size == 32 ? l : nir_f2f32(b, l);
+      } else if (!tex->instr.block->divergent)
+         lod = grad_lod(b, tex, nir_ddx_coarse(b, coord),
+                        nir_ddy_coarse(b, coord));
+      if (lod)
          r = nir_bcsel(b, nir_flt(b, lod, nir_imm_float(b, 0.0f)), r, one);
-      }
    }
    /* (the mix is built before the sample: the two-argument rewrite takes
     * the mix's own instruction as "after" and walks back past the block's

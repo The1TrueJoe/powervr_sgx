@@ -95,8 +95,8 @@ main(void)
 {
    EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
    EGLint maj, min;
-   GLuint fb, ct, depth, shadow_p, flat_p;
-   uint16_t d16[32 * 64];
+   GLuint fb, ct, depth, shadow_p, flat_p, mip_p, depth2;
+   uint16_t d16[32 * 64], d0[32 * 16], d1[16 * 8];
    unsigned char px[4 * W];
 
    if (!eglInitialize(d, &maj, &min)) {
@@ -189,6 +189,66 @@ main(void)
    check("LINEAR tap 15-16", px, 15, 115, 140);
    check("LINEAR left of boundary", px, 14, 0, 5);
    check("LINEAR right of boundary", px, 17, 250, 255);
+
+   /* A mipmapped depth texture takes lower_lod_ctl, not lower_dep_lod:
+    * its sample is a txl with the LOD worked out from the derivatives and
+    * no ddx/ddy left on it.  With NEAREST_MIPMAP_NEAREST / LINEAR the
+    * four taps are only for magnification (LOD <= 0), so the minified
+    * sample must keep one compare.  The quad crosses eight texels of
+    * level 1 and pixel 4 sits on the passing/failing boundary: one
+    * compare gives 0 or 255, four taps give their average (~128). */
+   mip_p = program("#version 300 es\n"
+                   "precision highp float;\n"
+                   "uniform highp sampler2DShadow s;\n"
+                   "out vec4 o;\n"
+                   "void main() {\n"
+                   "  float u = (gl_FragCoord.x - 0.5) / 8.0;\n"
+                   "  o = vec4(texture(s, vec3(u, 0.5, 0.5)), 0.0, 0.0, 1.0);\n"
+                   "}\n");
+   glUseProgram(mip_p);
+   glUniform1i(glGetUniformLocation(mip_p, "s"), 0);
+   for (int y = 0; y < 16; y++)
+      for (int x = 0; x < 32; x++)
+         d0[y * 32 + x] = x < 16 ? 0x4000 : 0xc000;
+   for (int y = 0; y < 8; y++)
+      for (int x = 0; x < 16; x++)
+         d1[y * 16 + x] = x < 8 ? 0x4000 : 0xc000;
+   glGenTextures(1, &depth2);
+   glBindTexture(GL_TEXTURE_2D, depth2);
+   glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, 32, 16, 0,
+                GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, d0);
+   glTexImage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT16, 16, 8, 0,
+                GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, d1);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
+   glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_LOD, 1.0f);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+   glClear(GL_COLOR_BUFFER_BIT);
+   draw(mip_p);
+   glReadPixels(0, 8, W, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   printf("NEAREST_MIPMAP_NEAREST row:");
+   for (int i = 0; i < 12; i++)
+      printf(" %3u", px[4 * i]);
+   printf("\n");
+   if (px[4 * 4] > 10 && px[4 * 4] < 245) {
+      fails++;
+      printf("%-34s x= 4 r=%3u want one compare: FAIL\n",
+             "mipmap min, one compare", px[4 * 4]);
+   } else {
+      printf("%-34s x= 4 r=%3u want one compare: OK\n",
+             "mipmap min, one compare", px[4 * 4]);
+   }
+   /* control: the same boundary with LINEAR is the four-tap average */
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+   glClear(GL_COLOR_BUFFER_BIT);
+   draw(mip_p);
+   glReadPixels(0, 8, W, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   check("mipmap LINEAR, four taps", px, 4, 115, 140);
 
    GLenum e = glGetError();
    printf("GL error 0x%x\n", e);
