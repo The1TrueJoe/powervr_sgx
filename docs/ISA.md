@@ -2477,7 +2477,13 @@ backed above; this section only collects it.
   correctly rounded or within an ulp on the values tried (1/3 =
   0x3eaaaaab, rsq(2) = 0x3f3504f3); 1/±0 = ±inf, rsq(0) = inf, log2(0) =
   -inf, rsq/log2/sqrt of a negative = 0x7fffffff, exp2(128) = inf,
-  exp2(-126.5) = 0 (denormal results flush to zero). **fsin(t) = sin(t·π/2)
+  exp2(-126.5) = 0 (denormal results flush to zero). Near one that accuracy
+  claim does not hold: `fexp2` returns exactly `0x3f800000` for
+  `|x| <= 11*2^-24` (up to 3.8 ulps below the exact result), then moves in
+  ulp steps — the first change is at `12*2^-24` (`0x3f800004` / `0x3f7ffff6`).
+  The compiler recovers the lost mantissa with `1 + x*ln2` for highp F32
+  when `|x| < 2^-20` (`sgx_nir.c`); F16 and SGX530 keep the raw opcode.
+  **fsin(t) = sin(t·π/2)
   and fcos(t) = cos(t·π/2)** with period 4 in t (fsin(1) = 1, fsin(2) = -0,
   fsin(4.5) = sin(π/4)); they are only about 16 bits accurate (fsin(0.5) =
   0.7071228 vs 0.7071068), so the compiler's range reduction to [-2, 2)
