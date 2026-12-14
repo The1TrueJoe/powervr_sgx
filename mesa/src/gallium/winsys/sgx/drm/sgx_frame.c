@@ -288,7 +288,7 @@ ring_chunk(struct sgxws_ctx *c, struct sgxws_ring *r, uint32_t bytes)
       s->bo = b;
       s->cap = cap;
    }
-   bytes = ALIGN(bytes, RING_CHUNK_ALIGN);
+   bytes = ALIGN_POT(bytes, RING_CHUNK_ALIGN);
    if ((e = sgxws_bo_alloc_heap(c->dev, &s->bo[s->n], r->heap, 0x1, bytes,
                                 0x1000)))
       return e;
@@ -327,7 +327,8 @@ static bool
 ring_grow(struct sgxws_ctx *c, struct sgxws_ring *r, uint32_t need)
 {
    struct sgxws_ring_slot *s = &r->slot[c->slot];
-   uint32_t bytes = ALIGN(MAX2(s->bytes, need + 0x1000), RING_CHUNK_ALIGN);
+   uint32_t bytes =
+      ALIGN_POT(MAX2(s->bytes, need + 0x1000), RING_CHUNK_ALIGN);
 
    if (ring_room(r) > need)
       return true;
