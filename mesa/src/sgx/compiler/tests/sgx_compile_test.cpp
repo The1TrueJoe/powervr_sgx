@@ -3374,12 +3374,14 @@ TEST_F(sgx_compile_test, unbounded_divergent_loop_votes_through_the_slots)
       /* the memory operations' registers are r: they run on the invalid
        * instances too, whose o and pa registers may not be backed */
       std::istringstream lines(s);
-      for (std::string l; std::getline(lines, l);)
+      for (std::string l; std::getline(lines, l);) {
          if (l.find("st.a.d") != std::string::npos ||
-             l.find("ld.a.d") != std::string::npos)
+             l.find("ld.a.d") != std::string::npos) {
             EXPECT_TRUE(l.find(" o") == std::string::npos &&
                         l.find("pa") == std::string::npos)
                << l;
+         }
+      }
       /* with no slots (the address 0) no store or load happens */
       EXPECT_EQ(s.find("st.a.d"), s.find("(!p0) st.a.d") + 6 * (k != 0)) << s;
       EXPECT_EQ(s.find("ld.a.d"), s.find("(!p0) ld.a.d") + 6 * (k != 0)) << s;
