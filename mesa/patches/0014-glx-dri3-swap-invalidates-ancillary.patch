@@ -1,0 +1,24 @@
+glx/dri3: invalidate the ancillary buffers at a swap
+
+EGL's swap flushes with __DRI2_FLUSH_INVALIDATE_ANCILLARY, so a driver may
+drop the window's depth and stencil contents instead of saving them at the
+end of the frame and loading them again at the start of the next.  GLX's
+DRI3 swap flushed with __DRI2_FLUSH_DRAWABLE alone, so under GLX an unused
+window depth buffer was saved and reloaded every frame.
+
+The GLX spec leaves the ancillary buffers undefined after glXSwapBuffers,
+as EGL does, so pass the same flag.
+
+--- a/src/glx/dri3_glx.c
++++ b/src/glx/dri3_glx.c
+@@ -363,7 +363,9 @@
+                   int64_t remainder, Bool flush)
+ {
+    struct dri3_drawable *priv = (struct dri3_drawable *) pdraw;
+-   unsigned flags = __DRI2_FLUSH_DRAWABLE;
++   /* The depth and stencil buffers are undefined after a swap, as on EGL:
++    * invalidating them lets the driver skip saving and reloading them. */
++   unsigned flags = __DRI2_FLUSH_DRAWABLE | __DRI2_FLUSH_INVALIDATE_ANCILLARY;
+ 
+    if (flush)
+       flags |= __DRI2_FLUSH_CONTEXT;
