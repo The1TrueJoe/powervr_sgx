@@ -188,8 +188,8 @@ the guard goes.
 Their NPOT cubes are kept as per-level face atlases and read by the fragment
 program, never by the sampler as a cube (TEX.md §8, "NPOT faces"). The guard
 stays for the formats that path doesn't cover: sRGB, faces over 341 texels,
-a later base level and vertex samples (depth and the 32-bit word formats since
-cube-npot-planar-atlas).
+a later base level and vertex samples (depth and the 32-bit word formats now
+take the atlas too).
 
 ## The DDK's desktop GL, as an oracle
 

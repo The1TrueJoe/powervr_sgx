@@ -1,7 +1,10 @@
 /*
+ * Copyright © 2026 servidorjarvis1-svg
  * SPDX-License-Identifier: MIT
- *
- * cube-npot-planar-atlas: native test for the atlas decision and the plane
+ */
+
+/*
+ * The NPOT cube atlas: native test for the atlas decision and the plane
  * stack of an NPOT cube of a 32-bit word or depth format.  Fails on the base
  * (b2e7c68c): sgx_tex_npot_cube() excludes those formats, so their six faces
  * get no w x 6h atlas and sgx_draw.c skips the draw.
@@ -106,7 +109,7 @@ compile_cube_planes(unsigned np4, unsigned np2, enum glsl_base_type type,
    so.npot_cube = 1u;
    so.r32x4 = np4;
    so.r32x2 = np2;
-   nir_shader_tex_pass(b.shader, lower_npot_cube, nir_metadata_control_flow,
+   nir_shader_tex_pass(b.shader, sgx_lower_npot_cube, nir_metadata_control_flow,
                        &so);
    nir_opt_dce(b.shader);
 

@@ -322,9 +322,9 @@ sgx_tex_bpp(enum pipe_format format)
 
 /* An NPOT cube map: each level is an atlas, its six faces one under the
  * other, a w x 6h 2D texture the program reads (sgx_program.c
- * lower_npot_cube).  Layout 2 has no NPOT form we know of, and sampling one
+ * sgx_lower_npot_cube).  Layout 2 has no NPOT form we know of, and sampling one
  * locks the 3D (TEX.md section 8), so every format takes this path, including
- * the 32-bit words and depth (cube-npot-planar-atlas): word planes and depth
+ * the 32-bit words and depth: word planes and depth
  * are stored as F32 rows, linear at the 8-texel pitch for the word-chain
  * formats or strided at depth_pitch for depth (docs/TEX.md).  The atlas fits
  * T1's height up to faces of 341 texels.  Only where the program can read it:
@@ -777,7 +777,7 @@ sgx_tex_plane_stride(const struct pipe_resource *prsc)
       return 0;
    /* an NPOT cube's planes are whole atlases (six faces, all levels), not
     * the face chains a power-of-two cube has; the program adds plane c's
-    * stride to the atlas state's address (lower_npot_cube) */
+    * stride to the atlas state's address (sgx_lower_npot_cube) */
    if (sgx_tex_npot_cube(prsc))
       return align64(atlas_offset(prsc, prsc->last_level + 1), 4096);
    if (prsc->target == PIPE_TEXTURE_CUBE)
@@ -1687,7 +1687,7 @@ tex_words(const struct pipe_sampler_view *view,
        * sgx_tex_plane_stride).  A volume keeps layout 1 and its depth
        * (T3), its plane 0 per channel likewise: the volume's texels are
        * the cubes' order whatever the word's format.  A depth NPOT cube's
-       * atlas is this strided surface six faces tall (lower_npot_cube), so
+       * atlas is this strided surface six faces tall (sgx_lower_npot_cube), so
        * its words carry the pitch the program's level state needs. */
       unsigned dw = dev_width(prsc->format, w);
       unsigned p = depth_pitch(dw) - 1;

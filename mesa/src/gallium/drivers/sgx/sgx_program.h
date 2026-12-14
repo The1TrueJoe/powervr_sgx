@@ -21,7 +21,7 @@ uint32_t sgx_fs_program(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                         const struct sgxws_blend *b, bool ms4);
 
 /* the NPOT-cube atlas pass, exposed for the native plane-order test */
-bool lower_npot_cube(struct nir_builder *b, struct nir_tex_instr *tex, void *data);
+bool sgx_lower_npot_cube(struct nir_builder *b, struct nir_tex_instr *tex, void *data);
 
 /* the compiled vertex shader vs as it goes with the compiled fragment shader
  * fs (or NULL) and inputs in vtx_fmt (or NULL, f32 x 4): itself when their

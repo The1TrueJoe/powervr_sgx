@@ -4518,7 +4518,7 @@ lower_lod_ctl(nir_builder *b, nir_tex_instr *tex, void *data)
    if (!(so->npot_cube >> tex->texture_index & 1))
       lod = nir_fmin(b, lod, k[2]);
    /* an NPOT cube's level is in the state the TPU reads once a quad
-    * (lower_npot_cube): the quad's first pixel's LOD for all four, as a
+    * (sgx_lower_npot_cube): the quad's first pixel's LOD for all four, as a
     * coarse LOD (a cube's varies with |ma| inside a quad) */
    if ((so->npot_cube >> tex->texture_index & 1) && !vertex &&
        !tex->instr.block->divergent) {
@@ -4730,7 +4730,7 @@ cube_face_index(nir_builder *b, nir_def *n)
  * sample the seamless filter left (divergent flow) reads level 0.
  */
 bool
-lower_npot_cube(nir_builder *b, nir_tex_instr *tex, void *data)
+sgx_lower_npot_cube(nir_builder *b, nir_tex_instr *tex, void *data)
 {
    const struct sgx_pipe_shader *so = data;
    unsigned u = tex->texture_index;
@@ -4751,15 +4751,22 @@ lower_npot_cube(nir_builder *b, nir_tex_instr *tex, void *data)
                                    .range = 1, .dest_type = nir_type_int32);
    nir_def *l = nir_imm_int(b, 0);
 
-   /* The level lives in the sample state (npot_state), so a sample with an
-    * explicit LOD has to put it there: leaving l at 0 would make textureLod
-    * read level 0 whatever level the shader asked for, including for the byte
-    * formats that already used the atlas.  Clamp to the chain's top: the
-    * atlas has no level past it. */
-   if (li >= 0)
-      l = nir_imin(b, nir_imax(b, nir_f2i32(b, nir_f2f32(b, tex->src[li].src.ssa)),
-                               nir_imm_int(b, 0)),
-                   top);
+   /* The level lives in the sample state (npot_state), so a sample with a
+    * LOD puts it there.  The seamless taps (SGX_TEX_FETCH) carry their level;
+    * anything else (a shadow sample) carries lower_lod_ctl's LOD, so pick the
+    * level as the sampler's mip filter does: none reads the base level,
+    * NEAREST rounds and LINEAR takes the lower of its two levels.  Clamp to
+    * the chain's top: the atlas has no level past it. */
+   unsigned mip = so->seam_filt[u] >> SGX_SEAM_MIP_SHIFT;
+
+   if (li >= 0 && ((tex->backend_flags & SGX_TEX_FETCH) || mip)) {
+      nir_def *lod = nir_f2f32(b, tex->src[li].src.ssa);
+
+      if (!(tex->backend_flags & SGX_TEX_FETCH) && mip == 1)
+         lod = nir_fadd_imm(b, lod, 0.5);
+      /* (truncation is floor here: a negative LOD clamps to 0) */
+      l = nir_imin(b, nir_imax(b, nir_f2i32(b, lod), nir_imm_int(b, 0)), top);
+   }
    nir_def *fn, *fu, *fv;
    nir_def *st = cube_face_st(b, dir, &fn, &fu, &fv);
    nir_def *face = nir_i2f32(b, cube_face_index(b, fn));
@@ -5382,7 +5389,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    }
    /* the NPOT cubes' taps, each a read of its level's atlas */
    if (so->npot_cube && opts.native_integers && !vertex) {
-      NIR_PASS(_, nir, nir_shader_tex_pass, lower_npot_cube,
+      NIR_PASS(_, nir, nir_shader_tex_pass, sgx_lower_npot_cube,
                nir_metadata_control_flow, (void *)so);
    } else if (so->npot_cube && !vertex && screen->core->host_tiled) {
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_npot_cube_ht,
@@ -6464,7 +6471,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
       }
       /* an NPOT cube (sgx_tex_npot_cube), any filter: the seamless filter's
        * taps at lower_lod_ctl's LOD, each then a read of its level's atlas
-       * (lower_npot_cube).  The fragment program only (the draw skips the
+       * (sgx_lower_npot_cube).  The fragment program only (the draw skips the
        * rest), a level-0 view, not sRGB (decoded on its own path) */
       if (ints && nir->info.stage == MESA_SHADER_FRAGMENT && seam &&
           v->target == PIPE_TEXTURE_CUBE && sgx_tex_npot_cube(v->texture) &&
