@@ -6,12 +6,13 @@
 #   https://telaak.dev/powervr_sgx/powervr-sgx.gpg      the signing key (public)
 #
 # The apt repository: a signed repository for Debian 13 (trixie, amd64 and i386, the
-# kernel and Mesa for each), rebuilt from the .debs of every published release.
+# kernel and Mesa for each), rebuilt from the .debs of every published release, and
+# beside it the trixie-nightly suite, the newest nightly build of dev (nightly.yml).
 # Signing uses the secret APT_SIGNING_KEY: an ASCII-armored private key with no
 # passphrase, made for this repository only (docs/RELEASING.md).
 #
-# It runs when a release is published, when the site or the docs change on main, and
-# by hand. Pull requests that touch the site only build it and check its links.
+# It runs when a release is published, when the site or the docs change on main, by
+# hand, and after each nightly build. Pull requests that touch the site only build it and check its links.
 # Pages must be set to "GitHub Actions" as its source.
 name: apt-repo
 
@@ -73,6 +74,9 @@ jobs:
     if: github.event_name != 'pull_request'
     needs: site
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
 
@@ -114,6 +118,29 @@ jobs:
             if [ -f "debs/$tag/SHA256SUMS" ]; then (cd "debs/$tag" && sha256sum -c SHA256SUMS); fi
           done < tags.txt
 
+      - name: The newest nightly's packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          # the newest nightly run on dev whose packages are still kept
+          run=
+          for id in $(gh run list -R "$GITHUB_REPOSITORY" -w nightly.yml -b dev -s success -L 30 \
+                        --json databaseId --jq '.[].databaseId'); do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts" \
+                 --jq '.artifacts[] | select(.name == "nightly-debs" and (.expired | not)) | .name' | grep -q .; then
+              run=$id
+              break
+            fi
+          done
+          if [ -z "$run" ]; then
+            echo "::warning::no nightly packages to serve; trixie-nightly is left out"
+            exit 0
+          fi
+          gh run download "$run" -R "$GITHUB_REPOSITORY" -n nightly-debs -D nightly
+          (cd nightly && sha256sum -c SHA256SUMS)
+          echo "NIGHTLY=nightly" >> "$GITHUB_ENV"
+
       - name: The repository
         run: |
           set -eux
@@ -145,6 +172,7 @@ jobs:
             cmp "apt/$f" "pages/$f"
           done
           test -s pages/dists/trixie/InRelease
+          [ -z "${NIGHTLY:-}" ] || test -s pages/dists/trixie-nightly/InRelease
           test -s pages/powervr-sgx.gpg
           test -s pages/index.html
           find pages -type f | sort | sed 's|^pages/||' > pages.txt

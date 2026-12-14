@@ -675,6 +675,34 @@ lower_tex_array(nir_builder *b, nir_tex_instr *tex, void *data)
    return true;
 }
 
+/* A plane of a planar volume's read whose state the program built
+ * (npot_levels, then sgx_lower_tex split it by plane): the state addresses
+ * plane 0, so plane c moves on c plane strides (SGX_K_TEXSTATE + 8, the
+ * driver's dep_plane for the states it fills). */
+static bool
+lower_plane_handle(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   int hi = nir_tex_instr_src_index(tex, nir_tex_src_texture_handle);
+   unsigned plane = tex->backend_flags >> SGX_TEX_PLANE_SHIFT & 3;
+
+   if (!(tex->backend_flags & SGX_TEX_PLANAR) || hi < 0 || !plane ||
+       tex->sampler_dim != GLSL_SAMPLER_DIM_3D ||
+       tex->texture_index >= SGX_K_SIZE_UNITS)
+      return false;
+   b->cursor = nir_before_instr(&tex->instr);
+   nir_def *st = tex->src[hi].src.ssa;
+   nir_def *ps = nir_load_uniform(
+      b, 1, 32, nir_imm_int(b, 0),
+      .base = SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * tex->texture_index + 8,
+      .range = 1, .dest_type = nir_type_int32);
+   nir_def *t2 = nir_iadd(b, nir_channel(b, st, 2), nir_imul_imm(b, ps, plane));
+
+   nir_src_rewrite(&tex->src[hi].src,
+                   nir_vec4(b, nir_channel(b, st, 0), nir_channel(b, st, 1), t2,
+                            nir_channel(b, st, 3)));
+   return true;
+}
+
 /* A program's dependent samples read their texture state from 4 SA words
  * a block after its constants, a block for each way a unit is read, and a
  * planar (RG32 / RGBA32) unit's planes a block each: 8 RGBA32F vertex
@@ -1873,6 +1901,7 @@ read_program(const struct sgx_shader *out, struct sgx_pipe_shader *so,
          return info->why = "too many constants", false;
       k->fmt = m->fmt;
       k->k = m->k;
+      k->int_word = m->int_word;
       k->value = m->value;
       k->slot = m->slot;
       k->shift = m->shift;
@@ -4228,8 +4257,10 @@ npot_levels(nir_builder *b, nir_tex_instr *tex, nir_def *lod, bool quad_same,
             const struct sgx_pipe_shader *so)
 {
    unsigned u = tex->texture_index;
-   bool lin = so->npot_lin >> u & 1, strided = so->depth >> u & 1,
-        volume = tex->sampler_dim == GLSL_SAMPLER_DIM_3D;
+   /* (a volume of F32 words keeps layout 1: no pitch) */
+   bool volume = tex->sampler_dim == GLSL_SAMPLER_DIM_3D;
+   bool lin = so->npot_lin >> u & 1,
+        strided = (so->depth >> u & 1) && !volume;
    bool float_texel = nir_alu_type_get_base_type(tex->dest_type) == nir_type_float;
    nir_def *top = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
                                    .base = SGX_K_NPOT + SGX_K_NPOT_N * u + 3,
@@ -4962,14 +4993,114 @@ mark_bitcast_varyings(nir_shader *nir)
    return progress;
 }
 
+/* An integer op the compiler runs as float arithmetic (sgx_nir.c
+ * int_to_float_takes, and its constant shifts) */
 static bool
-compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
-               nir_shader *orig, const struct sgx_varyings *fs_vary,
-               unsigned srgb, uint32_t srgb_filter, const uint16_t *swz,
-               uint32_t not_bgra, const uint8_t *vtx_fmt, bool points,
-               uint32_t depth, const uint8_t *compare, uint32_t ref_clamp,
-               uint32_t shadow_lin, uint32_t dep_mip,
-               uint32_t es2_mag, bool cov, bool poly_offset)
+float_int_op(const nir_alu_instr *alu)
+{
+   switch (alu->op) {
+   case nir_op_mov:
+   case nir_op_vec2:
+   case nir_op_vec3:
+   case nir_op_vec4:
+   case nir_op_bcsel:
+   case nir_op_b2i32:
+   case nir_op_f2i32:
+   case nir_op_f2u32:
+   case nir_op_iadd:
+   case nir_op_isub:
+   case nir_op_imul:
+   case nir_op_idiv:
+   case nir_op_iabs:
+   case nir_op_ineg:
+   case nir_op_imax:
+   case nir_op_imin:
+   case nir_op_umax:
+   case nir_op_umin:
+   case nir_op_i32csel_gt:
+   case nir_op_i32csel_ge:
+      return true;
+   case nir_op_ishl:
+   case nir_op_ishr:
+   case nir_op_ushr:
+      return nir_src_is_const(alu->src[1].src) &&
+             (nir_alu_src_as_uint(alu->src[1]) & 31) <= 23;
+   default:
+      return false;
+   }
+}
+
+/* GLSL before 1.30 and GLSL ES 1.00 promise their integers a float's range
+ * alone: such a program runs its integers as floats, as 0.2 did, where
+ * integer arithmetic costs more (#336: a loop counter's ige32 and iadd).
+ * Not one that uses what only integers do -- integer inputs, outputs or
+ * texels, uniform blocks, ops the float path has no form for -- nor a
+ * variant whose texture lowering is the native integers' (sgx_lower_tex
+ * and the program-side filtering, addressing and compares: float planes,
+ * sRGB filtering, wraps, borders, NPOT levels, LOD control, a vertex
+ * program's samples), nor one whose colour buffer takes its output packed
+ * with integer ops (pack_int_outputs, pack_565_outputs, a blended sRGB
+ * buffer's lower_srgb_output). */
+static bool
+float_ints(const nir_shader *nir, const struct sgx_pipe_shader *so)
+{
+   unsigned v = nir->info.glsl_version;
+
+   if (!v || v >= (nir->info.glsl_es ? 300 : 130) ||
+       (sgx_drv_debug & SGX_DEBUG_NATIVE_INTS))
+      return false;
+   if (nir->info.num_ubos || nir->info.num_ssbos || nir->info.num_images ||
+       so->seamless || so->npot_cube || so->npot || so->plane ||
+       so->srgb_filter || so->srgb16 || so->r32x4 || so->r32x2 ||
+       so->depth || so->snorm || so->wrap_rep || so->wrap_mir ||
+       so->border_lin || so->border_zero || so->ref_clamp ||
+       so->dep_mip || so->lod_ctl || so->offset_units || so->es2_mag ||
+       so->rt_int || so->rt_565 || so->rt_srgb == 2 ||
+       (nir->info.stage == MESA_SHADER_VERTEX &&
+        !BITSET_IS_EMPTY(nir->info.textures_used)))
+      return false;
+   nir_foreach_variable_with_modes (var, nir,
+                                    nir_var_shader_in | nir_var_shader_out) {
+      enum glsl_base_type t = glsl_get_base_type(glsl_without_array(var->type));
+
+      if (t == GLSL_TYPE_INT || t == GLSL_TYPE_UINT)
+         return false;
+   }
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type == nir_instr_type_tex) {
+               const nir_tex_instr *tex = nir_instr_as_tex(instr);
+
+               if (nir_alu_type_get_base_type(tex->dest_type) != nir_type_float ||
+                   tex->op == nir_texop_txf || tex->op == nir_texop_txs ||
+                   tex->op == nir_texop_query_levels)
+                  return false;
+            } else if (instr->type == nir_instr_type_alu) {
+               const nir_alu_instr *alu = nir_instr_as_alu(instr);
+               nir_alu_type t =
+                  nir_alu_type_get_base_type(nir_op_infos[alu->op].output_type);
+
+               if (alu->def.bit_size != 1 &&
+                   (t == nir_type_int || t == nir_type_uint) &&
+                   !float_int_op(alu))
+                  return false;
+            }
+         }
+      }
+   }
+   return true;
+}
+
+static bool
+compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
+                    nir_shader *orig, const struct sgx_varyings *fs_vary,
+                    unsigned srgb, uint32_t srgb_filter, const uint16_t *swz,
+                    uint32_t not_bgra, const uint8_t *vtx_fmt, bool points,
+                    uint32_t depth, const uint8_t *compare, uint32_t ref_clamp,
+                    uint32_t shadow_lin, uint32_t dep_mip,
+                    uint32_t es2_mag, bool cov, bool poly_offset,
+                    bool as_floats)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
    nir_shader *nir = nir_shader_clone(NULL, orig);
@@ -5014,10 +5145,12 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
     * F16 and literals in SA, where libusc converts in a secondary program */
    opts.driver_consts = true;
    opts.poly_offset = poly_offset ? SGX_K_POLYOFF : 0;
-   /* GLSL 1.30's integers, once the screen has them: the cap is the
-    * screen's, so GLSL ES 1.00 programs come with integers then too */
+   /* GLSL 1.30's integers, once the screen has them; a program whose
+    * integers are floats' (float_ints) without them.  Its integer and
+    * boolean uniforms still arrive as the screen's integer words */
+   opts.int_uniform_words = screen->base.shader_caps[nir->info.stage].integers;
    opts.native_integers = so->native_integers =
-      screen->base.shader_caps[nir->info.stage].integers;
+      opts.int_uniform_words && !as_floats;
    /* uniform block n's address in constant SGX_K_UBO + n (fill_consts) */
    if (nir->info.num_ubos)
       opts.ubo_base_k = SGX_K_UBO;
@@ -5200,6 +5333,9 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
     * the sizes they ask for are lower_txs's */
    if (opts.native_integers) {
       NIR_PASS(_, nir, sgx_lower_tex, &opts);
+      if (so->npot & (so->r32x4 | so->r32x2))
+         NIR_PASS(_, nir, nir_shader_tex_pass, lower_plane_handle,
+                  nir_metadata_control_flow, NULL);
       /* (after it: a texelFetch of an array is a txl at the texel's centre
        * by then, its layer the coordinate's z).  In the vertex stage too:
        * a vertex shader samples an array, and the layer is a constant of the
@@ -5854,6 +5990,33 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    return so->kind == SGX_SHADER_COMPILED;
 }
 
+/* A program float_ints picks compiled with its integers as floats, and
+ * with the native integers if that fails (an op the float path has no form
+ * for, found once the lowering has run) */
+static bool
+compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
+               nir_shader *orig, const struct sgx_varyings *fs_vary,
+               unsigned srgb, uint32_t srgb_filter, const uint16_t *swz,
+               uint32_t not_bgra, const uint8_t *vtx_fmt, bool points,
+               uint32_t depth, const uint8_t *compare, uint32_t ref_clamp,
+               uint32_t shadow_lin, uint32_t dep_mip,
+               uint32_t es2_mag, bool cov, bool poly_offset)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+
+   if (screen->base.shader_caps[orig->info.stage].integers &&
+       float_ints(orig, so) &&
+       compile_shader_ints(ctx, so, orig, fs_vary, srgb, srgb_filter, swz,
+                           not_bgra, vtx_fmt, points, depth, compare,
+                           ref_clamp, shadow_lin, dep_mip, es2_mag, cov,
+                           poly_offset, true))
+      return true;
+   return compile_shader_ints(ctx, so, orig, fs_vary, srgb, srgb_filter, swz,
+                              not_bgra, vtx_fmt, points, depth, compare,
+                              ref_clamp, shadow_lin, dep_mip, es2_mag, cov,
+                              poly_offset, false);
+}
+
 static void sgx_delete_shader_state(struct pipe_context *pctx, void *hwcso);
 
 static void *
@@ -6342,7 +6505,10 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
          bool mipped = ss && ss->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
                        v->u.tex.last_level > v->u.tex.first_level;
 
-         if (mipped && (mag || min || mip)) {
+         /* (lower_plane_filter takes no volume: an NPOT one's levels are
+          * npot_levels', which this would leave out of lower_lod_ctl) */
+         if (mipped && (mag || min || mip) &&
+             v->texture->target != PIPE_TEXTURE_3D) {
             k->plane |= 1u << unit;
             if (mag)
                k->plane_mag |= 1u << unit;

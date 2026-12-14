@@ -249,6 +249,7 @@ sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out)
                                                  : c->slot_sa[c->const_slot[k]];
       m->mem = c->mem_dwords ? c->const_slot[k] + 1 : 0;
       m->shift = c->const_shift[k];
+      m->int_word = c->const_int[k];
       m->fmt = c->const_fmt[k] == 4   ? 3
                : c->const_fmt[k] == 5 ? 0x10
                : c->const_fmt[k]      ? c->const_fmt[k]
@@ -262,6 +263,7 @@ sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out)
                                                : c->slot_sa[c->lit_slot[i]];
       m->mem = c->mem_dwords ? c->lit_slot[i] + 1 : 0;
       m->shift = 0;
+      m->int_word = 0;
       m->fmt = packed ? 0x12 : 0x11;
       m->value = packed ? 0 : c->lit_bits[i];
    }

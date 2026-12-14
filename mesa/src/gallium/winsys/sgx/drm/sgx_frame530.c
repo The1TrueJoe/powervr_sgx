@@ -174,6 +174,9 @@ struct sgxws_ht {
    int clear_stencil; /* -1: not cleared */
    /* the ISP words the next triangles take, by face (sgxws_ht_state) */
    struct sgxws_ht_isp isp[2];
+   /* the tiles the next triangles may be binned to (sgxws_ht_tile_window) */
+   bool win_on;
+   uint16_t win[4];
    /* the frame's triangles, in draw order (sgxws_ht_tri): the vertex words
     * (x << 16 | y in 16ths of a pixel from 0x4000), depths, colours or the
     * texture (an index into texs, else -1) and its coordinates, and the
@@ -289,6 +292,14 @@ sgxws_ht_state(struct sgxws_ctx *c, const struct sgxws_ht_isp face[2])
 }
 
 void
+sgxws_ht_tile_window(struct sgxws_ctx *c, const unsigned win[4])
+{
+   c->ht->win_on = win != NULL;
+   for (unsigned i = 0; win && i < 4; i++)
+      c->ht->win[i] = MIN2(win[i], 0xffff);
+}
+
+void
 sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour, bool write_depth,
                int stencil)
 {
@@ -378,6 +389,17 @@ add_tri(struct sgxws_ctx *c, const float xyzw[3][4], int *e)
    /* off the target, or no pixel centre can be inside */
    if (!(x1 > 0 && y1 > 0 && x0 < s->w && y0 < s->h) || x0 == x1 || y0 == y1)
       return NULL;
+   unsigned tx0 = (unsigned)(MAX2(x0, 0.0f) / HT_TILE_W);
+   unsigned ty0 = (unsigned)(MAX2(y0, 0.0f) / HT_TILE_H);
+   unsigned tx1 = (unsigned)((MIN2(x1, (float)s->w) - 1e-3f) / HT_TILE_W);
+   unsigned ty1 = (unsigned)((MIN2(y1, (float)s->h) - 1e-3f) / HT_TILE_H);
+
+   if (h->win_on) {
+      tx0 = MAX2(tx0, h->win[0]), ty0 = MAX2(ty0, h->win[1]);
+      tx1 = MIN2(tx1, h->win[2]), ty1 = MIN2(ty1, h->win[3]);
+      if (tx0 > tx1 || ty0 > ty1)
+         return NULL;
+   }
    if (h->n_tris == h->max_tris) {
       unsigned n = MAX2(64, 2 * h->max_tris);
       void *p = realloc(h->tris, n * sizeof(*h->tris));
@@ -403,10 +425,7 @@ add_tri(struct sgxws_ctx *c, const float xyzw[3][4], int *e)
       t->z[i] = CLAMP(xyzw[i][2], 0.0f, 1.0f);
       t->rhw[i] = xyzw[i][3];
    }
-   t->tx0 = (uint16_t)(MAX2(x0, 0.0f) / HT_TILE_W);
-   t->ty0 = (uint16_t)(MAX2(y0, 0.0f) / HT_TILE_H);
-   t->tx1 = (uint16_t)((MIN2(x1, (float)s->w) - 1e-3f) / HT_TILE_W);
-   t->ty1 = (uint16_t)((MIN2(y1, (float)s->h) - 1e-3f) / HT_TILE_H);
+   t->tx0 = tx0, t->ty0 = ty0, t->tx1 = tx1, t->ty1 = ty1;
    c->draws++;
    return t;
 }

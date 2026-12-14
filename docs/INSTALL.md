@@ -101,6 +101,25 @@ sha256sum -c SHA256SUMS
 
 Every line must end in `OK`. Sections 2 to 4 then install them one by one.
 
+### Nightly builds
+
+The same repository has a second suite, `trixie-nightly`: the kernel, the firmware and
+Mesa built from the `dev` branch, at most once a day and only when `dev` has changed.
+They are builds of work in progress, not checked the way a release is, for trying fixes
+early. Their versions, such as `26.2.5+sgx0.2.4+git20261213.181502.b2e7c68c`, sort above
+the release they follow and below the next one.
+
+To follow it, add the key as above, then use this entry instead of the `trixie` one:
+
+```bash
+printf 'Types: deb\nURIs: https://telaak.dev/powervr_sgx\nSuites: trixie-nightly\nComponents: main\nSigned-By: /usr/share/keyrings/powervr-sgx.gpg\n' | sudo tee /etc/apt/sources.list.d/powervr-sgx.sources
+```
+
+Then `sudo apt update && sudo apt upgrade` (or the install line above) and restart, so
+the new kernel runs with the new Mesa. To go back to releases, put `trixie` back in that
+file; apt moves on at the next release, or right away with the `--allow-downgrades` line
+in "Upgrading" below.
+
 ## 2. The kernel
 
 The driver needs Linux 7.1 or newer. Debian 13 ships 6.12, so install our kernel package

@@ -615,6 +615,10 @@ struct sgxws_ht_isp {
    uint32_t a, b, c;
 };
 void sgxws_ht_state(struct sgxws_ctx *c, const struct sgxws_ht_isp face[2]);
+/* bin the next triangles only to tiles win[0]..win[2] across and win[1]..win[3]
+ * down (16x16 pixels, inclusive), the rest of each left out; NULL: every
+ * tile it covers */
+void sgxws_ht_tile_window(struct sgxws_ctx *c, const unsigned win[4]);
 /* a host-tiled triangle running a compiled program: sets[v] is vertex v's
  * 2 * p->n_sets floats; sa, n_sa words for its secondary attributes from
  * p->sa_base (the program's constants from SGXWS_HT_SA_BASE) */
