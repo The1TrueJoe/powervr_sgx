@@ -3519,7 +3519,7 @@ TEST_F(sgx_compile_test, flat_int_varying_overflow_keeps_two_exact_rows)
    start(MESA_SHADER_FRAGMENT);
    nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
                            FRAG_RESULT_COLOR);
-   nir_def *sum = nir_imm_int(&b, 0);
+   nir_def *sum = nir_imm_ivec4(&b, 0, 0, 0, 0);
 
    for (unsigned i = 0; i < 6; i++) {
       char name[16];
