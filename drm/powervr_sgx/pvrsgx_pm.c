@@ -131,7 +131,7 @@ static int pvrsgx_runtime_resume(struct device *dev)
 
 	/* A failed start loses the device: run_job then fails every job with -EIO. */
 	mutex_lock(&sdev->reset_lock);
-	if (!sdev->lost && pvrsgx_fw_start(sdev)) {
+	if (!sdev->lost && pvrsgx_fw_restart(sdev)) {
 		drm_err(&sdev->base, "microkernel did not start on resume: device lost\n");
 		pvrsgx_fw_stop(sdev);
 		sdev->lost = true;

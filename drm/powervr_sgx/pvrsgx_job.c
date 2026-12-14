@@ -633,7 +633,7 @@ fail:
 	WRITE_ONCE(sdev->fw_running, false);
 	/* The restart's reset clears the BIF's fault state. */
 	WRITE_ONCE(sdev->faulted, false);
-	if (pvrsgx_fw_start(sdev)) {
+	if (pvrsgx_fw_restart(sdev)) {
 		drm_err(&sdev->base, "microkernel did not restart: device lost\n");
 		/* Lost: the cores stay in reset, and run_job fails every job. */
 		pvrsgx_fw_halt(sdev);
