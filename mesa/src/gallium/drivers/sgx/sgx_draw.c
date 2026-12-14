@@ -1785,7 +1785,9 @@ varyings_match(const struct sgxws_prog *vs, const struct sgxws_prog *fs)
  * gathered vertices and rebased 16-bit indices in device memory, found again
  * by what they were made from: the buffers (by id and write count), where in
  * them, the formats, the index range.  An entry the GPU may still read is
- * not freed.
+ * not freed.  A buffer still mapped for writes isn't cached from: a
+ * persistent map's writes reach it with no call that counts them (issue #72,
+ * wined3d with GL_ARB_buffer_storage).
  */
 #define VCACHE_BUDGET (40u << 20)
 
@@ -1929,7 +1931,7 @@ vcache_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
       return false;
    /* (the clock only for a draw the cache may take: a call each draw) */
    now = os_time_get_nano();
-   if (ib && now - ib->written_ns < 1000000000ull)
+   if (ib && (ib->write_maps || now - ib->written_ns < 1000000000ull))
       return false;
    memset(&key, 0, sizeof(key));
    key.n_fetch = n_fetch;
@@ -1950,7 +1952,8 @@ vcache_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
       } else {
          /* a buffer rewritten in the last second (the GUI's, the hand's
           * streams) would only churn the cache */
-         if (!f[e].res || now - f[e].res->written_ns < 1000000000ull)
+         if (!f[e].res || f[e].res->write_maps ||
+             now - f[e].res->written_ns < 1000000000ull)
             return false;
          key.el[e].uid = f[e].res->uid;
          key.el[e].gen = f[e].res->gen;
