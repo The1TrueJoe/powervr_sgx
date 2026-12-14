@@ -22,6 +22,7 @@
  *      that decodes cleanly must assemble back to itself.
  */
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -270,6 +271,79 @@ fuzz(unsigned n, unsigned *count)
    return fails;
 }
 
+/* Every file's plain lines assembled on 8 threads at once must encode as
+ * they do on one: contexts made on several threads assemble their fixed
+ * programs together (glx-multithread-clearbuffer). */
+#define MT_THREADS 8
+#define MT_LINES   1024
+
+static struct {
+   char text[MT_LINES][160];
+   uint64_t want[MT_LINES];
+   unsigned n;
+} mt;
+
+static void *
+mt_thread(void *arg)
+{
+   unsigned *bad = arg;
+
+   for (unsigned pass = 0; pass < 200; pass++) {
+      for (unsigned i = 0; i < mt.n; i++) {
+         struct sgx_isa_instr I;
+         char err[256];
+
+         if (!sgx_isa_asm_line(mt.text[i], &I, err, sizeof(err)) ||
+             sgx_isa_encode(&I, NULL) != mt.want[i])
+            (*bad)++;
+      }
+   }
+   return NULL;
+}
+
+static unsigned
+mt_check(int argc, char **argv, unsigned *count)
+{
+   for (int a = 1; a < argc; a++) {
+      FILE *f = fopen(argv[a], "r");
+      char line[512];
+
+      while (f && fgets(line, sizeof(line), f) && mt.n < MT_LINES) {
+         char *t = trim(line), *semi = strchr(t, ';');
+         struct sgx_isa_instr I;
+         char err[256];
+
+         if (semi)
+            *semi = '\0';
+         t = trim(t);
+         if (!*t || *t == '#' || strchr(t, '=') || strlen(t) >= 160 ||
+             !strncmp(t, "reject ", 7) || !strncmp(t, "hazard ", 7) ||
+             !strncmp(t, "safe ", 5) || !strncmp(t, "setfc", 5) ||
+             !sgx_isa_asm_line(t, &I, err, sizeof(err)))
+            continue;
+         strcpy(mt.text[mt.n], t);
+         mt.want[mt.n++] = sgx_isa_encode(&I, NULL);
+      }
+      if (f)
+         fclose(f);
+   }
+
+   pthread_t th[MT_THREADS];
+   unsigned bad[MT_THREADS] = {0}, fails = 0;
+
+   for (unsigned i = 0; i < MT_THREADS; i++)
+      pthread_create(&th[i], NULL, mt_thread, &bad[i]);
+   for (unsigned i = 0; i < MT_THREADS; i++) {
+      pthread_join(th[i], NULL);
+      fails += bad[i];
+   }
+   if (fails)
+      fprintf(stderr, "threads: %u of %u lines assembled differently\n", fails,
+              MT_THREADS * 200 * mt.n);
+   *count += mt.n;
+   return fails ? 1 : 0;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -288,6 +362,7 @@ main(int argc, char **argv)
       }
       fails += run_file(argv[i], table, &count);
    }
+   fails += mt_check(argc, argv, &count);
    fprintf(stderr, "%u instructions, %u failures\n", count, fails);
    return fails ? 1 : 0;
 }
