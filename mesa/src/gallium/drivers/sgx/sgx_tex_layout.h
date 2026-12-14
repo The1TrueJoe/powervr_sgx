@@ -1,6 +1,9 @@
 /*
+ * Copyright © 2026 servidorjarvis1-svg
  * SPDX-License-Identifier: MIT
- *
+ */
+
+/*
  * The decision that sends a 32-bit-word texture through strided rows
  * instead of its own T1 layout, shared by sgx_texture.c and the native
  * test (mesa/tests/sgx_depth_cube_layout.c).

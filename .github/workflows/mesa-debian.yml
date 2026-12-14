@@ -116,6 +116,11 @@ jobs:
             src/sgx/pds/tests/sgx_pds_test src/sgx/csbgen/tests/sgx_csb_test \
             src/sgx/compiler/sgx_compiler_test src/sgx/isa/sgx-asm src/sgx/isa/sgx-disasm
           LC_ALL=C.UTF-8 meson test -C build/mesa/debian/check --suite sgx --no-rebuild --print-errorlogs
+          # the texture layout rules' native test (mesa/tests/sgx_depth_cube_layout.c), no GPU
+          M="$PWD/build/mesa/mesa-$MESA_VERSION"
+          cc -O2 -Wall -Werror -I mesa/src/gallium/drivers/sgx -I "$M/src/gallium/include" -I "$M/src" \
+            -I "$M/include" -o build/sgx_depth_cube_layout mesa/tests/sgx_depth_cube_layout.c
+          build/sgx_depth_cube_layout
 
       - name: The firmware (the open microkernel, secure mode, assembled through sgx-asm)
         env:
@@ -405,7 +410,8 @@ jobs:
             for l in libEGL libGLESv2 libdrm libgbm; do ln -sf $l.so.? $l.so; done)
           # the EGL + GLES programs (no desktop GL, X11, GBM or libdrm ones)
           for c in mesa/tests/*.c mesa/tests/perf/*.c; do
-            grep -q '#include <\(GL/\|X11/\|gbm\.h\|xf86drm\|drm_fourcc\)' $c && continue
+            # (sgx_depth_cube_layout is a native test the mesa job runs)
+            grep -q '#include <\(GL/\|X11/\|gbm\.h\|xf86drm\|drm_fourcc\)\|"sgx_tex_layout\.h"' $c && continue
             t=$(basename $c .c)
             zig cc -target x86_64-linux-gnu.2.36 -O2 -Wall -I build/mesa/mesa-*/include -o $K/tests/$t $c \
               -L $I -Wl,-rpath-link,$I -lEGL -lGLESv2 -lm -lpthread ||

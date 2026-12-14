@@ -1,12 +1,15 @@
 /*
+ * Copyright © 2026 servidorjarvis1-svg
  * SPDX-License-Identifier: MIT
- *
+ */
+
+/*
  * Native test for the depth-cube word layout (no GPU, no dEQP).
- * Build: cc -O2 -I mesa/src/gallium/drivers/sgx \
- *           -I <mesa>/src/gallium/include -o sgx_depth_cube_layout \
- *           mesa/tests/sgx_depth_cube_layout.c
- * A standalone build can use a stub pipe/p_defines.h holding just the
- * pipe_texture_target enum; no Mesa generated headers, no GPU, no dEQP.
+ * The mesa job builds and runs it (<mesa>: the tree mesa/build.sh unpacks;
+ * no generated headers, no GPU, no dEQP):
+ *   cc -O2 -I mesa/src/gallium/drivers/sgx -I <mesa>/src/gallium/include \
+ *      -I <mesa>/src -I <mesa>/include -o sgx_depth_cube_layout \
+ *      mesa/tests/sgx_depth_cube_layout.c
  *
  * On the base tree this test does not compile: the rule lives inline in
  * sgx_texture.c and a depth cube is sent through strided rows, so all six

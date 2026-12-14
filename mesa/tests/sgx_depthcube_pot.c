@@ -1,6 +1,9 @@
 /*
+ * Copyright © 2026 servidorjarvis1-svg
  * SPDX-License-Identifier: MIT
- *
+ */
+
+/*
  * depth-cube-pot probe v2 (reuses and fixes cube-plane-faces' v6).
  * Distinct constant per face and per mip level, read at each face centre.
  * Control: RGBA8 POT 8x8 and NPOT 7x7, exact on all six centres with both
