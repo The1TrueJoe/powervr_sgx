@@ -3974,6 +3974,56 @@ TEST_F(sgx_compile_test, r32_cube_one_3d_read_per_plane)
    EXPECT_EQ(planes, 0xfu);
 }
 
+/* a sample of smp, with a texel offset (1, 0, 0) or without */
+static nir_def *
+sample_with_offset(nir_builder *b, nir_variable *smp, nir_def *c,
+                   bool with_offset)
+{
+   nir_deref_instr *sd = nir_build_deref_var(b, smp);
+   struct nir_tex_builder tb = {};
+   tb.coord = c;
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = glsl_get_sampler_dim(smp->type);
+   tb.dest_type = nir_type_float32;
+   nir_def *r = nir_build_tex_struct(b, nir_texop_tex, tb);
+   if (with_offset) {
+      nir_tex_instr *tex = nir_instr_as_tex(nir_def_instr(r));
+      nir_tex_instr_add_src(tex, nir_tex_src_offset,
+                            nir_imm_ivec3(b, 1, 0, 0));
+   }
+   return r;
+}
+
+TEST_F(sgx_compile_test, volume_offset_keeps_lod_on_sgx545)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec_type(3), "v", VARYING_SLOT_VAR0);
+   nir_variable *smp = var(
+      nir_var_uniform,
+      glsl_sampler_type(GLSL_SAMPLER_DIM_3D, false, false, GLSL_TYPE_FLOAT),
+      "t", -1);
+   smp->data.binding = 3;
+   nir_variable *flat = var(
+      nir_var_uniform,
+      glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+      "f", -1);
+   flat->data.binding = 5;
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
+                           "gl_FragColor", FRAG_RESULT_COLOR);
+   nir_def *c = nir_load_var(&b, in);
+   nir_def *r = sample_with_offset(&b, smp, c, true);
+   nir_def *r2 = sample_with_offset(&b, flat, nir_trim_vector(&b, c, 2), true);
+   nir_def *r3 = sample_with_offset(&b, smp, c, false);
+   nir_store_var(&b, col, nir_fadd(&b, nir_fadd(&b, r, r2), r3), 0xf);
+
+   /* the 3D unit's offset sample; not the 2D unit's */
+   EXPECT_EQ(sgx_vol_offset_units(b.shader, false), 1u << 3);
+   /* none on the SGX530 */
+   EXPECT_EQ(sgx_vol_offset_units(b.shader, true), 0u);
+}
+
 /* noperspective: the vertex shader writes v * gl_Position.w and w itself
  * (SGX_NOPERSPECTIVE_W), the fragment shader divides by w */
 TEST_F(sgx_compile_test, noperspective_through_w)

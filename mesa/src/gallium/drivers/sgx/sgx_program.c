@@ -5256,7 +5256,12 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
 
          nir_foreach_function_impl (impl, nir)
             lower_plane_filter(impl, &pd);
-         lod_ctl &= ~(so->plane & BITFIELD_MASK(SGX_K_LOD_UNITS));
+         /* a 3D sample isn't lower_plane_filter's: one with an offset keeps
+          * lower_lod_ctl, or nir_lower_tex folds the offset at level 0 */
+         uint32_t vol_ofs =
+            sgx_vol_offset_units(nir, screen->core->host_tiled);
+
+         lod_ctl &= ~(so->plane & ~vol_ofs & BITFIELD_MASK(SGX_K_LOD_UNITS));
          dep_mip &= ~so->plane;
       }
       if (so->border) {

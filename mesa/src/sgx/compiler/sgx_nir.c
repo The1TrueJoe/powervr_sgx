@@ -23,6 +23,56 @@
 
 #include "sgx_priv.h"
 
+/* The units a 3D sample with a texel offset reads (texelFetchOffset's is
+ * exact as it is), as the driver's tex_units() counts them.  None on the
+ * SGX530, which keeps nir_lower_tex's offsets. */
+uint32_t
+sgx_vol_offset_units(const nir_shader *nir, bool host_tiled)
+{
+   if (host_tiled)
+      return 0;
+
+   uint32_t units = 0;
+
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            const nir_tex_instr *tex = nir_instr_as_tex(instr);
+            if (tex->sampler_dim != GLSL_SAMPLER_DIM_3D ||
+                tex->op == nir_texop_txf ||
+                nir_tex_instr_src_index(tex, nir_tex_src_offset) < 0)
+               continue;
+            int d = nir_tex_instr_src_index(tex, nir_tex_src_texture_deref);
+
+            if (d < 0) {
+               if (tex->texture_index < 32)
+                  units |= 1u << tex->texture_index;
+               continue;
+            }
+            nir_deref_instr *deref = nir_src_as_deref(tex->src[d].src);
+            nir_variable *var = nir_deref_instr_get_variable(deref);
+            if (!var) {
+               units = ~0u;
+               continue;
+            }
+            unsigned first = var->data.binding, n = 1;
+
+            if (deref->deref_type == nir_deref_type_array) {
+               if (nir_src_is_const(deref->arr.index))
+                  first += nir_src_as_uint(deref->arr.index);
+               else
+                  n = MAX2(glsl_get_aoa_size(var->type), 1);
+            }
+            if (first < 32)
+               units |= BITFIELD_RANGE(first, MIN2(n, 32 - first));
+         }
+      }
+   }
+   return units;
+}
+
 /* A packed colour word from a shader's output: kind 0/1 places the 8-bit
  * channels as B, G, R, A bytes (the DDK's colour order: PBE 0 writes them
  * unchanged, PBE 1/3 stores them as it does for RGBA8888/RGB565); kind 2 is
