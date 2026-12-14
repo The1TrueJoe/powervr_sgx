@@ -1374,14 +1374,25 @@ cmp_varying(const void *a, const void *b)
    return (int)x->data.location_frac - (int)y->data.location_frac;
 }
 
+/* Whether an integer varying keeps two rows: at full width every one does
+ * (all highp there); a narrowing layout goes by a packed slot's own
+ * precision (sgx_split_integer_varying_narrowing) */
+static bool
+split_integer(const nir_variable *var, bool narrow)
+{
+   return narrow ? sgx_split_integer_varying_narrowing(var)
+                 : sgx_split_integer_varying(var);
+}
+
 /* The varyings' sets.  sprite: a fragment shader that reads gl_PointCoord
  * (found here), or a vertex shader to go with one: the ISP writes the
  * coordinate into set 0 (STATE.md "Lines and points"), so everything else
  * moves up one set.  legacy_flat: a flat built-in is flat (flat_only_inputs
  * fetches it from the provoking vertex); not on the SGX530, whose draw
  * module handles flat shading itself.  narrow: lowp/mediump integers take
- * one F32 dword (sgx_split_integer_varying); otherwise every integer keeps
- * its two exact rows.  quiet: no overflow warning (a narrow pass follows). */
+ * one F32 dword (sgx_split_integer_varying_narrowing), a packed slot of them
+ * too; otherwise every integer keeps its two exact rows.  quiet: no overflow
+ * warning (a narrow pass follows). */
 static void
 assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
                      bool legacy_flat, bool narrow, bool quiet)
@@ -1434,7 +1445,7 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
    for (unsigned i = 0; i < n; i++) {
       unsigned slot = vars[i]->data.location - VARYING_SLOT_VAR0;
 
-      if (!sgx_split_integer_varying(vars[i]))
+      if (!split_integer(vars[i], narrow))
          continue;
       for (unsigned r = 0;
            r < glsl_count_vec4_slots(vars[i]->type, false, false); r++)
@@ -1470,7 +1481,7 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
       /* highp integers travel as two exact 16-bit rows; lowp/mediump ones
        * are converted to a single F32 dword by the compiler (emit_i2f /
        * emit_f2i) and keep their declared precision */
-      bool split = sgx_split_integer_varying(var);
+      bool split = split_integer(var, narrow);
       /* a float sharing an integer's slot (another location_frac) is in the
        * slot's first set; one over several such slots would need every
        * other set, which a varying can't say */
@@ -4501,7 +4512,11 @@ lower_lod_ctl(nir_builder *b, nir_tex_instr *tex, void *data)
       k[i] = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
                               .base = SGX_K_LOD + 3 * tex->texture_index + i,
                               .range = 1, .dest_type = nir_type_float32);
-   lod = nir_fmin(b, nir_fmax(b, nir_fadd(b, lod, k[0]), k[1]), k[2]);
+   lod = nir_fmax(b, nir_fadd(b, lod, k[0]), k[1]);
+   /* (an NPOT cube's MAX_LOD is lower_seamless_cube's, after it picks the
+    * filter: GL picks it before the clamp to the view's levels) */
+   if (!(so->npot_cube >> tex->texture_index & 1))
+      lod = nir_fmin(b, lod, k[2]);
    /* an NPOT cube's level is in the state the TPU reads once a quad
     * (lower_npot_cube): the quad's first pixel's LOD for all four, as a
     * coarse LOD (a cube's varies with |ma| inside a quad) */
@@ -4539,6 +4554,7 @@ lower_lod_ctl(nir_builder *b, nir_tex_instr *tex, void *data)
 struct seamless_data {
    uint32_t units;
    const uint8_t *filt;
+   uint32_t npot_cube;
 };
 
 /* tex at level lod (an integer as a float), filtered LINEAR across the
@@ -4641,8 +4657,16 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
    /* (log2 of no derivative comes back a NaN, which fmax keeps: compared
     * instead, so it counts as 0, magnification) */
    nir_def *minify = nir_flt(b, nir_imm_float(b, 0.0f), lod);
+   /* an NPOT cube's LOD comes unclamped above (lower_lod_ctl), so the
+    * filter is picked from it; then MAX_LOD, which is no further than the
+    * view's last level (SGX_K_LOD + 3u + 2) */
+   nir_def *top = last;
+   if (d->npot_cube >> unit & 1)
+      top = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
+                             .base = SGX_K_LOD + 3 * unit + 2, .range = 1,
+                             .dest_type = nir_type_float32);
    nir_def *lc =
-      nir_bcsel(b, minify, nir_fmin(b, lod, last), nir_imm_float(b, 0.0f));
+      nir_bcsel(b, minify, nir_fmin(b, lod, top), nir_imm_float(b, 0.0f));
    nir_def *fn, *fu, *fv;
    nir_def *st = cube_face_st(b, dir, &fn, &fu, &fv);
    nir_def *size0 = tex_size_f(b, tex, 0);
@@ -5027,7 +5051,9 @@ float_int_op(const nir_alu_instr *alu)
  * variant whose texture lowering is the native integers' (sgx_lower_tex
  * and the program-side filtering, addressing and compares: float planes,
  * sRGB filtering, wraps, borders, NPOT levels, LOD control, a vertex
- * program's samples). */
+ * program's samples), nor one whose colour buffer takes its output packed
+ * with integer ops (pack_int_outputs, pack_565_outputs, a blended sRGB
+ * buffer's lower_srgb_output). */
 static bool
 float_ints(const nir_shader *nir, const struct sgx_pipe_shader *so)
 {
@@ -5042,6 +5068,7 @@ float_ints(const nir_shader *nir, const struct sgx_pipe_shader *so)
        so->depth || so->snorm || so->wrap_rep || so->wrap_mir ||
        so->border_lin || so->border_zero || so->ref_clamp ||
        so->dep_mip || so->lod_ctl || so->offset_units || so->es2_mag ||
+       so->rt_int || so->rt_565 || so->rt_srgb == 2 ||
        (nir->info.stage == MESA_SHADER_VERTEX &&
         !BITSET_IS_EMPTY(nir->info.textures_used)))
       return false;
@@ -5240,7 +5267,12 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
 
          nir_foreach_function_impl (impl, nir)
             lower_plane_filter(impl, &pd);
-         lod_ctl &= ~(so->plane & BITFIELD_MASK(SGX_K_LOD_UNITS));
+         /* a 3D sample isn't lower_plane_filter's: one with an offset keeps
+          * lower_lod_ctl, or nir_lower_tex folds the offset at level 0 */
+         uint32_t vol_ofs =
+            sgx_vol_offset_units(nir, screen->core->host_tiled);
+
+         lod_ctl &= ~(so->plane & ~vol_ofs & BITFIELD_MASK(SGX_K_LOD_UNITS));
          dep_mip &= ~so->plane;
       }
       if (so->border) {
@@ -5284,7 +5316,8 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
     * count it clamps the LOD to */
    if (so->seamless && opts.native_integers) {
       /* (an NPOT unit's levels are npot_levels') */
-      struct seamless_data sd = {so->seamless & ~so->npot, so->seam_filt};
+      struct seamless_data sd = {so->seamless & ~so->npot, so->seam_filt,
+                                 so->npot_cube};
 
       if (!vertex)
          nir_divergence_analysis(nir);
@@ -5520,6 +5553,11 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    }
    /* a host-tiled core (the SGX530): its instruction subset, no F16, one
     * phase (sgx_compiler.h, ht_finish_fs) */
+   /* a loop whose instances leave at different trips and that has no bound
+    * runs until none of its group's four does, through SGX_K_GROUP's
+    * memory (the instance slots are known on the SGX545 only) */
+   if (opts.native_integers && !screen->core->host_tiled)
+      opts.group_k = SGX_K_GROUP;
    if (screen->core->host_tiled) {
       opts.sgx530 = true;
       opts.f16 = opts.fs_mediump = false;

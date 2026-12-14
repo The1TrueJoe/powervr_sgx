@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build dEQP-GLES2 and deqp-runner for the EA (x86_64, glibc 2.36 ABI), the
+# Build dEQP-GLES2 and deqp-runner for the CE5300 board (x86_64, glibc 2.36 ABI), the
 # way Mesa's CI builds them, plus mesa/tests/deqp/patches (.gitlab-ci/container/build-deqp.sh and
 # build-deqp-runner.sh of the Mesa release in mesa/VERSION): the same CTS
 # release, backports and patches; dEQP's surfaceless target, which renders to
@@ -9,7 +9,9 @@
 #   mesa/tests/deqp/build-deqp.sh [x86_64|i386|armhf]    (after mesa/build.sh for that arch)
 #
 # DEQP_MODULES picks the dEQP modules (default gles2; "gles2 gles3" adds
-# deqp-gles3, its data and mustpass/gles3-main.txt).
+# deqp-gles3, its data and mustpass/gles3-main.txt).  DEQP_PART=deqp builds
+# the modules alone, DEQP_PART=runner the rest (CI builds the modules before a
+# host C toolchain is installed: glibc's headers would come ahead of zig's).
 #
 # x86_64 (the default) is ours; i386 is for the DDK (the DDK is an i386
 # client): it links against our i386 Mesa only for the sonames, and
@@ -31,6 +33,7 @@ W=${DEQP_WORK:-$HOME/.cache/sgx545/deqp}
 B=${SGX_MESA_BUILD:-$REPO/build/mesa}
 ARCH=${1:-x86_64}
 MODULES=${DEQP_MODULES:-gles2}
+PART=${DEQP_PART:-all}
 MESA=$B/$ARCH/install/usr
 CI=$B/mesa-$MESA_VERSION/.gitlab-ci
 case $ARCH in
@@ -50,6 +53,7 @@ GLES_PATCHES=$(sed -n '/^gles_cts_patch_files=(/,/^)/p' "$CI/container/build-deq
 [ -f "$MESA/lib/libEGL.so.1" ] || { echo "build-deqp.sh: no $ARCH Mesa in $MESA" >&2; exit 1; }
 mkdir -p "$W"
 
+if [ "$PART" != runner ]; then
 # ---- the CTS, as Mesa's CI patches it
 if [ ! -f "$W/src/.sgx-patched" ]; then
 	rm -rf "$W/src"
@@ -75,7 +79,7 @@ if [ ! -f "$W/src/.sgx-patched" ]; then
 	touch "$W/src/.sgx-patched"
 fi
 
-# ---- deqp-gles2 for the EA
+# ---- deqp-gles2 for the CE5300 board
 # zig as the cross compiler, its target baked into wrappers (CMake drops
 # compiler arguments given any other way)
 printf '#!/bin/sh\nexec zig cc -target %s "$@"\n' "$TARGET" > "$W/zig-cc-$ARCH"
@@ -113,7 +117,8 @@ for m in $MODULES; do
 	[ -d "$W/out/$m" ] || cp -R "$W/src/data/$m" "$W/out/"
 	cp "$W/src/external/openglcts/data/gl_cts/data/mustpass/gles/aosp_mustpass/main/$m-main.txt" "$W/out/mustpass/"
 done
-[ "$ARCH" = x86_64 ] || { echo "build-deqp.sh: $W/out/deqp-*$SUFFIX"; exit 0; }
+fi
+[ "$ARCH" = x86_64 ] && [ "$PART" != deqp ] || { echo "build-deqp.sh: $W/out/deqp-*$SUFFIX"; exit 0; }
 
 # ---- deqp-runner
 if [ ! -x "$W/cargo/bin/cargo-zigbuild" ]; then

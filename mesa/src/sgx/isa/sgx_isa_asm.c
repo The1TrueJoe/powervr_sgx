@@ -696,10 +696,11 @@ parse_line(const char *line, struct sgx_isa_instr *I, char *err, size_t errsize)
 
    char *parts[8];
    unsigned nparts = 0;
-   char mbuf[64];
+   /* strtok_r: contexts on several threads assemble their programs at once */
+   char mbuf[64], *sv;
    snprintf(mbuf, sizeof(mbuf), "%s", mnem);
-   for (char *t = strtok(mbuf, "."); t && nparts < ARRAY_LEN(parts);
-        t = strtok(NULL, "."))
+   for (char *t = strtok_r(mbuf, ".", &sv); t && nparts < ARRAY_LEN(parts);
+        t = strtok_r(NULL, ".", &sv))
       parts[nparts++] = t;
    if (!nparts)
       return fail(&c, "empty line%s", "");
@@ -849,7 +850,8 @@ parse_line(const char *line, struct sgx_isa_instr *I, char *err, size_t errsize)
    /* ldr/str: a 14-bit immediate address is fine; atst8 writes its pdst unless
     * .nw */
    if (items) {
-      for (char *t = strtok(items, " "); t; t = strtok(NULL, " ")) {
+      for (char *t = strtok_r(items, " ", &sv); t;
+           t = strtok_r(NULL, " ", &sv)) {
          if (!parse_item(&c, I, t))
             return false;
       }
@@ -923,10 +925,10 @@ check_flags(const char *line, const struct sgx_isa_instr *I, char *err,
    char *items = lb + 1;
    items[strlen(items) - 1] = '\0';
 
-   char *tok[32];
+   char *tok[32], *sv;
    unsigned n = 0;
-   for (char *t = strtok(items, " \t"); t && n < ARRAY_LEN(tok);
-        t = strtok(NULL, " \t"))
+   for (char *t = strtok_r(items, " \t", &sv); t && n < ARRAY_LEN(tok);
+        t = strtok_r(NULL, " \t", &sv))
       tok[n++] = t;
 
    uint64_t w = sgx_isa_encode(I, NULL);

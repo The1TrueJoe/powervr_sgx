@@ -1629,6 +1629,20 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
       } else if (stage == MESA_SHADER_VERTEX && k->k == SGX_K_INSTANCE_INT) {
          word = ctx->instance;
          raw = true;
+      } else if (k->k == SGX_K_GROUP) {
+         /* each stage its own slots, in case the two number their instances
+          * apart (st.a.d #i writes base + 4 * (i + 1)) */
+         struct sgxws_bo *g = &ctx->group_slots;
+         if (!sgxws_bo_valid(g) &&
+             sgxws_bo_alloc(sgx_screen(ctx->base.screen)->dev, g,
+                            SGXWS_MEM_VERTEX,
+                            align(2 * SGX_GROUP_BYTES, 4096), 0x1000))
+            memset(g, 0, sizeof(*g));
+         word = sgxws_bo_valid(g)
+                   ? g->va - 4 +
+                        (stage == MESA_SHADER_VERTEX ? 0 : SGX_GROUP_BYTES)
+                   : 0;
+         raw = true;
       } else if (stage == MESA_SHADER_VERTEX && k->k >= SGX_K_XFB &&
                  k->k < SGX_K_XFB + PIPE_MAX_SO_BUFFERS) {
          /* a capture's address - 4: st.a.d #i writes base + 4 * (i + 1) */

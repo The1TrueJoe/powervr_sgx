@@ -732,6 +732,23 @@ program runs):
 - Pixel centers inside the strip get the bit: moving its left edge from
   x 100 to 150 moved the scissor's edge [hardware: q2].
 - The set object only reaches its region clip's tiles [hardware: q3].
+- Host-tiled SGX530: a host-built triangle pair with ISPA `07f00300` (pass
+  type 3, ISPB follows, no depth or color write), ISPB 0 and ISPC b25 set
+  or clear sets or resets the bit in the tiles it is binned to. Draws
+  binned after it keep their **color** to the bit [hardware: the #330
+  gate].
+- With those words the bit does **not** keep a hidden pixel's depth and
+  stencil: a scissored draw's stencil ops and depth writes still reached
+  the pixels outside the scissor in its edge tiles, and later tests there
+  went wrong (`fragment_ops.random.61`, `.82`,
+  `interaction.basic_shader.41`) [hardware, 2026-12-14]. The driver cuts
+  such draws to the scissor instead.
+- The stock words (ISPA `07e00100`, ISPC, no ISPB, depth write on) don't
+  keep hidden pixels' depth or stencil either. One scissored stencil
+  replace draw, with its scissor (6,6)-(41,41) on a 64x64 target, set the
+  stencil on all 1079 pixels outside the scissor in the scissor's tiles
+  (48x48 minus 35x35). Its color stayed inside the scissor [hardware,
+  2026-12-14, #362].
 - **Region clip words:** `0x80000000 | x0/32 << 16 | (x1-1)/32`,
   `y0/16 << 16 | (y1-1)/16`, for a rectangle `[x0,x1) × [y0,y1)` in target
   pixels. `glScissor(37, 23, 101, 57)` on 720×480 = x 37..138, y 400..457 =

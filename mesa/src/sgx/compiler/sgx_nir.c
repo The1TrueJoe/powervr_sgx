@@ -23,6 +23,56 @@
 
 #include "sgx_priv.h"
 
+/* The units a 3D sample with a texel offset reads (texelFetchOffset's is
+ * exact as it is), as the driver's tex_units() counts them.  None on the
+ * SGX530, which keeps nir_lower_tex's offsets. */
+uint32_t
+sgx_vol_offset_units(const nir_shader *nir, bool host_tiled)
+{
+   if (host_tiled)
+      return 0;
+
+   uint32_t units = 0;
+
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            const nir_tex_instr *tex = nir_instr_as_tex(instr);
+            if (tex->sampler_dim != GLSL_SAMPLER_DIM_3D ||
+                tex->op == nir_texop_txf ||
+                nir_tex_instr_src_index(tex, nir_tex_src_offset) < 0)
+               continue;
+            int d = nir_tex_instr_src_index(tex, nir_tex_src_texture_deref);
+
+            if (d < 0) {
+               if (tex->texture_index < 32)
+                  units |= 1u << tex->texture_index;
+               continue;
+            }
+            nir_deref_instr *deref = nir_src_as_deref(tex->src[d].src);
+            nir_variable *var = nir_deref_instr_get_variable(deref);
+            if (!var) {
+               units = ~0u;
+               continue;
+            }
+            unsigned first = var->data.binding, n = 1;
+
+            if (deref->deref_type == nir_deref_type_array) {
+               if (nir_src_is_const(deref->arr.index))
+                  first += nir_src_as_uint(deref->arr.index);
+               else
+                  n = MAX2(glsl_get_aoa_size(var->type), 1);
+            }
+            if (first < 32)
+               units |= BITFIELD_RANGE(first, MIN2(n, 32 - first));
+         }
+      }
+   }
+   return units;
+}
+
 /* A packed colour word from a shader's output: kind 0/1 places the 8-bit
  * channels as B, G, R, A bytes (the DDK's colour order: PBE 0 writes them
  * unchanged, PBE 1/3 stores them as it does for RGBA8888/RGB565); kind 2 is
@@ -239,12 +289,10 @@ has_noperspective(nir_shader *nir, bool vertex)
 
 /* Whether a varying travels as two exact 16-bit rows.  Only an ES lowp or
  * mediump integer may narrow to one F32 dword: highp, and desktop GLSL's
- * (no precision), keep 32 bits.  st packs small varyings into a slot and
- * gives the packed variable the precision of its first contributor: a later
- * highp integer in the same slot would lose its upper bits in the one exact
- * F32 dword (fragment_out.random.9/.18).  The packed variable's name still
- * lists every contributor, so keep both halves whenever more than one was
- * packed into it. */
+ * (no precision), keep 32 bits.  A packed slot whose name lists several
+ * contributors keeps both halves: a highp one among them would lose its
+ * upper bits (fragment_out.random.9/.18).  The narrowing layout's rule is
+ * sgx_split_integer_varying_narrowing. */
 bool
 sgx_narrow_precision(unsigned precision)
 {
@@ -263,6 +311,19 @@ sgx_split_integer_varying(const struct nir_variable *var)
       return true;
    return var->name && !strncmp(var->name, "packed:", 7) &&
           strchr(var->name + 7, ',');
+}
+
+bool
+sgx_split_integer_varying_narrowing(const struct nir_variable *var)
+{
+   const struct glsl_type *t = glsl_without_array(var->type);
+
+   /* a packed slot's precision is the widest it holds (mesa/patches/0014);
+    * one carrying a flat float's bits ("~f" in its name, 0015) keeps both
+    * rows: i2f/f2i would round the payload */
+   return glsl_base_type_is_integer(glsl_get_base_type(t)) &&
+          (!sgx_narrow_precision(var->data.precision) ||
+           (var->name && strstr(var->name, "~f")));
 }
 
 void
@@ -1946,10 +2007,11 @@ quad_innermost(nir_block *blk)
 }
 
 /* how the loop runs to its bound: header passes, and whether it needs a
- * trip counter of its own (its limit is divergent) */
+ * trip counter of its own (its limit is divergent); or, with no bound, any:
+ * until none of the group's instances runs */
 struct quad_plan {
    unsigned trips;
-   bool counted;
+   bool counted, any;
 };
 
 /* a counter from a constant up by a constant step: its start and step */
@@ -2046,26 +2108,37 @@ quad_range_bound(nir_shader *s, nir_loop *loop, struct quad_plan *plan)
 /* a loop's longest run longer than this runs as it does without the
  * pass: as long as its first pixel's */
 #define QUAD_MAX_TRIPS 256
+/* a loop run until none of its group's four runs stops here all the same: a
+ * vote gone wrong can't run it away (a GPU timeout) */
+#define QUAD_ANY_TRIPS 65536
 
-/* why the loop can't run to its bound for the whole quad, or NULL */
+/* why the loop can't run to its bound for the whole quad, or NULL; with
+ * any_ok, a loop without one runs until none of its group's four does */
 static const char *
 quad_why(nir_shader *s, nir_loop *loop, unsigned *n_sites,
-         struct quad_plan *plan)
+         struct quad_plan *plan, bool any_ok)
 {
+   const char *unbound = NULL;
+
    *n_sites = 0;
    if (loop->divergent_continue || nir_loop_has_continue_construct(loop))
       return "a continue";
-   if (!loop->info)
-      return "no bound";
-   if (loop->info->limiting_terminator) {
+   if (!loop->info) {
+      unbound = "no bound";
+   } else if (loop->info->limiting_terminator) {
       plan->trips = loop->info->max_trip_count + 1;
       plan->counted = nir_src_is_divergent(
          &loop->info->limiting_terminator->nif->condition);
    } else if (!quad_range_bound(s, loop, plan)) {
-      return "no bound";
+      unbound = "no bound";
    }
-   if (plan->trips > QUAD_MAX_TRIPS)
-      return "a bound past 256";
+   if (!unbound && plan->trips > QUAD_MAX_TRIPS)
+      unbound = "a bound past 256";
+   if (unbound) {
+      if (!any_ok)
+         return unbound;
+      *plan = (struct quad_plan){.any = true};
+   }
    foreach_list_typed (nir_cf_node, node, node, &loop->body) {
       bool t;
       switch (node->type) {
@@ -2151,7 +2224,8 @@ quad_loop(nir_loop *loop, const struct quad_plan *plan)
       outs[n_out++] = phi;
 
    nir_phi_instr *live = quad_phi(&b, header, 1, 1);
-   nir_phi_instr *trip = counted ? quad_phi(&b, header, 1, 32) : NULL;
+   bool tripped = counted || plan->any;
+   nir_phi_instr *trip = tripped ? quad_phi(&b, header, 1, 32) : NULL;
    for (unsigned i = 0; i < n_out; i++) {
       keep[i] = quad_phi(&b, header, outs[i]->def.num_components,
                          outs[i]->def.bit_size);
@@ -2216,7 +2290,7 @@ quad_loop(nir_loop *loop, const struct quad_plan *plan)
       nir_src_rewrite(&ps->src,
                       nir_bcsel(&b, run, ps->src.ssa, &own[i]->def));
    }
-   nir_def *next = counted ? nir_iadd_imm(&b, &trip->def, 1) : NULL;
+   nir_def *next = tripped ? nir_iadd_imm(&b, &trip->def, 1) : NULL;
 
    b.cursor = nir_after_block_before_jump(pre);
    quad_add_src(live, pre, nir_imm_true(&b));
@@ -2227,12 +2301,27 @@ quad_loop(nir_loop *loop, const struct quad_plan *plan)
                                       outs[i]->def.bit_size));
       quad_add_src(keep[i], cont, held[i]);
    }
-   if (counted) {
+   if (tripped) {
       quad_add_src(trip, pre, nir_imm_int(&b, 0));
       quad_add_src(trip, cont, next);
+   }
+   if (counted) {
       /* the bound, for every pixel at once: each has left by then */
       b.cursor = nir_after_phis(header);
       nir_push_if(&b, nir_uge_imm(&b, &trip->def, trips));
+      nir_jump(&b, nir_jump_break);
+      nir_block *last = nir_cursor_current_block(b.cursor);
+      nir_pop_if(&b, NULL);
+      for (unsigned i = 0; i < n_out; i++)
+         quad_add_src(outs[i], last, &keep[i]->def);
+   }
+   if (plan->any) {
+      /* until none of the group runs: one instance decides each branch for
+       * its group's four, so they share their flags first (quad_vote_any,
+       * through the group's slots in memory) */
+      b.cursor = nir_after_phis(header);
+      nir_push_if(&b, nir_ior(&b, nir_inot(&b, nir_quad_vote_any(&b, 1, &live->def)),
+                              nir_uge_imm(&b, &trip->def, QUAD_ANY_TRIPS)));
       nir_jump(&b, nir_jump_break);
       nir_block *last = nir_cursor_current_block(b.cursor);
       nir_pop_if(&b, NULL);
@@ -2254,29 +2343,34 @@ quad_report(nir_shader *s, const struct quad_plan *plan, const char *why)
              _mesa_shader_stage_to_abbrev(s->info.stage), h[0], h[1], h[2],
              h[3], plan->trips ? (int)plan->trips : -1,
              plan->counted ? ", counted" : "",
-             why ? why : "runs to its bound for the whole quad");
+             why          ? why
+             : plan->any ? "runs until none of its group's four does"
+                          : "runs to its bound for the whole quad");
 }
 
-/* the innermost loop with a divergent break that quad_loop applies to;
- * with report, none: each such loop left is printed with the reason */
+/* the innermost loop with a divergent break that quad_loop applies to and
+ * hasn't yet (done); with report, none: each such loop left is printed with
+ * the reason */
 static nir_loop *
-quad_find(nir_shader *s, struct exec_list *list, bool report,
-          struct quad_plan *plan)
+quad_find(nir_shader *s, struct exec_list *list, bool report, bool any_ok,
+          struct set *done, struct quad_plan *plan)
 {
    foreach_list_typed (nir_cf_node, node, node, list) {
       nir_loop *found = NULL;
       if (node->type == nir_cf_node_if) {
          nir_if *nif = nir_cf_node_as_if(node);
-         found = quad_find(s, &nif->then_list, report, plan);
+         found = quad_find(s, &nif->then_list, report, any_ok, done, plan);
          if (!found)
-            found = quad_find(s, &nif->else_list, report, plan);
+            found = quad_find(s, &nif->else_list, report, any_ok, done, plan);
       } else if (node->type == nir_cf_node_loop) {
          nir_loop *l = nir_cf_node_as_loop(node);
-         found = quad_find(s, &l->body, report, plan);
-         if (!found && l->divergent_break) {
+         found = quad_find(s, &l->body, report, any_ok, done, plan);
+         /* (a loop quad_loop ran: its exit on the group's flags counts as
+          * divergent too) */
+         if (!found && l->divergent_break && !_mesa_set_search(done, l)) {
             unsigned n;
             *plan = (struct quad_plan){0};
-            const char *why = quad_why(s, l, &n, plan);
+            const char *why = quad_why(s, l, &n, plan, any_ok);
             if (report)
                quad_report(s, plan, why);
             else if (!why)
@@ -2299,27 +2393,30 @@ quad_analyze(nir_shader *s, nir_function_impl *impl)
 }
 
 static bool
-quad_loops(nir_shader *s, bool report)
+quad_loops(nir_shader *s, bool report, bool any_ok)
 {
    bool progress = false;
+   struct set *done = _mesa_pointer_set_create(NULL);
    nir_foreach_function_impl (impl, s) {
       for (;;) {
          quad_analyze(s, impl);
          struct quad_plan plan;
-         nir_loop *l = quad_find(s, &impl->body, false, &plan);
+         nir_loop *l = quad_find(s, &impl->body, false, any_ok, done, &plan);
          if (!l)
             break;
          if (report)
             quad_report(s, &plan, NULL);
          quad_loop(l, &plan);
+         _mesa_set_add(done, l);
          nir_progress(true, impl, nir_metadata_none);
          progress = true;
       }
       if (report) {
          struct quad_plan plan;
-         quad_find(s, &impl->body, true, &plan);
+         quad_find(s, &impl->body, true, any_ok, done, &plan);
       }
    }
+   _mesa_set_destroy(done, NULL);
    return progress;
 }
 
@@ -3438,12 +3535,15 @@ r32_instr(nir_builder *b, nir_tex_instr *tex, void *data)
 }
 
 /* A gradient sample smp takes as it is (LOD mode 3, the gradients in four
- * registers, ISA.md "LOD mode"): a 2D one; the others become an explicit
- * LOD (nir_lower_tex's lower_gradient) */
+ * registers, ISA.md "LOD mode"): a 2D one in a fragment shader.  The others
+ * become an explicit LOD (nir_lower_tex's lower_gradient), a vertex
+ * shader's too (data: the stage is a vertex one). */
 bool
 sgx_txd_lowered(const nir_tex_instr *tex, const void *data)
 {
-   return tex->sampler_dim != GLSL_SAMPLER_DIM_2D || tex->is_array ||
+   bool vertex = data && *(const bool *)data;
+
+   return vertex || tex->sampler_dim != GLSL_SAMPLER_DIM_2D || tex->is_array ||
           tex->is_shadow;
 }
 
@@ -3471,8 +3571,11 @@ project_offset_instr(nir_builder *b, nir_tex_instr *tex, void *data)
 bool
 sgx_lower_tex(nir_shader *s, const struct sgx_compile_options *opts)
 {
+   /* (a vertex program's gradient samples: see sgx_txd_lowered) */
+   bool vertex = s->info.stage == MESA_SHADER_VERTEX;
    nir_lower_tex_options to = {
       .lower_txd_cb = sgx_txd_lowered,
+      .lower_txd_data = &vertex,
       .lower_txd_clamp = true,
       .lower_txf_offset = true,
       .lower_rect_offset = true,
@@ -3879,7 +3982,11 @@ sgx_lower(struct sgx_ctx *c)
    optimize(s);
    if (c->opts->native_integers && !sgx_debug(c, SGX_DBG_NO_QUAD_LOOPS)) {
       bool q = false;
-      NIR_PASS(q, s, quad_loops, sgx_debug(c, SGX_DBG_LOOPS));
+      /* (vertex programs only: no fragment program has stored to memory
+       * yet without faulting; #279) */
+      NIR_PASS(q, s, quad_loops, sgx_debug(c, SGX_DBG_LOOPS),
+               c->opts->group_k && s->info.stage == MESA_SHADER_VERTEX &&
+                  !sgx_debug(c, SGX_DBG_NO_ANY_LOOPS));
       if (q)
          optimize(s);
    }

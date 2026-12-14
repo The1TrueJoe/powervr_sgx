@@ -2,7 +2,7 @@
 # Copyright © 2026 Joseph Telaak
 # SPDX-License-Identifier: MIT
 #
-# The performance suite, on the EA, for one stack (docs/PERF.md):
+# The performance suite, on the CE5300 board, for one stack (docs/PERF.md):
 #
 #   old  the Minecraft install's stack: gl4es on the DDK's GLES2 (pvrsrvkm,
 #        the normal boot), Xvfb; the DDK's own EGL for the microbenchmark

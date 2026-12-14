@@ -19,7 +19,10 @@
  *      uniform: each member's words converted by its own type
  *   8  arithmetic on an int uniform
  *
- * The draw runs once for each i.  Run it with and without
+ * The draw runs once for each i, then once more into an RGB565 FBO.  That
+ * variant packs its colour with integer ops, so it keeps native integers: the
+ * check fails if the driver says it compiled a program that did not compile
+ * (an integer-as-float attempt it then redid with native integers).  Run it with and without
  * SGX_DEBUG=nativeints (every program on native integers):
  *
  *   SGX_DEBUG=hangabort EGL_PLATFORM=surfaceless LD_LIBRARY_PATH=<lib> \
@@ -30,6 +33,8 @@
 #include <GLES2/gl2.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 #define W 16
 #define H 16
@@ -153,6 +158,41 @@ main(void)
              pass ? "pass" : "FAIL", px[0], px[0], px[1], px[2]);
       fails += !pass;
    }
+
+   /* the RGB565 colour buffer's variant, the driver's stderr captured */
+   GLuint fb, rb;
+   FILE *log = tmpfile();
+   int err = dup(2);
+   char text[4096] = "";
+   unsigned char px[4];
+
+   glGenFramebuffers(1, &fb);
+   glGenRenderbuffers(1, &rb);
+   glBindFramebuffer(GL_FRAMEBUFFER, fb);
+   glBindRenderbuffer(GL_RENDERBUFFER, rb);
+   glRenderbufferStorage(GL_RENDERBUFFER, GL_RGB565, W, H);
+   glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+   glUniform1i(glGetUniformLocation(p, "idx"), 2);
+   fflush(stderr);
+   if (log)
+      dup2(fileno(log), 2);
+   glClear(GL_COLOR_BUFFER_BIT);
+   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+   glReadPixels(W / 2, H / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   fflush(stderr);
+   dup2(err, 2);
+   if (log) {
+      rewind(log);
+      text[fread(text, 1, sizeof text - 1, log)] = 0;
+      fclose(log);
+   }
+   fputs(text, stderr);
+   int pass = px[0] == 0 && px[1] == 255 && px[2] == 0 &&
+              !strstr(text, "did not compile");
+   printf("rgb565: %s (pixel %u %u %u%s)\n", pass ? "pass" : "FAIL", px[0],
+          px[1], px[2], strstr(text, "did not compile") ? ", a compile failed" : "");
+   fails += !pass;
+
    printf("%s\n", fails ? "FAIL" : "PASS");
    return fails ? 1 : 0;
 }

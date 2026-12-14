@@ -2,7 +2,7 @@
 # Copyright © 2026 Joseph Telaak
 # SPDX-License-Identifier: MIT
 #
-# Build piglit and its runner for the EA (x86_64, glibc 2.36 ABI), for the
+# Build piglit and its runner for the CE5300 board (x86_64, glibc 2.36 ABI), for the
 # desktop GL work (AGENTS.md M6), the way Mesa's CI builds piglit
 # (.gitlab-ci/container/build-piglit.sh of the Mesa release in mesa/VERSION:
 # the same revision and patch).  Desktop GL on a box with no X goes through
