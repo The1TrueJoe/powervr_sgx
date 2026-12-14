@@ -5027,7 +5027,9 @@ float_int_op(const nir_alu_instr *alu)
  * variant whose texture lowering is the native integers' (sgx_lower_tex
  * and the program-side filtering, addressing and compares: float planes,
  * sRGB filtering, wraps, borders, NPOT levels, LOD control, a vertex
- * program's samples). */
+ * program's samples), nor one whose colour buffer takes its output packed
+ * with integer ops (pack_int_outputs, pack_565_outputs, a blended sRGB
+ * buffer's lower_srgb_output). */
 static bool
 float_ints(const nir_shader *nir, const struct sgx_pipe_shader *so)
 {
@@ -5042,6 +5044,7 @@ float_ints(const nir_shader *nir, const struct sgx_pipe_shader *so)
        so->depth || so->snorm || so->wrap_rep || so->wrap_mir ||
        so->border_lin || so->border_zero || so->ref_clamp ||
        so->dep_mip || so->lod_ctl || so->offset_units || so->es2_mag ||
+       so->rt_int || so->rt_565 || so->rt_srgb == 2 ||
        (nir->info.stage == MESA_SHADER_VERTEX &&
         !BITSET_IS_EMPTY(nir->info.textures_used)))
       return false;
