@@ -264,12 +264,12 @@ ring_room(const struct sgxws_ring *r)
    return (r->hi ? r->hi : r->size) - r->used;
 }
 
-/* SGX_DEBUG=growrings: a frame ring's frame part is no fixed share of one
- * buffer sized for a whole frame of a game (~124 MB a context at six slots,
- * all of it resident).  Each slot records into chunks of its own; a frame
- * that fills one takes another, and once the slot's render is done its
- * chunks become one as large as they were together.  A context that draws
- * little holds little. */
+/* Growing rings (SGX_DEBUG=nogrowrings: not): a frame ring's frame part is
+ * no fixed share of one buffer sized for a whole frame of a game (~124 MB a
+ * context at six slots, all of it resident).  Each slot records into chunks
+ * of its own; a frame that fills one takes another, and the size a frame
+ * grew to is where every slot starts once its render is done, its chunks
+ * one again.  A context that draws little holds little. */
 #define RING_CHUNK_ALIGN 0x10000u
 
 /* the slot's next chunk, of at least bytes */
@@ -332,9 +332,11 @@ ring_grow(struct sgxws_ctx *c, struct sgxws_ring *r, uint32_t need)
 
    if (ring_room(r) > need)
       return true;
-   if (s->bytes + bytes > r->cap)
+   if (s->bytes + bytes > r->cap || ring_chunk(c, r, bytes))
       return false;
-   return !ring_chunk(c, r, bytes);
+   /* the other slots start at this size, not each growing to it */
+   r->want = MIN2(MAX2(r->want, s->bytes), r->cap);
+   return true;
 }
 
 /* where something landed: device address and CPU pointer */
