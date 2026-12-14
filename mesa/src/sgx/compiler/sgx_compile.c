@@ -15,6 +15,7 @@
  */
 #include <math.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "util/half_float.h"
@@ -6055,12 +6056,14 @@ emit_feedback(struct sgx_ctx *c)
    if (c->phase1)
       return; /* (phase 0 ended in it) */
    if (sgx_debug(c, SGX_DBG_G17_COLOUR)) {
-      /* the instance's g17 as the colour's word, for every instance */
+      /* the instance's g17 (or SGX_COMPILER_GREG's special register) as the
+       * colour's word, for every instance */
+      const char *g = getenv("SGX_COMPILER_GREG");
       struct sgx_ins *m = ins_alloc(c, SGX_INS_ALU, SGX_OP_MOV);
       m->nops = 2;
       m->noskip = true;
       m->op[0] = ref(SGX_F_PA, c->colour_pa);
-      m->op[1] = ref(SGX_F_G, 17);
+      m->op[1] = ref(SGX_F_G, g ? CLAMP(atoi(g), 0, 45) : 17);
       emit(c, m);
    }
    if (c->discards && !c->keep_pred)
@@ -8298,7 +8301,7 @@ static const struct debug_named_value sgx_debug_options[] = {
    {"loops", SGX_DBG_LOOPS,
     "Print each loop with a divergent break and what became of it"},
    {"g17colour", SGX_DBG_G17_COLOUR,
-    "Write a fragment program's g17 as its colour word (to read the instance numbers)"},
+    "Write a fragment program's g17 (or SGX_COMPILER_GREG's g register) as its colour word"},
    {"noanyloops", SGX_DBG_NO_ANY_LOOPS,
     "Leave loops whose pixels can leave at different trips and that have no bound as they are"},
    {"noubocl", SGX_DBG_NO_UBO_CLAMP,
