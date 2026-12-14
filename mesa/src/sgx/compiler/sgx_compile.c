@@ -3338,6 +3338,32 @@ emit_load_global(struct sgx_ctx *c, nir_intrinsic_instr *in, struct sgx_val *v)
 /* transform feedback (docs/GL3.md H4): this output's captured components,
  * each st.a.d'd to its buffer at (its constant: the address - 4) + slot *
  * stride, dword #i of the vertex's record, as a 32-bit word */
+/* g17colour: what the colour word (fragment) or every captured component
+ * (vertex) becomes: g17, SGX_COMPILER_GREG's special register, or with
+ * SGX_COMPILER_GREG=pack, g17 | g21 << 8 | g25 << 16 | g22 << 24 */
+static struct sgx_ref
+debug_greg(struct sgx_ctx *c)
+{
+   const char *g = getenv("SGX_COMPILER_GREG");
+   if (!g || strcmp(g, "pack"))
+      return ref(SGX_F_G, g ? CLAMP(atoi(g), 0, 45) : 17);
+   static const uint8_t reg[4] = {17, 21, 25, 22};
+   unsigned w = new_vreg(c, 1), t = new_vreg(c, 1);
+   struct list_head *last = c->ins.prev;
+   emit_bw(c, SGX_OP_AND, vref(w, 0), ref(SGX_F_G, reg[0]), ref(SGX_F_K, 0xff),
+           false);
+   for (unsigned i = 1; i < 4; i++) {
+      emit_bw(c, SGX_OP_AND, vref(t, 0), ref(SGX_F_G, reg[i]),
+              ref(SGX_F_K, 0xff), false);
+      emit_bw(c, SGX_OP_SHL, vref(t, 0), vref(t, 0), ref(SGX_F_K, 8 * i),
+              false);
+      emit_bw(c, SGX_OP_OR, vref(w, 0), vref(w, 0), vref(t, 0), false);
+   }
+   list_for_each_entry_from (struct sgx_ins, i, last->next, &c->ins, link)
+      i->noskip = true;
+   return vref(w, 0);
+}
+
 static void
 emit_xfb(struct sgx_ctx *c, unsigned slot, unsigned wmask, unsigned comp0,
          nir_legacy_src *ls)
@@ -3362,7 +3388,9 @@ emit_xfb(struct sgx_ctx *c, unsigned slot, unsigned wmask, unsigned comp0,
          have[b] = true;
       }
       struct sgx_ref d[4] = {vref(new_vreg(c, 1), 0)};
-      struct sgx_ref ss[1][4] = {{src_comp(c, ls, k - comp0)}};
+      struct sgx_ref ss[1][4] = {{sgx_debug(c, SGX_DBG_G17_COLOUR)
+                                     ? debug_greg(c)
+                                     : src_comp(c, ls, k - comp0)}};
       emit_runs(c, SGX_OP_MOV, 1, d, 1, ss, &NOF, 0);
       struct sgx_ins *st = ins_alloc(c, SGX_INS_ALU, SGX_OP_ST);
       st->nops = 3;
@@ -6056,14 +6084,12 @@ emit_feedback(struct sgx_ctx *c)
    if (c->phase1)
       return; /* (phase 0 ended in it) */
    if (sgx_debug(c, SGX_DBG_G17_COLOUR)) {
-      /* the instance's g17 (or SGX_COMPILER_GREG's special register) as the
-       * colour's word, for every instance */
-      const char *g = getenv("SGX_COMPILER_GREG");
+      /* for every instance */
       struct sgx_ins *m = ins_alloc(c, SGX_INS_ALU, SGX_OP_MOV);
       m->nops = 2;
       m->noskip = true;
       m->op[0] = ref(SGX_F_PA, c->colour_pa);
-      m->op[1] = ref(SGX_F_G, g ? CLAMP(atoi(g), 0, 45) : 17);
+      m->op[1] = debug_greg(c);
       emit(c, m);
    }
    if (c->discards && !c->keep_pred)
@@ -8301,7 +8327,7 @@ static const struct debug_named_value sgx_debug_options[] = {
    {"loops", SGX_DBG_LOOPS,
     "Print each loop with a divergent break and what became of it"},
    {"g17colour", SGX_DBG_G17_COLOUR,
-    "Write a fragment program's g17 (or SGX_COMPILER_GREG's g register) as its colour word"},
+    "Write g17 (or SGX_COMPILER_GREG's g register, or =pack) as the fragment colour word or each captured vertex output"},
    {"noanyloops", SGX_DBG_NO_ANY_LOOPS,
     "Leave loops whose pixels can leave at different trips and that have no bound as they are"},
    {"noubocl", SGX_DBG_NO_UBO_CLAMP,

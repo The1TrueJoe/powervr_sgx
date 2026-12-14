@@ -20,7 +20,8 @@
  * `sgx_divloop d` prints dFdx and dFdy of a value distinct at each pixel of
  * a 2x2 quad instead, to show which pixels a derivative reads.
  * `sgx_divloop g` with SGX_COMPILER_DEBUG=g17colour prints each pixel's g17
- * (the instance slots the loops above share their flags through).
+ * (the instance slots the loops above share their flags through);
+ * `sgx_divloop x` captures each vertex's through transform feedback.
  *
  *   SGX_DEBUG=hangabort EGL_PLATFORM=surfaceless LD_LIBRARY_PATH=<lib> \
  *     ./sgx_divloop [pattern | d] [shape]
@@ -152,6 +153,102 @@ deriv(void)
    }
 }
 
+static GLuint shader(GLenum type, const char *src);
+
+/* for groups of four words: per byte, how many groups hold one value and
+ * how many four distinct ones, and how many distinct words in all */
+static void
+groups(const char *what, const uint32_t *w, int n)
+{
+   int one[4] = {0}, four[4] = {0}, distinct = 0;
+   uint32_t all = 0;
+
+   for (int i = 0; i < n; i++) {
+      all |= w[i];
+      int seen = 0;
+      for (int j = 0; j < i && !seen; j++)
+         seen = w[j] == w[i];
+      distinct += !seen;
+   }
+   for (int g = 0; g + 3 < n; g += 4) {
+      for (int b = 0; b < 4; b++) {
+         unsigned v[4];
+         for (int k = 0; k < 4; k++) {
+            v[k] = w[g + k] >> (8 * b) & 0xff;
+         }
+         one[b] += v[0] == v[1] && v[0] == v[2] && v[0] == v[3];
+         four[b] += v[0] != v[1] && v[0] != v[2] && v[0] != v[3] &&
+                    v[1] != v[2] && v[1] != v[3] && v[2] != v[3];
+      }
+   }
+   printf("%s: %d words, %d distinct, bits %08x\n", what, n, distinct, all);
+   for (int b = 0; b < 4; b++)
+      printf("  byte %d: one value in %d of %d groups, four distinct in %d\n",
+             b, one[b], n / 4, four[b]);
+}
+
+/* run with SGX_COMPILER_DEBUG=g17colour and transform feedback: each
+ * vertex's captured output is its g17 (or SGX_COMPILER_GREG's); groups are
+ * vertex indices 4k..4k+3 */
+static const char *vs_x = "#version 300 es\n"
+                          "uniform int zero;\n"
+                          "flat out int v;\n"
+                          "void main() {\n"
+                          "   v = gl_VertexID ^ zero;\n"
+                          "   gl_Position = vec4(0.0, 0.0, 0.0, 1.0);\n"
+                          "   gl_PointSize = 1.0;\n"
+                          "}\n";
+static const char *fs_x = "#version 300 es\n"
+                          "precision mediump float;\n"
+                          "flat in int v;\n"
+                          "out vec4 o;\n"
+                          "void main() { o = vec4(float(v)); }\n";
+
+static void
+vtx(void)
+{
+   enum { N = 1024 };
+   static uint32_t w[N];
+   const char *names[] = {"v"};
+   GLuint p = glCreateProgram(), buf;
+   GLint ok;
+
+   glAttachShader(p, shader(GL_VERTEX_SHADER, vs_x));
+   glAttachShader(p, shader(GL_FRAGMENT_SHADER, fs_x));
+   glTransformFeedbackVaryings(p, 1, names, GL_INTERLEAVED_ATTRIBS);
+   glLinkProgram(p);
+   glGetProgramiv(p, GL_LINK_STATUS, &ok);
+   if (!ok) {
+      printf("link failed\n");
+      exit(2);
+   }
+   glUseProgram(p);
+   glGenBuffers(1, &buf);
+   glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, buf);
+   glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER, sizeof(w), NULL, GL_STREAM_READ);
+   glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, buf);
+   glEnable(GL_RASTERIZER_DISCARD);
+   glBeginTransformFeedback(GL_POINTS);
+   glDrawArrays(GL_POINTS, 0, N);
+   glEndTransformFeedback();
+   glDisable(GL_RASTERIZER_DISCARD);
+   const uint32_t *m = glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0,
+                                        sizeof(w), GL_MAP_READ_BIT);
+   if (!m) {
+      printf("map failed: 0x%x\n", glGetError());
+      exit(2);
+   }
+   memcpy(w, m, sizeof(w));
+   glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
+   for (int r = 0; r < 2; r++) {
+      printf("  v%-3d", 16 * r);
+      for (int i = 0; i < 16; i++)
+         printf(" %08x", w[16 * r + i]);
+      printf("\n");
+   }
+   groups("vertex", w, N);
+}
+
 /* run with SGX_COMPILER_DEBUG=g17colour: each pixel's colour word is its
  * instance's g17 (BGRA8: B the low byte). Prints the words of an 8x4 block,
  * the bits seen, and whether each 2x2 quad's four share g17 >> 2 with
@@ -194,6 +291,18 @@ g17(void)
                  (w[0] >> 2) == (w[3] >> 2);
          distinct += low == 0xf;
       }
+   }
+   {
+      static uint32_t q[W * H];
+      int n = 0;
+      for (int y = 0; y < H; y += 2)
+         for (int x = 0; x < W; x += 2) {
+            q[n++] = WORD(x, y);
+            q[n++] = WORD(x + 1, y);
+            q[n++] = WORD(x, y + 1);
+            q[n++] = WORD(x + 1, y + 1);
+         }
+      groups("fragment (groups: 2x2 quads)", q, n);
    }
    printf("g17: bits seen %08x, highest %08x; of %d quads, %d share g17 >> 2, "
           "%d have four distinct low bits\n",
@@ -342,6 +451,10 @@ main(int argc, char **argv)
    glDisable(GL_DEPTH_TEST);
    glDisable(GL_BLEND);
 
+   if (argc > 1 && argv[1][0] == 'x') {
+      vtx();
+      return 0;
+   }
    if (argc > 1 && argv[1][0] == 'g') {
       glUseProgram(program(vs, fs_deriv));
       g17();
