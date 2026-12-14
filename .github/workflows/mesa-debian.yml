@@ -360,8 +360,7 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -qq
           apt-get install -y --no-install-recommends ca-certificates curl xz-utils git patch perl binutils \
-            meson ninja-build cmake bison flex pkg-config python3 python3-mako python3-yaml python3-packaging glslang-tools \
-            gcc libc6-dev
+            meson ninja-build cmake bison flex pkg-config python3 python3-mako python3-yaml python3-packaging glslang-tools
           curl -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
           mkdir -p /opt/zig && tar -C /opt/zig --strip-components=1 -xJf /tmp/zig.tar.xz
           /opt/zig/zig version
@@ -381,10 +380,14 @@ jobs:
         if: steps.deqp-cache.outputs.cache-hit != 'true'
         run: |
           set -eux
+          export PATH=/opt/zig:$PATH SGX_MESA_BUILD=$PWD/build/mesa DEQP_WORK=$PWD/build/deqp DEQP_MODULES="gles2 gles3"
+          # the modules first: with glibc's headers installed they would come ahead of zig's libc++
+          DEQP_PART=deqp sh mesa/tests/deqp/build-deqp.sh x86_64
+          # deqp-runner: cargo's build scripts link with the host cc
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          export PATH=/opt/zig:$HOME/.cargo/bin:$PATH
-          SGX_MESA_BUILD=$PWD/build/mesa DEQP_WORK=$PWD/build/deqp DEQP_MODULES="gles2 gles3" \
-            sh mesa/tests/deqp/build-deqp.sh x86_64
+          export PATH=$HOME/.cargo/bin:$PATH
+          DEQP_PART=runner sh mesa/tests/deqp/build-deqp.sh x86_64
           rm -rf build/deqp/src build/deqp/build-x86_64 build/deqp/deqp-runner
       - name: The kit
         run: |
