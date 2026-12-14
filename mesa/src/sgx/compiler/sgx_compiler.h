@@ -443,6 +443,10 @@ bool sgx_narrow_precision(unsigned precision);
  * F32 dword (not lowp/mediump, or a packed slot listing several
  * contributors). */
 bool sgx_split_integer_varying(const struct nir_variable *var);
+/* The same in a layout past its ten sets: a packed slot goes by its own
+ * precision, the widest it holds (mesa/patches/0014), and one carrying a
+ * flat float's bits keeps its two rows (0015). */
+bool sgx_split_integer_varying_narrowing(const struct nir_variable *var);
 
 /* A flat integer varying read straight into a *highp* unsigned output carries
  * a bit pattern (st lowers floatBitsToUint and dEQP compares the raw bits);
@@ -503,6 +507,10 @@ bool sgx_lower_tex(struct nir_shader *s,
 /* lower and compile; 0 on success */
 int sgx_compile(struct nir_shader *nir, const struct sgx_compile_options *opts,
                 const struct sgx_varyings *vary, struct sgx_shader *out);
+
+/* Units a 3D sample with a texel offset reads (none on host_tiled): the
+ * driver keeps lower_lod_ctl on them. */
+uint32_t sgx_vol_offset_units(const struct nir_shader *nir, bool host_tiled);
 
 /* One colour word packed for the PBE (the driver's render-target packing).
  * kind 0/1: B, G, R, A bytes; 2: R32; 3+c: channel c of an RG32/RGBA32 plane */

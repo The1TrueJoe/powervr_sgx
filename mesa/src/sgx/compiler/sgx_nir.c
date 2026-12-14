@@ -23,6 +23,56 @@
 
 #include "sgx_priv.h"
 
+/* The units a 3D sample with a texel offset reads (texelFetchOffset's is
+ * exact as it is), as the driver's tex_units() counts them.  None on the
+ * SGX530, which keeps nir_lower_tex's offsets. */
+uint32_t
+sgx_vol_offset_units(const nir_shader *nir, bool host_tiled)
+{
+   if (host_tiled)
+      return 0;
+
+   uint32_t units = 0;
+
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            const nir_tex_instr *tex = nir_instr_as_tex(instr);
+            if (tex->sampler_dim != GLSL_SAMPLER_DIM_3D ||
+                tex->op == nir_texop_txf ||
+                nir_tex_instr_src_index(tex, nir_tex_src_offset) < 0)
+               continue;
+            int d = nir_tex_instr_src_index(tex, nir_tex_src_texture_deref);
+
+            if (d < 0) {
+               if (tex->texture_index < 32)
+                  units |= 1u << tex->texture_index;
+               continue;
+            }
+            nir_deref_instr *deref = nir_src_as_deref(tex->src[d].src);
+            nir_variable *var = nir_deref_instr_get_variable(deref);
+            if (!var) {
+               units = ~0u;
+               continue;
+            }
+            unsigned first = var->data.binding, n = 1;
+
+            if (deref->deref_type == nir_deref_type_array) {
+               if (nir_src_is_const(deref->arr.index))
+                  first += nir_src_as_uint(deref->arr.index);
+               else
+                  n = MAX2(glsl_get_aoa_size(var->type), 1);
+            }
+            if (first < 32)
+               units |= BITFIELD_RANGE(first, MIN2(n, 32 - first));
+         }
+      }
+   }
+   return units;
+}
+
 /* A packed colour word from a shader's output: kind 0/1 places the 8-bit
  * channels as B, G, R, A bytes (the DDK's colour order: PBE 0 writes them
  * unchanged, PBE 1/3 stores them as it does for RGBA8888/RGB565); kind 2 is
@@ -239,12 +289,10 @@ has_noperspective(nir_shader *nir, bool vertex)
 
 /* Whether a varying travels as two exact 16-bit rows.  Only an ES lowp or
  * mediump integer may narrow to one F32 dword: highp, and desktop GLSL's
- * (no precision), keep 32 bits.  st packs small varyings into a slot and
- * gives the packed variable the precision of its first contributor: a later
- * highp integer in the same slot would lose its upper bits in the one exact
- * F32 dword (fragment_out.random.9/.18).  The packed variable's name still
- * lists every contributor, so keep both halves whenever more than one was
- * packed into it. */
+ * (no precision), keep 32 bits.  A packed slot whose name lists several
+ * contributors keeps both halves: a highp one among them would lose its
+ * upper bits (fragment_out.random.9/.18).  The narrowing layout's rule is
+ * sgx_split_integer_varying_narrowing. */
 bool
 sgx_narrow_precision(unsigned precision)
 {
@@ -263,6 +311,19 @@ sgx_split_integer_varying(const struct nir_variable *var)
       return true;
    return var->name && !strncmp(var->name, "packed:", 7) &&
           strchr(var->name + 7, ',');
+}
+
+bool
+sgx_split_integer_varying_narrowing(const struct nir_variable *var)
+{
+   const struct glsl_type *t = glsl_without_array(var->type);
+
+   /* a packed slot's precision is the widest it holds (mesa/patches/0014);
+    * one carrying a flat float's bits ("~f" in its name, 0015) keeps both
+    * rows: i2f/f2i would round the payload */
+   return glsl_base_type_is_integer(glsl_get_base_type(t)) &&
+          (!sgx_narrow_precision(var->data.precision) ||
+           (var->name && strstr(var->name, "~f")));
 }
 
 void
@@ -3474,12 +3535,15 @@ r32_instr(nir_builder *b, nir_tex_instr *tex, void *data)
 }
 
 /* A gradient sample smp takes as it is (LOD mode 3, the gradients in four
- * registers, ISA.md "LOD mode"): a 2D one; the others become an explicit
- * LOD (nir_lower_tex's lower_gradient) */
+ * registers, ISA.md "LOD mode"): a 2D one in a fragment shader.  The others
+ * become an explicit LOD (nir_lower_tex's lower_gradient), a vertex
+ * shader's too (data: the stage is a vertex one). */
 bool
 sgx_txd_lowered(const nir_tex_instr *tex, const void *data)
 {
-   return tex->sampler_dim != GLSL_SAMPLER_DIM_2D || tex->is_array ||
+   bool vertex = data && *(const bool *)data;
+
+   return vertex || tex->sampler_dim != GLSL_SAMPLER_DIM_2D || tex->is_array ||
           tex->is_shadow;
 }
 
@@ -3507,8 +3571,11 @@ project_offset_instr(nir_builder *b, nir_tex_instr *tex, void *data)
 bool
 sgx_lower_tex(nir_shader *s, const struct sgx_compile_options *opts)
 {
+   /* (a vertex program's gradient samples: see sgx_txd_lowered) */
+   bool vertex = s->info.stage == MESA_SHADER_VERTEX;
    nir_lower_tex_options to = {
       .lower_txd_cb = sgx_txd_lowered,
+      .lower_txd_data = &vertex,
       .lower_txd_clamp = true,
       .lower_txf_offset = true,
       .lower_rect_offset = true,

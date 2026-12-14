@@ -9,7 +9,7 @@ test(
     'sgx_isa_test',
     'sgx_isa_test.c',
     include_directories : [inc_include, inc_src],
-    dependencies : [idep_sgx_isa, idep_mesautil],
+    dependencies : [idep_sgx_isa, idep_mesautil, dep_thread],
   ),
   args : files('gles2.txt', 'int.txt', 'coissue.txt'),
   suite : ['sgx'],

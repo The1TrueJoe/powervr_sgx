@@ -48,6 +48,7 @@ struct ht_stage {
    uint32_t sa[128]; /* and its constants, from prog_hw.sa_base */
    unsigned n_sa;
    bool scissored;
+   bool visible; /* scissored with the ISP's visible bit (ht_scissor), else cut */
    float scissor[4]; /* x0, y0, x1, y1, in window coordinates */
    /* a varying color's program, for a triangle whose color leaves [0, 1]:
     * the core clamps a vertex's color before it interpolates */
@@ -214,14 +215,57 @@ ht_load(const struct ht_stage *st, const struct vertex_header *vh,
    return 4;
 }
 
-/* a triangle, clipped to the scissor if it crosses it */
+/* The scissor with the visible bit: the draw's triangles go only to the
+ * tiles it touches, which have the bit reset, then set over the scissor, so
+ * each triangle is drawn whole, its pixels outside left out (#330: a cut
+ * vertex snaps to the 1/16 grid, off its edge).  After the draw, set again
+ * over those tiles.  begin: before the draw */
+static void
+ht_scissor(struct ht_stage *st, bool begin)
+{
+   struct sgxws_ctx *hw = st->ctx->hw;
+   const struct pipe_framebuffer_state *fb = &st->ctx->framebuffer;
+   const unsigned sx0 = st->scissor[0], sy0 = st->scissor[1];
+   const unsigned sx1 = st->scissor[2], sy1 = st->scissor[3];
+   const unsigned win[4] = {sx0 / 16, sy0 / 16, (sx1 - 1) / 16, (sy1 - 1) / 16};
+   const unsigned tiles[4] = {win[0] * 16, win[1] * 16, MIN2((win[2] + 1) * 16, fb->width),
+                              MIN2((win[3] + 1) * 16, fb->height)};
+   const unsigned rect[4] = {sx0, sy0, sx1, sy1};
+   int e;
+
+   if (begin) {
+      sgxws_ht_tile_window(hw, win);
+      e = sgxws_ht_visible(hw, tiles, false);
+      if (!e)
+         e = sgxws_ht_visible(hw, rect, true);
+   } else {
+      e = sgxws_ht_visible(hw, tiles, true);
+      sgxws_ht_tile_window(hw, NULL);
+   }
+   if (e && !st->err)
+      st->err = e;
+}
+
+/* Whether a draw may write depth or stencil.  The visible bit keeps a hidden
+ * pixel's color but not its depth and stencil (STATE.md "Scissor and
+ * partial viewports"), so such a draw is cut to the scissor instead.  In
+ * doubt (no state), it may. */
+static bool
+ht_writes_zs(const struct sgx_context *ctx)
+{
+   const struct pipe_depth_stencil_alpha_state *z = ctx->dsa ? &ctx->dsa->base : NULL;
+
+   return !z || z->depth_writemask || z->stencil[0].enabled || z->stencil[1].enabled;
+}
+
+/* a triangle, cut to the scissor if it crosses it (no visible bit) */
 static void
 ht_put(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
        const struct ht_vtx *c, unsigned n)
 {
    const struct ht_vtx *t[3] = {a, b, c};
 
-   for (int i = 0; st->scissored && i < 3; i++) {
+   for (int i = 0; st->scissored && !st->visible && i < 3; i++) {
       const float *p = t[i]->v;
 
       if (p[0] < st->scissor[0] || p[1] < st->scissor[1] || p[0] > st->scissor[2] ||
@@ -620,16 +664,21 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    st = ctx->ht_stage;
    st->col = st->flat = -1;
    st->wide = NULL;
-   /* the scissor: each triangle is clipped to it (ht_clip) */
+   /* the scissor, when it leaves out part of the target: the visible bit
+    * (ht_scissor), or a cut (ht_put) for a draw that may write depth or
+    * stencil */
    st->scissored = ctx->rasterizer->base.scissor;
    if (st->scissored) {
       const struct pipe_scissor_state *sc = &ctx->scissor;
 
       if (sc->minx >= sc->maxx || sc->miny >= sc->maxy)
          return;
+      st->scissored = sc->minx > 0 || sc->miny > 0 || sc->maxx < ctx->framebuffer.width ||
+                      sc->maxy < ctx->framebuffer.height;
       st->scissor[0] = sc->minx, st->scissor[1] = sc->miny;
       st->scissor[2] = sc->maxx, st->scissor[3] = sc->maxy;
    }
+   st->visible = st->scissored && !ht_writes_zs(ctx);
 
    /* the ISP words (STATE.md "ISPA", "ISPB"): the depth compare and write,
     * the colour mask; a blend's pass is translucent (o0 starts as the
@@ -835,8 +884,12 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
              VARYING_SLOT_VAR0 + fs->ht_slot[0] == fs->varying_loc)
             st->wide = &fs->ht_prog;
       }
+      if (st->visible)
+         ht_scissor(st, true);
       draw_vbo(draw, info, drawid_offset, NULL, draws, num_draws, 0);
       draw_flush(draw);
+      if (st->visible)
+         ht_scissor(st, false);
       if (st->err)
          fprintf(stderr, "sgx: a draw's triangles weren't recorded: %d\n", st->err);
    }

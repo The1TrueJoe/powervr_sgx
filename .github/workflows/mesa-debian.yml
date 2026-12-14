@@ -332,9 +332,11 @@ jobs:
             cp $I/$f $K/lib/
           done
           cp $I/gbm/dri_gbm.so $K/lib/gbm/
+          # unversioned names too: dEQP dlopens libEGL.so, libGLESv2.so
           (cd $K/lib && ln -sf libEGL.so.1.0.0 libEGL.so.1 && ln -sf libGLESv2.so.2.0.0 libGLESv2.so.2 &&
-            ln -sf libdrm.so.2.*.0 libdrm.so.2 && ln -sf libgbm.so.1.0.0 libgbm.so.1)
-          for t in sgx_eglinfo sgx_clearcheck sgx_tricheck; do
+            ln -sf libdrm.so.2.*.0 libdrm.so.2 && ln -sf libgbm.so.1.0.0 libgbm.so.1 &&
+            for l in libEGL libGLESv2 libdrm libgbm; do ln -sf $l.so.? $l.so; test -e $l.so || exit 1; done)
+          for t in sgx_eglinfo sgx_clearcheck sgx_tricheck sgx_fbonarrow; do
             zig cc -target arm-linux-musleabihf -mcpu=cortex_a8 -O2 -Wall \
               -I build/mesa/mesa-*/include -o $K/$t mesa/tests/$t.c -L $I -lEGL -lGLESv2
           done
@@ -399,8 +401,10 @@ jobs:
             cp $I/$f $K/lib/
           done
           cp $I/gbm/dri_gbm.so $K/lib/gbm/
+          # unversioned names too: dEQP dlopens libEGL.so, libGLESv2.so
           (cd $K/lib && ln -sf libEGL.so.1.0.0 libEGL.so.1 && ln -sf libGLESv2.so.2.0.0 libGLESv2.so.2 &&
-            ln -sf libdrm.so.2.*.0 libdrm.so.2 && ln -sf libgbm.so.1.0.0 libgbm.so.1)
+            ln -sf libdrm.so.2.*.0 libdrm.so.2 && ln -sf libgbm.so.1.0.0 libgbm.so.1 &&
+            for l in libEGL libGLESv2 libdrm libgbm; do ln -sf $l.so.? $l.so; done)
           # the EGL + GLES programs (no desktop GL, X11, GBM or libdrm ones)
           for c in mesa/tests/*.c mesa/tests/perf/*.c; do
             grep -q '#include <\(GL/\|X11/\|gbm\.h\|xf86drm\|drm_fourcc\)' $c && continue
@@ -415,12 +419,12 @@ jobs:
           rm -rf $K/deqp/ci && cp -R mesa/src/gallium/drivers/sgx/ci $K/deqp/ci && cp mesa/tests/deqp/ddk/ddk-*.txt $K/deqp/ci/
           echo "${{ github.event.pull_request.head.sha || github.sha }}" > $K/HEAD
           ls $K $K/lib $K/tests $K/deqp
-          tar -C $K -czf mesa-sgx-x86_64-kit.tar.gz .
-          ls -l mesa-sgx-x86_64-kit.tar.gz
+          tar -C $K -cf mesa-sgx-x86_64-kit.tar .  # plain: BusyBox tar has no -z
+          ls -l mesa-sgx-x86_64-kit.tar
       - uses: actions/upload-artifact@v4
         with:
           name: mesa-sgx-x86_64-kit
-          path: mesa-sgx-x86_64-kit.tar.gz
+          path: mesa-sgx-x86_64-kit.tar
           retention-days: 14
 
   # Both architectures in one trixie system, as a user installs them for a

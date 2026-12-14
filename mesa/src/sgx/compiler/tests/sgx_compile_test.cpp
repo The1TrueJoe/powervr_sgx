@@ -2345,6 +2345,46 @@ TEST_F(sgx_compile_test, fragment_volume_sample_is_3d)
    }
 }
 
+/* textureGrad in a vertex shader becomes lower_gradient's explicit LOD
+ * (sgx_txd_lowered): emit_tex has no gradient sample there */
+TEST_F(sgx_compile_test, vertex_gradient_sample_is_a_lod)
+{
+   native = true;
+   start(MESA_SHADER_VERTEX);
+   nir_variable *uv =
+      var(nir_var_shader_in, glsl_vec_type(2), "uv", VERT_ATTRIB_GENERIC0);
+   nir_variable *smp =
+      var(nir_var_uniform,
+          glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+          "t", -1);
+   nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(), "gl_Position",
+                           VARYING_SLOT_POS);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   nir_tex_instr *tx = nir_tex_instr_create(b.shader, 5);
+   tx->op = nir_texop_txd;
+   tx->sampler_dim = GLSL_SAMPLER_DIM_2D;
+   tx->dest_type = nir_type_float32;
+   tx->coord_components = 2;
+   tx->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, nir_load_var(&b, uv));
+   tx->src[1] =
+      nir_tex_src_for_ssa(nir_tex_src_ddx, nir_imm_vec2(&b, 0.01f, 0.0f));
+   tx->src[2] =
+      nir_tex_src_for_ssa(nir_tex_src_ddy, nir_imm_vec2(&b, 0.0f, 0.01f));
+   tx->src[3] = nir_tex_src_for_ssa(nir_tex_src_texture_deref, &sd->def);
+   tx->src[4] = nir_tex_src_for_ssa(nir_tex_src_sampler_deref, &sd->def);
+   nir_def_init(&tx->instr, &tx->def, 4, 32);
+   nir_builder_instr_insert(&b, &tx->instr);
+   nir_store_var(&b, pos, &tx->def, 0xf);
+
+   struct sgx_compile_options o = {};
+   o.native_integers = true;
+   EXPECT_TRUE(sgx_lower_tex(b.shader, &o));
+   EXPECT_EQ(tx->op, nir_texop_txl);
+   EXPECT_NE(nir_tex_instr_src_index(tx, nir_tex_src_lod), -1);
+   EXPECT_EQ(nir_tex_instr_src_index(tx, nir_tex_src_ddx), -1);
+   EXPECT_EQ(nir_tex_instr_src_index(tx, nir_tex_src_ddy), -1);
+}
+
 /* user clip planes in the TA: gl_ClipVertex through st's lowering
  * (nir_lower_clip_vs, planes 0..n-1), each distance an fdpc into cp<p> and
  * o<clip_o + p>, after the sets and before the point size */
@@ -3496,6 +3536,59 @@ TEST_F(sgx_compile_test, int_varying_packed_keeps_high_half)
    EXPECT_TRUE(has("pck.f32.u16 o")) << disasm();
 }
 
+/* Past ten sets the layout narrows what ES allows, and a packed slot goes by
+ * its own precision, the widest of what it holds (mesa/patches/0014): a slot
+ * of lowp/mediump integers narrows (dEQP's transform_feedback.array.
+ * interleaved.*.lowp_ivec3, 21 components that st packs into six slots, and
+ * the columns of precision.matrixcompmult.*_fragment.mat4x3's flat inputs),
+ * one holding a highp or desktop integer keeps both halves.  At full width the
+ * packed-name rule still keeps every packed slot at two rows. */
+TEST_F(sgx_compile_test, int_varying_packed_narrows_by_its_precision)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *v = var(nir_var_shader_in, glsl_vector_type(GLSL_TYPE_INT, 4),
+                         "packed:v_varA[0],v_varA[1]", VARYING_SLOT_VAR0);
+   v->data.interpolation = INTERP_MODE_FLAT;
+   const unsigned narrow[] = {GLSL_PRECISION_LOW, GLSL_PRECISION_MEDIUM};
+   for (unsigned p : narrow) {
+      v->data.precision = p;
+      EXPECT_FALSE(sgx_split_integer_varying_narrowing(v)) << p;
+      EXPECT_TRUE(sgx_split_integer_varying(v)) << p;
+   }
+   const unsigned wide[] = {GLSL_PRECISION_HIGH, GLSL_PRECISION_NONE};
+   for (unsigned p : wide) {
+      v->data.precision = p;
+      EXPECT_TRUE(sgx_split_integer_varying_narrowing(v)) << p;
+      EXPECT_TRUE(sgx_split_integer_varying(v)) << p;
+   }
+   /* a float is never split */
+   nir_variable *f = var(nir_var_shader_in, glsl_vec4_type(), "f",
+                         VARYING_SLOT_VAR1);
+   f->data.precision = GLSL_PRECISION_HIGH;
+   EXPECT_FALSE(sgx_split_integer_varying_narrowing(f));
+}
+
+/* A flat float packed into the ivec is a bit pattern, not a number.  The
+ * narrow layout carries a lowp/mediump integer through i2f/f2i in one F32
+ * dword, which rounds that payload away (a flat mediump float reads as zero,
+ * a flat lowp vec2 loses Inf/NaN).  lower_packed_varyings puts "~f" in the
+ * slot's name (0015, so it survives st's IO re-lowering); it must keep both
+ * exact 16-bit rows like a highp integer, while a slot of real lowp/mediump
+ * integers still narrows. */
+TEST_F(sgx_compile_test, int_varying_packed_float_bits_keep_both_halves)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *v = var(nir_var_shader_in, glsl_vector_type(GLSL_TYPE_INT, 4),
+                         "packed:a,b~f", VARYING_SLOT_VAR0);
+   v->data.interpolation = INTERP_MODE_FLAT;
+   v->data.precision = GLSL_PRECISION_MEDIUM;
+   EXPECT_TRUE(sgx_split_integer_varying_narrowing(v));
+   v->data.precision = GLSL_PRECISION_LOW;
+   EXPECT_TRUE(sgx_split_integer_varying_narrowing(v));
+   nir_variable_set_name(b.shader, v, "packed:a,b");
+   EXPECT_FALSE(sgx_split_integer_varying_narrowing(v));
+}
+
 /* uniform blocks: ld.a.d from the block's address (constant ubo_base_k +
  * block), the immediate counting words from base + 4; word 0 and offsets in
  * a register through an address computed first */
@@ -3932,6 +4025,56 @@ TEST_F(sgx_compile_test, r32_cube_one_3d_read_per_plane)
       planes |= 1u << out.samples[k].plane;
    }
    EXPECT_EQ(planes, 0xfu);
+}
+
+/* a sample of smp, with a texel offset (1, 0, 0) or without */
+static nir_def *
+sample_with_offset(nir_builder *b, nir_variable *smp, nir_def *c,
+                   bool with_offset)
+{
+   nir_deref_instr *sd = nir_build_deref_var(b, smp);
+   struct nir_tex_builder tb = {};
+   tb.coord = c;
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = glsl_get_sampler_dim(smp->type);
+   tb.dest_type = nir_type_float32;
+   nir_def *r = nir_build_tex_struct(b, nir_texop_tex, tb);
+   if (with_offset) {
+      nir_tex_instr *tex = nir_instr_as_tex(nir_def_instr(r));
+      nir_tex_instr_add_src(tex, nir_tex_src_offset,
+                            nir_imm_ivec3(b, 1, 0, 0));
+   }
+   return r;
+}
+
+TEST_F(sgx_compile_test, volume_offset_keeps_lod_on_sgx545)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec_type(3), "v", VARYING_SLOT_VAR0);
+   nir_variable *smp = var(
+      nir_var_uniform,
+      glsl_sampler_type(GLSL_SAMPLER_DIM_3D, false, false, GLSL_TYPE_FLOAT),
+      "t", -1);
+   smp->data.binding = 3;
+   nir_variable *flat = var(
+      nir_var_uniform,
+      glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+      "f", -1);
+   flat->data.binding = 5;
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
+                           "gl_FragColor", FRAG_RESULT_COLOR);
+   nir_def *c = nir_load_var(&b, in);
+   nir_def *r = sample_with_offset(&b, smp, c, true);
+   nir_def *r2 = sample_with_offset(&b, flat, nir_trim_vector(&b, c, 2), true);
+   nir_def *r3 = sample_with_offset(&b, smp, c, false);
+   nir_store_var(&b, col, nir_fadd(&b, nir_fadd(&b, r, r2), r3), 0xf);
+
+   /* the 3D unit's offset sample; not the 2D unit's */
+   EXPECT_EQ(sgx_vol_offset_units(b.shader, false), 1u << 3);
+   /* none on the SGX530 */
+   EXPECT_EQ(sgx_vol_offset_units(b.shader, true), 0u);
 }
 
 /* noperspective: the vertex shader writes v * gl_Position.w and w itself
