@@ -376,6 +376,28 @@ sgx_set_framebuffer_state(struct pipe_context *pctx,
                           const struct pipe_framebuffer_state *fb)
 {
    struct sgx_context *ctx = sgx_context(pctx);
+   struct sgx_screen *screen = sgx_screen(pctx->screen);
+   const struct pipe_surface *vol = NULL;
+
+   /* A layer of a volume renders into the volume's 2D stand-in: the layer
+    * the framebuffer leaves is stored back, the one it takes is loaded into
+    * the stand-in (sgx_resource_vol_*).  Here and not in begin_frame, which
+    * runs with the screen lock held.  One volume layer a framebuffer. */
+   for (unsigned i = 0; i < fb->nr_cbufs && !screen->core->host_tiled; i++) {
+      if (fb->cbufs[i].texture && sgx_tex_volume(fb->cbufs[i].texture)) {
+         vol = &fb->cbufs[i];
+         break;
+      }
+   }
+   if (ctx->vol_target &&
+       (!vol || vol->texture != ctx->vol_target ||
+        vol->level != ctx->vol_level || vol->first_layer != ctx->vol_layer)) {
+      sgx_resource_vol_store(ctx);
+      pipe_resource_reference(&ctx->vol_target, NULL);
+   }
+   if (vol && !ctx->vol_target)
+      sgx_resource_vol_prepare(ctx, vol->texture, vol->level,
+                               vol->first_layer);
 
    util_copy_framebuffer_state(&ctx->framebuffer, fb);
    ctx->fs_gen++;

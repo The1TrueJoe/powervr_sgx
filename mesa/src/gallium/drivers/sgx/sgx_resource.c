@@ -736,6 +736,7 @@ resource_free(struct sgx_screen *screen, struct sgx_resource *res)
    }
    if (res->scanout)
       renderonly_scanout_destroy(res->scanout, screen->ro);
+   pipe_resource_reference(&res->vol_rt, NULL);
    if (res->data)
       align_free(res->data);
    FREE(res);
@@ -812,10 +813,17 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
     * dma-buf's start, not at plane_offset, over the other plane */
    if (res->plane_format)
       return false;
-   /* a volume's slice isn't a 2D image the PBE can write (TEX.md section
-    * 14): not yet a render target */
-   if (sgx_tex_volume(&res->base))
-      return false;
+   /* A volume's slice is Morton-interleaved in the texture heap, not a 2D
+    * image the PBE can write (TEX.md section 14): the render goes to the
+    * volume's 2D stand-in, which set_framebuffer_state filled with the layer
+    * and the context stores back into it (sgx_resource_vol_store).  A
+    * host-tiled core (SGX530) has no volumes and keeps the refusal. */
+   if (sgx_tex_volume(&res->base)) {
+      if (screen->core->host_tiled || !res->vol_rt)
+         return false;
+      res->targeted = true;
+      return sgx_resource_target(screen, sgx_resource(res->vol_rt), 0, 0, t);
+   }
    /* an sRGB texture renders as its linear format: the PBE stores the word
     * as it is, the program having encoded it (lower_srgb_output) */
    switch (util_format_linear(res->base.format)) {
@@ -1172,6 +1180,10 @@ sgx_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
    uint8_t *base;
    uint32_t stride;
 
+   /* a volume whose layer the framebuffer renders into: what was rendered
+    * there goes into the layer first */
+   if (ctx->vol_target == prsc && !(usage & PIPE_MAP_UNSYNCHRONIZED))
+      sgx_resource_vol_store(ctx);
    /* A render target the frame being recorded writes: the CPU sees it once
     * the render is done.  Everything else is either CPU memory or idle (the
     * driver waits for every render). */
@@ -1434,6 +1446,97 @@ tex_write(struct sgx_context *ctx, struct sgx_resource *res, unsigned level,
       res->level0_gen++;
 }
 
+/* the rows of a layer of a volume's level in its CPU copy, laid out as
+ * sgx_tex_decode_box writes them */
+static uint8_t *
+vol_layer_rows(struct sgx_resource *res, unsigned level, unsigned layer,
+               size_t *stride)
+{
+   unsigned w = u_minify(res->base.width0, level),
+            h = u_minify(res->base.height0, level);
+
+   *stride = util_format_get_stride(res->base.format, w);
+   return (uint8_t *)res->data + res->level_offset[level] +
+          (size_t)layer * *stride * h;
+}
+
+void
+sgx_resource_vol_prepare(struct sgx_context *ctx, struct pipe_resource *prsc,
+                         unsigned level, unsigned layer)
+{
+   struct pipe_screen *pscreen = ctx->base.screen;
+   struct sgx_resource *res = sgx_resource(prsc), *rt;
+   unsigned w = u_minify(prsc->width0, level), h = u_minify(prsc->height0, level);
+   size_t src_stride, dst_stride;
+   const uint8_t *src;
+
+   if (!res->texture || !res->data)
+      return;
+   /* made here, without the screen lock: begin_frame runs with it held */
+   if (!res->vol_rt) {
+      struct pipe_resource templ = {
+         .target = PIPE_TEXTURE_2D,
+         .format = prsc->format,
+         .width0 = prsc->width0,
+         .height0 = prsc->height0,
+         .depth0 = 1,
+         .array_size = 1,
+         .bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW,
+      };
+
+      res->vol_rt = pscreen->resource_create(pscreen, &templ);
+      if (!res->vol_rt)
+         return;
+   }
+   rt = sgx_resource(res->vol_rt);
+   if (!rt->texture || !rt->data)
+      return;
+   /* the render into it for an earlier layer was stored (vol_store waits
+    * for it): the stand-in is idle, and takes this layer as the tiles'
+    * load reads it back (a draw covering part of the layer keeps the rest) */
+   if (sgxws_bo_wait(&rt->bo, 2000))
+      fprintf(stderr, "sgx: a render into a volume's layer did not finish\n");
+   src = vol_layer_rows(res, level, layer, &src_stride);
+   dst_stride = util_format_get_stride(prsc->format, prsc->width0);
+   for (unsigned y = 0; y < h; y++)
+      memcpy((uint8_t *)rt->data + y * dst_stride, src + y * src_stride,
+             src_stride);
+   sgx_tex_encode_box(rt, 0, 0, 0, 0, w, h);
+   rt->rendered = 0;
+   pipe_resource_reference(&ctx->vol_target, prsc);
+   ctx->vol_level = level;
+   ctx->vol_layer = layer;
+   ctx->vol_dirty = false;
+}
+
+void
+sgx_resource_vol_store(struct sgx_context *ctx)
+{
+   struct sgx_resource *res = sgx_resource(ctx->vol_target), *rt;
+   unsigned level = ctx->vol_level, layer = ctx->vol_layer, w, h;
+   size_t src_stride, dst_stride;
+   uint8_t *dst;
+
+   if (!res || !ctx->vol_dirty || !res->vol_rt)
+      return;
+   rt = sgx_resource(res->vol_rt);
+   w = u_minify(res->base.width0, level);
+   h = u_minify(res->base.height0, level);
+   /* the frame recording into the stand-in goes, and is waited for */
+   sgx_flush_resource_writes(ctx, rt);
+   if (sgxws_bo_wait(&rt->bo, 2000))
+      fprintf(stderr, "sgx: a render into a volume's layer did not finish\n");
+   sgx_tex_decode_box(rt, 0, 0, 0, 0, w, h);
+   src_stride = util_format_get_stride(res->base.format, res->base.width0);
+   dst = vol_layer_rows(res, level, layer, &dst_stride);
+   for (unsigned y = 0; y < h; y++)
+      memcpy(dst + y * dst_stride, (const uint8_t *)rt->data + y * src_stride,
+             dst_stride);
+   /* into the volume's interleaved slices, past the renders sampling it */
+   tex_write(ctx, res, level, layer, 0, 0, w, h);
+   ctx->vol_dirty = false;
+}
+
 /* A depth texture a render stored into: the depth is in its ZLS buffer
  * only, so before a draw samples it, the ZLS buffer is read into the CPU
  * copy and level 0's sampled copy is rewritten from it (fbo-depthtex), also
@@ -1572,6 +1675,10 @@ sgx_transfer_unmap(struct pipe_context *pctx, struct pipe_transfer *ptrans)
          ctx->stats.tex_ns += os_time_get_nano() - t;
          ctx->stats.tex_writes++;
       }
+      /* the layer a framebuffer renders into: its stand-in takes the write */
+      if (ctx->vol_target == ptrans->resource)
+         sgx_resource_vol_prepare(ctx, ptrans->resource, ctx->vol_level,
+                                  ctx->vol_layer);
    }
 
    /* and a write to a depth/stencil buffer goes into its ZLS buffer, which
