@@ -1790,7 +1790,9 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
     * (the core rounds it up to fours, 2026-12-07); over 16 with a smaller
     * PDSTASK (sgx_frame530.c).  At 64 frames reset now and then whatever
     * the PDSTASK (2026-12-07) */
-   psize = MAX2(MAX2(out->n_pa, pa) + out->n_temps, 1);
+   psize = MAX2(out->n_pa + out->n_temps, 1);
+   if (plane >= 0) /* and the depth plane */
+      psize = MAX2(psize, pa + out->n_temps);
    if (!why && psize > 48)
       why = "over 48 registers a pixel";
    so->ht_why = why;
