@@ -385,6 +385,33 @@ TEST_F(sgx_compile_test, fragment_early_exit_loop_kept)
    EXPECT_LE(out.n_temps, 8u) << disasm();
 }
 
+/* floor's result goes straight to the output: the one-instruction shortcut
+ * (which needs every reader to take the negation) is unavailable, and the
+ * generic x - fract(x) path turns inf into NaN (fsubflr(inf, inf)). Compute
+ * -floor(x) with fsubflr(0, x) and negate the result instead. */
+TEST_F(sgx_compile_test, fragment_floor_infinity_generic_path)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *a =
+      var(nir_var_shader_in, glsl_vec4_type(), "a", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_store_var(&b, col, nir_ffloor(&b, nir_load_var(&b, a)), 0xf);
+
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   std::string s = disasm();
+   EXPECT_NE(s.find("fsubflr"), std::string::npos) << s;
+   /* the safe form: -floor(x) from fsubflr(0, x), a negated move, then +0
+    * canonicalisation so floor(0.5) is +0, not -0 */
+   EXPECT_NE(s.find(", c48, pa0"), std::string::npos) << s;
+   EXPECT_NE(s.find("-pa0, c48"), std::string::npos) << s;
+   EXPECT_NE(s.find("movc.z.f32"), std::string::npos) << s;
+   /* never x - fract(x), which gives inf - inf = NaN */
+   EXPECT_EQ(s.find("fsubflr pa0, pa0, pa0"), std::string::npos) << s;
+   EXPECT_EQ(s.find("-c52, pa0"), std::string::npos) << s;
+}
+
 /* ceil(x) is one fsubflr d, c48, -x (= -floor(-x)): the floor's negated
  * result and ceil's own negations cancel */
 TEST_F(sgx_compile_test, fragment_ceil_one_instruction)
