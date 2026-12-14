@@ -5,13 +5,17 @@
 
 /*
  * sgx_fbonarrow: a full-target quad into small RGBA8 FBOs (#360: on the
- * SGX530 a 64x4 target timed out and its tiles past the first two weren't
- * drawn).  A highp varying carries the pixel's position into its color;
- * every pixel is read back and checked, and the wrong ones are counted per
- * 16x16 tile.  The readback's time is printed (a GPU reset shows as a long
- * one).  Exit 0 when every pixel is right.
+ * SGX530 the packing program below resets the GPU at any size, and tiles
+ * of the frame that went again after the reset come back unwritten; the
+ * plain one doesn't).  A highp varying carries the pixel's position into
+ * its color; every pixel is read back and checked, and the wrong ones are
+ * counted per 16x16 tile.  The readback's time is printed (a GPU reset
+ * shows as a long one).  Exit 0 when every pixel is right.
  *
- *   sgx_fbonarrow [WxH[,WxH...]]   (default 64x4,4x64,32x4,64x16)
+ *   sgx_fbonarrow [WxH[p][r][,...]]   (default 64x4,4x64,32x4,64x16,64x4p,16x4p)
+ *
+ * p: a longer program, x packed into 16 bits (red high, green low) through
+ * clamp and floor; r: a renderbuffer, not a texture.
  */
 
 #include <stdio.h>
@@ -20,6 +24,7 @@
 #include <time.h>
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
+#include <GLES2/gl2ext.h>
 
 static const char *vs_src = "attribute vec2 p;\n"
                             "varying highp vec2 v;\n"
@@ -27,11 +32,20 @@ static const char *vs_src = "attribute vec2 p;\n"
 static const char *fs_src = "precision highp float;\n"
                             "varying highp vec2 v;\n"
                             "void main() { gl_FragColor = vec4(v.x, v.y, 0.25, 1.0); }\n";
+static const char *fs_pack_src =
+   "precision highp float;\n"
+   "varying highp vec2 v;\n"
+   "void main() {\n"
+   "  highp float x = v.x * 2.0 - 1.0;\n"
+   "  highp float f = clamp((x + 4.0) / 8.0, 0.0, 1.0) * 65535.0;\n"
+   "  highp float hi = floor(f / 256.0);\n"
+   "  gl_FragColor = vec4(hi / 255.0, (f - hi * 256.0) / 255.0, 0.0, 1.0);\n"
+   "}\n";
 
 static GLuint
-program(void)
+program(const char *fs)
 {
-   const char *src[2] = {vs_src, fs_src};
+   const char *src[2] = {vs_src, fs};
    GLenum type[2] = {GL_VERTEX_SHADER, GL_FRAGMENT_SHADER};
    GLuint p = glCreateProgram();
    GLint ok;
@@ -71,27 +85,37 @@ now_ms(void)
 }
 
 /* one target: 0 when every pixel is right */
+static GLuint prog_plain, prog_pack;
+
 static int
-run(int w, int h)
+run(int w, int h, int pack, int rb)
 {
    static const GLfloat quad[] = {-1, -1, 1, -1, -1, 1, 1, 1};
    unsigned char *px = malloc((size_t)w * h * 4);
    int tx = (w + 15) / 16, ty = (h + 15) / 16, bad = 0;
    int *tbad = calloc((size_t)tx * ty, sizeof(int));
-   GLuint tex, fbo;
+   GLuint tex = 0, rbo = 0, fbo;
 
    if (!px || !tbad)
       exit(2);
-   glGenTextures(1, &tex);
-   glBindTexture(GL_TEXTURE_2D, tex);
-   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
    glGenFramebuffers(1, &fbo);
    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+   if (rb) {
+      glGenRenderbuffers(1, &rbo);
+      glBindRenderbuffer(GL_RENDERBUFFER, rbo);
+      glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8_OES, w, h);
+      glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rbo);
+   } else {
+      glGenTextures(1, &tex);
+      glBindTexture(GL_TEXTURE_2D, tex);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+   }
    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
       printf("%dx%d: FBO incomplete\n", w, h);
       return 1;
    }
+   glUseProgram(pack ? prog_pack : prog_plain);
    glViewport(0, 0, w, h);
    glClearColor(1, 0, 1, 1);
    glClear(GL_COLOR_BUFFER_BIT);
@@ -103,21 +127,26 @@ run(int w, int h)
    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
    double ms = now_ms() - t0;
 
-   /* the pixel center's position, 0..1, in red and green (GL rows) */
+   /* the pixel center's position, 0..1, in red and green (GL rows); p: x
+    * (-1..1) from its 16 bits */
    for (int y = 0; y < h; y++)
       for (int x = 0; x < w; x++) {
          const unsigned char *p = px + 4 * ((size_t)y * w + x);
          int r = (int)((x + 0.5f) / w * 255.0f + 0.5f), g = (int)((y + 0.5f) / h * 255.0f + 0.5f);
+         float nx = -1.0f + (2 * x + 1.0f) / w, got = (p[0] * 256 + p[1]) / 65535.0f * 8.0f - 4.0f;
+         int wrong = pack ? (got > nx ? got - nx : nx - got) > 0.01f || p[2] || p[3] != 255
+                          : abs(p[0] - r) > 2 || abs(p[1] - g) > 2 || abs(p[2] - 64) > 2 ||
+                               p[3] != 255;
 
-         if (abs(p[0] - r) > 2 || abs(p[1] - g) > 2 || abs(p[2] - 64) > 2 || p[3] != 255) {
+         if (wrong) {
             if (!bad)
-               printf("  first wrong (%d,%d): %d %d %d %d, want %d %d 64 255\n", x, y, p[0], p[1],
-                      p[2], p[3], r, g);
+               printf("  first wrong (%d,%d): %d %d %d %d\n", x, y, p[0], p[1], p[2], p[3]);
             bad++;
             tbad[(y / 16) * tx + x / 16]++;
          }
       }
-   printf("%dx%d: %d wrong, readback %.1f ms, GL error %#x\n", w, h, bad, ms, glGetError());
+   printf("%dx%d%s%s: %d wrong, readback %.1f ms, GL error %#x\n", w, h, pack ? " pack" : "",
+          rb ? " renderbuffer" : "", bad, ms, glGetError());
    for (int j = 0; bad && j < ty; j++) {
       printf("  tiles row %d:", j);
       for (int i = 0; i < tx; i++)
@@ -126,7 +155,10 @@ run(int w, int h)
    }
    glBindFramebuffer(GL_FRAMEBUFFER, 0);
    glDeleteFramebuffers(1, &fbo);
-   glDeleteTextures(1, &tex);
+   if (rb)
+      glDeleteRenderbuffers(1, &rbo);
+   else
+      glDeleteTextures(1, &tex);
    free(px);
    free(tbad);
    return bad != 0;
@@ -140,7 +172,7 @@ main(int argc, char **argv)
                                   EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE};
    static const EGLint ctx_attr[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
    static const EGLint pb_attr[] = {EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE};
-   char list[256] = "64x4,4x64,32x4,64x16";
+   char list[256] = "64x4,4x64,32x4,64x16,64x4p,16x4p";
    EGLDisplay dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
    EGLConfig cfg;
    EGLint n = 0;
@@ -162,15 +194,16 @@ main(int argc, char **argv)
       return 2;
    }
    printf("%s\n", (const char *)glGetString(GL_RENDERER));
-   glUseProgram(program());
+   prog_plain = program(fs_src);
+   prog_pack = program(fs_pack_src);
    for (char *tok = strtok(list, ","); tok; tok = strtok(NULL, ",")) {
-      int w, h;
+      int w, h, k = 0;
 
-      if (sscanf(tok, "%dx%d", &w, &h) != 2 || w < 1 || h < 1) {
+      if (sscanf(tok, "%dx%d%n", &w, &h, &k) != 2 || w < 1 || h < 1) {
          printf("bad size %s\n", tok);
          return 2;
       }
-      fails += run(w, h);
+      fails += run(w, h, strchr(tok + k, 'p') != NULL, strchr(tok + k, 'r') != NULL);
    }
    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
    eglTerminate(dpy);
