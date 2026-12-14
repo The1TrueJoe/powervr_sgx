@@ -118,7 +118,7 @@ jobs:
           LC_ALL=C.UTF-8 meson test -C build/mesa/debian/check --suite sgx --no-rebuild --print-errorlogs
           # the texture layout rules' native test (mesa/tests/sgx_depth_cube_layout.c), no GPU
           M="$PWD/build/mesa/mesa-$MESA_VERSION"
-          cc -O2 -Wall -Werror -I mesa/src/gallium/drivers/sgx -I "$M/src/gallium/include" -I "$M/src" \
+          cc -O2 -Wall -Werror -DHAVE_ENDIAN_H -I mesa/src/gallium/drivers/sgx -I "$M/src/gallium/include" -I "$M/src" \
             -I "$M/include" -o build/sgx_depth_cube_layout mesa/tests/sgx_depth_cube_layout.c
           build/sgx_depth_cube_layout
 

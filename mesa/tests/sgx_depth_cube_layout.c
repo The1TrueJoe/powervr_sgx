@@ -7,7 +7,8 @@
  * Native test for the depth-cube word layout (no GPU, no dEQP).
  * The mesa job builds and runs it (<mesa>: the tree mesa/build.sh unpacks;
  * no generated headers, no GPU, no dEQP):
- *   cc -O2 -I mesa/src/gallium/drivers/sgx -I <mesa>/src/gallium/include \
+ *   cc -O2 -DHAVE_ENDIAN_H -I mesa/src/gallium/drivers/sgx \
+ *      -I <mesa>/src/gallium/include \
  *      -I <mesa>/src -I <mesa>/include -o sgx_depth_cube_layout \
  *      mesa/tests/sgx_depth_cube_layout.c
  *
