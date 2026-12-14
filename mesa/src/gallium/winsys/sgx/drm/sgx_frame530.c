@@ -174,6 +174,9 @@ struct sgxws_ht {
    int clear_stencil; /* -1: not cleared */
    /* the ISP words the next triangles take, by face (sgxws_ht_state) */
    struct sgxws_ht_isp isp[2];
+   /* the tiles the next triangles may be binned to (sgxws_ht_tile_window) */
+   bool win_on;
+   uint16_t win[4];
    /* the frame's triangles, in draw order (sgxws_ht_tri): the vertex words
     * (x << 16 | y in 16ths of a pixel from 0x4000), depths, colours or the
     * texture (an index into texs, else -1) and its coordinates, and the
@@ -289,6 +292,14 @@ sgxws_ht_state(struct sgxws_ctx *c, const struct sgxws_ht_isp face[2])
 }
 
 void
+sgxws_ht_tile_window(struct sgxws_ctx *c, const unsigned win[4])
+{
+   c->ht->win_on = win != NULL;
+   for (unsigned i = 0; win && i < 4; i++)
+      c->ht->win[i] = MIN2(win[i], 0xffff);
+}
+
+void
 sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour, bool write_depth,
                int stencil)
 {
@@ -347,6 +358,33 @@ sgxws_ht_clear_tris(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour
    return e;
 }
 
+/* ISP word A of the visible-bit objects (STATE.md, "Scissor and partial
+ * viewports"): pass type 3, depth always, no color or depth write, ISPB
+ * and ISPC follow.  ISPC b25-27: 1 sets each covered pixel's bit, 0 resets
+ * it; a later object draws only where it is set */
+#define HT_ISPA_VISIBLE 0x07f00300u
+#define HT_ISPC_VISIBLE_SET (1u << 25)
+
+int
+sgxws_ht_visible(struct sgxws_ctx *c, const unsigned r[4], bool set)
+{
+   struct sgxws_ht *h = c->ht;
+   const float x0 = r[0], y0 = r[1], x1 = r[2], y1 = r[3];
+   const float xyz[2][3][4] = {{{x0, y0, 0, 1}, {x1, y0, 0, 1}, {x0, y1, 0, 1}},
+                               {{x1, y0, 0, 1}, {x1, y1, 0, 1}, {x0, y1, 0, 1}}};
+   static const float rgba[3][4];
+   const struct sgxws_ht_isp saved[2] = {h->isp[0], h->isp[1]};
+   const struct sgxws_ht_isp isp = {HT_ISPA_VISIBLE, 0, set ? HT_ISPC_VISIBLE_SET : 0};
+   int e = 0;
+
+   h->isp[0] = h->isp[1] = isp;
+   for (int t = 0; t < 2 && !e; t++)
+      e = sgxws_ht_tri(c, xyz[t], rgba);
+   h->isp[0] = saved[0];
+   h->isp[1] = saved[1];
+   return e;
+}
+
 /* a vertex coordinate in 16ths of a pixel from 0x4000 (-1024 to 3071) */
 static uint32_t
 coord16(float p)
@@ -378,6 +416,17 @@ add_tri(struct sgxws_ctx *c, const float xyzw[3][4], int *e)
    /* off the target, or no pixel centre can be inside */
    if (!(x1 > 0 && y1 > 0 && x0 < s->w && y0 < s->h) || x0 == x1 || y0 == y1)
       return NULL;
+   unsigned tx0 = (unsigned)(MAX2(x0, 0.0f) / HT_TILE_W);
+   unsigned ty0 = (unsigned)(MAX2(y0, 0.0f) / HT_TILE_H);
+   unsigned tx1 = (unsigned)((MIN2(x1, (float)s->w) - 1e-3f) / HT_TILE_W);
+   unsigned ty1 = (unsigned)((MIN2(y1, (float)s->h) - 1e-3f) / HT_TILE_H);
+
+   if (h->win_on) {
+      tx0 = MAX2(tx0, h->win[0]), ty0 = MAX2(ty0, h->win[1]);
+      tx1 = MIN2(tx1, h->win[2]), ty1 = MIN2(ty1, h->win[3]);
+      if (tx0 > tx1 || ty0 > ty1)
+         return NULL;
+   }
    if (h->n_tris == h->max_tris) {
       unsigned n = MAX2(64, 2 * h->max_tris);
       void *p = realloc(h->tris, n * sizeof(*h->tris));
@@ -403,10 +452,7 @@ add_tri(struct sgxws_ctx *c, const float xyzw[3][4], int *e)
       t->z[i] = CLAMP(xyzw[i][2], 0.0f, 1.0f);
       t->rhw[i] = xyzw[i][3];
    }
-   t->tx0 = (uint16_t)(MAX2(x0, 0.0f) / HT_TILE_W);
-   t->ty0 = (uint16_t)(MAX2(y0, 0.0f) / HT_TILE_H);
-   t->tx1 = (uint16_t)((MIN2(x1, (float)s->w) - 1e-3f) / HT_TILE_W);
-   t->ty1 = (uint16_t)((MIN2(y1, (float)s->h) - 1e-3f) / HT_TILE_H);
+   t->tx0 = tx0, t->ty0 = ty0, t->tx1 = tx1, t->ty1 = ty1;
    c->draws++;
    return t;
 }

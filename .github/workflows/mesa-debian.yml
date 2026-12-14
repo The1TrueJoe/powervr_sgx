@@ -345,6 +345,86 @@ jobs:
           path: mesa-sgx-armhf-musl.tar.gz
           retention-days: 14
 
+  # The CE5300 board host's gate kit: x86_64 glibc (2.36 ABI) Mesa with no LLVM,
+  # as mesa/build.sh x86_64 builds it, the GLES test programs, and dEQP-GLES2 and
+  # -GLES3 with deqp-runner (mesa/tests/deqp/build-deqp.sh). It runs on the
+  # board's host as it is; mesa/README.md ("The gate kit from CI").
+  x86_64-kit:
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 150
+    steps:
+      - name: Build dependencies
+        run: |
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ca-certificates curl xz-utils git patch perl binutils \
+            meson ninja-build cmake bison flex pkg-config python3 python3-mako python3-yaml python3-packaging glslang-tools
+          curl -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+          mkdir -p /opt/zig && tar -C /opt/zig --strip-components=1 -xJf /tmp/zig.tar.xz
+          /opt/zig/zig version
+      - uses: actions/checkout@v4
+      - name: Mesa (mesa/build.sh x86_64)
+        run: |
+          set -eux
+          export PATH=/opt/zig:$PATH
+          SGX_MESA_BUILD=$PWD/build/mesa sh mesa/build.sh x86_64
+      - name: Restore dEQP
+        id: deqp-cache
+        uses: actions/cache@v4
+        with:
+          path: build/deqp/out
+          key: deqp-x86_64-gles2-gles3-${{ hashFiles('mesa/VERSION', 'mesa/tests/deqp/build-deqp.sh', 'mesa/tests/deqp/patches/**') }}
+      - name: dEQP-GLES2, -GLES3 and deqp-runner (mesa/tests/deqp/build-deqp.sh)
+        if: steps.deqp-cache.outputs.cache-hit != 'true'
+        run: |
+          set -eux
+          export PATH=/opt/zig:$PATH SGX_MESA_BUILD=$PWD/build/mesa DEQP_WORK=$PWD/build/deqp DEQP_MODULES="gles2 gles3"
+          # the modules first: with glibc's headers installed they would come ahead of zig's libc++
+          DEQP_PART=deqp sh mesa/tests/deqp/build-deqp.sh x86_64
+          # deqp-runner: cargo's build scripts link with the host cc
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          export PATH=$HOME/.cargo/bin:$PATH
+          DEQP_PART=runner sh mesa/tests/deqp/build-deqp.sh x86_64
+          rm -rf build/deqp/src build/deqp/build-x86_64 build/deqp/deqp-runner
+      - name: The kit
+        run: |
+          set -eux
+          export PATH=/opt/zig:$PATH
+          I=build/mesa/x86_64/install/usr/lib K=kit
+          mkdir -p $K/lib/gbm $K/tests
+          for f in libEGL.so.1.0.0 libGLESv2.so.2.0.0 libgallium-*.so libdrm.so.2.*.0 libgbm.so.1.0.0 sgx_frame_test sgx_hwt; do
+            cp $I/$f $K/lib/
+          done
+          cp $I/gbm/dri_gbm.so $K/lib/gbm/
+          # unversioned names too: dEQP dlopens libEGL.so, libGLESv2.so
+          (cd $K/lib && ln -sf libEGL.so.1.0.0 libEGL.so.1 && ln -sf libGLESv2.so.2.0.0 libGLESv2.so.2 &&
+            ln -sf libdrm.so.2.*.0 libdrm.so.2 && ln -sf libgbm.so.1.0.0 libgbm.so.1 &&
+            for l in libEGL libGLESv2 libdrm libgbm; do ln -sf $l.so.? $l.so; done)
+          # the EGL + GLES programs (no desktop GL, X11, GBM or libdrm ones)
+          for c in mesa/tests/*.c mesa/tests/perf/*.c; do
+            grep -q '#include <\(GL/\|X11/\|gbm\.h\|xf86drm\|drm_fourcc\)' $c && continue
+            t=$(basename $c .c)
+            zig cc -target x86_64-linux-gnu.2.36 -O2 -Wall -I build/mesa/mesa-*/include -o $K/tests/$t $c \
+              -L $I -Wl,-rpath-link,$I -lEGL -lGLESv2 -lm -lpthread ||
+              echo "::warning file=$c::$t did not build for the kit"
+          done
+          # dEQP, with this tree's run script and expectations
+          cp -R build/deqp/out $K/deqp
+          cp mesa/tests/deqp/run-deqp.sh $K/deqp/
+          rm -rf $K/deqp/ci && cp -R mesa/src/gallium/drivers/sgx/ci $K/deqp/ci && cp mesa/tests/deqp/ddk/ddk-*.txt $K/deqp/ci/
+          echo "${{ github.event.pull_request.head.sha || github.sha }}" > $K/HEAD
+          ls $K $K/lib $K/tests $K/deqp
+          tar -C $K -cf mesa-sgx-x86_64-kit.tar .  # plain: BusyBox tar has no -z
+          ls -l mesa-sgx-x86_64-kit.tar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mesa-sgx-x86_64-kit
+          path: mesa-sgx-x86_64-kit.tar
+          retention-days: 14
+
   # Both architectures in one trixie system, as a user installs them for a
   # 32-bit game, then the checksums and the artifact release.yml takes.
   packages:

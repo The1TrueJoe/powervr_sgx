@@ -101,6 +101,14 @@ red(int w, int h)
    return px[0];
 }
 
+/* bind an FBO and draw to all of it: the pbuffer's viewport is 16x16 */
+static void
+use_fbo(GLuint f, int w, int h)
+{
+   glBindFramebuffer(GL_FRAMEBUFFER, f);
+   glViewport(0, 0, w, h);
+}
+
 /* 0 on success */
 static int
 check(int w, int h)
@@ -109,17 +117,17 @@ check(int w, int h)
    int bad = 0, r;
 
    /* depth at z 0 (0.5 in the buffer), kept across a switch to another FBO */
-   glBindFramebuffer(GL_FRAMEBUFFER, a);
+   use_fbo(a, w, h);
    glClearColor(0, 0, 0, 1);
    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
    glEnable(GL_DEPTH_TEST);
    glDepthFunc(GL_LESS);
    quad(0.0f, 0, 1, 0);
-   glBindFramebuffer(GL_FRAMEBUFFER, other);
+   use_fbo(other, 64, 64);
    glClear(GL_COLOR_BUFFER_BIT);
    quad(0.0f, 0, 0, 1);
    red(64, 64);
-   glBindFramebuffer(GL_FRAMEBUFFER, a);
+   use_fbo(a, w, h);
    quad(0.5f, 1, 0, 0); /* behind: must fail */
    r = red(w, h);
    printf("check kept depth: red %d (want 0)\n", r);
@@ -132,10 +140,10 @@ check(int w, int h)
    quad(0.0f, 0, 1, 0);
    discard_depth();
    quad(-0.5f, 0, 1, 0); /* depth now 0.25 */
-   glBindFramebuffer(GL_FRAMEBUFFER, other);
+   use_fbo(other, 64, 64);
    quad(0.0f, 0, 0, 1);
    red(64, 64);
-   glBindFramebuffer(GL_FRAMEBUFFER, a);
+   use_fbo(a, w, h);
    quad(-0.25f, 1, 0, 0); /* 0.375 behind 0.25: must fail */
    r = red(w, h);
    printf("check depth drawn after a discard: red %d (want 0)\n", r);
@@ -144,10 +152,10 @@ check(int w, int h)
    /* discarded last: undefined after, so any result is right; 255 says the
     * next render loaded nothing and started at 1.0 */
    discard_depth();
-   glBindFramebuffer(GL_FRAMEBUFFER, other);
+   use_fbo(other, 64, 64);
    quad(0.0f, 0, 0, 1);
    red(64, 64);
-   glBindFramebuffer(GL_FRAMEBUFFER, a);
+   use_fbo(a, w, h);
    glClear(GL_COLOR_BUFFER_BIT); /* colour only */
    quad(0.9f, 1, 0, 0);
    r = red(w, h);

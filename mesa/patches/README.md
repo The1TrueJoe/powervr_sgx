@@ -22,6 +22,9 @@
 | 0012 | st/mesa: an ES varying limit above the driver's |
 | 0013 | mesa/fbobject: check a texture attachment's real target in the format query |
 | 0014 | glx/dri3: invalidate the depth and stencil buffers at a swap, as EGL does |
+| 0015 | st/mesa: record the program's GLSL version in shader_info, so a driver can run older GLSL's integers as floats |
+| 0016 | glsl: a flat packed varying takes the widest precision of what it holds |
+| 0017 | glsl: mark a flat packed varying that carries a float bit pattern |
 
 ## Why 0013 is core and not the driver's
 

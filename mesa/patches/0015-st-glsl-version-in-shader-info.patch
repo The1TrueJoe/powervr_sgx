@@ -1,0 +1,39 @@
+st/mesa: record the program's GLSL version in shader_info
+
+A driver with native integers gets them in every shader once the screen
+reports them, GLSL 1.10 and GLSL ES 1.00 shaders included, whose integers
+only promise a float's range.  On hardware where float arithmetic is cheaper
+than integer arithmetic, a driver can run such a shader's integers as floats
+(nir_lower_int_to_float), but it can't tell which shaders those are: NIR
+doesn't carry the version.  Record the version the program was linked with,
+and whether it is GLSL ES, in shader_info.
+
+--- a/src/compiler/shader_info.h
++++ b/src/compiler/shader_info.h
+@@ -363,6 +363,15 @@
+      */
+    bool use_legacy_math_rules;
+ 
++   /**
++    * The GLSL version the program was linked with (110, 120, 100 for GLSL ES
++    * 1.00, 300 ...) and whether it is GLSL ES; 0 for a shader that didn't
++    * come from GLSL.  Before GLSL 1.30 and GLSL ES 3.00, integers only
++    * promise a float's range, so a driver may run them as floats.
++    */
++   uint16_t glsl_version;
++   bool glsl_es;
++
+    /*
+     * Arrangement of invocations used to calculate derivatives in
+     * compute/task/mesh shaders.  From KHR_compute_shader_derivatives.
+--- a/src/mesa/state_tracker/st_glsl_to_nir.cpp
++++ b/src/mesa/state_tracker/st_glsl_to_nir.cpp
+@@ -481,6 +481,8 @@
+          assert(prog->nir);
+          prog->nir->info.name =
+             ralloc_asprintf(shader, "GLSL%d", shader_program->Name);
++         prog->nir->info.glsl_version = shader_program->GLSL_Version;
++         prog->nir->info.glsl_es = shader_program->IsES;
+          if (shader_program->Label)
+             prog->nir->info.label = ralloc_strdup(shader, shader_program->Label);
+       }

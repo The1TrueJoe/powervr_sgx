@@ -16,7 +16,7 @@
 #   x86_64-gl  x86_64 with desktop GL through libglvnd (libEGL_mesa), for
 #           piglit (mesa/tests/piglit); finds glvnd in $GLVND_SYSROOT.
 #   x86_64-x11 x86_64 with desktop GL, GLX and the X11 platform through
-#           libglvnd, for an X server (DRI3 + Present) on the EA; compiles
+#           libglvnd, for an X server (DRI3 + Present) on the CE5300 board; compiles
 #           against the Debian root in $X11_SYSROOT (mesa/tests/x11/mkroot.py).
 #   i386-x11   the same for i386, against the Debian i386 root in $X11_SYSROOT
 #           (the Clover Trail tablet: Xorg with glamor on simpledrm, GLX over DRI3).

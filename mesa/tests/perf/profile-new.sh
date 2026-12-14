@@ -4,7 +4,7 @@
 #
 # Where the time goes on the new stack (docs/PERF.md): perf record of glmark2's
 # default scenes in a 720x480 window and of the GPU microbenchmark, each with
-# SGX_DEBUG=stats, on the EA under powervr_sgx (run-suite.sh's setup).
+# SGX_DEBUG=stats, on the CE5300 board under powervr_sgx (run-suite.sh's setup).
 # Minecraft's profile comes from mc-oldnew.sh with MC_PROFILE=SECS.
 # Reports (perf's top DSOs and symbols, the driver's stats) in /root/perf/profile/.
 #

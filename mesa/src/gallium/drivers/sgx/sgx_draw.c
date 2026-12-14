@@ -1471,6 +1471,14 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
                  !(k->k >= SGX_K_COVERAGE && k->k <= SGX_K_COVERAGE + 4);
       uint32_t word = raw ? ((const uint32_t *)cb)[k->k] : 0;
 
+      /* an integer or boolean uniform of a program that runs its integers
+       * as floats (sgx_program.c float_ints): st uploads it as an integer
+       * word (a boolean's true ~0), the program reads a float, true 1.0 */
+      if (k->int_word && raw) {
+         v = k->int_word == 2 ? (word ? 1.0f : 0.0f) : (float)(int32_t)word;
+         raw = false;
+      }
+
       /* uniform block n's address: the winsys's copy of it, written in
        * where the constant lives (sgxws_ubo); 0 until then */
       if (k->k >= SGX_K_UBO && k->k < SGX_K_UBO + SGX_MAX_UBOS) {
@@ -1620,6 +1628,20 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          raw = true;
       } else if (stage == MESA_SHADER_VERTEX && k->k == SGX_K_INSTANCE_INT) {
          word = ctx->instance;
+         raw = true;
+      } else if (k->k == SGX_K_GROUP) {
+         /* each stage its own slots, in case the two number their instances
+          * apart (st.a.d #i writes base + 4 * (i + 1)) */
+         struct sgxws_bo *g = &ctx->group_slots;
+         if (!sgxws_bo_valid(g) &&
+             sgxws_bo_alloc(sgx_screen(ctx->base.screen)->dev, g,
+                            SGXWS_MEM_VERTEX,
+                            align(2 * SGX_GROUP_BYTES, 4096), 0x1000))
+            memset(g, 0, sizeof(*g));
+         word = sgxws_bo_valid(g)
+                   ? g->va - 4 +
+                        (stage == MESA_SHADER_VERTEX ? 0 : SGX_GROUP_BYTES)
+                   : 0;
          raw = true;
       } else if (stage == MESA_SHADER_VERTEX && k->k >= SGX_K_XFB &&
                  k->k < SGX_K_XFB + PIPE_MAX_SO_BUFFERS) {

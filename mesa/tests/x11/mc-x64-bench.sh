@@ -2,7 +2,7 @@
 # Copyright © 2026 Joseph Telaak
 # SPDX-License-Identifier: MIT
 #
-# On the EA (powervr_sgx up, the Debian root staged by mc-x64-stage.sh): one
+# On the CE5300 board (powervr_sgx up, the Debian root staged by mc-x64-stage.sh): one
 # run of the A/B rig's benchmark (mcbench.sh) on the 64-bit GLX path: the
 # fixed world restored, the same clicks, SECS seconds in it, then the
 # driver's FPS (SGX_DEBUG=stats, every 2 s) and the GPU's job timeouts.

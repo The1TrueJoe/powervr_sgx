@@ -187,6 +187,9 @@ struct sgx_ctx {
    uint8_t const_lowp[SGX_MAX_CONST_K];
    /* GLSL precision of the uniform behind constant k (0 unknown) */
    uint8_t const_prec[SGX_MAX_CONST_K];
+   /* an integer (1) or boolean (2) uniform's word, uploaded as a float
+    * (the map's int_word) */
+   uint8_t const_int[SGX_MAX_CONST_K];
    /* dynamically indexed arrays: first constant, constants it spans */
    struct {
       uint16_t k, range;
@@ -223,6 +226,9 @@ struct sgx_ctx {
    /* emit_alu writes its def, never the register NIR stores it to */
    bool def_dest;
    int face_vreg; /* gl_FrontFacing as made at entry; -1 none */
+   /* quad_vote_any: the instance's slot address - 4 and its group's, made
+    * at entry; -1 none */
+   int group_own, group_base, group_k_reg;
    bool face_int; /* ... as (g16 ^ sa) & 1, read only by selects */
    int face_f32;  /* ... as 1.0 / 0.0 (face_int: made when a select needs it) */
    struct sgx_ins *face_and; /* the and that makes face_int */
@@ -315,6 +321,8 @@ enum sgx_debug {
    SGX_DBG_NO_QUAD_LOOPS = BITFIELD64_BIT(30),
    SGX_DBG_LOOPS = BITFIELD64_BIT(31),
    SGX_DBG_NO_UBO_CLAMP = BITFIELD64_BIT(32),
+   SGX_DBG_NO_ANY_LOOPS = BITFIELD64_BIT(33),
+   SGX_DBG_G17_COLOUR = BITFIELD64_BIT(34),
    SGX_DBG_NO_TEX_COLOR = BITFIELD64_BIT(16),
    SGX_DBG_NO_PACKED_COLOR = BITFIELD64_BIT(17),
 };
