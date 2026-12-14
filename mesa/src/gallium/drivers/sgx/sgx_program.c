@@ -1695,8 +1695,8 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
    memset(so->ht_slot, 0xff, sizeof(so->ht_slot));
    if (out->stage != MESA_SHADER_FRAGMENT)
       why = "a vertex program";
-   else if (out->discards || out->writes_depth || out->n_code1)
-      why = "discard or gl_FragDepth";
+   else if (out->writes_depth || out->n_code1)
+      why = "gl_FragDepth";
    else if (out->uses_front_face)
       why = "gl_FrontFacing";
    else if (out->mem_dwords)
@@ -1730,7 +1730,7 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       }
       if (2 * it->set + 1 >= SGXWS_HT_MAX_SETS || slot_of_set[it->set] == 0xff ||
           n + 2 > ARRAY_SIZE(p->douti)) {
-         why = "more varyings than five sets";
+         why = "no DOUTI left for a discard's depth plane";
          break;
       }
       if (it->sample) {
@@ -1760,6 +1760,23 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       pa += it->regs;
       p->n_sets = MAX2(p->n_sets, 2 * (it->set + 1));
    }
+   /* a discard: the depth plane after the inputs, three registers by USE
+    * issue 14 (STATE.md "SGX530 discard"), for the pcoeff at the program's
+    * start (which frees them for the code after it); not in pa0 */
+   int plane = -1;
+
+   if (!why && out->discards) {
+      if (!pa)
+         why = "a discard with no iterated input";
+      else if (n + 1 > ARRAY_SIZE(p->douti))
+         why = "no DOUTI left for a discard's depth plane";
+      else {
+         plane = pa;
+         last_iter = n;
+         p->douti[n++] = 0x0d80e00fu;
+         pa += 3;
+      }
+   }
    /* (b25 on the last iteration, as with the textured draws' colour times
     * texel, 2026-12-04-2100) */
    if (last_iter >= 0)
@@ -1773,7 +1790,7 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
     * (the core rounds it up to fours, 2026-12-07); over 16 with a smaller
     * PDSTASK (sgx_frame530.c).  At 64 frames reset now and then whatever
     * the PDSTASK (2026-12-07) */
-   psize = MAX2(out->n_pa + out->n_temps, 1);
+   psize = MAX2(MAX2(out->n_pa, pa) + out->n_temps, 1);
    if (!why && psize > 48)
       why = "over 48 registers a pixel";
    so->ht_why = why;
@@ -1822,8 +1839,13 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
    }
    if (!so->code)
       return false;
-   p->code = so->prog.code =
-      sgxws_ht_upload_fs(ctx->hw, so->code, so->n_code, out->colour_pa, NULL);
+   /* the compiler's feedback nop ends a program that discards */
+   if (plane >= 0 && (!so->n_code || so->code[so->n_code - 1] != (uint64_t)0xf8000140u << 32)) {
+      so->ht_why = "a discard with no feedback point";
+      return false;
+   }
+   p->code = so->prog.code = sgxws_ht_upload_fs(ctx->hw, so->code, so->n_code, out->colour_pa,
+                                                NULL, plane, &p->doutu1);
    return p->code != 0;
 }
 
@@ -7055,7 +7077,7 @@ sgx_fs_program(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    simple_mtx_lock(&screen->lock);
    struct sgxws_fs_feedback fb = {so->discard_pa, so->depth_pa, ms4};
    va = screen->core->host_tiled
-           ? sgxws_ht_upload_fs(ctx->hw, so->code, so->n_code, so->color_reg, b)
+           ? sgxws_ht_upload_fs(ctx->hw, so->code, so->n_code, so->color_reg, b, -1, NULL)
         : so->code1 && so->discard_pa >= 0
            ? sgxws_upload_fs_split(ctx->hw, so->code, so->n_code, so->code1,
                                    so->n_code1, so->color_reg, b, &fb,

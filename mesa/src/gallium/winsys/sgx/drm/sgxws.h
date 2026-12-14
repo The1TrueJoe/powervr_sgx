@@ -602,10 +602,17 @@ struct sgxws_ht_prog {
    uint8_t douti_tex[SGXWS_HT_MAX_SETS + SGXWS_HT_MAX_SAMPLES];
    uint8_t n_tex;
    struct sgxws_ht_tex tex[SGXWS_HT_MAX_SAMPLES];
+   /* a program that discards: its DOUTU word 1 (punch-through phase one,
+    * phase 1's entry); 0 for the others */
+   uint32_t doutu1;
 };
-/* the compiler's code, then its colour out (sgxws_fs_epilogue): its address */
+/* the compiler's code, then its colour out (sgxws_fs_epilogue): its address.
+ * With plane_pa >= 0 the code discards (its last instruction the feedback
+ * nop): it runs as two phases, the visibility test on the depth plane the
+ * PDS iterates into pa<plane_pa>.. ending phase 0, and *doutu1 is set */
 uint32_t sgxws_ht_upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned n,
-                            unsigned colour_pa, const struct sgxws_blend *blend);
+                            unsigned colour_pa, const struct sgxws_blend *blend,
+                            int plane_pa, uint32_t *doutu1);
 /* the ISP words the triangles from here take (STATE.md "ISPA", "ISPB",
  * "ISPC"): the depth compare and write, the pass type, the color mask, and
  * the stencil (c, when a's b8 is set).  face[0] for the triangles wound
