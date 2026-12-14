@@ -442,10 +442,22 @@ slot of key ^ 1 (`ld.a.d`, `wdf`): in three draws of 1,024 points, every
 vertex read its lane-mate's token from that draw, none a stale, its own or
 another's. So a store is seen by the group's other instances by the time
 they load. Our compiler's group vote (`emit_quad_vote_any`, #279) is keyed
-on it. Not run in a fragment program: there g21 and g22 are one value per
-quad too, but a fragment program's store faulted the GPU once (a #279 probe,
-2026-12-13: "job page fault", then a lost device) for a reason not yet
-known, so fragment loops don't vote.
+on it. Not run in a fragment program yet: there g21 and g22 are one value
+per quad too.
+
+The vote faulted twice (2026-12-13 and 12-14, `sgx_divloop`'s loops with no
+bound): "job page fault at 0x00000000" (the SGX545's BIF_FAULT keeps bits
+31-12, so page 0), BIF_INT_STAT 0x000d0400, the store requestor (0x400) of
+the vendor stack's fragment `st` (docs/log/entries/2026-11-03-0115-e1-pte-
+readonly.md), then a lost device. The second time only vertex programs
+voted, and every result was right. In both, the allocator had put the
+vote's base and slot addresses in output registers (o2-o4) and its trip
+count in pa0, which the vote's skipinv-clear instructions read on the
+invalid instances too. **Unconfirmed**: an invalid vertex instance's o and
+pa registers aren't backed, so it stored through a garbage address. The
+compiler now keeps every value a skipinv-clear instruction of a vertex
+program touches in r (`keep_noskip_in_r`); the straight-line probe above,
+whose values were in r, never faulted.
 
 ## Float, moves and dual issue (hw 00-06, 1b)
 

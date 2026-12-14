@@ -6946,6 +6946,24 @@ struct loop_span {
 /* place_in_o's candidates: ok[v], every reference of v can name O;
  * inplace[v], the output register an explicit output write reading v, aligned,
  * where v dies, puts it in (-1: none) */
+/* In a vertex program, a value that an instruction with skipinv clear reads
+ * or writes stays in r: that instruction runs on the invalid instances too,
+ * whose output and attribute registers may not be backed (#279: the group
+ * vote's slot addresses in o2-o4 faulted at page 0). Clears ok[] for those */
+static void
+keep_noskip_in_r(struct sgx_ctx *c, unsigned nv, bool *ok)
+{
+   if (c->stage != MESA_SHADER_VERTEX)
+      return;
+   list_for_each_entry (struct sgx_ins, i, &c->ins, link) {
+      if (!i->noskip)
+         continue;
+      for (unsigned k = 0; k < i->nops; k++)
+         if (i->op[k].file == SGX_F_V && i->op[k].n < nv)
+            ok[i->op[k].n] = false;
+   }
+}
+
 static void
 o_candidates(struct sgx_ctx *c, unsigned nv, int *inplace, bool *ok)
 {
@@ -6980,6 +6998,7 @@ o_candidates(struct sgx_ctx *c, unsigned nv, int *inplace, bool *ok)
       ok[v] = r->first >= 0 && !r->pa && !r->half && (int)v != c->keep_vreg &&
               (int)v != c->face_vreg && (int)v != c->face_f32;
    }
+   keep_noskip_in_r(c, nv, ok);
    list_for_each_entry (struct sgx_ins, i, &c->ins, link) {
       for (unsigned k = 0; k < i->nops; k++) {
          const struct sgx_ref *r = &i->op[k];
@@ -7176,6 +7195,7 @@ place_in_pa(struct sgx_ctx *c, const BITSET_WORD *six, unsigned nins,
    for (unsigned v = 0; v < nv; v++)
       ok[v] = sgx_vreg(c, v)->first >= 0 && (int)v != c->keep_vreg &&
               (int)v != c->face_vreg && (int)v != c->face_f32;
+   keep_noskip_in_r(c, nv, ok);
    if (c->stage == MESA_SHADER_VERTEX && !sgx_debug(c, SGX_DBG_NO_OUT)) {
       int *oin = malloc(nv * sizeof(int));
       bool *ook = calloc(nv, sizeof(bool));
