@@ -1068,13 +1068,17 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    /* the background object (the stock render's form): the clear's PDS words;
     * (u, v) per vertex; vertex format 2; three vertices of x << 16 | y in
     * 16ths of a pixel from 0x4000, each with depth 1.0.  The clear object
-    * hides it everywhere. */
+    * hides it everywhere.  Both reach the bottom of the last tile row, not
+    * the target's: rows of a tile below every object, in a frame with a
+    * program's secondary attributes, time the 3D out (#360) */
+   const unsigned bottom = ny * HT_TILE_H;
+
    memcpy(w + HT_BG / 4, clear_pds, sizeof(clear_pds));
    w[HT_BG / 4 + 5] = w[HT_BG / 4 + 8] = 0x3f800000;
    w[HT_BG / 4 + 9] = 2;
    w[HT_BG / 4 + 11] = 0x40004000;
    w[HT_BG / 4 + 13] = (0x4000 + 16 * s->w) << 16 | 0x4000;
-   w[HT_BG / 4 + 15] = 0x40000000 | (0x4000 + 16 * s->h);
+   w[HT_BG / 4 + 15] = 0x40000000 | (0x4000 + 16 * bottom);
    w[HT_BG / 4 + 12] = w[HT_BG / 4 + 14] = w[HT_BG / 4 + 16] = 0x3f800000;
 
    /* the PBE words, then the pitch (SGX530: the extent at 12 bits a field,
@@ -1094,7 +1098,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    {
       const uint32_t colour[3] = {h->clear_argb, h->clear_argb, h->clear_argb};
       const uint32_t vtx[3] = {(0x4000 + 32 * s->w) << 16 | 0x4000,
-                               0x40000000 | (0x4000 + 32 * s->h), 0x40004000};
+                               0x40000000 | (0x4000 + 32 * bottom), 0x40004000};
       const float z[3] = {h->clear_depth, h->clear_depth, h->clear_depth};
       const float one[3] = {1, 1, 1};
       uint32_t pds[3] = {clear_pds[0], HT_OBJ_CTL | 1, clear_pds[2]};
