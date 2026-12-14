@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright © 2026 Joseph Telaak
 # SPDX-License-Identifier: MIT
-"""Run dEQP-GLES2 (or piglit) on an EA from the host, across wedges and power cycles.
+"""Run dEQP-GLES2 (or piglit) on a CE5300 board from the host, across wedges and power cycles.
 
     drive-deqp.py sgx|ddk|piglit [--box board] [--chunk 200] [--filter REGEX] [--max-wedges N]
                   [--name NAME] [--caselist FILE]

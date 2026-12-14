@@ -1,7 +1,7 @@
 # The open microkernel runs the full event-driven path
 
 M1 (AGENTS.md §5): the microkernel must run on hardware through the real event
-flow, not with its entries driven one by one. With the EAs offline this is
+flow, not with its entries driven one by one. With the CE5300 boards offline this is
 built and checked offline against the DDK.
 
 ## One event program, one dispatcher

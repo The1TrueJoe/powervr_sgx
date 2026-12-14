@@ -2,7 +2,7 @@
 # Copyright © 2026 Joseph Telaak
 # SPDX-License-Identifier: MIT
 #
-# On the EA (powervr_sgx loaded, simpledrm on card0): Xorg with modesetting +
+# On the CE5300 board (powervr_sgx loaded, simpledrm on card0): Xorg with modesetting +
 # glamor in the Debian root ROOT (mkroot.py), on our Mesa in ROOT/opt/sgx.
 #
 #   x11-up.sh ROOT start|stop|run CMD...

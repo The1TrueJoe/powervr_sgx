@@ -12,7 +12,7 @@
  *
  *   sgx_kmscube [-d /dev/dri/card0] [-n frames] [-a scanout-phys-addr]
  *
- * -a: the framebuffer the firmware left running (the EA's CEFDK one is
+ * -a: the framebuffer the firmware left running (the CE5300 board's CEFDK one is
  * 0x7fc00000); 0 skips the check.  Exit 0 when the last frame is right.
  */
 

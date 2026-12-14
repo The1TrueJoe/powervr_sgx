@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright © 2026 Joseph Telaak
 # SPDX-License-Identifier: MIT
-"""A Debian root from packages alone, no debootstrap: for an X server on the EA and as the
+"""A Debian root from packages alone, no debootstrap: for an X server on the CE5300 board and as the
 sysroot our Mesa's X11/GLX build compiles against.
 
     mkroot.py ROOT [--arch amd64] [--suite bookworm] PACKAGE...

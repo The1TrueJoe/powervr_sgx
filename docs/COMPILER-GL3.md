@@ -4,7 +4,7 @@ This is exploration, not a plan of record. GLES2 (M0) comes first. For each
 feature of AGENTS.md M7 (GLES 3.0 / GL 3.0) and M8 (GL 3.2) that touches the
 compiler, it says what the ISA offers (with how each fact was established: ISA.md
 tags), what the compiler would do, what is unknown, and the hardware test that
-would settle it. No hardware was used; the EAs are offline.
+would settle it. No hardware was used; the CE5300 boards are offline.
 
 ## Oracles, and their limits
 
