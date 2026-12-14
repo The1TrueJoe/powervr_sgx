@@ -114,7 +114,8 @@ jobs:
             -Dvalgrind=disabled -Dlibunwind=disabled -Dzstd=disabled
           ninja -C build/mesa/debian/check src/sgx/isa/tests/sgx_isa_test \
             src/sgx/pds/tests/sgx_pds_test src/sgx/csbgen/tests/sgx_csb_test \
-            src/sgx/compiler/sgx_compiler_test src/sgx/isa/sgx-asm src/sgx/isa/sgx-disasm
+            src/sgx/compiler/sgx_compiler_test src/sgx/isa/sgx-asm src/sgx/isa/sgx-disasm \
+            src/gallium/drivers/sgx/sgx_cube_atlas
           LC_ALL=C.UTF-8 meson test -C build/mesa/debian/check --suite sgx --no-rebuild --print-errorlogs
 
       - name: The firmware (the open microkernel, secure mode, assembled through sgx-asm)
