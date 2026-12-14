@@ -443,6 +443,10 @@ bool sgx_narrow_precision(unsigned precision);
  * F32 dword (not lowp/mediump, or a packed slot listing several
  * contributors). */
 bool sgx_split_integer_varying(const struct nir_variable *var);
+/* The same in a layout past its ten sets: a packed slot goes by its own
+ * precision, the widest it holds (mesa/patches/0014), and one carrying a
+ * flat float's bits keeps its two rows (0015). */
+bool sgx_split_integer_varying_narrowing(const struct nir_variable *var);
 
 /* A flat integer varying read straight into a *highp* unsigned output carries
  * a bit pattern (st lowers floatBitsToUint and dEQP compares the raw bits);
