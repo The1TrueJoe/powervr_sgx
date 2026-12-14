@@ -2662,10 +2662,7 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
        negated_ok(&alu->def)) {
       /* fsubflr t, c48, x = -floor(x), one instruction (ceil is
        * fsubflr d, c48, -x); readers take t negated, and ceil's own
-       * negations (lower_fceil: -floor(-x)) cancel into it.
-       * sin gate: both forms use the FSUBFLR opcode already emitted here;
-       * emit_runs applies the SGX530 count form (h21) the same way, so this
-       * changes operand choice only, not the instruction set. */
+       * negations (lower_fceil: -floor(-x)) cancel into it */
       unsigned t = new_vreg(c, 4);
       struct sgx_ref td[4], ts[2][4], r[4];
       for (unsigned k = 0; k < 4; k++) {
