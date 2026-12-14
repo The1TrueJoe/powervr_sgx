@@ -51,7 +51,7 @@
 #define SGX_DEBUG_NO_COUNTERS        (1ull << 34)
 #define SGX_DEBUG_HT_COMPILE         (1ull << 35)
 #define SGX_DEBUG_NATIVE_INTS        (1ull << 36)
-#define SGX_DEBUG_GROW_RINGS         (1ull << 37)
+#define SGX_DEBUG_NO_GROW_RINGS      (1ull << 37)
 
 extern uint64_t sgx_drv_debug;
 struct sgx_screen;
