@@ -1487,7 +1487,14 @@ Agreed with the compiler (2026-11-11):
   compiler's c4944e3f; its first fix, 941af328, broke GLES2 textures, run
   28). Exact in both stages on a board (run 32: 1, -1, 0x01020304,
   0x12345678, 0x8080c0c0, alone and after another flat varying), with
-  dEQP unchanged.
+  dEQP unchanged. A word copied intact through one F32 iteration with every
+  vertex holding the provoking value is still not safe to carry raw: read
+  as a scalar through integer ALU it is exact, but the same word sent to an
+  R8I/RGBA32I output comes back with NaN as 0x7fffffff and denormals as 0
+  (14-dec, 618/640, 900 and 730 wrong pixels, two-row layout intact). The
+  two rows travel as ordinary 0..65535 floats and are joined after the
+  iteration; a layout that overflows the ten sets is refused, not carried
+  as one raw dword.
 
 Still open:
 
