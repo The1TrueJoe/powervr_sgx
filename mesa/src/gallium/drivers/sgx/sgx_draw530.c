@@ -112,18 +112,50 @@ ht_emit(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
    st->err = sgxws_ht_tri(st->ctx->hw, xyz, rgba);
 }
 
-/* The scissor (this core's ISP has none): the triangle clipped to it, a fan.
- * Its attributes are interpolated perspective-correct, as the core does, so
- * the pieces draw the pixels of the whole the scissor keeps */
+/* The scissor (this core's ISP has none). The tiles inside it take the
+ * triangle whole: a cut vertex snaps to the 1/16-pixel grid off the edge it
+ * cuts, and near 45 degrees that moves the line's steps far from the cut
+ * (#330). The tiles its edges cross take the triangle clipped to it, a fan,
+ * its attributes interpolated perspective-correct, as the core does */
 static void
 ht_clip(struct ht_stage *st, const struct ht_vtx in[3], unsigned n)
 {
    struct ht_vtx buf[2][8];
    unsigned cnt = 3;
+   /* the tiles the scissor touches (b) and those inside it (i), 16x16 */
+   int sx0 = (int)st->scissor[0], sy0 = (int)st->scissor[1];
+   int sx1 = (int)st->scissor[2], sy1 = (int)st->scissor[3];
+   int bx0 = sx0 / 16, by0 = sy0 / 16, bx1 = (sx1 - 1) / 16, by1 = (sy1 - 1) / 16;
+   int ix0 = (sx0 + 15) / 16, iy0 = (sy0 + 15) / 16, ix1 = sx1 / 16 - 1, iy1 = sy1 / 16 - 1;
+   bool inner = ix0 <= ix1 && iy0 <= iy1;
+   unsigned ring[4][4], n_ring = 0;
 
+   if (inner) {
+      const unsigned win[4] = {ix0, iy0, ix1, iy1};
+
+      sgxws_ht_tile_window(st->ctx->hw, win);
+      ht_emit(st, &in[0], &in[1], &in[2]);
+      if (iy0 > by0)
+         memcpy(ring[n_ring++], (unsigned[4]){bx0, by0, bx1, iy0 - 1}, sizeof(ring[0]));
+      if (iy1 < by1)
+         memcpy(ring[n_ring++], (unsigned[4]){bx0, iy1 + 1, bx1, by1}, sizeof(ring[0]));
+      if (ix0 > bx0)
+         memcpy(ring[n_ring++], (unsigned[4]){bx0, iy0, ix0 - 1, iy1}, sizeof(ring[0]));
+      if (ix1 < bx1)
+         memcpy(ring[n_ring++], (unsigned[4]){ix1 + 1, iy0, bx1, iy1}, sizeof(ring[0]));
+   } else {
+      memcpy(ring[n_ring++], (unsigned[4]){bx0, by0, bx1, by1}, sizeof(ring[0]));
+   }
+
+   /* cut the triangle the core draws, its corners on the 1/16 grid, so a cut
+    * along an edge whose run and rise fit the grid stays on that edge */
    memcpy(buf[0], in, 3 * sizeof(*in));
+   for (unsigned i = 0; i < 3; i++) {
+      buf[0][i].v[0] = roundf(buf[0][i].v[0] * 16.0f) / 16.0f;
+      buf[0][i].v[1] = roundf(buf[0][i].v[1] * 16.0f) / 16.0f;
+   }
    /* x >= x0, y >= y0, x <= x1, y <= y1 */
-   for (unsigned p = 0; p < 4; p++) {
+   for (unsigned p = 0; p < 4 && cnt >= 3; p++) {
       const struct ht_vtx *src = buf[p & 1];
       struct ht_vtx *dst = buf[~p & 1];
       unsigned axis = p & 1, out = 0;
@@ -146,11 +178,14 @@ ht_clip(struct ht_stage *st, const struct ht_vtx in[3], unsigned n)
             out++;
          }
       }
-      if ((cnt = out) < 3)
-         return;
+      cnt = out;
    }
-   for (unsigned i = 1; i + 1 < cnt; i++)
-      ht_emit(st, &buf[0][0], &buf[0][i], &buf[0][i + 1]);
+   for (unsigned w = 0; cnt >= 3 && w < n_ring; w++) {
+      sgxws_ht_tile_window(st->ctx->hw, ring[w]);
+      for (unsigned i = 1; i + 1 < cnt; i++)
+         ht_emit(st, &buf[0][0], &buf[0][i], &buf[0][i + 1]);
+   }
+   sgxws_ht_tile_window(st->ctx->hw, NULL);
 }
 
 /* a vertex's position and attributes (a color, the provoking vertex pv's
