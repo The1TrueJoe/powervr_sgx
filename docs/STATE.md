@@ -742,8 +742,13 @@ program runs):
   the pixels outside the scissor in its edge tiles, and later tests there
   went wrong (`fragment_ops.random.61`, `.82`,
   `interaction.basic_shader.41`) [hardware, 2026-12-14]. The driver cuts
-  such draws to the scissor instead. The stock words (ISPA `07e00100`, no
-  ISPB, depth write on) are untried here.
+  such draws to the scissor instead.
+- The stock words (ISPA `07e00100`, ISPC, no ISPB, depth write on) don't
+  keep hidden pixels' depth or stencil either. One scissored stencil
+  replace draw, with its scissor (6,6)-(41,41) on a 64x64 target, set the
+  stencil on all 1079 pixels outside the scissor in the scissor's tiles
+  (48x48 minus 35x35). Its color stayed inside the scissor [hardware,
+  2026-12-14, #362].
 - **Region clip words:** `0x80000000 | x0/32 << 16 | (x1-1)/32`,
   `y0/16 << 16 | (y1-1)/16`, for a rectangle `[x0,x1) × [y0,y1)` in target
   pixels. `glScissor(37, 23, 101, 57)` on 720×480 = x 37..138, y 400..457 =
