@@ -191,10 +191,10 @@ groups(const char *what, const uint32_t *w, int n)
  * vertex's captured output is its g17 (or SGX_COMPILER_GREG's); groups are
  * vertex indices 4k..4k+3 */
 static const char *vs_x = "#version 300 es\n"
-                          "uniform int zero;\n"
+                          "uniform int zero, pat;\n"
                           "flat out int v;\n"
                           "void main() {\n"
-                          "   v = gl_VertexID ^ zero;\n"
+                          "   v = (gl_VertexID | pat << 16) ^ zero;\n"
                           "   gl_Position = vec4(0.0, 0.0, 0.0, 1.0);\n"
                           "   gl_PointSize = 1.0;\n"
                           "}\n";
@@ -204,8 +204,54 @@ static const char *fs_x = "#version 300 es\n"
                           "out vec4 o;\n"
                           "void main() { o = vec4(float(v)); }\n";
 
+/* SGX_COMPILER_GREG=slot: each pixel's colour should be pixel (x ^ 1, y)'s
+ * (R x, G y, B pat) */
+static const char *fs_slot = "#version 300 es\n"
+                             "precision highp float;\n"
+                             "uniform int pat;\n"
+                             "out vec4 o;\n"
+                             "void main() {\n"
+                             "   o = vec4(floor(gl_FragCoord.xy) / 255.0,\n"
+                             "            float(pat) / 255.0, 1.0);\n"
+                             "}\n";
+
 static void
-vtx(void)
+fslot(int pat)
+{
+   static unsigned char px[W * H * 4];
+   int right = 0, own = 0, stale = 0, other = 0;
+   GLint prog;
+
+   glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
+   glUniform1i(glGetUniformLocation(prog, "pat"), pat);
+   glClearColor(0, 0, 0, 0);
+   glClear(GL_COLOR_BUFFER_BIT);
+   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+   glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   for (int y = 0; y < H; y++)
+      for (int x = 0; x < W; x++) {
+         const unsigned char *p = &px[(y * W + x) * 4];
+         if (p[2] != pat)
+            stale++;
+         else if (p[0] == (x ^ 1) && p[1] == y)
+            right++;
+         else if (p[0] == x && p[1] == y)
+            own++;
+         else
+            other++;
+      }
+   printf("fragment slots, pat %d: %d of %d right (the lane-mate's), %d "
+          "their own, %d from another draw, %d another pixel's\n",
+          pat, right, W * H, own, stale, other);
+   for (int x = 0; x < 6; x++)
+      printf(" (%d,%d,%d)", px[x * 4], px[x * 4 + 1], px[x * 4 + 2]);
+   printf("\n");
+}
+
+/* pat 0: print; else SGX_COMPILER_GREG=slot: each vertex should capture
+ * vertex (i ^ 1)'s token from this draw (pat) */
+static void
+vtx(int pat)
 {
    enum { N = 1024 };
    static uint32_t w[N];
@@ -223,6 +269,7 @@ vtx(void)
       exit(2);
    }
    glUseProgram(p);
+   glUniform1i(glGetUniformLocation(p, "pat"), pat);
    glGenBuffers(1, &buf);
    glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, buf);
    glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER, sizeof(w), NULL, GL_STREAM_READ);
@@ -240,6 +287,26 @@ vtx(void)
    }
    memcpy(w, m, sizeof(w));
    glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
+   if (pat) {
+      int right = 0, own = 0, stale = 0, other = 0;
+      for (uint32_t i = 0; i < N; i++) {
+         if (w[i] == ((i ^ 1) | (uint32_t)pat << 16))
+            right++;
+         else if (w[i] == (i | (uint32_t)pat << 16))
+            own++;
+         else if (w[i] >> 16 != (uint32_t)pat)
+            stale++;
+         else
+            other++;
+      }
+      printf("vertex slots, pat %d: %d of %d right (the lane-mate's), %d "
+             "their own, %d from another draw, %d another vertex's\n",
+             pat, right, N, own, stale, other);
+      for (int i = 0; i < 8; i++)
+         printf(" %08x", w[i]);
+      printf("\n");
+      return;
+   }
    for (int r = 0; r < 2; r++) {
       printf("  v%-3d", 16 * r);
       for (int i = 0; i < 16; i++)
@@ -452,7 +519,14 @@ main(int argc, char **argv)
    glDisable(GL_BLEND);
 
    if (argc > 1 && argv[1][0] == 'x') {
-      vtx();
+      for (int i = 0; i < (argc > 2 ? 3 : 1); i++)
+         vtx(argc > 2 ? i + 1 : 0);
+      return 0;
+   }
+   if (argc > 1 && argv[1][0] == 's') {
+      glUseProgram(program(vs, fs_slot));
+      for (int i = 1; i <= 3; i++)
+         fslot(i);
       return 0;
    }
    if (argc > 1 && argv[1][0] == 'g') {

@@ -3339,12 +3339,18 @@ emit_load_global(struct sgx_ctx *c, nir_intrinsic_instr *in, struct sgx_val *v)
  * each st.a.d'd to its buffer at (its constant: the address - 4) + slot *
  * stride, dword #i of the vertex's record, as a 32-bit word */
 /* g17colour: what the colour word (fragment) or every captured component
- * (vertex) becomes: g17, SGX_COMPILER_GREG's special register, or with
- * SGX_COMPILER_GREG=pack, g17 | g21 << 8 | g25 << 16 | g22 << 24 */
+ * (vertex) becomes: g17, SGX_COMPILER_GREG's special register; with
+ * SGX_COMPILER_GREG=pack, g17 | g21 << 8 | g25 << 16 | g22 << 24; with =k,
+ * group_k's word (the slot address - 4) */
 static struct sgx_ref
 debug_greg(struct sgx_ctx *c)
 {
    const char *g = getenv("SGX_COMPILER_GREG");
+   if (g && !strcmp(g, "k") && c->opts->group_k) {
+      /* the slot address constant itself */
+      c->const_used[c->opts->group_k] = 1;
+      return ref(SGX_F_U, c->opts->group_k);
+   }
    if (!g || strcmp(g, "pack"))
       return ref(SGX_F_G, g ? CLAMP(atoi(g), 0, 45) : 17);
    static const uint8_t reg[4] = {17, 21, 25, 22};
@@ -3362,6 +3368,79 @@ debug_greg(struct sgx_ctx *c)
    list_for_each_entry_from (struct sgx_ins, i, last->next, &c->ins, link)
       i->noskip = true;
    return vref(w, 0);
+}
+
+static void group_guard(struct sgx_ctx *c);
+/* g17colour with SGX_COMPILER_GREG=slot: store token at the instance's slot
+ * (g17 << 11 | g21 << 6 | g22 << 2 | g25, masked to 13 bits, a dword each
+ * past group_k's address), then read back the slot of lane g25 ^ 1. With no
+ * slots (the address 0) the result is the token. To test whether that key
+ * numbers the instances in flight, and a group's four see each other's
+ * stores. */
+static struct sgx_ref
+debug_slot(struct sgx_ctx *c, struct sgx_ref token)
+{
+   const struct sgx_compile_options *o = c->opts;
+   struct list_head *last = c->ins.prev;
+   static const struct {
+      uint8_t g, mask, shift;
+   } part[4] = {{17, 3, 11}, {21, 31, 6}, {22, 15, 2}, {25, 3, 0}};
+   unsigned a = new_vreg(c, 1), t = new_vreg(c, 1), own = new_vreg(c, 1),
+            mate = new_vreg(c, 1), r = new_vreg(c, 1);
+   if (c->group_k_reg < 0)
+      c->group_k_reg = new_vreg(c, 1);
+   c->const_used[o->group_k] = 1;
+   struct sgx_ref kd[4] = {vref(c->group_k_reg, 0)},
+                  ks[1][4] = {{ref(SGX_F_U, o->group_k)}};
+   emit_runs(c, SGX_OP_MOV, 1, kd, 1, ks, &NOF, 0);
+   for (unsigned i = 0; i < 4; i++) {
+      struct sgx_ref d = vref(i ? t : a, 0);
+      emit_bw(c, SGX_OP_AND, d, ref(SGX_F_G, part[i].g),
+              ref(SGX_F_K, part[i].mask), false);
+      if (part[i].shift)
+         emit_bw(c, SGX_OP_SHL, d, d, ref(SGX_F_K, part[i].shift), false);
+      if (i)
+         emit_bw(c, SGX_OP_OR, vref(a, 0), vref(a, 0), d, false);
+   }
+   emit_bw(c, SGX_OP_SHL, vref(t, 0), vref(a, 0), ref(SGX_F_K, 2), false);
+   emit_ima32(c, vref(own, 0), vref(t, 0), ref(SGX_F_K, 1),
+              vref(c->group_k_reg, 0), 0);
+   emit_bw(c, SGX_OP_XOR, vref(t, 0), vref(a, 0), ref(SGX_F_K, 1), false);
+   emit_bw(c, SGX_OP_SHL, vref(t, 0), vref(t, 0), ref(SGX_F_K, 2), false);
+   emit_ima32(c, vref(mate, 0), vref(t, 0), ref(SGX_F_K, 1),
+              vref(c->group_k_reg, 0), 0);
+   struct sgx_ref rd[4] = {vref(r, 0)}, rs[1][4] = {{token}};
+   emit_runs(c, SGX_OP_MOV, 1, rd, 1, rs, &NOF, 0);
+   group_guard(c);
+   struct sgx_ins *st = ins_alloc(c, SGX_INS_ALU, SGX_OP_ST);
+   st->nops = 3;
+   st->ndst = 0;
+   st->pred = 5;
+   st->op[0] = vref(own, 0);
+   st->op[1] = ref(SGX_F_IMM, 0);
+   st->op[2] = vref(r, 0);
+   emit(c, st);
+   struct sgx_ins *ld = ins_alloc(c, SGX_INS_ALU, SGX_OP_LD);
+   ld->nops = 3;
+   ld->pred = 5;
+   ld->op[0] = vref(r, 0);
+   ld->op[1] = vref(mate, 0);
+   ld->op[2] = ref(SGX_F_IMM, 0);
+   emit(c, ld);
+   struct sgx_ins *wdf = ins_alloc(c, SGX_INS_ALU, SGX_OP_WDF);
+   wdf->ndst = 0;
+   emit(c, wdf);
+   list_for_each_entry_from (struct sgx_ins, i, last->next, &c->ins, link)
+      i->noskip = true;
+   return vref(r, 0);
+}
+
+static bool
+debug_slot_mode(struct sgx_ctx *c)
+{
+   const char *g = getenv("SGX_COMPILER_GREG");
+   return sgx_debug(c, SGX_DBG_G17_COLOUR) && g && !strcmp(g, "slot") &&
+          c->opts->group_k;
 }
 
 static void
@@ -3388,9 +3467,10 @@ emit_xfb(struct sgx_ctx *c, unsigned slot, unsigned wmask, unsigned comp0,
          have[b] = true;
       }
       struct sgx_ref d[4] = {vref(new_vreg(c, 1), 0)};
-      struct sgx_ref ss[1][4] = {{sgx_debug(c, SGX_DBG_G17_COLOUR)
-                                     ? debug_greg(c)
-                                     : src_comp(c, ls, k - comp0)}};
+      struct sgx_ref ss[1][4] = {
+         {debug_slot_mode(c) ? debug_slot(c, src_comp(c, ls, k - comp0))
+          : sgx_debug(c, SGX_DBG_G17_COLOUR) ? debug_greg(c)
+                                             : src_comp(c, ls, k - comp0)}};
       emit_runs(c, SGX_OP_MOV, 1, d, 1, ss, &NOF, 0);
       struct sgx_ins *st = ins_alloc(c, SGX_INS_ALU, SGX_OP_ST);
       st->nops = 3;
@@ -6085,11 +6165,14 @@ emit_feedback(struct sgx_ctx *c)
       return; /* (phase 0 ended in it) */
    if (sgx_debug(c, SGX_DBG_G17_COLOUR)) {
       /* for every instance */
+      struct sgx_ref x = debug_slot_mode(c)
+                            ? debug_slot(c, ref(SGX_F_PA, c->colour_pa))
+                            : debug_greg(c);
       struct sgx_ins *m = ins_alloc(c, SGX_INS_ALU, SGX_OP_MOV);
       m->nops = 2;
       m->noskip = true;
       m->op[0] = ref(SGX_F_PA, c->colour_pa);
-      m->op[1] = debug_greg(c);
+      m->op[1] = x;
       emit(c, m);
    }
    if (c->discards && !c->keep_pred)

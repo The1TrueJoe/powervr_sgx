@@ -366,7 +366,7 @@ h27-31 is the hardware opcode:
 | sa | secondary attributes | 7-bit | uniforms, texture state, results of the secondary update program (**corpus**) |
 | o | outputs | 7-bit | vertex outputs; the finalized fragment color (**hardware**) |
 | c | hardware constants | number < 64 on the c/g bank | table below (**hardware**, hwt_p3) |
-| g | special registers | number + 0x40 on the c/g bank | g0-g45 (**oracle**: range); the corpus uses g17 as the per-instance stride when addressing temp arrays |
+| g | special registers | number + 0x40 on the c/g bank | g0-g45 (**oracle**: range); read back below (**hardware**). The corpus multiplies a temp array's size by g17, which is per quad (likely the pipe), not per instance |
 | i | internal | i0-i3 | bank 3 + ext in dst/src1/src2; fdual's secondary op works in i0-i2 |
 | idx | index registers | idx1, idx2 | set by an integer op (ima16/imae into idx), then `bank[idxN+off]` (**oracle**, **corpus**) |
 | p | predicates | p0-p3 | written by `test`, read by every instruction's predicate field |
@@ -396,6 +396,44 @@ values (c28 = 0x402df854, c32 = 0x3f490fdb, c35 = 0x3ea2f983, c40 =
 | 46 | F16 pair (1.0, 1.0) | 47 | F16 pair (1.0, 1.0) | 48-51 | 0.0 (four, for vec4 repeats) |
 | 52-55 | 1.0 (four) | 56 | 0xffffffff | 57-59 | 0xffffffff |
 | 60-63 | 0x7fff7fff (F16 NaN pair, or two s16 maxima) | | | | |
+
+### Special registers (g<n>), read back
+
+**Hardware** (2026-12-14, a CE5300 board, SGX545), no fault or reset in any
+run. The compiler's `g17colour` debug option writes a special register
+(`SGX_COMPILER_GREG`; `=pack` puts g17, g21, g25, g22 in bytes 0-3) as the
+colour word of every fragment instance, helpers too, or as every
+transform-feedback component of a vertex. `sgx_divloop g` draws one 64x64
+quad (1,024 2x2 quads); `sgx_divloop x` captures 1,024 points. Fragment
+g0-g45 were each read in a draw of their own, twice; the packed words three
+times in each stage.
+
+| g | fragment | vertex (groups: indices 4k..4k+3) |
+|---|---|---|
+| 16 | 1 (bit 0 is the facing, below) | |
+| 17 | 0-3, one per quad; each value on a quarter of the quads | 0-3, one per group |
+| 18 | 0x16 | |
+| 20 | 1 | |
+| 21 | 0-31, one per quad, changing between runs | 0-31, one per group, the same each run |
+| 22 | 0-15, one per quad: the quad's place in an 8x8 block (0, 1 along the upper row's quads, then 2, 3; the next block 8-11) | 0-7, one per group, counting groups |
+| 23 | 0-31, stepping with x | |
+| 24 | 0xf | |
+| 25 | the pixel's place in its quad, four distinct in every quad: 0, 1 the upper row (higher y), 2, 3 the lower | the vertex's place in its group, 0-3 |
+| 39 | 0xc on a few quads, else 0 | |
+| 41 | 1 | |
+| 42 | 0x3f800000 (1.0) | |
+| 43 | 0xff000000 | |
+| others | 0 | |
+
+In 32 of the 1,024 quads g21 and g22 were not one value: the quads on the
+strip's diagonal, which both triangles cover, so the hardware runs each as
+two quads, one per triangle. g17 is no instance number: a quad's four share
+it with a quarter of all quads (likely the pipe). Temp arrays don't need one:
+an `l` (local) load or store is offset per instance by the hardware (hw
+1e), so the corpus's `imae.sgn pa1, r0, g17, pa1` reads as a per-pipe base.
+(g17, g21, g22, g25) may number the instances in flight: whether it does is
+a store/load test, not yet run on fragments. #279's vote keyed on g17 alone
+gives a quarter of the quads one slot, so it is wrong.
 
 ## Float, moves and dual issue (hw 00-06, 1b)
 

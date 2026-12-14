@@ -177,8 +177,9 @@ struct sgx_compile_options {
    unsigned group_k;
 };
 
-/* the instance slot buffer group_k points at: 256 slots of a dword */
-#define SGX_GROUP_BYTES 1024
+/* the instance slot buffer group_k points at, for each stage: the vote uses
+ * 256 slots of a dword, g17colour's slot probe 8192 */
+#define SGX_GROUP_BYTES 32768
 
 /* nir_tex_instr.backend_flags: a texelFetch lowered to txl (the driver's
  * lower_tex_array reads it too) */
