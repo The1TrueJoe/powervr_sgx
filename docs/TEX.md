@@ -1171,6 +1171,19 @@ texels, all right.
     them.
   - Not tested: whether ref is clamped to [0, 1], `.pcf16`, projected
     forms, and cube shadow.
+- **The sampler compare is exact to one ULP on the Clover Trail SGX545**
+  (**hardware**, 2026-12-14, `tools/isa/hwt_sh2d.py` through `sgx_hwt`): a
+  16x16 F32 depth texture stored with the DDK's words (T0 `00060e00`, T1
+  `d200f00f`, T3 `00800800`) is sampled at the texel centre with a reference
+  one ULP below, exactly at, and one ULP above the stored value, for all six
+  compare functions and both the F32 `0.5` (`0x3f000000`) and the depth16
+  upload `1/65535` (`0x37800080`) texels.  The result switches only at the
+  stored value: `equal` 0/1/0, `notequal` 1/0/1, `less` 1/0/0, `lequal`
+  1/1/0, `greater` 0/0/1 and `gequal` 0/1/1 (below / exact / above), while a
+  far reference keeps its constant result.  Controls: a plain `smp.2d`
+  reads the texel word back, NEVER and ALWAYS give 0 and 1, and LEQUAL
+  below/above the texel give 1/0.  The compare at a texel boundary is
+  therefore the sampler's, exact to one ULP.
 - **What GL needs** (from the DDK's desktop GL extension list, PIGLIT.md):
   - `ARB_shadow`, `EXT_shadow_funcs` (all eight compare functions) and
     `ARB_shadow_ambient`;

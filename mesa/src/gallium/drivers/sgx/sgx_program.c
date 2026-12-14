@@ -3072,8 +3072,12 @@ lower_shadow_filter(nir_builder *b, nir_tex_instr *tex, void *data)
       } else if (!tex->instr.block->divergent)
          lod = grad_lod(b, tex, nir_ddx_coarse(b, coord),
                         nir_ddy_coarse(b, coord));
+      /* Magnification is LOD <= 0, not LOD < 0: dEQP's lodThreshold is 0
+       * and it requires the magnifier's filter at LOD 0 exactly.  A txl
+       * from lower_lod_ctl arrives clamped to MIN_LOD (0 by default), so
+       * every magnified sample of a depth chain has LOD == 0 here. */
       if (lod)
-         r = nir_bcsel(b, nir_flt(b, lod, nir_imm_float(b, 0.0f)), r, one);
+         r = nir_bcsel(b, nir_flt(b, nir_imm_float(b, 0.0f), lod), one, r);
    }
    /* (the mix is built before the sample: the two-argument rewrite takes
     * the mix's own instruction as "after" and walks back past the block's

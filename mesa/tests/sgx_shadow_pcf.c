@@ -95,7 +95,7 @@ main(void)
 {
    EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
    EGLint maj, min;
-   GLuint fb, ct, depth, shadow_p, flat_p, mip_p, depth2;
+   GLuint fb, ct, depth, shadow_p, flat_p, mip_p, depth2, lod_p;
    uint16_t d16[32 * 64], d0[32 * 16], d1[16 * 8];
    unsigned char px[4 * W];
 
@@ -249,6 +249,59 @@ main(void)
    draw(mip_p);
    glReadPixels(0, 8, W, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
    check("mipmap LINEAR, four taps", px, 4, 115, 140);
+
+   /* GL magnifies at LOD <= 0, not at LOD < 0.  A textureLod sample
+    * carries an explicit LOD that lower_lod_ctl clamps to MIN_LOD (0
+    * here), so LOD 0 exactly must take the LINEAR magnifier's four taps.
+    * The quad straddles two texels of level 0: one compare gives 0 or
+    * 255, four taps give their average (~128).  With a strict "<" gate
+    * this fails; LOD 1 is the control, where both gates keep one compare. */
+   lod_p = program("#version 300 es\n"
+                   "precision highp float;\n"
+                   "uniform highp sampler2DShadow s;\n"
+                   "uniform float lod;\n"
+                   "uniform float scale;\n"
+                   "out vec4 o;\n"
+                   "void main() {\n"
+                   "  float u = (gl_FragCoord.x + 0.5) / scale;\n"
+                   "  o = vec4(textureLod(s, vec3(u, 0.5, 0.5), lod), 0.0, 0.0, 1.0);\n"
+                   "}\n");
+   glUseProgram(lod_p);
+   glUniform1i(glGetUniformLocation(lod_p, "s"), 0);
+   glActiveTexture(GL_TEXTURE0);
+   glBindTexture(GL_TEXTURE_2D, depth2);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+   glUniform1f(glGetUniformLocation(lod_p, "scale"), 32.0f);
+   glUniform1f(glGetUniformLocation(lod_p, "lod"), 0.0f);
+   glClear(GL_COLOR_BUFFER_BIT);
+   draw(lod_p);
+   glReadPixels(0, 8, W, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   printf("textureLod 0 row:");
+   for (int i = 12; i < 18; i++)
+      printf(" %3u", px[4 * i]);
+   printf("\n");
+   check("LOD 0 magnifier, four taps", px, 15, 115, 140);
+
+   /* control: the same boundary one level down is minification, so the
+    * four taps must not be taken at LOD 1 with either gate. */
+   glUniform1f(glGetUniformLocation(lod_p, "scale"), 16.0f);
+   glUniform1f(glGetUniformLocation(lod_p, "lod"), 1.0f);
+   glClear(GL_COLOR_BUFFER_BIT);
+   draw(lod_p);
+   glReadPixels(0, 8, W, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   printf("textureLod 1 row:");
+   for (int i = 4; i < 10; i++)
+      printf(" %3u", px[4 * i]);
+   printf("\n");
+   if (px[4 * 7] > 10 && px[4 * 7] < 245) {
+      fails++;
+      printf("%-34s x= 7 r=%3u want one compare: FAIL\n",
+             "LOD 1 minifier, one compare", px[4 * 7]);
+   } else {
+      printf("%-34s x= 7 r=%3u want one compare: OK\n",
+             "LOD 1 minifier, one compare", px[4 * 7]);
+   }
 
    GLenum e = glGetError();
    printf("GL error 0x%x\n", e);
