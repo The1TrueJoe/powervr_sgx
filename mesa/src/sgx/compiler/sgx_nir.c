@@ -1450,7 +1450,7 @@ lower_uniform_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
    snprintf(name, sizeof name, "%s", var->name);
    unsigned k = var->data.driver_location;
    nir_def *dyn = NULL; /* a dynamic offset in components (one level) */
-   unsigned dyn_range = 0;
+   unsigned dyn_range = 0, dyn_stride = 0;
    b->cursor = nir_before_instr(&in->instr);
    unsigned prec = var->data.precision;
    const struct glsl_type *t = var->type;
@@ -1491,6 +1491,7 @@ lower_uniform_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
          nir_def *i = nir_u2u32(b, p->arr.index.ssa);
          dyn = nir_imul_imm(b, i, slots4(e));
          dyn_range = len * slots4(e);
+         dyn_stride = slots4(e);
          t = e;
       } else {
          u->failed = true;
@@ -1499,6 +1500,20 @@ lower_uniform_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
       }
    }
    nir_deref_path_finish(&path);
+   /* an integer or boolean the program reads as a float: its words marked
+    * for the driver to convert (int_uniform_words) */
+   enum glsl_base_type bt = glsl_get_base_type(glsl_without_array(t));
+   if (!u->c->opts->native_integers && u->c->opts->int_uniform_words &&
+       (bt == GLSL_TYPE_INT || bt == GLSL_TYPE_UINT || bt == GLSL_TYPE_BOOL)) {
+      /* this leaf's words alone, in every element a[i] may read */
+      unsigned elems = dyn ? dyn_range / dyn_stride : 1;
+      for (unsigned e = 0; e < elems; e++)
+         for (unsigned j = 0; j < in->def.num_components; j++) {
+            unsigned w = k + e * dyn_stride + j;
+            if (w < ARRAY_SIZE(u->c->const_int))
+               u->c->const_int[w] = bt == GLSL_TYPE_BOOL ? 2 : 1;
+         }
+   }
    if (dyn) {
       unsigned n = in->def.num_components;
       for (unsigned j = 0; j < dyn_range && k + j < ARRAY_SIZE(u->c->const_fmt);
@@ -1565,6 +1580,61 @@ lower_uniform_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
       v = nir_ine_imm(b, v, 0);
    nir_def_replace(&in->def, v);
    return true;
+}
+
+/* an integer or boolean leaf's words of a uniform laid out a vec4 slot a
+ * vector (type_size_vec4), from word k */
+static void
+mark_int_leaves(struct sgx_ctx *c, const struct glsl_type *t, unsigned k)
+{
+   if (glsl_type_is_struct_or_ifc(t)) {
+      for (unsigned f = 0; f < glsl_get_length(t); f++) {
+         const struct glsl_type *ft = glsl_get_struct_field(t, f);
+         mark_int_leaves(c, ft, k);
+         k += 4 * glsl_count_vec4_slots(ft, false, false);
+      }
+   } else if (glsl_type_is_array(t)) {
+      const struct glsl_type *e = glsl_get_array_element(t);
+      unsigned n = 4 * glsl_count_vec4_slots(e, false, false);
+      for (unsigned i = 0; i < glsl_get_length(t); i++)
+         mark_int_leaves(c, e, k + i * n);
+   } else {
+      enum glsl_base_type bt = glsl_get_base_type(t);
+      if (bt != GLSL_TYPE_INT && bt != GLSL_TYPE_UINT && bt != GLSL_TYPE_BOOL)
+         return;
+      for (unsigned j = 0; j < glsl_get_vector_elements(t); j++)
+         if (k + j < ARRAY_SIZE(c->const_int))
+            c->const_int[k + j] = bt == GLSL_TYPE_BOOL ? 2 : 1;
+   }
+}
+
+/* the same for a load_uniform the driver hands over already lowered (st's,
+ * typed from the variable).  An indirect one's range may mix types (s[i] of
+ * a struct): its words are marked from the variable's own type */
+static bool
+mark_int_uniform_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   struct sgx_ctx *c = data;
+   if (in->intrinsic != nir_intrinsic_load_uniform)
+      return false;
+   nir_alu_type t = nir_alu_type_get_base_type(nir_intrinsic_dest_type(in));
+   if (t != nir_type_int && t != nir_type_uint && t != nir_type_bool)
+      return false;
+   unsigned k = nir_intrinsic_base(in);
+   if (!nir_src_is_const(in->src[0])) {
+      nir_foreach_variable_with_modes (var, b->shader, nir_var_uniform) {
+         unsigned base = var->data.driver_location;
+         if (k >= base &&
+             k < base + 4 * glsl_count_vec4_slots(var->type, false, false))
+            mark_int_leaves(c, var->type, base);
+      }
+      return false;
+   }
+   k += nir_src_as_uint(in->src[0]);
+   for (unsigned j = 0; j < in->def.num_components; j++)
+      if (k + j < ARRAY_SIZE(c->const_int))
+         c->const_int[k + j] = t == nir_type_bool ? 2 : 1;
+   return false;
 }
 
 static bool
@@ -3889,6 +3959,8 @@ sgx_lower(struct sgx_ctx *c)
    if (w && lower_noperspective(s, w))
       NIR_PASS(_, s, nir_lower_vars_to_ssa);
    NIR_PASS(_, s, lower_uniforms, c);
+   if (!c->opts->native_integers && c->opts->int_uniform_words)
+      nir_shader_intrinsics_pass(s, mark_int_uniform_instr, nir_metadata_all, c);
    if (c->p16 && s->info.stage == MESA_SHADER_FRAGMENT) {
       /* a mediump read of a texel: the texture's result in F16 (the
        * finalizer's unpack, pck.f16.u8), not f32 then converted */
