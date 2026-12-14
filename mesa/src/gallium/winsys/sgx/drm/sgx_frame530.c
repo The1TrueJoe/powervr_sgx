@@ -73,7 +73,9 @@ ht_obj_ctl(unsigned psize)
 #define HT_ISPC_CLEAR 0x0e0200ffu
 /* a stream entry's object word: b22-23 count the ISP words (the stock
  * streams: 0x4468ffff for A alone, 0x44a8ffff for A and B) */
-#define HT_STREAM_OBJ(isp) ((isp)->a & HT_ISPA_ISPC ? 0x44e8ffffu : 0x44a8ffffu)
+#define HT_ISPA_ISPB (1u << 9) /* ISP word B follows A */
+#define HT_STREAM_OBJ(isp)                                                                        \
+   (0x4428ffffu | (1u + !!((isp)->a & HT_ISPA_ISPB) + !!((isp)->a & HT_ISPA_ISPC)) << 22)
 
 /* entry e of the stream at byte offset `at`, in its blocks */
 static uint32_t *
@@ -364,6 +366,19 @@ sgxws_ht_clear_tris(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour
  * it; a later object draws only where it is set */
 #define HT_ISPA_VISIBLE 0x07f00300u
 #define HT_ISPC_VISIBLE_SET (1u << 25)
+/* SGX_HT_VISIBLE_STOCK (an experiment): the stock driver's words, ISPA
+ * 07e00100 (depth always and written, ISPC follows, no ISPB) */
+#define HT_ISPA_VISIBLE_STOCK 0x07e00100u
+
+bool
+sgxws_ht_visible_stock(void)
+{
+   static int on = -1;
+
+   if (on < 0)
+      on = getenv("SGX_HT_VISIBLE_STOCK") != NULL;
+   return on;
+}
 
 int
 sgxws_ht_visible(struct sgxws_ctx *c, const unsigned r[4], bool set)
@@ -374,7 +389,9 @@ sgxws_ht_visible(struct sgxws_ctx *c, const unsigned r[4], bool set)
                                {{x1, y0, 0, 1}, {x1, y1, 0, 1}, {x0, y1, 0, 1}}};
    static const float rgba[3][4];
    const struct sgxws_ht_isp saved[2] = {h->isp[0], h->isp[1]};
-   const struct sgxws_ht_isp isp = {HT_ISPA_VISIBLE, 0, set ? HT_ISPC_VISIBLE_SET : 0};
+   const struct sgxws_ht_isp isp = {
+      sgxws_ht_visible_stock() ? HT_ISPA_VISIBLE_STOCK : HT_ISPA_VISIBLE, 0,
+      set ? HT_ISPC_VISIBLE_SET : 0};
    int e = 0;
 
    h->isp[0] = h->isp[1] = isp;
@@ -691,7 +708,8 @@ put_isp(uint32_t *o, const struct sgxws_ht_isp *isp, uint32_t format, uint32_t s
         const uint32_t vtx[3], const float z[3])
 {
    *o++ = isp->a;
-   *o++ = isp->b;
+   if (isp->a & HT_ISPA_ISPB)
+      *o++ = isp->b;
    if (isp->a & HT_ISPA_ISPC)
       *o++ = isp->c;
    *o++ = 0x46124612;

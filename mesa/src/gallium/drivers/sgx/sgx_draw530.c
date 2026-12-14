@@ -678,7 +678,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       st->scissor[0] = sc->minx, st->scissor[1] = sc->miny;
       st->scissor[2] = sc->maxx, st->scissor[3] = sc->maxy;
    }
-   st->visible = st->scissored && !ht_writes_zs(ctx);
+   st->visible = st->scissored && (!ht_writes_zs(ctx) || sgxws_ht_visible_stock());
 
    /* the ISP words (STATE.md "ISPA", "ISPB"): the depth compare and write,
     * the colour mask; a blend's pass is translucent (o0 starts as the
