@@ -22,6 +22,7 @@
  * `sgx_divloop g` with SGX_COMPILER_DEBUG=g17colour prints each pixel's g17
  * (the instance slots the loops above share their flags through);
  * `sgx_divloop x` captures each vertex's through transform feedback.
+ * `sgx_divloop b [frames]` times loops with a uniform count.
  *
  *   SGX_DEBUG=hangabort EGL_PLATFORM=surfaceless LD_LIBRARY_PATH=<lib> \
  *     ./sgx_divloop [pattern | d] [shape]
@@ -35,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define W 64
 #define H 64
@@ -154,6 +156,80 @@ deriv(void)
 }
 
 static GLuint shader(GLenum type, const char *src);
+static GLuint program(const char *v, const char *fs);
+
+/* sgx_divloop b [frames]: loops with a uniform count, which take no vote:
+ * per frame 4096 points whose vertex shader loops n = 64 times, then the
+ * surface with a fragment loop of n = 16; glFinish each frame. Prints the
+ * median frame time */
+static const char *vs_bench = "#version 300 es\n"
+                              "uniform int n;\n"
+                              "out float v;\n"
+                              "void main() {\n"
+                              "   float a = 0.0;\n"
+                              "   for (int i = 0; i < n; i++)\n"
+                              "      a = a * 0.5 + float(i ^ gl_VertexID);\n"
+                              "   v = a;\n"
+                              "   gl_Position = vec4(float(gl_VertexID % 64) / 32.0 - 1.0,\n"
+                              "                      float(gl_VertexID / 64) / 32.0 - 1.0,\n"
+                              "                      0.0, 1.0);\n"
+                              "   gl_PointSize = 1.0;\n"
+                              "}\n";
+static const char *fs_bench = "#version 300 es\n"
+                              "precision highp float;\n"
+                              "uniform int n;\n"
+                              "out vec4 o;\n"
+                              "void main() {\n"
+                              "   float a = 0.0;\n"
+                              "   for (int i = 0; i < n; i++)\n"
+                              "      a = a * 0.5 + gl_FragCoord.x;\n"
+                              "   o = vec4(fract(a), 0.0, 0.0, 1.0);\n"
+                              "}\n";
+static const char *fs_benchpt = "#version 300 es\n"
+                                "precision mediump float;\n"
+                                "in float v;\n"
+                                "out vec4 o;\n"
+                                "void main() { o = vec4(fract(v)); }\n";
+
+static int
+cmp_double(const void *a, const void *b)
+{
+   double x = *(const double *)a, y = *(const double *)b;
+   return x < y ? -1 : x > y;
+}
+
+static void
+bench(int frames)
+{
+   GLuint pv = program(vs_bench, fs_benchpt), pf = program(vs, fs_bench);
+   double *t = calloc(frames, sizeof(*t));
+   unsigned char px[4];
+
+   glUseProgram(pv);
+   glUniform1i(glGetUniformLocation(pv, "n"), 64);
+   glUseProgram(pf);
+   glUniform1i(glGetUniformLocation(pf, "n"), 16);
+   for (int f = -20; f < frames; f++) {
+      struct timespec a, b;
+      clock_gettime(CLOCK_MONOTONIC, &a);
+      glClear(GL_COLOR_BUFFER_BIT);
+      glUseProgram(pv);
+      glDisableVertexAttribArray(0); /* (it reads none) */
+      glDrawArrays(GL_POINTS, 0, 4096);
+      glEnableVertexAttribArray(0);
+      glUseProgram(pf);
+      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+      glFinish();
+      clock_gettime(CLOCK_MONOTONIC, &b);
+      if (f >= 0)
+         t[f] = (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6;
+   }
+   glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   qsort(t, frames, sizeof(*t), cmp_double);
+   printf("bench: %d frames, median %.4f ms, p10 %.4f, p90 %.4f (pixel %u)\n",
+          frames, t[frames / 2], t[frames / 10], t[frames * 9 / 10], px[0]);
+   free(t);
+}
 
 /* for groups of four words: per byte, how many groups hold one value and
  * how many four distinct ones, and how many distinct words in all */
@@ -518,6 +594,10 @@ main(int argc, char **argv)
    glDisable(GL_DEPTH_TEST);
    glDisable(GL_BLEND);
 
+   if (argc > 1 && argv[1][0] == 'b') {
+      bench(argc > 2 ? atoi(argv[2]) : 3000);
+      return 0;
+   }
    if (argc > 1 && argv[1][0] == 'x') {
       for (int i = 0; i < (argc > 2 ? 3 : 1); i++)
          vtx(argc > 2 ? i + 1 : 0);
