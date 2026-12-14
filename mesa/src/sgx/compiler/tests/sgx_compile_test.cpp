@@ -3508,6 +3508,43 @@ TEST_F(sgx_compile_test, int_varying_as_halves)
    EXPECT_TRUE(has("pck.u16.f32")) << disasm();
 }
 
+/* A flat highp integer keeps its two exact 16-bit rows even when the rows
+ * overflow the ten sets: the layout must refuse the program instead of
+ * carrying one raw dword.  An F32 iteration only copies a flat word's bits
+ * while a scalar read through integer ALU consumes it; sent to an integer
+ * colour output, NaN comes back as 0x7fffffff and denormals as 0. */
+TEST_F(sgx_compile_test, flat_int_varying_overflow_keeps_two_exact_rows)
+{
+   native = true;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_COLOR);
+   nir_def *sum = nir_imm_int(&b, 0);
+
+   for (unsigned i = 0; i < 6; i++) {
+      char name[16];
+      snprintf(name, sizeof(name), "r%u", i);
+      nir_variable *in = var(nir_var_shader_in, glsl_ivec4_type(), name,
+                             VARYING_SLOT_VAR0 + i);
+
+      in->data.interpolation = INTERP_MODE_FLAT;
+      in->data.precision = GLSL_PRECISION_HIGH;
+      sum = nir_iadd(&b, sum, nir_load_var(&b, in));
+   }
+   nir_store_var(&b, col, nir_i2f32(&b, sum), 0xf);
+   struct sgx_varyings fv = {};
+
+   sgx_assign_varyings(b.shader, false, &fv);
+   ASSERT_EQ(fv.n, 6u);
+   for (unsigned i = 0; i < fv.n; i++) {
+      EXPECT_TRUE(fv.v[i].split) << i;
+      EXPECT_EQ(fv.v[i].rows, 2u) << i;
+   }
+   /* six ivec4s take twelve rows: packing must fail, which is how the
+    * driver refuses to link the program. */
+   EXPECT_FALSE(sgx_pack_varyings(&fv));
+}
+
 /* st packs small varyings into one ivecN, taking the precision of the first
  * contributor: a highp integer packed after a lowp one still needs both
  * exact halves, not one F32 dword. */
