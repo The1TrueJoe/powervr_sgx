@@ -358,6 +358,33 @@ sgxws_ht_clear_tris(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour
    return e;
 }
 
+/* ISP word A of the visible-bit objects (STATE.md, "Scissor and partial
+ * viewports"): pass type 3, depth always, no color or depth write, ISPB
+ * and ISPC follow.  ISPC b25-27: 1 sets each covered pixel's bit, 0 resets
+ * it; a later object draws only where it is set */
+#define HT_ISPA_VISIBLE 0x07f00300u
+#define HT_ISPC_VISIBLE_SET (1u << 25)
+
+int
+sgxws_ht_visible(struct sgxws_ctx *c, const unsigned r[4], bool set)
+{
+   struct sgxws_ht *h = c->ht;
+   const float x0 = r[0], y0 = r[1], x1 = r[2], y1 = r[3];
+   const float xyz[2][3][4] = {{{x0, y0, 0, 1}, {x1, y0, 0, 1}, {x0, y1, 0, 1}},
+                               {{x1, y0, 0, 1}, {x1, y1, 0, 1}, {x0, y1, 0, 1}}};
+   static const float rgba[3][4];
+   const struct sgxws_ht_isp saved[2] = {h->isp[0], h->isp[1]};
+   const struct sgxws_ht_isp isp = {HT_ISPA_VISIBLE, 0, set ? HT_ISPC_VISIBLE_SET : 0};
+   int e = 0;
+
+   h->isp[0] = h->isp[1] = isp;
+   for (int t = 0; t < 2 && !e; t++)
+      e = sgxws_ht_tri(c, xyz[t], rgba);
+   h->isp[0] = saved[0];
+   h->isp[1] = saved[1];
+   return e;
+}
+
 /* a vertex coordinate in 16ths of a pixel from 0x4000 (-1024 to 3071) */
 static uint32_t
 coord16(float p)
