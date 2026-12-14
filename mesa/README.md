@@ -188,6 +188,32 @@ files carry over upstream:
   `ddk-*` for the DDK. Every entry gets a reason. Skips are only for tests
   that hang the GPU.
 
+### The gate kit from CI
+
+Every PR that touches `mesa/` gets `mesa-sgx-x86_64-kit` from mesa-debian's
+`x86_64-kit` job: the `mesa/build.sh x86_64` Mesa (no LLVM, glibc 2.36 ABI),
+which runs on the CE5300 board's host as it is, so a gate needs no local
+build. `mesa-sgx-x86_64-kit.tar.gz` holds:
+- `lib/`: libEGL, libGLESv2, libgallium, libdrm, libgbm, `sgx_frame_test`, `sgx_hwt`;
+- `tests/`: the EGL + GLES programs in `mesa/tests` and `mesa/tests/perf`;
+- `deqp/`: `deqp-gles2`, `deqp-gles3`, their data and mustpass lists,
+  `deqp-runner`, `run-deqp.sh` and `ci/`, as `build-deqp.sh` lays out `out/`;
+- `HEAD`: the commit it was built from.
+
+To fetch a PR's kit (or dev's, for the baseline), unpack it on the board and run it:
+
+```sh
+gh run list --repo The1TrueJoe/powervr_sgx --workflow mesa-debian.yml --branch <branch> --limit 1
+gh run download <run id> --repo The1TrueJoe/powervr_sgx -n mesa-sgx-x86_64-kit
+# on the board, in a directory of its own
+tar -xzf mesa-sgx-x86_64-kit.tar.gz
+EGL_PLATFORM=surfaceless LD_LIBRARY_PATH=$PWD/lib SGX_DEBUG=hangabort tests/sgx_floatints
+MESA_LIB=$PWD/lib deqp/run-deqp.sh sgx
+```
+
+The kit keeps 14 days. dEQP is cached on `mesa/VERSION` and `mesa/tests/deqp`, so
+a Mesa-only change rebuilds Mesa alone.
+
 ## The gl4es ctest suite on the CE5300 board (milestone d)
 
 gl4es' `tests/` are apitrace traces with reference images (`traces/`, `refs/`,
