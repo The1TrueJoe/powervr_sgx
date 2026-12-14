@@ -523,6 +523,56 @@ lower_sincos(nir_shader *s, bool sgx530)
                               &sgx530);
 }
 
+/* fexp2 flushes its mantissa for small arguments: on the SGX545 the result
+ * is exactly 1.0 for every |x| <= 11 * 2^-24 (measured on the hardware), and
+ * only starts moving in one-ulp steps above that.  exp, pow, sinh and tanh
+ * all lower to exp2, so this single fix covers the whole family.  Recover
+ * exp2(x) = 1 + x * ln2 in that range: the quadratic term is far below an
+ * ulp of 1.  Only 32-bit arguments are touched: mediump is lowered to F16
+ * earlier, where there is no mantissa to recover.  The SGX530 keeps its
+ * own lowering (its scalar-function set differs). */
+static bool
+lower_near_exp2_instr(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   if (*(const bool *)data || alu->op != nir_op_fexp2 ||
+       alu->def.bit_size != 32)
+      return false;
+
+   b->cursor = nir_before_instr(&alu->instr);
+   nir_def *x = nir_ssa_for_alu_src(b, alu, 0);
+   nir_def *cond = nir_flt(b, nir_fabs(b, x), nir_imm_float(b, 0x1p-20f));
+   nir_def *lin = nir_fmad(b, x, nir_imm_float(b, 0.6931471805599453f),
+                           nir_imm_float(b, 1.0f));
+
+   /* Keep the original fexp2 as the false branch: nir_def_rewrite_uses
+    * redirects the old uses without removing that instruction (unlike
+    * nir_def_replace).  Both branches are built as lin first so that the
+    * rewrite cannot make the select point at itself. */
+   b->cursor = nir_after_instr(&alu->instr);
+   nir_alu_instr *sel = nir_alu_instr_create(b->shader, nir_op_bcsel);
+   sel->src[0].src = nir_src_for_ssa(cond);
+   sel->src[1].src = nir_src_for_ssa(lin);
+   sel->src[2].src = nir_src_for_ssa(lin);
+   nir_def_init(&sel->instr, &sel->def, alu->def.num_components,
+                alu->def.bit_size);
+   for (unsigned k = 0; k < alu->def.num_components; k++) {
+      sel->src[0].swizzle[k] = k;
+      sel->src[1].swizzle[k] = k;
+      sel->src[2].swizzle[k] = k;
+   }
+   nir_builder_instr_insert(b, &sel->instr);
+   nir_def_rewrite_uses(&alu->def, &sel->def);
+   nir_src_rewrite(&sel->src[2].src, &alu->def);
+   return true;
+}
+
+static bool
+lower_near_exp2(nir_shader *s, bool sgx530)
+{
+   return nir_shader_alu_pass(s, lower_near_exp2_instr,
+                              nir_metadata_control_flow, &sgx530);
+}
+
 /* sampler derefs -> texture/sampler indices: the caller's unit for the
  * sampler, else its binding */
 struct tex_ctx {
@@ -4041,6 +4091,7 @@ sgx_lower(struct sgx_ctx *c)
       NIR_PASS(_, s, uniform_formats, c);
    }
    NIR_PASS(_, s, nir_opt_dce);
+   NIR_PASS(_, s, lower_near_exp2, c->opts->sgx530);
    NIR_PASS(_, s, lower_sincos, c->opts->sgx530);
    optimize(s);
    if (c->opts->native_integers) {

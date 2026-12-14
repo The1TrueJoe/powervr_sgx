@@ -4318,3 +4318,38 @@ TEST_F(sgx_compile_test, sgx530_partial_repeat_split)
    EXPECT_GE(n[1], 4u);
    EXPECT_LT(n[0], n[1]);
 }
+
+/* exp2 flushes its mantissa for |x| below ~2^-20 on the SGX545, so exp,
+ * pow, sinh and tanh all return 1.0 (or 0.0) near one.  The compiler must
+ * emit the 1 + x*ln2 branch for those arguments: without it the program is
+ * just one fexp2 and no movc. */
+TEST_F(sgx_compile_test, fragment_exp2_near_one_has_linear_branch)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *a =
+      var(nir_var_shader_in, glsl_vec4_type(), "a", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_store_var(&b, col, nir_fexp2(&b, nir_load_var(&b, a)), 0xf);
+
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   std::string d = disasm();
+   EXPECT_NE(d.find("fexp2"), std::string::npos) << d;
+   EXPECT_NE(d.find("movc"), std::string::npos) << d;
+   EXPECT_NE(d.find("fmad"), std::string::npos) << d;
+
+   /* the SGX530 keeps its own lowering */
+   sgx530 = true;
+   sgx_shader_free(&out);
+   compiled = false;
+   ralloc_free(b.shader);
+   b.shader = NULL;
+   start(MESA_SHADER_FRAGMENT);
+   a = var(nir_var_shader_in, glsl_vec4_type(), "a", VARYING_SLOT_VAR0);
+   col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor", FRAG_RESULT_COLOR);
+   nir_store_var(&b, col, nir_fexp2(&b, nir_load_var(&b, a)), 0xf);
+   ASSERT_TRUE(compile()) << out.log;
+   std::string d530 = disasm();
+   EXPECT_EQ(d530.find("movc"), std::string::npos) << d530;
+}
