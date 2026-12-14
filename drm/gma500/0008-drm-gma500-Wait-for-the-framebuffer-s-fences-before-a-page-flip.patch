@@ -1,0 +1,45 @@
+From: Joseph Telaak <joseph@telaak.dev>
+Subject: [PATCH] drm/gma500: Wait for the framebuffer's fences before a page flip
+
+gma_crtc_page_flip() programs the new surface without looking at the
+framebuffer's reservation object. When the GPU that rendered the frame
+hasn't finished yet, the display scans out a partly drawn frame: tiles
+of the previous contents or black, most visible in a compositor's
+animations.
+
+Wait for the write fences on the new framebuffer first, interruptibly
+and without a timeout, as the atomic helpers do. The fence's driver
+signals it on completion or when it gives up on the job.
+---
+--- a/drivers/gpu/drm/gma500/gma_display.c
++++ b/drivers/gpu/drm/gma500/gma_display.c
+@@ -8,6 +8,7 @@
+  */
+ 
+ #include <linux/delay.h>
++#include <linux/dma-resv.h>
+ #include <linux/highmem.h>
+ #include <linux/iopoll.h>
+ 
+@@ -554,11 +555,21 @@ int gma_crtc_page_flip(struct drm_crtc *crtc,
+ 	const struct drm_crtc_helper_funcs *crtc_funcs = crtc->helper_private;
+ 	struct drm_device *dev = crtc->dev;
+ 	unsigned long flags;
++	long wait;
+ 	int ret;
+ 
+ 	if (!crtc_funcs->mode_set_base)
+ 		return -EINVAL;
+ 
++	/*
++	 * Don't scan out a frame the GPU is still drawing: wait for the
++	 * writes on the new framebuffer, as the atomic helpers do.
++	 */
++	wait = dma_resv_wait_timeout(fb->obj[0]->resv, DMA_RESV_USAGE_WRITE,
++				     true, MAX_SCHEDULE_TIMEOUT);
++	if (wait < 0)
++		return wait;
++
+ 	/* Using mode_set_base requires the new fb to be set already. */
+ 	crtc->primary->fb = fb;
+ 

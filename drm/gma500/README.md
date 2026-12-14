@@ -15,6 +15,13 @@ auxiliary device, `gma500_gfx.sgx`, for powervr_sgx (`CONFIG_DRM_POWERVR_SGX_GMA
 - `0005`: memory self-refresh is left off with a single pipe. With it on, the
   LVDS panel goes black (backlight on, pipe B's FIFO underruns) on an Atom
   N2600 and a D2500 laptop.
+- `0008`: a page flip waits for the SGX's write fences on the new framebuffer,
+  so a frame the GPU is still drawing isn't scanned out (tiles in GNOME's
+  animations, #334).
+- `0009`: a flipped-out framebuffer stays pinned until the flip's vblank. It
+  was unpinned while still being scanned out, which showed as a black band
+  from a scanline down under direct scanout (#335). A flip with the pipe off
+  completes at once.
 
 `pending/` holds patches that aren't applied yet (`0006`, the page-flip event fix, until it has run on Cedarview hardware).
 
