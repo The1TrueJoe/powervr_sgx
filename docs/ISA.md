@@ -431,9 +431,21 @@ two quads, one per triangle. g17 is no instance number: a quad's four share
 it with a quarter of all quads (likely the pipe). Temp arrays don't need one:
 an `l` (local) load or store is offset per instance by the hardware (hw
 1e), so the corpus's `imae.sgn pa1, r0, g17, pa1` reads as a per-pipe base.
-(g17, g21, g22, g25) may number the instances in flight: whether it does is
-a store/load test, not yet run on fragments. #279's vote keyed on g17 alone
-gives a quarter of the quads one slot, so it is wrong.
+A vote keyed on g17 alone would give a quarter of the quads one slot.
+
+**Instance slots** (hardware, 2026-12-14, `sgx_divloop x 1` with
+`g17colour` and `SGX_COMPILER_GREG=slot`): in a vertex program, key =
+g17 << 11 | g21 << 6 | g22 << 2 | g25 numbers the instances in flight, and
+a group's four are key & ~3 .. key | 3. Each vertex stored a token from
+this draw at 4 * key past a buffer's address (`st.a.d`), then loaded the
+slot of key ^ 1 (`ld.a.d`, `wdf`): in three draws of 1,024 points, every
+vertex read its lane-mate's token from that draw, none a stale, its own or
+another's. So a store is seen by the group's other instances by the time
+they load. Our compiler's group vote (`emit_quad_vote_any`, #279) is keyed
+on it. Not run in a fragment program: there g21 and g22 are one value per
+quad too, but a fragment program's store faulted the GPU once (a #279 probe,
+2026-12-13: "job page fault", then a lost device) for a reason not yet
+known, so fragment loops don't vote.
 
 ## Float, moves and dual issue (hw 00-06, 1b)
 
@@ -2504,7 +2516,9 @@ backed above; this section only collects it.
   alternating every 8 IDs still came out wrong for 408 of 4,096 vertices.
   Our compiler runs a loop with a divergent break and a known bound to that
   bound for every instance and holds each instance's values once it is
-  done (`sgx_nir.c`, `quad_loops`).
+  done (`sgx_nir.c`, `quad_loops`). In a vertex program, a loop with no
+  bound runs until none of its group's four does: each trip the four share
+  their flags through memory ("Instance slots"), capped at 65,536 trips.
 - **Calls**: `br [link]` to the function's label; the function returns with
   `lapc`; arguments and results in ordinary registers.
 - **Loops**: do-while with a float counter (`fmad r, r, c52, c52` = +1) and

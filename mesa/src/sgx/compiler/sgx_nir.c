@@ -2064,7 +2064,7 @@ quad_add_src(nir_phi_instr *phi, nir_block *pred, nir_def *d)
 }
 
 static bool
-quad_loop(nir_loop *loop, const struct quad_plan *plan, nir_variable *alive)
+quad_loop(nir_loop *loop, const struct quad_plan *plan)
 {
    bool counted = plan->counted;
    unsigned trips = plan->trips;
@@ -2189,10 +2189,7 @@ quad_loop(nir_loop *loop, const struct quad_plan *plan, nir_variable *alive)
        * its group's four, so they share their flags first (quad_vote_any,
        * through the group's slots in memory) */
       b.cursor = nir_after_phis(header);
-      nir_def *mine = &live->def;
-      if (alive)
-         mine = nir_iand(&b, mine, nir_load_var(&b, alive));
-      nir_push_if(&b, nir_ior(&b, nir_inot(&b, nir_quad_vote_any(&b, 1, mine)),
+      nir_push_if(&b, nir_ior(&b, nir_inot(&b, nir_quad_vote_any(&b, 1, &live->def)),
                               nir_uge_imm(&b, &trip->def, QUAD_ANY_TRIPS)));
       nir_jump(&b, nir_jump_break);
       nir_block *last = nir_cursor_current_block(b.cursor);
@@ -2264,46 +2261,12 @@ quad_analyze(nir_shader *s, nir_function_impl *impl)
    nir_divergence_analysis_impl(impl, s->options->divergence_analysis_options);
 }
 
-/* alive = false at each discard, true at the start (quad_loops) */
-static void
-quad_alive(nir_function_impl *impl, nir_variable *alive)
-{
-   nir_builder b = nir_builder_at(nir_before_impl(impl));
-   nir_store_var(&b, alive, nir_imm_true(&b), 1);
-   nir_foreach_block (blk, impl) {
-      nir_foreach_instr (i, blk) {
-         if (i->type != nir_instr_type_intrinsic)
-            continue;
-         nir_intrinsic_instr *in = nir_instr_as_intrinsic(i);
-         nir_def *stay;
-         b.cursor = nir_before_instr(i);
-         switch (in->intrinsic) {
-         case nir_intrinsic_terminate_if:
-         case nir_intrinsic_demote_if:
-            stay = nir_iand(&b, nir_load_var(&b, alive),
-                            nir_inot(&b, in->src[0].ssa));
-            break;
-         case nir_intrinsic_terminate:
-         case nir_intrinsic_demote:
-            stay = nir_imm_false(&b);
-            break;
-         default:
-            continue;
-         }
-         nir_store_var(&b, alive, stay, 1);
-      }
-   }
-}
-
 static bool
 quad_loops(nir_shader *s, bool report, bool any_ok)
 {
    bool progress = false;
    struct set *done = _mesa_pointer_set_create(NULL);
    nir_foreach_function_impl (impl, s) {
-      /* a discarded pixel runs on to the end (its discard takes effect
-       * there), so it stops counting for its group's loops then */
-      nir_variable *alive = NULL;
       for (;;) {
          quad_analyze(s, impl);
          struct quad_plan plan;
@@ -2312,9 +2275,7 @@ quad_loops(nir_shader *s, bool report, bool any_ok)
             break;
          if (report)
             quad_report(s, &plan, NULL);
-         if (plan.any && !alive && s->info.stage == MESA_SHADER_FRAGMENT)
-            alive = nir_local_variable_create(impl, glsl_bool_type(), "alive");
-         quad_loop(l, &plan, alive);
+         quad_loop(l, &plan);
          _mesa_set_add(done, l);
          nir_progress(true, impl, nir_metadata_none);
          progress = true;
@@ -2322,11 +2283,6 @@ quad_loops(nir_shader *s, bool report, bool any_ok)
       if (report) {
          struct quad_plan plan;
          quad_find(s, &impl->body, true, any_ok, done, &plan);
-      }
-      if (alive) {
-         quad_alive(impl, alive);
-         nir_progress(true, impl, nir_metadata_none);
-         NIR_PASS(_, s, nir_lower_vars_to_ssa);
       }
    }
    _mesa_set_destroy(done, NULL);
@@ -3889,8 +3845,11 @@ sgx_lower(struct sgx_ctx *c)
    optimize(s);
    if (c->opts->native_integers && !sgx_debug(c, SGX_DBG_NO_QUAD_LOOPS)) {
       bool q = false;
+      /* (vertex programs only: no fragment program has stored to memory
+       * yet without faulting; #279) */
       NIR_PASS(q, s, quad_loops, sgx_debug(c, SGX_DBG_LOOPS),
-               c->opts->group_k && !sgx_debug(c, SGX_DBG_NO_ANY_LOOPS));
+               c->opts->group_k && s->info.stage == MESA_SHADER_VERTEX &&
+                  !sgx_debug(c, SGX_DBG_NO_ANY_LOOPS));
       if (q)
          optimize(s);
    }

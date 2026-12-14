@@ -3327,9 +3327,9 @@ TEST_F(sgx_compile_test, mediump_int_varying_from_bcsel_and_phi_is_narrowed)
 
 /* a loop with a divergent break and no bound (the hailstone sequence of a
  * per-vertex input): with the instance slots, each trip stores the
- * instance's flag at its slot (from g17) and reads its group's four, both
- * only when the slot address isn't 0; with none, the loop keeps its plain
- * break */
+ * instance's flag at its slot (from g17, g21, g22 and g25) and reads its
+ * group's four, both only when the slot address isn't 0; with none, the
+ * loop keeps its plain break */
 TEST_F(sgx_compile_test, unbounded_divergent_loop_votes_through_the_slots)
 {
    for (unsigned k : {0u, 2044u}) {
@@ -3367,7 +3367,8 @@ TEST_F(sgx_compile_test, unbounded_divergent_loop_votes_through_the_slots)
       expect_decodes();
       std::string s = disasm();
       EXPECT_GT(out.n_flow, 0u) << s;
-      EXPECT_EQ(s.find("g17") != std::string::npos, k != 0) << s;
+      for (const char *g : {"g17", "g21", "g22", "g25"})
+         EXPECT_EQ(s.find(g) != std::string::npos, k != 0) << g << s;
       EXPECT_EQ(s.find("st.a.d") != std::string::npos, k != 0) << s;
       EXPECT_EQ(s.find("ld.a.d") != std::string::npos, k != 0) << s;
       /* with no slots (the address 0) no store or load happens */
@@ -3380,10 +3381,10 @@ TEST_F(sgx_compile_test, unbounded_divergent_loop_votes_through_the_slots)
    b = {};
 }
 
-/* the same in a fragment program with a discard ahead of the loop: a
- * discarded pixel runs on, so its flag must leave the vote (an endless loop
- * otherwise, piglit fs-discard-exit-2) */
-TEST_F(sgx_compile_test, unbounded_divergent_loop_after_a_discard)
+/* the same in a fragment program (with a discard ahead of the loop): no
+ * vote, since no fragment program has stored to memory without faulting
+ * yet (#279); the loop keeps its plain break */
+TEST_F(sgx_compile_test, unbounded_divergent_fragment_loop_keeps_its_break)
 {
    start(MESA_SHADER_FRAGMENT);
    native = true;
@@ -3409,8 +3410,9 @@ TEST_F(sgx_compile_test, unbounded_divergent_loop_after_a_discard)
    ASSERT_TRUE(compile()) << out.log;
    expect_decodes();
    std::string s = disasm();
-   EXPECT_NE(s.find("g17"), std::string::npos) << s;
-   EXPECT_NE(s.find("(!p0) st.a.d"), std::string::npos) << s;
+   EXPECT_EQ(s.find("g17"), std::string::npos) << s;
+   EXPECT_EQ(s.find("st.a.d"), std::string::npos) << s;
+   EXPECT_EQ(s.find("ld.a.d"), std::string::npos) << s;
 }
 
 /* highp integers as two exact 16-bit halves: two sets per row, written

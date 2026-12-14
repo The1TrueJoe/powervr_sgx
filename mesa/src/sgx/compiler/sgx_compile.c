@@ -3371,28 +3371,17 @@ debug_greg(struct sgx_ctx *c)
 }
 
 static void group_guard(struct sgx_ctx *c);
-/* g17colour with SGX_COMPILER_GREG=slot: store token at the instance's slot
- * (g17 << 11 | g21 << 6 | g22 << 2 | g25, masked to 13 bits, a dword each
- * past group_k's address), then read back the slot of lane g25 ^ 1. With no
- * slots (the address 0) the result is the token. To test whether that key
- * numbers the instances in flight, and a group's four see each other's
- * stores. */
-static struct sgx_ref
-debug_slot(struct sgx_ctx *c, struct sgx_ref token)
+/* the instance's slot number in vertex programs: g17 << 11 | g21 << 6 |
+ * g22 << 2 | g25, each masked to its range, so 0..8191 (ISA.md "Special
+ * registers"; SGX_GROUP_BYTES holds 8192 dwords). A group's four (g25 = 0-3)
+ * are the aligned four. Into a new vreg */
+static unsigned
+emit_instance_key(struct sgx_ctx *c)
 {
-   const struct sgx_compile_options *o = c->opts;
-   struct list_head *last = c->ins.prev;
    static const struct {
       uint8_t g, mask, shift;
    } part[4] = {{17, 3, 11}, {21, 31, 6}, {22, 15, 2}, {25, 3, 0}};
-   unsigned a = new_vreg(c, 1), t = new_vreg(c, 1), own = new_vreg(c, 1),
-            mate = new_vreg(c, 1), r = new_vreg(c, 1);
-   if (c->group_k_reg < 0)
-      c->group_k_reg = new_vreg(c, 1);
-   c->const_used[o->group_k] = 1;
-   struct sgx_ref kd[4] = {vref(c->group_k_reg, 0)},
-                  ks[1][4] = {{ref(SGX_F_U, o->group_k)}};
-   emit_runs(c, SGX_OP_MOV, 1, kd, 1, ks, &NOF, 0);
+   unsigned a = new_vreg(c, 1), t = new_vreg(c, 1);
    for (unsigned i = 0; i < 4; i++) {
       struct sgx_ref d = vref(i ? t : a, 0);
       emit_bw(c, SGX_OP_AND, d, ref(SGX_F_G, part[i].g),
@@ -3402,6 +3391,29 @@ debug_slot(struct sgx_ctx *c, struct sgx_ref token)
       if (i)
          emit_bw(c, SGX_OP_OR, vref(a, 0), vref(a, 0), d, false);
    }
+   return a;
+}
+
+/* g17colour with SGX_COMPILER_GREG=slot: store token at the instance's slot
+ * (emit_instance_key, a dword each past group_k's address), then read back
+ * the slot of lane g25 ^ 1. With no
+ * slots (the address 0) the result is the token. To test whether that key
+ * numbers the instances in flight, and a group's four see each other's
+ * stores. */
+static struct sgx_ref
+debug_slot(struct sgx_ctx *c, struct sgx_ref token)
+{
+   const struct sgx_compile_options *o = c->opts;
+   struct list_head *last = c->ins.prev;
+   unsigned t = new_vreg(c, 1), own = new_vreg(c, 1), mate = new_vreg(c, 1),
+            r = new_vreg(c, 1);
+   if (c->group_k_reg < 0)
+      c->group_k_reg = new_vreg(c, 1);
+   c->const_used[o->group_k] = 1;
+   struct sgx_ref kd[4] = {vref(c->group_k_reg, 0)},
+                  ks[1][4] = {{ref(SGX_F_U, o->group_k)}};
+   emit_runs(c, SGX_OP_MOV, 1, kd, 1, ks, &NOF, 0);
+   unsigned a = emit_instance_key(c);
    emit_bw(c, SGX_OP_SHL, vref(t, 0), vref(a, 0), ref(SGX_F_K, 2), false);
    emit_ima32(c, vref(own, 0), vref(t, 0), ref(SGX_F_K, 1),
               vref(c->group_k_reg, 0), 0);
@@ -3494,9 +3506,9 @@ group_guard(struct sgx_ctx *c)
  * one instance decides each branch for its group (ISA.md "A divergent
  * branch"), so a loop whose instances leave at different trips runs on this
  * (sgx_nir.c quad_loop). Each instance has a dword at group_k's address +
- * 4 * (g17 & 255), and its group's four are the aligned four (ISA.md
- * "Instance slots"); the mask keeps every access inside the slots whatever
- * g17 holds. At entry every instance clears its own, the invalid ones too,
+ * 4 * its key (emit_instance_key), and its group's four are the aligned four
+ * (ISA.md "Special registers"); the masks keep every access inside the
+ * slots. Vertex programs only (#279). At entry every instance clears its own, the invalid ones too,
  * so those read 0; each vote stores the flag of the valid ones and reads the
  * four with skipinv clear, so whichever instance decides has them. With no
  * slots (the address 0) nothing is stored or loaded and the vote is the
@@ -3520,9 +3532,8 @@ emit_quad_vote_any(struct sgx_ctx *c, nir_intrinsic_instr *in,
       struct sgx_ref kd[4] = {vref(c->group_k_reg, 0)},
                      ks[1][4] = {{ref(SGX_F_U, o->group_k)}};
       emit_runs(c, SGX_OP_MOV, 1, kd, 1, ks, &NOF, 0);
-      emit_bw(c, SGX_OP_AND, vref(s, 0), ref(SGX_F_G, 17), ref(SGX_F_K, 0xff),
-              false);
-      emit_bw(c, SGX_OP_SHL, vref(s, 0), vref(s, 0), ref(SGX_F_K, 2), false);
+      emit_bw(c, SGX_OP_SHL, vref(s, 0), vref(emit_instance_key(c), 0),
+              ref(SGX_F_K, 2), false);
       emit_bw(c, SGX_OP_AND, vref(q, 0), vref(s, 0), ref(SGX_F_K, ~15u),
               false);
       emit_ima32(c, vref(c->group_own, 0), vref(s, 0), ref(SGX_F_K, 1),
