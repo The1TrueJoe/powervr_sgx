@@ -1946,10 +1946,11 @@ quad_innermost(nir_block *blk)
 }
 
 /* how the loop runs to its bound: header passes, and whether it needs a
- * trip counter of its own (its limit is divergent) */
+ * trip counter of its own (its limit is divergent); or, with no bound, any:
+ * until none of the group's instances runs */
 struct quad_plan {
    unsigned trips;
-   bool counted;
+   bool counted, any;
 };
 
 /* a counter from a constant up by a constant step: its start and step */
@@ -2046,26 +2047,37 @@ quad_range_bound(nir_shader *s, nir_loop *loop, struct quad_plan *plan)
 /* a loop's longest run longer than this runs as it does without the
  * pass: as long as its first pixel's */
 #define QUAD_MAX_TRIPS 256
+/* a loop run until none of its group's four runs stops here all the same: a
+ * vote gone wrong can't run it away (a GPU timeout) */
+#define QUAD_ANY_TRIPS 65536
 
-/* why the loop can't run to its bound for the whole quad, or NULL */
+/* why the loop can't run to its bound for the whole quad, or NULL; with
+ * any_ok, a loop without one runs until none of its group's four does */
 static const char *
 quad_why(nir_shader *s, nir_loop *loop, unsigned *n_sites,
-         struct quad_plan *plan)
+         struct quad_plan *plan, bool any_ok)
 {
+   const char *unbound = NULL;
+
    *n_sites = 0;
    if (loop->divergent_continue || nir_loop_has_continue_construct(loop))
       return "a continue";
-   if (!loop->info)
-      return "no bound";
-   if (loop->info->limiting_terminator) {
+   if (!loop->info) {
+      unbound = "no bound";
+   } else if (loop->info->limiting_terminator) {
       plan->trips = loop->info->max_trip_count + 1;
       plan->counted = nir_src_is_divergent(
          &loop->info->limiting_terminator->nif->condition);
    } else if (!quad_range_bound(s, loop, plan)) {
-      return "no bound";
+      unbound = "no bound";
    }
-   if (plan->trips > QUAD_MAX_TRIPS)
-      return "a bound past 256";
+   if (!unbound && plan->trips > QUAD_MAX_TRIPS)
+      unbound = "a bound past 256";
+   if (unbound) {
+      if (!any_ok)
+         return unbound;
+      *plan = (struct quad_plan){.any = true};
+   }
    foreach_list_typed (nir_cf_node, node, node, &loop->body) {
       bool t;
       switch (node->type) {
@@ -2151,7 +2163,8 @@ quad_loop(nir_loop *loop, const struct quad_plan *plan)
       outs[n_out++] = phi;
 
    nir_phi_instr *live = quad_phi(&b, header, 1, 1);
-   nir_phi_instr *trip = counted ? quad_phi(&b, header, 1, 32) : NULL;
+   bool tripped = counted || plan->any;
+   nir_phi_instr *trip = tripped ? quad_phi(&b, header, 1, 32) : NULL;
    for (unsigned i = 0; i < n_out; i++) {
       keep[i] = quad_phi(&b, header, outs[i]->def.num_components,
                          outs[i]->def.bit_size);
@@ -2216,7 +2229,7 @@ quad_loop(nir_loop *loop, const struct quad_plan *plan)
       nir_src_rewrite(&ps->src,
                       nir_bcsel(&b, run, ps->src.ssa, &own[i]->def));
    }
-   nir_def *next = counted ? nir_iadd_imm(&b, &trip->def, 1) : NULL;
+   nir_def *next = tripped ? nir_iadd_imm(&b, &trip->def, 1) : NULL;
 
    b.cursor = nir_after_block_before_jump(pre);
    quad_add_src(live, pre, nir_imm_true(&b));
@@ -2227,12 +2240,27 @@ quad_loop(nir_loop *loop, const struct quad_plan *plan)
                                       outs[i]->def.bit_size));
       quad_add_src(keep[i], cont, held[i]);
    }
-   if (counted) {
+   if (tripped) {
       quad_add_src(trip, pre, nir_imm_int(&b, 0));
       quad_add_src(trip, cont, next);
+   }
+   if (counted) {
       /* the bound, for every pixel at once: each has left by then */
       b.cursor = nir_after_phis(header);
       nir_push_if(&b, nir_uge_imm(&b, &trip->def, trips));
+      nir_jump(&b, nir_jump_break);
+      nir_block *last = nir_cursor_current_block(b.cursor);
+      nir_pop_if(&b, NULL);
+      for (unsigned i = 0; i < n_out; i++)
+         quad_add_src(outs[i], last, &keep[i]->def);
+   }
+   if (plan->any) {
+      /* until none of the group runs: one instance decides each branch for
+       * its group's four, so they share their flags first (quad_vote_any,
+       * through the group's slots in memory) */
+      b.cursor = nir_after_phis(header);
+      nir_push_if(&b, nir_ior(&b, nir_inot(&b, nir_quad_vote_any(&b, 1, &live->def)),
+                              nir_uge_imm(&b, &trip->def, QUAD_ANY_TRIPS)));
       nir_jump(&b, nir_jump_break);
       nir_block *last = nir_cursor_current_block(b.cursor);
       nir_pop_if(&b, NULL);
@@ -2254,29 +2282,34 @@ quad_report(nir_shader *s, const struct quad_plan *plan, const char *why)
              _mesa_shader_stage_to_abbrev(s->info.stage), h[0], h[1], h[2],
              h[3], plan->trips ? (int)plan->trips : -1,
              plan->counted ? ", counted" : "",
-             why ? why : "runs to its bound for the whole quad");
+             why          ? why
+             : plan->any ? "runs until none of its group's four does"
+                          : "runs to its bound for the whole quad");
 }
 
-/* the innermost loop with a divergent break that quad_loop applies to;
- * with report, none: each such loop left is printed with the reason */
+/* the innermost loop with a divergent break that quad_loop applies to and
+ * hasn't yet (done); with report, none: each such loop left is printed with
+ * the reason */
 static nir_loop *
-quad_find(nir_shader *s, struct exec_list *list, bool report,
-          struct quad_plan *plan)
+quad_find(nir_shader *s, struct exec_list *list, bool report, bool any_ok,
+          struct set *done, struct quad_plan *plan)
 {
    foreach_list_typed (nir_cf_node, node, node, list) {
       nir_loop *found = NULL;
       if (node->type == nir_cf_node_if) {
          nir_if *nif = nir_cf_node_as_if(node);
-         found = quad_find(s, &nif->then_list, report, plan);
+         found = quad_find(s, &nif->then_list, report, any_ok, done, plan);
          if (!found)
-            found = quad_find(s, &nif->else_list, report, plan);
+            found = quad_find(s, &nif->else_list, report, any_ok, done, plan);
       } else if (node->type == nir_cf_node_loop) {
          nir_loop *l = nir_cf_node_as_loop(node);
-         found = quad_find(s, &l->body, report, plan);
-         if (!found && l->divergent_break) {
+         found = quad_find(s, &l->body, report, any_ok, done, plan);
+         /* (a loop quad_loop ran: its exit on the group's flags counts as
+          * divergent too) */
+         if (!found && l->divergent_break && !_mesa_set_search(done, l)) {
             unsigned n;
             *plan = (struct quad_plan){0};
-            const char *why = quad_why(s, l, &n, plan);
+            const char *why = quad_why(s, l, &n, plan, any_ok);
             if (report)
                quad_report(s, plan, why);
             else if (!why)
@@ -2299,27 +2332,30 @@ quad_analyze(nir_shader *s, nir_function_impl *impl)
 }
 
 static bool
-quad_loops(nir_shader *s, bool report)
+quad_loops(nir_shader *s, bool report, bool any_ok)
 {
    bool progress = false;
+   struct set *done = _mesa_pointer_set_create(NULL);
    nir_foreach_function_impl (impl, s) {
       for (;;) {
          quad_analyze(s, impl);
          struct quad_plan plan;
-         nir_loop *l = quad_find(s, &impl->body, false, &plan);
+         nir_loop *l = quad_find(s, &impl->body, false, any_ok, done, &plan);
          if (!l)
             break;
          if (report)
             quad_report(s, &plan, NULL);
          quad_loop(l, &plan);
+         _mesa_set_add(done, l);
          nir_progress(true, impl, nir_metadata_none);
          progress = true;
       }
       if (report) {
          struct quad_plan plan;
-         quad_find(s, &impl->body, true, &plan);
+         quad_find(s, &impl->body, true, any_ok, done, &plan);
       }
    }
+   _mesa_set_destroy(done, NULL);
    return progress;
 }
 
@@ -3879,7 +3915,11 @@ sgx_lower(struct sgx_ctx *c)
    optimize(s);
    if (c->opts->native_integers && !sgx_debug(c, SGX_DBG_NO_QUAD_LOOPS)) {
       bool q = false;
-      NIR_PASS(q, s, quad_loops, sgx_debug(c, SGX_DBG_LOOPS));
+      /* (vertex programs only: no fragment program has stored to memory
+       * yet without faulting; #279) */
+      NIR_PASS(q, s, quad_loops, sgx_debug(c, SGX_DBG_LOOPS),
+               c->opts->group_k && s->info.stage == MESA_SHADER_VERTEX &&
+                  !sgx_debug(c, SGX_DBG_NO_ANY_LOOPS));
       if (q)
          optimize(s);
    }

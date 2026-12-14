@@ -173,7 +173,18 @@ struct sgx_compile_options {
    } xfb[SGX_MAX_XFB_COMPONENTS];
    uint16_t xfb_stride[SGX_MAX_XFB_BUFFERS]; /* dwords per vertex */
    unsigned xfb_slot_pa, xfb_k;
+   /* the constant number whose word the driver loads with the address - 4
+    * of SGX_GROUP_BYTES of memory: a dword for each instance slot (ISA.md
+    * "Instance slots"). A vertex loop whose instances leave at different
+    * trips and that has no bound runs until none of its group's four is
+    * running, and they tell each other there (quad_vote_any). 0: none, and
+    * such a loop keeps its plain break */
+   unsigned group_k;
 };
+
+/* the instance slot buffer group_k points at, for each stage: 8192 slots of
+ * a dword */
+#define SGX_GROUP_BYTES 32768
 
 /* nir_tex_instr.backend_flags: a texelFetch lowered to txl (the driver's
  * lower_tex_array reads it too) */

@@ -648,9 +648,13 @@ on 778 piglit tests, none on dEQP-GLES2.
   whole quad, each pixel's values held once it is done (`quad_loops`;
   vertex shader loops are grouped too and get the same). The bound is
   NIR's, or a counter's against a limit whose range is known.
-  `sgx_divloop` passes. This test's loop is still wrong: it steps by a
-  per-pixel `inc` that is 0 at one pixel (the one it discards), so no
-  bound can be proven, and loops without one keep the plain break
+  `sgx_divloop` passes. A vertex loop with no bound (the `order` tests'
+  hailstone loop) runs until none of its group's four does, the four
+  sharing their flags through memory (ISA.md "Instance slots"). This
+  test's loop is still wrong: it steps by a per-pixel `inc` that is 0 at
+  one pixel (the one it discards), so no bound can be proven, and fragment
+  loops without one keep the plain break (no fragment program has stored
+  to memory without faulting yet)
 - [x] I `bindfragdata-link-error`, `bindfragdata-nonexistent-variable`,
   `getfragdatalocation`: 8 draw buffers (#245)
 - [ ] I `gl30basic` crashes: it asks for a displayed window, which the

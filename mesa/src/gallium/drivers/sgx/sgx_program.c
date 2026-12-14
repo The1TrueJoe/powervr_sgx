@@ -5523,6 +5523,11 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    }
    /* a host-tiled core (the SGX530): its instruction subset, no F16, one
     * phase (sgx_compiler.h, ht_finish_fs) */
+   /* a loop whose instances leave at different trips and that has no bound
+    * runs until none of its group's four does, through SGX_K_GROUP's
+    * memory (the instance slots are known on the SGX545 only) */
+   if (opts.native_integers && !screen->core->host_tiled)
+      opts.group_k = SGX_K_GROUP;
    if (screen->core->host_tiled) {
       opts.sgx530 = true;
       opts.f16 = opts.fs_mediump = false;
