@@ -15,6 +15,7 @@
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 
+#include "pvrsgx_ccb.h"
 #include "pvrsgx_debugfs.h"
 #include "pvrsgx_device.h"
 #include "pvrsgx_dump.h"
@@ -163,7 +164,49 @@ static int inval_probe_show(struct seq_file *m, void *unused)
 	return 0;
 }
 
+/*
+ * Probe (#375, not for merging): 20 samples, 50 ms apart, of the named
+ * registers that might move while the 3D draws, only while the GPU is awake.
+ */
+static int regsample_show(struct seq_file *m, void *unused)
+{
+	struct drm_debugfs_entry *entry = m->private;
+	struct pvrsgx_device *sdev = to_pvrsgx_device(entry->dev);
+	const struct pvrsgx_core_regs *cr = sdev->cr;
+	const u32 regs[] = {
+		cr->clkgatestatus, SGX_CR_EVENT_STATUS, SGX_CR_EVENT_STATUS2,
+		SGX_CR_BIF_INT_STAT, SGX_CR_BIF_MEM_REQ_STAT, SGX_CR_BIF_TA_REQ_BASE,
+		SGX_CR_BIF_3D_REQ_BASE, SGX_CR_BIF_ZLS_REQ_BASE, cr->dpm_progress[0],
+		cr->dpm_progress[1], cr->dpm_progress[2], cr->dpm_progress[3],
+		cr->edm_task_reg0, cr->edm_task_reg1,
+	};
+	ktime_t t0 = ktime_get();
+	int idx, awake;
+
+	if (!drm_dev_enter(entry->dev, &idx))
+		return -ENODEV;
+	awake = pm_runtime_get_if_active(sdev->base.dev);
+	if (awake <= 0 && awake != -EINVAL) {
+		drm_dev_exit(idx);
+		seq_puts(m, "asleep\n");
+		return 0;
+	}
+	seq_puts(m, "ms clkgs evst evst2 bifint memreq tareq 3dreq zlsreq tahead 3dhead tapages gblpages edm0 edm1 ccb\n");
+	for (int i = 0; i < 20; i++) {
+		seq_printf(m, "%lld", ktime_ms_delta(ktime_get(), t0));
+		for (unsigned int r = 0; r < ARRAY_SIZE(regs); r++)
+			seq_printf(m, " %08x", regs[r] ? sgx_rd(sdev, regs[r]) : 0);
+		seq_printf(m, " %llu\n", pvrsgx_ccb_consumed(sdev));
+		msleep(50);
+	}
+	if (awake > 0)
+		pm_runtime_put(sdev->base.dev);
+	drm_dev_exit(idx);
+	return 0;
+}
+
 static const struct drm_debugfs_info pvrsgx_debugfs_list[] = {
+	{ "regsample", regsample_show, 0 },
 	{ "status", status_show, 0 },
 	{ "ctlblk", ctlblk_show, 0 },
 	{ "render", render_show, 0 },
