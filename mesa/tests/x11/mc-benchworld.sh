@@ -2,7 +2,7 @@
 # Copyright © 2026 Joseph Telaak
 # SPDX-License-Identifier: MIT
 #
-# On the EA (normal boot, the old stack): makes the benchmark world that
+# On the CE5300 board (normal boot, the old stack): makes the benchmark world that
 # mc-oldnew.sh copies before every run, when the box has none
 # (/opt/minecraft/rootfs/opt/mc-ab/bench-world). A new world with the game's
 # random seed, in a game directory of its own; after it is joined, two

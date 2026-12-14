@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build dEQP-GLES2 and deqp-runner for the EA (x86_64, glibc 2.36 ABI), the
+# Build dEQP-GLES2 and deqp-runner for the CE5300 board (x86_64, glibc 2.36 ABI), the
 # way Mesa's CI builds them, plus mesa/tests/deqp/patches (.gitlab-ci/container/build-deqp.sh and
 # build-deqp-runner.sh of the Mesa release in mesa/VERSION): the same CTS
 # release, backports and patches; dEQP's surfaceless target, which renders to
@@ -79,7 +79,7 @@ if [ ! -f "$W/src/.sgx-patched" ]; then
 	touch "$W/src/.sgx-patched"
 fi
 
-# ---- deqp-gles2 for the EA
+# ---- deqp-gles2 for the CE5300 board
 # zig as the cross compiler, its target baked into wrappers (CMake drops
 # compiler arguments given any other way)
 printf '#!/bin/sh\nexec zig cc -target %s "$@"\n' "$TARGET" > "$W/zig-cc-$ARCH"

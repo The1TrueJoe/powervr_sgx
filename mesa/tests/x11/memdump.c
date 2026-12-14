@@ -4,7 +4,7 @@
  */
 
 /* memdump PHYS LEN: physical memory to stdout through an mmap of /dev/mem (the
- * EA's scanout, 0x7fc00000, stride 2944, is what simpledrm copies a frame to) */
+ * CE5300 board's scanout, 0x7fc00000, stride 2944, is what simpledrm copies a frame to) */
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>

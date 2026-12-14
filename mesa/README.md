@@ -173,10 +173,11 @@ files carry over upstream:
   - Sources and the build live in `~/.cache/sgx545/deqp` (a few GB).
   - The result is `out/`, which gets copied to the box.
   - x86_64 is ours; i386 is for the DDK.
-- On the box, `run-deqp.sh sgx|ddk` (from that `out/`) runs the GLES2
+- On the box, `run-deqp.sh sgx|ddk [gles2|gles3]` (from that `out/`) runs the
   mustpass list under `deqp-runner`:
   - pbuffers, 256×256, config `rgba8888d24s0ms0` (no stencil yet);
-  - one job (two render contexts on this GPU have locked it up);
+  - one job unless `DEQP_JOBS` says more (two render contexts on this GPU
+    have locked it up);
   - the whole run holds `/tmp/gpu.lock`.
   - Ours runs on the surfaceless EGL platform (`EGL_PLATFORM=surfaceless`,
     which `mesa/patches/0003` lets find pvrsrvkm's primary node), with
@@ -193,7 +194,7 @@ files carry over upstream:
 Every PR that touches `mesa/` gets `mesa-sgx-x86_64-kit` from mesa-debian's
 `x86_64-kit` job: the `mesa/build.sh x86_64` Mesa (no LLVM, glibc 2.36 ABI),
 which runs on the CE5300 board's host as it is, so a gate needs no local
-build. `mesa-sgx-x86_64-kit.tar.gz` holds:
+build. `mesa-sgx-x86_64-kit.tar` (plain: the board's BusyBox tar has no `-z`) holds:
 - `lib/`: libEGL, libGLESv2, libgallium, libdrm, libgbm, `sgx_frame_test`, `sgx_hwt`;
 - `tests/`: the EGL + GLES programs in `mesa/tests` and `mesa/tests/perf`;
 - `deqp/`: `deqp-gles2`, `deqp-gles3`, their data and mustpass lists,
@@ -206,9 +207,10 @@ To fetch a PR's kit (or dev's, for the baseline), unpack it on the board and run
 gh run list --repo The1TrueJoe/powervr_sgx --workflow mesa-debian.yml --branch <branch> --limit 1
 gh run download <run id> --repo The1TrueJoe/powervr_sgx -n mesa-sgx-x86_64-kit
 # on the board, in a directory of its own
-tar -xzf mesa-sgx-x86_64-kit.tar.gz
+tar -xf mesa-sgx-x86_64-kit.tar
 EGL_PLATFORM=surfaceless LD_LIBRARY_PATH=$PWD/lib SGX_DEBUG=hangabort tests/sgx_floatints
-MESA_LIB=$PWD/lib deqp/run-deqp.sh sgx
+MESA_LIB=$PWD/lib deqp/run-deqp.sh sgx              # GLES2 mustpass, one job
+MESA_LIB=$PWD/lib DEQP_JOBS=3 deqp/run-deqp.sh sgx gles3 --fraction 20
 ```
 
 The kit keeps 14 days. dEQP is cached on `mesa/VERSION` and `mesa/tests/deqp`, so

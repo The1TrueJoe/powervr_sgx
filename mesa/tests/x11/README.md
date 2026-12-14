@@ -1,18 +1,18 @@
 # X11, GLX and Minecraft on powervr_sgx
 
-An X server and GLX clients on the EA, all on our Mesa driver through powervr_sgx, with no
+An X server and GLX clients on the CE5300 board, all on our Mesa driver through powervr_sgx, with no
 gl4es and no shims in the clients. Logs: `docs/log/entries/2026-11-04-0250-*` and later.
 
 | file | runs on | what |
 |---|---|---|
 | `mkroot.py` | the Mac | a Debian bookworm amd64 root from the package index (no debootstrap, no Debian Mesa): Xorg, xkb, glxinfo/glxgears, the X11 and glvnd development files |
-| `xorg.conf` | the EA, in the root | modesetting on simpledrm (card0) with glamor; no input devices |
-| `x11-up.sh ROOT start\|stop\|run CMD` | the EA | Xorg in the root (its dev, proc, sys and tmp bound in) and clients against `:0` on our Mesa |
-| `mc-x64-stage.sh ROOT` | the EA | copies Minecraft from the box's Minecraft install into `ROOT/opt/mc-x64`, read-only on the install's side |
-| `mc-x64.sh` | the EA, in the root | Minecraft 1.7.10 on a 64-bit JVM, as the install's `minecraft-ab` |
+| `xorg.conf` | the CE5300 board, in the root | modesetting on simpledrm (card0) with glamor; no input devices |
+| `x11-up.sh ROOT start\|stop\|run CMD` | the CE5300 board | Xorg in the root (its dev, proc, sys and tmp bound in) and clients against `:0` on our Mesa |
+| `mc-x64-stage.sh ROOT` | the CE5300 board | copies Minecraft from the box's Minecraft install into `ROOT/opt/mc-x64`, read-only on the install's side |
+| `mc-x64.sh` | the CE5300 board, in the root | Minecraft 1.7.10 on a 64-bit JVM, as the install's `minecraft-ab` |
 | `ce5300-ramboot.sh KERNDIR [ddk\|open]` | the host | RAM-boots a dev `powervr-sgx-ce5310-v1` artifact on the CE5310 board and loads powervr_sgx with the named microkernel |
-| `memdump.c` | the EA | physical memory through `/dev/mem`: the scanout at 0x7fc00000, stride 2944 |
-| `mc-x64-bench.sh ROOT [SECS]` | the EA | `mcbench.sh`'s benchmark world and clicks on this path, FPS and job timeouts |
+| `memdump.c` | the CE5300 board | physical memory through `/dev/mem`: the scanout at 0x7fc00000, stride 2944 |
+| `mc-x64-bench.sh ROOT [SECS]` | the CE5300 board | `mcbench.sh`'s benchmark world and clicks on this path, FPS and job timeouts |
 
 ## From nothing to a run
 

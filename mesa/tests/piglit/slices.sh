@@ -2,7 +2,7 @@
 # Copyright © 2026 Joseph Telaak
 # SPDX-License-Identifier: MIT
 #
-# piglit's gpu profile on a shared EA in slices: drive-deqp.py piglit holds
+# piglit's gpu profile on a shared CE5300 board in slices: drive-deqp.py piglit holds
 # /tmp/gpu.lock for at most a slice, then this waits so other sessions get a
 # turn. A slice starts only on the box's normal boot with no SGX recoveries
 # that aren't ours (drive-deqp.py's box check); results carry over between
