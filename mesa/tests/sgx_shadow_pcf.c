@@ -1,0 +1,197 @@
+/*
+ * Copyright © 2026 servidorjarvis1-svg
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * sgx_shadow_pcf: a depth texture sampled through a sampler2DShadow with a
+ * LINEAR filter.  The TPU stores depth as F32 and does not filter it, so the
+ * four compares and their bilinear mix are the shader's.  A row of pixels is
+ * placed exactly on the boundary between a texel whose depth passes the
+ * compare and one whose depth fails it: the value there must be the average
+ * of the two compares (0.5), not either one.  NEAREST and a constant colour
+ * are controls for the FBO, the readback and the sampler's compare itself.
+ *
+ *   SGX_DEBUG=hangabort EGL_PLATFORM=surfaceless ./sgx_shadow_pcf
+ *
+ * zig cc -target x86-linux-gnu.2.36 -isystem <root>/usr/include -o sgx_shadow_pcf \
+ *   sgx_shadow_pcf.c <root>/usr/lib/i386-linux-gnu/libEGL.so.1 \
+ *   <root>/usr/lib/i386-linux-gnu/libGLESv2.so.2 -lm
+ */
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
+
+#define W 32
+#define H 32
+
+static int fails;
+
+static GLuint
+program(const char *fs)
+{
+   static const char *vs = "#version 300 es\n"
+                           "in vec2 a;\n"
+                           "void main() { gl_Position = vec4(a, 0.0, 1.0); }\n";
+   const char *src[2] = {vs, fs};
+   GLenum ty[2] = {GL_VERTEX_SHADER, GL_FRAGMENT_SHADER};
+   GLuint p = glCreateProgram();
+
+   for (int i = 0; i < 2; i++) {
+      GLuint s = glCreateShader(ty[i]);
+      GLint ok = 0;
+
+      glShaderSource(s, 1, &src[i], NULL);
+      glCompileShader(s);
+      glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+      if (!ok) {
+         char l[1024] = "";
+         glGetShaderInfoLog(s, sizeof l, NULL, l);
+         printf("compile: %s\n", l);
+         fails++;
+      }
+      glAttachShader(p, s);
+   }
+   glBindAttribLocation(p, 0, "a");
+   glLinkProgram(p);
+   GLint ok = 0;
+   glGetProgramiv(p, GL_LINK_STATUS, &ok);
+   if (!ok) {
+      char l[1024] = "";
+      glGetProgramInfoLog(p, sizeof l, NULL, l);
+      printf("link: %s\n", l);
+      fails++;
+   }
+   return p;
+}
+
+static void
+draw(GLuint p)
+{
+   const float v[] = {-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1};
+
+   glUseProgram(p);
+   glEnableVertexAttribArray(0);
+   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, v);
+   glDrawArrays(GL_TRIANGLES, 0, 6);
+}
+
+static void
+check(const char *name, unsigned char *px, int x, int lo, int hi)
+{
+   int r = px[4 * x];
+
+   if (r < lo || r > hi)
+      fails++;
+   printf("%-34s x=%2d r=%3u want %3d..%3d: %s\n", name, x, r, lo, hi,
+          (r >= lo && r <= hi) ? "OK" : "FAIL");
+}
+
+int
+main(void)
+{
+   EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+   EGLint maj, min;
+   GLuint fb, ct, depth, shadow_p, flat_p;
+   uint16_t d16[32 * 64];
+   unsigned char px[4 * W];
+
+   if (!eglInitialize(d, &maj, &min)) {
+      printf("eglInitialize failed\n");
+      return 1;
+   }
+   eglBindAPI(EGL_OPENGL_ES_API);
+   const EGLint ca[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                        EGL_SURFACE_TYPE, 0, EGL_NONE};
+   EGLConfig cfg;
+   EGLint n = 0;
+
+   eglChooseConfig(d, ca, &cfg, 1, &n);
+   const EGLint xa3[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_NONE};
+   EGLContext c = eglCreateContext(d, cfg, EGL_NO_CONTEXT, xa3);
+   if (c == EGL_NO_CONTEXT ||
+       !eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, c)) {
+      printf("no ES 3.0 context 0x%x\n", eglGetError());
+      return 1;
+   }
+   printf("%s\n", glGetString(GL_VERSION));
+
+   glGenTextures(1, &ct);
+   glBindTexture(GL_TEXTURE_2D, ct);
+   glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, W, H);
+   glGenFramebuffers(1, &fb);
+   glBindFramebuffer(GL_FRAMEBUFFER, fb);
+   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ct, 0);
+   if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+      printf("FBO incomplete\n");
+      return 1;
+   }
+   glViewport(0, 0, W, H);
+
+   shadow_p = program("#version 300 es\n"
+                      "precision highp float;\n"
+                      "uniform highp sampler2DShadow s;\n"
+                      "out vec4 o;\n"
+                      "void main() {\n"
+                      "  float u = (gl_FragCoord.x + 0.5) / 32.0;\n"
+                      "  o = vec4(texture(s, vec3(u, 0.5, 0.5)), 0.0, 0.0, 1.0);\n"
+                      "}\n");
+   flat_p = program("#version 300 es\n"
+                    "precision highp float;\n"
+                    "out vec4 o;\n"
+                    "void main() { o = vec4(0.5, 0.0, 0.0, 1.0); }\n");
+
+   /* control: the FBO and readback carry a known half-grey */
+   glClearColor(0, 0, 0, 1);
+   glClear(GL_COLOR_BUFFER_BIT);
+   draw(flat_p);
+   glReadPixels(0, 16, W, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   check("control flat", px, 15, 120, 135);
+
+   for (int y = 0; y < 64; y++)
+      for (int x = 0; x < 32; x++)
+         d16[y * 32 + x] = x < 16 ? 0x4000 : 0xc000; /* ~0.25 / ~0.75 */
+   glGenTextures(1, &depth);
+   glBindTexture(GL_TEXTURE_2D, depth);
+   glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, 32, 64, 0,
+                GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, d16);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+   glUseProgram(shadow_p);
+   glUniform1i(glGetUniformLocation(shadow_p, "s"), 0);
+   glActiveTexture(GL_TEXTURE0);
+   glBindTexture(GL_TEXTURE_2D, depth);
+
+   /* control: NEAREST is one compare, away from the boundary */
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+   glClear(GL_COLOR_BUFFER_BIT);
+   draw(shadow_p);
+   glReadPixels(0, 16, W, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   check("control NEAREST fail", px, 14, 0, 5);
+   check("control NEAREST pass", px, 16, 250, 255);
+
+   /* the four-tap average at the exact texel boundary */
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+   glClear(GL_COLOR_BUFFER_BIT);
+   draw(shadow_p);
+   glReadPixels(0, 16, W, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   printf("LINEAR row:");
+   for (int i = 0; i < W; i++)
+      printf(" %3u", px[4 * i]);
+   printf("\n");
+   check("LINEAR tap 15-16", px, 15, 115, 140);
+   check("LINEAR left of boundary", px, 14, 0, 5);
+   check("LINEAR right of boundary", px, 17, 250, 255);
+
+   GLenum e = glGetError();
+   printf("GL error 0x%x\n", e);
+   printf("result: %d failed\n", fails + (e != GL_NO_ERROR));
+   return fails || e != GL_NO_ERROR;
+}
