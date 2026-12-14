@@ -332,8 +332,10 @@ jobs:
             cp $I/$f $K/lib/
           done
           cp $I/gbm/dri_gbm.so $K/lib/gbm/
+          # unversioned names too: dEQP dlopens libEGL.so, libGLESv2.so
           (cd $K/lib && ln -sf libEGL.so.1.0.0 libEGL.so.1 && ln -sf libGLESv2.so.2.0.0 libGLESv2.so.2 &&
-            ln -sf libdrm.so.2.*.0 libdrm.so.2 && ln -sf libgbm.so.1.0.0 libgbm.so.1)
+            ln -sf libdrm.so.2.*.0 libdrm.so.2 && ln -sf libgbm.so.1.0.0 libgbm.so.1 &&
+            for l in libEGL libGLESv2 libdrm libgbm; do ln -sf $l.so.? $l.so; test -e $l.so || exit 1; done)
           for t in sgx_eglinfo sgx_clearcheck sgx_tricheck sgx_fbonarrow; do
             zig cc -target arm-linux-musleabihf -mcpu=cortex_a8 -O2 -Wall \
               -I build/mesa/mesa-*/include -o $K/$t mesa/tests/$t.c -L $I -lEGL -lGLESv2
