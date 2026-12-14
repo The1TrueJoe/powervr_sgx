@@ -21,7 +21,8 @@
  * a 2x2 quad instead, to show which pixels a derivative reads.
  * `sgx_divloop g` with SGX_COMPILER_DEBUG=g17colour prints each pixel's g17
  * (the instance slots the loops above share their flags through);
- * `sgx_divloop x` captures each vertex's through transform feedback.
+ * `sgx_divloop x [1 [count]]` captures each vertex's through transform
+ * feedback (with 1, the slot check, on count vertices).
  * `sgx_divloop b [frames]` times loops with a uniform count.
  *
  *   SGX_DEBUG=hangabort EGL_PLATFORM=surfaceless LD_LIBRARY_PATH=<lib> \
@@ -327,7 +328,7 @@ fslot(int pat)
 /* pat 0: print; else SGX_COMPILER_GREG=slot: each vertex should capture
  * vertex (i ^ 1)'s token from this draw (pat) */
 static void
-vtx(int pat)
+vtx(int pat, int count)
 {
    enum { N = 1024 };
    static uint32_t w[N];
@@ -352,7 +353,7 @@ vtx(int pat)
    glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, buf);
    glEnable(GL_RASTERIZER_DISCARD);
    glBeginTransformFeedback(GL_POINTS);
-   glDrawArrays(GL_POINTS, 0, N);
+   glDrawArrays(GL_POINTS, 0, count);
    glEndTransformFeedback();
    glDisable(GL_RASTERIZER_DISCARD);
    const uint32_t *m = glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0,
@@ -364,8 +365,12 @@ vtx(int pat)
    memcpy(w, m, sizeof(w));
    glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
    if (pat) {
-      int right = 0, own = 0, stale = 0, other = 0;
-      for (uint32_t i = 0; i < N; i++) {
+      /* (a vertex whose lane-mate is past the count has an invalid one) */
+      int right = 0, own = 0, stale = 0, other = 0, n = 0;
+      for (uint32_t i = 0; i < (uint32_t)count; i++) {
+         if ((i ^ 1) >= (uint32_t)count)
+            continue;
+         n++;
          if (w[i] == ((i ^ 1) | (uint32_t)pat << 16))
             right++;
          else if (w[i] == (i | (uint32_t)pat << 16))
@@ -375,9 +380,10 @@ vtx(int pat)
          else
             other++;
       }
-      printf("vertex slots, pat %d: %d of %d right (the lane-mate's), %d "
-             "their own, %d from another draw, %d another vertex's\n",
-             pat, right, N, own, stale, other);
+      printf("vertex slots, pat %d, %d vertices: %d of %d right (the "
+             "lane-mate's), %d their own, %d from another draw, %d another "
+             "vertex's\n",
+             pat, count, right, n, own, stale, other);
       for (int i = 0; i < 8; i++)
          printf(" %08x", w[i]);
       printf("\n");
@@ -506,10 +512,22 @@ run(GLuint prog, const char *shape, int vertex, int pat)
    int hist[256][256];
    int wrong = 0;
 
+   /* a fresh frame: the clear's blue is new each draw and read back before
+    * the draw (the shaders write blue 0), so a lost GPU's stale frame can't
+    * pass */
+   static int nonce;
+   nonce = nonce % 254 + 1;
    glUseProgram(prog);
    glUniform1i(glGetUniformLocation(prog, "pat"), pat);
-   glClearColor(0, 0, 1, 1);
+   glClearColor(0, 0, nonce / 255.0f, 1);
    glClear(GL_COLOR_BUFFER_BIT);
+   glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   if (px[2] != nonce) {
+      printf("%-8s pattern %d: the clear didn't land (blue %d, not %d): the "
+             "GPU is lost\n",
+             shape, pat, px[2], nonce);
+      return W * H;
+   }
    if (vertex) {
       glDisableVertexAttribArray(0);
       glDrawArrays(GL_POINTS, 0, W * H);
@@ -520,11 +538,15 @@ run(GLuint prog, const char *shape, int vertex, int pat)
    glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
 
    memset(hist, 0, sizeof(hist));
+   int undrawn = 0;
    for (int i = 0; i < W * H; i++) {
       hist[px[i * 4 + 1]][px[i * 4]]++;
-      wrong += px[i * 4] != px[i * 4 + 1] || px[i * 4 + 1] == 0;
+      undrawn += px[i * 4 + 2] != 0;
+      wrong += px[i * 4] != px[i * 4 + 1] || px[i * 4 + 1] == 0 ||
+               px[i * 4 + 2] != 0;
    }
-   printf("%-8s pattern %d: %d wrong of %d;", shape, pat, wrong, W * H);
+   printf("%-8s pattern %d: %d wrong of %d (%d undrawn);", shape, pat, wrong,
+          W * H, undrawn);
    for (int n = 0; n < 256; n++)
       for (int k = 0; k < 256; k++)
          if (hist[n][k])
@@ -599,8 +621,10 @@ main(int argc, char **argv)
       return 0;
    }
    if (argc > 1 && argv[1][0] == 'x') {
+      int count = argc > 3 ? atoi(argv[3]) : 1024;
+      count = count < 1 ? 1 : count > 1024 ? 1024 : count;
       for (int i = 0; i < (argc > 2 ? 3 : 1); i++)
-         vtx(argc > 2 ? i + 1 : 0);
+         vtx(argc > 2 ? i + 1 : 0, count);
       return 0;
    }
    if (argc > 1 && argv[1][0] == 's') {
