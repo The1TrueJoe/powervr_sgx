@@ -98,7 +98,8 @@ main(void)
    EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
    EGLint maj, min;
    GLuint fb, ct, depth, shadow_p, flat_p, mip_p, depth2, lod_p;
-   uint16_t d16[32 * 64], d0[32 * 16], d1[16 * 8];
+   GLuint mip2_p, depth4;
+   uint16_t d16[32 * 64], d0[32 * 16], d1[16 * 8], e0[32 * 16], e1[16 * 8];
    unsigned char px[4 * W];
 
    if (!eglInitialize(d, &maj, &min)) {
@@ -304,6 +305,84 @@ main(void)
       printf("%-34s x= 7 r=%3u want one compare: OK\n",
              "LOD 1 minifier, one compare", px[4 * 7]);
    }
+
+   /* A mip filter samples two levels or picks one of them, and the TPU can
+    * do neither for a shadow depth chain.  Level 0 fails the compare at the
+    * coordinate below (0.25 <= 0.5 is false) and level 1 passes it (0.75),
+    * so LINEAR between the levels gives 0.5 and NEAREST at LOD 0.6 gives 1.
+    * The coordinate is the exact centre of texel 8 of level 0. */
+   mip2_p = program("#version 300 es\n"
+                    "precision highp float;\n"
+                    "uniform highp sampler2DShadow s;\n"
+                    "uniform float lod;\n"
+                    "out vec4 o;\n"
+                    "void main() {\n"
+                    "  o = vec4(textureLod(s, vec3(8.5 / 32.0, 0.5, 0.5), lod), 0.0, 0.0, 1.0);\n"
+                    "}\n");
+   for (int y = 0; y < 16; y++)
+      for (int x = 0; x < 32; x++)
+         e0[y * 32 + x] = x < 16 ? 0x4000 : 0xc000;
+   for (int y = 0; y < 8; y++)
+      for (int x = 0; x < 16; x++)
+         e1[y * 16 + x] = x < 8 ? 0xc000 : 0x4000;
+   glGenTextures(1, &depth4);
+   glBindTexture(GL_TEXTURE_2D, depth4);
+   glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, 32, 16, 0,
+                GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, e0);
+   glTexImage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT16, 16, 8, 0,
+                GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, e1);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
+   glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_LOD, 1.0f);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+   glUseProgram(mip2_p);
+   glUniform1i(glGetUniformLocation(mip2_p, "s"), 0);
+   glActiveTexture(GL_TEXTURE0);
+   glBindTexture(GL_TEXTURE_2D, depth4);
+
+   /* control: the same coordinate at LOD 0 with no mip filter reads level 0
+    * and fails the compare, so a constant 0 here is not a readback failure. */
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+   glUniform1f(glGetUniformLocation(mip2_p, "lod"), 0.0f);
+   glClear(GL_COLOR_BUFFER_BIT);
+   draw(mip2_p);
+   glReadPixels(0, 8, W, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   check("mip control, level 0 fails", px, 8, 0, 5);
+
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+   glUniform1f(glGetUniformLocation(mip2_p, "lod"), 0.6f);
+   glClear(GL_COLOR_BUFFER_BIT);
+   draw(mip2_p);
+   glReadPixels(0, 8, W, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   printf("NEAREST_MIPMAP_NEAREST row:");
+   for (int i = 6; i < 11; i++)
+      printf(" %3u", px[4 * i]);
+   printf("\n");
+   check("mip NEAREST, level 1", px, 8, 250, 255);
+
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_LINEAR);
+   glUniform1f(glGetUniformLocation(mip2_p, "lod"), 0.5f);
+   glClear(GL_COLOR_BUFFER_BIT);
+   draw(mip2_p);
+   glReadPixels(0, 8, W, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   printf("NEAREST_MIPMAP_LINEAR row:");
+   for (int i = 6; i < 11; i++)
+      printf(" %3u", px[4 * i]);
+   printf("\n");
+   check("mip LINEAR, two levels", px, 8, 115, 140);
+
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+   glClear(GL_COLOR_BUFFER_BIT);
+   draw(mip2_p);
+   glReadPixels(0, 8, W, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   printf("LINEAR_MIPMAP_LINEAR row:");
+   for (int i = 6; i < 11; i++)
+      printf(" %3u", px[4 * i]);
+   printf("\n");
+   check("mip LINEAR+LINEAR, two levels", px, 8, 115, 140);
 
    GLenum e = glGetError();
    printf("GL error 0x%x\n", e);

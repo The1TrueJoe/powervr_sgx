@@ -1206,6 +1206,16 @@ texels, all right.
   low F16 half of the next register (LESS against 0.5: F16 0.25 gives 1.0,
   0.75 gives 0), and `.pcf.f16` reads it as an F32. On L8 both return the
   plain filtered texel, as `.pcf` does. So neither bit filters a compare.
+- **The TPU picks a shadow sample's mip level but does not blend the compares of
+  two levels** (**hardware**, 2026-12-15, `mesa/tests/sgx_shadow_pcf.c` on the
+  Clover Trail SGX545, same binary with the four taps before and after this
+  change): on a two-level depth16 chain whose level 0 fails the compare and
+  level 1 passes it, the two mip-LINEAR blends at LOD 0.5
+  (`NEAREST_MIPMAP_LINEAR` and `LINEAR_MIPMAP_LINEAR`) read 255 where mixing
+  the two levels gives 128, while the LOD-0 four-tap control reads 128 and
+  `NEAREST_MIPMAP_NEAREST` at LOD 0.6 reads 255 as expected for a single level 1.
+  With the level pick in the shader both blends read 128. This is a black-box
+  sampler probe, not an ISA reading.
 - **What GL needs** (from the DDK's desktop GL extension list, PIGLIT.md):
   - `ARB_shadow`, `EXT_shadow_funcs` (all eight compare functions) and
     `ARB_shadow_ambient`;
