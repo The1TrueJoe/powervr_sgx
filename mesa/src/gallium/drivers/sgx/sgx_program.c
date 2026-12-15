@@ -1730,7 +1730,7 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       }
       if (2 * it->set + 1 >= SGXWS_HT_MAX_SETS || slot_of_set[it->set] == 0xff ||
           n + 2 > ARRAY_SIZE(p->douti)) {
-         why = "no DOUTI left for a discard's depth plane";
+         why = "more varyings than five sets";
          break;
       }
       if (it->sample) {
