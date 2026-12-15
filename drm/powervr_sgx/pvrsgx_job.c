@@ -305,6 +305,32 @@ static bool pvrsgx_job_fault_check(struct pvrsgx_device *sdev)
 	return fault;
 }
 
+/*
+ * PROBE (#388): a BIF fault already raised when jobs complete, which then
+ * signal without an error. Log it and take the hang dump, once per reset.
+ */
+static void probe_fault_at_done(struct pvrsgx_device *sdev, struct pvrsgx_job *first,
+				struct pvrsgx_job *last)
+{
+	static u32 dumped_at = U32_MAX;
+	u32 stat;
+	int idx;
+
+	if (sdev->family->core != 545 || !READ_ONCE(sdev->powered) ||
+	    READ_ONCE(sdev->reset_count) == dumped_at || !drm_dev_enter(&sdev->base, &idx))
+		return;
+	stat = sgx_rd(sdev, SGX_CR_BIF_INT_STAT);
+	if (stat & sdev->cr->bif_int_stat_fault_req) {
+		dumped_at = READ_ONCE(sdev->reset_count);
+		drm_err(&sdev->base,
+			"probe: page fault at 0x%08x (BIF status 0x%08x) as ccb %llu..%llu complete\n",
+			sgx_rd(sdev, SGX_CR_BIF_FAULT) & sdev->cr->bif_fault_addr, stat,
+			first->ccb_seq, last->ccb_seq);
+		pvrsgx_coredump(sdev, first);
+	}
+	drm_dev_exit(idx);
+}
+
 /* Signal every job the firmware has finished. Runs in the IRQ thread and the poll work. */
 void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 {
@@ -346,6 +372,9 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 	more = !list_empty(&sdev->active);
 	spin_unlock_irqrestore(&sdev->fence_lock, flags);
 
+	if (!list_empty(&finished))
+		probe_fault_at_done(sdev, list_first_entry(&finished, struct pvrsgx_job, node),
+				    list_last_entry(&finished, struct pvrsgx_job, node));
 	list_for_each_entry(job, &finished, node) {
 		pvrsgx_prime_flush(job, true);
 		if (job->type == DRM_POWERVR_SGX_JOB_TYPE_RENDER)
