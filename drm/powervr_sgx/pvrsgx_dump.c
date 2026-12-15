@@ -20,6 +20,7 @@
 #include "pvrsgx_device.h"
 #include "pvrsgx_dump.h"
 #include "pvrsgx_fw.h"
+#include "pvrsgx_fwif.h"
 #include "pvrsgx_kobj.h"
 #include "pvrsgx_job.h"
 #include "pvrsgx_mmu.h"
