@@ -1,0 +1,99 @@
+From: Joseph Telaak <joseph@telaak.dev>
+Subject: [PATCH] drm/gma500: Honor the scaling mode property on Cedarview LVDS
+
+cdv_intel_lvds_mode_set() scales every non-native mode with the panel
+fitter's automatic scaling and never reads the connector's "scaling
+mode" property, which cdv_intel_lvds_set_property() stores. On a
+1024x600 panel, a 640x480 mode fills the panel's width and its bottom
+lines run off the panel.
+
+Read the property. With "Full aspect", scale with the fitter's
+pillarbox or letterbox mode, as Oaktrail's LVDS does, so a 4:3 mode on
+that panel becomes 800x600 in its middle. The other values scale as
+before.
+
+Make "Full aspect" the default, as i915 does for LVDS panels.
+---
+--- a/drivers/gpu/drm/gma500/cdv_intel_lvds.c
++++ b/drivers/gpu/drm/gma500/cdv_intel_lvds.c
+@@ -258,6 +258,25 @@ static void cdv_intel_lvds_commit(struct drm_encoder *encoder)
+ 	cdv_intel_lvds_set_power(dev, encoder, true);
+ }
+ 
++/* The connector's "scaling mode" property */
++static u64 cdv_intel_lvds_scaling_mode(struct drm_encoder *encoder)
++{
++	struct drm_property *prop = encoder->dev->mode_config.scaling_mode_property;
++	struct drm_connector_list_iter conn_iter;
++	struct drm_connector *connector;
++	u64 mode = DRM_MODE_SCALE_ASPECT;
++
++	drm_connector_list_iter_begin(encoder->dev, &conn_iter);
++	drm_for_each_connector_iter(connector, &conn_iter) {
++		if (connector->encoder != encoder)
++			continue;
++		drm_object_property_get_value(&connector->base, prop, &mode);
++		break;
++	}
++	drm_connector_list_iter_end(&conn_iter);
++	return mode;
++}
++
+ static void cdv_intel_lvds_mode_set(struct drm_encoder *encoder,
+ 				struct drm_display_mode *mode,
+ 				struct drm_display_mode *adjusted_mode)
+@@ -265,7 +284,7 @@ static void cdv_intel_lvds_mode_set(struct drm_encoder *encoder,
+ 	struct drm_device *dev = encoder->dev;
+ 	struct drm_psb_private *dev_priv = to_drm_psb_private(dev);
+ 	struct gma_crtc *gma_crtc = to_gma_crtc(encoder->crtc);
+-	u32 pfit_control;
++	u32 pfit_control = 0;
+ 
+ 	/*
+ 	 * The LVDS pin pair will already have been turned on in the
+@@ -274,17 +293,27 @@ static void cdv_intel_lvds_mode_set(struct drm_encoder *encoder,
+ 	 */
+ 
+ 	/*
+-	 * Enable automatic panel scaling so that non-native modes fill the
+-	 * screen.  Should be enabled before the pipe is enabled, according to
+-	 * register description and PRM.
++	 * Scale a non-native mode to the panel.  Should be enabled before the
++	 * pipe is enabled, according to register description and PRM.  "Full
++	 * aspect" keeps the mode's aspect ratio with the fitter's pillarbox or
++	 * letterbox scaling; otherwise the fitter scales automatically.
+ 	 */
+ 	if (mode->hdisplay != adjusted_mode->hdisplay ||
+-	    mode->vdisplay != adjusted_mode->vdisplay)
+-		pfit_control = (PFIT_ENABLE | VERT_AUTO_SCALE |
+-				HORIZ_AUTO_SCALE | VERT_INTERP_BILINEAR |
+-				HORIZ_INTERP_BILINEAR);
+-	else
+-		pfit_control = 0;
++	    mode->vdisplay != adjusted_mode->vdisplay) {
++		u32 scaled_width = adjusted_mode->hdisplay * mode->vdisplay;
++		u32 scaled_height = mode->hdisplay * adjusted_mode->vdisplay;
++		bool aspect = cdv_intel_lvds_scaling_mode(encoder) ==
++			      DRM_MODE_SCALE_ASPECT;
++
++		pfit_control = PFIT_ENABLE | VERT_INTERP_BILINEAR |
++			       HORIZ_INTERP_BILINEAR;
++		if (aspect && scaled_width > scaled_height)
++			pfit_control |= PFIT_SCALING_MODE_PILLARBOX;
++		else if (aspect && scaled_width < scaled_height)
++			pfit_control |= PFIT_SCALING_MODE_LETTERBOX;
++		else
++			pfit_control |= VERT_AUTO_SCALE | HORIZ_AUTO_SCALE;
++	}
+ 
+ 	pfit_control |= gma_crtc->pipe << PFIT_PIPE_SHIFT;
+ 
+@@ -557,7 +586,7 @@ void cdv_intel_lvds_init(struct drm_device *dev,
+ 	/*Attach connector properties*/
+ 	drm_object_attach_property(&connector->base,
+ 				      dev->mode_config.scaling_mode_property,
+-				      DRM_MODE_SCALE_FULLSCREEN);
++				      DRM_MODE_SCALE_ASPECT);
+ 	drm_object_attach_property(&connector->base,
+ 				      dev_priv->backlight_property,
+ 				      BRIGHTNESS_MAX_LEVEL);
