@@ -2807,7 +2807,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          if (view && view->target == PIPE_BUFFER)
             continue;
          /* an NPOT cube is read by the fragment program's taps alone
-          * (lower_npot_cube): the TPU's own read of one locks the 3D */
+          * (sgx_lower_npot_cube): the TPU's own read of one locks the 3D */
          if (view && sgx_tex_npot_cube(view->texture) &&
              (vtx || !(fs->npot_cube >> unit & 1))) {
             if (!ctx->warned_cube)
