@@ -56,6 +56,10 @@ struct ht_stage {
    int psize;  /* gl_PointSize's output, else -1 */
    bool front; /* the front's ISP words are [1] (ht_quad) */
    bool pntc;  /* the program's set 0 is gl_PointCoord (ht_point) */
+   /* gl_FrontFacing's SA word, st->sa[face_sa], per triangle (ht_emit),
+    * else -1; a quad's (a point's, a line's) always front */
+   int face_sa;
+   bool front_ccw, in_quad;
    int err;
 };
 
@@ -86,6 +90,16 @@ ht_emit(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
    if (st->prog) {
       const float *v[3] = {a->v + 4, b->v + 4, c->v + 4};
 
+      /* gl_FrontFacing: the program's g16 b0 reads 0 for both windings of
+       * our objects (STATE.md "SGX530 gl_FrontFacing"), so sa5 is the face,
+       * by the area the ISP words' face is chosen by (sgxws_ht_state; [1]
+       * is gallium's front with front_ccw) */
+      if (st->face_sa >= 0) {
+         float area = (xyz[1][0] - xyz[0][0]) * (xyz[2][1] - xyz[0][1]) -
+                      (xyz[2][0] - xyz[0][0]) * (xyz[1][1] - xyz[0][1]);
+
+         st->sa[st->face_sa] = st->in_quad || (area <= 0.0f) == st->front_ccw;
+      }
       st->err = sgxws_ht_tri_prog(st->ctx->hw, xyz, v, &st->prog_hw, st->sa, st->n_sa);
       return;
    }
@@ -305,6 +319,7 @@ ht_quad(struct ht_stage *st, const struct ht_vtx q[4], unsigned n)
    float area = (q[1].v[0] - q[0].v[0]) * (q[2].v[1] - q[0].v[1]) -
                 (q[2].v[0] - q[0].v[0]) * (q[1].v[1] - q[0].v[1]);
 
+   st->in_quad = true;
    if ((area <= 0.0f) == st->front) {
       ht_put(st, &q[0], &q[1], &q[2], n);
       ht_put(st, &q[0], &q[2], &q[3], n);
@@ -312,6 +327,7 @@ ht_quad(struct ht_stage *st, const struct ht_vtx q[4], unsigned n)
       ht_put(st, &q[0], &q[2], &q[1], n);
       ht_put(st, &q[0], &q[3], &q[2], n);
    }
+   st->in_quad = false;
 }
 
 /* a point: a square its size wide (gl_PointSize, clamped, or the
@@ -836,10 +852,10 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          st->prog_hw.psize = psize;
       }
    }
-   /* gl_FrontFacing: g16 b0 (the winding) ^ sa5 b0 (SGX_SA_FRONT, ISA.md
-    * "gl_FrontFacing"), sa5 = 1 where counter-clockwise is front */
+   /* gl_FrontFacing: g16 b0 ^ sa5 b0 (SGX_SA_FRONT, ISA.md "gl_FrontFacing"),
+    * sa5 the triangle's face (ht_emit) */
    if (kind == SGX_SHADER_COMPILED && fs->uses_front_face &&
-       !ht_sa_word(st, SGX_SA_FRONT, !(ctx->rasterizer && ctx->rasterizer->base.front_ccw)))
+       !ht_sa_word(st, SGX_SA_FRONT, 1))
       return;
    /* a discard: punch-through objects (ISPA pass type 4), and the visibility
     * test's words in sa3, sa4 ahead of the program's constants, as on the
@@ -894,6 +910,11 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
                      ? draw_find_shader_output(draw, TGSI_SEMANTIC_PSIZE, 0)
                      : -1;
       st->front = hs.stencil && hs.two_sided && ctx->rasterizer->base.front_ccw;
+      st->front_ccw = ctx->rasterizer->base.front_ccw;
+      st->in_quad = false;
+      st->face_sa = kind == SGX_SHADER_COMPILED && fs->uses_front_face
+                       ? SGX_SA_FRONT - st->prog_hw.sa_base
+                       : -1;
       st->err = 0;
       st->textured = kind == SGX_SHADER_FS_TEXTURE;
       st->prog = kind == SGX_SHADER_COMPILED ? fs : NULL;
