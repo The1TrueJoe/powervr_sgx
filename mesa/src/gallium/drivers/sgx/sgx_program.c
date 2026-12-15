@@ -6569,10 +6569,12 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
       /* CLAMP_TO_BORDER (st/mesa lowers GL_CLAMP to it): the border color in
        * the program (lower_border), LINEAR at one level mixed in by weight
        * or as four taps (lower_srgb_filter).  Not for a cube (no border), depth, or a view
-       * decoded after the sample (sRGB, snorm) */
+       * decoded after the sample (sRGB, snorm), nor with SGX_DEBUG=noborder
+       * (the TPU's edge clamp) */
       const struct pipe_sampler_state *bs = samplers[unit];
 
       if (bs && unit < SGX_K_BORDER_UNITS &&
+          !(sgx_drv_debug & SGX_DEBUG_NO_BORDER) &&
           v->target != PIPE_TEXTURE_CUBE &&
           v->target != PIPE_TEXTURE_CUBE_ARRAY &&
           !util_format_is_srgb(v->format) && !sgx_tex_snorm(v->format) &&

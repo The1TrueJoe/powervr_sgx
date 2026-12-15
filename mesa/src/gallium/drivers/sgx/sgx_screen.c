@@ -88,6 +88,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "no transform feedback (EXT_transform_feedback: a vertex program st's what it captures, docs/GL3.md H4, 4 buffers of 32 separate or 64 interleaved components; st packs varyings with it on), and so no ES 3.0"},
    {"nobigvary", SGX_DEBUG_NO_BIGVARY,
     "ES 2.0's varying limits, not ES 3.0's 16 vec4 (64 components) out of a vertex program and into a fragment one (Chromium's ES 3.0 contexts require them; the hardware's ten texture coordinate sets hold 40, and a program past them fails to link, with the reason)"},
+   {"noborder", SGX_DEBUG_NO_BORDER,
+    "CLAMP_TO_BORDER (and GL_CLAMP under LINEAR) clamped to the edge by the TPU, as 0.2.4 and earlier did, not the border color in the program"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
     "send SGX_FLUSH_HW_RENDER_TARGET at a target's destruction (hangs a srvinit microkernel)"},
    DEBUG_NAMED_VALUE_END};

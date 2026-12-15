@@ -1016,6 +1016,11 @@ four taps (`lower_srgb_filter`, each tap choosing on its own), 56 ms with
 the first weighted version and 41.0 ms now. The rest is about 5 ms of GPU
 ALU a frame: 1/q, two axes, the product and the mix.
 
+`SGX_DEBUG=noborder` turns the lowering off: CLAMP_TO_BORDER clamps to the
+edge in the texture unit, as 0.2.4 and earlier did. It is there to measure
+what the border costs in a real application (Doom 3's light images are
+CLAMP_TO_BORDER with a border of 0).
+
 The four taps stay for a 3D texture's r axis, a sampler with one filter
 NEAREST, and float planes, which the unit doesn't filter. Not lowered:
 cube maps (no border), depth and shadow samples, sRGB and snorm views
