@@ -1699,8 +1699,8 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       why = "gl_FragDepth";
    else if (out->mem_dwords)
       why = "constants past sa127";
-   else if (vary->point_size || vary->colour)
-      why = "gl_PointCoord or the vertex colour";
+   else if (vary->colour)
+      why = "the vertex colour";
    for (unsigned j = 0; !why && j < info->n_deps; j++)
       if (info->deps[j].fetch || info->deps[j].f16 || info->deps[j].plane ||
           info->deps[j].state_in_r)
@@ -1721,7 +1721,10 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
    for (unsigned i = 0; !why && i < out->n_iters; i++) {
       const struct sgx_iter_info *it = &out->iters[i];
 
-      if (it->f16 || it->pointcoord || it->flat || it->pa != pa ||
+      /* (gl_PointCoord: set 0, its corners the draw's, ht_point) */
+      if (it->pointcoord)
+         slot_of_set[0] = SGX_HT_SLOT_PNTC;
+      if (it->f16 || it->flat || it->pa != pa ||
           (it->sample ? it->proj || it->regs != 1 : it->regs != it->comps)) {
          why = it->sample ? "a projected texture sample" : "an iteration not plain F32";
          break;
