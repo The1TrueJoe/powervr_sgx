@@ -1169,8 +1169,8 @@ texels, all right.
     (the strided pitch) read zero or fault when changed; T0 b30 and b31 move
     where the result lands. Drivers should leave those bits as the DDK sets
     them.
-  - Not tested: whether ref is clamped to [0, 1], `.pcf16`, projected
-    forms, and cube shadow.
+  - Not tested: whether ref is clamped to [0, 1], projected forms, and
+    cube shadow (`.pcf16`: below).
 - **The sampler compare is exact to one ULP on the Clover Trail SGX545**
   (**hardware**, 2026-12-14, `tools/isa/hwt_sh2d.py` through `sgx_hwt`): a
   16x16 F32 depth texture stored with the DDK's words (T0 `00060e00`, T1
@@ -1194,6 +1194,12 @@ texels, all right.
   the format's own result, not T3's F32. The compare happens only on the
   F32 format 0x12, which the TPU does not filter, so a LINEAR compare's
   four taps are the shader's.
+- **`.pcf16` is the compare with an F16 reference** (**hardware**,
+  2026-12-15, `tools/isa/hwt_pcf10.py`): with F16 coordinates (two to a
+  register), `.pcf16.f16` on the F32 depth format reads the reference as the
+  low F16 half of the next register (LESS against 0.5: F16 0.25 gives 1.0,
+  0.75 gives 0), and `.pcf.f16` reads it as an F32. On L8 both return the
+  plain filtered texel, as `.pcf` does. So neither bit filters a compare.
 - **What GL needs** (from the DDK's desktop GL extension list, PIGLIT.md):
   - `ARB_shadow`, `EXT_shadow_funcs` (all eight compare functions) and
     `ARB_shadow_ambient`;
