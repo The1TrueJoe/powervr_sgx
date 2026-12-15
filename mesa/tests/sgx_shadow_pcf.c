@@ -11,8 +11,10 @@
  * compare and one whose depth fails it: the value there must be the average
  * of the two compares (0.5), not either one.  NEAREST and a constant colour
  * are controls for the FBO, the readback and the sampler's compare itself.
+ * The four taps are opt-in (shadowpcf, docs/GL3.md): without it a LINEAR
+ * compare is the nearest texel's and the boundary rows fail.
  *
- *   SGX_DEBUG=hangabort EGL_PLATFORM=surfaceless ./sgx_shadow_pcf
+ *   SGX_DEBUG=hangabort,shadowpcf EGL_PLATFORM=surfaceless ./sgx_shadow_pcf
  *
  * zig cc -target x86-linux-gnu.2.36 -isystem <root>/usr/include -o sgx_shadow_pcf \
  *   sgx_shadow_pcf.c <root>/usr/lib/i386-linux-gnu/libEGL.so.1 \

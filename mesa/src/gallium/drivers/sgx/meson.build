@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 files_sgx = files(
+  'driinfo_sgx.h',
   'sgx_context.c',
   'sgx_context.h',
   'sgx_draw.c',

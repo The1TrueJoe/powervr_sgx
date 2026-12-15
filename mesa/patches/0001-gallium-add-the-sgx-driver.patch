@@ -47,12 +47,16 @@ diff --git a/src/gallium/auxiliary/target-helpers/drm_helper.h b/src/gallium/aux
 index 65481b3..499b4ef 100644
 --- a/src/gallium/auxiliary/target-helpers/drm_helper.h
 +++ b/src/gallium/auxiliary/target-helpers/drm_helper.h
-@@ -414,6 +414,23 @@ DRM_DRIVER_DESCRIPTOR(lima, lima_driconf, ARRAY_SIZE(lima_driconf))
+@@ -414,6 +414,27 @@ DRM_DRIVER_DESCRIPTOR(lima, lima_driconf, ARRAY_SIZE(lima_driconf))
  DRM_DRIVER_DESCRIPTOR_STUB(lima)
  #endif
  
 +#ifdef GALLIUM_SGX
 +#include "sgx/sgx_public.h"
++
++const driOptionDescription sgx_driconf[] = {
++      #include "sgx/driinfo_sgx.h"
++};
 +
 +static struct pipe_screen *
 +pipe_sgx_create_screen(int fd, const struct pipe_screen_config *config)
@@ -62,7 +66,7 @@ index 65481b3..499b4ef 100644
 +   screen = sgx_drm_screen_create(fd, config);
 +   return screen ? debug_screen_wrap(screen) : NULL;
 +}
-+DRM_DRIVER_DESCRIPTOR(sgx, NULL, 0)
++DRM_DRIVER_DESCRIPTOR(sgx, sgx_driconf, ARRAY_SIZE(sgx_driconf))
 +
 +#else
 +DRM_DRIVER_DESCRIPTOR_STUB(sgx)

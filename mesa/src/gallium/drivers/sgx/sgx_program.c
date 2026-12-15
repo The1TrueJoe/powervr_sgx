@@ -6722,8 +6722,11 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
              * only for magnification; a minified sample keeps one compare
              * (lower_shadow_filter decides it from the LOD).  SGX530 keeps
              * every compare in the shader (host_tiled) and never takes
-             * either path. */
-            if (!host_tiled && ss->mag_img_filter == PIPE_TEX_FILTER_LINEAR) {
+             * either path.  The taps cost about 4x one compare, so they
+             * are opt-in (SGX_DEBUG=shadowpcf, driconf sgx_shadow_pcf):
+             * by default a LINEAR compare is the nearest texel's. */
+            if (!host_tiled && (sgx_drv_debug & SGX_DEBUG_SHADOW_PCF) &&
+                ss->mag_img_filter == PIPE_TEX_FILTER_LINEAR) {
                if (ss->min_img_filter == PIPE_TEX_FILTER_LINEAR)
                   k->shadow_lin |= 1u << unit;
                else
