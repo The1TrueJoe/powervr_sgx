@@ -205,7 +205,9 @@ struct sgxws_ht {
    unsigned n_set_data, max_set_data;
    /* and their secondary attributes, a block a draw (16-byte aligned) */
    uint32_t *sa_data;
-   unsigned n_sa_data, max_sa_data, last_sa, last_n_sa;
+   /* the last two blocks, reused (a program reading gl_FrontFacing
+    * alternates two, sgx_draw530.c) */
+   unsigned n_sa_data, max_sa_data, last_sa[2], last_n_sa[2];
 };
 
 static const uint32_t nop_shader[4] = {0x00000000, 0xfa440700, 0x00000000, 0xf8040140};
@@ -280,7 +282,7 @@ sgxws_ht_begin(struct sgxws_ctx *c)
    c->ht->n_progs = 0;
    c->ht->n_set_data = 0;
    c->ht->n_sa_data = 0;
-   c->ht->last_n_sa = 0;
+   c->ht->last_n_sa[0] = c->ht->last_n_sa[1] = 0;
    c->ht->isp[0] = c->ht->isp[1] = (struct sgxws_ht_isp){HT_ISPA_DEFAULT, HT_ISPB_DEFAULT};
 }
 
@@ -571,9 +573,11 @@ add_sa(struct sgxws_ht *h, const uint32_t *sa, unsigned n, unsigned *at)
 {
    unsigned size = ALIGN_POT(n, 4);
 
-   if (h->last_n_sa == n && !memcmp(h->sa_data + h->last_sa, sa, n * 4)) {
-      *at = h->last_sa;
-      return 0;
+   for (unsigned i = 0; i < 2; i++) {
+      if (h->last_n_sa[i] == n && !memcmp(h->sa_data + h->last_sa[i], sa, n * 4)) {
+         *at = h->last_sa[i];
+         return 0;
+      }
    }
    if (h->n_sa_data + size > h->max_sa_data) {
       unsigned m = MAX2(1024, 2 * (h->n_sa_data + size));
@@ -586,8 +590,10 @@ add_sa(struct sgxws_ht *h, const uint32_t *sa, unsigned n, unsigned *at)
    }
    memset(h->sa_data + h->n_sa_data, 0, size * 4);
    memcpy(h->sa_data + h->n_sa_data, sa, n * 4);
-   *at = h->last_sa = h->n_sa_data;
-   h->last_n_sa = n;
+   h->last_sa[1] = h->last_sa[0];
+   h->last_n_sa[1] = h->last_n_sa[0];
+   *at = h->last_sa[0] = h->n_sa_data;
+   h->last_n_sa[0] = n;
    h->n_sa_data += size;
    return 0;
 }
