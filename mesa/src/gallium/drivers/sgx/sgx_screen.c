@@ -726,7 +726,8 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
    if (!screen)
       return NULL;
    sgx_drv_debug = debug_get_option_sgx_drv_debug();
-   if (config && config->options &&
+   /* A frontend that parsed no driconf (EGL surfaceless) passes an empty cache. */
+   if (config && config->options && config->options->info &&
        driCheckOption(config->options, "sgx_shadow_pcf", DRI_BOOL) &&
        driQueryOptionb(config->options, "sgx_shadow_pcf"))
       sgx_drv_debug |= SGX_DEBUG_SHADOW_PCF;
