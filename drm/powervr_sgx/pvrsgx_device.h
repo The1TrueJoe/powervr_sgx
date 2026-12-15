@@ -131,6 +131,23 @@ struct pvrsgx_fw {
 #define PVRSGX_VDC_IRQ_SGX		BIT(18)
 
 /**
+ * struct pvrsgx_kobj_gone - An unmapped kernel object, for a fault's dump.
+ * @start: Its device address.
+ * @size: Its size in bytes.
+ * @creator: Who made it.
+ * @ccb_issued: Kernel CCB commands issued when it was unmapped.
+ * @range: Its &enum pvrsgx_krange.
+ * @transfer: A transfer context's.
+ */
+struct pvrsgx_kobj_gone {
+	u32 start, size;
+	unsigned long creator;
+	u64 ccb_issued;
+	u8 range;
+	bool transfer;
+};
+
+/**
  * struct pvrsgx_device - The SGX545
  */
 struct pvrsgx_device {
@@ -284,7 +301,7 @@ struct pvrsgx_device {
 		struct shrinker *shrinker;
 	} pool;
 
-	/** @kobj_lock: Protects @krange, @graveyard and @kobj_unmapped. */
+	/** @kobj_lock: Protects @krange, @graveyard, @kobj_unmapped and @kobj_gone. */
 	struct mutex kobj_lock;
 	/** @krange: Allocators of the device-wide kernel object ranges. */
 	struct drm_mm krange[PVRSGX_KRANGE_COUNT];
@@ -292,6 +309,10 @@ struct pvrsgx_device {
 	struct list_head graveyard;
 	/** @kobj_unmapped: Unmapped kernel objects waiting for a BIF TLB invalidate. */
 	struct list_head kobj_unmapped;
+	/** @kobj_gone: The last kernel objects unmapped, for a fault's dump (a ring). */
+	struct pvrsgx_kobj_gone kobj_gone[32];
+	/** @kobj_gone_next: The next @kobj_gone entry to write. */
+	unsigned int kobj_gone_next;
 	/** @renders_submitted: Render jobs handed to the firmware, for reaping @graveyard. */
 	u64 renders_submitted;
 	/** @transfers_submitted: Likewise for transfer jobs (under @kobj_lock). */

@@ -91,6 +91,7 @@ struct pvrsgx_kobj *pvrsgx_kobj_create(struct pvrsgx_device *sdev, enum pvrsgx_k
 	if (!o)
 		return ERR_PTR(-ENOMEM);
 	o->range = range;
+	o->creator = _RET_IP_;
 	o->mm = per_vm ? &vm->params : &sdev->krange[range];
 	mutex_lock(&sdev->kobj_lock);
 	err = drm_mm_insert_node_in_range(o->mm, &o->node, PAGE_ALIGN(size), PAGE_SIZE,
@@ -130,6 +131,21 @@ err_free:
 	return ERR_PTR(err);
 }
 
+/* Remember it for a fault's dump: a fault in it after this is a late use. */
+static void kobj_gone(struct pvrsgx_device *sdev, struct pvrsgx_kobj *o)
+{
+	struct pvrsgx_kobj_gone *g;
+
+	mutex_lock(&sdev->kobj_lock);
+	g = &sdev->kobj_gone[sdev->kobj_gone_next++ % ARRAY_SIZE(sdev->kobj_gone)];
+	*g = (struct pvrsgx_kobj_gone){
+		.start = kobj_va(o), .size = o->km.size, .creator = o->creator,
+		.ccb_issued = READ_ONCE(sdev->ccb_issued), .range = o->range,
+		.transfer = o->transfer,
+	};
+	mutex_unlock(&sdev->kobj_lock);
+}
+
 static void kobj_unmap(struct pvrsgx_kobj *o)
 {
 	struct pvrsgx_vm *vm = o->vm;
@@ -161,6 +177,7 @@ void pvrsgx_kobj_free_unused(struct pvrsgx_device *sdev, struct pvrsgx_kobj **o)
 {
 	if (IS_ERR_OR_NULL(*o) || WARN_ON((*o)->pack))
 		return;
+	kobj_gone(sdev, *o);
 	kobj_unmap(*o);
 	kobj_free(sdev, *o);
 	*o = NULL;
@@ -208,8 +225,10 @@ void pvrsgx_kobj_reap(struct pvrsgx_device *sdev, u64 renders_done, u64 transfer
 	mutex_unlock(&sdev->kobj_lock);
 
 	if (!list_empty(&dead)) {
-		list_for_each_entry(o, &dead, grave)
+		list_for_each_entry(o, &dead, grave) {
+			kobj_gone(sdev, o);
 			kobj_unmap(o);
+		}
 		/* The next command carries the invalidate. */
 		mutex_lock(&sdev->ccb_lock);
 		sdev->fw.cache_control |= PVRSGX_CC_INVAL_BIF_PT | PVRSGX_CC_INVAL_BIF_PD;
@@ -277,6 +296,42 @@ bool pvrsgx_kobj_pending(struct pvrsgx_device *sdev, struct pvrsgx_kobj_counts *
 	return true;
 }
 
+/*
+ * For a fault's dump: the live kernel object at addr, and the unmapped ones
+ * that held it, newest first. Never sleeps: nothing if busy.
+ */
+void pvrsgx_kobj_dump_owner(struct seq_buf *sb, struct pvrsgx_device *sdev, u32 addr)
+{
+	unsigned int n = ARRAY_SIZE(sdev->kobj_gone);
+	struct drm_mm_node *node;
+
+	if (!mutex_trylock(&sdev->kobj_lock)) {
+		seq_buf_puts(sb, "  kernel objects: busy\n");
+		return;
+	}
+	for (int r = 0; r < PVRSGX_KRANGE_COUNT; r++) {
+		drm_mm_for_each_node(node, &sdev->krange[r]) {
+			struct pvrsgx_kobj *o = container_of(node, struct pvrsgx_kobj, node);
+
+			if (addr - node->start < node->size)
+				seq_buf_printf(sb, "  live: 0x%08llx+0x%llx range %d%s by %ps\n",
+					       node->start, node->size, r,
+					       o->transfer ? " transfer" : "", (void *)o->creator);
+		}
+	}
+	for (unsigned int i = 1; i <= min(sdev->kobj_gone_next, n); i++) {
+		const struct pvrsgx_kobj_gone *g =
+			&sdev->kobj_gone[(sdev->kobj_gone_next - i) % n];
+
+		if (addr - g->start < g->size)
+			seq_buf_printf(sb, "  gone: 0x%08x+0x%x range %u%s by %ps, ccb %llu\n",
+				       g->start, g->size, g->range,
+				       g->transfer ? " transfer" : "", (void *)g->creator,
+				       g->ccb_issued);
+	}
+	mutex_unlock(&sdev->kobj_lock);
+}
+
 void pvrsgx_kobj_drop(struct pvrsgx_device *sdev, struct pvrsgx_kobj **o)
 {
 	pvrsgx_kobj_release(sdev, *o);
@@ -300,6 +355,7 @@ int pvrsgx_kobj_new(struct pvrsgx_device *sdev, struct pvrsgx_kobj **dst,
 
 	if (IS_ERR(o))
 		return PTR_ERR(o);
+	o->creator = _RET_IP_;
 	*dst = o;
 	return 0;
 }
