@@ -1035,11 +1035,18 @@ encode_srgb16_rect(struct sgx_resource *res, unsigned level,
    struct pipe_resource *prsc = &res->base;
    unsigned w = u_minify(prsc->width0, level),
             h = u_minify(prsc->height0, level);
-   size_t stride = util_format_get_stride(prsc->format, w);
+   size_t src_stride = util_format_get_stride(prsc->format, w);
+   unsigned cbpp = util_format_get_blocksize(prsc->format);
+   size_t stride = (size_t)sgx_tex_bpp(prsc->format) * w;
    size_t ps = sgx_tex_srgb16_stride(prsc);
    bool rgbx = prsc->format == PIPE_FORMAT_R8G8B8X8_SRGB;
    static util_once_flag once = UTIL_ONCE_FLAG_INIT;
    uint8_t *tmp;
+   /* the decoded copy is two planes of words, one word a texel even when
+    * the CPU copy widens R8 / RG8 to RGBA8: copy the staging rows as RGBA8 */
+   struct sgx_resource rgbares = *res;
+
+   rgbares.base.format = PIPE_FORMAT_R8G8B8A8_UNORM;
 
    x1 = MIN2(x1, w);
    y1 = MIN2(y1, h);
@@ -1051,15 +1058,19 @@ encode_srgb16_rect(struct sgx_resource *res, unsigned level,
       return;
    for (unsigned p = 0; p < 2; p++) {
       for (unsigned y = y0; y < y1; y++) {
-         const uint8_t *t = src + y * stride + (size_t)x0 * 4;
+         const uint8_t *t = src + y * src_stride + (size_t)x0 * cbpp;
          uint32_t *o = (uint32_t *)(tmp + (y - y0) * stride) + x0;
 
-         for (unsigned x = x0; x < x1; x++, t += 4)
-            *o++ = p ? srgb16_lut[t[2]] | (rgbx ? 0xffffu : t[3] * 257u) << 16
-                     : srgb16_lut[t[0]] | (uint32_t)srgb16_lut[t[1]] << 16;
+         for (unsigned x = x0; x < x1; x++, t += cbpp) {
+            uint8_t px[4] = {0, 0, 0, 255};
+
+            memcpy(px, t, cbpp);
+            *o++ = p ? srgb16_lut[px[2]] | (rgbx ? 0xffffu : px[3] * 257u) << 16
+                     : srgb16_lut[px[0]] | (uint32_t)srgb16_lut[px[1]] << 16;
+         }
       }
       /* (rows from y0: copy_rect reads row y at y * stride) */
-      copy_rect(res, level, -1, tmp - (ptrdiff_t)y0 * stride,
+      copy_rect(&rgbares, level, -1, tmp - (ptrdiff_t)y0 * stride,
                 (uint8_t *)res->srgb16.map + p * ps + off, x0, y0, x1, y1);
    }
    free(tmp);
@@ -1194,8 +1205,11 @@ fill_tail_layer(struct sgx_resource *res, unsigned layer, unsigned last,
                           0.25f;
          }
       }
+      unsigned rbpp = s16 ? sgx_tex_bpp(f) : cbpp;
+
       for (unsigned y = 0; y < nh; y++)
-         util_format_pack_rgba(f, row + (size_t)y * nw * cbpp,
+         util_format_pack_rgba(s16 && cbpp < rbpp ? PIPE_FORMAT_R8G8B8A8_UNORM : f,
+                               row + (size_t)y * nw * rbpp,
                                b + (size_t)y * nw * 4, nw);
       if (s16)
          encode_srgb16_rect(res, l, row, sgx_tex_offset(prsc, l, layer), 0, 0,
@@ -1227,7 +1241,7 @@ fill_tail_s16(struct sgx_resource *res, bool s16)
       return;
    a = malloc((size_t)w * h * 4 * sizeof(float));
    b = malloc((size_t)w * h * 4 * sizeof(float));
-   row = malloc((size_t)w * h * cbpp);
+   row = malloc((size_t)w * h * (s16 ? sgx_tex_bpp(prsc->format) : cbpp));
    if (!a || !b || !row)
       goto out;
    for (unsigned layer = 0; layer < layers; layer++)
@@ -1529,7 +1543,9 @@ sgx_tex_srgb16(const struct pipe_sampler_view *view,
        sgx_screen(prsc->screen)->core->host_tiled ||
        view->format != prsc->format ||
        (prsc->format != PIPE_FORMAT_R8G8B8A8_SRGB &&
-        prsc->format != PIPE_FORMAT_R8G8B8X8_SRGB) ||
+        prsc->format != PIPE_FORMAT_R8G8B8X8_SRGB &&
+        prsc->format != PIPE_FORMAT_R8_SRGB &&
+        prsc->format != PIPE_FORMAT_R8G8_SRGB) ||
        !res->texture || !res->data || res->shared || res->targeted ||
        res->plane_format ||
        (prsc->target != PIPE_TEXTURE_2D &&
