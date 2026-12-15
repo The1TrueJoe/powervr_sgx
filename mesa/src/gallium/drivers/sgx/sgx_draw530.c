@@ -781,6 +781,16 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
             return;
          }
       }
+      /* a discard runs as two phases, the color out the second
+       * (sgxws_ht_upload_fs): no blended or masked variant of it yet */
+      if (st->prog_hw.doutu1 && epilogue && hs.color_mask) {
+         if (!ctx->warned_shader) {
+            fprintf(stderr, "sgx: a discard with a blend or color mask isn't drawn on this "
+                            "core yet\n");
+            ctx->warned_shader = true;
+         }
+         return;
+      }
       if (epilogue && hs.color_mask &&
           !(st->prog_hw.code = sgx_fs_program(ctx, fs, &epi, false)))
          return;
@@ -809,6 +819,26 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          st->prog_hw.sa_base = SGXWS_BLEND_CONST_SA;
          st->prog_hw.psize = psize;
       }
+   }
+   /* a discard: punch-through objects (ISPA pass type 4), and the visibility
+    * test's words in sa3, sa4 ahead of the program's constants, as on the
+    * SGX545 (sgx_draw.c; STATE.md "SGX530 discard"): sa3 = 0xe000 | the
+    * depth compare (7 with the test off) | 8 without depth writes, sa4 =
+    * 0xee00 */
+   if (kind == SGX_SHADER_COMPILED && st->prog_hw.doutu1) {
+      const unsigned skip = SGXWS_HT_SA_BASE - 3;
+
+      if (st->n_sa + skip > ARRAY_SIZE(st->sa))
+         return;
+      memmove(st->sa + skip, st->sa, st->n_sa * 4);
+      memset(st->sa, 0, skip * 4);
+      st->sa[0] = 0xe000 | (hs.depth_func ? (hs.depth_func - SGXWS_NEVER) & 7 : 7) |
+                  (hs.depth_write ? 0 : 8);
+      st->sa[1] = 0xee00;
+      st->n_sa += skip;
+      st->prog_hw.sa_base = 3;
+      for (unsigned f = 0; f < 2; f++)
+         isp[f].a = (isp[f].a & ~(7u << 25)) | 4u << 25;
    }
    draw_set_viewport_states(draw, 0, 1, &ctx->viewport);
    draw_set_rasterizer_state(draw, &ctx->rasterizer->base, ctx->rasterizer);
