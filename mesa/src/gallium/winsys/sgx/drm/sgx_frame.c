@@ -272,6 +272,40 @@ ring_room(const struct sgxws_ring *r)
  * one again.  A context that draws little holds little. */
 #define RING_CHUNK_ALIGN 0x10000u
 
+/* EXPERIMENT (not for merge): SGX_GROW_STEP 0 = the frame so far doubled,
+ * 1 = x4 then the cap, 2 = straight to the cap; SGX_GROW_LOG times chunks */
+static uint64_t grow_ns;
+static unsigned grow_n;
+
+static uint64_t
+grow_now(void)
+{
+   struct timespec t;
+
+   clock_gettime(CLOCK_MONOTONIC, &t);
+   return t.tv_sec * 1000000000ull + t.tv_nsec;
+}
+
+static int
+grow_step(void)
+{
+   static int m = -1;
+
+   if (m < 0)
+      m = debug_get_num_option("SGX_GROW_STEP", 0);
+   return m;
+}
+
+static bool
+grow_log(void)
+{
+   static int l = -1;
+
+   if (l < 0)
+      l = debug_get_bool_option("SGX_GROW_LOG", false);
+   return l;
+}
+
 /* the slot's next chunk, of at least bytes */
 static int
 ring_chunk(struct sgxws_ctx *c, struct sgxws_ring *r, uint32_t bytes)
@@ -289,8 +323,16 @@ ring_chunk(struct sgxws_ctx *c, struct sgxws_ring *r, uint32_t bytes)
       s->cap = cap;
    }
    bytes = ALIGN_POT(bytes, RING_CHUNK_ALIGN);
-   if ((e = sgxws_bo_alloc_heap(c->dev, &s->bo[s->n], r->heap, 0x1, bytes,
-                                0x1000)))
+   uint64_t t0 = grow_now();
+   e = sgxws_bo_alloc_heap(c->dev, &s->bo[s->n], r->heap, 0x1, bytes, 0x1000);
+   uint64_t dt = grow_now() - t0;
+   grow_ns += dt;
+   grow_n++;
+   if (grow_log())
+      mesa_logi("sgx: EXP chunk heap %u slot %u n %u +%#x (slot %#x) %.2f ms, "
+                "all %u %.1f ms", r->heap, c->slot, s->n, bytes, s->bytes + bytes,
+                dt / 1e6, grow_n, grow_ns / 1e6);
+   if (e)
       return e;
    r->bo = s->bo[s->n++];
    s->bytes += bytes;
@@ -327,11 +369,21 @@ static bool
 ring_grow(struct sgxws_ctx *c, struct sgxws_ring *r, uint32_t need)
 {
    struct sgxws_ring_slot *s = &r->slot[c->slot];
-   uint32_t bytes =
-      ALIGN_POT(MAX2(s->bytes, need + 0x1000), RING_CHUNK_ALIGN);
+   uint32_t min = ALIGN_POT(need + 0x1000, RING_CHUNK_ALIGN);
+   uint32_t bytes = ALIGN_POT(MAX2(s->bytes, min), RING_CHUNK_ALIGN);
 
    if (ring_room(r) > need)
       return true;
+   if (s->bytes < r->cap && grow_step()) {
+      uint32_t left = r->cap - s->bytes;
+
+      bytes = grow_step() == 2 || s->n > 1
+                 ? left
+                 : MIN2(ALIGN_POT(MAX2(3 * s->bytes, min), RING_CHUNK_ALIGN),
+                        left);
+      if (bytes < min)
+         return false;
+   }
    if (s->bytes + bytes > r->cap || ring_chunk(c, r, bytes))
       return false;
    /* the other slots start at this size, not each growing to it */
