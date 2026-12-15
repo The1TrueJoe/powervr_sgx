@@ -1184,6 +1184,16 @@ texels, all right.
   reads the texel word back, NEVER and ALWAYS give 0 and 1, and LEQUAL
   below/above the texel give 1/0.  The compare at a texel boundary is
   therefore the sampler's, exact to one ULP.
+- **No compare on a format the TPU filters, so no PCF in the sampler**
+  (**hardware**, 2026-12-15, `tools/isa/hwt_pcf9.py` through `sgx_hwt`): a
+  4x4 L8, A8, LA88 or RGB565 texture, clamped, sampled at its centre where
+  the four texels mix passing and failing values. `smp.2d.pcf` with LESS
+  returns the plain sample's result: LINEAR L8 `ffc0c0c0` (0.75 filtered),
+  A8 `c0000000`, LA88 `80ffffff`, RGB565 `ff808eff`, NEAREST the nearest
+  texel. The result is the same at references 0.25, 0.5 and 0.9 and keeps
+  the format's own result, not T3's F32. The compare happens only on the
+  F32 format 0x12, which the TPU does not filter, so a LINEAR compare's
+  four taps are the shader's.
 - **What GL needs** (from the DDK's desktop GL extension list, PIGLIT.md):
   - `ARB_shadow`, `EXT_shadow_funcs` (all eight compare functions) and
     `ARB_shadow_ambient`;
