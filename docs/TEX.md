@@ -1270,9 +1270,8 @@ until it is confirmed.
 - Format 0x12 is a general one-channel F32 format, not a depth-only code
   → a DDK `PROBE_TEXFMT=lf32` capture (OES_texture_float), compared with
   `dt16`'s T1.
-- Whether the reference is clamped to [0, 1]: **it is not** — `hwt_pcf8`
-  (`tools/isa/hwt_pcf8.py`, 14-dic, base lib `86174afd0842`, raw
-  `/root/reg-dcfr/pcf8-base.txt`) compares −0.1 and 1.0 as given
+- Whether the reference is clamped to [0, 1]: **it is not**.
+  `tools/isa/hwt_pcf8.py` compares −0.1 and 1.1 as given
   (`clamp0_ref010=0`, `clamp1_ref110=0`, against `clamp0_ref000=1` and
   `clamp1_ref100=1`): the clamp is the software lowering's, so a float
   depth's reference must reach the compare unsaturated.

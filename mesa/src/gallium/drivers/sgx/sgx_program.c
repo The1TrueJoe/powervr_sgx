@@ -36,7 +36,6 @@
 #include "sgx_csb.h"
 #include "sgx_program.h"
 #include "sgx_screen.h"
-#include "sgx_shadow.h"
 #include "sgx_texture.h"
 
 const nir_shader_compiler_options *
@@ -2932,7 +2931,7 @@ lower_shadow_in_shader(nir_shader *nir, const uint8_t *compare,
          sw[u] = (nir_lower_tex_shadow_swizzle){
             swz[u] & 7, swz[u] >> 3 & 7, swz[u] >> 6 & 7, swz[u] >> 9 & 7};
    }
-   if (sgx_shadow_core_clamp_all(host_tiled)) {
+   if (host_tiled) {
       /* the SGX530's historic path, unchanged */
       NIR_PASS(_, nir, nir_lower_tex_shadow, PIPE_MAX_SAMPLERS, func, sw, true);
       return;
@@ -6711,7 +6710,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
              * that program compiles with) */
             if (v->target == PIPE_TEXTURE_CUBE)
                any_cmp = true;
-            if (sgx_shadow_ref_clamp(!util_format_is_float(v->format), false))
+            if (!util_format_is_float(v->format))
                k->ref_clamp |= 1u << unit;
             /* (the four taps of lower_shadow_filter crash Mesa, not
              * measured yet: off until they don't) */
