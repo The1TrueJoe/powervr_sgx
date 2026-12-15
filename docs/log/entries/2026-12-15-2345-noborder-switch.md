@@ -16,3 +16,29 @@ it. No switch turned it off, so the tester couldn't measure it.
 `SGX_DEBUG=noborder` skips the border variant bits, so CLAMP_TO_BORDER clamps
 to the edge in the texture unit, as 0.2.4 and earlier did. The default doesn't
 change.
+
+## Measured
+
+`mesa/tests/sgx_borderbench` (new) draws a light pass shaped like Doom 3's ARB2
+interaction at 640x480: an ARB fragment program reads a projected light image
+(TXP) and a falloff image (TEX), both LINEAR, times a REPEAT diffuse map, eight
+additive passes a frame. Run on a CE5300 board, milliseconds a frame:
+
+| Mesa | CLAMP_TO_EDGE | CLAMP_TO_BORDER, border 0 | border (1, 1, 1, 0) |
+|---|---|---|---|
+| 0.2.2 | 42.8 | 42.8 | 42.9 |
+| 0.2.4 | 51.5 | 51.5 | 51.5 |
+| dev | 51.2 | 104.4 | 113.4 |
+
+With the light images mipmapped (`-m`), dev takes 59.1 ms clamped to the edge
+and 106.9 ms with the border. The border is exact: a pixel past the edge reads
+0 (border) against the edge texel (edge).
+
+In the dumped program, the border case adds 23 issue slots (53 against 30),
+all F32:
+- 1/q;
+- three instructions for each axis's weight, and their product, for both images;
+- a four-wide multiply of each texel by its weight.
+
+The program is ALU-bound, so the frame time follows the slot count. The step
+from 0.2.2 to 0.2.4 isn't the border; it's a separate log entry.
