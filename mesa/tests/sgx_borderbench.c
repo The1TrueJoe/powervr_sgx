@@ -3,7 +3,8 @@
  * light projection image (projected, TXP) and a falloff image (TEX), both
  * LINEAR, times a REPEAT diffuse map, drawn additively several times a
  * frame. Prints milliseconds a frame; compare -c 2 (CLAMP_TO_BORDER) with
- * -c 3 (CLAMP_TO_EDGE), or -c 2 with SGX_DEBUG=noborder.
+ * -c 3 (CLAMP_TO_EDGE), or -c 2 with SGX_DEBUG=noborder.  (Doom 3 itself
+ * clamps its light images to the edge; -c 3 -m is its case.)
  *
  *   sgx_borderbench [-c wrap (the light images': 2 CLAMP_TO_BORDER,
  *                   3 CLAMP_TO_EDGE)] [-m (light images mipmapped)]
