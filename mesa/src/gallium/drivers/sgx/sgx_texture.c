@@ -1061,13 +1061,17 @@ encode_srgb16_rect(struct sgx_resource *res, unsigned level,
          const uint8_t *t = src + y * src_stride + (size_t)x0 * cbpp;
          uint32_t *o = (uint32_t *)(tmp + (y - y0) * stride) + x0;
 
-         for (unsigned x = x0; x < x1; x++, t += cbpp) {
-            uint8_t px[4] = {0, 0, 0, 255};
-
-            memcpy(px, t, cbpp);
-            *o++ = p ? srgb16_lut[px[2]] | (rgbx ? 0xffffu : px[3] * 257u) << 16
-                     : srgb16_lut[px[0]] | (uint32_t)srgb16_lut[px[1]] << 16;
+         if (cbpp == 4) {
+            for (unsigned x = x0; x < x1; x++, t += 4)
+               *o++ = p ? srgb16_lut[t[2]] | (rgbx ? 0xffffu : t[3] * 257u) << 16
+                        : srgb16_lut[t[0]] | (uint32_t)srgb16_lut[t[1]] << 16;
+            continue;
          }
+         /* R8, RG8: G and B 0, A 1 */
+         for (unsigned x = x0; x < x1; x++, t += cbpp)
+            *o++ = p ? srgb16_lut[0] | 0xffffu << 16
+                     : srgb16_lut[t[0]] |
+                          (uint32_t)srgb16_lut[cbpp > 1 ? t[1] : 0] << 16;
       }
       /* (rows from y0: copy_rect reads row y at y * stride) */
       copy_rect(&rgbares, level, -1, tmp - (ptrdiff_t)y0 * stride,
@@ -1205,11 +1209,8 @@ fill_tail_layer(struct sgx_resource *res, unsigned layer, unsigned last,
                           0.25f;
          }
       }
-      unsigned rbpp = s16 ? sgx_tex_bpp(f) : cbpp;
-
       for (unsigned y = 0; y < nh; y++)
-         util_format_pack_rgba(s16 && cbpp < rbpp ? PIPE_FORMAT_R8G8B8A8_UNORM : f,
-                               row + (size_t)y * nw * rbpp,
+         util_format_pack_rgba(f, row + (size_t)y * nw * cbpp,
                                b + (size_t)y * nw * 4, nw);
       if (s16)
          encode_srgb16_rect(res, l, row, sgx_tex_offset(prsc, l, layer), 0, 0,
@@ -1241,7 +1242,7 @@ fill_tail_s16(struct sgx_resource *res, bool s16)
       return;
    a = malloc((size_t)w * h * 4 * sizeof(float));
    b = malloc((size_t)w * h * 4 * sizeof(float));
-   row = malloc((size_t)w * h * (s16 ? sgx_tex_bpp(prsc->format) : cbpp));
+   row = malloc((size_t)w * h * cbpp);
    if (!a || !b || !row)
       goto out;
    for (unsigned layer = 0; layer < layers; layer++)
