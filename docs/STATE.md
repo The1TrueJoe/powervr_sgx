@@ -387,6 +387,23 @@ encodings run is tagged where it is tested.
   b25-29 = 16 (`0x20078003`). Whether b28 is a punch-through flag or this is a smaller task
   count is open [capture].
 
+#### SGX530 gl_FrontFacing and gl_PointCoord
+
+Provenance: our own programs and objects on the OMAP3630 test board (2026-12-15), the
+test client's one counter-clockwise and one clockwise triangle, and a 16-pixel point; no
+stock capture [hardware].
+
+- **gl_FrontFacing:** the compiler's `g16 b0 ^ sa5 b0` (ISA.md "gl_FrontFacing") reads g16
+  b0 = 0 for both windings of the host's objects, so the draw sets sa5 per triangle to its
+  face, by the same window-space area the ISP words' face is picked by: front where the
+  area is <= 0 with `front_ccw`, > 0 without. A point's or a line's quad is front. Which
+  object word, if any, sets g16 b0 is open [hardware].
+- **gl_PointCoord:** a point is a quad the host builds, so the program's set 0, which the
+  compiler reserves for gl_PointCoord, carries the corners' coordinates: (0, 0) at the
+  top left, t flipped for a lower-left origin, nudged as the draw module's sprites
+  [hardware: s 0x06 to 0xf5 across 16 pixels]. The draw module's own sprite stage stays
+  off; it reads a fragment shader the draw module isn't given.
+
 ### ISPB
 
 | bits | field | tag |
