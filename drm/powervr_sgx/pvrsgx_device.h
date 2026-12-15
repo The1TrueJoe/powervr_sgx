@@ -301,7 +301,7 @@ struct pvrsgx_device {
 		struct shrinker *shrinker;
 	} pool;
 
-	/** @kobj_lock: Protects @krange, @graveyard, @kobj_unmapped and @kobj_gone. */
+	/** @kobj_lock: Protects @krange, @graveyard, @kobj_unmapped, @kobj_gone and @krange_top. */
 	struct mutex kobj_lock;
 	/** @krange: Allocators of the device-wide kernel object ranges. */
 	struct drm_mm krange[PVRSGX_KRANGE_COUNT];
@@ -310,7 +310,9 @@ struct pvrsgx_device {
 	/** @kobj_unmapped: Unmapped kernel objects waiting for a BIF TLB invalidate. */
 	struct list_head kobj_unmapped;
 	/** @kobj_gone: The last kernel objects unmapped, for a fault's dump (a ring). */
-	struct pvrsgx_kobj_gone kobj_gone[32];
+	struct pvrsgx_kobj_gone kobj_gone[128];
+	/** @krange_top: The highest end each range's objects have reached. */
+	u32 krange_top[PVRSGX_KRANGE_COUNT];
 	/** @kobj_gone_next: The next @kobj_gone entry to write. */
 	unsigned int kobj_gone_next;
 	/** @renders_submitted: Render jobs handed to the firmware, for reaping @graveyard. */

@@ -96,6 +96,9 @@ struct pvrsgx_kobj *pvrsgx_kobj_create(struct pvrsgx_device *sdev, enum pvrsgx_k
 	mutex_lock(&sdev->kobj_lock);
 	err = drm_mm_insert_node_in_range(o->mm, &o->node, PAGE_ALIGN(size), PAGE_SIZE,
 					  0, start, kr.end, DRM_MM_INSERT_LOW);
+	if (!err && !per_vm)
+		sdev->krange_top[range] = max_t(u32, sdev->krange_top[range],
+						o->node.start + o->node.size);
 	mutex_unlock(&sdev->kobj_lock);
 	if (err)
 		goto err_free;
@@ -297,8 +300,9 @@ bool pvrsgx_kobj_pending(struct pvrsgx_device *sdev, struct pvrsgx_kobj_counts *
 }
 
 /*
- * For a fault's dump: the live kernel object at addr, and the unmapped ones
- * that held it, newest first. Never sleeps: nothing if busy.
+ * For a fault's dump: the range addr is in and how far its objects have
+ * reached, the live kernel object at addr, and the unmapped ones that held
+ * it, newest first. Never sleeps: nothing if busy.
  */
 void pvrsgx_kobj_dump_owner(struct seq_buf *sb, struct pvrsgx_device *sdev, u32 addr)
 {
@@ -310,6 +314,11 @@ void pvrsgx_kobj_dump_owner(struct seq_buf *sb, struct pvrsgx_device *sdev, u32 
 		return;
 	}
 	for (int r = 0; r < PVRSGX_KRANGE_COUNT; r++) {
+		struct krange kr = krange(sdev, r);
+
+		if (addr >= kr.start && addr < kr.end)
+			seq_buf_printf(sb, "  range %d: 0x%08x-0x%08x, objects up to 0x%08x\n", r,
+				       kr.start, kr.end, sdev->krange_top[r]);
 		drm_mm_for_each_node(node, &sdev->krange[r]) {
 			struct pvrsgx_kobj *o = container_of(node, struct pvrsgx_kobj, node);
 
