@@ -2999,7 +2999,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
 
       fsp = fs->prog;
       if (blend || ms4) {
-         fsp.code = sgx_fs_program(ctx, fs, blend, ms4);
+         fsp.code = sgx_fs_program(ctx, fs, blend, ms4, NULL);
          if (!fsp.code)
             SKIP("no blend or 4x variant of the fragment program");
       }

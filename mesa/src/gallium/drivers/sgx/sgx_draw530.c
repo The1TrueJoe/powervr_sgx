@@ -781,18 +781,9 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
             return;
          }
       }
-      /* a discard runs as two phases, the color out the second
-       * (sgxws_ht_upload_fs): no blended or masked variant of it yet */
-      if (st->prog_hw.doutu1 && epilogue && hs.color_mask) {
-         if (!ctx->warned_shader) {
-            fprintf(stderr, "sgx: a discard with a blend or color mask isn't drawn on this "
-                            "core yet\n");
-            ctx->warned_shader = true;
-         }
-         return;
-      }
+      /* (a discard's variant: its own phase 1 entry in DOUTU word 1) */
       if (epilogue && hs.color_mask &&
-          !(st->prog_hw.code = sgx_fs_program(ctx, fs, &epi, false)))
+          !(st->prog_hw.code = sgx_fs_program(ctx, fs, &epi, false, &st->prog_hw.doutu1)))
          return;
       /* a constant-color blend: the color, packed BGRA8, in sa2 ahead of
        * the program's constants, and r0, r1 for the blend's products (the
@@ -826,19 +817,27 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
     * depth compare (7 with the test off) | 8 without depth writes, sa4 =
     * 0xee00 */
    if (kind == SGX_SHADER_COMPILED && st->prog_hw.doutu1) {
+      /* (after a constant-color blend's sa2, its shift already made) */
+      const bool kblend = st->prog_hw.sa_base == SGXWS_BLEND_CONST_SA;
       const unsigned skip = SGXWS_HT_SA_BASE - 3;
+      uint32_t *vis = st->sa + (kblend ? 3 - SGXWS_BLEND_CONST_SA : 0);
 
-      if (st->n_sa + skip > ARRAY_SIZE(st->sa))
-         return;
-      memmove(st->sa + skip, st->sa, st->n_sa * 4);
-      memset(st->sa, 0, skip * 4);
-      st->sa[0] = 0xe000 | (hs.depth_func ? (hs.depth_func - SGXWS_NEVER) & 7 : 7) |
-                  (hs.depth_write ? 0 : 8);
-      st->sa[1] = 0xee00;
-      st->n_sa += skip;
-      st->prog_hw.sa_base = 3;
+      if (!kblend) {
+         if (st->n_sa + skip > ARRAY_SIZE(st->sa))
+            return;
+         memmove(st->sa + skip, st->sa, st->n_sa * 4);
+         memset(st->sa, 0, skip * 4);
+         st->n_sa += skip;
+         st->prog_hw.sa_base = 3;
+      }
+      vis[0] = 0xe000 | (hs.depth_func ? (hs.depth_func - SGXWS_NEVER) & 7 : 7) |
+               (hs.depth_write ? 0 : 8);
+      vis[1] = 0xee00;
+      /* punch-through (4), or translucent + discard (2) over a blend's
+       * translucent (1) */
       for (unsigned f = 0; f < 2; f++)
-         isp[f].a = (isp[f].a & ~(7u << 25)) | 4u << 25;
+         isp[f].a = (isp[f].a & ~(7u << 25)) |
+                    (((isp[f].a >> 25) & 7) == 1 ? 2u : 4u) << 25;
    }
    draw_set_viewport_states(draw, 0, 1, &ctx->viewport);
    draw_set_rasterizer_state(draw, &ctx->rasterizer->base, ctx->rasterizer);
