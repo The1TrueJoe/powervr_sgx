@@ -1,4 +1,9 @@
 /*
+ * Copyright © 2026 servidorjarvis1-svg
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
  * sgx_fbo3d: layers of a 3D texture as colour buffers.  A 64x64x4 RGBA8
  * volume gets a colour a layer from the CPU; then layer 2 is cleared whole,
  * layer 1 only its left half (scissor), and every layer is checked twice,
