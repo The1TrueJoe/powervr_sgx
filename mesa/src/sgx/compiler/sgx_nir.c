@@ -538,31 +538,14 @@ lower_near_exp2_instr(nir_builder *b, nir_alu_instr *alu, void *data)
        alu->def.bit_size != 32)
       return false;
 
-   b->cursor = nir_before_instr(&alu->instr);
+   b->cursor = nir_after_instr(&alu->instr);
    nir_def *x = nir_ssa_for_alu_src(b, alu, 0);
-   nir_def *cond = nir_flt(b, nir_fabs(b, x), nir_imm_float(b, 0x1p-20f));
    nir_def *lin = nir_fmad(b, x, nir_imm_float(b, 0.6931471805599453f),
                            nir_imm_float(b, 1.0f));
+   nir_def *r = nir_bcsel(b, nir_flt_imm(b, nir_fabs(b, x), 0x1p-20f), lin,
+                          &alu->def);
 
-   /* Keep the original fexp2 as the false branch: nir_def_rewrite_uses
-    * redirects the old uses without removing that instruction (unlike
-    * nir_def_replace).  Both branches are built as lin first so that the
-    * rewrite cannot make the select point at itself. */
-   b->cursor = nir_after_instr(&alu->instr);
-   nir_alu_instr *sel = nir_alu_instr_create(b->shader, nir_op_bcsel);
-   sel->src[0].src = nir_src_for_ssa(cond);
-   sel->src[1].src = nir_src_for_ssa(lin);
-   sel->src[2].src = nir_src_for_ssa(lin);
-   nir_def_init(&sel->instr, &sel->def, alu->def.num_components,
-                alu->def.bit_size);
-   for (unsigned k = 0; k < alu->def.num_components; k++) {
-      sel->src[0].swizzle[k] = k;
-      sel->src[1].swizzle[k] = k;
-      sel->src[2].swizzle[k] = k;
-   }
-   nir_builder_instr_insert(b, &sel->instr);
-   nir_def_rewrite_uses(&alu->def, &sel->def);
-   nir_src_rewrite(&sel->src[2].src, &alu->def);
+   nir_def_rewrite_uses_after(&alu->def, r);
    return true;
 }
 
