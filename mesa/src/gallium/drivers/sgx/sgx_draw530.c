@@ -47,6 +47,7 @@ struct ht_stage {
    int set_out[SGXWS_HT_MAX_SETS / 2];
    uint32_t sa[128]; /* and its constants, from prog_hw.sa_base */
    unsigned n_sa;
+   struct sgxws_const_mem mem; /* and those in memory (mem_dwords), if any */
    bool scissored;
    bool visible; /* scissored with the ISP's visible bit (ht_scissor), else cut */
    float scissor[4]; /* x0, y0, x1, y1, in window coordinates */
@@ -783,10 +784,14 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       uint32_t block[SGXWS_HT_SA_BASE + ARRAY_SIZE(st->sa)] = {0};
 
       st->n_sa = MIN2(fs->ht_n_sa, ARRAY_SIZE(st->sa));
-      if (st->n_sa) {
+      memset(&st->mem, 0, sizeof(st->mem));
+      if (fs->mem_dwords)
+         sgx_draw_mem_consts(ctx, MESA_SHADER_FRAGMENT, fs, block, SGXWS_HT_SA_BASE,
+                             &st->mem);
+      else if (st->n_sa)
          sgx_draw_fill_consts(ctx, MESA_SHADER_FRAGMENT, fs, block, SGXWS_HT_SA_BASE);
+      if (st->n_sa)
          memcpy(st->sa, block + SGXWS_HT_SA_BASE, st->n_sa * 4);
-      }
       /* its dependent samples' texture states, the units' now */
       for (unsigned k = 0; k < fs->n_deps; k++) {
          struct sgxws_ht_tex t;
@@ -924,6 +929,10 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       st->pntc = st->prog && fs->ht_slot[0] == SGX_HT_SLOT_PNTC &&
                  ctx->rasterizer->base.point_quad_rasterization;
       sgxws_ht_state(ctx->hw, isp);
+      /* its constants in memory, the block's address in its base words */
+      sgxws_ht_const_mem(ctx->hw,
+                         kind == SGX_SHADER_COMPILED && st->mem.dwords ? &st->mem : NULL,
+                         st->prog_hw.sa_base);
       for (unsigned s = 0; st->prog && s < fs->ht_prog.n_sets / 2; s++)
          st->set_out[s] = fs->ht_slot[s] == 0xff || fs->ht_slot[s] == SGX_HT_SLOT_PNTC
                              ? -1
@@ -962,6 +971,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          ht_scissor(st, true);
       draw_vbo(draw, info, drawid_offset, NULL, draws, num_draws, 0);
       draw_flush(draw);
+      sgxws_ht_const_mem(ctx->hw, NULL, 0);
       if (st->visible)
          ht_scissor(st, false);
       if (st->err)

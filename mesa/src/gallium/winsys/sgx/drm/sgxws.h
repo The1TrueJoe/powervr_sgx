@@ -636,6 +636,12 @@ int sgxws_ht_visible(struct sgxws_ctx *c, const unsigned r[4], bool set);
 int sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyzw[3][4],
                       const float *const sets[3], const struct sgxws_ht_prog *p,
                       const uint32_t *sa, unsigned n_sa);
+/* the next host-tiled program triangles' constants in memory (NULL: none,
+ * once the draw is done): copied into the frame once, and its address (512
+ * bytes on for each further base) in each of m->base[] (SA registers, of the
+ * blocks from sa_base) */
+void sgxws_ht_const_mem(struct sgxws_ctx *c, const struct sgxws_const_mem *m,
+                        unsigned sa_base);
 /* Submit the frame; with timeout_ms, wait up to that long for its render (0
  * when done), else return once it is submitted.  A no-op when nothing is
  * recorded. */

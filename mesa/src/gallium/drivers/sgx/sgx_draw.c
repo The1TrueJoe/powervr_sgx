@@ -1740,6 +1740,14 @@ mem_consts(struct sgx_context *ctx, mesa_shader_stage stage,
       m->base[j] = base + so->mem_base_slot[j];
 }
 
+void
+sgx_draw_mem_consts(struct sgx_context *ctx, mesa_shader_stage stage,
+                    const struct sgx_pipe_shader *so, uint32_t *block, unsigned base,
+                    struct sgxws_const_mem *m)
+{
+   mem_consts(ctx, stage, so, block, base, m);
+}
+
 /* Every set the fragment program iterates or samples with must be one the
  * vertex program outputs, with as many components: iterating a set the vertex
  * program doesn't write locks the GPU up. */

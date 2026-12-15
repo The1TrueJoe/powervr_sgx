@@ -706,6 +706,10 @@ const void *sgx_draw_constants(struct sgx_context *ctx, mesa_shader_stage stage)
 /* a compiled shader's SA image: block[base + slot] its constants' words */
 void sgx_draw_fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
                           const struct sgx_pipe_shader *so, uint32_t *block, unsigned base);
+/* and its constants in memory (mem_dwords), into m (sgx_draw.c mem_consts) */
+void sgx_draw_mem_consts(struct sgx_context *ctx, mesa_shader_stage stage,
+                         const struct sgx_pipe_shader *so, uint32_t *block, unsigned base,
+                         struct sgxws_const_mem *m);
 /* the bound colour buffer's blend and colour mask (false: neither), and the
  * draw's depth, stencil and mask state, as the other cores' draws take them */
 bool sgx_draw_colour_epilogue(const struct sgx_context *ctx, struct sgxws_blend *epi);
