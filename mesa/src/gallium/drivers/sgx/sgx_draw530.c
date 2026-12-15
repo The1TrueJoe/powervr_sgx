@@ -607,6 +607,26 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
 }
 
 /* (once a context) */
+/* a draw's own word in sa<reg> below the program's constants (a
+ * constant-color blend's sa2, a discard's sa3, sa4, gl_FrontFacing's sa5):
+ * the constants move up so that the secondary attributes start at reg */
+static bool
+ht_sa_word(struct ht_stage *st, unsigned reg, uint32_t w)
+{
+   if (reg < st->prog_hw.sa_base) {
+      const unsigned skip = st->prog_hw.sa_base - reg;
+
+      if (st->n_sa + skip > ARRAY_SIZE(st->sa))
+         return false;
+      memmove(st->sa + skip, st->sa, st->n_sa * 4);
+      memset(st->sa, 0, skip * 4);
+      st->n_sa += skip;
+      st->prog_hw.sa_base = reg;
+   }
+   st->sa[reg - st->prog_hw.sa_base] = w;
+   return true;
+}
+
 static void
 ht_cant_sample(struct sgx_context *ctx)
 {
@@ -789,11 +809,14 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
        * the program's constants, and r0, r1 for the blend's products (the
        * pixel size is the primary attributes and the temporaries) */
       if (epilogue && hs.color_mask && epi.blend && epi.constant) {
-         const unsigned skip = SGXWS_HT_SA_BASE - SGXWS_BLEND_CONST_SA;
          const float *k = ctx->blend_color.color;
          unsigned psize = st->prog_hw.psize - fs->temps + MAX2(fs->temps, 2);
 
-         if (psize > 48 || st->n_sa + skip > ARRAY_SIZE(st->sa)) {
+         if (psize > 48 ||
+             !ht_sa_word(st, SGXWS_BLEND_CONST_SA,
+                         (uint32_t)float_to_ubyte(k[3]) << 24 |
+                            (uint32_t)float_to_ubyte(k[0]) << 16 |
+                            (uint32_t)float_to_ubyte(k[1]) << 8 | float_to_ubyte(k[2]))) {
             if (!ctx->warned_shader) {
                fprintf(stderr, "sgx: a constant-color blend over this program's "
                                "registers isn't drawn on this core yet\n");
@@ -801,38 +824,25 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
             }
             return;
          }
-         memmove(st->sa + skip, st->sa, st->n_sa * 4);
-         memset(st->sa, 0, skip * 4);
-         st->sa[0] = (uint32_t)float_to_ubyte(k[3]) << 24 |
-                     (uint32_t)float_to_ubyte(k[0]) << 16 |
-                     (uint32_t)float_to_ubyte(k[1]) << 8 | float_to_ubyte(k[2]);
-         st->n_sa += skip;
-         st->prog_hw.sa_base = SGXWS_BLEND_CONST_SA;
          st->prog_hw.psize = psize;
       }
    }
+   /* gl_FrontFacing: g16 b0 (the winding) ^ sa5 b0 (SGX_SA_FRONT, ISA.md
+    * "gl_FrontFacing"), sa5 = 1 where counter-clockwise is front */
+   if (kind == SGX_SHADER_COMPILED && fs->uses_front_face &&
+       !ht_sa_word(st, SGX_SA_FRONT, !(ctx->rasterizer && ctx->rasterizer->base.front_ccw)))
+      return;
    /* a discard: punch-through objects (ISPA pass type 4), and the visibility
     * test's words in sa3, sa4 ahead of the program's constants, as on the
     * SGX545 (sgx_draw.c; STATE.md "SGX530 discard"): sa3 = 0xe000 | the
     * depth compare (7 with the test off) | 8 without depth writes, sa4 =
     * 0xee00 */
    if (kind == SGX_SHADER_COMPILED && st->prog_hw.doutu1) {
-      /* (after a constant-color blend's sa2, its shift already made) */
-      const bool kblend = st->prog_hw.sa_base == SGXWS_BLEND_CONST_SA;
-      const unsigned skip = SGXWS_HT_SA_BASE - 3;
-      uint32_t *vis = st->sa + (kblend ? 3 - SGXWS_BLEND_CONST_SA : 0);
-
-      if (!kblend) {
-         if (st->n_sa + skip > ARRAY_SIZE(st->sa))
-            return;
-         memmove(st->sa + skip, st->sa, st->n_sa * 4);
-         memset(st->sa, 0, skip * 4);
-         st->n_sa += skip;
-         st->prog_hw.sa_base = 3;
-      }
-      vis[0] = 0xe000 | (hs.depth_func ? (hs.depth_func - SGXWS_NEVER) & 7 : 7) |
-               (hs.depth_write ? 0 : 8);
-      vis[1] = 0xee00;
+      if (!ht_sa_word(st, 4, 0xee00) ||
+          !ht_sa_word(st, 3, 0xe000 |
+                                (hs.depth_func ? (hs.depth_func - SGXWS_NEVER) & 7 : 7) |
+                                (hs.depth_write ? 0 : 8)))
+         return;
       /* punch-through (4), or translucent + discard (2) over a blend's
        * translucent (1) */
       for (unsigned f = 0; f < 2; f++)
