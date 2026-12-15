@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/mman.h>
 
@@ -47,6 +48,7 @@
 #include "util/macros.h"
 #include "util/simple_mtx.h"
 #include "util/u_atomic.h"
+#include "util/u_debug.h"
 #include "util/u_math.h"
 #include "util/vma.h"
 
@@ -550,10 +552,31 @@ create_bo(struct psgx_dev *dd, uint64_t size, bool code, uint32_t *handle)
    return e;
 }
 
+/* EXPERIMENT (not for merge): SGX_GROW_LOG times each step of a big alloc */
+static uint64_t
+exp_ns(void)
+{
+   struct timespec t;
+
+   clock_gettime(CLOCK_MONOTONIC, &t);
+   return t.tv_sec * 1000000000ull + t.tv_nsec;
+}
+
+static bool
+exp_log(void)
+{
+   static int l = -1;
+
+   if (l < 0)
+      l = debug_get_bool_option("SGX_GROW_LOG", false);
+   return l;
+}
+
 static int
 psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
               uint32_t attribs, uint32_t size, uint32_t align)
 {
+   uint64_t x0 = exp_ns(), x1 = 0, x2 = 0, x3 = 0;
    struct psgx_dev *dd = ddev(d);
    struct psgx_bo *impl;
    uint64_t bytes = ((uint64_t)size + 0xfff) & ~0xfffull, va;
@@ -601,6 +624,7 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
    impl->dmabuf_fd = -1;
    impl->refs = 1;
    e = create_bo(dd, bytes, code, &impl->handle);
+   x1 = exp_ns();
    if (e && dd->n_cache) {
       /* memory pressure: the cache goes */
       simple_mtx_lock(&dd->lock);
@@ -634,6 +658,7 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
    }
    if (e)
       goto fail_bo;
+   x2 = exp_ns();
 
    simple_mtx_lock(&dd->lock);
    va = va_alloc(dd, heap, bytes, align > 0x1000 ? align : 0x1000);
@@ -654,6 +679,11 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
       simple_mtx_unlock(&dd->lock);
       goto fail_map;
    }
+   x3 = exp_ns();
+   if (exp_log() && bytes >= 0x100000)
+      mesa_logi("sgx: EXP alloc heap %u +%#llx: create %.2f, mmap %.2f, va+bind "
+                "%.2f ms", heap, (unsigned long long)bytes, (x1 - x0) / 1e6,
+                (x2 - x1) / 1e6, (x3 - x2) / 1e6);
    impl->va = (uint32_t)va;
    bo->impl = &impl->base;
    bo->va = impl->va;

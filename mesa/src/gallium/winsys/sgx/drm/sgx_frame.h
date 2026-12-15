@@ -38,6 +38,7 @@
 #include <stdint.h>
 
 #include "util/log.h"
+#include "util/u_queue.h"
 
 #include "sgx_core.h"
 #include "sgx_fixed.h"
@@ -119,6 +120,14 @@ struct sgxws_ring_slot {
    struct sgxws_bo *bo;
    unsigned n, cap;
    uint32_t bytes; /* their sizes together */
+   /* EXPERIMENT: a chunk made ahead on the grow thread */
+   struct sgxws_bo ahead;
+   uint32_t ahead_bytes;
+   int ahead_err;
+   bool ahead_busy, ahead_init;
+   struct util_queue_fence ahead_fence;
+   struct sgxws_ctx *ahead_c;
+   struct sgxws_ring *ahead_r;
 };
 
 struct sgxws_ring {
@@ -184,6 +193,7 @@ struct sgxws_eot {
 
 struct sgxws_ctx {
    struct sgxws_dev *dev;
+   struct util_queue *grow_q; /* EXPERIMENT: chunks made ahead */
    void *k; /* the backend's */
    int priority; /* sgxws_ctx_create's */
    /* program code, pixel [0] and vertex [1] (sgxws_usse_upload) */

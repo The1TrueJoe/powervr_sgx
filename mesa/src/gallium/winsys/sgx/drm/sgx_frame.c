@@ -297,6 +297,16 @@ grow_step(void)
 }
 
 static bool
+grow_ahead_on(void)
+{
+   static int a = -1;
+
+   if (a < 0)
+      a = debug_get_bool_option("SGX_GROW_AHEAD", false);
+   return a;
+}
+
+static bool
 grow_log(void)
 {
    static int l = -1;
@@ -306,13 +316,10 @@ grow_log(void)
    return l;
 }
 
-/* the slot's next chunk, of at least bytes */
+/* room in the slot's list for one more chunk */
 static int
-ring_chunk(struct sgxws_ctx *c, struct sgxws_ring *r, uint32_t bytes)
+slot_room(struct sgxws_ring_slot *s)
 {
-   struct sgxws_ring_slot *s = &r->slot[c->slot];
-   int e;
-
    if (s->n == s->cap) {
       unsigned cap = s->cap ? s->cap * 2 : 4;
       struct sgxws_bo *b = realloc(s->bo, cap * sizeof(*b));
@@ -322,9 +329,109 @@ ring_chunk(struct sgxws_ctx *c, struct sgxws_ring *r, uint32_t bytes)
       s->bo = b;
       s->cap = cap;
    }
+   return 0;
+}
+
+/* record into bo, of bytes, the slot's newest chunk */
+static void
+slot_install(struct sgxws_ring *r, struct sgxws_ring_slot *s,
+             const struct sgxws_bo *bo, uint32_t bytes)
+{
+   s->bo[s->n] = *bo;
+   r->bo = s->bo[s->n++];
+   s->bytes += bytes;
+   r->size = r->hi = bytes;
+   /* nothing at a heap's first byte (ring_init) */
+   r->used = 0x100;
+}
+
+/* EXPERIMENT: make slot k's next chunk, of the ring's starting size, on the
+ * grow thread, while the CPU records elsewhere */
+static void
+grow_ahead_run(void *job, void *gdata, int thread_index)
+{
+   struct sgxws_ring_slot *s = job;
+   uint64_t t0 = grow_now();
+
+   (void)gdata;
+   (void)thread_index;
+   s->ahead_err = sgxws_bo_alloc_heap(s->ahead_c->dev, &s->ahead,
+                                      s->ahead_r->heap, 0x1, s->ahead_bytes,
+                                      0x1000);
+   if (grow_log())
+      mesa_logi("sgx: EXP ahead heap %u +%#x %.2f ms%s", s->ahead_r->heap,
+                s->ahead_bytes, (grow_now() - t0) / 1e6,
+                s->ahead_err ? " FAILED" : "");
+}
+
+static void
+grow_ahead(struct sgxws_ctx *c, struct sgxws_ring *r, unsigned k)
+{
+   struct sgxws_ring_slot *s = &r->slot[k];
+
+   if (!grow_ahead_on() || s->ahead_busy || (s->n == 1 && s->bytes >= r->want))
+      return;
+   if (!c->grow_q) {
+      struct util_queue *q = calloc(1, sizeof(*q));
+
+      if (!q || !util_queue_init(q, "sgxgrow", 8, 1, 0, NULL)) {
+         free(q);
+         return;
+      }
+      c->grow_q = q;
+   }
+   if (!s->ahead_init) {
+      util_queue_fence_init(&s->ahead_fence);
+      s->ahead_init = true;
+   }
+   s->ahead_c = c;
+   s->ahead_r = r;
+   s->ahead_bytes = ALIGN_POT(r->want, RING_CHUNK_ALIGN);
+   s->ahead_err = 0;
+   memset(&s->ahead, 0, sizeof(s->ahead));
+   s->ahead_busy = true;
+   util_queue_add_job(c->grow_q, s, &s->ahead_fence, grow_ahead_run, NULL, 0);
+}
+
+/* the chunk made ahead for this slot, if any: taken when it is at least want
+ * (true), else freed */
+static bool
+grow_ahead_take(struct sgxws_ctx *c, struct sgxws_ring *r,
+                struct sgxws_ring_slot *s, uint32_t want)
+{
+   uint64_t t0;
+
+   if (!s->ahead_busy)
+      return false;
+   t0 = grow_now();
+   util_queue_fence_wait(&s->ahead_fence);
+   s->ahead_busy = false;
+   if (grow_log())
+      mesa_logi("sgx: EXP ahead taken heap %u slot %u, waited %.2f ms", r->heap,
+                c->slot, (grow_now() - t0) / 1e6);
+   if (s->ahead_err)
+      return false;
+   if (s->ahead_bytes < want || slot_room(s)) {
+      sgxws_bo_free(c->dev, &s->ahead);
+      return false;
+   }
+   slot_install(r, s, &s->ahead, s->ahead_bytes);
+   return true;
+}
+
+/* the slot's next chunk, of at least bytes */
+static int
+ring_chunk(struct sgxws_ctx *c, struct sgxws_ring *r, uint32_t bytes)
+{
+   struct sgxws_ring_slot *s = &r->slot[c->slot];
+   struct sgxws_bo bo = {0};
+   int e;
+
+   if ((e = slot_room(s)))
+      return e;
    bytes = ALIGN_POT(bytes, RING_CHUNK_ALIGN);
    uint64_t t0 = grow_now();
-   e = sgxws_bo_alloc_heap(c->dev, &s->bo[s->n], r->heap, 0x1, bytes, 0x1000);
+   e = sgxws_bo_alloc_heap(c->dev, &bo, r->heap, 0x1, bytes, 0x1000);
    uint64_t dt = grow_now() - t0;
    grow_ns += dt;
    grow_n++;
@@ -334,11 +441,7 @@ ring_chunk(struct sgxws_ctx *c, struct sgxws_ring *r, uint32_t bytes)
                 dt / 1e6, grow_n, grow_ns / 1e6);
    if (e)
       return e;
-   r->bo = s->bo[s->n++];
-   s->bytes += bytes;
-   r->size = r->hi = bytes;
-   /* nothing at a heap's first byte (ring_init) */
-   r->used = 0x100;
+   slot_install(r, s, &bo, bytes);
    return 0;
 }
 
@@ -347,20 +450,50 @@ static int
 ring_slot_reset(struct sgxws_ctx *c, struct sgxws_ring *r)
 {
    struct sgxws_ring_slot *s = &r->slot[c->slot];
+   int e = 0;
 
    if (s->n > 1)
       r->want = MIN2(MAX2(r->want, s->bytes), r->cap);
+   if (s->n > 1 && grow_step() == 3) {
+      /* EXPERIMENT: the frame's biggest chunk, if the starting size, stays */
+      unsigned big = 0;
+
+      for (unsigned i = 1; i < s->n; i++)
+         if (s->bo[i].impl->size > s->bo[big].impl->size)
+            big = i;
+      if (s->bo[big].impl->size >= r->want) {
+         struct sgxws_bo keep = s->bo[big];
+
+         for (unsigned i = 0; i < s->n; i++)
+            if (i != big)
+               sgxws_bo_free(c->dev, &s->bo[i]);
+         s->bo[0] = keep;
+         s->n = 1;
+         s->bytes = keep.impl->size;
+      }
+   }
    if (s->n == 1 && s->bytes >= r->want) {
       r->bo = s->bo[0];
       r->size = r->hi = s->bytes;
       r->used = 0x100;
-      return 0;
+      if (s->ahead_busy) {
+         /* not needed after all */
+         util_queue_fence_wait(&s->ahead_fence);
+         s->ahead_busy = false;
+         if (!s->ahead_err)
+            sgxws_bo_free(c->dev, &s->ahead);
+      }
+   } else {
+      for (unsigned i = 0; i < s->n; i++)
+         sgxws_bo_free(c->dev, &s->bo[i]);
+      s->n = 0;
+      s->bytes = 0;
+      if (!grow_ahead_take(c, r, s, r->want))
+         e = ring_chunk(c, r, r->want);
    }
-   for (unsigned i = 0; i < s->n; i++)
-      sgxws_bo_free(c->dev, &s->bo[i]);
-   s->n = 0;
-   s->bytes = 0;
-   return ring_chunk(c, r, r->want);
+   if (!e)
+      grow_ahead(c, r, (c->slot + 1) % c->slots);
+   return e;
 }
 
 /* room for one more object in a chunk of its own, the frame's so far
@@ -374,6 +507,18 @@ ring_grow(struct sgxws_ctx *c, struct sgxws_ring *r, uint32_t need)
 
    if (ring_room(r) > need)
       return true;
+   if (s->bytes < r->cap && grow_step() == 3) {
+      /* EXPERIMENT: a chunk of the whole cap, kept at the slot's reset; the
+       * frame holds the first chunk besides */
+      uint32_t want = r->want;
+
+      if (s->n > 1 || ring_chunk(c, r, r->cap))
+         return false;
+      r->want = r->cap;
+      if (r->want > want)
+         grow_ahead(c, r, (c->slot + 1) % c->slots);
+      return true;
+   }
    if (s->bytes < r->cap && grow_step()) {
       uint32_t left = r->cap - s->bytes;
 
@@ -387,7 +532,10 @@ ring_grow(struct sgxws_ctx *c, struct sgxws_ring *r, uint32_t need)
    if (s->bytes + bytes > r->cap || ring_chunk(c, r, bytes))
       return false;
    /* the other slots start at this size, not each growing to it */
+   uint32_t old = r->want;
    r->want = MIN2(MAX2(r->want, s->bytes), r->cap);
+   if (r->want > old)
+      grow_ahead(c, r, (c->slot + 1) % c->slots);
    return true;
 }
 
@@ -1079,9 +1227,18 @@ ctx_free(struct sgxws_ctx *c)
    struct sgxws_ring *rings[] = {&c->pds_pix, &c->pds_vtx,     &c->gen,
                                  &c->vdm,     &c->eot_pool[0], &c->eot_pool[1]};
 
+   if (c->grow_q) {
+      util_queue_finish(c->grow_q);
+      util_queue_destroy(c->grow_q);
+      free(c->grow_q);
+   }
    for (unsigned i = 0; i < sizeof(rings) / sizeof(rings[0]); i++) {
       struct sgxws_ring *r = rings[i];
 
+      if (r->slot)
+         for (unsigned k = 0; k < SGXWS_MAX_SLOTS; k++)
+            if (r->slot[k].ahead_busy && !r->slot[k].ahead_err)
+               sgxws_bo_free(c->dev, &r->slot[k].ahead);
       if (!r->slot) {
          sgxws_bo_free(c->dev, &r->bo);
          continue;
