@@ -188,6 +188,10 @@ VM so far before it lets go of the pages.
   5 timeouts from its kick (10 s). The driver reads them only at a timeout, never when
   it kicks a job, so the first timeout has nothing to compare with and always gets a
   second: a hung render is reset at its second timeout (4 s), a page fault at once.
+  The done check reads the BIF after the done counts, and while a fault shows, no job
+  signals as done: a render can fault and still finish (#388), and would otherwise reach
+  the client as a good frame. The reset then fails them, the oldest with `-EFAULT` and
+  its context guilty, the rest with `-ECANCELED`.
   Before the restart the driver does what an unload does: deinit script, cores held in
   reset, bus mastering dropped (`restart_quiesce`). With the per-VM PB, **14 forced
   hangs in a row** (TA page faults from an unmapped vertex address, `SGXGEN_FAULT=1`,
