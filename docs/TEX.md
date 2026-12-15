@@ -1018,8 +1018,9 @@ ALU a frame: 1/q, two axes, the product and the mix.
 
 `SGX_DEBUG=noborder` turns the lowering off: CLAMP_TO_BORDER clamps to the
 edge in the texture unit, as 0.2.4 and earlier did. It is there to measure
-what the border costs in a real application (Doom 3's light images are
-CLAMP_TO_BORDER with a border of 0).
+what the border costs in a real application. (Doom 3 isn't one: dhewm3
+clamps its light images to the edge, with their outer texels set to the
+border color.)
 
 The four taps stay for a 3D texture's r axis, a sampler with one filter
 NEAREST, and float planes, which the unit doesn't filter. Not lowered:

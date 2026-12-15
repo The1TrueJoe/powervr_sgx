@@ -42,3 +42,14 @@ all F32:
 
 The program is ALU-bound, so the frame time follows the slot count. The step
 from 0.2.2 to 0.2.4 isn't the border; it's a separate log entry.
+
+## Correction (later the same day)
+
+dhewm3 doesn't use CLAMP_TO_BORDER for its light images. `TR_CLAMP_TO_ZERO`
+and `TR_CLAMP_TO_ZERO_ALPHA` images are uploaded with CLAMP_TO_EDGE, after
+`R_SetBorderTexels` writes the border color into their outer texels. Its one
+CLAMP_TO_BORDER image, `_borderClamp`, isn't drawn with. So the border
+emulation isn't what slowed Doom 3. The dependent samples of mipmapped
+textures in its ARB programs are: the 0.2.2 to 0.2.4 step above, fixed in
+#401. `noborder` and the bench still measure the border for applications
+that do use it.
