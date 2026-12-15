@@ -11,9 +11,9 @@ black band at the bottom of the screen.
 
 For a flip with an event, keep a reference to the old framebuffer's
 object and leave it pinned: queue its unpin on a flip work that the
-vblank interrupt commits when it sends the event. Arm the event after
-the surface write, so a vblank in between makes it a frame late rather
-than early. A flip with an event pending returns -EBUSY, as the
+vblank interrupt commits when it sends the event, on system_dfl_wq as
+the unpin needs no particular CPU. Arm the event after the surface
+write, so a vblank in between makes it a frame late rather than early. A flip with an event pending returns -EBUSY, as the
 pending one still holds the buffer it replaced.
 
 With the pipe off, no vblank interrupt would send the event or release
@@ -25,7 +25,7 @@ the old buffer, so complete such a flip at once.
  {
  	struct gma_crtc *gma_crtc = to_gma_crtc(crtc);
  
-+	drm_flip_work_commit(&gma_crtc->flip_unpin, system_wq);
++	drm_flip_work_commit(&gma_crtc->flip_unpin, system_dfl_wq);
 +	flush_work(&gma_crtc->flip_unpin.worker);
 +	drm_flip_work_cleanup(&gma_crtc->flip_unpin);
 +
@@ -181,7 +181,7 @@ the old buffer, so complete such a flip at once.
  			gma_crtc->page_flip_event = NULL;
  			drm_crtc_vblank_put(crtc);
 +			/* The old framebuffer is no longer scanned out. */
-+			drm_flip_work_commit(&gma_crtc->flip_unpin, system_wq);
++			drm_flip_work_commit(&gma_crtc->flip_unpin, system_dfl_wq);
  		}
  		spin_unlock_irqrestore(&dev->event_lock, flags);
  	}
