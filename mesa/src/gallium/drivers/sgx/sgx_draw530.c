@@ -474,6 +474,9 @@ ht_draw(struct sgx_context *ctx)
    st->base.destroy = ht_destroy;
    st->ctx = ctx;
    draw_set_rasterize_stage(ctx->ht_draw, &st->base);
+   /* a point is ht_point's quad, gl_PointCoord its corners': not the draw
+    * module's sprites (which read a fragment shader it isn't given) */
+   draw_enable_point_sprites(ctx->ht_draw, false);
    ctx->ht_stage = st;
    return ctx->ht_draw;
 }
