@@ -2870,14 +2870,54 @@ has_cube_shadow(nir_shader *nir)
    return false;
 }
 
+/* Clamp the references of the units GL clamps, before Mesa core lowers the
+ * rest of the compare.  The core pass takes one flag for every sampler, so
+ * it cannot express a shader that samples both a fixed-point and a float
+ * depth.  Projected samples clamp r / q, not r: divide here first, as
+ * lower_shadow_sample does, and drop the projector so the core pass sees
+ * the divided reference. */
+static bool
+lower_shadow_ref_clamp(nir_builder *b, nir_instr *instr, void *data)
+{
+   uint32_t ref_clamp = *(const uint32_t *)data;
+
+   if (instr->type != nir_instr_type_tex)
+      return false;
+   nir_tex_instr *tex = nir_instr_as_tex(instr);
+   if (!tex->is_shadow || tex->texture_index >= PIPE_MAX_SAMPLERS ||
+       !(ref_clamp >> tex->texture_index & 1))
+      return false;
+   int mi = nir_tex_instr_src_index(tex, nir_tex_src_comparator);
+
+   if (mi < 0)
+      return false;
+   b->cursor = nir_before_instr(instr);
+   nir_def *q = nir_steal_tex_src(tex, nir_tex_src_projector);
+
+   if (q) {
+      nir_def *inv = nir_frcp(b, q);
+
+      for (unsigned i = 0; i < tex->num_srcs; i++) {
+         if (tex->src[i].src_type == nir_tex_src_coord ||
+             tex->src[i].src_type == nir_tex_src_comparator)
+            nir_src_rewrite(&tex->src[i].src,
+                            nir_fmul(b, tex->src[i].src.ssa, inv));
+      }
+      mi = nir_tex_instr_src_index(tex, nir_tex_src_comparator);
+   }
+   nir_src_rewrite(&tex->src[mi].src, nir_fsat(b, tex->src[mi].src.ssa));
+   return true;
+}
+
 /* Every shadow sample as a plain sample and a compare of its reference
  * against the texel, the function from the sampler's state (compare_func + 1
- * per unit).  The reference is clamped, as for a fixed-point depth: the
- * path of a program that keeps a cube map's compare in the shader, and of
- * every shadow sample on the SGX530. */
+ * per unit).  The path of a program that keeps a cube map's compare in the
+ * shader, and of every shadow sample on the SGX530.  Only a fixed-point
+ * depth's reference is clamped; a float one's (D32F) is not. */
 static void
 lower_shadow_in_shader(nir_shader *nir, const uint8_t *compare,
-                       const uint16_t *swz)
+                       const uint16_t *swz, uint32_t ref_clamp,
+                       bool host_tiled)
 {
    enum compare_func func[PIPE_MAX_SAMPLERS];
    nir_lower_tex_shadow_swizzle sw[PIPE_MAX_SAMPLERS];
@@ -2891,7 +2931,14 @@ lower_shadow_in_shader(nir_shader *nir, const uint8_t *compare,
          sw[u] = (nir_lower_tex_shadow_swizzle){
             swz[u] & 7, swz[u] >> 3 & 7, swz[u] >> 6 & 7, swz[u] >> 9 & 7};
    }
-   NIR_PASS(_, nir, nir_lower_tex_shadow, PIPE_MAX_SAMPLERS, func, sw, true);
+   if (host_tiled) {
+      /* the SGX530's historic path, unchanged */
+      NIR_PASS(_, nir, nir_lower_tex_shadow, PIPE_MAX_SAMPLERS, func, sw, true);
+      return;
+   }
+   NIR_PASS(_, nir, nir_shader_instructions_pass, lower_shadow_ref_clamp,
+            nir_metadata_control_flow, &ref_clamp);
+   NIR_PASS(_, nir, nir_lower_tex_shadow, PIPE_MAX_SAMPLERS, func, sw, false);
 }
 
 /* A shadow sample: the compare is the sampler's (smp .pcf, TEX.md section 15:
@@ -5351,7 +5398,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
        * an array sample is a 2D one).  The SGX530 compares in the shader:
        * smp .pcf and T3's compare bits are measured on the SGX545 alone */
       if (shadow && screen->core->host_tiled)
-         lower_shadow_in_shader(nir, compare, swz);
+         lower_shadow_in_shader(nir, compare, swz, ref_clamp, true);
       for (unsigned u = 0; swz && u < PIPE_MAX_SAMPLERS; u++) {
          if (!swz[u] || (shadow >> u & 1))
             continue;
@@ -5500,7 +5547,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
        * every shadow sample as a plain sample plus its compare -- is what
        * draws those cases) */
       if (has_cube_shadow(nir)) {
-         lower_shadow_in_shader(nir, compare, swz);
+         lower_shadow_in_shader(nir, compare, swz, ref_clamp, false);
       } else {
          NIR_PASS(_, nir, nir_shader_tex_pass, lower_shadow_sample,
                   nir_metadata_control_flow, &ref_clamp);
