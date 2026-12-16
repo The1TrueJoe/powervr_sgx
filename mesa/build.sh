@@ -38,21 +38,42 @@ REPO=$(cd "$HERE/.." && pwd)
 B=${SGX_MESA_BUILD:-$REPO/build/mesa}
 TREE=$B/mesa-$MESA_VERSION
 TARBALL=$B/mesa-$MESA_VERSION.tar.xz
+FALLBACK=$B/mesa-$MESA_VERSION-gitlab.tar.gz
 ARCHES=${*:-x86_64 i386}
 
+fetch() {
+	curl -fL --retry 5 --retry-all-errors --retry-delay 15 --connect-timeout 30 \
+		-o "$2.part" "$1" && mv "$2.part" "$2"
+}
+
+# the release tarball, else GitLab's archive of its tag (mesa/VERSION); each
+# checked against its own sha256
 mkdir -p "$B"
-if [ ! -f "$TARBALL" ]; then
-	curl -fL -o "$TARBALL.part" "$MESA_URL"
-	mv "$TARBALL.part" "$TARBALL"
+if [ ! -f "$TARBALL" ] && [ ! -f "$FALLBACK" ]; then
+	fetch "$MESA_URL" "$TARBALL" || {
+		echo "build.sh: $MESA_URL failed; trying $MESA_FALLBACK_URL" >&2
+		rm -f "$TARBALL.part"
+		fetch "$MESA_FALLBACK_URL" "$FALLBACK"
+	}
 fi
-echo "$MESA_SHA256  $TARBALL" | shasum -a 256 -c - >/dev/null || {
-	echo "build.sh: $TARBALL does not match mesa/VERSION's sha256" >&2; exit 1; }
+if [ -f "$TARBALL" ]; then
+	echo "$MESA_SHA256  $TARBALL" | shasum -a 256 -c - >/dev/null || {
+		echo "build.sh: $TARBALL does not match mesa/VERSION's sha256" >&2; exit 1; }
+else
+	echo "$MESA_FALLBACK_SHA256  $FALLBACK" | shasum -a 256 -c - >/dev/null || {
+		echo "build.sh: $FALLBACK does not match mesa/VERSION's sha256" >&2; exit 1; }
+fi
 
 # the tree is unpacked and patched again whenever mesa/patches changes
 PATCHSUM=$(cat "$HERE"/patches/*.patch "$HERE"/patches/local/*.patch | shasum -a 256 | cut -d' ' -f1)
 if [ "$(cat "$TREE/.sgx-patched" 2>/dev/null)" != "$PATCHSUM" ]; then
 	rm -rf "$TREE"
-	tar -xJf "$TARBALL" -C "$B"
+	if [ -f "$TARBALL" ]; then
+		tar -xJf "$TARBALL" -C "$B"
+	else
+		mkdir -p "$TREE"
+		tar -xzf "$FALLBACK" -C "$TREE" --strip-components=1
+	fi
 	for p in "$HERE"/patches/*.patch "$HERE"/patches/local/*.patch; do
 		patch -d "$TREE" -p1 --batch --forward < "$p"
 	done

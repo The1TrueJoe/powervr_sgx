@@ -63,6 +63,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "depth and stencil not kept across renders (no ZLS load or store)"},
    {"noglsl130", SGX_DEBUG_NO_GLSL130,
     "no GLSL 1.30 or native integers, and so no ES 3.0, EXT_texture_integer, uniform blocks or vertex texture fetch: GLSL ES 1.00's float path alone, as 0.2 did"},
+   {"nogrowrings", SGX_DEBUG_NO_GROW_RINGS,
+    "SGX545: frame rings of ~20 MB a slot a context from the start, as before #358, not chunks that start small and grow"},
    {"nativeints", SGX_DEBUG_NATIVE_INTS,
     "GLSL 1.10/1.20 and GLSL ES 1.00 programs get the native integers too, not floats (#336)"},
    {"nomrt", SGX_DEBUG_NO_MRT,
@@ -494,17 +496,19 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
    /* 16- and 10-bit integers: a word a channel, as R32 and the RG32 /
     * RGBA32 planes (sgx_tex_int_conv); checked below */
    if ((usage & PIPE_BIND_RENDER_TARGET) && !sgx_tex_int_conv(format)) {
+      /* Same answer for every target, 3D included: wined3d drops a format
+       * as a render target altogether when it is renderable as 2D but not
+       * as 3D while its fallback is (RGB565: a d3d8 game's 16-bit back
+       * buffer, #395).  A volume's layer is drawn into by no format
+       * (sgx_resource_target, TEX.md section 14); a one-slice 3D texture
+       * is drawn into like a 2D one */
       /* the PBE's formats (sgx_resource_target).  RGB565 is PBE 3; T1 0x05
        * hands the compiler the channels in the colour word's B, G, R order
        * (the tex_bgra key in tex_key_of), so both sampling and rendering
-       * agree.  A volume is not one: sgx_resource_target refuses it (a
-       * layer isn't a 2D image the PBE can write, TEX.md section 14), so
-       * promising PBE 3 here makes st build a framebuffer we cannot render
-       * into.  Nor a host-tiled core's: its PBE stores BGRA8888 whatever
+       * agree.  Not a host-tiled core's: its PBE stores BGRA8888 whatever
        * the target, so RGBA8 stands in */
       if (format == PIPE_FORMAT_B5G6R5_UNORM &&
-          (target == PIPE_TEXTURE_3D ||
-           sgx_screen(pscreen)->core->host_tiled))
+          sgx_screen(pscreen)->core->host_tiled)
          return false;
       if (format != PIPE_FORMAT_B5G6R5_UNORM &&
           format != PIPE_FORMAT_B8G8R8A8_UNORM &&
@@ -753,6 +757,7 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
       .frame_gap_us = debug_get_option_sgx_frame_gap_us(),
       .slots = debug_get_option_sgx_slots(),
       .state_always = debug_get_option_sgx_state_always(),
+      .grow_rings = !(sgx_drv_debug & SGX_DEBUG_NO_GROW_RINGS),
       .pb_pages = debug_get_option_sgx_pb_pages(),
    };
 

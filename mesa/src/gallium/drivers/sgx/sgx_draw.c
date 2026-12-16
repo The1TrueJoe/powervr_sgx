@@ -260,9 +260,24 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
               res->base.height0);
       return false;
    }
+   /* A volume's layer: the PBE writes the volume's 2D stand-in, holding the
+    * layer set_framebuffer_state attached (sgx_resource_vol_prepare), and
+    * the frame is the stand-in's */
+   struct sgx_resource *target_res = res;
+
+   if (sgx_tex_volume(&res->base)) {
+      if (ctx->vol_target != &res->base || ctx->vol_level != level ||
+          ctx->vol_layer != layer) {
+         SGX_DBG(DRAW, "volume %s %ux%ux%u level %u layer %u: not the framebuffer's attached layer\n",
+                 util_format_short_name(res->base.format), res->base.width0,
+                 res->base.height0, res->base.depth0, level, layer);
+         return false;
+      }
+      target_res = sgx_resource(res->vol_rt);
+   }
    t.scanout = res->wrapped;
    /* a planar colour buffer: this pass's plane */
-   t.va += ctx->rt_plane * sgx_tex_plane_stride(&res->base);
+   t.va += ctx->rt_plane * sgx_tex_plane_stride(&target_res->base);
    /* the render is the framebuffer's size: with attachments of different
     * sizes that is the smallest (st takes their intersection), which may be
     * less than the colour buffer's */
@@ -287,7 +302,8 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
                       sgxws_frame_objects(ctx->hw) == ctx->frame_clears;
 
    if (sgx_recording(ctx) &&
-       (ctx->recording != res || ctx->recording_plane != ctx->rt_plane)) {
+       (ctx->recording != target_res ||
+        ctx->recording_plane != ctx->rt_plane)) {
       SGX_DBG(SYNC, "target switch: %s %ux%u -> %s %ux%u\n",
               util_format_short_name(ctx->recording->base.format),
               ctx->recording->base.width0, ctx->recording->base.height0,
@@ -312,9 +328,13 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
    }
    if (sgxws_begin(ctx->hw, rt, &t))
       return false;
-   ctx->recording = res;
+   ctx->recording = target_res;
    ctx->recording_zs = zs;
    ctx->recording_plane = ctx->rt_plane;
+   /* rendered into: stored back into the volume's layer when the
+    * framebuffer leaves it or the volume is read (sgx_resource_vol_store) */
+   if (target_res != res)
+      ctx->vol_dirty = true;
    /* its ZLS buffer is stored into by this render: freeing it flushes and
     * waits (sgx_resource_destroy).  After sgxws_begin, which may have
     * flushed another target's frame: the next kick is this render's. */
@@ -323,8 +343,8 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
       zs->zls_stored = true;
    }
    /* a write to the texture waits for this render, as for one that samples it */
-   if (res->texture)
-      res->use_seq = sgxws_next_seq(ctx->hw);
+   if (target_res->texture)
+      target_res->use_seq = sgxws_next_seq(ctx->hw);
    /* drawn into after an invalidate: the render stores what it now holds */
    if (zs && zs->zls_invalid) {
       zs->zls_invalid = false;

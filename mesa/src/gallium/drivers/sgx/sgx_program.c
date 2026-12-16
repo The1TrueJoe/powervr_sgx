@@ -2870,14 +2870,54 @@ has_cube_shadow(nir_shader *nir)
    return false;
 }
 
+/* Clamp the references of the units GL clamps, before Mesa core lowers the
+ * rest of the compare.  The core pass takes one flag for every sampler, so
+ * it cannot express a shader that samples both a fixed-point and a float
+ * depth.  Projected samples clamp r / q, not r: divide here first, as
+ * lower_shadow_sample does, and drop the projector so the core pass sees
+ * the divided reference. */
+static bool
+lower_shadow_ref_clamp(nir_builder *b, nir_instr *instr, void *data)
+{
+   uint32_t ref_clamp = *(const uint32_t *)data;
+
+   if (instr->type != nir_instr_type_tex)
+      return false;
+   nir_tex_instr *tex = nir_instr_as_tex(instr);
+   if (!tex->is_shadow || tex->texture_index >= PIPE_MAX_SAMPLERS ||
+       !(ref_clamp >> tex->texture_index & 1))
+      return false;
+   int mi = nir_tex_instr_src_index(tex, nir_tex_src_comparator);
+
+   if (mi < 0)
+      return false;
+   b->cursor = nir_before_instr(instr);
+   nir_def *q = nir_steal_tex_src(tex, nir_tex_src_projector);
+
+   if (q) {
+      nir_def *inv = nir_frcp(b, q);
+
+      for (unsigned i = 0; i < tex->num_srcs; i++) {
+         if (tex->src[i].src_type == nir_tex_src_coord ||
+             tex->src[i].src_type == nir_tex_src_comparator)
+            nir_src_rewrite(&tex->src[i].src,
+                            nir_fmul(b, tex->src[i].src.ssa, inv));
+      }
+      mi = nir_tex_instr_src_index(tex, nir_tex_src_comparator);
+   }
+   nir_src_rewrite(&tex->src[mi].src, nir_fsat(b, tex->src[mi].src.ssa));
+   return true;
+}
+
 /* Every shadow sample as a plain sample and a compare of its reference
  * against the texel, the function from the sampler's state (compare_func + 1
- * per unit).  The reference is clamped, as for a fixed-point depth: the
- * path of a program that keeps a cube map's compare in the shader, and of
- * every shadow sample on the SGX530. */
+ * per unit).  The path of a program that keeps a cube map's compare in the
+ * shader, and of every shadow sample on the SGX530.  Only a fixed-point
+ * depth's reference is clamped; a float one's (D32F) is not. */
 static void
 lower_shadow_in_shader(nir_shader *nir, const uint8_t *compare,
-                       const uint16_t *swz)
+                       const uint16_t *swz, uint32_t ref_clamp,
+                       bool host_tiled)
 {
    enum compare_func func[PIPE_MAX_SAMPLERS];
    nir_lower_tex_shadow_swizzle sw[PIPE_MAX_SAMPLERS];
@@ -2891,7 +2931,14 @@ lower_shadow_in_shader(nir_shader *nir, const uint8_t *compare,
          sw[u] = (nir_lower_tex_shadow_swizzle){
             swz[u] & 7, swz[u] >> 3 & 7, swz[u] >> 6 & 7, swz[u] >> 9 & 7};
    }
-   NIR_PASS(_, nir, nir_lower_tex_shadow, PIPE_MAX_SAMPLERS, func, sw, true);
+   if (host_tiled) {
+      /* the SGX530's historic path, unchanged */
+      NIR_PASS(_, nir, nir_lower_tex_shadow, PIPE_MAX_SAMPLERS, func, sw, true);
+      return;
+   }
+   NIR_PASS(_, nir, nir_shader_instructions_pass, lower_shadow_ref_clamp,
+            nir_metadata_control_flow, &ref_clamp);
+   NIR_PASS(_, nir, nir_lower_tex_shadow, PIPE_MAX_SAMPLERS, func, sw, false);
 }
 
 /* A shadow sample: the compare is the sampler's (smp .pcf, TEX.md section 15:
@@ -3823,20 +3870,59 @@ add_halfz_clip_plane(nir_shader *nir)
    }
 }
 
+/* a plain sample's coordinate, of comps components */
+static bool
+pds_coord_use(nir_src *u, unsigned comps)
+{
+   if (nir_src_is_if(u))
+      return false;
+   nir_instr *ui = nir_src_use_instr(u);
+   if (ui->type != nir_instr_type_tex)
+      return false;
+   nir_tex_instr *t = nir_instr_as_tex(ui);
+   int tci = nir_tex_instr_src_index(t, nir_tex_src_coord);
+   return t->op == nir_texop_tex && tci >= 0 && u == &t->src[tci].src &&
+          nir_tex_instr_src_index(t, nir_tex_src_bias) < 0 &&
+          nir_tex_instr_src_index(t, nir_tex_src_projector) < 0 &&
+          t->coord_components == comps;
+}
+
+/* a mov of a value's first comps components: an ARB program's texcoord[n]
+ * read as a 2D coordinate, or GLSL's .xy of a vec4 varying (nir_channels).
+ * The compiler shrinks a load used only through it to the load itself. */
+static bool
+prefix_mov(nir_instr *instr, unsigned comps)
+{
+   if (instr->type != nir_instr_type_alu)
+      return false;
+   nir_alu_instr *m = nir_instr_as_alu(instr);
+   if (m->op != nir_op_mov || m->def.num_components != comps)
+      return false;
+   for (unsigned i = 0; i < comps; i++) {
+      if (m->src[0].swizzle[i] != i)
+         return false;
+   }
+   return true;
+}
+
 /* A non-dependent sample (the PDS samples it, the compiler's
  * sample_only_load): a plain one whose coordinate is a varying as loaded,
- * every use of that load a sample of the same kind.  Otherwise the program
- * samples it (dependent), the TPU taking its LOD from the quad. */
+ * or its first components (prefix_mov), every use of that load a sample of
+ * the same kind.  Otherwise the program samples it (dependent), the TPU
+ * taking its LOD from the quad. */
 static bool
 pds_sample(nir_tex_instr *tex)
 {
    int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+   unsigned comps = tex->coord_components;
 
    if (tex->op != nir_texop_tex || tex->is_array || ci < 0 ||
        nir_tex_instr_src_index(tex, nir_tex_src_bias) >= 0 ||
        nir_tex_instr_src_index(tex, nir_tex_src_projector) >= 0)
       return false;
    nir_instr *pi = nir_def_instr(tex->src[ci].src.ssa);
+   if (prefix_mov(pi, comps))
+      pi = nir_def_instr(nir_instr_as_alu(pi)->src[0].src.ssa);
    if (pi->type != nir_instr_type_intrinsic)
       return false;
    nir_intrinsic_instr *ld = nir_instr_as_intrinsic(pi);
@@ -3849,21 +3935,19 @@ pds_sample(nir_tex_instr *tex)
       input = d && d->deref_type == nir_deref_type_var &&
               d->var->data.mode == nir_var_shader_in;
    }
-   if (!input || ld->def.num_components != tex->coord_components)
+   if (!input || ld->def.num_components < comps)
       return false;
    nir_foreach_use_including_if (u, &ld->def) {
-      if (nir_src_is_if(u))
+      if (!nir_src_is_if(u) && prefix_mov(nir_src_use_instr(u), comps)) {
+         nir_alu_instr *m = nir_instr_as_alu(nir_src_use_instr(u));
+
+         nir_foreach_use_including_if (v, &m->def) {
+            if (!pds_coord_use(v, comps))
+               return false;
+         }
+      } else if (ld->def.num_components != comps || !pds_coord_use(u, comps)) {
          return false;
-      nir_instr *ui = nir_src_use_instr(u);
-      if (ui->type != nir_instr_type_tex)
-         return false;
-      nir_tex_instr *t = nir_instr_as_tex(ui);
-      int tci = nir_tex_instr_src_index(t, nir_tex_src_coord);
-      if (t->op != nir_texop_tex || tci < 0 || u != &t->src[tci].src ||
-          nir_tex_instr_src_index(t, nir_tex_src_bias) >= 0 ||
-          nir_tex_instr_src_index(t, nir_tex_src_projector) >= 0 ||
-          t->coord_components != ld->def.num_components)
-         return false;
+      }
    }
    return true;
 }
@@ -5361,7 +5445,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
        * an array sample is a 2D one).  The SGX530 compares in the shader:
        * smp .pcf and T3's compare bits are measured on the SGX545 alone */
       if (shadow && screen->core->host_tiled)
-         lower_shadow_in_shader(nir, compare, swz);
+         lower_shadow_in_shader(nir, compare, swz, ref_clamp, true);
       for (unsigned u = 0; swz && u < PIPE_MAX_SAMPLERS; u++) {
          if (!swz[u] || (shadow >> u & 1))
             continue;
@@ -5510,7 +5594,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
        * every shadow sample as a plain sample plus its compare -- is what
        * draws those cases) */
       if (has_cube_shadow(nir)) {
-         lower_shadow_in_shader(nir, compare, swz);
+         lower_shadow_in_shader(nir, compare, swz, ref_clamp, false);
       } else {
          NIR_PASS(_, nir, nir_shader_tex_pass, lower_shadow_sample,
                   nir_metadata_control_flow, &ref_clamp);
