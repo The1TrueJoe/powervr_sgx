@@ -3776,20 +3776,59 @@ add_halfz_clip_plane(nir_shader *nir)
    }
 }
 
+/* a plain sample's coordinate, of comps components */
+static bool
+pds_coord_use(nir_src *u, unsigned comps)
+{
+   if (nir_src_is_if(u))
+      return false;
+   nir_instr *ui = nir_src_use_instr(u);
+   if (ui->type != nir_instr_type_tex)
+      return false;
+   nir_tex_instr *t = nir_instr_as_tex(ui);
+   int tci = nir_tex_instr_src_index(t, nir_tex_src_coord);
+   return t->op == nir_texop_tex && tci >= 0 && u == &t->src[tci].src &&
+          nir_tex_instr_src_index(t, nir_tex_src_bias) < 0 &&
+          nir_tex_instr_src_index(t, nir_tex_src_projector) < 0 &&
+          t->coord_components == comps;
+}
+
+/* a mov of a value's first comps components: an ARB program's texcoord[n]
+ * read as a 2D coordinate, or GLSL's .xy of a vec4 varying (nir_channels).
+ * The compiler shrinks a load used only through it to the load itself. */
+static bool
+prefix_mov(nir_instr *instr, unsigned comps)
+{
+   if (instr->type != nir_instr_type_alu)
+      return false;
+   nir_alu_instr *m = nir_instr_as_alu(instr);
+   if (m->op != nir_op_mov || m->def.num_components != comps)
+      return false;
+   for (unsigned i = 0; i < comps; i++) {
+      if (m->src[0].swizzle[i] != i)
+         return false;
+   }
+   return true;
+}
+
 /* A non-dependent sample (the PDS samples it, the compiler's
  * sample_only_load): a plain one whose coordinate is a varying as loaded,
- * every use of that load a sample of the same kind.  Otherwise the program
- * samples it (dependent), the TPU taking its LOD from the quad. */
+ * or its first components (prefix_mov), every use of that load a sample of
+ * the same kind.  Otherwise the program samples it (dependent), the TPU
+ * taking its LOD from the quad. */
 static bool
 pds_sample(nir_tex_instr *tex)
 {
    int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+   unsigned comps = tex->coord_components;
 
    if (tex->op != nir_texop_tex || tex->is_array || ci < 0 ||
        nir_tex_instr_src_index(tex, nir_tex_src_bias) >= 0 ||
        nir_tex_instr_src_index(tex, nir_tex_src_projector) >= 0)
       return false;
    nir_instr *pi = nir_def_instr(tex->src[ci].src.ssa);
+   if (prefix_mov(pi, comps))
+      pi = nir_def_instr(nir_instr_as_alu(pi)->src[0].src.ssa);
    if (pi->type != nir_instr_type_intrinsic)
       return false;
    nir_intrinsic_instr *ld = nir_instr_as_intrinsic(pi);
@@ -3802,21 +3841,19 @@ pds_sample(nir_tex_instr *tex)
       input = d && d->deref_type == nir_deref_type_var &&
               d->var->data.mode == nir_var_shader_in;
    }
-   if (!input || ld->def.num_components != tex->coord_components)
+   if (!input || ld->def.num_components < comps)
       return false;
    nir_foreach_use_including_if (u, &ld->def) {
-      if (nir_src_is_if(u))
+      if (!nir_src_is_if(u) && prefix_mov(nir_src_use_instr(u), comps)) {
+         nir_alu_instr *m = nir_instr_as_alu(nir_src_use_instr(u));
+
+         nir_foreach_use_including_if (v, &m->def) {
+            if (!pds_coord_use(v, comps))
+               return false;
+         }
+      } else if (ld->def.num_components != comps || !pds_coord_use(u, comps)) {
          return false;
-      nir_instr *ui = nir_src_use_instr(u);
-      if (ui->type != nir_instr_type_tex)
-         return false;
-      nir_tex_instr *t = nir_instr_as_tex(ui);
-      int tci = nir_tex_instr_src_index(t, nir_tex_src_coord);
-      if (t->op != nir_texop_tex || tci < 0 || u != &t->src[tci].src ||
-          nir_tex_instr_src_index(t, nir_tex_src_bias) >= 0 ||
-          nir_tex_instr_src_index(t, nir_tex_src_projector) >= 0 ||
-          t->coord_components != ld->def.num_components)
-         return false;
+      }
    }
    return true;
 }
@@ -6569,10 +6606,12 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
       /* CLAMP_TO_BORDER (st/mesa lowers GL_CLAMP to it): the border color in
        * the program (lower_border), LINEAR at one level mixed in by weight
        * or as four taps (lower_srgb_filter).  Not for a cube (no border), depth, or a view
-       * decoded after the sample (sRGB, snorm) */
+       * decoded after the sample (sRGB, snorm), nor with SGX_DEBUG=noborder
+       * (the TPU's edge clamp) */
       const struct pipe_sampler_state *bs = samplers[unit];
 
       if (bs && unit < SGX_K_BORDER_UNITS &&
+          !(sgx_drv_debug & SGX_DEBUG_NO_BORDER) &&
           v->target != PIPE_TEXTURE_CUBE &&
           v->target != PIPE_TEXTURE_CUBE_ARRAY &&
           !util_format_is_srgb(v->format) && !sgx_tex_snorm(v->format) &&
