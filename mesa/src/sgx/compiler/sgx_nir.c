@@ -898,8 +898,42 @@ colour_sat_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
  * become F16, then every float op over F16 values is rebuilt in F16 (what
  * Mesa's precision lowering does for mediump GLSL), until nothing changes. */
 
+/* true if an ALU ancestor of d is an ffract: lower_word32_wrap's chain
+ * (REPEAT and MIRRORED_REPEAT on a strided F32 texture's coordinate) is
+ * built around one, and the cube-NPOT lowering's face and projection maths
+ * is not */
 static bool
-feeds_coord(nir_def *d, unsigned depth)
+alu_ancestor_fract(nir_def *d, struct set *seen)
+{
+   nir_alu_instr *alu = nir_def_as_alu_or_null(d);
+
+   if (!alu || _mesa_set_search(seen, &alu->instr))
+      return false;
+   _mesa_set_add(seen, &alu->instr);
+   if (alu->op == nir_op_ffract)
+      return true;
+   for (unsigned j = 0; j < nir_op_infos[alu->op].num_inputs; j++)
+      if (!nir_src_is_const(alu->src[j].src) &&
+          alu_ancestor_fract(alu->src[j].src.ssa, seen))
+         return true;
+   return false;
+}
+
+/* add the ALU feeding d, and d itself, to out */
+static void
+collect_coord_alu(struct set *out, nir_def *d)
+{
+   nir_alu_instr *alu = nir_def_as_alu_or_null(d);
+   if (!alu || _mesa_set_search(out, &alu->instr))
+      return;
+   _mesa_set_add(out, &alu->instr);
+   for (unsigned j = 0; j < nir_op_infos[alu->op].num_inputs; j++)
+      if (!nir_src_is_const(alu->src[j].src))
+         collect_coord_alu(out, alu->src[j].src.ssa);
+}
+
+static bool
+feeds_coord(nir_def *d, unsigned depth, const struct set *coord_ops)
 {
    nir_foreach_use_including_if (use, d) {
       if (nir_src_is_if(use))
@@ -907,10 +941,20 @@ feeds_coord(nir_def *d, unsigned depth)
       nir_instr *u = nir_src_use_instr(use);
       if (u->type == nir_instr_type_tex)
          return true;
-      if (u->type == nir_instr_type_alu && depth < 4 &&
-          nir_op_is_vec_or_mov(nir_instr_as_alu(u)->op) &&
-          feeds_coord(&nir_instr_as_alu(u)->def, depth + 1))
-         return true;
+      /* moves and vectors the frontend folds into a coordinate, and the
+       * wrap chain lower_word32_wrap fuses into a strided F32 texture's
+       * coordinate (fmul, ffract, fsub, bcsel), with the arithmetic that
+       * feeds it.  Other ALU is not traced: the cube-NPOT lowering in the
+       * driver computes a face and its projection before the sample and
+       * those must keep their mediump F16 (its coordinates stay F32) */
+      if (u->type == nir_instr_type_alu && depth < 8) {
+         nir_alu_instr *alu = nir_instr_as_alu(u);
+
+         if ((nir_op_is_vec_or_mov(alu->op) ||
+              (coord_ops && _mesa_set_search(coord_ops, u))) &&
+             feeds_coord(&alu->def, depth + 1, coord_ops))
+            return true;
+      }
    }
    return false;
 }
@@ -1142,8 +1186,10 @@ root_of_dot_instr(nir_builder *b, nir_alu_instr *alu)
 static bool
 demote_instr(nir_builder *b, nir_alu_instr *alu, void *data)
 {
+   const struct set *coord_ops = data;
    nir_op op = alu->op;
-   if (alu->def.bit_size != 32 || !demote_op(op) || feeds_coord(&alu->def, 0))
+   if (alu->def.bit_size != 32 || !demote_op(op) ||
+       feeds_coord(&alu->def, 0, coord_ops))
       return false;
    if (is_fdot(op) && only_roots(&alu->def))
       return false;
@@ -1217,6 +1263,7 @@ float_value(nir_instr *instr)
 struct mediump_ctx {
    bool all;
    struct set *coord; /* input variables a texture coordinate reads */
+   const struct set *coord_ops; /* ALU a coordinate reads (wrap chain) */
 };
 
 /* a load or texel mediump makes F16: f2f16 at its definition */
@@ -1249,7 +1296,8 @@ mediump_seed_instr(nir_builder *b, nir_instr *instr, void *data)
                   in->intrinsic == nir_intrinsic_load_input) &&
                  nir_intrinsic_io_semantics(in).location >= VARYING_SLOT_VAR0) {
          nir_io_semantics sem = nir_intrinsic_io_semantics(in);
-         if (m->all && !feeds_coord(&in->def, 0) && !sem.medium_precision) {
+         if (m->all && !feeds_coord(&in->def, 0, m->coord_ops) &&
+             !sem.medium_precision) {
             sem.medium_precision = 1;
             nir_intrinsic_set_io_semantics(in, sem);
             progress = true;
@@ -1262,7 +1310,8 @@ mediump_seed_instr(nir_builder *b, nir_instr *instr, void *data)
    }
    if (d && d->bit_size == 32 && !list_is_empty(&d->uses) &&
        float_value(instr) &&
-       (instr->type != nir_instr_type_tex || !feeds_coord(d, 0)) &&
+       (instr->type != nir_instr_type_tex ||
+        !feeds_coord(d, 0, m->coord_ops)) &&
        !feeds_int_conv(d, 0)) {
       seed16(b, d);
       progress = true;
@@ -1277,7 +1326,29 @@ mediump_seed_instr(nir_builder *b, nir_instr *instr, void *data)
 static bool
 lower_mediump(nir_shader *s, bool all)
 {
-   struct mediump_ctx m = {.all = all, .coord = _mesa_pointer_set_create(NULL)};
+   struct set *coord_ops = _mesa_pointer_set_create(NULL);
+   /* the ALU of every coordinate the wrap pass wraps with ffract */
+   nir_foreach_function_impl (impl, s) {
+      nir_foreach_block (blk, impl) {
+         nir_foreach_instr (instr, blk) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            nir_tex_instr *tex = nir_instr_as_tex(instr);
+            int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+
+            if (ci < 0)
+               continue;
+            struct set *seen = _mesa_pointer_set_create(NULL);
+
+            if (alu_ancestor_fract(tex->src[ci].src.ssa, seen))
+               collect_coord_alu(coord_ops, tex->src[ci].src.ssa);
+            _mesa_set_destroy(seen, NULL);
+         }
+      }
+   }
+   struct mediump_ctx m = {.all = all,
+                           .coord = _mesa_pointer_set_create(NULL),
+                           .coord_ops = coord_ops};
    if (all) {
       /* inputs: a variable none of whose loads is a coordinate is mediump */
       nir_foreach_function_impl (impl, s) {
@@ -1290,7 +1361,7 @@ lower_mediump(nir_shader *s, bool all)
                   nir_variable *v =
                      nir_deref_instr_get_variable(nir_src_as_deref(in->src[0]));
                   if (v && v->data.mode == nir_var_shader_in &&
-                      feeds_coord(&in->def, 0))
+                      feeds_coord(&in->def, 0, coord_ops))
                      _mesa_set_add(m.coord, v);
                }
             }
@@ -1312,11 +1383,12 @@ lower_mediump(nir_shader *s, bool all)
    for (unsigned round = 0; p && round < 64; round++) {
       p = false;
       NIR_PASS(p, s, nir_shader_alu_pass, demote_instr,
-               nir_metadata_control_flow, NULL);
+               nir_metadata_control_flow, coord_ops);
       progress |= p;
    }
    NIR_PASS(progress, s, nir_opt_constant_folding);
    NIR_PASS(progress, s, nir_opt_dce);
+   _mesa_set_destroy(coord_ops, NULL);
    return progress;
 }
 

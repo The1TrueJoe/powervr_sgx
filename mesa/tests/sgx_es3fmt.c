@@ -21,6 +21,11 @@
  *     words, read strided), sampled over [-0.5, 1.5]: NEAREST and LINEAR,
  *     every pixel against a CPU reference; RGBA8 as the control; and the
  *     same through textureProj (a projector that changes across the quad)
+ * 11. MIRRORED_REPEAT on an NPOT R16F (one F32 plane a texel, 123x107) with
+ *     a mediump varying coordinate and NEAREST, 256x256 over the dEQP wrap
+ *     test's second grid: the wrap arithmetic must stay F32 like the
+ *     coordinate (lower_mediump used to narrow it to F16); RGBA8 and REPEAT
+ *     as controls
  *
  *   MESA_GLES_VERSION_OVERRIDE=3.0 DISPLAY=:0 sgx_es3fmt
  *   (or EGL_PLATFORM=surfaceless in place of DISPLAY)
@@ -45,12 +50,8 @@
 static int fails;
 
 static GLuint
-prog(const char *fs)
+progv(const char *vs, const char *fs)
 {
-   static const char *vs = "#version 300 es\n"
-                           "in vec2 a;\nout vec2 uv;\n"
-                           "void main() { uv = a * 0.5 + 0.5;"
-                           " gl_Position = vec4(a, 0.0, 1.0); }\n";
    GLuint p = glCreateProgram();
    const char *src[2] = {vs, fs};
    GLenum ty[2] = {GL_VERTEX_SHADER, GL_FRAGMENT_SHADER};
@@ -79,6 +80,16 @@ prog(const char *fs)
       printf("link: %s\n", l);
    }
    return p;
+}
+
+static GLuint
+prog(const char *fs)
+{
+   static const char *vs = "#version 300 es\n"
+                           "in vec2 a;\nout vec2 uv;\n"
+                           "void main() { uv = a * 0.5 + 0.5;"
+                           " gl_Position = vec4(a, 0.0, 1.0); }\n";
+   return progv(vs, fs);
 }
 
 static void
@@ -565,6 +576,113 @@ main(void)
                   fails += bad != 0;
                   glDeleteTextures(1, &tx);
                }
+   }
+
+   /* 11 */
+   {
+      enum { TW = 123, TH = 107 };
+      static float f1[TW * TH];
+      static unsigned char b4[TW * TH * 4];
+      static unsigned char px[256 * 256 * 4];
+
+      for (int y = 0; y < TH; y++)
+         for (int x = 0; x < TW; x++) {
+            float v = ((x * 7 + y * 13) % 101) / 100.0f;
+            f1[y * TW + x] = v;
+            b4[4 * (y * TW + x) + 0] = (unsigned char)lrintf(v * 255.0f);
+            b4[4 * (y * TW + x) + 1] = 0;
+            b4[4 * (y * TW + x) + 2] = 0;
+            b4[4 * (y * TW + x) + 3] = 255;
+         }
+      GLuint t11, f11;
+      glGenTextures(1, &t11);
+      glBindTexture(GL_TEXTURE_2D, t11);
+      glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 256, 256);
+      glGenFramebuffers(1, &f11);
+      glBindFramebuffer(GL_FRAMEBUFFER, f11);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                             GL_TEXTURE_2D, t11, 0);
+      glViewport(0, 0, 256, 256);
+      GLuint p11 = progv(
+         "#version 300 es\nprecision highp float;\nin highp vec2 a;\n"
+         "out mediump vec2 uv;\nuniform highp vec4 box;\n"
+         "void main() { vec2 t = a * 0.5 + 0.5;\n"
+         "  uv = box.xy + t * (box.zw - box.xy);\n"
+         "  gl_Position = vec4(a, 0.0, 1.0); }\n",
+         "#version 300 es\nprecision mediump float;\nin mediump vec2 uv;\n"
+         "uniform mediump sampler2D s;\nout vec4 o;\n"
+         "void main() { o = texture(s, uv); }\n");
+      /* dEQP texture.wrap's second grid for the 123x107 NPOT EAC tests */
+      const float box[4] = {-0.5f, 0.75f, 0.25f, 1.25f};
+      static const struct {
+         const char *name;
+         GLenum ifmt, fmt, type;
+         const void *data;
+         int comps;
+      } fm[] = {
+         {"RGBA8 (control)", GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, b4, 4},
+         {"R16F", GL_R16F, GL_RED, GL_FLOAT, f1, 1},
+      };
+
+      glUseProgram(p11);
+      glUniform4fv(glGetUniformLocation(p11, "box"), 1, box);
+      glUniform1i(glGetUniformLocation(p11, "s"), 0);
+      for (int rep = 0; rep < 2; rep++)
+         for (unsigned i = 0; i < sizeof(fm) / sizeof(fm[0]); i++) {
+            GLuint tx;
+            glGenTextures(1, &tx);
+            glBindTexture(GL_TEXTURE_2D, tx);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glTexImage2D(GL_TEXTURE_2D, 0, fm[i].ifmt, TW, TH, 0,
+                         fm[i].fmt, fm[i].type, fm[i].data);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,
+                            rep ? GL_REPEAT : GL_MIRRORED_REPEAT);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,
+                            rep ? GL_REPEAT : GL_MIRRORED_REPEAT);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, tx);
+            quad(0);
+            glReadPixels(0, 0, 256, 256, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            int bad = 0, fx = -1, fy = -1;
+            for (int y = 0; y < 256; y++)
+               for (int x = 0; x < 256; x++) {
+                  double u = box[0] + ((x + 0.5) / 256.0) * (box[2] - box[0]);
+                  double v = box[1] + ((y + 0.5) / 256.0) * (box[3] - box[1]);
+                  double w[2];
+                  for (int a = 0; a < 2; a++) {
+                     double c = a ? v : u;
+                     if (rep)
+                        w[a] = c - floor(c);
+                     else {
+                        c = c - 2.0 * floor(c / 2.0);
+                        w[a] = c > 1.0 ? 2.0 - c : c;
+                     }
+                  }
+                  int ix = (int)floor(w[0] * TW), iy = (int)floor(w[1] * TH);
+                  if (ix > TW - 1)
+                     ix = TW - 1;
+                  if (iy > TH - 1)
+                     iy = TH - 1;
+                  float val = ((ix * 7 + iy * 13) % 101) / 100.0f;
+                  int want = (int)lrintf(val * 255.0f);
+                  int got = px[4 * (y * 256 + x) + 0];
+                  if (abs(got - want) > 2) {
+                     if (!bad++)
+                        fx = x, fy = y;
+                  }
+               }
+            printf("11 %-15s %-15s %5d of 65536 pixels wrong (first %d,%d): %s\n",
+                   fm[i].name,
+                   rep ? "REPEAT" : "MIRRORED_REPEAT", bad, fx, fy,
+                   bad ? "FAIL" : "OK");
+            fails += bad != 0;
+            glDeleteTextures(1, &tx);
+         }
+      glDeleteFramebuffers(1, &f11);
+      glDeleteTextures(1, &t11);
+      glDeleteProgram(p11);
    }
 
    GLenum e = glGetError();
