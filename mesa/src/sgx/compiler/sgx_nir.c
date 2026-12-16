@@ -523,6 +523,40 @@ lower_sincos(nir_shader *s, bool sgx530)
                               &sgx530);
 }
 
+/* fexp2 flushes its mantissa for small arguments: on the SGX545 the result
+ * is exactly 1.0 for every |x| <= 11 * 2^-24 (measured on the hardware), and
+ * only starts moving in one-ulp steps above that.  exp, pow, sinh and tanh
+ * all lower to exp2, so this single fix covers the whole family.  Recover
+ * exp2(x) = 1 + x * ln2 in that range: the quadratic term is far below an
+ * ulp of 1.  Only 32-bit arguments are touched: mediump is lowered to F16
+ * earlier, where there is no mantissa to recover.  The SGX530 keeps its
+ * own lowering (its scalar-function set differs).  Opt-in: it costs four
+ * instructions an exp2, and a specular pow() is one, for a value within
+ * 4 ulps of 1.0. */
+static bool
+lower_near_exp2_instr(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   if (alu->op != nir_op_fexp2 || alu->def.bit_size != 32)
+      return false;
+
+   b->cursor = nir_after_instr(&alu->instr);
+   nir_def *x = nir_ssa_for_alu_src(b, alu, 0);
+   nir_def *lin = nir_fmad(b, x, nir_imm_float(b, 0.6931471805599453f),
+                           nir_imm_float(b, 1.0f));
+   nir_def *r = nir_bcsel(b, nir_flt_imm(b, nir_fabs(b, x), 0x1p-20f), lin,
+                          &alu->def);
+
+   nir_def_rewrite_uses_after(&alu->def, r);
+   return true;
+}
+
+static bool
+lower_near_exp2(nir_shader *s)
+{
+   return nir_shader_alu_pass(s, lower_near_exp2_instr,
+                              nir_metadata_control_flow, NULL);
+}
+
 /* sampler derefs -> texture/sampler indices: the caller's unit for the
  * sampler, else its binding */
 struct tex_ctx {
@@ -4041,6 +4075,8 @@ sgx_lower(struct sgx_ctx *c)
       NIR_PASS(_, s, uniform_formats, c);
    }
    NIR_PASS(_, s, nir_opt_dce);
+   if (c->opts->exact_exp2 && !c->opts->sgx530)
+      NIR_PASS(_, s, lower_near_exp2);
    NIR_PASS(_, s, lower_sincos, c->opts->sgx530);
    optimize(s);
    if (c->opts->native_integers) {
