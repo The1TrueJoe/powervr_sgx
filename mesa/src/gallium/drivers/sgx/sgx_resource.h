@@ -89,6 +89,11 @@ struct sgx_resource {
    struct sgxws_bo cube0;
    uint32_t level0_gen, cube0_gen;
 
+   /* A volume's slice isn't a 2D image the PBE can write: renders into one
+    * of its layers go to this 2D texture of the same format, made the first
+    * time a framebuffer attaches a layer (sgx_resource_vol_prepare). */
+   struct pipe_resource *vol_rt;
+
    /* An sRGB texture's decoded copy (sgx_tex_srgb16), which the TPU filters
     * after the decode.  Writes keep it current while srgb16_ok; one under a
     * render that may sample it clears srgb16_ok, and the next draw rebuilds
@@ -162,6 +167,15 @@ void sgx_resource_context_init(struct sgx_context *ctx);
 bool sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
                          unsigned level, unsigned layer,
                          struct sgxws_target *t);
+
+/* A layer of a volume as a colour buffer (TEX.md section 14), without the
+ * screen lock: vol_prepare makes the volume's 2D stand-in hold the layer and
+ * makes it the context's vol_target; vol_store ends the render into the
+ * stand-in and writes it back into the layer, if anything was rendered. */
+void sgx_resource_vol_prepare(struct sgx_context *ctx,
+                              struct pipe_resource *prsc, unsigned level,
+                              unsigned layer);
+void sgx_resource_vol_store(struct sgx_context *ctx);
 
 /* the ZLS buffer laid out from one sample count to another (1 <-> 4), with
  * the buffer idle; a render at the new count then loads what was stored */
