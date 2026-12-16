@@ -82,6 +82,7 @@ class sgx_compile_test : public ::testing::Test {
       opts.poly_offset = poly_offset;
       opts.group_k = group_k;
       opts.verbose = verbose;
+      opts.exact_exp2 = exact_exp2;
       sgx_assign_varyings(b.shader, b.shader->info.stage == MESA_SHADER_VERTEX,
                           &vary);
       compiled = true;
@@ -131,6 +132,7 @@ class sgx_compile_test : public ::testing::Test {
    unsigned poly_offset = 0;
    unsigned group_k = 0;
    bool verbose = false;
+   bool exact_exp2 = false;
 
    /* the lowered NIR: sgx_compile dumps it to stderr when verbose is set */
    std::string nir_dump(bool *ok)
@@ -4320,36 +4322,36 @@ TEST_F(sgx_compile_test, sgx530_partial_repeat_split)
 }
 
 /* exp2 flushes its mantissa for |x| below ~2^-20 on the SGX545, so exp,
- * pow, sinh and tanh all return 1.0 (or 0.0) near one.  The compiler must
- * emit the 1 + x*ln2 branch for those arguments: without it the program is
- * just one fexp2 and no movc. */
+ * pow, sinh and tanh all return 1.0 (or 0.0) near one.  With exact_exp2 the
+ * compiler emits the 1 + x*ln2 branch for those arguments; by default (and
+ * on the SGX530) the program is just the fexp2, with no movc. */
 TEST_F(sgx_compile_test, fragment_exp2_near_one_has_linear_branch)
 {
-   start(MESA_SHADER_FRAGMENT);
-   nir_variable *a =
-      var(nir_var_shader_in, glsl_vec4_type(), "a", VARYING_SLOT_VAR0);
-   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
-                           FRAG_RESULT_COLOR);
-   nir_store_var(&b, col, nir_fexp2(&b, nir_load_var(&b, a)), 0xf);
+   for (unsigned k = 0; k < 3; k++) {
+      if (k) {
+         sgx_shader_free(&out);
+         compiled = false;
+         ralloc_free(b.shader);
+         b.shader = NULL;
+      }
+      exact_exp2 = k != 0;
+      sgx530 = k == 2;
+      start(MESA_SHADER_FRAGMENT);
+      nir_variable *a =
+         var(nir_var_shader_in, glsl_vec4_type(), "a", VARYING_SLOT_VAR0);
+      nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
+                              "gl_FragColor", FRAG_RESULT_COLOR);
+      nir_store_var(&b, col, nir_fexp2(&b, nir_load_var(&b, a)), 0xf);
 
-   ASSERT_TRUE(compile()) << out.log;
-   expect_decodes();
-   std::string d = disasm();
-   EXPECT_NE(d.find("fexp2"), std::string::npos) << d;
-   EXPECT_NE(d.find("movc"), std::string::npos) << d;
-   EXPECT_NE(d.find("fmad"), std::string::npos) << d;
-
-   /* the SGX530 keeps its own lowering */
-   sgx530 = true;
-   sgx_shader_free(&out);
-   compiled = false;
-   ralloc_free(b.shader);
-   b.shader = NULL;
-   start(MESA_SHADER_FRAGMENT);
-   a = var(nir_var_shader_in, glsl_vec4_type(), "a", VARYING_SLOT_VAR0);
-   col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor", FRAG_RESULT_COLOR);
-   nir_store_var(&b, col, nir_fexp2(&b, nir_load_var(&b, a)), 0xf);
-   ASSERT_TRUE(compile()) << out.log;
-   std::string d530 = disasm();
-   EXPECT_EQ(d530.find("movc"), std::string::npos) << d530;
+      ASSERT_TRUE(compile()) << out.log;
+      std::string d = disasm();
+      if (k == 1) {
+         expect_decodes();
+         EXPECT_NE(d.find("fexp2"), std::string::npos) << d;
+         EXPECT_NE(d.find("movc"), std::string::npos) << d;
+         EXPECT_NE(d.find("fmad"), std::string::npos) << d;
+      } else {
+         EXPECT_EQ(d.find("movc"), std::string::npos) << k << d;
+      }
+   }
 }

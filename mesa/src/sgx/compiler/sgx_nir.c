@@ -530,12 +530,13 @@ lower_sincos(nir_shader *s, bool sgx530)
  * exp2(x) = 1 + x * ln2 in that range: the quadratic term is far below an
  * ulp of 1.  Only 32-bit arguments are touched: mediump is lowered to F16
  * earlier, where there is no mantissa to recover.  The SGX530 keeps its
- * own lowering (its scalar-function set differs). */
+ * own lowering (its scalar-function set differs).  Opt-in: it costs four
+ * instructions an exp2, and a specular pow() is one, for a value within
+ * 4 ulps of 1.0. */
 static bool
 lower_near_exp2_instr(nir_builder *b, nir_alu_instr *alu, void *data)
 {
-   if (*(const bool *)data || alu->op != nir_op_fexp2 ||
-       alu->def.bit_size != 32)
+   if (alu->op != nir_op_fexp2 || alu->def.bit_size != 32)
       return false;
 
    b->cursor = nir_after_instr(&alu->instr);
@@ -550,10 +551,10 @@ lower_near_exp2_instr(nir_builder *b, nir_alu_instr *alu, void *data)
 }
 
 static bool
-lower_near_exp2(nir_shader *s, bool sgx530)
+lower_near_exp2(nir_shader *s)
 {
    return nir_shader_alu_pass(s, lower_near_exp2_instr,
-                              nir_metadata_control_flow, &sgx530);
+                              nir_metadata_control_flow, NULL);
 }
 
 /* sampler derefs -> texture/sampler indices: the caller's unit for the
@@ -4074,7 +4075,8 @@ sgx_lower(struct sgx_ctx *c)
       NIR_PASS(_, s, uniform_formats, c);
    }
    NIR_PASS(_, s, nir_opt_dce);
-   NIR_PASS(_, s, lower_near_exp2, c->opts->sgx530);
+   if (c->opts->exact_exp2 && !c->opts->sgx530)
+      NIR_PASS(_, s, lower_near_exp2);
    NIR_PASS(_, s, lower_sincos, c->opts->sgx530);
    optimize(s);
    if (c->opts->native_integers) {

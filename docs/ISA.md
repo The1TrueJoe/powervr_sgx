@@ -2481,8 +2481,10 @@ backed above; this section only collects it.
   claim does not hold: `fexp2` returns exactly `0x3f800000` for
   `|x| <= 11*2^-24` (up to 3.8 ulps below the exact result), then moves in
   ulp steps — the first change is at `12*2^-24` (`0x3f800004` / `0x3f7ffff6`).
-  The compiler recovers the lost mantissa with `1 + x*ln2` for highp F32
-  when `|x| < 2^-20` (`sgx_nir.c`); F16 and SGX530 keep the raw opcode.
+  With `SGX_DEBUG=exactexp` the compiler recovers the lost mantissa with
+  `1 + x*ln2` for highp F32 when `|x| < 2^-20` (`sgx_nir.c`). That costs
+  four instructions an exp2, a specular `pow` included, so it is off by
+  default; F16 and SGX530 always keep the raw opcode.
   **fsin(t) = sin(t·π/2)
   and fcos(t) = cos(t·π/2)** with period 4 in t (fsin(1) = 1, fsin(2) = -0,
   fsin(4.5) = sin(π/4)); they are only about 16 bits accurate (fsin(0.5) =

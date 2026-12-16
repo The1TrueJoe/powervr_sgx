@@ -5250,6 +5250,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    uint32_t lod_ctl = so->lod_ctl;
 
    opts.verbose = (sgx_drv_debug & SGX_DEBUG_NIR) != 0;
+   opts.exact_exp2 = (sgx_drv_debug & SGX_DEBUG_EXACT_EXP2) != 0;
    /* The point size (st gives every vertex program one) is an output only
     * for points: elsewhere it costs a dword a vertex in the parameter buffer
     * and rounds the vertex up to the next four (the DDK's triangles carry
