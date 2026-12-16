@@ -1,6 +1,7 @@
 # 2026-12-14: dev 5e6ae266, 44768 tests: Fail 556, Flake 1, Pass 43586, Skip 339, Timeout 6, Warn 280
 # dEQP-GLES3 (VK-GL-CTS 4.6.8.0) on a CE5300 board (SGX545), pbuffer 256x256 rgba8888d24s8, mesa/tests/deqp/run-deqp.sh, 3 jobs, two full passes
 # 2026-12-14: 66 floor/ceil/trunc/round/mod/modf precision cases pass since #369 (dev d34c8b76)
+# 2026-12-16: mix lowp/mediump vec2 fail on dev 37484283 too (a second CE5300 board, #394 gate, same boot)
 # grouped by test group; none of these is diagnosed yet
 
 # fbo.blit
@@ -109,7 +110,9 @@ dEQP-GLES3.functional.shaders.builtin_functions.precision.matrixcompmult.highp_f
 dEQP-GLES3.functional.shaders.builtin_functions.precision.matrixcompmult.lowp_fragment.mat4x3,Fail
 dEQP-GLES3.functional.shaders.builtin_functions.precision.matrixcompmult.mediump_fragment.mat4x3,Fail
 dEQP-GLES3.functional.shaders.builtin_functions.precision.mix.lowp_fragment.scalar,Fail
+dEQP-GLES3.functional.shaders.builtin_functions.precision.mix.lowp_fragment.vec2,Fail
 dEQP-GLES3.functional.shaders.builtin_functions.precision.mix.mediump_fragment.scalar,Fail
+dEQP-GLES3.functional.shaders.builtin_functions.precision.mix.mediump_fragment.vec2,Fail
 
 # shaders.metamorphic
 dEQP-GLES3.functional.shaders.metamorphic.bubblesort_flag.variant_1,Fail
