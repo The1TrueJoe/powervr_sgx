@@ -1193,6 +1193,24 @@ static void probe_rgn_dump(struct seq_buf *sb, struct pvrsgx_rt_dataset *s)
 		}
 	}
 	pvrsgx_kobj_dump(sb, "probe tailptr", s->tailptr, 0, s->n.tailptr_bytes);
+	/* macrotiles 6-9 of both arrays: each stream's first 0x80-byte block whole */
+	for (int a = 0; a < 2 && pb; a++) {
+		const u32 *h = kobj_cpu(s->rgn[a]);
+		u32 mt = s->n.mt_tiles;
+
+		for (u32 i = 6 * mt; i < 10 * mt && i < s->n.region_bytes / 12; i++) {
+			u32 w1 = READ_ONCE(h[i * 3 + 1]);
+			const u32 *cs;
+
+			if (!w1 || (w1 & ~0x7fu) + 0x80 > pb_bytes)
+				continue;
+			cs = (const u32 *)(pb + (w1 & ~0x7fu));
+			seq_buf_printf(sb, "blk%d %u %08x:", a, i, w1);
+			for (int k = 0; k < 32; k++)
+				seq_buf_printf(sb, " %08x", READ_ONCE(cs[k]));
+			seq_buf_puts(sb, "\n");
+		}
+	}
 }
 
 /* A job's command and the structures it names, for a devcoredump. */
