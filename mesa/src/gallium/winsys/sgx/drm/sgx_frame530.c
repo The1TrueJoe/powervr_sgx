@@ -205,7 +205,20 @@ struct sgxws_ht {
    unsigned n_set_data, max_set_data;
    /* and their secondary attributes, a block a draw (16-byte aligned) */
    uint32_t *sa_data;
-   unsigned n_sa_data, max_sa_data, last_sa, last_n_sa;
+   /* the last two blocks, reused (a program reading gl_FrontFacing
+    * alternates two, sgx_draw530.c) */
+   unsigned n_sa_data, max_sa_data, last_sa[2], last_n_sa[2];
+   /* the draw's constants in memory (sgxws_ht_const_mem), copied into
+    * sa_data once (mem_at, -1 not yet) for the SA blocks that read it, and
+    * those blocks' base words, patched at build with its address */
+   const struct sgxws_const_mem *mem;
+   int mem_at;
+   unsigned mem_sa_base;
+   struct ht_reloc {
+      unsigned at;  /* the SA word, in sa_data */
+      unsigned off; /* its address's byte offset in sa_data */
+   } *relocs;
+   unsigned n_relocs, max_relocs;
 };
 
 static const uint32_t nop_shader[4] = {0x00000000, 0xfa440700, 0x00000000, 0xf8040140};
@@ -263,6 +276,7 @@ sgxws_ht_fini(struct sgxws_ctx *c)
    free(h->tris);
    free(h->set_data);
    free(h->sa_data);
+   free(h->relocs);
    free(h);
    c->ht = NULL;
 }
@@ -280,8 +294,22 @@ sgxws_ht_begin(struct sgxws_ctx *c)
    c->ht->n_progs = 0;
    c->ht->n_set_data = 0;
    c->ht->n_sa_data = 0;
-   c->ht->last_n_sa = 0;
+   c->ht->last_n_sa[0] = c->ht->last_n_sa[1] = 0;
+   c->ht->mem = NULL;
+   c->ht->n_relocs = 0;
    c->ht->isp[0] = c->ht->isp[1] = (struct sgxws_ht_isp){HT_ISPA_DEFAULT, HT_ISPB_DEFAULT};
+}
+
+void
+sgxws_ht_const_mem(struct sgxws_ctx *c, const struct sgxws_const_mem *m, unsigned sa_base)
+{
+   struct sgxws_ht *h = c->ht;
+
+   h->mem = m && m->dwords ? m : NULL;
+   h->mem_at = -1;
+   h->mem_sa_base = sa_base;
+   /* (no block reused across it: a block's base words are patched) */
+   h->last_n_sa[0] = h->last_n_sa[1] = 0;
 }
 
 void
@@ -564,17 +592,11 @@ sgxws_ht_upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned n, unsign
    return va;
 }
 
-/* a triangle's secondary attributes: the previous triangle's block when the
- * words are the same (a draw's), else a new one; its offset in sa_data */
+/* size more words of sa_data, zeroed, copied from w (n of them, or none);
+ * their offset in it */
 static int
-add_sa(struct sgxws_ht *h, const uint32_t *sa, unsigned n, unsigned *at)
+sa_append(struct sgxws_ht *h, const uint32_t *w, unsigned n, unsigned size, unsigned *at)
 {
-   unsigned size = ALIGN_POT(n, 4);
-
-   if (h->last_n_sa == n && !memcmp(h->sa_data + h->last_sa, sa, n * 4)) {
-      *at = h->last_sa;
-      return 0;
-   }
    if (h->n_sa_data + size > h->max_sa_data) {
       unsigned m = MAX2(1024, 2 * (h->n_sa_data + size));
       uint32_t *d = realloc(h->sa_data, m * sizeof(*d));
@@ -585,10 +607,56 @@ add_sa(struct sgxws_ht *h, const uint32_t *sa, unsigned n, unsigned *at)
       h->max_sa_data = m;
    }
    memset(h->sa_data + h->n_sa_data, 0, size * 4);
-   memcpy(h->sa_data + h->n_sa_data, sa, n * 4);
-   *at = h->last_sa = h->n_sa_data;
-   h->last_n_sa = n;
+   if (n)
+      memcpy(h->sa_data + h->n_sa_data, w, n * 4);
+   *at = h->n_sa_data;
    h->n_sa_data += size;
+   return 0;
+}
+
+/* a triangle's secondary attributes: the previous triangle's block when the
+ * words are the same (a draw's), else a new one; its offset in sa_data.
+ * With the draw's constants in memory, the block's base words are its
+ * address (relocs, sgxws_ht_build), 512 bytes a base (128 words a window) */
+static int
+add_sa(struct sgxws_ht *h, const uint32_t *sa, unsigned n, unsigned *at)
+{
+   const struct sgxws_const_mem *m = h->mem;
+   unsigned mat;
+   int e;
+
+   for (unsigned i = 0; i < 2; i++) {
+      if (h->last_n_sa[i] == n && !memcmp(h->sa_data + h->last_sa[i], sa, n * 4)) {
+         *at = h->last_sa[i];
+         return 0;
+      }
+   }
+   if (m && h->mem_at < 0) {
+      if ((e = sa_append(h, m->words, m->dwords, ALIGN_POT(m->dwords, 4), &mat)))
+         return e;
+      h->mem_at = mat;
+   }
+   if ((e = sa_append(h, sa, n, ALIGN_POT(n, 4), at)))
+      return e;
+   for (unsigned j = 0; m && j < m->n_bases; j++) {
+      if (m->base[j] < h->mem_sa_base || m->base[j] >= h->mem_sa_base + n)
+         continue;
+      if (h->n_relocs == h->max_relocs) {
+         unsigned k = MAX2(16, 2 * h->max_relocs);
+         struct ht_reloc *r = realloc(h->relocs, k * sizeof(*r));
+
+         if (!r)
+            return -ENOMEM;
+         h->relocs = r;
+         h->max_relocs = k;
+      }
+      h->relocs[h->n_relocs++] =
+         (struct ht_reloc){*at + m->base[j] - h->mem_sa_base, h->mem_at * 4 + 512 * j};
+   }
+   h->last_sa[1] = h->last_sa[0];
+   h->last_n_sa[1] = h->last_n_sa[0];
+   h->last_sa[0] = *at;
+   h->last_n_sa[0] = n;
    return 0;
 }
 
@@ -1095,6 +1163,8 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    memset(w, 0, end);
    if (h->n_sa_data)
       memcpy(w + sa_at / 4, h->sa_data, h->n_sa_data * 4);
+   for (unsigned i = 0; i < h->n_relocs; i++)
+      w[sa_at / 4 + h->relocs[i].at] = base + sa_at + h->relocs[i].off;
 
    /* the background object (the stock render's form): the clear's PDS words;
     * (u, v) per vertex; vertex format 2; three vertices of x << 16 | y in

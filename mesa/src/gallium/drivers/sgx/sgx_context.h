@@ -182,6 +182,8 @@ static_assert(SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS <= SGX_K_BORDER &&
 /* the fragment driver block's register that sets gl_FrontFacing's sense:
  * bit 0 clear when gallium's front_ccw is set (A/B against the DDK) */
 #define SGX_SA_FRONT 5
+/* a host-tiled program's set 0 is gl_PointCoord, the draw's (ht_point) */
+#define SGX_HT_SLOT_PNTC 0xfe
 
 struct draw_context;
 struct draw_vertex_shader;
@@ -198,7 +200,8 @@ struct sgx_pipe_shader {
    struct sgxws_ht_prog ht_prog;
    bool ht_compiled;   /* ht_prog runs it (a fixed kind's too) */
    const char *ht_why; /* else why not (ht_finish_fs) */
-   uint8_t ht_slot[SGXWS_HT_MAX_SETS / 2];
+   int8_t ht_plane; /* with ht_prog.doutu1: a discard's depth plane's pa */
+   uint8_t ht_slot[SGXWS_HT_MAX_SETS / 2]; /* 0xff none, SGX_HT_SLOT_PNTC */
    uint8_t ht_tex_unit[SGXWS_HT_MAX_SAMPLES]; /* ht_prog.tex[k]'s sampler unit */
    unsigned ht_n_sa; /* its SA words from SGXWS_HT_SA_BASE */
    enum sgx_shader_kind kind;
@@ -265,6 +268,7 @@ struct sgx_pipe_shader {
       struct sgxws_blend key;
       bool blended, ms4;
       uint32_t code;
+      uint32_t doutu1; /* a host-tiled discard's (sgxws_ht_prog) */
    } variants[32];
    unsigned n_variants, next_variant;
    bool uses_front_face;      /* fragment: reads SGX_SA_FRONT */
@@ -713,6 +717,10 @@ const void *sgx_draw_constants(struct sgx_context *ctx, mesa_shader_stage stage)
 /* a compiled shader's SA image: block[base + slot] its constants' words */
 void sgx_draw_fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
                           const struct sgx_pipe_shader *so, uint32_t *block, unsigned base);
+/* and its constants in memory (mem_dwords), into m (sgx_draw.c mem_consts) */
+void sgx_draw_mem_consts(struct sgx_context *ctx, mesa_shader_stage stage,
+                         const struct sgx_pipe_shader *so, uint32_t *block, unsigned base,
+                         struct sgxws_const_mem *m);
 /* the bound colour buffer's blend and colour mask (false: neither), and the
  * draw's depth, stencil and mask state, as the other cores' draws take them */
 bool sgx_draw_colour_epilogue(const struct sgx_context *ctx, struct sgxws_blend *epi);

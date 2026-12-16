@@ -7810,7 +7810,9 @@ mem_index(struct sgx_ctx *c)
       cl->op[2] = cref(48);
       cl->op[3] = vref(lim, 0);
       if (c->opts->sgx530) {
-         /* two-source there: max(x, 0) (sub 1), then min(., lim) (sub 0) */
+         /* two-source there (s0 unused): max(x, 0) (sub 1), then
+          * min(., lim) (sub 0) */
+         cl->op[2] = vref(x0, 0);
          cl->op[3] = cref(48);
          insert_before(pk, cl);
          cl = ins_alloc(c, SGX_INS_ALU, SGX_OP_FMAXMIN);
