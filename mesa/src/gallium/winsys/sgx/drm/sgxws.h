@@ -449,7 +449,9 @@ int sgxws_bo_wait(const struct sgxws_bo *bo, unsigned timeout_ms);
 struct sgxws_ctx *sgxws_ctx_create(struct sgxws_dev *d, int priority);
 void sgxws_ctx_destroy(struct sgxws_ctx *c);
 
-enum sgxws_reset sgxws_reset_status(struct sgxws_ctx *c);
+/* ask: also ask the kernel, for a reset that no submit has met yet (a frame
+ * waited for and read back, the context then idle) */
+enum sgxws_reset sgxws_reset_status(struct sgxws_ctx *c, bool ask);
 struct sgxws_rt *sgxws_rt_create(struct sgxws_ctx *c, uint32_t w, uint32_t h);
 /* the same with samples 1 or 4, up to sgxws_dev_info's rt_max_samples */
 struct sgxws_rt *sgxws_rt_create_samples(struct sgxws_ctx *c, uint32_t w,

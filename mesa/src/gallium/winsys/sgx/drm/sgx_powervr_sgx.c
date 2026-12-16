@@ -980,6 +980,29 @@ replace_context(struct sgxws_ctx *c)
    k->gen++;
 }
 
+/* A reset the context's submissions haven't met yet: a render that hung or
+ * faulted after its frame was submitted, waited for and read back.  The
+ * kernel marks the context at the reset; without this the application hears
+ * of it only at the next frame's SUBMIT_JOBS, and a status asked for between
+ * (after a glFinish and a read back) says none.  A host-tiled core's lost
+ * frames go again (ht_resubmit), so only the other cores ask. */
+static void
+psgx_reset_probe(struct sgxws_ctx *c)
+{
+   struct psgx_dev *dd = ddev(c->dev);
+   struct psgx_ctx *k = c->k;
+   struct drm_powervr_sgx_ioctl_get_context_state_args st = {.handle =
+                                                                k->handle};
+
+   if (dd->base.core->host_tiled || dd->lost ||
+       xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_GET_CONTEXT_STATE, &st) ||
+       st.state == DRM_POWERVR_SGX_CONTEXT_STATE_OK)
+      return;
+   simple_mtx_lock(&dd->lock);
+   replace_context(c);
+   simple_mtx_unlock(&dd->lock);
+}
+
 static void
 psgx_ctx_fini(struct sgxws_ctx *c)
 {
@@ -1661,6 +1684,7 @@ static const struct sgxws_kif psgx_kif = {
    .kick = psgx_kick,
    .wait_seq = psgx_wait_seq,
    .vis_ok = psgx_vis_ok,
+   .reset_probe = psgx_reset_probe,
 };
 
 static int

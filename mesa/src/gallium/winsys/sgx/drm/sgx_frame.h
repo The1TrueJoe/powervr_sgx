@@ -331,6 +331,9 @@ struct sgxws_kif {
    /* optional: the kernel writes a frame's visibility counters
     * (sgxws_vis_slot) */
    bool (*vis_ok)(struct sgxws_dev *d);
+   /* optional: ask the kernel whether a reset hit the context since its last
+    * submit, and set c->reset if one did */
+   void (*reset_probe)(struct sgxws_ctx *c);
 };
 
 /* the backends: 0 and *d, or -ENODEV when fd isn't their kernel driver */
