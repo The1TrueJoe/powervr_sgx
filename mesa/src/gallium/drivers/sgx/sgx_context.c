@@ -108,7 +108,7 @@ sgx_flush_frame(struct sgx_context *ctx)
    /* SGX_DEBUG=serial: wait for every frame's render (as before frames
     * overlapped) */
    e = sgxws_flush(ctx->hw, (sgx_drv_debug & SGX_DEBUG_SERIAL) ? 2000 : 0);
-   sgx_check_reset(ctx);
+   sgx_check_reset(ctx, false);
    if (sgx_drv_debug & SGX_DEBUG_ZLS_DUMP)
       dump_zls(ctx);
    simple_mtx_unlock(&screen->lock);
@@ -355,13 +355,15 @@ sgx_context_destroy(struct pipe_context *pctx)
  * kernel context, so a context that didn't ask about resets keeps rendering
  * (the frames in flight were lost); one made to lose itself on a reset gets
  * st's callback, which makes it refuse every call until the application
- * makes another.  Called with the screen lock held. */
+ * makes another.  ask: the kernel too, for a reset no submit has met yet
+ * (a frame waited for and read back, #406).  Called with the screen lock
+ * held. */
 void
-sgx_check_reset(struct sgx_context *ctx)
+sgx_check_reset(struct sgx_context *ctx, bool ask)
 {
    enum pipe_reset_status status;
 
-   switch (sgxws_reset_status(ctx->hw)) {
+   switch (sgxws_reset_status(ctx->hw, ask)) {
    case SGXWS_RESET_GUILTY:
       status = PIPE_GUILTY_CONTEXT_RESET;
       break;
@@ -388,7 +390,8 @@ sgx_get_device_reset_status(struct pipe_context *pctx)
    enum pipe_reset_status status;
 
    simple_mtx_lock(&screen->lock);
-   sgx_check_reset(ctx);
+   /* the application asked: the kernel too (#406) */
+   sgx_check_reset(ctx, true);
    status = ctx->reset;
    ctx->reset = PIPE_NO_RESET;
    simple_mtx_unlock(&screen->lock);
