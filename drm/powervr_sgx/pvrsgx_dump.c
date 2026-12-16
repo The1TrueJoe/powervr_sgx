@@ -20,6 +20,7 @@
 #include "pvrsgx_device.h"
 #include "pvrsgx_dump.h"
 #include "pvrsgx_fw.h"
+#include "pvrsgx_fwif.h"
 #include "pvrsgx_kobj.h"
 #include "pvrsgx_job.h"
 #include "pvrsgx_mmu.h"
@@ -214,6 +215,54 @@ static void dump_bif(struct seq_buf *sb, struct pvrsgx_device *sdev, struct pvrs
 }
 
 /*
+ * PROBE (#388): the DPM's free-list state at a fault in the 3D-params heap, read
+ * only. The named DPM registers, the PB descriptor, and the free-list words at the
+ * faulting page index, at that index without b14-15, and at the head and tail;
+ * then every free-list link in the PB with b14 or b15 set.
+ */
+static void dump_dpm(struct seq_buf *sb, struct pvrsgx_device *sdev, u32 addr)
+{
+	static const u16 regs[] = {
+		0x600, 0x604, 0x61c, 0x620, 0x624, 0x628, 0x62c, 0x630, 0x634, 0x638,
+		0x63c, 0x648, 0x64c, 0x658, 0x65c, 0x660, 0x668, 0x674, 0x694, 0x698,
+		0x69c, 0x700, 0x70c, 0x710, 0x724, 0x72c, 0x734, 0x740, 0xa74,
+	};
+	struct pvrsgx_pb *pb = READ_ONCE(sdev->pb);
+	u32 base = pvrsgx_heaps(sdev)->params_3d.base, first, last, idx, words, n = 0;
+	const u32 *fl, *pd;
+
+	if (sdev->family->core != 545)
+		return;
+	for (int i = 0; i < ARRAY_SIZE(regs); i++)
+		seq_buf_printf(sb, "DPM                  0x%04x 0x%08x\n", regs[i],
+			       sgx_rd(sdev, regs[i]));
+	if (!pb || !pb->freelist || !pb->desc)
+		return;
+	fl = kobj_cpu(pb->freelist);
+	words = pb->freelist->km.size / 4;
+	pd = kobj_cpu(pb->desc);
+	for (unsigned int i = 0; i < sizeof(struct pvrsgx_fw_pb_desc) / 4; i++)
+		seq_buf_printf(sb, "PB desc +0x%02x       0x%08x\n", i * 4, pd[i]);
+	first = (kobj_va(pb->buf) - base) >> PAGE_SHIFT;
+	last = first + pb->pages - 1;
+	seq_buf_printf(sb, "PB pages 0x%x first 0x%x last 0x%x\n", pb->pages, first, last);
+	idx = (addr - base) >> PAGE_SHIFT;
+	if (addr >= base && idx < words) {
+		u32 at[] = { idx, idx & 0x3fff, sgx_rd(sdev, 0x700) & 0xffff,
+			     sgx_rd(sdev, 0x61c) & 0xffff, sgx_rd(sdev, 0x710) & 0xffff };
+
+		for (int i = 0; i < ARRAY_SIZE(at); i++)
+			for (u32 j = at[i] >= 2 ? at[i] - 2 : 0; j <= at[i] + 2 && j < words; j++)
+				seq_buf_printf(sb, "FL[0x%04x]           0x%08x\n", j, fl[j]);
+	}
+	for (u32 i = first; i <= last && i < words; i++)
+		if (fl[i] & 0xc000c000 && (fl[i] & 0xffff) != 0xffff &&
+		    (fl[i] >> 16) != 0xffff && n++ < 32)
+			seq_buf_printf(sb, "FL flagged 0x%04x    0x%08x\n", i, fl[i]);
+	seq_buf_printf(sb, "FL flagged links: %u\n", n);
+}
+
+/*
  * Called from the timeout handler with the scheduler stopped, before the
  * restart: what the microkernel and the hung job left behind.
  */
@@ -237,8 +286,10 @@ void pvrsgx_coredump(struct pvrsgx_device *sdev, struct pvrsgx_job *bad)
 		       bad->type < ARRAY_SIZE(types) ? types[bad->type] : "?", bad->ccb_seq,
 		       sdev->reset_count);
 	pvrsgx_dump_status(&sb, sdev, true);
-	if (sdev->fw_running)
+	if (sdev->fw_running) {
 		dump_bif(&sb, sdev, bad);
+		dump_dpm(&sb, sdev, sgx_rd(sdev, SGX_CR_BIF_FAULT) & sdev->cr->bif_fault_addr);
+	}
 	pvrsgx_fw_dump(&sb, sdev, PVRSGX_FW_HOSTCTL, "hostctl");
 	pvrsgx_fw_dump(&sb, sdev, PVRSGX_FW_TA3DCTL, "ta3dctl");
 	pvrsgx_fw_dump(&sb, sdev, PVRSGX_FW_CCBCTL, "ccbctl");
