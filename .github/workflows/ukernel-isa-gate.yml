@@ -36,16 +36,27 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y python3-mako
       - uses: actions/cache@v4
         with:
-          path: mesa-src.tar.xz
+          path: |
+            mesa-src.tar.xz
+            mesa-src-gitlab.tar.gz
           key: mesa-${{ hashFiles('mesa/VERSION') }}
+      # the release tarball, else GitLab's archive of its tag (mesa/VERSION)
       - name: Mesa release
         run: |
           set -eu
           . mesa/VERSION
-          [ -f mesa-src.tar.xz ] || curl -sfL -o mesa-src.tar.xz "$MESA_URL"
-          echo "$MESA_SHA256  mesa-src.tar.xz" | sha256sum -c
-          tar xf mesa-src.tar.xz
-          mv "mesa-$MESA_VERSION" mesa-tree
+          get() { curl -fL --retry 5 --retry-all-errors --retry-delay 15 --connect-timeout 30 -o "$1" "$2"; }
+          if [ ! -f mesa-src.tar.xz ] && [ ! -f mesa-src-gitlab.tar.gz ]; then
+            get mesa-src.tar.xz "$MESA_URL" || { rm -f mesa-src.tar.xz; get mesa-src-gitlab.tar.gz "$MESA_FALLBACK_URL"; }
+          fi
+          mkdir mesa-tree
+          if [ -f mesa-src.tar.xz ]; then
+            echo "$MESA_SHA256  mesa-src.tar.xz" | sha256sum -c
+            tar xf mesa-src.tar.xz -C mesa-tree --strip-components=1
+          else
+            echo "$MESA_FALLBACK_SHA256  mesa-src-gitlab.tar.gz" | sha256sum -c
+            tar xzf mesa-src-gitlab.tar.gz -C mesa-tree --strip-components=1
+          fi
       - name: sgx_isa_test
         run: |
           mesa/tests/isa-standalone/standalone.sh "$PWD/mesa-tree" "$PWD/isa-build"

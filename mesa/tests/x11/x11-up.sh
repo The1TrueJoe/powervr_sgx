@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: MIT
 #
 # On the CE5300 board (powervr_sgx loaded, simpledrm on card0): Xorg with modesetting +
-# glamor in the Debian root ROOT (mkroot.py), on our Mesa in ROOT/opt/sgx.
+# glamor in the Debian root ROOT (mkroot.py), on our Mesa in ROOT/opt/sgx
+# (SGX_PREFIX: another prefix in the root, laid out the same).
 #
 #   x11-up.sh ROOT start|stop|run CMD...
 #
@@ -11,9 +12,10 @@
 # vendor "mesa").
 set -eu
 R=$1; shift
-env_mesa="LD_LIBRARY_PATH=/opt/sgx/lib GBM_BACKENDS_PATH=/opt/sgx/lib/gbm \
-__EGL_VENDOR_LIBRARY_DIRS=/opt/sgx/share/glvnd/egl_vendor.d __GLX_VENDOR_LIBRARY_NAME=mesa \
-LIBGL_DRIVERS_PATH=/opt/sgx/lib/dri"
+M=${SGX_PREFIX:-/opt/sgx}
+env_mesa="LD_LIBRARY_PATH=$M/lib GBM_BACKENDS_PATH=$M/lib/gbm \
+__EGL_VENDOR_LIBRARY_DIRS=$M/share/glvnd/egl_vendor.d __GLX_VENDOR_LIBRARY_NAME=mesa \
+LIBGL_DRIVERS_PATH=$M/lib/dri"
 # The root's dev, proc, sys and tmp are the box's own, bound in: while they are
 # mounted, removing the root removes the box's /dev and /tmp. stop (and a start
 # that fails) unmounts them.

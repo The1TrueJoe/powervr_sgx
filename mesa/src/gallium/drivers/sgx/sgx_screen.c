@@ -62,6 +62,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "depth and stencil not kept across renders (no ZLS load or store)"},
    {"noglsl130", SGX_DEBUG_NO_GLSL130,
     "no GLSL 1.30 or native integers, and so no ES 3.0, EXT_texture_integer, uniform blocks or vertex texture fetch: GLSL ES 1.00's float path alone, as 0.2 did"},
+   {"nogrowrings", SGX_DEBUG_NO_GROW_RINGS,
+    "SGX545: frame rings of ~20 MB a slot a context from the start, as before #358, not chunks that start small and grow"},
    {"nativeints", SGX_DEBUG_NATIVE_INTS,
     "GLSL 1.10/1.20 and GLSL ES 1.00 programs get the native integers too, not floats (#336)"},
    {"nomrt", SGX_DEBUG_NO_MRT,
@@ -749,6 +751,7 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
       .frame_gap_us = debug_get_option_sgx_frame_gap_us(),
       .slots = debug_get_option_sgx_slots(),
       .state_always = debug_get_option_sgx_state_always(),
+      .grow_rings = !(sgx_drv_debug & SGX_DEBUG_NO_GROW_RINGS),
       .pb_pages = debug_get_option_sgx_pb_pages(),
    };
 
