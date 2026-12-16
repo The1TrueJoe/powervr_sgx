@@ -1697,8 +1697,6 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       why = "a vertex program";
    else if (out->writes_depth || out->n_code1)
       why = "gl_FragDepth";
-   else if (out->uses_front_face)
-      why = "gl_FrontFacing";
    else if (out->mem_dwords)
       why = "constants past sa127";
    else if (vary->point_size || vary->colour)
@@ -1796,6 +1794,7 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
    if (!why && psize > 48)
       why = "over 48 registers a pixel";
    so->ht_why = why;
+   so->ht_plane = plane;
    if (why)
       return false;
    p->psize = psize;
@@ -5814,6 +5813,8 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (screen->core->host_tiled) {
       bool ok = ht_finish_fs(ctx, so, &out, &info, &vary);
 
+      so->uses_front_face = out.uses_front_face; /* (sa5, sgx_draw530.c) */
+
       simple_mtx_unlock(&screen->lock);
       if (sgx_drv_debug & SGX_DEBUG_NIR)
          fprintf(stderr,
@@ -7213,26 +7214,36 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
 
 uint32_t
 sgx_fs_program(struct sgx_context *ctx, struct sgx_pipe_shader *so,
-               const struct sgxws_blend *b, bool ms4)
+               const struct sgxws_blend *b, bool ms4, uint32_t *doutu1)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
-   uint32_t va;
+   /* a host-tiled discard: each variant its own DOUTU word 1 (phase 1's
+    * entry, sgxws_ht_upload_fs) */
+   int plane = screen->core->host_tiled && so->ht_prog.doutu1 ? so->ht_plane : -1;
+   uint32_t va, d1 = 0, dummy;
 
+   if (!doutu1)
+      doutu1 = &dummy;
    /* only a discard's program differs on a 4x target */
    ms4 = ms4 && so->discard_pa >= 0;
-   if (!b && !ms4)
+   if (!b && !ms4) {
+      *doutu1 = so->ht_prog.doutu1;
       return so->prog.code;
+   }
    for (unsigned i = 0; i < so->n_variants; i++) {
       if (so->variants[i].blended == !!b && so->variants[i].ms4 == ms4 &&
-          (!b || !memcmp(&so->variants[i].key, b, sizeof(*b))))
+          (!b || !memcmp(&so->variants[i].key, b, sizeof(*b)))) {
+         *doutu1 = so->variants[i].doutu1;
          return so->variants[i].code;
+      }
    }
    if (!so->code)
       return 0;
    simple_mtx_lock(&screen->lock);
    struct sgxws_fs_feedback fb = {so->discard_pa, so->depth_pa, ms4};
    va = screen->core->host_tiled
-           ? sgxws_ht_upload_fs(ctx->hw, so->code, so->n_code, so->color_reg, b, -1, NULL)
+           ? sgxws_ht_upload_fs(ctx->hw, so->code, so->n_code, so->color_reg, b, plane,
+                                plane >= 0 ? &d1 : NULL)
         : so->code1 && so->discard_pa >= 0
            ? sgxws_upload_fs_split(ctx->hw, so->code, so->n_code, so->code1,
                                    so->n_code1, so->color_reg, b, &fb,
@@ -7252,7 +7263,9 @@ sgx_fs_program(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       so->variants[i].blended = b;
       so->variants[i].ms4 = ms4;
       so->variants[i].code = va;
+      so->variants[i].doutu1 = d1;
    }
+   *doutu1 = d1;
    simple_mtx_unlock(&screen->lock);
    return va;
 }

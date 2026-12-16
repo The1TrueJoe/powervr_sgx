@@ -198,6 +198,7 @@ struct sgx_pipe_shader {
    struct sgxws_ht_prog ht_prog;
    bool ht_compiled;   /* ht_prog runs it (a fixed kind's too) */
    const char *ht_why; /* else why not (ht_finish_fs) */
+   int8_t ht_plane; /* with ht_prog.doutu1: a discard's depth plane's pa */
    uint8_t ht_slot[SGXWS_HT_MAX_SETS / 2];
    uint8_t ht_tex_unit[SGXWS_HT_MAX_SAMPLES]; /* ht_prog.tex[k]'s sampler unit */
    unsigned ht_n_sa; /* its SA words from SGXWS_HT_SA_BASE */
@@ -265,6 +266,7 @@ struct sgx_pipe_shader {
       struct sgxws_blend key;
       bool blended, ms4;
       uint32_t code;
+      uint32_t doutu1; /* a host-tiled discard's (sgxws_ht_prog) */
    } variants[32];
    unsigned n_variants, next_variant;
    bool uses_front_face;      /* fragment: reads SGX_SA_FRONT */
