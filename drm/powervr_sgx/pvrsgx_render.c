@@ -1193,6 +1193,30 @@ static void probe_rgn_dump(struct seq_buf *sb, struct pvrsgx_rt_dataset *s)
 		}
 	}
 	pvrsgx_kobj_dump(sb, "probe tailptr", s->tailptr, 0, s->n.tailptr_bytes);
+	/* macrotiles 7-8 of the render's own array: each stream followed through its links */
+	for (int a = 0; a < 2 && pb; a++) {
+		const u32 *h = kobj_cpu(s->rgn[a]);
+		u32 mt = s->n.mt_tiles;
+
+		if (!(READ_ONCE(h[0]) & BIT(30)))
+			continue;
+		for (u32 i = 7 * mt; i < 9 * mt && i < s->n.region_bytes / 12; i++) {
+			u32 at = READ_ONCE(h[i * 3 + 1]);
+
+			for (int b = 0; b < 6 && at && (at & ~0x7fu) + 0x80 <= pb_bytes; b++) {
+				const u32 *cs = (const u32 *)(pb + (at & ~0x7fu));
+				u32 next = READ_ONCE(cs[31]);
+
+				seq_buf_printf(sb, "chain%d %u.%d %08x:", a, i, b, at);
+				for (int k = 0; k < 32; k++)
+					seq_buf_printf(sb, " %08x", READ_ONCE(cs[k]));
+				seq_buf_puts(sb, "\n");
+				if (next >> 30 || (next & 0x7f) || next == (at & ~0x7fu))
+					break;
+				at = next;
+			}
+		}
+	}
 	/* macrotiles 6-9 of both arrays: each stream's first 0x80-byte block whole */
 	for (int a = 0; a < 2 && pb; a++) {
 		const u32 *h = kobj_cpu(s->rgn[a]);
