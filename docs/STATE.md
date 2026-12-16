@@ -345,7 +345,7 @@ which groups follow, in this order:
 | 20 | depth write disable | capture (`dmask0`); hardware (open driver) |
 | 21 | no color write: color mask 0, or a blend that keeps the destination (ZERO, ONE) | capture (`cmask0`); hardware (open driver) |
 | 22-24 | depth compare, `GL enum - 0x200`: never, less, equal, lequal, greater, notequal, gequal, always. Depth test off, or no depth buffer, gives always + no write (`0x01d00000`) | hardware (greater); capture (`dless`, `dnever`, `dgreater`); hardware (open driver) |
-| 25-27 | pass type: 0 opaque, 1 translucent (any glBlendFunc; `b1`/`b2`/`b3` captures), 2 translucent + discard, **3 viewport/scissor generate** (`viewport`/`scissor` captures), 4 punch-through (discard/alpha test), 5 depth-only (stencil/discard special case) | capture (0, 1, 3); hardware (4: run a5; 0, 1, 3, 4: open driver); unconfirmed (2, 5) |
+| 25-27 | pass type: 0 opaque, 1 translucent (any glBlendFunc; `b1`/`b2`/`b3` captures), 2 translucent + discard, **3 viewport/scissor generate** (`viewport`/`scissor` captures), 4 punch-through (discard/alpha test), 5 depth-only (stencil/discard special case) | capture (0, 1, 3; 2 and 4: the SGX530's discard, "SGX530 discard"); hardware (4: run a5; 0, 1, 3, 4: open driver); unconfirmed (5) |
 
 The SGX530's host-tiled objects read ISPA and ISPB the same way: the depth compare and write
 disable, pass type 1 for a blend (o0 starts as the tile's colour), b21 and ISPB b4-7 for the
@@ -364,7 +364,10 @@ program's form, come from img-sgx, a cleared SGX535 source [L: img-sgx]. Whether
 encodings run is tagged where it is tested.
 
 - **The object:** ISPA pass type 4 (`0x09d00200` with the depth test off, `0x08400200` with
-  LESS and depth writes) [capture].
+  LESS and depth writes) [capture]. With a blend it is pass type 2, translucent + discard
+  (`0x05d00200`, `0x04400200` with LESS and writes); a color mask alone keeps type 4 and the
+  usual ISPB mask (`0xb0` for r, b, a). Everything else below is the same with either
+  [capture, 2026-12-15]. The blend or mask itself is phase 1's color out.
 - **The pixel PDS program:** `DOUTU`, one `DOUTI` per input, then a `DOUTI` for the depth
   plane, then `HALT` [capture]. The depth plane's DOUTI word is `0x0f80e00f`: no sample, USE
   issue 14, three components, perspective on, the last iteration. It is the SGX545's DOUTI
@@ -383,6 +386,23 @@ encodings run is tagged where it is tested.
 - **The object word** is `0x12078005` at pixel size 5. Program objects without a discard have
   b25-29 = 16 (`0x20078003`). Whether b28 is a punch-through flag or this is a smaller task
   count is open [capture].
+
+#### SGX530 gl_FrontFacing and gl_PointCoord
+
+Provenance: our own programs and objects on the OMAP3630 test board (2026-12-15), the
+test client's one counter-clockwise and one clockwise triangle, and a 16-pixel point; no
+stock capture [hardware].
+
+- **gl_FrontFacing:** the compiler's `g16 b0 ^ sa5 b0` (ISA.md "gl_FrontFacing") reads g16
+  b0 = 0 for both windings of the host's objects, so the draw sets sa5 per triangle to its
+  face, by the same window-space area the ISP words' face is picked by: front where the
+  area is <= 0 with `front_ccw`, > 0 without. A point's or a line's quad is front. Which
+  object word, if any, sets g16 b0 is open [hardware].
+- **gl_PointCoord:** a point is a quad the host builds, so the program's set 0, which the
+  compiler reserves for gl_PointCoord, carries the corners' coordinates: (0, 0) at the
+  top left, t flipped for a lower-left origin, nudged as the draw module's sprites
+  [hardware: s 0x06 to 0xf5 across 16 pixels]. The draw module's own sprite stage stays
+  off; it reads a fragment shader the draw module isn't given.
 
 ### ISPB
 
