@@ -1566,6 +1566,18 @@ turns into code with the real state registers at finalize time (capture;
 ef_c3 logs them with `#0`). Projective reads have no smp bit: the compiler
 divides the coordinate first (corpus, tx_dep_proj*).
 
+**LOD source with a dependent sample** (**hardware**, Clover Trail tablet,
+SGX545, open driver): a dependent `smp` does not read its explicit LOD
+from a hardware constant in the `lod` source. With an RGBA8888 volume and
+a coordinate built from a varying, `textureLod(s, c, 0.0)` (a literal that
+would become a hardware constant) read level 1, while the same coordinate
+with the LOD in a uniform read level 0. A constant explicit LOD is
+therefore materialised into a register on the SGX545
+(`sgx_compile.c:5497-5500`, `!(s->lod == 2 && !c->opts->sgx530)`); a
+host-tiled SGX530 keeps the hardware constant. Probe:
+`mesa/tests/sgx_float3darray.c` (literal `textureLod(s, c, 0.0)` at
+`:349`, uniform-LOD control at `:360`).
+
 ### hw 1d: ld, h22 = 0
 
 `ld.<a|l|t>.<b|w|d> dst, base, off[, range]  [drc=n preinc postinc range moe rpt=n ...]`
