@@ -69,6 +69,15 @@ jobs:
             libexpat1-dev zlib1g-dev libzstd-dev libudev-dev llvm-19-dev libclang-cpp19-dev libelf-dev
 
       - uses: actions/checkout@v4
+      # the Mesa release (mesa/build.sh fetches it on a miss, with retries and
+      # GitLab as the fallback)
+      - name: Mesa release tarball
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/mesa/mesa-*.tar.xz
+            build/mesa/mesa-*-gitlab.tar.gz
+          key: mesa-tarball-${{ hashFiles('mesa/VERSION') }}
 
       # Opt-in: the packages are built against Debian's libdrm.
       - name: Build against the private auxiliary-device libdrm
@@ -228,6 +237,15 @@ jobs:
           file -L /usr/bin/llvm-config-19 | grep -q 'ELF 32-bit'
 
       - uses: actions/checkout@v4
+      # the Mesa release (mesa/build.sh fetches it on a miss, with retries and
+      # GitLab as the fallback)
+      - name: Mesa release tarball
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/mesa/mesa-*.tar.xz
+            build/mesa/mesa-*-gitlab.tar.gz
+          key: mesa-tarball-${{ hashFiles('mesa/VERSION') }}
 
       - name: Cross file
         run: |
@@ -327,6 +345,15 @@ jobs:
           mkdir -p /opt/zig && tar -C /opt/zig --strip-components=1 -xJf /tmp/zig.tar.xz
           /opt/zig/zig version
       - uses: actions/checkout@v4
+      # the Mesa release (mesa/build.sh fetches it on a miss, with retries and
+      # GitLab as the fallback)
+      - name: Mesa release tarball
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/mesa/mesa-*.tar.xz
+            build/mesa/mesa-*-gitlab.tar.gz
+          key: mesa-tarball-${{ hashFiles('mesa/VERSION') }}
       - name: Build
         run: |
           set -eux
@@ -373,6 +400,15 @@ jobs:
           mkdir -p /opt/zig && tar -C /opt/zig --strip-components=1 -xJf /tmp/zig.tar.xz
           /opt/zig/zig version
       - uses: actions/checkout@v4
+      # the Mesa release (mesa/build.sh fetches it on a miss, with retries and
+      # GitLab as the fallback)
+      - name: Mesa release tarball
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/mesa/mesa-*.tar.xz
+            build/mesa/mesa-*-gitlab.tar.gz
+          key: mesa-tarball-${{ hashFiles('mesa/VERSION') }}
       - name: Mesa (mesa/build.sh x86_64)
         run: |
           set -eux
