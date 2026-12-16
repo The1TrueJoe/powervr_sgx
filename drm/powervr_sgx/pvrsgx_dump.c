@@ -163,7 +163,7 @@ void pvrsgx_dump_status(struct seq_buf *sb, struct pvrsgx_device *sdev, bool reg
 	dump_regs(sb, sdev);
 }
 
-#define COREDUMP_BYTES	SZ_128K
+#define COREDUMP_BYTES	SZ_512K
 
 static void dump_lookup(struct seq_buf *sb, const char *name, struct pvrsgx_mmu *mmu, u32 addr)
 {

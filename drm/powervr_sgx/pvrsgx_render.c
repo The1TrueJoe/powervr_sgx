@@ -1163,6 +1163,37 @@ static void render_dump(struct seq_buf *sb, struct pvrsgx_device *sdev, struct p
 	pvrsgx_fw_dump(sb, sdev, PVRSGX_FW_TA3DCTL, "ta3dctl");
 }
 
+/* #388 probe: both region header arrays whole, the tail pointers, each stream's first words. */
+static void probe_rgn_dump(struct seq_buf *sb, struct pvrsgx_rt_dataset *s)
+{
+	struct pvrsgx_render_ctx *r = s->ctx->render;
+	const u8 *pb = kobj_cpu(r->pb->buf);
+	u32 pb_bytes = r->pb->pages << PAGE_SHIFT;
+
+	seq_buf_printf(sb, "probe: xt %u yt %u mx %u my %u padx %u pady %u mtile1 0x%08x mtile2 0x%08x mt_tiles 0x%x rt_mt_tiles 0x%x rgn 0x%x tailptr 0x%x\n",
+		       s->n.xt, s->n.yt, s->n.mx, s->n.my, s->n.padx, s->n.pady, s->n.mtile1,
+		       s->n.mtile2, s->n.mt_tiles, s->n.rt_mt_tiles, s->n.region_bytes,
+		       s->n.tailptr_bytes);
+	for (int a = 0; a < 2; a++) {
+		const u32 *h = kobj_cpu(s->rgn[a]);
+
+		pvrsgx_kobj_dump(sb, a ? "probe rgn1" : "probe rgn0", s->rgn[a], 0,
+				 s->n.region_bytes);
+		for (u32 i = 0; i < s->n.region_bytes / 12; i++) {
+			u32 w1 = READ_ONCE(h[i * 3 + 1]);
+			const u32 *cs;
+
+			if (!pb || !w1 || w1 + 16 > pb_bytes)
+				continue;
+			cs = (const u32 *)(pb + (w1 & ~3u));
+			seq_buf_printf(sb, "cs%d %u %08x %08x: %08x %08x %08x %08x\n", a, i,
+				       READ_ONCE(h[i * 3]), w1, READ_ONCE(cs[0]), READ_ONCE(cs[1]),
+				       READ_ONCE(cs[2]), READ_ONCE(cs[3]));
+		}
+	}
+	pvrsgx_kobj_dump(sb, "probe tailptr", s->tailptr, 0, s->n.tailptr_bytes);
+}
+
 /* A job's command and the structures it names, for a devcoredump. */
 void pvrsgx_job_dump(struct seq_buf *sb, struct pvrsgx_job *job)
 {
@@ -1171,9 +1202,10 @@ void pvrsgx_job_dump(struct seq_buf *sb, struct pvrsgx_job *job)
 	seq_buf_printf(sb, "job ccb %llu done word 0x%x for 0x%x, sent %llu ns ago\n", job->ccb_seq,
 		       job->done_cpu ? READ_ONCE(*job->done_cpu) : 0, job->done_val,
 		       ktime_get_ns() - job->start_ns);
-	if (job->type == DRM_POWERVR_SGX_JOB_TYPE_RENDER && job->render.rtds)
+	if (job->type == DRM_POWERVR_SGX_JOB_TYPE_RENDER && job->render.rtds) {
 		render_dump(sb, sdev, job->render.rtds, job->render.cmd_off, job->render.entry);
-	else if (job->type == DRM_POWERVR_SGX_JOB_TYPE_TRANSFER)
+		probe_rgn_dump(sb, job->render.rtds);
+	} else if (job->type == DRM_POWERVR_SGX_JOB_TYPE_TRANSFER)
 		pvrsgx_transfer_dump(sb, job);
 }
 
