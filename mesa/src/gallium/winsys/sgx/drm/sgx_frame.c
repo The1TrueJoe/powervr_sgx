@@ -3047,7 +3047,7 @@ struct blend_factor_sel {
 };
 
 static struct blend_factor_sel
-blend_factor_sel(unsigned factor, bool dst_side)
+blend_factor_sel(unsigned factor, bool dst_side, bool host_tiled)
 {
    enum { ZERO = 0, ASAT = 1, S1 = 2, S1A = 3, S2 = 6, S2A = 7 };
    const unsigned k = dst_side ? S1 : S2, ka = dst_side ? S1A : S2A;
@@ -3072,9 +3072,15 @@ blend_factor_sel(unsigned factor, bool dst_side)
    case SGXWS_BF_ONE_MINUS_DST_ALPHA:
       return (struct blend_factor_sel){BLEND_READS_TILE, S2A, inv};
    case SGXWS_BF_SRC_ALPHA_SATURATE:
-      /* min(src1.a, 1 - src2.a) = min(As, 1 - Ad) on the src side, the only
-       * side GLES allows it on */
-      return (struct blend_factor_sel){BLEND_READS_TILE, ASAT, false};
+      /* min(src1.a, 1 - src2.a) = min(As, 1 - Ad).  On the src side sopwm's
+       * src1 is the shader colour and the factor operand (X) is the tile.
+       * On the dst side the product is `sopwm r1, Y, o0 [c1=zero c2=Fd]`, so
+       * src2 is always the tile and Y (src1) has to be the shader colour;
+       * with the tile there too the factor came out min(Ad, 1 - Ad).  A
+       * host-tiled core keeps the old operand until measured there. */
+      return (struct blend_factor_sel){
+         dst_side && !host_tiled ? BLEND_READS_COLOUR : BLEND_READS_TILE, ASAT,
+         false};
    case SGXWS_BF_CONSTANT_COLOR:
    case SGXWS_BF_ONE_MINUS_CONSTANT_COLOR:
       return (struct blend_factor_sel){BLEND_READS_CONSTANT, k, inv};
@@ -3090,12 +3096,13 @@ blend_factor_sel(unsigned factor, bool dst_side)
 
 static void
 blend_const_words(const struct sgxws_blend *b, unsigned color_pa, bool end,
-                  uint32_t w[BLEND_CONST_INSTS][2])
+                  bool host_tiled, uint32_t w[BLEND_CONST_INSTS][2])
 {
    const unsigned f[4] = {b->fd, b->fda, b->fs, b->fsa};
 
    for (unsigned i = 0; i < 4; i++) {
-      struct blend_factor_sel fs = blend_factor_sel(f[i] < 15 ? f[i] : 0, i < 2);
+      struct blend_factor_sel fs =
+         blend_factor_sel(f[i] < 15 ? f[i] : 0, i < 2, host_tiled);
       uint32_t lo, hi;
 
       if (i < 2) { /* src1 at l7-13, bank l30-31: pa 2, o 1, sa 3 */
@@ -3135,12 +3142,12 @@ blend_const_words(const struct sgxws_blend *b, unsigned color_pa, bool end,
  * the program */
 static void
 put_blend(uint32_t *w, unsigned *n, const struct sgxws_blend *b,
-          unsigned color_pa, bool end, bool keep_going)
+          unsigned color_pa, bool end, bool keep_going, bool host_tiled)
 {
    if (b->constant) {
       uint32_t k[BLEND_CONST_INSTS][2];
 
-      blend_const_words(b, color_pa, end, k);
+      blend_const_words(b, color_pa, end, host_tiled, k);
       for (unsigned i = 0; i < BLEND_CONST_INSTS; i++)
          put(w, n, k[i][0],
              i == BLEND_CONST_INSTS - 1 && keep_going ? k[i][1] & ~(1u << 18)
@@ -3170,14 +3177,15 @@ upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned count,
           unsigned temps);
 
 unsigned
-sgxws_fs_epilogue(uint32_t *w, const struct sgxws_blend *blend, unsigned color_pa)
+sgxws_fs_epilogue(uint32_t *w, const struct sgxws_blend *blend, unsigned color_pa,
+                  bool host_tiled)
 {
    bool masked = blend && blend->wmask != 0xf;
    unsigned n = 0;
    uint32_t b[2];
 
    if (blend && blend->blend)
-      put_blend(w, &n, blend, color_pa, !masked, false);
+      put_blend(w, &n, blend, color_pa, !masked, false, host_tiled);
    if (masked) {
       wmask_words(blend->wmask, color_pa, b);
       put(w, &n, b[0], b[1]);
@@ -3273,7 +3281,8 @@ upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned count,
       if (code1)
          put_code(w, &n, code1, count1);
       if (blend && blend->blend)
-         put_blend(w, &n, blend, color_pa, !masked, true); /* without end */
+         put_blend(w, &n, blend, color_pa, !masked, true, /* without end */
+                   c->dev->core->host_tiled);
       if (masked) {
          wmask_words(blend->wmask, color_pa, b);
          put(w, &n, b[0], b[1] & ~(1u << 18));
@@ -3290,7 +3299,7 @@ upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned count,
    if (visible)
       put(w, &n, ST_VISIBLE_LO, ST_VISIBLE_HI);
    put_code(w, &n, code, count);
-   n += sgxws_fs_epilogue(w + 2 * n, blend, color_pa);
+   n += sgxws_fs_epilogue(w + 2 * n, blend, color_pa, c->dev->core->host_tiled);
    va = sgxws_usse_upload(c, false, w, n, NULL, 0);
    free(w);
    return va;
