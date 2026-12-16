@@ -504,7 +504,8 @@ void sgxws_blend_words(const struct sgxws_blend *b, unsigned color_pa, bool end,
  * then the colour mask, or `mov o0, pa<c> [end]`; at most
  * SGXWS_EPILOGUE_MAX instructions into w, their count returned */
 #define SGXWS_EPILOGUE_MAX 6
-unsigned sgxws_fs_epilogue(uint32_t *w, const struct sgxws_blend *blend, unsigned color_pa);
+unsigned sgxws_fs_epilogue(uint32_t *w, const struct sgxws_blend *blend,
+                           unsigned color_pa, bool host_tiled);
 uint32_t sgxws_upload_fs_secondary(struct sgxws_ctx *c, const uint64_t *code,
                                    unsigned n);
 
