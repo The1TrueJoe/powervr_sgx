@@ -1384,6 +1384,38 @@ split_integer(const nir_variable *var, bool narrow)
                  : sgx_split_integer_varying(var);
 }
 
+/* a fragment input the lowered program loads: its loads name the slot, not
+ * the variable, so the variable's uses are the loads in its slots */
+static bool
+frag_input_used(nir_shader *nir, nir_variable *var)
+{
+   int loc = var->data.location;
+   unsigned slots = glsl_count_vec4_slots(var->type, false, false);
+
+   if (loc < 0)
+      return false;
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+
+            if (in->intrinsic == nir_intrinsic_load_input ||
+                in->intrinsic == nir_intrinsic_load_interpolated_input) {
+               int l = nir_intrinsic_io_semantics(in).location;
+               if (l >= loc && l < loc + (int)slots)
+                  return true;
+            } else if (in->intrinsic == nir_intrinsic_load_deref) {
+               if (nir_deref_instr_get_variable(nir_src_as_deref(in->src[0])) == var)
+                  return true;
+            }
+         }
+      }
+   }
+   return false;
+}
+
 /* The varyings' sets.  sprite: a fragment shader that reads gl_PointCoord
  * (found here), or a vertex shader to go with one: the ISP writes the
  * coordinate into set 0 (STATE.md "Lines and points"), so everything else
@@ -1416,6 +1448,9 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
           var->data.location == VARYING_SLOT_PSIZ)
          psize = true;
       if (var->data.location < VARYING_SLOT_VAR0 || n == ARRAY_SIZE(vars))
+         continue;
+      if (nir->info.stage == MESA_SHADER_FRAGMENT &&
+          !frag_input_used(nir, var))
          continue;
       vars[n++] = var;
       for (unsigned r = 0; r < glsl_count_vec4_slots(var->type, false, false);

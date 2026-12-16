@@ -260,6 +260,17 @@ var_used(nir_shader *nir, nir_variable *var, bool store)
    return false;
 }
 
+/* A fragment input the program uses. The noperspective w varying is added
+ * before assign_io but its loads only appear in lower_noperspective, after
+ * assign_io, so it counts as used even before they exist. */
+static bool
+frag_var_used(nir_shader *nir, nir_variable *var)
+{
+   if (var->name && !strcmp(var->name, SGX_NOPERSPECTIVE_W))
+      return true;
+   return var_used(nir, var, false);
+}
+
 bool
 sgx_lower_clip_fs(nir_shader *fs, unsigned ucp_enables)
 {
@@ -2751,6 +2762,23 @@ find_varying(const struct sgx_varyings *v, const char *name)
    return NULL;
 }
 
+/* the varying is read by the program as it stands (after the lowering's
+ * dead-code elimination: an overwritten gl_FragColor's inputs are not) */
+static bool
+varying_used(nir_shader *s, const struct sgx_varying *vy)
+{
+   nir_foreach_shader_in_variable (var, s) {
+      if (var->name && !strcmp(var->name, vy->name))
+         return frag_var_used(s, var);
+      char names[8][64];
+      unsigned n = var_names(var, names, 8);
+      for (unsigned i = 0; i < n; i++)
+         if (!strcmp(names[i], vy->name))
+            return frag_var_used(s, var);
+   }
+   return false;
+}
+
 /* Did the VS compute this integer varying with ALU (a mediump product can
  * overflow 16 bits), rather than just pass a value through?  Only the former
  * needs narrowing when it is carried in one F32 dword.  quad_loops wraps a
@@ -3215,7 +3243,8 @@ assign_io(struct sgx_ctx *c)
          nir_foreach_shader_in_variable (var, s) {
             char names[8][64];
             unsigned l = var->data.location, n = var_names(var, names, 8);
-            if (l < VARYING_SLOT_VAR0 || l >= 128)
+            if (l < VARYING_SLOT_VAR0 || l >= 128 ||
+                !frag_var_used(s, var))
                continue;
             for (unsigned i = 0; i < n; i++) {
                const struct sgx_varying *vy = find_varying(c->vary, names[i]);
@@ -3236,7 +3265,8 @@ assign_io(struct sgx_ctx *c)
       nir_foreach_shader_in_variable (var, s) {
          char names[8][64];
          unsigned l = var->data.location, n = var_names(var, names, 8);
-         if (l < VARYING_SLOT_VAR0 || l >= 128)
+         if (l < VARYING_SLOT_VAR0 || l >= 128 ||
+             !frag_var_used(s, var))
             continue;
          bool f = var->data.interpolation == INTERP_MODE_FLAT;
          for (unsigned i = 0; i < n; i++) {
@@ -3254,6 +3284,8 @@ assign_io(struct sgx_ctx *c)
       unsigned pa = 0;
       bool fragcoord = false, pointcoord = false;
       nir_foreach_shader_in_variable (var, s) {
+         if (!frag_var_used(s, var))
+            continue;
          fragcoord |= var->data.location == VARYING_SLOT_POS;
          pointcoord |= var->data.location == VARYING_SLOT_PNTC;
       }
@@ -3285,7 +3317,8 @@ assign_io(struct sgx_ctx *c)
          unsigned comps = 0;
          for (unsigned v = 0; v < c->vary->n; v++) {
             const struct sgx_varying *vy = &c->vary->v[v];
-            if (set >= vy->set && set < vy->set + vy->rows)
+            if (set >= vy->set && set < vy->set + vy->rows &&
+                varying_used(s, vy))
                comps = MAX2(comps, vy->comp + vy->comps);
          }
          if (!comps)
@@ -3307,7 +3340,8 @@ assign_io(struct sgx_ctx *c)
       }
       c->n_pa_inputs = pa;
       nir_foreach_shader_in_variable (var, s)
-         if (var->data.location >= VARYING_SLOT_VAR0)
+         if (var->data.location >= VARYING_SLOT_VAR0 &&
+             frag_var_used(s, var))
             if (!map_varying(c->in_reg, c->in_hi, var, c->vary, pbase,
                              o->native_integers))
                sgx_fail(c, "integer varying %s not split", var->name);
@@ -4031,7 +4065,8 @@ sgx_lower(struct sgx_ctx *c)
        (c->opts->fs_mediump || !sgx_debug(c, SGX_DBG_NO_MEDIUMP)))
       NIR_PASS(_, s, lower_mediump, c->opts->fs_mediump);
    nir_variable *w = add_noperspective_w(s);
-   assign_io(c);
+   if (s->info.stage == MESA_SHADER_VERTEX)
+      assign_io(c);
    NIR_PASS(_, s, nir_lower_io_vars_to_temporaries,
             nir_shader_get_entrypoint(s), nir_var_shader_out);
    NIR_PASS(_, s, nir_lower_global_vars_to_local);
@@ -4090,6 +4125,8 @@ sgx_lower(struct sgx_ctx *c)
       NIR_PASS(_, s, nir_shader_intrinsics_pass, front_true_instr,
                nir_metadata_control_flow, NULL);
 
+   if (s->info.stage != MESA_SHADER_VERTEX)
+      assign_io(c);
    NIR_PASS(_, s, nir_lower_io, nir_var_shader_in | nir_var_shader_out,
             type_size_vec4, 0);
    if (c->opts->poly_offset)
@@ -4113,8 +4150,8 @@ sgx_lower(struct sgx_ctx *c)
       NIR_PASS(_, s, uniform_formats, c);
    }
    NIR_PASS(_, s, nir_opt_dce);
-   NIR_PASS(_, s, lower_sincos, c->opts->sgx530);
    optimize(s);
+   NIR_PASS(_, s, lower_sincos, c->opts->sgx530);
    if (c->opts->native_integers) {
       bool idiv = false;
       NIR_PASS(idiv, s, nir_opt_idiv_const, 32);
