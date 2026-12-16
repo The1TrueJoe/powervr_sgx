@@ -7,12 +7,6 @@
 # fbo.blit
 dEQP-GLES3.functional.fbo.blit.depth_stencil.depth_component16_scale,Fail
 
-# fbo.color
-# tex3d: every format renders since #386 (a volume layer through a 2D
-# stand-in); RGB565 has claimed 3D render targets since #402 and fails
-# the image compare (a CE5300 board, 2026-12-16)
-dEQP-GLES3.functional.fbo.color.tex3d.rgb565,Fail
-
 # fbo.invalidate
 dEQP-GLES3.functional.fbo.invalidate.sub.unbind_blit_depth,Fail
 dEQP-GLES3.functional.fbo.invalidate.sub.unbind_blit_msaa_depth,Fail
