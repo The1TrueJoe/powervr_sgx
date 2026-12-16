@@ -1167,7 +1167,7 @@ static void render_dump(struct seq_buf *sb, struct pvrsgx_device *sdev, struct p
 static void probe_rgn_dump(struct seq_buf *sb, struct pvrsgx_rt_dataset *s)
 {
 	struct pvrsgx_render_ctx *r = s->ctx->render;
-	const u8 *pb = kobj_cpu(r->pb->buf);
+	const u8 *pb = (const u8 *)kobj_cpu(r->pb->buf);
 	u32 pb_bytes = r->pb->pages << PAGE_SHIFT;
 
 	seq_buf_printf(sb, "probe: xt %u yt %u mx %u my %u padx %u pady %u ", s->n.xt, s->n.yt,
