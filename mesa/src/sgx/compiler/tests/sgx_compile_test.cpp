@@ -4568,3 +4568,44 @@ TEST_F(sgx_compile_test, varying_sum_vertex_writes_the_forms)
    EXPECT_FALSE(sgx_nir_apply_varying_sums(b.shader, &none));
    EXPECT_TRUE(compile()) << out.log;
 }
+
+/* dEQP refract: k = 1 - eta^2 (1 - dot(N, I)^2), and sqrt(k) is only used
+ * where k >= 0. The SGX530 computes sqrt(k) as rcp(rsq(k)), NaN for k < 0;
+ * its input is clamped to 0 first, so the sqrt of the untaken arm is 0 */
+TEST_F(sgx_compile_test, refract_negative_k_sqrt_is_clamped)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *vi = var(nir_var_shader_in, glsl_vec4_type(), "v_in0", VARYING_SLOT_VAR0);
+   nir_variable *vn = var(nir_var_shader_in, glsl_vec4_type(), "v_in1", VARYING_SLOT_VAR1);
+   nir_variable *ve = var(nir_var_shader_in, glsl_vec4_type(), "v_in2", VARYING_SLOT_VAR2);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_def *in = nir_load_var(&b, vi);
+   nir_def *n = nir_load_var(&b, vn);
+   nir_def *eta = nir_channel(&b, nir_load_var(&b, ve), 1);
+   nir_def *ndi = nir_fdot4(&b, n, in);
+   nir_def *k = nir_fsub_imm(&b, 1.0,
+                             nir_fmul(&b, nir_fmul(&b, eta, eta),
+                                      nir_fsub_imm(&b, 1.0, nir_fmul(&b, ndi, ndi))));
+   nir_def *term = nir_fmul(&b, nir_fadd(&b, nir_fmul(&b, eta, ndi), nir_fsqrt(&b, k)), n);
+   nir_def *r = nir_bcsel(&b, nir_flt_imm(&b, k, 0.0), nir_imm_vec4(&b, 0, 0, 0, 0),
+                          nir_fsub(&b, nir_fmul(&b, eta, in), term));
+   nir_store_var(&b, col, r, 0xf);
+
+   sgx530 = true;
+   bool ok = false;
+   std::string nir = nir_dump(&ok);
+   ASSERT_TRUE(ok) << out.log;
+   expect_decodes();
+   EXPECT_FALSE(has("fsqrt")) << disasm();
+   /* the lowered program: frsq reads an fmax of k and 0 */
+   size_t rsq = nir.find("frsq");
+   ASSERT_NE(rsq, std::string::npos) << nir;
+   size_t line = nir.rfind('\n', rsq);
+   std::string rsq_line = nir.substr(line + 1, nir.find('\n', rsq) - line - 1);
+   size_t pct = rsq_line.find('%', rsq_line.find("frsq"));
+   ASSERT_NE(pct, std::string::npos) << rsq_line;
+   std::string src = rsq_line.substr(pct, rsq_line.find_first_of(" .\n", pct) - pct);
+   size_t def = nir.find(src + " = fmax");
+   EXPECT_NE(def, std::string::npos) << "frsq source " << src << " is not an fmax\n" << nir;
+}
