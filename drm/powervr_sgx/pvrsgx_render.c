@@ -1170,10 +1170,11 @@ static void probe_rgn_dump(struct seq_buf *sb, struct pvrsgx_rt_dataset *s)
 	const u8 *pb = kobj_cpu(r->pb->buf);
 	u32 pb_bytes = r->pb->pages << PAGE_SHIFT;
 
-	seq_buf_printf(sb, "probe: xt %u yt %u mx %u my %u padx %u pady %u mtile1 0x%08x mtile2 0x%08x mt_tiles 0x%x rt_mt_tiles 0x%x rgn 0x%x tailptr 0x%x\n",
-		       s->n.xt, s->n.yt, s->n.mx, s->n.my, s->n.padx, s->n.pady, s->n.mtile1,
-		       s->n.mtile2, s->n.mt_tiles, s->n.rt_mt_tiles, s->n.region_bytes,
-		       s->n.tailptr_bytes);
+	seq_buf_printf(sb, "probe: xt %u yt %u mx %u my %u padx %u pady %u ", s->n.xt, s->n.yt,
+		       s->n.mx, s->n.my, s->n.padx, s->n.pady);
+	seq_buf_printf(sb, "mtile1 0x%08x mtile2 0x%08x mt_tiles 0x%x rt_mt_tiles 0x%x ",
+		       s->n.mtile1, s->n.mtile2, s->n.mt_tiles, s->n.rt_mt_tiles);
+	seq_buf_printf(sb, "rgn 0x%x tailptr 0x%x\n", s->n.region_bytes, s->n.tailptr_bytes);
 	for (int a = 0; a < 2; a++) {
 		const u32 *h = kobj_cpu(s->rgn[a]);
 
@@ -1205,8 +1206,9 @@ void pvrsgx_job_dump(struct seq_buf *sb, struct pvrsgx_job *job)
 	if (job->type == DRM_POWERVR_SGX_JOB_TYPE_RENDER && job->render.rtds) {
 		render_dump(sb, sdev, job->render.rtds, job->render.cmd_off, job->render.entry);
 		probe_rgn_dump(sb, job->render.rtds);
-	} else if (job->type == DRM_POWERVR_SGX_JOB_TYPE_TRANSFER)
+	} else if (job->type == DRM_POWERVR_SGX_JOB_TYPE_TRANSFER) {
 		pvrsgx_transfer_dump(sb, job);
+	}
 }
 
 #if IS_ENABLED(CONFIG_DEBUG_FS)
