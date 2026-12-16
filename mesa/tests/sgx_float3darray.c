@@ -4,11 +4,24 @@
  */
 
 /*
- * A dependent 3D volume sample with a literal textureLod(s, c, 0.0) reads
- * level 0: the SGX545 used to read level 1 from a hardware-constant LOD
- * slot (its RGBA8 control with the LOD from a uniform passes).  Every
- * check has its control in the same run; a failing control invalidates
- * the run (exit 2).
+ * F32-word ("float plane") textures filtered in the shader on a volume and
+ * on a 2D array (mesa/src/gallium/drivers/sgx/sgx_program.c
+ * lower_plane_filter / lower_srgb_filter):
+ *
+ *  - a RGBA16F 3D volume sampled with LINEAR (one level and the two-level
+ *    mip blend) must mix its eight texels, as the RGBA8 control does;
+ *  - a RGBA16F 2D array's LOD comes from s and t alone: a layer coordinate
+ *    that changes across the quad must not pick a higher mip level (the
+ *    RGBA8 control reads level 0);
+ *  - a RGBA16F 2D array in GLES 3.0 magnifies only at LOD 0 and below:
+ *    at LOD 0.25 a LINEAR-magnifier / NEAREST_MIPMAP_NEAREST sampler reads
+ *    the nearest texel of level 0 (the RGBA8 control does);
+ *  - a dependent 3D volume sample with a literal textureLod(s, c, 0.0)
+ *    reads level 0 (its RGBA8 control with the LOD from a uniform passes;
+ *    the SGX545 used to read level 1 from a hardware-constant LOD slot).
+ *
+ * Every test has its RGBA8 control in the same run; a failing control
+ * invalidates the run (exit 2).
  *
  * zig cc -target x86-linux-gnu.2.36 -isystem <root>/usr/include \
  *   -o sgx_float3darray sgx_float3darray.c \
@@ -172,6 +185,77 @@ filter3d(GLuint t, GLenum minf, GLenum magf)
    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 3);
 }
 
+static void
+make_tex_array(GLenum fmt, int w, int h, int layers, int levels, int kind)
+{
+   /* kind 0: level 0 checker in x, upper levels 1; kind 1: constant per
+    * level (l+1)/4 in R, layer/4 in G */
+   unsigned char *b8 = malloc((size_t)w * h * layers * 4);
+   float *f32 = malloc((size_t)w * h * layers * 4 * sizeof(float));
+   GLuint t;
+
+   glGenTextures(1, &t);
+   glBindTexture(GL_TEXTURE_2D_ARRAY, t);
+   for (int l = 0; l < levels; l++) {
+      int mw = w >> l, mh = h >> l;
+
+      if (mw < 1) mw = 1;
+      if (mh < 1) mh = 1;
+      memset(b8, 0, (size_t)mw * mh * layers * 4);
+      memset(f32, 0, (size_t)mw * mh * layers * 4 * sizeof(float));
+      for (int z = 0; z < layers; z++)
+         for (int y = 0; y < mh; y++)
+            for (int x = 0; x < mw; x++) {
+               size_t i = (((size_t)z * mh + y) * mw + x) * 4;
+
+               if (kind == 0) {
+                  if (l == 0) {
+                     if (fmt == GL_RGBA16F) {
+                        f32[i + 0] = (x & 1) ? 0.5f : 0.0f;
+                        f32[i + 3] = 1.0f;
+                     } else {
+                        b8[i + 0] = (x & 1) ? 128 : 0;
+                        b8[i + 3] = 255;
+                     }
+                  } else {
+                     if (fmt == GL_RGBA16F) {
+                        f32[i + 0] = 1.0f;
+                        f32[i + 3] = 1.0f;
+                     } else {
+                        b8[i + 0] = 255;
+                        b8[i + 3] = 255;
+                     }
+                  }
+               } else {
+                  if (fmt == GL_RGBA16F) {
+                     f32[i + 0] = (l + 1) / 4.0f;
+                     f32[i + 1] = z / 4.0f;
+                     f32[i + 3] = 1.0f;
+                  } else {
+                     b8[i + 0] = (l + 1) * 64;
+                     b8[i + 1] = z * 64;
+                     b8[i + 3] = 255;
+                  }
+               }
+            }
+      glTexImage3D(GL_TEXTURE_2D_ARRAY, l, fmt, mw, mh, layers, 0, GL_RGBA,
+                   fmt == GL_RGBA16F ? GL_FLOAT : GL_UNSIGNED_BYTE,
+                   fmt == GL_RGBA16F ? (void *)f32 : (void *)b8);
+   }
+   free(b8);
+   free(f32);
+}
+
+static void
+filter_array(GLuint t, int levels, GLenum minf, GLenum magf)
+{
+   glBindTexture(GL_TEXTURE_2D_ARRAY, t);
+   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, minf);
+   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, magf);
+   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, levels - 1);
+}
 
 /* ---- CPU reference: trilinear at one level of an 8-cube ramp -------------- */
 
@@ -242,12 +326,23 @@ ref_mip(const double c[3], double lod, int fmt, double out[4])
       out[k] = a[k] * (1 - w) + b[k] * w;
 }
 
-
 int
 main(void)
 {
    EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
    EGLint maj, min, n;
+   static const char *fs_arr =
+      "#version 300 es\n"
+      "precision highp float;\n"
+      "in vec2 uv; in float vlay; out vec4 o;\n"
+      "uniform highp sampler2DArray s;\n"
+      "void main() { o = texture(s, vec3(uv, vlay)); }\n";
+   static const char *fs_3d =
+      "#version 300 es\n"
+      "precision highp float;\n"
+      "uniform highp sampler3D s; uniform vec3 c; uniform float lod;\n"
+      "out vec4 o;\n"
+      "void main() { o = textureLod(s, c, lod); }\n";
    /* a literal explicit LOD on a varying coordinate: a dependent sample with
     * its LOD in the smp's constant source (reads another level on the SGX545
     * unless the compiler materialises it) */
@@ -271,7 +366,7 @@ main(void)
       "   vec3 c = vec3(0.2 + 0.5 * uv.x, 0.3 + 0.4 * uv.y, 0.6);\n"
       "   o = textureLod(s, c, lod);\n"
       "}\n";
-   GLuint p3c, p3u;
+   GLuint pa, p3, p3c, p3u;
 
    if (!eglInitialize(d, &maj, &min)) {
       printf("no EGL\n");
@@ -318,28 +413,222 @@ main(void)
    glEnableVertexAttribArray(0);
    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
 
+   pa = program(fs_arr);
+   p3 = program(fs_3d);
    p3c = program(fs_3d_c);
    p3u = program(fs_3d_cu);
-   if (!p3c || !p3u)
+   if (!pa || !p3 || !p3c || !p3u)
       return 2;
 
-   /* literal LOD 0 on a dependent 3D volume sample */
+   /* ---- 1. 2D array, GLES 3.0 magnification cut-off at LOD 0.25 --------- */
    {
-      GLuint t8;
+      GLuint tf, t8;
+      GLint cur = 0;
+      const float ox = 0.1234f, oy = 0.27f;
+      const float sx = 1.1892071f; /* log2(sx) = 0.25 */
 
+      make_tex_array(GL_RGBA16F, W, H, 4, 7, 0);
+      glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY, &cur);
+      tf = (GLuint)cur;
+      make_tex_array(GL_RGBA8, W, H, 4, 7, 0);
+      glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY, &cur);
+      t8 = (GLuint)cur;
+      glActiveTexture(GL_TEXTURE0);
+      filter_array(tf, 7, GL_NEAREST_MIPMAP_NEAREST, GL_LINEAR);
+      glUseProgram(pa);
+
+      glBindTexture(GL_TEXTURE_2D_ARRAY, tf);
+      glUniform1i(glGetUniformLocation(pa, "s"), 0);
+      draw(pa, ox, oy, sx, 0.0f, 0.0f, 0.0f);
+      readback();
+      int bad = 0;
+
+      for (int y = 0; y < H; y++)
+         for (int x = 0; x < W; x++) {
+            float u = ox + (x + 0.5f) / W * sx;
+            int ix = (int)floorf(u * W);
+
+            if (ix < 0) ix = 0;
+            if (ix > W - 1) ix = W - 1;
+            int want = (ix & 1) ? 128 : 0;
+            int got = px[(y * W + x) * 4];
+
+            if (abs(got - want) > TOL)
+               bad++;
+         }
+      report("2d_array RGBA16F LOD 0.25", bad, 0);
+
+      filter_array(t8, 7, GL_NEAREST_MIPMAP_NEAREST, GL_LINEAR);
+      glBindTexture(GL_TEXTURE_2D_ARRAY, t8);
+      draw(pa, ox, oy, sx, 0.0f, 0.0f, 0.0f);
+      readback();
+      bad = 0;
+      for (int y = 0; y < H; y++)
+         for (int x = 0; x < W; x++) {
+            float u = ox + (x + 0.5f) / W * sx;
+            int ix = (int)floorf(u * W);
+
+            if (ix < 0) ix = 0;
+            if (ix > W - 1) ix = W - 1;
+            int want = (ix & 1) ? 128 : 0;
+            int got = px[(y * W + x) * 4];
+
+            if (abs(got - want) > TOL)
+               bad++;
+         }
+      report("2d_array RGBA8 control LOD 0.25", bad, 1);
+      glDeleteTextures(1, &tf);
+      glDeleteTextures(1, &t8);
+   }
+
+   /* ---- 2. 2D array: the layer is not in the LOD ------------------------ */
+   {
+      GLuint tf, t8;
+      GLint cur = 0;
+
+      make_tex_array(GL_RGBA16F, 8, 8, 4, 4, 1);
+      glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY, &cur);
+      tf = (GLuint)cur;
+      make_tex_array(GL_RGBA8, 8, 8, 4, 4, 1);
+      glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY, &cur);
+      t8 = (GLuint)cur;
+      glActiveTexture(GL_TEXTURE0);
+      filter_array(tf, 4, GL_NEAREST_MIPMAP_NEAREST, GL_LINEAR);
+      glUseProgram(pa);
+      glUniform1i(glGetUniformLocation(pa, "s"), 0);
+      glBindTexture(GL_TEXTURE_2D_ARRAY, tf);
+      draw(pa, 0.5f, 0.5f, 0.0f, 0.0f, 0.0f, 256.0f);
+      readback();
+      int bad = 0;
+
+      for (int i = 0; i < W * H; i++) {
+         int got = px[i * 4];
+         int want = 64; /* level 0: (0+1)/4 = 0.25 -> 64 */
+
+         if (abs(got - want) > TOL)
+            bad++;
+      }
+      report("2d_array RGBA16F layer not in LOD", bad, 0);
+
+      filter_array(t8, 4, GL_NEAREST_MIPMAP_NEAREST, GL_LINEAR);
+      glBindTexture(GL_TEXTURE_2D_ARRAY, t8);
+      draw(pa, 0.5f, 0.5f, 0.0f, 0.0f, 0.0f, 256.0f);
+      readback();
+      bad = 0;
+      for (int i = 0; i < W * H; i++) {
+         int got = px[i * 4];
+         int want = 64;
+
+         if (abs(got - want) > TOL)
+            bad++;
+      }
+      report("2d_array RGBA8 control layer LOD", bad, 1);
+      (void)cur;
+      glDeleteTextures(1, &tf);
+      glDeleteTextures(1, &t8);
+   }
+
+   /* ---- 3. 3D float volume: LINEAR and mip blend ------------------------ */
+   {
+      GLuint tf, t8;
+
+      make_tex3d(GL_RGBA16F, 8, 4);
+      glGetIntegerv(GL_TEXTURE_BINDING_3D, (GLint *)&tf);
+      make_tex3d(GL_RGBA8, 8, 4);
+      glGetIntegerv(GL_TEXTURE_BINDING_3D, (GLint *)&t8);
+      glActiveTexture(GL_TEXTURE0);
+      filter3d(tf, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR);
+      glUseProgram(p3);
+      glUniform1i(glGetUniformLocation(p3, "s"), 0);
+      {
+         const double c[3] = {2.25 / 8, 3.5 / 8, 4.75 / 8};
+         double ex[4];
+
+         for (int k = 0; k < 2; k++) {
+            double lod = k ? 1.25 : 0.0;
+            GLuint t = tf;
+
+            filter3d(t, k ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR_MIPMAP_NEAREST,
+                     GL_LINEAR);
+            glBindTexture(GL_TEXTURE_3D, t);
+            glUniform3f(glGetUniformLocation(p3, "c"), c[0], c[1], c[2]);
+            glUniform1f(glGetUniformLocation(p3, "lod"), lod);
+            draw(p3, 0, 0, 1, 1, 0, 0);
+            readback();
+            if (k)
+               ref_mip(c, lod, GL_RGBA16F, ex);
+            else
+               ref_trilinear(0, c, GL_RGBA16F, ex);
+            int bad = 0;
+
+            for (int i = 0; i < W * H; i++)
+               for (int ch = 0; ch < 4; ch++) {
+                  int want = (int)lrint(ex[ch] * 255.0);
+                  int got = px[i * 4 + ch];
+
+                  if (abs(got - want) > TOL)
+                     bad++;
+               }
+            report(k ? "3d RGBA16F mip blend LOD 1.25" :
+                       "3d RGBA16F LINEAR LOD 0",
+                   bad, 0);
+         }
+         for (int k = 0; k < 2; k++) {
+            double lod = k ? 1.25 : 0.0;
+            double ex[4];
+
+            filter3d(t8,
+                     k ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR_MIPMAP_NEAREST,
+                     GL_LINEAR);
+            glBindTexture(GL_TEXTURE_3D, t8);
+            glUniform3f(glGetUniformLocation(p3, "c"), c[0], c[1], c[2]);
+            glUniform1f(glGetUniformLocation(p3, "lod"), lod);
+            draw(p3, 0, 0, 1, 1, 0, 0);
+            readback();
+            if (k)
+               ref_mip(c, lod, GL_RGBA8, ex);
+            else
+               ref_trilinear(0, c, GL_RGBA8, ex);
+            int bad = 0;
+
+            for (int i = 0; i < W * H; i++)
+               for (int ch = 0; ch < 4; ch++) {
+                  int want = (int)lrint(ex[ch] * 255.0);
+                  int got = px[i * 4 + ch];
+
+                  if (abs(got - want) > TOL)
+                     bad++;
+               }
+            report(k ? "3d RGBA8 control mip LOD 1.25" :
+                       "3d RGBA8 control LINEAR LOD 0",
+                   bad, 1);
+         }
+      }
+      glDeleteTextures(1, &tf);
+      glDeleteTextures(1, &t8);
+   }
+
+   /* ---- 4. literal LOD 0 on a dependent 3D volume sample ---------------- */
+   {
+      GLuint tf, t8;
+      GLint cur = 0;
+
+      make_tex3d(GL_RGBA16F, 8, 4);
+      glGetIntegerv(GL_TEXTURE_BINDING_3D, (GLint *)&tf);
       make_tex3d(GL_RGBA8, 8, 4);
       glGetIntegerv(GL_TEXTURE_BINDING_3D, (GLint *)&t8);
       glActiveTexture(GL_TEXTURE0);
       glUseProgram(p3c);
-      {
+      for (int k = 0; k < 2; k++) {
+         GLuint t = k ? t8 : tf;
          double ex[4];
          int bad = 0;
 
          /* a mipmapped min filter makes the LOD pick the level: with
           * GL_LINEAR (no mipmaps) the sampler always reads level 0 and the
           * literal-LOD bug is invisible */
-         filter3d(t8, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR);
-         glBindTexture(GL_TEXTURE_3D, t8);
+         filter3d(t, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR);
+         glBindTexture(GL_TEXTURE_3D, t);
          glUniform1i(glGetUniformLocation(p3c, "s"), 0);
          draw(p3c, 0, 0, 1, 1, 0, 0);
          readback();
@@ -348,7 +637,7 @@ main(void)
                double uvx = (x + 0.5) / W, uvy = (y + 0.5) / H;
                double c[3] = {0.2 + 0.5 * uvx, 0.3 + 0.4 * uvy, 0.6};
 
-               ref_trilinear(0, c, GL_RGBA8, ex);
+               ref_trilinear(0, c, k ? GL_RGBA8 : GL_RGBA16F, ex);
                for (int ch = 0; ch < 4; ch++) {
                   int want = (int)lrint(ex[ch] * 255.0);
                   int got = px[(y * W + x) * 4 + ch];
@@ -360,7 +649,8 @@ main(void)
          /* the RGBA8 volume is the direct txl path (not float planes): a
           * dependent sample with the literal LOD 0 in a hardware constant
           * reads level 1 on the SGX545.  Keep it as the check that bites. */
-         report("3d RGBA8 literal LOD 0", bad, 0);
+         report(k ? "3d RGBA8 literal LOD 0" : "3d RGBA16F literal LOD 0",
+                bad, 0);
       }
       /* the control: the same RGBA8 volume, coordinate and filter with the
        * explicit LOD from a uniform (the compiler's register path) */
@@ -391,6 +681,7 @@ main(void)
             }
          report("3d RGBA8 control uniform LOD 0", bad, 1);
       }
+      glDeleteTextures(1, &tf);
       glDeleteTextures(1, &t8);
    }
 

@@ -512,10 +512,6 @@ bool sgx_lower_tex(struct nir_shader *s,
 int sgx_compile(struct nir_shader *nir, const struct sgx_compile_options *opts,
                 const struct sgx_varyings *vary, struct sgx_shader *out);
 
-/* Units a 3D sample with a texel offset reads (none on host_tiled): the
- * driver keeps lower_lod_ctl on them. */
-uint32_t sgx_vol_offset_units(const struct nir_shader *nir, bool host_tiled);
-
 /* One colour word packed for the PBE (the driver's render-target packing).
  * kind 0/1: B, G, R, A bytes; 2: R32; 3+c: channel c of an RG32/RGBA32 plane */
 struct nir_def *sgx_pack_word(struct nir_builder *b, struct nir_def *v,
