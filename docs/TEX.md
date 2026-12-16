@@ -1175,8 +1175,37 @@ texels, all right.
     (the strided pitch) read zero or fault when changed; T0 b30 and b31 move
     where the result lands. Drivers should leave those bits as the DDK sets
     them.
-  - Not tested: whether ref is clamped to [0, 1], `.pcf16`, projected
-    forms, and cube shadow.
+  - Not tested: whether ref is clamped to [0, 1], projected forms, and
+    cube shadow (`.pcf16`: below).
+- **The sampler compare is exact to one ULP on the Clover Trail SGX545**
+  (**hardware**, 2026-12-14, `tools/isa/hwt_sh2d.py` through `sgx_hwt`): a
+  16x16 F32 depth texture stored with the DDK's words (T0 `00060e00`, T1
+  `d200f00f`, T3 `00800800`) is sampled at the texel centre with a reference
+  one ULP below, exactly at, and one ULP above the stored value, for all six
+  compare functions and both the F32 `0.5` (`0x3f000000`) and the depth16
+  upload `1/65535` (`0x37800080`) texels.  The result switches only at the
+  stored value: `equal` 0/1/0, `notequal` 1/0/1, `less` 1/0/0, `lequal`
+  1/1/0, `greater` 0/0/1 and `gequal` 0/1/1 (below / exact / above), while a
+  far reference keeps its constant result.  Controls: a plain `smp.2d`
+  reads the texel word back, NEVER and ALWAYS give 0 and 1, and LEQUAL
+  below/above the texel give 1/0.  The compare at a texel boundary is
+  therefore the sampler's, exact to one ULP.
+- **No compare on a format the TPU filters, so no PCF in the sampler**
+  (**hardware**, 2026-12-15, `tools/isa/hwt_pcf9.py` through `sgx_hwt`): a
+  4x4 L8, A8, LA88 or RGB565 texture, clamped, sampled at its centre where
+  the four texels mix passing and failing values. `smp.2d.pcf` with LESS
+  returns the plain sample's result: LINEAR L8 `ffc0c0c0` (0.75 filtered),
+  A8 `c0000000`, LA88 `80ffffff`, RGB565 `ff808eff`, NEAREST the nearest
+  texel. The result is the same at references 0.25, 0.5 and 0.9 and keeps
+  the format's own result, not T3's F32. The compare happens only on the
+  F32 format 0x12, which the TPU does not filter, so a LINEAR compare's
+  four taps are the shader's.
+- **`.pcf16` is the compare with an F16 reference** (**hardware**,
+  2026-12-15, `tools/isa/hwt_pcf10.py`): with F16 coordinates (two to a
+  register), `.pcf16.f16` on the F32 depth format reads the reference as the
+  low F16 half of the next register (LESS against 0.5: F16 0.25 gives 1.0,
+  0.75 gives 0), and `.pcf.f16` reads it as an F32. On L8 both return the
+  plain filtered texel, as `.pcf` does. So neither bit filters a compare.
 - **What GL needs** (from the DDK's desktop GL extension list, PIGLIT.md):
   - `ARB_shadow`, `EXT_shadow_funcs` (all eight compare functions) and
     `ARB_shadow_ambient`;

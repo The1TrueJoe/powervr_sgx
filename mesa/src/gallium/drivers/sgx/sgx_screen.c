@@ -13,6 +13,7 @@
 #include "util/u_debug.h"
 #include "util/u_memory.h"
 #include "util/u_screen.h"
+#include "util/xmlconfig.h"
 
 #include "sgx_context.h"
 #include "sgx_core.h"
@@ -94,6 +95,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "CLAMP_TO_BORDER (and GL_CLAMP under LINEAR) clamped to the edge by the TPU, as 0.2.4 and earlier did, not the border color in the program"},
    {"exactexp", SGX_DEBUG_EXACT_EXP2,
     "highp exp2 (and so exp, pow, sinh, tanh) exact near one, 1 + x*ln2 where the hardware returns 1.0 (four more instructions each)"},
+   {"shadowpcf", SGX_DEBUG_SHADOW_PCF,
+    "a LINEAR shadow sample's four compares filtered in the shader (percentage closer, as ES 3.0 asks), not one compare of the nearest texel: about 4x the sample's cost (docs/GL3.md; also driconf sgx_shadow_pcf)"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
     "send SGX_FLUSH_HW_RENDER_TARGET at a target's destruction (hangs a srvinit microkernel)"},
    DEBUG_NAMED_VALUE_END};
@@ -731,6 +734,11 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
    if (!screen)
       return NULL;
    sgx_drv_debug = debug_get_option_sgx_drv_debug();
+   /* A frontend that parsed no driconf (EGL surfaceless) passes an empty cache. */
+   if (config && config->options && config->options->info &&
+       driCheckOption(config->options, "sgx_shadow_pcf", DRI_BOOL) &&
+       driQueryOptionb(config->options, "sgx_shadow_pcf"))
+      sgx_drv_debug |= SGX_DEBUG_SHADOW_PCF;
    screen->fd = screen->dev_fd = fd;
    simple_mtx_lock(&kept_lock);
    if (kept.fd >= 0) {

@@ -54,6 +54,7 @@
 #define SGX_DEBUG_NO_BORDER          (1ull << 37)
 #define SGX_DEBUG_NO_GROW_RINGS      (1ull << 38)
 #define SGX_DEBUG_EXACT_EXP2         (1ull << 39)
+#define SGX_DEBUG_SHADOW_PCF         (1ull << 40)
 
 extern uint64_t sgx_drv_debug;
 struct sgx_screen;
