@@ -35,6 +35,23 @@
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 
+#ifndef GL_SR8_EXT
+#define GL_SR8_EXT 0x8FBD
+#endif
+#ifndef GL_SRG8_EXT
+#define GL_SRG8_EXT 0x8FBE
+#endif
+#ifndef GL_R8_EXT
+#define GL_R8_EXT 0x8229
+#endif
+#ifndef GL_RG_EXT
+#define GL_RG_EXT 0x8227
+#endif
+
+#ifndef EGL_OPENGL_ES3_BIT_KHR
+#define EGL_OPENGL_ES3_BIT_KHR 0x00000040
+#endif
+
 #define W 64
 #define H 64
 
@@ -142,6 +159,83 @@ colour(GLuint p, float r, float g, float b, float a)
    glUniform4f(glGetUniformLocation(p, "u"), r, g, b, a);
 }
 
+/* 13: a mipmapped sRGB texture sampled LINEAR on the edge between a 0 and a
+ * 255 texel: the bytes are decoded first, so the linear result is 0.5 (128),
+ * not the 55 of decoding the mean of the encoded bytes. */
+static GLuint
+mipped_srgb(GLenum ifmt, GLenum fmt, unsigned channels, unsigned unit,
+            GLuint *prog)
+{
+   static const char *vs13 = "#version 300 es\n"
+                             "in vec2 a; out vec2 uv;\n"
+                             "void main(){ uv = vec2(0.5) + a * 0.0005;"
+                             " gl_Position = vec4(a, 0.0, 1.0); }\n";
+   static const char *fs13 = "#version 300 es\nprecision highp float;\n"
+                             "uniform sampler2D s; in vec2 uv; out vec4 o;\n"
+                             "void main(){ o = texture(s, uv); }\n";
+   static const float v13[] = {-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1};
+   unsigned char d[4 * 4 * 4];
+   GLuint t, sh[2], pv;
+
+   for (unsigned l = 0; l < 2; l++) {
+      unsigned n = 4 >> l;
+
+      for (unsigned y = 0; y < n; y++)
+         for (unsigned x = 0; x < n; x++) {
+            unsigned char *o = d + (y * n + x) * channels;
+
+            for (unsigned c = 0; c < channels; c++)
+               o[c] = c == 3 ? 255 : (x < n / 2 ? 0 : 255);
+         }
+      if (l == 0) {
+         glGenTextures(1, &t);
+         glActiveTexture(GL_TEXTURE0 + unit);
+         glBindTexture(GL_TEXTURE_2D, t);
+         glTexStorage2D(GL_TEXTURE_2D, 2, ifmt, 4, 4);
+         pv = glCreateProgram();
+         const char *src[2] = {vs13, fs13};
+         GLenum ty[2] = {GL_VERTEX_SHADER, GL_FRAGMENT_SHADER};
+
+         for (unsigned i = 0; i < 2; i++) {
+            sh[i] = glCreateShader(ty[i]);
+            glShaderSource(sh[i], 1, &src[i], NULL);
+            glCompileShader(sh[i]);
+            GLint ok;
+            glGetShaderiv(sh[i], GL_COMPILE_STATUS, &ok);
+            if (!ok)
+               printf("13 compile: %d\n", i);
+            glAttachShader(pv, sh[i]);
+         }
+         glBindAttribLocation(pv, 0, "a");
+         glLinkProgram(pv);
+      }
+      glTexSubImage2D(GL_TEXTURE_2D, l, 0, 0, n, n, fmt, GL_UNSIGNED_BYTE, d);
+   }
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+   glUseProgram(pv);
+   glUniform1i(glGetUniformLocation(pv, "s"), (GLint)unit);
+   glEnableVertexAttribArray(0);
+   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, v13);
+   *prog = pv;
+   return t;
+}
+
+static void
+sample13(const char *name, GLuint t, GLuint fb, GLuint pv)
+{
+   glBindFramebuffer(GL_FRAMEBUFFER, fb);
+   glClearColor(0, 0, 0, 1);
+   glClear(GL_COLOR_BUFFER_BIT);
+   glUseProgram(pv);
+   glActiveTexture(GL_TEXTURE0);
+   glBindTexture(GL_TEXTURE_2D, t);
+   glDrawArrays(GL_TRIANGLES, 0, 6);
+   check(name, 32, 32, 128, -1, -1, -1, 4);
+}
+
 int
 main(void)
 {
@@ -153,7 +247,7 @@ main(void)
       return 1;
    }
    eglBindAPI(EGL_OPENGL_ES_API);
-   const EGLint ca[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE};
+   const EGLint ca[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR, EGL_NONE};
    EGLConfig cfg;
    EGLint n = 0;
    eglChooseConfig(d, ca, &cfg, 1, &n);
@@ -367,6 +461,23 @@ main(void)
       printf("12 MRT FBO incomplete: FAIL\n");
       fails++;
    }
+
+   /* 13: mipmapped sRGB LINEAR, decoded before it is filtered.  13a is the
+    * srgb8_alpha8 control, 13b is srgb_r8 and 13c is srgb_rg8; each row binds
+    * its own program and its own sampler unit.  All three read R = 128 when
+    * the mean of a 0 and a 255 texel is decoded before filtering, 55 when the
+    * encoded bytes are filtered first. */
+   GLuint fb13 = target(GL_RGBA8, NULL);
+
+   glViewport(0, 0, W, H);
+   GLuint p8888, pr8, prg8;
+   GLuint s8888 = mipped_srgb(GL_SRGB8_ALPHA8, GL_RGBA, 4, 1, &p8888);
+   GLuint sr8 = mipped_srgb(GL_SR8_EXT, GL_RED, 1, 2, &pr8);
+   GLuint srg8 = mipped_srgb(GL_SRG8_EXT, GL_RG, 2, 3, &prg8);
+
+   sample13("13a srgb8_alpha8 mipped LINEAR", s8888, fb13, p8888);
+   sample13("13b srgb_r8 mipped LINEAR", sr8, fb13, pr8);
+   sample13("13c srgb_rg8 mipped LINEAR", srg8, fb13, prg8);
 
    GLenum e = glGetError();
    printf("GL error 0x%x\n", e);
