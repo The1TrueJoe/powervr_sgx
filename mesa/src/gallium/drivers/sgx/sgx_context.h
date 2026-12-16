@@ -365,6 +365,10 @@ struct sgx_pipe_shader {
     * doesn't filter the compare's result either, so the four taps are the
     * shader's (lower_shadow_filter) */
    uint32_t shadow_lin;
+   /* ... and of those, the ones whose MIN filter is NEAREST while MAG is
+    * LINEAR: the four taps apply to magnification only, minification keeps
+    * the sampler's nearest comparison (dEQP's *_mipmap_* shadow cases) */
+   uint32_t shadow_lin_mag;
    /* each shadow unit's compare function, compare_func + 1, 0 the unit's
     * state unseen: smp's 3D compare is unmeasured (TEX.md section 15), so a
     * program with a cube map's shadow sample keeps every compare in the
