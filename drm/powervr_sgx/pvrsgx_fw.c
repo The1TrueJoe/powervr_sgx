@@ -689,6 +689,32 @@ static void deinit_script(struct pvrsgx_device *sdev)
 }
 
 /*
+ * Every unit and the BIF into reset, the units first. The BIF then takes back
+ * the reads they had in flight before it goes into reset too: a BIF reset with
+ * reads outstanding can leave the next start's first fetch faulting.
+ */
+static void reset_drained(struct pvrsgx_device *sdev)
+{
+	const struct pvrsgx_core_regs *cr = sdev->cr;
+	const u32 m = SGX_CR_BIF_MEM_REQ_STAT_READS;
+	u32 reads = 0, left = 0;
+
+	sgx_wr(sdev, SGX_CR_SOFT_RESET, cr->soft_reset_cores);
+	sgx_rd(sdev, SGX_CR_SOFT_RESET);
+	if (cr->bif_mem_req_stat) {
+		reads = sgx_rd(sdev, cr->bif_mem_req_stat) & m;
+		if (reads && read_poll_timeout(sgx_rd, left, !(left & m), 20, 10000, false,
+					       sdev, cr->bif_mem_req_stat))
+			drm_warn(&sdev->base, "BIF reset with %u reads in flight\n", left & m);
+		left &= m;
+	}
+	drm_dbg_driver(&sdev->base, "reset: %u reads in flight, %u at the BIF reset\n",
+		       reads, left);
+	sgx_wr(sdev, SGX_CR_SOFT_RESET, cr->soft_reset_bif | cr->soft_reset_cores);
+	sgx_rd(sdev, SGX_CR_SOFT_RESET);
+}
+
+/*
  * Start: clocks, init script part 1, reset, part 2, then the first event kick,
  * and the microkernel's init entry sets INIT_COMPLETE.
  */
@@ -716,8 +742,7 @@ int pvrsgx_fw_start(struct pvrsgx_device *sdev)
 		if (was_powered) {
 			/* What an unload and reload (which recovers) does in between. */
 			deinit_script(sdev);
-			sgx_wr(sdev, SGX_CR_SOFT_RESET, cr->soft_reset_bif | cr->soft_reset_cores);
-			sgx_rd(sdev, SGX_CR_SOFT_RESET);
+			reset_drained(sdev);
 			/* Behind gma500 bus mastering is the display's too: leave it. */
 			if (sdev->pdev)
 				pci_clear_master(sdev->pdev);
@@ -801,11 +826,15 @@ int pvrsgx_fw_start(struct pvrsgx_device *sdev)
 		err = pvrsgx_poll(sdev, &hc[HOSTCTL_INIT_STATUS], HOSTCTL_INIT_COMPLETE,
 				  HOSTCTL_INIT_COMPLETE, 500000);
 		if (err) {
+			u32 fault = sgx_rd(sdev, SGX_CR_BIF_FAULT), pde = 0, pte = 0;
+
+			/* The firmware's own mapping of the faulting page, if it faulted. */
+			pvrsgx_mmu_lookup(sdev->kernel_mmu, fault & cr->bif_fault_addr, &pde, &pte);
 			drm_err(&sdev->base,
-				"microkernel did not start (init status 0x%x, event status 0x%x; BIF int 0x%x fault 0x%x req 0x%x)\n",
+				"microkernel did not start (init status 0x%x, event status 0x%x; BIF int 0x%x fault 0x%x req 0x%x; PDE 0x%x PTE 0x%x)\n",
 				hc[HOSTCTL_INIT_STATUS], sgx_rd(sdev, SGX_CR_EVENT_STATUS),
-				sgx_rd(sdev, SGX_CR_BIF_INT_STAT), sgx_rd(sdev, SGX_CR_BIF_FAULT),
-				sgx_rd(sdev, SGX_CR_BIF_MEM_REQ_STAT));
+				sgx_rd(sdev, SGX_CR_BIF_INT_STAT), fault,
+				sgx_rd(sdev, SGX_CR_BIF_MEM_REQ_STAT), pde, pte);
 			return err;
 		}
 	}
@@ -820,18 +849,37 @@ int pvrsgx_fw_start(struct pvrsgx_device *sdev)
 }
 
 /*
- * Every unit and the BIF held in reset, at once and without the microkernel:
- * no GPU memory access after this returns. For a hang, before the jobs' memory
- * can go, and when the device is lost.
+ * Every unit and the BIF held in reset, without the microkernel: no GPU memory
+ * access after this returns. For a hang, before the jobs' memory can go, and
+ * when the device is lost.
  */
 void pvrsgx_fw_halt(struct pvrsgx_device *sdev)
 {
-	const struct pvrsgx_core_regs *cr = sdev->cr;
-
-	sgx_wr(sdev, SGX_CR_SOFT_RESET, cr->soft_reset_bif | cr->soft_reset_cores);
-	sgx_rd(sdev, SGX_CR_SOFT_RESET);
+	reset_drained(sdev);
 	if (sdev->pdev)
 		pci_clear_master(sdev->pdev);
+}
+
+/* How many full starts a restart tries before the device is lost. */
+#define RESTART_TRIES	3
+
+/*
+ * Start the microkernel again, after a hang or a runtime suspend. A start
+ * that fails can be followed by one that works: halt and try again.
+ */
+int pvrsgx_fw_restart(struct pvrsgx_device *sdev)
+{
+	for (int i = 1;; i++) {
+		int err = pvrsgx_fw_start(sdev);
+
+		if (!err || i == RESTART_TRIES)
+			return err;
+		drm_warn(&sdev->base, "microkernel did not start (try %d of %d); trying again\n",
+			 i, RESTART_TRIES);
+		pvrsgx_fw_halt(sdev);
+		/* The next start's reset clears the BIF's fault state. */
+		WRITE_ONCE(sdev->faulted, false);
+	}
 }
 
 /* Ask the microkernel to power off, then hold the cores in reset. */

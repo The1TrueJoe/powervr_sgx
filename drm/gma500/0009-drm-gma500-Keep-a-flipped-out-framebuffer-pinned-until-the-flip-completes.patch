@@ -1,0 +1,188 @@
+From: Joseph Telaak <joseph@telaak.dev>
+Subject: [PATCH] drm/gma500: Keep a flipped-out framebuffer pinned until the flip completes
+
+gma_pipe_set_base() writes the new surface address and then unpins the
+old framebuffer at once. The display keeps scanning the old one out
+until the next vblank latches the new address. When that unpin drops
+the last pin, the old buffer's GTT entries go back to the scratch page,
+and the rest of that frame is black from the current scanline down. A
+compositor that scans a client's buffers out directly shows it as a
+black band at the bottom of the screen.
+
+For a flip with an event, keep a reference to the old framebuffer's
+object and leave it pinned: queue its unpin on a flip work that the
+vblank interrupt commits when it sends the event, on system_dfl_wq as
+the unpin needs no particular CPU. Arm the event after the surface
+write, so a vblank in between makes it a frame late rather than early.
+A flip with an event pending returns -EBUSY, as the pending one still
+holds the buffer it replaced.
+
+With the pipe off, no vblank interrupt would send the event or release
+the old buffer, so complete such a flip at once.
+---
+--- a/drivers/gpu/drm/gma500/gma_display.c
++++ b/drivers/gpu/drm/gma500/gma_display.c
+@@ -535,6 +535,10 @@ void gma_crtc_destroy(struct drm_crtc *crtc)
+ {
+ 	struct gma_crtc *gma_crtc = to_gma_crtc(crtc);
+ 
++	drm_flip_work_commit(&gma_crtc->flip_unpin, system_dfl_wq);
++	flush_work(&gma_crtc->flip_unpin.worker);
++	drm_flip_work_cleanup(&gma_crtc->flip_unpin);
++
+ 	if (gma_crtc->cursor_pobj)
+ 		drm_gem_object_put(&gma_crtc->cursor_pobj->base);
+ 
+@@ -543,6 +547,15 @@ void gma_crtc_destroy(struct drm_crtc *crtc)
+ 	kfree(gma_crtc);
+ }
+ 
++/* Unpin a framebuffer object a completed flip replaced. */
++void gma_crtc_flip_unpin(struct drm_flip_work *work, void *val)
++{
++	struct drm_gem_object *obj = val;
++
++	psb_gem_unpin(to_psb_gem_object(obj));
++	drm_gem_object_put(obj);
++}
++
+ int gma_crtc_page_flip(struct drm_crtc *crtc,
+ 		       struct drm_framebuffer *fb,
+ 		       struct drm_pending_vblank_event *event,
+@@ -554,13 +567,24 @@ int gma_crtc_page_flip(struct drm_crtc *crtc,
+ 	struct drm_framebuffer *old_fb = crtc->primary->old_fb;
+ 	const struct drm_crtc_helper_funcs *crtc_funcs = crtc->helper_private;
+ 	struct drm_device *dev = crtc->dev;
++	struct drm_gem_object *old_obj;
+ 	unsigned long flags;
++	bool busy;
+ 	long wait;
+ 	int ret;
+ 
+ 	if (!crtc_funcs->mode_set_base)
+ 		return -EINVAL;
+ 
++	if (event) {
++		spin_lock_irqsave(&dev->event_lock, flags);
++		busy = gma_crtc->page_flip_event;
++		spin_unlock_irqrestore(&dev->event_lock, flags);
++		/* The pending flip still holds the framebuffer it replaced. */
++		if (busy)
++			return -EBUSY;
++	}
++
+ 	/*
+ 	 * Don't scan out a frame the GPU is still drawing: wait for the
+ 	 * writes on the new framebuffer, as the atomic helpers do.
+@@ -573,22 +597,38 @@ int gma_crtc_page_flip(struct drm_crtc *crtc,
+ 	/* Using mode_set_base requires the new fb to be set already. */
+ 	crtc->primary->fb = fb;
+ 
+-	if (event) {
+-		spin_lock_irqsave(&dev->event_lock, flags);
+-
+-		WARN_ON(drm_crtc_vblank_get(crtc) != 0);
+-
+-		gma_crtc->page_flip_event = event;
+-		spin_unlock_irqrestore(&dev->event_lock, flags);
++	if (event && !drm_crtc_vblank_get(crtc)) {
++		/*
++		 * The display scans the old framebuffer out until the next
++		 * vblank latches the new address: keep it pinned until the
++		 * flip has completed.
++		 */
++		old_obj = old_fb ? old_fb->obj[0] : NULL;
++		if (old_obj)
++			drm_gem_object_get(old_obj);
+ 
+-		/* Call this locked if we want an event at vblank interrupt. */
+-		ret = crtc_funcs->mode_set_base(crtc, crtc->x, crtc->y, old_fb);
++		ret = crtc_funcs->mode_set_base(crtc, crtc->x, crtc->y, NULL);
+ 		if (ret) {
++			if (old_obj)
++				drm_gem_object_put(old_obj);
++			drm_crtc_vblank_put(crtc);
++		} else {
++			if (old_obj)
++				drm_flip_work_queue(&gma_crtc->flip_unpin, old_obj);
++			/*
++			 * Armed after the write, so a vblank in between can
++			 * only make the event a frame late, never early.
++			 */
+ 			spin_lock_irqsave(&dev->event_lock, flags);
+-			if (gma_crtc->page_flip_event) {
+-				gma_crtc->page_flip_event = NULL;
+-				drm_crtc_vblank_put(crtc);
+-			}
++			gma_crtc->page_flip_event = event;
++			spin_unlock_irqrestore(&dev->event_lock, flags);
++		}
++	} else if (event) {
++		/* The pipe is off: no vblank will complete the flip. */
++		ret = crtc_funcs->mode_set_base(crtc, crtc->x, crtc->y, old_fb);
++		if (!ret) {
++			spin_lock_irqsave(&dev->event_lock, flags);
++			drm_crtc_send_vblank_event(crtc, event);
+ 			spin_unlock_irqrestore(&dev->event_lock, flags);
+ 		}
+ 	} else {
+--- a/drivers/gpu/drm/gma500/gma_display.h
++++ b/drivers/gpu/drm/gma500/gma_display.h
+@@ -13,6 +13,8 @@
+ #include <linux/pm_runtime.h>
+ #include <drm/drm_vblank.h>
+ 
++struct drm_flip_work;
++
+ struct drm_encoder;
+ struct drm_mode_set;
+ 
+@@ -64,6 +66,7 @@ extern void gma_crtc_prepare(struct drm_crtc *crtc);
+ extern void gma_crtc_commit(struct drm_crtc *crtc);
+ extern void gma_crtc_disable(struct drm_crtc *crtc);
+ extern void gma_crtc_destroy(struct drm_crtc *crtc);
++void gma_crtc_flip_unpin(struct drm_flip_work *work, void *val);
+ extern int gma_crtc_page_flip(struct drm_crtc *crtc,
+ 			      struct drm_framebuffer *fb,
+ 			      struct drm_pending_vblank_event *event,
+--- a/drivers/gpu/drm/gma500/psb_intel_display.c
++++ b/drivers/gpu/drm/gma500/psb_intel_display.c
+@@ -495,6 +495,8 @@ void psb_intel_crtc_init(struct drm_device *dev, int pipe,
+ 	}
+ 
+ 	drm_crtc_init(dev, &gma_crtc->base, &gma_crtc_funcs);
++	drm_flip_work_init(&gma_crtc->flip_unpin, "gma500 flip unpin",
++			   gma_crtc_flip_unpin);
+ 
+ 	/* Set the CRTC clock functions from chip specific data */
+ 	gma_crtc->clock_funcs = dev_priv->ops->clock_funcs;
+--- a/drivers/gpu/drm/gma500/psb_intel_drv.h
++++ b/drivers/gpu/drm/gma500/psb_intel_drv.h
+@@ -10,6 +10,7 @@
+ #include <linux/i2c-algo-bit.h>
+ #include <drm/drm_crtc.h>
+ #include <drm/drm_encoder.h>
++#include <drm/drm_flip_work.h>
+ #include <drm/drm_probe_helper.h>
+ #include <drm/drm_vblank.h>
+ #include "gma_display.h"
+@@ -164,6 +165,8 @@ struct gma_crtc {
+ 	const struct gma_clock_funcs *clock_funcs;
+ 
+ 	struct drm_pending_vblank_event *page_flip_event;
++	/* Framebuffers replaced by a flip, unpinned once it has completed */
++	struct drm_flip_work flip_unpin;
+ };
+ 
+ #define to_gma_crtc(x)	\
+--- a/drivers/gpu/drm/gma500/psb_irq.c
++++ b/drivers/gpu/drm/gma500/psb_irq.c
+@@ -125,6 +125,8 @@ static void gma_pipe_event_handler(struct drm_device *dev, int pipe)
+ 						   gma_crtc->page_flip_event);
+ 			gma_crtc->page_flip_event = NULL;
+ 			drm_crtc_vblank_put(crtc);
++			/* The old framebuffer is no longer scanned out. */
++			drm_flip_work_commit(&gma_crtc->flip_unpin, system_dfl_wq);
+ 		}
+ 		spin_unlock_irqrestore(&dev->event_lock, flags);
+ 	}

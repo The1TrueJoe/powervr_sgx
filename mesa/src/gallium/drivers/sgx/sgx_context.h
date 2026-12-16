@@ -397,8 +397,11 @@ struct sgx_pipe_shader {
     * (sgx_tex_level_select, npot_levels), and the ones of them that blend
     * two levels (LINEAR_MIPMAP_*) */
    uint32_t npot, npot_lin;
-   /* NPOT cube units, read by taps of their faces' levels (lower_npot_cube) */
+   /* NPOT cube units, read by taps of their faces' levels (sgx_lower_npot_cube) */
    uint32_t npot_cube;
+   /* of those, the depth ones: their atlas is strided at depth_pitch, so
+    * the level state's T0 carries the pitch (npot_state's strided) */
+   uint32_t cube_strided;
    /* vertex: a variant adding the polygon offset's constant term to the
     * position (lower_poly_offset) */
    bool poly_off;
@@ -502,6 +505,14 @@ struct sgx_context {
    unsigned num_rts, max_rts;
    struct sgx_resource *recording; /* the target of the frame being recorded */
    struct sgx_resource *recording_zs; /* and its depth/stencil buffer */
+   /* The volume whose layer the framebuffer renders into, and that layer:
+    * the PBE can't write a volume's interleaved slices, so the renders go to
+    * the volume's 2D stand-in (sgx_resource.vol_rt), which holds the layer
+    * from set_framebuffer_state on (sgx_resource_vol_prepare).  vol_dirty:
+    * rendered into and not yet stored back (sgx_resource_vol_store). */
+   struct pipe_resource *vol_target;
+   unsigned vol_level, vol_layer;
+   bool vol_dirty;
    /* An RG32 or RGBA32 colour buffer is rendered a pass a channel into its
     * planes (sgx_tex_plane_stride): the plane the draw or clear is on, the
     * frame's plane, and whether an earlier pass of this draw already wrote

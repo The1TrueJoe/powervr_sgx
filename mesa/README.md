@@ -197,6 +197,10 @@ which runs on the CE5300 board's host as it is, so a gate needs no local
 build. `mesa-sgx-x86_64-kit.tar` (plain: the board's BusyBox tar has no `-z`) holds:
 - `lib/`: libEGL, libGLESv2, libgallium, libdrm, libgbm, `sgx_frame_test`, `sgx_hwt`;
 - `tests/`: the EGL + GLES programs in `mesa/tests` and `mesa/tests/perf`;
+- `tests-gl/`: the desktop GL and X11 programs in `mesa/tests` and
+  `mesa/tests/x11/glxtfp.c`, built on Debian trixie. They load the system's
+  libGL/libEGL (glvnd), so they run in a trixie root with X and the same run's
+  `mesa-sgx-trixie` package in its `/opt/sgx`, not with `lib/`;
 - `deqp/`: `deqp-gles2`, `deqp-gles3`, their data and mustpass lists,
   `deqp-runner`, `run-deqp.sh` and `ci/`, as `build-deqp.sh` lays out `out/`;
 - `HEAD`: the commit it was built from.
@@ -211,6 +215,9 @@ tar -xf mesa-sgx-x86_64-kit.tar
 EGL_PLATFORM=surfaceless LD_LIBRARY_PATH=$PWD/lib SGX_DEBUG=hangabort tests/sgx_floatints
 MESA_LIB=$PWD/lib deqp/run-deqp.sh sgx              # GLES2 mustpass, one job
 MESA_LIB=$PWD/lib DEQP_JOBS=3 deqp/run-deqp.sh sgx gles3 --fraction 20
+# a desktop GL test: the kit unpacked in a trixie root at /kit, the package's /opt/sgx over the root's
+mount --bind <unpacked mesa-sgx_*_amd64.deb>/opt/sgx <root>/opt/sgx
+chroot <root> /kit/tests-gl/sgx_persistvbo
 ```
 
 The kit keeps 14 days. dEQP is cached on `mesa/VERSION` and `mesa/tests/deqp`, so

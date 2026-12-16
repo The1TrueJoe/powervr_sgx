@@ -281,27 +281,20 @@ bool pvrsgx_job_oldest_done(struct pvrsgx_device *sdev)
 
 /*
  * A page fault stalls the faulting requestor, and the SGX545 raises no host
- * event for it: check the BIF here, and end the job at once rather than at its
- * timeout. Only while jobs are out, so the core is powered.
+ * event for it: the done check reads the BIF. Caller holds the reset lock, so
+ * no reset is gating the clocks or clearing the fault.
  */
-static bool pvrsgx_job_fault_check(struct pvrsgx_device *sdev)
+static bool pvrsgx_job_bif_fault(struct pvrsgx_device *sdev)
 {
 	bool fault = false;
 	int idx;
 
-	/* Not during a reset, which gates the clocks and clears the fault. */
-	if (!mutex_trylock(&sdev->reset_lock))
-		return false;
-	if (!sdev->faulted && !sdev->lost && READ_ONCE(sdev->powered) &&
-	    drm_dev_enter(&sdev->base, &idx)) {
+	if (sdev->faulted)
+		return true;
+	if (!sdev->lost && READ_ONCE(sdev->powered) && drm_dev_enter(&sdev->base, &idx)) {
 		fault = sgx_rd(sdev, SGX_CR_BIF_INT_STAT) & sdev->cr->bif_int_stat_fault_req;
 		drm_dev_exit(idx);
-		if (fault)
-			WRITE_ONCE(sdev->faulted, true);
 	}
-	mutex_unlock(&sdev->reset_lock);
-	if (fault)
-		drm_sched_fault(&sdev->sched);
 	return fault;
 }
 
@@ -310,19 +303,29 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 {
 	struct pvrsgx_job *job, *tmp;
 	unsigned long flags;
-	bool more, reap = false;
+	bool more, reap = false, locked, held, fault = false;
 	LIST_HEAD(finished);
 	bool cookie;
 	u64 consumed;
 	s64 n;
 
 	mutex_lock(&sdev->done_lock);
+	/* A reset under way: no BIF to read, so nothing signals until the next look. */
+	locked = mutex_trylock(&sdev->reset_lock);
 	/* Under the lock a reset fails the old jobs under: no count from before it. */
 	consumed = pvrsgx_ccb_consumed(sdev);
 	cookie = dma_fence_begin_signalling();
 	spin_lock_irqsave(&sdev->fence_lock, flags);
 	n = jobs_finished(sdev);
+	/*
+	 * Read after the done counts: a render that faulted and still finished
+	 * shows both. Then none signals as done; the reset fails them all, the
+	 * oldest with -EFAULT and its context guilty.
+	 */
+	held = !locked || pvrsgx_job_bif_fault(sdev);
 	list_for_each_entry_safe(job, tmp, &sdev->active, node) {
+		if (held)
+			break;
 		if (n >= 0) {
 			u32 need = job_completions(sdev, job);
 
@@ -345,6 +348,12 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 	}
 	more = !list_empty(&sdev->active);
 	spin_unlock_irqrestore(&sdev->fence_lock, flags);
+	if (locked && held && more && !sdev->faulted) {
+		WRITE_ONCE(sdev->faulted, true);
+		fault = true;
+	}
+	if (locked)
+		mutex_unlock(&sdev->reset_lock);
 
 	list_for_each_entry(job, &finished, node) {
 		pvrsgx_prime_flush(job, true);
@@ -365,12 +374,15 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 		queue_work(sdev->free_wq, &sdev->reap_work);
 	mutex_unlock(&sdev->done_lock);
 
-	if (more && pvrsgx_job_fault_check(sdev))
+	/* End the jobs at once rather than at their timeout. */
+	if (fault) {
+		drm_sched_fault(&sdev->sched);
 		return;
+	}
 	/* With a count the interrupt does it, and the poll is only a backstop. */
 	if (more)
 		mod_delayed_work(sdev->wq, &sdev->poll_work,
-				 sdev->fw.features & PVRSGX_UKFW_DONE_SEQ ? HZ / 10 : 1);
+				 sdev->fw.features & PVRSGX_UKFW_DONE_SEQ && locked ? HZ / 10 : 1);
 }
 
 static void reap_work_fn(struct work_struct *work)
@@ -633,7 +645,7 @@ fail:
 	WRITE_ONCE(sdev->fw_running, false);
 	/* The restart's reset clears the BIF's fault state. */
 	WRITE_ONCE(sdev->faulted, false);
-	if (pvrsgx_fw_start(sdev)) {
+	if (pvrsgx_fw_restart(sdev)) {
 		drm_err(&sdev->base, "microkernel did not restart: device lost\n");
 		/* Lost: the cores stay in reset, and run_job fails every job. */
 		pvrsgx_fw_halt(sdev);

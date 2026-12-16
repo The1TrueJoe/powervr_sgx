@@ -518,18 +518,49 @@ sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyzw[3][4], const float uv[3][
 
 uint32_t
 sgxws_ht_upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned n, unsigned colour_pa,
-                   const struct sgxws_blend *blend)
+                   const struct sgxws_blend *blend, int plane_pa, uint32_t *doutu1)
 {
-   uint32_t *w = malloc((n + SGXWS_EPILOGUE_MAX) * 8), va;
+   uint32_t *w = malloc((n + SGXWS_EPILOGUE_MAX + 4) * 8), va;
+   unsigned k = 0, phase1 = 0;
 
    if (!w)
       return 0;
-   for (unsigned i = 0; i < n; i++)
-      w[2 * i] = (uint32_t)code[i], w[2 * i + 1] = (uint32_t)(code[i] >> 32);
+   if (plane_pa >= 0) {
+      /* a discard (STATE.md "SGX530 discard"): no phas, the phases are
+       * the PDS's.  Phase 0 = nop, pcoeff (the depth plane the PDS
+       * iterated into pa<plane>..), the code with the keep predicate in p1,
+       * and atst8 [end] in place of its feedback nop; phase 1, on 16 bytes,
+       * = the color out, from DOUTU word 1 */
+      w[2 * k] = 0, w[2 * k + 1] = 0xf8000140u, k++; /* nop */
+      w[2 * k] = 0xb0000004u | (uint32_t)plane_pa << 14 | (uint32_t)(plane_pa + 1) << 7;
+      w[2 * k + 1] = 0xf8300004u, k++; /* pcoeff pa<n>, pa<n+1>, sa4 */
+      for (unsigned i = 0; i + 1 < n; i++, k++)
+         w[2 * k] = (uint32_t)code[i], w[2 * k + 1] = (uint32_t)(code[i] >> 32);
+      w[2 * k] = 0xf0000184u | colour_pa << 21 | colour_pa << 14;
+      w[2 * k + 1] = 0xf9340406u, k++; /* atst8 pa<c>, p0.nw, pa<c>, sa3, sa4 [end] */
+      if (k & 1)
+         w[2 * k] = 0, w[2 * k + 1] = 0xf8000140u, k++;
+      phase1 = k;
+   } else {
+      for (unsigned i = 0; i < n; i++, k++)
+         w[2 * k] = (uint32_t)code[i], w[2 * k + 1] = (uint32_t)(code[i] >> 32);
+   }
    /* the colour out (no phas: a pixel task on this core runs without one) */
-   n += sgxws_fs_epilogue(w + 2 * n, blend, colour_pa);
-   va = sgxws_usse_upload(c, false, w, n, NULL, 0);
+   k += sgxws_fs_epilogue(w + 2 * k, blend, colour_pa);
+   va = sgxws_usse_upload(c, false, w, k, NULL, 0);
    free(w);
+   if (va && plane_pa >= 0) {
+      /* DOUTU word 1: b24 punch-through phase one, b1-11 phase 1's entry
+       * as word 0's b8-18 (16 bytes a step, in word 0's code bank), b0 it
+       * is valid */
+      uint32_t w0 = doutu(c, va, 0), w1 = doutu(c, va + 8 * phase1, 0);
+
+      if ((w0 & 0x7f) != (w1 & 0x7f) || (w1 & 0x80)) {
+         sgxws_code_free(c, va);
+         return 0;
+      }
+      *doutu1 = 1u << 24 | ((w1 >> 8) & 0x7ffu) << 1 | 1;
+   }
    return va;
 }
 
@@ -1037,7 +1068,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          iterates |= !p->douti_tex[i];
       }
       prim[0] = doutu(c, p->code, 0) | (iterates ? 1u << 19 : 0) | (p->n_tex ? 1u << 20 : 0);
-      prim[1] = 0x00000004;
+      prim[1] = p->doutu1 ? p->doutu1 : 0x00000004;
       for (unsigned i = 0; i < p->n_tex; i++)
          sgxws_ht_tex_words(&p->tex[i], prim + 4 * (tex_row + i));
       prim[4 * rows + n++] = DOUTU_DS0;
