@@ -2770,10 +2770,10 @@ TEST_F(sgx_compile_test, fragment_int_divide_of_varyings)
                            FRAG_RESULT_COLOR);
    a->data.precision = GLSL_PRECISION_MEDIUM;
    bv->data.precision = GLSL_PRECISION_MEDIUM;
-   nir_def *na = nir_swizzle(&b, nir_load_var(&b, a), (unsigned[]){1, 2, 3, 0},
-                             4);
-   nir_def *nb = nir_swizzle(&b, nir_load_var(&b, bv),
-                             (unsigned[]){3, 2, 1, 0}, 4);
+   /* named arrays: C++ takes no address of a temporary array */
+   static const unsigned yzwx[] = {1, 2, 3, 0}, wzyx[] = {3, 2, 1, 0};
+   nir_def *na = nir_swizzle(&b, nir_load_var(&b, a), yzwx, 4);
+   nir_def *nb = nir_swizzle(&b, nir_load_var(&b, bv), wzyx, 4);
    nir_def *q = nir_idiv(&b, nir_f2i32(&b, na), nir_f2i32(&b, nb));
    nir_store_var(&b, col, nir_f2f32(&b, nir_i2f16(&b, q)), 0xf);
    ASSERT_TRUE(compile(true)) << out.log;
