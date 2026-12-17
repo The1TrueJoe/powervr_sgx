@@ -2692,6 +2692,37 @@ TEST_F(sgx_compile_test, vertex_int_divide)
    EXPECT_TRUE(has(", #16 ")) << disasm();
 }
 
+/* native integers: power-of-two multiply and divide, and modulo by a
+ * power of two, are shifts and a mask; find_lsb on the constant folds */
+TEST_F(sgx_compile_test, vertex_int_power_of_two)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      return nir_iadd(b, nir_imul_imm(b, x, 2),
+                      nir_iadd(b, nir_udiv(b, x, nir_imm_int(b, 4)),
+                               nir_imod(b, x, nir_imm_int(b, 16))));
+   });
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("shl")) << disasm();
+   EXPECT_TRUE(has("shr")) << disasm();
+   EXPECT_TRUE(has(", #15 ")) << disasm();
+}
+
+/* a non-power-of-two constant divide takes nir_opt_idiv_const's multiply
+ * high, not nir_lower_idiv's frcp */
+TEST_F(sgx_compile_test, vertex_int_divide_constant)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      return nir_iadd(b, nir_idiv(b, x, nir_imm_int(b, 3)), y);
+   });
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_FALSE(has("frcp")) << disasm();
+   EXPECT_TRUE(has("ima32")) << disasm();
+}
+
 /* int <-> float: 16-bit halves through pck */
 TEST_F(sgx_compile_test, vertex_int_float_conversions)
 {
