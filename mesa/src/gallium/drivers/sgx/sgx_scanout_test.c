@@ -1,5 +1,5 @@
 /*
- * Copyright © 2026 Joseph Telaak
+ * Copyright © 2026 Andrew Haines
  * SPDX-License-Identifier: MIT
  */
 
