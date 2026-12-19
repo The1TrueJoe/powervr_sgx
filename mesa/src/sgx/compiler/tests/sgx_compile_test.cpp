@@ -4345,33 +4345,82 @@ vsum_has_input(nir_shader *s, int loc)
    return false;
 }
 
-/* jellyfish's colour: (ambient + diffuse + caustics) * map; ambient and diffuse are read only
- * as each other's addend, so the fragment program reads their sum as one varying */
+
+#define VSUM_VEC2 glsl_vector_type(GLSL_TYPE_FLOAT, 2)
+/* jellyfish's caustics coordinate: vWorld.x / 24 and (vWorld.z - vWorld.y) / 48 */
+#define VSUM_X_SCALE (1.0f / 24.0f)
+#define VSUM_ZY_SCALE (1.0f / 48.0f)
+
+static int
+vsum_input_width(nir_shader *s, int loc)
+{
+   nir_foreach_shader_in_variable (var, s)
+      if (var->data.location == loc)
+         return glsl_get_vector_elements(var->type);
+   return 0;
+}
+
+/* the term of a form for slot and component, or NULL */
+static const struct sgx_vary_sum_term *
+vsum_term(const struct sgx_vary_sum *f, unsigned slot, unsigned comp)
+{
+   for (unsigned j = 0; j < f->n_terms; j++)
+      if (f->term[j].slot == slot && f->term[j].comp == comp)
+         return &f->term[j];
+   return NULL;
+}
+
+/* jellyfish's colour: (ambient + diffuse) times what isn't a constant: the fragment program
+ * reads the sum as one varying, in the lower of the two slots */
 TEST_F(sgx_compile_test, varying_sum_folds_two_addends)
 {
    start(MESA_SHADER_FRAGMENT);
    nir_variable *amb = var(nir_var_shader_in, VSUM_VEC3, "vAmbient", VARYING_SLOT_VAR3);
    nir_variable *dif = var(nir_var_shader_in, VSUM_VEC3, "vDiffuse", VARYING_SLOT_VAR2);
-   nir_variable *c = var(nir_var_shader_in, VSUM_VEC3, "vCaustic", VARYING_SLOT_VAR1);
+   nir_variable *u = var(nir_var_uniform, glsl_float_type(), "u", 0);
    nir_variable *o = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor", FRAG_RESULT_COLOR);
    amb->data.precision = GLSL_PRECISION_MEDIUM;
    dif->data.precision = GLSL_PRECISION_HIGH;
-   nir_def *s = nir_fadd(&b, nir_fadd(&b, nir_load_var(&b, amb), nir_load_var(&b, dif)),
-                         nir_load_var(&b, c));
+   nir_def *s = nir_fmul(&b, nir_fadd(&b, nir_load_var(&b, amb), nir_load_var(&b, dif)),
+                         nir_load_var(&b, u));
    nir_store_var(&b, o, nir_vec4(&b, nir_channel(&b, s, 0), nir_channel(&b, s, 1),
                                  nir_channel(&b, s, 2), nir_imm_float(&b, 1.0f)), 0xf);
    struct sgx_vary_sum sums[SGX_MAX_VARY_SUMS];
 
-   ASSERT_EQ(sgx_nir_fold_varying_sums_ex(b.shader, sums, SGX_MAX_VARY_SUMS, true), 1u);
-   /* into: the lower slot */
-   EXPECT_EQ(sums[0].into, VARYING_SLOT_VAR2);
-   EXPECT_EQ(sums[0].from, VARYING_SLOT_VAR3);
-   EXPECT_TRUE(vsum_has_input(b.shader, VARYING_SLOT_VAR2));
+   ASSERT_EQ(sgx_nir_fold_varying_sums_ex(b.shader, sums, SGX_MAX_VARY_SUMS,
+                                          SGX_VARY_SUM_LINEAR), 3u);
+   for (unsigned c = 0; c < 3; c++) {
+      EXPECT_EQ(sums[c].slot, VARYING_SLOT_VAR2);
+      EXPECT_EQ(sums[c].comp, c);
+      EXPECT_EQ(sums[c].n_terms, 2u);
+      EXPECT_EQ(sums[c].k, 0.0f);
+      ASSERT_NE(vsum_term(&sums[c], VARYING_SLOT_VAR2, c), nullptr);
+      ASSERT_NE(vsum_term(&sums[c], VARYING_SLOT_VAR3, c), nullptr);
+      EXPECT_EQ(vsum_term(&sums[c], VARYING_SLOT_VAR3, c)->coef, 1.0f);
+   }
+   EXPECT_EQ(vsum_input_width(b.shader, VARYING_SLOT_VAR2), 3);
    EXPECT_FALSE(vsum_has_input(b.shader, VARYING_SLOT_VAR3));
-   EXPECT_EQ(vsum_count_alu(b.shader, nir_op_fadd), 1u);
-   /* the sum keeps the higher precision of the two */
-   EXPECT_EQ(dif->data.precision, (unsigned)GLSL_PRECISION_HIGH);
+   EXPECT_EQ(vsum_count_alu(b.shader, nir_op_fadd), 0u);
+   nir_validate_shader(b.shader, "varying sum");
    EXPECT_TRUE(compile()) << out.log;
+}
+
+/* the same in the pairs mode (novarylin): the sum of two whole varyings is one */
+TEST_F(sgx_compile_test, varying_sum_pairs_mode_takes_a_pair)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *a = var(nir_var_shader_in, VSUM_VEC3, "a", VARYING_SLOT_VAR0);
+   nir_variable *d = var(nir_var_shader_in, VSUM_VEC3, "d", VARYING_SLOT_VAR1);
+   nir_variable *u = var(nir_var_uniform, glsl_float_type(), "u", 0);
+   nir_variable *o = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor", FRAG_RESULT_COLOR);
+   nir_def *s = nir_fmul(&b, nir_fadd(&b, nir_load_var(&b, a), nir_load_var(&b, d)),
+                         nir_load_var(&b, u));
+   nir_store_var(&b, o, nir_pad_vector_imm_int(&b, s, 0, 4), 0xf);
+   struct sgx_vary_sum sums[SGX_MAX_VARY_SUMS];
+
+   EXPECT_EQ(sgx_nir_fold_varying_sums_ex(b.shader, sums, SGX_MAX_VARY_SUMS, SGX_VARY_SUM_PAIRS),
+             3u);
+   EXPECT_FALSE(vsum_has_input(b.shader, VARYING_SLOT_VAR1));
 }
 
 TEST_F(sgx_compile_test, varying_sum_off_switch)
@@ -4384,37 +4433,77 @@ TEST_F(sgx_compile_test, varying_sum_off_switch)
    nir_store_var(&b, o, nir_pad_vector_imm_int(&b, s, 0, 4), 0xf);
    struct sgx_vary_sum sums[SGX_MAX_VARY_SUMS];
 
-   EXPECT_EQ(sgx_nir_fold_varying_sums_ex(b.shader, sums, SGX_MAX_VARY_SUMS, false), 0u);
+   EXPECT_EQ(sgx_nir_fold_varying_sums_ex(b.shader, sums, SGX_MAX_VARY_SUMS, SGX_VARY_SUM_OFF),
+             0u);
    EXPECT_TRUE(vsum_has_input(b.shader, VARYING_SLOT_VAR1));
    EXPECT_EQ(vsum_count_alu(b.shader, nir_op_fadd), 1u);
 }
 
-/* an addend read for anything else, a different component of each, or two iterated apart:
- * no sum */
-TEST_F(sgx_compile_test, varying_sum_needs_only_the_sum)
+/* jellyfish's caustics coordinate: x / 24 + t / 20 and (z - y) / 48 + t / 40, t a uniform: z - y
+ * is the vertex program's, and the fragment program reads x and z - y as a two-component varying
+ * in vWorld's slot; its fmas keep the scales (forms are kept with a first coefficient of 1), so
+ * the uniform parts stay constants the driver computes */
+TEST_F(sgx_compile_test, varying_sum_takes_the_coordinate_forms)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *w = var(nir_var_shader_in, glsl_vec4_type(), "vWorld", VARYING_SLOT_VAR1);
+   nir_variable *t = var(nir_var_uniform, glsl_float_type(), "t", 0);
+   nir_variable *o = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor", FRAG_RESULT_COLOR);
+   nir_def *lw = nir_load_var(&b, w), *lt = nir_load_var(&b, t);
+   nir_def *cx = nir_ffma(&b, nir_channel(&b, lw, 0), nir_imm_float(&b, VSUM_X_SCALE),
+                          nir_fmul_imm(&b, lt, 0.05));
+   nir_def *cy = nir_ffma(&b, nir_fsub(&b, nir_channel(&b, lw, 2), nir_channel(&b, lw, 1)),
+                          nir_imm_float(&b, VSUM_ZY_SCALE), nir_fmul_imm(&b, lt, 0.025));
+   nir_store_var(&b, o, nir_vec4(&b, cx, cy, nir_imm_float(&b, 0.0f), nir_imm_float(&b, 1.0f)),
+                 0xf);
+   struct sgx_vary_sum sums[SGX_MAX_VARY_SUMS];
+
+   ASSERT_EQ(sgx_nir_fold_varying_sums_ex(b.shader, sums, SGX_MAX_VARY_SUMS,
+                                          SGX_VARY_SUM_LINEAR), 2u);
+   EXPECT_EQ(sums[0].slot, VARYING_SLOT_VAR1);
+   EXPECT_EQ(sums[0].comp, 0u);
+   ASSERT_EQ(sums[0].n_terms, 1u);
+   EXPECT_FLOAT_EQ(vsum_term(&sums[0], VARYING_SLOT_VAR1, 0)->coef, 1.0f);
+   EXPECT_EQ(sums[1].comp, 1u);
+   ASSERT_EQ(sums[1].n_terms, 2u);
+   EXPECT_FLOAT_EQ(vsum_term(&sums[1], VARYING_SLOT_VAR1, 2)->coef, 1.0f);
+   EXPECT_FLOAT_EQ(vsum_term(&sums[1], VARYING_SLOT_VAR1, 1)->coef, -1.0f);
+   EXPECT_EQ(vsum_input_width(b.shader, VARYING_SLOT_VAR1), 2);
+   EXPECT_EQ(vsum_count_alu(b.shader, nir_op_ffma), 2u);
+   EXPECT_EQ(vsum_count_alu(b.shader, nir_op_fsub), 0u);
+   EXPECT_EQ(vsum_count_alu(b.shader, nir_op_fneg), 0u);
+   nir_validate_shader(b.shader, "varying sum");
+   EXPECT_TRUE(compile()) << out.log;
+}
+
+/* no fold: two varyings iterated apart, nothing but a varying read as it is, more components
+ * than the varyings gave up, and a difference in the pairs mode */
+TEST_F(sgx_compile_test, varying_sum_needs_a_gain)
 {
    for (unsigned k = 0; k < 4; k++) {
       start(MESA_SHADER_FRAGMENT);
-      nir_variable *a = var(nir_var_shader_in, VSUM_VEC3, "a", VARYING_SLOT_VAR0);
-      nir_variable *d = var(nir_var_shader_in, VSUM_VEC3, "d", VARYING_SLOT_VAR1);
+      nir_variable *a = var(nir_var_shader_in, glsl_float_type(), "a", VARYING_SLOT_VAR0);
+      nir_variable *d = var(nir_var_shader_in, glsl_float_type(), "d", VARYING_SLOT_VAR1);
       nir_variable *o = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
                             FRAG_RESULT_COLOR);
       nir_def *la = nir_load_var(&b, a), *ld = nir_load_var(&b, d), *s;
-      if (k == 0) /* d also scaled on its own */
-         s = nir_fmul(&b, nir_fadd(&b, la, ld), ld);
-      else if (k == 1) { /* a.xyz + d.yzx */
-         static const unsigned yzx[] = {1, 2, 0};
-         s = nir_fadd(&b, la, nir_swizzle(&b, ld, yzx, 3));
-      }
-      else if (k == 2) { /* a noperspective */
+      enum sgx_vary_sum_mode mode = SGX_VARY_SUM_LINEAR;
+      if (k == 0) { /* a noperspective */
          a->data.interpolation = INTERP_MODE_NOPERSPECTIVE;
-         s = nir_fadd(&b, la, ld);
-      } else /* a + a */
-         s = nir_fadd(&b, la, la);
-      nir_store_var(&b, o, nir_pad_vector_imm_int(&b, s, 0, 4), 0xf);
+         s = nir_vec4(&b, nir_fadd(&b, la, ld), la, la, la);
+      } else if (k == 1) /* a * d */
+         s = nir_vec4(&b, nir_fmul(&b, la, ld), la, ld, la);
+      else if (k == 2) /* a + d, a - d, 2a + d: three for two */
+         s = nir_vec4(&b, nir_fadd(&b, la, ld), nir_fsub(&b, la, ld),
+                      nir_ffma(&b, la, nir_imm_float(&b, 2.0f), ld), la);
+      else { /* a - d, pairs mode */
+         s = nir_vec4(&b, nir_fsub(&b, la, ld), la, la, la);
+         mode = SGX_VARY_SUM_PAIRS;
+      }
+      nir_store_var(&b, o, s, 0xf);
       struct sgx_vary_sum sums[SGX_MAX_VARY_SUMS];
 
-      EXPECT_EQ(sgx_nir_fold_varying_sums_ex(b.shader, sums, SGX_MAX_VARY_SUMS, true), 0u)
+      EXPECT_EQ(sgx_nir_fold_varying_sums_ex(b.shader, sums, SGX_MAX_VARY_SUMS, mode), 0u)
          << "case " << k;
       EXPECT_TRUE(vsum_has_input(b.shader, VARYING_SLOT_VAR1)) << "case " << k;
       ralloc_free(b.shader);
@@ -4422,8 +4511,7 @@ TEST_F(sgx_compile_test, varying_sum_needs_only_the_sum)
    }
 }
 
-/* the vertex program writes into + from to into, from as it was; transform feedback of into
- * still captures what the shader wrote, from a slot of its own */
+/* the vertex program writes the forms to their slots; the outputs they name are gone */
 static nir_def *
 vsum_stored(nir_shader *s, int loc)
 {
@@ -4444,7 +4532,7 @@ vsum_stored(nir_shader *s, int loc)
    return v;
 }
 
-TEST_F(sgx_compile_test, varying_sum_vertex_writes_the_sum)
+TEST_F(sgx_compile_test, varying_sum_vertex_writes_the_forms)
 {
    start(MESA_SHADER_VERTEX);
    nir_variable *p = var(nir_var_shader_in, glsl_vec4_type(), "p", VERT_ATTRIB_GENERIC0);
@@ -4456,21 +4544,26 @@ TEST_F(sgx_compile_test, varying_sum_vertex_writes_the_sum)
    nir_store_var(&b, a, nir_channels(&b, lp, 0x7), 0x7);
    nir_store_var(&b, d, nir_fmul_imm(&b, nir_channels(&b, lp, 0x7), 2.0), 0x7);
    struct sgx_varyings fv = {};
-   fv.n_sum = 1;
-   fv.sum[0] = (struct sgx_vary_sum){VARYING_SLOT_VAR0, VARYING_SLOT_VAR1};
+   fv.n_sum = 2;
+   fv.sum[0].slot = VARYING_SLOT_VAR0;
+   fv.sum[0].comp = 0;
+   fv.sum[0].n_terms = 2;
+   fv.sum[0].term[0] = (struct sgx_vary_sum_term){VARYING_SLOT_VAR0, 0, 1.0f};
+   fv.sum[0].term[1] = (struct sgx_vary_sum_term){VARYING_SLOT_VAR1, 0, 1.0f};
+   fv.sum[1].slot = VARYING_SLOT_VAR0;
+   fv.sum[1].comp = 1;
+   fv.sum[1].n_terms = 2;
+   fv.sum[1].k = 0.5f;
+   fv.sum[1].term[0] = (struct sgx_vary_sum_term){VARYING_SLOT_VAR0, 2, VSUM_ZY_SCALE};
+   fv.sum[1].term[1] = (struct sgx_vary_sum_term){VARYING_SLOT_VAR1, 1, -VSUM_ZY_SCALE};
 
    ASSERT_TRUE(sgx_nir_apply_varying_sums(b.shader, &fv));
    nir_validate_shader(b.shader, "varying sum");
    nir_def *sa = vsum_stored(b.shader, VARYING_SLOT_VAR0);
    ASSERT_NE(sa, nullptr);
-   nir_instr *si = nir_def_instr(sa);
-   ASSERT_EQ(si->type, nir_instr_type_alu);
-   EXPECT_EQ(nir_instr_as_alu(si)->op, nir_op_fadd);
-   nir_def *sd = vsum_stored(b.shader, VARYING_SLOT_VAR1);
-   ASSERT_NE(sd, nullptr);
-   EXPECT_EQ(nir_def_instr(sd)->type, nir_instr_type_alu);
-   EXPECT_NE(nir_instr_as_alu(nir_def_instr(sd))->op, nir_op_fadd);
-   /* without a sum in the layout: nothing */
+   EXPECT_EQ(sa->num_components, 2u);
+   EXPECT_EQ(vsum_stored(b.shader, VARYING_SLOT_VAR1), nullptr);
+   /* without forms in the layout: nothing */
    struct sgx_varyings none = {};
    EXPECT_FALSE(sgx_nir_apply_varying_sums(b.shader, &none));
    EXPECT_TRUE(compile()) << out.log;

@@ -8504,6 +8504,8 @@ DEBUG_GET_ONCE_FLAGS_OPTION(sgx_debug, "SGX_COMPILER_DEBUG", sgx_debug_options,
 static const struct debug_named_value sgx_debug2_options[] = {
    {"novarysum", SGX_DBG2_NO_VARY_SUM,
     "the fragment program reads two float varyings it only adds as they are, as before, not one varying the vertex program writes as their sum"},
+   {"novarylin", SGX_DBG2_NO_VARY_LIN,
+    "only sums of two whole varyings are read as one varying, as before, not every linear form of varyings with constant coefficients"},
    DEBUG_NAMED_VALUE_END,
 };
 

@@ -332,6 +332,9 @@ enum sgx_debug2 {
    /* the fragment program reads two float varyings it only adds as they are, as before, not
     * one varying the vertex program writes as their sum (sgx_vary_sum.c) */
    SGX_DBG2_NO_VARY_SUM = BITFIELD64_BIT(18),
+   /* only sums of two whole varyings are read as one, as before, not every linear form with
+    * constant coefficients (sgx_vary_sum.c) */
+   SGX_DBG2_NO_VARY_LIN = BITFIELD64_BIT(20),
 };
 
 static inline bool

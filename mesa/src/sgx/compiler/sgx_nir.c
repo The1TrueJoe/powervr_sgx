@@ -416,6 +416,50 @@ sgx_assign_varyings(nir_shader *nir, bool vertex, struct sgx_varyings *out)
    sgx_pack_varyings(out);
 }
 
+uint8_t
+sgx_frag_input_comps_read(nir_shader *nir, nir_variable *var)
+{
+   const nir_component_mask_t all =
+      nir_component_mask(glsl_get_vector_elements(glsl_without_array(var->type)));
+   nir_component_mask_t mask = 0;
+   int loc = var->data.location;
+
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type == nir_instr_type_deref) {
+               nir_deref_instr *d = nir_instr_as_deref(instr);
+
+               /* (anything but the variable itself: an element, a cast) */
+               if (d->deref_type != nir_deref_type_var && nir_deref_instr_get_variable(d) == var)
+                  return all;
+               continue;
+            }
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+
+            if (in->intrinsic == nir_intrinsic_load_input ||
+                in->intrinsic == nir_intrinsic_load_interpolated_input) {
+               if (nir_intrinsic_io_semantics(in).location == loc)
+                  mask |= nir_def_components_read(&in->def) << nir_intrinsic_component(in);
+               continue;
+            }
+            for (unsigned s = 0; s < nir_intrinsic_infos[in->intrinsic].num_srcs; s++) {
+               nir_deref_instr *d = nir_src_as_deref(in->src[s]);
+
+               if (!d || nir_deref_instr_get_variable(d) != var)
+                  continue;
+               if (in->intrinsic != nir_intrinsic_load_deref || d->deref_type != nir_deref_type_var)
+                  return all;
+               mask |= nir_def_components_read(&in->def);
+            }
+         }
+      }
+   }
+   return mask & all;
+}
+
 bool
 sgx_pack_varyings(struct sgx_varyings *out)
 {
