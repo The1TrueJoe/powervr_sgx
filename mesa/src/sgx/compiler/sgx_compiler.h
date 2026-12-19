@@ -251,6 +251,13 @@ struct sgx_varying {
  * varying is noperspective */
 #define SGX_NOPERSPECTIVE_W "sgx_w"
 
+/* a varying the fragment program reads as the sum of two (sgx_nir_fold_varying_sums): the vertex
+ * program writes into + from to the varying at slot into, and from is not laid out */
+#define SGX_MAX_VARY_SUMS 4
+struct sgx_vary_sum {
+   uint8_t into, from; /* VARYING_SLOT_* */
+};
+
 struct sgx_varyings {
    unsigned n;
    struct sgx_varying v[32];
@@ -264,6 +271,9 @@ struct sgx_varyings {
    unsigned set_comps[SGX_MAX_SETS];
    /* the varyings don't fit the ten sets of four, packed (sgx_pack_varyings) */
    bool overflow;
+   /* the fragment layout's varying sums, for the vertex program (sgx_nir_apply_varying_sums) */
+   unsigned n_sum;
+   struct sgx_vary_sum sum[SGX_MAX_VARY_SUMS];
 };
 
 /* where the driver puts what the program reads (the USP's lists, decoded) */
@@ -482,6 +492,18 @@ bool sgx_nir_sanitize_nan_varyings(struct nir_shader *nir);
  * stages with the same list agree. Anything that already fits is left as it
  * is. False: more than 10 x 4 components */
 bool sgx_pack_varyings(struct sgx_varyings *v);
+
+/* Varying sums (sgx_vary_sum.c). In the fragment shader, before the layout: two float varyings
+ * read only as each other's addend (vAmbient + vDiffuse) become one, the first varying, which
+ * the vertex program writes as the sum; the second is no longer read. The sums go to
+ * sums (at most max), their count returned; none with SGX_COMPILER_DEBUG2=novarysum, or with
+ * on false (the _ex form). The vertex shader compiled to that layout writes them
+ * (sgx_nir_apply_varying_sums, before its layout): true if it changed. */
+unsigned sgx_nir_fold_varying_sums(struct nir_shader *fs, struct sgx_vary_sum *sums,
+                                   unsigned max);
+unsigned sgx_nir_fold_varying_sums_ex(struct nir_shader *fs, struct sgx_vary_sum *sums,
+                                      unsigned max, bool on);
+bool sgx_nir_apply_varying_sums(struct nir_shader *vs, const struct sgx_varyings *fs_vary);
 
 /* GL user clip planes per pixel: discard where any plane in ucp_enables
  * has a negative distance. The distances are the vertex shader's clip
