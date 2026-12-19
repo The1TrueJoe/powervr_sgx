@@ -386,6 +386,8 @@ struct sgxws_dev_options {
    unsigned pb_pages;     /* the parameter buffer's size; the device's first
                              render context sizes it for everyone (0: the
                              kernel's default) */
+   bool no_export_fence;  /* SGX_DEBUG=noexportfence: no fence of earlier renders on a buffer's dma-buf
+                             at its export (powervr_sgx) */
 };
 
 /* fd: the GPU's kernel driver; opts may be NULL */
