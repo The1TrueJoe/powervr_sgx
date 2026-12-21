@@ -548,8 +548,14 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
               * sampled back converted, sgx_tex_f32_conv) */
              format == PIPE_FORMAT_R11G11B10_FLOAT ||
              /* RGB10_A2 the same way, clamped and rounded to its steps by
-              * the program (rt_unorm10): GL 3.0 and ES 3.0 render it */
+              * the program (rt_unorm): GL 3.0 and ES 3.0 render it */
              format == PIPE_FORMAT_R10G10B10A2_UNORM ||
+             /* 16-bit unorm the same way, at 16-bit steps (GL 3.0's
+              * R16, RG16, RGBA16; st's ETC2 EAC stand-ins too, so their
+              * answer is a renderable one's) */
+             format == PIPE_FORMAT_R16_UNORM ||
+             format == PIPE_FORMAT_R16G16_UNORM ||
+             format == PIPE_FORMAT_R16G16B16A16_UNORM ||
              format == PIPE_FORMAT_R32G32B32A32_UINT ||
              format == PIPE_FORMAT_R32G32B32A32_SINT ||
              format == PIPE_FORMAT_R32G32_UINT ||
@@ -564,11 +570,10 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
              format == PIPE_FORMAT_R16G16B16A16_FLOAT)))
          return false;
       /* a float word or plane target is blended by the program
-       * (blend_plane), RGB10_A2's too, but not a 32-bit float one:
-       * EXT_float_blend stays off */
+       * (blend_plane), RGB10_A2's and 16-bit unorm's too, but not a
+       * 32-bit float one: EXT_float_blend stays off */
       if ((usage & PIPE_BIND_BLENDABLE) && sgx_tex_raw32(format) &&
-          ((!util_format_is_float(format) &&
-            format != PIPE_FORMAT_R10G10B10A2_UNORM) ||
+          ((!util_format_is_float(format) && !sgx_tex_unorm_planes(format)) ||
            util_format_get_component_bits(format, UTIL_FORMAT_COLORSPACE_RGB,
                                           0) == 32))
          return false;
@@ -613,13 +618,6 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
     * sampled in place through the strided layout */
    if ((usage & PIPE_BIND_SAMPLER_VIEW) && !sgx_tex_format(format) &&
        !(usage & PIPE_BIND_RENDER_TARGET))
-      return false;
-   /* 16-bit norm R and RG: st's ETC2 EAC stand-ins, which it creates
-    * without asking (st_mesa_format_to_pipe_format).  Answered no, so st
-    * keeps GL_R16 and GL_RG16 textures on a format that renders (GL 3.0),
-    * and ARB_ES3_compatibility stays off on desktop */
-   if (format == PIPE_FORMAT_R16_UNORM || format == PIPE_FORMAT_R16G16_UNORM ||
-       format == PIPE_FORMAT_R16_SNORM || format == PIPE_FORMAT_R16G16_SNORM)
       return false;
    /* A8, L8 and LA88 on a host-tiled core: no T1 code of its returns GL's
     * channels for them (sgx530-host-tiling.md), so st keeps them as RGBA8,
