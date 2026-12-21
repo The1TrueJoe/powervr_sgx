@@ -99,6 +99,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "highp exp2 (and so exp, pow, sinh, tanh) exact near one, 1 + x*ln2 where the hardware returns 1.0 (four more instructions each)"},
    {"shadowpcf", SGX_DEBUG_SHADOW_PCF,
     "a LINEAR shadow sample's four compares filtered in the shader (percentage closer, as ES 3.0 asks), not one compare of the nearest texel: about 4x the sample's cost (docs/GL3.md; also driconf sgx_shadow_pcf)"},
+   {"norm16", SGX_DEBUG_NORM16,
+    "16-bit norm textures (GL 3.0's R16, RG16, RGBA16, GL 3.1's snorm ones) kept at 16 bits as F32 planes, filtered in the shader, R16, RG16 and RGBA16 rendered: not stored as 8-bit ones; turns on ARB_ES3_compatibility (desktop) and EXT_texture_norm16 (ES)"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
     "send SGX_FLUSH_HW_RENDER_TARGET at a target's destruction (hangs a srvinit microkernel)"},
    DEBUG_NAMED_VALUE_END};
@@ -548,8 +550,13 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
               * sampled back converted, sgx_tex_f32_conv) */
              format == PIPE_FORMAT_R11G11B10_FLOAT ||
              /* RGB10_A2 the same way, clamped and rounded to its steps by
-              * the program (rt_unorm10): GL 3.0 and ES 3.0 render it */
+              * the program (rt_unorm): GL 3.0 and ES 3.0 render it */
              format == PIPE_FORMAT_R10G10B10A2_UNORM ||
+             /* 16-bit unorm the same way, at 16-bit steps (GL 3.0's
+              * R16, RG16, RGBA16): with norm16 */
+             (sgx_norm16() && (format == PIPE_FORMAT_R16_UNORM ||
+                               format == PIPE_FORMAT_R16G16_UNORM ||
+                               format == PIPE_FORMAT_R16G16B16A16_UNORM)) ||
              format == PIPE_FORMAT_R32G32B32A32_UINT ||
              format == PIPE_FORMAT_R32G32B32A32_SINT ||
              format == PIPE_FORMAT_R32G32_UINT ||
@@ -564,11 +571,10 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
              format == PIPE_FORMAT_R16G16B16A16_FLOAT)))
          return false;
       /* a float word or plane target is blended by the program
-       * (blend_plane), RGB10_A2's too, but not a 32-bit float one:
-       * EXT_float_blend stays off */
+       * (blend_plane), RGB10_A2's and 16-bit unorm's too, but not a
+       * 32-bit float one: EXT_float_blend stays off */
       if ((usage & PIPE_BIND_BLENDABLE) && sgx_tex_raw32(format) &&
-          ((!util_format_is_float(format) &&
-            format != PIPE_FORMAT_R10G10B10A2_UNORM) ||
+          ((!util_format_is_float(format) && !sgx_tex_unorm_planes(format)) ||
            util_format_get_component_bits(format, UTIL_FORMAT_COLORSPACE_RGB,
                                           0) == 32))
          return false;
@@ -617,9 +623,18 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
    /* 16-bit norm R and RG: st's ETC2 EAC stand-ins, which it creates
     * without asking (st_mesa_format_to_pipe_format).  Answered no, so st
     * keeps GL_R16 and GL_RG16 textures on a format that renders (GL 3.0),
-    * and ARB_ES3_compatibility stays off on desktop */
-   if (format == PIPE_FORMAT_R16_UNORM || format == PIPE_FORMAT_R16G16_UNORM ||
-       format == PIPE_FORMAT_R16_SNORM || format == PIPE_FORMAT_R16G16_SNORM)
+    * and ARB_ES3_compatibility stays off on desktop; RGBA16 isn't sampled
+    * or rendered either.  With norm16 they are, as F32 planes, R16, RG16
+    * and RGBA16 rendered too (not as texture buffers) */
+   if ((format == PIPE_FORMAT_R16_UNORM || format == PIPE_FORMAT_R16G16_UNORM ||
+        format == PIPE_FORMAT_R16_SNORM || format == PIPE_FORMAT_R16G16_SNORM) &&
+       (!sgx_norm16() ||
+        (target == PIPE_BUFFER && (usage & PIPE_BIND_SAMPLER_VIEW))))
+      return false;
+   if ((format == PIPE_FORMAT_R16G16B16A16_UNORM ||
+        format == PIPE_FORMAT_R16G16B16A16_SNORM) &&
+       (usage & (PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET)) &&
+       (!sgx_norm16() || target == PIPE_BUFFER))
       return false;
    /* A8, L8 and LA88 on a host-tiled core: no T1 code of its returns GL's
     * channels for them (sgx530-host-tiling.md), so st keeps them as RGBA8,

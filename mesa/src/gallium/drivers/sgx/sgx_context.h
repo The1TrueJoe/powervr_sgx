@@ -333,9 +333,10 @@ struct sgx_pipe_shader {
    /* an 8-bit one is signed: its channels clamped to [-128, 127], else to
     * [0, 255], whatever the output's type (clamp_bytes) */
    bool rt_sint;
-   /* and RGB10_A2's planes: clamped to [0, 1] before and after the blend,
-    * then rounded to the 10- or 2-bit step the format holds */
-   bool rt_unorm10;
+   /* a unorm one's planes (RGB10_A2, 16-bit unorm: sgx_tex_unorm_planes):
+    * clamped to [0, 1] before and after the blend, then rounded to the
+    * step the format holds; PIPE_FORMAT_NONE otherwise */
+   enum pipe_format rt_unorm;
    /* 1 + the alpha plane, when this R, G or B plane's blend reads the
     * destination alpha (DST_ALPHA, SRC_ALPHA_SATURATE): it is read there
     * as the previous draw stored it */

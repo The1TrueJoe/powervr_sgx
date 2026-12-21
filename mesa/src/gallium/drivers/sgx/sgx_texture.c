@@ -150,12 +150,15 @@ sgx_tex_format(enum pipe_format format)
    case PIPE_FORMAT_R16G16B16A16_SINT:
    case PIPE_FORMAT_R10G10B10A2_UINT:
       return 0x12;
-   /* ETC2 EAC is decompressed by st into these 16-bit R and RG formats
-    * (st_format.c): one F32 plane a channel, as the 16-bit floats are */
+   /* 16-bit norm: one F32 plane a channel, as the 16-bit floats are
+    * (GL 3.0's R16, RG16, RGBA16; GL 3.1's snorm ones; st's ETC2 EAC
+    * stand-ins, st_format.c) */
    case PIPE_FORMAT_R16_UNORM:
    case PIPE_FORMAT_R16G16_UNORM:
+   case PIPE_FORMAT_R16G16B16A16_UNORM:
    case PIPE_FORMAT_R16_SNORM:
    case PIPE_FORMAT_R16G16_SNORM:
+   case PIPE_FORMAT_R16G16B16A16_SNORM:
       return 0x12;
    default:
       return 0;
@@ -199,6 +202,8 @@ sgx_tex_raw32(enum pipe_format format)
    case PIPE_FORMAT_R16G16B16A16_UINT:
    case PIPE_FORMAT_R16G16B16A16_SINT:
    case PIPE_FORMAT_R10G10B10A2_UINT:
+   case PIPE_FORMAT_R16G16B16A16_UNORM:
+   case PIPE_FORMAT_R16G16B16A16_SNORM:
       return 4;
    default:
       return 0;
@@ -232,6 +237,17 @@ sgx_tex_float_planes(enum pipe_format format)
 {
    return sgx_tex_raw32(format) && !util_format_is_pure_integer(format) &&
           !util_format_is_depth_or_stencil(format);
+}
+
+/* A unorm format stored as F32 planes, rendered at its own steps: RGB10_A2
+ * and the 16-bit ones (the program's rt_unorm) */
+bool
+sgx_tex_unorm_planes(enum pipe_format format)
+{
+   return format == PIPE_FORMAT_R10G10B10A2_UNORM ||
+          format == PIPE_FORMAT_R16_UNORM ||
+          format == PIPE_FORMAT_R16G16_UNORM ||
+          format == PIPE_FORMAT_R16G16B16A16_UNORM;
 }
 
 /* An snorm format, stored offset binary (each byte XOR 0x80, so -1..1 is

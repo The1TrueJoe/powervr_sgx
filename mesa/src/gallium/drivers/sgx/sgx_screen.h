@@ -56,6 +56,7 @@
 #define SGX_DEBUG_EXACT_EXP2         (1ull << 39)
 #define SGX_DEBUG_SHADOW_PCF         (1ull << 40)
 #define SGX_DEBUG_NO_INST_BATCH      (1ull << 41)
+#define SGX_DEBUG_NORM16             (1ull << 42)
 
 extern uint64_t sgx_drv_debug;
 struct sgx_screen;
@@ -91,6 +92,13 @@ static inline bool
 sgx_bigvary(void)
 {
    return sgx_glsl130() && !(sgx_drv_debug & SGX_DEBUG_NO_BIGVARY);
+}
+
+/* 16-bit norm textures kept at 16 bits (F32 planes), opt-in */
+static inline bool
+sgx_norm16(void)
+{
+   return sgx_glsl130() && (sgx_drv_debug & SGX_DEBUG_NORM16);
 }
 bool sgx_vtf(void);
 bool sgx_tbo(void);
