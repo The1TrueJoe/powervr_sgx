@@ -2689,24 +2689,29 @@ flat_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
 
       if (!v)
          return;
-      for (unsigned i = p0; i < p0 + np; i++) {
-         unsigned prim = i / per,
-                  pv = prim * per + provoking_corner(mode, per, prim, first);
-         unsigned k = list ? i : expanded_vertex(mode, i, out),
-                  kp = list ? pv : expanded_vertex(mode, pv, out);
-         uint32_t index = info->index_size
-                             ? get_index(info, indices, draw->start + k) +
-                                  draw->index_bias
-                             : draw->start + k;
+      /* a primitive at a time (piece and out are whole primitives): its
+       * provoking vertex's index read once, no divide a vertex */
+      for (unsigned i = p0, prim = p0 / per; i < p0 + np; i += per, prim++) {
+         unsigned pc = provoking_corner(mode, per, prim, first);
+         unsigned kp = list ? i + pc : expanded_vertex(mode, i + pc, out);
          uint32_t pindex = info->index_size
                               ? get_index(info, indices, draw->start + kp) +
                                    draw->index_bias
                               : draw->start + kp;
-         uint32_t *dst = v + (size_t)(i - p0) * vertex_dwords;
 
-         for (unsigned e = 0; e < n_fetch; e++) {
-            fetch_vertex(&f[e], flat_inputs >> e & 1 ? pindex : index, dst);
-            dst += f[e].dwords;
+         for (unsigned c = 0; c < per; c++) {
+            unsigned k = list ? i + c : expanded_vertex(mode, i + c, out);
+            uint32_t index = c == pc ? pindex
+                             : info->index_size
+                                ? get_index(info, indices, draw->start + k) +
+                                     draw->index_bias
+                                : draw->start + k;
+            uint32_t *dst = v + (size_t)(i + c - p0) * vertex_dwords;
+
+            for (unsigned e = 0; e < n_fetch; e++) {
+               fetch_vertex(&f[e], flat_inputs >> e & 1 ? pindex : index, dst);
+               dst += f[e].dwords;
+            }
          }
       }
       d->verts = v;
