@@ -1697,8 +1697,6 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       why = "a vertex program";
    else if (out->writes_depth || out->n_code1)
       why = "gl_FragDepth";
-   else if (out->uses_front_face)
-      why = "gl_FrontFacing";
    else if (out->mem_dwords)
       why = "constants past sa127";
    else if (vary->point_size || vary->colour)
@@ -5928,6 +5926,8 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    sgxws_code_free(ctx->hw, old_code);
    if (screen->core->host_tiled) {
       bool ok = ht_finish_fs(ctx, so, &out, &info, &vary);
+
+      so->uses_front_face = out.uses_front_face; /* (sa5, sgx_draw530.c) */
 
       simple_mtx_unlock(&screen->lock);
       if (sgx_drv_debug & SGX_DEBUG_NIR)
