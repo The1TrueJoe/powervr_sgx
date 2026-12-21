@@ -450,7 +450,9 @@ int sgxws_bo_wait(const struct sgxws_bo *bo, unsigned timeout_ms);
 struct sgxws_ctx *sgxws_ctx_create(struct sgxws_dev *d, int priority);
 void sgxws_ctx_destroy(struct sgxws_ctx *c);
 
-enum sgxws_reset sgxws_reset_status(struct sgxws_ctx *c);
+/* ask: also ask the kernel, for a reset that no submit has met yet (a frame
+ * waited for and read back, the context then idle) */
+enum sgxws_reset sgxws_reset_status(struct sgxws_ctx *c, bool ask);
 struct sgxws_rt *sgxws_rt_create(struct sgxws_ctx *c, uint32_t w, uint32_t h);
 /* the same with samples 1 or 4, up to sgxws_dev_info's rt_max_samples */
 struct sgxws_rt *sgxws_rt_create_samples(struct sgxws_ctx *c, uint32_t w,
@@ -638,6 +640,12 @@ int sgxws_ht_visible(struct sgxws_ctx *c, const unsigned r[4], bool set);
 int sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyzw[3][4],
                       const float *const sets[3], const struct sgxws_ht_prog *p,
                       const uint32_t *sa, unsigned n_sa);
+/* the next host-tiled program triangles' constants in memory (NULL: none,
+ * once the draw is done): copied into the frame once, and its address (512
+ * bytes on for each further base) in each of m->base[] (SA registers, of the
+ * blocks from sa_base) */
+void sgxws_ht_const_mem(struct sgxws_ctx *c, const struct sgxws_const_mem *m,
+                        unsigned sa_base);
 /* Submit the frame; with timeout_ms, wait up to that long for its render (0
  * when done), else return once it is submitted.  A no-op when nothing is
  * recorded. */

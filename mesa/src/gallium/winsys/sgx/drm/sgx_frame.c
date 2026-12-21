@@ -1370,9 +1370,13 @@ sgxws_rt_create_samples(struct sgxws_ctx *c, uint32_t w, uint32_t h,
 }
 
 enum sgxws_reset
-sgxws_reset_status(struct sgxws_ctx *c)
+sgxws_reset_status(struct sgxws_ctx *c, bool ask)
 {
-   enum sgxws_reset r = c->reset;
+   enum sgxws_reset r;
+
+   if (ask && c->reset == SGXWS_RESET_NONE && c->dev->kif->reset_probe)
+      c->dev->kif->reset_probe(c);
+   r = c->reset;
 
    c->reset = SGXWS_RESET_NONE;
    return r;

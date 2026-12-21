@@ -17,8 +17,10 @@
  * lod 0 samples with texture() and 1 with textureLod() at 1.6 and 2.4.
  * renders (default 1) repeats the frame, each with its own glFinish.
  *
- * Each frame over the job timeout (2 s by default) resets the GPU. Keep a
- * board's resets few: 300 draws on the 57 cube is about one reset per frame.
+ * A render still drawing gets up to five job timeouts (2 s each by default),
+ * so a frame over about 10 s resets the GPU. Keep a board's resets few:
+ * 2000 draws on the 57 cube is one reset a frame. Its glFinish then reports
+ * the reset (#406): reset 0x8253, the context lost, exit status 1.
  */
 
 #include <EGL/egl.h>

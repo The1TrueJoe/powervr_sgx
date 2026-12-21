@@ -52,6 +52,8 @@ struct pvrsgx_kobj {
 	struct pvrsgx_kobj *pack;
 	/** @off: The slice's offset in @pack. */
 	u32 off;
+	/** @creator: Who made it, for a fault's dump. */
+	unsigned long creator;
 };
 
 static inline u32 *kobj_cpu(struct pvrsgx_kobj *o)
@@ -93,5 +95,6 @@ void pvrsgx_kobj_drop(struct pvrsgx_device *sdev, struct pvrsgx_kobj **o);
 void pvrsgx_kobj_drop_sent(struct pvrsgx_device *sdev, struct pvrsgx_kobj **o, bool sent);
 void pvrsgx_kobj_dump(struct seq_buf *sb, const char *name, struct pvrsgx_kobj *o, u32 off,
 		      u32 bytes);
+void pvrsgx_kobj_dump_owner(struct seq_buf *sb, struct pvrsgx_device *sdev, u32 addr);
 
 #endif /* PVRSGX_KOBJ_H */

@@ -477,10 +477,13 @@ clear_target(struct pipe_context *pctx, unsigned buffers,
    for (unsigned c = 0; c < planes; c++) {
       union pipe_color_union v = {.ui = {color->ui[c]}};
 
-      /* RGB10_A2: the value its 10- or 2-bit channel holds, as a draw
-       * writes it (rt_unorm10) */
-      if (sgx_cbuf(ctx)->format == PIPE_FORMAT_R10G10B10A2_UNORM) {
-         float m = c == 3 ? 3.0f : 1023.0f;
+      /* a unorm one (RGB10_A2, 16-bit): the value its channel holds, as
+       * a draw writes it (rt_unorm) */
+      if (sgx_tex_unorm_planes(sgx_cbuf(ctx)->format)) {
+         float m = (float)((1u << util_format_get_component_bits(
+                                     sgx_cbuf(ctx)->format,
+                                     UTIL_FORMAT_COLORSPACE_RGB, c)) -
+                           1);
 
          v.f[0] = floorf(CLAMP(color->f[c], 0.0f, 1.0f) * m + 0.5f) / m;
       }
@@ -996,6 +999,10 @@ struct fetch {
    struct sgx_resource *res; /* the buffer, NULL for client memory */
    uint32_t offset;          /* where in it */
    unsigned vb;              /* its vertex buffer binding */
+   /* an instanced element: its divisor, and its stride from one instance's
+    * value to the next (batch_draw) */
+   unsigned divisor;
+   uint32_t inst_stride;
 };
 
 static bool
@@ -1031,6 +1038,8 @@ setup_fetch(struct sgx_context *ctx, unsigned e, struct fetch *f)
       f->offset += (ctx->base_instance + ctx->instance / ve->instance_divisor) *
                    ve->src_stride;
    f->stride = ve->instance_divisor ? 0 : ve->src_stride;
+   f->divisor = ve->instance_divisor;
+   f->inst_stride = ve->src_stride;
    f->base += f->offset;
    f->format = ve->src_format;
    return true;
@@ -1188,9 +1197,26 @@ fetch_range(const struct fetch *f, unsigned first, unsigned n, uint32_t *dst,
       }
       return;
    }
+   /* glamor's (GL_SHORT and GL_UNSIGNED_SHORT, not normalized) */
    case PIPE_FORMAT_R16G16_SSCALED:
+   case PIPE_FORMAT_R16G16B16_SSCALED:
+   case PIPE_FORMAT_R16G16B16A16_SSCALED: {
+      unsigned nc = util_format_get_nr_components(f->format);
+
       for (unsigned i = 0; i < n; i++, src += f->stride, o += vertex_dwords) {
-         int16_t v[2];
+         int16_t v[4] = {0, 0, 0, 1};
+
+         memcpy(v, src, nc * 2);
+         o[0] = v[0];
+         o[1] = v[1];
+         o[2] = v[2];
+         o[3] = v[3];
+      }
+      return;
+   }
+   case PIPE_FORMAT_R16G16_USCALED:
+      for (unsigned i = 0; i < n; i++, src += f->stride, o += vertex_dwords) {
+         uint16_t v[2];
 
          memcpy(v, src, 4);
          o[0] = v[0];
@@ -1758,6 +1784,14 @@ mem_consts(struct sgx_context *ctx, mesa_shader_stage stage,
    m->n_bases = so->n_mem_bases;
    for (unsigned j = 0; j < so->n_mem_bases; j++)
       m->base[j] = base + so->mem_base_slot[j];
+}
+
+void
+sgx_draw_mem_consts(struct sgx_context *ctx, mesa_shader_stage stage,
+                    const struct sgx_pipe_shader *so, uint32_t *block, unsigned base,
+                    struct sgxws_const_mem *m)
+{
+   mem_consts(ctx, stage, so, block, base, m);
 }
 
 /* Every set the fragment program iterates or samples with must be one the
@@ -2641,6 +2675,125 @@ flat_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    }
 }
 
+/* the elements of instance k of a batched draw: f is instance 0's */
+static void
+instance_fetch(struct fetch *fk, const struct fetch *f, unsigned n_fetch,
+               unsigned k)
+{
+   for (unsigned e = 0; e < n_fetch; e++) {
+      fk[e] = f[e];
+      if (f[e].divisor)
+         fk[e].base += (size_t)(k / f[e].divisor) * f[e].inst_stride;
+   }
+}
+
+/* An instanced draw whose vertex shader doesn't read gl_InstanceID, its
+ * instances in one draw (sgx_draw_vbo; glamor's text and rectangles are a
+ * 4-vertex strip an instance): instance k's vertices gathered after
+ * instance k-1's with its instanced elements' values, and its primitives a
+ * list of their own into them, as a strip or fan can't run on into the next
+ * instance.  gl_VertexID stays the vertex's index in the draw. */
+static void
+batch_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
+           const struct pipe_draw_start_count_bias *draw, const void *indices,
+           const struct fetch *f, unsigned n_fetch, unsigned vertex_dwords,
+           struct sgxws_draw *d, uint32_t flat_inputs, uint32_t prim)
+{
+   enum mesa_prim mode = info->mode;
+   unsigned count = draw->count, n = ctx->batch_instances;
+   bool list = expanded_prim(mode) || mode == MESA_PRIM_TRIANGLE_STRIP;
+   bool points = prim == SGXWS_POINTS;
+   unsigned out = list ? expanded_count(mode, count) : count;
+   /* instances a draw: its vertices and indices under the index limit */
+   unsigned chunk = SGXWS_MAX_INDICES / MAX2(out, count);
+   struct fetch fk[PIPE_MAX_ATTRIBS];
+
+   /* flat outputs from inputs of their own: an instance at a time */
+   if (flat_inputs) {
+      for (unsigned k = 0; k < n; k++) {
+         instance_fetch(fk, f, n_fetch, k);
+         flat_draw(ctx, info, draw, indices, fk, n_fetch, vertex_dwords, d,
+                   flat_inputs);
+      }
+      return;
+   }
+   if (!out || !chunk)
+      return;
+   d->prim = prim == SGXWS_TRIANGLE_STRIP ? SGXWS_TRIANGLES : prim;
+   for (unsigned k0 = 0; k0 < n; k0 += chunk) {
+      unsigned c = MIN2(chunk, n - k0);
+      size_t block_dwords = (size_t)count * vertex_dwords;
+      /* the vertices, then an instanced element's values for the chunk's
+       * instances (4 dwords each: a compiled vertex shader's) */
+      uint32_t *v = staging(ctx, c * block_dwords + (size_t)c * 4);
+      /* (points in list order: see the points draw in sgx_draw_vbo_impl) */
+      uint16_t *ix = points ? NULL : index_staging(ctx, c * out);
+
+      if (!v || (!points && !ix))
+         break;
+      /* the first instance's vertices fetched whole; the others copies of
+       * them with their instanced elements' values put in, fetched once */
+      instance_fetch(fk, f, n_fetch, k0);
+      if (!info->index_size) {
+         fetch_vertices(fk, n_fetch, draw->start, count, v, vertex_dwords);
+      } else {
+         for (unsigned i = 0; i < count; i++) {
+            uint32_t index = get_index(info, indices, draw->start + i) +
+                             draw->index_bias;
+            uint32_t *dst = v + (size_t)i * vertex_dwords;
+
+            for (unsigned e = 0; e < n_fetch; e++) {
+               fetch_vertex(&fk[e], index, dst);
+               dst += fk[e].dwords;
+            }
+         }
+      }
+      for (unsigned k = 1; k < c; k++)
+         memcpy(v + k * block_dwords, v, block_dwords * 4);
+      /* each instanced element's values fetched as one range (fetch_range's
+       * loop for its format), then put into its instances' vertices */
+      uint32_t *vals = v + c * block_dwords;
+      unsigned off = 0;
+
+      for (unsigned e = 0; e < n_fetch; off += f[e].dwords, e++) {
+         unsigned div = f[e].divisor, first;
+         struct fetch t;
+
+         if (!div)
+            continue;
+         first = k0 / div;
+         assert(f[e].dwords == 4);
+         t = f[e];
+         t.stride = f[e].inst_stride;
+         fetch_range(&t, first, (k0 + c - 1) / div - first + 1, vals, 4);
+         for (unsigned k = 1; k < c; k++) {
+            const uint32_t *val = vals + ((k0 + k) / div - first) * 4;
+            uint32_t *dst = v + k * block_dwords + off;
+
+            for (unsigned i = 0; i < count; i++, dst += vertex_dwords)
+               memcpy(dst, val, 16);
+         }
+      }
+      if (!points) {
+         for (unsigned i = 0; i < out; i++)
+            ix[i] = list ? expanded_vertex(mode, i, out) : i;
+         for (unsigned k = 1; k < c; k++)
+            for (unsigned i = 0; i < out; i++)
+               ix[k * out + i] = ix[i] + k * count;
+      }
+      d->verts = v;
+      d->count = c * count;
+      d->indices = ix;
+      d->n_indices = points ? 0 : c * out;
+      SGX_DBG(DRAW, "batched draw %s x%u, instances %u-%u of %u\n",
+              u_prim_name(mode), count, k0, k0 + c - 1, n);
+      if (sgxws_draw(ctx->hw, d))
+         fprintf(stderr, "sgx: draw of %u instances dropped\n", c);
+   }
+   d->indices = NULL;
+   d->n_indices = 0;
+}
+
 /* a draw that records nothing, and why (SGX_DEBUG=draw) */
 #define SKIP(why)                                                              \
    do {                                                                        \
@@ -2973,7 +3126,8 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       if (ctx->tbo_failed)
          SKIP("no device copy of a buffer texture");
       d.vs_consts = vsc;
-      n_fetch = ctx->vs->n_attribs;
+      /* (the variant's: copy_flat_inputs adds slots) */
+      n_fetch = vs->n_attribs;
       cvs = vs;
       xfb = ctx->vs->xfb_slot && ctx->num_so_targets;
    } else if (ctx->vs->kind != SGX_SHADER_VS_POSITION) {
@@ -3197,17 +3351,23 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       return;
    }
    for (unsigned e = 0; e < n_fetch; e++) {
-      if (compiled && ctx->vs->vertex_id_slot == e + 1)
+      /* a copy of input src for the flat outputs (copy_flat_inputs): that
+       * input again, which flat_draw fetches from the provoking vertex */
+      unsigned src = compiled && e < ARRAY_SIZE(cvs->flat_copy) && cvs->flat_copy[e]
+                        ? cvs->flat_copy[e] - 1
+                        : e;
+
+      if (compiled && ctx->vs->vertex_id_slot == src + 1)
          setup_vertex_id(&f[e], ctx->vs->vertex_id_int);
-      else if (compiled && ctx->vs->xfb_slot == e + 1)
+      else if (compiled && cvs->xfb_slot == e + 1)
          setup_xfb_slot(&f[e]);
-      else if (!setup_fetch(ctx, e, &f[e]))
+      else if (!setup_fetch(ctx, src, &f[e]))
          SKIP("a vertex input it can't fetch");
       if (compiled) {
          f[e].dwords = 4;
          f[e].defaults = true;
          f[e].raw = raw;
-         f[e].raw_bytes = raw ? raw_bytes[e] : 0;
+         f[e].raw_bytes = raw ? raw_bytes[src] : 0;
       } else {
          /* gl_Position = attribute 0: two components fetched -> (x, y, 0, 1);
           * more -> (x, y, z, 1) */
@@ -3321,6 +3481,14 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       /* only whole primitives: the VDM takes the count as it is */
       if (!u_trim_pipe_prim(info->mode, &count))
          continue;
+      if (ctx->batch_instances) {
+         struct pipe_draw_start_count_bias whole = draws[n];
+
+         whole.count = count;
+         batch_draw(ctx, info, &whole, indices, f, n_fetch, vertex_dwords, &d,
+                    flat_inputs, prim);
+         continue;
+      }
       /* a strip longer than the index limit is drawn as a list of its
        * triangles, which goes in pieces like any list */
       d.prim = prim;
@@ -3554,6 +3722,26 @@ out:
    }
 }
 
+/* An instanced draw's instances as one draw (batch_draw): a vertex shader
+ * that doesn't read gl_InstanceID, so nothing but the instanced elements
+ * differs from one instance to the next; no capture or indirect count, and
+ * one draw of a few vertices an instance (glamor's), whose instances' list
+ * fits a draw */
+static bool
+batches_instances(const struct sgx_context *ctx,
+                  const struct pipe_draw_info *info,
+                  const struct pipe_draw_indirect_info *indirect,
+                  const struct pipe_draw_start_count_bias *draws,
+                  unsigned num_draws)
+{
+   return info->instance_count > 1 && !indirect && num_draws == 1 &&
+          draws[0].count <= 4096 &&
+          !(sgx_drv_debug & SGX_DEBUG_NO_INST_BATCH) && ctx->vs &&
+          ctx->vs->kind == SGX_SHADER_COMPILED &&
+          !ctx->vs->reads_instance_id && !ctx->vs->xfb_slot &&
+          !ctx->num_so_targets;
+}
+
 static void
 sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
              unsigned drawid_offset,
@@ -3588,7 +3776,8 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
    /* Instancing: one draw per instance.  No instance count is known in the
     * VDM draw words (docs/GL3.md), so each instance gets its own draw, with
     * gl_InstanceID in a vertex constant and its instanced elements' values
-    * fetched for it (setup_fetch). */
+    * fetched for it (setup_fetch); without gl_InstanceID, the instances
+    * gathered into one draw (batch_draw) */
    /* depth textures renders stored into, before the frame records a draw
     * that samples them (sgx_resource_zls_for_sampling) */
    /* (up to the highest unit bound, not every slot: a draw looked at all
@@ -3626,6 +3815,7 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
     * writing depth and stencil */
    unsigned targets = MAX2(ctx->framebuffer.nr_cbufs, 1);
    bool drawn = false;
+   bool batch = batches_instances(ctx, info, indirect, draws, num_draws);
 
    for (unsigned t = 0; t < targets; t++) {
       ctx->rt_index = t;
@@ -3639,10 +3829,18 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
             continue;
          ctx->rt_plane = c;
          ctx->rt_later_pass = drawn;
-         for (unsigned i = 0; i < info->instance_count; i++) {
-            ctx->instance = i;
+         if (batch) {
+            ctx->instance = 0;
+            ctx->batch_instances = info->instance_count;
             sgx_draw_vbo_impl(pctx, info, drawid_offset, indirect, draws,
                               num_draws);
+            ctx->batch_instances = 0;
+         } else {
+            for (unsigned i = 0; i < info->instance_count; i++) {
+               ctx->instance = i;
+               sgx_draw_vbo_impl(pctx, info, drawid_offset, indirect, draws,
+                                 num_draws);
+            }
          }
          drawn = true;
       }

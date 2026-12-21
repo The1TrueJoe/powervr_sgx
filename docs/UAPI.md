@@ -934,7 +934,11 @@ restarts the scheduler. The kernel rebuilds the affected context's free list and
   affected contexts to be refused.
 - Mesa maps these to `GL_GUILTY_CONTEXT_RESET`, `GL_INNOCENT_CONTEXT_RESET` and, for
   `-EIO`, `GL_UNKNOWN_CONTEXT_RESET`. It reads them with `GET_CONTEXT_STATE`; fence errors
-  are also visible through `SYNC_IOC_FILE_INFO`.
+  are also visible through `SYNC_IOC_FILE_INFO`. Mesa asks when a submit fails with
+  `-ECANCELED`, and on the SGX545 also when the application asks for the reset status
+  (`glGetGraphicsResetStatus`). Otherwise a render reset after its frame was waited for
+  would report nothing until the next submit, and a `glFinish` plus read back of that frame
+  would read wrong pixels with `GL_NO_ERROR` (#406).
 - `INNOCENT` does not occur today. Only one context has jobs on the hardware at a time:
   even with TA/3D overlap (the `overlap` module parameter), the second job is the same
   context's next render, so a reset blames that context alone. The state is kept for a

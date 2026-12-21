@@ -228,9 +228,15 @@ struct sgx_pipe_shader {
     * under native integers, otherwise a float */
    unsigned vertex_id_slot;
    bool vertex_id_int;
+   /* vertex: reads gl_InstanceID (an instanced draw goes an instance at a
+    * time, sgx_draw_vbo) */
+   bool reads_instance_id;
    /* vertex: the attribute slots only flat outputs read, which the draw
     * takes from each primitive's provoking vertex (flat_only_inputs) */
    uint32_t flat_inputs;
+   /* vertex: a slot's source slot + 1 when it is a copy of an input a flat
+    * output reads (sgx_program.c copy_flat_inputs), else 0 */
+   uint8_t flat_copy[16];
    /* vertex: transform feedback's slot input (attribute slot + 1, 0: no
     * capture), which the draw fills with each captured vertex's number,
     * and the capture's dwords per vertex per buffer */
@@ -303,7 +309,7 @@ struct sgx_pipe_shader {
    uint32_t srgb_near;
    /* float-plane word chains filtered in the shader (lower_plane_filter),
     * with the sampler's mag, min and mip filters and whether it's mipmapped */
-   uint32_t plane, plane_mag, plane_min, plane_mip, plane_mipped;
+   uint32_t plane, plane_mag, plane_min, plane_mip, plane_mipped, plane_half;
    uint16_t swz[PIPE_MAX_SAMPLERS];
    uint32_t not_bgra; /* units bound to a texture not sampled B, G, R, A
                          ordered (sgx_tex_bgra) */
@@ -312,7 +318,7 @@ struct sgx_pipe_shader {
                          binary (sgx_tex_snorm, lower_snorm_texel) */
    /* bit 2 * unit + axis (s 0, t 1): a strided F32 texture's REPEAT and
     * MIRRORED_REPEAT axes, wrapped in the shader (lower_word32_wrap) */
-   uint32_t wrap_rep, wrap_mir;
+   uint32_t wrap_rep, wrap_mir, wrap_r_rep, wrap_r_mir;
    /* bit 3 * unit + axis (s, t, r): CLAMP_TO_BORDER axes, whose samples
     * outside the texture take the sampler's border color (lower_border,
     * SGX_K_BORDER) */
@@ -332,9 +338,10 @@ struct sgx_pipe_shader {
    /* an 8-bit one is signed: its channels clamped to [-128, 127], else to
     * [0, 255], whatever the output's type (clamp_bytes) */
    bool rt_sint;
-   /* and RGB10_A2's planes: clamped to [0, 1] before and after the blend,
-    * then rounded to the 10- or 2-bit step the format holds */
-   bool rt_unorm10;
+   /* a unorm one's planes (RGB10_A2, 16-bit unorm: sgx_tex_unorm_planes):
+    * clamped to [0, 1] before and after the blend, then rounded to the
+    * step the format holds; PIPE_FORMAT_NONE otherwise */
+   enum pipe_format rt_unorm;
    /* 1 + the alpha plane, when this R, G or B plane's blend reads the
     * destination alpha (DST_ALPHA, SRC_ALPHA_SATURATE): it is read there
     * as the previous draw stored it */
@@ -643,6 +650,8 @@ struct sgx_context {
    /* the instance this draw is (an instanced draw is one draw per instance,
     * sgx_draw_vbo): gl_InstanceID, and the draw's first instance */
    unsigned instance, base_instance;
+   /* an instanced draw's instances drawn as one (batch_draw), 0 otherwise */
+   unsigned batch_instances;
    bool warned_shader, warned_prim, warned_blend, warned_varyings, warned_cube,
       warned_frag_depth;
 
@@ -727,6 +736,10 @@ const void *sgx_draw_constants(struct sgx_context *ctx, mesa_shader_stage stage)
 /* a compiled shader's SA image: block[base + slot] its constants' words */
 void sgx_draw_fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
                           const struct sgx_pipe_shader *so, uint32_t *block, unsigned base);
+/* and its constants in memory (mem_dwords), into m (sgx_draw.c mem_consts) */
+void sgx_draw_mem_consts(struct sgx_context *ctx, mesa_shader_stage stage,
+                         const struct sgx_pipe_shader *so, uint32_t *block, unsigned base,
+                         struct sgxws_const_mem *m);
 /* the bound colour buffer's blend and colour mask (false: neither), and the
  * draw's depth, stencil and mask state, as the other cores' draws take them */
 bool sgx_draw_colour_epilogue(const struct sgx_context *ctx, struct sgxws_blend *epi);
@@ -769,6 +782,6 @@ sgx_cbuf(const struct sgx_context *ctx)
              ? &ctx->framebuffer.cbufs[ctx->rt_index]
              : &none;
 }
-void sgx_check_reset(struct sgx_context *ctx);
+void sgx_check_reset(struct sgx_context *ctx, bool ask);
 
 #endif

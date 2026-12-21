@@ -28,6 +28,7 @@ bool sgx_tex_f32_conv(enum pipe_format format);
 bool sgx_tex_int_conv(enum pipe_format format);
 bool sgx_tex_float_planes(enum pipe_format format);
 bool sgx_tex_snorm(enum pipe_format format);
+bool sgx_tex_unorm_planes(enum pipe_format format);
 unsigned sgx_tex_dev_last(const struct pipe_resource *prsc);
 bool sgx_tex_volume(const struct pipe_resource *prsc);
 bool sgx_tex_twiddled(const struct pipe_resource *prsc, unsigned w, unsigned h);

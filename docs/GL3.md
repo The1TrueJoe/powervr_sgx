@@ -182,7 +182,7 @@ Formats wider than 32 bits, and more than one draw buffer, need either:
 | `ARB_map_buffer_range`, `ARB_framebuffer_object` | — | gallium generic; FBO needs mixed attachment sizes, which the render target handles by its own size | — | high |
 | `MAX_SAMPLES` ≥ 4 (`EXT_framebuffer_multisample`) | **native 4×**: 2×2 samples a pixel, resolved by the PBE at the end of the tile (box filter). TE AA b31 + b30 (`e0000000`), PBE word 2 b30-31 = 1 (downscale), X macrotile boundaries 6/12/18 and 0x30 tiles a macrotile, TA flags 2 b25, region headers and tail pointers 3× and 4×, per-sample depth/stencil (4× the 1-sample buffer) stored through ZLS. The colour target, its pitch and the tile grid stay the pixels' | the TA tail, RT data, region arrays and ZLS words as STATE.md "Multisampling (4x)" lists them. Under powervr_sgx the kernel computes TE AA, MTILE and the region arrays: uAPI rev 3 adds a samples field (1 or 4, 0 = 1, behind a per-core cap bit) and the kernel's K-calc follows it (`CREATE_RT_DATASET` samples 1 or 4, `rt_max_samples` 4, depth/stencil extents scaled by the samples; KUnit matches every captured 1×/4× word at 720×480). A 4× render then needs, from the client, a per-sample depth/stencil buffer on every 4× render (`depth_addr` mapped for 4·pad_w·pad_h·4 bytes of depth, 4·pad_w·pad_h of stencil, and a nonzero `zls_control`; the kernel refuses a 4× render without them, so a target with no depth buffer gets an internal one, as the DDK's 0x6bd000 bytes at 720×480), PBE word 2 b30 for the resolve in the end-of-tile program, and the ZLS 3D flags (b7, b8). TE AA, the macrotiles, the region and tail-pointer sizes, RT +0x10/+0x14/+0x18 and the ZLS tile count are the kernel's. The driver's part, on rev 3's winsys: MSAA renderbuffers and FBOs, the resolve, the per-sample ZLS allocation, a replay of `ms4` and a smaller 4× surface (256×256) on hardware. 2 and 8 samples, MSAA FBOs and the per-sample ZLS layout are not captured | capture (`ms1`/`ms4`, `ms1d`/`ms4d`: 480 edge pixels at exactly 1/4, 2/4 and 3/4 coverage); STATE.md "Multisampling (4x)" (dev ba9c83a4) | high (window surfaces); medium (FBOs, resolve blits) |
 | 8 clip distances | 8 planes in the TA (`fdpc` → cp0-7, output select b0-7) | done: all 8 in the TA, the results before the point size | STATE.md §3 "Clip planes" (capture; hardware, `mesa/tests/sgx_ucp.c`) | done |
-| flat varyings (GLSL 1.30 `flat`; every integer varying is flat) | flat iteration works only on the TA's vertex-color source, one vec4: DOUTI b25-26 on a texcoord set's iteration does nothing | one flat vec4 through the color source; the rest by making the provoking vertex's values reach all three vertices (see "Flat varyings" below). Done (glsl130) for flat outputs whose inputs no other output reads: the draw gives those inputs from the provoking vertex (`flat_draw`) | hardware (2026-11-11: the color source flat, a texcoord set's flat bit no effect); STATE.md §3 "Clip planes, shading…" (DOUTI b25-26); dEQP-GLES3 `fragment_out` (2026-12-07) | done (inputs of their own); medium (the rest) |
+| flat varyings (GLSL 1.30 `flat`; every integer varying is flat) | flat iteration works only on the TA's vertex-color source, one vec4: DOUTI b25-26 on a texcoord set's iteration does nothing | one flat vec4 through the color source; the rest by making the provoking vertex's values reach all three vertices (see "Flat varyings" below). Done (glsl130) for flat outputs whose inputs no other output reads: the draw gives those inputs from the provoking vertex (`flat_draw`); for the others the program runs twice, the second copy on copies of the inputs (`copy_flat_inputs`) | hardware (2026-11-11: the color source flat, a texcoord set's flat bit no effect); STATE.md §3 "Clip planes, shading…" (DOUTI b25-26); dEQP-GLES3 `fragment_out` (2026-12-07) | done (within 16 attribute slots) |
 
 ### Flat varyings
 
@@ -228,6 +228,23 @@ shares an input with a smooth one still interpolates (the variant of
 step 2 isn't done). A draw that captures goes twice: the capture with
 nothing drawn (each vertex's own outputs), then the flat draw with its
 stores in the scratch buffer. Points need nothing.
+
+**Done (2026-12-21), the rest of step 2, opt-in (`SGX_DEBUG=flatmixed`).** A flat output that shares an
+input with a smooth one or the position (piglit `interpolation-mixed`: a
+flat, a smooth and a noperspective float all from one attribute) runs the
+vertex program twice (`copy_flat_inputs`). The second copy reads copies
+of the inputs the flat outputs read, in new attribute slots, and stores
+only those outputs; the first no longer stores them. The draw fills each
+copy from its input (`sgx_pipe_shader.flat_copy`) and `flat_draw` takes
+the copies, not the inputs, from the provoking vertex. Not done when the
+copies don't fit 16 slots, or the program has globals or more than one
+function: those still interpolate. The colour source's flat colour isn't
+copied (it is flat already), so `glShadeModel(GL_FLAT)` draws whose
+colour shares inputs with the position compile as before. A program
+with no such output compiles as before. Opt-in because a mixed shader's
+draws then pay the second copy and the CPU gather, where a flat value
+that doesn't vary within a primitive (piglit `fs-int-interpolation`) was
+already right and fast.
 
 ## GL 3.1
 
@@ -557,16 +574,69 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 
 | class | tests | what | with |
 |---|---:|---|---|
-| A | 225 | non-2D texture levels: 1D, 1D/2D arrays, 3D and cube pick or fetch the wrong level; `*Offset` on 2D; cube `textureSize`; 2DShadow `tex-miplevel-selection` crashes (16) | #289, below |
-| B | 188 | integer textures: 16-bit formats draw nothing, border colors, 32-bit LA/RGB | #234, #238 |
-| D | 44 | `flat` ignored (interpolated) | #232 |
-| F | 19 | transform feedback: `BindBufferRange`, `order`, structs, primitive restart with xfb, max varyings | open |
-| C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238 |
-| E | 10 | clip distances that vary per vertex don't clip | open |
-| G | 10 | limits (above) | below |
-| H | 10 | compiler: `isinf` (6) and `isnan`, open-coded `bitfieldReverse`, a `uint` loop that wraps, `fs-discard-exit-2`; `varying-packing-mixed-types` is D and J (flat varyings packed to the limit) | below |
-| I | 3+1 | `BindFragDataLocation` / `GetFragDataLocation` (each stops at `MAX_DRAW_BUFFERS` < 8); `gl30basic` aborts | below |
+| A | 225 | non-2D texture levels: 1D, 1D/2D arrays, 3D and cube pick or fetch the wrong level; `*Offset` on 2D; cube `textureSize`; 2DShadow `tex-miplevel-selection` crashes (16) | #289; 119 left, below |
+| B | 188 | integer textures: 16-bit formats draw nothing, border colors, 32-bit LA/RGB | #234, #238; 55 left, below |
+| D | 44 | `flat` ignored (interpolated) | #232; `interpolation-mixed` with `SGX_DEBUG=flatmixed`, below |
+| F | 19 | transform feedback: `BindBufferRange`, `order`, structs, primitive restart with xfb, max varyings | fixed, below |
+| C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238; 2 left, below |
+| E | 10 | clip distances that vary per vertex don't clip | fixed, below |
+| G | 10 | limits (above) | J only, below |
+| H | 10 | compiler: `isinf` (6) and `isnan`, open-coded `bitfieldReverse`, a `uint` loop that wraps, `fs-discard-exit-2`; `varying-packing-mixed-types` is D and J (flat varyings packed to the limit) | 2 left, below |
+| I | 3+1 | `BindFragDataLocation` / `GetFragDataLocation` (each stops at `MAX_DRAW_BUFFERS` < 8); `gl30basic` aborts | fixed, below |
 | J | — | desktop GL's 64 varying components (above) | open |
+
+Class F passes on dev 1933fba3 with no switches (2026-12-21, under Xorg/GLX,
+each test alone): all 15 that failed on 44f883b4 (`position` `range`,
+`render range`, `primgen range` and `primwritten range`; `order` with arrays
+and elements for points, lines and triangles; `primitive-restart-xfb`
+`generated`, `written` and `flush`; `max-varyings`), and the plain
+`position` and `position render` controls. Not bisected: 635 commits apart.
+- [x] `structs_gles3 basic-struct` (`error`, `get`, `run`, `run-no-fs`):
+  piglit-runner recorded no result on 44f883b4; all four pass on 1933fba3
+  (same run as class E below).
+
+Class E passes on dev 1933fba3 with no switches too (2026-12-21, same setup):
+all 10 that failed on 44f883b4 (`vs-clip-distance-` `all-planes-enabled`,
+`bulk-assign`, `in-param`, `inout-param`, `out-param`, `retval`,
+`uint-index` and `primitives`; `fs-clip-distance-interpolated`;
+`clip-plane-transformation pos`), and the `vs-clip-distance-enables`
+control. The NIR dump of `all-planes-enabled` shows the driver compiled it
+(`clip_distance_array_size: 8`). Not bisected.
+
+Every other class, rerun on dev 030005e0 with no switches (2026-12-21,
+same setup, 311 runs; 0 job timeouts, 0 faults). Of the Dec 7 not-pass
+results (44f883b4, every switch) these are left:
+
+- A: 119 of 225. Shadow samplers in `tex-miplevel-selection` (54: 1D,
+  1D array, 2D, 2D array, rect and cube shadow; the 2DShadow cases fail
+  now, no crash), `cube` (4), `2D` and `3D` `textureProj` (one each); `texelFetch`
+  on 1D, 1D array and 3D (2D array passes), vertex and fragment; vertex
+  `textureSize` on cubes (fragment passes); `copyteximage 1D_ARRAY`,
+  `array-depth-roundtrip`, `depth-cube-map`, `sampler-cube-shadow`,
+  `fbo-generatemipmap-array RGB9_E5`. `*Offset` on 2D, 1D and 1D array
+  levels, 2D array and 3D levels pass.
+- B: 55 subtests of `texwrap formats`: 16-bit and 32-bit RGB, RGBA
+  and LA (and alpha, intensity and luminance in a few variants), and the
+  swizzled border color on RGB and RGBA. `fbo-integer-attachments` isn't in
+  the board's piglit.
+- C: 2 of 18, `required-sized-texture-formats` (3.0, 3.1): 16-bit UNORM
+  formats (`R16`, `RG16`, `RGB16`, `RGBA16`) are stored with 8 bits.
+- D (rerun on its own, same day and kit: 44 runs, 0 job timeouts, 0 faults;
+  the generated tests are under piglit's `generated_tests`, and
+  `glsl-packed-back-color` was run from a local copy): 42 of 44 pass:
+  the 42 generated `interpolation-{flat,none}-*` cases.
+  `interpolation-mixed` failed: a `flat` float next to a `smooth` and a
+  `noperspective` one was interpolated (0.36 to 0.58 where 0.75, the last
+  vertex's, is expected). It passes with `SGX_DEBUG=flatmixed` ("Flat
+  varyings"; a351b4e5 over dev 8105153b, 2026-12-21, then on by default). `glsl-packed-back-color`
+  isn't a result: the board's `shader_runner` doesn't know `frontface cw`.
+- G: `bound-resource-limits` and `max-samplers` (both) pass. `minmax` (3.0,
+  3.1) and `built-in constants` (1.30, 1.40) fail only on
+  `MAX_VARYING_COMPONENTS` 32 < 64, which is J.
+- H: `fs-discard-exit-2` (below) and `varying-packing-mixed-types` (64
+  components where the ten sets hold 40: J). `isinf`, `isnan`,
+  `bitfieldReverse` and the `uint` loop pass.
+- I: all pass, `gl30basic` too under X.
 
 Class A, by part. On ac28cf9d the GL 3.1 list fails 127
 `tex-miplevel-selection` cases, about 60 `texelFetch` / `texelFetchOffset`
@@ -619,14 +689,15 @@ on 778 piglit tests, none on dEQP-GLES2.
 - [x] G `built-in constants` (1.30, 1.40) `gl_MaxFragmentUniformComponents`:
   1024 components (#244)
 - [x] G `minmax` (3.0, 3.1, `arb_uniform_buffer_object`): #244 and #245
-- [ ] G `bound-resource-limits`: its vertex program samples 8 `RGBA32F`
-  textures. Each is four R32 planes (`tex_r32x4`), and each plane has its
+- [x] G `bound-resource-limits` passes on 030005e0 (not bisected).
+  Before: its vertex program samples 8 `RGBA32F` textures. Each is four R32 planes (`tex_r32x4`), and each plane has its
   own dependent texture state, so 32 states take 128 SA words after sa10 and
   the program would need up to sa137. The driver skips the draw. The counts
   agree; SA just can't hold that much state. To fix it, keep the states that
   don't fit in memory and load each into temps before its `smp`, the way
   the compiler already samples with a state in registers (`state_reg`)
-- [ ] G `!opengl 2.0` `max-samplers` and `max-samplers border`: a loop over
+- [x] G `!opengl 2.0` `max-samplers` and `max-samplers border` pass on
+  030005e0. Before: a loop over
   the 16 sampler units stays a loop past `max_unroll_iterations` 8, and
   GLSL 1.10 refuses its sampler indexing at link. Unroll up to 16
   (#268)
@@ -669,8 +740,8 @@ on 778 piglit tests, none on dEQP-GLES2.
   to memory without faulting yet)
 - [x] I `bindfragdata-link-error`, `bindfragdata-nonexistent-variable`,
   `getfragdatalocation`: 8 draw buffers (#245)
-- [ ] I `gl30basic` crashes: it asks for a displayed window, which the
-  surfaceless runs don't have
+- [x] I `gl30basic` crashes: it asks for a displayed window, which the
+  surfaceless runs don't have. It passes under X on 030005e0
 
 ### ES 3.0
 
@@ -973,7 +1044,10 @@ Runs 4 and 5 (the second CE5300 board, 2026-11-12; `docs/log/entries/2026-11-12-
   (`sgx_draw_vbo`);
 - instancing: one draw per instance, `gl_InstanceID` in vertex constant
   `SGX_K_INSTANCE` as a float (`lower_instance_id`), instanced elements
-  fetched at base instance + instance / divisor (`setup_fetch`); caps
+  fetched at base instance + instance / divisor (`setup_fetch`). A vertex
+  shader that doesn't read `gl_InstanceID` gets its instances gathered into
+  one draw (`batch_draw`; glamor's text and rectangles, `SGX_DEBUG=noinstbatch`
+  to compare); caps
   `vs_instanceid`, `vertex_element_instance_divisor`, `start_instance`. The
   cost is one draw an instance: a draw of thousands of instances becomes
   thousands of draws;
