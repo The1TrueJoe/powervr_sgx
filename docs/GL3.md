@@ -560,13 +560,22 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 | A | 225 | non-2D texture levels: 1D, 1D/2D arrays, 3D and cube pick or fetch the wrong level; `*Offset` on 2D; cube `textureSize`; 2DShadow `tex-miplevel-selection` crashes (16) | #289, below |
 | B | 188 | integer textures: 16-bit formats draw nothing, border colors, 32-bit LA/RGB | #234, #238 |
 | D | 44 | `flat` ignored (interpolated) | #232 |
-| F | 19 | transform feedback: `BindBufferRange`, `order`, structs, primitive restart with xfb, max varyings | open |
+| F | 19 | transform feedback: `BindBufferRange`, `order`, structs, primitive restart with xfb, max varyings | fixed but `structs_gles3`, below |
 | C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238 |
 | E | 10 | clip distances that vary per vertex don't clip | open |
 | G | 10 | limits (above) | below |
 | H | 10 | compiler: `isinf` (6) and `isnan`, open-coded `bitfieldReverse`, a `uint` loop that wraps, `fs-discard-exit-2`; `varying-packing-mixed-types` is D and J (flat varyings packed to the limit) | below |
 | I | 3+1 | `BindFragDataLocation` / `GetFragDataLocation` (each stops at `MAX_DRAW_BUFFERS` < 8); `gl30basic` aborts | below |
 | J | — | desktop GL's 64 varying components (above) | open |
+
+Class F passes on dev 1933fba3 with no switches (2026-12-21, under Xorg/GLX,
+each test alone): all 15 that failed on 44f883b4 (`position` `range`,
+`render range`, `primgen range` and `primwritten range`; `order` with arrays
+and elements for points, lines and triangles; `primitive-restart-xfb`
+`generated`, `written` and `flush`; `max-varyings`), and the plain
+`position` and `position render` controls. Not bisected: 635 commits apart.
+- [ ] `structs_gles3 basic-struct` (`error`, `get`, `run`, `run-no-fs`):
+  piglit-runner recorded no result on 44f883b4; not rerun.
 
 Class A, by part. On ac28cf9d the GL 3.1 list fails 127
 `tex-miplevel-selection` cases, about 60 `texelFetch` / `texelFetchOffset`
