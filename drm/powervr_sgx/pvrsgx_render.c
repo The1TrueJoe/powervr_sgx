@@ -1237,6 +1237,53 @@ static void probe_rgn_dump(struct seq_buf *sb, struct pvrsgx_rt_dataset *s)
 	}
 }
 
+/* The whole PB: the words naming the fault's page, their blocks, and the links and headers to those blocks */
+static void probe_pb_scan(struct seq_buf *sb, struct pvrsgx_rt_dataset *s, u32 fault)
+{
+	struct pvrsgx_render_ctx *r = s->ctx->render;
+	const u32 *pb = (const u32 *)kobj_cpu(r->pb->buf);
+	u32 n = (r->pb->pages << PAGE_SHIFT) / 4, blk[8], nb = 0, hits = 0;
+
+	if (!pb || !fault)
+		return;
+	for (u32 i = 0; i < n; i++) {
+		u32 w = READ_ONCE(pb[i]), b = (i * 4) & ~0x7fu;
+
+		if (w >> 28 > 3 || ((w & 0x0ffff000) | 0x10000000) != fault)
+			continue;
+		if (hits++ < 16)
+			seq_buf_printf(sb, "pbhit %08x w%u %08x\n", i * 4, i % 32, w);
+		if (nb < ARRAY_SIZE(blk) && (!nb || blk[nb - 1] != b))
+			blk[nb++] = b;
+	}
+	seq_buf_printf(sb, "pbhits %u\n", hits);
+	for (u32 j = 0; j < nb; j++) {
+		seq_buf_printf(sb, "pbblk %08x:", blk[j]);
+		for (int k = 0; k < 32; k++)
+			seq_buf_printf(sb, " %08x", READ_ONCE(pb[blk[j] / 4 + k]));
+		seq_buf_puts(sb, "\n");
+	}
+	for (u32 i = 31; i < n && nb; i += 32) {
+		u32 w = READ_ONCE(pb[i]);
+
+		for (u32 j = 0; j < nb; j++)
+			if (w && (w & ~0x7fu) == blk[j])
+				seq_buf_printf(sb, "pblink %08x -> %08x\n", (i - 31) * 4, w);
+	}
+	for (int a = 0; a < 2; a++) {
+		const u32 *h = kobj_cpu(s->rgn[a]);
+
+		for (u32 i = 0; i < s->n.region_bytes / 12; i++) {
+			u32 w1 = READ_ONCE(h[i * 3 + 1]);
+
+			for (u32 j = 0; j < nb; j++)
+				if (w1 && (w1 & ~0x7fu) == blk[j])
+					seq_buf_printf(sb, "pbrgn%d %u %08x %08x\n", a, i,
+						       READ_ONCE(h[i * 3]), w1);
+		}
+	}
+}
+
 /* A job's command and the structures it names, for a devcoredump. */
 void pvrsgx_job_dump(struct seq_buf *sb, struct pvrsgx_job *job)
 {
@@ -1248,6 +1295,8 @@ void pvrsgx_job_dump(struct seq_buf *sb, struct pvrsgx_job *job)
 	if (job->type == DRM_POWERVR_SGX_JOB_TYPE_RENDER && job->render.rtds) {
 		render_dump(sb, sdev, job->render.rtds, job->render.cmd_off, job->render.entry);
 		probe_rgn_dump(sb, job->render.rtds);
+		probe_pb_scan(sb, job->render.rtds,
+			      sgx_rd(sdev, SGX_CR_BIF_FAULT) & sdev->cr->bif_fault_addr);
 	} else if (job->type == DRM_POWERVR_SGX_JOB_TYPE_TRANSFER) {
 		pvrsgx_transfer_dump(sb, job);
 	}
