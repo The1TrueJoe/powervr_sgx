@@ -5489,8 +5489,17 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
     * constant register reads other texels (on hardware: dEQP-GLES2 cube
     * filtering at level 0): the level from a temporary */
    bool lod_reg = s->fetch && tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
+   /* the SGX545's dependent smp of a volume does not take a hardware
+    * constant in its LOD slot (textureLod(s, c, 0.0) reads level 1 there; the
+    * probe with a uniform LOD reads the right one): a constant explicit LOD
+    * on a 3D sample is materialized into a register instead.  A 2D one reads
+    * the right level from the constant, so it keeps it (one word less), as
+    * does a host-tiled core (the SGX530). */
+   bool lod_vol = s->lod == 2 && !c->opts->sgx530 &&
+                  tex->sampler_dim == GLSL_SAMPLER_DIM_3D;
+
    if (s->dependent && i->nops == 3 && i->op[2].file == SGX_F_K &&
-       hw_const(i->op[2].n) >= 0 && !lod_reg)
+       hw_const(i->op[2].n) >= 0 && !lod_reg && !lod_vol)
       i->op[2] = cref(hw_const(i->op[2].n));
    /* (the bias is an f32 source: a mediump one widens; gradients are four
     * registers of their own already) */

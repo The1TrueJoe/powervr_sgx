@@ -307,7 +307,7 @@ struct sgx_pipe_shader {
    uint32_t srgb_near;
    /* float-plane word chains filtered in the shader (lower_plane_filter),
     * with the sampler's mag, min and mip filters and whether it's mipmapped */
-   uint32_t plane, plane_mag, plane_min, plane_mip, plane_mipped;
+   uint32_t plane, plane_mag, plane_min, plane_mip, plane_mipped, plane_half;
    uint16_t swz[PIPE_MAX_SAMPLERS];
    uint32_t not_bgra; /* units bound to a texture not sampled B, G, R, A
                          ordered (sgx_tex_bgra) */
@@ -316,7 +316,7 @@ struct sgx_pipe_shader {
                          binary (sgx_tex_snorm, lower_snorm_texel) */
    /* bit 2 * unit + axis (s 0, t 1): a strided F32 texture's REPEAT and
     * MIRRORED_REPEAT axes, wrapped in the shader (lower_word32_wrap) */
-   uint32_t wrap_rep, wrap_mir;
+   uint32_t wrap_rep, wrap_mir, wrap_r_rep, wrap_r_mir;
    /* bit 3 * unit + axis (s, t, r): CLAMP_TO_BORDER axes, whose samples
     * outside the texture take the sampler's border color (lower_border,
     * SGX_K_BORDER) */
