@@ -12,22 +12,36 @@
  * it and draws glDrawElementsBaseVertex from an index buffer glBufferSubData
  * fills.  A frame ends with a fence wait.  The ring wraps every 64 draws.
  *
- * Each frame: four quads, one a quarter of the view, in colors that change
- * every frame; read back and checked.
+ * -m: wined3d's path without buffer storage (a 32-bit program under a WoW64
+ * Wine, which hides it; issue #417): a 512 KB glBufferData(STREAM_DRAW)
+ * buffer, mapped whole for each draw WRITE | FLUSH_EXPLICIT | UNSYNCHRONIZED,
+ * the draw's vertices written and that range flushed, unmapped, then drawn.
+ * When the next draw's vertices don't fit, the buffer is mapped
+ * INVALIDATE_BUFFER instead (wined3d's discard) and written from the start.
  *
- *   sgx_streamring [-s step] [-f frames] [-b]
- *     -s  bytes the ring moves on per draw (default 1 MB, as wined3d's flushes)
+ * Each frame: four quads, one a quarter of the view, in colors that change
+ * every frame (-n draws them over again, the same colors); read back and
+ * checked.
+ *
+ *   sgx_streamring [-m] [-s step] [-n draws] [-f frames] [-b]
+ *     -m  map and unmap a 512 KB buffer per draw, no buffer storage
+ *     -s  bytes the buffer moves on per draw (default 1 MB with buffer
+ *         storage, as wined3d's flushes; with -m, 256)
+ *     -n  draws a frame (default 4)
  *     -f  frames (default 40)
  *     -b  ubyte colors (D3D's), not float
  *
- * Prints PASS, FAIL (the first wrong pixel) or SKIP (no
- * GL_ARB_buffer_storage).  Surfaceless EGL, desktop GL on a pbuffer.
+ * Prints the time a frame and the bytes mapped and flushed per frame (with
+ * -m, an unmap that copies its whole map copies the mapped bytes), then PASS,
+ * FAIL (the first wrong pixel) or SKIP (no GL_ARB_buffer_storage, without
+ * -m).  Surfaceless EGL, desktop GL on a pbuffer.
  */
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #define EGL_EGL_PROTOTYPES 0
 #define GL_GLEXT_PROTOTYPES 1
@@ -38,6 +52,7 @@
 #define W 64
 #define H 64
 #define RING (64u << 20)
+#define STREAM (512u << 10)
 
 static PFNEGLGETPROCADDRESSPROC gpa;
 
@@ -64,6 +79,8 @@ G(glGenBuffers);
 G(glBindBuffer);
 G(glBufferStorage);
 G(glBufferSubData);
+G(glBufferData);
+G(glUnmapBuffer);
 G(glMapBufferRange);
 G(glFlushMappedBufferRange);
 G(glFenceSync);
@@ -110,12 +127,16 @@ color(unsigned f, unsigned q, uint8_t c[4])
 int
 main(int argc, char **argv)
 {
-   unsigned step = 1u << 20, frames = 40;
-   int ubyte = 0, o;
+   unsigned step = 0, frames = 40, draws = 4;
+   int ubyte = 0, mapunmap = 0, o;
 
-   while ((o = getopt(argc, argv, "s:f:b")) != -1) {
-      if (o == 's')
+   while ((o = getopt(argc, argv, "ms:n:f:b")) != -1) {
+      if (o == 'm')
+         mapunmap = 1;
+      else if (o == 's')
          step = strtoul(optarg, NULL, 0);
+      else if (o == 'n')
+         draws = strtoul(optarg, NULL, 0);
       else if (o == 'f')
          frames = strtoul(optarg, NULL, 0);
       else if (o == 'b')
@@ -123,7 +144,13 @@ main(int argc, char **argv)
       else
          return 2;
    }
+   if (!step)
+      step = mapunmap ? 256 : 1u << 20;
    step = step < 256 ? 256 : step & ~255u;
+   if (mapunmap && step > STREAM)
+      step = STREAM;
+   if (draws < 4)
+      draws = 4;
 
    void *egl = dlopen("libEGL.so.1", RTLD_NOW);
    if (!egl)
@@ -156,8 +183,8 @@ main(int argc, char **argv)
       return 2;
    GET(glGetString);
    printf("renderer: %s\n", glGetString_(GL_RENDERER));
-   if (!strstr((const char *)glGetString_(GL_EXTENSIONS),
-               "GL_ARB_buffer_storage")) {
+   if (!mapunmap && !strstr((const char *)glGetString_(GL_EXTENSIONS),
+                            "GL_ARB_buffer_storage")) {
       printf("SKIP: no GL_ARB_buffer_storage\n");
       return 0;
    }
@@ -171,6 +198,8 @@ main(int argc, char **argv)
    GET(glBindBuffer);
    GET(glBufferStorage);
    GET(glBufferSubData);
+   GET(glBufferData);
+   GET(glUnmapBuffer);
    GET(glMapBufferRange);
    GET(glFlushMappedBufferRange);
    GET(glFenceSync);
@@ -213,26 +242,40 @@ main(int argc, char **argv)
    GLuint b[2];
    glGenBuffers_(2, b);
    glBindBuffer_(GL_ARRAY_BUFFER, b[0]);
-   glBufferStorage_(GL_ARRAY_BUFFER, RING, NULL,
-                    GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT |
-                       GL_MAP_COHERENT_BIT | GL_DYNAMIC_STORAGE_BIT |
-                       GL_CLIENT_STORAGE_BIT);
-   uint8_t *ring = glMapBufferRange_(
-      GL_ARRAY_BUFFER, 0, RING,
-      GL_MAP_WRITE_BIT | GL_MAP_FLUSH_EXPLICIT_BIT |
-         GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_PERSISTENT_BIT |
-         GL_MAP_COHERENT_BIT);
+   uint8_t *ring = NULL;
+   const unsigned size = mapunmap ? STREAM : RING;
+   if (mapunmap) {
+      glBufferData_(GL_ARRAY_BUFFER, STREAM, NULL, GL_STREAM_DRAW);
+   } else {
+      glBufferStorage_(GL_ARRAY_BUFFER, RING, NULL,
+                       GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT |
+                          GL_MAP_COHERENT_BIT | GL_DYNAMIC_STORAGE_BIT |
+                          GL_CLIENT_STORAGE_BIT);
+      ring = glMapBufferRange_(
+         GL_ARRAY_BUFFER, 0, RING,
+         GL_MAP_WRITE_BIT | GL_MAP_FLUSH_EXPLICIT_BIT |
+            GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_PERSISTENT_BIT |
+            GL_MAP_COHERENT_BIT);
+      if (!ring)
+         return printf("FAIL: persistent map\n"), 1;
+   }
    glBindBuffer_(GL_ELEMENT_ARRAY_BUFFER, b[1]);
-   glBufferStorage_(GL_ELEMENT_ARRAY_BUFFER, 64, NULL, GL_DYNAMIC_STORAGE_BIT);
-   if (!ring)
-      return printf("FAIL: persistent map\n"), 1;
+   if (mapunmap)
+      glBufferData_(GL_ELEMENT_ARRAY_BUFFER, 64, NULL, GL_DYNAMIC_DRAW);
+   else
+      glBufferStorage_(GL_ELEMENT_ARRAY_BUFFER, 64, NULL,
+                       GL_DYNAMIC_STORAGE_BIT);
 
    const unsigned vsize = ubyte ? 12 : 24; /* float2 position, color */
    unsigned pos = 0, fail = 0;
+   uint64_t mapped = 0, flushed = 0;
+   struct timespec t0, t1;
 
+   clock_gettime(CLOCK_MONOTONIC, &t0);
    for (unsigned f = 0; f < frames && !fail; f++) {
       glClear_(GL_COLOR_BUFFER_BIT);
-      for (unsigned q = 0; q < 4; q++) {
+      for (unsigned i = 0; i < draws; i++) {
+         const unsigned q = i % 4;
          float x0 = (q & 1) ? 0 : -1, y0 = (q & 2) ? 0 : -1;
          float p[4][2] = {{x0, y0}, {x0 + 1, y0}, {x0 + 1, y0 + 1},
                           {x0, y0 + 1}};
@@ -241,8 +284,23 @@ main(int argc, char **argv)
          uint16_t ix[6] = {3, 2, 1, 3, 1, 0};
 
          color(f, q, c);
-         if (pos + step > RING)
+         if (mapunmap) {
+            /* wined3d maps the whole buffer, discarding it when full */
+            GLbitfield fl = GL_MAP_WRITE_BIT | GL_MAP_FLUSH_EXPLICIT_BIT;
+
+            if (pos + step > size) {
+               pos = 0;
+               fl |= GL_MAP_INVALIDATE_BUFFER_BIT;
+            } else {
+               fl |= GL_MAP_UNSYNCHRONIZED_BIT;
+            }
+            ring = glMapBufferRange_(GL_ARRAY_BUFFER, 0, size, fl);
+            if (!ring)
+               return printf("FAIL: map\n"), 1;
+            mapped += size;
+         } else if (pos + step > size) {
             pos = 0;
+         }
          for (unsigned v = 0; v < 4; v++) {
             uint8_t *at = ring + pos + (3 - v) * vsize;
 
@@ -256,7 +314,12 @@ main(int argc, char **argv)
                memcpy(at + 8, fc, 16);
             }
          }
-         glFlushMappedBufferRange_(GL_ARRAY_BUFFER, pos, step);
+         /* with -m, only the bytes written, as wined3d flushes */
+         glFlushMappedBufferRange_(GL_ARRAY_BUFFER, pos,
+                                   mapunmap ? 4 * vsize : step);
+         flushed += mapunmap ? 4 * vsize : step;
+         if (mapunmap && !glUnmapBuffer_(GL_ARRAY_BUFFER))
+            return printf("FAIL: unmap\n"), 1;
          glVertexAttribPointer_(0, 2, GL_FLOAT, GL_FALSE, vsize,
                                 (void *)(uintptr_t)pos);
          glVertexAttribPointer_(1, 4, ubyte ? GL_UNSIGNED_BYTE : GL_FLOAT,
@@ -286,6 +349,13 @@ main(int argc, char **argv)
             }
       }
    }
+   clock_gettime(CLOCK_MONOTONIC, &t1);
+   if (!fail && frames)
+      printf("%.3f ms a frame (%u draws); %.1f KB mapped, %.1f KB flushed a "
+             "frame\n",
+             ((t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6) /
+                frames,
+             draws, mapped / 1024.0 / frames, flushed / 1024.0 / frames);
    if (glGetError_() != GL_NO_ERROR)
       fail = printf("FAIL: GL error\n");
    printf("%s\n", fail ? "FAIL" : "PASS");
