@@ -314,6 +314,9 @@ T3_CMD = [(0x4c4, 0), (0x4bc, 1), (0x4b8, 2), (0x404, 3), (0x408, 4), (0x414, 5)
 T3_CONST = [(0x480, 0), (0x63c, 0), (0x43c, 1)]
 # start a transfer's 3D as the task's last register use (the SGX530 needs it, below)
 XFER_KICK_LAST = False
+# A transfer's completion records the done-word store's registers in control block words
+# 0x37-0x39 (cmd base, then the address at its load and at the store) for a fault's dump.
+XFER_DONE_TRACE = False
 TRANSFERCMD_SHARED = 0xac     # ui32SharedCmdCCBOffset points here; command base is 0xac before
 
 # ---- per-core handler features (docs/porting/cores/) ------------------------

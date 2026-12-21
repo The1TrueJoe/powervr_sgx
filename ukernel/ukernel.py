@@ -2937,9 +2937,14 @@ def build(a):
     a.i("ld.a.d r9, r6, #%d [moe]" % (0x13c // 4))       # asDstSyncs[0] write-ops pending
     a.i("ld.a.d r10, r6, #%d [moe]" % (0x140 // 4))      # write-ops-complete address
     a.i("wdf")
+    if XFER_DONE_TRACE:
+        a.st_sa(SA_SELF, 0x37, 6)                        # the command base
+        a.st_sa(SA_SELF, 0x38, 10)                       # the address as loaded
     a.i("test.and.eq p0, r10, r10")                      # no complete addr -> skip
     a.i("(p0) ba xfer_dstsync_done")
     a.inc32(9, 4)                                        # pending + 1 (r4 reloaded below)
+    if XFER_DONE_TRACE:
+        a.st_sa(SA_SELF, 0x39, 10)                       # and as stored through
     a.i("st.a.d r10, #0, r9 [moe]")                      # *write-ops-complete = pending + 1
     a.i("idf")
     a.i("wdf")
