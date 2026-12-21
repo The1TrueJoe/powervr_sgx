@@ -573,7 +573,7 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 |---|---:|---|---|
 | A | 225 | non-2D texture levels: 1D, 1D/2D arrays, 3D and cube pick or fetch the wrong level; `*Offset` on 2D; cube `textureSize`; 2DShadow `tex-miplevel-selection` crashes (16) | #289; 119 left, below |
 | B | 188 | integer textures: 16-bit formats draw nothing, border colors, 32-bit LA/RGB | #234, #238; 55 left, below |
-| D | 44 | `flat` ignored (interpolated) | #232; 1 left, below |
+| D | 44 | `flat` ignored (interpolated) | #232, `copy_flat_inputs`; fixed, below |
 | F | 19 | transform feedback: `BindBufferRange`, `order`, structs, primitive restart with xfb, max varyings | fixed, below |
 | C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238; 2 left, below |
 | E | 10 | clip distances that vary per vertex don't clip | fixed, below |
@@ -622,9 +622,10 @@ results (44f883b4, every switch) these are left:
   the generated tests are under piglit's `generated_tests`, and
   `glsl-packed-back-color` was run from a local copy): 42 of 44 pass:
   the 42 generated `interpolation-{flat,none}-*` cases.
-  `interpolation-mixed` fails: a `flat` float next to a `smooth` and a
-  `noperspective` one is interpolated (0.36 to 0.58 where 0.75, the last
-  vertex's, is expected); the other two are right. `glsl-packed-back-color`
+  `interpolation-mixed` failed: a `flat` float next to a `smooth` and a
+  `noperspective` one was interpolated (0.36 to 0.58 where 0.75, the last
+  vertex's, is expected). It passes with `copy_flat_inputs` ("Flat
+  varyings"; dev 89cad27b's driver base, 2026-12-21). `glsl-packed-back-color`
   isn't a result: the board's `shader_runner` doesn't know `frontface cw`.
 - G: `bound-resource-limits` and `max-samplers` (both) pass. `minmax` (3.0,
   3.1) and `built-in constants` (1.30, 1.40) fail only on
