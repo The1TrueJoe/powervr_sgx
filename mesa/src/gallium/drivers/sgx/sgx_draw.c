@@ -2694,34 +2694,53 @@ batch_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    d->prim = prim == SGXWS_TRIANGLE_STRIP ? SGXWS_TRIANGLES : prim;
    for (unsigned k0 = 0; k0 < n; k0 += chunk) {
       unsigned c = MIN2(chunk, n - k0);
-      uint32_t *v = staging(ctx, (size_t)c * count * vertex_dwords);
+      size_t block_dwords = (size_t)count * vertex_dwords;
+      uint32_t *v = staging(ctx, c * block_dwords);
       /* (points in list order: see the points draw in sgx_draw_vbo_impl) */
       uint16_t *ix = points ? NULL : index_staging(ctx, c * out);
 
       if (!v || (!points && !ix))
          break;
-      for (unsigned k = 0; k < c; k++) {
-         uint32_t *block = v + (size_t)k * count * vertex_dwords;
+      /* the first instance's vertices fetched whole; the others copies of
+       * them with their instanced elements' values put in, fetched once */
+      instance_fetch(fk, f, n_fetch, k0);
+      if (!info->index_size) {
+         fetch_vertices(fk, n_fetch, draw->start, count, v, vertex_dwords);
+      } else {
+         for (unsigned i = 0; i < count; i++) {
+            uint32_t index = get_index(info, indices, draw->start + i) +
+                             draw->index_bias;
+            uint32_t *dst = v + (size_t)i * vertex_dwords;
 
-         instance_fetch(fk, f, n_fetch, k0 + k);
-         if (!info->index_size) {
-            fetch_vertices(fk, n_fetch, draw->start, count, block,
-                           vertex_dwords);
-         } else {
-            for (unsigned i = 0; i < count; i++) {
-               uint32_t index = get_index(info, indices, draw->start + i) +
-                                draw->index_bias;
-               uint32_t *dst = block + (size_t)i * vertex_dwords;
-
-               for (unsigned e = 0; e < n_fetch; e++) {
-                  fetch_vertex(&fk[e], index, dst);
-                  dst += fk[e].dwords;
-               }
+            for (unsigned e = 0; e < n_fetch; e++) {
+               fetch_vertex(&fk[e], index, dst);
+               dst += fk[e].dwords;
             }
          }
-         for (unsigned i = 0; !points && i < out; i++)
-            ix[k * out + i] =
-               k * count + (list ? expanded_vertex(mode, i, out) : i);
+      }
+      for (unsigned k = 1; k < c; k++) {
+         uint32_t *block = v + k * block_dwords;
+         unsigned off = 0;
+
+         memcpy(block, v, block_dwords * 4);
+         instance_fetch(fk, f, n_fetch, k0 + k);
+         for (unsigned e = 0; e < n_fetch; off += fk[e].dwords, e++) {
+            uint32_t val[4] = {0};
+
+            if (!fk[e].divisor)
+               continue;
+            fetch_vertex(&fk[e], 0, val);
+            for (unsigned i = 0; i < count; i++)
+               memcpy(block + (size_t)i * vertex_dwords + off, val,
+                      fk[e].dwords * 4);
+         }
+      }
+      if (!points) {
+         for (unsigned i = 0; i < out; i++)
+            ix[i] = list ? expanded_vertex(mode, i, out) : i;
+         for (unsigned k = 1; k < c; k++)
+            for (unsigned i = 0; i < out; i++)
+               ix[k * out + i] = ix[i] + k * count;
       }
       d->verts = v;
       d->count = c * count;
