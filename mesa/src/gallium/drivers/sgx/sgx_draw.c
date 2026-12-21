@@ -1177,10 +1177,30 @@ fetch_range(const struct fetch *f, unsigned first, unsigned n, uint32_t *dst,
          fetch_vertex(f, first + i, dst + i * vertex_dwords);
       return;
    }
+   /* the size switch out of the loop (copy_bytes) */
    if (f->raw) {
-      for (unsigned i = 0; i < n; i++, src += f->stride, o += vertex_dwords)
-         copy_bytes(o, src, f->raw_bytes);
-      return;
+      switch (f->raw_bytes) {
+      case 4:
+         for (unsigned i = 0; i < n; i++, src += f->stride, o += vertex_dwords)
+            memcpy(o, src, 4);
+         return;
+      case 8:
+         for (unsigned i = 0; i < n; i++, src += f->stride, o += vertex_dwords)
+            memcpy(o, src, 8);
+         return;
+      case 12:
+         for (unsigned i = 0; i < n; i++, src += f->stride, o += vertex_dwords)
+            memcpy(o, src, 12);
+         return;
+      case 16:
+         for (unsigned i = 0; i < n; i++, src += f->stride, o += vertex_dwords)
+            memcpy(o, src, 16);
+         return;
+      default:
+         for (unsigned i = 0; i < n; i++, src += f->stride, o += vertex_dwords)
+            memcpy(o, src, f->raw_bytes);
+         return;
+      }
    }
    switch (f->format) {
    case PIPE_FORMAT_R32G32B32A32_FLOAT:
