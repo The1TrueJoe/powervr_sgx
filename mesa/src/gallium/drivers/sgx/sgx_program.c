@@ -24,6 +24,7 @@
 #include "compiler/nir/nir_xfb_info.h"
 #include "compiler/nir/nir_builder.h"
 #include "compiler/nir/nir_builtin_builder.h"
+#include "compiler/nir/nir_control_flow.h"
 #include "compiler/nir/nir_format_convert.h"
 #include "nir/tgsi_to_nir.h"
 #include "util/format/u_format.h"
@@ -906,10 +907,9 @@ lower_instance_id(nir_builder *b, nir_intrinsic_instr *in, void *data)
  * vertices its provoking vertex's values of these inputs (sgx_draw.c
  * flat_draw), and every vertex then computes that vertex's flat outputs.
  * 0 when no flat output reads an input, or one shares an input with
- * another output or the position (that needs a variant per GL3.md, not
- * done).  Conservative: a value takes every input it is computed from, a
- * local variable every value stored in it, and any if's condition counts
- * for everything after it. */
+ * another output or the position (copy_flat_inputs).  Conservative: a value
+ * takes every input it is computed from, a local variable every value
+ * stored in it, and any if's condition counts for everything after it. */
 struct src_dep {
    const uint32_t *dep;
    uint32_t m;
@@ -972,16 +972,30 @@ out_flat(const nir_variable *var, const struct sgx_varyings *fs_vary)
    return false;
 }
 
-static uint32_t
-flat_only_inputs(nir_shader *nir, const struct sgx_varyings *fs_vary)
+/* the flat primary colour the TA's colour source iterates flat itself
+ * (assign_varyings_pass, sgx_varyings.colour) */
+static bool
+out_colour(const nir_variable *var, const struct sgx_varyings *fs_vary)
+{
+   return fs_vary && fs_vary->colour &&
+          var->data.location == VARYING_SLOT_COL0;
+}
+
+/* the inputs the flat outputs read (*flat) and those the others and the
+ * position read (*smooth); false when it can't tell.  skip_colour: the
+ * colour source's output counts in neither */
+static bool
+flat_deps(nir_shader *nir, const struct sgx_varyings *fs_vary,
+          bool skip_colour, uint32_t *flat_out, uint32_t *smooth_out)
 {
    nir_function_impl *impl = nir_shader_get_entrypoint(nir);
    bool any = false;
 
+   *flat_out = *smooth_out = 0;
    nir_foreach_shader_out_variable (var, nir)
-      any |= out_flat(var, fs_vary);
+      any |= out_flat(var, fs_vary) && !(skip_colour && out_colour(var, fs_vary));
    if (!any || !impl)
-      return 0;
+      return false;
    nir_index_ssa_defs(impl);
 
    void *mem = ralloc_context(NULL);
@@ -1030,7 +1044,9 @@ flat_only_inputs(nir_shader *nir, const struct sgx_varyings *fs_vary)
                   } else {
                      m |= dep[in->src[1].ssa->index] | cf;
                      if (var->data.mode == nir_var_shader_out) {
-                        if (out_flat(var, fs_vary))
+                        if (skip_colour && out_colour(var, fs_vary))
+                           ;
+                        else if (out_flat(var, fs_vary))
                            flat |= m;
                         else
                            smooth |= m;
@@ -1075,9 +1091,139 @@ flat_only_inputs(nir_shader *nir, const struct sgx_varyings *fs_vary)
       }
    }
    ralloc_free(mem);
-   if (bail || progress || (flat & smooth))
+   *flat_out = flat;
+   *smooth_out = smooth;
+   return !bail && !progress;
+}
+
+static uint32_t
+flat_only_inputs(nir_shader *nir, const struct sgx_varyings *fs_vary)
+{
+   uint32_t flat, smooth;
+
+   if (!flat_deps(nir, fs_vary, false, &flat, &smooth) || (flat & smooth))
       return 0;
    return flat;
+}
+
+/* A vertex program whose flat outputs share inputs with the others or the
+ * position (GL3.md "Flat varyings", step 2): the program goes twice, the
+ * second copy reading copies of the inputs its flat outputs read (new
+ * attribute slots, which the draw fetches from each primitive's provoking
+ * vertex: sgx_pipe_shader.flat_copy, flat_draw) and storing only those
+ * outputs, which the first copy no longer stores.  Not the colour source's
+ * output, flat already.  SGX_DEBUG=flatmixed: a mixed shader's draws pay
+ * the second copy and the CPU gather, where a flat value that doesn't
+ * vary per primitive was already right.  Returns the copies' slots (flat_inputs), 0 when
+ * it doesn't apply or fit 16 slots; vtx_fmt (zero-copy) gets the copies'
+ * formats. */
+static uint32_t
+copy_flat_inputs(nir_shader *nir, const struct sgx_varyings *fs_vary,
+                 struct sgx_pipe_shader *so, uint8_t *vtx_fmt)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   uint32_t flat, smooth, copies = 0;
+   unsigned loc = VERT_ATTRIB_GENERIC0, slot = 0, n = 0;
+
+   if (!impl || exec_list_length(&nir->functions) != 1 ||
+       !flat_deps(nir, fs_vary, true, &flat, &smooth) || !flat ||
+       !(flat & smooth))
+      return 0;
+   /* (globals would carry the first copy's stores into the second) */
+   nir_foreach_variable_with_modes (var, nir, nir_var_shader_temp) {
+      (void)var;
+      return 0;
+   }
+   nir_foreach_shader_in_variable (var, nir) {
+      unsigned k = glsl_count_attribute_slots(var->type, true);
+
+      loc = MAX2(loc, var->data.location + k);
+      if (var->name)
+         slot = MAX2(slot, var->data.driver_location + k);
+      if (BITFIELD_RANGE(var->data.driver_location, k) & flat)
+         n += k;
+   }
+   if (!n || slot + n > 16)
+      return 0;
+
+   void *mem = ralloc_context(NULL);
+   struct hash_table *in_copy = _mesa_pointer_hash_table_create(mem);
+   struct hash_table *remap = _mesa_pointer_hash_table_create(mem);
+   struct set *first = _mesa_pointer_set_create(mem);
+
+   nir_foreach_shader_in_variable_safe (var, nir) {
+      unsigned k = glsl_count_attribute_slots(var->type, true);
+
+      if (!(BITFIELD_RANGE(var->data.driver_location, k) & flat))
+         continue;
+      nir_variable *c = nir_variable_create(nir, nir_var_shader_in, var->type,
+                                            NULL);
+
+      c->data = var->data;
+      c->data.location = loc;
+      c->data.driver_location = slot;
+      nir_variable_set_namef(nir, c, "sgx_flat%u", slot);
+      nir->info.inputs_read |= BITFIELD64_RANGE(loc, k);
+      for (unsigned j = 0; j < k; j++) {
+         so->flat_copy[slot + j] = var->data.driver_location + j + 1;
+         if (vtx_fmt)
+            vtx_fmt[slot + j] = vtx_fmt[var->data.driver_location + j];
+      }
+      copies |= BITFIELD_RANGE(slot, k);
+      _mesa_hash_table_insert(in_copy, var, c);
+      loc += k;
+      slot += k;
+   }
+   /* the second copy's own locals */
+   nir_foreach_function_temp_variable (var, impl)
+      _mesa_hash_table_insert(remap, var, NULL);
+   hash_table_foreach (remap, e)
+      e->data = nir_local_variable_create(impl, ((nir_variable *)e->key)->type,
+                                          ((nir_variable *)e->key)->name);
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr (instr, block)
+         _mesa_set_add(first, instr);
+   }
+
+   nir_cf_list body, second;
+
+   nir_cf_extract(&body, nir_before_impl(impl), nir_after_impl(impl));
+   nir_cf_list_clone(&second, &body, &impl->cf_node, remap);
+   nir_cf_reinsert(&body, nir_after_impl(impl));
+   nir_cf_reinsert(&second, nir_after_impl(impl));
+
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr_safe (instr, block) {
+         bool in_first = _mesa_set_search(first, instr);
+
+         if (instr->type == nir_instr_type_deref && !in_first) {
+            nir_deref_instr *d = nir_instr_as_deref(instr);
+            struct hash_entry *e = d->deref_type == nir_deref_type_var
+                                      ? _mesa_hash_table_search(in_copy, d->var)
+                                      : NULL;
+
+            if (e)
+               d->var = e->data;
+            continue;
+         }
+         if (instr->type != nir_instr_type_intrinsic ||
+             nir_instr_as_intrinsic(instr)->intrinsic != nir_intrinsic_store_deref)
+            continue;
+         nir_variable *var = nir_intrinsic_get_var(nir_instr_as_intrinsic(instr), 0);
+
+         if (!var || var->data.mode != nir_var_shader_out)
+            continue;
+         bool copied = out_flat(var, fs_vary) && !out_colour(var, fs_vary);
+
+         if (copied == in_first)
+            nir_instr_remove(instr);
+      }
+   }
+   nir_progress(true, impl, nir_metadata_none);
+   ralloc_free(mem);
+   NIR_PASS(_, nir, nir_opt_dce);
+   NIR_PASS(_, nir, nir_opt_dead_cf);
+   return copies;
 }
 
 /* gl_VertexID of a vertex program (docs/GL3.md, "Crossing the
@@ -5694,8 +5840,14 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       so->vertex_id_int = vid.ints;
    }
    NIR_PASS(_, nir, nir_opt_dce);
-   if (vertex)
+   if (vertex) {
+      memset(so->flat_copy, 0, sizeof(so->flat_copy));
       so->flat_inputs = flat_only_inputs(nir, fs_vary);
+      if (!so->flat_inputs && fs_vary && !screen->core->host_tiled &&
+          (sgx_drv_debug & SGX_DEBUG_FLAT_MIXED))
+         so->flat_inputs =
+            copy_flat_inputs(nir, fs_vary, so, vtx_fmt ? opts.vtx_fmt : NULL);
+   }
    remap_legacy_varyings(nir, fs_vary);
    /* A scalar flat int read into a highp uint keeps two exact rows: that is
     * a layout decision, made here from the fragment consumer.  The NaN guard

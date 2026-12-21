@@ -57,6 +57,7 @@
 #define SGX_DEBUG_SHADOW_PCF         (1ull << 40)
 #define SGX_DEBUG_NO_INST_BATCH      (1ull << 41)
 #define SGX_DEBUG_NORM16             (1ull << 42)
+#define SGX_DEBUG_FLAT_MIXED         (1ull << 43)
 
 extern uint64_t sgx_drv_debug;
 struct sgx_screen;
