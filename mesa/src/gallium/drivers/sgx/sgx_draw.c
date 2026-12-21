@@ -477,10 +477,13 @@ clear_target(struct pipe_context *pctx, unsigned buffers,
    for (unsigned c = 0; c < planes; c++) {
       union pipe_color_union v = {.ui = {color->ui[c]}};
 
-      /* RGB10_A2: the value its 10- or 2-bit channel holds, as a draw
-       * writes it (rt_unorm10) */
-      if (sgx_cbuf(ctx)->format == PIPE_FORMAT_R10G10B10A2_UNORM) {
-         float m = c == 3 ? 3.0f : 1023.0f;
+      /* a unorm one (RGB10_A2, 16-bit): the value its channel holds, as
+       * a draw writes it (rt_unorm) */
+      if (sgx_tex_unorm_planes(sgx_cbuf(ctx)->format)) {
+         float m = (float)((1u << util_format_get_component_bits(
+                                     sgx_cbuf(ctx)->format,
+                                     UTIL_FORMAT_COLORSPACE_RGB, c)) -
+                           1);
 
          v.f[0] = floorf(CLAMP(color->f[c], 0.0f, 1.0f) * m + 0.5f) / m;
       }
@@ -1781,6 +1784,14 @@ mem_consts(struct sgx_context *ctx, mesa_shader_stage stage,
    m->n_bases = so->n_mem_bases;
    for (unsigned j = 0; j < so->n_mem_bases; j++)
       m->base[j] = base + so->mem_base_slot[j];
+}
+
+void
+sgx_draw_mem_consts(struct sgx_context *ctx, mesa_shader_stage stage,
+                    const struct sgx_pipe_shader *so, uint32_t *block, unsigned base,
+                    struct sgxws_const_mem *m)
+{
+   mem_consts(ctx, stage, so, block, base, m);
 }
 
 /* Every set the fragment program iterates or samples with must be one the

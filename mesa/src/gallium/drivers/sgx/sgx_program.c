@@ -1841,8 +1841,6 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       why = "a vertex program";
    else if (out->writes_depth || out->n_code1)
       why = "gl_FragDepth";
-   else if (out->mem_dwords)
-      why = "constants past sa127";
    else if (vary->colour)
       why = "the vertex colour";
    for (unsigned j = 0; !why && j < info->n_deps; j++)
@@ -3476,18 +3474,22 @@ blend_plane(nir_builder *b, const nir_variable *out, nir_def *v,
    return nir_vector_insert_imm(b, v, r, c);
 }
 
-/* RGB10_A2's channels at the step its 10-bit RGB and 2-bit alpha hold, so a
- * later blend reads back what readback packs: floor(v * max + 0.5) / max,
- * v already in [0, 1] */
+/* A unorm target's channels at the step the format holds (RGB10_A2: 10-bit
+ * RGB and 2-bit alpha; 16 bits), so a later blend reads back what readback
+ * packs: floor(v * max + 0.5) / max, v already in [0, 1] */
 static nir_def *
-round_unorm10(nir_builder *b, nir_def *v)
+round_unorm(nir_builder *b, nir_def *v, enum pipe_format format)
 {
    nir_def *m[4], *r[4];
 
    for (unsigned i = 0; i < v->num_components; i++) {
-      m[i] = nir_imm_floatN_t(b, i == 3 ? 3.0 : 1023.0, v->bit_size);
-      r[i] = nir_imm_floatN_t(b, i == 3 ? 1.0 / 3.0 : 1.0 / 1023.0,
-                              v->bit_size);
+      unsigned bits = util_format_get_component_bits(
+         format, UTIL_FORMAT_COLORSPACE_RGB, i);
+      /* (a channel the format lacks isn't stored) */
+      double max = (double)((1u << (bits ? bits : 16)) - 1);
+
+      m[i] = nir_imm_floatN_t(b, max, v->bit_size);
+      r[i] = nir_imm_floatN_t(b, 1.0 / max, v->bit_size);
    }
    unsigned n = v->num_components;
    nir_def *k =
@@ -3536,14 +3538,14 @@ pack_int_outputs(nir_shader *nir, unsigned kind,
           * the old one's place) */
          b.cursor = nir_before_instr(instr);
          nir_def *v = st->src[1].ssa;
-         if (so->rt_unorm10)
+         if (so->rt_unorm)
             v = nir_fsat(&b, v);
          if (blend)
             v = blend_plane(&b, out, v, kind, so);
          if (so->rt_ufloat)
             v = nir_fmax(&b, v, nir_imm_floatN_t(&b, 0.0, v->bit_size));
-         if (so->rt_unorm10)
-            v = round_unorm10(&b, nir_fsat(&b, v));
+         if (so->rt_unorm)
+            v = round_unorm(&b, nir_fsat(&b, v), so->rt_unorm);
          nir_def *word = pack_word(&b, v, nir_intrinsic_write_mask(st), kind);
          out->type = glsl_uint_type();
          nir_store_deref(&b, nir_build_deref_var(&b, out), word, 0x1);
@@ -7299,8 +7301,10 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
       rt_int && sgx_cbuf(ctx)->format == PIPE_FORMAT_R11G11B10_FLOAT;
    bool rt_sint =
       rt_int == 1 && util_format_is_pure_sint(sgx_cbuf(ctx)->format);
-   bool rt_unorm10 =
-      rt_int && sgx_cbuf(ctx)->format == PIPE_FORMAT_R10G10B10A2_UNORM;
+   enum pipe_format rt_unorm =
+      rt_int && sgx_tex_unorm_planes(sgx_cbuf(ctx)->format)
+         ? sgx_cbuf(ctx)->format
+         : PIPE_FORMAT_NONE;
    uint8_t rt_dst_alpha = 0;
    /* an sRGB colour buffer: encoded, and blended in the program
     * (lower_srgb_output), with the blend the variant's */
@@ -7351,7 +7355,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
                 u == PIPE_BLENDFACTOR_CONST_ALPHA) {
                for (unsigned c = 0; c < 4; c++)
                   rt_blend_color[c] =
-                     srgb || rt_unorm10
+                     srgb || rt_unorm
                         ? CLAMP(ctx->blend_color.color[c], 0.0f, 1.0f)
                           : ctx->blend_color.color[c];
             }
@@ -7370,7 +7374,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
           fs->variants_srgb[i]->rt_ufloat == rt_ufloat &&
           fs->variants_srgb[i]->rt_sint == rt_sint &&
           fs->variants_srgb[i]->rt_565 == rt_565 &&
-          fs->variants_srgb[i]->rt_unorm10 == rt_unorm10 &&
+          fs->variants_srgb[i]->rt_unorm == rt_unorm &&
           fs->variants_srgb[i]->rt_dst_alpha == rt_dst_alpha &&
           fs->variants_srgb[i]->rt_target == rt_target &&
           fs->variants_srgb[i]->rt_srgb == rt_srgb &&
@@ -7395,7 +7399,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
    (*slot)->rt_ufloat = rt_ufloat;
    (*slot)->rt_sint = rt_sint;
    (*slot)->rt_565 = rt_565;
-   (*slot)->rt_unorm10 = rt_unorm10;
+   (*slot)->rt_unorm = rt_unorm;
    (*slot)->rt_dst_alpha = rt_dst_alpha;
    (*slot)->rt_target = rt_target;
    (*slot)->rt_srgb = rt_srgb;
