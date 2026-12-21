@@ -13,6 +13,7 @@
 #include "util/u_debug.h"
 #include "util/u_memory.h"
 #include "util/u_screen.h"
+#include "util/xmlconfig.h"
 
 #include "sgx_context.h"
 #include "sgx_core.h"
@@ -62,6 +63,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "depth and stencil not kept across renders (no ZLS load or store)"},
    {"noglsl130", SGX_DEBUG_NO_GLSL130,
     "no GLSL 1.30 or native integers, and so no ES 3.0, EXT_texture_integer, uniform blocks or vertex texture fetch: GLSL ES 1.00's float path alone, as 0.2 did"},
+   {"nogrowrings", SGX_DEBUG_NO_GROW_RINGS,
+    "SGX545: frame rings of ~20 MB a slot a context from the start, as before #358, not chunks that start small and grow"},
    {"nativeints", SGX_DEBUG_NATIVE_INTS,
     "GLSL 1.10/1.20 and GLSL ES 1.00 programs get the native integers too, not floats (#336)"},
    {"nomrt", SGX_DEBUG_NO_MRT,
@@ -90,6 +93,10 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "ES 2.0's varying limits, not ES 3.0's 16 vec4 (64 components) out of a vertex program and into a fragment one (Chromium's ES 3.0 contexts require them; the hardware's ten texture coordinate sets hold 40, and a program past them fails to link, with the reason)"},
    {"noborder", SGX_DEBUG_NO_BORDER,
     "CLAMP_TO_BORDER (and GL_CLAMP under LINEAR) clamped to the edge by the TPU, as 0.2.4 and earlier did, not the border color in the program"},
+   {"exactexp", SGX_DEBUG_EXACT_EXP2,
+    "highp exp2 (and so exp, pow, sinh, tanh) exact near one, 1 + x*ln2 where the hardware returns 1.0 (four more instructions each)"},
+   {"shadowpcf", SGX_DEBUG_SHADOW_PCF,
+    "a LINEAR shadow sample's four compares filtered in the shader (percentage closer, as ES 3.0 asks), not one compare of the nearest texel: about 4x the sample's cost (docs/GL3.md; also driconf sgx_shadow_pcf)"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
     "send SGX_FLUSH_HW_RENDER_TARGET at a target's destruction (hangs a srvinit microkernel)"},
    DEBUG_NAMED_VALUE_END};
@@ -727,6 +734,11 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
    if (!screen)
       return NULL;
    sgx_drv_debug = debug_get_option_sgx_drv_debug();
+   /* A frontend that parsed no driconf (EGL surfaceless) passes an empty cache. */
+   if (config && config->options && config->options->info &&
+       driCheckOption(config->options, "sgx_shadow_pcf", DRI_BOOL) &&
+       driQueryOptionb(config->options, "sgx_shadow_pcf"))
+      sgx_drv_debug |= SGX_DEBUG_SHADOW_PCF;
    screen->fd = screen->dev_fd = fd;
    simple_mtx_lock(&kept_lock);
    if (kept.fd >= 0) {
@@ -747,6 +759,7 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
       .frame_gap_us = debug_get_option_sgx_frame_gap_us(),
       .slots = debug_get_option_sgx_slots(),
       .state_always = debug_get_option_sgx_state_always(),
+      .grow_rings = !(sgx_drv_debug & SGX_DEBUG_NO_GROW_RINGS),
       .pb_pages = debug_get_option_sgx_pb_pages(),
    };
 

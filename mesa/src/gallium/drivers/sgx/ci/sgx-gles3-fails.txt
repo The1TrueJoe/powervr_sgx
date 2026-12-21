@@ -7,43 +7,6 @@
 # fbo.blit
 dEQP-GLES3.functional.fbo.blit.depth_stencil.depth_component16_scale,Fail
 
-# fbo.color
-dEQP-GLES3.functional.fbo.color.tex3d.r11f_g11f_b10f,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.r16f,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.r16i,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.r16ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.r32f,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.r32i,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.r32ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.r8,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.r8i,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.r8ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rg16f,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rg16i,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rg16ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rg32f,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rg32i,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rg32ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rg8,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rg8i,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rg8ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgb10_a2,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgb10_a2ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgb16f,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgb5_a1,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgb8,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba16f,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba16i,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba16ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba32f,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba32i,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba32ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba4,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba8,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba8i,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba8ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.srgb8_alpha8,Fail
-
 # fbo.invalidate
 dEQP-GLES3.functional.fbo.invalidate.sub.unbind_blit_depth,Fail
 dEQP-GLES3.functional.fbo.invalidate.sub.unbind_blit_msaa_depth,Fail

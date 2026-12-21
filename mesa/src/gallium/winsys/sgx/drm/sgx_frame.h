@@ -79,6 +79,7 @@ struct sgxws_dev {
    bool flush_rt; /* sgxws_dev_options */
    unsigned frame_gap_us;
    bool state_always; /* every draw its own programs and TA state */
+   bool grow_rings;
    unsigned slots;
    int dry_run;
    unsigned ta_split; /* sgxws_dev_options */
@@ -112,6 +113,14 @@ struct sgxws_bo_impl {
  * is then a copy the backend uploads, [0, uploaded) on the GPU already. */
 #define SGXWS_MAX_SLOTS 8
 
+/* A growing ring's slot: the chunks its frame recorded into, the last one
+ * current (sgx_frame.c, ring_chunk) */
+struct sgxws_ring_slot {
+   struct sgxws_bo *bo;
+   unsigned n, cap;
+   uint32_t bytes; /* their sizes together */
+};
+
 struct sgxws_ring {
    struct sgxws_bo bo;
    uint32_t size;
@@ -122,6 +131,12 @@ struct sgxws_ring {
    /* PDS rings: the slot's last programs, for a draw that needs one again
     * (NULL: not kept) */
    struct sgxws_pds_memo *memo;
+   /* growing (SGXWS_MAX_SLOTS of slot): bo is the persistent part alone until
+    * the mark, then a copy of the slot's current chunk */
+   enum sgx_heap heap;
+   struct sgxws_bo base;
+   struct sgxws_ring_slot *slot; /* NULL: parts of bo */
+   uint32_t want, cap; /* a slot's first chunk; the most a frame takes */
 };
 
 /* USSE program code: chunks, each only appended to (powervr_sgx checks code

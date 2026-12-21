@@ -2992,6 +2992,18 @@ lower_shadow_sample(nir_builder *b, nir_tex_instr *tex, void *data)
    return true;
 }
 
+struct shadow_filter_data {
+   uint32_t full;  /* LINEAR in-level minifier: always four taps */
+   uint32_t mag;   /* NEAREST minifier, LINEAR magnifier: taps when LOD <= 0 */
+   uint32_t mip;   /* mipmapped shadow units: pick the level in the shader */
+   uint32_t mip_lin; /* of those, LINEAR between two levels */
+};
+
+static nir_def *grad_lod(nir_builder *b, nir_tex_instr *tex, nir_def *dx,
+                         nir_def *dy);
+static void npot_pick(nir_builder *b, nir_def *lod, nir_def *top, bool lin,
+                      nir_def **l0, nir_def **l1, nir_def **f);
+
 /* The view's swizzle on a shadow sample's result: the compiler reads a
  * marked sample as GL's (r, 0, 0, 1), so only a view that says anything
  * else is expanded (X the compare, Y and Z 0, W 1).  After the taps, so the
@@ -3036,33 +3048,27 @@ lower_shadow_swizzle(nir_builder *b, nir_tex_instr *tex, void *data)
  * and the mix are the shader's, as for an sRGB-filtered unit
  * (lower_srgb_filter).  After lower_shadow_sample, so each tap is a .pcf.
  * data: the units (shadow_lin). */
-static bool
-lower_shadow_filter(nir_builder *b, nir_tex_instr *tex, void *data)
+/* The four comparisons of one mip level, at that level's texel centres.
+ * sz is the level's size (SGX_K_TEXSIZE of the base level scaled by 2^-l),
+ * l the level itself (NULL for an unmipped sample), lod the sample's LOD.
+ * The clones inherit the sample's explicit LOD, so a level's taps have to
+ * carry theirs: the TPU picks the level from the LOD, not from the word it
+ * reads at level zero. */
+static nir_def *
+shadow_filter_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *sz,
+                    nir_def *l, nir_def *lod, bool mag)
 {
-   uint32_t units = *(const uint32_t *)data;
-   int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
-
-   if (!(tex->backend_flags & SGX_TEX_PCF) || ci < 0 ||
-       tex->texture_index >= SGX_K_TEXSIZE_UNITS ||
-       !(units >> tex->texture_index & 1))
-      return false;
-   b->cursor = nir_before_instr(&tex->instr);
    nir_def *coord = tex->src[ci].src.ssa;
-   /* 2-D only: a cube's four taps need the face's frame (a compare of a
-    * cube is the sampler's, one texel) */
-   if (coord->num_components < 2 || tex->sampler_dim != GLSL_SAMPLER_DIM_2D)
-      return false;
-   nir_def *sz = nir_load_uniform(
-      b, 2, 32, nir_imm_int(b, 0),
-      .base = SGX_K_TEXSIZE + 2 * tex->texture_index, .range = 2,
-      .dest_type = nir_type_float32);
    nir_def *st = nir_trim_vector(b, coord, 2);
    nir_def *u = nir_fadd_imm(b, nir_fmul(b, st, sz), -0.5);
    nir_def *i0 = nir_ffloor(b, u);
    nir_def *f = nir_fsub(b, u, i0);
    nir_def *t[4];
-   /* a tap: the same sample at one of the four texels' centres, the
-    * coordinate in the 0..1 the state's words are indexed in */
+   /* the level's LOD is a source of each clone, so it must be defined
+    * before the clones are inserted at the same cursor (a def inserted
+    * afterwards has no register when the backend schedules the taps) */
+   nir_def *lf = l ? nir_i2f32(b, l) : NULL;
+
    for (unsigned k = 0; k < 4; k++) {
       nir_tex_instr *tap = nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
       nir_def *c = nir_fadd(b, i0,
@@ -3074,6 +3080,12 @@ lower_shadow_filter(nir_builder *b, nir_tex_instr *tex, void *data)
                       nir_channel(b, coord, 2));
       nir_builder_instr_insert(b, &tap->instr);
       nir_src_rewrite(&tap->src[ci].src, c);
+      if (lf) {
+         int li = nir_tex_instr_src_index(tap, nir_tex_src_lod);
+
+         if (li >= 0)
+            nir_src_rewrite(&tap->src[li].src, lf);
+      }
       t[k] = &tap->def;
    }
    unsigned n = tex->def.num_components;
@@ -3082,7 +3094,104 @@ lower_shadow_filter(nir_builder *b, nir_tex_instr *tex, void *data)
    nir_def *r = nir_flrp(b, nir_flrp(b, t[0], t[1], fx),
                          nir_flrp(b, t[2], t[3], fx), fy);
 
-   nir_def_rewrite_uses_after(&tex->def, r);
+   /* A NEAREST in-level minifier keeps one tap when minified; the LINEAR
+    * magnifier's four taps are only for LOD <= 0. */
+   if (mag) {
+      nir_def *hi = nir_fge_imm(b, f, 0.5f);
+      nir_def *sx = nir_channel(b, hi, 0), *sy = nir_channel(b, hi, 1);
+      nir_def *one = nir_bcsel(b, sy, nir_bcsel(b, sx, t[3], t[2]),
+                                    nir_bcsel(b, sx, t[1], t[0]));
+      nir_def *m = lod;
+
+      if (!m) {
+         int xi = nir_tex_instr_src_index(tex, nir_tex_src_ddx);
+         int yi = nir_tex_instr_src_index(tex, nir_tex_src_ddy);
+         int li = nir_tex_instr_src_index(tex, nir_tex_src_lod);
+
+         if (xi >= 0 && yi >= 0)
+            m = grad_lod(b, tex, tex->src[xi].src.ssa,
+                         tex->src[yi].src.ssa);
+         else if (li >= 0) {
+            nir_def *x = tex->src[li].src.ssa;
+
+            m = x->bit_size == 32 ? x : nir_f2f32(b, x);
+         } else if (!tex->instr.block->divergent)
+            m = grad_lod(b, tex, nir_ddx_coarse(b, coord),
+                         nir_ddy_coarse(b, coord));
+      }
+      /* Magnification is LOD <= 0, not LOD < 0: dEQP's lodThreshold is 0
+       * and it requires the magnifier's filter at LOD 0 exactly. */
+      if (m)
+         r = nir_bcsel(b, nir_flt(b, nir_imm_float(b, 0.0f), m), one, r);
+   }
+   return r;
+}
+
+static bool
+lower_shadow_filter(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   const struct shadow_filter_data *d = data;
+   unsigned unit = tex->texture_index;
+   int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+
+   if (!(tex->backend_flags & SGX_TEX_PCF) || ci < 0 ||
+       unit >= SGX_K_TEXSIZE_UNITS || !((d->full | d->mag) >> unit & 1))
+      return false;
+   b->cursor = nir_before_instr(&tex->instr);
+   nir_def *coord = tex->src[ci].src.ssa;
+   /* 2-D only: a cube's four taps need the face's frame (a compare of a
+    * cube is the sampler's, one texel) */
+   if (coord->num_components < 2 || tex->sampler_dim != GLSL_SAMPLER_DIM_2D)
+      return false;
+   nir_def *sz = nir_load_uniform(
+      b, 2, 32, nir_imm_int(b, 0),
+      .base = SGX_K_TEXSIZE + 2 * tex->texture_index, .range = 2,
+      .dest_type = nir_type_float32);
+   nir_def *r;
+
+   if (d->mip >> unit & 1) {
+      int li = nir_tex_instr_src_index(tex, nir_tex_src_lod);
+
+      /* A mipmapped depth chain takes lower_lod_ctl: its sample carries the
+       * clamped LOD and no derivatives.  The TPU cannot walk the depth chain
+       * and the compare's result for two levels has to be blended here. */
+      if (li < 0)
+         return false;
+      nir_def *lod = tex->src[li].src.ssa;
+
+      if (lod->bit_size != 32)
+         lod = nir_f2f32(b, lod);
+      nir_def *top = nir_f2i32(
+         b, nir_fceil(b, nir_load_uniform(
+                    b, 1, 32, nir_imm_int(b, 0),
+                    .base = SGX_K_LOD + 3 * tex->texture_index + 2,
+                    .range = 1, .dest_type = nir_type_float32)));
+      nir_def *l0, *l1, *f;
+
+      npot_pick(b, lod, top, (d->mip_lin >> unit & 1) != 0, &l0, &l1, &f);
+      nir_def *e0 = nir_fexp2(b, nir_fneg(b, nir_i2f32(b, l0)));
+      nir_def *sz0 = nir_fmul(b, sz, nir_replicate(b, e0, 2));
+
+      r = shadow_filter_level(b, tex, ci, sz0, l0, lod,
+                              (d->mag >> unit & 1) != 0);
+      if (l1) {
+         nir_def *e1 = nir_fexp2(b, nir_fneg(b, nir_i2f32(b, l1)));
+         nir_def *sz1 = nir_fmul(b, sz, nir_replicate(b, e1, 2));
+         nir_def *r1 = shadow_filter_level(b, tex, ci, sz1, l1, lod,
+                                           (d->mag >> unit & 1) != 0);
+
+         r = nir_flrp(b, r, r1,
+                      nir_f2fN(b, nir_replicate(b, f, r->num_components),
+                               r->bit_size));
+      }
+   } else {
+      r = shadow_filter_level(b, tex, ci, sz, NULL, NULL,
+                              (d->mag >> unit & 1) != 0);
+   }
+   /* (the mix is built before the sample: the two-argument rewrite takes
+    * the mix's own instruction as "after" and walks back past the block's
+    * head, faulting in nir_instr_prev(NULL)) */
+   nir_def_rewrite_uses_after_instr(&tex->def, r, &tex->instr);
    return true;
 }
 
@@ -5297,6 +5406,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    uint32_t lod_ctl = so->lod_ctl;
 
    opts.verbose = (sgx_drv_debug & SGX_DEBUG_NIR) != 0;
+   opts.exact_exp2 = (sgx_drv_debug & SGX_DEBUG_EXACT_EXP2) != 0;
    /* The point size (st gives every vertex program one) is an output only
     * for points: elsewhere it costs a dword a vertex in the parameter buffer
     * and rounds the vertex up to the next four (the DDK's triangles carry
@@ -5553,9 +5663,13 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                   nir_metadata_control_flow, &ref_clamp);
          /* (the taps clone the marked sample; the view's swizzle then goes on
           * their mix) */
-         if (shadow_lin)
+         if (shadow_lin || so->shadow_lin_mag) {
+            struct shadow_filter_data sf = {shadow_lin, so->shadow_lin_mag,
+                                            so->shadow_mip, so->shadow_mip_lin};
+
             NIR_PASS(_, nir, nir_shader_tex_pass, lower_shadow_filter,
-                     nir_metadata_control_flow, &shadow_lin);
+                     nir_metadata_control_flow, &sf);
+         }
          NIR_PASS(_, nir, nir_shader_tex_pass, lower_shadow_swizzle,
                   nir_metadata_control_flow, so);
       }
@@ -6470,7 +6584,8 @@ struct tex_key {
    uint8_t compare[PIPE_MAX_SAMPLERS];
    /* and the shadow state the sampler now owns: fixed-point reference clamps
     * and the units whose LINEAR comparisons are four taps in the shader */
-   uint32_t ref_clamp, shadow_lin;
+   uint32_t ref_clamp, shadow_lin, shadow_lin_mag;
+   uint32_t shadow_mip, shadow_mip_lin;
    uint32_t dep_mip, lod_ctl, es2_mag, npot, npot_lin, ofs, ofs_lin;
    /* the vertex stage's: a program adding the polygon offset's constant term
     * (lower_poly_offset), the draw's rasterizer state */
@@ -6751,11 +6866,39 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
                any_cmp = true;
             if (!util_format_is_float(v->format))
                k->ref_clamp |= 1u << unit;
-            /* (the four taps of lower_shadow_filter crash Mesa, not
-             * measured yet: off until they don't) */
-            if (0 && (ss->mag_img_filter == PIPE_TEX_FILTER_LINEAR ||
-                      ss->min_img_filter == PIPE_TEX_FILTER_LINEAR))
-               k->shadow_lin |= 1u << unit;
+            /* The TPU does not filter the F32 depth nor the compare's
+             * result: a LINEAR sampler's four comparisons and their mix
+             * are the shader's (lower_shadow_filter).  With a NEAREST
+             * in-level minifier and a LINEAR magnifier the four taps are
+             * only for magnification; a minified sample keeps one compare
+             * (lower_shadow_filter decides it from the LOD).  SGX530 keeps
+             * every compare in the shader (host_tiled) and never takes
+             * either path.  The taps cost about 4x one compare, so they
+             * are opt-in (SGX_DEBUG=shadowpcf, driconf sgx_shadow_pcf):
+             * by default a LINEAR compare is the nearest texel's. */
+            if (!host_tiled && (sgx_drv_debug & SGX_DEBUG_SHADOW_PCF) &&
+                ss->mag_img_filter == PIPE_TEX_FILTER_LINEAR) {
+               if (ss->min_img_filter == PIPE_TEX_FILTER_LINEAR)
+                  k->shadow_lin |= 1u << unit;
+               else
+                  k->shadow_lin_mag |= 1u << unit;
+               /* The TPU walks neither a depth chain nor the four compares
+                * of two levels: the program picks the level from the LOD
+                * and blends the compares of the two levels a LINEAR mip
+                * filter uses.  An explicit LOD makes that possible on a full
+                * chain too, where lod_ctl_unit() alone would leave it to the
+                * TPU.  Only along with the four taps: without them the
+                * single compare stays the sampler's, as dev. */
+               if (!host_tiled && unit < SGX_K_LOD_UNITS &&
+                   unit < SGX_K_TEXSIZE_UNITS &&
+                   ss->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
+                   v->u.tex.last_level > v->u.tex.first_level) {
+                  k->shadow_mip |= 1u << unit;
+                  if (ss->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR)
+                     k->shadow_mip_lin |= 1u << unit;
+                  k->lod_ctl |= 1u << unit;
+               }
+            }
          }
       }
       /* An X8 colour format is sampled as its alpha twin (sgx_tex_format), so
@@ -6806,7 +6949,8 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
    return k->srgb || k->srgb_filter || k->plane || any_swz || k->not_bgra ||
           k->r32x4 || k->r32x2 || k->srgb16 || k->snorm || k->wrap_rep ||
           k->wrap_mir || k->border || k->dep_mip || k->lod_ctl || k->es2_mag ||
-          k->seamless || any_buf || (!host_tiled && (any_cmp || k->ref_clamp));
+          k->seamless || any_buf || (!host_tiled &&
+          (any_cmp || k->ref_clamp || k->shadow_lin || k->shadow_lin_mag));
 }
 
 static bool
@@ -6823,6 +6967,9 @@ tex_key_is(const struct sgx_pipe_shader *v, const struct tex_key *k)
           v->border_lin == k->border_lin && v->border_zero == k->border_zero &&
           !memcmp(v->compare, k->compare, sizeof(k->compare)) &&
           v->ref_clamp == k->ref_clamp && v->shadow_lin == k->shadow_lin &&
+          v->shadow_lin_mag == k->shadow_lin_mag &&
+          v->shadow_mip == k->shadow_mip &&
+          v->shadow_mip_lin == k->shadow_mip_lin &&
           !memcmp(v->swz, k->swz, sizeof(k->swz)) && v->dep_mip == k->dep_mip &&
           v->lod_ctl == k->lod_ctl && v->es2_mag == k->es2_mag &&
           v->seamless == k->seamless &&
@@ -6859,6 +7006,9 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
    memcpy(v->compare, k->compare, sizeof(k->compare));
    v->ref_clamp = k->ref_clamp;
    v->shadow_lin = k->shadow_lin;
+   v->shadow_lin_mag = k->shadow_lin_mag;
+   v->shadow_mip = k->shadow_mip;
+   v->shadow_mip_lin = k->shadow_mip_lin;
    v->dep_mip = k->dep_mip;
    v->lod_ctl = k->lod_ctl;
    v->es2_mag = k->es2_mag;
