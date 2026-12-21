@@ -101,6 +101,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "a LINEAR shadow sample's four compares filtered in the shader (percentage closer, as ES 3.0 asks), not one compare of the nearest texel: about 4x the sample's cost (docs/GL3.md; also driconf sgx_shadow_pcf)"},
    {"norm16", SGX_DEBUG_NORM16,
     "16-bit norm textures (GL 3.0's R16, RG16, RGBA16, GL 3.1's snorm ones) kept at 16 bits as F32 planes, filtered in the shader, R16, RG16 and RGBA16 rendered: not stored as 8-bit ones; turns on ARB_ES3_compatibility (desktop) and EXT_texture_norm16 (ES)"},
+   {"flatmixed", SGX_DEBUG_FLAT_MIXED,
+    "flat outputs computed from inputs that interpolated outputs or the position also read: the provoking vertex's value (the vertex program goes twice, the draw gathered on the CPU), not interpolated"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
     "send SGX_FLUSH_HW_RENDER_TARGET at a target's destruction (hangs a srvinit microkernel)"},
    DEBUG_NAMED_VALUE_END};

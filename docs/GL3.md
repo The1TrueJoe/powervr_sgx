@@ -229,7 +229,7 @@ step 2 isn't done). A draw that captures goes twice: the capture with
 nothing drawn (each vertex's own outputs), then the flat draw with its
 stores in the scratch buffer. Points need nothing.
 
-**Done (2026-12-21), the rest of step 2.** A flat output that shares an
+**Done (2026-12-21), the rest of step 2, opt-in (`SGX_DEBUG=flatmixed`).** A flat output that shares an
 input with a smooth one or the position (piglit `interpolation-mixed`: a
 flat, a smooth and a noperspective float all from one attribute) runs the
 vertex program twice (`copy_flat_inputs`). The second copy reads copies
@@ -241,7 +241,10 @@ copies don't fit 16 slots, or the program has globals or more than one
 function: those still interpolate. The colour source's flat colour isn't
 copied (it is flat already), so `glShadeModel(GL_FLAT)` draws whose
 colour shares inputs with the position compile as before. A program
-with no such output compiles as before.
+with no such output compiles as before. Opt-in because a mixed shader's
+draws then pay the second copy and the CPU gather, where a flat value
+that doesn't vary within a primitive (piglit `fs-int-interpolation`) was
+already right and fast.
 
 ## GL 3.1
 
@@ -573,7 +576,7 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 |---|---:|---|---|
 | A | 225 | non-2D texture levels: 1D, 1D/2D arrays, 3D and cube pick or fetch the wrong level; `*Offset` on 2D; cube `textureSize`; 2DShadow `tex-miplevel-selection` crashes (16) | #289; 119 left, below |
 | B | 188 | integer textures: 16-bit formats draw nothing, border colors, 32-bit LA/RGB | #234, #238; 55 left, below |
-| D | 44 | `flat` ignored (interpolated) | #232, `copy_flat_inputs`; fixed, below |
+| D | 44 | `flat` ignored (interpolated) | #232; `interpolation-mixed` with `SGX_DEBUG=flatmixed`, below |
 | F | 19 | transform feedback: `BindBufferRange`, `order`, structs, primitive restart with xfb, max varyings | fixed, below |
 | C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238; 2 left, below |
 | E | 10 | clip distances that vary per vertex don't clip | fixed, below |
@@ -624,8 +627,8 @@ results (44f883b4, every switch) these are left:
   the 42 generated `interpolation-{flat,none}-*` cases.
   `interpolation-mixed` failed: a `flat` float next to a `smooth` and a
   `noperspective` one was interpolated (0.36 to 0.58 where 0.75, the last
-  vertex's, is expected). It passes with `copy_flat_inputs` ("Flat
-  varyings"; a351b4e5 over dev 8105153b, 2026-12-21). `glsl-packed-back-color`
+  vertex's, is expected). It passes with `SGX_DEBUG=flatmixed` ("Flat
+  varyings"; a351b4e5 over dev 8105153b, 2026-12-21, then on by default). `glsl-packed-back-color`
   isn't a result: the board's `shader_runner` doesn't know `frontface cw`.
 - G: `bound-resource-limits` and `max-samplers` (both) pass. `minmax` (3.0,
   3.1) and `built-in constants` (1.30, 1.40) fail only on
