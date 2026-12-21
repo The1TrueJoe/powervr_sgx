@@ -345,7 +345,7 @@ main(void)
       "void main() { o = textureLod(s, c, lod); }\n";
    /* a literal explicit LOD on a varying coordinate: a dependent sample with
     * its LOD in the smp's constant source (reads another level on the SGX545
-    * unless the compiler materialises it) */
+    * unless the compiler materializes it) */
    static const char *fs_3d_c =
       "#version 300 es\n"
       "precision highp float;\n"
@@ -356,7 +356,7 @@ main(void)
       "}\n";
    /* the same coordinate-dependent sample with the explicit LOD from a
     * uniform: the control for the literal above (a constant LOD that the
-    * compiler materialises into a register vs one in a uniform) */
+    * compiler materializes into a register vs one in a uniform) */
    static const char *fs_3d_cu =
       "#version 300 es\n"
       "precision highp float;\n"

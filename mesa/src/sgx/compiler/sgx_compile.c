@@ -5492,7 +5492,7 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
    /* the SGX545's dependent smp does not take a hardware constant in its LOD
     * slot (textureLod(s, c, 0.0) reads a different level there; the probe
     * with a uniform LOD reads the right one): a constant explicit LOD is
-    * materialised into a register there instead.  A host-tiled core (the
+    * materialized into a register there instead.  A host-tiled core (the
     * SGX530) keeps the hardware constant. */
    if (s->dependent && i->nops == 3 && i->op[2].file == SGX_F_K &&
        hw_const(i->op[2].n) >= 0 && !lod_reg &&

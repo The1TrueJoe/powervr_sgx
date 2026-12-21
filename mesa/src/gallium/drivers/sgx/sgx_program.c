@@ -2343,7 +2343,7 @@ plane_texels(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *fn,
    if (off)
       uv = nir_fadd(b, uv, off);
    nir_def *u = nir_fadd_imm(b, uv, -0.5f);
-   /* LINEAR mixes the taps around a centre, the lower one at
+   /* LINEAR mixes the taps around a center, the lower one at
     * floor(s * size - 0.5); a NEAREST tap takes floor(s * size), GL's
     * texel a coordinate selects (half a texel over). */
    nir_def *i0 = nir_ffloor(b, linear ? u : uv);
@@ -2368,7 +2368,7 @@ plane_texels(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *fn,
       if (!rect)
          c = nir_fdiv(b, c, size);
       /* a volume's s, t and r: the TPU wraps a plain 3D sample but not
-       * these taps (measured: an RGBA16F volume at c > 1 read the neighbouring
+       * these taps (measured: an RGBA16F volume at c > 1 read the neighboring
        * memory).  A 2D array's s and t are wrapped after this, by
        * lower_word32_wrap, which leaves its layer alone. */
       if (volume) {
