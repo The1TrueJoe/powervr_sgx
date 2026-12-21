@@ -595,6 +595,18 @@ and 8 `textureSize`.
   depth texture through an FBO; not diagnosed further
 - [ ] A 2DShadow `tex-miplevel-selection` (16): no longer crashes since the
   depth chain (#291), but every case fails (dev adea4e0b)
+- [ ] A LINEAR shadow sample is one compare of the nearest texel by
+  default, not the four filtered compares (percentage closer) ES 3.0 asks
+  for. The TPU filters neither the F32 depth nor the compare's result
+  (TEX.md section 15), so the filter is four `smp.pcf` taps and their mix
+  in the shader (`lower_shadow_filter`, #385). That costs a LINEAR shadow
+  sample about 4x: 2.49 → 9.34 ms a draw for a 512x512 quad sampling a
+  256x256 depth16 texture, and 5.7x with a NEAREST minifier, where the
+  shader also works out the LOD from derivatives. It is opt-in:
+  `SGX_DEBUG=shadowpcf`, or driconf `sgx_shadow_pcf` (an environment
+  variable of that name works too). With it, dEQP-GLES3
+  `texture.shadow.2d*` gains 84 QualityWarning → Pass. Without it those
+  cases stay QualityWarning, a verdict that passes conformance. SGX545 only
 - [ ] A 3D and cube levels (es3-rt's queue)
 - [ ] A `texelFetch` on 1D, 1D array, 2D array and 3D, every sampler type
 
@@ -1487,7 +1499,14 @@ Agreed with the compiler (2026-11-11):
   compiler's c4944e3f; its first fix, 941af328, broke GLES2 textures, run
   28). Exact in both stages on a board (run 32: 1, -1, 0x01020304,
   0x12345678, 0x8080c0c0, alone and after another flat varying), with
-  dEQP unchanged.
+  dEQP unchanged. A word copied intact through one F32 iteration with every
+  vertex holding the provoking value is still not safe to carry raw: read
+  as a scalar through integer ALU it is exact, but the same word sent to an
+  R8I/RGBA32I output comes back with NaN as 0x7fffffff and denormals as 0
+  (14-dec, 618/640, 900 and 730 wrong pixels, two-row layout intact). The
+  two rows travel as ordinary 0..65535 floats and are joined after the
+  iteration; a layout that overflows the ten sets is refused, not carried
+  as one raw dword.
 
 Still open:
 

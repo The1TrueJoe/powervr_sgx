@@ -71,6 +71,10 @@ struct sgx_compile_options {
     * F16, C10, efo or fdual (the caller leaves f16 off) */
    bool sgx530;
    bool verbose;
+   /* highp fexp2 near one rebuilt as 1 + x*ln2 (sgx_nir.c lower_near_exp2):
+    * four more instructions an exp2, so pow, exp, sinh and tanh pay them
+    * too; off unless asked for (SGX_DEBUG=exactexp) */
+   bool exact_exp2;
    /* mediump/lowp arithmetic in F16 (NIR from Mesa's precision lowering):
     * F16 iteration, fmad16, F16/C10 uniforms */
    bool f16;

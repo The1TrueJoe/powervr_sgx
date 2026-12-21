@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 files_sgx = files(
+  'driinfo_sgx.h',
   'sgx_context.c',
   'sgx_context.h',
   'sgx_draw.c',
@@ -24,8 +25,8 @@ libsgx = static_library(
   include_directories : [
     inc_src, inc_include, inc_gallium, inc_gallium_aux, inc_gallium_drivers,
   ],
-  dependencies : [idep_nir, idep_mesautil, idep_sgx_ws, idep_sgx_compiler,
-                  idep_sgx_core],
+  dependencies : [idep_nir, idep_mesautil, idep_xmlconfig, idep_sgx_ws,
+                  idep_sgx_compiler, idep_sgx_core],
 )
 
 driver_sgx = declare_dependency(
@@ -33,3 +34,23 @@ driver_sgx = declare_dependency(
   link_with : [libsgx, libsgxwinsys, libsgx_compiler, libsgx_core],
   dependencies : idep_nir,
 )
+
+if with_tests
+  test(
+    'sgx_cube_atlas',
+    executable(
+      'sgx_cube_atlas',
+      files('tests/sgx_cube_atlas.c'),
+      include_directories : [
+        inc_src, inc_include, inc_gallium, inc_gallium_aux, inc_gallium_drivers,
+        include_directories('../../winsys/sgx/drm', '../../../sgx/pds',
+                            '../../../sgx', '../../../sgx/common',
+                            '../../../sgx/compiler', '../../../sgx/csbgen'),
+      ],
+      dependencies : [driver_sgx, idep_mesautil, idep_sgx_core,
+                      idep_sgx_compiler, idep_sgx_isa],
+      link_with : [libgallium],
+    ),
+    suite : ['sgx'],
+  )
+endif

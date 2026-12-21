@@ -44,6 +44,7 @@ static const struct pvrsgx_core_regs sgx545_regs = {
 	.bif_fault_addr = SGX_MMU_ADDR_MASK,
 	.bif_bank_set = SGX_CR_BIF_BANK_SET,
 	.bif_bank0 = SGX_CR_BIF_BANK0,
+	.bif_mem_req_stat = SGX_CR_BIF_MEM_REQ_STAT,
 	.use_code_base_dm_shift = 25,
 	.use_code_base_addr_shift = 7,
 	.cr_b30 = 0x0b30,

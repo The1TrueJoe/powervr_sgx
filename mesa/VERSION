@@ -2,3 +2,7 @@
 MESA_VERSION=26.2.5
 MESA_URL=https://archive.mesa3d.org/mesa-26.2.5.tar.xz
 MESA_SHA256=794b3d1729075dae7ebd47c7283b7ca0cdb5dec668f7f11cc0a5d82f6138a0a5
+# When the archive is down: GitLab's archive of the release tag. Same files,
+# top directory mesa-mesa-$MESA_VERSION, its own sha256 (byte-stable when fetched).
+MESA_FALLBACK_URL=https://gitlab.freedesktop.org/mesa/mesa/-/archive/mesa-26.2.5/mesa-mesa-26.2.5.tar.gz
+MESA_FALLBACK_SHA256=ff22016690626c557b981e6b44ea7dc0a27143abb57e366c70be441a793bd307

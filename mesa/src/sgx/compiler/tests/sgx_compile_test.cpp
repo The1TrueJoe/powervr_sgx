@@ -82,6 +82,7 @@ class sgx_compile_test : public ::testing::Test {
       opts.poly_offset = poly_offset;
       opts.group_k = group_k;
       opts.verbose = verbose;
+      opts.exact_exp2 = exact_exp2;
       sgx_assign_varyings(b.shader, b.shader->info.stage == MESA_SHADER_VERTEX,
                           &vary);
       compiled = true;
@@ -131,6 +132,7 @@ class sgx_compile_test : public ::testing::Test {
    unsigned poly_offset = 0;
    unsigned group_k = 0;
    bool verbose = false;
+   bool exact_exp2 = false;
 
    /* the lowered NIR: sgx_compile dumps it to stderr when verbose is set */
    std::string nir_dump(bool *ok)
@@ -3535,6 +3537,43 @@ TEST_F(sgx_compile_test, int_varying_as_halves)
    EXPECT_TRUE(has("pck.u16.f32")) << disasm();
 }
 
+/* A flat highp integer keeps its two exact 16-bit rows even when the rows
+ * overflow the ten sets: the layout must refuse the program instead of
+ * carrying one raw dword.  An F32 iteration only copies a flat word's bits
+ * while a scalar read through integer ALU consumes it; sent to an integer
+ * colour output, NaN comes back as 0x7fffffff and denormals as 0. */
+TEST_F(sgx_compile_test, flat_int_varying_overflow_keeps_two_exact_rows)
+{
+   native = true;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_COLOR);
+   nir_def *sum = nir_imm_ivec4(&b, 0, 0, 0, 0);
+
+   for (unsigned i = 0; i < 6; i++) {
+      char name[16];
+      snprintf(name, sizeof(name), "r%u", i);
+      nir_variable *in = var(nir_var_shader_in, glsl_ivec4_type(), name,
+                             VARYING_SLOT_VAR0 + i);
+
+      in->data.interpolation = INTERP_MODE_FLAT;
+      in->data.precision = GLSL_PRECISION_HIGH;
+      sum = nir_iadd(&b, sum, nir_load_var(&b, in));
+   }
+   nir_store_var(&b, col, nir_i2f32(&b, sum), 0xf);
+   struct sgx_varyings fv = {};
+
+   sgx_assign_varyings(b.shader, false, &fv);
+   ASSERT_EQ(fv.n, 6u);
+   for (unsigned i = 0; i < fv.n; i++) {
+      EXPECT_TRUE(fv.v[i].split) << i;
+      EXPECT_EQ(fv.v[i].rows, 2u) << i;
+   }
+   /* six ivec4s take twelve rows: packing must fail, which is how the
+    * driver refuses to link the program. */
+   EXPECT_FALSE(sgx_pack_varyings(&fv));
+}
+
 /* st packs small varyings into one ivecN, taking the precision of the first
  * contributor: a highp integer packed after a lowp one still needs both
  * exact halves, not one F32 dword. */
@@ -4280,4 +4319,39 @@ TEST_F(sgx_compile_test, sgx530_partial_repeat_split)
    }
    EXPECT_GE(n[1], 4u);
    EXPECT_LT(n[0], n[1]);
+}
+
+/* exp2 flushes its mantissa for |x| below ~2^-20 on the SGX545, so exp,
+ * pow, sinh and tanh all return 1.0 (or 0.0) near one.  With exact_exp2 the
+ * compiler emits the 1 + x*ln2 branch for those arguments; by default (and
+ * on the SGX530) the program is just the fexp2, with no movc. */
+TEST_F(sgx_compile_test, fragment_exp2_near_one_has_linear_branch)
+{
+   for (unsigned k = 0; k < 3; k++) {
+      if (k) {
+         sgx_shader_free(&out);
+         compiled = false;
+         ralloc_free(b.shader);
+         b.shader = NULL;
+      }
+      exact_exp2 = k != 0;
+      sgx530 = k == 2;
+      start(MESA_SHADER_FRAGMENT);
+      nir_variable *a =
+         var(nir_var_shader_in, glsl_vec4_type(), "a", VARYING_SLOT_VAR0);
+      nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
+                              "gl_FragColor", FRAG_RESULT_COLOR);
+      nir_store_var(&b, col, nir_fexp2(&b, nir_load_var(&b, a)), 0xf);
+
+      ASSERT_TRUE(compile()) << out.log;
+      std::string d = disasm();
+      if (k == 1) {
+         expect_decodes();
+         EXPECT_NE(d.find("fexp2"), std::string::npos) << d;
+         EXPECT_NE(d.find("movc"), std::string::npos) << d;
+         EXPECT_NE(d.find("fmad"), std::string::npos) << d;
+      } else {
+         EXPECT_EQ(d.find("movc"), std::string::npos) << k << d;
+      }
+   }
 }

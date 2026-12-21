@@ -574,7 +574,7 @@ sgxws_ht_upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned n, unsign
          w[2 * k] = (uint32_t)code[i], w[2 * k + 1] = (uint32_t)(code[i] >> 32);
    }
    /* the colour out (no phas: a pixel task on this core runs without one) */
-   k += sgxws_fs_epilogue(w + 2 * k, blend, colour_pa);
+   k += sgxws_fs_epilogue(w + 2 * k, blend, colour_pa, true);
    va = sgxws_usse_upload(c, false, w, k, NULL, 0);
    free(w);
    if (va && plane_pa >= 0) {

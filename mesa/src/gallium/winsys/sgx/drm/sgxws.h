@@ -382,6 +382,7 @@ struct sgxws_dev_options {
    unsigned ta_split;     /* a TA kick every n objects of a frame, the scene's
                              render at its end (0: one kick a frame) */
    bool state_always;     /* every draw its own programs and TA state */
+   bool grow_rings;       /* frame rings start small and grow (sgx_frame.c) */
    unsigned pb_pages;     /* the parameter buffer's size; the device's first
                              render context sizes it for everyone (0: the
                              kernel's default) */
@@ -504,7 +505,8 @@ void sgxws_blend_words(const struct sgxws_blend *b, unsigned color_pa, bool end,
  * then the colour mask, or `mov o0, pa<c> [end]`; at most
  * SGXWS_EPILOGUE_MAX instructions into w, their count returned */
 #define SGXWS_EPILOGUE_MAX 6
-unsigned sgxws_fs_epilogue(uint32_t *w, const struct sgxws_blend *blend, unsigned color_pa);
+unsigned sgxws_fs_epilogue(uint32_t *w, const struct sgxws_blend *blend,
+                           unsigned color_pa, bool host_tiled);
 uint32_t sgxws_upload_fs_secondary(struct sgxws_ctx *c, const uint64_t *code,
                                    unsigned n);
 

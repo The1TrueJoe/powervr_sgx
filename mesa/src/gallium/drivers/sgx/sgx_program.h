@@ -9,6 +9,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+struct nir_builder;
+struct nir_tex_instr;
 struct nir_shader_compiler_options;
 struct sgx_context;
 struct sgx_pipe_shader;
@@ -17,6 +19,9 @@ struct sgxws_blend;
 const struct nir_shader_compiler_options *sgx_get_nir_options(bool host_tiled);
 uint32_t sgx_fs_program(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                         const struct sgxws_blend *b, bool ms4, uint32_t *doutu1);
+
+/* the NPOT-cube atlas pass, exposed for the native plane-order test */
+bool sgx_lower_npot_cube(struct nir_builder *b, struct nir_tex_instr *tex, void *data);
 
 /* the compiled vertex shader vs as it goes with the compiled fragment shader
  * fs (or NULL) and inputs in vtx_fmt (or NULL, f32 x 4): itself when their
