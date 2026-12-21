@@ -115,6 +115,14 @@ FP_TA_BUSY, FP_3D_BUSY, FP_COUNTS = 0x3d, 0x3e, 0x3f   # TA-busy ticks, 3D-busy 
 # (0x630 b2=TA slot, b1=3D slot, b0=first-kick slot), like the DDK (interleave_ours.py --order overlap). 3D is
 # strictly one at a time (a 3D queue in render_complete). The kernel driver credits 2 behind `overlap`.
 OVERLAP = os.environ.get("UK_OVERLAP") == "1"
+# #388 experiments, all off by default (the image is unchanged):
+# OOM_LOG records each partial render in control words 0x37-0x3c (free with the debug flags off);
+# OOM_DDKSTOP stops the TA in the DDK order (OTPM flush, hold, pause);
+# OOM_TPC flushes the TPC before the partial render; OOM_TPC_END after it, before the TA resumes.
+OOM_LOG = os.environ.get("UK_OOMLOG") == "1"
+OOM_DDKSTOP = os.environ.get("UK_OOM_DDKSTOP") == "1"
+OOM_TPC = os.environ.get("UK_OOM_TPC") == "1"
+OOM_TPC_END = os.environ.get("UK_OOM_TPC_END") == "1"
 TD_ENTRY = 0x19      # control block +0x64: the in-flight 3D's RT-data entry (0 = no 3D). Set at the 3D kick,
                      # cleared at the DPM free. The slot pick reads it ("is a 3D in flight, and on 0x630 b1").
 TD_RD = 0x1c         # control block +0x70: the in-flight 3D's render details. render_complete reads it instead
@@ -1352,17 +1360,25 @@ def build(a):
     # threshold raise/undo above), never at the partial render (its teardown has no 0x684). A bare reload at the
     # partial render leaves a seed the ring can't track and leaks. HW raises TA_TERMINATE once
     # the TA is paused + held.
-    a.i(f"ldr r5, #{0xa74 // 4}")
-    a.i("wdf")
-    a.i("or r5, r5, #1")                             # pause the TA
-    a.i(f"str #{0xa74 // 4}, r5")
+    if not OOM_DDKSTOP:
+        a.i(f"ldr r5, #{0xa74 // 4}")
+        a.i("wdf")
+        a.i("or r5, r5, #1")                         # pause the TA
+        a.i(f"str #{0xa74 // 4}, r5")
     # OTPM flush before the terminate (0x24c = 1, wait OTPM_INV b20, ack).
     a.i("limm r4, #1")
     a.i(f"str #{CR_OTPM // 4}, r4")
     a.wait(CR_EVENT_STATUS, 0x100000, CR_EVENT_HOST_CLEAR)
-    # hold the TA allocation (0x69c = 4); the TA is already paused. HW then raises TA_TERMINATE.
+    if OOM_LOG:
+        a.i(f"ldr r5, #{0x720 // 4}"); a.i("wdf"); a.st_sa(SA_SELF, 0x3b, 5)   # 0x720 at the stop
+    # hold the TA allocation (0x69c = 4). HW then raises TA_TERMINATE.
     a.i("limm r4, #4")
     a.i(f"str #{CR_DPM_OOM // 4}, r4")                # 0x69c = 4: hold the TA's allocation
+    if OOM_DDKSTOP:
+        a.i(f"ldr r5, #{0xa74 // 4}")
+        a.i("wdf")
+        a.i("or r5, r5, #1")                         # pause the TA
+        a.i(f"str #{0xa74 // 4}, r5")
     a.i("limm r4, #1")
     a.i(f"st.a.d r17, #{SC_OOM}, r4 [moe]")           # SC_OOM = 1: paused, awaiting TA_TERMINATE
     a.i("ba kick_end")
@@ -1451,6 +1467,9 @@ def build(a):
     a.i("(p0) ba kick_end")
     a.i("limm r4, #2")
     a.i(f"st.a.d r17, #{SC_OOM}, r4 [moe]")           # SC_OOM = 2: partial render in flight
+    if OOM_LOG:
+        a.i("ld.a.d r4, r17, #0x37 [moe]"); a.i("wdf"); a.inc32(4, 5); a.st_sa(SA_SELF, 0x37, 4)
+        a.i(f"ldr r5, #{0x724 // 4}"); a.i("wdf"); a.st_sa(SA_SELF, 0x38, 5)   # 0x724 at TA_TERMINATE
     a.i("ba do_3d")                                   # partial render = do_3d on the open scene
 
     # transfer (data[1] = HW transfer context): a 3D-only render whose single
@@ -2232,7 +2251,7 @@ def build(a):
     a.i(f"ld.a.d r4, r17, #{SC_OOM} [moe]")
     a.i("wdf")
     a.i("test.xor.eq p0, r4, #2")                     # SC_OOM == 2 -> skip 0x630 clear + TPC flush
-    a.i("(p0) ba do_3d_after_tpc")
+    a.i("(p0) ba %s" % ("do_3d_tpc" if OOM_TPC and not OVERLAP else "do_3d_after_tpc"))
     a.i(f"ldr r5, #{0x630 // 4}")
     a.i("wdf")
     if DEBUG_SENTINEL:
@@ -2285,6 +2304,8 @@ def build(a):
     # CR_TPC (0x224) = 0x40000000, wait EUR_CR_EVENT_STATUS bit 10 (0x400,
     # TPC_FLUSH), clear it.
     if not OVERLAP:
+        if OOM_TPC:
+            a.label("do_3d_tpc")
         # Serial flushes the TPC here. Under OVERLAP the flush moved to ta_finished's last-kick
         # path (DDK order) so the queued 3D doesn't re-flush long after its TA finished, when the
         # TE/TPC no longer holds its tail state -- which refused the 0x428 kick.
@@ -2418,6 +2439,8 @@ def build(a):
     a.i(f"str #{0x630 // 4}, r4")
     a.i("limm r4, #0")
     a.i(f"str #{CR_DPM_LOADSEL // 4}, r4")            # 0x65c = 0
+    if OOM_LOG:
+        a.i(f"ldr r5, #{0x724 // 4}"); a.i("wdf"); a.st_sa(SA_SELF, 0x39, 5)   # 0x724 after the shuffle
     a.label("skip_oom_shuffle")
     a.consts(D3_CONST)
     # OOM partial render: 0x658 = 1 (D3_CONST leaves it 0 on the normal path).
@@ -2724,6 +2747,13 @@ def build(a):
     a.i(f"or r2, r2, #{OOM_G | OOM_G2}")
     a.i(f"st.a.d r17, #{OOM_FLAGS}, r2 [moe]")
     a.label("rc_oom_flag_done")
+    if OOM_TPC_END:
+        a.i("limm r5, #0x40000000")
+        a.i(f"str #{CR_TPC // 4}, r5")
+        a.wait(CR_EVENT_STATUS, 0x400, CR_EVENT_HOST_CLEAR)
+    if OOM_LOG:
+        a.i(f"ldr r5, #{0x724 // 4}"); a.i("wdf"); a.st_sa(SA_SELF, 0x3a, 5)   # 0x724 at the partial's end
+        a.i("ld.a.d r4, r17, #0x3c [moe]"); a.i("wdf"); a.inc32(4, 5); a.st_sa(SA_SELF, 0x3c, 4)
     a.i(f"ldr r5, #{0xa74 // 4}")
     a.i("wdf")
     a.i("shr r5, r5, #1")                             # unpause the TA FIRST (clear 0xa74 b0)
