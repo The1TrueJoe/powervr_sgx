@@ -1267,7 +1267,7 @@ static void probe_pb_scan(struct seq_buf *sb, struct pvrsgx_rt_dataset *s, u32 f
 		u32 w = READ_ONCE(pb[i]);
 
 		for (u32 j = 0; j < nb; j++)
-			if (w && (w & ~0x7fu) == blk[j])
+			if (w >= 0x80 && (w & ~0x7fu) == blk[j])
 				seq_buf_printf(sb, "pblink %08x -> %08x\n", (i - 31) * 4, w);
 	}
 	for (int a = 0; a < 2; a++) {
@@ -1277,7 +1277,7 @@ static void probe_pb_scan(struct seq_buf *sb, struct pvrsgx_rt_dataset *s, u32 f
 			u32 w1 = READ_ONCE(h[i * 3 + 1]);
 
 			for (u32 j = 0; j < nb; j++)
-				if (w1 && (w1 & ~0x7fu) == blk[j])
+				if (w1 >= 0x80 && (w1 & ~0x7fu) == blk[j])
 					seq_buf_printf(sb, "pbrgn%d %u %08x %08x\n", a, i,
 						       READ_ONCE(h[i * 3]), w1);
 		}
@@ -1293,10 +1293,10 @@ void pvrsgx_job_dump(struct seq_buf *sb, struct pvrsgx_job *job)
 		       job->done_cpu ? READ_ONCE(*job->done_cpu) : 0, job->done_val,
 		       ktime_get_ns() - job->start_ns);
 	if (job->type == DRM_POWERVR_SGX_JOB_TYPE_RENDER && job->render.rtds) {
-		render_dump(sb, sdev, job->render.rtds, job->render.cmd_off, job->render.entry);
-		probe_rgn_dump(sb, job->render.rtds);
 		probe_pb_scan(sb, job->render.rtds,
 			      sgx_rd(sdev, SGX_CR_BIF_FAULT) & sdev->cr->bif_fault_addr);
+		render_dump(sb, sdev, job->render.rtds, job->render.cmd_off, job->render.entry);
+		probe_rgn_dump(sb, job->render.rtds);
 	} else if (job->type == DRM_POWERVR_SGX_JOB_TYPE_TRANSFER) {
 		pvrsgx_transfer_dump(sb, job);
 	}
