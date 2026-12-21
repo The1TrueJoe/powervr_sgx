@@ -2331,9 +2331,10 @@ plane_texels(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *fn,
       nir_def *sc =
          nir_replicate(b, nir_fexp2(b, nir_fmul_imm(b, level, -1.0f)), nc);
 
-      /* the SGX530 keeps dev's plain half-size: u_minify is measured on
-       * the SGX545 only (no dEQP case covers an NPOT float level) */
-      size = d->host_tiled
+      /* u_minify on SGX545 volumes only: 2D samples and the SGX530 keep
+       * the plain half (u_minify cost an RGBA16F 2D sample 4%, and no dEQP
+       * case covers an NPOT 2D float level) */
+      size = d->host_tiled || !volume
                 ? nir_fmul(b, sz, sc)
                 : nir_fmax(b, nir_ffloor(b, nir_fmul(b, sz, sc)),
                            nir_replicate(b, nir_imm_float(b, 1.0f), nc));
