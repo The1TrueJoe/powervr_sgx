@@ -232,6 +232,9 @@ struct sgx_pipe_shader {
    /* vertex: the attribute slots only flat outputs read, which the draw
     * takes from each primitive's provoking vertex (flat_only_inputs) */
    uint32_t flat_inputs;
+   /* vertex: a slot's source slot + 1 when it is a copy of an input a flat
+    * output reads (sgx_program.c copy_flat_inputs), else 0 */
+   uint8_t flat_copy[16];
    /* vertex: transform feedback's slot input (attribute slot + 1, 0: no
     * capture), which the draw fills with each captured vertex's number,
     * and the capture's dwords per vertex per buffer */

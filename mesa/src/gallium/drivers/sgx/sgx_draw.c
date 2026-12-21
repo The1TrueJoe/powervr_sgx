@@ -3115,7 +3115,8 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       if (ctx->tbo_failed)
          SKIP("no device copy of a buffer texture");
       d.vs_consts = vsc;
-      n_fetch = ctx->vs->n_attribs;
+      /* (the variant's: copy_flat_inputs adds slots) */
+      n_fetch = vs->n_attribs;
       cvs = vs;
       xfb = ctx->vs->xfb_slot && ctx->num_so_targets;
    } else if (ctx->vs->kind != SGX_SHADER_VS_POSITION) {
@@ -3339,17 +3340,23 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       return;
    }
    for (unsigned e = 0; e < n_fetch; e++) {
-      if (compiled && ctx->vs->vertex_id_slot == e + 1)
+      /* a copy of input src for the flat outputs (copy_flat_inputs): that
+       * input again, which flat_draw fetches from the provoking vertex */
+      unsigned src = compiled && e < ARRAY_SIZE(cvs->flat_copy) && cvs->flat_copy[e]
+                        ? cvs->flat_copy[e] - 1
+                        : e;
+
+      if (compiled && ctx->vs->vertex_id_slot == src + 1)
          setup_vertex_id(&f[e], ctx->vs->vertex_id_int);
-      else if (compiled && ctx->vs->xfb_slot == e + 1)
+      else if (compiled && cvs->xfb_slot == e + 1)
          setup_xfb_slot(&f[e]);
-      else if (!setup_fetch(ctx, e, &f[e]))
+      else if (!setup_fetch(ctx, src, &f[e]))
          SKIP("a vertex input it can't fetch");
       if (compiled) {
          f[e].dwords = 4;
          f[e].defaults = true;
          f[e].raw = raw;
-         f[e].raw_bytes = raw ? raw_bytes[e] : 0;
+         f[e].raw_bytes = raw ? raw_bytes[src] : 0;
       } else {
          /* gl_Position = attribute 0: two components fetched -> (x, y, 0, 1);
           * more -> (x, y, z, 1) */
