@@ -606,8 +606,8 @@ results (44f883b4, every switch) these are left:
   formats (`R16`, `RG16`, `RGB16`, `RGBA16`) are stored with 8 bits.
 - D (rerun on its own, same day and kit: 44 runs, 0 job timeouts, 0 faults;
   the generated tests are under piglit's `generated_tests`, and
-  `glsl-packed-back-color` was run from a local copy): 42 of 44 pass,
-  all 38 generated `interpolation-{flat,none}-*` cases among them.
+  `glsl-packed-back-color` was run from a local copy): 42 of 44 pass:
+  the 42 generated `interpolation-{flat,none}-*` cases.
   `interpolation-mixed` fails: a `flat` float next to a `smooth` and a
   `noperspective` one is interpolated (0.36 to 0.58 where 0.75, the last
   vertex's, is expected); the other two are right. `glsl-packed-back-color`
