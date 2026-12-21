@@ -345,7 +345,7 @@ which groups follow, in this order:
 | 20 | depth write disable | capture (`dmask0`); hardware (open driver) |
 | 21 | no color write: color mask 0, or a blend that keeps the destination (ZERO, ONE) | capture (`cmask0`); hardware (open driver) |
 | 22-24 | depth compare, `GL enum - 0x200`: never, less, equal, lequal, greater, notequal, gequal, always. Depth test off, or no depth buffer, gives always + no write (`0x01d00000`) | hardware (greater); capture (`dless`, `dnever`, `dgreater`); hardware (open driver) |
-| 25-27 | pass type: 0 opaque, 1 translucent (any glBlendFunc; `b1`/`b2`/`b3` captures), 2 translucent + discard, **3 viewport/scissor generate** (`viewport`/`scissor` captures), 4 punch-through (discard/alpha test), 5 depth-only (stencil/discard special case) | capture (0, 1, 3); hardware (4: run a5; 0, 1, 3, 4: open driver); unconfirmed (2, 5) |
+| 25-27 | pass type: 0 opaque, 1 translucent (any glBlendFunc; `b1`/`b2`/`b3` captures), 2 translucent + discard, **3 viewport/scissor generate** (`viewport`/`scissor` captures), 4 punch-through (discard/alpha test), 5 depth-only (stencil/discard special case) | capture (0, 1, 3; 2 and 4: the SGX530's discard, "SGX530 discard"); hardware (4: run a5; 0, 1, 3, 4: open driver); unconfirmed (5) |
 
 The SGX530's host-tiled objects read ISPA and ISPB the same way: the depth compare and write
 disable, pass type 1 for a blend (o0 starts as the tile's colour), b21 and ISPB b4-7 for the
@@ -364,7 +364,10 @@ program's form, come from img-sgx, a cleared SGX535 source [L: img-sgx]. Whether
 encodings run is tagged where it is tested.
 
 - **The object:** ISPA pass type 4 (`0x09d00200` with the depth test off, `0x08400200` with
-  LESS and depth writes) [capture].
+  LESS and depth writes) [capture]. With a blend it is pass type 2, translucent + discard
+  (`0x05d00200`, `0x04400200` with LESS and writes); a color mask alone keeps type 4 and the
+  usual ISPB mask (`0xb0` for r, b, a). Everything else below is the same with either
+  [capture, 2026-12-15]. The blend or mask itself is phase 1's color out.
 - **The pixel PDS program:** `DOUTU`, one `DOUTI` per input, then a `DOUTI` for the depth
   plane, then `HALT` [capture]. The depth plane's DOUTI word is `0x0f80e00f`: no sample, USE
   issue 14, three components, perspective on, the last iteration. It is the SGX545's DOUTI
