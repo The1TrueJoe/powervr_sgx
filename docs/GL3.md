@@ -557,15 +557,15 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 
 | class | tests | what | with |
 |---|---:|---|---|
-| A | 225 | non-2D texture levels: 1D, 1D/2D arrays, 3D and cube pick or fetch the wrong level; `*Offset` on 2D; cube `textureSize`; 2DShadow `tex-miplevel-selection` crashes (16) | #289, below |
-| B | 188 | integer textures: 16-bit formats draw nothing, border colors, 32-bit LA/RGB | #234, #238 |
-| D | 44 | `flat` ignored (interpolated) | #232 |
+| A | 225 | non-2D texture levels: 1D, 1D/2D arrays, 3D and cube pick or fetch the wrong level; `*Offset` on 2D; cube `textureSize`; 2DShadow `tex-miplevel-selection` crashes (16) | #289; 119 left, below |
+| B | 188 | integer textures: 16-bit formats draw nothing, border colors, 32-bit LA/RGB | #234, #238; 55 left, below |
+| D | 44 | `flat` ignored (interpolated) | #232; not rerun, below |
 | F | 19 | transform feedback: `BindBufferRange`, `order`, structs, primitive restart with xfb, max varyings | fixed, below |
-| C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238 |
+| C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238; 2 left, below |
 | E | 10 | clip distances that vary per vertex don't clip | fixed, below |
-| G | 10 | limits (above) | below |
-| H | 10 | compiler: `isinf` (6) and `isnan`, open-coded `bitfieldReverse`, a `uint` loop that wraps, `fs-discard-exit-2`; `varying-packing-mixed-types` is D and J (flat varyings packed to the limit) | below |
-| I | 3+1 | `BindFragDataLocation` / `GetFragDataLocation` (each stops at `MAX_DRAW_BUFFERS` < 8); `gl30basic` aborts | below |
+| G | 10 | limits (above) | J only, below |
+| H | 10 | compiler: `isinf` (6) and `isnan`, open-coded `bitfieldReverse`, a `uint` loop that wraps, `fs-discard-exit-2`; `varying-packing-mixed-types` is D and J (flat varyings packed to the limit) | 2 left, below |
+| I | 3+1 | `BindFragDataLocation` / `GetFragDataLocation` (each stops at `MAX_DRAW_BUFFERS` < 8); `gl30basic` aborts | fixed, below |
 | J | — | desktop GL's 64 varying components (above) | open |
 
 Class F passes on dev 1933fba3 with no switches (2026-12-21, under Xorg/GLX,
@@ -585,6 +585,34 @@ all 10 that failed on 44f883b4 (`vs-clip-distance-` `all-planes-enabled`,
 `clip-plane-transformation pos`), and the `vs-clip-distance-enables`
 control. The NIR dump of `all-planes-enabled` shows the driver compiled it
 (`clip_distance_array_size: 8`). Not bisected.
+
+Every other class, rerun on dev 030005e0 with no switches (2026-12-21,
+same setup, 311 runs; 0 job timeouts, 0 faults). Of the Dec 7 not-pass
+results (44f883b4, every switch) these are left:
+
+- A: 119 of 225. Shadow samplers in `tex-miplevel-selection` (54: 1D,
+  1D array, 2D, 2D array, rect and cube shadow; the 2DShadow cases fail
+  now, no crash), `cube` (4), `2D` and `3D` `textureProj` (one each); `texelFetch`
+  on 1D, 1D array and 3D (2D array passes), vertex and fragment; vertex
+  `textureSize` on cubes (fragment passes); `copyteximage 1D_ARRAY`,
+  `array-depth-roundtrip`, `depth-cube-map`, `sampler-cube-shadow`,
+  `fbo-generatemipmap-array RGB9_E5`. `*Offset` on 2D, 1D and 1D array
+  levels, 2D array and 3D levels pass.
+- B: 55 subtests of `texwrap formats`: 16-bit and 32-bit RGB, RGBA
+  and LA (and alpha, intensity and luminance in a few variants), and the
+  swizzled border color on RGB and RGBA. `fbo-integer-attachments` isn't in
+  the board's piglit.
+- C: 2 of 18, `required-sized-texture-formats` (3.0, 3.1): 16-bit UNORM
+  formats (`R16`, `RG16`, `RGB16`, `RGBA16`) are stored with 8 bits.
+- D: not rerun. The generated `interpolation-*` tests and
+  `glsl-packed-back-color` weren't found on the board's piglit path.
+- G: `bound-resource-limits` and `max-samplers` (both) pass. `minmax` (3.0,
+  3.1) and `built-in constants` (1.30, 1.40) fail only on
+  `MAX_VARYING_COMPONENTS` 32 < 64, which is J.
+- H: `fs-discard-exit-2` (below) and `varying-packing-mixed-types` (64
+  components where the ten sets hold 40: J). `isinf`, `isnan`,
+  `bitfieldReverse` and the `uint` loop pass.
+- I: all pass, `gl30basic` too under X.
 
 Class A, by part. On ac28cf9d the GL 3.1 list fails 127
 `tex-miplevel-selection` cases, about 60 `texelFetch` / `texelFetchOffset`
@@ -637,14 +665,15 @@ on 778 piglit tests, none on dEQP-GLES2.
 - [x] G `built-in constants` (1.30, 1.40) `gl_MaxFragmentUniformComponents`:
   1024 components (#244)
 - [x] G `minmax` (3.0, 3.1, `arb_uniform_buffer_object`): #244 and #245
-- [ ] G `bound-resource-limits`: its vertex program samples 8 `RGBA32F`
-  textures. Each is four R32 planes (`tex_r32x4`), and each plane has its
+- [x] G `bound-resource-limits` passes on 030005e0 (not bisected).
+  Before: its vertex program samples 8 `RGBA32F` textures. Each is four R32 planes (`tex_r32x4`), and each plane has its
   own dependent texture state, so 32 states take 128 SA words after sa10 and
   the program would need up to sa137. The driver skips the draw. The counts
   agree; SA just can't hold that much state. To fix it, keep the states that
   don't fit in memory and load each into temps before its `smp`, the way
   the compiler already samples with a state in registers (`state_reg`)
-- [ ] G `!opengl 2.0` `max-samplers` and `max-samplers border`: a loop over
+- [x] G `!opengl 2.0` `max-samplers` and `max-samplers border` pass on
+  030005e0. Before: a loop over
   the 16 sampler units stays a loop past `max_unroll_iterations` 8, and
   GLSL 1.10 refuses its sampler indexing at link. Unroll up to 16
   (#268)
@@ -687,8 +716,8 @@ on 778 piglit tests, none on dEQP-GLES2.
   to memory without faulting yet)
 - [x] I `bindfragdata-link-error`, `bindfragdata-nonexistent-variable`,
   `getfragdatalocation`: 8 draw buffers (#245)
-- [ ] I `gl30basic` crashes: it asks for a displayed window, which the
-  surfaceless runs don't have
+- [x] I `gl30basic` crashes: it asks for a displayed window, which the
+  surfaceless runs don't have. It passes under X on 030005e0
 
 ### ES 3.0
 
