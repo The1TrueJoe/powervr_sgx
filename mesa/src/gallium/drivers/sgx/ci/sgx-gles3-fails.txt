@@ -1,47 +1,11 @@
 # 2026-12-14: dev 5e6ae266, 44768 tests: Fail 556, Flake 1, Pass 43586, Skip 339, Timeout 6, Warn 280
 # dEQP-GLES3 (VK-GL-CTS 4.6.8.0) on a CE5300 board (SGX545), pbuffer 256x256 rgba8888d24s8, mesa/tests/deqp/run-deqp.sh, 3 jobs, two full passes
 # 2026-12-14: 66 floor/ceil/trunc/round/mod/modf precision cases pass since #369 (dev d34c8b76)
+# 2026-12-16: mix lowp/mediump vec2 fail on dev 37484283 too (a second CE5300 board, #394 gate, same boot)
 # grouped by test group; none of these is diagnosed yet
 
 # fbo.blit
 dEQP-GLES3.functional.fbo.blit.depth_stencil.depth_component16_scale,Fail
-
-# fbo.color
-dEQP-GLES3.functional.fbo.color.tex3d.r11f_g11f_b10f,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.r16f,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.r16i,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.r16ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.r32f,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.r32i,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.r32ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.r8,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.r8i,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.r8ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rg16f,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rg16i,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rg16ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rg32f,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rg32i,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rg32ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rg8,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rg8i,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rg8ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgb10_a2,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgb10_a2ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgb16f,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgb5_a1,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgb8,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba16f,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba16i,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba16ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba32f,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba32i,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba32ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba4,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba8,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba8i,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.rgba8ui,Fail
-dEQP-GLES3.functional.fbo.color.tex3d.srgb8_alpha8,Fail
 
 # fbo.invalidate
 dEQP-GLES3.functional.fbo.invalidate.sub.unbind_blit_depth,Fail
@@ -109,7 +73,9 @@ dEQP-GLES3.functional.shaders.builtin_functions.precision.matrixcompmult.highp_f
 dEQP-GLES3.functional.shaders.builtin_functions.precision.matrixcompmult.lowp_fragment.mat4x3,Fail
 dEQP-GLES3.functional.shaders.builtin_functions.precision.matrixcompmult.mediump_fragment.mat4x3,Fail
 dEQP-GLES3.functional.shaders.builtin_functions.precision.mix.lowp_fragment.scalar,Fail
+dEQP-GLES3.functional.shaders.builtin_functions.precision.mix.lowp_fragment.vec2,Fail
 dEQP-GLES3.functional.shaders.builtin_functions.precision.mix.mediump_fragment.scalar,Fail
+dEQP-GLES3.functional.shaders.builtin_functions.precision.mix.mediump_fragment.vec2,Fail
 
 # shaders.metamorphic
 dEQP-GLES3.functional.shaders.metamorphic.bubblesort_flag.variant_1,Fail

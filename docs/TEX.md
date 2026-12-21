@@ -1175,8 +1175,47 @@ texels, all right.
     (the strided pitch) read zero or fault when changed; T0 b30 and b31 move
     where the result lands. Drivers should leave those bits as the DDK sets
     them.
-  - Not tested: whether ref is clamped to [0, 1], `.pcf16`, projected
-    forms, and cube shadow.
+  - Not tested: whether ref is clamped to [0, 1], projected forms, and
+    cube shadow (`.pcf16`: below).
+- **The sampler compare is exact to one ULP on the Clover Trail SGX545**
+  (**hardware**, 2026-12-14, `tools/isa/hwt_sh2d.py` through `sgx_hwt`): a
+  16x16 F32 depth texture stored with the DDK's words (T0 `00060e00`, T1
+  `d200f00f`, T3 `00800800`) is sampled at the texel centre with a reference
+  one ULP below, exactly at, and one ULP above the stored value, for all six
+  compare functions and both the F32 `0.5` (`0x3f000000`) and the depth16
+  upload `1/65535` (`0x37800080`) texels.  The result switches only at the
+  stored value: `equal` 0/1/0, `notequal` 1/0/1, `less` 1/0/0, `lequal`
+  1/1/0, `greater` 0/0/1 and `gequal` 0/1/1 (below / exact / above), while a
+  far reference keeps its constant result.  Controls: a plain `smp.2d`
+  reads the texel word back, NEVER and ALWAYS give 0 and 1, and LEQUAL
+  below/above the texel give 1/0.  The compare at a texel boundary is
+  therefore the sampler's, exact to one ULP.
+- **No compare on a format the TPU filters, so no PCF in the sampler**
+  (**hardware**, 2026-12-15, `tools/isa/hwt_pcf9.py` through `sgx_hwt`): a
+  4x4 L8, A8, LA88 or RGB565 texture, clamped, sampled at its centre where
+  the four texels mix passing and failing values. `smp.2d.pcf` with LESS
+  returns the plain sample's result: LINEAR L8 `ffc0c0c0` (0.75 filtered),
+  A8 `c0000000`, LA88 `80ffffff`, RGB565 `ff808eff`, NEAREST the nearest
+  texel. The result is the same at references 0.25, 0.5 and 0.9 and keeps
+  the format's own result, not T3's F32. The compare happens only on the
+  F32 format 0x12, which the TPU does not filter, so a LINEAR compare's
+  four taps are the shader's.
+- **`.pcf16` is the compare with an F16 reference** (**hardware**,
+  2026-12-15, `tools/isa/hwt_pcf10.py`): with F16 coordinates (two to a
+  register), `.pcf16.f16` on the F32 depth format reads the reference as the
+  low F16 half of the next register (LESS against 0.5: F16 0.25 gives 1.0,
+  0.75 gives 0), and `.pcf.f16` reads it as an F32. On L8 both return the
+  plain filtered texel, as `.pcf` does. So neither bit filters a compare.
+- **The TPU picks a shadow sample's mip level but does not blend the compares of
+  two levels** (**hardware**, 2026-12-15, `mesa/tests/sgx_shadow_pcf.c` on the
+  Clover Trail SGX545, same binary with the four taps before and after this
+  change): on a two-level depth16 chain whose level 0 fails the compare and
+  level 1 passes it, the two mip-LINEAR blends at LOD 0.5
+  (`NEAREST_MIPMAP_LINEAR` and `LINEAR_MIPMAP_LINEAR`) read 255 where mixing
+  the two levels gives 128, while the LOD-0 four-tap control reads 128 and
+  `NEAREST_MIPMAP_NEAREST` at LOD 0.6 reads 255 as expected for a single level 1.
+  With the level pick in the shader both blends read 128. This is a black-box
+  sampler probe, not an ISA reading.
 - **What GL needs** (from the DDK's desktop GL extension list, PIGLIT.md):
   - `ARB_shadow`, `EXT_shadow_funcs` (all eight compare functions) and
     `ARB_shadow_ambient`;
@@ -1276,9 +1315,13 @@ until it is confirmed.
 - Format 0x12 is a general one-channel F32 format, not a depth-only code
   → a DDK `PROBE_TEXFMT=lf32` capture (OES_texture_float), compared with
   `dt16`'s T1.
-- Whether the reference is clamped to [0, 1]; `.pcf16` with F16
-  coordinates; projected and cube shadow samples → further §15 step 3
-  tests.
+- Whether the reference is clamped to [0, 1]: **it is not**.
+  `tools/isa/hwt_pcf8.py` compares −0.1 and 1.1 as given
+  (`clamp0_ref010=0`, `clamp1_ref110=0`, against `clamp0_ref000=1` and
+  `clamp1_ref100=1`): the clamp is the software lowering's, so a float
+  depth's reference must reach the compare unsaturated.
+- `.pcf16` with F16 coordinates; projected and cube shadow samples →
+  further §15 step 3 tests.
 
 ### Open questions
 

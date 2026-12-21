@@ -1542,8 +1542,8 @@ Operands: dest, coordinate, texture state, [LOD source], DRC (0/1).
 | h10-11 | dim | 0 1D (`smp.1d`), 1 2D (`smp.2d`), 2 3D, cube maps (`smp.3d`) | oracle, corpus (2D for texture2D, 3D for samplerCube); exercised by the open stack (dEQP-GLES2) |
 | h8-9 | lod | 0 none, 1 bias, 2 replace (texture2DLod), 3 gradients | oracle, corpus (bias, lod, grad seen in ef_c3); exercised by the open stack (dEQP-GLES2) |
 | h7 | dst bank | 0 r, 1 pa (no other destination) | oracle |
-| h5 | pcf | percentage-closer compare, F32 coordinates | oracle (accepted only with an F32 coordinate); meaning **unconfirmed** |
-| h6 | pcf16 | the same with F16 coordinates. Not with C10 coordinates | oracle; meaning **unconfirmed** |
+| h5 | pcf | a compare against an F32 reference in the register after the coordinates, on the F32 depth format only; one texel, not filtered (TEX.md section 15) | oracle; hardware (hwt_pcf*, hwt_pcf9, hwt_pcf10: with F16 coordinates too) |
+| h6 | pcf16 | the same compare, its reference an F16 (the low half of the register after the coordinates). Not with C10 coordinates | oracle; hardware (hwt_pcf10) |
 | h3 | f16 | coordinate is F16 | oracle, corpus (mediump tx_*_m); exercised by the open stack (dEQP-GLES2) |
 | h4 | c10 | coordinate is C10 | oracle, corpus (lowp tx_*_l); exercised by the open stack (dEQP-GLES2) |
 | h2, h18 | coord bank | r 00, pa h2, o h18, sa h2+h18. Internal registers become r124+n; no indexing, no constants/immediates | oracle |
@@ -2477,7 +2477,15 @@ backed above; this section only collects it.
   correctly rounded or within an ulp on the values tried (1/3 =
   0x3eaaaaab, rsq(2) = 0x3f3504f3); 1/±0 = ±inf, rsq(0) = inf, log2(0) =
   -inf, rsq/log2/sqrt of a negative = 0x7fffffff, exp2(128) = inf,
-  exp2(-126.5) = 0 (denormal results flush to zero). **fsin(t) = sin(t·π/2)
+  exp2(-126.5) = 0 (denormal results flush to zero). Near one that accuracy
+  claim does not hold: `fexp2` returns exactly `0x3f800000` for
+  `|x| <= 11*2^-24` (up to 3.8 ulps below the exact result), then moves in
+  ulp steps — the first change is at `12*2^-24` (`0x3f800004` / `0x3f7ffff6`).
+  With `SGX_DEBUG=exactexp` the compiler recovers the lost mantissa with
+  `1 + x*ln2` for highp F32 when `|x| < 2^-20` (`sgx_nir.c`). That costs
+  four instructions an exp2, a specular `pow` included, so it is off by
+  default; F16 and SGX530 always keep the raw opcode.
+  **fsin(t) = sin(t·π/2)
   and fcos(t) = cos(t·π/2)** with period 4 in t (fsin(1) = 1, fsin(2) = -0,
   fsin(4.5) = sin(π/4)); they are only about 16 bits accurate (fsin(0.5) =
   0.7071228 vs 0.7071068), so the compiler's range reduction to [-2, 2)
@@ -2828,7 +2836,6 @@ vendor driver; the open stack doesn't use the container.
 
 ### smp, ld/st and the special class
 
-- hw 1c: smp: pcf (h5) / pcf16 (h6) are a percentage-closer compare → hwt sample of a depth texture with compare state set, pcf on and off, F32 and F16 coordinates; compare the result to the reference compare.
 - hw 1d: eld: size 0 = dword, 1 = quad (what each size loads) → hwt eld.d / eld.q from a known buffer, count the registers written.
 - hw 1f: emit: t1 is a geometry-shader vertex emit and its f13 is "emit and cut" → capture of a vendor program using emit.t1, or a hwt draw on a core that runs geometry; low priority on the SGX545 (GLES2 has no geometry stage).
 - Open questions: br/ba h10 (f1_22) and op0xd7's limit are tied to the same core feature → hwt br with h10 set vs clear, and op0xd7 n sweep, looking for any behavior difference.

@@ -325,6 +325,7 @@ sgx_context_destroy(struct pipe_context *pctx)
       u_upload_destroy(pctx->stream_uploader);
 
    pipe_resource_reference(&ctx->dummy_cb, NULL);
+   pipe_resource_reference(&ctx->vol_target, NULL);
    simple_mtx_lock(&screen->lock);
    if (sgxws_bo_valid(&ctx->query_bo))
       sgxws_bo_free(screen->dev, &ctx->query_bo); /* (finished above) */
