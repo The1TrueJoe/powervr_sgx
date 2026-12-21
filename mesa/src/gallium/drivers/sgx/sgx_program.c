@@ -1697,8 +1697,6 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       why = "a vertex program";
    else if (out->writes_depth || out->n_code1)
       why = "gl_FragDepth";
-   else if (out->mem_dwords)
-      why = "constants past sa127";
    else if (vary->colour)
       why = "the vertex colour";
    for (unsigned j = 0; !why && j < info->n_deps; j++)
