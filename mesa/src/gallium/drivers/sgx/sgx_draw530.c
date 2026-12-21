@@ -55,6 +55,7 @@ struct ht_stage {
    const struct sgxws_ht_prog *wide;
    int psize;  /* gl_PointSize's output, else -1 */
    bool front; /* the front's ISP words are [1] (ht_quad) */
+   bool pntc;  /* the program's set 0 is gl_PointCoord (ht_point) */
    /* gl_FrontFacing's SA word, st->sa[face_sa], per triangle (ht_emit),
     * else -1; a quad's (a point's, a line's) always front */
    int face_sa;
@@ -351,6 +352,14 @@ ht_point(struct draw_stage *s, struct prim_header *h)
       q[i] = q[0];
       q[i].v[0] += dx[i] * r + b;
       q[i].v[1] += dy[i] * r - b;
+      /* gl_PointCoord: (0, 0) at the top left, as the draw module's
+       * sprites (y down), its t flipped for a lower-left origin */
+      if (st->pntc) {
+         q[i].v[4] = 0.5f * (dx[i] + 1);
+         q[i].v[5] = rs->sprite_coord_mode == PIPE_SPRITE_COORD_LOWER_LEFT
+                        ? 0.5f * (1 - dy[i])
+                        : 0.5f * (dy[i] + 1);
+      }
    }
    ht_quad(st, q, n);
 }
@@ -465,6 +474,9 @@ ht_draw(struct sgx_context *ctx)
    st->base.destroy = ht_destroy;
    st->ctx = ctx;
    draw_set_rasterize_stage(ctx->ht_draw, &st->base);
+   /* a point is ht_point's quad, gl_PointCoord its corners': not the draw
+    * module's sprites (which read a fragment shader it isn't given) */
+   draw_enable_point_sprites(ctx->ht_draw, false);
    ctx->ht_stage = st;
    return ctx->ht_draw;
 }
@@ -909,9 +921,11 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       st->err = 0;
       st->textured = kind == SGX_SHADER_FS_TEXTURE;
       st->prog = kind == SGX_SHADER_COMPILED ? fs : NULL;
+      st->pntc = st->prog && fs->ht_slot[0] == SGX_HT_SLOT_PNTC &&
+                 ctx->rasterizer->base.point_quad_rasterization;
       sgxws_ht_state(ctx->hw, isp);
       for (unsigned s = 0; st->prog && s < fs->ht_prog.n_sets / 2; s++)
-         st->set_out[s] = fs->ht_slot[s] == 0xff
+         st->set_out[s] = fs->ht_slot[s] == 0xff || fs->ht_slot[s] == SGX_HT_SLOT_PNTC
                              ? -1
                              : find_output(draw, VARYING_SLOT_VAR0 + fs->ht_slot[s]);
       if (st->textured)
