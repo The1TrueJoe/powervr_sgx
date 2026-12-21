@@ -1237,7 +1237,7 @@ static void probe_rgn_dump(struct seq_buf *sb, struct pvrsgx_rt_dataset *s)
 	}
 }
 
-/* The whole PB: the words naming the fault's page, their blocks, and the links and headers to those blocks */
+/* The whole PB: words naming the fault's page, their blocks, and what links to them */
 static void probe_pb_scan(struct seq_buf *sb, struct pvrsgx_rt_dataset *s, u32 fault)
 {
 	struct pvrsgx_render_ctx *r = s->ctx->render;
