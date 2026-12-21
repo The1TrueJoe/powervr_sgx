@@ -2355,15 +2355,14 @@ plane_texels(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *fn,
    for (unsigned k = 0; k < ntaps; k++) {
       nir_def *c;
 
+      /* (one vector add: per-channel adds put extra moves in a 2D sample) */
       if (volume)
-         c = nir_vec3(
-            b, nir_fadd_imm(b, nir_channel(b, i0, 0), (k & 1) + 0.5f),
-            nir_fadd_imm(b, nir_channel(b, i0, 1), ((k >> 1) & 1) + 0.5f),
-            nir_fadd_imm(b, nir_channel(b, i0, 2), ((k >> 2) & 1) + 0.5f));
+         c = nir_fadd(b, i0,
+                      nir_imm_vec3(b, (k & 1) + 0.5f, ((k >> 1) & 1) + 0.5f,
+                                   ((k >> 2) & 1) + 0.5f));
       else
-         c = nir_vec2(
-            b, nir_fadd_imm(b, nir_channel(b, i0, 0), (k & 1) + 0.5f),
-            nir_fadd_imm(b, nir_channel(b, i0, 1), ((k >> 1) & 1) + 0.5f));
+         c = nir_fadd(b, i0,
+                      nir_imm_vec2(b, (k & 1) + 0.5f, ((k >> 1) & 1) + 0.5f));
 
       if (!rect)
          c = nir_fdiv(b, c, size);
@@ -2507,10 +2506,13 @@ lower_plane_filter_one(nir_builder *b, nir_tex_instr *tex,
    nir_def *sz = NULL;
 
    if (!rect) {
-      nir_def *sx = tex_size_f(b, tex, 0), *sy = tex_size_f(b, tex, 1);
-
-      sz = volume ? nir_vec3(b, sx, sy, tex_size_f(b, tex, 2))
-                  : nir_vec2(b, sx, sy);
+      /* s and t from one load, as before; a volume's depth from txs */
+      sz = nir_load_uniform(b, 2, 32, nir_imm_int(b, 0),
+                            .base = SGX_K_TEXSIZE + 2 * u, .range = 2,
+                            .dest_type = nir_type_float32);
+      if (volume)
+         sz = nir_vec3(b, nir_channel(b, sz, 0), nir_channel(b, sz, 1),
+                       tex_size_f(b, tex, 2));
    }
    nir_def *fn = NULL, *fu = NULL, *fv = NULL;
    bool vertex = b->shader->info.stage != MESA_SHADER_FRAGMENT;
