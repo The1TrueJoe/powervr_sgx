@@ -550,6 +550,31 @@ quad_values(nir_builder *b, nir_def *v, nir_def *vq[4])
    vq[3] = nir_fsub(b, nir_fadd(b, vq[1], vq[2]), vq[0]);
 }
 
+/* whether one channel may differ between pixels: the divergence analysis
+ * marks whole vectors, so mediump's vec3(v.xy, 1.0), converted to F16 and
+ * back, is divergent in its constant layer too.  Follows movs and
+ * per-channel ALU ops down to what the channel is made of. */
+static bool
+scalar_divergent(nir_scalar s, unsigned depth)
+{
+   s = nir_scalar_chase_movs(s);
+   if (!s.def->divergent)
+      return false;
+   if (!depth || !nir_scalar_is_alu(s))
+      return true;
+
+   const nir_op_info *info = &nir_op_infos[nir_def_as_alu(s.def)->op];
+
+   if (info->output_size)
+      return true;
+   for (unsigned i = 0; i < info->num_inputs; i++) {
+      if (info->input_sizes[i] ||
+          scalar_divergent(nir_scalar_chase_alu_src(s, i), depth - 1))
+         return true;
+   }
+   return false;
+}
+
 /* layer clamp(floor(z + 0.5), 0, n - 1), and the state with T2, the
  * address, moved on to it */
 static nir_def *
@@ -617,9 +642,9 @@ lower_tex_array(nir_builder *b, nir_tex_instr *tex, void *data)
         tex->op != nir_texop_txl))
       return false;
    nir_def *coord = tex->src[ci].src.ssa;
-   nir_scalar zs = nir_scalar_chase_movs(nir_get_scalar(coord, 2));
    bool per_quad = b->shader->info.stage == MESA_SHADER_FRAGMENT &&
-                   zs.def->divergent && !tex->instr.block->divergent;
+                   scalar_divergent(nir_get_scalar(coord, 2), 8) &&
+                   !tex->instr.block->divergent;
 
    b->cursor = nir_before_instr(&tex->instr);
    unsigned base = SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * tex->texture_index;
@@ -4770,7 +4795,9 @@ npot_levels(nir_builder *b, nir_tex_instr *tex, nir_def *lod, bool quad_same,
               *stride = nir_channel(b, sl, 0);
 
       layer_quad = b->shader->info.stage == MESA_SHADER_FRAGMENT &&
-                   z->divergent && !tex->instr.block->divergent;
+                   scalar_divergent(nir_get_scalar(tex->src[ci].src.ssa, 2),
+                                    8) &&
+                   !tex->instr.block->divergent;
       layer = array_layer(b, z, sl);
       if (!layer_quad) {
          off = nir_imul(b, layer, stride);
@@ -7541,8 +7568,11 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
           !memcmp(&fs->variants_srgb[i]->rt_blend, &rt_blend,
                   sizeof(rt_blend)) &&
           !memcmp(fs->variants_srgb[i]->rt_blend_color, rt_blend_color,
-                  sizeof(rt_blend_color)))
+                  sizeof(rt_blend_color))) {
+         if (fs->variants_srgb[i]->failed)
+            return fs->kind != SGX_SHADER_COMPILED ? fs : NULL;
          return fs->variants_srgb[i];
+      }
    }
    /* the oldest goes */
    slot = &fs->variants_srgb[fs->next_variant_srgb++ %
@@ -7580,18 +7610,52 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
               "fragment variant: units %#x take their LOD from derivatives (lower_dep_lod)\n",
               k.dep_mip);
    (*slot)->no_pds_samples = fs->no_pds_samples;
-   if (!compile_shader(ctx, *slot, fs->nir, NULL, k.srgb, k.srgb_filter, k.swz,
-                       k.not_bgra, NULL, false, k.depth, k.compare, k.ref_clamp,
-                       k.shadow_lin, k.dep_mip, k.es2_mag, cov, false) ||
-       !(*slot)->code) {
+
+   /* A float-plane filter that doesn't fit the temporaries (no spilling
+    * yet) gives up a step at a time so the draw still renders: the blend
+    * between levels (the nearer level's taps), then the filter (the TPU's
+    * own unfiltered sample).  The variant keeps the key it was asked for;
+    * one that still doesn't compile is kept as failed. */
+   const struct sgx_pipe_shader asked = **slot;
+
+   for (unsigned step = 0;; step++) {
+      if (compile_shader(ctx, *slot, fs->nir, NULL, k.srgb, k.srgb_filter,
+                         k.swz, k.not_bgra, NULL, false, k.depth, k.compare,
+                         k.ref_clamp, k.shadow_lin, k.dep_mip, k.es2_mag, cov,
+                         false) &&
+          (*slot)->code)
+         break;
+      free((*slot)->code);
+      free((*slot)->code1);
       FREE((*slot)->vary);
-      FREE(*slot);
-      *slot = NULL;
+      **slot = asked;
+      if (step == 0 && asked.plane_mip) {
+         (*slot)->plane_mip = 0;
+         fprintf(stderr, "sgx: units %#x filter one level only (out of "
+                         "temporaries)\n", asked.plane_mip);
+      } else if (step < 2 && asked.plane) {
+         (*slot)->plane = (*slot)->plane_mag = (*slot)->plane_min = 0;
+         (*slot)->plane_mip = (*slot)->plane_mipped = 0;
+         (*slot)->plane_half = 0;
+         fprintf(stderr, "sgx: units %#x sampled unfiltered (out of "
+                         "temporaries)\n", asked.plane);
+         step = 1;
+      } else {
+         (*slot)->failed = true;
+         break;
+      }
+   }
+   if (!(*slot)->failed) {
+      (*slot)->plane = asked.plane;
+      (*slot)->plane_mag = asked.plane_mag;
+      (*slot)->plane_min = asked.plane_min;
+      (*slot)->plane_mip = asked.plane_mip;
+      (*slot)->plane_mipped = asked.plane_mipped;
+      (*slot)->plane_half = asked.plane_half;
+      return *slot;
    }
    /* (a fixed program the dither couldn't compile: drawn as it was) */
-   if (!*slot && fs->kind != SGX_SHADER_COMPILED)
-      return fs;
-   return *slot;
+   return fs->kind != SGX_SHADER_COMPILED ? fs : NULL;
 }
 
 struct sgx_pipe_shader *
@@ -7660,7 +7724,8 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
    if (!m)
       return fs;
    for (unsigned i = 0; i < ARRAY_SIZE(fs->variants_srgb); i++) {
-      if (fs->variants_srgb[i] && fs->variants_srgb[i]->npot_cube == m)
+      if (fs->variants_srgb[i] && !fs->variants_srgb[i]->failed &&
+          fs->variants_srgb[i]->npot_cube == m)
          return fs->variants_srgb[i];
    }
    slot = &fs->variants_srgb[fs->next_variant_srgb++ % ARRAY_SIZE(fs->variants_srgb)];
