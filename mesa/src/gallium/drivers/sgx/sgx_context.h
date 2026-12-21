@@ -767,6 +767,6 @@ sgx_cbuf(const struct sgx_context *ctx)
              ? &ctx->framebuffer.cbufs[ctx->rt_index]
              : &none;
 }
-void sgx_check_reset(struct sgx_context *ctx);
+void sgx_check_reset(struct sgx_context *ctx, bool ask);
 
 #endif
