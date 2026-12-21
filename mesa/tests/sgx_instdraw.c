@@ -31,6 +31,8 @@
  * SGX_DEBUG=noinstbatch draws every instance on its own, as before batching.
  * Prints a line a case, then PASS or FAIL.  Surfaceless EGL, ES 3.0.
  */
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -180,6 +182,9 @@ grid(struct rect *r)
 
 /* instance arrays: rect at 0, colour at 1, both divisor 1 (the colour's
  * divisor colour_div) */
+/* the rectangles as GL_SHORT, as glamor's are, instead of floats */
+static bool shorts;
+
 static GLuint
 instance_arrays(const struct rect *r, unsigned n, unsigned colour_div)
 {
@@ -190,8 +195,22 @@ instance_arrays(const struct rect *r, unsigned n, unsigned colour_div)
       colour(i, c + i * 4);
    glGenBuffers(2, b);
    glBindBuffer(GL_ARRAY_BUFFER, b[0]);
-   glBufferData(GL_ARRAY_BUFFER, n * sizeof(*r), r, GL_STATIC_DRAW);
-   glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, 0);
+   if (shorts) {
+      int16_t *s = malloc(n * 8);
+
+      for (unsigned i = 0; i < n; i++) {
+         s[i * 4] = r[i].x;
+         s[i * 4 + 1] = r[i].y;
+         s[i * 4 + 2] = r[i].w;
+         s[i * 4 + 3] = r[i].h;
+      }
+      glBufferData(GL_ARRAY_BUFFER, n * 8, s, GL_STATIC_DRAW);
+      glVertexAttribPointer(0, 4, GL_SHORT, GL_FALSE, 0, 0);
+      free(s);
+   } else {
+      glBufferData(GL_ARRAY_BUFFER, n * sizeof(*r), r, GL_STATIC_DRAW);
+      glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, 0);
+   }
    glEnableVertexAttribArray(0);
    glVertexAttribDivisor(0, 1);
    glBindBuffer(GL_ARRAY_BUFFER, b[1]);
@@ -246,6 +265,22 @@ bench(GLuint strip, GLuint iid, GLuint corner, unsigned n, unsigned frames)
       glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
    }
    printf("bench strip       %.2f ms a frame (%u instances)\n",
+          (now_ms() - t) / frames, n);
+   /* glamor's attribute formats */
+   shorts = true;
+   reset();
+   instance_arrays(r, n, 1);
+   shorts = false;
+   glUseProgram(strip);
+   glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n);
+   glFinish();
+   t = now_ms();
+   for (unsigned f = 0; f < frames; f++) {
+      glClear(GL_COLOR_BUFFER_BIT);
+      glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n);
+      glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
+   }
+   printf("bench shorts      %.2f ms a frame (%u instances, GL_SHORT)\n",
           (now_ms() - t) / frames, n);
    /* gl_InstanceID's: one draw an instance (the grid's cells, round again) */
    reset();
@@ -379,6 +414,16 @@ main(int argc, char **argv)
    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, nr);
    expect(r, nr, 1);
    check("strip");
+
+   /* shorts: the same, the rectangles as GL_SHORT */
+   shorts = true;
+   reset();
+   instance_arrays(r, nr, 1);
+   glUseProgram(strip);
+   glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, nr);
+   shorts = false;
+   expect(r, nr, 1);
+   check("shorts");
 
    /* instanceid: the same picture, placed from gl_InstanceID */
    reset();

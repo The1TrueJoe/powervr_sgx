@@ -1194,9 +1194,26 @@ fetch_range(const struct fetch *f, unsigned first, unsigned n, uint32_t *dst,
       }
       return;
    }
+   /* glamor's (GL_SHORT and GL_UNSIGNED_SHORT, not normalized) */
    case PIPE_FORMAT_R16G16_SSCALED:
+   case PIPE_FORMAT_R16G16B16_SSCALED:
+   case PIPE_FORMAT_R16G16B16A16_SSCALED: {
+      unsigned nc = util_format_get_nr_components(f->format);
+
       for (unsigned i = 0; i < n; i++, src += f->stride, o += vertex_dwords) {
-         int16_t v[2];
+         int16_t v[4] = {0, 0, 0, 1};
+
+         memcpy(v, src, nc * 2);
+         o[0] = v[0];
+         o[1] = v[1];
+         o[2] = v[2];
+         o[3] = v[3];
+      }
+      return;
+   }
+   case PIPE_FORMAT_R16G16_USCALED:
+      for (unsigned i = 0; i < n; i++, src += f->stride, o += vertex_dwords) {
+         uint16_t v[2];
 
          memcpy(v, src, 4);
          o[0] = v[0];
@@ -2695,7 +2712,9 @@ batch_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    for (unsigned k0 = 0; k0 < n; k0 += chunk) {
       unsigned c = MIN2(chunk, n - k0);
       size_t block_dwords = (size_t)count * vertex_dwords;
-      uint32_t *v = staging(ctx, c * block_dwords);
+      /* the vertices, then an instanced element's values for the chunk's
+       * instances (4 dwords each: a compiled vertex shader's) */
+      uint32_t *v = staging(ctx, c * block_dwords + (size_t)c * 4);
       /* (points in list order: see the points draw in sgx_draw_vbo_impl) */
       uint16_t *ix = points ? NULL : index_staging(ctx, c * out);
 
@@ -2718,21 +2737,30 @@ batch_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
             }
          }
       }
-      for (unsigned k = 1; k < c; k++) {
-         uint32_t *block = v + k * block_dwords;
-         unsigned off = 0;
+      for (unsigned k = 1; k < c; k++)
+         memcpy(v + k * block_dwords, v, block_dwords * 4);
+      /* each instanced element's values fetched as one range (fetch_range's
+       * loop for its format), then put into its instances' vertices */
+      uint32_t *vals = v + c * block_dwords;
+      unsigned off = 0;
 
-         memcpy(block, v, block_dwords * 4);
-         instance_fetch(fk, f, n_fetch, k0 + k);
-         for (unsigned e = 0; e < n_fetch; off += fk[e].dwords, e++) {
-            uint32_t val[4] = {0};
+      for (unsigned e = 0; e < n_fetch; off += f[e].dwords, e++) {
+         unsigned div = f[e].divisor, first;
+         struct fetch t;
 
-            if (!fk[e].divisor)
-               continue;
-            fetch_vertex(&fk[e], 0, val);
-            for (unsigned i = 0; i < count; i++)
-               memcpy(block + (size_t)i * vertex_dwords + off, val,
-                      fk[e].dwords * 4);
+         if (!div)
+            continue;
+         first = k0 / div;
+         assert(f[e].dwords == 4);
+         t = f[e];
+         t.stride = f[e].inst_stride;
+         fetch_range(&t, first, (k0 + c - 1) / div - first + 1, vals, 4);
+         for (unsigned k = 1; k < c; k++) {
+            const uint32_t *val = vals + ((k0 + k) / div - first) * 4;
+            uint32_t *dst = v + k * block_dwords + off;
+
+            for (unsigned i = 0; i < count; i++, dst += vertex_dwords)
+               memcpy(dst, val, 16);
          }
       }
       if (!points) {
