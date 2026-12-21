@@ -559,7 +559,7 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 |---|---:|---|---|
 | A | 225 | non-2D texture levels: 1D, 1D/2D arrays, 3D and cube pick or fetch the wrong level; `*Offset` on 2D; cube `textureSize`; 2DShadow `tex-miplevel-selection` crashes (16) | #289; 119 left, below |
 | B | 188 | integer textures: 16-bit formats draw nothing, border colors, 32-bit LA/RGB | #234, #238; 55 left, below |
-| D | 44 | `flat` ignored (interpolated) | #232; not rerun, below |
+| D | 44 | `flat` ignored (interpolated) | #232; 1 left, below |
 | F | 19 | transform feedback: `BindBufferRange`, `order`, structs, primitive restart with xfb, max varyings | fixed, below |
 | C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238; 2 left, below |
 | E | 10 | clip distances that vary per vertex don't clip | fixed, below |
@@ -604,8 +604,14 @@ results (44f883b4, every switch) these are left:
   the board's piglit.
 - C: 2 of 18, `required-sized-texture-formats` (3.0, 3.1): 16-bit UNORM
   formats (`R16`, `RG16`, `RGB16`, `RGBA16`) are stored with 8 bits.
-- D: not rerun. The generated `interpolation-*` tests and
-  `glsl-packed-back-color` weren't found on the board's piglit path.
+- D (rerun on its own, same day and kit: 44 runs, 0 job timeouts, 0 faults;
+  the generated tests are under piglit's `generated_tests`, and
+  `glsl-packed-back-color` was run from a local copy): 42 of 44 pass:
+  the 42 generated `interpolation-{flat,none}-*` cases.
+  `interpolation-mixed` fails: a `flat` float next to a `smooth` and a
+  `noperspective` one is interpolated (0.36 to 0.58 where 0.75, the last
+  vertex's, is expected); the other two are right. `glsl-packed-back-color`
+  isn't a result: the board's `shader_runner` doesn't know `frontface cw`.
 - G: `bound-resource-limits` and `max-samplers` (both) pass. `minmax` (3.0,
   3.1) and `built-in constants` (1.30, 1.40) fail only on
   `MAX_VARYING_COMPONENTS` 32 < 64, which is J.
