@@ -982,7 +982,10 @@ Runs 4 and 5 (the second CE5300 board, 2026-11-12; `docs/log/entries/2026-11-12-
   (`sgx_draw_vbo`);
 - instancing: one draw per instance, `gl_InstanceID` in vertex constant
   `SGX_K_INSTANCE` as a float (`lower_instance_id`), instanced elements
-  fetched at base instance + instance / divisor (`setup_fetch`); caps
+  fetched at base instance + instance / divisor (`setup_fetch`). A vertex
+  shader that doesn't read `gl_InstanceID` gets its instances gathered into
+  one draw (`batch_draw`; glamor's text and rectangles, `SGX_DEBUG=noinstbatch`
+  to compare); caps
   `vs_instanceid`, `vertex_element_instance_divisor`, `start_instance`. The
   cost is one draw an instance: a draw of thousands of instances becomes
   thousands of draws;

@@ -5681,9 +5681,11 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
             nir_metadata_control_flow, &opts.native_integers);
    if (vertex) {
       struct vertex_id_data vid = {.ints = opts.native_integers};
+      bool instance_id = false;
 
-      NIR_PASS(_, nir, nir_shader_intrinsics_pass, lower_instance_id,
+      NIR_PASS(instance_id, nir, nir_shader_intrinsics_pass, lower_instance_id,
                nir_metadata_control_flow, &opts.native_integers);
+      so->reads_instance_id |= instance_id;
       NIR_PASS(_, nir, nir_shader_intrinsics_pass, lower_vertex_id,
                nir_metadata_control_flow, &vid);
       so->vertex_id_slot = vid.var ? vid.var->data.driver_location + 1 : 0;
@@ -6350,6 +6352,10 @@ sgx_create_shader_state(struct pipe_context *pctx,
    so->nir = nir;
    nir_foreach_shader_out_variable (var, nir)
       so->writes_psize |= var->data.location == VARYING_SLOT_PSIZ;
+   /* (and compile_shader's lower_instance_id, should the info miss it) */
+   so->reads_instance_id =
+      nir->info.stage == MESA_SHADER_VERTEX &&
+      BITSET_TEST(nir->info.system_values_read, SYSTEM_VALUE_INSTANCE_ID);
 
    /* a host-tiled core: the draw module runs the vertex shader on the CPU,
     * and the pixel program is a fixed one (sgx_draw530.c) */

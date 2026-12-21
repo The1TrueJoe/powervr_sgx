@@ -226,6 +226,9 @@ struct sgx_pipe_shader {
     * under native integers, otherwise a float */
    unsigned vertex_id_slot;
    bool vertex_id_int;
+   /* vertex: reads gl_InstanceID (an instanced draw goes an instance at a
+    * time, sgx_draw_vbo) */
+   bool reads_instance_id;
    /* vertex: the attribute slots only flat outputs read, which the draw
     * takes from each primitive's provoking vertex (flat_only_inputs) */
    uint32_t flat_inputs;
@@ -641,6 +644,8 @@ struct sgx_context {
    /* the instance this draw is (an instanced draw is one draw per instance,
     * sgx_draw_vbo): gl_InstanceID, and the draw's first instance */
    unsigned instance, base_instance;
+   /* an instanced draw's instances drawn as one (batch_draw), 0 otherwise */
+   unsigned batch_instances;
    bool warned_shader, warned_prim, warned_blend, warned_varyings, warned_cube,
       warned_frag_depth;
 
