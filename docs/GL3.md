@@ -625,7 +625,7 @@ results (44f883b4, every switch) these are left:
   `interpolation-mixed` failed: a `flat` float next to a `smooth` and a
   `noperspective` one was interpolated (0.36 to 0.58 where 0.75, the last
   vertex's, is expected). It passes with `copy_flat_inputs` ("Flat
-  varyings"; dev 89cad27b's driver base, 2026-12-21). `glsl-packed-back-color`
+  varyings"; a351b4e5 over dev 8105153b, 2026-12-21). `glsl-packed-back-color`
   isn't a result: the board's `shader_runner` doesn't know `frontface cw`.
 - G: `bound-resource-limits` and `max-samplers` (both) pass. `minmax` (3.0,
   3.1) and `built-in constants` (1.30, 1.40) fail only on
