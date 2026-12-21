@@ -85,6 +85,8 @@ XFER_KICK_LAST = True
 # The done-word store has written 0x0f204000, in kernel data with no page, while the command
 # held the right address: which register went wrong (an issue's dump, sgx545.py)
 XFER_DONE_TRACE = True
+# Requestor b1 (the microkernel's data path) writes there: which handler last stored (#380)
+STORE_MARK = 0x3d
 # Host-tiled depth and stencil across transfers (ZLS): transfer command words 17-22 are
 # ISP_ZLSCTL, the depth load and store bases, the stencil load and store bases, and
 # BIF_ZLS_REQ_BASE. The kernel fills them (0: no ZLS, as the constant 0 was) and lists the

@@ -317,6 +317,9 @@ XFER_KICK_LAST = False
 # A transfer's completion records the done-word store's registers in control block words
 # 0x37-0x39 (cmd base, then the address at its load and at the store) for a fault's dump.
 XFER_DONE_TRACE = False
+# A control block word each handler that can run during a transfer writes its id to as it
+# starts (STORE_MARKS), for a fault's dump: the last one that reached memory. None: off.
+STORE_MARK = None
 TRANSFERCMD_SHARED = 0xac     # ui32SharedCmdCCBOffset points here; command base is 0xac before
 
 # ---- per-core handler features (docs/porting/cores/) ------------------------

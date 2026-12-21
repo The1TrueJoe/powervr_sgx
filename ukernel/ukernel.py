@@ -206,6 +206,15 @@ class Asm:
         self.i("test.and.ne p0, r4, r4")
         self.i(f"(p0) ba {label}")
 
+    def mark(self, ident):
+        """STORE_MARK: the handler's id in that control block word (r0 is scratch)"""
+        if STORE_MARK is None:
+            return
+        self.i(f"limm r0, #{ident}")
+        self.i(f"st.a.d r17, #{STORE_MARK}, r0 [moe]")
+        self.i("idf")
+        self.i("wdf")
+
     def ld_sa(self, dst, saword, off):
         """dst = *(*(ctlblk+saword) + off); saword 0 (SA_SELF) is the base (r17)
         itself. The base is a reserved temp, not a secondary attribute, because
@@ -745,6 +754,7 @@ def build(a):
         a.i(f"st.a.d r17, #{HEARTBEAT}, r3 [moe]")
         a.i("idf")
         a.i("wdf")
+    a.mark(1)
     # init not done yet (ui32InitStatus == 0) -> init. host control = *(ctlblk + 1).
     a.i(f"ld.a.d r2, r17, #{SA_HOSTCTL} [moe]")
     a.i("wdf")
@@ -835,6 +845,7 @@ def build(a):
             a.i("imae r4, r4, #1, #1 [t2=u32]"); a.st_sa(SA_SELF, 0x3b, 4)  # tick counter
         a.i("ba tmr_tick_check")                   # timer event: check for a coincident doorbell
         a.label("not_timer_evt")
+        a.mark(2)
     else:
         a.i("(p0) ba tmr_tick_check")              # timer event: check for a coincident doorbell
     a.i("ba kick")                                 # not a timer event (bare doorbell): service it
@@ -847,6 +858,7 @@ def build(a):
     # (WO != RO) -> `kick` services it; empty -> end directly (NOT via kick_end, whose
     # idle ACTIVE_POWER raise would fire a host IRQ every 1 kHz tick).
     a.label("tmr_tick_check")
+    a.mark(3)
     # (Escape (b), the OOM terminate watchdog, was dropped: not DDK behaviour. The next-OOM grant
     # is the real scene-finish mechanism, and the teardown + 0x658 fixes removed the hang it guarded.)
     a.i(f"ld.a.d r5, r17, #{SA_KCCBCTL} [moe]")
@@ -963,6 +975,7 @@ def build(a):
     # (our host-kick table is the identity, docs/UKERNEL.md §3). Dispatch, then
     # advance the read offset and end. One command per entry (one context).
     a.label("kick")
+    a.mark(4)
     # a host kick leaves a command in the kernel CCB; find it at the read
     # offset. There is no SW_EVENT to acknowledge — the host kicks via the
     # EUR_CR_EVENT_KICK doorbell, not by setting a status bit, and SW_EVENT in
@@ -1461,6 +1474,7 @@ def build(a):
     # caches, program the 3D from the command, and kick it. Completion comes
     # back through the 3D-end event like any render.
     a.label("k_transfer")
+    a.mark(5)
     # Defer while a render's 3D is in flight (SC_INFLIGHT). Starting the transfer's own 3D now
     # would re-kick the busy 3D and overwrite its ISP/PBE state, and the transfer's 0x63c=0
     # disarms the render's DPM page release mid-render -> those pages never return to the free
@@ -1554,6 +1568,7 @@ def build(a):
     a.i("idf")
     a.i("wdf")
     a.label("kick_end")
+    a.mark(6)
     # active-power idle signal: if the kernel CCB is now empty and nothing is in
     # flight, tell the host the microkernel is idle so it can power the core
     # down. Without this the host never powers down a quiescent GPU and its
@@ -2556,6 +2571,7 @@ def build(a):
     # (the DPM free, 0x1) has already cleared -- else end and let free_done complete it.
     # A TRANSFER completes here directly (no rendezvous; its bookkeeping differs).
     a.label("pixel_done")
+    a.mark(7)
     a.i(f"ld.a.d r1, r17, #{SC_XFER} [moe]")
     a.i("wdf")
     a.i("test.and.ne p0, r1, r1")
@@ -2907,6 +2923,7 @@ def build(a):
     a.label("xfer_done")
     if not MULTI_MEM_CONTEXTS:
         a.restore_fw_pd()                           # before the first completion write (keeps r1)
+    a.mark(8)
     a.i("ld.a.d r5, r1, #%d [moe]" % CTX_CCB)            # transfer context CCB base
     a.i("ld.a.d r2, r1, #%d [moe]" % CTX_CCBCTL)         # CCB control
     a.i("wdf")
@@ -2961,6 +2978,7 @@ def build(a):
     # xfer_done falls through here; render_complete branches here. The idle/active-power
     # path jumps PAST this to raise_host_irq, so it does not bump the seqno.
     a.label("complete_irq")
+    a.mark(9)
     # bump the host-visible completion seqno (SC_COMPLETED), then idf/wdf so it is
     # globally visible before the SW_EVENT edge: the host ISR reads it and signals every
     # job with ccb_seq <= it (M8, docs/UKERNEL.md). The per-job done word was made visible
