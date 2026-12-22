@@ -517,9 +517,11 @@ ht_split_fmad(nir_builder *b, nir_alu_instr *alu, void *data)
 
 #if DRAW_LLVM_AVAILABLE
 /* what the draw module's JIT has code for: llvmpipe's NIR options
- * (gallivm_nir_options in lp_screen.c), copied as they are. Ours (sgx_nir.c)
- * keep ops the USSE has and gallivm hasn't (flrp, fmad, the comparisons that
- * give floats, bitfield and pack ops, ...) */
+ * (gallivm_nir_options in lp_screen.c). Ours (sgx_nir.c) keep ops the USSE
+ * has and gallivm hasn't (flrp, fmad, the comparisons that give floats,
+ * bitfield and pack ops, ...). Two fields say what the shader already is and
+ * stay ours: no_integers (integer uniforms are stored as floats; gallivm's
+ * prepasses read it) and lower_uniforms_to_ubo (off, so draw lowers them) */
 static const struct nir_shader_compiler_options ht_gallivm_options = {
    .lower_scmp = true,
    .lower_flrp32 = true,
@@ -563,7 +565,6 @@ static const struct nir_shader_compiler_options ht_gallivm_options = {
    .lower_doubles_options = nir_lower_dround_even,
    .max_unroll_iterations = 32,
    .lower_to_scalar = true,
-   .lower_uniforms_to_ubo = true,
    .lower_device_index_to_zero = true,
    .support_16bit_alu = true,
    .lower_fisnormal = true,
@@ -571,6 +572,7 @@ static const struct nir_shader_compiler_options ht_gallivm_options = {
    .lower_fminmax_signed_zero = true,
    .driver_functions = true,
    .scalarize_ddx = true,
+   .no_integers = true,
    .support_indirect_inputs = (uint8_t)BITFIELD_MASK(MESA_SHADER_STAGES),
    .support_indirect_outputs = (uint8_t)BITFIELD_MASK(MESA_SHADER_STAGES),
 };
@@ -591,6 +593,8 @@ ht_vs(struct sgx_context *ctx, struct sgx_pipe_shader *vs)
    /* for the JIT: gallivm's options, and the lowering llvmpipe's finalize_nir
     * gives a shader under them (flrp, fsat, scmp, fmod, bitfield, pack, ...) */
    if (ctx->ht_draw->llvm) {
+      assert(state.ir.nir->options->no_integers == ht_gallivm_options.no_integers &&
+             !state.ir.nir->options->lower_uniforms_to_ubo);
       state.ir.nir->options = &ht_gallivm_options;
       lp_build_opt_nir(state.ir.nir);
    }
