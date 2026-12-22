@@ -689,11 +689,10 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
     * integers it needs.  A planar (32-bit word) one too: its planes are a
     * layer stack each, layer-major (sgx_texture.c face_stride_levels), so
     * the program moves T2 on by plane * layers * the layer stride.  A 1D
-    * array stays non-planar (lower_1d makes it 2D before that) */
+    * array is a 2D one a texel high (lower_1d), its planes stacked alike */
    case PIPE_TEXTURE_2D_ARRAY:
+   case PIPE_TEXTURE_1D_ARRAY:
       return sgx_glsl130() && tex_planes_sampled(format);
-   case PIPE_TEXTURE_1D_ARRAY: /* a 2D one a texel high (lower_1d) */
-      return sgx_glsl130() && sgx_tex_raw32(format) < 2;
    default:
       return false;
    }

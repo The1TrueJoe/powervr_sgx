@@ -1605,7 +1605,8 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          } else if (t && w == 8) {
             /* (a planar texture that isn't an array: its plane stride, one
              * layer, for sgx_program.c lower_tex_state_room) */
-            word = t->target == PIPE_TEXTURE_2D_ARRAY
+            word = t->target == PIPE_TEXTURE_2D_ARRAY ||
+                         t->target == PIPE_TEXTURE_1D_ARRAY
                       ? (uint32_t)(sgx_tex_offset(t, 0, 1) - sgx_tex_offset(t, 0, 0))
                    : so->srgb16 >> u & 1 ? (uint32_t)sgx_tex_srgb16_stride(t)
                    : sgx_tex_raw32(t->format) > 1
