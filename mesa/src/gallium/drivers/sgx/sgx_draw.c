@@ -3300,14 +3300,15 @@ merged_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
  * sgx_polyr2 sees origin/dev's ISP put units 8 at 0.5 + 8*2^-24, but one
  * step (2^-24) is not reliably resolvable -- dEQP-GLES2's
  * default_displacement_with_units fails at that scale and passes at four
- * steps.  r = 2^-22 here (and 2^-14 on a Z16 target) is the smallest step
- * that moves every pixel of a sloped primitive too. */
+ * steps.  r = 2^-20 here (and 2^-14 on a Z16 target): at 2^-22 and 2^-21
+ * a thin sloped triangle kept pixels equal on Z24X8 and Z32F targets
+ * (dEQP-GLES3 fixed24/float32_displacement_with_units). */
 static float
 depth_unit(const struct sgx_context *ctx)
 {
    return ctx->framebuffer.zsbuf.format == PIPE_FORMAT_Z16_UNORM
              ? 1.0f / 16384.0f
-             : 1.0f / 4194304.0f;
+             : 1.0f / 1048576.0f;
 }
 
 static void

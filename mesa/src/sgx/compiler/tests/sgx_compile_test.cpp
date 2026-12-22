@@ -756,6 +756,27 @@ TEST_F(sgx_compile_test, fragment_f32_texel_not_unpacked)
    }
 }
 
+/* mediump mix of f32 values: nir_opt_algebraic_late drops the conversions
+ * around the F16 flrp, leaving a flrp32 after nir_lower_flrp ran (dEQP's
+ * precision.mix.mediump_fragment.scalar did not compile) */
+TEST_F(sgx_compile_test, fragment_late_flrp32_lowered)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec_type(3), "v", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
+                           "gl_FragColor", FRAG_RESULT_COLOR);
+   nir_def *v = nir_load_var(&b, in);
+   nir_def *h = nir_f2fmp(&b, v);
+   nir_def *m = nir_flrp(&b, nir_channel(&b, h, 0), nir_channel(&b, h, 1),
+                         nir_channel(&b, h, 2));
+   nir_store_var(&b, col, nir_vec4(&b, nir_f2f32(&b, m), nir_imm_float(&b, 0),
+                                   nir_imm_float(&b, 0), nir_imm_float(&b, 1)),
+                 0xf);
+   ASSERT_TRUE(compile(true)) << out.log;
+   expect_decodes();
+}
+
 /* dep_f16_samples: a dependent mediump texel whose four channels are read
  * returns F16 into two registers (the driver's T3), and isn't unpacked */
 TEST_F(sgx_compile_test, fragment_dependent_f16_sample_not_unpacked)
