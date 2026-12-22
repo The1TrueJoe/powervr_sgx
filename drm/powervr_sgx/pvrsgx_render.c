@@ -1259,7 +1259,8 @@ static void probe_walk(struct seq_buf *sb, struct pvrsgx_rt_dataset *s, u32 faul
 		u32 ends = 0, bad = 0;
 
 		for (u32 i = 0; i < s->n.region_bytes / 12; i++) {
-			u32 at = READ_ONCE(h[i * 3 + 1]), off, prev = 0, n = 0;
+			u32 at = READ_ONCE(h[i * 3 + 1]), off, prev = 0, n = 0, why2 = 0;
+			u32 after = 0;
 			const char *why = NULL;
 			u32 w = 0;
 
@@ -1272,6 +1273,8 @@ static void probe_walk(struct seq_buf *sb, struct pvrsgx_rt_dataset *s, u32 faul
 					break;
 				}
 				w = READ_ONCE(pb[off / 4]);
+				if (why2)
+					after++;
 				if (w == 0xc0000000) {
 					ends++;
 					break;
@@ -1291,6 +1294,15 @@ static void probe_walk(struct seq_buf *sb, struct pvrsgx_rt_dataset *s, u32 faul
 					break;
 				}
 				if ((w & 3) || (w & 0x0fffffff) + 0x80 > pb_bytes) {
+					u32 h1 = READ_ONCE(pb[off / 4 - 1]);
+
+					/* a header twice: the word is its pointer, walk on */
+					if (!why2 && (off & 0x7f) >= 8 && h1 >> 30 == 1 &&
+					    h1 == READ_ONCE(pb[off / 4 - 2])) {
+						why2 = off;
+						off += 4;
+						continue;
+					}
 					why = "link";
 					break;
 				}
@@ -1298,6 +1310,9 @@ static void probe_walk(struct seq_buf *sb, struct pvrsgx_rt_dataset *s, u32 faul
 				off = w;
 				n++;
 			}
+			if (why2)
+				seq_buf_printf(sb, "dup%d %u dup %08x %s %08x blk %u after %u\n",
+					       a, i, why2, why ?: "end", off, n, after);
 			if (!why)
 				continue;
 			if (bad++ >= 6)
