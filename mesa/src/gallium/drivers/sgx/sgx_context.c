@@ -139,15 +139,15 @@ sgx_finish(struct sgx_context *ctx)
    simple_mtx_unlock(&screen->lock);
 }
 
-void
-sgx_stats_report(struct sgx_context *ctx)
+static void
+stats_report(struct sgx_context *ctx, bool last)
 {
    uint64_t now = os_time_get_nano(), dt = now - ctx->stats.t0, cpu;
    double ms = 1e-6;
    struct sgxws_stats ws = {0};
    struct timespec ts;
 
-   if (dt < 2000000000ull)
+   if (dt < 2000000000ull && !last)
       return;
    /* the thread's own CPU time: the rest of the window it waited */
    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
@@ -217,6 +217,13 @@ sgx_stats_report(struct sgx_context *ctx)
    ctx->stats.on = true;
    ctx->stats.t0 = now;
    ctx->stats.cpu0 = cpu;
+}
+
+/* every 2 s, at a flush */
+void
+sgx_stats_report(struct sgx_context *ctx)
+{
+   stats_report(ctx, false);
 }
 
 void
@@ -302,6 +309,9 @@ sgx_context_destroy(struct pipe_context *pctx)
    struct sgx_screen *screen = sgx_screen(pctx->screen);
 
    sgx_finish(ctx);
+   /* the last window's, however short (a test that runs under 2 s) */
+   if (ctx->stats.on)
+      stats_report(ctx, true);
    sgx_draw_fini(ctx);
    if (ctx->blitter)
       util_blitter_destroy(ctx->blitter);
