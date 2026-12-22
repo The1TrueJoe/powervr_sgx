@@ -790,19 +790,38 @@ lower_plane_handle(nir_builder *b, nir_tex_instr *tex, void *data)
  * SA.  A program that fits keeps its code. */
 #define SGX_STATE_ROOM 16
 
+/* EXPERIMENT (not for merge): SGX_SPILL_X bits, with spill: 1 cubes,
+ * 2 non-planar 2D, 4 texelFetch (txf) too */
+static unsigned
+spill_x(void)
+{
+   static int x = -1;
+
+   if (x < 0) {
+      const char *e = getenv("SGX_SPILL_X");
+
+      x = e ? atoi(e) : 0;
+   }
+   return x;
+}
+
 static bool
 state_from_consts(const nir_tex_instr *tex, bool spill)
 {
+   unsigned x = spill ? spill_x() : 0;
    /* planar 2D, and with spill any 3D */
    bool dim = (tex->sampler_dim == GLSL_SAMPLER_DIM_2D &&
                (tex->backend_flags & SGX_TEX_PLANAR)) ||
-              (spill && tex->sampler_dim == GLSL_SAMPLER_DIM_3D);
+              (spill && tex->sampler_dim == GLSL_SAMPLER_DIM_3D) ||
+              ((x & 1) && tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE) ||
+              ((x & 2) && tex->sampler_dim == GLSL_SAMPLER_DIM_2D);
 
    return dim &&
           !tex->is_array && tex->texture_index < SGX_K_SIZE_UNITS &&
           nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) < 0 &&
           (tex->op == nir_texop_tex || tex->op == nir_texop_txb ||
-           tex->op == nir_texop_txl);
+           tex->op == nir_texop_txl ||
+           ((x & 4) && tex->op == nir_texop_txf));
 }
 
 static bool
@@ -853,7 +872,15 @@ lower_tex_state_room(nir_shader *nir, bool spill)
                continue;
             nir_tex_instr *tex = nir_instr_as_tex(instr);
 
-            if (!state_from_consts(tex, spill))
+            bool moved = state_from_consts(tex, spill);
+
+            if (spill && !nir_tex_instr_is_query(tex))
+               SGX_DBG(DRAW, "state room: unit %u dim %u op %u flags 0x%x array %u handle %d -> %s\n",
+                       tex->texture_index, tex->sampler_dim, tex->op,
+                       tex->backend_flags, tex->is_array,
+                       nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) >= 0,
+                       moved ? "consts" : "SA");
+            if (!moved)
                continue;
             b.cursor = nir_before_instr(instr);
             unsigned base = SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * tex->texture_index;
@@ -865,6 +892,9 @@ lower_tex_state_room(nir_shader *nir, bool spill)
             nir_def *sl = nir_load_uniform(&b, 2, 32, nir_imm_int(&b, 0),
                                            .base = base + 8, .range = 2,
                                            .dest_type = nir_type_int32);
+            /* a cube's planes: one face set each, not the view's 6 layers */
+            if (tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE)
+               sl = nir_vec2(&b, nir_channel(&b, sl, 0), nir_imm_int(&b, 1));
             nir_def *plane =
                nir_imm_int(&b, tex->backend_flags >> SGX_TEX_PLANE_SHIFT & 3);
 
@@ -6752,6 +6782,10 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    }
    if (info.why || !read_program(&out, so, &info)) {
       so->sa_overflow = info.why && !strcmp(info.why, "too many dependent texture states");
+      for (unsigned j = 0; so->sa_overflow && j < info.n_deps; j++)
+         SGX_DBG(DRAW, "  dep %u: unit %u fetch %u plane %u f16 %u state %u in_r %u\n", j,
+                 info.deps[j].sampler, info.deps[j].fetch, info.deps[j].plane,
+                 info.deps[j].f16, info.deps[j].state, info.deps[j].state_in_r);
       fprintf(stderr, "sgx: %s shader: not handled yet (%s)\n",
               vertex ? "vertex" : "fragment", info.why);
       sgx_shader_free(&out);
@@ -6773,6 +6807,12 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       if (end > 128) {
          /* (compile_shader tries once more with state_spill first) */
          so->sa_overflow = true;
+         SGX_DBG(DRAW, "  SA: %u const dwords, %u slots, %u states\n",
+                 so->const_dwords, out.sa_slots, info.n_states);
+         for (unsigned j = 0; j < info.n_deps; j++)
+            SGX_DBG(DRAW, "  dep %u: unit %u fetch %u plane %u f16 %u state %u in_r %u\n", j,
+                    info.deps[j].sampler, info.deps[j].fetch, info.deps[j].plane,
+                    info.deps[j].f16, info.deps[j].state, info.deps[j].state_in_r);
          if (so->state_spill)
             fprintf(
                stderr,
