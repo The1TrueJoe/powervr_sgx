@@ -1356,6 +1356,11 @@ sgx_tex_srgb16_stride(const struct pipe_resource *prsc)
              : align64(sgx_tex_size(prsc), 4096);
 }
 
+/* A mipmapped cube sampled without mipmapping reads its level-0 copy: the
+ * sampler then spaces the faces by level 0 alone (TEX.md section 8).  A
+ * sampler without a mip filter, and on the SGX545 a view of level 0 only
+ * (MAX_LEVEL 0: sgx_tex_words leaves the mipmaps off whatever the sampler;
+ * piglit tex-miplevel-selection Cube read the wrong faces) */
 bool
 sgx_tex_uses_cube0(const struct pipe_sampler_view *view,
                    const struct pipe_sampler_state *sampler)
@@ -1365,7 +1370,9 @@ sgx_tex_uses_cube0(const struct pipe_sampler_view *view,
    return prsc->target == PIPE_TEXTURE_CUBE && prsc->last_level > 0 &&
           !sgx_tex_npot_cube(prsc) &&
           ((const struct sgx_resource *)prsc)->texture &&
-          !(sampler && sampler->min_mip_filter != PIPE_TEX_MIPFILTER_NONE);
+          (!(sampler && sampler->min_mip_filter != PIPE_TEX_MIPFILTER_NONE) ||
+           (!view->u.tex.last_level &&
+            !sgx_screen(prsc->screen)->core->host_tiled));
 }
 
 void
