@@ -1,22 +1,12 @@
-# 2026-12-22: dev 6be9103a, 44768 tests: Fail 34, Flake 1, Pass 44124, Skip 223, Timeout 0, Warn 386 (since fixed: fbo.blit.depth_stencil.depth_component16_scale by #501, shaders.precision.float.highp_* and packunorm2x16 by dropping mesa patch 0020, the six filtering.2d_array.formats float *_mipmap_linear by #518; the six 3D linear_mipmap_linear cases then in sgx-gles3-skips.txt skipped, and pass since)
+# 2026-12-22: dev c538f14e, 44768 tests: Fail 9, Flake 1, Pass 44179, Skip 217, Timeout 0, Warn 362 (no skips list)
 # dEQP-GLES3 (VK-GL-CTS 4.6.8.0) on a CE5300 board (SGX545), pbuffer 256x256 rgba8888d24s8, deqp-runner, 3 jobs, 50 tests a group
 # grouped by test group; docs/GL3.md "ES 3.0 remaining" has the likely cause of each and who has it
 
-# texture.mipmap
-dEQP-GLES3.functional.texture.mipmap.cube.base_level.linear_linear,Fail
-dEQP-GLES3.functional.texture.mipmap.cube.base_level.linear_nearest,Fail
-
 # texture.units
-dEQP-GLES3.functional.texture.units.all_units.mixed.6,Fail
 dEQP-GLES3.functional.texture.units.all_units.mixed.7,Fail
 dEQP-GLES3.functional.texture.units.all_units.only_2d.3,Fail
 dEQP-GLES3.functional.texture.units.all_units.only_2d.4,Fail
 dEQP-GLES3.functional.texture.units.all_units.only_2d.8,Fail
-dEQP-GLES3.functional.texture.units.all_units.only_3d.3,Fail
-dEQP-GLES3.functional.texture.units.all_units.only_3d.4,Fail
-dEQP-GLES3.functional.texture.units.all_units.only_3d.7,Fail
-dEQP-GLES3.functional.texture.units.all_units.only_3d.8,Fail
-dEQP-GLES3.functional.texture.units.all_units.only_3d.9,Fail
 dEQP-GLES3.functional.texture.units.all_units.only_cube.1,Fail
 dEQP-GLES3.functional.texture.units.all_units.only_cube.2,Fail
 dEQP-GLES3.functional.texture.units.all_units.only_cube.3,Fail
