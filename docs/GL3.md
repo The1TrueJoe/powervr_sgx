@@ -835,8 +835,11 @@ on 778 piglit tests, none on dEQP-GLES2.
   sharing their flags through memory (ISA.md "Instance slots"). This
   test's loop is still wrong: it steps by a per-pixel `inc` that is 0 at
   one pixel (the one it discards), so no bound can be proven, and fragment
-  loops without one keep the plain break (no fragment program has stored
-  to memory without faulting yet)
+  loops without one keep the plain break. `SGX_COMPILER_DEBUG=fsanyloops`
+  gives them the vote too, and the test passes with it (ISA.md "Instance
+  slots"). It is off by default for its cost: a store, a load and a wait
+  each trip, about twice a 16-trip loop's frame time, paid by every
+  fragment loop with no bound, though few of them diverge inside a quad
 - [x] I `bindfragdata-link-error`, `bindfragdata-nonexistent-variable`,
   `getfragdatalocation`: 8 draw buffers (#245)
 - [x] I `gl30basic` crashes: it asks for a displayed window, which the
