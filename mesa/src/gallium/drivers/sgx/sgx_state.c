@@ -376,7 +376,7 @@ sgx_create_sampler_view(struct pipe_context *pctx, struct pipe_resource *prsc,
                         const struct pipe_sampler_view *cso);
 
 /* a swizzle through a 16-bit unorm format's own (R16: X001), for its rt8's
- * RGBA8, whose other channels hold whatever was rendered */
+ * RGBX8, whose other channels hold whatever was rendered */
 static unsigned
 rt8_swizzle(enum pipe_format f, unsigned swz)
 {
@@ -1724,7 +1724,7 @@ sgx_blit(struct pipe_context *pctx, const struct pipe_blit_info *info)
             f = sgx_rt8_format(b8.dst.format);
             b8.dst.resource = dh;
             b8.dst.format = f ? f : dh->format;
-            /* all of R16's or RG16's channels: the RGBA8's whole texel
+            /* all of R16's or RG16's channels: the RGBX8's whole texel
              * (what the others get is never read) */
             if ((b8.mask & PIPE_MASK_RGBA) ==
                 util_format_get_mask(info->dst.format))
@@ -1734,7 +1734,7 @@ sgx_blit(struct pipe_context *pctx, const struct pipe_blit_info *info)
             f = sgx_rt8_format(b8.src.format);
             b8.src.resource = sh;
             b8.src.format = f ? f : sh->format;
-            /* R16's G, B and A as 0, 0 and 1, not what the RGBA8 holds */
+            /* R16's G, B and A as 0, 0 and 1, not what the RGBX8 holds */
             for (unsigned i = 0; i < 4; i++)
                b8.swizzle[i] = rt8_swizzle(
                   info->src.format, info->swizzle_enable ? info->swizzle[i] : i);

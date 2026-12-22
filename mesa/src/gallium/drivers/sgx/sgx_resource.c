@@ -1834,14 +1834,15 @@ DEBUG_GET_ONCE_BOOL_OPTION(sgx_no_rt8, "SGX_NO_RT8", false)
 enum pipe_format
 sgx_rt8_format(enum pipe_format format)
 {
-   /* R16 and RG16 too: an R8 or RG8 target writes its channels alone, a
-    * read-modify-write of the tile that makes it slower than RGBA8; the
-    * channels they lack are left to the views' swizzles (rt8_view) */
+   /* R16 and RG16 at RGBX8, not R8 or RG8: those write their channels
+    * alone, a read-modify-write of the tile that makes them slower; X keeps
+    * the alpha a DST_ALPHA blend reads at 1.  The channels they lack are
+    * left to the views' swizzles (rt8_view) */
    switch (format) {
-   case PIPE_FORMAT_R16_UNORM:
-   case PIPE_FORMAT_R16G16_UNORM:
    case PIPE_FORMAT_R16G16B16A16_UNORM:
       return PIPE_FORMAT_R8G8B8A8_UNORM;
+   case PIPE_FORMAT_R16_UNORM:
+   case PIPE_FORMAT_R16G16_UNORM:
    case PIPE_FORMAT_R16G16B16X16_UNORM:
       return PIPE_FORMAT_R8G8B8X8_UNORM;
    default:
