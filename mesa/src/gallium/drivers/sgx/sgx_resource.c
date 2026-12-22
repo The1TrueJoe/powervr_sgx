@@ -752,8 +752,10 @@ doomed_size(struct sgx_resource *res)
 
 /* past this, a texture destroyed in the frame submits the frame instead of
  * joining the doomed (piglit's streaming-texture-leak: 4 MB a draw, one
- * frame, out of memory) */
-#define SGX_DOOMED_MAX (64u << 20)
+ * frame, out of memory).  Half the winsys's 32 MiB buffer cache, so what
+ * the frame frees is cached and made again from there: at 64 MiB half of
+ * the test's textures were new GEM objects and it took 220 s. */
+#define SGX_DOOMED_MAX (16u << 20)
 
 /* the destroyed resources whose frame has been submitted go; all of them
  * (all, at teardown) */
