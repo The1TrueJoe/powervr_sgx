@@ -2941,7 +2941,8 @@ lower_word32_wrap(nir_builder *b, nir_instr *instr, void *data)
  * level mixes the border in by its weight (border_lin), or comes here as
  * lower_srgb_filter's four taps (a 3D texture's r, one filter NEAREST, float
  * planes), each tap past the edge taking the border before the weights mix.  Before
- * nir_lower_tex: the view's swizzle reads the border as it reads a texel.
+ * nir_lower_tex, whose swizzle goes on the texel alone: the border comes in
+ * swizzled by st (texture_border_color_quirk, sgx_screen.c).
  * A projected sample stays projected, so the TPU's read isn't a dependent
  * one: only the tests and weights here divide.  One with an offset, a
  * shadow sample and a cube map keep the clamp.  A border of 0 (GL's
