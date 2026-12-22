@@ -280,7 +280,7 @@ static int pool_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
 	int err;
 
 	if (!(to_pvrsgx_bo(obj)->flags & DRM_POWERVR_SGX_BO_ALLOW_CPU_ACCESS) ||
-	    is_cow_mapping(vma->vm_flags))
+	    vma_is_cow_mapping(vma))
 		return -EINVAL;
 	dma_resv_lock(obj->resv, NULL);
 	err = pool_get_pages(obj);
