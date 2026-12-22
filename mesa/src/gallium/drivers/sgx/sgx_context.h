@@ -98,6 +98,11 @@ static_assert(SGX_K_POLYOFF < SGX_K_RT_SIZE && SGX_K_RT_SIZE + 2 <= SGX_K_SIZE,
 #define SGX_K_UBO          2104
 #define SGX_UBO_BYTES      65536 /* a block's size, GL_MAX_UNIFORM_BLOCK_SIZE */
 #define SGX_MAX_UBOS       12 /* load_ubo's blocks 0-11: constant buffers 1-12 */
+/* varyings in memory (docs/GL3.md "Varyings past the ten sets"): the
+ * draw piece's record block address at SGX_K_SPILL (both stages), then
+ * corners A's and B's byte offsets from the provoking record (fragment), raw
+ * words */
+#define SGX_K_SPILL        2116
 /* unit u's level count (textureQueryLevels, and the compiler's own level
  * choice for word-by-word fetches) at SGX_K_LEVELS + u, a raw integer */
 #define SGX_K_LEVELS       2120
@@ -151,6 +156,9 @@ static_assert(SGX_MAX_VS_CONST_DWORDS <= SGX_K_TEXSIZE,
               "the driver's constants are past every uniform");
 static_assert(SGX_MAX_FS_CONST_DWORDS <= SGX_K_TEXSIZE,
               "in a fragment program too");
+static_assert(SGX_K_UBO + SGX_MAX_UBOS <= SGX_K_SPILL &&
+                 SGX_K_SPILL + 3 <= SGX_K_LEVELS,
+              "the record block between the uniform blocks and the levels");
 static_assert(SGX_K_LEVELS + SGX_K_SIZE_UNITS <= SGX_K_TEXSTATE,
               "a unit's level count before the array state");
 static_assert(SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * SGX_K_SIZE_UNITS <=
@@ -184,6 +192,8 @@ static_assert(SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS <= SGX_K_BORDER &&
 #define SGX_SA_FRONT 5
 /* a host-tiled program's set 0 is gl_PointCoord, the draw's (ht_point) */
 #define SGX_HT_SLOT_PNTC 0xfe
+/* and a set the draw fills with gl_FragCoord, iterated affine (ht_emit) */
+#define SGX_HT_SLOT_FRAGCOORD 0xfd
 
 struct draw_context;
 struct draw_vertex_shader;
@@ -201,7 +211,7 @@ struct sgx_pipe_shader {
    bool ht_compiled;   /* ht_prog runs it (a fixed kind's too) */
    const char *ht_why; /* else why not (ht_finish_fs) */
    int8_t ht_plane; /* with ht_prog.doutu1: a discard's depth plane's pa */
-   uint8_t ht_slot[SGXWS_HT_MAX_SETS / 2]; /* 0xff none, SGX_HT_SLOT_PNTC */
+   uint8_t ht_slot[SGXWS_HT_MAX_SETS / 2]; /* 0xff none, SGX_HT_SLOT_PNTC, _FRAGCOORD */
    uint8_t ht_tex_unit[SGXWS_HT_MAX_SAMPLES]; /* ht_prog.tex[k]'s sampler unit */
    unsigned ht_n_sa; /* its SA words from SGXWS_HT_SA_BASE */
    enum sgx_shader_kind kind;
@@ -358,6 +368,9 @@ struct sgx_pipe_shader {
     * SGX_K_COVERAGE): GL_SAMPLE_COVERAGE or GL_SAMPLE_ALPHA_TO_COVERAGE on a
     * 4x target */
    bool cov;
+   /* a fragment variant that didn't compile, kept so its key isn't
+    * compiled again every draw (sgx_fs_for returns NULL for it) */
+   bool failed;
    bool reads_tile;
    struct pipe_rt_blend_state rt_blend; /* colormask 0: the epilogue's */
    float rt_blend_color[4];             /* 0 unless a factor reads it */
@@ -403,6 +416,9 @@ struct sgx_pipe_shader {
     * sampler, whose offset is scaled by the level read (lower_offset_level),
     * and the ones of them that blend two levels (LINEAR_MIPMAP_*) */
    uint32_t offset_units, ofs, ofs_lin;
+   /* the units the base shader only asks the size or levels of (query_units):
+    * no sample of them for the TPU to read */
+   uint32_t query_units;
    /* the units whose sampler has a LINEAR magnifier and a NEAREST in-level
     * minifier with a mipmap mode: an explicit LOD at most 0.5 magnifies
     * there, as dEQP's GLES2 reference does (lower_es2_mag) */
@@ -431,6 +447,10 @@ struct sgx_pipe_shader {
     * into all 8 doesn't compile them again every time) */
    struct sgx_pipe_shader *variants_srgb[16];
    unsigned next_variant_srgb;
+   /* vertex: the spill input (attribute slot + 1, 0: no varyings in
+    * memory): the vertex's record in the piece, its primitive's provoking
+    * record and its weights (sgx_draw.c spill_vertex) */
+   unsigned spill_slot;
 };
 
 struct sgx_vertex_elements {
@@ -666,6 +686,8 @@ struct sgx_context {
    uint32_t xfb_base[PIPE_MAX_SO_BUFFERS];
    struct sgxws_bo xfb_scratch;
    unsigned xfb_scratch_size;
+   /* gl_VertexID's values for a batched draw's DMA (sgx_draw.c batch_zc) */
+   struct sgxws_bo vid_table;
    /* SGX_K_GROUP's memory, SGX_GROUP_BYTES for each stage, made at the
     * first draw that needs it */
    struct sgxws_bo group_slots;
@@ -681,6 +703,13 @@ struct sgx_context {
     * frame */
    uint32_t vis_reg_seq[8];
    bool vis_reg_used[8];
+   /* SGX_K_SPILL's place in each stage's constants (fill_consts: index,
+    * -1 none; and memory block word, 0 none), for the record block each
+    * draw piece gets (sgx_draw.c spill_ubos); the draw's primitive's
+    * vertices (1, 2, 3) for the fragment program's corner offsets */
+   int spill_sa[2];
+   unsigned spill_mem[2];
+   unsigned spill_per;
 };
 
 /* a transform feedback buffer: where the next vertex goes, in bytes from

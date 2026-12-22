@@ -1201,6 +1201,55 @@ TEST_F(sgx_compile_test, fragment_dependent_sample)
       EXPECT_FALSE(out.iters[i].sample) << "a PDS sample";
 }
 
+/* an else arm that starts with a dependent sample (its coordinate from
+ * before the if, piglit texwrap's shape): the sample sits at the label, after
+ * it, so the driver's branch to the label runs it (not pre_label) */
+TEST_F(sgx_compile_test, fragment_dependent_sample_at_else_label)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *uv =
+      var(nir_var_shader_in, glsl_vec_type(2), "uv", VARYING_SLOT_VAR0);
+   nir_variable *u = var(nir_var_uniform, glsl_float_type(), "mode", -1);
+   nir_variable *smp =
+      var(nir_var_uniform,
+          glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+          "t", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   nir_def *c = nir_load_var(&b, uv);
+   nir_def *coord = nir_fadd_imm(&b, nir_fmul(&b, c, c), 0.1);
+   struct nir_tex_builder tb = {};
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = GLSL_SAMPLER_DIM_2D;
+   tb.dest_type = nir_type_float32;
+   nir_push_if(&b, nir_flt_imm(&b, nir_load_var(&b, u), 0.5));
+   tb.coord = nir_fmul_imm(&b, coord, 0.5);
+   nir_store_var(&b, col, nir_build_tex_struct(&b, nir_texop_tex, tb), 0xf);
+   nir_push_else(&b, NULL);
+   tb.coord = coord;
+   nir_store_var(&b, col, nir_build_tex_struct(&b, nir_texop_tex, tb), 0xf);
+   nir_pop_if(&b, NULL);
+
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   ASSERT_GT(out.n_flow, 0u) << disasm();
+   ASSERT_EQ(out.n_samples, 2u);
+   unsigned at_label = 0;
+   for (unsigned k = 0; k < out.n_samples; k++) {
+      EXPECT_TRUE(out.samples[k].dependent);
+      for (unsigned i = 0; i < out.n_blocks; i++) {
+         if (out.blocks[i].kind == SGX_BLOCK_LABEL &&
+             out.blocks[i].at == out.samples[k].at) {
+            at_label++;
+            EXPECT_FALSE(out.samples[k].pre_label) << "sample " << k;
+         }
+      }
+   }
+   EXPECT_GT(at_label, 0u) << "no sample at a label: the test lost its shape";
+}
+
 /* vertex texture fetch (ISA.md "Vertex texture fetch"): a vertex program's
  * texture2D is a dependent smp at LOD c48 (0.0), no derivatives there, with
  * its own texture state block (the driver puts it in the vertex SA) */
@@ -3588,6 +3637,43 @@ TEST_F(sgx_compile_test, flat_int_varying_overflow_keeps_two_exact_rows)
    /* six ivec4s take twelve rows: packing must fail, which is how the
     * driver refuses to link the program. */
    EXPECT_FALSE(sgx_pack_varyings(&fv));
+}
+
+/* A layout the first fit leaves no room in though its components fit: ten
+ * vec2s take a set each, then a vec4 has none.  The search puts the vec4 in
+ * a set of its own and the vec2s two to a set, and keeps flat varyings out
+ * of the interpolated ones' sets. */
+TEST_F(sgx_compile_test, varying_pack_searches_past_first_fit)
+{
+   struct sgx_varyings fv = {};
+
+   for (unsigned i = 0; i < 10; i++) {
+      struct sgx_varying *v = &fv.v[fv.n++];
+      snprintf(v->name, sizeof(v->name), "v%u", i);
+      v->set = i;
+      v->rows = 1;
+      v->comps = 2;
+      v->flat = i & 1;
+   }
+   struct sgx_varying *w = &fv.v[fv.n++];
+   snprintf(w->name, sizeof(w->name), "w");
+   w->set = 10;
+   w->rows = 1;
+   w->comps = 4;
+   ASSERT_TRUE(sgx_pack_varyings(&fv));
+   uint8_t used[SGX_MAX_SETS] = {}, kind[SGX_MAX_SETS] = {};
+   for (unsigned i = 0; i < fv.n; i++) {
+      const struct sgx_varying *v = &fv.v[i];
+      unsigned mask = ((1u << v->comps) - 1) << v->comp;
+
+      ASSERT_LE(v->set + v->rows, (unsigned)SGX_MAX_SETS) << i;
+      ASSERT_LE(v->comp + v->comps, 4u) << i;
+      EXPECT_FALSE(used[v->set] & mask) << i;
+      used[v->set] |= mask;
+      EXPECT_TRUE(!kind[v->set] || kind[v->set] == 1u + v->flat) << i;
+      kind[v->set] = 1 + v->flat;
+      EXPECT_GE(fv.set_comps[v->set], v->comp + v->comps) << i;
+   }
 }
 
 /* st packs small varyings into one ivecN, taking the precision of the first
