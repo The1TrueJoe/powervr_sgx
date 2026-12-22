@@ -148,6 +148,7 @@ struct sgx_screen {
     * that frame is submitted (sgx_resource_destroy) */
    struct sgx_resource **doomed;
    unsigned n_doomed, max_doomed;
+   uint64_t doomed_bytes; /* their device copies (under lock) */
 
    /* Small buffers' device copies, cut from slabs of device memory
     * (sgx_buffer_vbo): a game that re-specifies its vertex buffer every draw
