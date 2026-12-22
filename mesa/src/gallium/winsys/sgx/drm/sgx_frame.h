@@ -352,6 +352,8 @@ struct sgxws_kif {
    /* optional: ask the kernel whether a reset hit the context since its last
     * submit, and set c->reset if one did */
    void (*reset_probe)(struct sgxws_ctx *c);
+   /* optional: sgxws_rendered's answer */
+   int (*rendered)(struct sgxws_dev *d);
 };
 
 /* the backends: 0 and *d, or -ENODEV when fd isn't their kernel driver */

@@ -428,8 +428,10 @@ sgx_set_device_reset_callback(struct pipe_context *pctx,
  * its first primitive or two wrong: the first tiles a quad covers come out
  * with other planes (measured on a CE5300 board, mesa/tests/sgx_firstdraw.c;
  * a reload of the kernel module doesn't bring it back, a reboot does).  Any
- * render before it puts that right, so a screen's first context draws one:
- * a clear of a 32x32 target, waited for. */
+ * render before it puts that right, so a screen's first context draws one,
+ * a clear of a 32x32 target waited for, while the kernel says none has
+ * finished since the GPU powered up (or can't say).  Two processes that
+ * start then both draw one, and the first render is a warm-up either way. */
 static void
 warm_up(struct sgx_context *ctx)
 {
@@ -495,9 +497,10 @@ sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
    }
    ctx->hw = screen->hw;
    /* (the SGX530's isn't measured) */
-   bool warm = ctx->hw && !screen->warmed && !screen->core->host_tiled;
+   bool warm = ctx->hw && !screen->warmed && !screen->core->host_tiled &&
+               sgxws_rendered(screen->dev) != 1;
 
-   screen->warmed |= warm;
+   screen->warmed |= ctx->hw != NULL;
    ctx->sample_mask = ~0u; /* every sample, GL_SAMPLE_COVERAGE off */
    if (ctx->hw) {
       sgxws_prog_builtin(ctx->hw, SGXWS_VS_XY, &ctx->vs_xy);
