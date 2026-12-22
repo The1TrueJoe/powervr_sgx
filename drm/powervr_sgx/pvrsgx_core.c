@@ -265,7 +265,7 @@ static const struct pvrsgx_core_family families[] = {
 		/* Identify only: pvrsgx_core_family_usable() is false. */
 		.name = "SGX535",
 		.core = 535,
-		/* Read on a Poulsbo SGX535 by an open driver; the CE3100's is to confirm. */
+		/* Read on a Poulsbo SGX535 by an open driver; the CE4100's is to confirm. */
 		.core_id = 0x01130000,
 		.regs = &sgx535_regs,
 		.features = PVRSGX_FEATURE_MULTIPLE_MEM_CONTEXTS |

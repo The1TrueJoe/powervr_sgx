@@ -58,11 +58,11 @@ config DRM_POWERVR_SGX_OF
 	  Say N unless this kernel is for such an SoC.
 
 config DRM_POWERVR_SGX_SGX535
-	bool "SGX535 bring-up: identify only (Intel CE3100, CE4100)"
+	bool "SGX535 bring-up: identify only (Intel CE4100)"
 	depends on DRM_POWERVR_SGX
 	help
-	  Bind to the SGX535 of the Intel CE3100 and CE4100 media
-	  processors (8086:2e5b). The driver can't run an SGX535 yet: it
+	  Bind to the SGX535 of the Intel CE4100 media processor
+	  (8086:2e5b). The driver can't run an SGX535 yet: it
 	  reads the core id, the revision and the registers that are safe
 	  before a reset, logs them, and stops. Nothing is written to the
 	  GPU.

@@ -1,6 +1,6 @@
-# SGX535 board plan: the first probes on the CE3100
+# SGX535 board plan: the first probes on the CE4100
 
-What to run, in order, once the CE3100 board runs a kernel we can develop against. The
+What to run, in order, once the CE4100 board runs a kernel we can develop against. The
 facts behind each step are in [sgx535.md](sgx535.md). Every step is read-only until step
 5, and each has a stop condition. A stop means: write down what was seen, leave the board
 as it is, and report. Don't retry a step that hung the board.
@@ -31,8 +31,8 @@ cat /proc/interrupts
 dmesg | grep -i -e 2e5b -e pci
 ```
 
-Expect 8086:2e5b, class 0x0380, likely at 01:02.0 as on the CE4100 and CE5300 (a guess),
-a memory BAR 0 of at least 16 KiB, and an interrupt pin. Record the revision ID, every
+Expect 8086:2e5b, PCI revision 2, class 0x0380, at 01:02.0 (mainline's CE4100 device
+tree), a memory BAR 0 of at least 16 KiB, and its interrupt on the second IO-APIC's pin 0. Record the revision ID, every
 BAR with its size, the interrupt line, and the capabilities (power management, MSI).
 
 Stop if: the function isn't there, BAR 0 is unassigned or under 16 KiB (0x4000, the

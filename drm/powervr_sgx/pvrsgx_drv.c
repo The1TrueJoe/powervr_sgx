@@ -338,7 +338,7 @@ enum pvrsgx_part_id {
 	PVRSGX_PART_CE5300,
 	PVRSGX_PART_CLOVER_TRAIL,
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
-	PVRSGX_PART_CE3100,
+	PVRSGX_PART_CE4100,
 #endif
 };
 
@@ -366,9 +366,9 @@ static const struct pvrsgx_part pvrsgx_parts[] = {
 		.flags = PVRSGX_PART_ISLAND_ALWAYS_ON | PVRSGX_PART_VDC_IRQ,
 	},
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
-	[PVRSGX_PART_CE3100] = {
-		/* Identified only (docs/porting/cores/sgx535.md); the CE4100 has the same id. */
-		.name = "Intel CE3100",
+	[PVRSGX_PART_CE4100] = {
+		/* Identified only (docs/porting/cores/sgx535.md). */
+		.name = "Intel CE4100",
 		.core = 535,
 		.regs_off = 0,		/* the SGX is the whole PCI function, as on the CE5300 */
 	},
@@ -451,7 +451,7 @@ static const struct pci_device_id pvrsgx_pci_ids[] = {
 	{ PCI_VDEVICE(INTEL, 0x089b), PVRSGX_PART_CE5300 },	/* SGX545 on its own function */
 	{ PCI_VDEVICE(INTEL, 0x08cf), PVRSGX_PART_CLOVER_TRAIL },	/* Atom Z2760 */
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
-	{ PCI_VDEVICE(INTEL, 0x2e5b), PVRSGX_PART_CE3100 },	/* SGX535 */
+	{ PCI_VDEVICE(INTEL, 0x2e5b), PVRSGX_PART_CE4100 },	/* SGX535 */
 #endif
 	{ }
 };
