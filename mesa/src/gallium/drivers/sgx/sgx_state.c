@@ -1334,7 +1334,9 @@ sgx_blit_gpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
 
 /* A depth and/or stencil blit on the CPU: nearest (the only filter GL allows
  * for them), any scale, mirrored or not, between formats util_format can
- * unpack and pack.  The source map brings the CPU copy up from the ZLS
+ * unpack and pack.  Depth scaled LINEAR (util_gen_mipmap's levels) is
+ * bilinear, a 2x2 box at 2:1: nearest took one texel of four, half a texel
+ * off at each level.  The source map brings the CPU copy up from the ZLS
  * buffer (sample 0 of a 4x one: a resolve may take any one sample) and the
  * destination's unmap writes it back (sgx_resource.c, zls_write). */
 static bool
@@ -1373,25 +1375,55 @@ sgx_blit_zs(struct pipe_context *pctx, const struct pipe_blit_info *info)
       return false;
    }
    unsigned sbpp = util_format_get_blocksize(sf);
+   bool lin = z && info->filter == PIPE_TEX_FILTER_LINEAR &&
+              (sw != dw || sh != dh);
    float *zr = malloc(sizeof(float) * dw);
    uint8_t *sr = malloc(dw);
+   float *r0 = lin ? malloc(sizeof(float) * 2 * sw) : NULL;
+   float *r1 = r0 ? r0 + sw : NULL;
 
-   for (int y = 0; y < dh && zr && sr; y++) {
+   for (int y = 0; y < dh && zr && sr && (!lin || r0); y++) {
       int sy = CLAMP((int)((y + 0.5f) * sh / dh), 0, sh - 1);
       int yy = db->height < 0 ? dh - 1 - y : y;
 
       if (sb->height < 0)
          sy = sh - 1 - sy;
-      for (int x = 0; x < dw; x++) {
+      for (int x = 0; x < dw && (!lin || s); x++) {
          int sx = CLAMP((int)((x + 0.5f) * sw / dw), 0, sw - 1);
          int xx = db->width < 0 ? dw - 1 - x : x;
          const uint8_t *p = src + sy * st->stride +
                             (sb->width < 0 ? sw - 1 - sx : sx) * sbpp;
 
-         if (z)
+         if (z && !lin)
             util_format_unpack_z_float(sf, &zr[xx], p, 1);
          if (s)
             util_format_unpack_s_8uint(sf, &sr[xx], p, 1);
+      }
+      if (lin) {
+         float fy = (y + 0.5f) * sh / dh - 0.5f, wy = fy - floorf(fy);
+         int y0 = CLAMP((int)floorf(fy), 0, sh - 1),
+             y1 = CLAMP((int)floorf(fy) + 1, 0, sh - 1);
+
+         if (sb->height < 0) {
+            y0 = sh - 1 - y0;
+            y1 = sh - 1 - y1;
+         }
+         util_format_unpack_z_float(sf, r0, src + y0 * st->stride, sw);
+         util_format_unpack_z_float(sf, r1, src + y1 * st->stride, sw);
+         for (int x = 0; x < dw; x++) {
+            float fx = (x + 0.5f) * sw / dw - 0.5f, wx = fx - floorf(fx);
+            int x0 = CLAMP((int)floorf(fx), 0, sw - 1),
+                x1 = CLAMP((int)floorf(fx) + 1, 0, sw - 1);
+            int xx = db->width < 0 ? dw - 1 - x : x;
+
+            if (sb->width < 0) {
+               x0 = sw - 1 - x0;
+               x1 = sw - 1 - x1;
+            }
+            float a = r0[x0] + (r0[x1] - r0[x0]) * wx,
+                  b = r1[x0] + (r1[x1] - r1[x0]) * wx;
+            zr[xx] = a + (b - a) * wy;
+         }
       }
       if (z)
          util_format_pack_z_float(df, dst + yy * dt->stride, zr, dw);
@@ -1400,6 +1432,7 @@ sgx_blit_zs(struct pipe_context *pctx, const struct pipe_blit_info *info)
    }
    free(zr);
    free(sr);
+   free(r0);
    pipe_texture_unmap(pctx, st);
    pipe_texture_unmap(pctx, dt);
    return true;
