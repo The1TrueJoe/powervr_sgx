@@ -3639,6 +3639,43 @@ TEST_F(sgx_compile_test, flat_int_varying_overflow_keeps_two_exact_rows)
    EXPECT_FALSE(sgx_pack_varyings(&fv));
 }
 
+/* A layout the first fit leaves no room in though its components fit: ten
+ * vec2s take a set each, then a vec4 has none.  The search puts the vec4 in
+ * a set of its own and the vec2s two to a set, and keeps flat varyings out
+ * of the interpolated ones' sets. */
+TEST_F(sgx_compile_test, varying_pack_searches_past_first_fit)
+{
+   struct sgx_varyings fv = {};
+
+   for (unsigned i = 0; i < 10; i++) {
+      struct sgx_varying *v = &fv.v[fv.n++];
+      snprintf(v->name, sizeof(v->name), "v%u", i);
+      v->set = i;
+      v->rows = 1;
+      v->comps = 2;
+      v->flat = i & 1;
+   }
+   struct sgx_varying *w = &fv.v[fv.n++];
+   snprintf(w->name, sizeof(w->name), "w");
+   w->set = 10;
+   w->rows = 1;
+   w->comps = 4;
+   ASSERT_TRUE(sgx_pack_varyings(&fv));
+   uint8_t used[SGX_MAX_SETS] = {}, kind[SGX_MAX_SETS] = {};
+   for (unsigned i = 0; i < fv.n; i++) {
+      const struct sgx_varying *v = &fv.v[i];
+      unsigned mask = ((1u << v->comps) - 1) << v->comp;
+
+      ASSERT_LE(v->set + v->rows, (unsigned)SGX_MAX_SETS) << i;
+      ASSERT_LE(v->comp + v->comps, 4u) << i;
+      EXPECT_FALSE(used[v->set] & mask) << i;
+      used[v->set] |= mask;
+      EXPECT_TRUE(!kind[v->set] || kind[v->set] == 1u + v->flat) << i;
+      kind[v->set] = 1 + v->flat;
+      EXPECT_GE(fv.set_comps[v->set], v->comp + v->comps) << i;
+   }
+}
+
 /* st packs small varyings into one ivecN, taking the precision of the first
  * contributor: a highp integer packed after a lowp one still needs both
  * exact halves, not one F32 dword. */
