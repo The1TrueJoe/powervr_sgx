@@ -2511,6 +2511,7 @@ struct plane_filter_data {
    uint32_t wrap_rep, wrap_mir; /* its s and t wrap bits (2 per unit) */
    uint32_t wrap_r_rep, wrap_r_mir; /* and the volume axis (1 per unit) */
    bool host_tiled;  /* SGX530: keep its old paths */
+   uint32_t srgb;    /* sRGB units (sgx_tex_srgb_levels) */
 };
 
 /* one level's texel a NEAREST sample reads at (s, t) (or (s, t, r) for a
@@ -2637,6 +2638,9 @@ plane_texels(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *fn,
          &tt->src[nir_tex_instr_src_index(tt, nir_tex_src_coord)].src, c);
       tt->op = nir_texop_txl;
       nir_tex_instr_add_src(tt, nir_tex_src_lod, level);
+      /* (the magnification taps' level 0 is a constant) */
+      if (cube && (d->srgb >> unit & 1))
+         tt->backend_flags |= SGX_TEX_LOD_REG;
       if (stt)
          nir_tex_instr_add_src(tt, nir_tex_src_texture_handle, stt);
       tap[k] = &tt->def;
@@ -5937,7 +5941,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
             so->plane,        so->plane_mag, so->plane_min, so->plane_mip,
             so->plane_mipped, so->plane_half, so->npot,
             so->wrap_rep,     so->wrap_mir,   so->wrap_r_rep, so->wrap_r_mir,
-            screen->core->host_tiled};
+            screen->core->host_tiled, so->plane & srgb};
 
          /* an sRGB unit's taps (sgx_tex_srgb_levels): NEAREST from the TPU
           * when they are every sample of it */

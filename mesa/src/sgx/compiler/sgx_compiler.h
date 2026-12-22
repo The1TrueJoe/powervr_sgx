@@ -207,6 +207,10 @@ struct sgx_compile_options {
  * are the plane, bit 4 is the derivative mark) */
 #define SGX_TEX_PCF 32
 
+/* a cube sample's explicit level from a temporary, as a fetch's (a constant
+ * level in a constant register reads other texels) */
+#define SGX_TEX_LOD_REG 64
+
 /* a vertex attribute's raw format in PA, unpacked by the shader. Components
  * a format doesn't hold read as 0, 0, 1 (y, z, w) */
 enum sgx_vtx_fmt {
