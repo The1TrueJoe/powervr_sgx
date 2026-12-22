@@ -934,7 +934,7 @@ pass with the graphicsfuzz data (#469). 10 cases went from pass to fail
 | 3 texture units | 15 | more texture states than SA holds | open |
 | 4 2D array float formats, mipmapped | 6 | the filter between levels | open |
 | 5 cube base level | 2 | class A | taken (class A) |
-| 6 depth blit | 1 | a scaled 16-bit depth blit | open |
+| 6 depth blit | 1 | a scaled 16-bit depth blit | fixed (#501, after 6be9103a) |
 | 7 flake | 1 | `matrix.mul` `mat3_mat4x3`, lowp this time | open |
 
 Every case, by group: `mesa/src/gallium/drivers/sgx/ci/sgx-gles3-fails.txt`
@@ -973,7 +973,9 @@ are in this file at 3750fadd.
 5. `texture.mipmap.cube.base_level.{linear_linear,linear_nearest}`. The
    `max_level` cases pass now.
 6. `fbo.blit.depth_stencil.depth_component16_scale`. The
-   `fbo.invalidate` depth blits pass now.
+   `fbo.invalidate` depth blits pass now. Fixed by #501 (the depth
+   buffer's CPU copy puts back only the mapped box), merged after
+   6be9103a, so it is out of the fails list.
 7. `matrix.mul.dynamic.lowp_mat3_mat4x3_vertex` failed once and passed
    once. On 5f73fe31 it was the `mediump` case.
 
