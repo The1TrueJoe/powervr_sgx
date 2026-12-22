@@ -24,10 +24,13 @@
  *   points     a 1-pixel point an instance
  *   chunks     65536 1-pixel rectangles (more than one draw's indices)
  *
- *   sgx_instdraw [-b] [-n instances] [-f frames]
+ *   sgx_instdraw [-b] [-n instances] [-d per] [-f frames]
  *     -b  also time: strip, instanceid, and the same rectangles as one
  *         glDrawArrays of triangles (not instanced), ms a frame
  *     -n  rectangles a frame for -b (default 2000, 6x10 pixels: text)
+ *     -d  strip and shorts as draws of this many instances each, from
+ *         consecutive offsets, as glamor draws a request's rectangles
+ *         (default: one draw of them all)
  *     -f  frames for -b (default 100)
  *
  * SGX_DEBUG=noinstbatch draws every instance on its own, as before batching.
@@ -42,6 +45,8 @@
 #include <unistd.h>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
+
+#define MIN2(a, b) ((a) < (b) ? (a) : (b))
 
 #define W 256
 #define H 256
@@ -195,6 +200,8 @@ grid(struct rect *r)
 /* the rectangles as GL_SHORT, as glamor's are, instead of floats */
 static bool shorts;
 
+static GLuint colour_buf; /* instance_arrays' colours */
+
 static GLuint
 instance_arrays(const struct rect *r, unsigned n, unsigned colour_div)
 {
@@ -225,6 +232,7 @@ instance_arrays(const struct rect *r, unsigned n, unsigned colour_div)
    glVertexAttribDivisor(0, 1);
    glBindBuffer(GL_ARRAY_BUFFER, b[1]);
    glBufferData(GL_ARRAY_BUFFER, n * 4, c, GL_STATIC_DRAW);
+   colour_buf = b[1];
    glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0, 0);
    glEnableVertexAttribArray(1);
    glVertexAttribDivisor(1, colour_div);
@@ -253,6 +261,27 @@ now_ms(void)
    return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
 }
 
+static unsigned per_draw; /* -d */
+
+/* n instances as draws of per_draw each, from consecutive offsets of the
+ * arrays instance_arrays made (buffer b: 8 bytes an instance as shorts, a
+ * struct rect as floats; colours 4 bytes) */
+static void
+draw_split(GLuint b, GLuint cb, unsigned n, bool as_shorts)
+{
+   unsigned step = per_draw ? per_draw : n, sz = as_shorts ? 8 : sizeof(struct rect);
+
+   for (unsigned k = 0; k < n; k += step) {
+      glBindBuffer(GL_ARRAY_BUFFER, b);
+      glVertexAttribPointer(0, 4, as_shorts ? GL_SHORT : GL_FLOAT, GL_FALSE, 0,
+                            (void *)(uintptr_t)(k * sz));
+      glBindBuffer(GL_ARRAY_BUFFER, cb);
+      glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0,
+                            (void *)(uintptr_t)(k * 4));
+      glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, MIN2(step, n - k));
+   }
+}
+
 static void
 bench(GLuint strip, GLuint iid, GLuint corner, unsigned n, unsigned frames)
 {
@@ -264,34 +293,34 @@ bench(GLuint strip, GLuint iid, GLuint corner, unsigned n, unsigned frames)
       r[i] = (struct rect){rand() % (W - 6), rand() % (H - 10), 6, 10};
    /* glamor's */
    reset();
-   instance_arrays(r, n, 1);
+   GLuint sb = instance_arrays(r, n, 1);
    glUseProgram(strip);
-   glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n);
+   draw_split(sb, colour_buf, n, false);
    glFinish();
    t = now_ms();
    for (unsigned f = 0; f < frames; f++) {
       glClear(GL_COLOR_BUFFER_BIT);
-      glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n);
+      draw_split(sb, colour_buf, n, false);
       glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
    }
-   printf("bench strip       %.2f ms a frame (%u instances)\n",
-          (now_ms() - t) / frames, n);
+   printf("bench strip       %.2f ms a frame (%u instances, %u a draw)\n",
+          (now_ms() - t) / frames, n, per_draw ? MIN2(per_draw, n) : n);
    /* glamor's attribute formats */
    shorts = true;
    reset();
-   instance_arrays(r, n, 1);
+   sb = instance_arrays(r, n, 1);
    shorts = false;
    glUseProgram(strip);
-   glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n);
+   draw_split(sb, colour_buf, n, true);
    glFinish();
    t = now_ms();
    for (unsigned f = 0; f < frames; f++) {
       glClear(GL_COLOR_BUFFER_BIT);
-      glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n);
+      draw_split(sb, colour_buf, n, true);
       glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
    }
-   printf("bench shorts      %.2f ms a frame (%u instances, GL_SHORT)\n",
-          (now_ms() - t) / frames, n);
+   printf("bench shorts      %.2f ms a frame (%u instances, GL_SHORT, %u a draw)\n",
+          (now_ms() - t) / frames, n, per_draw ? MIN2(per_draw, n) : n);
    /* gl_InstanceID's: one draw an instance (the grid's cells, round again) */
    reset();
    instance_arrays(r, n, 1);
@@ -361,15 +390,17 @@ main(int argc, char **argv)
    unsigned bn = 2000, frames = 100;
    int b = 0, o;
 
-   while ((o = getopt(argc, argv, "bn:f:")) != -1) {
+   while ((o = getopt(argc, argv, "bn:d:f:")) != -1) {
       if (o == 'b')
          b = 1;
       else if (o == 'n')
          bn = atoi(optarg);
+      else if (o == 'd')
+         per_draw = atoi(optarg);
       else if (o == 'f')
          frames = atoi(optarg);
       else {
-         fprintf(stderr, "usage: sgx_instdraw [-b] [-n instances] [-f frames]\n");
+         fprintf(stderr, "usage: sgx_instdraw [-b] [-n instances] [-d per] [-f frames]\n");
          return 2;
       }
    }
