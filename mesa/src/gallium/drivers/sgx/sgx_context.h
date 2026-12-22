@@ -544,6 +544,10 @@ struct sgx_context {
    unsigned num_rts, max_rts;
    struct sgx_resource *recording; /* the target of the frame being recorded */
    struct sgx_resource *recording_zs; /* and its depth/stencil buffer */
+   /* the frame's render target set, and the depth/stencil buffer bound now:
+    * NULL while the frame's is unbound (begin_frame keeps the frame) */
+   struct sgxws_rt *recording_rt;
+   struct sgx_resource *bound_zs;
    /* The volume whose layer the framebuffer renders into, and that layer:
     * the PBE can't write a volume's interleaved slices, so the renders go to
     * the volume's 2D stand-in (sgx_resource.vol_rt), which holds the layer
@@ -629,6 +633,7 @@ struct sgx_context {
       unsigned fl_eof, fl_other, fl_switch, fl_read,
          fl_deferred;           /* flushes by cause */
       unsigned fl_switch_clear; /* of the switches, of a frame of clears only */
+      unsigned zs_kept; /* depth/stencil unbound, the frame kept */
       unsigned vc_hits, vc_misses, vc_uncacheable, zc_draws;
       uint64_t zc_mapped_bytes; /* copied from buffers mapped for writes */
       unsigned blit_gpu, blit_copy, blit_cpu;
