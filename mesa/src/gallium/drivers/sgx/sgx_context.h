@@ -487,6 +487,8 @@ struct sgx_view {
    uint32_t words_sampler, words_va, words_cube0_va;
    bool words_valid, words_near;
    uint32_t words[4];
+   /* its texture's rt8 seen through the same view (sgx_resource.rt8) */
+   struct pipe_sampler_view *rt8;
 };
 
 struct sgx_context {

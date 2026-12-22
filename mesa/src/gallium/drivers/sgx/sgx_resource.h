@@ -127,6 +127,12 @@ struct sgx_resource {
     * (invalidate_resource): the next render loads neither, and the one being
     * recorded, if nothing more is drawn, doesn't store them */
    bool zls_invalid;
+
+   /* A 16-bit unorm resource once bound as a colour buffer: its texels from
+    * then on, at 8 bits (R8, RG8 or RGBA8, sgx_resource_rt8), rendered in
+    * one pass where the F32 planes take a pass a channel.  Framebuffers,
+    * views and blits use it in its place; maps carry texels across. */
+   struct pipe_resource *rt8;
 };
 
 static inline struct sgx_resource *
@@ -154,6 +160,7 @@ sgx_resource_sampleable(const struct sgx_resource *res)
 
 struct sgx_transfer {
    struct pipe_transfer base;
+   void *ptr; /* a map of a resource with an rt8: its texels */
 };
 
 void sgx_resource_screen_init(struct sgx_screen *screen);
@@ -194,5 +201,13 @@ bool sgx_resource_srgb16(struct sgx_context *ctx, struct sgx_resource *res);
 
 void sgx_resource_tail(struct sgx_context *ctx, struct sgx_resource *res,
                        unsigned first, unsigned last, bool mips);
+
+/* the 8-bit format a 16-bit unorm one renders as (sgx_resource.rt8), or
+ * PIPE_FORMAT_NONE */
+enum pipe_format sgx_rt8_format(enum pipe_format format);
+/* res's rt8, made from its texels the first time (NULL: res keeps rendering
+ * into its F32 planes: SGX_NO_RT8, shared, or out of memory) */
+struct pipe_resource *sgx_resource_rt8(struct pipe_context *pctx,
+                                       struct sgx_resource *res);
 
 #endif

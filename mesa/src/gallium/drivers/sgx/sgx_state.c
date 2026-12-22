@@ -371,6 +371,50 @@ sgx_set_constant_buffer(struct pipe_context *pctx, mesa_shader_stage shader,
    so->user_buffer = cb->user_buffer;
 }
 
+static struct pipe_sampler_view *
+sgx_create_sampler_view(struct pipe_context *pctx, struct pipe_resource *prsc,
+                        const struct pipe_sampler_view *cso);
+
+/* a view of a texture with an rt8 (sgx_resource.rt8): the same view of that */
+static struct pipe_sampler_view *
+rt8_view(struct pipe_context *pctx, struct pipe_sampler_view *v)
+{
+   struct sgx_resource *r =
+      v && v->texture && v->target != PIPE_BUFFER ? sgx_resource(v->texture)
+                                                  : NULL;
+   struct sgx_view *sv = (struct sgx_view *)v;
+
+   if (!r || !r->rt8)
+      return v;
+   if (!sv->rt8) {
+      struct pipe_sampler_view t = *v;
+      enum pipe_format f = sgx_rt8_format(v->format);
+
+      t.format = f ? f : r->rt8->format;
+      sv->rt8 = sgx_create_sampler_view(pctx, r->rt8, &t);
+   }
+   return sv->rt8 ? sv->rt8 : v;
+}
+
+/* the views bound when a texture got its rt8 */
+static void
+rt8_rebind(struct sgx_context *ctx)
+{
+   struct pipe_sampler_view **sets[] = {ctx->views, ctx->vs_views};
+
+   for (unsigned k = 0; k < ARRAY_SIZE(sets); k++) {
+      for (unsigned i = 0; i < PIPE_MAX_SHADER_SAMPLER_VIEWS; i++) {
+         struct pipe_sampler_view *nv = rt8_view(&ctx->base, sets[k][i]);
+
+         if (nv == sets[k][i])
+            continue;
+         pipe_sampler_view_reference(&sets[k][i], nv);
+         ctx->fs_gen++;
+         ctx->vs_gen++;
+      }
+   }
+}
+
 static void
 sgx_set_framebuffer_state(struct pipe_context *pctx,
                           const struct pipe_framebuffer_state *fb)
@@ -378,6 +422,32 @@ sgx_set_framebuffer_state(struct pipe_context *pctx,
    struct sgx_context *ctx = sgx_context(pctx);
    struct sgx_screen *screen = sgx_screen(pctx->screen);
    const struct pipe_surface *vol = NULL;
+   struct pipe_framebuffer_state fb8;
+   bool made = false;
+
+   /* a 16-bit unorm colour buffer renders into its rt8, one pass for all
+    * channels, made the first time */
+   for (unsigned i = 0; i < fb->nr_cbufs; i++) {
+      struct pipe_resource *c = fb->cbufs[i].texture;
+      struct pipe_resource *h;
+      enum pipe_format f;
+
+      if (!c || !sgx_rt8_format(c->format))
+         continue;
+      made |= !sgx_resource(c)->rt8;
+      h = sgx_resource_rt8(pctx, sgx_resource(c));
+      if (!h)
+         continue;
+      if (fb != &fb8) {
+         fb8 = *fb;
+         fb = &fb8;
+      }
+      f = sgx_rt8_format(fb8.cbufs[i].format);
+      fb8.cbufs[i].texture = h;
+      fb8.cbufs[i].format = f ? f : h->format;
+   }
+   if (made)
+      rt8_rebind(ctx);
 
    /* A layer of a volume renders into the volume's 2D stand-in: the layer
     * the framebuffer leaves is stored back, the one it takes is loaded into
@@ -547,6 +617,7 @@ static void
 sgx_sampler_view_destroy(struct pipe_context *pctx,
                          struct pipe_sampler_view *view)
 {
+   pipe_sampler_view_reference(&((struct sgx_view *)view)->rt8, NULL);
    pipe_resource_reference(&view->texture, NULL);
    FREE(view);
 }
@@ -572,7 +643,8 @@ sgx_set_sampler_views(struct pipe_context *pctx, mesa_shader_stage shader,
       unsigned s = start + i;
 
       if (s < PIPE_MAX_SHADER_SAMPLER_VIEWS)
-         pipe_sampler_view_reference(&v[s], i < nr && views ? views[i] : NULL);
+         pipe_sampler_view_reference(
+            &v[s], rt8_view(pctx, i < nr && views ? views[i] : NULL));
    }
    /* one past the highest bound (what a draw looks through) */
    unsigned *n = shader == MESA_SHADER_FRAGMENT ? &ctx->n_views : &ctx->n_vs_views;
@@ -1601,6 +1673,41 @@ sgx_blit(struct pipe_context *pctx, const struct pipe_blit_info *info)
    struct sgx_context *ctx = sgx_context(pctx);
    struct pipe_blit_info b;
    uint64_t t0;
+   struct pipe_blit_info b8;
+
+   /* a 16-bit unorm destination renders into its rt8, made now, and a
+    * source with one is read there (sgx_resource.rt8) */
+   if (info->dst.resource->target != PIPE_BUFFER &&
+       (sgx_rt8_format(info->dst.resource->format) ||
+        (info->src.resource->target != PIPE_BUFFER &&
+         sgx_resource(info->src.resource)->rt8))) {
+      struct sgx_resource *d = sgx_resource(info->dst.resource);
+      struct sgx_resource *s = sgx_resource(info->src.resource);
+      bool made = !d->rt8;
+      struct pipe_resource *dh = sgx_rt8_format(d->base.format)
+                                    ? sgx_resource_rt8(pctx, d)
+                                    : NULL;
+      struct pipe_resource *sh =
+         info->src.resource->target != PIPE_BUFFER ? s->rt8 : NULL;
+      enum pipe_format f;
+
+      if (made && dh)
+         rt8_rebind(ctx);
+      if (dh || sh) {
+         b8 = *info;
+         if (dh) {
+            f = sgx_rt8_format(b8.dst.format);
+            b8.dst.resource = dh;
+            b8.dst.format = f ? f : dh->format;
+         }
+         if (sh) {
+            f = sgx_rt8_format(b8.src.format);
+            b8.src.resource = sh;
+            b8.src.format = f ? f : sh->format;
+         }
+         info = &b8;
+      }
+   }
 
    /* the render condition, once: the blits below and their own draws
     * ignore it */
