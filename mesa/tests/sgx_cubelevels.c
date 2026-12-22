@@ -16,7 +16,9 @@
  * that read another level, another face, or another texel of the right
  * face, and maps the first face that has any.  Two ways:
  *
- *   lod:  texture(), the LOD the sampler computes (log2(57 / size))
+ *   lod:  texture(), the LOD the sampler computes (log2(57 / size)), and
+ *         the level GL's NEAREST mip filter picks from it: at a size
+ *         that doesn't halve evenly, sometimes the next one
  *   tlod: textureLod() at the level
  *
  *   SGX_DEBUG=hangabort EGL_PLATFORM=surfaceless LD_LIBRARY_PATH=<lib> \
@@ -25,6 +27,7 @@
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -85,6 +88,27 @@ texel(unsigned l, unsigned f, unsigned x, unsigned y)
       y /= 2;
    }
    return (l * 6 + f) * 1024 + x * 32 + y;
+}
+
+/* the number pixel (x, y) of a w x w draw of face f should read: level l
+ * with textureLod, else the level NEAREST_MIPMAP_NEAREST picks at
+ * LOD log2(size / w), at the pixel centre's texel there */
+static unsigned
+expect(unsigned l, unsigned f, unsigned x, unsigned y, bool tl, unsigned size,
+       unsigned levels)
+{
+   unsigned w = size >> l ? size >> l : 1, el = l;
+
+   if (!tl) {
+      float lod = log2f((float)size / (float)w);
+
+      el = lod <= 0.5f ? 0 : (unsigned)ceilf(lod + 0.5f) - 1;
+      if (el > levels - 1)
+         el = levels - 1;
+   }
+   unsigned ew = size >> el ? size >> el : 1;
+
+   return texel(el, f, (2 * x + 1) * ew / (2 * w), (2 * y + 1) * ew / (2 * w));
 }
 
 int
@@ -237,8 +261,9 @@ main(int argc, char **argv)
             for (unsigned yy = 0; yy < w; yy++) {
                for (unsigned xx = 0; xx < w; xx++) {
                   const unsigned char *q = px + (yy * W + xx) * 4;
-                  unsigned v = q[0] + 256u * q[1], want = texel(l, fc, xx, yy);
-                  unsigned got_lf, want_lf = l * 6 + fc;
+                  unsigned v = q[0] + 256u * q[1],
+                           want = expect(l, fc, xx, yy, tl, size, levels);
+                  unsigned got_lf, want_lf = want >> 10;
                   char c = '.';
 
                   if (!depth) {
@@ -247,7 +272,7 @@ main(int argc, char **argv)
                   } else {
                      got_lf = v >> 10;
                   }
-                  if (got_lf / 6 != l) {
+                  if (got_lf / 6 != want_lf / 6) {
                      lvl++;
                      c = '0' + (char)(got_lf / 6 % 10);
                   } else if (got_lf != want_lf) {
@@ -283,7 +308,7 @@ main(int argc, char **argv)
                      const unsigned char *q = px + (yy * W + xx) * 4;
                      unsigned v = q[0] + 256u * q[1];
 
-                     if (!depth || v == texel(l, fc, xx, yy))
+                     if (!depth || v == expect(l, fc, xx, yy, tl, size, levels))
                         continue;
                      printf("  (%u,%u) read level %u face %u texel (%u,%u)\n",
                             xx, yy, (v >> 10) / 6, (v >> 10) % 6,
