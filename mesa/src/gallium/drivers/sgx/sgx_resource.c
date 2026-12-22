@@ -1531,9 +1531,10 @@ spare_dirty_add(struct sgx_tex_copy *sp, unsigned level, unsigned layer,
    sp->n_dirty++;
 }
 
-/* A texture's spares stay within 8 MiB, one at least: 15 for a lightmap
- * page, 8 for a 1 MiB atlas updated 8 times a frame (a version each draw
- * samples), 2 for a 4 MiB video frame; and all textures' within
+/* A texture's spares stay within 8 MiB: 15 for a lightmap page, 8 for a
+ * 1 MiB atlas updated 8 times a frame (a version each draw samples); one
+ * for a texture of 2 MiB or more, as a second cost a 4 MiB video's frames
+ * 3% (sgx_perfmicro busy-video); and all textures' within
  * SGX_SPARE_BYTES_MAX */
 #define SGX_SPARE_BYTES_MAX (64ull << 20)
 
@@ -1542,6 +1543,8 @@ sgx_tex_spares_max(struct sgx_resource *res)
 {
    size_t size = align(MAX2(sgx_tex_size(&res->base), 1), 4096);
 
+   if (size >= (2u << 20))
+      return 1;
    return CLAMP((8u << 20) / size, 1, SGX_TEX_SPARES_MAX);
 }
 
