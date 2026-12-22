@@ -5331,7 +5331,7 @@ seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
            nir_def *lod, nir_def *on, bool linear, nir_def *nearest)
 {
    /* (the taps read the chain from level 0: the base level on) */
-   nir_def *at = on ? nir_fadd(b, lod, on) : lod;
+   nir_def *tl = on ? nir_fadd(b, lod, on) : lod;
 
    if (!linear) {
       nir_tex_instr *tap =
@@ -5339,7 +5339,7 @@ seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
 
       nir_builder_instr_insert(b, &tap->instr);
       nir_src_rewrite(&tap->src[nir_tex_instr_src_index(tap, nir_tex_src_lod)].src,
-                      at);
+                      tl);
       tap->backend_flags |= SGX_TEX_FETCH;
       return &tap->def;
    }
@@ -5348,7 +5348,7 @@ seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
       b, nir_ffloor(b, nir_fmul(b, size0, nir_fexp2(b, nir_fneg(b, lod)))),
       nir_imm_float(b, 1.0f));
    struct taps_at at = {.sz = nir_vec2(b, sz, sz), .coord = dir, .fn = fn,
-                        .fu = fu, .fv = fv, .lod = at, .corners = true,
+                        .fu = fu, .fv = fv, .lod = tl, .corners = true,
                         .nearest = nearest};
 
    return filter_taps(b, tex, ci, st, &at);
