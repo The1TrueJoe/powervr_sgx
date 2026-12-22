@@ -2171,6 +2171,10 @@ vtx_format(enum pipe_format format, uint8_t *fmt, unsigned *bytes)
       *fmt = SGX_VF_SSCALED16_2;
       *bytes = 4;
       return true;
+   case PIPE_FORMAT_R16G16B16A16_SSCALED:
+      *fmt = SGX_VF_SSCALED16_4;
+      *bytes = 8;
+      return true;
    case PIPE_FORMAT_B8G8R8A8_UNORM:
       *fmt = SGX_VF_BGRA8_4;
       *bytes = 4;
@@ -2725,6 +2729,148 @@ flat_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    }
 }
 
+/* gl_VertexID's values 0 to SGX_VID_TABLE - 1 for batch_zc's DMA: integers,
+ * then floats */
+#define SGX_VID_TABLE 8192
+
+static bool
+vid_table(struct sgx_context *ctx)
+{
+   uint32_t *p;
+
+   if (sgxws_bo_valid(&ctx->vid_table))
+      return true;
+   if (sgxws_bo_alloc(sgx_screen(ctx->base.screen)->dev, &ctx->vid_table,
+                      SGXWS_MEM_VERTEX, SGX_VID_TABLE * 8, 0x1000)) {
+      memset(&ctx->vid_table, 0, sizeof(ctx->vid_table));
+      return false;
+   }
+   p = ctx->vid_table.map;
+   for (unsigned i = 0; i < SGX_VID_TABLE; i++) {
+      p[i] = i;
+      p[SGX_VID_TABLE + i] = fui((float)i);
+   }
+   return true;
+}
+
+/* batch_draw's instances zero-copy: every input raw in a buffer, instance
+ * k's vertices at indices k * P to k * P + count - 1 (P the count's power of
+ * two up).  The fetch program (sgxws_fetch.idx_op) takes a vertex's element
+ * and gl_VertexID (from vid_table) at index & (P - 1), and an instanced
+ * element's value at index >> log2(P * divisor): nothing gathered, the
+ * indices all that is written.  False to gather. */
+static bool
+batch_zc(struct sgx_context *ctx, const struct pipe_draw_info *info,
+         const struct pipe_draw_start_count_bias *draw, const struct fetch *f,
+         unsigned n_fetch, struct sgxws_draw *d, uint32_t prim)
+{
+   enum mesa_prim mode = info->mode;
+   unsigned count = draw->count, n = ctx->batch_instances;
+   bool list = expanded_prim(mode) || mode == MESA_PRIM_TRIANGLE_STRIP;
+   bool points = prim == SGXWS_POINTS;
+   unsigned out = list ? expanded_count(mode, count) : count;
+   unsigned p2 = util_next_power_of_two(MAX2(count, 1)), s = util_logbase2(p2);
+   struct sgxws_fetch zf[PIPE_MAX_ATTRIBS];
+   uint16_t *ix = NULL;
+   unsigned chunk;
+
+   /* (points: the identity list, as the points draw in sgx_draw_vbo_impl) */
+   if (!sgx_screen(ctx->base.screen)->zero_copy || info->index_size || !out ||
+       !n_fetch || n_fetch > PIPE_MAX_ATTRIBS || (points && p2 != count))
+      return false;
+   chunk = MIN2(65536 / p2, SGXWS_MAX_INDICES / out);
+   if (!chunk)
+      return false;
+   /* (a power of two: a divisor's instances don't straddle two) */
+   chunk = 1u << util_logbase2(chunk);
+   for (unsigned e = 0; e < n_fetch; e++) {
+      unsigned div = f[e].divisor;
+      uint32_t stride = div ? f[e].inst_stride : f[e].stride;
+
+      if (f[e].vertex_id) {
+         if (draw->start + count > SGX_VID_TABLE || !vid_table(ctx))
+            return false;
+         continue;
+      }
+      if (!f[e].raw || !f[e].res || !f[e].raw_bytes || (f[e].raw_bytes & 3) ||
+          (f[e].offset & 3) || (stride & 3) || stride > 0xffff ||
+          (div && (!util_is_power_of_two_nonzero(div) || div > chunk)))
+         return false;
+      /* (its device copy made now: a later chunk's can't fail) */
+      if (!sgx_buffer_vbo(ctx, f[e].res, f[e].offset, 0))
+         return false;
+   }
+   if (!points) {
+      unsigned c = MIN2(chunk, n);
+
+      if (!(ix = index_staging(ctx, c * out)))
+         return false;
+      for (unsigned i = 0; i < out; i++)
+         ix[i] = list ? expanded_vertex(mode, i, out) : i;
+      for (unsigned k = 1; k < c; k++)
+         for (unsigned i = 0; i < out; i++)
+            ix[k * out + i] = ix[i] + k * p2;
+   }
+   for (unsigned k0 = 0; k0 < n; k0 += chunk) {
+      unsigned c = MIN2(chunk, n - k0);
+
+      for (unsigned e = 0; e < n_fetch; e++) {
+         unsigned div = f[e].divisor;
+         uint32_t off, bytes;
+
+         zf[e] = (struct sgxws_fetch){.dwords = f[e].raw_bytes / 4,
+                                      .reg = 4 * e,
+                                      .idx_op = SGXWS_IDX_AND,
+                                      .idx_arg = p2 - 1};
+         if (f[e].vertex_id) {
+            zf[e].va = ctx->vid_table.va +
+                       ((f[e].vertex_id_int ? 0 : SGX_VID_TABLE) + draw->start) *
+                          4;
+            zf[e].stride = 4;
+            zf[e].dwords = 1;
+            continue;
+         }
+         if (div) {
+            off = f[e].offset + k0 / div * f[e].inst_stride;
+            bytes = ((k0 + c - 1) / div - k0 / div) * f[e].inst_stride +
+                    f[e].raw_bytes;
+            zf[e].stride = f[e].inst_stride;
+            zf[e].idx_op = SGXWS_IDX_SHR;
+            zf[e].idx_arg = s + util_logbase2(div);
+         } else {
+            off = f[e].offset + draw->start * f[e].stride;
+            bytes = (count - 1) * f[e].stride + f[e].raw_bytes;
+            zf[e].stride = f[e].stride;
+         }
+         sgx_buffer_vbo(ctx, f[e].res, off, bytes);
+         zf[e].va = f[e].res->vbo.va + off;
+      }
+      d->fetch = zf;
+      d->n_fetch = n_fetch;
+      d->blocks = NULL;
+      d->n_blocks = 0;
+      d->indices = ix;
+      d->n_indices = points ? 0 : c * out;
+      d->count = c * p2;
+      d->verts = NULL;
+      d->verts_va = d->idx_va = 0;
+      SGX_DBG(DRAW, "zero-copy batched draw %s x%u, instances %u-%u of %u\n",
+              u_prim_name(mode), count, k0, k0 + c - 1, n);
+      if (sgxws_draw(ctx->hw, d))
+         fprintf(stderr, "sgx: draw of %u instances dropped\n", c);
+      /* (after the draw: zc_draw_resident) */
+      for (unsigned e = 0; e < n_fetch; e++)
+         if (f[e].res)
+            f[e].res->vbo_seq = sgxws_next_seq(ctx->hw);
+      ctx->stats.zc_draws++;
+   }
+   d->fetch = NULL;
+   d->n_fetch = 0;
+   d->indices = NULL;
+   d->n_indices = 0;
+   return true;
+}
+
 /* the elements of instance k of a batched draw: f is instance 0's */
 static void
 instance_fetch(struct fetch *fk, const struct fetch *f, unsigned n_fetch,
@@ -2770,6 +2916,8 @@ batch_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    if (!out || !chunk)
       return;
    d->prim = prim == SGXWS_TRIANGLE_STRIP ? SGXWS_TRIANGLES : prim;
+   if (batch_zc(ctx, info, draw, f, n_fetch, d, prim))
+      return;
    for (unsigned k0 = 0; k0 < n; k0 += chunk) {
       unsigned c = MIN2(chunk, n - k0);
       size_t block_dwords = (size_t)count * vertex_dwords;
@@ -3120,13 +3268,21 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
 
       /* zero-copy (sgx_screen.zero_copy): inputs the vertex shader unpacks
        * itself, when the compiler knows every format */
+      /* (gl_VertexID's input a batched draw's: a dword, from batch_zc's
+       * table or gathered) */
       raw = sgx_screen(ctx->base.screen)->zero_copy && ctx->velems &&
-            !ctx->vs->vertex_id_slot && !ctx->vs->xfb_slot &&
-            ctx->vs->n_attribs <= 16 &&
-            ctx->vs->n_attribs <= ctx->velems->num_elements;
-      for (unsigned e = 0; raw && e < ctx->vs->n_attribs; e++)
-         raw = vtx_format(ctx->velems->elements[e].src_format, &vfmt[e],
+            (!ctx->vs->vertex_id_slot || ctx->batch_instances) &&
+            !ctx->vs->xfb_slot && ctx->vs->n_attribs <= 16;
+      for (unsigned e = 0; raw && e < ctx->vs->n_attribs; e++) {
+         if (e + 1 == ctx->vs->vertex_id_slot) {
+            vfmt[e] = SGX_VF_F32_1;
+            raw_bytes[e] = 4;
+            continue;
+         }
+         raw = e < ctx->velems->num_elements &&
+               vtx_format(ctx->velems->elements[e].src_format, &vfmt[e],
                           &raw_bytes[e]);
+      }
       /* the fragment shader's sets (gl_PointCoord: the vertex shader's
        * varyings move up to leave set 0 free) */
       if (vfs && fs->reads_pointcoord && !ctx->vs->writes_psize)
