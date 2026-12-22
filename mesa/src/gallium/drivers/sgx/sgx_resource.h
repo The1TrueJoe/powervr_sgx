@@ -92,9 +92,12 @@ struct sgx_resource {
     * spaces the faces by level 0 alone, so it samples a copy of the six
     * level-0 faces laid out that way (docs/TEX.md: 0x1800 bytes for a 16x16
     * RGBA cube with 5 levels, 0x3000 with mipmapping).
-    * level0_gen counts the writes to level 0; cube0_gen is the one cube0 has. */
+    * level0_gen counts the writes to cube0_level, the level cube0 copies
+    * (the view's base level: sgx_tex_cube0_level); cube0_gen is the one
+    * cube0 has. */
    struct sgxws_bo cube0;
    uint32_t level0_gen, cube0_gen;
+   unsigned cube0_level;
 
    /* A volume's slice isn't a 2D image the PBE can write: renders into one
     * of its layers go to this 2D texture of the same format, made the first
@@ -205,8 +208,9 @@ void sgx_resource_zls_attach(struct sgx_context *ctx,
 void sgx_resource_zls_for_sampling(struct sgx_context *ctx,
                                    struct sgx_resource *res);
 
-/* brings res->cube0 up to date with level 0 (sgx_tex_words samples it) */
-bool sgx_resource_cube0(struct sgx_context *ctx, struct sgx_resource *res);
+/* brings res->cube0 up to date with a level (sgx_tex_words samples it) */
+bool sgx_resource_cube0(struct sgx_context *ctx, struct sgx_resource *res,
+                        unsigned level);
 bool sgx_resource_srgb16(struct sgx_context *ctx, struct sgx_resource *res);
 
 void sgx_resource_tail(struct sgx_context *ctx, struct sgx_resource *res,
