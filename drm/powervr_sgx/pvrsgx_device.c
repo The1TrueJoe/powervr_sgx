@@ -43,40 +43,67 @@ int pvrsgx_poll(struct pvrsgx_device *sdev, const u32 *addr, u32 mask, u32 val,
 }
 
 /*
- * Pages whose caching changed stay write-combined in a pool for the next kmem:
- * changing a page's caching on x86 purges every lazy vmap and flushes every
- * CPU's TLB, and a render target's dataset comes and goes with the target
- * (X's pixmaps, #36). A pooled page stays charged to the cgroup that first
- * allocated it.
+ * Pages whose caching changed stay write-combined in a pool for the next kmem
+ * or object: changing a page's caching on x86 purges every lazy vmap and
+ * flushes every CPU's TLB, and a render target's dataset comes and goes with
+ * the target (X's pixmaps, #36). A pooled page stays charged to the cgroup
+ * that first allocated it.
  */
 #define PVRSGX_POOL_MAX 2048 /* pages: 8 MiB */
 
-/* Up to n pages from the pool into pages; how many. */
-static unsigned int pool_take(struct pvrsgx_device *sdev, struct page **pages, unsigned int n)
-{
-	unsigned int i;
+static unsigned int pvrsgx_bo_pool_mb;
+module_param_named(bo_pool_mb, pvrsgx_bo_pool_mb, uint, 0644);
+MODULE_PARM_DESC(bo_pool_mb,
+		 "Back new objects with pooled write-combined pages, keeping up to this many MiB more between them (x86; 0: shmem)");
 
-	spin_lock(&sdev->pool.lock);
-	for (i = 0; i < n && sdev->pool.count; i++) {
-		pages[i] = list_first_entry(&sdev->pool.pages, struct page, lru);
-		list_del(&pages[i]->lru);
-		sdev->pool.count--;
-	}
-	spin_unlock(&sdev->pool.lock);
+bool pvrsgx_bo_pooled(void)
+{
+	return IS_ENABLED(CONFIG_X86) && READ_ONCE(pvrsgx_bo_pool_mb);
+}
+
+static unsigned long pool_max(void)
+{
+	if (!IS_ENABLED(CONFIG_X86))
+		return PVRSGX_POOL_MAX;
+	return PVRSGX_POOL_MAX + ((unsigned long)READ_ONCE(pvrsgx_bo_pool_mb) << (20 - PAGE_SHIFT));
+}
+
+/* Pages taken or given at once, so the lock is never held long. */
+#define PVRSGX_POOL_BATCH 512U
+
+/* Up to n pages from the pool into pages; how many. */
+unsigned int pvrsgx_pool_take(struct pvrsgx_device *sdev, struct page **pages, unsigned int n)
+{
+	unsigned int i = 0, end;
+
+	do {
+		end = i + min(n - i, PVRSGX_POOL_BATCH);
+		spin_lock(&sdev->pool.lock);
+		for (; i < end && sdev->pool.count; i++) {
+			pages[i] = list_first_entry(&sdev->pool.pages, struct page, lru);
+			list_del(&pages[i]->lru);
+			sdev->pool.count--;
+		}
+		spin_unlock(&sdev->pool.lock);
+	} while (i == end && i < n);
 	return i;
 }
 
 /* Write-combined pages back into the pool, the ones past its size to the system. */
-static void pool_give(struct pvrsgx_device *sdev, struct page **pages, unsigned int n)
+void pvrsgx_pool_give(struct pvrsgx_device *sdev, struct page **pages, unsigned int n)
 {
-	unsigned int i;
+	unsigned long max = pool_max();
+	unsigned int i = 0, end;
 
-	spin_lock(&sdev->pool.lock);
-	for (i = 0; i < n && sdev->pool.count < PVRSGX_POOL_MAX; i++) {
-		list_add(&pages[i]->lru, &sdev->pool.pages);
-		sdev->pool.count++;
-	}
-	spin_unlock(&sdev->pool.lock);
+	do {
+		end = i + min(n - i, PVRSGX_POOL_BATCH);
+		spin_lock(&sdev->pool.lock);
+		for (; i < end && sdev->pool.count < max; i++) {
+			list_add(&pages[i]->lru, &sdev->pool.pages);
+			sdev->pool.count++;
+		}
+		spin_unlock(&sdev->pool.lock);
+	} while (i == end && i < n);
 	if (i == n)
 		return;
 	pvrsgx_pages_wb(pages + i, n - i);
@@ -91,8 +118,8 @@ static unsigned long pool_drain(struct pvrsgx_device *sdev, unsigned long n)
 	unsigned long done = 0;
 
 	while (done < n) {
-		unsigned int k = pool_take(sdev, batch, min_t(unsigned long, n - done,
-							      ARRAY_SIZE(batch)));
+		unsigned int k = pvrsgx_pool_take(sdev, batch,
+						  min_t(unsigned long, n - done, ARRAY_SIZE(batch)));
 
 		if (!k)
 			break;
@@ -177,7 +204,7 @@ int pvrsgx_kmem_alloc(struct pvrsgx_device *sdev, struct pvrsgx_kmem *km,
 	km->pages = kvcalloc(km->npages, sizeof(*km->pages), GFP_KERNEL | gfp);
 	if (!km->pages)
 		return -ENOMEM;
-	pooled = pool_take(sdev, km->pages, km->npages);
+	pooled = pvrsgx_pool_take(sdev, km->pages, km->npages);
 	for (i = pooled; i < km->npages; i++) {
 		km->pages[i] = alloc_page(GFP_KERNEL | __GFP_ZERO | __GFP_DMA32 | gfp);
 		if (!km->pages[i])
@@ -200,7 +227,7 @@ int pvrsgx_kmem_alloc(struct pvrsgx_device *sdev, struct pvrsgx_kmem *km,
 err_unmap:
 	kmem_unmap(km);
 err_give:
-	pool_give(sdev, km->pages, km->npages);
+	pvrsgx_pool_give(sdev, km->pages, km->npages);
 	goto err_out;
 err_free:
 	/* Only the pooled pages are surely write-combined: the new ones go back write-back. */
@@ -208,7 +235,7 @@ err_free:
 		pvrsgx_pages_wb(km->pages + pooled, i - pooled);
 	while (i-- > pooled)
 		__free_page(km->pages[i]);
-	pool_give(sdev, km->pages, pooled);
+	pvrsgx_pool_give(sdev, km->pages, pooled);
 err_out:
 	kvfree(km->pages);
 	km->pages = NULL;
@@ -229,7 +256,7 @@ void pvrsgx_kmem_release(struct pvrsgx_device *sdev, struct pvrsgx_kmem *km)
 	if (!km->pages)
 		return;
 	kmem_unmap(km);
-	pool_give(sdev, km->pages, km->npages);
+	pvrsgx_pool_give(sdev, km->pages, km->npages);
 	kvfree(km->pages);
 	km->pages = NULL;
 }
