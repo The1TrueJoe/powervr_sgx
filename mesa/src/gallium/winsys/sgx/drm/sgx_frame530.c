@@ -1293,10 +1293,29 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
             st[1] = tri->obj / 4 + tri_isp(h, tri);
          }
    }
+   /* PROBE (not for merging): SGX530_HT_PART=n tiles a transfer (default
+    * 16); SGX530_HT_MT=1 one transfer, headers grouped by the stock's
+    * macrotiles (sgx530-3d-setup-cleanroom.md, sections 3-4): number in
+    * b12-15, b28 on each macrotile's last, b31 on the last */
+   const char *pe = getenv("SGX530_HT_PART"), *me = getenv("SGX530_HT_MT");
+   unsigned part = pe ? CLAMP(atoi(pe), 1, (int)tiles) : HT_PART_TILES;
+   bool mt = me && atoi(me);
+   unsigned bx = align(DIV_ROUND_UP(nx, 2), 4), by = align(DIV_ROUND_UP(ny, 2), 4);
+   unsigned *order = malloc(tiles * sizeof(*order)), *mtn = malloc(tiles * sizeof(*mtn)), n_o = 0;
+
+   if (mt)
+      part = tiles;
+   for (unsigned i = 0; i < tiles; i++)
+      mtn[i] = mt ? ((i / nx >= by) * 3) * 4 + (i % nx >= bx) * 3 : 0;
+   for (unsigned m = 0; m < 16; m++)
+      for (unsigned i = 0; i < tiles; i++)
+         if (mtn[i] == m)
+            order[n_o++] = i;
    /* a region header per tile, row by row at 8-pixel positions; each
     * transfer's 16 (HT_PART_TILES) end with b31 and b28 on the last */
-   for (unsigned i = 0; i < tiles; i++) {
-      uint32_t *r = w + HT_HEADERS / 4 + 3 * i;
+   for (unsigned k = 0; k < tiles; k++) {
+      unsigned i = order[k];
+      uint32_t *r = w + HT_HEADERS / 4 + 3 * k;
       unsigned last = (cnt[i] - 1) / HT_BLOCK_ENTRIES;
 
       /* each full block's link (the pair 0x80000000, the next block's
@@ -1307,14 +1326,20 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       }
       w[at[i] / 4 + last * (HT_BLOCK / 4) + ((cnt[i] - 1) % HT_BLOCK_ENTRIES + 1) * 2] =
          0xc0000000;
-      r[0] = (i % nx) * (HT_TILE_W / 8) << 16 | (i / nx) * (HT_TILE_H / 8);
+      r[0] = (i % nx) * (HT_TILE_W / 8) << 16 | (i / nx) * (HT_TILE_H / 8) | mtn[i] << 12;
       r[1] = at[i];
       r[2] = 0;
+      if (mt && (k == tiles - 1 || mtn[order[k + 1]] != mtn[i]))
+         r[0] |= 0x10000000;
    }
-   for (unsigned i = HT_PART_TILES - 1; i < tiles - 1; i += HT_PART_TILES)
-      w[HT_HEADERS / 4 + 3 * i] |= 0x90000000;
+   if (!mt)
+      for (unsigned i = part - 1; i < tiles - 1; i += part)
+         w[HT_HEADERS / 4 + 3 * i] |= 0x90000000;
    w[HT_HEADERS / 4 + 3 * (tiles - 1)] |= 0x90000000;
-   free(cnt), free(at);
+   if (c->dev->verbose)
+      mesa_logi("sgx: probe: %u tiles a part, macrotiles %s (%ux%u tiles, split %u,%u)", part,
+                mt ? "on" : "off", nx, ny, bx, by);
+   free(cnt), free(at), free(order), free(mtn);
    sgxws_bo_cpu_written(&h->pb[c->slot]);
    if (c->dev->verbose)
       mesa_logi("sgx: host-tiled frame: %u triangles, %u stream entries, parameter "
@@ -1323,8 +1348,8 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    j->bg_block = base + HT_BG;
    j->pixel_event = pixel_event(c, base + HT_PBE, &j->pixel_event_rows);
    j->region_headers = base + HT_HEADERS;
-   j->n_parts = DIV_ROUND_UP(tiles, HT_PART_TILES);
-   j->part_stride = HT_PART_TILES * 12;
+   j->n_parts = DIV_ROUND_UP(tiles, part);
+   j->part_stride = part * 12;
    j->last_tile_x = nx - 1;
    j->last_tile_y = ny - 1;
    j->bg_depth = h->clear_depth;
