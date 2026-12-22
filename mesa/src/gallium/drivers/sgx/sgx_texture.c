@@ -430,7 +430,8 @@ layer_stack(const struct pipe_resource *prsc)
 bool
 sgx_tex_word_chain(const struct pipe_resource *prsc)
 {
-   /* A mipmapped depth 1D or 2D texture or array whose levels reach 1x1 is a
+   /* A mipmapped depth 1D or 2D texture or array whose levels reach 1x1,
+    * and a POT depth cube of any levels, is a
     * twiddled F32 chain sampled as 0x12 (T1 layout 0, T0's mip bits), so a
     * mip filter reads the level the LOD picks; the strided rows read the
     * base level at every LOD.  A render into it goes to its ZLS buffer and
