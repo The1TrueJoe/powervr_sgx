@@ -931,7 +931,7 @@ pass with the graphicsfuzz data (#469). 10 cases went from pass to fail
 |---|---:|---|---|
 | 1 highp float precision | 8 | new: flat float varyings, mesa patch 0020 | fixed (patch 0020 dropped) |
 | 2 `packUnorm2x16`, fragment | 2 | new: the same cause | fixed with 1 |
-| 3 texture units | 15 | more texture states than SA holds | open |
+| 3 texture units | 15 | more texture states than SA holds | fixed (#478, #524) |
 | 4 2D array float formats, mipmapped | 6 | the filter between levels | open |
 | 5 cube base level | 2 | class A | taken (class A) |
 | 6 depth blit | 1 | a scaled 16-bit depth blit | fixed (#501, after 6be9103a) |
@@ -975,7 +975,9 @@ are in this file at 3750fadd.
    sa128" (to sa139) "(sa127 is the last): not drawn". The fix is the
    one class G's `bound-resource-limits` needed: keep the states that
    don't fit in memory, and load each into temps before its `smp`
-   (`state_reg`).
+   (`state_reg`). Fixed: a program that still overflows is compiled again
+   with its 3D (#478), cube and explicit-gradient samples' states from the
+   constants (#524).
 4. `filtering.2d_array.formats.{r11f_g11f_b10f,rgb9_e5,rgba16f}_{linear,nearest}_mipmap_linear`:
    the filter between levels. The cube and 3D NPOT cases of the old
    group pass now.
