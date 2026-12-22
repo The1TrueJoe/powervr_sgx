@@ -1677,7 +1677,10 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          raw = true;
       }
       /* a sampler's border color (sgx_program.c lower_border), as st gave
-       * it for the view's format: an integer view's raw words */
+       * it for the view's format: an integer view's raw words.  A depth
+       * view's is its depth in every channel (Mesa patch 0019): a compare
+       * reads it as that (lower_shadow_border), a plain sample with the
+       * view's swizzle on it, as on the texel's depth */
       if (k->k >= SGX_K_BORDER &&
           k->k < SGX_K_BORDER + 4 * SGX_K_BORDER_UNITS) {
          unsigned u = (k->k - SGX_K_BORDER) / 4, c = (k->k - SGX_K_BORDER) % 4;
@@ -1689,6 +1692,14 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          v = ss ? ss->border_color.f[c] : 0.0f;
          word = ss ? ss->border_color.ui[c] : 0;
          raw = view && util_format_is_pure_integer(view->format);
+         if (view && ss && util_format_is_depth_or_stencil(view->format) &&
+             ss->compare_mode != PIPE_TEX_COMPARE_R_TO_TEXTURE) {
+            unsigned sw[4] = {view->swizzle_r, view->swizzle_g,
+                              view->swizzle_b, view->swizzle_a};
+
+            if (sw[c] == PIPE_SWIZZLE_0 || sw[c] == PIPE_SWIZZLE_1)
+               v = sw[c] == PIPE_SWIZZLE_1 ? 1.0f : 0.0f;
+         }
       }
       /* its weights' constants: -w and 0.5 + w / 2 an axis */
       if (k->k >= SGX_K_BORDER_W &&
