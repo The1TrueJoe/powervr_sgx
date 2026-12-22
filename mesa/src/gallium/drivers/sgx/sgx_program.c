@@ -5396,7 +5396,8 @@ sgx_lower_npot_cube(nir_builder *b, nir_tex_instr *tex, void *data)
       }
       for (unsigned c = np; c < 3; c++)
          res[c] = nir_imm_intN_t(b, 0, tex->def.bit_size);
-      if (tex->def.num_components > 3)
+      /* (an RGBA32 cube's alpha is its plane 3) */
+      if (tex->def.num_components > 3 && np < 4)
          res[3] = nir_alu_type_get_base_type(tex->dest_type) == nir_type_float
                      ? nir_imm_floatN_t(b, 1, tex->def.bit_size)
                      : nir_imm_intN_t(b, 1, tex->def.bit_size);
@@ -7042,10 +7043,11 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
       /* an NPOT cube (sgx_tex_npot_cube), any filter: the seamless filter's
        * taps at lower_lod_ctl's LOD, each then a read of its level's atlas
        * (sgx_lower_npot_cube).  The fragment program only (the draw skips the
-       * rest), a level-0 view, not sRGB (decoded on its own path) */
+       * rest), a level-0 view.  sRGB decoded after the read (nir_lower_tex's
+       * lower_srgb), but not one filtered in four taps (lower_srgb_filter) */
       if (ints && nir->info.stage == MESA_SHADER_FRAGMENT && seam &&
           v->target == PIPE_TEXTURE_CUBE && sgx_tex_npot_cube(v->texture) &&
-          !v->u.tex.first_level && !util_format_is_srgb(v->format) &&
+          !v->u.tex.first_level && !sgx_tex_srgb_taps(v, seam) &&
           unit < SGX_K_NPOT_UNITS && unit < SGX_K_LOD_UNITS &&
           unit < SGX_K_TEXSIZE_UNITS && unit < SGX_K_SIZE_UNITS) {
          k->npot_cube |= 1u << unit;
