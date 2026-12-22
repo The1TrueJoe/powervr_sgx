@@ -34,7 +34,7 @@ constants, PDS iterations, texture samples, branches, register counts.
    - `find_efo`: vector-times-scalar sums, co-issued as efo;
    - `find_projected`: projected texture reads that the PDS iterates;
    - `find_discard`: the single discard comparison;
-   - `find_c10`: lowp colour expressions computed in C10;
+   - `find_c10`: lowp color expressions computed in C10;
    - `find_shadow_regs`: 16-bit registers that are only assembled, then read.
 3. **Selection** (`emit_cf_list()`): one `sgx_ins` per USSE instruction over
    virtual registers. A vector op becomes one instruction with a repeat

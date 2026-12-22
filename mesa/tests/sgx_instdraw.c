@@ -13,9 +13,9 @@
  *
  * Cases (256x256 RGBA8 target, every pixel against the expected image):
  *   strip      glamor's: strip of 4, corners from gl_VertexID, rect and
- *              colour divisor 1
+ *              color divisor 1
  *   instanceid the same rectangles placed from gl_InstanceID (one at a time)
- *   divisor2   triangles of 6 per-vertex corners, rect divisor 1, colour
+ *   divisor2   triangles of 6 per-vertex corners, rect divisor 1, color
  *              divisor 2
  *   indexed    glDrawElementsInstanced, 4 corners and 6 indices
  *   fan        a fan of 4 corners
@@ -130,7 +130,7 @@ static const char *vs_corner =
    "void main() {\n vec2 p = r.xy + r.zw * k;\n"
    " gl_Position = " PIX2NDC ";\n v = c;\n}\n";
 
-/* a point at the pixel's centre */
+/* a point at the pixel's center */
 static const char *vs_point =
    "#version 300 es\nlayout(location = 0) in vec4 r;\n"
    "layout(location = 1) in vec4 c;\nout vec4 v;\n"
@@ -138,7 +138,7 @@ static const char *vs_point =
    " gl_Position = " PIX2NDC ";\n gl_PointSize = 1.0;\n v = c;\n}\n";
 
 static void
-colour(unsigned i, unsigned char *c)
+color(unsigned i, unsigned char *c)
 {
    c[0] = i * 37 + 11;
    c[1] = i >> 8 ? (i >> 8) * 29 + 3 : i * 13 + 90;
@@ -146,15 +146,15 @@ colour(unsigned i, unsigned char *c)
    c[3] = 255;
 }
 
-/* the expected image: rect i in colour col(i) */
+/* the expected image: rect i in color col(i) */
 static void
-expect(const struct rect *r, unsigned n, unsigned colour_div)
+expect(const struct rect *r, unsigned n, unsigned color_div)
 {
    memset(want, 0, sizeof(want));
    for (unsigned i = 0; i < n; i++) {
       unsigned char c[4];
 
-      colour(i / colour_div, c);
+      color(i / color_div, c);
       for (int y = r[i].y; y < r[i].y + r[i].h; y++)
          for (int x = r[i].x; x < r[i].x + r[i].w; x++)
             memcpy(&want[(y * W + x) * 4], c, 4);
@@ -195,21 +195,21 @@ grid(struct rect *r)
    return 256;
 }
 
-/* instance arrays: rect at 0, colour at 1, both divisor 1 (the colour's
- * divisor colour_div) */
+/* instance arrays: rect at 0, color at 1, both divisor 1 (the color's
+ * divisor color_div) */
 /* the rectangles as GL_SHORT, as glamor's are, instead of floats */
 static bool shorts;
 
-static GLuint colour_buf; /* instance_arrays' colours */
+static GLuint color_buf; /* instance_arrays' colors */
 
 static GLuint
-instance_arrays(const struct rect *r, unsigned n, unsigned colour_div)
+instance_arrays(const struct rect *r, unsigned n, unsigned color_div)
 {
    unsigned char *c = malloc(n * 4);
    GLuint b[2];
 
    for (unsigned i = 0; i < n; i++)
-      colour(i, c + i * 4);
+      color(i, c + i * 4);
    glGenBuffers(2, b);
    glBindBuffer(GL_ARRAY_BUFFER, b[0]);
    if (shorts) {
@@ -232,10 +232,10 @@ instance_arrays(const struct rect *r, unsigned n, unsigned colour_div)
    glVertexAttribDivisor(0, 1);
    glBindBuffer(GL_ARRAY_BUFFER, b[1]);
    glBufferData(GL_ARRAY_BUFFER, n * 4, c, GL_STATIC_DRAW);
-   colour_buf = b[1];
+   color_buf = b[1];
    glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0, 0);
    glEnableVertexAttribArray(1);
-   glVertexAttribDivisor(1, colour_div);
+   glVertexAttribDivisor(1, color_div);
    free(c);
    return b[0];
 }
@@ -265,7 +265,7 @@ static unsigned per_draw; /* -d */
 
 /* n instances as draws of per_draw each, from consecutive offsets of the
  * arrays instance_arrays made (buffer b: 8 bytes an instance as shorts, a
- * struct rect as floats; colours 4 bytes) */
+ * struct rect as floats; colors 4 bytes) */
 static void
 draw_split(GLuint b, GLuint cb, unsigned n, bool as_shorts)
 {
@@ -295,12 +295,12 @@ bench(GLuint strip, GLuint iid, GLuint corner, unsigned n, unsigned frames)
    reset();
    GLuint sb = instance_arrays(r, n, 1);
    glUseProgram(strip);
-   draw_split(sb, colour_buf, n, false);
+   draw_split(sb, color_buf, n, false);
    glFinish();
    t = now_ms();
    for (unsigned f = 0; f < frames; f++) {
       glClear(GL_COLOR_BUFFER_BIT);
-      draw_split(sb, colour_buf, n, false);
+      draw_split(sb, color_buf, n, false);
       glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
    }
    printf("bench strip       %.2f ms a frame (%u instances, %u a draw)\n",
@@ -311,12 +311,12 @@ bench(GLuint strip, GLuint iid, GLuint corner, unsigned n, unsigned frames)
    sb = instance_arrays(r, n, 1);
    shorts = false;
    glUseProgram(strip);
-   draw_split(sb, colour_buf, n, true);
+   draw_split(sb, color_buf, n, true);
    glFinish();
    t = now_ms();
    for (unsigned f = 0; f < frames; f++) {
       glClear(GL_COLOR_BUFFER_BIT);
-      draw_split(sb, colour_buf, n, true);
+      draw_split(sb, color_buf, n, true);
       glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
    }
    printf("bench shorts      %.2f ms a frame (%u instances, GL_SHORT, %u a draw)\n",
@@ -348,7 +348,7 @@ bench(GLuint strip, GLuint iid, GLuint corner, unsigned n, unsigned frames)
       for (unsigned i = 0; i < n; i++)
          for (unsigned j = 0; j < 6; j++) {
             rv[i * 6 + j] = r[i];
-            colour(i, cv + (i * 6 + j) * 4);
+            color(i, cv + (i * 6 + j) * 4);
             memcpy(kv + (i * 6 + j) * 2, k[j], 8);
          }
       reset();
@@ -475,7 +475,7 @@ main(int argc, char **argv)
    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, nr);
    check("instanceid");
 
-   /* divisor2: 6 corners a rectangle, the colour every second instance */
+   /* divisor2: 6 corners a rectangle, the color every second instance */
    {
       static const float k[6][2] = {{0, 0}, {1, 0}, {0, 1},
                                     {0, 1}, {1, 0}, {1, 1}};

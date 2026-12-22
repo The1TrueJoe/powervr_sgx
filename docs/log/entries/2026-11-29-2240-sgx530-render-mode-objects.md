@@ -51,7 +51,7 @@ The stream entry points at word A. Read with img-sgx's ISP word A fields (L):
 | object | word A | what it means | PDS words | stream entry |
 |---|---|---|---|---|
 | depth clear | 0x01e00000 | compare always, depth write on, tag write off | all zero | 0x4468ffff |
-| colour clear (2 TSP words per vertex) | 0x01d00200 | compare always, depth write off, word B (0xf0) follows | set | 0x44a8ffff |
+| color clear (2 TSP words per vertex) | 0x01d00200 | compare always, depth write off, word B (0xf0) follows | set | 0x44a8ffff |
 | red triangle (1 TSP word) | 0x01d00200 | the same | set | 0x44a8ffff |
 | the two new triangles (1 TSP word) | 0x01d00200 | the same | set, first word different per object | 0x4488ffff |
 

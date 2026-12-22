@@ -49,7 +49,7 @@ static const char *vs =
    "attribute vec4 a; uniform vec3 n, u, v; varying vec3 d;"
    /* 0.9: the quad's corners stay inside the face (at 1.0 they are 45 degree
     * directions, where the major axis is a tie and the sampler may pick a
-    * neighbour) */
+    * neighbor) */
    "void main(){ d = n + 0.9 * (u * a.x + v * a.y); gl_Position = a; }";
 static const char *fs = "precision highp float; uniform samplerCube s;"
                         "varying vec3 d;"
@@ -61,7 +61,7 @@ static const char *fs_dir = "precision highp float; uniform samplerCube s;"
                             "void main(){ gl_FragColor = textureCube(s, dir); }";
 /* the mip probe: k scales the direction's (or the uv's) footprint, so the
  * derivatives give log2(k) over the LOD a texel-wide footprint has; a 1x1
- * viewport samples the face's (or the texture's) centre */
+ * viewport samples the face's (or the texture's) center */
 static const char *vs_mip =
    "attribute vec4 a; uniform vec3 n, u, v; uniform float k; varying vec3 d;"
    "void main(){ d = n + k * (u * a.x + v * a.y); gl_Position = a; }";
@@ -207,7 +207,7 @@ face_dir(int f, float u, float v, float w, float h, float d[3])
 /*
  * A 4x4 RGBA16F cube sampled with LINEAR at (u, v) texels of face f through
  * a uniform direction: GL mixes the four texels around the point; a tap
- * past a face's edge lands in the neighbouring face (seamless filtering).
+ * past a face's edge lands in the neighboring face (seamless filtering).
  * The bytes compared: want * 255.
  */
 static int
@@ -252,7 +252,7 @@ probe_dir(GLuint prog, GLuint t, const float dir[3])
 
 /* the 4x4 cube of lin_texel, LINEAR/NEAREST without mipmaps, and the four
  * probes: between two texels in u, between four, between two in v, and at a
- * face's edge (3.999 of 4: the tap lands in the neighbouring face, and the
+ * face's edge (3.999 of 4: the tap lands in the neighboring face, and the
  * seamless mix reads 93/255 here, where clamping at the edge read 48) */
 static int
 linear_probe(GLuint prog)
@@ -291,7 +291,7 @@ linear_probe(GLuint prog)
    fails += probe_linear(prog, t, 1, 3.999f, 1.5f, 93.0f / 255.0f);
    glDeleteTextures(1, &t);
 
-   /* a face a constant (f + 1) / 8: the LINEAR sample of a face's centre
+   /* a face a constant (f + 1) / 8: the LINEAR sample of a face's center
     * reads that constant whatever way the taps move inside it, so the byte
     * says which face the filter's four taps landed in (NEAREST: which face
     * the direction alone selects, as a check of the direction path) */
@@ -320,7 +320,7 @@ linear_probe(GLuint prog)
 
       glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
       glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-      printf("  face %d centre: LINEAR %3d/%3d%s  NEAREST %3d/%3d%s\n", f, lin,
+      printf("  face %d center: LINEAR %3d/%3d%s  NEAREST %3d/%3d%s\n", f, lin,
              want, abs(lin - want) <= 2 ? " " : " !", near, want,
              abs(near - want) <= 2 ? " " : " !");
    }
@@ -336,7 +336,7 @@ mip_texel(int l, int x, int y)
    return (float)(16 * l + 4 * x + y + 4) / 128.0f;
 }
 
-/* the four texels a LINEAR filter mixes at the centre of level l (sides 8,
+/* the four texels a LINEAR filter mixes at the center of level l (sides 8,
  * 4 and 2), 1:1 */
 static float
 mip_center(int l)
@@ -348,7 +348,7 @@ mip_center(int l)
           0.25f;
 }
 
-/* the value a LOD's sample of the centre takes: round(lod)'s level a NEAREST
+/* the value a LOD's sample of the center takes: round(lod)'s level a NEAREST
  * mip filter, floor(lod) and floor(lod)+1 mixed by lod's fraction a LINEAR */
 static float
 mip_want(float lod, int mip_lin)
@@ -393,7 +393,7 @@ mip_texture(GLuint t, int cube)
 }
 
 /* one mip probe: the sampler's filters and the LOD the footprint gives; a
- * 1x1 viewport, so the sample is the centre and da/dx is 2 */
+ * 1x1 viewport, so the sample is the center and da/dx is 2 */
 static int
 mip_sample(GLuint prog, GLuint t, int cube, GLenum minf, GLenum magf, float lod,
            float want)

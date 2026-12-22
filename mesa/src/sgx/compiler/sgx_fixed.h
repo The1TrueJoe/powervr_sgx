@@ -6,7 +6,7 @@
 /*
  * The fixed USSE programs a frame needs besides the shaders:
  * the TA state-emit programs, the empty task, the clear's and the viewport
- * object's vertex programs, the copy and uniform-colour pixel programs, the
+ * object's vertex programs, the copy and uniform-color pixel programs, the
  * position-only vertex programs and the pixel-event tasks. They are assembly
  * text (the isa library's notation); a context loads their words from
  * sgx_fixed_words.h, which the compiler test keeps equal to the text.

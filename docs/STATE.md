@@ -348,8 +348,8 @@ which groups follow, in this order:
 | 25-27 | pass type: 0 opaque, 1 translucent (any glBlendFunc; `b1`/`b2`/`b3` captures), 2 translucent + discard, **3 viewport/scissor generate** (`viewport`/`scissor` captures), 4 punch-through (discard/alpha test), 5 depth-only (stencil/discard special case) | capture (0, 1, 3; 2 and 4: the SGX530's discard, "SGX530 discard"); hardware (4: run a5; 0, 1, 3, 4: open driver); unconfirmed (5) |
 
 The SGX530's host-tiled objects read ISPA and ISPB the same way: the depth compare and write
-disable, pass type 1 for a blend (o0 starts as the tile's colour), b21 and ISPB b4-7 for the
-colour mask, each checked pixel by pixel (log 2026-12-07-0600). ISPC is the same too (b8,
+disable, pass type 1 for a blend (o0 starts as the tile's color), b21 and ISPB b4-7 for the
+color mask, each checked pixel by pixel (log 2026-12-07-0600). ISPC is the same too (b8,
 the reference in b0-7). Its stream entry has to count it: the object word's b22-23 are the
 ISP words, 2 (`0x44a8ffff`) for A and B and 3 (`0x44e8ffff`) with C. Left at 2, the objects
 with ISPC stalled the 3D. There is no two-sided bit: each triangle carries its own face's words
@@ -1057,7 +1057,7 @@ base, two things change: ISPA goes from pass type 0 to 1 (`01d00200` →
 `03d00200`), and the pixel program's one instruction, `mov o0, pa0`,
 becomes `xor o0, pa0, o0` for XOR and `and.inv o0, c56, pa0` for
 COPY_INVERTED (c56 holding all ones). Under pass type 1, o0 starts as the
-destination pixel, packed 8888. The read-backs agree: the centre's
+destination pixel, packed 8888. The read-backs agree: the center's
 (63, 64, 128, 160) over the background (0, 0, 128, 255) gives (63, 64, 0, 95)
 for XOR and (192, 191, 127, 95) for COPY_INVERTED. `nir_lower_blend` already
 takes a logic op (`logicop_enable`, `logicop_func`). The compiler's side, a bitwise table of

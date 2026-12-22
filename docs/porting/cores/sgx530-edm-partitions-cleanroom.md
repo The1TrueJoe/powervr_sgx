@@ -10,13 +10,13 @@ This page answers three questions about the stock stack on the SGX530 (#380):
 
 They come from a fault on our side. A transfer's pixel task writes `o0`, that overwrites a
 microkernel working register, and the microkernel then loads through it: the faulting
-addresses are ARGB colours. Our kernel sets the transfer's pixel-partition count
+addresses are ARGB colors. Our kernel sets the transfer's pixel-partition count
 (`DMS_CTRL` bits 22-24) to 3, and 7 stalled.
 
 It is a clean-room spec. The facts come from TI's SGX530 user space, its init library and the
 microkernel inside it (DDK 1.14, the SGX530 rev 1.2.5 build). Some come from the
 observation-only captures already in the log. They are written here in our own words as
-behaviour. No vendor code, tables or offsets are reproduced.
+behavior. No vendor code, tables or offsets are reproduced.
 
 | Tag | Meaning |
 |---|---|

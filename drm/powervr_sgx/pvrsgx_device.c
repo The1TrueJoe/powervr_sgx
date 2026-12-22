@@ -619,7 +619,7 @@ int pvrsgx_device_init(struct pvrsgx_device *sdev)
 		err = -ENOMEM;
 		goto err_mmu;
 	}
-	/* A reset, in the fence-signalling path, then maps nothing. */
+	/* A reset, in the fence-signaling path, then maps nothing. */
 	err = pvrsgx_mmu_fill(sdev->reset_mmu, sdev->reset_page, 0);
 	if (err)
 		goto err_mmu;

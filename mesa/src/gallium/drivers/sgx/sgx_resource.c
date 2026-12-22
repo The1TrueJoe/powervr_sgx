@@ -26,7 +26,7 @@
 #include "sgx_screen.h"
 #include "sgx_texture.h"
 
-/* What a window or pbuffer is, and the colour buffers in a format that isn't
+/* What a window or pbuffer is, and the color buffers in a format that isn't
  * a texture format: rows of a multiple of 32 pixels (STATE.md section 4), read
  * in place.  Anything in a texture format is laid out as a texture even when it
  * is rendered to: the PBE writes that layout (TEX.md sections 4, 11). */
@@ -951,7 +951,7 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
       break;
    /* the DDK's native RGB565 FBO: PBE 3 stores R5G6B5, twiddled with the
     * target's layout; T1 0x05 samples the same texel.  The shader
-    * supplies the colour dword in B, G, R, A byte order, as the DDK's clear
+    * supplies the color dword in B, G, R, A byte order, as the DDK's clear
     * does for all of formats 0/1/3/4/5 (STATE.md §4, TEX.md §4) */
    case PIPE_FORMAT_B5G6R5_UNORM:
       /* (a host-tiled core's PBE stores BGRA8888 only: not a target) */
@@ -1156,26 +1156,41 @@ zls_read(struct sgx_resource *res)
             h = MIN2(res->zls_h, u_minify(res->base.height0, l));
    size_t stride;
    uint8_t *rows = zls_rows(res, res->zls_level, res->zls_layer, &stride);
-   const float *depth = (const float *)res->zls.map;
-   const uint8_t *st = (const uint8_t *)res->zls.map +
-                       sgxws_zls_pixels(res->zls_w, res->zls_h, ht) * samples * 4;
+   size_t n = (size_t)sgxws_zls_pixels(res->zls_w, res->zls_h, ht) * samples;
+   bool hz = util_format_has_depth(d), hs = util_format_has_stencil(d);
+   /* The ZLS buffer is write-combined, so every CPU read of it is a bus
+    * read of its own: each plane the format has is copied out in one go
+    * (16 bytes a read) and decoded from there, not a word at a time. */
+   float *depth = hz ? malloc(n * 4) : NULL;
+   uint8_t *st = hs ? malloc(n) : NULL;
    float *zr = malloc(sizeof(float) * w);
    uint8_t *sr = malloc(w);
 
-   for (uint32_t y = 0; y < h && zr && sr; y++) {
+   if ((hz && !depth) || (hs && !st) || !zr || !sr)
+      goto out;
+   if (hz)
+      memcpy(depth, res->zls.map, n * 4);
+   if (hs)
+      memcpy(st, (const uint8_t *)res->zls.map + n * 4, n);
+   for (uint32_t y = 0; y < h; y++) {
       uint8_t *row = rows + y * stride;
 
       for (uint32_t x = 0; x < w; x++) {
          uint32_t i = zls_index(ht, res->zls_w, res->zls_h, samples, x, y, 0);
 
-         zr[x] = depth[i];
-         sr[x] = st[i];
+         if (hz)
+            zr[x] = depth[i];
+         if (hs)
+            sr[x] = st[i];
       }
-      if (util_format_has_depth(d))
+      if (hz)
          util_format_pack_z_float(f, row, zr, w);
-      if (util_format_has_stencil(d))
+      if (hs)
          util_format_pack_s_8uint(f, row, sr, w);
    }
+out:
+   free(depth);
+   free(st);
    free(zr);
    free(sr);
 }
@@ -1267,7 +1282,7 @@ zls_write(struct sgx_context *ctx, struct sgx_resource *res,
 }
 
 /* The ZLS buffer a render stored, laid out for another sample count: what a
- * render at that count loads then reads.  The PBE resolves colour, not depth,
+ * render at that count loads then reads.  The PBE resolves color, not depth,
  * so a 4x render over a 1-sample depth texture leaves four samples a pixel in
  * the buffer while the texture keeps one: 4 -> 1 writes sample 0 (a depth
  * resolve takes any one sample) and 1 -> 4 replicates the pixel to its four.
@@ -1892,7 +1907,7 @@ sgx_resource_srgb16(struct sgx_context *ctx, struct sgx_resource *res)
  * last (sgx_tex_set_tail): mipmapped, from last; without mipmaps, first
  * must be its own texels, not an earlier tail's.  Rare, when
  * GL_TEXTURE_MAX_LEVEL changes (a tail from level 4 left level 5 of a
- * 32x32 texture level 4's colour for a later BASE_LEVEL 5: piglit
+ * 32x32 texture level 4's color for a later BASE_LEVEL 5: piglit
  * tex-miplevel-selection) */
 void
 sgx_resource_tail(struct sgx_context *ctx, struct sgx_resource *res,
@@ -2019,7 +2034,7 @@ sgx_resource_create_with_modifiers(struct pipe_screen *pscreen,
    return NULL;
 }
 
-/* LINEAR only for the colour formats a shared buffer is rendered in: RGBA
+/* LINEAR only for the color formats a shared buffer is rendered in: RGBA
  * and BGRA of 8 bits a channel (shareable(), is_render_target).  Other
  * 4-byte formats (depth, R32F, RG16) would pass shareable() but are never
  * buffers to share.  And the 8- and 16-bit planes of a video frame,

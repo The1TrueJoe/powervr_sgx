@@ -9,7 +9,7 @@
  * four compares and their bilinear mix are the shader's.  A row of pixels is
  * placed exactly on the boundary between a texel whose depth passes the
  * compare and one whose depth fails it: the value there must be the average
- * of the two compares (0.5), not either one.  NEAREST and a constant colour
+ * of the two compares (0.5), not either one.  NEAREST and a constant color
  * are controls for the FBO, the readback and the sampler's compare itself.
  * The four taps are opt-in (shadowpcf, docs/GL3.md): without it a LINEAR
  * compare is the nearest texel's and the boundary rows fail.
@@ -147,7 +147,7 @@ main(void)
                     "out vec4 o;\n"
                     "void main() { o = vec4(0.5, 0.0, 0.0, 1.0); }\n");
 
-   /* control: the FBO and readback carry a known half-grey */
+   /* control: the FBO and readback carry a known half-gray */
    glClearColor(0, 0, 0, 1);
    glClear(GL_COLOR_BUFFER_BIT);
    draw(flat_p);
@@ -310,7 +310,7 @@ main(void)
     * do neither for a shadow depth chain.  Level 0 fails the compare at the
     * coordinate below (0.25 <= 0.5 is false) and level 1 passes it (0.75),
     * so LINEAR between the levels gives 0.5 and NEAREST at LOD 0.6 gives 1.
-    * The coordinate is the exact centre of texel 8 of level 0. */
+    * The coordinate is the exact center of texel 8 of level 0. */
    mip2_p = program("#version 300 es\n"
                     "precision highp float;\n"
                     "uniform highp sampler2DShadow s;\n"

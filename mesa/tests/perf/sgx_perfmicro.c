@@ -10,14 +10,14 @@
  *
  *   sgx_perfmicro [-s SECONDS] [-w W] [-h H] [-d] [-c]
  *
- *   -c clears colour (and depth) at the start of every frame; without it every
+ *   -c clears color (and depth) at the start of every frame; without it every
  *   frame starts from the last one's pixels
  *
  *   fill        N full-target quads per frame, opaque (depth test off)
  *   fill-blend  the same with SRC_ALPHA, ONE_MINUS_SRC_ALPHA blending
  *   tex         the same, each sampling a 256x256 RGBA8 texture
  *   verts       one indexed mesh of small triangles in a VBO, drawn per frame
- *   rows        the same mesh as one draw a row (127), a colour each: a frame
+ *   rows        the same mesh as one draw a row (127), a color each: a frame
  *               of many draws, recorded while the GPU could already tile
  *   fill-depth  (-d: a depth buffer) the quads back to front with depth test
  *               LESS, each nearer than the last: every layer passes the test,

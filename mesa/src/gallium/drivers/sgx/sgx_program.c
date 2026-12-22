@@ -6,7 +6,7 @@
 /*
  * Shaders.  The NIR -> USSE backend (src/sgx/compiler) compiles each one
  * to code plus a struct sgx_shader that says what it needs (docs/ISA.md
- * "What a compiler needs"); this file finalises and uploads the programs and
+ * "What a compiler needs"); this file finalizes and uploads the programs and
  * keeps what a draw needs: the constants' places in secondary attributes,
  * the attribute slots, the vertex outputs, the fragment iterators.
  *
@@ -134,19 +134,19 @@ match_vs(struct sgx_pipe_shader *so)
    so->kind = SGX_SHADER_VS_POSITION;
 }
 
-/* a host-tiled core: the stored colour is one 2D texture's sample, all four
+/* a host-tiled core: the stored color is one 2D texture's sample, all four
  * components in order, at a varying's x and y, which the PDS samples, or
  * that times a vec4 varying, component by component (sgx_draw530.c) */
 static bool
 match_tex(struct sgx_pipe_shader *so, nir_intrinsic_instr *st)
 {
    nir_tex_instr *tex = NULL;
-   nir_intrinsic_instr *load = NULL, *colour = NULL;
+   nir_intrinsic_instr *load = NULL, *color = NULL;
 
    for (unsigned c = 0; c < 4; c++) {
       nir_scalar s = nir_scalar_chase_movs(nir_get_scalar(st->src[0].ssa, c));
 
-      /* texel * colour, either way round */
+      /* texel * color, either way round */
       if (nir_scalar_is_alu(s) && nir_scalar_alu_op(s) == nir_op_fmul) {
          nir_scalar a = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0)),
                     b = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 1));
@@ -161,11 +161,11 @@ match_tex(struct sgx_pipe_shader *so, nir_intrinsic_instr *st)
 
          if (l->intrinsic != nir_intrinsic_load_input || b.comp + nir_intrinsic_component(l) != c ||
              !nir_src_is_const(l->src[0]) || nir_src_as_uint(l->src[0]) ||
-             (colour && l != colour) || (c && !colour))
+             (color && l != color) || (c && !color))
             return false;
-         colour = l;
+         color = l;
          s = a;
-      } else if (colour) {
+      } else if (color) {
          return false;
       }
       if (s.comp != c || nir_def_instr_type(s.def) != nir_instr_type_tex ||
@@ -192,7 +192,7 @@ match_tex(struct sgx_pipe_shader *so, nir_intrinsic_instr *st)
       load = l;
    }
    so->varying_loc = nir_intrinsic_io_semantics(load).location;
-   so->tex_colour_loc = colour ? (int)nir_intrinsic_io_semantics(colour).location : -1;
+   so->tex_color_loc = color ? (int)nir_intrinsic_io_semantics(color).location : -1;
    so->tex_unit = tex->texture_index;
    so->kind = SGX_SHADER_FS_TEXTURE;
    return true;
@@ -208,7 +208,7 @@ match_fs(struct sgx_pipe_shader *so, bool host_tiled)
 
    if (!st)
       return;
-   /* (the fixed programs write a float colour: an integer one is compiled,
+   /* (the fixed programs write a float color: an integer one is compiled,
     * packed for its target) */
    nir_alu_type ot = nir_alu_type_get_base_type(nir_intrinsic_src_type(st));
    if (ot == nir_type_int || ot == nir_type_uint)
@@ -641,7 +641,7 @@ layer_state(nir_builder *b, unsigned u, nir_def *words, nir_def *sl,
  * first pixel, of the one beside it and of the one below.  The fourth's is
  * z10 + z01 - z00, exact when z is affine or separable in x and y across the
  * quad (a varying, a uniform, gl_FragCoord math); otherwise that pixel can
- * read a neighbour's layer.  R0, the row parity of the quad's first row,
+ * read a neighbor's layer.  R0, the row parity of the quad's first row,
  * comes from a dFdx (no sign, whatever the target's y direction), and dFdy's
  * sign from a dFdy of a row flag.  An sRGB unit's plane taps
  * (lower_plane_filter, sgx_tex_srgb_levels) are txl's at a level, which the
@@ -782,22 +782,31 @@ lower_plane_handle(nir_builder *b, nir_tex_instr *tex, void *data)
  * unit's constants instead (SGX_K_TEXSTATE, as lower_tex_array does, plane c
  * one plane stride on: sgx_draw.c fill_consts) and take it in registers,
  * which costs a unit one block (the compiler's dep_states); constants that
- * don't fit in SA go to memory. */
+ * don't fit in SA go to memory.  A program whose SA still runs past sa127
+ * is compiled again with state_spill: its 3D samples then take their state
+ * from the constants too (dEQP-GLES3 texture.units.all_units.only_3d, 16
+ * units with some planar).  A cube's or a non-planar 2D's state in registers
+ * is wrong (measured: the cube's faults, the 2D's misses), so those stay in
+ * SA.  A program that fits keeps its code. */
 #define SGX_STATE_ROOM 16
 
 static bool
-state_from_consts(const nir_tex_instr *tex)
+state_from_consts(const nir_tex_instr *tex, bool spill)
 {
-   return (tex->backend_flags & SGX_TEX_PLANAR) &&
-          tex->sampler_dim == GLSL_SAMPLER_DIM_2D && !tex->is_array &&
-          tex->texture_index < SGX_K_SIZE_UNITS &&
+   /* planar 2D, and with spill any 3D */
+   bool dim = (tex->sampler_dim == GLSL_SAMPLER_DIM_2D &&
+               (tex->backend_flags & SGX_TEX_PLANAR)) ||
+              (spill && tex->sampler_dim == GLSL_SAMPLER_DIM_3D);
+
+   return dim &&
+          !tex->is_array && tex->texture_index < SGX_K_SIZE_UNITS &&
           nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) < 0 &&
           (tex->op == nir_texop_tex || tex->op == nir_texop_txb ||
            tex->op == nir_texop_txl);
 }
 
 static bool
-lower_tex_state_room(nir_shader *nir)
+lower_tex_state_room(nir_shader *nir, bool spill)
 {
    bool vertex = nir->info.stage == MESA_SHADER_VERTEX;
    /* the blocks: (unit, texelFetch, plane) of the dependent samples (a
@@ -830,7 +839,7 @@ lower_tex_state_room(nir_shader *nir)
          }
       }
    }
-   if (n <= SGX_STATE_ROOM)
+   if (n <= SGX_STATE_ROOM && !spill)
       return false;
 
    nir_builder b;
@@ -844,7 +853,7 @@ lower_tex_state_room(nir_shader *nir)
                continue;
             nir_tex_instr *tex = nir_instr_as_tex(instr);
 
-            if (!state_from_consts(tex))
+            if (!state_from_consts(tex, spill))
                continue;
             b.cursor = nir_before_instr(instr);
             unsigned base = SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * tex->texture_index;
@@ -994,14 +1003,14 @@ src_dep_or(nir_src *src, void *data)
    return true;
 }
 
-/* Desktop GL's built-in varyings (colours, back colours, fog, texture
+/* Desktop GL's built-in varyings (colors, back colors, fog, texture
  * coordinates; also st's fixed-function shaders and GLES1 translation layers)
  * are in the legacy slots, which the compiler doesn't assign: move them to VAR
  * slots the program's own varyings leave free, each built-in its own whether
  * this stage has it or not, so that two stages with the same varyings (a linked
  * program's) place them alike; named after the built-in, so that a vertex
  * shader compiled to its fragment shader's sets finds them anyway. st's
- * two-sided colour reads the back colours in the fragment shader. */
+ * two-sided color reads the back colors in the fragment shader. */
 #define SGX_LEGACY_NAME "sgx_legacy"
 
 static const gl_varying_slot legacy_slots[] = {
@@ -1043,28 +1052,28 @@ out_flat(const nir_variable *var, const struct sgx_varyings *fs_vary)
    return false;
 }
 
-/* the flat primary colour the TA's colour source iterates flat itself
- * (assign_varyings_pass, sgx_varyings.colour) */
+/* the flat primary color the TA's color source iterates flat itself
+ * (assign_varyings_pass, sgx_varyings.color) */
 static bool
-out_colour(const nir_variable *var, const struct sgx_varyings *fs_vary)
+out_color(const nir_variable *var, const struct sgx_varyings *fs_vary)
 {
-   return fs_vary && fs_vary->colour &&
+   return fs_vary && fs_vary->color &&
           var->data.location == VARYING_SLOT_COL0;
 }
 
 /* the inputs the flat outputs read (*flat) and those the others and the
- * position read (*smooth); false when it can't tell.  skip_colour: the
- * colour source's output counts in neither */
+ * position read (*smooth); false when it can't tell.  skip_color: the
+ * color source's output counts in neither */
 static bool
 flat_deps(nir_shader *nir, const struct sgx_varyings *fs_vary,
-          bool skip_colour, uint32_t *flat_out, uint32_t *smooth_out)
+          bool skip_color, uint32_t *flat_out, uint32_t *smooth_out)
 {
    nir_function_impl *impl = nir_shader_get_entrypoint(nir);
    bool any = false;
 
    *flat_out = *smooth_out = 0;
    nir_foreach_shader_out_variable (var, nir)
-      any |= out_flat(var, fs_vary) && !(skip_colour && out_colour(var, fs_vary));
+      any |= out_flat(var, fs_vary) && !(skip_color && out_color(var, fs_vary));
    if (!any || !impl)
       return false;
    nir_index_ssa_defs(impl);
@@ -1115,7 +1124,7 @@ flat_deps(nir_shader *nir, const struct sgx_varyings *fs_vary,
                   } else {
                      m |= dep[in->src[1].ssa->index] | cf;
                      if (var->data.mode == nir_var_shader_out) {
-                        if (skip_colour && out_colour(var, fs_vary))
+                        if (skip_color && out_color(var, fs_vary))
                            ;
                         else if (out_flat(var, fs_vary))
                            flat |= m;
@@ -1182,7 +1191,7 @@ flat_only_inputs(nir_shader *nir, const struct sgx_varyings *fs_vary)
  * second copy reading copies of the inputs its flat outputs read (new
  * attribute slots, which the draw fetches from each primitive's provoking
  * vertex: sgx_pipe_shader.flat_copy, flat_draw) and storing only those
- * outputs, which the first copy no longer stores.  Not the colour source's
+ * outputs, which the first copy no longer stores.  Not the color source's
  * output, flat already.  SGX_DEBUG=flatmixed: a mixed shader's draws pay
  * the second copy and the CPU gather, where a flat value that doesn't
  * vary per primitive was already right.  Returns the copies' slots (flat_inputs), 0 when
@@ -1284,7 +1293,7 @@ copy_flat_inputs(nir_shader *nir, const struct sgx_varyings *fs_vary,
 
          if (!var || var->data.mode != nir_var_shader_out)
             continue;
-         bool copied = out_flat(var, fs_vary) && !out_colour(var, fs_vary);
+         bool copied = out_flat(var, fs_vary) && !out_color(var, fs_vary);
 
          if (copied == in_first)
             nir_instr_remove(instr);
@@ -1768,8 +1777,8 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
       if (set < SGX_MAX_SETS)
          vary->set_comps[set] = MAX2(vary->set_comps[set], 1);
    }
-   /* A flat primary colour (glShadeModel(GL_FLAT): st makes it a flat
-    * input) goes to set 0 as the TA's vertex colour, the one source the PDS
+   /* A flat primary color (glShadeModel(GL_FLAT): st makes it a flat
+    * input) goes to set 0 as the TA's vertex color, the one source the PDS
     * iterates flat; the sets before it move up one.  Not with a sprite's
     * coordinate in set 0. */
    for (unsigned i = 0; nir->info.stage == MESA_SHADER_FRAGMENT && !sprite &&
@@ -1793,7 +1802,7 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
             vary->set_comps[v->set + r] =
                MAX2(vary->set_comps[v->set + r], v->comp + v->comps);
       }
-      vary->colour = true;
+      vary->color = true;
       break;
    }
    /* past ten sets: rows into the free components of earlier sets */
@@ -1809,7 +1818,7 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
 }
 
 /* The sets of a layout with varyings in memory: set 0 the sprite's or the
- * colour's as before, then a set per row while sets remain, then rows into
+ * color's as before, then a set per row while sets remain, then rows into
  * free components (sgx_pack_varyings' order) */
 static bool
 spill_place(struct sgx_varyings *t, bool sprite)
@@ -1823,7 +1832,7 @@ spill_place(struct sgx_varyings *t, bool sprite)
       t->set_comps[0] = 2;
       next = 1;
    }
-   for (unsigned i = 0; t->colour && !sprite && i < t->n; i++) {
+   for (unsigned i = 0; t->color && !sprite && i < t->n; i++) {
       if (!t->v[i].mem && t->v[i].set == 0 && t->v[i].rows == 1 &&
           !strcmp(t->v[i].name, SGX_LEGACY_NAME "0")) {
          t->v[i].comp = 0;
@@ -1842,7 +1851,7 @@ spill_place(struct sgx_varyings *t, bool sprite)
          v->comp = 0;
          continue;
       }
-      if (t->colour && !sprite && v->set == 0 &&
+      if (t->color && !sprite && v->set == 0 &&
           !strcmp(v->name, SGX_LEGACY_NAME "0"))
          continue;
       if (next + v->rows <= SGX_MAX_SETS) {
@@ -1877,7 +1886,7 @@ spill_place(struct sgx_varyings *t, bool sprite)
 /* Past the sets (docs/GL3.md "Varyings past the ten sets"): the flat
  * varyings first, then the smooth ones from the last, go to a record in
  * memory until the rest and sgx_ov fit the sets.  Not the built-ins,
- * noperspective ones, or the flat colour.  False: they don't fit even
+ * noperspective ones, or the flat color.  False: they don't fit even
  * then */
 static bool
 spill_varyings(struct sgx_varyings *vary, bool sprite)
@@ -1997,7 +2006,7 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
 static bool
 same_varyings(const struct sgx_varyings *a, const struct sgx_varyings *b)
 {
-   if (a->n != b->n || a->colour != b->colour ||
+   if (a->n != b->n || a->color != b->color ||
        a->mem_dwords != b->mem_dwords ||
        memcmp(a->set_comps, b->set_comps, sizeof(a->set_comps)))
       return false;
@@ -2065,8 +2074,8 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       why = "a vertex program";
    else if (out->writes_depth || out->n_code1)
       why = "gl_FragDepth";
-   else if (vary->colour)
-      why = "the vertex colour";
+   else if (vary->color)
+      why = "the vertex color";
    for (unsigned j = 0; !why && j < info->n_deps; j++)
       if (info->deps[j].fetch || info->deps[j].f16 || info->deps[j].plane ||
           info->deps[j].state_in_r)
@@ -2160,7 +2169,7 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
          pa += 3;
       }
    }
-   /* (b25 on the last iteration, as with the textured draws' colour times
+   /* (b25 on the last iteration, as with the textured draws' color times
     * texel, 2026-12-04-2100) */
    if (last_iter >= 0)
       p->douti[last_iter] |= 1u << 25;
@@ -2201,7 +2210,7 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
    }
    so->n_deps = info->n_states;
    so->ht_n_sa += 4 * info->n_states;
-   so->color_reg = out->colour_pa;
+   so->color_reg = out->color_pa;
    so->temps = out->n_temps;
    /* (kept for its blended and masked variants, sgx_fs_program) */
    free(so->code);
@@ -2230,7 +2239,7 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       so->ht_why = "a discard with no feedback point";
       return false;
    }
-   p->code = so->prog.code = sgxws_ht_upload_fs(ctx->hw, so->code, so->n_code, out->colour_pa,
+   p->code = so->prog.code = sgxws_ht_upload_fs(ctx->hw, so->code, so->n_code, out->color_pa,
                                                 NULL, plane, &p->doutu1);
    return p->code != 0;
 }
@@ -2311,7 +2320,7 @@ read_program(const struct sgx_shader *out, struct sgx_pipe_shader *so,
 {
    /* list C, decoded: kind 1 f32, 2 F16 half, 3 a C10 channel; ours
     * (opts.driver_consts): 0x10 an F16 half of the C10 value, 0x11 a literal,
-    * 0x12 a vec4 packed as the BGRA8 colour */
+    * 0x12 a vec4 packed as the BGRA8 color */
    for (unsigned i = 0; i < out->n_consts; i++) {
       const struct sgx_const_map *m = &out->consts[i];
       struct sgx_const *k = &so->consts[so->n_consts];
@@ -2436,7 +2445,7 @@ lower_unit_txp(nir_builder *b, nir_instr *instr, void *data)
 /*
  * Linear filtering of an sRGB texture, in the shader: the TPU filters the
  * encoded texels and the decode comes after, where GL decodes first.  The four
- * texels are sampled at their centres (where the TPU's filter returns the
+ * texels are sampled at their centers (where the TPU's filter returns the
  * texel itself), decoded (nir_lower_tex's lower_srgb, after this) and mixed
  * here.  Only for textures sampled at one level (sgx_fs_for): the level a
  * minified lookup takes isn't known to the shader.  A 2D array's layer isn't
@@ -2511,7 +2520,7 @@ struct taps_at {
    nir_def *nearest;
 };
 
-/* LINEAR as four taps of tex at the texel centres around (s, t), mixed
+/* LINEAR as four taps of tex at the texel centers around (s, t), mixed
  * here: each tap a copy of tex at its own coordinate.  A cube's taps are
  * turned back into directions: a tap past the face's edge points into the
  * face beside it, where the sampler finds the texel across the edge */
@@ -3692,7 +3701,7 @@ lower_shadow_swizzle(nir_builder *b, nir_tex_instr *tex, void *data)
       return false;
    b->cursor = nir_after_instr(&tex->instr);
    nir_def *v = nir_channel(b, &tex->def, 0);
-   /* (a vec4 constant: the backend materialises 1, 2 and 4 components, and
+   /* (a vec4 constant: the backend materializes 1, 2 and 4 components, and
     * a vec3 of immediates reaches it as one) */
    nir_def *k = nir_imm_vec4(b, 0.0f, 0.0f, 0.0f, 1.0f);
    nir_def *r[4];
@@ -3718,7 +3727,7 @@ lower_shadow_swizzle(nir_builder *b, nir_tex_instr *tex, void *data)
  * and the mix are the shader's, as for an sRGB-filtered unit
  * (lower_srgb_filter).  After lower_shadow_sample, so each tap is a .pcf.
  * data: the units (shadow_lin). */
-/* The four comparisons of one mip level, at that level's texel centres.
+/* The four comparisons of one mip level, at that level's texel centers.
  * sz is the level's size (SGX_K_TEXSIZE of the base level scaled by 2^-l),
  * l the level itself (NULL for an unmipped sample), lod the sample's LOD.
  * The clones inherit the sample's explicit LOD, so a level's taps have to
@@ -3879,12 +3888,12 @@ clamp_bytes(nir_builder *b, nir_def *v, bool sint)
                : nir_umin_imm(b, v, 255);
 }
 
-/* An integer (or 565) colour buffer's word: the shared packing helper lives
- * in the compiler (sgx_pack_word) so it can be tested there; the DDK's colour
+/* An integer (or 565) color buffer's word: the shared packing helper lives
+ * in the compiler (sgx_pack_word) so it can be tested there; the DDK's color
  * order is B, G, R, A bytes, which PBE 0/1/3 store as their format needs.
  * The PBE stores the word unchanged (sgx_resource_target; the compiler's
  * rt_packed): for a target of 8 bits a channel, output 0's channels are the
- * colour word's B, G, R, A bytes, their low bytes (PBE format 1 stores them
+ * color word's B, G, R, A bytes, their low bytes (PBE format 1 stores them
  * R, G, B, A); for R32 the value itself; for plane c of an RG32 or RGBA32
  * one, channel c (kind: the variant's rt_int). */
 static nir_def *
@@ -3897,7 +3906,7 @@ pack_word(nir_builder *b, nir_def *v, unsigned wm, unsigned kind)
  * (sgx_lower lowers I/O itself): output 0 is brought down to one store of
  * the variable at the end, which is returned (NULL: none) */
 static nir_variable *
-colour_output(nir_shader *nir)
+color_output(nir_shader *nir)
 {
    nir_function_impl *impl = nir_shader_get_entrypoint(nir);
    nir_variable *out = NULL;
@@ -4031,7 +4040,7 @@ pack_int_outputs(nir_shader *nir, unsigned kind,
                  const struct sgx_pipe_shader *so)
 {
    nir_function_impl *impl = nir_shader_get_entrypoint(nir);
-   nir_variable *out = colour_output(nir);
+   nir_variable *out = color_output(nir);
 
    if (!out || !glsl_type_is_32bit(glsl_without_array(out->type)))
       return false;
@@ -4086,7 +4095,7 @@ pack_int_outputs(nir_shader *nir, unsigned kind,
    return progress;
 }
 
-/* A native RGB565 render target: the DDK's PBE 3 takes the colour dword in
+/* A native RGB565 render target: the DDK's PBE 3 takes the color dword in
  * its B, G, R, A byte order and stores R5G6B5 (TEX.md §4), undithered
  * (sgx_resource_target's raw).  The shader must therefore hand it the 8-bit
  * channels packed exactly like an RGBA8 integer word; unlike a plain float
@@ -4096,7 +4105,7 @@ static bool
 pack_565_outputs(nir_shader *nir)
 {
    nir_function_impl *impl = nir_shader_get_entrypoint(nir);
-   nir_variable *out = colour_output(nir);
+   nir_variable *out = color_output(nir);
 
    if (!out || !glsl_type_is_32bit(glsl_without_array(out->type)) ||
        !glsl_type_is_float(glsl_without_array(out->type)))
@@ -4134,7 +4143,7 @@ pack_565_outputs(nir_shader *nir)
 }
 
 /* channel c of a blend factor f (pipe_blendfactor) for source s, the tile's
- * colour d and the blend colour k, all in linear */
+ * color d and the blend color k, all in linear */
 static nir_def *
 blend_factor(nir_builder *b, unsigned f, nir_def *s, nir_def *d, nir_def *k,
              unsigned c)
@@ -4190,17 +4199,17 @@ blend_func(nir_builder *b, unsigned func, nir_def *s, nir_def *fs, nir_def *d,
    }
 }
 
-/* An sRGB colour buffer (EXT_sRGB, EXT_framebuffer_sRGB; the PBE writes the
- * word it gets, docs/GL3.md): output 0's colour encoded from linear before it
+/* An sRGB color buffer (EXT_sRGB, EXT_framebuffer_sRGB; the PBE writes the
+ * word it gets, docs/GL3.md): output 0's color encoded from linear before it
  * goes out.  Blended (rt_srgb 2), the blend is done here instead of by the
  * sop2 epilogue, which would mix encoded bytes: the tile's word (o0, a load
  * of the output: the compiler's rt_packed) decoded, blended in linear with
- * the clamped colour, encoded and packed B, G, R, A again. */
+ * the clamped color, encoded and packed B, G, R, A again. */
 static bool
 lower_srgb_output(nir_shader *nir, const struct sgx_pipe_shader *so)
 {
    nir_function_impl *impl = nir_shader_get_entrypoint(nir);
-   nir_variable *out = colour_output(nir);
+   nir_variable *out = color_output(nir);
    bool blend = so->rt_srgb == 2;
 
    if (!out || !glsl_type_is_32bit(glsl_without_array(out->type)) ||
@@ -4228,7 +4237,7 @@ lower_srgb_output(nir_shader *nir, const struct sgx_pipe_shader *so)
             ch[c] = c < n ? nir_fsat(&b, nir_channel(&b, v, c))
                           : nir_imm_float(&b, c == 3 ? 1.0f : 0.0f);
          if (!blend) {
-            /* the colour's channels, R, G, B encoded, as the store had them */
+            /* the color's channels, R, G, B encoded, as the store had them */
             nir_def *rgb =
                nir_format_linear_to_srgb(&b, nir_vec(&b, ch, 3));
 
@@ -4294,7 +4303,7 @@ lower_srgb_output(nir_shader *nir, const struct sgx_pipe_shader *so)
    return progress;
 }
 
-/* MRT, a pass a colour buffer: the pass for buffer t keeps FRAG_RESULT_DATA0
+/* MRT, a pass a color buffer: the pass for buffer t keeps FRAG_RESULT_DATA0
  * + t as output 0 and drops the other DATA outputs (gl_FragColor stays: it
  * writes every buffer) */
 static void
@@ -4359,7 +4368,7 @@ drop_discards(nir_shader *nir)
 /* GL_SAMPLE_COVERAGE and GL_SAMPLE_ALPHA_TO_COVERAGE on a 4x target.
  *
  * The ISP has no per-fragment sample mask: a 4x render's coverage is the
- * rasteriser's (the TE's 2x2 sample grid, resolved by the PBE at the end of
+ * rasterizer's (the TE's 2x2 sample grid, resolved by the PBE at the end of
  * the tile), and no TA or ISP state word picks samples for one fragment
  * (STATE.md "Multisampling (4x)", ISA.md "Phases, visibility feedback and
  * discard").  So the coverage a fragment is owed is emulated with the pixel
@@ -4495,12 +4504,12 @@ lower_coverage(nir_shader *nir)
 {
    struct coverage_state st = {false};
 
-   /* one store of the color, at the program's end (colour_output): the
+   /* one store of the color, at the program's end (color_output): the
     * discard before it covers every path, and alpha to coverage reads the
     * final alpha.  (A program with its I/O already lowered is one of st's
     * straight-line builtins: one store.) */
    if (!nir->info.io_lowered)
-      colour_output(nir);
+      color_output(nir);
    NIR_PASS(_, nir, nir_shader_intrinsics_pass, add_coverage_discard,
             nir_metadata_control_flow, &st);
    /* no color output: the mask alone, at the end */
@@ -5488,7 +5497,7 @@ lower_lod_ctl(nir_builder *b, nir_tex_instr *tex, void *data)
 
 /* A texelFetch of a unit whose levels the program picks (npot_levels: an
  * NPOT volume, a 2D array, a linear 2D texture): the TPU's chain isn't the
- * layout, so the level is picked here too.  A txl at the texel's centre
+ * layout, so the level is picked here too.  A txl at the texel's center
  * (sgx_txf_to_txl) at its level, nearest; no bias or clamp, which
  * texelFetch doesn't take.  Divergence is taken again after the
  * conversion, for npot_levels' per-quad paths */
@@ -5562,6 +5571,8 @@ struct seamless_data {
    uint32_t units;
    const uint8_t *filt;
    uint32_t npot_cube;
+   uint32_t base;    /* views from a later BASE_LEVEL (tex_key.seam_base) */
+   uint32_t lod_ctl; /* lower_lod_ctl's units: their LOD has the base added */
 };
 
 /* tex at level lod (an integer as a float), filtered LINEAR across the
@@ -5569,15 +5580,18 @@ struct seamless_data {
 static nir_def *
 seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
            nir_def *fn, nir_def *fu, nir_def *fv, nir_def *st, nir_def *size0,
-           nir_def *lod, bool linear, nir_def *nearest)
+           nir_def *lod, nir_def *on, bool linear, nir_def *nearest)
 {
+   /* (the taps read the chain from level 0: the base level on) */
+   nir_def *tl = on ? nir_fadd(b, lod, on) : lod;
+
    if (!linear) {
       nir_tex_instr *tap =
          nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
 
       nir_builder_instr_insert(b, &tap->instr);
       nir_src_rewrite(&tap->src[nir_tex_instr_src_index(tap, nir_tex_src_lod)].src,
-                      lod);
+                      tl);
       tap->backend_flags |= SGX_TEX_FETCH;
       return &tap->def;
    }
@@ -5586,7 +5600,7 @@ seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
       b, nir_ffloor(b, nir_fmul(b, size0, nir_fexp2(b, nir_fneg(b, lod)))),
       nir_imm_float(b, 1.0f));
    struct taps_at at = {.sz = nir_vec2(b, sz, sz), .coord = dir, .fn = fn,
-                        .fu = fu, .fv = fv, .lod = lod, .corners = true,
+                        .fu = fu, .fv = fv, .lod = tl, .corners = true,
                         .nearest = nearest};
 
    return filter_taps(b, tex, ci, st, &at);
@@ -5601,8 +5615,10 @@ seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
  * (cube_lod) or the sample's, clamped to the view's levels; each level GL's
  * filters read is four taps turned back into directions (filter_taps), read
  * NEAREST at their level (SGX_TEX_FETCH); LINEAR_MIPMAP_LINEAR mixes two
- * levels.  A mipmapped LINEAR_MIPMAP_LINEAR sample is eight taps.  Units of
- * a level-0 view only (a cube's words start at level 0, sgx_tex_words).
+ * levels.  A mipmapped LINEAR_MIPMAP_LINEAR sample is eight taps.  A view
+ * from a later BASE_LEVEL (d->base): the taps read the chain from level 0
+ * (the texelFetch words), so its base level, log2 of their T1's width over
+ * the base level's, goes on each tap's level, and off lower_lod_ctl's LOD.
  */
 static bool
 lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
@@ -5653,6 +5669,22 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
    /* (the sources moved) */
    ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
 
+   nir_def *on = NULL;
+   if (d->base >> unit & 1) {
+      nir_def *t1 = nir_load_uniform(
+         b, 1, 32, nir_imm_int(b, 0),
+         .base = SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * unit + 5, .range = 1,
+         .dest_type = nir_type_int32);
+      nir_def *w0 = nir_i2f32(
+         b, nir_iadd_imm(b, nir_iand_imm(b, nir_ushr_imm(b, t1, 12), 0xfff), 1));
+
+      nir_def *ratio = nir_fmul(b, w0, nir_frcp(b, tex_size_f(b, tex, 0)));
+
+      /* (a power of two: rounded) */
+      on = nir_ffloor(b, nir_fadd_imm(b, nir_flog2(b, ratio), 0.5f));
+      if (d->lod_ctl >> unit & 1)
+         lod = nir_fsub(b, lod, on);
+   }
    unsigned f = d->filt[unit], mip = f >> SGX_SEAM_MIP_SHIFT;
    bool mag = f & SGX_SEAM_MAG_LINEAR, min = f & SGX_SEAM_MIN_LINEAR;
    nir_def *last = nir_fadd_imm(
@@ -5685,7 +5717,7 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
     * level-0 taps selected */
    nir_def *near0 = !mag && min ? nir_inot(b, minify) : NULL;
 #define LEVEL(l, lin, nr)                                                      \
-   seam_level(b, tex, ci, dir, fn, fu, fv, st, size0, l, lin, nr)
+   seam_level(b, tex, ci, dir, fn, fu, fv, st, size0, l, on, lin, nr)
    if (!mip) {
       r = LEVEL(zero, min, near0);
    } else if (mip == 1) {
@@ -5781,7 +5813,7 @@ sgx_lower_npot_cube(nir_builder *b, nir_tex_instr *tex, void *data)
                                   .base = SGX_K_SIZE + 3 * u + 1, .range = 1,
                                   .dest_type = nir_type_int32);
    nir_def *h = nir_imax(b, nir_ushr(b, sz, l), nir_imm_int(b, 1));
-   /* t kept on the face's texel centres: t = 1 (a direction on an edge)
+   /* t kept on the face's texel centers: t = 1 (a direction on an edge)
     * would read the next face's first row */
    nir_def *e = nir_frcp(b, nir_fmul_imm(b, nir_i2f32(b, h), 2.0));
    nir_def *t = nir_fmin(b, nir_fmax(b, nir_channel(b, st, 1), e),
@@ -6022,7 +6054,7 @@ lower_es2_mag(nir_builder *b, nir_tex_instr *tex, void *data)
  * rows.  Ordinary flat mediump integers keep the cheaper F32 path.
  *
  * Only the scalar form is safe to split.  A vector's second row is iterated
- * from the neighbouring vertices (the hardware flattens only the colour
+ * from the neighboring vertices (the hardware flattens only the color
  * source), so its high 16 bits are another vertex's: dEQP's
  * builtin_functions.precision.{cos,exp,exp2}.*_vertex cases then assembled a
  * float out of two different values and got NaN.  Vectors keep the one-dword
@@ -6121,7 +6153,7 @@ float_int_op(const nir_alu_instr *alu)
  * variant whose texture lowering is the native integers' (sgx_lower_tex
  * and the program-side filtering, addressing and compares: float planes,
  * sRGB filtering, wraps, borders, NPOT levels, LOD control, a vertex
- * program's samples), nor one whose colour buffer takes its output packed
+ * program's samples), nor one whose color buffer takes its output packed
  * with integer ops (pack_int_outputs, pack_565_outputs, a blended sRGB
  * buffer's lower_srgb_output). */
 static bool
@@ -6188,6 +6220,8 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
    nir_shader *nir = nir_shader_clone(NULL, orig);
    struct sgx_compile_options opts = {0};
+
+   so->sa_overflow = false;
    struct sgx_varyings vary;
    struct sgx_shader out;
    struct prog_info info = {0};
@@ -6225,7 +6259,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       }
    }
    opts.f16 = ctx->base.screen->shader_caps[nir->info.stage].fp16;
-   /* list C kinds 0x10 and 0x11 (fill_consts): lowp colours pre-converted to
+   /* list C kinds 0x10 and 0x11 (fill_consts): lowp colors pre-converted to
     * F16 and literals in SA, where libusc converts in a secondary program */
    opts.driver_consts = true;
    opts.poly_offset = poly_offset ? SGX_K_POLYOFF : 0;
@@ -6256,7 +6290,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    /* RGBA32 and RG32: a read of each channel's R32 plane (each read's
     * plane in its sample info, sgx_draw.c adds it to the address) */
    opts.tex_r32x4 = so->r32x4;
-   /* the colour buffer's alpha plane (blend_plane): one F32 plane read
+   /* the color buffer's alpha plane (blend_plane): one F32 plane read
     * raw, as a tex_r32x4 unit's (the read is tagged with its plane) */
    if (!vertex && so->rt_dst_alpha) {
       opts.tex_bgra &= ~(1u << SGX_RT_ALPHA_UNIT);
@@ -6394,7 +6428,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (so->seamless && opts.native_integers) {
       /* (an NPOT unit's levels are npot_levels') */
       struct seamless_data sd = {so->seamless & ~so->npot, so->seam_filt,
-                                 so->npot_cube};
+                                 so->npot_cube, so->seam_base, lod_ctl};
 
       if (!vertex)
          nir_divergence_analysis(nir);
@@ -6432,7 +6466,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       if (so->npot & (so->r32x4 | so->r32x2))
          NIR_PASS(_, nir, nir_shader_tex_pass, lower_plane_handle,
                   nir_metadata_control_flow, NULL);
-      /* (after it: a texelFetch of an array is a txl at the texel's centre
+      /* (after it: a texelFetch of an array is a txl at the texel's center
        * by then, its layer the coordinate's z).  In the vertex stage too,
        * where a layer that differs between vertices goes through the
        * instance slots (the SGX545's: the compiler's group_k below) */
@@ -6441,7 +6475,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       nir_divergence_analysis(nir);
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_tex_array,
                nir_metadata_control_flow, &tad);
-      NIR_PASS(_, nir, lower_tex_state_room);
+      NIR_PASS(_, nir, lower_tex_state_room, so->state_spill);
    }
    /* a shadow compare is the sampler's: the sample marked SGX_TEX_PCF (the
     * compiler's .pcf), its reference clamped where GL clamps it, the view's
@@ -6523,7 +6557,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
        * shader's outputs (u_blitter's, st's) carry none, and one left
        * perspective under a noperspective input never wrote the w the
        * fragment shader divides by, so every pixel read the same texel (a
-       * blit from an FBO to the window one colour: OpenArena's
+       * blit from an FBO to the window one color: OpenArena's
        * renderer_opengl2, issue #5) */
       nir_foreach_shader_out_variable (var, nir) {
          for (unsigned i = 0; var->name && i < fs_vary->n; i++)
@@ -6615,7 +6649,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (sgx_drv_debug & SGX_DEBUG_NIR)
       nir_print_shader(nir, stderr);
    /* a discarding fragment program in two phases, as the DDK runs its
-    * alpha-tested ones: the test before the visibility feedback, the colour
+    * alpha-tested ones: the test before the visibility feedback, the color
     * after it for the pixels that pass (out.code1); the compiler decides */
    opts.split_phases = !vertex && !(sgx_drv_debug & SGX_DEBUG_NO_PHASE_SPLIT);
    if (vertex) {
@@ -6624,7 +6658,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       if (so->clip_halfz)
          add_halfz_clip_plane(nir);
    }
-   /* MRT: this variant's colour buffer's output as output 0 */
+   /* MRT: this variant's color buffer's output as output 0 */
    if (!vertex && so->rt_target)
       remap_outputs(nir, so->rt_target - 1);
    if (!vertex && so->no_discard)
@@ -6632,7 +6666,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    /* the sample coverage's dither (lower_coverage), this variant's */
    if (!vertex && cov)
       lower_coverage(nir);
-   /* an integer colour buffer: output 0 packed for it, as one word */
+   /* an integer color buffer: output 0 packed for it, as one word */
    if (!vertex && so->rt_int) {
       unsigned kind = so->rt_int;
 
@@ -6653,7 +6687,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          nir_print_shader(nir, stderr);
       }
    }
-   /* an sRGB colour buffer: output 0 encoded, or blended and packed */
+   /* an sRGB color buffer: output 0 encoded, or blended and packed */
    if (!vertex && so->rt_srgb) {
       so->reads_tile = lower_srgb_output(nir, so) && so->rt_srgb == 2;
       if (so->reads_tile)
@@ -6719,6 +6753,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       }
    }
    if (info.why || !read_program(&out, so, &info)) {
+      so->sa_overflow = info.why && !strcmp(info.why, "too many dependent texture states");
       fprintf(stderr, "sgx: %s shader: not handled yet (%s)\n",
               vertex ? "vertex" : "fragment", info.why);
       sgx_shader_free(&out);
@@ -6738,10 +6773,13 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                      4 * info.n_states;
 
       if (end > 128) {
-         fprintf(
-            stderr,
-            "sgx: %s shader needs SA registers up to sa%u (sa127 is the last): not drawn\n",
-            vertex ? "vertex" : "fragment", end - 1);
+         /* (compile_shader tries once more with state_spill first) */
+         so->sa_overflow = true;
+         if (so->state_spill)
+            fprintf(
+               stderr,
+               "sgx: %s shader needs SA registers up to sa%u (sa127 is the last): not drawn\n",
+               vertex ? "vertex" : "fragment", end - 1);
          sgx_shader_free(&out);
          ralloc_free(nir);
          return false;
@@ -6828,7 +6866,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          t0.set9 = tsp[9];
       }
       so->prog.point_size = vary.point_size;
-      so->prog.colour = vary.colour;
+      so->prog.color = vary.color;
       /* TSP word 1 stays 0, as the DDK's for a sampled set: with a set's bit
        * in it, the TPU samples at a constant coordinate; the DDK's for a
        * sprite's coordinate set (`sprite`) is 1 */
@@ -6845,9 +6883,11 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
 
          if (MAX2(so->const_dwords, out.sa_slots) + 4 * info.n_states >
              SGX_MAX_CONSTS) {
-            fprintf(stderr,
-                    "sgx: %u SA slots and %u dependent texture states: not drawn\n",
-                    out.sa_slots, info.n_states);
+            so->sa_overflow = true;
+            if (so->state_spill)
+               fprintf(stderr,
+                       "sgx: %u SA slots and %u dependent texture states: not drawn\n",
+                       out.sa_slots, info.n_states);
             simple_mtx_unlock(&screen->lock);
             sgx_shader_free(&out);
             ralloc_free(nir);
@@ -6951,18 +6991,18 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          ctx->warned_frag_depth = true;
       }
       so->uses_front_face = out.uses_front_face;
-      so->color_reg = out.colour_pa;
+      so->color_reg = out.color_pa;
       so->temps = out.n_temps;
       so->prog.temps = out.n_temps;
       so->prog.pa_dwords = out.n_pa;
       so->prog.sec_dwords = so->const_dwords ? 9 + so->const_dwords : 0;
       /* One DOUTI per iteration, in PA order (docs/PDS.md "DOUTI"): a
-       * varying's iterator is its set + 1, or, with the vertex colour in set
-       * 0, the set itself (the PDS numbers the sets after the colour from 1:
+       * varying's iterator is its set + 1, or, with the vertex color in set
+       * 0, the set itself (the PDS numbers the sets after the color from 1:
        * seen for a sample, an iteration assumed alike).
        * The DDK's driver also iterates a
-       * placeholder colour (source 0x20) in a shader without varyings; that
-       * hangs the GPU when the vertex program outputs no colour, and ours
+       * placeholder color (source 0x20) in a shader without varyings; that
+       * hangs the GPU when the vertex program outputs no color, and ours
        * never do, so there is none. */
       int last_plain = -1, last_sample = -1;
 
@@ -6970,7 +7010,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       so->douti_overflow = false;
       for (unsigned i = 0; i < out.n_iters; i++) {
          unsigned it = out.iters[i].set + 1;
-         unsigned tc = out.iters[i].set + (vary.colour ? 0 : 1);
+         unsigned tc = out.iters[i].set + (vary.color ? 0 : 1);
 
          if (out.iters[i].sample) {
             /* sample half: coordinate set + 1, 2-D or projected (docs/PDS.md).
@@ -7021,25 +7061,25 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
             continue;
          }
          /* gl_FragCoord (the compiler's set 13) is source 0: x and y at pixel
-          * centres in the target's memory order, z, 1/w (docs/PDS.md "DOUTI") */
+          * centers in the target's memory order, z, 1/w (docs/PDS.md "DOUTI") */
          if (it == SGX_FRAGCOORD_ITER)
             tc = 0;
          if (so->prog.n_douti == SGXWS_MAX_DOUTI) {
             so->douti_overflow = true;
             break;
          }
-         /* set 0 as the vertex colour: source 0x20, four components into
+         /* set 0 as the vertex color: source 0x20, four components into
           * one register as BGRA8 */
-         bool colour =
-            vary.colour && out.iters[i].set == 0 && !out.iters[i].pointcoord;
+         bool color =
+            vary.color && out.iters[i].set == 0 && !out.iters[i].pointcoord;
 
          last_plain = so->prog.n_douti;
          so->prog.douti[so->prog.n_douti++] = (struct sgx_pds_douti){
-            .src = colour ? 0x20 : tc,
-            .comps = colour ? 4 : out.iters[i].comps,
+            .src = color ? 0x20 : tc,
+            .comps = color ? 4 : out.iters[i].comps,
             .iterate = true,
             /* 2: the provoking (last) vertex's value, 3 interpolated; only
-             * the colour source iterates flat */
+             * the color source iterates flat */
             .b25_26 = out.iters[i].flat ? 2 : 3,
             .prec1 = out.iters[i].f16,
             .w1 = out.iters[i].pointcoord ? 0x10 : 0,
@@ -7049,7 +7089,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          /* the triangle's depth plane (source 0x22, 3 components) after the
           * inputs: pa<n> on, n = the registers the iterations above fill (an
           * F32 component 1, an F16 pair 1, a sampled texel or the vertex
-          * colour 1). On a 4x target the PDS puts the sample positions word
+          * color 1). On a 4x target the PDS puts the sample positions word
           * in pa<n> and the plane after it, 4 registers (the draw's
           * pa_dwords, sgx_fs_program) */
          unsigned pa = 0;
@@ -7142,17 +7182,27 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
 
-   if (screen->base.shader_caps[orig->info.stage].integers &&
-       float_ints(orig, so) &&
-       compile_shader_ints(ctx, so, orig, fs_vary, srgb, srgb_filter, swz,
-                           not_bgra, vtx_fmt, points, depth, compare,
-                           ref_clamp, shadow_lin, dep_mip, es2_mag, cov,
-                           poly_offset, true))
-      return true;
-   return compile_shader_ints(ctx, so, orig, fs_vary, srgb, srgb_filter, swz,
+   /* a program whose SA runs past sa127 once more, its texture states from
+    * the constants (state_spill); one that fits is compiled as before */
+   for (unsigned spill = so->state_spill; spill < 2; spill++) {
+      so->state_spill = spill;
+      if (screen->base.shader_caps[orig->info.stage].integers &&
+          float_ints(orig, so) &&
+          compile_shader_ints(ctx, so, orig, fs_vary, srgb, srgb_filter, swz,
                               not_bgra, vtx_fmt, points, depth, compare,
                               ref_clamp, shadow_lin, dep_mip, es2_mag, cov,
-                              poly_offset, false);
+                              poly_offset, true))
+         return true;
+      if (compile_shader_ints(ctx, so, orig, fs_vary, srgb, srgb_filter, swz,
+                              not_bgra, vtx_fmt, points, depth, compare,
+                              ref_clamp, shadow_lin, dep_mip, es2_mag, cov,
+                              poly_offset, false))
+         return true;
+      if (!so->sa_overflow)
+         break;
+   }
+   so->state_spill = false;
+   return false;
 }
 
 static void sgx_delete_shader_state(struct pipe_context *pctx, void *hwcso);
@@ -7191,14 +7241,14 @@ sgx_create_shader_state(struct pipe_context *pctx,
    }
    /* and its fragment shader is compiled (ht_finish_fs), from st's NIR as the
     * other cores' are: the program when no fixed one draws it, and for a
-    * fixed one's draws that blend or mask the colour */
+    * fixed one's draws that blend or mask the color */
    nir_shader *ht_fs = host_tiled && nir->info.stage == MESA_SHADER_FRAGMENT &&
                              !nir->info.io_lowered
                           ? nir_shader_clone(NULL, nir)
                           : NULL;
    if (!nir->info.io_lowered && !host_tiled) {
       uint64_t t = os_time_get_nano();
-      /* a shader for several colour buffers (gl_FragData[1..]): the base is
+      /* a shader for several color buffers (gl_FragData[1..]): the base is
        * the first buffer's variant (remap_outputs), so that a draw into one
        * buffer has a program and a draw into several gets a variant each */
       if (nir->info.stage == MESA_SHADER_FRAGMENT &&
@@ -7428,6 +7478,7 @@ struct tex_key {
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
    uint32_t seamless;
    uint8_t seam_filt[SGX_K_TEXSIZE_UNITS];
+   uint32_t seam_base;
    uint32_t npot_cube;
    uint32_t cube_strided;
 };
@@ -7526,18 +7577,22 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
           samplers[unit]->min_mip_filter != PIPE_TEX_MIPFILTER_NONE)
          k->es2_mag |= 1u << unit;
       /* a seamless cube sampled LINEAR: filtered across the faces in the
-       * program (lower_seamless_cube); a level-0 view of a texel format
-       * the TPU samples (the planar, sRGB and depth ones have their own
-       * paths) */
+       * program (lower_seamless_cube); a view of a texel format the TPU
+       * samples (the planar, sRGB and depth ones have their own paths).
+       * One from a later BASE_LEVEL works out its base level from the
+       * state words (integers) */
       const struct pipe_sampler_state *seam = samplers[unit];
       if (seam && seam->seamless_cube_map && v->target == PIPE_TEXTURE_CUBE &&
-          unit < SGX_K_TEXSIZE_UNITS && !v->u.tex.first_level &&
+          unit < SGX_K_TEXSIZE_UNITS &&
+          (!v->u.tex.first_level || (ints && unit < SGX_K_SIZE_UNITS)) &&
           (seam->mag_img_filter == PIPE_TEX_FILTER_LINEAR ||
            seam->min_img_filter == PIPE_TEX_FILTER_LINEAR) &&
           !sgx_tex_raw32(v->format) && !util_format_is_srgb(v->format) &&
           !util_format_is_depth_or_stencil(v->format)) {
          k->seamless |= 1u << unit;
          k->seam_filt[unit] = seam_filt_of(v, seam);
+         if (v->u.tex.first_level)
+            k->seam_base |= 1u << unit;
       }
       /* an NPOT cube (sgx_tex_npot_cube), any filter: the seamless filter's
        * taps at lower_lod_ctl's LOD, each then a read of its level's atlas
@@ -7825,7 +7880,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
             }
          }
       }
-      /* An X8 colour format is sampled as its alpha twin (sgx_tex_format), so
+      /* An X8 color format is sampled as its alpha twin (sgx_tex_format), so
        * the X byte would come back as alpha: GL reads it as 1.  The state
        * tracker's views say so in their swizzle, u_blitter's source views
        * don't (a CopyTexSubImage from an XRGB window drawn on the GPU took
@@ -7915,7 +7970,7 @@ tex_key_is(const struct sgx_pipe_shader *v, const struct tex_key *k)
           v->shadow_mip_lin == k->shadow_mip_lin &&
           !memcmp(v->swz, k->swz, sizeof(k->swz)) && v->dep_mip == k->dep_mip &&
           v->lod_ctl == k->lod_ctl && v->es2_mag == k->es2_mag &&
-          v->seamless == k->seamless &&
+          v->seamless == k->seamless && v->seam_base == k->seam_base &&
           !memcmp(v->seam_filt, k->seam_filt, sizeof(k->seam_filt)) &&
           v->npot == k->npot && v->npot_lin == k->npot_lin &&
           v->npot_cube == k->npot_cube &&
@@ -7960,6 +8015,7 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
    v->lod_ctl = k->lod_ctl;
    v->es2_mag = k->es2_mag;
    v->seamless = k->seamless;
+   v->seam_base = k->seam_base;
    memcpy(v->seam_filt, k->seam_filt, sizeof(k->seam_filt));
    v->npot = k->npot;
    v->npot_lin = k->npot_lin;
@@ -8060,14 +8116,14 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
    uint8_t rt_int = 0, rt_srgb = 0;
    struct pipe_rt_blend_state rt_blend;
    float rt_blend_color[4] = {0};
-   /* MRT: a variant a colour buffer (remap_outputs) */
+   /* MRT: a variant a color buffer (remap_outputs) */
    uint8_t rt_target =
       ctx->framebuffer.nr_cbufs > 1 ? ctx->rt_index + 1 : 0;
 
    /* the sample coverage's dither (sgx_draw_vbo): only a draw that needs it
     * compiles this variant */
    bool cov = ctx->cov_need && !lines;
-   /* st's fixed colour programs send a vec4 float to the builtin fragment
+   /* st's fixed color programs send a vec4 float to the builtin fragment
     * program; PBE 3 needs the packed word, so even they take a variant.
     * (a host-tiled core renders no RGB565: sgx_resource_target) */
    bool rt_565 = sgx_cbuf(ctx)->texture &&
@@ -8076,11 +8132,11 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
 
    if (!fs->nir)
       return fs;
-   /* st's fixed colour programs (FS_CONSTANT, FS_UNIFORM) draw with a builtin
+   /* st's fixed color programs (FS_CONSTANT, FS_UNIFORM) draw with a builtin
     * that can't discard: the coverage compiles the shader's own NIR instead */
    if (fs->kind != SGX_SHADER_COMPILED && !cov && !rt_565)
       return fs;
-   /* an integer colour buffer takes its own packing (pack_int_outputs), and
+   /* an integer color buffer takes its own packing (pack_int_outputs), and
     * a float planar one its channel's F32 word a plane */
    if (sgx_cbuf(ctx)->texture &&
        (util_format_is_pure_integer(sgx_cbuf(ctx)->format) ||
@@ -8098,7 +8154,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
          ? sgx_cbuf(ctx)->format
          : PIPE_FORMAT_NONE;
    uint8_t rt_dst_alpha = 0;
-   /* an sRGB colour buffer: encoded, and blended in the program
+   /* an sRGB color buffer: encoded, and blended in the program
     * (lower_srgb_output), with the blend the variant's */
    memset(&rt_blend, 0, sizeof(rt_blend));
    bool srgb =
@@ -8351,7 +8407,7 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
    return *slot;
 }
 
-/* the compiled fragment shader's program with its colour blended (b), or
+/* the compiled fragment shader's program with its color blended (b), or
  * without (NULL), for a 4x target (ms4) or not; 0 when there is none */
 
 uint32_t

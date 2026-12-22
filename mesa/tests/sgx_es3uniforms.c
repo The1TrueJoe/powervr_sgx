@@ -89,7 +89,7 @@ limit(const char *name, GLenum e, GLint want)
 }
 
 /* a quad from an attribute, the index (where the program has one) on
- * another; the centre pixel against want (+-1 a byte) */
+ * another; the center pixel against want (+-1 a byte) */
 static void
 draw_check(const char *name, GLuint p, int linked, float f,
            const unsigned char *want)

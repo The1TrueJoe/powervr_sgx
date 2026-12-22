@@ -51,7 +51,7 @@ GLF(DECL)
 
 enum { W = 256, H = 256, BAND = 18 }; /* 14 bands */
 
-/* a vertex of primitive k of a band, at angle i of n around its centre */
+/* a vertex of primitive k of a band, at angle i of n around its center */
 static void
 vtx(int band, int k, int i, int n)
 {

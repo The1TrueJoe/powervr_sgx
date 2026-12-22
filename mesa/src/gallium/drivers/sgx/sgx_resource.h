@@ -184,7 +184,7 @@ bool sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
                          unsigned level, unsigned layer,
                          struct sgxws_target *t);
 
-/* A layer of a volume as a colour buffer (TEX.md section 14), without the
+/* A layer of a volume as a color buffer (TEX.md section 14), without the
  * screen lock: vol_prepare makes the volume's 2D stand-in hold the layer and
  * makes it the context's vol_target; vol_store ends the render into the
  * stand-in and writes it back into the layer, if anything was rendered. */
