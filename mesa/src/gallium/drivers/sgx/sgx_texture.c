@@ -398,6 +398,28 @@ sgx_tex_twiddled(const struct pipe_resource *prsc, unsigned w, unsigned h)
 
 #define twiddled(w, h) sgx_tex_twiddled(prsc, w, h)
 
+/* A 1D texture or array of 32-bit words: laid out as the 2D texture or
+ * array a texel high it is sampled as (lower_1d), the TPU's chain with it,
+ * so a level past the base reads its own texels.  As strided rows it had
+ * no chain (texelFetch read the base level at every LOD), and a planar 1D
+ * array had no layer stack. */
+static bool
+word_1d(const struct pipe_resource *prsc)
+{
+   return (prsc->target == PIPE_TEXTURE_1D ||
+           prsc->target == PIPE_TEXTURE_1D_ARRAY) &&
+          sgx_tex_raw32(prsc->format) &&
+          !sgx_screen(prsc->screen)->core->host_tiled;
+}
+
+/* a 2D array, or a word_1d array */
+static bool
+layer_stack(const struct pipe_resource *prsc)
+{
+   return prsc->target == PIPE_TEXTURE_2D_ARRAY ||
+          (prsc->target == PIPE_TEXTURE_1D_ARRAY && word_1d(prsc));
+}
+
 /* An R32, RG32 or RGBA32 2D texture (the 32-bit word formats but depth)
  * whose levels are twiddled, or a cube map of one: each plane is laid out as
  * an RGBA8 texture is (a twiddled chain to 1x1; a cube's six faces, each a
@@ -408,7 +430,8 @@ sgx_tex_twiddled(const struct pipe_resource *prsc, unsigned w, unsigned h)
 bool
 sgx_tex_word_chain(const struct pipe_resource *prsc)
 {
-   /* A mipmapped depth 2D texture or array whose levels reach 1x1 is a
+   /* A mipmapped depth 1D or 2D texture or array whose levels reach 1x1,
+    * and a POT depth cube of any levels, is a
     * twiddled F32 chain sampled as 0x12 (T1 layout 0, T0's mip bits), so a
     * mip filter reads the level the LOD picks; the strided rows read the
     * base level at every LOD.  A render into it goes to its ZLS buffer and
@@ -426,7 +449,7 @@ sgx_tex_word_chain(const struct pipe_resource *prsc)
    /* a 2D array's layers each such a chain, at the layer stride */
    return sgx_tex_raw32(prsc->format) &&
           (((prsc->target == PIPE_TEXTURE_2D ||
-             prsc->target == PIPE_TEXTURE_2D_ARRAY) &&
+             prsc->target == PIPE_TEXTURE_2D_ARRAY || word_1d(prsc)) &&
             (sgx_tex_twiddled(prsc, prsc->width0, prsc->height0) ||
              sgx_tex_flat_chain(prsc))) ||
            prsc->target == PIPE_TEXTURE_CUBE);
@@ -449,7 +472,8 @@ sgx_tex_flat_chain(const struct pipe_resource *prsc)
     * the program's, sgx_tex_level_select) */
    return (prsc->target == PIPE_TEXTURE_2D ||
            (prsc->target == PIPE_TEXTURE_2D_ARRAY &&
-            sgx_tex_raw32(prsc->format))) &&
+            sgx_tex_raw32(prsc->format)) ||
+           word_1d(prsc)) &&
           prsc->last_level > 0 &&
           sgx_tex_bpp(prsc->format) == 4 &&
           !util_format_is_depth_or_stencil(prsc->format) &&
@@ -604,7 +628,7 @@ face_stride_levels(const struct pipe_resource *prsc, unsigned levels)
     * at (c * layers + l) * face_stride, the offset the shader builds from
     * the layer stride and the layer count it has (sgx_program.c
     * lower_tex_array), so the planes need no constant of their own. */
-   if (prsc->target == PIPE_TEXTURE_2D_ARRAY && sgx_tex_raw32(prsc->format) > 1)
+   if (layer_stack(prsc) && sgx_tex_raw32(prsc->format) > 1)
       st = align64(st, 4096);
    return st;
 }
@@ -659,16 +683,23 @@ vol_side(unsigned w, unsigned h, unsigned d)
    return MIN2(util_next_power_of_two(MIN3(w, h, d)), 16);
 }
 
+/* A side of 1 (t is 1): rows, a side over 1 even when another is over 1;
+ * one slice deep, the 2D rule (TEX.md section 1, "NPOT mipmaps", and
+ * section 14) */
+static unsigned
+vol_even(unsigned n, unsigned a, unsigned b)
+{
+   return n > 1 && (a > 1 || b > 1) ? align(n, 2) : n;
+}
+
 /* a w x h x d level's texels, its cubes whole */
 static size_t
 vol_span(unsigned w, unsigned h, unsigned d)
 {
    unsigned t = vol_side(w, h, d);
 
-   /* one slice deep: rows, each side even when both are over 1 (TEX.md
-    * section 1, "NPOT mipmaps") */
-   if (d == 1)
-      return (size_t)flat_even(w, h) * flat_even(h, w);
+   if (t == 1)
+      return (size_t)vol_even(w, h, d) * vol_even(h, w, d) * d;
    return (size_t)DIV_ROUND_UP(w, t) * DIV_ROUND_UP(h, t) *
           DIV_ROUND_UP(d, t) * t * t * t;
 }
@@ -680,11 +711,11 @@ vol_tables(unsigned w, unsigned h, unsigned d, uint32_t *tx, uint32_t *ty,
 {
    unsigned t = vol_side(w, h, d), n = util_logbase2(t);
    uint32_t cube = t * t * t;
-   /* (one slice deep: t is 1, rows of the even pitch: vol_span) */
-   const uint32_t step[3] = {cube,
-                             d == 1 ? flat_even(w, h)
-                                    : DIV_ROUND_UP(w, t) * cube,
-                             DIV_ROUND_UP(w, t) * DIV_ROUND_UP(h, t) * cube};
+   /* (t 1: rows and slices of the even sides, vol_span) */
+   const uint32_t step[3] = {
+      cube, t == 1 ? vol_even(w, h, d) : DIV_ROUND_UP(w, t) * cube,
+      t == 1 ? vol_even(w, h, d) * vol_even(h, w, d)
+             : DIV_ROUND_UP(w, t) * DIV_ROUND_UP(h, t) * cube};
    const unsigned size[3] = {w, h, d};
    const unsigned slot[3] = {1, 0, 2}; /* x, y, z: Morton bit 3b + slot */
    uint32_t *tab[3] = {tx, ty, tz};
@@ -801,7 +832,7 @@ sgx_tex_plane_stride(const struct pipe_resource *prsc)
       return align64(prsc->array_size * face_stride(prsc), 4096);
    /* a 2D array's plane is the whole layer stack (a layer's face_stride is
     * 4 KiB-aligned for a planar format: face_stride_levels) */
-   if (prsc->target == PIPE_TEXTURE_2D_ARRAY)
+   if (layer_stack(prsc))
       return (size_t)prsc->array_size * face_stride(prsc);
    /* a volume's plane is the whole volume */
    if (sgx_tex_volume(prsc))
@@ -1570,6 +1601,33 @@ sgx_tex_srgb_taps(const struct pipe_sampler_view *view,
            view->u.tex.first_level == view->u.tex.last_level);
 }
 
+/* sRGB LINEAR the decoded copy and the one-level taps don't take: a volume,
+ * or a mipmapped 2D array or cube.  The program filters it at the LOD it
+ * works out (lower_plane_filter), each tap a NEAREST texel decoded before
+ * the mix; the TPU reads NEAREST when the program takes every sample of the
+ * unit (srgb_near).  Not an NPOT cube (its own path) */
+bool
+sgx_tex_srgb_levels(const struct pipe_sampler_view *view,
+                    const struct pipe_sampler_state *ss)
+{
+   const struct pipe_resource *prsc = view->texture;
+
+   if (!ss || !util_format_is_srgb(view->format) ||
+       sgx_screen(prsc->screen)->core->host_tiled)
+      return false;
+   bool mipped = ss->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
+                 view->u.tex.last_level > view->u.tex.first_level;
+
+   if (ss->mag_img_filter != PIPE_TEX_FILTER_LINEAR &&
+       ss->min_img_filter != PIPE_TEX_FILTER_LINEAR &&
+       !(mipped && ss->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR))
+      return false;
+   return view->target == PIPE_TEXTURE_3D ||
+          (mipped && (view->target == PIPE_TEXTURE_2D_ARRAY ||
+                      (view->target == PIPE_TEXTURE_CUBE &&
+                       !sgx_tex_npot_cube(prsc))));
+}
+
 /* An sRGB texture sampled with a LINEAR filter from its decoded copy
  * (res->srgb16): T1 0x0f filters each 16-bit half of a word as unorm16
  * (docs/GL3.md H2), so the TPU filters after the decode, as GL asks, and
@@ -1597,7 +1655,7 @@ sgx_tex_srgb16(const struct pipe_sampler_view *view,
        (prsc->target != PIPE_TEXTURE_2D &&
         prsc->target != PIPE_TEXTURE_2D_ARRAY &&
         prsc->target != PIPE_TEXTURE_CUBE) ||
-       sgx_tex_npot_cube(prsc))
+       sgx_tex_npot_cube(prsc) || sgx_tex_srgb_levels(view, ss))
       return false;
    bool mipped = ss->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
                  view->u.tex.last_level > view->u.tex.first_level;
@@ -1818,7 +1876,10 @@ sgx_tex_words(const struct pipe_sampler_view *view,
               bool near, bool s16)
 {
    tex_words(view, sampler, t,
-             !s16 && near && sgx_tex_srgb_taps(view, sampler), s16);
+             !s16 && near &&
+                (sgx_tex_srgb_taps(view, sampler) ||
+                 sgx_tex_srgb_levels(view, sampler)),
+             s16);
 }
 
 /* A mipmapped view the TPU can't mipmap through, whose program picks the
@@ -1826,8 +1887,11 @@ sgx_tex_words(const struct pipe_sampler_view *view,
  * its own: a linear 2D one (an NPOT texture, or a small one something
  * renders into), whose chain locks the 3D on cores with npot_mip_hangs; an
  * NPOT volume, whose levels the sampler would overlap (sgx_tex_volume); and
- * an NPOT R32 or R32F texture, read as strided rows (sgx_tex_word_chain).
- * Not depth textures, or the planar RG32 / RGBA32 2D and 2D array ones
+ * an NPOT R32 or R32F texture, read as strided rows (sgx_tex_word_chain),
+ * and a depth one alike when it doesn't compare (dEQP-GLES3
+ * texture.specification.*depth*_2d / _2d_array read the base level at
+ * every LOD).  Not a depth chain, a compare, or the planar RG32 / RGBA32
+ * 2D and 2D array ones
  * (the compiler splits their reads by plane: tex_r32x2 / x4); a planar
  * volume's planes are moved in the program (lower_plane_handle). */
 bool
@@ -1840,8 +1904,14 @@ sgx_tex_level_select(const struct pipe_sampler_view *view,
    if (!sampler || sampler->min_mip_filter == PIPE_TEX_MIPFILTER_NONE ||
        view->target == PIPE_BUFFER || view->u.tex.last_level <= base ||
        !((const struct sgx_resource *)prsc)->texture ||
-       view->u.tex.last_level - base >= SGX_K_NPOT_LEVELS ||
-       util_format_is_depth_or_stencil(prsc->format))
+       view->u.tex.last_level - base >= SGX_K_NPOT_LEVELS)
+      return false;
+   /* a depth view's strided rows, as an R32 texture's */
+   bool depth = sgx_tex_depth(view->format) && !sgx_tex_word_chain(prsc) &&
+                sampler->compare_mode == PIPE_TEX_COMPARE_NONE &&
+                !sgx_screen(prsc->screen)->core->host_tiled;
+
+   if (util_format_is_depth_or_stencil(prsc->format) && !depth)
       return false;
    /* (a planar one's planes: sgx_program.c lower_plane_handle) */
    if (prsc->target == PIPE_TEXTURE_3D)
@@ -1853,11 +1923,12 @@ sgx_tex_level_select(const struct pipe_sampler_view *view,
     * program adds the layer's offset to each level's address (npot_levels).
     * The planar word formats need their planes moved too: leave them out. */
    if (prsc->target == PIPE_TEXTURE_2D_ARRAY)
-      return !sgx_tex_word32(prsc->format);
+      return !sgx_tex_word32(prsc->format) || depth;
    if (prsc->target != PIPE_TEXTURE_2D)
       return false;
    if (sgx_tex_word32(prsc->format))
-      return sgx_tex_raw32(prsc->format) == 1 && !sgx_tex_word_chain(prsc);
+      return (sgx_tex_raw32(prsc->format) == 1 || depth) &&
+             !sgx_tex_word_chain(prsc);
    return !twiddled(u_minify(prsc->width0, base),
                     u_minify(prsc->height0, base)) &&
           !sgx_tex_flat_chain(prsc) &&
@@ -1869,7 +1940,8 @@ sgx_tex_level_select(const struct pipe_sampler_view *view,
  * each level from the base on (SGX_K_NPOT) */
 uint32_t
 sgx_tex_level_word(const struct pipe_sampler_view *view,
-                   const struct pipe_sampler_state *sampler, unsigned w)
+                   const struct pipe_sampler_state *sampler, unsigned w,
+                   bool near)
 {
    const struct pipe_resource *prsc = view->texture;
    const struct sgx_resource *res = (const struct sgx_resource *)prsc;
@@ -1892,7 +1964,9 @@ sgx_tex_level_word(const struct pipe_sampler_view *view,
    /* an NPOT cube's reads are the program's taps, each a texel */
    if (sgx_tex_npot_cube(prsc))
       alone.min_img_filter = alone.mag_img_filter = PIPE_TEX_FILTER_NEAREST;
-   /* (the view itself is mipmapped: the shader doesn't filter it) */
-   tex_words(&one, &alone, t, false, false);
+   /* (the view itself is mipmapped: the shader filters it only as an sRGB
+    * one's taps, sgx_tex_srgb_levels) */
+   tex_words(&one, &alone, t, near && sgx_tex_srgb_levels(view, sampler),
+             false);
    return t[w == 2 ? 3 : w];
 }

@@ -1,0 +1,37 @@
+st/mesa: a depth texture's border color goes out as its depth, unswizzled
+
+With apply_texture_swizzle_to_border_color, st puts the texture swizzle
+on the border color, for drivers that put the border in after the view's
+swizzle. A depth texture's view swizzle is the depth mode's and the
+texture's together: the depth (the border's red) goes where the view puts
+the texel's, and the other channels are 0 or 1. The texture swizzle on
+the RGBA border can't give that: with GL_TEXTURE_SWIZZLE_R of GL_BLUE it
+puts the border's blue where the depth goes. Send the red in every
+channel, unswizzled, for the driver to place with the view's swizzle.
+A stencil view (StencilSampling) isn't a depth one and is unchanged.
+
+--- a/src/mesa/state_tracker/st_atom_sampler.c
++++ b/src/mesa/state_tracker/st_atom_sampler.c
+@@ -144,8 +144,20 @@
+ 
+             st_translate_color(&tmp, texBaseFormat, is_integer);
+ 
+-            util_format_apply_color_swizzle(&sampler->border_color,
+-                                            &tmp, swz, is_integer);
++            /* A depth texture's border is a depth, its red: the sampler
++             * view's swizzle (the depth mode's and the texture's) places
++             * it, and only it, as it places a texel's depth.  The texture
++             * swizzle alone can't (it may move another channel there), so
++             * the red goes out in every channel, unswizzled. */
++            if (texBaseFormat == GL_DEPTH_COMPONENT ||
++                texBaseFormat == GL_DEPTH_STENCIL) {
++               sampler->border_color.f[1] = sampler->border_color.f[0];
++               sampler->border_color.f[2] = sampler->border_color.f[0];
++               sampler->border_color.f[3] = sampler->border_color.f[0];
++            } else {
++               util_format_apply_color_swizzle(&sampler->border_color,
++                                               &tmp, swz, is_integer);
++            }
+          } else {
+             bool srgb_skip_decode = false;
+ 

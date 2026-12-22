@@ -119,6 +119,8 @@ sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out)
          break;
       }
       case SGX_INS_LABEL:
+         for (unsigned k = 0; k < out->n_samples; k++)
+            out->samples[k].pre_label |= out->samples[k].at == at;
          block(&blocks, SGX_BLOCK_LABEL, i->label, at, 0);
          if (i->label < 512)
             label_at[i->label] = at;
@@ -163,6 +165,7 @@ sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out)
          o->fetch = s->fetch;
          o->plane = s->plane;
          o->state = s->state;
+         o->pre_label = 0;
          o->state_in_r = s->state_reg;
          o->state_r = s->state_reg ? phys(c, &s->ins->op[3]) : 0;
          o->reg = s->dependent ? phys(c, &s->ins->op[0]) : s->pa;

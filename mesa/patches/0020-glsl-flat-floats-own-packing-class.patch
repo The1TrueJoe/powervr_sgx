@@ -1,0 +1,52 @@
+glsl: keep flat floats apart from flat integers when packing varyings
+
+The varying linker packs flat floats and integers into the same ivec4
+(a float as its bits), and lower_packed_varyings makes every flat slot
+an ivec4.  A driver that passes an integer row as two exact 16-bit
+halves (an F32 iteration doesn't keep a raw word: NaN and denormals)
+then carries each flat float in two rows, though a flat float alone
+travels as one F32.  dEQP-GLES3 transform_feedback.random* lay out 45
+to 49 components of 40 that way.
+
+Give flat floats a packing class of their own, and keep a slot of flat
+floats a vec4: its varyings need no bitcast, and a driver iterates it
+as any float slot, flat.
+
+--- a/src/compiler/glsl/gl_nir_link_varyings.c
++++ b/src/compiler/glsl/gl_nir_link_varyings.c
+@@ -2677,12 +2677,20 @@
+ 
+    assert(interp < (1 << 3));
+ 
++   /* A flat float apart from the integers: a slot of flat floats stays a
++    * vec4 (lower_packed_varyings), where a driver that passes an integer
++    * row as two exact halves would carry each float's bits in two rows.
++    */
++   const bool flat_float = is_interpolation_flat &&
++      !glsl_contains_integer(var->type) && !glsl_contains_double(var->type);
++
+    const unsigned packing_class = (interp << 0) |
+                                   (var->data.centroid << 3) |
+                                   (var->data.sample << 4) |
+                                   (var->data.patch << 5) |
+                                   (var->data.must_be_shader_input << 6) |
+-                                  (var->data.per_primitive << 7);
++                                  (var->data.per_primitive << 7) |
++                                  (flat_float << 8);
+ 
+    return packing_class;
+ }
+--- a/src/compiler/glsl/gl_nir_lower_packed_varyings.c
++++ b/src/compiler/glsl/gl_nir_lower_packed_varyings.c
+@@ -284,8 +284,10 @@
+          glsl_contains_integer(unpacked_var->type) ||
+          glsl_contains_double(unpacked_var->type);
+ 
++      /* (a slot of flat floats alone, its own packing class, stays float) */
+       const struct glsl_type *packed_type;
+-      if (is_interpolation_flat)
++      if (glsl_contains_integer(unpacked_var->type) ||
++          glsl_contains_double(unpacked_var->type))
+          packed_type = glsl_vector_type(GLSL_TYPE_INT, state->components[slot]);
+       else
+          packed_type = glsl_vector_type(GLSL_TYPE_FLOAT, state->components[slot]);

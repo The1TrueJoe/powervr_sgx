@@ -3208,13 +3208,13 @@ vtx_unpack(struct sgx_ctx *c, nir_intrinsic_instr *in, int r, unsigned fmt)
       if (!(rd >> k & 1))
          continue;
       /* pck.f32.u8 [scale] takes byte n (/255), pck.f32.s16 half n / 2 */
-      bool s16 = fmt == SGX_VF_SSCALED16_2;
+      bool s16 = fmt == SGX_VF_SSCALED16_2 || fmt == SGX_VF_SSCALED16_4;
       struct sgx_ins *p = ins_alloc(
          c, SGX_INS_ALU, s16 ? SGX_OP_PCK_F32_S16 : SGX_OP_PCK_F32_U8);
       p->nops = 3;
       p->op[0] = vref(t, k);
-      p->op[1] = ref(SGX_F_PA, base);
-      p->op[1].lane = s16                                    ? 2 * comp
+      p->op[1] = ref(SGX_F_PA, base + (s16 ? comp / 2 : 0));
+      p->op[1].lane = s16                                    ? 2 * (comp & 1)
                       : fmt == SGX_VF_BGRA8_4 && !(comp & 1) ? 2 - comp
                                                              : comp;
       p->op[2] = ref(SGX_F_IMM, 0);
@@ -3537,6 +3537,162 @@ emit_xfb(struct sgx_ctx *c, unsigned slot, unsigned wmask, unsigned comp0,
       st->op[2] = d[0];
       emit(c, st);
    }
+}
+
+/* ------------------------------------------------------------------------
+ * Varyings in memory (sgx_varying.mem, docs/GL3.md "Varyings past the ten
+ * sets"): the vertex program stores them at its record, the fragment one
+ * loads the provoking vertex's and, smooth, corners A's and B's, and mixes
+ * them by sgx_ov's weights. Records hold 32-bit words. */
+
+/* the instructions emitted after mark, moved to the program's start */
+static void
+move_to_entry(struct sgx_ctx *c, struct list_head *mark)
+{
+   struct list_head *first = mark->next, *last = c->ins.prev, *h;
+
+   if (first == &c->ins)
+      return;
+   mark->next = &c->ins;
+   c->ins.prev = mark;
+   h = c->ins.next;
+   c->ins.next = first;
+   first->prev = &c->ins;
+   last->next = h;
+   h->prev = last;
+}
+
+/* vertex: this vertex's record address - 4 and sgx_ov, at entry */
+static void
+emit_spill_vs_entry(struct sgx_ctx *c)
+{
+   const struct sgx_compile_options *o = c->opts;
+   struct sgx_ref a = vref(new_vreg(c, 1), 0);
+
+   c->spill_base = new_vreg(c, 1);
+   c->const_used[o->spill_k] = 1;
+   emit_ima32(c, a, ref(SGX_F_PA, o->spill_slot_pa),
+              ref(SGX_F_K, c->vary->mem_dwords * 4), ref(SGX_F_U, o->spill_k),
+              0);
+   emit_isub(c, vref(c->spill_base, 0), a, ref(SGX_F_K, 4));
+   if (c->spill_ov_out >= 0) {
+      struct sgx_ref d[4], ss[1][4];
+      for (unsigned j = 0; j < 4; j++) {
+         d[j] = ref(SGX_F_O, c->spill_ov_out + j);
+         ss[0][j] = ref(SGX_F_PA, o->spill_slot_pa + 1 + j);
+      }
+      emit_runs(c, SGX_OP_MOV, 7, d, 1, ss, &NOF, 0);
+   }
+}
+
+/* fragment: the provoking record's address - 4 (floor(sgx_ov.x + 0.5)) and
+ * corners A's and B's, at entry */
+static bool
+spill_fs_entry(struct sgx_ctx *c)
+{
+   const struct sgx_compile_options *o = c->opts;
+   int ov = c->in_reg[SGX_SPILL_OV_AT];
+
+   if (c->spill_base >= 0)
+      return true;
+   if (ov < 0 || !o->spill_k) {
+      sgx_fail(c, "a varying in memory without sgx_ov");
+      return false;
+   }
+   struct list_head *mark = c->ins.prev;
+   struct sgx_ref t = vref(new_vreg(c, 1), 0), f = vref(new_vreg(c, 1), 0),
+                  p = vref(new_vreg(c, 1), 0), a = vref(new_vreg(c, 1), 0);
+   struct fieldset fl = {2, {{SGX_FLD_SCALE, 1}, {SGX_FLD_RND, 1}}};
+
+   c->spill_base = new_vreg(c, 1);
+   c->spill_a = new_vreg(c, 1);
+   c->spill_b = new_vreg(c, 1);
+   for (unsigned k = 0; k < 3; k++)
+      c->const_used[o->spill_k + k] = 1;
+   emit_fmad(c, t, ref(SGX_F_PA, ov), cref(52), ref(SGX_F_K, 0x3f000000));
+   emit_pck(c, SGX_OP_PCK_F32_F32, f, t, ref(SGX_F_IMM, 0), &fl);
+   emit_f2u_abs(c, p, f);
+   emit_ima32(c, a, p, ref(SGX_F_K, c->vary->mem_dwords * 4),
+              ref(SGX_F_U, o->spill_k), 0);
+   emit_isub(c, vref(c->spill_base, 0), a, ref(SGX_F_K, 4));
+   emit_ima32(c, vref(c->spill_a, 0), vref(c->spill_base, 0), ref(SGX_F_K, 1),
+              ref(SGX_F_U, o->spill_k + 1), 0);
+   emit_ima32(c, vref(c->spill_b, 0), vref(c->spill_base, 0), ref(SGX_F_K, 1),
+              ref(SGX_F_U, o->spill_k + 2), 0);
+   move_to_entry(c, mark);
+   return true;
+}
+
+static void
+emit_spill_ld(struct sgx_ctx *c, struct sgx_ref d, int base, unsigned dw)
+{
+   struct sgx_ins *ld = ins_alloc(c, SGX_INS_ALU, SGX_OP_LD);
+   ld->nops = 3;
+   ld->op[0] = d;
+   ld->op[1] = vref(base, 0);
+   ld->op[2] = ref(SGX_F_IMM, dw);
+   emit(c, ld);
+}
+
+/* fragment: a load of a varying in memory: vP + b0 (vA - vP) + b1 (vB -
+ * vP), or vP flat */
+static void
+emit_spill_load(struct sgx_ctx *c, nir_intrinsic_instr *in, unsigned at,
+                struct sgx_val *v)
+{
+   unsigned nc = in->def.num_components;
+   int ov = c->in_reg[SGX_SPILL_OV_AT];
+
+   if (in->def.bit_size != 32 || at + nc > SGX_SPILL_OV_AT) {
+      sgx_fail(c, "varying load from memory");
+      return;
+   }
+   for (unsigned j = 0; j < nc; j++) {
+      if (c->spill_dw[at + j] < 0) {
+         sgx_fail(c, "a varying partly in memory");
+         return;
+      }
+   }
+   if (!spill_fs_entry(c))
+      return;
+   bool smooth = false;
+   for (unsigned j = 0; j < nc; j++)
+      smooth |= !c->spill_flat[at + j];
+   unsigned lp = new_vreg(c, nc), la = smooth ? new_vreg(c, nc) : 0,
+            lb = smooth ? new_vreg(c, nc) : 0;
+   for (unsigned j = 0; j < nc; j++) {
+      unsigned dw = c->spill_dw[at + j];
+      emit_spill_ld(c, vref(lp, j), c->spill_base, dw);
+      if (c->spill_flat[at + j])
+         continue;
+      emit_spill_ld(c, vref(la, j), c->spill_a, dw);
+      emit_spill_ld(c, vref(lb, j), c->spill_b, dw);
+   }
+   struct sgx_ins *w = ins_alloc(c, SGX_INS_ALU, SGX_OP_WDF);
+   w->ndst = 0;
+   emit(c, w);
+   v->kind = VAL_V;
+   v->n = lp;
+   v->comp = 0;
+   if (!smooth)
+      return;
+   unsigned r = new_vreg(c, nc);
+   for (unsigned j = 0; j < nc; j++) {
+      struct sgx_ref vp = vref(lp, j), np = vp;
+      np.neg = 1;
+      if (c->spill_flat[at + j]) {
+         struct sgx_ref d[4] = {vref(r, j)}, ss[1][4] = {{vp}};
+         emit_runs(c, SGX_OP_MOV, 1, d, 1, ss, &NOF, 0);
+         continue;
+      }
+      struct sgx_ref da = vref(new_vreg(c, 1), 0), db = vref(new_vreg(c, 1), 0),
+                     t = vref(new_vreg(c, 1), 0);
+      emit_fmad(c, da, vref(la, j), cref(52), np);
+      emit_fmad(c, db, vref(lb, j), cref(52), np);
+      emit_fmad(c, t, ref(SGX_F_PA, ov + 1), da, vp);
+      emit_fmad(c, vref(r, j), ref(SGX_F_PA, ov + 2), db, t);
+   }
+   v->n = r;
 }
 
 /* p0 = (the slot address is 0): the memory ops that follow are (!p0) */
@@ -3870,6 +4026,11 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
       unsigned slot = nir_intrinsic_io_semantics(in).location +
                       (o >= 0x10000 ? (uint32_t)uif(o) : o);
       unsigned at = slot * 4 + nir_intrinsic_component(in);
+      if (c->stage == MESA_SHADER_FRAGMENT && at < SGX_SPILL_OV_AT &&
+          c->spill_dw[at] >= 0) {
+         emit_spill_load(c, in, at, v);
+         return;
+      }
       int r = at < ARRAY_SIZE(c->in_reg) ? c->in_reg[at] : -1;
       for (unsigned j = 1; j < in->def.num_components; j++)
          if (r >= 0 && (at + j >= ARRAY_SIZE(c->in_reg) ||
@@ -3995,6 +4156,26 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
       nir_legacy_src ls = nir_legacy_chase_src(&in->src[0]);
       if (c->opts->xfb_n)
          emit_xfb(c, slot, wmask, nir_intrinsic_component(in), &ls);
+      /* a varying in memory: its words to the vertex's record */
+      for (unsigned k = 0;
+           c->stage == MESA_SHADER_VERTEX && c->spill_base >= 0 && k < 4;
+           k++) {
+         int dw = slot * 4 + k < SGX_SPILL_OV_AT ? c->spill_dw[slot * 4 + k]
+                                                 : -1;
+         if (!(wmask & (1u << k)) || dw < 0)
+            continue;
+         struct sgx_ref d[4] = {vref(new_vreg(c, 1), 0)};
+         struct sgx_ref ss[1][4] = {
+            {src_comp(c, &ls, k - nir_intrinsic_component(in))}};
+         emit_runs(c, SGX_OP_MOV, 1, d, 1, ss, &NOF, 0);
+         struct sgx_ins *st = ins_alloc(c, SGX_INS_ALU, SGX_OP_ST);
+         st->nops = 3;
+         st->ndst = 0;
+         st->op[0] = vref(c->spill_base, 0);
+         st->op[1] = ref(SGX_F_IMM, dw);
+         st->op[2] = d[0];
+         emit(c, st);
+      }
       struct sgx_ref d[4], ss[1][4];
       unsigned m = 0;
       if (slot == VARYING_SLOT_CLIP_DIST0 || slot == VARYING_SLOT_CLIP_DIST1) {
@@ -4329,6 +4510,12 @@ drop_sample_only_iters(struct sgx_ctx *c, nir_function_impl *impl)
       unsigned regs = iter_regs(it);
       /* (a flat set isn't one: the PDS would interpolate its coordinate) */
       if (it->sample || it->pointcoord || it->flat || it->set >= SGX_MAX_SETS) {
+         n++;
+         continue;
+      }
+      /* (sgx_ov's set: read past NIR, by the loads from memory) */
+      int ovr = c->in_reg[SGX_SPILL_OV_AT];
+      if (ovr >= 0 && (unsigned)ovr >= it->pa && (unsigned)ovr < it->pa + regs) {
          n++;
          continue;
       }
@@ -5488,7 +5675,8 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
    /* a cube map's fetch (the seamless filter's taps) with its level in a
     * constant register reads other texels (on hardware: dEQP-GLES2 cube
     * filtering at level 0): the level from a temporary */
-   bool lod_reg = s->fetch && tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
+   bool lod_reg = (s->fetch || (tex->backend_flags & SGX_TEX_LOD_REG)) &&
+                  tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
    /* the SGX545's dependent smp of a volume does not take a hardware
     * constant in its LOD slot (textureLod(s, c, 0.0) reads level 1 there; the
     * probe with a uniform LOD reads the right one): a constant explicit LOD
@@ -7007,7 +7195,7 @@ struct loop_span {
 static void
 keep_noskip_in_r(struct sgx_ctx *c, unsigned nv, bool *ok)
 {
-   if (c->stage != MESA_SHADER_VERTEX)
+   if (c->stage != MESA_SHADER_VERTEX && c->group_own < 0)
       return;
    list_for_each_entry (struct sgx_ins, i, &c->ins, link) {
       if (!i->noskip)
@@ -8377,6 +8565,10 @@ split_slices(struct sgx_ctx *c, nir_function_impl *impl, struct set **s0,
          case nir_intrinsic_load_interpolated_input:
             if (nir_intrinsic_io_semantics(in).location == VARYING_SLOT_FACE)
                return false;
+            /* (a varying in memory: its addresses are made once at entry) */
+            if (input_at(in) >= 0 && input_at(in) < 512 &&
+                c->spill_dw[input_at(in)] >= 0)
+               return false;
             break;
          default:
             break;
@@ -8500,6 +8692,8 @@ static const struct debug_named_value sgx_debug_options[] = {
     "Write g17 (or SGX_COMPILER_GREG's g register, or =pack) as the fragment colour word or each captured vertex output"},
    {"noanyloops", SGX_DBG_NO_ANY_LOOPS,
     "Leave loops whose pixels can leave at different trips and that have no bound as they are"},
+   {"fsanyloops", SGX_DBG_FS_ANY_LOOPS,
+    "Run a fragment loop whose pixels leave at different trips and that has no bound until none of its quad's four does, as in vertex programs (an experiment, #279)"},
    {"noubocl", SGX_DBG_NO_UBO_CLAMP,
     "Leave a uniform block load's offset in a register unclamped, and an if around it a branch"},
    {"notexcolor", SGX_DBG_NO_TEX_COLOR,
@@ -8578,6 +8772,9 @@ sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
    }
    c->shadow_regs = _mesa_pointer_set_create(c);
    find_shadow_regs(c, impl);
+   if (c->stage == MESA_SHADER_VERTEX && opts->spill_k && vary &&
+       vary->mem_dwords)
+      emit_spill_vs_entry(c);
    struct set *s0, *s1;
    bool split = split_slices(c, impl, &s0, &s1);
    if (split) {

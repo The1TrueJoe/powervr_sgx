@@ -53,11 +53,18 @@ struct sgx_resource {
     * vbo_seq is the last kick that reads it */
    struct sgxws_bo vbo;
    uint32_t vbo_seq;
+   /* bytes [vbo_rd_lo, vbo_rd_hi) of vbo: what the kicks up to vbo_seq may
+    * read (sgx_buffer_vbo), which a synchronized write must not change */
+   uint32_t vbo_rd_lo, vbo_rd_hi;
    /* vbo is this slab entry's (sgx_screen.vbo_slabs), not a BO of its own */
    struct sgx_vbo_entry *vbo_entry;
    /* write maps open (a stream uploader keeps its buffer mapped while it
     * writes more into it: sgx_buffer_vbo) */
    unsigned write_maps;
+   /* buffers: bytes [dirty_lo, dirty_hi) the CPU wrote since the device copy
+    * last took them: unmaps and explicit flushes add to it, and
+    * sgx_buffer_vbo copies the part a draw reads (screen lock) */
+   uint32_t dirty_lo, dirty_hi;
    uint64_t written_ns;     /* buffers: when last written */
    uint32_t stride;         /* bytes per row of level 0 */
    size_t level_offset[16]; /* each level in the linear CPU copy */
@@ -119,6 +126,10 @@ struct sgx_resource {
     * the count a load has to match (zls_target converts it, the PBE doesn't
     * resolve depth) */
    uint8_t zls_samples;
+   /* the level and layer of a depth texture the ZLS buffer holds: the one
+    * the framebuffer attaches (sgx_resource_zls_attach) */
+   uint8_t zls_level;
+   uint16_t zls_layer;
    /* a render stored into zls after the CPU copy (data) was last brought
     * up from it: a map reads it back first (sgx_transfer_map) */
    bool zls_stored;
@@ -184,6 +195,13 @@ void sgx_resource_vol_store(struct sgx_context *ctx);
  * the buffer idle; a render at the new count then loads what was stored */
 bool sgx_resource_zls_recount(struct sgx_resource *res, unsigned from,
                               unsigned to, uint32_t w, uint32_t h);
+
+/* a depth texture's level and layer the framebuffer attaches: the ZLS buffer
+ * holding another goes into the texture first, and then holds this one;
+ * without the screen lock (set_framebuffer_state) */
+void sgx_resource_zls_attach(struct sgx_context *ctx,
+                             struct sgx_resource *res, unsigned level,
+                             unsigned layer);
 
 /* before a draw samples res: a depth texture's stored depth (ZLS) into its
  * sampled copy */

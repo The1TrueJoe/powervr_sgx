@@ -139,15 +139,15 @@ sgx_finish(struct sgx_context *ctx)
    simple_mtx_unlock(&screen->lock);
 }
 
-void
-sgx_stats_report(struct sgx_context *ctx)
+static void
+stats_report(struct sgx_context *ctx, bool last)
 {
    uint64_t now = os_time_get_nano(), dt = now - ctx->stats.t0, cpu;
    double ms = 1e-6;
    struct sgxws_stats ws = {0};
    struct timespec ts;
 
-   if (dt < 2000000000ull)
+   if (dt < 2000000000ull && !last)
       return;
    /* the thread's own CPU time: the rest of the window it waited */
    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
@@ -164,9 +164,10 @@ sgx_stats_report(struct sgx_context *ctx)
    fprintf(
       stderr,
       "sgx stats: renders by cause: end of frame %u, other flush %u, target switch %u "
-      "(%u of clears only), readback %u, deferred %u; zero-copy draws %u (%llu KB copied from mapped buffers); vertex cache %u hits, %u misses, %u not cacheable, %u KB; fence waits %.0f ms; render latency (kick to done, renders a wait saw end) %.1f ms over %u, into scanout %.1f ms over %u\n",
+      "(%u of clears only), readback %u, deferred %u; depth/stencil unbound in a frame %u; zero-copy draws %u (%llu KB copied from mapped buffers); vertex cache %u hits, %u misses, %u not cacheable, %u KB; fence waits %.0f ms; render latency (kick to done, renders a wait saw end) %.1f ms over %u, into scanout %.1f ms over %u\n",
       ctx->stats.fl_eof, ctx->stats.fl_other, ctx->stats.fl_switch,
       ctx->stats.fl_switch_clear, ctx->stats.fl_read, ctx->stats.fl_deferred,
+      ctx->stats.zs_kept,
       ctx->stats.zc_draws,
       (unsigned long long)(ctx->stats.zc_mapped_bytes >> 10), ctx->stats.vc_hits, ctx->stats.vc_misses,
       ctx->stats.vc_uncacheable, (unsigned)(ctx->vcache_bytes >> 10),
@@ -189,11 +190,12 @@ sgx_stats_report(struct sgx_context *ctx)
    fprintf(
       stderr,
       "sgx stats: GPU draws were given %llu indices into %llu vertices (%.0f / %.0f a frame); TA state blocks %u sent, %u skipped; "
-      "buffers %u allocated, %u from the cache (%u cached still in use)\n",
+      "buffers %u allocated, %u from the cache (%u cached still in use; %llu KiB made anew, the largest %u KiB)\n",
       (unsigned long long)ws.gpu_indices, (unsigned long long)ws.gpu_verts,
       ctx->stats.frames ? (double)ws.gpu_indices / ctx->stats.frames : 0.0,
       ctx->stats.frames ? (double)ws.gpu_verts / ctx->stats.frames : 0.0,
-      ws.state_sent, ws.state_skipped, ws.bo_allocs, ws.bo_cached, ws.bo_busy);
+      ws.state_sent, ws.state_skipped, ws.bo_allocs, ws.bo_cached, ws.bo_busy,
+      (unsigned long long)(ws.bo_new_bytes >> 10), ws.bo_new_max >> 10);
    fprintf(stderr,
            "sgx stats: GEM objects %u live (%llu KiB): %u made, %u closed, %u code chunks emptied; freed and held: %u for the GPU (%llu KiB), %u cached (%llu KiB)\n",
            ws.gem_live, (unsigned long long)(ws.gem_bytes >> 10), ws.gem_made,
@@ -215,6 +217,13 @@ sgx_stats_report(struct sgx_context *ctx)
    ctx->stats.on = true;
    ctx->stats.t0 = now;
    ctx->stats.cpu0 = cpu;
+}
+
+/* every 2 s, at a flush */
+void
+sgx_stats_report(struct sgx_context *ctx)
+{
+   stats_report(ctx, false);
 }
 
 void
@@ -300,6 +309,9 @@ sgx_context_destroy(struct pipe_context *pctx)
    struct sgx_screen *screen = sgx_screen(pctx->screen);
 
    sgx_finish(ctx);
+   /* the last window's, however short (a test that runs under 2 s) */
+   if (ctx->stats.on)
+      stats_report(ctx, true);
    sgx_draw_fini(ctx);
    if (ctx->blitter)
       util_blitter_destroy(ctx->blitter);
@@ -319,6 +331,8 @@ sgx_context_destroy(struct pipe_context *pctx)
       pipe_so_target_reference(&ctx->so_targets[i], NULL);
    if (sgxws_bo_valid(&ctx->xfb_scratch))
       sgxws_bo_free(screen->dev, &ctx->xfb_scratch);
+   if (sgxws_bo_valid(&ctx->vid_table))
+      sgxws_bo_free(screen->dev, &ctx->vid_table);
    if (sgxws_bo_valid(&ctx->group_slots))
       sgxws_bo_free(screen->dev, &ctx->group_slots);
    if (pctx->stream_uploader)
