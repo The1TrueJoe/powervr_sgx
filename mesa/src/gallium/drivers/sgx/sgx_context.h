@@ -248,10 +248,6 @@ struct sgx_pipe_shader {
     * and the capture's dwords per vertex per buffer */
    unsigned xfb_slot;
    uint16_t xfb_stride[PIPE_MAX_SO_BUFFERS];
-   /* vertex: the spill input (attribute slot + 1, 0: no varyings in
-    * memory): the vertex's record in the piece, its primitive's provoking
-    * record and its weights (sgx_draw.c spill_vertex) */
-   unsigned spill_slot;
    /* fragment: the shader's code, kept for the blend variants (the colour
     * epilogue is the blend, sgxws_blend) */
    uint64_t *code; /* with the dependent samples' smp put in */
@@ -443,6 +439,10 @@ struct sgx_pipe_shader {
     * into all 8 doesn't compile them again every time) */
    struct sgx_pipe_shader *variants_srgb[16];
    unsigned next_variant_srgb;
+   /* vertex: the spill input (attribute slot + 1, 0: no varyings in
+    * memory): the vertex's record in the piece, its primitive's provoking
+    * record and its weights (sgx_draw.c spill_vertex) */
+   unsigned spill_slot;
 };
 
 struct sgx_vertex_elements {
@@ -598,13 +598,6 @@ struct sgx_context {
    struct pipe_constant_buffer ubos[MESA_SHADER_STAGES][SGX_MAX_UBOS];
    struct sgxws_ubo draw_ubos[SGXWS_MAX_UBOS];
    unsigned n_draw_ubos;
-   /* SGX_K_SPILL's place in each stage's constants (fill_consts: index,
-    * -1 none; and memory block word, 0 none), for the record block each
-    * draw piece gets (sgx_draw.c spill_ubos); the draw's primitive's
-    * vertices (1, 2, 3) for the fragment program's corner offsets */
-   int spill_sa[2];
-   unsigned spill_mem[2];
-   unsigned spill_per;
    /* the buffers a draw reads as buffer textures (fill_consts): each one's
     * device copy marked with the kick that reads it once the draw is in; a
     * device copy that can't be made skips the draw (tbo_failed) */
@@ -695,6 +688,13 @@ struct sgx_context {
     * frame */
    uint32_t vis_reg_seq[8];
    bool vis_reg_used[8];
+   /* SGX_K_SPILL's place in each stage's constants (fill_consts: index,
+    * -1 none; and memory block word, 0 none), for the record block each
+    * draw piece gets (sgx_draw.c spill_ubos); the draw's primitive's
+    * vertices (1, 2, 3) for the fragment program's corner offsets */
+   int spill_sa[2];
+   unsigned spill_mem[2];
+   unsigned spill_per;
 };
 
 /* a transform feedback buffer: where the next vertex goes, in bytes from
