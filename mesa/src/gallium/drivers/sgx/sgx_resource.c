@@ -629,6 +629,18 @@ sgx_buffer_vbo(struct sgx_context *ctx, struct sgx_resource *res, uint32_t off,
 
    off = MIN2(off, res->base.width0);
    size = MIN2(size, res->base.width0 - off);
+   /* the range renders read: anew once the last kick that read it is done */
+   if (size) {
+      if (!screen->hw || !sgxws_bo_valid(&res->vbo) ||
+          res->vbo_rd_lo >= res->vbo_rd_hi ||
+          sgxws_seq_known_done(screen->hw, res->vbo_seq)) {
+         res->vbo_rd_lo = off;
+         res->vbo_rd_hi = off + size;
+      } else {
+         res->vbo_rd_lo = MIN2(res->vbo_rd_lo, off);
+         res->vbo_rd_hi = MAX2(res->vbo_rd_hi, off + size);
+      }
+   }
    if (sgxws_bo_valid(&res->vbo)) {
       if (res->write_maps) {
          memcpy((uint8_t *)res->vbo.map + off, (const uint8_t *)res->data + off,
@@ -1286,8 +1298,15 @@ sgx_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
          if (sgxws_bo_valid(&res->vbo) && !(usage & PIPE_MAP_UNSYNCHRONIZED)) {
             struct sgx_screen *screen = sgx_screen(pctx->screen);
 
+            /* bytes no kick still reads stay in it: glBufferSubData of a
+             * vertex ring's next stretch copied all of the buffer anew
+             * every call (#72) */
             simple_mtx_lock(&screen->lock);
-            if (screen->hw && !sgxws_seq_known_done(screen->hw, res->vbo_seq))
+            if (screen->hw && !sgxws_seq_known_done(screen->hw, res->vbo_seq) &&
+                ((usage & PIPE_MAP_DISCARD_WHOLE_RESOURCE) ||
+                 (sgx_drv_debug & SGX_DEBUG_NO_SUBDATA_KEEP) ||
+                 ((uint32_t)box->x < res->vbo_rd_hi &&
+                  (uint32_t)(box->x + box->width) > res->vbo_rd_lo)))
                vbo_release(screen, res);
             simple_mtx_unlock(&screen->lock);
          }
