@@ -929,8 +929,8 @@ pass with the graphicsfuzz data (#469). 10 cases went from pass to fail
 
 | group | cases | likely cause | who |
 |---|---:|---|---|
-| 1 highp float precision | 8 | new: flat float varyings, mesa patch 0020 suspected | es3-xfb |
-| 2 `packUnorm2x16`, fragment | 2 | new: the same suspect | es3-xfb |
+| 1 highp float precision | 8 | new: flat float varyings, mesa patch 0020 | fixed (patch 0020 dropped) |
+| 2 `packUnorm2x16`, fragment | 2 | new: the same cause | fixed with 1 |
 | 3 texture units | 15 | more texture states than SA holds | open |
 | 4 2D array float formats, mipmapped | 6 | the filter between levels | open |
 | 5 cube base level | 2 | class A | taken (class A) |
@@ -952,14 +952,23 @@ are in this file at 3750fadd.
    as floats. The driver iterates a float slot as F32, which doesn't
    keep a raw word: NaN and denormals change on the way. Before 0020,
    flat floats travelled as integer rows, two exact 16-bit halves. The
-   21 new precision warnings are the same shape:
+   21 new precision warnings were the same cause:
    `transpose.highp_{vertex,fragment}` (12),
    `faceforward.highp_{vertex,fragment}` (6) and
-   `acos.mediump_fragment.{scalar,vec2,vec3}`. `transpose` only moves
-   values, so its results should be exact. Not yet tested with 0020
-   reverted.
+   `acos.mediump_fragment.{scalar,vec2,vec3}`.
+   Fixed: patch 0020 is dropped. On a CE5300 board (one boot, dev
+   3750fadd's kit against the same kit without 0020), the 10 fails and
+   21 warnings reproduce on dev, and all 31 pass without 0020. The
+   transform feedback cases 0020 was for keep passing (1,212 pass and
+   108 skip on both): since #449, a layout that doesn't fit the sets
+   spills its flat rows to memory, which keeps every bit. Over
+   `shaders.*`, `transform_feedback.*` and `fragment_out.*` (23,500
+   cases) without 0020: 1 fail (the known `mat3_mat4x3` flake's
+   mediump case) and 1 flake. The `SGX_DEBUG=nir` dumps of 916 linkage,
+   transform feedback and `fragment_out` programs are the same on both
+   kits.
 2. `builtin_functions.pack_unpack.packunorm2x16_{lowp,mediump}_fragment`:
-   these passed on 5f73fe31; the same suspect.
+   these passed on 5f73fe31; the same cause, fixed with 1.
 3. `texture.units.all_units` (`only_2d` 3, 4, 8; `only_3d` 3, 4, 7, 8, 9;
    `only_cube` 1, 2, 3, 5, 8; `mixed` 6, 7), 15. Earlier runs logged
    "too many dependent texture states" and "needs SA registers up to
