@@ -6,7 +6,7 @@
 /*
  * The mip level a dependent cube sample takes along the diagonal two
  * triangles share (sgx_program.c lower_dep_lod).  A 64x64 cube, every face
- * of level L one solid colour, drawn as a quad of two triangles looking
+ * of level L one solid color, drawn as a quad of two triangles looking
  * down +Z, with NEAREST_MIPMAP_NEAREST; the quad is 16x16 and 32x32 pixels,
  * so the LOD is about 2 and 1.  The reference is the sample of the varying
  * as it is (the PDS samples it); against it:

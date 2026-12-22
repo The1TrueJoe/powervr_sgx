@@ -59,8 +59,8 @@ PROGS = {
     # a task that does nothing (empty secondary updates, vertex and pixel)
     "empty": ["phas.i #0, #0 [end wait=7]"],
 
-    # clear: screen-space x, y, z and an ARGB8888 colour per vertex (16 bytes)
-    # -> position (w = c3 = 1.0) and the colour as four floats 0..1
+    # clear: screen-space x, y, z and an ARGB8888 color per vertex (16 bytes)
+    # -> position (w = c3 = 1.0) and the color as four floats 0..1
     "clear_vs": [
         "phas.i @end, #0 [wait=2]",
     ] + PROLOGUE + [
@@ -84,7 +84,7 @@ PROGS = {
         "emit.t3 r0, #0, #0 [end f12 f10]",
         "end:",
     ] + VS_EPILOGUE,
-    # the iterated colour (PDS DOUTI colour x4) is already the packed pixel
+    # the iterated color (PDS DOUTI color x4) is already the packed pixel
     "copy_fs": [
         "phas.i #0, #0 [wait=7]",
         "mov o0, pa0 [skipinv end rcnt]",

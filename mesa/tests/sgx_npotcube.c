@@ -6,7 +6,7 @@
 /*
  * A cube map whose side isn't a power of two, sampled as six 2D faces
  * (sgx_program.c lower_npot_cube, docs/TEX.md section 8): a 15x15 cube, each
- * face a colour of its own and +Z a gradient, sampled with NEAREST and
+ * face a color of its own and +Z a gradient, sampled with NEAREST and
  * compared pixel a pixel against the reference this file computes on the CPU
  * with GL ES 2.0 3.7.4's face table (the same one the program lowers):
  *
@@ -18,7 +18,7 @@
  *     counted here, not failed.  60 of its pixels also sit exactly on a texel
  *     edge: this reference (0.5f*(sc/ma + 1)) and the driver's cube_face_st
  *     (0.5f*(d.u)/(d.n) + 0.5) round to opposite sides by one ulp and NEAREST
- *     reads the neighbouring texel.  The same 60 occur with the fix and with
+ *     reads the neighboring texel.  The same 60 occur with the fix and with
  *     the condition forced off, so it is reported, not asserted.
  *
  * Every pixel is compared; NEAREST, no mipmaps, GLES2.  Pass the same

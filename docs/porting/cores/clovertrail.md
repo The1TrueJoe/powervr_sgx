@@ -98,7 +98,7 @@ How the driver handles it (`pvrsgx_device.c`):
   disabled and masked before `free_irq()`;
 - the handler clears the source (`EVENT_HOST_CLEAR`), then the latch, and clears the
   latch also on the path where the core is powered off;
-- the MSI is edge-signalled, so an event that lands between the two clears sends no MSI
+- the MSI is edge-signaled, so an event that lands between the two clears sends no MSI
   of its own. The handler reads `EVENT_STATUS` again after clearing the latch, up to four
   times. **It happens:** in one benchmark run, 2 of 39 053 interrupts were found that
   way (debugfs `status`, "irqs found behind the display's latch"). Without the re-read
@@ -117,7 +117,7 @@ How the driver handles it (`pvrsgx_device.c`):
 Until an APM hand-over exists, the driver holds the device awake while it is bound
 (`PVRSGX_PART_ISLAND_ALWAYS_ON`):
 
-| Behaviour | Where |
+| Behavior | Where |
 |---|---|
 | Runtime PM stays forbidden, as the PCI core leaves it (`power/control` reads `on`): no idle stop, no microkernel stop, no D3 | `pvrsgx_power_init()` |
 | Runtime suspend returns `-EBUSY` if it is ever reached | `pvrsgx_runtime_suspend()` |

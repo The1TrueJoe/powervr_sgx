@@ -26,7 +26,7 @@
 #include "sgx_screen.h"
 #include "sgx_texture.h"
 
-/* What a window or pbuffer is, and the colour buffers in a format that isn't
+/* What a window or pbuffer is, and the color buffers in a format that isn't
  * a texture format: rows of a multiple of 32 pixels (STATE.md section 4), read
  * in place.  Anything in a texture format is laid out as a texture even when it
  * is rendered to: the PBE writes that layout (TEX.md sections 4, 11). */
@@ -951,7 +951,7 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
       break;
    /* the DDK's native RGB565 FBO: PBE 3 stores R5G6B5, twiddled with the
     * target's layout; T1 0x05 samples the same texel.  The shader
-    * supplies the colour dword in B, G, R, A byte order, as the DDK's clear
+    * supplies the color dword in B, G, R, A byte order, as the DDK's clear
     * does for all of formats 0/1/3/4/5 (STATE.md §4, TEX.md §4) */
    case PIPE_FORMAT_B5G6R5_UNORM:
       /* (a host-tiled core's PBE stores BGRA8888 only: not a target) */
@@ -1267,7 +1267,7 @@ zls_write(struct sgx_context *ctx, struct sgx_resource *res,
 }
 
 /* The ZLS buffer a render stored, laid out for another sample count: what a
- * render at that count loads then reads.  The PBE resolves colour, not depth,
+ * render at that count loads then reads.  The PBE resolves color, not depth,
  * so a 4x render over a 1-sample depth texture leaves four samples a pixel in
  * the buffer while the texture keeps one: 4 -> 1 writes sample 0 (a depth
  * resolve takes any one sample) and 1 -> 4 replicates the pixel to its four.
@@ -1892,7 +1892,7 @@ sgx_resource_srgb16(struct sgx_context *ctx, struct sgx_resource *res)
  * last (sgx_tex_set_tail): mipmapped, from last; without mipmaps, first
  * must be its own texels, not an earlier tail's.  Rare, when
  * GL_TEXTURE_MAX_LEVEL changes (a tail from level 4 left level 5 of a
- * 32x32 texture level 4's colour for a later BASE_LEVEL 5: piglit
+ * 32x32 texture level 4's color for a later BASE_LEVEL 5: piglit
  * tex-miplevel-selection) */
 void
 sgx_resource_tail(struct sgx_context *ctx, struct sgx_resource *res,
@@ -2019,7 +2019,7 @@ sgx_resource_create_with_modifiers(struct pipe_screen *pscreen,
    return NULL;
 }
 
-/* LINEAR only for the colour formats a shared buffer is rendered in: RGBA
+/* LINEAR only for the color formats a shared buffer is rendered in: RGBA
  * and BGRA of 8 bits a channel (shareable(), is_render_target).  Other
  * 4-byte formats (depth, R32F, RG16) would pass shareable() but are never
  * buffers to share.  And the 8- and 16-bit planes of a video frame,

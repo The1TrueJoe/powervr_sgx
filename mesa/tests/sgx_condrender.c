@@ -6,7 +6,7 @@
 /*
  * Conditional rendering (NV_conditional_render, ARB_conditional_render_inverted)
  * on occlusion queries: a query around a quad that passes or one that fails
- * the depth test, then a conditional clear-coloured quad, read back.  Every
+ * the depth test, then a conditional clear-colored quad, read back.  Every
  * mode, both query targets (SAMPLES_PASSED, ANY_SAMPLES_PASSED), with the
  * query's draw in the same frame as the conditional one; and a conditional
  * glClear.  The no-wait modes may draw either way when the result isn't in
@@ -77,7 +77,7 @@ quad(float z)
    glEnd_();
 }
 
-/* the centre pixel's red */
+/* the center pixel's red */
 static int
 red(void)
 {

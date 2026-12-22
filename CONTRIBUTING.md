@@ -35,7 +35,8 @@ on the SGX545, and support for other SGX cores is welcome.
 - Mesa code follows Mesa's style (`.clang-format` in each directory).
 - Commit messages: a short subject in the subsystem's style, then what changed and why.
 - Comments are short; background belongs in `docs/`.
-- Documentation and messages are in American English.
+- Documentation, comments, messages and the names we choose use American English spelling
+  (color, center, behavior, initialize), except names taken from vendor or upstream code.
 
 ## Docs and the website
 

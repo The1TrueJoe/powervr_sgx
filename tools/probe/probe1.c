@@ -1,9 +1,9 @@
 /*
  * probe1: one GLES 1.1 (fixed-function) frame through the DDK, for state captures.
- * A clear and one triangle with per-vertex colours; every knob is one GL call.
- *   PROBE_CLEAR="r g b a"      clear colour                         (0 0 0.5 1)
+ * A clear and one triangle with per-vertex colors; every knob is one GL call.
+ *   PROBE_CLEAR="r g b a"      clear color                         (0 0 0.5 1)
  *   PROBE_VERTS="x0 y0 ..."    triangle vertices, clip space         (-0.5 -0.5 0.5 -0.5 0 0.5)
- *   PROBE_VCOLOR="r g b a ..." colour per vertex                     (red a=0, green a=0.5, blue a=1)
+ *   PROBE_VCOLOR="r g b a ..." color per vertex                     (red a=0, green a=0.5, blue a=1)
  *   PROBE_PRIM=n               GL primitive enum                     (4 = GL_TRIANGLES)
  *   PROBE_ALPHATEST="func ref" glEnable(ALPHA_TEST), glAlphaFunc (func as a GL enum)
  *   PROBE_BLEND="src dst"      glEnable(BLEND), glBlendFunc
@@ -284,7 +284,7 @@ int main(void)
 		snapshot();
 	note("readback");
 	glReadPixels(w / 2, h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
-	printf("probe1: %dx%d centre rgba(%d,%d,%d,%d) glerr %#x\n", w, h, px[0], px[1], px[2], px[3],
+	printf("probe1: %dx%d center rgba(%d,%d,%d,%d) glerr %#x\n", w, h, px[0], px[1], px[2], px[3],
 	       glGetError());
 	if (out) {
 		unsigned char *img = malloc((size_t)w * h * 4);

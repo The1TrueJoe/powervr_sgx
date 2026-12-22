@@ -1096,7 +1096,7 @@ struct drm_powervr_sgx_ext_sgx530_zls {
  * Jobs on one context run in submission order. Jobs on different contexts are
  * ordered only by the sync operations.
  *
- * A job has one out-fence, signalled from the completion interrupt when the whole
+ * A job has one out-fence, signaled from the completion interrupt when the whole
  * job is done: for a render job, when its 3D has finished. A job that does not
  * finish within the driver's timeout is killed and the GPU reset.
  */

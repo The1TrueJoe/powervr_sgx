@@ -130,7 +130,7 @@ struct sgx_screen {
     * the kernel's limit on sets is the file's (sgx_draw.c) */
    int rt_sets, rt_ctxs;
    /* The one hardware render context (CCB, parameter buffer) of the process,
-    * shared by every pipe context and serialised by the lock, as the DDK runs a
+    * shared by every pipe context and serialized by the lock, as the DDK runs a
     * GL client on one render context: a second render context with a parameter
     * buffer of its own makes the microkernel's renders slow and then lock up
     * (an application with two GL contexts).  A frame being

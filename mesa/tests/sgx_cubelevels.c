@@ -11,7 +11,7 @@
  * Every texel holds its own number: (level * 6 + face) * 1024 + x * 32 + y
  * (level 0's x and y halved), as a depth of that over 65535.  Each face of
  * each level is drawn into a viewport of the level's size, the direction
- * through each pixel's centre, NEAREST_MIPMAP_NEAREST, and the program
+ * through each pixel's center, NEAREST_MIPMAP_NEAREST, and the program
  * writes the number back in red and green.  Per face it counts the pixels
  * that read another level, another face, or another texel of the right
  * face, and maps the first face that has any.  Two ways:
@@ -92,7 +92,7 @@ texel(unsigned l, unsigned f, unsigned x, unsigned y)
 
 /* the number pixel (x, y) of a w x w draw of face f should read: level l
  * with textureLod, else the level NEAREST_MIPMAP_NEAREST picks at
- * LOD log2(size / w), at the pixel centre's texel there */
+ * LOD log2(size / w), at the pixel center's texel there */
 static unsigned
 expect(unsigned l, unsigned f, unsigned x, unsigned y, bool tl, unsigned size,
        unsigned levels)
@@ -158,7 +158,7 @@ main(int argc, char **argv)
       type = GL_FLOAT;
       bpp = 4;
    } else if (!strcmp(fmt, "rgba8")) {
-      /* a colour cube for comparison: red holds (level * 6 + face) * 7,
+      /* a color cube for comparison: red holds (level * 6 + face) * 7,
        * so only the level and face are checked */
       ifmt = GL_RGBA8;
       f = GL_RGBA;

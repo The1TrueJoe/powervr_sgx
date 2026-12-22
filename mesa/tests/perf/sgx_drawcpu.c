@@ -6,7 +6,7 @@
 /*
  * sgx_drawcpu: the CPU a draw costs when every draw changes state, as
  * glamor's do (#36): each draw a textured quad with its own program (of
- * two), texture (of eight), colour uniform, blend state and four vertices
+ * two), texture (of eight), color uniform, blend state and four vertices
  * streamed into a buffer, into one of sixteen small FBOs, switched every
  * K draws. Frames of N draws, each ending with a one-pixel read.
  *

@@ -4,14 +4,14 @@
  */
 
 /*
- * sgx_texcheck: a GLES2 quad over a pbuffer, its colour a texture's sample,
+ * sgx_texcheck: a GLES2 quad over a pbuffer, its color a texture's sample,
  * every pixel read back and compared with the texel it should be (NEAREST).
- * A pixel centre exactly on a texel edge may take the texel on either side
- * (counted apart, as ties); SGX_TEXCHECK_TOL widens that to centres within
+ * A pixel center exactly on a texel edge may take the texel on either side
+ * (counted apart, as ties); SGX_TEXCHECK_TOL widens that to centers within
  * that many texels of an edge (the coordinates' interpolated precision).
- * SGX_TEXCHECK_MOD=1: the texel times a colour every vertex carries
+ * SGX_TEXCHECK_MOD=1: the texel times a color every vertex carries
  * (0.5, 0.75, 1.0, 1.0), kmscube's form (each byte within 1).
- * The texture's texels are each a different colour.  Exit 0 when every pixel
+ * The texture's texels are each a different color.  Exit 0 when every pixel
  * is right.
  *
  *   sgx_texcheck [W H [TW TH]]   (default 64 64 16 16)
@@ -43,7 +43,7 @@ static const char *fs_src = "precision mediump float;\n"
                             "varying vec2 v;\n"
                             "void main() { gl_FragColor = texture2D(s, v); }\n";
 
-/* the pixel g is texel t (times colour k, each byte within 1) */
+/* the pixel g is texel t (times color k, each byte within 1) */
 static bool
 same(const unsigned char *g, const unsigned char *t, const GLfloat *k)
 {
@@ -86,7 +86,7 @@ main(int argc, char **argv)
    unsigned char *tex = malloc((size_t)TW * TH * 4), *px = malloc((size_t)W * H * 4);
    int bad = 0, ties = 0, first = -1;
    const int mod = getenv("SGX_TEXCHECK_MOD") ? atoi(getenv("SGX_TEXCHECK_MOD")) : 0;
-   static const GLfloat colour[4] = {0.5f, 0.75f, 1.0f, 1.0f};
+   static const GLfloat color[4] = {0.5f, 0.75f, 1.0f, 1.0f};
    double tol = getenv("SGX_TEXCHECK_TOL") ? atof(getenv("SGX_TEXCHECK_TOL")) : 0;
 
    if (!eglInitialize(dpy, NULL, NULL) || !eglChooseConfig(dpy, cattr, &cfg, 1, &n) || !n)
@@ -136,7 +136,7 @@ main(int argc, char **argv)
    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, quad + 2);
    glEnableVertexAttribArray(0);
    glEnableVertexAttribArray(1);
-   glVertexAttrib4fv(2, colour);
+   glVertexAttrib4fv(2, color);
    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
    glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
 
@@ -154,13 +154,13 @@ main(int argc, char **argv)
             for (int dx = 0; dx <= ex && !tie; dx++) {
                const unsigned char *a = tex + ((size_t)(ty - dy) * TW + tx - dx) * 4;
 
-               tie = (dx || dy) && same(g, a, mod ? colour : NULL);
+               tie = (dx || dy) && same(g, a, mod ? color : NULL);
             }
          if (tie) {
             ties++;
             continue;
          }
-         if (!same(g, w, mod ? colour : NULL)) {
+         if (!same(g, w, mod ? color : NULL)) {
             if (first < 0) {
                first = y * W + x;
                printf("first wrong (%d,%d): %02x%02x%02x%02x want texel (%d,%d) "

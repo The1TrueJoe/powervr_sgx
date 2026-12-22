@@ -21,7 +21,7 @@ powervr_sgx 50000000.gpu: parameter buffer: 0x1022 pages
 
 - `edm_init` launch (the §9 path) starts the microkernel cleanly on 7.3.3 — **no BIF fault,
   event status 0**. The microkernel start is solid on the current board/kernel.
-- Then: `sgxgen: SUBMIT_JOBS failed: -95 (job 0)` → `0/1 frames right` (centre/corner 0).
+- Then: `sgxgen: SUBMIT_JOBS failed: -95 (job 0)` → `0/1 frames right` (center/corner 0).
   **-95 = EOPNOTSUPP.** No render ran; the GPU and the client PDS were never exercised.
 
 ## Root cause: the sgx530 command-validation defs are unimplemented stubs

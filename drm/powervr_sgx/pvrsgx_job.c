@@ -242,7 +242,7 @@ static s64 jobs_finished(struct pvrsgx_device *sdev)
 
 /*
  * The completions a counting microkernel reports before @job's: one per no-op
- * the kernel sent ahead of it since the last job signalled, and its own.
+ * the kernel sent ahead of it since the last job signaled, and its own.
  */
 static u32 job_completions(struct pvrsgx_device *sdev, struct pvrsgx_job *job)
 {
@@ -468,7 +468,7 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 	if (READ_ONCE(job->ctx->state) != DRM_POWERVR_SGX_CONTEXT_STATE_OK)
 		return ERR_PTR(-ECANCELED);
 
-	/* Allocated at submit: nothing here may wait for memory (dma-fence signalling). */
+	/* Allocated at submit: nothing here may wait for memory (dma-fence signaling). */
 	fence = job->hw_fence_mem;
 	job->hw_fence_mem = NULL;
 	spin_lock_irqsave(&sdev->fence_lock, flags);
@@ -1009,7 +1009,7 @@ err_put:
 
 static void context_destroy(struct pvrsgx_context *ctx)
 {
-	/* Its queued jobs are on the GPU or cancelled before its VM's mappings may go. */
+	/* Its queued jobs are on the GPU or canceled before its VM's mappings may go. */
 	drm_sched_entity_destroy(&ctx->entity);
 	pvrsgx_vm_user_put(ctx->vm);
 	context_put(ctx);
