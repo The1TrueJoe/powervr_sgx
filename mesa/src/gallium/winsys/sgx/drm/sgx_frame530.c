@@ -195,8 +195,11 @@ struct sgxws_ht {
       bool modulate; /* textured: the texel times argb */
       struct sgxws_ht_isp isp;
       uint16_t tx0, ty0, tx1, ty1;
+      unsigned n_bins; /* its tiles, in bins (sgxws_ht_build) */
    } *tris;
    unsigned n_tris, max_tris;
+   uint32_t *bins; /* the frame's triangles' tiles, in draw order */
+   unsigned max_bins;
    struct sgxws_ht_tex texs[HT_MAX_TEXS];
    unsigned n_texs;
    struct sgxws_ht_prog progs[HT_MAX_PROGS];
@@ -274,6 +277,7 @@ sgxws_ht_fini(struct sgxws_ctx *c)
       if (h->pb_size[i])
          sgxws_bo_free(c->dev, &h->pb[i]);
    free(h->tris);
+   free(h->bins);
    free(h->set_data);
    free(h->sa_data);
    free(h->relocs);
@@ -913,6 +917,65 @@ tri_isp(const struct sgxws_ht *h, const struct ht_tri *t)
    return t->tex >= 0 ? tex_isp(t->modulate) : HT_ISP;
 }
 
+/* The tiles a triangle goes in: its bounding box's, but for one over more
+ * than two tiles each way, those its edges leave out.  Edge functions on
+ * its vertex words (1/16 pixel, what the ISP rasterizes), each tile grown
+ * by a pixel; a tile is out when its corner farthest inside an edge is
+ * still outside it */
+static int
+tri_bins(struct sgxws_ht *h, struct ht_tri *t, unsigned nx, unsigned *n_bins)
+{
+   const unsigned w = t->tx1 - t->tx0 + 1, n = w * (t->ty1 - t->ty0 + 1);
+   int64_t a[3] = {0}, b[3] = {0}, c[3] = {0};
+   bool edges = w > 2 && t->ty1 - t->ty0 > 1;
+
+   if (*n_bins + n > h->max_bins) {
+      unsigned m = MAX2(4096, 2 * (*n_bins + n));
+      uint32_t *p = realloc(h->bins, m * sizeof(*p));
+
+      if (!p)
+         return -ENOMEM;
+      h->bins = p;
+      h->max_bins = m;
+   }
+   if (edges) {
+      int32_t x[3], y[3];
+
+      for (int i = 0; i < 3; i++)
+         x[i] = (int32_t)(t->v[i] >> 16) - 0x4000, y[i] = (int32_t)(t->v[i] & 0xffff) - 0x4000;
+
+      const int64_t area =
+         (int64_t)(x[1] - x[0]) * (y[2] - y[0]) - (int64_t)(x[2] - x[0]) * (y[1] - y[0]);
+
+      edges = area != 0;
+      for (int i = 0; edges && i < 3; i++) {
+         const int k = (i + 1) % 3;
+
+         /* E = a x + b y + c, >= 0 inside */
+         a[i] = y[i] - y[k], b[i] = x[k] - x[i];
+         c[i] = -(a[i] * x[i] + b[i] * y[i]);
+         if (area < 0)
+            a[i] = -a[i], b[i] = -b[i], c[i] = -c[i];
+      }
+   }
+   t->n_bins = 0;
+   for (unsigned ty = t->ty0; ty <= t->ty1; ty++) {
+      for (unsigned tx = t->tx0; tx <= t->tx1; tx++) {
+         bool out = false;
+
+         for (int i = 0; edges && i < 3 && !out; i++) {
+            const int64_t px = (int64_t)tx * 256 + (a[i] > 0 ? 256 + 16 : -16);
+            const int64_t py = (int64_t)ty * 256 + (b[i] > 0 ? 256 + 16 : -16);
+
+            out = a[i] * px + b[i] * py + c[i] < 0;
+         }
+         if (!out)
+            h->bins[(*n_bins)++] = ty * nx + tx, t->n_bins++;
+      }
+   }
+   return 0;
+}
+
 int
 sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
 {
@@ -965,12 +1028,13 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       return -ENOMEM;
    }
    for (unsigned i = 0; i < h->n_tris; i++) {
-      const struct ht_tri *tri = &h->tris[i];
-
-      for (unsigned y = tri->ty0; y <= tri->ty1; y++)
-         for (unsigned x = tri->tx0; x <= tri->tx1; x++)
-            cnt[y * nx + x]++, n_entries++;
+      if ((e = tri_bins(h, &h->tris[i], nx, &n_entries))) {
+         free(cnt), free(at);
+         return e;
+      }
    }
+   for (unsigned i = 0; i < n_entries; i++)
+      cnt[h->bins[i]]++;
    uint32_t end = ALIGN_POT(HT_HEADERS + tiles * 12, HT_PAGE);
 
    for (unsigned i = 0; i < h->n_tris; i++) {
@@ -1282,16 +1346,16 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       w[at[i] / 4 + 1] = clear_at;
       cnt[i] = 1;
    }
-   for (unsigned i = 0; i < h->n_tris; i++) {
+   for (unsigned i = 0, b = 0; i < h->n_tris; i++) {
       const struct ht_tri *tri = &h->tris[i];
+      const uint32_t word = HT_STREAM_OBJ(&tri->isp), isp_at = tri->obj / 4 + tri_isp(h, tri);
 
-      for (unsigned y = tri->ty0; y <= tri->ty1; y++)
-         for (unsigned x = tri->tx0; x <= tri->tx1; x++) {
-            uint32_t *st = ht_entry(w, at[y * nx + x], cnt[y * nx + x]++);
+      for (unsigned k = 0; k < tri->n_bins; k++, b++) {
+         uint32_t *st = ht_entry(w, at[h->bins[b]], cnt[h->bins[b]]++);
 
-            st[0] = HT_STREAM_OBJ(&tri->isp);
-            st[1] = tri->obj / 4 + tri_isp(h, tri);
-         }
+         st[0] = word;
+         st[1] = isp_at;
+      }
    }
    /* a region header per tile, row by row at 8-pixel positions; each
     * transfer's 16 (HT_PART_TILES) end with b31 and b28 on the last */
