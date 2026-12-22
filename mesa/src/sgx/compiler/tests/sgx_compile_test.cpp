@@ -686,6 +686,8 @@ TEST_F(sgx_compile_test, fragment_flat_coordinate_sample_is_dependent)
       nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
                               "gl_FragColor", FRAG_RESULT_COLOR);
       tc->data.interpolation = INTERP_MODE_FLAT;
+      /* (an ES float: a desktop one, with no precision, is split) */
+      tc->data.precision = GLSL_PRECISION_HIGH;
       nir_deref_instr *sd = nir_build_deref_var(&b, smp);
       nir_def *v = nir_load_var(&b, tc);
       nir_tex_instr *tx = nir_tex_instr_create(b.shader, proj ? 4 : 3);
@@ -932,6 +934,8 @@ TEST_F(sgx_compile_test, fragment_flat_varyings)
       nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
                               "gl_FragColor", FRAG_RESULT_COLOR);
       a->data.interpolation = INTERP_MODE_FLAT;
+      /* (an ES float: a desktop one, with no precision, is split) */
+      a->data.precision = GLSL_PRECISION_HIGH;
       if (mixed) {
          a->type = glsl_vec2_type();
          nir_store_var(&b, col,
