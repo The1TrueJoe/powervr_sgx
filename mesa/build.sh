@@ -12,7 +12,9 @@
 # zig cc for each target:
 #   x86_64  glibc 2.36 ABI: newer glibc userspaces (2.42) run it;
 #   i386    glibc 2.36: the Debian bookworm i386 root the Minecraft runtime uses.
-#   armhf   musl, ARMv7 (Cortex-A8): the SGX530 board's userspace.
+#   armhf   musl, ARMv7 (Cortex-A8): the SGX530 board's userspace. With
+#           $SGX_LLVM (mesa/cross/llvm.sh's prefix), with LLVM, so the draw
+#           module JITs the vertex shaders (gallivm).
 #   x86_64-gl  x86_64 with desktop GL through libglvnd (libEGL_mesa), for
 #           piglit (mesa/tests/piglit); finds glvnd in $GLVND_SYSROOT.
 #   x86_64-x11 x86_64 with desktop GL, GLX and the X11 platform through
@@ -144,13 +146,33 @@ for arch in $ARCHES; do
 		api="-Dopengl=true -Dglvnd=enabled"
 		platforms="-Dplatforms=x11 -Degl-native-platform=x11 -Dglx=dri -Dxlib-lease=disabled"
 	fi
+	llvm="-Dllvm=disabled"
+	if [ "$arch" = armhf ] && [ -n "${SGX_LLVM:-}" ]; then
+		# Mesa's own fallback for LLVM: a subproject that hands it the archive
+		# (docs/meson.rst "subprojects/llvm"), no llvm-config to run
+		v=$(sed -n 's/^#define LLVM_VERSION_STRING "\(.*\)"$/\1/p' "$SGX_LLVM/include/llvm/Config/llvm-config.h")
+		[ -n "$v" ] && [ -f "$SGX_LLVM/lib/libLLVM.a" ] || {
+			echo "build.sh: no LLVM in $SGX_LLVM (mesa/cross/llvm.sh)" >&2; exit 1; }
+		mkdir -p "$TREE/subprojects/llvm"
+		ln -sfn "$SGX_LLVM/include" "$TREE/subprojects/llvm/include"
+		cat > "$TREE/subprojects/llvm/meson.build" <<-EOF
+		project('llvm', 'cpp')
+		dep_llvm = declare_dependency(
+		  include_directories : include_directories('include', is_system : true),
+		  link_args : ['$SGX_LLVM/lib/libLLVM.a'],
+		  version : '$v',
+		)
+		has_rtti = true
+		EOF
+		llvm="-Dllvm=enabled -Dshared-llvm=disabled -Ddraw-use-llvm=true --force-fallback-for=llvm"
+	fi
 	if [ ! -f "$O/build/build.ninja" ]; then
 		meson setup "$O/build" "$TREE" --cross-file "$O/cross.ini" \
 			--buildtype=release --prefix=/usr --libdir=lib \
 			$platforms \
 			-Dgallium-drivers=sgx -Dvulkan-drivers= \
 			$api -Dgles1=enabled -Dgles2=enabled -Degl=enabled \
-			-Dgbm=enabled -Dllvm=disabled -Dxmlconfig=disabled -Dexpat=disabled \
+			-Dgbm=enabled $llvm -Dxmlconfig=disabled -Dexpat=disabled \
 			-Dzstd=disabled -Dzlib=disabled -Dshader-cache=disabled -Dvalgrind=disabled \
 			-Dlibunwind=disabled -Dlmsensors=disabled \
 			-Dallow-fallback-for=libdrm -Dlibdrm:tests=false
