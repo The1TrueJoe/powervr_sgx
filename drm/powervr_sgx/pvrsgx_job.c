@@ -23,6 +23,7 @@
 #include <linux/delay.h>
 #include <linux/dma-fence-chain.h>
 #include <linux/dma-resv.h>
+#include <linux/iopoll.h>
 #include <linux/ktime.h>
 #include <linux/math64.h>
 #include <linux/module.h>
@@ -241,7 +242,7 @@ static s64 jobs_finished(struct pvrsgx_device *sdev)
 
 /*
  * The completions a counting microkernel reports before @job's: one per no-op
- * the kernel sent ahead of it since the last job signalled, and its own.
+ * the kernel sent ahead of it since the last job signaled, and its own.
  */
 static u32 job_completions(struct pvrsgx_device *sdev, struct pvrsgx_job *job)
 {
@@ -417,6 +418,9 @@ static void poll_work_fn(struct work_struct *work)
  * missing free is found. Only when idle: no job, and the ISP's (b4) and
  * 2D's (b0) clocks off. The USE's, TSP's and TA's stay on with no job
  * (idle, after a copy, after a TA timeout). The USE reset is bit 4.
+ *
+ * A host-tiled frame is a transfer per 16 tiles, so this runs before each:
+ * it spins rather than sleeps, as each sleep cost more than the transfer.
  */
 static void sgx530_use_reset(struct pvrsgx_device *sdev)
 {
@@ -424,6 +428,7 @@ static void sgx530_use_reset(struct pvrsgx_device *sdev)
 	const u32 busy = BIT(4) | BIT(0);
 	unsigned long flags;
 	bool idle;
+	u32 gate;
 
 	if (sdev->family->core != 530)
 		return;
@@ -432,20 +437,18 @@ static void sgx530_use_reset(struct pvrsgx_device *sdev)
 	spin_unlock_irqrestore(&sdev->fence_lock, flags);
 	if (!idle)
 		return;
-	for (int i = 0; sgx_rd(sdev, cr->clkgatestatus) & busy; i++) {
-		if (i == 50) {
-			drm_dbg_ratelimited(&sdev->base, "SGX530 USE reset skipped: clocks 0x%08x\n",
-					    sgx_rd(sdev, cr->clkgatestatus));
-			return;
-		}
-		usleep_range(20, 40);
+	if (read_poll_timeout_atomic(sgx_rd, gate, !(gate & busy), 1, 2000, false,
+				     sdev, cr->clkgatestatus)) {
+		drm_dbg_ratelimited(&sdev->base, "SGX530 USE reset skipped: clocks 0x%08x\n",
+				    gate);
+		return;
 	}
 	sgx_wr(sdev, SGX_CR_SOFT_RESET, BIT(4));
 	sgx_rd(sdev, SGX_CR_SOFT_RESET);
-	usleep_range(10, 20);
+	udelay(5);
 	sgx_wr(sdev, SGX_CR_SOFT_RESET, 0);
 	sgx_rd(sdev, SGX_CR_SOFT_RESET);
-	usleep_range(10, 20);
+	udelay(5);
 }
 
 static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
@@ -465,7 +468,7 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 	if (READ_ONCE(job->ctx->state) != DRM_POWERVR_SGX_CONTEXT_STATE_OK)
 		return ERR_PTR(-ECANCELED);
 
-	/* Allocated at submit: nothing here may wait for memory (dma-fence signalling). */
+	/* Allocated at submit: nothing here may wait for memory (dma-fence signaling). */
 	fence = job->hw_fence_mem;
 	job->hw_fence_mem = NULL;
 	spin_lock_irqsave(&sdev->fence_lock, flags);
@@ -1006,7 +1009,7 @@ err_put:
 
 static void context_destroy(struct pvrsgx_context *ctx)
 {
-	/* Its queued jobs are on the GPU or cancelled before its VM's mappings may go. */
+	/* Its queued jobs are on the GPU or canceled before its VM's mappings may go. */
 	drm_sched_entity_destroy(&ctx->entity);
 	pvrsgx_vm_user_put(ctx->vm);
 	context_put(ctx);

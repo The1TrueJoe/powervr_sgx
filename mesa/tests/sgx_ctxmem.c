@@ -8,7 +8,7 @@
  * and a triangle into a 64x64 texture, glFlush between: every frame slot
  * used). Then the last one draws a frame of one draw of 60,000 vertices from
  * client memory, the covering triangle last, and a frame of -d one-row
- * draws, each its own colour, so a growing ring takes more chunks mid-frame;
+ * draws, each its own color, so a growing ring takes more chunks mid-frame;
  * both are checked by their pixels.
  *
  *   sgx_ctxmem [-n displays] [-f frames] [-d draws] [-m MiB]

@@ -5,7 +5,7 @@
 
 /*
  * GL_TEXTURE_BASE_LEVEL and GL_TEXTURE_MAX_LEVEL at every level of a mip
- * chain uploaded from the CPU (no render into it), each level one colour of
+ * chain uploaded from the CPU (no render into it), each level one color of
  * its own, in formats of 1, 2 and 4 bytes a texel and in square and
  * non-square sizes:
  *
@@ -72,9 +72,9 @@ G(glVertexAttribPointer);
 G(glEnableVertexAttribArray);
 G(glDrawArrays);
 
-/* level l's colour, every channel 0, 128 or 255 (within 8 in 565 and
+/* level l's color, every channel 0, 128 or 255 (within 8 in 565 and
  * 4444) */
-static const uint8_t colours[12][4] = {
+static const uint8_t colors[12][4] = {
    {255, 0, 0, 255},     {0, 255, 0, 255},   {0, 0, 255, 255},
    {255, 255, 0, 255},   {0, 255, 255, 255}, {255, 0, 255, 255},
    {255, 255, 255, 255}, {0, 0, 0, 255},     {128, 0, 0, 255},
@@ -96,11 +96,11 @@ static const struct fmt fmts[] = {
 
 static int failures;
 
-/* level l's texels in f, and the colour they read as */
+/* level l's texels in f, and the color they read as */
 static void *
 level_data(const struct fmt *f, unsigned l, unsigned n, uint8_t *want)
 {
-   const uint8_t *c = colours[l % 12];
+   const uint8_t *c = colors[l % 12];
    uint8_t *p = malloc((size_t)n * 4);
 
    memcpy(want, c, 4);
@@ -125,7 +125,7 @@ level_data(const struct fmt *f, unsigned l, unsigned n, uint8_t *want)
    return p;
 }
 
-/* the level the pixel's colour is, or -1 */
+/* the level the pixel's color is, or -1 */
 static int
 level_of(const uint8_t (*want)[4], unsigned levels, const uint8_t *px)
 {

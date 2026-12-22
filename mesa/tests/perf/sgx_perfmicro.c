@@ -10,18 +10,25 @@
  *
  *   sgx_perfmicro [-s SECONDS] [-w W] [-h H] [-d] [-c]
  *
- *   -c clears colour (and depth) at the start of every frame; without it every
+ *   -c clears color (and depth) at the start of every frame; without it every
  *   frame starts from the last one's pixels
  *
  *   fill        N full-target quads per frame, opaque (depth test off)
  *   fill-blend  the same with SRC_ALPHA, ONE_MINUS_SRC_ALPHA blending
  *   tex         the same, each sampling a 256x256 RGBA8 texture
  *   verts       one indexed mesh of small triangles in a VBO, drawn per frame
- *   rows        the same mesh as one draw a row (127), a colour each: a frame
+ *   rows        the same mesh as one draw a row (127), a color each: a frame
  *               of many draws, recorded while the GPU could already tile
  *   fill-depth  (-d: a depth buffer) the quads back to front with depth test
  *               LESS, each nearer than the last: every layer passes the test,
  *               so only hidden surface removal keeps the covered ones unshaded
+ *   upload      a 1024x1024 RGBA8 level replaced (glTexSubImage2D) and drawn
+ *   upload-new  the same into a new texture each frame, deleted after the draw
+ *   upload-sub  64 updates of 64x64 at 8-texel offsets (partial tiles), drawn
+ *
+ * Then the upload texture, one known level and 64 updates on it, drawn NEAREST
+ * and read back whole: a checksum to compare between drivers (at -w 1024
+ * -h 1024 every texel is a pixel).
  *
  * Each test runs SECONDS (default 5), each frame rendered and read back (a
  * pixel: end_frame), and prints the
@@ -112,7 +119,7 @@ run(double secs, void (*draw)(void))
 
 #define QUADS 8
 
-static GLuint p_flat, p_tex, quad_vbo, mesh_vbo, mesh_ibo, tex;
+static GLuint p_flat, p_tex, quad_vbo, mesh_vbo, mesh_ibo, tex, up_tex;
 static GLint u_color, u_z;
 static unsigned mesh_indices;
 
@@ -204,6 +211,60 @@ draw_rows(void)
    }
 }
 
+#define UP 1024
+static uint32_t *up_texels;
+static unsigned up_frame;
+
+static void
+draw_up_quad(GLuint t)
+{
+   glUseProgram(p_tex);
+   glDisable(GL_BLEND);
+   glBindTexture(GL_TEXTURE_2D, t);
+   glBindBuffer(GL_ARRAY_BUFFER, quad_vbo);
+   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
+   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+static void
+draw_upload(void)
+{
+   glBindTexture(GL_TEXTURE_2D, up_tex);
+   glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, UP, UP, GL_RGBA, GL_UNSIGNED_BYTE,
+                   up_texels + (up_frame++ & 7));
+   draw_up_quad(up_tex);
+}
+
+static void
+draw_upload_new(void)
+{
+   GLuint t;
+
+   glGenTextures(1, &t);
+   glBindTexture(GL_TEXTURE_2D, t);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, UP, UP, 0, GL_RGBA,
+                GL_UNSIGNED_BYTE, up_texels + (up_frame++ & 7));
+   draw_up_quad(t);
+   glDeleteTextures(1, &t);
+}
+
+static void
+draw_upload_sub(void)
+{
+   glBindTexture(GL_TEXTURE_2D, up_tex);
+   glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+   for (unsigned i = 0; i < 64; i++) {
+      unsigned k = up_frame * 64 + i;
+      unsigned x = (k * 37 % 120) * 8, y = (k * 53 % 120) * 8;
+
+      glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, 64, 64, GL_RGBA,
+                      GL_UNSIGNED_BYTE, up_texels + i * 64 * 64);
+   }
+   up_frame++;
+   draw_up_quad(up_tex);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -281,6 +342,18 @@ main(int argc, char **argv)
       free(texels);
    }
    {
+      /* (8 texels more: each frame starts its texels a texel further on) */
+      up_texels = malloc(((size_t)UP * UP + 8) * 4);
+      for (size_t i = 0; i < (size_t)UP * UP + 8; i++)
+         up_texels[i] = (uint32_t)(i * 2654435761u);
+      glGenTextures(1, &up_tex);
+      glBindTexture(GL_TEXTURE_2D, up_tex);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, UP, UP, 0, GL_RGBA,
+                   GL_UNSIGNED_BYTE, up_texels);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+   }
+   {
       /* a 128x128 grid over the target: 32,258 triangles of a few pixels each */
       enum { G = 128 };
       GLfloat *v = malloc(G * G * 2 * sizeof(*v));
@@ -326,6 +399,29 @@ main(int argc, char **argv)
       printf("verts: %.1f fps, %.2f Mtri/s\n", fps, fps * mesh_indices / 3 / 1e6);
       fps = run(secs, draw_rows);
       printf("rows: %.1f fps, %.2f Mtri/s\n", fps, fps * mesh_indices / 3 / 1e6);
+      fps = run(secs, draw_upload);
+      printf("upload: %.1f fps, %.0f MB/s\n", fps, fps * UP * UP * 4 / 1e6);
+      fps = run(secs, draw_upload_new);
+      printf("upload-new: %.1f fps, %.0f MB/s\n", fps, fps * UP * UP * 4 / 1e6);
+      fps = run(secs, draw_upload_sub);
+      printf("upload-sub: %.1f fps, %.0f MB/s\n", fps, fps * 64 * 64 * 64 * 4 / 1e6);
+   }
+   {
+      uint32_t *px = malloc((size_t)w * h * 4), sum = 0;
+
+      up_frame = 0;
+      glBindTexture(GL_TEXTURE_2D, up_tex);
+      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, UP, UP, GL_RGBA,
+                      GL_UNSIGNED_BYTE, up_texels);
+      draw_upload_sub();
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      draw_up_quad(up_tex);
+      glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+      for (size_t i = 0; i < (size_t)w * h; i++)
+         sum = (sum ^ px[i]) * 16777619u;
+      printf("upload readback: %08x\n", sum);
+      free(px);
    }
    if (glGetError() != GL_NO_ERROR)
       printf("GL error at the end\n");

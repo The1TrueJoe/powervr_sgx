@@ -5,7 +5,7 @@
 
 A host-tiled draw now compiles a fragment shader that no fixed program draws, with the
 SGX530 option, and runs the compiler's code as it is. It adds an iteration per varying, the
-constants by DMA, and a `mov o0, pa<colour>` at the end.
+constants by DMA, and a `mov o0, pa<color>` at the end.
 
 ## Float iteration (C)
 
@@ -18,11 +18,11 @@ The 2026-12-01 "two floats delivers 0" was the pixel size. A one-word DOUTI with
 | `0x0e40000f`: issue 0, 2 components | u (0.28125) | v (0.78125) | | |
 | `0x0ec0000f`: issue 0, 4 components | u | v | 0 | 1 |
 | `0x0e40d00f`: issue 13 | x (4.5) | y (3.5, rows from the top) | | |
-| `0x0e40a00f`: issue 10 | the packed colour | | | |
+| `0x0e40a00f`: issue 10 | the packed color | | | |
 | `0x0e400000`: b0-3 = 0 | GPU reset | | | |
 
 - **b0-3** is the sample: 15 is none. With 0 and no texture state, the GPU resets.
-- **b12-15** is the USE issue: k = coordinate set k (0-9), 10 = the packed colour, 13 = the
+- **b12-15** is the USE issue: k = coordinate set k (0-9), 10 = the packed color, 13 = the
   pixel's position.
 - **b22-23** is the components less 1; **b26-27** is 3, interpolated; **b25** marks the
   last DOUTI.
@@ -77,7 +77,7 @@ checks both.
 
 ## Results (C)
 
-`prog530`: a 32x32 quad, v = (x, y) / 32, w a colour a corner. Every pixel is checked
+`prog530`: a 32x32 quad, v = (x, y) / 32, w a color a corner. Every pixel is checked
 against the C reference (more than 2/255 off counts):
 
 | program | pa, temps, SA words | pixels off |

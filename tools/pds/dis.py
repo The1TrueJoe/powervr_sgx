@@ -195,7 +195,7 @@ def douti(w0, w1):
     out = []
     if w0 >> 24 & 1:
         src = (w0 >> 11) & 0x3f
-        name = {0x20: "colour", 0x22: "src22?", 0x24: "none"}.get(src, f"tc{src - 1}" if src else "src0?")
+        name = {0x20: "color", 0x22: "src22?", 0x24: "none"}.get(src, f"tc{src - 1}" if src else "src0?")
         prec = {2: " f16", 1: " lowp?"}.get(w0 >> 27 & 3, "")
         out.append(f"iterate {name} x{(w0 >> 22 & 3) + 1}{prec}{' b21' if w0 >> 21 & 1 else ''}"
                    f"{' last' if w0 >> 29 & 1 else ''}")

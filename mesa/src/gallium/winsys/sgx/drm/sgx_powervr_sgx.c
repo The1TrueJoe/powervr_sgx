@@ -1185,8 +1185,8 @@ cache_ranges(struct sgxws_ctx *c, const struct shared_use *sh, unsigned n_sh,
 }
 
 /* A host-tiled frame's transfers, n_parts of them: part k reads the region
- * headers at ext's address + k * stride (at most 16 a transfer:
- * sgx_frame530.c).  They go in batches the kernel takes; the waits go on
+ * headers at ext's address + k * stride (sgx_frame530.c builds one part
+ * for the whole frame).  They go in batches the kernel takes; the waits go on
  * the first, the signals on the last, so the frame's point is its last
  * part's.  One part submits ops as they are. */
 #define HT_JOBS_PER_SUBMIT 64
@@ -1668,6 +1668,22 @@ psgx_vis_ok(struct sgxws_dev *d)
           BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_VIS_RESULTS);
 }
 
+static int
+psgx_rendered(struct sgxws_dev *d)
+{
+   struct drm_powervr_sgx_dev_query_state st = {0};
+   struct drm_powervr_sgx_ioctl_dev_query_args q = {
+      .type = DRM_POWERVR_SGX_DEV_QUERY_STATE_GET,
+      .size = sizeof(st),
+      .pointer = (uintptr_t)&st,
+   };
+
+   /* (a kernel without the query: -EINVAL) */
+   if (xioctl(ddev(d)->fd, DRM_IOCTL_POWERVR_SGX_DEV_QUERY, &q))
+      return -1;
+   return !!(st.flags & DRM_POWERVR_SGX_STATE_RENDERED);
+}
+
 static const struct sgxws_kif psgx_kif = {
    .name = "powervr_sgx",
    .dev_destroy = psgx_dev_destroy,
@@ -1687,6 +1703,7 @@ static const struct sgxws_kif psgx_kif = {
    .wait_seq = psgx_wait_seq,
    .vis_ok = psgx_vis_ok,
    .reset_probe = psgx_reset_probe,
+   .rendered = psgx_rendered,
 };
 
 static int

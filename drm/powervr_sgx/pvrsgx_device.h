@@ -221,7 +221,7 @@ struct pvrsgx_device {
 	/** @faulted: The BIF reported a page fault; the running job ends with -EFAULT. */
 	bool faulted;
 
-	/** @ccb_lock: Serialises kernel CCB writers. */
+	/** @ccb_lock: Serializes kernel CCB writers. */
 	struct mutex ccb_lock;
 	/** @ccb_spin: Keeps @ccb_issued and the write offset in step for readers. */
 	spinlock_t ccb_spin;
@@ -329,7 +329,7 @@ struct pvrsgx_device {
 	 * split invalidate). A counting microkernel counts them too.
 	 */
 	u32 noops_sent;
-	/** @noops_seen: @noops_sent as of the last job signalled (under @fence_lock). */
+	/** @noops_seen: @noops_sent as of the last job signaled (under @fence_lock). */
 	u32 noops_seen;
 	/** @restarts: Microkernel restarts; graveyard entries from before one can go. */
 	u32 restarts;
@@ -341,6 +341,11 @@ struct pvrsgx_device {
 	size_t coredump_len;
 	/** @renders_done: Render jobs the firmware has finished. */
 	u64 renders_done;
+	/**
+	 * @renders_at_power_up: @renders_done when the GPU last powered up
+	 * (probe, system resume), for %DRM_POWERVR_SGX_STATE_RENDERED (@fence_lock).
+	 */
+	u64 renders_at_power_up;
 	/** @transfers_done: Transfer jobs the firmware has finished (under @fence_lock). */
 	u64 transfers_done;
 	/** @reap_work: Frees @graveyard entries a later render made safe. */

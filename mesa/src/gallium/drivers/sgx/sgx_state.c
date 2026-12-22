@@ -24,9 +24,9 @@
 #include "sgx_screen.h"
 #include "sgx_texture.h"
 
-/* A blend factor as a sop2 selector (sgxws_bsel), s1 the shader's colour and
+/* A blend factor as a sop2 selector (sgxws_bsel), s1 the shader's color and
  * s2 the tile's; -1 for the constant and dual-source factors (the selectors
- * those go through blend_bfactor).  Without alpha in the colour buffer its
+ * those go through blend_bfactor).  Without alpha in the color buffer its
  * alpha reads as 1. */
 static int
 blend_sel(enum pipe_blendfactor f, bool alpha, bool dst_alpha)
@@ -122,8 +122,8 @@ blend_factor_constant(enum pipe_blendfactor f)
           f == PIPE_BLENDFACTOR_INV_CONST_ALPHA;
 }
 
-/* a factor of a constant-colour blend (sgxws_bfactor); without alpha in the
- * colour buffer its alpha reads as 1 */
+/* a factor of a constant-color blend (sgxws_bfactor); without alpha in the
+ * color buffer its alpha reads as 1 */
 static uint8_t
 blend_bfactor(enum pipe_blendfactor f, bool dst_alpha)
 {
@@ -161,7 +161,7 @@ blend_bfactor(enum pipe_blendfactor f, bool dst_alpha)
    }
 }
 
-/* render target 0's blend as the colour epilogue (sgxws_blend): sop2, or its
+/* render target 0's blend as the color epilogue (sgxws_blend): sop2, or its
  * sopwm form with a constant factor; false when neither can express it */
 static bool
 blend_hw(const struct pipe_rt_blend_state *rt, bool dst_alpha, bool force_sopwm,
@@ -482,9 +482,13 @@ sgx_set_framebuffer_state(struct pipe_context *pctx,
       sgx_resource_vol_prepare(ctx, vol->texture, vol->level,
                                vol->first_layer);
 
+   if (fb->zsbuf.texture)
+      sgx_resource_zls_attach(ctx, sgx_resource(fb->zsbuf.texture),
+                              fb->zsbuf.level, fb->zsbuf.first_layer);
+
    util_copy_framebuffer_state(&ctx->framebuffer, fb);
    ctx->fs_gen++;
-   /* depth only: a colour buffer of the context's own to render into
+   /* depth only: a color buffer of the context's own to render into
     * (begin_frame), at least the framebuffer's size, with the depth buffer's
     * samples.  Made here, not in begin_frame, which runs with the screen
     * lock held, as destroying the old one takes it. */
@@ -700,7 +704,7 @@ sgx_texture_barrier(struct pipe_context *pctx, unsigned flags)
  *   draw counts as visible.
  *
  * Measured on the SGX545 (a probe of the counters, #165): exact for opaque and
- * blended draws, depth and colour mask included; the samples of a program
+ * blended draws, depth and color mask included; the samples of a program
  * that discards are not
  * counted (punch-through objects: the visibility feedback's are not, with any
  * pcoeff register state tried).
@@ -1055,7 +1059,7 @@ sgx_get_query_result(struct pipe_context *pctx, struct pipe_query *pq,
 /*
  * Conditional rendering (NV_conditional_render, GL 3.0): no predicate is
  * known in the VDM or ISP, so the query's result is read on the CPU before
- * each draw, glClear and blit that honours it, as llvmpipe does.  A wait mode
+ * each draw, glClear and blit that honors it, as llvmpipe does.  A wait mode
  * flushes the query's frame and waits for it; a no-wait mode draws while the
  * result isn't in (GL allows it) and flushes nothing -- the check passes
  * flush=false only for no-wait modes, as #75 asks: ending the frame on every
@@ -1163,7 +1167,7 @@ box_mip(uint8_t *dst, unsigned dstride, const uint8_t *src, unsigned sstride,
    }
 }
 
-/* A colour blit on the CPU, through the resources' transfers (which wait for
+/* A color blit on the CPU, through the resources' transfers (which wait for
  * the GPU and re-lay textures out): nearest or bilinear, any scale, any pair
  * of formats util_format can unpack and pack, integer ones included
  * (nearest). What st/mesa blits are mostly mipmap levels (generated a level
@@ -1319,7 +1323,7 @@ sgx_blit_cpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
    return true;
 }
 
-/* A colour blit into a render target from anything the TPU samples, drawn
+/* A color blit into a render target from anything the TPU samples, drawn
  * by u_blitter through our own shaders: the swap's copy of the back buffer
  * to fb0 (a CPU copy reads the back buffer out of uncached memory), and a
  * game's FBO presented to its window.  Into a texture the PBE renders (an
@@ -1360,7 +1364,6 @@ sgx_blit_gpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
     * not {0}: with {0}, later draws of the context, until st re-sends the
     * scissor (GL_SCISSOR_TEST on, same rectangle), are clipped to nothing. */
    struct pipe_scissor_state scissor = ctx->scissor;
-   struct pipe_stencil_ref ref = {0};
    unsigned n_samplers = 0, n_views = 0;
 
    /* (a scissor, st's clip of a scaled blit: the blitter draws in it) */
@@ -1390,8 +1393,12 @@ sgx_blit_gpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
    util_blitter_save_fragment_shader(ctx->blitter, ctx->fs);
    util_blitter_save_blend(ctx->blitter, ctx->blend);
    util_blitter_save_depth_stencil_alpha(ctx->blitter, ctx->dsa);
-   util_blitter_save_stencil_ref(ctx->blitter, &ref);
-   util_blitter_save_sample_mask(ctx->blitter, ~0u, 0);
+   /* the context's own: the blitter sets both for its draw and puts back
+    * what it was given, and cso won't resend a value it thinks unchanged
+    * (a stencil ref of 1 came back 0, a coverage mask of 0 came back all
+    * samples, after a resolve blit) */
+   util_blitter_save_stencil_ref(ctx->blitter, &ctx->stencil_ref);
+   util_blitter_save_sample_mask(ctx->blitter, ctx->sample_mask, 0);
    util_blitter_save_framebuffer(ctx->blitter, &ctx->framebuffer);
    util_blitter_save_fragment_sampler_states(ctx->blitter, n_samplers,
                                              (void **)ctx->samplers);
@@ -1415,7 +1422,9 @@ sgx_blit_gpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
 
 /* A depth and/or stencil blit on the CPU: nearest (the only filter GL allows
  * for them), any scale, mirrored or not, between formats util_format can
- * unpack and pack.  The source map brings the CPU copy up from the ZLS
+ * unpack and pack.  Depth scaled LINEAR (util_gen_mipmap's levels) is
+ * bilinear, a 2x2 box at 2:1: nearest took one texel of four, half a texel
+ * off at each level.  The source map brings the CPU copy up from the ZLS
  * buffer (sample 0 of a 4x one: a resolve may take any one sample) and the
  * destination's unmap writes it back (sgx_resource.c, zls_write). */
 static bool
@@ -1454,25 +1463,55 @@ sgx_blit_zs(struct pipe_context *pctx, const struct pipe_blit_info *info)
       return false;
    }
    unsigned sbpp = util_format_get_blocksize(sf);
+   bool lin = z && info->filter == PIPE_TEX_FILTER_LINEAR &&
+              (sw != dw || sh != dh);
    float *zr = malloc(sizeof(float) * dw);
    uint8_t *sr = malloc(dw);
+   float *r0 = lin ? malloc(sizeof(float) * 2 * sw) : NULL;
+   float *r1 = r0 ? r0 + sw : NULL;
 
-   for (int y = 0; y < dh && zr && sr; y++) {
+   for (int y = 0; y < dh && zr && sr && (!lin || r0); y++) {
       int sy = CLAMP((int)((y + 0.5f) * sh / dh), 0, sh - 1);
       int yy = db->height < 0 ? dh - 1 - y : y;
 
       if (sb->height < 0)
          sy = sh - 1 - sy;
-      for (int x = 0; x < dw; x++) {
+      for (int x = 0; x < dw && (!lin || s); x++) {
          int sx = CLAMP((int)((x + 0.5f) * sw / dw), 0, sw - 1);
          int xx = db->width < 0 ? dw - 1 - x : x;
          const uint8_t *p = src + sy * st->stride +
                             (sb->width < 0 ? sw - 1 - sx : sx) * sbpp;
 
-         if (z)
+         if (z && !lin)
             util_format_unpack_z_float(sf, &zr[xx], p, 1);
          if (s)
             util_format_unpack_s_8uint(sf, &sr[xx], p, 1);
+      }
+      if (lin) {
+         float fy = (y + 0.5f) * sh / dh - 0.5f, wy = fy - floorf(fy);
+         int y0 = CLAMP((int)floorf(fy), 0, sh - 1),
+             y1 = CLAMP((int)floorf(fy) + 1, 0, sh - 1);
+
+         if (sb->height < 0) {
+            y0 = sh - 1 - y0;
+            y1 = sh - 1 - y1;
+         }
+         util_format_unpack_z_float(sf, r0, src + y0 * st->stride, sw);
+         util_format_unpack_z_float(sf, r1, src + y1 * st->stride, sw);
+         for (int x = 0; x < dw; x++) {
+            float fx = (x + 0.5f) * sw / dw - 0.5f, wx = fx - floorf(fx);
+            int x0 = CLAMP((int)floorf(fx), 0, sw - 1),
+                x1 = CLAMP((int)floorf(fx) + 1, 0, sw - 1);
+            int xx = db->width < 0 ? dw - 1 - x : x;
+
+            if (sb->width < 0) {
+               x0 = sw - 1 - x0;
+               x1 = sw - 1 - x1;
+            }
+            float a = r0[x0] + (r0[x1] - r0[x0]) * wx,
+                  b = r1[x0] + (r1[x1] - r1[x0]) * wx;
+            zr[xx] = a + (b - a) * wy;
+         }
       }
       if (z)
          util_format_pack_z_float(df, dst + yy * dt->stride, zr, dw);
@@ -1481,12 +1520,13 @@ sgx_blit_zs(struct pipe_context *pctx, const struct pipe_blit_info *info)
    }
    free(zr);
    free(sr);
+   free(r0);
    pipe_texture_unmap(pctx, st);
    pipe_texture_unmap(pctx, dt);
    return true;
 }
 
-/* The colour of a blit out of a 4x buffer on the GPU: the buffer's memory is
+/* The color of a blit out of a 4x buffer on the GPU: the buffer's memory is
  * a one-sample image of the resolved pixels, so the blitter samples it as
  * one, at any scale or format it draws.  The copy this replaces mapped the
  * buffer on the CPU, waiting for the render and reading it back out of
@@ -1517,7 +1557,7 @@ sgx_blit_resolve_gpu(struct pipe_context *pctx, const struct pipe_blit_info *inf
    return ok;
 }
 
-/* A blit out of a 4x colour buffer: its memory holds the resolved pixels
+/* A blit out of a 4x color buffer: its memory holds the resolved pixels
  * (the PBE resolves each tile as it stores it, sgx_draw.c begin_frame), so
  * the resolve is a GPU blit from them (sgx_blit_resolve_gpu).  What that
  * refuses (a scissored blit, a format the TPU can't sample) is a CPU copy;
@@ -1600,8 +1640,8 @@ sgx_blit_cpu_box(struct pipe_context *pctx, const struct pipe_blit_info *info)
    int sw = sb->width, sh = sb->height, sd = sb->depth, dw = db->width,
        dh = db->height, dd = db->depth;
 
-   /* every channel of a texel is written: a partial colour mask isn't
-    * honoured here, so such a blit is refused */
+   /* every channel of a texel is written: a partial color mask isn't
+    * honored here, so such a blit is refused */
    if (info->mask != PIPE_MASK_RGBA)
       return false;
    if (info->scissor_enable || info->render_condition_enable ||
@@ -1747,7 +1787,7 @@ sgx_blit(struct pipe_context *pctx, const struct pipe_blit_info *info)
        sgx_blit_resolve(pctx, gi))
       return;
    /* depth and stencil: through their CPU copies and ZLS buffers; a blit of
-    * colour and depth together goes as two */
+    * color and depth together goes as two */
    if (info->mask & PIPE_MASK_ZS) {
       struct pipe_blit_info c = *info;
 

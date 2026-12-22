@@ -44,6 +44,13 @@ struct pvrsgx_bo {
 	 * no @import_map.
 	 */
 	bool import_dma_sync;
+	/**
+	 * @fault_next: The page after the last a CPU fault mapped (resv lock).
+	 * A fault there doubles @fault_pages, any other starts it over.
+	 */
+	pgoff_t fault_next;
+	/** @fault_pages: Pages the last CPU fault mapped (resv lock). */
+	unsigned int fault_pages;
 };
 
 static inline struct pvrsgx_bo *to_pvrsgx_bo(struct drm_gem_object *obj)

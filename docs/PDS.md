@@ -170,7 +170,7 @@ The variant bits:
 |---|---|---|---|
 | 4 | 0 | ADD (32-bit) | capture: address + index×stride; the reciprocal-divisor sequence |
 | 6 | 0 | MUL16: src1.half × src2.half, 16×16→32 | hardware (the open vertex fetch: index × stride); capture. A 32-bit product is split into 16-bit halves and recombined with SHL 16 + ADD when the vertex count > 0x10000 or the stride > 0xffff (**unconfirmed**) |
-| c | 1 | AND | hardware (the open pixel-event program); capture: masks with 8, 2, 4, 0x100, 0xff8, 0x3ff000 |
+| c | 1 | AND | hardware (the open pixel-event program; the open batched instanced vertex fetch: a vertex's index & (P − 1)); capture: masks with 8, 2, 4, 0x100, 0xff8, 0x3ff000 |
 | c | 0 | OR | hardware (the open pixel-event program assembles the EOT word with it); capture |
 | d | 0 | XOR | hardware (the microkernel event entry `pds3`: after `t = x & m`, `x op t` then a test for zero, i.e. "no bits other than m"); capture. That XOR rather than ANDN computes it is a guess |
 | d | 1 | `op0xd.s1` | seen only as in1 op 0, then AND 0x100, choosing the end-of-tile path when the result is nonzero. On hardware that path must run when in1 b8 is **clear** (the open pixel-event program tests b8 with a plain AND; the other way round draws nothing), so with a zero operand it acts as NOT or NOR, not XOR |
@@ -205,7 +205,9 @@ srvinit).
 
     31..28 f  27 s (0 SHL, 1 SHR)  26..24 cc  23..16 src (U)  15..8 amount  7..0 dst (U)
 
-SHL: hardware (the open pixel-event program). SHR: capture
+SHL: hardware (the open pixel-event program). SHR: hardware (the open batched
+instanced vertex fetch: an instanced element's index >> log2(P × divisor),
+`sgxws_fetch.idx_op`; dEQP-GLES3 `functional.instanced.*` passes on it); capture
 (`ff800030 | n<<8` is the instance divisor's power-of-two shift; `ff300f30` is
 >> 15 in the reciprocal divide). `f7311031` is T1 <<= 16 in the 32-bit multiply
 (**unconfirmed**).
