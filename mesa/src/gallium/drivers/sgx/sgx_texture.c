@@ -418,8 +418,9 @@ sgx_tex_word_chain(const struct pipe_resource *prsc)
    if (sgx_tex_depth(prsc->format) &&
        sgx_tex_depth_chain(
           prsc->target,
-          prsc->last_level > 0 &&
-             prsc->last_level == util_logbase2(MAX2(prsc->width0, prsc->height0)),
+          sgx_tex_depth_full_chain(
+             prsc->target, prsc->last_level,
+             util_logbase2(MAX2(prsc->width0, prsc->height0))),
           sgx_tex_twiddled(prsc, prsc->width0, prsc->height0),
           sgx_screen(prsc->screen)->core->host_tiled))
       return true;

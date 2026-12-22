@@ -36,4 +36,14 @@ sgx_tex_depth_chain(enum pipe_texture_target target, bool full_chain,
            target == PIPE_TEXTURE_CUBE);
 }
 
+/* The levels count as that chain: all of them down to 1x1, or a cube's base
+ * level alone, which has no other form its faces read as (no strided cube:
+ * sgx_tex_word_strided) */
+static inline bool
+sgx_tex_depth_full_chain(enum pipe_texture_target target, unsigned last_level,
+                         unsigned top_level)
+{
+   return last_level ? last_level == top_level : target == PIPE_TEXTURE_CUBE;
+}
+
 #endif /* SGX_TEX_LAYOUT_H */

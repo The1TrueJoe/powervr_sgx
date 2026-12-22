@@ -68,6 +68,23 @@ main(void)
          fails++;
    }
 
+   /* which levels count as the full chain: a cube's base level alone too */
+   struct { const char *n; unsigned t, last, top; bool want; } fc[] = {
+      {"cube 256 one level", PIPE_TEXTURE_CUBE, 0, 8, true},
+      {"cube 256 full chain", PIPE_TEXTURE_CUBE, 8, 8, true},
+      {"cube 256 short chain", PIPE_TEXTURE_CUBE, 3, 8, false},
+      {"2D 256 one level", PIPE_TEXTURE_2D, 0, 8, false},
+      {"2D 256 full chain", PIPE_TEXTURE_2D, 8, 8, true},
+      {"array 256 one level", PIPE_TEXTURE_2D_ARRAY, 0, 8, false},
+   };
+   for (unsigned i = 0; i < sizeof(fc) / sizeof(fc[0]); i++) {
+      bool got = sgx_tex_depth_full_chain(fc[i].t, fc[i].last, fc[i].top);
+      printf("%-28s target=%u last=%u top=%u -> full=%d (want %d)\n",
+             fc[i].n, fc[i].t, fc[i].last, fc[i].top, got, fc[i].want);
+      if (got != fc[i].want)
+         fails++;
+   }
+
    printf("%s: %d failed\n", fails ? "FAIL" : "PASS", fails);
    return fails != 0;
 }
