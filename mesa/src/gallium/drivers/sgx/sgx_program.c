@@ -966,9 +966,10 @@ out_flat(const nir_variable *var, const struct sgx_varyings *fs_vary)
    if (!name[0])
       snprintf(name, sizeof(name), frac ? "sgx_v%u_%u" : "sgx_v%u", slot,
                frac);
+   /* (one in memory reads the provoking vertex's record itself) */
    for (unsigned i = 0; fs_vary && i < fs_vary->n; i++)
       if (!strcmp(fs_vary->v[i].name, name))
-         return fs_vary->v[i].flat;
+         return fs_vary->v[i].flat && !fs_vary->v[i].mem;
    return false;
 }
 
@@ -1737,6 +1738,131 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
    vary->point_size = sprite || psize;
 }
 
+/* The sets of a layout with varyings in memory: set 0 the sprite's or the
+ * colour's as before, then a set per row while sets remain, then rows into
+ * free components (sgx_pack_varyings' order) */
+static bool
+spill_place(struct sgx_varyings *t, bool sprite)
+{
+   uint8_t used[SGX_MAX_SETS] = {0};
+   unsigned next = 0;
+
+   memset(t->set_comps, 0, sizeof(t->set_comps));
+   if (sprite) {
+      used[0] = 0xf;
+      t->set_comps[0] = 2;
+      next = 1;
+   }
+   for (unsigned i = 0; t->colour && !sprite && i < t->n; i++) {
+      if (!t->v[i].mem && t->v[i].set == 0 && t->v[i].rows == 1 &&
+          !strcmp(t->v[i].name, SGX_LEGACY_NAME "0")) {
+         t->v[i].comp = 0;
+         used[0] = 0xf;
+         t->set_comps[0] = 4;
+         next = 1;
+      }
+   }
+   for (unsigned i = 0; i < t->n; i++) {
+      struct sgx_varying *v = &t->v[i];
+      unsigned mask = (1u << v->comps) - 1;
+      bool placed = false;
+
+      if (v->mem) {
+         v->set = SGX_MAX_SETS;
+         v->comp = 0;
+         continue;
+      }
+      if (t->colour && !sprite && v->set == 0 &&
+          !strcmp(v->name, SGX_LEGACY_NAME "0"))
+         continue;
+      if (next + v->rows <= SGX_MAX_SETS) {
+         v->set = next;
+         v->comp = 0;
+         next += v->rows;
+         placed = true;
+      }
+      for (unsigned st = 0; st + v->rows <= next && !placed; st++) {
+         for (unsigned c = 0; c + v->comps <= 4 && !placed; c++) {
+            bool ok = true;
+            for (unsigned r = 0; r < v->rows && ok; r++)
+               ok = !(used[st + r] & mask << c);
+            if (ok) {
+               v->set = st;
+               v->comp = c;
+               placed = true;
+            }
+         }
+      }
+      if (!placed)
+         return false;
+      for (unsigned r = 0; r < v->rows; r++) {
+         used[v->set + r] |= mask << v->comp;
+         t->set_comps[v->set + r] =
+            MAX2(t->set_comps[v->set + r], v->comp + v->comps);
+      }
+   }
+   return true;
+}
+
+/* Past the sets (docs/GL3.md "Varyings past the ten sets"): the flat
+ * varyings first, then the smooth ones from the last, go to a record in
+ * memory until the rest and sgx_ov fit the sets.  Not the built-ins,
+ * noperspective ones, or the flat colour.  False: they don't fit even
+ * then */
+static bool
+spill_varyings(struct sgx_varyings *vary, bool sprite)
+{
+   unsigned order[ARRAY_SIZE(vary->v)], n_order = 0;
+
+   if (vary->n >= ARRAY_SIZE(vary->v))
+      return false;
+   for (unsigned pass = 0; pass < 2; pass++) {
+      for (unsigned k = 0; k < vary->n; k++) {
+         unsigned i = pass ? vary->n - 1 - k : k;
+         const struct sgx_varying *v = &vary->v[i];
+         bool flat = v->flat || v->split;
+
+         if (!strncmp(v->name, SGX_LEGACY_NAME, strlen(SGX_LEGACY_NAME)) ||
+             !strcmp(v->name, SGX_NOPERSPECTIVE_W) || v->noperspective ||
+             flat != !pass)
+            continue;
+         order[n_order++] = i;
+      }
+   }
+   for (unsigned k = 1; k <= n_order; k++) {
+      struct sgx_varyings t = *vary;
+      unsigned dw = 0;
+
+      for (unsigned j = 0; j < k; j++) {
+         struct sgx_varying *v = &t.v[order[j]];
+
+         v->mem = true;
+         if (v->split) {
+            v->rows /= 2;
+            v->split = false;
+         }
+         v->dword = dw;
+         dw += v->rows * v->comps;
+      }
+      if (dw > SGX_MAX_SPILL_DWORDS)
+         return false;
+      struct sgx_varying *ov = &t.v[t.n++];
+
+      memset(ov, 0, sizeof(*ov));
+      snprintf(ov->name, sizeof(ov->name), "%s", SGX_SPILL_OV);
+      ov->rows = 1;
+      ov->comps = 3;
+      ov->precision = GLSL_PRECISION_HIGH;
+      t.mem_dwords = dw;
+      if (spill_place(&t, sprite)) {
+         t.overflow = false;
+         *vary = t;
+         return true;
+      }
+   }
+   return false;
+}
+
 /* Integers at full width first; only if that layout runs past the ten sets
  * do ES lowp/mediump integers narrow to one F32 dword each (ES allows it: a
  * program that would not link otherwise).  full_width: never narrow (a
@@ -1771,7 +1897,30 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
       saved[i].var->name = saved[i].name;
       saved[i].var->data.precision = saved[i].precision;
    }
-   assign_varyings_pass(nir, vary, sprite, legacy_flat, true, false);
+   assign_varyings_pass(nir, vary, sprite, legacy_flat, true, !sgx_bigvary());
+   /* still past the sets: the full-width layout with varyings in memory */
+   if (vary->overflow && sgx_bigvary()) {
+      bool spr = sprite;
+      struct sgx_varyings t;
+
+      nir_foreach_variable_with_modes (var, nir, mode)
+         spr |= nir->info.stage == MESA_SHADER_FRAGMENT &&
+                var->data.location == VARYING_SLOT_PNTC;
+      for (unsigned i = 0; i < n; i++) {
+         saved[i].var->name = saved[i].name;
+         saved[i].var->data.precision = saved[i].precision;
+      }
+      assign_varyings_pass(nir, &t, sprite, legacy_flat, false, true);
+      if (spill_varyings(&t, spr)) {
+         *vary = t;
+         return;
+      }
+      for (unsigned i = 0; i < n; i++) {
+         saved[i].var->name = saved[i].name;
+         saved[i].var->data.precision = saved[i].precision;
+      }
+      assign_varyings_pass(nir, vary, sprite, legacy_flat, true, false);
+   }
 }
 
 /* the same sets for the same varyings (the stages' precisions may differ) */
@@ -1779,6 +1928,7 @@ static bool
 same_varyings(const struct sgx_varyings *a, const struct sgx_varyings *b)
 {
    if (a->n != b->n || a->colour != b->colour ||
+       a->mem_dwords != b->mem_dwords ||
        memcmp(a->set_comps, b->set_comps, sizeof(a->set_comps)))
       return false;
    for (unsigned i = 0; i < a->n; i++) {
@@ -1786,7 +1936,8 @@ same_varyings(const struct sgx_varyings *a, const struct sgx_varyings *b)
 
       if (strcmp(x->name, y->name) || x->set != y->set || x->comp != y->comp ||
           x->rows != y->rows || x->comps != y->comps ||
-          x->noperspective != y->noperspective || x->flat != y->flat)
+          x->noperspective != y->noperspective || x->flat != y->flat ||
+          x->mem != y->mem || x->dword != y->dword)
          return false;
    }
    return true;
@@ -6006,7 +6157,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                 glsl_get_base_type(glsl_without_array(var->type))))
             continue;
          for (unsigned i = 0; var->name && i < fs_vary->n; i++) {
-            if (strcmp(var->name, fs_vary->v[i].name))
+            if (strcmp(var->name, fs_vary->v[i].name) || fs_vary->v[i].mem)
                continue;
             if (fs_vary->v[i].split)
                var->data.precision = GLSL_PRECISION_HIGH;
@@ -6063,6 +6214,21 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          ralloc_free(nir);
          return false;
       }
+      /* varyings in memory: the spill input in the slot after the rest */
+      so->spill_slot = 0;
+      if (vary.mem_dwords) {
+         if (so->n_attribs >= 16) {
+            fprintf(stderr, "sgx: vertex shader: no attribute slot left for "
+                            "the varyings past the sets\n");
+            ralloc_free(nir);
+            return false;
+         }
+         opts.spill_k = SGX_K_SPILL;
+         opts.spill_slot_pa = 4 * so->n_attribs;
+         so->spill_slot = ++so->n_attribs;
+      }
+   } else if (vary.mem_dwords) {
+      opts.spill_k = SGX_K_SPILL;
    }
    if (sgx_drv_debug & SGX_DEBUG_NIR)
       nir_print_shader(nir, stderr);

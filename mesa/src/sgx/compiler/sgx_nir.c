@@ -371,8 +371,9 @@ sgx_pack_varyings(struct sgx_varyings *out)
 {
    bool fits = true;
    for (unsigned i = 0; i < out->n; i++)
-      fits &= out->v[i].set + out->v[i].rows <= SGX_MAX_SETS &&
-              out->v[i].comp + out->v[i].comps <= 4;
+      fits &= out->v[i].mem ||
+              (out->v[i].set + out->v[i].rows <= SGX_MAX_SETS &&
+               out->v[i].comp + out->v[i].comps <= 4);
    if (fits)
       return true;
 
@@ -392,6 +393,8 @@ sgx_pack_varyings(struct sgx_varyings *out)
       struct sgx_varying *v = &out->v[i];
       unsigned mask = (1u << v->comps) - 1;
       bool placed = false;
+      if (v->mem)
+         continue;
       if (next + v->rows <= SGX_MAX_SETS) {
          v->set = next;
          v->comp = 0;
@@ -3038,6 +3041,10 @@ map_varying(int *tab, int *hi, nir_variable *var,
       const struct sgx_varying *vy = find_varying(vary, names[i]);
       if (!vy)
          continue;
+      if (vy->mem) {
+         comp += vy->rows == 1 ? vy->comps : 0;
+         continue;
+      }
       /* an unsplit integer is a lowp/mediump one carried in an exact F32
        * dword, converted at the o/pa boundary by the backend; any other
        * raw integer word iterated as an F32 isn't kept exact (NaNs) */
@@ -3065,6 +3072,37 @@ map_varying(int *tab, int *hi, nir_variable *var,
    return ok;
 }
 
+/* per component of a varying in memory, its record word (and flatness) */
+static void
+map_spill(struct sgx_ctx *c, nir_variable *var)
+{
+   char names[8][64];
+   unsigned n = var_names(var, names, 8);
+   unsigned comp = var->data.location_frac;
+   for (unsigned i = 0; i < n; i++) {
+      const struct sgx_varying *vy = find_varying(c->vary, names[i]);
+      if (!vy)
+         continue;
+      for (unsigned r = 0; vy->mem && r < vy->rows; r++) {
+         for (unsigned j = 0; j < vy->comps && comp + j < 4; j++) {
+            unsigned at = (var->data.location + r) * 4 + comp + j;
+            if (at >= SGX_SPILL_OV_AT)
+               continue;
+            c->spill_dw[at] = vy->dword + r * vy->comps + j;
+            c->spill_flat[at] =
+               vy->flat || var->data.interpolation == INTERP_MODE_FLAT;
+         }
+      }
+      comp += vy->rows == 1 ? vy->comps : 0;
+   }
+}
+
+static const struct sgx_varying *
+spill_ov(const struct sgx_varyings *vary)
+{
+   return vary && vary->mem_dwords ? find_varying(vary, SGX_SPILL_OV) : NULL;
+}
+
 /* Assign I/O registers (c->in_reg / c->out_reg, per component). */
 static void
 assign_io(struct sgx_ctx *c)
@@ -3072,8 +3110,13 @@ assign_io(struct sgx_ctx *c)
    nir_shader *s = c->nir;
    const struct sgx_compile_options *o = c->opts;
 
-   for (unsigned i = 0; i < 512; i++)
+   for (unsigned i = 0; i < 512; i++) {
       c->in_reg[i] = c->out_reg[i] = c->in_hi[i] = c->out_hi[i] = -1;
+      c->spill_dw[i] = -1;
+      c->spill_flat[i] = false;
+   }
+   c->spill_ov_out = c->spill_base = c->spill_a = c->spill_b = -1;
+   const struct sgx_varying *ov = spill_ov(c->vary);
    if (s->info.stage == MESA_SHADER_VERTEX) {
       unsigned next_attr = first_free(o, SGX_LAYOUT_ATTRIB);
       nir_foreach_shader_in_variable (var, s) {
@@ -3138,6 +3181,13 @@ assign_io(struct sgx_ctx *c)
             if (!map_varying(c->out_reg, c->out_hi, var, c->vary, obase,
                              o->native_integers))
                sgx_fail(c, "integer varying %s not split", var->name);
+      if (ov && o->spill_k) {
+         nir_foreach_shader_out_variable (var, s)
+            if (var->data.location >= VARYING_SLOT_VAR0)
+               map_spill(c, var);
+         if (ov->set < SGX_MAX_SETS && obase[ov->set] >= 0)
+            c->spill_ov_out = obase[ov->set] + ov->comp;
+      }
    } else {
       /* in F16 mode, a varying every load of which is mediump is iterated as
        * F16 (list A format 2: two components per register) */
@@ -3217,6 +3267,9 @@ assign_io(struct sgx_ctx *c)
                   (ok ? set16 : not16)[vy->set + r] = true;
             }
          }
+         /* (sgx_ov: whole numbers past F16's) */
+         if (ov && ov->set < SGX_MAX_SETS)
+            not16[ov->set] = true;
          for (unsigned set = 0; set < SGX_MAX_SETS; set++)
             set16[set] &= !not16[set];
       }
@@ -3238,6 +3291,8 @@ assign_io(struct sgx_ctx *c)
                (f ? flat : smooth)[vy->set + r] = true;
          }
       }
+      if (ov && ov->set < SGX_MAX_SETS)
+         smooth[ov->set] = true;
       /* gl_FragCoord first (list A iterator 14, F32),
        * then the sets in order; gl_PointCoord is set 0 */
       int pbase[SGX_MAX_SETS];
@@ -3301,6 +3356,15 @@ assign_io(struct sgx_ctx *c)
             if (!map_varying(c->in_reg, c->in_hi, var, c->vary, pbase,
                              o->native_integers))
                sgx_fail(c, "integer varying %s not split", var->name);
+      if (ov && o->spill_k) {
+         nir_foreach_shader_in_variable (var, s)
+            if (var->data.location >= VARYING_SLOT_VAR0)
+               map_spill(c, var);
+         if (ov->set < SGX_MAX_SETS && pbase[ov->set] >= 0 &&
+             !(pbase[ov->set] & (SGX_IN_HALF | SGX_IN_U8)))
+            for (unsigned j = 0; j < 3; j++)
+               c->in_reg[SGX_SPILL_OV_AT + j] = pbase[ov->set] + ov->comp + j;
+      }
    }
 
    /* uniforms: constant numbers */

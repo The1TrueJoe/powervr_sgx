@@ -2210,6 +2210,8 @@ ubo_copy(struct sgxws_ctx *c, const struct sgxws_draw *d, unsigned i,
    uint32_t room = (b->bytes + 15) & ~15u;
 
    p = ring_alloc(&c->gen, room ? room : 16, 16);
+   if (b->scratch)
+      return p.va;
    memset(p.p, 0, room ? room : 16);
    memcpy(p.p, b->data, b->bytes);
    if (b->key) {

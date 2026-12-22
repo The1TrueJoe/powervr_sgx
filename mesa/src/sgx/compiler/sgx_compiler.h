@@ -184,6 +184,13 @@ struct sgx_compile_options {
     * running, and they tell each other there (quad_vote_any). 0: none, and
     * such a loop keeps its plain break */
    unsigned group_k;
+   /* varyings past the sets (sgx_varying.mem, docs/GL3.md "Varyings past
+    * the ten sets"): the constant number whose word holds the draw piece's
+    * record block address; in a fragment program spill_k + 1 and + 2 hold
+    * the byte offsets of corners A and B from the provoking record.  The
+    * vertex program's records are numbered by the raw integer in
+    * PA[spill_slot_pa], and PA[spill_slot_pa + 1..3] is sgx_ov.  0: none */
+   unsigned spill_k, spill_slot_pa;
 };
 
 /* the instance slot buffer group_k points at, for each stage: 8192 slots of
@@ -246,6 +253,10 @@ struct sgx_varying {
    bool bits;
    /* the varying slot, for the compiler to look bits up from the layout */
    unsigned location;
+   /* past the sets: rows * comps words of the vertex's record from dword,
+    * stored by the vertex program and loaded by the fragment one; no set */
+   bool mem;
+   uint8_t dword;
 };
 
 /* noperspective: the vertex shader writes v * w (gl_Position.w) and w
@@ -254,6 +265,13 @@ struct sgx_varying {
  * layout needs this varying (high precision, one component) whenever a
  * varying is noperspective */
 #define SGX_NOPERSPECTIVE_W "sgx_w"
+
+/* with varyings in memory: the provoking vertex's record number and the
+ * weights of corners A and B (highp, three components), the vertex
+ * program's from its spill input */
+#define SGX_SPILL_OV "sgx_ov"
+/* a record's words at most: ld's offset is 7 bits */
+#define SGX_MAX_SPILL_DWORDS 120
 
 struct sgx_varyings {
    unsigned n;
@@ -268,6 +286,8 @@ struct sgx_varyings {
    unsigned set_comps[SGX_MAX_SETS];
    /* the varyings don't fit the ten sets of four, packed (sgx_pack_varyings) */
    bool overflow;
+   /* words a vertex's record holds (sgx_varying.mem); 0: none */
+   unsigned mem_dwords;
 };
 
 /* where the driver puts what the program reads (the USP's lists, decoded) */

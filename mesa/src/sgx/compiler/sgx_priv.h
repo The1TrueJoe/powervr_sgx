@@ -157,6 +157,16 @@ struct sgx_ctx {
    int in_reg[512], out_reg[512];
    /* a split (integer) varying's high halves, per component; -1 none */
    int in_hi[512], out_hi[512];
+   /* a varying in memory (sgx_varying.mem), per component: its word in
+    * the record, -1 none; and whether it is flat (fragment) */
+   int16_t spill_dw[512];
+   bool spill_flat[512];
+   /* vertex: sgx_ov's first o register; -1 none */
+   int spill_ov_out;
+   /* the record address - 4 (vertex: this vertex's; fragment: the
+    * provoking vertex's, then corners A's and B's), made at entry; -1 none */
+   int spill_base, spill_a, spill_b;
+#define SGX_SPILL_OV_AT 508 /* in_reg of sgx_ov's components (fragment) */
 #define SGX_IN_HALF                                                            \
    0x10000 /* in_reg: an F16-iterated component, low bits = its half */
 #define SGX_IN_U8                                                              \
