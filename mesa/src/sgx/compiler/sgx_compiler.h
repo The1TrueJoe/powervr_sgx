@@ -244,6 +244,9 @@ struct sgx_varying {
     * not narrow to the declared lowp/mediump number.  Also set for a vector
     * carrier, which has no two rows of its own. */
    bool bits;
+   /* a slot of flat floats' bits (sgx_float_carrier) in one F32 dword a
+    * word, unconverted: the last layout before an overflow */
+   bool raw;
    /* the varying slot, for the compiler to look bits up from the layout */
    unsigned location;
 };
@@ -455,6 +458,9 @@ bool sgx_split_integer_varying(const struct nir_variable *var);
  * precision, the widest it holds (mesa/patches/0014), and one carrying a
  * flat float's bits keeps its two rows (0015). */
 bool sgx_split_integer_varying_narrowing(const struct nir_variable *var);
+/* A flat packed slot of floats only ("~ff", mesa/patches/0017): a layout
+ * that still runs out may carry it as the floats, one F32 dword a word. */
+bool sgx_float_carrier(const struct nir_variable *var);
 
 /* A flat integer varying read straight into a *highp* unsigned output carries
  * a bit pattern (st lowers floatBitsToUint and dEQP compares the raw bits);

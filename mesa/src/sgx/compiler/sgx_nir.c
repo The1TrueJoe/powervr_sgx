@@ -276,6 +276,16 @@ sgx_split_integer_varying_narrowing(const struct nir_variable *var)
            (var->name && strstr(var->name, "~f")));
 }
 
+bool
+sgx_float_carrier(const struct nir_variable *var)
+{
+   const struct glsl_type *t = glsl_without_array(var->type);
+   const char *m = var->name ? strstr(var->name, "~f") : NULL;
+
+   return glsl_base_type_is_integer(glsl_get_base_type(t)) && m &&
+          !strcmp(m, "~ff");
+}
+
 void
 sgx_assign_varyings(nir_shader *nir, bool vertex, struct sgx_varyings *out)
 {
@@ -3074,9 +3084,11 @@ map_varying(int *tab, int *hi, nir_variable *var,
       if (!vy)
          continue;
       /* an unsplit integer is a lowp/mediump one carried in an exact F32
-       * dword, converted at the o/pa boundary by the backend; any other
-       * raw integer word iterated as an F32 isn't kept exact (NaNs) */
-      if (native && !vy->split && !sgx_narrow_precision(var->data.precision) &&
+       * dword, converted at the o/pa boundary by the backend, or a slot of
+       * floats' bits (raw); any other raw integer word iterated as an F32
+       * isn't kept exact (NaNs) */
+      if (native && !vy->split && !vy->raw &&
+          !sgx_narrow_precision(var->data.precision) &&
           glsl_base_type_is_integer(
              glsl_get_base_type(glsl_without_array(var->type))))
          ok = false;

@@ -1522,10 +1522,13 @@ cmp_varying(const void *a, const void *b)
 
 /* Whether an integer varying keeps two rows: at full width every one does
  * (all highp there); a narrowing layout goes by a packed slot's own
- * precision (sgx_split_integer_varying_narrowing) */
+ * precision (sgx_split_integer_varying_narrowing); a raw one also carries a
+ * slot of floats only as the floats (sgx_float_carrier) */
 static bool
-split_integer(const nir_variable *var, bool narrow)
+split_integer(const nir_variable *var, bool narrow, bool raw)
 {
+   if (raw && sgx_float_carrier(var))
+      return false;
    return narrow ? sgx_split_integer_varying_narrowing(var)
                  : sgx_split_integer_varying(var);
 }
@@ -1537,11 +1540,12 @@ split_integer(const nir_variable *var, bool narrow)
  * fetches it from the provoking vertex); not on the SGX530, whose draw
  * module handles flat shading itself.  narrow: lowp/mediump integers take
  * one F32 dword (sgx_split_integer_varying_narrowing), a packed slot of them
- * too; otherwise every integer keeps its two exact rows.  quiet: no overflow
- * warning (a narrow pass follows). */
+ * too; otherwise every integer keeps its two exact rows.  raw (with narrow):
+ * a slot of flat floats only takes one F32 dword a word too, unconverted.
+ * quiet: no overflow warning (a narrower pass follows). */
 static void
 assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
-                     bool legacy_flat, bool narrow, bool quiet)
+                     bool legacy_flat, bool narrow, bool raw, bool quiet)
 {
    nir_variable_mode mode = nir->info.stage == MESA_SHADER_VERTEX
                                ? nir_var_shader_out
@@ -1591,7 +1595,7 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
    for (unsigned i = 0; i < n; i++) {
       unsigned slot = vars[i]->data.location - VARYING_SLOT_VAR0;
 
-      if (!split_integer(vars[i], narrow))
+      if (!split_integer(vars[i], narrow, raw))
          continue;
       for (unsigned r = 0;
            r < glsl_count_vec4_slots(vars[i]->type, false, false); r++)
@@ -1627,7 +1631,7 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
       /* highp integers travel as two exact 16-bit rows; lowp/mediump ones
        * are converted to a single F32 dword by the compiler (emit_i2f /
        * emit_f2i) and keep their declared precision */
-      bool split = split_integer(var, narrow);
+      bool split = split_integer(var, narrow, raw);
       /* a float sharing an integer's slot (another location_frac) is in the
        * slot's first set; one over several such slots would need every
        * other set, which a varying can't say */
@@ -1670,6 +1674,12 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
          var->data.precision = GLSL_PRECISION_HIGH;
          v->split = true;
          rows *= 2;
+         v->precision = GLSL_PRECISION_HIGH;
+      } else if (raw && sgx_float_carrier(var)) {
+         /* the floats' own bits in F32: highp, so neither i2f/f2i nor an
+          * F16 iteration touches them */
+         var->data.precision = GLSL_PRECISION_HIGH;
+         v->raw = true;
          v->precision = GLSL_PRECISION_HIGH;
       }
       v->rows = rows;
@@ -1764,14 +1774,19 @@ assign_varyings(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
       saved[n].precision = var->data.precision;
       n++;
    }
-   assign_varyings_pass(nir, vary, sprite, legacy_flat, false, !full_width);
+   assign_varyings_pass(nir, vary, sprite, legacy_flat, false, false,
+                        !full_width);
    if (!vary->overflow || full_width)
       return;
-   for (unsigned i = 0; i < n; i++) {
-      saved[i].var->name = saved[i].name;
-      saved[i].var->data.precision = saved[i].precision;
+   /* then lowp/mediump integers narrowed; then also flat floats' slots as
+    * floats, only for a program that wouldn't fit otherwise */
+   for (unsigned raw = 0; raw < 2 && vary->overflow; raw++) {
+      for (unsigned i = 0; i < n; i++) {
+         saved[i].var->name = saved[i].name;
+         saved[i].var->data.precision = saved[i].precision;
+      }
+      assign_varyings_pass(nir, vary, sprite, legacy_flat, true, raw, !raw);
    }
-   assign_varyings_pass(nir, vary, sprite, legacy_flat, true, false);
 }
 
 /* the same sets for the same varyings (the stages' precisions may differ) */
@@ -6038,7 +6053,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          for (unsigned i = 0; var->name && i < fs_vary->n; i++) {
             if (strcmp(var->name, fs_vary->v[i].name))
                continue;
-            if (fs_vary->v[i].split)
+            if (fs_vary->v[i].split || fs_vary->v[i].raw)
                var->data.precision = GLSL_PRECISION_HIGH;
             else if (!sgx_narrow_precision(var->data.precision))
                var->data.precision = GLSL_PRECISION_MEDIUM;

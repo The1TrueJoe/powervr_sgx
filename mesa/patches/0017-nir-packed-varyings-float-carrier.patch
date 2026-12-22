@@ -5,8 +5,10 @@ with a bitcast.  st's nir_unlower_io_to_vars later rebuilds IO variables
 from their intrinsics, copying only their names and a few data fields, so
 a new nir_variable flag would not reach a gallium driver.  Record the fact
 in the packed variable's name instead: append "~f" to a flat slot that
-holds a float.  A driver that narrows a lowp/mediump integer slot to one
-exact F32 dword can then leave a slot carrying float bits at full width.
+holds a float, "~ff" to one that holds floats only.  A driver that narrows
+a lowp/mediump integer slot to one exact F32 dword can then leave a slot
+carrying float bits at full width, and one that runs out of varyings can
+carry a slot of floats only as the floats themselves.
 
 --- a/src/compiler/glsl/gl_nir_lower_packed_varyings.c
 +++ b/src/compiler/glsl/gl_nir_lower_packed_varyings.c
@@ -18,7 +20,7 @@ exact F32 dword can then leave a slot carrying float bits at full width.
  #include "nir.h"
  #include "nir_builder.h"
  #include "gl_nir.h"
-@@ -184,6 +185,10 @@
+@@ -184,6 +185,13 @@
      * for which a packed varying has not been created yet.
      */
     nir_variable **packed_varyings;
@@ -26,58 +28,70 @@ exact F32 dword can then leave a slot carrying float bits at full width.
 +   /* Per slot: a flat float was packed here, so the slot is a bit pattern
 +    * and not a small integer number. */
 +   uint8_t *packed_float_bits;
++
++   /* Per slot: something other than a float was packed here. */
++   uint8_t *packed_other_bits;
  
     nir_shader *shader;
  
-@@ -301,6 +306,9 @@
+@@ -301,6 +309,11 @@
        packed_var->data.precision = unpacked_var->data.precision;
        packed_var->data.always_active_io = unpacked_var->data.always_active_io;
        packed_var->data.stream = NIR_STREAM_PACKED;
 +      state->packed_float_bits[slot] =
 +         is_interpolation_flat && glsl_base_type_is_float(
 +            glsl_get_base_type(glsl_without_array(unpacked_var->type)));
++      state->packed_other_bits[slot] =
++         is_interpolation_flat && !state->packed_float_bits[slot];
  
        nir_shader_add_variable(state->shader, packed_var);
        state->packed_varyings[slot] = packed_var;
-@@ -311,6 +319,14 @@
-        * packed there was.
+@@ -312,6 +325,17 @@
         */
        var->data.always_active_io |= unpacked_var->data.always_active_io;
-+
+ 
 +      /* Any float packed here makes the whole slot a bit pattern, even if
 +       * the other contributors were ordinary integers.
 +       */
-+      if (var->data.interpolation == INTERP_MODE_FLAT &&
-+          glsl_base_type_is_float(
-+             glsl_get_base_type(glsl_without_array(unpacked_var->type))))
-+         state->packed_float_bits[slot] = true;
- 
++      if (var->data.interpolation == INTERP_MODE_FLAT) {
++         if (glsl_base_type_is_float(
++                glsl_get_base_type(glsl_without_array(unpacked_var->type))))
++            state->packed_float_bits[slot] = true;
++         else
++            state->packed_other_bits[slot] = true;
++      }
++
        /* A flat slot (integers and flat floats, an ivec) takes the widest
         * precision of the varyings packed here (none, then highp, mediump,
-@@ -1046,6 +1062,8 @@
+        * lowp: GLSL_PRECISION_* in that order), not the first one's: a highp
+@@ -1046,6 +1070,10 @@
     state.packed_varyings =
        (nir_variable **) rzalloc_array_size(mem_ctx, sizeof(nir_variable *),
                                             locations_used);
 +   state.packed_float_bits =
 +      rzalloc_array_size(mem_ctx, sizeof(uint8_t), locations_used);
++   state.packed_other_bits =
++      rzalloc_array_size(mem_ctx, sizeof(uint8_t), locations_used);
  
     /* Determine if the shader interface is exposed to api query */
     struct gl_linked_shader *linked_shaders[MESA_SHADER_MESH_STAGES];
-@@ -1064,6 +1082,17 @@
+@@ -1062,6 +1090,19 @@
+       state.ifc_exposed_to_query_api =
+          linked_shaders[num_shaders - 1] == linked_shader;
        lower_packed_outputs(&state);
-    }
- 
++   }
++
 +   /* st's nir_unlower_io_to_vars rebuilds the IO variables from intrinsics
 +    * later and copies only their names and a few data fields, so put the
 +    * marker in the name: the driver sees it there and nowhere else.  The
-+    * suffix goes on the end, after every contributor's name. */
++    * suffix goes on the end, after every contributor's name: "~ff" when
++    * the slot holds floats only (every word a float), "~f" otherwise. */
 +   for (unsigned i = 0; i < locations_used; i++) {
 +      nir_variable *v = state.packed_varyings[i];
 +
 +      if (v && state.packed_float_bits[i] && !strstr(v->name, "~f"))
-+         nir_variable_set_namef(shader, v, "%s~f", v->name);
-+   }
-+
++         nir_variable_set_namef(shader, v, "%s~f%s", v->name,
++                                state.packed_other_bits[i] ? "" : "f");
+    }
+ 
     nir_lower_global_vars_to_local(shader);
-    nir_fixup_deref_modes(shader);
- }

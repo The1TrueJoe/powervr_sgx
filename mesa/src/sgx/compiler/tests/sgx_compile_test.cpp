@@ -3720,6 +3720,28 @@ TEST_F(sgx_compile_test, int_varying_packed_float_bits_keep_both_halves)
    EXPECT_FALSE(sgx_split_integer_varying_narrowing(v));
 }
 
+/* "~ff": a slot of flat floats only, which the last layout carries as the
+ * floats (matrixcompmult mat4x3's two flat inputs, 6 packed slots, 12 sets
+ * split).  "~f" mixes in integers and never qualifies. */
+TEST_F(sgx_compile_test, int_varying_float_carrier)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *v = var(nir_var_shader_in, glsl_vector_type(GLSL_TYPE_INT, 4),
+                         "packed:in0[0],in0[1]~ff", VARYING_SLOT_VAR0);
+   v->data.interpolation = INTERP_MODE_FLAT;
+   v->data.precision = GLSL_PRECISION_HIGH;
+   EXPECT_TRUE(sgx_float_carrier(v));
+   /* the narrowing layout still keeps both rows */
+   EXPECT_TRUE(sgx_split_integer_varying_narrowing(v));
+   nir_variable_set_name(b.shader, v, "packed:a,b~f");
+   EXPECT_FALSE(sgx_float_carrier(v));
+   nir_variable_set_name(b.shader, v, "packed:a,b");
+   EXPECT_FALSE(sgx_float_carrier(v));
+   nir_variable *f = var(nir_var_shader_in, glsl_vec4_type(), "packed:c~ff",
+                         VARYING_SLOT_VAR1);
+   EXPECT_FALSE(sgx_float_carrier(f));
+}
+
 /* uniform blocks: ld.a.d from the block's address (constant ubo_base_k +
  * block), the immediate counting words from base + 4; word 0 and offsets in
  * a register through an address computed first */
