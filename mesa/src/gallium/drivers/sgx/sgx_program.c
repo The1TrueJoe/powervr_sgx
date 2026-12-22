@@ -4579,6 +4579,28 @@ offset_units(nir_shader *nir)
    return units;
 }
 
+/* the units only textureSize and the other queries read */
+static uint32_t
+query_units(nir_shader *nir)
+{
+   uint32_t query = 0, read = 0;
+
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (b, impl) {
+         nir_foreach_instr (instr, b) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            nir_tex_instr *tex = nir_instr_as_tex(instr);
+            if (nir_tex_instr_is_query(tex) && tex->op != nir_texop_lod)
+               query |= tex_units(tex);
+            else
+               read |= tex_units(tex);
+         }
+      }
+   }
+   return query & ~read;
+}
+
 struct dep_lod_data {
    uint32_t units;  /* dep_mip */
    uint32_t planar; /* units read a plane at a time: dependent anyway */
@@ -6954,6 +6976,7 @@ sgx_create_shader_state(struct pipe_context *pctx,
       so->dep_lod_units = dep_lod_units(nir, false);
       /* (the SGX545 only: the SGX530 keeps nir_lower_tex's offsets) */
       so->offset_units = host_tiled ? 0 : offset_units(nir);
+      so->query_units = query_units(nir);
       /* a capture past what the vertex program can store (xfb_fits): the
        * link fails, with the reason, rather than the capture dropping
        * outputs */
@@ -7710,6 +7733,12 @@ sgx_fs_textures_used(const struct sgx_pipe_shader *fs)
    BITSET_FOREACH_SET (unit, fs->nir->info.textures_used, PIPE_MAX_SAMPLERS)
       mask |= 1u << unit;
    return mask;
+}
+
+uint32_t
+sgx_shader_query_units(const struct sgx_pipe_shader *so)
+{
+   return so ? so->query_units : 0;
 }
 
 static struct sgx_pipe_shader *

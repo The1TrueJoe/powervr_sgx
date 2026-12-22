@@ -3373,9 +3373,11 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          if (view && view->target == PIPE_BUFFER)
             continue;
          /* an NPOT cube is read by the fragment program's taps alone
-          * (sgx_lower_npot_cube): the TPU's own read of one locks the 3D */
+          * (sgx_lower_npot_cube): the TPU's own read of one locks the 3D.
+          * A unit the shader only takes the size of has no read */
          if (view && sgx_tex_npot_cube(view->texture) &&
-             (vtx || !(fs->npot_cube >> unit & 1))) {
+             (vtx || !(fs->npot_cube >> unit & 1)) &&
+             !(sgx_shader_query_units(vtx ? ctx->vs : ctx->fs) >> unit & 1)) {
             if (!ctx->warned_cube)
                fprintf(stderr, "sgx: an NPOT cube map sampled where the "
                                "program can't read it, not drawn\n");
@@ -3388,6 +3390,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
           * npot: a recovery a draw) */
          if (view && view->texture->target == PIPE_TEXTURE_CUBE &&
              !sgx_tex_npot_cube(view->texture) &&
+             !(sgx_shader_query_units(vtx ? ctx->vs : ctx->fs) >> unit & 1) &&
              !util_is_power_of_two_or_zero(view->texture->width0) &&
              (view->texture->width0 >= 16 ||
               (samplers[unit] &&
