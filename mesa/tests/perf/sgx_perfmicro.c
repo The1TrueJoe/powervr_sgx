@@ -26,6 +26,10 @@
  *   upload-new  the same into a new texture each frame, deleted after the draw
  *   upload-sub  64 updates of 64x64 at 8-texel offsets (partial tiles), drawn
  *
+ * Then the upload texture, one known level and 64 updates on it, drawn NEAREST
+ * and read back whole: a checksum to compare between drivers (at -w 1024
+ * -h 1024 every texel is a pixel).
+ *
  * Each test runs SECONDS (default 5), each frame rendered and read back (a
  * pixel: end_frame), and prints the
  * frame rate and what it amounts to (megapixels or megatriangles a second).
@@ -401,6 +405,23 @@ main(int argc, char **argv)
       printf("upload-new: %.1f fps, %.0f MB/s\n", fps, fps * UP * UP * 4 / 1e6);
       fps = run(secs, draw_upload_sub);
       printf("upload-sub: %.1f fps, %.0f MB/s\n", fps, fps * 64 * 64 * 64 * 4 / 1e6);
+   }
+   {
+      uint32_t *px = malloc((size_t)w * h * 4), sum = 0;
+
+      up_frame = 0;
+      glBindTexture(GL_TEXTURE_2D, up_tex);
+      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, UP, UP, GL_RGBA,
+                      GL_UNSIGNED_BYTE, up_texels);
+      draw_upload_sub();
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      draw_up_quad(up_tex);
+      glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+      for (size_t i = 0; i < (size_t)w * h; i++)
+         sum = (sum ^ px[i]) * 16777619u;
+      printf("upload readback: %08x\n", sum);
+      free(px);
    }
    if (glGetError() != GL_NO_ERROR)
       printf("GL error at the end\n");
