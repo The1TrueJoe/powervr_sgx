@@ -1843,12 +1843,15 @@ tex_words(const struct pipe_sampler_view *view,
     * texture (sgx_tex_npot_cube) */
    bool npot_cube = sgx_tex_npot_cube(prsc);
    bool cube = prsc->target == PIPE_TEXTURE_CUBE && !npot_cube;
+   /* (a host-tiled core too: its levels are stored apart, chain_offset, and
+    * no linear chain is known there) */
+   const struct sgx_core *core = sgx_screen(prsc->screen)->core;
    bool mips = sampler && sampler->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
                view->u.tex.last_level > base && !npot_cube &&
                (volume ? vol_pot(prsc)
                        : cube || twiddled(w, h) ||
                             flat ||
-                            !sgx_screen(prsc->screen)->core->npot_mip_hangs);
+                            !(core->npot_mip_hangs || core->host_tiled));
    /* the shader filters: the TPU must return the texel at each tap */
    bool shader_filter = taps;
 
