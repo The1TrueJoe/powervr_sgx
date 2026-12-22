@@ -352,7 +352,7 @@ sgx_lazy_forget(struct sgx_screen *screen, struct sgx_resource *res)
  * level 0 colour, no render being recorded into it, and of a bound
  * depth/stencil buffer all or nothing (zs_touched); with the lock held */
 static bool
-lazy_can_hold(const struct sgx_context *ctx, bool scissored, unsigned wmask,
+lazy_can_hold(struct sgx_context *ctx, bool scissored, unsigned wmask,
               bool zs_cleared, bool zs_touched)
 {
    const struct pipe_surface *cbuf = sgx_cbuf(ctx);
