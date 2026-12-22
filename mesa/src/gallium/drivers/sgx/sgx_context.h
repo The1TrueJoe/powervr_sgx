@@ -184,6 +184,8 @@ static_assert(SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS <= SGX_K_BORDER &&
 #define SGX_SA_FRONT 5
 /* a host-tiled program's set 0 is gl_PointCoord, the draw's (ht_point) */
 #define SGX_HT_SLOT_PNTC 0xfe
+/* and a set the draw fills with gl_FragCoord, iterated affine (ht_emit) */
+#define SGX_HT_SLOT_FRAGCOORD 0xfd
 
 struct draw_context;
 struct draw_vertex_shader;
@@ -201,7 +203,7 @@ struct sgx_pipe_shader {
    bool ht_compiled;   /* ht_prog runs it (a fixed kind's too) */
    const char *ht_why; /* else why not (ht_finish_fs) */
    int8_t ht_plane; /* with ht_prog.doutu1: a discard's depth plane's pa */
-   uint8_t ht_slot[SGXWS_HT_MAX_SETS / 2]; /* 0xff none, SGX_HT_SLOT_PNTC */
+   uint8_t ht_slot[SGXWS_HT_MAX_SETS / 2]; /* 0xff none, SGX_HT_SLOT_PNTC, _FRAGCOORD */
    uint8_t ht_tex_unit[SGXWS_HT_MAX_SAMPLES]; /* ht_prog.tex[k]'s sampler unit */
    unsigned ht_n_sa; /* its SA words from SGXWS_HT_SA_BASE */
    enum sgx_shader_kind kind;
