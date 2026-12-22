@@ -581,6 +581,21 @@ array_state(nir_builder *b, nir_def *words, nir_def *sl, nir_def *layer,
                    nir_channel(b, words, 3));
 }
 
+static nir_def *npot_state(nir_builder *b, unsigned u, nir_def *l, bool strided,
+                           bool volume, nir_def *layer_off);
+
+/* a layer's state (array_state), or with lvl that level's of the layer
+ * (npot_state: the unit's level table, as npot_levels reads it) */
+static nir_def *
+layer_state(nir_builder *b, unsigned u, nir_def *words, nir_def *sl,
+            nir_def *layer, nir_def *plane, nir_def *lvl)
+{
+   if (lvl)
+      return npot_state(b, u, lvl, false, false,
+                        nir_imul(b, layer, nir_channel(b, sl, 0)));
+   return array_state(b, words, sl, layer, plane);
+}
+
 /* A sample of a 2D array (docs/GL3.md "texture arrays"): no layer field is
  * known in the texture words, so each layer is a 2D texture of its own at a
  * layer stride (sgx_tex_offset), and the sample is a 2D one whose state the
@@ -603,10 +618,14 @@ array_state(nir_builder *b, nir_def *words, nir_def *sl, nir_def *layer,
  * quad (a varying, a uniform, gl_FragCoord math); otherwise that pixel can
  * read a neighbour's layer.  R0, the row parity of the quad's first row,
  * comes from a dFdx (no sign, whatever the target's y direction), and dFdy's
- * sign from a dFdy of a row flag. */
+ * sign from a dFdy of a row flag.  An sRGB unit's plane taps
+ * (lower_plane_filter, sgx_tex_srgb_levels) are txl's at a level, which the
+ * TPU can't walk to in a layer: each reads that level's state.
+ * data: the shader variant. */
 static bool
 lower_tex_array(nir_builder *b, nir_tex_instr *tex, void *data)
 {
+   const struct sgx_pipe_shader *so = data;
    int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
 
    if (!tex->is_array || tex->sampler_dim != GLSL_SAMPLER_DIM_2D ||
@@ -622,11 +641,19 @@ lower_tex_array(nir_builder *b, nir_tex_instr *tex, void *data)
                    zs.def->divergent && !tex->instr.block->divergent;
 
    b->cursor = nir_before_instr(&tex->instr);
-   unsigned base = SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * tex->texture_index;
+   unsigned u = tex->texture_index;
+   unsigned base = SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * u;
    bool fetch = tex->backend_flags & SGX_TEX_FETCH;
+   int li = nir_tex_instr_src_index(tex, nir_tex_src_lod);
+   nir_def *lvl = tex->op == nir_texop_txl && li >= 0 &&
+                        ((so->npot & so->plane) >> u & 1)
+                     ? nir_f2i32(b, tex->src[li].src.ssa)
+                     : NULL;
    nir_def *words =
-      nir_load_uniform(b, 4, 32, nir_imm_int(b, 0), .base = base + (fetch ? 4 : 0),
-                       .range = 4, .dest_type = nir_type_int32);
+      lvl ? NULL
+          : nir_load_uniform(b, 4, 32, nir_imm_int(b, 0),
+                             .base = base + (fetch ? 4 : 0), .range = 4,
+                             .dest_type = nir_type_int32);
    nir_def *sl =
       nir_load_uniform(b, 2, 32, nir_imm_int(b, 0), .base = base + 8, .range = 2,
                        .dest_type = nir_type_int32);
@@ -644,7 +671,7 @@ lower_tex_array(nir_builder *b, nir_tex_instr *tex, void *data)
    tex->is_array = false;
    if (!per_quad) {
       nir_tex_instr_add_src(tex, nir_tex_src_texture_handle,
-                            array_state(b, words, sl, layer, plane));
+                            layer_state(b, u, words, sl, layer, plane, lvl));
       return true;
    }
 
@@ -659,7 +686,7 @@ lower_tex_array(nir_builder *b, nir_tex_instr *tex, void *data)
    nir_tex_instr *tq[4] = {tex};
    for (unsigned q = 0; q < 4; q++) {
       lq[q] = array_layer(b, zq[q], sl);
-      st[q] = array_state(b, words, sl, lq[q], plane);
+      st[q] = layer_state(b, u, words, sl, lq[q], plane, lvl);
    }
    b->cursor = nir_after_instr(&tex->instr);
    for (unsigned q = 1; q < 4; q++) {
@@ -2633,6 +2660,61 @@ plane_texels(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *fn,
                    nir_flrp(b, tap[2], tap[3], fx), fy);
 }
 
+/* whether lower_plane_filter_one takes tex: a filtered sample of one of
+ * d's units it can work the LOD of */
+static bool
+plane_takes(const nir_tex_instr *tex, const struct plane_filter_data *d)
+{
+   unsigned u = tex->texture_index;
+   bool rect = tex->sampler_dim == GLSL_SAMPLER_DIM_RECT;
+   bool array = tex->is_array && tex->sampler_dim == GLSL_SAMPLER_DIM_2D;
+   bool cube = tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
+   bool volume = tex->sampler_dim == GLSL_SAMPLER_DIM_3D;
+   int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+
+   if ((volume && d->host_tiled) ||
+       (tex->op != nir_texop_tex && tex->op != nir_texop_txb &&
+        tex->op != nir_texop_txl && tex->op != nir_texop_txd) ||
+       u >= SGX_K_TEXSIZE_UNITS || !(d->units >> u & 1) || tex->is_shadow ||
+       (tex->is_array && !array) ||
+       (tex->sampler_dim != GLSL_SAMPLER_DIM_2D && !rect && !cube && !volume) ||
+       nir_tex_instr_src_index(tex, nir_tex_src_min_lod) >= 0 || ci < 0 ||
+       tex->coord_components != (volume ? 3u : (array || cube ? 3u : 2u)) ||
+       (d->host_tiled &&
+        nir_tex_instr_src_index(tex, nir_tex_src_projector) >= 0) ||
+       (tex->op == nir_texop_txl &&
+        nir_tex_instr_src_index(tex, nir_tex_src_lod) < 0) ||
+       (tex->op == nir_texop_txd &&
+        (nir_tex_instr_src_index(tex, nir_tex_src_ddx) < 0 ||
+         nir_tex_instr_src_index(tex, nir_tex_src_ddy) < 0)))
+      return false;
+   return true;
+}
+
+/* d's units with a filtered sample lower_plane_filter leaves to the TPU */
+static uint32_t
+plane_untaken(nir_shader *nir, const struct plane_filter_data *d)
+{
+   uint32_t out = 0;
+
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            nir_tex_instr *tex = nir_instr_as_tex(instr);
+
+            if ((tex->op == nir_texop_tex || tex->op == nir_texop_txb ||
+                 tex->op == nir_texop_txl || tex->op == nir_texop_txd) &&
+                tex->texture_index < 32 &&
+                (d->units >> tex->texture_index & 1) && !plane_takes(tex, d))
+               out |= 1u << tex->texture_index;
+         }
+      }
+   }
+   return out;
+}
+
 static bool
 lower_plane_filter_one(nir_builder *b, nir_tex_instr *tex,
                        const struct plane_filter_data *d)
@@ -2814,14 +2896,22 @@ lower_plane_filter_one(nir_builder *b, nir_tex_instr *tex,
    if (mipped && mip_lin) {
       nir_def *w = nir_bcsel(b, nir_flt(b, nir_imm_float(b, mag_top), lod),
                              mw, nir_imm_float(b, 0.0f));
-      nir_if *nif = nir_push_if(b, nir_flt(b, nir_imm_float(b, 0.0f), w));
+      /* (not around an array's level-state taps: lower_tex_array reads a
+       * quad's four layers only outside divergent flow) */
+      bool lvl_array = array && (d->npot >> u & 1);
+      nir_if *nif = lvl_array ? NULL
+                              : nir_push_if(b, nir_flt(b, nir_imm_float(b, 0.0f), w));
       nir_def *l1r = plane_texels(b, tex, coord, fn, fu, fv, st, sz, off,
                                   rect, array, cube, volume, l1, min_lin, d);
       unsigned n = tex->def.num_components;
       nir_def *blend = nir_flrp(b, r, l1r, nir_replicate(b, w, n));
 
-      nir_pop_if(b, nif);
-      r = nir_if_phi(b, blend, r);
+      if (nif) {
+         nir_pop_if(b, nif);
+         r = nir_if_phi(b, blend, r);
+      } else {
+         r = blend;
+      }
    }
    if (mag_lin != min_lin) {
       /* (both filters, picked: the two differ, which is the rarer case, and a
@@ -5849,6 +5939,9 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
             so->wrap_rep,     so->wrap_mir,   so->wrap_r_rep, so->wrap_r_mir,
             screen->core->host_tiled};
 
+         /* an sRGB unit's taps (sgx_tex_srgb_levels): NEAREST from the TPU
+          * when they are every sample of it */
+         so->srgb_near |= so->plane & srgb & ~plane_untaken(nir, &pd);
          nir_foreach_function_impl (impl, nir)
             lower_plane_filter(impl, &pd);
          /* the plane filter takes every sample of those units (a volume's
@@ -5944,7 +6037,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       if (!vertex)
          nir_divergence_analysis(nir);
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_tex_array,
-               nir_metadata_control_flow, NULL);
+               nir_metadata_control_flow, (void *)so);
       NIR_PASS(_, nir, lower_tex_state_room);
    }
    /* a shadow compare is the sampler's: the sample marked SGX_TEX_PCF (the
@@ -7049,6 +7142,31 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
          /* filtered at one level: decoded before it's filtered */
          if (sgx_tex_srgb_taps(v, ss))
             k->srgb_filter |= 1u << unit;
+         /* a volume, or a mipmapped array or cube: the float planes' taps
+          * at the program's LOD (lower_plane_filter), each decoded before
+          * the mix (lower_srgb, after it); an array's levels from its
+          * level table (npot, lower_tex_array) */
+         if (nir->info.stage == MESA_SHADER_FRAGMENT &&
+             unit < SGX_K_TEXSIZE_UNITS && sgx_tex_srgb_levels(v, ss) &&
+             (v->target != PIPE_TEXTURE_2D_ARRAY || (k->npot >> unit & 1))) {
+            bool mipped = ss->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
+                          v->u.tex.last_level > v->u.tex.first_level;
+            bool mag = ss->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
+
+            k->plane |= 1u << unit;
+            if (mag)
+               k->plane_mag |= 1u << unit;
+            if (ss->min_img_filter == PIPE_TEX_FILTER_LINEAR)
+               k->plane_min |= 1u << unit;
+            if (mipped) {
+               k->plane_mipped |= 1u << unit;
+               if (ss->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR)
+                  k->plane_mip |= 1u << unit;
+               if (mag && ss->min_img_filter != PIPE_TEX_FILTER_LINEAR &&
+                   !ss->seamless_cube_map)
+                  k->plane_half |= 1u << unit;
+            }
+         }
       }
       unsigned plane = sgx_tex_plane_format(v->texture);
 

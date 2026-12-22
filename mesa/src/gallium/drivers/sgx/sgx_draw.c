@@ -1628,7 +1628,7 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
 
          word = view && ss && (sgx_tex_level_select(view, ss) ||
                                sgx_tex_npot_cube(view->texture))
-                   ? sgx_tex_level_word(view, ss, w)
+                   ? sgx_tex_level_word(view, ss, w, so->srgb_near >> u & 1)
                    : 0;
          raw = true;
       }

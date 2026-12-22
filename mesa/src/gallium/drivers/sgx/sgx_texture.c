@@ -1541,6 +1541,33 @@ sgx_tex_srgb_taps(const struct pipe_sampler_view *view,
            view->u.tex.first_level == view->u.tex.last_level);
 }
 
+/* sRGB LINEAR the decoded copy and the one-level taps don't take: a volume,
+ * or a mipmapped 2D array or cube.  The program filters it at the LOD it
+ * works out (lower_plane_filter), each tap a NEAREST texel decoded before
+ * the mix; the TPU reads NEAREST when the program takes every sample of the
+ * unit (srgb_near).  Not an NPOT cube (its own path) */
+bool
+sgx_tex_srgb_levels(const struct pipe_sampler_view *view,
+                    const struct pipe_sampler_state *ss)
+{
+   const struct pipe_resource *prsc = view->texture;
+
+   if (!ss || !util_format_is_srgb(view->format) ||
+       sgx_screen(prsc->screen)->core->host_tiled)
+      return false;
+   bool mipped = ss->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
+                 view->u.tex.last_level > view->u.tex.first_level;
+
+   if (ss->mag_img_filter != PIPE_TEX_FILTER_LINEAR &&
+       ss->min_img_filter != PIPE_TEX_FILTER_LINEAR &&
+       !(mipped && ss->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR))
+      return false;
+   return view->target == PIPE_TEXTURE_3D ||
+          (mipped && (view->target == PIPE_TEXTURE_2D_ARRAY ||
+                      (view->target == PIPE_TEXTURE_CUBE &&
+                       !sgx_tex_npot_cube(prsc))));
+}
+
 /* An sRGB texture sampled with a LINEAR filter from its decoded copy
  * (res->srgb16): T1 0x0f filters each 16-bit half of a word as unorm16
  * (docs/GL3.md H2), so the TPU filters after the decode, as GL asks, and
@@ -1568,7 +1595,7 @@ sgx_tex_srgb16(const struct pipe_sampler_view *view,
        (prsc->target != PIPE_TEXTURE_2D &&
         prsc->target != PIPE_TEXTURE_2D_ARRAY &&
         prsc->target != PIPE_TEXTURE_CUBE) ||
-       sgx_tex_npot_cube(prsc))
+       sgx_tex_npot_cube(prsc) || sgx_tex_srgb_levels(view, ss))
       return false;
    bool mipped = ss->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
                  view->u.tex.last_level > view->u.tex.first_level;
@@ -1787,7 +1814,10 @@ sgx_tex_words(const struct pipe_sampler_view *view,
               bool near, bool s16)
 {
    tex_words(view, sampler, t,
-             !s16 && near && sgx_tex_srgb_taps(view, sampler), s16);
+             !s16 && near &&
+                (sgx_tex_srgb_taps(view, sampler) ||
+                 sgx_tex_srgb_levels(view, sampler)),
+             s16);
 }
 
 /* A mipmapped view the TPU can't mipmap through, whose program picks the
@@ -1838,7 +1868,8 @@ sgx_tex_level_select(const struct pipe_sampler_view *view,
  * each level from the base on (SGX_K_NPOT) */
 uint32_t
 sgx_tex_level_word(const struct pipe_sampler_view *view,
-                   const struct pipe_sampler_state *sampler, unsigned w)
+                   const struct pipe_sampler_state *sampler, unsigned w,
+                   bool near)
 {
    const struct pipe_resource *prsc = view->texture;
    const struct sgx_resource *res = (const struct sgx_resource *)prsc;
@@ -1861,7 +1892,9 @@ sgx_tex_level_word(const struct pipe_sampler_view *view,
    /* an NPOT cube's reads are the program's taps, each a texel */
    if (sgx_tex_npot_cube(prsc))
       alone.min_img_filter = alone.mag_img_filter = PIPE_TEX_FILTER_NEAREST;
-   /* (the view itself is mipmapped: the shader doesn't filter it) */
-   tex_words(&one, &alone, t, false, false);
+   /* (the view itself is mipmapped: the shader filters it only as an sRGB
+    * one's taps, sgx_tex_srgb_levels) */
+   tex_words(&one, &alone, t, near && sgx_tex_srgb_levels(view, sampler),
+             false);
    return t[w == 2 ? 3 : w];
 }
