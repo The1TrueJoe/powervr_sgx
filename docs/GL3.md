@@ -889,7 +889,7 @@ no GPU fault. The 219 that don't pass, by likely cause:
 | group | cases | likely cause | who |
 |---|---:|---|---|
 | 1 vertex 2D arrays | 45 | any vertex-stage 2D array sample | taken: scoreboard session, 2026-12-22 |
-| 2 sRGB filtering, not 2D | 39 | outside the decoded copy (`sgx_tex_srgb16`) | 34 fixed (#488), 5 cube cases in it, untested |
+| 2 sRGB filtering, not 2D | 39 | outside the decoded copy (`sgx_tex_srgb16`) | fixed (#488) |
 | 3 NPOT cubes, word formats | 25 | the program can't read the atlas for these units | open |
 | 4 depth textures | 25 | NPOT depth, depth cubes and depth 2D arrays | open |
 | 5 2D array mixed filters | 16 | MIN and MAG filters differ | taken with 1 |
@@ -948,8 +948,16 @@ one.
    and a cube sample with its level in a constant register reads other
    texels (the seamless filter's fetches hit the same thing). They now take
    the level from a temporary (`SGX_TEX_LOD_REG`, sRGB units only). That
-   change isn't on the board yet. Group 7's float cube
-   `nearest_mipmap_*` cases take the same path and may share the cause.
+   change, on the same board at 1a1e1d1e: all 39 pass, and of the 906
+   `functional.texture.*` cases with sRGB in the name 897 pass; the 9 that
+   fail (NPOT sRGB cubes and `texstorage2d.format.srgb8*_cube`, group 3)
+   fail on dev too. Group 7's float cube `nearest_mipmap_*` cases take
+   the same path and may share the cause.
+   Once, `cube.formats.rgba16f_nearest_mipmap_nearest` (a float cube, not
+   touched here: its program words are dev's byte for byte) took two job
+   timeouts on the 1a1e1d1e kit; run alone 3 times on each kit, dev and
+   PR in turn, it then passed with none. An intermittent hang of the float
+   cube path, left to group 7.
 3. NPOT cubes of word, float, integer and sRGB formats:
    `texture.format.sized.cube.*_npot` (`rgb10_a2`, `rgb10_a2ui`, `rgba16f`,
    `rgba16i`, `rgba16ui`, `rgba32f`, `rgba32i`, `rgba32ui`, `srgb8_alpha8`,
