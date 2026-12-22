@@ -1176,7 +1176,9 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
 
    base = h->pb[c->slot].va;
    w = h->pb[c->slot].map;
-   memset(w, 0, end);
+   /* write-combined: zero only the fixed blocks (words below them all set,
+    * but padding the core doesn't read) */
+   memset(w, 0, HT_HEADERS);
    if (h->n_sa_data)
       memcpy(w + sa_at / 4, h->sa_data, h->n_sa_data * 4);
    for (unsigned i = 0; i < h->n_relocs; i++)
@@ -1308,7 +1310,8 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          }
    }
    /* a region header per tile, row by row at 8-pixel positions; each
-    * transfer's 16 (HT_PART_TILES) end with b31 and b28 on the last */
+    * transfer's 16 (HT_PART_TILES) end with b31 and b28 on the last (no
+    * read back: the buffer is write-combined) */
    for (unsigned i = 0; i < tiles; i++) {
       uint32_t *r = w + HT_HEADERS / 4 + 3 * i;
       unsigned last = (cnt[i] - 1) / HT_BLOCK_ENTRIES;
@@ -1319,15 +1322,16 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          w[at[i] / 4 + b * (HT_BLOCK / 4) + 14] = 0x80000000;
          w[at[i] / 4 + b * (HT_BLOCK / 4) + 15] = at[i] + (b + 1) * HT_BLOCK;
       }
-      w[at[i] / 4 + last * (HT_BLOCK / 4) + ((cnt[i] - 1) % HT_BLOCK_ENTRIES + 1) * 2] =
-         0xc0000000;
-      r[0] = (i % nx) * (HT_TILE_W / 8) << 16 | (i / nx) * (HT_TILE_H / 8);
+      uint32_t *end_entry =
+         w + at[i] / 4 + last * (HT_BLOCK / 4) + ((cnt[i] - 1) % HT_BLOCK_ENTRIES + 1) * 2;
+
+      end_entry[0] = 0xc0000000;
+      end_entry[1] = 0;
+      r[0] = (i % nx) * (HT_TILE_W / 8) << 16 | (i / nx) * (HT_TILE_H / 8) |
+             (i % HT_PART_TILES == HT_PART_TILES - 1 || i == tiles - 1 ? 0x90000000 : 0);
       r[1] = at[i];
       r[2] = 0;
    }
-   for (unsigned i = HT_PART_TILES - 1; i < tiles - 1; i += HT_PART_TILES)
-      w[HT_HEADERS / 4 + 3 * i] |= 0x90000000;
-   w[HT_HEADERS / 4 + 3 * (tiles - 1)] |= 0x90000000;
    free(cnt), free(at);
    sgxws_bo_cpu_written(&h->pb[c->slot]);
    if (c->dev->verbose)
