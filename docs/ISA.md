@@ -442,8 +442,22 @@ slot of key ^ 1 (`ld.a.d`, `wdf`): in three draws of 1,024 points, every
 vertex read its lane-mate's token from that draw, none a stale, its own or
 another's. So a store is seen by the group's other instances by the time
 they load. Our compiler's group vote (`emit_quad_vote_any`, #279) is keyed
-on it. Not run in a fragment program yet: there g21 and g22 are one value
-per quad too.
+on it.
+
+In a fragment program (hardware, a CE5300 board, 2026-12-22, kit at
+0647d97e, `SGX_COMPILER_DEBUG=fsanyloops`): the same vote, keyed the same
+way, gave every pixel its own trip count. `sgx_divloop -1 while` (a while
+loop whose count differs inside a quad, eight patterns of 64x64) had 0 of
+4,096 pixels wrong in each pattern, against 64 wrong in pattern 7 with the
+plain break; piglit `fs-discard-exit-2` passed (it fails without). Both
+ran 21 times, and 4,343 dEQP-GLES3 cases (`shaders.loops`, `.functions`,
+`.discard` and others) ran with the switch: the same results as without,
+0 job timeouts and 0 page faults throughout. It costs the loop a store, a
+load and a wait each trip: `sgx_divloop b 3000 w` (a 64x64 while of 16
+trips that every pixel runs alike, so it needs no vote) took 8.0 to
+10.0 ms a frame with the vote against 4.0 ms without, off/on/on/off on one
+boot (`glFinish` frame times come in steps of about 2 ms there). So
+fragment votes stay behind the switch.
 
 The vote faulted twice (2026-12-13 and 12-14, `sgx_divloop`'s loops with no
 bound): "job page fault at 0x00000000" (the SGX545's BIF_FAULT keeps bits
@@ -457,7 +471,8 @@ invalid instances too. **Unconfirmed**: an invalid vertex instance's o and
 pa registers aren't backed, so it stored through a garbage address. The
 compiler now keeps every value a skipinv-clear instruction of a vertex
 program touches in r (`keep_noskip_in_r`); the straight-line probe above,
-whose values were in r, never faulted.
+whose values were in r, never faulted, and neither did the fragment votes
+above (which came after it).
 
 ## Float, moves and dual issue (hw 00-06, 1b)
 

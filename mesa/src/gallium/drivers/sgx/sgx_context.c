@@ -189,11 +189,12 @@ sgx_stats_report(struct sgx_context *ctx)
    fprintf(
       stderr,
       "sgx stats: GPU draws were given %llu indices into %llu vertices (%.0f / %.0f a frame); TA state blocks %u sent, %u skipped; "
-      "buffers %u allocated, %u from the cache (%u cached still in use)\n",
+      "buffers %u allocated, %u from the cache (%u cached still in use; %llu KiB made anew, the largest %u KiB)\n",
       (unsigned long long)ws.gpu_indices, (unsigned long long)ws.gpu_verts,
       ctx->stats.frames ? (double)ws.gpu_indices / ctx->stats.frames : 0.0,
       ctx->stats.frames ? (double)ws.gpu_verts / ctx->stats.frames : 0.0,
-      ws.state_sent, ws.state_skipped, ws.bo_allocs, ws.bo_cached, ws.bo_busy);
+      ws.state_sent, ws.state_skipped, ws.bo_allocs, ws.bo_cached, ws.bo_busy,
+      (unsigned long long)(ws.bo_new_bytes >> 10), ws.bo_new_max >> 10);
    fprintf(stderr,
            "sgx stats: GEM objects %u live (%llu KiB): %u made, %u closed, %u code chunks emptied; freed and held: %u for the GPU (%llu KiB), %u cached (%llu KiB)\n",
            ws.gem_live, (unsigned long long)(ws.gem_bytes >> 10), ws.gem_made,

@@ -361,6 +361,8 @@ struct sgxws_stats {
    unsigned state_sent, state_skipped; /* draws' TA state blocks */
    unsigned bo_allocs, bo_cached, bo_busy; /* buffers allocated; from the
                                               cache; cached ones still in use */
+   uint64_t bo_new_bytes; /* the bytes of those made anew, the largest */
+   uint32_t bo_new_max;
    unsigned gem_live, gem_made, gem_closed, code_resets; /* GEM objects: live;
                                               made, closed, code chunks emptied */
    uint64_t gem_bytes;                     /* the live ones' bytes */

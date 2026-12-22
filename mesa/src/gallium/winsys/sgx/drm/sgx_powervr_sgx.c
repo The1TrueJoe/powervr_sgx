@@ -615,6 +615,8 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
       free(impl);
       return e;
    }
+   d->bo_new_bytes += bytes;
+   d->bo_new_max = MAX2(d->bo_new_max, (uint32_t)bytes);
    if (code) {
       impl->map = calloc(1, bytes);
       e = impl->map ? 0 : -ENOMEM;

@@ -7007,7 +7007,7 @@ struct loop_span {
 static void
 keep_noskip_in_r(struct sgx_ctx *c, unsigned nv, bool *ok)
 {
-   if (c->stage != MESA_SHADER_VERTEX)
+   if (c->stage != MESA_SHADER_VERTEX && c->group_own < 0)
       return;
    list_for_each_entry (struct sgx_ins, i, &c->ins, link) {
       if (!i->noskip)
@@ -8500,6 +8500,8 @@ static const struct debug_named_value sgx_debug_options[] = {
     "Write g17 (or SGX_COMPILER_GREG's g register, or =pack) as the fragment colour word or each captured vertex output"},
    {"noanyloops", SGX_DBG_NO_ANY_LOOPS,
     "Leave loops whose pixels can leave at different trips and that have no bound as they are"},
+   {"fsanyloops", SGX_DBG_FS_ANY_LOOPS,
+    "Run a fragment loop whose pixels leave at different trips and that has no bound until none of its quad's four does, as in vertex programs (an experiment, #279)"},
    {"noubocl", SGX_DBG_NO_UBO_CLAMP,
     "Leave a uniform block load's offset in a register unclamped, and an if around it a branch"},
    {"notexcolor", SGX_DBG_NO_TEX_COLOR,

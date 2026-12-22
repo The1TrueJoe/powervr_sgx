@@ -421,6 +421,41 @@ sgx_pack_varyings(struct sgx_varyings *out)
    return true;
 }
 
+/* x % (2^n - 1), x unsigned 32-bit: as 2^n = 1 mod 2^n - 1, x's n-bit
+ * digits summed, (x & d) + (x >> n) until the sum is at most 2^n, then d
+ * itself to 0.  Ands, shifts and adds: 7 for 0x7fffffff, 10 for 0xffff,
+ * where nir_lower_idiv's umul_high costs 31 (issue #354).  Not where the
+ * folds would cost as much (a small n). */
+static bool
+mersenne_umod_instr(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   uint64_t d, bound = 0xffffffff;
+   unsigned n, folds = 0;
+
+   if (alu->op != nir_op_umod || alu->def.bit_size != 32 ||
+       !nir_src_is_const(alu->src[1].src))
+      return false;
+   d = nir_src_comp_as_uint(alu->src[1].src, alu->src[1].swizzle[0]);
+   for (unsigned i = 1; i < alu->def.num_components; i++)
+      if (nir_src_comp_as_uint(alu->src[1].src, alu->src[1].swizzle[i]) != d)
+         return false;
+   if (d < 3 || d >= 0xffffffff || (d & (d + 1)))
+      return false;
+   n = util_logbase2(d + 1);
+   for (uint64_t k = bound; k > d + 1; k = d + (k >> n))
+      folds++;
+   if (3 * folds + 4 > 16)
+      return false;
+   b->cursor = nir_before_instr(&alu->instr);
+   nir_def *x = nir_ssa_for_alu_src(b, alu, 0);
+   for (; bound > d + 1; bound = d + (bound >> n))
+      x = nir_iadd(b, nir_iand_imm(b, x, d), nir_ushr_imm(b, x, n));
+   x = nir_iand_imm(b, nir_iadd(b, x, nir_ushr_imm(b, nir_iadd_imm(b, x, 1), n)),
+                    d);
+   nir_def_replace(&alu->def, x);
+   return true;
+}
+
 /* ------------------------------------------------------------------------
  * sin/cos: the hardware's fsin/fcos take quarter turns and are accurate
  * only on [-2, 2) (measured), so reduce: t = 4 * fract(x / 2pi + c) - 2, and
@@ -4039,9 +4074,11 @@ sgx_lower(struct sgx_ctx *c)
    if (c->opts->native_integers && !sgx_debug(c, SGX_DBG_NO_QUAD_LOOPS)) {
       bool q = false;
       /* (vertex programs only: no fragment program has stored to memory
-       * yet without faulting; #279) */
+       * yet without faulting; #279. fsanyloops tries them) */
       NIR_PASS(q, s, quad_loops, sgx_debug(c, SGX_DBG_LOOPS),
-               c->opts->group_k && s->info.stage == MESA_SHADER_VERTEX &&
+               c->opts->group_k &&
+                  (s->info.stage == MESA_SHADER_VERTEX ||
+                   sgx_debug(c, SGX_DBG_FS_ANY_LOOPS)) &&
                   !sgx_debug(c, SGX_DBG_NO_ANY_LOOPS));
       if (q)
          optimize(s);
@@ -4104,6 +4141,8 @@ sgx_lower(struct sgx_ctx *c)
    if (c->opts->native_integers) {
       /* no integer divide: a reciprocal and a fix-up */
       bool idiv = false;
+      NIR_PASS(_, s, nir_shader_alu_pass, mersenne_umod_instr,
+               nir_metadata_control_flow, NULL);
       NIR_PASS(idiv, s, nir_lower_idiv,
                &(nir_lower_idiv_options){.allow_fp16 = false});
       if (idiv)
