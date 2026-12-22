@@ -30,7 +30,7 @@ This page uses the fact sheet's tags plus one more:
 |---|---|
 | **Open HW** | Measured on SGX535 hardware by one of the two drivers, with its own code |
 | **Public** | From open source they cite (`psb-kmp`, gma500), which we checked is GPL |
-| **Lead** | A value one of them took from a closed driver and then ran on its hardware. It may guide a board probe. It is never a default in our code until our own read confirms it, the standing img-sgx's transcribed sequences have |
+| **Lead** | A value one of them took from a closed driver and then ran on its hardware. Joseph's standing (2026-12-22), as for img-sgx's transcribed sequences: a Lead may guide what we read and try on the board. It is never a fact here and never goes into driver code until our own board read confirms it, and a plan that uses one says it is a Lead |
 
 No closed binary was read for this page, and no address inside one is given.
 

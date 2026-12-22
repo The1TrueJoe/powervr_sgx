@@ -101,7 +101,7 @@ it goes back into reset:
    requestor) with b14 (write), and `BIF_FAULT` at the base. Then BRN_23944's pause and
    clear-fault, and a reset.
 2. **A fill through a mapped page.** One page mapped in the firmware directory on list
-   15, `BANK0` TA on list 15, `BIF_TWOD_REQ_BASE` at its window, `2D_ALPHA` set. Then a
+   15, `BANK0` TA on list 15, `BIF_TWOD_REQ_BASE` at its window, `2D_ALPHA` set (0xff00 is a **Lead**: try it, record what the board needs). Then a
    1×1-page ARGB8888 fill with no leading fence and a trailing flush, waited for on
    `2D_SOCIF` reading 0x80, `2D_BLIT_STATUS` b24 clear and `EVENT_STATUS` b27, with a
    bounded poll. The CPU reads the colour back. That proves a walk through list 15, a PTE,
