@@ -1715,13 +1715,17 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          v = c & 1 ? 0.5f + 0.5f * w : -w;
       }
       if (k->k >= SGX_K_LEVELS && k->k < SGX_K_LEVELS + SGX_K_SIZE_UNITS) {
-         /* a view's level count (sgx_program.c lower_txs): a texture of F32
-          * words is sampled at its base level alone (sgx_tex_words) */
+         /* a view's level count (sgx_program.c lower_txs, and the level
+          * clamp of lower_seamless_cube): a texture of F32 words is sampled
+          * at its base level alone (sgx_tex_words), except an NPOT cube,
+          * whose atlas holds every level, each read with a state of its own
+          * (sgx_lower_npot_cube) */
          const struct pipe_sampler_view *view =
             stage_views(ctx, stage)[k->k - SGX_K_LEVELS];
 
          word = !view || (sgx_tex_word32(view->format) &&
-                          !sgx_tex_word_chain(view->texture))
+                          !sgx_tex_word_chain(view->texture) &&
+                          !sgx_tex_npot_cube(view->texture))
                    ? 1
                    : view->u.tex.last_level - view->u.tex.first_level + 1;
          raw = true;
