@@ -1005,8 +1005,24 @@ zls_ht(const struct sgx_resource *res)
    return sgx_screen(res->base.screen)->core->host_tiled;
 }
 
-/* the CPU copy of level 0 from the ZLS buffer, sample 0 (a 4x buffer's
- * resolve: GL lets a depth/stencil resolve take any one sample) */
+/* the rows of a level's layer in the CPU copy and their stride */
+static uint8_t *
+zls_rows(struct sgx_resource *res, unsigned level, unsigned layer,
+         size_t *stride)
+{
+   enum pipe_format f = res->base.format;
+
+   *stride = level ? util_format_get_stride(f,
+                                            u_minify(res->base.width0, level))
+                   : res->stride;
+   return (uint8_t *)res->data + res->level_offset[level] +
+          (size_t)layer * *stride *
+             util_format_get_nblocksy(f, u_minify(res->base.height0, level));
+}
+
+/* the CPU copy of the attached level and layer from the ZLS buffer, sample 0
+ * (a 4x buffer's resolve: GL lets a depth/stencil resolve take any one
+ * sample) */
 static void
 zls_read(struct sgx_resource *res)
 {
@@ -1018,8 +1034,11 @@ zls_read(struct sgx_resource *res)
     * sample 0 (a depth resolve takes any one) */
    unsigned samples = res->zls_samples ? res->zls_samples
                                        : MAX2(res->base.nr_samples, 1);
-   uint32_t w = MIN2(res->zls_w, res->base.width0),
-            h = MIN2(res->zls_h, res->base.height0);
+   unsigned l = res->zls_level;
+   uint32_t w = MIN2(res->zls_w, u_minify(res->base.width0, l)),
+            h = MIN2(res->zls_h, u_minify(res->base.height0, l));
+   size_t stride;
+   uint8_t *rows = zls_rows(res, res->zls_level, res->zls_layer, &stride);
    const float *depth = (const float *)res->zls.map;
    const uint8_t *st = (const uint8_t *)res->zls.map +
                        sgxws_zls_pixels(res->zls_w, res->zls_h, ht) * samples * 4;
@@ -1027,7 +1046,7 @@ zls_read(struct sgx_resource *res)
    uint8_t *sr = malloc(w);
 
    for (uint32_t y = 0; y < h && zr && sr; y++) {
-      uint8_t *row = (uint8_t *)res->data + y * res->stride;
+      uint8_t *row = rows + y * stride;
 
       for (uint32_t x = 0; x < w; x++) {
          uint32_t i = zls_index(ht, res->zls_w, res->zls_h, samples, x, y, 0);
@@ -1044,8 +1063,9 @@ zls_read(struct sgx_resource *res)
    free(sr);
 }
 
-/* the ZLS buffer from the CPU copy of level 0, every sample, laid out for a
- * render of the resource's size, which then loads it (zls_target) */
+/* the ZLS buffer from the CPU copy of the attached level and layer, every
+ * sample, laid out for a render of the level's size, which then loads it
+ * (zls_target) */
 static int
 zls_write(struct sgx_context *ctx, struct sgx_resource *res)
 {
@@ -1053,7 +1073,11 @@ zls_write(struct sgx_context *ctx, struct sgx_resource *res)
    enum pipe_format f = res->base.format;
    const struct util_format_description *d = util_format_description(f);
    unsigned samples = MAX2(res->base.nr_samples, 1);
-   uint32_t w = res->base.width0, h = res->base.height0;
+   uint32_t w = u_minify(res->base.width0, res->zls_level),
+            h = u_minify(res->base.height0, res->zls_level);
+   size_t stride;
+   const uint8_t *rows =
+      zls_rows(res, res->zls_level, res->zls_layer, &stride);
    bool ht = zls_ht(res);
    uint32_t bytes = align(sgxws_zls_pixels(w, h, ht) * 5 * samples, 4096);
 
@@ -1081,7 +1105,7 @@ zls_write(struct sgx_context *ctx, struct sgx_resource *res)
    uint8_t *sr = malloc(w);
 
    for (uint32_t y = 0; y < h && zr && sr; y++) {
-      const uint8_t *row = (const uint8_t *)res->data + y * res->stride;
+      const uint8_t *row = rows + y * stride;
 
       if (util_format_has_depth(d))
          util_format_unpack_z_float(f, zr, row, w);
@@ -1256,9 +1280,10 @@ sgx_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
          ctx->stats.rb_ns += os_time_get_nano() - t;
    }
    /* A depth/stencil buffer's renders keep their results in its ZLS buffer:
-    * the CPU copy catches up from it (level 0 only: renders write no other) */
-   if (util_format_is_depth_or_stencil(prsc->format) && !level &&
-       prsc->target != PIPE_BUFFER && !(usage & PIPE_MAP_UNSYNCHRONIZED) &&
+    * the CPU copy catches up from it (the attached level's) */
+   if (util_format_is_depth_or_stencil(prsc->format) &&
+       level == res->zls_level && prsc->target != PIPE_BUFFER &&
+       !(usage & PIPE_MAP_UNSYNCHRONIZED) &&
        !(usage & PIPE_MAP_DISCARD_WHOLE_RESOURCE))
       zls_sync_for_map(ctx, res);
    /* A texture write lands in the CPU copy; the unmap puts it on the device
@@ -1540,20 +1565,49 @@ sgx_resource_vol_store(struct sgx_context *ctx)
    ctx->vol_dirty = false;
 }
 
+/* a 1D or 2D depth texture, or an array of them: its ZLS buffer holds one
+ * level's layer at a time */
+static bool
+zls_texture(const struct sgx_resource *res)
+{
+   enum pipe_texture_target t = res->base.target;
+
+   return res->data && sgx_tex_depth(res->base.format) &&
+          (t == PIPE_TEXTURE_1D || t == PIPE_TEXTURE_1D_ARRAY ||
+           t == PIPE_TEXTURE_2D || t == PIPE_TEXTURE_2D_ARRAY);
+}
+
 /* A depth texture a render stored into: the depth is in its ZLS buffer
  * only, so before a draw samples it, the ZLS buffer is read into the CPU
- * copy and level 0's sampled copy is rewritten from it (fbo-depthtex), also
- * when a map (glReadPixels) already brought the CPU copy up. */
+ * copy and the attached level's sampled copy is rewritten from it
+ * (fbo-depthtex), also when a map (glReadPixels) already brought the CPU
+ * copy up. */
 void
 sgx_resource_zls_for_sampling(struct sgx_context *ctx, struct sgx_resource *res)
 {
    if (!(res->zls_stored || res->zls_unsampled) || !res->zls.map ||
-       !res->data || !res->zls_w || !sgx_tex_depth(res->base.format) ||
-       res->base.target != PIPE_TEXTURE_2D || res->base.array_size > 1)
+       !res->zls_w || !zls_texture(res))
       return;
    zls_sync_for_map(ctx, res);
-   tex_write(ctx, res, 0, 0, 0, 0, ~0u, ~0u);
+   tex_write(ctx, res, res->zls_level, res->zls_layer, 0, 0, ~0u, ~0u);
    res->zls_unsampled = false;
+}
+
+void
+sgx_resource_zls_attach(struct sgx_context *ctx, struct sgx_resource *res,
+                        unsigned level, unsigned layer)
+{
+   if ((level == res->zls_level && layer == res->zls_layer) ||
+       !zls_texture(res))
+      return;
+   /* what was rendered into the other level or layer goes into the
+    * texture, then the buffer takes this one's depth for the next render
+    * to load (tex-miplevel-selection's shadow samplers) */
+   sgx_resource_zls_for_sampling(ctx, res);
+   res->zls_level = level;
+   res->zls_layer = layer;
+   res->zls_w = res->zls_h = 0;
+   zls_write(ctx, res);
 }
 
 bool
@@ -1687,7 +1741,8 @@ sgx_transfer_unmap(struct pipe_context *pctx, struct pipe_transfer *ptrans)
    /* and a write to a depth/stencil buffer goes into its ZLS buffer, which
     * the next render of its size loads (DrawPixels, CopyPixels, blits) */
    if (util_format_is_depth_or_stencil(ptrans->resource->format) &&
-       !ptrans->level && ptrans->resource->target != PIPE_BUFFER &&
+       ptrans->level == res->zls_level &&
+       ptrans->resource->target != PIPE_BUFFER &&
        (ptrans->usage & PIPE_MAP_WRITE) && res->data)
       zls_write(ctx, res);
    /* the CPU wrote a buffer another device shares: the next job flushes it */

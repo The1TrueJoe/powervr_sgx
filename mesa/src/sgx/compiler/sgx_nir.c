@@ -366,6 +366,111 @@ sgx_assign_varyings(nir_shader *nir, bool vertex, struct sgx_varyings *out)
    sgx_pack_varyings(out);
 }
 
+/* The packing below as a search, for a layout the first fit leaves no room
+ * in though its components fit (dEQP-GLES3 transform_feedback.random*: 36
+ * and 39 of the 40).  Largest varying first, each tried at every set and
+ * component; a set holds flat varyings or interpolated ones, not both (a
+ * mixed set is iterated, sgx_iter.flat), unless no layout keeps them apart.
+ * At most PACK_STEPS placements: a program that needs more fails to link. */
+#define PACK_STEPS 100000
+
+struct pack_state {
+   struct sgx_varyings *out;
+   uint8_t order[ARRAY_SIZE(((struct sgx_varyings *)0)->v)];
+   uint8_t used[SGX_MAX_SETS], kind[SGX_MAX_SETS];
+   unsigned steps, left;
+   bool kinds;
+};
+
+static bool
+pack_place(struct pack_state *p, unsigned k)
+{
+   if (k == p->out->n)
+      return true;
+   struct sgx_varying *v = &p->out->v[p->order[k]];
+   unsigned mask = (1u << v->comps) - 1, room = 0, need = v->rows * v->comps;
+   uint8_t kind = v->flat ? 1 : 2;
+
+   for (unsigned st = 0; st < SGX_MAX_SETS; st++)
+      room += 4 - util_bitcount(p->used[st]);
+   if (room < p->left)
+      return false;
+   for (unsigned st = 0; st + v->rows <= SGX_MAX_SETS; st++) {
+      for (unsigned c = 0; c + v->comps <= 4; c++) {
+         uint8_t kinds[SGX_MAX_SETS];
+         bool ok = true;
+
+         for (unsigned r = 0; r < v->rows && ok; r++) {
+            ok = !(p->used[st + r] & mask << c) &&
+                 (!p->kinds || !p->kind[st + r] || p->kind[st + r] == kind);
+         }
+         if (!ok)
+            continue;
+         if (++p->steps > PACK_STEPS)
+            return false;
+         memcpy(kinds, p->kind, sizeof(kinds));
+         for (unsigned r = 0; r < v->rows; r++) {
+            p->used[st + r] |= mask << c;
+            p->kind[st + r] = kind;
+         }
+         v->set = st;
+         v->comp = c;
+         p->left -= need;
+         if (pack_place(p, k + 1))
+            return true;
+         p->left += need;
+         for (unsigned r = 0; r < v->rows; r++)
+            p->used[st + r] &= ~(mask << c);
+         memcpy(p->kind, kinds, sizeof(kinds));
+      }
+   }
+   return false;
+}
+
+static bool
+pack_search(struct sgx_varyings *out)
+{
+   struct pack_state p = {.out = out};
+
+   for (unsigned i = 0; i < out->n; i++) {
+      unsigned j = i, sz = out->v[i].rows * out->v[i].comps;
+
+      /* (stable: rows * comps, then rows, falling) */
+      while (j && (out->v[p.order[j - 1]].rows * out->v[p.order[j - 1]].comps < sz ||
+                   (out->v[p.order[j - 1]].rows * out->v[p.order[j - 1]].comps == sz &&
+                    out->v[p.order[j - 1]].rows < out->v[i].rows))) {
+         p.order[j] = p.order[j - 1];
+         j--;
+      }
+      p.order[j] = i;
+   }
+   for (int kinds = 1; kinds >= 0; kinds--) {
+      memset(p.used, 0, sizeof(p.used));
+      memset(p.kind, 0, sizeof(p.kind));
+      if (out->point_size) {
+         p.used[0] = 0xf;
+         p.kind[0] = 3;
+      }
+      p.left = 0;
+      for (unsigned i = 0; i < out->n; i++)
+         p.left += out->v[i].rows * out->v[i].comps;
+      p.steps = 0;
+      p.kinds = kinds;
+      if (!pack_place(&p, 0))
+         continue;
+      memset(out->set_comps, 0, sizeof(out->set_comps));
+      if (out->point_size)
+         out->set_comps[0] = 2;
+      for (unsigned i = 0; i < out->n; i++)
+         for (unsigned r = 0; r < out->v[i].rows; r++)
+            out->set_comps[out->v[i].set + r] =
+               MAX2(out->set_comps[out->v[i].set + r],
+                    out->v[i].comp + out->v[i].comps);
+      return true;
+   }
+   return false;
+}
+
 bool
 sgx_pack_varyings(struct sgx_varyings *out)
 {
@@ -411,7 +516,7 @@ sgx_pack_varyings(struct sgx_varyings *out)
          }
       }
       if (!placed)
-         return false;
+         return pack_search(out);
       for (unsigned r = 0; r < v->rows; r++) {
          used[v->set + r] |= mask << v->comp;
          out->set_comps[v->set + r] =
@@ -2103,6 +2208,7 @@ quad_innermost(nir_block *blk)
 struct quad_plan {
    unsigned trips;
    bool counted, any;
+   unsigned every; /* any: the group votes every this many trips (2^n) */
 };
 
 /* a counter from a constant up by a constant step: its start and step */
@@ -2202,6 +2308,11 @@ quad_range_bound(nir_shader *s, nir_loop *loop, struct quad_plan *plan)
 /* a loop run until none of its group's four runs stops here all the same: a
  * vote gone wrong can't run it away (a GPU timeout) */
 #define QUAD_ANY_TRIPS 65536
+/* a loop run until none of its group's four runs votes on that every this
+ * many trips, not each one: a vote is a store, a load and a wait, which
+ * cost a short body more than the trips a done group runs on (held) till the
+ * next one.  SGX_COMPILER_VOTE_EVERY sets it (a power of two, 1 to 64) */
+#define QUAD_ANY_EVERY 4
 
 /* why the loop can't run to its bound for the whole quad, or NULL; with
  * any_ok, a loop without one runs until none of its group's four does */
@@ -2409,12 +2520,24 @@ quad_loop(nir_loop *loop, const struct quad_plan *plan)
    if (plan->any) {
       /* until none of the group runs: one instance decides each branch for
        * its group's four, so they share their flags first (quad_vote_any,
-       * through the group's slots in memory) */
+       * through the group's slots in memory).  Only every plan->every
+       * trips, and not before the first (every flag is set then): the trip
+       * count is the group's own, so the test is the same for its four */
       b.cursor = nir_after_phis(header);
+      nir_def *at = nir_ine_imm(&b, &trip->def, 0);
+
+      if (plan->every > 1)
+         at = nir_iand(&b, at,
+                       nir_ieq_imm(&b, nir_iand_imm(&b, &trip->def,
+                                                    plan->every - 1),
+                                   0));
+      nir_push_if(&b, nir_ior(&b, at, nir_uge_imm(&b, &trip->def,
+                                                   QUAD_ANY_TRIPS)));
       nir_push_if(&b, nir_ior(&b, nir_inot(&b, nir_quad_vote_any(&b, 1, &live->def)),
                               nir_uge_imm(&b, &trip->def, QUAD_ANY_TRIPS)));
       nir_jump(&b, nir_jump_break);
       nir_block *last = nir_cursor_current_block(b.cursor);
+      nir_pop_if(&b, NULL);
       nir_pop_if(&b, NULL);
       for (unsigned i = 0; i < n_out; i++)
          quad_add_src(outs[i], last, &keep[i]->def);
@@ -2484,7 +2607,7 @@ quad_analyze(nir_shader *s, nir_function_impl *impl)
 }
 
 static bool
-quad_loops(nir_shader *s, bool report, bool any_ok)
+quad_loops(nir_shader *s, bool report, bool any_ok, unsigned every)
 {
    bool progress = false;
    struct set *done = _mesa_pointer_set_create(NULL);
@@ -2495,6 +2618,7 @@ quad_loops(nir_shader *s, bool report, bool any_ok)
          nir_loop *l = quad_find(s, &impl->body, false, any_ok, done, &plan);
          if (!l)
             break;
+         plan.every = every;
          if (report)
             quad_report(s, &plan, NULL);
          quad_loop(l, &plan);
@@ -4075,11 +4199,17 @@ sgx_lower(struct sgx_ctx *c)
       bool q = false;
       /* (vertex programs only: no fragment program has stored to memory
        * yet without faulting; #279. fsanyloops tries them) */
+      const char *ev = getenv("SGX_COMPILER_VOTE_EVERY");
+      unsigned every = ev ? (unsigned)atoi(ev) : QUAD_ANY_EVERY;
+
+      if (!every || every > 64 || (every & (every - 1)))
+         every = QUAD_ANY_EVERY;
       NIR_PASS(q, s, quad_loops, sgx_debug(c, SGX_DBG_LOOPS),
                c->opts->group_k &&
                   (s->info.stage == MESA_SHADER_VERTEX ||
                    sgx_debug(c, SGX_DBG_FS_ANY_LOOPS)) &&
-                  !sgx_debug(c, SGX_DBG_NO_ANY_LOOPS));
+                  !sgx_debug(c, SGX_DBG_NO_ANY_LOOPS),
+               every);
       if (q)
          optimize(s);
    }
