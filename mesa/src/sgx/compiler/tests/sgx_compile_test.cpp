@@ -1201,6 +1201,55 @@ TEST_F(sgx_compile_test, fragment_dependent_sample)
       EXPECT_FALSE(out.iters[i].sample) << "a PDS sample";
 }
 
+/* an else arm that starts with a dependent sample (its coordinate from
+ * before the if, piglit texwrap's shape): the sample sits at the label, after
+ * it, so the driver's branch to the label runs it (not pre_label) */
+TEST_F(sgx_compile_test, fragment_dependent_sample_at_else_label)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *uv =
+      var(nir_var_shader_in, glsl_vec_type(2), "uv", VARYING_SLOT_VAR0);
+   nir_variable *u = var(nir_var_uniform, glsl_float_type(), "mode", -1);
+   nir_variable *smp =
+      var(nir_var_uniform,
+          glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+          "t", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   nir_def *c = nir_load_var(&b, uv);
+   nir_def *coord = nir_fadd_imm(&b, nir_fmul(&b, c, c), 0.1);
+   struct nir_tex_builder tb = {};
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = GLSL_SAMPLER_DIM_2D;
+   tb.dest_type = nir_type_float32;
+   nir_push_if(&b, nir_flt_imm(&b, nir_load_var(&b, u), 0.5));
+   tb.coord = nir_fmul_imm(&b, coord, 0.5);
+   nir_store_var(&b, col, nir_build_tex_struct(&b, nir_texop_tex, tb), 0xf);
+   nir_push_else(&b, NULL);
+   tb.coord = coord;
+   nir_store_var(&b, col, nir_build_tex_struct(&b, nir_texop_tex, tb), 0xf);
+   nir_pop_if(&b, NULL);
+
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   ASSERT_GT(out.n_flow, 0u) << disasm();
+   ASSERT_EQ(out.n_samples, 2u);
+   unsigned at_label = 0;
+   for (unsigned k = 0; k < out.n_samples; k++) {
+      EXPECT_TRUE(out.samples[k].dependent);
+      for (unsigned i = 0; i < out.n_blocks; i++) {
+         if (out.blocks[i].kind == SGX_BLOCK_LABEL &&
+             out.blocks[i].at == out.samples[k].at) {
+            at_label++;
+            EXPECT_FALSE(out.samples[k].pre_label) << "sample " << k;
+         }
+      }
+   }
+   EXPECT_GT(at_label, 0u) << "no sample at a label: the test lost its shape";
+}
+
 /* vertex texture fetch (ISA.md "Vertex texture fetch"): a vertex program's
  * texture2D is a dependent smp at LOD c48 (0.0), no derivatives there, with
  * its own texture state block (the driver puts it in the vertex SA) */

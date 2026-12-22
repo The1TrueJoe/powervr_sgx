@@ -10,6 +10,7 @@
 #include "renderonly/renderonly.h"
 #include "util/format/u_format.h"
 #include "util/log.h"
+#include "util/os_misc.h"
 #include "util/u_debug.h"
 #include "util/u_memory.h"
 #include "util/u_screen.h"
@@ -277,6 +278,10 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * EXT_texture_swizzle, and the swizzle parameters glamor sets on GLES
     * (patch 0005) */
    caps->texture_swizzle = true;
+   /* the border color comes from the program after the swizzle has gone on
+    * the texel (sgx_program.c lower_border): st swizzles it (piglit texwrap
+    * bordercolor swizzled) */
+   caps->texture_border_color_quirk = PIPE_QUIRK_TEXTURE_BORDER_COLOR_SWIZZLE_NV50;
    /* GPU resets reported (sgx_get_device_reset_status): ARB_robustness */
    caps->device_reset_status_query = true;
    /* ES 3.0's 15 varying vectors and more, over the ten sets' 40
@@ -293,6 +298,12 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * which is what a GL_STENCIL_INDEX8 renderbuffer needs to be complete */
    caps->depth_stencil_combine = true;
    caps->uma = true;
+   /* system RAM backs every buffer (the general heap's 2.8 GB of GPU
+    * addresses take what the texture heap can't), so the share of it
+    * other UMA drivers report. 0 left wined3d's default budget, which
+    * a D3D8 game ran out of (#72) */
+   caps->video_memory =
+      os_get_gpu_heap_size(OS_GPU_HEAP_SIZE_HEURISTIC, NULL) >> 20;
    /* the kernel's scheduler takes a context's priority (glamor asks for
     * high, so X's copies don't queue behind a game's frames) */
    if (screen->info->priorities)

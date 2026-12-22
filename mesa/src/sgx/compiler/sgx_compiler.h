@@ -351,6 +351,10 @@ struct sgx_sample_info {
    /* dependent: the state is the program's, its 4 words in r<state_r> on
     * (a texture_handle source), not the block above */
    uint8_t state_in_r, state_r;
+   /* dependent: it ends the code before a label at the same index (an if's
+    * then arm that ends in it): a branch to the label doesn't run it, but
+    * does run the samples after the label */
+   uint8_t pre_label;
    uint64_t smp; /* dependent: the smp, destination r0, texture state #0 */
 };
 
