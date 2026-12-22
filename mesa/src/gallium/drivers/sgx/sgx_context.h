@@ -98,6 +98,11 @@ static_assert(SGX_K_POLYOFF < SGX_K_RT_SIZE && SGX_K_RT_SIZE + 2 <= SGX_K_SIZE,
 #define SGX_K_UBO          2104
 #define SGX_UBO_BYTES      65536 /* a block's size, GL_MAX_UNIFORM_BLOCK_SIZE */
 #define SGX_MAX_UBOS       12 /* load_ubo's blocks 0-11: constant buffers 1-12 */
+/* varyings in memory (docs/GL3.md "Varyings past the ten sets"): the
+ * draw piece's record block address at SGX_K_SPILL (both stages), then
+ * corners A's and B's byte offsets from the provoking record (fragment), raw
+ * words */
+#define SGX_K_SPILL        2116
 /* unit u's level count (textureQueryLevels, and the compiler's own level
  * choice for word-by-word fetches) at SGX_K_LEVELS + u, a raw integer */
 #define SGX_K_LEVELS       2120
@@ -151,6 +156,9 @@ static_assert(SGX_MAX_VS_CONST_DWORDS <= SGX_K_TEXSIZE,
               "the driver's constants are past every uniform");
 static_assert(SGX_MAX_FS_CONST_DWORDS <= SGX_K_TEXSIZE,
               "in a fragment program too");
+static_assert(SGX_K_UBO + SGX_MAX_UBOS <= SGX_K_SPILL &&
+                 SGX_K_SPILL + 3 <= SGX_K_LEVELS,
+              "the record block between the uniform blocks and the levels");
 static_assert(SGX_K_LEVELS + SGX_K_SIZE_UNITS <= SGX_K_TEXSTATE,
               "a unit's level count before the array state");
 static_assert(SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * SGX_K_SIZE_UNITS <=
@@ -436,6 +444,10 @@ struct sgx_pipe_shader {
     * into all 8 doesn't compile them again every time) */
    struct sgx_pipe_shader *variants_srgb[16];
    unsigned next_variant_srgb;
+   /* vertex: the spill input (attribute slot + 1, 0: no varyings in
+    * memory): the vertex's record in the piece, its primitive's provoking
+    * record and its weights (sgx_draw.c spill_vertex) */
+   unsigned spill_slot;
 };
 
 struct sgx_vertex_elements {
@@ -683,6 +695,13 @@ struct sgx_context {
     * frame */
    uint32_t vis_reg_seq[8];
    bool vis_reg_used[8];
+   /* SGX_K_SPILL's place in each stage's constants (fill_consts: index,
+    * -1 none; and memory block word, 0 none), for the record block each
+    * draw piece gets (sgx_draw.c spill_ubos); the draw's primitive's
+    * vertices (1, 2, 3) for the fragment program's corner offsets */
+   int spill_sa[2];
+   unsigned spill_mem[2];
+   unsigned spill_per;
 };
 
 /* a transform feedback buffer: where the next vertex goes, in bytes from

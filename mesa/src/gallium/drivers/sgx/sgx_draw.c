@@ -996,6 +996,8 @@ struct fetch {
    bool vertex_id, vertex_id_int;
    /* transform feedback's slot input: filled by xfb_draw, not fetched */
    bool xfb_slot;
+   /* the spill input: filled by spill_vertex, not fetched */
+   bool spill_slot;
    struct sgx_resource *res; /* the buffer, NULL for client memory */
    uint32_t offset;          /* where in it */
    unsigned vb;              /* its vertex buffer binding */
@@ -1022,6 +1024,7 @@ setup_fetch(struct sgx_context *ctx, unsigned e, struct fetch *f)
    f->raw = false;
    f->vertex_id = false;
    f->xfb_slot = false;
+   f->spill_slot = false;
    if (vb->is_user_buffer) {
       f->base = vb->buffer.user;
    } else if (vb->buffer.resource) {
@@ -1069,6 +1072,17 @@ setup_xfb_slot(struct fetch *f)
    f->stride = 4;
 }
 
+/* the spill input (sgx_program.c, sgx_pipe_shader.spill_slot): filled by
+ * spill_vertex */
+static void
+setup_spill_slot(struct fetch *f)
+{
+   memset(f, 0, sizeof(*f));
+   f->spill_slot = true;
+   f->format = PIPE_FORMAT_R32G32B32A32_UINT;
+   f->stride = 16;
+}
+
 /* bytes bytes from src to dst, a constant size each for the common ones so
  * the copy is inlined: a libc call a vertex costs more, and its cost moves
  * with where the code lands */
@@ -1100,7 +1114,7 @@ fetch_vertex(const struct fetch *f, unsigned index, uint32_t *out)
    const uint8_t *src = f->base + (size_t)index * f->stride;
    float v[4] = {0, 0, 0, 1};
 
-   if (f->xfb_slot) {
+   if (f->xfb_slot || f->spill_slot) {
       out[0] = out[1] = out[2] = out[3] = 0;
       return;
    }
@@ -1733,6 +1747,24 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
                    ? g->va - 4 +
                         (stage == MESA_SHADER_VERTEX ? 0 : SGX_GROUP_BYTES)
                    : 0;
+         raw = true;
+      } else if (k->k == SGX_K_SPILL) {
+         /* the record block's address: each draw piece's own (spill_ubos) */
+         unsigned fs = stage == MESA_SHADER_FRAGMENT;
+
+         ctx->spill_sa[fs] = k->slot != 0xffff ? (int)(base + k->slot) : -1;
+         ctx->spill_mem[fs] = mem ? k->mem : 0;
+         word = 0;
+         raw = true;
+      } else if (k->k == SGX_K_SPILL + 1 || k->k == SGX_K_SPILL + 2) {
+         /* corners A's and B's bytes from the provoking record
+          * (spill_vertex): a triangle's -2 and -1 records, a line's -1 and -1,
+          * a point's 0 and 0 */
+         int per = ctx->spill_per ? (int)ctx->spill_per : 3;
+         int a = 1 - per, b = per == 3 ? -1 : a;
+         int bytes = so->vary ? (int)so->vary->mem_dwords * 4 : 0;
+
+         word = (uint32_t)((k->k == SGX_K_SPILL + 1 ? a : b) * bytes);
          raw = true;
       } else if (stage == MESA_SHADER_VERTEX && k->k >= SGX_K_XFB &&
                  k->k < SGX_K_XFB + PIPE_MAX_SO_BUFFERS) {
@@ -2513,6 +2545,72 @@ xfb_scratch(struct sgx_context *ctx)
    return true;
 }
 
+/* Varyings in memory (docs/GL3.md "Varyings past the ten sets"): a
+ * piece's vertex i (whole primitives of per vertices, the provoking one at
+ * the first place with flatshade_first, else the last) gets its record in
+ * the piece, its primitive's provoking record P and its weights: the
+ * provoking vertex's record is P = per * p + per - 1, weights (0, 0); the
+ * others' per * p and per * p + 1, weights (1, 0) and (0, 1) */
+static void
+spill_vertex(uint32_t *dst, unsigned i, unsigned per, bool first)
+{
+   unsigned p = i / per, c = i % per, pc = first ? 0 : per - 1;
+   unsigned rec = per * p + per - 1;
+   float b0 = 0.0f, b1 = 0.0f;
+
+   if (c != pc) {
+      unsigned k = c < pc ? c : c - 1;
+
+      rec = per * p + k;
+      b0 = k == 0 ? 1.0f : 0.0f;
+      b1 = k == 1 ? 1.0f : 0.0f;
+   }
+   dst[0] = rec;
+   dst[1] = fui((float)(per * p + per - 1));
+   dst[2] = fui(b0);
+   dst[3] = fui(b1);
+}
+
+/* vertices a piece holds: whole points, lines and triangles, its records at
+ * most 64 KiB */
+static unsigned
+spill_piece(const struct sgx_pipe_shader *vs)
+{
+   unsigned dw = vs->vary ? MAX2(vs->vary->mem_dwords, 1u) : 1;
+
+   return CLAMP(16384 / dw / 6 * 6, 6, 3072);
+}
+
+/* the piece's record block, in both programs (sgx_frame.c ubo_copy: the two
+ * with the same tag share one), after the draw's uniform blocks */
+static void
+spill_ubos(struct sgx_context *ctx, struct sgxws_draw *d, unsigned bytes)
+{
+   static const uint32_t tag;
+   unsigned n = 0;
+
+   for (unsigned i = 0; i < d->n_ubos; i++)
+      if (!ctx->draw_ubos[i].scratch)
+         ctx->draw_ubos[n++] = ctx->draw_ubos[i];
+   for (unsigned s = 0; s < 2 && n < SGXWS_MAX_UBOS; s++) {
+      struct sgxws_ubo *u = &ctx->draw_ubos[n];
+
+      if (ctx->spill_sa[s] < 0 && !ctx->spill_mem[s])
+         continue;
+      memset(u, 0, sizeof(*u));
+      u->data = &tag;
+      u->bytes = MAX2(bytes, 16u);
+      u->scratch = true;
+      u->fs = s;
+      u->sa = ctx->spill_sa[s];
+      u->mem = ctx->spill_mem[s];
+      n++;
+   }
+   ctx->n_draw_ubos = n;
+   d->ubos = ctx->draw_ubos;
+   d->n_ubos = n;
+}
+
 /* Transform feedback (sgx_xfb, docs/GL3.md H4): the draw as a list of
  * its primitives' vertices in GL's order (expanded_vertex: a strip's odd
  * triangles t+1, t, t+2, a fan's 0, t+1, t+2), each gathered on its own with
@@ -2584,7 +2682,8 @@ xfb_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
        xfb_scratch(ctx))
       total = full;
 
-   const unsigned piece = 3072; /* whole points, lines and triangles */
+   /* whole points, lines and triangles */
+   const unsigned piece = vs->spill_slot ? spill_piece(vs) : 3072;
    for (unsigned p0 = 0, np; p0 < total; p0 += np) {
       /* the vertex constants again, with these addresses: the buffers', then
        * the scratch's past the room */
@@ -2630,12 +2729,16 @@ xfb_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
             fetch_vertex(&f[e], index, dst);
             if (f[e].xfb_slot)
                dst[0] = i < out ? i : 0;
+            if (f[e].spill_slot)
+               spill_vertex(dst, i - p0, per, first);
             dst += f[e].dwords;
          }
       }
       d->verts = v;
       d->count = np;
       d->indices = NULL;
+      if (vs->spill_slot)
+         spill_ubos(ctx, d, np * vs->vary->mem_dwords * 4);
       SGX_DBG(DRAW, "xfb draw %s: vertices %u-%u of %u, %u captured%s\n",
               u_prim_name(mode), p0, p0 + np - 1, total, out,
               repeat ? " (repeat)" : "");
@@ -2656,6 +2759,90 @@ xfb_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
          fprintf(stderr, "sgx: capture of %u vertices dropped\n", np);
    }
    return repeat ? 0 : out;
+}
+
+/* A draw whose programs pass varyings in memory (sgx_pipe_shader.spill_slot):
+ * a list of its primitives' vertices, each gathered on its own with its
+ * spill input, in pieces of whole primitives, each piece its own record
+ * block (spill_ubos).  Turned as xfb_draw turns them, so the provoking
+ * vertex is first or last; inputs only flat outputs read (flat_draw's)
+ * from it */
+static void
+spill_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
+           const struct pipe_draw_start_count_bias *draw, const void *indices,
+           const struct fetch *f, unsigned n_fetch, unsigned vertex_dwords,
+           struct sgxws_draw *d, const struct sgx_pipe_shader *vs,
+           uint32_t flat_inputs)
+{
+   enum mesa_prim mode = info->mode;
+   unsigned count = draw->count, per, out;
+   bool list = mode == MESA_PRIM_POINTS || mode == MESA_PRIM_LINES ||
+               mode == MESA_PRIM_TRIANGLES;
+   bool first = ctx->rasterizer && ctx->rasterizer->base.flatshade_first;
+
+   if (!u_trim_pipe_prim(mode, &count))
+      return;
+   out = list ? count : expanded_count(mode, count);
+   switch (u_reduced_prim(mode)) {
+   case MESA_PRIM_POINTS:
+      d->prim = SGXWS_POINTS;
+      per = 1;
+      break;
+   case MESA_PRIM_LINES:
+      d->prim = SGXWS_LINES;
+      per = 2;
+      break;
+   default:
+      d->prim = SGXWS_TRIANGLES;
+      per = 3;
+      break;
+   }
+
+   const unsigned piece = spill_piece(vs);
+   for (unsigned p0 = 0; p0 < out; p0 += piece) {
+      unsigned np = MIN2(piece, out - p0);
+      uint32_t *v = staging(ctx, (size_t)np * vertex_dwords);
+
+      if (!v)
+         return;
+      for (unsigned i = p0; i < p0 + np; i++) {
+         unsigned prim = i / per, c = i % per,
+                  pc = provoking_corner(mode, per, prim, first);
+         unsigned k = i, kp = prim * per + pc;
+
+         if (!list) {
+            k = expanded_vertex(
+               mode, prim * per + (c + pc + 1 + (first ? per - 1 : 0)) % per,
+               out);
+            kp = expanded_vertex(mode, kp, out);
+         }
+         uint32_t index = info->index_size
+                             ? get_index(info, indices, draw->start + k) +
+                                  draw->index_bias
+                             : draw->start + k;
+         uint32_t pindex = info->index_size
+                              ? get_index(info, indices, draw->start + kp) +
+                                   draw->index_bias
+                              : draw->start + kp;
+         uint32_t *dst = v + (size_t)(i - p0) * vertex_dwords;
+
+         for (unsigned e = 0; e < n_fetch; e++) {
+            fetch_vertex(&f[e], flat_inputs >> e & 1 ? pindex : index, dst);
+            if (f[e].spill_slot)
+               spill_vertex(dst, i - p0, per, first);
+            dst += f[e].dwords;
+         }
+      }
+      d->verts = v;
+      d->count = np;
+      d->indices = NULL;
+      d->n_indices = 0;
+      spill_ubos(ctx, d, np * vs->vary->mem_dwords * 4);
+      SGX_DBG(DRAW, "spill draw %s: vertices %u-%u of %u, %u words a vertex\n",
+              u_prim_name(mode), p0, p0 + np - 1, out, vs->vary->mem_dwords);
+      if (sgxws_draw(ctx->hw, d))
+         fprintf(stderr, "sgx: draw of %u vertices dropped\n", np);
+   }
 }
 
 /* A draw whose vertex program has flat outputs read from inputs nothing
@@ -3120,6 +3307,13 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
 
    if (indirect || !ctx->vs || !ctx->fs)
       SKIP("indirect, or no vertex or fragment shader");
+   /* varyings in memory: where the constants put the record block, and the
+    * primitive's vertices for the corners (fill_consts) */
+   ctx->spill_sa[0] = ctx->spill_sa[1] = -1;
+   ctx->spill_mem[0] = ctx->spill_mem[1] = 0;
+   ctx->spill_per = u_reduced_prim(info->mode) == MESA_PRIM_POINTS  ? 1
+                    : u_reduced_prim(info->mode) == MESA_PRIM_LINES ? 2
+                                                                    : 3;
     /* GL_SAMPLE_COVERAGE or GL_SAMPLE_ALPHA_TO_COVERAGE on a 4x target: the
      * fragment program emulates the coverage (lower_coverage) */
     {
@@ -3299,6 +3493,14 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          if (!raw && !(vs = sgx_vs_for(ctx, ctx->vs, vfs, NULL, points,
                                       clip_halfz, poly_off)))
             SKIP("no vertex shader variant");
+         /* (varyings in memory: gathered, its spill input past the
+          * elements) */
+         if (raw && vs->spill_slot) {
+            raw = false;
+            if (!(vs = sgx_vs_for(ctx, ctx->vs, vfs, NULL, points, clip_halfz,
+                                  poly_off)))
+               SKIP("no vertex shader variant");
+         }
       }
       if (vfs)
          st.sprite = fs->reads_pointcoord && info->mode == MESA_PRIM_POINTS;
@@ -3567,6 +3769,8 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          setup_vertex_id(&f[e], ctx->vs->vertex_id_int);
       else if (compiled && cvs->xfb_slot == e + 1)
          setup_xfb_slot(&f[e]);
+      else if (compiled && cvs->spill_slot == e + 1)
+         setup_spill_slot(&f[e]);
       else if (!setup_fetch(ctx, src, &f[e]))
          SKIP("a vertex input it can't fetch");
       if (compiled) {
@@ -3673,7 +3877,8 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       sgxws_use_bo(ctx->hw, &ctx->xfb_scratch, true);
    /* (not a capture: xfb_draw sets the buffers' addresses a draw at a time,
     * and the vertex program's stores went to 0 without them) */
-   if (num_draws > 1 && prim != SGXWS_POINTS && !flat_inputs &&
+   bool spill = compiled && cvs->spill_slot;
+   if (num_draws > 1 && prim != SGXWS_POINTS && !flat_inputs && !spill &&
        !(xfb && ctx->xfb_pass != SGX_XFB_DRAW) &&
        !(sgx_drv_debug & SGX_DEBUG_NO_MERGE) &&
        merged_draw(ctx, info, draws, num_draws, indices, f, n_fetch,
@@ -3687,6 +3892,19 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       /* only whole primitives: the VDM takes the count as it is */
       if (!u_trim_pipe_prim(info->mode, &count))
          continue;
+      if (spill && !(xfb && ctx->xfb_pass != SGX_XFB_DRAW)) {
+         /* (batched instances: one at a time, batch_draw's flat way) */
+         for (unsigned k = 0; k < MAX2(ctx->batch_instances, 1u); k++) {
+            struct fetch fk[PIPE_MAX_ATTRIBS];
+
+            if (ctx->batch_instances)
+               instance_fetch(fk, f, n_fetch, k);
+            spill_draw(ctx, info, &draws[n], indices,
+                       ctx->batch_instances ? fk : f, n_fetch, vertex_dwords,
+                       &d, cvs, flat_inputs);
+         }
+         continue;
+      }
       if (ctx->batch_instances) {
          struct pipe_draw_start_count_bias whole = draws[n];
 
