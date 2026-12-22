@@ -4954,7 +4954,8 @@ npot_levels(nir_builder *b, nir_tex_instr *tex, nir_def *lod, bool quad_same,
    unsigned u = tex->texture_index;
    /* (a volume of F32 words keeps layout 1: no pitch) */
    bool volume = tex->sampler_dim == GLSL_SAMPLER_DIM_3D;
-   bool lin = so->npot_lin >> u & 1,
+   /* (a texelFetch reads the one level) */
+   bool lin = (so->npot_lin >> u & 1) && !(tex->backend_flags & SGX_TEX_FETCH),
         strided = (so->depth >> u & 1) && !volume;
    bool float_texel = nir_alu_type_get_base_type(tex->dest_type) == nir_type_float;
    nir_def *top = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
@@ -5240,6 +5241,72 @@ lower_lod_ctl(nir_builder *b, nir_tex_instr *tex, void *data)
    else if (so->ofs >> tex->texture_index & 1)
       lower_offset_level(b, tex, lod, so->ofs_lin >> tex->texture_index & 1);
    return true;
+}
+
+/* A texelFetch of a unit whose levels the program picks (npot_levels: an
+ * NPOT volume, a 2D array, a linear 2D texture): the TPU's chain isn't the
+ * layout, so the level is picked here too.  A txl at the texel's centre
+ * (sgx_txf_to_txl) at its level, nearest; no bias or clamp, which
+ * texelFetch doesn't take.  Divergence is taken again after the
+ * conversion, for npot_levels' per-quad paths */
+static bool
+lower_fetch_levels(nir_shader *nir, const struct sgx_pipe_shader *so)
+{
+   struct util_dynarray fetches;
+   bool progress = false;
+
+   util_dynarray_init(&fetches, NULL);
+   nir_foreach_function_impl (impl, nir) {
+      nir_builder b = nir_builder_create(impl);
+
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr_safe (instr, block) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            nir_tex_instr *tex = nir_instr_as_tex(instr);
+            unsigned u = tex->texture_index;
+
+            if (tex->op != nir_texop_txf || u >= SGX_K_NPOT_UNITS ||
+                !(so->npot >> u & 1) ||
+                nir_tex_instr_src_index(tex, nir_tex_src_texture_deref) >= 0 ||
+                nir_tex_instr_src_index(tex, nir_tex_src_texture_offset) >= 0 ||
+                nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) >= 0)
+               continue;
+            b.cursor = nir_before_instr(instr);
+            /* (texelFetchOffset: the offset is in texels of the level read) */
+            int oi = nir_tex_instr_src_index(tex, nir_tex_src_offset);
+            if (oi >= 0) {
+               int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+               nir_def *c = tex->src[ci].src.ssa;
+
+               nir_src_rewrite(&tex->src[ci].src,
+                               nir_iadd(&b, c,
+                                        nir_pad_vector_imm_int(
+                                           &b, tex->src[oi].src.ssa, 0,
+                                           c->num_components)));
+               nir_tex_instr_remove_src(tex, oi);
+            }
+            if (sgx_txf_to_txl(&b, tex))
+               util_dynarray_append(&fetches, tex);
+         }
+      }
+   }
+   if (util_dynarray_num_elements(&fetches, nir_tex_instr *)) {
+      nir_divergence_analysis(nir);
+      util_dynarray_foreach (&fetches, nir_tex_instr *, t) {
+         nir_tex_instr *tex = *t;
+         nir_def *lod =
+            tex->src[nir_tex_instr_src_index(tex, nir_tex_src_lod)].src.ssa;
+         nir_builder b = nir_builder_at(nir_before_instr(&tex->instr));
+
+         npot_levels(&b, tex, lod, !lod->divergent, so);
+      }
+      progress = true;
+   }
+   util_dynarray_fini(&fetches);
+   nir_foreach_function_impl (impl, nir)
+      nir_progress(progress, impl, nir_metadata_control_flow);
+   return progress;
 }
 
 /* a seamless unit's filters (tex_key.seam_filt): mag and min LINEAR, and
@@ -6063,6 +6130,9 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (es2_mag && vertex)
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_es2_mag,
                nir_metadata_control_flow, &es2_mag);
+   /* texelFetch on the units whose levels the program picks */
+   if (so->npot && opts.native_integers)
+      NIR_PASS(_, nir, lower_fetch_levels, so);
    /* a sampler's LOD bias and clamps, and on the other units the dependent
     * samples' LOD from derivatives */
    if (lod_ctl) {

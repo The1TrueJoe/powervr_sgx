@@ -530,6 +530,8 @@ bool sgx_lower_clip_fs(struct nir_shader *fs, unsigned ucp_enables);
  * to lower before sgx_compile. Call after the texture and sampler indices
  * are final */
 bool sgx_txd_lowered(const struct nir_tex_instr *tex, const void *data);
+/* one texelFetch as sgx_lower_tex makes it (false: left as it is) */
+bool sgx_txf_to_txl(struct nir_builder *b, struct nir_tex_instr *tex);
 bool sgx_lower_tex(struct nir_shader *s,
                    const struct sgx_compile_options *opts);
 

@@ -798,8 +798,11 @@ and 8 `textureSize`.
   variable of that name works too). With it, dEQP-GLES3
   `texture.shadow.2d*` gains 84 QualityWarning → Pass. Without it those
   cases stay QualityWarning, a verdict that passes conformance. SGX545 only
-- [ ] A 3D and cube levels (es3-rt's queue)
+- [ ] A 3D and cube levels (taken: GL 3.1 class A session, 2026-12-21)
 - [ ] A `texelFetch` on 1D, 1D array, 2D array and 3D, every sampler type
+  (taken: GL 3.1 class A session, 2026-12-21)
+- [ ] A vertex `textureSize` on cubes (taken: GL 3.1 class A session,
+  2026-12-21)
 
 Class G, H and I, test by test. #244 to #247 together, against dev
 2b204289 on a CE5300 board with every switch: 20 fail → pass, 0 pass → fail
