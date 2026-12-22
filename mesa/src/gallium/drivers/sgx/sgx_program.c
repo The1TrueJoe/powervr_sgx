@@ -5319,6 +5319,8 @@ struct seamless_data {
    uint32_t units;
    const uint8_t *filt;
    uint32_t npot_cube;
+   uint32_t base;    /* views from a later BASE_LEVEL (tex_key.seam_base) */
+   uint32_t lod_ctl; /* lower_lod_ctl's units: their LOD has the base added */
 };
 
 /* tex at level lod (an integer as a float), filtered LINEAR across the
@@ -5326,15 +5328,18 @@ struct seamless_data {
 static nir_def *
 seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
            nir_def *fn, nir_def *fu, nir_def *fv, nir_def *st, nir_def *size0,
-           nir_def *lod, bool linear, nir_def *nearest)
+           nir_def *lod, nir_def *on, bool linear, nir_def *nearest)
 {
+   /* (the taps read the chain from level 0: the base level on) */
+   nir_def *at = on ? nir_fadd(b, lod, on) : lod;
+
    if (!linear) {
       nir_tex_instr *tap =
          nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
 
       nir_builder_instr_insert(b, &tap->instr);
       nir_src_rewrite(&tap->src[nir_tex_instr_src_index(tap, nir_tex_src_lod)].src,
-                      lod);
+                      at);
       tap->backend_flags |= SGX_TEX_FETCH;
       return &tap->def;
    }
@@ -5343,7 +5348,7 @@ seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
       b, nir_ffloor(b, nir_fmul(b, size0, nir_fexp2(b, nir_fneg(b, lod)))),
       nir_imm_float(b, 1.0f));
    struct taps_at at = {.sz = nir_vec2(b, sz, sz), .coord = dir, .fn = fn,
-                        .fu = fu, .fv = fv, .lod = lod, .corners = true,
+                        .fu = fu, .fv = fv, .lod = at, .corners = true,
                         .nearest = nearest};
 
    return filter_taps(b, tex, ci, st, &at);
@@ -5358,8 +5363,10 @@ seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
  * (cube_lod) or the sample's, clamped to the view's levels; each level GL's
  * filters read is four taps turned back into directions (filter_taps), read
  * NEAREST at their level (SGX_TEX_FETCH); LINEAR_MIPMAP_LINEAR mixes two
- * levels.  A mipmapped LINEAR_MIPMAP_LINEAR sample is eight taps.  Units of
- * a level-0 view only (a cube's words start at level 0, sgx_tex_words).
+ * levels.  A mipmapped LINEAR_MIPMAP_LINEAR sample is eight taps.  A view
+ * from a later BASE_LEVEL (d->base): the taps read the chain from level 0
+ * (the texelFetch words), so its base level, log2 of their T1's width over
+ * the base level's, goes on each tap's level, and off lower_lod_ctl's LOD.
  */
 static bool
 lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
@@ -5410,6 +5417,22 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
    /* (the sources moved) */
    ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
 
+   nir_def *on = NULL;
+   if (d->base >> unit & 1) {
+      nir_def *t1 = nir_load_uniform(
+         b, 1, 32, nir_imm_int(b, 0),
+         .base = SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * unit + 5, .range = 1,
+         .dest_type = nir_type_int32);
+      nir_def *w0 = nir_i2f32(
+         b, nir_iadd_imm(b, nir_iand_imm(b, nir_ushr_imm(b, t1, 12), 0xfff), 1));
+
+      nir_def *ratio = nir_fmul(b, w0, nir_frcp(b, tex_size_f(b, tex, 0)));
+
+      /* (a power of two: rounded) */
+      on = nir_ffloor(b, nir_fadd_imm(b, nir_flog2(b, ratio), 0.5f));
+      if (d->lod_ctl >> unit & 1)
+         lod = nir_fsub(b, lod, on);
+   }
    unsigned f = d->filt[unit], mip = f >> SGX_SEAM_MIP_SHIFT;
    bool mag = f & SGX_SEAM_MAG_LINEAR, min = f & SGX_SEAM_MIN_LINEAR;
    nir_def *last = nir_fadd_imm(
@@ -5442,7 +5465,7 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
     * level-0 taps selected */
    nir_def *near0 = !mag && min ? nir_inot(b, minify) : NULL;
 #define LEVEL(l, lin, nr)                                                      \
-   seam_level(b, tex, ci, dir, fn, fu, fv, st, size0, l, lin, nr)
+   seam_level(b, tex, ci, dir, fn, fu, fv, st, size0, l, on, lin, nr)
    if (!mip) {
       r = LEVEL(zero, min, near0);
    } else if (mip == 1) {
@@ -6147,7 +6170,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (so->seamless && opts.native_integers) {
       /* (an NPOT unit's levels are npot_levels') */
       struct seamless_data sd = {so->seamless & ~so->npot, so->seam_filt,
-                                 so->npot_cube};
+                                 so->npot_cube, so->seam_base, lod_ctl};
 
       if (!vertex)
          nir_divergence_analysis(nir);
@@ -7173,6 +7196,7 @@ struct tex_key {
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
    uint32_t seamless;
    uint8_t seam_filt[SGX_K_TEXSIZE_UNITS];
+   uint32_t seam_base;
    uint32_t npot_cube;
    uint32_t cube_strided;
 };
@@ -7263,18 +7287,22 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
           samplers[unit]->min_mip_filter != PIPE_TEX_MIPFILTER_NONE)
          k->es2_mag |= 1u << unit;
       /* a seamless cube sampled LINEAR: filtered across the faces in the
-       * program (lower_seamless_cube); a level-0 view of a texel format
-       * the TPU samples (the planar, sRGB and depth ones have their own
-       * paths) */
+       * program (lower_seamless_cube); a view of a texel format the TPU
+       * samples (the planar, sRGB and depth ones have their own paths).
+       * One from a later BASE_LEVEL works out its base level from the
+       * state words (integers) */
       const struct pipe_sampler_state *seam = samplers[unit];
       if (seam && seam->seamless_cube_map && v->target == PIPE_TEXTURE_CUBE &&
-          unit < SGX_K_TEXSIZE_UNITS && !v->u.tex.first_level &&
+          unit < SGX_K_TEXSIZE_UNITS &&
+          (!v->u.tex.first_level || (ints && unit < SGX_K_SIZE_UNITS)) &&
           (seam->mag_img_filter == PIPE_TEX_FILTER_LINEAR ||
            seam->min_img_filter == PIPE_TEX_FILTER_LINEAR) &&
           !sgx_tex_raw32(v->format) && !util_format_is_srgb(v->format) &&
           !util_format_is_depth_or_stencil(v->format)) {
          k->seamless |= 1u << unit;
          k->seam_filt[unit] = seam_filt_of(v, seam);
+         if (v->u.tex.first_level)
+            k->seam_base |= 1u << unit;
       }
       /* an NPOT cube (sgx_tex_npot_cube), any filter: the seamless filter's
        * taps at lower_lod_ctl's LOD, each then a read of its level's atlas
@@ -7582,7 +7610,7 @@ tex_key_is(const struct sgx_pipe_shader *v, const struct tex_key *k)
           v->shadow_mip_lin == k->shadow_mip_lin &&
           !memcmp(v->swz, k->swz, sizeof(k->swz)) && v->dep_mip == k->dep_mip &&
           v->lod_ctl == k->lod_ctl && v->es2_mag == k->es2_mag &&
-          v->seamless == k->seamless &&
+          v->seamless == k->seamless && v->seam_base == k->seam_base &&
           !memcmp(v->seam_filt, k->seam_filt, sizeof(k->seam_filt)) &&
           v->npot == k->npot && v->npot_lin == k->npot_lin &&
           v->npot_cube == k->npot_cube &&
@@ -7626,6 +7654,7 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
    v->lod_ctl = k->lod_ctl;
    v->es2_mag = k->es2_mag;
    v->seamless = k->seamless;
+   v->seam_base = k->seam_base;
    memcpy(v->seam_filt, k->seam_filt, sizeof(k->seam_filt));
    v->npot = k->npot;
    v->npot_lin = k->npot_lin;
