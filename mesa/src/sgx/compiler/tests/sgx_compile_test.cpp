@@ -26,7 +26,7 @@
 #include "nir_builder.h"
 #include "sgx_compiler.h"
 #include "sgx_fixed.h"
-#include "sgx_fixed_golden.h"
+#include "sgx_fixed_words.h"
 #include "sgx_isa.h"
 
 namespace {
@@ -754,6 +754,27 @@ TEST_F(sgx_compile_test, fragment_f32_texel_not_unpacked)
       ralloc_free(b.shader);
       b.shader = NULL;
    }
+}
+
+/* mediump mix of f32 values: nir_opt_algebraic_late drops the conversions
+ * around the F16 flrp, leaving a flrp32 after nir_lower_flrp ran (dEQP's
+ * precision.mix.mediump_fragment.scalar did not compile) */
+TEST_F(sgx_compile_test, fragment_late_flrp32_lowered)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec_type(3), "v", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
+                           "gl_FragColor", FRAG_RESULT_COLOR);
+   nir_def *v = nir_load_var(&b, in);
+   nir_def *h = nir_f2fmp(&b, v);
+   nir_def *m = nir_flrp(&b, nir_channel(&b, h, 0), nir_channel(&b, h, 1),
+                         nir_channel(&b, h, 2));
+   nir_store_var(&b, col, nir_vec4(&b, nir_f2f32(&b, m), nir_imm_float(&b, 0),
+                                   nir_imm_float(&b, 0), nir_imm_float(&b, 1)),
+                 0xf);
+   ASSERT_TRUE(compile(true)) << out.log;
+   expect_decodes();
 }
 
 /* dep_f16_samples: a dependent mediump texel whose four channels are read
@@ -2567,8 +2588,9 @@ TEST(sgx_fixed, programs_assemble)
    EXPECT_EQ(p.vs_xy.reloc[1], 7u);
 }
 
-/* the words are the ones the winsys used before (sgx_fixed_golden.h) */
-TEST(sgx_fixed, programs_match_golden)
+/* the text assembles to sgx_fixed_words.h's words, the ones a context loads
+ * (and the winsys's own before the text) */
+TEST(sgx_fixed, programs_match_words)
 {
    struct sgx_fixed_progs p;
    char err[256] = "";
@@ -2589,7 +2611,7 @@ TEST(sgx_fixed, programs_match_golden)
       {"pe_emit", &p.pe_emit},
    };
    unsigned checked = 0;
-   for (const struct sgx_fixed_golden &g : sgx_fixed_golden) {
+   for (const struct sgx_fixed_words &g : sgx_fixed_words) {
       const struct sgx_fixed_prog *x = NULL;
       unsigned k;
       if (sscanf(g.name, "state_emit_%u", &k) == 1 && k >= 1 && k <= 32)
@@ -2608,6 +2630,27 @@ TEST(sgx_fixed, programs_match_golden)
       checked++;
    }
    EXPECT_EQ(checked, 42u);
+}
+
+/* sgx_fixed_progs_load gives what assembling gives, program by program */
+TEST(sgx_fixed, load_matches_build)
+{
+   struct sgx_fixed_progs a, l;
+   char err[256] = "";
+   ASSERT_TRUE(sgx_fixed_progs_build(&a, err, sizeof(err))) << err;
+   sgx_fixed_progs_load(&l);
+   const struct sgx_fixed_prog *pa = &a.empty, *pl = &l.empty;
+   const unsigned n = sizeof(a) / sizeof(a.empty);
+   for (unsigned i = 0; i < n; i++) {
+      const struct sgx_fixed_prog &x = pa[i], &y = pl[i];
+      EXPECT_EQ(x.n, y.n) << i;
+      for (unsigned k = 0; k < 2 * x.n; k++)
+         EXPECT_EQ(x.w[k], y.w[k]) << i << " word " << k;
+      EXPECT_EQ(x.nreloc, y.nreloc) << i;
+      for (unsigned k = 0; k < x.nreloc; k++)
+         EXPECT_EQ(x.reloc[k], y.reloc[k]) << i;
+      EXPECT_STREQ(x.name ? x.name : "", y.name ? y.name : "") << i;
+   }
 }
 
 /* native integers: 32-bit add, multiply, shift and or in the integer units */

@@ -3703,6 +3703,56 @@ group_guard(struct sgx_ctx *c)
    emit_test(c, 0, k, k, 0x30, 20);
 }
 
+/* the instance's slot and its group's first (group_own, group_base): made
+ * once, at the program's start, where every instance clears its own slot,
+ * the invalid ones too, so those read 0 */
+static void
+group_slots(struct sgx_ctx *c)
+{
+   const struct sgx_compile_options *o = c->opts;
+
+   if (c->group_own >= 0)
+      return;
+   struct list_head *last = c->ins.prev;
+   unsigned s = new_vreg(c, 1), q = new_vreg(c, 1), z = new_vreg(c, 1);
+   c->group_own = new_vreg(c, 1);
+   c->group_base = new_vreg(c, 1);
+   c->group_k_reg = new_vreg(c, 1);
+   c->const_used[o->group_k] = 1;
+   struct sgx_ref kd[4] = {vref(c->group_k_reg, 0)},
+                  ks[1][4] = {{ref(SGX_F_U, o->group_k)}};
+   emit_runs(c, SGX_OP_MOV, 1, kd, 1, ks, &NOF, 0);
+   emit_bw(c, SGX_OP_SHL, vref(s, 0), vref(emit_instance_key(c), 0),
+           ref(SGX_F_K, 2), false);
+   emit_bw(c, SGX_OP_AND, vref(q, 0), vref(s, 0), ref(SGX_F_K, ~15u),
+           false);
+   emit_ima32(c, vref(c->group_own, 0), vref(s, 0), ref(SGX_F_K, 1),
+              vref(c->group_k_reg, 0), 0);
+   emit_ima32(c, vref(c->group_base, 0), vref(q, 0), ref(SGX_F_K, 1),
+              vref(c->group_k_reg, 0), 0);
+   struct sgx_ref zd[4] = {vref(z, 0)}, zs[1][4] = {{ref(SGX_F_K, 0)}};
+   emit_runs(c, SGX_OP_MOV, 1, zd, 1, zs, &NOF, 0);
+   group_guard(c);
+   struct sgx_ins *st = ins_alloc(c, SGX_INS_ALU, SGX_OP_ST);
+   st->nops = 3;
+   st->ndst = 0;
+   st->pred = 5;
+   st->op[0] = vref(c->group_own, 0);
+   st->op[1] = ref(SGX_F_IMM, 0);
+   st->op[2] = vref(z, 0);
+   emit(c, st);
+   /* to the program's start, in order, all on invalid instances too */
+   struct list_head moved;
+   list_inithead(&moved);
+   while (c->ins.prev != last) {
+      struct sgx_ins *i = list_last_entry(&c->ins, struct sgx_ins, link);
+      i->noskip = true;
+      list_del(&i->link);
+      list_add(&i->link, &moved);
+   }
+   list_splice(&moved, &c->ins);
+}
+
 /* Whether any of the instance's group of four has its flag (0 / ~0) set:
  * one instance decides each branch for its group (ISA.md "A divergent
  * branch"), so a loop whose instances leave at different trips runs on this
@@ -3723,46 +3773,7 @@ emit_quad_vote_any(struct sgx_ctx *c, nir_intrinsic_instr *in,
       sgx_fail(c, "quad vote without the instance slots");
       return;
    }
-   if (c->group_own < 0) {
-      struct list_head *last = c->ins.prev;
-      unsigned s = new_vreg(c, 1), q = new_vreg(c, 1), z = new_vreg(c, 1);
-      c->group_own = new_vreg(c, 1);
-      c->group_base = new_vreg(c, 1);
-      c->group_k_reg = new_vreg(c, 1);
-      c->const_used[o->group_k] = 1;
-      struct sgx_ref kd[4] = {vref(c->group_k_reg, 0)},
-                     ks[1][4] = {{ref(SGX_F_U, o->group_k)}};
-      emit_runs(c, SGX_OP_MOV, 1, kd, 1, ks, &NOF, 0);
-      emit_bw(c, SGX_OP_SHL, vref(s, 0), vref(emit_instance_key(c), 0),
-              ref(SGX_F_K, 2), false);
-      emit_bw(c, SGX_OP_AND, vref(q, 0), vref(s, 0), ref(SGX_F_K, ~15u),
-              false);
-      emit_ima32(c, vref(c->group_own, 0), vref(s, 0), ref(SGX_F_K, 1),
-                 vref(c->group_k_reg, 0), 0);
-      emit_ima32(c, vref(c->group_base, 0), vref(q, 0), ref(SGX_F_K, 1),
-                 vref(c->group_k_reg, 0), 0);
-      struct sgx_ref zd[4] = {vref(z, 0)}, zs[1][4] = {{ref(SGX_F_K, 0)}};
-      emit_runs(c, SGX_OP_MOV, 1, zd, 1, zs, &NOF, 0);
-      group_guard(c);
-      struct sgx_ins *st = ins_alloc(c, SGX_INS_ALU, SGX_OP_ST);
-      st->nops = 3;
-      st->ndst = 0;
-      st->pred = 5;
-      st->op[0] = vref(c->group_own, 0);
-      st->op[1] = ref(SGX_F_IMM, 0);
-      st->op[2] = vref(z, 0);
-      emit(c, st);
-      /* to the program's start, in order, all on invalid instances too */
-      struct list_head moved;
-      list_inithead(&moved);
-      while (c->ins.prev != last) {
-         struct sgx_ins *i = list_last_entry(&c->ins, struct sgx_ins, link);
-         i->noskip = true;
-         list_del(&i->link);
-         list_add(&i->link, &moved);
-      }
-      list_splice(&moved, &c->ins);
-   }
+   group_slots(c);
    nir_legacy_src ls = nir_legacy_chase_src(&in->src[0]);
    unsigned w = new_vreg(c, 4), t = new_vreg(c, 2), d = new_vreg(c, 1);
    struct sgx_ref f[4] = {vref(w, 0)};
@@ -3804,6 +3815,57 @@ emit_quad_vote_any(struct sgx_ctx *c, nir_intrinsic_instr *in,
    v->kind = VAL_V;
    v->n = d;
    v->comp = 0;
+}
+
+/* v as instance j of the instance's group of four has it (quad_broadcast,
+ * j a constant): each stores its own in its slot and loads the group's j-th,
+ * with skipinv clear so the invalid ones read the same.  A vertex program's
+ * sample with its state in temporaries reads one instance's state for the
+ * group (sgx_program.c lower_tex_array), so its group's four states are
+ * made known to all four.  With no slots, the instance's own value */
+static void
+emit_quad_broadcast(struct sgx_ctx *c, nir_intrinsic_instr *in,
+                    struct sgx_val *v)
+{
+   if (!nir_src_is_const(in->src[1]) || in->def.num_components != 1 ||
+       in->def.bit_size != 32) {
+      sgx_fail(c, "quad broadcast of other than a 32-bit scalar");
+      return;
+   }
+   unsigned j = nir_src_as_uint(in->src[1]) & 3;
+   nir_legacy_src ls = nir_legacy_chase_src(&in->src[0]);
+   unsigned d = new_vreg(c, 1);
+   struct sgx_ref dd[4] = {vref(d, 0)}, ds[1][4] = {{src_comp(c, &ls, 0)}};
+   emit_runs(c, SGX_OP_MOV, 1, dd, 1, ds, &NOF, 0);
+   v->kind = VAL_V;
+   v->n = d;
+   v->comp = 0;
+   if (!c->opts->group_k)
+      return;
+   group_slots(c);
+   struct list_head *last = c->ins.prev;
+   group_guard(c);
+   struct sgx_ins *st = ins_alloc(c, SGX_INS_ALU, SGX_OP_ST);
+   st->nops = 3;
+   st->ndst = 0;
+   st->pred = 5;
+   st->op[0] = vref(c->group_own, 0);
+   st->op[1] = ref(SGX_F_IMM, 0);
+   st->op[2] = vref(d, 0);
+   emit(c, st);
+   struct sgx_ins *ld = ins_alloc(c, SGX_INS_ALU, SGX_OP_LD);
+   ld->nops = 3;
+   ld->pred = 5;
+   ld->op[0] = vref(d, 0);
+   ld->op[1] = vref(c->group_base, 0);
+   ld->op[2] = ref(SGX_F_IMM, j);
+   emit(c, ld);
+   struct sgx_ins *wdf = ins_alloc(c, SGX_INS_ALU, SGX_OP_WDF);
+   wdf->ndst = 0;
+   emit(c, wdf);
+   /* (but the store: only the valid instances' values count) */
+   list_for_each_entry_from (struct sgx_ins, i, last->next, &c->ins, link)
+      i->noskip = i->form != SGX_OP_ST;
 }
 
 static void
@@ -4094,6 +4156,9 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
       return;
    case nir_intrinsic_quad_vote_any:
       emit_quad_vote_any(c, in, v);
+      return;
+   case nir_intrinsic_quad_broadcast:
+      emit_quad_broadcast(c, in, v);
       return;
    case nir_intrinsic_load_ubo:
       emit_load_ubo(c, in, v);
@@ -5675,7 +5740,8 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
    /* a cube map's fetch (the seamless filter's taps) with its level in a
     * constant register reads other texels (on hardware: dEQP-GLES2 cube
     * filtering at level 0): the level from a temporary */
-   bool lod_reg = s->fetch && tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
+   bool lod_reg = (s->fetch || (tex->backend_flags & SGX_TEX_LOD_REG)) &&
+                  tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
    /* the SGX545's dependent smp of a volume does not take a hardware
     * constant in its LOD slot (textureLod(s, c, 0.0) reads level 1 there; the
     * probe with a uniform LOD reads the right one): a constant explicit LOD

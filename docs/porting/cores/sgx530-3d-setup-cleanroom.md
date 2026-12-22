@@ -235,6 +235,11 @@ are left to test:
   that a 16-entry resource runs out of. If the leak is the cause, the stall and the
   held USE would go away together.
 
+**Since then (hardware, open driver, 2026-12-22):** with the macrotile layout above, one
+transfer takes a whole 800×480 frame (1500 headers), and parts of 32, 64 and 256 headers in
+macrotile 0 render too. A part of 17 draws nothing, without a stall: its second part starts
+204 bytes on, which isn't 64-byte aligned, the most likely cause of the "17th header" limit.
+
 ## 5. Where the frame time goes (decomp and capture)
 
 The stock spends one 3D job per frame. The tile walk is the hardware's (about 2.6 µs a tile

@@ -229,6 +229,21 @@ frame_samples(const struct sgx_context *ctx)
    return MAX3(res ? res->nr_samples : 1, cbuf->nr_samples, 1);
 }
 
+/* A frame whose depth/stencil buffer is unbound (Wine's draws with depth
+ * off, #72) goes on rather than ending: draws without one neither test nor
+ * write depth or stencil (depth_func, build_stencil), so the tiles keep the
+ * recorded buffer's, which the render stores, and bound again the frame
+ * goes on as before.  Another buffer, or another render target set (the
+ * framebuffer's size changed), ends it. */
+static bool
+keep_zs(const struct sgx_context *ctx, const struct sgx_resource *zs,
+        const struct sgxws_rt *rt)
+{
+   return !(sgx_drv_debug & SGX_DEBUG_NO_ZS_KEEP) &&
+          !sgx_screen(ctx->base.screen)->core->host_tiled &&
+          rt == ctx->recording_rt && (!zs || zs == ctx->recording_zs);
+}
+
 /* start (or continue) the frame into colour buffer 0; called with the lock
  * held.  zs_cleared: the caller clears all of the depth/stencil buffer, so a
  * render that starts here needn't load it. */
@@ -300,6 +315,7 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
            : NULL;
    bool clears_only = sgx_recording(ctx) && ctx->frame_clears &&
                       sgxws_frame_objects(ctx->hw) == ctx->frame_clears;
+   bool keep = false;
 
    if (sgx_recording(ctx) &&
        (ctx->recording != target_res ||
@@ -312,6 +328,16 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
       ctx->recording = NULL; /* sgxws_begin flushes the other frame */
       ctx->stats.fl_switch++;
       ctx->stats.fl_switch_clear += clears_only;
+   } else if (sgx_recording(ctx) && ctx->recording_zs != zs &&
+              keep_zs(ctx, zs, rt)) {
+      /* the frame goes on, its depth and stencil the recorded buffer's */
+      if (ctx->bound_zs != zs) {
+         SGX_DBG(SYNC, "depth/stencil buffer unbound under %s %ux%u: the frame goes on\n",
+                 util_format_short_name(res->base.format), res->base.width0,
+                 res->base.height0);
+         ctx->stats.zs_kept++;
+      }
+      keep = true;
    } else if (sgx_recording(ctx) && ctx->recording_zs != zs) {
       SGX_DBG(SYNC, "depth/stencil buffer switch under %s %ux%u\n",
               util_format_short_name(res->base.format), res->base.width0,
@@ -329,7 +355,10 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
    if (sgxws_begin(ctx->hw, rt, &t))
       return false;
    ctx->recording = target_res;
-   ctx->recording_zs = zs;
+   if (!keep)
+      ctx->recording_zs = zs;
+   ctx->bound_zs = zs;
+   ctx->recording_rt = rt;
    ctx->recording_plane = ctx->rt_plane;
    /* rendered into: stored back into the volume's layer when the
     * framebuffer leaves it or the volume is read (sgx_resource_vol_store) */
@@ -1643,12 +1672,15 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
 
          word = view && ss && (sgx_tex_level_select(view, ss) ||
                                sgx_tex_npot_cube(view->texture))
-                   ? sgx_tex_level_word(view, ss, w)
+                   ? sgx_tex_level_word(view, ss, w, so->srgb_near >> u & 1)
                    : 0;
          raw = true;
       }
       /* a sampler's border color (sgx_program.c lower_border), as st gave
-       * it for the view's format: an integer view's raw words */
+       * it for the view's format: an integer view's raw words.  A depth
+       * view's is its depth in every channel (Mesa patch 0019): a compare
+       * reads it as that (lower_shadow_border), a plain sample with the
+       * view's swizzle on it, as on the texel's depth */
       if (k->k >= SGX_K_BORDER &&
           k->k < SGX_K_BORDER + 4 * SGX_K_BORDER_UNITS) {
          unsigned u = (k->k - SGX_K_BORDER) / 4, c = (k->k - SGX_K_BORDER) % 4;
@@ -1660,6 +1692,14 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          v = ss ? ss->border_color.f[c] : 0.0f;
          word = ss ? ss->border_color.ui[c] : 0;
          raw = view && util_format_is_pure_integer(view->format);
+         if (view && ss && util_format_is_depth_or_stencil(view->format) &&
+             ss->compare_mode != PIPE_TEX_COMPARE_R_TO_TEXTURE) {
+            unsigned sw[4] = {view->swizzle_r, view->swizzle_g,
+                              view->swizzle_b, view->swizzle_a};
+
+            if (sw[c] == PIPE_SWIZZLE_0 || sw[c] == PIPE_SWIZZLE_1)
+               v = sw[c] == PIPE_SWIZZLE_1 ? 1.0f : 0.0f;
+         }
       }
       /* its weights' constants: -w and 0.5 + w / 2 an axis */
       if (k->k >= SGX_K_BORDER_W &&
@@ -1675,13 +1715,17 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          v = c & 1 ? 0.5f + 0.5f * w : -w;
       }
       if (k->k >= SGX_K_LEVELS && k->k < SGX_K_LEVELS + SGX_K_SIZE_UNITS) {
-         /* a view's level count (sgx_program.c lower_txs): a texture of F32
-          * words is sampled at its base level alone (sgx_tex_words) */
+         /* a view's level count (sgx_program.c lower_txs, and the level
+          * clamp of lower_seamless_cube): a texture of F32 words is sampled
+          * at its base level alone (sgx_tex_words), except an NPOT cube,
+          * whose atlas holds every level, each read with a state of its own
+          * (sgx_lower_npot_cube) */
          const struct pipe_sampler_view *view =
             stage_views(ctx, stage)[k->k - SGX_K_LEVELS];
 
          word = !view || (sgx_tex_word32(view->format) &&
-                          !sgx_tex_word_chain(view->texture))
+                          !sgx_tex_word_chain(view->texture) &&
+                          !sgx_tex_npot_cube(view->texture))
                    ? 1
                    : view->u.tex.last_level - view->u.tex.first_level + 1;
          raw = true;
@@ -3260,14 +3304,15 @@ merged_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
  * sgx_polyr2 sees origin/dev's ISP put units 8 at 0.5 + 8*2^-24, but one
  * step (2^-24) is not reliably resolvable -- dEQP-GLES2's
  * default_displacement_with_units fails at that scale and passes at four
- * steps.  r = 2^-22 here (and 2^-14 on a Z16 target) is the smallest step
- * that moves every pixel of a sloped primitive too. */
+ * steps.  r = 2^-20 here (and 2^-14 on a Z16 target): at 2^-22 and 2^-21
+ * a thin sloped triangle kept pixels equal on Z24X8 and Z32F targets
+ * (dEQP-GLES3 fixed24/float32_displacement_with_units). */
 static float
 depth_unit(const struct sgx_context *ctx)
 {
    return ctx->framebuffer.zsbuf.format == PIPE_FORMAT_Z16_UNORM
              ? 1.0f / 16384.0f
-             : 1.0f / 4194304.0f;
+             : 1.0f / 1048576.0f;
 }
 
 static void
@@ -3373,9 +3418,11 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          if (view && view->target == PIPE_BUFFER)
             continue;
          /* an NPOT cube is read by the fragment program's taps alone
-          * (sgx_lower_npot_cube): the TPU's own read of one locks the 3D */
+          * (sgx_lower_npot_cube): the TPU's own read of one locks the 3D.
+          * A unit the shader only takes the size of has no read */
          if (view && sgx_tex_npot_cube(view->texture) &&
-             (vtx || !(fs->npot_cube >> unit & 1))) {
+             (vtx || !(fs->npot_cube >> unit & 1)) &&
+             !(sgx_shader_query_units(vtx ? ctx->vs : ctx->fs) >> unit & 1)) {
             if (!ctx->warned_cube)
                fprintf(stderr, "sgx: an NPOT cube map sampled where the "
                                "program can't read it, not drawn\n");
@@ -3388,6 +3435,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
           * npot: a recovery a draw) */
          if (view && view->texture->target == PIPE_TEXTURE_CUBE &&
              !sgx_tex_npot_cube(view->texture) &&
+             !(sgx_shader_query_units(vtx ? ctx->vs : ctx->fs) >> unit & 1) &&
              !util_is_power_of_two_or_zero(view->texture->width0) &&
              (view->texture->width0 >= 16 ||
               (samplers[unit] &&
@@ -3408,7 +3456,8 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
                view->u.tex.last_level,
                samplers[unit]->min_mip_filter != PIPE_TEX_MIPFILTER_NONE);
          if (view && sgx_tex_uses_cube0(view, samplers[unit]) &&
-             !sgx_resource_cube0(ctx, sgx_resource(view->texture)))
+             !sgx_resource_cube0(ctx, sgx_resource(view->texture),
+                                 sgx_tex_cube0_level(view)))
             SKIP("no level-0 copy of a cube map");
          /* the decoded copy the program samples, current */
          if (view && !vtx && (fs->srgb16 >> unit & 1) &&
