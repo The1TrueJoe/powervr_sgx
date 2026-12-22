@@ -35,16 +35,22 @@ static void core_test_empty_window(struct kunit *test)
 static void core_test_unknown(struct kunit *test)
 {
 	KUNIT_EXPECT_NULL(test, pvrsgx_core_family_get(0));
-	KUNIT_EXPECT_NULL(test, pvrsgx_core_family_get(535));
+	if (!IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535))
+		KUNIT_EXPECT_NULL(test, pvrsgx_core_family_get(535));
 	KUNIT_EXPECT_NULL(test, pvrsgx_core_family_get(544));
 }
 
-/* Every entry is one the driver can drive, with the registers it reads first. */
+/*
+ * Every entry is one the driver can drive, with the registers it reads first,
+ * but the SGX535's, which it only identifies (core_test_sgx535).
+ */
 static void core_test_table(struct kunit *test)
 {
 	for (unsigned int i = 0; i < ARRAY_SIZE(families); i++) {
 		const struct pvrsgx_core_family *f = &families[i];
 
+		if (f->core == 535)
+			continue;
 		KUNIT_EXPECT_TRUE(test, pvrsgx_core_family_usable(f));
 		KUNIT_EXPECT_NE(test, f->regs->core_id, 0);
 		KUNIT_EXPECT_NE(test, f->regs->core_revision, 0);
@@ -131,6 +137,35 @@ static void core_test_sgx530(struct kunit *test)
 			   "TI OMAP3630 (SGX530 1.2.5)");
 }
 
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+/*
+ * The SGX535 is identified, never run: its ID registers are the SGX530's, its
+ * BIF the SGX545's, with one kick, and no part or firmware names it yet.
+ */
+static void core_test_sgx535(struct kunit *test)
+{
+	const struct pvrsgx_core_family *f = pvrsgx_core_family_get(535);
+
+	KUNIT_ASSERT_NOT_NULL(test, f);
+	KUNIT_EXPECT_FALSE(test, pvrsgx_core_family_usable(f));
+	KUNIT_EXPECT_FALSE(test, pvrsgx_core_single_context(f));
+	KUNIT_EXPECT_EQ(test, f->num_dir_lists, 16);
+	KUNIT_EXPECT_EQ(test, f->va_bits, 32);
+	KUNIT_EXPECT_EQ(test, f->regs->core_id, 0x0010);
+	KUNIT_EXPECT_EQ(test, f->regs->core_revision, 0x0014);
+	KUNIT_EXPECT_EQ(test, f->regs->clkgatestatus, 0x0004);
+	KUNIT_EXPECT_EQ(test, f->regs->clkgatectl2, 0);
+	KUNIT_EXPECT_EQ(test, f->regs->event_kick2, 0);
+	KUNIT_EXPECT_FALSE(test, f->features & PVRSGX_FEATURE_MULTI_EVENT_KICK);
+	KUNIT_EXPECT_EQ(test, f->regs->bif_bank0, SGX_CR_BIF_BANK0);
+	KUNIT_EXPECT_EQ(test, f->regs->bif_fault_addr, SGX_MMU_ADDR_MASK);
+	KUNIT_EXPECT_EQ(test, f->regs->bif_int_stat_fault_req, GENMASK(13, 0));
+	KUNIT_EXPECT_NULL(test, pvrsgx_core_lookup(f, 0x01130000, 0x00010201));
+	for (unsigned int i = 0; i < ARRAY_SIZE(cores); i++)
+		KUNIT_EXPECT_PTR_NE(test, cores[i].family, f);
+}
+#endif
+
 /*
  * Only Cedarview limits the CPU's wake-up latency, below its C4 exit (100 us)
  * and above C2's (20 us); the CE5300 shares the family but not the limit.
@@ -156,6 +191,9 @@ static struct kunit_case pvrsgx_core_test_cases[] = {
 	KUNIT_CASE(core_test_table),
 	KUNIT_CASE(core_test_sgx545_values),
 	KUNIT_CASE(core_test_sgx530),
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+	KUNIT_CASE(core_test_sgx535),
+#endif
 	KUNIT_CASE(core_test_cpu_latency),
 	{}
 };

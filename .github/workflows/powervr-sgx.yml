@@ -150,6 +150,11 @@ jobs:
           ./tools/testing/kunit/kunit.py run --arch=x86_64 --jobs "$(nproc)" \
             --make_options "CC=ccache gcc" \
             --kunitconfig=drivers/gpu/drm/powervr_sgx/tests/.kunitconfig
+          # Again with the SGX535 entry (identify only), in its own build directory.
+          ./tools/testing/kunit/kunit.py run --arch=x86_64 --jobs "$(nproc)" \
+            --make_options "CC=ccache gcc" --build_dir=.kunit-sgx535 \
+            --kunitconfig=drivers/gpu/drm/powervr_sgx/tests/.kunitconfig \
+            --kconfig_add CONFIG_DRM_POWERVR_SGX_SGX535=y
 
       - name: sgx-asm, from sgx.xml (tools/gen/mkusse.py assembles with it)
         run: |

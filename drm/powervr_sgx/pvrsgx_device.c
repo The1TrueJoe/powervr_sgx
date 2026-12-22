@@ -424,6 +424,26 @@ static irqreturn_t pvrsgx_irq_thread(int irq, void *arg)
 }
 
 /*
+ * A core in bring-up that the driver identifies but can't run (SGX535): the
+ * registers that are safe to read before a reset, for its fact sheet. Nothing
+ * is written.
+ */
+static void log_reset_state(struct pvrsgx_device *sdev)
+{
+	u32 clkgatectl = sgx_rd(sdev, SGX_CR_CLKGATECTL);
+	u32 clkgatestatus = sgx_rd(sdev, sdev->cr->clkgatestatus);
+	u32 soft_reset = sgx_rd(sdev, SGX_CR_SOFT_RESET);
+	u32 event_status = sgx_rd(sdev, SGX_CR_EVENT_STATUS);
+	u32 host_enable = sgx_rd(sdev, SGX_CR_EVENT_HOST_ENABLE);
+	u32 bif_ctrl = sgx_rd(sdev, SGX_CR_BIF_CTRL);
+
+	drm_info(&sdev->base,
+		 "%s before reset: CLKGATECTL 0x%08x CLKGATESTATUS 0x%08x SOFT_RESET 0x%08x EVENT_STATUS 0x%08x EVENT_HOST_ENABLE 0x%08x BIF_CTRL 0x%08x\n",
+		 sdev->family->name, clkgatectl, clkgatestatus, soft_reset, event_status,
+		 host_enable, bif_ctrl);
+}
+
+/*
  * Which core this is (pvrsgx_core.c). Anything else is refused before the
  * driver writes a register: its errata, clocks and microkernel are unknown.
  */
@@ -443,6 +463,8 @@ static int identify(struct pvrsgx_device *sdev)
 		drm_info(&sdev->base,
 			 "%s core id 0x%08x revision 0x%08x: this driver can't run an %s yet; not touching it further\n",
 			 sdev->family->name, sdev->core_id, sdev->core_rev, sdev->family->name);
+		if (IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535) && sdev->family->core == 535)
+			log_reset_state(sdev);
 		return -ENODEV;
 	}
 	if (pvrsgx_core_single_context(sdev->family)) {

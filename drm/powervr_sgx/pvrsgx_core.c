@@ -164,6 +164,42 @@ static const struct pvrsgx_heap_layout sgx530_heaps = {
 	.usse_window_log2 = 15,
 };
 
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+/*
+ * SGX535, from the GPL sgx535defs.h: the SGX530's identity, clock and reset
+ * registers, and the SGX545's BIF, with 16 directory lists and banks. No event
+ * PDS registers, heap layout or command table yet, so the driver only
+ * identifies it (docs/porting/cores/sgx535.md).
+ */
+static const struct pvrsgx_core_regs sgx535_regs = {
+	.core_id = 0x0010,
+	.core_revision = 0x0014,
+	/* 2D b0-1, ISP b4-5, TSP b8-9, TA b12-13, DPM b16-17, USE b20-21 */
+	.clkgatectl_units = 0x00333333,
+	.clkgatectl_dpm = GENMASK(17, 16),
+	.clkgatestatus = 0x0004,
+	.clkgatestatus_dpm = BIT(16),
+	.clkgatectlovr = 0x0008,
+	.pds_inv2 = 0x0ad8,
+	.pds_inv3 = 0x0adc,
+	.soft_reset_bif = BIT(0),
+	/* 2D b1, DPM b2, TA b3, USE b4, ISP b5, TSP b6 */
+	.soft_reset_cores = GENMASK(6, 1),
+	.use_code_base0 = SGX_CR_USE_CODE_BASE_0,
+	.pds_exec_base = SGX_CR_PDS_EXEC_BASE,
+	.pds_pc_base = 0x0b2c,
+	.bif_int_stat_fault_req = GENMASK(13, 0),
+	.bif_int_stat_fault_type = BIT(14),	/* read or write */
+	.bif_fault_addr = GENMASK(31, 12),
+	.bif_bank_set = SGX_CR_BIF_BANK_SET,
+	.bif_bank0 = SGX_CR_BIF_BANK0,
+	.bif_mem_req_stat = SGX_CR_BIF_MEM_REQ_STAT,
+	.use_code_base_dm_shift = 25,
+	/* The SGX545's 128-byte unit, a guess: the SGX530's is 256. */
+	.use_code_base_addr_shift = 7,
+};
+#endif
+
 static const struct pvrsgx_core_family families[] = {
 	{
 		.name = "SGX545",
@@ -224,6 +260,21 @@ static const struct pvrsgx_core_family families[] = {
 		.init_regs = sgx530_init_regs,
 		.num_init_regs = ARRAY_SIZE(sgx530_init_regs),
 	},
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+	{
+		/* Identify only: pvrsgx_core_family_usable() is false. */
+		.name = "SGX535",
+		.core = 535,
+		/* Read on a Poulsbo SGX535 by an open driver; the CE3100's is to confirm. */
+		.core_id = 0x01130000,
+		.regs = &sgx535_regs,
+		.features = PVRSGX_FEATURE_MULTIPLE_MEM_CONTEXTS |
+			    PVRSGX_FEATURE_EDM_VERTEX_PDSADDR_FULL_RANGE,
+		.isa = PVRSGX_ISA_SGX545,
+		.num_dir_lists = 16,
+		.va_bits = 32,
+	},
+#endif
 };
 
 static const struct pvrsgx_core_info cores[] = {
