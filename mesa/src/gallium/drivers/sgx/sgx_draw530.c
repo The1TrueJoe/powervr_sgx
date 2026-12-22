@@ -473,6 +473,10 @@ ht_draw(struct sgx_context *ctx)
       return ctx->ht_draw;
    if (!(ctx->ht_draw = draw_create(&ctx->base)))
       return NULL;
+   /* the JIT bounds a constant buffer in dwords (gallivm's load_ubo), as
+    * llvmpipe sets it; draw's default counts vec4s and so the JIT read only a
+    * vec4 uniform's .x. (The interpreter bounds by the buffer's bytes.) */
+   draw_set_constant_buffer_stride(ctx->ht_draw, sizeof(float));
    if (!(st = CALLOC_STRUCT(ht_stage))) {
       draw_destroy(ctx->ht_draw);
       return ctx->ht_draw = NULL;
