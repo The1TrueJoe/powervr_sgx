@@ -646,11 +646,23 @@ layer_state(nir_builder *b, unsigned u, nir_def *words, nir_def *sl,
  * sign from a dFdy of a row flag.  An sRGB unit's plane taps
  * (lower_plane_filter, sgx_tex_srgb_levels) are txl's at a level, which the
  * TPU can't walk to in a layer: each reads that level's state.
- * data: the shader variant. */
+ *
+ * A vertex program's sample does the same in its group of four instances
+ * (measured, mesa/tests/sgx_vtxlayer.c: a vertex read the layer of the one
+ * before it), and there the four layers come exact from the instance slots
+ * (quad_broadcast, the compiler's emit_quad_broadcast; dEQP-GLES3
+ * texture.vertex.2d_array).
+ * data: a tex_array_data. */
+struct tex_array_data {
+   const struct sgx_pipe_shader *so;
+   bool slots; /* the core has the instance slots (not the SGX530) */
+};
+
 static bool
 lower_tex_array(nir_builder *b, nir_tex_instr *tex, void *data)
 {
-   const struct sgx_pipe_shader *so = data;
+   const struct tex_array_data *d = data;
+   const struct sgx_pipe_shader *so = d->so;
    int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
 
    if (!tex->is_array || tex->sampler_dim != GLSL_SAMPLER_DIM_2D ||
@@ -661,7 +673,11 @@ lower_tex_array(nir_builder *b, nir_tex_instr *tex, void *data)
         tex->op != nir_texop_txl))
       return false;
    nir_def *coord = tex->src[ci].src.ssa;
-   bool per_quad = b->shader->info.stage == MESA_SHADER_FRAGMENT &&
+   /* a vertex program's group of four shares its layers through the
+    * instance slots */
+   bool vertex = b->shader->info.stage == MESA_SHADER_VERTEX;
+   bool per_quad = (b->shader->info.stage == MESA_SHADER_FRAGMENT ||
+                    (vertex && d->slots)) &&
                    scalar_divergent(nir_get_scalar(coord, 2), 8) &&
                    !tex->instr.block->divergent;
 
@@ -702,7 +718,8 @@ lower_tex_array(nir_builder *b, nir_tex_instr *tex, void *data)
 
    nir_def *zq[4];
 
-   quad_values(b, z, zq);
+   if (!vertex)
+      quad_values(b, z, zq);
 
    /* the four samples: the instruction itself the first, three clones put
     * after it, each in the shader before its sources change; their states
@@ -710,7 +727,8 @@ lower_tex_array(nir_builder *b, nir_tex_instr *tex, void *data)
    nir_def *lq[4], *st[4];
    nir_tex_instr *tq[4] = {tex};
    for (unsigned q = 0; q < 4; q++) {
-      lq[q] = array_layer(b, zq[q], sl);
+      lq[q] = vertex ? nir_quad_broadcast(b, layer, nir_imm_int(b, q))
+                     : array_layer(b, zq[q], sl);
       st[q] = layer_state(b, u, words, sl, lq[q], plane, lvl);
    }
    b->cursor = nir_after_instr(&tex->instr);
@@ -6413,13 +6431,14 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          NIR_PASS(_, nir, nir_shader_tex_pass, lower_plane_handle,
                   nir_metadata_control_flow, NULL);
       /* (after it: a texelFetch of an array is a txl at the texel's centre
-       * by then, its layer the coordinate's z).  In the vertex stage too:
-       * a vertex shader samples an array, and the layer is a constant of the
-       * draw there, the per-quad work being the fragment stage's alone */
-      if (!vertex)
-         nir_divergence_analysis(nir);
+       * by then, its layer the coordinate's z).  In the vertex stage too,
+       * where a layer that differs between vertices goes through the
+       * instance slots (the SGX545's: the compiler's group_k below) */
+      struct tex_array_data tad = {so, !screen->core->host_tiled};
+
+      nir_divergence_analysis(nir);
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_tex_array,
-               nir_metadata_control_flow, (void *)so);
+               nir_metadata_control_flow, &tad);
       NIR_PASS(_, nir, lower_tex_state_room);
    }
    /* a shadow compare is the sampler's: the sample marked SGX_TEX_PCF (the
