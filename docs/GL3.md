@@ -948,7 +948,7 @@ are in this file at 3750fadd.
 
 1. `shaders.precision.float.highp_{add,sub,mul,div}_{vertex,fragment}`:
    these passed on 5f73fe31. They pass their values through `flat`
-   varyings. Patch 0020 (`mesa/patches`, #467) now packs flat floats
+   varyings. Patch 0020 (`mesa/patches`, #483) now packs flat floats
    as floats. The driver iterates a float slot as F32, which doesn't
    keep a raw word: NaN and denormals change on the way. Before 0020,
    flat floats travelled as integer rows, two exact 16-bit halves. The
