@@ -5675,7 +5675,8 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
    /* a cube map's fetch (the seamless filter's taps) with its level in a
     * constant register reads other texels (on hardware: dEQP-GLES2 cube
     * filtering at level 0): the level from a temporary */
-   bool lod_reg = s->fetch && tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
+   bool lod_reg = (s->fetch || (tex->backend_flags & SGX_TEX_LOD_REG)) &&
+                  tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
    /* the SGX545's dependent smp of a volume does not take a hardware
     * constant in its LOD slot (textureLod(s, c, 0.0) reads level 1 there; the
     * probe with a uniform LOD reads the right one): a constant explicit LOD
