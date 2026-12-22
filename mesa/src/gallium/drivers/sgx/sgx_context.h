@@ -435,6 +435,8 @@ struct sgx_pipe_shader {
     * (sgx_tex_level_select, npot_levels), and the ones of them that blend
     * two levels (LINEAR_MIPMAP_*) */
    uint32_t npot, npot_lin;
+   /* of the seamless units, views from a later BASE_LEVEL */
+   uint32_t seam_base;
    /* NPOT cube units, read by taps of their faces' levels (sgx_lower_npot_cube) */
    uint32_t npot_cube;
    /* of those, the depth ones: their atlas is strided at depth_pitch, so
