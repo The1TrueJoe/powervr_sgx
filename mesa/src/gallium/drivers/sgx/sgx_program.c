@@ -1862,19 +1862,35 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
          slot_of_set[v->set + r] = slot + r;
    }
    int last_iter = -1, last_sample = -1;
+   /* gl_FragCoord (the SGX545's position iterator) goes in the first set
+    * nothing else iterates: the draw fills it with each vertex's window x,
+    * y, z and 1/w, all linear across the window, so iterated affine */
+   bool set_used[SGXWS_HT_MAX_SETS / 2] = {false};
+   unsigned fc_set = ARRAY_SIZE(set_used);
+
+   for (unsigned i = 0; i < out->n_iters; i++)
+      if (out->iters[i].set < ARRAY_SIZE(set_used))
+         set_used[out->iters[i].set] = true;
+   for (unsigned s = 0; s < ARRAY_SIZE(set_used) && fc_set == ARRAY_SIZE(set_used); s++)
+      if (!set_used[s] && slot_of_set[s] == 0xff)
+         fc_set = s;
 
    for (unsigned i = 0; !why && i < out->n_iters; i++) {
       const struct sgx_iter_info *it = &out->iters[i];
+      bool fragcoord = it->set == SGX_FRAGCOORD_ITER - 1;
+      unsigned set = fragcoord ? fc_set : it->set;
 
       /* (gl_PointCoord: set 0, its corners the draw's, ht_point) */
       if (it->pointcoord)
          slot_of_set[0] = SGX_HT_SLOT_PNTC;
+      if (fragcoord && set < ARRAY_SIZE(set_used))
+         slot_of_set[set] = SGX_HT_SLOT_FRAGCOORD;
       if (it->f16 || it->flat || it->pa != pa ||
           (it->sample ? it->proj || it->regs != 1 : it->regs != it->comps)) {
          why = it->sample ? "a projected texture sample" : "an iteration not plain F32";
          break;
       }
-      if (2 * it->set + 1 >= SGXWS_HT_MAX_SETS || slot_of_set[it->set] == 0xff ||
+      if (2 * set + 1 >= SGXWS_HT_MAX_SETS || slot_of_set[set] == 0xff ||
           n + 2 > ARRAY_SIZE(p->douti)) {
          why = "more varyings than five sets";
          break;
@@ -1899,12 +1915,12 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
           * last */
          for (unsigned h = 0; 2 * h < it->comps; h++) {
             last_iter = n;
-            p->douti[n++] = 0x0d00000fu | (2 * it->set + h) << 12 |
+            p->douti[n++] = (fragcoord ? 0x0c00000fu : 0x0d00000fu) | (2 * set + h) << 12 |
                             (MIN2(it->comps - 2 * h, 2) - 1) << 22;
          }
       }
       pa += it->regs;
-      p->n_sets = MAX2(p->n_sets, 2 * (it->set + 1));
+      p->n_sets = MAX2(p->n_sets, 2 * (set + 1));
    }
    /* a discard: the depth plane after the inputs, three registers by USE
     * issue 14 (STATE.md "SGX530 discard"), for the pcoeff at the program's
