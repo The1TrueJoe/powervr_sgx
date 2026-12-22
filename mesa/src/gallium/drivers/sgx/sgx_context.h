@@ -403,6 +403,9 @@ struct sgx_pipe_shader {
     * sampler, whose offset is scaled by the level read (lower_offset_level),
     * and the ones of them that blend two levels (LINEAR_MIPMAP_*) */
    uint32_t offset_units, ofs, ofs_lin;
+   /* the units the base shader only asks the size or levels of (query_units):
+    * no sample of them for the TPU to read */
+   uint32_t query_units;
    /* the units whose sampler has a LINEAR magnifier and a NEAREST in-level
     * minifier with a mipmap mode: an explicit LOD at most 0.5 magnifies
     * there, as dEQP's GLES2 reference does (lower_es2_mag) */
