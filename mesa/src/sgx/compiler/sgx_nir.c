@@ -3476,12 +3476,14 @@ all_offsets(const nir_instr *instr, const void *data)
 }
 
 /* texelFetch as an explicit-LOD read at the texel's center,
- * (i + 0.5) / max(size >> lod, 1): smp has no integer coordinates */
-static bool
-txf_to_txl_instr(nir_builder *b, nir_tex_instr *tex, void *data)
+ * (i + 0.5) / max(size >> lod, 1): smp has no integer coordinates.  Its
+ * offset already in the coordinate (lower_txf_offset) */
+bool
+sgx_txf_to_txl(nir_builder *b, nir_tex_instr *tex)
 {
    if (tex->op != nir_texop_txf || tex->sampler_dim == GLSL_SAMPLER_DIM_BUF ||
-       tex->sampler_dim == GLSL_SAMPLER_DIM_MS)
+       tex->sampler_dim == GLSL_SAMPLER_DIM_MS ||
+       nir_tex_instr_src_index(tex, nir_tex_src_offset) >= 0)
       return false;
    b->cursor = nir_before_instr(&tex->instr);
    int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
@@ -3517,6 +3519,12 @@ txf_to_txl_instr(nir_builder *b, nir_tex_instr *tex, void *data)
                             tex->src[ti].src.ssa);
    tex->backend_flags |= SGX_TEX_FETCH;
    return true;
+}
+
+static bool
+txf_to_txl_instr(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   return sgx_txf_to_txl(b, tex);
 }
 
 /* a texel of a tex_r32x4 / tex_r32x2 unit: N planes, each an R32 texture
