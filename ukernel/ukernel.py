@@ -1073,6 +1073,7 @@ def build(a):
     a.i("(p0) ba k_cleanup")
     a.i(f"test.xor.eq p0, r7, #{CMD_TRANSFER}")
     a.i("(p0) ba k_transfer")
+    a.mark(0xe)
     # process-queues / unhandled: a no-op job, retired as soon as it is taken. Bump the
     # completion seqno so its fence can signal; the SW_EVENT comes from the next job's
     # completion or, if the CCB is now empty, the idle/active-power raise in kick_end.
@@ -1084,6 +1085,7 @@ def build(a):
     a.i("wdf")
     a.i("ba kick_adv")                          # advance the CCB read offset, then kick_end
     a.label("k_ta")
+    a.mark(10)
     # serialise: at most one TA in flight. If one is running, leave this kick in
     # the kernel CCB (don't advance RO) and let ta_finished re-launch it, so we
     # never re-kick a busy TA and ta_finished always acts on the in-flight command.
@@ -1134,6 +1136,7 @@ def build(a):
     # machine; the host-visible contract is the completion bit (full internals
     # come with the multi-render scheduler). POWEROFF -> bit 3, IDLE -> bit 2.
     a.label("k_power")
+    a.mark(11)
     a.i(f"ld.a.d r2, r17, #{SA_HOSTCTL} [moe]")
     a.i("wdf")
     a.i(f"ld.a.d r3, r2, #{HC_POWER} [moe]")
@@ -1169,6 +1172,7 @@ def build(a):
     # context suspend (data[0] = context, data[1] = suspend/resume): set or
     # clear the context's suspend flag (bit 4 of its flags word)
     a.label("k_ctxsuspend")
+    a.mark(12)
     a.i("ld.a.d r1, r9, #0 [moe]")
     a.i("wdf")
     a.i(f"test.xor.eq p0, r8, #{CTXSUSPCMD_RESUME}")
@@ -1183,6 +1187,7 @@ def build(a):
     # resource from the microkernel's lists only when safe; that list surgery
     # is the multi-render-bookkeeping item.
     a.label("k_cleanup")
+    a.mark(13)
     # Defer the cleanup while this process's render is in flight (SC_INFLIGHT): the host
     # must not free the context's PB/RT until the 3D and its page-free have finished.
     # render_done now runs on the DPM 3D-memory-free event (0x1) and clears SC_INFLIGHT
@@ -1561,6 +1566,7 @@ def build(a):
     a.i(f"str #{CR_3D_KICK // 4}, r5")              # start the 3D
     a.i("ba kick_adv")
     a.label("kick_adv")
+    a.mark(15)
     # read offset := (read offset + 1) & 0xff
     a.i(f"ld.a.d r1, r17, #{SA_KCCBCTL} [moe]")
     a.i("wdf")
