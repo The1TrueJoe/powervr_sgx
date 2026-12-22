@@ -70,7 +70,7 @@ acceleration. So gate 2b's translation test uses the 2D:
   first word: clip, pattern, control, source offset, fence, blit, source surface,
   destination surface, flush. A surface word carries the format in b15-18 (ARGB8888 is
   12, XRGB8888 11, RGB565 10) and the stride in b0-14. A fill is a destination surface,
-  a blit with ROP3 and colour, a position and a size, then a flush. A copy adds the
+  a blit with ROP3 and color, a position and a size, then a flush. A copy adds the
   source surface and offset.
 - **Surface limits** (Open HW): pitch a multiple of 128 bytes up to 16256, width and
   height 1 to 4095, base 8-byte aligned.
@@ -112,7 +112,7 @@ Numbers are the [fact sheet's gaps](sgx535.md#gaps).
 | Gap | What they found | Tag |
 |---|---|---|
 | 5 | as above: our sequence matches; the erratum likely needs a pending fault | Open HW |
-| 6 | **EDM-protect (PTE b4) is honoured**: a 2D write to a protected page faulted and left the word unchanged. Only the TA route (the 2D's writes) is proven; the other requestors aren't | Open HW (microkernel driver) |
+| 6 | **EDM-protect (PTE b4) is honored**: a 2D write to a protected page faulted and left the word unchanged. Only the TA route (the 2D's writes) is proven; the other requestors aren't | Open HW (microkernel driver) |
 | 7 | **`USE_CODE_BASE` unit is 128 bytes**: our shift of 7 is right. Data master b25-26: vertex 0, pixel 1, EDM 3. One base covers a 512 KiB window. Fetch across a 4 KiB page works. The program counter is a 12-bit index of 8-byte instructions, so a program and its branch targets fit 32 KiB | Public (`psb-kmp`), Open HW (both) |
 | 8 | 0x0a58 is `EVENT_PDS_ENABLE`. 0x0a68 takes the PDS program's byte address, 16-byte aligned. 0x0a6c takes the data size in 16-byte units. 0x0a70 takes an info word (event data master, single-threaded). `EVENT_KICKER` (0x0ac4) takes a 16-byte-aligned address. 0x0a5c to 0x0a64 is a second set, the per-render pixel-event PDS | Open HW (microkernel driver) |
 | 9 | Init script part 2 on 1.2.1, in their order: `BIF_MEM_ARB_CONFIG` 0x0ca0 0xc07c; 0x013c, 0x0a7c, 0x0a80 0; `DMS_CTRL` 0x0a74 0x05188200; 0x0a78 0; 0x0aac 0x44; `PDS` 0x0abc 0x4c or 0xc; 0x0804 0xffff; 0x0a00 0x7c000; `DPM_CONTEXT_ID` 0x0630 0; 0x0a58 0. The captured `DMS_CTRL` with four vertex partitions hung the raster after some thousands of jobs, and 32 or more event tasks made the PBE fault | **Lead** (both run it) |

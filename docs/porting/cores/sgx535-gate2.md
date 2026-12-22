@@ -104,7 +104,7 @@ it goes back into reset:
    15, `BANK0` TA on list 15, `BIF_TWOD_REQ_BASE` at its window, `2D_ALPHA` set (0xff00 is a **Lead**: try it, record what the board needs). Then a
    1×1-page ARGB8888 fill with no leading fence and a trailing flush, waited for on
    `2D_SOCIF` reading 0x80, `2D_BLIT_STATUS` b24 clear and `EVENT_STATUS` b27, with a
-   bounded poll. The CPU reads the colour back. That proves a walk through list 15, a PTE,
+   bounded poll. The CPU reads the color back. That proves a walk through list 15, a PTE,
    and a write.
 3. **EDM-protect (gap 6).** The same page mapped EDM-protected in a client directory
    on list 0, filled through the TA route. Expect a fault and the word unchanged, as on
