@@ -27,7 +27,9 @@ libsgx = static_library(
     inc_src, inc_include, inc_gallium, inc_gallium_aux, inc_gallium_drivers,
   ],
   dependencies : [idep_nir, idep_mesautil, idep_xmlconfig, idep_sgx_ws,
-                  idep_sgx_compiler, idep_sgx_core],
+                  idep_sgx_compiler, idep_sgx_core,
+                  # gallivm's headers for the draw module's JIT (sgx_draw530.c)
+                  dep_llvm.partial_dependency(compile_args : true, includes : true)],
 )
 
 driver_sgx = declare_dependency(
