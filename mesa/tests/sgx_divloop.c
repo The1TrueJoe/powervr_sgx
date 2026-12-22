@@ -19,7 +19,7 @@
  *
  * `sgx_divloop d` prints dFdx and dFdy of a value distinct at each pixel of
  * a 2x2 quad instead, to show which pixels a derivative reads.
- * `sgx_divloop g` with SGX_COMPILER_DEBUG=g17colour prints each pixel's g17
+ * `sgx_divloop g` with SGX_COMPILER_DEBUG=g17color prints each pixel's g17
  * (the instance slots the loops above share their flags through);
  * `sgx_divloop x [1 [count]]` captures each vertex's through transform
  * feedback (with 1, the slot check, on count vertices).
@@ -281,7 +281,7 @@ groups(const char *what, const uint32_t *w, int n)
              b, one[b], n / 4, four[b]);
 }
 
-/* run with SGX_COMPILER_DEBUG=g17colour and transform feedback: each
+/* run with SGX_COMPILER_DEBUG=g17color and transform feedback: each
  * vertex's captured output is its g17 (or SGX_COMPILER_GREG's); groups are
  * vertex indices 4k..4k+3 */
 static const char *vs_x = "#version 300 es\n"
@@ -298,7 +298,7 @@ static const char *fs_x = "#version 300 es\n"
                           "out vec4 o;\n"
                           "void main() { o = vec4(float(v)); }\n";
 
-/* SGX_COMPILER_GREG=slot: each pixel's colour should be pixel (x ^ 1, y)'s
+/* SGX_COMPILER_GREG=slot: each pixel's color should be pixel (x ^ 1, y)'s
  * (R x, G y, B pat) */
 static const char *fs_slot = "#version 300 es\n"
                              "precision highp float;\n"
@@ -415,7 +415,7 @@ vtx(int pat, int count)
    groups("vertex", w, N);
 }
 
-/* run with SGX_COMPILER_DEBUG=g17colour: each pixel's colour word is its
+/* run with SGX_COMPILER_DEBUG=g17color: each pixel's color word is its
  * instance's g17 (BGRA8: B the low byte). Prints the words of an 8x4 block,
  * the bits seen, and whether each 2x2 quad's four share g17 >> 2 with
  * distinct low bits */

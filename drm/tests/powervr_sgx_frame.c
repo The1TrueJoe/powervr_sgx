@@ -170,13 +170,13 @@ int main(int argc, char **argv)
 
 	for (unsigned f = 0; f < frames; f++) {
 		int i = f % nctx;
-		/* each frame a different triangle colour, so a stale frame cannot pass */
+		/* each frame a different triangle color, so a stale frame cannot pass */
 		struct sgx_draw d = {
 			.prim = SGX_TRIANGLES, .count = 3, .verts = tri, .state = &st,
 			.color = { f & 1 ? 1.0f : 0, 1, 0, 1 },
 		};
 		uint32_t want_tri = f & 1 ? 0xffffff00 : 0xff00ff00, want_bg = 0xff000080;
-		uint32_t centre, corner;
+		uint32_t center, corner;
 
 		if (renew && f) {
 			sgx_surface_destroy(cs[i], ss[i]);
@@ -198,7 +198,7 @@ int main(int argc, char **argv)
 		memset(s->color.map, 0, s->stride * h * 4);
 		sgx_set_framebuffer(c, s);
 		sgx_clear(c, clear, 1.0f);
-		/* SGXGEN_CLEAR_ONLY (bring-up): the clear alone, so the centre wants the clear colour */
+		/* SGXGEN_CLEAR_ONLY (bring-up): the clear alone, so the center wants the clear color */
 		if (getenv("SGXGEN_CLEAR_ONLY"))
 			want_tri = want_bg;
 		else if ((e = sgx_draw(c, &d))) {
@@ -206,11 +206,11 @@ int main(int argc, char **argv)
 			return 1;
 		}
 		e = depth > 1 ? flush_deep(c, depth, 2000) : sgx_flush(c, 2000);
-		centre = px(s, w / 2, h / 2);
+		center = px(s, w / 2, h / 2);
 		corner = px(s, 2, 2);
-		printf("frame %u: render %s, centre %08x (want %08x), corner %08x (want %08x)\n", f,
-		       e ? "FAILED" : "done", centre, want_tri, corner, want_bg);
-		if (e || centre != want_tri || corner != want_bg)
+		printf("frame %u: render %s, center %08x (want %08x), corner %08x (want %08x)\n", f,
+		       e ? "FAILED" : "done", center, want_tri, corner, want_bg);
+		if (e || center != want_tri || corner != want_bg)
 			bad++;
 		if (dump)
 			dump_rt(s);

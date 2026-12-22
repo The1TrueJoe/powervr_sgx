@@ -26,7 +26,7 @@ SC_CMD = 0x31
 SC_RD = 0x32
 SC_PB = 0x33
 SC_RTENTRY = 0x34
-# Cleanup serialisation (the DDK's cleanup trace). A process-exit cleanup must
+# Cleanup serialization (the DDK's cleanup trace). A process-exit cleanup must
 # not complete (let the host free the PB/RT) until this process's render AND its DPM
 # page-release have finished. render_done now runs on the DPM 3D memory-free event
 # (EVENT_STATUS bit 0, the DDK order): it is the event that fires AFTER the scene's 3D
@@ -97,7 +97,7 @@ SC_XFER = 0x15       # control block +0x54: the transfer context in flight (0 =
                      # none). Lets the 3D-end handler tell a transfer's completion
                      # from a render's. (the microkernel.s own slot; a transfer and a
                      # render never overlap on one context.)
-SC_TAFLIGHT = 0x36   # control block +0xd8: 1 while a TA is in flight. Serialises
+SC_TAFLIGHT = 0x36   # control block +0xd8: 1 while a TA is in flight. Serializes
                      # host kicks. Must be a word srvinit never writes: +0x64
                      # (word 0x19) is clobbered by srvinit's control-block setup
                      # (k_ta then deferred the very FIRST kick, do_ta never

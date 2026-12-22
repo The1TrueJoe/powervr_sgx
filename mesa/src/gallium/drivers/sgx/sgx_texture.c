@@ -74,10 +74,10 @@ sgx_tex_format(enum pipe_format format)
    switch (format) {
    /* an sRGB format is its linear twin here: the fragment shader decodes
     * what it samples (lower_srgb, sgx_fs_for) */
-   /* The 8888 formats are sampled so the texel arrives in the colour
+   /* The 8888 formats are sampled so the texel arrives in the color
     * output's byte order, B, G, R, A, as the DDK binds them: the compiler
     * unpacks those units zyxw (sgx_compile_options.tex_bgra, sgx_tex_bgra), and
-    * a texel that is the colour as it is takes no instruction.  R, G, B, A
+    * a texel that is the color as it is takes no instruction.  R, G, B, A
     * bytes in memory are 0x0d, B, G, R, A bytes 0x0c (docs/TEX.md §1). */
    case PIPE_FORMAT_R8G8B8A8_UNORM:
    case PIPE_FORMAT_R8G8B8X8_UNORM:
@@ -1712,7 +1712,7 @@ sgx_tex_plane_format(const struct pipe_resource *prsc)
 }
 
 /* sRGB LINEAR at one level, but not a volume: the shader samples the four
- * texels at their centres, decodes each and mixes them (lower_srgb_filter).
+ * texels at their centers, decodes each and mixes them (lower_srgb_filter).
  * The program key's srgb_filter follows this, and the TPU's NEAREST too when
  * the program takes every sample of the unit (srgb_near). */
 bool

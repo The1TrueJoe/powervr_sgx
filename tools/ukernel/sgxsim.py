@@ -63,7 +63,7 @@ def install_hw_model(r):
     for a, bits in ((0xAD0, 0x4), (0xAD4, 0x8), (0xAE0, 0x3), (0xA08, 0x60)):
         r.on_write[a] = inval(bits)
 
-    # 0x140 (written with the bits just polled) is modelled as no-op: the
+    # 0x140 (written with the bits just polled) is modeled as no-op: the
     # microkernel waits for 0x20 again after one 0xa08 and two acks, so
     # the done bits behave as levels here (docs/UKERNEL.md, open questions)
 

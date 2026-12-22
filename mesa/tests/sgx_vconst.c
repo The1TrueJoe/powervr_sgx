@@ -1,7 +1,7 @@
 /* sgx_vconst: a vertex shader's uniform vec4 array as large as
  * GL_MAX_VERTEX_UNIFORM_VECTORS, as Source's GL layer declares its vertex
  * constants, indexed dynamically: pixel i of a 16x16 target is drawn by a
- * quad whose vertices read vc[i % n] by an attribute, and the colour must
+ * quad whose vertices read vc[i % n] by an attribute, and the color must
  * be that element. Then the same with constant indices (the first, middle
  * and last elements), a mat4 array indexed by an attribute (skinning), and
  * one vec4 past the limit, which must fail to link. Surfaceless EGL, GLES2.
@@ -298,7 +298,7 @@ int main(void)
       pass = 0, printf("constant                 FAIL (no program)\n");
 
    /* 3: skinning: mat4 bones[(max - 8) / 4] indexed by the attribute, plus a
-    * vec4 array for the rest of the limit; colour = bones[b] * (0,0,0,1),
+    * vec4 array for the rest of the limit; color = bones[b] * (0,0,0,1),
     * i.e. column 3 of the bone */
    int nb = (max - 8) / 4;
    snprintf(vs, sizeof(vs),

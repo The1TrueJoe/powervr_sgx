@@ -173,10 +173,10 @@ is higher on ours too.
 4. Ring depth (`SGX_SLOTS`): done, six since 2026-11-16 (below). The SLOTS=6 hang was in
    the jobs' contents, not the depth (`docs/log/entries/2026-11-08-2040-drm-queue-depth.md`).
 
-### Measured 2026-11-09: the colour fast paths
+### Measured 2026-11-09: the color fast paths
 
 usse-compiler's speed pass (9ce70e2: items 1 and 2's interim form, a
-uniform colour as one mov from a 0x12 slot and a texel as colour by two
+uniform color as one mov from a 0x12 slot and a texel as color by two
 `pck.u8.u8`, plus 82f3f5c, 1ead616, 64d06e4, 729718d, 60eea0e). Measured on
 the CE5300 board under the DDK microkernel, with `-c`, 3 s a test, in frames a second.
 The baseline is dev without those commits. Its 1440x960 numbers match the
@@ -317,7 +317,7 @@ on every kick), so the GPU tiles while the CPU records the rest.
 - Correct: dEQP fragment_ops/draw/fbo/depth_stencil_clear/texture.units/
   builtin_variable/rasterization unchanged with n = 2 (2,818 tests),
   0 recoveries.
-- perfmicro's new `rows` test (the verts mesh as 127 draws, a colour each):
+- perfmicro's new `rows` test (the verts mesh as 127 draws, a color each):
   1440x960 58.4 → 63.3 fps, 720x480 80.4 → 86 fps with n = 16-32. verts and
   fill are unchanged (one or eight draws).
 - A scene left open, with a first kick and no last one (a client killed
@@ -587,7 +587,7 @@ How:
 - **Output registers** (60c90ff): a vertex shader's temporaries go in output registers before
   their first write, as libusc does (`fmad o0, pa0, sa18, o0`). The `mat4 * v` accumulator ends
   in `o0`.
-- **Color clamp** (649281d): `clamp(colour, 0, 1)` goes, since the U8 `pck` saturates.
+- **Color clamp** (649281d): `clamp(color, 0, 1)` goes, since the U8 `pck` saturates.
 
 What still holds temporaries:
 - internal registers (libusc's `efo` keeps `mat4 * v` partials in i0/i1);
@@ -649,7 +649,7 @@ encoding of nothing it doesn't intend to.
 
 | step | commit | what | effect |
 |---|---|---|---|
-| colour fast paths | 8f3d5f0 (merged fe15537) | a texel that is the colour as two `pck.u8.u8` byte picks; a uniform colour as one `mov` from a slot the driver packs to BGRA8 (constant map 0x12) | `texture2D` to colour 6 → 2 instructions, 0 temporaries; flat colour 2 → 1 |
+| color fast paths | 8f3d5f0 (merged fe15537) | a texel that is the color as two `pck.u8.u8` byte picks; a uniform color as one `mov` from a slot the driver packs to BGRA8 (constant map 0x12) | `texture2D` to color 6 → 2 instructions, 0 temporaries; flat color 2 → 1 |
 | early-exit loops | 82f3f5c | a loop whose trip count isn't exact (an early `break`) stays a loop | `loop_v` 31 → 4 temporaries (libusc 9); c2 temporaries 198 → 171 |
 | floor / in place | 1ead616 | `floor` as one `fsubflr d, c48, x` read negated (`ceil` becomes libusc's one instruction); split repeats write in place over the inputs they read last | c2 1647 / 171 → 1635 / 143, c1 797 / 280 → 785 / 276 |
 | mask booleans | 64d06e4 | or / and of comparisons stay test masks (bitwise `or` / `and`) | glamor radial gradient 225 → 205 instructions, linear 163 → 145; c3 slots −15, glmark2 −6 |
@@ -692,8 +692,8 @@ Still open, in order:
   that the DMA skips. Parked behind the items below;
 - fixed-function fragment programs in F16 (`fs_mediump` didn't apply to Minecraft's
   programs; the cause is being checked in the driver);
-- 8-bit colour math (`sopwm`, `sop2` on texels and lowp colours, as libusc does);
-- the texel's channel swizzle in the sample, so a texel colour is 0 instructions.
+- 8-bit color math (`sopwm`, `sop2` on texels and lowp colors, as libusc does);
+- the texel's channel swizzle in the sample, so a texel color is 0 instructions.
 
 ### The desktop's programs (glamor, xfwm4), 2026-11-11
 
@@ -773,7 +773,7 @@ churn against the 8-size one).
 ### A render's cost, and the completion count (CE5300 board, 2026-12-09)
 
 `mesa/tests/perf/sgx_drawcpu` draws the way glamor does: every draw changes its program,
-texture, colour and blend state and streams its four vertices, into one of sixteen
+texture, color and blend state and streams its four vertices, into one of sixteen
 small FBOs, switched every K draws. With `-k 1` every draw is a render of its own. Same
 Mesa (dev 668d1a95) and the same board for every row; wall µs a draw, and the share of
 the time the GPU has a job (fdinfo's `drm-engine-render`):
@@ -810,7 +810,7 @@ is mostly kernel time.
 
 Don't drop the kernel's 1 ms completion poll (tried in #316, 2026-12-10, closed). The
 interrupt does report every render and transfer: over a GLES2 run, 37,528 jobs were
-signalled by the interrupt and 11 by a 100 ms backstop poll. But without the 1 ms poll,
+signaled by the interrupt and 11 by a 100 ms backstop poll. But without the 1 ms poll,
 `-k 1` was 11% slower in wall time on two CE5300 boards, with no change in the
 results. Same boot, same Mesa, dev module against #316's, wall / process CPU / all
 cores' CPU in µs a draw:
@@ -925,7 +925,7 @@ overlap. The DDK's hardware work per frame is not smaller.
   at four slots is 23 ms median (20-53, n=20) against 25 ms at three, no damage
   lost, Minecraft 13.6 / 11.0 fps standing / walking against 12.6 / 9.2 at
   three. Four slots were the default from then (`SGX_SLOTS=3` for the old
-  behaviour); gma500 never had the wait.
+  behavior); gma500 never had the wait.
 - Six slots are the default since 2026-11-16
   (`docs/log/entries/2026-11-16-2130-ring-slots-six.md`). A frame of four renders (Minecraft's two
   plus a capture's blit and pack) left four slots one frame deep, and the CPU waited out the GPU's
@@ -943,7 +943,7 @@ overlap. The DDK's hardware work per frame is not smaller.
   both (`noffmediump`, `nof16samples` turn them off). The phase split is the
   default too (piglit identical with it, dEQP clean, no slower;
   `nophasesplit` turns it off): neutral in Minecraft, but it is the DDK's form
-  and spares overdrawn alpha-tested pixels their colour work.
+  and spares overdrawn alpha-tested pixels their color work.
 
 ### Where the world render's TA and 3D go, and the plan
 
@@ -1014,7 +1014,7 @@ its TA.
 
 **The world render's state matches the DDK's except in the iteration.** About
 99% of both world renders' indices go to one terrain class. Both use
-punch-through, `lequal`, depth write on and colour mask `f`. Both sample the
+punch-through, `lequal`, depth write on and color mask `f`. Both sample the
 512×256 BGRA8888 atlas (nearest, repeat, no mipmaps) and the 16×16 lightmap
 (linear, clamp), with projected samples. Both pixel programs are 17 instructions
 of F16 math ending in `atst8`. Ours uses 0 temporaries against the DDK's 8.
@@ -1026,8 +1026,8 @@ The difference is the PDS:
 
 | | DOUTIs per pixel | iterated into PA |
 |---|---|---|
-| DDK | 3: `iterate tc0 x4 f16; sample tc1 proj`, `iterate tc3 x1 f16; sample tc2 proj`, the colour (`src22 x3`) | 3 dwords plus the 3 of the colour |
-| ours | 7: `iterate tc0 x4 f16`, `iterate tc1 x1 f16`, `iterate tc2 x4`, `iterate tc3 x4`, `sample tc2 proj`, `sample tc3 proj`, the colour | 11 dwords plus the 3 of the colour |
+| DDK | 3: `iterate tc0 x4 f16; sample tc1 proj`, `iterate tc3 x1 f16; sample tc2 proj`, the color (`src22 x3`) | 3 dwords plus the 3 of the color |
+| ours | 7: `iterate tc0 x4 f16`, `iterate tc1 x1 f16`, `iterate tc2 x4`, `iterate tc3 x4`, `sample tc2 proj`, `sample tc3 proj`, the color | 11 dwords plus the 3 of the color |
 
 Our program never reads `tc2` and `tc3` (pa3-pa10). They're the two sampled
 coordinates, iterated as F32×4 on top of the samples that iterate them again.
@@ -1045,13 +1045,13 @@ iteration of another set.
 | renders a frame | 4: the window's clear (1 draw); the world, into the FBO; the window (the FBO blit, one draw, a depth quad); the present copy | 2: clear, world and GUI into the FBO in one scene; the window (clear, blit, depth quad) in one render. The present goes as a transfer. |
 | clear | its own render: 1.0 ms of 3D, depth and stencil stored | drawn in the next render's scene |
 | world render ZLS | `001710b4`: depth and stencil stored at every tile, never loaded again | `001440b0`: no store, no load |
-| window render ZLS | `001770b6`: loaded and stored. Its background object also loads the clear's colour. 3.0 ms. | `001110b0`: neither, and the clear is in the render |
+| window render ZLS | `001770b6`: loaded and stored. Its background object also loads the clear's color. 3.0 ms. | `001110b0`: neither, and the clear is in the render |
 | present | a 3D render, 0.9 ms | `SUBMITTRANSFER` |
 
 Our ZLS buffer is stored at the end of every render (`zls_target`) and loaded
 unless the render starts with a full clear. A target switch flushes a frame
 that holds only a clear (`sgx_set_framebuffer_state`, then `begin_frame`). The
-window render then has to load the colour and depth that the clear render
+window render then has to load the color and depth that the clear render
 stored, and the depth it loads is overwritten by its own depth quad before
 anything reads it. Each store or load moves the 720×480 ZLS buffer, 5 bytes a
 pixel, 1.7 MB.
@@ -1069,7 +1069,7 @@ pixel, 1.7 MB.
 2. **Lazy clears.** Keep a frame that holds only full clears pending on its
    target instead of rendering it at a target switch. The next render of that
    target starts with the clear: no background load, no ZLS load. That removes
-   the 1.0 ms clear render and the window render's colour and depth loads.
+   the 1.0 ms clear render and the window render's color and depth loads.
    Measured: the window render takes 3.0 ms against 0.9 ms for the present
    copy, a full-screen sample without loads, so ~2 ms of loads and stores. About
    3 ms a frame in all.

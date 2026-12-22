@@ -2,7 +2,7 @@
 /* Copyright © 2026 Joseph Telaak */
 
 /*
- * uAPI tests for powervr_sgx, one subtest per behaviour, IGT style: the
+ * uAPI tests for powervr_sgx, one subtest per behavior, IGT style: the
  * subtests and their names map one to one onto an IGT tests/powervr_sgx/
  * suite once the driver is submitted. Until then this is a static binary
  * with a small harness, so it runs on an EA with nothing installed.
@@ -684,7 +684,7 @@ static void t_null_job(int fd)
 
 	assert_eq(submit(fd, &j, 1, NULL), 0);
 	assert_eq(syncobj_wait(fd, s, 2000000000ll), 0);
-	printf("  null job signalled in %lld us\n", (long long)(now_ns() - t0) / 1000);
+	printf("  null job signaled in %lld us\n", (long long)(now_ns() - t0) / 1000);
 }
 
 /* All or nothing: a bad second job leaves the first one unsubmitted, its signal unset. */
@@ -945,8 +945,8 @@ static void t_submit_other_file(int fd)
 	close(fd2);
 }
 
-/* A wait on a syncobj that was never signalled has no fence to wait for. */
-static void t_submit_wait_unsignalled(int fd)
+/* A wait on a syncobj that was never signaled has no fence to wait for. */
+static void t_submit_wait_unsignaled(int fd)
 {
 	uint32_t ctx = create_ctx(fd, create_vm(fd), DRM_POWERVR_SGX_CTX_TYPE_TRANSFER);
 	uint32_t s = syncobj(fd), done = syncobj(fd);
@@ -1696,7 +1696,7 @@ static const struct {
 	{ "submit-invalid", t_submit_invalid },
 	{ "context-state-invalid", t_context_state_invalid },
 	{ "submit-other-file", t_submit_other_file },
-	{ "submit-wait-unsignalled", t_submit_wait_unsignalled },
+	{ "submit-wait-unsignaled", t_submit_wait_unsignaled },
 	{ "rt-dataset-create-destroy", t_rtds_create_destroy },
 	{ "rt-dataset-invalid", t_rtds_invalid },
 	{ "ioctl-past-last", t_ioctl_past_last },

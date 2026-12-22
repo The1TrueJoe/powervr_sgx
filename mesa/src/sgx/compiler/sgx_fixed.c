@@ -25,8 +25,8 @@
 /* `name:` is a label; `@name` in phas.i is its instruction index */
 static const char *const empty[] = {"phas.i #0, #0 [end wait=7]", NULL};
 
-/* screen-space x, y, z and an ARGB8888 colour per vertex -> position (w =
- * c3 = 1.0) and the colour as four floats */
+/* screen-space x, y, z and an ARGB8888 color per vertex -> position (w =
+ * c3 = 1.0) and the color as four floats */
 static const char *const clear_vs[] = {
    "phas.i @end, #0 [wait=2]",
    PROLOGUE,
@@ -56,7 +56,7 @@ static const char *const vpgen_vs[] = {
    NULL,
 };
 
-/* the iterated colour is already the packed pixel */
+/* the iterated color is already the packed pixel */
 static const char *const copy_fs[] = {
    "phas.i #0, #0 [wait=7]",
    "mov o0, pa0 [skipinv end rcnt]",

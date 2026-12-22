@@ -45,7 +45,7 @@ With the PBE words in r4-r7 and the emits' third operand in r0, varied on its ow
 ## The clear without the o0 read (C)
 
 With img-sgx's emit form (first emit imm = 16, first word 0), a clear that writes **r0**
-(`limm r0, #colour [skipinv end]`) or pa0 puts the colour in the tile: 220/256 right. There's
+(`limm r0, #color [skipinv end]`) or pa0 puts the color in the tile: 220/256 right. There's
 no b1 read, so no page needs to be mapped (`probe_kpage` dropped). The wrong pixels are left
 over from earlier tasks. The o0 clear gets 254/256 but still has the b1 read of its value as
 an address.
