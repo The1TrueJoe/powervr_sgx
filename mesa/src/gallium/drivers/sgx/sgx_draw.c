@@ -2568,13 +2568,13 @@ spill_vertex(uint32_t *dst, unsigned i, unsigned per, bool first)
 }
 
 /* vertices a piece holds: whole points, lines and triangles, its records at
- * most 128 KiB */
+ * most 64 KiB */
 static unsigned
 spill_piece(const struct sgx_pipe_shader *vs)
 {
    unsigned dw = vs->vary ? MAX2(vs->vary->mem_dwords, 1u) : 1;
 
-   return CLAMP(32768 / dw / 6 * 6, 6, 3072);
+   return CLAMP(16384 / dw / 6 * 6, 6, 3072);
 }
 
 /* the piece's record block, in both programs (sgx_frame.c ubo_copy: the two
@@ -3732,8 +3732,16 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       if (!u_trim_pipe_prim(info->mode, &count))
          continue;
       if (spill && !(xfb && ctx->xfb_pass != SGX_XFB_DRAW)) {
-         spill_draw(ctx, info, &draws[n], indices, f, n_fetch, vertex_dwords,
-                    &d, cvs, flat_inputs);
+         /* (batched instances: one at a time, batch_draw's flat way) */
+         for (unsigned k = 0; k < MAX2(ctx->batch_instances, 1u); k++) {
+            struct fetch fk[PIPE_MAX_ATTRIBS];
+
+            if (ctx->batch_instances)
+               instance_fetch(fk, f, n_fetch, k);
+            spill_draw(ctx, info, &draws[n], indices,
+                       ctx->batch_instances ? fk : f, n_fetch, vertex_dwords,
+                       &d, cvs, flat_inputs);
+         }
          continue;
       }
       if (ctx->batch_instances) {
@@ -3994,8 +4002,7 @@ batches_instances(const struct sgx_context *ctx,
           !(sgx_drv_debug & SGX_DEBUG_NO_INST_BATCH) && ctx->vs &&
           ctx->vs->kind == SGX_SHADER_COMPILED &&
           !ctx->vs->reads_instance_id && !ctx->vs->xfb_slot &&
-          !ctx->num_so_targets &&
-          !(ctx->fs && ctx->fs->vary && ctx->fs->vary->mem_dwords);
+          !ctx->num_so_targets;
 }
 
 static void

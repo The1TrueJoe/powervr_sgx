@@ -4157,7 +4157,9 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
       if (c->opts->xfb_n)
          emit_xfb(c, slot, wmask, nir_intrinsic_component(in), &ls);
       /* a varying in memory: its words to the vertex's record */
-      for (unsigned k = 0; c->spill_base >= 0 && k < 4; k++) {
+      for (unsigned k = 0;
+           c->stage == MESA_SHADER_VERTEX && c->spill_base >= 0 && k < 4;
+           k++) {
          int dw = slot * 4 + k < SGX_SPILL_OV_AT ? c->spill_dw[slot * 4 + k]
                                                  : -1;
          if (!(wmask & (1u << k)) || dw < 0)
