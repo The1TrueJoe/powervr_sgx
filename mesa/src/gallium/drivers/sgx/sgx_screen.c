@@ -133,6 +133,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "a buffer exported (a Wayland window's, at its first swap) after renders into it were submitted gets no fence of theirs on its dma-buf, as before: the compositor or the display may read it before they finish"},
    {"bringup", SGX_DEBUG_BRINGUP,
     "drive a core that is being brought up (docs/CORES.md's bring-up tier), which is refused otherwise"},
+   {"novbuf", SGX_DEBUG_NO_VBUF,
+    "SGX530: every triangle through the draw module's pipeline to its last stage, not a draw's unclipped triangles as a vertex buffer (each vertex's words made once)"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
     "send SGX_FLUSH_HW_RENDER_TARGET at a target's destruction (hangs a srvinit microkernel)"},
    DEBUG_NAMED_VALUE_END};

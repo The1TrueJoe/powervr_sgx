@@ -5,10 +5,11 @@
 
 /*
  * Draws on a core whose frames are binned on the CPU (sgx_core.host_tiled):
- * the draw module runs the vertex shader, clips and culls, and its last stage
- * hands each triangle in window coordinates to the winsys (sgxws_ht_tri),
- * which bins it into the tiles' streams; a point or a line is one quad or two
- * (ht_point, ht_line).  The fragment shader's color is
+ * the draw module runs the vertex shader, clips and culls, and hands each
+ * triangle in window coordinates to the winsys (sgxws_ht_tri), which bins it
+ * into the tiles' streams: a draw of unclipped triangles as a vertex buffer
+ * and indices (ht_render), the rest through its pipeline's last stage
+ * (ht_stage); a point or a line is one quad or two (ht_point, ht_line).  The fragment shader's color is
  * a constant, a uniform, or a varying the triangle's vertices carry (Gouraud,
  * or the provoking vertex's when flat), or a 2D texture's sample at a
  * varying's x and y; or a compiled program's (ht_finish_fs), its varyings
@@ -18,6 +19,8 @@
 #include "draw/draw_context.h"
 #include "draw/draw_pipe.h"
 #include "draw/draw_private.h"
+#include "draw/draw_vbuf.h"
+#include "draw/draw_vertex.h"
 #include "nir.h"
 #include "tgsi/tgsi_from_mesa.h"
 #include "util/u_math.h"
@@ -63,6 +66,7 @@ struct ht_stage {
    int face_sa;
    bool front_ccw, in_quad;
    int err;
+   struct ht_render *vb; /* the vertex buffer path, else NULL */
 };
 
 static struct ht_stage *
@@ -78,66 +82,78 @@ struct ht_vtx {
    float v[4 + HT_ATTRS];
 };
 
+static bool
+ht_wide(const float *rgba)
+{
+   for (int k = 0; k < 4; k++) {
+      if (!(rgba[k] >= 0.0f && rgba[k] <= 1.0f))
+         return true;
+   }
+   return false;
+}
+
+/* a compiled program's triangle */
+static void
+ht_prog_tri(struct ht_stage *st, const struct sgxws_ht_vert *const v[3])
+{
+   /* gl_FrontFacing: the program's g16 b0 reads 0 for both windings of
+    * our objects (STATE.md "SGX530 gl_FrontFacing"), so sa5 is the face,
+    * by the area the ISP words' face is chosen by (sgxws_ht_state; [1]
+    * is gallium's front with front_ccw) */
+   if (st->face_sa >= 0) {
+      const float *a = v[0]->xyzw, *b = v[1]->xyzw, *c = v[2]->xyzw;
+      float area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+
+      st->sa[st->face_sa] = st->in_quad || (area <= 0.0f) == st->front_ccw;
+   }
+   st->err = sgxws_ht_tri_prog(st->ctx->hw, v, &st->prog_hw, st->sa, st->n_sa);
+}
+
+/* a color's triangle; wide: a vertex's color leaves [0, 1] */
+static void
+ht_color_tri(struct ht_stage *st, const struct sgxws_ht_vert *const v[3], bool wide)
+{
+   if (wide && st->wide)
+      st->err = sgxws_ht_tri_prog(st->ctx->hw, v, st->wide, NULL, 0);
+   else
+      st->err = sgxws_ht_tri_v(st->ctx->hw, v);
+}
+
 static void
 ht_emit(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
         const struct ht_vtx *c)
 {
    const struct ht_vtx *t[3] = {a, b, c};
-   float xyz[3][4], uv[3][2], rgba[3][4];
+   struct sgxws_ht_vert hv[3];
+   const struct sgxws_ht_vert *v[3] = {&hv[0], &hv[1], &hv[2]};
+   float fc[3][HT_ATTRS];
+   bool wide = false;
 
    if (st->err)
       return;
-   for (int i = 0; i < 3; i++)
-      memcpy(xyz[i], t[i]->v, sizeof(xyz[i]));
-   if (st->prog) {
-      const float *v[3] = {a->v + 4, b->v + 4, c->v + 4};
-      float fc[3][HT_ATTRS];
-
-      /* gl_FragCoord: each corner's own x, y, z and 1/w, after any cut */
-      if (st->fc_set >= 0) {
-         for (int i = 0; i < 3; i++) {
-            memcpy(fc[i], t[i]->v + 4, sizeof(fc[i]));
-            memcpy(fc[i] + 4 * st->fc_set, xyz[i], sizeof(xyz[i]));
-            v[i] = fc[i];
-         }
-      }
-
-      /* gl_FrontFacing: the program's g16 b0 reads 0 for both windings of
-       * our objects (STATE.md "SGX530 gl_FrontFacing"), so sa5 is the face,
-       * by the area the ISP words' face is chosen by (sgxws_ht_state; [1]
-       * is gallium's front with front_ccw) */
-      if (st->face_sa >= 0) {
-         float area = (xyz[1][0] - xyz[0][0]) * (xyz[2][1] - xyz[0][1]) -
-                      (xyz[2][0] - xyz[0][0]) * (xyz[1][1] - xyz[0][1]);
-
-         st->sa[st->face_sa] = st->in_quad || (area <= 0.0f) == st->front_ccw;
-      }
-      st->err = sgxws_ht_tri_prog(st->ctx->hw, xyz, v, &st->prog_hw, st->sa, st->n_sa);
-      return;
-   }
-   if (st->textured) {
-      for (int i = 0; i < 3; i++) {
-         memcpy(uv[i], t[i]->v + 4, sizeof(uv[i]));
-         memcpy(rgba[i], t[i]->v + 6, sizeof(rgba[i]));
-      }
-      st->err = sgxws_ht_tri_tex(st->ctx->hw, xyz, uv, &st->tex,
-                                 st->tcol >= 0 ? (const float(*)[4])rgba : NULL);
-      return;
-   }
-   bool wide = false;
-
    for (int i = 0; i < 3; i++) {
-      memcpy(rgba[i], t[i]->v + 4, sizeof(rgba[i]));
-      for (int k = 0; k < 4; k++)
-         wide |= !(rgba[i][k] >= 0.0f && rgba[i][k] <= 1.0f);
-   }
-   if (wide && st->wide) {
-      const float *v[3] = {a->v + 4, b->v + 4, c->v + 4};
+      const float *p = t[i]->v;
 
-      st->err = sgxws_ht_tri_prog(st->ctx->hw, xyz, v, st->wide, NULL, 0);
-      return;
+      if (st->prog) {
+         /* gl_FragCoord: each corner's own x, y, z and 1/w, after any cut */
+         if (st->fc_set >= 0) {
+            memcpy(fc[i], p + 4, sizeof(fc[i]));
+            memcpy(fc[i] + 4 * st->fc_set, p, 4 * sizeof(float));
+         }
+         sgxws_ht_vert(&hv[i], p, st->fc_set >= 0 ? fc[i] : p + 4, NULL);
+      } else if (st->textured) {
+         sgxws_ht_vert(&hv[i], p, p + 4, st->tcol >= 0 ? p + 6 : NULL);
+      } else {
+         sgxws_ht_vert(&hv[i], p, p + 4, p + 4);
+         wide |= ht_wide(p + 4);
+      }
    }
-   st->err = sgxws_ht_tri(st->ctx->hw, xyz, rgba);
+   if (st->prog)
+      ht_prog_tri(st, v);
+   else if (st->textured)
+      st->err = sgxws_ht_tri_tex(st->ctx->hw, v, &st->tex, st->tcol >= 0);
+   else
+      ht_color_tri(st, v, wide);
 }
 
 /* The scissor (this core's ISP has none). The tiles inside it take the
@@ -447,6 +463,260 @@ ht_line(struct draw_stage *s, struct prim_header *h)
    ht_band(st, &e[0], &e[1], w, r, bias, n);
 }
 
+/* The vertex buffer path (vbuf_render): a draw whose triangles need none of
+ * the pipeline's stages (unclipped, filled, no offset or two-sided color)
+ * comes as shaded vertices, ht_vtx's layout (ht_vinfo), and the triangles'
+ * indices.  Each vertex's words are made once (sgxws_ht_vert) for all its
+ * triangles, which go to the winsys as ht_tri's would, culled as the cull
+ * stage does, in the same order.  Points, lines, a scissor cut (ht_clip)
+ * and clipped vertices' triangles stay on the pipeline */
+struct ht_render {
+   struct vbuf_render base;
+   struct ht_stage *st;
+   struct vertex_info vinfo;
+   enum mesa_prim prim;
+   unsigned cull;  /* PIPE_FACE_x */
+   bool front_ccw;
+   float *verts;   /* stride floats each, at most an ht_vtx */
+   struct sgxws_ht_vert *hv;
+   bool *wide;     /* a color leaving [0, 1] (ht_color_tri) */
+   unsigned stride, n, max;
+};
+
+static struct ht_render *
+ht_render(struct vbuf_render *r)
+{
+   return (struct ht_render *)r;
+}
+
+/* the vertex: the position, then what ht_load loads */
+static void
+ht_vinfo(const struct ht_stage *st, struct vertex_info *vi)
+{
+   memset(vi, 0, sizeof(*vi));
+   draw_emit_vertex_attr(vi, EMIT_4F, st->pos);
+   if (st->prog) {
+      for (unsigned s = 0; s < st->prog_hw.n_sets / 2; s++)
+         draw_emit_vertex_attr(vi, EMIT_4F, st->set_out[s]);
+      if (st->prog_hw.n_sets & 1) /* (zeros, as ht_vtx's) */
+         draw_emit_vertex_attr(vi, EMIT_2F, -1);
+   } else if (st->textured) {
+      draw_emit_vertex_attr(vi, EMIT_2F, st->col);
+      if (st->tcol >= 0)
+         draw_emit_vertex_attr(vi, EMIT_4F, st->tcol);
+   } else if (st->col >= 0) {
+      draw_emit_vertex_attr(vi, EMIT_4F, st->col);
+   }
+   draw_compute_vertex_size(vi);
+}
+
+/* draw_need_pipeline's triangles, and the scissor's cut */
+static bool
+ht_vb_need_pipeline(const struct vbuf_render *vr, const struct pipe_rasterizer_state *rs,
+                    unsigned prim)
+{
+   const struct ht_stage *st = ((const struct ht_render *)vr)->st;
+   const struct draw_context *draw = st->base.draw;
+
+   return u_reduced_prim(prim) != MESA_PRIM_TRIANGLES || (st->scissored && !st->visible) ||
+          (rs->poly_stipple_enable && draw->pipeline.pstipple) ||
+          rs->fill_front != PIPE_POLYGON_MODE_FILL || rs->fill_back != PIPE_POLYGON_MODE_FILL ||
+          rs->offset_point || rs->offset_line || rs->offset_tri || rs->light_twoside ||
+          draw_current_shader_num_written_culldistances(draw);
+}
+
+static const struct vertex_info *
+ht_vb_get_vertex_info(struct vbuf_render *vr)
+{
+   return &ht_render(vr)->vinfo;
+}
+
+static bool
+ht_vb_allocate_vertices(struct vbuf_render *vr, uint16_t size, uint16_t n)
+{
+   struct ht_render *r = ht_render(vr);
+
+   r->n = 0;
+   r->stride = size / 4;
+   if (size > sizeof(struct ht_vtx))
+      return false;
+   if (n > r->max) {
+      float *verts = realloc(r->verts, (size_t)n * sizeof(struct ht_vtx));
+      struct sgxws_ht_vert *hv;
+      bool *wide;
+
+      if (!verts)
+         return false;
+      r->verts = verts;
+      if (!(hv = realloc(r->hv, n * sizeof(*hv))))
+         return false;
+      r->hv = hv;
+      if (!(wide = realloc(r->wide, n)))
+         return false;
+      r->wide = wide;
+      r->max = n;
+   }
+   r->n = n;
+   return true;
+}
+
+static void *
+ht_vb_map_vertices(struct vbuf_render *vr)
+{
+   struct ht_render *r = ht_render(vr);
+
+   return r->n ? r->verts : NULL;
+}
+
+/* each vertex's words, as ht_emit makes them */
+static void
+ht_vb_unmap_vertices(struct vbuf_render *vr, uint16_t min, uint16_t max)
+{
+   struct ht_render *r = ht_render(vr);
+   const struct ht_stage *st = r->st;
+
+   for (unsigned i = min; i <= max && i < r->n; i++) {
+      float *p = r->verts + i * r->stride;
+
+      if (st->prog) {
+         /* gl_FragCoord's set (no output: draw left it zero) is the corner's
+          * own x, y, z and 1/w */
+         if (st->fc_set >= 0)
+            memcpy(p + 4 + 4 * st->fc_set, p, 4 * sizeof(float));
+         sgxws_ht_vert(&r->hv[i], p, p + 4, NULL);
+      } else if (st->textured) {
+         sgxws_ht_vert(&r->hv[i], p, p + 4, st->tcol >= 0 ? p + 6 : NULL);
+      } else {
+         const float *rgba = st->col < 0 ? st->rgba : p + 4;
+
+         sgxws_ht_vert(&r->hv[i], p, rgba, rgba);
+         r->wide[i] = ht_wide(rgba);
+      }
+   }
+}
+
+static void
+ht_vb_set_primitive(struct vbuf_render *vr, enum mesa_prim prim)
+{
+   ht_render(vr)->prim = prim;
+}
+
+/* a triangle: the cull stage's test (cull_tri), then ht_emit's */
+static void
+ht_vb_tri(struct ht_render *r, unsigned i0, unsigned i1, unsigned i2)
+{
+   struct ht_stage *st = r->st;
+   const unsigned ix[3] = {i0, i1, i2};
+   const struct sgxws_ht_vert *v[3] = {&r->hv[i0], &r->hv[i1], &r->hv[i2]};
+
+   if (st->err)
+      return;
+   if (r->cull) {
+      const float *v0 = v[0]->xyzw, *v1 = v[1]->xyzw, *v2 = v[2]->xyzw;
+      const float ex = v0[0] - v2[0], ey = v0[1] - v2[1];
+      const float fx = v1[0] - v2[0], fy = v1[1] - v2[1];
+      const float det = ex * fy - ey * fx;
+      unsigned face = det == 0 ? PIPE_FACE_BACK
+                      : (det < 0) == r->front_ccw ? PIPE_FACE_FRONT
+                                                  : PIPE_FACE_BACK;
+
+      if (face & r->cull)
+         return;
+   }
+   if (st->prog) {
+      ht_prog_tri(st, v);
+   } else if (st->textured) {
+      st->err = sgxws_ht_tri_tex(st->ctx->hw, v, &st->tex, st->tcol >= 0);
+   } else if (st->flat >= 0) {
+      /* the provoking vertex's color */
+      const struct sgxws_ht_vert *pv = v[st->flat];
+      struct sgxws_ht_vert f[3] = {*v[0], *v[1], *v[2]};
+      const struct sgxws_ht_vert *fv[3] = {&f[0], &f[1], &f[2]};
+
+      for (int i = 0; i < 3; i++)
+         f[i].attr = pv->attr, f[i].argb = pv->argb;
+      ht_color_tri(st, fv, r->wide[ix[st->flat]]);
+   } else {
+      ht_color_tri(st, v, r->wide[i0] || r->wide[i1] || r->wide[i2]);
+   }
+}
+
+/* the triangles as the pipeline decomposes them (draw_pipe.c) */
+#define LOCAL_VARS                                                                         \
+   const bool quads_flatshade_last = r->st->base.draw->quads_always_flatshade_last;       \
+   const bool last_vertex_last = !r->st->base.draw->rasterizer->flatshade_first;
+#define TRIANGLE(flags, i0, i1, i2) ht_vb_tri(r, i0, i1, i2)
+#define LINE(flags, i0, i1)         do {} while (0)
+#define POINT(i0)                   do {} while (0)
+#define GET_ELT(idx)                (elts[idx])
+#define FUNC                        ht_vb_run_elts
+#define FUNC_VARS                                                                          \
+   struct ht_render *r, enum mesa_prim prim, unsigned prim_flags, const uint16_t *elts,  \
+      unsigned count
+#include "draw/draw_decompose_tmp.h"
+
+#define LOCAL_VARS                                                                         \
+   const bool quads_flatshade_last = r->st->base.draw->quads_always_flatshade_last;       \
+   const bool last_vertex_last = !r->st->base.draw->rasterizer->flatshade_first;
+#define TRIANGLE(flags, i0, i1, i2) ht_vb_tri(r, i0, i1, i2)
+#define LINE(flags, i0, i1)         do {} while (0)
+#define POINT(i0)                   do {} while (0)
+#define GET_ELT(idx)                (start + (idx))
+#define FUNC                        ht_vb_run_linear
+#define FUNC_VARS                                                                          \
+   struct ht_render *r, enum mesa_prim prim, unsigned prim_flags, unsigned start,        \
+      unsigned count
+#include "draw/draw_decompose_tmp.h"
+
+static void
+ht_vb_draw_elements(struct vbuf_render *vr, const uint16_t *indices, unsigned n)
+{
+   struct ht_render *r = ht_render(vr);
+
+   if (r->st->textured && r->st->col < 0)
+      return;
+   ht_vb_run_elts(r, r->prim, 0, indices, n);
+}
+
+static void
+ht_vb_draw_arrays(struct vbuf_render *vr, unsigned start, unsigned n)
+{
+   struct ht_render *r = ht_render(vr);
+
+   if (r->st->textured && r->st->col < 0)
+      return;
+   ht_vb_run_linear(r, r->prim, 0, start, n);
+}
+
+static void
+ht_vb_release_vertices(struct vbuf_render *vr)
+{
+   ht_render(vr)->n = 0;
+}
+
+static void
+ht_vb_destroy(struct vbuf_render *vr)
+{
+   struct ht_render *r = ht_render(vr);
+
+   free(r->verts);
+   free(r->hv);
+   free(r->wide);
+   FREE(r);
+}
+
+static void
+ht_vb_set_stream_output_info(struct vbuf_render *vr, unsigned stream, unsigned n,
+                             unsigned generated)
+{
+}
+
+static void
+ht_vb_pipeline_statistics(struct vbuf_render *vr,
+                          const struct pipe_query_data_pipeline_statistics *stats)
+{
+}
+
 static void
 ht_flush(struct draw_stage *s, unsigned flags)
 {
@@ -489,6 +759,26 @@ ht_draw(struct sgx_context *ctx)
    /* a point is ht_point's quad, gl_PointCoord its corners': not the draw
     * module's sprites (which read a fragment shader it isn't given) */
    draw_enable_point_sprites(ctx->ht_draw, false);
+   if (!(sgx_drv_debug & SGX_DEBUG_NO_VBUF) && (st->vb = CALLOC_STRUCT(ht_render))) {
+      struct vbuf_render *r = &st->vb->base;
+
+      st->vb->st = st;
+      r->max_indices = 4096;
+      r->max_vertex_buffer_bytes = 4096 * sizeof(struct ht_vtx);
+      r->need_pipeline = ht_vb_need_pipeline;
+      r->get_vertex_info = ht_vb_get_vertex_info;
+      r->allocate_vertices = ht_vb_allocate_vertices;
+      r->map_vertices = ht_vb_map_vertices;
+      r->unmap_vertices = ht_vb_unmap_vertices;
+      r->set_primitive = ht_vb_set_primitive;
+      r->draw_elements = ht_vb_draw_elements;
+      r->draw_arrays = ht_vb_draw_arrays;
+      r->release_vertices = ht_vb_release_vertices;
+      r->destroy = ht_vb_destroy; /* (by draw_destroy) */
+      r->set_stream_output_info = ht_vb_set_stream_output_info;
+      r->pipeline_statistics = ht_vb_pipeline_statistics;
+      draw_set_render(ctx->ht_draw, r);
+   }
    ctx->ht_stage = st;
    return ctx->ht_draw;
 }
@@ -982,6 +1272,17 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
              !fs->ht_n_sa && fs->ht_slot[0] != 0xff &&
              VARYING_SLOT_VAR0 + fs->ht_slot[0] == fs->varying_loc)
             st->wide = &fs->ht_prog;
+      }
+      if (st->vb) {
+         struct vertex_info vi;
+
+         ht_vinfo(st, &vi);
+         if (draw_vinfo_compare(&vi, &st->vb->vinfo)) {
+            draw_do_flush(draw, DRAW_FLUSH_STATE_CHANGE);
+            draw_vinfo_copy(&st->vb->vinfo, &vi);
+         }
+         st->vb->cull = ctx->rasterizer->base.cull_face;
+         st->vb->front_ccw = ctx->rasterizer->base.front_ccw;
       }
       if (st->visible)
          ht_scissor(st, true);
