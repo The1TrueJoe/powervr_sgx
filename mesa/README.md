@@ -59,6 +59,10 @@ configured with:
 - no LLVM, no GBM, no xmlconfig/zlib/zstd/expat. The armhf (SGX530) build takes
   LLVM from `$SGX_LLVM` (`mesa/cross/llvm.sh` builds it; CI caches it), so the
   draw module JITs vertex shaders; `DRAW_USE_LLVM=0` runs its interpreter for an A/B.
+  `mesa/cross/llvm/*.patch` go on LLVM first: MCJIT finds the ARM runtime
+  helpers JIT code calls (`__aeabi_uidiv`, ...) in the program, as zig links
+  them statically and hidden. The kit's `llvm_jitcheck` shows what LLVM detects
+  on the board (`-mcpu`, `-mattr`) and whether JIT code links and runs there.
 
 The targets are glibc 2.36 x86_64 (newer glibc userspaces, 2.42, run it) and
 glibc 2.36 i386 (a Debian bookworm root).

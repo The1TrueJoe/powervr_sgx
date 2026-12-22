@@ -360,7 +360,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/llvm-armhf
-          key: llvm-armhf-zig-0.16.0-${{ hashFiles('mesa/cross/llvm.sh') }}
+          key: llvm-armhf-zig-0.16.0-${{ hashFiles('mesa/cross/llvm.sh', 'mesa/cross/llvm/*.patch') }}
       - name: LLVM for armhf (build)
         if: steps.llvm.outputs.cache-hit != 'true'
         run: |
@@ -394,13 +394,32 @@ jobs:
             zig cc -target arm-linux-musleabihf -mcpu=cortex_a8 -O2 -Wall \
               -I build/mesa/mesa-*/include -o $K/$t mesa/tests/$t.c -L $I -lEGL -lGLESv2
           done
+          # does MCJIT link and run JIT code here as gallivm does (on the board:
+          # LD_LIBRARY_PATH=lib ./llvm_jitcheck); -ldrm only makes it a dynamic
+          # musl program, as the draw module's process is
+          zig c++ -target arm-linux-musleabihf -mcpu=cortex_a8 -O2 -g0 -s -std=c++17 -fno-exceptions \
+            -I build/llvm-armhf/include -o $K/llvm_jitcheck mesa/cross/llvm_jitcheck.cpp \
+            build/llvm-armhf/lib/libLLVM.a -L $I -ldrm
           tar -C $K -czf mesa-sgx-armhf-musl.tar.gz .
-          ls -l $K/lib/libgallium-*.so mesa-sgx-armhf-musl.tar.gz
+          ls -l $K/lib/libgallium-*.so $K/llvm_jitcheck mesa-sgx-armhf-musl.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: mesa-sgx-armhf-musl
           path: mesa-sgx-armhf-musl.tar.gz
           retention-days: 14
+      # the JIT check on an emulated Cortex-A8, with Debian's musl as the libc
+      - name: JIT check (qemu)
+        run: |
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          dpkg --add-architecture armhf
+          apt-get update -qq
+          apt-get install -y --no-install-recommends qemu-user musl:armhf
+          export LD_LIBRARY_PATH=$PWD/kit/lib
+          # what LLVM detects under qemu (its /proc/cpuinfo may be the host's)
+          qemu-arm -cpu cortex-a8 kit/llvm_jitcheck || true
+          # the gate: what it detects on the board (an OMAP3630's /proc/cpuinfo)
+          qemu-arm -cpu cortex-a8 kit/llvm_jitcheck cortex-a8 +fp16,+neon,+vfp3
 
   # The CE5300 board host's gate kit: x86_64 glibc (2.36 ABI) Mesa with no LLVM,
   # as mesa/build.sh x86_64 builds it, the GLES test programs, and dEQP-GLES2 and
