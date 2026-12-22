@@ -1632,6 +1632,8 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
        * are converted to a single F32 dword by the compiler (emit_i2f /
        * emit_f2i) and keep their declared precision */
       bool split = split_integer(var, narrow, raw);
+      /* (by name: before the rename below) */
+      bool carrier = raw && !split && sgx_float_carrier(var);
       /* a float sharing an integer's slot (another location_frac) is in the
        * slot's first set; one over several such slots would need every
        * other set, which a varying can't say */
@@ -1675,7 +1677,7 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
          v->split = true;
          rows *= 2;
          v->precision = GLSL_PRECISION_HIGH;
-      } else if (raw && sgx_float_carrier(var)) {
+      } else if (carrier) {
          /* the floats' own bits in F32: highp, so neither i2f/f2i nor an
           * F16 iteration touches them */
          var->data.precision = GLSL_PRECISION_HIGH;
