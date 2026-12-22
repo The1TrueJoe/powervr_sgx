@@ -265,6 +265,11 @@ main(int argc, char **argv)
 
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt[f]);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt[f]);
+      /* (the plain samples below leave a swizzle on) */
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_RED);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_GREEN);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_BLUE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
 
       /* compares */
       glUseProgram(pc);
