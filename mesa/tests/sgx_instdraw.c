@@ -19,6 +19,8 @@
  *              divisor 2
  *   indexed    glDrawElementsInstanced, 4 corners and 6 indices
  *   fan        a fan of 4 corners
+ *   first      strip from vertex 3 (gl_VertexID 3-6)
+ *   firstfan   the fan's corners past 2 unused ones (first 2)
  *   points     a 1-pixel point an instance
  *   chunks     65536 1-pixel rectangles (more than one draw's indices)
  *
@@ -95,6 +97,14 @@ static const char *vs_strip =
    "layout(location = 1) in vec4 c;\nout vec4 v;\n"
    "void main() {\n"
    " vec2 p = r.xy + r.zw * vec2(gl_VertexID & 1, (gl_VertexID & 2) >> 1);\n"
+   " gl_Position = " PIX2NDC ";\n v = c;\n}\n";
+
+/* vs_strip's, drawn from vertex 3 */
+static const char *vs_first =
+   "#version 300 es\nlayout(location = 0) in vec4 r;\n"
+   "layout(location = 1) in vec4 c;\nout vec4 v;\n"
+   "void main() {\n int i = gl_VertexID - 3;\n"
+   " vec2 p = r.xy + r.zw * vec2(i & 1, (i & 2) >> 1);\n"
    " gl_Position = " PIX2NDC ";\n v = c;\n}\n";
 
 /* the rectangle from gl_InstanceID: cell i of a 16 x 16 grid of 16 pixels
@@ -398,8 +408,9 @@ main(int argc, char **argv)
    glClearColor(0, 0, 0, 0);
 
    GLuint strip = prog(vs_strip, fs_src), iid = prog(vs_iid, fs_src),
-          corner = prog(vs_corner, fs_src), point = prog(vs_point, fs_src);
-   if (!strip || !iid || !corner || !point) {
+          corner = prog(vs_corner, fs_src), point = prog(vs_point, fs_src),
+          first = prog(vs_first, fs_src);
+   if (!strip || !iid || !corner || !point || !first) {
       printf("FAIL: a program didn't link\n");
       return 1;
    }
@@ -490,6 +501,31 @@ main(int argc, char **argv)
       glUseProgram(corner);
       glDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, nr);
       check("fan");
+   }
+
+   /* first: the strip from vertex 3 */
+   reset();
+   instance_arrays(r, nr, 1);
+   glUseProgram(first);
+   glDrawArraysInstanced(GL_TRIANGLE_STRIP, 3, 4, nr);
+   check("first");
+
+   /* firstfan: the fan from vertex 2 */
+   {
+      static const float k[6][2] = {{9, 9}, {9, 9}, {0, 0},
+                                    {1, 0}, {1, 1}, {0, 1}};
+      GLuint kb;
+
+      reset();
+      instance_arrays(r, nr, 1);
+      glGenBuffers(1, &kb);
+      glBindBuffer(GL_ARRAY_BUFFER, kb);
+      glBufferData(GL_ARRAY_BUFFER, sizeof(k), k, GL_STATIC_DRAW);
+      glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 0, 0);
+      glEnableVertexAttribArray(2);
+      glUseProgram(corner);
+      glDrawArraysInstanced(GL_TRIANGLE_FAN, 2, 4, nr);
+      check("firstfan");
    }
 
    /* points: a pixel each, at each cell's corner */

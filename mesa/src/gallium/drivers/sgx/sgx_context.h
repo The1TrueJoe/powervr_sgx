@@ -661,6 +661,8 @@ struct sgx_context {
    uint32_t xfb_base[PIPE_MAX_SO_BUFFERS];
    struct sgxws_bo xfb_scratch;
    unsigned xfb_scratch_size;
+   /* gl_VertexID's values for a batched draw's DMA (sgx_draw.c batch_zc) */
+   struct sgxws_bo vid_table;
    /* SGX_K_GROUP's memory, SGX_GROUP_BYTES for each stage, made at the
     * first draw that needs it */
    struct sgxws_bo group_slots;
