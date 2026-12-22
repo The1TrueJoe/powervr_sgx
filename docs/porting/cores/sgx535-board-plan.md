@@ -112,7 +112,8 @@ The driver doesn't run an SGX535. What comes next, each its own gate
    BIF pause and fault clear first), sets list 0 on an empty directory and list 15 on the
    microkernel's, logs them read back, and puts the core back in reset. Gate 2b, one
    mapped page read and one unmapped page faulting with its address in `BIF_FAULT`
-   b12-31 and a requestor in `BIF_INT_STAT` b0-13, needs a requestor first.
+   b12-31 and a requestor in `BIF_INT_STAT` b0-13, will drive the 2D core from the host
+   (it needs BAR 0 of at least 0x8000: note the size in step 1).
    Stop if: the reset doesn't come back (`SOFT_RESET` stays set), a list doesn't read
    back, or a fault names an address no one mapped or unmapped.
 2. **Microkernel load and start.** `sgx535_ukernel.bin` (`ukernel/build.py sgx535`),
