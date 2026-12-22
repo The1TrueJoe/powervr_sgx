@@ -1259,6 +1259,12 @@ sgxws_vis_ok(struct sgxws_dev *d)
 }
 
 int
+sgxws_rendered(struct sgxws_dev *d)
+{
+   return d->kif->rendered ? d->kif->rendered(d) : -1;
+}
+
+int
 sgxws_vis_slot(struct sgxws_ctx *c)
 {
    if (c->vis_slot >= 0)

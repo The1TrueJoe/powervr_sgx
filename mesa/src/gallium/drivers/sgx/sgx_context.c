@@ -424,6 +424,54 @@ sgx_set_device_reset_callback(struct pipe_context *pctx,
       memset(&ctx->reset_cb, 0, sizeof(ctx->reset_cb));
 }
 
+/* The SGX545's first render after a power-up interpolates the varyings of
+ * its first primitive or two wrong: the first tiles a quad covers come out
+ * with other planes (measured on a CE5300 board, mesa/tests/sgx_firstdraw.c;
+ * a reload of the kernel module doesn't bring it back, a reboot does).  Any
+ * render before it puts that right, so a screen's first context draws one,
+ * a clear of a 32x32 target waited for, while the kernel says none has
+ * finished since the GPU powered up (or can't say).  Two processes that
+ * start then both draw one, and the first render is a warm-up either way. */
+static void
+warm_up(struct sgx_context *ctx)
+{
+   struct pipe_context *pctx = &ctx->base;
+   struct pipe_screen *ps = pctx->screen;
+   const struct pipe_resource templ = {
+      .target = PIPE_TEXTURE_2D,
+      .format = PIPE_FORMAT_B8G8R8A8_UNORM,
+      .width0 = 32,
+      .height0 = 32,
+      .depth0 = 1,
+      .array_size = 1,
+      .bind = PIPE_BIND_RENDER_TARGET,
+   };
+   struct pipe_resource *rt = ps->resource_create(ps, &templ);
+   struct pipe_framebuffer_state fb = {
+      .width = 32,
+      .height = 32,
+      .layers = 1,
+      .nr_cbufs = 1,
+   };
+   static const union pipe_color_union black;
+   struct pipe_fence_handle *fence = NULL;
+
+   if (!rt)
+      return;
+   fb.cbufs[0].texture = rt;
+   fb.cbufs[0].format = templ.format;
+   pctx->set_framebuffer_state(pctx, &fb);
+   pctx->clear(pctx, PIPE_CLEAR_COLOR0, 0xf, 0, NULL, &black, 0.0, 0);
+   pctx->flush(pctx, &fence, 0);
+   if (fence) {
+      ps->fence_finish(ps, pctx, fence, OS_TIMEOUT_INFINITE);
+      ps->fence_reference(ps, &fence, NULL);
+   }
+   memset(&fb, 0, sizeof(fb));
+   pctx->set_framebuffer_state(pctx, &fb);
+   pipe_resource_reference(&rt, NULL);
+}
+
 struct pipe_context *
 sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
 {
@@ -448,6 +496,11 @@ sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
       screen->hw = sgxws_ctx_create(screen->dev, prio);
    }
    ctx->hw = screen->hw;
+   /* (the SGX530's isn't measured) */
+   bool warm = ctx->hw && !screen->warmed && !screen->core->host_tiled &&
+               sgxws_rendered(screen->dev) != 1;
+
+   screen->warmed |= ctx->hw != NULL;
    ctx->sample_mask = ~0u; /* every sample, GL_SAMPLE_COVERAGE off */
    if (ctx->hw) {
       sgxws_prog_builtin(ctx->hw, SGXWS_VS_XY, &ctx->vs_xy);
@@ -488,6 +541,8 @@ sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
    ctx->base.const_uploader = ctx->base.stream_uploader;
    /* after every hook it creates state through */
    ctx->blitter = util_blitter_create(&ctx->base);
+   if (warm)
+      warm_up(ctx);
    return &ctx->base;
 }
 

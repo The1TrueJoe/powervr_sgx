@@ -686,6 +686,11 @@ bool sgxws_seq_known_done(struct sgxws_ctx *c, uint32_t seq);
  * used again SGXWS_VIS_SLOTS frames later.  -1: none (no memory). */
 #define SGXWS_VIS_SLOTS 128
 bool sgxws_vis_ok(struct sgxws_dev *d);
+
+/* 1 when a render has finished since the GPU last powered up, 0 when none
+ * has (an SGX545's first one interpolates its first primitives' varyings
+ * wrong: sgx_context.c warm_up), -1 when the kernel doesn't say */
+int sgxws_rendered(struct sgxws_dev *d);
 int sgxws_vis_slot(struct sgxws_ctx *c);
 const uint32_t *sgxws_vis_counts(const struct sgxws_ctx *c, unsigned slot);
 /* visibility register reg's samples over the frames (kicks) lo to hi; false

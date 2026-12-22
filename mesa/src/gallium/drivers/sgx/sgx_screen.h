@@ -160,6 +160,10 @@ struct sgx_screen {
    struct pb_slabs vbo_slabs;
    bool vbo_slabs_ok;
 
+   /* the screen's first context is made: it drew the warm-up render if one
+    * was due (sgx_context.c warm_up); under lock */
+   bool warmed;
+
    /* kmsro: the display device scanout buffers are allocated on */
    bool zero_copy; /* sgxws_device_info.zero_copy, unless SGX_DEBUG=nozerocopy */
    struct renderonly *ro;
