@@ -1237,6 +1237,84 @@ static void probe_rgn_dump(struct seq_buf *sb, struct pvrsgx_rt_dataset *s)
 	}
 }
 
+/* An entry's words: 2, a 3rd with byte 2's b5, another with b3 but not b4 */
+static u32 probe_entry_words(u32 w)
+{
+	u32 b = w >> 16 & 0xff;
+
+	return 2 + !!(b & 0x20) + ((b & 0x18) == 0x08);
+}
+
+/* Every tile's stream walked through its links: the first ones that break */
+static void probe_walk(struct seq_buf *sb, struct pvrsgx_rt_dataset *s, u32 fault)
+{
+	struct pvrsgx_render_ctx *r = s->ctx->render;
+	const u32 *pb = (const u32 *)kobj_cpu(r->pb->buf);
+	u32 pb_bytes = r->pb->pages << PAGE_SHIFT;
+
+	if (!pb)
+		return;
+	for (int a = 0; a < 2; a++) {
+		const u32 *h = kobj_cpu(s->rgn[a]);
+		u32 ends = 0, bad = 0;
+
+		for (u32 i = 0; i < s->n.region_bytes / 12; i++) {
+			u32 at = READ_ONCE(h[i * 3 + 1]), off, prev = 0, n = 0;
+			const char *why = NULL;
+			u32 w = 0;
+
+			if (!at || (at & 3) || at >= pb_bytes)
+				continue;
+			off = at;
+			for (u32 step = 0; step < 4096; step++) {
+				if (off >= pb_bytes) {
+					why = "overrun";
+					break;
+				}
+				w = READ_ONCE(pb[off / 4]);
+				if (w == 0xc0000000) {
+					ends++;
+					break;
+				}
+				if (w >> 30 == 1) {
+					u32 nw = probe_entry_words(w);
+
+					if ((off & 0x7f) / 4 + nw > 32) {
+						why = "straddle";
+						break;
+					}
+					off += nw * 4;
+					continue;
+				}
+				if (w >> 30) {
+					why = "word";
+					break;
+				}
+				if ((w & 3) || (w & 0x0fffffff) + 0x80 > pb_bytes) {
+					why = "link";
+					break;
+				}
+				prev = off & ~0x7fu;
+				off = w;
+				n++;
+			}
+			if (!why)
+				continue;
+			if (bad++ >= 6)
+				continue;
+			seq_buf_printf(sb, "walk%d %u h %08x at %08x blk %u off %08x %s %08x%s",
+				       a, i, READ_ONCE(h[i * 3]), at, n, off, why, w,
+				       ((w & 0x0ffff000) | 0x10000000) == fault ? " FAULT" : "");
+			seq_buf_printf(sb, " prev %08x:", prev);
+			for (int k = 0; k < 32 && off < pb_bytes; k++)
+				seq_buf_printf(sb, " %08x", READ_ONCE(pb[(off & ~0x7fu) / 4 + k]));
+			seq_buf_puts(sb, "\n");
+		}
+		seq_buf_printf(sb, "walk%d h0 %08x ends %u bad %u\n", a, READ_ONCE(h[0]), ends,
+			       bad);
+	}
+}
+
 /* The whole PB: words naming the fault's page, their blocks, and what links to them */
 static void probe_pb_scan(struct seq_buf *sb, struct pvrsgx_rt_dataset *s, u32 fault)
 {
@@ -1293,6 +1371,8 @@ void pvrsgx_job_dump(struct seq_buf *sb, struct pvrsgx_job *job)
 		       job->done_cpu ? READ_ONCE(*job->done_cpu) : 0, job->done_val,
 		       ktime_get_ns() - job->start_ns);
 	if (job->type == DRM_POWERVR_SGX_JOB_TYPE_RENDER && job->render.rtds) {
+		probe_walk(sb, job->render.rtds,
+			   sgx_rd(sdev, SGX_CR_BIF_FAULT) & sdev->cr->bif_fault_addr);
 		probe_pb_scan(sb, job->render.rtds,
 			      sgx_rd(sdev, SGX_CR_BIF_FAULT) & sdev->cr->bif_fault_addr);
 		render_dump(sb, sdev, job->render.rtds, job->render.cmd_off, job->render.entry);
