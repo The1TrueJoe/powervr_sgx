@@ -27,24 +27,25 @@ static struct dma_buf *pvrsgx_gem_export(struct drm_gem_object *obj, int flags)
 	return drm_gem_prime_export(obj, flags);
 }
 
-/*
- * Pages a CPU fault maps at once, from the faulting one on. A fault costs
- * about 12 us and mapping a page 1 us: 256 KB keeps a dense writer's faults
- * to a twentieth and a sparse one's extra mapping small.
- */
-#define PVRSGX_PREFAULT_PAGES	(SZ_256K >> PAGE_SHIFT)
+/* Most pages a CPU fault maps at once. */
+#define PVRSGX_PREFAULT_MAX	(SZ_1M >> PAGE_SHIFT)
 
 /*
  * The shmem helper's fault maps one page, and its write-notify takes a second
  * fault on the first write to each: about 12 us a page on a CE5300, more than
- * zeroing it. Map the pages after the faulting one too, writable: the pages
- * are pinned while mapped, and marked dirty when they go back (pvrsgx_gem_mmap).
+ * zeroing it. Map pages writable, and like readahead, map more after the
+ * faulting one while the faults run on: a fault on the page after the last
+ * one mapped doubles the pages, to 1 MB; any other maps one. A writer that
+ * goes through a buffer takes a few faults per megabyte, a sparse one no more
+ * mapping than before. The pages are pinned while mapped, and marked dirty
+ * when they go back (pvrsgx_gem_mmap).
  */
 static vm_fault_t pvrsgx_gem_fault(struct vm_fault *vmf)
 {
 	struct vm_area_struct *vma = vmf->vma;
 	struct drm_gem_object *obj = vma->vm_private_data;
 	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
+	struct pvrsgx_bo *bo = to_pvrsgx_bo(obj);
 	pgoff_t first = vmf->pgoff - vma->vm_pgoff, n = obj->size >> PAGE_SHIFT;
 	unsigned long addr = vmf->address & PAGE_MASK;
 	vm_fault_t ret = VM_FAULT_SIGBUS;
@@ -53,7 +54,11 @@ static vm_fault_t pvrsgx_gem_fault(struct vm_fault *vmf)
 	dma_resv_lock(obj->resv, NULL);
 	if (first >= n || drm_WARN_ON_ONCE(obj->dev, !shmem->pages))
 		goto out;
-	last = min3(n, first + PVRSGX_PREFAULT_PAGES,
+	if (first == bo->fault_next && bo->fault_pages)
+		bo->fault_pages = min_t(unsigned int, 2 * bo->fault_pages, PVRSGX_PREFAULT_MAX);
+	else
+		bo->fault_pages = 1;
+	last = min3(n, first + bo->fault_pages,
 		    first + ((vma->vm_end - addr) >> PAGE_SHIFT));
 	ret = vmf_insert_pfn(vma, addr, page_to_pfn(shmem->pages[first]));
 	/* The rest only while they map: an error is the faulting page's. */
@@ -62,6 +67,7 @@ static vm_fault_t pvrsgx_gem_fault(struct vm_fault *vmf)
 		if (vmf_insert_pfn(vma, addr, page_to_pfn(shmem->pages[i])) != VM_FAULT_NOPAGE)
 			break;
 	}
+	bo->fault_next = i;
 out:
 	dma_resv_unlock(obj->resv);
 	return ret;
