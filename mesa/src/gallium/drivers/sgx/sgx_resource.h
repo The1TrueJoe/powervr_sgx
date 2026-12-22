@@ -128,7 +128,7 @@ struct sgx_resource {
     * recorded, if nothing more is drawn, doesn't store them */
    bool zls_invalid;
 
-   /* A 16-bit unorm resource once bound as a colour buffer: its texels from
+   /* A 16-bit unorm resource once bound as a color buffer: its texels from
     * then on, at 8 bits (R8, RG8 or RGBA8, sgx_resource_rt8), rendered in
     * one pass where the F32 planes take a pass a channel.  Framebuffers,
     * views and blits use it in its place; maps carry texels across. */

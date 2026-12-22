@@ -425,7 +425,7 @@ sgx_set_framebuffer_state(struct pipe_context *pctx,
    struct pipe_framebuffer_state fb8;
    bool made = false;
 
-   /* a 16-bit unorm colour buffer renders into its rt8, one pass for all
+   /* a 16-bit unorm color buffer renders into its rt8, one pass for all
     * channels, made the first time */
    for (unsigned i = 0; i < fb->nr_cbufs; i++) {
       struct pipe_resource *c = fb->cbufs[i].texture;
