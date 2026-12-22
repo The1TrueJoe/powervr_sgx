@@ -2638,8 +2638,8 @@ plane_texels(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *fn,
          &tt->src[nir_tex_instr_src_index(tt, nir_tex_src_coord)].src, c);
       tt->op = nir_texop_txl;
       nir_tex_instr_add_src(tt, nir_tex_src_lod, level);
-      /* (the magnification taps' level 0 is a constant) */
-      if (cube && (d->srgb >> unit & 1))
+      /* (the magnification taps' level 0 is a constant: any plane cube) */
+      if (cube)
          tt->backend_flags |= SGX_TEX_LOD_REG;
       if (stt)
          nir_tex_instr_add_src(tt, nir_tex_src_texture_handle, stt);
