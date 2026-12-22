@@ -50,6 +50,11 @@ struct pvrsgx_cmd_core;
  * count's start at reset) is never taken: the count skips 0.
  */
 #define PVRSGX_QUIRK_KICKER_SKIP_ZERO		BIT(1)
+/*
+ * A soft reset with a BIF page fault pending can hang the BIF: it is paused
+ * and the fault cleared first (SGX535 1.1.3 and 1.2.1; harmless on others).
+ */
+#define PVRSGX_QUIRK_BRN_23944			BIT(2)
 
 /* The USSE instruction set, for the shader validator's tables. */
 enum pvrsgx_isa {

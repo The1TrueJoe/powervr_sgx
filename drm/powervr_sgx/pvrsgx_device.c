@@ -255,6 +255,19 @@ static void inval_dc(struct pvrsgx_device *sdev)
 	reset_sleep(sdev);
 }
 
+/* BRN_23944: the BIF paused, and a pending fault cleared, before a soft reset. */
+static void bif_pause(struct pvrsgx_device *sdev)
+{
+	sgx_wr(sdev, SGX_CR_BIF_CTRL, SGX_CR_BIF_CTRL_PAUSE);
+	reset_sleep(sdev);
+	if (!(sgx_rd(sdev, SGX_CR_BIF_INT_STAT) & sdev->cr->bif_int_stat_fault_req))
+		return;
+	sgx_wr(sdev, SGX_CR_BIF_CTRL, SGX_CR_BIF_CTRL_PAUSE | SGX_CR_BIF_CTRL_CLEAR_FAULT);
+	reset_sleep(sdev);
+	sgx_wr(sdev, SGX_CR_BIF_CTRL, SGX_CR_BIF_CTRL_PAUSE);
+	reset_sleep(sdev);
+}
+
 /*
  * The reset sequence for a single-core SGX5xx: reset everything, clear the directory
  * lists, take the cores out of reset with list 0 on a scratch directory that
@@ -263,6 +276,9 @@ static void inval_dc(struct pvrsgx_device *sdev)
  */
 void pvrsgx_reset(struct pvrsgx_device *sdev, bool recovery)
 {
+	if (IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535) &&
+	    (sdev->family->quirks & PVRSGX_QUIRK_BRN_23944))
+		bif_pause(sdev);
 	soft_reset(sdev, true);
 	reset_sleep(sdev);
 
@@ -423,10 +439,15 @@ static irqreturn_t pvrsgx_irq_thread(int irq, void *arg)
 	return IRQ_HANDLED;
 }
 
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+static uint pvrsgx_bringup_gate = 1;
+module_param_named(bringup_gate, pvrsgx_bringup_gate, uint, 0444);
+MODULE_PARM_DESC(bringup_gate,
+		 "SGX535 bring-up: 1 reads registers only, 2 also runs the reset and BIF set-up, then puts the core back in reset (default 1)");
+
 /*
  * A core in bring-up that the driver identifies but can't run (SGX535): the
- * registers that are safe to read before a reset, for its fact sheet. Nothing
- * is written.
+ * registers that are safe to read before a reset, for its fact sheet.
  */
 static void log_reset_state(struct pvrsgx_device *sdev)
 {
@@ -442,6 +463,63 @@ static void log_reset_state(struct pvrsgx_device *sdev)
 		 sdev->family->name, clkgatectl, clkgatestatus, soft_reset, event_status,
 		 host_enable, bif_ctrl);
 }
+
+/*
+ * Gate 2 (docs/porting/cores/sgx535-gate2.md): the clocks and the reset the
+ * microkernel's start runs, its directory lists read back, then the core put
+ * back in reset with every list cleared, since the driver frees their
+ * directories on its way out.
+ */
+static void bif_bringup(struct pvrsgx_device *sdev)
+{
+	const struct pvrsgx_core_regs *cr = sdev->cr;
+	unsigned int edm = pvrsgx_dirlist_edm(sdev);
+	u32 clkgatectl = sgx_rd(sdev, SGX_CR_CLKGATECTL);
+	u32 list0, list_edm, bank0, stat, fault, reads;
+
+	sgx_wr(sdev, SGX_CR_CLKGATECTL,
+	       (SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_AUTO) & ~cr->clkgatectl_dpm) |
+	       SGX_CLKG_ALL(cr->clkgatectl_dpm, SGX_CLKG_ON));
+	pvrsgx_reset(sdev, true);
+
+	list0 = sgx_rd(sdev, sgx_cr_bif_dir_list_base(0));
+	list_edm = sgx_rd(sdev, sgx_cr_bif_dir_list_base(edm));
+	bank0 = sgx_rd(sdev, cr->bif_bank0);
+	stat = sgx_rd(sdev, SGX_CR_BIF_INT_STAT);
+	fault = sgx_rd(sdev, SGX_CR_BIF_FAULT);
+	reads = sgx_rd(sdev, cr->bif_mem_req_stat);
+	drm_info(&sdev->base,
+		 "%s after reset: CLKGATESTATUS 0x%08x SOFT_RESET 0x%08x BIF_CTRL 0x%08x BANK0 0x%08x list 0 0x%08x list %u 0x%08x BIF_INT_STAT 0x%08x BIF_FAULT 0x%08x MEM_REQ_STAT 0x%08x\n",
+		 sdev->family->name, sgx_rd(sdev, cr->clkgatestatus),
+		 sgx_rd(sdev, SGX_CR_SOFT_RESET), sgx_rd(sdev, SGX_CR_BIF_CTRL), bank0,
+		 list0, edm, list_edm, stat, fault, reads);
+	if (list0 != pvrsgx_mmu_pd_addr(pvrsgx_idle_mmu(sdev)) ||
+	    list_edm != pvrsgx_mmu_pd_addr(sdev->kernel_mmu) ||
+	    FIELD_GET(SGX_CR_BIF_BANK0_INDEX_EDM, bank0) != edm)
+		drm_warn(&sdev->base, "%s: a directory list didn't read back as written\n",
+			 sdev->family->name);
+	if (stat & cr->bif_int_stat_fault_req)
+		drm_warn(&sdev->base, "%s: a page fault after the reset\n", sdev->family->name);
+
+	bif_pause(sdev);
+	soft_reset(sdev, true);
+	reset_sleep(sdev);
+	sgx_wr(sdev, SGX_CR_BIF_CTRL, 0);
+	sgx_wr(sdev, cr->bif_bank0, 0);
+	for (unsigned int i = 0; i < sdev->family->num_dir_lists; i++)
+		sgx_wr(sdev, sgx_cr_bif_dir_list_base(i), 0);
+	sgx_wr(sdev, SGX_CR_CLKGATECTL, clkgatectl);
+}
+
+static void bringup(struct pvrsgx_device *sdev)
+{
+	log_reset_state(sdev);
+	if (pvrsgx_bringup_gate >= 2)
+		bif_bringup(sdev);
+}
+#else
+static inline void bringup(struct pvrsgx_device *sdev) { }
+#endif
 
 /*
  * Which core this is (pvrsgx_core.c). Anything else is refused before the
@@ -464,7 +542,7 @@ static int identify(struct pvrsgx_device *sdev)
 			 "%s core id 0x%08x revision 0x%08x: this driver can't run an %s yet; not touching it further\n",
 			 sdev->family->name, sdev->core_id, sdev->core_rev, sdev->family->name);
 		if (IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535) && sdev->family->core == 535)
-			log_reset_state(sdev);
+			bringup(sdev);
 		return -ENODEV;
 	}
 	if (pvrsgx_core_single_context(sdev->family)) {

@@ -65,7 +65,8 @@ config DRM_POWERVR_SGX_SGX535
 	  (8086:2e5b). The driver can't run an SGX535 yet: it
 	  reads the core id, the revision and the registers that are safe
 	  before a reset, logs them, and stops. Nothing is written to the
-	  GPU.
+	  GPU unless the module is loaded with bringup_gate=2, which also
+	  runs the reset and MMU set-up and puts the core back in reset.
 
 	  For bring-up only; say N.
 

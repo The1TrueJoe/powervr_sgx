@@ -273,6 +273,7 @@ static const struct pvrsgx_core_family families[] = {
 		.isa = PVRSGX_ISA_SGX545,
 		.num_dir_lists = 16,
 		.va_bits = 32,
+		.quirks = PVRSGX_QUIRK_BRN_23944,
 	},
 #endif
 };
