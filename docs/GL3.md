@@ -677,7 +677,7 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 | B | 188 | integer textures: 16-bit formats draw nothing, border colors, 32-bit LA/RGB | #234, #238; 55 left, below |
 | D | 44 | `flat` ignored (interpolated) | #232; `interpolation-mixed` with `SGX_DEBUG=flatmixed`, below |
 | F | 19 | transform feedback: `BindBufferRange`, `order`, structs, primitive restart with xfb, max varyings | fixed, below |
-| C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238; the 2 left pass with `SGX_DEBUG=norm16`, off by default by decision (6–13x slower), below |
+| C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238; the last 2 (16-bit norm sizes) pass with #474, below |
 | E | 10 | clip distances that vary per vertex don't clip | fixed, below |
 | G | 10 | limits (above) | J only, below |
 | H | 10 | compiler: `isinf` (6) and `isnan`, open-coded `bitfieldReverse`, a `uint` loop that wraps, `fs-discard-exit-2`; `varying-packing-mixed-types` is D and J (flat varyings packed to the limit) | 2 left, below |
@@ -728,10 +728,31 @@ results (44f883b4, every switch) these are left:
   border in after the view's swizzle had gone on the texel, so it came out
   unswizzled. st now swizzles the border (`texture_border_color_quirk`,
   #458).
-- C: 2 of 18, `required-sized-texture-formats` (3.0, 3.1): 16-bit UNORM
-  formats (`R16`, `RG16`, `RGB16`, `RGBA16`) are stored with 8 bits.
-  Passes with `SGX_DEBUG=norm16`; off by default by decision (6–13x
-  slower), so this stays a known failure without the switch.
+- C: `required-sized-texture-formats` (3.0, 3.1) wanted the 16-bit norm
+  formats (`R16`, `RG16`, `RGB16`, `RGBA16` and the snorm ones) stored with
+  16 bits; they were 8-bit stand-ins. #431 stored them as F32 planes, a
+  plane per channel, which the TPU does not filter: a `LINEAR` sample was a
+  dependent read a plane and four taps a channel in the program, 6–13x
+  slower than the stand-in on the draws that sample them (other draws were
+  unchanged). #474 samples a 2D texture from a copy laid out as RGBA8 of
+  the same size, 16-bit pairs a word (one word for `R16`/`RG16`, two for
+  `RGBA16`), read with T1 0x0f (unorm16) or 0x10 (snorm16), which the TPU
+  filters (H2 above). On a CE5300 board, 256x256 `LINEAR`, 512x512 target,
+  ms a draw: `R16`/`RG16` 2.51 (stand-in 2.01, F32 planes 12.3/14.0),
+  `RGBA16` 3.50 (2.01, 20.4), mipmapped 5.49 (2.01), `RGBA16_SNORM` 3.76
+  (3.49, 20.4); RGBA8 draws unchanged. Rendering into `RGBA16` is still a
+  pass a channel (8.0 against 2.0 ms); `R16` 1.75. Memory: the copy on top
+  of the planes, 2x (`R16`), 3x (`RG16`), 6x (`RGBA16`) the stand-in. The
+  F32 planes are still read for arrays, cubes, 3D, the vertex stage,
+  textures rendered into, border wrap, and NPOT repeat (0x0f filters across
+  the word seam). On by default; `SGX_DEBUG=nonorm16` keeps the 8-bit
+  stand-ins and with them no `ARB_ES3_compatibility` / `EXT_texture_norm16`,
+  and `SGX_NO_N16=1` turns the copy off. Board run (2026-12-22, a CE5300
+  board, surfaceless, dev 89310bcc against a3e5a510): both cases pass,
+  `teximage-colors` for the seven 16-bit formats goes from warn to pass,
+  `fbo-blending-formats GL_ARB_texture_rg` from fail to pass, and
+  dEQP-GLES3 `fbo.*`, `fragment_ops.*`, `color_clear.*` give the same 5192
+  pass, 6 fail, 51 skip on both.
 - D (rerun on its own, same day and kit: 44 runs, 0 job timeouts, 0 faults;
   the generated tests are under piglit's `generated_tests`, and
   `glsl-packed-back-color` was run from a local copy): 42 of 44 pass:
