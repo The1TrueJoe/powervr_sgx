@@ -1810,6 +1810,7 @@ struct prog_info {
       /* the program's state, in r<state_r> on (a 2D array layer's) */
       bool state_in_r;
       unsigned state_r;
+      bool pre_label; /* before a label at its index: a branch skips it */
       uint64_t smp;
    } deps[SGX_MAX_DEP_SAMPLES];
    unsigned n_deps;
@@ -2002,22 +2003,30 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
  * temporary as destination (l21-27, h7 clear: r) and the sampler's 4 state
  * words, in SA from `sa` on, as the texture state (src1 l7-13, bank l30-31 =
  * 3: sa; h17 clear); then `wdf` on the template's DRC before the compiler's
- * unpack reads the texel. Branch offsets are moved with the code. NULL on
- * allocation failure; *n is the new length. */
+ * unpack reads the texel. Branch offsets are moved with the code: a branch
+ * to an instruction lands on the samples put in before it that come after
+ * the label (an else arm or a loop that starts with a sample runs it), past
+ * those that end the code before the label (pre_label). NULL on allocation
+ * failure; *n is the new length. */
 static uint64_t *
 insert_samples(const uint64_t *code, unsigned count,
                const struct prog_info *info, const unsigned *sa, unsigned *n)
 {
    unsigned total = count + 2 * info->n_deps, j = 0, k = 0;
    uint64_t *w = malloc(total * sizeof(*w));
-   unsigned *map = malloc((count + 1) * sizeof(*map));
+   /* map: where code[i] went; to: where a branch to i goes */
+   unsigned *map = malloc((count + 1) * sizeof(*map)),
+            *to = malloc((count + 1) * sizeof(*to));
 
-   if (!w || !map) {
+   if (!w || !map || !to) {
       free(w);
       free(map);
+      free(to);
       return NULL;
    }
    for (unsigned i = 0; i <= count; i++) {
+      to[i] = k;
+      /* (the list's order: a label's pre_label samples come first) */
       while (j < info->n_deps && info->deps[j].at == i) {
          uint32_t lo = (uint32_t)info->deps[j].smp,
                   hi = info->deps[j].smp >> 32;
@@ -2030,6 +2039,8 @@ insert_samples(const uint64_t *code, unsigned count,
          hi &= ~(0x80u | 1u << 17);
          w[k++] = (uint64_t)hi << 32 | lo;
          w[k++] = (uint64_t)(0xf9200000u | (hi & 1)) << 32; /* wdf drc */
+         if (info->deps[j].pre_label)
+            to[i] = k;
          j++;
       }
       map[i] = k;
@@ -2044,11 +2055,12 @@ insert_samples(const uint64_t *code, unsigned count,
 
       if (i >= count || t < 0 || t > (int)count)
          continue;
-      off = (int)map[t] - (int)map[i];
+      off = (int)to[t] - (int)map[i];
       w[map[i]] =
          (uint64_t)hi << 32 | (lo & ~0x3ffffu) | ((uint32_t)off & 0x3ffffu);
    }
    free(map);
+   free(to);
    *n = k;
    return w;
 }
@@ -2106,6 +2118,7 @@ read_program(const struct sgx_shader *out, struct sgx_pipe_shader *so,
       info->deps[info->n_deps].state = x->state;
       info->deps[info->n_deps].state_in_r = x->state_in_r;
       info->deps[info->n_deps].state_r = x->state_r;
+      info->deps[info->n_deps].pre_label = x->pre_label;
       if (x->state >= out->n_dep_states)
          return info->why = "dependent sample without texture state", false;
       info->n_deps++;
@@ -2928,7 +2941,8 @@ lower_word32_wrap(nir_builder *b, nir_instr *instr, void *data)
  * level mixes the border in by its weight (border_lin), or comes here as
  * lower_srgb_filter's four taps (a 3D texture's r, one filter NEAREST, float
  * planes), each tap past the edge taking the border before the weights mix.  Before
- * nir_lower_tex: the view's swizzle reads the border as it reads a texel.
+ * nir_lower_tex, whose swizzle goes on the texel alone: the border comes in
+ * swizzled by st (texture_border_color_quirk, sgx_screen.c).
  * A projected sample stays projected, so the TPU's read isn't a dependent
  * one: only the tests and weights here divide.  One with an offset, a
  * shadow sample and a cube map keep the clamp.  A border of 0 (GL's

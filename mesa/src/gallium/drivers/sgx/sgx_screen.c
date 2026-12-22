@@ -277,6 +277,10 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * EXT_texture_swizzle, and the swizzle parameters glamor sets on GLES
     * (patch 0005) */
    caps->texture_swizzle = true;
+   /* the border color comes from the program after the swizzle has gone on
+    * the texel (sgx_program.c lower_border): st swizzles it (piglit texwrap
+    * bordercolor swizzled) */
+   caps->texture_border_color_quirk = PIPE_QUIRK_TEXTURE_BORDER_COLOR_SWIZZLE_NV50;
    /* GPU resets reported (sgx_get_device_reset_status): ARB_robustness */
    caps->device_reset_status_query = true;
    /* ES 3.0's 15 varying vectors and more, over the ten sets' 40

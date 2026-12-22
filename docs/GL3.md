@@ -677,7 +677,7 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 | B | 188 | integer textures: 16-bit formats draw nothing, border colors, 32-bit LA/RGB | #234, #238; 55 left, below |
 | D | 44 | `flat` ignored (interpolated) | #232; `interpolation-mixed` with `SGX_DEBUG=flatmixed`, below |
 | F | 19 | transform feedback: `BindBufferRange`, `order`, structs, primitive restart with xfb, max varyings | fixed, below |
-| C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238; 2 left, below |
+| C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238; the 2 left pass with `SGX_DEBUG=norm16`, off by default by decision (6–13x slower), below |
 | E | 10 | clip distances that vary per vertex don't clip | fixed, below |
 | G | 10 | limits (above) | J only, below |
 | H | 10 | compiler: `isinf` (6) and `isnan`, open-coded `bitfieldReverse`, a `uint` loop that wraps, `fs-discard-exit-2`; `varying-packing-mixed-types` is D and J (flat varyings packed to the limit) | 2 left, below |
@@ -717,9 +717,21 @@ results (44f883b4, every switch) these are left:
 - B: 55 subtests of `texwrap formats`: 16-bit and 32-bit RGB, RGBA
   and LA (and alpha, intensity and luminance in a few variants), and the
   swizzled border color on RGB and RGBA. `fbo-integer-attachments` isn't in
-  the board's piglit.
+  the board's piglit. Cause (2026-12-22, a CE5300 board, `sgx_wrapprobe`):
+  not the wrap. The TPU clamps planar reads at and past every edge, and
+  repeat, mirror and border match too. texwrap samples in an else arm
+  (`if (use_offset) ... else texture(...)`), these formats are planar
+  (dependent samples), and the driver's branch to the arm landed past the
+  `smp` it had put in at the arm's start (`insert_samples`), so the unpack
+  read a stale register. Fixed: a branch lands on the samples at its target
+  (#458). The swizzled border color was a second bug: the program put the
+  border in after the view's swizzle had gone on the texel, so it came out
+  unswizzled. st now swizzles the border (`texture_border_color_quirk`,
+  #458).
 - C: 2 of 18, `required-sized-texture-formats` (3.0, 3.1): 16-bit UNORM
   formats (`R16`, `RG16`, `RGB16`, `RGBA16`) are stored with 8 bits.
+  Passes with `SGX_DEBUG=norm16`; off by default by decision (6–13x
+  slower), so this stays a known failure without the switch.
 - D (rerun on its own, same day and kit: 44 runs, 0 job timeouts, 0 faults;
   the generated tests are under piglit's `generated_tests`, and
   `glsl-packed-back-color` was run from a local copy): 42 of 44 pass:
@@ -727,7 +739,8 @@ results (44f883b4, every switch) these are left:
   `interpolation-mixed` failed: a `flat` float next to a `smooth` and a
   `noperspective` one was interpolated (0.36 to 0.58 where 0.75, the last
   vertex's, is expected). It passes with `SGX_DEBUG=flatmixed` ("Flat
-  varyings"; a351b4e5 over dev 8105153b, 2026-12-21, then on by default). `glsl-packed-back-color`
+  varyings"; a351b4e5 over dev 8105153b, 2026-12-21; opt-in since #433,
+  for its draw cost). `glsl-packed-back-color`
   isn't a result: the board's `shader_runner` doesn't know `frontface cw`.
 - G: `bound-resource-limits` and `max-samplers` (both) pass. `minmax` (3.0,
   3.1) and `built-in constants` (1.30, 1.40) fail only on
