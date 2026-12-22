@@ -612,13 +612,38 @@ sgx_buffer_written(struct sgx_context *ctx, struct sgx_resource *res)
    simple_mtx_unlock(&screen->lock);
 }
 
+/* The CPU wrote bytes [lo, hi) of a buffer: its device copy takes them when a
+ * draw reads them (sgx_buffer_vbo), not all at the unmap (a stream buffer
+ * mapped whole for a few vertices, issue #417) */
+static void
+buffer_dirty(struct sgx_context *ctx, struct sgx_resource *res, uint32_t lo,
+             uint32_t hi)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+
+   hi = MIN2(hi, res->base.width0);
+   if (lo >= hi)
+      return;
+   simple_mtx_lock(&screen->lock);
+   if (sgxws_bo_valid(&res->vbo)) {
+      if (res->dirty_lo >= res->dirty_hi) {
+         res->dirty_lo = lo;
+         res->dirty_hi = hi;
+      } else {
+         res->dirty_lo = MIN2(res->dirty_lo, lo);
+         res->dirty_hi = MAX2(res->dirty_hi, hi);
+      }
+   }
+   simple_mtx_unlock(&screen->lock);
+}
+
 /* The buffer's device copy for a draw that reads bytes [off, off + size) of
- * it (screen lock held).  Unmaps copy what was written, so a copy is current
- * unless the buffer is mapped for writes still (a stream uploader writes more
- * into its mapped buffer): then the draw's range is copied again, into the
- * same copy.  Such a map is unsynchronized (a synchronized one retires a copy
- * renders may read: sgx_transfer_map), whose writes promise to leave alone
- * what renders still read, as the unmap's copy does.  (Replacing a busy copy
+ * it (screen lock held).  The part of it in the buffer's dirty range (what
+ * unmaps and flushes wrote) is copied in; all of it while the buffer is
+ * mapped for writes still (a stream uploader writes more into its mapped
+ * buffer), into the same copy.  Such a map is unsynchronized (a synchronized
+ * one retires a copy renders may read: sgx_transfer_map), whose writes
+ * promise to leave alone what renders still read.  (Replacing a busy copy
  * here instead freed one that a draw of the frame being recorded still read:
  * two inputs from one buffer, an MMU fault.) */
 bool
@@ -630,13 +655,26 @@ sgx_buffer_vbo(struct sgx_context *ctx, struct sgx_resource *res, uint32_t off,
    off = MIN2(off, res->base.width0);
    size = MIN2(size, res->base.width0 - off);
    if (sgxws_bo_valid(&res->vbo)) {
-      if (res->write_maps) {
-         memcpy((uint8_t *)res->vbo.map + off, (const uint8_t *)res->data + off,
-                size);
-         ctx->stats.zc_mapped_bytes += size;
+      uint32_t lo = off, hi = off + size;
+
+      /* a buffer mapped still: all the draw reads; else the written part */
+      if (!res->write_maps) {
+         lo = MAX2(lo, res->dirty_lo);
+         hi = MIN2(hi, res->dirty_hi);
+      }
+      if (lo < hi) {
+         memcpy((uint8_t *)res->vbo.map + lo, (const uint8_t *)res->data + lo,
+                hi - lo);
+         ctx->stats.zc_mapped_bytes += hi - lo;
+         /* one range: it shrinks only from an end */
+         if (lo <= res->dirty_lo && hi > res->dirty_lo)
+            res->dirty_lo = MIN2(hi, res->dirty_hi);
+         if (hi >= res->dirty_hi && lo < res->dirty_hi)
+            res->dirty_hi = MAX2(lo, res->dirty_lo);
       }
       return true;
    }
+   res->dirty_lo = res->dirty_hi = 0; /* a new copy takes it all */
    /* a small one from a slab */
    if (screen->vbo_slabs_ok &&
        res->base.width0 <= (1u << VBO_SLAB_MAX_ORDER)) {
@@ -1659,6 +1697,19 @@ sgx_resource_tail(struct sgx_context *ctx, struct sgx_resource *res,
    spares_stale(res); /* the spares have the old tail */
 }
 
+/* glFlushMappedBufferRange: box is in the mapped range */
+static void
+sgx_transfer_flush_region(struct pipe_context *pctx,
+                          struct pipe_transfer *ptrans,
+                          const struct pipe_box *box)
+{
+   if (ptrans->resource->target == PIPE_BUFFER &&
+       (ptrans->usage & PIPE_MAP_WRITE))
+      buffer_dirty(sgx_context(pctx), sgx_resource(ptrans->resource),
+                   ptrans->box.x + box->x,
+                   ptrans->box.x + box->x + box->width);
+}
+
 static void
 sgx_transfer_unmap(struct pipe_context *pctx, struct pipe_transfer *ptrans)
 {
@@ -1696,9 +1747,10 @@ sgx_transfer_unmap(struct pipe_context *pctx, struct pipe_transfer *ptrans)
 
    if (ptrans->resource->target == PIPE_BUFFER &&
        (ptrans->usage & PIPE_MAP_WRITE)) {
-      if (res->vbo.map)
-         memcpy((uint8_t *)res->vbo.map + ptrans->box.x,
-                (const uint8_t *)res->data + ptrans->box.x, ptrans->box.width);
+      /* an explicit-flush map wrote only what it flushed */
+      if (!(ptrans->usage & PIPE_MAP_FLUSH_EXPLICIT))
+         buffer_dirty(ctx, res, ptrans->box.x,
+                      ptrans->box.x + ptrans->box.width);
       if (res->write_maps)
          res->write_maps--;
    }
@@ -1829,7 +1881,7 @@ sgx_resource_context_init(struct sgx_context *ctx)
    ctx->base.texture_map = sgx_transfer_map;
    ctx->base.buffer_unmap = sgx_transfer_unmap;
    ctx->base.texture_unmap = sgx_transfer_unmap;
-   ctx->base.transfer_flush_region = u_default_transfer_flush_region;
+   ctx->base.transfer_flush_region = sgx_transfer_flush_region;
    ctx->base.buffer_subdata = u_default_buffer_subdata;
    ctx->base.texture_subdata = u_default_texture_subdata;
    ctx->base.clear_render_target = sgx_clear_render_target;

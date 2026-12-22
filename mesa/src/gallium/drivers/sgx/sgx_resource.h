@@ -58,6 +58,10 @@ struct sgx_resource {
    /* write maps open (a stream uploader keeps its buffer mapped while it
     * writes more into it: sgx_buffer_vbo) */
    unsigned write_maps;
+   /* buffers: bytes [dirty_lo, dirty_hi) the CPU wrote since the device copy
+    * last took them: unmaps and explicit flushes add to it, and
+    * sgx_buffer_vbo copies the part a draw reads (screen lock) */
+   uint32_t dirty_lo, dirty_hi;
    uint64_t written_ns;     /* buffers: when last written */
    uint32_t stride;         /* bytes per row of level 0 */
    size_t level_offset[16]; /* each level in the linear CPU copy */
