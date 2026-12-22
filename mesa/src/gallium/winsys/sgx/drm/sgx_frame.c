@@ -689,13 +689,20 @@ pds_alu(enum sgx_pds_opc op, struct sgx_pds_reg src1, struct sgx_pds_reg src2,
 }
 
 static uint32_t
-pds_shl(struct sgx_pds_reg src, unsigned n, struct sgx_pds_reg dst)
+pds_shift(enum sgx_pds_opc op, struct sgx_pds_reg src, unsigned n,
+          struct sgx_pds_reg dst)
 {
-   return sgx_pds_encode(&(struct sgx_pds_instr){.opc = SGX_PDS_OPC_SHL,
+   return sgx_pds_encode(&(struct sgx_pds_instr){.opc = op,
                                                  .cc = SGX_PDS_CC_ALWAYS,
                                                  .dst = dst,
                                                  .src1 = src,
                                                  .amount = n});
+}
+
+static uint32_t
+pds_shl(struct sgx_pds_reg src, unsigned n, struct sgx_pds_reg dst)
+{
+   return pds_shift(SGX_PDS_OPC_SHL, src, n, dst);
 }
 
 /* p0 = src == 0 */
@@ -1778,7 +1785,9 @@ vertices_per_task(const struct sgx_core *core, uint32_t out_dwords)
 
 /* A draw: index list + vertex fetch program (STATE.md section 2; PDS.md,
  * program forms): per stride a MUL16 of the index into ds1[0x32],
- * then each DMA adds it to its address; the defaults DMA plainly. */
+ * then each DMA adds it to its address; the defaults DMA plainly.  An index
+ * op first puts index & mask or index >> n in ds0[0x30] (the DDK's scratch),
+ * and the MUL16 reads that. */
 static void
 vdm_fetch(struct sgxws_ctx *c, uint32_t prim, uint32_t count, uint32_t idx,
           const struct sgxws_fetch *f, unsigned nf, uint32_t vs,
@@ -1786,15 +1795,31 @@ vdm_fetch(struct sgxws_ctx *c, uint32_t prim, uint32_t count, uint32_t idx,
 {
    struct pds p = {0};
    uint32_t rows, va, batch = 16, row = 0, nstride = 0, last = ~0u;
+   uint32_t last_op = ~0u;
 
    for (unsigned i = 0; i < nf; i++, row++) {
-      if (f[i].stride != last) {
+      uint32_t op = f[i].idx_op | (uint32_t)f[i].idx_arg << 8;
+
+      if (f[i].stride != last || op != last_op) {
+         struct sgx_pds_reg index = IN(0);
+
          pds_d1(&p, 2 * nstride, f[i].stride);
-         pds_d1(&p, 2 * nstride + 1, 0);
-         CODE(&p, pds_alu(SGX_PDS_OPC_MUL16, IN(0), DS1(2 * nstride),
+         pds_d1(&p, 2 * nstride + 1,
+                f[i].idx_op == SGXWS_IDX_AND ? f[i].idx_arg : 0);
+         if (f[i].idx_op == SGXWS_IDX_AND) {
+            CODE(&p, pds_alu(SGX_PDS_OPC_AND, IN(0), DS1(2 * nstride + 1),
+                             DS0(0x30)));
+            index = DS0(0x30);
+         } else if (f[i].idx_op == SGXWS_IDX_SHR && f[i].idx_arg) {
+            CODE(&p, pds_shift(SGX_PDS_OPC_SHR, IN(0), f[i].idx_arg,
+                               DS0(0x30)));
+            index = DS0(0x30);
+         }
+         CODE(&p, pds_alu(SGX_PDS_OPC_MUL16, index, DS1(2 * nstride),
                           DS1(0x32))); /* index * stride */
          nstride++;
          last = f[i].stride;
+         last_op = op;
       }
       pds_d0(&p, 2 * row, f[i].va);
       pds_d0(&p, 2 * row + 1, dma_ctrl(f[i].dwords, f[i].reg, 0, 0));
@@ -2210,6 +2235,8 @@ ubo_copy(struct sgxws_ctx *c, const struct sgxws_draw *d, unsigned i,
    uint32_t room = (b->bytes + 15) & ~15u;
 
    p = ring_alloc(&c->gen, room ? room : 16, 16);
+   if (b->scratch)
+      return p.va;
    memset(p.p, 0, room ? room : 16);
    memcpy(p.p, b->data, b->bytes);
    if (b->key) {

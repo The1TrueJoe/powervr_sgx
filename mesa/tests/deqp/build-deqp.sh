@@ -115,6 +115,9 @@ for m in $MODULES; do
 	ninja -C "$W/build-$ARCH" "deqp-$m"
 	cp "$W/build-$ARCH/modules/$m/deqp-$m" "$W/out/deqp-$m$SUFFIX"
 	[ -d "$W/out/$m" ] || cp -R "$W/src/data/$m" "$W/out/"
+	# the metamorphic cases read gles3/graphicsfuzz
+	[ "$m" != gles3 ] || [ -d "$W/out/gles3/graphicsfuzz" ] ||
+		cp -R "$W/src/external/graphicsfuzz/data/gles3/graphicsfuzz" "$W/out/gles3/"
 	cp "$W/src/external/openglcts/data/gl_cts/data/mustpass/gles/aosp_mustpass/main/$m-main.txt" "$W/out/mustpass/"
 done
 fi

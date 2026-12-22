@@ -10,6 +10,7 @@
 #include "renderonly/renderonly.h"
 #include "util/format/u_format.h"
 #include "util/log.h"
+#include "util/os_misc.h"
 #include "util/u_debug.h"
 #include "util/u_memory.h"
 #include "util/u_screen.h"
@@ -69,6 +70,10 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "SGX545: frame rings of ~20 MB a slot a context from the start, as before #358, not chunks that start small and grow"},
    {"nativeints", SGX_DEBUG_NATIVE_INTS,
     "GLSL 1.10/1.20 and GLSL ES 1.00 programs get the native integers too, not floats (#336)"},
+   {"nozskeep", SGX_DEBUG_NO_ZS_KEEP,
+    "a frame ends when its depth/stencil buffer is unbound (and again when it is bound again), as before #72, not only when another one is bound"},
+   {"nosubdatakeep", SGX_DEBUG_NO_SUBDATA_KEEP,
+    "a synchronized buffer write (glBufferSubData) drops a device copy renders still read, all of it copied anew at the next draw, not only when they read the bytes written"},
    {"nomrt", SGX_DEBUG_NO_MRT,
     "one colour buffer, as before MRT (a draw a pass a buffer, H1: a second PBE emit hangs the GPU)"},
    {"noubo", SGX_DEBUG_NO_UBO,
@@ -207,6 +212,10 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
       caps->max_control_flow_depth = 32;
       /* ISA.md: 16 attributes, 10 texture coordinate sets on the SGX545 */
       caps->max_inputs = s == MESA_SHADER_VERTEX ? f->vs_inputs : f->fs_inputs;
+      /* GL 3.0's 16 varyings (sgx_bigvary): the vectors past the sets in
+       * memory (sgx_program.c spill_varyings) */
+      if (s == MESA_SHADER_FRAGMENT && sgx_bigvary() && !f->host_tiled)
+         caps->max_inputs = MAX2(caps->max_inputs, 16);
       /* (sgx_bigvary's ES 3.0 counts: st's max_varyings_es) */
       /* fragment: one output a pass, so as many as colour buffers (MRT a
        * pass a buffer): GL 3.0's 8 */
@@ -214,6 +223,8 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
                              ? f->vs_outputs
                           : sgx_drv_debug & SGX_DEBUG_NO_MRT ? 1
                                                              : 8;
+      if (s == MESA_SHADER_VERTEX && sgx_bigvary() && !f->host_tiled)
+         caps->max_outputs = MAX2(caps->max_outputs, 17);
       /* Constants live in SA registers, sa9 (sa10 in a vertex program) to
        * sa127.  How many uniforms that holds depends on the program: only
        * the constants it uses go there, and mediump ones two to a register
@@ -284,12 +295,14 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
    /* GPU resets reported (sgx_get_device_reset_status): ARB_robustness */
    caps->device_reset_status_query = true;
    /* ES 3.0's 15 varying vectors and more, over the ten sets' 40
-    * components: an ES program they don't hold fails at link
-    * (sgx_create_shader_state).  ES only (patch 0012): desktop GL programs
-    * size themselves to the limit, so it keeps 8 (SGX_DEBUG=nobigvary: ES
-    * too) */
+    * components (patch 0012), and on the SGX545 GL 3.0's 64 components
+    * too: the vectors past the sets go through memory (sgx_program.c
+    * spill_varyings).  A program they still don't hold fails at link
+    * (sgx_create_shader_state).  SGX_DEBUG=nobigvary: 8 */
    if (sgx_bigvary())
       caps->max_varyings_es = 16;
+   if (sgx_bigvary() && !f->host_tiled)
+      caps->max_varyings = 16;
    /* blending is shader code (STATE.md section 3): any equation per channel */
    caps->blend_equation_separate = true;
    /* no separate stencil surface: st combines a depth-only and a stencil-only
@@ -297,6 +310,12 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * which is what a GL_STENCIL_INDEX8 renderbuffer needs to be complete */
    caps->depth_stencil_combine = true;
    caps->uma = true;
+   /* system RAM backs every buffer (the general heap's 2.8 GB of GPU
+    * addresses take what the texture heap can't), so the share of it
+    * other UMA drivers report. 0 left wined3d's default budget, which
+    * a D3D8 game ran out of (#72) */
+   caps->video_memory =
+      os_get_gpu_heap_size(OS_GPU_HEAP_SIZE_HEURISTIC, NULL) >> 20;
    /* the kernel's scheduler takes a context's priority (glamor asks for
     * high, so X's copies don't queue behind a game's frames) */
    if (screen->info->priorities)
@@ -693,11 +712,10 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
     * integers it needs.  A planar (32-bit word) one too: its planes are a
     * layer stack each, layer-major (sgx_texture.c face_stride_levels), so
     * the program moves T2 on by plane * layers * the layer stride.  A 1D
-    * array stays non-planar (lower_1d makes it 2D before that) */
+    * array is a 2D one a texel high (lower_1d), its planes stacked alike */
    case PIPE_TEXTURE_2D_ARRAY:
+   case PIPE_TEXTURE_1D_ARRAY:
       return sgx_glsl130() && tex_planes_sampled(format);
-   case PIPE_TEXTURE_1D_ARRAY: /* a 2D one a texel high (lower_1d) */
-      return sgx_glsl130() && sgx_tex_raw32(format) < 2;
    default:
       return false;
    }

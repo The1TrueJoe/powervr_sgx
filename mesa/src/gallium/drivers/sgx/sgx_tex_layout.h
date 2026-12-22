@@ -26,13 +26,20 @@ sgx_tex_word_strided(bool cube, bool chain, bool volume, bool host_tiled)
 
 /* A full power-of-two chain of a depth texture is twiddled F32 (format
  * 0x12) on the SGX545, now also for a cube: the sampler walks the chain
- * and its faces on the same grid.  Host-tiled cores keep the old rows. */
+ * and its faces on the same grid.  A 1D one is a 2D one a texel high: its
+ * rows would read the base level at every LOD.  A cube always: its words
+ * keep the cube layout (sgx_tex_word_strided), which the sampler reads
+ * twiddled, so the rows of one level or a short chain read in Morton order
+ * (dEQP-GLES3 texture.format.sized.cube.depth*_pot, one 64x64 level).
+ * Host-tiled cores keep the old rows. */
 static inline bool
 sgx_tex_depth_chain(enum pipe_texture_target target, bool full_chain,
                     bool twiddled, bool host_tiled)
 {
-   return !host_tiled && full_chain && twiddled &&
-          (target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY ||
+   return !host_tiled && (full_chain || target == PIPE_TEXTURE_CUBE) &&
+          twiddled &&
+          (target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_1D_ARRAY ||
+           target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY ||
            target == PIPE_TEXTURE_CUBE);
 }
 

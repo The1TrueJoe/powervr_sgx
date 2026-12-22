@@ -399,6 +399,10 @@ sgx_set_framebuffer_state(struct pipe_context *pctx,
       sgx_resource_vol_prepare(ctx, vol->texture, vol->level,
                                vol->first_layer);
 
+   if (fb->zsbuf.texture)
+      sgx_resource_zls_attach(ctx, sgx_resource(fb->zsbuf.texture),
+                              fb->zsbuf.level, fb->zsbuf.first_layer);
+
    util_copy_framebuffer_state(&ctx->framebuffer, fb);
    ctx->fs_gen++;
    /* depth only: a colour buffer of the context's own to render into
