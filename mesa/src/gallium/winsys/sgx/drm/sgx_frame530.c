@@ -1174,7 +1174,9 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
 
    base = h->pb[c->slot].va;
    w = h->pb[c->slot].map;
-   memset(w, 0, end);
+   /* write-combined: zero only the fixed blocks (words below them all set,
+    * but padding the core doesn't read) */
+   memset(w, 0, HT_HEADERS);
    if (h->n_sa_data)
       memcpy(w + sa_at / 4, h->sa_data, h->n_sa_data * 4);
    for (unsigned i = 0; i < h->n_relocs; i++)
@@ -1329,8 +1331,12 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
                w[at[i] / 4 + b * (HT_BLOCK / 4) + 14] = 0x80000000;
                w[at[i] / 4 + b * (HT_BLOCK / 4) + 15] = at[i] + (b + 1) * HT_BLOCK;
             }
-            w[at[i] / 4 + last * (HT_BLOCK / 4) +
-              ((cnt[i] - 1) % HT_BLOCK_ENTRIES + 1) * 2] = 0xc0000000;
+            uint32_t *end_entry = w + at[i] / 4 + last * (HT_BLOCK / 4) +
+                                  ((cnt[i] - 1) % HT_BLOCK_ENTRIES + 1) * 2;
+
+            /* (the buffer isn't cleared: the end's second word too) */
+            end_entry[0] = 0xc0000000;
+            end_entry[1] = 0;
             r = w + HT_HEADERS / 4 + 3 * k++;
             /* (macrotile m is the 4x4 grid's 0, 3, 12 or 15) */
             r[0] = x * (HT_TILE_W / 8) << 16 | y * (HT_TILE_H / 8) |
