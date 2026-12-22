@@ -1294,10 +1294,10 @@ static void probe_walk(struct seq_buf *sb, struct pvrsgx_rt_dataset *s, u32 faul
 					break;
 				}
 				if ((w & 3) || (w & 0x0fffffff) + 0x80 > pb_bytes) {
-					u32 h1 = READ_ONCE(pb[off / 4 - 1]);
+					u32 h1 = (off & 0x7f) >= 8 ? READ_ONCE(pb[off / 4 - 1]) : 0;
 
 					/* a header twice: the word is its pointer, walk on */
-					if (!why2 && (off & 0x7f) >= 8 && h1 >> 30 == 1 &&
+					if (!why2 && h1 >> 30 == 1 &&
 					    h1 == READ_ONCE(pb[off / 4 - 2])) {
 						why2 = off;
 						off += 4;
