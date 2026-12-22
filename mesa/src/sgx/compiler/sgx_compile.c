@@ -8564,8 +8564,9 @@ sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
        c->stage != MESA_SHADER_FRAGMENT)
       find_efo(c, impl);
    if (c->stage == MESA_SHADER_FRAGMENT) {
-      /* (no_pds_samples: a projected read divides in the program) */
-      if (!opts->no_pds_samples)
+      /* (no_pds_samples: a projected read divides in the program; so does
+       * the SGX530's: ht_finish_fs takes no projected PDS sample) */
+      if (!opts->no_pds_samples && !opts->sgx530)
          find_projected(c, impl);
       drop_sample_only_iters(c, impl);
       find_discard(c, impl);
