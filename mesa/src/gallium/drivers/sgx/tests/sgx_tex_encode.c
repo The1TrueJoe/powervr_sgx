@@ -9,7 +9,9 @@
  * min(w, h, 16) square, Morton order inside with y in bit 0; the tiles row
  * by row, or in Morton order on a host-tiled core), for whole levels and
  * partial boxes, so the block-wise tile path stays byte-identical to the
- * per-texel one.
+ * per-texel one.  Then a direct write (sgx_tex_encode_rows, from rows of
+ * the application's stride) against the CPU copy's encode, and the decode
+ * that brings a direct write back into the CPU copy against the texels.
  */
 #include "gallium/drivers/sgx/sgx_context.h"
 #include "gallium/drivers/sgx/sgx_resource.h"
@@ -125,6 +127,88 @@ check(bool host_tiled, enum pipe_format format, unsigned w, unsigned h,
    free(res);
 }
 
+/* a direct write's device bytes are the CPU copy's encode's, and decode
+ * gives the texels back */
+static void
+check_direct(bool host_tiled, enum pipe_format format, unsigned w, unsigned h,
+             unsigned x0, unsigned y0, unsigned x1, unsigned y1, bool ok)
+{
+   struct sgx_resource *res = calloc(1, sizeof(*res));
+   struct pipe_resource *r = &res->base;
+   struct pipe_box box = {
+      .x = x0, .y = y0, .width = x1 - x0, .height = y1 - y0, .depth = 1};
+   unsigned bw = x1 - x0, bh = y1 - y0;
+   size_t stride = (size_t)bw * 4 + 12; /* (rows of their own pitch) */
+   uint32_t *src, *cpu, *a, *b;
+   uint8_t *rows;
+   size_t size;
+   unsigned bad = 0;
+
+   memset(&core, 0, sizeof(core));
+   core.host_tiled = host_tiled;
+   screen.core = &core;
+   r->screen = &screen.base;
+   r->target = PIPE_TEXTURE_2D;
+   r->format = format;
+   r->width0 = w;
+   r->height0 = h;
+   r->depth0 = 1;
+   r->array_size = 1;
+   r->bind = PIPE_BIND_SAMPLER_VIEW;
+   res->texture = true;
+   size = sgx_tex_size(r);
+   src = malloc((size_t)w * h * 4);
+   cpu = malloc((size_t)w * h * 4);
+   a = malloc(size);
+   b = malloc(size);
+   rows = malloc(stride * bh);
+   for (size_t i = 0; i < (size_t)w * h; i++)
+      src[i] = (uint32_t)(i * 2654435761u) ^ (uint32_t)(i >> 7);
+   for (unsigned y = 0; y < bh; y++)
+      memcpy(rows + y * stride, src + (size_t)(y0 + y) * w + x0, bw * 4);
+   memset(a, 0x5a, size);
+   memset(b, 0x5a, size);
+   res->data = src;
+   res->bo.map = a;
+   if (sgx_tex_direct_ok(res, 0, &box) != ok) {
+      fprintf(stderr, "FAIL %s %ux%u box %u,%u-%u,%u: direct_ok %d\n",
+              util_format_short_name(format), w, h, x0, y0, x1, y1, !ok);
+      fails++;
+   }
+   sgx_tex_encode_box(res, 0, 0, x0, y0, x1, y1);
+   res->bo.map = b;
+   sgx_tex_encode_rows(res, 0, rows, stride, x0, y0, x1, y1);
+   for (size_t i = 0; i < size / 4; i++)
+      if (a[i] != b[i] && bad++ < 4)
+         fprintf(stderr,
+                 "FAIL %s %ux%u box %u,%u-%u,%u%s: direct word %zu 0x%08x, want 0x%08x\n",
+                 util_format_short_name(format), w, h, x0, y0, x1, y1,
+                 host_tiled ? " host-tiled" : "", i, b[i], a[i]);
+   /* back: the box's texels, the rest of the CPU copy untouched */
+   memset(cpu, 0xa5, (size_t)w * h * 4);
+   res->data = cpu;
+   sgx_tex_decode_box(res, 0, 0, x0, y0, x1, y1);
+   for (unsigned y = 0; y < h; y++)
+      for (unsigned x = 0; x < w; x++) {
+         bool in = x >= x0 && x < x1 && y >= y0 && y < y1;
+         uint32_t want = in ? src[(size_t)y * w + x] : 0xa5a5a5a5u;
+
+         if (cpu[(size_t)y * w + x] != want && bad++ < 8)
+            fprintf(stderr,
+                    "FAIL %s %ux%u box %u,%u-%u,%u%s: decoded %u,%u 0x%08x, want 0x%08x\n",
+                    util_format_short_name(format), w, h, x0, y0, x1, y1,
+                    host_tiled ? " host-tiled" : "", x, y,
+                    cpu[(size_t)y * w + x], want);
+      }
+   fails += bad != 0;
+   free(rows);
+   free(src);
+   free(cpu);
+   free(a);
+   free(b);
+   free(res);
+}
+
 int
 main(void)
 {
@@ -146,6 +230,27 @@ main(void)
             check(ht, formats[f], w, h, 0, 0, MIN2(w, 32), MIN2(h, 16));
             if (w >= 48 && h >= 32)
                check(ht, formats[f], w, h, 16, 16, 48, 32);
+         }
+
+   static const unsigned dsizes[][2] = {
+      {1024, 1024}, {256, 16}, {16, 256}, {64, 32}, {32, 64}, {16, 16},
+      {8, 8}, {100, 60}, {640, 360},
+   };
+   for (unsigned ht = 0; ht < 2; ht++)
+      for (unsigned f = 0; f < 2; f++)
+         for (unsigned s = 0; s < ARRAY_SIZE(dsizes); s++) {
+            unsigned w = dsizes[s][0], h = dsizes[s][1];
+            bool pot = util_is_power_of_two_nonzero(w) &&
+                       util_is_power_of_two_nonzero(h);
+            bool tiles = pot && w >= 16 && h >= 16;
+
+            check_direct(ht, formats[f], w, h, 0, 0, w, h, true);
+            if (w >= 48 && h >= 32)
+               check_direct(ht, formats[f], w, h, 16, 16, 48, 32, tiles);
+            if (w >= 16 && h >= 16)
+               check_direct(ht, formats[f], w, h, 0, 0, 16, 16, tiles);
+            if (w > 8 && h > 7)
+               check_direct(ht, formats[f], w, h, 3, 5, w - 3, h - 2, false);
          }
 
    if (fails)

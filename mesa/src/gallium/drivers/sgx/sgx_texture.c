@@ -947,16 +947,17 @@ tile16_words(uint8_t *d, const uint8_t *s, size_t stride, uint32_t set,
  * plane (a volume's slice, whose planes are whole volumes apart); -1 writes
  * every channel at its plane (sgx_tex_plane_stride). */
 static void
-copy_rect(struct sgx_resource *res, unsigned level, int plane,
-          const uint8_t *src, uint8_t *dst, unsigned x0, unsigned y0,
-          unsigned x1, unsigned y1)
+copy_rect_s(struct sgx_resource *res, unsigned level, int plane,
+            const uint8_t *src, size_t stride, uint8_t *dst, unsigned x0,
+            unsigned y0, unsigned x1, unsigned y1)
 {
    struct pipe_resource *prsc = &res->base;
    unsigned w = u_minify(prsc->width0, level),
             h = u_minify(prsc->height0, level);
    unsigned bpp = sgx_tex_bpp(prsc->format),
             cbpp = util_format_get_blocksize(prsc->format);
-   unsigned src_stride = util_format_get_stride(prsc->format, w);
+   /* 0: the CPU copy's rows */
+   size_t src_stride = stride ? stride : util_format_get_stride(prsc->format, w);
    bool rgbx = prsc->format == PIPE_FORMAT_R8G8B8X8_UNORM;
    bool rbs = sgx_tex_rb_swap(prsc);
    bool widen = cbpp != bpp; /* R8, RG8: the texel made RGBA8 */
@@ -1131,6 +1132,14 @@ copy_rect(struct sgx_resource *res, unsigned level, int plane,
             memcpy(d, tile, (size_t)t * t * bpp);
       }
    }
+}
+
+static void
+copy_rect(struct sgx_resource *res, unsigned level, int plane,
+          const uint8_t *src, uint8_t *dst, unsigned x0, unsigned y0,
+          unsigned x1, unsigned y1)
+{
+   copy_rect_s(res, level, plane, src, 0, dst, x0, y0, x1, y1);
 }
 
 /* an sRGB8 value as linear unorm16 */
@@ -1398,6 +1407,49 @@ sgx_tex_encode_box(struct sgx_resource *res, unsigned level, unsigned layer,
               x0, y0, x1, y1);
    if (level == res->tail_from)
       fill_tail(res);
+}
+
+/* Whether a write of the box can go onto the device from the
+ * application's rows, past the CPU copy (sgx_texture_subdata): an RGBA8 or
+ * BGRA8 2D level, sgx_tex_decode_box's exact inverse, that has no tail
+ * filtered from it, the whole level or whole 16x16 tiles of it */
+bool
+sgx_tex_direct_ok(const struct sgx_resource *res, unsigned level,
+                  const struct pipe_box *box)
+{
+   const struct pipe_resource *prsc = &res->base;
+   unsigned w = u_minify(prsc->width0, level),
+            h = u_minify(prsc->height0, level);
+
+   if ((prsc->format != PIPE_FORMAT_R8G8B8A8_UNORM &&
+        prsc->format != PIPE_FORMAT_B8G8R8A8_UNORM) ||
+       (prsc->target != PIPE_TEXTURE_2D && prsc->target != PIPE_TEXTURE_RECT) ||
+       !res->texture || !res->data || !res->bo.map || res->shared ||
+       res->plane_format || level > res->tail_from ||
+       (level == res->tail_from && sgx_tex_dev_last(prsc) > level) ||
+       box->z || box->depth != 1 || box->x < 0 || box->y < 0)
+      return false;
+   if (!box->x && !box->y && box->width == (int)w && box->height == (int)h)
+      return true;
+   return twiddled(w, h) && w >= TILE && h >= TILE &&
+          !(box->x % TILE) && !(box->y % TILE) && !(box->width % TILE) &&
+          !(box->height % TILE) && box->x + box->width <= (int)w &&
+          box->y + box->height <= (int)h;
+}
+
+/* the box of a level from rows stride bytes apart, its first texel at src
+ * (a write sgx_tex_direct_ok allowed) */
+void
+sgx_tex_encode_rows(struct sgx_resource *res, unsigned level, const void *src,
+                    size_t stride, unsigned x0, unsigned y0, unsigned x1,
+                    unsigned y1)
+{
+   /* (copy_rect reads row y at y * stride, texel x at x * 4) */
+   copy_rect_s(res, level, -1,
+               (const uint8_t *)src - (ptrdiff_t)(y0 * stride + x0 * 4),
+               stride,
+               (uint8_t *)res->bo.map + sgx_tex_offset(&res->base, level, 0),
+               x0, y0, x1, y1);
 }
 
 /* The tail from level l instead: the levels it covered back from the CPU
