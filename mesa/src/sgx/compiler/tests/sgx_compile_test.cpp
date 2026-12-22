@@ -2694,6 +2694,22 @@ TEST_F(sgx_compile_test, vertex_int_divide)
    EXPECT_TRUE(has(", #16 ")) << disasm();
 }
 
+/* a modulo by 2^n - 1 (a hash's 0x7fffffff, issue #354): the n-bit digits
+ * summed (mersenne_umod_instr), not umul_high's 16x16 partial products
+ * (their halves shifted out by 16) */
+TEST_F(sgx_compile_test, vertex_int_mersenne_modulo)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      return nir_iadd(b, nir_umod(b, x, nir_imm_int(b, 0x7fffffff)), y);
+   });
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_FALSE(has("frcp")) << disasm();
+   EXPECT_FALSE(has(", #16 ")) << disasm();
+   EXPECT_TRUE(has(", #31 ")) << disasm();
+}
+
 /* int <-> float: 16-bit halves through pck */
 TEST_F(sgx_compile_test, vertex_int_float_conversions)
 {
