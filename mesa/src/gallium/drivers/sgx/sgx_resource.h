@@ -116,6 +116,10 @@ struct sgx_resource {
     * the count a load has to match (zls_target converts it, the PBE doesn't
     * resolve depth) */
    uint8_t zls_samples;
+   /* the level and layer of a depth texture the ZLS buffer holds: the one
+    * the framebuffer attaches (sgx_resource_zls_attach) */
+   uint8_t zls_level;
+   uint16_t zls_layer;
    /* a render stored into zls after the CPU copy (data) was last brought
     * up from it: a map reads it back first (sgx_transfer_map) */
    bool zls_stored;
@@ -181,6 +185,13 @@ void sgx_resource_vol_store(struct sgx_context *ctx);
  * the buffer idle; a render at the new count then loads what was stored */
 bool sgx_resource_zls_recount(struct sgx_resource *res, unsigned from,
                               unsigned to, uint32_t w, uint32_t h);
+
+/* a depth texture's level and layer the framebuffer attaches: the ZLS buffer
+ * holding another goes into the texture first, and then holds this one;
+ * without the screen lock (set_framebuffer_state) */
+void sgx_resource_zls_attach(struct sgx_context *ctx,
+                             struct sgx_resource *res, unsigned level,
+                             unsigned layer);
 
 /* before a draw samples res: a depth texture's stored depth (ZLS) into its
  * sampled copy */
