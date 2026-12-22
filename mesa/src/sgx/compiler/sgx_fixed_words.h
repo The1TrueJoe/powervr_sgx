@@ -3,10 +3,19 @@
  * SPDX-License-Identifier: MIT
  */
 
-/* The fixed programs' words as the winsys used them before sgx_fixed.c
- * (2026-11-11): sgx_fixed_progs_build() must keep giving exactly these. */
+/* The fixed programs' words, as sgx_fixed.c's assembly text gives them (the
+ * winsys's own words before that text existed, 2026-11-11). A context loads
+ * these: assembling the text, with its round-trip checks, took ~45 ms of
+ * every context's creation on a CE5300 board. The compiler test
+ * sgx_fixed.programs_match_words keeps the text and the words the same; a
+ * change to the text needs its words here. */
 
-struct sgx_fixed_golden {
+#ifndef SGX_FIXED_WORDS_H
+#define SGX_FIXED_WORDS_H
+
+#include <stdint.h>
+
+struct sgx_fixed_words {
    const char *name;
    unsigned n;
    uint32_t w[32];
@@ -15,11 +24,11 @@ struct sgx_fixed_golden {
 };
 
 /* clang-format off */
-static const struct sgx_fixed_golden sgx_fixed_golden[] = {
+static const struct sgx_fixed_words sgx_fixed_words[] = {
    {"empty", 1,
     {
      0x00000000, 0xfa4c0700,
-    }, 0, {}},
+    }, 0, {0}},
    {"clear_vs", 14,
     {
      0x0000000c, 0xfa440200, 0x00000000, 0xf8000940,
@@ -42,7 +51,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
    {"copy_fs", 2,
     {
      0x00000000, 0xfa440700, 0xa0000000, 0x28a50001,
-    }, 0, {}},
+    }, 0, {0}},
    {"vs_xy", 12,
     {
      0x00000007, 0xfa440000, 0x00000000, 0xf8000940,
@@ -67,20 +76,20 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0xa00c0000, 0x488b1281, 0xa0000000, 0xe9a30084,
      0x00000000, 0xf9200000, 0xa1260489, 0x40801a1a,
      0xa124850a, 0x40841a26,
-    }, 0, {}},
+    }, 0, {0}},
    {"fs_uniform", 2,
     {
      0x00000000, 0xfa440700, 0xe0000480, 0x28851001,
-    }, 0, {}},
+    }, 0, {0}},
    {"pe_ptoff", 2,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8348000,
-    }, 0, {}},
+    }, 0, {0}},
    {"pe_emit", 3,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xfca00000,
      0x80200000, 0xfb260040,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_1", 9,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -88,7 +97,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a10001,
      0xa0000000, 0xfb23c000, 0x00000000, 0xff200000,
      0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_2", 9,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -96,7 +105,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a11001,
      0xa0000000, 0xfb23c000, 0x00000000, 0xff200000,
      0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_3", 9,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -104,7 +113,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a12001,
      0xa0000000, 0xfb23c000, 0x00000000, 0xff200000,
      0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_4", 9,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -112,7 +121,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a13001,
      0xa0000000, 0xfb23c000, 0x00000000, 0xff200000,
      0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_5", 9,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -120,7 +129,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a14001,
      0xa0000000, 0xfb23c000, 0x00000000, 0xff200000,
      0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_6", 9,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -128,7 +137,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a15001,
      0xa0000000, 0xfb23c000, 0x00000000, 0xff200000,
      0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_7", 9,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -136,7 +145,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a16001,
      0xa0000000, 0xfb23c000, 0x00000000, 0xff200000,
      0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_8", 9,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -144,7 +153,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a17001,
      0xa0000000, 0xfb23c000, 0x00000000, 0xff200000,
      0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_9", 9,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -152,7 +161,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a18001,
      0xa0000000, 0xfb23c000, 0x00000000, 0xff200000,
      0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_10", 9,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -160,7 +169,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a19001,
      0xa0000000, 0xfb23c000, 0x00000000, 0xff200000,
      0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_11", 9,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -168,7 +177,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1a001,
      0xa0000000, 0xfb23c000, 0x00000000, 0xff200000,
      0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_12", 9,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -176,7 +185,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1b001,
      0xa0000000, 0xfb23c000, 0x00000000, 0xff200000,
      0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_13", 9,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -184,7 +193,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1c001,
      0xa0000000, 0xfb23c000, 0x00000000, 0xff200000,
      0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_14", 9,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -192,7 +201,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1d001,
      0xa0000000, 0xfb23c000, 0x00000000, 0xff200000,
      0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_15", 9,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -200,7 +209,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1e001,
      0xa0000000, 0xfb23c000, 0x00000000, 0xff200000,
      0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_16", 9,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -208,7 +217,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1f001,
      0xa0000000, 0xfb23c000, 0x00000000, 0xff200000,
      0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_17", 10,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -216,7 +225,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1f001,
      0xa2000800, 0x28a10001, 0xa0000000, 0xfb23c000,
      0x00000000, 0xff200000, 0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_18", 10,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -224,7 +233,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1f001,
      0xa2000800, 0x28a11001, 0xa0000000, 0xfb23c000,
      0x00000000, 0xff200000, 0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_19", 10,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -232,7 +241,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1f001,
      0xa2000800, 0x28a12001, 0xa0000000, 0xfb23c000,
      0x00000000, 0xff200000, 0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_20", 10,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -240,7 +249,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1f001,
      0xa2000800, 0x28a13001, 0xa0000000, 0xfb23c000,
      0x00000000, 0xff200000, 0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_21", 10,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -248,7 +257,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1f001,
      0xa2000800, 0x28a14001, 0xa0000000, 0xfb23c000,
      0x00000000, 0xff200000, 0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_22", 10,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -256,7 +265,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1f001,
      0xa2000800, 0x28a15001, 0xa0000000, 0xfb23c000,
      0x00000000, 0xff200000, 0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_23", 10,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -264,7 +273,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1f001,
      0xa2000800, 0x28a16001, 0xa0000000, 0xfb23c000,
      0x00000000, 0xff200000, 0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_24", 10,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -272,7 +281,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1f001,
      0xa2000800, 0x28a17001, 0xa0000000, 0xfb23c000,
      0x00000000, 0xff200000, 0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_25", 10,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -280,7 +289,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1f001,
      0xa2000800, 0x28a18001, 0xa0000000, 0xfb23c000,
      0x00000000, 0xff200000, 0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_26", 10,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -288,7 +297,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1f001,
      0xa2000800, 0x28a19001, 0xa0000000, 0xfb23c000,
      0x00000000, 0xff200000, 0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_27", 10,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -296,7 +305,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1f001,
      0xa2000800, 0x28a1a001, 0xa0000000, 0xfb23c000,
      0x00000000, 0xff200000, 0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_28", 10,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -304,7 +313,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1f001,
      0xa2000800, 0x28a1b001, 0xa0000000, 0xfb23c000,
      0x00000000, 0xff200000, 0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_29", 10,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -312,7 +321,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1f001,
      0xa2000800, 0x28a1c001, 0xa0000000, 0xfb23c000,
      0x00000000, 0xff200000, 0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_30", 10,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -320,7 +329,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1f001,
      0xa2000800, 0x28a1d001, 0xa0000000, 0xfb23c000,
      0x00000000, 0xff200000, 0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_31", 10,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -328,7 +337,7 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1f001,
      0xa2000800, 0x28a1e001, 0xa0000000, 0xfb23c000,
      0x00000000, 0xff200000, 0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
    {"state_emit_32", 10,
     {
      0x00000000, 0xfa440700, 0x00000000, 0xf8000940,
@@ -336,6 +345,8 @@ static const struct sgx_fixed_golden sgx_fixed_golden[] = {
      0x00000000, 0xf9200000, 0xa0000000, 0x28a1f001,
      0xa2000800, 0x28a1f001, 0xa0000000, 0xfb23c000,
      0x00000000, 0xff200000, 0xa0200000, 0xfb2f4000,
-    }, 0, {}},
+    }, 0, {0}},
 };
 /* clang-format on */
+
+#endif

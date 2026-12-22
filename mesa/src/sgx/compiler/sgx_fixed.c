@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "sgx_fixed.h"
+#include "sgx_fixed_words.h"
 #include "sgx_isa.h"
 #include "sgx_isa_asm.h"
 
@@ -234,4 +235,29 @@ sgx_fixed_progs_build(struct sgx_fixed_progs *p, char *err, size_t size)
          return false;
    }
    return true;
+}
+
+void
+sgx_fixed_progs_load(struct sgx_fixed_progs *p)
+{
+   /* sgx_fixed_words.h's order: these, then state_emit 1 to 32 */
+   struct sgx_fixed_prog *const named[] = {
+      &p->empty,  &p->clear_vs,       &p->vpgen_vs,   &p->copy_fs,  &p->vs_xy,
+      &p->vs_xyz, &p->fs_uniform_sec, &p->fs_uniform, &p->pe_ptoff, &p->pe_emit,
+   };
+   const unsigned nn = sizeof(named) / sizeof(named[0]);
+
+   _Static_assert(sizeof(sgx_fixed_words) / sizeof(sgx_fixed_words[0]) == 10 + 32,
+                  "every fixed program");
+   memset(p, 0, sizeof(*p));
+   for (unsigned i = 0; i < nn + 32; i++) {
+      const struct sgx_fixed_words *g = &sgx_fixed_words[i];
+      struct sgx_fixed_prog *x = i < nn ? named[i] : &p->state_emit[i - nn + 1];
+
+      x->name = i < nn ? g->name : "state_emit";
+      x->n = g->n;
+      memcpy(x->w, g->w, sizeof(x->w));
+      x->nreloc = g->nreloc;
+      memcpy(x->reloc, g->reloc, sizeof(x->reloc));
+   }
 }

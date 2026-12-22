@@ -1157,12 +1157,8 @@ sgxws_ctx_create(struct sgxws_dev *d, int priority)
       goto mark;
    }
 
-   /* fixed USSE programs */
-   char err[160];
-   if (!sgx_fixed_progs_build(&c->fixed, err, sizeof(err))) {
-      mesa_loge("sgx: %s", err);
-      goto fail;
-   }
+   /* fixed USSE programs (their words, not assembled here) */
+   sgx_fixed_progs_load(&c->fixed);
    c->empty_v = usse_load(c, &c->fixed.empty, true);
    c->empty_p = usse_load(c, &c->fixed.empty, false);
    c->copy_fs = usse_load(c, &c->fixed.copy_fs, false);
