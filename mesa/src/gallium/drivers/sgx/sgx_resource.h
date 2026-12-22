@@ -129,7 +129,7 @@ struct sgx_resource {
    bool zls_invalid;
 
    /* A 16-bit unorm resource once bound as a color buffer: its texels from
-    * then on, at 8 bits (R8, RG8 or RGBA8, sgx_resource_rt8), rendered in
+    * then on, at 8 bits (RGBA8 or RGBX8, sgx_resource_rt8), rendered in
     * one pass where the F32 planes take a pass a channel.  Framebuffers,
     * views and blits use it in its place; maps carry texels across. */
    struct pipe_resource *rt8;

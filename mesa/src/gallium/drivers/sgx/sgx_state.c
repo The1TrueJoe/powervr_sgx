@@ -375,6 +375,15 @@ static struct pipe_sampler_view *
 sgx_create_sampler_view(struct pipe_context *pctx, struct pipe_resource *prsc,
                         const struct pipe_sampler_view *cso);
 
+/* a swizzle through a 16-bit unorm format's own (R16: X001), for its rt8's
+ * RGBA8, whose other channels hold whatever was rendered */
+static unsigned
+rt8_swizzle(enum pipe_format f, unsigned swz)
+{
+   return swz <= PIPE_SWIZZLE_W ? util_format_description(f)->swizzle[swz]
+                                : swz;
+}
+
 /* a view of a texture with an rt8 (sgx_resource.rt8): the same view of that */
 static struct pipe_sampler_view *
 rt8_view(struct pipe_context *pctx, struct pipe_sampler_view *v)
@@ -391,6 +400,10 @@ rt8_view(struct pipe_context *pctx, struct pipe_sampler_view *v)
       enum pipe_format f = sgx_rt8_format(v->format);
 
       t.format = f ? f : r->rt8->format;
+      t.swizzle_r = rt8_swizzle(v->format, v->swizzle_r);
+      t.swizzle_g = rt8_swizzle(v->format, v->swizzle_g);
+      t.swizzle_b = rt8_swizzle(v->format, v->swizzle_b);
+      t.swizzle_a = rt8_swizzle(v->format, v->swizzle_a);
       sv->rt8 = sgx_create_sampler_view(pctx, r->rt8, &t);
    }
    return sv->rt8 ? sv->rt8 : v;
@@ -1674,9 +1687,21 @@ sgx_blit(struct pipe_context *pctx, const struct pipe_blit_info *info)
    struct pipe_blit_info b;
    uint64_t t0;
    struct pipe_blit_info b8;
+   const struct pipe_blit_info *gi;
 
+   /* the render condition, once: the blits below and their own draws
+    * ignore it */
+   if (info->render_condition_enable) {
+      if (!sgx_render_condition_passes(ctx))
+         return;
+      b = *info;
+      b.render_condition_enable = false;
+      info = &b;
+   }
    /* a 16-bit unorm destination renders into its rt8, made now, and a
-    * source with one is read there (sgx_resource.rt8) */
+    * source with one is read there (sgx_resource.rt8): on the GPU (gi);
+    * the CPU ways keep info, as maps carry the texels across */
+   gi = info;
    if (info->dst.resource->target != PIPE_BUFFER &&
        (sgx_rt8_format(info->dst.resource->format) ||
         (info->src.resource->target != PIPE_BUFFER &&
@@ -1699,27 +1724,27 @@ sgx_blit(struct pipe_context *pctx, const struct pipe_blit_info *info)
             f = sgx_rt8_format(b8.dst.format);
             b8.dst.resource = dh;
             b8.dst.format = f ? f : dh->format;
+            /* all of R16's or RG16's channels: the RGBA8's whole texel
+             * (what the others get is never read) */
+            if ((b8.mask & PIPE_MASK_RGBA) ==
+                util_format_get_mask(info->dst.format))
+               b8.mask |= PIPE_MASK_RGBA;
          }
          if (sh) {
             f = sgx_rt8_format(b8.src.format);
             b8.src.resource = sh;
             b8.src.format = f ? f : sh->format;
+            /* R16's G, B and A as 0, 0 and 1, not what the RGBA8 holds */
+            for (unsigned i = 0; i < 4; i++)
+               b8.swizzle[i] = rt8_swizzle(
+                  info->src.format, info->swizzle_enable ? info->swizzle[i] : i);
+            b8.swizzle_enable = true;
          }
-         info = &b8;
+         gi = &b8;
       }
    }
-
-   /* the render condition, once: the blits below and their own draws
-    * ignore it */
-   if (info->render_condition_enable) {
-      if (!sgx_render_condition_passes(ctx))
-         return;
-      b = *info;
-      b.render_condition_enable = false;
-      info = &b;
-   }
-   if (info->src.resource->nr_samples > 1 &&
-       sgx_blit_resolve(pctx, info))
+   if (gi->src.resource->nr_samples > 1 &&
+       sgx_blit_resolve(pctx, gi))
       return;
    /* depth and stencil: through their CPU copies and ZLS buffers; a blit of
     * colour and depth together goes as two */
@@ -1738,7 +1763,7 @@ sgx_blit(struct pipe_context *pctx, const struct pipe_blit_info *info)
       sgx_blit(pctx, info);
       return;
    }
-   if (sgx_blit_gpu(pctx, info)) {
+   if (sgx_blit_gpu(pctx, gi)) {
       ctx->stats.blit_gpu++;
       return;
    }
