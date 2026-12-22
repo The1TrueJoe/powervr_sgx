@@ -1,0 +1,8 @@
+# SGX535 serial microkernel image, built by ukernel/build.py sgx535 (bring-up:
+# bounded waits on). Never checked in; this hash + size is the golden the
+# ukernel-golden CI enforces, so a shared change that perturbs the 535 is
+# caught. Not run on hardware yet; the image will change on purpose during
+# bring-up: regenerate with
+#   python3 ukernel/golden/check.py sgx535 --write
+sha256 61c4084c04c5bf7d70255068f99ee900f2ce4a519ce5b8cb3bcf5a08357ec2b7
+bytes  17008

@@ -43,5 +43,7 @@ jobs:
         run: python3 ukernel/golden/check.py
       - name: Rebuild the SGX530 image and verify its hash
         run: python3 ukernel/golden/check.py sgx530
+      - name: Rebuild the SGX535 image and verify its hash
+        run: python3 ukernel/golden/check.py sgx535
       - name: SGX530 per-core paths in the emulator
         run: python3 ukernel/test_sgx530.py

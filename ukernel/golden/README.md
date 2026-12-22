@@ -11,11 +11,15 @@ refactors meant to preserve the image are caught automatically.
 - `sgx530.sha256` — SGX530 image (17248 B), built by
   `ukernel/build.py sgx530`. It is still being brought up, so it changes on
   purpose; the golden catches a shared change that moves it unintentionally.
+- `sgx535.sha256` — SGX535 image (17008 B), built by `ukernel/build.py sgx535`.
+  Not run on hardware yet (docs/porting/cores/sgx535.md); it changes on purpose
+  during bring-up, as the SGX530's does.
 
 Verify locally:
 
     python3 ukernel/golden/check.py
     python3 ukernel/golden/check.py sgx530
+    python3 ukernel/golden/check.py sgx535
 
 Regenerate after an intentional change:
 
