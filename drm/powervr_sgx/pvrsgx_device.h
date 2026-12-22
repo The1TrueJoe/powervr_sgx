@@ -300,6 +300,8 @@ struct pvrsgx_device {
 		unsigned long count;
 		/** @pool.shrinker: Gives them back to the system. */
 		struct shrinker *shrinker;
+		/** @pool.node: On the list a smaller bo_pool_mb trims. */
+		struct list_head node;
 	} pool;
 
 	/** @kobj_lock: Protects @krange, @graveyard, @kobj_unmapped, @kobj_gone and @krange_top. */

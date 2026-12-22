@@ -52,9 +52,9 @@ int pvrsgx_poll(struct pvrsgx_device *sdev, const u32 *addr, u32 mask, u32 val,
 #define PVRSGX_POOL_MAX 2048 /* pages: 8 MiB */
 
 static unsigned int pvrsgx_bo_pool_mb;
-module_param_named(bo_pool_mb, pvrsgx_bo_pool_mb, uint, 0644);
-MODULE_PARM_DESC(bo_pool_mb,
-		 "Back new objects with pooled write-combined pages, keeping up to this many MiB more between them (x86; 0: shmem)");
+/* Every device's pool, so a smaller bo_pool_mb can trim them all at once. */
+static LIST_HEAD(pvrsgx_pools);
+static DEFINE_MUTEX(pvrsgx_pools_lock);
 
 bool pvrsgx_bo_pooled(void)
 {
@@ -131,6 +131,33 @@ static unsigned long pool_drain(struct pvrsgx_device *sdev, unsigned long n)
 	return done;
 }
 
+/* A smaller size gives the pages past it back now, not at the next memory pressure. */
+static int bo_pool_mb_set(const char *val, const struct kernel_param *kp)
+{
+	struct pvrsgx_device *sdev;
+	int err = param_set_uint(val, kp);
+
+	if (err)
+		return err;
+	mutex_lock(&pvrsgx_pools_lock);
+	list_for_each_entry(sdev, &pvrsgx_pools, pool.node) {
+		unsigned long n = READ_ONCE(sdev->pool.count), max = pool_max();
+
+		if (n > max)
+			pool_drain(sdev, n - max);
+	}
+	mutex_unlock(&pvrsgx_pools_lock);
+	return 0;
+}
+
+static const struct kernel_param_ops bo_pool_mb_ops = {
+	.set = bo_pool_mb_set,
+	.get = param_get_uint,
+};
+module_param_cb(bo_pool_mb, &bo_pool_mb_ops, &pvrsgx_bo_pool_mb, 0644);
+MODULE_PARM_DESC(bo_pool_mb,
+		 "Back new objects with pooled write-combined pages, keeping up to this many MiB more between them (x86; 0: shmem)");
+
 static unsigned long pool_count(struct shrinker *s, struct shrink_control *sc)
 {
 	struct pvrsgx_device *sdev = s->private_data;
@@ -156,12 +183,18 @@ int pvrsgx_kmem_pool_init(struct pvrsgx_device *sdev)
 	sdev->pool.shrinker->scan_objects = pool_scan;
 	sdev->pool.shrinker->private_data = sdev;
 	shrinker_register(sdev->pool.shrinker);
+	mutex_lock(&pvrsgx_pools_lock);
+	list_add(&sdev->pool.node, &pvrsgx_pools);
+	mutex_unlock(&pvrsgx_pools_lock);
 	return 0;
 }
 
 /* After the last kmem is released. */
 void pvrsgx_kmem_pool_fini(struct pvrsgx_device *sdev)
 {
+	mutex_lock(&pvrsgx_pools_lock);
+	list_del(&sdev->pool.node);
+	mutex_unlock(&pvrsgx_pools_lock);
 	shrinker_free(sdev->pool.shrinker);
 	pool_drain(sdev, ULONG_MAX);
 }
