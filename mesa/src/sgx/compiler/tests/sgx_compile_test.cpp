@@ -26,7 +26,7 @@
 #include "nir_builder.h"
 #include "sgx_compiler.h"
 #include "sgx_fixed.h"
-#include "sgx_fixed_golden.h"
+#include "sgx_fixed_words.h"
 #include "sgx_isa.h"
 
 namespace {
@@ -2588,8 +2588,9 @@ TEST(sgx_fixed, programs_assemble)
    EXPECT_EQ(p.vs_xy.reloc[1], 7u);
 }
 
-/* the words are the ones the winsys used before (sgx_fixed_golden.h) */
-TEST(sgx_fixed, programs_match_golden)
+/* the text assembles to sgx_fixed_words.h's words, the ones a context loads
+ * (and the winsys's own before the text) */
+TEST(sgx_fixed, programs_match_words)
 {
    struct sgx_fixed_progs p;
    char err[256] = "";
@@ -2610,7 +2611,7 @@ TEST(sgx_fixed, programs_match_golden)
       {"pe_emit", &p.pe_emit},
    };
    unsigned checked = 0;
-   for (const struct sgx_fixed_golden &g : sgx_fixed_golden) {
+   for (const struct sgx_fixed_words &g : sgx_fixed_words) {
       const struct sgx_fixed_prog *x = NULL;
       unsigned k;
       if (sscanf(g.name, "state_emit_%u", &k) == 1 && k >= 1 && k <= 32)
@@ -2629,6 +2630,27 @@ TEST(sgx_fixed, programs_match_golden)
       checked++;
    }
    EXPECT_EQ(checked, 42u);
+}
+
+/* sgx_fixed_progs_load gives what assembling gives, program by program */
+TEST(sgx_fixed, load_matches_build)
+{
+   struct sgx_fixed_progs a, l;
+   char err[256] = "";
+   ASSERT_TRUE(sgx_fixed_progs_build(&a, err, sizeof(err))) << err;
+   sgx_fixed_progs_load(&l);
+   const struct sgx_fixed_prog *pa = &a.empty, *pl = &l.empty;
+   const unsigned n = sizeof(a) / sizeof(a.empty);
+   for (unsigned i = 0; i < n; i++) {
+      const struct sgx_fixed_prog &x = pa[i], &y = pl[i];
+      EXPECT_EQ(x.n, y.n) << i;
+      for (unsigned k = 0; k < 2 * x.n; k++)
+         EXPECT_EQ(x.w[k], y.w[k]) << i << " word " << k;
+      EXPECT_EQ(x.nreloc, y.nreloc) << i;
+      for (unsigned k = 0; k < x.nreloc; k++)
+         EXPECT_EQ(x.reloc[k], y.reloc[k]) << i;
+      EXPECT_STREQ(x.name ? x.name : "", y.name ? y.name : "") << i;
+   }
 }
 
 /* native integers: 32-bit add, multiply, shift and or in the integer units */
