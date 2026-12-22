@@ -13,7 +13,7 @@
  *   fold      A: clear red, B: clear and draw, A: green over the left half.
  *             A is green on the left, red on the right.
  *   sample    A: clear blue, B: a quad sampling A.  B is blue.
- *   shared    B+Z: a quad at depth 0.5 (writes Z), A+Z: clear colour and
+ *   shared    B+Z: a quad at depth 0.5 (writes Z), A+Z: clear color and
  *             depth to 1, B+Z: yellow at depth 0.75.  Z was cleared: B is
  *             yellow.
  *   midframe  as shared, with B still drawn into (its render recorded) when
@@ -22,9 +22,9 @@
  *   copy      A: clear magenta, glCopyTexImage2D from A into T, B: a quad
  *             sampling T.  Magenta.
  *   twice     A: clear red, then white, B: clear, A: read.  White.
- *   colour    A+Z: a quad at depth 0.5, B: clear, A+Z: clear colour only
- *             (grey), A+Z: red at depth 0.75 (fails: Z is 0.5), green at
- *             0.25 over the top half.  Top green, bottom grey.
+ *   color    A+Z: a quad at depth 0.5, B: clear, A+Z: clear color only
+ *             (gray), A+Z: red at depth 0.75 (fails: Z is 0.5), green at
+ *             0.25 over the top half.  Top green, bottom gray.
  *   depth     A+Z: clear black and depth 0.5, B: clear, A+Z: red at 0.6
  *             (fails), blue at 0.4 over the left half.  Left blue, right
  *             black.
@@ -36,7 +36,7 @@
  * Runs each case for at least 2.5 s (rounds), so SGX_DEBUG=stats reports
  * the clears held and what became of them.
  *
- *   sgx_lazyclear [-s seconds]   exit 0 when every probe has its colour
+ *   sgx_lazyclear [-s seconds]   exit 0 when every probe has its color
  */
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
@@ -83,7 +83,7 @@ mk_prog(const char *fs, GLuint *col, GLuint *zl)
    return p;
 }
 
-/* a quad over [x0, x1] x [y0, y1] (NDC) at depth (z + 1) / 2, in colour c
+/* a quad over [x0, x1] x [y0, y1] (NDC) at depth (z + 1) / 2, in color c
  * (0xRRGGBB), or sampling unit 0 when tex */
 static void
 quad(float x0, float y0, float x1, float y1, float zz, unsigned c, bool tex)
@@ -129,7 +129,7 @@ probe(const char *c, int x, int y, unsigned want)
    glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
    got = px[0] << 16 | px[1] << 8 | px[2];
    probes++;
-   /* RGBA8: a grey 0x808080 clear reads back within one step */
+   /* RGBA8: a gray 0x808080 clear reads back within one step */
    for (int s = 0; s < 24; s += 8) {
       int d = (int)(got >> s & 0xff) - (int)(want >> s & 0xff);
 
@@ -251,7 +251,7 @@ round_(void)
    bind(fa, false);
    probe("twice", R, B, 0xffffff);
 
-   /* colour: Z keeps what was drawn */
+   /* color: Z keeps what was drawn */
    bind(fa, true);
    clear(0x000000, 1, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
    quad(-1, -1, 1, 1, 0.0f, 0x000000, false);
@@ -260,8 +260,8 @@ round_(void)
    clear(0x808080, 1, GL_COLOR_BUFFER_BIT);
    quad(-1, -1, 1, 1, 0.5f, 0xff0000, false);
    quad(-1, 0, 1, 1, -0.5f, 0x00ff00, false);
-   probe("colour", L, T, 0x00ff00);
-   probe("colour", R, B, 0x808080);
+   probe("color", L, T, 0x00ff00);
+   probe("color", R, B, 0x808080);
 
    /* depth: a held clear to 0.5 */
    away();

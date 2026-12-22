@@ -330,7 +330,7 @@ sgx_lazy_apply_all(struct sgx_context *ctx)
 }
 
 /* res is being destroyed: its held clear goes, and a held clear of it as a
- * depth/stencil buffer clears colour only; with the lock held */
+ * depth/stencil buffer clears color only; with the lock held */
 void
 sgx_lazy_forget(struct sgx_screen *screen, struct sgx_resource *res)
 {
@@ -349,7 +349,7 @@ sgx_lazy_forget(struct sgx_screen *screen, struct sgx_resource *res)
 }
 
 /* can this clear be held (lazy_hold): all of a plain 2D render target's
- * level 0 colour, no render being recorded into it, and of a bound
+ * level 0 color, no render being recorded into it, and of a bound
  * depth/stencil buffer all or nothing (zs_touched); with the lock held */
 static bool
 lazy_can_hold(struct sgx_context *ctx, bool scissored, unsigned wmask,
@@ -400,7 +400,7 @@ lazy_hold(struct sgx_context *ctx, const float rgba[4], float depth,
    struct sgx_lazy_clear *l = res->lazy;
 
    /* another target's held clear of this depth/stencil buffer: this one
-    * clears all of it again, so that one clears its colour only */
+    * clears all of it again, so that one clears its color only */
    if (zs && zs->lazy_owner && zs->lazy_owner != res && zs->lazy_owner->lazy) {
       struct sgx_lazy_clear *o = zs->lazy_owner->lazy;
 
@@ -411,7 +411,7 @@ lazy_hold(struct sgx_context *ctx, const float rgba[4], float depth,
    }
    /* held already: cleared again, nothing read it in between.  A held
     * clear of another depth/stencil buffer is done first; one of the same
-    * buffer, or colour with none bound now, is replaced. */
+    * buffer, or color with none bound now, is replaced. */
    if (l && l->zs && zs && l->zs != zs) {
       lazy_apply(ctx, l);
       l = NULL;
@@ -533,7 +533,7 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
    t.samples = frame_samples(ctx);
    /* held clears (lazy_hold): another target's of this depth/stencil buffer
     * is done first; this target's starts the render, which then loads
-    * neither the colour nor a depth/stencil buffer it clears */
+    * neither the color nor a depth/stencil buffer it clears */
    struct sgx_lazy_clear fold = {0};
    bool folding = false;
 
