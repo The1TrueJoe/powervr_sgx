@@ -37,6 +37,7 @@
 #define HT_HEADERS 0x200    /* the region headers, 12 bytes a tile, then the
                                triangles' objects and the tiles' streams */
 #define HT_MAX_COLORS 64   /* a frame's color programs */
+#define HT_ITER 0xff       /* a triangle's iterated color (ht_tri.color) */
 #define HT_MAX_TEXS 16      /* a frame's textures */
 #define HT_MAX_PROGS 16     /* a frame's compiled programs */
 #define HT_TILE_W 16
@@ -191,6 +192,7 @@ struct sgxws_ht {
       unsigned sets; /* prog: its vertices' coordinate sets, in set_data */
       unsigned sa, n_sa; /* prog: its secondary attributes' words, in sa_data */
       bool modulate; /* textured: the texel times argb */
+      uint8_t color; /* flat: its color's program (sgxws_ht_build), else HT_ITER */
       struct sgxws_ht_isp isp;
       uint16_t tx0, ty0, tx1, ty1;
    } *tris;
@@ -199,6 +201,7 @@ struct sgxws_ht {
    unsigned n_texs;
    struct sgxws_ht_prog progs[HT_MAX_PROGS];
    unsigned n_progs;
+   unsigned last_tex, last_prog; /* the last triangle's, checked first */
    float *set_data; /* the compiled programs' triangles' coordinate sets */
    unsigned n_set_data, max_set_data;
    /* and their secondary attributes, a block a draw (16-byte aligned) */
@@ -517,6 +520,8 @@ sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyzw[3][4], const float uv[3][
 
    if (!h)
       return -ENOTSUP;
+   if (h->last_tex < h->n_texs && tex_eq(&h->texs[h->last_tex], tex))
+      k = h->last_tex;
    while (k < h->n_texs && !tex_eq(&h->texs[k], tex))
       k++;
    if (k == HT_MAX_TEXS) {
@@ -531,6 +536,7 @@ sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyzw[3][4], const float uv[3][
       return e;
    if (k == h->n_texs)
       h->texs[h->n_texs++] = *tex;
+   h->last_tex = k;
    t->tex = k;
    memcpy(t->uv, uv, sizeof(t->uv));
    if (rgba) {
@@ -668,6 +674,8 @@ sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyzw[3][4], const float *cons
 
    if (!h)
       return -ENOTSUP;
+   if (h->last_prog < h->n_progs && !memcmp(&h->progs[h->last_prog], p, sizeof(*p)))
+      k = h->last_prog;
    while (k < h->n_progs && memcmp(&h->progs[k], p, sizeof(*p)))
       k++;
    if (k == HT_MAX_PROGS) {
@@ -696,6 +704,7 @@ sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyzw[3][4], const float *cons
       return e;
    if (k == h->n_progs)
       h->progs[h->n_progs++] = *p;
+   h->last_prog = k;
    t->sa = sa_at;
    t->n_sa = n_sa;
    t->prog = k;
@@ -926,6 +935,9 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    uint32_t prog_prims[HT_MAX_PROGS];
    unsigned n_colors = 0;
    int e, load = -1;
+   /* the test hook below (tools/isa/hwt530.py) */
+   const char *hwt = getenv("SGX_HT_HWT"), *hwt_temps = getenv("SGX_HT_HWT_TEMPS");
+   const unsigned hwt_n = hwt_temps ? atoi(hwt_temps) : 16;
 
    if (c->draws != h->n_tris) {
       mesa_logw("sgx: draws the GPU would shade aren't rendered on this core");
@@ -1009,18 +1021,22 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    sec[5] = HALT;
    sec_va = pds_put(c, sec, 1, 2, &sec_rows);
    for (unsigned i = 0; i <= h->n_tris; i++) {
-      const uint32_t *v = i ? h->tris[i - 1].argb : NULL;
+      struct ht_tri *tri = i ? &h->tris[i - 1] : NULL;
+      const uint32_t *v = tri ? tri->argb : NULL;
       uint32_t argb = i ? v[0] : h->clear_argb;
       uint32_t prim[4 * 3 + 4], code[2], use, prim_rows, prim_va;
       unsigned k = 0;
 
-      if (i && (h->tris[i - 1].tex >= 0 || h->tris[i - 1].prog >= 0))
+      if (tri && (tri->tex >= 0 || tri->prog >= 0))
          continue;
       while (k < n_colors && argbs[k] != argb)
          k++;
+      if (tri)
+         tri->color = k;
       if (k < n_colors && !(v && (v[1] != argb || v[2] != argb)))
          continue;
       if (v && (v[1] != argb || v[2] != argb || n_colors == HT_MAX_COLORS)) {
+         tri->color = HT_ITER;
          if (iter_prim)
             continue;
          memset(prim, 0, sizeof(prim));
@@ -1043,7 +1059,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       { /* a test hook (tools/isa/hwt530.py): SGX_HT_HWT=file of hex USE
          * words makes every flat object but the clear run that program,
          * with SGX_HT_HWT_TEMPS (16) registers (its pixel size, below) */
-         const char *hp = n_colors ? getenv("SGX_HT_HWT") : NULL;
+         const char *hp = n_colors ? hwt : NULL;
          static uint32_t hw[512];
          static unsigned hn;
          FILE *f;
@@ -1055,7 +1071,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          }
          if (hp && hn >= 2) {
             use = sgxws_usse_upload(c, false, hw, hn / 2, NULL, 0);
-            temps = getenv("SGX_HT_HWT_TEMPS") ? atoi(getenv("SGX_HT_HWT_TEMPS")) : 16;
+            temps = hwt_n;
          } else {
             use = sgxws_usse_upload(c, false, code, 1, NULL, 0);
          }
@@ -1233,18 +1249,16 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       unsigned k = 0;
 
       if (!iter && tri->prog < 0 && tri->tex < 0) {
-         while (k < n_colors && argbs[k] != tri->argb[0])
-            k++;
-         iter = k == n_colors;
+         k = tri->color;
+         iter = k == HT_ITER;
       }
       uint32_t pds[3] = {clear_pds[0], HT_OBJ_CTL | (iter ? 2 : 1), iter ? iter_prim : prims[k]};
 
       /* (the test hook's program: its registers, r0 up, come from the
        * object's pixel size on the SGX530, in fours; the DOUTU word's count
        * doesn't grant them, 2026-12-06) */
-      if (!iter && getenv("SGX_HT_HWT"))
-         pds[1] = (pds[1] & ~0x7fu) |
-                  (getenv("SGX_HT_HWT_TEMPS") ? atoi(getenv("SGX_HT_HWT_TEMPS")) : 16);
+      if (!iter && hwt)
+         pds[1] = (pds[1] & ~0x7fu) | hwt_n;
 
       if (tri->prog >= 0) {
          const struct sgxws_ht_prog *p = &h->progs[tri->prog];
