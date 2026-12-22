@@ -14,6 +14,9 @@
 
 #include <stdlib.h>
 #include <string.h>
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
 
 #include "util/format/u_format.h"
 #include "util/format_srgb.h"
@@ -873,6 +876,69 @@ widen_texel(uint8_t *o, const uint8_t *s, unsigned cbpp, uint8_t alpha)
    o[3] = alpha;
 }
 
+/* A whole 16x16 tile of 32-bit texels (rows `stride` bytes apart from s)
+ * into its Morton order at d, (v | set) ^ flip each, R and B swapped if
+ * rbs.  Written front to back, so straight into the write-combined heap: the
+ * tile's 4x4 blocks in Morton order, each 64 bytes, four 2x2 quads of rows
+ * y and y + 1 interleaved (y in bit 0, x in bit 1). */
+static void
+tile16_words(uint8_t *d, const uint8_t *s, size_t stride, uint32_t set,
+             uint32_t flip, bool rbs)
+{
+#ifdef __SSE2__
+   const __m128i vs = _mm_set1_epi32((int)set), vf = _mm_set1_epi32((int)flip),
+                 ag = _mm_set1_epi32((int)0xff00ff00u),
+                 lo = _mm_set1_epi32(0xff);
+#endif
+
+   for (unsigned b = 0; b < 16; b++, d += 64) {
+      unsigned bx = (b >> 1 & 1) | (b >> 2 & 2), by = (b & 1) | (b >> 1 & 2);
+      const uint8_t *p = s + (size_t)by * 4 * stride + bx * 16;
+#ifdef __SSE2__
+      __m128i r[4];
+
+      for (unsigned i = 0; i < 4; i++) {
+         __m128i v = _mm_loadu_si128((const __m128i *)(p + i * stride));
+
+         v = _mm_xor_si128(_mm_or_si128(v, vs), vf);
+         if (rbs)
+            v = _mm_or_si128(
+               _mm_and_si128(v, ag),
+               _mm_or_si128(_mm_and_si128(_mm_srli_epi32(v, 16), lo),
+                            _mm_slli_epi32(_mm_and_si128(v, lo), 16)));
+         r[i] = v;
+      }
+      _mm_storeu_si128((__m128i *)d, _mm_unpacklo_epi32(r[0], r[1]));
+      _mm_storeu_si128((__m128i *)(d + 16), _mm_unpacklo_epi32(r[2], r[3]));
+      _mm_storeu_si128((__m128i *)(d + 32), _mm_unpackhi_epi32(r[0], r[1]));
+      _mm_storeu_si128((__m128i *)(d + 48), _mm_unpackhi_epi32(r[2], r[3]));
+#else
+      uint32_t r[4][4], o[16];
+
+      for (unsigned i = 0; i < 4; i++) {
+         memcpy(r[i], p + i * stride, 16);
+         for (unsigned x = 0; x < 4; x++) {
+            uint32_t v = (r[i][x] | set) ^ flip;
+
+            if (rbs)
+               v = (v & 0xff00ff00u) | (v >> 16 & 0xffu) | (v & 0xffu) << 16;
+            r[i][x] = v;
+         }
+      }
+      for (unsigned q = 0; q < 4; q++) {
+         /* quad q: x 2(q >> 1), y 2(q & 1) */
+         unsigned x = 2 * (q >> 1), y = 2 * (q & 1);
+
+         o[4 * q] = r[y][x];
+         o[4 * q + 1] = r[y + 1][x];
+         o[4 * q + 2] = r[y][x + 1];
+         o[4 * q + 3] = r[y + 1][x + 1];
+      }
+      memcpy(d, o, 64);
+#endif
+   }
+}
+
 /* Copy the box x0..x1, y0..y1 of a level from the CPU copy into the texture
  * heap.  The heap is write-combined: a twiddled tile the box covers whole is
  * put together on the stack and written in one go, only partly covered tiles
@@ -1012,6 +1078,13 @@ copy_rect(struct sgx_resource *res, unsigned level, int plane,
              * a lightmap update's time: issue #5, QuakeSpasm) */
             const uint32_t set = rgbx ? 0xff000000u : 0;
 
+            /* a whole 16x16 tile: by blocks, written straight into the
+             * heap (tile16_words; sgx_perfmicro's upload scenes) */
+            if (whole && n == 4) {
+               tile16_words(d, src + by * src_stride + (size_t)bx * 4,
+                            src_stride, set, flip, rbs);
+               continue;
+            }
             for (unsigned y = ya; y < yb; y++) {
                const uint8_t *s = src + y * src_stride + (size_t)xa * 4;
                uint32_t sy = spread[y - by];

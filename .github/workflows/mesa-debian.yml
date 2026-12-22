@@ -124,7 +124,7 @@ jobs:
           ninja -C build/mesa/debian/check src/sgx/isa/tests/sgx_isa_test \
             src/sgx/pds/tests/sgx_pds_test src/sgx/csbgen/tests/sgx_csb_test \
             src/sgx/compiler/sgx_compiler_test src/sgx/isa/sgx-asm src/sgx/isa/sgx-disasm \
-            src/gallium/drivers/sgx/sgx_cube_atlas
+            src/gallium/drivers/sgx/sgx_cube_atlas src/gallium/drivers/sgx/sgx_tex_encode
           LC_ALL=C.UTF-8 meson test -C build/mesa/debian/check --suite sgx --no-rebuild --print-errorlogs
           # the texture layout rules' native test (mesa/tests/sgx_depth_cube_layout.c), no GPU
           M="$PWD/build/mesa/mesa-$MESA_VERSION"

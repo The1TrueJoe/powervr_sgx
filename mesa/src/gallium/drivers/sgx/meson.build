@@ -53,4 +53,21 @@ if with_tests
     ),
     suite : ['sgx'],
   )
+  test(
+    'sgx_tex_encode',
+    executable(
+      'sgx_tex_encode',
+      files('tests/sgx_tex_encode.c'),
+      include_directories : [
+        inc_src, inc_include, inc_gallium, inc_gallium_aux, inc_gallium_drivers,
+        include_directories('../../winsys/sgx/drm', '../../../sgx/pds',
+                            '../../../sgx', '../../../sgx/common',
+                            '../../../sgx/compiler', '../../../sgx/csbgen'),
+      ],
+      dependencies : [driver_sgx, idep_mesautil, idep_sgx_core,
+                      idep_sgx_compiler, idep_sgx_isa],
+      link_with : [libgallium],
+    ),
+    suite : ['sgx'],
+  )
 endif
