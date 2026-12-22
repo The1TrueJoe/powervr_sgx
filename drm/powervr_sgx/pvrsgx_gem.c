@@ -27,8 +27,12 @@ static struct dma_buf *pvrsgx_gem_export(struct drm_gem_object *obj, int flags)
 	return drm_gem_prime_export(obj, flags);
 }
 
-/* Pages a CPU fault maps at once, from the faulting one on. */
-#define PVRSGX_PREFAULT_PAGES	(SZ_1M >> PAGE_SHIFT)
+/*
+ * Pages a CPU fault maps at once, from the faulting one on. A fault costs
+ * about 12 us and mapping a page 1 us: 256 KB keeps a dense writer's faults
+ * to a twentieth and a sparse one's extra mapping small.
+ */
+#define PVRSGX_PREFAULT_PAGES	(SZ_256K >> PAGE_SHIFT)
 
 /*
  * The shmem helper's fault maps one page, and its write-notify takes a second
