@@ -7186,8 +7186,16 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
                     (bs->mag_img_filter == PIPE_TEX_FILTER_LINEAR ||
                      bs->min_img_filter == PIPE_TEX_FILTER_LINEAR);
          unsigned w[3] = {bs->wrap_s, bs->wrap_t, bs->wrap_r};
+         /* the texture's own axes: a 2D texture's r wrap (GL_CLAMP sets all
+          * three) would keep it off the weights (border_lin) and on the
+          * taps, which don't take GL_CLAMP's saturated sample (a txd) */
+         unsigned dims = v->target == PIPE_TEXTURE_3D ? 3
+                         : v->target == PIPE_TEXTURE_1D ||
+                                 v->target == PIPE_TEXTURE_1D_ARRAY
+                            ? 1
+                            : 2;
 
-         for (unsigned i = 0; i < 3; i++) {
+         for (unsigned i = 0; i < dims; i++) {
             if (w[i] == PIPE_TEX_WRAP_CLAMP_TO_BORDER)
                k->border |= 1ull << (3 * unit + i);
          }
