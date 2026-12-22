@@ -263,6 +263,19 @@ sgx_split_integer_varying(const struct nir_variable *var)
           strchr(var->name + 7, ',');
 }
 
+/* A desktop flat float (no precision qualifier) travels as two exact 16-bit
+ * rows too: the iteration of three equal infinities is NaN (inf - inf in the
+ * plane), and one F32 row loses NaN payloads and denormals.  ES floats, which
+ * always have a precision, keep one row (piglit isinf-and-isnan vs_fbo). */
+bool
+sgx_split_flat_float(const struct nir_variable *var)
+{
+   return glsl_get_base_type(glsl_without_array(var->type)) ==
+             GLSL_TYPE_FLOAT &&
+          var->data.interpolation == INTERP_MODE_FLAT &&
+          var->data.precision == GLSL_PRECISION_NONE;
+}
+
 bool
 sgx_split_integer_varying_narrowing(const struct nir_variable *var)
 {
@@ -342,9 +355,11 @@ sgx_assign_varyings(nir_shader *nir, bool vertex, struct sgx_varyings *out)
       v->rows = len * cols;
       v->comps = glsl_get_vector_elements(e);
       v->precision = var->data.precision;
-      if (glsl_base_type_is_integer(glsl_get_base_type(e)) &&
-          sgx_split_integer_varying(var)) {
-         var->data.precision = GLSL_PRECISION_HIGH;
+      bool integer = glsl_base_type_is_integer(glsl_get_base_type(e));
+      if ((integer && sgx_split_integer_varying(var)) ||
+          sgx_split_flat_float(var)) {
+         if (integer)
+            var->data.precision = GLSL_PRECISION_HIGH;
          v->precision = GLSL_PRECISION_HIGH;
          v->split = true;
          v->rows *= 2;

@@ -3645,6 +3645,45 @@ TEST_F(sgx_compile_test, int_varying_as_halves)
    EXPECT_TRUE(has("pck.u16.f32")) << disasm();
 }
 
+/* A desktop flat float (no precision) travels as two exact 16-bit rows like
+ * an integer: one F32 row iterates three equal infinities to NaN (piglit
+ * isinf-and-isnan vs_fbo).  An ES highp one keeps its single row. */
+TEST_F(sgx_compile_test, flat_float_varying_desktop_as_halves)
+{
+   for (unsigned p = 0; p < 2; p++) {
+      int_vertex(
+         [](nir_builder *b, nir_def *x, nir_def *y) { return nir_fadd(b, x, y); },
+         glsl_vec4_type());
+      nir_find_variable_with_location(b.shader, nir_var_shader_out,
+                                      VARYING_SLOT_VAR0)
+         ->data.precision = p ? GLSL_PRECISION_HIGH : GLSL_PRECISION_NONE;
+      struct sgx_varyings vv;
+      sgx_assign_varyings(b.shader, true, &vv);
+      ASSERT_EQ(vv.n, 1u);
+      EXPECT_EQ(vv.v[0].split, !p) << p;
+      EXPECT_EQ(vv.v[0].rows, p ? 1u : 2u) << p;
+      ASSERT_TRUE(compile()) << out.log;
+      expect_decodes();
+      EXPECT_EQ(has("pck.f32.u16 o"), !p) << disasm();
+      sgx_shader_free(&out);
+      compiled = false;
+      ralloc_free(b.shader);
+      b.shader = NULL;
+   }
+
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec4_type(), "r", VARYING_SLOT_VAR0);
+   in->data.interpolation = INTERP_MODE_FLAT;
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_COLOR);
+   nir_store_var(&b, col, nir_load_var(&b, in), 0xf);
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_EQ(out.n_iters, 2u);
+   EXPECT_TRUE(has("pck.u16.f32")) << disasm();
+}
+
 /* A flat highp integer keeps its two exact 16-bit rows even when the rows
  * overflow the ten sets: the layout must refuse the program instead of
  * carrying one raw dword.  An F32 iteration only copies a flat word's bits
