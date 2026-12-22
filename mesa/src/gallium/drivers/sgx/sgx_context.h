@@ -367,9 +367,8 @@ struct sgx_pipe_shader {
     * compiler's tex_r32x4 / tex_r32x2) */
    uint32_t r32x4, r32x2;
    /* units bound to an sRGB texture read from its decoded copy, two planes
-    * of unorm16 pairs (sgx_tex_srgb16, the compiler's tex_srgb16); of
-    * those, a 16-bit norm one's, one plane or snorm16 (tex_n16_*) */
-   uint32_t srgb16, n16_one, n16_snorm;
+    * of unorm16 pairs (sgx_tex_srgb16, the compiler's tex_srgb16) */
+   uint32_t srgb16;
    /* shadow samples: the units whose depth texture is a fixed-point format,
     * whose reference GL clamps to [0, 1] (lower_shadow_sample).  A .pcf
     * compare's function is the state's (T3 b29-31, sgx_tex_words), so
@@ -434,6 +433,9 @@ struct sgx_pipe_shader {
     * into all 8 doesn't compile them again every time) */
    struct sgx_pipe_shader *variants_srgb[16];
    unsigned next_variant_srgb;
+   /* of the srgb16 units, a 16-bit norm one's copy: one plane, snorm16
+    * (tex_n16_*); last, as the hot fields' layout swings the draw path */
+   uint32_t n16_one, n16_snorm;
 };
 
 struct sgx_vertex_elements {

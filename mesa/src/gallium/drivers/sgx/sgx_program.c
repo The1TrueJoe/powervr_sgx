@@ -6891,7 +6891,7 @@ struct tex_key {
    uint16_t swz[PIPE_MAX_SAMPLERS];
    uint32_t not_bgra, depth;
    uint32_t r32x4, r32x2;
-   uint32_t srgb16, n16_one, n16_snorm;
+   uint32_t srgb16;
    uint32_t snorm;
    uint32_t wrap_rep, wrap_mir, wrap_r_rep, wrap_r_mir;
    uint64_t border;
@@ -6913,6 +6913,7 @@ struct tex_key {
    uint8_t seam_filt[SGX_K_TEXSIZE_UNITS];
    uint32_t npot_cube;
    uint32_t cube_strided;
+   uint32_t n16_one, n16_snorm;
 };
 
 /* a seamless unit's filters (SGX_SEAM_*) */
