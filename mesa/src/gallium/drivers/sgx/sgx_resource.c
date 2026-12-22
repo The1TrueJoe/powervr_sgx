@@ -792,6 +792,21 @@ resource_free(struct sgx_screen *screen, struct sgx_resource *res)
    FREE(res);
 }
 
+/* the device copies a doomed texture holds, its spares too */
+static uint64_t
+doomed_size(struct sgx_resource *res)
+{
+   return (uint64_t)(1 + res->n_spares) *
+          align(MAX2(sgx_tex_size(&res->base), 1), 4096);
+}
+
+/* past this, a texture destroyed in the frame submits the frame instead of
+ * joining the doomed (piglit's streaming-texture-leak: 4 MB a draw, one
+ * frame, out of memory).  Half the winsys's 32 MiB buffer cache, so what
+ * the frame frees is cached and made again from there: at 64 MiB half of
+ * the test's textures were new GEM objects and it took 220 s. */
+#define SGX_DOOMED_MAX (16u << 20)
+
 /* the destroyed resources whose frame has been submitted go; all of them
  * (all, at teardown) */
 static void
@@ -808,6 +823,7 @@ doomed_reap(struct sgx_screen *screen, bool all)
 
          if (all || !in_frame(screen, res)) {
             done[n++] = res;
+            screen->doomed_bytes -= doomed_size(res);
             screen->doomed[i] = screen->doomed[--screen->n_doomed];
          } else {
             i++;
@@ -832,7 +848,8 @@ sgx_resource_destroy(struct pipe_screen *pscreen, struct pipe_resource *prsc)
     * frame short and waiting for the GPU to go idle (glamor frees a texture
     * or two a draw). */
    simple_mtx_lock(&screen->lock);
-   if (in_frame(screen, res) && sgxws_target_bo(screen->hw) != &res->bo) {
+   if (in_frame(screen, res) && sgxws_target_bo(screen->hw) != &res->bo &&
+       screen->doomed_bytes + doomed_size(res) <= SGX_DOOMED_MAX) {
       if (screen->n_doomed == screen->max_doomed) {
          unsigned max = screen->max_doomed ? 2 * screen->max_doomed : 64;
          struct sgx_resource **d =
@@ -845,12 +862,19 @@ sgx_resource_destroy(struct pipe_screen *pscreen, struct pipe_resource *prsc)
       }
       if (screen->n_doomed < screen->max_doomed) {
          screen->doomed[screen->n_doomed++] = res;
+         screen->doomed_bytes += doomed_size(res);
+         /* (the GPU reads only the device copy) */
+         align_free(res->data);
+         res->data = NULL;
          simple_mtx_unlock(&screen->lock);
          return;
       }
    }
    simple_mtx_unlock(&screen->lock);
    resource_free(screen, res);
+   /* the frame it submitted, if it did, frees the doomed */
+   if (screen->n_doomed)
+      doomed_reap(screen, false);
 }
 
 bool
