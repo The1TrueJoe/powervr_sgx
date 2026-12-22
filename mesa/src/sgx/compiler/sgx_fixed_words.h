@@ -5,7 +5,7 @@
 
 /* The fixed programs' words, as sgx_fixed.c's assembly text gives them (the
  * winsys's own words before that text existed, 2026-11-11). A context loads
- * these: assembling the text, with its round-trip checks, took ~45 ms of
+ * these: assembling the text, with its round-trip checks, took ~53 ms of
  * every context's creation on a CE5300 board. The compiler test
  * sgx_fixed.programs_match_words keeps the text and the words the same; a
  * change to the text needs its words here. */
