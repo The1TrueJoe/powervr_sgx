@@ -628,12 +628,31 @@ turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
   - [x] 26 `glsl-1.10` `varying-packing` cases and 2 `glsl-max-varyings`:
     `bigvary` advertised more varyings than desktop GL could pack; the
     ones past the sets now go through memory (class J, #449);
-  - [ ] 7 format subtests go to skip (RGB10, RGB10_A2, SRGB, SRGB8 alpha test
-    and blending, `fbo-srgb`);
-  - [ ] `generatemipmap` RGB565 NPOT and R3_G3_B2 NPOT,
-    `user-clip-all-planes`, `sized-texture-format-channels`,
-    `temp-array-indexing` in a loop, and `streaming-texture-leak` (a
-    timeout).
+  - [x] 7 format subtests went to skip (RGB10, RGB10_A2, SRGB, SRGB8 alpha
+    test and blending, `fbo-srgb`);
+  - [x] `generatemipmap` RGB565 NPOT and R3_G3_B2 NPOT,
+    `user-clip-all-planes`, `sized-texture-format-channels`: these and the
+    7 pass on dev 89310bcc with the default switches (2026-12-22, a CE5300
+    board, piglit `!opengl 1.0`-`2.1`, the fbo, sRGB and texture lines of
+    the GL 2.1 list and `temp-array-indexing`, 10,780 results). The same
+    run with `SGX_DEBUG=noglsl130` on the same boot passes nothing the
+    default run doesn't, but for the flake below;
+  - [ ] `temp-array-indexing` in a loop: a flake, not a cost of the
+    switches. The vertex loop cases drop a rect now and then (the probe
+    reads the clear colour), about 1 run in 20-70, with and without
+    `noglsl130`; the NIR and the program are the same either way. Not a
+    lost `I1` after an efo chain: with the chain's last efo `nosched` it
+    still dropped 2 in 72. Open;
+  - [ ] `streaming-texture-leak`: not a cost of the switches either. Out of
+    memory in 20 s in both modes: the textures destroyed in a frame waited
+    for its submission, and nothing submitted it. #489.
+
+  Not on dev 89310bcc in either mode, though they passed on the Dec 7 GL
+  2.1 run: `arb_depth_texture` `fbo-generatemipmap-formats` (all four
+  depth formats: 15 where 7 is expected), `fbo-stencil` `copypixels` and
+  `drawpixels` for `STENCIL_INDEX1`/`4`/`8`/`16` (since Dec 8: stencil 0x01
+  where 0x33 is drawn), and `copypixels-draw-sync`, a timeout with three
+  jobs (107 s alone).
 - [x] `tbo` on by default (#262), `notbo` to turn it off. GLSL 1.40
   needs buffer textures, so GL 3.1 does. piglit's buffer-texture lists pass
   with it (97 pass, 11 skip, no fail; "Buffer textures" in "Status").
@@ -901,7 +920,7 @@ no GPU fault. The 219 that don't pass, by likely cause:
 | group | cases | likely cause | who |
 |---|---:|---|---|
 | 1 vertex 2D arrays | 45 | any vertex-stage 2D array sample | taken: scoreboard session, 2026-12-22 |
-| 2 sRGB filtering, not 2D | 39 | outside the decoded copy (`sgx_tex_srgb16`) | open |
+| 2 sRGB filtering, not 2D | 39 | outside the decoded copy (`sgx_tex_srgb16`) | fixed (#488) |
 | 3 NPOT cubes, word formats | 25 | the program can't read the atlas for these units | open |
 | 4 depth textures | 25 | NPOT depth, depth cubes and depth 2D arrays | open |
 | 5 2D array mixed filters | 16 | MIN and MAG filters differ | taken with 1 |
@@ -933,14 +952,47 @@ one.
    builds in a vertex program.
 2. sRGB (`srgb8_alpha8`, `srgb_r8`, `srgb_rg8`) LINEAR:
    - `filtering.3d.formats.*`, 15 (every filter but `nearest`). The 3
-     timeouts are `linear_mipmap_linear` here: dEQP's CPU check of a
-     wrong image runs past the runner's 60 s. `sgx_tex_srgb16` and
-     `sgx_tex_srgb_taps` both leave volumes out, so the TPU filters the
-     encoded bytes.
+     timeouts are `linear_mipmap_linear` here, and no GPU job runs long:
+     run alone on dev, the dEQP process ran 150 s at one CPU's worth of
+     user time, with no fault, no GPU restart and nothing waiting in the
+     kernel. Its first image already had 1,049 bad pixels, and checking a
+     wrong 3D trilinear image on the CPU takes past the runner's 60 s.
+     `sgx_tex_srgb16` and `sgx_tex_srgb_taps` both left volumes out, so
+     the TPU filtered the encoded bytes.
    - `filtering.2d_array.formats.*_mipmap_*` and
      `filtering.cube.formats.*_mipmap_*`, 12 each. 2D passes. The decoded
-     copy skips levels the program picks (`sgx_tex_level_select`) and
-     cube0 users; the taps take one level only.
+     copy skipped the levels the program picks (`sgx_tex_level_select`,
+     every mipmapped array), and its cubes are filtered within a face.
+
+   Fixed (#488): these units take the float planes' path
+   (`sgx_tex_srgb_levels`, `lower_plane_filter`). Its taps are at the LOD
+   the program works out, each read NEAREST and decoded before the mix,
+   and an array's taps read their level's state from the level table
+   (`lower_tex_array`). On a CE5300 board (installed kernel 7.3.3, one boot,
+   dev 89310bcc against fb9ba2d1): the group goes from 0 to 34 of 39 and the
+   3D `linear_mipmap_linear` cases end in under 5 s. Over all of
+   `functional.texture.*` (5,895) the PR has 153 fail and 0 timeouts; dev,
+   run on the 457 cases the PR doesn't pass, had 184 fail and 3 timeouts
+   there. No case went from pass to fail and the 270 warnings are the same
+   cases. The NIR of 2D sRGB, of RGBA8 volumes, arrays and cubes and of
+   RGBA16F cubes and volumes is the same as dev's (`SGX_DEBUG=nir`).
+   The 5 left were cube `nearest_mipmap_*` cases (`srgb8_alpha8` both,
+   `srgb_r8_nearest_mipmap_nearest`, `srgb_rg8` both), which failed in the
+   grid texture's magnified corner case. Those pixels read the coloured
+   higher levels. The magnification taps are a txl at the constant level 0,
+   and a cube sample with its level in a constant register reads other
+   texels (the seamless filter's fetches hit the same thing). They now take
+   the level from a temporary (`SGX_TEX_LOD_REG`, sRGB units only). That
+   change, on the same board at 1a1e1d1e: all 39 pass, and of the 906
+   `functional.texture.*` cases with sRGB in the name 897 pass; the 9 that
+   fail (NPOT sRGB cubes and `texstorage2d.format.srgb8*_cube`, group 3)
+   fail on dev too. Group 7's float cube `nearest_mipmap_*` cases take
+   the same path and may share the cause.
+   Once, `cube.formats.rgba16f_nearest_mipmap_nearest` (a float cube, not
+   touched here: its program words are dev's byte for byte) took two job
+   timeouts on the 1a1e1d1e kit; run alone 3 times on each kit, dev and
+   PR in turn, it then passed with none. An intermittent hang of the float
+   cube path, left to group 7.
 3. NPOT cubes of word, float, integer and sRGB formats:
    `texture.format.sized.cube.*_npot` (`rgb10_a2`, `rgb10_a2ui`, `rgba16f`,
    `rgba16i`, `rgba16ui`, `rgba32f`, `rgba32i`, `rgba32ui`, `srgb8_alpha8`,
