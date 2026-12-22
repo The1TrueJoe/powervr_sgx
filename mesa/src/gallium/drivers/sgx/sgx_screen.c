@@ -103,6 +103,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "16-bit norm textures (GL 3.0's R16, RG16, RGBA16, GL 3.1's snorm ones) kept at 16 bits as F32 planes, filtered in the shader, R16, RG16 and RGBA16 rendered: not stored as 8-bit ones; turns on ARB_ES3_compatibility (desktop) and EXT_texture_norm16 (ES)"},
    {"flatmixed", SGX_DEBUG_FLAT_MIXED,
     "flat outputs computed from inputs that interpolated outputs or the position also read: the provoking vertex's value (the vertex program goes twice, the draw gathered on the CPU), not interpolated"},
+   {"novbuf", SGX_DEBUG_NO_VBUF,
+    "SGX530: every triangle through the draw module's pipeline to its last stage, not a draw's unclipped triangles as a vertex buffer (each vertex's words made once)"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
     "send SGX_FLUSH_HW_RENDER_TARGET at a target's destruction (hangs a srvinit microkernel)"},
    DEBUG_NAMED_VALUE_END};

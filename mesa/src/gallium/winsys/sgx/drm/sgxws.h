@@ -567,6 +567,18 @@ int sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
  * the target's top left, z 0 to 1, then 1/w), with a colour per vertex
  * (blended across it), over what the frame drew before it */
 int sgxws_ht_tri(struct sgxws_ctx *c, const float xyzw[3][4], const float rgba[3][4]);
+/* a vertex of host-tiled triangles: its x, y, z and 1/w (xyzw), its
+ * attributes (a texture's u and v, or a program's coordinate sets), and the
+ * words its x and y and its colour (rgba, or none) take, made once
+ * (sgxws_ht_vert) for all the triangles that share it */
+struct sgxws_ht_vert {
+   const float *xyzw, *attr;
+   uint32_t xy, argb;
+};
+void sgxws_ht_vert(struct sgxws_ht_vert *v, const float *xyzw, const float *attr,
+                   const float *rgba);
+/* sgxws_ht_tri over such vertices, each its colour */
+int sgxws_ht_tri_v(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3]);
 int sgxws_ht_clear_tris(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour,
                         bool write_depth, int stencil);
 /* a texture a host-tiled triangle samples (level 0): its address, size, the
@@ -584,10 +596,10 @@ struct sgxws_ht_tex {
 };
 /* its three texture words (T0, T1, T2): a DOUTT's, or an smp's in SA */
 void sgxws_ht_tex_words(const struct sgxws_ht_tex *x, uint32_t t[3]);
-/* the same, its pixels the texture sampled at (u, v) per vertex, times the
- * colour per vertex (blended) when rgba isn't NULL */
-int sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyzw[3][4], const float uv[3][2],
-                     const struct sgxws_ht_tex *tex, const float rgba[3][4]);
+/* the same, its pixels the texture sampled at each vertex's (u, v) (attr),
+ * times its colour (blended) when modulate is set */
+int sgxws_ht_tri_tex(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3],
+                     const struct sgxws_ht_tex *tex, bool modulate);
 /* a compiled pixel program for host-tiled triangles (sgxws_ht_upload_fs):
  * its code, the object's pixel size (registers a pixel, temporaries and
  * primary attributes), the 2D coordinate sets a vertex carries, and the
@@ -633,13 +645,12 @@ void sgxws_ht_tile_window(struct sgxws_ctx *c, const unsigned win[4]);
 /* set (or reset) the ISP's visible bit over pixels [r[0], r[2]) x [r[1], r[3]),
  * in the tiles the window allows: later triangles draw only where it is set */
 int sgxws_ht_visible(struct sgxws_ctx *c, const unsigned r[4], bool set);
-/* a host-tiled triangle running a compiled program: sets[v] is vertex v's
- * 2 * p->n_sets floats; sa, n_sa words for its secondary attributes from
+/* a host-tiled triangle running a compiled program: each vertex's attr is
+ * its 2 * p->n_sets floats; sa, n_sa words for its secondary attributes from
  * p->sa_base (the program's constants from SGXWS_HT_SA_BASE) */
 #define SGXWS_HT_SA_BASE 9
-int sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyzw[3][4],
-                      const float *const sets[3], const struct sgxws_ht_prog *p,
-                      const uint32_t *sa, unsigned n_sa);
+int sgxws_ht_tri_prog(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3],
+                      const struct sgxws_ht_prog *p, const uint32_t *sa, unsigned n_sa);
 /* the next host-tiled program triangles' constants in memory (NULL: none,
  * once the draw is done): copied into the frame once, and its address (512
  * bytes on for each further base) in each of m->base[] (SA registers, of the

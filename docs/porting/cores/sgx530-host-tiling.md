@@ -245,6 +245,14 @@ Our backend bins each triangle and writes its object block. The TSP data per ver
 texture coordinates) are the vertex shader's outputs, written as the block's per-vertex TSP
 words.
 
+As built (`sgx_draw530.c`), a draw of filled triangles with no clipped vertex goes through
+the `vbuf_render` (`ht_render`): each vertex's position and colour words are made once
+(`sgxws_ht_vert`) for all the triangles that share it, and the triangles are culled and
+binned in the pipeline's order, so the parameter buffer is the same. Points, lines, clipped
+vertices' triangles, unfilled polygons, polygon offset, two-sided colour and a scissor cut
+still go through the pipeline to its last stage (`ht_stage`). `SGX_DEBUG=novbuf` sends every
+draw through the pipeline.
+
 - Cost: the CPU runs every vertex shader. On a Cortex-A8 that limits geometry-heavy scenes,
   but the fill work, the 530's real job, stays on the GPU.
 - It needs no new GPU knowledge beyond the object block. That makes it the shortest path to

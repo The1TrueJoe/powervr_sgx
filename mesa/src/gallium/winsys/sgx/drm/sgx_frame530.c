@@ -351,6 +351,26 @@ unorm8(float x)
    return x >= 1.0f ? 255 : x > 0.0f ? (uint32_t)(x * 255.0f + 0.5f) : 0;
 }
 
+/* a vertex coordinate in 16ths of a pixel from 0x4000 (-1024 to 3071) */
+static uint32_t
+coord16(float p)
+{
+   long v = lroundf(CLAMP(p, -1024.0f, 3071.0f) * 16.0f) + 0x4000;
+
+   return (uint32_t)CLAMP(v, 0, 0xffff);
+}
+
+void
+sgxws_ht_vert(struct sgxws_ht_vert *v, const float *xyzw, const float *attr, const float *rgba)
+{
+   v->xyzw = xyzw;
+   v->attr = attr;
+   v->xy = coord16(xyzw[0]) << 16 | coord16(xyzw[1]);
+   v->argb = rgba ? unorm8(rgba[3]) << 24 | unorm8(rgba[0]) << 16 | unorm8(rgba[1]) << 8 |
+                       unorm8(rgba[2])
+                  : 0;
+}
+
 /* A clear after draws: two triangles over the target, in the streams' order.
  * wmask: all of the color or none */
 int
@@ -413,19 +433,10 @@ sgxws_ht_visible(struct sgxws_ctx *c, const unsigned r[4], bool set)
    return e;
 }
 
-/* a vertex coordinate in 16ths of a pixel from 0x4000 (-1024 to 3071) */
-static uint32_t
-coord16(float p)
-{
-   long v = lroundf(CLAMP(p, -1024.0f, 3071.0f) * 16.0f) + 0x4000;
-
-   return (uint32_t)CLAMP(v, 0, 0xffff);
-}
-
 /* a triangle's place in the frame, its vertices and tiles set; NULL with
  * *e = 0 when it can't cover a pixel */
 static struct ht_tri *
-add_tri(struct sgxws_ctx *c, const float xyzw[3][4], int *e)
+add_tri(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3], int *e)
 {
    struct sgxws_ht *h = c->ht;
    const struct sgxws_rt *s = c->rt;
@@ -438,8 +449,8 @@ add_tri(struct sgxws_ctx *c, const float xyzw[3][4], int *e)
       return NULL;
    }
    for (int i = 0; i < 3; i++) {
-      x0 = MIN2(x0, xyzw[i][0]), x1 = MAX2(x1, xyzw[i][0]);
-      y0 = MIN2(y0, xyzw[i][1]), y1 = MAX2(y1, xyzw[i][1]);
+      x0 = MIN2(x0, v[i]->xyzw[0]), x1 = MAX2(x1, v[i]->xyzw[0]);
+      y0 = MIN2(y0, v[i]->xyzw[1]), y1 = MAX2(y1, v[i]->xyzw[1]);
    }
    /* off the target, or no pixel centre can be inside */
    if (!(x1 > 0 && y1 > 0 && x0 < s->w && y0 < s->h) || x0 == x1 || y0 == y1)
@@ -472,13 +483,13 @@ add_tri(struct sgxws_ctx *c, const float xyzw[3][4], int *e)
    t->prog = -1;
    /* its face's ISP words: [0] for a positive area here (y down), which is
     * counterclockwise with row 0 at the bottom */
-   float area = (xyzw[1][0] - xyzw[0][0]) * (xyzw[2][1] - xyzw[0][1]) -
-                (xyzw[2][0] - xyzw[0][0]) * (xyzw[1][1] - xyzw[0][1]);
+   const float *a = v[0]->xyzw, *b = v[1]->xyzw, *d = v[2]->xyzw;
+   float area = (b[0] - a[0]) * (d[1] - a[1]) - (d[0] - a[0]) * (b[1] - a[1]);
    t->isp = h->isp[area <= 0.0f];
    for (int i = 0; i < 3; i++) {
-      t->v[i] = coord16(xyzw[i][0]) << 16 | coord16(xyzw[i][1]);
-      t->z[i] = CLAMP(xyzw[i][2], 0.0f, 1.0f);
-      t->rhw[i] = xyzw[i][3];
+      t->v[i] = v[i]->xy;
+      t->z[i] = CLAMP(v[i]->xyzw[2], 0.0f, 1.0f);
+      t->rhw[i] = v[i]->xyzw[3];
    }
    t->tx0 = tx0, t->ty0 = ty0, t->tx1 = tx1, t->ty1 = ty1;
    c->draws++;
@@ -486,17 +497,27 @@ add_tri(struct sgxws_ctx *c, const float xyzw[3][4], int *e)
 }
 
 int
-sgxws_ht_tri(struct sgxws_ctx *c, const float xyzw[3][4], const float rgba[3][4])
+sgxws_ht_tri_v(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3])
 {
    int e;
-   struct ht_tri *t = add_tri(c, xyzw, &e);
+   struct ht_tri *t = add_tri(c, v, &e);
 
    if (!t)
       return e;
    for (int i = 0; i < 3; i++)
-      t->argb[i] = unorm8(rgba[i][3]) << 24 | unorm8(rgba[i][0]) << 16 |
-                   unorm8(rgba[i][1]) << 8 | unorm8(rgba[i][2]);
+      t->argb[i] = v[i]->argb;
    return 0;
+}
+
+int
+sgxws_ht_tri(struct sgxws_ctx *c, const float xyzw[3][4], const float rgba[3][4])
+{
+   struct sgxws_ht_vert hv[3];
+   const struct sgxws_ht_vert *v[3] = {&hv[0], &hv[1], &hv[2]};
+
+   for (int i = 0; i < 3; i++)
+      sgxws_ht_vert(&hv[i], xyzw[i], NULL, rgba[i]);
+   return sgxws_ht_tri_v(c, v);
 }
 
 static bool
@@ -510,8 +531,8 @@ tex_eq(const struct sgxws_ht_tex *a, const struct sgxws_ht_tex *b)
 }
 
 int
-sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyzw[3][4], const float uv[3][2],
-                 const struct sgxws_ht_tex *tex, const float rgba[3][4])
+sgxws_ht_tri_tex(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3],
+                 const struct sgxws_ht_tex *tex, bool modulate)
 {
    struct sgxws_ht *h = c->ht;
    unsigned k = 0;
@@ -527,19 +548,19 @@ sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyzw[3][4], const float uv[3][
       return -ENOTSUP;
    }
 
-   struct ht_tri *t = add_tri(c, xyzw, &e);
+   struct ht_tri *t = add_tri(c, v, &e);
 
    if (!t)
       return e;
    if (k == h->n_texs)
       h->texs[h->n_texs++] = *tex;
    t->tex = k;
-   memcpy(t->uv, uv, sizeof(t->uv));
-   if (rgba) {
+   for (int i = 0; i < 3; i++)
+      memcpy(t->uv[i], v[i]->attr, sizeof(t->uv[i]));
+   if (modulate) {
       t->modulate = true;
       for (int i = 0; i < 3; i++)
-         t->argb[i] = unorm8(rgba[i][3]) << 24 | unorm8(rgba[i][0]) << 16 |
-                      unorm8(rgba[i][1]) << 8 | unorm8(rgba[i][2]);
+         t->argb[i] = v[i]->argb;
    }
    return 0;
 }
@@ -661,7 +682,7 @@ add_sa(struct sgxws_ht *h, const uint32_t *sa, unsigned n, unsigned *at)
 }
 
 int
-sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyzw[3][4], const float *const sets[3],
+sgxws_ht_tri_prog(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3],
                   const struct sgxws_ht_prog *p, const uint32_t *sa, unsigned n_sa)
 {
    struct sgxws_ht *h = c->ht;
@@ -692,7 +713,7 @@ sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyzw[3][4], const float *cons
    if (n_sa && (e = add_sa(h, sa, n_sa, &sa_at)))
       return e;
 
-   struct ht_tri *t = add_tri(c, xyzw, &e);
+   struct ht_tri *t = add_tri(c, v, &e);
 
    if (!t)
       return e;
@@ -702,8 +723,8 @@ sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyzw[3][4], const float *cons
    t->n_sa = n_sa;
    t->prog = k;
    t->sets = h->n_set_data;
-   for (int v = 0; v < 3; v++)
-      memcpy(h->set_data + h->n_set_data + v * n, sets[v], n * sizeof(float));
+   for (int i = 0; i < 3; i++)
+      memcpy(h->set_data + h->n_set_data + i * n, v[i]->attr, n * sizeof(float));
    h->n_set_data += 3 * n;
    return 0;
 }
