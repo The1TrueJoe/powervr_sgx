@@ -1836,8 +1836,8 @@ sgx_tex_level_select(const struct pipe_sampler_view *view,
        util_format_is_depth_or_stencil(prsc->format))
       return false;
    /* (a planar one's planes: sgx_program.c lower_plane_handle) */
-   if (prsc->target == PIPE_TEXTURE_3D)
-      return sgx_tex_volume(prsc) && !vol_pot(prsc);
+   if (sgx_tex_volume(prsc))
+      return !vol_pot(prsc);
    /* A 2D array is a set of layers, each a 2D texture of its own at a layer
     * stride: the sampler has no chain across the layers to walk (it reads T3's
     * depth as 0 here), so a mipmapped view needs the program's level pick as
@@ -1846,7 +1846,9 @@ sgx_tex_level_select(const struct pipe_sampler_view *view,
     * The planar word formats need their planes moved too: leave them out. */
    if (prsc->target == PIPE_TEXTURE_2D_ARRAY)
       return !sgx_tex_word32(prsc->format);
-   if (prsc->target != PIPE_TEXTURE_2D)
+   /* (a 3D texture one slice deep isn't a volume: its levels are a 2D
+    * texture's, sgx_tex_offset) */
+   if (prsc->target != PIPE_TEXTURE_2D && prsc->target != PIPE_TEXTURE_3D)
       return false;
    if (sgx_tex_word32(prsc->format))
       return sgx_tex_raw32(prsc->format) == 1 && !sgx_tex_word_chain(prsc);
