@@ -883,6 +883,16 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
                     (((isp[f].a >> 25) & 7) == 1 ? 2u : 4u) << 25;
    }
    draw_set_viewport_states(draw, 0, 1, &ctx->viewport);
+   /* polygon offset is the draw module's (draw_pipe_offset), on the z the
+    * ISP takes: its units term is units * mrd * 2, so mrd is half the
+    * SGX545's r (sgx_draw.c depth_unit: four steps of the target's depth) */
+   if (ctx->framebuffer.zsbuf.format != PIPE_FORMAT_NONE) {
+      draw_set_zs_format(draw, ctx->framebuffer.zsbuf.format);
+      if (!draw->floating_point_depth)
+         draw->mrd = ctx->framebuffer.zsbuf.format == PIPE_FORMAT_Z16_UNORM
+                        ? 0.5 / 16384.0
+                        : 0.5 / 4194304.0;
+   }
    draw_set_rasterizer_state(draw, &ctx->rasterizer->base, ctx->rasterizer);
    draw_bind_vertex_shader(draw, dvs);
    draw_set_vertex_elements(draw, ctx->velems->num_elements, ctx->velems->elements);
