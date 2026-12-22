@@ -105,14 +105,16 @@ register sweep is ever run on this board.
 
 ## Step 5: the first writes (needs code and Joseph's go-ahead)
 
-Not yet possible: the driver doesn't run an SGX535. What comes next, each its own gate
+The driver doesn't run an SGX535. What comes next, each its own gate
 ([sgx535.md](sgx535.md), "Bring-up gates"):
-1. **MMU and BIF.** The reset sequence, with BRN_23944's BIF pause and fault clear if the
-   revision lists it; list 0 on the scratch directory and list 15 on the microkernel's;
-   one mapped page read and one unmapped page faulting with its address in `BIF_FAULT`
-   b12-31 and a requestor in `BIF_INT_STAT` b0-13.
-   Stop if: the reset doesn't come back (`SOFT_RESET` stays set), or a fault names an
-   address no one mapped or unmapped.
+1. **MMU and BIF** ([sgx535-gate2.md](sgx535-gate2.md)). Gate 2a is in the code: load
+   with `powervr_sgx.bringup_gate=2` and the driver runs the reset sequence (BRN_23944's
+   BIF pause and fault clear first), sets list 0 on an empty directory and list 15 on the
+   microkernel's, logs them read back, and puts the core back in reset. Gate 2b, one
+   mapped page read and one unmapped page faulting with its address in `BIF_FAULT`
+   b12-31 and a requestor in `BIF_INT_STAT` b0-13, needs a requestor first.
+   Stop if: the reset doesn't come back (`SOFT_RESET` stays set), a list doesn't read
+   back, or a fault names an address no one mapped or unmapped.
 2. **Microkernel load and start.** `sgx535_ukernel.bin` (`ukernel/build.py sgx535`),
    started by `EVENT_KICK` (BRN_22934). `INIT_STATUS` b0 within 500 ms, and the
    heartbeat word (control block +0xa8) rising.
