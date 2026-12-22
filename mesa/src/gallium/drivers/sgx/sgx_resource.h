@@ -95,7 +95,8 @@ struct sgx_resource {
    struct pipe_resource *vol_rt;
 
    /* An sRGB texture's decoded copy (sgx_tex_srgb16), which the TPU filters
-    * after the decode.  Writes keep it current while srgb16_ok; one under a
+    * after the decode; a 16-bit norm one's texels as unorm16 / snorm16
+    * pairs, which it filters where the F32 planes can't be.  Writes keep it current while srgb16_ok; one under a
     * render that may sample it clears srgb16_ok, and the next draw rebuilds
     * it.  targeted: ever a render target, so sampled the old way. */
    struct sgxws_bo srgb16;

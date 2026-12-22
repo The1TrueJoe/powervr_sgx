@@ -117,6 +117,10 @@ struct sgx_compile_options {
     * copy: two planes, each a 32-bit word of two unorm16 channels (R | G
     * << 16, then B | A << 16), one dependent read per plane */
    uint32_t tex_srgb16;
+   /* of those, the copies of a 16-bit norm texture (R16, RG16, RGBA16 and
+    * the snorm ones): n16_one, one plane (R | G << 16; B 0, A 1);
+    * n16_snorm, snorm16 halves */
+   uint32_t tex_n16_one, tex_n16_snorm;
    /* fragment shader: the driver's PDS samples a non-dependent texture from
     * the coordinate set itself, so a varying only such samples read needs no
     * plain iteration of its own (one PDS sample, no iteration).

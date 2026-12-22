@@ -1591,8 +1591,9 @@ sgx_resource_cube0(struct sgx_context *ctx, struct sgx_resource *res)
    return true;
 }
 
-/* An sRGB texture's decoded copy (sgx_tex_srgb16), current: built from the
- * CPU copy when a write under a render left it behind (tex_write) */
+/* An sRGB or 16-bit norm texture's decoded copy (sgx_tex_srgb16), current:
+ * built from the CPU copy when a write under a render left it behind
+ * (tex_write) */
 bool
 sgx_resource_srgb16(struct sgx_context *ctx, struct sgx_resource *res)
 {
@@ -1601,7 +1602,8 @@ sgx_resource_srgb16(struct sgx_context *ctx, struct sgx_resource *res)
    if (!res->srgb16.va) {
       simple_mtx_lock(&screen->lock);
       if (sgxws_bo_alloc(screen->dev, &res->srgb16, SGXWS_MEM_TEXTURE,
-                         2 * align(sgx_tex_srgb16_stride(&res->base), 4096),
+                         sgx_tex_s16_planes(&res->base) *
+                            align(sgx_tex_srgb16_stride(&res->base), 4096),
                          0x1000)) {
          memset(&res->srgb16, 0, sizeof(res->srgb16));
          simple_mtx_unlock(&screen->lock);
