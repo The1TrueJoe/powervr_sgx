@@ -72,6 +72,8 @@ struct sgx_resource {
                          sgx_texture.c) */
    uint32_t rendered; /* a texture's levels rendered into since data was last
                          brought up to date */
+   uint32_t stale;    /* levels a direct write (sgx_texture_subdata) left
+                         behind in data: the device copy has them */
    uint32_t pitch;    /* pixels per row of a render target (a multiple of 32) */
    /* An imported 8- or 16-bit plane (a video decoder's NV12 as R8 + GR88,
     * EGL_EXT_image_dma_buf_import): sampled where it is, strided, as L8 or

@@ -52,7 +52,13 @@ void sgx_tex_encode_level(struct sgx_resource *res, unsigned level);
 void sgx_tex_encode_box(struct sgx_resource *res, unsigned level,
                         unsigned layer, unsigned x0, unsigned y0, unsigned x1,
                         unsigned y1);
-/* and back, after the GPU rendered into a level */
+/* or straight from the application's rows (sgx_texture_subdata) */
+bool sgx_tex_direct_ok(const struct sgx_resource *res, unsigned level,
+                       const struct pipe_box *box);
+void sgx_tex_encode_rows(struct sgx_resource *res, unsigned level,
+                         const void *src, size_t stride, unsigned x0,
+                         unsigned y0, unsigned x1, unsigned y1);
+/* and back, after the GPU rendered into a level (or a direct write) */
 void sgx_tex_decode_level(struct sgx_resource *res, unsigned level);
 void sgx_tex_decode_box(struct sgx_resource *res, unsigned level,
                         unsigned layer, unsigned x0, unsigned y0, unsigned x1,

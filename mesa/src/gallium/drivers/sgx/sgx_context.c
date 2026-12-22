@@ -183,10 +183,14 @@ stats_report(struct sgx_context *ctx, bool last)
            ctx->stats.rt_nsizes == SGX_STATS_RT_SIZES ? "+" : "");
    fprintf(
       stderr,
-      "sgx stats: blits: GPU %u, copy %u, CPU %u (%llu px, %.0f ms); textures read back %.0f ms (%llu KB)\n",
+      "sgx stats: blits: GPU %u, copy %u, CPU %u (%llu px, %.0f ms); textures read back %.0f ms (%llu KB); "
+      "uploads %u (%u straight from the application's rows) %.0f ms (%llu KB); render-target maps waited %.0f ms\n",
       ctx->stats.blit_gpu, ctx->stats.blit_copy, ctx->stats.blit_cpu,
       (unsigned long long)ctx->stats.blit_cpu_px, ctx->stats.blit_cpu_ns * ms,
-      ctx->stats.rb_ns * ms, (unsigned long long)(ctx->stats.rb_bytes >> 10));
+      ctx->stats.rb_ns * ms, (unsigned long long)(ctx->stats.rb_bytes >> 10),
+      ctx->stats.up_n, ctx->stats.up_direct, ctx->stats.up_ns * ms,
+      (unsigned long long)(ctx->stats.up_bytes >> 10),
+      ctx->stats.rtmap_ns * ms);
    fprintf(
       stderr,
       "sgx stats: GPU draws were given %llu indices into %llu vertices (%.0f / %.0f a frame); TA state blocks %u sent, %u skipped; "

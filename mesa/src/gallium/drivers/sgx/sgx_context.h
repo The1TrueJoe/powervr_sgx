@@ -632,6 +632,10 @@ struct sgx_context {
    struct {
       bool on;
       uint64_t t0, cpu0, draw_ns, flush_ns, tex_ns, compile_ns, rb_ns, rb_bytes;
+      /* texture_subdata: all of it, the writes, those straight from the
+       * application's rows, bytes; render-target maps' waits */
+      uint64_t up_ns, up_bytes, rtmap_ns;
+      unsigned up_n, up_direct;
       unsigned frames, draws, verts, flushes, tex_writes, tex_flushes;
       unsigned fl_eof, fl_other, fl_switch, fl_read,
          fl_deferred;           /* flushes by cause */
