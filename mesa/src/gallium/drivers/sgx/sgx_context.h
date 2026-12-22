@@ -16,6 +16,7 @@
 #include "sgxws.h"
 
 struct sgx_resource;
+struct sgx_screen;
 struct nir_shader;
 struct sgx_varyings;
 
@@ -629,6 +630,9 @@ struct sgx_context {
       unsigned fl_eof, fl_other, fl_switch, fl_read,
          fl_deferred;           /* flushes by cause */
       unsigned fl_switch_clear; /* of the switches, of a frame of clears only */
+      /* lazy clears: held, then started a render into their target, were
+       * cleared again before that, or made a render of their own */
+      unsigned lz_held, lz_folded, lz_replaced, lz_alone;
       unsigned vc_hits, vc_misses, vc_uncacheable, zc_draws;
       uint64_t zc_mapped_bytes; /* copied from buffers mapped for writes */
       unsigned blit_gpu, blit_copy, blit_cpu;
@@ -758,6 +762,9 @@ void sgx_draw_init(struct sgx_context *ctx);
 void sgx_draw_fini(struct sgx_context *ctx);
 /* the frame into colour buffer 0, started or going on (screen lock held) */
 bool sgx_draw_begin_frame(struct sgx_context *ctx);
+void sgx_lazy_apply(struct sgx_context *ctx, struct sgx_resource *res);
+void sgx_lazy_apply_all(struct sgx_context *ctx);
+void sgx_lazy_forget(struct sgx_screen *screen, struct sgx_resource *res);
 /* a stage's constant buffer 0, or NULL */
 const void *sgx_draw_constants(struct sgx_context *ctx, mesa_shader_stage stage);
 /* a compiled shader's SA image: block[base + slot] its constants' words */

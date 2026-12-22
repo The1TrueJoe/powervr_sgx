@@ -59,6 +59,7 @@
 #define SGX_DEBUG_NORM16             (1ull << 42)
 #define SGX_DEBUG_FLAT_MIXED         (1ull << 43)
 #define SGX_DEBUG_NO_SUBDATA_KEEP    (1ull << 45)
+#define SGX_DEBUG_NO_LAZY_CLEAR      (1ull << 46)
 
 extern uint64_t sgx_drv_debug;
 struct sgx_screen;
@@ -123,6 +124,9 @@ struct sgx_screen {
    /* the services connection; one per screen, used under lock */
    struct sgxws_dev *dev;
    simple_mtx_t lock;
+   /* clears held back (sgx_resource.lazy), under lock */
+   struct sgx_lazy_clear *lazy[16];
+   unsigned n_lazy;
    uint64_t spare_bytes; /* textures' spare copies (p_atomic) */
    /* render-target sets of all its contexts, and its contexts (p_atomic):
     * the kernel's limit on sets is the file's (sgx_draw.c) */

@@ -28,8 +28,26 @@ struct sgx_tex_copy {
 
 struct sgx_vbo_entry;
 
+/* A clear of all of a render target held back (sgx_draw.c, lazy clears):
+ * the next render into it starts with it, or it is a render of its own
+ * before anything else reads the target or its depth/stencil buffer. */
+struct sgx_lazy_clear {
+   struct sgx_resource *res, *zs; /* zs: cleared with it, all of it */
+   enum pipe_format cformat, zformat;
+   uint16_t width, height; /* the framebuffer's */
+   float rgba[4];          /* as sgxws_clear takes them */
+   unsigned wmask;
+   float depth;
+   bool depth_on;
+   int stencil; /* -1: not cleared */
+};
+
 struct sgx_resource {
    struct pipe_resource base;
+
+   struct sgx_lazy_clear *lazy;      /* held for this render target */
+   struct sgx_resource *lazy_owner;  /* the render target whose held clear
+                                        clears this depth/stencil buffer */
 
    /*
     * Buffers (vertex, index, constant) live in CPU memory: the draw path

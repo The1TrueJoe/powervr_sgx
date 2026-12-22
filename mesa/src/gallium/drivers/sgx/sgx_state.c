@@ -1028,6 +1028,8 @@ sgx_resource_copy_region(struct pipe_context *pctx, struct pipe_resource *dst,
                          unsigned dstz, struct pipe_resource *src,
                          unsigned src_level, const struct pipe_box *src_box)
 {
+   sgx_lazy_apply(sgx_context(pctx), sgx_resource(src));
+   sgx_lazy_apply(sgx_context(pctx), sgx_resource(dst));
    util_resource_copy_region(pctx, dst, dst_level, dstx, dsty, dstz, src,
                              src_level, src_box);
 }
@@ -1605,6 +1607,10 @@ sgx_blit(struct pipe_context *pctx, const struct pipe_blit_info *info)
    struct sgx_context *ctx = sgx_context(pctx);
    struct pipe_blit_info b;
    uint64_t t0;
+
+   /* held clears of either (lazy clears, sgx_draw.c) */
+   sgx_lazy_apply(ctx, sgx_resource(info->src.resource));
+   sgx_lazy_apply(ctx, sgx_resource(info->dst.resource));
 
    /* the render condition, once: the blits below and their own draws
     * ignore it */
