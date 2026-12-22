@@ -19,6 +19,7 @@
 #include "draw/draw_pipe.h"
 #include "draw/draw_private.h"
 #include "nir.h"
+#include "compiler/nir/nir_builder.h"
 #include "tgsi/tgsi_from_mesa.h"
 #include "util/u_math.h"
 #include "util/u_memory.h"
@@ -482,8 +483,22 @@ ht_draw(struct sgx_context *ctx)
    return ctx->ht_draw;
 }
 
+/* fmad, which st fuses for our options (sgx_nir.c), has no code in gallivm:
+ * the product rounded, then the add, as fmad means */
+static bool
+ht_split_fmad(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   if (alu->op != nir_op_fmad)
+      return false;
+   b->cursor = nir_before_instr(&alu->instr);
+   nir_def *mul = nir_fmul(b, nir_ssa_for_alu_src(b, alu, 0),
+                           nir_ssa_for_alu_src(b, alu, 1));
+   nir_def_replace(&alu->def, nir_fadd(b, mul, nir_ssa_for_alu_src(b, alu, 2)));
+   return true;
+}
+
 /* the vertex shader for the draw module: from the shader's own NIR, kept for
- * it (sgx_create_shader_state) */
+ * it (sgx_create_shader_state); on a copy, which only the draw module sees */
 static struct draw_vertex_shader *
 ht_vs(struct sgx_context *ctx, struct sgx_pipe_shader *vs)
 {
@@ -492,6 +507,7 @@ ht_vs(struct sgx_context *ctx, struct sgx_pipe_shader *vs)
    if (vs->ht_dvs || !vs->ht_nir)
       return vs->ht_dvs;
    state.ir.nir = nir_shader_clone(NULL, vs->ht_nir);
+   nir_shader_alu_pass(state.ir.nir, ht_split_fmad, nir_metadata_control_flow, NULL);
    vs->ht_dvs = draw_create_vertex_shader(ctx->ht_draw, &state);
    return vs->ht_dvs;
 }
