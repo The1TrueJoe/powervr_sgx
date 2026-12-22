@@ -683,16 +683,23 @@ vol_side(unsigned w, unsigned h, unsigned d)
    return MIN2(util_next_power_of_two(MIN3(w, h, d)), 16);
 }
 
+/* A side of 1 (t is 1): rows, a side over 1 even when another is over 1;
+ * one slice deep, the 2D rule (TEX.md section 1, "NPOT mipmaps", and
+ * section 14) */
+static unsigned
+vol_even(unsigned n, unsigned a, unsigned b)
+{
+   return n > 1 && (a > 1 || b > 1) ? align(n, 2) : n;
+}
+
 /* a w x h x d level's texels, its cubes whole */
 static size_t
 vol_span(unsigned w, unsigned h, unsigned d)
 {
    unsigned t = vol_side(w, h, d);
 
-   /* one slice deep: rows, each side even when both are over 1 (TEX.md
-    * section 1, "NPOT mipmaps") */
-   if (d == 1)
-      return (size_t)flat_even(w, h) * flat_even(h, w);
+   if (t == 1)
+      return (size_t)vol_even(w, h, d) * vol_even(h, w, d) * d;
    return (size_t)DIV_ROUND_UP(w, t) * DIV_ROUND_UP(h, t) *
           DIV_ROUND_UP(d, t) * t * t * t;
 }
@@ -704,11 +711,11 @@ vol_tables(unsigned w, unsigned h, unsigned d, uint32_t *tx, uint32_t *ty,
 {
    unsigned t = vol_side(w, h, d), n = util_logbase2(t);
    uint32_t cube = t * t * t;
-   /* (one slice deep: t is 1, rows of the even pitch: vol_span) */
-   const uint32_t step[3] = {cube,
-                             d == 1 ? flat_even(w, h)
-                                    : DIV_ROUND_UP(w, t) * cube,
-                             DIV_ROUND_UP(w, t) * DIV_ROUND_UP(h, t) * cube};
+   /* (t 1: rows and slices of the even sides, vol_span) */
+   const uint32_t step[3] = {
+      cube, t == 1 ? vol_even(w, h, d) : DIV_ROUND_UP(w, t) * cube,
+      t == 1 ? vol_even(w, h, d) * vol_even(h, w, d)
+             : DIV_ROUND_UP(w, t) * DIV_ROUND_UP(h, t) * cube};
    const unsigned size[3] = {w, h, d};
    const unsigned slot[3] = {1, 0, 2}; /* x, y, z: Morton bit 3b + slot */
    uint32_t *tab[3] = {tx, ty, tz};
