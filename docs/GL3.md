@@ -932,7 +932,7 @@ pass with the graphicsfuzz data (#469). 10 cases went from pass to fail
 | 1 highp float precision | 8 | new: flat float varyings, mesa patch 0020 | fixed (patch 0020 dropped) |
 | 2 `packUnorm2x16`, fragment | 2 | new: the same cause | fixed with 1 |
 | 3 texture units | 15 | more texture states than SA holds | open |
-| 4 2D array float formats, mipmapped | 6 | the filter between levels | open |
+| 4 2D array float formats, mipmapped | 6 | the second level read one layer a quad | fixed (#518) |
 | 5 cube base level | 2 | class A | taken (class A) |
 | 6 depth blit | 1 | a scaled 16-bit depth blit | fixed (#501, after 6be9103a) |
 | 7 flake | 1 | `matrix.mul` `mat3_mat4x3`, lowp this time | open |
@@ -978,7 +978,18 @@ are in this file at 3750fadd.
    (`state_reg`).
 4. `filtering.2d_array.formats.{r11f_g11f_b10f,rgb9_e5,rgba16f}_{linear,nearest}_mipmap_linear`:
    the filter between levels. The cube and 3D NPOT cases of the old
-   group pass now.
+   group pass now. These arrays are F32 planes, filtered in the program
+   (`lower_plane_filter`). It read the second level's taps in a branch
+   on that level's weight, and in a branch `lower_tex_array` can't give
+   each pixel of a quad its own layer: a quad whose layers differ read
+   one layer there. dEQP varies the layer across the quad. Fixed (#518):
+   an array's second level is read outside the branch, as an sRGB
+   array's with a level table already was. On a CE5300 board, one boot,
+   dev 43bdcb19 against the PR over all of `functional.texture` (5,895):
+   the 6 go from fail to pass and nothing else changes (17 fail, 270
+   warn left). The `SGX_DEBUG=nir` dumps of the 456
+   `filtering.2d` and `filtering.2d_array` cases differ only in these
+   six.
 5. `texture.mipmap.cube.base_level.{linear_linear,linear_nearest}`. The
    `max_level` cases pass now.
 6. `fbo.blit.depth_stencil.depth_component16_scale`. The
