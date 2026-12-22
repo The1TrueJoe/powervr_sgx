@@ -445,10 +445,10 @@ static void sgx530_use_reset(struct pvrsgx_device *sdev)
 	}
 	sgx_wr(sdev, SGX_CR_SOFT_RESET, BIT(4));
 	sgx_rd(sdev, SGX_CR_SOFT_RESET);
-	udelay(10);
+	udelay(5);
 	sgx_wr(sdev, SGX_CR_SOFT_RESET, 0);
 	sgx_rd(sdev, SGX_CR_SOFT_RESET);
-	udelay(10);
+	udelay(5);
 }
 
 static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
