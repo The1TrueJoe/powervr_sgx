@@ -398,6 +398,28 @@ sgx_tex_twiddled(const struct pipe_resource *prsc, unsigned w, unsigned h)
 
 #define twiddled(w, h) sgx_tex_twiddled(prsc, w, h)
 
+/* A 1D texture or array of 32-bit words: laid out as the 2D texture or
+ * array a texel high it is sampled as (lower_1d), the TPU's chain with it,
+ * so a level past the base reads its own texels.  As strided rows it had
+ * no chain (texelFetch read the base level at every LOD), and a planar 1D
+ * array had no layer stack. */
+static bool
+word_1d(const struct pipe_resource *prsc)
+{
+   return (prsc->target == PIPE_TEXTURE_1D ||
+           prsc->target == PIPE_TEXTURE_1D_ARRAY) &&
+          sgx_tex_raw32(prsc->format) &&
+          !sgx_screen(prsc->screen)->core->host_tiled;
+}
+
+/* a 2D array, or a word_1d array */
+static bool
+layer_stack(const struct pipe_resource *prsc)
+{
+   return prsc->target == PIPE_TEXTURE_2D_ARRAY ||
+          (prsc->target == PIPE_TEXTURE_1D_ARRAY && word_1d(prsc));
+}
+
 /* An R32, RG32 or RGBA32 2D texture (the 32-bit word formats but depth)
  * whose levels are twiddled, or a cube map of one: each plane is laid out as
  * an RGBA8 texture is (a twiddled chain to 1x1; a cube's six faces, each a
@@ -426,7 +448,7 @@ sgx_tex_word_chain(const struct pipe_resource *prsc)
    /* a 2D array's layers each such a chain, at the layer stride */
    return sgx_tex_raw32(prsc->format) &&
           (((prsc->target == PIPE_TEXTURE_2D ||
-             prsc->target == PIPE_TEXTURE_2D_ARRAY) &&
+             prsc->target == PIPE_TEXTURE_2D_ARRAY || word_1d(prsc)) &&
             (sgx_tex_twiddled(prsc, prsc->width0, prsc->height0) ||
              sgx_tex_flat_chain(prsc))) ||
            prsc->target == PIPE_TEXTURE_CUBE);
@@ -449,7 +471,8 @@ sgx_tex_flat_chain(const struct pipe_resource *prsc)
     * the program's, sgx_tex_level_select) */
    return (prsc->target == PIPE_TEXTURE_2D ||
            (prsc->target == PIPE_TEXTURE_2D_ARRAY &&
-            sgx_tex_raw32(prsc->format))) &&
+            sgx_tex_raw32(prsc->format)) ||
+           word_1d(prsc)) &&
           prsc->last_level > 0 &&
           sgx_tex_bpp(prsc->format) == 4 &&
           !util_format_is_depth_or_stencil(prsc->format) &&
@@ -604,7 +627,7 @@ face_stride_levels(const struct pipe_resource *prsc, unsigned levels)
     * at (c * layers + l) * face_stride, the offset the shader builds from
     * the layer stride and the layer count it has (sgx_program.c
     * lower_tex_array), so the planes need no constant of their own. */
-   if (prsc->target == PIPE_TEXTURE_2D_ARRAY && sgx_tex_raw32(prsc->format) > 1)
+   if (layer_stack(prsc) && sgx_tex_raw32(prsc->format) > 1)
       st = align64(st, 4096);
    return st;
 }
@@ -801,7 +824,7 @@ sgx_tex_plane_stride(const struct pipe_resource *prsc)
       return align64(prsc->array_size * face_stride(prsc), 4096);
    /* a 2D array's plane is the whole layer stack (a layer's face_stride is
     * 4 KiB-aligned for a planar format: face_stride_levels) */
-   if (prsc->target == PIPE_TEXTURE_2D_ARRAY)
+   if (layer_stack(prsc))
       return (size_t)prsc->array_size * face_stride(prsc);
    /* a volume's plane is the whole volume */
    if (sgx_tex_volume(prsc))
