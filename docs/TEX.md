@@ -1076,6 +1076,12 @@ minification, which still clamps to the edge.
     (`DIV_ROUND_UP(side, t)`). A level one slice deep is plain rows (t = 1),
     which is why layout 1 with depth 0 reads linear rows. It is the 2D
     rule (section 1) with a third axis.
+  - **A side of 1** (t = 1) is rows and slices too, a side over 1 rounded
+    up to even when another side is over 1: a 49x1x4 level reads slice z
+    50 * z texels on, a 1x129x9 one 130 * z (piglit texelFetch
+    `sampler3D` size sweeps, 98x1x9 to 98x3x9 at level 1 and 1x129x9 at
+    level 0, read the next texels over when the slices were w * h apart).
+    One slice deep, it is section 1's rule.
   - **Levels follow one another with no padding** (`.lod`, 8x8x8, 4x4x16,
     16x4x4, 32x32x2: level 1 at w * h * d texels, and so on down to 1x1x1).
     A level's depth halves with it, to 1.
