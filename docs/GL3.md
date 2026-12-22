@@ -734,25 +734,41 @@ results (44f883b4, every switch) these are left:
   plane per channel, which the TPU does not filter: a `LINEAR` sample was a
   dependent read a plane and four taps a channel in the program, 6–13x
   slower than the stand-in on the draws that sample them (other draws were
-  unchanged). #474 samples a 2D texture from a copy laid out as RGBA8 of
-  the same size, 16-bit pairs a word (one word for `R16`/`RG16`, two for
+  unchanged). #474 samples a 2D texture from a copy laid out as RGBA8 of the
+  same size, 16-bit pairs a word (one word for `R16`/`RG16`, two for
   `RGBA16`), read with T1 0x0f (unorm16) or 0x10 (snorm16), which the TPU
   filters (H2 above). On a CE5300 board, 256x256 `LINEAR`, 512x512 target,
   ms a draw: `R16`/`RG16` 2.51 (stand-in 2.01, F32 planes 12.3/14.0),
   `RGBA16` 3.50 (2.01, 20.4), mipmapped 5.49 (2.01), `RGBA16_SNORM` 3.76
-  (3.49, 20.4); RGBA8 draws unchanged. Rendering into `RGBA16` is still a
-  pass a channel (8.0 against 2.0 ms); `R16` 1.75. Memory: the copy on top
-  of the planes, 2x (`R16`), 3x (`RG16`), 6x (`RGBA16`) the stand-in. The
-  F32 planes are still read for arrays, cubes, 3D, the vertex stage,
-  textures rendered into, border wrap, and NPOT repeat (0x0f filters across
-  the word seam). On by default; `SGX_DEBUG=nonorm16` keeps the 8-bit
+  (3.49, 20.4); RGBA8 draws unchanged. The F32 planes render a pass a
+  channel (H1: a second PBE emit hangs the GPU), so rendering into `RGBA16`
+  was 8.0 against 2.0 ms; a 16-bit unorm texture is instead moved to a
+  hidden 8-bit twin (RGBA8 for `RGBA16`, RGBX8 for the others: an R8 or RG8
+  target is a read-modify-write of the tile, and X keeps a `DST_ALPHA` blend
+  at 1) the first time it is bound as a color buffer or blitted into, and
+  framebuffers, views and GPU blits use the twin from then on, R16's and
+  RG16's missing channels read as 0, 0, 1 through the view's swizzle; maps
+  carry texels across, so CPU paths still see 16-bit data. Rendered into,
+  such a texture keeps 8 bits a channel, as the stand-in did. Render ms
+  (512x512): `R16`, `RG16`, `RGBA16` 2.01, 2.01, 2.01 against 2.01 on dev.
+  Memory: the copy on top of the planes, 2x (`R16`), 3x (`RG16`), 6x
+  (`RGBA16`) the stand-in, and the twin on top of those once rendered into
+  (the planes and copy are kept). The F32 planes are still read for arrays,
+  cubes, 3D, the vertex stage, border wrap, and NPOT repeat (0x0f filters
+  across the word seam). On by default; `SGX_DEBUG=nonorm16` keeps the 8-bit
   stand-ins and with them no `ARB_ES3_compatibility` / `EXT_texture_norm16`,
-  and `SGX_NO_N16=1` turns the copy off. Board run (2026-12-22, a CE5300
-  board, surfaceless, dev 89310bcc against a3e5a510): both cases pass,
-  `teximage-colors` for the seven 16-bit formats goes from warn to pass,
-  `fbo-blending-formats GL_ARB_texture_rg` from fail to pass, and
-  dEQP-GLES3 `fbo.*`, `fragment_ops.*`, `color_clear.*` give the same 5192
-  pass, 6 fail, 51 skip on both.
+  `SGX_NO_N16=1` turns the copy off and `SGX_NO_RT8=1` the twin. Board runs
+  (2026-12-22, a CE5300 board, surfaceless, dev 89310bcc against #474
+  0e4cb194, 0 job timeouts): both cases pass, `teximage-colors` for the
+  16-bit formats goes from warn to pass, `fbo-blending-formats
+  GL_ARB_texture_rg` from fail to pass, dEQP-GLES3 `fbo.*`,
+  `fragment_ops.*`, `color_clear.*` and `texture.format.*` give the same
+  5736 pass, 27 fail, 51 skip on both, and the 1764 programs of
+  `color_clear.*` and `fbo.color.*` are the same words on both;
+  `sgx_perfmicro` `rows` 76.20 against 76.47 fps on dev (3 ABBA passes).
+  Sampling the copy is still slower than the stand-in: its reads are the
+  program's (dependent), a mipmapped one with gradients; issuing them from
+  the PDS is the next step.
 - D (rerun on its own, same day and kit: 44 runs, 0 job timeouts, 0 faults;
   the generated tests are under piglit's `generated_tests`, and
   `glsl-packed-back-color` was run from a local copy): 42 of 44 pass:
