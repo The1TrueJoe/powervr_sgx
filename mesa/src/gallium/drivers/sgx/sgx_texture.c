@@ -415,6 +415,16 @@ word_1d(const struct pipe_resource *prsc)
           !sgx_screen(prsc->screen)->core->host_tiled;
 }
 
+/* A 3D texture one slice deep: not a volume (sgx_tex_volume), its levels a
+ * 2D texture's chain, which the sampler walks as a 2D one's (a flat or word
+ * chain); as strided rows a level past the base read the base level */
+static bool
+flat_3d(const struct pipe_resource *prsc)
+{
+   return prsc->target == PIPE_TEXTURE_3D && prsc->depth0 == 1 &&
+          !sgx_screen(prsc->screen)->core->host_tiled;
+}
+
 /* a 2D array, or a word_1d array */
 static bool
 layer_stack(const struct pipe_resource *prsc)
@@ -453,7 +463,8 @@ sgx_tex_word_chain(const struct pipe_resource *prsc)
    /* a 2D array's layers each such a chain, at the layer stride */
    return sgx_tex_raw32(prsc->format) &&
           (((prsc->target == PIPE_TEXTURE_2D ||
-             prsc->target == PIPE_TEXTURE_2D_ARRAY || word_1d(prsc)) &&
+             prsc->target == PIPE_TEXTURE_2D_ARRAY || word_1d(prsc) ||
+             flat_3d(prsc)) &&
             (sgx_tex_twiddled(prsc, prsc->width0, prsc->height0) ||
              sgx_tex_flat_chain(prsc))) ||
            prsc->target == PIPE_TEXTURE_CUBE);
@@ -477,7 +488,7 @@ sgx_tex_flat_chain(const struct pipe_resource *prsc)
    return (prsc->target == PIPE_TEXTURE_2D ||
            (prsc->target == PIPE_TEXTURE_2D_ARRAY &&
             sgx_tex_raw32(prsc->format)) ||
-           word_1d(prsc)) &&
+           word_1d(prsc) || flat_3d(prsc)) &&
           prsc->last_level > 0 &&
           sgx_tex_bpp(prsc->format) == 4 &&
           !util_format_is_depth_or_stencil(prsc->format) &&
@@ -812,7 +823,8 @@ sgx_tex_dev_last(const struct pipe_resource *prsc)
 {
    bool array = prsc->target == PIPE_TEXTURE_2D_ARRAY;
 
-   if ((prsc->target != PIPE_TEXTURE_2D && !array) || !prsc->last_level ||
+   if ((prsc->target != PIPE_TEXTURE_2D && !array && !flat_3d(prsc)) ||
+       !prsc->last_level ||
        (!twiddled(prsc->width0, prsc->height0) && !sgx_tex_flat_chain(prsc)) ||
        (sgx_tex_word32(prsc->format) && !sgx_tex_word_chain(prsc)))
       return prsc->last_level;
@@ -1400,7 +1412,8 @@ sgx_tex_encode_box(struct sgx_resource *res, unsigned level, unsigned layer,
    /* past tail_from the device holds the filtered tail instead (no level of
     * the CPU copy is there to encode: an array's layers too) */
    if (level > res->tail_from && (res->base.target == PIPE_TEXTURE_2D ||
-                                  res->base.target == PIPE_TEXTURE_2D_ARRAY))
+                                  res->base.target == PIPE_TEXTURE_2D_ARRAY ||
+                                  flat_3d(&res->base)))
       return;
    encode_box(res, level, layer, -1,
               (uint8_t *)res->bo.map + sgx_tex_offset(&res->base, level, layer),
