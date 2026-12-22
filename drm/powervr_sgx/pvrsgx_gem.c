@@ -3,6 +3,7 @@
 
 #include <drm/drm_gem.h>
 #include <drm/drm_prime.h>
+#include <drm/drm_print.h>
 #include <drm/drm_vma_manager.h>
 
 #include <linux/dma-buf.h>
@@ -26,12 +27,75 @@ static struct dma_buf *pvrsgx_gem_export(struct drm_gem_object *obj, int flags)
 	return drm_gem_prime_export(obj, flags);
 }
 
+/* Pages a CPU fault maps at once, from the faulting one on. */
+#define PVRSGX_PREFAULT_PAGES	(SZ_1M >> PAGE_SHIFT)
+
+/*
+ * The shmem helper's fault maps one page, and its write-notify takes a second
+ * fault on the first write to each: about 12 us a page on a CE5300, more than
+ * zeroing it. Map the pages after the faulting one too, writable: the pages
+ * are pinned while mapped, and marked dirty when they go back (pvrsgx_gem_mmap).
+ */
+static vm_fault_t pvrsgx_gem_fault(struct vm_fault *vmf)
+{
+	struct vm_area_struct *vma = vmf->vma;
+	struct drm_gem_object *obj = vma->vm_private_data;
+	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
+	pgoff_t first = vmf->pgoff - vma->vm_pgoff, n = obj->size >> PAGE_SHIFT;
+	unsigned long addr = vmf->address & PAGE_MASK;
+	vm_fault_t ret = VM_FAULT_SIGBUS;
+	pgoff_t i, last;
+
+	dma_resv_lock(obj->resv, NULL);
+	if (first >= n || drm_WARN_ON_ONCE(obj->dev, !shmem->pages))
+		goto out;
+	last = min3(n, first + PVRSGX_PREFAULT_PAGES,
+		    first + ((vma->vm_end - addr) >> PAGE_SHIFT));
+	ret = vmf_insert_pfn(vma, addr, page_to_pfn(shmem->pages[first]));
+	/* The rest only while they map: an error is the faulting page's. */
+	for (i = first + 1; i < last && ret == VM_FAULT_NOPAGE; i++) {
+		addr += PAGE_SIZE;
+		if (vmf_insert_pfn(vma, addr, page_to_pfn(shmem->pages[i])) != VM_FAULT_NOPAGE)
+			break;
+	}
+out:
+	dma_resv_unlock(obj->resv);
+	return ret;
+}
+
+static void pvrsgx_gem_vm_open(struct vm_area_struct *vma)
+{
+	drm_gem_shmem_vm_ops.open(vma);
+}
+
+static void pvrsgx_gem_vm_close(struct vm_area_struct *vma)
+{
+	drm_gem_shmem_vm_ops.close(vma);
+}
+
+/* No pfn_mkwrite: without it, the mapping's pages are writable from the start. */
+static const struct vm_operations_struct pvrsgx_gem_vm_ops = {
+	.fault = pvrsgx_gem_fault,
+	.open = pvrsgx_gem_vm_open,
+	.close = pvrsgx_gem_vm_close,
+};
+
 /* Every CPU mapping, the dma-buf's included, needs ALLOW_CPU_ACCESS. */
 static int pvrsgx_gem_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
 {
+	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
+	int err;
+
 	if (!(to_pvrsgx_bo(obj)->flags & DRM_POWERVR_SGX_BO_ALLOW_CPU_ACCESS))
 		return -EINVAL;
-	return drm_gem_shmem_object_mmap(obj, vma);
+	err = drm_gem_shmem_object_mmap(obj, vma);
+	if (err || drm_gem_is_imported(obj))
+		return err;
+	/* Writes through it aren't tracked a page at a time: all are dirty. */
+	dma_resv_lock(obj->resv, NULL);
+	shmem->pages_mark_dirty_on_put = true;
+	dma_resv_unlock(obj->resv);
+	return 0;
 }
 
 static void pvrsgx_gem_free(struct drm_gem_object *obj)
@@ -72,7 +136,7 @@ static const struct drm_gem_object_funcs pvrsgx_gem_funcs = {
 	.mmap = pvrsgx_gem_mmap,
 	.status = pvrsgx_gem_status,
 	.rss = pvrsgx_gem_rss,
-	.vm_ops = &drm_gem_shmem_vm_ops,
+	.vm_ops = &pvrsgx_gem_vm_ops,
 };
 
 struct drm_gem_object *pvrsgx_gem_create_object(struct drm_device *drm, size_t size)
