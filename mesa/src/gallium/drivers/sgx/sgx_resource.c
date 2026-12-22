@@ -1156,26 +1156,41 @@ zls_read(struct sgx_resource *res)
             h = MIN2(res->zls_h, u_minify(res->base.height0, l));
    size_t stride;
    uint8_t *rows = zls_rows(res, res->zls_level, res->zls_layer, &stride);
-   const float *depth = (const float *)res->zls.map;
-   const uint8_t *st = (const uint8_t *)res->zls.map +
-                       sgxws_zls_pixels(res->zls_w, res->zls_h, ht) * samples * 4;
+   size_t n = (size_t)sgxws_zls_pixels(res->zls_w, res->zls_h, ht) * samples;
+   bool hz = util_format_has_depth(d), hs = util_format_has_stencil(d);
+   /* The ZLS buffer is write-combined, so every CPU read of it is a bus
+    * read of its own: each plane the format has is copied out in one go
+    * (16 bytes a read) and decoded from there, not a word at a time. */
+   float *depth = hz ? malloc(n * 4) : NULL;
+   uint8_t *st = hs ? malloc(n) : NULL;
    float *zr = malloc(sizeof(float) * w);
    uint8_t *sr = malloc(w);
 
-   for (uint32_t y = 0; y < h && zr && sr; y++) {
+   if ((hz && !depth) || (hs && !st) || !zr || !sr)
+      goto out;
+   if (hz)
+      memcpy(depth, res->zls.map, n * 4);
+   if (hs)
+      memcpy(st, (const uint8_t *)res->zls.map + n * 4, n);
+   for (uint32_t y = 0; y < h; y++) {
       uint8_t *row = rows + y * stride;
 
       for (uint32_t x = 0; x < w; x++) {
          uint32_t i = zls_index(ht, res->zls_w, res->zls_h, samples, x, y, 0);
 
-         zr[x] = depth[i];
-         sr[x] = st[i];
+         if (hz)
+            zr[x] = depth[i];
+         if (hs)
+            sr[x] = st[i];
       }
-      if (util_format_has_depth(d))
+      if (hz)
          util_format_pack_z_float(f, row, zr, w);
-      if (util_format_has_stencil(d))
+      if (hs)
          util_format_pack_s_8uint(f, row, sr, w);
    }
+out:
+   free(depth);
+   free(st);
    free(zr);
    free(sr);
 }
