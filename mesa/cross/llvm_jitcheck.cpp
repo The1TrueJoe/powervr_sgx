@@ -27,6 +27,7 @@
 #include <llvm/ExecutionEngine/SectionMemoryManager.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
+#include <llvm/Support/DynamicLibrary.h>
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Support/raw_ostream.h>
@@ -116,6 +117,8 @@ int main(int argc, char **argv)
 		printf("%c%s", i ? ',' : ' ', attrs[i].c_str());
 	printf("\n");
 
+	// the process as a symbol source, as creating an MCJIT engine does
+	sys::DynamicLibrary::LoadLibraryPermanently(nullptr);
 	static const char *const syms[] = {"floorf", "__aeabi_memcpy", "__aeabi_uidiv",
 					   "__aeabi_unwind_cpp_pr0"};
 	for (const char *s : syms)
