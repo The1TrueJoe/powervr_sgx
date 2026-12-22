@@ -54,7 +54,9 @@ main(void)
       {"depth POT 2D chain", PIPE_TEXTURE_2D, true, true, false, true},
       {"depth POT array chain", PIPE_TEXTURE_2D_ARRAY, true, true, false, true},
       {"depth POT 3D (no chain)", PIPE_TEXTURE_3D, true, true, false, false},
-      {"short chain", PIPE_TEXTURE_CUBE, false, true, false, false},
+      /* a cube's words read twiddled, at any level count */
+      {"short chain cube", PIPE_TEXTURE_CUBE, false, true, false, true},
+      {"short chain 2D", PIPE_TEXTURE_2D, false, true, false, false},
       {"NPOT (not twiddled)", PIPE_TEXTURE_CUBE, true, false, false, false},
       {"cube chain host_tiled", PIPE_TEXTURE_CUBE, true, true, true, false},
    };
