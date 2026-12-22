@@ -738,20 +738,22 @@ lower_plane_handle(nir_builder *b, nir_tex_instr *tex, void *data)
  * one plane stride on: sgx_draw.c fill_consts) and take it in registers,
  * which costs a unit one block (the compiler's dep_states); constants that
  * don't fit in SA go to memory.  A program whose SA still runs past sa127
- * is compiled again with state_spill: every 2D, cube and 3D sample then
- * takes its state from the constants (dEQP-GLES3 texture.units.all_units,
- * 16 units with some planar).  A program that fits keeps its code. */
+ * is compiled again with state_spill: its 3D samples then take their state
+ * from the constants too (dEQP-GLES3 texture.units.all_units.only_3d, 16
+ * units with some planar).  A cube's or a non-planar 2D's state in registers
+ * is wrong (measured: the cube's faults, the 2D's misses), so those stay in
+ * SA.  A program that fits keeps its code. */
 #define SGX_STATE_ROOM 16
 
 static bool
 state_from_consts(const nir_tex_instr *tex, bool spill)
 {
-   /* (spill: every 2D, cube and 3D sample, planar or not) */
-   bool dim = tex->sampler_dim == GLSL_SAMPLER_DIM_2D ||
-              (spill && (tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE ||
-                         tex->sampler_dim == GLSL_SAMPLER_DIM_3D));
+   /* planar 2D, and with spill any 3D */
+   bool dim = (tex->sampler_dim == GLSL_SAMPLER_DIM_2D &&
+               (tex->backend_flags & SGX_TEX_PLANAR)) ||
+              (spill && tex->sampler_dim == GLSL_SAMPLER_DIM_3D);
 
-   return (spill || (tex->backend_flags & SGX_TEX_PLANAR)) && dim &&
+   return dim &&
           !tex->is_array && tex->texture_index < SGX_K_SIZE_UNITS &&
           nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) < 0 &&
           (tex->op == nir_texop_tex || tex->op == nir_texop_txb ||
