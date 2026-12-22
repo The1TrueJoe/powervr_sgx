@@ -58,14 +58,19 @@ main(int argc, char **argv)
    EGLDisplay dp = eglGetDisplay(EGL_DEFAULT_DISPLAY);
    eglInitialize(dp, NULL, NULL);
    eglBindAPI(EGL_OPENGL_ES_API);
-   const EGLint ca[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_NONE};
+   /* (a surfaceless display has no window surface: EGL_SURFACE_TYPE 0, as
+    * sgx_texarray's) */
+   const EGLint ca[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_SURFACE_TYPE, 0,
+                        EGL_NONE};
    EGLConfig cfg;
-   EGLint nc;
+   EGLint nc = 0;
    eglChooseConfig(dp, ca, &cfg, 1, &nc);
    const EGLint xa[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_NONE};
    EGLContext ctx = eglCreateContext(dp, cfg, EGL_NO_CONTEXT, xa);
-   if (ctx == EGL_NO_CONTEXT || !eglMakeCurrent(dp, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx))
+   if (ctx == EGL_NO_CONTEXT || !eglMakeCurrent(dp, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) {
+      fprintf(stderr, "no ES 3.0 context (EGL error 0x%x, %d configs)\n", eglGetError(), nc);
       return 1;
+   }
 
    GLuint fb, ct, tx[2];
    glGenFramebuffers(1, &fb);
