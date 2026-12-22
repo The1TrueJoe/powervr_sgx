@@ -465,10 +465,10 @@ static void log_reset_state(struct pvrsgx_device *sdev)
 }
 
 /*
- * Gate 2 (docs/porting/cores/sgx535-gate2.md): the clocks and the reset the
- * microkernel's start runs, its directory lists read back, then the core put
- * back in reset with every list cleared, since the driver frees their
- * directories on its way out.
+ * Gate 2 (docs/porting/cores/sgx535-gate2.md): every unit's clock forced on,
+ * the reset the microkernel's start runs, its directory lists read back, then
+ * the core put back in reset with every list cleared, since the driver frees
+ * their directories on its way out.
  */
 static void bif_bringup(struct pvrsgx_device *sdev)
 {
@@ -477,9 +477,7 @@ static void bif_bringup(struct pvrsgx_device *sdev)
 	u32 clkgatectl = sgx_rd(sdev, SGX_CR_CLKGATECTL);
 	u32 list0, list_edm, bank0, stat, fault, reads;
 
-	sgx_wr(sdev, SGX_CR_CLKGATECTL,
-	       (SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_AUTO) & ~cr->clkgatectl_dpm) |
-	       SGX_CLKG_ALL(cr->clkgatectl_dpm, SGX_CLKG_ON));
+	sgx_wr(sdev, SGX_CR_CLKGATECTL, SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_ON));
 	pvrsgx_reset(sdev, true);
 
 	list0 = sgx_rd(sdev, sgx_cr_bif_dir_list_base(0));
