@@ -56,7 +56,9 @@ configured with:
 
 - `gallium-drivers=sgx` and `platforms=fbdev` (EGL's native platform);
 - GLES2 only (`opengl=false`, `gles1=disabled`, `glx=disabled`);
-- no LLVM, no GBM, no xmlconfig/zlib/zstd/expat.
+- no LLVM, no GBM, no xmlconfig/zlib/zstd/expat. The armhf (SGX530) build takes
+  LLVM from `$SGX_LLVM` (`mesa/cross/llvm.sh` builds it; CI caches it), so the
+  draw module JITs vertex shaders; `DRAW_USE_LLVM=0` runs its interpreter for an A/B.
 
 The targets are glibc 2.36 x86_64 (newer glibc userspaces, 2.42, run it) and
 glibc 2.36 i386 (a Debian bookworm root).

@@ -237,7 +237,8 @@ else has to run the vertex shader, clip, and do the viewport transform.
 
 **A. On the CPU, with Gallium's draw module (recommended to start).** That's how i915g runs
 on hardware with no vertex shading. The draw module:
-- runs the vertex shader (gallivm/LLVM where available, otherwise the interpreter);
+- runs the vertex shader (gallivm/LLVM where available, otherwise the interpreter; the armhf
+  kit has LLVM, `mesa/cross/llvm.sh`, and `DRAW_USE_LLVM=0` picks the interpreter);
 - clips and culls;
 - hands post-transform vertices to a `vbuf_render` backend.
 

@@ -328,11 +328,12 @@ jobs:
             sh mesa/debian/check.sh i386'
 
   # The SGX530 board's kit: Mesa, libdrm and the GLES2 checks for musl armhf,
-  # cross-built with zig (mesa/build.sh armhf).
+  # cross-built with zig (mesa/build.sh armhf), with LLVM (mesa/cross/llvm.sh)
+  # for the draw module's vertex shader JIT. LLVM is cached; a miss builds it.
   armhf:
     runs-on: ubuntu-24.04
     container: debian:trixie
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - name: Build dependencies
         run: |
@@ -354,12 +355,32 @@ jobs:
             build/mesa/mesa-*.tar.xz
             build/mesa/mesa-*-gitlab.tar.gz
           key: mesa-tarball-${{ hashFiles('mesa/VERSION') }}
+      - name: LLVM for armhf (cache)
+        id: llvm
+        uses: actions/cache@v4
+        with:
+          path: build/llvm-armhf
+          key: llvm-armhf-zig-0.16.0-${{ hashFiles('mesa/cross/llvm.sh') }}
+      - name: LLVM for armhf (build)
+        if: steps.llvm.outputs.cache-hit != 'true'
+        run: |
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          # cmake, and llvm-tblgen-19 for the build machine
+          apt-get install -y --no-install-recommends cmake llvm-19
+          export PATH=/opt/zig:/usr/lib/llvm-19/bin:$PATH
+          LLVM_TBLGEN=llvm-tblgen SGX_LLVM_BUILD=$RUNNER_TEMP/llvm sh mesa/cross/llvm.sh build/llvm-armhf
+          rm -rf $RUNNER_TEMP/llvm
+          df -h .
       - name: Build
         run: |
           set -eux
           export PATH=/opt/zig:$PATH
-          SGX_MESA_BUILD=$PWD/build/mesa sh mesa/build.sh armhf
+          SGX_LLVM=$PWD/build/llvm-armhf SGX_MESA_BUILD=$PWD/build/mesa sh mesa/build.sh armhf
           I=build/mesa/armhf/install/usr/lib K=kit
+          # gallivm is in: the draw module JITs
+          nm $I/libgallium-*.so | grep -q ' LLVMInitializeARMTarget$'
+          nm $I/libgallium-*.so | grep -q ' draw_llvm_create$'
           mkdir -p $K/lib/gbm
           for f in libEGL.so.1.0.0 libGLESv2.so.2.0.0 libgallium-*.so libdrm.so.2.*.0 libgbm.so.1.0.0; do
             cp $I/$f $K/lib/
@@ -374,6 +395,7 @@ jobs:
               -I build/mesa/mesa-*/include -o $K/$t mesa/tests/$t.c -L $I -lEGL -lGLESv2
           done
           tar -C $K -czf mesa-sgx-armhf-musl.tar.gz .
+          ls -l $K/lib/libgallium-*.so mesa-sgx-armhf-musl.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: mesa-sgx-armhf-musl
