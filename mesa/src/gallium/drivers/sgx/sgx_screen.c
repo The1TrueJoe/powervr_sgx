@@ -220,11 +220,12 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
          caps->max_inputs = MAX2(caps->max_inputs, 16);
       /* (sgx_bigvary's ES 3.0 counts: st's max_varyings_es) */
       /* fragment: one output a pass, so as many as colour buffers (MRT a
-       * pass a buffer): GL 3.0's 8 */
+       * pass a buffer): GL 3.0's 8.  A host-tiled core draws buffer 0 only */
       caps->max_outputs = s == MESA_SHADER_VERTEX
                              ? f->vs_outputs
-                          : sgx_drv_debug & SGX_DEBUG_NO_MRT ? 1
-                                                             : 8;
+                          : (sgx_drv_debug & SGX_DEBUG_NO_MRT) || f->host_tiled
+                             ? 1
+                             : 8;
       if (s == MESA_SHADER_VERTEX && sgx_bigvary() && !f->host_tiled)
          caps->max_outputs = MAX2(caps->max_outputs, 17);
       /* Constants live in SA registers, sa9 (sa10 in a vertex program) to
@@ -373,8 +374,11 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
    caps->conditional_render = caps->conditional_render_inverted =
       caps->occlusion_query;
    /* a pass a colour buffer (sgx_draw_vbo), so GL 3.0's 8 (a draw runs once
-    * for each buffer its shader writes); SGX_DEBUG=nomrt for one */
-   caps->max_render_targets = sgx_drv_debug & SGX_DEBUG_NO_MRT ? 1 : 8;
+    * for each buffer its shader writes); SGX_DEBUG=nomrt for one.  A
+    * host-tiled core (sgx_draw530_vbo) draws buffer 0 only: one, so
+    * gl_FragData has one element and gl_FragData[i] stores to it */
+   caps->max_render_targets =
+      (sgx_drv_debug & SGX_DEBUG_NO_MRT) || f->host_tiled ? 1 : 8;
    /* each target's pass has its own colour epilogue (sgx_blend_rt): its own
     * blend and colour mask, GL_EXT_draw_buffers2 and
     * GL_ARB_draw_buffers_blend (Portal and other Source games use
