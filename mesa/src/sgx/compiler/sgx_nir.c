@@ -2103,6 +2103,7 @@ quad_innermost(nir_block *blk)
 struct quad_plan {
    unsigned trips;
    bool counted, any;
+   unsigned every; /* any: the group votes every this many trips (2^n) */
 };
 
 /* a counter from a constant up by a constant step: its start and step */
@@ -2202,6 +2203,11 @@ quad_range_bound(nir_shader *s, nir_loop *loop, struct quad_plan *plan)
 /* a loop run until none of its group's four runs stops here all the same: a
  * vote gone wrong can't run it away (a GPU timeout) */
 #define QUAD_ANY_TRIPS 65536
+/* a loop run until none of its group's four runs votes on that every this
+ * many trips, not each one: a vote is a store, a load and a wait, which
+ * cost a short body more than the trips a done group runs on (held) till the
+ * next one.  SGX_COMPILER_VOTE_EVERY sets it (a power of two, 1 to 64) */
+#define QUAD_ANY_EVERY 4
 
 /* why the loop can't run to its bound for the whole quad, or NULL; with
  * any_ok, a loop without one runs until none of its group's four does */
@@ -2409,12 +2415,24 @@ quad_loop(nir_loop *loop, const struct quad_plan *plan)
    if (plan->any) {
       /* until none of the group runs: one instance decides each branch for
        * its group's four, so they share their flags first (quad_vote_any,
-       * through the group's slots in memory) */
+       * through the group's slots in memory).  Only every plan->every
+       * trips, and not before the first (every flag is set then): the trip
+       * count is the group's own, so the test is the same for its four */
       b.cursor = nir_after_phis(header);
+      nir_def *at = nir_ine_imm(&b, &trip->def, 0);
+
+      if (plan->every > 1)
+         at = nir_iand(&b, at,
+                       nir_ieq_imm(&b, nir_iand_imm(&b, &trip->def,
+                                                    plan->every - 1),
+                                   0));
+      nir_push_if(&b, nir_ior(&b, at, nir_uge_imm(&b, &trip->def,
+                                                   QUAD_ANY_TRIPS)));
       nir_push_if(&b, nir_ior(&b, nir_inot(&b, nir_quad_vote_any(&b, 1, &live->def)),
                               nir_uge_imm(&b, &trip->def, QUAD_ANY_TRIPS)));
       nir_jump(&b, nir_jump_break);
       nir_block *last = nir_cursor_current_block(b.cursor);
+      nir_pop_if(&b, NULL);
       nir_pop_if(&b, NULL);
       for (unsigned i = 0; i < n_out; i++)
          quad_add_src(outs[i], last, &keep[i]->def);
@@ -2484,7 +2502,7 @@ quad_analyze(nir_shader *s, nir_function_impl *impl)
 }
 
 static bool
-quad_loops(nir_shader *s, bool report, bool any_ok)
+quad_loops(nir_shader *s, bool report, bool any_ok, unsigned every)
 {
    bool progress = false;
    struct set *done = _mesa_pointer_set_create(NULL);
@@ -2495,6 +2513,7 @@ quad_loops(nir_shader *s, bool report, bool any_ok)
          nir_loop *l = quad_find(s, &impl->body, false, any_ok, done, &plan);
          if (!l)
             break;
+         plan.every = every;
          if (report)
             quad_report(s, &plan, NULL);
          quad_loop(l, &plan);
@@ -4075,11 +4094,17 @@ sgx_lower(struct sgx_ctx *c)
       bool q = false;
       /* (vertex programs only: no fragment program has stored to memory
        * yet without faulting; #279. fsanyloops tries them) */
+      const char *ev = getenv("SGX_COMPILER_VOTE_EVERY");
+      unsigned every = ev ? (unsigned)atoi(ev) : QUAD_ANY_EVERY;
+
+      if (!every || every > 64 || (every & (every - 1)))
+         every = QUAD_ANY_EVERY;
       NIR_PASS(q, s, quad_loops, sgx_debug(c, SGX_DBG_LOOPS),
                c->opts->group_k &&
                   (s->info.stage == MESA_SHADER_VERTEX ||
                    sgx_debug(c, SGX_DBG_FS_ANY_LOOPS)) &&
-                  !sgx_debug(c, SGX_DBG_NO_ANY_LOOPS));
+                  !sgx_debug(c, SGX_DBG_NO_ANY_LOOPS),
+               every);
       if (q)
          optimize(s);
    }
