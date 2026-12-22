@@ -904,6 +904,10 @@ no GPU fault. The 219 that don't pass, by likely cause:
 | 14 polygon offset | 2 | units on 24-bit and float depth | open |
 | 15 singles | 2 | vertex `samplerCubeShadow`; one flake | open |
 
+Every case, by group: `mesa/src/gallium/drivers/sgx/ci/sgx-gles3-fails.txt`
+(and the flake in `sgx-gles3-flakes.txt`), the expectations
+`mesa/tests/deqp/run-deqp.sh` runs against.
+
 The causes are read from the results, the driver's messages and the code;
 none is bisected or tested on its own yet, unless it says so.
 deqp-runner runs 50 cases a process and its logs interleave the
