@@ -422,6 +422,10 @@ static void poll_work_fn(struct work_struct *work)
  * A host-tiled frame is a transfer per 16 tiles, so this runs before each:
  * it spins rather than sleeps, as each sleep cost more than the transfer.
  */
+static int sgx530_reset_bit = 4;
+module_param(sgx530_reset_bit, int, 0644);
+MODULE_PARM_DESC(sgx530_reset_bit, "PROBE: SOFT_RESET bit pulsed before an SGX530 transfer (4 USE, 5 ISP, <0 none)");
+
 static void sgx530_use_reset(struct pvrsgx_device *sdev)
 {
 	const struct pvrsgx_core_regs *cr = sdev->cr;
@@ -430,7 +434,7 @@ static void sgx530_use_reset(struct pvrsgx_device *sdev)
 	bool idle;
 	u32 gate;
 
-	if (sdev->family->core != 530)
+	if (sdev->family->core != 530 || sgx530_reset_bit < 0)
 		return;
 	spin_lock_irqsave(&sdev->fence_lock, flags);
 	idle = list_empty(&sdev->active);
@@ -443,7 +447,7 @@ static void sgx530_use_reset(struct pvrsgx_device *sdev)
 				    gate);
 		return;
 	}
-	sgx_wr(sdev, SGX_CR_SOFT_RESET, BIT(4));
+	sgx_wr(sdev, SGX_CR_SOFT_RESET, BIT(sgx530_reset_bit & 31));
 	sgx_rd(sdev, SGX_CR_SOFT_RESET);
 	udelay(5);
 	sgx_wr(sdev, SGX_CR_SOFT_RESET, 0);
