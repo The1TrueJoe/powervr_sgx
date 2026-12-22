@@ -1279,7 +1279,6 @@ sgx_blit_gpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
     * not {0}: with {0}, later draws of the context, until st re-sends the
     * scissor (GL_SCISSOR_TEST on, same rectangle), are clipped to nothing. */
    struct pipe_scissor_state scissor = ctx->scissor;
-   struct pipe_stencil_ref ref = {0};
    unsigned n_samplers = 0, n_views = 0;
 
    /* (a scissor, st's clip of a scaled blit: the blitter draws in it) */
@@ -1309,8 +1308,12 @@ sgx_blit_gpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
    util_blitter_save_fragment_shader(ctx->blitter, ctx->fs);
    util_blitter_save_blend(ctx->blitter, ctx->blend);
    util_blitter_save_depth_stencil_alpha(ctx->blitter, ctx->dsa);
-   util_blitter_save_stencil_ref(ctx->blitter, &ref);
-   util_blitter_save_sample_mask(ctx->blitter, ~0u, 0);
+   /* the context's own: the blitter sets both for its draw and puts back
+    * what it was given, and cso won't resend a value it thinks unchanged
+    * (a stencil ref of 1 came back 0, a coverage mask of 0 came back all
+    * samples, after a resolve blit) */
+   util_blitter_save_stencil_ref(ctx->blitter, &ctx->stencil_ref);
+   util_blitter_save_sample_mask(ctx->blitter, ctx->sample_mask, 0);
    util_blitter_save_framebuffer(ctx->blitter, &ctx->framebuffer);
    util_blitter_save_fragment_sampler_states(ctx->blitter, n_samplers,
                                              (void **)ctx->samplers);
