@@ -2931,8 +2931,8 @@ lower_word32_wrap(nir_builder *b, nir_instr *instr, void *data)
    return true;
 }
 
-/* CLAMP_TO_BORDER (st/mesa's GL_CLAMP under LINEAR too, the coordinate
- * saturated first): the TPU has no border mode
+/* CLAMP_TO_BORDER (and GL_CLAMP under LINEAR at one level, gl_clamp): the
+ * TPU has no border mode
  * (docs/TEX.md section 13), so it clamps and the program puts the
  * sampler's border color (SGX_K_BORDER + 4u, filled from the view's
  * format: floats, or an integer view's raw words) in place of a sample
@@ -2994,7 +2994,7 @@ lower_border(nir_builder *b, nir_instr *instr, void *data)
    nir_def *out = nir_imm_false(b);
 
    for (unsigned i = 0; i < axes; i++) {
-      if (!(so->border >> (3 * u + i) & 1))
+      if (!(so->border >> (3 * u + i) & 1) || (so->gl_clamp >> (3 * u + i) & 1))
          continue;
       nir_def *c = nir_channel(b, coord, i);
       nir_def *hi = rect ? nir_channel(b, sz, i) : nir_imm_float(b, 1.0f);
@@ -3006,7 +3006,9 @@ lower_border(nir_builder *b, nir_instr *instr, void *data)
     * texel and x - (w - 0.5) above w - 0.5 (x in texels), so the sample keeps
     * the product of 1 minus each: sat(0.5 + w / 2 - w |s - 0.5|), the
     * constants from SGX_K_BORDER_W and s - 0.5 one fmad of the projected
-    * coordinate, or sat(0.5 + w / 2 - |x - w / 2|) for a rectangle */
+    * coordinate, or sat(0.5 + w / 2 - |x - w / 2|) for a rectangle.  A
+    * GL_CLAMP axis (gl_clamp) takes the coordinate clamped to the texture
+    * first, as GL does: at most half the border, at the edge */
    nir_def *keep = NULL;
 
    if ((so->border_lin >> u & 1) &&
@@ -3022,16 +3024,23 @@ lower_border(nir_builder *b, nir_instr *instr, void *data)
          if (!(so->border >> (3 * u + i) & 1))
             continue;
          nir_def *k;
+         bool clamp = so->gl_clamp >> (3 * u + i) & 1;
 
          if (rect) {
             nir_def *hw = nir_fmul_imm(b, nir_channel(b, sz, i), 0.5f);
+            nir_def *x = nir_channel(b, coord, i);
 
+            if (clamp)
+               x = nir_fmin(b, nir_fmax(b, x, nir_imm_float(b, 0.0f)),
+                            nir_channel(b, sz, i));
             k = nir_fsub(b, nir_fadd_imm(b, hw, 0.5f),
-                         nir_fabs(b, nir_fsub(b, nir_channel(b, coord, i), hw)));
+                         nir_fabs(b, nir_fsub(b, x, hw)));
          } else {
             nir_def *c = nir_channel(b, raw, i);
-            nir_def *d = rq ? nir_ffma(b, c, rq, nir_imm_float(b, -0.5f))
-                            : nir_fadd_imm(b, c, -0.5f);
+            nir_def *d = clamp ? nir_fadd_imm(b, nir_fsat(b, rq ? nir_fmul(b, c, rq) : c),
+                                              -0.5f)
+                         : rq ? nir_ffma(b, c, rq, nir_imm_float(b, -0.5f))
+                              : nir_fadd_imm(b, c, -0.5f);
 
             k = nir_ffma(b, nir_fabs(b, d), nir_channel(b, wk, 2 * i),
                          nir_channel(b, wk, 2 * i + 1));
@@ -6955,7 +6964,7 @@ struct tex_key {
    uint32_t srgb16;
    uint32_t snorm;
    uint32_t wrap_rep, wrap_mir, wrap_r_rep, wrap_r_mir;
-   uint64_t border;
+   uint64_t border, gl_clamp;
    uint32_t border_lin, border_zero;
    /* the compare functions of a unit's shadow sampler (compare_func + 1,
     * 0 or NULL LEQUAL): a cube's compare stays in the shader, so its
@@ -7162,7 +7171,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
                k->wrap_r_mir |= 1u << unit;
          }
       }
-      /* CLAMP_TO_BORDER (st/mesa lowers GL_CLAMP to it): the border color in
+      /* CLAMP_TO_BORDER, and GL_CLAMP under LINEAR: the border color in
        * the program (lower_border), LINEAR at one level mixed in by weight
        * or as four taps (lower_srgb_filter).  A depth unit's is its depth
        * (sgx_draw.c): a plain sample's LINEAR mixes it in by weight (the
@@ -7195,9 +7204,23 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
                             ? 1
                             : 2;
 
+         /* GL_CLAMP (Gallium's default gl_clamp: st passes it on) under
+          * LINEAR at one level: the weights, from the clamped coordinate.
+          * NEAREST, and the rest, keep the TPU's edge clamp, which is
+          * GL_CLAMP's there */
+         bool one_lin = lin && unit < SGX_K_TEXSIZE_UNITS && dims < 3 &&
+                        bs->mag_img_filter == PIPE_TEX_FILTER_LINEAR &&
+                        bs->min_img_filter == PIPE_TEX_FILTER_LINEAR &&
+                        (bs->min_mip_filter == PIPE_TEX_MIPFILTER_NONE ||
+                         v->u.tex.first_level == v->u.tex.last_level);
+
          for (unsigned i = 0; i < dims; i++) {
             if (w[i] == PIPE_TEX_WRAP_CLAMP_TO_BORDER)
                k->border |= 1ull << (3 * unit + i);
+            if (w[i] == PIPE_TEX_WRAP_CLAMP && one_lin) {
+               k->border |= 1ull << (3 * unit + i);
+               k->gl_clamp |= 1ull << (3 * unit + i);
+            }
          }
          /* (a depth view's 0 border is the swizzle's 0 and 1: a constant) */
          if ((k->border >> (3 * unit) & 7) && !zb && !bs->border_color.ui[0] &&
@@ -7360,8 +7383,16 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
          any_swz = true;
       }
    }
-   /* a unit filtered in the program (float planes) takes the border a tap */
+   /* a unit filtered in the program (float planes) takes the border a tap;
+    * its GL_CLAMP axes keep the edge clamp (the taps would put the border
+    * in past the edge) */
    k->border_lin &= ~k->srgb_filter;
+   for (unsigned u = 0; u < SGX_K_BORDER_UNITS; u++) {
+      if (!(k->border_lin >> u & 1)) {
+         k->border &= ~(k->gl_clamp & (7ull << (3 * u)));
+         k->gl_clamp &= ~(7ull << (3 * u));
+      }
+   }
    /* (depth alone, as before: a depth unit is not B, G, R, A either) */
    /* (a .pcf compare's function is T3's: no variant a function, but where
     * the program compares with the border, lower_shadow_border) */
@@ -7394,6 +7425,7 @@ tex_key_is(const struct sgx_pipe_shader *v, const struct tex_key *k)
           v->wrap_mir == k->wrap_mir &&
           v->wrap_r_rep == k->wrap_r_rep &&
           v->wrap_r_mir == k->wrap_r_mir && v->border == k->border &&
+          v->gl_clamp == k->gl_clamp &&
           v->border_lin == k->border_lin && v->border_zero == k->border_zero &&
           !memcmp(v->compare, k->compare, sizeof(k->compare)) &&
           v->ref_clamp == k->ref_clamp && v->shadow_lin == k->shadow_lin &&
@@ -7434,6 +7466,7 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
    v->wrap_r_rep = k->wrap_r_rep;
    v->wrap_r_mir = k->wrap_r_mir;
    v->border = k->border;
+   v->gl_clamp = k->gl_clamp;
    v->border_lin = k->border_lin;
    v->border_zero = k->border_zero;
    memcpy(v->compare, k->compare, sizeof(k->compare));

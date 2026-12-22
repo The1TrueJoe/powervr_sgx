@@ -321,6 +321,9 @@ struct sgx_pipe_shader {
     * outside the texture take the sampler's border color (lower_border,
     * SGX_K_BORDER) */
    uint64_t border;
+   /* of those, GL_CLAMP's (PIPE_TEX_WRAP_CLAMP, with border_lin only): the
+    * coordinate clamped to [0, 1] first, so the border is never all of it */
+   uint64_t gl_clamp;
    /* units of those filtered LINEAR at one level by the TPU, the border
     * mixed in by its weight (lower_border), and those whose border color
     * is 0 */
