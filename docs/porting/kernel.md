@@ -36,10 +36,16 @@ fewer than 32 address bits, before it writes a register. `KUnit powervr_sgx_core
 the table: run `tools/testing/kunit/kunit.py run
 --kunitconfig=drivers/gpu/drm/powervr_sgx/tests/.kunitconfig`.
 
-What is not per-core yet, so a new core may need code as well as a table entry: the heap
-layout (28-bit cores), the shader code-base windows (535 and 540 have no `USE_CODE_BASE`
-registers), the microkernel start (it needs `EVENT_KICK2`, which 535 lacks), the open
-microkernel's command constants, and the validator's USSE2 tables.
+What is not per-core yet, so a new core may need code as well as a table entry: the
+validator's USSE2 tables, and any render or transfer command constant the family table
+doesn't carry yet. The heap layout,
+the shader code-base windows and the start without `EVENT_KICK2` (SGX530, SGX535) are
+per-core now; the SGX535 has `USE_CODE_BASE` registers at the SGX545's offsets
+([cores/sgx535.md](cores/sgx535.md)).
+
+A core can also be entered to be identified only, with no heap layout or command table:
+the driver reads its ID and revision and stops, which is stage 3 below without risking a
+write (the SGX535, behind `CONFIG_DRM_POWERVR_SGX_SGX535`).
 
 ## 1. Publish the device
 
