@@ -1474,6 +1474,13 @@ def build(a):
     a.i("wdf")
     a.i("test.and.ne p0, r2, r2")                   # a render in flight -> defer
     a.i("(p0) ba kick_end")
+    if XFER_DONE_LAST:
+        # and while a transfer's 3D is in flight: one 3D job at a time, as the stock's
+        # 3D-busy bit does (docs/porting/cores/sgx530-job-ordering-cleanroom.md §1)
+        a.i(f"ld.a.d r2, r17, #{SC_XFER} [moe]")
+        a.i("wdf")
+        a.i("test.and.ne p0, r2, r2")
+        a.i("(p0) ba kick_end")
     a.i("mov r16, r8 [mask=1]")                     # transfer context
     a.i("ld.a.d r1, r16, #%d [moe]" % CTX_CCB)      # client CCB base
     a.i("ld.a.d r2, r16, #%d [moe]" % CTX_CCBCTL)   # CCB control
@@ -2919,40 +2926,71 @@ def build(a):
     # address faults at ~0 and never reaches the dst-sync write (BIF_FAULT
     # 0x0f, transfer CCB not advanced, dst sync unwritten -- the status write was the null
     # deref; the blit's 0x168 was 0 while its real sync is 0x140 = 0x2d000004).
-    a.i("ld.a.d r7, r6, #%d [moe]" % XFER_SYNC_ADDR)     # status address (cmd+0x168)
-    a.i("ld.a.d r8, r6, #%d [moe]" % XFER_SYNC_VAL)      # status value (cmd+0x16c)
-    a.i("wdf")
-    a.i("test.and.eq p0, r7, r7")                        # null status address -> skip
-    a.i("(p0) ba xfer_status_done")
-    a.i("st.a.d r7, #0, r8 [moe]")
-    a.i("idf")
-    a.i("wdf")
-    a.label("xfer_status_done")
-    # asDstSyncs[0] (SGXMKIF_TRANSFERCMD_SHARED word 0x134): set its write-ops-complete to
-    # write-ops-pending + 1, the done signal powervr_sgx (and the DDK) actually poll for a
-    # transfer -- the status word above (0x168/0x16c) is NOT it (UKERNEL.md §10). Layout:
-    # 0x134 read-ops pending, 0x138 read-complete addr, 0x13c write-ops pending, 0x140
-    # write-ops-complete addr. render_complete does the same for a render's deps sync.
-    # The blit rendered right but the done word never changed without this.
-    a.i("ld.a.d r9, r6, #%d [moe]" % (0x13c // 4))       # asDstSyncs[0] write-ops pending
-    a.i("ld.a.d r10, r6, #%d [moe]" % (0x140 // 4))      # write-ops-complete address
-    a.i("wdf")
-    a.i("test.and.eq p0, r10, r10")                      # no complete addr -> skip
-    a.i("(p0) ba xfer_dstsync_done")
-    a.inc32(9, 4)                                        # pending + 1 (r4 reloaded below)
-    a.i("st.a.d r10, #0, r9 [moe]")                      # *write-ops-complete = pending + 1
-    a.i("idf")
-    a.i("wdf")
-    a.label("xfer_dstsync_done")
-    a.i("limm r4, #%d" % TRANSFERCMD_BYTES)
-    a.i("imae r3, r4, #1, r3 [t2=u32]")                  # read offset += command size
-    a.i("st.a.d r2, #1, r3 [moe]")                       # advance the CCB read offset
-    a.i("limm r4, #0")
-    a.i("st.a.d r1, #%d, r4 [moe]" % CTX_XFER0)          # clear ctx in-flight fields
-    a.i("st.a.d r1, #%d, r4 [moe]" % CTX_XFER1)
-    a.i(f"st.a.d r17, #{SC_XFER}, r4 [moe]")      # no transfer in flight
-    a.i("idf")
-    a.i("wdf")
+    if XFER_DONE_LAST:
+        # The host takes the done word as the transfer's end and may kick the next one at
+        # once, so retire this one first (read offset past it, in-flight markers clear),
+        # then write its status and done words. Done first, a kick ran k_transfer on the
+        # old read offset and this handler then cleared the new transfer's SC_XFER: #380.
+        a.i("ld.a.d r7, r6, #%d [moe]" % XFER_SYNC_ADDR)  # status address (cmd+0x168)
+        a.i("ld.a.d r8, r6, #%d [moe]" % XFER_SYNC_VAL)   # status value (cmd+0x16c)
+        a.i("ld.a.d r9, r6, #%d [moe]" % (0x13c // 4))    # asDstSyncs[0] write-ops pending
+        a.i("ld.a.d r10, r6, #%d [moe]" % (0x140 // 4))   # write-ops-complete address
+        a.i("wdf")
+        a.i("limm r4, #%d" % TRANSFERCMD_BYTES)
+        a.i("imae r3, r4, #1, r3 [t2=u32]")               # read offset += command size
+        a.i("st.a.d r2, #1, r3 [moe]")                    # advance the CCB read offset
+        a.i("limm r4, #0")
+        a.i("st.a.d r1, #%d, r4 [moe]" % CTX_XFER0)       # clear ctx in-flight fields
+        a.i("st.a.d r1, #%d, r4 [moe]" % CTX_XFER1)
+        a.i(f"st.a.d r17, #{SC_XFER}, r4 [moe]")          # no transfer in flight
+        a.i("idf")
+        a.i("wdf")
+        a.i("test.and.eq p0, r7, r7")                     # null status address -> skip
+        a.i("(p0) ba xfer_status_done")
+        a.i("st.a.d r7, #0, r8 [moe]")
+        a.label("xfer_status_done")
+        a.i("test.and.eq p0, r10, r10")                   # no complete addr -> skip
+        a.i("(p0) ba xfer_dstsync_done")
+        a.inc32(9, 4)                                     # pending + 1
+        a.i("st.a.d r10, #0, r9 [moe]")                   # *write-ops-complete = pending + 1
+        a.label("xfer_dstsync_done")
+        a.i("idf")
+        a.i("wdf")
+    else:
+        a.i("ld.a.d r7, r6, #%d [moe]" % XFER_SYNC_ADDR)     # status address (cmd+0x168)
+        a.i("ld.a.d r8, r6, #%d [moe]" % XFER_SYNC_VAL)      # status value (cmd+0x16c)
+        a.i("wdf")
+        a.i("test.and.eq p0, r7, r7")                        # null status address -> skip
+        a.i("(p0) ba xfer_status_done")
+        a.i("st.a.d r7, #0, r8 [moe]")
+        a.i("idf")
+        a.i("wdf")
+        a.label("xfer_status_done")
+        # asDstSyncs[0] (SGXMKIF_TRANSFERCMD_SHARED word 0x134): set its write-ops-complete to
+        # write-ops-pending + 1, the done signal powervr_sgx (and the DDK) actually poll for a
+        # transfer -- the status word above (0x168/0x16c) is NOT it (UKERNEL.md §10). Layout:
+        # 0x134 read-ops pending, 0x138 read-complete addr, 0x13c write-ops pending, 0x140
+        # write-ops-complete addr. render_complete does the same for a render's deps sync.
+        # The blit rendered right but the done word never changed without this.
+        a.i("ld.a.d r9, r6, #%d [moe]" % (0x13c // 4))       # asDstSyncs[0] write-ops pending
+        a.i("ld.a.d r10, r6, #%d [moe]" % (0x140 // 4))      # write-ops-complete address
+        a.i("wdf")
+        a.i("test.and.eq p0, r10, r10")                      # no complete addr -> skip
+        a.i("(p0) ba xfer_dstsync_done")
+        a.inc32(9, 4)                                        # pending + 1 (r4 reloaded below)
+        a.i("st.a.d r10, #0, r9 [moe]")                      # *write-ops-complete = pending + 1
+        a.i("idf")
+        a.i("wdf")
+        a.label("xfer_dstsync_done")
+        a.i("limm r4, #%d" % TRANSFERCMD_BYTES)
+        a.i("imae r3, r4, #1, r3 [t2=u32]")                  # read offset += command size
+        a.i("st.a.d r2, #1, r3 [moe]")                       # advance the CCB read offset
+        a.i("limm r4, #0")
+        a.i("st.a.d r1, #%d, r4 [moe]" % CTX_XFER0)          # clear ctx in-flight fields
+        a.i("st.a.d r1, #%d, r4 [moe]" % CTX_XFER1)
+        a.i(f"st.a.d r17, #{SC_XFER}, r4 [moe]")      # no transfer in flight
+        a.i("idf")
+        a.i("wdf")
     # xfer_done falls through here; render_complete branches here. The idle/active-power
     # path jumps PAST this to raise_host_irq, so it does not bump the seqno.
     a.label("complete_irq")

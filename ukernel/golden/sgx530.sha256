@@ -4,5 +4,5 @@
 # caught. This image was gated on the SGX530 board (2026-12-10); the 530 is
 # still being brought up, so its image will change on purpose: regenerate with
 #   python3 ukernel/golden/check.py sgx530 --write
-sha256 ddd05a6bcc65e55478dc5d57356675ae1b78751ddac1277664f6c33e201f2e98
-bytes  17768
+sha256 d07c1ed5cd2ccace52b6a0555de425398fc21e4fe1ff14251a5b47b482a1eb9e
+bytes  17776

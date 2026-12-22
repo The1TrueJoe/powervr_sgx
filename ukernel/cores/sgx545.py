@@ -410,3 +410,7 @@ OTPM_CLEAR_WAITS = [(CR_EVENT_STATUS, 0x100000, CR_EVENT_HOST_CLEAR),
 FEATURES = 2                 # default PVRSGX_UKFW_* bits in the manifest (UK_FEATURES
                              # overrides): SECURE, the host writes the background block,
                              # so powervr_sgx needn't map its heaps into client PDs
+
+# ---- transfers ---------------------------------------------------------------
+XFER_DONE_LAST = False       # True: xfer_done retires the command before the done word,
+                             # and k_transfer waits for a transfer in flight (SGX530)

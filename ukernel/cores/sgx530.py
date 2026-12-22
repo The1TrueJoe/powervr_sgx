@@ -31,6 +31,9 @@ SOFT_RESET_TA = 0x8          # b3: every unit above the BIF moves up a bit for t
                              # bit is the host's.
 
 # ---- the BIF: one memory context (K) ----------------------------------------
+XFER_DONE_LAST = True        # xfer_done retires the command before the done word the
+                             # host takes as the end, and k_transfer waits for a transfer
+                             # in flight: one 3D job at a time (#380)
 MULTI_MEM_CONTEXTS = False   # only DIR_LIST_BASE0, no BANK registers. A job's PD
                              # goes in list 0 for the whole job, so every requestor,
                              # the EDM included, translates through it: the host maps
