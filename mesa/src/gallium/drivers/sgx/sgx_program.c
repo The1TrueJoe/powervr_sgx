@@ -7463,11 +7463,19 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
       if (s16)
          k->srgb16 |= 1u << unit;
       /* mipmapped: lower_dep_lod's units, and an RG32 / RGBA32 one, whose
-       * planes are read dependently (tex_r32x2 / x4), or a decoded copy's */
+       * planes are read dependently (tex_r32x2 / x4), or a decoded copy's.
+       * A 2D array's without a mip filter too when MIN and MAG differ: the
+       * LOD still picks the filter, and the TPU's from a partly covered
+       * quad picks MAG where the pixel is minified (dEQP-GLES3
+       * 2d_array.combinations linear_nearest_* and nearest_linear_*).  Only
+       * a 2D array's: the cases measured */
+      const struct pipe_sampler_state *ds = samplers[unit];
       if (((dep_lod >> unit & 1) || sgx_tex_raw32(v->format) > 1 || s16) &&
-          samplers[unit] &&
-          samplers[unit]->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
-          v->u.tex.last_level > v->u.tex.first_level)
+          ds &&
+          ((ds->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
+            v->u.tex.last_level > v->u.tex.first_level) ||
+           (v->target == PIPE_TEXTURE_2D_ARRAY &&
+            ds->min_img_filter != ds->mag_img_filter)))
          k->dep_mip |= 1u << unit;
       /* a LOD bias or clamp: lower_lod_ctl's units */
       if (unit < SGX_K_LOD_UNITS && lod_ctl_unit(v, samplers[unit]))
