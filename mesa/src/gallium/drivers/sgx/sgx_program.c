@@ -6214,10 +6214,11 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          ralloc_free(nir);
          return false;
       }
-      /* varyings in memory: the spill input in the slot after the rest */
+      /* varyings in memory: the spill input in the slot after the rest
+       * (gathered vertices only, so past the 16 elements as xfb's is) */
       so->spill_slot = 0;
       if (vary.mem_dwords) {
-         if (so->n_attribs >= 16) {
+         if (so->n_attribs >= 18) {
             fprintf(stderr, "sgx: vertex shader: no attribute slot left for "
                             "the varyings past the sets\n");
             ralloc_free(nir);
