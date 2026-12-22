@@ -20,6 +20,7 @@
 #include "draw/draw_private.h"
 #include "nir.h"
 #include "tgsi/tgsi_from_mesa.h"
+#include "util/format/u_format.h"
 #include "util/u_math.h"
 #include "util/u_memory.h"
 #include "util/u_prim.h"
@@ -520,6 +521,78 @@ sgx_draw530_fini(struct sgx_context *ctx)
    ctx->ht_stage = NULL;
 }
 
+/* Vertex texture fetch: the draw module's samples, gallivm's, so with LLVM
+ * only (DRAW_USE_LLVM=0 has no sampler), unless SGX_DEBUG=novtf */
+bool
+sgx_draw530_vtf(void)
+{
+   return DRAW_LLVM_AVAILABLE && draw_get_option_use_llvm() &&
+          !(sgx_drv_debug & SGX_DEBUG_NO_VTF);
+}
+
+/* The vertex shader's units for gallivm: each texture's texels where the
+ * CPU has them, its linear CPU copy (sgx_resource.c level_offset) or a
+ * render target's rows, brought up to date with its renders first; zeros
+ * for what has neither (an imported plane) */
+static void
+ht_vs_textures(struct sgx_context *ctx, struct draw_context *draw,
+               const struct sgx_pipe_shader *vs)
+{
+   static const uint32_t zero[16];
+   const nir_shader *nir = vs->ht_nir;
+   unsigned n = MAX2(BITSET_LAST_BIT(nir->info.textures_used),
+                     BITSET_LAST_BIT(nir->info.samplers_used));
+
+   if (!n || !sgx_draw530_vtf())
+      return;
+   n = MIN2(n, PIPE_MAX_SAMPLERS);
+   draw_set_samplers(draw, MESA_SHADER_VERTEX, ctx->vs_samplers, n);
+   draw_set_sampler_views(draw, MESA_SHADER_VERTEX, ctx->vs_views, n);
+   for (unsigned i = 0; i < n; i++) {
+      struct pipe_sampler_view *view = ctx->vs_views[i];
+      uint32_t row[PIPE_MAX_TEXTURE_LEVELS] = {0}, img[PIPE_MAX_TEXTURE_LEVELS] = {0},
+               off[PIPE_MAX_TEXTURE_LEVELS] = {0};
+      uint32_t w = 1, h = 1, layers = 1, first = 0, last = 0;
+      const void *base = zero;
+
+      if (!view || !view->texture)
+         continue;
+
+      struct pipe_resource *prsc = view->texture;
+      struct sgx_resource *res = sgx_resource(prsc);
+
+      if (prsc->target == PIPE_BUFFER) {
+         if (res->data) {
+            base = (const uint8_t *)res->data + view->u.buf.offset;
+            w = view->u.buf.size / util_format_get_blocksize(view->format);
+         }
+      } else if (res->data || (res->bo.map && !res->plane_format)) {
+         sgx_resource_cpu_current(ctx, res);
+         w = prsc->width0, h = prsc->height0;
+         layers = prsc->target == PIPE_TEXTURE_3D
+                     ? prsc->depth0
+                     : view->u.tex.last_layer - view->u.tex.first_layer + 1;
+         if (res->data) {
+            base = res->data;
+            first = view->u.tex.first_level;
+            last = MIN2(view->u.tex.last_level, PIPE_MAX_TEXTURE_LEVELS - 1);
+            for (unsigned l = first; l <= last; l++) {
+               row[l] = util_format_get_stride(prsc->format, u_minify(w, l));
+               img[l] = row[l] * util_format_get_nblocksy(prsc->format, u_minify(h, l));
+               off[l] = res->level_offset[l] + view->u.tex.first_layer * img[l];
+            }
+         } else {
+            /* a render target's one level, read in place */
+            base = res->bo.map;
+            row[0] = res->stride;
+            img[0] = res->stride * h;
+         }
+      }
+      draw_set_mapped_texture(draw, MESA_SHADER_VERTEX, i, w, h, layers, first, last, 0, 0,
+                              base, row, img, off);
+   }
+}
+
 static const void *
 buffer_data(const struct pipe_vertex_buffer *vb, size_t *size)
 {
@@ -885,6 +958,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    draw_set_viewport_states(draw, 0, 1, &ctx->viewport);
    draw_set_rasterizer_state(draw, &ctx->rasterizer->base, ctx->rasterizer);
    draw_bind_vertex_shader(draw, dvs);
+   ht_vs_textures(ctx, draw, vs);
    draw_set_vertex_elements(draw, ctx->velems->num_elements, ctx->velems->elements);
    draw_set_vertex_buffers(draw, ctx->num_vertex_buffers, ctx->vertex_buffers);
    for (unsigned i = 0; i < ctx->num_vertex_buffers; i++) {

@@ -750,6 +750,8 @@ void sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
                      unsigned num_draws);
 void sgx_draw530_shader_deleted(struct sgx_context *ctx, struct sgx_pipe_shader *so);
 void sgx_draw530_fini(struct sgx_context *ctx);
+/* the SGX530's vertex texture fetch, on the CPU: with LLVM's draw module */
+bool sgx_draw530_vtf(void);
 void sgx_program_init(struct sgx_context *ctx);
 
 void sgx_stats_report(struct sgx_context *ctx);

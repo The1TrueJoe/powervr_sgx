@@ -249,6 +249,10 @@ words.
   but the fill work, the 530's real job, stays on the GPU.
 - It needs no new GPU knowledge beyond the object block. That makes it the shortest path to
   correct images.
+- Vertex texture fetch is the draw module's too: gallivm samples each vertex unit from the
+  texture's linear CPU copy, or a render target's rows, after any render into it has landed
+  (`ht_vs_textures`). So the vertex units are advertised only with LLVM's draw module
+  (`sgx_draw530_vtf`); `DRAW_USE_LLVM=0` or `SGX_DEBUG=novtf` reports none.
 
 **B. On the USSE, as a pass of its own (later, if A is too slow).** Run the vertex shader as a
 pixel program over a target of one pixel per vertex. The attributes come in as textures or

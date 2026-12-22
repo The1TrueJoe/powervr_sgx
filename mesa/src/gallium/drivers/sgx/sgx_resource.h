@@ -187,6 +187,9 @@ bool sgx_resource_zls_recount(struct sgx_resource *res, unsigned from,
 void sgx_resource_zls_for_sampling(struct sgx_context *ctx,
                                    struct sgx_resource *res);
 
+/* before the CPU reads res's texels in place: what renders wrote, there */
+void sgx_resource_cpu_current(struct sgx_context *ctx, struct sgx_resource *res);
+
 /* brings res->cube0 up to date with level 0 (sgx_tex_words samples it) */
 bool sgx_resource_cube0(struct sgx_context *ctx, struct sgx_resource *res);
 bool sgx_resource_srgb16(struct sgx_context *ctx, struct sgx_resource *res);

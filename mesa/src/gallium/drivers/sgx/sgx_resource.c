@@ -1171,6 +1171,35 @@ zls_sync_for_map(struct sgx_context *ctx, struct sgx_resource *res)
    res->zls_unsampled = res->texture;
 }
 
+/* The CPU about to read res's texels where they are (the CPU copy, or a
+ * render target's own rows): what renders wrote into it, there first (as a
+ * map's write brings it up).  The SGX530's vertex textures (sgx_draw530.c) */
+void
+sgx_resource_cpu_current(struct sgx_context *ctx, struct sgx_resource *res)
+{
+   struct pipe_resource *prsc = &res->base;
+
+   if (prsc->target == PIPE_BUFFER)
+      return;
+   if (ctx->vol_target == prsc)
+      sgx_resource_vol_store(ctx);
+   if (res->bo.va && !res->texture) {
+      sgx_flush_resource_writes(ctx, res);
+      if (sgxws_bo_wait(&res->bo, 2000))
+         fprintf(stderr, "sgx: a render into a sampled buffer did not finish\n");
+   }
+   if (res->texture && res->rendered) {
+      sgx_flush_resource_writes(ctx, res);
+      if (sgxws_bo_wait(&res->bo, 2000))
+         fprintf(stderr, "sgx: a render into a sampled texture did not finish\n");
+      u_foreach_bit (l, res->rendered)
+         sgx_tex_decode_level(res, l);
+      res->rendered = 0;
+   }
+   if (util_format_is_depth_or_stencil(prsc->format))
+      zls_sync_for_map(ctx, res);
+}
+
 static void *
 sgx_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
                  unsigned level, unsigned usage, const struct pipe_box *box,

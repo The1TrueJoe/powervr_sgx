@@ -250,6 +250,10 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
       if (s == MESA_SHADER_VERTEX && sgx_vtf())
          caps->max_texture_samplers = caps->max_sampler_views =
             SGX_K_SIZE_UNITS;
+      /* the SGX530's: the draw module samples them on the CPU
+       * (sgx_draw530_vtf) */
+      if (s == MESA_SHADER_VERTEX && f->host_tiled && sgx_draw530_vtf())
+         caps->max_texture_samplers = caps->max_sampler_views = f->samplers;
       if (s == MESA_SHADER_FRAGMENT) {
          caps->max_texture_samplers = caps->max_sampler_views = f->samplers;
          /* mediump and lowp in 16 bits (F16 iteration, fmad16, F16/C10
