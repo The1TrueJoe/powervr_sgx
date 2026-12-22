@@ -69,6 +69,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "SGX545: frame rings of ~20 MB a slot a context from the start, as before #358, not chunks that start small and grow"},
    {"nativeints", SGX_DEBUG_NATIVE_INTS,
     "GLSL 1.10/1.20 and GLSL ES 1.00 programs get the native integers too, not floats (#336)"},
+   {"nozskeep", SGX_DEBUG_NO_ZS_KEEP,
+    "a frame ends when its depth/stencil buffer is unbound (and again when it is bound again), as before #72, not only when another one is bound"},
    {"nomrt", SGX_DEBUG_NO_MRT,
     "one colour buffer, as before MRT (a draw a pass a buffer, H1: a second PBE emit hangs the GPU)"},
    {"noubo", SGX_DEBUG_NO_UBO,

@@ -229,6 +229,21 @@ frame_samples(const struct sgx_context *ctx)
    return MAX3(res ? res->nr_samples : 1, cbuf->nr_samples, 1);
 }
 
+/* A frame whose depth/stencil buffer is unbound (Wine's draws with depth
+ * off, #72) goes on rather than ending: draws without one neither test nor
+ * write depth or stencil (depth_func, build_stencil), so the tiles keep the
+ * recorded buffer's, which the render stores, and bound again the frame
+ * goes on as before.  Another buffer, or another render target set (the
+ * framebuffer's size changed), ends it. */
+static bool
+keep_zs(const struct sgx_context *ctx, const struct sgx_resource *zs,
+        const struct sgxws_rt *rt)
+{
+   return !(sgx_drv_debug & SGX_DEBUG_NO_ZS_KEEP) &&
+          !sgx_screen(ctx->base.screen)->core->host_tiled &&
+          rt == ctx->recording_rt && (!zs || zs == ctx->recording_zs);
+}
+
 /* start (or continue) the frame into colour buffer 0; called with the lock
  * held.  zs_cleared: the caller clears all of the depth/stencil buffer, so a
  * render that starts here needn't load it. */
@@ -300,6 +315,7 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
            : NULL;
    bool clears_only = sgx_recording(ctx) && ctx->frame_clears &&
                       sgxws_frame_objects(ctx->hw) == ctx->frame_clears;
+   bool keep = false;
 
    if (sgx_recording(ctx) &&
        (ctx->recording != target_res ||
@@ -312,6 +328,16 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
       ctx->recording = NULL; /* sgxws_begin flushes the other frame */
       ctx->stats.fl_switch++;
       ctx->stats.fl_switch_clear += clears_only;
+   } else if (sgx_recording(ctx) && ctx->recording_zs != zs &&
+              keep_zs(ctx, zs, rt)) {
+      /* the frame goes on, its depth and stencil the recorded buffer's */
+      if (ctx->bound_zs != zs) {
+         SGX_DBG(SYNC, "depth/stencil buffer unbound under %s %ux%u: the frame goes on\n",
+                 util_format_short_name(res->base.format), res->base.width0,
+                 res->base.height0);
+         ctx->stats.zs_kept++;
+      }
+      keep = true;
    } else if (sgx_recording(ctx) && ctx->recording_zs != zs) {
       SGX_DBG(SYNC, "depth/stencil buffer switch under %s %ux%u\n",
               util_format_short_name(res->base.format), res->base.width0,
@@ -329,7 +355,10 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
    if (sgxws_begin(ctx->hw, rt, &t))
       return false;
    ctx->recording = target_res;
-   ctx->recording_zs = zs;
+   if (!keep)
+      ctx->recording_zs = zs;
+   ctx->bound_zs = zs;
+   ctx->recording_rt = rt;
    ctx->recording_plane = ctx->rt_plane;
    /* rendered into: stored back into the volume's layer when the
     * framebuffer leaves it or the volume is read (sgx_resource_vol_store) */
