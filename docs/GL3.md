@@ -920,12 +920,12 @@ dEQP-GLES3, the full mustpass (44,768), on dev 6be9103a with no switch
 says the sRGB three now end in under 5 s, so that list can be checked
 again.
 
-Against dev 5f73fe31 (2026-12-21): 190 fail and 3 timeouts went to pass
-or skip. The 121 skips that now pass are transform feedback past 40
-components (#449, patch 0020). The six `shaders.metamorphic` cases pass with the
-graphicsfuzz data (#469). 10 cases went from pass to fail (groups 1 and
-2) and 21 from pass to warn, all in `builtin_functions.precision`. The
-35 that don't pass, by likely cause:
+Against dev 5f73fe31 (2026-12-21): 190 fails went to pass and the 3
+timeouts to skip. The 121 skips that now pass are transform feedback past
+40 components (#449, patch 0020). The six `shaders.metamorphic` cases
+pass with the graphicsfuzz data (#469). 10 cases went from pass to fail
+(groups 1 and 2), and 21 went from pass to warn, all in
+`builtin_functions.precision`. The 35 that don't pass, by likely cause:
 
 | group | cases | likely cause | who |
 |---|---:|---|---|
