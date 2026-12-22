@@ -1158,7 +1158,9 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
 
    base = h->pb[c->slot].va;
    w = h->pb[c->slot].map;
-   memset(w, 0, end);
+   /* write-combined: zero only the fixed blocks (words below them all set,
+    * but padding the core doesn't read) */
+   memset(w, 0, HT_HEADERS);
    if (h->n_sa_data)
       memcpy(w + sa_at / 4, h->sa_data, h->n_sa_data * 4);
    for (unsigned i = 0; i < h->n_relocs; i++)
@@ -1302,7 +1304,6 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    for (unsigned m = 0; m < 4; m++) {
       const unsigned x0 = m & 1 ? mx : 0, x1 = m & 1 ? nx : MIN2(mx, nx);
       const unsigned y0 = m & 2 ? my : 0, y1 = m & 2 ? ny : MIN2(my, ny);
-      uint32_t *r = NULL;
 
       for (unsigned y = y0; y < y1; y++)
          for (unsigned x = x0; x < x1; x++) {
@@ -1315,19 +1316,24 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
                w[at[i] / 4 + b * (HT_BLOCK / 4) + 14] = 0x80000000;
                w[at[i] / 4 + b * (HT_BLOCK / 4) + 15] = at[i] + (b + 1) * HT_BLOCK;
             }
-            w[at[i] / 4 + last * (HT_BLOCK / 4) +
-              ((cnt[i] - 1) % HT_BLOCK_ENTRIES + 1) * 2] = 0xc0000000;
-            r = w + HT_HEADERS / 4 + 3 * k++;
-            /* (macrotile m is the 4x4 grid's 0, 3, 12 or 15) */
+            uint32_t *end_entry = w + at[i] / 4 + last * (HT_BLOCK / 4) +
+                                  ((cnt[i] - 1) % HT_BLOCK_ENTRIES + 1) * 2;
+
+            /* (the PB isn't zeroed first: the end's second word too) */
+            end_entry[0] = 0xc0000000;
+            end_entry[1] = 0;
+            uint32_t *r = w + HT_HEADERS / 4 + 3 * k++;
+
+            /* (macrotile m is the 4x4 grid's 0, 3, 12 or 15; the flags
+             * set as written, no read back: the buffer is write-combined) */
             r[0] = x * (HT_TILE_W / 8) << 16 | y * (HT_TILE_H / 8) |
-                   ((m & 2) * 6 + (m & 1) * 3) << 12;
+                   ((m & 2) * 6 + (m & 1) * 3) << 12 |
+                   (y == y1 - 1 && x == x1 - 1 ? 0x10000000 : 0) |
+                   (k == tiles ? 0x80000000 : 0);
             r[1] = at[i];
             r[2] = 0;
          }
-      if (r)
-         r[0] |= 0x10000000;
    }
-   w[HT_HEADERS / 4 + 3 * (tiles - 1)] |= 0x80000000;
    free(cnt), free(at);
    sgxws_bo_cpu_written(&h->pb[c->slot]);
    if (c->dev->verbose)
