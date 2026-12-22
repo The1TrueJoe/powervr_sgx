@@ -339,6 +339,12 @@ such a program failed at link.
   within 0.5 at every pixel, clipped primitives included (the rounding
   in step 4 needs no more). Same probe: record numbers to 3,071 in a
   piece, with near-plane-clipped triangles.
+- Measured (#449, a CE5300 board): **H-J1 and H-J2 hold.** The piglit
+  cases above, `ext_transform_feedback-max-varyings` and the 63
+  `varying-packing-simple` cases all pass with flat integers and smooth
+  floats in memory; dEQP-GLES3 `transform_feedback` (points, lines,
+  triangles) renders the same with capture on and off. The probe wasn't
+  needed.
 - **H-J3 (not needed): an 11th set.** A draw with TSP word 0 b30-31 set and
   a DOUTI source 11, after one with the vertex program writing 44 words
   of output; a lock-up is the expected result, so only with power to the
@@ -619,9 +625,9 @@ turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
   dEQP-GLES2 against dev: no pass → fail, 319 skip → pass. What it still
   costs on the GL 2.1 piglit list (default switches against all of them, 43
   pass → not pass on the 7,209 tests both run):
-  - [ ] 26 `glsl-1.10` `varying-packing` cases and 2 `glsl-max-varyings`:
-    `bigvary` advertises more varyings than desktop GL can pack (class J
-    below);
+  - [x] 26 `glsl-1.10` `varying-packing` cases and 2 `glsl-max-varyings`:
+    `bigvary` advertised more varyings than desktop GL could pack; the
+    ones past the sets now go through memory (class J, #449);
   - [ ] 7 format subtests go to skip (RGB10, RGB10_A2, SRGB, SRGB8 alpha test
     and blending, `fbo-srgb`);
   - [ ] `generatemipmap` RGB565 NPOT and R3_G3_B2 NPOT,
@@ -658,9 +664,8 @@ turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
   new (#244).
 - [x] `MAX_DRAW_BUFFERS` 8: 4. A draw already runs once a buffer it writes
   (#245).
-- [ ] `MAX_VARYING_COMPONENTS` 64: 32 on desktop GL. The ten coordinate sets
-  hold 40; 16 vectors need the rest through memory (class J, "Varyings
-  past the ten sets").
+- [x] `MAX_VARYING_COMPONENTS` 64. The ten coordinate sets hold 40; the
+  rest go through memory (class J, "Varyings past the ten sets", #449).
 - [x] `MAX_ARRAY_TEXTURE_LAYERS` 256, 16 vertex and fragment texture units,
   32 combined, 12 uniform blocks a stage, 2^27 buffer texels, 8 clip
   distances, `MAX_SAMPLES` 4.
@@ -682,7 +687,7 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 | G | 10 | limits (above) | J only, below |
 | H | 10 | compiler: `isinf` (6) and `isnan`, open-coded `bitfieldReverse`, a `uint` loop that wraps, `fs-discard-exit-2`; `varying-packing-mixed-types` is D and J (flat varyings packed to the limit) | 2 left, below |
 | I | 3+1 | `BindFragDataLocation` / `GetFragDataLocation` (each stops at `MAX_DRAW_BUFFERS` < 8); `gl30basic` aborts | fixed, below |
-| J | — | desktop GL's 64 varying components (above) | design: "Varyings past the ten sets" |
+| J | — | desktop GL's 64 varying components (above) | #449: `minmax` 3.0/3.1, `built-in constants` 1.30/1.40, `varying-packing-mixed-types` and 24 `varying-packing-simple` integer cases fail → pass |
 
 Class F passes on dev 1933fba3 with no switches (2026-12-21, under Xorg/GLX,
 each test alone): all 15 that failed on 44f883b4 (`position` `range`,
@@ -1398,12 +1403,9 @@ dev 0c90066b, 2026-12-08):
   `fsat` in the shader when GL's clamp state asks. The driver had no clamp
   before (it ignored the rasterizer's). Mesa leaves the extension out of
   core contexts and doesn't gate them on it.
-- Limits GL 3.x asks for that Mesa doesn't check, still short:
-  - 64 varying components: 32 (`bigvary` raises ES 3.0's count only;
-    class J).
-
-  Met: 1024 fragment uniform components (#244), 8 draw buffers (#245), 256
-  array layers, 16 fragment and vertex texture units, 32 combined, 12
+- Limits GL 3.x asks for that Mesa doesn't check: none still short.
+  Met: 64 varying components (class J, #449), 1024 fragment uniform
+  components (#244), 8 draw buffers (#245), 256 array layers, 16 fragment and vertex texture units, 32 combined, 12
   uniform blocks a stage, 2^27 texels a buffer texture, 2048 for a
   rectangle texture, 8 clip distances.
 
