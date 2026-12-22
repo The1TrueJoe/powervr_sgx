@@ -99,8 +99,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "highp exp2 (and so exp, pow, sinh, tanh) exact near one, 1 + x*ln2 where the hardware returns 1.0 (four more instructions each)"},
    {"shadowpcf", SGX_DEBUG_SHADOW_PCF,
     "a LINEAR shadow sample's four compares filtered in the shader (percentage closer, as ES 3.0 asks), not one compare of the nearest texel: about 4x the sample's cost (docs/GL3.md; also driconf sgx_shadow_pcf)"},
-   {"norm16", SGX_DEBUG_NORM16,
-    "16-bit norm textures (GL 3.0's R16, RG16, RGBA16, GL 3.1's snorm ones) kept at 16 bits as F32 planes, filtered in the shader, R16, RG16 and RGBA16 rendered: not stored as 8-bit ones; turns on ARB_ES3_compatibility (desktop) and EXT_texture_norm16 (ES)"},
+   {"nonorm16", SGX_DEBUG_NO_NORM16,
+    "16-bit norm textures (GL 3.0's R16, RG16, RGBA16, GL 3.1's snorm ones) stored as 8-bit ones, as 0.2.x did, not at 16 bits (F32 planes, rendered a pass a channel, sampled from a copy the TPU filters); and so no ARB_ES3_compatibility (desktop) or EXT_texture_norm16 (ES)"},
    {"flatmixed", SGX_DEBUG_FLAT_MIXED,
     "flat outputs computed from inputs that interpolated outputs or the position also read: the provoking vertex's value (the vertex program goes twice, the draw gathered on the CPU), not interpolated"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
@@ -559,7 +559,7 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
               * the program (rt_unorm): GL 3.0 and ES 3.0 render it */
              format == PIPE_FORMAT_R10G10B10A2_UNORM ||
              /* 16-bit unorm the same way, at 16-bit steps (GL 3.0's
-              * R16, RG16, RGBA16): with norm16 */
+              * R16, RG16, RGBA16): unless nonorm16 */
              (sgx_norm16() && (format == PIPE_FORMAT_R16_UNORM ||
                                format == PIPE_FORMAT_R16G16_UNORM ||
                                format == PIPE_FORMAT_R16G16B16A16_UNORM)) ||
@@ -626,12 +626,11 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
    if ((usage & PIPE_BIND_SAMPLER_VIEW) && !sgx_tex_format(format) &&
        !(usage & PIPE_BIND_RENDER_TARGET))
       return false;
-   /* 16-bit norm R and RG: st's ETC2 EAC stand-ins, which it creates
-    * without asking (st_mesa_format_to_pipe_format).  Answered no, so st
-    * keeps GL_R16 and GL_RG16 textures on a format that renders (GL 3.0),
-    * and ARB_ES3_compatibility stays off on desktop; RGBA16 isn't sampled
-    * or rendered either.  With norm16 they are, as F32 planes, R16, RG16
-    * and RGBA16 rendered too (not as texture buffers) */
+   /* 16-bit norm: F32 planes, R16, RG16 and RGBA16 rendered too, sampled
+    * from a copy the TPU filters (sgx_tex_srgb16); not as texture buffers.
+    * With nonorm16 all six are answered no, so st stores them as 8-bit
+    * ones (R and RG are also st's ETC2 EAC stand-ins, which it creates
+    * without asking: st_mesa_format_to_pipe_format) */
    if ((format == PIPE_FORMAT_R16_UNORM || format == PIPE_FORMAT_R16G16_UNORM ||
         format == PIPE_FORMAT_R16_SNORM || format == PIPE_FORMAT_R16G16_SNORM) &&
        (!sgx_norm16() ||
