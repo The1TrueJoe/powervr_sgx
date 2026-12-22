@@ -58,6 +58,7 @@
 #define SGX_DEBUG_NO_INST_BATCH      (1ull << 41)
 #define SGX_DEBUG_NORM16             (1ull << 42)
 #define SGX_DEBUG_FLAT_MIXED         (1ull << 43)
+#define SGX_DEBUG_NO_ZS_KEEP         (1ull << 44)
 #define SGX_DEBUG_NO_SUBDATA_KEEP    (1ull << 45)
 #define SGX_DEBUG_NO_LAZY_CLEAR      (1ull << 46)
 

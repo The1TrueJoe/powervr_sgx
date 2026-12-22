@@ -72,6 +72,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "GLSL 1.10/1.20 and GLSL ES 1.00 programs get the native integers too, not floats (#336)"},
    {"nolazyclear", SGX_DEBUG_NO_LAZY_CLEAR,
     "a clear of all of a render target it isn't drawing into is a render of its own at once, as before #72, not held for the next render into it"},
+   {"nozskeep", SGX_DEBUG_NO_ZS_KEEP,
+    "a frame ends when its depth/stencil buffer is unbound (and again when it is bound again), as before #72, not only when another one is bound"},
    {"nosubdatakeep", SGX_DEBUG_NO_SUBDATA_KEEP,
     "a synchronized buffer write (glBufferSubData) drops a device copy renders still read, all of it copied anew at the next draw, not only when they read the bytes written"},
    {"nomrt", SGX_DEBUG_NO_MRT,
