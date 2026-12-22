@@ -118,8 +118,8 @@ static unsigned long pool_drain(struct pvrsgx_device *sdev, unsigned long n)
 	unsigned long done = 0;
 
 	while (done < n) {
-		unsigned int k = pvrsgx_pool_take(sdev, batch,
-						  min_t(unsigned long, n - done, ARRAY_SIZE(batch)));
+		unsigned int m = min_t(unsigned long, n - done, ARRAY_SIZE(batch));
+		unsigned int k = pvrsgx_pool_take(sdev, batch, m);
 
 		if (!k)
 			break;
