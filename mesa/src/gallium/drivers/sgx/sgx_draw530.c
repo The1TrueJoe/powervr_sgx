@@ -53,6 +53,8 @@ struct ht_stage {
    struct sgxws_const_mem mem; /* and those in memory (mem_dwords), if any */
    bool scissored;
    bool visible; /* scissored with the ISP's visible bit (ht_scissor), else cut */
+   bool indexed; /* the draw's indices: only these take the vbuf path, where
+                    shared vertices are made once (a list costs more there) */
    float scissor[4]; /* x0, y0, x1, y1, in window coordinates */
    /* a varying color's program, for a triangle whose color leaves [0, 1]:
     * the core clamps a vertex's color before it interpolates */
@@ -461,8 +463,9 @@ ht_line(struct draw_stage *s, struct prim_header *h)
  * comes as shaded vertices, ht_vtx's layout (ht_vinfo), and the triangles'
  * indices.  Each vertex's words are made once (sgxws_ht_vert) for all its
  * triangles, which go to the winsys as ht_tri's would, culled as the cull
- * stage does, in the same order.  Points, lines, a scissor cut (ht_clip)
- * and clipped vertices' triangles stay on the pipeline */
+ * stage does, in the same order.  Points, lines, a scissor cut (ht_clip),
+ * clipped vertices' triangles and draws without indices stay on the
+ * pipeline */
 struct ht_render {
    struct vbuf_render base;
    struct ht_stage *st;
@@ -511,7 +514,8 @@ ht_vb_need_pipeline(const struct vbuf_render *vr, const struct pipe_rasterizer_s
    const struct ht_stage *st = ((const struct ht_render *)vr)->st;
    const struct draw_context *draw = st->base.draw;
 
-   return u_reduced_prim(prim) != MESA_PRIM_TRIANGLES || (st->scissored && !st->visible) ||
+   return !st->indexed || u_reduced_prim(prim) != MESA_PRIM_TRIANGLES ||
+          (st->scissored && !st->visible) ||
           (rs->poly_stipple_enable && draw->pipeline.pstipple) ||
           rs->fill_front != PIPE_POLYGON_MODE_FILL || rs->fill_back != PIPE_POLYGON_MODE_FILL ||
           rs->offset_point || rs->offset_line || rs->offset_tri || rs->light_twoside ||
@@ -1200,6 +1204,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    } else {
       draw_set_indexes(draw, NULL, 0, 0);
    }
+   st->indexed = info->index_size != 0;
 
    simple_mtx_lock(&screen->lock);
    if (sgx_draw_begin_frame(ctx)) {
