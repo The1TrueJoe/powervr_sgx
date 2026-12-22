@@ -1531,14 +1531,18 @@ spare_dirty_add(struct sgx_tex_copy *sp, unsigned level, unsigned layer,
    sp->n_dirty++;
 }
 
-/* A texture's spares stay within 1 MiB, one at least: up to 15 for a
- * 64 KiB lightmap page, one for a 4 MiB texture */
+/* A texture's spares stay within 8 MiB, one at least: 15 for a lightmap
+ * page, 8 for a 1 MiB atlas updated 8 times a frame (a version each draw
+ * samples), 2 for a 4 MiB video frame; and all textures' within
+ * SGX_SPARE_BYTES_MAX */
+#define SGX_SPARE_BYTES_MAX (64ull << 20)
+
 static unsigned
 sgx_tex_spares_max(struct sgx_resource *res)
 {
    size_t size = align(MAX2(sgx_tex_size(&res->base), 1), 4096);
 
-   return CLAMP((1u << 20) / size, 1, SGX_TEX_SPARES_MAX);
+   return CLAMP((8u << 20) / size, 1, SGX_TEX_SPARES_MAX);
 }
 
 /* an idle spare, a new one, or none (all busy and no room for another) */
@@ -1560,7 +1564,11 @@ spare_get(struct sgx_context *ctx, struct sgx_resource *res, uint32_t done)
    for (unsigned i = 0; i < res->n_spares; i++)
       if (!sgxws_seq_after(res->spare[i].use_seq, done))
          return &res->spare[i];
-   if (res->n_spares == sgx_tex_spares_max(res))
+   if (res->n_spares == sgx_tex_spares_max(res) ||
+       (res->n_spares &&
+        p_atomic_read(&screen->spare_bytes) +
+              align(MAX2(sgx_tex_size(&res->base), 1), 4096) >
+           SGX_SPARE_BYTES_MAX))
       return NULL;
    if (!res->spare) {
       res->spare = calloc(SGX_TEX_SPARES_MAX, sizeof(*res->spare));
@@ -1581,6 +1589,35 @@ spare_get(struct sgx_context *ctx, struct sgx_resource *res, uint32_t done)
    sp->use_seq = 0;
    sp->n_dirty = SGX_ALT_ALL;
    res->n_spares++;
+   return sp;
+}
+
+/* every copy busy: the spare the GPU frees first, once it has (the frame
+ * being recorded sent first when it samples that one), rather than every
+ * render waited for; NULL when the texture takes no spares */
+static struct sgx_tex_copy *
+spare_wait(struct sgx_context *ctx, struct sgx_resource *res)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+   struct sgx_tex_copy *sp = NULL;
+   int e;
+
+   if (res->shared || res->rendered || sgx_recording(ctx) == res)
+      return NULL;
+   for (unsigned i = 0; i < res->n_spares; i++)
+      if (!sp || sgxws_seq_after(sp->use_seq, res->spare[i].use_seq))
+         sp = &res->spare[i];
+   if (!sp)
+      return NULL;
+   if (sp->use_seq == sgxws_next_seq(ctx->hw))
+      sgx_flush_frame(ctx);
+   simple_mtx_lock(&screen->lock);
+   e = sgxws_wait_seq(ctx->hw, sp->use_seq, 2000);
+   simple_mtx_unlock(&screen->lock);
+   if (e) {
+      fprintf(stderr, "sgx: a render sampling a texture did not finish\n");
+      return NULL;
+   }
    return sp;
 }
 
@@ -1610,10 +1647,12 @@ tex_write(struct sgx_context *ctx, struct sgx_resource *res, unsigned level,
       res->srgb16_ok = false;
 
       if (!sp) {
-         /* every copy busy: wait for the renders, then write in place */
          ctx->stats.tex_flushes += ctx->stats.on;
-         sgx_finish(ctx);
+         sp = spare_wait(ctx, res);
       }
+      /* no spare to take: wait for the renders, then write in place */
+      if (!sp)
+         sgx_finish(ctx);
       if (sp) {
          struct sgxws_bo b;
          uint32_t u = res->use_seq;
