@@ -360,6 +360,9 @@ struct sgx_pipe_shader {
     * SGX_K_COVERAGE): GL_SAMPLE_COVERAGE or GL_SAMPLE_ALPHA_TO_COVERAGE on a
     * 4x target */
    bool cov;
+   /* a fragment variant that didn't compile, kept so its key isn't
+    * compiled again every draw (sgx_fs_for returns NULL for it) */
+   bool failed;
    bool reads_tile;
    struct pipe_rt_blend_state rt_blend; /* colormask 0: the epilogue's */
    float rt_blend_color[4];             /* 0 unless a factor reads it */
