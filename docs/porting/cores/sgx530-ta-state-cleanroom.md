@@ -69,7 +69,7 @@ What the bit means is not known (**?**).
 ## 2. The per-draw state update's PDS program (decomp)
 
 Data and code are in the SGX530's 8-word interleave
-([sgx530-vendor-setup.md](sgx530-vendor-setup.md) §2): DS0 words 0-7 in memory words 0-7,
+(`sgx530-vendor-setup.md` (branch `wip/sgx530-frame5`) §2): DS0 words 0-7 in memory words 0-7,
 DS1 words 0-7 in memory words 8-15. The data segment is three rows (12 words), and the code
 follows it.
 
@@ -104,12 +104,12 @@ The width is the largest value up to 16 that divides the block's size. If none d
 width is 16, and the remainder goes in a second DMA to the next attribute (pa16, …). A
 256-dword chunk is 16 rows of 16, which is the control word `0x01e000ff` with attributes at
 pa0. This agrees with the vendor microkernel's control-block DMA in
-[sgx530-vendor-setup.md](sgx530-vendor-setup.md) §5 (`0x01e0003f`, 4 rows of 16).
+`sgx530-vendor-setup.md` (branch `wip/sgx530-frame5`) §5 (`0x01e0003f`, 4 rows of 16).
 
 **The launch (DOUTU) words for the copy task:**
 
 - **Word 0:** USE code base 10 (the vertex code window), the in-window offset in the
-  16-byte-unit encoding of [sgx530-vendor-setup.md](sgx530-vendor-setup.md) §3, and
+  16-byte-unit encoding of `sgx530-vendor-setup.md` (branch `wip/sgx530-frame5`) §3, and
   **b21 set**.
 - **Word 1 = 0. Word 2 = 0.** The copy task asks for no temporaries. On this core, a task's
   temporary count is word 1 b27-31 (low 5 bits) and word 2 from b0 (the rest), with word 2
