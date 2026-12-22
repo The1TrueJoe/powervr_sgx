@@ -478,6 +478,7 @@ int pvrsgx_kmem_alloc(struct pvrsgx_device *sdev, struct pvrsgx_kmem *km,
 void pvrsgx_kmem_free(struct pvrsgx_device *sdev, struct pvrsgx_kmem *km);
 void pvrsgx_kmem_release(struct pvrsgx_device *sdev, struct pvrsgx_kmem *km);
 int pvrsgx_kmem_pool_init(struct pvrsgx_device *sdev);
+void pvrsgx_bo_pool_default(void);
 bool pvrsgx_bo_pooled(void);
 unsigned int pvrsgx_pool_take(struct pvrsgx_device *sdev, struct page **pages, unsigned int n);
 void pvrsgx_pool_give(struct pvrsgx_device *sdev, struct page **pages, unsigned int n);

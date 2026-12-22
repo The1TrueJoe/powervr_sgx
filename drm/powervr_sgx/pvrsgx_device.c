@@ -11,6 +11,7 @@
 #include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/jiffies.h>
+#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/pci.h>
 #include <linux/shrinker.h>
@@ -51,10 +52,21 @@ int pvrsgx_poll(struct pvrsgx_device *sdev, const u32 *addr, u32 mask, u32 val,
  */
 #define PVRSGX_POOL_MAX 2048 /* pages: 8 MiB */
 
-static unsigned int pvrsgx_bo_pool_mb;
+/* Until pvrsgx_bo_pool_default(): the default, if the module wasn't given one. */
+#define PVRSGX_BO_POOL_AUTO UINT_MAX
+static unsigned int pvrsgx_bo_pool_mb = PVRSGX_BO_POOL_AUTO;
 /* Every device's pool, so a smaller bo_pool_mb can trim them all at once. */
 static LIST_HEAD(pvrsgx_pools);
 static DEFINE_MUTEX(pvrsgx_pools_lock);
+
+/* At module load: 1/32 of RAM, at most 64 MiB (32 MiB on a 1 GiB board), on x86 only. */
+void pvrsgx_bo_pool_default(void)
+{
+	unsigned long mb = totalram_pages() >> (25 - PAGE_SHIFT);
+
+	if (READ_ONCE(pvrsgx_bo_pool_mb) == PVRSGX_BO_POOL_AUTO)
+		WRITE_ONCE(pvrsgx_bo_pool_mb, IS_ENABLED(CONFIG_X86) ? min(mb, 64UL) : 0);
+}
 
 bool pvrsgx_bo_pooled(void)
 {
@@ -156,7 +168,7 @@ static const struct kernel_param_ops bo_pool_mb_ops = {
 };
 module_param_cb(bo_pool_mb, &bo_pool_mb_ops, &pvrsgx_bo_pool_mb, 0644);
 MODULE_PARM_DESC(bo_pool_mb,
-		 "Back new objects with pooled write-combined pages, keeping up to this many MiB more between them (x86; 0: shmem)");
+		 "Back new objects with pooled write-combined pages, keeping up to this many MiB more between them (x86; default 1/32 of RAM, at most 64; 0: shmem)");
 
 static unsigned long pool_count(struct shrinker *s, struct shrink_control *sc)
 {
