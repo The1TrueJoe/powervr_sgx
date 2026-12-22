@@ -791,7 +791,7 @@ lower_plane_handle(nir_builder *b, nir_tex_instr *tex, void *data)
 #define SGX_STATE_ROOM 16
 
 /* EXPERIMENT (not for merge): SGX_SPILL_X bits, with spill: 1 cubes,
- * 2 non-planar 2D, 4 texelFetch (txf) too */
+ * 2 non-planar 2D, 4 texelFetch (txf), 8 explicit gradients (txd) too */
 static unsigned
 spill_x(void)
 {
@@ -821,7 +821,8 @@ state_from_consts(const nir_tex_instr *tex, bool spill)
           nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) < 0 &&
           (tex->op == nir_texop_tex || tex->op == nir_texop_txb ||
            tex->op == nir_texop_txl ||
-           ((x & 4) && tex->op == nir_texop_txf));
+           ((x & 4) && tex->op == nir_texop_txf) ||
+           ((x & 8) && tex->op == nir_texop_txd));
 }
 
 static bool
