@@ -615,6 +615,8 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
       free(impl);
       return e;
    }
+   d->bo_new_bytes += bytes;
+   d->bo_new_max = MAX2(d->bo_new_max, (uint32_t)bytes);
    if (code) {
       impl->map = calloc(1, bytes);
       e = impl->map ? 0 : -ENOMEM;
@@ -1183,8 +1185,8 @@ cache_ranges(struct sgxws_ctx *c, const struct shared_use *sh, unsigned n_sh,
 }
 
 /* A host-tiled frame's transfers, n_parts of them: part k reads the region
- * headers at ext's address + k * stride (at most 16 a transfer:
- * sgx_frame530.c).  They go in batches the kernel takes; the waits go on
+ * headers at ext's address + k * stride (sgx_frame530.c builds one part
+ * for the whole frame).  They go in batches the kernel takes; the waits go on
  * the first, the signals on the last, so the frame's point is its last
  * part's.  One part submits ops as they are. */
 #define HT_JOBS_PER_SUBMIT 64

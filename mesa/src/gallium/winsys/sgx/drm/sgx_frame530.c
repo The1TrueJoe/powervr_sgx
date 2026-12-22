@@ -41,8 +41,6 @@
 #define HT_MAX_PROGS 16     /* a frame's compiled programs */
 #define HT_TILE_W 16
 #define HT_TILE_H 16
-#define HT_PART_TILES 16    /* region headers a transfer takes: a 17th stalls
-                               the 3D, so a frame is a transfer per 16 tiles */
 #define HT_PAGE 4096        /* an object block crossing one stalls the 3D */
 #define HT_BLOCK 64         /* a stream block: 7 entries, then the end or a
                                link; an 8th entry stalls the 3D */
@@ -1293,27 +1291,43 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
             st[1] = tri->obj / 4 + tri_isp(h, tri);
          }
    }
-   /* a region header per tile, row by row at 8-pixel positions; each
-    * transfer's 16 (HT_PART_TILES) end with b31 and b28 on the last */
-   for (unsigned i = 0; i < tiles; i++) {
-      uint32_t *r = w + HT_HEADERS / 4 + 3 * i;
-      unsigned last = (cnt[i] - 1) / HT_BLOCK_ENTRIES;
+   /* a region header per tile, at 8-pixel positions, grouped by macrotile
+    * as the stock's render is (sgx530-3d-setup-cleanroom.md): the columns
+    * and rows split at half the tiles rounded up to 4, the number in
+    * b12-15, b28 on each macrotile's last header and b31 on the frame's.
+    * One transfer takes them all */
+   const unsigned mx = align(DIV_ROUND_UP(nx, 2), 4), my = align(DIV_ROUND_UP(ny, 2), 4);
+   unsigned k = 0;
 
-      /* each full block's link (the pair 0x80000000, the next block's
-       * byte offset), then the end after the last entry */
-      for (unsigned b = 0; b < last; b++) {
-         w[at[i] / 4 + b * (HT_BLOCK / 4) + 14] = 0x80000000;
-         w[at[i] / 4 + b * (HT_BLOCK / 4) + 15] = at[i] + (b + 1) * HT_BLOCK;
-      }
-      w[at[i] / 4 + last * (HT_BLOCK / 4) + ((cnt[i] - 1) % HT_BLOCK_ENTRIES + 1) * 2] =
-         0xc0000000;
-      r[0] = (i % nx) * (HT_TILE_W / 8) << 16 | (i / nx) * (HT_TILE_H / 8);
-      r[1] = at[i];
-      r[2] = 0;
+   for (unsigned m = 0; m < 4; m++) {
+      const unsigned x0 = m & 1 ? mx : 0, x1 = m & 1 ? nx : MIN2(mx, nx);
+      const unsigned y0 = m & 2 ? my : 0, y1 = m & 2 ? ny : MIN2(my, ny);
+      uint32_t *r = NULL;
+
+      for (unsigned y = y0; y < y1; y++)
+         for (unsigned x = x0; x < x1; x++) {
+            const unsigned i = y * nx + x;
+            const unsigned last = (cnt[i] - 1) / HT_BLOCK_ENTRIES;
+
+            /* each full block's link (the pair 0x80000000, the next
+             * block's byte offset), then the end after the last entry */
+            for (unsigned b = 0; b < last; b++) {
+               w[at[i] / 4 + b * (HT_BLOCK / 4) + 14] = 0x80000000;
+               w[at[i] / 4 + b * (HT_BLOCK / 4) + 15] = at[i] + (b + 1) * HT_BLOCK;
+            }
+            w[at[i] / 4 + last * (HT_BLOCK / 4) +
+              ((cnt[i] - 1) % HT_BLOCK_ENTRIES + 1) * 2] = 0xc0000000;
+            r = w + HT_HEADERS / 4 + 3 * k++;
+            /* (macrotile m is the 4x4 grid's 0, 3, 12 or 15) */
+            r[0] = x * (HT_TILE_W / 8) << 16 | y * (HT_TILE_H / 8) |
+                   ((m & 2) * 6 + (m & 1) * 3) << 12;
+            r[1] = at[i];
+            r[2] = 0;
+         }
+      if (r)
+         r[0] |= 0x10000000;
    }
-   for (unsigned i = HT_PART_TILES - 1; i < tiles - 1; i += HT_PART_TILES)
-      w[HT_HEADERS / 4 + 3 * i] |= 0x90000000;
-   w[HT_HEADERS / 4 + 3 * (tiles - 1)] |= 0x90000000;
+   w[HT_HEADERS / 4 + 3 * (tiles - 1)] |= 0x80000000;
    free(cnt), free(at);
    sgxws_bo_cpu_written(&h->pb[c->slot]);
    if (c->dev->verbose)
@@ -1323,8 +1337,8 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    j->bg_block = base + HT_BG;
    j->pixel_event = pixel_event(c, base + HT_PBE, &j->pixel_event_rows);
    j->region_headers = base + HT_HEADERS;
-   j->n_parts = DIV_ROUND_UP(tiles, HT_PART_TILES);
-   j->part_stride = HT_PART_TILES * 12;
+   j->n_parts = 1;
+   j->part_stride = 0;
    j->last_tile_x = nx - 1;
    j->last_tile_y = ny - 1;
    j->bg_depth = h->clear_depth;

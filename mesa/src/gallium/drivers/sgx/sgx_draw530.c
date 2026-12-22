@@ -58,6 +58,7 @@ struct ht_stage {
    int psize;  /* gl_PointSize's output, else -1 */
    bool front; /* the front's ISP words are [1] (ht_quad) */
    bool pntc;  /* the program's set 0 is gl_PointCoord (ht_point) */
+   int fc_set; /* the program's set that is gl_FragCoord (ht_emit), else -1 */
    /* gl_FrontFacing's SA word, st->sa[face_sa], per triangle (ht_emit),
     * else -1; a quad's (a point's, a line's) always front */
    int face_sa;
@@ -91,6 +92,16 @@ ht_emit(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
       memcpy(xyz[i], t[i]->v, sizeof(xyz[i]));
    if (st->prog) {
       const float *v[3] = {a->v + 4, b->v + 4, c->v + 4};
+      float fc[3][HT_ATTRS];
+
+      /* gl_FragCoord: each corner's own x, y, z and 1/w, after any cut */
+      if (st->fc_set >= 0) {
+         for (int i = 0; i < 3; i++) {
+            memcpy(fc[i], t[i]->v + 4, sizeof(fc[i]));
+            memcpy(fc[i] + 4 * st->fc_set, xyz[i], sizeof(xyz[i]));
+            v[i] = fc[i];
+         }
+      }
 
       /* gl_FrontFacing: the program's g16 b0 reads 0 for both windings of
        * our objects (STATE.md "SGX530 gl_FrontFacing"), so sa5 is the face,
@@ -944,13 +955,18 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       st->prog = kind == SGX_SHADER_COMPILED ? fs : NULL;
       st->pntc = st->prog && fs->ht_slot[0] == SGX_HT_SLOT_PNTC &&
                  ctx->rasterizer->base.point_quad_rasterization;
+      st->fc_set = -1;
+      for (unsigned s = 0; st->prog && s < fs->ht_prog.n_sets / 2; s++)
+         if (fs->ht_slot[s] == SGX_HT_SLOT_FRAGCOORD)
+            st->fc_set = s;
       sgxws_ht_state(ctx->hw, isp);
       /* its constants in memory, the block's address in its base words */
       sgxws_ht_const_mem(ctx->hw,
                          kind == SGX_SHADER_COMPILED && st->mem.dwords ? &st->mem : NULL,
                          st->prog_hw.sa_base);
       for (unsigned s = 0; st->prog && s < fs->ht_prog.n_sets / 2; s++)
-         st->set_out[s] = fs->ht_slot[s] == 0xff || fs->ht_slot[s] == SGX_HT_SLOT_PNTC
+         st->set_out[s] = fs->ht_slot[s] == 0xff || fs->ht_slot[s] == SGX_HT_SLOT_PNTC ||
+                                fs->ht_slot[s] == SGX_HT_SLOT_FRAGCOORD
                              ? -1
                              : find_output(draw, VARYING_SLOT_VAR0 + fs->ht_slot[s]);
       if (st->textured)

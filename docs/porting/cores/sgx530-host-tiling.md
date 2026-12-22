@@ -22,14 +22,19 @@ own pixel program over the background object, and the render completes
 - **Render type 0** (`ISP_RENDER` 0x404 = 0). `ISP_RGN_BASE` (0x408) holds the address of the
   region headers. `BIF_3D_REQ_BASE` (0xcac) is the buffer's base; stream and object offsets
   count from it.
-- **Region headers**, 12 bytes per tile, row by row (the stock frame's layout, O):
-  - word 0: `x/8 << 16 | y/8`, the tile's position in 8-pixel units;
+- **Region headers**, 12 bytes per tile, grouped by macrotile as the stock's render is
+  ([sgx530-3d-setup-cleanroom.md](sgx530-3d-setup-cleanroom.md) §3-4):
+  - word 0: `x/8 << 16 | y/8`, the tile's position in 8-pixel units, with the macrotile
+    number in b12-15, b28 on each macrotile's last header and b31 on the frame's last;
   - word 1: the stream's byte offset;
   - word 2: 0.
 
-  The last header also sets b31|b28. A transfer takes at most **16 headers**: any 16 tiles
-  render, and a 17th stalls the 3D after the 16th (C,
-  [log](../../log/entries/2026-12-02-2200-sgx530-mesa-clear-frame.md)).
+  The columns and rows split at half the tiles rounded up to 4, so a frame has up to four
+  macrotiles (numbers 0, 3, 12 and 15). One transfer takes the whole frame (C, 2026-12-22:
+  800x480 at 30 ms a fill against 80 ms in 94 transfers of 16 headers). The 16-header limit
+  noted on 2026-12-02 was not a count: transfers of 32, 64 and 256 headers render too. 17 does
+  not (nothing drawn, no stall), likely because a part starting 204 bytes on is not 64-byte
+  aligned.
 - **The clear as an object, first in every tile's stream** (one triangle from (0,0) to
   (2w,0) and (0,2h), as the stock driver draws it). With the background object visible beside
   another object, the 3D stalls. Render targets are linear: the PBE ignores the side word's
