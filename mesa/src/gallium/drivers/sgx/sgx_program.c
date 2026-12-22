@@ -3107,11 +3107,13 @@ lower_plane_filter_one(nir_builder *b, nir_tex_instr *tex,
    if (mipped && mip_lin) {
       nir_def *w = nir_bcsel(b, nir_flt(b, nir_imm_float(b, mag_top), lod),
                              mw, nir_imm_float(b, 0.0f));
-      /* (not around an array's level-state taps: lower_tex_array reads a
-       * quad's four layers only outside divergent flow) */
-      bool lvl_array = array && (d->npot >> u & 1);
-      nir_if *nif = lvl_array ? NULL
-                              : nir_push_if(b, nir_flt(b, nir_imm_float(b, 0.0f), w));
+      /* (not around a 2D array's taps, with or without a level table:
+       * lower_tex_array gives each pixel of a quad its own layer only
+       * outside divergent flow, and in the branch a quad whose layers
+       * differ read one; dEQP-GLES3 filtering.2d_array.formats float
+       * *_mipmap_linear) */
+      nir_if *nif = array ? NULL
+                          : nir_push_if(b, nir_flt(b, nir_imm_float(b, 0.0f), w));
       nir_def *l1r = plane_texels(b, tex, coord, fn, fu, fv, st, sz, off,
                                   rect, array, cube, volume, l1, min_lin, d);
       unsigned n = tex->def.num_components;

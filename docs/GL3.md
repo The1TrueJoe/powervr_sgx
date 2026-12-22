@@ -907,88 +907,46 @@ on 778 piglit tests, none on dEQP-GLES2.
   `linear_mipmap_linear` filtering of `r11f_g11f_b10f`, `rgb9_e5`, `rgba16f`
   and `srgb8_alpha8`: on ac28cf9d each job page-faulted at address 0 and the
   GPU reset.
-  (On dev 613141d6 with the switches: 39,239 pass, 3,593 fail.) Now 35
-  left, on dev 6be9103a: "ES 3.0 remaining" below.
+  (On dev 613141d6 with the switches: 39,239 pass, 3,593 fail.) Now 10
+  left, on dev c538f14e: "ES 3.0 remaining" below.
 
 ### ES 3.0 remaining
 
-dEQP-GLES3, the full mustpass (44,768), on dev 6be9103a with no switch
+dEQP-GLES3, the full mustpass (44,768), on dev c538f14e with no switch
 (installed kernel 7.3.3, a CE5300 board, 2026-12-22, deqp-runner, jobs of
-50, the CI kit's dEQP data): 44,124 pass, 34 fail, no timeout, 1 flake,
-386 warn, 223 skip. No restart, no GPU fault. The six 3D
-`linear_mipmap_linear` cases then in `sgx-gles3-skips.txt` were skipped.
-On dev 3750fadd all six pass in 0.7 to 3.1 s each (#488), so the skips
-list is now empty.
+50, the CI kit's dEQP data, no skips list): 44,179 pass, 9 fail, no
+timeout, 1 flake, 362 warn, 217 skip. No restart, no GPU fault.
 
-Against dev 5f73fe31 (2026-12-21): 190 fails went to pass and the 3
-timeouts to skip. The 121 skips that now pass are transform feedback past
-40 components (#449, patch 0020). The six `shaders.metamorphic` cases
-pass with the graphicsfuzz data (#469). 10 cases went from pass to fail
-(groups 1 and 2), and 21 went from pass to warn, all in
-`builtin_functions.precision`. The 35 that don't pass, by likely cause:
+Against dev 6be9103a (the same day's earlier run, 34 fail): no case went
+from pass to fail. 25 fails now pass: highp float precision (8) and
+`packUnorm2x16` (2) with mesa patch 0020 dropped (#516), the float 2D
+array `*_mipmap_linear` cases (6, #518), 6 of the 15 `texture.units`
+cases (#478), the cube `base_level` cases (2, #498) and the 16-bit depth
+blit (1, #501). 24 warnings now pass (`builtin_functions.precision`: the
+21 that 0020 caused and 3 `mix.mediump_fragment`), and so do the six 3D
+`linear_mipmap_linear` cases that were skipped. The 10 that don't pass:
 
 | group | cases | likely cause | who |
 |---|---:|---|---|
-| 1 highp float precision | 8 | new: flat float varyings, mesa patch 0020 | fixed (patch 0020 dropped) |
-| 2 `packUnorm2x16`, fragment | 2 | new: the same cause | fixed with 1 |
-| 3 texture units | 15 | more texture states than SA holds | fixed (#478, #524) |
-| 4 2D array float formats, mipmapped | 6 | the filter between levels | open |
-| 5 cube base level | 2 | class A | taken (class A) |
-| 6 depth blit | 1 | a scaled 16-bit depth blit | fixed (#501, after 6be9103a) |
-| 7 flake | 1 | `matrix.mul` `mat3_mat4x3`, lowp this time | open |
+| 1 texture units | 9 | cube and explicit-gradient states that don't fit in SA | fixed (#524) |
+| 2 flake | 1 | `matrix.mul.dynamic.*_mat3_mat4x3_vertex`, highp this time | open |
 
 Every case, by group: `mesa/src/gallium/drivers/sgx/ci/sgx-gles3-fails.txt`
 (and the flake in `sgx-gles3-flakes.txt`), the expectations
-`mesa/tests/deqp/run-deqp.sh` runs against.
+`mesa/tests/deqp/run-deqp.sh` runs against. The notes on the groups
+fixed since 5f73fe31 are in this file at 3750fadd and at cb138197.
 
-The causes are read from the results, the driver's messages and the code;
-none is bisected or tested on its own yet, unless it says so. The notes on
-the groups fixed since 5f73fe31 (#488's sRGB filtering gate among them)
-are in this file at 3750fadd.
-
-1. `shaders.precision.float.highp_{add,sub,mul,div}_{vertex,fragment}`:
-   these passed on 5f73fe31. They pass their values through `flat`
-   varyings. Patch 0020 (`mesa/patches`, #483) now packs flat floats
-   as floats. The driver iterates a float slot as F32, which doesn't
-   keep a raw word: NaN and denormals change on the way. Before 0020,
-   flat floats traveled as integer rows, two exact 16-bit halves. The
-   21 new precision warnings were the same cause:
-   `transpose.highp_{vertex,fragment}` (12),
-   `faceforward.highp_{vertex,fragment}` (6) and
-   `acos.mediump_fragment.{scalar,vec2,vec3}`.
-   Fixed: patch 0020 is dropped. On a CE5300 board (one boot, dev
-   3750fadd's kit against the same kit without 0020), the 10 fails and
-   21 warnings reproduce on dev, and all 31 pass without 0020. The
-   transform feedback cases 0020 was for keep passing (1,212 pass and
-   108 skip on both): since #449, a layout that doesn't fit the sets
-   spills its flat rows to memory, which keeps every bit. Over
-   `shaders.*`, `transform_feedback.*` and `fragment_out.*` (23,500
-   cases) without 0020: 1 fail (the known `mat3_mat4x3` flake's
-   mediump case) and 1 flake. The `SGX_DEBUG=nir` dumps of 916 linkage,
-   transform feedback and `fragment_out` programs are the same on both
-   kits.
-2. `builtin_functions.pack_unpack.packunorm2x16_{lowp,mediump}_fragment`:
-   these passed on 5f73fe31; the same cause, fixed with 1.
-3. `texture.units.all_units` (`only_2d` 3, 4, 8; `only_3d` 3, 4, 7, 8, 9;
-   `only_cube` 1, 2, 3, 5, 8; `mixed` 6, 7), 15. Earlier runs logged
-   "too many dependent texture states" and "needs SA registers up to
-   sa128" (to sa139) "(sa127 is the last): not drawn". The fix is the
-   one class G's `bound-resource-limits` needed: keep the states that
-   don't fit in memory, and load each into temps before its `smp`
-   (`state_reg`). Fixed: a program that still overflows is compiled again
-   with its 3D (#478), cube and explicit-gradient samples' states from the
-   constants (#524).
-4. `filtering.2d_array.formats.{r11f_g11f_b10f,rgb9_e5,rgba16f}_{linear,nearest}_mipmap_linear`:
-   the filter between levels. The cube and 3D NPOT cases of the old
-   group pass now.
-5. `texture.mipmap.cube.base_level.{linear_linear,linear_nearest}`. The
-   `max_level` cases pass now.
-6. `fbo.blit.depth_stencil.depth_component16_scale`. The
-   `fbo.invalidate` depth blits pass now. Fixed by #501 (the depth
-   buffer's CPU copy puts back only the mapped box), merged after
-   6be9103a, so it is out of the fails list.
-7. `matrix.mul.dynamic.lowp_mat3_mat4x3_vertex` failed once and passed
-   once. On 5f73fe31 it was the `mediump` case.
+1. `texture.units.all_units` (`only_2d` 3, 4, 8; `only_cube` 1, 2, 3,
+   5, 8; `mixed` 7). These programs need more texture state blocks than
+   SA holds. #478 compiles such a program again with its 3D samples'
+   states from the unit's constants, in registers. The rest kept a
+   block per plane in SA: a cube's planar units, and planar units
+   sampled with explicit gradients (the 2D ones). #524 moves those too.
+   The cubes had faulted when moved before: from the constants a plane
+   was the view's 6 layers on, not one face set.
+2. `matrix.mul.dynamic.{lowp,mediump,highp}_mat3_mat4x3_vertex`: one of
+   the three fails once and passes once in a run (5f73fe31 mediump,
+   6be9103a lowp, c538f14e highp). All three are in the flakes list.
 
 ## Status
 
