@@ -3208,13 +3208,13 @@ vtx_unpack(struct sgx_ctx *c, nir_intrinsic_instr *in, int r, unsigned fmt)
       if (!(rd >> k & 1))
          continue;
       /* pck.f32.u8 [scale] takes byte n (/255), pck.f32.s16 half n / 2 */
-      bool s16 = fmt == SGX_VF_SSCALED16_2;
+      bool s16 = fmt == SGX_VF_SSCALED16_2 || fmt == SGX_VF_SSCALED16_4;
       struct sgx_ins *p = ins_alloc(
          c, SGX_INS_ALU, s16 ? SGX_OP_PCK_F32_S16 : SGX_OP_PCK_F32_U8);
       p->nops = 3;
       p->op[0] = vref(t, k);
-      p->op[1] = ref(SGX_F_PA, base);
-      p->op[1].lane = s16                                    ? 2 * comp
+      p->op[1] = ref(SGX_F_PA, base + (s16 ? comp / 2 : 0));
+      p->op[1].lane = s16                                    ? 2 * (comp & 1)
                       : fmt == SGX_VF_BGRA8_4 && !(comp & 1) ? 2 - comp
                                                              : comp;
       p->op[2] = ref(SGX_F_IMM, 0);
@@ -7007,7 +7007,7 @@ struct loop_span {
 static void
 keep_noskip_in_r(struct sgx_ctx *c, unsigned nv, bool *ok)
 {
-   if (c->stage != MESA_SHADER_VERTEX)
+   if (c->stage != MESA_SHADER_VERTEX && c->group_own < 0)
       return;
    list_for_each_entry (struct sgx_ins, i, &c->ins, link) {
       if (!i->noskip)
@@ -8500,6 +8500,8 @@ static const struct debug_named_value sgx_debug_options[] = {
     "Write g17 (or SGX_COMPILER_GREG's g register, or =pack) as the fragment colour word or each captured vertex output"},
    {"noanyloops", SGX_DBG_NO_ANY_LOOPS,
     "Leave loops whose pixels can leave at different trips and that have no bound as they are"},
+   {"fsanyloops", SGX_DBG_FS_ANY_LOOPS,
+    "Run a fragment loop whose pixels leave at different trips and that has no bound until none of its quad's four does, as in vertex programs (an experiment, #279)"},
    {"noubocl", SGX_DBG_NO_UBO_CLAMP,
     "Leave a uniform block load's offset in a register unclamped, and an if around it a branch"},
    {"notexcolor", SGX_DBG_NO_TEX_COLOR,

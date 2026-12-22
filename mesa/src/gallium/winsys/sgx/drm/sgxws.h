@@ -273,11 +273,21 @@ struct sgxws_state {
 /* One vertex DMA (PDS DOUTD, PDS.md, program forms): dwords (1-16)
  * of a vertex from va + index * stride into attribute register reg; with
  * defaults, the components past dwords up to 4 read 0, 0, 0, 1.  block > 0:
- * va is an offset into the draw's copy block block - 1. */
+ * va is an offset into the draw's copy block block - 1.  idx_op: the index
+ * as it is, or index & idx_arg, or index >> idx_arg (a batched draw's
+ * instances: the vertex in an instance, and the instance) */
+enum sgxws_idx_op {
+   SGXWS_IDX = 0,
+   SGXWS_IDX_AND,
+   SGXWS_IDX_SHR,
+};
+
 struct sgxws_fetch {
    uint32_t va, stride;
    uint8_t dwords, reg, block;
    bool defaults;
+   uint8_t idx_op;
+   uint16_t idx_arg;
 };
 
 /* the DMAs a draw may have, its defaults counted */
