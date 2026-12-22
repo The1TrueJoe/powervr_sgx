@@ -8,8 +8,8 @@
  * the TA state-emit programs, the empty task, the clear's and the viewport
  * object's vertex programs, the copy and uniform-colour pixel programs, the
  * position-only vertex programs and the pixel-event tasks. They are assembly
- * text (the isa library's notation), assembled through the isa
- * library when a context is created.
+ * text (the isa library's notation); a context loads their words from
+ * sgx_fixed_words.h, which the compiler test keeps equal to the text.
  */
 #ifndef SGX_FIXED_H
 #define SGX_FIXED_H
@@ -43,6 +43,9 @@ struct sgx_fixed_progs {
 /* Assemble every program into p. False, with a message in err, if a line
  * doesn't assemble. */
 bool sgx_fixed_progs_build(struct sgx_fixed_progs *p, char *err, size_t size);
+
+/* The same programs from sgx_fixed_words.h, without assembling them. */
+void sgx_fixed_progs_load(struct sgx_fixed_progs *p);
 
 #ifdef __cplusplus
 }

@@ -339,6 +339,12 @@ such a program failed at link.
   within 0.5 at every pixel, clipped primitives included (the rounding
   in step 4 needs no more). Same probe: record numbers to 3,071 in a
   piece, with near-plane-clipped triangles.
+- Measured (#449, a CE5300 board): **H-J1 and H-J2 hold.** The piglit
+  cases above, `ext_transform_feedback-max-varyings` and the 63
+  `varying-packing-simple` cases all pass with flat integers and smooth
+  floats in memory; dEQP-GLES3 `transform_feedback` (points, lines,
+  triangles) renders the same with capture on and off. The probe wasn't
+  needed.
 - **H-J3 (not needed): an 11th set.** A draw with TSP word 0 b30-31 set and
   a DOUTI source 11, after one with the vertex program writing 44 words
   of output; a lock-up is the expected result, so only with power to the
@@ -619,15 +625,34 @@ turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
   dEQP-GLES2 against dev: no pass → fail, 319 skip → pass. What it still
   costs on the GL 2.1 piglit list (default switches against all of them, 43
   pass → not pass on the 7,209 tests both run):
-  - [ ] 26 `glsl-1.10` `varying-packing` cases and 2 `glsl-max-varyings`:
-    `bigvary` advertises more varyings than desktop GL can pack (class J
-    below);
-  - [ ] 7 format subtests go to skip (RGB10, RGB10_A2, SRGB, SRGB8 alpha test
-    and blending, `fbo-srgb`);
-  - [ ] `generatemipmap` RGB565 NPOT and R3_G3_B2 NPOT,
-    `user-clip-all-planes`, `sized-texture-format-channels`,
-    `temp-array-indexing` in a loop, and `streaming-texture-leak` (a
-    timeout).
+  - [x] 26 `glsl-1.10` `varying-packing` cases and 2 `glsl-max-varyings`:
+    `bigvary` advertised more varyings than desktop GL could pack; the
+    ones past the sets now go through memory (class J, #449);
+  - [x] 7 format subtests went to skip (RGB10, RGB10_A2, SRGB, SRGB8 alpha
+    test and blending, `fbo-srgb`);
+  - [x] `generatemipmap` RGB565 NPOT and R3_G3_B2 NPOT,
+    `user-clip-all-planes`, `sized-texture-format-channels`: these and the
+    7 pass on dev 89310bcc with the default switches (2026-12-22, a CE5300
+    board, piglit `!opengl 1.0`-`2.1`, the fbo, sRGB and texture lines of
+    the GL 2.1 list and `temp-array-indexing`, 10,780 results). The same
+    run with `SGX_DEBUG=noglsl130` on the same boot passes nothing the
+    default run doesn't, but for the flake below;
+  - [ ] `temp-array-indexing` in a loop: a flake, not a cost of the
+    switches. The vertex loop cases drop a rect now and then (the probe
+    reads the clear colour), about 1 run in 20-70, with and without
+    `noglsl130`; the NIR and the program are the same either way. Not a
+    lost `I1` after an efo chain: with the chain's last efo `nosched` it
+    still dropped 2 in 72. Open;
+  - [ ] `streaming-texture-leak`: not a cost of the switches either. Out of
+    memory in 20 s in both modes: the textures destroyed in a frame waited
+    for its submission, and nothing submitted it. #489.
+
+  Not on dev 89310bcc in either mode, though they passed on the Dec 7 GL
+  2.1 run: `arb_depth_texture` `fbo-generatemipmap-formats` (all four
+  depth formats: 15 where 7 is expected), `fbo-stencil` `copypixels` and
+  `drawpixels` for `STENCIL_INDEX1`/`4`/`8`/`16` (since Dec 8: stencil 0x01
+  where 0x33 is drawn), and `copypixels-draw-sync`, a timeout with three
+  jobs (107 s alone).
 - [x] `tbo` on by default (#262), `notbo` to turn it off. GLSL 1.40
   needs buffer textures, so GL 3.1 does. piglit's buffer-texture lists pass
   with it (97 pass, 11 skip, no fail; "Buffer textures" in "Status").
@@ -658,9 +683,8 @@ turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
   new (#244).
 - [x] `MAX_DRAW_BUFFERS` 8: 4. A draw already runs once a buffer it writes
   (#245).
-- [ ] `MAX_VARYING_COMPONENTS` 64: 32 on desktop GL. The ten coordinate sets
-  hold 40; 16 vectors need the rest through memory (class J, "Varyings
-  past the ten sets").
+- [x] `MAX_VARYING_COMPONENTS` 64. The ten coordinate sets hold 40; the
+  rest go through memory (class J, "Varyings past the ten sets", #449).
 - [x] `MAX_ARRAY_TEXTURE_LAYERS` 256, 16 vertex and fragment texture units,
   32 combined, 12 uniform blocks a stage, 2^27 buffer texels, 8 clip
   distances, `MAX_SAMPLES` 4.
@@ -682,7 +706,7 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 | G | 10 | limits (above) | J only, below |
 | H | 10 | compiler: `isinf` (6) and `isnan`, open-coded `bitfieldReverse`, a `uint` loop that wraps, `fs-discard-exit-2`; `varying-packing-mixed-types` is D and J (flat varyings packed to the limit) | 2 left, below |
 | I | 3+1 | `BindFragDataLocation` / `GetFragDataLocation` (each stops at `MAX_DRAW_BUFFERS` < 8); `gl30basic` aborts | fixed, below |
-| J | — | desktop GL's 64 varying components (above) | design: "Varyings past the ten sets" |
+| J | — | desktop GL's 64 varying components (above) | #449: `minmax` 3.0/3.1, `built-in constants` 1.30/1.40, `varying-packing-mixed-types` and 24 `varying-packing-simple` integer cases fail → pass |
 
 Class F passes on dev 1933fba3 with no switches (2026-12-21, under Xorg/GLX,
 each test alone): all 15 that failed on 44f883b4 (`position` `range`,
@@ -772,11 +796,15 @@ and 8 `textureSize`.
   `texture_functions` 445 → 541 of 586 on dev adea4e0b; the 45 left fail
   without an offset too (vertex `textureGrad`, float 2D-array and 3D LOD,
   `samplerCubeShadow`). SGX545 only
-- [ ] A `1DShadow` and `1DArrayShadow` (taken: GL 3.1 session, 2026-12-21): every comparison fails, the base
-  level and MAX_LEVEL 0 too, so not a level problem. The test clears the
-  depth texture through an FBO; not diagnosed further
-- [ ] A 2DShadow `tex-miplevel-selection` (16; taken: GL 3.1 session, 2026-12-21): no longer crashes since the
-  depth chain (#291), but every case fails (dev adea4e0b)
+- [x] A `1DShadow` and `1DArrayShadow` `tex-miplevel-selection` (24):
+  all pass since #438. Two causes: a render into a depth texture only
+  reached level 0 of a 2D one (the ZLS buffer now follows the attached
+  level and layer), and a 1D depth texture kept rows, which the sampler
+  reads at the base level for every LOD (it now gets the twiddled chain a
+  2D one has)
+- [x] A 2DShadow `tex-miplevel-selection` (16): 15 pass since #438 (the
+  ZLS cause). Left: `textureProj` 2DShadow, 58199 of 58212 comparisons, at
+  base level 3 and max level 5
 - [ ] A LINEAR shadow sample is one compare of the nearest texel by
   default, not the four filtered compares (percentage closer) ES 3.0 asks
   for. The TPU filters neither the F32 depth nor the compare's result
@@ -789,8 +817,11 @@ and 8 `textureSize`.
   variable of that name works too). With it, dEQP-GLES3
   `texture.shadow.2d*` gains 84 QualityWarning → Pass. Without it those
   cases stay QualityWarning, a verdict that passes conformance. SGX545 only
-- [ ] A 3D and cube levels (es3-rt's queue)
+- [ ] A 3D and cube levels (taken: GL 3.1 class A session, 2026-12-21)
 - [ ] A `texelFetch` on 1D, 1D array, 2D array and 3D, every sampler type
+  (taken: GL 3.1 class A session, 2026-12-21)
+- [ ] A vertex `textureSize` on cubes (taken: GL 3.1 class A session,
+  2026-12-21)
 
 Class G, H and I, test by test. #244 to #247 together, against dev
 2b204289 on a CE5300 board with every switch: 20 fail → pass, 0 pass → fail
@@ -876,114 +907,86 @@ on 778 piglit tests, none on dEQP-GLES2.
   `linear_mipmap_linear` filtering of `r11f_g11f_b10f`, `rgb9_e5`, `rgba16f`
   and `srgb8_alpha8`: on ac28cf9d each job page-faulted at address 0 and the
   GPU reset.
-  (On dev 613141d6 with the switches: 39,239 pass, 3,593 fail.) Now 219
-  left: "ES 3.0 remaining" below.
+  (On dev 613141d6 with the switches: 39,239 pass, 3,593 fail.) Now 35
+  left, on dev 6be9103a: "ES 3.0 remaining" below.
 
 ### ES 3.0 remaining
 
-dEQP-GLES3, the full mustpass (44,768), on dev 5f73fe31 with no switch
-(kernel 1933fba3, a CE5300 board, 2026-12-21, deqp-runner, jobs of 50):
-43,846 pass, 215 fail, 3 timeouts, 1 flake, 365 warn, 338 skip. No restart,
-no GPU fault. The 219 that don't pass, by likely cause:
+dEQP-GLES3, the full mustpass (44,768), on dev 6be9103a with no switch
+(installed kernel 7.3.3, a CE5300 board, 2026-12-22, deqp-runner, jobs of
+50, the CI kit's dEQP data): 44,124 pass, 34 fail, no timeout, 1 flake,
+386 warn, 223 skip. No restart, no GPU fault. The six 3D
+`linear_mipmap_linear` cases then in `sgx-gles3-skips.txt` were skipped.
+On dev 3750fadd all six pass in 0.7 to 3.1 s each (#488), so the skips
+list is now empty.
+
+Against dev 5f73fe31 (2026-12-21): 190 fails went to pass and the 3
+timeouts to skip. The 121 skips that now pass are transform feedback past
+40 components (#449, patch 0020). The six `shaders.metamorphic` cases
+pass with the graphicsfuzz data (#469). 10 cases went from pass to fail
+(groups 1 and 2), and 21 went from pass to warn, all in
+`builtin_functions.precision`. The 35 that don't pass, by likely cause:
 
 | group | cases | likely cause | who |
 |---|---:|---|---|
-| 1 vertex 2D arrays | 45 | any vertex-stage 2D array sample | taken: scoreboard session, 2026-12-22 |
-| 2 sRGB filtering, not 2D | 39 | outside the decoded copy (`sgx_tex_srgb16`) | open |
-| 3 NPOT cubes, word formats | 25 | the program can't read the atlas for these units | open |
-| 4 depth textures | 25 | NPOT depth, depth cubes and depth 2D arrays | open |
-| 5 2D array mixed filters | 16 | MIN and MAG filters differ | taken with 1 |
-| 6 texture units | 16 | more texture states than SA holds | open |
-| 7 float and word formats, mipmapped | 16 | a level filter on arrays, cubes and NPOT volumes | open |
-| 8 multisample | 6 | sample coverage, stencil at 4x | open |
-| 9 shader precision | 6 | `matrixCompMult` on `mat4x3` won't compile; mediump `mix` | open |
-| 10 metamorphic | 6 | the test kit lacks dEQP's graphicsfuzz data | #469 |
-| 11 cube levels | 5 | class A | taken (class A) |
-| 12 depth blits | 5 | a scaled or multisampled depth blit | open |
-| 13 transform feedback | 5 | `random` programs fail to link | es3-xfb |
-| 14 polygon offset | 2 | units on 24-bit and float depth | open |
-| 15 singles | 2 | vertex `samplerCubeShadow`; one flake | open |
+| 1 highp float precision | 8 | new: flat float varyings, mesa patch 0020 | fixed (patch 0020 dropped) |
+| 2 `packUnorm2x16`, fragment | 2 | new: the same cause | fixed with 1 |
+| 3 texture units | 15 | more texture states than SA holds | open |
+| 4 2D array float formats, mipmapped | 6 | the filter between levels | open |
+| 5 cube base level | 2 | class A | taken (class A) |
+| 6 depth blit | 1 | a scaled 16-bit depth blit | fixed (#501, after 6be9103a) |
+| 7 flake | 1 | `matrix.mul` `mat3_mat4x3`, lowp this time | open |
 
 Every case, by group: `mesa/src/gallium/drivers/sgx/ci/sgx-gles3-fails.txt`
 (and the flake in `sgx-gles3-flakes.txt`), the expectations
 `mesa/tests/deqp/run-deqp.sh` runs against.
 
 The causes are read from the results, the driver's messages and the code;
-none is bisected or tested on its own yet, unless it says so.
-deqp-runner runs 50 cases a process and its logs interleave the
-driver's messages, so a message is matched to a group only where it fits
-one.
+none is bisected or tested on its own yet, unless it says so. The notes on
+the groups fixed since 5f73fe31 (#488's sRGB filtering gate among them)
+are in this file at 3750fadd.
 
-1. `texture.vertex.2d_array`: all 45 (`filtering.*`, `wrap.*`), NEAREST
-   without mipmaps too, so not a level problem. The fragment-stage
-   versions pass. `tex_key_of` keeps a vertex 2D array out of level
-   select; the suspects are the layer and the state `lower_tex_array`
-   builds in a vertex program.
-2. sRGB (`srgb8_alpha8`, `srgb_r8`, `srgb_rg8`) LINEAR:
-   - `filtering.3d.formats.*`, 15 (every filter but `nearest`). The 3
-     timeouts are `linear_mipmap_linear` here: dEQP's CPU check of a
-     wrong image runs past the runner's 60 s. `sgx_tex_srgb16` and
-     `sgx_tex_srgb_taps` both leave volumes out, so the TPU filters the
-     encoded bytes.
-   - `filtering.2d_array.formats.*_mipmap_*` and
-     `filtering.cube.formats.*_mipmap_*`, 12 each. 2D passes. The decoded
-     copy skips levels the program picks (`sgx_tex_level_select`) and
-     cube0 users; the taps take one level only.
-3. NPOT cubes of word, float, integer and sRGB formats:
-   `texture.format.sized.cube.*_npot` (`rgb10_a2`, `rgb10_a2ui`, `rgba16f`,
-   `rgba16i`, `rgba16ui`, `rgba32f`, `rgba32i`, `rgba32ui`, `srgb8_alpha8`,
-   `srgb8`, `srgb_r8`, `srgb_rg8`), `texture.format.compressed.etc2_*srgb*_cube_npot`
-   (3), and `texture.specification.texstorage2d.format.*_cube` (the same
-   formats but the 8-bit sRGB R and RG, 10). The driver says "an NPOT cube map
-   sampled where the program can't read it, not drawn": these units take
-   the atlas (`sgx_tex_npot_cube`), but the fragment program doesn't read
-   them through it (`npot_cube` not set), so the draw is skipped. Next:
-   which lowering takes these units first (planes, sRGB, integers) and
-   keeps `lower_npot_cube` off them.
-4. Depth (`depth_component16`, `24`, `32f`, `depth24_stencil8`,
-   `depth32f_stencil8`), 5 each: `texstorage2d.format.*_2d` and `*_cube`,
-   `texstorage3d.format.*_2d_array`, `texsubimage3d_depth.*_2d_array` and
-   `format.sized.cube.*_pot`. A depth chain needs a power-of-two full
-   chain; NPOT depth has none and level select leaves depth out. The
-   cube and array cases aren't diagnosed.
-5. `texture.filtering.2d_array.combinations.{linear_nearest,nearest_linear}_*`,
-   16: every case whose MIN and MAG filters differ; the 16 with the same
-   filter pass. A 2D array sample takes a state built in the shader, so
-   the switch between the MAG and MIN filter at LOD 0 is the suspect.
-6. `texture.units.all_units` (`only_2d`, `only_cube`, `only_3d`,
-   `only_2d_array`, `mixed`), 16. The run logs "too many dependent
-   texture states" and "needs SA registers up to sa128" (to sa139) "(sa127
-   is the last): not drawn", and these are its draws with that many units.
-   The fix is the one class G's
-   `bound-resource-limits` needed: keep the states that don't fit in
-   memory and load each into temps before its `smp` (`state_reg`).
-7. `filtering.2d_array.formats.{r11f_g11f_b10f,rgb9_e5,rgba16f}_{linear,nearest}_mipmap_linear`
-   (6), `filtering.cube.formats.{r11f_g11f_b10f,rgb10_a2,rgb9_e5,rgba16f}_nearest_mipmap_*`
-   (8) and `filtering.3d.sizes.3x7x5_*_mipmap_linear` (2). On cubes,
-   NEAREST between texels fails and LINEAR passes; on arrays, the filter
-   between levels; the 3D size is NPOT.
-8. `multisample.fbo_4_samples` and `fbo_max_samples` (both 4):
-   `proportionality_sample_coverage`, its `_inverted`, and `stencil`.
-9. `builtin_functions.precision.matrixcompmult.{lowp,mediump,highp}_fragment.mat4x3`:
-   the program doesn't compile. `precision.mix.lowp_fragment.{scalar,vec3}`
-   and `mediump_fragment.scalar`: a result outside the range.
-10. `shaders.metamorphic.bubblesort_flag.*` (2) and `synthetic.*` (4):
-    ResourceError, `gles3/graphicsfuzz/vertexShader.glsl` isn't in the
-    kit. `build-deqp.sh` copies the CTS's
-    `external/graphicsfuzz/data/gles3/graphicsfuzz` (#469).
-11. `texture.mipmap.cube.base_level.{linear_linear,linear_nearest}`,
-    `max_level.{linear_linear,linear_nearest,nearest_nearest}`.
-12. `fbo.blit.depth_stencil.depth_component16_scale`,
-    `fbo.invalidate.{sub,whole}.unbind_blit_depth` and `_msaa_depth`.
-13. `transform_feedback.random.interleaved.triangles.8`,
-    `random.separate.lines.8`, `random_full_array_capture.interleaved.triangles.8`,
-    `random_full_array_capture.separate.{lines,triangles}.7`: "Link failed"
-    with an empty log.
-14. `polygon_offset.{fixed24,float32}_displacement_with_units`: left
-    from #200, which fixed the 16-bit ones.
-15. `texture_functions.texture.samplercubeshadow_vertex`, and
-    `matrix.mul.dynamic.mediump_mat3_mat4x3_vertex` (a flake: it failed
-    once and passed once).
+1. `shaders.precision.float.highp_{add,sub,mul,div}_{vertex,fragment}`:
+   these passed on 5f73fe31. They pass their values through `flat`
+   varyings. Patch 0020 (`mesa/patches`, #483) now packs flat floats
+   as floats. The driver iterates a float slot as F32, which doesn't
+   keep a raw word: NaN and denormals change on the way. Before 0020,
+   flat floats travelled as integer rows, two exact 16-bit halves. The
+   21 new precision warnings were the same cause:
+   `transpose.highp_{vertex,fragment}` (12),
+   `faceforward.highp_{vertex,fragment}` (6) and
+   `acos.mediump_fragment.{scalar,vec2,vec3}`.
+   Fixed: patch 0020 is dropped. On a CE5300 board (one boot, dev
+   3750fadd's kit against the same kit without 0020), the 10 fails and
+   21 warnings reproduce on dev, and all 31 pass without 0020. The
+   transform feedback cases 0020 was for keep passing (1,212 pass and
+   108 skip on both): since #449, a layout that doesn't fit the sets
+   spills its flat rows to memory, which keeps every bit. Over
+   `shaders.*`, `transform_feedback.*` and `fragment_out.*` (23,500
+   cases) without 0020: 1 fail (the known `mat3_mat4x3` flake's
+   mediump case) and 1 flake. The `SGX_DEBUG=nir` dumps of 916 linkage,
+   transform feedback and `fragment_out` programs are the same on both
+   kits.
+2. `builtin_functions.pack_unpack.packunorm2x16_{lowp,mediump}_fragment`:
+   these passed on 5f73fe31; the same cause, fixed with 1.
+3. `texture.units.all_units` (`only_2d` 3, 4, 8; `only_3d` 3, 4, 7, 8, 9;
+   `only_cube` 1, 2, 3, 5, 8; `mixed` 6, 7), 15. Earlier runs logged
+   "too many dependent texture states" and "needs SA registers up to
+   sa128" (to sa139) "(sa127 is the last): not drawn". The fix is the
+   one class G's `bound-resource-limits` needed: keep the states that
+   don't fit in memory, and load each into temps before its `smp`
+   (`state_reg`).
+4. `filtering.2d_array.formats.{r11f_g11f_b10f,rgb9_e5,rgba16f}_{linear,nearest}_mipmap_linear`:
+   the filter between levels. The cube and 3D NPOT cases of the old
+   group pass now.
+5. `texture.mipmap.cube.base_level.{linear_linear,linear_nearest}`. The
+   `max_level` cases pass now.
+6. `fbo.blit.depth_stencil.depth_component16_scale`. The
+   `fbo.invalidate` depth blits pass now. Fixed by #501 (the depth
+   buffer's CPU copy puts back only the mapped box), merged after
+   6be9103a, so it is out of the fails list.
+7. `matrix.mul.dynamic.lowp_mat3_mat4x3_vertex` failed once and passed
+   once. On 5f73fe31 it was the `mediump` case.
 
 ## Status
 
@@ -1521,12 +1524,9 @@ dev 0c90066b, 2026-12-08):
   `fsat` in the shader when GL's clamp state asks. The driver had no clamp
   before (it ignored the rasterizer's). Mesa leaves the extension out of
   core contexts and doesn't gate them on it.
-- Limits GL 3.x asks for that Mesa doesn't check, still short:
-  - 64 varying components: 32 (`bigvary` raises ES 3.0's count only;
-    class J).
-
-  Met: 1024 fragment uniform components (#244), 8 draw buffers (#245), 256
-  array layers, 16 fragment and vertex texture units, 32 combined, 12
+- Limits GL 3.x asks for that Mesa doesn't check: none still short.
+  Met: 64 varying components (class J, #449), 1024 fragment uniform
+  components (#244), 8 draw buffers (#245), 256 array layers, 16 fragment and vertex texture units, 32 combined, 12
   uniform blocks a stage, 2^27 texels a buffer texture, 2048 for a
   rectangle texture, 8 clip distances.
 

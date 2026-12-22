@@ -26,7 +26,7 @@
 #include "nir_builder.h"
 #include "sgx_compiler.h"
 #include "sgx_fixed.h"
-#include "sgx_fixed_golden.h"
+#include "sgx_fixed_words.h"
 #include "sgx_isa.h"
 
 namespace {
@@ -754,6 +754,27 @@ TEST_F(sgx_compile_test, fragment_f32_texel_not_unpacked)
       ralloc_free(b.shader);
       b.shader = NULL;
    }
+}
+
+/* mediump mix of f32 values: nir_opt_algebraic_late drops the conversions
+ * around the F16 flrp, leaving a flrp32 after nir_lower_flrp ran (dEQP's
+ * precision.mix.mediump_fragment.scalar did not compile) */
+TEST_F(sgx_compile_test, fragment_late_flrp32_lowered)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec_type(3), "v", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
+                           "gl_FragColor", FRAG_RESULT_COLOR);
+   nir_def *v = nir_load_var(&b, in);
+   nir_def *h = nir_f2fmp(&b, v);
+   nir_def *m = nir_flrp(&b, nir_channel(&b, h, 0), nir_channel(&b, h, 1),
+                         nir_channel(&b, h, 2));
+   nir_store_var(&b, col, nir_vec4(&b, nir_f2f32(&b, m), nir_imm_float(&b, 0),
+                                   nir_imm_float(&b, 0), nir_imm_float(&b, 1)),
+                 0xf);
+   ASSERT_TRUE(compile(true)) << out.log;
+   expect_decodes();
 }
 
 /* dep_f16_samples: a dependent mediump texel whose four channels are read
@@ -2567,8 +2588,9 @@ TEST(sgx_fixed, programs_assemble)
    EXPECT_EQ(p.vs_xy.reloc[1], 7u);
 }
 
-/* the words are the ones the winsys used before (sgx_fixed_golden.h) */
-TEST(sgx_fixed, programs_match_golden)
+/* the text assembles to sgx_fixed_words.h's words, the ones a context loads
+ * (and the winsys's own before the text) */
+TEST(sgx_fixed, programs_match_words)
 {
    struct sgx_fixed_progs p;
    char err[256] = "";
@@ -2589,7 +2611,7 @@ TEST(sgx_fixed, programs_match_golden)
       {"pe_emit", &p.pe_emit},
    };
    unsigned checked = 0;
-   for (const struct sgx_fixed_golden &g : sgx_fixed_golden) {
+   for (const struct sgx_fixed_words &g : sgx_fixed_words) {
       const struct sgx_fixed_prog *x = NULL;
       unsigned k;
       if (sscanf(g.name, "state_emit_%u", &k) == 1 && k >= 1 && k <= 32)
@@ -2608,6 +2630,27 @@ TEST(sgx_fixed, programs_match_golden)
       checked++;
    }
    EXPECT_EQ(checked, 42u);
+}
+
+/* sgx_fixed_progs_load gives what assembling gives, program by program */
+TEST(sgx_fixed, load_matches_build)
+{
+   struct sgx_fixed_progs a, l;
+   char err[256] = "";
+   ASSERT_TRUE(sgx_fixed_progs_build(&a, err, sizeof(err))) << err;
+   sgx_fixed_progs_load(&l);
+   const struct sgx_fixed_prog *pa = &a.empty, *pl = &l.empty;
+   const unsigned n = sizeof(a) / sizeof(a.empty);
+   for (unsigned i = 0; i < n; i++) {
+      const struct sgx_fixed_prog &x = pa[i], &y = pl[i];
+      EXPECT_EQ(x.n, y.n) << i;
+      for (unsigned k = 0; k < 2 * x.n; k++)
+         EXPECT_EQ(x.w[k], y.w[k]) << i << " word " << k;
+      EXPECT_EQ(x.nreloc, y.nreloc) << i;
+      for (unsigned k = 0; k < x.nreloc; k++)
+         EXPECT_EQ(x.reloc[k], y.reloc[k]) << i;
+      EXPECT_STREQ(x.name ? x.name : "", y.name ? y.name : "") << i;
+   }
 }
 
 /* native integers: 32-bit add, multiply, shift and or in the integer units */
@@ -3637,6 +3680,43 @@ TEST_F(sgx_compile_test, flat_int_varying_overflow_keeps_two_exact_rows)
    /* six ivec4s take twelve rows: packing must fail, which is how the
     * driver refuses to link the program. */
    EXPECT_FALSE(sgx_pack_varyings(&fv));
+}
+
+/* A layout the first fit leaves no room in though its components fit: ten
+ * vec2s take a set each, then a vec4 has none.  The search puts the vec4 in
+ * a set of its own and the vec2s two to a set, and keeps flat varyings out
+ * of the interpolated ones' sets. */
+TEST_F(sgx_compile_test, varying_pack_searches_past_first_fit)
+{
+   struct sgx_varyings fv = {};
+
+   for (unsigned i = 0; i < 10; i++) {
+      struct sgx_varying *v = &fv.v[fv.n++];
+      snprintf(v->name, sizeof(v->name), "v%u", i);
+      v->set = i;
+      v->rows = 1;
+      v->comps = 2;
+      v->flat = i & 1;
+   }
+   struct sgx_varying *w = &fv.v[fv.n++];
+   snprintf(w->name, sizeof(w->name), "w");
+   w->set = 10;
+   w->rows = 1;
+   w->comps = 4;
+   ASSERT_TRUE(sgx_pack_varyings(&fv));
+   uint8_t used[SGX_MAX_SETS] = {}, kind[SGX_MAX_SETS] = {};
+   for (unsigned i = 0; i < fv.n; i++) {
+      const struct sgx_varying *v = &fv.v[i];
+      unsigned mask = ((1u << v->comps) - 1) << v->comp;
+
+      ASSERT_LE(v->set + v->rows, (unsigned)SGX_MAX_SETS) << i;
+      ASSERT_LE(v->comp + v->comps, 4u) << i;
+      EXPECT_FALSE(used[v->set] & mask) << i;
+      used[v->set] |= mask;
+      EXPECT_TRUE(!kind[v->set] || kind[v->set] == 1u + v->flat) << i;
+      kind[v->set] = 1 + v->flat;
+      EXPECT_GE(fv.set_comps[v->set], v->comp + v->comps) << i;
+   }
 }
 
 /* st packs small varyings into one ivecN, taking the precision of the first

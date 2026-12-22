@@ -273,11 +273,21 @@ struct sgxws_state {
 /* One vertex DMA (PDS DOUTD, PDS.md, program forms): dwords (1-16)
  * of a vertex from va + index * stride into attribute register reg; with
  * defaults, the components past dwords up to 4 read 0, 0, 0, 1.  block > 0:
- * va is an offset into the draw's copy block block - 1. */
+ * va is an offset into the draw's copy block block - 1.  idx_op: the index
+ * as it is, or index & idx_arg, or index >> idx_arg (a batched draw's
+ * instances: the vertex in an instance, and the instance) */
+enum sgxws_idx_op {
+   SGXWS_IDX = 0,
+   SGXWS_IDX_AND,
+   SGXWS_IDX_SHR,
+};
+
 struct sgxws_fetch {
    uint32_t va, stride;
    uint8_t dwords, reg, block;
    bool defaults;
+   uint8_t idx_op;
+   uint16_t idx_arg;
 };
 
 /* the DMAs a draw may have, its defaults counted */
@@ -339,6 +349,8 @@ struct sgxws_ubo {
    uint32_t bytes;
    uint64_t key;
    bool fs; /* the fragment program's, else the vertex program's */
+   /* room the programs write, nothing copied (data only names it) */
+   bool scratch;
    int16_t sa;
    uint16_t mem;
 };
@@ -674,6 +686,11 @@ bool sgxws_seq_known_done(struct sgxws_ctx *c, uint32_t seq);
  * used again SGXWS_VIS_SLOTS frames later.  -1: none (no memory). */
 #define SGXWS_VIS_SLOTS 128
 bool sgxws_vis_ok(struct sgxws_dev *d);
+
+/* 1 when a render has finished since the GPU last powered up, 0 when none
+ * has (an SGX545's first one interpolates its first primitives' varyings
+ * wrong: sgx_context.c warm_up), -1 when the kernel doesn't say */
+int sgxws_rendered(struct sgxws_dev *d);
 int sgxws_vis_slot(struct sgxws_ctx *c);
 const uint32_t *sgxws_vis_counts(const struct sgxws_ctx *c, unsigned slot);
 /* visibility register reg's samples over the frames (kicks) lo to hi; false
