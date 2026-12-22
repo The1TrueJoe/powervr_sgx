@@ -246,6 +246,104 @@ draws then pay the second copy and the CPU gather, where a flat value
 that doesn't vary within a primitive (piglit `fs-int-interpolation`) was
 already right and fast.
 
+### Varyings past the ten sets (class J)
+
+GL 3.0 and 3.1 ask for `MAX_VARYING_COMPONENTS` 64, 16 vectors; desktop GL
+offers 32 today and ES 3.0 64 (`bigvary`), and an ES program past what the
+sets hold fails at link. The iterators hold 40: ten texture coordinate sets
+of four components (TSP word 0 has 3 bits a set and uses 30 of its bits; a
+DOUTI's source is a set + 1, 1 to 10; ISA.md "Vertex shaders"). A
+full-width integer takes two rows (its 16-bit halves, "Flat varyings"), so
+16 `ivec4` take 32 rows. The design: the varyings that don't fit go through
+memory, the vertex program storing them and the pixel program loading and
+interpolating them.
+
+What else was weighed:
+
+- **More iterated sets.** None known. An 11th set would need a TSP field
+  past word 0's 30 bits and a DOUTI source 11, and iterating a set the
+  vertex program doesn't output locks the GPU (CLEANROOM-COVERAGE.md,
+  `varyings_match`), so the probe (below, H-J3) is a risk to the board
+  for at most a few more components. Not needed by this design.
+- **Tighter packing.** The sets hold 40 components however they are
+  packed, and `sgx_pack_varyings` already packs rows into free components
+  past the tenth set. 64 can't fit.
+- **The colour source.** One more vec4 at most (44), iterated as packed
+  BGRA8 at the only precision measured (STATE.md "Output select and TSP
+  words"), and the flat colour already uses it.
+- **Two F16 values a component.** The iteration of a packed pair is not
+  the pair iterated.
+
+**The memory path.** Nothing changes for a program whose layout fits the
+sets: the path starts where `sgx_pack_varyings` overflows today, so every
+program that links now compiles to the same words.
+
+1. **Which varyings spill** (the fragment layout, `assign_varyings`, both
+   stages alike). First the flat ones, integers included: from memory a
+   flat component is one load of the provoking vertex's word, exact at 32
+   bits, where in a set a full-width integer takes two rows and a flat
+   value needs `flat_draw`. Then smooth floats from the last slot down,
+   until the rest packs with one more varying, `sgx_ov` (highp, three
+   components): the provoking vertex's record number and two barycentric
+   weights. `noperspective` varyings, the legacy built-ins and the flat
+   colour stay in sets; a program whose sets don't fit even then fails at
+   link as today. A spilled varying gets 32-bit words in a record per
+   vertex, at most 64 words.
+2. **The draw.** A program with spilled varyings draws as a list of its
+   primitives' vertices, each gathered on its own, in pieces of at most
+   3,072 vertices, as transform feedback's `xfb_draw` does (with a capture
+   the two share the expansion). Each vertex gets one more input: its
+   record number in the piece (a raw integer), its primitive's provoking
+   vertex's record number (a float) and its weights `(b0, b1)` (an
+   attribute slot: a program that reads all 16 fails at link). A
+   triangle's corners take records 3p, 3p + 1 and 3p + 2, the provoking
+   one 3p + 2 whatever its place in the primitive (`flatshade_first`
+   needs no rotation), and weights (1, 0), (0, 1) and (0, 0); a line's take
+   2p and 2p + 1 (provoking), weights (1, 0) and (0, 0); a point's p, (0, 0).
+   Each piece's records are a block of the frame's ring with no copy
+   (an `sgxws_ubo` with no data), its address in an SA word of both
+   programs, like a uniform block both read.
+3. **The vertex program** stores each spilled output word with `st` at the
+   block + record × stride (`emit_xfb`'s form) and writes `sgx_ov` from
+   its input. No output register for the spilled ones.
+4. **The pixel program** reads `sgx_ov` as a set, P = the record number
+   rounded to the nearest whole number, and loads the provoking vertex's
+   word at P and, for a smooth one, the two others' at P + A and P + B,
+   A and B a draw constant each (triangle -2, -1; line -1, -1; point 0, 0):
+   v = vP + b0 (vA - vP) + b1 (vB - vP). The weights are perspective-correct
+   iterations, so v is. Clipping makes new vertices with the weights
+   interpolated alike, and P constant.
+
+Cost, for the programs that take it only: a load and 4 ALU per smooth
+spilled component a pixel (3 loads), one load for a flat one, an integer
+conversion and three address computations a pixel; a store per spilled
+component a vertex; every draw expanded and gathered on the CPU. Before,
+such a program failed at link.
+
+**Open hardware questions**, each with the board probe that settles it:
+
+- **H-J1: a pixel program loads what the same frame's vertex programs
+  stored**, with no cache flush from the driver: the 3D phase of a frame
+  runs after its TA phase, and `st` from a vertex program (transform
+  feedback, the instance slots) and `ld` from a pixel program (uniform
+  blocks) are each **hardware**, but not one after the other through the
+  same memory. Probe: `mesa/tests/sgx_bigvary.c`, 16 vec4 varyings (12
+  smooth floats, 2 flat `ivec4`, 2 flat `uvec4`) on 2,000 small triangles
+  a frame with values per vertex, three frames with new values, every
+  pixel read back against the interpolation on the CPU (floats within
+  1e-5, integers exact); one frame large enough that the ring flushes and
+  the parameter buffer renders a part early. With piglit
+  `varying-packing-mixed-types`, `glsl-max-varyings` and the 26
+  `glsl-1.10` `varying-packing` cases.
+- **H-J2: a whole number iterated at F32 over a primitive** comes back
+  within 0.5 at every pixel, clipped primitives included (the rounding
+  in step 4 needs no more). Same probe: record numbers to 3,071 in a
+  piece, with near-plane-clipped triangles.
+- **H-J3 (not needed): an 11th set.** A draw with TSP word 0 b30-31 set and
+  a DOUTI source 11, after one with the vertex program writing 44 words
+  of output; a lock-up is the expected result, so only with power to the
+  board at hand.
+
 ## GL 3.1
 
 | feature | hardware | the driver's path | evidence | confidence |
@@ -561,7 +659,8 @@ turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
 - [x] `MAX_DRAW_BUFFERS` 8: 4. A draw already runs once a buffer it writes
   (#245).
 - [ ] `MAX_VARYING_COMPONENTS` 64: 32 on desktop GL. The ten coordinate sets
-  hold 40; 16 vectors need varying packing past them (class J).
+  hold 40; 16 vectors need the rest through memory (class J, "Varyings
+  past the ten sets").
 - [x] `MAX_ARRAY_TEXTURE_LAYERS` 256, 16 vertex and fragment texture units,
   32 combined, 12 uniform blocks a stage, 2^27 buffer texels, 8 clip
   distances, `MAX_SAMPLES` 4.
@@ -583,7 +682,7 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 | G | 10 | limits (above) | J only, below |
 | H | 10 | compiler: `isinf` (6) and `isnan`, open-coded `bitfieldReverse`, a `uint` loop that wraps, `fs-discard-exit-2`; `varying-packing-mixed-types` is D and J (flat varyings packed to the limit) | 2 left, below |
 | I | 3+1 | `BindFragDataLocation` / `GetFragDataLocation` (each stops at `MAX_DRAW_BUFFERS` < 8); `gl30basic` aborts | fixed, below |
-| J | — | desktop GL's 64 varying components (above) | open |
+| J | — | desktop GL's 64 varying components (above) | design: "Varyings past the ten sets" |
 
 Class F passes on dev 1933fba3 with no switches (2026-12-21, under Xorg/GLX,
 each test alone): all 15 that failed on 44f883b4 (`position` `range`,
