@@ -1,4 +1,4 @@
-# 2026-12-22: dev 6be9103a, 44768 tests: Fail 34, Flake 1, Pass 44124, Skip 223, Timeout 0, Warn 386 (since fixed: fbo.blit.depth_stencil.depth_component16_scale by #501, shaders.precision.float.highp_* and packunorm2x16 by dropping mesa patch 0020; the six 3D linear_mipmap_linear cases in sgx-gles3-skips.txt skipped)
+# 2026-12-22: dev 6be9103a, 44768 tests: Fail 34, Flake 1, Pass 44124, Skip 223, Timeout 0, Warn 386 (since fixed: fbo.blit.depth_stencil.depth_component16_scale by #501, shaders.precision.float.highp_* and packunorm2x16 by dropping mesa patch 0020; the six 3D linear_mipmap_linear cases then in sgx-gles3-skips.txt skipped, and pass since)
 # dEQP-GLES3 (VK-GL-CTS 4.6.8.0) on a CE5300 board (SGX545), pbuffer 256x256 rgba8888d24s8, deqp-runner, 3 jobs, 50 tests a group
 # grouped by test group; docs/GL3.md "ES 3.0 remaining" has the likely cause of each and who has it
 

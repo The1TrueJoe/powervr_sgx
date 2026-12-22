@@ -916,9 +916,9 @@ dEQP-GLES3, the full mustpass (44,768), on dev 6be9103a with no switch
 (installed kernel 7.3.3, a CE5300 board, 2026-12-22, deqp-runner, jobs of
 50, the CI kit's dEQP data): 44,124 pass, 34 fail, no timeout, 1 flake,
 386 warn, 223 skip. No restart, no GPU fault. The six 3D
-`linear_mipmap_linear` cases in `sgx-gles3-skips.txt` were skipped; #488
-says the sRGB three now end in under 5 s, so that list can be checked
-again.
+`linear_mipmap_linear` cases then in `sgx-gles3-skips.txt` were skipped.
+On dev 3750fadd all six pass in 0.7 to 3.1 s each (#488), so the skips
+list is now empty.
 
 Against dev 5f73fe31 (2026-12-21): 190 fails went to pass and the 3
 timeouts to skip. The 121 skips that now pass are transform feedback past
