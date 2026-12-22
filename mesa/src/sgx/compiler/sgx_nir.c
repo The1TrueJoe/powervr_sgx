@@ -4039,9 +4039,11 @@ sgx_lower(struct sgx_ctx *c)
    if (c->opts->native_integers && !sgx_debug(c, SGX_DBG_NO_QUAD_LOOPS)) {
       bool q = false;
       /* (vertex programs only: no fragment program has stored to memory
-       * yet without faulting; #279) */
+       * yet without faulting; #279. fsanyloops tries them) */
       NIR_PASS(q, s, quad_loops, sgx_debug(c, SGX_DBG_LOOPS),
-               c->opts->group_k && s->info.stage == MESA_SHADER_VERTEX &&
+               c->opts->group_k &&
+                  (s->info.stage == MESA_SHADER_VERTEX ||
+                   sgx_debug(c, SGX_DBG_FS_ANY_LOOPS)) &&
                   !sgx_debug(c, SGX_DBG_NO_ANY_LOOPS));
       if (q)
          optimize(s);
