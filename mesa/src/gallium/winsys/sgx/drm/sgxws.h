@@ -349,6 +349,8 @@ struct sgxws_ubo {
    uint32_t bytes;
    uint64_t key;
    bool fs; /* the fragment program's, else the vertex program's */
+   /* room the programs write, nothing copied (data only names it) */
+   bool scratch;
    int16_t sa;
    uint16_t mem;
 };

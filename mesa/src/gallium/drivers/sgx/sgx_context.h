@@ -98,6 +98,11 @@ static_assert(SGX_K_POLYOFF < SGX_K_RT_SIZE && SGX_K_RT_SIZE + 2 <= SGX_K_SIZE,
 #define SGX_K_UBO          2104
 #define SGX_UBO_BYTES      65536 /* a block's size, GL_MAX_UNIFORM_BLOCK_SIZE */
 #define SGX_MAX_UBOS       12 /* load_ubo's blocks 0-11: constant buffers 1-12 */
+/* varyings in memory (docs/GL3.md "Varyings past the ten sets"): the
+ * draw piece's record block address at SGX_K_SPILL (both stages), then
+ * corners A's and B's byte offsets from the provoking record (fragment), raw
+ * words */
+#define SGX_K_SPILL        2116
 /* unit u's level count (textureQueryLevels, and the compiler's own level
  * choice for word-by-word fetches) at SGX_K_LEVELS + u, a raw integer */
 #define SGX_K_LEVELS       2120
@@ -151,6 +156,9 @@ static_assert(SGX_MAX_VS_CONST_DWORDS <= SGX_K_TEXSIZE,
               "the driver's constants are past every uniform");
 static_assert(SGX_MAX_FS_CONST_DWORDS <= SGX_K_TEXSIZE,
               "in a fragment program too");
+static_assert(SGX_K_UBO + SGX_MAX_UBOS <= SGX_K_SPILL &&
+                 SGX_K_SPILL + 3 <= SGX_K_LEVELS,
+              "the record block between the uniform blocks and the levels");
 static_assert(SGX_K_LEVELS + SGX_K_SIZE_UNITS <= SGX_K_TEXSTATE,
               "a unit's level count before the array state");
 static_assert(SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * SGX_K_SIZE_UNITS <=
@@ -323,6 +331,9 @@ struct sgx_pipe_shader {
     * outside the texture take the sampler's border color (lower_border,
     * SGX_K_BORDER) */
    uint64_t border;
+   /* of those, GL_CLAMP's (PIPE_TEX_WRAP_CLAMP, with border_lin only): the
+    * coordinate clamped to [0, 1] first, so the border is never all of it */
+   uint64_t gl_clamp;
    /* units of those filtered LINEAR at one level by the TPU, the border
     * mixed in by its weight (lower_border), and those whose border color
     * is 0 */
@@ -408,6 +419,9 @@ struct sgx_pipe_shader {
     * sampler, whose offset is scaled by the level read (lower_offset_level),
     * and the ones of them that blend two levels (LINEAR_MIPMAP_*) */
    uint32_t offset_units, ofs, ofs_lin;
+   /* the units the base shader only asks the size or levels of (query_units):
+    * no sample of them for the TPU to read */
+   uint32_t query_units;
    /* the units whose sampler has a LINEAR magnifier and a NEAREST in-level
     * minifier with a mipmap mode: an explicit LOD at most 0.5 magnifies
     * there, as dEQP's GLES2 reference does (lower_es2_mag) */
@@ -436,6 +450,10 @@ struct sgx_pipe_shader {
     * into all 8 doesn't compile them again every time) */
    struct sgx_pipe_shader *variants_srgb[16];
    unsigned next_variant_srgb;
+   /* vertex: the spill input (attribute slot + 1, 0: no varyings in
+    * memory): the vertex's record in the piece, its primitive's provoking
+    * record and its weights (sgx_draw.c spill_vertex) */
+   unsigned spill_slot;
 };
 
 struct sgx_vertex_elements {
@@ -529,6 +547,10 @@ struct sgx_context {
    unsigned num_rts, max_rts;
    struct sgx_resource *recording; /* the target of the frame being recorded */
    struct sgx_resource *recording_zs; /* and its depth/stencil buffer */
+   /* the frame's render target set, and the depth/stencil buffer bound now:
+    * NULL while the frame's is unbound (begin_frame keeps the frame) */
+   struct sgxws_rt *recording_rt;
+   struct sgx_resource *bound_zs;
    /* The volume whose layer the framebuffer renders into, and that layer:
     * the PBE can't write a volume's interleaved slices, so the renders go to
     * the volume's 2D stand-in (sgx_resource.vol_rt), which holds the layer
@@ -614,6 +636,7 @@ struct sgx_context {
       unsigned fl_eof, fl_other, fl_switch, fl_read,
          fl_deferred;           /* flushes by cause */
       unsigned fl_switch_clear; /* of the switches, of a frame of clears only */
+      unsigned zs_kept; /* depth/stencil unbound, the frame kept */
       unsigned vc_hits, vc_misses, vc_uncacheable, zc_draws;
       uint64_t zc_mapped_bytes; /* copied from buffers mapped for writes */
       unsigned blit_gpu, blit_copy, blit_cpu;
@@ -683,6 +706,13 @@ struct sgx_context {
     * frame */
    uint32_t vis_reg_seq[8];
    bool vis_reg_used[8];
+   /* SGX_K_SPILL's place in each stage's constants (fill_consts: index,
+    * -1 none; and memory block word, 0 none), for the record block each
+    * draw piece gets (sgx_draw.c spill_ubos); the draw's primitive's
+    * vertices (1, 2, 3) for the fragment program's corner offsets */
+   int spill_sa[2];
+   unsigned spill_mem[2];
+   unsigned spill_per;
 };
 
 /* a transform feedback buffer: where the next vertex goes, in bytes from

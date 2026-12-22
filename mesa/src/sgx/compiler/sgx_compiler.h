@@ -184,6 +184,13 @@ struct sgx_compile_options {
     * running, and they tell each other there (quad_vote_any). 0: none, and
     * such a loop keeps its plain break */
    unsigned group_k;
+   /* varyings past the sets (sgx_varying.mem, docs/GL3.md "Varyings past
+    * the ten sets"): the constant number whose word holds the draw piece's
+    * record block address; in a fragment program spill_k + 1 and + 2 hold
+    * the byte offsets of corners A and B from the provoking record.  The
+    * vertex program's records are numbered by the raw integer in
+    * PA[spill_slot_pa], and PA[spill_slot_pa + 1..3] is sgx_ov.  0: none */
+   unsigned spill_k, spill_slot_pa;
 };
 
 /* the instance slot buffer group_k points at, for each stage: 8192 slots of
@@ -206,6 +213,10 @@ struct sgx_compile_options {
  * T3 and the texel's first channel is the compare's result (bit 5: bits 2-3
  * are the plane, bit 4 is the derivative mark) */
 #define SGX_TEX_PCF 32
+
+/* a cube sample's explicit level from a temporary, as a fetch's (a constant
+ * level in a constant register reads other texels) */
+#define SGX_TEX_LOD_REG 64
 
 /* a vertex attribute's raw format in PA, unpacked by the shader. Components
  * a format doesn't hold read as 0, 0, 1 (y, z, w) */
@@ -247,6 +258,10 @@ struct sgx_varying {
    bool bits;
    /* the varying slot, for the compiler to look bits up from the layout */
    unsigned location;
+   /* past the sets: rows * comps words of the vertex's record from dword,
+    * stored by the vertex program and loaded by the fragment one; no set */
+   bool mem;
+   uint8_t dword;
 };
 
 /* noperspective: the vertex shader writes v * w (gl_Position.w) and w
@@ -255,6 +270,13 @@ struct sgx_varying {
  * layout needs this varying (high precision, one component) whenever a
  * varying is noperspective */
 #define SGX_NOPERSPECTIVE_W "sgx_w"
+
+/* with varyings in memory: the provoking vertex's record number and the
+ * weights of corners A and B (highp, three components), the vertex
+ * program's from its spill input */
+#define SGX_SPILL_OV "sgx_ov"
+/* a record's words at most: ld's offset is 7 bits */
+#define SGX_MAX_SPILL_DWORDS 120
 
 struct sgx_varyings {
    unsigned n;
@@ -269,6 +291,8 @@ struct sgx_varyings {
    unsigned set_comps[SGX_MAX_SETS];
    /* the varyings don't fit the ten sets of four, packed (sgx_pack_varyings) */
    bool overflow;
+   /* words a vertex's record holds (sgx_varying.mem); 0: none */
+   unsigned mem_dwords;
 };
 
 /* where the driver puts what the program reads (the USP's lists, decoded) */
@@ -510,6 +534,8 @@ bool sgx_lower_clip_fs(struct nir_shader *fs, unsigned ucp_enables);
  * to lower before sgx_compile. Call after the texture and sampler indices
  * are final */
 bool sgx_txd_lowered(const struct nir_tex_instr *tex, const void *data);
+/* one texelFetch as sgx_lower_tex makes it (false: left as it is) */
+bool sgx_txf_to_txl(struct nir_builder *b, struct nir_tex_instr *tex);
 bool sgx_lower_tex(struct nir_shader *s,
                    const struct sgx_compile_options *opts);
 
