@@ -279,8 +279,9 @@ static int pool_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
 {
 	int err;
 
+	/* No private writable (copy-on-write) mappings, as the shmem helper refuses them. */
 	if (!(to_pvrsgx_bo(obj)->flags & DRM_POWERVR_SGX_BO_ALLOW_CPU_ACCESS) ||
-	    vma_is_cow_mapping(vma))
+	    (vma->vm_flags & (VM_SHARED | VM_MAYWRITE)) == VM_MAYWRITE)
 		return -EINVAL;
 	dma_resv_lock(obj->resv, NULL);
 	err = pool_get_pages(obj);
