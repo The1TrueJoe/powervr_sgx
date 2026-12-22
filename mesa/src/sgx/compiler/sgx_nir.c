@@ -4154,6 +4154,10 @@ sgx_lower(struct sgx_ctx *c)
    NIR_PASS(_, s, nir_lower_alu);
 
    optimize_late(s);
+   /* the late rules make f2f32(flrp16(f2fmp(a), ..)) a flrp32 (mediump mix
+    * of flat inputs), which the backend doesn't take */
+   s->info.flrp_lowered = false;
+   NIR_PASS(_, s, nir_lower_flrp, 32, false);
 
    if (c->p16 && s->info.stage == MESA_SHADER_FRAGMENT &&
        nir_shader_alu_pass(s, root_of_dot16_instr, nir_metadata_control_flow,
