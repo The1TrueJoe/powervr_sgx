@@ -660,10 +660,10 @@ and 8 `textureSize`.
   `texture_functions` 445 → 541 of 586 on dev adea4e0b; the 45 left fail
   without an offset too (vertex `textureGrad`, float 2D-array and 3D LOD,
   `samplerCubeShadow`). SGX545 only
-- [ ] A `1DShadow` and `1DArrayShadow`: every comparison fails, the base
+- [ ] A `1DShadow` and `1DArrayShadow` (taken: GL 3.1 session, 2026-12-21): every comparison fails, the base
   level and MAX_LEVEL 0 too, so not a level problem. The test clears the
   depth texture through an FBO; not diagnosed further
-- [ ] A 2DShadow `tex-miplevel-selection` (16): no longer crashes since the
+- [ ] A 2DShadow `tex-miplevel-selection` (16; taken: GL 3.1 session, 2026-12-21): no longer crashes since the
   depth chain (#291), but every case fails (dev adea4e0b)
 - [ ] A LINEAR shadow sample is one compare of the nearest texel by
   default, not the four filtered compares (percentage closer) ES 3.0 asks
