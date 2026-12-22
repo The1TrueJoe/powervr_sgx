@@ -1045,9 +1045,13 @@ zls_read(struct sgx_resource *res)
 }
 
 /* the ZLS buffer from the CPU copy of level 0, every sample, laid out for a
- * render of the resource's size, which then loads it (zls_target) */
+ * render of the resource's size, which then loads it (zls_target).  box: the
+ * part the CPU wrote, alone, into a buffer already in that layout: the rest
+ * keeps the render's float32 depth, which a Z16 or Z24 copy would round (a
+ * blit's 0.5 read back as 32768 / 65535 passed a later GL_LESS at 0.5) */
 static int
-zls_write(struct sgx_context *ctx, struct sgx_resource *res)
+zls_write(struct sgx_context *ctx, struct sgx_resource *res,
+          const struct pipe_box *box)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
    enum pipe_format f = res->base.format;
@@ -1056,6 +1060,7 @@ zls_write(struct sgx_context *ctx, struct sgx_resource *res)
    uint32_t w = res->base.width0, h = res->base.height0;
    bool ht = zls_ht(res);
    uint32_t bytes = align(sgxws_zls_pixels(w, h, ht) * 5 * samples, 4096);
+   bool fresh = false;
 
    simple_mtx_lock(&screen->lock);
    /* the renders that load or store it are done first */
@@ -1072,29 +1077,38 @@ zls_write(struct sgx_context *ctx, struct sgx_resource *res)
          return -ENOMEM;
       }
       res->zls_bytes = bytes;
+      fresh = true;
    }
    simple_mtx_unlock(&screen->lock);
 
+   bool part = box && !fresh && res->zls_w == w && res->zls_h == h &&
+               res->zls_samples == samples && !res->zls_invalid;
+   uint32_t x0 = part ? MIN2((uint32_t)MAX2(box->x, 0), w) : 0,
+            y0 = part ? MIN2((uint32_t)MAX2(box->y, 0), h) : 0,
+            x1 = part ? MIN2((uint32_t)MAX2(box->x + box->width, 0), w) : w,
+            y1 = part ? MIN2((uint32_t)MAX2(box->y + box->height, 0), h) : h;
+   uint32_t n = x1 > x0 ? x1 - x0 : 0;
    float *depth = (float *)res->zls.map;
    uint8_t *st = (uint8_t *)res->zls.map + sgxws_zls_pixels(w, h, ht) * samples * 4;
-   float *zr = malloc(sizeof(float) * w);
-   uint8_t *sr = malloc(w);
+   float *zr = malloc(sizeof(float) * MAX2(n, 1));
+   uint8_t *sr = malloc(MAX2(n, 1));
 
-   for (uint32_t y = 0; y < h && zr && sr; y++) {
-      const uint8_t *row = (const uint8_t *)res->data + y * res->stride;
+   for (uint32_t y = y0; y < y1 && n && zr && sr; y++) {
+      const uint8_t *row = (const uint8_t *)res->data + y * res->stride +
+                           util_format_get_stride(f, x0);
 
       if (util_format_has_depth(d))
-         util_format_unpack_z_float(f, zr, row, w);
+         util_format_unpack_z_float(f, zr, row, n);
       else
-         for (uint32_t x = 0; x < w; x++)
+         for (uint32_t x = 0; x < n; x++)
             zr[x] = 1.0f;
       if (util_format_has_stencil(d))
-         util_format_unpack_s_8uint(f, sr, row, w);
+         util_format_unpack_s_8uint(f, sr, row, n);
       else
-         memset(sr, 0, w);
+         memset(sr, 0, n);
       for (unsigned s = 0; s < samples; s++)
-         for (uint32_t x = 0; x < w; x++) {
-            uint32_t i = zls_index(ht, w, h, samples, x, y, s);
+         for (uint32_t x = 0; x < n; x++) {
+            uint32_t i = zls_index(ht, w, h, samples, x0 + x, y, s);
 
             depth[i] = zr[x];
             st[i] = sr[x];
@@ -1689,7 +1703,7 @@ sgx_transfer_unmap(struct pipe_context *pctx, struct pipe_transfer *ptrans)
    if (util_format_is_depth_or_stencil(ptrans->resource->format) &&
        !ptrans->level && ptrans->resource->target != PIPE_BUFFER &&
        (ptrans->usage & PIPE_MAP_WRITE) && res->data)
-      zls_write(ctx, res);
+      zls_write(ctx, res, &ptrans->box);
    /* the CPU wrote a buffer another device shares: the next job flushes it */
    if (res->shared && (ptrans->usage & PIPE_MAP_WRITE))
       sgxws_bo_cpu_written(&res->bo);
