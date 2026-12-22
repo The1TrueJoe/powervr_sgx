@@ -27,6 +27,8 @@
 | 0017 | glsl: mark a flat packed varying that carries a float bit pattern |
 | 0018 | mesa/fbobject: let depth_stencil_combine satisfy the ES3 "same image" rule |
 | 0019 | gallivm: report a JIT module MCJIT couldn't link (it runs the code unrelocated) |
+| 0020 | gallivm: fail loudly (name the op, abort) on a NIR ALU op it has no code for |
+| 0021 | gallivm: fmad, an fmul then an fadd |
 
 ## Why 0013 is core and not the driver's
 
