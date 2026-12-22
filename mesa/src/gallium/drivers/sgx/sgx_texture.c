@@ -1795,8 +1795,11 @@ sgx_tex_words(const struct pipe_sampler_view *view,
  * its own: a linear 2D one (an NPOT texture, or a small one something
  * renders into), whose chain locks the 3D on cores with npot_mip_hangs; an
  * NPOT volume, whose levels the sampler would overlap (sgx_tex_volume); and
- * an NPOT R32 or R32F texture, read as strided rows (sgx_tex_word_chain).
- * Not depth textures, or the planar RG32 / RGBA32 2D and 2D array ones
+ * an NPOT R32 or R32F texture, read as strided rows (sgx_tex_word_chain),
+ * and a depth one alike when it doesn't compare (dEQP-GLES3
+ * texture.specification.*depth*_2d / _2d_array read the base level at
+ * every LOD).  Not a depth chain, a compare, or the planar RG32 / RGBA32
+ * 2D and 2D array ones
  * (the compiler splits their reads by plane: tex_r32x2 / x4); a planar
  * volume's planes are moved in the program (lower_plane_handle). */
 bool
@@ -1809,8 +1812,14 @@ sgx_tex_level_select(const struct pipe_sampler_view *view,
    if (!sampler || sampler->min_mip_filter == PIPE_TEX_MIPFILTER_NONE ||
        view->target == PIPE_BUFFER || view->u.tex.last_level <= base ||
        !((const struct sgx_resource *)prsc)->texture ||
-       view->u.tex.last_level - base >= SGX_K_NPOT_LEVELS ||
-       util_format_is_depth_or_stencil(prsc->format))
+       view->u.tex.last_level - base >= SGX_K_NPOT_LEVELS)
+      return false;
+   /* a depth view's strided rows, as an R32 texture's */
+   bool depth = sgx_tex_depth(view->format) && !sgx_tex_word_chain(prsc) &&
+                sampler->compare_mode == PIPE_TEX_COMPARE_NONE &&
+                !sgx_screen(prsc->screen)->core->host_tiled;
+
+   if (util_format_is_depth_or_stencil(prsc->format) && !depth)
       return false;
    /* (a planar one's planes: sgx_program.c lower_plane_handle) */
    if (prsc->target == PIPE_TEXTURE_3D)
@@ -1822,11 +1831,12 @@ sgx_tex_level_select(const struct pipe_sampler_view *view,
     * program adds the layer's offset to each level's address (npot_levels).
     * The planar word formats need their planes moved too: leave them out. */
    if (prsc->target == PIPE_TEXTURE_2D_ARRAY)
-      return !sgx_tex_word32(prsc->format);
+      return !sgx_tex_word32(prsc->format) || depth;
    if (prsc->target != PIPE_TEXTURE_2D)
       return false;
    if (sgx_tex_word32(prsc->format))
-      return sgx_tex_raw32(prsc->format) == 1 && !sgx_tex_word_chain(prsc);
+      return (sgx_tex_raw32(prsc->format) == 1 || depth) &&
+             !sgx_tex_word_chain(prsc);
    return !twiddled(u_minify(prsc->width0, base),
                     u_minify(prsc->height0, base)) &&
           !sgx_tex_flat_chain(prsc) &&
