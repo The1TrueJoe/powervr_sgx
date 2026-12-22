@@ -207,10 +207,14 @@ class Asm:
         self.i(f"(p0) ba {label}")
 
     def mark(self, ident):
-        """STORE_MARK: the handler's id in that control block word (r0 is scratch)"""
+        """STORE_MARK: the handler's id shifted into that control block word, so it
+        holds the last eight, newest in b0-3 (r0 is scratch)"""
         if STORE_MARK is None:
             return
-        self.i(f"limm r0, #{ident}")
+        self.i(f"ld.a.d r0, r17, #{STORE_MARK} [moe]")
+        self.i("wdf")
+        self.i("shl r0, r0, #4")
+        self.i(f"or r0, r0, #{ident}")
         self.i(f"st.a.d r17, #{STORE_MARK}, r0 [moe]")
         self.i("idf")
         self.i("wdf")

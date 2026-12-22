@@ -4,5 +4,5 @@
 # caught. The image before XFER_DONE_TRACE and STORE_MARK was gated on the SGX530 board (2026-12-10); the 530 is
 # still being brought up, so its image will change on purpose: regenerate with
 #   python3 ukernel/golden/check.py sgx530 --write
-sha256 0b68c9be77d85bdaf991d59801e19ae3f6eb0b47cae68f423ee66feab03b03ce
-bytes  18096
+sha256 ae7d618e8e54f66721e3142ab8bc68c2220727169b4ad5d2f43165cf8cad5905
+bytes  18288
