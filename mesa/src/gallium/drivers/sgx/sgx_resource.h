@@ -53,6 +53,9 @@ struct sgx_resource {
     * vbo_seq is the last kick that reads it */
    struct sgxws_bo vbo;
    uint32_t vbo_seq;
+   /* bytes [vbo_rd_lo, vbo_rd_hi) of vbo: what the kicks up to vbo_seq may
+    * read (sgx_buffer_vbo), which a synchronized write must not change */
+   uint32_t vbo_rd_lo, vbo_rd_hi;
    /* vbo is this slab entry's (sgx_screen.vbo_slabs), not a BO of its own */
    struct sgx_vbo_entry *vbo_entry;
    /* write maps open (a stream uploader keeps its buffer mapped while it
