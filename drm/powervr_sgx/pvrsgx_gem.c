@@ -334,6 +334,22 @@ static struct drm_gem_object *pool_create(struct drm_device *drm, size_t size)
 	return &bo->base.base;
 }
 
+/* A kernel mapping of the object, with its reservation held. */
+int pvrsgx_gem_vmap_locked(struct drm_gem_object *obj, struct iosys_map *map)
+{
+	if (pvrsgx_gem_is_pooled(obj))
+		return pool_vmap(obj, map);
+	return drm_gem_shmem_vmap_locked(to_drm_gem_shmem_obj(obj), map);
+}
+
+void pvrsgx_gem_vunmap_locked(struct drm_gem_object *obj, struct iosys_map *map)
+{
+	if (pvrsgx_gem_is_pooled(obj))
+		pool_vunmap(obj, map);
+	else
+		drm_gem_shmem_vunmap_locked(to_drm_gem_shmem_obj(obj), map);
+}
+
 /* The pages' sg table, mapped for the GPU; it stays with the object. */
 struct sg_table *pvrsgx_gem_get_pages_sgt(struct drm_gem_object *obj)
 {

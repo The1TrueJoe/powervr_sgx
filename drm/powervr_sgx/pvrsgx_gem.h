@@ -68,5 +68,7 @@ struct drm_gem_object *pvrsgx_gem_create_object(struct drm_device *drm, size_t s
 int pvrsgx_ioctl_create_bo(struct drm_device *drm, void *data, struct drm_file *file);
 int pvrsgx_ioctl_get_bo_mmap_offset(struct drm_device *drm, void *data, struct drm_file *file);
 struct sg_table *pvrsgx_gem_get_pages_sgt(struct drm_gem_object *obj);
+int pvrsgx_gem_vmap_locked(struct drm_gem_object *obj, struct iosys_map *map);
+void pvrsgx_gem_vunmap_locked(struct drm_gem_object *obj, struct iosys_map *map);
 
 #endif /* PVRSGX_GEM_H */

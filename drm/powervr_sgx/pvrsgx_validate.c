@@ -250,11 +250,11 @@ int pvrsgx_ioctl_upload_code(struct drm_device *drm, void *data, struct drm_file
 		err = -EINVAL;
 		goto out_unlock;
 	}
-	err = drm_gem_vmap_locked(&bo->base.base, &map);
+	err = pvrsgx_gem_vmap_locked(&bo->base.base, &map);
 	if (err)
 		goto out_unlock;
 	code_write(&map, args->offset, buf, args->size / 8);
-	drm_gem_vunmap_locked(&bo->base.base, &map);
+	pvrsgx_gem_vunmap_locked(&bo->base.base, &map);
 	bo->code_end = max(bo->code_end, end);
 	if (abs) {
 		bo->code_abs = true;
