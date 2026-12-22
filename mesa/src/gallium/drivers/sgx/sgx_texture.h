@@ -70,9 +70,10 @@ bool sgx_tex_level_select(const struct pipe_sampler_view *view,
 uint32_t sgx_tex_level_word(const struct pipe_sampler_view *view,
                             const struct pipe_sampler_state *sampler,
                             unsigned w);
-void sgx_tex_encode_cube0(struct sgx_resource *res);
+void sgx_tex_encode_cube0(struct sgx_resource *res, unsigned level);
 bool sgx_tex_uses_cube0(const struct pipe_sampler_view *view,
                         const struct pipe_sampler_state *sampler);
+unsigned sgx_tex_cube0_level(const struct pipe_sampler_view *view);
 
 /* T3's volume depth - 1 (TEX.md section 14), which a sample's own T3 keeps */
 #define SGX_TEX_T3_DEPTH 0x7ffu

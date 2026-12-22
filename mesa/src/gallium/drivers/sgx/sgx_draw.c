@@ -3060,7 +3060,8 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
                view->u.tex.last_level,
                samplers[unit]->min_mip_filter != PIPE_TEX_MIPFILTER_NONE);
          if (view && sgx_tex_uses_cube0(view, samplers[unit]) &&
-             !sgx_resource_cube0(ctx, sgx_resource(view->texture)))
+             !sgx_resource_cube0(ctx, sgx_resource(view->texture),
+                                 sgx_tex_cube0_level(view)))
             SKIP("no level-0 copy of a cube map");
          /* the decoded copy the program samples, current */
          if (view && !vtx && (fs->srgb16 >> unit & 1) &&

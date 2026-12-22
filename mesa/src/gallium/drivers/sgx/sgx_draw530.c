@@ -623,7 +623,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
        * apart, a single level's sampler steps from one face to the next as
        * if each were level 0 alone, so it reads the level-0 copy */
       if (cube && sgx_tex_uses_cube0(view, sampler)) {
-         if (!sgx_resource_cube0(ctx, res))
+         if (!sgx_resource_cube0(ctx, res, 0))
             return false;
          t->va = res->cube0.va;
       }

@@ -941,7 +941,7 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
                               &res->bo); /* (the caller holds the lock) */
       res->rendered |= 1u << level;
       spares_stale(res); /* the render isn't in the spares */
-      if (!level)
+      if (level == res->cube0_level)
          res->level0_gen++;
       return true;
    }
@@ -1445,7 +1445,7 @@ tex_write(struct sgx_context *ctx, struct sgx_resource *res, unsigned level,
    sgx_tex_encode_box(res, level, layer, x0, y0, x1, y1);
    for (unsigned i = 0; i < res->n_spares; i++)
       spare_dirty_add(&res->spare[i], level, layer, x0, y0, x1, y1);
-   if (!level)
+   if (level == res->cube0_level)
       res->level0_gen++;
 }
 
@@ -1557,7 +1557,8 @@ sgx_resource_zls_for_sampling(struct sgx_context *ctx, struct sgx_resource *res)
 }
 
 bool
-sgx_resource_cube0(struct sgx_context *ctx, struct sgx_resource *res)
+sgx_resource_cube0(struct sgx_context *ctx, struct sgx_resource *res,
+                   unsigned level)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
 
@@ -1572,21 +1573,25 @@ sgx_resource_cube0(struct sgx_context *ctx, struct sgx_resource *res)
       simple_mtx_unlock(&screen->lock);
       res->cube0_gen = res->level0_gen - 1;
    }
+   if (res->cube0_level != level) {
+      res->cube0_level = level;
+      res->cube0_gen = res->level0_gen - 1;
+   }
    if (res->cube0_gen == res->level0_gen)
       return true;
-   /* level 0 rendered into: the CPU copy catches up, as for a map */
-   if (res->rendered & 1) {
+   /* the level rendered into: the CPU copy catches up, as for a map */
+   if (res->rendered >> level & 1) {
       sgx_flush_resource_writes(ctx, res);
       if (sgxws_bo_wait(&res->bo, 2000))
          fprintf(stderr,
                  "sgx: a render into a sampled cube map did not finish\n");
-      sgx_tex_decode_level(res, 0);
-      res->rendered &= ~1u;
+      sgx_tex_decode_level(res, level);
+      res->rendered &= ~(1u << level);
    }
    /* (rare: a render in flight may still sample the old copy) */
    if (ctx->hw && !sgxws_seq_done(ctx->hw, res->use_seq))
       sgx_finish(ctx);
-   sgx_tex_encode_cube0(res);
+   sgx_tex_encode_cube0(res, level);
    res->cube0_gen = res->level0_gen;
    return true;
 }

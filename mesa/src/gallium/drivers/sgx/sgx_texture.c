@@ -1311,14 +1311,21 @@ sgx_tex_set_tail(struct sgx_resource *res, unsigned l)
    fill_tail(res);
 }
 
+/* a level's six faces as a cube of that size without levels (no larger
+ * than level 0's: sgx_tex_cube0_size) */
 void
-sgx_tex_encode_cube0(struct sgx_resource *res)
+sgx_tex_encode_cube0(struct sgx_resource *res, unsigned level)
 {
-   size_t stride = face_stride_levels(&res->base, 1);
+   struct pipe_resource sub = res->base;
+
+   sub.width0 = u_minify(sub.width0, level);
+   sub.height0 = u_minify(sub.height0, level);
+   sub.last_level = 0;
+   size_t stride = face_stride_levels(&sub, 1);
 
    for (unsigned layer = 0; layer < res->base.array_size; layer++)
-      encode_box(res, 0, layer, -1, (uint8_t *)res->cube0.map + layer * stride,
-                 0, 0, ~0u, ~0u);
+      encode_box(res, level, layer, -1,
+                 (uint8_t *)res->cube0.map + layer * stride, 0, 0, ~0u, ~0u);
 }
 
 /* the decoded copy from the CPU copy, every level and layer the device
@@ -1373,6 +1380,21 @@ sgx_tex_uses_cube0(const struct pipe_sampler_view *view,
           (!(sampler && sampler->min_mip_filter != PIPE_TEX_MIPFILTER_NONE) ||
            (!view->u.tex.last_level &&
             !sgx_screen(prsc->screen)->core->host_tiled));
+}
+
+/* The level that copy holds: the view's base level (without mipmapping the
+ * sampler reads the copy's one level; piglit tex-miplevel-selection Cube
+ * at BASE_LEVEL 1 read level 0).  Level 0 on a host-tiled core and for
+ * the strided 32-bit words, as before. */
+unsigned
+sgx_tex_cube0_level(const struct pipe_sampler_view *view)
+{
+   const struct pipe_resource *prsc = view->texture;
+
+   return sgx_screen(prsc->screen)->core->host_tiled ||
+                (sgx_tex_word32(prsc->format) && !sgx_tex_word_chain(prsc))
+             ? 0
+             : MIN2(view->u.tex.first_level, prsc->last_level);
 }
 
 void
@@ -1620,9 +1642,12 @@ tex_words(const struct pipe_sampler_view *view,
    /* A view from a later base level (GL_TEXTURE_BASE_LEVEL) of a 2D texture
     * starts at that level: the levels after it follow it as they follow
     * level 0 (TEX.md "Mipmaps"), so it reads as a texture of that size */
+   /* (a cube's level-0 copy holds the view's base level alone) */
+   bool cube0 = !s16 && sgx_tex_uses_cube0(view, sampler) && res->cube0.va;
    unsigned base = prsc->target != PIPE_TEXTURE_CUBE && res->texture
                       ? view->u.tex.first_level
-                      : 0;
+                   : cube0 ? sgx_tex_cube0_level(view)
+                           : 0;
    unsigned w = u_minify(prsc->width0, base), h = u_minify(prsc->height0, base);
    bool volume = sgx_tex_volume(prsc);
    /* a linear (NPOT) texture's levels aren't a chain the sampler knows (the
@@ -1682,9 +1707,8 @@ tex_words(const struct pipe_sampler_view *view,
    {
       t2.address =
          SGX_DEV_ADDR(s16 ? res->srgb16.va + sgx_tex_offset(prsc, base, 0)
-                      : sgx_tex_uses_cube0(view, sampler) && res->cube0.va
-                         ? res->cube0.va
-                         : res->bo.va + sgx_tex_offset(prsc, base, 0));
+                      : cube0 ? res->cube0.va
+                              : res->bo.va + sgx_tex_offset(prsc, base, 0));
    }
    if (!res->texture) {
       /* A render target, read where it is: strided (T1 layout 6), the pitch
