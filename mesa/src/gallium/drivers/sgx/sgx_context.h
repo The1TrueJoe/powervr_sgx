@@ -264,6 +264,10 @@ struct sgx_pipe_shader {
    bool douti_overflow, no_pds_samples;
    /* fragment: the inputs take more than SGXWS_MAX_PA registers (no program) */
    bool pa_overflow;
+   /* the program's SA runs past sa127 (no program); state_spill: compiled
+    * again with every sample's texture state from its unit's constants
+    * (sgx_program.c lower_tex_state_room) */
+   bool sa_overflow, state_spill;
    /* writes gl_FragDepth: in pa<depth_pa> at the feedback nop for a depthf;
     * -1 doesn't */
    int depth_pa;

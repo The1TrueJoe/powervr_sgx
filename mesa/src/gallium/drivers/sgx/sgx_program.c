@@ -782,22 +782,31 @@ lower_plane_handle(nir_builder *b, nir_tex_instr *tex, void *data)
  * unit's constants instead (SGX_K_TEXSTATE, as lower_tex_array does, plane c
  * one plane stride on: sgx_draw.c fill_consts) and take it in registers,
  * which costs a unit one block (the compiler's dep_states); constants that
- * don't fit in SA go to memory. */
+ * don't fit in SA go to memory.  A program whose SA still runs past sa127
+ * is compiled again with state_spill: its 3D samples then take their state
+ * from the constants too (dEQP-GLES3 texture.units.all_units.only_3d, 16
+ * units with some planar).  A cube's or a non-planar 2D's state in registers
+ * is wrong (measured: the cube's faults, the 2D's misses), so those stay in
+ * SA.  A program that fits keeps its code. */
 #define SGX_STATE_ROOM 16
 
 static bool
-state_from_consts(const nir_tex_instr *tex)
+state_from_consts(const nir_tex_instr *tex, bool spill)
 {
-   return (tex->backend_flags & SGX_TEX_PLANAR) &&
-          tex->sampler_dim == GLSL_SAMPLER_DIM_2D && !tex->is_array &&
-          tex->texture_index < SGX_K_SIZE_UNITS &&
+   /* planar 2D, and with spill any 3D */
+   bool dim = (tex->sampler_dim == GLSL_SAMPLER_DIM_2D &&
+               (tex->backend_flags & SGX_TEX_PLANAR)) ||
+              (spill && tex->sampler_dim == GLSL_SAMPLER_DIM_3D);
+
+   return dim &&
+          !tex->is_array && tex->texture_index < SGX_K_SIZE_UNITS &&
           nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) < 0 &&
           (tex->op == nir_texop_tex || tex->op == nir_texop_txb ||
            tex->op == nir_texop_txl);
 }
 
 static bool
-lower_tex_state_room(nir_shader *nir)
+lower_tex_state_room(nir_shader *nir, bool spill)
 {
    bool vertex = nir->info.stage == MESA_SHADER_VERTEX;
    /* the blocks: (unit, texelFetch, plane) of the dependent samples (a
@@ -830,7 +839,7 @@ lower_tex_state_room(nir_shader *nir)
          }
       }
    }
-   if (n <= SGX_STATE_ROOM)
+   if (n <= SGX_STATE_ROOM && !spill)
       return false;
 
    nir_builder b;
@@ -844,7 +853,7 @@ lower_tex_state_room(nir_shader *nir)
                continue;
             nir_tex_instr *tex = nir_instr_as_tex(instr);
 
-            if (!state_from_consts(tex))
+            if (!state_from_consts(tex, spill))
                continue;
             b.cursor = nir_before_instr(instr);
             unsigned base = SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * tex->texture_index;
@@ -6209,6 +6218,8 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
    nir_shader *nir = nir_shader_clone(NULL, orig);
    struct sgx_compile_options opts = {0};
+
+   so->sa_overflow = false;
    struct sgx_varyings vary;
    struct sgx_shader out;
    struct prog_info info = {0};
@@ -6462,7 +6473,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       nir_divergence_analysis(nir);
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_tex_array,
                nir_metadata_control_flow, &tad);
-      NIR_PASS(_, nir, lower_tex_state_room);
+      NIR_PASS(_, nir, lower_tex_state_room, so->state_spill);
    }
    /* a shadow compare is the sampler's: the sample marked SGX_TEX_PCF (the
     * compiler's .pcf), its reference clamped where GL clamps it, the view's
@@ -6740,6 +6751,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       }
    }
    if (info.why || !read_program(&out, so, &info)) {
+      so->sa_overflow = info.why && !strcmp(info.why, "too many dependent texture states");
       fprintf(stderr, "sgx: %s shader: not handled yet (%s)\n",
               vertex ? "vertex" : "fragment", info.why);
       sgx_shader_free(&out);
@@ -6759,10 +6771,13 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                      4 * info.n_states;
 
       if (end > 128) {
-         fprintf(
-            stderr,
-            "sgx: %s shader needs SA registers up to sa%u (sa127 is the last): not drawn\n",
-            vertex ? "vertex" : "fragment", end - 1);
+         /* (compile_shader tries once more with state_spill first) */
+         so->sa_overflow = true;
+         if (so->state_spill)
+            fprintf(
+               stderr,
+               "sgx: %s shader needs SA registers up to sa%u (sa127 is the last): not drawn\n",
+               vertex ? "vertex" : "fragment", end - 1);
          sgx_shader_free(&out);
          ralloc_free(nir);
          return false;
@@ -6866,9 +6881,11 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
 
          if (MAX2(so->const_dwords, out.sa_slots) + 4 * info.n_states >
              SGX_MAX_CONSTS) {
-            fprintf(stderr,
-                    "sgx: %u SA slots and %u dependent texture states: not drawn\n",
-                    out.sa_slots, info.n_states);
+            so->sa_overflow = true;
+            if (so->state_spill)
+               fprintf(stderr,
+                       "sgx: %u SA slots and %u dependent texture states: not drawn\n",
+                       out.sa_slots, info.n_states);
             simple_mtx_unlock(&screen->lock);
             sgx_shader_free(&out);
             ralloc_free(nir);
@@ -7163,17 +7180,27 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
 
-   if (screen->base.shader_caps[orig->info.stage].integers &&
-       float_ints(orig, so) &&
-       compile_shader_ints(ctx, so, orig, fs_vary, srgb, srgb_filter, swz,
-                           not_bgra, vtx_fmt, points, depth, compare,
-                           ref_clamp, shadow_lin, dep_mip, es2_mag, cov,
-                           poly_offset, true))
-      return true;
-   return compile_shader_ints(ctx, so, orig, fs_vary, srgb, srgb_filter, swz,
+   /* a program whose SA runs past sa127 once more, its texture states from
+    * the constants (state_spill); one that fits is compiled as before */
+   for (unsigned spill = so->state_spill; spill < 2; spill++) {
+      so->state_spill = spill;
+      if (screen->base.shader_caps[orig->info.stage].integers &&
+          float_ints(orig, so) &&
+          compile_shader_ints(ctx, so, orig, fs_vary, srgb, srgb_filter, swz,
                               not_bgra, vtx_fmt, points, depth, compare,
                               ref_clamp, shadow_lin, dep_mip, es2_mag, cov,
-                              poly_offset, false);
+                              poly_offset, true))
+         return true;
+      if (compile_shader_ints(ctx, so, orig, fs_vary, srgb, srgb_filter, swz,
+                              not_bgra, vtx_fmt, points, depth, compare,
+                              ref_clamp, shadow_lin, dep_mip, es2_mag, cov,
+                              poly_offset, false))
+         return true;
+      if (!so->sa_overflow)
+         break;
+   }
+   so->state_spill = false;
+   return false;
 }
 
 static void sgx_delete_shader_state(struct pipe_context *pctx, void *hwcso);
