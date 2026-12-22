@@ -131,6 +131,38 @@ doutu(struct sgxws_ctx *c, uint32_t use_va, unsigned temps)
           (c->dev->doutu_offset_bytes ? (in & ~7u) << 4 : (in >> 3) << 4);
 }
 
+/* A test knob (#380): the temporaries a pixel task declares, the stock
+ * SGX530's way, in DOUTU word 1 b27-31 (sgx530-edm-partitions-cleanroom.md).
+ * SGX530_DOUTU_TEMPS=n for the draw's tasks, SGX530_DOUTU_TEMPS_EOT=n for
+ * the pixel event's; unset declares none, as before. */
+static uint32_t
+temps_w1(const char *var)
+{
+   const char *v = getenv(var);
+
+   return v ? (uint32_t)(atoi(v) & 31) << 27 : 0;
+}
+
+static uint32_t
+doutu_w1(uint32_t w1)
+{
+   static int t = -1;
+
+   if (t < 0)
+      t = (int)temps_w1("SGX530_DOUTU_TEMPS");
+   return w1 | (uint32_t)t;
+}
+
+static uint32_t
+doutu_w1_eot(uint32_t w1)
+{
+   static int t = -1;
+
+   if (t < 0)
+      t = (int)temps_w1("SGX530_DOUTU_TEMPS_EOT");
+   return w1 | (uint32_t)t;
+}
+
 /* PDS encodings (PDS.md) */
 #define MOVS(r1, r2, a, b, dest)                                               \
    (0x07000000u | (r1) << 18 | (r2) << 13 | (a) << 11 | (b) << 9 | (dest))
@@ -717,8 +749,8 @@ pixel_event(struct sgxws_ctx *c, uint32_t pbe_va, uint32_t *rows)
    const uint32_t emit = doutu(c, c->ht->ptoff_use, 0);
    uint32_t p[16 + 28] = {
       /* rows of DS0 DS0 DS1 DS1 */
-      emit, 0x00800000, eot, 0,
-      emit, 0x00c00000, 8, 2,
+      emit, doutu_w1_eot(0x00800000), eot, 0,
+      emit, doutu_w1_eot(0x00c00000), 8, 2,
       0x07f7f800, 0x08000000, 0, 0,
       pbe_va, 0x80000004, 0x10000000, 0,
       /* code */
@@ -846,7 +878,7 @@ sa_secondary(struct sgxws_ctx *c, uint32_t va, unsigned n, unsigned base)
 
    memset(p, 0, sizeof(p));
    p[0] = doutu(c, c->ht->nop_use, 0);
-   p[1] = 0x00000004;
+   p[1] = doutu_w1(0x00000004);
    for (unsigned d = 0; d < dmas; d++) {
       p[4 * (d + 1)] = va + 64 * d;
       p[4 * (d + 1) + 1] = (MIN2(n - 16 * d, 16) - 1) | (base + 16 * d) << 8;
@@ -1004,7 +1036,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
     * each vertex (2026-12-07) */
    memset(sec, 0, sizeof(sec));
    sec[0] = doutu(c, h->nop_use, 0);
-   sec[1] = 0x00000004;
+   sec[1] = doutu_w1(0x00000004);
    sec[4] = DOUTU_DS0;
    sec[5] = HALT;
    sec_va = pds_put(c, sec, 1, 2, &sec_rows);
@@ -1025,7 +1057,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
             continue;
          memset(prim, 0, sizeof(prim));
          prim[0] = doutu(c, h->iter_use, 0) | 1u << 19;
-         prim[1] = 0x00000004;
+         prim[1] = doutu_w1(0x00000004);
          /* ds1[1]: no coordinate set, USE issue 10 (packed), four
           * components, perspective-correct (b24), gouraud, the last issue
           * (2026-12-01) */
@@ -1069,7 +1101,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       sgxws_code_free(c, use);
       memset(prim, 0, sizeof(prim));
       prim[0] = doutu(c, use, temps);
-      prim[1] = 0x00000004; /* an untextured pixel task */
+      prim[1] = doutu_w1(0x00000004); /* an untextured pixel task */
       prim[12] = DOUTU_DS0;
       prim[13] = HALT;
       prim_va = pds_put(c, prim, 3, 2, &prim_rows);
@@ -1087,7 +1119,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
 
       memset(prim, 0, sizeof(prim));
       prim[0] = doutu(c, h->iter_use, 0) | 1u << 20;
-      prim[1] = 0x00000004;
+      prim[1] = doutu_w1(0x00000004);
       prim[3] = 0x0c00f900;
       sgxws_ht_tex_words(x, tw);
       prim[4] = tw[0], prim[5] = tw[1], prim[6] = tw[2];
@@ -1134,7 +1166,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          iterates |= !p->douti_tex[i];
       }
       prim[0] = doutu(c, p->code, 0) | (iterates ? 1u << 19 : 0) | (p->n_tex ? 1u << 20 : 0);
-      prim[1] = p->doutu1 ? p->doutu1 : 0x00000004;
+      prim[1] = doutu_w1(p->doutu1 ? p->doutu1 : 0x00000004);
       for (unsigned i = 0; i < p->n_tex; i++)
          sgxws_ht_tex_words(&p->tex[i], prim + 4 * (tex_row + i));
       prim[4 * rows + n++] = DOUTU_DS0;
