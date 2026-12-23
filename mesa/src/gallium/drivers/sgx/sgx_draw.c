@@ -628,6 +628,7 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
    if (zs && sgxws_bo_valid(&zs->zls) && t.zls_va == zs->zls.va) {
       zs->use_seq = sgxws_next_seq(ctx->hw);
       zs->zls_stored = true;
+      zs->zls_newest = true;
    }
    /* a write to the texture waits for this render, as for one that samples it */
    if (target_res->texture)
@@ -4159,12 +4160,12 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
                   (uint32_t)sgx_tex_srgb16_stride(view->texture);
          } else {
             if (!sv->words_valid || sv->words_sampler != sid ||
-                sv->words_va != tr->bo.va ||
+                sv->words_va != sgx_resource_tex_va(tr) ||
                 sv->words_cube0_va != tr->cube0.va || sv->words_near != near) {
                sgx_tex_words(view, smp, sv->words, near, false);
                sv->words_near = near;
                sv->words_sampler = sid;
-               sv->words_va = tr->bo.va;
+               sv->words_va = sgx_resource_tex_va(tr);
                sv->words_cube0_va = tr->cube0.va;
                sv->words_valid = true;
             }

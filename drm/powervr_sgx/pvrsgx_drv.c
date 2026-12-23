@@ -311,13 +311,17 @@ int pvrsgx_probe_common(struct pvrsgx_device *sdev)
 	/* Runtime PM is set up before userspace can reach the device. */
 	pvrsgx_power_init(sdev);
 	err = drm_dev_register(&sdev->base, 0);
-	if (err)
+	if (err) {
 		hw_stop(sdev);
-	return err;
+		return err;
+	}
+	pvrsgx_device_prewarm(sdev);
+	return 0;
 }
 
 void pvrsgx_remove_common(struct pvrsgx_device *sdev)
 {
+	cancel_work_sync(&sdev->prewarm_work);
 	/* No new ioctl, and the running ones done, before the hardware goes. */
 	drm_dev_unplug(&sdev->base);
 	hw_stop(sdev);
@@ -334,6 +338,7 @@ void pvrsgx_shutdown_common(struct pvrsgx_device *sdev)
 
 	if (!sdev)
 		return;
+	cancel_work_sync(&sdev->prewarm_work);
 	active = pm_runtime_get_if_active(sdev->base.dev);
 	pvrsgx_job_unplug(sdev);
 	if (active > 0)
