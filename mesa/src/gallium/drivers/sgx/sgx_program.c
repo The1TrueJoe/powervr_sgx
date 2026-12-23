@@ -5179,8 +5179,8 @@ cube_lod(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *dx,
 
    if (!exact && !(sgx_drv_debug & SGX_DEBUG_CUBE_LOD_EXACT)) {
       nir_def *rho = nir_fmax(b, nir_fdot(b, dx, dx), nir_fdot(b, dy, dy));
-      nir_def *k = nir_fmul(b, nir_fmul_imm(b, tex_size_f(b, tex, 0), 0.5),
-                            nir_frcp(b, ma));
+      nir_def *k = nir_fmul(b, tex_size_f(b, tex, 0),
+                            nir_frcp(b, nir_fmul_imm(b, ma, 2.0)));
 
       return nir_fmul_imm(b, nir_flog2(b, nir_fmul(b, rho, nir_fmul(b, k, k))),
                           0.5);
