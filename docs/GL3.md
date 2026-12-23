@@ -956,14 +956,15 @@ on 778 piglit tests, none on dEQP-GLES2.
 
 VK-GL-CTS `glcts` (opengl-cts-4.6.8.0, built for x11_glx by
 `.github/workflows/glcts.yml`), the `gl30-main` and `gl31-main` mustpass
-lists, under Xorg (glamor) on GLX on a CE5300 board with dev c3c97245,
+lists, under Xorg (glamor) on GLX on a CE5300 board with dev 88afa017,
 2026-12-23. The context is "3.1 (Core Profile)". No job timeouts, page
-faults or GPU restarts.
+faults or GPU restarts. With #539 on top, one more case passes in each list
+(`framebuffer_blit.scissor_blit`) and none fails that passed.
 
 | list | cases | pass | fail | skip |
 |---|---:|---:|---:|---:|
 | `gl30-main` | 878 | 826 | 36 | 16 |
-| `gl31-main` | 888 | 830 | 37 | 21 |
+| `gl31-main` | 888 | 831 | 36 | 21 |
 
 **Run it with `--deqp-terminate-on-device-lost=disable`.** Without it every
 case crashes, calling through a null pointer: by default glcts calls
@@ -974,7 +975,7 @@ only. Mesa exposes `KHR_robustness` only with robust buffer access
 vertex, index or texture buffer fetches yet, so we leave it off rather than
 claim it.
 
-The fails by cause (the GL31 names; GL30's are the same less the last):
+The fails by cause (the GL31 names; GL30's are the same):
 
 - Depth textures at mip levels 1 and 2 (24): `texture_repeat_mode`'s
   `depth24_stencil8` and `depth_component16` cases at levels 1 and 2, every
@@ -984,11 +985,8 @@ The fails by cause (the GL31 names; GL30's are the same less the last):
   `capture_vertex_*` and `query_vertex_*`, with no message logged; the
   geometry, discard and draw cases pass.
 - A scissored depth blit (1): `framebuffer_blit.scissor_blit`. The depth
-  and stencil blit refused a scissor and left the destination as it was
-  (#539).
-- A 16-bit snorm size (1, GL31 only): `texture_size_promotion.functional`
-  read 8 red bits for `GL_R16_SNORM`. That run predates 16-bit norm textures
-  being on by default (#474, #534).
+  and stencil blit refused a scissor and left the destination as it was.
+  Fixed by #539.
 - The LOD step (1): `texture_lod_basic.lod_selection` samples at a LOD of
   exactly 0.5, and one quad of the readback blends at about 31/64 (131 and
   124 of 255), the other at 1/2. The sample is dependent, so the program
