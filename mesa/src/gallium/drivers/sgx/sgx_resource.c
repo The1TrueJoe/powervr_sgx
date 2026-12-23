@@ -1840,8 +1840,11 @@ sgx_resource_vol_store(struct sgx_context *ctx)
    ctx->vol_dirty = false;
 }
 
-/* a 1D or 2D depth texture, or an array of them: its ZLS buffer holds one
- * level's layer at a time */
+/* a 1D, 2D, rectangle or cube depth texture, or an array of 1D or 2D ones:
+ * its ZLS buffer holds one level's layer (a cube's face) at a time.  A
+ * render into a rectangle's or a cube face's depth never reached the
+ * sampled copy before (piglit tex-miplevel-selection 2DRectShadow and
+ * CubeShadow compared with stale depth) */
 static bool
 zls_texture(const struct sgx_resource *res)
 {
@@ -1849,7 +1852,8 @@ zls_texture(const struct sgx_resource *res)
 
    return res->data && sgx_tex_depth(res->base.format) &&
           (t == PIPE_TEXTURE_1D || t == PIPE_TEXTURE_1D_ARRAY ||
-           t == PIPE_TEXTURE_2D || t == PIPE_TEXTURE_2D_ARRAY);
+           t == PIPE_TEXTURE_2D || t == PIPE_TEXTURE_2D_ARRAY ||
+           t == PIPE_TEXTURE_RECT || t == PIPE_TEXTURE_CUBE);
 }
 
 /* A depth texture a render stored into: the depth is in its ZLS buffer
