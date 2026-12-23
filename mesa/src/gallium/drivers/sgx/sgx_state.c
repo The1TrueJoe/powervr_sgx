@@ -900,6 +900,7 @@ sgx_vis_draw(struct sgx_context *ctx, bool discards)
       return 0;
    /* the register stays the query's in each frame it reaches */
    ctx->vis_reg_seq[q->reg] = sgxws_next_seq(ctx->hw);
+   q->drawn = true;
    if (discards) {
       /* the floor: what this draw covered, #52's number (a draw that
        * doesn't discard leaves it: one hidden by an earlier draw would
@@ -980,6 +981,12 @@ vis_result(struct sgx_context *ctx, struct sgx_query *q, bool wait, bool flush,
 
    if (q->active)
       return false;
+   /* nothing drawn since its begin: no frame holds a count for it, and
+    * waiting for one would report it visible */
+   if (!q->drawn) {
+      *samples = 0;
+      return true;
+   }
    /* its last frame on its way first: the one being recorded only when it is
     * the query's own (#75), and only when the caller may flush one */
    if (flush && !sgxws_seq_after(sgxws_next_seq(ctx->hw), q->seq_hi))
