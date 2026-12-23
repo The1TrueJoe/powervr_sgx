@@ -629,6 +629,7 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
       zs->use_seq = sgxws_next_seq(ctx->hw);
       zs->zls_stored = true;
       zs->zls_newest = true;
+      zs->zls_sampled = false;
    }
    /* a write to the texture waits for this render, as for one that samples it */
    if (target_res->texture)
