@@ -4,8 +4,8 @@
  *
  *   smooth  the varying interpolated (the baseline)
  *   own     flat, from an input of its own (sgx_draw.c flat_draw)
- *   mixed   flat, from the position's input (SGX_DEBUG=flatmixed: the
- *           vertex program twice and flat_draw; else interpolated)
+ *   mixed   flat, from the position's input (the vertex program twice
+ *           and flat_draw; SGX_DEBUG=noflatmixed: interpolated)
  *
  * Prints milliseconds and CPU milliseconds a draw.
  *

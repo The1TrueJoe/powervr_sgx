@@ -229,7 +229,7 @@ step 2 isn't done). A draw that captures goes twice: the capture with
 nothing drawn (each vertex's own outputs), then the flat draw with its
 stores in the scratch buffer. Points need nothing.
 
-**Done (2026-12-21), the rest of step 2, opt-in (`SGX_DEBUG=flatmixed`).** A flat output that shares an
+**Done (2026-12-21), the rest of step 2, on by default since v0.3.0 (`SGX_DEBUG=noflatmixed` turns it off).** A flat output that shares an
 input with a smooth one or the position (piglit `interpolation-mixed`: a
 flat, a smooth and a noperspective float all from one attribute) runs the
 vertex program twice (`copy_flat_inputs`). The second copy reads copies
@@ -663,13 +663,22 @@ turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
   and 3.1 lists against dev ac28cf9d (GL 2.1 there): 2,497 skip → pass and
   no pass → fail; dEQP-GLES2 is test for test the same.
 
-- [ ] Off by default for their cost, each a release decision (on, the
-  rows they fix pass; off, they stay known failures):
-  - `SGX_DEBUG=flatmixed`: `interpolation-mixed` (class D, "Flat
-    varyings"); the vertex program goes twice and the draw is gathered on
-    the CPU;
+- [x] `flatmixed` on by default for v0.3.0, `SGX_DEBUG=noflatmixed` to
+  turn it off: `interpolation-mixed` (class D, "Flat varyings") passes.
+  Only a program whose flat outputs share inputs with interpolated ones
+  pays, and that program was drawn wrong without it: the vertex program
+  goes twice and the draw is gathered on the CPU (sgx_flatbench mixed,
+  3.41 → 15.27 ms a draw, as an own-input flat output costs). Against dev
+  cb138197 on a CE5300 board: glmark2's full suite at 76 with it and
+  without, every scene within noise; 14 of 4,308 dEQP-GLES3 programs
+  differ, at the same sizes.
+- [ ] Off by default for their cost, and so known failures in v0.3.0 (on,
+  the rows they fix pass):
   - `SGX_COMPILER_DEBUG=fsanyloops`: `fs-discard-exit-2` (class H); a
-    store, a load and a wait each trip of a fragment loop with no bound;
+    store, a load and a wait each trip of a fragment loop with no bound
+    (an unbounded `while` 4.00 → 6.00 ms a frame in sgx_divloop; the 78 of
+    3,481 dEQP-GLES3 loop, discard and function fragment programs it
+    touches are 3.3 times the words);
   - `SGX_DEBUG=cubelod`: `tex-miplevel-selection` `texture() Cube` and
     `GL2:texture() Cube` (class A, one subtest each). A cube sample of a
     varying is the PDS's, and the hardware takes its LOD from the face
@@ -717,7 +726,7 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 |---|---:|---|---|
 | A | 225 | non-2D texture levels: 1D, 1D/2D arrays, 3D and cube pick or fetch the wrong level; `*Offset` on 2D; cube `textureSize`; 2DShadow `tex-miplevel-selection` crashes (16) | #289; 119 left, below |
 | B | 188 | integer textures: 16-bit formats draw nothing, border colors, 32-bit LA/RGB | #234, #238; 55 left, below |
-| D | 44 | `flat` ignored (interpolated) | #232; `interpolation-mixed` with `SGX_DEBUG=flatmixed`, below |
+| D | 44 | `flat` ignored (interpolated) | #232; `interpolation-mixed` passes with `flatmixed`, on by default since v0.3.0, below |
 | F | 19 | transform feedback: `BindBufferRange`, `order`, structs, primitive restart with xfb, max varyings | fixed, below |
 | C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238; the last 2 (16-bit norm sizes) pass with #474, below |
 | E | 10 | clip distances that vary per vertex don't clip | fixed, below |
@@ -817,9 +826,9 @@ results (44f883b4, every switch) these are left:
   the 42 generated `interpolation-{flat,none}-*` cases.
   `interpolation-mixed` failed: a `flat` float next to a `smooth` and a
   `noperspective` one was interpolated (0.36 to 0.58 where 0.75, the last
-  vertex's, is expected). It passes with `SGX_DEBUG=flatmixed` ("Flat
-  varyings"; a351b4e5 over dev 8105153b, 2026-12-21; opt-in since #433,
-  for its draw cost). `glsl-packed-back-color`
+  vertex's, is expected). It passes with `flatmixed` ("Flat
+  varyings"; a351b4e5 over dev 8105153b, 2026-12-21; opt-in from #433,
+  on by default for v0.3.0). `glsl-packed-back-color`
   isn't a result: the board's `shader_runner` doesn't know `frontface cw`.
 - G: `bound-resource-limits` and `max-samplers` (both) pass. `minmax` (3.0,
   3.1) and `built-in constants` (1.30, 1.40) fail only on
