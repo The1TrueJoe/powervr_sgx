@@ -70,12 +70,14 @@ first read waits until the kernel session can turn the clock on.
 
 ## Step 3: the core id and revision (two register reads)
 
-Load the driver. With the SGX535 option it reads `CORE_ID` (0x0010) and `CORE_REVISION`
-(0x0014), logs them, and stops; nothing is written to the GPU. The PCI core enables the
-function's memory decoding and bus mastering, which are configuration-space writes.
+Load the driver with `enable_sgx535=1`. Without it the driver logs that it skipped the
+SGX535 and returns before it enables the PCI function. With it, it reads `CORE_ID`
+(0x0010) and `CORE_REVISION` (0x0014), logs them, and stops; nothing is written to the
+GPU. The PCI core enables the function's memory decoding and bus mastering, which are
+configuration-space writes.
 
 ```
-modprobe powervr_sgx
+modprobe powervr_sgx enable_sgx535=1 bringup_gate=1
 dmesg | grep powervr_sgx
 ```
 
@@ -124,7 +126,7 @@ register sweep is ever run on this board.
 The driver doesn't run an SGX535. What comes next, each its own gate
 ([sgx535.md](sgx535.md), "Bring-up gates"):
 1. **MMU and BIF** ([sgx535-gate2.md](sgx535-gate2.md)). Gate 2a is in the code: load
-   with `powervr_sgx.bringup_gate=2` and the driver runs the reset sequence (BRN_23944's
+   with `powervr_sgx.enable_sgx535=1 bringup_gate=2` and the driver runs the reset sequence (BRN_23944's
    BIF pause and fault clear first), sets list 0 on an empty directory and list 15 on the
    microkernel's, logs them read back, and puts the core back in reset. Gate 2b, one
    mapped page read and one unmapped page faulting with its address in `BIF_FAULT`

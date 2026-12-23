@@ -5,9 +5,9 @@ on the SGX545's sixteen-list path, then a first translation through it. This
 page is the plan, and what the driver on `sgx535-bringup` does so far. Tags
 are the fact sheet's: **Public**, **Open HW**, **Board**.
 
-Nothing here runs without `CONFIG_DRM_POWERVR_SGX_SGX535=y`, and nothing
-writes to the GPU unless the module is loaded with
-`powervr_sgx.bringup_gate=2`. The default (`1`) is the read-only gate 1.
+Nothing here runs without `CONFIG_DRM_POWERVR_SGX_SGX535=y` and the module option
+`powervr_sgx.enable_sgx535=1`, and nothing writes to the GPU unless the module is also
+loaded with `powervr_sgx.bringup_gate=2`. The default (`1`) is the read-only gate 1.
 
 ## What the SGX545 path already gives
 
