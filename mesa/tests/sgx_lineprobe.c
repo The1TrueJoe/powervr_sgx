@@ -23,6 +23,13 @@
  *       corner to e in from the other side (glcts transform_feedback's
  *       draw at w = 2), then its left column; the pixels lit, which must
  *       be w both places
+ *   M   random 1-pixel lines, half of them from within half a pixel of
+ *       the left or bottom edge, against GL's diamond-exit rule computed
+ *       here: as drawn, and with each window coordinate in [0, 0.5)
+ *       moved to 0.5 first (a clamp a vertex program could do)
+ *   Q   wide lines (2 and 3) along the bottom edge at y = k/16, against
+ *       the same moved 8 rows up
+ *   O   lines from outside the target into the half-pixel strips
  * Prints each case and a match count against GL for H, V, E, R, W and T.
  *
  *   sgx_lineprobe [-v]   (-v: every case, not only the mismatches)
@@ -104,6 +111,9 @@ EGLF(DECL)
 GLF(DECL)
 
 #define N 16
+#define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
+#define MAX2(a, b) ((a) > (b) ? (a) : (b))
+#define MIN2(a, b) ((a) < (b) ? (a) : (b))
 
 static uint8_t px[N][N][4];
 static int verbose, cases, matches;
@@ -274,6 +284,142 @@ static void viewports(void)
    matches += ok;
 }
 
+/* GL's diamond-exit rule: pixel (i, j) holds a fragment when the segment
+ * meets its diamond |x - i - 1/2| + |y - j - 1/2| < 1/2 and doesn't end in
+ * it */
+static void gl_line(float x0, float y0, float x1, float y1, uint8_t m[N][N])
+{
+   int i0 = MAX2((int)floorf(fminf(x0, x1)) - 1, 0), i1 = MIN2((int)floorf(fmaxf(x0, x1)) + 1, N - 1);
+   int j0 = MAX2((int)floorf(fminf(y0, y1)) - 1, 0), j1 = MIN2((int)floorf(fmaxf(y0, y1)) + 1, N - 1);
+
+   memset(m, 0, N * N);
+   for (int j = j0; j <= j1; j++)
+      for (int i = i0; i <= i1; i++) {
+         float cx = i + 0.5f, cy = j + 0.5f;
+
+         if (fabsf(x1 - cx) + fabsf(y1 - cy) < 0.5f)
+            continue;
+         for (int k = 0; k <= 4096; k++) {
+            float t = k / 4096.0f, x = x0 + t * (x1 - x0), y = y0 + t * (y1 - y0);
+
+            if (fabsf(x - cx) + fabsf(y - cy) < 0.5f) {
+               m[j][i] = 1;
+               break;
+            }
+         }
+      }
+}
+
+/* pixels of this frame unlike m */
+static int unlike(uint8_t m[N][N])
+{
+   int d = 0;
+
+   for (int j = 0; j < N; j++)
+      for (int i = 0; i < N; i++)
+         d += lit(i, j) != m[j][i];
+   return d;
+}
+
+static unsigned rng = 12345;
+static float rnd(float a, float b)
+{
+   rng = rng * 1103515245u + 12345u;
+   return a + (b - a) * ((rng >> 8) & 0xffff) / 65536.0f;
+}
+
+static float clamp_half(float v) { return v >= 0.0f && v < 0.5f ? 0.5f : v; }
+
+static void model(void)
+{
+   static uint8_t m[N][N];
+   int bad[2] = {0}, gone[2] = {0}, off[2] = {0}, n = 200;
+
+   for (int l = 0; l < n; l++) {
+      float c[4] = {rnd(0.5f, 15.5f), rnd(0.5f, 15.5f), rnd(0.5f, 15.5f), rnd(0.5f, 15.5f)};
+
+      /* half from the strips: an endpoint's x or y, or both of one axis */
+      if (l % 2) {
+         int w = (l / 2) % 4;
+         if (w == 0) c[1] = rnd(0, 0.5f);
+         if (w == 1) c[0] = rnd(0, 0.5f);
+         if (w == 2) c[1] = rnd(0, 0.5f), c[3] = rnd(0, 0.5f);
+         if (w == 3) c[0] = rnd(0, 0.5f), c[2] = rnd(0, 0.5f);
+      }
+      gl_line(c[0], c[1], c[2], c[3], m);
+      int want = 0;
+      for (int j = 0; j < N; j++)
+         for (int i = 0; i < N; i++)
+            want += m[j][i];
+      for (int k = 0; k < 2; k++) {
+         float d[4];
+
+         for (int i = 0; i < 4; i++)
+            d[i] = k ? clamp_half(c[i]) : c[i];
+         draw(GL_LINES, d, 2);
+         int u = unlike(m), got = count_lit();
+
+         bad[k] += u != 0;
+         off[k] += u;
+         gone[k] += got == 0 && want > 0;
+         if (verbose ? u > 0 : u > 1)
+            printf("M%s (%.3f,%.3f)-(%.3f,%.3f): %d pixels, GL %d, %d unlike\n", k ? " clamped" : "",
+                   c[0], c[1], c[2], c[3], got, want, u);
+      }
+   }
+   printf("M: %d lines; as drawn %d unlike GL (%d pixels, %d lost whole); clamped %d unlike GL (%d pixels, %d lost whole)\n",
+          n, bad[0], off[0], gone[0], bad[1], off[1], gone[1]);
+}
+
+static void wide(void)
+{
+   static uint8_t ref[N][N][4];
+   int ok = 0, all = 0;
+
+   for (int w = 2; w <= 3; w++) {
+      p_glLineWidth((float)w);
+      for (int k = 1; k <= 40; k++) {
+         float y = k / 16.0f, a[] = {2.25f, y, 13.75f, y}, b[] = {2.25f, y + 8, 13.75f, y + 8};
+
+         draw(GL_LINES, b, 2);
+         memcpy(ref, px, sizeof(px));
+         draw(GL_LINES, a, 2);
+         /* rows the moved copy lights below row 8 are the ones cut off here */
+         int same = 1;
+         for (int j = 0; j < N; j++)
+            for (int i = 0; i < N; i++) {
+               int r = j + 8 < N && ref[j + 8][i][0] > 127;
+               if (r != lit(i, j))
+                  same = 0;
+            }
+         all++;
+         ok += same;
+         if (verbose || !same)
+            printf("Q w=%d y=%2d/16: %d pixels%s\n", w, k, count_lit(), same ? "" : "  DIFF");
+      }
+   }
+   p_glLineWidth(1.0f);
+   printf("Q: %d of %d wide lines along the edge as their moved copies\n", ok, all);
+   cases += all;
+   matches += ok;
+}
+
+static void outside(void)
+{
+   static uint8_t m[N][N];
+   static const float l[][4] = {
+      {-3, 0.25f, 10, 0.25f}, {-3, 0.25f, 10, 0.4f}, {0.25f, -3, 0.25f, 10},
+      {-3, -3, 0.25f, 10}, {-3, 0.1f, 20, 0.45f}, {-3, 0.75f, 10, 0.75f},
+      {-3, 0.25f, 10, 3.25f}, {10, 0.25f, -3, 0.25f}};
+
+   for (unsigned i = 0; i < ARRAY_LEN(l); i++) {
+      gl_line(l[i][0], l[i][1], l[i][2], l[i][3], m);
+      draw(GL_LINES, l[i], 2);
+      printf("O (%g,%g)-(%g,%g): %d pixels, %d unlike GL\n", l[i][0], l[i][1], l[i][2], l[i][3],
+             count_lit(), unlike(m));
+   }
+}
+
 int main(int argc, char **argv)
 {
    int c;
@@ -398,6 +544,9 @@ int main(int argc, char **argv)
    }
    corners();
    viewports();
+   model();
+   wide();
+   outside();
    p_glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
    float tri[] = {2.25f, 2.25f, 13.75f, 2.25f, 2.25f, 13.75f};
    draw(GL_TRIANGLES, tri, 3);
