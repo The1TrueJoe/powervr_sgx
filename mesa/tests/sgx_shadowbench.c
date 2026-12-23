@@ -13,14 +13,18 @@
  * 0.25 v) at texel (u, v), then a full-window quad into the 256 x 256 window
  * that samples it at the same (u, v): with shadow2D (LEQUAL against 0.5,
  * white where the plane is at 0.5 or beyond) or, with -p, the depth itself
- * as gray.
+ * as gray.  With -u the plane is uploaded into the texture with
+ * glTexSubImage2D instead of rendered: the cost of a depth upload a draw
+ * samples.
  *
- *   sgx_shadowbench [-s seconds] [-z size] [-f 16|24|24s8|32f] [-p] [-l]
+ *   sgx_shadowbench [-s seconds] [-z size|WxH] [-f 16|24|24s8|32f] [-p] [-l]
+ *                   [-u]
  *     -s  timed run length (default 3)
- *     -z  shadow map size (default 512)
+ *     -z  shadow map size (default 512), or width x height
  *     -f  depth format (default 16)
  *     -p  sample the depth (sampler2D), not the compare
  *     -l  LINEAR, not NEAREST
+ *     -u  upload the depth, not render it
  *
  * Before and after the timed run, 20 frames are each read back at 16 x 16
  * points away from the compare's edge.  Prints the frame time and
@@ -30,6 +34,7 @@
 #include <GLES3/gl3.h>
 #include <math.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,8 +45,10 @@
 
 static GLuint caster, lit, u_base;
 static GLuint fbo, tex;
-static int probes, wrong, size = 512;
-static bool plain, linear;
+static int probes, wrong, tw = 512, th = 512;
+static bool plain, linear, upload;
+static GLenum dfmt, dtype;
+static void *img[10]; /* -u: the plane of each f % 10 */
 
 static GLuint
 mk_prog(const char *vs, const char *fs)
@@ -85,20 +92,51 @@ depth_at(int f, float u, float v)
    return 0.1f + (f % 10) * 0.02f + 0.5f * (0.75f * u + 0.25f * v);
 }
 
+/* the plane of frame f at texel centers, in the upload's format */
+static void *
+plane_image(int f)
+{
+   size_t n = (size_t)tw * th;
+   uint32_t *w = malloc(n * 4);
+   uint16_t *h = (uint16_t *)w;
+
+   for (int y = 0; y < th; y++)
+      for (int x = 0; x < tw; x++) {
+         double d = depth_at(f, (x + 0.5f) / tw, (y + 0.5f) / th);
+         size_t i = (size_t)y * tw + x;
+
+         if (dtype == GL_UNSIGNED_SHORT)
+            h[i] = (uint16_t)lround(d * 65535.0);
+         else if (dtype == GL_UNSIGNED_INT)
+            w[i] = (uint32_t)llround(d * 4294967295.0);
+         else if (dtype == GL_UNSIGNED_INT_24_8)
+            w[i] = (uint32_t)lround(d * 16777215.0) << 8;
+         else
+            ((float *)w)[i] = (float)d;
+      }
+   return w;
+}
+
 static void
 frame(int f)
 {
    static const float quad[] = {-1, -1, 1, -1, -1, 1, 1, 1};
 
-   glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-   glViewport(0, 0, size, size);
-   glEnable(GL_DEPTH_TEST);
-   glDepthFunc(GL_LESS);
-   glClear(GL_DEPTH_BUFFER_BIT);
-   glUseProgram(caster);
-   glUniform1f(u_base, 0.1f + (f % 10) * 0.02f);
    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
-   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+   if (upload) {
+      glBindTexture(GL_TEXTURE_2D, tex);
+      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tw, th, dfmt, dtype,
+                      img[f % 10]);
+   } else {
+      glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+      glViewport(0, 0, tw, th);
+      glEnable(GL_DEPTH_TEST);
+      glDepthFunc(GL_LESS);
+      glClear(GL_DEPTH_BUFFER_BIT);
+      glUseProgram(caster);
+      glUniform1f(u_base, 0.1f + (f % 10) * 0.02f);
+      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+   }
 
    glBindFramebuffer(GL_FRAMEBUFFER, 0);
    glViewport(0, 0, W, W);
@@ -119,6 +157,16 @@ check(int f)
       for (int i = 0; i < 16; i++) {
          int x = i * 16 + 7, y = j * 16 + 7;
          float u = (x + 0.5f) / W, v = (y + 0.5f) / W;
+         /* NEAREST reads the texel under (u, v), whose center the plane
+          * was rendered (or uploaded) at; LINEAR the plane itself, but at
+          * the edge texels, where it clamps */
+         if (!linear) {
+            u = (floorf(u * tw) + 0.5f) / tw;
+            v = (floorf(v * th) + 0.5f) / th;
+         } else {
+            u = fminf(fmaxf(u, 0.5f / tw), 1.0f - 0.5f / tw);
+            v = fminf(fmaxf(v, 0.5f / th), 1.0f - 0.5f / th);
+         }
          float d = depth_at(f, u, v);
          int got = px[(y * W + x) * 4];
          int want;
@@ -148,15 +196,19 @@ main(int argc, char **argv)
    const char *fmt = "16";
    int o;
 
-   while ((o = getopt(argc, argv, "s:z:f:pl")) != -1) {
+   while ((o = getopt(argc, argv, "s:z:f:plu")) != -1) {
       switch (o) {
       case 's': secs = atof(optarg); break;
-      case 'z': size = atoi(optarg); break;
+      case 'z':
+         if (sscanf(optarg, "%dx%d", &tw, &th) != 2)
+            th = tw = atoi(optarg);
+         break;
       case 'f': fmt = optarg; break;
       case 'p': plain = true; break;
       case 'l': linear = true; break;
+      case 'u': upload = true; break;
       default:
-         fprintf(stderr, "usage: %s [-s secs] [-z size] [-f 16|24|24s8|32f] [-p] [-l]\n",
+         fprintf(stderr, "usage: %s [-s secs] [-z size|WxH] [-f 16|24|24s8|32f] [-p] [-l] [-u]\n",
                  argv[0]);
          return 2;
       }
@@ -223,7 +275,13 @@ main(int argc, char **argv)
    }
    glGenTextures(1, &tex);
    glBindTexture(GL_TEXTURE_2D, tex);
-   glTexImage2D(GL_TEXTURE_2D, 0, ifmt, size, size, 0, f, ty, NULL);
+   dfmt = f;
+   dtype = ty;
+   if (tw < 1 || th < 1 || tw > 2048 || th > 2048) {
+      fprintf(stderr, "bad size %dx%d\n", tw, th);
+      return 2;
+   }
+   glTexImage2D(GL_TEXTURE_2D, 0, ifmt, tw, th, 0, f, ty, NULL);
    GLint filt = linear ? GL_LINEAR : GL_NEAREST;
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt);
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt);
@@ -245,6 +303,9 @@ main(int argc, char **argv)
       return 2;
    }
    glEnableVertexAttribArray(0);
+   if (upload)
+      for (int i = 0; i < 10; i++)
+         img[i] = plane_image(i);
 
    for (int i = 0; i < 20; i++) {
       frame(i);
@@ -268,10 +329,11 @@ main(int argc, char **argv)
 
    GLenum e = glGetError();
 
-   printf("sgx_shadowbench: %dx%d depth%s %s %s, %d frames in %.2f s: %.3f ms a "
-          "frame; %d of %d probes wrong, GL error %#x: %s\n",
-          size, size, fmt, plain ? "sampled" : "compared",
-          linear ? "linear" : "nearest", frames, t, 1e3 * t / frames, wrong,
+   printf("sgx_shadowbench: %dx%d depth%s %s %s %s, %d frames in %.2f s: %.3f "
+          "ms a frame; %d of %d probes wrong, GL error %#x: %s\n",
+          tw, th, fmt, upload ? "uploaded" : "rendered",
+          plain ? "sampled" : "compared", linear ? "linear" : "nearest", frames,
+          t, 1e3 * t / frames, wrong,
           probes, e, wrong || e ? "FAIL" : "PASS");
    eglTerminate(d);
    return wrong || e ? 1 : 0;
