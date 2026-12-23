@@ -952,6 +952,66 @@ on 778 piglit tests, none on dEQP-GLES2.
 - [x] I `gl30basic` crashes: it asks for a displayed window, which the
   surfaceless runs don't have. It passes under X on 030005e0
 
+### Conformance: the Khronos GL CTS, KHR-GL30 and KHR-GL31
+
+VK-GL-CTS `glcts` (opengl-cts-4.6.8.0, built for x11_glx by
+`.github/workflows/glcts.yml`), the `gl30-main` and `gl31-main` mustpass
+lists, under Xorg (glamor) on GLX on a CE5300 board with dev c3c97245,
+2026-12-23. The context is "3.1 (Core Profile)". No job timeouts, page
+faults or GPU restarts.
+
+| list | cases | pass | fail | skip |
+|---|---:|---:|---:|---:|
+| `gl30-main` | 878 | 826 | 36 | 16 |
+| `gl31-main` | 888 | 830 | 37 | 21 |
+
+**Run it with `--deqp-terminate-on-device-lost=disable`.** Without it every
+case crashes, calling through a null pointer: by default glcts calls
+glGetGraphicsResetStatus after each case, but it only loads that entry
+point for GL 4.5 or `GL_KHR_robustness`. We expose `GL_ARB_robustness`
+only. Mesa exposes `KHR_robustness` only with robust buffer access
+(`robust_buffer_access_behavior`), and we bound uniform block reads but not
+vertex, index or texture buffer fetches yet, so we leave it off rather than
+claim it.
+
+The fails by cause (the GL31 names; GL30's are the same less the last):
+
+- Depth textures at mip levels 1 and 2 (24): `texture_repeat_mode`'s
+  `depth24_stencil8` and `depth_component16` cases at levels 1 and 2, every
+  wrap mode. Level 0 and the color formats pass. The same pattern as the
+  ES 3.0 shadow rows at levels 1 and 2.
+- Transform feedback of vertex outputs (4): `transform_feedback`'s
+  `capture_vertex_*` and `query_vertex_*`, with no message logged; the
+  geometry, discard and draw cases pass.
+- A scissored depth blit (1): `framebuffer_blit.scissor_blit`. The depth
+  and stencil blit refused a scissor and left the destination as it was
+  (#539).
+- A 16-bit snorm size (1, GL31 only): `texture_size_promotion.functional`
+  read 8 red bits for `GL_R16_SNORM`. That run predates 16-bit norm textures
+  being on by default (#474, #534).
+- The LOD step (1): `texture_lod_basic.lod_selection` samples at a LOD of
+  exactly 0.5, and one quad of the readback blends at about 31/64 (131 and
+  124 of 255), the other at 1/2. The sample is dependent, so the program
+  works out the LOD and the TPU blends at it: this fits a LOD fraction cut
+  to steps of 1/64 (the coarse blend weight under "NPOT mipmaps"). Not
+  measured further.
+- Test bugs (6), features we don't have and the tests don't check for:
+  - `transform_feedback3.*` (3) query `GL_MAX_TRANSFORM_FEEDBACK_BUFFERS`
+    and `GL_MAX_VERTEX_STREAMS` before checking for
+    `ARB_transform_feedback3` or GL 4.0 (INVALID_ENUM). Fixed in VK-GL-CTS
+    after 4.6.8.0 (7ec99dff68, "Check proper context for
+    transform_feedback3 tests").
+  - `frag_coord_conventions.multisample` requires `GL_ARB_sample_shading`
+    on GL 3.0-3.2 without checking for it. Fixed after 4.6.8.0
+    (fe3269bbf8, "Check required extensions in frag_coord test").
+  - `framebuffer_blit.multisampled_to_singlesampled_blit_color_config_test`
+    and `_depth_config_test` take multisample textures as given on desktop
+    GL (`GL_TEXTURE_2D_MULTISAMPLE` is GL 3.2) and get INVALID_ENUM from
+    glBindTexture. Not fixed upstream.
+
+Skipped: `ext_texture_shadow_lod` (15, not exposed), `clip_distance` (3,
+GL31), `transform_feedback2`, `CommonBugs` and `texture_lod_bias` (1 each).
+
 ### ES 3.0
 
 - [x] The switches above (#64).
