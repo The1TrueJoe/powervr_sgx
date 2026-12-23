@@ -170,6 +170,64 @@ module_param_cb(bo_pool_mb, &bo_pool_mb_ops, &pvrsgx_bo_pool_mb, 0644);
 MODULE_PARM_DESC(bo_pool_mb,
 		 "Back new objects with pooled write-combined pages, keeping up to this many MiB more between them (x86; default 1/32 of RAM, at most 64; 0: shmem)");
 
+static bool pvrsgx_prewarm = true;
+module_param_named(prewarm, pvrsgx_prewarm, bool, 0444);
+MODULE_PARM_DESC(prewarm,
+		 "After probe, make the parameter buffer and fill the page pool in the background, for the first contexts (default on)");
+
+#define PVRSGX_POOL_PREWARM (16UL << (20 - PAGE_SHIFT)) /* pages: 16 MiB */
+
+/*
+ * The pool filled to 16 MiB (or its size), so the first contexts' objects
+ * aren't each switched to write-combined: a context's are about 5 MiB, and a
+ * process's freed pages only come back after the next one's first command.
+ */
+static void pool_fill(struct pvrsgx_device *sdev)
+{
+	const gfp_t gfp = GFP_KERNEL | __GFP_DMA32 | __GFP_NORETRY | __GFP_NOWARN;
+	unsigned long want = min(pool_max(), PVRSGX_POOL_PREWARM);
+	struct page *batch[64];
+
+	if (!IS_ENABLED(CONFIG_X86))
+		return;
+	while (READ_ONCE(sdev->pool.count) < want) {
+		unsigned int n = min_t(unsigned long, want - READ_ONCE(sdev->pool.count),
+				       ARRAY_SIZE(batch));
+		unsigned int i;
+
+		for (i = 0; i < n; i++) {
+			batch[i] = alloc_page(gfp);
+			if (!batch[i])
+				break;
+		}
+		if (i && pvrsgx_pages_wc(sdev->base.dev, batch, i)) {
+			/* Some may have changed: all go back write-back. */
+			pvrsgx_pages_wb(batch, i);
+			while (i--)
+				__free_page(batch[i]);
+			return;
+		}
+		pvrsgx_pool_give(sdev, batch, i);
+		if (i < n)
+			return;
+	}
+}
+
+static void prewarm_work_fn(struct work_struct *work)
+{
+	struct pvrsgx_device *sdev = container_of(work, struct pvrsgx_device, prewarm_work);
+
+	pvrsgx_pb_prewarm(sdev);
+	pool_fill(sdev);
+}
+
+/* Once the device is registered: off the probe's path, done long before a desktop starts. */
+void pvrsgx_device_prewarm(struct pvrsgx_device *sdev)
+{
+	if (pvrsgx_prewarm)
+		queue_work(system_dfl_wq, &sdev->prewarm_work);
+}
+
 static unsigned long pool_count(struct shrinker *s, struct shrink_control *sc)
 {
 	struct pvrsgx_device *sdev = s->private_data;
@@ -678,6 +736,7 @@ int pvrsgx_device_init(struct pvrsgx_device *sdev)
 	spin_lock_init(&sdev->ccb_spin);
 	spin_lock_init(&sdev->inval_lock);
 	INIT_LIST_HEAD(&sdev->inval_waits);
+	INIT_WORK(&sdev->prewarm_work, prewarm_work_fn);
 	err = pvrsgx_kmem_pool_init(sdev);
 	if (err)
 		return err;
