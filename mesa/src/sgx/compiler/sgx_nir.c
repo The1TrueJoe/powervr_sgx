@@ -263,6 +263,21 @@ sgx_split_integer_varying(const struct nir_variable *var)
           strchr(var->name + 7, ',');
 }
 
+/* A highp flat float (every desktop one: st's inputs and outputs are
+ * highp) travels as two exact 16-bit rows too: the iteration of three equal
+ * infinities is NaN (inf - inf in the plane), and one F32 row loses NaN
+ * payloads and denormals (piglit isinf-and-isnan vs_fbo).  A flat float GLSL
+ * packs (a scalar, vec2 or vec3) is in an integer slot, split already; this
+ * is the unpacked vec4 or matrix column.  lowp/mediump ones keep one row. */
+bool
+sgx_split_flat_float(const struct nir_variable *var)
+{
+   return glsl_get_base_type(glsl_without_array(var->type)) ==
+             GLSL_TYPE_FLOAT &&
+          var->data.interpolation == INTERP_MODE_FLAT &&
+          !sgx_narrow_precision(var->data.precision);
+}
+
 bool
 sgx_split_integer_varying_narrowing(const struct nir_variable *var)
 {
@@ -342,8 +357,9 @@ sgx_assign_varyings(nir_shader *nir, bool vertex, struct sgx_varyings *out)
       v->rows = len * cols;
       v->comps = glsl_get_vector_elements(e);
       v->precision = var->data.precision;
-      if (glsl_base_type_is_integer(glsl_get_base_type(e)) &&
-          sgx_split_integer_varying(var)) {
+      if ((glsl_base_type_is_integer(glsl_get_base_type(e)) &&
+           sgx_split_integer_varying(var)) ||
+          sgx_split_flat_float(var)) {
          var->data.precision = GLSL_PRECISION_HIGH;
          v->precision = GLSL_PRECISION_HIGH;
          v->split = true;

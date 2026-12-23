@@ -164,10 +164,11 @@ stats_report(struct sgx_context *ctx, bool last)
    fprintf(
       stderr,
       "sgx stats: renders by cause: end of frame %u, other flush %u, target switch %u "
-      "(%u of clears only), readback %u, deferred %u; depth/stencil unbound in a frame %u; zero-copy draws %u (%llu KB copied from mapped buffers); vertex cache %u hits, %u misses, %u not cacheable, %u KB; fence waits %.0f ms; render latency (kick to done, renders a wait saw end) %.1f ms over %u, into scanout %.1f ms over %u\n",
+      "(%u of clears only), readback %u, deferred %u; depth/stencil unbound in a frame %u; clears held %u: %u started a render, %u cleared again, %u a render of their own; zero-copy draws %u (%llu KB copied from mapped buffers); vertex cache %u hits, %u misses, %u not cacheable, %u KB; fence waits %.0f ms; render latency (kick to done, renders a wait saw end) %.1f ms over %u, into scanout %.1f ms over %u\n",
       ctx->stats.fl_eof, ctx->stats.fl_other, ctx->stats.fl_switch,
       ctx->stats.fl_switch_clear, ctx->stats.fl_read, ctx->stats.fl_deferred,
-      ctx->stats.zs_kept,
+      ctx->stats.zs_kept, ctx->stats.lz_held, ctx->stats.lz_folded,
+      ctx->stats.lz_replaced, ctx->stats.lz_alone,
       ctx->stats.zc_draws,
       (unsigned long long)(ctx->stats.zc_mapped_bytes >> 10), ctx->stats.vc_hits, ctx->stats.vc_misses,
       ctx->stats.vc_uncacheable, (unsigned)(ctx->vcache_bytes >> 10),
@@ -245,6 +246,10 @@ sgx_flush(struct pipe_context *pctx, struct pipe_fence_handle **fence,
 
    if (flags & PIPE_FLUSH_END_OF_FRAME)
       ctx->stats.frames++;
+   /* held clears (sgx_draw.c) are done by a fence or the end of a frame:
+    * what another context or process reads after it */
+   if (fence || (flags & PIPE_FLUSH_END_OF_FRAME))
+      sgx_lazy_apply_all(ctx);
    /* A plain flush (glFlush) of an off-screen frame is deferred, as GL
     * allows: submitting it split the frame, and the draws after it into the
     * same target (an application that flushes, then draws an overlay) waited
@@ -280,6 +285,7 @@ sgx_flush(struct pipe_context *pctx, struct pipe_fence_handle **fence,
 static void
 sgx_flush_resource(struct pipe_context *pctx, struct pipe_resource *prsc)
 {
+   sgx_lazy_apply(sgx_context(pctx), sgx_resource(prsc));
    sgx_flush_resource_writes(sgx_context(pctx), sgx_resource(prsc));
 }
 
@@ -312,6 +318,7 @@ sgx_context_destroy(struct pipe_context *pctx)
    struct sgx_context *ctx = sgx_context(pctx);
    struct sgx_screen *screen = sgx_screen(pctx->screen);
 
+   sgx_lazy_apply_all(ctx);
    sgx_finish(ctx);
    /* the last window's, however short (a test that runs under 2 s) */
    if (ctx->stats.on)
