@@ -805,6 +805,16 @@ and 8 `textureSize`.
 - [x] A 2DShadow `tex-miplevel-selection` (16): 15 pass since #438 (the
   ZLS cause). Left: `textureProj` 2DShadow, 58199 of 58212 comparisons, at
   base level 3 and max level 5
+- [x] A rectangle and cube shadow `tex-miplevel-selection` (12 on the GL 3.1
+  list, and the GL2 and `*GradARB` rectangle ones): every compare came back
+  0 at level 0. A render into a rectangle's or a cube face's depth stayed
+  in the ZLS buffer: only 1D and 2D depth textures and their arrays
+  brought it to the sampled copy (`zls_texture`), so the samples compared
+  with stale depth. Rectangles and cubes take that path now, with the face
+  as the layer. On a CE5300 board under Xorg, every gpu-profile test with
+  shadow or depth in its name (1,074) against dev cb138197: 15 fail → pass,
+  none the other way. A draw that samples a rendered rectangle or cube
+  depth texture now pays the readback and re-encode a 2D one does
 - [ ] A LINEAR shadow sample is one compare of the nearest texel by
   default, not the four filtered compares (percentage closer) ES 3.0 asks
   for. The TPU filters neither the F32 depth nor the compare's result
