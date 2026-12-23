@@ -689,7 +689,10 @@ sgx_texture_barrier(struct pipe_context *pctx, unsigned flags)
  *   frame's result slot.  A query has one of the eight from its begin to its
  *   end, one no other query has had in the frame being recorded (eight in a
  *   frame end it); its result is its register's samples over the frames it
- *   spanned (sgxws_vis_sum).  Exact, in submission order, whether HSR keeps
+ *   spanned (sgxws_vis_sum).  Past the eighth query in a frame, a query
+ *   takes #52's store instead (below), as every query did before the
+ *   counters: ending the frame for eight more registers stored and loaded the
+ *   whole target again (SGX_DEBUG=vissplit does).  Exact, in submission order, whether HSR keeps
  *   the object or not (docs/GL3.md H5) -- except that the ISP doesn't count
  *   a punch-through object's samples (a program that discards; no pcoeff
  *   register state tried counts them), which the floor below covers.
@@ -728,6 +731,10 @@ struct sgx_query {
    unsigned reg;
    uint32_t seq_lo, seq_hi;
    bool vis, active, discards;
+   /* a query that draws nothing: the frame its result follows (vis_last at
+    * its begin; dep: there is one) */
+   uint32_t seq_dep;
+   bool dep;
    uint64_t discarded_samples;
    /* #52's store: its slot in ctx->query_bo since its last begin */
    unsigned slot;
@@ -804,9 +811,10 @@ query_wait(struct sgx_context *ctx, uint32_t seq)
    simple_mtx_unlock(&screen->lock);
 }
 
-/* a visibility register no query has had in the frame being recorded; the
- * frame ends when all eight have (a query each) */
-static unsigned
+/* a visibility register no query has had in the frame being recorded; -1
+ * when all eight have (a query each), unless SGX_DEBUG=vissplit, which ends
+ * the frame for eight more */
+static int
 vis_reg(struct sgx_context *ctx)
 {
    for (int pass = 0; pass < 2; pass++) {
@@ -815,6 +823,8 @@ vis_reg(struct sgx_context *ctx)
       for (unsigned r = 0; r < 8; r++)
          if (!ctx->vis_reg_used[r] || ctx->vis_reg_seq[r] != seq)
             return r;
+      if (!(sgx_drv_debug & SGX_DEBUG_VIS_SPLIT))
+         return -1;
       sgx_flush_frame(ctx);
    }
    return 0;
@@ -836,9 +846,23 @@ sgx_begin_query(struct pipe_context *pctx, struct pipe_query *pq)
    q->discarded_samples = 0;
    q->vis = sgx_vis_counters(screen);
    if (q->vis) {
-      q->reg = vis_reg(ctx);
+      int reg = vis_reg(ctx);
+
+      /* none left in this frame: #52's store */
+      q->vis = reg >= 0;
+      q->reg = MAX2(reg, 0);
+   }
+   if (q->vis) {
       q->seq_lo = q->seq_hi = sgxws_next_seq(ctx->hw);
       q->active = true;
+      q->dep = ctx->vis_last_set;
+      q->seq_dep = ctx->vis_last;
+      /* or a stored query's (#52's, past the eighth), when that came later */
+      if (ctx->query_pending &&
+          (!q->dep || sgxws_seq_after(ctx->query_last, q->seq_dep))) {
+         q->dep = true;
+         q->seq_dep = ctx->query_last;
+      }
       ctx->vis_reg_used[q->reg] = true;
       ctx->vis_reg_seq[q->reg] = q->seq_lo;
    }
@@ -884,6 +908,10 @@ sgx_end_query(struct pipe_context *pctx, struct pipe_query *pq)
       q->active = false;
       /* (none other takes its register in the frame it ended in) */
       ctx->vis_reg_seq[q->reg] = q->seq_hi;
+      if (q->drawn) {
+         ctx->vis_last = q->seq_hi;
+         ctx->vis_last_set = true;
+      }
    }
    if (ctx->occlusion == q)
       ctx->occlusion = NULL;
@@ -900,6 +928,7 @@ sgx_vis_draw(struct sgx_context *ctx, bool discards)
       return 0;
    /* the register stays the query's in each frame it reaches */
    ctx->vis_reg_seq[q->reg] = sgxws_next_seq(ctx->hw);
+   q->drawn = true;
    if (discards) {
       /* the floor: what this draw covered, #52's number (a draw that
        * doesn't discard leaves it: one hidden by an earlier draw would
@@ -980,6 +1009,22 @@ vis_result(struct sgx_context *ctx, struct sgx_query *q, bool wait, bool flush,
 
    if (q->active)
       return false;
+   /* nothing drawn since its begin: no frame holds a count for it, and
+    * waiting for one would report it visible.  It counts 0, in its turn:
+    * once the last query before it that drew is in (results in order) */
+   if (!q->drawn) {
+      if (q->dep && !sgxws_seq_done(ctx->hw, q->seq_dep)) {
+         if (flush && !sgxws_seq_after(sgxws_next_seq(ctx->hw), q->seq_dep))
+            sgx_flush_frame(ctx);
+         if (!wait)
+            return false;
+         simple_mtx_lock(&screen->lock);
+         sgxws_wait_seq(ctx->hw, q->seq_dep, 5000);
+         simple_mtx_unlock(&screen->lock);
+      }
+      *samples = 0;
+      return true;
+   }
    /* its last frame on its way first: the one being recorded only when it is
     * the query's own (#75), and only when the caller may flush one */
    if (flush && !sgxws_seq_after(sgxws_next_seq(ctx->hw), q->seq_hi))

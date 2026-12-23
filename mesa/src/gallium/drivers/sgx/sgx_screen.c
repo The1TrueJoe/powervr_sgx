@@ -118,6 +118,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "flat outputs computed from inputs that interpolated outputs or the position also read interpolated, as 0.2.x did, not the provoking vertex's value (which costs such a program's draws a second vertex program run and a CPU gather)"},
    {"cubelod", SGX_DEBUG_CUBE_LOD,
     "a fragment cube sample of a varying (the PDS's) takes its LOD from the program, exact across a face edge, not the hardware's, a level high there: about 28 instructions where the PDS sampled alone, 7.4x a cube-only fill (docs/GL3.md)"},
+   {"vissplit", SGX_DEBUG_VIS_SPLIT,
+    "occlusion queries past the eighth in a frame end the frame and count in the ISP's counters too (exact SAMPLES_PASSED counts), not from their draws' stores (#52) in a translucent pass: a render more each eight"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
     "send SGX_FLUSH_HW_RENDER_TARGET at a target's destruction (hangs a srvinit microkernel)"},
    DEBUG_NAMED_VALUE_END};

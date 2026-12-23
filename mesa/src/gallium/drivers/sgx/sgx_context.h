@@ -730,6 +730,10 @@ struct sgx_context {
     * frame */
    uint32_t vis_reg_seq[8];
    bool vis_reg_used[8];
+   /* the last frame of the last query that drew (vis_last_set: there was one),
+    * which a query that draws nothing waits for: results come in order */
+   uint32_t vis_last;
+   bool vis_last_set;
    /* SGX_K_SPILL's place in each stage's constants (fill_consts: index,
     * -1 none; and memory block word, 0 none), for the record block each
     * draw piece gets (sgx_draw.c spill_ubos); the draw's primitive's
