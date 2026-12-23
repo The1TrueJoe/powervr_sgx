@@ -3178,6 +3178,16 @@ raw_unit(const struct sgx_ctx *c, unsigned unit)
                          1);
 }
 
+/* a plane read of a tex_n16_pds unit: the PDS may make it (plane 1 from
+ * the state at unit + SGX_N16_PLANE1_UNIT, below the blend's alpha unit) */
+static bool
+n16_pds(const struct sgx_ctx *c, const nir_tex_instr *t)
+{
+   return (t->backend_flags & SGX_TEX_PLANAR) &&
+          t->texture_index < SGX_N16_PLANE1_UNIT - 1 &&
+          (c->opts->tex_n16_pds >> t->texture_index & 1);
+}
+
 /* A vertex attribute in a raw format (opts.vtx_fmt): the components the
  * shader reads, unpacked from PA[4i] into f32; those the format lacks are
  * 0, 0, 1 (an integer 1 for an integer attribute) */
@@ -4538,7 +4548,8 @@ sample_only_load(struct sgx_ctx *c, nir_intrinsic_instr *ld, unsigned comps)
        * having no .pcf: its coordinate is read from the registers the plain
        * iteration fills) */
       if (t->op != nir_texop_tex ||
-          (t->backend_flags & (SGX_TEX_PLANAR | SGX_TEX_PCF | SGX_TEX_DERIV)) ||
+          (t->backend_flags & (SGX_TEX_PCF | SGX_TEX_DERIV)) ||
+          ((t->backend_flags & SGX_TEX_PLANAR) && !n16_pds(c, t)) ||
           nir_tex_instr_src_index(t, nir_tex_src_comparator) >= 0 ||
           nir_tex_instr_src_index(t, nir_tex_src_texture_handle) >= 0 ||
           ci < 0 || u != &t->src[ci].src ||
@@ -5250,14 +5261,18 @@ emit_texel(struct sgx_ctx *c, nir_tex_instr *tex, struct sgx_sample *s,
    }
    if (raw_unit(c, s->sampler) && (c->opts->tex_srgb16 >> s->sampler & 1)) {
       /* a plane of a decoded sRGB copy: two unorm16 halves, each to F32
-       * and scaled (sgx_lower_tex made the read 32-bit) */
+       * and scaled (sgx_lower_tex made the read 32-bit); a 16-bit norm
+       * copy's snorm16 halves sign-extended (sgx_lower_tex clamps -1) */
+      bool sn = c->opts->tex_n16_snorm >> s->sampler & 1;
       struct sgx_ref r[4];
       for (unsigned k = 0; k < 2; k++) {
          struct sgx_ref t = vref(new_vreg(c, 1), 0);
          r[k] = vref(new_vreg(c, 1), 0);
-         emit_pck(c, SGX_OP_PCK_F32_U16, t, half16(raw, k), ref(SGX_F_IMM, 0),
-                  &NOF);
-         emit_fmad(c, r[k], t, ref(SGX_F_K, 0x37800080) /* 1 / 65535 */,
+         emit_pck(c, sn ? SGX_OP_PCK_F32_S16 : SGX_OP_PCK_F32_U16, t,
+                  half16(raw, k), ref(SGX_F_IMM, 0), &NOF);
+         emit_fmad(c, r[k], t,
+                   ref(SGX_F_K, sn ? 0x38000100   /* 1 / 32767 */
+                                   : 0x37800080), /* 1 / 65535 */
                    ref(SGX_F_K, 0));
       }
       r[2] = r[0];
@@ -5460,7 +5475,8 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
    s->sampler = tex->texture_index;
    s->fetch = tex->backend_flags & SGX_TEX_FETCH;
    s->pcf = tex->backend_flags & SGX_TEX_PCF;
-   bool planar = tex->backend_flags & SGX_TEX_PLANAR;
+   /* (a tex_n16_pds plane the PDS may make, as any plain read) */
+   bool planar = (tex->backend_flags & SGX_TEX_PLANAR) && !n16_pds(c, tex);
    s->plane = tex->backend_flags >> SGX_TEX_PLANE_SHIFT & 3;
    /* the texture state as a value of the program's (a 2D array layer's
     * address): a dependent sample whose state is in temporaries */
@@ -5572,7 +5588,7 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
       struct sgx_iter *it = &c->iters[c->n_iters++];
       it->sample = true;
       it->proj = s->proj;
-      it->sampler = s->sampler;
+      it->sampler = s->sampler + (s->plane ? SGX_N16_PLANE1_UNIT : 0);
       it->set = s->set;
       it->comps = 0;
       it->f16 = s->f16_return;

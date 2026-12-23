@@ -663,6 +663,24 @@ turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
   and 3.1 lists against dev ac28cf9d (GL 2.1 there): 2,497 skip → pass and
   no pass → fail; dEQP-GLES2 is test for test the same.
 
+- [ ] Off by default for their cost, each a release decision (on, the
+  rows they fix pass; off, they stay known failures):
+  - `SGX_DEBUG=flatmixed`: `interpolation-mixed` (class D, "Flat
+    varyings"); the vertex program goes twice and the draw is gathered on
+    the CPU;
+  - `SGX_COMPILER_DEBUG=fsanyloops`: `fs-discard-exit-2` (class H); a
+    store, a load and a wait each trip of a fragment loop with no bound;
+  - `SGX_DEBUG=cubelod`: `tex-miplevel-selection` `texture() Cube` and
+    `GL2:texture() Cube` (class A, one subtest each). A cube sample of a
+    varying is the PDS's, and the hardware takes its LOD from the face
+    coordinates of the quad's pixels, a level high in a quad across a face
+    edge. With the switch the program works the LOD out (`cube_lod`):
+    about 28 instructions where the PDS sampled alone, 857 → 116 fps on a
+    cube-only fill of nearest mipmapped cubes (#525). It touches desktop
+    GL's mipmapped cubes without seamless filtering, and ES's with both
+    filters NEAREST; ES's LINEAR cubes are seamless, their LOD the
+    program's already.
+
 ### GL 3.1's features
 
 - [x] `ARB_draw_instanced` (a draw per instance), instance divisors
@@ -701,7 +719,7 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 | B | 188 | integer textures: 16-bit formats draw nothing, border colors, 32-bit LA/RGB | #234, #238; 55 left, below |
 | D | 44 | `flat` ignored (interpolated) | #232; `interpolation-mixed` with `SGX_DEBUG=flatmixed`, below |
 | F | 19 | transform feedback: `BindBufferRange`, `order`, structs, primitive restart with xfb, max varyings | fixed, below |
-| C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238; the 2 left pass with `SGX_DEBUG=norm16`, off by default by decision (6–13x slower), below |
+| C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238; the last 2 (16-bit norm sizes) pass with #474, below |
 | E | 10 | clip distances that vary per vertex don't clip | fixed, below |
 | G | 10 | limits (above) | J only, below |
 | H | 10 | compiler: `isinf` (6) and `isnan`, open-coded `bitfieldReverse`, a `uint` loop that wraps, `fs-discard-exit-2`; `varying-packing-mixed-types` is D and J (flat varyings packed to the limit) | 2 left, below |
@@ -752,10 +770,55 @@ results (44f883b4, every switch) these are left:
   border in after the view's swizzle had gone on the texel, so it came out
   unswizzled. st now swizzles the border (`texture_border_color_quirk`,
   #458).
-- C: 2 of 18, `required-sized-texture-formats` (3.0, 3.1): 16-bit UNORM
-  formats (`R16`, `RG16`, `RGB16`, `RGBA16`) are stored with 8 bits.
-  Passes with `SGX_DEBUG=norm16`; off by default by decision (6–13x
-  slower), so this stays a known failure without the switch.
+- C: `required-sized-texture-formats` (3.0, 3.1) wanted the 16-bit norm
+  formats (`R16`, `RG16`, `RGB16`, `RGBA16` and the snorm ones) stored with
+  16 bits; they were 8-bit stand-ins. #431 stored them as F32 planes, a
+  plane per channel, which the TPU does not filter: a `LINEAR` sample was a
+  dependent read a plane and four taps a channel in the program, 6–13x
+  slower than the stand-in on the draws that sample them (other draws were
+  unchanged). #474 samples a 2D texture from a copy laid out as RGBA8 of the
+  same size, 16-bit pairs a word (one word for `R16`/`RG16`, two for
+  `RGBA16`), read with T1 0x0f (unorm16) or 0x10 (snorm16), which the TPU
+  filters (H2 above). On a CE5300 board, 256x256 `LINEAR`, 512x512 target,
+  ms a draw: `R16`/`RG16` 2.51 (stand-in 2.01, F32 planes 12.3/14.0),
+  `RGBA16` 3.50 (2.01, 20.4), mipmapped 5.49 (2.01), `RGBA16_SNORM` 3.76
+  (3.49, 20.4); RGBA8 draws unchanged. The F32 planes render a pass a
+  channel (H1: a second PBE emit hangs the GPU), so rendering into `RGBA16`
+  was 8.0 against 2.0 ms; a 16-bit unorm texture is instead moved to a
+  hidden 8-bit twin (RGBA8 for `RGBA16`, RGBX8 for the others: an R8 or RG8
+  target is a read-modify-write of the tile, and X keeps a `DST_ALPHA` blend
+  at 1) the first time it is bound as a color buffer or blitted into, and
+  framebuffers, views and GPU blits use the twin from then on, R16's and
+  RG16's missing channels read as 0, 0, 1 through the view's swizzle; maps
+  carry texels across, so CPU paths still see 16-bit data. Rendered into,
+  such a texture keeps 8 bits a channel, as the stand-in did. Render ms
+  (512x512): `R16`, `RG16`, `RGBA16` 2.01, 2.01, 2.01 against 2.01 on dev.
+  Memory: the copy on top of the planes, 2x (`R16`), 3x (`RG16`), 6x
+  (`RGBA16`) the stand-in, and the twin on top of those once rendered into
+  (the planes and copy are kept). The F32 planes are still read for arrays,
+  cubes, 3D, the vertex stage, border wrap, and NPOT repeat (0x0f filters
+  across the word seam). On by default; `SGX_DEBUG=nonorm16` keeps the 8-bit
+  stand-ins and with them no `ARB_ES3_compatibility` / `EXT_texture_norm16`,
+  `SGX_NO_N16=1` turns the copy off and `SGX_NO_RT8=1` the twin. Board runs
+  (2026-12-22, a CE5300 board, surfaceless, dev 89310bcc against #474
+  0e4cb194, 0 job timeouts): both cases pass, `teximage-colors` for the
+  16-bit formats goes from warn to pass, `fbo-blending-formats
+  GL_ARB_texture_rg` from fail to pass, dEQP-GLES3 `fbo.*`,
+  `fragment_ops.*`, `color_clear.*` and `texture.format.*` give the same
+  5736 pass, 27 fail, 51 skip on both, and the 1764 programs of
+  `color_clear.*` and `fbo.color.*` are the same words on both;
+  `sgx_perfmicro` `rows` 76.20 against 76.47 fps on dev (3 ABBA passes). A
+  plain read of a varying goes to the PDS like any 2D sample
+  (`tex_n16_pds`): plane 0 with the unit's state, `RGBA16`'s plane 1 with
+  that state one plane on, in state slot unit + 16; the others stay the
+  program's (dependent, a mipmapped one with gradients), as with
+  `SGX_NO_N16_PDS=1`. ms a draw, PDS against dependent (stand-in 2.01):
+  `R16`/`RG16` 2.50 (2.51), mipmapped 2.50 (3.26), `RGBA16` 3.01 (3.49),
+  mipmapped 3.01 (5.49), `R16_SNORM` 2.51 (2.75), `RG16_SNORM` 2.75 (2.98),
+  `RGBA16_SNORM` 3.47 (3.76), mipmapped 3.47 (5.51), the same pixels either
+  way. dEQP-GLES3 `texture.format`, `filtering`, `mipmap`, `specification`
+  and `fbo.color` pass on both (3444); the only programs that change are the
+  2D EAC R11/RG11 ones (st stores those as R16/RG16).
 - D (rerun on its own, same day and kit: 44 runs, 0 job timeouts, 0 faults;
   the generated tests are under piglit's `generated_tests`, and
   `glsl-packed-back-color` was run from a local copy): 42 of 44 pass:

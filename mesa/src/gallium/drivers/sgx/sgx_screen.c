@@ -71,6 +71,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "SGX545: frame rings of ~20 MB a slot a context from the start, as before #358, not chunks that start small and grow"},
    {"nativeints", SGX_DEBUG_NATIVE_INTS,
     "GLSL 1.10/1.20 and GLSL ES 1.00 programs get the native integers too, not floats (#336)"},
+   {"nolazyclear", SGX_DEBUG_NO_LAZY_CLEAR,
+    "a clear of all of a render target it isn't drawing into is a render of its own at once, as before #72, not held for the next render into it"},
    {"nozskeep", SGX_DEBUG_NO_ZS_KEEP,
     "a frame ends when its depth/stencil buffer is unbound (and again when it is bound again), as before #72, not only when another one is bound"},
    {"nosubdatakeep", SGX_DEBUG_NO_SUBDATA_KEEP,
@@ -107,10 +109,12 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "highp exp2 (and so exp, pow, sinh, tanh) exact near one, 1 + x*ln2 where the hardware returns 1.0 (four more instructions each)"},
    {"shadowpcf", SGX_DEBUG_SHADOW_PCF,
     "a LINEAR shadow sample's four compares filtered in the shader (percentage closer, as ES 3.0 asks), not one compare of the nearest texel: about 4x the sample's cost (docs/GL3.md; also driconf sgx_shadow_pcf)"},
-   {"norm16", SGX_DEBUG_NORM16,
-    "16-bit norm textures (GL 3.0's R16, RG16, RGBA16, GL 3.1's snorm ones) kept at 16 bits as F32 planes, filtered in the shader, R16, RG16 and RGBA16 rendered: not stored as 8-bit ones; turns on ARB_ES3_compatibility (desktop) and EXT_texture_norm16 (ES)"},
+   {"nonorm16", SGX_DEBUG_NO_NORM16,
+    "16-bit norm textures (GL 3.0's R16, RG16, RGBA16, GL 3.1's snorm ones) stored as 8-bit ones, as 0.2.x did, not at 16 bits (F32 planes, sampled from a copy the TPU filters, unorm ones rendered at 8 bits once bound as a target); and so no ARB_ES3_compatibility (desktop) or EXT_texture_norm16 (ES)"},
    {"flatmixed", SGX_DEBUG_FLAT_MIXED,
     "flat outputs computed from inputs that interpolated outputs or the position also read: the provoking vertex's value (the vertex program goes twice, the draw gathered on the CPU), not interpolated"},
+   {"cubelod", SGX_DEBUG_CUBE_LOD,
+    "a fragment cube sample of a varying (the PDS's) takes its LOD from the program, exact across a face edge, not the hardware's, a level high there: about 28 instructions where the PDS sampled alone, 7.4x a cube-only fill (docs/GL3.md)"},
    {"noexportfence", SGX_DEBUG_NO_EXPORT_FENCE,
     "a buffer exported (a Wayland window's, at its first swap) after renders into it were submitted gets no fence of theirs on its dma-buf, as before: the compositor or the display may read it before they finish"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
@@ -583,7 +587,7 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
               * the program (rt_unorm): GL 3.0 and ES 3.0 render it */
              format == PIPE_FORMAT_R10G10B10A2_UNORM ||
              /* 16-bit unorm the same way, at 16-bit steps (GL 3.0's
-              * R16, RG16, RGBA16): with norm16 */
+              * R16, RG16, RGBA16): unless nonorm16 */
              (sgx_norm16() && (format == PIPE_FORMAT_R16_UNORM ||
                                format == PIPE_FORMAT_R16G16_UNORM ||
                                format == PIPE_FORMAT_R16G16B16A16_UNORM)) ||
@@ -650,12 +654,11 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
    if ((usage & PIPE_BIND_SAMPLER_VIEW) && !sgx_tex_format(format) &&
        !(usage & PIPE_BIND_RENDER_TARGET))
       return false;
-   /* 16-bit norm R and RG: st's ETC2 EAC stand-ins, which it creates
-    * without asking (st_mesa_format_to_pipe_format).  Answered no, so st
-    * keeps GL_R16 and GL_RG16 textures on a format that renders (GL 3.0),
-    * and ARB_ES3_compatibility stays off on desktop; RGBA16 isn't sampled
-    * or rendered either.  With norm16 they are, as F32 planes, R16, RG16
-    * and RGBA16 rendered too (not as texture buffers) */
+   /* 16-bit norm: F32 planes, R16, RG16 and RGBA16 rendered too, sampled
+    * from a copy the TPU filters (sgx_tex_srgb16); not as texture buffers.
+    * With nonorm16 all six are answered no, so st stores them as 8-bit
+    * ones (R and RG are also st's ETC2 EAC stand-ins, which it creates
+    * without asking: st_mesa_format_to_pipe_format) */
    if ((format == PIPE_FORMAT_R16_UNORM || format == PIPE_FORMAT_R16G16_UNORM ||
         format == PIPE_FORMAT_R16_SNORM || format == PIPE_FORMAT_R16G16_SNORM) &&
        (!sgx_norm16() ||

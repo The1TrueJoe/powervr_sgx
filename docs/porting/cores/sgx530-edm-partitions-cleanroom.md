@@ -22,6 +22,8 @@ behavior. No vendor code, tables or offsets are reproduced.
 |---|---|
 | **decomp** | Read from the vendor user space, init library or microkernel. Not yet run by us. |
 | **capture** | Seen on an OMAP3630 board running the stock stack (the earlier observation-only captures, cited). |
+| **public header** | The Dual MIT/GPLv2 register headers and kernel module of the PowerVR DDK (openpvrsgx, and the GPL kernel trees of later DDKs). |
+| **hardware, open driver** | Confirmed by our own driver running on the hardware. |
 
 ## Summary
 
@@ -139,19 +141,45 @@ The microkernel writes `DMS_CTRL` bits 0-3 ("disable DM") only in these cases:
 The normal render path and the transfer path never write bits 0-3. Pixel, vertex and EDM
 tasks are all allowed to run during a render or a transfer.
 
-### Seeing who holds the USE (decomp)
+### Seeing who holds the USE: `USE0_DM_SLOT` and `USE1_DM_SLOT`
 
-`USE0_DM_SLOT` and `USE1_DM_SLOT` give, for each of 16 task slots per USE pipe, a 2-bit
-data-master number.
+Two read-only status registers show which data master holds each USE task slot, one register
+per USE pipe. Sampled at fault time, they show whether a microkernel task and a pixel task
+are both resident on a pipe when the overwrite happens.
 
-Before powering down, the microkernel waits for two things:
-- every slot on pipe 1 to read 2;
-- every slot on pipe 0 to read 2, except its own slot, which reads 3 (the event / EDM data
-  master). A global register gives it its own slot number.
+**Offsets**
 
-So outside a task, slots read 2. These two registers show which data master holds each slot
-at a given moment. A sample of them during a transfer's pixel tasks would show whether an
-EDM task and a pixel task share a pipe when the overwrite happens.
+| Register | Offset | How it is known |
+|---|---|---|
+| `USE0_DM_SLOT` | **0x0AA4** | **public header** (the SGX544 header gives `EUR_CR_USE0_DM_SLOT` = 0x0AA4); **decomp** (the SGX530 microkernel reads 0x0AA4 and compares it against the idle pattern below) |
+| `USE1_DM_SLOT` | **0x0AA8** | **decomp** only (the SGX530 microkernel reads 0x0AA8 and compares it against the idle pattern). The public kernel module names `EUR_CR_USE1_DM_SLOT`, but no public header found gives its offset. |
+
+- The public SGX530 header has neither register. It is a trimmed header that lists only what
+  the kernel module touches.
+- Around 0x0AA4, the public SGX530 and SGX544 headers agree where both list a register
+  (`PDS_EXEC_BASE` 0x0AB8, `EVENT_KICKER` 0x0AC4, `EVENT_KICK` 0x0AC8, `EVENT_TIMER` 0x0ACC,
+  the PDS invalidate registers 0x0AD0 on). That supports, but does not prove, the same
+  offset on the SGX530.
+- The stock host (public kernel module) and the microkernel only ever read them. Neither
+  writes them.
+
+**Field layout**
+
+| Fact | How sure | How it is known |
+|---|---|---|
+| Each register holds **16 two-bit fields**, slot *n* at bits 2*n*+1:2*n*. | High | **decomp**: the microkernel builds its expected value as `3 << (2 * own slot)` OR'd into the all-idle pattern, and compares the whole word |
+| A field of **2** (binary 10) means **no task in that slot**. A pipe with every slot idle reads **0xAAAAAAAA**. | High | **public header** (kernel module): before powering the core off, the host polls `USE0_DM_SLOT` (or `USE1_DM_SLOT` on cores without USE0) until it reads 0xAAAAAAAA and reports a USE-idle timeout otherwise. **decomp**: the SGX530 microkernel waits for the same pattern on pipe 1 |
+| A field of **3** means the slot holds an **event (EDM / microkernel) task**. | Medium | **decomp**: on pipe 0 the microkernel expects 3 in its own slot, and 2 in every other, before powering down. The value matches the data-master number 3 that the USE code base registers use for the microkernel (**hardware, open driver**: our kernel sets code base 15 to DM 3 and the microkernel runs) |
+| A field of **1** means a **pixel** task, and **0** a **vertex** task. | Low | Inferred only: it is the same data-master numbering as the USE code base DM field (pixel = 1 is **hardware, open driver**). No stock code reads a slot for 0 or 1 |
+| The microkernel runs on **pipe 0**. | Medium | **decomp**: it allows for its own slot only in `USE0_DM_SLOT`; it expects pipe 1 fully idle |
+| A **global register** gives a task its own slot number on its pipe. | Medium | **decomp**: the microkernel reads it to place its own 3 |
+| The registers update live (they are not latched). | Low | **decomp**: the microkernel polls them in a loop until they change. When a slot changes relative to a task's start is not known |
+
+Reading them at fault time:
+- A slot reading 3 on pipe 0 alongside slots reading 1 is a microkernel task and pixel tasks
+  resident together.
+- A pipe reading 0xAAAAAAAA has nothing resident.
+- The fields say which data master holds a slot, not which task or which registers it has.
 
 ## 2. Pixel-partition values in the stock commands
 
@@ -261,8 +289,9 @@ How it differs from ours, from what the coordinator gave:
   bounds the field below 8.
 - **A second vertex-partition word in the TA command**, always 4. Its purpose is not
   decoded.
-- **The `DM_SLOT` encoding.** It is read from how the microkernel polls the registers, not
-  from a definition: 2 = no task, 3 = event.
+- **The full `DM_SLOT` encoding.** 2 = no task is backed by the public kernel module; 3 =
+  event is decomp; 0 = vertex and 1 = pixel are inferred only (see the table in section 1).
+- **`USE1_DM_SLOT`'s offset from a public header.** 0x0AA8 is from the microkernel only.
 
 ## Captures that would settle it
 
