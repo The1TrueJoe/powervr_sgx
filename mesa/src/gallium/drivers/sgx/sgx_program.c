@@ -2707,6 +2707,7 @@ static nir_def *cube_lod(nir_builder *b, nir_tex_instr *tex, nir_def *coord,
                          nir_def *dx, nir_def *dy);
 static nir_def *cube_lod_n(nir_builder *b, nir_tex_instr *tex, nir_def *coord,
                            nir_def *dx, nir_def *dy, nir_def *n);
+static nir_def *cube_with_ma(nir_builder *b, nir_def *coord);
 static nir_def *grad_lod(nir_builder *b, nir_tex_instr *tex, nir_def *dx,
                          nir_def *dy);
 static nir_def *npot_state(nir_builder *b, unsigned u, nir_def *l, bool strided,
