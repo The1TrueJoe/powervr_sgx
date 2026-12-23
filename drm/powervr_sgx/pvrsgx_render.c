@@ -1260,13 +1260,14 @@ static void probe_walk(struct seq_buf *sb, struct pvrsgx_rt_dataset *s, u32 faul
 
 		for (u32 i = 0; i < s->n.region_bytes / 12; i++) {
 			u32 at = READ_ONCE(h[i * 3 + 1]), off, prev = 0, n = 0, why2 = 0;
-			u32 after = 0;
+			u32 after = 0, chain[32];
 			const char *why = NULL;
 			u32 w = 0;
 
 			if (!at || (at & 3) || at >= pb_bytes)
 				continue;
 			off = at;
+			chain[0] = at;
 			for (u32 step = 0; step < 4096; step++) {
 				if (off >= pb_bytes) {
 					why = "overrun";
@@ -1309,10 +1310,28 @@ static void probe_walk(struct seq_buf *sb, struct pvrsgx_rt_dataset *s, u32 faul
 				prev = off & ~0x7fu;
 				off = w;
 				n++;
+				if (n < ARRAY_SIZE(chain))
+					chain[n] = w;
 			}
-			if (why2)
+			if (why2) {
 				seq_buf_printf(sb, "dup%d %u dup %08x %s %08x blk %u after %u\n",
 					       a, i, why2, why ?: "end", off, n, after);
+				seq_buf_printf(sb, "dupchain%d %u:", a, i);
+				for (u32 k = 0; k <= n && k < ARRAY_SIZE(chain); k++)
+					seq_buf_printf(sb, " %08x", chain[k]);
+				seq_buf_puts(sb, "\n");
+				for (u32 k = 0; k <= n && k < ARRAY_SIZE(chain); k++) {
+					u32 b = chain[k] & ~0x7fu;
+
+					if (b + 0x80 > pb_bytes)
+						break;
+					seq_buf_printf(sb, "dupblk%d %u.%u %08x:", a, i, k, b);
+					for (int j = 0; j < 32; j++)
+						seq_buf_printf(sb, " %08x",
+							       READ_ONCE(pb[b / 4 + j]));
+					seq_buf_puts(sb, "\n");
+				}
+			}
 			if (!why)
 				continue;
 			if (bad++ >= 6)
@@ -1328,6 +1347,20 @@ static void probe_walk(struct seq_buf *sb, struct pvrsgx_rt_dataset *s, u32 faul
 		seq_buf_printf(sb, "walk%d h0 %08x ends %u bad %u\n", a, READ_ONCE(h[0]), ends,
 			       bad);
 	}
+}
+
+/* #388 probe 8: the DPM state tables and the whole TA page table, prev << 16 | next per page */
+static void probe_pt_dump(struct seq_buf *sb, struct pvrsgx_device *sdev,
+			  struct pvrsgx_rt_dataset *s)
+{
+	struct pvrsgx_pb *pb = s->ctx->render->pb;
+	u32 first = (kobj_va(pb->buf) - pvrsgx_heaps(sdev)->params_3d.base) >> PAGE_SHIFT;
+
+	seq_buf_printf(sb, "pt8 first %u pages %u ta88 0x%08x 0x%08x\n", first, pb->pages,
+		       kobj_va(s->ta88[0]), kobj_va(s->ta88[1]));
+	pvrsgx_kobj_dump(sb, "pt8 ta88[0]", s->ta88[0], 0, 0x88);
+	pvrsgx_kobj_dump(sb, "pt8 ta88[1]", s->ta88[1], 0, 0x88);
+	pvrsgx_kobj_dump(sb, "pt8 pt", pb->freelist, first * 4, pb->pages * 4);
 }
 
 /* The whole PB: words naming the fault's page, their blocks, and what links to them */
@@ -1388,6 +1421,7 @@ void pvrsgx_job_dump(struct seq_buf *sb, struct pvrsgx_job *job)
 	if (job->type == DRM_POWERVR_SGX_JOB_TYPE_RENDER && job->render.rtds) {
 		probe_walk(sb, job->render.rtds,
 			   sgx_rd(sdev, SGX_CR_BIF_FAULT) & sdev->cr->bif_fault_addr);
+		probe_pt_dump(sb, sdev, job->render.rtds);
 		probe_pb_scan(sb, job->render.rtds,
 			      sgx_rd(sdev, SGX_CR_BIF_FAULT) & sdev->cr->bif_fault_addr);
 		render_dump(sb, sdev, job->render.rtds, job->render.cmd_off, job->render.entry);
