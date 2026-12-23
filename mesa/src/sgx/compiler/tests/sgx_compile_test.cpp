@@ -1854,7 +1854,7 @@ TEST_F(sgx_compile_test, vertex_poly_offset_adds_units_times_w)
 }
 
 /* A line draw's window clamp (lower_line_clamp): the program reads the
- * four NDC bounds from k on, and the clamp costs it a few instructions over
+ * six NDC bounds from k on, and the clamp costs it a few instructions over
  * the same program without */
 TEST_F(sgx_compile_test, vertex_line_clamp_reads_its_bounds)
 {
@@ -1873,12 +1873,12 @@ TEST_F(sgx_compile_test, vertex_line_clamp_reads_its_bounds)
       n[with] = out.n_code;
       unsigned seen = 0;
       for (unsigned i = 0; i < out.n_consts; i++)
-         if (out.consts[i].k >= 2768 && out.consts[i].k < 2772)
+         if (out.consts[i].k >= 2768 && out.consts[i].k < 2774)
             seen |= 1u << (out.consts[i].k - 2768);
-      EXPECT_EQ(seen, with ? 0xfu : 0u);
+      EXPECT_EQ(seen, with ? 0x3fu : 0u);
    }
    EXPECT_GT(n[1], n[0]);
-   EXPECT_LE(n[1], n[0] + 16);
+   EXPECT_LE(n[1], n[0] + 24);
 }
 
 /* split_phases: a program that writes depth stays one phase (the depth is

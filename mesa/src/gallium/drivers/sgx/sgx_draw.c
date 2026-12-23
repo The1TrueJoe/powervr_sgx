@@ -1882,14 +1882,14 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
         if (k->k == SGX_K_POLYOFF)
            v = ctx->poly_off;
         /* a line draw's window clamp (the compiler's lower_line_clamp): the
-         * NDC of window 0 and 0.5 on x, then y, by the viewport the TA
-         * maps with */
-        if (k->k >= SGX_K_LINE && k->k < SGX_K_LINE + 4) {
-           unsigned a = (k->k - SGX_K_LINE) / 2;
+         * NDC of window 0, 0.5 and 0.625 on x, then y, by the viewport the
+         * TA maps with */
+        if (k->k >= SGX_K_LINE && k->k < SGX_K_LINE + 6) {
+           static const float win[3] = {0.0f, 0.5f, 0.625f};
+           unsigned a = (k->k - SGX_K_LINE) / 3;
            float sc = ctx->viewport.scale[a], tr = ctx->viewport.translate[a];
 
-           v = sc != 0.0f ? (((k->k - SGX_K_LINE) & 1 ? 0.5f : 0.0f) - tr) / sc
-                          : 0.0f;
+           v = sc != 0.0f ? (win[(k->k - SGX_K_LINE) % 3] - tr) / sc : 0.0f;
         }
       /* a 32-bit word as it is: a uniform's bits (an integer's too), or one
        * of the native-integer block's integers; the driver's other
@@ -3975,7 +3975,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       bool clip_halfz = ctx->rasterizer && ctx->rasterizer->base.clip_halfz;
       /* A line within half a pixel of the target's left or top edge would be
        * dropped whole (lower_line_clamp): a line draw's program moves such
-       * a window coordinate to 0.5.  Not where nothing is drawn, and not in a
+       * a window coordinate to 0.625.  Not where nothing is drawn, and not in a
        * capture's own pass, which stores the program's position: a capture
        * of lines splits the draw (below) */
       bool line_clamp =

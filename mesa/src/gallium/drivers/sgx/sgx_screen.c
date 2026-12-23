@@ -75,7 +75,7 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
    {"nolazyclear", SGX_DEBUG_NO_LAZY_CLEAR,
     "a clear of all of a render target it isn't drawing into is a render of its own at once, as before #72, not held for the next render into it"},
    {"nolineclamp", SGX_DEBUG_NO_LINE_CLAMP,
-    "a line draw's vertex program leaves a window x or y in [0, 0.5) as it is (the hardware then drops a line within half a pixel of the target's left or top edge), not moved to 0.5"},
+    "a line draw's vertex program leaves a window x or y in [0, 0.5) as it is (the hardware then drops a line within half a pixel of the target's left or top edge), not moved to 0.625"},
    {"nozlssample", SGX_DEBUG_NO_ZLS_SAMPLE,
     "a depth texture a render stored into is copied into its sampled copy on the CPU before a draw samples it (a GPU wait and a re-encode), not sampled in its depth buffer where the render left it, or copied there by a render"},
    {"nozskeep", SGX_DEBUG_NO_ZS_KEEP,
