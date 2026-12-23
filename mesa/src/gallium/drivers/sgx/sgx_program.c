@@ -4784,15 +4784,14 @@ shadow_tex(nir_tex_instr *tex)
  * across an edge) takes the jump between the faces' coordinates as the
  * derivative, a level or more too high (measured: piglit
  * tex-miplevel-selection texture() Cube, a 3x3 quad whose third column is
- * on the next face, read level 5 at LOD 4).  With SGX_DEBUG=cubelod its LOD
- * is the program's (cube_lod); off by default for its cost, about 28
- * instructions where the PDS sampled alone.  Not a shadow one: its compare
- * keeps the PDS path */
+ * on the next face, read level 5 at LOD 4).  Only there: lower_dep_lod
+ * keeps the PDS sample in a quad on one face and takes the program's LOD
+ * (cube_lod) in one across an edge; SGX_DEBUG=cubelod takes it everywhere.
+ * Not a shadow one: its compare keeps the PDS path */
 static bool
 pds_cube(nir_tex_instr *tex)
 {
-   return (sgx_drv_debug & SGX_DEBUG_CUBE_LOD) &&
-          tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE && !tex->is_shadow &&
+   return tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE && !tex->is_shadow &&
           nir_tex_instr_src_index(tex, nir_tex_src_comparator) < 0;
 }
 
@@ -4972,6 +4971,31 @@ lower_dep_lod(nir_builder *b, nir_tex_instr *tex, void *data)
    nir_def *coord =
       nir_trim_vector(b, tex->src[ci].src.ssa, cube || vol ? 3 : 2);
 
+   /* A PDS cube sample (pds_cube) keeps the TPU's LOD in a quad on one
+    * face, where it is right: the sample as it was, and this one (a txl
+    * at cube_lod) in a branch only where the quad crosses an edge.  The
+    * axes' order as a number, a derivative of it nonzero where the row's
+    * or column's pixels differ; a quad's derivatives are its own (coarse,
+    * ISA.md), so the whole quad takes one side */
+   nir_def *hw = NULL;
+   nir_if *nif = NULL;
+   if (cube && !d->no_pds && pds_sample(tex) && pds_cube(tex) &&
+       !(sgx_drv_debug & SGX_DEBUG_CUBE_LOD)) {
+      nir_tex_instr *t =
+         nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
+
+      nir_builder_instr_insert(b, &t->instr);
+      hw = &t->def;
+      nir_def *a = nir_fabs(b, nir_f2f32(b, coord));
+      static const unsigned yzx[] = {1, 2, 0};
+      nir_def *o = nir_b2f32(b, nir_fge(b, a, nir_swizzle(b, a, yzx, 3)));
+      nir_def *f = nir_fdot(b, o, nir_imm_vec3(b, 1.0f, 2.0f, 4.0f));
+      nir_def *j = nir_fadd(b, nir_fabs(b, nir_ddx_coarse(b, f)),
+                            nir_fabs(b, nir_ddy_coarse(b, f)));
+
+      nif = nir_push_if(b, nir_flt(b, nir_imm_float(b, 0.0f), j));
+   }
+
    /* (a cube's or volume's maths in 32 bits: a mediump direction's would
     * mix 16-bit constants into 32-bit instructions) */
    if ((cube || vol) && coord->bit_size != 32) {
@@ -5017,12 +5041,41 @@ lower_dep_lod(nir_builder *b, nir_tex_instr *tex, void *data)
       nir_tex_instr_add_src(
          tex, nir_tex_src_lod,
          cube ? cube_lod(b, tex, coord, dx, dy) : grad_lod(b, tex, dx, dy));
+      if (nif) {
+         nir_instr_remove(&tex->instr);
+         nir_builder_instr_insert(b, &tex->instr);
+         nir_pop_if(b, nif);
+         nir_def_rewrite_uses_after(&tex->def, nir_if_phi(b, &tex->def, hw));
+      }
       return true;
    }
    tex->op = nir_texop_txd;
    nir_tex_instr_add_src(tex, nir_tex_src_ddx, dx);
    nir_tex_instr_add_src(tex, nir_tex_src_ddy, dy);
    return true;
+}
+
+/* lower_dep_lod over impl's samples, gathered first: a PDS cube sample's
+ * branch splits its block */
+static bool
+lower_dep_lods(nir_function_impl *impl, const struct dep_lod_data *d)
+{
+   struct util_dynarray todo;
+   bool progress = false;
+
+   util_dynarray_init(&todo, NULL);
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr (instr, block) {
+         if (instr->type == nir_instr_type_tex)
+            util_dynarray_append(&todo, nir_instr_as_tex(instr));
+      }
+   }
+   nir_builder b = nir_builder_create(impl);
+
+   util_dynarray_foreach (&todo, nir_tex_instr *, t)
+      progress |= lower_dep_lod(&b, *t, (void *)d);
+   util_dynarray_fini(&todo);
+   return nir_progress(progress, impl, nir_metadata_none);
 }
 
 /* A unit whose sampler asks for a LOD bias, MIN_LOD or MAX_LOD the texture
@@ -6477,8 +6530,8 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                                so->no_pds_samples};
 
       nir_divergence_analysis(nir);
-      NIR_PASS(_, nir, nir_shader_tex_pass, lower_dep_lod,
-               nir_metadata_control_flow, &d);
+      nir_foreach_function_impl (impl, nir)
+         lower_dep_lods(impl, &d);
       /* (sgx_lower_tex lowers the others with native integers) */
       if (!opts.native_integers)
          NIR_PASS(_, nir, nir_lower_tex, &txd);
