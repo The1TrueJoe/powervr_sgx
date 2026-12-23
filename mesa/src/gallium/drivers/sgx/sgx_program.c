@@ -4779,16 +4779,34 @@ shadow_tex(nir_tex_instr *tex)
            nir_tex_instr_src_index(tex, nir_tex_src_comparator) >= 0);
 }
 
+/* A cube sample the PDS makes takes its LOD from the face coordinates of
+ * the quad's pixels: one on another face than its neighbor's (a quad
+ * across an edge) takes the jump between the faces' coordinates as the
+ * derivative, a level or more too high (measured: piglit
+ * tex-miplevel-selection texture() Cube, a 3x3 quad whose third column is
+ * on the next face, read level 5 at LOD 4).  With SGX_DEBUG=cubelod its LOD
+ * is the program's (cube_lod); off by default for its cost, about 28
+ * instructions where the PDS sampled alone.  Not a shadow one: its compare
+ * keeps the PDS path */
+static bool
+pds_cube(nir_tex_instr *tex)
+{
+   return (sgx_drv_debug & SGX_DEBUG_CUBE_LOD) &&
+          tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE && !tex->is_shadow &&
+          nir_tex_instr_src_index(tex, nir_tex_src_comparator) < 0;
+}
+
 /* one the program makes itself: a 1D one always, a 2D one a texel high
  * whose coordinate lower_1d builds; and a shadow sample (without its LOD
  * from derivatives the TPU reads the base level at every LOD and a mip
- * filter finds nothing, the whole texture.shadow.*_mipmap_nearest group) */
+ * filter finds nothing, the whole texture.shadow.*_mipmap_nearest group);
+ * a cube's LOD (pds_cube) */
 static bool
 dep_lod_sample(nir_tex_instr *tex, bool no_pds)
 {
    return lod_sample(tex) &&
           (tex->sampler_dim == GLSL_SAMPLER_DIM_1D || no_pds ||
-           !pds_sample(tex) || shadow_tex(tex));
+           !pds_sample(tex) || shadow_tex(tex) || pds_cube(tex));
 }
 
 /* the units a sample with a texel offset reads (textureOffset and the
@@ -4945,7 +4963,7 @@ lower_dep_lod(nir_builder *b, nir_tex_instr *tex, void *data)
 
    if (!lod_sample(tex) || !(d->units & u) || tex->instr.block->divergent ||
        (!d->no_pds && pds_sample(tex) && !shadow_tex(tex) &&
-        !(d->planar & u)))
+        !(d->planar & u) && !pds_cube(tex)))
       return false;
    b->cursor = nir_before_instr(&tex->instr);
    int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);

@@ -663,6 +663,24 @@ turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
   and 3.1 lists against dev ac28cf9d (GL 2.1 there): 2,497 skip → pass and
   no pass → fail; dEQP-GLES2 is test for test the same.
 
+- [ ] Off by default for their cost, each a release decision (on, the
+  rows they fix pass; off, they stay known failures):
+  - `SGX_DEBUG=flatmixed`: `interpolation-mixed` (class D, "Flat
+    varyings"); the vertex program goes twice and the draw is gathered on
+    the CPU;
+  - `SGX_COMPILER_DEBUG=fsanyloops`: `fs-discard-exit-2` (class H); a
+    store, a load and a wait each trip of a fragment loop with no bound;
+  - `SGX_DEBUG=cubelod`: `tex-miplevel-selection` `texture() Cube` and
+    `GL2:texture() Cube` (class A, one subtest each). A cube sample of a
+    varying is the PDS's, and the hardware takes its LOD from the face
+    coordinates of the quad's pixels, a level high in a quad across a face
+    edge. With the switch the program works the LOD out (`cube_lod`):
+    about 28 instructions where the PDS sampled alone, 857 → 116 fps on a
+    cube-only fill of nearest mipmapped cubes (#525). It touches desktop
+    GL's mipmapped cubes without seamless filtering, and ES's with both
+    filters NEAREST; ES's LINEAR cubes are seamless, their LOD the
+    program's already.
+
 ### GL 3.1's features
 
 - [x] `ARB_draw_instanced` (a draw per instance), instance divisors
