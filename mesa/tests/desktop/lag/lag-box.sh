@@ -49,8 +49,11 @@ mkdir -p "$OUT"
 T=/sys/kernel/tracing
 [ -e $T/trace ] || T=/sys/kernel/debug/tracing
 
+# glvnd vendor "sgx" (mesa-sgx package) or "mesa" (x86_64-x11 build), as desktop-up.sh
+gv=mesa
+[ -e "$R/opt/sgx/lib/libGLX_sgx.so.0" ] && gv=sgx
 mesa="LD_LIBRARY_PATH=/opt/sgx/lib GBM_BACKENDS_PATH=/opt/sgx/lib/gbm \
-__EGL_VENDOR_LIBRARY_DIRS=/opt/sgx/share/glvnd/egl_vendor.d __GLX_VENDOR_LIBRARY_NAME=mesa \
+__EGL_VENDOR_LIBRARY_DIRS=/opt/sgx/share/glvnd/egl_vendor.d __GLX_VENDOR_LIBRARY_NAME=$gv \
 LIBGL_DRIVERS_PATH=/opt/sgx/lib/dri"
 cenv="$mesa SGX_DEBUG=stats"
 xenv="$mesa SGX_DEBUG=stats"
@@ -134,10 +137,15 @@ as_desk sh -c "exec xfwm4 --replace $xfwm" > /tmp/lag-xfwm4.err 2>&1 &
 sleep 8
 as_desk xrandr > "$OUT/xrandr.txt" 2>&1
 as_desk timeout 20 glxinfo -B > "$OUT/glxinfo.txt" 2>&1
-if [ $V != software ] && ! grep -q 'SGX545' "$OUT/glxinfo.txt"; then
-	echo "clients are not on our Mesa (glxinfo: $(grep -m1 'renderer string' "$OUT/glxinfo.txt"))" >> "$OUT/notes.txt"
-	echo "lag-box.sh: clients are not on our Mesa, see $OUT/glxinfo.txt" >&2
-fi
+# clients meant for the GPU and not on it void the run (software and
+# clientsw put them on llvmpipe on purpose)
+case $V in software | clientsw) ;; *)
+	if ! grep -q 'renderer string: .*SGX' "$OUT/glxinfo.txt"; then
+		echo "clients are not on our Mesa (glxinfo: $(grep -m1 'renderer string' "$OUT/glxinfo.txt"))" >> "$OUT/notes.txt"
+		echo "lag-box.sh: clients are not on our Mesa, see $OUT/glxinfo.txt" >&2
+		exit 1
+	fi ;;
+esac
 # whose Mesa each one runs: ours is /opt/sgx/lib, the root's own is not
 for p in $(pidof Xorg) $(pidof xfwm4); do
 	echo "$p $(tr '\0' ' ' < /proc/$p/cmdline): $(grep -o '/opt/sgx/lib/[^ ]*\|/usr/lib/x86_64-linux-gnu/dri/[^ ]*' /proc/$p/maps | sort -u | tr '\n' ' ')"

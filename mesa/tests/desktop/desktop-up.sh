@@ -14,13 +14,24 @@
 set -eu
 R=$1; shift
 here=$(cd "$(dirname "$0")" && pwd)
+# our Mesa unpacked in ROOT/opt/sgx, the EGL vendor file ours alone; its glvnd
+# vendor "sgx" (the mesa-sgx package's) or "mesa" (an x86_64-x11 build): with
+# the wrong name glvnd takes Debian's Mesa, llvmpipe
+v=mesa
+[ -e "$R/opt/sgx/lib/libGLX_sgx.so.0" ] && v=sgx
 env_mesa="LD_LIBRARY_PATH=/opt/sgx/lib GBM_BACKENDS_PATH=/opt/sgx/lib/gbm \
-__EGL_VENDOR_LIBRARY_DIRS=/opt/sgx/share/glvnd/egl_vendor.d __GLX_VENDOR_LIBRARY_NAME=mesa \
+__EGL_VENDOR_LIBRARY_DIRS=/opt/sgx/share/glvnd/egl_vendor.d __GLX_VENDOR_LIBRARY_NAME=$v \
 LIBGL_DRIVERS_PATH=/opt/sgx/lib/dri"
-# mesa-sgx installed as a package (docs/INSTALL.md) needs no environment
-[ -e "$R/etc/ld.so.conf.d/00-sgx.conf" ] || [ -e "$R/usr/share/X11/xorg.conf.d/50-sgx.conf" ] && env_mesa=
-# nor does a root with no Mesa of ours at all (Debian's Mesa, e.g. after apt remove mesa-sgx)
-[ -d "$R/opt/sgx/lib" ] || env_mesa=
+# mesa-sgx installed as a package (docs/INSTALL.md): X picks the GLX vendor
+# (50-sgx.conf); EGL gets the vendor file the login sets (a chroot logs in
+# nowhere)
+if [ -e "$R/usr/share/X11/xorg.conf.d/50-sgx.conf" ]; then
+	env_mesa=__EGL_VENDOR_LIBRARY_FILENAMES=/etc/glvnd/egl_vendor.d/10_sgx.json
+fi
+# a root with no Mesa of ours at all (Debian's Mesa, e.g. after apt remove
+# mesa-sgx) runs on that, and isn't checked for the SGX
+sgx=1
+[ -d "$R/opt/sgx/lib" ] || env_mesa= sgx=
 # XENV: more environment for Xorg only (SGX_DEBUG=..., MESA_SHADER_CAPTURE_PATH=...)
 XENV=${XENV:-}
 # XARGS: more Xorg arguments (-dumbSched, ...)
@@ -61,6 +72,20 @@ start)
 		unmounts
 		exit 1
 	}
+	# glamor on another renderer (llvmpipe: our Mesa not found) fails here, not
+	# as slow numbers later; with AccelMethod none (no glamor) there is none.
+	# The socket comes before the screen, so its line may still be coming.
+	if [ -n "$sgx" ] && grep -q '"AccelMethod" *"glamor"' "$R/etc/X11/xorg.conf"; then
+		for i in $(seq 1 20); do grep -q 'glamor X acceleration enabled on' "$R/var/log/Xorg.0.log" && break; sleep 1; done
+	fi
+	if [ -n "$sgx" ] && grep -q '"AccelMethod" *"glamor"' "$R/etc/X11/xorg.conf" &&
+		! grep -q 'glamor X acceleration enabled on .*SGX' "$R/var/log/Xorg.0.log"; then
+		echo "Xorg's glamor is not on the SGX: $(grep -m1 -i 'glamor' "$R/var/log/Xorg.0.log")"
+		for p in $(ps | grep '/usr/lib/xorg/Xorg' | grep -v grep | awk '{print $1}'); do kill $p; done
+		sleep 2
+		unmounts
+		exit 1
+	fi
 	# the session as the root's user "desk", its own D-Bus session bus
 	chroot "$R" /usr/bin/env -i HOME=/home/desk USER=desk SHELL=/bin/bash DISPLAY=:0 \
 		PATH=/usr/local/bin:/usr/bin:/bin XDG_RUNTIME_DIR=/tmp/desk-run $env_mesa \
