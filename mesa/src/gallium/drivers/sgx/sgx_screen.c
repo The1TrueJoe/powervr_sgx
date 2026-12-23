@@ -5,6 +5,7 @@
 
 #include <stdio.h>
 #include <unistd.h>
+#include <xf86drm.h>
 
 #include "drm-uapi/drm.h"
 #include "renderonly/renderonly.h"
@@ -122,6 +123,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "occlusion queries past the eighth in a frame always end the frame and count in the ISP's counters too (exact SAMPLES_PASSED counts), not only where such queries came back mostly visible: a render more each eight"},
    {"visspill", SGX_DEBUG_VIS_SPILL,
     "occlusion queries past the eighth in a frame always take their draws' stores (#52) in a translucent pass, as #567 did, never ending the frame where such queries came back mostly visible"},
+   {"noexportfence", SGX_DEBUG_NO_EXPORT_FENCE,
+    "a buffer exported (a Wayland window's, at its first swap) after renders into it were submitted gets no fence of theirs on its dma-buf, as before: the compositor or the display may read it before they finish"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
     "send SGX_FLUSH_HW_RENDER_TARGET at a target's destruction (hangs a srvinit microkernel)"},
    DEBUG_NAMED_VALUE_END};
@@ -779,6 +782,24 @@ sgx_screen_destroy(struct pipe_screen *pscreen)
    FREE(screen);
 }
 
+/*
+ * kmsro's display device, or NULL when it has none. A Wayland client opens the render node
+ * the compositor's dma-buf feedback names; the loader has no driver of powervr_sgx's kernel
+ * name on a platform bus and falls back to kmsro, which takes that render node for the display.
+ * A render node can't scan out: such a screen is the GPU's alone, and its scanout buffers are
+ * its own (contiguous: sgx_resource_create), for the compositor's display to import, not dumb
+ * buffers of a display device it doesn't have.
+ */
+static struct renderonly *
+display_device(struct renderonly *ro)
+{
+   if (ro && ro->kms_fd >= 0 && drmGetNodeTypeFromFd(ro->kms_fd) == DRM_NODE_RENDER) {
+      ro->destroy(ro);
+      return NULL;
+   }
+   return ro;
+}
+
 struct pipe_screen *
 sgx_screen_create(int fd, const struct pipe_screen_config *config,
                   struct renderonly *ro)
@@ -815,6 +836,7 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
       .state_always = debug_get_option_sgx_state_always(),
       .grow_rings = !(sgx_drv_debug & SGX_DEBUG_NO_GROW_RINGS),
       .pb_pages = debug_get_option_sgx_pb_pages(),
+      .no_export_fence = (sgx_drv_debug & SGX_DEBUG_NO_EXPORT_FENCE) != 0,
    };
 
    if (screen->dev_fd == fd && !(screen->dev = sgxws_dev_create(fd, &wsopts))) {
@@ -837,7 +859,7 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
    snprintf(screen->name, sizeof(screen->name), "PowerVR %s%s",
             screen->core->name,
             sgx_vis_counters(screen) ? " (ISP counters)" : "");
-   screen->ro = ro;
+   screen->ro = display_device(ro);
    screen->zero_copy =
       !(sgx_drv_debug & SGX_DEBUG_NO_ZERO_COPY) && screen->info->zero_copy;
    simple_mtx_init(&screen->lock, mtx_plain);

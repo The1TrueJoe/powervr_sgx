@@ -8816,6 +8816,23 @@ static const struct debug_named_value sgx_debug_options[] = {
 DEBUG_GET_ONCE_FLAGS_OPTION(sgx_debug, "SGX_COMPILER_DEBUG", sgx_debug_options,
                             0)
 
+static const struct debug_named_value sgx_debug2_options[] = {
+   {"novarysum", SGX_DBG2_NO_VARY_SUM,
+    "the fragment program reads two float varyings it only adds as they are, as before, not one varying the vertex program writes as their sum"},
+   {"novarylin", SGX_DBG2_NO_VARY_LIN,
+    "only sums of two whole varyings are read as one varying, as before, not every linear form of varyings with constant coefficients"},
+   DEBUG_NAMED_VALUE_END,
+};
+
+DEBUG_GET_ONCE_FLAGS_OPTION(sgx_debug2, "SGX_COMPILER_DEBUG2", sgx_debug2_options, 0)
+
+/* SGX_COMPILER_DEBUG2 as the environment gives it, for passes that run before sgx_compile */
+uint64_t
+sgx_debug2_env(void)
+{
+   return debug_get_option_sgx_debug2();
+}
+
 int
 sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
             const struct sgx_varyings *vary, struct sgx_shader *out)

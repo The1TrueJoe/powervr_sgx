@@ -1617,6 +1617,38 @@ split_integer(const nir_variable *var, bool narrow)
           sgx_split_flat_float(var);
 }
 
+/* a fragment input the lowered program loads: its loads name the slot, not
+ * the variable, so the variable's uses are the loads in its slots */
+static bool
+frag_input_used(nir_shader *nir, nir_variable *var)
+{
+   int loc = var->data.location;
+   unsigned slots = glsl_count_vec4_slots(var->type, false, false);
+
+   if (loc < 0)
+      return false;
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+
+            if (in->intrinsic == nir_intrinsic_load_input ||
+                in->intrinsic == nir_intrinsic_load_interpolated_input) {
+               int l = nir_intrinsic_io_semantics(in).location;
+               if (l >= loc && l < loc + (int)slots)
+                  return true;
+            } else if (in->intrinsic == nir_intrinsic_load_deref) {
+               if (nir_deref_instr_get_variable(nir_src_as_deref(in->src[0])) == var)
+                  return true;
+            }
+         }
+      }
+   }
+   return false;
+}
+
 /* The varyings' sets.  sprite: a fragment shader that reads gl_PointCoord
  * (found here), or a vertex shader to go with one: the ISP writes the
  * coordinate into set 0 (STATE.md "Lines and points"), so everything else
@@ -1649,6 +1681,9 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
           var->data.location == VARYING_SLOT_PSIZ)
          psize = true;
       if (var->data.location < VARYING_SLOT_VAR0 || n == ARRAY_SIZE(vars))
+         continue;
+      if (nir->info.stage == MESA_SHADER_FRAGMENT &&
+          !frag_input_used(nir, var))
          continue;
       vars[n++] = var;
       for (unsigned r = 0; r < glsl_count_vec4_slots(var->type, false, false);
@@ -2015,7 +2050,8 @@ same_varyings(const struct sgx_varyings *a, const struct sgx_varyings *b)
 {
    if (a->n != b->n || a->color != b->color ||
        a->mem_dwords != b->mem_dwords ||
-       memcmp(a->set_comps, b->set_comps, sizeof(a->set_comps)))
+       memcmp(a->set_comps, b->set_comps, sizeof(a->set_comps)) ||
+       a->n_sum != b->n_sum || memcmp(a->sum, b->sum, a->n_sum * sizeof(a->sum[0])))
       return false;
    for (unsigned i = 0; i < a->n; i++) {
       const struct sgx_varying *x = &a->v[i], *y = &b->v[i];
@@ -6668,6 +6704,14 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       so->vertex_id_int = vid.ints;
    }
    NIR_PASS(_, nir, nir_opt_dce);
+   /* varying sums: the fragment program decides which two varyings it reads only as their sum
+    * (sgx_vary_sum.c), and its layout carries them to the vertex program, which writes the sum */
+   struct sgx_vary_sum sums[SGX_MAX_VARY_SUMS];
+   unsigned n_sum = 0;
+   if (vertex)
+      sgx_nir_apply_varying_sums(nir, fs_vary);
+   else if (!screen->core->host_tiled && screen->core->usse == SGX_USSE2)
+      n_sum = sgx_nir_fold_varying_sums(nir, sums, ARRAY_SIZE(sums));
    if (vertex) {
       memset(so->flat_copy, 0, sizeof(so->flat_copy));
       so->flat_inputs = flat_only_inputs(nir, fs_vary);
@@ -6687,6 +6731,8 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    /* (names the variables the way the list does) */
    assign_varyings(nir, &vary, false, !screen->core->host_tiled,
                    screen->core->host_tiled || nir->info.separate_shader);
+   vary.n_sum = n_sum;
+   memcpy(vary.sum, sums, n_sum * sizeof(sums[0]));
    bool sprite = fs_vary && fs_vary->point_size;
    if (fs_vary) {
       bool psize = vary.point_size;
