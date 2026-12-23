@@ -25,6 +25,7 @@
 #include "sgx_core.h"
 #include "sgx_csb.h"
 #include "sgx_resource.h"
+#include "sgx_scanout.h"
 #include "sgx_screen.h"
 #include "sgx_texture.h"
 
@@ -135,12 +136,13 @@ make_scanout(struct sgx_screen *screen, struct sgx_resource *res)
          &res->base, screen->ro, NULL);
       return;
    }
-   tmpl.width0 = align(tmpl.width0, 32); /* rows of whole tiles */
+   tmpl.width0 = sgx_scanout_pitch_px(tmpl.width0); /* rows of whole tiles */
    res->scanout = renderonly_scanout_for_resource(&tmpl, screen->ro, &handle);
    if (!res->scanout)
       return;
    simple_mtx_lock(&screen->lock);
-   e = handle.stride != res->stride
+   e = !sgx_scanout_dumb_stride_ok(handle.stride, res->base.width0,
+                                   util_format_get_blocksize(res->base.format))
           ? -EINVAL
           : sgxws_bo_import(screen->dev, &bo, (int)handle.handle,
                             handle.stride * res->base.height0);
@@ -194,7 +196,7 @@ sgx_resource_create(struct pipe_screen *pscreen,
    if (is_render_target(templ)) {
       int e;
 
-      res->pitch = align(templ->width0, 32);
+      res->pitch = sgx_scanout_pitch_px(templ->width0);
       res->stride = res->pitch * util_format_get_blocksize(templ->format);
       simple_mtx_lock(&screen->lock);
       e = sgxws_bo_alloc(screen->dev, &res->bo, SGXWS_MEM_RENDER_TARGET,
@@ -305,7 +307,7 @@ sgx_resource_from_user_memory(struct pipe_screen *pscreen,
    res->base = *templ;
    pipe_reference_init(&res->base.reference, 1);
    res->base.screen = pscreen;
-   res->pitch = align(templ->width0, 32);
+   res->pitch = sgx_scanout_pitch_px(templ->width0);
    res->stride = res->pitch * 4;
    size = align(res->stride * templ->height0, 4096);
 
@@ -337,8 +339,8 @@ sgx_resource_from_handle(struct pipe_screen *pscreen,
        (whandle->offset && !plane) || whandle->offset % 4 ||
        (whandle->modifier != DRM_FORMAT_MOD_LINEAR &&
         whandle->modifier != DRM_FORMAT_MOD_INVALID) ||
-       whandle->stride % 128 ||
-       whandle->stride < templ->width0 * util_format_get_blocksize(templ->format))
+       !sgx_scanout_import_stride_ok(whandle->stride, templ->width0,
+                                     util_format_get_blocksize(templ->format)))
       return NULL;
    res = CALLOC_STRUCT(sgx_resource);
    if (!res)
