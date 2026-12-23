@@ -109,8 +109,9 @@ jobs:
             installed next to Debian's kernel. The i386 one is for Cedarview machines
             whose BIOS turns 64-bit mode off.
           - \`sgx545-firmware\`: the open microkernel the driver loads.
-          - \`mesa-sgx\`: Mesa with the sgx driver, in /opt/sgx, used ahead of Debian's Mesa;
-            the i386 one is for 32-bit programs, installed beside the amd64 one.
+          - \`mesa-sgx\`: Mesa with the sgx driver, in /opt/sgx beside Debian's Mesa, used
+            where the powervr_sgx driver is loaded (Debian's llvmpipe elsewhere); the i386
+            one is for 32-bit programs, installed beside the amd64 one.
 
           Install and removal: docs/INSTALL.md. Check the downloads with
           \`sha256sum -c SHA256SUMS\`.

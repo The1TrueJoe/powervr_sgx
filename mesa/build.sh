@@ -97,17 +97,22 @@ for arch in $ARCHES; do
 	esac
 	if [ "$arch" = debian ]; then
 		# Native, on a Debian system with Mesa's build dependencies, for /opt/sgx:
-		# GLX and EGL through glvnd, GBM, X11 and Wayland; sgx on powervr_sgx, and
-		# llvmpipe (as Debian ships it) so a machine without the GPU or its driver
-		# keeps a usable GL.
+		# GLX and EGL through glvnd as the "sgx" vendor, GBM, X11 and Wayland; only
+		# sgx, on powervr_sgx. It installs beside Debian's Mesa: the vendor libraries
+		# step aside where no render node is powervr_sgx's, so glvnd uses Debian's
+		# (llvmpipe without the GPU). No LLVM, so a program start reads less. Our
+		# libraries find each other by their run path, not ld.so.conf.
 		O=$B/debian
 		L=${SGX_MESA_LIBDIR:-lib}
 		[ -f "$O/build/build.ninja" ] ||
 			meson setup "$O/build" "$TREE" --buildtype=release --prefix=/opt/sgx --libdir="$L" \
 				-Dplatforms=x11,wayland -Degl-native-platform=x11 -Dglx=dri -Dglvnd=enabled \
-				-Dgallium-drivers=sgx,llvmpipe -Dvulkan-drivers= -Dopengl=true \
-				-Dgles1=enabled -Dgles2=enabled -Degl=enabled -Dgbm=enabled -Dllvm=enabled \
-				-Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled ${SGX_MESA_MESON_ARGS:-}
+				-Dglvnd-vendor-name=sgx -Dglvnd-require-driver=powervr_sgx \
+				-Dgallium-drivers=sgx -Dvulkan-drivers= -Dopengl=true \
+				-Dgles1=enabled -Dgles2=enabled -Degl=enabled -Dgbm=enabled -Dllvm=disabled \
+				-Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled \
+				-Dc_link_args="-Wl,-rpath,/opt/sgx/$L" -Dcpp_link_args="-Wl,-rpath,/opt/sgx/$L" \
+				${SGX_MESA_MESON_ARGS:-}
 		ninja -C "$O/build" ${SGX_NINJA_ARGS:-} all src/gallium/winsys/sgx/drm/sgx_frame_test src/gallium/winsys/sgx/drm/sgx_hwt
 		rm -rf "$O/install"
 		DESTDIR="$O/install" meson install -C "$O/build" --no-rebuild --quiet

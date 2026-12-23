@@ -18,7 +18,7 @@ env_mesa="LD_LIBRARY_PATH=/opt/sgx/lib GBM_BACKENDS_PATH=/opt/sgx/lib/gbm \
 __EGL_VENDOR_LIBRARY_DIRS=/opt/sgx/share/glvnd/egl_vendor.d __GLX_VENDOR_LIBRARY_NAME=mesa \
 LIBGL_DRIVERS_PATH=/opt/sgx/lib/dri"
 # mesa-sgx installed as a package (docs/INSTALL.md) needs no environment
-[ -e "$R/etc/ld.so.conf.d/00-sgx.conf" ] && env_mesa=
+[ -e "$R/etc/ld.so.conf.d/00-sgx.conf" ] || [ -e "$R/usr/share/X11/xorg.conf.d/50-sgx.conf" ] && env_mesa=
 # nor does a root with no Mesa of ours at all (Debian's Mesa, e.g. after apt remove mesa-sgx)
 [ -d "$R/opt/sgx/lib" ] || env_mesa=
 # XENV: more environment for Xorg only (SGX_DEBUG=..., MESA_SHADER_CAPTURE_PATH=...)
