@@ -25,6 +25,7 @@
 #include "sgx_core.h"
 #include "sgx_csb.h"
 #include "sgx_resource.h"
+#include "sgx_scanout.h"
 #include "sgx_screen.h"
 #include "sgx_texture.h"
 
@@ -135,12 +136,13 @@ make_scanout(struct sgx_screen *screen, struct sgx_resource *res)
          &res->base, screen->ro, NULL);
       return;
    }
-   tmpl.width0 = align(tmpl.width0, 32); /* rows of whole tiles */
+   tmpl.width0 = sgx_scanout_pitch_px(tmpl.width0); /* rows of whole tiles */
    res->scanout = renderonly_scanout_for_resource(&tmpl, screen->ro, &handle);
    if (!res->scanout)
       return;
    simple_mtx_lock(&screen->lock);
-   e = handle.stride != res->stride
+   e = !sgx_scanout_dumb_stride_ok(handle.stride, res->base.width0,
+                                   util_format_get_blocksize(res->base.format))
           ? -EINVAL
           : sgxws_bo_import(screen->dev, &bo, (int)handle.handle,
                             handle.stride * res->base.height0);
@@ -194,7 +196,7 @@ sgx_resource_create(struct pipe_screen *pscreen,
    if (is_render_target(templ)) {
       int e;
 
-      res->pitch = align(templ->width0, 32);
+      res->pitch = sgx_scanout_pitch_px(templ->width0);
       res->stride = res->pitch * util_format_get_blocksize(templ->format);
       simple_mtx_lock(&screen->lock);
       e = sgxws_bo_alloc(screen->dev, &res->bo, SGXWS_MEM_RENDER_TARGET,
@@ -305,7 +307,7 @@ sgx_resource_from_user_memory(struct pipe_screen *pscreen,
    res->base = *templ;
    pipe_reference_init(&res->base.reference, 1);
    res->base.screen = pscreen;
-   res->pitch = align(templ->width0, 32);
+   res->pitch = sgx_scanout_pitch_px(templ->width0);
    res->stride = res->pitch * 4;
    size = align(res->stride * templ->height0, 4096);
 
@@ -337,8 +339,8 @@ sgx_resource_from_handle(struct pipe_screen *pscreen,
        (whandle->offset && !plane) || whandle->offset % 4 ||
        (whandle->modifier != DRM_FORMAT_MOD_LINEAR &&
         whandle->modifier != DRM_FORMAT_MOD_INVALID) ||
-       whandle->stride % 128 ||
-       whandle->stride < templ->width0 * util_format_get_blocksize(templ->format))
+       !sgx_scanout_import_stride_ok(whandle->stride, templ->width0,
+                                     util_format_get_blocksize(templ->format)))
       return NULL;
    res = CALLOC_STRUCT(sgx_resource);
    if (!res)
@@ -795,7 +797,7 @@ in_frame(struct sgx_screen *screen, struct sgx_resource *res)
 static void
 resource_free(struct sgx_screen *screen, struct sgx_resource *res)
 {
-   if (sgxws_bo_valid(&res->bo)) {
+   if (sgxws_bo_valid(&res->bo) && !res->borrowed) {
       simple_mtx_lock(&screen->lock);
       /* The frame recording into it goes now; one that samples it was
        * submitted before this (sgx_resource_destroy), or goes now at
@@ -1024,6 +1026,13 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
    case PIPE_FORMAT_R16G16_FLOAT:
    case PIPE_FORMAT_R32G32B32A32_FLOAT:
    case PIPE_FORMAT_R16G16B16A16_FLOAT:
+   /* a depth texture's sampled copy, F32 words, which only the ZLS copy
+    * renders into (sgx_zls_copy_gpu): GL never binds one as a color buffer */
+   case PIPE_FORMAT_Z16_UNORM:
+   case PIPE_FORMAT_Z24X8_UNORM:
+   case PIPE_FORMAT_Z24_UNORM_S8_UINT:
+   case PIPE_FORMAT_Z32_FLOAT:
+   case PIPE_FORMAT_Z32_FLOAT_S8X24_UINT:
       t->pbe_format = 0;
       t->t1_format = SGX_TEXSTATE_FORMAT_F32;
       t->raw = true;
@@ -1285,6 +1294,10 @@ zls_write(struct sgx_context *ctx, struct sgx_resource *res,
    res->zls_h = h;
    res->zls_samples = samples;
    res->zls_stored = false;
+   /* (a part leaves the rest as new as it was) */
+   if (!part)
+      res->zls_newest = true;
+   res->zls_sampled = false;
    return 0;
 }
 
@@ -1347,7 +1360,8 @@ zls_sync_for_map(struct sgx_context *ctx, struct sgx_resource *res)
    simple_mtx_unlock(&screen->lock);
    zls_read(res);
    res->zls_stored = false;
-   res->zls_unsampled = res->texture;
+   /* (a GPU copy already gave the sampled copy what the CPU copy now has) */
+   res->zls_unsampled = res->texture && !res->zls_sampled;
 }
 
 static void *
@@ -1668,6 +1682,9 @@ tex_write(struct sgx_context *ctx, struct sgx_resource *res, unsigned level,
 {
    uint32_t done = ctx->hw ? sgxws_done_seq(ctx->hw) : 0;
 
+   /* the sampled copy is the newer now (sgx_resource_zls_direct) */
+   if (!level)
+      res->zls_newest = res->zls_sampled = false;
    if (ctx->hw && sgxws_seq_after(res->use_seq, done)) {
       struct sgx_tex_copy *sp = spare_get(ctx, res, done);
 
@@ -1861,12 +1878,50 @@ zls_texture(const struct sgx_resource *res)
  * copy and the attached level's sampled copy is rewritten from it
  * (fbo-depthtex), also when a map (glReadPixels) already brought the CPU
  * copy up. */
+/* A depth texture whose ZLS buffer it can be sampled in (sgx_tex_zls_shape)
+ * and holds its newest depth at its size, one sample a pixel: a draw samples
+ * it there, F32 as the render stored it, instead of waiting for the render
+ * and re-encoding the CPU copy into the sampled copy */
+bool
+sgx_resource_zls_direct(const struct sgx_resource *res)
+{
+   return res->zls_newest && sgxws_bo_valid(&res->zls) && !res->zls_invalid &&
+          !res->zls_level && !res->zls_layer && res->zls_samples <= 1 &&
+          res->zls_w == res->base.width0 && res->zls_h == res->base.height0 &&
+          sgx_tex_zls_shape(&res->base);
+}
+
+/* where a draw samples the texture's level 0 from */
+uint32_t
+sgx_resource_tex_va(const struct sgx_resource *res)
+{
+   return sgx_resource_zls_direct(res) ? res->zls.va : res->bo.va;
+}
+
 void
 sgx_resource_zls_for_sampling(struct sgx_context *ctx, struct sgx_resource *res)
 {
    if (!(res->zls_stored || res->zls_unsampled) || !res->zls.map ||
        !res->zls_w || !zls_texture(res))
       return;
+   if (sgx_resource_zls_direct(res)) {
+      /* sampled in place: only the render that stores it goes first, which
+       * the 3D runs before this draw's */
+      if (ctx->recording_zs == res && sgx_recording(ctx))
+         sgx_flush_frame(ctx);
+      ctx->stats.zls_direct += ctx->stats.on;
+      return;
+   }
+   /* the sampled copy has it already (a GPU copy since the last store) */
+   if (res->zls_sampled)
+      return;
+   /* or gets it from the GPU: a render from the ZLS buffer into it, which
+    * the 3D runs before this draw's, without the wait and the re-encode */
+   if (sgx_zls_copy_gpu(ctx, res)) {
+      ctx->stats.zls_gpu += ctx->stats.on;
+      return;
+   }
+   ctx->stats.zls_copied += ctx->stats.on;
    zls_sync_for_map(ctx, res);
    tex_write(ctx, res, res->zls_level, res->zls_layer, 0, 0, ~0u, ~0u, NULL,
              0);

@@ -229,7 +229,7 @@ step 2 isn't done). A draw that captures goes twice: the capture with
 nothing drawn (each vertex's own outputs), then the flat draw with its
 stores in the scratch buffer. Points need nothing.
 
-**Done (2026-12-21), the rest of step 2, opt-in (`SGX_DEBUG=flatmixed`).** A flat output that shares an
+**Done (2026-12-21), the rest of step 2, on by default since v0.3.0 (`SGX_DEBUG=noflatmixed` turns it off).** A flat output that shares an
 input with a smooth one or the position (piglit `interpolation-mixed`: a
 flat, a smooth and a noperspective float all from one attribute) runs the
 vertex program twice (`copy_flat_inputs`). The second copy reads copies
@@ -663,13 +663,28 @@ turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
   and 3.1 lists against dev ac28cf9d (GL 2.1 there): 2,497 skip → pass and
   no pass → fail; dEQP-GLES2 is test for test the same.
 
-- [ ] Off by default for their cost, each a release decision (on, the
-  rows they fix pass; off, they stay known failures):
-  - `SGX_DEBUG=flatmixed`: `interpolation-mixed` (class D, "Flat
-    varyings"); the vertex program goes twice and the draw is gathered on
-    the CPU;
-  - `SGX_COMPILER_DEBUG=fsanyloops`: `fs-discard-exit-2` (class H); a
-    store, a load and a wait each trip of a fragment loop with no bound;
+- [x] `flatmixed` on by default for v0.3.0, `SGX_DEBUG=noflatmixed` to
+  turn it off: `interpolation-mixed` (class D, "Flat varyings") passes.
+  Only a program whose flat outputs share inputs with interpolated ones
+  pays, and that program was drawn wrong without it: the vertex program
+  goes twice and the draw is gathered on the CPU (sgx_flatbench mixed,
+  3.41 → 15.27 ms a draw, as an own-input flat output costs). Against dev
+  cb138197 on a CE5300 board: glmark2's full suite at 76 with it and
+  without, every scene within noise; 14 of 4,308 dEQP-GLES3 programs
+  differ, at the same sizes.
+- [ ] Off by default for their cost, and so known failures in v0.3.0 (on,
+  the rows they fix pass):
+  - `SGX_COMPILER_DEBUG=fsanyloops`: `fs-discard-exit-2` (class H). Every
+    fragment loop with no bound gets the quad vote, not only one whose exit
+    depends on a discard. Since #540 the vote skips its memory while the
+    deciding instance still runs the loop, but it still costs: an unbounded
+    `while` in `sgx_divloop b 3000 w`, 3.56 ms a frame with the plain
+    break, 4.73 with the vote (it was 6.00 before #540; a CE5300 board,
+    2026-12-23). The 78 of 3,481 dEQP-GLES3 loop, discard and function
+    fragment programs it touches are 3.3 times the words. The fast path
+    that would let it go on by default: the vote only on loops whose exit
+    depends on a discard, found at compile time, so other loops pay
+    nothing (not started);
   - `SGX_DEBUG=cubelod`: `tex-miplevel-selection` `texture() Cube` and
     `GL2:texture() Cube` (class A, one subtest each). A cube sample of a
     varying is the PDS's, and the hardware's cube LOD is coarse at large
@@ -729,7 +744,7 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 |---|---:|---|---|
 | A | 225 | non-2D texture levels: 1D, 1D/2D arrays, 3D and cube pick or fetch the wrong level; `*Offset` on 2D; cube `textureSize`; 2DShadow `tex-miplevel-selection` crashes (16) | #289; 119 left, below |
 | B | 188 | integer textures: 16-bit formats draw nothing, border colors, 32-bit LA/RGB | #234, #238; 55 left, below |
-| D | 44 | `flat` ignored (interpolated) | #232; `interpolation-mixed` with `SGX_DEBUG=flatmixed`, below |
+| D | 44 | `flat` ignored (interpolated) | #232; `interpolation-mixed` passes with `flatmixed`, on by default since v0.3.0, below |
 | F | 19 | transform feedback: `BindBufferRange`, `order`, structs, primitive restart with xfb, max varyings | fixed, below |
 | C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238; the last 2 (16-bit norm sizes) pass with #474, below |
 | E | 10 | clip distances that vary per vertex don't clip | fixed, below |
@@ -837,9 +852,9 @@ results (44f883b4, every switch) these are left:
   the 42 generated `interpolation-{flat,none}-*` cases.
   `interpolation-mixed` failed: a `flat` float next to a `smooth` and a
   `noperspective` one was interpolated (0.36 to 0.58 where 0.75, the last
-  vertex's, is expected). It passes with `SGX_DEBUG=flatmixed` ("Flat
-  varyings"; a351b4e5 over dev 8105153b, 2026-12-21; opt-in since #433,
-  for its draw cost). `glsl-packed-back-color`
+  vertex's, is expected). It passes with `flatmixed` ("Flat
+  varyings"; a351b4e5 over dev 8105153b, 2026-12-21; opt-in from #433,
+  on by default for v0.3.0). `glsl-packed-back-color`
   isn't a result: the board's `shader_runner` doesn't know `frontface cw`.
 - G: `bound-resource-limits` and `max-samplers` (both) pass. `minmax` (3.0,
   3.1) and `built-in constants` (1.30, 1.40) fail only on
@@ -878,8 +893,10 @@ and 8 `textureSize`.
   reads at the base level for every LOD (it now gets the twiddled chain a
   2D one has)
 - [x] A 2DShadow `tex-miplevel-selection` (16): 15 pass since #438 (the
-  ZLS cause). Left: `textureProj` 2DShadow, 58199 of 58212 comparisons, at
-  base level 3 and max level 5
+  ZLS cause), `textureProj` 2DShadow since #572: the PDS never projects a
+  shadow sample, so a projected one was dependent and read the base level
+  at every LOD; it now takes `lower_dep_lod`'s LOD from the divided
+  coordinate's derivatives (the GL2 `textureProj` 2DShadow case too)
 - [x] A rectangle and cube shadow `tex-miplevel-selection` (12 on the GL 3.1
   list, and the GL2 and `*GradARB` rectangle ones): every compare came back
   0 at level 0. A render into a rectangle's or a cube face's depth stayed
@@ -973,6 +990,65 @@ on 778 piglit tests, none on dEQP-GLES2.
   `getfragdatalocation`: 8 draw buffers (#245)
 - [x] I `gl30basic` crashes: it asks for a displayed window, which the
   surfaceless runs don't have. It passes under X on 030005e0
+
+### Conformance: the Khronos GL CTS, KHR-GL30 and KHR-GL31
+
+VK-GL-CTS `glcts` (opengl-cts-4.6.8.0, built for x11_glx by
+`.github/workflows/glcts.yml`), the `gl30-main` and `gl31-main` mustpass
+lists, under Xorg (glamor) on GLX on a CE5300 board with dev 88afa017,
+2026-12-23. The context is "3.1 (Core Profile)". No job timeouts, page
+faults or GPU restarts. With #539 on top, one more case passes in each list
+(`framebuffer_blit.scissor_blit`) and none fails that passed.
+
+| list | cases | pass | fail | skip |
+|---|---:|---:|---:|---:|
+| `gl30-main` | 878 | 826 | 36 | 16 |
+| `gl31-main` | 888 | 831 | 36 | 21 |
+
+**Run it with `--deqp-terminate-on-device-lost=disable`.** Without it every
+case crashes, calling through a null pointer: by default glcts calls
+glGetGraphicsResetStatus after each case, but it only loads that entry
+point for GL 4.5 or `GL_KHR_robustness`. We expose `GL_ARB_robustness`
+only. Mesa exposes `KHR_robustness` only with robust buffer access
+(`robust_buffer_access_behavior`), and we bound uniform block reads but not
+vertex, index or texture buffer fetches yet, so we leave it off rather than
+claim it.
+
+The fails by cause (the GL31 names; GL30's are the same):
+
+- Depth textures at mip levels 1 and 2 (24): `texture_repeat_mode`'s
+  `depth24_stencil8` and `depth_component16` cases at levels 1 and 2, every
+  wrap mode. Level 0 and the color formats pass. A compare on a depth
+  texture's rows read the base level, and a level picked for a repeated or
+  mirrored axis came from the wrapped coordinate. Fixed by #551.
+- Transform feedback of vertex outputs (4): `transform_feedback`'s
+  `capture_vertex_*` and `query_vertex_*`, with no message logged; the
+  geometry, discard and draw cases pass.
+- A scissored depth blit (1): `framebuffer_blit.scissor_blit`. The depth
+  and stencil blit refused a scissor and left the destination as it was.
+  Fixed by #539.
+- The LOD step (1): `texture_lod_basic.lod_selection` samples at a LOD of
+  exactly 0.5, and one quad of the readback blends at about 31/64 (131 and
+  124 of 255), the other at 1/2. The sample is dependent, so the program
+  works out the LOD and the TPU blends at it: this fits a LOD fraction cut
+  to steps of 1/64 (the coarse blend weight under "NPOT mipmaps"). Not
+  measured further.
+- Test bugs (6), features we don't have and the tests don't check for:
+  - `transform_feedback3.*` (3) query `GL_MAX_TRANSFORM_FEEDBACK_BUFFERS`
+    and `GL_MAX_VERTEX_STREAMS` before checking for
+    `ARB_transform_feedback3` or GL 4.0 (INVALID_ENUM). Fixed in VK-GL-CTS
+    after 4.6.8.0 (7ec99dff68, "Check proper context for
+    transform_feedback3 tests").
+  - `frag_coord_conventions.multisample` requires `GL_ARB_sample_shading`
+    on GL 3.0-3.2 without checking for it. Fixed after 4.6.8.0
+    (fe3269bbf8, "Check required extensions in frag_coord test").
+  - `framebuffer_blit.multisampled_to_singlesampled_blit_color_config_test`
+    and `_depth_config_test` take multisample textures as given on desktop
+    GL (`GL_TEXTURE_2D_MULTISAMPLE` is GL 3.2) and get INVALID_ENUM from
+    glBindTexture. Not fixed upstream.
+
+Skipped: `ext_texture_shadow_lod` (15, not exposed), `clip_distance` (3,
+GL31), `transform_feedback2`, `CommonBugs` and `texture_lod_bias` (1 each).
 
 ### ES 3.0
 

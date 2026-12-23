@@ -116,6 +116,16 @@ static void pb_init(struct pvrsgx_pb *pb)
  * VM (pvrsgx_pb_map). The first context sets the size; later requests for
  * another size are refused.
  */
+/* Never given to a context, so never the GPU's: freed now, so the next PB gets the heap's base. */
+static void pb_free_unused(struct pvrsgx_device *sdev, struct pvrsgx_pb *pb)
+{
+	pvrsgx_kobj_free_unused(sdev, &pb->blocks);
+	pvrsgx_kobj_free_unused(sdev, &pb->desc);
+	pvrsgx_kobj_free_unused(sdev, &pb->freelist);
+	pvrsgx_kobj_free_unused(sdev, &pb->buf);
+	kfree(pb);
+}
+
 static struct pvrsgx_pb *pb_create(struct pvrsgx_device *sdev, u32 req_pages)
 {
 	struct pvrsgx_pb *pb = kzalloc_obj(*pb);
@@ -153,12 +163,7 @@ static struct pvrsgx_pb *pb_create(struct pvrsgx_device *sdev, u32 req_pages)
 	return pb;
 
 fail:
-	/* Never sent to the GPU: freed now, so a retry gets the heap's base again. */
-	pvrsgx_kobj_free_unused(sdev, &pb->blocks);
-	pvrsgx_kobj_free_unused(sdev, &pb->desc);
-	pvrsgx_kobj_free_unused(sdev, &pb->freelist);
-	pvrsgx_kobj_free_unused(sdev, &pb->buf);
-	kfree(pb);
+	pb_free_unused(sdev, pb);
 	return ERR_PTR(err);
 }
 
@@ -186,6 +191,12 @@ static struct pvrsgx_pb *dev_pb_get(struct pvrsgx_device *sdev, u32 req_pages)
 	struct pvrsgx_pb *pb;
 
 	mutex_lock(&sdev->pb_lock);
+	/* Made ahead at the default size, and no context has had it: made again at this one. */
+	if (sdev->pb && !sdev->pb->used && req_pages &&
+	    req_pages != sdev->pb->pages - PB_EXTRA_PAGES) {
+		pb_free_unused(sdev, sdev->pb);
+		sdev->pb = NULL;
+	}
 	if (!sdev->pb) {
 		pb = pb_create(sdev, req_pages);
 		if (IS_ERR(pb)) {
@@ -200,9 +211,33 @@ static struct pvrsgx_pb *dev_pb_get(struct pvrsgx_device *sdev, u32 req_pages)
 		return ERR_PTR(-EINVAL);
 	}
 	pb = sdev->pb;
+	pb->used = true;
 	kref_get(&pb->ref);
 	mutex_unlock(&sdev->pb_lock);
 	return pb;
+}
+
+/*
+ * The device's PB at the default size, ahead of the first context: making it
+ * (16 MiB written and switched to write-combined) was most of that context's
+ * creation after a boot. Its size in pages, or 0 if there was one already or
+ * it couldn't be made.
+ */
+u32 pvrsgx_pb_prewarm(struct pvrsgx_device *sdev)
+{
+	struct pvrsgx_pb *pb;
+	u32 pages = 0;
+
+	mutex_lock(&sdev->pb_lock);
+	if (!sdev->pb) {
+		pb = pb_create(sdev, 0);
+		if (!IS_ERR(pb)) {
+			sdev->pb = pb;
+			pages = pb->pages;
+		}
+	}
+	mutex_unlock(&sdev->pb_lock);
+	return pages;
 }
 
 static struct pvrsgx_kobj *pb_mapped(struct pvrsgx_pb *pb, int i)

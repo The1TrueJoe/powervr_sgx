@@ -164,11 +164,12 @@ stats_report(struct sgx_context *ctx, bool last)
    fprintf(
       stderr,
       "sgx stats: renders by cause: end of frame %u, other flush %u, target switch %u "
-      "(%u of clears only), readback %u, deferred %u; depth/stencil unbound in a frame %u; clears held %u: %u started a render, %u cleared again, %u a render of their own; zero-copy draws %u (%llu KB copied from mapped buffers); vertex cache %u hits, %u misses, %u not cacheable, %u KB; fence waits %.0f ms; render latency (kick to done, renders a wait saw end) %.1f ms over %u, into scanout %.1f ms over %u\n",
+      "(%u of clears only), readback %u, deferred %u; depth/stencil unbound in a frame %u; clears held %u: %u started a render, %u cleared again, %u a render of their own; rendered depth textures sampled in place %u, copied on the GPU %u, on the CPU %u; zero-copy draws %u (%llu KB copied from mapped buffers); vertex cache %u hits, %u misses, %u not cacheable, %u KB; fence waits %.0f ms; render latency (kick to done, renders a wait saw end) %.1f ms over %u, into scanout %.1f ms over %u\n",
       ctx->stats.fl_eof, ctx->stats.fl_other, ctx->stats.fl_switch,
       ctx->stats.fl_switch_clear, ctx->stats.fl_read, ctx->stats.fl_deferred,
       ctx->stats.zs_kept, ctx->stats.lz_held, ctx->stats.lz_folded,
-      ctx->stats.lz_replaced, ctx->stats.lz_alone,
+      ctx->stats.lz_replaced, ctx->stats.lz_alone, ctx->stats.zls_direct,
+      ctx->stats.zls_gpu, ctx->stats.zls_copied,
       ctx->stats.zc_draws,
       (unsigned long long)(ctx->stats.zc_mapped_bytes >> 10), ctx->stats.vc_hits, ctx->stats.vc_misses,
       ctx->stats.vc_uncacheable, (unsigned)(ctx->vcache_bytes >> 10),
@@ -324,6 +325,9 @@ sgx_context_destroy(struct pipe_context *pctx)
    if (ctx->stats.on)
       stats_report(ctx, true);
    sgx_draw_fini(ctx);
+   for (unsigned i = 0; i < ARRAY_SIZE(ctx->zls_fs); i++)
+      if (ctx->zls_fs[i].fs)
+         ctx->base.delete_fs_state(&ctx->base, ctx->zls_fs[i].fs);
    if (ctx->blitter)
       util_blitter_destroy(ctx->blitter);
    util_unreference_framebuffer_state(&ctx->framebuffer);

@@ -23,7 +23,8 @@ There are three pieces, and each one is easy to remove again:
    next to Debian's own kernel, which stays on your computer and in the boot menu.
 2. **The GPU firmware**, as the package `sgx545-firmware`.
 3. **Mesa with the `sgx` driver** (OpenGL, OpenGL ES, EGL, GBM), as the package `mesa-sgx`,
-   in `/opt/sgx`. Debian's own Mesa stays installed; ours is used first.
+   in `/opt/sgx`. Debian's own Mesa stays installed beside it: programs use ours where the
+   GPU driver is loaded, and Debian's everywhere else.
 
 You need Debian 13 already installed, an internet connection, and a user that can run
 `sudo`. The packages come from our apt repository, or as `.deb` files from a release on the
@@ -209,8 +210,13 @@ From the release, take `mesa-sgx_…_amd64.deb` and install it:
 sudo apt install ./mesa-sgx_*_amd64.deb
 ```
 
-It installs into `/opt/sgx`, with two small settings files that tell programs to use it
-before Debian's Mesa. Log out and back in, or restart.
+It installs into `/opt/sgx` beside Debian's Mesa, which it leaves alone. A settings file
+tells EGL programs to try ours first, another tells the X server to name ours first to GLX
+programs, and a few links in `/usr/lib` lead into `/opt/sgx`. Without the GPU driver
+(`powervr_sgx`) ours steps aside and programs use Debian's Mesa (`llvmpipe`). Where the
+GPU is, your login also points EGL at ours alone (`__EGL_VENDOR_LIBRARY_FILENAMES`), so
+programs start without loading Debian's Mesa too; a value you set yourself is kept. Log
+out and back in, or restart.
 
 ### Check it
 
@@ -220,7 +226,8 @@ glxinfo -B | grep -E 'renderer|version'
 ```
 
 The renderer line should name the **SGX545**. If it says `llvmpipe`, Debian's software
-Mesa is still in use: check that steps 2 to 4 worked.
+Mesa is in use: check that steps 2 to 4 worked and that `/dev/dri` has a `renderD` node
+from `powervr_sgx` (`ls -l /sys/class/drm/renderD*/device/driver`).
 
 ### 32-bit games
 
@@ -249,7 +256,10 @@ sudo apt install ./mesa-sgx_*_i386.deb
 ```
 
 It goes into `/opt/sgx/lib/i386-linux-gnu`, beside the 64-bit files, and both stay
-installed together. A 32-bit game's renderer (in its log or console) should then name the
+installed together. It steps aside without the GPU driver too, so 32-bit programs then use
+Debian's 32-bit Mesa if it's installed (`libgl1-mesa-dri:i386`). Where the GPU is, a
+32-bit EGL program needs `mesa-sgx:i386`: the login points EGL at the installed `mesa-sgx`
+packages alone. A 32-bit game's renderer (in its log or console) should then name the
 **SGX545**. Steam's runtime picks up the system's Mesa. This hasn't been tested with every
 runtime yet, so if a game still reports `llvmpipe`, please report it.
 
@@ -367,7 +377,7 @@ is needed only once.
 
 You can undo each piece on its own.
 
-- **Mesa:** `sudo apt remove mesa-sgx`. Programs use Debian's Mesa again. The 32-bit one is
+- **Mesa:** `sudo apt remove mesa-sgx`. Programs use Debian's Mesa only. The 32-bit one is
   `sudo apt remove mesa-sgx:i386`.
 - **The firmware:** `sudo apt remove sgx545-firmware`. On its own, it does nothing anyway.
 - **The kernel (Cedarview):** pick Debian's kernel under "Advanced options" in the boot menu

@@ -628,6 +628,8 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
    if (zs && sgxws_bo_valid(&zs->zls) && t.zls_va == zs->zls.va) {
       zs->use_seq = sgxws_next_seq(ctx->hw);
       zs->zls_stored = true;
+      zs->zls_newest = true;
+      zs->zls_sampled = false;
    }
    /* a write to the texture waits for this render, as for one that samples it */
    if (target_res->texture)
@@ -1879,6 +1881,16 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          * lower_poly_offset) */
         if (k->k == SGX_K_POLYOFF)
            v = ctx->poly_off;
+        /* a line draw's window clamp (sgx_program.c copy_line_inputs, the
+         * compiler's lower_line_clamp): the NDC of window 0 and 0.5 on x,
+         * then y, by the viewport the TA maps with */
+        if (k->k >= SGX_K_LINE && k->k < SGX_K_LINE + 4) {
+           unsigned a = (k->k - SGX_K_LINE) / 2;
+           float sc = ctx->viewport.scale[a], tr = ctx->viewport.translate[a];
+
+           v = sc != 0.0f ? (((k->k - SGX_K_LINE) & 1 ? 0.5f : 0.0f) - tr) / sc
+                          : 0.0f;
+        }
       /* a 32-bit word as it is: a uniform's bits (an integer's too), or one
        * of the native-integer block's integers; the driver's other
        * constants are the float v */
@@ -3146,6 +3158,13 @@ spill_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
                              ? get_index(info, indices, draw->start + k) +
                                   draw->index_bias
                              : draw->start + k;
+         /* (a line's copies from its other vertex: flat_ends) */
+         if (ctx->flat_ends && per == 2) {
+            kp = list ? prim * per + (c ^ 1)
+                      : expanded_vertex(mode, prim * per + ((c ^ 1) + pc + 1 +
+                                                            (first ? per - 1 : 0)) % per,
+                                        out);
+         }
          uint32_t pindex = info->index_size
                               ? get_index(info, indices, draw->start + kp) +
                                    draw->index_bias
@@ -3171,12 +3190,153 @@ spill_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    }
 }
 
+/* flat_draw zero-copy: each primitive's vertices through 16-bit indices
+ * packed as (provoking - base) << 8 | (vertex - base), the inputs the flat
+ * outputs read DMAed at index >> 8 and the others at index & 0xff, all from
+ * vertex base of their buffers.  A piece's vertices are within 256 of one
+ * another, and the post-transform cache shares a vertex among the
+ * primitives with its provoking vertex, where the gather runs the program
+ * for every corner.  Nothing on the CPU but the indices. */
+
+/* the end of a piece that starts at p0: whole primitives while their
+ * vertices stay within 256 and the index limit */
+static unsigned
+flat_zc_piece(const uint32_t *ix32, unsigned p0, unsigned out, unsigned per,
+              uint32_t *base)
+{
+   uint32_t lo = ~0u, hi = 0;
+   unsigned p1 = p0;
+
+   while (p1 < out) {
+      uint32_t a = ix32[p1], b = ix32[p1];
+
+      for (unsigned c = 1; c < per; c++) {
+         a = MIN2(a, ix32[p1 + c]);
+         b = MAX2(b, ix32[p1 + c]);
+      }
+      if (p1 > p0 && (MAX2(hi, b) - MIN2(lo, a) > 255 ||
+                      p1 - p0 + per > SGXWS_MAX_INDICES))
+         break;
+      lo = MIN2(lo, a);
+      hi = MAX2(hi, b);
+      p1 += per;
+   }
+   *base = lo;
+   return p1;
+}
+
+/* False, nothing drawn, to gather: a client array or an instanced input, a
+ * primitive across 256 vertices or more, or pieces of fewer than 16
+ * primitives on average (more draws than the gather saves) */
+static bool
+flat_zc(struct sgx_context *ctx, const struct pipe_draw_info *info,
+        const struct pipe_draw_start_count_bias *draw, const void *indices,
+        const struct fetch *f, unsigned n_fetch, struct sgxws_draw *d,
+        uint32_t flat_inputs, unsigned out, unsigned per, bool list, bool first)
+{
+   enum mesa_prim mode = info->mode;
+   struct sgxws_fetch zf[PIPE_MAX_ATTRIBS];
+   uint32_t *ix32, lo = ~0u, hi = 0, base;
+   uint16_t *ix;
+   unsigned pieces = 0;
+
+   if (!sgx_screen(ctx->base.screen)->zero_copy ||
+       (sgx_drv_debug & SGX_DEBUG_NO_FLAT_ZC) || ctx->vs->vertex_id_slot ||
+       !n_fetch || n_fetch > PIPE_MAX_ATTRIBS || !out)
+      return false;
+   for (unsigned e = 0; e < n_fetch; e++)
+      if (!f[e].raw || !f[e].res || f[e].vertex_id || f[e].xfb_slot ||
+          f[e].spill_slot || f[e].divisor || f[e].dwords != 4 ||
+          !f[e].raw_bytes || (f[e].raw_bytes & 3) || (f[e].stride & 3) ||
+          f[e].stride > 0xffff || (f[e].offset & 3))
+         return false;
+   if (!(ix32 = staging(ctx, out)))
+      return false;
+   /* (a primitive across 256 vertices gives up at once: a mesh without
+    * locality costs the gather no more than this primitive's indices) */
+   for (unsigned i = 0; i < out; i += per) {
+      uint32_t a = ~0u, b = 0;
+
+      for (unsigned c = 0; c < per; c++) {
+         unsigned k = list ? i + c : expanded_vertex(mode, i + c, out);
+         uint32_t x = info->index_size
+                         ? get_index(info, indices, draw->start + k) + draw->index_bias
+                         : draw->start + k;
+
+         ix32[i + c] = x;
+         a = MIN2(a, x);
+         b = MAX2(b, x);
+      }
+      if (b - a > 255)
+         return false;
+      lo = MIN2(lo, a);
+      hi = MAX2(hi, b);
+   }
+   /* (and as soon as the pieces are too many) */
+   for (unsigned p0 = 0; p0 < out; pieces++) {
+      if ((size_t)(pieces + 1) * 16 * per > out)
+         return false;
+      p0 = flat_zc_piece(ix32, p0, out, per, &base);
+   }
+   for (unsigned e = 0; e < n_fetch; e++)
+      if (!sgx_buffer_vbo(ctx, f[e].res, f[e].offset + lo * f[e].stride,
+                          (hi - lo) * f[e].stride + f[e].raw_bytes))
+         return false;
+   if (!(ix = index_staging(ctx, MIN2(out, SGXWS_MAX_INDICES))))
+      return false;
+   d->fetch = zf;
+   d->n_fetch = n_fetch;
+   d->blocks = NULL;
+   d->n_blocks = 0;
+   d->verts = NULL;
+   d->verts_va = d->idx_va = 0;
+   d->indices = ix;
+   d->count = 0x10000; /* (16-bit indices) */
+   for (unsigned p0 = 0, p1; p0 < out; p0 = p1) {
+      p1 = flat_zc_piece(ix32, p0, out, per, &base);
+      for (unsigned i = p0; i < p1; i += per) {
+         unsigned pc = provoking_corner(mode, per, i / per, first);
+
+         /* (a line's copies from its other vertex: flat_ends) */
+         for (unsigned c = 0; c < per; c++)
+            ix[i - p0 + c] = (uint16_t)((ix32[i + (ctx->flat_ends ? c ^ 1 : pc)] - base) << 8 |
+                                        (ix32[i + c] - base));
+      }
+      for (unsigned e = 0; e < n_fetch; e++) {
+         bool flat = flat_inputs >> e & 1;
+
+         zf[e] = (struct sgxws_fetch){
+            .va = f[e].res->vbo.va + f[e].offset + base * f[e].stride,
+            .stride = f[e].stride,
+            .dwords = f[e].raw_bytes / 4,
+            .reg = 4 * e,
+            .idx_op = flat ? SGXWS_IDX_SHR : SGXWS_IDX_AND,
+            .idx_arg = flat ? 8 : 0xff};
+      }
+      d->n_indices = p1 - p0;
+      if (sgxws_draw(ctx->hw, d))
+         fprintf(stderr, "sgx: draw of %u vertices dropped\n", p1 - p0);
+   }
+   /* (after the draws: zc_draw_resident) */
+   for (unsigned e = 0; e < n_fetch; e++)
+      f[e].res->vbo_seq = sgxws_next_seq(ctx->hw);
+   SGX_DBG(DRAW, "zero-copy flat draw %s: %u vertices in %u pieces, inputs %#x provoking\n",
+           u_prim_name(mode), out, pieces, flat_inputs);
+   ctx->stats.zc_draws++;
+   d->fetch = NULL;
+   d->n_fetch = 0;
+   d->indices = NULL;
+   d->n_indices = 0;
+   return true;
+}
+
 /* A draw whose vertex program has flat outputs read from inputs nothing
  * else reads (sgx_pipe_shader.flat_inputs): the PDS iterates only the
  * color source flat, so the draw is a list of its primitives' vertices,
  * each gathered on its own, those inputs from its primitive's provoking
  * vertex.  Every vertex of a primitive then computes the same flat outputs
- * and the plane through them is that value.  Lines and triangles. */
+ * and the plane through them is that value.  Lines and triangles, through
+ * flat_zc where it can. */
 static void
 flat_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
           const struct pipe_draw_start_count_bias *draw, const void *indices,
@@ -3198,6 +3358,9 @@ flat_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
       d->prim = SGXWS_TRIANGLES;
       per = 3;
    }
+   if (flat_zc(ctx, info, draw, indices, f, n_fetch, d, flat_inputs, out, per,
+               list, first))
+      return;
 
    const unsigned piece = 3072; /* whole lines and triangles */
    for (unsigned p0 = 0; p0 < out; p0 += piece) {
@@ -3216,17 +3379,23 @@ flat_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
                                    draw->index_bias
                               : draw->start + kp;
 
+         uint32_t ix[3];
+
          for (unsigned c = 0; c < per; c++) {
             unsigned k = list ? i + c : expanded_vertex(mode, i + c, out);
-            uint32_t index = c == pc ? pindex
-                             : info->index_size
-                                ? get_index(info, indices, draw->start + k) +
-                                     draw->index_bias
-                                : draw->start + k;
+
+            ix[c] = c == pc ? pindex
+                    : info->index_size
+                       ? get_index(info, indices, draw->start + k) + draw->index_bias
+                       : draw->start + k;
+         }
+         for (unsigned c = 0; c < per; c++) {
+            /* (a line's copies from its other vertex: flat_ends) */
+            uint32_t from = ctx->flat_ends ? ix[c ^ 1] : pindex;
             uint32_t *dst = v + (size_t)(i + c - p0) * vertex_dwords;
 
             for (unsigned e = 0; e < n_fetch; e++) {
-               fetch_vertex(&f[e], flat_inputs >> e & 1 ? pindex : index, dst);
+               fetch_vertex(&f[e], flat_inputs >> e & 1 ? from : ix[c], dst);
                dst += f[e].dwords;
             }
          }
@@ -3755,8 +3924,10 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
        * the divide instead, z += units * r * w (lower_poly_offset, the
        * constant SGX_K_POLYOFF), and the ISP's units go 0.  The fixed
        * programs (a clear, a blit) have no such constant and keep them */
+      /* (not in a capture's own pass: a capture stores the program's
+       * position, z without the offset, and draws nothing) */
       poly_off = ctx->vs->kind == SGX_SHADER_COMPILED &&
-                 lrintf(off_units) != 0;
+                 lrintf(off_units) != 0 && ctx->xfb_pass != SGX_XFB_CAPTURE;
       st.bias_units = poly_off ? 0 : lrintf(off_units);
       st.bias_factor = off_factor;
       /* The vertex program adds its constant to clip z; after the divide by
@@ -3816,20 +3987,43 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       /* a [0,1] clip depth draws the vertex program that clips z < 0 with a
        * plane of its own (add_halfz_clip_plane) */
       bool clip_halfz = ctx->rasterizer && ctx->rasterizer->base.clip_halfz;
+      /* A line within half a pixel of the target's left or top edge would be
+       * dropped whole: a line draw's program moves such a window coordinate
+       * out of that strip.  A vertex on its own (SGX_LINE_ALONE, the
+       * compiler's lower_line_clamp) at no cost to strips, within GL's
+       * allowance for line rules; knowing its line's other end
+       * (SGX_LINE_ENDS, sgx_program.c copy_line_inputs), which glcts
+       * transform_feedback's 2x2 draw needs, for every line draw of a
+       * program with capture outputs: captured or not (begun, paused,
+       * ended), its lines draw the same pixels, as dEQP transform_feedback
+       * compares.  Not where nothing is drawn, and not in a capture's own
+       * pass, which stores the program's position: a capture of lines splits
+       * the draw (below).  Not where the CPU bins the frame, not measured */
+      bool lines = u_reduced_prim(info->mode) == MESA_PRIM_LINES &&
+                   !sgx_screen(ctx->base.screen)->core->host_tiled &&
+                   !(sgx_drv_debug & SGX_DEBUG_NO_LINE_CLAMP) &&
+                   ctx->xfb_pass != SGX_XFB_CAPTURE &&
+                   !(ctx->rasterizer && ctx->rasterizer->base.rasterizer_discard);
+      unsigned line_clamp =
+         !lines ? 0
+         : (sgx_drv_debug & SGX_DEBUG_LINE_ENDS) || ctx->vs->xfb_slot
+            ? SGX_LINE_ENDS
+            : SGX_LINE_ALONE;
 
-      if (vfs || raw || points || sgx_vtf() || clip_halfz || poly_off) {
+      if (vfs || raw || points || sgx_vtf() || clip_halfz || poly_off ||
+          line_clamp) {
          if (raw && !(vs = sgx_vs_for(ctx, ctx->vs, vfs, vfmt, points,
-                                      clip_halfz, poly_off)))
+                                      clip_halfz, poly_off, line_clamp)))
             raw = false;
          if (!raw && !(vs = sgx_vs_for(ctx, ctx->vs, vfs, NULL, points,
-                                      clip_halfz, poly_off)))
+                                      clip_halfz, poly_off, line_clamp)))
             SKIP("no vertex shader variant");
          /* (varyings in memory: gathered, its spill input past the
           * elements) */
          if (raw && vs->spill_slot) {
             raw = false;
             if (!(vs = sgx_vs_for(ctx, ctx->vs, vfs, NULL, points, clip_halfz,
-                                  poly_off)))
+                                  poly_off, line_clamp)))
                SKIP("no vertex shader variant");
          }
       }
@@ -3877,9 +4071,14 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
     * wants each vertex's own outputs and the raster the provoking vertex's
     * (flat_draw), so the draw goes twice: the capture with nothing drawn,
     * then the flat draw with its stores in the scratch buffer.  A later
-    * plane or MRT pass only draws. */
-   if (xfb && !discard && !ctx->xfb_pass && cvs->flat_inputs &&
-       u_reduced_prim(info->mode) != MESA_PRIM_POINTS) {
+    * plane or MRT pass only draws.  A capture of lines, or of a draw whose
+    * program adds the polygon offset, too: the capture stores the
+    * program's own position, the raster the clamped or offset one
+    * (lower_line_clamp, lower_poly_offset). */
+   if (xfb && !discard && !ctx->xfb_pass &&
+       ((cvs->flat_inputs &&
+         u_reduced_prim(info->mode) != MESA_PRIM_POINTS) ||
+        cvs->line_clamp || cvs->poly_off)) {
       if (!ctx->rt_later_pass) {
          ctx->xfb_pass = SGX_XFB_CAPTURE;
          sgx_draw_vbo_impl(pctx, info, drawid_offset, indirect, draws,
@@ -4016,12 +4215,12 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
                   (uint32_t)sgx_tex_srgb16_stride(view->texture);
          } else {
             if (!sv->words_valid || sv->words_sampler != sid ||
-                sv->words_va != tr->bo.va ||
+                sv->words_va != sgx_resource_tex_va(tr) ||
                 sv->words_cube0_va != tr->cube0.va || sv->words_near != near) {
                sgx_tex_words(view, smp, sv->words, near, false);
                sv->words_near = near;
                sv->words_sampler = sid;
-               sv->words_va = tr->bo.va;
+               sv->words_va = sgx_resource_tex_va(tr);
                sv->words_cube0_va = tr->cube0.va;
                sv->words_valid = true;
             }
@@ -4218,6 +4417,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
             prim != SGXWS_POINTS
          ? cvs->flat_inputs
          : 0;
+   ctx->flat_ends = flat_inputs && cvs->line_ends;
    if (ctx->xfb_pass == SGX_XFB_DRAW || xfb_idle)
       sgxws_use_bo(ctx->hw, &ctx->xfb_scratch, true);
    /* (not a capture: xfb_draw sets the buffers' addresses a draw at a time,

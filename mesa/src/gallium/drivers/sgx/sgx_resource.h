@@ -57,6 +57,7 @@ struct sgx_resource {
    void *data;
    struct sgxws_bo bo;
    bool wrapped; /* resource_from_user_memory: an fbdev mapping */
+   bool borrowed; /* bo is another's (sgx_zls_copy_gpu's view): not freed */
    bool shared;  /* imported or exported dma-buf: its frames name it
                     (sgxws_use_bo) */
    struct renderonly_scanout
@@ -157,6 +158,13 @@ struct sgx_resource {
    /* a depth texture's CPU copy brought up from zls by a map, which its
     * sampled copy doesn't have yet (sgx_resource_zls_for_sampling) */
    bool zls_unsampled;
+   /* zls holds the texture's newest depth (a render stored it, or the CPU
+    * copy was written into it), which a draw then samples in place
+    * (sgx_resource_zls_direct); a write of the sampled copy alone clears it */
+   bool zls_newest;
+   /* the sampled copy holds what zls does: a GPU copy wrote it
+    * (sgx_zls_copy_gpu), the CPU copy may still be behind (zls_stored) */
+   bool zls_sampled;
    /* its depth and stencil are undefined since the last render into it
     * (invalidate_resource): the next render loads neither, and the one being
     * recorded, if nothing more is drawn, doesn't store them */
@@ -233,6 +241,9 @@ void sgx_resource_zls_attach(struct sgx_context *ctx,
 
 /* before a draw samples res: a depth texture's stored depth (ZLS) into its
  * sampled copy */
+bool sgx_resource_zls_direct(const struct sgx_resource *res);
+uint32_t sgx_resource_tex_va(const struct sgx_resource *res);
+bool sgx_zls_copy_gpu(struct sgx_context *ctx, struct sgx_resource *res);
 void sgx_resource_zls_for_sampling(struct sgx_context *ctx,
                                    struct sgx_resource *res);
 

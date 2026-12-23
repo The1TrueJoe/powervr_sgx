@@ -100,6 +100,10 @@ struct sgx_compile_options {
     * window depth halves it), a float (the driver's lower_poly_offset: the
     * ISP would add the term before the divide by w).  0: none */
    unsigned poly_offset;
+   /* vertex shader, a line draw: a window x or y in [0, 0.5] moves to 0.5
+    * (lower_line_clamp), the four floats from this constant number the NDC
+    * of window 0 and 0.5, x then y (the driver's viewport).  0: none */
+   unsigned line_clamp;
    /* fragment shader: bit n set, texture unit n's texels arrive with red and
     * blue swapped (an RGBA8 view sampled as T1 0x0d):
     * byte 0 is blue, 2 red, the color output's order. A texel that is the
@@ -287,6 +291,21 @@ struct sgx_varying {
 #define SGX_SPILL_OV "sgx_ov"
 /* a record's words at most: ld's offset is 7 bits */
 #define SGX_MAX_SPILL_DWORDS 120
+/* a varying component the fragment program reads as a linear form of the vertex program's
+ * outputs (sgx_nir_fold_varying_sums): the vertex program writes k + the sum of coef * output
+ * component there, and the outputs the forms name are not laid out */
+#define SGX_MAX_VARY_SUMS 8
+#define SGX_MAX_VARY_SUM_TERMS 4
+struct sgx_vary_sum_term {
+   uint8_t slot, comp; /* VARYING_SLOT_*, component */
+   float coef;
+};
+struct sgx_vary_sum {
+   uint8_t slot, comp; /* the component the fragment program reads */
+   uint8_t n_terms;
+   float k;
+   struct sgx_vary_sum_term term[SGX_MAX_VARY_SUM_TERMS];
+};
 
 struct sgx_varyings {
    unsigned n;
@@ -303,13 +322,16 @@ struct sgx_varyings {
    bool overflow;
    /* words a vertex's record holds (sgx_varying.mem); 0: none */
    unsigned mem_dwords;
+   /* the fragment layout's varying sums, for the vertex program (sgx_nir_apply_varying_sums) */
+   unsigned n_sum;
+   struct sgx_vary_sum sum[SGX_MAX_VARY_SUMS];
 };
 
 /* where the driver puts what the program reads (the USP's lists, decoded) */
 #define SGX_SLOT_NONE     0xffff
 /* constant numbers: uniforms from 0, the driver's own above them, from 2008
  * (docs/GL3.md) */
-#define SGX_MAX_CONST_K   2768
+#define SGX_MAX_CONST_K   2772
 #define SGX_MAX_CONST_MAP (SGX_MAX_CONST_K + 32) /* every constant and literal */
 /* a memory block window per 128 words (ld.a.d's offset is 7 bits): enough
  * for every constant a program can name (a vertex program's 1572 uniform
@@ -527,6 +549,33 @@ bool sgx_nir_sanitize_nan_varyings(struct nir_shader *nir);
  * stages with the same list agree. Anything that already fits is left as it
  * is. False: more than 10 x 4 components */
 bool sgx_pack_varyings(struct sgx_varyings *v);
+
+/* The components of a one-row fragment input var the program reads, bit k for component k (a
+ * load_deref of the variable or a lowered load of its slot, through what reads the loaded
+ * value), or every component of the variable when some use of it is anything else (an element,
+ * an interpolateAt). 0: nothing reads it */
+uint8_t sgx_frag_input_comps_read(struct nir_shader *nir, struct nir_variable *var);
+/* whether the fragment program samples a texture at var as it is: a 2D or cube read whose
+ * coordinate is a load of the whole variable (sgx_vary_sum.c) */
+bool sgx_frag_input_is_coord(struct nir_shader *nir, const struct nir_variable *var);
+
+/* Varying sums (sgx_vary_sum.c). In the fragment shader, before the layout: float varyings the
+ * program reads through linear arithmetic with constant coefficients (vAmbient + vDiffuse,
+ * vWorld.z - vWorld.y) are read as the forms instead, new varyings the vertex program writes;
+ * the varyings they name are no longer read. The forms go to sums (at most max), their count
+ * returned; none with SGX_COMPILER_DEBUG2=novarysum, only sums of two whole varyings with
+ * novarylin; the _ex form takes the mode. The vertex shader compiled to that layout writes them
+ * (sgx_nir_apply_varying_sums, before its layout): true if it changed. */
+enum sgx_vary_sum_mode {
+   SGX_VARY_SUM_OFF,
+   SGX_VARY_SUM_PAIRS,  /* a + b of two whole varyings */
+   SGX_VARY_SUM_LINEAR, /* any linear form */
+};
+unsigned sgx_nir_fold_varying_sums(struct nir_shader *fs, struct sgx_vary_sum *sums,
+                                   unsigned max);
+unsigned sgx_nir_fold_varying_sums_ex(struct nir_shader *fs, struct sgx_vary_sum *sums,
+                                      unsigned max, enum sgx_vary_sum_mode mode);
+bool sgx_nir_apply_varying_sums(struct nir_shader *vs, const struct sgx_varyings *fs_vary);
 
 /* GL user clip planes per pixel: discard where any plane in ucp_enables
  * has a negative distance. The distances are the vertex shader's clip
