@@ -18,7 +18,7 @@ struct sgxws_blend;
 
 const struct nir_shader_compiler_options *sgx_get_nir_options(bool host_tiled);
 uint32_t sgx_fs_program(struct sgx_context *ctx, struct sgx_pipe_shader *so,
-                        const struct sgxws_blend *b, bool ms4);
+                        const struct sgxws_blend *b, bool ms4, uint32_t *doutu1);
 
 /* the NPOT-cube atlas pass, exposed for the native plane-order test */
 bool sgx_lower_npot_cube(struct nir_builder *b, struct nir_tex_instr *tex, void *data);
@@ -38,6 +38,8 @@ struct sgx_pipe_shader *sgx_vs_for(struct sgx_context *ctx,
 
 /* the texture units a fragment shader samples (all, when it isn't known) */
 uint32_t sgx_fs_textures_used(const struct sgx_pipe_shader *fs);
+/* the units a shader only queries (textureSize): no TPU read */
+uint32_t sgx_shader_query_units(const struct sgx_pipe_shader *so);
 
 /* the bound fragment shader as the draw samples its textures: itself, or a
  * variant decoding the sRGB views it samples (for lines, one without its

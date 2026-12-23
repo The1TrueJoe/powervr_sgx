@@ -17,7 +17,7 @@ described here.
   entries: a 0x44xxffff word, then a dword offset of a primitive block from the PB base. The
   list ends with 0xc0000000. The chunk's last words carry other content.
 - **A primitive block, at that offset:**
-  - first the per-vertex TSP data, before the offset: (1.0, colour) for each of three
+  - first the per-vertex TSP data, before the offset: (1.0, color) for each of three
     vertices;
   - at the offset, the ISP words: the clear's object is 0x01e00000, each triangle 0x01d00200
     followed by 0xf0;

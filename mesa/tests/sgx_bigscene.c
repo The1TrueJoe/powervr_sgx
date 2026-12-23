@@ -5,13 +5,13 @@
  * to go on (docs/UKERNEL.md "Out of memory"). A Luanti world at a long view
  * range is such a frame (issue #5: about 490,000 vertices and 734,000
  * indices a frame). Each frame is that many small quads, indexed, with a
- * texture coordinate and a colour per vertex, scattered over a 1024x600
+ * texture coordinate and a color per vertex, scattered over a 1024x600
  * target with a depth buffer, in draws of 1000 quads.
  *
  *   sgx_bigscene [quads a frame] [frames]
  *
  * Prints ms a frame and the GL reset status after each frame, and checks the
- * pixel at the centre against a full-target quad drawn last, nearest. A
+ * pixel at the center against a full-target quad drawn last, nearest. A
  * frame the GPU never finishes is a job timeout in the kernel's log.
  *
  * Surfaceless EGL, OpenGL ES 2.0 on a pbuffer.
@@ -224,7 +224,7 @@ int main(int argc, char **argv)
       p_glReadPixels(W / 2, H / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
       GLenum reset = p_glGetGraphicsResetStatusEXT ? p_glGetGraphicsResetStatusEXT() : 0;
       int good = px[0] < 8 && px[1] > 247 && px[2] < 8 && !reset;
-      printf("frame %d: %.0f ms, centre %d,%d,%d, reset 0x%x, %s\n", f, (now() - t0) * 1e3,
+      printf("frame %d: %.0f ms, center %d,%d,%d, reset 0x%x, %s\n", f, (now() - t0) * 1e3,
              px[0], px[1], px[2], reset, good ? "ok" : "BAD");
       fflush(stdout);
       if (!good) {

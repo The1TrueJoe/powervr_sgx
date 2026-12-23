@@ -74,7 +74,7 @@ enum sgx_form {
    SGX_OP_SHL,
    SGX_OP_SHR,
    SGX_OP_ASR,
-   /* hw 11, 12: colour */
+   /* hw 11, 12: color */
    SGX_OP_SOPWM,
    SGX_OP_SOP3,
    SGX_OP_SOP3L,
@@ -129,7 +129,7 @@ enum sgx_field {
    SGX_FLD_F1,    /* ima16 src1 / src2 formats */
    SGX_FLD_F2,
    SGX_FLD_T2,  /* imae src2 type */
-   SGX_FLD_COP, /* sop colour / alpha ops and selects */
+   SGX_FLD_COP, /* sop color / alpha ops and selects */
    SGX_FLD_AOP,
    SGX_FLD_C1,
    SGX_FLD_C2,

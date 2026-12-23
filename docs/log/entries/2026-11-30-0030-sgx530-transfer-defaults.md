@@ -100,7 +100,7 @@ tile" was the temporaries aliasing the other partitions, not an output.
 `limm r1, #c; or o0, r1, r1 [skipinv end]` writes **4096/4096 pixels right**, every partition
 included.
 
-But the read at the colour's address (requestor b1) still happens. It doesn't depend on any
+But the read at the color's address (requestor b1) still happens. It doesn't depend on any
 of these:
 - the end-of-tile program (it happens with `nop [end]` too);
 - the pixel-event program (a bare DOUTU);
@@ -123,7 +123,7 @@ Those changes stay out of this PR until it works:
 
 ## 02:00 UTC: what the b1 read isn't (C)
 
-With the o0 clear (4096/4096 right), the job still faults at the colour's address (requestor b1).
+With the o0 clear (4096/4096 right), the job still faults at the color's address (requestor b1).
 After it:
 - `EVENT_STATUS` b18 (end of render) is pending and unhandled;
 - the driver has reset once.
@@ -136,7 +136,7 @@ These don't move it:
 - **the microkernel's temporaries from `phas.i`**: its entry is `phas.i #0, #0`, and `#8` (32
   temporaries) changes nothing.
 
-With the colour's page mapped, the job completes normally. In earlier runs, the stray words in
+With the color's page mapped, the job completes normally. In earlier runs, the stray words in
 partition-0 tiles were that page's contents. So on this core a partition-0 tile's pixels are
 read from memory at an address taken from o0. Whether the stock stack ever does that, or what
 allocates that partition, is the next question.
@@ -144,13 +144,13 @@ allocates that partition, is the next question.
 ## 03:00 UTC: one cause for the strays and the fault (C)
 
 Partition 0's stale words include 0x0f003000, 0x0f003100 and 0x0f002000. Those are the
-microkernel's control-block base (r17) and its neighbours: **the microkernel's temporaries
+microkernel's control-block base (r17) and its neighbors: **the microkernel's temporaries
 and pixel output partition 0 are the same storage.** Two symptoms follow from it:
 - with an r0 shader, the microkernel's register values are what the PBE writes for
   partition 0;
 - with an o0 shader, the pixels overwrite the microkernel's registers. `k_transfer` kept
   loading through r17/r1 after it started the 3D (the CCB advance and the idle check), so
-  those loads read the colour as an address. That's the b1 fault.
+  those loads read the color as an address. That's the b1 fault.
 
 **The fix ([#113](https://github.com/The1TrueJoe/powervr_sgx/pull/113), the SGX530's
 microkernel):** advance the CCB first, start the 3D last, end the task. With the clear as
@@ -277,7 +277,7 @@ plain `-c` runs each:
 
 The driver now sends 0x06c00000 on the SGX530, which gives 0x06e08200 with the init's 0x208200.
 That value with 4 vertex partitions (0x08ff8200 and the others above) also had occasional
-faults at the colour's page after a complete image. 3 vertex partitions had none in its 10.
+faults at the color's page after a complete image. 3 vertex partitions had none in its 10.
 Each run was the first transfer after a module load: later transfers hang (2026-11-30-0500).
 
 ## `DMS_CTRL` b27 during the TA (C)

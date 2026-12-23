@@ -11,7 +11,7 @@ Where it stood: the clear transfer starts the 3D and faults on fixed reads, 0x0f
 
 ## Result
 
-**A 32×32 block of the destination reads back as the clear colour, 1024/1024 pixels right.** The
+**A 32×32 block of the destination reads back as the clear color, 1024/1024 pixels right.** The
 background object's pixel program stores 0xff00ff00 into it with `st.a.d`, and the test reads it
 through the client's CPU mapping (`powervr_sgx_blit -c -w 32 -S @clear.hex`, the shader from
 `tools/first-output/clear_stores.py`). The 3D pass then faults on the PBE's own write (below),
@@ -30,8 +30,8 @@ The smaller steps on the way, each C:
 
 ## The fixed reads, explained (C)
 
-- **0x0f00f000 is our clear colour.** 0xff00ff00 masked to 28 bits is 0x0f00ff00, in page
-  0x0f00f000. With the colour 0x12345678 (`-K`) the first fault moves to 0x02345000. So a pixel
+- **0x0f00f000 is our clear color.** 0xff00ff00 masked to 28 bits is 0x0f00ff00, in page
+  0x0f00f000. With the color 0x12345678 (`-K`) the first fault moves to 0x02345000. So a pixel
   task's `limm o0, #c [end]` gets o0 read as an address by requestor b1. The TA's MTE reads the
   state task's o0 the same way (sgx530.md, "The TA stream"). `limm r0, #c; nop [end]` gives no
   such read.
@@ -40,7 +40,7 @@ The smaller steps on the way, each C:
   apart, from 0x0b85741c to 0x0b8dbdac, and then faults at 0x0f000000. Without the
   end-of-tile program's emits it writes nothing.
   - The first `emit.t0` writes the 16 runs; the second, alone, goes straight to 0x0f000000.
-  - The data is the tile's colour with its bytes reversed: 0x78563412 for 0x12345678, and
+  - The data is the tile's color with its bytes reversed: 0x78563412 for 0x12345678, and
     0x00ff00ff for 0xff00ff00. It's stale from an earlier run when the pixel task writes no o0.
     The on-chip tile data survives a module reload.
 - **What doesn't move the PBE's writes:**
@@ -72,7 +72,7 @@ dump was.
   client VM; the changed words are logged as runs), and `probe_kdata_base` (move the kernel data
   heap within its range).
 - `powervr_sgx_blit`:
-  - `-K` (colour 0x12345678);
+  - `-K` (color 0x12345678);
   - `-S words|@file` (the clear shader);
   - `-X words` (the end-of-tile program);
   - `-P i=v` (a PBE word);

@@ -7,8 +7,8 @@
  * A depth buffer cleared to 1.0 before its first render, then used by a
  * render of its own.  dEQP-GLES2's
  * fbo.render.shared_colorbuffer.<colorbuffer>_depth_component16 does it: fbo
- * A owns the colour texture and a depth buffer and draws green at z = 0;
- * fbo B attaches A's colour with a depth buffer of its own, clears that to
+ * A owns the color texture and a depth buffer and draws green at z = 0;
+ * fbo B attaches A's color with a depth buffer of its own, clears that to
  * 1.0, and draws red over the top-right quadrant at z = 0.5.  The quadrant
  * must be red.
  *
@@ -18,11 +18,11 @@
  * buffer had, and the quadrant at z = 0.5 is then dropped (measured: 0 of
  * the 1024 pixels red).
  *
- *   clear            B's depth cleared after A's colour is attached (dEQP's
+ *   clear            B's depth cleared after A's color is attached (dEQP's
  *                    order)          before   cleared while B is depth-only,
  *                                     a render of its own
  *   off              the quadrant with the depth test disabled: the control
- *                    that says the draw reaches A's colour at all
+ *                    that says the draw reaches A's color at all
  *   fresh            A's depth never written
  *
  *   sgx_fbodepth   exit 0 when every case draws its 32x32 quadrant
@@ -83,7 +83,7 @@ quad(float x0, float y0, float x1, float y1, float z)
    glDrawArrays(GL_TRIANGLES, 0, 6);
 }
 
-/* clear_early: B's depth is cleared while it has no colour attachment (a
+/* clear_early: B's depth is cleared while it has no color attachment (a
  * render of its own, a fresh ZLS buffer); otherwise after the attachment, as
  * dEQP does.  test: the quadrant's depth test.  bg: A draws at z = 0. */
 static void

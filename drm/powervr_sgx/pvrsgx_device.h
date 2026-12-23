@@ -131,6 +131,23 @@ struct pvrsgx_fw {
 #define PVRSGX_VDC_IRQ_SGX		BIT(18)
 
 /**
+ * struct pvrsgx_kobj_gone - An unmapped kernel object, for a fault's dump.
+ * @start: Its device address.
+ * @size: Its size in bytes.
+ * @creator: Who made it.
+ * @ccb_issued: Kernel CCB commands issued when it was unmapped.
+ * @range: Its &enum pvrsgx_krange.
+ * @transfer: A transfer context's.
+ */
+struct pvrsgx_kobj_gone {
+	u32 start, size;
+	unsigned long creator;
+	u64 ccb_issued;
+	u8 range;
+	bool transfer;
+};
+
+/**
  * struct pvrsgx_device - The SGX545
  */
 struct pvrsgx_device {
@@ -204,7 +221,7 @@ struct pvrsgx_device {
 	/** @faulted: The BIF reported a page fault; the running job ends with -EFAULT. */
 	bool faulted;
 
-	/** @ccb_lock: Serialises kernel CCB writers. */
+	/** @ccb_lock: Serializes kernel CCB writers. */
 	struct mutex ccb_lock;
 	/** @ccb_spin: Keeps @ccb_issued and the write offset in step for readers. */
 	spinlock_t ccb_spin;
@@ -284,7 +301,7 @@ struct pvrsgx_device {
 		struct shrinker *shrinker;
 	} pool;
 
-	/** @kobj_lock: Protects @krange, @graveyard and @kobj_unmapped. */
+	/** @kobj_lock: Protects @krange, @graveyard, @kobj_unmapped, @kobj_gone and @krange_top. */
 	struct mutex kobj_lock;
 	/** @krange: Allocators of the device-wide kernel object ranges. */
 	struct drm_mm krange[PVRSGX_KRANGE_COUNT];
@@ -292,6 +309,12 @@ struct pvrsgx_device {
 	struct list_head graveyard;
 	/** @kobj_unmapped: Unmapped kernel objects waiting for a BIF TLB invalidate. */
 	struct list_head kobj_unmapped;
+	/** @kobj_gone: The last kernel objects unmapped, for a fault's dump (a ring). */
+	struct pvrsgx_kobj_gone kobj_gone[128];
+	/** @krange_top: The highest end each range's objects have reached. */
+	u32 krange_top[PVRSGX_KRANGE_COUNT];
+	/** @kobj_gone_next: The next @kobj_gone entry to write. */
+	unsigned int kobj_gone_next;
 	/** @renders_submitted: Render jobs handed to the firmware, for reaping @graveyard. */
 	u64 renders_submitted;
 	/** @transfers_submitted: Likewise for transfer jobs (under @kobj_lock). */
@@ -306,7 +329,7 @@ struct pvrsgx_device {
 	 * split invalidate). A counting microkernel counts them too.
 	 */
 	u32 noops_sent;
-	/** @noops_seen: @noops_sent as of the last job signalled (under @fence_lock). */
+	/** @noops_seen: @noops_sent as of the last job signaled (under @fence_lock). */
 	u32 noops_seen;
 	/** @restarts: Microkernel restarts; graveyard entries from before one can go. */
 	u32 restarts;
@@ -318,6 +341,11 @@ struct pvrsgx_device {
 	size_t coredump_len;
 	/** @renders_done: Render jobs the firmware has finished. */
 	u64 renders_done;
+	/**
+	 * @renders_at_power_up: @renders_done when the GPU last powered up
+	 * (probe, system resume), for %DRM_POWERVR_SGX_STATE_RENDERED (@fence_lock).
+	 */
+	u64 renders_at_power_up;
 	/** @transfers_done: Transfer jobs the firmware has finished (under @fence_lock). */
 	u64 transfers_done;
 	/** @reap_work: Frees @graveyard entries a later render made safe. */

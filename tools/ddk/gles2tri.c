@@ -11,10 +11,10 @@
  *   glCreateShader/glCompileShader -> libglslcompiler + libusc, the USSE
  *                         shader compiler -- the piece nobody has ever
  *                         reimplemented
- *   glDrawArrays + glReadPixels -> the SGX actually rasterised something
+ *   glDrawArrays + glReadPixels -> the SGX actually rasterized something
  *
  * GL_RENDERER is the headline. If that says PowerVR SGX and the pixel comes
- * back the colour we drew, the GPU rendered it.
+ * back the color we drew, the GPU rendered it.
  */
 #include <stdio.h>
 #include <string.h>
@@ -138,24 +138,24 @@ int main(void)
 	if (glGetError() != GL_NO_ERROR) FAILED("GL error during draw");
 	OK();
 
-	/* Sample the CENTRE, which is inside the triangle, so it must be the
-	 * green the fragment shader writes -- not the clear colour. That is the
+	/* Sample the CENTER, which is inside the triangle, so it must be the
+	 * green the fragment shader writes -- not the clear color. That is the
 	 * difference between "the API returned no error" and "the GPU actually
-	 * rasterised". (1,1) is the bottom-left corner and is outside the
-	 * triangle, so it reads back the clear colour and proves nothing.) */
+	 * rasterized". (1,1) is the bottom-left corner and is outside the
+	 * triangle, so it reads back the clear color and proves nothing.) */
 	{
 		EGLint sw = 0, sh = 0;
 		eglQuerySurface(dpy, surf, EGL_WIDTH, &sw);
 		eglQuerySurface(dpy, surf, EGL_HEIGHT, &sh);
 		if (sw <= 0) sw = 720;
 		if (sh <= 0) sh = 480;
-		STEP("read back the centre pixel");
+		STEP("read back the center pixel");
 		glReadPixels(sw / 2, sh / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
 	}
 	printf("rgba(%u,%u,%u,%u) %s\n", px[0], px[1], px[2], px[3],
 	       (px[1] > 200 && px[0] < 64 && px[2] < 64)
-	           ? "-- the shader's green: the GPU rasterised it"
-	           : "-- NOT the shader's green; that is the clear colour");
+	           ? "-- the shader's green: the GPU rasterized it"
+	           : "-- NOT the shader's green; that is the clear color");
 
 	STEP("eglSwapBuffers (to the panel)");
 	if (!eglSwapBuffers(dpy, surf)) FAILED("swap");

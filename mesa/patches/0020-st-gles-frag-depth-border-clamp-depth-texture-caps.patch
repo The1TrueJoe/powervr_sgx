@@ -3,7 +3,7 @@ st/mesa: EXT_frag_depth, OES_texture_border_clamp and OES_depth_texture from the
 Three GLES 2 extensions are dummy_true in the extension table, so every
 gallium driver advertises them whether it can do them or not: a driver
 whose fragment programs cannot write depth, whose sampler has no border
-colour, or that cannot sample a depth format still claims them, and an
+color, or that cannot sample a depth format still claims them, and an
 application takes the path they promise and draws nothing.  Give each a
 field of its own:
 

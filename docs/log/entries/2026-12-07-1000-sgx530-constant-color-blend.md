@@ -3,7 +3,7 @@
 **2026-12-07, the OMAP3630 test board, RAM only. Released clean.** It follows
 [2026-12-07-0800](2026-12-07-0800-sgx530-stencil.md).
 
-The SGX545's constant-color epilogue (STATE.md "Constant-colour blending") reads the blend
+The SGX545's constant-color epilogue (STATE.md "Constant-color blending") reads the blend
 color, packed BGRA8, from sa2 and works in r0 and r1. It runs on the SGX530 unchanged, given
 two things:
 - **sa2.** A compiled program's secondary task loads its constants into sa9 and up. For a

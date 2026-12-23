@@ -3,7 +3,7 @@
 """Offline check of the open microkernel (ukernel/) in the emulator.
 
 Builds the image, then drives its entries through the USSE emulator
-(tools/ukernel/emu.py) and asserts the behaviour docs/UKERNEL.md requires.
+(tools/ukernel/emu.py) and asserts the behavior docs/UKERNEL.md requires.
 No GPU. Run: python3 ukernel/test_emu.py
 
 This is how each new entry is validated before it ever reaches hardware; it
@@ -109,7 +109,7 @@ def test_render_teardown(code, man):
     offsets mirror what the DDK writes; run_ours.py checks the same against the
     live DDK over a real frame, this guards it with no trace or firmware."""
     u, mem, regs = machine(code)
-    mem.wr(HOSTCTL, 1)                               # already initialised -> dispatch on events
+    mem.wr(HOSTCTL, 1)                               # already initialized -> dispatch on events
     rd, rtentry, ctx, rtdata, deps = 0x32041a00, 0x32041cf0, 0x3000e000, 0x32041d60, 0x32041f80
     sync0, sync1 = 0x2d0030f4, 0x2d0030fc
     # the control-block scratch do_ta would have stored
@@ -144,7 +144,7 @@ def test_xfer_done(code, man):
     advances the transfer context's CCB past the 0x1c0-byte command and clears
     the in-flight marker, leaving the render scratch untouched (docs/TEX.md §3)."""
     u, mem, regs = machine(code)
-    mem.wr(HOSTCTL, 1)                               # initialised -> dispatch on events
+    mem.wr(HOSTCTL, 1)                               # initialized -> dispatch on events
     ctx, ccb, ccbctl = 0x30010000, 0x32020000, 0x3201e4d0
     mem.wr(ctx + 4 * 3, ccb)                         # CTX_CCB -> the CCB base
     mem.wr(ctx + 4 * 4, ccbctl)                      # CTX_CCBCTL -> the CCB control
@@ -163,7 +163,7 @@ def test_xfer_done(code, man):
     assert mem.rd(ctx + 0x14) == 0 and mem.rd(ctx + 0xb0) == 0, "ctx in-flight fields must clear"
     assert mem.rd(CTLBLK + 4 * 0x15) == 0, "the transfer in-flight marker must clear"
     assert mem.rd(CTLBLK + 4 * 0x32) == 0x0BADC0DE, "the render teardown must not run for a transfer"
-    print("  transfer completion: dest sync signalled, CCB advanced, render path skipped  OK")
+    print("  transfer completion: dest sync signaled, CCB advanced, render path skipped  OK")
 
 
 COUNTS = (0, 0xffff, 0x10000, 0x1ffff, 0xfffffffe)

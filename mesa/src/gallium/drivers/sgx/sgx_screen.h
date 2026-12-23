@@ -53,7 +53,15 @@
 #define SGX_DEBUG_NATIVE_INTS        (1ull << 36)
 #define SGX_DEBUG_NO_BORDER          (1ull << 37)
 #define SGX_DEBUG_NO_GROW_RINGS      (1ull << 38)
-#define SGX_DEBUG_NO_EXPORT_FENCE    (1ull << 39)
+#define SGX_DEBUG_EXACT_EXP2         (1ull << 39)
+#define SGX_DEBUG_SHADOW_PCF         (1ull << 40)
+#define SGX_DEBUG_NO_INST_BATCH      (1ull << 41)
+#define SGX_DEBUG_NORM16             (1ull << 42)
+#define SGX_DEBUG_FLAT_MIXED         (1ull << 43)
+#define SGX_DEBUG_NO_ZS_KEEP         (1ull << 44)
+#define SGX_DEBUG_NO_SUBDATA_KEEP    (1ull << 45)
+#define SGX_DEBUG_NO_DIRECT_UPLOAD   (1ull << 46)
+#define SGX_DEBUG_NO_EXPORT_FENCE    (1ull << 48)
 
 extern uint64_t sgx_drv_debug;
 struct sgx_screen;
@@ -90,6 +98,13 @@ sgx_bigvary(void)
 {
    return sgx_glsl130() && !(sgx_drv_debug & SGX_DEBUG_NO_BIGVARY);
 }
+
+/* 16-bit norm textures kept at 16 bits (F32 planes), opt-in */
+static inline bool
+sgx_norm16(void)
+{
+   return sgx_glsl130() && (sgx_drv_debug & SGX_DEBUG_NORM16);
+}
 bool sgx_vtf(void);
 bool sgx_tbo(void);
 /* SGX_DUMP_CODE=dir: every compiled program's instructions written there */
@@ -116,7 +131,7 @@ struct sgx_screen {
     * the kernel's limit on sets is the file's (sgx_draw.c) */
    int rt_sets, rt_ctxs;
    /* The one hardware render context (CCB, parameter buffer) of the process,
-    * shared by every pipe context and serialised by the lock, as the DDK runs a
+    * shared by every pipe context and serialized by the lock, as the DDK runs a
     * GL client on one render context: a second render context with a parameter
     * buffer of its own makes the microkernel's renders slow and then lock up
     * (an application with two GL contexts).  A frame being
@@ -137,6 +152,7 @@ struct sgx_screen {
     * that frame is submitted (sgx_resource_destroy) */
    struct sgx_resource **doomed;
    unsigned n_doomed, max_doomed;
+   uint64_t doomed_bytes; /* their device copies (under lock) */
 
    /* Small buffers' device copies, cut from slabs of device memory
     * (sgx_buffer_vbo): a game that re-specifies its vertex buffer every draw
@@ -145,6 +161,10 @@ struct sgx_screen {
     * last read by is done */
    struct pb_slabs vbo_slabs;
    bool vbo_slabs_ok;
+
+   /* the screen's first context is made: it drew the warm-up render if one
+    * was due (sgx_context.c warm_up); under lock */
+   bool warmed;
 
    /* kmsro: the display device scanout buffers are allocated on */
    bool zero_copy; /* sgxws_device_info.zero_copy, unless SGX_DEBUG=nozerocopy */

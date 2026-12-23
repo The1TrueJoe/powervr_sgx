@@ -32,7 +32,7 @@ smp_template(struct sgx_ctx *c, const struct sgx_sample *s, uint64_t *w)
    struct sgx_isa_instr m;
    sgx_form_init(&m, SGX_OP_SMP);
    /* a sample feeding a derivative runs on the quad's helper instances too:
-    * the neighbour must hold a real texel, not a stale register */
+    * the neighbor must hold a real texel, not a stale register */
    m.skipinv = !i->noskip;
    m.dim = s->dim == 3 ? 2 : 1;
    m.lod = s->lod;
@@ -119,6 +119,8 @@ sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out)
          break;
       }
       case SGX_INS_LABEL:
+         for (unsigned k = 0; k < out->n_samples; k++)
+            out->samples[k].pre_label |= out->samples[k].at == at;
          block(&blocks, SGX_BLOCK_LABEL, i->label, at, 0);
          if (i->label < 512)
             label_at[i->label] = at;
@@ -163,6 +165,7 @@ sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out)
          o->fetch = s->fetch;
          o->plane = s->plane;
          o->state = s->state;
+         o->pre_label = 0;
          o->state_in_r = s->state_reg;
          o->state_r = s->state_reg ? phys(c, &s->ins->op[3]) : 0;
          o->reg = s->dependent ? phys(c, &s->ins->op[0]) : s->pa;
@@ -190,7 +193,7 @@ sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out)
       fw[fix[k].at] = sgx_isa_encode(&m, NULL);
    }
 
-   /* PA registers: the iterations and the colour */
+   /* PA registers: the iterations and the color */
    unsigned n_pa = 0;
    if (frag) {
       for (unsigned i = 0; i < c->n_iters; i++) {
@@ -200,7 +203,7 @@ sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out)
                                     : it->comps;
          n_pa = MAX2(n_pa, it->pa + regs);
       }
-      n_pa = MAX2(n_pa, c->colour_pa + 1);
+      n_pa = MAX2(n_pa, c->color_pa + 1);
       if (c->has_depth)
          n_pa = MAX2(n_pa, c->depth_pa + 1);
    }
@@ -275,7 +278,7 @@ sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out)
       o->comps = it->comps;
       o->pa = it->pa;
       o->regs = it->sample   ? (it->f16 ? 2 : 1)
-                : it->colour ? 1
+                : it->color ? 1
                 : it->f16    ? (it->comps + 1) / 2
                              : it->comps;
       o->f16 = it->f16;
@@ -285,7 +288,7 @@ sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out)
       o->pointcoord = it->pointcoord;
       o->flat = it->flat;
    }
-   out->colour_pa = c->colour_pa;
+   out->color_pa = c->color_pa;
    out->discards = c->discards;
    out->writes_depth = c->has_depth;
    out->depth_pa = c->depth_pa;

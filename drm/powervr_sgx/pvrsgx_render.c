@@ -753,7 +753,7 @@ int pvrsgx_cmd_take(struct pvrsgx_device *sdev, const struct pvrsgx_cmd_def *def
 #if IS_ENABLED(CONFIG_DEBUG_FS)
 /*
  * debugfs "render" keeps the last render submitted: a reference, swapped in
- * the ioctl, so the old one is put outside fence signalling. A new dataset
+ * the ioctl, so the old one is put outside fence signaling. A new dataset
  * forgets the last kick, so a freed dataset's address can't match it.
  */
 static struct pvrsgx_rt_dataset *dbg_track(struct pvrsgx_render_dbg *d,
@@ -867,7 +867,7 @@ void pvrsgx_render_job_fini(struct pvrsgx_job *job)
 /*
  * Where the render's visibility counters go (DRM_POWERVR_SGX_EXT_VIS_RESULTS):
  * the buffer is mapped here, at submit, as completion runs in the fence
- * signalling path, where a mapping can't be taken.
+ * signaling path, where a mapping can't be taken.
  */
 static int vis_results_init(struct drm_file *file, struct pvrsgx_job *job)
 {
@@ -899,7 +899,7 @@ static int vis_results_init(struct drm_file *file, struct pvrsgx_job *job)
 
 /*
  * A render done: its counters, which the microkernel summed into the
- * dataset's result block, to the client's buffer. In the fence signalling
+ * dataset's result block, to the client's buffer. In the fence signaling
  * path: no allocation, no lock that waits.
  */
 void pvrsgx_render_job_done(struct pvrsgx_job *job)

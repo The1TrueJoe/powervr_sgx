@@ -209,6 +209,7 @@ static void dump_bif(struct seq_buf *sb, struct pvrsgx_device *sdev, struct pvrs
 		       field_get(cr->bif_int_stat_fault_type, stat));
 	dump_lookup(sb, "job's", bad->ctx->vm->mmu, addr);
 	dump_lookup(sb, "firmware's", sdev->kernel_mmu, addr);
+	pvrsgx_kobj_dump_owner(sb, sdev, addr);
 	if (!pvrsgx_core_single_context(sdev->family))
 		dump_lookup(sb, "idle", sdev->idle_mmu, addr);
 }

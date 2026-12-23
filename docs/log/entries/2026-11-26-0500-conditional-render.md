@@ -6,7 +6,7 @@ root, surfaceless EGL, desktop GL 2.1. GL 3.0 needs `NV_conditional_render`.
 **Change:** the driver exposes `NV_conditional_render` and `ARB_conditional_render_inverted`
 on its occlusion queries (`SAMPLES_PASSED`, `ANY_SAMPLES_PASSED`).
 - No predicate is known in the VDM or ISP. So `render_condition` keeps the query, and before
-  each draw, glClear, clear_render_target/depth_stencil and blit that honours the condition,
+  each draw, glClear, clear_render_target/depth_stencil and blit that honors the condition,
   the driver reads the query's result on the CPU (`sgx_render_condition_passes`), as llvmpipe
   does.
 - The wait modes flush the query's frame and wait for it. The no-wait modes draw while the
@@ -14,7 +14,7 @@ on its occlusion queries (`SAMPLES_PASSED`, `ANY_SAMPLES_PASSED`).
 - Only the result is read, so the check doesn't depend on how the query counts. An exact
   `SAMPLES_PASSED` count would change nothing here.
 - The blitter's own draws drop the condition (`util_blitter_save_render_condition`), and
-  `sgx_blit` checks it once, so a GPU blit and a CPU blit both honour it.
+  `sgx_blit` checks it once, so a GPU blit and a CPU blit both honor it.
 
 **Tests:**
 - `mesa/tests/sgx_condrender.c`: both targets, all 8 modes, a query that passes and one that

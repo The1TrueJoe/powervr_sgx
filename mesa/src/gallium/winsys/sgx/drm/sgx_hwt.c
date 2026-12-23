@@ -8,9 +8,9 @@
  * their result back (docs/ISA.md "Hardware checks"; docs/porting/isa.md).
  * Each test is ISA.md text, assembled here through the isa library. It ends
  * with `mov o0, rN [skipinv end mask=1]` (it never reaches the winsys's
- * colour epilogue; a PA write would land outside the task's PA), and the
+ * color epilogue; a PA write would land outside the task's PA), and the
  * pixel back end stores o0 unchanged: a pixel inside the triangle is the
- * 32-bit register. The clear colour (0xcc336699) shows a program that
+ * 32-bit register. The clear color (0xcc336699) shows a program that
  * never ran.
  *
  *   sgx_hwt [-d node] [-o frame.bin] tests.txt   (-o: the last frame, BGRA)
@@ -237,7 +237,7 @@ run(struct sgxws_ctx *c, struct sgxws_rt *rt, struct sgxws_target *t,
    } else {
       sgxws_prog_builtin(c, SGXWS_VS_XY, &vs);
    }
-   /* the uniform-colour program's setup (its secondary loads sa9, which the
+   /* the uniform-color program's setup (its secondary loads sa9, which the
     * test doesn't read), the test as the main program */
    sgxws_prog_builtin(c, SGXWS_FS_UNIFORM, &fs);
    fs.code = sgxws_upload_fs(c, code, n, 0, NULL, NULL, 16);

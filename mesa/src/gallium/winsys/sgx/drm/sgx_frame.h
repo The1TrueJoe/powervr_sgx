@@ -11,7 +11,7 @@
  * docs/ISA.md (docs/GEN.md maps each buffer to its source).  What it
  * adds to sgxgen:
  *
- *  - colour buffers are the caller's (a pipe_resource, a wrapped fbdev
+ *  - color buffers are the caller's (a pipe_resource, a wrapped fbdev
  *    mapping, an imported dma-buf); a render target (sgxws_rt) is only the
  *    TA/3D structures for one size;
  *  - any number of frames per context and per render target, one kick per
@@ -86,6 +86,9 @@ struct sgxws_dev {
    /* buffers allocated; of those, the backend's cache gave; and cached ones
     * of the size passed over, still in use (SGX_STATS) */
    unsigned bo_allocs, bo_cached, bo_busy;
+   /* of those, the ones made anew: their bytes, and the largest */
+   uint64_t bo_new_bytes;
+   uint32_t bo_new_max;
    /* the backend's GEM objects (SGX_STATS): live, and their bytes; made and
     * closed since the last report; of those made, code chunks emptied */
    unsigned gem_live, gem_made, gem_closed, code_resets;
@@ -205,9 +208,9 @@ struct sgxws_ctx {
    uint32_t sec_wait; /* pixel secondary task: wait for the constants' DMA */
    uint32_t empty_state, terminate; /* VDM state programs (PDS vertex heap) */
    uint32_t pds_empty_p;            /* pixel PDS program: run the empty task */
-   uint32_t clear_pds; /* pixel PDS program: iterate colour, copy_fs */
+   uint32_t clear_pds; /* pixel PDS program: iterate color, copy_fs */
    uint32_t
-      clear_pds_masked[16]; /* the same with a colour mask (by byte mask) */
+      clear_pds_masked[16]; /* the same with a color mask (by byte mask) */
    uint32_t idx;            /* identity 16-bit index buffer */
    uint32_t defaults;       /* what a fetch leaves out (vdm_fetch) */
    uint32_t idx_count;
@@ -346,6 +349,11 @@ struct sgxws_kif {
    /* optional: the kernel writes a frame's visibility counters
     * (sgxws_vis_slot) */
    bool (*vis_ok)(struct sgxws_dev *d);
+   /* optional: ask the kernel whether a reset hit the context since its last
+    * submit, and set c->reset if one did */
+   void (*reset_probe)(struct sgxws_ctx *c);
+   /* optional: sgxws_rendered's answer */
+   int (*rendered)(struct sgxws_dev *d);
 };
 
 /* the backends: 0 and *d, or -ENODEV when fd isn't their kernel driver */
@@ -357,7 +365,7 @@ int sgxws_powervr_sgx_dev_create(int fd, const struct sgxws_dev_options *opts,
 int sgxws_bo_alloc_heap(struct sgxws_dev *d, struct sgxws_bo *bo,
                         enum sgx_heap heap, uint32_t attribs, uint32_t size,
                         uint32_t align);
-/* the attributes of a colour buffer the GPU renders to [D] */
+/* the attributes of a color buffer the GPU renders to [D] */
 #define SGXWS_ATTRIBS_COLOR 0x10000003
 
 /* Upload a USSE program to the code heaps (phas.i targets in reloc[] are
@@ -372,7 +380,7 @@ uint32_t sgxws_pds_pix_alloc(struct sgxws_ctx *c, uint32_t bytes, uint32_t **cpu
 int sgxws_ht_init(struct sgxws_ctx *c);
 void sgxws_ht_fini(struct sgxws_ctx *c);
 void sgxws_ht_begin(struct sgxws_ctx *c);
-void sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour,
+void sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth, bool color,
                     bool write_depth, int stencil);
 int sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j);
 

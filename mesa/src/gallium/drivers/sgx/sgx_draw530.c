@@ -8,7 +8,7 @@
  * the draw module runs the vertex shader, clips and culls, and its last stage
  * hands each triangle in window coordinates to the winsys (sgxws_ht_tri),
  * which bins it into the tiles' streams; a point or a line is one quad or two
- * (ht_point, ht_line).  The fragment shader's colour is
+ * (ht_point, ht_line).  The fragment shader's color is
  * a constant, a uniform, or a varying the triangle's vertices carry (Gouraud,
  * or the provoking vertex's when flat), or a 2D texture's sample at a
  * varying's x and y; or a compiled program's (ht_finish_fs), its varyings
@@ -36,10 +36,10 @@ struct ht_stage {
    struct sgx_context *ctx;
    float rgba[4];
    int pos;  /* the position output */
-   int col;  /* the colour's output (a varying colour), else -1 */
+   int col;  /* the color's output (a varying color), else -1 */
    int flat; /* flat: the provoking vertex, else -1 */
    bool textured; /* col is the texture coordinates' output */
-   int tcol;      /* textured: the colour's output it's multiplied by, else -1 */
+   int tcol;      /* textured: the color's output it's multiplied by, else -1 */
    struct sgxws_ht_tex tex;
    /* a compiled program, else NULL; each of its varying sets' output */
    const struct sgx_pipe_shader *prog;
@@ -47,6 +47,7 @@ struct ht_stage {
    int set_out[SGXWS_HT_MAX_SETS / 2];
    uint32_t sa[128]; /* and its constants, from prog_hw.sa_base */
    unsigned n_sa;
+   struct sgxws_const_mem mem; /* and those in memory (mem_dwords), if any */
    bool scissored;
    bool visible; /* scissored with the ISP's visible bit (ht_scissor), else cut */
    float scissor[4]; /* x0, y0, x1, y1, in window coordinates */
@@ -55,6 +56,12 @@ struct ht_stage {
    const struct sgxws_ht_prog *wide;
    int psize;  /* gl_PointSize's output, else -1 */
    bool front; /* the front's ISP words are [1] (ht_quad) */
+   bool pntc;  /* the program's set 0 is gl_PointCoord (ht_point) */
+   int fc_set; /* the program's set that is gl_FragCoord (ht_emit), else -1 */
+   /* gl_FrontFacing's SA word, st->sa[face_sa], per triangle (ht_emit),
+    * else -1; a quad's (a point's, a line's) always front */
+   int face_sa;
+   bool front_ccw, in_quad;
    int err;
 };
 
@@ -65,7 +72,7 @@ ht_stage(struct draw_stage *s)
 }
 
 /* x, y, z and 1/w, then the attributes: a compiled program's sets, a
- * texture's coordinates and colour, or a colour */
+ * texture's coordinates and color, or a color */
 #define HT_ATTRS (2 * SGXWS_HT_MAX_SETS)
 struct ht_vtx {
    float v[4 + HT_ATTRS];
@@ -84,7 +91,27 @@ ht_emit(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
       memcpy(xyz[i], t[i]->v, sizeof(xyz[i]));
    if (st->prog) {
       const float *v[3] = {a->v + 4, b->v + 4, c->v + 4};
+      float fc[3][HT_ATTRS];
 
+      /* gl_FragCoord: each corner's own x, y, z and 1/w, after any cut */
+      if (st->fc_set >= 0) {
+         for (int i = 0; i < 3; i++) {
+            memcpy(fc[i], t[i]->v + 4, sizeof(fc[i]));
+            memcpy(fc[i] + 4 * st->fc_set, xyz[i], sizeof(xyz[i]));
+            v[i] = fc[i];
+         }
+      }
+
+      /* gl_FrontFacing: the program's g16 b0 reads 0 for both windings of
+       * our objects (STATE.md "SGX530 gl_FrontFacing"), so sa5 is the face,
+       * by the area the ISP words' face is chosen by (sgxws_ht_state; [1]
+       * is gallium's front with front_ccw) */
+      if (st->face_sa >= 0) {
+         float area = (xyz[1][0] - xyz[0][0]) * (xyz[2][1] - xyz[0][1]) -
+                      (xyz[2][0] - xyz[0][0]) * (xyz[1][1] - xyz[0][1]);
+
+         st->sa[st->face_sa] = st->in_quad || (area <= 0.0f) == st->front_ccw;
+      }
       st->err = sgxws_ht_tri_prog(st->ctx->hw, xyz, v, &st->prog_hw, st->sa, st->n_sa);
       return;
    }
@@ -304,6 +331,7 @@ ht_quad(struct ht_stage *st, const struct ht_vtx q[4], unsigned n)
    float area = (q[1].v[0] - q[0].v[0]) * (q[2].v[1] - q[0].v[1]) -
                 (q[2].v[0] - q[0].v[0]) * (q[1].v[1] - q[0].v[1]);
 
+   st->in_quad = true;
    if ((area <= 0.0f) == st->front) {
       ht_put(st, &q[0], &q[1], &q[2], n);
       ht_put(st, &q[0], &q[2], &q[3], n);
@@ -311,6 +339,7 @@ ht_quad(struct ht_stage *st, const struct ht_vtx q[4], unsigned n)
       ht_put(st, &q[0], &q[2], &q[1], n);
       ht_put(st, &q[0], &q[3], &q[2], n);
    }
+   st->in_quad = false;
 }
 
 /* a point: a square its size wide (gl_PointSize, clamped, or the
@@ -335,6 +364,14 @@ ht_point(struct draw_stage *s, struct prim_header *h)
       q[i] = q[0];
       q[i].v[0] += dx[i] * r + b;
       q[i].v[1] += dy[i] * r - b;
+      /* gl_PointCoord: (0, 0) at the top left, as the draw module's
+       * sprites (y down), its t flipped for a lower-left origin */
+      if (st->pntc) {
+         q[i].v[4] = 0.5f * (dx[i] + 1);
+         q[i].v[5] = rs->sprite_coord_mode == PIPE_SPRITE_COORD_LOWER_LEFT
+                        ? 0.5f * (1 - dy[i])
+                        : 0.5f * (dy[i] + 1);
+      }
    }
    ht_quad(st, q, n);
 }
@@ -449,6 +486,9 @@ ht_draw(struct sgx_context *ctx)
    st->base.destroy = ht_destroy;
    st->ctx = ctx;
    draw_set_rasterize_stage(ctx->ht_draw, &st->base);
+   /* a point is ht_point's quad, gl_PointCoord its corners': not the draw
+    * module's sprites (which read a fragment shader it isn't given) */
+   draw_enable_point_sprites(ctx->ht_draw, false);
    ctx->ht_stage = st;
    return ctx->ht_draw;
 }
@@ -594,7 +634,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
        * apart, a single level's sampler steps from one face to the next as
        * if each were level 0 alone, so it reads the level-0 copy */
       if (cube && sgx_tex_uses_cube0(view, sampler)) {
-         if (!sgx_resource_cube0(ctx, res))
+         if (!sgx_resource_cube0(ctx, res, 0))
             return false;
          t->va = res->cube0.va;
       }
@@ -607,6 +647,26 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
 }
 
 /* (once a context) */
+/* a draw's own word in sa<reg> below the program's constants (a
+ * constant-color blend's sa2, a discard's sa3, sa4, gl_FrontFacing's sa5):
+ * the constants move up so that the secondary attributes start at reg */
+static bool
+ht_sa_word(struct ht_stage *st, unsigned reg, uint32_t w)
+{
+   if (reg < st->prog_hw.sa_base) {
+      const unsigned skip = st->prog_hw.sa_base - reg;
+
+      if (st->n_sa + skip > ARRAY_SIZE(st->sa))
+         return false;
+      memmove(st->sa + skip, st->sa, st->n_sa * 4);
+      memset(st->sa, 0, skip * 4);
+      st->n_sa += skip;
+      st->prog_hw.sa_base = reg;
+   }
+   st->sa[reg - st->prog_hw.sa_base] = w;
+   return true;
+}
+
 static void
 ht_cant_sample(struct sgx_context *ctx)
 {
@@ -681,12 +741,12 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    st->visible = st->scissored && !ht_writes_zs(ctx);
 
    /* the ISP words (STATE.md "ISPA", "ISPB"): the depth compare and write,
-    * the colour mask; a blend's pass is translucent (o0 starts as the
-    * tile's colour).  A blend or a partial mask is the program's epilogue,
+    * the color mask; a blend's pass is translucent (o0 starts as the
+    * tile's color).  A blend or a partial mask is the program's epilogue,
     * so such a draw takes the compiled program, a fixed kind's too */
    struct sgxws_state hs;
    struct sgxws_blend epi = {0};
-   bool epilogue = sgx_cbuf(ctx)->texture && sgx_draw_colour_epilogue(ctx, &epi);
+   bool epilogue = sgx_cbuf(ctx)->texture && sgx_draw_color_epilogue(ctx, &epi);
    struct sgxws_ht_isp isp[2];
 
    sgx_draw_build_state(ctx, &hs);
@@ -711,7 +771,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    if (epilogue && hs.color_mask) {
       if (!fs->ht_compiled) {
          if (!ctx->warned_shader) {
-            fprintf(stderr, "sgx: a blend or colour mask needs a program this core can't "
+            fprintf(stderr, "sgx: a blend or color mask needs a program this core can't "
                             "run yet\n");
             ctx->warned_shader = true;
          }
@@ -735,10 +795,14 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       uint32_t block[SGXWS_HT_SA_BASE + ARRAY_SIZE(st->sa)] = {0};
 
       st->n_sa = MIN2(fs->ht_n_sa, ARRAY_SIZE(st->sa));
-      if (st->n_sa) {
+      memset(&st->mem, 0, sizeof(st->mem));
+      if (fs->mem_dwords)
+         sgx_draw_mem_consts(ctx, MESA_SHADER_FRAGMENT, fs, block, SGXWS_HT_SA_BASE,
+                             &st->mem);
+      else if (st->n_sa)
          sgx_draw_fill_consts(ctx, MESA_SHADER_FRAGMENT, fs, block, SGXWS_HT_SA_BASE);
+      if (st->n_sa)
          memcpy(st->sa, block + SGXWS_HT_SA_BASE, st->n_sa * 4);
-      }
       /* its dependent samples' texture states, the units' now */
       for (unsigned k = 0; k < fs->n_deps; k++) {
          struct sgxws_ht_tex t;
@@ -765,7 +829,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    default:
       if (!ctx->warned_shader) {
          fprintf(stderr, "sgx: only a constant, uniform or varying fragment "
-                         "colour is drawn on this core yet\n");
+                         "color is drawn on this core yet\n");
          ctx->warned_shader = true;
       }
       return;
@@ -781,28 +845,22 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
             return;
          }
       }
-      /* a discard runs as two phases, the color out the second
-       * (sgxws_ht_upload_fs): no blended or masked variant of it yet */
-      if (st->prog_hw.doutu1 && epilogue && hs.color_mask) {
-         if (!ctx->warned_shader) {
-            fprintf(stderr, "sgx: a discard with a blend or color mask isn't drawn on this "
-                            "core yet\n");
-            ctx->warned_shader = true;
-         }
-         return;
-      }
+      /* (a discard's variant: its own phase 1 entry in DOUTU word 1) */
       if (epilogue && hs.color_mask &&
-          !(st->prog_hw.code = sgx_fs_program(ctx, fs, &epi, false)))
+          !(st->prog_hw.code = sgx_fs_program(ctx, fs, &epi, false, &st->prog_hw.doutu1)))
          return;
       /* a constant-color blend: the color, packed BGRA8, in sa2 ahead of
        * the program's constants, and r0, r1 for the blend's products (the
        * pixel size is the primary attributes and the temporaries) */
       if (epilogue && hs.color_mask && epi.blend && epi.constant) {
-         const unsigned skip = SGXWS_HT_SA_BASE - SGXWS_BLEND_CONST_SA;
          const float *k = ctx->blend_color.color;
          unsigned psize = st->prog_hw.psize - fs->temps + MAX2(fs->temps, 2);
 
-         if (psize > 48 || st->n_sa + skip > ARRAY_SIZE(st->sa)) {
+         if (psize > 48 ||
+             !ht_sa_word(st, SGXWS_BLEND_CONST_SA,
+                         (uint32_t)float_to_ubyte(k[3]) << 24 |
+                            (uint32_t)float_to_ubyte(k[0]) << 16 |
+                            (uint32_t)float_to_ubyte(k[1]) << 8 | float_to_ubyte(k[2]))) {
             if (!ctx->warned_shader) {
                fprintf(stderr, "sgx: a constant-color blend over this program's "
                                "registers isn't drawn on this core yet\n");
@@ -810,35 +868,30 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
             }
             return;
          }
-         memmove(st->sa + skip, st->sa, st->n_sa * 4);
-         memset(st->sa, 0, skip * 4);
-         st->sa[0] = (uint32_t)float_to_ubyte(k[3]) << 24 |
-                     (uint32_t)float_to_ubyte(k[0]) << 16 |
-                     (uint32_t)float_to_ubyte(k[1]) << 8 | float_to_ubyte(k[2]);
-         st->n_sa += skip;
-         st->prog_hw.sa_base = SGXWS_BLEND_CONST_SA;
          st->prog_hw.psize = psize;
       }
    }
+   /* gl_FrontFacing: g16 b0 ^ sa5 b0 (SGX_SA_FRONT, ISA.md "gl_FrontFacing"),
+    * sa5 the triangle's face (ht_emit) */
+   if (kind == SGX_SHADER_COMPILED && fs->uses_front_face &&
+       !ht_sa_word(st, SGX_SA_FRONT, 1))
+      return;
    /* a discard: punch-through objects (ISPA pass type 4), and the visibility
     * test's words in sa3, sa4 ahead of the program's constants, as on the
     * SGX545 (sgx_draw.c; STATE.md "SGX530 discard"): sa3 = 0xe000 | the
     * depth compare (7 with the test off) | 8 without depth writes, sa4 =
     * 0xee00 */
    if (kind == SGX_SHADER_COMPILED && st->prog_hw.doutu1) {
-      const unsigned skip = SGXWS_HT_SA_BASE - 3;
-
-      if (st->n_sa + skip > ARRAY_SIZE(st->sa))
+      if (!ht_sa_word(st, 4, 0xee00) ||
+          !ht_sa_word(st, 3, 0xe000 |
+                                (hs.depth_func ? (hs.depth_func - SGXWS_NEVER) & 7 : 7) |
+                                (hs.depth_write ? 0 : 8)))
          return;
-      memmove(st->sa + skip, st->sa, st->n_sa * 4);
-      memset(st->sa, 0, skip * 4);
-      st->sa[0] = 0xe000 | (hs.depth_func ? (hs.depth_func - SGXWS_NEVER) & 7 : 7) |
-                  (hs.depth_write ? 0 : 8);
-      st->sa[1] = 0xee00;
-      st->n_sa += skip;
-      st->prog_hw.sa_base = 3;
+      /* punch-through (4), or translucent + discard (2) over a blend's
+       * translucent (1) */
       for (unsigned f = 0; f < 2; f++)
-         isp[f].a = (isp[f].a & ~(7u << 25)) | 4u << 25;
+         isp[f].a = (isp[f].a & ~(7u << 25)) |
+                    (((isp[f].a >> 25) & 7) == 1 ? 2u : 4u) << 25;
    }
    draw_set_viewport_states(draw, 0, 1, &ctx->viewport);
    draw_set_rasterizer_state(draw, &ctx->rasterizer->base, ctx->rasterizer);
@@ -876,12 +929,28 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
                      ? draw_find_shader_output(draw, TGSI_SEMANTIC_PSIZE, 0)
                      : -1;
       st->front = hs.stencil && hs.two_sided && ctx->rasterizer->base.front_ccw;
+      st->front_ccw = ctx->rasterizer->base.front_ccw;
+      st->in_quad = false;
+      st->face_sa = kind == SGX_SHADER_COMPILED && fs->uses_front_face
+                       ? SGX_SA_FRONT - st->prog_hw.sa_base
+                       : -1;
       st->err = 0;
       st->textured = kind == SGX_SHADER_FS_TEXTURE;
       st->prog = kind == SGX_SHADER_COMPILED ? fs : NULL;
-      sgxws_ht_state(ctx->hw, isp);
+      st->pntc = st->prog && fs->ht_slot[0] == SGX_HT_SLOT_PNTC &&
+                 ctx->rasterizer->base.point_quad_rasterization;
+      st->fc_set = -1;
       for (unsigned s = 0; st->prog && s < fs->ht_prog.n_sets / 2; s++)
-         st->set_out[s] = fs->ht_slot[s] == 0xff
+         if (fs->ht_slot[s] == SGX_HT_SLOT_FRAGCOORD)
+            st->fc_set = s;
+      sgxws_ht_state(ctx->hw, isp);
+      /* its constants in memory, the block's address in its base words */
+      sgxws_ht_const_mem(ctx->hw,
+                         kind == SGX_SHADER_COMPILED && st->mem.dwords ? &st->mem : NULL,
+                         st->prog_hw.sa_base);
+      for (unsigned s = 0; st->prog && s < fs->ht_prog.n_sets / 2; s++)
+         st->set_out[s] = fs->ht_slot[s] == 0xff || fs->ht_slot[s] == SGX_HT_SLOT_PNTC ||
+                                fs->ht_slot[s] == SGX_HT_SLOT_FRAGCOORD
                              ? -1
                              : find_output(draw, VARYING_SLOT_VAR0 + fs->ht_slot[s]);
       if (st->textured)
@@ -891,15 +960,15 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       for (unsigned k = 0; st->prog && k < fs->n_deps; k++)
          ht_use_texture(ctx, fs->dep_sampler[k]);
       if (kind == SGX_SHADER_FS_VARYING || st->textured) {
-         bool colour = fs->varying_loc == VARYING_SLOT_COL0 ||
+         bool color = fs->varying_loc == VARYING_SLOT_COL0 ||
                        fs->varying_loc == VARYING_SLOT_COL1;
 
          st->col = find_output(draw, fs->varying_loc);
-         /* (a colour the texel is multiplied by that isn't written: white) */
-         st->tcol = st->textured && fs->tex_colour_loc >= 0
-                       ? find_output(draw, fs->tex_colour_loc)
+         /* (a color the texel is multiplied by that isn't written: white) */
+         st->tcol = st->textured && fs->tex_color_loc >= 0
+                       ? find_output(draw, fs->tex_color_loc)
                        : -1;
-         if (fs->varying_flat || (colour && ctx->rasterizer->base.flatshade))
+         if (fs->varying_flat || (color && ctx->rasterizer->base.flatshade))
             st->flat = ctx->rasterizer->base.flatshade_first ? 0 : 2;
          if (st->col < 0) { /* not written: undefined; black */
             static const float black[4] = {0, 0, 0, 1};
@@ -918,6 +987,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          ht_scissor(st, true);
       draw_vbo(draw, info, drawid_offset, NULL, draws, num_draws, 0);
       draw_flush(draw);
+      sgxws_ht_const_mem(ctx->hw, NULL, 0);
       if (st->visible)
          ht_scissor(st, false);
       if (st->err)

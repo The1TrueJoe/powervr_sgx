@@ -400,9 +400,9 @@ values (c28 = 0x402df854, c32 = 0x3f490fdb, c35 = 0x3ea2f983, c40 =
 ### Special registers (g<n>), read back
 
 **Hardware** (2026-12-14, a CE5300 board, SGX545), no fault or reset in any
-run. The compiler's `g17colour` debug option writes a special register
+run. The compiler's `g17color` debug option writes a special register
 (`SGX_COMPILER_GREG`; `=pack` puts g17, g21, g25, g22 in bytes 0-3) as the
-colour word of every fragment instance, helpers too, or as every
+color word of every fragment instance, helpers too, or as every
 transform-feedback component of a vertex. `sgx_divloop g` draws one 64x64
 quad (1,024 2x2 quads); `sgx_divloop x` captures 1,024 points. Fragment
 g0-g45 were each read in a draw of their own, twice; the packed words three
@@ -434,7 +434,7 @@ an `l` (local) load or store is offset per instance by the hardware (hw
 A vote keyed on g17 alone would give a quarter of the quads one slot.
 
 **Instance slots** (hardware, 2026-12-14, `sgx_divloop x 1` with
-`g17colour` and `SGX_COMPILER_GREG=slot`): in a vertex program, key =
+`g17color` and `SGX_COMPILER_GREG=slot`): in a vertex program, key =
 g17 << 11 | g21 << 6 | g22 << 2 | g25 numbers the instances in flight, and
 a group's four are key & ~3 .. key | 3. Each vertex stored a token from
 this draw at 4 * key past a buffer's address (`st.a.d`), then loaded the
@@ -442,8 +442,22 @@ slot of key ^ 1 (`ld.a.d`, `wdf`): in three draws of 1,024 points, every
 vertex read its lane-mate's token from that draw, none a stale, its own or
 another's. So a store is seen by the group's other instances by the time
 they load. Our compiler's group vote (`emit_quad_vote_any`, #279) is keyed
-on it. Not run in a fragment program yet: there g21 and g22 are one value
-per quad too.
+on it.
+
+In a fragment program (hardware, a CE5300 board, 2026-12-22, kit at
+0647d97e, `SGX_COMPILER_DEBUG=fsanyloops`): the same vote, keyed the same
+way, gave every pixel its own trip count. `sgx_divloop -1 while` (a while
+loop whose count differs inside a quad, eight patterns of 64x64) had 0 of
+4,096 pixels wrong in each pattern, against 64 wrong in pattern 7 with the
+plain break; piglit `fs-discard-exit-2` passed (it fails without). Both
+ran 21 times, and 4,343 dEQP-GLES3 cases (`shaders.loops`, `.functions`,
+`.discard` and others) ran with the switch: the same results as without,
+0 job timeouts and 0 page faults throughout. It costs the loop a store, a
+load and a wait each trip: `sgx_divloop b 3000 w` (a 64x64 while of 16
+trips that every pixel runs alike, so it needs no vote) took 8.0 to
+10.0 ms a frame with the vote against 4.0 ms without, off/on/on/off on one
+boot (`glFinish` frame times come in steps of about 2 ms there). So
+fragment votes stay behind the switch.
 
 The vote faulted twice (2026-12-13 and 12-14, `sgx_divloop`'s loops with no
 bound): "job page fault at 0x00000000" (the SGX545's BIF_FAULT keeps bits
@@ -457,7 +471,8 @@ invalid instances too. **Unconfirmed**: an invalid vertex instance's o and
 pa registers aren't backed, so it stored through a garbage address. The
 compiler now keeps every value a skipinv-clear instruction of a vertex
 program touches in r (`keep_noskip_in_r`); the straight-line probe above,
-whose values were in r, never faulted.
+whose values were in r, never faulted, and neither did the fragment votes
+above (which came after it).
 
 ## Float, moves and dual issue (hw 00-06, 1b)
 
@@ -1542,8 +1557,8 @@ Operands: dest, coordinate, texture state, [LOD source], DRC (0/1).
 | h10-11 | dim | 0 1D (`smp.1d`), 1 2D (`smp.2d`), 2 3D, cube maps (`smp.3d`) | oracle, corpus (2D for texture2D, 3D for samplerCube); exercised by the open stack (dEQP-GLES2) |
 | h8-9 | lod | 0 none, 1 bias, 2 replace (texture2DLod), 3 gradients | oracle, corpus (bias, lod, grad seen in ef_c3); exercised by the open stack (dEQP-GLES2) |
 | h7 | dst bank | 0 r, 1 pa (no other destination) | oracle |
-| h5 | pcf | percentage-closer compare, F32 coordinates | oracle (accepted only with an F32 coordinate); meaning **unconfirmed** |
-| h6 | pcf16 | the same with F16 coordinates. Not with C10 coordinates | oracle; meaning **unconfirmed** |
+| h5 | pcf | a compare against an F32 reference in the register after the coordinates, on the F32 depth format only; one texel, not filtered (TEX.md section 15) | oracle; hardware (hwt_pcf*, hwt_pcf9, hwt_pcf10: with F16 coordinates too) |
+| h6 | pcf16 | the same compare, its reference an F16 (the low half of the register after the coordinates). Not with C10 coordinates | oracle; hardware (hwt_pcf10) |
 | h3 | f16 | coordinate is F16 | oracle, corpus (mediump tx_*_m); exercised by the open stack (dEQP-GLES2) |
 | h4 | c10 | coordinate is C10 | oracle, corpus (lowp tx_*_l); exercised by the open stack (dEQP-GLES2) |
 | h2, h18 | coord bank | r 00, pa h2, o h18, sa h2+h18. Internal registers become r124+n; no indexing, no constants/immediates | oracle |
@@ -1565,6 +1580,19 @@ binary: dependent `smp` words sit in USP sample blocks, which the patcher
 turns into code with the real state registers at finalize time (capture;
 ef_c3 logs them with `#0`). Projective reads have no smp bit: the compiler
 divides the coordinate first (corpus, tx_dep_proj*).
+
+**LOD source with a dependent sample** (**hardware**, Clover Trail tablet,
+SGX545, open driver): a dependent `smp` does not read its explicit LOD
+from a hardware constant in the `lod` source. With an RGBA8888 volume and
+a coordinate built from a varying, `textureLod(s, c, 0.0)` (a literal that
+would become a hardware constant) read level 1, while the same coordinate
+with the LOD in a uniform read level 0. A constant explicit LOD on a 3D
+sample is therefore materialized into a register on the SGX545 (`emit_tex`
+in `sgx_compile.c`). A mipmapped RGBA8 2D texture under the same
+dependent `textureLod(s, c, 0.0)` reads level 0 from the constant, so a 2D
+sample keeps it, as does a host-tiled SGX530. Probe:
+`mesa/tests/sgx_float3darray.c` (the literal in `fs_3d_c`, the uniform-LOD
+control in `fs_3d_cu`).
 
 ### hw 1d: ld, h22 = 0
 
@@ -2477,7 +2505,15 @@ backed above; this section only collects it.
   correctly rounded or within an ulp on the values tried (1/3 =
   0x3eaaaaab, rsq(2) = 0x3f3504f3); 1/±0 = ±inf, rsq(0) = inf, log2(0) =
   -inf, rsq/log2/sqrt of a negative = 0x7fffffff, exp2(128) = inf,
-  exp2(-126.5) = 0 (denormal results flush to zero). **fsin(t) = sin(t·π/2)
+  exp2(-126.5) = 0 (denormal results flush to zero). Near one that accuracy
+  claim does not hold: `fexp2` returns exactly `0x3f800000` for
+  `|x| <= 11*2^-24` (up to 3.8 ulps below the exact result), then moves in
+  ulp steps — the first change is at `12*2^-24` (`0x3f800004` / `0x3f7ffff6`).
+  With `SGX_DEBUG=exactexp` the compiler recovers the lost mantissa with
+  `1 + x*ln2` for highp F32 when `|x| < 2^-20` (`sgx_nir.c`). That costs
+  four instructions an exp2, a specular `pow` included, so it is off by
+  default; F16 and SGX530 always keep the raw opcode.
+  **fsin(t) = sin(t·π/2)
   and fcos(t) = cos(t·π/2)** with period 4 in t (fsin(1) = 1, fsin(2) = -0,
   fsin(4.5) = sin(π/4)); they are only about 16 bits accurate (fsin(0.5) =
   0.7071228 vs 0.7071068), so the compiler's range reduction to [-2, 2)
@@ -2502,7 +2538,7 @@ backed above; this section only collects it.
   predicate says. With each pixel running a loop n(x, y) times, every pixel
   of a quad ran the loop as many times as the pixel at even x, odd y in
   `gl_FragCoord` (a pbuffer surface), more or fewer than its own n.
-  Neighbouring quads never mix: n alternating every 8 columns or every 4
+  Neighboring quads never mix: n alternating every 8 columns or every 4
   rows came out right. That pixel is also the one the derivatives start
   from (below). The `for` and the break-in-the-middle forms behave the
   same. Earlier (2026-11-26, piglit `arb_texture_buffer_range-ranges`) an
@@ -2566,13 +2602,13 @@ backed above; this section only collects it.
     phase 0 = `phas.i #phase1, #t [wait=1]`, then `pcoeff` when the program
     also discards, otherwise `mov pa0, pa0 [skipinv rcnt]` in its place (as
     the vendor driver's points path); the shader up to the feedback nop;
-    `depthf` [end] there; phase 1 = the colour out and `phas.i #0, #0 [end]`.
+    `depthf` [end] there; phase 1 = the color out and `phas.i #0, #0 [end]`.
     The draw's ISPA pass type is 5 for triangles too; sa3/sa4 hold the same
     depth words as a discard's atst8 (STATE.md "Alpha test (ES1)").
   - **H10** (a CE5300 board, `mesa/tests/sgx_fragdepth.c`): a 128×64 FBO
     with 24-bit depth; a full quad at depth 0.5 writes gl_FragDepth =
     x / 128 (from gl_FragCoord, or from a varying), depth test ALWAYS,
-    green; a second quad at 0.5 with LESS, red. Read back colour and depth
+    green; a second quad at 0.5 with LESS, red. Read back color and depth
     (ZLS). Without depthf every pixel stores 0.5 and the red quad covers
     nothing. With it all three cases are exact, 8064 of 8064 pixels each
     (the middle two columns left out), worst depth error 0: the ramp left of
@@ -2582,11 +2618,11 @@ backed above; this section only collects it.
     `early-z` and the `depthstencil-default_fb-copypixels` and
     `-drawpixels-float-and-ushort` tests at 1, 2 and 4 samples all pass
     (they failed without it); no GPU resets.
-  - The clamp runs before the colour is written: the colour may be packed
+  - The clamp runs before the color is written: the color may be packed
     over an input the depth reads (pa0), so depth_pa is past every register
-    the colour can take, `max(inputs, 1) + 1`.
+    the color can take, `max(inputs, 1) + 1`.
   - The test: piglit `glsl-1.10-fragdepth` and `glsl-bug-22603` (a shader
-    depth against a depth-tested second draw, read back as colour); the
+    depth against a depth-tested second draw, read back as color); the
     `*-copypixels` / `*-drawpixels` depth tests also need depth loaded and
     stored between renders (ZLS), so they test both.
 - **Derivatives** (corpus c3 dsx, dsy, fwidth): `fdsx d, x, x` / `fdsy d,
@@ -2619,22 +2655,22 @@ backed above; this section only collects it.
   neither, so no derivative reads it.
 - **Logic ops** (GL 1.1 `glLogicOp`; piglit `gl-1.0-logicop`, 16 subtests,
   `gl-1.1-xor`, `gl-1.1-xor-copypixels`): there is no fixed-function logic
-  op, as there is no blender. Like blending they are code after the colour,
-  in a translucent pass where o0 starts as the tile's colour (STATE.md
+  op, as there is no blender. Like blending they are code after the color,
+  in a translucent pass where o0 starts as the tile's color (STATE.md
   "Blending and the color mask are shader code"), on the packed BGRA8 word.
   The bitwise class has and, or and xor with src2 optionally inverted
   (`.inv` on the mnemonic; src1 takes no modifier), each **hardware**
   (hwt_p7 `bit_*`, `and.inv #1`), and an immediate src2 is inverted too.
-  With S = pa<c> (the colour) and D = o0:
+  With S = pa<c> (the color) and D = o0:
 
   | GL | code |
   |---|---|
   | CLEAR | `and o0, o0, #0` |
   | AND | `and o0, pa<c>, o0` |
   | AND_REVERSE (S & ~D) | `and.inv o0, pa<c>, o0` |
-  | COPY | nothing (the plain colour write) |
+  | COPY | nothing (the plain color write) |
   | AND_INVERTED (~S & D) | `and.inv o0, o0, pa<c>` |
-  | NOOP | `mov o0, o0` (or write nothing: colour mask 0) |
+  | NOOP | `mov o0, o0` (or write nothing: color mask 0) |
   | XOR | `xor o0, pa<c>, o0` |
   | OR | `or o0, pa<c>, o0` |
   | NOR | `or r, pa<c>, o0`; `xor.inv o0, r, #0` |
@@ -2652,8 +2688,8 @@ backed above; this section only collects it.
   op may write o0 (its dst slot takes o: oracle) and read the tile there in
   a translucent pass as sop2 does: **guess**, to be confirmed by a DDK ES1
   capture with `glLogicOp` (`tools/probe/probe1.c` PROBE_LOGICOP) or by the
-  piglit tests on the open driver. With a colour mask the logic op goes
-  first, then the masked move. Only for unsigned normalized colour buffers
+  piglit tests on the open driver. With a color mask the logic op goes
+  first, then the masked move. Only for unsigned normalized color buffers
   (GL ignores the logic op for float ones).
 - **User clip planes** are clipped by the TA (STATE.md "Clip planes, shading,
   polygon and line state": capture `cp1`, `cp2`, `cp6`). For plane n the DDK's
@@ -2828,7 +2864,6 @@ vendor driver; the open stack doesn't use the container.
 
 ### smp, ld/st and the special class
 
-- hw 1c: smp: pcf (h5) / pcf16 (h6) are a percentage-closer compare → hwt sample of a depth texture with compare state set, pcf on and off, F32 and F16 coordinates; compare the result to the reference compare.
 - hw 1d: eld: size 0 = dword, 1 = quad (what each size loads) → hwt eld.d / eld.q from a known buffer, count the registers written.
 - hw 1f: emit: t1 is a geometry-shader vertex emit and its f13 is "emit and cut" → capture of a vendor program using emit.t1, or a hwt draw on a core that runs geometry; low priority on the SGX545 (GLES2 has no geometry stage).
 - Open questions: br/ba h10 (f1_22) and op0xd7's limit are tied to the same core feature → hwt br with h10 set vs clear, and op0xd7 n sweep, looking for any behavior difference.

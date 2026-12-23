@@ -4,7 +4,7 @@
  */
 
 /*
- * The layout of a colour buffer the display scans out (kmsro): the rows a
+ * The layout of a color buffer the display scans out (kmsro): the rows a
  * render target has, and which display dumb buffers the GPU can render into
  * or read as they are.  Pure arithmetic, so a unit test checks it
  * (sgx_scanout_test.c).

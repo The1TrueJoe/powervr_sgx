@@ -53,7 +53,7 @@ struct sgx_ref {
    uint8_t step : 1;
    /* an F16 half: n (comp for vregs) counts halves, 2 * reg + half */
    uint8_t h16 : 1;
-   uint8_t c10 : 1; /* a C10 operand of the colour classes (format control) */
+   uint8_t c10 : 1; /* a C10 operand of the color classes (format control) */
    uint8_t lane;    /* pck .l<n> */
    uint32_t n;
 };
@@ -108,8 +108,8 @@ struct sgx_iter {
    bool f16;        /* iterated as F16 (mediump), two components per register */
    bool pointcoord; /* gl_PointCoord (set 0) */
    bool flat;       /* every varying in the set flat */
-   /* the TA's vertex colour (source 0x20): one register, BGRA8 */
-   bool colour;
+   /* the TA's vertex color (source 0x20): one register, BGRA8 */
+   bool color;
    unsigned sampler;
 };
 
@@ -157,10 +157,20 @@ struct sgx_ctx {
    int in_reg[512], out_reg[512];
    /* a split (integer) varying's high halves, per component; -1 none */
    int in_hi[512], out_hi[512];
+   /* a varying in memory (sgx_varying.mem), per component: its word in
+    * the record, -1 none; and whether it is flat (fragment) */
+   int16_t spill_dw[512];
+   bool spill_flat[512];
+   /* vertex: sgx_ov's first o register; -1 none */
+   int spill_ov_out;
+   /* the record address - 4 (vertex: this vertex's; fragment: the
+    * provoking vertex's, then corners A's and B's), made at entry; -1 none */
+   int spill_base, spill_a, spill_b;
+#define SGX_SPILL_OV_AT 508 /* in_reg of sgx_ov's components (fragment) */
 #define SGX_IN_HALF                                                            \
    0x10000 /* in_reg: an F16-iterated component, low bits = its half */
 #define SGX_IN_U8                                                              \
-   0x20000 /* in_reg: a vertex colour component, low bits = 4 * pa + it */
+   0x20000 /* in_reg: a vertex color component, low bits = 4 * pa + it */
 #define SGX_ITER_FRAGCOORD 14 /* list A iterator of gl_FragCoord */
    struct sgx_iter iters[16];
    unsigned n_iters;
@@ -232,25 +242,25 @@ struct sgx_ctx {
    bool face_int; /* ... as (g16 ^ sa) & 1, read only by selects */
    int face_f32;  /* ... as 1.0 / 0.0 (face_int: made when a select needs it) */
    struct sgx_ins *face_and; /* the and that makes face_int */
-   unsigned colour_pa;
+   unsigned color_pa;
    struct sgx_sample *samples[SGX_MAX_SAMPLES];
    unsigned n_dep_states; /* place_constants: dependent state blocks */
    unsigned n_samples;
 
    struct set *skip;        /* NIR instructions the backend doesn't emit */
    struct set *shadow_regs; /* decl_regs read as aliases (find_shadow_regs) */
-   /* the colour as a lowp C10 expression (emit_c10) */
+   /* the color as a lowp C10 expression (emit_c10) */
    struct nir_def *c10_root;
-   /* the colour is a texel or a vec4 uniform as it is, through conversions
-    * (find_colour_source): the def the store reads, the texel, the
+   /* the color is a texel or a vec4 uniform as it is, through conversions
+    * (find_color_source): the def the store reads, the texel, the
     * uniform's constant number (-1 none) */
-   struct nir_def *colour_end;
-   struct nir_tex_instr *colour_tex;
-   int colour_k;
+   struct nir_def *color_end;
+   struct nir_tex_instr *color_tex;
+   int color_k;
    /* emit_color: the raw RGBA8 texel register / the packed literal slot */
-   bool has_colour_raw, has_colour_packed;
-   bool colour_raw_bgra; /* ... already in the colour's byte order */
-   struct sgx_ref colour_raw;
+   bool has_color_raw, has_color_packed;
+   bool color_raw_bgra; /* ... already in the color's byte order */
+   struct sgx_ref color_raw;
    /* the one discard's comparison (p1 directly) */
    struct nir_alu_instr *discard_cmp;
    struct hash_table *proj; /* nir_tex_instr -> its projected varying load */
@@ -322,7 +332,8 @@ enum sgx_debug {
    SGX_DBG_LOOPS = BITFIELD64_BIT(31),
    SGX_DBG_NO_UBO_CLAMP = BITFIELD64_BIT(32),
    SGX_DBG_NO_ANY_LOOPS = BITFIELD64_BIT(33),
-   SGX_DBG_G17_COLOUR = BITFIELD64_BIT(34),
+   SGX_DBG_G17_COLOR = BITFIELD64_BIT(34),
+   SGX_DBG_FS_ANY_LOOPS = BITFIELD64_BIT(35),
    SGX_DBG_NO_TEX_COLOR = BITFIELD64_BIT(16),
    SGX_DBG_NO_PACKED_COLOR = BITFIELD64_BIT(17),
 };

@@ -53,14 +53,14 @@ def load(core="sgx530"):
     return bytes(code), man
 
 
-def machine(code, initialised=True):
+def machine(code, initialized=True):
     mem, regs = Mem(), Regs()
     u = USSE(code, base=0x30000000, mem=mem, regs=regs)
     mem.wr(CTLBLK + 4 * C.SA_SELF, CTLBLK)
     mem.wr(CTLBLK + 4 * C.SA_HOSTCTL, HOSTCTL)
     mem.wr(CTLBLK + 4 * C.SA_KCCBCTL, KCCBCTL)
     mem.wr(CTLBLK + 4 * C.SA_KCCB, KCCB)
-    mem.wr(HOSTCTL + 4 * C.HC_INIT, 1 if initialised else 0)
+    mem.wr(HOSTCTL + 4 * C.HC_INIT, 1 if initialized else 0)
     for i in range(C.PD_TABLE_SLOTS):                 # unused slots hold the firmware PD
         mem.wr(PDTABLE + 4 * i, KPD)
     mem.wr(PDTABLE + 4 * SLOT, CPD)
@@ -112,7 +112,7 @@ def test_static(man):
 
 
 def test_init(code, man):
-    u, mem, regs = machine(code, initialised=False)
+    u, mem, regs = machine(code, initialized=False)
     regs.v[C.CR_BIF_DIR_LIST_BASE0] = KPD
     event(u, man, regs)
     assert mem.rd(HOSTCTL) == 1, "init must set ui32InitStatus"
@@ -127,7 +127,7 @@ def test_init(code, man):
 def test_stage1_named(code, man):
     """the first boot's paths stay on named registers: no SGX545 DPM writes at init"""
     runs = []
-    u, mem, regs = machine(code, initialised=False)
+    u, mem, regs = machine(code, initialized=False)
     event(u, man, regs)
     event(u, man, regs, status=C.EVENT_TIMER)
     runs.append(regs.log)

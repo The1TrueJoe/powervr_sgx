@@ -2,7 +2,7 @@
  * probe: a GLES2 program whose every input comes from the environment, so two
  * captures that differ in exactly one thing can be diffed (tools/decode/diff.py).
  *
- *   PROBE_CLEAR="r g b a"      clear colour                    (0 0 0.5 1)
+ *   PROBE_CLEAR="r g b a"      clear color                    (0 0 0.5 1)
  *   PROBE_COLOR="r g b a"      uniform the fragment shader writes (0 1 0 1)
  *   PROBE_UARRAY=n             a uniform "vec4 u[n]" set to u[i] = (i/n, 1-i/n, (i%4)/4, 1)
  *   PROBE_VERTS="x0 y0 ..."    triangle vertices, clip space, any multiple of 3
@@ -42,7 +42,7 @@
  *   PROBE_NOSCISSOR2=1         glDisable(SCISSOR_TEST) before every draw after the first
  *   PROBE_FLUSHMID=n           before every draw after the first: 1 glFlush, 2 glFinish,
  *                              3 glReadPixels of one pixel (a render split mid-frame)
- *   PROBE_SECOND="z r g b a"   every draw after the first at clip z, in this colour (needs PROBE_Z)
+ *   PROBE_SECOND="z r g b a"   every draw after the first at clip z, in this color (needs PROBE_Z)
  *   PROBE_DEPTH2="func mask"   glDepthFunc, glDepthMask before every draw after the first (GL enum, 0/1)
  *   PROBE_BLEND2="src dst"     glEnable(BLEND), glBlendFunc likewise
  * Textures (PROBE_TEX >= 1; all units the same):
@@ -69,12 +69,12 @@
  *   PROBE_EXTS=1               print GL_VERSION, GL_RENDERER and GL_EXTENSIONS, then exit
  *
  * Render to texture (the triangle pass goes into an FBO, the window samples it):
- *   PROBE_FBO="w h fmt"        colour texture rgba8888 rgb565 rgba4444 rgba5551 rgb888
+ *   PROBE_FBO="w h fmt"        color texture rgba8888 rgb565 rgba4444 rgba5551 rgb888
  *   PROBE_FBODS="d s"          depth / stencil renderbuffers (16 0, 0 8, 24 8 = packed)
  *   PROBE_FBOCLEAR="r g b a"   the window's clear in the sampling pass   (0.2 0.2 0.2 1)
  *   PROBE_QUAD="x0 y0 x1 y1"   the window quad that samples the FBO      (-0.75 -0.75 0.75 0.75)
  *   PROBE_FBOREENTER="x0 y0 x1 y1 x2 y2 z r g b a"  after sampling once, draw this triangle
- *                              (at clip z, colour) into the FBO again without a clear,
+ *                              (at clip z, color) into the FBO again without a clear,
  *                              then sample again: the FBO's depth must survive the window render
  *
  * Marks each phase in the pvrtrace log through pvrtrace_note when the tracer is loaded.
@@ -490,7 +490,7 @@ static int teximage(const char *fmt, int w, int h, int level, int face, void *te
 	return 1;
 }
 
-/* PROBE_FBO: a w x h colour texture (and PROBE_FBODS renderbuffers) bound as the draw target */
+/* PROBE_FBO: a w x h color texture (and PROBE_FBODS renderbuffers) bound as the draw target */
 static int fbo_setup(void)
 {
 	long v[3];
@@ -871,7 +871,7 @@ int main(void)
 	for (int a = 0; a <= na; a++)
 		glEnableVertexAttribArray(a);
 	for (int fr = 0; fr < frames; fr++) {
-	/* PROBE_FRAMES: frame fr clears to the clear colour with red = fr / frames */
+	/* PROBE_FRAMES: frame fr clears to the clear color with red = fr / frames */
 	if (frames > 1)
 		clear[0] = (float)fr / frames;
 	note("clear");
@@ -946,7 +946,7 @@ int main(void)
 		snapshot();	/* the finished frame, as the replay's reference */
 	note("readback");
 	glReadPixels(w / 2, h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
-	printf("probe: %dx%d centre rgba(%d,%d,%d,%d) glerr %#x\n", w, h, px[0], px[1], px[2], px[3],
+	printf("probe: %dx%d center rgba(%d,%d,%d,%d) glerr %#x\n", w, h, px[0], px[1], px[2], px[3],
 	       glGetError());
 	if (out) {
 		unsigned char *img = malloc((size_t)w * h * 4);
