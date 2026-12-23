@@ -4925,34 +4925,53 @@ tex_size_f(nir_builder *b, nir_tex_instr *tex, unsigned c)
    return nir_i2f32(b, nir_channel(b, nir_get_texture_size(b, tex), c));
 }
 
-/* a cube sample's LOD from the direction's derivatives dx, dy (32-bit) on
- * the face whose signed axis is n (cube_face): the face coordinates d/|ma|
- * change by (dx - d (dx.n)/|ma|) / |ma|; log2 of the longer change times
- * half the face's width (lower_dep_lod) */
+/* a cube sample's LOD from the direction's derivatives dx, dy (32-bit):
+ * the face coordinates d/|ma| change by (dx - d tx) / |ma|, tx = dx_m / d_m
+ * along the major axis m; log2 of the longer change times half the face's
+ * width (lower_dep_lod).  rma2: 1 / ma^2 */
+static nir_def *
+cube_lod_t(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *dx,
+           nir_def *dy, nir_def *tx, nir_def *ty, nir_def *rma2)
+{
+   nir_def *px = nir_ffma(b, coord, nir_replicate(b, nir_fneg(b, tx), 3), dx);
+   nir_def *py = nir_ffma(b, coord, nir_replicate(b, nir_fneg(b, ty), 3), dy);
+   nir_def *rho = nir_fmax(b, nir_fdot(b, px, px), nir_fdot(b, py, py));
+   nir_def *k = nir_fmul_imm(b, tex_size_f(b, tex, 0), 0.5);
+
+   return nir_fmul_imm(
+      b, nir_flog2(b, nir_fmul(b, nir_fmul(b, rho, rma2), nir_fmul(b, k, k))),
+      0.5);
+}
+
+/* (the major axis as the face's signed axis n, cube_face) */
 static nir_def *
 cube_lod_n(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *dx,
            nir_def *dy, nir_def *n)
 {
    nir_def *rma = nir_frcp(b, nir_fdot(b, coord, n));
-   nir_def *tx = nir_fneg(b, nir_fmul(b, nir_fdot(b, dx, n), rma));
-   nir_def *ty = nir_fneg(b, nir_fmul(b, nir_fdot(b, dy, n), rma));
-   nir_def *px = nir_ffma(b, coord, nir_replicate(b, tx, 3), dx);
-   nir_def *py = nir_ffma(b, coord, nir_replicate(b, ty, 3), dy);
-   nir_def *rho = nir_fmax(b, nir_fdot(b, px, px), nir_fdot(b, py, py));
-   nir_def *k = nir_fmul(b, nir_fmul_imm(b, tex_size_f(b, tex, 0), 0.5), rma);
 
-   return nir_fmul_imm(b, nir_flog2(b, nir_fmul(b, rho, nir_fmul(b, k, k))),
-                       0.5);
+   return cube_lod_t(b, tex, coord, dx, dy,
+                     nir_fmul(b, nir_fdot(b, dx, n), rma),
+                     nir_fmul(b, nir_fdot(b, dy, n), rma),
+                     nir_fmul(b, rma, rma));
 }
 
+/* (the major axis as d masked to it, g: dx_m / d_m = dx.g / ma^2) */
 static nir_def *
 cube_lod(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *dx,
          nir_def *dy)
 {
-   nir_def *n, *u, *v;
+   nir_def *a = nir_fabs(b, coord);
+   nir_def *ma =
+      nir_fmax(b, nir_fmax(b, nir_channel(b, a, 0), nir_channel(b, a, 1)),
+               nir_channel(b, a, 2));
+   nir_def *m = nir_b2f32(b, nir_fge(b, a, nir_replicate(b, ma, 3)));
+   nir_def *g = nir_fmul(b, coord, m);
+   nir_def *rma2 = nir_frcp(b, nir_fmul(b, ma, ma));
 
-   cube_face(b, coord, &n, &u, &v);
-   return cube_lod_n(b, tex, coord, dx, dy, n);
+   return cube_lod_t(b, tex, coord, dx, dy,
+                     nir_fmul(b, nir_fdot(b, dx, g), rma2),
+                     nir_fmul(b, nir_fdot(b, dy, g), rma2), rma2);
 }
 
 /* a 2D or 3D sample's LOD from the coordinate's derivatives dx, dy
