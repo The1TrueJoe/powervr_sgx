@@ -1605,14 +1605,16 @@ cmp_varying(const void *a, const void *b)
    return (int)x->data.location_frac - (int)y->data.location_frac;
 }
 
-/* Whether an integer varying keeps two rows: at full width every one does
- * (all highp there); a narrowing layout goes by a packed slot's own
- * precision (sgx_split_integer_varying_narrowing) */
+/* Whether a varying keeps two rows: at full width every integer does (all
+ * highp there); a narrowing layout goes by a packed slot's own precision
+ * (sgx_split_integer_varying_narrowing).  A highp flat float does in
+ * both (sgx_split_flat_float). */
 static bool
 split_integer(const nir_variable *var, bool narrow)
 {
-   return narrow ? sgx_split_integer_varying_narrowing(var)
-                 : sgx_split_integer_varying(var);
+   return (narrow ? sgx_split_integer_varying_narrowing(var)
+                  : sgx_split_integer_varying(var)) ||
+          sgx_split_flat_float(var);
 }
 
 /* The varyings' sets.  sprite: a fragment shader that reads gl_PointCoord
