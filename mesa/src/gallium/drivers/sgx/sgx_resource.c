@@ -385,6 +385,9 @@ sgx_resource_get_handle(struct pipe_screen *pscreen, struct pipe_context *pctx,
    if (!sgxws_bo_valid(&res->bo) || res->texture || res->wrapped ||
        !res->pitch || !shareable(prsc))
       return false;
+   /* a held clear (sgx_draw.c), before another process reads it */
+   if (pctx)
+      sgx_lazy_apply(sgx_context(pctx), res);
    whandle->stride = res->stride;
    whandle->offset = 0;
    whandle->modifier = DRM_FORMAT_MOD_LINEAR;
@@ -894,6 +897,7 @@ sgx_resource_destroy(struct pipe_screen *pscreen, struct pipe_resource *prsc)
     * frame short and waiting for the GPU to go idle (glamor frees a texture
     * or two a draw). */
    simple_mtx_lock(&screen->lock);
+   sgx_lazy_forget(screen, res);
    if (in_frame(screen, res) && sgxws_target_bo(screen->hw) != &res->bo &&
        screen->doomed_bytes + doomed_size(res) <= SGX_DOOMED_MAX) {
       if (screen->n_doomed == screen->max_doomed) {
@@ -1358,6 +1362,9 @@ sgx_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
    uint8_t *base;
    uint32_t stride;
 
+   /* a held clear of it (sgx_draw.c), or of it as a depth/stencil buffer */
+   if (prsc->target != PIPE_BUFFER)
+      sgx_lazy_apply(ctx, res);
    /* a volume whose layer the framebuffer renders into: what was rendered
     * there goes into the layer first */
    if (ctx->vol_target == prsc && !(usage & PIPE_MAP_UNSYNCHRONIZED))
@@ -1833,8 +1840,11 @@ sgx_resource_vol_store(struct sgx_context *ctx)
    ctx->vol_dirty = false;
 }
 
-/* a 1D or 2D depth texture, or an array of them: its ZLS buffer holds one
- * level's layer at a time */
+/* a 1D, 2D, rectangle or cube depth texture, or an array of 1D or 2D ones:
+ * its ZLS buffer holds one level's layer (a cube's face) at a time.  A
+ * render into a rectangle's or a cube face's depth never reached the
+ * sampled copy before (piglit tex-miplevel-selection 2DRectShadow and
+ * CubeShadow compared with stale depth) */
 static bool
 zls_texture(const struct sgx_resource *res)
 {
@@ -1842,7 +1852,8 @@ zls_texture(const struct sgx_resource *res)
 
    return res->data && sgx_tex_depth(res->base.format) &&
           (t == PIPE_TEXTURE_1D || t == PIPE_TEXTURE_1D_ARRAY ||
-           t == PIPE_TEXTURE_2D || t == PIPE_TEXTURE_2D_ARRAY);
+           t == PIPE_TEXTURE_2D || t == PIPE_TEXTURE_2D_ARRAY ||
+           t == PIPE_TEXTURE_RECT || t == PIPE_TEXTURE_CUBE);
 }
 
 /* A depth texture a render stored into: the depth is in its ZLS buffer
@@ -1869,6 +1880,7 @@ sgx_resource_zls_attach(struct sgx_context *ctx, struct sgx_resource *res,
    if ((level == res->zls_level && layer == res->zls_layer) ||
        !zls_texture(res))
       return;
+   sgx_lazy_apply(ctx, res);
    /* what was rendered into the other level or layer goes into the
     * texture, then the buffer takes this one's depth for the next render
     * to load (tex-miplevel-selection's shadow samplers) */

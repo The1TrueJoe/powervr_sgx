@@ -19,6 +19,7 @@
 #include "util/os_time.h"
 #include "util/u_inlines.h"
 #include "util/u_math.h"
+#include "util/u_memory.h"
 #include "util/u_prim.h"
 #include "util/u_prim_restart.h"
 
@@ -229,6 +230,229 @@ frame_samples(const struct sgx_context *ctx)
    return MAX3(res ? res->nr_samples : 1, cbuf->nr_samples, 1);
 }
 
+/*
+ * Lazy clears (#72).  A clear of all of a render target no render is being
+ * recorded into was a render of its own: it stored the whole target, and the
+ * next render into it loaded it back.  Wine's Direct3D clears a target,
+ * switches to another and draws into the first later (canteroman's
+ * Minecraft Legacy log: 3 of 4 renders a frame held only a clear).  The
+ * clear is now held on the resource (sgx_resource.lazy): the next render into
+ * the target starts with it and loads nothing it clears (begin_frame), and
+ * whatever reads the target, or the depth/stencil buffer cleared with it,
+ * makes it a render of its own first (sgx_lazy_apply): sampling, maps,
+ * blits and copies, another target's render with that depth buffer, a
+ * fence or the end of a frame.
+ */
+static bool begin_frame(struct sgx_context *ctx, bool zs_cleared);
+static unsigned planar_planes(const struct sgx_context *ctx);
+
+/* forget a held clear; with the lock held */
+static void
+lazy_drop(struct sgx_screen *screen, struct sgx_lazy_clear *l)
+{
+   for (unsigned i = 0; i < screen->n_lazy; i++) {
+      if (screen->lazy[i] == l) {
+         screen->lazy[i] = screen->lazy[--screen->n_lazy];
+         break;
+      }
+   }
+   l->res->lazy = NULL;
+   if (l->zs && l->zs->lazy_owner == l->res)
+      l->zs->lazy_owner = NULL;
+   free(l);
+}
+
+/* a held clear as a render of its own, into the framebuffer it was made
+ * with; with the lock held */
+static void
+lazy_apply(struct sgx_context *ctx, struct sgx_lazy_clear *l)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+   struct sgx_lazy_clear c = *l;
+   struct pipe_framebuffer_state fb = ctx->framebuffer;
+   unsigned rt_index = ctx->rt_index, rt_plane = ctx->rt_plane;
+
+   lazy_drop(screen, l);
+   SGX_DBG(SYNC, "held clear of %s %ux%u: a render of its own\n",
+           util_format_short_name(c.cformat), c.width, c.height);
+   memset(&ctx->framebuffer, 0, sizeof(ctx->framebuffer));
+   ctx->framebuffer.width = c.width;
+   ctx->framebuffer.height = c.height;
+   ctx->framebuffer.nr_cbufs = 1;
+   ctx->framebuffer.cbufs[0].texture = &c.res->base;
+   ctx->framebuffer.cbufs[0].format = c.cformat;
+   if (c.zs) {
+      ctx->framebuffer.zsbuf.texture = &c.zs->base;
+      ctx->framebuffer.zsbuf.format = c.zformat;
+   }
+   ctx->rt_index = ctx->rt_plane = 0;
+   if (begin_frame(ctx, c.zs != NULL)) {
+      unsigned n0 = sgxws_frame_objects(ctx->hw);
+
+      sgxws_clear(ctx->hw, c.rgba, c.depth, c.depth_on, c.wmask, c.stencil);
+      ctx->frame_clears += sgxws_frame_objects(ctx->hw) - n0;
+   }
+   ctx->framebuffer = fb;
+   ctx->rt_index = rt_index;
+   ctx->rt_plane = rt_plane;
+   ctx->stats.lz_alone++;
+}
+
+/* res's held clear, or the one that clears it as a depth/stencil buffer, as
+ * a render of its own: before res is read */
+void
+sgx_lazy_apply(struct sgx_context *ctx, struct sgx_resource *res)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+
+   if (!res || (!res->lazy && !res->lazy_owner))
+      return;
+   simple_mtx_lock(&screen->lock);
+   if (!res->lazy && res->lazy_owner)
+      res = res->lazy_owner;
+   if (res->lazy)
+      lazy_apply(ctx, res->lazy);
+   simple_mtx_unlock(&screen->lock);
+}
+
+/* every held clear, at a fence or the end of a frame */
+void
+sgx_lazy_apply_all(struct sgx_context *ctx)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+
+   if (!screen->n_lazy)
+      return;
+   simple_mtx_lock(&screen->lock);
+   while (screen->n_lazy)
+      lazy_apply(ctx, screen->lazy[0]);
+   simple_mtx_unlock(&screen->lock);
+}
+
+/* res is being destroyed: its held clear goes, and a held clear of it as a
+ * depth/stencil buffer clears color only; with the lock held */
+void
+sgx_lazy_forget(struct sgx_screen *screen, struct sgx_resource *res)
+{
+   if (res->lazy)
+      lazy_drop(screen, res->lazy);
+   if (res->lazy_owner) {
+      struct sgx_lazy_clear *l = res->lazy_owner->lazy;
+
+      if (l && l->zs == res) {
+         l->zs = NULL;
+         l->depth_on = false;
+         l->stencil = -1;
+      }
+      res->lazy_owner = NULL;
+   }
+}
+
+/* can this clear be held (lazy_hold): all of a plain 2D render target's
+ * level 0 color, no render being recorded into it, and of a bound
+ * depth/stencil buffer all or nothing (zs_touched); with the lock held */
+static bool
+lazy_can_hold(struct sgx_context *ctx, bool scissored, unsigned wmask,
+              bool zs_cleared, bool zs_touched)
+{
+   const struct pipe_surface *cbuf = sgx_cbuf(ctx);
+   const struct pipe_surface *zsb = &ctx->framebuffer.zsbuf;
+   struct sgx_resource *res, *zs;
+
+   if ((sgx_drv_debug & SGX_DEBUG_NO_LAZY_CLEAR) ||
+       sgx_screen(ctx->base.screen)->core->host_tiled || scissored ||
+       wmask != 0xf || !cbuf->texture || ctx->rt_plane ||
+       planar_planes(ctx) || !ctx->framebuffer.width ||
+       !ctx->framebuffer.height)
+      return false;
+   res = sgx_resource(cbuf->texture);
+   if ((res->base.target != PIPE_TEXTURE_2D &&
+        res->base.target != PIPE_TEXTURE_RECT) ||
+       cbuf->level || cbuf->first_layer || cbuf->nr_samples > 1 ||
+       res->base.nr_samples > 1 || res->wrapped || res->shared ||
+       res->scanout || res->plane_format ||
+       (res->base.bind & (PIPE_BIND_SCANOUT | PIPE_BIND_SHARED |
+                          PIPE_BIND_DISPLAY_TARGET)) ||
+       (sgx_recording(ctx) && ctx->recording == res))
+      return false;
+   if (!zsb->texture || !zs_touched)
+      return true;
+   zs = sgx_resource(zsb->texture);
+   return zs_cleared && !zsb->level && !zsb->first_layer &&
+          (zs->base.target == PIPE_TEXTURE_2D ||
+           zs->base.target == PIPE_TEXTURE_RECT) &&
+          zs->base.nr_samples <= 1 && !zs->wrapped && !zs->shared;
+}
+
+/* hold the clear on the bound render target (lazy_can_hold said it may);
+ * false: it wasn't, the caller clears now.  With the lock held. */
+static bool
+lazy_hold(struct sgx_context *ctx, const float rgba[4], float depth,
+          bool depth_on, unsigned wmask, int stencil, bool zs_touched)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+   const struct pipe_surface *cbuf = sgx_cbuf(ctx);
+   struct sgx_resource *res = sgx_resource(cbuf->texture);
+   /* the depth/stencil buffer this clear clears (all of it), if any */
+   struct sgx_resource *zs = ctx->framebuffer.zsbuf.texture && zs_touched
+                                ? sgx_resource(ctx->framebuffer.zsbuf.texture)
+                                : NULL;
+   struct sgx_lazy_clear *l = res->lazy;
+
+   /* another target's held clear of this depth/stencil buffer: this one
+    * clears all of it again, so that one clears its color only */
+   if (zs && zs->lazy_owner && zs->lazy_owner != res && zs->lazy_owner->lazy) {
+      struct sgx_lazy_clear *o = zs->lazy_owner->lazy;
+
+      o->zs = NULL;
+      o->depth_on = false;
+      o->stencil = -1;
+      zs->lazy_owner = NULL;
+   }
+   /* held already: cleared again, nothing read it in between.  A held
+    * clear of another depth/stencil buffer is done first; one of the same
+    * buffer, or color with none bound now, is replaced. */
+   if (l && l->zs && zs && l->zs != zs) {
+      lazy_apply(ctx, l);
+      l = NULL;
+   }
+   if (l && (l->cformat != cbuf->format || l->width != ctx->framebuffer.width ||
+             l->height != ctx->framebuffer.height)) {
+      lazy_apply(ctx, l);
+      l = NULL;
+   }
+   if (l) {
+      ctx->stats.lz_replaced++;
+   } else {
+      if (screen->n_lazy == ARRAY_SIZE(screen->lazy))
+         lazy_apply(ctx, screen->lazy[0]);
+      l = CALLOC_STRUCT(sgx_lazy_clear);
+      if (!l)
+         return false;
+      l->res = res;
+      l->stencil = -1;
+      res->lazy = l;
+      screen->lazy[screen->n_lazy++] = l;
+   }
+   l->cformat = cbuf->format;
+   l->width = ctx->framebuffer.width;
+   l->height = ctx->framebuffer.height;
+   memcpy(l->rgba, rgba, sizeof(l->rgba));
+   l->wmask = wmask;
+   if (zs) {
+      l->zs = zs;
+      l->zformat = ctx->framebuffer.zsbuf.format;
+      l->depth = depth;
+      l->depth_on = depth_on;
+      l->stencil = stencil;
+      zs->lazy_owner = res;
+   }
+   ctx->stats.lz_held++;
+   SGX_DBG(SYNC, "clear of %s %ux%u held for its next render\n",
+           util_format_short_name(cbuf->format), l->width, l->height);
+   return true;
+}
+
 /* A frame whose depth/stencil buffer is unbound (Wine's draws with depth
  * off, #72) goes on rather than ending: draws without one neither test nor
  * write depth or stencil (depth_func, build_stencil), so the tiles keep the
@@ -307,6 +531,40 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
     * samples, not only the resource's: EXT_multisampled_render_to_texture
     * renders 4x into the surface of a 1-sample texture (frame_samples) */
    t.samples = frame_samples(ctx);
+   /* held clears (lazy_hold): another target's of this depth/stencil buffer
+    * is done first; this target's starts the render, which then loads
+    * neither the color nor a depth/stencil buffer it clears */
+   struct sgx_lazy_clear fold;
+   bool folding = false;
+
+   if (screen->n_lazy) {
+      struct sgx_resource *z =
+         ctx->framebuffer.zsbuf.texture
+            ? sgx_resource(ctx->framebuffer.zsbuf.texture)
+            : NULL;
+
+      if (z && z->lazy_owner && z->lazy_owner != target_res &&
+          z->lazy_owner->lazy)
+         lazy_apply(ctx, z->lazy_owner->lazy);
+      if (target_res->lazy) {
+         struct sgx_lazy_clear *l = target_res->lazy;
+
+         if (!(sgx_recording(ctx) && ctx->recording == target_res) &&
+             !level && !layer && !ctx->rt_plane && t.samples == 1 &&
+             l->cformat == cbuf->format && l->width == rw &&
+             l->height == rh &&
+             (!l->zs || (l->zs == z && !ctx->framebuffer.zsbuf.level &&
+                         !ctx->framebuffer.zsbuf.first_layer &&
+                         ctx->framebuffer.zsbuf.format == l->zformat))) {
+            fold = *l;
+            folding = true;
+            lazy_drop(screen, l);
+            zs_cleared |= fold.zs != NULL;
+         } else {
+            lazy_apply(ctx, l);
+         }
+      }
+   }
    rt = get_rt(ctx, rw, rh, t.va, t.samples);
    if (!rt)
       return false;
@@ -378,6 +636,16 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
    if (zs && zs->zls_invalid) {
       zs->zls_invalid = false;
       sgxws_zls_nostore(ctx->hw, false);
+   }
+   if (folding) {
+      unsigned n0 = sgxws_frame_objects(ctx->hw);
+
+      sgxws_clear(ctx->hw, fold.rgba, fold.depth, fold.depth_on, fold.wmask,
+                  fold.stencil);
+      ctx->frame_clears += sgxws_frame_objects(ctx->hw) - n0;
+      ctx->stats.lz_folded++;
+      SGX_DBG(SYNC, "held clear of %s %ux%u starts its render\n",
+              util_format_short_name(fold.cformat), fold.width, fold.height);
    }
    return true;
 }
@@ -580,7 +848,13 @@ clear_one(struct pipe_context *pctx, unsigned buffers,
        (clear_stencil && stencil_clear_mask == 0xff));
 
    simple_mtx_lock(&screen->lock);
-   if (begin_frame(ctx, zs_cleared)) {
+   /* all of a target no render is being recorded into: held (lazy_hold) */
+   bool zs_touched =
+      have_depth && ((buffers & PIPE_CLEAR_DEPTH) || clear_stencil);
+   bool hold = lazy_can_hold(ctx, scissor_state != NULL, wmask, zs_cleared,
+                             zs_touched);
+
+   if (hold || begin_frame(ctx, zs_cleared)) {
       static const float black[4];
 
       /* A render that loads no depth starts at 1.0 (render details +0x40):
@@ -632,16 +906,23 @@ clear_one(struct pipe_context *pctx, unsigned buffers,
             }
          }
       }
-      unsigned n0 = sgxws_frame_objects(ctx->hw);
-
       /* (GL's stencil clear value is masked to the buffer's bits: gallium
        * hands it sign-extended from glClearStencil's GLint, and a negative
        * one is sgxws_clear's "leave the stencil" -1: dEQP's
        * depth_stencil_clear.depth_stencil clears 0xffff..c0, reads 0) */
-      sgxws_clear(ctx->hw, (buffers & PIPE_CLEAR_COLOR0) ? rgba : black,
-                  (float)depth, have_depth && (buffers & PIPE_CLEAR_DEPTH),
-                  wmask, clear_stencil ? (int)(stencil & 0xff) : -1);
-      ctx->frame_clears += sgxws_frame_objects(ctx->hw) - n0;
+      const float *cv = (buffers & PIPE_CLEAR_COLOR0) ? rgba : black;
+      bool depth_on = have_depth && (buffers & PIPE_CLEAR_DEPTH);
+      int sv = clear_stencil ? (int)(stencil & 0xff) : -1;
+
+      if (!hold ||
+          !lazy_hold(ctx, cv, (float)depth, depth_on, wmask, sv, zs_touched)) {
+         if (!hold || begin_frame(ctx, zs_cleared)) {
+            unsigned n0 = sgxws_frame_objects(ctx->hw);
+
+            sgxws_clear(ctx->hw, cv, (float)depth, depth_on, wmask, sv);
+            ctx->frame_clears += sgxws_frame_objects(ctx->hw) - n0;
+         }
+      }
    }
    simple_mtx_unlock(&screen->lock);
 }
@@ -3846,7 +4127,12 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          fprintf(stderr, "\n");
       }
       for (unsigned i = 0; i < d.fs->n_douti; i++) {
-         unsigned unit = d.fs->douti_tex[i];
+         /* slot: the state's; past SGX_N16_PLANE1_UNIT, plane 1 of a
+          * tex_n16_pds unit's copy, read with that unit's view */
+         unsigned slot = d.fs->douti_tex[i], unit = slot;
+
+         if (unit > SGX_N16_PLANE1_UNIT)
+            unit -= SGX_N16_PLANE1_UNIT;
          struct pipe_sampler_view *view = unit ? ctx->views[unit - 1] : NULL;
 
          if (!unit)
@@ -3864,28 +4150,37 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
 
          bool near = fs->srgb_near >> (unit - 1) & 1;
 
-         if (!sv->words_valid || sv->words_sampler != sid ||
-             sv->words_va != tr->bo.va || sv->words_cube0_va != tr->cube0.va ||
-             sv->words_near != near) {
-            sgx_tex_words(view, smp, sv->words, near, false);
-            sv->words_near = near;
-            sv->words_sampler = sid;
-            sv->words_va = tr->bo.va;
-            sv->words_cube0_va = tr->cube0.va;
-            sv->words_valid = true;
+         if (fs->n16_pds >> (unit - 1) & 1) {
+            /* the copy's state, as its dependent reads take it */
+            sgx_tex_words(view, smp, tex[slot - 1], false, true);
+            if (slot != unit)
+               tex[slot - 1][2] +=
+                  (uint32_t)sgx_tex_srgb16_stride(view->texture);
+         } else {
+            if (!sv->words_valid || sv->words_sampler != sid ||
+                sv->words_va != tr->bo.va ||
+                sv->words_cube0_va != tr->cube0.va || sv->words_near != near) {
+               sgx_tex_words(view, smp, sv->words, near, false);
+               sv->words_near = near;
+               sv->words_sampler = sid;
+               sv->words_va = tr->bo.va;
+               sv->words_cube0_va = tr->cube0.va;
+               sv->words_valid = true;
+            }
+            memcpy(tex[slot - 1], sv->words, sizeof(sv->words));
          }
-         memcpy(tex[unit - 1], sv->words, sizeof(sv->words));
          tr->use_seq = sgxws_next_seq(ctx->hw);
          sampled |= 1u << (unit - 1);
          SGX_DBG(DRAW,
-                 "  sample (PDS) %u: unit %u %s %ux%u target %u levels %u-%u, %s, state %08x %08x %08x %08x\n",
-                 i, unit - 1, util_format_short_name(view->format),
+                 "  sample (PDS) %u: unit %u%s %s %ux%u target %u levels %u-%u, %s, state %08x %08x %08x %08x\n",
+                 i, unit - 1, slot != unit ? " plane 1" : "",
+                 util_format_short_name(view->format),
                  view->texture->width0, view->texture->height0,
                  view->texture->target, view->u.tex.first_level,
                  view->u.tex.last_level,
                  sgx_resource(view->texture)->texture ? "texture" : "render target",
-                 tex[unit - 1][0], tex[unit - 1][1], tex[unit - 1][2],
-                 tex[unit - 1][3]);
+                 tex[slot - 1][0], tex[slot - 1][1], tex[slot - 1][2],
+                 tex[slot - 1][3]);
       }
       d.tex = (const uint32_t (*)[4])tex;
    } else {
@@ -4398,17 +4693,26 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
     * that samples them (sgx_resource_zls_for_sampling) */
    /* (up to the highest unit bound, not every slot: a draw looked at all
     * 128 of each, 15% of this function's own time in Quake 3) */
+   /* and held clears of textures it samples (lazy_hold), first */
+   bool lazy = sgx_screen(pctx->screen)->n_lazy;
+
    for (unsigned i = 0; i < ctx->n_views; i++) {
       if (ctx->views[i] && ctx->views[i]->texture &&
-          ctx->views[i]->target != PIPE_BUFFER)
+          ctx->views[i]->target != PIPE_BUFFER) {
+         if (lazy)
+            sgx_lazy_apply(ctx, sgx_resource(ctx->views[i]->texture));
          sgx_resource_zls_for_sampling(ctx,
                                        sgx_resource(ctx->views[i]->texture));
+      }
    }
    for (unsigned i = 0; i < ctx->n_vs_views; i++) {
       if (ctx->vs_views[i] && ctx->vs_views[i]->texture &&
-          ctx->vs_views[i]->target != PIPE_BUFFER)
+          ctx->vs_views[i]->target != PIPE_BUFFER) {
+         if (lazy)
+            sgx_lazy_apply(ctx, sgx_resource(ctx->vs_views[i]->texture));
          sgx_resource_zls_for_sampling(ctx,
                                        sgx_resource(ctx->vs_views[i]->texture));
+      }
    }
    if (ctx->stats.on)
       t = os_time_get_nano();
