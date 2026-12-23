@@ -672,9 +672,17 @@ turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
     store, a load and a wait each trip of a fragment loop with no bound;
   - `SGX_DEBUG=cubelod`: `tex-miplevel-selection` `texture() Cube` and
     `GL2:texture() Cube` (class A, one subtest each). A cube sample of a
-    varying is the PDS's, and the hardware takes its LOD from the face
-    coordinates of the quad's pixels, a level high in a quad across a face
-    edge. With the switch the program works the LOD out (`cube_lod`):
+    varying is the PDS's, and the hardware's cube LOD is coarse at large
+    derivatives. Measured on a CE5300 board against the exact LOD (the
+    derivative of the face coordinates), with 2 to 4 pixel rectangles on a
+    32 cube: about 1% of pixels miss at LOD 1 and 45% at LOD 4. The rate
+    is the same in quads that are fully covered and on one face as in
+    partly covered or face-crossing ones, so neither coverage nor seams
+    predict a miss, and no test cheaper than the program's own LOD does.
+    A face edge alone doesn't move it: with a quad's edge cutting any one
+    pixel, the hardware read the right level. piglit's small cubes at high
+    levels are that regime. With the switch the program works the LOD out
+    (`cube_lod`):
     about 28 instructions where the PDS sampled alone, 857 → 116 fps on a
     cube-only fill of nearest mipmapped cubes (#525). It touches desktop
     GL's mipmapped cubes without seamless filtering, and ES's with both
