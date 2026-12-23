@@ -14,10 +14,14 @@ microkernel source. A new core is added as data in each of them, not by copying 
 | Core | ISA | Example hardware | Status |
 |---|---|---|---|
 | SGX545 | USSE | Intel Cedarview (Atom N2600, N2800, D2500, D2550, D2700); Intel Atom CE5300/CE5310; Intel Clover Trail (Atom Z2760) | Supported |
-| SGX535 | USSE | Intel Poulsbo (GMA 500), Apple A4 | Wanted |
-| SGX530 | USSE | TI OMAP3, TI AM335x and AM3517 | In bring-up on an OMAP3630 board; fact sheet: [cores/sgx530.md](cores/sgx530.md); a host-tiled 3D path proposal: [cores/sgx530-host-tiling.md](cores/sgx530-host-tiling.md) |
+| SGX535 | USSE | Intel CE4100, Intel Poulsbo (GMA 500), Apple A4 | Bring-up on a CE4100 |
+| SGX530 | USSE | TI OMAP3, TI AM335x and AM3517 | Experimental, on an OMAP3630 board; fact sheet: [cores/sgx530.md](cores/sgx530.md); a host-tiled 3D path proposal: [cores/sgx530-host-tiling.md](cores/sgx530-host-tiling.md) |
 | SGX540 | USSE | TI OMAP4 | Wanted |
-| SGX543, SGX544, SGX554 | USSE2 | TI OMAP5 and AM57xx, Allwinner A31 and A83T, some MediaTek SoCs | Wanted; needs USSE2 support in the compiler and assembler |
+| SGX544 | USSE2 | Allwinner A31 and A83T, TI OMAP5 and AM57xx | Experimental, being ported; needs USSE2 support in the compiler and assembler |
+| SGX543, SGX554 | USSE2 | Some MediaTek SoCs | Wanted; share the SGX544's USSE2 work |
+
+The tiers, what each core does today, and the rules for shared code are in
+[CORES.md](../CORES.md).
 
 A new board of a core already supported is only platform glue, and gets a note instead of
 a row: [cores/clovertrail.md](cores/clovertrail.md) is the SGX545 of Intel Clover Trail
@@ -114,6 +118,8 @@ stage.
    core can be accepted in the kernel before it draws anything, as long as what it claims
    is tested.
 3. Attach the hardware evidence each guide asks for to your pull request.
+4. Land it on `dev` as you go, gated, on `core/<core>/<topic>` branches. [CORES.md](../CORES.md)
+   has the bars a core passes to move from bring-up to experimental to supported.
 
 ## Owners
 

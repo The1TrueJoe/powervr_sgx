@@ -29,9 +29,9 @@
 
 This is an out-of-tree driver stack for the PowerVR **SGX** GPUs, all built from this
 repository. It brings hardware 3D to old Intel Atom netbooks and nettops with **Cedarview**
-graphics (GMA 3600/3650) and to **Intel Atom CE5300** boards, with the **SGX530** in TI's
-OMAP3630 in bring-up. No Intel or Imagination binary is needed anywhere: not in the kernel, the
-firmware or userspace.
+graphics (GMA 3600/3650) and to **Intel Atom CE5300** boards. The **SGX530**, **SGX544** and
+**SGX535** are being brought up beside it ([the cores](docs/CORES.md)). No Intel or
+Imagination binary is needed anywhere: not in the kernel, the firmware or userspace.
 
 ## Quick start
 
@@ -56,8 +56,13 @@ to remove it all again.
 | SGX545 | Intel Cedarview: Atom N2600, N2800, D2500, D2550, D2700 | **Supported.** Debian 13 packages |
 | SGX545 | Intel Atom CE5300 / CE5310 | **Supported** |
 | SGX545 | Intel Clover Trail: Atom Z2760 | **Works**, tested on an HP ElitePad 900; manual setup ([notes](https://github.com/The1TrueJoe/powervr_sgx/blob/dev/docs/porting/cores/clovertrail.md)) |
-| SGX530 | TI OMAP3 (OMAP3430, OMAP3630, DM3730), AM335x, AM3517 | **In bring-up** on the OMAP3630 test board; not usable yet ([notes](docs/porting/cores/sgx530.md)) |
-| SGX535, SGX540, SGX543, SGX544, SGX554 | Intel Poulsbo, TI OMAP4/5, Allwinner A31/A83T, and others | Wanted: see [Contributing](#contributing) |
+| SGX530 | TI OMAP3 (OMAP3430, OMAP3630, DM3730), AM335x, AM3517 | **Experimental**, off by default: OpenGL ES 2.0 in part, on an OMAP3630 board ([notes](docs/porting/cores/sgx530.md)) |
+| SGX544 | Allwinner A31, A83T; TI OMAP5, AM57xx | **Experimental**: being ported, not in the packages yet |
+| SGX535 | Intel CE4100, Poulsbo (GMA 500) | **In bring-up** on a CE4100 |
+| SGX540, SGX543, SGX554 | TI OMAP4, and others | Wanted: see [Contributing](#contributing) |
+
+[docs/CORES.md](docs/CORES.md) has each core's state, what the tiers mean, and how a core
+moves up.
 
 On the SGX545:
 
@@ -135,7 +140,8 @@ write it, boot your Cedarview computer from it, and attach the results file to
 ## Contributing
 
 Contributions are welcome, including support for other PowerVR SGX cores. Start with
-[CONTRIBUTING.md](CONTRIBUTING.md) and the porting guide, [docs/porting/](docs/porting/README.md).
+[CONTRIBUTING.md](CONTRIBUTING.md), the cores and their tiers in [docs/CORES.md](docs/CORES.md),
+and the porting guide, [docs/porting/](docs/porting/README.md).
 
 ## For developers
 

@@ -13,6 +13,7 @@ The project site renders these same files: https://telaak.dev/powervr_sgx/docs/
 | [PERF.md](PERF.md) | The performance suite, the new stack against the old, and every result so far |
 | [PIGLIT.md](PIGLIT.md) | Building and running piglit for desktop GL, and what setting it up taught us |
 | [MAIN-MERGE.md](MAIN-MERGE.md) | The checklist for merging the open stack into `main`, with the known issues |
+| [CORES.md](CORES.md) | The four cores: where each stands, what its tier means, and the rules for changes to shared code |
 
 ## The hardware
 

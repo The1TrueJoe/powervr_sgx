@@ -40,6 +40,8 @@ not planned, since no hardware path for geometry shaders is known.
 Other cores: the **SGX530** (TI OMAP3) is in bring-up and paused: the kernel driver powers
 the core and reads its ID, but the microkernel's first frame doesn't finish yet. Clover Trail
 (Atom Z2760) runs for a contributor (`docs/porting/cores/clovertrail.md`).
+The SGX544 and SGX535 are being ported too. `docs/CORES.md` has every core's tier, gating,
+and the rule for changes to shared code.
 
 ### Hardware facts that drive the design
 
@@ -128,6 +130,7 @@ The point of GL3 on this GPU is that apps start and run correctly. It won't be f
 ## 6. Rules for sessions on this repo
 
 - Follow `CONTRIBUTING.md`: branch from `dev`, PRs to `dev`, SPDX lines, sign-off, American English, short comments.
+- Work for one core goes on a `core/<core>/<topic>` branch and lands on `dev` gated. A change to shared code keeps every core's microkernel golden identical unless the PR says why (`docs/CORES.md`).
 - Say which board and core revision a hardware result comes from. Run tests that may hang the GPU only where the board can be power-cycled, and serialize GPU runs on a shared board.
 - Log hardware milestones in `docs/log/`.
 - Nothing in the default build or packages may need the vendor's closed stack.
