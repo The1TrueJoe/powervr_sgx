@@ -4,7 +4,7 @@
 #
 # With mesa-sgx:<arch> installed (as root, Debian 13, Debian's Mesa beside it),
 # on a machine without the powervr_sgx driver: what selects ours is in place
-# (the EGL vendor file, libGLX_sgx.so.0, the X server's sgx_dri.so, the GBM
+# (the EGL vendor file, libGLX_sgx.so.0, the X server's DRI drivers, the GBM
 # backends, the X snippet), none of Debian's Mesa is shadowed, every library of
 # ours finds its dependencies by its run path, and EGL steps aside to Debian's
 # llvmpipe.
@@ -20,7 +20,8 @@ fail() { echo "check.sh: $*" >&2; exit 1; }
 test -e "$L/dri/gma500_dri.so" || fail "no gma500_dri.so"
 test "$(sed -n 's/.*"library_path" *: *"\([^"]*\)".*/\1/p' "$J")" = "$L/libEGL_sgx.so.0" || fail "$J"
 test -e "$L/libEGL_sgx.so.0" || fail "no libEGL_sgx.so.0"
-for f in libGLX_sgx.so.0 dri/sgx_dri.so gbm/gma500_gbm.so gbm/ce5300_gbm.so gbm/simpledrm_gbm.so; do
+for f in libGLX_sgx.so.0 dri/gma500_dri.so dri/ce5300_dri.so dri/simpledrm_dri.so \
+	gbm/gma500_gbm.so gbm/ce5300_gbm.so gbm/simpledrm_gbm.so; do
 	test -e "/usr/lib/$T/$f" || fail "/usr/lib/$T/$f does not lead into $L"
 	readlink "/usr/lib/$T/$f" | grep -q "^$L/" || fail "/usr/lib/$T/$f is not ours"
 done

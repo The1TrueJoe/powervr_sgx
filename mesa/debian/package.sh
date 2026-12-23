@@ -10,7 +10,9 @@
 #   - EGL: the glvnd vendor file (mesa/debian/etc.<arch>), by full path;
 #   - GLX: the X server names "sgx" ahead of "mesa" for an SGX545's display
 #     (mesa/debian/xorg.conf.d), and glvnd loads libGLX_sgx.so.0 by that name;
-#   - the X server's own GLX: <driver>_dri.so in the system's dri directory;
+#   - the X server's own GLX: <kernel driver>_dri.so in the system's dri
+#     directory, the name modesetting's DRI2 gives it (Debian's Mesa links its
+#     driver and loads none of these; it has none of these names);
 #   - GBM (glamor): <kernel driver>_gbm.so, which libgbm tries before dri_gbm.so.
 # Only the vendor file and the X snippet are files; the rest are symlinks into
 # /opt/sgx under names Debian's Mesa doesn't use. Where no render node is
@@ -44,11 +46,11 @@ install -D -m 644 "$HERE/xorg.conf.d/50-sgx.conf" "$P/usr/share/X11/xorg.conf.d/
 KMS="gma500 ce5300 simpledrm"
 mkdir -p "$P/usr/lib/$T/dri" "$P/usr/lib/$T/gbm"
 ln -s "$O/libGLX_sgx.so.0" "$P/usr/lib/$T/libGLX_sgx.so.0"
-ln -s "$O/dri/sgx_dri.so" "$P/usr/lib/$T/dri/sgx_dri.so"
 for k in $KMS; do
+	test -e "$P$O/dri/${k}_dri.so"
+	ln -s "$O/dri/${k}_dri.so" "$P/usr/lib/$T/dri/${k}_dri.so"
 	ln -s "$O/gbm/dri_gbm.so" "$P/usr/lib/$T/gbm/${k}_gbm.so"
 done
-test -e "$P$O/dri/sgx_dri.so"
 test -e "$P$O/gbm/dri_gbm.so"
 cat > "$P/DEBIAN/control" <<CTL
 Package: mesa-sgx
