@@ -680,8 +680,12 @@ turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
     partly covered or face-crossing ones, so neither coverage nor seams
     predict a miss, and no test cheaper than the program's own LOD does.
     A face edge alone doesn't move it: with a quad's edge cutting any one
-    pixel, the hardware read the right level. piglit's small cubes at high
-    levels are that regime. With the switch the program works the LOD out
+    pixel, the hardware read the right level. The TPU's LOD is the quad's
+    own difference of d/|ma| (the projected direction): a program taking
+    that difference missed the same pixels as the hardware on every
+    one-face quad, at every LOD. It leaves out how the face coordinates
+    bend inside the quad, which grows with the angle a pixel spans.
+    piglit's small cubes at high levels are that regime. With the switch the program works the LOD out
     (`cube_lod`):
     about 28 instructions where the PDS sampled alone, 857 → 116 fps on a
     cube-only fill of nearest mipmapped cubes (#525). It touches desktop
