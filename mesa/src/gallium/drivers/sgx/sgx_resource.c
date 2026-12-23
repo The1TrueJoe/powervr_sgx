@@ -858,8 +858,26 @@ doomed_size(struct sgx_resource *res)
  * the test's textures were new GEM objects and it took 220 s. */
 #define SGX_DOOMED_MAX (16u << 20)
 
-/* the destroyed resources whose frame has been submitted go; all of them
- * (all, at teardown) */
+/* res joins the doomed; with the lock held */
+static bool
+doom(struct sgx_screen *screen, struct sgx_resource *res)
+{
+   if (screen->n_doomed == screen->max_doomed) {
+      unsigned max = screen->max_doomed ? 2 * screen->max_doomed : 64;
+      struct sgx_resource **d = realloc(screen->doomed, max * sizeof(*d));
+
+      if (!d)
+         return false;
+      screen->doomed = d;
+      screen->max_doomed = max;
+   }
+   screen->doomed[screen->n_doomed++] = res;
+   screen->doomed_bytes += doomed_size(res);
+   return true;
+}
+
+/* the destroyed resources whose frame has been submitted go, and whose
+ * held clear is done (lazy_dead); all of them (all, at teardown) */
 static void
 doomed_reap(struct sgx_screen *screen, bool all)
 {
@@ -872,7 +890,11 @@ doomed_reap(struct sgx_screen *screen, bool all)
       for (unsigned i = 0; i < screen->n_doomed && n < ARRAY_SIZE(done);) {
          struct sgx_resource *res = screen->doomed[i];
 
-         if (all || !in_frame(screen, res)) {
+         if (all && res->lazy) {
+            res->lazy_dead = false;
+            sgx_lazy_forget(screen, res);
+         }
+         if (all || (!in_frame(screen, res) && !res->lazy)) {
             done[n++] = res;
             screen->doomed_bytes -= doomed_size(res);
             screen->doomed[i] = screen->doomed[--screen->n_doomed];
@@ -899,28 +921,22 @@ sgx_resource_destroy(struct pipe_screen *pscreen, struct pipe_resource *prsc)
     * frame short and waiting for the GPU to go idle (glamor frees a texture
     * or two a draw). */
    simple_mtx_lock(&screen->lock);
+   /* a render target whose held clear clears a depth/stencil buffer that
+    * lives on: kept until the clear is done (sgx_draw.c) */
+   if (res->lazy && res->lazy->zs && doom(screen, res)) {
+      res->lazy_dead = true;
+      simple_mtx_unlock(&screen->lock);
+      return;
+   }
    sgx_lazy_forget(screen, res);
    if (in_frame(screen, res) && sgxws_target_bo(screen->hw) != &res->bo &&
-       screen->doomed_bytes + doomed_size(res) <= SGX_DOOMED_MAX) {
-      if (screen->n_doomed == screen->max_doomed) {
-         unsigned max = screen->max_doomed ? 2 * screen->max_doomed : 64;
-         struct sgx_resource **d =
-            realloc(screen->doomed, max * sizeof(*d));
-
-         if (d) {
-            screen->doomed = d;
-            screen->max_doomed = max;
-         }
-      }
-      if (screen->n_doomed < screen->max_doomed) {
-         screen->doomed[screen->n_doomed++] = res;
-         screen->doomed_bytes += doomed_size(res);
-         /* (the GPU reads only the device copy) */
-         align_free(res->data);
-         res->data = NULL;
-         simple_mtx_unlock(&screen->lock);
-         return;
-      }
+       screen->doomed_bytes + doomed_size(res) <= SGX_DOOMED_MAX &&
+       doom(screen, res)) {
+      /* (the GPU reads only the device copy) */
+      align_free(res->data);
+      res->data = NULL;
+      simple_mtx_unlock(&screen->lock);
+      return;
    }
    simple_mtx_unlock(&screen->lock);
    resource_free(screen, res);
