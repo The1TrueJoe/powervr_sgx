@@ -5046,7 +5046,12 @@ lower_dep_lod(nir_builder *b, nir_tex_instr *tex, void *data)
          nir_instr_remove(&tex->instr);
          nir_builder_instr_insert(b, &tex->instr);
          nir_pop_if(b, nif);
-         nir_def_rewrite_uses_after(&tex->def, nir_if_phi(b, &tex->def, hw));
+         nir_def *r = nir_if_phi(b, &tex->def, hw);
+
+         nir_foreach_use_including_if_safe (use, &tex->def) {
+            if (nir_src_is_if(use) || nir_src_use_instr(use) != nir_def_instr(r))
+               nir_src_rewrite(use, r);
+         }
       }
       return true;
    }
