@@ -3910,8 +3910,10 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
        * the divide instead, z += units * r * w (lower_poly_offset, the
        * constant SGX_K_POLYOFF), and the ISP's units go 0.  The fixed
        * programs (a clear, a blit) have no such constant and keep them */
+      /* (not in a capture's own pass: a capture stores the program's
+       * position, z without the offset, and draws nothing) */
       poly_off = ctx->vs->kind == SGX_SHADER_COMPILED &&
-                 lrintf(off_units) != 0;
+                 lrintf(off_units) != 0 && ctx->xfb_pass != SGX_XFB_CAPTURE;
       st.bias_units = poly_off ? 0 : lrintf(off_units);
       st.bias_factor = off_factor;
       /* The vertex program adds its constant to clip z; after the divide by
@@ -4043,12 +4045,14 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
     * wants each vertex's own outputs and the raster the provoking vertex's
     * (flat_draw), so the draw goes twice: the capture with nothing drawn,
     * then the flat draw with its stores in the scratch buffer.  A later
-    * plane or MRT pass only draws.  A capture of lines too: the capture
-    * stores the program's position, the raster the clamped one
-    * (lower_line_clamp). */
+    * plane or MRT pass only draws.  A capture of lines, or of a draw whose
+    * program adds the polygon offset, too: the capture stores the
+    * program's own position, the raster the clamped or offset one
+    * (lower_line_clamp, lower_poly_offset). */
    if (xfb && !discard && !ctx->xfb_pass &&
-       (cvs->flat_inputs || cvs->line_clamp) &&
-       u_reduced_prim(info->mode) != MESA_PRIM_POINTS) {
+       ((cvs->flat_inputs &&
+         u_reduced_prim(info->mode) != MESA_PRIM_POINTS) ||
+        cvs->line_clamp || cvs->poly_off)) {
       if (!ctx->rt_later_pass) {
          ctx->xfb_pass = SGX_XFB_CAPTURE;
          sgx_draw_vbo_impl(pctx, info, drawid_offset, indirect, draws,
