@@ -2212,6 +2212,27 @@ mte_ctrl(const struct sgxws_state *st)
 
 static int kick_ta(struct sgxws_ctx *c);
 
+/* PROBE ONLY (sgx/line-probe, not for dev): a line draw's viewport offset
+ * (SGX_LINE_VP_OFS=dx,dy in pixels) and MTE word (SGX_LINE_MTE=ddk: the
+ * DDK's ES1 0x15555620), for sgx_lineprobe's coverage sweep */
+static float line_ofs[2];
+static int line_mte = -1;
+
+static void
+line_probe_init(void)
+{
+   if (line_mte >= 0)
+      return;
+   const char *o = getenv("SGX_LINE_VP_OFS"), *m = getenv("SGX_LINE_MTE");
+
+   if (o && sscanf(o, "%f,%f", &line_ofs[0], &line_ofs[1]) != 2)
+      line_ofs[0] = line_ofs[1] = 0.0f;
+   line_mte = m && !strcmp(m, "ddk");
+   if (o || m)
+      fprintf(stderr, "sgx: line probe: viewport offset %g,%g, MTE %s\n",
+              line_ofs[0], line_ofs[1], line_mte ? "0x15555620" : "as drawn");
+}
+
 /* uniform block i of a draw in this frame's general ring: a copy of its own,
  * or the one an earlier draw of the frame made of the same key (sgxws_ubo);
  * sgxws_draw has made the room (mem_bytes). Its address */
@@ -2494,11 +2515,13 @@ sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
    }
    blk[n++] = pds_word(c, prim, rows);
    /* viewport: gallium's transform [C x offset, D rest] */
+   line_probe_init();
+   bool lp = d->prim == SGXWS_LINES;
    sgx_pack(&blk[n], TA_STATE_VIEWPORT, vp)
    {
-      vp.x_offset = st->vp_translate[0];
+      vp.x_offset = st->vp_translate[0] + (lp ? line_ofs[0] : 0.0f);
       vp.x_scale = st->vp_scale[0];
-      vp.y_offset = st->vp_translate[1];
+      vp.y_offset = st->vp_translate[1] + (lp ? line_ofs[1] : 0.0f);
       vp.y_scale = st->vp_scale[1];
       vp.z_offset = st->vp_translate[2];
       vp.z_scale = st->vp_scale[2];
@@ -2515,7 +2538,7 @@ sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
       os.clip_planes = vs->clip_planes;
    }
    sgx_pack(&blk[n++], TA_STATE_WCLAMP, wc) wc.value = 1e-5f;
-   blk[n++] = mte_ctrl(st);
+   blk[n++] = lp && line_mte > 0 ? (mte_ctrl(st) & 3) | 0x15555620 : mte_ctrl(st);
    blk[n++] = vs->tsp_sizes; /* TSP0, TSP1: the vertex program's */
    blk[n++] = vs->tsp_prec | d->tsp_f16;
    sgx_pack(&blk[0], TA_STATE_HEADER, h)

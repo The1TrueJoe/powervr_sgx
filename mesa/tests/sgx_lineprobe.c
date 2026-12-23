@@ -1,0 +1,307 @@
+/* sgx_lineprobe: which pixels a line covers, against GL's diamond-exit
+ * rule.  A 16x16 RGBA8 target, one line at a time in white over black, at
+ * every 1/16-pixel offset:
+ *   H   horizontal across the target at y = 8 + f/16: the rows it covers
+ *       (GL: floor(y), a tie at f = 0)
+ *   V   vertical at x = 8 + f/16: the columns
+ *   E   horizontal at a row's center from x = 4 + f/16 to 11 + f/16, left
+ *       to right, and R right to left: the columns (GL: a pixel whose
+ *       diamond the segment leaves, right corner i + 1 in (xa, xb], left
+ *       corner i in [xb, xa))
+ *   W   H at width 2: the rows (GL: the two whose centers are within 1)
+ *   D   45 degrees from (2 + f/16, 2) to (14 + f/16, 14): the pixel count
+ *   T   a triangle pair 1 pixel high centered on y = 8 + f/16 (the control:
+ *       rows whose centers it holds, GL's triangle rule)
+ *   P   a triangle in polygon mode GL_LINE: the pixel count
+ * Prints each case and a match count against GL for H, V, E, R, W and T.
+ *
+ *   sgx_lineprobe [-v]   (-v: every case, not only the mismatches)
+ *
+ * Surfaceless EGL, desktop GL (compatibility) on a pbuffer.  The driver's
+ * probe knobs (sgx/line-probe) are environment variables the caller sets.
+ */
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GL/gl.h>
+#include <dlfcn.h>
+#include <math.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define GL_ARRAY_BUFFER_      0x8892
+#define GL_STREAM_DRAW_       0x88E0
+#define GL_FRAGMENT_SHADER_   0x8B30
+#define GL_VERTEX_SHADER_     0x8B31
+#define GL_COMPILE_STATUS_    0x8B81
+#define GL_LINK_STATUS_       0x8B82
+#define GL_FRAMEBUFFER_       0x8D40
+#define GL_RENDERBUFFER_      0x8D41
+#define GL_COLOR_ATTACHMENT0_ 0x8CE0
+#define GL_FRAMEBUFFER_COMPLETE_ 0x8CD5
+#define GL_RGBA8_             0x8058
+
+typedef char GLchar_;
+typedef ptrdiff_t GLsizeiptr_;
+
+#define EGLF(X)                                                                                    \
+   X(EGLDisplay, eglGetPlatformDisplay, (EGLenum, void *, const EGLAttrib *))                     \
+   X(EGLBoolean, eglInitialize, (EGLDisplay, EGLint *, EGLint *))                                 \
+   X(EGLBoolean, eglBindAPI, (EGLenum))                                                            \
+   X(EGLBoolean, eglChooseConfig, (EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *))    \
+   X(EGLContext, eglCreateContext, (EGLDisplay, EGLConfig, EGLContext, const EGLint *))           \
+   X(EGLSurface, eglCreatePbufferSurface, (EGLDisplay, EGLConfig, const EGLint *))                \
+   X(EGLBoolean, eglMakeCurrent, (EGLDisplay, EGLSurface, EGLSurface, EGLContext))                \
+   X(void *, eglGetProcAddress, (const char *))
+#define GLF(X)                                                                                     \
+   X(const GLubyte *, glGetString, (GLenum))                                                        \
+   X(GLenum, glGetError, (void))                                                                   \
+   X(void, glViewport, (GLint, GLint, GLsizei, GLsizei))                                           \
+   X(void, glClearColor, (GLfloat, GLfloat, GLfloat, GLfloat))                                     \
+   X(void, glClear, (GLbitfield))                                                                  \
+   X(void, glLineWidth, (GLfloat))                                                                 \
+   X(void, glPolygonMode, (GLenum, GLenum))                                                        \
+   X(void, glReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *))                 \
+   X(void, glDrawArrays, (GLenum, GLint, GLsizei))                                                 \
+   X(void, glGenBuffers, (GLsizei, GLuint *))                                                      \
+   X(void, glBindBuffer, (GLenum, GLuint))                                                         \
+   X(void, glBufferData, (GLenum, GLsizeiptr_, const void *, GLenum))                              \
+   X(GLuint, glCreateShader, (GLenum))                                                             \
+   X(void, glShaderSource, (GLuint, GLsizei, const GLchar_ *const *, const GLint *))               \
+   X(void, glCompileShader, (GLuint))                                                              \
+   X(void, glGetShaderiv, (GLuint, GLenum, GLint *))                                               \
+   X(GLuint, glCreateProgram, (void))                                                              \
+   X(void, glAttachShader, (GLuint, GLuint))                                                       \
+   X(void, glBindAttribLocation, (GLuint, GLuint, const GLchar_ *))                                \
+   X(void, glLinkProgram, (GLuint))                                                                \
+   X(void, glGetProgramiv, (GLuint, GLenum, GLint *))                                              \
+   X(void, glUseProgram, (GLuint))                                                                 \
+   X(void, glEnableVertexAttribArray, (GLuint))                                                    \
+   X(void, glVertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void *))       \
+   X(void, glGenFramebuffers, (GLsizei, GLuint *))                                                 \
+   X(void, glBindFramebuffer, (GLenum, GLuint))                                                    \
+   X(void, glGenRenderbuffers, (GLsizei, GLuint *))                                                \
+   X(void, glBindRenderbuffer, (GLenum, GLuint))                                                   \
+   X(void, glRenderbufferStorage, (GLenum, GLenum, GLsizei, GLsizei))                              \
+   X(void, glFramebufferRenderbuffer, (GLenum, GLenum, GLenum, GLuint))                            \
+   X(GLenum, glCheckFramebufferStatus, (GLenum))
+
+#define DECL(r, n, a) static r(*p_##n) a;
+EGLF(DECL)
+GLF(DECL)
+
+#define N 16
+
+static uint8_t px[N][N][4];
+static int verbose, cases, matches;
+
+static GLuint shader(GLenum kind, const char *src)
+{
+   GLuint s = p_glCreateShader(kind);
+   GLint ok = 0;
+
+   p_glShaderSource(s, 1, &src, NULL);
+   p_glCompileShader(s);
+   p_glGetShaderiv(s, GL_COMPILE_STATUS_, &ok);
+   if (!ok) {
+      printf("compile failed\n");
+      exit(1);
+   }
+   return s;
+}
+
+/* window coordinates (pixels, y up) to the vertex buffer, then draw */
+static void draw(GLenum mode, const float *win, int n)
+{
+   float v[32];
+
+   for (int i = 0; i < 2 * n; i++)
+      v[i] = win[i] * (2.0f / N) - 1.0f;
+   p_glBufferData(GL_ARRAY_BUFFER_, (GLsizeiptr_)(sizeof(float) * 2 * n), v, GL_STREAM_DRAW_);
+   p_glClear(GL_COLOR_BUFFER_BIT);
+   p_glDrawArrays(mode, 0, n);
+   p_glReadPixels(0, 0, N, N, GL_RGBA, GL_UNSIGNED_BYTE, px);
+}
+
+static int lit(int x, int y) { return px[y][x][0] > 127; }
+
+/* the rows (columns with col) lit anywhere, as a set string, and as a mask */
+static uint32_t lines_lit(int col, char *buf)
+{
+   uint32_t m = 0;
+
+   for (int a = 0; a < N; a++)
+      for (int b = 0; b < N; b++)
+         if (col ? lit(a, b) : lit(b, a))
+            m |= 1u << a;
+   buf[0] = 0;
+   for (int a = 0; a < N; a++)
+      if (m >> a & 1)
+         sprintf(buf + strlen(buf), "%s%d", buf[0] ? "," : "", a);
+   if (!m)
+      strcpy(buf, "-");
+   return m;
+}
+
+static int count_lit(void)
+{
+   int c = 0;
+
+   for (int y = 0; y < N; y++)
+      for (int x = 0; x < N; x++)
+         c += lit(x, y);
+   return c;
+}
+
+static void report(const char *t, int f, uint32_t got, uint32_t want, int tie, const char *s)
+{
+   char w[64] = "";
+   int ok = got == want;
+
+   for (int a = 0; a < N; a++)
+      if (want >> a & 1)
+         sprintf(w + strlen(w), "%s%d", w[0] ? "," : "", a);
+   if (!w[0])
+      strcpy(w, "-");
+   if (!tie) {
+      cases++;
+      matches += ok;
+   }
+   if (verbose || (!ok && !tie))
+      printf("%s f=%2d/16: %-12s GL %-12s%s\n", t, f, s, w, tie ? " (tie)" : ok ? "" : "  DIFF");
+}
+
+int main(int argc, char **argv)
+{
+   int c;
+
+   while ((c = getopt(argc, argv, "v")) != -1) {
+      if (c == 'v')
+         verbose = 1;
+      else
+         return 2;
+   }
+   void *e = dlopen("libEGL.so.1", RTLD_NOW | RTLD_GLOBAL);
+   void *g = dlopen("libOpenGL.so.0", RTLD_NOW | RTLD_GLOBAL);
+   if (!g)
+      g = dlopen("libGL.so.1", RTLD_NOW | RTLD_GLOBAL);
+   if (!e || !g)
+      return printf("no libEGL/libOpenGL\n"), 1;
+#define LE(r, n, a) p_##n = dlsym(e, #n);
+   EGLF(LE)
+#define LG(r, n, a)                                                                                \
+   p_##n = dlsym(g, #n);                                                                           \
+   if (!p_##n)                                                                                     \
+      p_##n = p_eglGetProcAddress(#n);
+   GLF(LG)
+
+   EGLDisplay d = p_eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
+   if (!p_eglInitialize(d, NULL, NULL))
+      return printf("no EGL\n"), 1;
+   p_eglBindAPI(EGL_OPENGL_API);
+   EGLint at[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+                  EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE};
+   EGLConfig cfg;
+   EGLint nc = 0;
+   p_eglChooseConfig(d, at, &cfg, 1, &nc);
+   if (!nc)
+      return printf("no config\n"), 1;
+   EGLint pa[] = {EGL_WIDTH, N, EGL_HEIGHT, N, EGL_NONE};
+   EGLSurface s = p_eglCreatePbufferSurface(d, cfg, pa);
+   EGLContext ctx = p_eglCreateContext(d, cfg, EGL_NO_CONTEXT, NULL);
+   if (!ctx || !p_eglMakeCurrent(d, s, s, ctx))
+      return printf("no context\n"), 1;
+   printf("%s / %s\n", p_glGetString(GL_RENDERER), p_glGetString(GL_VERSION));
+
+   GLuint prog = p_glCreateProgram();
+   GLint ok = 0;
+   p_glAttachShader(prog, shader(GL_VERTEX_SHADER_, "#version 130\nin vec2 pos;\n"
+                                                    "void main() { gl_Position = vec4(pos, 0.0, 1.0); }\n"));
+   p_glAttachShader(prog, shader(GL_FRAGMENT_SHADER_, "#version 130\n"
+                                                      "void main() { gl_FragColor = vec4(1.0); }\n"));
+   p_glBindAttribLocation(prog, 0, "pos");
+   p_glLinkProgram(prog);
+   p_glGetProgramiv(prog, GL_LINK_STATUS_, &ok);
+   if (!ok)
+      return printf("link failed\n"), 1;
+   p_glUseProgram(prog);
+
+   GLuint fb, rb, vb;
+   p_glGenFramebuffers(1, &fb);
+   p_glGenRenderbuffers(1, &rb);
+   p_glBindFramebuffer(GL_FRAMEBUFFER_, fb);
+   p_glBindRenderbuffer(GL_RENDERBUFFER_, rb);
+   p_glRenderbufferStorage(GL_RENDERBUFFER_, GL_RGBA8_, N, N);
+   p_glFramebufferRenderbuffer(GL_FRAMEBUFFER_, GL_COLOR_ATTACHMENT0_, GL_RENDERBUFFER_, rb);
+   if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER_) != GL_FRAMEBUFFER_COMPLETE_)
+      return printf("target incomplete\n"), 1;
+   p_glViewport(0, 0, N, N);
+   p_glClearColor(0, 0, 0, 1);
+   p_glGenBuffers(1, &vb);
+   p_glBindBuffer(GL_ARRAY_BUFFER_, vb);
+   p_glEnableVertexAttribArray(0);
+   p_glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, (void *)0);
+
+   char buf[64];
+   for (int f = 0; f < 16; f++) {
+      float o = f / 16.0f, y = 8 + o, x = 8 + o;
+      int tie = f == 0;
+
+      float h[] = {0.25f, y, 15.75f, y};
+      draw(GL_LINES, h, 2);
+      report("H", f, lines_lit(0, buf), tie ? 0 : 1u << 8, tie, buf);
+
+      float v[] = {x, 0.25f, x, 15.75f};
+      draw(GL_LINES, v, 2);
+      report("V", f, lines_lit(1, buf), tie ? 0 : 1u << 8, tie, buf);
+
+      /* endpoints: row 8's center, both directions */
+      float xa = 4 + o, xb = 11 + o;
+      uint32_t we = 0, wr = 0;
+      for (int i = 0; i < N; i++) {
+         if (i + 1 > xa && i + 1 <= xb)
+            we |= 1u << i;
+         if (i >= xa && i < xb)
+            wr |= 1u << i;
+      }
+      float ea[] = {xa, 8.5f, xb, 8.5f};
+      draw(GL_LINES, ea, 2);
+      report("E", f, lines_lit(1, buf), we, 0, buf);
+      float ra[] = {xb, 8.5f, xa, 8.5f};
+      draw(GL_LINES, ra, 2);
+      report("R", f, lines_lit(1, buf), wr, 0, buf);
+
+      /* width 2: the rows whose centers are within 1 of y */
+      uint32_t ww = 0;
+      for (int j = 0; j < N; j++)
+         if (fabsf(j + 0.5f - y) < 1.0f)
+            ww |= 1u << j;
+      p_glLineWidth(2.0f);
+      draw(GL_LINES, h, 2);
+      p_glLineWidth(1.0f);
+      report("W", f, lines_lit(0, buf), ww, f == 8, buf);
+
+      /* the control: a 1-pixel-high band of two triangles */
+      float t[] = {0.25f, y - 0.5f, 15.75f, y - 0.5f, 0.25f, y + 0.5f,
+                   15.75f, y - 0.5f, 15.75f, y + 0.5f, 0.25f, y + 0.5f};
+      draw(GL_TRIANGLES, t, 6);
+      report("T", f, lines_lit(0, buf), 1u << 8, tie, buf);
+
+      float dg[] = {2 + o, 2, 14 + o, 14};
+      draw(GL_LINES, dg, 2);
+      int nd = count_lit();
+      if (verbose)
+         printf("D f=%2d/16: %d pixels (GL about 12)\n", f, nd);
+   }
+   p_glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+   float tri[] = {2.25f, 2.25f, 13.75f, 2.25f, 2.25f, 13.75f};
+   draw(GL_TRIANGLES, tri, 3);
+   printf("P: %d pixels, bottom row %d, left column %d lit\n", count_lit(),
+          (int)(lines_lit(0, buf) & 1u << 2 ? 1 : 0), (int)(lines_lit(1, buf) & 1u << 2 ? 1 : 0));
+   p_glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+   printf("%d of %d cases as GL, err 0x%x\n", matches, cases, p_glGetError());
+   return matches != cases;
+}
