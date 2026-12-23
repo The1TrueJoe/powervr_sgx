@@ -974,9 +974,9 @@ tile16_words(uint8_t *d, const uint8_t *s, size_t stride, uint32_t set,
 }
 
 /* A depth chain's level (sgx_tex_word_chain), one F32 a texel: unpacked t rows
- * at a time, and a twiddled tile the box covers whole put together on
- * the stack and written in one go, as copy_rect_s writes color tiles (a texel
- * at a time into the write-combined heap was five times slower) */
+ * at a time, and a twiddled tile the box covers whole written into the
+ * write-combined heap in its own order (a texel at a time, scattered, was
+ * five times slower) */
 static void
 depth_chain_rect(const struct pipe_resource *prsc, unsigned w, unsigned h,
                  const uint8_t *src, size_t src_stride, unsigned cbpp,
@@ -996,10 +996,13 @@ depth_chain_rect(const struct pipe_resource *prsc, unsigned w, unsigned h,
    unsigned n = MIN3(util_logbase2(w), util_logbase2(h), util_logbase2(TILE)),
             t = 1u << n;
    uint32_t spread[TILE];
-   float tile[TILE * TILE];
-   /* t rows of up to BAND_TILES tiles across, unpacked a row a call */
+   /* t rows of up to BAND_TILES tiles across, unpacked a row a call; a
+    * whole tile is read from it in the heap's order (off: the band word of
+    * each tile word, for a band bw wide) and written straight in */
 #define BAND_TILES 16u
    float band[TILE * BAND_TILES * TILE];
+   uint32_t off[TILE * TILE];
+   unsigned off_bw = 0;
 
    for (unsigned i = 0; i < t; i++) {
       spread[i] = 0;
@@ -1014,6 +1017,18 @@ depth_chain_rect(const struct pipe_resource *prsc, unsigned w, unsigned h,
 
          ce = MIN2(((cx >> n) + BAND_TILES) << n, x1);
          bw = ce - cx;
+         if (bw != off_bw) {
+            for (unsigned i = 0; i < t * t; i++) {
+               unsigned dx = 0, dy = 0;
+
+               for (unsigned b = 0; b < n; b++) {
+                  dy |= (i >> (2 * b) & 1) << b;
+                  dx |= (i >> (2 * b + 1) & 1) << b;
+               }
+               off[i] = dy * bw + dx;
+            }
+            off_bw = bw;
+         }
          for (unsigned y = ya; y < yb; y++)
             util_format_unpack_z_float(prsc->format, band + (y - by) * bw,
                                        src + y * src_stride + (size_t)cx * cbpp,
@@ -1024,17 +1039,21 @@ depth_chain_rect(const struct pipe_resource *prsc, unsigned w, unsigned h,
                (float *)(dst + tile_at(prsc, w, h, n, tx, ty) * t * t * 4);
             bool whole = bx >= x0 && by >= y0 && bx + t <= x1 && by + t <= y1;
             unsigned xa = MAX2(bx, cx), xb = MIN2(bx + t, ce);
-            float *out = whole ? tile : d;
 
+            if (whole) {
+               const float *bp = band + (bx - cx);
+
+               for (unsigned i = 0; i < t * t; i++)
+                  d[i] = bp[off[i]];
+               continue;
+            }
             for (unsigned y = ya; y < yb; y++) {
                const float *r = band + (y - by) * bw;
                uint32_t sy = spread[y - by];
 
                for (unsigned x = xa; x < xb; x++)
-                  out[sy | spread[x - bx] << 1] = r[x - cx];
+                  d[sy | spread[x - bx] << 1] = r[x - cx];
             }
-            if (whole)
-               memcpy(d, tile, (size_t)t * t * 4);
          }
       }
    }
