@@ -171,37 +171,37 @@ Formats wider than 32 bits, and more than one draw buffer, need either:
 | integer render targets | — | ≤ 32 bits per pixel by shader packing; no blending, no dither | STATE.md §4 | high (≤ 32 bit) |
 | `ARB_texture_rg` (R8, RG8, R16F, RG16F, R32F, RG32F) | R8 and RG8 as L8 (0x1a) and LA88 (0x1b) with a swizzle | sampler-view swizzle (already done in the shader, `sgx_fs_for`); render R8/RG8 by packing; the float ones as above | TEX.md §1 (hardware, open driver: 0x1a, 0x1b) | high (R8, RG8) |
 | RGTC (`ARB_texture_compression_rgtc`) | none known | done (`SGX_DEBUG=glsl130`): st decompresses to R8 / RG8 and their SNORM forms on upload, as the screen refuses RGTC (`st_format.c`) | `mesa/tests/sgx_rgtc.c` on a CE5300 board | done (glsl130) |
-| sRGB textures and framebuffers (`EXT_framebuffer_sRGB`) | sRGB decode in the shader; no TPU sRGB format known; the PBE writes o0 raw. Rendering (`SGX_DEBUG=glsl130`): the program encodes its colour (`lower_srgb_output`); blended, it reads the tile's word (o0, `rt_packed`), decodes it, blends in linear and packs the word itself, in place of the sop2 epilogue, in a translucent pass; clears encoded; `dest_surface_srgb_control` | sampling: as today (M10); rendering: done, `mesa/tests/sgx_srgb.c` exact on Clover Trail (clear, opaque, every factor and equation, constant colour, colour mask, discard, MRT) | UPSTREAM-READINESS M10 (hardware, open driver); neither list has it | done (glsl130) |
+| sRGB textures and framebuffers (`EXT_framebuffer_sRGB`) | sRGB decode in the shader; no TPU sRGB format known; the PBE writes o0 raw. Rendering (`SGX_DEBUG=glsl130`): the program encodes its color (`lower_srgb_output`); blended, it reads the tile's word (o0, `rt_packed`), decodes it, blends in linear and packs the word itself, in place of the sop2 epilogue, in a translucent pass; clears encoded; `dest_surface_srgb_control` | sampling: as today (M10); rendering: done, `mesa/tests/sgx_srgb.c` exact on Clover Trail (clear, opaque, every factor and equation, constant color, color mask, discard, MRT) | UPSTREAM-READINESS M10 (hardware, open driver); neither list has it | done (glsl130) |
 | `EXT_packed_float` (R11G11B10F), `EXT_texture_shared_exponent` (RGB9E5) | no sampler format known | done (glsl130): sampled as F32 planes converted on upload; R11G11B10F also rendered, a pass a plane as RGBA32 (not blended), quantized on readback | `mesa/tests/sgx_es3fmt.c` | done (glsl130) |
 | `ARB_depth_buffer_float` (D32F, D32F_S8) | the ISP and ZLS keep float32 depth; it samples as F32 (0x12) | done (glsl130): Z32_FLOAT and Z32_FLOAT_S8X24_UINT as depth/stencil formats; depth and stencil tests as D24S8 | `mesa/tests/sgx_es3fmt.c` | done (glsl130) |
 | texture arrays (`EXT_texture_array`, 256 layers listed) | no layer field known in T0-T3 | done (`SGX_DEBUG=glsl130`): a layer a 2D texture (with its chain) at a layer stride (`sgx_tex_offset`); the driver's NIR (`lower_tex_array`) builds the sample's state from the unit's words (`SGX_K_TEXSTATE`) with T2 moved to layer clamp(floor(z + 0.5), 0, n - 1), and the compiler samples with the state in temporaries (a `texture_handle` source; smp's state operand in r, as hwt_smp ran it). texelFetch, textureSize, shadow arrays, rendering into a layer; 1D arrays as 2D ones a texel high. A mipmapped array picks its level in the fragment program (#195's `npot_levels`, each level's T2 moved to its layer), as the sampler has no chain across layers; vertex samples stay on the old path. The planar (32-bit word) formats too: a channel's plane is the whole layer stack (a layer's chain 4 KiB-aligned, `face_stride_levels`), so plane c of layer l is at (c * layers + l) * the layer stride and the program moves T2 on by plane * layers * the stride, the layer count being one of the unit's words (a packed 10:10:10:2 stays out: its planes would have to come back packed) | `mesa/tests/sgx_texarray.c` (case 16: an NPOT array; case 17: an RGBA32F one) on Clover Trail; ISA.md (dependent smp, state in r: hardware, hwt_smp) | done (glsl130) |
 | transform feedback (`EXT_transform_feedback`; ICD 4 × 4 separate, 64 interleaved; the driver 4 × 32 separate, 64 interleaved) | no stream-out unit known | the vertex program stores its outputs with `st` at `vertex index × stride`; the driver unrolls strips, fans and indices on the CPU (it gathers them already) so the index is the output slot; counts and `PRIMITIVES_WRITTEN` are known on the CPU. Needs `st` to a driver address from a vertex program (**H4**). Fallback: gallium's `draw` module runs the vertex shader on the CPU and writes the buffers | ISA.md `ld`/`st` (corpus `st.l.d`); the ICD's small limits fit a store-based path | medium |
-| `NV_conditional_render`, `ARB_conditional_render_inverted` | no predicate known in the VDM or ISP | done: `render_condition` reads the query's result on the CPU before each draw, clear and blit that honours it. The wait modes flush the query's frame and wait; the no-wait modes draw while the result isn't in, as the spec allows | piglit `nv_conditional_render` (13), `mesa/tests/sgx_condrender.c` (64 cases), a CE5300 board | done |
+| `NV_conditional_render`, `ARB_conditional_render_inverted` | no predicate known in the VDM or ISP | done: `render_condition` reads the query's result on the CPU before each draw, clear and blit that honors it. The wait modes flush the query's frame and wait; the no-wait modes draw while the result isn't in, as the spec allows | piglit `nv_conditional_render` (13), `mesa/tests/sgx_condrender.c` (64 cases), a CE5300 board | done |
 | occlusion queries (GL 1.5, `SAMPLES_PASSED`) | **listed** (ICD, DDK GL: `ARB_occlusion_query`); no capture, no register known | **H5**. `ANY_SAMPLES_PASSED`: a store of 1 from every pixel shaded, in a translucent pass, which shades in order ("Status"; `SGX_DEBUG=noocclusion` turns them off). A count needs atomics or a counter in the hardware: `SAMPLES_PASSED` gets the framebuffer's samples when any passed | hardware, open driver (the boolean) | high (the boolean); low (the count) |
 | `ARB_shader_texture_lod` | `smp .lod` and `.grad` forms exist | done: `fragment_shader_texture_lod`; a 2D textureGrad is smp's gradient form, the others an explicit LOD (`sgx_txd_lowered`) | `mesa/tests/sgx_es3fmt.c` 1a/1b | done |
 | `ARB_map_buffer_range`, `ARB_framebuffer_object` | — | gallium generic; FBO needs mixed attachment sizes, which the render target handles by its own size | — | high |
-| `MAX_SAMPLES` ≥ 4 (`EXT_framebuffer_multisample`) | **native 4×**: 2×2 samples a pixel, resolved by the PBE at the end of the tile (box filter). TE AA b31 + b30 (`e0000000`), PBE word 2 b30-31 = 1 (downscale), X macrotile boundaries 6/12/18 and 0x30 tiles a macrotile, TA flags 2 b25, region headers and tail pointers 3× and 4×, per-sample depth/stencil (4× the 1-sample buffer) stored through ZLS. The colour target, its pitch and the tile grid stay the pixels' | the TA tail, RT data, region arrays and ZLS words as STATE.md "Multisampling (4x)" lists them. Under powervr_sgx the kernel computes TE AA, MTILE and the region arrays: uAPI rev 3 adds a samples field (1 or 4, 0 = 1, behind a per-core cap bit) and the kernel's K-calc follows it (`CREATE_RT_DATASET` samples 1 or 4, `rt_max_samples` 4, depth/stencil extents scaled by the samples; KUnit matches every captured 1×/4× word at 720×480). A 4× render then needs, from the client, a per-sample depth/stencil buffer on every 4× render (`depth_addr` mapped for 4·pad_w·pad_h·4 bytes of depth, 4·pad_w·pad_h of stencil, and a nonzero `zls_control`; the kernel refuses a 4× render without them, so a target with no depth buffer gets an internal one, as the DDK's 0x6bd000 bytes at 720×480), PBE word 2 b30 for the resolve in the end-of-tile program, and the ZLS 3D flags (b7, b8). TE AA, the macrotiles, the region and tail-pointer sizes, RT +0x10/+0x14/+0x18 and the ZLS tile count are the kernel's. The driver's part, on rev 3's winsys: MSAA renderbuffers and FBOs, the resolve, the per-sample ZLS allocation, a replay of `ms4` and a smaller 4× surface (256×256) on hardware. 2 and 8 samples, MSAA FBOs and the per-sample ZLS layout are not captured | capture (`ms1`/`ms4`, `ms1d`/`ms4d`: 480 edge pixels at exactly 1/4, 2/4 and 3/4 coverage); STATE.md "Multisampling (4x)" (dev ba9c83a4) | high (window surfaces); medium (FBOs, resolve blits) |
+| `MAX_SAMPLES` ≥ 4 (`EXT_framebuffer_multisample`) | **native 4×**: 2×2 samples a pixel, resolved by the PBE at the end of the tile (box filter). TE AA b31 + b30 (`e0000000`), PBE word 2 b30-31 = 1 (downscale), X macrotile boundaries 6/12/18 and 0x30 tiles a macrotile, TA flags 2 b25, region headers and tail pointers 3× and 4×, per-sample depth/stencil (4× the 1-sample buffer) stored through ZLS. The color target, its pitch and the tile grid stay the pixels' | the TA tail, RT data, region arrays and ZLS words as STATE.md "Multisampling (4x)" lists them. Under powervr_sgx the kernel computes TE AA, MTILE and the region arrays: uAPI rev 3 adds a samples field (1 or 4, 0 = 1, behind a per-core cap bit) and the kernel's K-calc follows it (`CREATE_RT_DATASET` samples 1 or 4, `rt_max_samples` 4, depth/stencil extents scaled by the samples; KUnit matches every captured 1×/4× word at 720×480). A 4× render then needs, from the client, a per-sample depth/stencil buffer on every 4× render (`depth_addr` mapped for 4·pad_w·pad_h·4 bytes of depth, 4·pad_w·pad_h of stencil, and a nonzero `zls_control`; the kernel refuses a 4× render without them, so a target with no depth buffer gets an internal one, as the DDK's 0x6bd000 bytes at 720×480), PBE word 2 b30 for the resolve in the end-of-tile program, and the ZLS 3D flags (b7, b8). TE AA, the macrotiles, the region and tail-pointer sizes, RT +0x10/+0x14/+0x18 and the ZLS tile count are the kernel's. The driver's part, on rev 3's winsys: MSAA renderbuffers and FBOs, the resolve, the per-sample ZLS allocation, a replay of `ms4` and a smaller 4× surface (256×256) on hardware. 2 and 8 samples, MSAA FBOs and the per-sample ZLS layout are not captured | capture (`ms1`/`ms4`, `ms1d`/`ms4d`: 480 edge pixels at exactly 1/4, 2/4 and 3/4 coverage); STATE.md "Multisampling (4x)" (dev ba9c83a4) | high (window surfaces); medium (FBOs, resolve blits) |
 | 8 clip distances | 8 planes in the TA (`fdpc` → cp0-7, output select b0-7) | done: all 8 in the TA, the results before the point size | STATE.md §3 "Clip planes" (capture; hardware, `mesa/tests/sgx_ucp.c`) | done |
 | flat varyings (GLSL 1.30 `flat`; every integer varying is flat) | flat iteration works only on the TA's vertex-color source, one vec4: DOUTI b25-26 on a texcoord set's iteration does nothing | one flat vec4 through the color source; the rest by making the provoking vertex's values reach all three vertices (see "Flat varyings" below). Done (glsl130) for flat outputs whose inputs no other output reads: the draw gives those inputs from the provoking vertex (`flat_draw`); for the others the program runs twice, the second copy on copies of the inputs (`copy_flat_inputs`) | hardware (2026-11-11: the color source flat, a texcoord set's flat bit no effect); STATE.md §3 "Clip planes, shading…" (DOUTI b25-26); dEQP-GLES3 `fragment_out` (2026-12-07) | done (within 16 attribute slots) |
 
 ### Flat varyings
 
-The hardware keeps one vec4 flat, the vertex-colour source, so the driver has
+The hardware keeps one vec4 flat, the vertex-color source, so the driver has
 to make other flat varyings come out equal at a triangle's three vertices.
 Then a smooth iteration returns the provoking vertex's value: the plane
 through three equal values is constant (exact in F32 for whole numbers up to
 2^24 and the 16-bit halves the compiler passes integers as; **unconfirmed**
 until a test reads back such a varying across a triangle).
 
-1. **The colour source** takes the first flat vec4, or up to four flat
-   scalars packed into it. What precision the colour source iterates at (F32,
-   or clamped or narrowed the way a vertex colour may be) is **unknown**, and
+1. **The color source** takes the first flat vec4, or up to four flat
+   scalars packed into it. What precision the color source iterates at (F32,
+   or clamped or narrowed the way a vertex color may be) is **unknown**, and
    decides whether integers and arbitrary floats can use it: a test that
    passes 0x3f800001, -3.5, 1e20 and 65535.0 through it flat and reads them
    back exactly.
 2. **The rest, by replicating the provoking vertex.** The driver already
    unindexes draws on the CPU, so a draw whose program has more flat outputs
-   than the colour source holds becomes a triangle list in which each vertex
+   than the color source holds becomes a triangle list in which each vertex
    also carries the provoking vertex's inputs. A vertex-program variant
    computes the flat outputs from those copies (a second copy of the shader's
    NIR, reading the copied inputs and writing only the flat outputs). Only
@@ -238,9 +238,9 @@ only those outputs; the first no longer stores them. The draw fills each
 copy from its input (`sgx_pipe_shader.flat_copy`) and `flat_draw` takes
 the copies, not the inputs, from the provoking vertex. Not done when the
 copies don't fit 16 slots, or the program has globals or more than one
-function: those still interpolate. The colour source's flat colour isn't
+function: those still interpolate. The color source's flat color isn't
 copied (it is flat already), so `glShadeModel(GL_FLAT)` draws whose
-colour shares inputs with the position compile as before. A program
+color shares inputs with the position compile as before. A program
 with no such output compiles as before. Opt-in because a mixed shader's
 draws then pay the second copy and the CPU gather, where a flat value
 that doesn't vary within a primitive (piglit `fs-int-interpolation`) was
@@ -268,9 +268,9 @@ What else was weighed:
 - **Tighter packing.** The sets hold 40 components however they are
   packed, and `sgx_pack_varyings` already packs rows into free components
   past the tenth set. 64 can't fit.
-- **The colour source.** One more vec4 at most (44), iterated as packed
+- **The color source.** One more vec4 at most (44), iterated as packed
   BGRA8 at the only precision measured (STATE.md "Output select and TSP
-  words"), and the flat colour already uses it.
+  words"), and the flat color already uses it.
 - **Two F16 values a component.** The iteration of a packed pair is not
   the pair iterated.
 
@@ -286,7 +286,7 @@ program that links now compiles to the same words.
    until the rest packs with one more varying, `sgx_ov` (highp, three
    components): the provoking vertex's record number and two barycentric
    weights. `noperspective` varyings, the legacy built-ins and the flat
-   colour stay in sets; a program whose sets don't fit even then fails at
+   color stay in sets; a program whose sets don't fit even then fails at
    link as today. A spilled varying gets 32-bit words in a record per
    vertex, at most 64 words.
 2. **The draw.** A program with spilled varyings draws as a list of its
@@ -482,7 +482,7 @@ plain sample's T3 (00800800) returns:
 | 0x1c, 0x1d | 0xff000000 | constant |
 | 0x0e | 0x04010802 (r1 0xffff0200) | **RGB10_A2 unorm, returned as four 16-bit unorm channels in two registers**: 0x20, 0x10, 0x8 and 3 scale to 0x0802, 0x0401, 0x0200 and 0xffff |
 
-0x12 returns NaN payloads, a signalling NaN, a denormal, -0, the largest
+0x12 returns NaN payloads, a signaling NaN, a denormal, -0, the largest
 finite float, a negative integer and a plain bit pattern unchanged (7/7). So
 **R32UI, R32I and R32F sample raw through 0x12**, and wider integer formats
 can sample as R32 at four times the width: integer textures are NEAREST only,
@@ -639,7 +639,7 @@ turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
     default run doesn't, but for the flake below;
   - [ ] `temp-array-indexing` in a loop: a flake, not a cost of the
     switches. The vertex loop cases drop a rect now and then (the probe
-    reads the clear colour), about 1 run in 20-70, with and without
+    reads the clear color), about 1 run in 20-70, with and without
     `noglsl130`; the NIR and the program are the same either way. Not a
     lost `I1` after an efo chain: with the chain's last efo `nosched` it
     still dropped 2 in 72. Open;
@@ -662,6 +662,24 @@ turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
   With both, dev reports GL 3.1 / GLSL 1.40 with no switch. On the GL 3.0
   and 3.1 lists against dev ac28cf9d (GL 2.1 there): 2,497 skip → pass and
   no pass → fail; dEQP-GLES2 is test for test the same.
+
+- [ ] Off by default for their cost, each a release decision (on, the
+  rows they fix pass; off, they stay known failures):
+  - `SGX_DEBUG=flatmixed`: `interpolation-mixed` (class D, "Flat
+    varyings"); the vertex program goes twice and the draw is gathered on
+    the CPU;
+  - `SGX_COMPILER_DEBUG=fsanyloops`: `fs-discard-exit-2` (class H); a
+    store, a load and a wait each trip of a fragment loop with no bound;
+  - `SGX_DEBUG=cubelod`: `tex-miplevel-selection` `texture() Cube` and
+    `GL2:texture() Cube` (class A, one subtest each). A cube sample of a
+    varying is the PDS's, and the hardware takes its LOD from the face
+    coordinates of the quad's pixels, a level high in a quad across a face
+    edge. With the switch the program works the LOD out (`cube_lod`):
+    about 28 instructions where the PDS sampled alone, 857 → 116 fps on a
+    cube-only fill of nearest mipmapped cubes (#525). It touches desktop
+    GL's mipmapped cubes without seamless filtering, and ES's with both
+    filters NEAREST; ES's LINEAR cubes are seamless, their LOD the
+    program's already.
 
 ### GL 3.1's features
 
@@ -701,7 +719,7 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 | B | 188 | integer textures: 16-bit formats draw nothing, border colors, 32-bit LA/RGB | #234, #238; 55 left, below |
 | D | 44 | `flat` ignored (interpolated) | #232; `interpolation-mixed` with `SGX_DEBUG=flatmixed`, below |
 | F | 19 | transform feedback: `BindBufferRange`, `order`, structs, primitive restart with xfb, max varyings | fixed, below |
-| C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238; the 2 left pass with `SGX_DEBUG=norm16`, off by default by decision (6–13x slower), below |
+| C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238; the last 2 (16-bit norm sizes) pass with #474, below |
 | E | 10 | clip distances that vary per vertex don't clip | fixed, below |
 | G | 10 | limits (above) | J only, below |
 | H | 10 | compiler: `isinf` (6) and `isnan`, open-coded `bitfieldReverse`, a `uint` loop that wraps, `fs-discard-exit-2`; `varying-packing-mixed-types` is D and J (flat varyings packed to the limit) | 2 left, below |
@@ -752,10 +770,47 @@ results (44f883b4, every switch) these are left:
   border in after the view's swizzle had gone on the texel, so it came out
   unswizzled. st now swizzles the border (`texture_border_color_quirk`,
   #458).
-- C: 2 of 18, `required-sized-texture-formats` (3.0, 3.1): 16-bit UNORM
-  formats (`R16`, `RG16`, `RGB16`, `RGBA16`) are stored with 8 bits.
-  Passes with `SGX_DEBUG=norm16`; off by default by decision (6–13x
-  slower), so this stays a known failure without the switch.
+- C: `required-sized-texture-formats` (3.0, 3.1) wanted the 16-bit norm
+  formats (`R16`, `RG16`, `RGB16`, `RGBA16` and the snorm ones) stored with
+  16 bits; they were 8-bit stand-ins. #431 stored them as F32 planes, a
+  plane per channel, which the TPU does not filter: a `LINEAR` sample was a
+  dependent read a plane and four taps a channel in the program, 6–13x
+  slower than the stand-in on the draws that sample them (other draws were
+  unchanged). #474 samples a 2D texture from a copy laid out as RGBA8 of the
+  same size, 16-bit pairs a word (one word for `R16`/`RG16`, two for
+  `RGBA16`), read with T1 0x0f (unorm16) or 0x10 (snorm16), which the TPU
+  filters (H2 above). On a CE5300 board, 256x256 `LINEAR`, 512x512 target,
+  ms a draw: `R16`/`RG16` 2.51 (stand-in 2.01, F32 planes 12.3/14.0),
+  `RGBA16` 3.50 (2.01, 20.4), mipmapped 5.49 (2.01), `RGBA16_SNORM` 3.76
+  (3.49, 20.4); RGBA8 draws unchanged. The F32 planes render a pass a
+  channel (H1: a second PBE emit hangs the GPU), so rendering into `RGBA16`
+  was 8.0 against 2.0 ms; a 16-bit unorm texture is instead moved to a
+  hidden 8-bit twin (RGBA8 for `RGBA16`, RGBX8 for the others: an R8 or RG8
+  target is a read-modify-write of the tile, and X keeps a `DST_ALPHA` blend
+  at 1) the first time it is bound as a color buffer or blitted into, and
+  framebuffers, views and GPU blits use the twin from then on, R16's and
+  RG16's missing channels read as 0, 0, 1 through the view's swizzle; maps
+  carry texels across, so CPU paths still see 16-bit data. Rendered into,
+  such a texture keeps 8 bits a channel, as the stand-in did. Render ms
+  (512x512): `R16`, `RG16`, `RGBA16` 2.01, 2.01, 2.01 against 2.01 on dev.
+  Memory: the copy on top of the planes, 2x (`R16`), 3x (`RG16`), 6x
+  (`RGBA16`) the stand-in, and the twin on top of those once rendered into
+  (the planes and copy are kept). The F32 planes are still read for arrays,
+  cubes, 3D, the vertex stage, border wrap, and NPOT repeat (0x0f filters
+  across the word seam). On by default; `SGX_DEBUG=nonorm16` keeps the 8-bit
+  stand-ins and with them no `ARB_ES3_compatibility` / `EXT_texture_norm16`,
+  `SGX_NO_N16=1` turns the copy off and `SGX_NO_RT8=1` the twin. Board runs
+  (2026-12-22, a CE5300 board, surfaceless, dev 89310bcc against #474
+  0e4cb194, 0 job timeouts): both cases pass, `teximage-colors` for the
+  16-bit formats goes from warn to pass, `fbo-blending-formats
+  GL_ARB_texture_rg` from fail to pass, dEQP-GLES3 `fbo.*`,
+  `fragment_ops.*`, `color_clear.*` and `texture.format.*` give the same
+  5736 pass, 27 fail, 51 skip on both, and the 1764 programs of
+  `color_clear.*` and `fbo.color.*` are the same words on both;
+  `sgx_perfmicro` `rows` 76.20 against 76.47 fps on dev (3 ABBA passes).
+  Sampling the copy is still slower than the stand-in: its reads are the
+  program's (dependent), a mipmapped one with gradients; issuing them from
+  the PDS is the next step.
 - D (rerun on its own, same day and kit: 44 runs, 0 job timeouts, 0 faults;
   the generated tests are under piglit's `generated_tests`, and
   `glsl-packed-back-color` was run from a local copy): 42 of 44 pass:
@@ -907,147 +962,46 @@ on 778 piglit tests, none on dEQP-GLES2.
   `linear_mipmap_linear` filtering of `r11f_g11f_b10f`, `rgb9_e5`, `rgba16f`
   and `srgb8_alpha8`: on ac28cf9d each job page-faulted at address 0 and the
   GPU reset.
-  (On dev 613141d6 with the switches: 39,239 pass, 3,593 fail.) Now 219
-  left: "ES 3.0 remaining" below.
+  (On dev 613141d6 with the switches: 39,239 pass, 3,593 fail.) Now 10
+  left, on dev c538f14e: "ES 3.0 remaining" below.
 
 ### ES 3.0 remaining
 
-dEQP-GLES3, the full mustpass (44,768), on dev 5f73fe31 with no switch
-(kernel 1933fba3, a CE5300 board, 2026-12-21, deqp-runner, jobs of 50):
-43,846 pass, 215 fail, 3 timeouts, 1 flake, 365 warn, 338 skip. No restart,
-no GPU fault. The 219 that don't pass, by likely cause:
+dEQP-GLES3, the full mustpass (44,768), on dev c538f14e with no switch
+(installed kernel 7.3.3, a CE5300 board, 2026-12-22, deqp-runner, jobs of
+50, the CI kit's dEQP data, no skips list): 44,179 pass, 9 fail, no
+timeout, 1 flake, 362 warn, 217 skip. No restart, no GPU fault.
+
+Against dev 6be9103a (the same day's earlier run, 34 fail): no case went
+from pass to fail. 25 fails now pass: highp float precision (8) and
+`packUnorm2x16` (2) with mesa patch 0020 dropped (#516), the float 2D
+array `*_mipmap_linear` cases (6, #518), 6 of the 15 `texture.units`
+cases (#478), the cube `base_level` cases (2, #498) and the 16-bit depth
+blit (1, #501). 24 warnings now pass (`builtin_functions.precision`: the
+21 that 0020 caused and 3 `mix.mediump_fragment`), and so do the six 3D
+`linear_mipmap_linear` cases that were skipped. The 10 that don't pass:
 
 | group | cases | likely cause | who |
 |---|---:|---|---|
-| 1 vertex 2D arrays | 45 | any vertex-stage 2D array sample | taken: scoreboard session, 2026-12-22 |
-| 2 sRGB filtering, not 2D | 39 | outside the decoded copy (`sgx_tex_srgb16`) | fixed (#488) |
-| 3 NPOT cubes, word formats | 25 | the program can't read the atlas for these units | open |
-| 4 depth textures | 25 | NPOT depth, depth cubes and depth 2D arrays | open |
-| 5 2D array mixed filters | 16 | MIN and MAG filters differ | taken with 1 |
-| 6 texture units | 16 | more texture states than SA holds | open |
-| 7 float and word formats, mipmapped | 16 | a level filter on arrays, cubes and NPOT volumes | open |
-| 8 multisample | 6 | sample coverage, stencil at 4x | open |
-| 9 shader precision | 6 | `matrixCompMult` on `mat4x3` won't compile; mediump `mix` | open |
-| 10 metamorphic | 6 | the test kit lacks dEQP's graphicsfuzz data | #469 |
-| 11 cube levels | 5 | class A | taken (class A) |
-| 12 depth blits | 5 | a scaled or multisampled depth blit | open |
-| 13 transform feedback | 5 | `random` programs fail to link | es3-xfb |
-| 14 polygon offset | 2 | units on 24-bit and float depth | open |
-| 15 singles | 2 | vertex `samplerCubeShadow`; one flake | open |
+| 1 texture units | 9 | cube and explicit-gradient states that don't fit in SA | fixed (#524) |
+| 2 flake | 1 | `matrix.mul.dynamic.*_mat3_mat4x3_vertex`, highp this time | open |
 
 Every case, by group: `mesa/src/gallium/drivers/sgx/ci/sgx-gles3-fails.txt`
 (and the flake in `sgx-gles3-flakes.txt`), the expectations
-`mesa/tests/deqp/run-deqp.sh` runs against.
+`mesa/tests/deqp/run-deqp.sh` runs against. The notes on the groups
+fixed since 5f73fe31 are in this file at 3750fadd and at cb138197.
 
-The causes are read from the results, the driver's messages and the code;
-none is bisected or tested on its own yet, unless it says so.
-deqp-runner runs 50 cases a process and its logs interleave the
-driver's messages, so a message is matched to a group only where it fits
-one.
-
-1. `texture.vertex.2d_array`: all 45 (`filtering.*`, `wrap.*`), NEAREST
-   without mipmaps too, so not a level problem. The fragment-stage
-   versions pass. `tex_key_of` keeps a vertex 2D array out of level
-   select; the suspects are the layer and the state `lower_tex_array`
-   builds in a vertex program.
-2. sRGB (`srgb8_alpha8`, `srgb_r8`, `srgb_rg8`) LINEAR:
-   - `filtering.3d.formats.*`, 15 (every filter but `nearest`). The 3
-     timeouts are `linear_mipmap_linear` here, and no GPU job runs long:
-     run alone on dev, the dEQP process ran 150 s at one CPU's worth of
-     user time, with no fault, no GPU restart and nothing waiting in the
-     kernel. Its first image already had 1,049 bad pixels, and checking a
-     wrong 3D trilinear image on the CPU takes past the runner's 60 s.
-     `sgx_tex_srgb16` and `sgx_tex_srgb_taps` both left volumes out, so
-     the TPU filtered the encoded bytes.
-   - `filtering.2d_array.formats.*_mipmap_*` and
-     `filtering.cube.formats.*_mipmap_*`, 12 each. 2D passes. The decoded
-     copy skipped the levels the program picks (`sgx_tex_level_select`,
-     every mipmapped array), and its cubes are filtered within a face.
-
-   Fixed (#488): these units take the float planes' path
-   (`sgx_tex_srgb_levels`, `lower_plane_filter`). Its taps are at the LOD
-   the program works out, each read NEAREST and decoded before the mix,
-   and an array's taps read their level's state from the level table
-   (`lower_tex_array`). On a CE5300 board (installed kernel 7.3.3, one boot,
-   dev 89310bcc against fb9ba2d1): the group goes from 0 to 34 of 39 and the
-   3D `linear_mipmap_linear` cases end in under 5 s. Over all of
-   `functional.texture.*` (5,895) the PR has 153 fail and 0 timeouts; dev,
-   run on the 457 cases the PR doesn't pass, had 184 fail and 3 timeouts
-   there. No case went from pass to fail and the 270 warnings are the same
-   cases. The NIR of 2D sRGB, of RGBA8 volumes, arrays and cubes and of
-   RGBA16F cubes and volumes is the same as dev's (`SGX_DEBUG=nir`).
-   The 5 left were cube `nearest_mipmap_*` cases (`srgb8_alpha8` both,
-   `srgb_r8_nearest_mipmap_nearest`, `srgb_rg8` both), which failed in the
-   grid texture's magnified corner case. Those pixels read the coloured
-   higher levels. The magnification taps are a txl at the constant level 0,
-   and a cube sample with its level in a constant register reads other
-   texels (the seamless filter's fetches hit the same thing). They now take
-   the level from a temporary (`SGX_TEX_LOD_REG`, sRGB units only). That
-   change, on the same board at 1a1e1d1e: all 39 pass, and of the 906
-   `functional.texture.*` cases with sRGB in the name 897 pass; the 9 that
-   fail (NPOT sRGB cubes and `texstorage2d.format.srgb8*_cube`, group 3)
-   fail on dev too. Group 7's float cube `nearest_mipmap_*` cases take
-   the same path and may share the cause.
-   Once, `cube.formats.rgba16f_nearest_mipmap_nearest` (a float cube, not
-   touched here: its program words are dev's byte for byte) took two job
-   timeouts on the 1a1e1d1e kit; run alone 3 times on each kit, dev and
-   PR in turn, it then passed with none. An intermittent hang of the float
-   cube path, left to group 7.
-3. NPOT cubes of word, float, integer and sRGB formats:
-   `texture.format.sized.cube.*_npot` (`rgb10_a2`, `rgb10_a2ui`, `rgba16f`,
-   `rgba16i`, `rgba16ui`, `rgba32f`, `rgba32i`, `rgba32ui`, `srgb8_alpha8`,
-   `srgb8`, `srgb_r8`, `srgb_rg8`), `texture.format.compressed.etc2_*srgb*_cube_npot`
-   (3), and `texture.specification.texstorage2d.format.*_cube` (the same
-   formats but the 8-bit sRGB R and RG, 10). The driver says "an NPOT cube map
-   sampled where the program can't read it, not drawn": these units take
-   the atlas (`sgx_tex_npot_cube`), but the fragment program doesn't read
-   them through it (`npot_cube` not set), so the draw is skipped. Next:
-   which lowering takes these units first (planes, sRGB, integers) and
-   keeps `lower_npot_cube` off them.
-4. Depth (`depth_component16`, `24`, `32f`, `depth24_stencil8`,
-   `depth32f_stencil8`), 5 each: `texstorage2d.format.*_2d` and `*_cube`,
-   `texstorage3d.format.*_2d_array`, `texsubimage3d_depth.*_2d_array` and
-   `format.sized.cube.*_pot`. A depth chain needs a power-of-two full
-   chain; NPOT depth has none and level select leaves depth out. The
-   cube and array cases aren't diagnosed.
-5. `texture.filtering.2d_array.combinations.{linear_nearest,nearest_linear}_*`,
-   16: every case whose MIN and MAG filters differ; the 16 with the same
-   filter pass. A 2D array sample takes a state built in the shader, so
-   the switch between the MAG and MIN filter at LOD 0 is the suspect.
-6. `texture.units.all_units` (`only_2d`, `only_cube`, `only_3d`,
-   `only_2d_array`, `mixed`), 16. The run logs "too many dependent
-   texture states" and "needs SA registers up to sa128" (to sa139) "(sa127
-   is the last): not drawn", and these are its draws with that many units.
-   The fix is the one class G's
-   `bound-resource-limits` needed: keep the states that don't fit in
-   memory and load each into temps before its `smp` (`state_reg`).
-7. `filtering.2d_array.formats.{r11f_g11f_b10f,rgb9_e5,rgba16f}_{linear,nearest}_mipmap_linear`
-   (6), `filtering.cube.formats.{r11f_g11f_b10f,rgb10_a2,rgb9_e5,rgba16f}_nearest_mipmap_*`
-   (8) and `filtering.3d.sizes.3x7x5_*_mipmap_linear` (2). On cubes,
-   NEAREST between texels fails and LINEAR passes; on arrays, the filter
-   between levels; the 3D size is NPOT.
-8. `multisample.fbo_4_samples` and `fbo_max_samples` (both 4):
-   `proportionality_sample_coverage`, its `_inverted`, and `stencil`.
-9. `builtin_functions.precision.matrixcompmult.{lowp,mediump,highp}_fragment.mat4x3`:
-   the program doesn't compile. `precision.mix.lowp_fragment.{scalar,vec3}`
-   and `mediump_fragment.scalar`: a result outside the range.
-10. `shaders.metamorphic.bubblesort_flag.*` (2) and `synthetic.*` (4):
-    ResourceError, `gles3/graphicsfuzz/vertexShader.glsl` isn't in the
-    kit. `build-deqp.sh` copies the CTS's
-    `external/graphicsfuzz/data/gles3/graphicsfuzz` (#469).
-11. `texture.mipmap.cube.base_level.{linear_linear,linear_nearest}`,
-    `max_level.{linear_linear,linear_nearest,nearest_nearest}`.
-12. `fbo.blit.depth_stencil.depth_component16_scale`,
-    `fbo.invalidate.{sub,whole}.unbind_blit_depth` and `_msaa_depth`.
-13. `transform_feedback.random.interleaved.triangles.8`,
-    `random.separate.lines.8`, `random_full_array_capture.interleaved.triangles.8`,
-    `random_full_array_capture.separate.{lines,triangles}.7`: "Link failed"
-    with an empty log.
-14. `polygon_offset.{fixed24,float32}_displacement_with_units`: left
-    from #200, which fixed the 16-bit ones.
-15. `texture_functions.texture.samplercubeshadow_vertex`, and
-    `matrix.mul.dynamic.mediump_mat3_mat4x3_vertex` (a flake: it failed
-    once and passed once).
+1. `texture.units.all_units` (`only_2d` 3, 4, 8; `only_cube` 1, 2, 3,
+   5, 8; `mixed` 7). These programs need more texture state blocks than
+   SA holds. #478 compiles such a program again with its 3D samples'
+   states from the unit's constants, in registers. The rest kept a
+   block per plane in SA: a cube's planar units, and planar units
+   sampled with explicit gradients (the 2D ones). #524 moves those too.
+   The cubes had faulted when moved before: from the constants a plane
+   was the view's 6 layers on, not one face set.
+2. `matrix.mul.dynamic.{lowp,mediump,highp}_mat3_mat4x3_vertex`: one of
+   the three fails once and passes once in a run (5f73fe31 mediump,
+   6be9103a lowp, c538f14e highp). All three are in the flakes list.
 
 ## Status
 
@@ -1061,11 +1015,11 @@ rev 3 baseline (78 fail, 16638 pass). The fixed-function piglit list loses
 five crashes (`getteximage-depth`, `texsubimage-depth-formats`,
 `teximage-errors` pass, `copyteximage 1d/2d` fail). Two tests,
 `fbo-alphatest-nocolor` and its `-ff` variant, now start and fail: a
-framebuffer with no colour buffer wasn't drawn (`begin_frame`).
+framebuffer with no color buffer wasn't drawn (`begin_frame`).
 
 Run 3 (a CE5300 board, 2026-11-12, 2fca2ad9; `docs/log/entries/2026-11-12-0130-gl3-driver.md`):
 
-- A framebuffer with only a depth buffer renders into a colour buffer of
+- A framebuffer with only a depth buffer renders into a color buffer of
   the context's own (`dummy_cb`, made in `set_framebuffer_state` at the
   framebuffer's size and the depth buffer's samples).
 - A render is the framebuffer's size, the attachments' intersection. A ZLS
@@ -1144,16 +1098,16 @@ Runs 4 and 5 (the second CE5300 board, 2026-11-12; `docs/log/entries/2026-11-12-
     below.
   - `ext_framebuffer_multisample-clip-and-scissor-blit 4 normal`: a 4x blit
     whose rectangles are clipped (source or destination off the
-    framebuffer) leaves the destination at its clear colour
+    framebuffer) leaves the destination at its clear color
     (`sgx_blit_resolve`); not diagnosed further.
   - `ext_framebuffer_multisample-alpha-to-coverage-no-draw-buffer-zero 4`
-    (four colour buffers make it run): alpha to coverage from buffer 0
+    (four color buffers make it run): alpha to coverage from buffer 0
     when the shader doesn't write buffer 0; not looked at.
 - **The FBO depth tests** (64): 28 pass, 31 skip (`ARB_depth_buffer_float`,
   `EXT_texture_array`), 5 fail with and without the cap, so they are known
   failures that don't come from it:
   - `fbo-depth-*-tex1d` for the four depth formats: the failing half is the
-    1D **colour** texture the FBO rendered into (16×1): texels 0, 2, 8 and
+    1D **color** texture the FBO rendered into (16×1): texels 0, 2, 8 and
     10 come back green, the rest black. The PBE twiddles a destination by
     its clip width (TEX.md section 10), so it puts texel x of a 16-wide
     target where a 16×16 twiddled tile has (x, 0), x's bits in the odd
@@ -1184,7 +1138,7 @@ Runs 4 and 5 (the second CE5300 board, 2026-11-12; `docs/log/entries/2026-11-12-
     (`sgxws_begin`). Neither changed this test.
   Not diagnosed further: GPU-side state the driver doesn't log (constants,
   programs, output registers) would need a dump of the job stream.
-- **MRT, a pass a colour buffer** (four buffers by default, `SGX_DEBUG=nomrt`
+- **MRT, a pass a color buffer** (four buffers by default, `SGX_DEBUG=nomrt`
   for one; H1 found a
   second PBE emit in one end-of-tile program hangs the GPU). A draw runs once
   for each buffer the shader writes (`gl_FragColor` writes them all), into
@@ -1315,7 +1269,7 @@ Runs 4 and 5 (the second CE5300 board, 2026-11-12; `docs/log/entries/2026-11-12-
   swizzles, depth and the R32 planes, sRGB).
   - On the Clover Trail tablet (SGX545, 2026-11-17), `mesa/tests/sgx_vtf.c` (a
     GLES2 and an ES 3.00 context under `MESA_GLES_VERSION_OVERRIDE=3.0`): a
-    colour per quad from a 4x1 RGBA8 texture, the sampler's LINEAR filter
+    color per quad from a 4x1 RGBA8 texture, the sampler's LINEAR filter
     between two texels, a displacement by a height texture (glmark2's
     terrain), a vertex and a fragment unit bound to different textures,
     `texelFetch` and `textureSize`, `textureLod` at levels 0-3 of a 32x32
@@ -1346,11 +1300,11 @@ stored as RGBA8 (so st's RGTC decompression has its formats), rectangle
 textures (`lower_rect` with the size from `SGX_K_TEXSIZE`).
 
 4x MSAA (4f6cbf2c, on uAPI rev 3's winsys and wip/msaa4-kcalc's header):
-4-sample colour and depth/stencil renderbuffers when the kernel reports
+4-sample color and depth/stencil renderbuffers when the kernel reports
 `rt_max_samples` 4, resolved by the PBE, a per-sample ZLS buffer (the
 context's own when no depth buffer is bound), resolves through
 `glBlitFramebuffer` as copies. On a CE5300 board (2026-11-11),
-`mesa/tests/sgx_msaa.c` passes colour and depth at 720×480 and at 256×256
+`mesa/tests/sgx_msaa.c` passes color and depth at 720×480 and at 256×256
 (edge pixels at one, two and three quarters: 311/461/311 and 126/197/123;
 per-sample depth keeps red out of the covered samples). Its scaled case
 used GL_LINEAR, which the spec refuses for a multisampled source
@@ -1365,7 +1319,7 @@ coverage. `samples`, `renderbuffer-samples` and
 `GL_RENDERBUFFER_SAMPLES` only with ARB_framebuffer_object, which st turns on
 with the `mixed_framebuffer_sizes` cap. `dlist` fails in display-list
 compile. The cap needs mixed attachment sizes to work first: the render
-takes the colour buffer's size, and a depth buffer's ZLS layout follows the
+takes the color buffer's size, and a depth buffer's ZLS layout follows the
 render, so a depth buffer of another size would be stored in the wrong
 layout. Not done: multisampled window surfaces (EGL configs), depth/stencil resolves,
 GL_MULTISAMPLE off on a 4x target (the render target's samples are fixed
@@ -1390,7 +1344,7 @@ included; a line draw takes no discard and keeps every pixel.
 for a 4-sample surface over a 1-sample texture
 (`glFramebufferTexture2DMultisampleEXT`), and the frame renders 4x as a 4x
 renderbuffer's does, but with the surface's samples, not the resource's:
-`frame_samples` and `begin_frame` take `nr_samples` from the colour surface
+`frame_samples` and `begin_frame` take `nr_samples` from the color surface
 (a 4x renderbuffer's resource and surface agree), so the rt is the 4x one and
 the PBE resolves each tile into the 1-sample texture as it stores it (PBE
 word 2 downscale).  No 4x buffer exists: the texture holds the resolved
@@ -1438,7 +1392,7 @@ section 14; a CE5300 board, 2026-11-20):
   `copyteximage 3d`, `getteximage-targets 3d`, `texture-packed-formats`,
   the four `texture-storage@3D` cases, `glsl-1.10 texture3d` and
   `texture3d-computed-coord`. Still failing: `tex3d-depth1` and
-  `texwrap 3d bordercolor` (no border colour on dev at all),
+  `texwrap 3d bordercolor` (no border color on dev at all),
   `fbo-3d` and `fbo-generatemipmap-3d` (rendering into a layer),
   `tex-miplevel-selection` 3D (as its 2D variants: LOD bias and clamps,
   since done: "LOD bias and clamps" below).
@@ -1510,9 +1464,9 @@ clip distances of its own (an application's planes) is left alone.
   default").
 - `mesa/tests/sgx_occlusion.c` (GLES2, EXT_occlusion_query_boolean): 17 of
   17 (visible, none, clipped, failing the depth test, hidden by a later
-  draw, behind an earlier one, colour mask 0 with no depth writes, discard
+  draw, behind an earlier one, color mask 0 with no depth writes, discard
   of every pixel and of half, the stencil test, scissor, a sliver covering
-  no pixel centre, 200 queries in a frame, polling for the result).
+  no pixel center, 200 queries in a frame, polling for the result).
 - dEQP-GLES3 `functional.occlusion_query` (62): 62 pass, with the ES 3.0
   pieces that are elsewhere (2D arrays, transform feedback) merged in for
   the run.
@@ -1833,7 +1787,7 @@ Agreed with the compiler (2026-11-11):
   texelFetch sample (`sgx_sample_info.fetch`) gets NEAREST, MIPMAP_NEAREST
   and clamp on the bound texture.
 - **Flat varyings:** the compiler puts the first flat varying that fits one
-  vec4 (a split int or ivec2 counts as four floats) on the colour source and
+  vec4 (a split int or ivec2 counts as four floats) on the color source and
   says which in `sgx_varyings` and `sgx_shader`; the driver sets output
   select b11 and the DOUTI source 0x20 iteration for it. The driver
   replicates the provoking vertex for every other flat varying, with a
@@ -1890,7 +1844,7 @@ LINEAR cube cases failed there and passed with xfb off.
 unit in the program: the LOD from the direction's coarse derivatives
 (`cube_lod`, a NaN from no derivative counting as 0) or the sample's,
 clamped to the view's levels; each level GL reads is four taps at texel
-centres turned back into directions (`filter_taps`, shared with
+centers turned back into directions (`filter_taps`, shared with
 `lower_srgb_filter`), read NEAREST at an explicit level (the taps carry
 `SGX_TEX_FETCH`, so the driver gives them `fetch_sampler`'s words); a tap
 past a corner reads the mean of the other three. LINEAR_MIPMAP_LINEAR is

@@ -8,7 +8,7 @@
  * Minecraft 1.8.9 timed every frame out). Each case runs in its own process
  * (a reset marks the context guilty): desktop GL 2.1 fixed function, a
  * 1024x600 RGBA8 FBO with a 24-bit depth buffer, Minecraft's projection
- * (fovy 70, near 0.05, far 256), 20 frames of a clear, a grey floor and the
+ * (fovy 70, near 0.05, far 256), 20 frames of a clear, a gray floor and the
  * case's line, each frame ended with glFinish. A frame that takes over a
  * second is a timeout: HANG. Every case is drawn as Minecraft draws a line:
  * client arrays, a float position and an unsigned byte color per vertex.

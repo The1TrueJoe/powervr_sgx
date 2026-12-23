@@ -170,6 +170,16 @@ static int pvrsgx_ioctl_dev_query(struct drm_device *drm, void *data, struct drm
 			c.transfer_exts &= ~BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_ZLS);
 		return query_put(ptr, &args->size, &c, sizeof(c));
 	}
+	case DRM_POWERVR_SGX_DEV_QUERY_STATE_GET: {
+		struct drm_powervr_sgx_dev_query_state st = {};
+		unsigned long flags;
+
+		spin_lock_irqsave(&sdev->fence_lock, flags);
+		if (sdev->renders_done != sdev->renders_at_power_up)
+			st.flags |= DRM_POWERVR_SGX_STATE_RENDERED;
+		spin_unlock_irqrestore(&sdev->fence_lock, flags);
+		return query_put(ptr, &args->size, &st, sizeof(st));
+	}
 	default:
 		return -EINVAL;
 	}
@@ -473,6 +483,7 @@ static int __init pvrsgx_init(void)
 {
 	int err;
 
+	pvrsgx_bo_pool_default();
 	pvrsgx_put_wq = alloc_workqueue("powervr_sgx_put", WQ_UNBOUND, 0);
 	if (!pvrsgx_put_wq)
 		return -ENOMEM;

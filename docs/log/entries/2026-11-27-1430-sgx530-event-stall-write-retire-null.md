@@ -20,8 +20,8 @@ word 2 = 0x20.
 | (a) no write-retire bit on the pixel and end-of-tile launches | that's how ours already are (`sgxtex_doutu` sets no b21). Stall after 1 end-of-tile |
 | (b) b21 on the end-of-tile launch (`-U 0x200000`), the program ending in `idf; wdf` | stall after 1 |
 | the stock's pixel DOUTU word 2 = 0x20 (`-W 0x20`) | stall after 1 |
-| (c) a pixel task of `phas.i`, `limm pa1, #addr`, `ld.a.d pa2, pa1, #0`, `wdf`, then the colour in r0 | stall after **2** |
-| the same with the colour in o0 (its address page mapped) | stall after 2 |
+| (c) a pixel task of `phas.i`, `limm pa1, #addr`, `ld.a.d pa2, pa1, #0`, `wdf`, then the color in r0 | stall after **2** |
+| the same with the color in o0 (its address page mapped) | stall after 2 |
 | (c) with a store through pa1 (`st.a.d pa1, #0, pa1`, `idf; wdf`) instead of the load | the store lands. Stall after 1 |
 | `DMS_CTRL` (0xa74) with 1-4 pixel tasks (b4-9) and 1-7 pixel partitions (b22-24) | no end-of-tile at all, and the same stall. Our k_transfer rewrites 0xa74's upper fields: it reads back 0x07e08xx0 |
 

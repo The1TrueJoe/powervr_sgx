@@ -19,7 +19,7 @@ run() {
 	a=$(md5sum < zc-gather-$name.rgba); b=$(md5sum < zc-zerocopy-$name.rgba)
 	[ "$a" = "$b" ] && r=IDENTICAL || r=DIFFER
 	echo "$name: $r zero-copy draws $(grep -c 'zero-copy draw' zc-zerocopy-$name.log)" \
-		"$(grep -o 'centre rgba([0-9,]*)\|recoveries=[0-9]*' zc-zerocopy-$name.log | tr '\n' ' ')"
+		"$(grep -o 'center rgba([0-9,]*)\|recoveries=[0-9]*' zc-zerocopy-$name.log | tr '\n' ' ')"
 }
 run sep4 PROBE_ATTRS="4" \
 	PROBE_VS="attribute vec4 p; attribute vec4 a1; varying vec4 v; void main() { gl_Position = p; v = fract(a1 * 0.37); }"

@@ -49,9 +49,9 @@ now(void)
    return t.tv_sec + t.tv_nsec * 1e-9;
 }
 
-/* a colour no other (context, FBO, round, part) has, as bytes */
+/* a color no other (context, FBO, round, part) has, as bytes */
 static void
-colour(unsigned c, unsigned f, unsigned r, unsigned part, unsigned char k[4])
+color(unsigned c, unsigned f, unsigned r, unsigned part, unsigned char k[4])
 {
    k[0] = (unsigned char)(c * 32 + part * 16);
    k[1] = (unsigned char)(f * 4);
@@ -138,8 +138,8 @@ main(int argc, char **argv)
             int w = 20 + 6 * f, h = 20 + 10 * c;
             unsigned char clear[4], fill[4], px[2][4];
 
-            colour(c, f, rounds % 32, 0, clear);
-            colour(c, f, rounds % 32, 1, fill);
+            color(c, f, rounds % 32, 0, clear);
+            color(c, f, rounds % 32, 1, fill);
             glBindFramebuffer(GL_FRAMEBUFFER, fbo[c][f]);
             glViewport(0, 0, w, h);
             glClearColor(clear[0] / 255.0f, clear[1] / 255.0f, clear[2] / 255.0f, 1.0f);

@@ -5,7 +5,7 @@
 
 /*
  * sgx_zsdiscard: what a depth buffer nobody uses costs a frame, and what
- * discarding it saves (#309).  Each frame clears the colour of a W x H FBO
+ * discarding it saves (#309).  Each frame clears the color of a W x H FBO
  * and draws one quad with the depth test off, then reads a pixel back (the
  * frame's render, waited for).  The FBO has a depth renderbuffer unless the
  * mode says otherwise:
@@ -91,7 +91,7 @@ discard_depth(void)
    discard(GL_FRAMEBUFFER, 1, &att);
 }
 
-/* the centre pixel's red */
+/* the center pixel's red */
 static int
 red(int w, int h)
 {
@@ -156,7 +156,7 @@ check(int w, int h)
    quad(0.0f, 0, 0, 1);
    red(64, 64);
    use_fbo(a, w, h);
-   glClear(GL_COLOR_BUFFER_BIT); /* colour only */
+   glClear(GL_COLOR_BUFFER_BIT); /* color only */
    quad(0.9f, 1, 0, 0);
    r = red(w, h);
    printf("check depth after a discard: red %d (undefined; 255: not loaded)\n", r);

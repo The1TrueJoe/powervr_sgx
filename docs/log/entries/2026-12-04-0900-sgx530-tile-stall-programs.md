@@ -14,7 +14,7 @@ along a slanted edge, a 5-pixel sliver of a third, and the clear. It's drawn in 
 | `limm` without skipinv | 4 / 4 | 6 / 4 | 8 / 4 | 26 | |
 | `limm [skipinv]`, then `nop [end]` (no skipinv) | 4 / 4 | 1 / 4 | 7 / 4 | 27 | |
 | every flat object on one PDS program (the clear's) | **0 / 6** | **0 / 6** | **0 / 6** | 18 | the `many` grid 9 resets in 20 (2 without) |
-| one USE program, a PDS program per colour | 4 / 6 | 10 / 6 | 12 / 6 | | |
+| one USE program, a PDS program per color | 4 / 6 | 10 / 6 | 12 / 6 | | |
 | no secondary task on triangles | 8 / 4 | | | 0 | **wrong**: 0-15 of 24 frames right, 28-69 resets |
 
 What these rule out:
@@ -23,7 +23,7 @@ What these rule out:
   changes.
 - **Different pixel programs in a tile:**
   - One PDS program for every flat object clears this repro.
-  - The `many` grid has only two programs, the clear's and one colour, and stalls more with
+  - The `many` grid has only two programs, the clear's and one color, and stalls more with
     one program.
   - Sharing only the USE code doesn't clear the repro.
 

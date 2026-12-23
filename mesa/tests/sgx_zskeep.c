@@ -5,7 +5,7 @@
 
 /*
  * A framebuffer's depth buffer unbound and bound again between draws into the
- * same colour buffer, which the driver records as one render (begin_frame's
+ * same color buffer, which the driver records as one render (begin_frame's
  * keep_zs), and another depth buffer bound in its place, which must still end
  * the render.  64x64, depth test LESS throughout; z is NDC, depth = (z + 1) / 2.
  *
@@ -26,7 +26,7 @@
  * stats report (at exit) counts the unbinds kept in a frame: 2 a round (one
  * in each case) with keep_zs, 0 with SGX_DEBUG=nozskeep.
  *
- *   sgx_zskeep [-n rounds]   exit 0 when every probe has its colour
+ *   sgx_zskeep [-n rounds]   exit 0 when every probe has its color
  */
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>

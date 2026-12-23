@@ -1524,7 +1524,7 @@ spec@ext_framebuffer_object@fbo-3d,Fail
 spec@glsl-1.10@execution@texture3d,Fail
 spec@glsl-1.10@execution@texture3d-computed-coord,Fail
 
-# wrap modes and border colour: GL_CLAMP and CLAMP_TO_BORDER are drawn as CLAMP_TO_EDGE (no border colour); texwrap also fails NEAREST/REPEAT on GL_RGBA8, not diagnosed
+# wrap modes and border color: GL_CLAMP and CLAMP_TO_BORDER are drawn as CLAMP_TO_EDGE (no border color); texwrap also fails NEAREST/REPEAT on GL_RGBA8, not diagnosed
 spec@!opengl 1.1@texwrap 1d bordercolor,Fail
 spec@!opengl 1.1@texwrap 1d bordercolor@GL_RGBA8- border color only,Fail
 spec@!opengl 1.1@texwrap 1d proj bordercolor,Fail
@@ -1775,7 +1775,7 @@ spec@arb_occlusion_query@occlusion_query,Fail
 spec@arb_occlusion_query@occlusion_query_meta_fragments,Fail
 spec@arb_occlusion_query@occlusion_query_meta_save,Fail
 
-# ARB and ATI fragment programs: wrong colours, not diagnosed
+# ARB and ATI fragment programs: wrong colors, not diagnosed
 spec@arb_fragment_program@fp-fragment-position,Fail
 spec@arb_fragment_program@fp-incomplete-tex,Fail
 spec@arb_fragment_program@fp-indirections2,Fail
@@ -1804,7 +1804,7 @@ spec@!opengl 1.1@ppgtt_memory_alignment,Crash
 spec@!opengl 3.0@gl30basic,Crash
 spec@ext_framebuffer_blit@fbo-blit-check-limits,Crash
 
-# vertex colour clamping: wrong colours, not diagnosed
+# vertex color clamping: wrong colors, not diagnosed
 spec@glsl-1.10@execution@glsl-clamp-vertex-color,Fail
 
 # FBO completeness: renderbuffers of different sizes aren't reported incomplete
@@ -1816,7 +1816,7 @@ spec@ext_framebuffer_object@fbo-maxsize,Fail
 # materials in display lists: wrong lighting, not diagnosed
 spec@!opengl 1.0@gl-1.0-dlist-materials,Fail
 
-# GLSL programs drawing wrong colours, not diagnosed
+# GLSL programs drawing wrong colors, not diagnosed
 shaders@glsl-kwin-blur-1,Fail
 
 # API checks that fail (client memory bounds; an Intel query), not diagnosed
@@ -2269,7 +2269,7 @@ wgl@wgl-sanity,Missing
 # a 1024x1024 BGRX FBO reads back white where only a clear and lines were drawn: BGRA targets are twiddled textures since 868b2eb, and the clear does not land at this size (suspected twiddled render-target size limit, not checked); Minecraft's FBO is window-sized and linear
 spec@!opengl 1.0@gl-1.0-long-line-loop,Fail
 
-# sRGB textures (EXT_texture_sRGB, offered for GL 2.1, which X's glamor needs): the fragment shader decodes what the TPU returns, so LINEAR filtering mixes encoded values (a white texel next to a darker one reads 237 for 255), plus alpha test against an sRGB FBO and border colour
+# sRGB textures (EXT_texture_sRGB, offered for GL 2.1, which X's glamor needs): the fragment shader decodes what the TPU returns, so LINEAR filtering mixes encoded values (a white texel next to a darker one reads 237 for 255), plus alpha test against an sRGB FBO and border color
 spec@ext_texture_srgb@fbo-alphatest-formats,Fail
 spec@ext_texture_srgb@fbo-alphatest-formats@GL_SRGB,Fail
 spec@ext_texture_srgb@fbo-alphatest-formats@GL_SRGB8,Fail

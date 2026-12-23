@@ -167,7 +167,7 @@ sgx_write_usp(const struct sgx_shader *s, uint8_t **usp, size_t *size)
    for (unsigned i = 0; i < 0x84; i += 4)
       u32(&b, 0);
 
-   /* list A: iterated inputs; libusc puts a dummy colour iteration in a
+   /* list A: iterated inputs; libusc puts a dummy color iteration in a
     * shader with none (c1 `add`: 0xc, 0, 0xb, 4, 4, 1) */
    unsigned n_a = 0, n_pa = s->n_pa;
    if (frag) {
@@ -274,7 +274,7 @@ sgx_write_usp(const struct sgx_shader *s, uint8_t **usp, size_t *size)
    put16(&b, 0x50, s->n_consts);
    if (frag) {
       put16(&b, 0x66, 3);
-      put16(&b, 0x68, s->colour_pa);
+      put16(&b, 0x68, s->color_pa);
       put16(&b, 0x6a, 4);
       put16(&b, 0x6c, 1);
    }

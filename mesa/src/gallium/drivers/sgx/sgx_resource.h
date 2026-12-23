@@ -90,6 +90,8 @@ struct sgx_resource {
                          sgx_texture.c) */
    uint32_t rendered; /* a texture's levels rendered into since data was last
                          brought up to date */
+   uint32_t stale;    /* levels a direct write (sgx_texture_subdata) left
+                         behind in data: the device copy has them */
    uint32_t pitch;    /* pixels per row of a render target (a multiple of 32) */
    /* An imported 8- or 16-bit plane (a video decoder's NV12 as R8 + GR88,
     * EGL_EXT_image_dma_buf_import): sampled where it is, strided, as L8 or
@@ -110,9 +112,12 @@ struct sgx_resource {
     * spaces the faces by level 0 alone, so it samples a copy of the six
     * level-0 faces laid out that way (docs/TEX.md: 0x1800 bytes for a 16x16
     * RGBA cube with 5 levels, 0x3000 with mipmapping).
-    * level0_gen counts the writes to level 0; cube0_gen is the one cube0 has. */
+    * level0_gen counts the writes to cube0_level, the level cube0 copies
+    * (the view's base level: sgx_tex_cube0_level); cube0_gen is the one
+    * cube0 has. */
    struct sgxws_bo cube0;
    uint32_t level0_gen, cube0_gen;
+   unsigned cube0_level;
 
    /* A volume's slice isn't a 2D image the PBE can write: renders into one
     * of its layers go to this 2D texture of the same format, made the first
@@ -120,7 +125,8 @@ struct sgx_resource {
    struct pipe_resource *vol_rt;
 
    /* An sRGB texture's decoded copy (sgx_tex_srgb16), which the TPU filters
-    * after the decode.  Writes keep it current while srgb16_ok; one under a
+    * after the decode; a 16-bit norm one's texels as unorm16 / snorm16
+    * pairs, which it filters where the F32 planes can't be.  Writes keep it current while srgb16_ok; one under a
     * render that may sample it clears srgb16_ok, and the next draw rebuilds
     * it.  targeted: ever a render target, so sampled the old way. */
    struct sgxws_bo srgb16;
@@ -155,6 +161,12 @@ struct sgx_resource {
     * (invalidate_resource): the next render loads neither, and the one being
     * recorded, if nothing more is drawn, doesn't store them */
    bool zls_invalid;
+
+   /* A 16-bit unorm resource once bound as a color buffer: its texels from
+    * then on, at 8 bits (RGBA8 or RGBX8, sgx_resource_rt8), rendered in
+    * one pass where the F32 planes take a pass a channel.  Framebuffers,
+    * views and blits use it in its place; maps carry texels across. */
+   struct pipe_resource *rt8;
 };
 
 static inline struct sgx_resource *
@@ -182,6 +194,7 @@ sgx_resource_sampleable(const struct sgx_resource *res)
 
 struct sgx_transfer {
    struct pipe_transfer base;
+   void *ptr; /* a map of a resource with an rt8: its texels */
 };
 
 void sgx_resource_screen_init(struct sgx_screen *screen);
@@ -197,7 +210,7 @@ bool sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
                          unsigned level, unsigned layer,
                          struct sgxws_target *t);
 
-/* A layer of a volume as a colour buffer (TEX.md section 14), without the
+/* A layer of a volume as a color buffer (TEX.md section 14), without the
  * screen lock: vol_prepare makes the volume's 2D stand-in hold the layer and
  * makes it the context's vol_target; vol_store ends the render into the
  * stand-in and writes it back into the layer, if anything was rendered. */
@@ -223,11 +236,20 @@ void sgx_resource_zls_attach(struct sgx_context *ctx,
 void sgx_resource_zls_for_sampling(struct sgx_context *ctx,
                                    struct sgx_resource *res);
 
-/* brings res->cube0 up to date with level 0 (sgx_tex_words samples it) */
-bool sgx_resource_cube0(struct sgx_context *ctx, struct sgx_resource *res);
+/* brings res->cube0 up to date with a level (sgx_tex_words samples it) */
+bool sgx_resource_cube0(struct sgx_context *ctx, struct sgx_resource *res,
+                        unsigned level);
 bool sgx_resource_srgb16(struct sgx_context *ctx, struct sgx_resource *res);
 
 void sgx_resource_tail(struct sgx_context *ctx, struct sgx_resource *res,
                        unsigned first, unsigned last, bool mips);
+
+/* the 8-bit format a 16-bit unorm one renders as (sgx_resource.rt8), or
+ * PIPE_FORMAT_NONE */
+enum pipe_format sgx_rt8_format(enum pipe_format format);
+/* res's rt8, made from its texels the first time (NULL: res keeps rendering
+ * into its F32 planes: SGX_NO_RT8, shared, or out of memory) */
+struct pipe_resource *sgx_resource_rt8(struct pipe_context *pctx,
+                                       struct sgx_resource *res);
 
 #endif

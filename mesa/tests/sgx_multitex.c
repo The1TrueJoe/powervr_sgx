@@ -17,9 +17,9 @@
  *   npot-diffuse          a 3x2 texture under the lightmap
  *   pass1/pass2           the multipass form: the lightmap, then the texture
  *                         blended GL_DST_COLOR, GL_ZERO at depth GL_EQUAL
- *   flat-shademodel       glShadeModel(GL_FLAT): the last vertex's colour
- *   flat/smooth-alpha     a colour's alpha through a blend
- *   flat/smooth-tex-*     a texture times the colour (GL_MODULATE), and blended
+ *   flat-shademodel       glShadeModel(GL_FLAT): the last vertex's color
+ *   flat/smooth-alpha     a color's alpha through a blend
+ *   flat/smooth-tex-*     a texture times the color (GL_MODULATE), and blended
  *                         by the texel's alpha (QuakeSpasm's particles, drawn
  *                         under GL_FLAT)
  *
@@ -142,7 +142,7 @@ int main(void)
    glLoadIdentity();
 
    /* unit 0: 2x2 texels, left column red, right column green (all a=255);
-    * unit 1: a 2x2 lightmap of 50% grey */
+    * unit 1: a 2x2 lightmap of 50% gray */
    unsigned char t0[16] = {255, 0, 0, 255, 0, 255, 0, 255,
                            255, 0, 0, 255, 0, 255, 0, 255};
    /* (rows padded to 4 bytes: the default unpack alignment) */
@@ -162,7 +162,7 @@ int main(void)
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
    /* a quad over the whole target, as ioq3's tess arrays: xyz as 4 floats,
-    * colours as bytes, a texcoord array per unit */
+    * colors as bytes, a texcoord array per unit */
    float xyz[16] = {0, 0, 0, 1, W, 0, 0, 1, W, H, 0, 1, 0, H, 0, 1};
    float st0[8] = {0, 0, 1, 0, 1, 1, 0, 1};
    float st1[8] = {0, 0, 1, 0, 1, 1, 0, 1};
@@ -381,7 +381,7 @@ int main(void)
    CHECK("pass2-dstcolor-equal", 8, 32, 128, 0, 0);
    CHECK("pass2-dstcolor-equal", 56, 32, 0, 128, 0);
 
-   /* glShadeModel(GL_FLAT): a triangle with a colour per vertex takes the
+   /* glShadeModel(GL_FLAT): a triangle with a color per vertex takes the
     * last vertex's (green) everywhere */
    {
       G(PFNGLSHADEMODELPROC, glShadeModel);
@@ -404,9 +404,9 @@ int main(void)
       glShadeModel(GL_SMOOTH);
    }
 
-   /* a flat colour with a texture (a particle: glShadeModel(GL_FLAT)
-    * left on, a textured MODULATE quad with a colour per vertex; and the flat
-    * colour's alpha through a blend */
+   /* a flat color with a texture (a particle: glShadeModel(GL_FLAT)
+    * left on, a textured MODULATE quad with a color per vertex; and the flat
+    * color's alpha through a blend */
    {
       G(PFNGLSHADEMODELPROC, glShadeModel);
       float q[16] = {0, 0, 0, 1, W, 0, 0, 1, W, H, 0, 1, 0, H, 0, 1};
@@ -460,7 +460,7 @@ int main(void)
             CHECK(nm, 56, 32, 0, 255, 0);
          }
          /* blended by the texel's alpha (a particle): the red texel's alpha
-          * 255, so the left half is the texel times the colour */
+          * 255, so the left half is the texel times the color */
          glEnable(GL_BLEND);
          glClear(GL_COLOR_BUFFER_BIT);
          glColorPointer(4, GL_UNSIGNED_BYTE, 0, white);

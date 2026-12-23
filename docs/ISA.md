@@ -400,9 +400,9 @@ values (c28 = 0x402df854, c32 = 0x3f490fdb, c35 = 0x3ea2f983, c40 =
 ### Special registers (g<n>), read back
 
 **Hardware** (2026-12-14, a CE5300 board, SGX545), no fault or reset in any
-run. The compiler's `g17colour` debug option writes a special register
+run. The compiler's `g17color` debug option writes a special register
 (`SGX_COMPILER_GREG`; `=pack` puts g17, g21, g25, g22 in bytes 0-3) as the
-colour word of every fragment instance, helpers too, or as every
+color word of every fragment instance, helpers too, or as every
 transform-feedback component of a vertex. `sgx_divloop g` draws one 64x64
 quad (1,024 2x2 quads); `sgx_divloop x` captures 1,024 points. Fragment
 g0-g45 were each read in a draw of their own, twice; the packed words three
@@ -434,7 +434,7 @@ an `l` (local) load or store is offset per instance by the hardware (hw
 A vote keyed on g17 alone would give a quarter of the quads one slot.
 
 **Instance slots** (hardware, 2026-12-14, `sgx_divloop x 1` with
-`g17colour` and `SGX_COMPILER_GREG=slot`): in a vertex program, key =
+`g17color` and `SGX_COMPILER_GREG=slot`): in a vertex program, key =
 g17 << 11 | g21 << 6 | g22 << 2 | g25 numbers the instances in flight, and
 a group's four are key & ~3 .. key | 3. Each vertex stored a token from
 this draw at 4 * key past a buffer's address (`st.a.d`), then loaded the
@@ -2538,7 +2538,7 @@ backed above; this section only collects it.
   predicate says. With each pixel running a loop n(x, y) times, every pixel
   of a quad ran the loop as many times as the pixel at even x, odd y in
   `gl_FragCoord` (a pbuffer surface), more or fewer than its own n.
-  Neighbouring quads never mix: n alternating every 8 columns or every 4
+  Neighboring quads never mix: n alternating every 8 columns or every 4
   rows came out right. That pixel is also the one the derivatives start
   from (below). The `for` and the break-in-the-middle forms behave the
   same. Earlier (2026-11-26, piglit `arb_texture_buffer_range-ranges`) an
@@ -2602,13 +2602,13 @@ backed above; this section only collects it.
     phase 0 = `phas.i #phase1, #t [wait=1]`, then `pcoeff` when the program
     also discards, otherwise `mov pa0, pa0 [skipinv rcnt]` in its place (as
     the vendor driver's points path); the shader up to the feedback nop;
-    `depthf` [end] there; phase 1 = the colour out and `phas.i #0, #0 [end]`.
+    `depthf` [end] there; phase 1 = the color out and `phas.i #0, #0 [end]`.
     The draw's ISPA pass type is 5 for triangles too; sa3/sa4 hold the same
     depth words as a discard's atst8 (STATE.md "Alpha test (ES1)").
   - **H10** (a CE5300 board, `mesa/tests/sgx_fragdepth.c`): a 128×64 FBO
     with 24-bit depth; a full quad at depth 0.5 writes gl_FragDepth =
     x / 128 (from gl_FragCoord, or from a varying), depth test ALWAYS,
-    green; a second quad at 0.5 with LESS, red. Read back colour and depth
+    green; a second quad at 0.5 with LESS, red. Read back color and depth
     (ZLS). Without depthf every pixel stores 0.5 and the red quad covers
     nothing. With it all three cases are exact, 8064 of 8064 pixels each
     (the middle two columns left out), worst depth error 0: the ramp left of
@@ -2618,11 +2618,11 @@ backed above; this section only collects it.
     `early-z` and the `depthstencil-default_fb-copypixels` and
     `-drawpixels-float-and-ushort` tests at 1, 2 and 4 samples all pass
     (they failed without it); no GPU resets.
-  - The clamp runs before the colour is written: the colour may be packed
+  - The clamp runs before the color is written: the color may be packed
     over an input the depth reads (pa0), so depth_pa is past every register
-    the colour can take, `max(inputs, 1) + 1`.
+    the color can take, `max(inputs, 1) + 1`.
   - The test: piglit `glsl-1.10-fragdepth` and `glsl-bug-22603` (a shader
-    depth against a depth-tested second draw, read back as colour); the
+    depth against a depth-tested second draw, read back as color); the
     `*-copypixels` / `*-drawpixels` depth tests also need depth loaded and
     stored between renders (ZLS), so they test both.
 - **Derivatives** (corpus c3 dsx, dsy, fwidth): `fdsx d, x, x` / `fdsy d,
@@ -2655,22 +2655,22 @@ backed above; this section only collects it.
   neither, so no derivative reads it.
 - **Logic ops** (GL 1.1 `glLogicOp`; piglit `gl-1.0-logicop`, 16 subtests,
   `gl-1.1-xor`, `gl-1.1-xor-copypixels`): there is no fixed-function logic
-  op, as there is no blender. Like blending they are code after the colour,
-  in a translucent pass where o0 starts as the tile's colour (STATE.md
+  op, as there is no blender. Like blending they are code after the color,
+  in a translucent pass where o0 starts as the tile's color (STATE.md
   "Blending and the color mask are shader code"), on the packed BGRA8 word.
   The bitwise class has and, or and xor with src2 optionally inverted
   (`.inv` on the mnemonic; src1 takes no modifier), each **hardware**
   (hwt_p7 `bit_*`, `and.inv #1`), and an immediate src2 is inverted too.
-  With S = pa<c> (the colour) and D = o0:
+  With S = pa<c> (the color) and D = o0:
 
   | GL | code |
   |---|---|
   | CLEAR | `and o0, o0, #0` |
   | AND | `and o0, pa<c>, o0` |
   | AND_REVERSE (S & ~D) | `and.inv o0, pa<c>, o0` |
-  | COPY | nothing (the plain colour write) |
+  | COPY | nothing (the plain color write) |
   | AND_INVERTED (~S & D) | `and.inv o0, o0, pa<c>` |
-  | NOOP | `mov o0, o0` (or write nothing: colour mask 0) |
+  | NOOP | `mov o0, o0` (or write nothing: color mask 0) |
   | XOR | `xor o0, pa<c>, o0` |
   | OR | `or o0, pa<c>, o0` |
   | NOR | `or r, pa<c>, o0`; `xor.inv o0, r, #0` |
@@ -2688,8 +2688,8 @@ backed above; this section only collects it.
   op may write o0 (its dst slot takes o: oracle) and read the tile there in
   a translucent pass as sop2 does: **guess**, to be confirmed by a DDK ES1
   capture with `glLogicOp` (`tools/probe/probe1.c` PROBE_LOGICOP) or by the
-  piglit tests on the open driver. With a colour mask the logic op goes
-  first, then the masked move. Only for unsigned normalized colour buffers
+  piglit tests on the open driver. With a color mask the logic op goes
+  first, then the masked move. Only for unsigned normalized color buffers
   (GL ignores the logic op for float ones).
 - **User clip planes** are clipped by the TA (STATE.md "Clip planes, shading,
   polygon and line state": capture `cp1`, `cp2`, `cp6`). For plane n the DDK's
