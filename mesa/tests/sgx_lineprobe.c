@@ -31,12 +31,15 @@
  *       for other line rules (the count within 1 of the diamond rule's)
  *   K   glcts transform_feedback's 2x2 square of lines e in from its
  *       edges, as drawn and moved to each target
+ *   -b  M and K also with the clamp knowing both ends: a line's minor
+ *       coordinate in [0, 0.5) reflected to 1 - v, its major ones as they
+ *       are
  *   Q   wide lines (2 and 3) along the bottom edge at y = k/16, against
  *       the same moved 8 rows up
  *   O   lines from outside the target into the half-pixel strips
  * Prints each case and a match count against GL for H, V, E, R, W and T.
  *
- *   sgx_lineprobe [-v] [-t target]...   (-v: every case, not only the
+ *   sgx_lineprobe [-v] [-b] [-t target]...   (-v: every case, not only the
  *   mismatches)
  *
  * Surfaceless EGL, desktop GL (compatibility) on a pbuffer.  The driver's
@@ -339,10 +342,23 @@ static int ntgt = 1;
 
 static float clamp_to(float v, float t) { return v >= 0.0f && v < 0.5f ? t : v; }
 
+/* the clamp knowing both ends (-b): a line's minor coordinate in [0, 0.5)
+ * reflected to 1 - v, its major ones as they are; d: x0 y0 x1 y1 */
+static int both_ends;
+
+static void reflect_minor(float *d)
+{
+   int m = fabsf(d[2] - d[0]) >= fabsf(d[3] - d[1]) ? 1 : 0; /* the minor axis */
+
+   for (int e = 0; e < 2; e++)
+      if (d[e * 2 + m] >= 0.0f && d[e * 2 + m] < 0.5f)
+         d[e * 2 + m] = 1.0f - d[e * 2 + m];
+}
+
 static void model(void)
 {
    static uint8_t m[N][N];
-   int bad[9] = {0}, gone[9] = {0}, off[9] = {0}, cnt[9] = {0}, n = 200;
+   int bad[10] = {0}, gone[10] = {0}, off[10] = {0}, cnt[10] = {0}, n = 200;
 
    for (int l = 0; l < n; l++) {
       float c[4] = {rnd(0.5f, 15.5f), rnd(0.5f, 15.5f), rnd(0.5f, 15.5f), rnd(0.5f, 15.5f)};
@@ -360,11 +376,13 @@ static void model(void)
       for (int j = 0; j < N; j++)
          for (int i = 0; i < N; i++)
             want += m[j][i];
-      for (int k = 0; k <= ntgt; k++) {
+      for (int k = 0; k <= ntgt + both_ends; k++) {
          float d[4];
 
          for (int i = 0; i < 4; i++)
-            d[i] = k ? clamp_to(c[i], tgt[k - 1]) : c[i];
+            d[i] = k && k <= ntgt ? clamp_to(c[i], tgt[k - 1]) : c[i];
+         if (k > ntgt)
+            reflect_minor(d);
          draw(GL_LINES, d, 2);
          int u = unlike(m), got = count_lit();
 
@@ -374,7 +392,7 @@ static void model(void)
          cnt[k] += abs(got - want) > 1;
          if (verbose ? u > 0 : u > 1)
             printf("M%s (%.3f,%.3f)-(%.3f,%.3f): %d pixels, GL %d, %d unlike\n",
-                   k ? " clamped" : "", c[0], c[1], c[2], c[3], got, want, u);
+                   k > ntgt ? " both" : k ? " clamped" : "", c[0], c[1], c[2], c[3], got, want, u);
       }
    }
    printf("M: %d lines; as drawn %d unlike GL (%d pixels, %d lost whole, %d counts off by 2+)",
@@ -382,6 +400,9 @@ static void model(void)
    for (int k = 1; k <= ntgt; k++)
       printf("; to %g: %d unlike (%d pixels, %d lost whole, %d counts off by 2+)", tgt[k - 1],
              bad[k], off[k], gone[k], cnt[k]);
+   if (both_ends)
+      printf("; both ends: %d unlike (%d pixels, %d lost whole, %d counts off by 2+)",
+             bad[ntgt + 1], off[ntgt + 1], gone[ntgt + 1], cnt[ntgt + 1]);
    printf("\n");
 }
 
@@ -391,7 +412,7 @@ static void model(void)
  * by each clamp target; the pixels lit, which must be all 4 */
 static void square(void)
 {
-   for (int k = 0; k <= ntgt; k++)
+   for (int k = 0; k <= ntgt + both_ends; k++)
       for (int ei = 0; ei < 2; ei++) {
          float e = ei ? 0.25f : 0.0625f, a = e, b = 2 - e;
          float v[5][2] = {{a, a}, {b, a}, {b, b}, {a, b}, {a, a}};
@@ -400,7 +421,22 @@ static void square(void)
 
          for (int i = 0; i < 5; i++)
             for (int j = 0; j < 2; j++)
-               d[i * 2 + j] = k ? clamp_to(v[i][j], tgt[k - 1]) : v[i][j];
+               d[i * 2 + j] = k && k <= ntgt ? clamp_to(v[i][j], tgt[k - 1]) : v[i][j];
+         if (k > ntgt) {
+            /* each side its own line, so its own ends: no strip or loop */
+            float s4[16];
+
+            for (int i = 0; i < 4; i++) {
+               memcpy(s4 + i * 4, d + i * 2, 4 * sizeof(float));
+               reflect_minor(s4 + i * 4);
+               draw(GL_LINES, s4 + i * 4, 2);
+               side += count_lit() == 2;
+            }
+            draw(GL_LINES, s4, 8);
+            printf("K both ends e=%2d/16: %d of 4 sides light 2, all four sides %d\n",
+                   (int)(e * 16), side, count_lit());
+            continue;
+         }
          for (int i = 0; i < 4; i++) {
             draw(GL_LINES, d + i * 2, 2);
             side += count_lit() == 2;
@@ -471,9 +507,11 @@ int main(int argc, char **argv)
 {
    int c, user_t = 0;
 
-   while ((c = getopt(argc, argv, "vt:")) != -1) {
+   while ((c = getopt(argc, argv, "vbt:")) != -1) {
       if (c == 'v')
          verbose = 1;
+      else if (c == 'b')
+         both_ends = 1;
       else if (c == 't' && (!user_t || ntgt < 8)) {
          ntgt = user_t ? ntgt : 0;
          user_t = 1;
