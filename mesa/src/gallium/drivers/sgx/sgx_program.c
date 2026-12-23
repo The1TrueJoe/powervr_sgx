@@ -4784,12 +4784,15 @@ shadow_tex(nir_tex_instr *tex)
  * across an edge) takes the jump between the faces' coordinates as the
  * derivative, a level or more too high (measured: piglit
  * tex-miplevel-selection texture() Cube, a 3x3 quad whose third column is
- * on the next face, read level 5 at LOD 4).  Its LOD is the program's then
- * (cube_lod).  Not a shadow one: its compare keeps the PDS path */
+ * on the next face, read level 5 at LOD 4).  With SGX_DEBUG=cubelod its LOD
+ * is the program's (cube_lod); off by default for its cost, about 28
+ * instructions where the PDS sampled alone.  Not a shadow one: its compare
+ * keeps the PDS path */
 static bool
 pds_cube(nir_tex_instr *tex)
 {
-   return tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE && !tex->is_shadow &&
+   return (sgx_drv_debug & SGX_DEBUG_CUBE_LOD) &&
+          tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE && !tex->is_shadow &&
           nir_tex_instr_src_index(tex, nir_tex_src_comparator) < 0;
 }
 
