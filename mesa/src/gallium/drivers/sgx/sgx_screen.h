@@ -62,6 +62,7 @@
 #define SGX_DEBUG_NO_SUBDATA_KEEP    (1ull << 45)
 #define SGX_DEBUG_NO_DIRECT_UPLOAD   (1ull << 46)
 #define SGX_DEBUG_CUBE_LOD           (1ull << 47)
+#define SGX_DEBUG_NO_FLAT_ZC         (1ull << 48)
 
 extern uint64_t sgx_drv_debug;
 struct sgx_screen;

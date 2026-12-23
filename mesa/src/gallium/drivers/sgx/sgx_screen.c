@@ -42,6 +42,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "fixed-function fragment programs at highp (F32), not mediump (F16; texture coordinates F32)"},
    {"nozerocopy", SGX_DEBUG_NO_ZERO_COPY,
     "vertex inputs gathered into f32 x 4, not DMAed where they are"},
+   {"noflatzc", SGX_DEBUG_NO_FLAT_ZC,
+    "a draw with flat outputs from inputs of their own (or copies of them) gathered on the CPU a vertex of each primitive at a time, not DMAed through packed 16-bit indices (vertex and provoking vertex)"},
    {"novboslabs", SGX_DEBUG_NO_VBO_SLABS,
     "every buffer's device copy a BO of its own, not small ones cut from shared slabs"},
    {"notexblits", SGX_DEBUG_NO_TEX_BLITS,
