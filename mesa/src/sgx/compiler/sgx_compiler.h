@@ -121,6 +121,10 @@ struct sgx_compile_options {
     * the snorm ones): n16_one, one plane (R | G << 16; B 0, A 1);
     * n16_snorm, snorm16 halves */
    uint32_t tex_n16_one, tex_n16_snorm;
+   /* of those, units whose plane reads the PDS may make (non-dependent, a
+    * varying as the coordinate): plane 0 from the unit's state, plane 1 from
+    * unit + SGX_N16_PLANE1_UNIT's, which the driver fills */
+   uint32_t tex_n16_pds;
    /* fragment shader: the driver's PDS samples a non-dependent texture from
     * the coordinate set itself, so a varying only such samples read needs no
     * plain iteration of its own (one PDS sample, no iteration).
@@ -204,8 +208,10 @@ struct sgx_compile_options {
 /* nir_tex_instr.backend_flags: a texelFetch lowered to txl (the driver's
  * lower_tex_array reads it too) */
 #define SGX_TEX_FETCH 1
-#define SGX_TEX_PLANAR 2 /* a plane of a tex_r32x4 / x2 unit: always dependent */
+#define SGX_TEX_PLANAR 2 /* a plane of a tex_r32x4 / x2 / srgb16 unit: dependent, but tex_n16_pds ones */
 #define SGX_TEX_PLANE_SHIFT 2
+/* the PDS state slot of a tex_n16_pds unit's plane 1: unit + this */
+#define SGX_N16_PLANE1_UNIT 16
 /* its texel feeds a ddx/ddy (or fwidth): the sample must run on the quad's
  * helper instances, or the neighbor holds another pixel's texel. Bit 4:
  * bits 2-3 are the r32 plane index (SGX_TEX_PLANE_SHIFT), so this must not
