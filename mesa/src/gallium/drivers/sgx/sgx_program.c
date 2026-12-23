@@ -4772,13 +4772,24 @@ pds_projected(nir_tex_instr *tex)
           w.comp == 3 && nir_def_instr(x.def)->type == nir_instr_type_intrinsic;
 }
 
+/* a 2-D shadow compare: smp .pcf has no PDS form, so a sample of one is the
+ * program's however its coordinate arrives (sgx_compile.c) */
+static bool
+shadow_tex(nir_tex_instr *tex)
+{
+   return tex->sampler_dim == GLSL_SAMPLER_DIM_2D &&
+          (tex->is_shadow ||
+           nir_tex_instr_src_index(tex, nir_tex_src_comparator) >= 0);
+}
+
 /* an implicit-LOD 1D, 2D or cube sample; a projected one with a bias
  * (lower_dep_lod divides it), 1D (nir_lower_tex divides it) or one the PDS
  * doesn't project: a volume's, or a 2D one over another component than w
  * (textureProj with a vec3), whose divide is the program's, so the sample
  * is dependent and its LOD the covered pixels' (piglit tex-miplevel-selection
- * textureProj 2D and 3D read the base level); not a shadow one yet.  The
- * others keep the PDS's projection */
+ * textureProj 2D and 3D read the base level); and a 2D shadow one, which
+ * the PDS never projects (shadow_tex): textureProj 2DShadow read the base
+ * level too.  The others keep the PDS's projection */
 static bool
 lod_sample(nir_tex_instr *tex)
 {
@@ -4791,20 +4802,10 @@ lod_sample(nir_tex_instr *tex)
           nir_tex_instr_src_index(tex, nir_tex_src_coord) >= 0 &&
           (nir_tex_instr_src_index(tex, nir_tex_src_projector) < 0 ||
            nir_tex_instr_src_index(tex, nir_tex_src_bias) >= 0 ||
-           tex->sampler_dim == GLSL_SAMPLER_DIM_1D ||
+           tex->sampler_dim == GLSL_SAMPLER_DIM_1D || shadow_tex(tex) ||
            (!pds_projected(tex) && !tex->is_shadow &&
             nir_tex_instr_src_index(tex, nir_tex_src_comparator) < 0)) &&
           nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) < 0;
-}
-
-/* a 2-D shadow compare: smp .pcf has no PDS form, so a sample of one is the
- * program's however its coordinate arrives (sgx_compile.c) */
-static bool
-shadow_tex(nir_tex_instr *tex)
-{
-   return tex->sampler_dim == GLSL_SAMPLER_DIM_2D &&
-          (tex->is_shadow ||
-           nir_tex_instr_src_index(tex, nir_tex_src_comparator) >= 0);
 }
 
 /* A cube sample the PDS makes takes its LOD from the face coordinates of
