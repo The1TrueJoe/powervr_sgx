@@ -281,8 +281,39 @@ The header of the SGX545 image built from source by `python3 ukernel/build.py`
 
 <!-- usse-example -->
 ```text
-PLACEHOLDER
+00000000  53 47 58 35 55 4b 52 4e  70 00 00 00 00 00 01 00  |SGX5UKRNp.......|
+00000010  02 00 00 00 48 3a 00 00  9c e8 bb 3e 01 00 00 00  |....H:.....>....|
+00000020  60 00 00 00 01 00 00 00  68 00 00 00 00 00 00 00  |`.......h.......|
+00000030  00 00 01 00 00 00 00 00  00 00 00 00 00 00 00 00  |................|
+00000040  64 65 76 00 00 00 00 00  00 00 00 00 00 00 00 00  |dev.............|
+00000050  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  |................|
+00000060  00 00 00 00 00 00 00 00  08 00 00 00 01 00 00 00  |................|
 ```
+
+Read word by word:
+
+| offset | bytes | field | value |
+|---|---|---|---|
+| 0x00 | `53 47 58 35 55 4b 52 4e` | `magic` | `SGX5UKRN` |
+| 0x08 | `70 00 00 00` | `header_size` | 0x70: the 0x60 header, one entry and one patch |
+| 0x0c | `00 00 01 00` | `interface` | 0x00010000, interface 1.0 |
+| 0x10 | `02 00 00 00` | `features` | 0x2, `SECURE` |
+| 0x14 | `48 3a 00 00` | `image_size` | 0x3a48, 14920 bytes (1865 instructions) |
+| 0x18 | `9c e8 bb 3e` | `image_crc32` | 0x3ebbe89c |
+| 0x1c | `01 00 00 00` | `n_entries` | 1 |
+| 0x20 | `60 00 00 00` | `entries_off` | 0x60 |
+| 0x24 | `01 00 00 00` | `n_patches` | 1 |
+| 0x28 | `68 00 00 00` | `patches_off` | 0x68 |
+| 0x2c | `00 00 00 00` | `core_rev` | 0, any revision |
+| 0x30 | `00 00 01 00` | `format` | 0x00010000, format 1.0 |
+| 0x34 | 12 × `00` | `reserved` | 0 |
+| 0x40 | `64 65 76 00 ...` | `build_id` | `dev`, NUL-padded to 32 bytes |
+| 0x60 | `00 00 00 00 00 00 00 00` | entry 0 | program 0 (event) at image offset 0 |
+| 0x68 | `08 00 00 00 01 00 00 00` | patch 0 | the placeholder at image offset 8 gets the TA3D control block's address (value 1) |
+
+The image starts at 0x70 and the file is 0x70 + 0x3a48 = 15032 bytes long.
+The SGX530 file differs as expected: `header_size` 0x78 (a second patch, 6
+`pdtable`), `features` 0x28 and its own image.
 
 ## Tools
 
