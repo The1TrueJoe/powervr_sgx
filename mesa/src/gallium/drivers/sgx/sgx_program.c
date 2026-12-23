@@ -2876,7 +2876,9 @@ lower_srgb_filter(nir_builder *b, nir_instr *instr, void *data)
  */
 static nir_def *tex_size_f(nir_builder *b, nir_tex_instr *tex, unsigned c);
 static nir_def *cube_lod(nir_builder *b, nir_tex_instr *tex, nir_def *coord,
-                         nir_def *dx, nir_def *dy);
+                         nir_def *dx, nir_def *dy, bool exact);
+static nir_def *cube_lod_n(nir_builder *b, nir_tex_instr *tex, nir_def *coord,
+                           nir_def *dx, nir_def *dy, nir_def *n);
 static nir_def *grad_lod(nir_builder *b, nir_tex_instr *tex, nir_def *dx,
                          nir_def *dy);
 static nir_def *npot_state(nir_builder *b, unsigned u, nir_def *l, bool strided,
@@ -3222,7 +3224,9 @@ lower_plane_filter_one(nir_builder *b, nir_tex_instr *tex,
          dx = nir_fmul(b, dx, s);
          dy = nir_fmul(b, dy, s);
       }
-      lod = cube ? cube_lod(b, tex, coord, dx, dy) : grad_lod(b, tex, dx, dy);
+      lod = cube ? cube_lod(b, tex, coord, dx, dy,
+                            tex->op == nir_texop_txd || bi >= 0)
+                 : grad_lod(b, tex, dx, dy);
       /* the sampler's bias (SGX_K_LOD + 3u, fill_consts) */
       lod = nir_fadd(b, lod,
                      nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
@@ -5099,11 +5103,11 @@ dep_lod_units(nir_shader *nir, bool no_pds)
  * takes no cube gradients (ISA.md, hwt_cubegrad: the 3D form returns the
  * last level, the 2D one reads the direction's x and y derivatives
  * unprojected).  So its LOD is computed here and the sample becomes a txl:
- * log2 of the longer derivative of the direction times the face's width
- * over 2|ma|, the face's major axis.  That leaves out the change of ma
- * across the quad, which nir_lower_tex's exact cube gradients keep; it
- * takes half their instructions (25 against 50 for a textureCube), and
- * dEQP-GLES2's 557 cube cases give the same result with either.  A volume's
+ * log2 of the longer derivative of the face coordinates d/|ma| times half
+ * the face's width (cube_lod_n).  The direction's own derivative over |ma|
+ * (what this took before) leaves out ma's change across the quad: where
+ * the direction turns across a face edge it came out 0.5 low, a level
+ * below the TPU's there (cubecorner, a probe on a CE5300 board).  A volume's
  * sample also becomes a txl, its LOD from the derivatives scaled by the
  * base level's size (grad_lod): smp takes no 3D gradients. */
 /* the base level's size along axis c as a float: the draw's float
@@ -5122,21 +5126,73 @@ tex_size_f(nir_builder *b, nir_tex_instr *tex, unsigned c)
 }
 
 /* a cube sample's LOD from the direction's derivatives dx, dy (32-bit):
- * log2 of the longer one times the face's width over 2|ma| (lower_dep_lod) */
+ * the face coordinates d/|ma| change by (dx - d tx) / |ma|, tx the major
+ * axis's change over its value; log2 of the longer change times half the
+ * face's width (lower_dep_lod).  rma2: 1 / ma^2 */
 static nir_def *
-cube_lod(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *dx,
-         nir_def *dy)
+cube_lod_t(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *dx,
+           nir_def *dy, nir_def *tx, nir_def *ty, nir_def *rma2)
+{
+   nir_def *px = nir_ffma(b, coord, nir_replicate(b, nir_fneg(b, tx), 3), dx);
+   nir_def *py = nir_ffma(b, coord, nir_replicate(b, nir_fneg(b, ty), 3), dy);
+   nir_def *rho = nir_fmax(b, nir_fdot(b, px, px), nir_fdot(b, py, py));
+   nir_def *k = nir_fmul_imm(b, tex_size_f(b, tex, 0), 0.5);
+
+   return nir_fmul_imm(
+      b, nir_flog2(b, nir_fmul(b, nir_fmul(b, rho, rma2), nir_fmul(b, k, k))),
+      0.5);
+}
+
+/* (the major axis as the face's signed axis n, cube_face) */
+static nir_def *
+cube_lod_n(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *dx,
+           nir_def *dy, nir_def *n)
+{
+   nir_def *rma = nir_frcp(b, nir_fdot(b, coord, n));
+
+   return cube_lod_t(b, tex, coord, dx, dy,
+                     nir_fmul(b, nir_fdot(b, dx, n), rma),
+                     nir_fmul(b, nir_fdot(b, dy, n), rma),
+                     nir_fmul(b, rma, rma));
+}
+
+/* |ma|, a direction's largest magnitude */
+static nir_def *
+cube_ma(nir_builder *b, nir_def *coord)
 {
    nir_def *a = nir_fabs(b, coord);
-   nir_def *ma =
-      nir_fmax(b, nir_fmax(b, nir_channel(b, a, 0), nir_channel(b, a, 1)),
-               nir_channel(b, a, 2));
-   nir_def *rho = nir_fmax(b, nir_fdot(b, dx, dx), nir_fdot(b, dy, dy));
-   nir_def *k =
-      nir_fmul(b, tex_size_f(b, tex, 0), nir_frcp(b, nir_fmul_imm(b, ma, 2.0)));
 
-   return nir_fmul_imm(b, nir_flog2(b, nir_fmul(b, rho, nir_fmul(b, k, k))),
-                       0.5);
+   return nir_fmax(b, nir_fmax(b, nir_channel(b, a, 0), nir_channel(b, a, 1)),
+                   nir_channel(b, a, 2));
+}
+
+/* exact: the face coordinates' change, the major axis's share of dx, dy
+ * its own at each pixel (dx.g / ma^2, g the direction masked to its largest
+ * component).  Otherwise, unless cubelodexact, the direction's change over
+ * |ma|: about 24 instructions less, a level low at some pixels where the
+ * face coordinates bend (docs/GL3.md) */
+static nir_def *
+cube_lod(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *dx,
+         nir_def *dy, bool exact)
+{
+   nir_def *ma = cube_ma(b, coord);
+
+   if (!exact && !(sgx_drv_debug & SGX_DEBUG_CUBE_LOD_EXACT)) {
+      nir_def *rho = nir_fmax(b, nir_fdot(b, dx, dx), nir_fdot(b, dy, dy));
+      nir_def *k = nir_fmul(b, tex_size_f(b, tex, 0),
+                            nir_frcp(b, nir_fmul_imm(b, ma, 2.0)));
+
+      return nir_fmul_imm(b, nir_flog2(b, nir_fmul(b, rho, nir_fmul(b, k, k))),
+                          0.5);
+   }
+   nir_def *m =
+      nir_b2f32(b, nir_fge(b, nir_fabs(b, coord), nir_replicate(b, ma, 3)));
+   nir_def *g = nir_fmul(b, coord, m);
+   nir_def *rma2 = nir_frcp(b, nir_fmul(b, ma, ma));
+
+   return cube_lod_t(b, tex, coord, dx, dy,
+                     nir_fmul(b, nir_fdot(b, dx, g), rma2),
+                     nir_fmul(b, nir_fdot(b, dy, g), rma2), rma2);
 }
 
 /* a 2D or 3D sample's LOD from the coordinate's derivatives dx, dy
@@ -5217,7 +5273,8 @@ lower_dep_lod(nir_builder *b, nir_tex_instr *tex, void *data)
       tex->op = nir_texop_txl;
       nir_tex_instr_add_src(
          tex, nir_tex_src_lod,
-         cube ? cube_lod(b, tex, coord, dx, dy) : grad_lod(b, tex, dx, dy));
+         cube ? cube_lod(b, tex, coord, dx, dy, bi >= 0)
+              : grad_lod(b, tex, dx, dy));
       return true;
    }
    tex->op = nir_texop_txd;
@@ -5685,8 +5742,10 @@ lower_lod_ctl(nir_builder *b, nir_tex_instr *tex, void *data)
          dx = nir_ddx_coarse(b, coord);
          dy = nir_ddy_coarse(b, coord);
       }
-      lod = cube ? cube_lod(b, tex, coord, dx, dy) : grad_lod(b, tex, dx, dy);
       int bi = nir_tex_instr_src_index(tex, nir_tex_src_bias);
+      lod = cube ? cube_lod(b, tex, coord, dx, dy,
+                            tex->op == nir_texop_txd || bi >= 0)
+                 : grad_lod(b, tex, dx, dy);
       if (bi >= 0)
          lod = nir_fadd(b, lod, nir_f2fN(b, tex->src[bi].src.ssa, 32));
    }
@@ -5903,6 +5962,7 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
    bool fast = implicit && !vertex && tex->op == nir_texop_tex && bi < 0 &&
                !((d->base | d->lod_ctl | d->npot_cube) >> unit & 1);
    nir_def *hw = NULL, *dx = NULL, *dy = NULL;
+   nir_def *fn, *fu, *fv;
    nir_if *nif = NULL;
    if (fast) {
       nir_tex_instr *t =
@@ -5935,8 +5995,13 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
    } else if (vertex) {
       lod = nir_imm_float(b, 0.0f);
    } else {
-      lod = cube_lod(b, tex, dir, dx ? dx : nir_ddx_coarse(b, dir),
-                     dy ? dy : nir_ddy_coarse(b, dir));
+      nir_def *ldx = dx ? dx : nir_ddx_coarse(b, dir),
+              *ldy = dy ? dy : nir_ddy_coarse(b, dir);
+
+      cube_face(b, dir, &fn, &fu, &fv);
+      lod = bi >= 0 || (sgx_drv_debug & SGX_DEBUG_CUBE_LOD_EXACT)
+               ? cube_lod_n(b, tex, dir, ldx, ldy, fn)
+               : cube_lod(b, tex, dir, ldx, ldy, false);
       if (bi >= 0)
          lod = nir_fadd(b, lod, nir_f2f32(b, tex->src[bi].src.ssa));
    }
@@ -5987,7 +6052,6 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
                              .dest_type = nir_type_float32);
    nir_def *lc =
       nir_bcsel(b, minify, nir_fmin(b, lod, top), nir_imm_float(b, 0.0f));
-   nir_def *fn, *fu, *fv;
    nir_def *st = cube_face_st(b, dir, &fn, &fu, &fv);
    nir_def *size0 = tex_size_f(b, tex, 0);
    nir_def *zero = nir_imm_float(b, 0.0f), *r;
