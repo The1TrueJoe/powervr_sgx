@@ -30,6 +30,7 @@
 | 0019 | st/mesa: a depth texture's border color goes out as its depth, unswizzled, where st swizzles borders |
 | 0021 | gallivm: fail loudly (name the op, abort) on a NIR ALU op it has no code for |
 | 0022 | gallivm: fmad, an fmul then an fadd |
+| 0023 | gallivm: a no-integer shader's bcsel becomes an fcsel, which its own rules turn back into a select, not an flrp it has no code for |
 
 ## Why 0013 is core and not the driver's
 
