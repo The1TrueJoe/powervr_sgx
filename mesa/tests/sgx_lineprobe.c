@@ -18,6 +18,11 @@
  *       (h), down it (v) and inward at 45 degrees (d), against the same
  *       line moved 8 pixels inward: the two must light the same pattern
  *       (any rule that doesn't depend on position does)
+ *   S   viewport sizes: a w x w viewport (w = 2, 4, 8) at the target's
+ *       corner and 6 pixels in, a line along its bottom row e in from its
+ *       corner to e in from the other side (glcts transform_feedback's
+ *       draw at w = 2), then its left column; the pixels lit, which must
+ *       be w both places
  * Prints each case and a match count against GL for H, V, E, R, W and T.
  *
  *   sgx_lineprobe [-v]   (-v: every case, not only the mismatches)
@@ -228,6 +233,47 @@ static void corners(void)
    matches += ok;
 }
 
+/* a line in window coordinates of a w x w viewport at (vx, vy) */
+static void draw_vp(int vx, int vy, int w, const float *win)
+{
+   float v[4];
+
+   for (int i = 0; i < 4; i++)
+      v[i] = (win[i] - (i & 1 ? vy : vx)) * (2.0f / w) - 1.0f;
+   p_glViewport(vx, vy, w, w);
+   p_glBufferData(GL_ARRAY_BUFFER_, (GLsizeiptr_)sizeof(v), v, GL_STREAM_DRAW_);
+   p_glClear(GL_COLOR_BUFFER_BIT);
+   p_glDrawArrays(GL_LINES, 0, 2);
+   p_glReadPixels(0, 0, N, N, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   p_glViewport(0, 0, N, N);
+}
+
+static void viewports(void)
+{
+   static const float es[4] = {1, 4, 8, 12};
+   int ok = 0, all = 0;
+
+   for (int w = 2; w <= 8; w *= 2)
+      for (int at = 0; at <= 6; at += 6)
+         for (int k = 0; k < 2; k++)
+            for (int ei = 0; ei < 4; ei++) {
+               float e = es[ei] / 16.0f;
+               float h[] = {at + e, at + e, at + w - e, at + e};
+               float v[] = {at + e, at + e, at + e, at + w - e};
+
+               draw_vp(at, at, w, k ? v : h);
+               int n = count_lit();
+               all++;
+               ok += n == w;
+               if (verbose || n != w)
+                  printf("S w=%d at %d %s e=%2d/16: %d pixels (%d)%s\n", w, at, k ? "v" : "h",
+                         (int)es[ei], n, w, n == w ? "" : "  DIFF");
+            }
+   printf("S: %d of %d viewport lines light their row or column\n", ok, all);
+   cases += all;
+   matches += ok;
+}
+
 int main(int argc, char **argv)
 {
    int c;
@@ -351,6 +397,7 @@ int main(int argc, char **argv)
          printf("D f=%2d/16: %d pixels (GL about 12)\n", f, nd);
    }
    corners();
+   viewports();
    p_glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
    float tri[] = {2.25f, 2.25f, 13.75f, 2.25f, 2.25f, 13.75f};
    draw(GL_TRIANGLES, tri, 3);
