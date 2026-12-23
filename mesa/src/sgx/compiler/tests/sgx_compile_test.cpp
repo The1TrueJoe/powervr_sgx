@@ -4811,6 +4811,43 @@ TEST_F(sgx_compile_test, refract_negative_k_sqrt_is_clamped)
    EXPECT_NE(def, std::string::npos) << "frsq source " << src << " is not an fmax\n" << nir;
 }
 
+/* length/normalize/distance take the sqrt of dot(v, v), never negative: the
+ * SGX530's rcp(rsq(x)) needs no fmax of x and 0 for it, nor for x * x. The
+ * sqrt of an input that may be negative keeps it (the refract test above) */
+TEST_F(sgx_compile_test, sgx530_nonneg_sqrt_has_no_clamp)
+{
+   for (unsigned k = 0; k < 3; k++) {
+      if (k) {
+         sgx_shader_free(&out);
+         compiled = false;
+         ralloc_free(b.shader);
+         b.shader = NULL;
+      }
+      start(MESA_SHADER_FRAGMENT);
+      nir_variable *vi = var(nir_var_shader_in, glsl_vec4_type(), "v_in0", VARYING_SLOT_VAR0);
+      nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                              FRAG_RESULT_COLOR);
+      nir_def *v = nir_load_var(&b, vi);
+      nir_def *a = nir_channel(&b, v, 0);
+      nir_def *x = k == 0 ? nir_fdot4(&b, v, v)
+                 : k == 1 ? nir_fmul(&b, a, a)
+                          : nir_fsub_imm(&b, 1.0, a);	/* may be negative */
+      nir_store_var(&b, col, nir_vec4(&b, nir_fsqrt(&b, x), a, a, a), 0xf);
+
+      sgx530 = true;
+      bool ok = false;
+      std::string nir = nir_dump(&ok);
+      ASSERT_TRUE(ok) << out.log;
+      expect_decodes();
+      EXPECT_FALSE(has("fsqrt")) << disasm();
+      EXPECT_NE(nir.find("frsq"), std::string::npos) << nir;
+      if (k < 2)
+         EXPECT_EQ(nir.find(" = fmax"), std::string::npos) << "case " << k << " kept its clamp\n" << nir;
+      else
+         EXPECT_NE(nir.find(" = fmax"), std::string::npos) << "1 - a lost its clamp\n" << nir;
+   }
+}
+
 /* exp2 flushes its mantissa for |x| below ~2^-20 on the SGX545, so exp,
  * pow, sinh and tanh all return 1.0 (or 0.0) near one.  With exact_exp2 the
  * compiler emits the 1 + x*ln2 branch for those arguments; by default (and
