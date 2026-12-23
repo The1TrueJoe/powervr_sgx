@@ -220,22 +220,24 @@ static struct pvrsgx_pb *dev_pb_get(struct pvrsgx_device *sdev, u32 req_pages)
 /*
  * The device's PB at the default size, ahead of the first context: making it
  * (16 MiB written and switched to write-combined) was most of that context's
- * creation after a boot.
+ * creation after a boot. Its size in pages, or 0 if there was one already or
+ * it couldn't be made.
  */
-void pvrsgx_pb_prewarm(struct pvrsgx_device *sdev)
+u32 pvrsgx_pb_prewarm(struct pvrsgx_device *sdev)
 {
 	struct pvrsgx_pb *pb;
+	u32 pages = 0;
 
 	mutex_lock(&sdev->pb_lock);
 	if (!sdev->pb) {
 		pb = pb_create(sdev, 0);
 		if (!IS_ERR(pb)) {
 			sdev->pb = pb;
-			drm_info(&sdev->base, "parameter buffer: %#x pages, made ahead\n",
-				 pb->pages);
+			pages = pb->pages;
 		}
 	}
 	mutex_unlock(&sdev->pb_lock);
+	return pages;
 }
 
 static struct pvrsgx_kobj *pb_mapped(struct pvrsgx_pb *pb, int i)

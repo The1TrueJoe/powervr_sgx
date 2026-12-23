@@ -11,6 +11,7 @@
 #include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/jiffies.h>
+#include <linux/ktime.h>
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/pci.h>
@@ -173,14 +174,17 @@ MODULE_PARM_DESC(bo_pool_mb,
 static bool pvrsgx_prewarm = true;
 module_param_named(prewarm, pvrsgx_prewarm, bool, 0444);
 MODULE_PARM_DESC(prewarm,
-		 "After probe, make the parameter buffer and fill the page pool in the background, for the first contexts (default on)");
+		 "After probe, make the parameter buffer and fill the page pool in the background, for the first contexts (x86 with 512 MiB of RAM or more; default on)");
 
 #define PVRSGX_POOL_PREWARM (16UL << (20 - PAGE_SHIFT)) /* pages: 16 MiB */
+/* (a nominal 512 MiB board, less what firmware and the kernel reserve) */
+#define PVRSGX_PREWARM_MIN_RAM (448UL << (20 - PAGE_SHIFT))
 
 /*
- * The pool filled to 16 MiB (or its size), so the first contexts' objects
- * aren't each switched to write-combined: a context's are about 5 MiB, and a
- * process's freed pages only come back after the next one's first command.
+ * The pool filled to 16 MiB, or its size if smaller (8 MiB and bo_pool_mb), so
+ * the first contexts' objects aren't each switched to write-combined: a
+ * context's are about 5 MiB, and a process's freed pages only come back after
+ * the next one's first command.
  */
 static void pool_fill(struct pvrsgx_device *sdev)
 {
@@ -188,8 +192,6 @@ static void pool_fill(struct pvrsgx_device *sdev)
 	unsigned long want = min(pool_max(), PVRSGX_POOL_PREWARM);
 	struct page *batch[64];
 
-	if (!IS_ENABLED(CONFIG_X86))
-		return;
 	while (READ_ONCE(sdev->pool.count) < want) {
 		unsigned int n = min_t(unsigned long, want - READ_ONCE(sdev->pool.count),
 				       ARRAY_SIZE(batch));
@@ -216,15 +218,22 @@ static void pool_fill(struct pvrsgx_device *sdev)
 static void prewarm_work_fn(struct work_struct *work)
 {
 	struct pvrsgx_device *sdev = container_of(work, struct pvrsgx_device, prewarm_work);
+	ktime_t t = ktime_get();
+	u32 pb = pvrsgx_pb_prewarm(sdev);
 
-	pvrsgx_pb_prewarm(sdev);
 	pool_fill(sdev);
+	drm_info(&sdev->base, "made ahead in %lld ms: parameter buffer %#x pages, pool %lu pages\n",
+		 ktime_ms_delta(ktime_get(), t), pb, READ_ONCE(sdev->pool.count));
 }
 
-/* Once the device is registered: off the probe's path, done long before a desktop starts. */
+/*
+ * Once the device is registered, off the probe's path. Only where switching
+ * pages to write-combined is a page-attribute change (x86), and only with RAM
+ * to spare for the 16 MiB buffer and the pool from boot.
+ */
 void pvrsgx_device_prewarm(struct pvrsgx_device *sdev)
 {
-	if (pvrsgx_prewarm)
+	if (pvrsgx_prewarm && IS_ENABLED(CONFIG_X86) && totalram_pages() >= PVRSGX_PREWARM_MIN_RAM)
 		queue_work(system_dfl_wq, &sdev->prewarm_work);
 }
 
