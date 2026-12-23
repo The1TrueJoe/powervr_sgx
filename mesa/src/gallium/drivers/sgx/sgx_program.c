@@ -5915,6 +5915,7 @@ sgx_lower_npot_cube(nir_builder *b, nir_tex_instr *tex, void *data)
       /* (truncation is floor here: a negative LOD clamps to 0) */
       l = nir_imin(b, nir_imax(b, nir_f2i32(b, lod), nir_imm_int(b, 0)), top);
    }
+   nir_def *fn, *fu, *fv;
    nir_def *st = cube_face_st(b, dir, &fn, &fu, &fv);
    nir_def *face = nir_i2f32(b, cube_face_index(b, fn));
    nir_def *sz = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
@@ -6030,6 +6031,7 @@ lower_npot_cube_ht(nir_builder *b, nir_tex_instr *tex, void *data)
    b->cursor = nir_before_instr(&tex->instr);
 
    nir_def *dir = nir_f2f32(b, nir_trim_vector(b, tex->src[ci].src.ssa, 3));
+   nir_def *fn, *fu, *fv;
    nir_def *st = cube_face_st(b, dir, &fn, &fu, &fv);
    /* the face in GL's order (+X, -X, +Y, -Y, +Z, -Z), as a float */
    nir_def *x = nir_channel(b, fn, 0), *y = nir_channel(b, fn, 1),
