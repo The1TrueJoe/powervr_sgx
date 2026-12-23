@@ -1,14 +1,5 @@
 # 2026-12-22: dev c538f14e, 44768 tests: Fail 9, Flake 1, Pass 44179, Skip 217, Timeout 0, Warn 362 (no skips list)
 # dEQP-GLES3 (VK-GL-CTS 4.6.8.0) on a CE5300 board (SGX545), pbuffer 256x256 rgba8888d24s8, deqp-runner, 3 jobs, 50 tests a group
 # grouped by test group; docs/GL3.md "ES 3.0 remaining" has the likely cause of each and who has it
+# since: the 9 texture.units.all_units cases pass (#524)
 
-# texture.units
-dEQP-GLES3.functional.texture.units.all_units.mixed.7,Fail
-dEQP-GLES3.functional.texture.units.all_units.only_2d.3,Fail
-dEQP-GLES3.functional.texture.units.all_units.only_2d.4,Fail
-dEQP-GLES3.functional.texture.units.all_units.only_2d.8,Fail
-dEQP-GLES3.functional.texture.units.all_units.only_cube.1,Fail
-dEQP-GLES3.functional.texture.units.all_units.only_cube.2,Fail
-dEQP-GLES3.functional.texture.units.all_units.only_cube.3,Fail
-dEQP-GLES3.functional.texture.units.all_units.only_cube.5,Fail
-dEQP-GLES3.functional.texture.units.all_units.only_cube.8,Fail
