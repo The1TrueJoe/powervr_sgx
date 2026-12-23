@@ -3704,7 +3704,12 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          fprintf(stderr, "\n");
       }
       for (unsigned i = 0; i < d.fs->n_douti; i++) {
-         unsigned unit = d.fs->douti_tex[i];
+         /* slot: the state's; past SGX_N16_PLANE1_UNIT, plane 1 of a
+          * tex_n16_pds unit's copy, read with that unit's view */
+         unsigned slot = d.fs->douti_tex[i], unit = slot;
+
+         if (unit > SGX_N16_PLANE1_UNIT)
+            unit -= SGX_N16_PLANE1_UNIT;
          struct pipe_sampler_view *view = unit ? ctx->views[unit - 1] : NULL;
 
          if (!unit)
@@ -3722,28 +3727,37 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
 
          bool near = fs->srgb_near >> (unit - 1) & 1;
 
-         if (!sv->words_valid || sv->words_sampler != sid ||
-             sv->words_va != tr->bo.va || sv->words_cube0_va != tr->cube0.va ||
-             sv->words_near != near) {
-            sgx_tex_words(view, smp, sv->words, near, false);
-            sv->words_near = near;
-            sv->words_sampler = sid;
-            sv->words_va = tr->bo.va;
-            sv->words_cube0_va = tr->cube0.va;
-            sv->words_valid = true;
+         if (fs->n16_pds >> (unit - 1) & 1) {
+            /* the copy's state, as its dependent reads take it */
+            sgx_tex_words(view, smp, tex[slot - 1], false, true);
+            if (slot != unit)
+               tex[slot - 1][2] +=
+                  (uint32_t)sgx_tex_srgb16_stride(view->texture);
+         } else {
+            if (!sv->words_valid || sv->words_sampler != sid ||
+                sv->words_va != tr->bo.va ||
+                sv->words_cube0_va != tr->cube0.va || sv->words_near != near) {
+               sgx_tex_words(view, smp, sv->words, near, false);
+               sv->words_near = near;
+               sv->words_sampler = sid;
+               sv->words_va = tr->bo.va;
+               sv->words_cube0_va = tr->cube0.va;
+               sv->words_valid = true;
+            }
+            memcpy(tex[slot - 1], sv->words, sizeof(sv->words));
          }
-         memcpy(tex[unit - 1], sv->words, sizeof(sv->words));
          tr->use_seq = sgxws_next_seq(ctx->hw);
          sampled |= 1u << (unit - 1);
          SGX_DBG(DRAW,
-                 "  sample (PDS) %u: unit %u %s %ux%u target %u levels %u-%u, %s, state %08x %08x %08x %08x\n",
-                 i, unit - 1, util_format_short_name(view->format),
+                 "  sample (PDS) %u: unit %u%s %s %ux%u target %u levels %u-%u, %s, state %08x %08x %08x %08x\n",
+                 i, unit - 1, slot != unit ? " plane 1" : "",
+                 util_format_short_name(view->format),
                  view->texture->width0, view->texture->height0,
                  view->texture->target, view->u.tex.first_level,
                  view->u.tex.last_level,
                  sgx_resource(view->texture)->texture ? "texture" : "render target",
-                 tex[unit - 1][0], tex[unit - 1][1], tex[unit - 1][2],
-                 tex[unit - 1][3]);
+                 tex[slot - 1][0], tex[slot - 1][1], tex[slot - 1][2],
+                 tex[slot - 1][3]);
       }
       d.tex = (const uint32_t (*)[4])tex;
    } else {

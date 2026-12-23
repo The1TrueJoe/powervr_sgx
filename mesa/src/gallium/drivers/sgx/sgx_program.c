@@ -29,6 +29,7 @@
 #include "nir/tgsi_to_nir.h"
 #include "util/format/u_format.h"
 #include "util/os_time.h"
+#include "util/u_debug.h"
 #include "util/u_memory.h"
 
 #include "sgx_compiler.h"
@@ -6322,6 +6323,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    opts.tex_srgb16 = so->srgb16;
    opts.tex_n16_one = so->n16_one;
    opts.tex_n16_snorm = so->n16_snorm;
+   opts.tex_n16_pds = so->n16_pds;
    if (nir->info.stage == MESA_SHADER_FRAGMENT) {
       /* a coordinate only samples read: the PDS samples from the set
        * itself (a pure-sample DOUTI, source 0x24, below) */
@@ -6473,7 +6475,9 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       nir_lower_tex_options txd = {.lower_txd_cb = sgx_txd_lowered,
                                    .lower_txd_clamp = true};
 
-      struct dep_lod_data d = {dep_mip, so->r32x4 | so->r32x2 | so->srgb16,
+      struct dep_lod_data d = {dep_mip,
+                               so->r32x4 | so->r32x2 |
+                                  (so->srgb16 & ~so->n16_pds),
                                so->no_pds_samples};
 
       nir_divergence_analysis(nir);
@@ -7475,6 +7479,8 @@ sgx_delete_shader_state(struct pipe_context *pctx, void *hwcso)
 
 /* how a shader's texture units are read, from the views and samplers bound
  * to them: what its variants are compiled for (sgx_fs_for, sgx_vs_for) */
+DEBUG_GET_ONCE_BOOL_OPTION(sgx_no_n16_pds, "SGX_NO_N16_PDS", false)
+
 struct tex_key {
    unsigned srgb;
    uint32_t srgb_filter;
@@ -7505,7 +7511,7 @@ struct tex_key {
    uint32_t seam_base;
    uint32_t npot_cube;
    uint32_t cube_strided;
-   uint32_t n16_one, n16_snorm;
+   uint32_t n16_one, n16_snorm, n16_pds;
 };
 
 /* a seamless unit's filters (SGX_SEAM_*) */
@@ -7566,6 +7572,11 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
          k->n16_one |= 1u << unit;
       if (n16 && util_format_is_snorm(v->texture->format))
          k->n16_snorm |= 1u << unit;
+      /* its planes the PDS's when a varying is the coordinate (tex_n16_pds;
+       * SGX_NO_N16_PDS=1: the program's, dependent) */
+      if (n16 && !host && unit < SGX_N16_PLANE1_UNIT - 1 &&
+          !debug_get_option_sgx_no_n16_pds())
+         k->n16_pds |= 1u << unit;
       /* mipmapped: lower_dep_lod's units, and an RG32 / RGBA32 one, whose
        * planes are read dependently (tex_r32x2 / x4), or a decoded copy's.
        * A 2D array's without a mip filter too when MIN and MAG differ: the
@@ -7989,7 +8000,8 @@ tex_key_is(const struct sgx_pipe_shader *v, const struct tex_key *k)
           v->not_bgra == k->not_bgra && v->depth == k->depth &&
           v->r32x4 == k->r32x4 && v->r32x2 == k->r32x2 &&
           v->srgb16 == k->srgb16 && v->n16_one == k->n16_one &&
-          v->n16_snorm == k->n16_snorm && v->snorm == k->snorm &&
+          v->n16_snorm == k->n16_snorm && v->n16_pds == k->n16_pds &&
+          v->snorm == k->snorm &&
           v->wrap_rep == k->wrap_rep &&
           v->wrap_mir == k->wrap_mir &&
           v->wrap_r_rep == k->wrap_r_rep &&
@@ -8031,6 +8043,7 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
    v->srgb16 = k->srgb16;
    v->n16_one = k->n16_one;
    v->n16_snorm = k->n16_snorm;
+   v->n16_pds = k->n16_pds;
    v->snorm = k->snorm;
    v->wrap_rep = k->wrap_rep;
    v->wrap_mir = k->wrap_mir;

@@ -463,6 +463,8 @@ struct sgx_pipe_shader {
    /* of the srgb16 units, a 16-bit norm one's copy: one plane, snorm16
     * (tex_n16_*); last, as the hot fields' layout swings the draw path */
    uint32_t n16_one, n16_snorm;
+   /* of those, units whose plane reads the PDS may make (tex_n16_pds) */
+   uint32_t n16_pds;
 };
 
 struct sgx_vertex_elements {

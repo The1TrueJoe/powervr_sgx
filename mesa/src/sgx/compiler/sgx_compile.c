@@ -3178,6 +3178,16 @@ raw_unit(const struct sgx_ctx *c, unsigned unit)
                          1);
 }
 
+/* a plane read of a tex_n16_pds unit: the PDS may make it (plane 1 from
+ * the state at unit + SGX_N16_PLANE1_UNIT, below the blend's alpha unit) */
+static bool
+n16_pds(const struct sgx_ctx *c, const nir_tex_instr *t)
+{
+   return (t->backend_flags & SGX_TEX_PLANAR) &&
+          t->texture_index < SGX_N16_PLANE1_UNIT - 1 &&
+          (c->opts->tex_n16_pds >> t->texture_index & 1);
+}
+
 /* A vertex attribute in a raw format (opts.vtx_fmt): the components the
  * shader reads, unpacked from PA[4i] into f32; those the format lacks are
  * 0, 0, 1 (an integer 1 for an integer attribute) */
@@ -4538,7 +4548,8 @@ sample_only_load(struct sgx_ctx *c, nir_intrinsic_instr *ld, unsigned comps)
        * having no .pcf: its coordinate is read from the registers the plain
        * iteration fills) */
       if (t->op != nir_texop_tex ||
-          (t->backend_flags & (SGX_TEX_PLANAR | SGX_TEX_PCF | SGX_TEX_DERIV)) ||
+          (t->backend_flags & (SGX_TEX_PCF | SGX_TEX_DERIV)) ||
+          ((t->backend_flags & SGX_TEX_PLANAR) && !n16_pds(c, t)) ||
           nir_tex_instr_src_index(t, nir_tex_src_comparator) >= 0 ||
           nir_tex_instr_src_index(t, nir_tex_src_texture_handle) >= 0 ||
           ci < 0 || u != &t->src[ci].src ||
@@ -5464,7 +5475,8 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
    s->sampler = tex->texture_index;
    s->fetch = tex->backend_flags & SGX_TEX_FETCH;
    s->pcf = tex->backend_flags & SGX_TEX_PCF;
-   bool planar = tex->backend_flags & SGX_TEX_PLANAR;
+   /* (a tex_n16_pds plane the PDS may make, as any plain read) */
+   bool planar = (tex->backend_flags & SGX_TEX_PLANAR) && !n16_pds(c, tex);
    s->plane = tex->backend_flags >> SGX_TEX_PLANE_SHIFT & 3;
    /* the texture state as a value of the program's (a 2D array layer's
     * address): a dependent sample whose state is in temporaries */
@@ -5576,7 +5588,7 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
       struct sgx_iter *it = &c->iters[c->n_iters++];
       it->sample = true;
       it->proj = s->proj;
-      it->sampler = s->sampler;
+      it->sampler = s->sampler + (s->plane ? SGX_N16_PLANE1_UNIT : 0);
       it->set = s->set;
       it->comps = 0;
       it->f16 = s->f16_return;
