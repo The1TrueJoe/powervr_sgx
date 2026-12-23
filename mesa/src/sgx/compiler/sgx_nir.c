@@ -18,6 +18,7 @@
 #include "nir_builtin_builder.h"
 #include "nir_deref.h"
 #include "nir_legacy.h"
+#include "nir_range_analysis.h"
 #include "util/log.h"
 #include "util/u_call_once.h"
 
@@ -4270,7 +4271,10 @@ lower_noperspective(nir_shader *s, nir_variable *wv)
  * negative sqrt input is undefined in GLSL ES; clamping it to 0 makes
  * rcp(rsq(x)) 0 there, not NaN, so a guarded sqrt whose result is thrown
  * away (refract's k < 0 arm) stays finite for anything that combines both
- * arms arithmetically. */
+ * arms arithmetically. No SGX530 test needs the clamp; it moves behind
+ * the SGX544's core check when that core lands. An input that cannot be
+ * negative (dot(v, v) under length, normalize, distance) skips it:
+ * sgx530_mark set pass_flags on that fsqrt. */
 static bool
 sgx530_instr(nir_builder *b, nir_alu_instr *alu, void *data)
 {
@@ -4278,12 +4282,36 @@ sgx530_instr(nir_builder *b, nir_alu_instr *alu, void *data)
       return false;
    b->cursor = nir_before_instr(&alu->instr);
    nir_def *x = nir_ssa_for_alu_src(b, alu, 0);
+   bool clamp = alu->op == nir_op_fsat || !alu->instr.pass_flags;
+   nir_def *m = clamp ? nir_fmax(b, x, nir_imm_floatN_t(b, 0.0, x->bit_size)) : x;
    nir_def *r = alu->op == nir_op_fsqrt
-                   ? nir_frcp(b, nir_frsq(b, nir_fmax(b, x, nir_imm_floatN_t(b, 0.0, x->bit_size))))
-                   : nir_fmin(b, nir_fmax(b, x, nir_imm_floatN_t(b, 0.0, x->bit_size)),
-                              nir_imm_floatN_t(b, 1.0, x->bit_size));
+                   ? nir_frcp(b, nir_frsq(b, m))
+                   : nir_fmin(b, m, nir_imm_floatN_t(b, 1.0, x->bit_size));
    nir_def_replace(&alu->def, r);
    return true;
+}
+
+/* pass_flags on each fsqrt whose input is never below zero (-0 and NaN
+ * aside: sqrt(-0) is -0 either way, and a NaN input is undefined), before
+ * sgx530_instr changes the defs the analysis indexes */
+static void
+sgx530_mark(nir_shader *s)
+{
+   nir_foreach_function_impl (impl, s) {
+      nir_fp_analysis_state fp = nir_create_fp_analysis_state(impl);
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            instr->pass_flags = 0;
+            if (instr->type != nir_instr_type_alu)
+               continue;
+            nir_alu_instr *alu = nir_instr_as_alu(instr);
+            if (alu->op == nir_op_fsqrt &&
+                !(nir_analyze_fp_class(&fp, alu->src[0].src.ssa) & FP_CLASS_ANY_NEG))
+               instr->pass_flags = 1;
+         }
+      }
+      nir_free_fp_analysis_state(&fp);
+   }
 }
 
 /* The constant term of the polygon offset, added after the divide by w (GL
@@ -4560,9 +4588,11 @@ sgx_lower(struct sgx_ctx *c)
    NIR_PASS(_, s, nir_opt_cse);
    NIR_PASS(_, s, nir_opt_dce);
 
-   if (c->opts->sgx530)
+   if (c->opts->sgx530) {
+      sgx530_mark(s);
       NIR_PASS(_, s, nir_shader_alu_pass, sgx530_instr,
                nir_metadata_control_flow, NULL);
+   }
 
    NIR_PASS(_, s, nir_convert_from_ssa, true, false);
    /* 16-bit vectors stay vecN: the backend packs F16 halves itself */

@@ -4781,6 +4781,36 @@ TEST_F(sgx_compile_test, refract_negative_k_sqrt_is_clamped)
    EXPECT_NE(def, std::string::npos) << "frsq source " << src << " is not an fmax\n" << nir;
 }
 
+/* length(v) = sqrt(dot(v, v)): the input is never negative, so the SGX530's
+ * sqrt goes without the clamp */
+TEST_F(sgx_compile_test, length_sqrt_skips_the_clamp)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *vi = var(nir_var_shader_in, glsl_vec4_type(), "v_in0", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_def *v = nir_load_var(&b, vi);
+   nir_def *len = nir_fsqrt(&b, nir_fdot4(&b, v, v));
+   nir_store_var(&b, col, nir_vec4(&b, len, len, len, len), 0xf);
+
+   sgx530 = true;
+   bool ok = false;
+   std::string nir = nir_dump(&ok);
+   ASSERT_TRUE(ok) << out.log;
+   expect_decodes();
+   EXPECT_FALSE(has("fsqrt")) << disasm();
+   /* frsq reads the dot product, not an fmax of it */
+   size_t rsq = nir.find("frsq");
+   ASSERT_NE(rsq, std::string::npos) << nir;
+   size_t line = nir.rfind('\n', rsq);
+   std::string rsq_line = nir.substr(line + 1, nir.find('\n', rsq) - line - 1);
+   size_t pct = rsq_line.find('%', rsq_line.find("frsq"));
+   ASSERT_NE(pct, std::string::npos) << rsq_line;
+   std::string src = rsq_line.substr(pct, rsq_line.find_first_of(" .\n", pct) - pct);
+   EXPECT_EQ(nir.find(src + " = fmax"), std::string::npos)
+      << "frsq source " << src << " is an fmax\n" << nir;
+}
+
 /* exp2 flushes its mantissa for |x| below ~2^-20 on the SGX545, so exp,
  * pow, sinh and tanh all return 1.0 (or 0.0) near one.  With exact_exp2 the
  * compiler emits the 1 + x*ln2 branch for those arguments; by default (and
