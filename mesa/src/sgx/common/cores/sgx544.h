@@ -20,8 +20,9 @@ static const struct sgx_core sgx_core_sgx544 = {
     * (docs/porting/cores/sgx544-a31.md). */
    .name = "SGX544",
    .id = 0x0119,                /* [HW] */
-   .rev_min = 0x00010105,       /* [HW] */
-   .rev_max = 0x00010105,
+   /* 1.1.2 is the OMAP4470's single core (the kernel's num_cores, 1) */
+   .rev_min = 0x00010102,
+   .rev_max = 0x00010105,       /* [HW] */
    .usse = SGX_USSE2,           /* [HW] */
    .tier = SGX_TIER_EXPERIMENTAL,
    .verified_on = NULL,
