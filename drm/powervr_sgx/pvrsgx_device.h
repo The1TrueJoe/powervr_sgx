@@ -353,6 +353,8 @@ struct pvrsgx_device {
 	u64 transfers_done;
 	/** @reap_work: Frees @graveyard entries a later render made safe. */
 	struct work_struct reap_work;
+	/** @prewarm_work: Makes @pb and fills @pool after probe (pvrsgx_device_prewarm()). */
+	struct work_struct prewarm_work;
 
 	/** @irq_count: SW_EVENT interrupts taken (debugfs). */
 	atomic_t irq_count;
@@ -486,6 +488,7 @@ void pvrsgx_kmem_pool_fini(struct pvrsgx_device *sdev);
 void pvrsgx_share_fw_heaps(struct pvrsgx_device *sdev, struct pvrsgx_mmu *mmu);
 
 int pvrsgx_device_init(struct pvrsgx_device *sdev);
+void pvrsgx_device_prewarm(struct pvrsgx_device *sdev);
 void pvrsgx_device_unplug(struct pvrsgx_device *sdev);
 void pvrsgx_irq_sync(struct pvrsgx_device *sdev);
 void pvrsgx_reset(struct pvrsgx_device *sdev, bool recovery);

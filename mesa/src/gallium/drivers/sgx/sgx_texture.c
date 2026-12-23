@@ -319,6 +319,25 @@ sgx_tex_depth(enum pipe_format format)
    return util_format_is_depth_or_stencil(format) && sgx_tex_word32(format);
 }
 
+/* A single-level power-of-two 2D depth texture at least 32 x 16: twiddled
+ * F32 (a word chain of one level), which is the order of its ZLS buffer's
+ * depth, 16 x 16 Morton tiles row-major over the width (sgx_resource.c
+ * zls_index), so a draw can sample what a render stored there in place
+ * (sgx_resource_zls_direct).  Not on a host-tiled core, whose ZLS buffer
+ * keeps 32 x 32 blocks of rows. */
+bool
+sgx_tex_zls_shape(const struct pipe_resource *prsc)
+{
+   return sgx_tex_depth(prsc->format) && prsc->target == PIPE_TEXTURE_2D &&
+          !prsc->last_level && prsc->array_size <= 1 &&
+          prsc->nr_samples <= 1 && prsc->width0 >= 32 &&
+          prsc->height0 >= 16 &&
+          util_is_power_of_two_nonzero(prsc->width0) &&
+          util_is_power_of_two_nonzero(prsc->height0) &&
+          !(sgx_drv_debug & SGX_DEBUG_NO_ZLS_SAMPLE) &&
+          !sgx_screen(prsc->screen)->core->host_tiled;
+}
+
 static unsigned
 depth_pitch(unsigned w)
 {
@@ -443,6 +462,9 @@ layer_stack(const struct pipe_resource *prsc)
 bool
 sgx_tex_word_chain(const struct pipe_resource *prsc)
 {
+   /* a single level its ZLS buffer's depth can stand in for, in its order */
+   if (sgx_tex_zls_shape(prsc))
+      return true;
    /* A mipmapped depth 1D or 2D texture or array whose levels reach 1x1,
     * and a POT depth cube of any levels, is a
     * twiddled F32 chain sampled as 0x12 (T1 layout 0, T0's mip bits), so a
@@ -2016,7 +2038,8 @@ tex_words(const struct pipe_sampler_view *view,
       t2.address =
          SGX_DEV_ADDR(s16 ? res->srgb16.va + sgx_tex_offset(prsc, base, 0)
                       : cube0 ? res->cube0.va
-                              : res->bo.va + sgx_tex_offset(prsc, base, 0));
+                              : sgx_resource_tex_va(res) +
+                                   sgx_tex_offset(prsc, base, 0));
    }
    if (!res->texture) {
       /* A render target, read where it is: strided (T1 layout 6), the pitch
@@ -2222,7 +2245,7 @@ sgx_tex_level_word(const struct pipe_sampler_view *view,
    if (w >= 4) {
       unsigned l = base + MIN2(w - 4, top);
 
-      return (uint32_t)(res->bo.va + sgx_tex_offset(prsc, l, 0));
+      return (uint32_t)(sgx_resource_tex_va(res) + sgx_tex_offset(prsc, l, 0));
    }
    struct pipe_sampler_view one = *view;
    struct pipe_sampler_state alone = *sampler;

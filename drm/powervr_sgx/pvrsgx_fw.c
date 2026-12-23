@@ -121,12 +121,14 @@ static_assert(0x3000 + sizeof(struct pvrsgx_fw_ta3d_ctl) <= 0x3100);
  * 15 with data-master 3, which makes it the EDM requestor, so EDMPROTECT admits
  * its stores (confirmed on hardware: the control block commits under EDMPROTECT).
  * The microkernel owns its own state; the host owns ui32InitStatus and does not
- * wait on it. Off by default; only a single-context core acts on it, so the
- * SGX545 path is unaffected.
+ * wait on it. On by default: the other launch's DOUTU declares no temporaries
+ * by the SGX530's packing, where the stock declares 32 for every microkernel
+ * task. Only a single-context core acts on it, so the SGX545 path is
+ * unaffected.
  */
-bool pvrsgx_edm_init;
+bool pvrsgx_edm_init = true;
 module_param_named(edm_init, pvrsgx_edm_init, bool, 0444);
-MODULE_PARM_DESC(edm_init, "Start the open microkernel via the §9 launch folded into real init (single-context cores)");
+MODULE_PARM_DESC(edm_init, "Start the open microkernel via the §9 launch folded into real init (single-context cores; default on)");
 
 /* Bring-up probe (SGX530): a value for 0xa74 in place of the init script's (0 = the script's). */
 static unsigned int probe_a74;
