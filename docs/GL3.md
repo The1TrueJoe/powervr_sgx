@@ -998,8 +998,9 @@ The fails by cause (the GL31 names; GL30's are the same):
 
 - Depth textures at mip levels 1 and 2 (24): `texture_repeat_mode`'s
   `depth24_stencil8` and `depth_component16` cases at levels 1 and 2, every
-  wrap mode. Level 0 and the color formats pass. The same pattern as the
-  ES 3.0 shadow rows at levels 1 and 2.
+  wrap mode. Level 0 and the color formats pass. A compare on a depth
+  texture's rows read the base level, and a level picked for a repeated or
+  mirrored axis came from the wrapped coordinate. Fixed by #551.
 - Transform feedback of vertex outputs (4): `transform_feedback`'s
   `capture_vertex_*` and `query_vertex_*`, with no message logged; the
   geometry, discard and draw cases pass.
