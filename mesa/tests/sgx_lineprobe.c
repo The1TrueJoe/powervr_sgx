@@ -13,6 +13,11 @@
  *   T   a triangle pair 1 pixel high centered on y = 8 + f/16 (the control:
  *       rows whose centers it holds, GL's triangle rule)
  *   P   a triangle in polygon mode GL_LINE: the pixel count
+ *   C   corners: at each of the target's corners, a line e in from both
+ *       edges (e = 1, 4, 8, 12 sixteenths), 4 pixels long, along the edge
+ *       (h), down it (v) and inward at 45 degrees (d), against the same
+ *       line moved 8 pixels inward: the two must light the same pattern
+ *       (any rule that doesn't depend on position does)
  * Prints each case and a match count against GL for H, V, E, R, W and T.
  *
  *   sgx_lineprobe [-v]   (-v: every case, not only the mismatches)
@@ -174,6 +179,55 @@ static void report(const char *t, int f, uint32_t got, uint32_t want, int tie, c
       printf("%s f=%2d/16: %-12s GL %-12s%s\n", t, f, s, w, tie ? " (tie)" : ok ? "" : "  DIFF");
 }
 
+/* the lit pixels of this frame moved by (dx, dy), against those of `ref` */
+static int same_moved(const uint8_t (*ref)[N][4], int dx, int dy)
+{
+   for (int y = 0; y < N; y++)
+      for (int x = 0; x < N; x++) {
+         int a = ref[y][x][0] > 127, xx = x - dx, yy = y - dy;
+         int b = xx >= 0 && yy >= 0 && xx < N && yy < N && lit(xx, yy);
+         if (a != b)
+            return 0;
+      }
+   return 1;
+}
+
+static void corners(void)
+{
+   static uint8_t ref[N][N][4];
+   static const char *cn[4] = {"x0y0", "x1y0", "x0y1", "x1y1"};
+   static const char *kn[3] = {"h", "v", "d"};
+   int ok = 0, all = 0;
+
+   for (int c = 0; c < 4; c++) {
+      int sx = c & 1 ? -1 : 1, sy = c & 2 ? -1 : 1; /* inward */
+      float cx = c & 1 ? N : 0, cy = c & 2 ? N : 0;
+
+      for (int k = 0; k < 3; k++)
+         for (int ei = 0; ei < 4; ei++) {
+            static const float es[4] = {1, 4, 8, 12};
+            float e = es[ei] / 16.0f, x0 = cx + sx * e, y0 = cy + sy * e;
+            float x1 = x0 + (k != 1 ? sx * 4.0f : 0), y1 = y0 + (k != 0 ? sy * 4.0f : 0);
+            float mv[] = {x0 + sx * 8, y0 + sy * 8, x1 + sx * 8, y1 + sy * 8};
+            float at[] = {x0, y0, x1, y1};
+
+            draw(GL_LINES, mv, 2);
+            memcpy(ref, px, sizeof(px));
+            int nref = count_lit();
+            draw(GL_LINES, at, 2);
+            int same = same_moved((const uint8_t (*)[N][4])ref, sx * 8, sy * 8);
+            all++;
+            ok += same;
+            if (verbose || !same)
+               printf("C %s %s e=%2d/16: %d pixels, moved in %d%s\n", cn[c], kn[k],
+                      (int)es[ei], count_lit(), nref, same ? "" : "  DIFF");
+         }
+   }
+   printf("C: %d of %d corner lines as their moved copies\n", ok, all);
+   cases += all;
+   matches += ok;
+}
+
 int main(int argc, char **argv)
 {
    int c;
@@ -296,6 +350,7 @@ int main(int argc, char **argv)
       if (verbose)
          printf("D f=%2d/16: %d pixels (GL about 12)\n", f, nd);
    }
+   corners();
    p_glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
    float tri[] = {2.25f, 2.25f, 13.75f, 2.25f, 2.25f, 13.75f};
    draw(GL_TRIANGLES, tri, 3);
