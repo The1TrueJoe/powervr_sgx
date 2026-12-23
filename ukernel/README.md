@@ -80,14 +80,16 @@ insertion order, which the manifest relies on, is guaranteed from 3.7):
 
 or just the assemble step:
 
-    python3 ukernel/build.py [OUT.bin] [MANIFEST.json]
+    python3 ukernel/build.py [core] [OUT.img] [MANIFEST.json]
 
 The build is **reproducible**: `sgx-asm` and the label resolution write no timestamps,
-host paths or randomness, so the same source produces byte-identical `.bin` and
+host paths or randomness, so the same source produces byte-identical `.img` and
 `.json` on any machine and any supported Python. `UK_BUILD_ID` sets the manifest
 `build_id` (default `dev`); set it to the commit for a release. The outputs
-(`<core>_ukernel.bin`, its `.bin.pat`, and the `.json` manifest) are
-generated, not committed.
+(the image `<core>.img`, its `.img.pat`, the `.json` manifest, and
+`<core>.usse`, the file the driver loads, [docs/USSE-FORMAT.md](../docs/USSE-FORMAT.md))
+are generated, not committed. Install `<core>.usse` as
+`/lib/firmware/powervr_sgx/<core>.usse`; the raw `.img` is not loadable.
 
 ## Per-core images
 
@@ -102,19 +104,13 @@ core.
 
 ## Feature bits
 
-The manifest's `features` word (and the image header a packaging tool writes
-from it) declares the capabilities the loader must assume. Bits:
-
-| bit | name | meaning |
-|---|---|---|
-| 0 (0x1) | `CLEANUP_V2` | the DDK's two-phase resource cleanup. **This image does NOT set it** — this microkernel uses a simpler defer-and-hold cleanup, so the loader must not expect the v2 protocol. |
-| 1 (0x2) | `SECURE` | the background-object PDS block is written by the host (CPU) at submit, not by the microkernel's event-driven module, so the loader can isolate each client address space from the firmware's own heaps instead of mapping them into every context. Set by default (`UK_FEATURES`, default 2). |
-
-A loader keys its behavior on these bits, not on the build id, so an image can
-state exactly which protocol it implements. The upstream DRM driver loads only
-images that declare `SECURE` (bit 1) unless a compat config is set, so a
-feature-0 image is a dev/test-only build; `UK_FEATURES` defaults to 2 so the
-default build is the upstream-loadable one.
+The manifest's `features` word, which the `.usse` header carries, declares the
+capabilities the loader must assume. Each core's default is its `FEATURES`
+(`cores/<core>.py`): 0x2 (`SECURE`) for the SGX545, 0x28 (`SINGLE_CONTEXT |
+SGX530_ZLS`) for the SGX530; `UK_FEATURES` overrides it. Every bit, and the
+rules a loader applies to them, are in
+[docs/USSE-FORMAT.md](../docs/USSE-FORMAT.md#feature-bits). A loader keys its
+behavior on these bits, not on the build id.
 
 ## Manifest fields
 

@@ -25,7 +25,7 @@ byte-for-byte regression check.
 
 - Upstream layout: one kernel driver (`powervr_sgx`) with a per-core table; one
   Mesa driver; firmware binaries per core into `linux-firmware`
-  (`powervr_sgx/sgx<core>_ukernel.bin`) with `WHENCE` pointing at the source; the
+  (`powervr_sgx/sgx<core>.usse`, [USSE-FORMAT.md](USSE-FORMAT.md)) with `WHENCE` pointing at the source; the
   microkernel source and its assembler in this repository, `powervr_sgx`, the monorepo
   for all the PowerVR work (Joseph, 2026-11-11; this replaces "their own repository"), because Mesa does
   not host firmware.
@@ -234,10 +234,11 @@ tools/              oracle, interleave, run_ours, disassembler (§5)
   compares each against its checked-in golden image.
 - **Firmware header / versioning.** `build.py` already emits a manifest
   (`core`, `version` = `UK_VERSION` major.minor, entry offsets, `build_id`);
-  `drm/tools/mkukfw.py` wraps the `.bin` + manifest into the firmware blob the
-  kernel loads (feature bits in the header, e.g. cleanup-v2). The versioning and the
-  header checks `mkukfw.py` enforces generalize per core unchanged.
-- **CI publishes binaries per core.** CI builds `sgx<core>_ukernel.bin` for each
+  `drm/tools/mkukfw.py` wraps the image + manifest into the `.usse` file the
+  kernel loads (feature bits in the header; format and checks in
+  [USSE-FORMAT.md](USSE-FORMAT.md)). The versioning and the header checks
+  generalize per core unchanged.
+- **CI publishes binaries per core.** CI builds `sgx<core>.usse` for each
   core and stages them for `linux-firmware` with `WHENCE` pointing at this repo and
   the exact source commit, so the published firmware is reproducible from source.
 
@@ -348,7 +349,7 @@ scores the core's clean-room ISA against its corpus, and the round trip checks t
 assembler. So a new core contributes: its config, its `ISA.md` section + corpus (if
 its ISA differs from 545's), its reference-firmware oracle, and a golden image.
 
-**Evidence to publish a core's firmware** — before `sgx<core>_ukernel.bin` is staged
+**Evidence to publish a core's firmware** — before `sgx<core>.usse` is staged
 for `linux-firmware`:
 
 - the per-phase oracle matches the reference firmware (TA/3D, completion, transfer);

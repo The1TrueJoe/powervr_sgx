@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # Copyright © 2026 Joseph Telaak
-"""Wrap an open microkernel image in the file powervr_sgx loads (docs/UKERNEL.md 4a).
+"""Wrap an open microkernel image in the .usse file powervr_sgx loads
+(format 1, docs/USSE-FORMAT.md). tools/ukernel/usse-info.py reads one back.
 
     mkukfw.py IMAGE -o OUT [--entry PROG:OFF]... [--patch OFF:VALUE]...
               [--features N] [--interface MAJOR.MINOR] [--core-rev N] [--build-id TEXT]
@@ -18,6 +19,7 @@ import zlib
 
 MAGIC = (0x35584753, 0x4E524B55)
 HEADER = struct.Struct("<2I10I4I32s")
+FORMAT = 1 << 16  # format 1.0, the word at 0x30
 VALUES = {"ta3dctl": 1, "hostctl": 2, "ccbctl": 3, "ccb": 4, "misc": 5, "pdtable": 6}
 FEATURES = 0x3f  # CLEANUP_V2 | SECURE | DONE_SEQ | SINGLE_CONTEXT | VIS_RESULTS | SGX530_ZLS,
                  # the driver's UKFW_FEATURES
@@ -45,7 +47,7 @@ def build(image, entries, patches, features, interface, core_rev, build_id):
     header_size = (total + 7) & ~7
     hdr = HEADER.pack(*MAGIC, header_size, interface, features, len(image),
                       zlib.crc32(image), len(entries), eoff, len(patches),
-                      poff if patches else 0, core_rev, 0, 0, 0, 0,
+                      poff if patches else 0, core_rev, FORMAT, 0, 0, 0,
                       build_id.encode()[:32])
     return hdr + body + b"\0" * (header_size - total) + image
 
@@ -58,7 +60,9 @@ def check(data):
     f = HEADER.unpack_from(data)
     if f[0:2] != MAGIC:
         return ["no magic"]
-    hsize, iface, feat, isize, crc, ne, eoff, np_, poff, rev = f[2:12]
+    hsize, iface, feat, isize, crc, ne, eoff, np_, poff, rev, fmt = f[2:13]
+    if fmt and fmt >> 16 != FORMAT >> 16:
+        return [f"format {fmt >> 16}.{fmt & 0xffff} not supported"]
     print(f"header {hsize:#x}, interface {iface >> 16}.{iface & 0xffff}, features {feat:#x}, "
           f"image {isize:#x} crc {crc:#010x}, core rev {rev:#x}, build {f[16].rstrip(bytes(1)).decode()!r}")
     if hsize < 0x60 or hsize % 8 or hsize > len(data) or not isize or isize % 8 \

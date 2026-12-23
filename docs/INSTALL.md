@@ -174,7 +174,8 @@ From the release, take `sgx545-firmware_….deb` and install it:
 sudo apt install ./sgx545-firmware_*.deb
 ```
 
-It puts the file `/lib/firmware/powervr_sgx/sgx545_ukernel.bin` in place. Restart, or load
+It puts the file `/lib/firmware/powervr_sgx/sgx545.usse` in place (and the
+deprecated name `sgx545_ukernel.bin`, a link to it, for older kernels). Restart, or load
 the driver now with `sudo modprobe powervr_sgx`.
 
 ### Check it
@@ -188,7 +189,7 @@ You should see lines like these, and a `renderD128` device:
 
 ```
 powervr_sgx ...: SGX core id 0x01150000 revision 0x0001000d: Intel Cedarview ...
-powervr_sgx ...: powervr_sgx/sgx545_ukernel.bin: open microkernel ..., features 0x2
+powervr_sgx ...: powervr_sgx/sgx545.usse: open microkernel ..., features 0x2
 powervr_sgx ...: microkernel started
 ```
 

@@ -30,6 +30,7 @@ on:
       - mesa/**
       - drm/powervr_sgx/include/uapi/**
       - drm/tools/mkukfw.py
+      - tools/ukernel/usse-info.py
       - ukernel/**
       - docs/uapi/**
       - tools/gen/**
@@ -41,6 +42,7 @@ on:
       - mesa/**
       - drm/powervr_sgx/include/uapi/**
       - drm/tools/mkukfw.py
+      - tools/ukernel/usse-info.py
       - ukernel/**
       - docs/uapi/**
       - tools/gen/**
@@ -148,12 +150,13 @@ jobs:
           export SGX_ASM="$PWD/isa-build/sgx-asm"
           python3 ukernel/build.py fw/uk.bin fw/uk.json
           grep -q '"assembler": "sgx-asm"' fw/uk.json   # the shipped image must come from sgx.xml
-          python3 drm/tools/mkukfw.py fw/uk.bin -o sgx545_ukernel.bin --manifest fw/uk.json \
+          python3 drm/tools/mkukfw.py fw/uk.bin -o sgx545.usse --manifest fw/uk.json \
             --core-rev 0 --build-id "ukernel-$v"
-          python3 drm/tools/mkukfw.py --check sgx545_ukernel.bin | tee fw/check.txt
+          python3 drm/tools/mkukfw.py --check sgx545.usse | tee fw/check.txt
+          python3 tools/ukernel/usse-info.py --strict --core sgx545 sgx545.usse
           # features word <= the in-tree driver's accepted mask (not a hardcoded
           # literal): the firmware and the kernel in this release move together.
-          python3 drm/tools/ukfw_features_pin.py --image sgx545_ukernel.bin
+          python3 drm/tools/ukfw_features_pin.py --image sgx545.usse
 
       - name: Packages (.deb)
         env:
@@ -175,7 +178,9 @@ jobs:
           # sgx545-firmware: the open microkernel
           F=$PWD/deb/fw
           mkdir -p $F/DEBIAN $F/lib/firmware/powervr_sgx
-          cp sgx545_ukernel.bin $F/lib/firmware/powervr_sgx/
+          cp sgx545.usse $F/lib/firmware/powervr_sgx/
+          # the deprecated name, for kernels that know only it (docs/USSE-FORMAT.md)
+          ln -s sgx545.usse $F/lib/firmware/powervr_sgx/sgx545_ukernel.bin
           cat > $F/DEBIAN/control <<CTL
           Package: sgx545-firmware
           Version: $fver

@@ -96,7 +96,7 @@ if [ "$MODE" = i386 ]; then
 	dpkg -l 'linux-image-7.3.3-sgx' sgx545-firmware 'mesa-sgx*' | grep '^ii'
 	test -e /boot/vmlinuz-7.3.3-sgx
 	find /lib/modules/7.3.3-sgx -name 'powervr_sgx.ko*' | grep -q .
-	test -e /lib/firmware/powervr_sgx/sgx545_ukernel.bin
+	test -e /lib/firmware/powervr_sgx/sgx545.usse
 	sh "$HERE/../../mesa/debian/check.sh" i386
 
 	bound=$(breaks_bound i386)
