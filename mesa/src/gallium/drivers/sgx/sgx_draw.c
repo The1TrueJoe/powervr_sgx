@@ -1881,15 +1881,15 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          * lower_poly_offset) */
         if (k->k == SGX_K_POLYOFF)
            v = ctx->poly_off;
-        /* a line draw's window clamp (the compiler's lower_line_clamp): the
-         * NDC of window 0, 0.5 and 0.625 on x, then y, by the viewport the
-         * TA maps with */
-        if (k->k >= SGX_K_LINE && k->k < SGX_K_LINE + 6) {
-           static const float win[3] = {0.0f, 0.5f, 0.625f};
-           unsigned a = (k->k - SGX_K_LINE) / 3;
+        /* a line draw's window clamp (sgx_program.c copy_line_inputs, the
+         * compiler's lower_line_clamp): the NDC of window 0 and 0.5 on x,
+         * then y, by the viewport the TA maps with */
+        if (k->k >= SGX_K_LINE && k->k < SGX_K_LINE + 4) {
+           unsigned a = (k->k - SGX_K_LINE) / 2;
            float sc = ctx->viewport.scale[a], tr = ctx->viewport.translate[a];
 
-           v = sc != 0.0f ? (win[(k->k - SGX_K_LINE) % 3] - tr) / sc : 0.0f;
+           v = sc != 0.0f ? (((k->k - SGX_K_LINE) & 1 ? 0.5f : 0.0f) - tr) / sc
+                          : 0.0f;
         }
       /* a 32-bit word as it is: a uniform's bits (an integer's too), or one
        * of the native-integer block's integers; the driver's other
@@ -3158,6 +3158,13 @@ spill_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
                              ? get_index(info, indices, draw->start + k) +
                                   draw->index_bias
                              : draw->start + k;
+         /* (a line's copies from its other vertex: flat_ends) */
+         if (ctx->flat_ends && per == 2) {
+            kp = list ? prim * per + (c ^ 1)
+                      : expanded_vertex(mode, prim * per + ((c ^ 1) + pc + 1 +
+                                                            (first ? per - 1 : 0)) % per,
+                                        out);
+         }
          uint32_t pindex = info->index_size
                               ? get_index(info, indices, draw->start + kp) +
                                    draw->index_bias
@@ -3289,10 +3296,11 @@ flat_zc(struct sgx_context *ctx, const struct pipe_draw_info *info,
       p1 = flat_zc_piece(ix32, p0, out, per, &base);
       for (unsigned i = p0; i < p1; i += per) {
          unsigned pc = provoking_corner(mode, per, i / per, first);
-         uint32_t pv = ix32[i + pc] - base;
 
+         /* (a line's copies from its other vertex: flat_ends) */
          for (unsigned c = 0; c < per; c++)
-            ix[i - p0 + c] = (uint16_t)(pv << 8 | (ix32[i + c] - base));
+            ix[i - p0 + c] = (uint16_t)((ix32[i + (ctx->flat_ends ? c ^ 1 : pc)] - base) << 8 |
+                                        (ix32[i + c] - base));
       }
       for (unsigned e = 0; e < n_fetch; e++) {
          bool flat = flat_inputs >> e & 1;
@@ -3371,17 +3379,23 @@ flat_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
                                    draw->index_bias
                               : draw->start + kp;
 
+         uint32_t ix[3];
+
          for (unsigned c = 0; c < per; c++) {
             unsigned k = list ? i + c : expanded_vertex(mode, i + c, out);
-            uint32_t index = c == pc ? pindex
-                             : info->index_size
-                                ? get_index(info, indices, draw->start + k) +
-                                     draw->index_bias
-                                : draw->start + k;
+
+            ix[c] = c == pc ? pindex
+                    : info->index_size
+                       ? get_index(info, indices, draw->start + k) + draw->index_bias
+                       : draw->start + k;
+         }
+         for (unsigned c = 0; c < per; c++) {
+            /* (a line's copies from its other vertex: flat_ends) */
+            uint32_t from = ctx->flat_ends ? ix[c ^ 1] : pindex;
             uint32_t *dst = v + (size_t)(i + c - p0) * vertex_dwords;
 
             for (unsigned e = 0; e < n_fetch; e++) {
-               fetch_vertex(&f[e], flat_inputs >> e & 1 ? pindex : index, dst);
+               fetch_vertex(&f[e], flat_inputs >> e & 1 ? from : ix[c], dst);
                dst += f[e].dwords;
             }
          }
@@ -3974,12 +3988,15 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
        * plane of its own (add_halfz_clip_plane) */
       bool clip_halfz = ctx->rasterizer && ctx->rasterizer->base.clip_halfz;
       /* A line within half a pixel of the target's left or top edge would be
-       * dropped whole (lower_line_clamp): a line draw's program moves such
-       * a window coordinate to 0.625.  Not where nothing is drawn, and not in a
+       * dropped whole: a line draw's program moves such a window coordinate
+       * out of that strip (sgx_program.c copy_line_inputs, the compiler's
+       * lower_line_clamp).  Not where nothing is drawn, and not in a
        * capture's own pass, which stores the program's position: a capture
-       * of lines splits the draw (below) */
+       * of lines splits the draw (below).  Not where the CPU bins the
+       * frame, not measured */
       bool line_clamp =
          u_reduced_prim(info->mode) == MESA_PRIM_LINES &&
+         !sgx_screen(ctx->base.screen)->core->host_tiled &&
          !(sgx_drv_debug & SGX_DEBUG_NO_LINE_CLAMP) &&
          ctx->xfb_pass != SGX_XFB_CAPTURE &&
          !(ctx->rasterizer && ctx->rasterizer->base.rasterizer_discard);
@@ -4391,6 +4408,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
             prim != SGXWS_POINTS
          ? cvs->flat_inputs
          : 0;
+   ctx->flat_ends = flat_inputs && cvs->line_ends;
    if (ctx->xfb_pass == SGX_XFB_DRAW || xfb_idle)
       sgxws_use_bo(ctx->hw, &ctx->xfb_scratch, true);
    /* (not a capture: xfb_draw sets the buffers' addresses a draw at a time,

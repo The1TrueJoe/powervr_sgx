@@ -30,7 +30,8 @@ bool sgx_lower_npot_cube(struct nir_builder *b, struct nir_tex_instr *tex, void 
  * it can't.  For points it keeps the point size st's program writes, which
  * every other draw goes without.  poly_off: a variant adding the polygon
  * offset's constant term, z += units*r*w (lower_poly_offset).  line_clamp: a
- * line draw's, moving a window x or y in [0, 0.5] to 0.625 (lower_line_clamp) */
+ * line draw's, moving a window x or y in [0, 0.5) out of the strip the
+ * hardware drops (copy_line_inputs, lower_line_clamp) */
 struct sgx_pipe_shader *sgx_vs_for(struct sgx_context *ctx,
                                    struct sgx_pipe_shader *vs,
                                    const struct sgx_pipe_shader *fs,

@@ -141,8 +141,9 @@ static_assert(SGX_K_POLYOFF < SGX_K_RT_SIZE && SGX_K_RT_SIZE + 2 <= SGX_K_SIZE,
 /* and its LINEAR border weights' constants (lower_border): -w, 0.5 + w / 2
  * for s, then for t, w the base level's size */
 #define SGX_K_BORDER_W     2704
-/* a line draw's window clamp (the compiler's lower_line_clamp): the NDC of
- * window x 0, 0.5 and 0.625, then of window y, floats from the viewport */
+/* a line draw's window clamp (sgx_program.c copy_line_inputs, the
+ * compiler's lower_line_clamp): the NDC of window x 0 and 0.5, then of
+ * window y, floats from the viewport */
 #define SGX_K_LINE         2768
 
 /* the sample coverage emulation's floats (sgx_program.c lower_coverage): the
@@ -182,7 +183,7 @@ static_assert(SGX_K_TBO + SGX_K_SIZE_UNITS <= SGX_K_NPOT &&
 static_assert(SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS <= SGX_K_BORDER &&
                  SGX_K_BORDER + 4 * SGX_K_BORDER_UNITS <= SGX_K_BORDER_W &&
                  SGX_K_BORDER_W + 4 * SGX_K_BORDER_UNITS <= SGX_K_LINE &&
-                 SGX_K_LINE + 6 <= SGX_MAX_CONST_K,
+                 SGX_K_LINE + 4 <= SGX_MAX_CONST_K,
               "the border colors and weights after the NPOT levels, then the "
               "line clamp, under the limit");
 
@@ -250,6 +251,10 @@ struct sgx_pipe_shader {
    /* vertex: a slot's source slot + 1 when it is a copy of an input a flat
     * output reads (sgx_program.c copy_flat_inputs), else 0 */
    uint8_t flat_copy[16];
+   /* vertex, a line draw's: flat_inputs are the copies the position reads,
+    * taken from the line's other vertex, not the provoking one
+    * (sgx_program.c copy_line_inputs) */
+   bool line_ends;
    /* vertex: transform feedback's slot input (attribute slot + 1, 0: no
     * capture), which the draw fills with each captured vertex's number,
     * and the capture's dwords per vertex per buffer */
@@ -454,8 +459,8 @@ struct sgx_pipe_shader {
    /* vertex: a variant adding the polygon offset's constant term to the
     * position (lower_poly_offset) */
    bool poly_off;
-   /* vertex: a line draw's variant moving a window x or y in [0, 0.5] to
-    * 0.625 (lower_line_clamp) */
+   /* vertex: a line draw's variant moving a window x or y in [0, 0.5) out
+    * of the strip the hardware drops (copy_line_inputs, lower_line_clamp) */
    bool line_clamp;
    /* the format of the buffer texture bound to each unit, which texelFetch
     * unpacks (lower_tbo); PIPE_FORMAT_NONE: none, which reads 0 */
@@ -608,6 +613,9 @@ struct sgx_context {
        bool points, clip_halfz, poly_off, line_clamp;
       void *out;
    } vs_memo;
+   /* the draw's flat inputs come from each line's other vertex, not the
+    * provoking one (sgx_pipe_shader.line_ends): flat_draw, spill_draw */
+   bool flat_ends;
    unsigned rt_index;
    /* one past the highest view bound to the fragment and vertex stages */
    unsigned n_views, n_vs_views;

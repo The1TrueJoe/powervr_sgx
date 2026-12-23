@@ -4186,19 +4186,18 @@ sgx530_instr(nir_builder *b, nir_alu_instr *alu, void *data)
  * diagonals and a line running past an edge lengthwise draw (sgx_lineprobe on
  * a CE5300 board; glcts KHR-GL30 transform_feedback.capture_vertex_* lose
  * their bottom and left lines at 1/16).  Every point of such a line is in
- * row or column 0, so a window coordinate in [0, 0.5] moves to 0.625: the
- * line stays in its row or column, now drawn.  Not to 0.5: on a pixel's
- * center its diamond is widest, and a line ending a pixel short of 1/16 from
- * the far edge leaves that pixel unlit.  Not the coordinate the line runs
- * along either, when that's the one in the strip, but a vertex can't tell:
- * the line keeps its first pixel while the other coordinate is within 3/8 of
- * its pixel's center.  A sloped line from the strip moves at most 5/8 of a
+ * row or column 0, so a window coordinate in [0, 0.5] moves to 0.5: the
+ * line stays in its row or column, now drawn.  This is the form for a
+ * vertex alone, the driver's copy_line_inputs knowing the line's other end
+ * where the program allows: a vertex can't tell whether its coordinate in
+ * the strip is the line's minor one, and a major one moved shortens the line
+ * by up to half a pixel.  A sloped line from the strip moves at most half a
  * pixel near that end, within GL's allowance for other line rules (each
- * fragment within 1, the count within 1).  k: the NDC of window 0, 0.5 and
- * 0.625 for x, then y, floats (sgx_draw.c fill_consts); a coordinate between
- * the first two, w > 0, goes to the third, in clip space.  Only line draws
- * compile it, and a capture stores the program's own position (sgx_draw.c
- * splits the draw). */
+ * fragment within 1, the count within 1: sgx_lineprobe M, 200 lines).  k:
+ * the NDC of window 0 and 0.5 for x, then y, floats (sgx_draw.c
+ * fill_consts); a coordinate between them, w > 0, goes to the second, in
+ * clip space.  Only line draws compile it, and a capture stores the
+ * program's own position (sgx_draw.c splits the draw). */
 static bool
 lower_line_clamp(nir_builder *b, nir_intrinsic_instr *in, void *data)
 {
@@ -4216,17 +4215,17 @@ lower_line_clamp(nir_builder *b, nir_intrinsic_instr *in, void *data)
       c[i] = nir_channel(b, p, i);
    nir_def *front = nir_flt(b, nir_imm_float(b, 0.0f), c[3]);
    for (unsigned a = 0; a < 2; a++) {
-      nir_def *kk[3];
+      nir_def *kk[2];
 
-      for (unsigned i = 0; i < 3; i++)
-         kk[i] = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0), .base = k + 3 * a + i,
+      for (unsigned i = 0; i < 2; i++)
+         kk[i] = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0), .base = k + 2 * a + i,
                                   .range = 1, .dest_type = nir_type_float32);
       nir_def *lo = nir_fmul(b, kk[0], c[3]), *hi = nir_fmul(b, kk[1], c[3]);
-      /* between the first two, either way round (a flipped y), ends
-       * included */
+      /* between them, either way round (a flipped y), ends included: at hi
+       * the move changes nothing */
       nir_def *in_strip = nir_fge(b, nir_fmul(b, nir_fsub(b, c[a], lo), nir_fsub(b, hi, c[a])),
                                   nir_imm_float(b, 0.0f));
-      c[a] = nir_bcsel(b, nir_iand(b, in_strip, front), nir_fmul(b, kk[2], c[3]), c[a]);
+      c[a] = nir_bcsel(b, nir_iand(b, in_strip, front), hi, c[a]);
    }
    nir_src_rewrite(&in->src[0], nir_vec(b, c, 4));
    return true;
