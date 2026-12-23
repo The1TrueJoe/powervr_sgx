@@ -658,6 +658,9 @@ struct sgx_context {
        * cleared again before that, or made a render of their own */
       unsigned lz_held, lz_folded, lz_replaced, lz_alone;
       unsigned zs_kept; /* depth/stencil unbound, the frame kept */
+      /* depth textures a draw sampled in their ZLS buffer, or copied there
+       * first (sgx_resource_zls_for_sampling) */
+      unsigned zls_direct, zls_copied;
       unsigned vc_hits, vc_misses, vc_uncacheable, zc_draws;
       uint64_t zc_mapped_bytes; /* copied from buffers mapped for writes */
       unsigned blit_gpu, blit_copy, blit_cpu;
