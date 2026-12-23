@@ -5,10 +5,9 @@ bring-up. It lists what they established that the [fact sheet](sgx535.md) lacked
 wrong. Their code was not copied: these are facts in our own words, with where each came
 from.
 
-- **reMESA's vitrail** (`github.com/reMESA-devgroup/vitrail`, MIT, kernel files
-  GPL-2.0). A gma500-based driver that drives the TA and 3D from the host, with no
-  microkernel. It runs on a Poulsbo at revision 1.2.1. The code and evidence are on its
-  `legacy` branch.
+- **An open SGX535 driver driven from the host** (MIT, kernel files GPL-2.0), called
+  *the host-driven driver* below. A gma500-based driver that drives the TA and 3D from
+  the host, with no microkernel. It runs on a Poulsbo at revision 1.2.1.
 - **An open SGX535 driver with its own microkernel** (MIT, kernel files GPL-2.0), called
   *the microkernel driver* below. A DRM driver that replaces gma500 on Poulsbo and Oak
   Trail (both at core 0x01130000, revision 1.2.1), with its own USSE microkernel, a
@@ -50,7 +49,7 @@ stay in reserve for a TA that faults or reads the wrong directory.
 
 ### The 2D core settles gate 2b
 
-Open HW and Public. Both drivers drive the 2D core from the host, with no microkernel and no USSE. vitrail's
+Open HW and Public. Both drivers drive the 2D core from the host, with no microkernel and no USSE. The host-driven driver's
 fills and copies read back right byte for byte; the microkernel driver uses the 2D for X
 acceleration. So gate 2b's translation test uses the 2D:
 [sgx535-gate2.md](sgx535-gate2.md#gate-2b-the-first-translation) has the plan. The facts:
@@ -78,7 +77,7 @@ acceleration. So gate 2b's translation test uses the 2D:
   **reads** through its 2D index. A 2D write to an unmapped page reports `BIF_INT_STAT`
   b2, the TA requestor in EMGD's naming, with b14 for the write. A fill needs only the TA
   route; a copy needs both. A fill fault therefore names the TA, not the 2D.
-- **Pitfalls** (Open HW, vitrail). A packet that opened with a fence word faulted at
+- **Pitfalls** (Open HW, the host-driven driver). A packet that opened with a fence word faulted at
   exactly the request base, every time. That makes a ready-made deliberate fault. What
   worked: no leading fence, a trailing flush, and `2D_ALPHA` (0x0e1c) set before the job
   (0xff00 is a **Lead**; it reads 0 at boot). The microkernel driver ends each 2D job
@@ -102,7 +101,7 @@ While every unit is held in reset (`SOFT_RESET` 0x7f), `BIF_INT_STAT`, `BIF_FAUL
 Open HW. The microkernel driver pauses the BIF, clears a pending fault while paused, and leaves
 the pause on until the reset completes, as the GPL code and our `pvrsgx_reset()` do. It
 passed more than 30 recoveries on 1.2.1; its fault drain never had a fault to drain.
-vitrail's plain reset with no pause also worked at load. That is weak evidence the
+The host-driven driver's plain reset with no pause also worked at load. That is weak evidence the
 erratum bites only with a fault pending.
 
 ## Gap answers
@@ -117,7 +116,7 @@ Numbers are the [fact sheet's gaps](sgx535.md#gaps).
 | 8 | 0x0a58 is `EVENT_PDS_ENABLE`. 0x0a68 takes the PDS program's byte address, 16-byte aligned. 0x0a6c takes the data size in 16-byte units. 0x0a70 takes an info word (event data master, single-threaded). `EVENT_KICKER` (0x0ac4) takes a 16-byte-aligned address. 0x0a5c to 0x0a64 is a second set, the per-render pixel-event PDS | Open HW (microkernel driver) |
 | 9 | Init script part 2 on 1.2.1, in their order: `BIF_MEM_ARB_CONFIG` 0x0ca0 0xc07c; 0x013c, 0x0a7c, 0x0a80 0; `DMS_CTRL` 0x0a74 0x05188200; 0x0a78 0; 0x0aac 0x44; `PDS` 0x0abc 0x4c or 0xc; 0x0804 0xffff; 0x0a00 0x7c000; `DPM_CONTEXT_ID` 0x0630 0; 0x0a58 0. The captured `DMS_CTRL` with four vertex partitions hung the raster after some thousands of jobs, and 32 or more event tasks made the PBE fault | **Lead** (both run it) |
 | 10 | `PDS_INV0` completes as 0x22 in 0x0138, `PDS_INV1` as 0x44, `PDS_INV_CSC` as 0x1, each acknowledged through 0x0140 and waited for on its own. Our 0x23 and 0x45 hold when both invalidates go before one wait | **Lead** (both run it) |
-| 11 | Disagreement: the microkernel driver takes a DOUTU entry in 16-byte units inside a 32 KiB window; vitrail's encoder patches a 19-bit byte offset. Stays **Board** | Open HW vs **Lead** |
+| 11 | Disagreement: the microkernel driver takes a DOUTU entry in 16-byte units inside a 32 KiB window; the host-driven driver's encoder patches a 19-bit byte offset. Stays **Board** | Open HW vs **Lead** |
 | 13 | TA registers in 0x0200 to 0x027c (start 0x0200); 3D in 0x0400 to 0x04dc (start 0x0428); DPM in 0x0600 to 0x06a8 (`DPM_CONTEXT_ID` 0x0630, two contexts). `EVENT_STATUS`: TA finished b13, software event b14, pixel end b18, 3D memory free b0, 2D complete b27, DPM fault b28, ZLS out of memory b25; a cache-control write of 0x804 completes as b26. Both pulse the ISP reset (`SOFT_RESET` b5) before each render: a ZLS format change needs it (Public: `psb-kmp`) | mixed: register ranges **Lead**, the event bits Open HW |
 | 14 | see Mesa below | |
 | 15 | Poulsbo's SGX runs at 200 MHz (266 on some US15X parts), configured, not measured. The CE4100's is still **Board**; 200 MHz is the better first guess than our 400 | **Lead** |
@@ -153,7 +152,7 @@ its record says that our image should respect:
 | Twiddled render targets work from 16 pixels. PBE pack modes 0, 3, 4, 5, 7 and 8 are proven; `LINESTRIDE` is 10 bits | Open HW |
 | Advertised limits: 2048 for textures and render targets, one render target, point size up to 16, 10 varyings, 16 samplers, 128 constant words; cubes capped at 512 and 3D textures at 128 | their policy, not proven hardware limits |
 | Texture storage: power-of-two textures twiddled; non-power-of-two 2D textures as stride surfaces padded to 32 texels; NPOT cubes stored at the next power of two; no minimum-LOD field in the descriptor | **Lead** |
-| PDS layouts differ between cores: an SGX544 PDS generator didn't match the SGX535's pixel-event program. The SGX545's layouts need checking, not reuse (we already know the SGX535 lacks `PDS_DATA_INTERLEAVE_2DWORDS`) | Open HW (vitrail) |
+| PDS layouts differ between cores: an SGX544 PDS generator didn't match the SGX535's pixel-event program. The SGX545's layouts need checking, not reuse (we already know the SGX535 lacks `PDS_DATA_INTERLEAVE_2DWORDS`) | Open HW (the host-driven driver) |
 
 The compiler gets ISA facts only through its own clean-room spec process. These projects
 implement two dependency counters, local load/store/fence, and the DOUTU, DOUTD and
