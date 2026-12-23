@@ -17,14 +17,23 @@
  * glTexSubImage2D instead of rendered: the cost of a depth upload a draw
  * samples.
  *
+ * With -a, no timing: a check of every texel through an upload, a render
+ * into the texture and an upload again.  It uploads a pattern, reads it
+ * back, draws a quad of depth 0.25 into the middle with no clear, reads it
+ * back, uploads a second pattern into a box across the quad's edge, and
+ * reads it back once more: the upload outside the quad, 0.25 inside, the
+ * second upload in its box.  Each read is a texelFetch of every texel into
+ * an RGBA8 target, 24 bits of depth a texel.
+ *
  *   sgx_shadowbench [-s seconds] [-z size|WxH] [-f 16|24|24s8|32f] [-p] [-l]
- *                   [-u]
+ *                   [-u] [-a]
  *     -s  timed run length (default 3)
  *     -z  shadow map size (default 512), or width x height
  *     -f  depth format (default 16)
  *     -p  sample the depth (sampler2D), not the compare
  *     -l  LINEAR, not NEAREST
  *     -u  upload the depth, not render it
+ *     -a  upload, render into and upload again, checking every texel
  *
  * Before and after the timed run, 20 frames are each read back at 16 x 16
  * points away from the compare's edge.  Prints the frame time and
@@ -46,7 +55,8 @@
 static GLuint caster, lit, u_base;
 static GLuint fbo, tex;
 static int probes, wrong, tw = 512, th = 512;
-static bool plain, linear, upload;
+static bool plain, linear, upload, attach;
+static const char *fmt_name;
 static GLenum dfmt, dtype;
 static void *img[10]; /* -u: the plane of each f % 10 */
 
@@ -189,26 +199,208 @@ check(int f)
       }
 }
 
+/* -a: texel (x, y) of pattern k, a value the format holds exactly */
+static double
+pattern(int k, int x, int y)
+{
+   unsigned h = ((unsigned)x * 7919u + (unsigned)y * 104729u + k * 31u) % 65521u;
+   double d = 0.1 + 0.8 * h / 65521.0;
+
+   if (dtype == GL_UNSIGNED_SHORT)
+      return lround(d * 65535.0) / 65535.0;
+   if (dtype == GL_FLOAT)
+      return (float)d;
+   return lround(d * 16777215.0) / 16777215.0;
+}
+
+static void *
+pattern_image(int k, int x0, int y0, int w, int h)
+{
+   uint32_t *o = malloc((size_t)w * h * 4);
+
+   for (int y = 0; y < h; y++)
+      for (int x = 0; x < w; x++) {
+         double d = pattern(k, x0 + x, y0 + y);
+         size_t i = (size_t)y * w + x;
+
+         if (dtype == GL_UNSIGNED_SHORT)
+            ((uint16_t *)o)[i] = (uint16_t)lround(d * 65535.0);
+         else if (dtype == GL_UNSIGNED_INT)
+            o[i] = (uint32_t)llround(d * 4294967295.0);
+         else if (dtype == GL_UNSIGNED_INT_24_8)
+            o[i] = (uint32_t)lround(d * 16777215.0) << 8;
+         else
+            ((float *)o)[i] = (float)d;
+      }
+   return o;
+}
+
+/* every texel against want(x, y); returns the number wrong */
+static int
+read_all(GLuint fetch, GLuint cfbo, unsigned char *px, const char *what,
+         double (*want)(int, int))
+{
+   /* one unit of the format, and the 24-bit read's rounding */
+   double tol = (dtype == GL_UNSIGNED_SHORT ? 1.0 / 65535.0 : 1.0 / 16777215.0) +
+                1.0 / 16777215.0;
+   int bad = 0;
+
+   glBindFramebuffer(GL_FRAMEBUFFER, cfbo);
+   glViewport(0, 0, tw, th);
+   glDisable(GL_DEPTH_TEST);
+   glUseProgram(fetch);
+   glBindTexture(GL_TEXTURE_2D, tex);
+   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+   glReadPixels(0, 0, tw, th, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   for (int y = 0; y < th; y++)
+      for (int x = 0; x < tw; x++) {
+         const unsigned char *p = px + ((size_t)y * tw + x) * 4;
+         double got = (p[0] << 16 | p[1] << 8 | p[2]) / 16777215.0;
+         double d = want(x, y);
+
+         probes++;
+         if (fabs(got - d) > tol) {
+            if (bad < 8)
+               fprintf(stderr, "%s (%d, %d): got %.7f, want %.7f\n", what, x,
+                       y, got, d);
+            bad++;
+         }
+      }
+   return bad;
+}
+
+/* the quad drawn into the middle half, and the second upload's box */
+static int qx0, qy0, qx1, qy1, bx0, by0, bw, bh;
+
+static bool
+in_quad(int x, int y)
+{
+   return x >= qx0 && x < qx1 && y >= qy0 && y < qy1;
+}
+
+static double
+want_up(int x, int y)
+{
+   return pattern(0, x, y);
+}
+
+static double
+want_drawn(int x, int y)
+{
+   return in_quad(x, y) ? 0.25 : pattern(0, x, y);
+}
+
+static double
+want_again(int x, int y)
+{
+   if (x >= bx0 && x < bx0 + bw && y >= by0 && y < by0 + bh)
+      return pattern(1, x, y);
+   return want_drawn(x, y);
+}
+
+static int
+attach_test(void)
+{
+   static const float quad[] = {-1, -1, 1, -1, -1, 1, 1, 1};
+   float mid[8];
+   GLuint fetch = mk_prog(
+      "#version 300 es\nin vec2 a_pos;\n"
+      "void main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      "#version 300 es\nprecision highp float; precision highp int;\n"
+      "uniform highp sampler2D s; out vec4 o;\n"
+      "void main(){ float d = texelFetch(s, ivec2(gl_FragCoord.xy), 0).r;\n"
+      "  uint u = uint(clamp(d, 0.0, 1.0) * 16777215.0 + 0.5);\n"
+      "  o = vec4(float(u >> 16u), float((u >> 8u) & 255u), float(u & 255u),\n"
+      "           255.0) / 255.0; }\n");
+   GLuint flat = mk_prog(
+      "#version 300 es\nin vec2 a_pos;\n"
+      "void main(){ gl_Position = vec4(a_pos, -0.5, 1.0); }\n",
+      "#version 300 es\nvoid main(){}\n");
+   GLuint ctex, cfbo;
+   unsigned char *px = malloc((size_t)tw * th * 4);
+   int b0, b1, b2;
+   void *im;
+
+   glGenTextures(1, &ctex);
+   glBindTexture(GL_TEXTURE_2D, ctex);
+   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tw, th, 0, GL_RGBA,
+                GL_UNSIGNED_BYTE, NULL);
+   glGenFramebuffers(1, &cfbo);
+   glBindFramebuffer(GL_FRAMEBUFFER, cfbo);
+   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                          ctex, 0);
+   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
+   qx0 = tw / 4;
+   qx1 = tw - tw / 4;
+   qy0 = th / 4;
+   qy1 = th - th / 4;
+   /* the quad's edges on texel edges */
+   for (int i = 0; i < 4; i++) {
+      mid[2 * i] = 2.0f * (i & 1 ? qx1 : qx0) / tw - 1.0f;
+      mid[2 * i + 1] = 2.0f * (i & 2 ? qy1 : qy0) / th - 1.0f;
+   }
+   bx0 = tw / 8;
+   by0 = th / 8;
+   bw = tw / 2;
+   bh = th / 4;
+   if (bw < 1 || bh < 1)
+      bw = bh = 1;
+
+   glBindTexture(GL_TEXTURE_2D, tex);
+   im = pattern_image(0, 0, 0, tw, th);
+   glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tw, th, dfmt, dtype, im);
+   free(im);
+   b0 = read_all(fetch, cfbo, px, "uploaded", want_up);
+
+   /* the middle half, depth 0.25, drawn over the upload with no clear */
+   glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+   glViewport(0, 0, tw, th);
+   glEnable(GL_DEPTH_TEST);
+   glDepthFunc(GL_ALWAYS);
+   glDepthMask(GL_TRUE);
+   glUseProgram(flat);
+   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, mid);
+   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
+   b1 = read_all(fetch, cfbo, px, "drawn", want_drawn);
+
+   glBindTexture(GL_TEXTURE_2D, tex);
+   im = pattern_image(1, bx0, by0, bw, bh);
+   glTexSubImage2D(GL_TEXTURE_2D, 0, bx0, by0, bw, bh, dfmt, dtype, im);
+   free(im);
+   b2 = read_all(fetch, cfbo, px, "uploaded again", want_again);
+
+   wrong = b0 + b1 + b2;
+   GLenum e = glGetError();
+
+   printf("sgx_shadowbench: %dx%d depth%s upload, draw, upload: %d, %d, %d "
+          "of %d texels wrong, GL error %#x: %s\n",
+          tw, th, fmt_name, b0, b1, b2, tw * th, e, wrong || e ? "FAIL" : "PASS");
+   free(px);
+   return wrong || e ? 1 : 0;
+}
+
 int
 main(int argc, char **argv)
 {
    double secs = 3.0;
-   const char *fmt = "16";
+   const char *fmt = fmt_name = "16";
    int o;
 
-   while ((o = getopt(argc, argv, "s:z:f:plu")) != -1) {
+   while ((o = getopt(argc, argv, "s:z:f:plua")) != -1) {
       switch (o) {
       case 's': secs = atof(optarg); break;
       case 'z':
          if (sscanf(optarg, "%dx%d", &tw, &th) != 2)
             th = tw = atoi(optarg);
          break;
-      case 'f': fmt = optarg; break;
+      case 'f': fmt_name = fmt = optarg; break;
       case 'p': plain = true; break;
       case 'l': linear = true; break;
       case 'u': upload = true; break;
+      case 'a': attach = plain = true; break;
       default:
-         fprintf(stderr, "usage: %s [-s secs] [-z size|WxH] [-f 16|24|24s8|32f] [-p] [-l] [-u]\n",
+         fprintf(stderr, "usage: %s [-s secs] [-z size|WxH] [-f 16|24|24s8|32f] [-p] [-l] [-u] [-a]\n",
                  argv[0]);
          return 2;
       }
@@ -303,6 +495,12 @@ main(int argc, char **argv)
       return 2;
    }
    glEnableVertexAttribArray(0);
+   if (attach) {
+      int r = attach_test();
+
+      eglTerminate(d);
+      return r;
+   }
    if (upload)
       for (int i = 0; i < 10; i++)
          img[i] = plane_image(i);
