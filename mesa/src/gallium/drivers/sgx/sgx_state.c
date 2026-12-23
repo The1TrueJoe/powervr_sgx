@@ -689,7 +689,10 @@ sgx_texture_barrier(struct pipe_context *pctx, unsigned flags)
  *   frame's result slot.  A query has one of the eight from its begin to its
  *   end, one no other query has had in the frame being recorded (eight in a
  *   frame end it); its result is its register's samples over the frames it
- *   spanned (sgxws_vis_sum).  Exact, in submission order, whether HSR keeps
+ *   spanned (sgxws_vis_sum).  Past the eighth query in a frame, a query
+ *   takes #52's store instead (below), as every query did before the
+ *   counters: ending the frame for eight more registers stored and loaded the
+ *   whole target again (SGX_DEBUG=vissplit does).  Exact, in submission order, whether HSR keeps
  *   the object or not (docs/GL3.md H5) -- except that the ISP doesn't count
  *   a punch-through object's samples (a program that discards; no pcoeff
  *   register state tried counts them), which the floor below covers.
@@ -808,9 +811,10 @@ query_wait(struct sgx_context *ctx, uint32_t seq)
    simple_mtx_unlock(&screen->lock);
 }
 
-/* a visibility register no query has had in the frame being recorded; the
- * frame ends when all eight have (a query each) */
-static unsigned
+/* a visibility register no query has had in the frame being recorded; -1
+ * when all eight have (a query each), unless SGX_DEBUG=vissplit, which ends
+ * the frame for eight more */
+static int
 vis_reg(struct sgx_context *ctx)
 {
    for (int pass = 0; pass < 2; pass++) {
@@ -819,6 +823,8 @@ vis_reg(struct sgx_context *ctx)
       for (unsigned r = 0; r < 8; r++)
          if (!ctx->vis_reg_used[r] || ctx->vis_reg_seq[r] != seq)
             return r;
+      if (!(sgx_drv_debug & SGX_DEBUG_VIS_SPLIT))
+         return -1;
       sgx_flush_frame(ctx);
    }
    return 0;
@@ -840,11 +846,23 @@ sgx_begin_query(struct pipe_context *pctx, struct pipe_query *pq)
    q->discarded_samples = 0;
    q->vis = sgx_vis_counters(screen);
    if (q->vis) {
-      q->reg = vis_reg(ctx);
+      int reg = vis_reg(ctx);
+
+      /* none left in this frame: #52's store */
+      q->vis = reg >= 0;
+      q->reg = MAX2(reg, 0);
+   }
+   if (q->vis) {
       q->seq_lo = q->seq_hi = sgxws_next_seq(ctx->hw);
       q->active = true;
       q->dep = ctx->vis_last_set;
       q->seq_dep = ctx->vis_last;
+      /* or a stored query's (#52's, past the eighth), when that came later */
+      if (ctx->query_pending &&
+          (!q->dep || sgxws_seq_after(ctx->query_last, q->seq_dep))) {
+         q->dep = true;
+         q->seq_dep = ctx->query_last;
+      }
       ctx->vis_reg_used[q->reg] = true;
       ctx->vis_reg_seq[q->reg] = q->seq_lo;
    }
