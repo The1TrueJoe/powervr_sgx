@@ -734,11 +734,16 @@ struct sgx_context {
     * which a query that draws nothing waits for: results come in order */
    uint32_t vis_last;
    bool vis_last_set;
-   /* queries past the eighth in a frame, as their results came: +1 visible,
-    * -1 not, within +-8.  Above 0 the frame ends for eight more registers
-    * (split); else they take #52's store (spill), which draws a visible
-    * one's draws again in the translucent pass */
-   int8_t vis_late_score;
+   /* queries past the eighth in a frame (late; sgx_state.c vis_reg): what
+    * ending the frame for eight more registers (split) saved against
+    * #52's store (spill), in eighths of a render, from late counts, within
+    * +-64; above 0 they split.  A visible spilled one's count is unknown:
+    * vis_spill_visible counts them, and once 8 have come and 256 kicks
+    * passed since vis_probe_seq, one split measures (a probe) */
+   int16_t vis_late_score;
+   uint16_t vis_spill_visible;
+   uint32_t vis_probe_seq;
+   bool vis_probed;
    /* SGX_K_SPILL's place in each stage's constants (fill_consts: index,
     * -1 none; and memory block word, 0 none), for the record block each
     * draw piece gets (sgx_draw.c spill_ubos); the draw's primitive's

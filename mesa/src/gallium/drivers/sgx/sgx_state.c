@@ -693,9 +693,9 @@ sgx_texture_barrier(struct pipe_context *pctx, unsigned flags)
  *   takes #52's store instead (below), as every query did before the
  *   counters: ending the frame for eight more registers stored and loaded the
  *   whole target again.  But a visible stored query draws again in the
- *   translucent pass, dearer than that render where the late queries mostly
- *   come back visible (back to front): there the frame ends (vis_late_score;
- *   SGX_DEBUG=vissplit always).  Exact, in submission order, whether HSR keeps
+ *   translucent pass, dearer than that render where the late queries cover
+ *   much of the target (back to front): there the frame ends
+ *   (vis_late_score; SGX_DEBUG=vissplit always).  Exact, in submission order, whether HSR keeps
  *   the object or not (docs/GL3.md H5) -- except that the ISP doesn't count
  *   a punch-through object's samples (a program that discards; no pcoeff
  *   register state tried counts them), which the floor below covers.
@@ -819,8 +819,8 @@ query_wait(struct sgx_context *ctx, uint32_t seq)
 
 /* a visibility register no query has had in the frame being recorded; when
  * all eight have (a query each; *late), -1 (spill), or the frame ends for
- * eight more (split) where the late queries came back visible
- * (vis_late_score) or SGX_DEBUG=vissplit says */
+ * eight more (split) where that paid (vis_late_score), a probe is due or
+ * SGX_DEBUG=vissplit says */
 static int
 vis_reg(struct sgx_context *ctx, bool *late)
 {
@@ -832,26 +832,40 @@ vis_reg(struct sgx_context *ctx, bool *late)
          if (!ctx->vis_reg_used[r] || ctx->vis_reg_seq[r] != seq)
             return r;
       *late = true;
-      if (sgx_drv_debug & SGX_DEBUG_VIS_SPILL)
+      if (pass || (sgx_drv_debug & SGX_DEBUG_VIS_SPILL))
          return -1;
-      if (ctx->vis_late_score <= 0 && !(sgx_drv_debug & SGX_DEBUG_VIS_SPLIT))
-         return -1;
+      if (ctx->vis_late_score <= 0 && !(sgx_drv_debug & SGX_DEBUG_VIS_SPLIT)) {
+         if (ctx->vis_spill_visible < 8 ||
+             (ctx->vis_probed && seq - ctx->vis_probe_seq < 256))
+            return -1;
+         ctx->vis_probed = true;
+         ctx->vis_probe_seq = seq;
+         ctx->vis_spill_visible = 0;
+      }
       sgx_flush_frame(ctx);
    }
-   return 0;
+   return -1;
 }
 
-/* a late query's result into vis_late_score, once */
+/* a late query's result into vis_late_score, once: counted (exact), what a
+ * split saved, a spilled store of its samples (about 6.6 eighths of a
+ * render a whole target, measured), less its eighth of a render; spilled,
+ * hidden (cheap: it saved nothing) or visible (unknown: for a probe) */
 static void
-vis_late_seen(struct sgx_context *ctx, struct sgx_query *q, bool visible)
+vis_late_seen(struct sgx_context *ctx, struct sgx_query *q, bool counted,
+              uint64_t samples)
 {
+   int b;
+
    if (!q->late || q->late_seen)
       return;
    q->late_seen = true;
-   if (visible)
-      ctx->vis_late_score = MIN2(ctx->vis_late_score + 1, 8);
-   else
-      ctx->vis_late_score = MAX2(ctx->vis_late_score - 1, -8);
+   if (!counted && samples) {
+      ctx->vis_spill_visible = MIN2(ctx->vis_spill_visible + 1, 1024);
+      return;
+   }
+   b = (int)MIN2(samples * 53 / MAX2(q->samples, 1), 72) - 8;
+   ctx->vis_late_score = CLAMP(ctx->vis_late_score + b, -64, 64);
 }
 
 static bool
@@ -954,6 +968,10 @@ sgx_vis_draw(struct sgx_context *ctx, bool discards)
    /* the register stays the query's in each frame it reaches */
    ctx->vis_reg_seq[q->reg] = sgxws_next_seq(ctx->hw);
    q->drawn = true;
+   /* the target's samples (vis_late_seen) */
+   q->samples = MAX2(q->samples, (uint64_t)MAX2(fb->width, 1) *
+                                    MAX2(fb->height, 1) *
+                                    MAX2(fb->samples, 1));
    if (discards) {
       /* the floor: what this draw covered, #52's number (a draw that
        * doesn't discard leaves it: one hidden by an earlier draw would
@@ -1087,7 +1105,7 @@ query_result(struct sgx_context *ctx, struct sgx_query *q, bool wait,
       samples = 0;
       if (!vis_result(ctx, q, wait, flush, &samples))
          return false;
-      vis_late_seen(ctx, q, samples != 0);
+      vis_late_seen(ctx, q, true, samples);
       if (q->type == PIPE_QUERY_OCCLUSION_COUNTER)
          result->u64 = samples;
       else
@@ -1110,7 +1128,7 @@ query_result(struct sgx_context *ctx, struct sgx_query *q, bool wait,
       }
       visible = q->stored && ctx->query_bo.map[q->slot];
    }
-   vis_late_seen(ctx, q, visible);
+   vis_late_seen(ctx, q, false, visible);
    if (q->type == PIPE_QUERY_OCCLUSION_COUNTER)
       result->u64 = visible ? q->samples : 0;
    else
