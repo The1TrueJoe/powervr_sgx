@@ -3992,12 +3992,13 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
        * out of that strip.  A vertex on its own (SGX_LINE_ALONE, the
        * compiler's lower_line_clamp) at no cost to strips, within GL's
        * allowance for line rules; knowing its line's other end
-       * (SGX_LINE_ENDS, sgx_program.c copy_line_inputs) where a capture is
-       * on, whose draws the capture's split already takes off the fast path,
-       * and which glcts transform_feedback's 2x2 draw needs.  Not where
-       * nothing is drawn, and not in a capture's own pass, which stores the
-       * program's position: a capture of lines splits the draw (below).
-       * Not where the CPU bins the frame, not measured */
+       * (SGX_LINE_ENDS, sgx_program.c copy_line_inputs), which glcts
+       * transform_feedback's 2x2 draw needs, for every line draw of a
+       * program with capture outputs: captured or not (begun, paused,
+       * ended), its lines draw the same pixels, as dEQP transform_feedback
+       * compares.  Not where nothing is drawn, and not in a capture's own
+       * pass, which stores the program's position: a capture of lines splits
+       * the draw (below).  Not where the CPU bins the frame, not measured */
       bool lines = u_reduced_prim(info->mode) == MESA_PRIM_LINES &&
                    !sgx_screen(ctx->base.screen)->core->host_tiled &&
                    !(sgx_drv_debug & SGX_DEBUG_NO_LINE_CLAMP) &&
@@ -4005,7 +4006,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
                    !(ctx->rasterizer && ctx->rasterizer->base.rasterizer_discard);
       unsigned line_clamp =
          !lines ? 0
-         : (sgx_drv_debug & SGX_DEBUG_LINE_ENDS) || (ctx->vs->xfb_slot && ctx->num_so_targets)
+         : (sgx_drv_debug & SGX_DEBUG_LINE_ENDS) || ctx->vs->xfb_slot
             ? SGX_LINE_ENDS
             : SGX_LINE_ALONE;
 
