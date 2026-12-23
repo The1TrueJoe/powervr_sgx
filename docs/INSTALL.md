@@ -213,8 +213,10 @@ sudo apt install ./mesa-sgx_*_amd64.deb
 It installs into `/opt/sgx` beside Debian's Mesa, which it leaves alone. A settings file
 tells EGL programs to try ours first, another tells the X server to name ours first to GLX
 programs, and a few links in `/usr/lib` lead into `/opt/sgx`. Without the GPU driver
-(`powervr_sgx`) ours steps aside and programs use Debian's Mesa (`llvmpipe`). Log out and
-back in, or restart.
+(`powervr_sgx`) ours steps aside and programs use Debian's Mesa (`llvmpipe`). Where the
+GPU is, your login also points EGL at ours alone (`__EGL_VENDOR_LIBRARY_FILENAMES`), so
+programs start without loading Debian's Mesa too; a value you set yourself is kept. Log
+out and back in, or restart.
 
 ### Check it
 
@@ -255,7 +257,9 @@ sudo apt install ./mesa-sgx_*_i386.deb
 
 It goes into `/opt/sgx/lib/i386-linux-gnu`, beside the 64-bit files, and both stay
 installed together. It steps aside without the GPU driver too, so 32-bit programs then use
-Debian's 32-bit Mesa if it's installed (`libgl1-mesa-dri:i386`). A 32-bit game's renderer (in its log or console) should then name the
+Debian's 32-bit Mesa if it's installed (`libgl1-mesa-dri:i386`). Where the GPU is, a
+32-bit EGL program needs `mesa-sgx:i386`: the login points EGL at the installed `mesa-sgx`
+packages alone. A 32-bit game's renderer (in its log or console) should then name the
 **SGX545**. Steam's runtime picks up the system's Mesa. This hasn't been tested with every
 runtime yet, so if a game still reports `llvmpipe`, please report it.
 

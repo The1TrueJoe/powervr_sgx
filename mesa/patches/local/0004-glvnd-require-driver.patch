@@ -9,8 +9,9 @@ is there.
 
 The new glvnd-require-driver option names a kernel driver. When it is set,
 __egl_Main and __glx_Main return false unless a DRM render node is bound to
-that driver, so glvnd drops the vendor and goes on to the next one. The
-check reads sysfs and needs no access to the node.
+that driver (or to an auxiliary driver of that module, <driver>.<name>),
+so glvnd drops the vendor and goes on to the next one. The check reads
+sysfs and needs no access to the node.
 
 --- a/meson.build
 +++ b/meson.build
@@ -91,7 +92,7 @@ check reads sysfs and needs no access to the node.
          initDone = True;
 --- a/src/util/drm_driver_present.h
 +++ b/src/util/drm_driver_present.h
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,50 @@
 +/*
 + * Copyright © 2026 Joseph Telaak
 + * SPDX-License-Identifier: MIT
@@ -107,8 +108,9 @@ check reads sysfs and needs no access to the node.
 +#include <string.h>
 +#include <unistd.h>
 +
-+/* Whether a DRM render node is bound to the kernel driver @name. It reads
-+ * sysfs, so it needs no access to the node itself. */
++/* Whether a DRM render node is bound to the kernel driver @name, or to an
++ * auxiliary driver of that module (@name.<driver>). It reads sysfs, so it
++ * needs no access to the node itself. */
 +static inline bool
 +drm_driver_present(const char *name)
 +{
@@ -121,6 +123,7 @@ check reads sysfs and needs no access to the node.
 +   while (!found && (ent = readdir(dir))) {
 +      char path[PATH_MAX], link[PATH_MAX];
 +      const char *base;
++      size_t len = strlen(name);
 +      ssize_t n;
 +
 +      if (strncmp(ent->d_name, "renderD", 7))
@@ -132,7 +135,8 @@ check reads sysfs and needs no access to the node.
 +         continue;
 +      link[n] = '\0';
 +      base = strrchr(link, '/');
-+      found = !strcmp(base ? base + 1 : link, name);
++      base = base ? base + 1 : link;
++      found = !strncmp(base, name, len) && (!base[len] || base[len] == '.');
 +   }
 +   closedir(dir);
 +   return found;

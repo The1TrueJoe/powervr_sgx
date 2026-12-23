@@ -14,12 +14,18 @@
 #     directory, the name modesetting's DRI2 gives it (Debian's Mesa links its
 #     driver and loads none of these; it has none of these names);
 #   - GBM (glamor): <kernel driver>_gbm.so, which libgbm tries before dri_gbm.so.
-# Only the vendor file and the X snippet are files; the rest are symlinks into
+# And the EGL fast path: where powervr_sgx drives a render node, a login
+# (/etc/profile.d, /etc/X11/Xsession.d, the systemd user manager's environment
+# generator) sets __EGL_VENDOR_LIBRARY_FILENAMES to our vendor file alone, so
+# glvnd doesn't load Debian's Mesa (and LLVM) into every EGL program; without
+# the device, or with the user's own value, it sets nothing (env/egl-vendor.sh).
+# Only the vendor file, the X snippet and the env scripts are files; the rest are symlinks into
 # /opt/sgx under names Debian's Mesa doesn't use. Where no render node is
 # powervr_sgx's, the vendor libraries and the GBM backend step aside and Debian's
 # Mesa (llvmpipe) takes over. Each architecture brings its own vendor file and
 # symlinks, so the two packages share only /opt/sgx/share and the X snippet,
-# which are the same in both: Multi-Arch: same, co-installable. Neither needs
+# which are the same in both, as are the env scripts: Multi-Arch: same,
+# co-installable. Neither needs
 # the other: i386 alone serves an i386 system.
 # MESA_SGX_BREAKS, when set, is the control file's Breaks (a release's: the kernel
 # packages too old for its uAPI). Writes mesa-sgx_<version>_<arch>.deb here.
@@ -42,6 +48,10 @@ cp -a "$INSTALL/opt" "$P/"
 cp -a "$HERE/etc.$ARCH" "$P/etc"
 rm -rf "$P/opt/sgx/include" "$P$O/pkgconfig"
 install -D -m 644 "$HERE/xorg.conf.d/50-sgx.conf" "$P/usr/share/X11/xorg.conf.d/50-sgx.conf"
+install -D -m 644 "$HERE/env/egl-vendor.sh" "$P/usr/lib/mesa-sgx/egl-vendor.sh"
+install -D -m 644 "$HERE/env/profile.sh" "$P/etc/profile.d/mesa-sgx.sh"
+install -D -m 644 "$HERE/env/profile.sh" "$P/etc/X11/Xsession.d/60mesa-sgx"
+install -D -m 755 "$HERE/env/generator.sh" "$P/usr/lib/systemd/user-environment-generators/60-mesa-sgx"
 # the display drivers of SGX545 machines: Cedarview's, and a CE5300 board's
 KMS="gma500 ce5300 simpledrm"
 mkdir -p "$P/usr/lib/$T/dri" "$P/usr/lib/$T/gbm"

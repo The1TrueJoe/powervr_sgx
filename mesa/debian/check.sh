@@ -5,7 +5,7 @@
 # With mesa-sgx:<arch> installed (as root, Debian 13, Debian's Mesa beside it),
 # on a machine without the powervr_sgx driver: what selects ours is in place
 # (the EGL vendor file, libGLX_sgx.so.0, the X server's DRI drivers, the GBM
-# backends, the X snippet), none of Debian's Mesa is shadowed, every library of
+# backends, the X snippet, the EGL fast path), none of Debian's Mesa is shadowed, every library of
 # ours finds its dependencies by its run path, and EGL steps aside to Debian's
 # llvmpipe.
 #
@@ -44,4 +44,27 @@ if [ "$(dpkg --print-architecture)" = "$1" ] && command -v eglinfo >/dev/null &&
 	grep -q llvmpipe /tmp/check-egl.txt || { cat /tmp/check-egl.txt >&2; fail "EGL did not fall back to llvmpipe"; }
 	rm -f /tmp/check-egl.txt
 fi
+# the EGL fast path: the sgx vendor alone with a powervr_sgx render node (the
+# PCI driver, or Cedarview's auxiliary one), nothing without, the user's kept
+F=/tmp/check-sysfs
+fast() { env -i MESA_SGX_SYSFS=$F/$1 ${2:+__EGL_VENDOR_LIBRARY_FILENAMES=$2} sh -c \
+	'. /etc/profile.d/mesa-sgx.sh; echo "${__EGL_VENDOR_LIBRARY_FILENAMES-unset}"'; }
+gen() { env -i MESA_SGX_SYSFS=$F/$1 ${2:+__EGL_VENDOR_LIBRARY_FILENAMES=$2} \
+	/usr/lib/systemd/user-environment-generators/60-mesa-sgx; }
+for d in pci aux other; do mkdir -p $F/$d/class/drm/renderD128/device; done
+mkdir -p $F/none/class/drm
+echo DRIVER=powervr_sgx > $F/pci/class/drm/renderD128/device/uevent
+echo DRIVER=powervr_sgx.sgx > $F/aux/class/drm/renderD128/device/uevent
+echo DRIVER=i915 > $F/other/class/drm/renderD128/device/uevent
+for d in pci aux; do
+	fast $d | tr : '\n' | grep -qx "$J" || fail "fast path: $d device, $(fast $d)"
+	gen $d | grep -q "^__EGL_VENDOR_LIBRARY_FILENAMES=.*$J" || fail "generator: $d device"
+done
+for d in other none; do
+	[ "$(fast $d)" = unset ] || fail "fast path: set with no device ($d)"
+	[ -z "$(gen $d)" ] || fail "generator: printed with no device ($d)"
+done
+[ "$(fast pci /mine.json)" = /mine.json ] || fail "fast path: the user's value replaced"
+[ "$(gen pci /mine.json)" = __EGL_VENDOR_LIBRARY_FILENAMES=/mine.json ] || fail "generator: the user's value replaced"
+rm -rf $F
 echo "check.sh: mesa-sgx:$1 is in place beside Debian's Mesa"
