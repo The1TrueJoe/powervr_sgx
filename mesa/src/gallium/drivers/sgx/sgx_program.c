@@ -2707,7 +2707,6 @@ static nir_def *cube_lod(nir_builder *b, nir_tex_instr *tex, nir_def *coord,
                          nir_def *dx, nir_def *dy);
 static nir_def *cube_lod_n(nir_builder *b, nir_tex_instr *tex, nir_def *coord,
                            nir_def *dx, nir_def *dy, nir_def *n);
-static nir_def *cube_with_ma(nir_builder *b, nir_def *coord);
 static nir_def *grad_lod(nir_builder *b, nir_tex_instr *tex, nir_def *dx,
                          nir_def *dy);
 static nir_def *npot_state(nir_builder *b, unsigned u, nir_def *l, bool strided,
@@ -3042,10 +3041,8 @@ lower_plane_filter_one(nir_builder *b, nir_tex_instr *tex,
             dy = nir_trim_vector(b, dy, 2);
          }
       } else {
-         nir_def *dc = cube ? cube_with_ma(b, lcoord) : lcoord;
-
-         dx = nir_ddx_coarse(b, dc);
-         dy = nir_ddy_coarse(b, dc);
+         dx = nir_ddx_coarse(b, lcoord);
+         dy = nir_ddy_coarse(b, lcoord);
       }
       int bi = nir_tex_instr_src_index(tex, nir_tex_src_bias);
 
@@ -4929,8 +4926,8 @@ tex_size_f(nir_builder *b, nir_tex_instr *tex, unsigned c)
 }
 
 /* a cube sample's LOD from the direction's derivatives dx, dy (32-bit):
- * the face coordinates d/|ma| change by (dx - d tx) / |ma|, tx the change
- * of |ma| over |ma|; log2 of the longer change times half the face's
+ * the face coordinates d/|ma| change by (dx - d tx) / |ma|, tx the major
+ * axis's change over its value; log2 of the longer change times half the face's
  * width (lower_dep_lod).  Its square, |dx|^2 - 2 tx dx.d + tx^2 |d|^2, in
  * scalars */
 static nir_def *
@@ -4973,39 +4970,22 @@ cube_ma(nir_builder *b, nir_def *coord)
                    nir_channel(b, a, 2));
 }
 
-/* the direction with |ma| as w, to take the derivatives of: |ma|'s is the
- * major axis's own (cube_lod) */
-static nir_def *
-cube_with_ma(nir_builder *b, nir_def *coord)
-{
-   return nir_vec4(b, nir_channel(b, coord, 0), nir_channel(b, coord, 1),
-                   nir_channel(b, coord, 2), cube_ma(b, coord));
-}
-
-/* dx, dy: of cube_with_ma's four, or of the direction alone (a
- * textureGrad's), the major axis's share then dx.g / |ma| with g the
- * direction masked to it */
+/* the major axis's share of dx, dy (its own, at each pixel: across a face
+ * edge |ma|'s difference is two axes'): dx.g / |ma|, g the direction
+ * masked to its largest component */
 static nir_def *
 cube_lod(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *dx,
          nir_def *dy)
 {
-   nir_def *ma = cube_ma(b, coord), *rma = nir_frcp(b, ma), *mx, *my;
+   nir_def *ma = cube_ma(b, coord), *rma = nir_frcp(b, ma);
+   nir_def *m =
+      nir_b2f32(b, nir_fge(b, nir_fabs(b, coord), nir_replicate(b, ma, 3)));
+   nir_def *g = nir_fmul(b, coord, m);
+   nir_def *rma2 = nir_fmul(b, rma, rma);
 
-   if (dx->num_components == 4) {
-      mx = nir_channel(b, dx, 3);
-      my = nir_channel(b, dy, 3);
-      dx = nir_trim_vector(b, dx, 3);
-      dy = nir_trim_vector(b, dy, 3);
-   } else {
-      nir_def *m =
-         nir_b2f32(b, nir_fge(b, nir_fabs(b, coord), nir_replicate(b, ma, 3)));
-      nir_def *g = nir_fmul(b, coord, m);
-
-      mx = nir_fmul(b, nir_fdot(b, dx, g), rma);
-      my = nir_fmul(b, nir_fdot(b, dy, g), rma);
-   }
-   return cube_lod_t(b, tex, coord, dx, dy, nir_fmul(b, mx, rma),
-                     nir_fmul(b, my, rma), rma);
+   return cube_lod_t(b, tex, coord, dx, dy,
+                     nir_fmul(b, nir_fdot(b, dx, g), rma2),
+                     nir_fmul(b, nir_fdot(b, dy, g), rma2), rma);
 }
 
 /* a 2D or 3D sample's LOD from the coordinate's derivatives dx, dy
@@ -5072,8 +5052,7 @@ lower_dep_lod(nir_builder *b, nir_tex_instr *tex, void *data)
                          nir_fmul(b, nir_f2f32(b, tex->src[si].src.ssa), q));
       nir_tex_instr_remove_src(tex, pi);
    }
-   nir_def *dc = cube ? cube_with_ma(b, coord) : coord;
-   nir_def *dx = nir_ddx_coarse(b, dc), *dy = nir_ddy_coarse(b, dc);
+   nir_def *dx = nir_ddx_coarse(b, coord), *dy = nir_ddy_coarse(b, coord);
    int bi = nir_tex_instr_src_index(tex, nir_tex_src_bias);
 
    if (bi >= 0) {
@@ -5537,10 +5516,8 @@ lower_lod_ctl(nir_builder *b, nir_tex_instr *tex, void *data)
          dx = nir_f2fN(b, tex->src[xi].src.ssa, 32);
          dy = nir_f2fN(b, tex->src[yi].src.ssa, 32);
       } else {
-         nir_def *dc = cube ? cube_with_ma(b, coord) : coord;
-
-         dx = nir_ddx_coarse(b, dc);
-         dy = nir_ddy_coarse(b, dc);
+         dx = nir_ddx_coarse(b, coord);
+         dy = nir_ddy_coarse(b, coord);
       }
       lod = cube ? cube_lod(b, tex, coord, dx, dy) : grad_lod(b, tex, dx, dy);
       int bi = nir_tex_instr_src_index(tex, nir_tex_src_bias);
