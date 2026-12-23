@@ -1237,6 +1237,38 @@ static void probe_rgn_dump(struct seq_buf *sb, struct pvrsgx_rt_dataset *s)
 	}
 }
 
+/* #388 probe 9: every PB word and region header naming a block of the doubled stream */
+static void probe_link_scan(struct seq_buf *sb, struct pvrsgx_rt_dataset *s, int a, u32 tile,
+			    const u32 *chain, u32 n)
+{
+	const u32 *pb = (const u32 *)kobj_cpu(s->ctx->render->pb->buf);
+	u32 words = (s->ctx->render->pb->pages << PAGE_SHIFT) / 4, hits = 0;
+
+	for (u32 i = 0; i < words; i++) {
+		u32 w = READ_ONCE(pb[i]);
+
+		if (w < 0x80 || (w & 0x7f) || w >> 28)
+			continue;
+		for (u32 k = 1; k < n; k++)
+			if (w == (chain[k] & ~0x7fu) && hits++ < 48)
+				seq_buf_printf(sb, "dlink%d %u blk %u <- %08x w%u\n", a, tile, k,
+					       i * 4, i % 32);
+	}
+	seq_buf_printf(sb, "dlinks%d %u %u\n", a, tile, hits);
+	for (int r = 0; r < 2; r++) {
+		const u32 *h = kobj_cpu(s->rgn[r]);
+
+		for (u32 j = 0; j < s->n.region_bytes / 12; j++) {
+			u32 w1 = READ_ONCE(h[j * 3 + 1]) & ~0x7fu;
+
+			for (u32 k = 0; k < n; k++)
+				if (w1 && w1 == (chain[k] & ~0x7fu))
+					seq_buf_printf(sb, "dhead%d %u blk %u <- rgn%d %u %08x\n",
+						       a, tile, k, r, j, READ_ONCE(h[j * 3]));
+		}
+	}
+}
+
 /* An entry's words: 2, a 3rd with byte 2's b5, another with b3 but not b4 */
 static u32 probe_entry_words(u32 w)
 {
@@ -1320,6 +1352,8 @@ static void probe_walk(struct seq_buf *sb, struct pvrsgx_rt_dataset *s, u32 faul
 				for (u32 k = 0; k <= n && k < ARRAY_SIZE(chain); k++)
 					seq_buf_printf(sb, " %08x", chain[k]);
 				seq_buf_puts(sb, "\n");
+				probe_link_scan(sb, s, a, i, chain,
+						min_t(u32, n + 1, ARRAY_SIZE(chain)));
 				for (u32 k = 0; k <= n && k < ARRAY_SIZE(chain); k++) {
 					u32 b = chain[k] & ~0x7fu;
 
