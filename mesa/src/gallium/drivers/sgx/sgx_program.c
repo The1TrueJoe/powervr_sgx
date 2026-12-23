@@ -1602,7 +1602,7 @@ cmp_varying(const void *a, const void *b)
 
 /* Whether a varying keeps two rows: at full width every integer does (all
  * highp there); a narrowing layout goes by a packed slot's own precision
- * (sgx_split_integer_varying_narrowing).  A desktop flat float does in
+ * (sgx_split_integer_varying_narrowing).  A highp flat float does in
  * both (sgx_split_flat_float). */
 static bool
 split_integer(const nir_variable *var, bool narrow)
@@ -1749,10 +1749,7 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
          /* whole numbers to 65535: an F32 iteration; the compiler must not
           * take the F32-dword path for a packed slot that lists more than
           * one varying (one of them may be highp) */
-         /* (not a float's: its missing precision is what splits it, in
-          * the narrowing pass as well) */
-         if (glsl_base_type_is_integer(glsl_get_base_type(t)))
-            var->data.precision = GLSL_PRECISION_HIGH;
+         var->data.precision = GLSL_PRECISION_HIGH;
          v->split = true;
          rows *= 2;
          v->precision = GLSL_PRECISION_HIGH;

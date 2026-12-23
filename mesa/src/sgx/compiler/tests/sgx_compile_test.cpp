@@ -686,8 +686,8 @@ TEST_F(sgx_compile_test, fragment_flat_coordinate_sample_is_dependent)
       nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
                               "gl_FragColor", FRAG_RESULT_COLOR);
       tc->data.interpolation = INTERP_MODE_FLAT;
-      /* (an ES float: a desktop one, with no precision, is split) */
-      tc->data.precision = GLSL_PRECISION_HIGH;
+      /* (mediump: a highp flat float is split) */
+      tc->data.precision = GLSL_PRECISION_MEDIUM;
       nir_deref_instr *sd = nir_build_deref_var(&b, smp);
       nir_def *v = nir_load_var(&b, tc);
       nir_tex_instr *tx = nir_tex_instr_create(b.shader, proj ? 4 : 3);
@@ -934,8 +934,8 @@ TEST_F(sgx_compile_test, fragment_flat_varyings)
       nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
                               "gl_FragColor", FRAG_RESULT_COLOR);
       a->data.interpolation = INTERP_MODE_FLAT;
-      /* (an ES float: a desktop one, with no precision, is split) */
-      a->data.precision = GLSL_PRECISION_HIGH;
+      /* (mediump: a highp flat float is split) */
+      a->data.precision = GLSL_PRECISION_MEDIUM;
       if (mixed) {
          a->type = glsl_vec2_type();
          nir_store_var(&b, col,
@@ -3649,9 +3649,9 @@ TEST_F(sgx_compile_test, int_varying_as_halves)
    EXPECT_TRUE(has("pck.u16.f32")) << disasm();
 }
 
-/* A desktop flat float (no precision) travels as two exact 16-bit rows like
- * an integer: one F32 row iterates three equal infinities to NaN (piglit
- * isinf-and-isnan vs_fbo).  An ES highp one keeps its single row. */
+/* A highp flat float (and one with no precision) travels as two exact
+ * 16-bit rows like an integer: one F32 row iterates three equal infinities
+ * to NaN (piglit isinf-and-isnan vs_fbo).  A mediump one keeps its row. */
 TEST_F(sgx_compile_test, flat_float_varying_desktop_as_halves)
 {
    for (unsigned p = 0; p < 2; p++) {
@@ -3660,7 +3660,7 @@ TEST_F(sgx_compile_test, flat_float_varying_desktop_as_halves)
          glsl_vec4_type());
       nir_find_variable_with_location(b.shader, nir_var_shader_out,
                                       VARYING_SLOT_VAR0)
-         ->data.precision = p ? GLSL_PRECISION_HIGH : GLSL_PRECISION_NONE;
+         ->data.precision = p ? GLSL_PRECISION_MEDIUM : GLSL_PRECISION_HIGH;
       struct sgx_varyings vv;
       sgx_assign_varyings(b.shader, true, &vv);
       ASSERT_EQ(vv.n, 1u);
