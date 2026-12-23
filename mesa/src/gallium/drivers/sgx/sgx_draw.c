@@ -3233,31 +3233,32 @@ flat_zc(struct sgx_context *ctx, const struct pipe_draw_info *info,
          return false;
    if (!(ix32 = staging(ctx, out)))
       return false;
-   for (unsigned i = 0; i < out; i++) {
-      unsigned k = list ? i : expanded_vertex(mode, i, out);
+   /* (a primitive across 256 vertices gives up at once: a mesh without
+    * locality costs the gather no more than this primitive's indices) */
+   for (unsigned i = 0; i < out; i += per) {
+      uint32_t a = ~0u, b = 0;
 
-      ix32[i] = info->index_size
-                   ? get_index(info, indices, draw->start + k) + draw->index_bias
-                   : draw->start + k;
-      lo = MIN2(lo, ix32[i]);
-      hi = MAX2(hi, ix32[i]);
-   }
-   for (unsigned p0 = 0, p1; p0 < out; p0 = p1, pieces++) {
-      p1 = flat_zc_piece(ix32, p0, out, per, &base);
-      /* (a primitive alone across 256 vertices) */
-      if (p1 == p0 + per) {
-         uint32_t a = ix32[p0], b = ix32[p0];
+      for (unsigned c = 0; c < per; c++) {
+         unsigned k = list ? i + c : expanded_vertex(mode, i + c, out);
+         uint32_t x = info->index_size
+                         ? get_index(info, indices, draw->start + k) + draw->index_bias
+                         : draw->start + k;
 
-         for (unsigned c = 1; c < per; c++) {
-            a = MIN2(a, ix32[p0 + c]);
-            b = MAX2(b, ix32[p0 + c]);
-         }
-         if (b - a > 255)
-            return false;
+         ix32[i + c] = x;
+         a = MIN2(a, x);
+         b = MAX2(b, x);
       }
+      if (b - a > 255)
+         return false;
+      lo = MIN2(lo, a);
+      hi = MAX2(hi, b);
    }
-   if ((size_t)pieces * 16 * per > out)
-      return false;
+   /* (and as soon as the pieces are too many) */
+   for (unsigned p0 = 0; p0 < out; pieces++) {
+      if ((size_t)(pieces + 1) * 16 * per > out)
+         return false;
+      p0 = flat_zc_piece(ix32, p0, out, per, &base);
+   }
    for (unsigned e = 0; e < n_fetch; e++)
       if (!sgx_buffer_vbo(ctx, f[e].res, f[e].offset + lo * f[e].stride,
                           (hi - lo) * f[e].stride + f[e].raw_bytes))
