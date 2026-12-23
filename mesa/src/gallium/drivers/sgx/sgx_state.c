@@ -728,6 +728,10 @@ struct sgx_query {
    unsigned reg;
    uint32_t seq_lo, seq_hi;
    bool vis, active, discards;
+   /* a query that draws nothing: the frame its result follows (vis_last at
+    * its begin; dep: there is one) */
+   uint32_t seq_dep;
+   bool dep;
    uint64_t discarded_samples;
    /* #52's store: its slot in ctx->query_bo since its last begin */
    unsigned slot;
@@ -839,6 +843,8 @@ sgx_begin_query(struct pipe_context *pctx, struct pipe_query *pq)
       q->reg = vis_reg(ctx);
       q->seq_lo = q->seq_hi = sgxws_next_seq(ctx->hw);
       q->active = true;
+      q->dep = ctx->vis_last_set;
+      q->seq_dep = ctx->vis_last;
       ctx->vis_reg_used[q->reg] = true;
       ctx->vis_reg_seq[q->reg] = q->seq_lo;
    }
@@ -884,6 +890,10 @@ sgx_end_query(struct pipe_context *pctx, struct pipe_query *pq)
       q->active = false;
       /* (none other takes its register in the frame it ended in) */
       ctx->vis_reg_seq[q->reg] = q->seq_hi;
+      if (q->drawn) {
+         ctx->vis_last = q->seq_hi;
+         ctx->vis_last_set = true;
+      }
    }
    if (ctx->occlusion == q)
       ctx->occlusion = NULL;
@@ -982,8 +992,18 @@ vis_result(struct sgx_context *ctx, struct sgx_query *q, bool wait, bool flush,
    if (q->active)
       return false;
    /* nothing drawn since its begin: no frame holds a count for it, and
-    * waiting for one would report it visible */
+    * waiting for one would report it visible.  It counts 0, in its turn:
+    * once the last query before it that drew is in (results in order) */
    if (!q->drawn) {
+      if (q->dep && !sgxws_seq_done(ctx->hw, q->seq_dep)) {
+         if (flush && !sgxws_seq_after(sgxws_next_seq(ctx->hw), q->seq_dep))
+            sgx_flush_frame(ctx);
+         if (!wait)
+            return false;
+         simple_mtx_lock(&screen->lock);
+         sgxws_wait_seq(ctx->hw, q->seq_dep, 5000);
+         simple_mtx_unlock(&screen->lock);
+      }
       *samples = 0;
       return true;
    }
