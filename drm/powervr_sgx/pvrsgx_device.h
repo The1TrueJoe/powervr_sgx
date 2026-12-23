@@ -287,8 +287,9 @@ struct pvrsgx_device {
 	struct mutex pb_lock;
 
 	/**
-	 * @pool: Write-combined pages kept for the next kmem (pvrsgx_kmem_alloc()),
-	 * at most PVRSGX_POOL_MAX, given back under memory pressure (@pool.shrinker).
+	 * @pool: Write-combined pages kept for the next kmem (pvrsgx_kmem_alloc())
+	 * or pooled object (pvrsgx_gem.c), at most 8 MiB and the bo_pool_mb
+	 * parameter's, given back under memory pressure (@pool.shrinker).
 	 */
 	struct {
 		/** @pool.lock: Protects @pool.pages and @pool.count. */
@@ -299,6 +300,8 @@ struct pvrsgx_device {
 		unsigned long count;
 		/** @pool.shrinker: Gives them back to the system. */
 		struct shrinker *shrinker;
+		/** @pool.node: On the list a smaller bo_pool_mb trims. */
+		struct list_head node;
 	} pool;
 
 	/** @kobj_lock: Protects @krange, @graveyard, @kobj_unmapped, @kobj_gone and @krange_top. */
@@ -475,6 +478,10 @@ int pvrsgx_kmem_alloc(struct pvrsgx_device *sdev, struct pvrsgx_kmem *km,
 void pvrsgx_kmem_free(struct pvrsgx_device *sdev, struct pvrsgx_kmem *km);
 void pvrsgx_kmem_release(struct pvrsgx_device *sdev, struct pvrsgx_kmem *km);
 int pvrsgx_kmem_pool_init(struct pvrsgx_device *sdev);
+void pvrsgx_bo_pool_default(void);
+bool pvrsgx_bo_pooled(void);
+unsigned int pvrsgx_pool_take(struct pvrsgx_device *sdev, struct page **pages, unsigned int n);
+void pvrsgx_pool_give(struct pvrsgx_device *sdev, struct page **pages, unsigned int n);
 void pvrsgx_kmem_pool_fini(struct pvrsgx_device *sdev);
 void pvrsgx_share_fw_heaps(struct pvrsgx_device *sdev, struct pvrsgx_mmu *mmu);
 

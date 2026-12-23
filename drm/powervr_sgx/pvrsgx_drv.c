@@ -483,6 +483,7 @@ static int __init pvrsgx_init(void)
 {
 	int err;
 
+	pvrsgx_bo_pool_default();
 	pvrsgx_put_wq = alloc_workqueue("powervr_sgx_put", WQ_UNBOUND, 0);
 	if (!pvrsgx_put_wq)
 		return -ENOMEM;
