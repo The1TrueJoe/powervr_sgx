@@ -528,7 +528,7 @@ struct sgx_sampler {
 struct sgx_view {
    struct pipe_sampler_view base;
    uint32_t words_sampler, words_va, words_cube0_va;
-   bool words_valid, words_near;
+   bool words_valid, words_near, words_zls;
    uint32_t words[4];
    /* its texture's rt8 seen through the same view (sgx_resource.rt8) */
    struct pipe_sampler_view *rt8;

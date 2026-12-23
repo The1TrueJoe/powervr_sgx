@@ -324,9 +324,10 @@ sgx_tex_depth(enum pipe_format format)
  * depth, 16 x 16 Morton tiles row-major over the width (sgx_resource.c
  * zls_index), so a draw can sample what a render stored there in place
  * (sgx_resource_zls_direct).  Not on a host-tiled core, whose ZLS buffer
- * keeps 32 x 32 blocks of rows. */
+ * keeps 32 x 32 blocks of rows.  Such a texture starts as strided rows and
+ * takes this layout when a framebuffer first attaches it (zls_layout). */
 bool
-sgx_tex_zls_shape(const struct pipe_resource *prsc)
+sgx_tex_zls_fits(const struct pipe_resource *prsc)
 {
    return sgx_tex_depth(prsc->format) && prsc->target == PIPE_TEXTURE_2D &&
           !prsc->last_level && prsc->array_size <= 1 &&
@@ -336,6 +337,13 @@ sgx_tex_zls_shape(const struct pipe_resource *prsc)
           util_is_power_of_two_nonzero(prsc->height0) &&
           !(sgx_drv_debug & SGX_DEBUG_NO_ZLS_SAMPLE) &&
           !sgx_screen(prsc->screen)->core->host_tiled;
+}
+
+bool
+sgx_tex_zls_shape(const struct pipe_resource *prsc)
+{
+   return sgx_tex_zls_fits(prsc) &&
+          ((const struct sgx_resource *)prsc)->zls_layout;
 }
 
 static unsigned
