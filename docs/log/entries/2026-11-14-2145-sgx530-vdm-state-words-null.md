@@ -21,4 +21,4 @@ clip `80000003 00000003`), and later blocks (`0xd443`, draws `0xdf43`) leave it 
 On top of the relative VDM addresses, 16-pixel tiles, two-DOUTA terminate and state-emit
 bit 21, each knob was tried alone and then all six together. Every run gives the same hang:
 region headers and tail pointers 0, TA clock on, wait 0xd x2. One run printed `render done`,
-but only after the 2 s timeout; its coredump shows the same hang (HWR signalled the fence).
+but only after the 2 s timeout; its coredump shows the same hang (HWR signaled the fence).

@@ -3,7 +3,7 @@
 """An open SGX545 USSE microkernel, in assembly.
 
 The open replacement for Imagination's EDM microkernel, written from the
-behavioural spec in `docs/UKERNEL.md` — what the DDK microkernel *does*,
+behavioral spec in `docs/UKERNEL.md` — what the DDK microkernel *does*,
 reproduced in our own code and layout, never translated from its bytes.
 
 `build.py` turns this into the binary `srvinit` loads and a manifest of entry
@@ -718,7 +718,7 @@ def build(a):
         a.i("wdf")
     if DIAG_ENTRY is None or DIAG_PHAS:
         a.phas()
-    # (A `lock #1`/`release #1` task mutex was tried here + in a.end() to serialise
+    # (A `lock #1`/`release #1` task mutex was tried here + in a.end() to serialize
     # concurrent event tasks. It is offline-perfect (race_interleave 358/358) but
     # HW-neutral — the lockup_TA is unchanged with it, so the two-task
     # interleave is not what fails on hardware. Held out: a lock held across an
@@ -847,7 +847,7 @@ def build(a):
     # (WO != RO) -> `kick` services it; empty -> end directly (NOT via kick_end, whose
     # idle ACTIVE_POWER raise would fire a host IRQ every 1 kHz tick).
     a.label("tmr_tick_check")
-    # (Escape (b), the OOM terminate watchdog, was dropped: not DDK behaviour. The next-OOM grant
+    # (Escape (b), the OOM terminate watchdog, was dropped: not DDK behavior. The next-OOM grant
     # is the real scene-finish mechanism, and the teardown + 0x658 fixes removed the hang it guarded.)
     a.i(f"ld.a.d r5, r17, #{SA_KCCBCTL} [moe]")
     a.i("wdf")
@@ -979,11 +979,11 @@ def build(a):
     a.i(f"ld.a.d r6, r17, #{SA_KCCB} [moe]")
     a.i("wdf")
     a.i(f"imae r6, r3, #{CMD_WORDS * 4}, r6 [t2=u32]")   # r6 = &command (bytes)
-    # honour ui32CacheControl (command word 1) once per command, BEFORE dispatch (as the
+    # honor ui32CacheControl (command word 1) once per command, BEFORE dispatch (as the
     # DDK does). INVAL_BIF_PD (0x2) -> BIF_CTRL = INVALDC (8), which also flushes the
     # page-table cache; else INVAL_BIF_PT (0x1) -> BIF_CTRL = FLUSH (4); INVAL_DATA (0x8)
     # -> MADD invalidate (0x804 bit 28) + wait EVENT_STATUS b26. INVAL_SL (0x4) has no SLC
-    # on this core. do_ta/k_transfer pulse INVALDC only on a PD SWITCH; this honours a
+    # on this core. do_ta/k_transfer pulse INVALDC only on a PD SWITCH; this honors a
     # VM_UNMAP's INVAL_BIF_PT on ANY later command, without which the BIF keeps stale PTEs
     # to freed pages -> a GPU use-after-free into recycled memory. The per-type
     # handlers never read word 1. BIF_CTRL is 0 between pulses here, so restore 0 (do_ta style).
@@ -1067,7 +1067,7 @@ def build(a):
     a.i("wdf")
     a.i("ba kick_adv")                          # advance the CCB read offset, then kick_end
     a.label("k_ta")
-    # serialise: at most one TA in flight. If one is running, leave this kick in
+    # serialize: at most one TA in flight. If one is running, leave this kick in
     # the kernel CCB (don't advance RO) and let ta_finished re-launch it, so we
     # never re-kick a busy TA and ta_finished always acts on the in-flight command.
     a.i(f"ld.a.d r2, r17, #{SC_TAFLIGHT} [moe]")
@@ -1468,7 +1468,7 @@ def build(a):
     # from the host kick; it queues it and the 3D scheduler starts it only when the 3D is free.
     # Leave the command in the kernel CCB (ba kick_end, no RO
     # advance); the completion path's re-dispatch and the timer tick relaunch it once SC_INFLIGHT
-    # clears -- exactly as k_ta serialises on SC_TAFLIGHT. A readback transfer depends on the
+    # clears -- exactly as k_ta serializes on SC_TAFLIGHT. A readback transfer depends on the
     # render it follows, so deferring it until that render completes can't deadlock.
     a.i(f"ld.a.d r2, r17, #{SC_INFLIGHT} [moe]")
     a.i("wdf")
@@ -1637,7 +1637,7 @@ def build(a):
     # is clear on the render / bLastInScene kick (0x62). A scene's first kick does
     # the full per-scene setup (TA soft reset, PB descriptor, DPM free-list + state
     # load, OTPM, RT region registers, client page directory); re-running any of
-    # that on a later kick re-initialises the parameter buffer / free list
+    # that on a later kick re-initializes the parameter buffer / free list
     # mid-scene and HANGS the TA (kick 2: lockup_ta, do_3d
     # unreached). The DDK does only a minimal kick there (ddk-ref "TA kick 2":
     # TE/MTE, invalidate, RD, flags, kick). r13 = 1 on the first kick, 0 on a
@@ -2602,7 +2602,7 @@ def build(a):
         # (DPM free) acks and ends on its own (SC_INFLIGHT=0 -> render_done_noop), so there
         # is exactly one SW_EVENT per render and no double-complete.
         if not MULTI_MEM_CONTEXTS:
-            a.restore_fw_pd()                          # firmware PD back before signalling
+            a.restore_fw_pd()                          # firmware PD back before signaling
         a.i(f"limm r0, #{SW_EVENT}")
         a.i(f"str #{CR_EVENT_STATUS // 4}, r0")        # raise the host IRQ
         a.i("idf")

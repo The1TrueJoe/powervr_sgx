@@ -19,7 +19,7 @@ example, gave red 0.80 where 0.85 was expected.
   destination alpha that pass needs.
 - **The read.** That pass reads the alpha plane at the pixel. It's a dependent fetch at
   (floor(xy) + 0.5) / size, through a sampler unit past the API's (`SGX_RT_ALPHA_UNIT`).
-  The draw fills the unit's state from the colour buffer's level and layer, plus the plane
+  The draw fills the unit's state from the color buffer's level and layer, plus the plane
   offset. 1 / the target's size goes in driver constants (`SGX_K_RT_SIZE`, two slots free
   below the native-integer block).
 - **The texel is one raw F32 word,** as a planar RGBA32 unit's is: the unit is in the

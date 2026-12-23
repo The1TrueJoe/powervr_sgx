@@ -23,8 +23,8 @@
 
 #include "sgx_priv.h"
 
-/* A packed colour word from a shader's output: kind 0/1 places the 8-bit
- * channels as B, G, R, A bytes (the DDK's colour order: PBE 0 writes them
+/* A packed color word from a shader's output: kind 0/1 places the 8-bit
+ * channels as B, G, R, A bytes (the DDK's color order: PBE 0 writes them
  * unchanged, PBE 1/3 stores them as it does for RGBA8888/RGB565); kind 2 is
  * R32 and kind 3+c a channel c of an RG32/RGBA32 plane.
  * Exported so the driver and the compiler tests use the very same lanes. */
@@ -953,10 +953,10 @@ alu_of(nir_src s)
    return i->type == nir_instr_type_alu ? nir_instr_as_alu(i) : NULL;
 }
 
-/* The colour is packed to U8 with pck's saturation: a clamp to [0, 1] of
+/* The color is packed to U8 with pck's saturation: a clamp to [0, 1] of
  * what is stored there is the pack's own */
 static bool
-colour_sat_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
+color_sat_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
 {
    if (in->intrinsic != nir_intrinsic_store_output)
       return false;
@@ -1056,7 +1056,7 @@ feeds_coord(nir_def *d, unsigned depth, const struct set *coord_ops)
  * it and its reader, ends in a conversion to an integer: int(v) or uint(v)
  * of a varying. Those can't be iterated in F16: the truncation is exact on
  * the float, so a pixel whose interpolated value is an F16 ULP on the other
- * side of an integer boundary gives the neighbouring integer (dEQP's
+ * side of an integer boundary gives the neighboring integer (dEQP's
  * lowp/mediump ivec division: 24 / int(-3.001) = -8, 24 / int(-2.999) = -12,
  * and 24 is no special case -- any small quotient above it) */
 static bool
@@ -2737,8 +2737,8 @@ uniform_derivatives(nir_shader *s)
                                      nir_metadata_control_flow, NULL);
 }
 
-/* A derivative reads its 2x2 neighbours. If its value came from a texture,
- * the sample has to be dependent and run on helper instances, or the neighbour
+/* A derivative reads its 2x2 neighbors. If its value came from a texture,
+ * the sample has to be dependent and run on helper instances, or the neighbor
  * holds a stale/wrong texel. Walk backwards from the derivative's source and
  * flag the tex instructions it comes from. Run this after uniform_derivatives
  * (a derivative of a uniform is 0: nothing to mark) and after all the texture
@@ -3053,7 +3053,7 @@ def_float_bits(const nir_def *v, unsigned depth)
  * cases rely on that: with the exact two rows a NaN from sqrt/log2/... of an
  * out-of-domain input reaches the framebuffer and the case becomes Fail.
  * Zero those patterns in the VS, where the float origin is still visible,
- * and only on scalar outputs: a vector's two rows come from neighbouring
+ * and only on scalar outputs: a vector's two rows come from neighboring
  * vertices and must keep the halves it computed.  Transform feedback reads
  * the value through this same store, so it captures the sanitized zero as
  * well.  An integer number with a NaN-shaped value is never touched, nor a
@@ -3496,18 +3496,18 @@ assign_io(struct sgx_ctx *c)
             continue;
          struct sgx_iter *it = &c->iters[c->n_iters++];
          it->set = set;
-         /* (the colour source: four components packed BGRA8 in one
+         /* (the color source: four components packed BGRA8 in one
           * register) */
-         it->colour = c->vary->colour && set == 0;
-         it->comps = it->colour ? 4 : MIN2(comps, 4);
+         it->color = c->vary->color && set == 0;
+         it->comps = it->color ? 4 : MIN2(comps, 4);
          it->pa = pa;
-         it->f16 = set16[set] && !it->colour;
+         it->f16 = set16[set] && !it->color;
          it->flat = flat[set] && !smooth[set];
          /* F16: in_reg holds SGX_IN_HALF | the half index */
-         pbase[set] = it->colour ? (int)(SGX_IN_U8 | 4 * pa)
+         pbase[set] = it->color ? (int)(SGX_IN_U8 | 4 * pa)
                       : it->f16  ? (int)(SGX_IN_HALF | 2 * pa)
                                  : (int)pa;
-         pa += it->colour ? 1 : it->f16 ? (it->comps + 1) / 2 : it->comps;
+         pa += it->color ? 1 : it->f16 ? (it->comps + 1) / 2 : it->comps;
       }
       c->n_pa_inputs = pa;
       nir_foreach_shader_in_variable (var, s)
@@ -4286,7 +4286,7 @@ sgx_lower(struct sgx_ctx *c)
          optimize(s);
    }
    if (s->info.stage == MESA_SHADER_FRAGMENT &&
-       nir_shader_intrinsics_pass(s, colour_sat_instr,
+       nir_shader_intrinsics_pass(s, color_sat_instr,
                                   nir_metadata_control_flow, NULL))
       optimize(s);
    /* indexing of temporaries that unrolling didn't remove (a loop bounded by
@@ -4356,6 +4356,10 @@ sgx_lower(struct sgx_ctx *c)
    NIR_PASS(_, s, nir_lower_alu);
 
    optimize_late(s);
+   /* the late rules make f2f32(flrp16(f2fmp(a), ..)) a flrp32 (mediump mix
+    * of flat inputs), which the backend doesn't take */
+   s->info.flrp_lowered = false;
+   NIR_PASS(_, s, nir_lower_flrp, 32, false);
 
    if (c->p16 && s->info.stage == MESA_SHADER_FRAGMENT &&
        nir_shader_alu_pass(s, root_of_dot16_instr, nir_metadata_control_flow,

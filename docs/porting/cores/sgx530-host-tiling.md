@@ -83,7 +83,7 @@ when the device is an SGX530:
 |---|---|---|
 | `sgxws_begin` | VDM stream, render target | a frame buffer (PB) for the target: one region header per tile, an empty stream per tile |
 | `sgxws_draw` | a state block and a draw in the VDM stream | transformed vertices in, triangles out: an object block each, appended to the streams of the tiles it touches |
-| `sgxws_clear` | a full-screen object | the background object's colour and depth (already a single 3D register set), or a full-screen object |
+| `sgxws_clear` | a full-screen object | the background object's color and depth (already a single 3D register set), or a full-screen object |
 | `sgxws_flush` | TA kick, then 3D | terminate every stream, set the last header's b31/b28, submit one 3D-only job |
 
 **ES 2.0 and GLSL 1.00 only:** a host-tiled screen sets `noglsl130` and `nocbf` itself, so
@@ -247,7 +247,7 @@ on hardware with no vertex shading. The draw module:
 - clips and culls;
 - hands post-transform vertices to a `vbuf_render` backend.
 
-Our backend bins each triangle and writes its object block. The TSP data per vertex (colour,
+Our backend bins each triangle and writes its object block. The TSP data per vertex (color,
 texture coordinates) are the vertex shader's outputs, written as the block's per-vertex TSP
 words.
 
@@ -261,7 +261,7 @@ pixel program over a target of one pixel per vertex. The attributes come in as t
 DMA'd secondary data, and the PBE writes positions and outputs to a buffer. The CPU then
 reads it back and bins.
 - It needs a GPU-to-CPU sync each draw batch, which serializes the frame.
-- It needs fragment-program output wider than one colour, which isn't done on this core.
+- It needs fragment-program output wider than one color, which isn't done on this core.
 
 Worth it only if A's measured vertex cost dominates.
 
@@ -286,7 +286,7 @@ Per frame:
 - **Object blocks:** about 12 + 3n + 6 dwords per triangle, with n TSP words per vertex. Each
   triangle is its own block, as in the stock frame. Strips and fans as one block are open
   (see below).
-- **The background object:** the clear colour or depth via `ISP_BGOBJ` and its block (C:
+- **The background object:** the clear color or depth via `ISP_BGOBJ` and its block (C:
   the stock background block's layout, O).
 
 Allocation: a growable per-context PB in the general heap, reset each frame. The streams are
@@ -320,10 +320,10 @@ Nothing. The backend is chosen by core:
 Known gaps, each a short board test or an observation-only stock capture:
 - **Stray pixel words.** Fixed by the end-of-tile DMA (2026-12-01-1000): no stray words in
   render type 0 either (C, 2026-12-01-1600). Pixel programs write o0.
-- **Per-vertex TSP data.** Iterated colour works (C,
+- **Per-vertex TSP data.** Iterated color works (C,
   [2026-12-01-1600](../../log/entries/2026-12-01-1600-sgx530-host-tiling-extension-colour.md)):
   the iterator word, DOUTU's wait bit, and a pixel size of 2. Texture coordinates sample exactly
-  once the TSP record layout is right (word 0, the colour if b6 of the format, then u and v).
+  once the TSP record layout is right (word 0, the color if b6 of the format, then u and v).
   A textured quad of two triangles is exact and reliable (9 of 9). Frames with a source partly hidden in a tile stalled about a third of the time. Setting
   `ISP_IPFMISC`'s pass start to 15 for host-tiled transfers, as the stock's renders do, brings
   that to about 1 in 24 (C,

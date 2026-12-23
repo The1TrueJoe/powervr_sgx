@@ -14,10 +14,10 @@
  * had been used.  This probe answers two questions:
  *
  *  1. Does a vertex shader's explicit LOD reach a cube sample?  A 16x16
- *     RGBA8 cube, level L one solid colour (red, green, blue, yellow,
+ *     RGBA8 cube, level L one solid color (red, green, blue, yellow,
  *     cyan), NEAREST_MIPMAP_NEAREST; the shader samples (0, 0, 1) at L
- *     and the colour read back names the level the TPU took.  Every
- *     pixel is the same colour (the direction is a uniform: all the
+ *     and the color read back names the level the TPU took.  Every
+ *     pixel is the same color (the direction is a uniform: all the
  *     quad's vertices sample the same point), so one readback says it.
  *
  *  2. At LOD < 0 (magnification) with MIN a mipmap filter and MAG
@@ -104,7 +104,7 @@ draw(GLuint p, float lod, unsigned char px[4])
    glReadPixels(W / 2, W / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
 }
 
-/* a 16x16 cube whose levels 0..4 are the colours of lvl[] */
+/* a 16x16 cube whose levels 0..4 are the colors of lvl[] */
 static GLuint
 cube_levels(void)
 {
@@ -167,7 +167,7 @@ cube_seam(GLuint *out2d)
                    GL_NEAREST_MIPMAP_NEAREST);
    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
-   /* the same as a 2D texture, level 0 only in colour, with mips */
+   /* the same as a 2D texture, level 0 only in color, with mips */
    for (int y = 0; y < W; y++)
       for (int x = 0; x < W; x++) {
          unsigned char *p = buf + 4 * (y * W + x);
@@ -199,8 +199,8 @@ cube_seam(GLuint *out2d)
 }
 
 /* 4. the same ladder on a 256 cube with the nine levels dEQP's
- * texturecubelod samples (LINEAR_MIPMAP_NEAREST, mag LINEAR): the colours are
- * one a level, so the colour read back names the level */
+ * texturecubelod samples (LINEAR_MIPMAP_NEAREST, mag LINEAR): the colors are
+ * one a level, so the color read back names the level */
 #define W6 32
 #define BIG 256
 #define BIGLEVELS 9
@@ -232,10 +232,10 @@ cube_big(void)
 }
 
 /* 7. cross-face bleed at a high LOD: a 256 cube with nine levels, every
- * level of a face one solid colour (face i = a distinct one), sampled near
+ * level of a face one solid color (face i = a distinct one), sampled near
  * the +Z / +X border.  At level 8 a face is one texel, so a sample inside +Z
- * must be +Z's colour; a colour between the two faces' is the TPU taking the
- * neighbour in, which GLES 2.0's reference does not (it clamps at the face's
+ * must be +Z's color; a color between the two faces' is the TPU taking the
+ * neighbor in, which GLES 2.0's reference does not (it clamps at the face's
  * border: seamlessCubeMap is false for an ES2 context). */
 static GLuint
 cube_faces(void)
@@ -263,8 +263,8 @@ cube_faces(void)
       }
    }
    /* LINEAR in level (dEQP's sampler): at level 8 a face is one texel, so a
-    * sample inside it must be that face's colour if the filter clamps at the
-    * face's border, and a mix with the neighbour's if it does not */
+    * sample inside it must be that face's color if the filter clamps at the
+    * face's border, and a mix with the neighbor's if it does not */
    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER,
                    GL_LINEAR_MIPMAP_NEAREST);
    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -311,7 +311,7 @@ main(void)
               {2.0f, 2}, {3.0f, 3}, {4.0f, 4}, {-1.0f, 0}};
    int fails = 0;
 
-   printf("1. textureCubeLod in the vertex shader, 16x16 cube, one colour a"
+   printf("1. textureCubeLod in the vertex shader, 16x16 cube, one color a"
           " level\n   (16x16 pixels, direction (0,0,1),"
           " NEAREST_MIPMAP_NEAREST)\n");
    glBindTexture(GL_TEXTURE_CUBE_MAP, tc);
@@ -358,7 +358,7 @@ main(void)
 
    /* the LOD range the magnification rule covers: the seam texture's level
     * 0 is red | blue (a LINEAR sample at s = 0.5 blends them, a NEAREST one
-    * takes a half) and its deeper levels are green (so the colour also says
+    * takes a half) and its deeper levels are green (so the color also says
     * which level was taken) */
    static const float sweep[] = {-0.1f, 0.0f, 0.3f, 0.49f, 0.51f, 0.9f, 1.5f};
    static const int want[] = {1, 1, 1, 1, 0, 0, 0}; /* LINEAR? (GLES2: LOD <= 0.5) */
@@ -377,11 +377,11 @@ main(void)
       fails += lin != want[k];
    }
 
-   /* 4. a 256 cube with nine levels, one colour a level, sampled at each
+   /* 4. a 256 cube with nine levels, one color a level, sampled at each
     * level's LOD (the dEQP texturecubelod texture and sampler) */
    GLuint tb = cube_big();
 
-   printf("4. a 256 cube, nine levels, one colour a level"
+   printf("4. a 256 cube, nine levels, one color a level"
           " (LINEAR_MIPMAP_NEAREST, mag LINEAR)\n");
    glBindTexture(GL_TEXTURE_CUBE_MAP, tb);
    glUseProgram(p);
@@ -431,7 +431,7 @@ main(void)
       float x, y, z;
       const char *what;
       int face; /* -1: the tie, either */
-   } dirs[] = {{0.0f, 0.0f, 1.0f, "+Z centre", 4},
+   } dirs[] = {{0.0f, 0.0f, 1.0f, "+Z center", 4},
                {0.98f, 0.0f, 1.0f, "+Z, 2% from +X", 4},
                {0.999f, 0.0f, 1.0f, "+Z, at the +X border", 4},
                {1.0f, 0.0f, 1.0f, "the +Z/+X tie", -1},
@@ -441,7 +441,7 @@ main(void)
                                             {255, 255, 255}, {0, 0, 0}};
    GLuint tf = cube_faces();
 
-   printf("7. a 256 cube, nine levels, one colour a face, at LOD 8"
+   printf("7. a 256 cube, nine levels, one color a face, at LOD 8"
           " (LINEAR in level)\n");
    glBindTexture(GL_TEXTURE_CUBE_MAP, tf);
    glUseProgram(p);
@@ -457,7 +457,7 @@ main(void)
              dirs[k].what, dirs[k].x, dirs[k].y, dirs[k].z, px[0], px[1],
              px[2],
              got >= 0 ? "the face itself" : "a mix of the two faces");
-      /* (a blend of two faces' colours is the TPU filtering across the
+      /* (a blend of two faces' colors is the TPU filtering across the
        * face's border, which GLES 2.0 leaves undefined and dEQP's reference
        * does not do: it clamps at the face.  Reported, not asserted) */
    }

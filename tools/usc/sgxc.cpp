@@ -213,7 +213,7 @@ main(int argc, char **argv)
       case 'M': opts.fs_mediump = true; break;      /* fragment floats mediump (st's fixed function) */
       case 'B': opts.tex_bgra = strtoul(optarg, NULL, 0); break; /* units whose texels arrive BGRA-ordered */
       case 'H': opts.f16_samples = true; break;  /* mediump texels returned as F16 */
-      case 'P': opts.split_phases = true; break; /* discard test and colour in two phases */
+      case 'P': opts.split_phases = true; break; /* discard test and color in two phases */
       case 'J': opts.dep_f16_samples = true; break; /* dependent mediump texels returned F16 too */
       case 'U': opts.ubo_base_k = strtoul(optarg, NULL, 0); break; /* constant of uniform block 0's address */
       case 'G': glsl_version = atoi(optarg); break; /* GLSL version: 100 ES (default), 110-130 desktop compat */
@@ -286,7 +286,7 @@ main(int argc, char **argv)
 
    /* Link each stage on its own, as a separable program: the DDK compiles
     * (and lays out) each shader independently, so Mesa's cross-stage varying
-    * optimisations (dropping or compacting components the other stage
+    * optimizations (dropping or compacting components the other stage
     * doesn't read) must not happen. */
    int status = 0;
    for (unsigned i = 0; i < prog->NumShaders; i++) {

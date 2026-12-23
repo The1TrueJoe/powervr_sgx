@@ -244,7 +244,7 @@ keep_zs(const struct sgx_context *ctx, const struct sgx_resource *zs,
           rt == ctx->recording_rt && (!zs || zs == ctx->recording_zs);
 }
 
-/* start (or continue) the frame into colour buffer 0; called with the lock
+/* start (or continue) the frame into color buffer 0; called with the lock
  * held.  zs_cleared: the caller clears all of the depth/stencil buffer, so a
  * render that starts here needn't load it. */
 static bool
@@ -263,14 +263,14 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
       level = cbuf->level;
       layer = cbuf->first_layer;
    } else if (ctx->framebuffer.zsbuf.texture && ctx->dummy_cb) {
-      /* depth only: the context's own colour buffer (set_framebuffer_state) */
+      /* depth only: the context's own color buffer (set_framebuffer_state) */
       res = sgx_resource(ctx->dummy_cb);
    } else {
-      SGX_DBG(DRAW, "no colour buffer bound\n");
+      SGX_DBG(DRAW, "no color buffer bound\n");
       return false;
    }
    if (!sgx_resource_target(screen, res, level, layer, &t)) {
-      SGX_DBG(DRAW, "colour buffer %s %ux%u is not a render target\n",
+      SGX_DBG(DRAW, "color buffer %s %ux%u is not a render target\n",
               util_format_short_name(res->base.format), res->base.width0,
               res->base.height0);
       return false;
@@ -291,11 +291,11 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
       target_res = sgx_resource(res->vol_rt);
    }
    t.scanout = res->wrapped;
-   /* a planar colour buffer: this pass's plane */
+   /* a planar color buffer: this pass's plane */
    t.va += ctx->rt_plane * sgx_tex_plane_stride(&target_res->base);
    /* the render is the framebuffer's size: with attachments of different
     * sizes that is the smallest (st takes their intersection), which may be
-    * less than the colour buffer's */
+    * less than the color buffer's */
    rw = u_minify(res->base.width0, level);
    rh = u_minify(res->base.height0, level);
    if (ctx->framebuffer.width && ctx->framebuffer.height) {
@@ -303,7 +303,7 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
       rh = MIN2(rh, ctx->framebuffer.height);
    }
    /* 4x: rendered at 2x2 samples a pixel and resolved as the tiles are
-    * stored, so the colour buffer holds the resolved pixels.  The surface's
+    * stored, so the color buffer holds the resolved pixels.  The surface's
     * samples, not only the resource's: EXT_multisampled_render_to_texture
     * renders 4x into the surface of a 1-sample texture (frame_samples) */
    t.samples = frame_samples(ctx);
@@ -390,7 +390,7 @@ sgx_draw_begin_frame(struct sgx_context *ctx)
 
 static unsigned target_mask(const struct sgx_context *ctx);
 
-/* GL's colour mask as bytes of the word a raw 32-bit colour buffer gets:
+/* GL's color mask as bytes of the word a raw 32-bit color buffer gets:
  * an R32 word, or the plane of channel rt_plane of an RG32 / RGBA32 one, is
  * that one channel, all four bytes or none */
 static unsigned
@@ -408,7 +408,7 @@ word_mask(const struct sgx_context *ctx, unsigned mask)
    return mask >> ctx->rt_plane & 1 ? PIPE_MASK_RGBA : 0;
 }
 
-/* the planes of a planar colour buffer (RG32 2, RGBA32 4), 0 for others */
+/* the planes of a planar color buffer (RG32 2, RGBA32 4), 0 for others */
 static unsigned
 planar_planes(const struct sgx_context *ctx)
 {
@@ -418,7 +418,7 @@ planar_planes(const struct sgx_context *ctx)
    return n > 1 ? n : 0;
 }
 
-/* does the bound fragment shader write colour buffer t (gl_FragColor writes
+/* does the bound fragment shader write color buffer t (gl_FragColor writes
  * them all) */
 static bool
 fs_writes_target(const struct sgx_context *ctx, unsigned t)
@@ -432,9 +432,9 @@ fs_writes_target(const struct sgx_context *ctx, unsigned t)
            BITFIELD64_BIT(FRAG_RESULT_DATA0 + t));
 }
 
-/* the bound colour mask of the render target being drawn (rt_index) */
+/* the bound color mask of the render target being drawn (rt_index) */
 static unsigned
-colour_mask(const struct sgx_context *ctx)
+color_mask(const struct sgx_context *ctx)
 {
    return ctx->blend
              ? ctx->blend->base.rt[sgx_blend_rt(ctx->blend, ctx->rt_index)]
@@ -448,7 +448,7 @@ static void clear_one(struct pipe_context *pctx, unsigned buffers,
                       const union pipe_color_union *color, double depth,
                       unsigned stencil);
 
-/* A planar colour buffer is cleared a plane at a time (channel c's value
+/* A planar color buffer is cleared a plane at a time (channel c's value
  * into plane c), depth and stencil with the first */
 static void clear_target(struct pipe_context *pctx, unsigned buffers,
                          uint32_t color_clear_mask, uint8_t stencil_clear_mask,
@@ -456,7 +456,7 @@ static void clear_target(struct pipe_context *pctx, unsigned buffers,
                          const union pipe_color_union *color, double depth,
                          unsigned stencil);
 
-/* MRT: a clear a colour buffer (PIPE_CLEAR_COLOR0 << t), depth and stencil
+/* MRT: a clear a color buffer (PIPE_CLEAR_COLOR0 << t), depth and stencil
  * with the first */
 static void
 sgx_clear(struct pipe_context *pctx, unsigned buffers,
@@ -472,14 +472,14 @@ sgx_clear(struct pipe_context *pctx, unsigned buffers,
    if (!sgx_render_condition_passes(ctx))
       return;
    for (unsigned t = 0; t < targets; t++) {
-      bool colour = buffers & (PIPE_CLEAR_COLOR0 << t);
+      bool want_color = buffers & (PIPE_CLEAR_COLOR0 << t);
 
       ctx->rt_index = t;
-      if (!colour && (done || !zs))
+      if (!want_color && (done || !zs))
          continue;
       if (targets > 1 && !sgx_cbuf(ctx)->texture && done)
          continue;
-      clear_target(pctx, (colour ? PIPE_CLEAR_COLOR0 : 0) | (done ? 0 : zs),
+      clear_target(pctx, (want_color ? PIPE_CLEAR_COLOR0 : 0) | (done ? 0 : zs),
                    color_clear_mask, stencil_clear_mask, scissor_state, color,
                    depth, stencil);
       done = true;
@@ -487,7 +487,7 @@ sgx_clear(struct pipe_context *pctx, unsigned buffers,
    ctx->rt_index = 0;
 }
 
-/* a clear of the current colour buffer (rt_index), a plane at a time for
+/* a clear of the current color buffer (rt_index), a plane at a time for
  * a planar one */
 static void
 clear_target(struct pipe_context *pctx, unsigned buffers,
@@ -542,8 +542,8 @@ clear_one(struct pipe_context *pctx, unsigned buffers,
            "the frame\n",
            buffers, color_clear_mask, color->f[0], color->f[1], color->f[2],
            color->f[3], depth, ctx->hw ? sgxws_frame_objects(ctx->hw) : 0);
-   /* the colour bytes written, as the draws' colour mask (B b0 G b1 R b2 A
-    * b3); a buffer without alpha keeps its X byte written. A colour clear
+   /* the color bytes written, as the draws' color mask (B b0 G b1 R b2 A
+    * b3); a buffer without alpha keeps its X byte written. A color clear
     * with a mask comes here, not as a quad: glColorMask(0, 0, 0, 1) and a
     * clear must not touch RGB. */
    unsigned cm = buffers & PIPE_CLEAR_COLOR0 ? color_clear_mask & 0xf : 0,
@@ -556,7 +556,7 @@ clear_one(struct pipe_context *pctx, unsigned buffers,
        !util_format_has_alpha(sgx_cbuf(ctx)->format) && cm)
       cm |= PIPE_MASK_A;
    /* R8 and RG8 (stored as RGBA8): a clear of all their channels writes
-    * every byte with the colour they read as, (r, g or 0, 0, 1) */
+    * every byte with the color they read as, (r, g or 0, 0, 1) */
    unsigned tm = target_mask(ctx);
    bool rg_whole = tm != PIPE_MASK_RGBA && (cm & tm) == tm;
 
@@ -567,10 +567,10 @@ clear_one(struct pipe_context *pctx, unsigned buffers,
       cm = cm & PIPE_MASK_R ? PIPE_MASK_RGBA : 0;
    wmask = (cm & PIPE_MASK_B ? 1 : 0) | (cm & PIPE_MASK_G ? 2 : 0) |
            (cm & PIPE_MASK_R ? 4 : 0) | (cm & PIPE_MASK_A ? 8 : 0);
-   /* a depth-only clear writes no colour (mask 0) */
+   /* a depth-only clear writes no color (mask 0) */
    if (!wmask && !(have_depth && (buffers & PIPE_CLEAR_DEPTH)) &&
        !clear_stencil)
-      return; /* nothing to clear: every colour channel masked, no depth or
+      return; /* nothing to clear: every color channel masked, no depth or
                  stencil */
    /* all of depth and stencil cleared: a render starting here loads neither */
    bool zs_cleared =
@@ -594,7 +594,7 @@ clear_one(struct pipe_context *pctx, unsigned buffers,
       if (sgx_cbuf(ctx)->texture &&
           !util_format_has_alpha(sgx_cbuf(ctx)->format))
          rgba[3] = 1.0f;
-      /* an sRGB buffer: the clear colour encoded, as a draw's is */
+      /* an sRGB buffer: the clear color encoded, as a draw's is */
       if (sgx_cbuf(ctx)->texture && util_format_is_srgb(sgx_cbuf(ctx)->format))
          for (unsigned c = 0; c < 3; c++)
             rgba[c] =
@@ -605,7 +605,7 @@ clear_one(struct pipe_context *pctx, unsigned buffers,
          rgba[2] = 0.0f;
       }
       /* an integer target: the word's bytes as k / 255, which the clear
-       * converts back to exactly k (the colour word is B, G, R, A bytes):
+       * converts back to exactly k (the color word is B, G, R, A bytes):
        * each channel's low byte for an 8-bit format (1 for a missing
        * alpha), an R32 value's four bytes */
       /* (a float planar one too: its plane's F32 word, color->ui) */
@@ -757,7 +757,7 @@ build_state(struct sgx_context *ctx, struct sgxws_state *st)
 {
    const struct pipe_rasterizer_state *rs =
       ctx->rasterizer ? &ctx->rasterizer->base : NULL;
-   unsigned mask = word_mask(ctx, colour_mask(ctx) & target_mask(ctx));
+   unsigned mask = word_mask(ctx, color_mask(ctx) & target_mask(ctx));
 
    memset(st, 0, sizeof(*st));
    st->depth_func = depth_func(ctx);
@@ -767,7 +767,7 @@ build_state(struct sgx_context *ctx, struct sgxws_state *st)
    else if (rs && rs->cull_face == PIPE_FACE_FRONT)
       st->cull = SGXWS_FRONT;
    st->front_ccw = rs ? rs->front_ccw : true;
-   /* ISPB colour mask: R8 G4 B2 A1 */
+   /* ISPB color mask: R8 G4 B2 A1 */
    st->color_mask = (mask & PIPE_MASK_R ? 8 : 0) |
                     (mask & PIPE_MASK_G ? 4 : 0) |
                     (mask & PIPE_MASK_B ? 2 : 0) | (mask & PIPE_MASK_A ? 1 : 0);
@@ -775,7 +775,7 @@ build_state(struct sgx_context *ctx, struct sgxws_state *st)
    memcpy(st->vp_translate, ctx->viewport.translate, sizeof(st->vp_translate));
    st->line_width = rs ? rs->line_width : 1.0f;
    build_stencil(ctx, st);
-   /* a later pass of a planar colour buffer: the fragments the first pass
+   /* a later pass of a planar color buffer: the fragments the first pass
     * kept, near enough (depth EQUAL; a stencil test that writes off, a
     * fragment that failed it there passes here when its depth is equal:
     * docs/GL3.md; one that only reads is the same test again), writing
@@ -817,13 +817,13 @@ build_clip(const struct sgx_context *ctx, struct sgxws_rect *clip)
    return clip->x0 < clip->x1 && clip->y0 < clip->y1;
 }
 
-/* The colour epilogue of a draw into the bound colour buffer: its blend,
- * then its colour mask (sgxws_blend).  False when it needs neither. */
+/* The color epilogue of a draw into the bound color buffer: its blend,
+ * then its color mask (sgxws_blend).  False when it needs neither. */
 bool
-sgx_draw_colour_epilogue(const struct sgx_context *ctx, struct sgxws_blend *epi)
+sgx_draw_color_epilogue(const struct sgx_context *ctx, struct sgxws_blend *epi)
 {
    bool has_alpha = util_format_has_alpha(sgx_cbuf(ctx)->format);
-   unsigned mask = colour_mask(ctx) & target_mask(ctx);
+   unsigned mask = color_mask(ctx) & target_mask(ctx);
    unsigned br = sgx_blend_rt(ctx->blend, ctx->rt_index);
 
    enum pipe_format cf = sgx_cbuf(ctx)->format;
@@ -847,7 +847,7 @@ sgx_draw_colour_epilogue(const struct sgx_context *ctx, struct sgxws_blend *epi)
       mask |= PIPE_MASK_A;
    /* A window's X byte takes whatever alpha came out.  A texture's is read
     * as alpha where it's sampled, so it keeps the 1 it was created and
-    * cleared with: the blend's alpha is the tile's (tile * 1 + colour * 0) */
+    * cleared with: the blend's alpha is the tile's (tile * 1 + color * 0) */
    if (!has_alpha && !int_rt &&
        sgx_resource(sgx_cbuf(ctx)->texture)->texture) {
       if (!epi->blend) {
@@ -867,7 +867,7 @@ sgx_draw_colour_epilogue(const struct sgx_context *ctx, struct sgxws_blend *epi)
          epi->a2 = epi->swap ? SGXWS_BS_ZERO : SGXWS_BS_ZERO | SGXWS_BS_INV;
       }
    }
-   /* bytes of the packed BGRA8 colour */
+   /* bytes of the packed BGRA8 color */
    epi->wmask = (mask & PIPE_MASK_B ? 1 : 0) | (mask & PIPE_MASK_G ? 2 : 0) |
                (mask & PIPE_MASK_R ? 4 : 0) | (mask & PIPE_MASK_A ? 8 : 0);
    return epi->blend || epi->wmask != 0xf;
@@ -1401,7 +1401,7 @@ record_ubo(struct sgx_context *ctx, mesa_shader_stage stage, unsigned n,
 
 /* a texelFetch reads the texel at an explicit level, whatever the bound
  * sampler filters or wraps (the compiler's sgx_lower_tex puts the coordinate
- * at the texel's centre) */
+ * at the texel's center) */
 static const struct pipe_sampler_state fetch_sampler = {
    .wrap_s = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
    .wrap_t = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
@@ -1426,7 +1426,7 @@ dep_states(struct sgx_context *ctx, const struct sgx_pipe_shader *so,
       struct pipe_sampler_view *view =
          unit < PIPE_MAX_SAMPLERS ? views[unit] : NULL;
       uint32_t *w = &block[so->dep_sa[j] - first];
-      /* the colour buffer's alpha plane (blend_plane): a view of its level
+      /* the color buffer's alpha plane (blend_plane): a view of its level
        * and layer, read with fetch_sampler */
       struct pipe_sampler_view rt_view;
 
@@ -1572,7 +1572,7 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
                 : (float)u_minify(view->texture->width0,
                                   view->u.tex.first_level);
       }
-      /* 1 / the colour buffer's size (sgx_program.c blend_plane) */
+      /* 1 / the color buffer's size (sgx_program.c blend_plane) */
       if (k->k == SGX_K_RT_SIZE || k->k == SGX_K_RT_SIZE + 1) {
          const struct pipe_surface *cb = sgx_cbuf(ctx);
 
@@ -1715,13 +1715,17 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          v = c & 1 ? 0.5f + 0.5f * w : -w;
       }
       if (k->k >= SGX_K_LEVELS && k->k < SGX_K_LEVELS + SGX_K_SIZE_UNITS) {
-         /* a view's level count (sgx_program.c lower_txs): a texture of F32
-          * words is sampled at its base level alone (sgx_tex_words) */
+         /* a view's level count (sgx_program.c lower_txs, and the level
+          * clamp of lower_seamless_cube): a texture of F32 words is sampled
+          * at its base level alone (sgx_tex_words), except an NPOT cube,
+          * whose atlas holds every level, each read with a state of its own
+          * (sgx_lower_npot_cube) */
          const struct pipe_sampler_view *view =
             stage_views(ctx, stage)[k->k - SGX_K_LEVELS];
 
          word = !view || (sgx_tex_word32(view->format) &&
-                          !sgx_tex_word_chain(view->texture))
+                          !sgx_tex_word_chain(view->texture) &&
+                          !sgx_tex_npot_cube(view->texture))
                    ? 1
                    : view->u.tex.last_level - view->u.tex.first_level + 1;
          raw = true;
@@ -1835,7 +1839,7 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
       } else if (k->fmt == 0x11) {
          bits = k->value << k->shift;
       } else if (k->fmt == 0x12) {
-         /* the vec4 at k as the BGRA8 colour output, packed once a draw
+         /* the vec4 at k as the BGRA8 color output, packed once a draw
           * instead of every pixel (the blend constant's packing, sa2) */
          float c[4];
 
@@ -1921,16 +1925,16 @@ varyings_match(const struct sgxws_prog *vs, const struct sgxws_prog *fs)
    for (unsigned i = 0; i < fs->n_douti; i++) {
       const struct sgx_pds_douti *d = &fs->douti[i];
       unsigned need[2][2] = {{0, 0}}, n = 0;
-      /* (with the vertex colour in set 0 a set's source is the set itself) */
-      unsigned base = vs->colour ? 0 : 1;
+      /* (with the vertex color in set 0 a set's source is the set itself) */
+      unsigned base = vs->color ? 0 : 1;
 
       /* plain iteration: source set + 1; source 0 (gl_FragCoord) and sources
        * from 0x20 on are not varyings (0x22: the depth plane of a discard) */
       if (d->iterate && d->src > 0 && d->src < 0x20)
          need[n][0] = d->src - base, need[n++][1] = d->comps;
-      /* the vertex colour (set 0, output select b11) */
+      /* the vertex color (set 0, output select b11) */
       if (d->iterate && d->src == 0x20) {
-         if (!vs->colour)
+         if (!vs->color)
             return false;
          need[n][0] = 0, need[n++][1] = 4;
       }
@@ -3300,14 +3304,15 @@ merged_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
  * sgx_polyr2 sees origin/dev's ISP put units 8 at 0.5 + 8*2^-24, but one
  * step (2^-24) is not reliably resolvable -- dEQP-GLES2's
  * default_displacement_with_units fails at that scale and passes at four
- * steps.  r = 2^-22 here (and 2^-14 on a Z16 target) is the smallest step
- * that moves every pixel of a sloped primitive too. */
+ * steps.  r = 2^-20 here (and 2^-14 on a Z16 target): at 2^-22 and 2^-21
+ * a thin sloped triangle kept pixels equal on Z24X8 and Z32F targets
+ * (dEQP-GLES3 fixed24/float32_displacement_with_units). */
 static float
 depth_unit(const struct sgx_context *ctx)
 {
    return ctx->framebuffer.zsbuf.format == PIPE_FORMAT_Z16_UNORM
              ? 1.0f / 16384.0f
-             : 1.0f / 4194304.0f;
+             : 1.0f / 1048576.0f;
 }
 
 static void
@@ -3451,7 +3456,8 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
                view->u.tex.last_level,
                samplers[unit]->min_mip_filter != PIPE_TEX_MIPFILTER_NONE);
          if (view && sgx_tex_uses_cube0(view, samplers[unit]) &&
-             !sgx_resource_cube0(ctx, sgx_resource(view->texture)))
+             !sgx_resource_cube0(ctx, sgx_resource(view->texture),
+                                 sgx_tex_cube0_level(view)))
             SKIP("no level-0 copy of a cube map");
          /* the decoded copy the program samples, current */
          if (view && !vtx && (fs->srgb16 >> unit & 1) &&
@@ -3486,7 +3492,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
        ctx->rasterizer->base.cull_face == PIPE_FACE_FRONT_AND_BACK &&
        u_reduced_prim(info->mode) == MESA_PRIM_TRIANGLES)
       return;
-   if (sgx_cbuf(ctx)->texture && sgx_draw_colour_epilogue(ctx, &epi))
+   if (sgx_cbuf(ctx)->texture && sgx_draw_color_epilogue(ctx, &epi))
       blend = &epi;
    /* an occlusion query counting: the program stores to its slot from every
     * pixel it shades (sgx_state.c) */
@@ -3633,7 +3639,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          fsp.pa_dwords = MAX2(fsp.pa_dwords, (unsigned)fs->discard_pa + 4);
       /* pass type: a blend 1; discard 4, or 2 with a blend; a depthf
        * (gl_FragDepth) 5 (ISA.md, H10).  A program that reads the tile
-       * (an sRGB blend) is a blend: o0 holds the tile's colour only in a
+       * (an sRGB blend) is a blend: o0 holds the tile's color only in a
        * translucent pass */
       bool blends = (blend && blend->blend) || fs->reads_tile;
 
@@ -3658,7 +3664,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       d.n_ubos = ctx->n_draw_ubos;
       if (ctx->tbo_failed)
          SKIP("no device copy of a buffer texture");
-      /* a constant-colour blend reads the blend colour, packed BGRA8, in sa2 */
+      /* a constant-color blend reads the blend color, packed BGRA8, in sa2 */
       if (blend && blend->blend && blend->constant) {
          const float *c = ctx->blend_color.color;
 
@@ -3744,7 +3750,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       if (blend && !ctx->warned_blend) {
          fprintf(
             stderr,
-            "sgx: blending and colour masks need a compiled fragment shader\n");
+            "sgx: blending and color masks need a compiled fragment shader\n");
          ctx->warned_blend = true;
       }
       switch (fs->kind) {
@@ -3756,7 +3762,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
             (const uint8_t *)constant_data(ctx, MESA_SHADER_FRAGMENT);
 
          if (!cb)
-            SKIP("no constant buffer for a uniform colour");
+            SKIP("no constant buffer for a uniform color");
          memcpy(color, cb + fs->ubo_offset, sizeof(color));
          break;
       }
@@ -3843,7 +3849,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       return;
    }
    /* GL_RASTERIZER_DISCARD: no draw, or only the vertex program's capture
-    * (nothing written: no colour, depth or stencil) */
+    * (nothing written: no color, depth or stencil) */
    if (discard) {
       if (!xfb)
          return;
@@ -4275,10 +4281,10 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
                                                       draws[n].count) *
             info->instance_count;
    }
-   /* a planar colour buffer (RG32, RGBA32): the draw once a channel, into
-    * its plane; the first pass the colour mask lets through tests and writes
+   /* a planar color buffer (RG32, RGBA32): the draw once a channel, into
+    * its plane; the first pass the color mask lets through tests and writes
     * depth and stencil, the later ones only test depth (build_state) */
-   /* MRT: a pass a colour buffer the shader writes (H1: a
+   /* MRT: a pass a color buffer the shader writes (H1: a
     * second PBE emit hangs the GPU), the first pass of all testing and
     * writing depth and stencil */
    unsigned targets = MAX2(ctx->framebuffer.nr_cbufs, 1);
@@ -4290,7 +4296,7 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
       if (targets > 1 && (!sgx_cbuf(ctx)->texture || !fs_writes_target(ctx, t)) &&
           (drawn || t + 1 < targets))
          continue;
-      unsigned planes = planar_planes(ctx), cm = planes ? colour_mask(ctx) : 1;
+      unsigned planes = planar_planes(ctx), cm = planes ? color_mask(ctx) : 1;
 
       for (unsigned c = 0; c < MAX2(planes, 1); c++) {
          if (planes && !(cm >> c & 1) && (drawn || c + 1 < planes))

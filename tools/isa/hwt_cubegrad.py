@@ -9,7 +9,7 @@ names its face and its level: i = 85 f + (0-63 level 0, 64-79 level 1,
 80-83 level 2, 84 level 3). T0 0x07fa0000 (mipmaps on, nearest, repeat),
 T1 0x4d007007 (layout 2, cube; RGBA8888 8x8), T3 the U8 return.
 
-The direction is (1, 0, 0), the +X face's centre (ma = 1, sc = -rz,
+The direction is (1, 0, 0), the +X face's center (ma = 1, sc = -rz,
 tc = -ry): a face coordinate moves by half the direction's minor component,
 so a derivative of 0.5 on y or z is 2 texels a pixel of level 0 (LOD 1) if
 the hardware projects the gradients onto the face, and 4 (LOD 2) if it
