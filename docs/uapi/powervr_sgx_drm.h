@@ -310,6 +310,8 @@ enum drm_powervr_sgx_dev_query {
 	 * @DRM_POWERVR_SGX_DEV_QUERY_COMMANDS_GET: &struct drm_powervr_sgx_dev_query_commands.
 	 */
 	DRM_POWERVR_SGX_DEV_QUERY_COMMANDS_GET,
+	/** @DRM_POWERVR_SGX_DEV_QUERY_STATE_GET: &struct drm_powervr_sgx_dev_query_state. */
+	DRM_POWERVR_SGX_DEV_QUERY_STATE_GET,
 };
 
 /**
@@ -334,6 +336,31 @@ struct drm_powervr_sgx_dev_query_commands {
 
 	/** @transfer_exts: Bit n: extension name n is accepted in a transfer command. */
 	__u64 transfer_exts;
+};
+
+/**
+ * DRM_POWERVR_SGX_STATE_RENDERED - A render job has finished since the GPU
+ * last powered up (the driver's probe, or a resume from system sleep).
+ *
+ * Until one has, an SGX545's first render interpolates the varyings of its
+ * first primitive or two wrong; any render before it puts that right. A client
+ * that sees this bit clear draws a small render of its own first.
+ */
+#define DRM_POWERVR_SGX_STATE_RENDERED _BITUL(0)
+
+/**
+ * struct drm_powervr_sgx_dev_query_state - What the device has done since it
+ * powered up
+ *
+ * Fetched with %DRM_POWERVR_SGX_DEV_QUERY_STATE_GET. A kernel without it
+ * fails the query with -EINVAL.
+ */
+struct drm_powervr_sgx_dev_query_state {
+	/** @flags: ``DRM_POWERVR_SGX_STATE_*`` bits. */
+	__u32 flags;
+
+	/** @_padding_4: Reserved. This field must be zero. */
+	__u32 _padding_4;
 };
 
 /**

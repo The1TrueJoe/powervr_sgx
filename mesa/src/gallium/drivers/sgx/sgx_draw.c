@@ -1715,13 +1715,17 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          v = c & 1 ? 0.5f + 0.5f * w : -w;
       }
       if (k->k >= SGX_K_LEVELS && k->k < SGX_K_LEVELS + SGX_K_SIZE_UNITS) {
-         /* a view's level count (sgx_program.c lower_txs): a texture of F32
-          * words is sampled at its base level alone (sgx_tex_words) */
+         /* a view's level count (sgx_program.c lower_txs, and the level
+          * clamp of lower_seamless_cube): a texture of F32 words is sampled
+          * at its base level alone (sgx_tex_words), except an NPOT cube,
+          * whose atlas holds every level, each read with a state of its own
+          * (sgx_lower_npot_cube) */
          const struct pipe_sampler_view *view =
             stage_views(ctx, stage)[k->k - SGX_K_LEVELS];
 
          word = !view || (sgx_tex_word32(view->format) &&
-                          !sgx_tex_word_chain(view->texture))
+                          !sgx_tex_word_chain(view->texture) &&
+                          !sgx_tex_npot_cube(view->texture))
                    ? 1
                    : view->u.tex.last_level - view->u.tex.first_level + 1;
          raw = true;
@@ -3300,14 +3304,15 @@ merged_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
  * sgx_polyr2 sees origin/dev's ISP put units 8 at 0.5 + 8*2^-24, but one
  * step (2^-24) is not reliably resolvable -- dEQP-GLES2's
  * default_displacement_with_units fails at that scale and passes at four
- * steps.  r = 2^-22 here (and 2^-14 on a Z16 target) is the smallest step
- * that moves every pixel of a sloped primitive too. */
+ * steps.  r = 2^-20 here (and 2^-14 on a Z16 target): at 2^-22 and 2^-21
+ * a thin sloped triangle kept pixels equal on Z24X8 and Z32F targets
+ * (dEQP-GLES3 fixed24/float32_displacement_with_units). */
 static float
 depth_unit(const struct sgx_context *ctx)
 {
    return ctx->framebuffer.zsbuf.format == PIPE_FORMAT_Z16_UNORM
              ? 1.0f / 16384.0f
-             : 1.0f / 4194304.0f;
+             : 1.0f / 1048576.0f;
 }
 
 static void
@@ -3451,7 +3456,8 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
                view->u.tex.last_level,
                samplers[unit]->min_mip_filter != PIPE_TEX_MIPFILTER_NONE);
          if (view && sgx_tex_uses_cube0(view, samplers[unit]) &&
-             !sgx_resource_cube0(ctx, sgx_resource(view->texture)))
+             !sgx_resource_cube0(ctx, sgx_resource(view->texture),
+                                 sgx_tex_cube0_level(view)))
             SKIP("no level-0 copy of a cube map");
          /* the decoded copy the program samples, current */
          if (view && !vtx && (fs->srgb16 >> unit & 1) &&

@@ -52,7 +52,13 @@ void sgx_tex_encode_level(struct sgx_resource *res, unsigned level);
 void sgx_tex_encode_box(struct sgx_resource *res, unsigned level,
                         unsigned layer, unsigned x0, unsigned y0, unsigned x1,
                         unsigned y1);
-/* and back, after the GPU rendered into a level */
+/* or straight from the application's rows (sgx_texture_subdata) */
+bool sgx_tex_direct_ok(const struct sgx_resource *res, unsigned level,
+                       const struct pipe_box *box);
+void sgx_tex_encode_rows(struct sgx_resource *res, unsigned level,
+                         const void *src, size_t stride, unsigned x0,
+                         unsigned y0, unsigned x1, unsigned y1);
+/* and back, after the GPU rendered into a level (or a direct write) */
 void sgx_tex_decode_level(struct sgx_resource *res, unsigned level);
 void sgx_tex_decode_box(struct sgx_resource *res, unsigned level,
                         unsigned layer, unsigned x0, unsigned y0, unsigned x1,
@@ -70,9 +76,10 @@ bool sgx_tex_level_select(const struct pipe_sampler_view *view,
 uint32_t sgx_tex_level_word(const struct pipe_sampler_view *view,
                             const struct pipe_sampler_state *sampler,
                             unsigned w, bool near);
-void sgx_tex_encode_cube0(struct sgx_resource *res);
+void sgx_tex_encode_cube0(struct sgx_resource *res, unsigned level);
 bool sgx_tex_uses_cube0(const struct pipe_sampler_view *view,
                         const struct pipe_sampler_state *sampler);
+unsigned sgx_tex_cube0_level(const struct pipe_sampler_view *view);
 
 /* T3's volume depth - 1 (TEX.md section 14), which a sample's own T3 keeps */
 #define SGX_TEX_T3_DEPTH 0x7ffu

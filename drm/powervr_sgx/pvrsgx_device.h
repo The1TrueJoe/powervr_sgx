@@ -341,6 +341,11 @@ struct pvrsgx_device {
 	size_t coredump_len;
 	/** @renders_done: Render jobs the firmware has finished. */
 	u64 renders_done;
+	/**
+	 * @renders_at_power_up: @renders_done when the GPU last powered up
+	 * (probe, system resume), for %DRM_POWERVR_SGX_STATE_RENDERED (@fence_lock).
+	 */
+	u64 renders_at_power_up;
 	/** @transfers_done: Transfer jobs the firmware has finished (under @fence_lock). */
 	u64 transfers_done;
 	/** @reap_work: Frees @graveyard entries a later render made safe. */

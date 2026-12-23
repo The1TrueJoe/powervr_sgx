@@ -74,6 +74,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "a frame ends when its depth/stencil buffer is unbound (and again when it is bound again), as before #72, not only when another one is bound"},
    {"nosubdatakeep", SGX_DEBUG_NO_SUBDATA_KEEP,
     "a synchronized buffer write (glBufferSubData) drops a device copy renders still read, all of it copied anew at the next draw, not only when they read the bytes written"},
+   {"nodirectupload", SGX_DEBUG_NO_DIRECT_UPLOAD,
+    "glTexSubImage of a whole RGBA8 level or whole tiles goes through the CPU copy, not straight from the application's rows onto the device"},
    {"nomrt", SGX_DEBUG_NO_MRT,
     "one colour buffer, as before MRT (a draw a pass a buffer, H1: a second PBE emit hangs the GPU)"},
    {"noubo", SGX_DEBUG_NO_UBO,
