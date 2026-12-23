@@ -67,7 +67,7 @@
 #define SGX_DEBUG_NO_FLAT_ZC         (1ull << 50)
 #define SGX_DEBUG_VIS_SPLIT          (1ull << 51)
 #define SGX_DEBUG_NO_LINE_CLAMP      (1ull << 52)
-#define SGX_DEBUG_NO_LINE_ENDS       (1ull << 53)
+#define SGX_DEBUG_LINE_ENDS          (1ull << 53)
 
 extern uint64_t sgx_drv_debug;
 struct sgx_screen;

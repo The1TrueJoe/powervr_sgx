@@ -460,8 +460,9 @@ struct sgx_pipe_shader {
     * position (lower_poly_offset) */
    bool poly_off;
    /* vertex: a line draw's variant moving a window x or y in [0, 0.5) out
-    * of the strip the hardware drops (copy_line_inputs, lower_line_clamp) */
-   bool line_clamp;
+    * of the strip the hardware drops, SGX_LINE_ALONE or SGX_LINE_ENDS
+    * (sgx_program.h) */
+   uint8_t line_clamp;
    /* the format of the buffer texture bound to each unit, which texelFetch
     * unpacks (lower_tbo); PIPE_FORMAT_NONE: none, which reads 0 */
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
@@ -610,7 +611,8 @@ struct sgx_context {
       uint32_t gen;
       const void *vs, *fs;
       uint8_t vtx_fmt[16];
-       bool points, clip_halfz, poly_off, line_clamp;
+       bool points, clip_halfz, poly_off;
+      uint8_t line_clamp;
       void *out;
    } vs_memo;
    /* the draw's flat inputs come from each line's other vertex, not the

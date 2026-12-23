@@ -31,13 +31,16 @@ bool sgx_lower_npot_cube(struct nir_builder *b, struct nir_tex_instr *tex, void 
  * every other draw goes without.  poly_off: a variant adding the polygon
  * offset's constant term, z += units*r*w (lower_poly_offset).  line_clamp: a
  * line draw's, moving a window x or y in [0, 0.5) out of the strip the
- * hardware drops (copy_line_inputs, lower_line_clamp) */
+ * hardware drops: SGX_LINE_ALONE a vertex on its own (lower_line_clamp),
+ * SGX_LINE_ENDS knowing its line's other end (copy_line_inputs) */
+#define SGX_LINE_ALONE 1
+#define SGX_LINE_ENDS  2
 struct sgx_pipe_shader *sgx_vs_for(struct sgx_context *ctx,
                                    struct sgx_pipe_shader *vs,
                                    const struct sgx_pipe_shader *fs,
                                    const uint8_t *vtx_fmt, bool points,
                                     bool clip_halfz, bool poly_off,
-                                   bool line_clamp);
+                                   unsigned line_clamp);
 
 /* the texture units a fragment shader samples (all, when it isn't known) */
 uint32_t sgx_fs_textures_used(const struct sgx_pipe_shader *fs);

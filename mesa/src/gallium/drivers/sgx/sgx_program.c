@@ -6480,9 +6480,11 @@ float_ints(const nir_shader *nir, const struct sgx_pipe_shader *so)
 
 /* a vertex program's position epilogues (compile_shader's pos_epi): the
  * polygon offset's constant term (lower_poly_offset), a line draw's window
- * clamp (lower_line_clamp) */
+ * clamp, a vertex alone (lower_line_clamp) or knowing its line's other end
+ * (copy_line_inputs) */
 #define SGX_POS_POLY_OFF   1u
 #define SGX_POS_LINE_CLAMP 2u
+#define SGX_POS_LINE_ENDS  4u /* (copy_line_inputs where it can) */
 
 static bool
 compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
@@ -6540,7 +6542,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
     * F16 and literals in SA, where libusc converts in a secondary program */
    opts.driver_consts = true;
    opts.poly_offset = pos_epi & SGX_POS_POLY_OFF ? SGX_K_POLYOFF : 0;
-   opts.line_clamp = pos_epi & SGX_POS_LINE_CLAMP ? SGX_K_LINE : 0;
+   opts.line_clamp = pos_epi & (SGX_POS_LINE_CLAMP | SGX_POS_LINE_ENDS) ? SGX_K_LINE : 0;
    /* GLSL 1.30's integers, once the screen has them; a program whose
     * integers are floats' (float_ints) without them.  Its integer and
     * boolean uniforms still arrive as the screen's integer words */
@@ -6822,8 +6824,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
        * takes it (copy_line_inputs), else a vertex alone (lower_line_clamp):
        * not with flat copies, which come from the provoking vertex */
       so->line_ends = false;
-      if (opts.line_clamp && !so->flat_inputs &&
-          !(sgx_drv_debug & SGX_DEBUG_NO_LINE_ENDS) &&
+      if ((pos_epi & SGX_POS_LINE_ENDS) && !so->flat_inputs &&
           (so->flat_inputs = copy_line_inputs(nir, so, vtx_fmt ? opts.vtx_fmt : NULL,
                                               SGX_K_LINE))) {
          so->line_ends = true;
@@ -7770,7 +7771,10 @@ struct tex_key {
    uint32_t dep_mip, lod_ctl, es2_mag, npot, npot_lin, ofs, ofs_lin;
    /* the vertex stage's: a program adding the polygon offset's constant term
     * (lower_poly_offset), the draw's rasterizer state */
-   bool poly_off, line_clamp;
+   bool poly_off;
+   /* a line draw's window clamp: 1 a vertex alone, 2 knowing its line's
+    * other end (SGX_LINE_*) */
+   uint8_t line_clamp;
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
    uint32_t seamless;
    uint8_t seam_filt[SGX_K_TEXSIZE_UNITS];
@@ -8349,7 +8353,7 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
 static struct sgx_pipe_shader *
 vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
        const struct sgx_pipe_shader *fs, const uint8_t *vtx_fmt, bool points,
-        bool clip_halfz, bool poly_off, bool line_clamp)
+        bool clip_halfz, bool poly_off, unsigned line_clamp)
 {
    static const uint8_t f32x4[16];
    const struct sgx_varyings *vary = fs && fs->vary ? fs->vary : vs->vary;
@@ -8398,7 +8402,9 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
                        k.depth, k.compare, k.ref_clamp, k.shadow_lin, 0,
                        k.es2_mag, false,
                        (poly_off ? SGX_POS_POLY_OFF : 0) |
-                          (line_clamp ? SGX_POS_LINE_CLAMP : 0)) ||
+                          (line_clamp == SGX_LINE_ENDS   ? SGX_POS_LINE_ENDS
+                           : line_clamp == SGX_LINE_ALONE ? SGX_POS_LINE_CLAMP
+                                                          : 0)) ||
        !(*slot)->prog.code) {
       FREE((*slot)->vary);
       FREE(*slot);
@@ -8643,7 +8649,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
 struct sgx_pipe_shader *
 sgx_vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
            const struct sgx_pipe_shader *fs, const uint8_t *vtx_fmt,
-            bool points, bool clip_halfz, bool poly_off, bool line_clamp)
+            bool points, bool clip_halfz, bool poly_off, unsigned line_clamp)
 {
    static const uint8_t f32x4[16];
    const uint8_t *fmt = vtx_fmt ? vtx_fmt : f32x4;
