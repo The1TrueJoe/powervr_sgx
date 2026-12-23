@@ -80,6 +80,7 @@ class sgx_compile_test : public ::testing::Test {
       opts.rt_packed = rt_packed;
       opts.sgx530 = sgx530;
       opts.poly_offset = poly_offset;
+      opts.line_clamp = line_clamp;
       opts.group_k = group_k;
       opts.verbose = verbose;
       opts.exact_exp2 = exact_exp2;
@@ -130,6 +131,7 @@ class sgx_compile_test : public ::testing::Test {
    uint8_t rt_packed = 0;
    bool sgx530 = false;
    unsigned poly_offset = 0;
+   unsigned line_clamp = 0;
    unsigned group_k = 0;
    bool verbose = false;
    bool exact_exp2 = false;
@@ -1849,6 +1851,34 @@ TEST_F(sgx_compile_test, vertex_poly_offset_adds_units_times_w)
    EXPECT_NE(line.find(".w"), std::string::npos) << line;
    EXPECT_NE(line.find(".z"), std::string::npos) << line;
    expect_decodes();
+}
+
+/* A line draw's window clamp (lower_line_clamp): the program reads the
+ * four NDC bounds from k on, and the clamp costs it a few instructions over
+ * the same program without */
+TEST_F(sgx_compile_test, vertex_line_clamp_reads_its_bounds)
+{
+   unsigned n[2];
+
+   for (unsigned with = 0; with < 2; with++) {
+      start(MESA_SHADER_VERTEX);
+      nir_variable *v = var(nir_var_shader_in, glsl_vec4_type(), "v",
+                            VERT_ATTRIB_GENERIC0);
+      nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(),
+                              "gl_Position", VARYING_SLOT_POS);
+      nir_store_var(&b, pos, nir_load_var(&b, v), 0xf);
+      line_clamp = with ? 2768 /* SGX_K_LINE from sgx_context.h */ : 0;
+      ASSERT_TRUE(compile()) << out.log;
+      expect_decodes();
+      n[with] = out.n_code;
+      unsigned seen = 0;
+      for (unsigned i = 0; i < out.n_consts; i++)
+         if (out.consts[i].k >= 2768 && out.consts[i].k < 2772)
+            seen |= 1u << (out.consts[i].k - 2768);
+      EXPECT_EQ(seen, with ? 0xfu : 0u);
+   }
+   EXPECT_GT(n[1], n[0]);
+   EXPECT_LE(n[1], n[0] + 16);
 }
 
 /* split_phases: a program that writes depth stays one phase (the depth is

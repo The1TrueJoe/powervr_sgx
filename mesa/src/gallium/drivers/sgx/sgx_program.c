@@ -6342,6 +6342,12 @@ float_ints(const nir_shader *nir, const struct sgx_pipe_shader *so)
    return true;
 }
 
+/* a vertex program's position epilogues (compile_shader's pos_epi): the
+ * polygon offset's constant term (lower_poly_offset), a line draw's window
+ * clamp (lower_line_clamp) */
+#define SGX_POS_POLY_OFF   1u
+#define SGX_POS_LINE_CLAMP 2u
+
 static bool
 compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                     nir_shader *orig, const struct sgx_varyings *fs_vary,
@@ -6349,7 +6355,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                     uint32_t not_bgra, const uint8_t *vtx_fmt, bool points,
                     uint32_t depth, const uint8_t *compare, uint32_t ref_clamp,
                     uint32_t shadow_lin, uint32_t dep_mip,
-                    uint32_t es2_mag, bool cov, bool poly_offset,
+                    uint32_t es2_mag, bool cov, unsigned pos_epi,
                     bool as_floats)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
@@ -6397,7 +6403,8 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    /* list C kinds 0x10 and 0x11 (fill_consts): lowp colors pre-converted to
     * F16 and literals in SA, where libusc converts in a secondary program */
    opts.driver_consts = true;
-   opts.poly_offset = poly_offset ? SGX_K_POLYOFF : 0;
+   opts.poly_offset = pos_epi & SGX_POS_POLY_OFF ? SGX_K_POLYOFF : 0;
+   opts.line_clamp = pos_epi & SGX_POS_LINE_CLAMP ? SGX_K_LINE : 0;
    /* GLSL 1.30's integers, once the screen has them; a program whose
     * integers are floats' (float_ints) without them.  Its integer and
     * boolean uniforms still arrive as the screen's integer words */
@@ -7318,7 +7325,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                uint32_t not_bgra, const uint8_t *vtx_fmt, bool points,
                uint32_t depth, const uint8_t *compare, uint32_t ref_clamp,
                uint32_t shadow_lin, uint32_t dep_mip,
-               uint32_t es2_mag, bool cov, bool poly_offset)
+               uint32_t es2_mag, bool cov, unsigned pos_epi)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
 
@@ -7331,12 +7338,12 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
           compile_shader_ints(ctx, so, orig, fs_vary, srgb, srgb_filter, swz,
                               not_bgra, vtx_fmt, points, depth, compare,
                               ref_clamp, shadow_lin, dep_mip, es2_mag, cov,
-                              poly_offset, true))
+                              pos_epi, true))
          return true;
       if (compile_shader_ints(ctx, so, orig, fs_vary, srgb, srgb_filter, swz,
                               not_bgra, vtx_fmt, points, depth, compare,
                               ref_clamp, shadow_lin, dep_mip, es2_mag, cov,
-                              poly_offset, false))
+                              pos_epi, false))
          return true;
       if (!so->sa_overflow)
          break;
@@ -7616,7 +7623,7 @@ struct tex_key {
    uint32_t dep_mip, lod_ctl, es2_mag, npot, npot_lin, ofs, ofs_lin;
    /* the vertex stage's: a program adding the polygon offset's constant term
     * (lower_poly_offset), the draw's rasterizer state */
-   bool poly_off;
+   bool poly_off, line_clamp;
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
    uint32_t seamless;
    uint8_t seam_filt[SGX_K_TEXSIZE_UNITS];
@@ -8132,6 +8139,7 @@ tex_key_is(const struct sgx_pipe_shader *v, const struct tex_key *k)
           v->npot == k->npot && v->npot_lin == k->npot_lin &&
           v->npot_cube == k->npot_cube &&
           v->cube_strided == k->cube_strided && v->poly_off == k->poly_off &&
+          v->line_clamp == k->line_clamp &&
           v->ofs == k->ofs && v->ofs_lin == k->ofs_lin &&
           !memcmp(v->buf_fmt, k->buf_fmt, sizeof(k->buf_fmt));
 }
@@ -8184,6 +8192,7 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
    v->ofs = k->ofs;
    v->ofs_lin = k->ofs_lin;
    v->poly_off = k->poly_off;
+   v->line_clamp = k->line_clamp;
    memcpy(v->buf_fmt, k->buf_fmt, sizeof(k->buf_fmt));
 }
 
@@ -8193,7 +8202,7 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
 static struct sgx_pipe_shader *
 vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
        const struct sgx_pipe_shader *fs, const uint8_t *vtx_fmt, bool points,
-        bool clip_halfz, bool poly_off)
+        bool clip_halfz, bool poly_off, bool line_clamp)
 {
    static const uint8_t f32x4[16];
    const struct sgx_varyings *vary = fs && fs->vary ? fs->vary : vs->vary;
@@ -8210,11 +8219,12 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    points = points && vs->writes_psize;
    if ((!vs->vary || !vary || same_varyings(vs->vary, vary)) &&
         !memcmp(vtx_fmt, f32x4, sizeof(f32x4)) && !points && !tex &&
-        !clip_halfz && !poly_off)
+        !clip_halfz && !poly_off && !line_clamp)
       return vs;
    if (!tex)
       memset(&k, 0, sizeof(k));
    k.poly_off = poly_off;
+   k.line_clamp = line_clamp;
    for (unsigned i = 0; i < ARRAY_SIZE(vs->variants_vs); i++) {
       struct sgx_pipe_shader *v = vs->variants_vs[i];
 
@@ -8239,7 +8249,9 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    if (!compile_shader(ctx, *slot, vs->nir, fs ? fs->vary : NULL, k.srgb,
                        k.srgb_filter, k.swz, k.not_bgra, vtx_fmt, points,
                        k.depth, k.compare, k.ref_clamp, k.shadow_lin, 0,
-                       k.es2_mag, false, poly_off) ||
+                       k.es2_mag, false,
+                       (poly_off ? SGX_POS_POLY_OFF : 0) |
+                          (line_clamp ? SGX_POS_LINE_CLAMP : 0)) ||
        !(*slot)->prog.code) {
       FREE((*slot)->vary);
       FREE(*slot);
@@ -8484,7 +8496,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
 struct sgx_pipe_shader *
 sgx_vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
            const struct sgx_pipe_shader *fs, const uint8_t *vtx_fmt,
-            bool points, bool clip_halfz, bool poly_off)
+            bool points, bool clip_halfz, bool poly_off, bool line_clamp)
 {
    static const uint8_t f32x4[16];
    const uint8_t *fmt = vtx_fmt ? vtx_fmt : f32x4;
@@ -8494,9 +8506,10 @@ sgx_vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
        ctx->vs_memo.vs == vs && ctx->vs_memo.fs == fs &&
         ctx->vs_memo.points == points && ctx->vs_memo.clip_halfz == clip_halfz &&
         ctx->vs_memo.poly_off == poly_off &&
+        ctx->vs_memo.line_clamp == line_clamp &&
         !memcmp(ctx->vs_memo.vtx_fmt, fmt, sizeof(ctx->vs_memo.vtx_fmt)))
        return ctx->vs_memo.out;
-   v = vs_for(ctx, vs, fs, vtx_fmt, points, clip_halfz, poly_off);
+   v = vs_for(ctx, vs, fs, vtx_fmt, points, clip_halfz, poly_off, line_clamp);
    /* (the counter after the lookup: a variant it compiled may have ended
     * another) */
    ctx->vs_memo.gen = ctx->vs_gen;
@@ -8505,6 +8518,7 @@ sgx_vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    ctx->vs_memo.points = points;
    ctx->vs_memo.clip_halfz = clip_halfz;
    ctx->vs_memo.poly_off = poly_off;
+   ctx->vs_memo.line_clamp = line_clamp;
    memcpy(ctx->vs_memo.vtx_fmt, fmt, sizeof(ctx->vs_memo.vtx_fmt));
    ctx->vs_memo.out = v;
    return v;

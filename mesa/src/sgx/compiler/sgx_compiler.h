@@ -100,6 +100,10 @@ struct sgx_compile_options {
     * window depth halves it), a float (the driver's lower_poly_offset: the
     * ISP would add the term before the divide by w).  0: none */
    unsigned poly_offset;
+   /* vertex shader, a line draw: a window x or y in [0, 0.5) moves to 0.5
+    * (lower_line_clamp), the four floats from this constant number the NDC
+    * of window 0 and 0.5, x then y (the driver's viewport).  0: none */
+   unsigned line_clamp;
    /* fragment shader: bit n set, texture unit n's texels arrive with red and
     * blue swapped (an RGBA8 view sampled as T1 0x0d):
     * byte 0 is blue, 2 red, the color output's order. A texel that is the
@@ -309,7 +313,7 @@ struct sgx_varyings {
 #define SGX_SLOT_NONE     0xffff
 /* constant numbers: uniforms from 0, the driver's own above them, from 2008
  * (docs/GL3.md) */
-#define SGX_MAX_CONST_K   2768
+#define SGX_MAX_CONST_K   2772
 #define SGX_MAX_CONST_MAP (SGX_MAX_CONST_K + 32) /* every constant and literal */
 /* a memory block window per 128 words (ld.a.d's offset is 7 bits): enough
  * for every constant a program can name (a vertex program's 1572 uniform

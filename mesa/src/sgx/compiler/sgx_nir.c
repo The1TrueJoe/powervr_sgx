@@ -4180,6 +4180,50 @@ sgx530_instr(nir_builder *b, nir_alu_instr *alu, void *data)
    return true;
 }
 
+/* The SGX545 drops a whole 1-pixel line whose minor axis is within half a
+ * pixel of the target's left or top edge (window x or y in [0, 0.5), the
+ * hardware's frame): its band would cross 0, and the right and bottom edges,
+ * diagonals and a line running past an edge lengthwise draw (sgx_lineprobe on
+ * a CE5300 board; glcts KHR-GL30 transform_feedback.capture_vertex_* lose
+ * their bottom and left lines at 1/16).  Every point of such a line is in
+ * row or column 0, so moving a window coordinate in [0, 0.5) to 0.5 draws
+ * the same pixels; a sloped line from the strip moves less than half a pixel
+ * near that end.  k: the NDC of window 0 and 0.5 for x, then y, floats
+ * (sgx_draw.c fill_consts); a coordinate between them, w > 0, goes to the
+ * second, in clip space.  Only line draws compile it, and a capture stores
+ * the program's own position (sgx_draw.c splits the draw). */
+static bool
+lower_line_clamp(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   unsigned k = *(const unsigned *)data;
+   nir_def *p, *c[4];
+
+   if (in->intrinsic != nir_intrinsic_store_output ||
+       nir_intrinsic_io_semantics(in).location != VARYING_SLOT_POS ||
+       nir_intrinsic_write_mask(in) != 0xf ||
+       in->src[0].ssa->num_components != 4)
+      return false;
+   p = in->src[0].ssa;
+   b->cursor = nir_before_instr(&in->instr);
+   for (unsigned i = 0; i < 4; i++)
+      c[i] = nir_channel(b, p, i);
+   nir_def *front = nir_flt(b, nir_imm_float(b, 0.0f), c[3]);
+   for (unsigned a = 0; a < 2; a++) {
+      nir_def *k0 = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0), .base = k + 2 * a,
+                                     .range = 1, .dest_type = nir_type_float32);
+      nir_def *k1 = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0), .base = k + 2 * a + 1,
+                                     .range = 1, .dest_type = nir_type_float32);
+      nir_def *lo = nir_fmul(b, k0, c[3]), *hi = nir_fmul(b, k1, c[3]);
+      /* between them, either way round (a flipped y), ends included: at hi
+       * the move changes nothing */
+      nir_def *in_strip = nir_fge(b, nir_fmul(b, nir_fsub(b, c[a], lo), nir_fsub(b, hi, c[a])),
+                                  nir_imm_float(b, 0.0f));
+      c[a] = nir_bcsel(b, nir_iand(b, in_strip, front), hi, c[a]);
+   }
+   nir_src_rewrite(&in->src[0], nir_vec(b, c, 4));
+   return true;
+}
+
 /* The constant term of the polygon offset, added after the divide by w (GL
  * 2.0 §3.5.4): the ISP adds units * r to z before its own divide by w, so a
  * pixel got units * r / w — nothing at w = 1 for one unit, thousands of
@@ -4347,6 +4391,9 @@ sgx_lower(struct sgx_ctx *c)
    if (c->opts->poly_offset)
       NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_poly_offset,
                nir_metadata_control_flow, (void *)&c->opts->poly_offset);
+   if (c->opts->line_clamp)
+      NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_line_clamp,
+               nir_metadata_control_flow, (void *)&c->opts->line_clamp);
    if (w && lower_noperspective(s, w))
       NIR_PASS(_, s, nir_lower_vars_to_ssa);
    NIR_PASS(_, s, lower_uniforms, c);

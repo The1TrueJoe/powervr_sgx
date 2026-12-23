@@ -1881,6 +1881,16 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          * lower_poly_offset) */
         if (k->k == SGX_K_POLYOFF)
            v = ctx->poly_off;
+        /* a line draw's window clamp (the compiler's lower_line_clamp): the
+         * NDC of window 0 and 0.5 on x, then y, by the viewport the TA
+         * maps with */
+        if (k->k >= SGX_K_LINE && k->k < SGX_K_LINE + 4) {
+           unsigned a = (k->k - SGX_K_LINE) / 2;
+           float sc = ctx->viewport.scale[a], tr = ctx->viewport.translate[a];
+
+           v = sc != 0.0f ? (((k->k - SGX_K_LINE) & 1 ? 0.5f : 0.0f) - tr) / sc
+                          : 0.0f;
+        }
       /* a 32-bit word as it is: a uniform's bits (an integer's too), or one
        * of the native-integer block's integers; the driver's other
        * constants are the float v */
@@ -3961,20 +3971,31 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       /* a [0,1] clip depth draws the vertex program that clips z < 0 with a
        * plane of its own (add_halfz_clip_plane) */
       bool clip_halfz = ctx->rasterizer && ctx->rasterizer->base.clip_halfz;
+      /* A line within half a pixel of the target's left or top edge would be
+       * dropped whole (lower_line_clamp): a line draw's program moves such
+       * a window coordinate to 0.5.  Not where nothing is drawn, and not in a
+       * capture's own pass, which stores the program's position: a capture
+       * of lines splits the draw (below) */
+      bool line_clamp =
+         u_reduced_prim(info->mode) == MESA_PRIM_LINES &&
+         !(sgx_drv_debug & SGX_DEBUG_NO_LINE_CLAMP) &&
+         ctx->xfb_pass != SGX_XFB_CAPTURE &&
+         !(ctx->rasterizer && ctx->rasterizer->base.rasterizer_discard);
 
-      if (vfs || raw || points || sgx_vtf() || clip_halfz || poly_off) {
+      if (vfs || raw || points || sgx_vtf() || clip_halfz || poly_off ||
+          line_clamp) {
          if (raw && !(vs = sgx_vs_for(ctx, ctx->vs, vfs, vfmt, points,
-                                      clip_halfz, poly_off)))
+                                      clip_halfz, poly_off, line_clamp)))
             raw = false;
          if (!raw && !(vs = sgx_vs_for(ctx, ctx->vs, vfs, NULL, points,
-                                      clip_halfz, poly_off)))
+                                      clip_halfz, poly_off, line_clamp)))
             SKIP("no vertex shader variant");
          /* (varyings in memory: gathered, its spill input past the
           * elements) */
          if (raw && vs->spill_slot) {
             raw = false;
             if (!(vs = sgx_vs_for(ctx, ctx->vs, vfs, NULL, points, clip_halfz,
-                                  poly_off)))
+                                  poly_off, line_clamp)))
                SKIP("no vertex shader variant");
          }
       }
@@ -4022,8 +4043,11 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
     * wants each vertex's own outputs and the raster the provoking vertex's
     * (flat_draw), so the draw goes twice: the capture with nothing drawn,
     * then the flat draw with its stores in the scratch buffer.  A later
-    * plane or MRT pass only draws. */
-   if (xfb && !discard && !ctx->xfb_pass && cvs->flat_inputs &&
+    * plane or MRT pass only draws.  A capture of lines too: the capture
+    * stores the program's position, the raster the clamped one
+    * (lower_line_clamp). */
+   if (xfb && !discard && !ctx->xfb_pass &&
+       (cvs->flat_inputs || cvs->line_clamp) &&
        u_reduced_prim(info->mode) != MESA_PRIM_POINTS) {
       if (!ctx->rt_later_pass) {
          ctx->xfb_pass = SGX_XFB_CAPTURE;
