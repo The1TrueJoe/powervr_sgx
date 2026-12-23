@@ -744,6 +744,10 @@ struct sgx_context {
    uint16_t vis_spill_visible;
    uint32_t vis_probe_seq;
    bool vis_probed;
+   /* the render the last split started (vis_split_set: there was one): its
+    * queries are late too */
+   uint32_t vis_split_seq;
+   bool vis_split_set;
    /* SGX_K_SPILL's place in each stage's constants (fill_consts: index,
     * -1 none; and memory block word, 0 none), for the record block each
     * draw piece gets (sgx_draw.c spill_ubos); the draw's primitive's

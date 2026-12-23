@@ -829,8 +829,10 @@ vis_reg(struct sgx_context *ctx, bool *late)
       uint32_t seq = sgxws_next_seq(ctx->hw);
 
       for (unsigned r = 0; r < 8; r++)
-         if (!ctx->vis_reg_used[r] || ctx->vis_reg_seq[r] != seq)
+         if (!ctx->vis_reg_used[r] || ctx->vis_reg_seq[r] != seq) {
+            *late |= ctx->vis_split_set && seq == ctx->vis_split_seq;
             return r;
+         }
       *late = true;
       if (pass || (sgx_drv_debug & SGX_DEBUG_VIS_SPILL))
          return -1;
@@ -843,6 +845,8 @@ vis_reg(struct sgx_context *ctx, bool *late)
          ctx->vis_spill_visible = 0;
       }
       sgx_flush_frame(ctx);
+      ctx->vis_split_seq = sgxws_next_seq(ctx->hw);
+      ctx->vis_split_set = true;
    }
    return -1;
 }
