@@ -9,6 +9,7 @@
 #include <math.h>
 #include <stdlib.h>
 
+#include "util/box.h"
 #include "util/format/u_format.h"
 #include "util/os_time.h"
 #include "util/u_debug.h"
@@ -17,6 +18,8 @@
 #include "util/u_inlines.h"
 #include "util/u_memory.h"
 #include "util/u_surface.h"
+#include "pipe/p_shader_tokens.h"
+#include "tgsi/tgsi_text.h"
 
 #include "sgx_context.h"
 #include "sgx_core.h"
@@ -1399,30 +1402,13 @@ blit_dst_ok(struct pipe_screen *pscreen, const struct sgx_resource *dst,
                                        PIPE_BIND_RENDER_TARGET);
 }
 
-static bool
-sgx_blit_gpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
+/* the context's state, which u_blitter's draw replaces and puts back
+ * (scissor: the copy it restores, which outlives the draw) */
+static void
+blitter_save(struct sgx_context *ctx, struct pipe_scissor_state *scissor)
 {
-   struct sgx_context *ctx = sgx_context(pctx);
-   struct sgx_resource *src = sgx_resource(info->src.resource);
-   struct sgx_resource *dst = sgx_resource(info->dst.resource);
-   /* st hands the clipped destination of a blit to the driver as info->scissor
-    * (it clips against the scissor and the framebuffer bounds), and the
-    * blitter draws in it.  save_scissor must restore the context's scissor,
-    * not {0}: with {0}, later draws of the context, until st re-sends the
-    * scissor (GL_SCISSOR_TEST on, same rectangle), are clipped to nothing. */
-   struct pipe_scissor_state scissor = ctx->scissor;
    unsigned n_samplers = 0, n_views = 0;
 
-   /* (a scissor, st's clip of a scaled blit: the blitter draws in it) */
-   if (!ctx->blitter || info->mask != PIPE_MASK_RGBA || info->alpha_blend ||
-       info->num_window_rectangles || info->src.box.depth != 1 ||
-       info->dst.box.depth != 1 || info->dst.level || info->src.level ||
-       !sgx_resource_sampleable(src) || src == dst ||
-       !blit_dst_ok(pctx->screen, dst, info->dst.format) ||
-       util_format_get_blocksize(info->dst.format) != 4 ||
-       util_format_is_pure_integer(info->src.format) ||
-       util_format_is_depth_or_stencil(info->src.format))
-      return false;
    for (unsigned i = 0; i < PIPE_MAX_SAMPLERS; i++)
       if (ctx->samplers[i])
          n_samplers = i + 1;
@@ -1436,7 +1422,7 @@ sgx_blit_gpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
    util_blitter_save_so_targets(ctx->blitter, 0, NULL, MESA_PRIM_UNKNOWN);
    util_blitter_save_rasterizer(ctx->blitter, ctx->rasterizer);
    util_blitter_save_viewport(ctx->blitter, &ctx->viewport);
-   util_blitter_save_scissor(ctx->blitter, &scissor);
+   util_blitter_save_scissor(ctx->blitter, scissor);
    util_blitter_save_fragment_shader(ctx->blitter, ctx->fs);
    util_blitter_save_blend(ctx->blitter, ctx->blend);
    util_blitter_save_depth_stencil_alpha(ctx->blitter, ctx->dsa);
@@ -1456,6 +1442,32 @@ sgx_blit_gpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
    util_blitter_save_render_condition(ctx->blitter,
                                       (struct pipe_query *)ctx->cond_query,
                                       ctx->cond_cond, ctx->cond_mode);
+}
+
+static bool
+sgx_blit_gpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
+{
+   struct sgx_context *ctx = sgx_context(pctx);
+   struct sgx_resource *src = sgx_resource(info->src.resource);
+   struct sgx_resource *dst = sgx_resource(info->dst.resource);
+   /* st hands the clipped destination of a blit to the driver as info->scissor
+    * (it clips against the scissor and the framebuffer bounds), and the
+    * blitter draws in it.  save_scissor must restore the context's scissor,
+    * not {0}: with {0}, later draws of the context, until st re-sends the
+    * scissor (GL_SCISSOR_TEST on, same rectangle), are clipped to nothing. */
+   struct pipe_scissor_state scissor = ctx->scissor;
+
+   /* (a scissor, st's clip of a scaled blit: the blitter draws in it) */
+   if (!ctx->blitter || info->mask != PIPE_MASK_RGBA || info->alpha_blend ||
+       info->num_window_rectangles || info->src.box.depth != 1 ||
+       info->dst.box.depth != 1 || info->dst.level || info->src.level ||
+       !sgx_resource_sampleable(src) || src == dst ||
+       !blit_dst_ok(pctx->screen, dst, info->dst.format) ||
+       util_format_get_blocksize(info->dst.format) != 4 ||
+       util_format_is_pure_integer(info->src.format) ||
+       util_format_is_depth_or_stencil(info->src.format))
+      return false;
+   blitter_save(ctx, &scissor);
    SGX_DBG(DRAW, "GPU blit %s %ux%u (%d,%d %dx%d) -> %s %ux%u (%d,%d %dx%d)\n",
            util_format_short_name(info->src.format), info->src.resource->width0,
            info->src.resource->height0, info->src.box.x, info->src.box.y,
@@ -1465,6 +1477,168 @@ sgx_blit_gpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
            info->dst.box.width, info->dst.box.height);
    util_blitter_blit(ctx->blitter, info, NULL);
    return true;
+}
+
+/*
+ * The ZLS copy (sgx_resource_zls_for_sampling): a depth texture a render
+ * stored into, its depth carried from the ZLS buffer into its sampled copy by
+ * a render, where it can't be sampled in the buffer (sgx_resource_zls_direct:
+ * NPOT, or under 32 x 16).  The CPU way waits for the GPU to go idle and
+ * re-encodes the whole texture through the write-combined buffer.
+ *
+ * At one sample the buffer keeps 16 x 16 Morton tiles (y in bit 0) row-major
+ * over the width padded to 32 (sgx_resource.c zls_index): the order of a
+ * twiddled texture's 16 x 16 tiles (sgx_texture.c twiddle_index).  So it is
+ * read as a twiddled R32F texture m tiles wide whose k-th tile is the
+ * buffer's, and the program finds texel (x, y)'s tile, k = (y / 16) T +
+ * x / 16 with T tiles across the buffer, and writes the word into the
+ * sampled copy's F32 rows (sgx_resource_target's depth case).  F32 holds the
+ * integers exactly: k < 2^14.
+ */
+static bool
+zls_copy_ok(const struct sgx_context *ctx, const struct sgx_resource *res)
+{
+   const struct pipe_resource *p = &res->base;
+
+   return ctx->blitter && sgx_tex_depth(p->format) &&
+          p->target == PIPE_TEXTURE_2D && !p->last_level &&
+          p->array_size <= 1 && p->nr_samples <= 1 && p->width0 <= 2048 &&
+          p->height0 <= 2048 && sgxws_bo_valid(&res->zls) &&
+          res->zls_newest && !res->zls_invalid && !res->zls_level &&
+          !res->zls_layer && res->zls_samples <= 1 &&
+          res->zls_w == p->width0 && res->zls_h == p->height0 &&
+          !sgx_tex_word_chain(p) &&
+          !(sgx_drv_debug & SGX_DEBUG_NO_ZLS_SAMPLE) &&
+          !sgx_screen(p->screen)->core->host_tiled;
+}
+
+/* the ZLS buffer's depth as a 16m x 16rows twiddled R32F texture, its memory
+ * res's (borrowed: freed with res, which waits for the GPU first) */
+static struct pipe_resource *
+zls_tiles_res(struct sgx_resource *res, unsigned m, unsigned rows)
+{
+   struct sgx_resource *a = CALLOC_STRUCT(sgx_resource);
+
+   if (!a)
+      return NULL;
+   a->base.target = PIPE_TEXTURE_2D;
+   a->base.format = PIPE_FORMAT_R32_FLOAT;
+   a->base.width0 = 16 * m;
+   a->base.height0 = 16 * rows;
+   a->base.depth0 = 1;
+   a->base.array_size = 1;
+   a->base.bind = PIPE_BIND_SAMPLER_VIEW;
+   a->base.screen = res->base.screen;
+   pipe_reference_init(&a->base.reference, 1);
+   a->bo = res->zls;
+   a->borrowed = true;
+   a->texture = true;
+   a->stride = a->base.width0 * 4;
+   return &a->base;
+}
+
+/* the program of one layout: T tiles across the buffer, m across the
+ * texture, rows of them */
+static void *
+zls_copy_fs(struct sgx_context *ctx, unsigned t, unsigned m, unsigned rows)
+{
+   uint32_t key = t | m << 8 | rows << 16;
+   struct tgsi_token tokens[1024];
+   struct pipe_shader_state ss;
+   char text[2048];
+   void *fs;
+
+   for (unsigned i = 0; i < ARRAY_SIZE(ctx->zls_fs); i++)
+      if (ctx->zls_fs[i].fs && ctx->zls_fs[i].key == key)
+         return ctx->zls_fs[i].fs;
+   snprintf(text, sizeof(text),
+            "FRAG\n"
+            "PROPERTY FS_COORD_ORIGIN UPPER_LEFT\n"
+            "PROPERTY FS_COORD_PIXEL_CENTER HALF_INTEGER\n"
+            "DCL IN[0], POSITION, LINEAR\n"
+            "DCL OUT[0], COLOR\n"
+            "DCL SAMP[0]\n"
+            "DCL SVIEW[0], 2D, FLOAT\n"
+            "DCL TEMP[0..2]\n"
+            "IMM[0] FLT32 { 0.0625, 16.0, %.9g, %u.0 }\n"
+            "IMM[1] FLT32 { %u.0, 0.5, %.9g, %.9g }\n"
+            /* x, y; their tile; inside it */
+            "FLR TEMP[0].xy, IN[0].xyyy\n"
+            "MUL TEMP[1].xy, TEMP[0].xyyy, IMM[0].xxxx\n"
+            "FLR TEMP[1].xy, TEMP[1].xyyy\n"
+            "MAD TEMP[2].xy, TEMP[1].xyyy, -IMM[0].yyyy, TEMP[0].xyyy\n"
+            /* k, then its row and column of the texture's tiles */
+            "MAD TEMP[1].x, TEMP[1].yyyy, IMM[1].xxxx, TEMP[1].xxxx\n"
+            "MUL TEMP[1].y, TEMP[1].xxxx, IMM[0].zzzz\n"
+            "FLR TEMP[1].y, TEMP[1].yyyy\n"
+            "MAD TEMP[1].x, TEMP[1].yyyy, -IMM[0].wwww, TEMP[1].xxxx\n"
+            /* the texel's center */
+            "MAD TEMP[0].xy, TEMP[1].xyyy, IMM[0].yyyy, TEMP[2].xyyy\n"
+            "ADD TEMP[0].xy, TEMP[0].xyyy, IMM[1].yyyy\n"
+            "MUL TEMP[0].xy, TEMP[0].xyyy, IMM[1].zwww\n"
+            "TEX TEMP[0], TEMP[0], SAMP[0], 2D\n"
+            "MOV OUT[0], TEMP[0].xxxx\n"
+            "END\n",
+            1.0 / m, m, t, 1.0 / (16 * m), 1.0 / (16 * rows));
+   if (!tgsi_text_translate(text, tokens, ARRAY_SIZE(tokens))) {
+      fprintf(stderr, "sgx: the ZLS copy program did not parse\n");
+      return NULL;
+   }
+   pipe_shader_state_from_tgsi(&ss, tokens);
+   fs = ctx->base.create_fs_state(&ctx->base, &ss);
+   if (!fs)
+      return NULL;
+   unsigned i = ctx->zls_fs_next++ % ARRAY_SIZE(ctx->zls_fs);
+   if (ctx->zls_fs[i].fs)
+      ctx->base.delete_fs_state(&ctx->base, ctx->zls_fs[i].fs);
+   ctx->zls_fs[i].key = key;
+   ctx->zls_fs[i].fs = fs;
+   return fs;
+}
+
+bool
+sgx_zls_copy_gpu(struct sgx_context *ctx, struct sgx_resource *res)
+{
+   unsigned w = res->base.width0, h = res->base.height0;
+   unsigned t = align(w, 32) / 16, tiles = t * (align(h, 16) / 16);
+   unsigned m = MIN2(128, util_next_power_of_two(t));
+   unsigned rows = util_next_power_of_two(DIV_ROUND_UP(tiles, m));
+   struct pipe_scissor_state scissor = ctx->scissor;
+   struct pipe_resource *tiles_res;
+   struct pipe_blit_info info;
+   uint32_t rendered = res->rendered;
+   bool drawn;
+   void *fs;
+
+   if (!zls_copy_ok(ctx, res) || !(fs = zls_copy_fs(ctx, t, m, rows)) ||
+       !(tiles_res = zls_tiles_res(res, m, rows)))
+      return false;
+   /* the render that stores the buffer goes first */
+   if (ctx->recording_zs == res && sgx_recording(ctx))
+      sgx_flush_frame(ctx);
+   memset(&info, 0, sizeof(info));
+   info.src.resource = tiles_res;
+   info.src.format = PIPE_FORMAT_R32_FLOAT;
+   u_box_2d(0, 0, tiles_res->width0, tiles_res->height0, &info.src.box);
+   info.dst.resource = &res->base;
+   info.dst.format = PIPE_FORMAT_R32_FLOAT;
+   u_box_2d(0, 0, w, h, &info.dst.box);
+   info.mask = PIPE_MASK_RGBA;
+   info.filter = PIPE_TEX_FILTER_NEAREST;
+   SGX_DBG(SYNC, "ZLS copy on the GPU: %s %ux%u, %u tiles a row, read as %ux%u\n",
+           util_format_short_name(res->base.format), w, h, t,
+           tiles_res->width0, tiles_res->height0);
+   blitter_save(ctx, &scissor);
+   /* (begin_frame marks level 0 rendered once the render into it starts) */
+   res->rendered &= ~1u;
+   util_blitter_blit(ctx->blitter, &info, fs);
+   pipe_resource_reference(&tiles_res, NULL);
+   drawn = res->rendered & 1;
+   /* the CPU copy still comes from the buffer (zls_stored), not from the
+    * render into the sampled copy */
+   res->rendered = rendered;
+   res->zls_sampled = drawn;
+   return drawn;
 }
 
 /* A depth and/or stencil blit on the CPU: nearest (the only filter GL allows

@@ -659,8 +659,8 @@ struct sgx_context {
       unsigned lz_held, lz_folded, lz_replaced, lz_alone;
       unsigned zs_kept; /* depth/stencil unbound, the frame kept */
       /* depth textures a draw sampled in their ZLS buffer, or copied there
-       * first (sgx_resource_zls_for_sampling) */
-      unsigned zls_direct, zls_copied;
+       * first, on the GPU or the CPU (sgx_resource_zls_for_sampling) */
+      unsigned zls_direct, zls_gpu, zls_copied;
       unsigned vc_hits, vc_misses, vc_uncacheable, zc_draws;
       uint64_t zc_mapped_bytes; /* copied from buffers mapped for writes */
       unsigned blit_gpu, blit_copy, blit_cpu;
@@ -673,6 +673,12 @@ struct sgx_context {
 
    struct blitter_context
       *blitter; /* GPU blits: a quad through our own shaders */
+   /* the ZLS copy's programs, one a ZLS layout (sgx_zls_copy_gpu) */
+   struct {
+      uint32_t key;
+      void *fs;
+   } zls_fs[4];
+   unsigned zls_fs_next;
    /* a host-tiled core's draws (sgx_draw530.c): the draw module, and its
     * last stage, ours */
    struct draw_context *ht_draw;
