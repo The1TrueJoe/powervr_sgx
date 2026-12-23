@@ -3229,6 +3229,11 @@ lower_plane_filter(nir_function_impl *impl, const struct plane_filter_data *d)
  * units from 16, aren't wrapped: they keep the TPU's clamp.  A 2D array's s and t are; its layer
  * isn't (the coordinate's third component is left alone), as GL wraps the
  * layer's lookup separately (clamped to the layers it has).
+ * A fragment sample whose level the program picks (npot_levels) takes it
+ * from derivatives of the coordinate before the wrap, as a txd: the
+ * wrapped one jumps by a whole texture at each repeat and folds at each
+ * mirror, and a quad across either would pick a far level (glcts
+ * texture_repeat_mode's depth cases).
  * data: the shader variant (wrap_rep, wrap_mir). */
 static bool
 lower_word32_wrap(nir_builder *b, nir_instr *instr, void *data)
@@ -3251,6 +3256,26 @@ lower_word32_wrap(nir_builder *b, nir_instr *instr, void *data)
    b->cursor = nir_before_instr(instr);
    nir_def *coord = tex->src[ci].src.ssa;
    nir_def *c[NIR_MAX_VEC_COMPONENTS];
+
+   if (b->shader->info.stage == MESA_SHADER_FRAGMENT && (so->npot >> u & 1) &&
+       (tex->op == nir_texop_tex || tex->op == nir_texop_txb)) {
+      nir_def *st = nir_trim_vector(b, coord, 2);
+      nir_def *dx = nir_ddx_coarse(b, st), *dy = nir_ddy_coarse(b, st);
+      int bi = nir_tex_instr_src_index(tex, nir_tex_src_bias);
+
+      if (bi >= 0) {
+         nir_def *k = nir_f2fN(b, nir_fexp2(b, nir_f2f32(b, tex->src[bi].src.ssa)),
+                               st->bit_size);
+
+         dx = nir_fmul(b, dx, k);
+         dy = nir_fmul(b, dy, k);
+         nir_tex_instr_remove_src(tex, bi);
+      }
+      tex->op = nir_texop_txd;
+      nir_tex_instr_add_src(tex, nir_tex_src_ddx, dx);
+      nir_tex_instr_add_src(tex, nir_tex_src_ddy, dy);
+      ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+   }
    /* an offset is added before the wrap, in texels of the base level (the
     * TPU would add it after the wrap, to a clamped coordinate) */
    int oi = nir_tex_instr_src_index(tex, nir_tex_src_offset);
@@ -5438,6 +5463,21 @@ struct lod_ctl_data {
    const struct sgx_pipe_shader *so;
 };
 
+/* a txd's derivatives a quad's coarse ones (lower_word32_wrap's) */
+static bool
+coarse_grad(const nir_tex_instr *tex)
+{
+   int xi = nir_tex_instr_src_index(tex, nir_tex_src_ddx),
+       yi = nir_tex_instr_src_index(tex, nir_tex_src_ddy);
+   nir_instr *x = xi < 0 ? NULL : nir_def_instr(tex->src[xi].src.ssa),
+             *y = yi < 0 ? NULL : nir_def_instr(tex->src[yi].src.ssa);
+
+   return x && y && x->type == nir_instr_type_intrinsic &&
+          y->type == nir_instr_type_intrinsic &&
+          nir_instr_as_intrinsic(x)->intrinsic == nir_intrinsic_ddx_coarse &&
+          nir_instr_as_intrinsic(y)->intrinsic == nir_intrinsic_ddy_coarse;
+}
+
 static bool
 lower_lod_ctl(nir_builder *b, nir_tex_instr *tex, void *data)
 {
@@ -5517,6 +5557,7 @@ lower_lod_ctl(nir_builder *b, nir_tex_instr *tex, void *data)
     * bias that is (npot_levels) */
    int bi = nir_tex_instr_src_index(tex, nir_tex_src_bias);
    bool quad_same = (implicit && (bi < 0 || !tex->src[bi].src.ssa->divergent)) ||
+                    (tex->op == nir_texop_txd && coarse_grad(tex)) ||
                     (tex->op == nir_texop_txl && !tex->src[li].src.ssa->divergent);
    nir_def *k[3];
    for (unsigned i = 0; i < 3; i++)

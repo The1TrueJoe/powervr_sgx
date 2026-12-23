@@ -6,6 +6,27 @@ body:
     attributes:
       value: |
         Thanks for testing! Questions and install help go in [Q&A](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/q-a), and game results in [Show and tell](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-and-tell).
+  - type: dropdown
+    id: core
+    attributes:
+      label: GPU core
+      description: Cedarview, Clover Trail and CE5300 machines have the SGX545. [docs/CORES.md](https://github.com/The1TrueJoe/powervr_sgx/blob/dev/docs/CORES.md) lists every core and its platforms.
+      options:
+        - SGX545
+        - SGX530
+        - SGX535
+        - SGX544
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: The chip or board the GPU is in.
+      placeholder: "Cedarview (Atom N2600), a CE5300 board, OMAP3630, Clover Trail (Atom Z2760)"
+    validations:
+      required: true
   - type: input
     id: version
     attributes:

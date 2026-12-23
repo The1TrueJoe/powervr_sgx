@@ -24,7 +24,8 @@ waffle_context_create|@400 combinations by location|@depth_stencil texture$	no c
 (varying|texcoord|routing|literal-varyings|variable-indexing|mat-attribute|attriblocation|novertexdata|rendezvous|explicit and non-explicit)	varyings and attributes: gl_TexCoord arrays, packed and indexed varyings, attribute locations, not diagnosed
 (nan-builtin)	min/max with a NaN operand: wrong result, not diagnosed
 (uniform-array|big-param|array-of-struct-of-array|built-in constants)	uniform limits: arrays larger than the 120-vec4 vertex limit (ARB vp params 1021 > 119; GLSL arrays not found after linking)
-(occlusion_query)	occlusion queries: GetObjivAval_multi2 (several queries in flight) fails, not diagnosed
+(occlusion-query-discard)	occlusion queries in the ISP's counters (VIS_RESULTS): they don't count a program that discards, so a query that saw one reports at least what its draws covered (the floor)
+(occlusion_query)	occlusion queries: meta_fragments not diagnosed
 (arb_fragment_program|ati_fragment_shader|fp-)	ARB and ATI fragment programs: wrong colors, not diagnosed
 (fbo-copypix|readdrawpix|fbo-copyteximage|drawpixels|draw-pixels|bitmap|@pbo|pbo-|copytexsubimage|readpixsanity|rastercolor|ortho-pos|no-op-paths|read-pixels-after-display-list|texredefine|clear_texture-simple|texsubimage)	pixel paths: glDrawPixels, glBitmap, raster position, PBO and sub-image uploads and copies give wrong pixels, not diagnosed
 (texgen)	texture coordinate generation: wrong, not diagnosed

@@ -1,0 +1,107 @@
+# The check every pull request to dev and main runs, whatever it touches:
+# cheap repository-wide checks, about a minute. The rulesets require its job,
+# "pr-gate". It uses no secrets and a read-only token, so it is safe on pull
+# requests from forks. Builds and hardware gates stay in their own workflows.
+name: pr-gate
+
+on:
+  pull_request:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      BASE: ${{ github.event.pull_request.base.sha }}
+      HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # CONTRIBUTING.md rule 3. Merge commits (dev merged into a branch) are skipped.
+      # Warns for now; becomes a failure after v0.3.0.
+      - name: Every commit is signed off
+        run: |
+          n=0
+          for c in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            if ! git log -1 --format=%B "$c" | grep -qE '^Signed-off-by: .+ <[^>]+@[^>]+>'; then
+              echo "::warning::$(git log -1 --format='%h %s' "$c"): no Signed-off-by line"
+              n=$((n + 1))
+            fi
+          done
+          if [ $n != 0 ]; then
+            echo "$n commit(s) without a Signed-off-by line. Sign off new commits with git commit -s;"
+            echo "for commits already made: git rebase --signoff $BASE, then push again."
+          fi
+
+      - name: Shell scripts parse (dash -n for sh, bash -n for bash)
+        run: |
+          rc=0
+          while IFS= read -r -d '' f; do
+            [ -f "$f" ] || continue
+            case $(head -c 64 "$f" | tr -d '\0' | head -1) in
+            '#!/bin/sh'*|'#!/usr/bin/env sh'*) sh=dash ;;
+            '#!/bin/bash'*|'#!/usr/bin/env bash'*) sh=bash ;;
+            *) case $f in *.sh) sh=dash ;; *) continue ;; esac ;;
+            esac
+            $sh -n "$f" || { echo "::error file=$f::does not parse under $sh"; rc=1; }
+          done < <(git ls-files -z)
+          exit $rc
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Python files compile
+        run: git ls-files -z '*.py' | xargs -0 python3 -m py_compile
+
+      # sgx-asm (ukernel/sgx-asm.sh) builds from mesa/VERSION's release.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/mesa-dl
+          key: mesa-src-${{ hashFiles('mesa/VERSION') }}
+      - name: Mesa release for sgx-asm
+        run: |
+          set -eu
+          . mesa/VERSION
+          D=$RUNNER_TEMP/mesa-dl T=$RUNNER_TEMP/mesa-tree
+          mkdir -p "$D" "$T"
+          get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "$1" "$2"; }
+          if [ ! -f "$D/mesa.tar.xz" ] && [ ! -f "$D/mesa.tar.gz" ]; then
+            get "$D/mesa.tar.xz" "$MESA_URL" || { rm -f "$D/mesa.tar.xz"; get "$D/mesa.tar.gz" "$MESA_FALLBACK_URL"; }
+          fi
+          if [ -f "$D/mesa.tar.xz" ]; then
+            echo "$MESA_SHA256  $D/mesa.tar.xz" | sha256sum -c
+            tar xf "$D/mesa.tar.xz" -C "$T" --strip-components=1
+          else
+            echo "$MESA_FALLBACK_SHA256  $D/mesa.tar.gz" | sha256sum -c
+            tar xzf "$D/mesa.tar.gz" -C "$T" --strip-components=1
+          fi
+          echo "SGX_MESA_TREE=$T" >> "$GITHUB_ENV"
+
+      # docs/CORES.md, the shared-code rule: every core's image stays identical
+      # unless the pull request changes its golden and says why.
+      - name: Microkernel golden hashes, every core
+        run: |
+          set -eu
+          python3 -m pip install -q mako
+          sh ukernel/sgx-asm.sh "$RUNNER_TEMP/sgx-asm" >/dev/null
+          export SGX_ASM=$RUNNER_TEMP/sgx-asm/sgx-asm
+          rc=0
+          for g in ukernel/golden/*.sha256; do
+            python3 ukernel/golden/check.py "$(basename "$g" .sha256)" || rc=1
+          done
+          for g in $(git diff --name-only "$BASE...$HEAD" -- 'ukernel/golden/*.sha256'); do
+            echo "::warning file=$g::this pull request changes $(basename "$g" .sha256)'s golden: say why in its description"
+          done
+          exit $rc

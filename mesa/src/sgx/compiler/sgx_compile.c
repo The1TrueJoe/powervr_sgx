@@ -3773,7 +3773,19 @@ group_slots(struct sgx_ctx *c)
  * so those read 0; each vote stores the flag of the valid ones and reads the
  * four with skipinv clear, so whichever instance decides has them. With no
  * slots (the address 0) nothing is stored or loaded and the vote is the
- * instance's own flag: the plain break */
+ * instance's own flag: the plain break.
+ *
+ * The instance that decides the group's branches decides this one too: while
+ * its own flag is set the answer is yes for all four, so they branch past the
+ * memory. It tests a copy that only the valid instances make (skipinv) over a
+ * 0 that all make, so a helper or discarded instance that decides reads 0 and
+ * takes the memory vote. The copy and the test are noskip from the start, so
+ * mark_helpers leaves the flag's own instructions skipinv. A loop whose four
+ * run alike then shares flags once, when it ends */
+static unsigned new_label(struct sgx_ctx *c);
+static void emit_label(struct sgx_ctx *c, unsigned l);
+static void emit_br(struct sgx_ctx *c, unsigned l, unsigned pred);
+
 static void
 emit_quad_vote_any(struct sgx_ctx *c, nir_intrinsic_instr *in,
                    struct sgx_val *v)
@@ -3789,6 +3801,19 @@ emit_quad_vote_any(struct sgx_ctx *c, nir_intrinsic_instr *in,
    struct sgx_ref f[4] = {vref(w, 0)};
    struct sgx_ref fs[1][4] = {{src_comp(c, &ls, 0)}};
    emit_runs(c, SGX_OP_MOV, 1, f, 1, fs, &NOF, 0);
+   int skip = -1;
+   if (!sgx_debug(c, SGX_DBG_NO_VOTE_SKIP)) {
+      unsigned own = new_vreg(c, 1);
+      struct sgx_ref dd[4] = {vref(d, 0)}, ds[1][4] = {{ref(SGX_F_K, ~0u)}};
+      struct sgx_ref od[4] = {vref(own, 0)}, oz[1][4] = {{ref(SGX_F_K, 0)}};
+      emit_runs(c, SGX_OP_MOV, 1, dd, 1, ds, &NOF, 0);
+      emit_runs(c, SGX_OP_MOV, 1, od, 1, oz, &NOF, 0);
+      list_last_entry(&c->ins, struct sgx_ins, link)->noskip = true;
+      emit_runs(c, SGX_OP_MOV, 1, od, 1, fs, &NOF, 0);
+      skip = new_label(c);
+      emit_test(c, 0, od[0], od[0], 0x30, 20)->noskip = true;
+      emit_br(c, skip, 5);
+   }
    struct list_head *last = c->ins.prev;
    group_guard(c);
    struct sgx_ins *st = ins_alloc(c, SGX_INS_ALU, SGX_OP_ST);
@@ -3822,6 +3847,8 @@ emit_quad_vote_any(struct sgx_ctx *c, nir_intrinsic_instr *in,
    /* (but the store: only the valid instances' flags count) */
    list_for_each_entry_from (struct sgx_ins, i, last->next, &c->ins, link)
       i->noskip = i->form != SGX_OP_ST;
+   if (skip >= 0)
+      emit_label(c, skip);
    v->kind = VAL_V;
    v->n = d;
    v->comp = 0;
@@ -8775,6 +8802,8 @@ static const struct debug_named_value sgx_debug_options[] = {
     "Leave loops whose pixels can leave at different trips and that have no bound as they are"},
    {"fsanyloops", SGX_DBG_FS_ANY_LOOPS,
     "Run a fragment loop whose pixels leave at different trips and that has no bound until none of its quad's four does, as in vertex programs (an experiment, #279)"},
+   {"novoteskip", SGX_DBG_NO_VOTE_SKIP,
+    "Share the group's flags through memory at every quad vote, even when the instance that decides is still running"},
    {"noubocl", SGX_DBG_NO_UBO_CLAMP,
     "Leave a uniform block load's offset in a register unclamped, and an if around it a branch"},
    {"notexcolor", SGX_DBG_NO_TEX_COLOR,

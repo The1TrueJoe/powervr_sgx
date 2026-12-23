@@ -659,8 +659,8 @@ struct sgx_context {
       unsigned lz_held, lz_folded, lz_replaced, lz_alone;
       unsigned zs_kept; /* depth/stencil unbound, the frame kept */
       /* depth textures a draw sampled in their ZLS buffer, or copied there
-       * first (sgx_resource_zls_for_sampling) */
-      unsigned zls_direct, zls_copied;
+       * first, on the GPU or the CPU (sgx_resource_zls_for_sampling) */
+      unsigned zls_direct, zls_gpu, zls_copied;
       unsigned vc_hits, vc_misses, vc_uncacheable, zc_draws;
       uint64_t zc_mapped_bytes; /* copied from buffers mapped for writes */
       unsigned blit_gpu, blit_copy, blit_cpu;
@@ -673,6 +673,12 @@ struct sgx_context {
 
    struct blitter_context
       *blitter; /* GPU blits: a quad through our own shaders */
+   /* the ZLS copy's programs, one a ZLS layout (sgx_zls_copy_gpu) */
+   struct {
+      uint32_t key;
+      void *fs;
+   } zls_fs[4];
+   unsigned zls_fs_next;
    /* a host-tiled core's draws (sgx_draw530.c): the draw module, and its
     * last stage, ours */
    struct draw_context *ht_draw;
@@ -730,6 +736,24 @@ struct sgx_context {
     * frame */
    uint32_t vis_reg_seq[8];
    bool vis_reg_used[8];
+   /* the last frame of the last query that drew (vis_last_set: there was one),
+    * which a query that draws nothing waits for: results come in order */
+   uint32_t vis_last;
+   bool vis_last_set;
+   /* queries past the eighth in a frame (late; sgx_state.c vis_reg): what
+    * ending the frame for eight more registers (split) saved against
+    * #52's store (spill), in eighths of a render, from late counts, within
+    * +-64; above 0 they split.  A visible spilled one's count is unknown:
+    * vis_spill_visible counts them, and once 8 have come and 256 kicks
+    * passed since vis_probe_seq, one split measures (a probe) */
+   int16_t vis_late_score;
+   uint16_t vis_spill_visible;
+   uint32_t vis_probe_seq;
+   bool vis_probed;
+   /* the render the last split started (vis_split_set: there was one): its
+    * queries are late too */
+   uint32_t vis_split_seq;
+   bool vis_split_set;
    /* SGX_K_SPILL's place in each stage's constants (fill_consts: index,
     * -1 none; and memory block word, 0 none), for the record block each
     * draw piece gets (sgx_draw.c spill_ubos); the draw's primitive's

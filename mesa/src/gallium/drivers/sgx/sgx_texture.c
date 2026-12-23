@@ -2174,10 +2174,12 @@ sgx_tex_words(const struct pipe_sampler_view *view,
  * renders into), whose chain locks the 3D on cores with npot_mip_hangs; an
  * NPOT volume, whose levels the sampler would overlap (sgx_tex_volume); and
  * an NPOT R32 or R32F texture, read as strided rows (sgx_tex_word_chain),
- * and a depth one alike when it doesn't compare (dEQP-GLES3
- * texture.specification.*depth*_2d / _2d_array read the base level at
- * every LOD).  Not a depth chain, a compare, or the planar RG32 / RGBA32
- * 2D and 2D array ones
+ * and a depth one alike (dEQP-GLES3 texture.specification.*depth*_2d /
+ * _2d_array, and with a compare glcts texture_repeat_mode's depth cases,
+ * read the base level at every LOD): each level's state carries the
+ * compare (T3), so the TPU still compares.  Not a depth chain, a compare
+ * whose levels shadowpcf's taps pick (lower_shadow_filter), or the planar
+ * RG32 / RGBA32 2D and 2D array ones
  * (the compiler splits their reads by plane: tex_r32x2 / x4); a planar
  * volume's planes are moved in the program (lower_plane_handle). */
 bool
@@ -2194,7 +2196,9 @@ sgx_tex_level_select(const struct pipe_sampler_view *view,
       return false;
    /* a depth view's strided rows, as an R32 texture's */
    bool depth = sgx_tex_depth(view->format) && !sgx_tex_word_chain(prsc) &&
-                sampler->compare_mode == PIPE_TEX_COMPARE_NONE &&
+                (sampler->compare_mode == PIPE_TEX_COMPARE_NONE ||
+                 !(sgx_drv_debug & SGX_DEBUG_SHADOW_PCF) ||
+                 sampler->mag_img_filter != PIPE_TEX_FILTER_LINEAR) &&
                 !sgx_screen(prsc->screen)->core->host_tiled;
 
    if (util_format_is_depth_or_stencil(prsc->format) && !depth)
