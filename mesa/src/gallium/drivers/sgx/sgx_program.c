@@ -4972,13 +4972,16 @@ cube_ma(nir_builder *b, nir_def *coord)
                    nir_channel(b, a, 2));
 }
 
-/* the direction with |ma| as w, to take the derivatives of: |ma|'s is the
- * major axis's own (cube_lod) */
+/* the direction over |ma| (its face coordinates, s and t along two axes
+ * and +-1 along the third) with w 1, to take the derivatives of: theirs
+ * are the face coordinates' change (cube_lod) */
 static nir_def *
 cube_with_ma(nir_builder *b, nir_def *coord)
 {
-   return nir_vec4(b, nir_channel(b, coord, 0), nir_channel(b, coord, 1),
-                   nir_channel(b, coord, 2), cube_ma(b, coord));
+   nir_def *q = nir_fmul(b, coord, nir_frcp(b, cube_ma(b, coord)));
+
+   return nir_vec4(b, nir_channel(b, q, 0), nir_channel(b, q, 1),
+                   nir_channel(b, q, 2), nir_imm_float(b, 1.0f));
 }
 
 /* dx, dy: of cube_with_ma's four, or of the direction alone (a
@@ -4988,14 +4991,18 @@ static nir_def *
 cube_lod(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *dx,
          nir_def *dy)
 {
-   nir_def *ma = cube_ma(b, coord), *rma = nir_frcp(b, ma), *mx, *my;
-
    if (dx->num_components == 4) {
-      mx = nir_channel(b, dx, 3);
-      my = nir_channel(b, dy, 3);
       dx = nir_trim_vector(b, dx, 3);
       dy = nir_trim_vector(b, dy, 3);
-   } else {
+      nir_def *k = nir_fmul_imm(b, tex_size_f(b, tex, 0), 0.5);
+
+      nir_def *rho = nir_fmax(b, nir_fdot(b, dx, dx), nir_fdot(b, dy, dy));
+
+      return nir_fmul_imm(b, nir_flog2(b, nir_fmul(b, rho, nir_fmul(b, k, k))),
+                          0.5);
+   }
+   nir_def *ma = cube_ma(b, coord), *rma = nir_frcp(b, ma), *mx, *my;
+   {
       nir_def *m =
          nir_b2f32(b, nir_fge(b, nir_fabs(b, coord), nir_replicate(b, ma, 3)));
       nir_def *g = nir_fmul(b, coord, m);
