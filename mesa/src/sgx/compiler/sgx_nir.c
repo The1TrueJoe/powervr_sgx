@@ -2981,7 +2981,9 @@ find_varying(const struct sgx_varyings *v, const char *name)
 }
 
 /* the varying is read by the program as it stands (after the lowering's
- * dead-code elimination: an overwritten gl_FragColor's inputs are not) */
+ * dead-code elimination: an overwritten gl_FragColor's inputs are not).
+ * One no variable names is the layout's own (sgx_ov, read by the backend):
+ * used */
 static bool
 varying_used(nir_shader *s, const struct sgx_varying *vy)
 {
@@ -2994,7 +2996,7 @@ varying_used(nir_shader *s, const struct sgx_varying *vy)
          if (!strcmp(names[i], vy->name))
             return frag_var_used(s, var);
    }
-   return false;
+   return true;
 }
 
 /* Did the VS compute this integer varying with ALU (a mediump product can
