@@ -3178,6 +3178,16 @@ raw_unit(const struct sgx_ctx *c, unsigned unit)
                          1);
 }
 
+/* a plane read of a tex_n16_pds unit: the PDS may make it (plane 1 from
+ * the state at unit + SGX_N16_PLANE1_UNIT, below the blend's alpha unit) */
+static bool
+n16_pds(const struct sgx_ctx *c, const nir_tex_instr *t)
+{
+   return (t->backend_flags & SGX_TEX_PLANAR) &&
+          t->texture_index < SGX_N16_PLANE1_UNIT - 1 &&
+          (c->opts->tex_n16_pds >> t->texture_index & 1);
+}
+
 /* A vertex attribute in a raw format (opts.vtx_fmt): the components the
  * shader reads, unpacked from PA[4i] into f32; those the format lacks are
  * 0, 0, 1 (an integer 1 for an integer attribute) */
@@ -3763,7 +3773,19 @@ group_slots(struct sgx_ctx *c)
  * so those read 0; each vote stores the flag of the valid ones and reads the
  * four with skipinv clear, so whichever instance decides has them. With no
  * slots (the address 0) nothing is stored or loaded and the vote is the
- * instance's own flag: the plain break */
+ * instance's own flag: the plain break.
+ *
+ * The instance that decides the group's branches decides this one too: while
+ * its own flag is set the answer is yes for all four, so they branch past the
+ * memory. It tests a copy that only the valid instances make (skipinv) over a
+ * 0 that all make, so a helper or discarded instance that decides reads 0 and
+ * takes the memory vote. The copy and the test are noskip from the start, so
+ * mark_helpers leaves the flag's own instructions skipinv. A loop whose four
+ * run alike then shares flags once, when it ends */
+static unsigned new_label(struct sgx_ctx *c);
+static void emit_label(struct sgx_ctx *c, unsigned l);
+static void emit_br(struct sgx_ctx *c, unsigned l, unsigned pred);
+
 static void
 emit_quad_vote_any(struct sgx_ctx *c, nir_intrinsic_instr *in,
                    struct sgx_val *v)
@@ -3779,6 +3801,19 @@ emit_quad_vote_any(struct sgx_ctx *c, nir_intrinsic_instr *in,
    struct sgx_ref f[4] = {vref(w, 0)};
    struct sgx_ref fs[1][4] = {{src_comp(c, &ls, 0)}};
    emit_runs(c, SGX_OP_MOV, 1, f, 1, fs, &NOF, 0);
+   int skip = -1;
+   if (!sgx_debug(c, SGX_DBG_NO_VOTE_SKIP)) {
+      unsigned own = new_vreg(c, 1);
+      struct sgx_ref dd[4] = {vref(d, 0)}, ds[1][4] = {{ref(SGX_F_K, ~0u)}};
+      struct sgx_ref od[4] = {vref(own, 0)}, oz[1][4] = {{ref(SGX_F_K, 0)}};
+      emit_runs(c, SGX_OP_MOV, 1, dd, 1, ds, &NOF, 0);
+      emit_runs(c, SGX_OP_MOV, 1, od, 1, oz, &NOF, 0);
+      list_last_entry(&c->ins, struct sgx_ins, link)->noskip = true;
+      emit_runs(c, SGX_OP_MOV, 1, od, 1, fs, &NOF, 0);
+      skip = new_label(c);
+      emit_test(c, 0, od[0], od[0], 0x30, 20)->noskip = true;
+      emit_br(c, skip, 5);
+   }
    struct list_head *last = c->ins.prev;
    group_guard(c);
    struct sgx_ins *st = ins_alloc(c, SGX_INS_ALU, SGX_OP_ST);
@@ -3812,6 +3847,8 @@ emit_quad_vote_any(struct sgx_ctx *c, nir_intrinsic_instr *in,
    /* (but the store: only the valid instances' flags count) */
    list_for_each_entry_from (struct sgx_ins, i, last->next, &c->ins, link)
       i->noskip = i->form != SGX_OP_ST;
+   if (skip >= 0)
+      emit_label(c, skip);
    v->kind = VAL_V;
    v->n = d;
    v->comp = 0;
@@ -4538,7 +4575,8 @@ sample_only_load(struct sgx_ctx *c, nir_intrinsic_instr *ld, unsigned comps)
        * having no .pcf: its coordinate is read from the registers the plain
        * iteration fills) */
       if (t->op != nir_texop_tex ||
-          (t->backend_flags & (SGX_TEX_PLANAR | SGX_TEX_PCF | SGX_TEX_DERIV)) ||
+          (t->backend_flags & (SGX_TEX_PCF | SGX_TEX_DERIV)) ||
+          ((t->backend_flags & SGX_TEX_PLANAR) && !n16_pds(c, t)) ||
           nir_tex_instr_src_index(t, nir_tex_src_comparator) >= 0 ||
           nir_tex_instr_src_index(t, nir_tex_src_texture_handle) >= 0 ||
           ci < 0 || u != &t->src[ci].src ||
@@ -5250,14 +5288,18 @@ emit_texel(struct sgx_ctx *c, nir_tex_instr *tex, struct sgx_sample *s,
    }
    if (raw_unit(c, s->sampler) && (c->opts->tex_srgb16 >> s->sampler & 1)) {
       /* a plane of a decoded sRGB copy: two unorm16 halves, each to F32
-       * and scaled (sgx_lower_tex made the read 32-bit) */
+       * and scaled (sgx_lower_tex made the read 32-bit); a 16-bit norm
+       * copy's snorm16 halves sign-extended (sgx_lower_tex clamps -1) */
+      bool sn = c->opts->tex_n16_snorm >> s->sampler & 1;
       struct sgx_ref r[4];
       for (unsigned k = 0; k < 2; k++) {
          struct sgx_ref t = vref(new_vreg(c, 1), 0);
          r[k] = vref(new_vreg(c, 1), 0);
-         emit_pck(c, SGX_OP_PCK_F32_U16, t, half16(raw, k), ref(SGX_F_IMM, 0),
-                  &NOF);
-         emit_fmad(c, r[k], t, ref(SGX_F_K, 0x37800080) /* 1 / 65535 */,
+         emit_pck(c, sn ? SGX_OP_PCK_F32_S16 : SGX_OP_PCK_F32_U16, t,
+                  half16(raw, k), ref(SGX_F_IMM, 0), &NOF);
+         emit_fmad(c, r[k], t,
+                   ref(SGX_F_K, sn ? 0x38000100   /* 1 / 32767 */
+                                   : 0x37800080), /* 1 / 65535 */
                    ref(SGX_F_K, 0));
       }
       r[2] = r[0];
@@ -5460,7 +5502,8 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
    s->sampler = tex->texture_index;
    s->fetch = tex->backend_flags & SGX_TEX_FETCH;
    s->pcf = tex->backend_flags & SGX_TEX_PCF;
-   bool planar = tex->backend_flags & SGX_TEX_PLANAR;
+   /* (a tex_n16_pds plane the PDS may make, as any plain read) */
+   bool planar = (tex->backend_flags & SGX_TEX_PLANAR) && !n16_pds(c, tex);
    s->plane = tex->backend_flags >> SGX_TEX_PLANE_SHIFT & 3;
    /* the texture state as a value of the program's (a 2D array layer's
     * address): a dependent sample whose state is in temporaries */
@@ -5572,7 +5615,7 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
       struct sgx_iter *it = &c->iters[c->n_iters++];
       it->sample = true;
       it->proj = s->proj;
-      it->sampler = s->sampler;
+      it->sampler = s->sampler + (s->plane ? SGX_N16_PLANE1_UNIT : 0);
       it->set = s->set;
       it->comps = 0;
       it->f16 = s->f16_return;
@@ -8759,6 +8802,8 @@ static const struct debug_named_value sgx_debug_options[] = {
     "Leave loops whose pixels can leave at different trips and that have no bound as they are"},
    {"fsanyloops", SGX_DBG_FS_ANY_LOOPS,
     "Run a fragment loop whose pixels leave at different trips and that has no bound until none of its quad's four does, as in vertex programs (an experiment, #279)"},
+   {"novoteskip", SGX_DBG_NO_VOTE_SKIP,
+    "Share the group's flags through memory at every quad vote, even when the instance that decides is still running"},
    {"noubocl", SGX_DBG_NO_UBO_CLAMP,
     "Leave a uniform block load's offset in a register unclamped, and an if around it a branch"},
    {"notexcolor", SGX_DBG_NO_TEX_COLOR,
@@ -8770,6 +8815,23 @@ static const struct debug_named_value sgx_debug_options[] = {
 
 DEBUG_GET_ONCE_FLAGS_OPTION(sgx_debug, "SGX_COMPILER_DEBUG", sgx_debug_options,
                             0)
+
+static const struct debug_named_value sgx_debug2_options[] = {
+   {"novarysum", SGX_DBG2_NO_VARY_SUM,
+    "the fragment program reads two float varyings it only adds as they are, as before, not one varying the vertex program writes as their sum"},
+   {"novarylin", SGX_DBG2_NO_VARY_LIN,
+    "only sums of two whole varyings are read as one varying, as before, not every linear form of varyings with constant coefficients"},
+   DEBUG_NAMED_VALUE_END,
+};
+
+DEBUG_GET_ONCE_FLAGS_OPTION(sgx_debug2, "SGX_COMPILER_DEBUG2", sgx_debug2_options, 0)
+
+/* SGX_COMPILER_DEBUG2 as the environment gives it, for passes that run before sgx_compile */
+uint64_t
+sgx_debug2_env(void)
+{
+   return debug_get_option_sgx_debug2();
+}
 
 int
 sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,

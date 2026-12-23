@@ -117,6 +117,14 @@ struct sgx_compile_options {
     * copy: two planes, each a 32-bit word of two unorm16 channels (R | G
     * << 16, then B | A << 16), one dependent read per plane */
    uint32_t tex_srgb16;
+   /* of those, the copies of a 16-bit norm texture (R16, RG16, RGBA16 and
+    * the snorm ones): n16_one, one plane (R | G << 16; B 0, A 1);
+    * n16_snorm, snorm16 halves */
+   uint32_t tex_n16_one, tex_n16_snorm;
+   /* of those, units whose plane reads the PDS may make (non-dependent, a
+    * varying as the coordinate): plane 0 from the unit's state, plane 1 from
+    * unit + SGX_N16_PLANE1_UNIT's, which the driver fills */
+   uint32_t tex_n16_pds;
    /* fragment shader: the driver's PDS samples a non-dependent texture from
     * the coordinate set itself, so a varying only such samples read needs no
     * plain iteration of its own (one PDS sample, no iteration).
@@ -200,8 +208,10 @@ struct sgx_compile_options {
 /* nir_tex_instr.backend_flags: a texelFetch lowered to txl (the driver's
  * lower_tex_array reads it too) */
 #define SGX_TEX_FETCH 1
-#define SGX_TEX_PLANAR 2 /* a plane of a tex_r32x4 / x2 unit: always dependent */
+#define SGX_TEX_PLANAR 2 /* a plane of a tex_r32x4 / x2 / srgb16 unit: dependent, but tex_n16_pds ones */
 #define SGX_TEX_PLANE_SHIFT 2
+/* the PDS state slot of a tex_n16_pds unit's plane 1: unit + this */
+#define SGX_N16_PLANE1_UNIT 16
 /* its texel feeds a ddx/ddy (or fwidth): the sample must run on the quad's
  * helper instances, or the neighbor holds another pixel's texel. Bit 4:
  * bits 2-3 are the r32 plane index (SGX_TEX_PLANE_SHIFT), so this must not
@@ -277,6 +287,21 @@ struct sgx_varying {
 #define SGX_SPILL_OV "sgx_ov"
 /* a record's words at most: ld's offset is 7 bits */
 #define SGX_MAX_SPILL_DWORDS 120
+/* a varying component the fragment program reads as a linear form of the vertex program's
+ * outputs (sgx_nir_fold_varying_sums): the vertex program writes k + the sum of coef * output
+ * component there, and the outputs the forms name are not laid out */
+#define SGX_MAX_VARY_SUMS 8
+#define SGX_MAX_VARY_SUM_TERMS 4
+struct sgx_vary_sum_term {
+   uint8_t slot, comp; /* VARYING_SLOT_*, component */
+   float coef;
+};
+struct sgx_vary_sum {
+   uint8_t slot, comp; /* the component the fragment program reads */
+   uint8_t n_terms;
+   float k;
+   struct sgx_vary_sum_term term[SGX_MAX_VARY_SUM_TERMS];
+};
 
 struct sgx_varyings {
    unsigned n;
@@ -293,6 +318,9 @@ struct sgx_varyings {
    bool overflow;
    /* words a vertex's record holds (sgx_varying.mem); 0: none */
    unsigned mem_dwords;
+   /* the fragment layout's varying sums, for the vertex program (sgx_nir_apply_varying_sums) */
+   unsigned n_sum;
+   struct sgx_vary_sum sum[SGX_MAX_VARY_SUMS];
 };
 
 /* where the driver puts what the program reads (the USP's lists, decoded) */
@@ -476,6 +504,8 @@ bool sgx_narrow_precision(unsigned precision);
  * F32 dword (not lowp/mediump, or a packed slot listing several
  * contributors). */
 bool sgx_split_integer_varying(const struct nir_variable *var);
+/* Whether a highp flat float travels as two exact 16-bit rows. */
+bool sgx_split_flat_float(const struct nir_variable *var);
 /* The same in a layout past its ten sets: a packed slot goes by its own
  * precision, the widest it holds (mesa/patches/0014), and one carrying a
  * flat float's bits keeps its two rows (0015). */
@@ -515,6 +545,33 @@ bool sgx_nir_sanitize_nan_varyings(struct nir_shader *nir);
  * stages with the same list agree. Anything that already fits is left as it
  * is. False: more than 10 x 4 components */
 bool sgx_pack_varyings(struct sgx_varyings *v);
+
+/* The components of a one-row fragment input var the program reads, bit k for component k (a
+ * load_deref of the variable or a lowered load of its slot, through what reads the loaded
+ * value), or every component of the variable when some use of it is anything else (an element,
+ * an interpolateAt). 0: nothing reads it */
+uint8_t sgx_frag_input_comps_read(struct nir_shader *nir, struct nir_variable *var);
+/* whether the fragment program samples a texture at var as it is: a 2D or cube read whose
+ * coordinate is a load of the whole variable (sgx_vary_sum.c) */
+bool sgx_frag_input_is_coord(struct nir_shader *nir, const struct nir_variable *var);
+
+/* Varying sums (sgx_vary_sum.c). In the fragment shader, before the layout: float varyings the
+ * program reads through linear arithmetic with constant coefficients (vAmbient + vDiffuse,
+ * vWorld.z - vWorld.y) are read as the forms instead, new varyings the vertex program writes;
+ * the varyings they name are no longer read. The forms go to sums (at most max), their count
+ * returned; none with SGX_COMPILER_DEBUG2=novarysum, only sums of two whole varyings with
+ * novarylin; the _ex form takes the mode. The vertex shader compiled to that layout writes them
+ * (sgx_nir_apply_varying_sums, before its layout): true if it changed. */
+enum sgx_vary_sum_mode {
+   SGX_VARY_SUM_OFF,
+   SGX_VARY_SUM_PAIRS,  /* a + b of two whole varyings */
+   SGX_VARY_SUM_LINEAR, /* any linear form */
+};
+unsigned sgx_nir_fold_varying_sums(struct nir_shader *fs, struct sgx_vary_sum *sums,
+                                   unsigned max);
+unsigned sgx_nir_fold_varying_sums_ex(struct nir_shader *fs, struct sgx_vary_sum *sums,
+                                      unsigned max, enum sgx_vary_sum_mode mode);
+bool sgx_nir_apply_varying_sums(struct nir_shader *vs, const struct sgx_varyings *fs_vary);
 
 /* GL user clip planes per pixel: discard where any plane in ucp_enables
  * has a negative distance. The distances are the vertex shader's clip

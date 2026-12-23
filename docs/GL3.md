@@ -229,7 +229,7 @@ step 2 isn't done). A draw that captures goes twice: the capture with
 nothing drawn (each vertex's own outputs), then the flat draw with its
 stores in the scratch buffer. Points need nothing.
 
-**Done (2026-12-21), the rest of step 2, opt-in (`SGX_DEBUG=flatmixed`).** A flat output that shares an
+**Done (2026-12-21), the rest of step 2, on by default since v0.3.0 (`SGX_DEBUG=noflatmixed` turns it off).** A flat output that shares an
 input with a smooth one or the position (piglit `interpolation-mixed`: a
 flat, a smooth and a noperspective float all from one attribute) runs the
 vertex program twice (`copy_flat_inputs`). The second copy reads copies
@@ -663,6 +663,39 @@ turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
   and 3.1 lists against dev ac28cf9d (GL 2.1 there): 2,497 skip → pass and
   no pass → fail; dEQP-GLES2 is test for test the same.
 
+- [x] `flatmixed` on by default for v0.3.0, `SGX_DEBUG=noflatmixed` to
+  turn it off: `interpolation-mixed` (class D, "Flat varyings") passes.
+  Only a program whose flat outputs share inputs with interpolated ones
+  pays, and that program was drawn wrong without it: the vertex program
+  goes twice and the draw is gathered on the CPU (sgx_flatbench mixed,
+  3.41 → 15.27 ms a draw, as an own-input flat output costs). Against dev
+  cb138197 on a CE5300 board: glmark2's full suite at 76 with it and
+  without, every scene within noise; 14 of 4,308 dEQP-GLES3 programs
+  differ, at the same sizes.
+- [ ] Off by default for their cost, and so known failures in v0.3.0 (on,
+  the rows they fix pass):
+  - `SGX_COMPILER_DEBUG=fsanyloops`: `fs-discard-exit-2` (class H). Every
+    fragment loop with no bound gets the quad vote, not only one whose exit
+    depends on a discard. Since #540 the vote skips its memory while the
+    deciding instance still runs the loop, but it still costs: an unbounded
+    `while` in `sgx_divloop b 3000 w`, 3.56 ms a frame with the plain
+    break, 4.73 with the vote (it was 6.00 before #540; a CE5300 board,
+    2026-12-23). The 78 of 3,481 dEQP-GLES3 loop, discard and function
+    fragment programs it touches are 3.3 times the words. The fast path
+    that would let it go on by default: the vote only on loops whose exit
+    depends on a discard, found at compile time, so other loops pay
+    nothing (not started);
+  - `SGX_DEBUG=cubelod`: `tex-miplevel-selection` `texture() Cube` and
+    `GL2:texture() Cube` (class A, one subtest each). A cube sample of a
+    varying is the PDS's, and the hardware takes its LOD from the face
+    coordinates of the quad's pixels, a level high in a quad across a face
+    edge. With the switch the program works the LOD out (`cube_lod`):
+    about 28 instructions where the PDS sampled alone, 857 → 116 fps on a
+    cube-only fill of nearest mipmapped cubes (#525). It touches desktop
+    GL's mipmapped cubes without seamless filtering, and ES's with both
+    filters NEAREST; ES's LINEAR cubes are seamless, their LOD the
+    program's already.
+
 ### GL 3.1's features
 
 - [x] `ARB_draw_instanced` (a draw per instance), instance divisors
@@ -699,9 +732,9 @@ and the six `built-in constants` cases (`gl_MaxDrawBuffers`,
 |---|---:|---|---|
 | A | 225 | non-2D texture levels: 1D, 1D/2D arrays, 3D and cube pick or fetch the wrong level; `*Offset` on 2D; cube `textureSize`; 2DShadow `tex-miplevel-selection` crashes (16) | #289; 119 left, below |
 | B | 188 | integer textures: 16-bit formats draw nothing, border colors, 32-bit LA/RGB | #234, #238; 55 left, below |
-| D | 44 | `flat` ignored (interpolated) | #232; `interpolation-mixed` with `SGX_DEBUG=flatmixed`, below |
+| D | 44 | `flat` ignored (interpolated) | #232; `interpolation-mixed` passes with `flatmixed`, on by default since v0.3.0, below |
 | F | 19 | transform feedback: `BindBufferRange`, `order`, structs, primitive restart with xfb, max varyings | fixed, below |
-| C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238; the 2 left pass with `SGX_DEBUG=norm16`, off by default by decision (6–13x slower), below |
+| C | 18 | integer and float render targets (`required-*-attachment-formats`, `clearbuffer-mixed-format`) | #234, #235, #238; the last 2 (16-bit norm sizes) pass with #474, below |
 | E | 10 | clip distances that vary per vertex don't clip | fixed, below |
 | G | 10 | limits (above) | J only, below |
 | H | 10 | compiler: `isinf` (6) and `isnan`, open-coded `bitfieldReverse`, a `uint` loop that wraps, `fs-discard-exit-2`; `varying-packing-mixed-types` is D and J (flat varyings packed to the limit) | 2 left, below |
@@ -752,19 +785,64 @@ results (44f883b4, every switch) these are left:
   border in after the view's swizzle had gone on the texel, so it came out
   unswizzled. st now swizzles the border (`texture_border_color_quirk`,
   #458).
-- C: 2 of 18, `required-sized-texture-formats` (3.0, 3.1): 16-bit UNORM
-  formats (`R16`, `RG16`, `RGB16`, `RGBA16`) are stored with 8 bits.
-  Passes with `SGX_DEBUG=norm16`; off by default by decision (6–13x
-  slower), so this stays a known failure without the switch.
+- C: `required-sized-texture-formats` (3.0, 3.1) wanted the 16-bit norm
+  formats (`R16`, `RG16`, `RGB16`, `RGBA16` and the snorm ones) stored with
+  16 bits; they were 8-bit stand-ins. #431 stored them as F32 planes, a
+  plane per channel, which the TPU does not filter: a `LINEAR` sample was a
+  dependent read a plane and four taps a channel in the program, 6–13x
+  slower than the stand-in on the draws that sample them (other draws were
+  unchanged). #474 samples a 2D texture from a copy laid out as RGBA8 of the
+  same size, 16-bit pairs a word (one word for `R16`/`RG16`, two for
+  `RGBA16`), read with T1 0x0f (unorm16) or 0x10 (snorm16), which the TPU
+  filters (H2 above). On a CE5300 board, 256x256 `LINEAR`, 512x512 target,
+  ms a draw: `R16`/`RG16` 2.51 (stand-in 2.01, F32 planes 12.3/14.0),
+  `RGBA16` 3.50 (2.01, 20.4), mipmapped 5.49 (2.01), `RGBA16_SNORM` 3.76
+  (3.49, 20.4); RGBA8 draws unchanged. The F32 planes render a pass a
+  channel (H1: a second PBE emit hangs the GPU), so rendering into `RGBA16`
+  was 8.0 against 2.0 ms; a 16-bit unorm texture is instead moved to a
+  hidden 8-bit twin (RGBA8 for `RGBA16`, RGBX8 for the others: an R8 or RG8
+  target is a read-modify-write of the tile, and X keeps a `DST_ALPHA` blend
+  at 1) the first time it is bound as a color buffer or blitted into, and
+  framebuffers, views and GPU blits use the twin from then on, R16's and
+  RG16's missing channels read as 0, 0, 1 through the view's swizzle; maps
+  carry texels across, so CPU paths still see 16-bit data. Rendered into,
+  such a texture keeps 8 bits a channel, as the stand-in did. Render ms
+  (512x512): `R16`, `RG16`, `RGBA16` 2.01, 2.01, 2.01 against 2.01 on dev.
+  Memory: the copy on top of the planes, 2x (`R16`), 3x (`RG16`), 6x
+  (`RGBA16`) the stand-in, and the twin on top of those once rendered into
+  (the planes and copy are kept). The F32 planes are still read for arrays,
+  cubes, 3D, the vertex stage, border wrap, and NPOT repeat (0x0f filters
+  across the word seam). On by default; `SGX_DEBUG=nonorm16` keeps the 8-bit
+  stand-ins and with them no `ARB_ES3_compatibility` / `EXT_texture_norm16`,
+  `SGX_NO_N16=1` turns the copy off and `SGX_NO_RT8=1` the twin. Board runs
+  (2026-12-22, a CE5300 board, surfaceless, dev 89310bcc against #474
+  0e4cb194, 0 job timeouts): both cases pass, `teximage-colors` for the
+  16-bit formats goes from warn to pass, `fbo-blending-formats
+  GL_ARB_texture_rg` from fail to pass, dEQP-GLES3 `fbo.*`,
+  `fragment_ops.*`, `color_clear.*` and `texture.format.*` give the same
+  5736 pass, 27 fail, 51 skip on both, and the 1764 programs of
+  `color_clear.*` and `fbo.color.*` are the same words on both;
+  `sgx_perfmicro` `rows` 76.20 against 76.47 fps on dev (3 ABBA passes). A
+  plain read of a varying goes to the PDS like any 2D sample
+  (`tex_n16_pds`): plane 0 with the unit's state, `RGBA16`'s plane 1 with
+  that state one plane on, in state slot unit + 16; the others stay the
+  program's (dependent, a mipmapped one with gradients), as with
+  `SGX_NO_N16_PDS=1`. ms a draw, PDS against dependent (stand-in 2.01):
+  `R16`/`RG16` 2.50 (2.51), mipmapped 2.50 (3.26), `RGBA16` 3.01 (3.49),
+  mipmapped 3.01 (5.49), `R16_SNORM` 2.51 (2.75), `RG16_SNORM` 2.75 (2.98),
+  `RGBA16_SNORM` 3.47 (3.76), mipmapped 3.47 (5.51), the same pixels either
+  way. dEQP-GLES3 `texture.format`, `filtering`, `mipmap`, `specification`
+  and `fbo.color` pass on both (3444); the only programs that change are the
+  2D EAC R11/RG11 ones (st stores those as R16/RG16).
 - D (rerun on its own, same day and kit: 44 runs, 0 job timeouts, 0 faults;
   the generated tests are under piglit's `generated_tests`, and
   `glsl-packed-back-color` was run from a local copy): 42 of 44 pass:
   the 42 generated `interpolation-{flat,none}-*` cases.
   `interpolation-mixed` failed: a `flat` float next to a `smooth` and a
   `noperspective` one was interpolated (0.36 to 0.58 where 0.75, the last
-  vertex's, is expected). It passes with `SGX_DEBUG=flatmixed` ("Flat
-  varyings"; a351b4e5 over dev 8105153b, 2026-12-21; opt-in since #433,
-  for its draw cost). `glsl-packed-back-color`
+  vertex's, is expected). It passes with `flatmixed` ("Flat
+  varyings"; a351b4e5 over dev 8105153b, 2026-12-21; opt-in from #433,
+  on by default for v0.3.0). `glsl-packed-back-color`
   isn't a result: the board's `shader_runner` doesn't know `frontface cw`.
 - G: `bound-resource-limits` and `max-samplers` (both) pass. `minmax` (3.0,
   3.1) and `built-in constants` (1.30, 1.40) fail only on
@@ -803,8 +881,20 @@ and 8 `textureSize`.
   reads at the base level for every LOD (it now gets the twiddled chain a
   2D one has)
 - [x] A 2DShadow `tex-miplevel-selection` (16): 15 pass since #438 (the
-  ZLS cause). Left: `textureProj` 2DShadow, 58199 of 58212 comparisons, at
-  base level 3 and max level 5
+  ZLS cause), `textureProj` 2DShadow since #572: the PDS never projects a
+  shadow sample, so a projected one was dependent and read the base level
+  at every LOD; it now takes `lower_dep_lod`'s LOD from the divided
+  coordinate's derivatives (the GL2 `textureProj` 2DShadow case too)
+- [x] A rectangle and cube shadow `tex-miplevel-selection` (12 on the GL 3.1
+  list, and the GL2 and `*GradARB` rectangle ones): every compare came back
+  0 at level 0. A render into a rectangle's or a cube face's depth stayed
+  in the ZLS buffer: only 1D and 2D depth textures and their arrays
+  brought it to the sampled copy (`zls_texture`), so the samples compared
+  with stale depth. Rectangles and cubes take that path now, with the face
+  as the layer. On a CE5300 board under Xorg, every gpu-profile test with
+  shadow or depth in its name (1,074) against dev cb138197: 15 fail → pass,
+  none the other way. A draw that samples a rendered rectangle or cube
+  depth texture now pays the readback and re-encode a 2D one does
 - [ ] A LINEAR shadow sample is one compare of the nearest texel by
   default, not the four filtered compares (percentage closer) ES 3.0 asks
   for. The TPU filters neither the F32 depth nor the compare's result
@@ -888,6 +978,65 @@ on 778 piglit tests, none on dEQP-GLES2.
   `getfragdatalocation`: 8 draw buffers (#245)
 - [x] I `gl30basic` crashes: it asks for a displayed window, which the
   surfaceless runs don't have. It passes under X on 030005e0
+
+### Conformance: the Khronos GL CTS, KHR-GL30 and KHR-GL31
+
+VK-GL-CTS `glcts` (opengl-cts-4.6.8.0, built for x11_glx by
+`.github/workflows/glcts.yml`), the `gl30-main` and `gl31-main` mustpass
+lists, under Xorg (glamor) on GLX on a CE5300 board with dev 88afa017,
+2026-12-23. The context is "3.1 (Core Profile)". No job timeouts, page
+faults or GPU restarts. With #539 on top, one more case passes in each list
+(`framebuffer_blit.scissor_blit`) and none fails that passed.
+
+| list | cases | pass | fail | skip |
+|---|---:|---:|---:|---:|
+| `gl30-main` | 878 | 826 | 36 | 16 |
+| `gl31-main` | 888 | 831 | 36 | 21 |
+
+**Run it with `--deqp-terminate-on-device-lost=disable`.** Without it every
+case crashes, calling through a null pointer: by default glcts calls
+glGetGraphicsResetStatus after each case, but it only loads that entry
+point for GL 4.5 or `GL_KHR_robustness`. We expose `GL_ARB_robustness`
+only. Mesa exposes `KHR_robustness` only with robust buffer access
+(`robust_buffer_access_behavior`), and we bound uniform block reads but not
+vertex, index or texture buffer fetches yet, so we leave it off rather than
+claim it.
+
+The fails by cause (the GL31 names; GL30's are the same):
+
+- Depth textures at mip levels 1 and 2 (24): `texture_repeat_mode`'s
+  `depth24_stencil8` and `depth_component16` cases at levels 1 and 2, every
+  wrap mode. Level 0 and the color formats pass. A compare on a depth
+  texture's rows read the base level, and a level picked for a repeated or
+  mirrored axis came from the wrapped coordinate. Fixed by #551.
+- Transform feedback of vertex outputs (4): `transform_feedback`'s
+  `capture_vertex_*` and `query_vertex_*`, with no message logged; the
+  geometry, discard and draw cases pass.
+- A scissored depth blit (1): `framebuffer_blit.scissor_blit`. The depth
+  and stencil blit refused a scissor and left the destination as it was.
+  Fixed by #539.
+- The LOD step (1): `texture_lod_basic.lod_selection` samples at a LOD of
+  exactly 0.5, and one quad of the readback blends at about 31/64 (131 and
+  124 of 255), the other at 1/2. The sample is dependent, so the program
+  works out the LOD and the TPU blends at it: this fits a LOD fraction cut
+  to steps of 1/64 (the coarse blend weight under "NPOT mipmaps"). Not
+  measured further.
+- Test bugs (6), features we don't have and the tests don't check for:
+  - `transform_feedback3.*` (3) query `GL_MAX_TRANSFORM_FEEDBACK_BUFFERS`
+    and `GL_MAX_VERTEX_STREAMS` before checking for
+    `ARB_transform_feedback3` or GL 4.0 (INVALID_ENUM). Fixed in VK-GL-CTS
+    after 4.6.8.0 (7ec99dff68, "Check proper context for
+    transform_feedback3 tests").
+  - `frag_coord_conventions.multisample` requires `GL_ARB_sample_shading`
+    on GL 3.0-3.2 without checking for it. Fixed after 4.6.8.0
+    (fe3269bbf8, "Check required extensions in frag_coord test").
+  - `framebuffer_blit.multisampled_to_singlesampled_blit_color_config_test`
+    and `_depth_config_test` take multisample textures as given on desktop
+    GL (`GL_TEXTURE_2D_MULTISAMPLE` is GL 3.2) and get INVALID_ENUM from
+    glBindTexture. Not fixed upstream.
+
+Skipped: `ext_texture_shadow_lod` (15, not exposed), `clip_distance` (3,
+GL31), `transform_feedback2`, `CommonBugs` and `texture_lod_bias` (1 each).
 
 ### ES 3.0
 

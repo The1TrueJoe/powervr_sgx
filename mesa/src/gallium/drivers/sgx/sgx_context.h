@@ -16,6 +16,7 @@
 #include "sgxws.h"
 
 struct sgx_resource;
+struct sgx_screen;
 struct nir_shader;
 struct sgx_varyings;
 
@@ -460,6 +461,11 @@ struct sgx_pipe_shader {
     * memory): the vertex's record in the piece, its primitive's provoking
     * record and its weights (sgx_draw.c spill_vertex) */
    unsigned spill_slot;
+   /* of the srgb16 units, a 16-bit norm one's copy: one plane, snorm16
+    * (tex_n16_*); last, as the hot fields' layout swings the draw path */
+   uint32_t n16_one, n16_snorm;
+   /* of those, units whose plane reads the PDS may make (tex_n16_pds) */
+   uint32_t n16_pds;
 };
 
 struct sgx_vertex_elements {
@@ -511,6 +517,8 @@ struct sgx_view {
    uint32_t words_sampler, words_va, words_cube0_va;
    bool words_valid, words_near;
    uint32_t words[4];
+   /* its texture's rt8 seen through the same view (sgx_resource.rt8) */
+   struct pipe_sampler_view *rt8;
 };
 
 struct sgx_context {
@@ -646,7 +654,13 @@ struct sgx_context {
       unsigned fl_eof, fl_other, fl_switch, fl_read,
          fl_deferred;           /* flushes by cause */
       unsigned fl_switch_clear; /* of the switches, of a frame of clears only */
+      /* lazy clears: held, then started a render into their target, were
+       * cleared again before that, or made a render of their own */
+      unsigned lz_held, lz_folded, lz_replaced, lz_alone;
       unsigned zs_kept; /* depth/stencil unbound, the frame kept */
+      /* depth textures a draw sampled in their ZLS buffer, or copied there
+       * first, on the GPU or the CPU (sgx_resource_zls_for_sampling) */
+      unsigned zls_direct, zls_gpu, zls_copied;
       unsigned vc_hits, vc_misses, vc_uncacheable, zc_draws;
       uint64_t zc_mapped_bytes; /* copied from buffers mapped for writes */
       unsigned blit_gpu, blit_copy, blit_cpu;
@@ -659,6 +673,12 @@ struct sgx_context {
 
    struct blitter_context
       *blitter; /* GPU blits: a quad through our own shaders */
+   /* the ZLS copy's programs, one a ZLS layout (sgx_zls_copy_gpu) */
+   struct {
+      uint32_t key;
+      void *fs;
+   } zls_fs[4];
+   unsigned zls_fs_next;
    /* a host-tiled core's draws (sgx_draw530.c): the draw module, and its
     * last stage, ours */
    struct draw_context *ht_draw;
@@ -716,6 +736,24 @@ struct sgx_context {
     * frame */
    uint32_t vis_reg_seq[8];
    bool vis_reg_used[8];
+   /* the last frame of the last query that drew (vis_last_set: there was one),
+    * which a query that draws nothing waits for: results come in order */
+   uint32_t vis_last;
+   bool vis_last_set;
+   /* queries past the eighth in a frame (late; sgx_state.c vis_reg): what
+    * ending the frame for eight more registers (split) saved against
+    * #52's store (spill), in eighths of a render, from late counts, within
+    * +-64; above 0 they split.  A visible spilled one's count is unknown:
+    * vis_spill_visible counts them, and once 8 have come and 256 kicks
+    * passed since vis_probe_seq, one split measures (a probe) */
+   int16_t vis_late_score;
+   uint16_t vis_spill_visible;
+   uint32_t vis_probe_seq;
+   bool vis_probed;
+   /* the render the last split started (vis_split_set: there was one): its
+    * queries are late too */
+   uint32_t vis_split_seq;
+   bool vis_split_set;
    /* SGX_K_SPILL's place in each stage's constants (fill_consts: index,
     * -1 none; and memory block word, 0 none), for the record block each
     * draw piece gets (sgx_draw.c spill_ubos); the draw's primitive's
@@ -776,6 +814,9 @@ void sgx_draw_init(struct sgx_context *ctx);
 void sgx_draw_fini(struct sgx_context *ctx);
 /* the frame into color buffer 0, started or going on (screen lock held) */
 bool sgx_draw_begin_frame(struct sgx_context *ctx);
+void sgx_lazy_apply(struct sgx_context *ctx, struct sgx_resource *res);
+void sgx_lazy_apply_all(struct sgx_context *ctx);
+void sgx_lazy_forget(struct sgx_screen *screen, struct sgx_resource *res);
 /* a stage's constant buffer 0, or NULL */
 const void *sgx_draw_constants(struct sgx_context *ctx, mesa_shader_stage stage);
 /* a compiled shader's SA image: block[base + slot] its constants' words */

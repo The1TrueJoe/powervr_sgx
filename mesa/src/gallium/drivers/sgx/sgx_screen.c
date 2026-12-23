@@ -5,6 +5,7 @@
 
 #include <stdio.h>
 #include <unistd.h>
+#include <xf86drm.h>
 
 #include "drm-uapi/drm.h"
 #include "renderonly/renderonly.h"
@@ -42,6 +43,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "fixed-function fragment programs at highp (F32), not mediump (F16; texture coordinates F32)"},
    {"nozerocopy", SGX_DEBUG_NO_ZERO_COPY,
     "vertex inputs gathered into f32 x 4, not DMAed where they are"},
+   {"noflatzc", SGX_DEBUG_NO_FLAT_ZC,
+    "a draw with flat outputs from inputs of their own (or copies of them) gathered on the CPU a vertex of each primitive at a time, not DMAed through packed 16-bit indices (vertex and provoking vertex)"},
    {"novboslabs", SGX_DEBUG_NO_VBO_SLABS,
     "every buffer's device copy a BO of its own, not small ones cut from shared slabs"},
    {"notexblits", SGX_DEBUG_NO_TEX_BLITS,
@@ -70,6 +73,10 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "SGX545: frame rings of ~20 MB a slot a context from the start, as before #358, not chunks that start small and grow"},
    {"nativeints", SGX_DEBUG_NATIVE_INTS,
     "GLSL 1.10/1.20 and GLSL ES 1.00 programs get the native integers too, not floats (#336)"},
+   {"nolazyclear", SGX_DEBUG_NO_LAZY_CLEAR,
+    "a clear of all of a render target it isn't drawing into is a render of its own at once, as before #72, not held for the next render into it"},
+   {"nozlssample", SGX_DEBUG_NO_ZLS_SAMPLE,
+    "a depth texture a render stored into is copied into its sampled copy on the CPU before a draw samples it (a GPU wait and a re-encode), not sampled in its depth buffer where the render left it, or copied there by a render"},
    {"nozskeep", SGX_DEBUG_NO_ZS_KEEP,
     "a frame ends when its depth/stencil buffer is unbound (and again when it is bound again), as before #72, not only when another one is bound"},
    {"nosubdatakeep", SGX_DEBUG_NO_SUBDATA_KEEP,
@@ -106,10 +113,18 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "highp exp2 (and so exp, pow, sinh, tanh) exact near one, 1 + x*ln2 where the hardware returns 1.0 (four more instructions each)"},
    {"shadowpcf", SGX_DEBUG_SHADOW_PCF,
     "a LINEAR shadow sample's four compares filtered in the shader (percentage closer, as ES 3.0 asks), not one compare of the nearest texel: about 4x the sample's cost (docs/GL3.md; also driconf sgx_shadow_pcf)"},
-   {"norm16", SGX_DEBUG_NORM16,
-    "16-bit norm textures (GL 3.0's R16, RG16, RGBA16, GL 3.1's snorm ones) kept at 16 bits as F32 planes, filtered in the shader, R16, RG16 and RGBA16 rendered: not stored as 8-bit ones; turns on ARB_ES3_compatibility (desktop) and EXT_texture_norm16 (ES)"},
-   {"flatmixed", SGX_DEBUG_FLAT_MIXED,
-    "flat outputs computed from inputs that interpolated outputs or the position also read: the provoking vertex's value (the vertex program goes twice, the draw gathered on the CPU), not interpolated"},
+   {"nonorm16", SGX_DEBUG_NO_NORM16,
+    "16-bit norm textures (GL 3.0's R16, RG16, RGBA16, GL 3.1's snorm ones) stored as 8-bit ones, as 0.2.x did, not at 16 bits (F32 planes, sampled from a copy the TPU filters, unorm ones rendered at 8 bits once bound as a target); and so no ARB_ES3_compatibility (desktop) or EXT_texture_norm16 (ES)"},
+   {"noflatmixed", SGX_DEBUG_NO_FLAT_MIXED,
+    "flat outputs computed from inputs that interpolated outputs or the position also read interpolated, as 0.2.x did, not the provoking vertex's value (which costs such a program's draws a second vertex program run and a CPU gather)"},
+   {"cubelod", SGX_DEBUG_CUBE_LOD,
+    "a fragment cube sample of a varying (the PDS's) takes its LOD from the program, exact across a face edge, not the hardware's, a level high there: about 28 instructions where the PDS sampled alone, 7.4x a cube-only fill (docs/GL3.md)"},
+   {"vissplit", SGX_DEBUG_VIS_SPLIT,
+    "occlusion queries past the eighth in a frame always end the frame and count in the ISP's counters too (exact SAMPLES_PASSED counts), not only where such queries came back mostly visible: a render more each eight"},
+   {"visspill", SGX_DEBUG_VIS_SPILL,
+    "occlusion queries past the eighth in a frame always take their draws' stores (#52) in a translucent pass, as #567 did, never ending the frame where such queries came back mostly visible"},
+   {"noexportfence", SGX_DEBUG_NO_EXPORT_FENCE,
+    "a buffer exported (a Wayland window's, at its first swap) after renders into it were submitted gets no fence of theirs on its dma-buf, as before: the compositor or the display may read it before they finish"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
     "send SGX_FLUSH_HW_RENDER_TARGET at a target's destruction (hangs a srvinit microkernel)"},
    DEBUG_NAMED_VALUE_END};
@@ -580,7 +595,7 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
               * the program (rt_unorm): GL 3.0 and ES 3.0 render it */
              format == PIPE_FORMAT_R10G10B10A2_UNORM ||
              /* 16-bit unorm the same way, at 16-bit steps (GL 3.0's
-              * R16, RG16, RGBA16): with norm16 */
+              * R16, RG16, RGBA16): unless nonorm16 */
              (sgx_norm16() && (format == PIPE_FORMAT_R16_UNORM ||
                                format == PIPE_FORMAT_R16G16_UNORM ||
                                format == PIPE_FORMAT_R16G16B16A16_UNORM)) ||
@@ -647,12 +662,11 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
    if ((usage & PIPE_BIND_SAMPLER_VIEW) && !sgx_tex_format(format) &&
        !(usage & PIPE_BIND_RENDER_TARGET))
       return false;
-   /* 16-bit norm R and RG: st's ETC2 EAC stand-ins, which it creates
-    * without asking (st_mesa_format_to_pipe_format).  Answered no, so st
-    * keeps GL_R16 and GL_RG16 textures on a format that renders (GL 3.0),
-    * and ARB_ES3_compatibility stays off on desktop; RGBA16 isn't sampled
-    * or rendered either.  With norm16 they are, as F32 planes, R16, RG16
-    * and RGBA16 rendered too (not as texture buffers) */
+   /* 16-bit norm: F32 planes, R16, RG16 and RGBA16 rendered too, sampled
+    * from a copy the TPU filters (sgx_tex_srgb16); not as texture buffers.
+    * With nonorm16 all six are answered no, so st stores them as 8-bit
+    * ones (R and RG are also st's ETC2 EAC stand-ins, which it creates
+    * without asking: st_mesa_format_to_pipe_format) */
    if ((format == PIPE_FORMAT_R16_UNORM || format == PIPE_FORMAT_R16G16_UNORM ||
         format == PIPE_FORMAT_R16_SNORM || format == PIPE_FORMAT_R16G16_SNORM) &&
        (!sgx_norm16() ||
@@ -768,6 +782,24 @@ sgx_screen_destroy(struct pipe_screen *pscreen)
    FREE(screen);
 }
 
+/*
+ * kmsro's display device, or NULL when it has none. A Wayland client opens the render node
+ * the compositor's dma-buf feedback names; the loader has no driver of powervr_sgx's kernel
+ * name on a platform bus and falls back to kmsro, which takes that render node for the display.
+ * A render node can't scan out: such a screen is the GPU's alone, and its scanout buffers are
+ * its own (contiguous: sgx_resource_create), for the compositor's display to import, not dumb
+ * buffers of a display device it doesn't have.
+ */
+static struct renderonly *
+display_device(struct renderonly *ro)
+{
+   if (ro && ro->kms_fd >= 0 && drmGetNodeTypeFromFd(ro->kms_fd) == DRM_NODE_RENDER) {
+      ro->destroy(ro);
+      return NULL;
+   }
+   return ro;
+}
+
 struct pipe_screen *
 sgx_screen_create(int fd, const struct pipe_screen_config *config,
                   struct renderonly *ro)
@@ -804,6 +836,7 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
       .state_always = debug_get_option_sgx_state_always(),
       .grow_rings = !(sgx_drv_debug & SGX_DEBUG_NO_GROW_RINGS),
       .pb_pages = debug_get_option_sgx_pb_pages(),
+      .no_export_fence = (sgx_drv_debug & SGX_DEBUG_NO_EXPORT_FENCE) != 0,
    };
 
    if (screen->dev_fd == fd && !(screen->dev = sgxws_dev_create(fd, &wsopts))) {
@@ -826,7 +859,7 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
    snprintf(screen->name, sizeof(screen->name), "PowerVR %s%s",
             screen->core->name,
             sgx_vis_counters(screen) ? " (ISP counters)" : "");
-   screen->ro = ro;
+   screen->ro = display_device(ro);
    screen->zero_copy =
       !(sgx_drv_debug & SGX_DEBUG_NO_ZERO_COPY) && screen->info->zero_copy;
    simple_mtx_init(&screen->lock, mtx_plain);

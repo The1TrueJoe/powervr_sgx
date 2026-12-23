@@ -407,6 +407,8 @@ BIF_MEM_REQ_MASK = 0x7ff     # reads b0-10
 # the waits after the OTPM invalidate + clear in dpm_load: (poll reg, bits, ack reg)
 OTPM_CLEAR_WAITS = [(CR_EVENT_STATUS, 0x100000, CR_EVENT_HOST_CLEAR),
                     (CR_EVENT_STATUS2, 0x1000, CR_EVENT_HOST_CLEAR2)]
-FEATURES = 2                 # default PVRSGX_UKFW_* bits in the manifest (UK_FEATURES
+FEATURES = 0x12              # default PVRSGX_UKFW_* bits in the manifest (UK_FEATURES
                              # overrides): SECURE, the host writes the background block,
-                             # so powervr_sgx needn't map its heaps into client PDs
+                             # so powervr_sgx needn't map its heaps into client PDs;
+                             # VIS_RESULTS, render_complete sums the ISP's visibility
+                             # counters into the render's result block (occlusion queries)

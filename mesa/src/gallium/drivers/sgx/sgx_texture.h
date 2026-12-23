@@ -24,6 +24,7 @@ bool sgx_tex_depth(enum pipe_format format);
 unsigned sgx_tex_raw32(enum pipe_format format);
 bool sgx_tex_word32(enum pipe_format format);
 bool sgx_tex_word_chain(const struct pipe_resource *prsc);
+bool sgx_tex_zls_shape(const struct pipe_resource *prsc);
 bool sgx_tex_f32_conv(enum pipe_format format);
 bool sgx_tex_int_conv(enum pipe_format format);
 bool sgx_tex_float_planes(enum pipe_format format);
@@ -89,9 +90,13 @@ bool sgx_tex_srgb_taps(const struct pipe_sampler_view *view,
 bool sgx_tex_srgb_levels(const struct pipe_sampler_view *view,
                          const struct pipe_sampler_state *ss);
 /* An sRGB texture's decoded copy (res->srgb16): two planes of unorm16
- * pairs, R and G then B and A, each laid out as the texture is */
+ * pairs, R and G then B and A, each laid out as the texture is.  A 16-bit
+ * norm texture's copy the same, its own texels (sgx_tex_n16_planes), laid
+ * out as an RGBA8 texture of its shape */
 bool sgx_tex_srgb16(const struct pipe_sampler_view *view,
                     const struct pipe_sampler_state *ss);
+unsigned sgx_tex_n16_planes(enum pipe_format format);
+unsigned sgx_tex_s16_planes(const struct pipe_resource *prsc);
 size_t sgx_tex_srgb16_stride(const struct pipe_resource *prsc);
 void sgx_tex_encode_srgb16(struct sgx_resource *res);
 /* the four DOUTT words for a view and sampler (docs/STATE.md section 5);
