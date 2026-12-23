@@ -119,7 +119,9 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
    {"cubelod", SGX_DEBUG_CUBE_LOD,
     "a fragment cube sample of a varying (the PDS's) takes its LOD from the program, exact across a face edge, not the hardware's, a level high there: about 28 instructions where the PDS sampled alone, 7.4x a cube-only fill (docs/GL3.md)"},
    {"vissplit", SGX_DEBUG_VIS_SPLIT,
-    "occlusion queries past the eighth in a frame end the frame and count in the ISP's counters too (exact SAMPLES_PASSED counts), not from their draws' stores (#52) in a translucent pass: a render more each eight"},
+    "occlusion queries past the eighth in a frame always end the frame and count in the ISP's counters too (exact SAMPLES_PASSED counts), not only where such queries came back mostly visible: a render more each eight"},
+   {"visspill", SGX_DEBUG_VIS_SPILL,
+    "occlusion queries past the eighth in a frame always take their draws' stores (#52) in a translucent pass, as #567 did, never ending the frame where such queries came back mostly visible"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
     "send SGX_FLUSH_HW_RENDER_TARGET at a target's destruction (hangs a srvinit microkernel)"},
    DEBUG_NAMED_VALUE_END};
