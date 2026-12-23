@@ -19,6 +19,22 @@ as it is, and report. Don't retry a step that hung the board.
   assigned and an interrupt routed. `powervr_sgx` is built for it with
   `CONFIG_DRM_POWERVR_SGX_SGX535=y` (by CI or the kernel session, not on a laptop).
 
+## Step 0: the vendor system, before our kernel runs (no GPU access)
+
+The board's stock system gives an unprivileged shell. What it can read answers most of
+step 1 before anything else boots: the GPU function's sysfs attributes and `resource`
+file (BAR 0's size, so whether gate 2b can use the 2D core), the first 64 bytes of its
+configuration header, `/proc/interrupts`, `/proc/iomem`, and which vendor driver binds
+the function. The vendor stack's own version report names an SGX revision; record it as
+vendor-reported, not as a register read. It is **Board** only once step 3 reads
+`CORE_REVISION`.
+
+Never open `/dev/mem` or `/dev/devmem` from this shell, even where it is world-writable:
+that is GPU and flash-controller MMIO under a live vendor driver. No module loads, no
+writes.
+
+Stop if: the GPU function isn't 8086:2e5b, or BAR 0 is unassigned or under 0x4000.
+
 ## Step 1: what the bus says (no GPU access)
 
 Only PCI configuration space and the kernel's own records:
