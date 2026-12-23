@@ -428,6 +428,44 @@ static const struct pvrsgx_core_family families[] = {
 		.num_init_regs = ARRAY_SIZE(sgx544_init_regs),
 		.edm_task = &sgx544_edm_task,
 	},
+	{
+		/*
+		 * The single-core SGX544 (TI OMAP4470): one bank, no master and no
+		 * system-level cache. In bring-up like the MP part above, whose
+		 * tables it shares until its own are known. Only the TI glue names
+		 * it (pvrsgx_core_family_get_single()). Its
+		 * client code is taken unvalidated and its clients are not kept
+		 * from the firmware or from each other, so the core runs with
+		 * @unisolated open rather than behind a module parameter.
+		 */
+		.name = "SGX544SC",
+		.core = PVRSGX_CORE_SGX544,
+		/* Read on an OMAP4470 (Kindle Fire HD 7, 2013). */
+		.core_id = 0x01190000,
+		.regs = &sgx544_regs,
+		.features = PVRSGX_FEATURE_MULTIPLE_MEM_CONTEXTS |
+			    PVRSGX_FEATURE_MULTI_EVENT_KICK |
+			    PVRSGX_FEATURE_EDM_VERTEX_PDSADDR_FULL_RANGE |
+			    PVRSGX_FEATURE_IMPORT_DMA_SYNC,
+		.isa = PVRSGX_ISA_USSE2,
+		.unisolated = true,
+		.num_dir_lists = 8,
+		.va_bits = 32,
+		.heaps = &sgx544_heaps,
+		.event_pds_guessed = true,
+		/*
+		 * The 3D's 0xa64: 0x4000, what a transfer of a 64x64 target
+		 * completes with on this core (docs/porting/cores/sgx544-a31.md).
+		 */
+		.pixel_event_cfg = 0x4000,
+		/* 32-pixel-wide tiles, as the TA's: what sizes its RT datasets. */
+		.tile_w_log2 = 5,
+		/* Transfers, and renders run as a transfer with a TA pass (stage 7). */
+		.cmds = &pvrsgx_cmd_core_sgx544,
+		.init_regs = sgx544_init_regs,
+		.num_init_regs = ARRAY_SIZE(sgx544_init_regs),
+		.edm_task = &sgx544_edm_task,
+	},
 };
 
 static const struct pvrsgx_core_info cores[] = {
@@ -486,6 +524,14 @@ static const struct pvrsgx_core_info cores[] = {
 		.name = "Allwinner A31 (SGX544MP2 1.1.5)",
 		.core_rev = 0x00010105,
 		.clock_hz = 300000000,
+		.fw_name = "powervr_sgx/sgx544_ukernel.bin",
+	},
+	{
+		/* Revision read on a Kindle Fire HD 7 (2013); 307.2 MHz from dpll_per_m7x2. */
+		.family = &families[3],
+		.name = "TI OMAP4470 (SGX544 1.1.2)",
+		.core_rev = 0x00010102,
+		.clock_hz = 307200000,
 		.fw_name = "powervr_sgx/sgx544_ukernel.bin",
 	},
 };
@@ -553,6 +599,15 @@ const struct pvrsgx_core_family *pvrsgx_core_family_get(unsigned int core)
 {
 	for (unsigned int i = 0; i < ARRAY_SIZE(families); i++)
 		if (families[i].core == core)
+			return &families[i];
+	return NULL;
+}
+
+/* The same for the single-core variant of a core that also comes as an MP part. */
+const struct pvrsgx_core_family *pvrsgx_core_family_get_single(unsigned int core)
+{
+	for (unsigned int i = 0; i < ARRAY_SIZE(families); i++)
+		if (families[i].core == core && !families[i].mp)
 			return &families[i];
 	return NULL;
 }

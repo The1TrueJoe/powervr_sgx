@@ -67,6 +67,8 @@ static void probe_heaps(struct pvrsgx_device *sdev)
 
 struct pvrsgx_of_soc {
 	unsigned int core;
+	/* The core's single-core variant, where it also comes as an MP part. */
+	bool single;
 	int (*probe)(struct platform_device *pdev, const struct pvrsgx_of_soc *soc);
 };
 
@@ -439,7 +441,7 @@ static int pvrsgx_of_probe_ti(struct platform_device *pdev,
 	}
 
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-	if (!res || resource_size(res) < PVRSGX_REGS_MIN)
+	if (!res || resource_size(res) < (soc->single ? SGX544MP_WINDOW_SIZE : PVRSGX_REGS_MIN))
 		return -ENODEV;
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
@@ -450,17 +452,20 @@ static int pvrsgx_of_probe_ti(struct platform_device *pdev,
 		return err;
 	dma_set_max_seg_size(dev, UINT_MAX);
 
-	sdev = pvrsgx_alloc(dev);
+	sdev = soc->single && sgx544_bringup != SGX544_BRINGUP_FULL ? pvrsgx_alloc_hw_only(dev) :
+								      pvrsgx_alloc(dev);
 	if (IS_ERR(sdev))
 		return PTR_ERR(sdev);
-	sdev->family = pvrsgx_core_family_get(soc->core);
+	sdev->family = soc->single ? pvrsgx_core_family_get_single(soc->core) :
+				     pvrsgx_core_family_get(soc->core);
 	if (sdev->family)
 		probe_heaps(sdev);
 	sdev->irq = irq;
 	platform_set_drvdata(pdev, sdev);
 
 	/* Map only the registers: nothing past them is named (OMAP3 maps 32 MiB). */
-	win = DEFINE_RES_MEM_NAMED(res->start, PVRSGX_REGS_MIN,
+	win = DEFINE_RES_MEM_NAMED(res->start,
+				   soc->single ? SGX544MP_WINDOW_SIZE : PVRSGX_REGS_MIN,
 				   PVRSGX_DRIVER_NAME);
 	sdev->regs = devm_ioremap_resource(dev, &win);
 	if (IS_ERR(sdev->regs))
@@ -524,6 +529,17 @@ static const struct pvrsgx_of_soc pvrsgx_of_ti_sgx530 = {
 	.probe = pvrsgx_of_probe_ti,
 };
 
+/*
+ * The OMAP4470's SGX544, one core. Its node is omap4.dtsi's, which says
+ * omap4430 and SGX540: the core ID register tells them apart, and an SGX540 is
+ * refused there.
+ */
+static const struct pvrsgx_of_soc pvrsgx_of_ti_sgx544 = {
+	.core = PVRSGX_CORE_SGX544,
+	.single = true,
+	.probe = pvrsgx_of_probe_ti,
+};
+
 static const struct pvrsgx_of_soc pvrsgx_of_sun6i_a31 = {
 	.core = PVRSGX_CORE_SGX544,
 	.probe = pvrsgx_of_probe_sun6i,
@@ -531,6 +547,8 @@ static const struct pvrsgx_of_soc pvrsgx_of_sun6i_a31 = {
 
 static const struct of_device_id pvrsgx_of_ids[] = {
 	{ .compatible = "allwinner,sun6i-a31-gpu", .data = &pvrsgx_of_sun6i_a31 },
+	{ .compatible = "ti,omap4470-gpu", .data = &pvrsgx_of_ti_sgx544 },
+	{ .compatible = "ti,omap4430-gpu", .data = &pvrsgx_of_ti_sgx544 },
 	{ .compatible = "img,powervr-sgx530", .data = &pvrsgx_of_ti_sgx530 },
 	{ }
 };
