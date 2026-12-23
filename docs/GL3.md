@@ -674,11 +674,17 @@ turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
   differ, at the same sizes.
 - [ ] Off by default for their cost, and so known failures in v0.3.0 (on,
   the rows they fix pass):
-  - `SGX_COMPILER_DEBUG=fsanyloops`: `fs-discard-exit-2` (class H); a
-    store, a load and a wait each trip of a fragment loop with no bound
-    (an unbounded `while` 4.00 → 6.00 ms a frame in sgx_divloop; the 78 of
-    3,481 dEQP-GLES3 loop, discard and function fragment programs it
-    touches are 3.3 times the words);
+  - `SGX_COMPILER_DEBUG=fsanyloops`: `fs-discard-exit-2` (class H). Every
+    fragment loop with no bound gets the quad vote, not only one whose exit
+    depends on a discard. Since #540 the vote skips its memory while the
+    deciding instance still runs the loop, but it still costs: an unbounded
+    `while` in `sgx_divloop b 3000 w`, 3.56 ms a frame with the plain
+    break, 4.73 with the vote (it was 6.00 before #540; a CE5300 board,
+    2026-12-23). The 78 of 3,481 dEQP-GLES3 loop, discard and function
+    fragment programs it touches are 3.3 times the words. The fast path
+    that would let it go on by default: the vote only on loops whose exit
+    depends on a discard, found at compile time, so other loops pay
+    nothing (not started);
   - `SGX_DEBUG=cubelod`: `tex-miplevel-selection` `texture() Cube` and
     `GL2:texture() Cube` (class A, one subtest each). A cube sample of a
     varying is the PDS's, and the hardware takes its LOD from the face
