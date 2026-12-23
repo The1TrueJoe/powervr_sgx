@@ -700,13 +700,22 @@ turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
     that difference missed the same pixels as the hardware on every
     one-face quad, at every LOD. It leaves out how the face coordinates
     bend inside the quad, which grows with the angle a pixel spans.
-    piglit's small cubes at high levels are that regime. With the switch the program works the LOD out
-    (`cube_lod`):
-    about 28 instructions where the PDS sampled alone, 857 → 116 fps on a
-    cube-only fill of nearest mipmapped cubes (#525). It touches desktop
-    GL's mipmapped cubes without seamless filtering, and ES's with both
-    filters NEAREST; ES's LINEAR cubes are seamless, their LOD the
-    program's already.
+    piglit's small cubes at high levels are that regime. With the switch
+    the program works the LOD out (`cube_lod`): about 28 instructions
+    where the PDS sampled alone, 857 → 116 fps on a cube-only fill of
+    nearest mipmapped cubes (#525). It touches desktop GL's mipmapped
+    cubes without seamless filtering, and ES's with both filters NEAREST;
+    ES's LINEAR cubes are seamless, their LOD the program's already.
+    The program's LOD is exact (the face coordinates' derivative, each
+    pixel's own major axis) where the shader gives a bias or gradients
+    (#565). Where it doesn't (`cubelod`, MIN_LOD, seamless LINEAR) it is
+    the direction's derivative over |ma|, which reads a level low at
+    turning face edges and missed 19% of a 54,000-pixel cube probe's
+    pixels; dEQP's tolerance and piglit pass it. `SGX_DEBUG=cubelodexact`
+    makes those exact too: about 17 instructions more each (24 → 41 for a
+    `cubelod` sample, 175 → 182 for seamless LINEAR), 116 → 58.5 fps on
+    that fill with `cubelod`, 58.7 → 57.8 fps seamless (docs/PERF.md, "Cube
+    LOD"). It fixes no conformance row.
 
 ### GL 3.1's features
 
