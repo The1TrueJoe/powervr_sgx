@@ -26,13 +26,18 @@
  *   M   random 1-pixel lines, half of them from within half a pixel of
  *       the left or bottom edge, against GL's diamond-exit rule computed
  *       here: as drawn, and with each window coordinate in [0, 0.5)
- *       moved to 0.5 first (a clamp a vertex program could do)
+ *       moved to each -t target first (a clamp a vertex program could do;
+ *       0.5 by default).  Counts off by 2 or more break GL's allowance
+ *       for other line rules (the count within 1 of the diamond rule's)
+ *   K   glcts transform_feedback's 2x2 square of lines e in from its
+ *       edges, as drawn and moved to each target
  *   Q   wide lines (2 and 3) along the bottom edge at y = k/16, against
  *       the same moved 8 rows up
  *   O   lines from outside the target into the half-pixel strips
  * Prints each case and a match count against GL for H, V, E, R, W and T.
  *
- *   sgx_lineprobe [-v]   (-v: every case, not only the mismatches)
+ *   sgx_lineprobe [-v] [-t target]...   (-v: every case, not only the
+ *   mismatches)
  *
  * Surfaceless EGL, desktop GL (compatibility) on a pbuffer.  The driver's
  * probe knobs (sgx/line-probe) are environment variables the caller sets.
@@ -328,12 +333,16 @@ static float rnd(float a, float b)
    return a + (b - a) * ((rng >> 8) & 0xffff) / 65536.0f;
 }
 
-static float clamp_half(float v) { return v >= 0.0f && v < 0.5f ? 0.5f : v; }
+/* the clamp's targets (-t, repeated): a coordinate in [0, 0.5) moves there */
+static float tgt[8] = {0.5f};
+static int ntgt = 1;
+
+static float clamp_to(float v, float t) { return v >= 0.0f && v < 0.5f ? t : v; }
 
 static void model(void)
 {
    static uint8_t m[N][N];
-   int bad[2] = {0}, gone[2] = {0}, off[2] = {0}, n = 200;
+   int bad[9] = {0}, gone[9] = {0}, off[9] = {0}, cnt[9] = {0}, n = 200;
 
    for (int l = 0; l < n; l++) {
       float c[4] = {rnd(0.5f, 15.5f), rnd(0.5f, 15.5f), rnd(0.5f, 15.5f), rnd(0.5f, 15.5f)};
@@ -351,24 +360,62 @@ static void model(void)
       for (int j = 0; j < N; j++)
          for (int i = 0; i < N; i++)
             want += m[j][i];
-      for (int k = 0; k < 2; k++) {
+      for (int k = 0; k <= ntgt; k++) {
          float d[4];
 
          for (int i = 0; i < 4; i++)
-            d[i] = k ? clamp_half(c[i]) : c[i];
+            d[i] = k ? clamp_to(c[i], tgt[k - 1]) : c[i];
          draw(GL_LINES, d, 2);
          int u = unlike(m), got = count_lit();
 
          bad[k] += u != 0;
          off[k] += u;
          gone[k] += got == 0 && want > 0;
+         cnt[k] += abs(got - want) > 1;
          if (verbose ? u > 0 : u > 1)
-            printf("M%s (%.3f,%.3f)-(%.3f,%.3f): %d pixels, GL %d, %d unlike\n", k ? " clamped" : "",
-                   c[0], c[1], c[2], c[3], got, want, u);
+            printf("M%s (%.3f,%.3f)-(%.3f,%.3f): %d pixels, GL %d, %d unlike\n",
+                   k ? " clamped" : "", c[0], c[1], c[2], c[3], got, want, u);
       }
    }
-   printf("M: %d lines; as drawn %d unlike GL (%d pixels, %d lost whole); clamped %d unlike GL (%d pixels, %d lost whole)\n",
-          n, bad[0], off[0], gone[0], bad[1], off[1], gone[1]);
+   printf("M: %d lines; as drawn %d unlike GL (%d pixels, %d lost whole, %d counts off by 2+)",
+          n, bad[0], off[0], gone[0], cnt[0]);
+   for (int k = 1; k <= ntgt; k++)
+      printf("; to %g: %d unlike (%d pixels, %d lost whole, %d counts off by 2+)", tgt[k - 1],
+             bad[k], off[k], gone[k], cnt[k]);
+   printf("\n");
+}
+
+/* K: the glcts transform_feedback draw, a 2x2 square at the target's corner
+ * with its sides e in from its edges (e = 1, 4 sixteenths), each side a
+ * line of its own, then the four as a strip and a loop, its vertices moved
+ * by each clamp target; the pixels lit, which must be all 4 */
+static void square(void)
+{
+   for (int k = 0; k <= ntgt; k++)
+      for (int ei = 0; ei < 2; ei++) {
+         float e = ei ? 0.25f : 0.0625f, a = e, b = 2 - e;
+         float v[5][2] = {{a, a}, {b, a}, {b, b}, {a, b}, {a, a}};
+         float d[10];
+         int lit[3] = {0}, side = 0;
+
+         for (int i = 0; i < 5; i++)
+            for (int j = 0; j < 2; j++)
+               d[i * 2 + j] = k ? clamp_to(v[i][j], tgt[k - 1]) : v[i][j];
+         for (int i = 0; i < 4; i++) {
+            draw(GL_LINES, d + i * 2, 2);
+            side += count_lit() == 2;
+         }
+         draw(GL_LINE_STRIP, d, 5);
+         lit[1] = count_lit();
+         draw(GL_LINE_LOOP, d, 4);
+         lit[2] = count_lit();
+         if (k)
+            printf("K to %g", tgt[k - 1]);
+         else
+            printf("K as drawn");
+         printf(" e=%2d/16: %d of 4 sides light 2, strip %d, loop %d\n", (int)(e * 16), side,
+                lit[1], lit[2]);
+      }
 }
 
 static void wide(void)
@@ -422,11 +469,16 @@ static void outside(void)
 
 int main(int argc, char **argv)
 {
-   int c;
+   int c, user_t = 0;
 
-   while ((c = getopt(argc, argv, "v")) != -1) {
+   while ((c = getopt(argc, argv, "vt:")) != -1) {
       if (c == 'v')
          verbose = 1;
+      else if (c == 't' && (!user_t || ntgt < 8)) {
+         ntgt = user_t ? ntgt : 0;
+         user_t = 1;
+         tgt[ntgt++] = (float)atof(optarg);
+      }
       else
          return 2;
    }
@@ -545,6 +597,7 @@ int main(int argc, char **argv)
    corners();
    viewports();
    model();
+   square();
    wide();
    outside();
    p_glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
