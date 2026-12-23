@@ -789,10 +789,18 @@ results (44f883b4, every switch) these are left:
   `fragment_ops.*`, `color_clear.*` and `texture.format.*` give the same
   5736 pass, 27 fail, 51 skip on both, and the 1764 programs of
   `color_clear.*` and `fbo.color.*` are the same words on both;
-  `sgx_perfmicro` `rows` 76.20 against 76.47 fps on dev (3 ABBA passes).
-  Sampling the copy is still slower than the stand-in: its reads are the
-  program's (dependent), a mipmapped one with gradients; issuing them from
-  the PDS is the next step.
+  `sgx_perfmicro` `rows` 76.20 against 76.47 fps on dev (3 ABBA passes). A
+  plain read of a varying goes to the PDS like any 2D sample
+  (`tex_n16_pds`): plane 0 with the unit's state, `RGBA16`'s plane 1 with
+  that state one plane on, in state slot unit + 16; the others stay the
+  program's (dependent, a mipmapped one with gradients), as with
+  `SGX_NO_N16_PDS=1`. ms a draw, PDS against dependent (stand-in 2.01):
+  `R16`/`RG16` 2.50 (2.51), mipmapped 2.50 (3.26), `RGBA16` 3.01 (3.49),
+  mipmapped 3.01 (5.49), `R16_SNORM` 2.51 (2.75), `RG16_SNORM` 2.75 (2.98),
+  `RGBA16_SNORM` 3.47 (3.76), mipmapped 3.47 (5.51), the same pixels either
+  way. dEQP-GLES3 `texture.format`, `filtering`, `mipmap`, `specification`
+  and `fbo.color` pass on both (3444); the only programs that change are the
+  2D EAC R11/RG11 ones (st stores those as R16/RG16).
 - D (rerun on its own, same day and kit: 44 runs, 0 job timeouts, 0 faults;
   the generated tests are under piglit's `generated_tests`, and
   `glsl-packed-back-color` was run from a local copy): 42 of 44 pass:
