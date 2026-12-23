@@ -4162,9 +4162,11 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          } else {
             if (!sv->words_valid || sv->words_sampler != sid ||
                 sv->words_va != sgx_resource_tex_va(tr) ||
-                sv->words_cube0_va != tr->cube0.va || sv->words_near != near) {
+                sv->words_cube0_va != tr->cube0.va || sv->words_near != near ||
+                sv->words_zls != tr->zls_layout) {
                sgx_tex_words(view, smp, sv->words, near, false);
                sv->words_near = near;
+               sv->words_zls = tr->zls_layout;
                sv->words_sampler = sid;
                sv->words_va = sgx_resource_tex_va(tr);
                sv->words_cube0_va = tr->cube0.va;

@@ -1682,6 +1682,7 @@ tex_write(struct sgx_context *ctx, struct sgx_resource *res, unsigned level,
 {
    uint32_t done = ctx->hw ? sgxws_done_seq(ctx->hw) : 0;
 
+   res->tex_written = true;
    /* the sampled copy is the newer now (sgx_resource_zls_direct) */
    if (!level)
       res->zls_newest = res->zls_sampled = false;
@@ -1928,10 +1929,29 @@ sgx_resource_zls_for_sampling(struct sgx_context *ctx, struct sgx_resource *res)
    res->zls_unsampled = false;
 }
 
+/* A depth texture that fits the ZLS layout (sgx_tex_zls_fits), attached
+ * for the first time, leaves its strided rows for the twiddled order its ZLS
+ * buffer can stand in for: what was written goes into its sampled copy in
+ * that order, once.  One only uploaded and sampled keeps the rows, which an
+ * upload writes in one pass. */
+static void
+zls_layout_switch(struct sgx_context *ctx, struct sgx_resource *res)
+{
+   if (res->zls_layout || !res->texture || !sgx_tex_zls_fits(&res->base))
+      return;
+   /* what direct writes left on the device comes back while it is rows */
+   stale_catch_up(res, ~0u);
+   res->zls_layout = true;
+   spares_stale(res);
+   if (res->tex_written)
+      tex_write(ctx, res, 0, 0, 0, 0, ~0u, ~0u, NULL, 0);
+}
+
 void
 sgx_resource_zls_attach(struct sgx_context *ctx, struct sgx_resource *res,
                         unsigned level, unsigned layer)
 {
+   zls_layout_switch(ctx, res);
    if ((level == res->zls_level && layer == res->zls_layer) ||
        !zls_texture(res))
       return;

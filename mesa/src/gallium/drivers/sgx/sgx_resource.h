@@ -165,6 +165,13 @@ struct sgx_resource {
    /* the sampled copy holds what zls does: a GPU copy wrote it
     * (sgx_zls_copy_gpu), the CPU copy may still be behind (zls_stored) */
    bool zls_sampled;
+   /* a depth texture that fits the ZLS layout (sgx_tex_zls_fits) and that a
+    * framebuffer has attached: its sampled copy is twiddled from then on.
+    * Until then it is strided rows, the same bytes, which an upload writes
+    * in one pass (sgx_resource_zls_attach) */
+   bool zls_layout;
+   /* tex_write has written the sampled copy */
+   bool tex_written;
    /* its depth and stencil are undefined since the last render into it
     * (invalidate_resource): the next render loads neither, and the one being
     * recorded, if nothing more is drawn, doesn't store them */
