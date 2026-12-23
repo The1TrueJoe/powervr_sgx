@@ -62,10 +62,11 @@ config DRM_POWERVR_SGX_SGX535
 	depends on DRM_POWERVR_SGX
 	help
 	  Bind to the SGX535 of the Intel CE4100 media processor
-	  (8086:2e5b). The driver can't run an SGX535 yet: it
-	  reads the core id, the revision and the registers that are safe
-	  before a reset, logs them, and stops. Nothing is written to the
-	  GPU unless the module is loaded with bringup_gate=2, which also
+	  (8086:2e5b). The driver doesn't touch it unless the module is
+	  loaded with enable_sgx535=1. It can't run an SGX535 yet: with
+	  that option it reads the core id, the revision and the registers
+	  that are safe before a reset, logs them, and stops. Nothing is
+	  written to the GPU unless bringup_gate=2 is given too, which also
 	  runs the reset and MMU set-up and puts the core back in reset.
 
 	  For bring-up only; say N.

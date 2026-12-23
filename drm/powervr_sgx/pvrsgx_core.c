@@ -21,6 +21,13 @@ module_param_named(allow_unisolated, pvrsgx_allow_unisolated, bool, 0444);
 MODULE_PARM_DESC(allow_unisolated,
 		 "Run a single-context core (SGX530), where clients can reach the firmware and each other's commands (default off)");
 
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+bool pvrsgx_enable_sgx535;
+module_param_named(enable_sgx535, pvrsgx_enable_sgx535, bool, 0444);
+MODULE_PARM_DESC(enable_sgx535,
+		 "Bring-up: probe an SGX535; without it the driver doesn't touch one (default off)");
+#endif
+
 static const struct pvrsgx_core_regs sgx545_regs = {
 	.core_id = SGX_CR_CORE_ID,
 	.core_revision = SGX_CR_CORE_REVISION,

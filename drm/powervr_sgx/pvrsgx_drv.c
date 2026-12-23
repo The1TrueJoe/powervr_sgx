@@ -382,6 +382,14 @@ static int pvrsgx_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	void __iomem *bar;
 	int err;
 
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+	/* Bring-up only: not even the function is enabled unless asked. */
+	if (part->core == 535 && !pvrsgx_enable_sgx535) {
+		dev_info(&pdev->dev,
+			 "SGX535 not probed: bring-up only; powervr_sgx.enable_sgx535=1 probes it\n");
+		return -ENODEV;
+	}
+#endif
 	err = pcim_enable_device(pdev);
 	if (err)
 		return err;

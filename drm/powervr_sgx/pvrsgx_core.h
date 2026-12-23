@@ -314,6 +314,9 @@ static inline bool pvrsgx_data_edmprotect(const struct pvrsgx_core_family *f)
 }
 
 extern bool pvrsgx_allow_unisolated;
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+extern bool pvrsgx_enable_sgx535;
+#endif
 
 const struct pvrsgx_core_family *pvrsgx_core_family_get(unsigned int core);
 bool pvrsgx_core_family_usable(const struct pvrsgx_core_family *f);
