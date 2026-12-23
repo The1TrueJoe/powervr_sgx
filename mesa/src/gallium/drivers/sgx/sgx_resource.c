@@ -1287,6 +1287,9 @@ zls_write(struct sgx_context *ctx, struct sgx_resource *res,
    res->zls_h = h;
    res->zls_samples = samples;
    res->zls_stored = false;
+   /* (a part leaves the rest as new as it was) */
+   if (!part)
+      res->zls_newest = true;
    return 0;
 }
 
@@ -1670,6 +1673,9 @@ tex_write(struct sgx_context *ctx, struct sgx_resource *res, unsigned level,
 {
    uint32_t done = ctx->hw ? sgxws_done_seq(ctx->hw) : 0;
 
+   /* the sampled copy is the newer now (sgx_resource_zls_direct) */
+   if (!level)
+      res->zls_newest = false;
    if (ctx->hw && sgxws_seq_after(res->use_seq, done)) {
       struct sgx_tex_copy *sp = spare_get(ctx, res, done);
 
@@ -1842,8 +1848,11 @@ sgx_resource_vol_store(struct sgx_context *ctx)
    ctx->vol_dirty = false;
 }
 
-/* a 1D or 2D depth texture, or an array of them: its ZLS buffer holds one
- * level's layer at a time */
+/* a 1D, 2D, rectangle or cube depth texture, or an array of 1D or 2D ones:
+ * its ZLS buffer holds one level's layer (a cube's face) at a time.  A
+ * render into a rectangle's or a cube face's depth never reached the
+ * sampled copy before (piglit tex-miplevel-selection 2DRectShadow and
+ * CubeShadow compared with stale depth) */
 static bool
 zls_texture(const struct sgx_resource *res)
 {
@@ -1851,7 +1860,8 @@ zls_texture(const struct sgx_resource *res)
 
    return res->data && sgx_tex_depth(res->base.format) &&
           (t == PIPE_TEXTURE_1D || t == PIPE_TEXTURE_1D_ARRAY ||
-           t == PIPE_TEXTURE_2D || t == PIPE_TEXTURE_2D_ARRAY);
+           t == PIPE_TEXTURE_2D || t == PIPE_TEXTURE_2D_ARRAY ||
+           t == PIPE_TEXTURE_RECT || t == PIPE_TEXTURE_CUBE);
 }
 
 /* A depth texture a render stored into: the depth is in its ZLS buffer
@@ -1859,12 +1869,41 @@ zls_texture(const struct sgx_resource *res)
  * copy and the attached level's sampled copy is rewritten from it
  * (fbo-depthtex), also when a map (glReadPixels) already brought the CPU
  * copy up. */
+/* A depth texture whose ZLS buffer it can be sampled in (sgx_tex_zls_shape)
+ * and holds its newest depth at its size, one sample a pixel: a draw samples
+ * it there, F32 as the render stored it, instead of waiting for the render
+ * and re-encoding the CPU copy into the sampled copy */
+bool
+sgx_resource_zls_direct(const struct sgx_resource *res)
+{
+   return res->zls_newest && sgxws_bo_valid(&res->zls) && !res->zls_invalid &&
+          !res->zls_level && !res->zls_layer && res->zls_samples <= 1 &&
+          res->zls_w == res->base.width0 && res->zls_h == res->base.height0 &&
+          sgx_tex_zls_shape(&res->base);
+}
+
+/* where a draw samples the texture's level 0 from */
+uint32_t
+sgx_resource_tex_va(const struct sgx_resource *res)
+{
+   return sgx_resource_zls_direct(res) ? res->zls.va : res->bo.va;
+}
+
 void
 sgx_resource_zls_for_sampling(struct sgx_context *ctx, struct sgx_resource *res)
 {
    if (!(res->zls_stored || res->zls_unsampled) || !res->zls.map ||
        !res->zls_w || !zls_texture(res))
       return;
+   if (sgx_resource_zls_direct(res)) {
+      /* sampled in place: only the render that stores it goes first, which
+       * the 3D runs before this draw's */
+      if (ctx->recording_zs == res && sgx_recording(ctx))
+         sgx_flush_frame(ctx);
+      ctx->stats.zls_direct += ctx->stats.on;
+      return;
+   }
+   ctx->stats.zls_copied += ctx->stats.on;
    zls_sync_for_map(ctx, res);
    tex_write(ctx, res, res->zls_level, res->zls_layer, 0, 0, ~0u, ~0u, NULL,
              0);

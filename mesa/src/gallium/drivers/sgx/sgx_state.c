@@ -1428,7 +1428,8 @@ sgx_blit_gpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
  * bilinear, a 2x2 box at 2:1: nearest took one texel of four, half a texel
  * off at each level.  The source map brings the CPU copy up from the ZLS
  * buffer (sample 0 of a 4x one: a resolve may take any one sample) and the
- * destination's unmap writes it back (sgx_resource.c, zls_write). */
+ * destination's unmap writes it back (sgx_resource.c, zls_write).  With a
+ * scissor only the pixels inside it change; the rest keep what they held. */
 static bool
 sgx_blit_zs(struct pipe_context *pctx, const struct pipe_blit_info *info)
 {
@@ -1447,10 +1448,22 @@ sgx_blit_zs(struct pipe_context *pctx, const struct pipe_blit_info *info)
 
    if (!z && !s)
       return true; /* nothing either side has */
-   if (info->scissor_enable || info->render_condition_enable ||
-       info->num_window_rectangles || sb->depth != 1 || db->depth != 1 ||
-       !sw || !sh || !dw || !dh)
+   if (info->render_condition_enable || info->num_window_rectangles ||
+       sb->depth != 1 || db->depth != 1 || !sw || !sh || !dw || !dh)
       return false;
+
+   /* the destination box's columns and rows the scissor keeps */
+   int bx = MIN2(db->x, db->x + db->width), by = MIN2(db->y, db->y + db->height);
+   int cx0 = 0, cy0 = 0, cx1 = dw, cy1 = dh;
+
+   if (info->scissor_enable) {
+      cx0 = MAX2(0, (int)info->scissor.minx - bx);
+      cy0 = MAX2(0, (int)info->scissor.miny - by);
+      cx1 = MIN2(dw, (int)info->scissor.maxx - bx);
+      cy1 = MIN2(dh, (int)info->scissor.maxy - by);
+      if (cx0 >= cx1 || cy0 >= cy1)
+         return true;
+   }
    src = pipe_texture_map(pctx, info->src.resource, info->src.level, sb->z,
                           PIPE_MAP_READ, MIN2(sb->x, sb->x + sb->width),
                           MIN2(sb->y, sb->y + sb->height), sw, sh, &st);
@@ -1458,8 +1471,7 @@ sgx_blit_zs(struct pipe_context *pctx, const struct pipe_blit_info *info)
       return false;
    /* not a discard: a depth-only blit keeps the stencil (and the other way) */
    dst = pipe_texture_map(pctx, info->dst.resource, info->dst.level, db->z,
-                          PIPE_MAP_READ_WRITE, MIN2(db->x, db->x + db->width),
-                          MIN2(db->y, db->y + db->height), dw, dh, &dt);
+                          PIPE_MAP_READ_WRITE, bx, by, dw, dh, &dt);
    if (!dst) {
       pipe_texture_unmap(pctx, st);
       return false;
@@ -1478,12 +1490,23 @@ sgx_blit_zs(struct pipe_context *pctx, const struct pipe_blit_info *info)
 
       if (sb->height < 0)
          sy = sh - 1 - sy;
+      if (yy < cy0 || yy >= cy1)
+         continue;
+      /* a scissored row: what is outside it packs back as it was */
+      if (info->scissor_enable) {
+         if (z)
+            util_format_unpack_z_float(df, zr, dst + yy * dt->stride, dw);
+         if (s)
+            util_format_unpack_s_8uint(df, sr, dst + yy * dt->stride, dw);
+      }
       for (int x = 0; x < dw && (!lin || s); x++) {
          int sx = CLAMP((int)((x + 0.5f) * sw / dw), 0, sw - 1);
          int xx = db->width < 0 ? dw - 1 - x : x;
          const uint8_t *p = src + sy * st->stride +
                             (sb->width < 0 ? sw - 1 - sx : sx) * sbpp;
 
+         if (xx < cx0 || xx >= cx1)
+            continue;
          if (z && !lin)
             util_format_unpack_z_float(sf, &zr[xx], p, 1);
          if (s)
@@ -1506,6 +1529,8 @@ sgx_blit_zs(struct pipe_context *pctx, const struct pipe_blit_info *info)
                 x1 = CLAMP((int)floorf(fx) + 1, 0, sw - 1);
             int xx = db->width < 0 ? dw - 1 - x : x;
 
+            if (xx < cx0 || xx >= cx1)
+               continue;
             if (sb->width < 0) {
                x0 = sw - 1 - x0;
                x1 = sw - 1 - x1;
