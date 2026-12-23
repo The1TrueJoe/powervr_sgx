@@ -4449,8 +4449,12 @@ sgx_lower(struct sgx_ctx *c)
    NIR_PASS(_, s, nir_opt_dce);
    if (c->opts->exact_exp2 && !c->opts->sgx530)
       NIR_PASS(_, s, lower_near_exp2);
-   optimize(s);
+   /* before the loop: after it, the polynomial stays as written and the
+    * SGX545's fragment programs with sin/cos grow (dEQP-GLES2
+    * shaders.random.trigonometric.fragment, 20 programs: 908 -> 1025
+    * instructions) */
    NIR_PASS(_, s, lower_sincos, c->opts->sgx530);
+   optimize(s);
    if (c->opts->native_integers) {
       bool idiv = false;
       NIR_PASS(_, s, nir_shader_alu_pass, mersenne_umod_instr,
