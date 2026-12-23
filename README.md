@@ -137,6 +137,30 @@ write it, boot your Cedarview computer from it, and attach the results file to
   planned.
 - The full list is in [docs/MAIN-MERGE.md](docs/MAIN-MERGE.md#known-issues-to-state-with-the-merge).
 
+## Get involved
+
+Four SGX cores are being worked on here at once, and each one needs people. Every core
+has a tracking issue with what works, what's next as a checklist, the skills each item
+needs, and how to start:
+
+| Core | Hardware | Tier | Where to start |
+|---|---|---|---|
+| SGX545 | Cedarview, Clover Trail, CE5300 | Supported | [#559](https://github.com/The1TrueJoe/powervr_sgx/issues/559) |
+| SGX530 | TI OMAP3, AM335x, AM3517 | Experimental | [#560](https://github.com/The1TrueJoe/powervr_sgx/issues/560) |
+| SGX544 | Allwinner A31 and A83T, TI OMAP5 and AM57xx | Experimental | [#561](https://github.com/The1TrueJoe/powervr_sgx/issues/561) |
+| SGX535 | Intel CE4100, Poulsbo (GMA 500) | Bring-up | [#562](https://github.com/The1TrueJoe/powervr_sgx/issues/562) |
+
+No driver experience is needed to help: running the test stick, or a test on a board
+nobody has tried, is just as useful. Talk to us in Discussions, in your core's category
+([SGX545](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/sgx545),
+[SGX530](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/sgx530),
+[SGX544](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/sgx544),
+[SGX535](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/sgx535)),
+in [Show your hardware](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware)
+for a device you'd like to see supported, or in
+[Testing reports](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/testing-reports)
+for results. [docs/CORES.md](docs/CORES.md) says where each core stands and how it moves up.
+
 ## Contributing
 
 Contributions are welcome, including support for other PowerVR SGX cores. Start with

@@ -37,8 +37,10 @@ not planned, since no hardware path for geometry shaders is known.
 | Test sticks | `kit/` | A live Debian USB image for Cedarview testers (`docs/TESTING-CEDARVIEW.md`). |
 | Earlier path | `kernel/`, `libpvr/` | Intel's GPL DDK kernel driver (`pvrsrvkm`) ported to modern Linux, and its client library. The current stack doesn't use them. Don't extend them. |
 
-Other cores: the **SGX530** (TI OMAP3) is in bring-up and paused: the kernel driver powers
-the core and reads its ID, but the microkernel's first frame doesn't finish yet. Clover Trail
+Other cores: the **SGX530** (TI OMAP3) is experimental, off by default
+(`DRM_POWERVR_SGX_OF` and `powervr_sgx.allow_unisolated=1`): the kernel driver runs it, the
+microkernel boots and runs jobs, and Mesa draws OpenGL ES 2.0 in part through a host-tiled
+path, because the TA doesn't finish yet (`docs/porting/cores/sgx530-host-tiling.md`). Clover Trail
 (Atom Z2760) runs for a contributor (`docs/porting/cores/clovertrail.md`).
 The SGX544 and SGX535 are being ported too. `docs/CORES.md` has every core's tier, gating,
 and the rule for changes to shared code.
