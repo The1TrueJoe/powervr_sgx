@@ -57,7 +57,7 @@
 #define SGX_DEBUG_SHADOW_PCF         (1ull << 40)
 #define SGX_DEBUG_NO_INST_BATCH      (1ull << 41)
 #define SGX_DEBUG_NO_NORM16          (1ull << 42)
-#define SGX_DEBUG_FLAT_MIXED         (1ull << 43)
+#define SGX_DEBUG_NO_FLAT_MIXED      (1ull << 43)
 #define SGX_DEBUG_NO_ZS_KEEP         (1ull << 44)
 #define SGX_DEBUG_NO_SUBDATA_KEEP    (1ull << 45)
 #define SGX_DEBUG_NO_DIRECT_UPLOAD   (1ull << 46)

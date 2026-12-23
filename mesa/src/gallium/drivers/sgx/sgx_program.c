@@ -1197,9 +1197,9 @@ flat_only_inputs(nir_shader *nir, const struct sgx_varyings *fs_vary)
  * attribute slots, which the draw fetches from each primitive's provoking
  * vertex: sgx_pipe_shader.flat_copy, flat_draw) and storing only those
  * outputs, which the first copy no longer stores.  Not the color source's
- * output, flat already.  SGX_DEBUG=flatmixed: a mixed shader's draws pay
- * the second copy and the CPU gather, where a flat value that doesn't
- * vary per primitive was already right.  Returns the copies' slots (flat_inputs), 0 when
+ * output, flat already.  A mixed shader's draws pay the second copy and the
+ * CPU gather, where a flat value that doesn't vary per primitive was
+ * already right (SGX_DEBUG=noflatmixed: interpolated, as 0.2.x did).  Returns the copies' slots (flat_inputs), 0 when
  * it doesn't apply or fit 16 slots; vtx_fmt (zero-copy) gets the copies'
  * formats. */
 static uint32_t
@@ -6631,7 +6631,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       memset(so->flat_copy, 0, sizeof(so->flat_copy));
       so->flat_inputs = flat_only_inputs(nir, fs_vary);
       if (!so->flat_inputs && fs_vary && !screen->core->host_tiled &&
-          (sgx_drv_debug & SGX_DEBUG_FLAT_MIXED))
+          !(sgx_drv_debug & SGX_DEBUG_NO_FLAT_MIXED))
          so->flat_inputs =
             copy_flat_inputs(nir, fs_vary, so, vtx_fmt ? opts.vtx_fmt : NULL);
    }
