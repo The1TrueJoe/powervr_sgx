@@ -596,6 +596,9 @@ ht_vs(struct sgx_context *ctx, struct sgx_pipe_shader *vs)
       assert(state.ir.nir->options->no_integers == ht_gallivm_options.no_integers &&
              !state.ir.nir->options->lower_uniforms_to_ubo);
       state.ir.nir->options = &ht_gallivm_options;
+      /* the linker's nir_lower_flrp (ours: 32-bit only) marks the shader
+       * lowered, and gallivm's own would then skip the flrp left */
+      state.ir.nir->info.flrp_lowered = false;
       lp_build_opt_nir(state.ir.nir);
    }
 #endif
