@@ -965,7 +965,7 @@ blit (1, #501). 24 warnings now pass (`builtin_functions.precision`: the
 
 | group | cases | likely cause | who |
 |---|---:|---|---|
-| 1 texture units | 9 | cube and non-planar 2D states that don't fit in SA | open (#478 fixed the 3D ones) |
+| 1 texture units | 9 | cube and explicit-gradient states that don't fit in SA | fixed (#524) |
 | 2 flake | 1 | `matrix.mul.dynamic.*_mat3_mat4x3_vertex`, highp this time | open |
 
 Every case, by group: `mesa/src/gallium/drivers/sgx/ci/sgx-gles3-fails.txt`
@@ -976,10 +976,11 @@ fixed since 5f73fe31 are in this file at 3750fadd and at cb138197.
 1. `texture.units.all_units` (`only_2d` 3, 4, 8; `only_cube` 1, 2, 3,
    5, 8; `mixed` 7). These programs need more texture state blocks than
    SA holds. #478 compiles such a program again with its 3D samples'
-   states from the unit's constants, in registers. A cube's or a
-   non-planar 2D sample's state stays in SA: moved the same way, the
-   cubes faulted and the 2D ones read the wrong texels (#478), so
-   these need their own fix.
+   states from the unit's constants, in registers. The rest kept a
+   block per plane in SA: a cube's planar units, and planar units
+   sampled with explicit gradients (the 2D ones). #524 moves those too.
+   The cubes had faulted when moved before: from the constants a plane
+   was the view's 6 layers on, not one face set.
 2. `matrix.mul.dynamic.{lowp,mediump,highp}_mat3_mat4x3_vertex`: one of
    the three fails once and passes once in a run (5f73fe31 mediump,
    6be9103a lowp, c538f14e highp). All three are in the flakes list.

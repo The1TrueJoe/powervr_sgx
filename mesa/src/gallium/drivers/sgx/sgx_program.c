@@ -783,26 +783,26 @@ lower_plane_handle(nir_builder *b, nir_tex_instr *tex, void *data)
  * one plane stride on: sgx_draw.c fill_consts) and take it in registers,
  * which costs a unit one block (the compiler's dep_states); constants that
  * don't fit in SA go to memory.  A program whose SA still runs past sa127
- * is compiled again with state_spill: its 3D samples then take their state
- * from the constants too (dEQP-GLES3 texture.units.all_units.only_3d, 16
- * units with some planar).  A cube's or a non-planar 2D's state in registers
- * is wrong (measured: the cube's faults, the 2D's misses), so those stay in
- * SA.  A program that fits keeps its code. */
+ * is compiled again with state_spill: its 3D and cube samples, and its
+ * planar samples with explicit gradients, then take their state from the
+ * constants too (dEQP-GLES3 texture.units.all_units, 16 units with some
+ * planar).  A program that fits keeps its code. */
 #define SGX_STATE_ROOM 16
 
 static bool
 state_from_consts(const nir_tex_instr *tex, bool spill)
 {
-   /* planar 2D, and with spill any 3D */
+   /* planar 2D, and with spill any 3D or cube */
    bool dim = (tex->sampler_dim == GLSL_SAMPLER_DIM_2D &&
                (tex->backend_flags & SGX_TEX_PLANAR)) ||
-              (spill && tex->sampler_dim == GLSL_SAMPLER_DIM_3D);
+              (spill && (tex->sampler_dim == GLSL_SAMPLER_DIM_3D ||
+                         tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE));
 
    return dim &&
           !tex->is_array && tex->texture_index < SGX_K_SIZE_UNITS &&
           nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) < 0 &&
           (tex->op == nir_texop_tex || tex->op == nir_texop_txb ||
-           tex->op == nir_texop_txl);
+           tex->op == nir_texop_txl || (spill && tex->op == nir_texop_txd));
 }
 
 static bool
@@ -865,6 +865,10 @@ lower_tex_state_room(nir_shader *nir, bool spill)
             nir_def *sl = nir_load_uniform(&b, 2, 32, nir_imm_int(&b, 0),
                                            .base = base + 8, .range = 2,
                                            .dest_type = nir_type_int32);
+            /* a cube's planes are a face set apart, not the view's 6 layers
+             * (array_state's plane step) */
+            if (tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE)
+               sl = nir_vec2(&b, nir_channel(&b, sl, 0), nir_imm_int(&b, 1));
             nir_def *plane =
                nir_imm_int(&b, tex->backend_flags >> SGX_TEX_PLANE_SHIFT & 3);
 
