@@ -7,10 +7,15 @@
  *   mixed   flat, from the position's input (the vertex program twice
  *           and flat_draw; SGX_DEBUG=noflatmixed: interpolated)
  *
- * Prints milliseconds and CPU milliseconds a draw.
+ * -p stores the vertices in a scrambled order (the indices follow), so a
+ * triangle's corners are far apart in the buffer: flat_draw's zero-copy
+ * pieces can't hold them and it gathers.
+ *
+ * Prints milliseconds and CPU milliseconds a draw, and a hash of the last
+ * frame (the same for any path that draws the same thing).
  *
  *   sgx_flatbench [-s smooth|own|mixed] [-g grid side] [-l draws a frame]
- *                 [-n frames] [-w width -h height]
+ *                 [-n frames] [-w width -h height] [-p]
  *
  * Surfaceless EGL, desktop GL (compatibility) on a pbuffer.
  * zig cc -target x86_64-linux-gnu.2.36 -O2 -I<mesa include> -o sgx_flatbench sgx_flatbench.c -ldl
@@ -20,6 +25,7 @@
 #include <GL/gl.h>
 #include <dlfcn.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -106,9 +112,9 @@ static GLuint shader(GLenum kind, const char *src)
 int main(int argc, char **argv)
 {
    const char *mode = "mixed";
-   int side = 100, passes = 4, frames = 100, w = 512, h = 512, c;
+   int side = 100, passes = 4, frames = 100, w = 512, h = 512, c, scramble = 0;
 
-   while ((c = getopt(argc, argv, "s:g:l:n:w:h:")) != -1) {
+   while ((c = getopt(argc, argv, "s:g:l:n:w:h:p")) != -1) {
       switch (c) {
       case 's': mode = optarg; break;
       case 'g': side = atoi(optarg); break;
@@ -116,6 +122,7 @@ int main(int argc, char **argv)
       case 'n': frames = atoi(optarg); break;
       case 'w': w = atoi(optarg); break;
       case 'h': h = atoi(optarg); break;
+      case 'p': scramble = 1; break;
       default: return 2;
       }
    }
@@ -205,11 +212,22 @@ int main(int argc, char **argv)
    size_t nv = (size_t)side * side, ni = (size_t)(side - 1) * (side - 1) * 6;
    float *vtx = malloc(nv * 3 * sizeof(float));
    unsigned *idx = malloc(ni * sizeof(unsigned));
-   if (!vtx || !idx)
+   unsigned *at = malloc(nv * sizeof(unsigned)); /* where vertex v is stored */
+   if (!vtx || !idx || !at)
       return 1;
+   for (size_t v = 0; v < nv; v++)
+      at[v] = (unsigned)v;
+   /* (a fixed Fisher-Yates shuffle: the same order every run) */
+   for (size_t v = nv - 1, r = 12345; scramble && v > 0; v--) {
+      r = r * 1103515245 + 12345;
+      size_t j = (r >> 8) % (v + 1);
+      unsigned t = at[v];
+      at[v] = at[j];
+      at[j] = t;
+   }
    for (int y = 0; y < side; y++) {
       for (int x = 0; x < side; x++) {
-         float *p = vtx + ((size_t)y * side + x) * 3;
+         float *p = vtx + (size_t)at[(size_t)y * side + x] * 3;
          p[0] = -1 + 2.0f * x / (side - 1);
          p[1] = -1 + 2.0f * y / (side - 1);
          p[2] = (float)((x * 7 + y * 13) % 64) / 64;
@@ -219,10 +237,11 @@ int main(int argc, char **argv)
    for (int y = 0; y + 1 < side; y++) {
       for (int x = 0; x + 1 < side; x++) {
          unsigned a = y * side + x, b = a + 1, c2 = a + side, d2 = c2 + 1;
-         idx[k++] = a, idx[k++] = b, idx[k++] = d2;
-         idx[k++] = a, idx[k++] = d2, idx[k++] = c2;
+         idx[k++] = at[a], idx[k++] = at[b], idx[k++] = at[d2];
+         idx[k++] = at[a], idx[k++] = at[d2], idx[k++] = at[c2];
       }
    }
+   free(at);
    GLuint bo[2];
    p_glGenBuffers(2, bo);
    p_glBindBuffer(GL_ARRAY_BUFFER_, bo[0]);
@@ -235,8 +254,8 @@ int main(int argc, char **argv)
    p_glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 12, (void *)0);
    p_glEnableVertexAttribArray(1);
    p_glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 12, (void *)8);
-   printf("%s: %d x %d grid, %zu vertices, %zu triangles, indexed; %dx%d, %d draws a frame\n",
-          mode, side, side, nv, ni / 3, w, h, passes);
+   printf("%s: %d x %d grid%s, %zu vertices, %zu triangles, indexed; %dx%d, %d draws a frame\n",
+          mode, side, side, scramble ? " (scrambled)" : "", nv, ni / 3, w, h, passes);
 
    p_glViewport(0, 0, w, h);
    p_glClearColor(0, 0, 0, 1);
@@ -257,9 +276,18 @@ int main(int argc, char **argv)
    double tt = clk(CLOCK_MONOTONIC) - t0, ct = clk(CLOCK_PROCESS_CPUTIME_ID) - c0;
    unsigned char px[4] = {0};
    p_glReadPixels(w / 3, h / 3, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   /* the whole frame's FNV-1a */
+   unsigned char *img = malloc((size_t)w * h * 4);
+   uint32_t hash = 2166136261u;
+   if (img) {
+      p_glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, img);
+      for (size_t i = 0; i < (size_t)w * h * 4; i++)
+         hash = (hash ^ img[i]) * 16777619u;
+      free(img);
+   }
    printf("%.3f ms a draw, %.3f CPU ms a draw, %.2f ms a frame, pixel (%d, %d) %u %u %u %u, "
-          "err 0x%x\n",
+          "frame hash %08x, err 0x%x\n",
           1000 * tt / frames / passes, 1000 * ct / frames / passes, 1000 * tt / frames, w / 3,
-          h / 3, px[0], px[1], px[2], px[3], p_glGetError());
+          h / 3, px[0], px[1], px[2], px[3], hash, p_glGetError());
    return 0;
 }
