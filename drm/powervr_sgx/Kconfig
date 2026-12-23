@@ -86,7 +86,9 @@ config DRM_POWERVR_SGX_BRINGUP_PROBES
 	  sgx544_idle_dir_wait_us and probe_list_3d (the directory lists
 	  around a job); probe_bif_inval_hold and probe_list_page*
 	  (directory cache and scratch pages); probe_mp_regs and
-	  probe_dump (more registers in an MP part's hang dump). A normal
+	  probe_dump (more registers in an MP part's hang dump);
+	  sgx544sc_render_event (a one-core SGX544's render end left to
+	  the microkernel's timer when 0). A normal
 	  build carries none of them; say Y for a build that experiments
 	  with the registers a new core needs. They are debug overrides,
 	  off and empty by default, so nothing else changes with this
