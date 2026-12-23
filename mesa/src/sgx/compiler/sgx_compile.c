@@ -3779,6 +3779,10 @@ group_slots(struct sgx_ctx *c)
  * its own flag is set the answer is yes for all four, so they branch past the
  * memory (mark_helpers keeps that flag right on a helper instance too). A
  * loop whose four run alike then shares flags once, when it ends */
+static unsigned new_label(struct sgx_ctx *c);
+static void emit_label(struct sgx_ctx *c, unsigned l);
+static void emit_br(struct sgx_ctx *c, unsigned l, unsigned pred);
+
 static void
 emit_quad_vote_any(struct sgx_ctx *c, nir_intrinsic_instr *in,
                    struct sgx_val *v)
