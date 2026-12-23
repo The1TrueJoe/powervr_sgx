@@ -5250,14 +5250,18 @@ emit_texel(struct sgx_ctx *c, nir_tex_instr *tex, struct sgx_sample *s,
    }
    if (raw_unit(c, s->sampler) && (c->opts->tex_srgb16 >> s->sampler & 1)) {
       /* a plane of a decoded sRGB copy: two unorm16 halves, each to F32
-       * and scaled (sgx_lower_tex made the read 32-bit) */
+       * and scaled (sgx_lower_tex made the read 32-bit); a 16-bit norm
+       * copy's snorm16 halves sign-extended (sgx_lower_tex clamps -1) */
+      bool sn = c->opts->tex_n16_snorm >> s->sampler & 1;
       struct sgx_ref r[4];
       for (unsigned k = 0; k < 2; k++) {
          struct sgx_ref t = vref(new_vreg(c, 1), 0);
          r[k] = vref(new_vreg(c, 1), 0);
-         emit_pck(c, SGX_OP_PCK_F32_U16, t, half16(raw, k), ref(SGX_F_IMM, 0),
-                  &NOF);
-         emit_fmad(c, r[k], t, ref(SGX_F_K, 0x37800080) /* 1 / 65535 */,
+         emit_pck(c, sn ? SGX_OP_PCK_F32_S16 : SGX_OP_PCK_F32_U16, t,
+                  half16(raw, k), ref(SGX_F_IMM, 0), &NOF);
+         emit_fmad(c, r[k], t,
+                   ref(SGX_F_K, sn ? 0x38000100   /* 1 / 32767 */
+                                   : 0x37800080), /* 1 / 65535 */
                    ref(SGX_F_K, 0));
       }
       r[2] = r[0];

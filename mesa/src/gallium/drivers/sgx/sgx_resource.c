@@ -12,6 +12,8 @@
 #include "renderonly/renderonly.h"
 #include "util/format/u_format.h"
 #include "util/os_time.h"
+#include "util/box.h"
+#include "util/u_debug.h"
 #include "util/u_atomic.h"
 #include "util/u_inlines.h"
 #include "util/u_math.h"
@@ -830,6 +832,7 @@ resource_free(struct sgx_screen *screen, struct sgx_resource *res)
    if (res->scanout)
       renderonly_scanout_destroy(res->scanout, screen->ro);
    pipe_resource_reference(&res->vol_rt, NULL);
+   pipe_resource_reference(&res->rt8, NULL);
    if (res->data)
       align_free(res->data);
    FREE(res);
@@ -1916,8 +1919,9 @@ sgx_resource_cube0(struct sgx_context *ctx, struct sgx_resource *res,
    return true;
 }
 
-/* An sRGB texture's decoded copy (sgx_tex_srgb16), current: built from the
- * CPU copy when a write under a render left it behind (tex_write) */
+/* An sRGB or 16-bit norm texture's decoded copy (sgx_tex_srgb16), current:
+ * built from the CPU copy when a write under a render left it behind
+ * (tex_write) */
 bool
 sgx_resource_srgb16(struct sgx_context *ctx, struct sgx_resource *res)
 {
@@ -1926,7 +1930,8 @@ sgx_resource_srgb16(struct sgx_context *ctx, struct sgx_resource *res)
    if (!res->srgb16.va) {
       simple_mtx_lock(&screen->lock);
       if (sgxws_bo_alloc(screen->dev, &res->srgb16, SGXWS_MEM_TEXTURE,
-                         2 * align(sgx_tex_srgb16_stride(&res->base), 4096),
+                         sgx_tex_s16_planes(&res->base) *
+                            align(sgx_tex_srgb16_stride(&res->base), 4096),
                          0x1000)) {
          memset(&res->srgb16, 0, sizeof(res->srgb16));
          simple_mtx_unlock(&screen->lock);
@@ -2168,6 +2173,147 @@ sgx_clear_depth_stencil(struct pipe_context *pctx, struct pipe_surface *dst,
    util_clear_depth_stencil(pctx, dst, flags, depth, stencil, x, y, w, h);
 }
 
+/* 16-bit unorm render targets at 8 bits (sgx_resource.rt8); SGX_NO_RT8=1:
+ * in their F32 planes, a pass a channel */
+DEBUG_GET_ONCE_BOOL_OPTION(sgx_no_rt8, "SGX_NO_RT8", false)
+
+enum pipe_format
+sgx_rt8_format(enum pipe_format format)
+{
+   /* R16 and RG16 at RGBX8, not R8 or RG8: those write their channels
+    * alone, a read-modify-write of the tile that makes them slower; X keeps
+    * the alpha a DST_ALPHA blend reads at 1.  The channels they lack are
+    * left to the views' swizzles (rt8_view) */
+   switch (format) {
+   case PIPE_FORMAT_R16G16B16A16_UNORM:
+      return PIPE_FORMAT_R8G8B8A8_UNORM;
+   case PIPE_FORMAT_R16_UNORM:
+   case PIPE_FORMAT_R16G16_UNORM:
+   case PIPE_FORMAT_R16G16B16X16_UNORM:
+      return PIPE_FORMAT_R8G8B8X8_UNORM;
+   default:
+      return PIPE_FORMAT_NONE;
+   }
+}
+
+/* box's texels from one resource's map to the other's, converted */
+static void
+rt8_carry(struct pipe_context *pctx, struct pipe_resource *from,
+          struct pipe_resource *to, unsigned level, const struct pipe_box *box,
+          unsigned from_usage, void *to_ptr, const struct pipe_transfer *to_t)
+{
+   struct pipe_transfer *ft, *tt = NULL;
+   uint8_t *f = pctx->texture_map(pctx, from, level, from_usage, box, &ft);
+   uint8_t *t = to_ptr;
+
+   if (!f)
+      return;
+   if (!t) {
+      t = pctx->texture_map(pctx, to, level, PIPE_MAP_WRITE, box, &tt);
+      to_t = tt;
+   }
+   if (t)
+      util_format_translate_3d(to->format, t, to_t->stride, to_t->layer_stride,
+                               0, 0, 0, from->format, f, ft->stride,
+                               ft->layer_stride, 0, 0, 0, box->width,
+                               box->height, box->depth);
+   if (tt)
+      pctx->texture_unmap(pctx, tt);
+   pctx->texture_unmap(pctx, ft);
+}
+
+struct pipe_resource *
+sgx_resource_rt8(struct pipe_context *pctx, struct sgx_resource *res)
+{
+   enum pipe_format f = sgx_rt8_format(res->base.format);
+
+   if (res->rt8 || !f || res->shared || res->wrapped || res->plane_format ||
+       debug_get_option_sgx_no_rt8())
+      return res->rt8;
+
+   struct pipe_resource templ = {
+      .target = res->base.target,
+      .format = f,
+      .width0 = res->base.width0,
+      .height0 = res->base.height0,
+      .depth0 = res->base.depth0,
+      .array_size = res->base.array_size,
+      .last_level = res->base.last_level,
+      .nr_samples = res->base.nr_samples,
+      .nr_storage_samples = res->base.nr_storage_samples,
+      .usage = res->base.usage,
+      .bind = res->base.bind | PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW,
+      .flags = res->base.flags,
+   };
+   struct pipe_resource *h = pctx->screen->resource_create(pctx->screen, &templ);
+
+   if (!h)
+      return NULL;
+   /* what it holds so far (a multisampled one: nothing a map can read) */
+   for (unsigned l = 0; l <= res->base.last_level && res->base.nr_samples <= 1;
+        l++) {
+      unsigned d = res->base.target == PIPE_TEXTURE_3D
+                      ? u_minify(res->base.depth0, l)
+                      : res->base.array_size;
+
+      for (unsigned z = 0; z < d; z++) {
+         struct pipe_box box;
+
+         u_box_3d(0, 0, z, u_minify(res->base.width0, l),
+                  u_minify(res->base.height0, l), 1, &box);
+         rt8_carry(pctx, &res->base, h, l, &box, PIPE_MAP_READ, NULL, NULL);
+      }
+   }
+   res->rt8 = h;
+   return h;
+}
+
+/* a resource with an rt8: a map holds its texels (unless discarded) and an
+ * unmap after a write puts them back */
+static void *
+sgx_texture_map(struct pipe_context *pctx, struct pipe_resource *prsc,
+                unsigned level, unsigned usage, const struct pipe_box *box,
+                struct pipe_transfer **out)
+{
+   struct sgx_resource *res = sgx_resource(prsc);
+   void *p = sgx_transfer_map(pctx, prsc, level, usage, box, out);
+
+   if (!p || !res->rt8)
+      return p;
+   ((struct sgx_transfer *)*out)->ptr = p;
+   if (!(usage & (PIPE_MAP_DISCARD_RANGE | PIPE_MAP_DISCARD_WHOLE_RESOURCE)))
+      rt8_carry(pctx, res->rt8, prsc, level, box,
+                PIPE_MAP_READ | (usage & PIPE_MAP_UNSYNCHRONIZED), p, *out);
+   return p;
+}
+
+static void
+sgx_texture_unmap(struct pipe_context *pctx, struct pipe_transfer *ptrans)
+{
+   struct sgx_resource *res = sgx_resource(ptrans->resource);
+
+   if (res->rt8 && (ptrans->usage & PIPE_MAP_WRITE)) {
+      struct sgx_transfer *t = (struct sgx_transfer *)ptrans;
+
+      if (t->ptr) {
+         struct pipe_transfer *ht;
+         uint8_t *h = pctx->texture_map(pctx, res->rt8, ptrans->level,
+                                        PIPE_MAP_WRITE, &ptrans->box, &ht);
+
+         if (h) {
+            util_format_translate_3d(res->rt8->format, h, ht->stride,
+                                     ht->layer_stride, 0, 0, 0,
+                                     ptrans->resource->format, t->ptr,
+                                     ptrans->stride, ptrans->layer_stride, 0,
+                                     0, 0, ptrans->box.width,
+                                     ptrans->box.height, ptrans->box.depth);
+            pctx->texture_unmap(pctx, ht);
+         }
+      }
+   }
+   sgx_transfer_unmap(pctx, ptrans);
+}
+
 /* glTexImage / glTexSubImage from client memory: a write sgx_tex_direct_ok
  * allows goes onto the device from the application's rows in one pass, the
  * CPU copy left stale (decoded back when a map or a spare needs it); the
@@ -2216,9 +2362,9 @@ void
 sgx_resource_context_init(struct sgx_context *ctx)
 {
    ctx->base.buffer_map = sgx_transfer_map;
-   ctx->base.texture_map = sgx_transfer_map;
+   ctx->base.texture_map = sgx_texture_map;
    ctx->base.buffer_unmap = sgx_transfer_unmap;
-   ctx->base.texture_unmap = sgx_transfer_unmap;
+   ctx->base.texture_unmap = sgx_texture_unmap;
    ctx->base.transfer_flush_region = sgx_transfer_flush_region;
    ctx->base.buffer_subdata = u_default_buffer_subdata;
    ctx->base.texture_subdata = sgx_texture_subdata;

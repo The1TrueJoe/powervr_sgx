@@ -6302,6 +6302,8 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    }
    opts.tex_r32x2 = so->r32x2;
    opts.tex_srgb16 = so->srgb16;
+   opts.tex_n16_one = so->n16_one;
+   opts.tex_n16_snorm = so->n16_snorm;
    if (nir->info.stage == MESA_SHADER_FRAGMENT) {
       /* a coordinate only samples read: the PDS samples from the set
        * itself (a pure-sample DOUTI, source 0x24, below) */
@@ -7485,6 +7487,7 @@ struct tex_key {
    uint32_t seam_base;
    uint32_t npot_cube;
    uint32_t cube_strided;
+   uint32_t n16_one, n16_snorm;
 };
 
 /* a seamless unit's filters (SGX_SEAM_*) */
@@ -7538,6 +7541,13 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
                  sgx_tex_srgb16(v, samplers[unit]);
       if (s16)
          k->srgb16 |= 1u << unit;
+      /* a 16-bit norm texture's copy: the TPU filters it, so none of the F32
+       * planes' paths (one plane for R16 and RG16; snorm16 halves) */
+      bool n16 = s16 && sgx_tex_n16_planes(v->texture->format);
+      if (n16 && sgx_tex_n16_planes(v->texture->format) == 1)
+         k->n16_one |= 1u << unit;
+      if (n16 && util_format_is_snorm(v->texture->format))
+         k->n16_snorm |= 1u << unit;
       /* mipmapped: lower_dep_lod's units, and an RG32 / RGBA32 one, whose
        * planes are read dependently (tex_r32x2 / x4), or a decoded copy's.
        * A 2D array's without a mip filter too when MIN and MAG differ: the
@@ -7693,7 +7703,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
          k->snorm |= 1u << unit;
       /* a strided F32 texture's REPEAT / MIRRORED_REPEAT axes
        * (lower_word32_wrap) */
-      if (sgx_tex_word32(v->texture->format) &&
+      if (sgx_tex_word32(v->texture->format) && !n16 &&
           !sgx_tex_word_chain(v->texture) && samplers[unit] && unit < 16) {
          const struct pipe_sampler_state *ss = samplers[unit];
          unsigned w[2] = {ss->wrap_s, ss->wrap_t};
@@ -7789,7 +7799,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
        * (lower_srgb_filter), which was correct before LOD lowering; a volume
        * has no one-level taps there, so it takes lower_plane_filter (one
        * level, LOD 0) even when its view has a single level. */
-      if (sgx_tex_float_planes(v->format)) {
+      if (sgx_tex_float_planes(v->format) && !n16) {
          const struct pipe_sampler_state *ss = samplers[unit];
          bool mag = ss && ss->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
          bool min = ss && ss->min_img_filter == PIPE_TEX_FILTER_LINEAR;
@@ -7821,11 +7831,11 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
       }
       /* one F32 word a texel (tex_f32): depth, and R32 (raw); RG32 and
        * RGBA32 a read a plane (tex_r32x2 / x4) */
-      if (sgx_tex_raw32(v->format) == 1)
+      if (sgx_tex_raw32(v->format) == 1 && !n16)
          k->depth |= 1u << unit;
-      if (sgx_tex_raw32(v->format) == 4)
+      if (sgx_tex_raw32(v->format) == 4 && !n16)
          k->r32x4 |= 1u << unit;
-      else if (sgx_tex_raw32(v->format) == 2)
+      else if (sgx_tex_raw32(v->format) == 2 && !n16)
          k->r32x2 |= 1u << unit;
       if (sgx_tex_depth(v->format)) {
          const struct pipe_sampler_state *ss = samplers[unit];
@@ -7960,7 +7970,8 @@ tex_key_is(const struct sgx_pipe_shader *v, const struct tex_key *k)
           v->plane_half == k->plane_half &&
           v->not_bgra == k->not_bgra && v->depth == k->depth &&
           v->r32x4 == k->r32x4 && v->r32x2 == k->r32x2 &&
-          v->srgb16 == k->srgb16 && v->snorm == k->snorm &&
+          v->srgb16 == k->srgb16 && v->n16_one == k->n16_one &&
+          v->n16_snorm == k->n16_snorm && v->snorm == k->snorm &&
           v->wrap_rep == k->wrap_rep &&
           v->wrap_mir == k->wrap_mir &&
           v->wrap_r_rep == k->wrap_r_rep &&
@@ -8000,6 +8011,8 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
    v->r32x4 = k->r32x4;
    v->r32x2 = k->r32x2;
    v->srgb16 = k->srgb16;
+   v->n16_one = k->n16_one;
+   v->n16_snorm = k->n16_snorm;
    v->snorm = k->snorm;
    v->wrap_rep = k->wrap_rep;
    v->wrap_mir = k->wrap_mir;

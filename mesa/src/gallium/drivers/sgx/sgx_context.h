@@ -460,6 +460,9 @@ struct sgx_pipe_shader {
     * memory): the vertex's record in the piece, its primitive's provoking
     * record and its weights (sgx_draw.c spill_vertex) */
    unsigned spill_slot;
+   /* of the srgb16 units, a 16-bit norm one's copy: one plane, snorm16
+    * (tex_n16_*); last, as the hot fields' layout swings the draw path */
+   uint32_t n16_one, n16_snorm;
 };
 
 struct sgx_vertex_elements {
@@ -511,6 +514,8 @@ struct sgx_view {
    uint32_t words_sampler, words_va, words_cube0_va;
    bool words_valid, words_near;
    uint32_t words[4];
+   /* its texture's rt8 seen through the same view (sgx_resource.rt8) */
+   struct pipe_sampler_view *rt8;
 };
 
 struct sgx_context {

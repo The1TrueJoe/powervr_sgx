@@ -1166,9 +1166,52 @@ srgb16_lut_init(void)
                     0.5f);
 }
 
+/* A 16-bit norm format's copy (sgx_tex_srgb16): its texels' words as
+ * planes, R | G << 16 then B | A << 16, which T1 0x0f filters as unorm16
+ * pairs and 0x10 as snorm16 ones (docs/GL3.md H2); 0 for other formats */
+unsigned
+sgx_tex_n16_planes(enum pipe_format format)
+{
+   switch (format) {
+   case PIPE_FORMAT_R16_UNORM:
+   case PIPE_FORMAT_R16_SNORM:
+   case PIPE_FORMAT_R16G16_UNORM:
+   case PIPE_FORMAT_R16G16_SNORM:
+      return 1;
+   case PIPE_FORMAT_R16G16B16A16_UNORM:
+   case PIPE_FORMAT_R16G16B16A16_SNORM:
+      return 2;
+   default:
+      return 0;
+   }
+}
+
+/* the decoded copy's planes: an sRGB one's two, a 16-bit norm one's own */
+unsigned
+sgx_tex_s16_planes(const struct pipe_resource *prsc)
+{
+   unsigned n = sgx_tex_n16_planes(prsc->format);
+
+   return n ? n : 2;
+}
+
+/* The decoded copy's layout: an sRGB texture's own (RGBA8 texels); for a
+ * 16-bit norm one, whose own is F32 planes, an RGBA8 texture's of its
+ * shape, in tmp */
+static const struct sgx_resource *
+s16_layout(const struct sgx_resource *res, struct sgx_resource *tmp)
+{
+   if (!sgx_tex_n16_planes(res->base.format))
+      return res;
+   *tmp = *res;
+   tmp->base.format = PIPE_FORMAT_R8G8B8A8_UNORM;
+   return tmp;
+}
+
 /* The box of an sRGB level (src, the CPU copy's) into the decoded copy at
  * off, as copy_rect lays the texture out: plane 0 R | G << 16, plane 1
- * B | A << 16, each a word a texel (sgx_tex_srgb16) */
+ * B | A << 16, each a word a texel (sgx_tex_srgb16); a 16-bit norm level's
+ * words as they are */
 static void
 encode_srgb16_rect(struct sgx_resource *res, unsigned level,
                    const uint8_t *src, size_t off, unsigned x0, unsigned y0,
@@ -1182,6 +1225,8 @@ encode_srgb16_rect(struct sgx_resource *res, unsigned level,
    size_t stride = (size_t)sgx_tex_bpp(prsc->format) * w;
    size_t ps = sgx_tex_srgb16_stride(prsc);
    bool rgbx = prsc->format == PIPE_FORMAT_R8G8B8X8_SRGB;
+   bool n16 = sgx_tex_n16_planes(prsc->format) != 0;
+   unsigned planes = sgx_tex_s16_planes(prsc);
    static util_once_flag once = UTIL_ONCE_FLAG_INIT;
    uint8_t *tmp;
    /* the decoded copy is two planes of words, one word a texel even when
@@ -1198,11 +1243,21 @@ encode_srgb16_rect(struct sgx_resource *res, unsigned level,
    tmp = malloc((y1 - y0) * stride);
    if (!tmp)
       return;
-   for (unsigned p = 0; p < 2; p++) {
+   for (unsigned p = 0; p < planes; p++) {
       for (unsigned y = y0; y < y1; y++) {
          const uint8_t *t = src + y * src_stride + (size_t)x0 * cbpp;
          uint32_t *o = (uint32_t *)(tmp + (y - y0) * stride) + x0;
 
+         /* (R16: G 0) */
+         if (n16) {
+            for (unsigned x = x0; x < x1; x++, t += cbpp) {
+               uint32_t v[2] = {0, 0};
+
+               memcpy(v, t, cbpp);
+               *o++ = v[p];
+            }
+            continue;
+         }
          if (cbpp == 4) {
             for (unsigned x = x0; x < x1; x++, t += 4)
                *o++ = p ? srgb16_lut[t[2]] | (rgbx ? 0xffffu : t[3] * 257u) << 16
@@ -1234,8 +1289,15 @@ encode_rect(struct sgx_resource *res, unsigned level, int plane,
 
    copy_rect(res, level, plane, src, dst, x0, y0, x1, y1);
    if (res->srgb16_ok && res->srgb16.map && bo && dst >= bo &&
-       dst < bo + sgx_tex_size(&res->base))
-      encode_srgb16_rect(res, level, src, dst - bo, x0, y0, x1, y1);
+       dst < bo + sgx_tex_size(&res->base)) {
+      struct sgx_resource tmp;
+      /* (a 16-bit norm copy: a 2D texture's, at its own layout's offset) */
+      size_t off = sgx_tex_n16_planes(res->base.format)
+                      ? sgx_tex_offset(&s16_layout(res, &tmp)->base, level, 0)
+                      : (size_t)(dst - bo);
+
+      encode_srgb16_rect(res, level, src, off, x0, y0, x1, y1);
+   }
 }
 
 /* a box of a level of the CPU copy (plane: one channel of a planar format
@@ -1354,13 +1416,18 @@ fill_tail_layer(struct sgx_resource *res, unsigned layer, unsigned last,
       for (unsigned y = 0; y < nh; y++)
          util_format_pack_rgba(f, row + (size_t)y * nw * cbpp,
                                b + (size_t)y * nw * 4, nw);
-      if (s16)
-         encode_srgb16_rect(res, l, row, sgx_tex_offset(prsc, l, layer), 0, 0,
-                            nw, nh);
-      else
+      if (s16) {
+         struct sgx_resource tmp;
+
+         encode_srgb16_rect(
+            res, l, row,
+            sgx_tex_offset(&s16_layout(res, &tmp)->base, l, layer), 0, 0, nw,
+            nh);
+      } else {
          encode_rect(res, l, -1, row,
                      (uint8_t *)res->bo.map + sgx_tex_offset(prsc, l, layer),
                      0, 0, nw, nh);
+      }
       t = a, a = b, b = t;
       w = nw, h = nh;
    }
@@ -1504,6 +1571,8 @@ void
 sgx_tex_encode_srgb16(struct sgx_resource *res)
 {
    const struct pipe_resource *prsc = &res->base;
+   struct sgx_resource tmp;
+   const struct pipe_resource *lay = &s16_layout(res, &tmp)->base;
    bool tail = prsc->target == PIPE_TEXTURE_2D ||
                prsc->target == PIPE_TEXTURE_2D_ARRAY;
    unsigned last = tail ? MIN2(res->tail_from, prsc->last_level)
@@ -1517,7 +1586,7 @@ sgx_tex_encode_srgb16(struct sgx_resource *res)
          encode_srgb16_rect(res, l,
                             (const uint8_t *)res->data + res->level_offset[l] +
                                layer * bytes,
-                            sgx_tex_offset(prsc, l, layer), 0, 0, ~0u, ~0u);
+                            sgx_tex_offset(lay, l, layer), 0, 0, ~0u, ~0u);
    }
    if (tail)
       fill_tail_s16(res, true);
@@ -1528,6 +1597,9 @@ sgx_tex_encode_srgb16(struct sgx_resource *res)
 size_t
 sgx_tex_srgb16_stride(const struct pipe_resource *prsc)
 {
+   struct sgx_resource tmp;
+
+   prsc = &s16_layout((const struct sgx_resource *)prsc, &tmp)->base;
    return prsc->target == PIPE_TEXTURE_2D_ARRAY
              ? sgx_tex_size(prsc)
              : align64(sgx_tex_size(prsc), 4096);
@@ -1774,6 +1846,43 @@ sgx_tex_srgb_levels(const struct pipe_sampler_view *view,
  * holds, never rendered into; not a cube0, NPOT cube or program-picked
  * level (their own copies and paths) */
 DEBUG_GET_ONCE_BOOL_OPTION(sgx_no_srgb16, "SGX_NO_SRGB16", false)
+DEBUG_GET_ONCE_BOOL_OPTION(sgx_no_n16, "SGX_NO_N16", false)
+
+static bool
+n16_wrap(unsigned w, bool pot)
+{
+   return w == PIPE_TEX_WRAP_CLAMP_TO_EDGE ||
+          (pot && (w == PIPE_TEX_WRAP_REPEAT ||
+                   w == PIPE_TEX_WRAP_MIRROR_REPEAT));
+}
+
+/* A 16-bit norm texture read from its copy, which the TPU filters (one or
+ * two reads, not a read a channel and four taps each on the F32 planes): a
+ * 2D texture the CPU copy holds, never rendered into, at the levels the
+ * sampler walks.  Not CLAMP_TO_BORDER (the program's, on F32 texels), nor
+ * an NPOT one REPEAT or MIRRORED_REPEAT (0x0f's seam, below) */
+static bool
+n16_copy(const struct pipe_sampler_view *view,
+         const struct pipe_sampler_state *ss)
+{
+   const struct pipe_resource *prsc = view->texture;
+   const struct sgx_resource *res = (const struct sgx_resource *)prsc;
+   bool pot = util_is_power_of_two_or_zero(prsc->width0) &&
+              util_is_power_of_two_or_zero(prsc->height0);
+   struct pipe_sampler_view tv = *view;
+   struct sgx_resource tmp;
+
+   if (debug_get_option_sgx_no_n16() || !ss ||
+       sgx_screen(prsc->screen)->core->host_tiled ||
+       view->format != prsc->format || prsc->target != PIPE_TEXTURE_2D ||
+       view->target != PIPE_TEXTURE_2D || !res->texture || !res->data ||
+       res->shared || res->targeted || res->plane_format ||
+       !n16_wrap(ss->wrap_s, pot) || !n16_wrap(ss->wrap_t, pot))
+      return false;
+   tv.texture = (struct pipe_resource *)&s16_layout(res, &tmp)->base;
+   tv.format = tv.texture->format;
+   return !sgx_tex_level_select(view, ss) && !sgx_tex_level_select(&tv, ss);
+}
 
 bool
 sgx_tex_srgb16(const struct pipe_sampler_view *view,
@@ -1782,6 +1891,8 @@ sgx_tex_srgb16(const struct pipe_sampler_view *view,
    const struct pipe_resource *prsc = view->texture;
    const struct sgx_resource *res = (const struct sgx_resource *)prsc;
 
+   if (sgx_tex_n16_planes(prsc->format))
+      return n16_copy(view, ss);
    if (debug_get_option_sgx_no_srgb16() || !ss ||
        sgx_screen(prsc->screen)->core->host_tiled ||
        view->format != prsc->format ||
@@ -1816,11 +1927,11 @@ sgx_tex_srgb16(const struct pipe_sampler_view *view,
 }
 
 /* taps: the shader filters (sgx_tex_srgb_taps), so the TPU reads NEAREST;
- * s16: the decoded copy's plane 0 (sgx_tex_srgb16) */
+ * s16: the decoded copy's plane 0 (sgx_tex_srgb16), read as that T1 code */
 static void
 tex_words(const struct pipe_sampler_view *view,
           const struct pipe_sampler_state *sampler, uint32_t t[4], bool taps,
-          bool s16)
+          unsigned s16)
 {
    const struct pipe_resource *prsc = view->texture;
    const struct sgx_resource *res = (const struct sgx_resource *)prsc;
@@ -1832,7 +1943,7 @@ tex_words(const struct pipe_sampler_view *view,
     * (sgx_tex_rb_swap) still takes 0x0c on its own. */
    bool dchain = chain && sgx_tex_depth(prsc->format);
    unsigned fmt =
-      s16 ? 0x0f
+      s16 ? s16
       : (chain && !dchain) || sgx_tex_rb_swap(prsc)
          ? 0x0c
          : sgx_tex_format(prsc->format);
@@ -2014,11 +2125,24 @@ sgx_tex_words(const struct pipe_sampler_view *view,
               const struct pipe_sampler_state *sampler, uint32_t t[4],
               bool near, bool s16)
 {
+   if (s16 && sgx_tex_n16_planes(view->texture->format)) {
+      /* a 16-bit norm copy: an RGBA8 texture's layout, snorm16 pairs 0x10 */
+      struct pipe_sampler_view tv = *view;
+      struct sgx_resource tmp;
+      bool sn = util_format_is_snorm(view->texture->format);
+
+      tv.texture = (struct pipe_resource *)&s16_layout(
+                      (const struct sgx_resource *)view->texture, &tmp)
+                      ->base;
+      tv.format = tv.texture->format;
+      tex_words(&tv, sampler, t, false, sn ? 0x10 : 0x0f);
+      return;
+   }
    tex_words(view, sampler, t,
              !s16 && near &&
                 (sgx_tex_srgb_taps(view, sampler) ||
                  sgx_tex_srgb_levels(view, sampler)),
-             s16);
+             s16 ? 0x0f : 0);
 }
 
 /* A mipmapped view the TPU can't mipmap through, whose program picks the
@@ -2107,7 +2231,6 @@ sgx_tex_level_word(const struct pipe_sampler_view *view,
       alone.min_img_filter = alone.mag_img_filter = PIPE_TEX_FILTER_NEAREST;
    /* (the view itself is mipmapped: the shader filters it only as an sRGB
     * one's taps, sgx_tex_srgb_levels) */
-   tex_words(&one, &alone, t, near && sgx_tex_srgb_levels(view, sampler),
-             false);
+   tex_words(&one, &alone, t, near && sgx_tex_srgb_levels(view, sampler), 0);
    return t[w == 2 ? 3 : w];
 }
