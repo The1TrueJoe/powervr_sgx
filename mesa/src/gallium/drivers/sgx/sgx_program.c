@@ -1068,17 +1068,24 @@ out_color(const nir_variable *var, const struct sgx_varyings *fs_vary)
 
 /* the inputs the flat outputs read (*flat) and those the others and the
  * position read (*smooth); false when it can't tell.  skip_color: the
- * color source's output counts in neither */
+ * color source's output counts in neither.  pos: the position instead of
+ * the flat outputs in *flat */
+static bool
+out_picked(const nir_variable *var, const struct sgx_varyings *fs_vary, bool pos)
+{
+   return pos ? var->data.location == VARYING_SLOT_POS : out_flat(var, fs_vary);
+}
+
 static bool
 flat_deps(nir_shader *nir, const struct sgx_varyings *fs_vary,
-          bool skip_color, uint32_t *flat_out, uint32_t *smooth_out)
+          bool skip_color, bool pos, uint32_t *flat_out, uint32_t *smooth_out)
 {
    nir_function_impl *impl = nir_shader_get_entrypoint(nir);
    bool any = false;
 
    *flat_out = *smooth_out = 0;
    nir_foreach_shader_out_variable (var, nir)
-      any |= out_flat(var, fs_vary) && !(skip_color && out_color(var, fs_vary));
+      any |= out_picked(var, fs_vary, pos) && !(skip_color && out_color(var, fs_vary));
    if (!any || !impl)
       return false;
    nir_index_ssa_defs(impl);
@@ -1131,7 +1138,7 @@ flat_deps(nir_shader *nir, const struct sgx_varyings *fs_vary,
                      if (var->data.mode == nir_var_shader_out) {
                         if (skip_color && out_color(var, fs_vary))
                            ;
-                        else if (out_flat(var, fs_vary))
+                        else if (out_picked(var, fs_vary, pos))
                            flat |= m;
                         else
                            smooth |= m;
@@ -1186,7 +1193,7 @@ flat_only_inputs(nir_shader *nir, const struct sgx_varyings *fs_vary)
 {
    uint32_t flat, smooth;
 
-   if (!flat_deps(nir, fs_vary, false, &flat, &smooth) || (flat & smooth))
+   if (!flat_deps(nir, fs_vary, false, false, &flat, &smooth) || (flat & smooth))
       return 0;
    return flat;
 }
@@ -1202,44 +1209,25 @@ flat_only_inputs(nir_shader *nir, const struct sgx_varyings *fs_vary)
  * already right (SGX_DEBUG=noflatmixed: interpolated, as 0.2.x did).  Returns the copies' slots (flat_inputs), 0 when
  * it doesn't apply or fit 16 slots; vtx_fmt (zero-copy) gets the copies'
  * formats. */
+/* The program run twice, the second copy reading copies of the inputs in
+ * read (new attribute slots after the shader's own, from loc and slot:
+ * sgx_pipe_shader.flat_copy, which the draw fetches from another vertex of
+ * the primitive) and locals of its own.  first: the first copy's
+ * instructions.  Returns the copies' slots; vtx_fmt (zero-copy) gets their
+ * formats */
 static uint32_t
-copy_flat_inputs(nir_shader *nir, const struct sgx_varyings *fs_vary,
-                 struct sgx_pipe_shader *so, uint8_t *vtx_fmt)
+clone_reading_copies(nir_shader *nir, nir_function_impl *impl, uint32_t read,
+                     unsigned loc, unsigned slot, struct sgx_pipe_shader *so,
+                     uint8_t *vtx_fmt, struct set *first, void *mem)
 {
-   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
-   uint32_t flat, smooth, copies = 0;
-   unsigned loc = VERT_ATTRIB_GENERIC0, slot = 0, n = 0;
-
-   if (!impl || exec_list_length(&nir->functions) != 1 ||
-       !flat_deps(nir, fs_vary, true, &flat, &smooth) || !flat ||
-       !(flat & smooth))
-      return 0;
-   /* (globals would carry the first copy's stores into the second) */
-   nir_foreach_variable_with_modes (var, nir, nir_var_shader_temp) {
-      (void)var;
-      return 0;
-   }
-   nir_foreach_shader_in_variable (var, nir) {
-      unsigned k = glsl_count_attribute_slots(var->type, true);
-
-      loc = MAX2(loc, var->data.location + k);
-      if (var->name)
-         slot = MAX2(slot, var->data.driver_location + k);
-      if (BITFIELD_RANGE(var->data.driver_location, k) & flat)
-         n += k;
-   }
-   if (!n || slot + n > 16)
-      return 0;
-
-   void *mem = ralloc_context(NULL);
    struct hash_table *in_copy = _mesa_pointer_hash_table_create(mem);
    struct hash_table *remap = _mesa_pointer_hash_table_create(mem);
-   struct set *first = _mesa_pointer_set_create(mem);
+   uint32_t copies = 0;
 
    nir_foreach_shader_in_variable_safe (var, nir) {
       unsigned k = glsl_count_attribute_slots(var->type, true);
 
-      if (!(BITFIELD_RANGE(var->data.driver_location, k) & flat))
+      if (!(BITFIELD_RANGE(var->data.driver_location, k) & read))
          continue;
       nir_variable *c = nir_variable_create(nir, nir_var_shader_in, var->type,
                                             NULL);
@@ -1278,19 +1266,65 @@ copy_flat_inputs(nir_shader *nir, const struct sgx_varyings *fs_vary,
    nir_cf_reinsert(&second, nir_after_impl(impl));
 
    nir_foreach_block (block, impl) {
-      nir_foreach_instr_safe (instr, block) {
-         bool in_first = _mesa_set_search(first, instr);
-
-         if (instr->type == nir_instr_type_deref && !in_first) {
-            nir_deref_instr *d = nir_instr_as_deref(instr);
-            struct hash_entry *e = d->deref_type == nir_deref_type_var
-                                      ? _mesa_hash_table_search(in_copy, d->var)
-                                      : NULL;
-
-            if (e)
-               d->var = e->data;
+      nir_foreach_instr (instr, block) {
+         if (instr->type != nir_instr_type_deref || _mesa_set_search(first, instr))
             continue;
-         }
+         nir_deref_instr *d = nir_instr_as_deref(instr);
+         struct hash_entry *e = d->deref_type == nir_deref_type_var
+                                   ? _mesa_hash_table_search(in_copy, d->var)
+                                   : NULL;
+
+         if (e)
+            d->var = e->data;
+      }
+   }
+   return copies;
+}
+
+/* the slots after the shader's own inputs (*loc, *slot) and how many the
+ * inputs in read take; false where copies can't go: globals would carry
+ * the first copy's stores into the second */
+static bool
+copy_room(nir_shader *nir, uint32_t read, unsigned *loc, unsigned *slot,
+          unsigned *n)
+{
+   *loc = VERT_ATTRIB_GENERIC0;
+   *slot = *n = 0;
+   nir_foreach_variable_with_modes (var, nir, nir_var_shader_temp) {
+      (void)var;
+      return false;
+   }
+   nir_foreach_shader_in_variable (var, nir) {
+      unsigned k = glsl_count_attribute_slots(var->type, true);
+
+      *loc = MAX2(*loc, var->data.location + k);
+      if (var->name)
+         *slot = MAX2(*slot, var->data.driver_location + k);
+      if (BITFIELD_RANGE(var->data.driver_location, k) & read)
+         *n += k;
+   }
+   return *n && *slot + *n <= 16;
+}
+
+static uint32_t
+copy_flat_inputs(nir_shader *nir, const struct sgx_varyings *fs_vary,
+                 struct sgx_pipe_shader *so, uint8_t *vtx_fmt)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   uint32_t flat, smooth, copies;
+   unsigned loc, slot, n;
+
+   if (!impl || exec_list_length(&nir->functions) != 1 ||
+       !flat_deps(nir, fs_vary, true, false, &flat, &smooth) || !flat ||
+       !(flat & smooth) || !copy_room(nir, flat, &loc, &slot, &n))
+      return 0;
+
+   void *mem = ralloc_context(NULL);
+   struct set *first = _mesa_pointer_set_create(mem);
+
+   copies = clone_reading_copies(nir, impl, flat, loc, slot, so, vtx_fmt, first, mem);
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr_safe (instr, block) {
          if (instr->type != nir_instr_type_intrinsic ||
              nir_instr_as_intrinsic(instr)->intrinsic != nir_intrinsic_store_deref)
             continue;
@@ -1300,10 +1334,112 @@ copy_flat_inputs(nir_shader *nir, const struct sgx_varyings *fs_vary,
             continue;
          bool copied = out_flat(var, fs_vary) && !out_color(var, fs_vary);
 
-         if (copied == in_first)
+         if (copied == !!_mesa_set_search(first, instr))
             nir_instr_remove(instr);
       }
    }
+   nir_progress(true, impl, nir_metadata_none);
+   ralloc_free(mem);
+   NIR_PASS(_, nir, nir_opt_dce);
+   NIR_PASS(_, nir, nir_opt_dead_cf);
+   return copies;
+}
+
+/* A line draw's program knowing its line's other end (lower_line_clamp's
+ * exact form, sgx_nir.c): the program goes twice, the second copy reading
+ * copies of the inputs the position reads, which the draw fetches from the
+ * line's other vertex (flat_draw, sgx_pipe_shader.line_ends), and keeping
+ * only its position.  Then the line's minor axis is the one its window
+ * delta is the smaller in, and a minor coordinate in [0, 0.5) is reflected
+ * to 1 - v: the line in row or column 0 still, its pixels' diamonds as wide
+ * as before, where the hardware drops it whole; its major coordinates as
+ * they are.  k: the NDC of window 0 and 0.5 on x, then y (SGX_K_LINE,
+ * fill_consts).  gl_VertexID's input is copied as any other: the draw
+ * gathers it at the other vertex's index.  Returns the copies' slots, 0
+ * where it can't: more than 16 slots */
+static uint32_t
+copy_line_inputs(nir_shader *nir, struct sgx_pipe_shader *so, uint8_t *vtx_fmt,
+                 unsigned k)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_variable *pos = NULL;
+   uint32_t read, other_read, copies;
+   unsigned loc, slot, n;
+
+   nir_foreach_shader_out_variable (var, nir)
+      if (var->data.location == VARYING_SLOT_POS)
+         pos = var;
+   if (!impl || exec_list_length(&nir->functions) != 1 || !pos ||
+       pos->type != glsl_vec4_type() ||
+       !flat_deps(nir, NULL, false, true, &read, &other_read) ||
+       !copy_room(nir, read, &loc, &slot, &n))
+      return 0;
+
+   void *mem = ralloc_context(NULL);
+   struct set *first = _mesa_pointer_set_create(mem);
+   nir_variable *mine = nir_local_variable_create(impl, pos->type, "sgx_line_pos");
+   nir_variable *other = nir_local_variable_create(impl, pos->type, "sgx_line_other");
+
+   copies = clone_reading_copies(nir, impl, read, loc, slot, so, vtx_fmt, first, mem);
+   /* each copy's position into a local; the second copy's other outputs
+    * gone */
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr_safe (instr, block) {
+         bool in_first = _mesa_set_search(first, instr);
+
+         if (instr->type == nir_instr_type_deref) {
+            nir_deref_instr *d = nir_instr_as_deref(instr);
+
+            if (d->deref_type == nir_deref_type_var && d->var == pos) {
+               d->var = in_first ? mine : other;
+               d->modes = nir_var_function_temp;
+            } else if (d->deref_type != nir_deref_type_var &&
+                       d->deref_type != nir_deref_type_cast) {
+               d->modes = nir_deref_instr_parent(d)->modes;
+            }
+            continue;
+         }
+         if (in_first || instr->type != nir_instr_type_intrinsic ||
+             nir_instr_as_intrinsic(instr)->intrinsic != nir_intrinsic_store_deref)
+            continue;
+         nir_variable *var = nir_intrinsic_get_var(nir_instr_as_intrinsic(instr), 0);
+
+         if (var && var->data.mode == nir_var_shader_out)
+            nir_instr_remove(instr);
+      }
+   }
+
+   nir_builder b = nir_builder_at(nir_after_impl(impl));
+   nir_def *p = nir_load_var(&b, mine), *o = nir_load_var(&b, other), *c[4], *kk[4];
+
+   for (unsigned i = 0; i < 4; i++) {
+      c[i] = nir_channel(&b, p, i);
+      kk[i] = nir_load_uniform(&b, 1, 32, nir_imm_int(&b, 0), .base = k + i,
+                               .range = 1, .dest_type = nir_type_float32);
+   }
+   nir_def *ow = nir_channel(&b, o, 3), *zero = nir_imm_float(&b, 0.0f);
+   /* (both ends in front: a line crossing w = 0 is clipped first) */
+   nir_def *front = nir_iand(&b, nir_flt(&b, zero, c[3]), nir_flt(&b, zero, ow));
+   /* the window deltas, in NDC over each axis' (k1 - k0), half a pixel */
+   nir_def *dx = nir_fsub(&b, nir_fdiv(&b, c[0], c[3]),
+                          nir_fdiv(&b, nir_channel(&b, o, 0), ow));
+   nir_def *dy = nir_fsub(&b, nir_fdiv(&b, c[1], c[3]),
+                          nir_fdiv(&b, nir_channel(&b, o, 1), ow));
+   nir_def *x_major =
+      nir_fge(&b, nir_fmul(&b, nir_fabs(&b, dx), nir_fabs(&b, nir_fsub(&b, kk[3], kk[2]))),
+              nir_fmul(&b, nir_fabs(&b, dy), nir_fabs(&b, nir_fsub(&b, kk[1], kk[0]))));
+
+   for (unsigned a = 0; a < 2; a++) {
+      nir_def *lo = nir_fmul(&b, kk[2 * a], c[3]), *hi = nir_fmul(&b, kk[2 * a + 1], c[3]);
+      /* between them, either way round (a flipped y) */
+      nir_def *in_strip =
+         nir_fge(&b, nir_fmul(&b, nir_fsub(&b, c[a], lo), nir_fsub(&b, hi, c[a])), zero);
+      nir_def *minor = a ? x_major : nir_inot(&b, x_major);
+
+      c[a] = nir_bcsel(&b, nir_iand(&b, nir_iand(&b, in_strip, minor), front),
+                       nir_fsub(&b, nir_fmul_imm(&b, hi, 2.0), c[a]), c[a]);
+   }
+   nir_store_var(&b, pos, nir_vec(&b, c, 4), 0xf);
    nir_progress(true, impl, nir_metadata_none);
    ralloc_free(mem);
    NIR_PASS(_, nir, nir_opt_dce);
@@ -6379,6 +6515,14 @@ float_ints(const nir_shader *nir, const struct sgx_pipe_shader *so)
    return true;
 }
 
+/* a vertex program's position epilogues (compile_shader's pos_epi): the
+ * polygon offset's constant term (lower_poly_offset), a line draw's window
+ * clamp, a vertex alone (lower_line_clamp) or knowing its line's other end
+ * (copy_line_inputs) */
+#define SGX_POS_POLY_OFF   1u
+#define SGX_POS_LINE_CLAMP 2u
+#define SGX_POS_LINE_ENDS  4u /* (copy_line_inputs where it can) */
+
 static bool
 compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                     nir_shader *orig, const struct sgx_varyings *fs_vary,
@@ -6386,7 +6530,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                     uint32_t not_bgra, const uint8_t *vtx_fmt, bool points,
                     uint32_t depth, const uint8_t *compare, uint32_t ref_clamp,
                     uint32_t shadow_lin, uint32_t dep_mip,
-                    uint32_t es2_mag, bool cov, bool poly_offset,
+                    uint32_t es2_mag, bool cov, unsigned pos_epi,
                     bool as_floats)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
@@ -6434,7 +6578,8 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    /* list C kinds 0x10 and 0x11 (fill_consts): lowp colors pre-converted to
     * F16 and literals in SA, where libusc converts in a secondary program */
    opts.driver_consts = true;
-   opts.poly_offset = poly_offset ? SGX_K_POLYOFF : 0;
+   opts.poly_offset = pos_epi & SGX_POS_POLY_OFF ? SGX_K_POLYOFF : 0;
+   opts.line_clamp = pos_epi & (SGX_POS_LINE_CLAMP | SGX_POS_LINE_ENDS) ? SGX_K_LINE : 0;
    /* GLSL 1.30's integers, once the screen has them; a program whose
     * integers are floats' (float_ints) without them.  Its integer and
     * boolean uniforms still arrive as the screen's integer words */
@@ -6720,6 +6865,16 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
           !(sgx_drv_debug & SGX_DEBUG_NO_FLAT_MIXED))
          so->flat_inputs =
             copy_flat_inputs(nir, fs_vary, so, vtx_fmt ? opts.vtx_fmt : NULL);
+      /* a line draw's clamp knowing its line's other end where the program
+       * takes it (copy_line_inputs), else a vertex alone (lower_line_clamp):
+       * not with flat copies, which come from the provoking vertex */
+      so->line_ends = false;
+      if ((pos_epi & SGX_POS_LINE_ENDS) && !so->flat_inputs &&
+          (so->flat_inputs = copy_line_inputs(nir, so, vtx_fmt ? opts.vtx_fmt : NULL,
+                                              SGX_K_LINE))) {
+         so->line_ends = true;
+         opts.line_clamp = 0;
+      }
    }
    remap_legacy_varyings(nir, fs_vary);
    /* A scalar flat int read into a highp uint keeps two exact rows: that is
@@ -7365,7 +7520,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                uint32_t not_bgra, const uint8_t *vtx_fmt, bool points,
                uint32_t depth, const uint8_t *compare, uint32_t ref_clamp,
                uint32_t shadow_lin, uint32_t dep_mip,
-               uint32_t es2_mag, bool cov, bool poly_offset)
+               uint32_t es2_mag, bool cov, unsigned pos_epi)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
 
@@ -7378,12 +7533,12 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
           compile_shader_ints(ctx, so, orig, fs_vary, srgb, srgb_filter, swz,
                               not_bgra, vtx_fmt, points, depth, compare,
                               ref_clamp, shadow_lin, dep_mip, es2_mag, cov,
-                              poly_offset, true))
+                              pos_epi, true))
          return true;
       if (compile_shader_ints(ctx, so, orig, fs_vary, srgb, srgb_filter, swz,
                               not_bgra, vtx_fmt, points, depth, compare,
                               ref_clamp, shadow_lin, dep_mip, es2_mag, cov,
-                              poly_offset, false))
+                              pos_epi, false))
          return true;
       if (!so->sa_overflow)
          break;
@@ -7664,6 +7819,9 @@ struct tex_key {
    /* the vertex stage's: a program adding the polygon offset's constant term
     * (lower_poly_offset), the draw's rasterizer state */
    bool poly_off;
+   /* a line draw's window clamp: 1 a vertex alone, 2 knowing its line's
+    * other end (SGX_LINE_*) */
+   uint8_t line_clamp;
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
    uint32_t seamless;
    uint8_t seam_filt[SGX_K_TEXSIZE_UNITS];
@@ -8179,6 +8337,7 @@ tex_key_is(const struct sgx_pipe_shader *v, const struct tex_key *k)
           v->npot == k->npot && v->npot_lin == k->npot_lin &&
           v->npot_cube == k->npot_cube &&
           v->cube_strided == k->cube_strided && v->poly_off == k->poly_off &&
+          v->line_clamp == k->line_clamp &&
           v->ofs == k->ofs && v->ofs_lin == k->ofs_lin &&
           !memcmp(v->buf_fmt, k->buf_fmt, sizeof(k->buf_fmt));
 }
@@ -8231,6 +8390,7 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
    v->ofs = k->ofs;
    v->ofs_lin = k->ofs_lin;
    v->poly_off = k->poly_off;
+   v->line_clamp = k->line_clamp;
    memcpy(v->buf_fmt, k->buf_fmt, sizeof(k->buf_fmt));
 }
 
@@ -8240,7 +8400,7 @@ tex_key_set(struct sgx_pipe_shader *v, const struct tex_key *k)
 static struct sgx_pipe_shader *
 vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
        const struct sgx_pipe_shader *fs, const uint8_t *vtx_fmt, bool points,
-        bool clip_halfz, bool poly_off)
+        bool clip_halfz, bool poly_off, unsigned line_clamp)
 {
    static const uint8_t f32x4[16];
    const struct sgx_varyings *vary = fs && fs->vary ? fs->vary : vs->vary;
@@ -8257,11 +8417,12 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    points = points && vs->writes_psize;
    if ((!vs->vary || !vary || same_varyings(vs->vary, vary)) &&
         !memcmp(vtx_fmt, f32x4, sizeof(f32x4)) && !points && !tex &&
-        !clip_halfz && !poly_off)
+        !clip_halfz && !poly_off && !line_clamp)
       return vs;
    if (!tex)
       memset(&k, 0, sizeof(k));
    k.poly_off = poly_off;
+   k.line_clamp = line_clamp;
    for (unsigned i = 0; i < ARRAY_SIZE(vs->variants_vs); i++) {
       struct sgx_pipe_shader *v = vs->variants_vs[i];
 
@@ -8286,7 +8447,11 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    if (!compile_shader(ctx, *slot, vs->nir, fs ? fs->vary : NULL, k.srgb,
                        k.srgb_filter, k.swz, k.not_bgra, vtx_fmt, points,
                        k.depth, k.compare, k.ref_clamp, k.shadow_lin, 0,
-                       k.es2_mag, false, poly_off) ||
+                       k.es2_mag, false,
+                       (poly_off ? SGX_POS_POLY_OFF : 0) |
+                          (line_clamp == SGX_LINE_ENDS   ? SGX_POS_LINE_ENDS
+                           : line_clamp == SGX_LINE_ALONE ? SGX_POS_LINE_CLAMP
+                                                          : 0)) ||
        !(*slot)->prog.code) {
       FREE((*slot)->vary);
       FREE(*slot);
@@ -8531,7 +8696,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
 struct sgx_pipe_shader *
 sgx_vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
            const struct sgx_pipe_shader *fs, const uint8_t *vtx_fmt,
-            bool points, bool clip_halfz, bool poly_off)
+            bool points, bool clip_halfz, bool poly_off, unsigned line_clamp)
 {
    static const uint8_t f32x4[16];
    const uint8_t *fmt = vtx_fmt ? vtx_fmt : f32x4;
@@ -8541,9 +8706,10 @@ sgx_vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
        ctx->vs_memo.vs == vs && ctx->vs_memo.fs == fs &&
         ctx->vs_memo.points == points && ctx->vs_memo.clip_halfz == clip_halfz &&
         ctx->vs_memo.poly_off == poly_off &&
+        ctx->vs_memo.line_clamp == line_clamp &&
         !memcmp(ctx->vs_memo.vtx_fmt, fmt, sizeof(ctx->vs_memo.vtx_fmt)))
        return ctx->vs_memo.out;
-   v = vs_for(ctx, vs, fs, vtx_fmt, points, clip_halfz, poly_off);
+   v = vs_for(ctx, vs, fs, vtx_fmt, points, clip_halfz, poly_off, line_clamp);
    /* (the counter after the lookup: a variant it compiled may have ended
     * another) */
    ctx->vs_memo.gen = ctx->vs_gen;
@@ -8552,6 +8718,7 @@ sgx_vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    ctx->vs_memo.points = points;
    ctx->vs_memo.clip_halfz = clip_halfz;
    ctx->vs_memo.poly_off = poly_off;
+   ctx->vs_memo.line_clamp = line_clamp;
    memcpy(ctx->vs_memo.vtx_fmt, fmt, sizeof(ctx->vs_memo.vtx_fmt));
    ctx->vs_memo.out = v;
    return v;

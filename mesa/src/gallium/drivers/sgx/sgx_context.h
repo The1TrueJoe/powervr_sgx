@@ -141,6 +141,10 @@ static_assert(SGX_K_POLYOFF < SGX_K_RT_SIZE && SGX_K_RT_SIZE + 2 <= SGX_K_SIZE,
 /* and its LINEAR border weights' constants (lower_border): -w, 0.5 + w / 2
  * for s, then for t, w the base level's size */
 #define SGX_K_BORDER_W     2704
+/* a line draw's window clamp (sgx_program.c copy_line_inputs, the
+ * compiler's lower_line_clamp): the NDC of window x 0 and 0.5, then of
+ * window y, floats from the viewport */
+#define SGX_K_LINE         2768
 
 /* the sample coverage emulation's floats (sgx_program.c lower_coverage): the
  * draw's sample mask, a float a bit of the emulated 2x2 lattice
@@ -178,9 +182,10 @@ static_assert(SGX_K_TBO + SGX_K_SIZE_UNITS <= SGX_K_NPOT &&
               "the NPOT levels after the buffer textures, under the limit");
 static_assert(SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS <= SGX_K_BORDER &&
                  SGX_K_BORDER + 4 * SGX_K_BORDER_UNITS <= SGX_K_BORDER_W &&
-                 SGX_K_BORDER_W + 4 * SGX_K_BORDER_UNITS <= SGX_MAX_CONST_K,
-              "the border colors and weights after the NPOT levels, under the "
-              "limit");
+                 SGX_K_BORDER_W + 4 * SGX_K_BORDER_UNITS <= SGX_K_LINE &&
+                 SGX_K_LINE + 4 <= SGX_MAX_CONST_K,
+              "the border colors and weights after the NPOT levels, then the "
+              "line clamp, under the limit");
 
 /* a fragment program's dependent samples, and their texture state blocks
  * (the compiler's sgx_sample_info.state: one per way a unit is read, 4 SA
@@ -246,6 +251,10 @@ struct sgx_pipe_shader {
    /* vertex: a slot's source slot + 1 when it is a copy of an input a flat
     * output reads (sgx_program.c copy_flat_inputs), else 0 */
    uint8_t flat_copy[16];
+   /* vertex, a line draw's: flat_inputs are the copies the position reads,
+    * taken from the line's other vertex, not the provoking one
+    * (sgx_program.c copy_line_inputs) */
+   bool line_ends;
    /* vertex: transform feedback's slot input (attribute slot + 1, 0: no
     * capture), which the draw fills with each captured vertex's number,
     * and the capture's dwords per vertex per buffer */
@@ -450,6 +459,10 @@ struct sgx_pipe_shader {
    /* vertex: a variant adding the polygon offset's constant term to the
     * position (lower_poly_offset) */
    bool poly_off;
+   /* vertex: a line draw's variant moving a window x or y in [0, 0.5) out
+    * of the strip the hardware drops, SGX_LINE_ALONE or SGX_LINE_ENDS
+    * (sgx_program.h) */
+   uint8_t line_clamp;
    /* the format of the buffer texture bound to each unit, which texelFetch
     * unpacks (lower_tbo); PIPE_FORMAT_NONE: none, which reads 0 */
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
@@ -599,8 +612,12 @@ struct sgx_context {
       const void *vs, *fs;
       uint8_t vtx_fmt[16];
        bool points, clip_halfz, poly_off;
+      uint8_t line_clamp;
       void *out;
    } vs_memo;
+   /* the draw's flat inputs come from each line's other vertex, not the
+    * provoking one (sgx_pipe_shader.line_ends): flat_draw, spill_draw */
+   bool flat_ends;
    unsigned rt_index;
    /* one past the highest view bound to the fragment and vertex stages */
    unsigned n_views, n_vs_views;
