@@ -973,6 +973,74 @@ tile16_words(uint8_t *d, const uint8_t *s, size_t stride, uint32_t set,
    }
 }
 
+/* A depth chain's level (sgx_tex_word_chain), one F32 a texel: unpacked t rows
+ * at a time, and a twiddled tile the box covers whole put together on
+ * the stack and written in one go, as copy_rect_s writes color tiles (a texel
+ * at a time into the write-combined heap was five times slower) */
+static void
+depth_chain_rect(const struct pipe_resource *prsc, unsigned w, unsigned h,
+                 const uint8_t *src, size_t src_stride, unsigned cbpp,
+                 uint8_t *dst, unsigned x0, unsigned y0, unsigned x1,
+                 unsigned y1)
+{
+   if (!twiddled(w, h)) {
+      size_t pitch = (size_t)sgx_tex_row_pitch(prsc, w, h) * 4;
+
+      for (unsigned y = y0; y < y1; y++)
+         util_format_unpack_z_float(
+            prsc->format, (float *)(dst + y * pitch) + x0,
+            src + y * src_stride + (size_t)x0 * cbpp, x1 - x0);
+      return;
+   }
+
+   unsigned n = MIN3(util_logbase2(w), util_logbase2(h), util_logbase2(TILE)),
+            t = 1u << n;
+   uint32_t spread[TILE];
+   float tile[TILE * TILE];
+   /* t rows of up to BAND_TILES tiles across, unpacked a row a call */
+#define BAND_TILES 16u
+   float band[TILE * BAND_TILES * TILE];
+
+   for (unsigned i = 0; i < t; i++) {
+      spread[i] = 0;
+      for (unsigned b = 0; b < n; b++)
+         spread[i] |= (i >> b & 1) << (2 * b);
+   }
+   for (unsigned ty = y0 >> n; ty <= (y1 - 1) >> n; ty++) {
+      unsigned by = ty << n, ya = MAX2(by, y0), yb = MIN2(by + t, y1);
+
+      for (unsigned cx = x0, ce; cx < x1; cx = ce) {
+         unsigned bw;
+
+         ce = MIN2(((cx >> n) + BAND_TILES) << n, x1);
+         bw = ce - cx;
+         for (unsigned y = ya; y < yb; y++)
+            util_format_unpack_z_float(prsc->format, band + (y - by) * bw,
+                                       src + y * src_stride + (size_t)cx * cbpp,
+                                       bw);
+         for (unsigned tx = cx >> n; tx <= (ce - 1) >> n; tx++) {
+            unsigned bx = tx << n;
+            float *d =
+               (float *)(dst + tile_at(prsc, w, h, n, tx, ty) * t * t * 4);
+            bool whole = bx >= x0 && by >= y0 && bx + t <= x1 && by + t <= y1;
+            unsigned xa = MAX2(bx, cx), xb = MIN2(bx + t, ce);
+            float *out = whole ? tile : d;
+
+            for (unsigned y = ya; y < yb; y++) {
+               const float *r = band + (y - by) * bw;
+               uint32_t sy = spread[y - by];
+
+               for (unsigned x = xa; x < xb; x++)
+                  out[sy | spread[x - bx] << 1] = r[x - cx];
+            }
+            if (whole)
+               memcpy(d, tile, (size_t)t * t * 4);
+         }
+      }
+   }
+#undef BAND_TILES
+}
+
 /* Copy the box x0..x1, y0..y1 of a level from the CPU copy into the texture
  * heap.  The heap is write-combined: a twiddled tile the box covers whole is
  * put together on the stack and written in one go, only partly covered tiles
@@ -1008,16 +1076,8 @@ copy_rect_s(struct sgx_resource *res, unsigned level, int plane,
       return;
    if (sgx_tex_depth(prsc->format)) {
       if (sgx_tex_word_chain(prsc)) {
-         /* a chain's level: each texel at its own index (word_index) */
-         for (unsigned y = y0; y < y1; y++)
-            for (unsigned x = x0; x < x1; x++) {
-               float f;
-
-               util_format_unpack_z_float(prsc->format, &f,
-                                          src + y * src_stride +
-                                             (size_t)x * cbpp, 1);
-               memcpy(dst + word_index(prsc, w, h, x, y) * 4, &f, 4);
-            }
+         depth_chain_rect(prsc, w, h, src, src_stride, cbpp, dst, x0, y0, x1,
+                          y1);
       } else {
          size_t pitch = (size_t)depth_pitch(w) * 4;
 
