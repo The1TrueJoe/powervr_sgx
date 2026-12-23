@@ -3777,8 +3777,11 @@ group_slots(struct sgx_ctx *c)
  *
  * The instance that decides the group's branches decides this one too: while
  * its own flag is set the answer is yes for all four, so they branch past the
- * memory (mark_helpers keeps that flag right on a helper instance too). A
- * loop whose four run alike then shares flags once, when it ends */
+ * memory. It tests a copy that only the valid instances make (skipinv) over a
+ * 0 that all make, so a helper or discarded instance that decides reads 0 and
+ * takes the memory vote. The copy and the test are noskip from the start, so
+ * mark_helpers leaves the flag's own instructions skipinv. A loop whose four
+ * run alike then shares flags once, when it ends */
 static unsigned new_label(struct sgx_ctx *c);
 static void emit_label(struct sgx_ctx *c, unsigned l);
 static void emit_br(struct sgx_ctx *c, unsigned l, unsigned pred);
@@ -3800,10 +3803,15 @@ emit_quad_vote_any(struct sgx_ctx *c, nir_intrinsic_instr *in,
    emit_runs(c, SGX_OP_MOV, 1, f, 1, fs, &NOF, 0);
    int skip = -1;
    if (!sgx_debug(c, SGX_DBG_NO_VOTE_SKIP)) {
+      unsigned own = new_vreg(c, 1);
       struct sgx_ref dd[4] = {vref(d, 0)}, ds[1][4] = {{ref(SGX_F_K, ~0u)}};
+      struct sgx_ref od[4] = {vref(own, 0)}, oz[1][4] = {{ref(SGX_F_K, 0)}};
       emit_runs(c, SGX_OP_MOV, 1, dd, 1, ds, &NOF, 0);
+      emit_runs(c, SGX_OP_MOV, 1, od, 1, oz, &NOF, 0);
+      list_last_entry(&c->ins, struct sgx_ins, link)->noskip = true;
+      emit_runs(c, SGX_OP_MOV, 1, od, 1, fs, &NOF, 0);
       skip = new_label(c);
-      emit_test(c, 0, f[0], f[0], 0x30, 20);
+      emit_test(c, 0, od[0], od[0], 0x30, 20)->noskip = true;
       emit_br(c, skip, 5);
    }
    struct list_head *last = c->ins.prev;
