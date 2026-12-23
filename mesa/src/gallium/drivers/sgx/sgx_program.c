@@ -1425,16 +1425,18 @@ copy_line_inputs(nir_shader *nir, struct sgx_pipe_shader *so, uint8_t *vtx_fmt,
                           nir_fdiv(&b, nir_channel(&b, o, 0), ow));
    nir_def *dy = nir_fsub(&b, nir_fdiv(&b, c[1], c[3]),
                           nir_fdiv(&b, nir_channel(&b, o, 1), ow));
-   nir_def *x_major =
-      nir_fge(&b, nir_fmul(&b, nir_fabs(&b, dx), nir_fabs(&b, nir_fsub(&b, kk[3], kk[2]))),
-              nir_fmul(&b, nir_fabs(&b, dy), nir_fabs(&b, nir_fsub(&b, kk[1], kk[0]))));
+   nir_def *wx = nir_fmul(&b, nir_fabs(&b, dx), nir_fabs(&b, nir_fsub(&b, kk[3], kk[2])));
+   nir_def *wy = nir_fmul(&b, nir_fabs(&b, dy), nir_fabs(&b, nir_fsub(&b, kk[1], kk[0])));
+   /* a diagonal (a tie) has no minor axis and draws as it is (glcts
+    * KHR-GL30.clip_distance.functional's, corner to corner) */
+   nir_def *major[2] = {nir_flt(&b, wy, wx), nir_flt(&b, wx, wy)};
 
    for (unsigned a = 0; a < 2; a++) {
       nir_def *lo = nir_fmul(&b, kk[2 * a], c[3]), *hi = nir_fmul(&b, kk[2 * a + 1], c[3]);
       /* between them, either way round (a flipped y) */
       nir_def *in_strip =
          nir_fge(&b, nir_fmul(&b, nir_fsub(&b, c[a], lo), nir_fsub(&b, hi, c[a])), zero);
-      nir_def *minor = a ? x_major : nir_inot(&b, x_major);
+      nir_def *minor = major[!a];
 
       c[a] = nir_bcsel(&b, nir_iand(&b, nir_iand(&b, in_strip, minor), front),
                        nir_fsub(&b, nir_fmul_imm(&b, hi, 2.0), c[a]), c[a]);
