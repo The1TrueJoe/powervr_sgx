@@ -29,6 +29,9 @@
  *             (fails), blue at 0.4 over the left half.  Left blue, right
  *             black.
  *   gone      A2: clear, delete it, then the fold case again (no crash).
+ *   upload    A2: clear red, glTexSubImage2D green into its left half, B:
+ *             a quad sampling A2.  Left green, right red.  Then all of A2
+ *             green: all green.
  *
  * Before each clear of A that the driver may hold, a draw into B ends A's
  * render (away): a clear into a render being recorded is never held.
@@ -288,6 +291,31 @@ round_(void)
    quad(0, -1, 1, 1, 0, 0x00ff00, false);
    probe("gone", L, B, 0xff0000);
    probe("gone", R, B, 0x00ff00);
+
+   /* upload: a part, then all of a target with a held clear */
+   for (int all = 0; all < 2; all++) {
+      const char *n = all ? "upload all" : "upload";
+      static unsigned char g[SZ * SZ * 4];
+
+      for (int i = 0; i < SZ * SZ; i++) {
+         g[4 * i] = g[4 * i + 2] = 0;
+         g[4 * i + 1] = g[4 * i + 3] = 0xff;
+      }
+      a2 = mk_tex();
+      f2 = mk_fb(a2);
+      away();
+      glBindFramebuffer(GL_FRAMEBUFFER, f2);
+      clear(0xff0000, 1, GL_COLOR_BUFFER_BIT);
+      glBindTexture(GL_TEXTURE_2D, a2);
+      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, all ? SZ : SZ / 2, SZ, GL_RGBA,
+                      GL_UNSIGNED_BYTE, g);
+      bind(fb, false);
+      quad(-1, -1, 1, 1, 0, 0, true);
+      probe(n, L, B, 0x00ff00);
+      probe(n, R, T, all ? 0x00ff00 : 0xff0000);
+      glDeleteFramebuffers(1, &f2);
+      glDeleteTextures(1, &a2);
+   }
 }
 
 int

@@ -673,7 +673,7 @@ struct sgx_context {
       unsigned fl_switch_clear; /* of the switches, of a frame of clears only */
       /* lazy clears: held, then started a render into their target, were
        * cleared again before that, or made a render of their own */
-      unsigned lz_held, lz_folded, lz_replaced, lz_alone;
+      unsigned lz_held, lz_folded, lz_replaced, lz_alone, lz_dropped;
       unsigned zs_kept; /* depth/stencil unbound, the frame kept */
       /* depth textures a draw sampled in their ZLS buffer, or copied there
        * first, on the GPU or the CPU (sgx_resource_zls_for_sampling) */
@@ -834,6 +834,8 @@ bool sgx_draw_begin_frame(struct sgx_context *ctx);
 void sgx_lazy_apply(struct sgx_context *ctx, struct sgx_resource *res);
 void sgx_lazy_apply_all(struct sgx_context *ctx);
 void sgx_lazy_forget(struct sgx_screen *screen, struct sgx_resource *res);
+void sgx_lazy_overwrite(struct sgx_context *ctx, struct sgx_resource *res,
+                        bool whole);
 /* a stage's constant buffer 0, or NULL */
 const void *sgx_draw_constants(struct sgx_context *ctx, mesa_shader_stage stage);
 /* a compiled shader's SA image: block[base + slot] its constants' words */

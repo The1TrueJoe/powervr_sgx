@@ -2413,9 +2413,15 @@ sgx_texture_subdata(struct pipe_context *pctx, struct pipe_resource *prsc,
    struct sgx_context *ctx = sgx_context(pctx);
    struct sgx_resource *res = sgx_resource(prsc);
    uint64_t t = ctx->stats.on ? os_time_get_nano() : 0;
+   bool direct;
+
+   /* a held clear of it (sgx_draw.c) first: the direct write below doesn't
+    * map, so nothing else would */
+   sgx_lazy_overwrite(ctx, res, !level && !box->z && box->depth == 1 &&
+                                   whole_level(res, 0, box));
    /* a part of a level only on an idle texture without spares: a spare's
     * catch-up would read it back from the device (a hot atlas, a lightmap) */
-   bool direct = !(sgx_drv_debug & SGX_DEBUG_NO_DIRECT_UPLOAD) &&
+   direct = !(sgx_drv_debug & SGX_DEBUG_NO_DIRECT_UPLOAD) &&
                  sgx_tex_direct_ok(res, level, box) && !res->rendered &&
                  sgx_recording(ctx) != res && ctx->vol_target != prsc &&
                  stride >= (unsigned)box->width * 4 &&
