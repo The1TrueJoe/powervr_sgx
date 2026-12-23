@@ -595,6 +595,8 @@ void pvrsgx_reset(struct pvrsgx_device *sdev, bool recovery)
 		return;
 	}
 	unit_clocks_auto(sdev);
+	if (sdev->family->core == PVRSGX_CORE_SGX544)
+		sgx_wr(sdev, SGX_OCP_DEBUG_CONFIG, SGX_OCP_DEBUG_CONFIG_INT_BYPASS_FLAG);
 	soft_reset(sdev, true);
 	reset_sleep(sdev);
 
