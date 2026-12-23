@@ -1354,8 +1354,9 @@ copy_flat_inputs(nir_shader *nir, const struct sgx_varyings *fs_vary,
  * to 1 - v: the line in row or column 0 still, its pixels' diamonds as wide
  * as before, where the hardware drops it whole; its major coordinates as
  * they are.  k: the NDC of window 0 and 0.5 on x, then y (SGX_K_LINE,
- * fill_consts).  Returns the copies' slots, 0 where it can't: gl_VertexID
- * or more than 16 slots */
+ * fill_consts).  gl_VertexID's input is copied as any other: the draw
+ * gathers it at the other vertex's index.  Returns the copies' slots, 0
+ * where it can't: more than 16 slots */
 static uint32_t
 copy_line_inputs(nir_shader *nir, struct sgx_pipe_shader *so, uint8_t *vtx_fmt,
                  unsigned k)
@@ -1371,7 +1372,6 @@ copy_line_inputs(nir_shader *nir, struct sgx_pipe_shader *so, uint8_t *vtx_fmt,
    if (!impl || exec_list_length(&nir->functions) != 1 || !pos ||
        pos->type != glsl_vec4_type() ||
        !flat_deps(nir, NULL, false, true, &read, &other_read) ||
-       (so->vertex_id_slot && (read >> (so->vertex_id_slot - 1) & 1)) ||
        !copy_room(nir, read, &loc, &slot, &n))
       return 0;
 

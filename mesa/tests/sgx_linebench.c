@@ -273,7 +273,7 @@ int main(int argc, char **argv)
    }
    double tt = clk(CLOCK_MONOTONIC) - t0, ct = clk(CLOCK_PROCESS_CPUTIME_ID) - c0;
    /* the whole frame's FNV-1a, and the pixels lit in its bottom row and
-    * left column (the lines from the strips) */
+    * left column (the lines from the strips: blue, which every line adds) */
    unsigned char *img = malloc((size_t)w * h * 4);
    uint32_t hash = 2166136261u;
    int row0 = 0, col0 = 0;
@@ -282,9 +282,9 @@ int main(int argc, char **argv)
       for (size_t i = 0; i < (size_t)w * h * 4; i++)
          hash = (hash ^ img[i]) * 16777619u;
       for (int x = 0; x < w; x++)
-         row0 += img[(size_t)x * 4] || img[(size_t)x * 4 + 1];
+         row0 += img[(size_t)x * 4 + 2] != 0;
       for (int y = 0; y < h; y++)
-         col0 += img[(size_t)y * w * 4] || img[(size_t)y * w * 4 + 1];
+         col0 += img[(size_t)y * w * 4 + 2] != 0;
       free(img);
    }
    printf("%.3f ms a frame, %.3f CPU ms a frame, bottom row %d lit, left column %d lit, "
