@@ -16,6 +16,10 @@ field of its own:
 Desktop GL keeps its own entries (gl_FragDepth and CLAMP_TO_BORDER are
 core there, ARB_depth_texture stays dummy_true).
 
+The standalone compiler's context (standalone_scaffolding.cpp) sets the
+three fields, so it still accepts #extension GL_EXT_frag_depth as it did
+through dummy_true.
+
 --- a/src/gallium/include/pipe/p_defines.h
 +++ b/src/gallium/include/pipe/p_defines.h
 @@ -867,6 +867,10 @@
@@ -134,3 +138,16 @@ core there, ARB_depth_texture stays dummy_true).
     EXT_CAP(OES_texture_float_linear,         texture_float_linear);
     EXT_CAP(OES_texture_half_float_linear,    texture_half_float_linear);
     EXT_CAP(OES_texture_view,                 sampler_view_target);
+--- a/src/compiler/glsl/standalone_scaffolding.cpp
++++ b/src/compiler/glsl/standalone_scaffolding.cpp
+@@ -240,6 +240,10 @@
+    ctx->Extensions.OES_EGL_image_external = true;
+    ctx->Extensions.OES_standard_derivatives = true;
+    ctx->Extensions.OES_texture_3D = true;
++   /* what dummy_true gave them before they had fields of their own */
++   ctx->Extensions.EXT_frag_depth = true;
++   ctx->Extensions.OES_depth_texture = true;
++   ctx->Extensions.OES_texture_border_clamp = true;
+ 
+    ctx->Extensions.EXT_gpu_shader4 = true;
+    ctx->Extensions.EXT_shader_integer_mix = true;
