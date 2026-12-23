@@ -534,7 +534,7 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
    /* held clears (lazy_hold): another target's of this depth/stencil buffer
     * is done first; this target's starts the render, which then loads
     * neither the color nor a depth/stencil buffer it clears */
-   struct sgx_lazy_clear fold = {0};
+   struct sgx_lazy_clear fold;
    bool folding = false;
 
    if (screen->n_lazy) {
@@ -4532,10 +4532,13 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
    /* (up to the highest unit bound, not every slot: a draw looked at all
     * 128 of each, 15% of this function's own time in Quake 3) */
    /* and held clears of textures it samples (lazy_hold), first */
+   bool lazy = sgx_screen(pctx->screen)->n_lazy;
+
    for (unsigned i = 0; i < ctx->n_views; i++) {
       if (ctx->views[i] && ctx->views[i]->texture &&
           ctx->views[i]->target != PIPE_BUFFER) {
-         sgx_lazy_apply(ctx, sgx_resource(ctx->views[i]->texture));
+         if (lazy)
+            sgx_lazy_apply(ctx, sgx_resource(ctx->views[i]->texture));
          sgx_resource_zls_for_sampling(ctx,
                                        sgx_resource(ctx->views[i]->texture));
       }
@@ -4543,7 +4546,8 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
    for (unsigned i = 0; i < ctx->n_vs_views; i++) {
       if (ctx->vs_views[i] && ctx->vs_views[i]->texture &&
           ctx->vs_views[i]->target != PIPE_BUFFER) {
-         sgx_lazy_apply(ctx, sgx_resource(ctx->vs_views[i]->texture));
+         if (lazy)
+            sgx_lazy_apply(ctx, sgx_resource(ctx->vs_views[i]->texture));
          sgx_resource_zls_for_sampling(ctx,
                                        sgx_resource(ctx->vs_views[i]->texture));
       }
