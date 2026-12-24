@@ -8,14 +8,14 @@
  * the level and samples it as a texture of its own.
  *  1. every texel of every level of NPOT 2D chains (RGBA8, L8, RGB565,
  *     float luminance: an R32F texture's strided rows), each texel a value
- *     of its own, drawn at its centre with NEAREST_MIPMAP_NEAREST in a
+ *     of its own, drawn at its center with NEAREST_MIPMAP_NEAREST in a
  *     viewport of the level's size;
  *  2. NEAREST_MIPMAP_LINEAR with a bias at the base level's size, each
- *     level one colour (RGBA8, and L8, whose level the program picks): a
+ *     level one color (RGBA8, and L8, whose level the program picks): a
  *     uniform bias between two levels, then a bias that changes across the
  *     quad (a varying: the per-quad path), every pixel against the blend of
  *     the two levels its LOD falls between;
- *  3. an NPOT volume (OES_texture_3D), each level one colour, every level
+ *  3. an NPOT volume (OES_texture_3D), each level one color, every level
  *     drawn in a viewport of its size;
  *  4. rendering into each level of an NPOT RGBA8 chain (a flat chain:
  *     sgx_tex_flat_chain), a full pass then a half one, so the second reads
@@ -138,7 +138,7 @@ gl_level(unsigned w, unsigned h, unsigned vw, unsigned vh, unsigned n)
    return k < n ? k : n - 1;
 }
 
-/* the texel of level k a pixel centre of a level-sized viewport reads */
+/* the texel of level k a pixel center of a level-sized viewport reads */
 static unsigned
 coord_at(unsigned x, unsigned vw, unsigned n)
 {
@@ -451,7 +451,7 @@ check_volume(unsigned w, unsigned h, unsigned d)
    return bad != 0;
 }
 
-/* each level of an NPOT RGBA8 chain drawn into: all of it in a's colour,
+/* each level of an NPOT RGBA8 chain drawn into: all of it in a's color,
  * then its left half in b's in a second render (the right half loaded
  * back), each level read back through the sampler; then level 0 drawn and
  * the rest generated from it */

@@ -1,6 +1,6 @@
 # QuakeSpasm 0.97 alias models (r_alias.c), desktop built-ins as plain
 # varyings and uniforms: an alpha test a uniform gates, between the sample and
-# the colour; _rgb with the sample's alpha 1 (an RGB skin's view swizzle),
+# the color; _rgb with the sample's alpha 1 (an RGB skin's view swizzle),
 # where the discard folds away
 @frag alias
 precision highp float;

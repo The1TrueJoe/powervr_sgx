@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# lanes of gl_Position written from p, as a bitmask x=1 y=2 z=4 w=8, word 0
+mask=0x0f d_all.txt 0
+mask=0x03 d_xy.txt 0
+mask=0x0c d_zw.txt 0
+mask=0x05 d_xz.txt 0
+mask=0x0a d_yw.txt 0
+mask=0x09 d_xw.txt 0
+mask=0x06 d_yz.txt 0

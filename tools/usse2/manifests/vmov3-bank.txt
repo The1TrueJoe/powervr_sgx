@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# gl_Position = <source>: 0=attribute pa0, 1=uniform sa, word 0
+bank=0 b_attr.txt 0
+bank=1 b_uni.txt 0

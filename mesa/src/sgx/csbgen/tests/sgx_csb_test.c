@@ -57,6 +57,8 @@ test_vdm(void)
          d.prim = SGX_VDMCTRL_PRIM_TRIANGLES;
          d.index_count = 3);
    CHECK(VDMCTRL_INDEX_LIST0, 0x90c00004, d, d.fan = true; d.index_count = 4);
+   CHECK(VDMCTRL_INDEX_LIST0, 0x85c0000c, d, d.prim = SGX_VDMCTRL_PRIM_LINES;
+         d.adjacency = true; d.index_count = 12);
    CHECK(VDMCTRL_INDEX_LIST1, 0x3e517004, d,
          d.index_addr = SGX_DEV_ADDR(0x3e517004));
    CHECK(VDMCTRL_INDEX_LIST2, 0xf0000000, d, d.batch = 15);

@@ -20,7 +20,9 @@ umask 022
 R=/tmp/results M=/run/live/medium
 PROG=$M/kit-progress.txt
 T=/usr/local/lib/kit
-FW=/lib/firmware/powervr_sgx/sgx545_ukernel.bin
+# the .usse name; a firmware package older than it has only the deprecated one
+FW=/lib/firmware/powervr_sgx/sgx545.usse
+[ -e "$FW" ] || FW=/lib/firmware/powervr_sgx/sgx545_ukernel.bin
 CMD=${KIT_CMDLINE:-$(cat /proc/cmdline)}
 has() { [[ " $CMD " == *" $1 "* ]]; }
 mkdir -p "$R/screenshots"
@@ -114,7 +116,7 @@ s_system() {
 			printf '%s: %s\n' "$f" "$(cat /sys/class/dmi/id/$f 2>/dev/null)"
 		done
 		[ -d /sys/firmware/efi ] && echo "boot: UEFI" || echo "boot: BIOS"
-		dpkg-query -W linux-image-* sgx545-firmware mesa-sgx 2>/dev/null
+		dpkg-query -W linux-image-* powervr-sgx-firmware mesa-sgx 2>/dev/null
 	} > "$R/system.txt"
 	cp /proc/cpuinfo "$R/cpuinfo.txt"
 	cp /proc/meminfo "$R/meminfo.txt"
@@ -126,7 +128,7 @@ s_system() {
 	rw=$(lsblk -dno NAME,RO,TRAN | awk '$3 != "usb" && $2 == "0" && $1 !~ /^(loop|ram|zram|sr)/ {print $1}' | xargs)
 	if [ -z "$rw" ]; then result PASS "internal disks are read-only"; else result FAIL "internal disks are read-only ($rw is not)"; fi
 	# the packages docs/INSTALL.md installs, as this stick has them (the same .debs install on Debian 13)
-	result INFO "packages: $(dpkg-query -W -f '${Package} ${Version}, ' 'linux-image-*sgx*' sgx545-firmware mesa-sgx 2>/dev/null | sed 's/, $//')"
+	result INFO "packages: $(dpkg-query -W -f '${Package} ${Version}, ' 'linux-image-*sgx*' powervr-sgx-firmware mesa-sgx 2>/dev/null | sed 's/, $//')"
 }
 
 s_driver() {
@@ -188,12 +190,12 @@ s_blit() {
 	# the decisive pair: plain on the default image, plain on variant B; -T (broken on
 	# every SGX545 so far) runs last as an extra, so a hang there cannot hide variant B
 	try_blit plain
-	if ! lost && [ -f "$T/sgx545_ukernel-xferbank.bin" ]; then
-		cp "$FW" /tmp/sgx545_ukernel-default.bin
-		reload "$T/sgx545_ukernel-xferbank.bin"
+	if ! lost && [ -f "$T/sgx545-xferbank.usse" ]; then
+		cp "$FW" /tmp/sgx545-default.usse
+		reload "$T/sgx545-xferbank.usse"
 		try_blit "transfer bank (microkernel variant B)"
 		lost || try_blit "extra, not decisive: variant B with a texture-heap source (-T)" -T
-		reload /tmp/sgx545_ukernel-default.bin
+		reload /tmp/sgx545-default.usse
 	fi
 	lost || try_blit "extra, not decisive: texture-heap source (-T)" -T
 	# a second client at the same addresses after a first one exits; only in test builds

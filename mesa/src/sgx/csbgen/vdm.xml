@@ -56,6 +56,9 @@ have. A field of unknown width runs up to the next known field.
     <field name="block_type" start="29" end="31" type="BLOCK_TYPE" default="INDEX_LIST"/>
     <field name="fan" start="28" end="28" type="bool"/>  <!-- with TRIANGLES -->
     <field name="prim" start="26" end="27" type="PRIM"/>
+    <!-- with TRIANGLES, LINES or TRIANGLE_STRIP: GL's adjacency forms; the
+         VDM drops the adjacent indices, so they reach no program -->
+    <field name="adjacency" start="24" end="24" type="bool"/>
     <field name="unknown_22_23" start="22" end="23" type="uint" default="3"/>
     <field name="index_count" start="0" end="21" type="uint"/>
   </struct>

@@ -30,16 +30,20 @@ not planned, since no hardware path for geometry shaders is known.
 | Piece | Where | State |
 |---|---|---|
 | Kernel driver | `drm/powervr_sgx/` | `powervr_sgx`: GEM shmem, drm_gpuvm, drm_sched, syncobj, runtime PM, devcoredump, hardware recovery. On Cedarview it binds to an auxiliary device that `gma500` publishes (`drm/gma500/`). Shipped as a Debian kernel package and as DKMS (`drm/dkms/`). |
-| Microkernel | `ukernel/` | The open microkernel, in USSE assembly, built by our own assembler. It is the only microkernel the stack uses; it ships as `sgx545-firmware`. |
+| Microkernel | `ukernel/` | The open microkernel, in USSE assembly, built by our own assembler. It is the only microkernel the stack uses; it ships as `powervr-sgx-firmware`, one file per core. |
 | Mesa driver | `mesa/` | `sgx`, a gallium driver with a NIR to USSE compiler, as a patch series on Mesa 26.2.5. OpenGL 2.1, OpenGL ES 2.0, EGL, GBM, GLX and DRI3. dEQP-GLES2: 16,587 passes. |
 | GLES 3.0 | `mesa/`, `docs/GL3.md` | In progress, much of it in a contributor's series (issue #16). New features stay behind `SGX_DEBUG` switches until they pass on hardware. |
 | Video decode | PRs #37 to #40 | Hardware H.264 decoding for Cedarview through VA-API, being contributed. Not merged yet. |
 | Test sticks | `kit/` | A live Debian USB image for Cedarview testers (`docs/TESTING-CEDARVIEW.md`). |
 | Earlier path | `kernel/`, `libpvr/` | Intel's GPL DDK kernel driver (`pvrsrvkm`) ported to modern Linux, and its client library. The current stack doesn't use them. Don't extend them. |
 
-Other cores: the **SGX530** (TI OMAP3) is in bring-up and paused: the kernel driver powers
-the core and reads its ID, but the microkernel's first frame doesn't finish yet. Clover Trail
+Other cores: the **SGX530** (TI OMAP3) is experimental, off by default
+(`DRM_POWERVR_SGX_OF` and `powervr_sgx.allow_unisolated=1`): the kernel driver runs it, the
+microkernel boots and runs jobs, and Mesa draws OpenGL ES 2.0 in part through a host-tiled
+path, because the TA doesn't finish yet (`docs/porting/cores/sgx530-host-tiling.md`). Clover Trail
 (Atom Z2760) runs for a contributor (`docs/porting/cores/clovertrail.md`).
+The SGX544 and SGX535 are being ported too. `docs/CORES.md` has every core's tier, gating,
+and the rule for changes to shared code.
 
 ### Hardware facts that drive the design
 
@@ -128,6 +132,7 @@ The point of GL3 on this GPU is that apps start and run correctly. It won't be f
 ## 6. Rules for sessions on this repo
 
 - Follow `CONTRIBUTING.md`: branch from `dev`, PRs to `dev`, SPDX lines, sign-off, American English, short comments.
+- Work for one core goes on a `core/<core>/<topic>` branch and lands on `dev` gated. A change to shared code keeps every core's microkernel golden identical unless the PR says why (`docs/CORES.md`).
 - Say which board and core revision a hardware result comes from. Run tests that may hang the GPU only where the board can be power-cycled, and serialize GPU runs on a shared board.
 - Log hardware milestones in `docs/log/`.
 - Nothing in the default build or packages may need the vendor's closed stack.

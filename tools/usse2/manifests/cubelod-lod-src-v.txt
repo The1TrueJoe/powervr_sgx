@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# The explicit-lod read's source register (src2: l0-6, bank l28-29, h16), on
+# four 6-word vertex frames with the smp at index 2: lod from an attribute at
+# pa pair 0 (v0), pair 2 (v2, r.x), pair 3 (v3, r.z) and pair 4 (v4, t.x).
+# Only the source's pair number moves. OUTDIR lab/cubelod.
+n=0 gen/vsrc_pa0.txt 0x2
+n=2 gen/vsrc_pa2.txt 0x2
+n=3 gen/vsrc_pa3.txt 0x2
+n=4 gen/vsrc_pa4.txt 0x2

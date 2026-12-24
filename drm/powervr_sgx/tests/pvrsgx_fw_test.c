@@ -41,6 +41,8 @@ static struct ukfw_test_file *ukfw_good(struct kunit *test)
 	t->h.entries_off = cpu_to_le32(offsetof(struct ukfw_test_file, entries));
 	t->h.n_patches = cpu_to_le32(T_PATCHES);
 	t->h.patches_off = cpu_to_le32(offsetof(struct ukfw_test_file, patches));
+	t->h.format = cpu_to_le32(1 << 16);
+	t->h.isa = cpu_to_le32(UKFW_ISA_USSE1);
 	t->entries[0] = (struct ukfw_pair){ cpu_to_le32(0), cpu_to_le32(0) };
 	t->entries[1] = (struct ukfw_pair){ cpu_to_le32(2), cpu_to_le32(0x40) };
 	t->patches[0] = (struct ukfw_pair){ cpu_to_le32(8), cpu_to_le32(UKFW_TA3DCTL) };
@@ -102,6 +104,40 @@ static void ukfw_test_crc(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, ukfw_try(test, t, T_SIZE), -EINVAL);
 }
 
+/* Format 0 (older files) and any 1.x load; another major doesn't. */
+static void ukfw_test_format(struct kunit *test)
+{
+	static const struct { u32 format; int err; } cases[] = {
+		{ 0, 0 }, { 1 << 16 | 3, 0 }, { 2 << 16, -EINVAL }, { 3, -EINVAL },
+	};
+
+	for (u32 i = 0; i < ARRAY_SIZE(cases); i++) {
+		struct ukfw_test_file *t = ukfw_good(test);
+
+		t->h.format = cpu_to_le32(cases[i].format);
+		ukfw_seal(t);
+		KUNIT_EXPECT_EQ_MSG(test, ukfw_try(test, t, T_SIZE), cases[i].err, "case %u", i);
+	}
+}
+
+/* isa 0 (older files) and 1 load; 2 parses but is not a USSE1 core's; 3 doesn't. */
+static void ukfw_test_isa(struct kunit *test)
+{
+	static const struct { u32 isa; int err; bool usse1; } cases[] = {
+		{ 0, 0, true }, { 1, 0, true }, { 2, 0, false }, { 3, -EINVAL, false },
+	};
+
+	for (u32 i = 0; i < ARRAY_SIZE(cases); i++) {
+		struct ukfw_test_file *t = ukfw_good(test);
+
+		t->h.isa = cpu_to_le32(cases[i].isa);
+		ukfw_seal(t);
+		KUNIT_EXPECT_EQ_MSG(test, ukfw_try(test, t, T_SIZE), cases[i].err, "case %u", i);
+		KUNIT_EXPECT_EQ_MSG(test, ukfw_isa_ok(PVRSGX_ISA_SGX545, cases[i].isa),
+				    cases[i].usse1, "case %u", i);
+	}
+}
+
 static void ukfw_test_header(struct kunit *test)
 {
 	static const struct { u32 off, val; } bad[] = {
@@ -155,6 +191,8 @@ static struct kunit_case pvrsgx_fw_test_cases[] = {
 	KUNIT_CASE(ukfw_test_good),
 	KUNIT_CASE(ukfw_test_not_ours),
 	KUNIT_CASE(ukfw_test_crc),
+	KUNIT_CASE(ukfw_test_format),
+	KUNIT_CASE(ukfw_test_isa),
 	KUNIT_CASE(ukfw_test_header),
 	KUNIT_CASE(ukfw_test_tables),
 	{}
