@@ -29,6 +29,9 @@
  *             (fails), blue at 0.4 over the left half.  Left blue, right
  *             black.
  *   gone      A2: clear, delete it, then the fold case again (no crash).
+ *   gone z    B+Z: a quad at depth 0.25 (writes Z), A2+Z: clear color and
+ *             depth to 1, delete A2, B+Z: yellow at depth 0.75.  Z was
+ *             cleared: B is yellow.
  *   upload    A2: clear red, glTexSubImage2D green into its left half, B:
  *             a quad sampling A2.  Left green, right red.  Then all of A2
  *             green: all green.
@@ -291,6 +294,23 @@ round_(void)
    quad(0, -1, 1, 1, 0, 0x00ff00, false);
    probe("gone", L, B, 0xff0000);
    probe("gone", R, B, 0x00ff00);
+
+   /* gone z: a target whose held clear clears Z deleted, Z still cleared */
+   bind(fb, true);
+   clear(0x000000, 1, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+   quad(-1, -1, 1, 1, -0.5f, 0x404040, false);
+   probe("gone z", L, B, 0x404040); /* B's render ends here */
+   a2 = mk_tex();
+   f2 = mk_fb(a2);
+   glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                             GL_RENDERBUFFER, z);
+   clear(0x123456, 1, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+   glDeleteFramebuffers(1, &f2);
+   glDeleteTextures(1, &a2);
+   bind(fb, true);
+   quad(-1, -1, 1, 1, 0.5f, 0xffff00, false);
+   probe("gone z", L, B, 0xffff00);
+   probe("gone z", R, T, 0xffff00);
 
    /* upload: a part, then all of a target with a held clear */
    for (int all = 0; all < 2; all++) {

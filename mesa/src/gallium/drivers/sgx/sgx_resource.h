@@ -48,6 +48,8 @@ struct sgx_resource {
    struct sgx_lazy_clear *lazy;      /* held for this render target */
    struct sgx_resource *lazy_owner;  /* the render target whose held clear
                                         clears this depth/stencil buffer */
+   bool lazy_dead; /* destroyed, kept (doomed) for its held clear of a
+                      depth/stencil buffer */
 
    /*
     * Buffers (vertex, index, constant) live in CPU memory: the draw path

@@ -350,6 +350,8 @@ sgx_lazy_overwrite(struct sgx_context *ctx, struct sgx_resource *res,
          o->zs = NULL;
          o->depth_on = false;
          o->stencil = -1;
+         if (o->res->lazy_dead)
+            lazy_drop(screen, o);
       }
       res->lazy_owner = NULL;
    }
@@ -364,7 +366,8 @@ sgx_lazy_overwrite(struct sgx_context *ctx, struct sgx_resource *res,
    simple_mtx_unlock(&screen->lock);
 }
 
-/* res is being destroyed: its held clear goes, and a held clear of it as a
+/* res is being destroyed: its held clear goes (the caller keeps one that
+ * clears a depth/stencil buffer: lazy_dead), and a held clear of it as a
  * depth/stencil buffer clears color only; with the lock held */
 void
 sgx_lazy_forget(struct sgx_screen *screen, struct sgx_resource *res)
@@ -378,6 +381,8 @@ sgx_lazy_forget(struct sgx_screen *screen, struct sgx_resource *res)
          l->zs = NULL;
          l->depth_on = false;
          l->stencil = -1;
+         if (l->res->lazy_dead)
+            lazy_drop(screen, l);
       }
       res->lazy_owner = NULL;
    }
@@ -443,6 +448,8 @@ lazy_hold(struct sgx_context *ctx, const float rgba[4], float depth,
       o->depth_on = false;
       o->stencil = -1;
       zs->lazy_owner = NULL;
+      if (o->res->lazy_dead)
+         lazy_drop(screen, o);
    }
    /* held already: cleared again, nothing read it in between.  A held
     * clear of another depth/stencil buffer is done first; one of the same
