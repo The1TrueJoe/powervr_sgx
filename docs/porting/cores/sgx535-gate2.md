@@ -43,7 +43,7 @@ What the SGX535 adds:
   on the SGX545 (Public). The idle wait in `pvrsgx_fw.c` masks with the
   SGX545's width. It needs a per-core mask before gate 3.
 
-## Gate 2a: the reset and the lists (in the code)
+## Gate 2a: the reset and the lists (passed 2026-12-24)
 
 With `bringup_gate=2`, after gate 1's log line, `bif_bringup()` in
 `pvrsgx_device.c`:
@@ -75,6 +75,9 @@ and the final `BIF_INT_STAT` is clear. Record the addresses.
 Stop conditions, as in the board plan: a hang on any read or write, an oops,
 `BIF_INT_STAT` fault bits that come back after the loop, or a list that
 doesn't read back. Stop and report. No `reboot -f`, no sysrq.
+
+On the CE4100 on 2026-12-24 every pass condition held, with no fault-loop lines
+([sgx535.md](sgx535.md#gate-2a-the-first-writes)).
 
 What 2a doesn't prove: the BIF has walked a directory. Every list now points
 at real directories, but nothing has issued a request.
