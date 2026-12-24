@@ -4107,6 +4107,10 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
       if (off >= 0x10000)
          off = (uint32_t)uif(off);
       v->n = nir_intrinsic_base(in) + off;
+      if (v->n + in->def.num_components > SGX_MAX_CONST_K) {
+         sgx_fail(c, "constant %u past the constant space", v->n);
+         return;
+      }
       if (v->n < ARRAY_SIZE(c->const_fmt) && c->const_fmt[v->n] == 3) {
          /* C10 in SA (a lowp vector): to F16 with
           * pck.f16.c10 [scale], channel n at bits 10n holds constant

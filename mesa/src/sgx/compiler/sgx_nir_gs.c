@@ -178,7 +178,7 @@ lower_vs_io(nir_builder *b, nir_intrinsic_instr *in, void *data)
 struct gs_state {
    const struct sgx_gs_pass_key *key;
    struct sgx_gs_pass_info *info;
-   nir_variable *in;      /* uvec4[verts][n_vs] */
+   nir_variable *in;      /* uvec4[verts * MAX2(n_vs, 1)], vertex-major */
    const uint8_t *vs_loc; /* the vertex shader's vec4s */
    unsigned n_vs;
    nir_variable *cur, *p1, *p2; /* uvec4[n_out]: this vertex, the last two */
@@ -287,11 +287,12 @@ lower_gs_io(nir_builder *b, nir_intrinsic_instr *in, void *data)
          /* (no vertex shader output there: undefined) */
          v = nir_imm_zero(b, in->def.num_components, in->def.bit_size);
       } else {
-         nir_deref_instr *d = nir_build_deref_array(
-            b,
-            nir_build_deref_array(b, nir_build_deref_var(b, s->in),
-                                  in->src[0].ssa),
-            nir_iadd_imm(b, in->src[1].ssa, j));
+         /* (one dimension: the backend's temp arrays are vec4 lists) */
+         nir_def *at =
+            nir_iadd(b, nir_imul_imm(b, in->src[0].ssa, MAX2(s->n_vs, 1)),
+                     nir_iadd_imm(b, in->src[1].ssa, j));
+         nir_deref_instr *d =
+            nir_build_deref_array(b, nir_build_deref_var(b, s->in), at);
          v = nir_channels(b, nir_load_deref(b, d),
                           BITFIELD_MASK(in->def.num_components)
                              << nir_intrinsic_component(in));
@@ -476,8 +477,7 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
       uvec4_array(s, nir_var_shader_temp, MAX2(n_vs, 1), "sgx_vs_out");
    nir_variable *gs_in = nir_variable_create(
       s, nir_var_shader_temp,
-      glsl_array_type(glsl_array_type(glsl_uvec4_type(), MAX2(n_vs, 1), 0),
-                      verts, 0),
+      glsl_array_type(glsl_uvec4_type(), verts * MAX2(n_vs, 1), 0),
       "sgx_gs_in");
 
    /* the vertex shader: param 0 its corner's record */
@@ -568,10 +568,8 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
       for (unsigned j = 0; j < n_vs; j++)
          nir_store_deref(
             &b,
-            nir_build_deref_array_imm(
-               &b,
-               nir_build_deref_array_imm(&b, nir_build_deref_var(&b, gs_in), c),
-               j),
+            nir_build_deref_array_imm(&b, nir_build_deref_var(&b, gs_in),
+                                      c * MAX2(n_vs, 1) + j),
             nir_load_deref(&b, nir_build_deref_array_imm(
                                   &b, nir_build_deref_var(&b, vs_out), j)),
             0xf);
@@ -600,10 +598,16 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
                  0xf);
    nir_store_var(&b, psz, nir_imm_float(&b, 1.0f), 1);
 
+   /* (the array indices folded first, so constant ones go to SSA) */
    NIR_PASS(_, s, nir_lower_global_vars_to_local);
-   NIR_PASS(_, s, nir_lower_vars_to_ssa);
-   NIR_PASS(_, s, nir_opt_copy_prop);
-   NIR_PASS(_, s, nir_opt_dce);
+   bool progress;
+   do {
+      progress = false;
+      NIR_PASS(progress, s, nir_opt_copy_prop);
+      NIR_PASS(progress, s, nir_opt_constant_folding);
+      NIR_PASS(progress, s, nir_lower_vars_to_ssa);
+      NIR_PASS(progress, s, nir_opt_dce);
+   } while (progress);
    nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
    return s;
 }
