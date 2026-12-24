@@ -102,3 +102,9 @@
         .default UK530_OTPM1, 0
         .default UK530_KICK2, 0
         .default UK530_KICKVAL, 1
+; UK530_POKE: rows of (register byte offset, value) written after the TA soft
+; reset. build.py makes it from UK530_POKE=reg:val,...
+        .ifndef UK530_POKE
+        .table UK530_POKE
+        .endtable
+        .endif

@@ -4,7 +4,7 @@
 ; The open SGX USSE microkernel.
 ;
 ; The open replacement for Imagination's EDM microkernel, written from the
-; behavioral spec in `docs/UKERNEL.md` — what the DDK microkernel *does*,
+; behavioral spec in `docs/UKERNEL.md` (what the DDK microkernel *does*),
 ; reproduced in our own code and layout, never translated from its bytes.
 ;
 ; `usse asm` (tools/usse) assembles it, with a core's configuration

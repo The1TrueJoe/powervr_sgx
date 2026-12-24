@@ -4,9 +4,9 @@
 ;
 ; The register map, control-block layout, host-control and command offsets, and
 ; the register-programming tables that make the microkernel program this core.
-; ukernel.py imports these; another SGX core gets its own cores/<core>.py with the
-; same names and its own values, and nothing in ukernel.py's handler logic changes.
-; The SGX545 serial image stays byte-identical across this move
+; The program (ukernel.usasm) reads these names; another SGX core gets its own
+; cores/<core>/core.usasm, which may include this one and set only what differs,
+; and nothing in the handlers changes. The SGX545 image stays byte-identical
 ; (ukernel/golden/sgx545.golden, checked by the ukernel-golden CI).
 
 ; ---- control-block field word indices (as secondary attributes) -----------
@@ -436,7 +436,7 @@
         TRANSFERCMD_SHARED = 0xac        ; ui32SharedCmdCCBOffset points here; command base is 0xac before
 
 ; ---- per-core handler features (docs/porting/cores/) ------------------------
-; Each flag selects a path in ukernel.py's handlers; these are the SGX545 values,
+; Each flag selects a path in the handlers (src/*.usasm); these are the SGX545 values,
 ; and another core overrides only what differs. The defaults emit the code the
 ; SGX545 always had, so its image is unchanged.
         MULTI_MEM_CONTEXTS = 1           ; BIF directory lists 1-15 + BANK0 routing. False: one

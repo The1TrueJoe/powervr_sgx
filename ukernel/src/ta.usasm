@@ -188,8 +188,12 @@ pwrlog_done:
             str #CR_SOFT_RESET/4, r5
         .endif
 skip_ta_reset:
-        ; UK530_POKE=reg:val,... (bring-up switch, SGX530; off by default): register writes
+        ; UK530_POKE (bring-up switch, SGX530; empty by default): register writes
         ; right after the TA soft reset, e.g. to test a register the reset restores
+        .for _reg, _val in UK530_POKE
+            limm r5, #_val
+            str #_reg/4, r5
+        .endfor
         ; remember context, command, and the pointers the 3D phase needs
         ld.a.d r10, r9, #CMDTA_RD [moe]          ; render details
         ld.a.d r11, r9, #CMDTA_PB [moe]          ; PB descriptor
