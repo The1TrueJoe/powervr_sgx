@@ -1959,6 +1959,19 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          * lower_poly_offset) */
         if (k->k == SGX_K_POLYOFF)
            v = ctx->poly_off;
+        /* the depth clamp's (sgx_program.c lower_dclamp_vs/_fs): z's
+         * viewport scale and translate, then the depth range's min and max */
+        if (k->k == SGX_K_DCLAMP || k->k == SGX_K_DCLAMP + 1) {
+           float sc = ctx->viewport.scale[2], tr = ctx->viewport.translate[2];
+           float n = ctx->rasterizer && ctx->rasterizer->base.clip_halfz
+                        ? tr
+                        : tr - sc;
+           bool hi = k->k == SGX_K_DCLAMP + 1;
+
+           v = stage == MESA_SHADER_VERTEX ? (hi ? tr : sc)
+               : hi                        ? MAX2(n, tr + sc)
+                                           : MIN2(n, tr + sc);
+        }
         /* a line draw's window clamp (sgx_program.c copy_line_inputs, the
          * compiler's lower_line_clamp): the NDC of window 0 and 0.5 on x,
          * then y, by the viewport the TA maps with */
@@ -4082,7 +4095,9 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       /* (and one for the views its units are bound to, sgx_vs_for) */
       /* a [0,1] clip depth draws the vertex program that clips z < 0 with a
        * plane of its own (add_halfz_clip_plane) */
-      bool clip_halfz = ctx->rasterizer && ctx->rasterizer->base.clip_halfz;
+      /* (not under a depth clamp, whose z stays inside: lower_dclamp_vs) */
+      bool clip_halfz = ctx->rasterizer && ctx->rasterizer->base.clip_halfz &&
+                        ctx->rasterizer->base.depth_clip_near;
       /* A line within half a pixel of the target's left or top edge would be
        * dropped whole: a line draw's program moves such a window coordinate
        * out of that strip.  A vertex on its own (SGX_LINE_ALONE, the

@@ -80,6 +80,10 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
  * quad_vote_any, a loop whose instances leave at different trips and that
  * has no bound) */
 #define SGX_K_GROUP 2044
+/* ARB_depth_clamp (sgx_program.c lower_dclamp_vs/_fs), two floats: the
+ * vertex program's viewport z scale and translate, the fragment program's
+ * depth range (min, max) */
+#define SGX_K_DCLAMP 2045
 /* the sampler unit that alpha plane is read through, past the API's */
 #define SGX_RT_ALPHA_UNIT (PIPE_MAX_SAMPLERS - 1)
 /* The driver's block of constant numbers for programs compiled with the
@@ -93,6 +97,8 @@ static_assert(SGX_K_INSTANCE < SGX_K_POLYOFF && SGX_K_POLYOFF < SGX_K_SIZE,
               "the offset's constant is past gl_InstanceID");
 static_assert(SGX_K_RT_SIZE + 2 <= SGX_K_GROUP && SGX_K_GROUP < SGX_K_SIZE,
               "the instance slots' address between them");
+static_assert(SGX_K_GROUP < SGX_K_DCLAMP && SGX_K_DCLAMP + 2 <= SGX_K_SIZE,
+              "the depth clamp's constants overlap the native-integer block");
 static_assert(SGX_K_POLYOFF < SGX_K_RT_SIZE && SGX_K_RT_SIZE + 2 <= SGX_K_SIZE,
               "the color buffer's size overlaps the native-integer block");
 #define SGX_K_INSTANCE_INT 2096
@@ -335,6 +341,10 @@ struct sgx_pipe_shader {
    /* vertex: compiled for a [0,1] clip depth (rasterizer.clip_halfz), with
     * z >= 0 as a user clip plane of its own (add_halfz_clip_plane) */
    bool clip_halfz;
+   /* ARB_depth_clamp: a fragment variant writes its depth clamped to the
+    * range, from a vertex variant that keeps z inside the clip volume
+    * (lower_dclamp_vs/_fs); a vertex one has it from its fragment one */
+   bool dclamp;
    /* fragment: the same decoding what the samplers in its mask sample as
     * sRGB, and swizzling what each sampler view's swizzle says (formats st
     * stores in another, GL_R16 as RGBA8; 0: none) (sgx_fs_for) */

@@ -459,6 +459,10 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * draw's vertex program clips z >= 0 itself (add_halfz_clip_plane;
     * docs/GL3.md "GL_EXT_clip_control") */
    caps->clip_halfz = true;
+   /* ARB_depth_clamp: with no z-clip control known, a clamped draw's
+    * programs keep z inside and write the clamped depth (lower_dclamp_vs/_fs:
+    * a vec2 varying and gl_FragDepth) */
+   caps->depth_clip_disable = sgx_glsl130();
    caps->vendor_id = screen->info->pci_vendor;
    caps->device_id = screen->info->pci_device;
    caps->fs_coord_origin_upper_left = true;
