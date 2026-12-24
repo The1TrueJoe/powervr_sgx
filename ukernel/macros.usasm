@@ -1,0 +1,342 @@
+; SPDX-License-Identifier: MIT OR Apache-2.0
+; Copyright © 2026 Joseph Telaak
+;
+; The microkernel's building blocks: the sequences every handler uses
+; (docs/USSE-ASM.md, "Macros"). Register arguments are numbers: `wait`,
+; `job_pd 4, 16` and so on put an r in front.
+
+        .set _wl, 0                             ; the last wait's id: waits number from 1
+        .set _rl, 0                             ; the last restore_fw_pd's label number
+
+; The end of a task.
+; NOTE: the DDK task end also runs op0x100 #3,#0,#3 + idf/wdf/phas here (a
+; USE/EDM cache flush). Adding that whole sequence to every end REGRESSED: the
+; microkernel completed init (srvinit rc=0) but then stuck at a task end, never
+; processing kicks (do_3d never reached, no lockup bit) -- likely the phas.i
+; [wait=7] or the flush hanging in our event context. Left out pending
+; guidance on placement (only the worker task end? no phas? different op).
+        .macro end
+        nop [end]
+        .endm
+
+        .macro phas
+        phas.i #0, #0 [wait=7]
+        .endm
+
+; r<reg> += 1 over all 32 bits. imae truncates its multiplicands to 16 bits,
+; so `imae r, r, #1, #1` wraps at 0x10000; the 32-bit value must be the
+; addend. r<tmp> is clobbered.
+        .macro inc32 reg, tmp
+        limm r\tmp, #1
+        imae r\reg, r\tmp, #1, r\reg [t2=u32]
+        .endm
+
+; If EUR_CR_EVENT_STATUS (in r2) has `bit` set, branch to `label`.
+        .macro dispatch bit, label
+        limm r3, #\bit
+        and r4, r2, r3
+        test.and.ne p0, r4, r4
+        (p0) ba \label
+        .endm
+
+; r<dst> = *(*(ctlblk + saword) + off); saword 0 (SA_SELF) is the base (r17)
+; itself. The base is a reserved temp, not a secondary attribute, because sa
+; is unset in the bare-DOUTU event context until the emit/DMA sets it up
+; (docs/UKERNEL.md §1).
+        .macro ld_sa dst, saword, off
+        .if \saword == SA_SELF
+            ld.a.d r\dst, r17, #\off [moe]
+        .else
+            ld.a.d r\dst, r17, #\saword [moe]
+            wdf
+            ld.a.d r\dst, r\dst, #\off [moe]
+        .endif
+        wdf
+        .endm
+
+; *(*(ctlblk + saword) + off) = r<src>; saword 0 (SA_SELF) is the base r17.
+        .macro st_sa saword, off, src
+        .if \saword == SA_SELF
+            st.a.d r17, #\off, r\src [moe]
+        .else
+            ld.a.d r0, r17, #\saword [moe]
+            wdf
+            st.a.d r0, #\off, r\src [moe]
+        .endif
+        idf
+        wdf
+        .endm
+
+; For each row (reg, word[, or]) of table: r4 = *(r<base> + word), OR in the
+; row's third value if it has one, then reg = r4. The load offset field is 7
+; dwords wide, so when a table's offsets run past 127 the pointer is rebased
+; by limm + imae first (as the DDK does), and the loads use offsets relative
+; to that base.
+        .macro program base, table
+        .if len(\table)
+            .if max(\table, 1) > 127
+                limm r3, #min(\table, 1)*4
+                imae r3, r3, #1, r\base [t2=u32]
+                .for e in \table
+                    ld.a.d r4, r3, #e[1]-min(\table, 1) [moe]
+                    wdf
+                    .if len(e) > 2
+                        limm r5, #e[2]                  ; a transform: OR a mode bit in
+                        or r4, r4, r5
+                    .endif
+                    str #e[0]/4, r4
+                .endfor
+            .else
+                .for e in \table
+                    ld.a.d r4, r\base, #e[1] [moe]
+                    wdf
+                    .if len(e) > 2
+                        limm r5, #e[2]
+                        or r4, r4, r5
+                    .endif
+                    str #e[0]/4, r4
+                .endfor
+            .endif
+        .endif
+        .endm
+
+; Write a fixed immediate to each register: rows (reg, value).
+        .macro consts table
+        .for reg, val in \table
+            limm r4, #val
+            str #reg/4, r4
+        .endfor
+        .endm
+
+; Write 0 to each register of a one-column table.
+        .macro zero_regs table
+        .for reg in \table
+            limm r4, #0
+            str #reg/4, r4
+        .endfor
+        .endm
+
+; Spin until (poll & mask) == mask, then write mask to the ack register. The
+; mask goes in a register (test immediates are only 7 bits). With WAIT_BOUND
+; (an unverified core) the wait gives up after WAIT_BOUND polls: a bit the
+; core lacks must not freeze the EDM.
+        .macro wait poll, mask, ack
+        .set _wl, _wl + 1
+        .if WAIT_LOG                            ; name this wait while it spins
+            limm r5, #_wl
+            st_sa SA_SELF, 0x35, 5
+        .endif
+        limm r6, #\mask
+        .if WAIT_BOUND
+            .waitsite _wl, \poll, \mask, "set"
+            limm r15, #WAIT_BOUND               ; r15: only the bounded wait uses it
+        .endif
+_wait%{_wl}:
+        ldr r5, #(\poll)/4
+        wdf
+        and r5, r5, r6
+        test.xor.ne p0, r5, r6
+        .if WAIT_BOUND
+            ; give up, name the wait in the control block, count it, and carry on
+            (!p0) ba _wait%{_wl}_ok
+            test.isubu16.ne p0, r15, r15, #1
+            (p0) ba _wait%{_wl}
+            timed_out _wl
+_wait%{_wl}_ok:
+        .else
+            (p0) ba _wait%{_wl}
+        .endif
+        str #(\ack)/4, r6
+        .if WAIT_LOG                            ; wait returned: clear the id
+            limm r5, #0
+            st_sa SA_SELF, 0x35, 5
+        .endif
+        .endm
+
+; A bounded wait gave up: name it and count it in the control block (r5).
+        .macro timed_out wid
+        limm r5, #\wid
+        st.a.d r17, #WAIT_TIMEOUT_ID, r5 [moe]
+        ld.a.d r5, r17, #WAIT_TIMEOUT_CT [moe]
+        wdf
+        imae r5, r5, #1, #1 [t2=u32]
+        st.a.d r17, #WAIT_TIMEOUT_CT, r5 [moe]
+        idf
+        wdf
+        .endm
+
+; r<dst> = the PD a one-context core loads for the HW context in r<ctx>. The
+; context's CTX_PD word is a slot in the host's read-only PD table (r14), not
+; an address, masked to the table so any value names a host-written entry.
+        .macro job_pd dst, ctx
+        ld.a.d r\dst, r\ctx, #CTX_PD [moe]
+        wdf
+        limm r5, #PD_TABLE_SLOTS-1
+        and r\dst, r\dst, r5
+        imae r\dst, r\dst, #4, r14 [t2=u32]
+        ld.a.d r\dst, r\dst, #0 [moe]
+        wdf
+        .endm
+
+; BRN_28889: after a BIF directory invalidate, let the BIF drain before any
+; data invalidate follows: read BIF_CTRL back, then spin (bounded) until
+; BIF_MEM_REQ_STAT shows no request outstanding. Uses r5, r15, p0.
+        .macro bif_settle
+        .set _wl, _wl + 1
+        .waitsite _wl, CR_BIF_MEM_REQ_STAT, BIF_MEM_REQ_MASK, "clear"
+        ldr r5, #CR_BIF_CTRL/4
+        wdf
+        limm r15, #WAIT_BOUND ? WAIT_BOUND : 0xffff
+_wait%{_wl}:
+        ldr r5, #CR_BIF_MEM_REQ_STAT/4
+        wdf
+        limm r6, #BIF_MEM_REQ_MASK
+        and r5, r5, r6
+        test.and.eq p0, r5, r5
+        (p0) ba _wait%{_wl}_ok
+        test.isubu16.ne p0, r15, r15, #1
+        (p0) ba _wait%{_wl}
+        timed_out _wl
+_wait%{_wl}_ok:
+        .endm
+
+; One-context cores: DIR_LIST_BASE0 = the firmware PD (PD table slot 0), with
+; an INVALDC, unless it already holds it. Uses r4, r5, p0.
+        .macro restore_fw_pd
+        .set _rl, _rl + 1
+        ld.a.d r4, r14, #0 [moe]
+        ldr r5, #CR_BIF_DIR_LIST_BASE0/4
+        wdf
+        test.xor.eq p0, r4, r5
+        (p0) ba _fwpd%{_rl}
+        str #CR_BIF_DIR_LIST_BASE0/4, r4
+        limm r5, #BIF_CTRL_INVALDC
+        str #CR_BIF_CTRL/4, r5
+        limm r5, #0
+        str #CR_BIF_CTRL/4, r5
+_fwpd%{_rl}:
+        .endm
+
+; Request a BIF/USE cache invalidate and wait for it (docs/UKERNEL.md §6).
+; inv_reg is the PDS invalidate for this side (TA 0xad0, 3D 0xad4); the MADD
+; and USE caches are pulsed too, and their done bits waited on.
+        .macro invalidate inv_reg, done_mask
+        limm r5, #1
+        str #(\inv_reg)/4, r5                   ; PDS cache invalidate
+        str #CR_PDS_INV_CSC/4, r5               ; coefficient-store invalidate
+        limm r5, #268435456                     ; 0x10000000: MADD cache
+        ldr r4, #0x804/4
+        wdf
+        or r4, r4, r5
+        str #0x804/4, r4
+        limm r5, #1
+        str #CR_USE_INVAL/4, r5                 ; USE cache invalidate
+        wait 0x138, \done_mask, CR_EVENT_HOST_CLEAR_0x140
+        wait CR_EVENT_STATUS, 0x04000000, CR_EVENT_HOST_CLEAR   ; MADD done
+        ; NOTE: the DDK also runs op0xff #side (USE/EDM cache op) here after the
+        ; MADD ack. Tried op0xff #0 on the TA side: no improvement (10/30 frames,
+        ; still intermittent lockup_TA) -- the TA-cache invalidate is not the
+        ; terminate-kick cause. See the op0x100 flush at ta_finished's tail instead.
+        .endm
+
+; DDK-ordered 3D-side cache invalidate, used on the overlap queued 3D route.
+; Unlike invalidate, the MADD cache invalidate is pulsed and WAITED+acked
+; FIRST, and only then are the PDS-3D / coefficient-store / USE invalidates
+; requested, immediately before the 0x138 == 0x4b spin. In the overlap queued
+; route do_3d runs from render_complete with the 3D units clock-gated off (the
+; hang symptom: CLKGATESTATUS 0x20, EVENT_STATUS2 0 -- the 0x428 kick never
+; ran); the MADD pulse wakes the units, and the PDS-side 0x4b done bits can
+; only set once it has retired. invalidate's order (PDS first, 0x4b spin
+; BEFORE the MADD wait) wins in the serial case because the units are still
+; warm from the just-finished TA, but on the queued route it spins on 0x4b
+; before the units are up and deadlocks.
+        .macro invalidate3d
+        limm r5, #268435456                     ; 0x10000000: MADD cache
+        ldr r4, #0x804/4
+        wdf
+        or r4, r4, r5
+        str #0x804/4, r4
+        wait CR_EVENT_STATUS, 0x04000000, CR_EVENT_HOST_CLEAR   ; MADD done (b26), ack 0x134
+        limm r5, #1
+        ; No 0xa08 here. The early BIF block (do_3d, right after 0x630->7) already
+        ; made the USE/PDS-code request ONCE this run (DDK r22 |= 0x40); the DDK's
+        ; late 3D handshake sees that flag and skips its own 0xa08, requesting only
+        ; 0xad4/0xae0 and collecting the early request's done bits (0x03, part of
+        ; 0x4b) inside the 0x4b spin. Requesting 0xa08 twice in one run isn't what
+        ; the DDK does. 3D path only; the serial invalidate stands.
+        str #CR_PDS_INV1/4, r5                  ; 0xad4 PDS 3D
+        str #CR_PDS_INV_CSC/4, r5               ; 0xae0 coefficient store
+        wait 0x138, INV_DONE_3D, CR_EVENT_HOST_CLEAR_0x140  ; spin 0x4b (incl. 0x03 from the early 0xa08), ack 0x140
+        .endm
+
+; The TA must already be paused (0xa74 b0). Spin-read 0x700 until two reads
+; 400 iterations apart match, so a following free-list reload reads a stable
+; counter (as the DDK does). Uses r5/r6/r7, p2; `tag` names the two labels.
+        .macro ta_settle tag
+\{tag}_settle:
+        ldr r5, #0x700/4
+        wdf
+        limm r6, #400
+\{tag}_spin:
+        test.isubu16.ne p2, r6, r6, #1
+        (p2) ba \{tag}_spin
+        ldr r7, #0x700/4
+        wdf
+        test.xor.ne p2, r7, r5
+        (p2) ba \{tag}_settle
+        .endm
+
+; Re-seed the TA free list from the live counters (as the DDK does):
+; 0x61c = 0x700, 0x648 = 0x710 << 16, 0x638 = (0x724 >> 16) | ((0x72c >> 16) << 16),
+; 0x684 = 1, wait EVENT_STATUS2 b0. Call with the TA paused + settled. Uses r4/r5.
+        .macro ta_freelist_reload
+        ldr r4, #0x700/4
+        wdf
+        str #0x61c/4, r4
+        ldr r4, #0x710/4
+        wdf
+        shl r4, r4, #16
+        str #0x648/4, r4
+        ldr r4, #0x724/4
+        wdf
+        shr r4, r4, #16
+        ldr r5, #0x72c/4
+        wdf
+        shr r5, r5, #16
+        shl r5, r5, #16
+        or r4, r4, r5
+        str #0x638/4, r4
+        limm r5, #1
+        str #CR_DPM_TA_FL/4, r5
+        wait CR_EVENT_STATUS2, 0x1, CR_EVENT_HOST_CLEAR2
+        .endm
+
+; Load a DPM free list so the geometry/render can allocate parameter-buffer
+; pages: selector 0x664 = mode (TA 3, 3D 5), then pulse the TA (0x684) or 3D
+; (0x680) load register, and wait for the done event in EUR_CR_EVENT_STATUS2
+; (TA bit 0, 3D bit 1). Without this the free list is empty, the parameter
+; buffer's pages-in-use stays 0 and the TA never runs (docs/UKERNEL.md §6
+; "Load the free-list").
+        .macro dpm_freelist mode, kick_reg, done_bit
+        .ifdef CR_DPM_FL_MODE                   ; the SGX530 has no selector
+            limm r5, #\mode
+            str #CR_DPM_FL_MODE/4, r5
+        .endif
+        limm r5, #1
+        str #(\kick_reg)/4, r5
+        wait CR_EVENT_STATUS2, \done_bit, CR_EVENT_HOST_CLEAR2
+        .endm
+
+; Load the DPM state and control, and clear the OTPM, waiting for each
+; (docs/UKERNEL.md §6) so the free list is ready before the TA kicks.
+        .macro dpm_load
+        limm r5, #2
+        str #CR_DPM_STATE/4, r5                 ; DPM state load
+        str #CR_DPM_CONTROL/4, r5               ; DPM control load
+        wait CR_EVENT_STATUS, 0x240, CR_EVENT_HOST_CLEAR
+        limm r5, #UK530_OTPM1 ? 1 : 9
+        str #CR_OTPM/4, r5                      ; OTPM invalidate + clear
+        .for poll, mask, ack in OTPM_CLEAR_WAITS
+            wait poll, mask, ack
+        .endfor
+        .endm

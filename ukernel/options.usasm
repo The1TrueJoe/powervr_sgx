@@ -1,0 +1,104 @@
+; SPDX-License-Identifier: MIT OR Apache-2.0
+; Copyright © 2026 Joseph Telaak
+;
+; The microkernel's build options (docs/USSE-ASM.md, "Build options"). Each
+; is off by default, and the default image is the one the goldens hash. Turn
+; one on with `usse asm -D NAME[=VALUE]`; ukernel/build.py also maps the old
+; UK_* environment variables onto them (UK_OVERLAP=1 is -D OVERLAP=1).
+
+        .default DEBUG_SENTINEL, 0            ; chain markers +0xDC..+0xE8
+        .default XFER_BANK_ALL, 0             ; blit variant B: route
+                                              ; ALL of the transfer's data masters (TA/HOST/3D/2D)
+                                              ; to list 1 (the ctx PD), not just TA/3D. The
+                                              ; transfer pixel task may run on the 2D/HOST DM, whose
+                                              ; BANK0 nibble we leave at list 0 (idle) -> USSE-code
+                                              ; fetch at 0x37000000 faults. Safe on
+                                              ; the CE5300 (adds routing a 3D-DM transfer never uses).
+        .default RT_LOG, 0                    ; interleave detector (both words inside the devcd
+                                              ; dump): word 0x37 = the open scene's RT, word 0x3a
+                                              ; = 0x1217 when a first kick opens a scene on a
+                                              ; different RT while a render is still in flight (the
+                                              ; render-to-texture case the DDK's 2nd DPM slot
+                                              ; covers and ours does not). Default off -> no bytes.
+; CCB-trace diagnostic: split lost-wakeup vs TA2-hangs-valid. Words
+; that reach the dump (0x00-0x3b) and don't collide with live state (0x36 =
+; SC_TAFLIGHT): 0x35 do_ta count, 0x37 last do_ta client RO, 0x38 last cmd+0x04,
+; 0x39 last cmd+0x58 (kernel ready flag), 0x3a/0x3b kernel WO/RO at kick_end.
+        .default CCB_TRACE, 0
+; Power-up CR log: after srvinit ours goes idle -> ACTIVE_POWER ->
+; the core powers off; frame 1's kick powers it back up via SGXReset's soft-reset-
+; only (power-up) branch, which does NOT restore CRs to srvinit's init values, only
+; to hardware defaults. Log the candidate CRs at do_ta's FIRST kick (core powered)
+; to the dump words so a cold frame-1 lockup shows which CR came up wrong.
+        .default CR_PWRLOG, 0
+; Kick-2 (terminate) entry log: log the state TA1 / its finish left,
+; just before the terminate's 0x200 kick, to the dump words. The key one is 0x118
+; EVENT_STATUS2 — if TRIG_TA (0x80) or an OOM bit is ALREADY set before our kick,
+; the hang comes from TA1 or its finish, not kick-2's programming.
+        .default K2_LOG, 0
+; DPM trajectory log: locate WHERE the terminate's TA DPM pages are
+; wiped (K2LOG showed 0x724/0x72c/0x700 = 0 at the terminate). 0x700 (the readback
+; of 0x61c = 0x04210000, so ~0x0421xxxx when live) at three kick-1 points, 0x724 at
+; TA1's finish, 0x740 at kick-1 entry, and the NumActivePowerEvents delta
+; (hostctl[11]) between kick 1 and the terminate. The decision tree: A=0 the
+; free-list load isn't taking (upstream); A!=0,B=0 dpm_load overwrites it; B!=0,C=0
+; TA1 closes the scene; C!=0 & 0 at terminate = wiped between (0x3b>0 = power-off).
+        .default DPM_LOG, 0
+; EVENT_TIMER diagnostic: the 0xacc enable didn't stop the watchdog HWR
+; (14/30). Log at init hostctl[6] (ui32uKernelTimerClock, the period), the 0xacc value
+; we wrote (hostctl[6]|ENABLE), and the 0xacc read-back. hostctl[6]=0 => the driver's
+; SGXUpdateTimingInfo didn't populate it (write a real period instead); nonzero =>
+; the timer fires but a bare event pass doesn't move 0xb14 (needs a real handler).
+        .default TMR_LOG, 0
+; Wait-site / hang-stage log: a render hangs silently (the
+; ticking EDM hides it) and ~2.2 s later one of our self.wait() poll loops spins
+; forever on a done bit, freezing the EDM — that is the HWR the watchdog catches.
+; Find WHICH wait and WHICH stage. Words: 0x35 = the live wait-site id (nonzero = a
+; wait is spinning, names it); per timer tick (last wins) 0x37 = EVENT_STATUS,
+; 0x38 = EVENT_STATUS2, 0x39 = 0x008 CLKGATESTATUS, 0x3a = stage counters (byte each:
+; do_ta/ta_finished/do_3d/render_done), 0x3b = tick counter.
+        .default WAIT_LOG, 0
+; Frame profile: UK_FRAMEPROF=1 stamps the EDM tick counter at the four render
+; phases so the host can split a frame into TA (vertex) vs 3D (pixel). The counter (ctlblk 0x3b) increments on
+; every EDM timer tick (~1 kHz keep-alive = ~1 ms); each phase copies it to its own ctlblk word, host-readable
+; via the regsample over BAR0. Debug-only, off by default (byte-identical production image). Words (ctlblk+):
+; 0x3b = tick, 0x37 = TA kick, 0x38 = TA finished, 0x39 = 3D kick, 0x3a = 3D finished. (Overlaps TMR/WAIT_LOG
+; words, which are separate build flags.) ~1 ms resolution; a free-running GPU counter would give sub-ms if one
+; proves readable.
+        .default FRAMEPROF, 0
+
+; TA/3D OVERLAP: run job N+1's TA while job N's 3D is in flight (the DDK does; Minecraft
+; TA ~42 ms + 3D ~26 ms, so ~11 -> ~20 fps). Off by default -> serial production image byte-identical. The
+; serial path keeps SC_RTENTRY/SC_RD/SC_CTX as the TA set (the current binning scene, so the OOM
+; code is untouched); overlap ADDS a 3D set populated at the 3D kick and read by render_complete, so the TA can
+; advance to N+1 while N's 3D completes. Slot pick at the first kick: bind the slot the in-flight 3D is NOT on
+; (0x630 b2=TA slot, b1=3D slot, b0=first-kick slot), like the DDK (interleave_ours.py --order overlap). 3D is
+; strictly one at a time (a 3D queue in render_complete). The kernel driver credits 2 behind `overlap`.
+        .default OVERLAP, 0
+
+; EVENT_TIMER period divisor for the perf measurement: UK_TIMERDIV=N makes the EDM keep-
+; alive timer N times slower (1 = default 1 kHz, 4 = 250 Hz, 10 = 100 Hz). Scales the
+; host-set period at init and at power-resume. Default 1 emits nothing -> byte-identical.
+        .default TIMER_DIV, 1
+
+; M1-exit experiment (the frame-40 hang): the idle ACTIVE_POWER
+; raise in kick_end strands the NEXT host doorbell after the CCB drains on a single context
+; (per-context, idle-timer driven; 20 processes never idle long enough; DDK clean). Set
+; UK_NO_IDLE_AP=1 to skip the raise (keep only the EVENT_TIMER keep-alive) and A/B it on HW
+; -- pair with a lengthened/disabled SGXOSTimer watchdog driver-side. Default 0 is
+; byte-identical (the raise is still emitted).
+        .default NO_IDLE_AP, 0
+
+; Bring-up switches for the SGX530's TA kick (docs/porting/cores/sgx530.md, "The kick
+; itself"). All off by default, and the default build is unchanged. UK530_VAR=a,b,...
+; in build.py's environment sets UK530_<A>, UK530_<B>: NORESET (no TA soft reset at a
+; first kick), NOFL (no TA free-list load), NODPMLOAD (no DPM state/control load or
+; OTPM clear), NOINV (no TA-side PDS_INV0 invalidates), OTPM1 (OTPM clear value 1,
+; not 9), KICK2 (write TA_KICK twice). UK530_KICKVAL is the TA_KICK value.
+        .default UK530_NORESET, 0
+        .default UK530_NOFL, 0
+        .default UK530_NODPMLOAD, 0
+        .default UK530_NOINV, 0
+        .default UK530_OTPM1, 0
+        .default UK530_KICK2, 0
+        .default UK530_KICKVAL, 1

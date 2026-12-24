@@ -12,6 +12,7 @@ on:
       - tools/ukernel/test_usse_info.py
       - drm/tools/mkukfw.py
       - ukernel/**
+      - tools/usse/**
       - .github/workflows/usse-format.yml
   pull_request:
     paths:
@@ -20,6 +21,7 @@ on:
       - tools/ukernel/test_usse_info.py
       - drm/tools/mkukfw.py
       - ukernel/**
+      - tools/usse/**
       - .github/workflows/usse-format.yml
 
 permissions:
@@ -50,6 +52,8 @@ jobs:
             python3 -I tools/ukernel/usse-info.py --hexdump fw/$c.usse
           done
           python3 -I drm/tools/mkukfw.py --check fw/sgx545.usse
+      - name: The .usasm sources assemble to what ukernel.py emits, every core and option
+        run: python3 -I ukernel/port_check.py --show 12
       - name: usse-info against the spec
         run: python3 -I tools/ukernel/test_usse_info.py
       - name: mkukfw's manifest path
