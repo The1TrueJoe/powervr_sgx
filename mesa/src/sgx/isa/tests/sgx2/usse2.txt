@@ -109,6 +109,8 @@ str #16383, r127
 
 # what it does is unknown; an event task runs it between emit and nop [end]
 fa440700                                       ; 00000000 fa440700
+# the SGX545's idf word: the SGX544 microkernel runs it after its stores
+f8200000                                       ; 00000000 f8200000
 
 # --- the discard's two-phase form (usse2-isa.md "The stock form"), other operands
 # a phase header (pc 3, two temporaries), the predicated kill, the closing word
@@ -589,6 +591,9 @@ reject nop [h7]
 reject (p0) fa440700
 reject fa440700 [nosched]
 reject fa440700 r0
+reject (p0) f8200000
+reject f8200000 [nosched]
+reject f8200000 r0
 # fa440700 is phas.i #0, #0 [wait=7]: phas.i without end takes waits 0-3; pc is 18 bits
 reject phas.i #0, #0 [wait=7]
 reject phas.i #262144, #0 [wait=1]
@@ -657,9 +662,9 @@ reject smlsi #256, #0, #0, #0
 reject limm r0, #4294967296
 
 # --- usse2-isa.md: the other words the page quotes, by class ----------------
-# (the text is ours; four quoted words are not here: e00f8000 e0010480 and
+# (the text is ours; three quoted words are not here: e00f8000 e0010480 and
 # e00f8000 e001c480, the page's note of an earlier encoder's smp word, and
-# 00000000 f8200000 and ffffffff ffffffff, which are not instructions)
+# ffffffff ffffffff, which is not an instruction; 00000000 f8200000 is above)
 # class 0x00
 fma o0, pa0, pa4, pa8                          ; a0000084 00a09185
 fma pa0, pa2, pa6, pa10                        ; a00010c5 00a09186

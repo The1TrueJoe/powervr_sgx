@@ -155,8 +155,8 @@ dot3/dot4 and fpma
 (0x10-0x12, 0x18, 0x19), ima16, imae and
 ima32 (0x14, 0x15, 0x1a), the texture read smp (0x1c), ld and st
 (0x1d, 0x1e), and the special class's
-nop, br, ba, lapc, wdf, emit, smlsi and limm (0x1f), and the single word
-`00000000 fa440700`; and of the float classes, fma (0x00), the two-source
+nop, br, ba, lapc, wdf, emit, smlsi and limm (0x1f), and the two single
+words `00000000 fa440700` and `00000000 f8200000`; and of the float classes, fma (0x00), the two-source
 ops (0x01), the dot products (0x03), the scalar functions (0x06) and the
 moves and color pack (0x08). It goes through the same
 generators as `sgx.xml` (`sgx_isa_enums.py` with `--prefix sgx2_isa`) and
@@ -238,6 +238,10 @@ The text notation is the one above. Where USSE2 differs from the SGX545:
 - `fa440700` is the word `00000000 fa440700`, spelled as its high word
   because what it does is unknown (an event task needs it between `emit`
   and `nop [end]` for the emitted task to start); it has no fields;
+- `f8200000` is the word `00000000 f8200000`, op 0 of the other group and
+  the SGX545's `idf`, spelled as its high word because what it does here is
+  unknown (it executes; the SGX544 microkernel runs it after its stores); it
+  has no fields;
 - `fma dst, srca, srcb, addend` (class 0x00) is dst = srca * srcb + addend
   over a **register pair**: lane 0 from each operand's first register, lane 1
   from its second (see "Register pairs" below);

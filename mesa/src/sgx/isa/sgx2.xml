@@ -43,7 +43,8 @@ Every other class (the float and vector classes 0x02, 0x04
 and 0x0e, ima8 0x13, and 0x16, 0x17, 0x1b) decodes as
 "unknown <lo>, <hi>", the raw words. Within a described class only the forms the page describes
 decode: the special class has nop, br, ba, lapc, limm, wdf, emit, smlsi,
-ldr and str (the immediate-index forms) and the one word fa440700;
+ldr and str (the immediate-index forms) and the two words fa440700
+and f8200000;
 class 0x1d has ld only, class 0x1a ima32 only.
 
 ISA_GPU_ID() is core * 100 (54400 for SGX544): the root's <gen> range is
@@ -3367,6 +3368,24 @@ complement flag ("1-x"). The enum names keep the SGX545's #ima8-* /
 	</display>
 	<pattern low="0" high="31">00000000000000000000000000000000</pattern>
 	<pattern low="32" high="63">11111010010001000000011100000000</pattern>
+</bitset>
+
+<!-- h20-22 = 2, op h24-26 = 0: one word, its meaning unknown -->
+
+<bitset name="f8200000" extends="#instruction">
+	<doc>
+		00000000 f8200000, op 0 of the other group: the SGX545's idf word,
+		named by its high word because what it does on USSE2 is unknown. It
+		executes, and after stores it changes nothing seen (hardware,
+		usse2-isa.md "Settled on the hardware", idf); the open microkernel's
+		SGX544 image runs it where the SGX545's runs idf. Only this word
+		decodes: every bit is fixed.
+	</doc>
+	<display>
+		{NAME}
+	</display>
+	<pattern low="0" high="31">00000000000000000000000000000000</pattern>
+	<pattern low="32" high="63">11111000001000000000000000000000</pattern>
 </bitset>
 
 <!--
