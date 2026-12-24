@@ -420,12 +420,12 @@ struct sgx_compile_options {
 
 /* USSE2: a texel of four bytes read as the 32-bit word it is stored as: channel 0 is that word (a
  * float's bits, for a depth buffer's), the others are nothing. Every read of a unit has the mark or
- * none has (bit 6) */
-#define SGX_TEX_WORD 64
+ * none has */
+#define SGX_TEX_WORD 2048
 
 /* a cube sample's explicit level from a temporary, as a fetch's (a constant
  * level in a constant register reads other texels) */
-#define SGX_TEX_LOD_REG 64
+#define SGX_TEX_LOD_REG 4096
 
 /* a vertex attribute's raw format in PA, unpacked by the shader. Components
  * a format doesn't hold read as 0, 0, 1 (y, z, w) */
