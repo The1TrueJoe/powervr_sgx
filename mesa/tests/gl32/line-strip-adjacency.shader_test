@@ -43,30 +43,30 @@ clear color 0 0 0 0
 clear
 draw arrays GL_LINE_STRIP_ADJACENCY 0 6
 relative probe rect rgb (0.0, 0.52, 1.0, 0.48) (0.0, 0.0, 0.0)
-probe rgb 50 62 (1, 0, 0)
-probe rgb 125 62 (1, 1, 0)
-probe rgb 200 62 (0, 1, 0)
+probe rgb 50 62 1 0 0
+probe rgb 125 62 1 1 0
+probe rgb 200 62 0 1 0
 provoking vertex first
 clear color 0 0 0 0
 clear
 draw arrays GL_LINE_STRIP_ADJACENCY 0 6
 relative probe rect rgb (0.0, 0.52, 1.0, 0.48) (0.0, 0.0, 0.0)
-probe rgb 50 62 (0, 0, 1)
-probe rgb 125 62 (1, 0, 0)
-probe rgb 200 62 (1, 1, 0)
+probe rgb 50 62 0 0 1
+probe rgb 125 62 1 0 0
+probe rgb 200 62 1 1 0
 provoking vertex last
 clear color 0 0 0 0
 clear
 draw elements GL_LINE_STRIP_ADJACENCY 6 0
 relative probe rect rgb (0.0, 0.52, 1.0, 0.48) (0.0, 0.0, 0.0)
-probe rgb 50 62 (1, 0, 0)
-probe rgb 125 62 (1, 1, 0)
-probe rgb 200 62 (0, 1, 0)
+probe rgb 50 62 1 0 0
+probe rgb 125 62 1 1 0
+probe rgb 200 62 0 1 0
 provoking vertex first
 clear color 0 0 0 0
 clear
 draw elements GL_LINE_STRIP_ADJACENCY 6 0
 relative probe rect rgb (0.0, 0.52, 1.0, 0.48) (0.0, 0.0, 0.0)
-probe rgb 50 62 (0, 0, 1)
-probe rgb 125 62 (1, 0, 0)
-probe rgb 200 62 (1, 1, 0)
+probe rgb 50 62 0 0 1
+probe rgb 125 62 1 0 0
+probe rgb 200 62 1 1 0
