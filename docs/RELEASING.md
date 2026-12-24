@@ -91,6 +91,15 @@ and the package inside still says `0.2.0~rc1`.
    (what changed, what was tested, the known issues), then publish it.
 4. Publishing starts `apt-repo`. When it finishes, the repository is live, and
    `sudo apt update` on a machine set up as in `docs/INSTALL.md` sees the new versions.
+   Check that the served index has them:
+
+   ```bash
+   curl -fsS https://telaak.dev/powervr_sgx/dists/trixie/main/binary-amd64/Packages | grep ^Version:
+   ```
+
+   For v0.3.0 the run the release started deployed, but Pages kept serving the deploy from
+   the push to `main`. If the new versions are missing, run `apt-repo` by hand on `main`
+   (`gh workflow run apt-repo.yml --ref main`) and check again.
    Check the published key once:
 
    ```bash
