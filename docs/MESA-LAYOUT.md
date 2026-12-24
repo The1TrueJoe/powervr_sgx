@@ -270,18 +270,18 @@ cores run it, one of them supported.
 One pull request each, to `dev`, in this order. A step starts after the one before it
 merges where they touch the same files.
 
-| # | Step | Proof |
-|---|---|---|
-| 1 | This page | n/a |
-| 2 | `shader-diff`: the corpus check, and `sgxc -C` | the check runs green against itself |
-| 3 | The core table: one header per core, `tier`, `sgx_core_by_name()` | `shader-diff` |
-| 4 | The compiler's `sgx530` flag into named properties | `shader-diff`, hardware gate |
-| 5 | The backend interface; USSE1 into `usse1/` (a commit of renames alone); USSE1-only passes out of `sgx_nir.c`; the `usse2/` slot | `shader-diff`, hardware gate |
-| 6 | The drm-shim and `driver-diff` | the check runs green against itself |
-| 7 | `host_tiled` into named properties: textures, then shaders, then screen and context | `driver-diff`, hardware gate |
-| 8 | Draw functions per frame model | `driver-diff`, hardware gate |
-| 9 | The large files cut into topic files (`sgx_compile.c`, `sgx_program.c`, `sgx_draw.c`), each a move with no edits | both checks |
-| 10 | [porting/mesa.md](porting/mesa.md), [porting/isa.md](porting/isa.md) and the directory READMEs; this page marked done | n/a |
+| # | Step | Proof | Done |
+|---|---|---|---|
+| 1 | This page | n/a | [#603](https://github.com/The1TrueJoe/powervr_sgx/pull/603) |
+| 2 | `shader-diff`: the corpus check, and `sgxc -C` | the check runs green against itself | [#606](https://github.com/The1TrueJoe/powervr_sgx/pull/606) |
+| 3 | The core table: one header per core, `tier`, `sgx_core_by_name()` | `shader-diff` | [#609](https://github.com/The1TrueJoe/powervr_sgx/pull/609) |
+| 4 | The compiler's `sgx530` flag into named properties | `shader-diff`, hardware gate | [#612](https://github.com/The1TrueJoe/powervr_sgx/pull/612) |
+| 5 | The backend interface; USSE1 into `usse1/` (a commit of renames alone); USSE1-only passes out of `sgx_nir.c`; the `usse2/` slot | `shader-diff`, hardware gate | [#616](https://github.com/The1TrueJoe/powervr_sgx/pull/616) |
+| 6 | The drm-shim and `driver-diff` | the check runs green against itself | [#619](https://github.com/The1TrueJoe/powervr_sgx/pull/619) |
+| 7 | `host_tiled` into named properties: textures, then shaders, then screen and context | `driver-diff`, hardware gate | |
+| 8 | Draw functions per frame model | `driver-diff`, hardware gate | |
+| 9 | The large files cut into topic files (`sgx_compile.c`, `sgx_program.c`, `sgx_draw.c`), each a move with no edits | both checks | |
+| 10 | [porting/mesa.md](porting/mesa.md), [porting/isa.md](porting/isa.md) and the directory READMEs; this page marked done | n/a | |
 
 The USSE2 slot is ready after step 5. The compiler steps come before the drm-shim so that
 the slot isn't waiting on it.
