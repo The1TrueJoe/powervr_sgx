@@ -106,6 +106,12 @@ void pvrsgx_power_init(struct pvrsgx_device *sdev)
 			pm_runtime_get_noresume(dev);
 			sdev->pm_pinned = true;
 		}
+		/*
+		 * Nothing has asked for an idle check yet: without this the GPU
+		 * stays up from the load until the first job ends.
+		 */
+		if (!sdev->pm_pinned)
+			pm_request_autosuspend(dev);
 	}
 }
 
