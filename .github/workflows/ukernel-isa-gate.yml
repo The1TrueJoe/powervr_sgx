@@ -79,4 +79,3 @@ jobs:
           echo "== every variant on"
           env $(grep -oE 'environ.get\("UK_[A-Z0-9_]+"\) == "1"' ukernel/*.py | grep -oE 'UK_[A-Z0-9_]+' | sort -u | sed 's/$/=1/') \
             python3 -I ukernel/build.py fw/all.bin fw/all.json
-
