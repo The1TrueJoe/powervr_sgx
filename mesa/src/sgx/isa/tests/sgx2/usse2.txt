@@ -656,6 +656,166 @@ reject (p0) sel r126
 reject smlsi #256, #0, #0, #0
 reject limm r0, #4294967296
 
+# --- usse2-isa.md: the other words the page quotes, by class ----------------
+# (the text is ours; four quoted words are not here: e00f8000 e0010480 and
+# e00f8000 e001c480, the page's note of an earlier encoder's smp word, and
+# 00000000 f8200000 and ffffffff ffffffff, which are not instructions)
+# class 0x00
+fma o0, pa0, pa4, pa8                          ; a0000084 00a09185
+fma pa0, pa2, pa6, pa10                        ; a00010c5 00a09186
+fma pa0, pa10, pa14, pa18                      ; a00051c9 00a09186
+fma pa2, pa8, pa12, pa16                       ; a0404188 00a09186
+fma pa4, pa0, pa4, pa8                         ; a0800084 00a09186
+fma pa0.x, pa0, b3_10, b3_10 [h9_11=1 h24_26=4] ; f0000145 04a09286
+# class 0x01
+fmul pa2, o0, pa0.x [h23=0]                    ; 90400000 08244186
+fmul pa0, b3_8, pa0.x [h2=0 h7_8=1 h12=1 h14=0 h18=0 h21=0] ; b0000004 08801082
+ffrc r120, r120, o0.x [h2=0 h9_11=7 h16_17=2 h18=0 h21=0] ; 4f00203c 08824f80
+fadd r120, b3_10, pa0 [h9_11=3 h14=0]          ; bf041005 08a40784
+ffrc o0, r120, pa4                             ; 800420bc 08a44185
+fmul pa0, pa8, pa4                             ; a0040084 08a44186
+fmin r120, r120, pa14 [h9_11=3]                ; 8f0451fc 08a44784
+fmax r120, r120, pa14 [h9_11=3]                ; 8f0461fc 08a44784
+ffrc r120, r120, r120 [h9_11=7]                ; 0f042f3c 08a44f84
+fmul r120, r120, pa4 [h9_11=7]                 ; 8f0400bc 08a44f84
+fmul r120, r122, -r120 [h9_11=7]               ; 0f040f3d 08a44fa4
+ffrc r120, r120, -pa4 [h9_11=7]                ; 8f0420bc 08a44fa4
+fmul r120, o2, -pa0 [h9_11=7 h12=1 h14=0 h16_17=1] ; 9f040001 08a51fa4
+# class 0x03
+fdp3 o0._, r0.xxxy, i0.xxxx [h15=0 h16=0 h23=0] ; 00008000 18000001
+fdp3 pa8.y, pa12.xyzz, i0.xyzw                 ; 81112206 18818102
+fdp3 o0, r0.xxzx, i0.xxxx                      ; 00002000 18818181
+fdp3 o0, r0.xyzz, i0.xyzw                      ; 00112200 18818181
+fdp4 pa10.x, pa14.xyzw, i0.xyzw                ; 8151a207 18918082
+fdp4 o0, r0.zxzw, i0.xyzw                      ; 0011a080 18918181
+fadd4 r120, r120.p4, i1.p4 [h9_10=1 h11=1]     ; 0f1d113c 18a18b84
+fadd4 r120, pa4.p4, i1.p4 [h9_10=1 h11=1]      ; 8f1d1102 18a18b84
+fmad4 r120, b3_10.p0, i0.p4, i0.p4 [h9_10=3]   ; cf110005 18b18780
+fmul4 r120, r120.p4, i1.p4 [h9_10=1 h11=1]     ; 1f11813c 18e18b80
+fmul4 r120, pa0.p4, i0.p4 [h9_10=1 h11=1]      ; 8f118100 18e18b80
+# class 0x05
+sel r126                                       ; dfd41b85 28c40010
+sel r125 [l0_20=1320837 l28_31=14]             ; efb42785 28c40010
+# class 0x06
+frcp o0, pa0.x                                 ; 80000003 30800001
+frsq o0, pa0.x                                 ; 80000003 30800201
+flog2 o0, pa0.x                                ; 80000003 30800401
+fexp2 o0, pa0.x                                ; 80000003 30800601
+# class 0x07
+move [l18=1 l30_31=1 h12_13=0]                 ; 43040000 38800521
+move [slot=6 l22_23=3 l26_29=3 h0_2=0 h5=0 h11=1 h12_13=0] ; 8ff00000 38800d00
+move.y [l7_8=2 h0_2=2 h11=1 h12_13=0]          ; 83000140 38800d22
+move [slot=6 l0_5=4 l7_8=3 l12_17=60 l18=1 l22_23=3 l26_29=8 h0_2=0 h11=1 h12_13=0 h14_22=1] ; a3f7c184 38804d20
+move [slot=6 l0_5=5 l7_8=2 l12_17=60 l18=1 l22_23=3 l26_29=12 h0_2=0 h11=1 h12_13=0 h14_22=1] ; b3f7c105 38804d20
+move.y [slot=6 l0_5=4 l7_8=2 l12_17=60 l18=1 l22_23=3 l26_29=8 l30_31=3 h0_2=0 h11=1 h12_13=0 h14_22=1] ; e3f7c144 38804d20
+move [slot=6 l0_5=4 l7_8=3 l12_17=60 l18=1 l22_23=3 l26_29=8 h0_2=4 h11=1 h12_13=0 h14_22=2] ; a3f7c184 38808d24
+move.w [l30_31=1 h5=0 h12_13=0 h14_22=8]       ; 43000040 38820509
+# class 0x08
+pck pa0, pa0.xyzw, pa2                         ; a01d8002 40800c3e
+pck pa1.xy, pa0.yzxx, pa2 [l18=0 h9_11=0 h16=1] ; a0220003 4081000e
+pck pa1.zw, pa0.yxxx, pa0 [l18=0 h9_11=0 h16=1] ; a0200001 40810032
+pck pa0, pa0.xxxx, pa0 [l18=0 h9_11=0 h16=1]   ; a0000000 4081003e
+pck pa0, pa0.yyyy, pa0 [l18=0 h9_11=0 h16=1]   ; a0094001 4081003e
+pck pa0, pa0.xzzz, pa2 [l18=0 h9_11=0 h16=1]   ; a0128002 4081003e
+pck pa0, pa0.ywww, pa2 [l18=0 h9_11=0 h16=1]   ; a01bc003 4081003e
+pck pa0.x, pa0.xxxx, pa0 [h7_8=3 h9_11=0 h16=1] ; a0040000 40810186
+pck pa0, pa0.xxxx, pa0 [h9_11=5 h16=1]         ; a0040000 40810a3e
+pck pa0, pa0.xyzw, pa0 [h9_11=5 h16=1]         ; a01d8000 40810a3e
+pck pa0, r120.xyzw, pa0 [h16=1]                ; 201dbc00 40810c3e
+pck pa10, pa10.yyyy, pa0 [h16=1]               ; a14d4501 40810c3e
+pck pa0.xy, r96.xwxx, r96 [l18=0 h7_8=3 h16=1 h17_21=1] ; 00033060 40830d8e
+movi i0, pa0.xyzw, pa2                         ; af998002 40c00dbc
+movi i0, pa2.xyzw, pa4                         ; af998104 40c00dbc
+movi i0, pa4.xyzw, pa6                         ; af998206 40c00dbc
+movi i1, pa12.xyzw, pa14                       ; afb9860e 40c00dbc
+movi i0, pa0.xyzw, pa0 [l18=1 h9_11=0 h16=1]   ; af9d8000 40c101bc
+movi i0, pa0.xyzw, pa0 [h9_11=5 h16=1]         ; af998000 40c10bbc
+# class 0x09
+test.and.ne p0, g16, #1 [skipinv]              ; 600c2801 488b0281
+test.and.ne p1, #0, #0 [skipinv]               ; a00c0000 488b0285
+# class 0x0a
+and r2, r1, #65280                             ; 205f8080 50010030
+and pa0, sa10, pa0 [skipinv]                   ; e0000500 50800002
+and.inv r3, r0, r1 [skipinv]                   ; 00600001 50800800
+or.inv r3, r0, r1 [skipinv]                    ; 00600001 50800808
+and o0, sa10, pa0 [skipinv rpt=4]              ; e0000500 50803001
+or r0, sa12, #0 [skipinv]                      ; e0000600 50810008
+or o0, r3, #0 [skipinv]                        ; 20000180 50810009
+or o6, pa2, #0 [skipinv]                       ; a0c00100 50810009
+or pa0, sa10, #0 [skipinv]                     ; e0000500 5081000a
+(!p0) or pa0, sa10, #0 [skipinv]               ; e0000500 5581000a
+# class 0x0b
+xor.inv r3, r0, r1 [skipinv]                   ; 00600001 58800800
+# class 0x0c
+shl r3, r0, r1 [skipinv]                       ; 00600001 60800000
+# class 0x0d
+asr r3, r0, r1 [skipinv]                       ; 00600001 68800008
+# class 0x0f
+testmask.fsub.ge.dword pa5, pa5, pa5 [skipinv h12_15=12] ; a0b38285 7880c922
+testmask.xor.eq.byte r2, r0, r1 [skipinv nosched h12_15=8] ; 005c8001 78c08180
+testmask.fsub.eq.dword r4, r0, r2 [skipinv nosched h12_15=8] ; 00538001 78c081a0
+testmask.iadd32.eq.dword r2, r0, r1 [skipinv nosched h12_15=8] ; 00570001 78c081a0
+testmask.and.eq.dword r2, r0, r1 [skipinv nosched h12_15=8] ; 005c0001 78c081a0
+testmask.or.eq.dword r2, r0, r1 [skipinv nosched h12_15=8] ; 005c4001 78c081a0
+testmask.xor.eq.dword r2, r0, r1 [skipinv nosched h12_15=8] ; 005c8001 78c081a0
+testmask.fsub.gt.dword r252, pa0, sa8 [skipinv nosched h12_15=8] ; bfd38008 78c08aa0
+# class 0x10
+sop2 pa0, pa0, c56 [skipinv c1=one c2=zero a1=zero a2=one] ; 90000038 81810006
+# class 0x11
+sop3l pa0, pa68, pa66, pa64 [skipinv c1=1-s0 c2=s0 a1=s1a a2=s2a] ; a0112140 89803526
+sop3 pa0, pa64, pa66, sa74 [skipinv c1=1-s2 c2=s0 a=1-s2a] ; b010214a 898071a6
+sop3 pa64, pa68, pa64, sa74 [skipinv c1=1-s2 c2=s0 a=1-s2a] ; b811204a 898071a6
+sop3 pa10, pa76, pa74, pa78 [skipinv c1=one c2=s0 cop=sub a=one aop=sub] ; a153254e 89904226
+lrp1 pa0, pa64, c56, r64 [skipinv l1=zero l2=s2 cs=s0 c1=one c2=zero] ; 40101c40 89a21006
+# class 0x12
+sopwm pa0, pa0, pa0 [skipinv c1=s2 c2=zero]    ; a0000000 90807982
+sopwm pa0, pa0, sa74 [skipinv c1=s2a c2=zero]  ; b000004a 908079c2
+sopwm pa0, pa64, #0 [skipinv c1=one c2=zero]   ; a0002000 91817802
+# class 0x15
+imae.sgn pa0, pa1, #16, sa10 [skipinv t2=u32]  ; b000480a a8820886
+# class 0x1a
+ima32 r3, r0, r1, r2 [skipinv]                 ; 00600082 d0800000
+ima32 r3, r0, r1, -r2 [skipinv]                ; 00600082 d0800080
+ima32.sgn r3, r0, r1, r2 [skipinv]             ; 00600082 d0800200
+# class 0x1c
+smp.2d.bias pa1, pa2, sa0, pa4                 ; e0204002 e0000584
+smp.2d.bias pa0, pa0, sa0, sa10                ; f0000005 e0000584
+smp.2d.bias r0, r0, sa0, pa4 [h12_15=12]       ; e0000002 e000c500
+smp.2d.bias r0, r0, sa0, sa10 [h12_15=12]      ; f0000005 e000c500
+smp.2d.bias r0, pa0, sa0, sa10 [h12_15=12]     ; f0000005 e000c504
+smp.2d.bias pa0, pa0, sa0, sa10 [h12_15=12]    ; f0000005 e000c584
+smp.2d.lod pa0, pa0, sa0, sa10 [h12_15=12]     ; f0000005 e000c684
+smp.3d.bias r0, r124, sa0, pa4 [h12_15=12]     ; e01f0002 e000c900
+smp.3d.bias r0, r124, sa0, sa10 [h12_15=12]    ; f01f0005 e000c900
+smp.2d pa0, pa0, sa4 [drc=1]                   ; e0000100 e0010485
+smp.3d pa0, r0, sa0                            ; e0000000 e0010880
+smp.3d pa0, r124, sa0                          ; e01f0000 e0010880
+smp.3d pa2, pa4, sa0                           ; e0408000 e0010884
+smp.2d pa0, pa0, sa4 [h12_15=8]                ; e0000100 e0018484
+smp.2d r0, r0, sa0 [h12_15=12]                 ; e0000000 e001c400
+smp.2d r4, r4, sa0 [h12_15=12]                 ; e0808000 e001c400
+smp.2d pa0, pa0, sa0 [h12_15=12]               ; e0000000 e001c484
+smp.3d r0, r124, sa0 [h12_15=12]               ; e01f0000 e001c800
+smp.2d.grad pa0, pa0, sa0, pa2 [skipinv]       ; e0000001 e0800784
+smp.2d.lod r0, pa4, sa0, sa10 [skipinv h12_15=12] ; f0008005 e080c604
+smp.2d.lod pa0, pa0, sa0, sa10 [skipinv h12_15=12] ; f0000005 e080c684
+smp.2d.lod pa0, pa4, sa0, sa10 [skipinv h12_15=12] ; f0008005 e080c684
+smp.2d.lod pa2, pa2, sa0, sa10 [skipinv h12_15=12] ; f0404005 e080c684
+smp.2d.lod pa4, pa4, sa0, sa10 [skipinv h12_15=12] ; f0808005 e080c684
+smp.2d.grad pa4, r0, sa0, pa4 [skipinv h12_15=12] ; e0800002 e080c780
+smp.3d.lod r0, r124, sa0, sa10 [skipinv h12_15=12] ; f01f0005 e080ca00
+smp.2d.lod pa10, pa10, pa0, #0 [skipinv]       ; a1414000 e0810684
+# class 0x1e
+st.a.d r16, #0, r0 [moe rpt=8]                 ; 80040000 f0227000
+st.l.d sa1, sa9, pa0 [skipinv moe rpt=8]       ; e0004480 f0a47404
+# class 0x1f
+ba #5                                          ; 00000005 f8000000
+(p0) br #-7                                    ; 000ffff9 f9000040
+(p1) atst8 pa0, pa0, sa3, sa4                  ; f0000184 f9300406
+(p1) atst8 pa0, pa0, sa3, sa4 [end]            ; f0000184 f9340406
+phas.i #0, #0 [end wait=7]                     ; 00000000 fa4c0700
+limm pa26, #4 [skipinv]                        ; 03400004 fca00002
+
 # --- edges a bit-by-bit round trip of this list found --------------------------
 # atst8's destination bank code 3 (meaning unknown) prints and assembles as b3_
 atst8 b3_2, pa1, sa5, sa6                      ; f0404286 f9300007
