@@ -688,6 +688,11 @@ int sgxws_flush(struct sgxws_ctx *c, unsigned timeout_ms);
 int sgxws_wait_idle(struct sgxws_ctx *c, unsigned timeout_ms);
 /* wait for the renders up to kick number seq (0 when done; timeout 0 polls) */
 int sgxws_wait_seq(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms);
+/* the syncobj (on the device's fd) and its timeline point that kick seq signals, for a client's
+ * own fences (a Vulkan fence or semaphore made to follow the render): 0 with both set; -ENOENT
+ * when seq is done already or was never kicked (nothing to follow), -ENOTSUP when the kernel
+ * interface has no syncobjs. Valid until seq's slot is kicked again (c->slots kicks on). */
+int sgxws_seq_syncobj(struct sgxws_ctx *c, uint32_t seq, uint32_t *syncobj, uint64_t *point);
 /* the last kick known done, looking without waiting; the kick number the
  * frame being recorded will get (renders finish in kick order) */
 uint32_t sgxws_done_seq(struct sgxws_ctx *c);

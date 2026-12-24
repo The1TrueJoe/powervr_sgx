@@ -346,6 +346,8 @@ struct sgxws_kif {
    unsigned ring_kicks;
    /* 0 once kick seq is done; timeout 0 polls */
    int (*wait_seq)(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms);
+   /* optional: the syncobj and point kick seq signals (sgxws_seq_syncobj) */
+   int (*seq_syncobj)(struct sgxws_ctx *c, uint32_t seq, uint32_t *syncobj, uint64_t *point);
    /* the frame line SGX_DEBUG=frame prints, the backend's part */
    void (*frame_info)(struct sgxws_ctx *c, char *buf, unsigned size);
    /* optional: the kernel writes a frame's visibility counters
