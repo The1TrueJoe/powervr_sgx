@@ -4081,6 +4081,7 @@ TEST_F(sgx_compile_test, geometry_pass)
    key.record_vec4s = 1;
    nir_shader *pass = sgx_nir_gs_pass(vb.shader, gb.shader, &key, &info, &why);
    ASSERT_NE(pass, nullptr) << why;
+   fprintf(stderr, "GSDBG pass built\n");
    EXPECT_EQ(info.prim, (unsigned)MESA_PRIM_TRIANGLES);
    EXPECT_EQ(info.verts_in, 3u);
    EXPECT_EQ(info.slots, 3u);
@@ -4092,12 +4093,14 @@ TEST_F(sgx_compile_test, geometry_pass)
       nir_variable_create(pass, nir_var_shader_in, glsl_ivec4_type(), "vid");
    vid->data.location = VERT_ATTRIB_GENERIC0;
    nir_shader_intrinsics_pass(pass, vertex_id_input, nir_metadata_none, vid);
+   fprintf(stderr, "GSDBG vid\n");
    ralloc_free(b.shader);
    b.shader = pass;
    ASSERT_TRUE(compile()) << out.log;
    expect_decodes();
    std::string s = disasm();
    unsigned st = 0, ld = 0;
+   fprintf(stderr, "GSDBG pass compiled\n");
    for (size_t at = s.find("st.a.d"); at != std::string::npos;
         at = s.find("st.a.d", at + 1))
       st++;
@@ -4110,6 +4113,7 @@ TEST_F(sgx_compile_test, geometry_pass)
    compiled = false;
 
    nir_shader *copy = sgx_nir_gs_copy(gb.shader, &info);
+   fprintf(stderr, "GSDBG copy built\n");
    ralloc_free(b.shader);
    b.shader = copy;
    ASSERT_TRUE(compile()) << out.log;
