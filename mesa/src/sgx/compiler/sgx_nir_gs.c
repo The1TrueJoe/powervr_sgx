@@ -611,6 +611,11 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
       NIR_PASS(progress, s, nir_lower_vars_to_ssa);
       NIR_PASS(progress, s, nir_opt_dce);
    } while (progress);
+   /* the two shaders' inputs and outputs the inlining brought in, read and
+    * written through memory now: only its own position and point size are
+    * left (the driver numbered the others as attributes and varyings) */
+   NIR_PASS(_, s, nir_remove_dead_variables,
+            nir_var_shader_in | nir_var_shader_out, NULL);
    nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
    return s;
 }
