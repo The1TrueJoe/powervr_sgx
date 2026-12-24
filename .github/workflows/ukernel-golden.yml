@@ -45,5 +45,18 @@ jobs:
         run: python3 ukernel/golden/check.py sgx530
       - name: Rebuild the SGX535 image and verify its hash
         run: python3 ukernel/golden/check.py sgx535
+      - name: The SGX535 firmware file, for bring-up boards
+        run: |
+          set -eux
+          mkdir -p fw
+          python3 ukernel/build.py sgx535 fw/uk535.bin fw/uk535.json
+          python3 drm/tools/mkukfw.py fw/uk535.bin -o fw/sgx535_ukernel.bin \
+            --manifest fw/uk535.json --core-rev 0 --build-id "ukernel-$(git rev-parse --short HEAD)"
+          python3 drm/tools/mkukfw.py --check fw/sgx535_ukernel.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sgx535-ukernel
+          path: fw/sgx535_ukernel.bin
+          retention-days: 14
       - name: SGX530 per-core paths in the emulator
         run: python3 ukernel/test_sgx530.py
