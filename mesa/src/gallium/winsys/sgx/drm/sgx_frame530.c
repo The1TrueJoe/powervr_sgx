@@ -1158,9 +1158,22 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
 
    base = h->pb[c->slot].va;
    w = h->pb[c->slot].map;
-   /* write-combined: zero only the fixed blocks (words below them all set,
-    * but padding the core doesn't read) */
+   /* write-combined: zero only the fixed blocks (the core reads words in
+    * them nothing sets) and the padding between what's written: after the
+    * region headers, each object's tail to 16 bytes or to the page it
+    * skips to, before the streams (and each stream's last block, below).
+    * The core reads none of the padding, but a frame's buffer then holds
+    * the same words whatever the last frame left there */
    memset(w, 0, HT_HEADERS);
+   uint32_t pad = HT_HEADERS + tiles * 12;
+
+   for (unsigned i = 0; i < h->n_tris; i++) {
+      const struct ht_tri *tri = &h->tris[i];
+
+      memset((char *)w + pad, 0, tri->obj - pad);
+      pad = tri->obj + (tri_isp(h, tri) + 11 + !!(tri->isp.a & HT_ISPA_ISPC)) * 4;
+   }
+   memset((char *)w + pad, 0, at[0] - pad);
    if (h->n_sa_data)
       memcpy(w + sa_at / 4, h->sa_data, h->n_sa_data * 4);
    for (unsigned i = 0; i < h->n_relocs; i++)
@@ -1319,9 +1332,12 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
             uint32_t *end_entry = w + at[i] / 4 + last * (HT_BLOCK / 4) +
                                   ((cnt[i] - 1) % HT_BLOCK_ENTRIES + 1) * 2;
 
-            /* (the PB isn't zeroed first: the end's second word too) */
+            /* (the PB isn't zeroed first: the end's second word too, and
+             * the rest of its block) */
             end_entry[0] = 0xc0000000;
-            end_entry[1] = 0;
+            memset(end_entry + 1, 0,
+                   at[i] + DIV_ROUND_UP(cnt[i] + 1, HT_BLOCK_ENTRIES) * HT_BLOCK -
+                      ((char *)(end_entry + 1) - (char *)w));
             uint32_t *r = w + HT_HEADERS / 4 + 3 * k++;
 
             /* (macrotile m is the 4x4 grid's 0, 3, 12 or 15; the flags
