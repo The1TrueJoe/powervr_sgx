@@ -30,10 +30,14 @@
 </p>
 
 <p align="center">
-  <img src="docs/log/img/2026-11-02-0700-mc-ours.png" width="49%" alt="Minecraft 1.7.10 drawn by the open stack on a CE5300 board">
-  <img src="docs/log/img/2026-11-04-0315-xorg-dri3-glxgears-scanout.png" width="49%" alt="glxgears under Xorg with DRI3, read back from scanout">
+  <img src="docs/assets/media/openarena.webp" width="49%" alt="OpenArena with five bots at 1280x720, drawn by the open stack on a CE5300 board">
+  <img src="docs/assets/media/firefox-webgl2.webp" width="49%" alt="A WebGL 2.0 page in Firefox reporting WebGL GLSL ES 3.00 on PowerVR SGX545, with 216 instanced cubes in one draw call">
+  <img src="docs/assets/media/supertuxkart.png" width="49%" alt="SuperTuxKart racing on the lighthouse track with its OpenGL 3.1 renderer">
+  <img src="docs/assets/media/glmark2-jellyfish.webp" width="49%" alt="The jellyfish scene from glmark2 at 1280x720">
 </p>
-<p align="center"><sub>Frames read back from the GPU: Minecraft on a CE5300 board, and glxgears under Xorg.</sub></p>
+<p align="center"><sub>Recorded with v0.3.0 on a CE5300 board, SGX545 at 400 MHz, read back from the GPU. OpenArena at 1280x720:
+39 FPS, about 22 while recording, as its counter shows. WebGL 2 in Firefox: 9 FPS. SuperTuxKart's
+OpenGL 3.1 renderer at 854x480: 3 to 7 FPS. glmark2 jellyfish at 1280x720: 23 FPS.</sub></p>
 
 ## Why powervr_sgx
 
@@ -76,13 +80,19 @@ to remove it all again. To try it without installing anything, boot the
 
 | GPU | Hardware | Status |
 |---|---|---|
-| SGX545 | Intel Cedarview: Atom N2600, N2800, D2500, D2550, D2700 | **Supported.** Debian 13 packages |
-| SGX545 | Intel Atom CE5300 / CE5310 | **Supported** |
-| SGX545 | Intel Clover Trail: Atom Z2760 | **Works**, tested on an HP ElitePad 900; manual setup ([notes](docs/porting/cores/clovertrail.md)) |
-| SGX530 | TI OMAP3 (OMAP3430, OMAP3630, DM3730), AM335x, AM3517 | **Experimental**, off by default: OpenGL ES 2.0 in part, on an OMAP3630 board ([notes](docs/porting/cores/sgx530.md)) |
-| SGX544 | Allwinner A31, A83T; TI OMAP5, AM57xx | **Experimental**: being ported, not in the packages yet |
-| SGX535 | Intel CE4100 (Logitech Revue), Poulsbo (GMA 500) | **In bring-up** on a CE4100 |
-| SGX540, SGX543, SGX554 | TI OMAP4, and others | Wanted: see [Get involved](#get-involved) |
+| SGX545 | Intel Cedarview: Atom N2100, N2600, N2800, D2500, D2550, D2560, D2700 (GMA 3600/3650) | 🟢 **Supported.** Debian 13 packages, OpenGL 3.1 and ES 3.0 |
+| SGX545 | Intel Atom CE5300 series (CE5310 to CE5348) | 🟢 **Supported.** OpenGL 3.1 and ES 3.0 |
+| SGX545 | Intel Clover Trail: Atom Z2760 | 🟢 **Works**, tested on an HP ElitePad 900; manual setup ([notes](docs/porting/cores/clovertrail.md)) |
+| SGX530 | TI OMAP3 (OMAP3430, OMAP3530, OMAP3630, DM3730), AM335x, AM3517 | 🟡 **Experimental**, off by default: OpenGL ES 2.0 in part, on an OMAP3630 board ([notes](docs/porting/cores/sgx530.md), [help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/560)) |
+| SGX544 (5XT) | Allwinner A31, A83T; TI OMAP4470, OMAP5, AM57xx; MediaTek MT6589, MT8125 | 🟡 **Experimental**: being ported, not in the packages yet ([help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/561)) |
+| SGX535 | Intel CE4100 (Logitech Revue), CE3100, CE4200; Poulsbo (GMA 500), Oak Trail (GMA 600) | 🟠 **In bring-up** on a CE4100 ([help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/562)) |
+| SGX540 | TI OMAP4430, OMAP4460; Samsung Exynos 3110 (S5PV210); Ingenic JZ4780; Intel Atom Z2420, Z2460 | ⚪ **Not started**: [have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware) |
+| SGX531 | MediaTek MT6513, MT6573, MT6575, MT6577 | ⚪ **Not started**: one device is tracked in [#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70) |
+| SGX543 (5XT) | Apple A5, A5X, A6; Sony PlayStation Vita; Renesas R-Car H1 | ⚪ **Not started**: [have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware) |
+| SGX554 (5XT) | Apple A6X | ⚪ **Not started**: [have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware) |
+| SGX520 | No widely sold chips | ⚪ **Not started** |
+
+🟢 supported or works &nbsp;·&nbsp; 🟡 experimental, behind an option &nbsp;·&nbsp; 🟠 in bring-up &nbsp;·&nbsp; ⚪ not started: hardware and help wanted ([Get involved](#get-involved)). Every PowerVR Series5 (SGX) and Series5XT core is listed; 5XT cores are marked.
 
 [docs/CORES.md](docs/CORES.md) has each core's state, what the tiers mean, and how a core
 moves up.

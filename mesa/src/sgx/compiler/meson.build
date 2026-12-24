@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: MIT
 
 # The shader compiler: NIR -> USSE. The front end and the API here, a
-# backend per instruction set below (docs/MESA-LAYOUT.md): usse1/ encodes
-# through the isaspec encoder in ../isa.
+# backend per instruction set below (docs/MESA-LAYOUT.md), each encoding
+# through its isaspec encoder in ../isa.
 
-inc_sgx_compiler = include_directories('.', 'usse1')
+inc_sgx_compiler = include_directories('.', 'usse1', 'usse2')
 
 subdir('usse1')
 subdir('usse2')
@@ -18,13 +18,13 @@ libsgx_compiler = static_library(
   include_directories : [inc_include, inc_src, inc_mesa, inc_gallium, inc_gallium_aux,
                          inc_sgx_compiler],
   c_args : [no_override_init_args],
-  dependencies : [idep_nir, idep_mesautil, idep_sgx_isa, idep_sgx_core],
+  dependencies : [idep_nir, idep_mesautil, idep_sgx_isa, idep_sgx2_isa, idep_sgx_core],
   gnu_symbol_visibility : 'hidden',
   build_by_default : false,
 )
 
 idep_sgx_compiler = declare_dependency(
-  link_with : [libsgx_compiler, libsgx_isa],
+  link_with : [libsgx_compiler, libsgx_isa, libsgx2_isa],
   dependencies : [idep_sgx_core],
   include_directories : inc_sgx_compiler,
 )
@@ -38,6 +38,30 @@ if with_tests
       cpp_args : [cpp_msvc_compat_args],
       include_directories : [inc_include, inc_src, inc_mesa, inc_gallium, inc_gallium_aux],
       dependencies : [idep_gtest, idep_nir, idep_mesautil, idep_sgx_isa, idep_sgx_compiler],
+    ),
+    suite : ['sgx'],
+    protocol : 'gtest',
+  )
+  test(
+    'sgx2_compiler',
+    executable(
+      'sgx2_compiler_test',
+      files('usse2/tests/sgx2_compile_test.cpp'),
+      cpp_args : [cpp_msvc_compat_args],
+      include_directories : [inc_include, inc_src, inc_mesa, inc_gallium, inc_gallium_aux],
+      dependencies : [idep_gtest, idep_nir, idep_mesautil, idep_sgx2_isa, idep_sgx_compiler],
+    ),
+    suite : ['sgx'],
+    protocol : 'gtest',
+  )
+  test(
+    'sgx2_operator',
+    executable(
+      'sgx2_operator_test',
+      files('usse2/tests/sgx2_operator_test.cpp'),
+      cpp_args : [cpp_msvc_compat_args],
+      include_directories : [inc_include, inc_src, inc_mesa, inc_gallium, inc_gallium_aux],
+      dependencies : [idep_gtest, idep_nir, idep_mesautil, idep_sgx2_isa, idep_sgx_compiler],
     ),
     suite : ['sgx'],
     protocol : 'gtest',

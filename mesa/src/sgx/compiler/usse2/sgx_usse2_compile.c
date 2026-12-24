@@ -4,12 +4,10 @@
  */
 
 /*
- * The USSE2 backend (SGX543, SGX544, SGX554), not written yet: it refuses
- * every program. README.md says what it has to provide.
+ * The USSE2 backend (SGX543, SGX544, SGX554). It shares the USSE1 driver
+ * and NIR lowering for now, with opts->usse2 set: the lowered NIR goes to
+ * sgx2_compile.c and the sgx2 encoder. README.md says what is here.
  */
-
-#include <stdlib.h>
-#include <string.h>
 
 #include "nir.h"
 
@@ -19,12 +17,10 @@ static int
 usse2_compile(nir_shader *nir, const struct sgx_compile_options *opts,
               const struct sgx_varyings *vary, struct sgx_shader *out)
 {
-   (void)opts;
-   (void)vary;
-   memset(out, 0, sizeof(*out));
-   out->stage = nir->info.stage;
-   out->log = strdup("error: no USSE2 backend yet\n");
-   return -1;
+   struct sgx_compile_options o = *opts;
+
+   o.usse2 = true;
+   return sgx_usse1_backend.compile(nir, &o, vary, out);
 }
 
 const struct sgx_backend sgx_usse2_backend = {

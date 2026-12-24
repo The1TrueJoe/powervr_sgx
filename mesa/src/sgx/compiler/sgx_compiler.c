@@ -17,7 +17,7 @@
 static const struct sgx_backend *
 backend(const struct sgx_compile_options *opts)
 {
-   if (opts->core && opts->core->usse == SGX_USSE2)
+   if (opts->usse2 || (opts->core && opts->core->usse == SGX_USSE2))
       return &sgx_usse2_backend;
    return &sgx_usse1_backend;
 }

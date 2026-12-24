@@ -1392,7 +1392,7 @@ A reference for the `ukernel/` implementation: where each handler's behavior
 is specified, what it depends on from the other documents, how far it is
 validated, and what is still missing.
 
-**Every handler in `ukernel/ukernel.py` and where its behavior is specified:**
+**Every handler in `ukernel/src/*.usasm` and where its behavior is specified:**
 
 | handler | spec |
 |---|---|
