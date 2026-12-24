@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# A dependent read's return format against the precision the texel is given:
+# jellyfish's caustics read (index 3 of three 15-word frames) with the default
+# sampler into a highp vec4 (j0), and with a mediump sampler into a mediump vec4
+# and a lowp sampler into a lowp vec4 (j_mpsmp, j_lowsmp;
+# OUTDIR lab/depread/out). ret is the value hardware put in h12-15
+# (usse2-isa.md "0x1c on hardware: the return format"): 0xc F32, 0x8 F16, 0 U8.
+# The destination bank (h7) moves with it: the F32 texel goes to temporaries,
+# the F16 and U8 ones stay in the coordinate's pa pair.
+ret=0xc j0.txt 3
+ret=0x8 j_mpsmp.txt 3
+ret=0x0 j_lowsmp.txt 3

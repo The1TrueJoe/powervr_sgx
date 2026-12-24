@@ -5,10 +5,10 @@
 
 /*
  * sgx_tricheck: GLES2 triangles into a pbuffer, every pixel read back and
- * compared with a CPU rasterization: pixel centres, vertices at 1/16 pixel,
- * and a centre exactly on an edge drawn by the top-left rule (y down), as
+ * compared with a CPU rasterization: pixel centers, vertices at 1/16 pixel,
+ * and a center exactly on an edge drawn by the top-left rule (y down), as
  * the SGX530 does.  A wrong pixel next to a triangle's edge is counted
- * apart, as an edge pixel; it fails too.  A blended (Gouraud) colour
+ * apart, as an edge pixel; it fails too.  A blended (Gouraud) color
  * may be off by SGX_TRICHECK_TOL (default 2) a channel, and the largest
  * difference is printed.  Exit 0 when no pixel fails.
  *
@@ -16,7 +16,7 @@
  *                                             tris, in this order)
  *
  * Scenes, each over a clear:
- *   full     two triangles over the whole target, a uniform colour
+ *   full     two triangles over the whole target, a uniform color
  *   blit     one triangle, (4,4) (20,60) (60,20) (pixels, y down)
  *   slant    one triangle with slanted edges and fractional vertices
  *   half     one right triangle with a vertical and a horizontal edge
@@ -24,9 +24,9 @@
  *   overlap  the rectangle, then another over part of it
  *   strip    the rectangle as an indexed strip, from buffer objects
  *   gouraud  blit's triangle, its vertices red, green and blue (a varying)
- *   gquad    two triangles over the whole target, a colour per corner
+ *   gquad    two triangles over the whole target, a color per corner
  *   gmix     the rectangle in red, then a blended triangle over part of it
- *   ties     triangles with edges through pixel centres: a left, a right,
+ *   ties     triangles with edges through pixel centers: a left, a right,
  *            a top and a bottom one, and slanted ones, in both windings
  *   many     48 small triangles in a grid, then 8 over tile 0 (more objects
  *            than a page holds; more entries than a stream block holds)
@@ -36,7 +36,7 @@
  *   tris     the triangles in SGX_TRICHECK_TRIS="x0,y0,x1,y1,x2,y2;..."
  *            (pixels, y down), red over blue, in order
  * SGX_TRICHECK_MAP=1 prints a map of the wrong pixels.  SGX_TRICHECK_RULE
- * sets what a centre on an edge is: 0 inside, 1 the top-left rule (the
+ * sets what a center on an edge is: 0 inside, 1 the top-left rule (the
  * default), 2 outside.
  */
 
@@ -51,7 +51,7 @@
 static int W = 64, H = 64;
 static const char *cur; /* the scene being run */
 static int tol = 2;     /* a blended pixel's allowed difference a channel */
-static uint32_t *cov;   /* what covers each pixel (GL rows): a flat colour,
+static uint32_t *cov;   /* what covers each pixel (GL rows): a flat color,
                            or a blended triangle's id; edges are where it
                            changes */
 static unsigned next_id = 1u << 31;
@@ -60,7 +60,7 @@ static unsigned next_id = 1u << 31;
 #define CLAMPF(v) ((v) < 0.0f ? 0.0f : (v) > 255.0f ? 255.0f : (v))
 
 static const unsigned char blue[4] = {0, 0, 255, 255}, red[4] = {255, 0, 0, 255},
-                           green[4] = {0, 255, 0, 255}, grey[4] = {51, 102, 153, 255};
+                           green[4] = {0, 255, 0, 255}, gray[4] = {51, 102, 153, 255};
 
 static const char *vs_src = "attribute vec2 p;\n"
                             "void main() { gl_Position = vec4(p, 0.0, 1.0); }\n";
@@ -129,7 +129,7 @@ ny(float y)
    return 1.0f - 2.0f * y / H;
 }
 
-/* a pixel centre exactly on an edge (SGX_TRICHECK_RULE): 0 inside, 1 the
+/* a pixel center exactly on an edge (SGX_TRICHECK_RULE): 0 inside, 1 the
  * top-left rule (y down: on a top or a left edge), 2 outside */
 static int rule = 1;
 
@@ -182,8 +182,8 @@ fill(unsigned char *want, const float t0[3][2], const unsigned char c[4])
          }
 }
 
-/* a triangle blending its vertices' colours (screen-space barycentrics at
- * pixel centres) */
+/* a triangle blending its vertices' colors (screen-space barycentrics at
+ * pixel centers) */
 static void
 fill_blend(unsigned char *want, const float t0[3][2], const unsigned char c[3][4])
 {
@@ -237,7 +237,7 @@ draw_tris(const float (*t)[3][2], int n)
    glDrawArrays(GL_TRIANGLES, 0, 3 * n);
 }
 
-/* triangles with a colour per vertex, through the varying program */
+/* triangles with a color per vertex, through the varying program */
 static void
 draw_blend(const float (*t)[3][2], const unsigned char (*c)[3][4], int n)
 {
@@ -258,7 +258,7 @@ draw_blend(const float (*t)[3][2], const unsigned char (*c)[3][4], int n)
    glDisableVertexAttribArray(1);
 }
 
-/* a wrong pixel is an edge pixel when a 4-neighbour is expected covered by
+/* a wrong pixel is an edge pixel when a 4-neighbor is expected covered by
  * something else */
 static int
 on_edge(const unsigned char *want, int x, int y)
@@ -421,7 +421,7 @@ main(int argc, char **argv)
          bad += check("blit", want, px);
       }
       if (scene("slant")) {
-         clear_to(want, grey);
+         clear_to(want, gray);
          fill(want, slant[0], red);
          draw_tris(slant, 1);
          bad += check("slant", want, px);
@@ -456,7 +456,7 @@ main(int argc, char **argv)
 
          for (int i = 0; i < 6; i++)
             v[i][0] = nx(v[i][0]), v[i][1] = ny(v[i][1]);
-         clear_to(want, grey);
+         clear_to(want, gray);
          fill(want, rect[0], green), fill(want, rect[1], green);
          glGenBuffers(2, b);
          glBindBuffer(GL_ARRAY_BUFFER, b[0]);
@@ -475,7 +475,7 @@ main(int argc, char **argv)
          static const unsigned char rgb[1][3][4] = {
             {{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}}};
 
-         clear_to(want, grey);
+         clear_to(want, gray);
          fill_blend(want, blit[0], rgb[0]);
          glUseProgram(pv);
          draw_blend(blit, rgb, 1);
@@ -509,7 +509,7 @@ main(int argc, char **argv)
          glUseProgram(pu);
          bad += check("gmix", want, px);
       }
-      if (scene("ties")) { /* edges through pixel centres (x.5, y.5) */
+      if (scene("ties")) { /* edges through pixel centers (x.5, y.5) */
          float t[8][3][2] = {
             {{4.5f, 2.5f}, {4.5f, 14.5f}, {14.5f, 8.5f}},     /* left edge */
             {{18.5f, 8.5f}, {27.5f, 2.5f}, {27.5f, 14.5f}},   /* right edge */
@@ -518,7 +518,7 @@ main(int argc, char **argv)
          };
 
          /* the same, 30 pixels lower, in the other winding (all within 60
-          * rows: a clipped edge moves off the centres) */
+          * rows: a clipped edge moves off the centers) */
          for (int i = 0; i < 4; i++)
             for (int k = 0; k < 3; k++)
                t[4 + i][k][0] = t[i][2 - k][0], t[4 + i][k][1] = t[i][2 - k][1] + 30;

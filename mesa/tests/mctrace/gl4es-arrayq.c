@@ -68,7 +68,7 @@ struct array {
    GLboolean enabled;
 };
 
-/* vertex, normal, colour, then a texture coordinate array per unit */
+/* vertex, normal, color, then a texture coordinate array per unit */
 static struct array vertex = { 4, 0x1406, 0 }, normal = { 3, 0x1406, 0 }, color = { 4, 0x1406, 0 };
 static struct array texcoord[UNITS] = { [0 ... UNITS - 1] = { 4, 0x1406, 0 } };
 static GLuint client_unit, array_buffer;

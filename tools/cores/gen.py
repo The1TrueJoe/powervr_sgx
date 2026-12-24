@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Joseph Telaak
+"""Write the tables generated from docs/data/cores.json into the docs.
+
+    python3 tools/cores/gen.py           rewrite them
+    python3 tools/cores/gen.py --check   fail if any is stale (CI)
+
+Each table sits between `<!-- cores.json:NAME -->` and `<!-- /cores.json:NAME -->`
+in its page. Edit cores.json, not the tables.
+"""
+
+import json
+import os
+import re
+import sys
+
+REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+DATA = os.path.join(REPO, "docs", "data", "cores.json")
+
+
+def cell(s):
+    return (s or "").replace("|", "\\|").replace("\n", " ")
+
+
+def table(head, rows):
+    out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    out += ["| " + " | ".join(cell(c) for c in r) + " |" for r in rows]
+    return "\n".join(out)
+
+
+def tier_label(t):
+    return "**%s**" % (t[:1].upper() + t[1:])
+
+
+def matrix(d):
+    rows = []
+    for c in d["cores"]:
+        if c.get("matrix") is False:
+            continue
+        rows.append([c["name"], c["platforms"], tier_label(c["tier"]), c["kernel"], c["microkernel"],
+                     c["mesa"], c["gating"], c["tests"]])
+    return table(["Core", "Platforms", "Tier", "Kernel", "Microkernel", "Mesa, GL/ES level", "Gating",
+                  "Tests and expectations"], rows)
+
+
+def chip_id(ch):
+    ids = []
+    for p in ch.get("pci", []):
+        v, dev = p.split(":")
+        lo, _, hi = dev.partition("-")
+        ids.append("PCI `%s:%s` to `%s:%s`" % (v, lo, v, hi) if hi else "PCI `%s`" % p)
+    ids += ["`%s`" % c for c in ch.get("dt", [])]
+    return ", ".join(ids) or "None in mainline"
+
+
+def chips(d):
+    cores = {c["id"]: c for c in d["cores"]}
+    fams = {f["id"]: f for f in d["families"]}
+    order = {"supported": 0, "experimental": 1, "bring-up": 2, "wanted": 3}
+    rows = []
+    for ch in sorted(d["chips"], key=lambda ch: order[cores[ch["core"]]["tier"]]):
+        core = cores[ch["core"]]
+        status = tier_label(core["tier"])
+        if not ch.get("tested") and core["tier"] != "wanted":
+            status += ", untried"
+        fam = fams.get(ch.get("family") or "")
+        rows.append([ch["name"], ch.get("devices", ""), chip_id(ch), core["name"], status,
+                     "[%s](devices/%s.md)" % (fam["title"], fam["id"]) if fam else "None yet"])
+    return table(["Chip", "Found in", "ID", "Core", "Status", "Install"], rows)
+
+
+TABLES = {
+    "docs/CORES.md": {"matrix": matrix},
+    "docs/CHIPS.md": {"chips": chips},
+}
+
+
+def render(text, name, body):
+    pat = re.compile(r"(<!-- cores\.json:%s -->\n).*?(<!-- /cores\.json:%s -->)" % (name, name), re.S)
+    if not pat.search(text):
+        raise SystemExit("gen.py: no cores.json:%s markers" % name)
+    return pat.sub(lambda m: m.group(1) + body + "\n" + m.group(2), text)
+
+
+def main(argv):
+    check = "--check" in argv
+    with open(DATA) as f:
+        d = json.load(f)
+    stale = []
+    for rel, tables in TABLES.items():
+        path = os.path.join(REPO, rel)
+        with open(path) as f:
+            old = f.read()
+        new = old
+        for name, fn in tables.items():
+            new = render(new, name, fn(d))
+        if new != old:
+            stale.append(rel)
+            if not check:
+                with open(path, "w") as f:
+                    f.write(new)
+    if check and stale:
+        print("gen.py: stale (run python3 tools/cores/gen.py): " + ", ".join(stale))
+        return 1
+    for rel in stale:
+        print("gen.py: wrote " + rel)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

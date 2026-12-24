@@ -3,7 +3,7 @@ format the TPU filters (hwt_pcf7 showed the F32 depth format 0x12 is never
 filtered, so a LINEAR compare there is the nearest texel's).
 
 A 4x4 twiddled texture, clamped, its heap every dword 0x00ffffff. The four
-texels around the centre (s = t = 0.5) come from four 2x2 blocks, one texel
+texels around the center (s = t = 0.5) come from four 2x2 blocks, one texel
 of each: for L8 and A8 three bytes 0xff and one 0x00 whatever the twiddle
 order; for LA88 and RGB565 (16-bit texels, 0xffff and 0x00ff alternating) two
 of each. A LINEAR sample there weights them 1/4 each. With LESS (T3 b29-31 =

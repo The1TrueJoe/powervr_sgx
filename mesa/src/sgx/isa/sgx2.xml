@@ -1,0 +1,3526 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+Copyright © 2026 Andrew Haines
+SPDX-License-Identifier: MIT
+-->
+
+<!--
+USSE2 instruction set (SGX544): the classes the microkernel uses, and
+the float classes as the page settles them (fma, class 0x00; the
+two-source ops, 0x01; the dot products, 0x03; the scalar functions, 0x06;
+the moves and the color pack, 0x08), from
+docs/porting/cores/usse2-isa.md. The page tags each field; a bitset's doc
+says which of its fields ran on the hardware. sgx544-a31.md, which emit
+and fa440700 also cite, is the SGX544MP2 fact sheet: it comes with the
+kernel's pull request.
+
+Bit numbering and text notation as sgx.xml (README.md): bit n < 32 is l<n>,
+bit 32 + n is h<n>; an instruction is stored low word first; h27-31 is the
+class.
+
+The described classes keep the SGX545's field layout (usse2-isa.md,
+"usse1-fit"), so their bitsets follow sgx.xml's, with the differences the
+page lists:
+  - br's target is 20 bits, l0-19, signed (ba's is taken to be the same
+    20 bits, unsigned: the page has no ba word);
+  - the bitwise classes' h12-15 is a repeat count (rpt=n is h12-15 = n - 1)
+    and h21 (the SGX545's rcnt) is never set;
+  - ld and st take size 3 (.q);
+  - test's h12-15 has no known meaning: it prints as h12_15=n;
+  - without fmt, test's sources and testmask's operands count bank r
+    in register pairs (MODE 3 below);
+  - h18 ends the program in nop (hardware, usse2-isa.md "Settled on the
+    hardware"), which prints it as end; the other classes where the SGX545
+    has end at h18 print it as end_guess until a test settles them.
+
+The float classes don't keep that layout: their operands are register
+pairs (#pdst, #psrc, #psrc0 below; class 0x08's destination counts single
+registers, #sdst), and their bits with no known meaning are fields named
+by their bits, printed only when they differ from the value every word on
+the page has (or, where the words differ, a hardware word's).
+
+Every other class (the float and vector classes 0x02, 0x04
+and 0x0e, ima8 0x13, and 0x16, 0x17, 0x1b) decodes as
+"unknown <lo>, <hi>", the raw words. Within a described class only the forms the page describes
+decode: the special class has nop, br, ba, lapc, limm, wdf, emit, smlsi,
+ldr and str (the immediate-index forms) and the one word fa440700;
+class 0x1d has ld only, class 0x1a ima32 only.
+
+ISA_GPU_ID() is core * 100 (54400 for SGX544): the root's <gen> range is
+SGX544's.
+
+Operands as sgx.xml: a slot's number, bank and extension bits joined as
+NUM | BANK << 7 | EXT << 9 and decoded by an operand hierarchy whose
+leaves are the bank codes. MODE: 0 plain, 1 format select F16, 2 format
+select C10 (test's h18 fmt), 3 plain with bank r counting register pairs:
+field n is r(2n) (a float test's sources and a float testmask's operands, without fmt;
+usse2-isa.md "Register numbering by class"), 4 plain with every register
+bank counting register pairs (smp's slots; usse2-isa.md "0x1c: texture
+reads"). The other banks keep the field's number under MODE 3: test's
+bank o counts single registers on the hardware, and how pa, sa and the
+rest number in these classes is open.
+-->
+
+<isa>
+
+<!-- ===================================================================== -->
+<!-- Shared expressions                                                     -->
+<!-- ===================================================================== -->
+
+<expr name="#zero">0</expr>
+<expr name="#m-sel">({MODE} == 1) || ({MODE} == 2)</expr>
+<expr name="#m-sel-f16">({MODE} == 1) &amp;&amp; {F}</expr>
+<expr name="#m-sel-c10">({MODE} == 2) &amp;&amp; {F}</expr>
+<expr name="#m-half">({MODE} == 1) &amp;&amp; {F}</expr>
+<expr name="#m-c10">({MODE} == 2) &amp;&amp; {F}</expr>
+<expr name="#m-g">{NUM} &gt;= 64</expr>
+<!-- MODE 3: plain numbering, but bank r's field counts register pairs -->
+<expr name="#m-pair">{MODE} == 3</expr>
+<!-- MODE 4: plain numbering, every register bank counts register pairs
+     (smp: usse2-isa.md "0x1c: texture reads") -->
+<expr name="#m-pair-all">{MODE} == 4</expr>
+<!-- Four: the MODE of the slots whose register banks count pairs -->
+<expr name="#four">4</expr>
+
+<!-- ===================================================================== -->
+<!-- Small enums                                                            -->
+<!-- ===================================================================== -->
+
+<enum name="#pred3">
+	<value val="0" display=""/>
+	<value val="1" display="(p0) "/>
+	<value val="2" display="(p1) "/>
+	<value val="3" display="(p2) "/>
+	<value val="4" display="(p3) "/>
+	<value val="5" display="(!p0) "/>
+	<value val="6" display="(!p1) "/>
+	<value val="7" display="(pn) "/>
+</enum>
+
+<enum name="#pred2">
+	<value val="0" display=""/>
+	<value val="1" display="(p0) "/>
+	<value val="2" display="(p1) "/>
+	<value val="3" display="(!p0) "/>
+</enum>
+
+<enum name="#half">
+	<value val="0" display="lo"/>
+	<value val="1" display="hi"/>
+</enum>
+
+<enum name="#ibank">
+	<value val="0" display="r"/>
+	<value val="1" display="o"/>
+	<value val="2" display="pa"/>
+	<value val="3" display="sa"/>
+</enum>
+
+<enum name="#emit-tgt">
+	<value val="0" display=".t0"/>
+	<value val="1" display=".t1"/>
+	<value val="2" display=".t2"/>
+	<value val="3" display=".t3"/>
+</enum>
+
+<enum name="#drc">
+	<value val="0" display=""/>
+	<value val="1" display=" drc=1"/>
+</enum>
+
+<enum name="#pn">
+	<value val="0" display="p0"/>
+	<value val="1" display="p1"/>
+	<value val="2" display="p2"/>
+	<value val="3" display="p3"/>
+</enum>
+
+<enum name="#chan8">
+	<value val="0" display=""/>
+	<value val="1" display=" chan=1"/>
+	<value val="2" display=" chan=2"/>
+	<value val="3" display=" chan=3"/>
+	<value val="4" display=" chan=4"/>
+	<value val="5" display=" chan=5"/>
+	<value val="6" display=" chan=6"/>
+	<value val="7" display=" chan=7"/>
+</enum>
+
+<enum name="#testmask-type">
+	<value val="0" display=".byte"/>
+	<value val="1" display=".word"/>
+	<value val="2" display=".dword"/>
+	<value val="3" display=".tm3"/>
+</enum>
+
+<enum name="#ld-am">
+	<value val="0" display=".a"/>
+	<value val="1" display=".l"/>
+	<value val="2" display=".t"/>
+	<value val="3" display=".am3"/>
+</enum>
+
+<enum name="#ld-size">
+	<value val="0" display=".d"/>
+	<value val="1" display=".w"/>
+	<value val="2" display=".b"/>
+	<value val="3" display=".q"/>
+</enum>
+
+<enum name="#smp-dim">
+	<value val="0" display=".1d"/>
+	<value val="1" display=".2d"/>
+	<value val="2" display=".3d"/>
+	<value val="3" display=".dim3"/>
+</enum>
+
+<enum name="#smp-lod">
+	<value val="0" display=""/>
+	<value val="1" display=".bias"/>
+	<value val="2" display=".lod"/>
+	<value val="3" display=".grad"/>
+</enum>
+
+<enum name="#smp-cfmt">
+	<value val="0" display=""/>
+	<value val="1" display=".f16"/>
+	<value val="2" display=".c10"/>
+	<value val="3" display=".cfmt3"/>
+</enum>
+
+<enum name="#test-alu">
+	<value val="0" display=".fadd"/>
+	<value val="1" display=".alu01"/>
+	<value val="2" display=".alu02"/>
+	<value val="3" display=".fsubflr"/>
+	<value val="4" display=".frcp"/>
+	<value val="5" display=".frsq"/>
+	<value val="6" display=".flog2"/>
+	<value val="7" display=".fexp2"/>
+	<value val="8" display=".fdp"/>
+	<value val="9" display=".fmin"/>
+	<value val="10" display=".fmax"/>
+	<value val="11" display=".fdsx"/>
+	<value val="12" display=".fdsy"/>
+	<value val="13" display=".fmul"/>
+	<value val="14" display=".fsub"/>
+	<value val="15" display=".alu0f"/>
+	<value val="16" display=".alu10"/>
+	<value val="17" display=".alu11"/>
+	<value val="18" display=".alu12"/>
+	<value val="19" display=".alu13"/>
+	<value val="20" display=".alu14"/>
+	<value val="21" display=".alu15"/>
+	<value val="22" display=".iadd16"/>
+	<value val="23" display=".isub16"/>
+	<value val="24" display=".imul16"/>
+	<value val="25" display=".iaddu16"/>
+	<value val="26" display=".isubu16"/>
+	<value val="27" display=".imulu16"/>
+	<value val="28" display=".iadd32"/>
+	<value val="29" display=".iaddu32"/>
+	<value val="30" display=".alu1e"/>
+	<value val="31" display=".alu1f"/>
+	<value val="32" display=".i8op0"/>
+	<value val="33" display=".i8op1"/>
+	<value val="34" display=".i8op2"/>
+	<value val="35" display=".i8op3"/>
+	<value val="36" display=".i8op4"/>
+	<value val="37" display=".i8op5"/>
+	<value val="38" display=".i8op6"/>
+	<value val="39" display=".fpadd8"/>
+	<value val="40" display=".fpsub8"/>
+	<value val="41" display=".alu29"/>
+	<value val="42" display=".alu2a"/>
+	<value val="43" display=".alu2b"/>
+	<value val="44" display=".alu2c"/>
+	<value val="45" display=".alu2d"/>
+	<value val="46" display=".alu2e"/>
+	<value val="47" display=".alu2f"/>
+	<value val="48" display=".and"/>
+	<value val="49" display=".or"/>
+	<value val="50" display=".xor"/>
+	<value val="51" display=".shl"/>
+	<value val="52" display=".shr"/>
+	<value val="53" display=".rol"/>
+	<value val="54" display=".alu36"/>
+	<value val="55" display=".asr"/>
+	<value val="56" display=".alu38"/>
+	<value val="57" display=".alu39"/>
+	<value val="58" display=".alu3a"/>
+	<value val="59" display=".alu3b"/>
+	<value val="60" display=".alu3c"/>
+	<value val="61" display=".alu3d"/>
+	<value val="62" display=".alu3e"/>
+	<value val="63" display=".alu3f"/>
+</enum>
+
+<enum name="#test-cond">
+	<value val="0" display=".s0z0o"/>
+	<value val="1" display=".s1z0o"/>
+	<value val="2" display=".s2z0o"/>
+	<value val="3" display=".s3z0o"/>
+	<value val="4" display=".s0z1o"/>
+	<value val="5" display=".le"/>
+	<value val="6" display=".ge"/>
+	<value val="7" display=".s3z1o"/>
+	<value val="8" display=".s0z2o"/>
+	<value val="9" display=".s1z2o"/>
+	<value val="10" display=".s2z2o"/>
+	<value val="11" display=".s3z2o"/>
+	<value val="12" display=".s0z3o"/>
+	<value val="13" display=".s1z3o"/>
+	<value val="14" display=".s2z3o"/>
+	<value val="15" display=".s3z3o"/>
+	<value val="16" display=".s0z0a"/>
+	<value val="17" display=".neg"/>
+	<value val="18" display=".pos"/>
+	<value val="19" display=".s3z0a"/>
+	<value val="20" display=".eq"/>
+	<value val="21" display=".s1z1a"/>
+	<value val="22" display=".s2z1a"/>
+	<value val="23" display=".s3z1a"/>
+	<value val="24" display=".ne"/>
+	<value val="25" display=".lt"/>
+	<value val="26" display=".gt"/>
+	<value val="27" display=".s3z2a"/>
+	<value val="28" display=".s0z3a"/>
+	<value val="29" display=".s1z3a"/>
+	<value val="30" display=".s2z3a"/>
+	<value val="31" display=".s3z3a"/>
+</enum>
+
+<enum name="#rpt16">
+	<value val="0" display=""/>
+	<value val="1" display=" rpt=2"/>
+	<value val="2" display=" rpt=3"/>
+	<value val="3" display=" rpt=4"/>
+	<value val="4" display=" rpt=5"/>
+	<value val="5" display=" rpt=6"/>
+	<value val="6" display=" rpt=7"/>
+	<value val="7" display=" rpt=8"/>
+	<value val="8" display=" rpt=9"/>
+	<value val="9" display=" rpt=10"/>
+	<value val="10" display=" rpt=11"/>
+	<value val="11" display=" rpt=12"/>
+	<value val="12" display=" rpt=13"/>
+	<value val="13" display=" rpt=14"/>
+	<value val="14" display=" rpt=15"/>
+	<value val="15" display=" rpt=16"/>
+</enum>
+
+<enum name="#rpt8">
+	<value val="0" display=""/>
+	<value val="1" display=" rpt=2"/>
+	<value val="2" display=" rpt=3"/>
+	<value val="3" display=" rpt=4"/>
+	<value val="4" display=" rpt=5"/>
+	<value val="5" display=" rpt=6"/>
+	<value val="6" display=" rpt=7"/>
+	<value val="7" display=" rpt=8"/>
+</enum>
+
+<enum name="#ima16-f1">
+	<value val="0" display=""/>
+	<value val="1" display=" f1=u8"/>
+	<value val="2" display=" f1=s8"/>
+	<value val="3" display=" f1=o8"/>
+</enum>
+
+<enum name="#ima16-f2">
+	<value val="0" display=""/>
+	<value val="1" display=" f2=u8"/>
+	<value val="2" display=" f2=s8"/>
+	<value val="3" display=" f2=o8"/>
+</enum>
+
+<enum name="#imae-ci">
+	<value val="0" display=""/>
+	<value val="1" display=" ci=i1"/>
+</enum>
+
+<enum name="#imae-t2">
+	<value val="0" display=""/>
+	<value val="1" display=" t2=s16"/>
+	<value val="2" display=" t2=u32"/>
+	<value val="3" display=" t2=x3"/>
+</enum>
+
+<enum name="#ima32-hi">
+	<value val="0" display=""/>
+	<value val="1" display=" hi=1"/>
+	<value val="2" display=" hi=2"/>
+	<value val="3" display=" hi=3"/>
+	<value val="4" display=" hi=i0"/>
+	<value val="5" display=" hi=i1"/>
+	<value val="6" display=" hi=i2"/>
+	<value val="7" display=" hi=7"/>
+</enum>
+
+<enum name="#ima32-cin">
+	<value val="0" display=""/>
+	<value val="1" display=" cin=i0"/>
+	<value val="2" display=" cin=i1"/>
+	<value val="3" display=" cin=i2"/>
+</enum>
+
+
+<enum name="#rm15">
+	<value val="0" display=" mask=0"/>
+	<value val="1" display=" mask=1"/>
+	<value val="2" display=" mask=2"/>
+	<value val="3" display=" mask=3"/>
+	<value val="4" display=" mask=4"/>
+	<value val="5" display=" mask=5"/>
+	<value val="6" display=" mask=6"/>
+	<value val="7" display=" mask=7"/>
+	<value val="8" display=" mask=8"/>
+	<value val="9" display=" mask=9"/>
+	<value val="10" display=" mask=10"/>
+	<value val="11" display=" mask=11"/>
+	<value val="12" display=" mask=12"/>
+	<value val="13" display=" mask=13"/>
+	<value val="14" display=" mask=14"/>
+	<value val="15" display=""/>
+</enum>
+
+<enum name="#sop2-c1">
+	<value val="0" display=" c1=zero"/>
+	<value val="1" display=" c1=s1"/>
+	<value val="2" display=" c1=s2"/>
+	<value val="3" display=" c1=s1a"/>
+	<value val="4" display=" c1=s2a"/>
+	<value val="5" display=" c1=asat"/>
+	<value val="6" display=" c1=k18"/>
+	<value val="7" display=" c1=x7"/>
+	<value val="8" display=" c1=one"/>
+	<value val="9" display=" c1=1-s1"/>
+	<value val="10" display=" c1=1-s2"/>
+	<value val="11" display=" c1=1-s1a"/>
+	<value val="12" display=" c1=1-s2a"/>
+	<value val="13" display=" c1=1-asat"/>
+	<value val="14" display=" c1=1-k18"/>
+	<value val="15" display=" c1=1-x7"/>
+</enum>
+
+<enum name="#sop2-c2">
+	<value val="0" display=" c2=zero"/>
+	<value val="1" display=" c2=s1"/>
+	<value val="2" display=" c2=s2"/>
+	<value val="3" display=" c2=s1a"/>
+	<value val="4" display=" c2=s2a"/>
+	<value val="5" display=" c2=asat"/>
+	<value val="6" display=" c2=k19"/>
+	<value val="7" display=" c2=x7"/>
+	<value val="8" display=" c2=one"/>
+	<value val="9" display=" c2=1-s1"/>
+	<value val="10" display=" c2=1-s2"/>
+	<value val="11" display=" c2=1-s1a"/>
+	<value val="12" display=" c2=1-s2a"/>
+	<value val="13" display=" c2=1-asat"/>
+	<value val="14" display=" c2=1-k19"/>
+	<value val="15" display=" c2=1-x7"/>
+</enum>
+
+<enum name="#sop2-a1">
+	<value val="0" display=" a1=zero"/>
+	<value val="1" display=" a1=s1a"/>
+	<value val="2" display=" a1=s2a"/>
+	<value val="3" display=" a1=k18"/>
+	<value val="4" display=" a1=one"/>
+	<value val="5" display=" a1=1-s1a"/>
+	<value val="6" display=" a1=1-s2a"/>
+	<value val="7" display=" a1=1-k18"/>
+</enum>
+
+<enum name="#sop2-a2">
+	<value val="0" display=" a2=zero"/>
+	<value val="1" display=" a2=s1a"/>
+	<value val="2" display=" a2=s2a"/>
+	<value val="3" display=" a2=k19"/>
+	<value val="4" display=" a2=one"/>
+	<value val="5" display=" a2=1-s1a"/>
+	<value val="6" display=" a2=1-s2a"/>
+	<value val="7" display=" a2=1-k19"/>
+</enum>
+
+<enum name="#sopwm-c1">
+	<value val="0" display=" c1=zero"/>
+	<value val="1" display=" c1=asat"/>
+	<value val="2" display=" c1=s1"/>
+	<value val="3" display=" c1=s1a"/>
+	<value val="4" display=" c1=x4"/>
+	<value val="5" display=" c1=x5"/>
+	<value val="6" display=" c1=s2"/>
+	<value val="7" display=" c1=s2a"/>
+	<value val="8" display=" c1=one"/>
+	<value val="9" display=" c1=1-asat"/>
+	<value val="10" display=" c1=1-s1"/>
+	<value val="11" display=" c1=1-s1a"/>
+	<value val="12" display=" c1=1-x4"/>
+	<value val="13" display=" c1=1-x5"/>
+	<value val="14" display=" c1=1-s2"/>
+	<value val="15" display=" c1=1-s2a"/>
+</enum>
+
+<enum name="#sopwm-c2">
+	<value val="0" display=" c2=zero"/>
+	<value val="1" display=" c2=asat"/>
+	<value val="2" display=" c2=s1"/>
+	<value val="3" display=" c2=s1a"/>
+	<value val="4" display=" c2=x4"/>
+	<value val="5" display=" c2=x5"/>
+	<value val="6" display=" c2=s2"/>
+	<value val="7" display=" c2=s2a"/>
+	<value val="8" display=" c2=one"/>
+	<value val="9" display=" c2=1-asat"/>
+	<value val="10" display=" c2=1-s1"/>
+	<value val="11" display=" c2=1-s1a"/>
+	<value val="12" display=" c2=1-x4"/>
+	<value val="13" display=" c2=1-x5"/>
+	<value val="14" display=" c2=1-s2"/>
+	<value val="15" display=" c2=1-s2a"/>
+</enum>
+
+<enum name="#sop3-c1">
+	<value val="0" display=" c1=zero"/>
+	<value val="1" display=" c1=asat"/>
+	<value val="2" display=" c1=s1"/>
+	<value val="3" display=" c1=s1a"/>
+	<value val="4" display=" c1=s0"/>
+	<value val="5" display=" c1=s0a"/>
+	<value val="6" display=" c1=s2"/>
+	<value val="7" display=" c1=s2a"/>
+	<value val="8" display=" c1=one"/>
+	<value val="9" display=" c1=1-asat"/>
+	<value val="10" display=" c1=1-s1"/>
+	<value val="11" display=" c1=1-s1a"/>
+	<value val="12" display=" c1=1-s0"/>
+	<value val="13" display=" c1=1-s0a"/>
+	<value val="14" display=" c1=1-s2"/>
+	<value val="15" display=" c1=1-s2a"/>
+</enum>
+
+<enum name="#sop3-c2">
+	<value val="0" display=" c2=zero"/>
+	<value val="1" display=" c2=asat"/>
+	<value val="2" display=" c2=s1"/>
+	<value val="3" display=" c2=s1a"/>
+	<value val="4" display=" c2=s0"/>
+	<value val="5" display=" c2=s0a"/>
+	<value val="6" display=" c2=s2"/>
+	<value val="7" display=" c2=s2a"/>
+	<value val="8" display=" c2=one"/>
+	<value val="9" display=" c2=1-asat"/>
+	<value val="10" display=" c2=1-s1"/>
+	<value val="11" display=" c2=1-s1a"/>
+	<value val="12" display=" c2=1-s0"/>
+	<value val="13" display=" c2=1-s0a"/>
+	<value val="14" display=" c2=1-s2"/>
+	<value val="15" display=" c2=1-s2a"/>
+</enum>
+
+<enum name="#sop3-a">
+	<value val="0" display=" a=zero"/>
+	<value val="1" display=" a=s0a"/>
+	<value val="2" display=" a=s1a"/>
+	<value val="3" display=" a=s2a"/>
+	<value val="4" display=" a=one"/>
+	<value val="5" display=" a=1-s0a"/>
+	<value val="6" display=" a=1-s1a"/>
+	<value val="7" display=" a=1-s2a"/>
+</enum>
+
+<enum name="#sop3-a1">
+	<value val="0" display=" a1=zero"/>
+	<value val="1" display=" a1=s1a"/>
+	<value val="2" display=" a1=one"/>
+	<value val="3" display=" a1=1-s1a"/>
+</enum>
+
+<enum name="#sop3-a2">
+	<value val="0" display=" a2=zero"/>
+	<value val="1" display=" a2=s2a"/>
+	<value val="2" display=" a2=one"/>
+	<value val="3" display=" a2=1-s2a"/>
+</enum>
+
+<enum name="#lrp1-l1">
+	<value val="0" display=" l1=zero"/>
+	<value val="1" display=" l1=s1"/>
+	<value val="2" display=" l1=one"/>
+	<value val="3" display=" l1=1-s1"/>
+</enum>
+
+<enum name="#lrp1-l2">
+	<value val="0" display=" l2=zero"/>
+	<value val="1" display=" l2=s2"/>
+	<value val="2" display=" l2=one"/>
+	<value val="3" display=" l2=1-s2"/>
+</enum>
+
+<enum name="#dot-a1">
+	<value val="0" display=" a1=zero"/>
+	<value val="1" display=" a1=s1a"/>
+	<value val="2" display=" a1=s2a"/>
+	<value val="3" display=" a1=x3"/>
+	<value val="4" display=" a1=one"/>
+	<value val="5" display=" a1=1-s1a"/>
+	<value val="6" display=" a1=1-s2a"/>
+	<value val="7" display=" a1=1-x3"/>
+</enum>
+
+<enum name="#dot-a2">
+	<value val="0" display=" a2=zero"/>
+	<value val="1" display=" a2=s1a"/>
+	<value val="2" display=" a2=s2a"/>
+	<value val="3" display=" a2=x3"/>
+	<value val="4" display=" a2=one"/>
+	<value val="5" display=" a2=1-s1a"/>
+	<value val="6" display=" a2=1-s2a"/>
+	<value val="7" display=" a2=1-x3"/>
+</enum>
+
+<enum name="#ima8-c0">
+	<value val="0" display=" c0=s0"/>
+	<value val="1" display=" c0=s1"/>
+	<value val="2" display=" c0=s0a"/>
+	<value val="3" display=" c0=s1a"/>
+	<value val="4" display=" c0=1-s0"/>
+	<value val="5" display=" c0=1-s1"/>
+	<value val="6" display=" c0=1-s0a"/>
+	<value val="7" display=" c0=1-s1a"/>
+</enum>
+
+<enum name="#ima8-c1">
+	<value val="0" display=" c1=s1"/>
+	<value val="1" display=" c1=s1a"/>
+	<value val="2" display=" c1=1-s1"/>
+	<value val="3" display=" c1=1-s1a"/>
+</enum>
+
+<enum name="#ima8-c2">
+	<value val="0" display=" c2=s2"/>
+	<value val="1" display=" c2=s2a"/>
+	<value val="2" display=" c2=1-s2"/>
+	<value val="3" display=" c2=1-s2a"/>
+</enum>
+
+<enum name="#ima8-a0">
+	<value val="0" display=" a0=s0a"/>
+	<value val="1" display=" a0=s1a"/>
+	<value val="2" display=" a0=1-s0a"/>
+	<value val="3" display=" a0=1-s1a"/>
+</enum>
+
+<enum name="#cop4">
+	<value val="0" display=""/>
+	<value val="1" display=" cop=sub"/>
+	<value val="2" display=" cop=min"/>
+	<value val="3" display=" cop=max"/>
+</enum>
+
+<enum name="#aop4">
+	<value val="0" display=""/>
+	<value val="1" display=" aop=sub"/>
+	<value val="2" display=" aop=min"/>
+	<value val="3" display=" aop=max"/>
+</enum>
+
+<enum name="#cop2">
+	<value val="0" display=""/>
+	<value val="1" display=" cop=sub"/>
+</enum>
+
+<enum name="#aop2">
+	<value val="0" display=""/>
+	<value val="1" display=" aop=sub"/>
+</enum>
+
+<enum name="#dot-cs">
+	<value val="0" display=""/>
+	<value val="1" display=" cs=x2"/>
+	<value val="2" display=" cs=x4"/>
+	<value val="3" display=" cs=x8"/>
+</enum>
+
+<enum name="#dot-as">
+	<value val="0" display=""/>
+	<value val="1" display=" as=x2"/>
+	<value val="2" display=" as=x4"/>
+	<value val="3" display=" as=x8"/>
+</enum>
+
+<enum name="#sop3x-p">
+	<value val="0" display=" p=s1.s2"/>
+	<value val="1" display=" p=s1.1-s2"/>
+	<value val="2" display=" p=one.s2"/>
+	<value val="3" display=" p=1-s1.s2"/>
+</enum>
+
+<enum name="#lrp1-cs">
+	<value val="0" display=" cs=s0"/>
+	<value val="1" display=" cs=s0a"/>
+</enum>
+<!-- ===================================================================== -->
+<!-- Operands (the SGX545's slots and bank codes, usse2-isa.md)             -->
+<!-- ===================================================================== -->
+
+<!--
+Destination slot: number l21-27, bank h0-1, extension h19, rebuilt as
+NUM | BANK << 7 | EXT << 9.
+-->
+<bitset name="#dst" size="10">
+	<encode type="struct sgx2_isa_src *" case-prefix="SGX2_">
+		<map name="NUM">sgx2_isa_opnd_num(src)</map>
+		<map name="LNUM">src->num</map>
+		<map name="REG">src->num</map>
+		<map name="HALF">src->half</map>
+		<map name="F">src->fmt != SGX2_ISA_FMT_NONE</map>
+		<map name="IB">src->ixbank</map>
+		<map name="K">src->ixreg - 1</map>
+		<map name="OFF">src->num</map>
+		<map name="PN">src->num / SGX2_ISA_REGS_PER_PAIR</map>
+	</encode>
+</bitset>
+
+<bitset name="#dst-reg" extends="#dst">
+	<override expr="#m-half">
+		<display>{NAME}{REG}.f16.{HALF}</display>
+		<field name="HALF" pos="0" type="#half"/>
+		<field name="REG" low="1" high="5" type="uint"/>
+		<field name="F" pos="6" type="bool"/>
+	</override>
+	<override expr="#m-c10">
+		<display>{NAME}{LNUM}.c10</display>
+		<field name="LNUM" low="0" high="5" type="uint"/>
+		<field name="F" pos="6" type="bool"/>
+	</override>
+	<display>{NAME}{NUM}</display>
+	<field name="NUM" low="0" high="6" type="uint"/>
+</bitset>
+
+<bitset name="#dst.r" extends="#dst-reg" displayname="r">
+	<override expr="#m-pair">
+		<display>r{PREG}</display>
+		<field name="PN" low="0" high="6" type="uint"/>
+		<derived name="PREG" type="uint">
+			<expr>{PN} &lt;&lt; 1</expr>
+		</derived>
+	</override>
+	<pattern low="7" high="9">000</pattern>
+</bitset>
+<bitset name="#dst.o" extends="#dst-reg" displayname="o">
+	<pattern low="7" high="9">001</pattern>
+</bitset>
+<bitset name="#dst.pa" extends="#dst-reg" displayname="pa">
+	<pattern low="7" high="9">010</pattern>
+</bitset>
+<bitset name="#dst.sa" extends="#dst-reg" displayname="sa">
+	<pattern low="7" high="9">100</pattern>
+</bitset>
+
+<bitset name="#dst.ix" extends="#dst">
+	<doc>
+		Indexed: bank[idx&lt;k&gt;+off], number = ib &lt;&lt; (w - 2) | (k - 1) &lt;&lt; (w - 3)
+		| off, w = 7, or 6 under format select.
+	</doc>
+	<override expr="#m-sel-f16">
+		<display>{IB}[idx{KK}+{OFF}].f16</display>
+		<field name="OFF" low="0" high="2" type="uint"/>
+		<field name="K" pos="3" type="uint"/>
+		<field name="IB" low="4" high="5" type="#ibank"/>
+		<field name="F" pos="6" type="bool"/>
+	</override>
+	<override expr="#m-sel-c10">
+		<display>{IB}[idx{KK}+{OFF}].c10</display>
+		<field name="OFF" low="0" high="2" type="uint"/>
+		<field name="K" pos="3" type="uint"/>
+		<field name="IB" low="4" high="5" type="#ibank"/>
+		<field name="F" pos="6" type="bool"/>
+	</override>
+	<override expr="#m-sel">
+		<display>{IB}[idx{KK}+{OFF}]</display>
+		<field name="OFF" low="0" high="2" type="uint"/>
+		<field name="K" pos="3" type="uint"/>
+		<field name="IB" low="4" high="5" type="#ibank"/>
+	</override>
+	<display>{IB}[idx{KK}+{OFF}]</display>
+	<field name="OFF" low="0" high="3" type="uint"/>
+	<field name="K" pos="4" type="uint"/>
+	<field name="IB" low="5" high="6" type="#ibank"/>
+	<derived name="KK" type="uint">
+		<expr>{K} + 1</expr>
+	</derived>
+	<pattern low="7" high="9">011</pattern>
+</bitset>
+
+<bitset name="#dst.g" extends="#dst">
+	<doc>Extension bank 1: g&lt;n&gt; is n + 0x40; a number below 64 is c&lt;n&gt;.</doc>
+	<override expr="#m-g">
+		<display>g{GNUM}</display>
+		<derived name="GNUM" type="uint">
+			<expr>{NUM} - 64</expr>
+		</derived>
+	</override>
+	<display>c{NUM}</display>
+	<field name="NUM" low="0" high="6" type="uint"/>
+	<pattern low="7" high="9">101</pattern>
+</bitset>
+
+<bitset name="#dst.idx" extends="#dst">
+	<override expr="#m-sel-f16">
+		<display>idx{LNUM}.f16</display>
+		<field name="LNUM" low="0" high="5" type="uint"/>
+		<field name="F" pos="6" type="bool"/>
+	</override>
+	<override expr="#m-sel-c10">
+		<display>idx{LNUM}.c10</display>
+		<field name="LNUM" low="0" high="5" type="uint"/>
+		<field name="F" pos="6" type="bool"/>
+	</override>
+	<display>idx{NUM}</display>
+	<field name="NUM" low="0" high="6" type="uint"/>
+	<pattern low="7" high="9">110</pattern>
+</bitset>
+
+<bitset name="#dst.i" extends="#dst">
+	<override expr="#m-half">
+		<display>i{LNUM}.f16</display>
+		<field name="LNUM" low="0" high="5" type="uint"/>
+		<field name="F" pos="6" type="bool"/>
+	</override>
+	<override expr="#m-c10">
+		<display>i{LNUM}.c10</display>
+		<field name="LNUM" low="0" high="5" type="uint"/>
+		<field name="F" pos="6" type="bool"/>
+	</override>
+	<display>i{NUM}</display>
+	<field name="NUM" low="0" high="6" type="uint"/>
+	<pattern low="7" high="9">111</pattern>
+</bitset>
+
+<!--
+src1 slot (l7-13, bank l30-31, extension h17) and src2 slot (l0-6, bank
+l28-29, extension h16), rebuilt as NUM | BANK << 7 | EXT << 9.
+-->
+<bitset name="#src" size="10">
+	<encode type="struct sgx2_isa_src *" case-prefix="SGX2_">
+		<map name="NUM">sgx2_isa_opnd_num(src)</map>
+		<map name="LNUM">src->num</map>
+		<map name="REG">src->num</map>
+		<map name="HALF">src->half</map>
+		<map name="F">src->fmt != SGX2_ISA_FMT_NONE</map>
+		<map name="IB">src->ixbank</map>
+		<map name="K">src->ixreg - 1</map>
+		<map name="OFF">src->num</map>
+		<map name="PN">src->num / SGX2_ISA_REGS_PER_PAIR</map>
+	</encode>
+</bitset>
+
+<bitset name="#src-reg" extends="#src">
+	<override expr="#m-half">
+		<display>{NAME}{REG}.f16.{HALF}</display>
+		<field name="HALF" pos="0" type="#half"/>
+		<field name="REG" low="1" high="5" type="uint"/>
+		<field name="F" pos="6" type="bool"/>
+	</override>
+	<override expr="#m-c10">
+		<display>{NAME}{LNUM}.c10</display>
+		<field name="LNUM" low="0" high="5" type="uint"/>
+		<field name="F" pos="6" type="bool"/>
+	</override>
+	<display>{NAME}{NUM}</display>
+	<field name="NUM" low="0" high="6" type="uint"/>
+</bitset>
+
+<bitset name="#src.r" extends="#src-reg" displayname="r">
+	<override expr="#m-pair">
+		<display>r{PREG}</display>
+		<field name="PN" low="0" high="6" type="uint"/>
+		<derived name="PREG" type="uint">
+			<expr>{PN} &lt;&lt; 1</expr>
+		</derived>
+	</override>
+	<override expr="#m-pair-all">
+		<display>r{PREG}</display>
+		<field name="PN" low="0" high="6" type="uint"/>
+		<derived name="PREG" type="uint">
+			<expr>{PN} &lt;&lt; 1</expr>
+		</derived>
+	</override>
+	<pattern low="7" high="9">000</pattern>
+</bitset>
+<bitset name="#src.o" extends="#src-reg" displayname="o">
+	<override expr="#m-pair-all">
+		<display>o{PREG}</display>
+		<field name="PN" low="0" high="6" type="uint"/>
+		<derived name="PREG" type="uint">
+			<expr>{PN} &lt;&lt; 1</expr>
+		</derived>
+	</override>
+	<pattern low="7" high="9">001</pattern>
+</bitset>
+<bitset name="#src.pa" extends="#src-reg" displayname="pa">
+	<override expr="#m-pair-all">
+		<display>pa{PREG}</display>
+		<field name="PN" low="0" high="6" type="uint"/>
+		<derived name="PREG" type="uint">
+			<expr>{PN} &lt;&lt; 1</expr>
+		</derived>
+	</override>
+	<pattern low="7" high="9">010</pattern>
+</bitset>
+<bitset name="#src.sa" extends="#src-reg" displayname="sa">
+	<override expr="#m-pair-all">
+		<display>sa{PREG}</display>
+		<field name="PN" low="0" high="6" type="uint"/>
+		<derived name="PREG" type="uint">
+			<expr>{PN} &lt;&lt; 1</expr>
+		</derived>
+	</override>
+	<pattern low="7" high="9">011</pattern>
+</bitset>
+
+<bitset name="#src.ix" extends="#src">
+	<override expr="#m-sel-f16">
+		<display>{IB}[idx{KK}+{OFF}].f16</display>
+		<field name="OFF" low="0" high="2" type="uint"/>
+		<field name="K" pos="3" type="uint"/>
+		<field name="IB" low="4" high="5" type="#ibank"/>
+		<field name="F" pos="6" type="bool"/>
+	</override>
+	<override expr="#m-sel-c10">
+		<display>{IB}[idx{KK}+{OFF}].c10</display>
+		<field name="OFF" low="0" high="2" type="uint"/>
+		<field name="K" pos="3" type="uint"/>
+		<field name="IB" low="4" high="5" type="#ibank"/>
+		<field name="F" pos="6" type="bool"/>
+	</override>
+	<override expr="#m-sel">
+		<display>{IB}[idx{KK}+{OFF}]</display>
+		<field name="OFF" low="0" high="2" type="uint"/>
+		<field name="K" pos="3" type="uint"/>
+		<field name="IB" low="4" high="5" type="#ibank"/>
+	</override>
+	<display>{IB}[idx{KK}+{OFF}]</display>
+	<field name="OFF" low="0" high="3" type="uint"/>
+	<field name="K" pos="4" type="uint"/>
+	<field name="IB" low="5" high="6" type="#ibank"/>
+	<derived name="KK" type="uint">
+		<expr>{K} + 1</expr>
+	</derived>
+	<pattern low="7" high="9">100</pattern>
+</bitset>
+
+<bitset name="#src.c" extends="#src">
+	<doc>c&lt;n&gt; is n (0-63); g&lt;n&gt; is n + 0x40 on the same bank.</doc>
+	<override expr="#m-sel-f16">
+		<display>c{LNUM}.f16</display>
+		<field name="LNUM" low="0" high="5" type="uint"/>
+		<field name="F" pos="6" type="bool"/>
+	</override>
+	<override expr="#m-sel-c10">
+		<display>c{LNUM}.c10</display>
+		<field name="LNUM" low="0" high="5" type="uint"/>
+		<field name="F" pos="6" type="bool"/>
+	</override>
+	<override expr="#m-g">
+		<display>g{GNUM}</display>
+		<derived name="GNUM" type="uint">
+			<expr>{NUM} - 64</expr>
+		</derived>
+	</override>
+	<display>c{NUM}</display>
+	<field name="NUM" low="0" high="6" type="uint"/>
+	<pattern low="7" high="9">101</pattern>
+</bitset>
+
+<bitset name="#src.imm" extends="#src">
+	<override expr="#m-sel-f16">
+		<display>#{LNUM}.f16</display>
+		<field name="LNUM" low="0" high="5" type="uint"/>
+		<field name="F" pos="6" type="bool"/>
+	</override>
+	<override expr="#m-sel-c10">
+		<display>#{LNUM}.c10</display>
+		<field name="LNUM" low="0" high="5" type="uint"/>
+		<field name="F" pos="6" type="bool"/>
+	</override>
+	<display>#{NUM}</display>
+	<field name="NUM" low="0" high="6" type="uint"/>
+	<pattern low="7" high="9">110</pattern>
+</bitset>
+
+<bitset name="#src.i" extends="#src">
+	<override expr="#m-half">
+		<display>i{LNUM}.f16</display>
+		<field name="LNUM" low="0" high="5" type="uint"/>
+		<field name="F" pos="6" type="bool"/>
+	</override>
+	<override expr="#m-c10">
+		<display>i{LNUM}.c10</display>
+		<field name="LNUM" low="0" high="5" type="uint"/>
+		<field name="F" pos="6" type="bool"/>
+	</override>
+	<display>i{NUM}</display>
+	<field name="NUM" low="0" high="6" type="uint"/>
+	<pattern low="7" high="9">111</pattern>
+</bitset>
+
+<!--
+src0 slot: number l14-20, bank h2, and an extension bit whose position
+depends on the class. Rebuilt as NUM | BANK << 7 | EXT << 8.
+-->
+<bitset name="#src0" size="9">
+	<encode type="struct sgx2_isa_src *" case-prefix="SGX2_">
+		<map name="NUM">sgx2_isa_reg_num(src)</map>
+		<map name="PN">((src->file == SGX2_ISA_FILE_R || src->file == SGX2_ISA_FILE_I) &amp;&amp; sgx2_isa_reg_num(src) &gt;= SGX2_ISA_MOVI_DST_VAL_I0 &amp;&amp; sgx2_isa_reg_num(src) &lt; SGX2_ISA_MOVI_DST_VAL_I0 + SGX2_ISA_I_REGS) ? sgx2_isa_reg_num(src) : sgx2_isa_reg_num(src) / SGX2_ISA_REGS_PER_PAIR</map>
+	</encode>
+</bitset>
+
+<bitset name="#src0-reg" extends="#src0">
+	<display>{NAME}{NUM}</display>
+	<field name="NUM" low="0" high="6" type="uint"/>
+</bitset>
+
+<bitset name="#src0.r" extends="#src0-reg" displayname="r">
+	<override expr="#m-pair-all">
+		<display>r{PREG}</display>
+		<field name="PN" low="0" high="6" type="uint"/>
+		<!-- fields 124-127 are the internal registers i0-i3
+		     (SGX2_ISA_MOVI_DST_VAL_I0 + SGX2_ISA_I_REGS), not pair 62-63 -->
+		<derived name="PREG" type="uint">
+			<expr>{PN} &gt;= 124 ? {PN} : ({PN} &lt;&lt; 1)</expr>
+		</derived>
+	</override>
+	<pattern low="7" high="8">00</pattern>
+</bitset>
+<bitset name="#src0.pa" extends="#src0-reg" displayname="pa">
+	<override expr="#m-pair-all">
+		<display>pa{PREG}</display>
+		<field name="PN" low="0" high="6" type="uint"/>
+		<derived name="PREG" type="uint">
+			<expr>{PN} &lt;&lt; 1</expr>
+		</derived>
+	</override>
+	<pattern low="7" high="8">01</pattern>
+</bitset>
+<bitset name="#src0.o" extends="#src0-reg" displayname="o">
+	<override expr="#m-pair-all">
+		<display>o{PREG}</display>
+		<field name="PN" low="0" high="6" type="uint"/>
+		<derived name="PREG" type="uint">
+			<expr>{PN} &lt;&lt; 1</expr>
+		</derived>
+	</override>
+	<pattern low="7" high="8">10</pattern>
+</bitset>
+<bitset name="#src0.sa" extends="#src0-reg" displayname="sa">
+	<override expr="#m-pair-all">
+		<display>sa{PREG}</display>
+		<field name="PN" low="0" high="6" type="uint"/>
+		<derived name="PREG" type="uint">
+			<expr>{PN} &lt;&lt; 1</expr>
+		</derived>
+	</override>
+	<pattern low="7" high="8">11</pattern>
+</bitset>
+
+<!--
+1-bit-bank destination (ld): number l21-27, bank r = 0, pa = 1.
+-->
+<bitset name="#dst1" size="8">
+	<encode type="struct sgx2_isa_src *" case-prefix="SGX2_">
+		<map name="NUM">sgx2_isa_reg_num(src)</map>
+		<map name="PN">sgx2_isa_reg_num(src) / SGX2_ISA_REGS_PER_PAIR</map>
+	</encode>
+</bitset>
+<bitset name="#dst1.r" extends="#dst1">
+	<override expr="#m-pair-all">
+		<display>r{PREG}</display>
+		<field name="PN" low="0" high="6" type="uint"/>
+		<derived name="PREG" type="uint">
+			<expr>{PN} &lt;&lt; 1</expr>
+		</derived>
+	</override>
+	<display>r{NUM}</display>
+	<field name="NUM" low="0" high="6" type="uint"/>
+	<pattern pos="7">0</pattern>
+</bitset>
+<bitset name="#dst1.pa" extends="#dst1">
+	<override expr="#m-pair-all">
+		<display>pa{PREG}</display>
+		<field name="PN" low="0" high="6" type="uint"/>
+		<derived name="PREG" type="uint">
+			<expr>{PN} &lt;&lt; 1</expr>
+		</derived>
+	</override>
+	<display>pa{NUM}</display>
+	<field name="NUM" low="0" high="6" type="uint"/>
+	<pattern pos="7">1</pattern>
+</bitset>
+
+<!--
+Register-pair operands (the float classes; usse2-isa.md "fma on
+hardware"). A 6-bit number names pair n, the registers 2n and 2n+1, and
+the text names the pair's first register: pair 5 of bank r is r10. A slot
+is rebuilt as NUM | BANK << 6; the leaves are the bank codes. Bank 3 has
+no known meaning: it prints as b3_<n>.
+-->
+<bitset name="#pdst" size="8">
+	<encode type="struct sgx2_isa_src *" case-prefix="SGX2_">
+		<map name="NUM">sgx2_isa_pair_num(src)</map>
+	</encode>
+</bitset>
+
+<bitset name="#pdst-reg" extends="#pdst">
+	<display>{NAME}{REG}</display>
+	<field name="NUM" low="0" high="5" type="uint"/>
+	<derived name="REG" type="uint">
+		<expr>{NUM} &lt;&lt; 1</expr>
+	</derived>
+</bitset>
+
+<bitset name="#pdst.r" extends="#pdst-reg" displayname="r">
+	<pattern low="6" high="7">00</pattern>
+</bitset>
+<bitset name="#pdst.o" extends="#pdst-reg" displayname="o">
+	<pattern low="6" high="7">01</pattern>
+</bitset>
+<bitset name="#pdst.pa" extends="#pdst-reg" displayname="pa">
+	<pattern low="6" high="7">10</pattern>
+</bitset>
+<bitset name="#pdst.b3" extends="#pdst-reg" displayname="b3_">
+	<pattern low="6" high="7">11</pattern>
+</bitset>
+
+<bitset name="#psrc" size="8">
+	<encode type="struct sgx2_isa_src *" case-prefix="SGX2_">
+		<map name="NUM">sgx2_isa_pair_num(src)</map>
+	</encode>
+</bitset>
+
+<bitset name="#psrc-reg" extends="#psrc">
+	<display>{NAME}{REG}</display>
+	<field name="NUM" low="0" high="5" type="uint"/>
+	<derived name="REG" type="uint">
+		<expr>{NUM} &lt;&lt; 1</expr>
+	</derived>
+</bitset>
+
+<bitset name="#psrc.r" extends="#psrc-reg" displayname="r">
+	<pattern low="6" high="7">00</pattern>
+</bitset>
+<bitset name="#psrc.o" extends="#psrc-reg" displayname="o">
+	<pattern low="6" high="7">01</pattern>
+</bitset>
+<bitset name="#psrc.pa" extends="#psrc-reg" displayname="pa">
+	<pattern low="6" high="7">10</pattern>
+</bitset>
+<bitset name="#psrc.b3" extends="#psrc-reg" displayname="b3_">
+	<pattern low="6" high="7">11</pattern>
+</bitset>
+
+<!-- fma's srca: a 1-bit bank, 0 r, 1 pa -->
+<bitset name="#psrc0" size="7">
+	<encode type="struct sgx2_isa_src *" case-prefix="SGX2_">
+		<map name="NUM">sgx2_isa_pair_num(src)</map>
+	</encode>
+</bitset>
+
+<bitset name="#psrc0-reg" extends="#psrc0">
+	<display>{NAME}{REG}</display>
+	<field name="NUM" low="0" high="5" type="uint"/>
+	<derived name="REG" type="uint">
+		<expr>{NUM} &lt;&lt; 1</expr>
+	</derived>
+</bitset>
+
+<bitset name="#psrc0.r" extends="#psrc0-reg" displayname="r">
+	<pattern pos="6">0</pattern>
+</bitset>
+<bitset name="#psrc0.pa" extends="#psrc0-reg" displayname="pa">
+	<pattern pos="6">1</pattern>
+</bitset>
+
+<!--
+A single-register destination with a 2-bit bank (class 0x08's l21-27 and
+h0-1): field n is register n (hardware: the pack's field 1 wrote r1).
+Rebuilt as NUM | BANK << 7; the bank codes are the float classes' (0 r,
+1 o, 2 pa, 3 unknown, printed b3_<n>).
+-->
+<bitset name="#sdst" size="9">
+	<encode type="struct sgx2_isa_src *" case-prefix="SGX2_">
+		<map name="NUM">src->num</map>
+	</encode>
+</bitset>
+
+<bitset name="#sdst-reg" extends="#sdst">
+	<display>{NAME}{NUM}</display>
+	<field name="NUM" low="0" high="6" type="uint"/>
+</bitset>
+
+<bitset name="#sdst.r" extends="#sdst-reg" displayname="r">
+	<pattern low="7" high="8">00</pattern>
+</bitset>
+<bitset name="#sdst.o" extends="#sdst-reg" displayname="o">
+	<pattern low="7" high="8">01</pattern>
+</bitset>
+<bitset name="#sdst.pa" extends="#sdst-reg" displayname="pa">
+	<pattern low="7" high="8">10</pattern>
+</bitset>
+<bitset name="#sdst.b3" extends="#sdst-reg" displayname="b3_">
+	<pattern low="7" high="8">11</pattern>
+</bitset>
+
+<!--
+What a pair operand's lanes do, displayed after it. A source's lane code
+is its lane-select bit | its vec flag << 1: vec set is a vector (both
+lanes, no suffix), vec clear a broadcast of one register of the pair
+(.x, or .y with the lane select set). A vector with its lane select set
+is .vy. The destination's suffix is the write mask: .x lane 0 only, .y
+lane 1 only, ._ nothing.
+-->
+<enum name="#plane">
+	<value val="0" display=".x"/>
+	<value val="1" display=".y"/>
+	<value val="2" display=""/>
+	<value val="3" display=".vy"/>
+</enum>
+
+<enum name="#pmask">
+	<value val="0" display="._"/>
+	<value val="1" display=".x"/>
+	<value val="2" display=".y"/>
+	<value val="3" display=""/>
+</enum>
+
+<enum name="#pneg">
+	<value val="0" display=""/>
+	<value val="1" display="-"/>
+</enum>
+
+<enum name="#pbar">
+	<value val="0" display=""/>
+	<value val="1" display="|"/>
+</enum>
+
+<!--
+The dot's A lane selects (one per product): x, y, z, w, 4 reads zero;
+5-7 were never seen and print as their numbers.
+-->
+<enum name="#dsel">
+	<value val="0" display="x"/>
+	<value val="1" display="y"/>
+	<value val="2" display="z"/>
+	<value val="3" display="w"/>
+	<value val="4" display="0"/>
+	<value val="5" display="5"/>
+	<value val="6" display="6"/>
+	<value val="7" display="7"/>
+</enum>
+
+<!-- The dot's B order (l18-21): B's lane for each of the four products -->
+<enum name="#border">
+	<value val="0" display="xxxx"/>
+	<value val="1" display="yyyy"/>
+	<value val="2" display="zzzz"/>
+	<value val="3" display="wwww"/>
+	<value val="4" display="xyzw"/>
+	<value val="5" display="yzww"/>
+	<value val="6" display="xyzz"/>
+	<value val="7" display="xxyz"/>
+	<value val="8" display="xyxy"/>
+	<value val="9" display="xywz"/>
+	<value val="10" display="zxyw"/>
+	<value val="11" display="zwzw"/>
+	<value val="12" display="yzxz"/>
+	<value val="13" display="xxyy"/>
+	<value val="14" display="xzww"/>
+	<value val="15" display="xyzx"/>
+</enum>
+
+<!-- class 0x08's lane selects: x, y from the first pair, z, w the second -->
+<enum name="#swz2">
+	<value val="0" display="x"/>
+	<value val="1" display="y"/>
+	<value val="2" display="z"/>
+	<value val="3" display="w"/>
+</enum>
+
+<!-- class 0x08's write mask (h2-5, bit k writes lane k), the dst's suffix -->
+<enum name="#mask4">
+	<value val="0" display="._"/>
+	<value val="1" display=".x"/>
+	<value val="2" display=".y"/>
+	<value val="3" display=".xy"/>
+	<value val="4" display=".z"/>
+	<value val="5" display=".xz"/>
+	<value val="6" display=".yz"/>
+	<value val="7" display=".xyz"/>
+	<value val="8" display=".w"/>
+	<value val="9" display=".xw"/>
+	<value val="10" display=".yw"/>
+	<value val="11" display=".xyw"/>
+	<value val="12" display=".zw"/>
+	<value val="13" display=".xzw"/>
+	<value val="14" display=".yzw"/>
+	<value val="15" display=""/>
+</enum>
+
+<!-- ===================================================================== -->
+<!-- Instructions                                                           -->
+<!-- ===================================================================== -->
+
+<bitset name="#instruction" size="64">
+	<doc>
+		h27-31 (bits 59-63) is the class; each class splits further on
+		its own sub-op bits.
+	</doc>
+	<gen min="54400" max="54499"/>
+	<encode type="struct sgx2_isa_instr *" case-prefix="SGX2_ISA_OPC_">
+		<map name="PRED">src->pred</map>
+		<map name="SKIPINV">src->skipinv</map>
+		<map name="NOSCHED">src->nosched</map>
+		<map name="SYNCS">src->syncs</map>
+		<map name="END">src->end_guess</map>
+		<map name="FMT">src->fmt</map>
+		<map name="MOE">src->moe</map>
+		<map name="RPT">sgx2_isa_rpt(src)</map>
+		<map name="DRC">src->drc</map>
+
+		<map name="DN">SGX2_DST(0) &amp; 0x7f</map>
+		<map name="DB">(SGX2_DST(0) &gt;&gt; 7) &amp; 3</map>
+		<map name="DE">SGX2_DST(0) &gt;&gt; 9</map>
+		<map name="S0N">SGX2_SRC0() &amp; 0x7f</map>
+		<map name="S0B">(SGX2_SRC0() &gt;&gt; 7) &amp; 1</map>
+		<map name="S0E">SGX2_SRC0() &gt;&gt; 8</map>
+		<map name="S1N">SGX2_SRC(1, 0) &amp; 0x7f</map>
+		<map name="S1B">(SGX2_SRC(1, 0) &gt;&gt; 7) &amp; 3</map>
+		<map name="S1E">SGX2_SRC(1, 0) &gt;&gt; 9</map>
+		<map name="S2N">SGX2_SRC(2, 0) &amp; 0x7f</map>
+		<map name="S2B">(SGX2_SRC(2, 0) &gt;&gt; 7) &amp; 3</map>
+		<map name="S2E">SGX2_SRC(2, 0) &gt;&gt; 9</map>
+		<map name="S2NEG">src->src[2].neg</map>
+
+		<!-- integer fields -->
+		<map name="SAT">src->sat</map>
+		<map name="SGN">src->sgn</map>
+		<map name="F2_15">src->f2_15</map>
+		<map name="DFLAG1">src->dflag1</map>
+		<map name="F1">src->f1</map>
+		<map name="F2">src->f2</map>
+		<map name="S0HI">src->s0hi</map>
+		<map name="S1HI">src->s1hi</map>
+		<map name="S2HI">src->s2hi</map>
+		<map name="T2">src->t2</map>
+		<map name="COUT">src->cout</map>
+		<map name="CIN">src->cin</map>
+		<map name="CI">src->ci</map>
+		<map name="HI">src->hi</map>
+		<map name="NEGP">src->negp</map>
+
+		<!-- lowp fields (sop2, sopwm, the sop3 family, dot, fpma) -->
+		<map name="C0SEL">src->c0 &amp; 3</map>
+		<map name="C1SEL">src->c1</map>
+		<map name="C1C">src->c1c</map>
+		<map name="C2SEL">src->c2</map>
+		<map name="C2C">src->c2c</map>
+		<map name="A0SEL">src->a0</map>
+		<map name="A0C">src->a0c</map>
+		<map name="A1SEL">src->a1</map>
+		<map name="A1C">src->a1c</map>
+		<map name="A2SEL">src->a2</map>
+		<map name="A2C">src->a2c</map>
+		<map name="ASEL">src->asel</map>
+		<map name="AC">src->aselc</map>
+		<map name="COP">src->cop</map>
+		<map name="AOP">src->aop</map>
+		<map name="CS1C">src->cs1c</map>
+		<map name="AS1C">src->as1c</map>
+		<map name="ANEG">src->aneg</map>
+		<map name="AREV">src->arev</map>
+		<map name="CNEG">src->cneg</map>
+		<map name="L1SEL">src->l1</map>
+		<map name="L1C">src->l1c</map>
+		<map name="L2SEL">src->l2</map>
+		<map name="L2C">src->l2c</map>
+		<map name="LCS">src->lcs</map>
+		<map name="P0">src->p &amp; 1</map>
+		<map name="P1">src->p &gt;&gt; 1</map>
+		<map name="M012">src->mask &amp; 7</map>
+		<map name="M3">src->mask &gt;&gt; 3</map>
+		<map name="F4">src->f4</map>
+		<map name="F6">src->f6</map>
+		<map name="DCS">src->dcs</map>
+		<map name="DAS">src->das</map>
+		<map name="S1C">src->s1c</map>
+		<map name="S2C">src->s2c</map>
+		<map name="S1AC">src->s1ac</map>
+		<map name="C0C">src->c0c</map>
+		<map name="S0NEG">src->src[0].neg</map>
+	</encode>
+</bitset>
+
+<!-- ===================================================================== -->
+<!-- 00 fma (usse2-isa.md "fma on hardware", "The fma's high bits")         -->
+<!-- ===================================================================== -->
+
+<bitset name="fma" extends="#instruction">
+	<doc>
+		dst = srca * srcb + addend over a register pair: lane 0 from each
+		operand's first register, lane 1 from its second, into the
+		destination pair's two registers (hardware). The text is
+		fma dst, srca, srcb, addend; the product's negate (h5) is written
+		before srca.
+
+		Hardware: the pair numbers and banks, the modifiers h3-h6 and h18,
+		the write mask h7-8, sela l18 and selb l21, and the addend's vec
+		flag h15. Probable (the compiler only): srca's vec flag h21 and
+		srcb's h12 (both product sources were pair 0 on the hardware),
+		and the destination number's bits l25-27. h13 moves one product
+		source's lane 1; which source is not known, so it prints as h13.
+
+		The bits the page has no meaning for are fields named by their
+		bits (l19_20, h9_11, h14, h16_17, h19_20, h22, h23, h24_26),
+		printed only when they differ from the value every word on the
+		page has: 1 for h23, 0 for the rest.
+	</doc>
+	<display>
+		{NAME} {DST}{WMASK}, {NEGPROD}{BARA}{SRCA}{LANEA}{BARA}, {BARB}{SRCB}{LANEB}{BARB}, {NEGADD}{BARADD}{ADDEND}{LANEADD}{BARADD} [{C00_L19_20} {C00_H9_11} {H13} {C00_H14} {C00_H16_17} {C00_H19_20} {C00_H22} {C00_H23} {C00_H24_26}]
+	</display>
+	<field name="AN" low="0" high="5" type="uint"/>
+	<field name="SBN" low="6" high="11" type="uint"/>
+	<field name="SAN" low="12" high="17" type="uint"/>
+	<field name="SELA" pos="18" type="uint"/>
+	<field name="C00_L19_20" low="19" high="20" type="custom"/>
+	<field name="SELB" pos="21" type="uint"/>
+	<field name="DN" low="22" high="27" type="uint"/>
+	<field name="AB" low="28" high="29" type="uint"/>
+	<field name="SBB" low="30" high="31" type="uint"/>
+	<field name="DB" low="32" high="33" type="uint"/>
+	<field name="SAB" pos="34" type="uint"/>
+	<field name="NEGADD" pos="35" type="#pneg"/>
+	<field name="ABSADD" pos="36" type="uint"/>
+	<field name="NEGPROD" pos="37" type="#pneg"/>
+	<field name="ABSB" pos="38" type="uint"/>
+	<field name="WMASK" low="39" high="40" type="#pmask"/>
+	<field name="C00_H9_11" low="41" high="43" type="custom"/>
+	<field name="VECB" pos="44" type="uint"/>
+	<field name="H13" pos="45" type="bool" display=" h13"/>
+	<field name="C00_H14" pos="46" type="custom"/>
+	<field name="VECADD" pos="47" type="uint"/>
+	<field name="C00_H16_17" low="48" high="49" type="custom"/>
+	<field name="ABSA" pos="50" type="uint"/>
+	<field name="C00_H19_20" low="51" high="52" type="custom"/>
+	<field name="VECA" pos="53" type="uint"/>
+	<field name="C00_H22" pos="54" type="custom"/>
+	<field name="C00_H23" pos="55" type="custom"/>
+	<field name="C00_H24_26" low="56" high="58" type="custom"/>
+	<pattern low="59" high="63">00000</pattern>
+	<derived name="DST" type="#pdst" width="8">
+		<expr>{DN} | ({DB} &lt;&lt; 6)</expr>
+	</derived>
+	<derived name="SRCA" type="#psrc0" width="7">
+		<expr>{SAN} | ({SAB} &lt;&lt; 6)</expr>
+	</derived>
+	<derived name="SRCB" type="#psrc" width="8">
+		<expr>{SBN} | ({SBB} &lt;&lt; 6)</expr>
+	</derived>
+	<derived name="ADDEND" type="#psrc" width="8">
+		<expr>{AN} | ({AB} &lt;&lt; 6)</expr>
+	</derived>
+	<derived name="LANEA" type="#plane">
+		<expr>{SELA} | ({VECA} &lt;&lt; 1)</expr>
+	</derived>
+	<derived name="LANEB" type="#plane">
+		<expr>{SELB} | ({VECB} &lt;&lt; 1)</expr>
+	</derived>
+	<derived name="LANEADD" type="#plane">
+		<expr>{VECADD} &lt;&lt; 1</expr>
+	</derived>
+	<derived name="BARA" type="#pbar">
+		<expr>{ABSA}</expr>
+	</derived>
+	<derived name="BARB" type="#pbar">
+		<expr>{ABSB}</expr>
+	</derived>
+	<derived name="BARADD" type="#pbar">
+		<expr>{ABSADD}</expr>
+	</derived>
+	<encode>
+		<map name="DN">FIELD_GET(SGX2_ISA_PDST_NUM_MASK, SGX2_PDST())</map>
+		<map name="DB">FIELD_GET(SGX2_ISA_PDST_BANK_MASK, SGX2_PDST())</map>
+		<map name="SAN">FIELD_GET(SGX2_ISA_PSRC0_NUM_MASK, SGX2_PSRC0())</map>
+		<map name="SAB">FIELD_GET(SGX2_ISA_PSRC0_BANK_MASK, SGX2_PSRC0())</map>
+		<map name="SBN">FIELD_GET(SGX2_ISA_PSRC_NUM_MASK, SGX2_PSRC(1))</map>
+		<map name="SBB">FIELD_GET(SGX2_ISA_PSRC_BANK_MASK, SGX2_PSRC(1))</map>
+		<map name="AN">FIELD_GET(SGX2_ISA_PSRC_NUM_MASK, SGX2_PSRC(2))</map>
+		<map name="AB">FIELD_GET(SGX2_ISA_PSRC_BANK_MASK, SGX2_PSRC(2))</map>
+		<map name="SELA">sgx2_isa_lane_sel(&amp;src->src[0])</map>
+		<map name="VECA">sgx2_isa_lane_vec(&amp;src->src[0])</map>
+		<map name="SELB">sgx2_isa_lane_sel(&amp;src->src[1])</map>
+		<map name="VECB">sgx2_isa_lane_vec(&amp;src->src[1])</map>
+		<map name="VECADD">sgx2_isa_lane_vec(&amp;src->src[2])</map>
+		<map name="NEGPROD">src->src[0].neg</map>
+		<map name="ABSA">src->src[0].abs</map>
+		<map name="ABSB">src->src[1].abs</map>
+		<map name="NEGADD">src->src[2].neg</map>
+		<map name="ABSADD">src->src[2].abs</map>
+		<map name="WMASK">src->wmask</map>
+		<map name="H13">src->h13</map>
+		<map name="C00_L19_20">SGX2_UNNAMED(C00_L19_20)</map>
+		<map name="C00_H9_11">SGX2_UNNAMED(C00_H9_11)</map>
+		<map name="C00_H14">SGX2_UNNAMED(C00_H14)</map>
+		<map name="C00_H16_17">SGX2_UNNAMED(C00_H16_17)</map>
+		<map name="C00_H19_20">SGX2_UNNAMED(C00_H19_20)</map>
+		<map name="C00_H22">SGX2_UNNAMED(C00_H22)</map>
+		<map name="C00_H23">SGX2_UNNAMED(C00_H23)</map>
+		<map name="C00_H24_26">SGX2_UNNAMED(C00_H24_26)</map>
+	</encode>
+</bitset>
+
+<!-- ===================================================================== -->
+<!-- 01 fmul fadd fsub ffrc fdsx fdsy fmin fmax (usse2-isa.md "Ops on       -->
+<!-- hardware", "USSE1 to USSE2 float op map")                              -->
+<!-- ===================================================================== -->
+
+<template name="FALU_UNNAMED">{C01_L15_17} {C01_L19_21} {C01_H2} {C01_H3} {C01_H4} {C01_H6} {C01_H7_8} {C01_H9_11} {C01_H12} {C01_H13} {C01_H14} {C01_H15} {C01_H16_17} {C01_H18} {C01_H19_20} {C01_H21} {C01_H22} {C01_H23} {C01_H24_26}</template>
+
+<bitset name="#falu" extends="#instruction">
+	<doc>
+		dst = a op b over a register pair, op the sub-op l12-14 in fma's
+		srca slot. a is in fma's addend slot (l0-5, bank l28-29) and reads
+		per lane; b in its srcb slot (l6-11, bank l30-31), a vector with
+		l18 set and a broadcast of its first register (b.x) with l18 clear.
+		h5 negates b: fsub is the add sub-op with h5 set.
+
+		Hardware: the operands, the destination's l22-23 (l24-27 by
+		fma's), l18, h5, fmul, fadd, fsub, fmin, fmax; ffrc on one word.
+		Probable: fdsx and fdsy (they ran, on a uniform input only). The
+		compiler reads h6 as an abs; on which source is not known.
+
+		The other bits are fields named by their bits, printed when they
+		differ from their usual value: the value every quoted word has,
+		or, where the quoted words differ (h2, h9-11, h12, h16-17, h18,
+		h21), the value of the hardware probes' base word 08a44185.
+	</doc>
+	<field name="AN" low="0" high="5" type="uint"/>
+	<field name="SBN" low="6" high="11" type="uint"/>
+	<field name="C01_L15_17" low="15" high="17" type="custom"/>
+	<field name="LANE1B" pos="18" type="uint"/>
+	<field name="C01_L19_21" low="19" high="21" type="custom"/>
+	<field name="DN" low="22" high="27" type="uint"/>
+	<field name="AB" low="28" high="29" type="uint"/>
+	<field name="SBB" low="30" high="31" type="uint"/>
+	<field name="DB" low="32" high="33" type="uint"/>
+	<field name="C01_H2" pos="34" type="custom"/>
+	<field name="C01_H3" pos="35" type="custom"/>
+	<field name="C01_H4" pos="36" type="custom"/>
+	<field name="C01_H6" pos="38" type="custom"/>
+	<field name="C01_H7_8" low="39" high="40" type="custom"/>
+	<field name="C01_H9_11" low="41" high="43" type="custom"/>
+	<field name="C01_H12" pos="44" type="custom"/>
+	<field name="C01_H13" pos="45" type="custom"/>
+	<field name="C01_H14" pos="46" type="custom"/>
+	<field name="C01_H15" pos="47" type="custom"/>
+	<field name="C01_H16_17" low="48" high="49" type="custom"/>
+	<field name="C01_H18" pos="50" type="custom"/>
+	<field name="C01_H19_20" low="51" high="52" type="custom"/>
+	<field name="C01_H21" pos="53" type="custom"/>
+	<field name="C01_H22" pos="54" type="custom"/>
+	<field name="C01_H23" pos="55" type="custom"/>
+	<field name="C01_H24_26" low="56" high="58" type="custom"/>
+	<pattern low="59" high="63">00001</pattern>
+	<derived name="DST" type="#pdst" width="8">
+		<expr>{DN} | ({DB} &lt;&lt; 6)</expr>
+	</derived>
+	<derived name="SRCA" type="#psrc" width="8">
+		<expr>{AN} | ({AB} &lt;&lt; 6)</expr>
+	</derived>
+	<derived name="SRCB" type="#psrc" width="8">
+		<expr>{SBN} | ({SBB} &lt;&lt; 6)</expr>
+	</derived>
+	<derived name="LANEB" type="#plane">
+		<expr>{LANE1B} &lt;&lt; 1</expr>
+	</derived>
+	<encode>
+		<map name="DN">FIELD_GET(SGX2_ISA_PDST_NUM_MASK, SGX2_PDST())</map>
+		<map name="DB">FIELD_GET(SGX2_ISA_PDST_BANK_MASK, SGX2_PDST())</map>
+		<map name="AN">FIELD_GET(SGX2_ISA_PSRC_NUM_MASK, SGX2_PSRC(2))</map>
+		<map name="AB">FIELD_GET(SGX2_ISA_PSRC_BANK_MASK, SGX2_PSRC(2))</map>
+		<map name="SBN">FIELD_GET(SGX2_ISA_PSRC_NUM_MASK, SGX2_PSRC(1))</map>
+		<map name="SBB">FIELD_GET(SGX2_ISA_PSRC_BANK_MASK, SGX2_PSRC(1))</map>
+		<map name="LANE1B">sgx2_isa_lane_vec(&amp;src->src[1])</map>
+		<map name="NEGB">src->src[1].neg</map>
+		<map name="C01_L15_17">SGX2_UNNAMED(C01_L15_17)</map>
+		<map name="C01_L19_21">SGX2_UNNAMED(C01_L19_21)</map>
+		<map name="C01_H2">SGX2_UNNAMED(C01_H2)</map>
+		<map name="C01_H3">SGX2_UNNAMED(C01_H3)</map>
+		<map name="C01_H4">SGX2_UNNAMED(C01_H4)</map>
+		<map name="C01_H6">SGX2_UNNAMED(C01_H6)</map>
+		<map name="C01_H7_8">SGX2_UNNAMED(C01_H7_8)</map>
+		<map name="C01_H9_11">SGX2_UNNAMED(C01_H9_11)</map>
+		<map name="C01_H12">SGX2_UNNAMED(C01_H12)</map>
+		<map name="C01_H13">SGX2_UNNAMED(C01_H13)</map>
+		<map name="C01_H14">SGX2_UNNAMED(C01_H14)</map>
+		<map name="C01_H15">SGX2_UNNAMED(C01_H15)</map>
+		<map name="C01_H16_17">SGX2_UNNAMED(C01_H16_17)</map>
+		<map name="C01_H18">SGX2_UNNAMED(C01_H18)</map>
+		<map name="C01_H19_20">SGX2_UNNAMED(C01_H19_20)</map>
+		<map name="C01_H21">SGX2_UNNAMED(C01_H21)</map>
+		<map name="C01_H22">SGX2_UNNAMED(C01_H22)</map>
+		<map name="C01_H23">SGX2_UNNAMED(C01_H23)</map>
+		<map name="C01_H24_26">SGX2_UNNAMED(C01_H24_26)</map>
+	</encode>
+</bitset>
+
+<!-- the sub-ops whose b takes a negate (h5) -->
+<bitset name="#falu-neg" extends="#falu">
+	<display>
+		{NAME} {DST}, {SRCA}, {NEGB}{SRCB}{LANEB} [{FALU_UNNAMED}]
+	</display>
+	<field name="NEGB" pos="37" type="#pneg"/>
+</bitset>
+
+<bitset name="fmul" extends="#falu-neg">
+	<pattern low="12" high="14">000</pattern>
+</bitset>
+<bitset name="fadd" extends="#falu">
+	<display>
+		{NAME} {DST}, {SRCA}, {SRCB}{LANEB} [{FALU_UNNAMED}]
+	</display>
+	<pattern low="12" high="14">001</pattern>
+	<pattern pos="37">0</pattern>
+</bitset>
+<bitset name="fsub" extends="#falu">
+	<doc>The add sub-op with h5 set: dst = a - b (hardware).</doc>
+	<display>
+		{NAME} {DST}, {SRCA}, {SRCB}{LANEB} [{FALU_UNNAMED}]
+	</display>
+	<pattern low="12" high="14">001</pattern>
+	<pattern pos="37">1</pattern>
+</bitset>
+<bitset name="ffrc" extends="#falu-neg">
+	<doc>
+		The fractional part (hardware, one word; which of a and b it
+		reads is not known: both were r0). The compiler builds floor and
+		ceil from it.
+	</doc>
+	<pattern low="12" high="14">010</pattern>
+</bitset>
+<bitset name="fdsx" extends="#falu-neg">
+	<pattern low="12" high="14">011</pattern>
+</bitset>
+<bitset name="fdsy" extends="#falu-neg">
+	<pattern low="12" high="14">100</pattern>
+</bitset>
+<bitset name="fmin" extends="#falu-neg">
+	<pattern low="12" high="14">101</pattern>
+</bitset>
+<bitset name="fmax" extends="#falu-neg">
+	<pattern low="12" high="14">110</pattern>
+</bitset>
+<bitset name="fop7" extends="#falu-neg">
+	<doc>Sub-op 7: never seen, its meaning unknown.</doc>
+	<pattern low="12" high="14">111</pattern>
+</bitset>
+
+<!-- ===================================================================== -->
+<!-- 06 frcp frsq flog2 fexp2 (usse2-isa.md "Ops on hardware")              -->
+<!-- ===================================================================== -->
+
+<template name="FSCALAR_UNNAMED">{C06_L2_6} {C06_L13_20} {C06_L27_29} {C06_H2} {C06_H4_8} {C06_H11_22} {C06_H23} {C06_H24_26}</template>
+
+<bitset name="#fscalar" extends="#instruction">
+	<doc>
+		dst = op(src): one register of a pair (src.x, or src.y with h3
+		set) into the lanes of the destination pair its write mask (l0-1)
+		enables (hardware: every field here, and all four ops on two value
+		sets). The other bits are fields named by their bits, printed when
+		they differ from the value every quoted word has: 1 for h23, 0 for
+		the rest (l6 changed nothing on the hardware).
+	</doc>
+	<display>
+		{NAME} {DST}{WMASK}, {SRC}{LANE} [{FSCALAR_UNNAMED}]
+	</display>
+	<field name="WMASK" low="0" high="1" type="#pmask"/>
+	<field name="C06_L2_6" low="2" high="6" type="custom"/>
+	<field name="SN" low="7" high="12" type="uint"/>
+	<field name="C06_L13_20" low="13" high="20" type="custom"/>
+	<field name="DN" low="21" high="26" type="uint"/>
+	<field name="C06_L27_29" low="27" high="29" type="custom"/>
+	<field name="SB" low="30" high="31" type="uint"/>
+	<field name="DB" low="32" high="33" type="uint"/>
+	<field name="C06_H2" pos="34" type="custom"/>
+	<field name="SRCLANE" pos="35" type="uint"/>
+	<field name="C06_H4_8" low="36" high="40" type="custom"/>
+	<field name="C06_H11_22" low="43" high="54" type="custom"/>
+	<field name="C06_H23" pos="55" type="custom"/>
+	<field name="C06_H24_26" low="56" high="58" type="custom"/>
+	<pattern low="59" high="63">00110</pattern>
+	<derived name="DST" type="#pdst" width="8">
+		<expr>{DN} | ({DB} &lt;&lt; 6)</expr>
+	</derived>
+	<derived name="SRC" type="#psrc" width="8">
+		<expr>{SN} | ({SB} &lt;&lt; 6)</expr>
+	</derived>
+	<derived name="LANE" type="#plane">
+		<expr>{SRCLANE}</expr>
+	</derived>
+	<encode>
+		<map name="DN">FIELD_GET(SGX2_ISA_PDST_NUM_MASK, SGX2_PDST())</map>
+		<map name="DB">FIELD_GET(SGX2_ISA_PDST_BANK_MASK, SGX2_PDST())</map>
+		<map name="SN">FIELD_GET(SGX2_ISA_PSRC_NUM_MASK, SGX2_PSRC(1))</map>
+		<map name="SB">FIELD_GET(SGX2_ISA_PSRC_BANK_MASK, SGX2_PSRC(1))</map>
+		<map name="SRCLANE">sgx2_isa_lane_sel(&amp;src->src[1])</map>
+		<map name="WMASK">src->wmask</map>
+		<map name="C06_L2_6">SGX2_UNNAMED(C06_L2_6)</map>
+		<map name="C06_L13_20">SGX2_UNNAMED(C06_L13_20)</map>
+		<map name="C06_L27_29">SGX2_UNNAMED(C06_L27_29)</map>
+		<map name="C06_H2">SGX2_UNNAMED(C06_H2)</map>
+		<map name="C06_H4_8">SGX2_UNNAMED(C06_H4_8)</map>
+		<map name="C06_H11_22">SGX2_UNNAMED(C06_H11_22)</map>
+		<map name="C06_H23">SGX2_UNNAMED(C06_H23)</map>
+		<map name="C06_H24_26">SGX2_UNNAMED(C06_H24_26)</map>
+	</encode>
+</bitset>
+
+<bitset name="frcp" extends="#fscalar">
+	<pattern low="41" high="42">00</pattern>
+</bitset>
+<bitset name="frsq" extends="#fscalar">
+	<pattern low="41" high="42">01</pattern>
+</bitset>
+<bitset name="flog2" extends="#fscalar">
+	<pattern low="41" high="42">10</pattern>
+</bitset>
+<bitset name="fexp2" extends="#fscalar">
+	<pattern low="41" high="42">11</pattern>
+</bitset>
+
+<!-- ===================================================================== -->
+<!-- 03 fdp3 fdp4 (usse2-isa.md "The dot products on hardware")             -->
+<!-- ===================================================================== -->
+
+<template name="FDP_OPS">{DST}{WMASK}, {NEG}{BARA}{SRCA}.{S0}{S1}{S2}{S3}{BARA}, {BARB}i{BI}.{BORD}{BARB}</template>
+<template name="FDP_UNNAMED">{C03_L29} {C03_H2_4} {C03_H9_10} {C03_H11} {C03_H12_13} {C03_H15} {C03_H16} {C03_H17_19} {C03_H23} {C03_H24_26}</template>
+<template name="FMAD_UNNAMED">{C03_H9_10} {C03_H11} {C03_H12_13} {C03_H15} {C03_H16} {C03_H17_19} {C03_H23} {C03_H24_26}</template>
+
+<bitset name="fdp" extends="#instruction">
+	<doc>
+		dst = sum over the products k of A[sel k] * B[order k]: four
+		products (fdp4, h20-22 = 1) or three (fdp3, 0), the sum written
+		to the lanes of the destination pair its mask enables (both get
+		it). A is a register operand: its pair number's pair gives lanes
+		x, y and the next pair z, w. B is an internal register, i0 or i1,
+		which a class 0x08 move (movi) fills first. The text is
+		fdp4 dst, A.sel, i0.order: the selects name A's lane for each
+		product (0 reads zero), the order B's lanes, from the table l18-21
+		picks.
+
+		Hardware: A's number (bits 0-1; 2-5 by the compiler) and bank r
+		(pa by the compiler), the selects, the B orders, B's l28, the
+		destination's l22-23 and banks r and o, the mask h7-8, absa h5,
+		the sum's negate h6 (written on A: -A.sel), absb h14 and the width
+		codes 0 and 1. The class's other ops set other width codes (2, 3
+		and 6 in the compiler's words): those decode as c03 with
+		h20_22=n, the dot's fields, meaning unknown.
+
+		The bits the page has no meaning for are fields named by their
+		bits, printed when they differ from the hardware probe's word
+		0011a200 18918081: 1 for h15, h16 and h23, 0 for the rest (h11,
+		which the compiler sets on some dots, changed nothing).
+	</doc>
+	<override>
+		<expr>{W} == 0</expr>
+		<display>
+			fdp3 {FDP_OPS} [{FDP_UNNAMED}]
+		</display>
+	</override>
+	<override>
+		<expr>{W} == 1</expr>
+		<display>
+			fdp4 {FDP_OPS} [{FDP_UNNAMED}]
+		</display>
+	</override>
+	<!--
+	The staged multiply-add (usse2-isa.md, "Class 0x03 with h20-21 = 3"; hardware, the o0
+	probes 2026-12-17): dst = A * B + C over the destination pair. A is a run from the pair
+	l0-5 (bank l30-31), B and C internal registers (l28-29, l12-13); each source has a
+	five-bit swizzle code, A's l6-10, B's l18-21 and h2, C's l14-17 and h22. Into a pair
+	a code picks the two lanes: 0-3 one lane for both, 4 (x y), 5 (y z), 11 (z w),
+	14 (x z), 20 (w y), 21 (w z), 24 (x w), 29 (z y). h5 abs A, h14 abs B, h3 abs C,
+	h4 negates C, h6 the product. A's field has a sixth bit, l11, and
+	B's register a second, l29 (both never set: open). The fields are the dot's, read
+	this way; the text is fmad4 dst, A.p<code>, i<n>.p<code>, i<n>.p<code>.
+	-->
+	<override>
+		<expr>({W} &amp; 3) == 3</expr>
+		<display>
+			fmad4 {DST}{WMASK}, {NEG}{BARA}{SRCA}.p{ASW}{BARA}, {BARB}i{BSEL}.p{BSW}{BARB}, {NEGC}{BARC}i{CSEL}.p{CSW}{BARC} [{FMAD_UNNAMED}]
+		</display>
+	</override>
+	<!--
+	The two-source forms (usse2-isa.md, "Class 0x03 width 2" and "width 6"; oracle,
+	2026-12-19): width 6 is dst = A * B (no C; l14-17 hold 6), width 2 dst = A + C (B's
+	fields fixed: border 7, h2 set). A, B and C as the multiply-add's; the lane mask is
+	h7-10, x to w (wmask, then h9_10).
+	-->
+	<!--
+	Each form only where the fields its text leaves out hold what the
+	assembler writes (fmul4: C's register 0, code 6, no abs or negate;
+	fadd4: B is i0 with code 23, no abs), so another word decodes as c03.
+	-->
+	<override>
+		<expr>{W} == 6 &amp;&amp; {S2} == 0 &amp;&amp; {S3} == 3 &amp;&amp; ({C03_H2_4} &amp; 6) == 0</expr>
+		<display>
+			fmul4 {DST}{WMASK}, {NEG}{BARA}{SRCA}.p{ASW}{BARA}, {BARB}i{BSEL}.p{BSW}{BARB} [{FMAD_UNNAMED}]
+		</display>
+	</override>
+	<override>
+		<expr>{W} == 2 &amp;&amp; {BORD} == 7 &amp;&amp; ({C03_H2_4} &amp; 1) == 1 &amp;&amp; {BI} == 0 &amp;&amp; {C03_L29} == 0 &amp;&amp; {ABSB} == 0</expr>
+		<display>
+			fadd4 {DST}{WMASK}, {NEG}{BARA}{SRCA}.p{ASW}{BARA}, {NEGC}{BARC}i{CSEL}.p{CSW}{BARC} [{FMAD_UNNAMED}]
+		</display>
+	</override>
+	<display>
+		c03 {FDP_OPS} [h20_22={W} {FDP_UNNAMED}]
+	</display>
+	<field name="AN" low="0" high="5" type="uint"/>
+	<field name="S0" low="6" high="8" type="#dsel"/>
+	<field name="S1" low="9" high="11" type="#dsel"/>
+	<field name="S2" low="12" high="14" type="#dsel"/>
+	<field name="S3" low="15" high="17" type="#dsel"/>
+	<field name="BORD" low="18" high="21" type="#border"/>
+	<field name="DN" low="22" high="27" type="uint"/>
+	<field name="BI" pos="28" type="uint"/>
+	<field name="C03_L29" pos="29" type="custom"/>
+	<field name="AB" low="30" high="31" type="uint"/>
+	<field name="DB" low="32" high="33" type="uint"/>
+	<field name="C03_H2_4" low="34" high="36" type="custom"/>
+	<field name="ABSA" pos="37" type="uint"/>
+	<field name="NEG" pos="38" type="#pneg"/>
+	<field name="WMASK" low="39" high="40" type="#pmask"/>
+	<field name="C03_H9_10" low="41" high="42" type="custom"/>
+	<field name="C03_H11" pos="43" type="custom"/>
+	<field name="C03_H12_13" low="44" high="45" type="custom"/>
+	<field name="ABSB" pos="46" type="uint"/>
+	<field name="C03_H15" pos="47" type="custom"/>
+	<field name="C03_H16" pos="48" type="custom"/>
+	<field name="C03_H17_19" low="49" high="51" type="custom"/>
+	<field name="W" low="52" high="54" type="uint"/>
+	<field name="C03_H23" pos="55" type="custom"/>
+	<field name="C03_H24_26" low="56" high="58" type="custom"/>
+	<pattern low="59" high="63">00011</pattern>
+	<derived name="DST" type="#pdst" width="8">
+		<expr>{DN} | ({DB} &lt;&lt; 6)</expr>
+	</derived>
+	<derived name="SRCA" type="#psrc" width="8">
+		<expr>{AN} | ({AB} &lt;&lt; 6)</expr>
+	</derived>
+	<derived name="BARA" type="#pbar">
+		<expr>{ABSA}</expr>
+	</derived>
+	<derived name="BARB" type="#pbar">
+		<expr>{ABSB}</expr>
+	</derived>
+	<derived name="ASW" type="uint">
+		<expr>{S0} | ({S1} &lt;&lt; 3)</expr>
+	</derived>
+	<derived name="BSEL" type="uint">
+		<expr>{BI} | ({C03_L29} &lt;&lt; 1)</expr>
+	</derived>
+	<derived name="BSW" type="uint">
+		<expr>{BORD} | (({C03_H2_4} &amp; 1) &lt;&lt; 4)</expr>
+	</derived>
+	<derived name="CSEL" type="uint">
+		<expr>{S2} &amp; 3</expr>
+	</derived>
+	<derived name="CSW" type="uint">
+		<expr>({S2} &gt;&gt; 2) | ({S3} &lt;&lt; 1) | (({W} &gt;&gt; 2) &lt;&lt; 4)</expr>
+	</derived>
+	<derived name="BARC" type="#pbar">
+		<expr>({C03_H2_4} &gt;&gt; 1) &amp; 1</expr>
+	</derived>
+	<derived name="NEGC" type="#pneg">
+		<expr>({C03_H2_4} &gt;&gt; 2) &amp; 1</expr>
+	</derived>
+	<encode>
+		<map name="DN">FIELD_GET(SGX2_ISA_PDST_NUM_MASK, SGX2_PDST())</map>
+		<map name="DB">FIELD_GET(SGX2_ISA_PDST_BANK_MASK, SGX2_PDST())</map>
+		<map name="AN">FIELD_GET(SGX2_ISA_PSRC_NUM_MASK, SGX2_PSRC(0))</map>
+		<map name="AB">FIELD_GET(SGX2_ISA_PSRC_BANK_MASK, SGX2_PSRC(0))</map>
+		<map name="S0">src->sel[0]</map>
+		<map name="S1">src->sel[1]</map>
+		<!-- forced: fmul4's display leaves out C's fields (code 6) and fadd4's B's (code 23) -->
+		<map name="S2" force="true">src->sel[2]</map>
+		<map name="S3" force="true">src->sel[3]</map>
+		<map name="BORD" force="true">src->border</map>
+		<map name="BI">src->src[1].num</map>
+		<map name="ABSA">src->src[0].abs</map>
+		<map name="NEG">src->src[0].neg</map>
+		<map name="ABSB">src->src[1].abs</map>
+		<map name="WMASK">src->wmask</map>
+		<map name="W">src->width</map>
+		<map name="C03_L29">SGX2_UNNAMED(C03_L29)</map>
+		<map name="C03_H2_4">SGX2_UNNAMED(C03_H2_4)</map>
+		<map name="C03_H9_10">SGX2_UNNAMED(C03_H9_10)</map>
+		<map name="C03_H11">SGX2_UNNAMED(C03_H11)</map>
+		<map name="C03_H12_13">SGX2_UNNAMED(C03_H12_13)</map>
+		<map name="C03_H15">SGX2_UNNAMED(C03_H15)</map>
+		<map name="C03_H16">SGX2_UNNAMED(C03_H16)</map>
+		<map name="C03_H17_19">SGX2_UNNAMED(C03_H17_19)</map>
+		<map name="C03_H23">SGX2_UNNAMED(C03_H23)</map>
+		<map name="C03_H24_26">SGX2_UNNAMED(C03_H24_26)</map>
+	</encode>
+</bitset>
+
+<!-- ===================================================================== -->
+<!-- 05 sel (usse2-isa.md "0x05: select")                                   -->
+<!-- ===================================================================== -->
+
+<template name="SEL05_UNNAMED">{C05_L0_20} {C05_L28_31} {C05_H0_3} {C05_H4} {C05_H5_7} {C05_H8} {C05_H9_11} {C05_H12_15} {C05_H16_17} {C05_H18} {C05_H19_26}</template>
+
+<bitset name="sel" extends="#instruction">
+	<doc>
+		The select: an if-converted if, else or ?: picks between two
+		values by the per-lane mask the testmask (0x0f) wrote. The
+		condition is the mask register, and it is the destination:
+		l21-27 holds the register the testmask wrote its mask to, the
+		select reads it back out of that register and writes the chosen
+		value into it. The register numbers count single registers, not
+		pairs (usse2-isa.md, "0x05: select"): field n is rN, and
+		r124-r127 are the internal registers i0-i3. The comparison is
+		not in this word - flipping the operator changes only the
+		testmask - so the select carries no sign, zero or combine bit.
+		The two value operands are not decoded (no sweep moved them),
+		so their bits print as fields named by their bits, printed only
+		when they differ from their usual value - the value of the
+		compiler's fif select dfd41b85 28c40010, which fif and fif_not
+		share. h4 and h8 are set in most words and h18 tracks whether
+		the destination is a temporary or an output; none of it varied,
+		so none of it is decoded. usse1-fit: no - the SGX545's mov and
+		movc encodings do not explain these bits.
+	</doc>
+	<display>
+		{NAME}{SELREG} [{SEL05_UNNAMED}]
+	</display>
+	<field name="SELREG" low="21" high="27" type="custom"/>
+	<field name="C05_L0_20" low="0" high="20" type="custom"/>
+	<field name="C05_L28_31" low="28" high="31" type="custom"/>
+	<field name="C05_H0_3" low="32" high="35" type="custom"/>
+	<field name="C05_H4" pos="36" type="custom"/>
+	<field name="C05_H5_7" low="37" high="39" type="custom"/>
+	<field name="C05_H8" pos="40" type="custom"/>
+	<field name="C05_H9_11" low="41" high="43" type="custom"/>
+	<field name="C05_H12_15" low="44" high="47" type="custom"/>
+	<field name="C05_H16_17" low="48" high="49" type="custom"/>
+	<field name="C05_H18" pos="50" type="custom"/>
+	<field name="C05_H19_26" low="51" high="58" type="custom"/>
+	<pattern low="59" high="63">00101</pattern>
+	<encode>
+		<map name="SELREG">src->selreg</map>
+		<map name="C05_L0_20">SGX2_UNNAMED(C05_L0_20)</map>
+		<map name="C05_L28_31">SGX2_UNNAMED(C05_L28_31)</map>
+		<map name="C05_H0_3">SGX2_UNNAMED(C05_H0_3)</map>
+		<map name="C05_H4">SGX2_UNNAMED(C05_H4)</map>
+		<map name="C05_H5_7">SGX2_UNNAMED(C05_H5_7)</map>
+		<map name="C05_H8">SGX2_UNNAMED(C05_H8)</map>
+		<map name="C05_H9_11">SGX2_UNNAMED(C05_H9_11)</map>
+		<map name="C05_H12_15">SGX2_UNNAMED(C05_H12_15)</map>
+		<map name="C05_H16_17">SGX2_UNNAMED(C05_H16_17)</map>
+		<map name="C05_H18">SGX2_UNNAMED(C05_H18)</map>
+		<map name="C05_H19_26">SGX2_UNNAMED(C05_H19_26)</map>
+	</encode>
+</bitset>
+
+<!-- ===================================================================== -->
+<!-- 07 the vector move (usse2-isa.md "0x07: vector moves")                -->
+<!-- ===================================================================== -->
+
+<enum name="#m07-sel">
+	<value val="0" display=""/>
+	<value val="1" display=".y"/>
+	<value val="2" display=".z"/>
+	<value val="3" display=".w"/>
+</enum>
+
+<template name="MOVE07_UNNAMED">{C07_L0_5} {C07_L7_8} {C07_L9_11} {C07_L12_17} {C07_L18} {C07_L22_23} {C07_L24_25} {C07_L26_29} {C07_L30_31} {C07_H0_2} {C07_H4} {C07_H5} {C07_H6_7} {C07_H8} {C07_H9} {C07_H10} {C07_H11} {C07_H12_13} {C07_H14_22} {C07_H23} {C07_H24_26}</template>
+
+<bitset name="move" extends="#instruction">
+	<doc>
+		The vector move: a write to gl_Position (slot 0) or to a varying
+		(slots 1-4, the varying writes that follow counting 1, 2, 3 and 4
+		in the order they appear), reading one component of a value the
+		hardware already knows the place of - the word carries the
+		slot, not a register number (the source's register never reaches
+		a class 0x07 move; what it reads from is open), and its component
+		select (l6 and h3: x = 0, y = 1, z = 2, w = 3; what the select
+		means for a whole-vector move is not known). The text is
+		move [slot=n sel=c]: the destination first, as everywhere.
+
+		Confirmed: the slot and the select (four broadcasts of one
+		component, four slots in one shader). Everything else is a field
+		named by its bits, printed when it differs from its usual value -
+		the usual value of the smallest vertex program's word
+		83000000 38801521 (gl_Position = a, the page quotes it twice);
+		where the quoted words differ (the words of fsel and
+		fbranch_vice differ in h0, h5, h11, h12,
+		l8-11, l18, l20-27 and l30-31), the page states h8, h10 and h23
+		are 1 and h6, h7, h21 and h22 are 0 in every word, so those hold
+		in every word here too. h13 never appears without h12, and h5
+		comes set on the word that follows another; l18, l24-25 and
+		l30-31 change with the shape of the write. There is no write
+		mask in the word.
+
+		SGX545's efo (the class the page's table carries here) is not
+		asked for on USSE2 and is not described.
+	</doc>
+	<display>
+		{NAME}{SEL} [{SLOT} {MOVE07_UNNAMED}]
+	</display>
+	<field name="SELLO" pos="6" type="uint"/>
+	<field name="SLOT" low="19" high="21" type="custom"/>
+	<field name="C07_L0_5" low="0" high="5" type="custom"/>
+	<field name="C07_L7_8" low="7" high="8" type="custom"/>
+	<field name="C07_L9_11" low="9" high="11" type="custom"/>
+	<field name="C07_L12_17" low="12" high="17" type="custom"/>
+	<field name="C07_L18" pos="18" type="custom"/>
+	<field name="C07_L22_23" low="22" high="23" type="custom"/>
+	<field name="C07_L24_25" low="24" high="25" type="custom"/>
+	<field name="C07_L26_29" low="26" high="29" type="custom"/>
+	<field name="C07_L30_31" low="30" high="31" type="custom"/>
+	<field name="SELHI" pos="35" type="uint"/>
+	<field name="C07_H0_2" low="32" high="34" type="custom"/>
+	<field name="C07_H4" pos="36" type="custom"/>
+	<field name="C07_H5" pos="37" type="custom"/>
+	<field name="C07_H6_7" low="38" high="39" type="custom"/>
+	<field name="C07_H8" pos="40" type="custom"/>
+	<field name="C07_H9" pos="41" type="custom"/>
+	<field name="C07_H10" pos="42" type="custom"/>
+	<field name="C07_H11" pos="43" type="custom"/>
+	<field name="C07_H12_13" low="44" high="45" type="custom"/>
+	<field name="C07_H14_22" low="46" high="54" type="custom"/>
+	<field name="C07_H23" pos="55" type="custom"/>
+	<field name="C07_H24_26" low="56" high="58" type="custom"/>
+	<pattern low="59" high="63">00111</pattern>
+	<derived name="SEL" type="#m07-sel">
+		<expr>{SELLO} | ({SELHI} &lt;&lt; 1)</expr>
+	</derived>
+	<encode>
+		<map name="SLOT">src->slot</map>
+		<map name="SELLO">src->osel &amp; 1</map>
+		<map name="SELHI">src->osel &gt;&gt; 1</map>
+		<map name="C07_L0_5">SGX2_UNNAMED(C07_L0_5)</map>
+		<map name="C07_L7_8">SGX2_UNNAMED(C07_L7_8)</map>
+		<map name="C07_L9_11">SGX2_UNNAMED(C07_L9_11)</map>
+		<map name="C07_L12_17">SGX2_UNNAMED(C07_L12_17)</map>
+		<map name="C07_L18">SGX2_UNNAMED(C07_L18)</map>
+		<map name="C07_L22_23">SGX2_UNNAMED(C07_L22_23)</map>
+		<map name="C07_L24_25">SGX2_UNNAMED(C07_L24_25)</map>
+		<map name="C07_L26_29">SGX2_UNNAMED(C07_L26_29)</map>
+		<map name="C07_L30_31">SGX2_UNNAMED(C07_L30_31)</map>
+		<map name="C07_H0_2">SGX2_UNNAMED(C07_H0_2)</map>
+		<map name="C07_H4">SGX2_UNNAMED(C07_H4)</map>
+		<map name="C07_H5">SGX2_UNNAMED(C07_H5)</map>
+		<map name="C07_H6_7">SGX2_UNNAMED(C07_H6_7)</map>
+		<map name="C07_H8">SGX2_UNNAMED(C07_H8)</map>
+		<map name="C07_H9">SGX2_UNNAMED(C07_H9)</map>
+		<map name="C07_H10">SGX2_UNNAMED(C07_H10)</map>
+		<map name="C07_H11">SGX2_UNNAMED(C07_H11)</map>
+		<map name="C07_H12_13">SGX2_UNNAMED(C07_H12_13)</map>
+		<map name="C07_H14_22">SGX2_UNNAMED(C07_H14_22)</map>
+		<map name="C07_H23">SGX2_UNNAMED(C07_H23)</map>
+		<map name="C07_H24_26">SGX2_UNNAMED(C07_H24_26)</map>
+	</encode>
+</bitset>
+
+<!-- ===================================================================== -->
+<!-- 08 pck, vmov, movi (usse2-isa.md "0x08: conversions and the color     -->
+<!-- pack", "The dot products on hardware")                                 -->
+<!-- ===================================================================== -->
+
+<template name="MOVE_SRC">{SXY}.{SW0}{SW1}{SW2}{SW3}, {SZW}</template>
+<template name="MOVE_UNNAMED">{C08_H6} {C08_H9_11} {C08_H12_15} {C08_H16} {C08_H17_21} {C08_H23} {C08_H24_26}</template>
+
+<bitset name="#move" extends="#instruction">
+	<doc>
+		A four-lane move from two register pairs: x and y from the pair
+		in l8-13 (bank l30-31), z and w from the pair in l1-6 (bank
+		l28-29), both counting pairs; each output lane k picks one of
+		those four lanes (l0 + l7, l16-17, l14-15, l19-20); h2-5 enables
+		lane k's write (bit 2 + k). The destination, l21-27 with bank
+		h0-1, counts single registers. The text is
+		pck dst.mask, xy.swizzle, zw: the swizzle on the first source
+		names the lanes of the vec4 (xy, zw).
+
+		Hardware: the pack's float to 8-bit unorm conversion (lane 0 in
+		the low byte), its destination bank, its sources' pairs and the
+		r bank; the move's two pairs and banks (r, pa) and its i0 / i1
+		destination. Probable: the pack's source banks. Corpus: the lane
+		selects and the write mask.
+
+		h22 splits the forms: clear in every pack word (pck), set in
+		every move into an internal register (vmov, which prints as movi
+		when it writes r124-r127, i0-i3). That h22 is what makes the
+		difference is a guess: the two kinds of word also differ in l18
+		and h7-8. A vmov to another register was never seen.
+
+		The bits the page has no meaning for are fields named by their
+		bits, printed when they differ from the hardware words (the pack
+		001d8002 40800c3d, the move 0f998002 40c00dbc): l18 is 1 in pck
+		and 0 in vmov, h7-8 0 in pck and 3 in vmov, h9-11 6, h23 1, the
+		rest 0. The page leaves h16 open (it is set by broadcast
+		swizzles, and by mediump packs).
+	</doc>
+	<field name="L0LO" pos="0" type="uint"/>
+	<field name="ZN" low="1" high="6" type="uint"/>
+	<field name="L0HI" pos="7" type="uint"/>
+	<field name="XN" low="8" high="13" type="uint"/>
+	<field name="SW2" low="14" high="15" type="#swz2"/>
+	<field name="SW1" low="16" high="17" type="#swz2"/>
+	<field name="SW3" low="19" high="20" type="#swz2"/>
+	<field name="DN" low="21" high="27" type="uint"/>
+	<field name="ZB" low="28" high="29" type="uint"/>
+	<field name="XB" low="30" high="31" type="uint"/>
+	<field name="DB" low="32" high="33" type="uint"/>
+	<field name="MASK" low="34" high="37" type="#mask4"/>
+	<field name="C08_H6" pos="38" type="custom"/>
+	<field name="C08_H9_11" low="41" high="43" type="custom"/>
+	<field name="C08_H12_15" low="44" high="47" type="custom"/>
+	<field name="C08_H16" pos="48" type="custom"/>
+	<field name="C08_H17_21" low="49" high="53" type="custom"/>
+	<field name="C08_H23" pos="55" type="custom"/>
+	<field name="C08_H24_26" low="56" high="58" type="custom"/>
+	<pattern low="59" high="63">01000</pattern>
+	<derived name="SW0" type="#swz2">
+		<expr>{L0LO} | ({L0HI} &lt;&lt; 1)</expr>
+	</derived>
+	<derived name="DST" type="#sdst" width="9">
+		<expr>{DN} | ({DB} &lt;&lt; 7)</expr>
+	</derived>
+	<derived name="SXY" type="#psrc" width="8">
+		<expr>{XN} | ({XB} &lt;&lt; 6)</expr>
+	</derived>
+	<derived name="SZW" type="#psrc" width="8">
+		<expr>{ZN} | ({ZB} &lt;&lt; 6)</expr>
+	</derived>
+	<encode>
+		<map name="DN">FIELD_GET(SGX2_ISA_SDST_NUM_MASK, SGX2_SDST())</map>
+		<map name="DB">FIELD_GET(SGX2_ISA_SDST_BANK_MASK, SGX2_SDST())</map>
+		<map name="XN">FIELD_GET(SGX2_ISA_PSRC_NUM_MASK, SGX2_PSRC(1))</map>
+		<map name="XB">FIELD_GET(SGX2_ISA_PSRC_BANK_MASK, SGX2_PSRC(1))</map>
+		<map name="ZN">FIELD_GET(SGX2_ISA_PSRC_NUM_MASK, SGX2_PSRC(2))</map>
+		<map name="ZB">FIELD_GET(SGX2_ISA_PSRC_BANK_MASK, SGX2_PSRC(2))</map>
+		<map name="L0LO">FIELD_GET(SGX2_ISA_MOVE_SEL0_LO_MASK, src->sel[0])</map>
+		<map name="L0HI">FIELD_GET(SGX2_ISA_MOVE_SEL0_HI_MASK, src->sel[0])</map>
+		<map name="SW1">src->sel[1]</map>
+		<map name="SW2">src->sel[2]</map>
+		<map name="SW3">src->sel[3]</map>
+		<map name="MASK">src->wmask</map>
+		<map name="C08_H6">SGX2_UNNAMED(C08_H6)</map>
+		<map name="C08_H9_11">SGX2_UNNAMED(C08_H9_11)</map>
+		<map name="C08_H12_15">SGX2_UNNAMED(C08_H12_15)</map>
+		<map name="C08_H16">SGX2_UNNAMED(C08_H16)</map>
+		<map name="C08_H17_21">SGX2_UNNAMED(C08_H17_21)</map>
+		<map name="C08_H23">SGX2_UNNAMED(C08_H23)</map>
+		<map name="C08_H24_26">SGX2_UNNAMED(C08_H24_26)</map>
+		<map name="C08P_L18">SGX2_UNNAMED(C08P_L18)</map>
+		<map name="C08P_H7_8">SGX2_UNNAMED(C08P_H7_8)</map>
+		<map name="C08V_L18">SGX2_UNNAMED(C08V_L18)</map>
+		<map name="C08V_H7_8">SGX2_UNNAMED(C08V_H7_8)</map>
+	</encode>
+</bitset>
+
+<bitset name="pck" extends="#move">
+	<doc>
+		The color pack: float to 8-bit unorm, lane 0 in the low byte
+		(hardware: 1.0, 0.5, 0.25, 0.0 gave 0x004080ff).
+	</doc>
+	<display>
+		{NAME} {DST}{MASK}, {MOVE_SRC} [{C08P_L18} {C08P_H7_8} {MOVE_UNNAMED}]
+	</display>
+	<field name="C08P_L18" pos="18" type="custom"/>
+	<field name="C08P_H7_8" low="39" high="40" type="custom"/>
+	<pattern pos="54">0</pattern>
+</bitset>
+
+<bitset name="vmov" extends="#move">
+	<doc>
+		A float move. Into r124-r127 it fills the internal registers
+		i0-i3 a dot product reads, and prints as movi (hardware: i0 and
+		i1). Into another register it was never seen.
+	</doc>
+	<override>
+		<expr>({DB} == 0) &amp;&amp; ({DN} &gt;= 124)</expr>
+		<display>
+			movi i{IDX}{MASK}, {MOVE_SRC} [{C08V_L18} {C08V_H7_8} {MOVE_UNNAMED}]
+		</display>
+		<derived name="IDX" type="uint">
+			<expr>{DN} - 124</expr>
+		</derived>
+	</override>
+	<display>
+		{NAME} {DST}{MASK}, {MOVE_SRC} [{C08V_L18} {C08V_H7_8} {MOVE_UNNAMED}]
+	</display>
+	<field name="C08V_L18" pos="18" type="custom"/>
+	<field name="C08V_H7_8" low="39" high="40" type="custom"/>
+	<pattern pos="54">1</pattern>
+</bitset>
+
+<!-- ===================================================================== -->
+<!-- 09 test, 0f testmask (usse2-isa.md "test and testmask")                -->
+<!-- ===================================================================== -->
+
+<!--
+fmt (h18) numbers operands as F16 halves, or as C10 for the group-2 ALU
+ops. Without it, the ALU op decides (hardware): with a float op (0-15; fsub was
+measured, in pixel tasks) bank r counts register pairs in test's sources
+and in testmask's sources and destination (MODE 3); with an integer or
+bitwise op all of them, and test's destination, name single registers (and,
+xor, shl, iadd32, isub16 and isubu16 measured, in an event task's worker).
+How ops 32-47 (8-bit) count is not known: taken as single.
+-->
+<expr name="#test-mode">{FMT} ? ((({ALU} &gt;&gt; 4) == 2) ? 2 : 1) : (({ALU} &lt; 16) ? 3 : 0)</expr>
+<expr name="#test-dmode">{FMT} ? ((({ALU} &gt;&gt; 4) == 2) ? 2 : 1) : 0</expr>
+
+<bitset name="#test" extends="#instruction">
+	<doc>
+		The ALU op (l14-19) runs, and the condition tests its result:
+		cond = sign (h10-11) | zero (h8-9) &lt;&lt; 2 | AND (h7) &lt;&lt; 4. l20
+		says there is a destination; without one the dst field holds
+		the raw value nodst (default 0x280). h12-15's meaning is
+		unknown on USSE2 (the SGX545's write mask): it prints as
+		h12_15=n.
+
+		Numbering (hardware, usse2-isa.md "Register numbering by class"):
+		without fmt, a bank r field counts register pairs, field n naming
+		r(2n), in a float test's two sources and a float testmask's
+		sources and destination; test compares lane 0, r(2n), only. An integer or
+		bitwise test or testmask names single registers. Bank o counts
+		single registers in test (field 1 is o1). The other banks print
+		the field's number: how they count here is not known.
+	</doc>
+	<field name="S2N" low="0" high="6" type="uint"/>
+	<field name="S1N" low="7" high="13" type="uint"/>
+	<field name="ALU" low="14" high="19" type="#test-alu"/>
+	<field name="DW" pos="20" type="bool"/>
+	<field name="DN" low="21" high="27" type="uint"/>
+	<field name="S2B" low="28" high="29" type="uint"/>
+	<field name="S1B" low="30" high="31" type="uint"/>
+	<field name="DB" low="32" high="33" type="uint"/>
+	<field name="COMB" pos="39" type="uint"/>
+	<field name="ZERO" low="40" high="41" type="uint"/>
+	<field name="SIGN" low="42" high="43" type="uint"/>
+	<field name="H12_15" low="44" high="47" type="custom"/>
+	<field name="S2E" pos="48" type="uint"/>
+	<field name="S1E" pos="49" type="uint"/>
+	<field name="FMT" pos="50" type="bool" display=" fmt"/>
+	<field name="DE" pos="51" type="uint"/>
+	<field name="SYNCS" pos="52" type="bool" display=" syncs"/>
+	<field name="F2_0" pos="53" type="bool" display=" f2_0"/>
+	<field name="NOSCHED" pos="54" type="bool" display=" nosched"/>
+	<field name="SKIPINV" pos="55" type="bool" display=" skipinv"/>
+	<field name="PRED" low="56" high="58" type="#pred3"/>
+	<derived name="COND" type="#test-cond">
+		<expr>{SIGN} | ({ZERO} &lt;&lt; 2) | ({COMB} &lt;&lt; 4)</expr>
+	</derived>
+	<derived name="TMODE" expr="#test-mode" type="uint"/>
+	<derived name="NODST" type="custom" width="10">
+		<expr>{DN} | ({DB} &lt;&lt; 7) | ({DE} &lt;&lt; 9)</expr>
+	</derived>
+	<derived name="SRC1" type="#src" width="10">
+		<expr>{S1N} | ({S1B} &lt;&lt; 7) | ({S1E} &lt;&lt; 9)</expr>
+		<param name="TMODE" as="MODE"/>
+	</derived>
+	<derived name="SRC2" type="#src" width="10">
+		<expr>{S2N} | ({S2B} &lt;&lt; 7) | ({S2E} &lt;&lt; 9)</expr>
+		<param name="TMODE" as="MODE"/>
+	</derived>
+	<encode>
+		<map name="ALU">src->alu</map>
+		<map name="DW">src->dst.file != SGX2_ISA_FILE_NONE</map>
+		<map name="SIGN">src->tcond &amp; 3</map>
+		<map name="ZERO">(src->tcond &gt;&gt; 2) &amp; 3</map>
+		<map name="COMB">src->tcond &gt;&gt; 4</map>
+		<map name="H12_15">src->h12_15</map>
+		<map name="F2_0">src->f2_0</map>
+		<map name="DN">SGX2_TDST(SGX2_TEST_DMODE()) &amp; 0x7f</map>
+		<map name="DB">(SGX2_TDST(SGX2_TEST_DMODE()) &gt;&gt; 7) &amp; 3</map>
+		<map name="DE">SGX2_TDST(SGX2_TEST_DMODE()) &gt;&gt; 9</map>
+		<map name="S1N">SGX2_SRC(1, SGX2_EXPR(__test_mode)) &amp; 0x7f</map>
+		<map name="S1B">(SGX2_SRC(1, SGX2_EXPR(__test_mode)) &gt;&gt; 7) &amp; 3</map>
+		<map name="S1E">SGX2_SRC(1, SGX2_EXPR(__test_mode)) &gt;&gt; 9</map>
+		<map name="S2N">SGX2_SRC(2, SGX2_EXPR(__test_mode)) &amp; 0x7f</map>
+		<map name="S2B">(SGX2_SRC(2, SGX2_EXPR(__test_mode)) &gt;&gt; 7) &amp; 3</map>
+		<map name="S2E">SGX2_SRC(2, SGX2_EXPR(__test_mode)) &gt;&gt; 9</map>
+		<map name="PDST">src->pdst</map>
+		<map name="CHAN">src->chan</map>
+		<map name="TTYPE">src->ttype</map>
+	</encode>
+</bitset>
+
+<bitset name="test" extends="#test">
+	<override>
+		<expr>{DW}</expr>
+		<display>
+			{PRED}{NAME}{ALU}{COND} {PDST}, {DST}, {SRC1}, {SRC2} [{SKIPINV} {NOSCHED} {SYNCS} {H12_15} {CHAN} {FMT} {F2_0}]
+		</display>
+	</override>
+	<display>
+		{PRED}{NAME}{ALU}{COND} {PDST}, {SRC1}, {SRC2} [{SKIPINV} {NOSCHED} {SYNCS} {H12_15} {CHAN} {FMT} {F2_0} {NODST}]
+	</display>
+	<field name="PDST" low="34" high="35" type="#pn"/>
+	<field name="CHAN" low="36" high="38" type="#chan8"/>
+	<pattern low="59" high="63">01001</pattern>
+	<derived name="TDMODE" expr="#test-dmode" type="uint"/>
+	<derived name="DST" type="#dst" width="10">
+		<expr>{DN} | ({DB} &lt;&lt; 7) | ({DE} &lt;&lt; 9)</expr>
+		<param name="TDMODE" as="MODE"/>
+	</derived>
+</bitset>
+
+<bitset name="testmask" extends="#test">
+	<override>
+		<expr>{DW}</expr>
+		<display>
+			{PRED}{NAME}{ALU}{COND}{TTYPE} {DST}, {SRC1}, {SRC2} [{SKIPINV} {NOSCHED} {SYNCS} {H12_15} {FMT} {F2_0}]
+		</display>
+	</override>
+	<display>
+		{PRED}{NAME}{ALU}{COND}{TTYPE} {SRC1}, {SRC2} [{SKIPINV} {NOSCHED} {SYNCS} {H12_15} {FMT} {F2_0} {NODST}]
+	</display>
+	<pattern low="34" high="35">00</pattern>
+	<field name="TTYPE" low="36" high="37" type="#testmask-type"/>
+	<pattern pos="38">0</pattern>
+	<pattern low="59" high="63">01111</pattern>
+	<derived name="DST" type="#dst" width="10">
+		<expr>{DN} | ({DB} &lt;&lt; 7) | ({DE} &lt;&lt; 9)</expr>
+		<param name="TMODE" as="MODE"/>
+	</derived>
+</bitset>
+
+<!-- ===================================================================== -->
+<!-- 0a-0d: bitwise (usse2-isa.md "Bitwise")                                -->
+<!-- ===================================================================== -->
+
+<expr name="#bw-imm">({S2B} == 2) &amp;&amp; {S2E}</expr>
+
+<bitset name="#bitwise" extends="#instruction">
+	<doc>
+		h12-15 is the repeat count less one, over consecutive registers;
+		h21 is never set. An immediate src2 (bank 2 + extension) is 16
+		bits as on the SGX545 (l0-6, l14-20, h4-5; rot h6-10 rotates it
+		left, inv h11 inverts it); usse2-isa.md has that layout
+		unconfirmed (only #0 is seen).
+	</doc>
+	<override expr="#bw-imm">
+		<display>
+			{PRED}{NAME}{INV} {DST}, {SRC1}, {IMM16} [{SKIPINV} {NOSCHED} {SYNCS} {END} {RPT} {PARTIAL} {ROT}]
+		</display>
+		<field name="IM1" low="14" high="20" type="uint"/>
+		<field name="IM2" low="36" high="37" type="uint"/>
+		<derived name="IMM16" type="custom" width="16">
+			<expr>{S2N} | ({IM1} &lt;&lt; 7) | ({IM2} &lt;&lt; 14)</expr>
+		</derived>
+	</override>
+	<display>
+		{PRED}{NAME}{INV} {DST}, {SRC1}, {SRC2} [{SKIPINV} {NOSCHED} {SYNCS} {END} {RPT} {PARTIAL} {ROT}]
+	</display>
+	<field name="S2N" low="0" high="6" type="uint"/>
+	<field name="S1N" low="7" high="13" type="uint"/>
+	<assert low="14" high="20">0000000</assert>
+	<field name="DN" low="21" high="27" type="uint"/>
+	<field name="S2B" low="28" high="29" type="uint"/>
+	<field name="S1B" low="30" high="31" type="uint"/>
+	<field name="DB" low="32" high="33" type="uint"/>
+	<field name="PARTIAL" pos="34" type="bool" display=" partial"/>
+	<assert low="36" high="37">00</assert>
+	<field name="ROT" low="38" high="42" type="custom"/>
+	<field name="INV" pos="43" type="bool" display=".inv"/>
+	<field name="RPT" low="44" high="47" type="#rpt16"/>
+	<field name="S2E" pos="48" type="uint"/>
+	<field name="S1E" pos="49" type="uint"/>
+	<field name="END" pos="50" type="bool" display=" end_guess"/>
+	<field name="DE" pos="51" type="uint"/>
+	<field name="SYNCS" pos="52" type="bool" display=" syncs"/>
+	<pattern pos="53">0</pattern>
+	<field name="NOSCHED" pos="54" type="bool" display=" nosched"/>
+	<field name="SKIPINV" pos="55" type="bool" display=" skipinv"/>
+	<field name="PRED" low="56" high="58" type="#pred3"/>
+	<derived name="MODE0" expr="#zero" type="uint"/>
+	<derived name="DST" type="#dst" width="10">
+		<expr>{DN} | ({DB} &lt;&lt; 7) | ({DE} &lt;&lt; 9)</expr>
+		<param name="MODE0" as="MODE"/>
+	</derived>
+	<derived name="SRC1" type="#src" width="10">
+		<expr>{S1N} | ({S1B} &lt;&lt; 7) | ({S1E} &lt;&lt; 9)</expr>
+		<param name="MODE0" as="MODE"/>
+	</derived>
+	<derived name="SRC2" type="#src" width="10">
+		<expr>{S2N} | ({S2B} &lt;&lt; 7) | ({S2E} &lt;&lt; 9)</expr>
+		<param name="MODE0" as="MODE"/>
+	</derived>
+	<encode>
+		<map name="PARTIAL">src->partial</map>
+		<map name="ROT">src->rot</map>
+		<map name="INV">src->inv</map>
+		<map name="S2N">SGX2_IS_IMM(2) ? (src->src[2].num &amp; 0x7f) : (SGX2_SRC(2, 0) &amp; 0x7f)</map>
+		<map name="S2B">SGX2_IS_IMM(2) ? 2 : ((SGX2_SRC(2, 0) &gt;&gt; 7) &amp; 3)</map>
+		<map name="S2E">SGX2_IS_IMM(2) ? 1 : (SGX2_SRC(2, 0) &gt;&gt; 9)</map>
+		<map name="IM1">(src->src[2].num &gt;&gt; 7) &amp; 0x7f</map>
+		<map name="IM2">src->src[2].num &gt;&gt; 14</map>
+	</encode>
+</bitset>
+
+<bitset name="and" extends="#bitwise">
+	<pattern pos="35">0</pattern>
+	<pattern low="59" high="63">01010</pattern>
+</bitset>
+<bitset name="or" extends="#bitwise">
+	<pattern pos="35">1</pattern>
+	<pattern low="59" high="63">01010</pattern>
+</bitset>
+<bitset name="xor" extends="#bitwise">
+	<pattern pos="35">0</pattern>
+	<pattern low="59" high="63">01011</pattern>
+</bitset>
+<bitset name="shl" extends="#bitwise">
+	<pattern pos="35">0</pattern>
+	<pattern low="59" high="63">01100</pattern>
+</bitset>
+<bitset name="rol" extends="#bitwise">
+	<pattern pos="35">1</pattern>
+	<pattern low="59" high="63">01100</pattern>
+</bitset>
+<bitset name="shr" extends="#bitwise">
+	<pattern pos="35">0</pattern>
+	<pattern low="59" high="63">01101</pattern>
+</bitset>
+<bitset name="asr" extends="#bitwise">
+	<pattern pos="35">1</pattern>
+	<pattern low="59" high="63">01101</pattern>
+</bitset>
+
+<!-- ===================================================================== -->
+<!-- 14 ima16, 15 imae, 1a ima32 (usse2-isa.md "Integer add and multiply")  -->
+<!-- ===================================================================== -->
+
+<bitset name="#int" extends="#instruction">
+	<doc>
+		Short predicate h25-26, skipinv h23, nosched h22, h18 (end on
+		the SGX545); generic dst, src1 and src2 slots.
+	</doc>
+	<field name="S2N" low="0" high="6" type="uint"/>
+	<field name="S1N" low="7" high="13" type="uint"/>
+	<field name="DN" low="21" high="27" type="uint"/>
+	<field name="S2B" low="28" high="29" type="uint"/>
+	<field name="S1B" low="30" high="31" type="uint"/>
+	<field name="DB" low="32" high="33" type="uint"/>
+	<field name="S2E" pos="48" type="uint"/>
+	<field name="S1E" pos="49" type="uint"/>
+	<field name="END" pos="50" type="bool" display=" end_guess"/>
+	<field name="DE" pos="51" type="uint"/>
+	<field name="NOSCHED" pos="54" type="bool" display=" nosched"/>
+	<field name="SKIPINV" pos="55" type="bool" display=" skipinv"/>
+	<field name="PRED" low="57" high="58" type="#pred2"/>
+	<derived name="IMODE" expr="#zero" type="uint"/>
+	<derived name="DST" type="#dst" width="10">
+		<expr>{DN} | ({DB} &lt;&lt; 7) | ({DE} &lt;&lt; 9)</expr>
+		<param name="IMODE" as="MODE"/>
+	</derived>
+	<derived name="SRC1" type="#src" width="10">
+		<expr>{S1N} | ({S1B} &lt;&lt; 7) | ({S1E} &lt;&lt; 9)</expr>
+		<param name="IMODE" as="MODE"/>
+	</derived>
+	<derived name="SRC2" type="#src" width="10">
+		<expr>{S2N} | ({S2B} &lt;&lt; 7) | ({S2E} &lt;&lt; 9)</expr>
+		<param name="IMODE" as="MODE"/>
+	</derived>
+</bitset>
+
+<template name="INT_FLAGS">{SKIPINV} {NOSCHED} {END}</template>
+
+<bitset name="ima16" extends="#int">
+	<doc>dst = src0 * src1 + src2, 16-bit; src0 r/pa.</doc>
+	<display>
+		{PRED}{NAME}{SGN} {DST}, {SRC0}, {SRC1}, {S2NEG}{SRC2} [{INT_FLAGS} {RPT} {F1} {F2} {S1HI} {S2HI} {SAT} {F2_15} {DFLAG1}]
+	</display>
+	<field name="S0N" low="14" high="20" type="uint"/>
+	<field name="S0B" pos="34" type="uint"/>
+	<field name="F2_15" low="35" high="36" type="custom"/>
+	<field name="S2HI" pos="37" type="bool" display=" s2hi"/>
+	<field name="F1" low="38" high="39" type="#ima16-f1"/>
+	<field name="F2" low="40" high="41" type="#ima16-f2"/>
+	<field name="SAT" pos="42" type="bool" display=" sat"/>
+	<field name="SGN" pos="43" type="bool" display=".sgn"/>
+	<field name="RPT" low="44" high="46" type="#rpt8"/>
+	<pattern pos="47">0</pattern>
+	<field name="S1HI" pos="52" type="bool" display=" s1hi"/>
+	<field name="S2NEG" pos="53" type="bool" display="-"/>
+	<field name="DFLAG1" pos="56" type="bool" display=" dflag1"/>
+	<pattern low="59" high="63">10100</pattern>
+	<derived name="SRC0" type="#src0" width="9">
+		<expr>{S0N} | ({S0B} &lt;&lt; 7)</expr>
+		<param name="IMODE" as="MODE"/>
+	</derived>
+</bitset>
+
+<bitset name="imae" extends="#int">
+	<doc>dst = src0 * src1 + src2: 16x16 + 32 with carry; src0 r/pa.</doc>
+	<display>
+		{PRED}{NAME}{SGN} {DST}, {SRC0}, {SRC1}, {SRC2} [{INT_FLAGS} {RPT} {T2} {S0HI} {S1HI} {S2HI} {COUT} {CIN} {CI} {SAT} {F2_15}]
+	</display>
+	<field name="S0N" low="14" high="20" type="uint"/>
+	<field name="S0B" pos="34" type="uint"/>
+	<field name="F2_15" low="35" high="37" type="custom"/>
+	<field name="T2" low="38" high="39" type="#imae-t2"/>
+	<field name="COUT" pos="40" type="bool" display=" cout"/>
+	<field name="CIN" pos="41" type="bool" display=" cin"/>
+	<field name="SAT" pos="42" type="bool" display=" sat"/>
+	<field name="SGN" pos="43" type="bool" display=".sgn"/>
+	<field name="RPT" low="44" high="46" type="#rpt8"/>
+	<field name="CI" pos="47" type="#imae-ci"/>
+	<field name="S2HI" pos="52" type="bool" display=" s2hi"/>
+	<field name="S1HI" pos="53" type="bool" display=" s1hi"/>
+	<field name="S0HI" pos="56" type="bool" display=" s0hi"/>
+	<pattern low="59" high="63">10101</pattern>
+	<derived name="SRC0" type="#src0" width="9">
+		<expr>{S0N} | ({S0B} &lt;&lt; 7)</expr>
+		<param name="IMODE" as="MODE"/>
+	</derived>
+</bitset>
+
+<bitset name="ima32" extends="#int">
+	<doc>
+		dst = src0 * src1 + src2, 32-bit; the high word to i0-i2 (hi), carry
+		in from i0-i2 (cin); src0 r/pa/o/sa with extension h15. h20 = 0
+		(the SGX545's op1adrc, h20 = 1, isn't described for USSE2).
+	</doc>
+	<display>
+		{PRED}{NAME}{SGN} {DST}, {SRC0}, {SRC1}, {S2NEG}{SRC2} [{INT_FLAGS} {RPT} {HI} {CIN} {NEGP}]
+	</display>
+	<field name="S0N" low="14" high="20" type="uint"/>
+	<field name="S0B" pos="34" type="uint"/>
+	<pattern pos="35">0</pattern>
+	<field name="HI" low="36" high="38" type="#ima32-hi"/>
+	<field name="S2NEG" pos="39" type="bool" display="-"/>
+	<field name="NEGP" pos="40" type="bool" display=" negp"/>
+	<field name="SGN" pos="41" type="bool" display=".sgn"/>
+	<field name="CIN" low="42" high="43" type="#ima32-cin"/>
+	<field name="RPT" low="44" high="46" type="#rpt8"/>
+	<field name="S0E" pos="47" type="uint"/>
+	<pattern low="52" high="53">00</pattern>
+	<pattern pos="56">0</pattern>
+	<pattern low="59" high="63">11010</pattern>
+	<derived name="SRC0" type="#src0" width="9">
+		<expr>{S0N} | ({S0B} &lt;&lt; 7) | ({S0E} &lt;&lt; 8)</expr>
+		<param name="IMODE" as="MODE"/>
+	</derived>
+	<encode>
+		<map name="CIN">src->cin3</map>
+	</encode>
+</bitset>
+
+<!-- ===================================================================== -->
+<!-- 10-12, 18, 19: the lowp classes (usse2-isa.md "The lowp classes")     -->
+<!-- ===================================================================== -->
+
+<!--
+The lowp (C10 fixed-point) math. usse2-isa.md's verdict for all five
+classes is usse1-fit: every quoted word decodes with the SGX545 tables
+and no unexplained bit, so the layouts below are the SGX545's. USSE2
+has no format control, so the operands read plainly (MODE 0) instead
+of under the C10 format select the SGX545's tables use; the fields
+are the same bits either way. Each select is a value and a
+complement flag ("1-x"). The enum names keep the SGX545's #ima8-* /
+#sop2-* spellings.
+-->
+
+<bitset name="sop2" extends="#int">
+	<doc>
+		dst.rgb = (src1 * c1) cop (src2 * c2), dst.a = (src1.a * a1) aop
+		(src2.a * a2). No src0: l14-20 hold the alpha controls. Reached
+		by the masked fragment output write and by lowp dFdx.
+	</doc>
+	<display>
+		{PRED}{NAME} {DST}, {SRC1}, {SRC2} [{INT_FLAGS} {RPT} {C1} {C2} {COP} {CS1C} {A1} {A2} {AOP} {AS1C} {ANEG}]
+	</display>
+	<field name="ANEG" pos="14" type="bool" display=" aneg"/>
+	<field name="AS1C" pos="15" type="bool" display=" as1c"/>
+	<field name="AOP" low="16" high="17" type="#aop4"/>
+	<field name="COP" low="18" high="19" type="#cop4"/>
+	<field name="CS1C" pos="20" type="bool" display=" cs1c"/>
+	<field name="A2C" pos="34" type="uint"/>
+	<field name="C2SEL" low="35" high="37" type="uint"/>
+	<field name="C1SEL" low="38" high="40" type="uint"/>
+	<field name="A2SEL" low="41" high="42" type="uint"/>
+	<field name="A1C" pos="43" type="uint"/>
+	<field name="RPT" low="44" high="46" type="#rpt8"/>
+	<field name="C2C" pos="47" type="uint"/>
+	<field name="A1SEL" low="52" high="53" type="uint"/>
+	<field name="C1C" pos="56" type="uint"/>
+	<pattern low="59" high="63">10000</pattern>
+	<derived name="C1" type="#sop2-c1"><expr>{C1SEL} | ({C1C} &lt;&lt; 3)</expr></derived>
+	<derived name="C2" type="#sop2-c2"><expr>{C2SEL} | ({C2C} &lt;&lt; 3)</expr></derived>
+	<derived name="A1" type="#sop2-a1"><expr>{A1SEL} | ({A1C} &lt;&lt; 2)</expr></derived>
+	<derived name="A2" type="#sop2-a2"><expr>{A2SEL} | ({A2C} &lt;&lt; 2)</expr></derived>
+</bitset>
+
+<bitset name="sopwm" extends="#int">
+	<doc>
+		dst = (src1 * c1) cop (src2 * c2) per byte, with a write mask whose
+		bits 0-3 are stored in h12, h13, h14, h11. No repeat. The operation
+		cop/aop is confirmed on the compiler's words (usse2-isa.md
+		"The lowp classes").
+	</doc>
+	<display>
+		{PRED}{NAME} {DST}, {SRC1}, {SRC2} [{INT_FLAGS} {MASK} {C1} {C2} {COP} {AOP}]
+	</display>
+	<pattern low="14" high="20">0000000</pattern>
+	<pattern pos="34">0</pattern>
+	<field name="C2SEL" low="35" high="37" type="uint"/>
+	<field name="C1SEL" low="38" high="40" type="uint"/>
+	<field name="AOP" low="41" high="42" type="#aop4"/>
+	<field name="M3" pos="43" type="uint"/>
+	<field name="M012" low="44" high="46" type="uint"/>
+	<field name="C2C" pos="47" type="uint"/>
+	<field name="COP" low="52" high="53" type="#cop4"/>
+	<field name="C1C" pos="56" type="uint"/>
+	<pattern low="59" high="63">10010</pattern>
+	<derived name="MASK" type="#rm15"><expr>{M012} | ({M3} &lt;&lt; 3)</expr></derived>
+	<derived name="C1" type="#sopwm-c1"><expr>{C1SEL} | ({C1C} &lt;&lt; 3)</expr></derived>
+	<derived name="C2" type="#sopwm-c2"><expr>{C2SEL} | ({C2C} &lt;&lt; 3)</expr></derived>
+</bitset>
+
+<bitset name="#sop3" extends="#int">
+	<doc>
+		dst, src0 (r/pa), src1, src2; c1/c2 selects h6-8 + h24, h3-5 + h15;
+		h21 picks the color op, h10 the coissued alpha op. No repeat.
+	</doc>
+	<field name="S0N" low="14" high="20" type="uint"/>
+	<field name="S0B" pos="34" type="uint"/>
+	<field name="C2SEL" low="35" high="37" type="uint"/>
+	<field name="C1SEL" low="38" high="40" type="uint"/>
+	<field name="C2C" pos="47" type="uint"/>
+	<field name="C1C" pos="56" type="uint"/>
+	<pattern low="59" high="63">10001</pattern>
+	<derived name="C1" type="#sop3-c1"><expr>{C1SEL} | ({C1C} &lt;&lt; 3)</expr></derived>
+	<derived name="C2" type="#sop3-c2"><expr>{C2SEL} | ({C2C} &lt;&lt; 3)</expr></derived>
+	<derived name="SRC0" type="#src0" width="9">
+		<expr>{S0N} | ({S0B} &lt;&lt; 7)</expr>
+		<param name="IMODE" as="MODE"/>
+	</derived>
+</bitset>
+
+<bitset name="sop3" extends="#sop3">
+	<display>
+		{PRED}{NAME} {DST}, {SRC0}, {SRC1}, {SRC2} [{INT_FLAGS} {C1} {C2} {COP} {A} {AOP} {AREV}]
+	</display>
+	<field name="AOP" pos="41" type="#aop2"/>
+	<pattern pos="42">0</pattern>
+	<field name="AREV" pos="43" type="bool" display=" arev"/>
+	<field name="ASEL" low="44" high="45" type="uint"/>
+	<field name="AC" pos="46" type="uint"/>
+	<field name="COP" pos="52" type="#cop2"/>
+	<pattern pos="53">0</pattern>
+	<derived name="A" type="#sop3-a"><expr>{ASEL} | ({AC} &lt;&lt; 2)</expr></derived>
+</bitset>
+
+<bitset name="sop3l" extends="#sop3">
+	<doc>h10 = 1: a varying factor gives this form (usse2-isa.md).</doc>
+	<display>
+		{PRED}{NAME} {DST}, {SRC0}, {SRC1}, {SRC2} [{INT_FLAGS} {C1} {C2} {COP} {A1} {A2} {CNEG}]
+	</display>
+	<field name="A1C" pos="41" type="uint"/>
+	<pattern pos="42">1</pattern>
+	<field name="CNEG" pos="43" type="bool" display=" cneg"/>
+	<field name="A2SEL" pos="44" type="uint"/>
+	<field name="A1SEL" pos="45" type="uint"/>
+	<field name="A2C" pos="46" type="uint"/>
+	<field name="COP" pos="52" type="#cop2"/>
+	<pattern pos="53">0</pattern>
+	<derived name="A1" type="#sop3-a1"><expr>{A1SEL} | ({A1C} &lt;&lt; 1)</expr></derived>
+	<derived name="A2" type="#sop3-a2"><expr>{A2SEL} | ({A2C} &lt;&lt; 1)</expr></derived>
+</bitset>
+
+<bitset name="lrp1" extends="#sop3">
+	<doc>h21 = 1: the linear-interpolation form, normalize among them.</doc>
+	<display>
+		{PRED}{NAME} {DST}, {SRC0}, {SRC1}, {SRC2} [{INT_FLAGS} {L1} {L2} {LCS} {C1} {C2} {AOP}]
+	</display>
+	<field name="AOP" pos="41" type="#aop2"/>
+	<pattern pos="42">0</pattern>
+	<field name="LCS" pos="43" type="#lrp1-cs"/>
+	<field name="L2SEL" pos="44" type="uint"/>
+	<field name="L1SEL" pos="45" type="uint"/>
+	<field name="L2C" pos="46" type="uint"/>
+	<field name="L1C" pos="52" type="uint"/>
+	<pattern pos="53">1</pattern>
+	<derived name="L1" type="#lrp1-l1"><expr>{L1SEL} | ({L1C} &lt;&lt; 1)</expr></derived>
+	<derived name="L2" type="#lrp1-l2"><expr>{L2SEL} | ({L2C} &lt;&lt; 1)</expr></derived>
+</bitset>
+
+<bitset name="sop3x" extends="#sop3">
+	<doc>
+		h10 = 1, h21 = 1. Never seen in the corpus; its encoding is the
+		SGX545's and nothing more (usse2-isa.md "What stays open").
+	</doc>
+	<display>
+		{PRED}{NAME} {DST}, {SRC0}, {SRC1}, {SRC2} [{INT_FLAGS} {C1} {C2} {P} {A1} {A2}]
+	</display>
+	<field name="A1C" pos="41" type="uint"/>
+	<pattern pos="42">1</pattern>
+	<field name="P0" pos="43" type="uint"/>
+	<field name="A2SEL" pos="44" type="uint"/>
+	<field name="A1SEL" pos="45" type="uint"/>
+	<field name="A2C" pos="46" type="uint"/>
+	<field name="P1" pos="52" type="uint"/>
+	<pattern pos="53">1</pattern>
+	<derived name="P" type="#sop3x-p"><expr>{P0} | ({P1} &lt;&lt; 1)</expr></derived>
+	<derived name="A1" type="#sop3-a1"><expr>{A1SEL} | ({A1C} &lt;&lt; 1)</expr></derived>
+	<derived name="A2" type="#sop3-a2"><expr>{A2SEL} | ({A2C} &lt;&lt; 1)</expr></derived>
+</bitset>
+
+<bitset name="#dot" extends="#int">
+	<doc>
+		h24 = 4-vector (dot4, probable on the compiler's words);
+		h5 = a coissued alpha op with src0 (dot3s/dot4s);
+		cs h7-8 color scale; src1/src2 complement h11/h15.
+	</doc>
+	<field name="A2C" pos="35" type="uint"/>
+	<field name="F4" pos="36" type="bool" display=" f4"/>
+	<field name="F6" pos="38" type="bool" display=" f6"/>
+	<field name="DCS" low="39" high="40" type="#dot-cs"/>
+	<field name="A2SEL" low="41" high="42" type="uint"/>
+	<field name="S1C" pos="43" type="bool" display=" s1c"/>
+	<field name="RPT" low="44" high="46" type="#rpt8"/>
+	<field name="S2C" pos="47" type="bool" display=" s2c"/>
+	<field name="A1SEL" low="52" high="53" type="uint"/>
+	<pattern low="59" high="63">11000</pattern>
+	<derived name="A2" type="#dot-a2"><expr>{A2SEL} | ({A2C} &lt;&lt; 2)</expr></derived>
+</bitset>
+
+<bitset name="#dot-noalpha" extends="#dot">
+	<display>
+		{PRED}{NAME} {DST}, {SRC1}, {SRC2} [{INT_FLAGS} {RPT} {DCS} {DAS} {A1} {A2} {S1C} {S2C} {S1AC} {F4} {F6}]
+	</display>
+	<pattern pos="14">0</pattern>
+	<field name="S1AC" pos="15" type="bool" display=" s1ac"/>
+	<field name="DAS" low="16" high="17" type="#dot-as"/>
+	<pattern low="18" high="20">000</pattern>
+	<field name="A1C" pos="34" type="uint"/>
+	<pattern pos="37">0</pattern>
+	<derived name="A1" type="#dot-a1"><expr>{A1SEL} | ({A1C} &lt;&lt; 2)</expr></derived>
+</bitset>
+
+<bitset name="#dot-s" extends="#dot">
+	<doc>h5 = 1: the coissued-alpha forms, with src0.</doc>
+	<display>
+		{PRED}{NAME} {DST}, {SRC0}, {SRC1}, {SRC2} [{INT_FLAGS} {RPT} {DCS} {A1} {A2} {S1C} {S2C} {F4} {F6}]
+	</display>
+	<field name="S0N" low="14" high="20" type="uint"/>
+	<field name="S0B" pos="34" type="uint"/>
+	<pattern pos="37">1</pattern>
+	<derived name="A1" type="#dot-a1"><expr>{A1SEL}</expr></derived>
+	<derived name="SRC0" type="#src0" width="9">
+		<expr>{S0N} | ({S0B} &lt;&lt; 7)</expr>
+		<param name="IMODE" as="MODE"/>
+	</derived>
+</bitset>
+
+<bitset name="dot3" extends="#dot-noalpha">
+	<pattern pos="56">0</pattern>
+</bitset>
+<bitset name="dot4" extends="#dot-noalpha">
+	<pattern pos="56">1</pattern>
+</bitset>
+<bitset name="dot3s" extends="#dot-s">
+	<pattern pos="56">0</pattern>
+</bitset>
+<bitset name="dot4s" extends="#dot-s">
+	<pattern pos="56">1</pattern>
+</bitset>
+
+<bitset name="#ima8" extends="#int">
+	<doc>
+		dst = c0 * c1 + c2 per channel, alpha = a0 * s1a + s2a; src0 (r/pa)
+		negate h3. The SGX545 shares this layout with ima8 (hw 13); on
+		USSE2 only fpma (0x19) is described, so the layout lives here with
+		a single leaf.
+	</doc>
+	<display>
+		{PRED}{NAME} {DST}, {S0NEG}{SRC0}, {SRC1}, {SRC2} [{INT_FLAGS} {RPT} {C0} {C1} {C2} {A0} {A1C} {A2C} {SAT}]
+	</display>
+	<field name="S0N" low="14" high="20" type="uint"/>
+	<field name="S0B" pos="34" type="uint"/>
+	<field name="S0NEG" pos="35" type="bool" display="-"/>
+	<field name="C2SEL" pos="36" type="uint"/>
+	<field name="C1SEL" pos="37" type="uint"/>
+	<field name="A0C" pos="38" type="uint"/>
+	<field name="A1C" pos="39" type="bool" display=" a1c"/>
+	<field name="A2C" pos="40" type="bool" display=" a2c"/>
+	<field name="A0SEL" pos="41" type="uint"/>
+	<field name="C0C" pos="42" type="uint"/>
+	<field name="SAT" pos="43" type="bool" display=" sat"/>
+	<field name="RPT" low="44" high="46" type="#rpt8"/>
+	<field name="C2C" pos="47" type="uint"/>
+	<field name="C0SEL" low="52" high="53" type="uint"/>
+	<field name="C1C" pos="56" type="uint"/>
+	<derived name="C0" type="#ima8-c0"><expr>{C0SEL} | ({C0C} &lt;&lt; 2)</expr></derived>
+	<derived name="C1" type="#ima8-c1"><expr>{C1SEL} | ({C1C} &lt;&lt; 1)</expr></derived>
+	<derived name="C2" type="#ima8-c2"><expr>{C2SEL} | ({C2C} &lt;&lt; 1)</expr></derived>
+	<derived name="A0" type="#ima8-a0"><expr>{A0SEL} | ({A0C} &lt;&lt; 1)</expr></derived>
+	<derived name="SRC0" type="#src0" width="9">
+		<expr>{S0N} | ({S0B} &lt;&lt; 7)</expr>
+		<param name="IMODE" as="MODE"/>
+	</derived>
+</bitset>
+
+<bitset name="fpma" extends="#ima8">
+	<pattern low="59" high="63">11001</pattern>
+</bitset>
+
+<!-- ===================================================================== -->
+<!-- 1c smp (usse2-isa.md "0x1c: texture reads")                            -->
+<!-- ===================================================================== -->
+
+<bitset name="smp" extends="#instruction">
+	<doc>
+		The dependent texture read: dst = the sample, read at the
+		register pair the coord names, the texture state in sa0 (the
+		compiler names sa0 in every word seen; the sampler number never
+		reaches the word, and the driver fills the bound texture's state
+		there), and the lod source for the bias, replace and gradient
+		lods. The lod mode (h8-9, confirmed) is the SGX545's: none, bias,
+		replace (.lod), gradients; dim (h10-11) the SGX545's values (1 2D,
+		2 cube); h3 is the coordinate format, set by mediump and lowp
+		alike (F16).
+
+		Numbering: the coord, the state and the lod source count
+		register pairs; the destination is a REGISTER number (hardware, 2026-12-16; usse2-isa.md
+		"Register numbering by class" and "0x1c: texture reads": the
+		swizzle reads pair 1, the attribute and the bias register the
+		pair number, two reads write pairs 0 and 1, the loop word writes
+		r pair 2). The state slot's pairing is not settled by any word
+		(sa0 in all of them); the rest of the banks is open like the
+		other classes'.
+
+		h1, h5-6 (the SGX545's pcf) and h19-22 are never set in any word
+		usse2-isa.md quotes and stay raw fields. h12-15 is open too
+		(the SGX545's write mask: its default 1 does not hold here, and
+		h14 and h15 together, which the SGX545 rejects, appear); it
+		prints as h12_15=n.
+
+		The lod source holds the unused pattern when the lod mode is
+		none (the SGX545's, l29 plus h16, decoded as #0).
+	</doc>
+	<override>
+		<expr>{LOD} == 0</expr>
+		<display>
+			{PRED}{NAME}{DIM}{CFMT}{LOD} {DST}, {COORD}, {SRC1} [{SKIPINV} {DRC} {C1C_H1} {C1C_H5_6} {H12_15} {C1C_H19_22}]
+		</display>
+		<assert low="0" high="6">0000000</assert>
+		<assert low="28" high="29">10</assert>
+		<assert pos="48">1</assert>
+	</override>
+	<display>
+		{PRED}{NAME}{DIM}{CFMT}{LOD} {DST}, {COORD}, {SRC1}, {SRC2} [{SKIPINV} {DRC} {C1C_H1} {C1C_H5_6} {H12_15} {C1C_H19_22}]
+	</display>
+	<field name="S2N" low="0" high="6" type="uint"/>
+	<field name="S1N" low="7" high="13" type="uint"/>
+	<field name="CN" low="14" high="20" type="uint"/>
+	<field name="DN" low="21" high="27" type="uint"/>
+	<field name="S2B" low="28" high="29" type="uint"/>
+	<field name="S1B" low="30" high="31" type="uint"/>
+	<field name="DRC" pos="32" type="#drc"/>
+	<field name="C1C_H1" pos="33" type="custom"/>
+	<field name="CB0" pos="34" type="uint"/>
+	<field name="CFMT" low="35" high="36" type="#smp-cfmt"/>
+	<field name="C1C_H5_6" low="37" high="38" type="custom"/>
+	<field name="DB" pos="39" type="uint"/>
+	<field name="LOD" low="40" high="41" type="#smp-lod"/>
+	<field name="DIM" low="42" high="43" type="#smp-dim"/>
+	<field name="H12_15" low="44" high="47" type="custom"/>
+	<field name="S2E" pos="48" type="uint"/>
+	<field name="S1E" pos="49" type="uint"/>
+	<field name="CB1" pos="50" type="uint"/>
+	<field name="C1C_H19_22" low="51" high="54" type="custom"/>
+	<field name="SKIPINV" pos="55" type="bool" display=" skipinv"/>
+	<field name="PRED" low="56" high="58" type="#pred3"/>
+	<pattern low="59" high="63">11100</pattern>
+	<derived name="MODE4" expr="#four" type="uint"/>
+	<derived name="MODE0" expr="#zero" type="uint"/>
+	<derived name="DST" type="#dst1" width="8">
+		<expr>{DN} | ({DB} &lt;&lt; 7)</expr>
+		<param name="MODE0" as="MODE"/>
+	</derived>
+	<derived name="COORD" type="#src0" width="9">
+		<expr>{CN} | ({CB0} &lt;&lt; 7) | ({CB1} &lt;&lt; 8)</expr>
+		<param name="MODE4" as="MODE"/>
+	</derived>
+	<derived name="SRC1" type="#src" width="10">
+		<expr>{S1N} | ({S1B} &lt;&lt; 7) | ({S1E} &lt;&lt; 9)</expr>
+		<param name="MODE4" as="MODE"/>
+	</derived>
+	<derived name="SRC2" type="#src" width="10">
+		<expr>{S2N} | ({S2B} &lt;&lt; 7) | ({S2E} &lt;&lt; 9)</expr>
+		<param name="MODE4" as="MODE"/>
+	</derived>
+	<encode>
+		<map name="CN">SGX2_SRC0P() &amp; 0x7f</map>
+		<map name="CB0">(SGX2_SRC0P() &gt;&gt; 7) &amp; 1</map>
+		<map name="CB1">SGX2_SRC0P() &gt;&gt; 8</map>
+		<map name="DN">SGX2_DST1() &amp; 0x7f</map>
+		<map name="DB">SGX2_DST1() &gt;&gt; 7</map>
+		<map name="S1N">SGX2_SRC(1, 4) &amp; 0x7f</map>
+		<map name="S1B">(SGX2_SRC(1, 4) &gt;&gt; 7) &amp; 3</map>
+		<map name="S1E">SGX2_SRC(1, 4) &gt;&gt; 9</map>
+		<map name="S2N">SGX2_SRC(2, 4) &amp; 0x7f</map>
+		<map name="S2B">(SGX2_SRC(2, 4) &gt;&gt; 7) &amp; 3</map>
+		<map name="S2E">SGX2_SRC(2, 4) &gt;&gt; 9</map>
+		<map name="CFMT">src->cfmt</map>
+		<map name="LOD">src->lod</map>
+		<map name="DIM">src->dim</map>
+		<map name="H12_15">src->h12_15</map>
+		<map name="C1C_H1">SGX2_UNNAMED(C1C_H1)</map>
+		<map name="C1C_H5_6">SGX2_UNNAMED(C1C_H5_6)</map>
+		<map name="C1C_H19_22">SGX2_UNNAMED(C1C_H19_22)</map>
+	</encode>
+</bitset>
+
+<!-- ===================================================================== -->
+<!-- 1d ld, 1e st (usse2-isa.md "Loads, stores and fences")                 -->
+<!-- ===================================================================== -->
+
+<bitset name="#ldst" extends="#instruction">
+	<doc>
+		Address mode h10-11, size h4-5 (3 = .q is used on USSE2), base in
+		the src0 slot (bank h2, extension h18), offset in src1, range (ld)
+		or data (st) in src2; h12-15 the repeat count less one.
+	</doc>
+	<field name="S1N" low="7" high="13" type="uint"/>
+	<field name="BN" low="14" high="20" type="uint"/>
+	<field name="S1B" low="30" high="31" type="uint"/>
+	<field name="F2_2" pos="33" type="bool" display=" f2_2"/>
+	<field name="BB0" pos="34" type="uint"/>
+	<field name="F2_9" pos="35" type="bool" display=" f2_9"/>
+	<field name="SIZE" low="36" high="37" type="#ld-size"/>
+	<field name="RANGE" pos="38" type="bool" display=" range"/>
+	<field name="PREINC" pos="40" type="bool" display=" preinc"/>
+	<field name="POSTINC" pos="41" type="bool" display=" postinc"/>
+	<field name="AM" low="42" high="43" type="#ld-am"/>
+	<field name="RPT" low="44" high="47" type="#rpt16"/>
+	<field name="S1E" pos="49" type="uint"/>
+	<field name="BB1" pos="50" type="uint"/>
+	<field name="F2_3" pos="51" type="bool" display=" f2_3"/>
+	<field name="SYNCS" pos="52" type="bool" display=" syncs"/>
+	<field name="MOE" pos="53" type="bool" display=" moe"/>
+	<field name="SKIPINV" pos="55" type="bool" display=" skipinv"/>
+	<field name="PRED" low="56" high="58" type="#pred3"/>
+	<derived name="MODE0" expr="#zero" type="uint"/>
+	<derived name="BASE" type="#src0" width="9">
+		<expr>{BN} | ({BB0} &lt;&lt; 7) | ({BB1} &lt;&lt; 8)</expr>
+		<param name="MODE0" as="MODE"/>
+	</derived>
+	<derived name="SRC1" type="#src" width="10">
+		<expr>{S1N} | ({S1B} &lt;&lt; 7) | ({S1E} &lt;&lt; 9)</expr>
+		<param name="MODE0" as="MODE"/>
+	</derived>
+	<encode>
+		<map name="BN">SGX2_SRC0() &amp; 0x7f</map>
+		<map name="BB0">(SGX2_SRC0() &gt;&gt; 7) &amp; 1</map>
+		<map name="BB1">SGX2_SRC0() &gt;&gt; 8</map>
+		<map name="DN">SGX2_DST1() &amp; 0x7f</map>
+		<map name="DB">SGX2_DST1() &gt;&gt; 7</map>
+		<map name="F2_2">src->f2_2</map>
+		<map name="F2_3">src->f2_3</map>
+		<map name="F2_9">src->f2_9</map>
+		<map name="SIZE">src->size</map>
+		<map name="RANGE">src->range</map>
+		<map name="PREINC">src->preinc</map>
+		<map name="POSTINC">src->postinc</map>
+		<map name="AM">src->am</map>
+		<map name="F3_13">src->f3_13</map>
+	</encode>
+</bitset>
+
+<template name="LDST_FLAGS">{SKIPINV} {NOSCHED} {SYNCS} {DRC} {PREINC} {POSTINC} {RANGE} {MOE} {RPT} {F2_2} {F2_3} {F2_9}</template>
+
+<bitset name="ld" extends="#ldst">
+	<override>
+		<expr>!{RANGE}</expr>
+		<display>
+			{PRED}{NAME}{AM}{SIZE} {DST}, {BASE}, {SRC1} [{LDST_FLAGS}]
+		</display>
+		<assert low="0" high="6">0000000</assert>
+		<assert low="28" high="29">10</assert>
+		<assert pos="48">1</assert>
+	</override>
+	<display>
+		{PRED}{NAME}{AM}{SIZE} {DST}, {BASE}, {SRC1}, {SRC2} [{LDST_FLAGS}]
+	</display>
+	<field name="S2N" low="0" high="6" type="uint"/>
+	<field name="DN" low="21" high="27" type="uint"/>
+	<field name="S2B" low="28" high="29" type="uint"/>
+	<field name="DRC" pos="32" type="#drc"/>
+	<field name="DB" pos="39" type="uint"/>
+	<field name="S2E" pos="48" type="uint"/>
+	<pattern pos="54">0</pattern>
+	<pattern low="59" high="63">11101</pattern>
+	<derived name="NOSCHED" expr="#zero" type="bool" display=""/>
+	<derived name="DST" type="#dst1" width="8">
+		<expr>{DN} | ({DB} &lt;&lt; 7)</expr>
+		<param name="MODE0" as="MODE"/>
+	</derived>
+	<derived name="SRC2" type="#src" width="10">
+		<expr>{S2N} | ({S2B} &lt;&lt; 7) | ({S2E} &lt;&lt; 9)</expr>
+		<param name="MODE0" as="MODE"/>
+	</derived>
+</bitset>
+
+<bitset name="st" extends="#ldst">
+	<doc>No destination; h0 = f3_13 instead of a DRC; h22 = nosched.</doc>
+	<display>
+		{PRED}{NAME}{AM}{SIZE} {BASE}, {SRC1}, {SRC2} [{LDST_FLAGS} {F3_13}]
+	</display>
+	<field name="S2N" low="0" high="6" type="uint"/>
+	<pattern low="21" high="27">0000000</pattern>
+	<field name="S2B" low="28" high="29" type="uint"/>
+	<field name="F3_13" pos="32" type="bool" display=" f3_13"/>
+	<pattern pos="39">0</pattern>
+	<field name="S2E" pos="48" type="uint"/>
+	<field name="NOSCHED" pos="54" type="bool" display=" nosched"/>
+	<pattern low="59" high="63">11110</pattern>
+	<derived name="DRC" expr="#zero" type="#drc"/>
+	<derived name="SRC2" type="#src" width="10">
+		<expr>{S2N} | ({S2B} &lt;&lt; 7) | ({S2E} &lt;&lt; 9)</expr>
+		<param name="MODE0" as="MODE"/>
+	</derived>
+</bitset>
+
+<!-- ===================================================================== -->
+<!-- 1f: special. h20-22: 0 flow control, 1 MOE control, x10 other.        -->
+<!-- ===================================================================== -->
+
+<bitset name="#flow" extends="#instruction">
+	<doc>Flow control: op in h6-8, predicate h24-26.</doc>
+	<field name="NOSCHED" pos="43" type="bool" display=" nosched"/>
+	<pattern low="52" high="54">000</pattern>
+	<pattern low="59" high="63">11111</pattern>
+	<encode>
+		<map name="SYNCEND">src->syncend</map>
+		<map name="XSYNCEND">src->xsyncend</map>
+		<map name="LINK">src->link</map>
+		<map name="F1_22">src->f1_22</map>
+		<map name="TARGET">src->target</map>
+		<map name="F2_26">src->f2_26</map>
+		<map name="F3_5">src->f3_5</map>
+	</encode>
+</bitset>
+
+<template name="BR_FLAGS">{NOSCHED} {SYNCEND} {XSYNCEND} {LINK} {F1_22}</template>
+
+<bitset name="#branch" extends="#flow">
+	<doc>The target is 20 bits, l0-19 (usse2-isa.md "Branches").</doc>
+	<pattern low="20" high="31">000000000000</pattern>
+	<pattern low="32" high="37">000000</pattern>
+	<field name="LINK" pos="41" type="bool" display=" link"/>
+	<field name="F1_22" pos="42" type="bool" display=" f1_22"/>
+	<field name="XSYNCEND" pos="44" type="bool" display=" xsyncend"/>
+	<pattern low="45" high="50">000000</pattern>
+	<pattern pos="51">0</pattern>
+	<field name="SYNCEND" pos="55" type="bool" display=" syncend"/>
+	<field name="PRED" low="56" high="58" type="#pred3"/>
+</bitset>
+
+<bitset name="ba" extends="#branch">
+	<doc>
+		Absolute target, the SGX545's op 0. usse2-isa.md has no ba word;
+		the target is taken to be as wide as br's.
+	</doc>
+	<display>
+		{PRED}{NAME} #{TARGET} [{BR_FLAGS}]
+	</display>
+	<field name="TARGET" low="0" high="19" type="uint"/>
+	<pattern low="38" high="40">000</pattern>
+</bitset>
+
+<bitset name="br" extends="#branch">
+	<doc>Relative target: this instruction + n, signed 20 bits.</doc>
+	<display>
+		{PRED}{NAME} #{TARGET} [{BR_FLAGS}]
+	</display>
+	<field name="TARGET" low="0" high="19" type="int"/>
+	<pattern low="38" high="40">001</pattern>
+</bitset>
+
+<bitset name="lapc" extends="#flow">
+	<display>
+		{PRED}{NAME} [{NOSCHED} {SYNCEND} {XSYNCEND}]
+	</display>
+	<pattern low="0" high="31">00000000000000000000000000000000</pattern>
+	<pattern low="32" high="37">000000</pattern>
+	<pattern low="38" high="40">010</pattern>
+	<pattern low="41" high="42">00</pattern>
+	<field name="XSYNCEND" pos="44" type="bool" display=" xsyncend"/>
+	<pattern low="45" high="51">0000000</pattern>
+	<field name="SYNCEND" pos="55" type="bool" display=" syncend"/>
+	<field name="PRED" low="56" high="58" type="#pred3"/>
+</bitset>
+
+<bitset name="nop" extends="#flow">
+	<doc>h23 sync-start, h18 end (hardware), l0 = f2_26, l1 = f3_5.</doc>
+	<display>
+		{NAME} [{NOSCHED} {SYNCS} {END} {F2_26} {F3_5}]
+	</display>
+	<field name="F2_26" pos="0" type="bool" display=" f2_26"/>
+	<field name="F3_5" pos="1" type="bool" display=" f3_5"/>
+	<pattern low="2" high="31">000000000000000000000000000000</pattern>
+	<pattern low="32" high="37">000000</pattern>
+	<pattern low="38" high="40">101</pattern>
+	<pattern low="41" high="42">00</pattern>
+	<pattern low="44" high="49">000000</pattern>
+	<field name="END" pos="50" type="bool" display=" end"/>
+	<pattern pos="51">0</pattern>
+	<field name="SYNCS" pos="55" type="bool" display=" syncs"/>
+	<pattern low="56" high="58">000</pattern>
+</bitset>
+
+<!-- MOE control (h20-22 = 1): op h24-26, h18 nosched -->
+
+<bitset name="smlsi" extends="#instruction">
+	<doc>
+		Per operand (dst, src0, src1, src2) an 8-bit value; its flag
+		(h3/h2/h1/h0) set makes it a swizzle, clear a signed increment.
+		lim0-2 are stored as given.
+	</doc>
+	<display>
+		{NAME} {SL0}, {SL1}, {SL2}, {SL3} [{NOSCHED} {LIM0} {LIM1} {LIM2}]
+	</display>
+	<field name="V3" low="0" high="7" type="uint"/>
+	<field name="V2" low="8" high="15" type="uint"/>
+	<field name="V1" low="16" high="23" type="uint"/>
+	<field name="V0" low="24" high="31" type="uint"/>
+	<field name="SW3" pos="32" type="uint"/>
+	<field name="SW2" pos="33" type="uint"/>
+	<field name="SW1" pos="34" type="uint"/>
+	<field name="SW0" pos="35" type="uint"/>
+	<field name="LIM2" low="36" high="39" type="custom"/>
+	<field name="LIM1" low="40" high="43" type="custom"/>
+	<field name="LIM0" low="44" high="47" type="custom"/>
+	<pattern low="48" high="49">00</pattern>
+	<field name="NOSCHED" pos="50" type="bool" display=" nosched"/>
+	<pattern pos="51">0</pattern>
+	<pattern low="52" high="54">001</pattern>
+	<pattern pos="55">0</pattern>
+	<pattern low="56" high="58">010</pattern>
+	<pattern low="59" high="63">11111</pattern>
+	<derived name="SL0" type="custom" width="9"><expr>{V0} | ({SW0} &lt;&lt; 8)</expr></derived>
+	<derived name="SL1" type="custom" width="9"><expr>{V1} | ({SW1} &lt;&lt; 8)</expr></derived>
+	<derived name="SL2" type="custom" width="9"><expr>{V2} | ({SW2} &lt;&lt; 8)</expr></derived>
+	<derived name="SL3" type="custom" width="9"><expr>{V3} | ({SW3} &lt;&lt; 8)</expr></derived>
+	<encode>
+		<map name="V0">src->v[0]</map>
+		<map name="V1">src->v[1]</map>
+		<map name="V2">src->v[2]</map>
+		<map name="V3">src->v[3]</map>
+		<map name="SW0">src->swzf[0]</map>
+		<map name="SW1">src->swzf[1]</map>
+		<map name="SW2">src->swzf[2]</map>
+		<map name="SW3">src->swzf[3]</map>
+		<map name="LIM0">src->lim[0]</map>
+		<map name="LIM1">src->lim[1]</map>
+		<map name="LIM2">src->lim[2]</map>
+	</encode>
+</bitset>
+
+<!-- other (h20-21 = 2): op h24-26 -->
+
+<bitset name="#other" extends="#instruction">
+	<pattern low="52" high="53">10</pattern>
+	<pattern low="59" high="63">11111</pattern>
+	<encode>
+		<map name="I0">src->imm &amp; 0x1fffff</map>
+		<map name="I1">(src->imm &gt;&gt; 21) &amp; 0x1f</map>
+		<map name="I2">src->imm &gt;&gt; 26</map>
+	</encode>
+</bitset>
+
+<bitset name="wdf" extends="#other">
+	<doc>Wait for the data fence of DRC h0.</doc>
+	<display>
+		{NAME} [{NOSCHED} {DRC} {TEXF32}]
+	</display>
+	<pattern low="0" high="31">00000000000000000000000000000000</pattern>
+	<field name="DRC" pos="32" type="#drc"/>
+	<pattern low="33" high="42">0000000000</pattern>
+	<field name="NOSCHED" pos="43" type="bool" display=" nosched"/>
+	<pattern low="44" high="50">0000000</pattern>
+	<field name="TEXF32" pos="51" type="bool" display=" texf32"/>
+	<pattern low="54" high="55">00</pattern>
+	<pattern low="56" high="58">001</pattern>
+	<encode>
+		<map name="TEXF32">src->tex_f32</map>
+	</encode>
+</bitset>
+
+<bitset name="emit" extends="#other">
+	<doc>
+		Sends the running task's result on to another unit, ending the task
+		where [end] is set (hardware, usse2-isa.md "Settled on the hardware"
+		and sgx544-a31.md "TA bring-up"): a task's last word, ending it with
+		the target and flags the caller wants. The target is h14-15, [end] is
+		h18 and f3_20 is l21 (sgx544-a31.md, "Hand-off: the PBE phase").
+
+		Three source slots, as on the SGX545 (usse2-isa.md "What USSE2
+		changes, so far": "Everything else seen keeps the SGX545's
+		encoding: the special class"): src0 is l14-20 with the bank at h2 and
+		its extension at h19, src1 is l7-13 with the bank at l30-31 and the
+		extension at h17, src2 is l0-6 with the bank at l28-29 and the
+		extension at h16. n is h0-1 plus h9; the 14-bit immediate is l22-27,
+		h3-8 and h22-23. Every bit of the three words the docs quote has a
+		field here, so the form has no unnamed bits.
+
+		The vertex task ends with emit.t1 r0, #0, #0 [end f12 f3_20]
+		(a0200000 fb275000) and the state task's with emit.t1 o0, #0, #0
+		[end f3_20] (a0200000 fb2f4000): f12 marks a vertex emit, so the
+		r0 emit without f12 hangs the TA (sgx544-a31.md "TA bring-up").
+
+		An event task starts a worker with emit.t2 r0, r1, r2 [f12 f13
+		imm=2115] (00c00082 fb20b108), where r0 holds the control word and
+		r2 the PDS program's address &gt;&gt; 4 (usse2-isa.md "Settled on the
+		hardware"). 00c00082 fb20b188 is the same word with immediate bit 10
+		set (h7); the hardware showed no difference.
+	</doc>
+	<display>
+		{NAME}{TGT} {SRC0}, {SRC1}, {SRC2} [{NOSCHED} {END} {EN} {F10} {F12} {F13} {F3_20} {EIMM}]
+	</display>
+	<field name="S2N" low="0" high="6" type="uint"/>
+	<field name="S1N" low="7" high="13" type="uint"/>
+	<field name="S0N" low="14" high="20" type="uint"/>
+	<field name="F3_20" pos="21" type="bool" display=" f3_20"/>
+	<field name="IMMA" low="22" high="27" type="uint"/>
+	<field name="S2B" low="28" high="29" type="uint"/>
+	<field name="S1B" low="30" high="31" type="uint"/>
+	<field name="NLO" low="32" high="33" type="uint"/>
+	<field name="S0B" pos="34" type="uint"/>
+	<field name="IMMB" low="35" high="40" type="uint"/>
+	<field name="NHI" pos="41" type="uint"/>
+	<field name="F10" pos="42" type="bool" display=" f10"/>
+	<field name="NOSCHED" pos="43" type="bool" display=" nosched"/>
+	<field name="F12" pos="44" type="bool" display=" f12"/>
+	<field name="F13" pos="45" type="bool" display=" f13"/>
+	<field name="TGT" low="46" high="47" type="#emit-tgt"/>
+	<field name="S2E" pos="48" type="uint"/>
+	<field name="S1E" pos="49" type="uint"/>
+	<field name="END" pos="50" type="bool" display=" end"/>
+	<field name="S0E" pos="51" type="uint"/>
+	<field name="IMMC" low="54" high="55" type="uint"/>
+	<pattern low="56" high="58">011</pattern>
+	<derived name="EN" type="custom" width="3">
+		<expr>{NLO} | ({NHI} &lt;&lt; 2)</expr>
+	</derived>
+	<derived name="MODE0" expr="#zero" type="uint"/>
+	<derived name="EIMM" type="custom" width="14">
+		<expr>{IMMA} | ({IMMB} &lt;&lt; 6) | ({IMMC} &lt;&lt; 12)</expr>
+	</derived>
+	<derived name="SRC0" type="#src0" width="9">
+		<expr>{S0N} | ({S0B} &lt;&lt; 7) | ({S0E} &lt;&lt; 8)</expr>
+		<param name="MODE0" as="MODE"/>
+	</derived>
+	<derived name="SRC1" type="#src" width="10">
+		<expr>{S1N} | ({S1B} &lt;&lt; 7) | ({S1E} &lt;&lt; 9)</expr>
+		<param name="MODE0" as="MODE"/>
+	</derived>
+	<derived name="SRC2" type="#src" width="10">
+		<expr>{S2N} | ({S2B} &lt;&lt; 7) | ({S2E} &lt;&lt; 9)</expr>
+		<param name="MODE0" as="MODE"/>
+	</derived>
+	<encode>
+		<map name="TGT">src->tgt</map>
+		<map name="F10">src->f10</map>
+		<map name="F12">src->f12</map>
+		<map name="F13">src->f13</map>
+		<map name="F3_20">src->f3_20</map>
+		<map name="NLO">src->n &amp; 3</map>
+		<map name="NHI">src->n &gt;&gt; 2</map>
+		<map name="IMMA">src->imm &amp; 0x3f</map>
+		<map name="IMMB">(src->imm &gt;&gt; 6) &amp; 0x3f</map>
+		<map name="IMMC">src->imm &gt;&gt; 12</map>
+	</encode>
+</bitset>
+
+<bitset name="ldr" extends="#other">
+	<doc>
+		Core register read (hardware, usse2-isa.md "Settled on the
+		hardware", ldr (immediate)): the register's word index (byte offset
+		/ 4) in l0-6 and l14-20 (index bits 7-13). The destination field
+		l22-28 counts register pairs: field n writes r(2n), so only even
+		temporaries are written here; how to load an odd one is unknown.
+		l29 is set in every word that ran (meaning unknown). Follow it with
+		wdf before the value is used.
+	</doc>
+	<display>
+		{NAME} r{DREG}, #{IDX}
+	</display>
+	<field name="IDX0" low="0" high="6" type="uint"/>
+	<pattern low="7" high="13">0000000</pattern>
+	<field name="IDX1" low="14" high="20" type="uint"/>
+	<pattern pos="21">0</pattern>
+	<field name="DP" low="22" high="28" type="uint"/>
+	<pattern pos="29">1</pattern>
+	<pattern low="30" high="31">00</pattern>
+	<pattern low="32" high="51">00010000000000000000</pattern>
+	<pattern low="54" high="55">00</pattern>
+	<pattern low="56" high="58">110</pattern>
+	<derived name="IDX" type="uint" width="14">
+		<expr>{IDX0} | ({IDX1} &lt;&lt; 7)</expr>
+	</derived>
+	<derived name="DREG" type="uint" width="8">
+		<expr>{DP} &lt;&lt; 1</expr>
+	</derived>
+	<encode>
+		<map name="IDX0">src->imm &amp; 0x7f</map>
+		<map name="IDX1">(src->imm &gt;&gt; 7) &amp; 0x7f</map>
+		<map name="DP">src->dst.num &gt;&gt; 1</map>
+	</encode>
+</bitset>
+
+<bitset name="str" extends="#other">
+	<doc>
+		Core register write (hardware, usse2-isa.md "Settled on the
+		hardware", str (immediate)): the index as ldr's, the source
+		temporary in l7-13, plain numbering. l29 set as in ldr.
+	</doc>
+	<display>
+		{NAME} #{IDX}, r{SN}
+	</display>
+	<field name="IDX0" low="0" high="6" type="uint"/>
+	<field name="SN" low="7" high="13" type="uint"/>
+	<field name="IDX1" low="14" high="20" type="uint"/>
+	<pattern low="21" high="28">00000000</pattern>
+	<pattern pos="29">1</pattern>
+	<pattern low="30" high="31">00</pattern>
+	<pattern low="32" high="51">10010000000000000000</pattern>
+	<pattern low="54" high="55">00</pattern>
+	<pattern low="56" high="58">110</pattern>
+	<derived name="IDX" type="uint" width="14">
+		<expr>{IDX0} | ({IDX1} &lt;&lt; 7)</expr>
+	</derived>
+	<encode>
+		<map name="IDX0">src->imm &amp; 0x7f</map>
+		<map name="IDX1">(src->imm &gt;&gt; 7) &amp; 0x7f</map>
+		<map name="SN">src->src[1].num</map>
+	</encode>
+</bitset>
+
+<bitset name="limm" extends="#other">
+	<doc>
+		dst = the destination slot; the 32-bit immediate is l0-20 (bits
+		0-20), h4-8 (21-25), h12-17 (26-31); predicate h9-11; h18 the end
+		candidate (end_guess).
+	</doc>
+	<display>
+		{LPRED}{NAME} {DST}, {LIMM} [{SKIPINV} {NOSCHED} {END}]
+	</display>
+	<field name="I0" low="0" high="20" type="uint"/>
+	<field name="DN" low="21" high="27" type="uint"/>
+	<pattern low="28" high="31">0000</pattern>
+	<field name="DB" low="32" high="33" type="uint"/>
+	<pattern low="34" high="35">00</pattern>
+	<field name="I1" low="36" high="40" type="uint"/>
+	<field name="LPRED" low="41" high="43" type="#pred3"/>
+	<field name="I2" low="44" high="49" type="uint"/>
+	<field name="END" pos="50" type="bool" display=" end_guess"/>
+	<field name="DE" pos="51" type="uint"/>
+	<field name="NOSCHED" pos="54" type="bool" display=" nosched"/>
+	<field name="SKIPINV" pos="55" type="bool" display=" skipinv"/>
+	<pattern low="56" high="58">100</pattern>
+	<derived name="LIMM" type="custom" width="32">
+		<expr>{I0} | ({I1} &lt;&lt; 21) | ({I2} &lt;&lt; 26)</expr>
+	</derived>
+	<derived name="MODE0" expr="#zero" type="uint"/>
+	<derived name="DST" type="#dst" width="10">
+		<expr>{DN} | ({DB} &lt;&lt; 7) | ({DE} &lt;&lt; 9)</expr>
+		<param name="MODE0" as="MODE"/>
+	</derived>
+	<encode>
+		<map name="LPRED">src->pred</map>
+	</encode>
+</bitset>
+
+<!-- h20-22 = 4: one word, its meaning unknown -->
+
+<bitset name="fa440700" extends="#instruction">
+	<doc>
+		00000000 fa440700, named by its high word because what it does is
+		unknown. An event task must run it after emit and before nop [end],
+		or the emitted task never starts (hardware, usse2-isa.md "Settled on
+		the hardware" and sgx544-a31.md "Ten memory operations per event
+		task"). Only this word decodes: every bit is fixed.
+	</doc>
+	<display>
+		{NAME}
+	</display>
+	<pattern low="0" high="31">00000000000000000000000000000000</pattern>
+	<pattern low="32" high="63">11111010010001000000011100000000</pattern>
+</bitset>
+
+<!--
+h20-22 = 4 with h18 set: phas.i, the SGX545's phase word (docs/ISA.md "Phases,
+visibility feedback and discard"). fa440700 above is phas.i #0, #0 [wait=7], a
+single-phase program's first word; it keeps its own name, so the two forms
+here leave it out: phas.i with h19 clear takes waits 0-3 only (h10 clear), and
+phas.i.end has h19 set.
+-->
+
+<bitset name="#phas-i" extends="#instruction">
+	<doc>
+		pc l0-17: the next phase's first instruction, counted in 8-byte
+		units from the task's code base (the heap's window, not the
+		program's buffer); temps4 h0-7: the next phase's temporaries in
+		fours; wait h8-10. Rate (h11-12), h13 and h14-17 are clear in every
+		word seen. Hardware (the stock discard program,
+		usse2-isa.md "The stock form", capture): phase 0's word is wait 1 with
+		pc and temps4 set, the closing word phas.i #0, #0 [end wait=7].
+	</doc>
+	<field name="TARGET" low="0" high="17" type="uint"/>
+	<pattern low="18" high="31">00000000000000</pattern>
+	<field name="TEMPS4" low="32" high="39" type="uint"/>
+	<pattern low="43" high="49">0000000</pattern>
+	<pattern pos="50">1</pattern>
+	<pattern low="52" high="54">100</pattern>
+	<pattern pos="55">0</pattern>
+	<pattern low="56" high="58">010</pattern>
+	<pattern low="59" high="63">11111</pattern>
+	<encode>
+		<map name="TARGET">src->target</map>
+		<map name="TEMPS4">src->temps4</map>
+		<map name="WAIT">src->wait</map>
+	</encode>
+</bitset>
+
+<bitset name="phas.i" extends="#phas-i">
+	<doc>A phase that another follows (h19 clear), waits 0-3.</doc>
+	<display>
+		{NAME} #{TARGET}, #{TEMPS4} [wait={WAIT}]
+	</display>
+	<field name="WAIT" low="40" high="41" type="uint"/>
+	<pattern pos="42">0</pattern>
+	<pattern pos="51">0</pattern>
+</bitset>
+
+<bitset name="phas.i.end" extends="#phas-i" displayname="phas.i">
+	<doc>The program's last phase ends here (h19, end).</doc>
+	<display>
+		{NAME} #{TARGET}, #{TEMPS4} [end wait={WAIT}]
+	</display>
+	<field name="WAIT" low="40" high="42" type="uint"/>
+	<pattern pos="51">1</pattern>
+</bitset>
+
+<!--
+h20-22 = 3: atst8, the visibility test (docs/ISA.md's SGX545 table and
+"Phases, visibility feedback and discard"; STATE.md "Alpha test (ES1)").
+-->
+
+<enum name="#atst8-bank">
+	<value val="0" display="r"/>
+	<value val="1" display="o"/>
+	<value val="2" display="pa"/>
+	<value val="3" display="b3_"/>
+</enum>
+
+<bitset name="atst8" extends="#instruction">
+	<doc>
+		The discard's kill: a pixel whose PRED2 predicate (h9-10) is false
+		is killed. The color source (l14-20) is a pa register (h2 set) and
+		is written to the destination (l21-27, its bank h0-1); the two sa
+		operands (l7-13 and l0-6, both sa: l28-31 = 0xf) are the SGX545's
+		depth and alpha test words. h18 ends the phase (on the SGX545 the
+		program). The other bits are those of the one word known, the
+		stock driver's: h3 (sel36) and h6 (write p0) clear. Hardware (the
+		stock discard program, usse2-isa.md "The stock form", capture
+		and hardware): (p1) atst8 pa0, pa0, sa3, sa4 [end] in a two-phase
+		program kills the pixels with p1 false under ISPA pass type 4.
+	</doc>
+	<display>
+		{PRED}{NAME} {ADB}{ADN}, pa{ACN}, sa{ASA0}, sa{ASA1} [{END}]
+	</display>
+	<field name="ASA1" low="0" high="6" type="uint"/>
+	<field name="ASA0" low="7" high="13" type="uint"/>
+	<field name="ACN" low="14" high="20" type="uint"/>
+	<field name="ADN" low="21" high="27" type="uint"/>
+	<pattern low="28" high="31">1111</pattern>
+	<field name="ADB" low="32" high="33" type="#atst8-bank"/>
+	<pattern pos="34">1</pattern>
+	<pattern low="35" high="40">000000</pattern>
+	<field name="PRED" low="41" high="42" type="#pred2"/>
+	<pattern low="43" high="49">0000000</pattern>
+	<field name="END" pos="50" type="bool" display=" end"/>
+	<pattern pos="51">0</pattern>
+	<pattern low="52" high="54">011</pattern>
+	<pattern pos="55">0</pattern>
+	<pattern low="56" high="58">001</pattern>
+	<pattern low="59" high="63">11111</pattern>
+	<encode>
+		<map name="ASA1">src->src[2].num</map>
+		<map name="ASA0">src->src[1].num</map>
+		<map name="ACN">src->src[0].num</map>
+		<map name="ADN">src->dst.num</map>
+		<map name="ADB">src->dst.file == SGX2_ISA_FILE_B3 ? 3 : src->dst.file == SGX2_ISA_FILE_PA ? 2 : src->dst.file == SGX2_ISA_FILE_O ? 1 : 0</map>
+	</encode>
+</bitset>
+
+<!-- ===================================================================== -->
+<!-- Classes usse2-isa.md doesn't describe: the raw words                   -->
+<!-- ===================================================================== -->
+
+<bitset name="#unknown" extends="#instruction">
+	<doc>
+		"unknown &lt;lo&gt;, &lt;hi&gt;": the two words of an instruction whose
+		class has no description here, in hex.
+	</doc>
+	<display>
+		{NAME} {RAWLO}, {RAWHI}
+	</display>
+	<field name="RAWLO" low="0" high="31" type="custom"/>
+	<field name="HI" low="32" high="58" type="uint"/>
+	<encode>
+		<map name="RAWLO">src->raw &amp; 0xffffffff</map>
+		<map name="HI">(src->raw &gt;&gt; 32) &amp; 0x7ffffff</map>
+	</encode>
+</bitset>
+
+<bitset name="unknown.c02" extends="#unknown" displayname="unknown">
+	<pattern low="59" high="63">00010</pattern>
+	<derived name="RAWHI" type="custom" width="32"><expr>{HI} | 268435456</expr></derived>
+</bitset>
+<bitset name="unknown.c04" extends="#unknown" displayname="unknown">
+	<pattern low="59" high="63">00100</pattern>
+	<derived name="RAWHI" type="custom" width="32"><expr>{HI} | 536870912</expr></derived>
+</bitset>
+<bitset name="unknown.c0e" extends="#unknown" displayname="unknown">
+	<pattern low="59" high="63">01110</pattern>
+	<derived name="RAWHI" type="custom" width="32"><expr>{HI} | 1879048192</expr></derived>
+</bitset>
+<bitset name="unknown.c13" extends="#unknown" displayname="unknown">
+	<pattern low="59" high="63">10011</pattern>
+	<derived name="RAWHI" type="custom" width="32"><expr>{HI} | 2550136832</expr></derived>
+</bitset>
+<bitset name="unknown.c16" extends="#unknown" displayname="unknown">
+	<pattern low="59" high="63">10110</pattern>
+	<derived name="RAWHI" type="custom" width="32"><expr>{HI} | 2952790016</expr></derived>
+</bitset>
+<bitset name="unknown.c17" extends="#unknown" displayname="unknown">
+	<pattern low="59" high="63">10111</pattern>
+	<derived name="RAWHI" type="custom" width="32"><expr>{HI} | 3087007744</expr></derived>
+</bitset>
+<bitset name="unknown.c1b" extends="#unknown" displayname="unknown">
+	<pattern low="59" high="63">11011</pattern>
+	<derived name="RAWHI" type="custom" width="32"><expr>{HI} | 3623878656</expr></derived>
+</bitset>
+</isa>

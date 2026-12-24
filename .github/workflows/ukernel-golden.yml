@@ -12,14 +12,20 @@ on:
     branches: [dev, main]
     paths:
       - ukernel/**
+      - tools/usse/**
       - mesa/src/sgx/isa/**
       - mesa/tests/isa-standalone/**
+      - tools/ukernel/usse-info.py
+      - drm/tools/mkukfw.py
       - .github/workflows/ukernel-golden.yml
   pull_request:
     paths:
       - ukernel/**
+      - tools/usse/**
       - mesa/src/sgx/isa/**
       - mesa/tests/isa-standalone/**
+      - tools/ukernel/usse-info.py
+      - drm/tools/mkukfw.py
 
 permissions:
   contents: read
@@ -43,5 +49,8 @@ jobs:
         run: python3 ukernel/golden/check.py
       - name: Rebuild the SGX530 image and verify its hash
         run: python3 ukernel/golden/check.py sgx530
-      - name: SGX530 per-core paths in the emulator
-        run: python3 ukernel/test_sgx530.py
+      - name: The microkernel in the emulator, every core (usse emu --check)
+        run: |
+          set -eux
+          python3 -m pip install -q ./tools/usse
+          usse emu --check

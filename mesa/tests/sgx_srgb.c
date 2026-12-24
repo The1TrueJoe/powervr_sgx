@@ -5,17 +5,17 @@
 
 /*
  * sRGB render targets (the native integers, an ES 3.0 context: EXT_sRGB's
- * SRGB8_ALPHA8 is colour-renderable there), checked by reading back the
+ * SRGB8_ALPHA8 is color-renderable there), checked by reading back the
  * stored bytes of a 64x64 FBO (ReadPixels doesn't convert on ES):
- *  1. a clear: the clear colour encoded
- *  2. an opaque draw: the colour encoded (lower_srgb_output, rt_srgb 1)
+ *  1. a clear: the clear color encoded
+ *  2. an opaque draw: the color encoded (lower_srgb_output, rt_srgb 1)
  *  3. SRC_ALPHA, ONE_MINUS_SRC_ALPHA blended in linear (rt_srgb 2): 188, not
  *     the 181 of a blend of the encoded bytes
  *  4. ONE, ONE in linear: 0.25 + 0.25 = 0.5, 188 (encoded bytes: 255)
- *  5. CONSTANT_COLOR, ONE_MINUS_CONSTANT_COLOR (the blend colour)
+ *  5. CONSTANT_COLOR, ONE_MINUS_CONSTANT_COLOR (the blend color)
  *  6. MIN and MAX
  *  7. REVERSE_SUBTRACT
- *  8. a colour mask with a blend: G kept
+ *  8. a color mask with a blend: G kept
  *  9. a discard with a blend (pass type 2): the discarded half kept
  * 10. the sRGB texture sampled into a linear RGBA8 target: decoded; 10b
  *     LINEAR, filtered after the decode (lower_srgb_filter)
@@ -153,7 +153,7 @@ target(GLenum ifmt, GLuint *tex)
 }
 
 static void
-colour(GLuint p, float r, float g, float b, float a)
+color(GLuint p, float r, float g, float b, float a)
 {
    glUseProgram(p);
    glUniform4f(glGetUniformLocation(p, "u"), r, g, b, a);
@@ -288,7 +288,7 @@ main(void)
    check("1 clear (0.5, 0.25, 0, 0.5)", 8, 8, h, q, 0, un(0.5f), t);
 
    /* 2 */
-   colour(pu, 0.2f, 0.5f, 0.8f, 1.0f);
+   color(pu, 0.2f, 0.5f, 0.8f, 1.0f);
    quad();
    check("2 opaque draw (0.2, 0.5, 0.8, 1)", 32, 32, enc(0.2f), h, enc(0.8f),
          255, t);
@@ -298,7 +298,7 @@ main(void)
    glClear(GL_COLOR_BUFFER_BIT);
    glEnable(GL_BLEND);
    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-   colour(pu, 0.75f, 0.75f, 0.75f, 0.5f);
+   color(pu, 0.75f, 0.75f, 0.75f, 0.5f);
    quad();
    check("3 SRC_ALPHA, 1-SRC_ALPHA: 0.25 / 0.75 at 0.5", 32, 32, h, h, h,
          un(0.75f), t);
@@ -306,7 +306,7 @@ main(void)
    /* 4 */
    glClear(GL_COLOR_BUFFER_BIT);
    glBlendFunc(GL_ONE, GL_ONE);
-   colour(pu, 0.25f, 0.25f, 0.25f, 0.0f);
+   color(pu, 0.25f, 0.25f, 0.25f, 0.0f);
    quad();
    check("4 ONE, ONE: 0.25 + 0.25", 32, 32, h, h, h, 255, t);
 
@@ -315,7 +315,7 @@ main(void)
    glClear(GL_COLOR_BUFFER_BIT);
    glBlendColor(0.5f, 0.25f, 1.0f, 0.5f);
    glBlendFunc(GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_COLOR);
-   colour(pu, 1.0f, 1.0f, 1.0f, 1.0f);
+   color(pu, 1.0f, 1.0f, 1.0f, 1.0f);
    quad();
    check("5 CONSTANT_COLOR (0.5, 0.25, 1, 0.5)", 32, 32, h, q, 255, un(0.5f),
          t);
@@ -325,7 +325,7 @@ main(void)
    glClear(GL_COLOR_BUFFER_BIT);
    glBlendFunc(GL_ONE, GL_ONE);
    glBlendEquation(GL_MAX);
-   colour(pu, 0.5f, 0.25f, 0.0f, 1.0f);
+   color(pu, 0.5f, 0.25f, 0.0f, 1.0f);
    quad();
    check("6a MAX", 32, 32, h, h, q, 255, t);
    glClear(GL_COLOR_BUFFER_BIT);
@@ -337,7 +337,7 @@ main(void)
    glClearColor(0.5f, 0.5f, 0.5f, 1.0f);
    glClear(GL_COLOR_BUFFER_BIT);
    glBlendEquation(GL_FUNC_REVERSE_SUBTRACT);
-   colour(pu, 0.25f, 0.25f, 0.25f, 0.0f);
+   color(pu, 0.25f, 0.25f, 0.25f, 0.0f);
    quad();
    check("7 REVERSE_SUBTRACT: 0.5 - 0.25", 32, 32, q, q, q, 255, t);
    glBlendEquation(GL_FUNC_ADD);
@@ -346,7 +346,7 @@ main(void)
    glClearColor(0.25f, 0.25f, 0.25f, 1.0f);
    glClear(GL_COLOR_BUFFER_BIT);
    glColorMask(GL_TRUE, GL_FALSE, GL_TRUE, GL_TRUE);
-   colour(pu, 0.25f, 0.25f, 0.25f, 0.0f);
+   color(pu, 0.25f, 0.25f, 0.25f, 0.0f);
    quad();
    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
    check("8 ONE, ONE with G masked", 32, 32, h, q, h, 255, t);
@@ -356,7 +356,7 @@ main(void)
                     "uniform vec4 u;\nout vec4 o;\n"
                     "void main() { if (gl_FragCoord.x < 32.0) discard; o = u; }\n");
    glClear(GL_COLOR_BUFFER_BIT);
-   colour(pd, 0.25f, 0.25f, 0.25f, 0.0f);
+   color(pd, 0.25f, 0.25f, 0.25f, 0.0f);
    quad();
    check("9a discard + ONE, ONE: kept half", 8, 32, q, q, q, 255, t);
    check("9b discard + ONE, ONE: drawn half", 56, 32, h, h, h, 255, t);
@@ -417,7 +417,7 @@ main(void)
    }
 
    /* 11 */
-   colour(pu, 0.2f, 0.5f, 0.8f, 1.0f);
+   color(pu, 0.2f, 0.5f, 0.8f, 1.0f);
    quad();
    check("11 RGBA8 target, not encoded", 32, 32, un(0.2f), un(0.5f), un(0.8f),
          255, t);
@@ -425,7 +425,7 @@ main(void)
    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
    glClearColor(0.25f, 0.25f, 0.25f, 1.0f);
    glClear(GL_COLOR_BUFFER_BIT);
-   colour(pu, 0.75f, 0.75f, 0.75f, 0.5f);
+   color(pu, 0.75f, 0.75f, 0.75f, 0.5f);
    quad();
    check("11b RGBA8 target, blended as before", 32, 32, un(0.5f), un(0.5f),
          un(0.5f), -1, t);
@@ -450,7 +450,7 @@ main(void)
                     "layout(location = 1) out vec4 o1;\n"
                     "void main() { o0 = u; o1 = u; }\n");
    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
-      colour(pm, 0.5f, 0.25f, 0.2f, 1.0f);
+      color(pm, 0.5f, 0.25f, 0.2f, 1.0f);
       quad();
       glReadBuffer(GL_COLOR_ATTACHMENT0);
       check("12a MRT: sRGB buffer", 32, 32, h, q, enc(0.2f), 255, t);

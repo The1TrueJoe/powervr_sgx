@@ -6,7 +6,7 @@
 /*
  * GL_EXT_clip_control's [0,1] clip depth, checked per pixel: a 64x64 ES2
  * pbuffer, the same quad drawn in both clip depth modes, the depth test off
- * and the colour read back whole after each step.  The TA clips z to
+ * and the color read back whole after each step.  The TA clips z to
  * [-w, w] whichever the mode; a [0,1] clip's z < 0 must be clipped by the
  * vertex program's own plane (sgx: add_halfz_clip_plane) or the fragment
  * reaches the ISP with its depth clamped to 0 instead of the clear's value:

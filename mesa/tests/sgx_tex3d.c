@@ -7,7 +7,7 @@
  * Volume textures (not with SGX_DEBUG=notex3d, docs/TEX.md section 14)
  * through GLES2's OES_texture_3D: RGBA8 volumes whose texel (x, y, z) of
  * level l is the bytes (x, y, z, 0x80 | l), read back slice by slice with
- * texture3D at texel centres into a pbuffer:
+ * texture3D at texel centers into a pbuffer:
  *
  *   size   every texel of power-of-two, flat, deep and NPOT volumes, up to
  *          256 on a side (256^3: every 15th slice)
@@ -361,7 +361,7 @@ case_wrap(void)
 }
 
 /* LINEAR at r half way between slices 1 and 2 of 8x8x4: x, y as they are
- * (texel centres), z the mean 1.5 -> the byte between, alpha 0x80 */
+ * (texel centers), z the mean 1.5 -> the byte between, alpha 0x80 */
 static void
 case_linear(void)
 {
@@ -456,7 +456,7 @@ case_565(unsigned d)
 }
 
 /* slice z of a w x h x d volume through a vertex program: a point at each
- * pixel centre samples its texel (texture3DLod, level 0) */
+ * pixel center samples its texel (texture3DLod, level 0) */
 static GLuint
 vertex_program(void)
 {

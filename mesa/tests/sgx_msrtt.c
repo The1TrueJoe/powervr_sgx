@@ -12,7 +12,7 @@
  *   readpixels 1x1    the dEQP case's shape: a 1x1 RGBA texture with a 4x
  *                     depth renderbuffer, clear magenta, glReadPixels reads
  *                     it back resolved (255, 0, 255, 0)
- *   colour WxH        a green triangle with slanted edges over black: every
+ *   color WxH        a green triangle with slanted edges over black: every
  *                     pixel is 0, ff or one of the quarter steps (1/4, 2/4,
  *                     3/4 of the green, as the DDK's ms4 capture) and the
  *                     three steps are all present
@@ -114,10 +114,10 @@ program(const char *vs, const char *fs, const char *attr)
    "attribute vec2 pos;\n"                                                  \
    "uniform float z;\n"                                                     \
    "void main() { gl_Position = vec4(pos, z, 1.0); }\n"
-#define FS_COLOUR                                                           \
+#define FS_COLOR                                                           \
    "precision mediump float;\n"                                             \
-   "uniform vec4 colour;\n"                                                 \
-   "void main() { gl_FragColor = colour; }\n"
+   "uniform vec4 color;\n"                                                 \
+   "void main() { gl_FragColor = color; }\n"
 #define VS_TEX                                                              \
    "attribute vec2 pos;\n"                                                  \
    "varying vec2 uv;\n"                                                     \
@@ -193,7 +193,7 @@ triangle(int w, int h, GLuint prog)
    glClearColor(0, 0, 0, 1);
    glClear(GL_COLOR_BUFFER_BIT);
    glUseProgram(prog);
-   glUniform4f(glGetUniformLocation(prog, "colour"), 0, 1, 0, 1);
+   glUniform4f(glGetUniformLocation(prog, "color"), 0, 1, 0, 1);
    glUniform1f(glGetUniformLocation(prog, "z"), 0.0f);
    draw(prog, tri, 3);
 }
@@ -259,18 +259,18 @@ readpixels_1x1(void)
 }
 
 static void
-run_colour(int w, int h, int with_sample)
+run_color(int w, int h, int with_sample)
 {
    GLuint t = tex(w, h), rb = 0;
    GLuint f = msrtt_fbo(w, h, t, 4, 1, &rb);
-   GLuint prog = program(VS_POS, FS_COLOUR, "pos");
+   GLuint prog = program(VS_POS, FS_COLOR, "pos");
    unsigned char *px = malloc((size_t)w * h * 4);
    long pure0, pure1, q[3], bad;
    char name[64], detail[192];
    GLint samples = 0;
 
    snprintf(name, sizeof(name), "%s %dx%d",
-            with_sample ? "sample" : "colour", w, h);
+            with_sample ? "sample" : "color", w, h);
    glGetIntegerv(GL_SAMPLES, &samples);
    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE ||
        samples != 4) {
@@ -345,7 +345,7 @@ run_depth(int w, int h)
    /* window depth 0.25 and 0.65: NDC z -0.5 and 0.3 */
    const GLfloat zl = -0.5f, zr = 0.3f;
    GLuint dt, ct = tex(w, h), f, srb = 0, sf;
-   GLuint prog = program(VS_POS, FS_COLOUR, "pos");
+   GLuint prog = program(VS_POS, FS_COLOR, "pos");
    GLuint dp = program(VS_TEX, FS_DEPTH, "pos");
    unsigned char *px = malloc((size_t)w * h * 4);
    GLint samples = 0;
@@ -383,7 +383,7 @@ run_depth(int w, int h)
    glEnable(GL_DEPTH_TEST);
    glDepthFunc(GL_LESS);
    glUseProgram(prog);
-   glUniform4f(glGetUniformLocation(prog, "colour"), 1, 1, 1, 1);
+   glUniform4f(glGetUniformLocation(prog, "color"), 1, 1, 1, 1);
    glUniform1f(glGetUniformLocation(prog, "z"), zl);
    draw(prog, left, 6);
    glUniform1f(glGetUniformLocation(prog, "z"), zr);
@@ -447,7 +447,7 @@ static void
 run_load(int w, int h)
 {
    GLuint t = tex(w, h), f, rb = 0;
-   GLuint prog = program(VS_POS, FS_COLOUR, "pos");
+   GLuint prog = program(VS_POS, FS_COLOR, "pos");
    unsigned char *before = malloc((size_t)w * h * 4);
    unsigned char *after = malloc((size_t)w * h * 4);
    char detail[192];
@@ -463,7 +463,7 @@ run_load(int w, int h)
    glClearColor(0, 0, 1, 1);
    glClear(GL_COLOR_BUFFER_BIT);
    glUseProgram(prog);
-   glUniform4f(glGetUniformLocation(prog, "colour"), 0, 1, 0, 1);
+   glUniform4f(glGetUniformLocation(prog, "color"), 0, 1, 0, 1);
    glUniform1f(glGetUniformLocation(prog, "z"), 0.0f);
    draw(prog, left, 6);
    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, before);
@@ -566,8 +566,8 @@ main(void)
       return 1;
    }
    readpixels_1x1();
-   run_colour(720, 480, 0);
-   run_colour(256, 256, 1);
+   run_color(720, 480, 0);
+   run_color(256, 256, 1);
    run_load(256, 256);
    run_depth(256, 256);
    printf("%s: %d failure(s)\n", failures ? "FAIL" : "PASS", failures);
