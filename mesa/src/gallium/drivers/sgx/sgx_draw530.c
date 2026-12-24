@@ -821,8 +821,13 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       st->scissor[3] = MIN2(st->scissor[3], vr[3]);
       if (st->scissor[0] >= st->scissor[2] || st->scissor[1] >= st->scissor[3])
          return;
-      st->scissored = true;
-      st->visible = false;
+      /* a rect that is the whole target needs no cut: the core draws only
+       * inside it.  Else the visible bit as for a scissor, so a thin band
+       * isn't cut on the 1/16 grid (ht_clip) */
+      st->scissored = st->scissor[0] > 0 || st->scissor[1] > 0 ||
+                      st->scissor[2] < ctx->framebuffer.width ||
+                      st->scissor[3] < ctx->framebuffer.height;
+      st->visible = st->scissored && !ht_writes_zs(ctx);
       st->guard = true;
    }
 
