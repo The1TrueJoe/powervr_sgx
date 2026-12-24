@@ -3,20 +3,20 @@
  * SPDX-License-Identifier: MIT
  *
  * 4x multisampled framebuffers (docs/GL3.md, STATE.md "Multisampling (4x)"):
- * a 4-sample colour renderbuffer, a triangle with slanted edges, resolved
+ * a 4-sample color renderbuffer, a triangle with slanted edges, resolved
  * with glBlitFramebuffer into a one-sample buffer and read back.  The SGX545
  * resolves 2x2 samples a pixel with a box filter, so an edge pixel covered by
- * 1, 2 or 3 of its samples reads 1/4, 2/4 or 3/4 of the triangle's colour
+ * 1, 2 or 3 of its samples reads 1/4, 2/4 or 3/4 of the triangle's color
  * (the DDK's ms4 capture: green 3f, 7f, bf over black).  Cases:
  *
- *   colour WxH        green triangle over black: every pixel 0, ff or one of
+ *   color WxH        green triangle over black: every pixel 0, ff or one of
  *                     the quarter steps, and the three steps all present
  *   depth WxH         the same with a 4-sample depth buffer, then a red quad
  *                     behind the triangle (GL_LESS): per-sample depth keeps
  *                     red out of the samples the triangle covers, so every
  *                     pixel's red + green is ff (within the rounding) and
- *                     both pure colours are present
- *   scaled WxH        the colour case resolved into a buffer half the size
+ *                     both pure colors are present
+ *   scaled WxH        the color case resolved into a buffer half the size
  *                     with EXT_framebuffer_multisample_blit_scaled's
  *                     SCALED_RESOLVE_FASTEST filter (a scaled resolve with
  *                     GL_LINEAR is GL_INVALID_OPERATION by the spec): runs
@@ -26,7 +26,7 @@
  *
  *   sgx_msaa          prints PASS/FAIL per case, exit 0 when all pass
  *   sgx_msaa bench [frames] [samples]
- *                     the colour case's frame and its resolve, repeated at
+ *                     the color case's frame and its resolve, repeated at
  *                     1024x600 (samples 4, or 0 for a one-sample source):
  *                     prints frames per second (issue #43)
  *
@@ -102,7 +102,7 @@ check(const char *name, int ok, const char *detail)
    failures += !ok;
 }
 
-/* a framebuffer: colour (and depth) renderbuffers of samples samples */
+/* a framebuffer: color (and depth) renderbuffers of samples samples */
 static GLuint
 fbo(int w, int h, int samples, int depth, GLuint rb[2])
 {
@@ -181,7 +181,7 @@ run(int w, int h, int depth, int scaled)
    long pure0 = 0, pure1 = 0, q[3] = {0}, bad = 0;
 
    snprintf(name, sizeof(name), "%s %dx%d",
-            scaled ? "scaled" : depth ? "depth" : "colour", w, h);
+            scaled ? "scaled" : depth ? "depth" : "color", w, h);
    GLuint fm = fbo(w, h, 4, depth, rbm);
    GLint samples = 0;
 
@@ -255,7 +255,7 @@ run(int w, int h, int depth, int scaled)
    free(px);
 }
 
-/* the colour case at 1024x600, frames times: a frame drawn and resolved */
+/* the color case at 1024x600, frames times: a frame drawn and resolved */
 static int
 bench(int frames, int samples)
 {

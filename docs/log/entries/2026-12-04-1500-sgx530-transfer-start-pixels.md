@@ -22,7 +22,7 @@ It doesn't depend on what's drawn:
 - `full` (one triangle over the clear): 1 wrong frame in 300, the same pixel (5,1) of
   tile 0;
 - a clear pixel goes wrong as well as a triangle pixel;
-- the value is the same constant whatever the colours.
+- the value is the same constant whatever the colors.
 
 ## What it isn't (C)
 

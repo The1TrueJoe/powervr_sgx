@@ -7,7 +7,7 @@
  *   sgx_rtchurn [targets] [sizes]
  *
  * Makes targets RGBA8 textures, sizes distinct sizes in turn (default 2000
- * and 64), clears each with its own colour through an FBO, reads one pixel
+ * and 64), clears each with its own color through an FBO, reads one pixel
  * back every 50, and prints the time a target and a check of the last one.
  *
  * Surfaceless EGL, OpenGL ES 2.0.

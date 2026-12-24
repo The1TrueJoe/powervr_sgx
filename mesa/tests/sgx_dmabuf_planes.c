@@ -230,7 +230,7 @@ static void fill_buf(int dfd, const uint8_t *want, size_t size)
    munmap(m, size);
 }
 
-/* an FBO with tex (W x H) as its colour buffer, bound; 0 if incomplete */
+/* an FBO with tex (W x H) as its color buffer, bound; 0 if incomplete */
 static GLuint plane_fbo(GLuint tex)
 {
    GLuint fb;

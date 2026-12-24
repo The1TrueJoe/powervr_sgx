@@ -75,7 +75,7 @@ step 3 "Starting the GPU driver"
 # know before writing any register; a known core gets the open microkernel.
 /usr/local/sbin/kit-protect
 dmesg > "$R/dmesg-before-sgx.txt"
-FW=/lib/firmware/powervr_sgx/sgx545_ukernel.bin
+FW=/lib/firmware/powervr_sgx/sgx545.usse
 [ -f "$FW" ] || note "This kit has no GPU firmware; the driver can only identify the GPU."
 run modprobe-sgx.txt 60 modprobe powervr_sgx
 ident=$(dmesg | grep -o 'SGX core id 0x[0-9a-f]* revision 0x[0-9a-f]*[^.]*' | tail -1)

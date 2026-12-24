@@ -7,7 +7,7 @@
  * Seamless cube maps (docs/GL3.md H8): an ES 3.0 context filters a cube map
  * across its faces, an ES 2.0 one within a face.
  *
- * A 16x16 RGBA8 cube with mipmaps, each face one colour (+X red, -Z blue,
+ * A 16x16 RGBA8 cube with mipmaps, each face one color (+X red, -Z blue,
  * the others black), LINEAR_MIPMAP_LINEAR and LINEAR. One pixel samples +X
  * a quarter texel from its edge with -Z, LOD 0:
  *  - ES 3.0: a quarter of -Z's texels, blue about 64;

@@ -11,7 +11,7 @@
  * docs/ISA.md (docs/GEN.md maps each buffer to its source).  What it
  * adds to sgxgen:
  *
- *  - colour buffers are the caller's (a pipe_resource, a wrapped fbdev
+ *  - color buffers are the caller's (a pipe_resource, a wrapped fbdev
  *    mapping, an imported dma-buf); a render target (sgxws_rt) is only the
  *    TA/3D structures for one size;
  *  - any number of frames per context and per render target, one kick per
@@ -202,15 +202,17 @@ struct sgxws_ctx {
    /* a hardware test's own end-of-tile program (sgxws_hwt_eot) */
    uint32_t eot_override[SGXWS_EOT_OVERRIDE_WORDS];
    unsigned n_eot_override;
+   /* a hardware test's change to its own draw's words (sgxws_hwt_vdm) */
+   struct sgxws_hwt_vdm hwt_vdm;
    /* fixed programs */
    uint32_t empty_v, empty_p, copy_fs, clear_vs, vpgen_vs, pe_ptoff, pe_emit,
       state_emit[33];
    uint32_t sec_wait; /* pixel secondary task: wait for the constants' DMA */
    uint32_t empty_state, terminate; /* VDM state programs (PDS vertex heap) */
    uint32_t pds_empty_p;            /* pixel PDS program: run the empty task */
-   uint32_t clear_pds; /* pixel PDS program: iterate colour, copy_fs */
+   uint32_t clear_pds; /* pixel PDS program: iterate color, copy_fs */
    uint32_t
-      clear_pds_masked[16]; /* the same with a colour mask (by byte mask) */
+      clear_pds_masked[16]; /* the same with a color mask (by byte mask) */
    uint32_t idx;            /* identity 16-bit index buffer */
    uint32_t defaults;       /* what a fetch leaves out (vdm_fetch) */
    uint32_t idx_count;
@@ -266,6 +268,18 @@ struct sgxws_ctx {
       bool write;
    } use[32];
    unsigned room_flushes; /* frames submitted early because a ring filled */
+   /* The pre-pass lane (sgxws_pre_draw): draws whose stores the frame's own
+    * draws read, recorded into a VDM stream of their own on a small target of
+    * their own and kicked as a job ahead of the frame's (one TA kick doesn't
+    * order a store before a later draw's load; the kernel's job order does).
+    * While one lane records, the other's frame state (rt up to here) and VDM
+    * ring wait in pre_frame and pre_vdm. */
+   struct sgxws_ring pre_vdm;
+   void *pre_frame;
+   bool in_pre;
+   struct sgxws_rt *pre_rt;
+   struct sgxws_bo pre_color;
+   unsigned pre_kicks; /* stats */
    /* frames in flight: the ring slot recording now, and the kick that last
     * used each slot */
    unsigned slot, slots;
@@ -344,6 +358,8 @@ struct sgxws_kif {
    unsigned ring_kicks;
    /* 0 once kick seq is done; timeout 0 polls */
    int (*wait_seq)(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms);
+   /* optional: the syncobj and point kick seq signals (sgxws_seq_syncobj) */
+   int (*seq_syncobj)(struct sgxws_ctx *c, uint32_t seq, uint32_t *syncobj, uint64_t *point);
    /* the frame line SGX_DEBUG=frame prints, the backend's part */
    void (*frame_info)(struct sgxws_ctx *c, char *buf, unsigned size);
    /* optional: the kernel writes a frame's visibility counters
@@ -365,7 +381,7 @@ int sgxws_powervr_sgx_dev_create(int fd, const struct sgxws_dev_options *opts,
 int sgxws_bo_alloc_heap(struct sgxws_dev *d, struct sgxws_bo *bo,
                         enum sgx_heap heap, uint32_t attribs, uint32_t size,
                         uint32_t align);
-/* the attributes of a colour buffer the GPU renders to [D] */
+/* the attributes of a color buffer the GPU renders to [D] */
 #define SGXWS_ATTRIBS_COLOR 0x10000003
 
 /* Upload a USSE program to the code heaps (phas.i targets in reloc[] are
@@ -380,7 +396,7 @@ uint32_t sgxws_pds_pix_alloc(struct sgxws_ctx *c, uint32_t bytes, uint32_t **cpu
 int sgxws_ht_init(struct sgxws_ctx *c);
 void sgxws_ht_fini(struct sgxws_ctx *c);
 void sgxws_ht_begin(struct sgxws_ctx *c);
-void sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour,
+void sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth, bool color,
                     bool write_depth, int stencil);
 int sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j);
 

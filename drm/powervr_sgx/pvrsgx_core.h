@@ -274,8 +274,10 @@ struct pvrsgx_core_info {
 	u32 core_rev;
 	/** @clock_hz: Core clock, for the microkernel's timer. */
 	u32 clock_hz;
-	/** @fw_name: The open microkernel under /lib/firmware. */
+	/** @fw_name: The open microkernel under /lib/firmware, a .usse file. */
 	const char *fw_name;
+	/** @fw_legacy: The same file's deprecated name, tried second. */
+	const char *fw_legacy;
 	/**
 	 * @cpu_latency_us: A CPU wake-up latency limit held while jobs are in
 	 * flight (pvrsgx_job.c), or 0 for none.

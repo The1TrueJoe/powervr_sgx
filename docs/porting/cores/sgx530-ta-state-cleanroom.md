@@ -7,7 +7,7 @@ question [sgx530.md](sgx530.md) parks the TA on ("The TA stream": what the stock
 task hands the MTE).
 
 It is a clean-room spec. The facts were read from TI's SGX530 user space (DDK 1.14, the
-SGX530 rev 1.2.5 build) and are written here in our own words as hardware behaviour. No
+SGX530 rev 1.2.5 build) and are written here in our own words as hardware behavior. No
 vendor code or tables are reproduced. Instruction words are given in our own USSE and PDS
 notation ([ISA.md](../../ISA.md), [PDS.md](../../PDS.md)), as our disassemblers print them.
 

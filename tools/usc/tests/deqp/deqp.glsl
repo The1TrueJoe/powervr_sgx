@@ -18,7 +18,7 @@ precision mediump float;
 varying mediump vec4 v_in0;
 uniform mediump int ui;
 void main() { mediump int i = int(v_in0.x * 10.0) + ui; mediump ivec2 j = ivec2(v_in0.yz); gl_FragColor = vec4(float(i), vec2(j), 1.0); }
-@frag neg_colour_m
+@frag neg_color_m
 precision mediump float;
 uniform float in0;
 void main() { gl_FragColor = vec4(-in0); }

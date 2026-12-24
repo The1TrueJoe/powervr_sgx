@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# USSE2 fma width: usse2c outputs in usse2/lab/fmaW/man (gen.py vfma_*, older o1/o3)
+abssrc=0 vfma_aa.txt 1
+abssrc=1 vfma_absp.txt 1
+abssrc=2 vfma_aa.txt 1
+abssrc=3 vfma_absp.txt 1
+abssrc=4 vfma_aa.txt 1
+abssrc=5 vfma_absp.txt 1

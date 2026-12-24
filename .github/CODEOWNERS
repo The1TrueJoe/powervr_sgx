@@ -1,0 +1,52 @@
+# Who reviews what. The last matching line wins.
+#
+# Every line names the maintainer for now. The per-core lines are here so that
+# a maintainer for one core can be added later by editing only that core's
+# lines. Keep the paths in step with .github/labeler.yml and docs/CORES.md.
+
+*                                   @The1TrueJoe
+
+# The compiler's backends, one per instruction set (docs/MESA-LAYOUT.md)
+# The USSE1 backend (SGX530, SGX535, SGX545): shared code
+/mesa/src/sgx/compiler/usse1/       @The1TrueJoe
+# The USSE2 backend (SGX543, SGX544, SGX554)
+/mesa/src/sgx/compiler/usse2/       @The1TrueJoe
+
+# SGX530
+**/*sgx530*                         @The1TrueJoe
+**/*sgx530*/                        @The1TrueJoe
+**/*530.c                           @The1TrueJoe
+**/*530.h                           @The1TrueJoe
+/tools/isa/hwt530*                  @The1TrueJoe
+**/*omap3*                          @The1TrueJoe
+
+# SGX535
+**/*sgx535*                         @The1TrueJoe
+**/*sgx535*/                        @The1TrueJoe
+**/*535.c                           @The1TrueJoe
+**/*535.h                           @The1TrueJoe
+**/*ce4100*                         @The1TrueJoe
+
+# SGX544 (and the USSE2 cores after it)
+**/*sgx544*                         @The1TrueJoe
+**/*sgx544*/                        @The1TrueJoe
+**/*544.c                           @The1TrueJoe
+**/*544.h                           @The1TrueJoe
+**/*usse2*                          @The1TrueJoe
+**/sgx2_*                           @The1TrueJoe
+**/sgx2.xml                         @The1TrueJoe
+**/sgx2/                            @The1TrueJoe
+
+# SGX545 and its platforms
+**/*sgx545*                         @The1TrueJoe
+**/*sgx545*/                        @The1TrueJoe
+**/*_545.*                          @The1TrueJoe
+**/*ce5300*                         @The1TrueJoe
+**/*cedarview*                      @The1TrueJoe
+**/*clovertrail*                    @The1TrueJoe
+/drm/gma500/                        @The1TrueJoe
+/mesa/src/gallium/drivers/sgx/ci/   @The1TrueJoe
+
+# Repository settings, CI and release machinery: the maintainer only.
+/.github/                           @The1TrueJoe
+/docs/CORES.md                      @The1TrueJoe

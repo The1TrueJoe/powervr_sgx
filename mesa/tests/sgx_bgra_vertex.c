@@ -245,7 +245,7 @@ run(const char *name)
              want[at & ~3u], want[(at & ~3u) + 1], want[(at & ~3u) + 2],
              want[(at & ~3u) + 3]);
    else
-      printf("%s %s: max diff %u, centre %u,%u,%u,%u%s\n", ok ? "PASS" : "FAIL",
+      printf("%s %s: max diff %u, center %u,%u,%u,%u%s\n", ok ? "PASS" : "FAIL",
              name, maxd, got[4 * (S / 2 * S + S / 2)],
              got[4 * (S / 2 * S + S / 2) + 1], got[4 * (S / 2 * S + S / 2) + 2],
              got[4 * (S / 2 * S + S / 2) + 3], err ? " (GL error)" : "");

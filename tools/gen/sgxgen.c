@@ -853,7 +853,7 @@ struct sgx_ctx *sgx_ctx_create(struct sgx_dev *d)
 
 	/* pixel programs shared by every object without inputs, and the clear's */
 	c->pds_empty_p = pds_secondary(&c->pds_pix, 0, 0, doutu_w0(c, c->empty_p, 0, 0), 0, NULL);
-	/* DOUTI: iterate the colour (source 0x20 at b11), 4 components, plain iteration, last [D] */
+	/* DOUTI: iterate the color (source 0x20 at b11), 4 components, plain iteration, last [D] */
 	c->clear_pds = pds_pixel(c, doutu_w0(c, c->copy_fs, 0, 0), 0x01000004,
 				 0x20u << 11 | 3u << 22 | 1u << 24 | 1u << 29, NULL);
 
@@ -1035,7 +1035,7 @@ static void background(struct sgx_ctx *c, struct sgx_surface *s)
 }
 
 #ifdef SGXGEN_DRM
-/* The RT dataset and the per-surface programs for a surface whose colour buffer is set. */
+/* The RT dataset and the per-surface programs for a surface whose color buffer is set. */
 static struct sgx_surface *surface_finish(struct sgx_ctx *c, struct sgx_surface *s)
 {
 	struct sgx_dev *d = c->dev;
@@ -1480,7 +1480,7 @@ static void vdm_draw(struct sgx_ctx *c, uint32_t prim, uint32_t count, uint32_t 
 		bf = vpt >= 16 ? 3 : vpt >= 8 ? 2 : vpt >= 4 ? 1 : 0;
 	}
 	/* SGXGEN_DRAW535 (bring-up probe): the public SGX535 driver's draw entry, without
-	 * b23 and the index-range word it flags */
+	 * b23 and the index-range word it flags (https://github.com/ishad0w/poulsback) */
 	int d535 = getenv("SGXGEN_DRAW535") != NULL;
 
 	vdm(c, 0x80000000 | (d535 ? 0x00400000 : 0x00c00000) | (d530 ? 0x01000000 : 0) | prim << 26 | count);
@@ -1515,7 +1515,7 @@ void sgx_clear(struct sgx_ctx *c, const float rgba[4], float depth)
 	/* TA state block: ISPA ISPB PDS region-clip output-select MTE TSP (header 0xd4c3) */
 	blk[0] = 0x1 | 0x2 | 0x40 | 0x80 | 0x400 | 0x1000 | 0x4000 | 0x8000;
 	blk[1] = depth == 1.0f ? 0x01d00200 : 0x01c00200;	/* always; depth write only for a depth clear */
-	blk[2] = 0xf << 4;					/* ISPB: colour mask */
+	blk[2] = 0xf << 4;					/* ISPB: color mask */
 	blk[3] = pds_word(c, c->pds_empty_p, 1);
 	blk[4] = 0x00030001;					/* [G] */
 	blk[5] = pds_word(c, c->clear_pds, 2);
@@ -1615,7 +1615,7 @@ int sgx_draw(struct sgx_ctx *c, const struct sgx_draw *d)
 	blk[n++] = 0;
 	blk[n++] = ispa(st);
 	/* SGXGEN_ISPB530: the 530 vendor draw's ISPB has no line width */
-	blk[n++] = (getenv("SGXGEN_ISPB530") ? 0 : 0x10 << 8) | 0xf << 4;	/* ISPB: line width 1.0, colour mask */
+	blk[n++] = (getenv("SGXGEN_ISPB530") ? 0 : 0x10 << 8) | 0xf << 4;	/* ISPB: line width 1.0, color mask */
 	blk[n++] = pds_word(c, sec, rows);
 	/* PDS middle word: b18-24 = (secondary dwords+3)>>2 [D]; the rest from the DDK's
 	 * shader object (b0, b16-17 constant; b25-28 = 0xb for this shader) [G] */

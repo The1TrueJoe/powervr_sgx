@@ -221,7 +221,7 @@ struct pvrsgx_device {
 	/** @faulted: The BIF reported a page fault; the running job ends with -EFAULT. */
 	bool faulted;
 
-	/** @ccb_lock: Serialises kernel CCB writers. */
+	/** @ccb_lock: Serializes kernel CCB writers. */
 	struct mutex ccb_lock;
 	/** @ccb_spin: Keeps @ccb_issued and the write offset in step for readers. */
 	spinlock_t ccb_spin;
@@ -287,8 +287,9 @@ struct pvrsgx_device {
 	struct mutex pb_lock;
 
 	/**
-	 * @pool: Write-combined pages kept for the next kmem (pvrsgx_kmem_alloc()),
-	 * at most PVRSGX_POOL_MAX, given back under memory pressure (@pool.shrinker).
+	 * @pool: Write-combined pages kept for the next kmem (pvrsgx_kmem_alloc())
+	 * or pooled object (pvrsgx_gem.c), at most 8 MiB and the bo_pool_mb
+	 * parameter's, given back under memory pressure (@pool.shrinker).
 	 */
 	struct {
 		/** @pool.lock: Protects @pool.pages and @pool.count. */
@@ -299,6 +300,8 @@ struct pvrsgx_device {
 		unsigned long count;
 		/** @pool.shrinker: Gives them back to the system. */
 		struct shrinker *shrinker;
+		/** @pool.node: On the list a smaller bo_pool_mb trims. */
+		struct list_head node;
 	} pool;
 
 	/** @kobj_lock: Protects @krange, @graveyard, @kobj_unmapped, @kobj_gone and @krange_top. */
@@ -329,7 +332,7 @@ struct pvrsgx_device {
 	 * split invalidate). A counting microkernel counts them too.
 	 */
 	u32 noops_sent;
-	/** @noops_seen: @noops_sent as of the last job signalled (under @fence_lock). */
+	/** @noops_seen: @noops_sent as of the last job signaled (under @fence_lock). */
 	u32 noops_seen;
 	/** @restarts: Microkernel restarts; graveyard entries from before one can go. */
 	u32 restarts;
@@ -350,6 +353,8 @@ struct pvrsgx_device {
 	u64 transfers_done;
 	/** @reap_work: Frees @graveyard entries a later render made safe. */
 	struct work_struct reap_work;
+	/** @prewarm_work: Makes @pb and fills @pool after probe (pvrsgx_device_prewarm()). */
+	struct work_struct prewarm_work;
 
 	/** @irq_count: SW_EVENT interrupts taken (debugfs). */
 	atomic_t irq_count;
@@ -475,10 +480,15 @@ int pvrsgx_kmem_alloc(struct pvrsgx_device *sdev, struct pvrsgx_kmem *km,
 void pvrsgx_kmem_free(struct pvrsgx_device *sdev, struct pvrsgx_kmem *km);
 void pvrsgx_kmem_release(struct pvrsgx_device *sdev, struct pvrsgx_kmem *km);
 int pvrsgx_kmem_pool_init(struct pvrsgx_device *sdev);
+void pvrsgx_bo_pool_default(void);
+bool pvrsgx_bo_pooled(void);
+unsigned int pvrsgx_pool_take(struct pvrsgx_device *sdev, struct page **pages, unsigned int n);
+void pvrsgx_pool_give(struct pvrsgx_device *sdev, struct page **pages, unsigned int n);
 void pvrsgx_kmem_pool_fini(struct pvrsgx_device *sdev);
 void pvrsgx_share_fw_heaps(struct pvrsgx_device *sdev, struct pvrsgx_mmu *mmu);
 
 int pvrsgx_device_init(struct pvrsgx_device *sdev);
+void pvrsgx_device_prewarm(struct pvrsgx_device *sdev);
 void pvrsgx_device_unplug(struct pvrsgx_device *sdev);
 void pvrsgx_irq_sync(struct pvrsgx_device *sdev);
 void pvrsgx_reset(struct pvrsgx_device *sdev, bool recovery);

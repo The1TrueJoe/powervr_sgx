@@ -8,7 +8,7 @@
  * GLES2 with the two shaders the driver can run before its compiler is wired
  * in (gl_Position = attribute; gl_FragColor = uniform).  So the transform
  * and the lighting are done here on the CPU: every frame each gear's
- * triangles are projected, and sorted into eight shades of its colour by
+ * triangles are projected, and sorted into eight shades of its color by
  * their facing, one glDrawArrays per shade.  Depth testing does the rest.
  *
  *   sgx_cpugears [-n frames] [-o frame.rgba -f N]   (-o: glReadPixels of frame N)

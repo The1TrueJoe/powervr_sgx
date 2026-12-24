@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# kmscube vertex position, stock compiler: where a swizzled position takes each
+# product from (B swizzle l18-21) in the swapped form. Shaders: gen.py's kmscube
+# family, @vert kmc_sw_<sw>, compiled to lab/kmcube/gen-o/kmc_sw_<sw>.txt;
+# OUTDIR lab/kmcube/gen. Two labels over the same three files as kmc-src, for
+# the same reason: three swizzles give three values.
+sw=3  o/kmc_sw_zwxy.txt  2
+sw=6  o/kmc_sw_wzyx.txt  2
+sw=9  o/kmc_sw_yzwx.txt  2
+sat=1  o/kmc_sw_zwxy.txt  2
+sat=6  o/kmc_sw_wzyx.txt  2
+sat=9  o/kmc_sw_yzwx.txt  2
