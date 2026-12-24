@@ -432,7 +432,7 @@ def examine(sysm, data, gpu):
         no_mesa = pkgs is not None and not any(k.startswith("mesa-sgx:") for k in pkgs)
         if no_mesa or not fw or not kernel_ok:
             if not sysm.repo_configured():
-                steps.append("Add the powervr_sgx apt repository (key and source): %s/docs/install/#the-apt-repository" % site)
+                steps.append("Add the powervr_sgx apt repository (key and source): %s/install/#the-apt-repository" % site)
                 steps.append("sudo apt update")
             if fam["kernel"] == "dkms" and kver(rel) < MIN_KERNEL:
                 flav = {"armhf": "armmp", "i386": "686-pae"}.get(arch, arch)
