@@ -30,10 +30,14 @@
 </p>
 
 <p align="center">
-  <img src="docs/log/img/2026-11-02-0700-mc-ours.png" width="49%" alt="Minecraft 1.7.10 drawn by the open stack on a CE5300 board">
-  <img src="docs/log/img/2026-11-04-0315-xorg-dri3-glxgears-scanout.png" width="49%" alt="glxgears under Xorg with DRI3, read back from scanout">
+  <img src="docs/assets/media/openarena.webp" width="49%" alt="OpenArena with five bots at 1280x720, drawn by the open stack on a CE5300 board">
+  <img src="docs/assets/media/firefox-webgl2.webp" width="49%" alt="A WebGL 2.0 page in Firefox reporting WebGL GLSL ES 3.00 on PowerVR SGX545, with 216 instanced cubes in one draw call">
+  <img src="docs/assets/media/supertuxkart.png" width="49%" alt="SuperTuxKart racing on the lighthouse track with its OpenGL 3.1 renderer">
+  <img src="docs/assets/media/glmark2-jellyfish.webp" width="49%" alt="The jellyfish scene from glmark2 at 1280x720">
 </p>
-<p align="center"><sub>Frames read back from the GPU: Minecraft on a CE5300 board, and glxgears under Xorg.</sub></p>
+<p align="center"><sub>Recorded with v0.3.0 on a CE5300 board, SGX545 at 400 MHz, read back from the GPU. OpenArena at 1280x720:
+39 FPS, about 22 while recording, as its counter shows. WebGL 2 in Firefox: 9 FPS. SuperTuxKart's
+OpenGL 3.1 renderer at 854x480: 3 to 7 FPS. glmark2 jellyfish at 1280x720: 23 FPS.</sub></p>
 
 ## Why powervr_sgx
 

@@ -1,9 +1,14 @@
 # USSE assembly sources (`.usasm`)
 
-A `.usasm` file is the source of a USSE program: today the open microkernel
-(`ukernel/ukernel.usasm`), later any program that ships as a `.usse` file
-(`docs/USSE-FORMAT.md`). The assembler in `tools/usse` reads it with a core's
-configuration and writes the `.usse` file the driver loads.
+USSE is the programmable shader engine in PowerVR SGX cores. Besides shaders,
+it runs the microkernel: the firmware that takes the driver's commands and
+drives the rest of the core. A `.usasm` file is the source of such a program:
+today the open microkernel (`ukernel/ukernel.usasm`), later any program that
+ships as a `.usse` file (`docs/USSE-FORMAT.md`). The `usse` command in
+`tools/usse` assembles it, with a core's configuration, into the `.usse` file
+the driver loads.
+
+New here? Start with the [quick start](#quick-start).
 
 The language has two layers:
 
@@ -16,6 +21,64 @@ The language has two layers:
 - **The assembler language** around them: includes, symbols, expressions,
   tables, macros, conditionals and loops, labels, and the directives that fill
   the `.usse` header.
+
+## Quick start
+
+Install the command. It is pure Python with no dependencies:
+
+```
+pip install ./tools/usse
+```
+
+Build the encoder tools once. They are generated from the ISA descriptions
+and need python3 with mako and a C compiler, but no Mesa build:
+
+```
+sh ukernel/sgx-asm.sh ~/sgx-tools
+export SGX_ASM=~/sgx-tools/sgx-asm
+```
+
+A whole program: each time the event task runs, it adds 1 to a word of the
+control block the driver hands it, then ends.
+
+```usasm
+; hello.usasm
+        .isa usse1                       ; the instruction set: USSE1
+        .entry event                     ; program 0 (the event task) starts at `event`
+
+        COUNT = 0x30                     ; the word, in dwords from the block's start
+
+event:
+        .patch ta3dctl, r17              ; r17 = the control block, filled in at load
+        ld.a.d r1, r17, #COUNT [moe]     ; load the word
+        wdf                              ; wait for the load
+        imae r1, r1, #1, #1 [t2=u32]     ; r1 = r1 * 1 + 1
+        st.a.d r17, #COUNT, r1 [moe]     ; store it back
+        idf                              ; flush the store to memory
+        wdf                              ; and wait for it
+        nop [end]                        ; end the task
+```
+
+Assemble it, then read it back:
+
+```
+usse asm hello.usasm             # writes hello.usse
+usse info hello.usse             # the header, checked as the driver checks it
+usse disasm hello.usse           # a listing that `usse asm` reads back
+usse verify hello.usse           # decode every word and round-trip the image
+```
+
+`usse asm --syntax-only --text - hello.usasm` checks a source and prints the
+instructions it resolves to without the encoder tools. The open microkernel
+builds the same way, with a core's configuration read first:
+
+```
+usse asm ukernel/ukernel.usasm -c sgx545 -o sgx545.usse
+usse golden                      # rebuild every core, check the golden hashes
+```
+
+The rest of this page is the reference. The instructions themselves are in
+`docs/ISA.md`.
 
 ## How it assembles
 
@@ -38,6 +101,47 @@ ukernel.usasm (includes)  ├─> front end ─> one line of USSE text per instr
 4. The back end assembles the text with the encoder of the core named by
    `.isa` and returns the words. An encoder error points back at the `.usasm`
    line, through every macro expansion that produced it.
+
+## The `usse` command
+
+`tools/usse` is a pure-Python package (`pip install ./tools/usse`, or
+`PYTHONPATH=tools/usse python3 -m usse`). `usse COMMAND --help` lists every
+option.
+
+```
+usse asm SRC [-c CORE] [-p FILE]... [-I DIR]... [-D NAME[=VALUE]]...
+         [-o OUT.usse] [--image OUT.img] [--text FILE|-] [--syntax-only]
+         [--build-id TEXT] [--features N]
+usse disasm FILE [--isa usse1|usse2] [--encoding CORE] [--raw] [-o OUT]
+usse info FILE... [--core CORE] [--strict] [--json] [--hexdump]
+usse verify FILE... [--core CORE] [--header-only]
+usse diff A B [--words] [-U N]
+usse emu FILE [--program PROG] [--reg OFF=VALUE]... | usse emu --check
+usse golden [CORE...] [--write] [--ref BIN]
+usse fmt SRC... [--check | --diff]
+usse lint SRC [-c CORE] [-D ...] [--strict]
+```
+
+- `asm -c CORE` reads `cores/CORE/core.usasm` beside the source first, so
+  `usse asm ukernel/ukernel.usasm -c sgx530` builds the SGX530's image.
+  `-p FILE` reads any other file first. `--syntax-only` reads and checks the
+  source without the ISA tools, and `--text -` prints the resolved
+  instructions.
+- `disasm` prints a listing that `asm` assembles back to the same words:
+  entries and branch targets get labels, and patch sites become `.patch`.
+- `info` checks a header as the driver does. `verify` adds the strict
+  checks, then decodes every word and assembles the listing back, comparing
+  the bytes.
+- `emu` runs one task in the emulator (`tools/ukernel/emu.py`) and prints
+  its register traffic. `emu --check` runs the microkernel's emulator tests.
+  `golden` rebuilds each core and checks its hash. Both run inside a checkout.
+- `fmt` lays out sources: labels at column 0, code indented at least eight
+  columns, spacing squeezed, comments left at their columns.
+  `lint` assembles a source and reports labels nothing branches to, tabs and
+  trailing whitespace.
+
+The exit status is 0 on success and 1 on any error or failed check. CI runs
+the unit tests, `usse golden` and `usse verify` on every pull request.
 
 ## Lines
 
