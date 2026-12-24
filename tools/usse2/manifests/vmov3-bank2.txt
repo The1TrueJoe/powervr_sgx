@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# source bank: 0=attribute, 1=uniform (k, ka[0], ka[5] all give the same word)
+bank=0 b_attr.txt 0
+bank=1 b_uni.txt 0
+bank=1 b_ka0.txt 0
+bank=1 b_ka5.txt 0

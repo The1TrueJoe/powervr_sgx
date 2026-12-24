@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# NOT RUN. The indexed operand's offset (l0-3) as a 4-bit field, in words that
+# differ in nothing but the offset. The compiler's temp-array reads give the
+# nearest pairs: a float array's element reads come from imae, not the operand.
+#   sh tools/usse2/fieldmap.sh MANIFEST off out/
+off=0 out/off0.txt 0
+off=4 out/off4.txt 0

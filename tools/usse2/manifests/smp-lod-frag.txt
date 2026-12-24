@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# A dependent read's lod mode (h8-9) on 6-word frames with the read at index
+# 1 (gen.py's smpc_* family, OUTDIR lab/smp/geno): none, bias, explicit lod.
+# The bias's frame holds its uniform in the lod source.
+lod=0 geno/smpc_use.txt 0x1
+lod=1 geno/smpc_bias.txt 0x1
+lod=2 geno/smpc_lodx.txt 0x1
