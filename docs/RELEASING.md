@@ -111,6 +111,21 @@ gh release delete v0.0.0-test --yes --cleanup-tag --repo The1TrueJoe/powervr_sgx
 git tag -d v0.0.0-test
 ```
 
+## Fixes for 0.3.x
+
+`release/v0.3` starts at the `v0.3.0` tag, and 0.3.x releases are tagged there. Every fix
+lands on `dev` first, so the next minor release has it. A fix that also belongs in 0.3.x gets
+the `backport v0.3` label, before or after it merges. Features and 0.4.0 work stay on `dev`.
+
+When a labeled pull request merges, `.github/workflows/backport.yml` cherry-picks its merge
+commit onto `release/v0.3` and opens a pull request titled `[v0.3] …`. Checks don't run on a
+pull request the workflow's token opens, so a maintainer closes and reopens it, then merges it
+once they pass. If the cherry-pick conflicts, the workflow opens an issue instead, and the fix
+is ported by hand.
+
+To release 0.3.x, rehearse and tag on `release/v0.3` as in the steps above, with
+`--ref release/v0.3`. Backports end when 0.4.0 ships: then remove the label and the workflow.
+
 ## One-time setup for the apt repository
 
 The repository is signed with a key that exists only for it. The workflow reads the
