@@ -37,6 +37,7 @@
 #define HT_HEADERS 0x200    /* the region headers, 12 bytes a tile, then the
                                triangles' objects and the tiles' streams */
 #define HT_MAX_COLORS 64   /* a frame's color programs */
+#define HT_ITER 0xff       /* a triangle's iterated color (ht_tri.color) */
 #define HT_MAX_TEXS 16      /* a frame's textures */
 #define HT_MAX_PROGS 16     /* a frame's compiled programs */
 #define HT_TILE_W 16
@@ -191,14 +192,19 @@ struct sgxws_ht {
       unsigned sets; /* prog: its vertices' coordinate sets, in set_data */
       unsigned sa, n_sa; /* prog: its secondary attributes' words, in sa_data */
       bool modulate; /* textured: the texel times argb */
+      uint8_t color; /* flat: its color's program (sgxws_ht_build), else HT_ITER */
       struct sgxws_ht_isp isp;
       uint16_t tx0, ty0, tx1, ty1;
+      unsigned n_bins; /* its tiles, in bins (sgxws_ht_build) */
    } *tris;
    unsigned n_tris, max_tris;
+   uint32_t *bins; /* the frame's triangles' tiles, in draw order */
+   unsigned max_bins;
    struct sgxws_ht_tex texs[HT_MAX_TEXS];
    unsigned n_texs;
    struct sgxws_ht_prog progs[HT_MAX_PROGS];
    unsigned n_progs;
+   unsigned last_tex, last_prog; /* the last triangle's, checked first */
    float *set_data; /* the compiled programs' triangles' coordinate sets */
    unsigned n_set_data, max_set_data;
    /* and their secondary attributes, a block a draw (16-byte aligned) */
@@ -272,6 +278,7 @@ sgxws_ht_fini(struct sgxws_ctx *c)
       if (h->pb_size[i])
          sgxws_bo_free(c->dev, &h->pb[i]);
    free(h->tris);
+   free(h->bins);
    free(h->set_data);
    free(h->sa_data);
    free(h->relocs);
@@ -517,6 +524,8 @@ sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyzw[3][4], const float uv[3][
 
    if (!h)
       return -ENOTSUP;
+   if (h->last_tex < h->n_texs && tex_eq(&h->texs[h->last_tex], tex))
+      k = h->last_tex;
    while (k < h->n_texs && !tex_eq(&h->texs[k], tex))
       k++;
    if (k == HT_MAX_TEXS) {
@@ -531,6 +540,7 @@ sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyzw[3][4], const float uv[3][
       return e;
    if (k == h->n_texs)
       h->texs[h->n_texs++] = *tex;
+   h->last_tex = k;
    t->tex = k;
    memcpy(t->uv, uv, sizeof(t->uv));
    if (rgba) {
@@ -668,6 +678,8 @@ sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyzw[3][4], const float *cons
 
    if (!h)
       return -ENOTSUP;
+   if (h->last_prog < h->n_progs && !memcmp(&h->progs[h->last_prog], p, sizeof(*p)))
+      k = h->last_prog;
    while (k < h->n_progs && memcmp(&h->progs[k], p, sizeof(*p)))
       k++;
    if (k == HT_MAX_PROGS) {
@@ -696,6 +708,7 @@ sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyzw[3][4], const float *cons
       return e;
    if (k == h->n_progs)
       h->progs[h->n_progs++] = *p;
+   h->last_prog = k;
    t->sa = sa_at;
    t->n_sa = n_sa;
    t->prog = k;
@@ -911,6 +924,65 @@ tri_isp(const struct sgxws_ht *h, const struct ht_tri *t)
    return t->tex >= 0 ? tex_isp(t->modulate) : HT_ISP;
 }
 
+/* The tiles a triangle goes in: its bounding box's, but for one over more
+ * than two tiles each way, those its edges leave out.  Edge functions on
+ * its vertex words (1/16 pixel, what the ISP rasterizes), each tile grown
+ * by a pixel; a tile is out when its corner farthest inside an edge is
+ * still outside it */
+static int
+tri_bins(struct sgxws_ht *h, struct ht_tri *t, unsigned nx, unsigned *n_bins)
+{
+   const unsigned w = t->tx1 - t->tx0 + 1, n = w * (t->ty1 - t->ty0 + 1);
+   int64_t a[3] = {0}, b[3] = {0}, c[3] = {0};
+   bool edges = w > 2 && t->ty1 - t->ty0 > 1;
+
+   if (*n_bins + n > h->max_bins) {
+      unsigned m = MAX2(4096, 2 * (*n_bins + n));
+      uint32_t *p = realloc(h->bins, m * sizeof(*p));
+
+      if (!p)
+         return -ENOMEM;
+      h->bins = p;
+      h->max_bins = m;
+   }
+   if (edges) {
+      int32_t x[3], y[3];
+
+      for (int i = 0; i < 3; i++)
+         x[i] = (int32_t)(t->v[i] >> 16) - 0x4000, y[i] = (int32_t)(t->v[i] & 0xffff) - 0x4000;
+
+      const int64_t area =
+         (int64_t)(x[1] - x[0]) * (y[2] - y[0]) - (int64_t)(x[2] - x[0]) * (y[1] - y[0]);
+
+      edges = area != 0;
+      for (int i = 0; edges && i < 3; i++) {
+         const int k = (i + 1) % 3;
+
+         /* E = a x + b y + c, >= 0 inside */
+         a[i] = y[i] - y[k], b[i] = x[k] - x[i];
+         c[i] = -(a[i] * x[i] + b[i] * y[i]);
+         if (area < 0)
+            a[i] = -a[i], b[i] = -b[i], c[i] = -c[i];
+      }
+   }
+   t->n_bins = 0;
+   for (unsigned ty = t->ty0; ty <= t->ty1; ty++) {
+      for (unsigned tx = t->tx0; tx <= t->tx1; tx++) {
+         bool out = false;
+
+         for (int i = 0; edges && i < 3 && !out; i++) {
+            const int64_t px = (int64_t)tx * 256 + (a[i] > 0 ? 256 + 16 : -16);
+            const int64_t py = (int64_t)ty * 256 + (b[i] > 0 ? 256 + 16 : -16);
+
+            out = a[i] * px + b[i] * py + c[i] < 0;
+         }
+         if (!out)
+            h->bins[(*n_bins)++] = ty * nx + tx, t->n_bins++;
+      }
+   }
+   return 0;
+}
+
 int
 sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
 {
@@ -926,6 +998,9 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    uint32_t prog_prims[HT_MAX_PROGS];
    unsigned n_colors = 0;
    int e, load = -1;
+   /* the test hook below (tools/isa/hwt530.py) */
+   const char *hwt = getenv("SGX_HT_HWT"), *hwt_temps = getenv("SGX_HT_HWT_TEMPS");
+   const unsigned hwt_n = hwt_temps ? atoi(hwt_temps) : 16;
 
    if (c->draws != h->n_tris) {
       mesa_logw("sgx: draws the GPU would shade aren't rendered on this core");
@@ -963,12 +1038,13 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       return -ENOMEM;
    }
    for (unsigned i = 0; i < h->n_tris; i++) {
-      const struct ht_tri *tri = &h->tris[i];
-
-      for (unsigned y = tri->ty0; y <= tri->ty1; y++)
-         for (unsigned x = tri->tx0; x <= tri->tx1; x++)
-            cnt[y * nx + x]++, n_entries++;
+      if ((e = tri_bins(h, &h->tris[i], nx, &n_entries))) {
+         free(cnt), free(at);
+         return e;
+      }
    }
+   for (unsigned i = 0; i < n_entries; i++)
+      cnt[h->bins[i]]++;
    uint32_t end = ALIGN_POT(HT_HEADERS + tiles * 12, HT_PAGE);
 
    for (unsigned i = 0; i < h->n_tris; i++) {
@@ -1009,18 +1085,22 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    sec[5] = HALT;
    sec_va = pds_put(c, sec, 1, 2, &sec_rows);
    for (unsigned i = 0; i <= h->n_tris; i++) {
-      const uint32_t *v = i ? h->tris[i - 1].argb : NULL;
+      struct ht_tri *tri = i ? &h->tris[i - 1] : NULL;
+      const uint32_t *v = tri ? tri->argb : NULL;
       uint32_t argb = i ? v[0] : h->clear_argb;
       uint32_t prim[4 * 3 + 4], code[2], use, prim_rows, prim_va;
       unsigned k = 0;
 
-      if (i && (h->tris[i - 1].tex >= 0 || h->tris[i - 1].prog >= 0))
+      if (tri && (tri->tex >= 0 || tri->prog >= 0))
          continue;
       while (k < n_colors && argbs[k] != argb)
          k++;
+      if (tri)
+         tri->color = k;
       if (k < n_colors && !(v && (v[1] != argb || v[2] != argb)))
          continue;
       if (v && (v[1] != argb || v[2] != argb || n_colors == HT_MAX_COLORS)) {
+         tri->color = HT_ITER;
          if (iter_prim)
             continue;
          memset(prim, 0, sizeof(prim));
@@ -1043,7 +1123,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       { /* a test hook (tools/isa/hwt530.py): SGX_HT_HWT=file of hex USE
          * words makes every flat object but the clear run that program,
          * with SGX_HT_HWT_TEMPS (16) registers (its pixel size, below) */
-         const char *hp = n_colors ? getenv("SGX_HT_HWT") : NULL;
+         const char *hp = n_colors ? hwt : NULL;
          static uint32_t hw[512];
          static unsigned hn;
          FILE *f;
@@ -1055,7 +1135,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          }
          if (hp && hn >= 2) {
             use = sgxws_usse_upload(c, false, hw, hn / 2, NULL, 0);
-            temps = getenv("SGX_HT_HWT_TEMPS") ? atoi(getenv("SGX_HT_HWT_TEMPS")) : 16;
+            temps = hwt_n;
          } else {
             use = sgxws_usse_upload(c, false, code, 1, NULL, 0);
          }
@@ -1158,7 +1238,9 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
 
    base = h->pb[c->slot].va;
    w = h->pb[c->slot].map;
-   memset(w, 0, end);
+   /* write-combined: zero only the fixed blocks (words below them all set,
+    * but padding the core doesn't read) */
+   memset(w, 0, HT_HEADERS);
    if (h->n_sa_data)
       memcpy(w + sa_at / 4, h->sa_data, h->n_sa_data * 4);
    for (unsigned i = 0; i < h->n_relocs; i++)
@@ -1233,18 +1315,16 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       unsigned k = 0;
 
       if (!iter && tri->prog < 0 && tri->tex < 0) {
-         while (k < n_colors && argbs[k] != tri->argb[0])
-            k++;
-         iter = k == n_colors;
+         k = tri->color;
+         iter = k == HT_ITER;
       }
       uint32_t pds[3] = {clear_pds[0], HT_OBJ_CTL | (iter ? 2 : 1), iter ? iter_prim : prims[k]};
 
       /* (the test hook's program: its registers, r0 up, come from the
        * object's pixel size on the SGX530, in fours; the DOUTU word's count
        * doesn't grant them, 2026-12-06) */
-      if (!iter && getenv("SGX_HT_HWT"))
-         pds[1] = (pds[1] & ~0x7fu) |
-                  (getenv("SGX_HT_HWT_TEMPS") ? atoi(getenv("SGX_HT_HWT_TEMPS")) : 16);
+      if (!iter && hwt)
+         pds[1] = (pds[1] & ~0x7fu) | hwt_n;
 
       if (tri->prog >= 0) {
          const struct sgxws_ht_prog *p = &h->progs[tri->prog];
@@ -1280,16 +1360,16 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       w[at[i] / 4 + 1] = clear_at;
       cnt[i] = 1;
    }
-   for (unsigned i = 0; i < h->n_tris; i++) {
+   for (unsigned i = 0, b = 0; i < h->n_tris; i++) {
       const struct ht_tri *tri = &h->tris[i];
+      const uint32_t word = HT_STREAM_OBJ(&tri->isp), isp_at = tri->obj / 4 + tri_isp(h, tri);
 
-      for (unsigned y = tri->ty0; y <= tri->ty1; y++)
-         for (unsigned x = tri->tx0; x <= tri->tx1; x++) {
-            uint32_t *st = ht_entry(w, at[y * nx + x], cnt[y * nx + x]++);
+      for (unsigned k = 0; k < tri->n_bins; k++, b++) {
+         uint32_t *st = ht_entry(w, at[h->bins[b]], cnt[h->bins[b]]++);
 
-            st[0] = HT_STREAM_OBJ(&tri->isp);
-            st[1] = tri->obj / 4 + tri_isp(h, tri);
-         }
+         st[0] = word;
+         st[1] = isp_at;
+      }
    }
    /* a region header per tile, at 8-pixel positions, grouped by macrotile
     * as the stock's render is (sgx530-3d-setup-cleanroom.md): the columns
@@ -1302,7 +1382,6 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    for (unsigned m = 0; m < 4; m++) {
       const unsigned x0 = m & 1 ? mx : 0, x1 = m & 1 ? nx : MIN2(mx, nx);
       const unsigned y0 = m & 2 ? my : 0, y1 = m & 2 ? ny : MIN2(my, ny);
-      uint32_t *r = NULL;
 
       for (unsigned y = y0; y < y1; y++)
          for (unsigned x = x0; x < x1; x++) {
@@ -1315,19 +1394,24 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
                w[at[i] / 4 + b * (HT_BLOCK / 4) + 14] = 0x80000000;
                w[at[i] / 4 + b * (HT_BLOCK / 4) + 15] = at[i] + (b + 1) * HT_BLOCK;
             }
-            w[at[i] / 4 + last * (HT_BLOCK / 4) +
-              ((cnt[i] - 1) % HT_BLOCK_ENTRIES + 1) * 2] = 0xc0000000;
-            r = w + HT_HEADERS / 4 + 3 * k++;
-            /* (macrotile m is the 4x4 grid's 0, 3, 12 or 15) */
+            uint32_t *end_entry = w + at[i] / 4 + last * (HT_BLOCK / 4) +
+                                  ((cnt[i] - 1) % HT_BLOCK_ENTRIES + 1) * 2;
+
+            /* (the PB isn't zeroed first: the end's second word too) */
+            end_entry[0] = 0xc0000000;
+            end_entry[1] = 0;
+            uint32_t *r = w + HT_HEADERS / 4 + 3 * k++;
+
+            /* (macrotile m is the 4x4 grid's 0, 3, 12 or 15; the flags
+             * set as written, no read back: the buffer is write-combined) */
             r[0] = x * (HT_TILE_W / 8) << 16 | y * (HT_TILE_H / 8) |
-                   ((m & 2) * 6 + (m & 1) * 3) << 12;
+                   ((m & 2) * 6 + (m & 1) * 3) << 12 |
+                   (y == y1 - 1 && x == x1 - 1 ? 0x10000000 : 0) |
+                   (k == tiles ? 0x80000000 : 0);
             r[1] = at[i];
             r[2] = 0;
          }
-      if (r)
-         r[0] |= 0x10000000;
    }
-   w[HT_HEADERS / 4 + 3 * (tiles - 1)] |= 0x80000000;
    free(cnt), free(at);
    sgxws_bo_cpu_written(&h->pb[c->slot]);
    if (c->dev->verbose)
