@@ -14,13 +14,17 @@ import os
 import subprocess
 import sys
 import tempfile
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools", "ukernel"))
 sys.path.insert(0, HERE)
 from emu import USSE, Mem, Regs  # noqa: E402
 from test_emu import patch_limm, CTLBLK, HOSTCTL, KCCBCTL  # noqa: E402
-from cores import sgx530 as C  # noqa: E402
+import build  # noqa: E402
+
+PROGRAM = build.program("sgx530")            # the sources, assembled for the SGX530
+C = types.SimpleNamespace(**PROGRAM.symbols)  # its symbols: registers, words, flags
 
 KCCB = 0x32000000
 KPD = 0x0abc0000             # the firmware PD: PD table slot 0
@@ -53,14 +57,14 @@ def load(core="sgx530"):
     return bytes(code), man
 
 
-def machine(code, initialised=True):
+def machine(code, initialized=True):
     mem, regs = Mem(), Regs()
     u = USSE(code, base=0x30000000, mem=mem, regs=regs)
     mem.wr(CTLBLK + 4 * C.SA_SELF, CTLBLK)
     mem.wr(CTLBLK + 4 * C.SA_HOSTCTL, HOSTCTL)
     mem.wr(CTLBLK + 4 * C.SA_KCCBCTL, KCCBCTL)
     mem.wr(CTLBLK + 4 * C.SA_KCCB, KCCB)
-    mem.wr(HOSTCTL + 4 * C.HC_INIT, 1 if initialised else 0)
+    mem.wr(HOSTCTL + 4 * C.HC_INIT, 1 if initialized else 0)
     for i in range(C.PD_TABLE_SLOTS):                 # unused slots hold the firmware PD
         mem.wr(PDTABLE + 4 * i, KPD)
     mem.wr(PDTABLE + 4 * SLOT, CPD)
@@ -96,12 +100,10 @@ def event(u, man, regs, status=0, steps=200000):
 def test_static(man):
     """no instruction of the image addresses a register the SGX530 lacks"""
     import re
-    os.environ["SGX_CORE"] = "sgx530"
-    import ukernel
-    assert ukernel.CORE_NAME == "sgx530"
+    assert PROGRAM.core == "sgx530"
     bad = []
-    for kind, text in ukernel.program().lines:
-        m = kind == "i" and re.match(r"(?:\(!?p\d\)\s*)?(str|ldr)\s.*#(\d+)", text)
+    for text in PROGRAM.text():
+        m = text and re.match(r"(?:\(!?p\d\)\s*)?(str|ldr)\s.*#(\d+)", text)
         if m and int(m.group(2)) * 4 in ABSENT:
             bad.append(f"{text} ({ABSENT[int(m.group(2)) * 4]})")
     assert not bad, "the SGX530 image names SGX545-only registers: " + "; ".join(bad)
@@ -112,7 +114,7 @@ def test_static(man):
 
 
 def test_init(code, man):
-    u, mem, regs = machine(code, initialised=False)
+    u, mem, regs = machine(code, initialized=False)
     regs.v[C.CR_BIF_DIR_LIST_BASE0] = KPD
     event(u, man, regs)
     assert mem.rd(HOSTCTL) == 1, "init must set ui32InitStatus"
@@ -127,7 +129,7 @@ def test_init(code, man):
 def test_stage1_named(code, man):
     """the first boot's paths stay on named registers: no SGX545 DPM writes at init"""
     runs = []
-    u, mem, regs = machine(code, initialised=False)
+    u, mem, regs = machine(code, initialized=False)
     event(u, man, regs)
     event(u, man, regs, status=C.EVENT_TIMER)
     runs.append(regs.log)
@@ -142,18 +144,6 @@ def test_stage1_named(code, man):
     assert not bad, "stage 1 touches unnamed registers: " + ", ".join(f"{a:#x}" for a in bad)
     print(f"  stage 1: only named registers ({len(STAGE1_NAMED)}), none of the host's "
           "EVENT_HOST_ENABLE/ENABLE2  OK")
-
-
-def man_text(core):
-    """a diagnostic image's instruction texts, by index"""
-    os.environ["SGX_CORE"] = core
-    import importlib
-    import ukernel
-    importlib.reload(ukernel)
-    out = [t for kind, t in ukernel.program().lines if kind in ("i", "patch", "raw")]
-    os.environ["SGX_CORE"] = "sgx530"
-    importlib.reload(ukernel)
-    return [t if isinstance(t, str) else "limm" for t in out]
 
 
 def test_getmiscinfo(code, man):
@@ -173,25 +163,41 @@ def test_getmiscinfo(code, man):
 
 
 def test_restore_pd(code, man):
-    """a command that leaves the core idle reaches raise_host_irq through
-    kick_end's idle path, which must put the firmware PD back"""
-    u, mem, regs = machine(code)
-    regs.v[C.CR_BIF_DIR_LIST_BASE0] = CPD             # a job's PD left in the list
-    queue(mem, C.CMD_GETMISCINFO, data1=MISC)
-    event(u, man, regs)
+    """a transfer's completion reaches raise_host_irq with the job's PD still
+    loaded, which must put the firmware PD back before the host IRQ. An idle
+    command raises nothing: no idle notice on the SGX530 (#380)"""
+    ctx, ccb, ccbctl = 0x3000f000, 0x32020000, 0x32021000
+
+    def xfer_done(pd):
+        u, mem, regs = machine(code)
+        regs.v[C.CR_BIF_DIR_LIST_BASE0] = pd
+        mem.wr(CTLBLK + 4 * C.SC_XFER, ctx)           # a transfer in flight
+        mem.wr(ctx + 4 * C.CTX_CCB, ccb)
+        mem.wr(ctx + 4 * C.CTX_CCBCTL, ccbctl)        # read offset 0, no status or dst sync
+        event(u, man, regs, status=0x40000)           # its 3D end
+        assert mem.rd(CTLBLK + 4 * C.SC_XFER) == 0, "the transfer must complete"
+        return regs
+
+    regs = xfer_done(CPD)                             # the job's PD left in the list
     assert regs.v[C.CR_BIF_DIR_LIST_BASE0] == KPD, "raise_host_irq must restore the firmware PD"
     ctl = [v for (op, a, v, pc) in regs.log if op == "str" and a == C.CR_BIF_CTRL]
     assert ctl == [C.BIF_CTRL_INVALDC, 0], f"the switch back needs an INVALDC pulse, got {ctl}"
     sw = [v for (op, a, v, pc) in regs.log if op == "str" and a == C.CR_EVENT_STATUS]
     assert sw == [C.SW_EVENT], sw
     # already on the firmware PD: no write, no invalidate
-    u, mem, regs = machine(code)
-    regs.v[C.CR_BIF_DIR_LIST_BASE0] = KPD
-    queue(mem, C.CMD_GETMISCINFO, data1=MISC)
-    event(u, man, regs)
+    regs = xfer_done(KPD)
     assert not [1 for (op, a, v, pc) in regs.log if op == "str" and
                 a in (C.CR_BIF_DIR_LIST_BASE0, C.CR_BIF_CTRL)], "a PD hit must not write the BIF"
-    print("  idle -> raise_host_irq: client PD -> firmware PD + INVALDC; none on a hit  OK")
+    # idle after a command: no ACTIVE_POWER, no host IRQ
+    u, mem, regs = machine(code)
+    queue(mem, C.CMD_GETMISCINFO, data1=MISC)
+    event(u, man, regs)
+    assert not mem.rd(HOSTCTL + 4 * C.HC_INTFLAGS) & C.EDM_INTERRUPT_ACTIVE_POWER, \
+        "no idle ACTIVE_POWER notice on the SGX530"
+    assert not [1 for (op, a, v, pc) in regs.log if op == "str" and a == C.CR_EVENT_STATUS], \
+        "an idle command must not raise the host IRQ"
+    print("  transfer done -> raise_host_irq: client PD -> firmware PD + INVALDC; none on a hit;"
+          " no idle notice  OK")
 
 
 def test_bounded_wait(code, man):

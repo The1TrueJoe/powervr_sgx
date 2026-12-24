@@ -20,7 +20,7 @@ static void job_test_intra_timeline(struct kunit *test)
 	u32 intra[2];
 	struct job_args ja = { .intra = intra };
 
-	/* A later point than any signalled: not this submit's to satisfy. */
+	/* A later point than any signaled: not this submit's to satisfy. */
 	KUNIT_EXPECT_FALSE(test, intra_waits(&ja, prev, 2, 5, 4));
 	KUNIT_EXPECT_EQ(test, ja.nintra, 0);
 	/* An earlier point: the job that signals past it, not the other handle's. */
@@ -32,7 +32,7 @@ static void job_test_intra_timeline(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, ja.nintra, 1);
 }
 
-static void job_test_intra_every_signaller(struct kunit *test)
+static void job_test_intra_every_signaler(struct kunit *test)
 {
 	struct pvrsgx_signal s0[] = { { .handle = 7, .point = 1 } };
 	struct pvrsgx_signal s1[] = { { .handle = 8 }, { .handle = 7, .point = 2 } };
@@ -43,7 +43,7 @@ static void job_test_intra_every_signaller(struct kunit *test)
 	u32 intra[2];
 	struct job_args ja = { .intra = intra };
 
-	/* Point 0 (a binary syncobj, or a timeline's latest): every signaller. */
+	/* Point 0 (a binary syncobj, or a timeline's latest): every signaler. */
 	KUNIT_EXPECT_TRUE(test, intra_waits(&ja, prev, 2, 7, 0));
 	KUNIT_EXPECT_EQ(test, ja.nintra, 2);
 	KUNIT_EXPECT_EQ(test, ja.intra[0], 0);
@@ -146,7 +146,7 @@ static void job_test_no_cpu_latency(struct kunit *test)
 
 static struct kunit_case pvrsgx_job_test_cases[] = {
 	KUNIT_CASE(job_test_intra_timeline),
-	KUNIT_CASE(job_test_intra_every_signaller),
+	KUNIT_CASE(job_test_intra_every_signaler),
 	KUNIT_CASE(job_test_completions),
 	KUNIT_CASE(job_test_account),
 	KUNIT_CASE(job_test_cpu_latency),

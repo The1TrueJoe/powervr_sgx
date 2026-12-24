@@ -60,7 +60,7 @@
  *   -M w0,w1,w2,w3[,ctl]   the end of tile DMAs these into pa0-pa3 (ctl default 0x80000003)
  *
  * Cases, 64x64 BGRA8888:
- *   clear    nothing  -> strided            every pixel the clear shader's colour
+ *   clear    nothing  -> strided            every pixel the clear shader's color
  * and from a CPU-written pattern:
  *   copy   strided  -> strided            exact copy
  *   up     strided  -> twiddled           (texture upload)
@@ -226,7 +226,7 @@ static uint32_t hpb_poke[128][2];
 static int hpb_npoke;
 /* -L (bring-up): the host PB covers every tile, each stream holding the one object */
 static int hpb_all_tiles;
-/* -q n (bring-up): the host-PB object's TSP words per vertex (default 2: 1.0 and the colour) */
+/* -q n (bring-up): the host-PB object's TSP words per vertex (default 2: 1.0 and the color) */
 static uint32_t hpb_tsp = 2;
 /* -x word (bring-up, SGX530): the textured primary program's DOUTI word (ds1[1]) */
 static uint32_t tex_douti;
@@ -264,8 +264,8 @@ static uint32_t clear_w = 64;
 static int event_at_0;
 static struct buf evb;
 
-/* phas.i #0, #0 [wait=7]; limm o0, #CLEAR_COLOUR [end] */
-static uint32_t CLEAR_COLOUR = 0xff00ff00u;
+/* phas.i #0, #0 [wait=7]; limm o0, #CLEAR_COLOR [end] */
+static uint32_t CLEAR_COLOR = 0xff00ff00u;
 static uint32_t clear_shader[4096] = { 0x00000000, 0xfa440700, 0x0000ff00, 0xfc27f181 };
 static uint32_t clear_words = 4;
 static int clear_user;	/* -S or -K given: the clear shader as given, on any core */
@@ -498,7 +498,7 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		w[0] = b.bg[0];			/* PDS: the clear's secondary, control, primary */
 		w[1] = b.bg[1];
 		w[2] = b.bg[2] + (obj_words ? 0x200 >> 4 : 0);	/* -o: the object's own program */
-		for (uint32_t i = 0; i < 3; i++) {	/* per vertex: 1.0, the colour, then zeros */
+		for (uint32_t i = 0; i < 3; i++) {	/* per vertex: 1.0, the color, then zeros */
 			w[3 + i * hpb_tsp] = 0x3f800000;
 			if (hpb_tsp > 1)
 				w[4 + i * hpb_tsp] = 0xff00ff00;
@@ -703,10 +703,10 @@ static uint32_t box(uint32_t x, uint32_t y)
 	return v;
 }
 
-static uint32_t clear_colour(uint32_t x, uint32_t y)
+static uint32_t clear_color(uint32_t x, uint32_t y)
 {
 	(void)x, (void)y;
-	return CLEAR_COLOUR;
+	return CLEAR_COLOR;
 }
 
 /*
@@ -933,7 +933,7 @@ int main(int argc, char **argv)
 			break;
 		}
 		case 'K':
-			CLEAR_COLOUR = 0x12345678;
+			CLEAR_COLOR = 0x12345678;
 			memcpy(clear_shader, clear_shader_k, sizeof(clear_shader_k));
 			clear_user = 1;
 			break;
@@ -1031,7 +1031,7 @@ int main(int argc, char **argv)
 		s_clr.w = s_clr.h = clear_w;
 		if (!copy_only) {
 			e = clear(&s_clr);
-			bad |= check("clear", e, &sb, clear_w, clear_w, 64, clear_colour);
+			bad |= check("clear", e, &sb, clear_w, clear_w, 64, clear_color);
 		}
 		if (clear_only)
 			continue;

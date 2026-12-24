@@ -22,5 +22,9 @@ core ID register; another driver ran on it. -->
 
 **Anything else we should know**
 
-Please read [CONTRIBUTING.md](../../CONTRIBUTING.md) first, especially the rule about
-vendor code and binaries.
+Please read [CONTRIBUTING.md](https://github.com/The1TrueJoe/powervr_sgx/blob/dev/CONTRIBUTING.md)
+first, especially the rule about vendor code and binaries.
+[docs/CORES.md](https://github.com/The1TrueJoe/powervr_sgx/blob/dev/docs/CORES.md) says how a
+core lands on `dev` (gated, as a bring-up core) and the bars it passes to become experimental
+and then supported. The stages are in
+[docs/porting/](https://github.com/The1TrueJoe/powervr_sgx/blob/dev/docs/porting/README.md).

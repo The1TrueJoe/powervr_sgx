@@ -17,10 +17,10 @@ GPU. Every stage is reported separately because they fail independently:
 | `eglCreateWindowSurface` | the WSEGL backend accepted /dev/fb0 |
 | `eglCreateContext` | services connected, microkernel accepted |
 | `glCompileShader` | libglslcompiler + libusc -- the USSE shader compiler |
-| `glDrawArrays` + `glReadPixels` | the SGX actually rasterised something |
+| `glDrawArrays` + `glReadPixels` | the SGX actually rasterized something |
 
-`GL_RENDERER` is the headline. If it names a PowerVR SGX and the centre pixel
-comes back the green the fragment shader writes -- not the clear colour --
+`GL_RENDERER` is the headline. If it names a PowerVR SGX and the center pixel
+comes back the green the fragment shader writes -- not the clear color --
 the GPU rendered it.
 
 Two things are needed to build it against Intel's blobs:

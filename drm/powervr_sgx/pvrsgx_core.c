@@ -236,7 +236,8 @@ static const struct pvrsgx_core_info cores[] = {
 		.name = "SGX545 1.0.14",
 		.core_rev = 0x0001000e,
 		.clock_hz = 400000000,
-		.fw_name = "powervr_sgx/sgx545_ukernel.bin",
+		.fw_name = "powervr_sgx/sgx545.usse",
+		.fw_legacy = "powervr_sgx/sgx545_ukernel.bin",
 	},
 	{
 		/*
@@ -248,7 +249,8 @@ static const struct pvrsgx_core_info cores[] = {
 		.name = "Intel Cedarview (SGX545 1.0.13)",
 		.core_rev = 0x0001000d,
 		.clock_hz = 400000000,
-		.fw_name = "powervr_sgx/sgx545_ukernel.bin",
+		.fw_name = "powervr_sgx/sgx545.usse",
+		.fw_legacy = "powervr_sgx/sgx545_ukernel.bin",
 		/*
 		 * A CPU in C4 while the GPU draws underruns the display FIFO
 		 * (PIPEBSTAT bit 31; the screen jumps sideways). intel_idle's
@@ -266,10 +268,14 @@ static const struct pvrsgx_core_info cores[] = {
 		.name = "TI OMAP3630 (SGX530 1.2.5)",
 		.core_rev = 0x00010205,
 		.clock_hz = 200000000,
-		.fw_name = "powervr_sgx/sgx530_ukernel.bin",
+		.fw_name = "powervr_sgx/sgx530.usse",
+		.fw_legacy = "powervr_sgx/sgx530_ukernel.bin",
 	},
 };
 
+MODULE_FIRMWARE("powervr_sgx/sgx545.usse");
+MODULE_FIRMWARE("powervr_sgx/sgx530.usse");
+/* The deprecated names, until the packages that install them are gone. */
 MODULE_FIRMWARE("powervr_sgx/sgx545_ukernel.bin");
 MODULE_FIRMWARE("powervr_sgx/sgx530_ukernel.bin");
 

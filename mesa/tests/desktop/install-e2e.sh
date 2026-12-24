@@ -30,17 +30,18 @@ desk() {   # TAG: desktop up, glxinfo -B, gears 6 s, a screenshot, down
 }
 
 step "0. start from Debian's Mesa only"
-inroot "dpkg -s mesa-sgx >/dev/null 2>&1 && apt-get remove -y mesa-sgx; dpkg -s sgx545-firmware >/dev/null 2>&1 && apt-get remove -y sgx545-firmware; true" > $O/0-clean.txt 2>&1
-inroot "dpkg -l | grep -E 'mesa-sgx|sgx545-firmware' || echo 'neither installed'"
+inroot "dpkg -s mesa-sgx >/dev/null 2>&1 && apt-get remove -y mesa-sgx; for p in sgx545-firmware powervr-sgx-firmware; do dpkg -s $p >/dev/null 2>&1 && apt-get remove -y $p; done; true" > $O/0-clean.txt 2>&1
+inroot "dpkg -l | grep -E 'mesa-sgx|sgx-firmware|sgx545-firmware' || echo 'neither installed'"
 
-step "3. firmware: apt install ./sgx545-firmware_*.deb"
+step "3. firmware: apt install ./powervr-sgx-firmware_*.deb"
 cp ${DEBS:-/root/e2e-debs}/*.deb $R/tmp/
-inroot "cd /tmp && apt-get install -y ./sgx545-firmware_*.deb" > $O/3-apt.txt 2>&1; echo "apt rc=$?"
+inroot "cd /tmp && apt-get install -y ./powervr-sgx-firmware_*.deb" > $O/3-apt.txt 2>&1; echo "apt rc=$?"
 tail -3 $O/3-apt.txt
-inroot "ls -l /lib/firmware/powervr_sgx/ && md5sum /lib/firmware/powervr_sgx/sgx545_ukernel.bin"
+inroot "ls -l /lib/firmware/powervr_sgx/ && md5sum /lib/firmware/powervr_sgx/sgx545.usse"
 # the box's own kernel loads from the box's /lib/firmware: load the file the package installed
-cp $F/sgx545_ukernel.bin $F/sgx545_ukernel-before-e2e.bin
-cp $R/lib/firmware/powervr_sgx/sgx545_ukernel.bin $F/sgx545_ukernel.bin
+rm -f $F/sgx545-before-e2e.usse
+[ -e $F/sgx545.usse ] && cp $F/sgx545.usse $F/sgx545-before-e2e.usse
+cp $R/lib/firmware/powervr_sgx/sgx545.usse $F/sgx545.usse
 D0=$(dmesg | wc -l)
 rmmod powervr_sgx; insmod /root/m3/k/modules/powervr_sgx.ko; sleep 2
 echo "-- check it: dmesg | grep powervr_sgx; ls /dev/dri"
@@ -50,20 +51,20 @@ ls /dev/dri
 step "4. Mesa: apt install ./mesa-sgx_*.deb"
 inroot "cd /tmp && apt-get install -y ./mesa-sgx_*.deb" > $O/4-apt.txt 2>&1; echo "apt rc=$?"
 tail -3 $O/4-apt.txt
-inroot "cat /etc/ld.so.conf.d/00-sgx.conf /etc/glvnd/egl_vendor.d/10_sgx.json; ldconfig -p | grep -m2 'libGLX_mesa\|libEGL_mesa'"
+inroot "cat /etc/glvnd/egl_vendor.d/10_sgx.json /usr/share/X11/xorg.conf.d/50-sgx.conf; ls -l /usr/lib/x86_64-linux-gnu/libGLX_sgx.so.0 /usr/lib/x86_64-linux-gnu/dri/ce5300_dri.so"
 echo "-- check it: glxinfo -B (desktop up)"
 desk with-sgx
 
 step "rollback: apt remove mesa-sgx"
 inroot "apt-get remove -y mesa-sgx" > $O/r-apt.txt 2>&1; echo "apt rc=$?"
 tail -2 $O/r-apt.txt
-inroot "ls /opt/sgx 2>&1 | head -2; ls /etc/ld.so.conf.d/00-sgx.conf 2>&1; ldconfig -p | grep -m2 'libGLX_mesa\|libEGL_mesa'"
+inroot "ls /opt/sgx 2>&1 | head -2; ls /etc/glvnd/egl_vendor.d/10_sgx.json /usr/lib/x86_64-linux-gnu/libGLX_sgx.so.0 2>&1"
 echo "-- Debian's Mesa back: glxinfo -B (desktop up)"
 desk after-remove
 
-step "rollback: apt remove sgx545-firmware"
-inroot "apt-get remove -y sgx545-firmware" > $O/rf-apt.txt 2>&1; echo "apt rc=$?"
+step "rollback: apt remove powervr-sgx-firmware"
+inroot "apt-get remove -y powervr-sgx-firmware" > $O/rf-apt.txt 2>&1; echo "apt rc=$?"
 inroot "ls /lib/firmware/powervr_sgx/ 2>&1"
 rm -f $R/tmp/*.deb
-cp $F/sgx545_ukernel-before-e2e.bin $F/sgx545_ukernel.bin
+if [ -e $F/sgx545-before-e2e.usse ]; then mv $F/sgx545-before-e2e.usse $F/sgx545.usse; else rm -f $F/sgx545.usse; fi
 echo; echo "######## done"

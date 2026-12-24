@@ -147,15 +147,15 @@ the old buffer, so complete such a flip at once.
  			      struct drm_pending_vblank_event *event,
 --- a/drivers/gpu/drm/gma500/psb_intel_display.c
 +++ b/drivers/gpu/drm/gma500/psb_intel_display.c
-@@ -495,6 +495,8 @@ void psb_intel_crtc_init(struct drm_device *dev, int pipe,
- 	}
- 
- 	drm_crtc_init(dev, &gma_crtc->base, &gma_crtc_funcs);
-+	drm_flip_work_init(&gma_crtc->flip_unpin, "gma500 flip unpin",
-+			   gma_crtc_flip_unpin);
+@@ -498,6 +498,8 @@ void psb_intel_crtc_init(struct drm_device *dev, int pipe,
  
  	/* Set the CRTC clock functions from chip specific data */
  	gma_crtc->clock_funcs = dev_priv->ops->clock_funcs;
++	drm_flip_work_init(&gma_crtc->flip_unpin, "gma500 flip unpin",
++			   gma_crtc_flip_unpin);
+ 
+ 	drm_mode_crtc_set_gamma_size(&gma_crtc->base, 256);
+ 	gma_crtc->pipe = pipe;
 --- a/drivers/gpu/drm/gma500/psb_intel_drv.h
 +++ b/drivers/gpu/drm/gma500/psb_intel_drv.h
 @@ -10,6 +10,7 @@

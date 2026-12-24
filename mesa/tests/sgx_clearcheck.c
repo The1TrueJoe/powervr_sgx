@@ -4,7 +4,7 @@
  */
 
 /*
- * sgx_clearcheck: glClear a GLES2 pbuffer to a few colours and read every
+ * sgx_clearcheck: glClear a GLES2 pbuffer to a few colors and read every
  * pixel back.  Exit 0 when all are right.
  *
  *   sgx_clearcheck [W H]   (default 64 64)
@@ -16,7 +16,7 @@
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 
-static const float colours[][4] = {
+static const float colors[][4] = {
    {0.0f, 1.0f, 0.0f, 1.0f},
    {1.0f, 0.0f, 0.0f, 1.0f},
    {0.2f, 0.4f, 0.6f, 0.8f},
@@ -59,8 +59,8 @@ main(int argc, char **argv)
    }
    printf("%s, %dx%d\n", (const char *)glGetString(GL_RENDERER), w, h);
 
-   for (unsigned c = 0; c < sizeof(colours) / sizeof(colours[0]); c++) {
-      const float *k = colours[c];
+   for (unsigned c = 0; c < sizeof(colors) / sizeof(colors[0]); c++) {
+      const float *k = colors[c];
       unsigned char want[4] = {u8(k[0]), u8(k[1]), u8(k[2]), u8(k[3])};
       int bad = 0, first = -1;
 

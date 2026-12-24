@@ -44,6 +44,19 @@ struct pvrsgx_bo {
 	 * no @import_map.
 	 */
 	bool import_dma_sync;
+	/**
+	 * @fault_next: The page after the last a CPU fault mapped (resv lock).
+	 * A fault there doubles @fault_pages, any other starts it over.
+	 */
+	pgoff_t fault_next;
+	/** @fault_pages: Pages the last CPU fault mapped (resv lock). */
+	unsigned int fault_pages;
+	/**
+	 * @vmaps: A pooled object's kernel mappings (resv lock). A pooled object
+	 * keeps its pages, sg table and mapping in @base's fields, but no shmem
+	 * helper ever sees it (pvrsgx_gem.c).
+	 */
+	unsigned int vmaps;
 };
 
 static inline struct pvrsgx_bo *to_pvrsgx_bo(struct drm_gem_object *obj)
@@ -54,5 +67,8 @@ static inline struct pvrsgx_bo *to_pvrsgx_bo(struct drm_gem_object *obj)
 struct drm_gem_object *pvrsgx_gem_create_object(struct drm_device *drm, size_t size);
 int pvrsgx_ioctl_create_bo(struct drm_device *drm, void *data, struct drm_file *file);
 int pvrsgx_ioctl_get_bo_mmap_offset(struct drm_device *drm, void *data, struct drm_file *file);
+struct sg_table *pvrsgx_gem_get_pages_sgt(struct drm_gem_object *obj);
+int pvrsgx_gem_vmap_locked(struct drm_gem_object *obj, struct iosys_map *map);
+void pvrsgx_gem_vunmap_locked(struct drm_gem_object *obj, struct iosys_map *map);
 
 #endif /* PVRSGX_GEM_H */

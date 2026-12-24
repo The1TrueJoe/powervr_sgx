@@ -15,7 +15,7 @@
  *   stream   1024 draws a frame, each from a buffer given new data first
  *            (glBufferData, GL_STREAM_DRAW: arrays and 16-bit indices), the
  *            polygon offset changed every 8 draws so the frame is submitted
- *            mid-draw; every cell's colour checked
+ *            mid-draw; every cell's color checked
  *   blit     an FBO with an RGBA8 and a 24-bit depth texture blitted to the
  *            default framebuffer, straight and flipped (ioquake3's
  *            renderer_opengl2 and wined3d present their frames that way)
@@ -29,7 +29,7 @@
  *            (glamor's window-border pieces, issue #13)
  *   subimg   a sampled 128x128 texture updated by rows and small rectangles
  *            between draws, every texel checked; the time an update takes
- *   drawbuffers2  four colour buffers, a colour mask each for a clear and a
+ *   drawbuffers2  four color buffers, a color mask each for a clear and a
  *            draw, blending on one: GL_EXT_draw_buffers2, ARB_draw_buffers_blend
  *   copyx    an RGB FBO, and then the default framebuffer, green with alpha 0
  *            written, copied into an RGBA texture with glCopyTexSubImage2D and
@@ -171,9 +171,9 @@ program(const char *vs, const char *fs)
 /* the FBO's size (blitnpot changes it) */
 static int fbw = S, fbh = S;
 
-/* a 64x64 RGBA8 colour texture (and a 24-bit depth one) as the FBO's */
+/* a 64x64 RGBA8 color texture (and a 24-bit depth one) as the FBO's */
 static GLuint
-fbo(GLuint *colour, bool depth)
+fbo(GLuint *color, bool depth)
 {
    GLuint fb, t[2];
 
@@ -198,8 +198,8 @@ fbo(GLuint *colour, bool depth)
    }
    if (glCheckFramebufferStatus_(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
       printf("framebuffer incomplete\n");
-   if (colour)
-      *colour = t[0];
+   if (color)
+      *color = t[0];
    glViewport_(0, 0, fbw, fbh);
    return fb;
 }
@@ -286,7 +286,7 @@ check(const char *part, void (*want)(unsigned x, unsigned y, float c[4]),
    return bad;
 }
 
-/* the 8x8 texel a 64x64 pixel's centre falls in, moved by (dx, dy) and
+/* the 8x8 texel a 64x64 pixel's center falls in, moved by (dx, dy) and
  * clamped to the edge */
 static void
 tap(unsigned k, unsigned x, unsigned y, int dx, int dy, float acc[4])
@@ -298,7 +298,7 @@ tap(unsigned k, unsigned x, unsigned y, int dx, int dy, float acc[4])
       acc[i] += c[i];
 }
 
-/* box16: taps at texel offsets -1..2 in x and y (texel centres) */
+/* box16: taps at texel offsets -1..2 in x and y (texel centers) */
 static void
 want_box16(unsigned x, unsigned y, float c[4])
 {
@@ -438,12 +438,12 @@ tex3d(void)
    }
 }
 
-/* stream: cell i of a 32x32 grid (2x2 pixels), frame f's colour */
+/* stream: cell i of a 32x32 grid (2x2 pixels), frame f's color */
 #define CELLS 32
 static unsigned stream_frame;
 
 static void
-cell_colour(unsigned i, unsigned f, unsigned char c[4])
+cell_color(unsigned i, unsigned f, unsigned char c[4])
 {
    c[0] = (i * 37 + f * 11) & 0xff;
    c[1] = (i * 13 + f * 29) & 0xff;
@@ -456,7 +456,7 @@ want_stream(unsigned x, unsigned y, float c[4])
 {
    unsigned char u[4];
 
-   cell_colour((y / 2) * CELLS + x / 2, stream_frame, u);
+   cell_color((y / 2) * CELLS + x / 2, stream_frame, u);
    for (unsigned k = 0; k < 4; k++)
       c[k] = u[k];
 }
@@ -501,7 +501,7 @@ stream(void)
                                 {x1, y0}, {x1, y1}, {x0, y1}};
          unsigned char c[4];
 
-         cell_colour(i, f, c);
+         cell_color(i, f, c);
          memset(v, 0, sizeof(v));
          for (unsigned k = 0; k < 6; k++) {
             v[k].x = q[k][0];
@@ -542,7 +542,7 @@ stream(void)
    result("stream", bad, S * S * 4);
 }
 
-/* blit: the FBO holds a 4-colour quadrant pattern (drawn with depth) */
+/* blit: the FBO holds a 4-color quadrant pattern (drawn with depth) */
 static unsigned blit_flip;
 
 static void
@@ -722,7 +722,7 @@ blitnpot(void)
 /* npot: a 60x44 texture (NPOT: laid out linear) sampled over the 64x64
  * target, plainly (the PDS samples) and at a computed coordinate (smp in the
  * program, as u_blitter's explicit-LOD read is), NEAREST: the texel each
- * pixel centre falls in */
+ * pixel center falls in */
 #define NW 60
 #define NH 44
 
@@ -1049,7 +1049,7 @@ bigfbo(void)
    fbw = fbh = S;
 }
 
-/* drawbuffers2: four colour buffers, each with its own colour mask
+/* drawbuffers2: four color buffers, each with its own color mask
  * (glColorMaskIndexedEXT, GL_EXT_draw_buffers2) for a clear and a draw, and
  * blending on the last one only (glEnableIndexedEXT, glBlendFunciARB): every
  * channel of every buffer checked (Portal and other Source games, issue #5) */

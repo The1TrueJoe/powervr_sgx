@@ -1,0 +1,534 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Joseph Telaak
+"""powervr-sgx-detect: which PowerVR SGX this machine has, and what to install.
+
+It reads the PCI IDs and device tree compatibles, names the chip, its core and
+the core's tier, and says what is installed, what is missing and why. It only
+reads; it changes nothing and needs no root.
+
+    powervr-sgx-detect [--json] [--data FILE] [--root DIR]
+
+It ships in powervr-sgx-firmware, and runs without installing anything:
+
+    curl -fsSL https://raw.githubusercontent.com/The1TrueJoe/powervr_sgx/main/tools/detect/powervr-sgx-detect | python3
+
+The chips, cores and families come from docs/data/cores.json: beside the
+script in a checkout, /usr/share/powervr-sgx/cores.json when installed, or
+fetched from GitHub. Exit status: 0 all set, 1 something to do, 2 no SGX found,
+3 an SGX that nothing here drives yet.
+"""
+
+import gzip
+import json
+import os
+import re
+import sys
+
+DATA_URL = "https://raw.githubusercontent.com/The1TrueJoe/powervr_sgx/main/docs/data/cores.json"
+MIN_KERNEL = (7, 1)
+# trixie-backports' kernel package per architecture; Debian 13 has no i386 kernel
+BACKPORTS_FLAVOR = {"armhf": "armmp"}
+KERNEL_HELPERS = ["DRM_GPUVM", "DRM_EXEC", "DRM_SCHED", "DRM_GEM_SHMEM_HELPER"]
+REPO_HOST = "telaak.dev/powervr_sgx"
+
+
+class System:
+    """The machine, read through ROOT (/ normally; a fake tree in the tests)."""
+
+    def __init__(self, root="/"):
+        self.root = root
+
+    def path(self, p):
+        return os.path.join(self.root, p.lstrip("/"))
+
+    def read(self, p, mode="r"):
+        try:
+            with open(self.path(p), mode) as f:
+                return f.read()
+        except OSError:
+            return None
+
+    def exists(self, p):
+        return os.path.lexists(self.path(p))
+
+    def listdir(self, p):
+        try:
+            return sorted(os.listdir(self.path(p)))
+        except OSError:
+            return []
+
+    def link_name(self, p):
+        try:
+            return os.path.basename(os.readlink(self.path(p)))
+        except OSError:
+            return None
+
+    # --- hardware ---
+
+    def pci_devices(self):
+        out = []
+        for d in self.listdir("/sys/bus/pci/devices"):
+            base = "/sys/bus/pci/devices/" + d
+            v, dev = self.read(base + "/vendor"), self.read(base + "/device")
+            if v and dev:
+                out.append({
+                    "slot": d,
+                    "id": "%04x:%04x" % (int(v, 16), int(dev, 16)),
+                    "driver": self.link_name(base + "/driver"),
+                })
+        return out
+
+    def dt_compatibles(self):
+        """Every node's compatible strings, by node path."""
+        out = {}
+        top = None
+        for t in ("/sys/firmware/devicetree/base", "/proc/device-tree"):
+            if self.exists(t):
+                top = t
+                break
+        if not top:
+            return out
+        for dirpath, dirs, files in os.walk(self.path(top)):
+            dirs.sort()
+            if "compatible" in files:
+                try:
+                    with open(os.path.join(dirpath, "compatible"), "rb") as f:
+                        raw = f.read()
+                except OSError:
+                    continue
+                node = "/" + os.path.relpath(dirpath, self.path(top)).replace(os.sep, "/")
+                out[node.rstrip("/.") or "/"] = [s.decode("ascii", "replace") for s in raw.split(b"\0") if s]
+        return out
+
+    def cpu_flags(self):
+        info = self.read("/proc/cpuinfo") or ""
+        m = re.search(r"^flags\s*:\s*(.*)$", info, re.M)
+        return set(m.group(1).split()) if m else set()
+
+    # --- kernel ---
+
+    def kernel_release(self):
+        r = self.read("/proc/sys/kernel/osrelease")
+        return r.strip() if r else os.uname().release
+
+    def kernel_config(self, rel):
+        txt = self.read("/boot/config-" + rel)
+        if txt is None:
+            raw = self.read("/proc/config.gz", "rb")
+            if raw:
+                try:
+                    txt = gzip.decompress(raw).decode("utf-8", "replace")
+                except (OSError, EOFError):
+                    txt = None
+        if txt is None:
+            return None
+        cfg = {}
+        for line in txt.splitlines():
+            m = re.match(r"^CONFIG_(\w+)=(.*)$", line)
+            if m:
+                cfg[m.group(1)] = m.group(2)
+        return cfg
+
+    def module_aliases(self, rel):
+        txt = self.read("/lib/modules/%s/modules.alias" % rel) or ""
+        return [l.split()[1] for l in txt.splitlines()
+                if l.startswith("alias ") and l.rstrip().endswith(" powervr_sgx")]
+
+    def module_file(self, rel):
+        """Where this kernel's powervr_sgx is: a .ko path, "builtin", or None."""
+        builtin = self.read("/lib/modules/%s/modules.builtin" % rel) or ""
+        if re.search(r"(^|/)powervr_sgx\.ko$", builtin, re.M):
+            return "builtin"
+        top = self.path("/lib/modules/" + rel)
+        for dirpath, dirs, files in os.walk(top):
+            dirs.sort()
+            for f in sorted(files):
+                if re.match(r"^powervr_sgx\.ko(\.\w+)?$", f):
+                    return "/" + os.path.relpath(os.path.join(dirpath, f), self.root)
+        return None
+
+    def loaded_modules(self):
+        txt = self.read("/proc/modules") or ""
+        mods = {l.split()[0] for l in txt.splitlines() if l.strip()}
+        for m in ("powervr_sgx", "gma500_gfx", "pvrsrvkm"):
+            if self.exists("/sys/module/%s/initstate" % m) or self.exists("/sys/module/%s/parameters" % m):
+                mods.add(m)
+        return mods
+
+    def module_param(self, name):
+        v = self.read("/sys/module/powervr_sgx/parameters/" + name)
+        return v.strip() if v is not None else None
+
+    def aux_devices(self):
+        """gma500's published SGX: (name, its driver or None)."""
+        return [(d, self.link_name("/sys/bus/auxiliary/devices/%s/driver" % d))
+                for d in self.listdir("/sys/bus/auxiliary/devices") if d.startswith("gma500_gfx.sgx")]
+
+    def render_nodes(self):
+        """renderD nodes whose driver is powervr_sgx."""
+        return [n for n in self.listdir("/sys/class/drm")
+                if n.startswith("renderD") and self.link_name("/sys/class/drm/%s/device/driver" % n) == "powervr_sgx"]
+
+    def platform_drivers(self):
+        """DT nodes bound to powervr_sgx, by their of_node path."""
+        out = []
+        for d in self.listdir("/sys/bus/platform/drivers/powervr_sgx"):
+            if d not in ("bind", "unbind", "uevent", "module", "new_id", "remove_id"):
+                out.append(d)
+        return out
+
+    def firmware(self, names):
+        for base in ("/lib/firmware/updates", "/lib/firmware", "/usr/lib/firmware"):
+            for n in names:
+                if self.exists(base + "/" + n):
+                    return base + "/" + n
+        return None
+
+    # --- packages ---
+
+    def packages(self):
+        """Installed Debian packages: name (and name:arch) -> version."""
+        txt = self.read("/var/lib/dpkg/status")
+        if txt is None:
+            return None
+        out = {}
+        for block in txt.split("\n\n"):
+            f = dict(re.findall(r"^([A-Za-z-]+): ?(.*)$", block, re.M))
+            if f.get("Status", "").endswith(" installed") and "Package" in f:
+                out.setdefault(f["Package"], f.get("Version", ""))
+                out[f["Package"] + ":" + f.get("Architecture", "")] = f.get("Version", "")
+        return out
+
+    def dkms_versions(self):
+        return self.listdir("/var/lib/dkms/powervr_sgx")
+
+    def repo_configured(self):
+        texts = [self.read("/etc/apt/sources.list") or ""]
+        texts += [self.read("/etc/apt/sources.list.d/" + f) or "" for f in self.listdir("/etc/apt/sources.list.d")]
+        return any(REPO_HOST in t for t in texts)
+
+    def backports_configured(self):
+        texts = [self.read("/etc/apt/sources.list") or ""]
+        texts += [self.read("/etc/apt/sources.list.d/" + f) or "" for f in self.listdir("/etc/apt/sources.list.d")]
+        return any("trixie-backports" in t for t in texts)
+
+    def dpkg_arch(self):
+        a = self.read("/var/lib/dpkg/arch")
+        m = os.uname().machine
+        guess = {"x86_64": "amd64", "i686": "i386", "i586": "i386", "i386": "i386",
+                 "armv7l": "armhf", "aarch64": "arm64"}.get(m, m)
+        return a.split()[0] if a and a.split() else guess
+
+
+def load_data(path=None):
+    if path:
+        if not os.path.isfile(path):
+            sys.exit("powervr-sgx-detect: %s: no such file" % path)
+        with open(path) as f:
+            return json.load(f)
+    here = os.path.dirname(os.path.abspath(sys.argv[0])) if sys.argv and sys.argv[0] not in ("", "-") else None
+    tries = [os.environ.get("POWERVR_SGX_CORES")]
+    if here:
+        tries += [os.path.join(here, "..", "..", "docs", "data", "cores.json"),
+                  os.path.join(here, "..", "share", "powervr-sgx", "cores.json")]
+    tries.append("/usr/share/powervr-sgx/cores.json")
+    for p in tries:
+        if p and os.path.isfile(p):
+            with open(p) as f:
+                return json.load(f)
+    import urllib.request
+    try:
+        with urllib.request.urlopen(DATA_URL, timeout=15) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except Exception as e:  # noqa: BLE001 - any failure means the same here
+        sys.exit("powervr-sgx-detect: no cores.json here, and fetching it failed (%s)" % e)
+
+
+def pci_match(pattern, dev_id):
+    vend, dev = pattern.split(":")
+    v, d = dev_id.split(":")
+    if v != vend:
+        return False
+    if "-" in dev:
+        lo, hi = dev.split("-")
+        return int(lo, 16) <= int(d, 16) <= int(hi, 16)
+    return d == dev
+
+
+def kver(rel):
+    m = re.match(r"^(\d+)\.(\d+)", rel)
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
+def plain(md):
+    """Markdown to terminal text."""
+    md = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1", md)
+    return md.replace("`", "").replace("**", "")
+
+
+def find_gpus(sysm, data):
+    found = []
+    pci = sysm.pci_devices()
+    for chip in data["chips"]:
+        for pat in chip.get("pci", []):
+            for p in pci:
+                if pci_match(pat, p["id"]):
+                    found.append({"chip": chip, "where": "PCI %s [%s]" % (p["slot"], p["id"]), "pci": p})
+    compat = sysm.dt_compatibles()
+    for chip in data["chips"]:
+        for c in chip.get("dt", []):
+            for node, strs in compat.items():
+                if c in strs:
+                    found.append({"chip": chip, "where": "device tree %s (%s)" % (node, c), "node": node})
+    return found
+
+
+def examine(sysm, data, gpu):
+    """What is there and what is missing for one GPU: a report dict."""
+    chip = gpu["chip"]
+    cores = {c["id"]: c for c in data["cores"]}
+    families = {f["id"]: f for f in data["families"]}
+    core = cores[chip["core"]]
+    fam = families.get(chip.get("family") or "")
+    site = data.get("site", "")
+    rel = sysm.kernel_release()
+    cfg = sysm.kernel_config(rel)
+    pkgs = sysm.packages()
+    arch = sysm.dpkg_arch()
+    loaded = sysm.loaded_modules()
+    mod = sysm.module_file(rel)
+    aliases = sysm.module_aliases(rel)
+    # Does this kernel's powervr_sgx handle this chip? None: can't tell.
+    alias = chip.get("alias")
+    if mod == "builtin":
+        handles = cfg.get(chip.get("needs", ""), "n") in ("y", "m") if cfg is not None else None
+    elif not aliases or not alias:
+        handles = None
+    else:
+        handles = any(a.startswith(alias.rstrip("*")) for a in aliases)
+
+    r = {
+        "chip": chip["name"],
+        "devices": chip.get("devices", ""),
+        "where": gpu["where"],
+        "core": core["name"],
+        "tier": core["tier"],
+        "tier_meaning": data.get("tiers", {}).get(core["tier"], ""),
+        "tested": chip.get("tested", False),
+        "family": fam["title"] if fam else None,
+        "page": "%s/docs/devices/%s/" % (site, fam["id"]) if fam else None,
+        "kernel": rel,
+        "arch": arch,
+        "facts": [],
+        "problems": [],
+        "steps": [],
+        "options": [],
+        "state": "action",
+    }
+    facts, problems, steps = r["facts"], r["problems"], r["steps"]
+
+    if core["tier"] in ("bring-up", "wanted") or core.get("pending") or not fam or not fam.get("kernel") or fam["kernel"] == "none":
+        r["state"] = "unsupported"
+        if core.get("pending"):
+            problems.append(plain(core["pending"]))
+        elif core["tier"] == "wanted":
+            problems.append("Nobody has started on the %s yet. If you have one and can test, open a \"New SGX core\" issue." % core["name"])
+        elif not fam:
+            problems.append("This chip has a %s, but nobody has tried it yet. If you can test, please open an issue." % core["name"])
+        if fam and fam.get("note"):
+            facts.append(plain(fam["note"]))
+        return r
+
+    # The driver: bound to this GPU?
+    bound = False
+    if "pci" in gpu and gpu["pci"]["driver"] == "powervr_sgx":
+        bound = True
+    if fam["kernel"] == "sgx-kernel":
+        aux = sysm.aux_devices()
+        if any(drv == "powervr_sgx" for _, drv in aux):
+            bound = True
+    if "node" in gpu and sysm.platform_drivers():
+        bound = True
+    nodes = sysm.render_nodes()
+    fw = sysm.firmware(core["firmware"])
+
+    if bound:
+        facts.append("powervr_sgx drives this GPU%s." % (" (/dev/dri/%s)" % nodes[0] if nodes else ""))
+    elif "powervr_sgx" in loaded:
+        facts.append("powervr_sgx is loaded, but hasn't taken this GPU.")
+    if fw:
+        facts.append("Firmware: %s." % fw)
+    else:
+        problems.append("The GPU firmware (%s) isn't installed." % " or ".join(core["firmware"][:1] or ["none"]))
+
+    if pkgs is not None:
+        mesa = [k for k in pkgs if k.startswith("mesa-sgx:")]
+        if mesa:
+            facts.append("Mesa: " + ", ".join("%s %s" % (k, pkgs[k]) for k in sorted(mesa)) + ".")
+        else:
+            problems.append("mesa-sgx (Mesa with the sgx driver) isn't installed.")
+        if "pvrsrvkm" in loaded:
+            problems.append("The old vendor driver pvrsrvkm is loaded and holds the GPU. Block it: "
+                            "echo 'blacklist pvrsrvkm' | sudo tee /etc/modprobe.d/sgx-no-pvrsrvkm.conf")
+
+    # The kernel piece.
+    kernel_ok = mod is not None and handles is not False
+    if fam["kernel"] == "sgx-kernel":
+        sgx_kernels = sorted(k for k in (pkgs or {}) if re.match(r"^linux-image-[\d.]+-sgx$", k))
+        aux = sysm.aux_devices()
+        if mod and handles is False:
+            problems.append("This kernel's powervr_sgx was built without DRM_POWERVR_SGX_GMA500, so it can't reach "
+                            "the GPU behind gma500.")
+        if "gma500_gfx" in loaded and not aux:
+            problems.append("gma500 is running without our change that hands the GPU over (no gma500_gfx.sgx "
+                            "device): %s is Debian's kernel, or another without it." % rel)
+        if not kernel_ok and sgx_kernels and not rel.endswith("-sgx"):
+            problems.append("%s is installed but not running: restart and pick it in the boot menu." % sgx_kernels[-1])
+        elif not kernel_ok and not sgx_kernels:
+            problems.append("This machine needs our kernel package (linux-image-*-sgx): Debian's kernel lacks "
+                            "the gma500 change.")
+        flags = sysm.cpu_flags()
+        if flags and "lm" not in flags:
+            facts.append("The CPU's 64-bit mode is off (no lm flag): use the i386 packages. Debian 13 has no 32-bit "
+                         "installer; see \"Cedarview without 64-bit mode\" in docs/INSTALL.md.")
+            if "pae" not in flags:
+                problems.append("The CPU reports no PAE, which our 32-bit kernel needs.")
+    else:
+        if kver(rel) < MIN_KERNEL:
+            need = "The kernel is %s; the driver needs Linux %d.%d or newer" % ((rel,) + MIN_KERNEL)
+            if arch == "i386":
+                problems.append(need + ". Debian 13 has no 32-bit kernel: build one (%s/docs/devices/%s/), "
+                                "with its headers, then restart." % (site, fam["id"]))
+            else:
+                problems.append(need + ": install the trixie-backports kernel (sudo apt install -t trixie-backports "
+                                "linux-image-%s linux-headers-%s) or your board's own, then restart. Debian 13's "
+                                "own kernel is 6.12." % ((BACKPORTS_FLAVOR.get(arch, arch),) * 2))
+        if cfg is not None:
+            missing = [k for k in KERNEL_HELPERS if cfg.get(k) not in ("y", "m")]
+            if missing:
+                problems.append("This kernel lacks the helpers the driver uses: %s. They are selected by other GPU "
+                                "drivers (xe, nouveau, panfrost); a distribution kernel has them." %
+                                ", ".join("CONFIG_" + k for k in missing))
+            if chip.get("needs") == "DRM_POWERVR_SGX_OF" and cfg.get("OF") != "y":
+                problems.append("This kernel has no device tree support (CONFIG_OF).")
+        if mod and handles is False:
+            what = chip.get("needs", "DRM_POWERVR_SGX")
+            problems.append("This kernel's powervr_sgx (%s) doesn't handle this chip: it was built without %s." % (
+                mod, what))
+        if not mod:
+            dk = sysm.dkms_versions()
+            if dk:
+                problems.append("powervr-sgx-dkms (%s) is installed but not built for %s. Install that kernel's "
+                                "headers (linux-headers-%s), then: sudo dkms autoinstall" % (", ".join(dk), rel, rel))
+
+    # Experimental cores: the module option.
+    for opt in core.get("options", []):
+        cur = sysm.module_param(opt["name"])
+        want = opt["value"] in ("1", "Y", "y")
+        on = cur in ("1", "Y", "y") if want else cur == opt["value"]
+        r["options"].append({"name": opt["name"], "value": opt["value"], "set": on, "meaning": opt["meaning"]})
+        if not on:
+            problems.append("The %s is experimental: the driver leaves it alone unless you load powervr_sgx with "
+                            "%s=%s." % (core["name"], opt["name"], opt["value"]))
+
+    # What to do.
+    if not problems and bound and nodes:
+        r["state"] = "ok"
+        return r
+    apt = fam.get("apt")
+    if apt and arch in fam["arch"]:
+        no_mesa = pkgs is not None and not any(k.startswith("mesa-sgx:") for k in pkgs)
+        if no_mesa or not fw or not kernel_ok:
+            if not sysm.repo_configured():
+                steps.append("Add the powervr_sgx apt repository (key and source): %s/install/#the-apt-repository" % site)
+                steps.append("sudo apt update")
+            if fam["kernel"] == "dkms" and kver(rel) < MIN_KERNEL and arch == "i386":
+                steps.append("Build and install Linux %d.%d or newer with its headers: %s/docs/devices/%s/"
+                             % (MIN_KERNEL + (site, fam["id"])))
+            elif fam["kernel"] == "dkms" and kver(rel) < MIN_KERNEL:
+                flav = BACKPORTS_FLAVOR.get(arch, arch)
+                if not sysm.backports_configured():
+                    steps.append("Enable Debian's backports: echo 'deb http://deb.debian.org/debian trixie-backports "
+                                 "main' | sudo tee /etc/apt/sources.list.d/trixie-backports.list && sudo apt update")
+                steps.append("sudo apt install -t trixie-backports linux-image-%s linux-headers-%s "
+                             "(or your board's Linux 7.1 or newer, with its headers)" % (flav, flav))
+            elif fam["kernel"] == "dkms":
+                steps.append("sudo apt install linux-headers-%s" % rel)
+            steps.append("sudo apt install " + apt)
+            if arch == "amd64" and pkgs is not None and "mesa-sgx:i386" not in pkgs:
+                steps.append("For 32-bit games, also: sudo dpkg --add-architecture i386 && sudo apt update && "
+                             "sudo apt install mesa-sgx:i386")
+    elif fam.get("note"):
+        facts.append(plain(fam["note"]))
+    for o in r["options"]:
+        if not o["set"]:
+            steps.append("echo 'options powervr_sgx %s=%s' | sudo tee /etc/modprobe.d/powervr-sgx.conf" % (o["name"], o["value"]))
+    if steps or problems:
+        steps.append("Restart, then run powervr-sgx-detect again.")
+    return r
+
+
+def report_text(reports, out):
+    w = out.write
+    for i, r in enumerate(reports):
+        if i:
+            w("\n")
+        w("GPU:     %s%s\n" % (r["chip"], "" if r["tested"] else " (untested here)"))
+        if r["devices"]:
+            w("         %s\n" % r["devices"])
+        w("         %s\n" % r["where"])
+        w("Core:    %s, %s\n" % (r["core"], r["tier"]))
+        if r["tier"] != "supported" and r["tier_meaning"]:
+            w("         %s\n" % r["tier_meaning"])
+        w("Kernel:  %s (%s)\n" % (r["kernel"], r["arch"]))
+        for f in r["facts"]:
+            w("  - %s\n" % f)
+        if r["state"] == "ok":
+            w("\nAll set: the open driver is installed and drives this GPU.\n")
+            continue
+        if r["problems"]:
+            w("\nWhat's missing:\n")
+            for p in r["problems"]:
+                w("  - %s\n" % p)
+        for o in r["options"]:
+            if not o["set"]:
+                w("\nAbout %s=%s: %s\n" % (o["name"], o["value"], o["meaning"]))
+        if r["steps"]:
+            w("\nWhat to do:\n")
+            for n, s in enumerate(r["steps"], 1):
+                w("  %d. %s\n" % (n, s))
+        if r["page"]:
+            w("\nInstall guide: %s\n" % r["page"])
+
+
+def main(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser(prog="powervr-sgx-detect",
+                                 description="Which PowerVR SGX this machine has, and what to install for it.")
+    ap.add_argument("--json", action="store_true", help="print the report as JSON")
+    ap.add_argument("--data", help="cores.json to use")
+    ap.add_argument("--root", default="/", help=argparse.SUPPRESS)
+    a = ap.parse_args(argv)
+    data = load_data(a.data)
+    sysm = System(a.root)
+    gpus = find_gpus(sysm, data)
+    reports = [examine(sysm, data, g) for g in gpus]
+    if a.json:
+        json.dump({"gpus": reports}, sys.stdout, indent=2)
+        sys.stdout.write("\n")
+    elif not reports:
+        sys.stdout.write("No PowerVR SGX found: no PCI device or device tree node this tool knows.\n"
+                         "Which chips have one: %s/docs/chips/\n" % data.get("site", ""))
+    else:
+        report_text(reports, sys.stdout)
+    if not reports:
+        return 2
+    states = {r["state"] for r in reports}
+    if "action" in states:
+        return 1
+    return 3 if states == {"unsupported"} else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

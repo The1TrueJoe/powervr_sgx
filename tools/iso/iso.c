@@ -11,7 +11,7 @@
  * Spec, one directive per line (numbers hex, REF = a number or NAME+off):
  *   buf NAME HEAP ATTR SIZE [ALIGN]   allocate and map a buffer; a failure is reported, not fatal
  *   fill NAME OFF WORD...             host writes it before the frame
- *   fs WORD...                        fragment code, low word first (default: the uniform-colour shader)
+ *   fs WORD...                        fragment code, low word first (default: the uniform-color shader)
  *   fsbuf NAME OFF                    copy the fragment code into that buffer instead of the shader heap
  *   fsw0 BASE CODEBASE ORBITS         DOUTU w0 = base | (va - codebase)/8 << 4 | temps | ORBITS
  *   fstemps N                         fragment temporaries
