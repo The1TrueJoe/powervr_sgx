@@ -2443,6 +2443,21 @@ Open: the atst8 / depthf / pcoeff operand meanings, the 0x22 iterator
 source, why lines break, and whether an unconditional discard
 (dc_always: USP header flags A 8 clear) behaves differently.
 
+### On the SGX544 (A31, 2026-12-18)
+
+The same program form discards on the SGX544, with no `pcoeff` and no depth-plane
+iteration: `phas.i #<phase 1>, #<temps/4> [wait=1]`, the keep test into p1,
+`(p1) atst8 pa0, pa0, sa3, sa4 [end]` (`f0000184 f9340406`) ending phase 0, phase 1 without
+`end`, then `phas.i #0, #0 [end wait=7]`; the draw's secondary loads sa3 = `0x0000e008`, sa4
+= 0, and the ISPA pass type is 4 ([usse2-isa.md](porting/cores/usse2-isa.md), "Control flow
+from the compiler"). On the SGX544
+the render also has to be set up as the stock driver's: its pixel-event program's third
+path (neither cc3 nor cc4) must start a task that only ends (`phas.i #0, #0 [end wait=7]`,
+0 temporaries) with data word 6 = 0 and its DOUTU's third word from src2 row 1. With the
+transfer's form (a second end-of-tile store there) the punch-through render timed out on
+both cores after each core's first tile; with the render's form it completes and kills
+exactly the left half (**hardware**, the same section).
+
 ## What a compiler needs
 
 A summary for a backend (a future Mesa gallium driver). Everything here is
