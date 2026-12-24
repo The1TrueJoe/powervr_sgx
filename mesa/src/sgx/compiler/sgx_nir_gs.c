@@ -565,6 +565,8 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
                   nir_imul_imm(
                      &b, nir_iadd_imm(&b, nir_imul_imm(&b, p, verts), c), rec));
       nir_inline_function_impl(&b, vimpl, &at, vmap);
+      /* (the copy's defs keep the vertex shader's numbers) */
+      nir_index_ssa_defs(b.impl);
       for (unsigned j = 0; j < n_vs; j++)
          nir_store_deref(
             &b,
@@ -580,6 +582,7 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    nir_def *prim = nir_iadd(&b, p, nir_channel(&b, k, 2));
    nir_def *params[2] = {out_base, prim};
    nir_inline_function_impl(&b, gimpl, params, gmap);
+   nir_index_ssa_defs(b.impl);
    _mesa_hash_table_destroy(vmap, NULL);
    _mesa_hash_table_destroy(gmap, NULL);
    ralloc_free(vs);
