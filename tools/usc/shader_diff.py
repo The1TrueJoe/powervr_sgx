@@ -31,13 +31,14 @@ sys.path.insert(0, HERE)
 import run_corpus  # noqa: E402
 
 # name, run_corpus switches, more sgxc arguments, sgxc options needed
+# (VERSION: run_corpus's #version line)
 CONFIGS = [
     ("sgx545", {}, [], ""),
     ("sgx545-f16", {"F16": True}, [], ""),
     ("sgx545-driver", {"DRIVER": True}, [], ""),
     ("sgx545-driver-all", {"DRIVER": True, "DRIVER_ALL": True, "DEP_F16": True}, [], ""),
     ("sgx545-fixed-function", {"DRIVER": True, "MEDIUMP": True}, [], ""),
-    ("sgx545-glsl130", {}, ["-G", "130"], ""),
+    ("sgx545-glsl130", {"VERSION": "#version 130"}, ["-G", "130"], ""),
     ("sgx530", {}, ["-C", "sgx530"], "C"),
     ("sgx530-driver", {"DRIVER": True}, ["-C", "sgx530"], "C"),
 ]
@@ -63,6 +64,7 @@ def run_one(sgxc, switches, extra, cdir, path):
     keeps its switches in globals)"""
     for k in ("F16", "DRIVER", "MEDIUMP", "DRIVER_ALL", "DEP_F16"):
         setattr(run_corpus, k, switches.get(k, False))
+    run_corpus.VERSION = switches.get("VERSION", "")
     run_corpus.EXTRA = extra
     os.makedirs(cdir, exist_ok=True)
     out = {}
