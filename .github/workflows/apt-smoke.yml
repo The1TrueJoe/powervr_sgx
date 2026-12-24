@@ -33,9 +33,10 @@ jobs:
             > /etc/apt/sources.list.d/powervr-sgx.sources
           dpkg --add-architecture i386
           apt-get update
-          apt-get install -y linux-image-7.3.3-sgx sgx545-firmware mesa-sgx mesa-sgx:i386
-          dpkg -l 'linux-image-7.3.3-sgx' sgx545-firmware 'mesa-sgx*' | grep '^ii' | tee installed.txt
-          [ "$(grep -c "$v" installed.txt)" = 4 ]
+          apt-get install -y powervr-sgx mesa-sgx:i386
+          dpkg -l 'linux-image-7.3.3-sgx' powervr-sgx powervr-sgx-firmware 'mesa-sgx*' | grep '^ii' | tee installed.txt
+          [ "$(grep -c "$v" installed.txt)" = 5 ]
+          powervr-sgx-detect || [ $? = 2 ]   # no SGX here
           test -e /opt/sgx/lib/dri/gma500_dri.so
           test -e /opt/sgx/lib/i386-linux-gnu/dri/gma500_dri.so
 
@@ -59,10 +60,10 @@ jobs:
             printf "Types: deb\nURIs: https://telaak.dev/powervr_sgx\nSuites: trixie\nComponents: main\nSigned-By: /usr/share/keyrings/powervr-sgx.gpg\n" \
               > /etc/apt/sources.list.d/powervr-sgx.sources
             apt-get update
-            apt-get install -y linux-image-7.3.3-sgx sgx545-firmware mesa-sgx
-            dpkg -l linux-image-7.3.3-sgx sgx545-firmware mesa-sgx | grep "^ii" | tee installed.txt
-            [ "$(grep -c "$v" installed.txt)" = 3 ]
-            [ "$(grep -c " i386 " installed.txt)" = 2 ]
+            apt-get install -y powervr-sgx
+            dpkg -l linux-image-7.3.3-sgx powervr-sgx powervr-sgx-firmware mesa-sgx | grep "^ii" | tee installed.txt
+            [ "$(grep -c "$v" installed.txt)" = 4 ]
+            [ "$(grep -c " i386 " installed.txt)" = 3 ]
             test -e /opt/sgx/lib/i386-linux-gnu/dri/gma500_dri.so'
 
   assets:

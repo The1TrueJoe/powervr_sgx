@@ -13,7 +13,10 @@
  * 32-bit register. The clear color (0xcc336699) shows a program that
  * never ran.
  *
- *   sgx_hwt [-d node] [-o frame.bin] tests.txt   (-o: the last frame, BGRA)
+ *   sgx_hwt [-d node] [-o frame.bin] [-t N] [-f MS] tests.txt
+ *   (-o: the last frame, BGRA; -t: a TA kick every N draws, SGX_TA_SPLIT,
+ *   where the kernel has one; -f: vs2's draw in a frame of its own, the
+ *   first submitted before it, waited for up to MS ms when MS > 0)
  *
  * tests.txt:
  *   test NAME
@@ -30,13 +33,22 @@
  *   vs p1:              gl_Position = a0.xy one (docs/GL3.md, test H4), the
  *                       same text, `name:` labels and `@name` phas.i targets;
  *                       its attributes are x, y and the vertex's index (an
- *                       integer's bits) in pa0-pa2
+ *                       integer's bits) in pa0-pa2. Temporaries: r0-r3
+ *                       only; an instance's r4 and up are another
+ *                       instance's (wrong values, faulting addresses)
  *   vcount N            optional, with vs: N vertices (a multiple of 3 without
  *                       vert lines), the test's triangle drawn N / 3 times
  *   vert X Y            optional, with vs: vertex i at the (i mod n)th of
  *                       these n positions (clip x, y) instead of the
  *                       triangle's corners
  *   dump N              optional: print the buffer's first N dwords
+ *   vs2 ...             optional, with vs: a second draw of vcount
+ *                       vertices after the test draw, in the same TA kick
+ *                       (or the next job, with -f), with this vertex
+ *                       program. -t does nothing on powervr_sgx: it has
+ *                       no TA-only kick
+ *   fetch2              optional, with vs2: its vertices fetched from the
+ *                       buffer (x, y, index: 12 bytes each) instead
  *   prim N              optional: the test draw's primitive (0 triangles,
  *                       1 lines, 2 points, 3 strip), and its state with it
  *   vdm N OR [AND]      optional: the test draw's VDM index-list word N
@@ -70,11 +82,13 @@
 #include "sgx_isa_asm.h"
 
 #define MAX_INSTS 256
-#define BUF_DWORDS 1024
+#define BUF_DWORDS     4096
 #define MAX_VS_INSTS 64
 #define MAX_VERTS 192
 #define TEX_DWORDS 1024
 #define TEX_IDX_DWORDS (1u << 22)
+
+static int split_ms = -1; /* -f */
 
 /* a line with BUF / TEX replaced by the address */
 static void
@@ -186,15 +200,17 @@ static int
 run(struct sgxws_ctx *c, struct sgxws_rt *rt, struct sgxws_target *t,
     struct sgxws_bo *buf, struct sgxws_bo *tex, struct sgxws_bo *rt2,
     const char *name, char lines[][160], unsigned n, char eot[][160],
-    unsigned n_eot, char vsl[][160], unsigned n_vs, unsigned vcount,
-    unsigned n_dump, const uint32_t *init, unsigned n_init, int has_texel,
-    uint32_t texel, const struct sgxws_hwt_vdm *poke, uint32_t prim,
-    const float *vert, unsigned n_vert, const uint32_t *pixels, uint32_t w,
-    uint32_t h, uint32_t stride)
+    unsigned n_eot, char vsl[][160], unsigned n_vs, char vsl2[][160],
+    unsigned n_vs2, bool fetch2, unsigned vcount, unsigned n_dump,
+    const uint32_t *init, unsigned n_init, int has_texel, uint32_t texel,
+    const struct sgxws_hwt_vdm *poke, uint32_t prim, const float *vert,
+    unsigned n_vert, const uint32_t *pixels, uint32_t w, uint32_t h,
+    uint32_t stride)
 {
    static uint32_t xyi[MAX_VERTS * 3];
    uint32_t vsw[2 * MAX_VS_INSTS], n_vsw = 0, nreloc = 0;
    uint8_t reloc[4];
+   struct sgxws_prog vs2 = {0};
    static const float verts[6] = {-0.9f, -0.9f, 0.9f, -0.9f, 0.0f, 0.9f};
    const uint32_t va[4] = {buf->va, tex->va, rt2->va, t->va};
    uint64_t code[MAX_INSTS], eot_code[SGXWS_EOT_OVERRIDE_WORDS / 2];
@@ -246,6 +262,17 @@ run(struct sgxws_ctx *c, struct sgxws_rt *rt, struct sgxws_target *t,
          printf("%s error vs upload\n", name);
          return 0;
       }
+      if (n_vs2) {
+         if (!assemble_vs(name, vsl2, n_vs2, vsw, &n_vsw, reloc, &nreloc,
+                          buf->va))
+            return 0;
+         vs2 = vs;
+         vs2.code = sgxws_usse_upload(c, true, vsw, n_vsw, reloc, nreloc);
+         if (!vs2.code) {
+            printf("%s error vs2 upload\n", name);
+            return 0;
+         }
+      }
    } else {
       sgxws_prog_builtin(c, SGXWS_VS_XY, &vs);
    }
@@ -295,6 +322,31 @@ run(struct sgxws_ctx *c, struct sgxws_rt *rt, struct sgxws_target *t,
    sgxws_hwt_vdm(c, NULL);
    if (e)
       return 1;
+   if (n_vs2) {
+      struct sgxws_draw d2 = d;
+
+      /* -f: the first draw a frame of its own (the kernel's job order) */
+      if (split_ms >= 0) {
+         if ((e = sgxws_flush(c, split_ms))) {
+            printf("%s error split flush %d\n", name, e);
+            return 1;
+         }
+         if (sgxws_begin(c, rt, t))
+            return 1;
+         sgxws_use_bo(c, buf, true);
+         sgxws_use_bo(c, tex, false);
+      }
+
+      d2.vs = &vs2;
+      if (fetch2) {
+         d2.verts = NULL;
+         d2.verts_va = buf->va;
+      }
+      if ((e = sgxws_draw(c, &d2))) {
+         printf("%s error draw2 %d\n", name, e);
+         return 1;
+      }
+   }
    e = sgxws_flush(c, 2000);
    sgxws_hwt_eot(c, NULL, 0);
    if (e) {
@@ -335,9 +387,13 @@ main(int argc, char **argv)
    const char *dump = NULL;
    int opt;
 
-   while ((opt = getopt(argc, argv, "d:o:")) != -1) {
+   while ((opt = getopt(argc, argv, "d:f:o:t:")) != -1) {
       if (opt == 'd')
          node = optarg;
+      else if (opt == 'f')
+         split_ms = strtol(optarg, NULL, 0);
+      else if (opt == 't')
+         opts.ta_split = strtoul(optarg, NULL, 0);
       else if (opt == 'o')
          dump = optarg;
       else
@@ -378,8 +434,9 @@ main(int argc, char **argv)
                             .t1_format = 0x0c, .t1_layout = 6};
 
    static char lines[MAX_INSTS][160], eot[SGXWS_EOT_OVERRIDE_WORDS / 2][160],
-      vsl[MAX_VS_INSTS + 16][160];
-   unsigned n_vs = 0, vcount = 3, n_dump = 0;
+      vsl[MAX_VS_INSTS + 16][160], vsl2[MAX_VS_INSTS + 16][160];
+   unsigned n_vs = 0, n_vs2 = 0, vcount = 3, n_dump = 0;
+   bool fetch2 = false;
    char ln[256], name[64] = "";
    uint32_t init[BUF_DWORDS], texel = 0;
    unsigned n = 0, n_eot = 0, n_init = 0;
@@ -397,13 +454,19 @@ main(int argc, char **argv)
          continue;
       if (!strncmp(s, "test ", 5)) {
          snprintf(name, sizeof(name), "%s", s + 5);
-         n = n_eot = n_init = n_vs = n_dump = 0;
+         n = n_eot = n_init = n_vs = n_vs2 = n_dump = 0;
+         fetch2 = false;
          vcount = 3;
          has_texel = 0;
          n_vert = 0;
          prim = SGXWS_TRIANGLES;
          memset(&poke, 0, sizeof(poke));
          memset(poke.and_mask, 0xff, sizeof(poke.and_mask));
+      } else if (!strncmp(s, "vs2 ", 4)) {
+         if (n_vs2 < ARRAY_SIZE(vsl2))
+            snprintf(vsl2[n_vs2++], sizeof(vsl2[0]), "%s", s + 4);
+      } else if (!strcmp(s, "fetch2")) {
+         fetch2 = true;
       } else if (!strncmp(s, "vs ", 3)) {
          if (n_vs < ARRAY_SIZE(vsl))
             snprintf(vsl[n_vs++], sizeof(vsl[0]), "%s", s + 3);
@@ -448,8 +511,9 @@ main(int argc, char **argv)
             snprintf(eot[n_eot++], sizeof(eot[0]), "%s", s + 4);
       } else if (!strcmp(s, "end")) {
          if (run(c, rt, &t, &buf, &tex, &color2, name, lines, n, eot, n_eot,
-                 vsl, n_vs, vcount, n_dump, init, n_init, has_texel, texel,
-                 &poke, prim, vert, n_vert, color.map, w, h, stride)) {
+                 vsl, n_vs, vsl2, n_vs2, fetch2, vcount, n_dump, init, n_init,
+                 has_texel, texel, &poke, prim, vert, n_vert, color.map, w, h,
+                 stride)) {
             status = 1;
             break;
          }

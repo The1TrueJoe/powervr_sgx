@@ -16,12 +16,13 @@ the data file, then run the script. The site and `powervr-sgx-detect` read the s
 |---|---|---|---|---|---|---|---|
 | SGX545 | A CE5300 board (rev 1.0.14); Cedarview, Atom N2600/N2800/D2500/D2550/D2700 (rev 1.0.13); Clover Trail, Atom Z2760 | **Supported** | Full: GEM, VM, scheduler, recovery, runtime PM | Ships in the firmware package | OpenGL 3.1, OpenGL ES 3.0 ([GL3.md](GL3.md)) | None: binds by default (Cedarview with `DRM_POWERVR_SGX_GMA500`) | `ukernel/golden/sgx545.sha256`; `drm/powervr_sgx/tests/` (KUnit, `pvrsgx_equiv_545.txt`); `mesa/src/gallium/drivers/sgx/ci/` (dEQP and piglit expectations) |
 | SGX530 | An OMAP3630 board (rev 1.2.5); other TI OMAP3, AM335x and AM3517 untried | **Experimental** | Powers, identifies and runs the core; one memory context, so clients aren't isolated | Boots and runs jobs; image in the same source | OpenGL ES 2.0 subset through a host-tiled path (no TA yet); dEQP-GLES2 partly | `DRM_POWERVR_SGX_OF`, then `powervr_sgx.allow_unisolated=1` | `ukernel/golden/sgx530.sha256`; `ukernel/test_sgx530.py`; `mesa/tests/sgx_hwt530.c`; `tools/isa/hwt_out/sgx530/`; the `powervr-sgx-omap3630` build |
-| SGX544 | Allwinner A31 (the port's board); TI OMAP5, AM57xx and Allwinner A83T untried | **Experimental** | Not on `dev` yet | Not on `dev` yet | USSE2 backend out of tree; its shared driver and compiler fixes are in review (#529) | To come: off unless a module option asks | To come with the core |
+| SGX544 | Allwinner A31 (the port's board); TI OMAP5, AM57xx and Allwinner A83T untried | **Experimental** | Not on `dev` yet | Not on `dev` yet | The compiler's USSE2 backend is in tree (#610), with the port's shared fixes (#529); the driver doesn't run on the core yet | To come: off unless a module option asks | To come with the core |
 | SGX535 | A CE4100 box; Intel Poulsbo (GMA 500) untried | **Bring-up** | Identification only, on a topic branch; lands on `dev` behind a module option | Core configuration being written | None yet | A module option, off by default, before the driver touches the core; its PCI ID also behind a Kconfig option that defaults to `n` | To come with the core |
 <!-- /cores.json:matrix -->
 
-The SGX540, SGX543 and SGX554 are wanted. The SGX543 and SGX554 are USSE2 cores like the
-SGX544 and will share its backend. A new board of a core that is already here is platform
+The rest of Series5 and Series5XT is wanted: the SGX520, SGX531 and SGX540 (USSE1), and the
+SGX543 and SGX554, USSE2 cores like the SGX544 that will share its backend.
+[CHIPS.md](CHIPS.md) lists the chips each one is in. A new board of a core that is already here is platform
 glue and gets a note under [porting/cores/](porting/cores/), not a row.
 
 ## What the tiers mean

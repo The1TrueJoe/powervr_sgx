@@ -8,8 +8,14 @@ The project site renders these same files: https://telaak.dev/powervr_sgx/docs/
 
 | Document | Covers |
 |---|---|
-| [INSTALL.md](INSTALL.md) | Installing the packages on Debian 13: the apt repository, Cedarview and CE5300 steps, and removing it all again |
+| [INSTALL.md](INSTALL.md) | Installing on Debian 13: `apt install powervr-sgx`, the apt repository, upgrading, removing it again, and the pieces one by one |
 | [CHIPS.md](CHIPS.md) | Which chip do I have? Every chip with an SGX that we know, its PCI ID or device tree name, and the detection tool |
+| [devices/cedarview.md](devices/cedarview.md) | Installing on a Cedarview netbook or nettop |
+| [devices/ce5300.md](devices/ce5300.md) | Installing on a CE5300 board, with DKMS |
+| [devices/clovertrail.md](devices/clovertrail.md) | Installing on a Clover Trail tablet |
+| [devices/omap3.md](devices/omap3.md) | The SGX530 of TI OMAP3 boards, experimental |
+| [devices/allwinner.md](devices/allwinner.md) | The SGX544 of Allwinner A31 and A83T boards, experimental |
+| [devices/ce4100.md](devices/ce4100.md) | The SGX535 of the CE4100 (Logitech Revue), in bring-up |
 | [TESTING-CEDARVIEW.md](TESTING-CEDARVIEW.md) | The test USB stick for Cedarview computers: nothing to install, one results file to send |
 | [PERF.md](PERF.md) | The performance suite, the new stack against the old, and every result so far |
 | [PIGLIT.md](PIGLIT.md) | Building and running piglit for desktop GL, and what setting it up taught us |

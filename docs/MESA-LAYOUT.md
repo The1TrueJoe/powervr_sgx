@@ -1,6 +1,6 @@
 # The Mesa driver's layout
 
-**Status: proposal for v0.4.0.** The items marked **Decision** wait for the maintainer.
+**Status: the plan for v0.4.0.** Its decisions are made.
 Nothing here has moved yet. When a step lands, this page is updated to say so.
 
 The Mesa side of the stack (`mesa/src/`) serves four cores and two shader instruction sets.
@@ -196,9 +196,8 @@ struct sgx_backend {
 4. **`SGX_CORE=<name>`** picks the core for the drm-shim and the offline compiler. The
    driver on real hardware ignores it: the kernel says which core it is.
 
-**Decision:** whether experimental cores need an opt-in in Mesa as well. The
-recommendation is no: the kernel already required one, and a second one only gets in
-testers' way.
+**Decided:** experimental cores need no opt-in in Mesa. The kernel already required one,
+and a second one would only get in testers' way.
 
 ## Proving a move changes nothing
 
@@ -249,7 +248,7 @@ GitHub only honors an owner with write access, so a contributor is added to thei
 directory's line once they have it. `usse1/` stays `core: shared` in the labeler: three
 cores run it, one of them supported.
 
-**Decision:** whether to add `isa: usse1` and `isa: usse2` labels as well.
+**Decided:** the `isa: usse1` and `isa: usse2` labels exist, next to the core labels.
 
 ## How a new core plugs in
 

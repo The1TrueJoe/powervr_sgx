@@ -30,7 +30,7 @@ not planned, since no hardware path for geometry shaders is known.
 | Piece | Where | State |
 |---|---|---|
 | Kernel driver | `drm/powervr_sgx/` | `powervr_sgx`: GEM shmem, drm_gpuvm, drm_sched, syncobj, runtime PM, devcoredump, hardware recovery. On Cedarview it binds to an auxiliary device that `gma500` publishes (`drm/gma500/`). Shipped as a Debian kernel package and as DKMS (`drm/dkms/`). |
-| Microkernel | `ukernel/` | The open microkernel, in USSE assembly, built by our own assembler. It is the only microkernel the stack uses; it ships as `sgx545-firmware`. |
+| Microkernel | `ukernel/` | The open microkernel, in USSE assembly, built by our own assembler. It is the only microkernel the stack uses; it ships as `powervr-sgx-firmware`, one file per core. |
 | Mesa driver | `mesa/` | `sgx`, a gallium driver with a NIR to USSE compiler, as a patch series on Mesa 26.2.5. OpenGL 2.1, OpenGL ES 2.0, EGL, GBM, GLX and DRI3. dEQP-GLES2: 16,587 passes. |
 | GLES 3.0 | `mesa/`, `docs/GL3.md` | In progress, much of it in a contributor's series (issue #16). New features stay behind `SGX_DEBUG` switches until they pass on hardware. |
 | Video decode | PRs #37 to #40 | Hardware H.264 decoding for Cedarview through VA-API, being contributed. Not merged yet. |

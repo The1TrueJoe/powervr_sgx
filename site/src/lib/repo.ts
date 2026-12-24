@@ -131,6 +131,12 @@ export function gamesTable(): { game: string; result: string }[] {
 	return rows.map(([game, result]) => ({ game, result }));
 }
 
+/** README.md's "Conformance" table: the suites and their pass and fail counts. */
+export function conformanceTable(): { suite: string; passed: string; failed: string }[] {
+	const [, ...rows] = tableUnder('README.md', 'Conformance');
+	return rows.map(([suite, passed, failed]) => ({ suite, passed, failed }));
+}
+
 /** README.md's "Results" table: [what, this driver, Intel's driver]. */
 export function resultsTable(): string[][] {
 	const [, ...rows] = tableUnder('README.md', 'Results');
@@ -160,7 +166,7 @@ export function aptCommands() {
 	return {
 		key: pick(/^sudo curl -fsSLo \/usr\/share\/keyrings\/powervr-sgx\.gpg \S+$/m, 'key'),
 		source: pick(/^printf 'Types: deb.*powervr-sgx\.sources$/m, 'sources'),
-		install: pick(/^sudo apt install linux-image-\S+ sgx545-firmware mesa-sgx$/m, 'install'),
+		install: pick(/^sudo apt install powervr-sgx$/m, 'install'),
 		fingerprint: fpr,
 	};
 }

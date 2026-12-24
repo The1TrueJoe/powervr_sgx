@@ -27,6 +27,8 @@ import sys
 
 DATA_URL = "https://raw.githubusercontent.com/The1TrueJoe/powervr_sgx/main/docs/data/cores.json"
 MIN_KERNEL = (7, 1)
+# trixie-backports' kernel package per architecture; Debian 13 has no i386 kernel
+BACKPORTS_FLAVOR = {"armhf": "armmp"}
 KERNEL_HELPERS = ["DRM_GPUVM", "DRM_EXEC", "DRM_SCHED", "DRM_GEM_SHMEM_HELPER"]
 REPO_HOST = "telaak.dev/powervr_sgx"
 
@@ -220,8 +222,13 @@ class System:
 
 
 def load_data(path=None):
+    if path:
+        if not os.path.isfile(path):
+            sys.exit("powervr-sgx-detect: %s: no such file" % path)
+        with open(path) as f:
+            return json.load(f)
     here = os.path.dirname(os.path.abspath(sys.argv[0])) if sys.argv and sys.argv[0] not in ("", "-") else None
-    tries = [path, os.environ.get("POWERVR_SGX_CORES")]
+    tries = [os.environ.get("POWERVR_SGX_CORES")]
     if here:
         tries += [os.path.join(here, "..", "..", "docs", "data", "cores.json"),
                   os.path.join(here, "..", "share", "powervr-sgx", "cores.json")]
@@ -230,8 +237,6 @@ def load_data(path=None):
         if p and os.path.isfile(p):
             with open(p) as f:
                 return json.load(f)
-    if path:
-        sys.exit("powervr-sgx-detect: %s: no such file" % path)
     import urllib.request
     try:
         with urllib.request.urlopen(DATA_URL, timeout=15) as r:
@@ -391,10 +396,14 @@ def examine(sysm, data, gpu):
                 problems.append("The CPU reports no PAE, which our 32-bit kernel needs.")
     else:
         if kver(rel) < MIN_KERNEL:
-            problems.append("The kernel is %s; the driver needs Linux %d.%d or newer. Debian 13's own kernel is 6.12: "
-                            "install trixie-backports' (sudo apt install -t trixie-backports linux-image-%s "
-                            "linux-headers-%s) or your board's own, then restart." % ((rel,) + MIN_KERNEL + (
-                                {"armhf": "armmp", "i386": "686-pae"}.get(arch, arch),) * 2))
+            need = "The kernel is %s; the driver needs Linux %d.%d or newer" % ((rel,) + MIN_KERNEL)
+            if arch == "i386":
+                problems.append(need + ". Debian 13 has no 32-bit kernel: build one (%s/docs/devices/%s/), "
+                                "with its headers, then restart." % (site, fam["id"]))
+            else:
+                problems.append(need + ": install the trixie-backports kernel (sudo apt install -t trixie-backports "
+                                "linux-image-%s linux-headers-%s) or your board's own, then restart. Debian 13's "
+                                "own kernel is 6.12." % ((BACKPORTS_FLAVOR.get(arch, arch),) * 2))
         if cfg is not None:
             missing = [k for k in KERNEL_HELPERS if cfg.get(k) not in ("y", "m")]
             if missing:
@@ -432,10 +441,13 @@ def examine(sysm, data, gpu):
         no_mesa = pkgs is not None and not any(k.startswith("mesa-sgx:") for k in pkgs)
         if no_mesa or not fw or not kernel_ok:
             if not sysm.repo_configured():
-                steps.append("Add the powervr_sgx apt repository (key and source): %s/docs/install/#the-apt-repository" % site)
+                steps.append("Add the powervr_sgx apt repository (key and source): %s/install/#the-apt-repository" % site)
                 steps.append("sudo apt update")
-            if fam["kernel"] == "dkms" and kver(rel) < MIN_KERNEL:
-                flav = {"armhf": "armmp", "i386": "686-pae"}.get(arch, arch)
+            if fam["kernel"] == "dkms" and kver(rel) < MIN_KERNEL and arch == "i386":
+                steps.append("Build and install Linux %d.%d or newer with its headers: %s/docs/devices/%s/"
+                             % (MIN_KERNEL + (site, fam["id"])))
+            elif fam["kernel"] == "dkms" and kver(rel) < MIN_KERNEL:
+                flav = BACKPORTS_FLAVOR.get(arch, arch)
                 if not sysm.backports_configured():
                     steps.append("Enable Debian's backports: echo 'deb http://deb.debian.org/debian trixie-backports "
                                  "main' | sudo tee /etc/apt/sources.list.d/trixie-backports.list && sudo apt update")

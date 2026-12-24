@@ -1,5 +1,5 @@
 # The Cedarview test stick (kit/cedarview-live, series in SERIES): live Debian 13
-# with the packages docs/INSTALL.md installs (the kernel .deb, sgx545-firmware,
+# with the packages docs/INSTALL.md installs (the kernel .deb, powervr-sgx-firmware,
 # mesa-sgx), the GPU tests, the blit variants and a desktop smoke test, as one
 # USB image; booted in QEMU (BIOS and UEFI) before it is kept. Open code only.
 # The kernel, the tests and Mesa come from dev; on a release/* branch they come
