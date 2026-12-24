@@ -7,6 +7,8 @@
 #   mesa:    mesa-sgx (amd64, i386), powervr-sgx-firmware (and sgx545-firmware,
 #            transitional) and the powervr-sgx metapackage   mesa-debian.yml
 #   dkms:    powervr-sgx-dkms, the driver for other kernels   powervr-sgx-dkms.yml
+#   video:   powervr-sgx-video (amd64, i386), the optional Cedarview H.264
+#            decoding                                           powervr-sgx-video-deb.yml
 #   release: SHA256SUMS over all of them, and the draft, with the notes from
 #            docs/releases/<tag>.md when there is one
 #
@@ -75,8 +77,14 @@ jobs:
     with:
       release_version: ${{ needs.version.outputs.version }}
 
+  video:
+    needs: version
+    uses: ./.github/workflows/powervr-sgx-video-deb.yml
+    with:
+      release_version: ${{ needs.version.outputs.version }}
+
   release:
-    needs: [version, kernel, mesa, dkms]
+    needs: [version, kernel, mesa, dkms, video]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
@@ -98,6 +106,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: ${{ needs.dkms.outputs.artifact }}
+          path: assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.video.outputs.artifact }}
           path: assets
 
       - name: Checksums
@@ -129,6 +141,9 @@ jobs:
           - \`mesa-sgx\`: Mesa with the sgx driver, in /opt/sgx beside Debian's Mesa, used
             where the powervr_sgx driver is loaded (Debian's llvmpipe elsewhere); the i386
             one is for 32-bit programs, installed beside the amd64 one.
+          - \`powervr-sgx-video\`: optional, experimental H.264 decoding on Cedarview
+            (VA-API), off until you turn it on; it needs Intel's decoder firmware, which
+            isn't included: docs/VIDEO.md.
 
           Install and removal: docs/INSTALL.md. Check the downloads with
           \`sha256sum -c SHA256SUMS\`.
@@ -145,8 +160,8 @@ jobs:
           diff listed.txt served.txt
 
   rehearsal:
-    needs: [version, kernel, mesa, dkms]
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.mesa.result == 'success' && needs.dkms.result == 'success' && (needs.kernel.result == 'success' || needs.kernel.result == 'skipped') }}
+    needs: [version, kernel, mesa, dkms, video]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.mesa.result == 'success' && needs.dkms.result == 'success' && needs.video.result == 'success' && (needs.kernel.result == 'success' || needs.kernel.result == 'skipped') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -188,6 +203,10 @@ jobs:
         with:
           name: ${{ needs.dkms.outputs.artifact }}
           path: assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.video.outputs.artifact }}
+          path: assets
 
       - name: The release's files, as the draft would carry them
         env:
@@ -195,14 +214,14 @@ jobs:
         run: |
           set -eux
           sh tools/release/assets.sh assets
-          # eleven: the kernel image and headers for amd64 and i386, the firmware and
+          # thirteen: the kernel image and headers for amd64 and i386, the firmware and
           # its transitional sgx545-firmware, Mesa and the metapackage for amd64 and
-          # i386, the DKMS driver
+          # i386, the DKMS driver, powervr-sgx-video for amd64 and i386
           ls assets
-          [ "$(ls assets/*.deb | wc -l)" = 11 ]
+          [ "$(ls assets/*.deb | wc -l)" = 13 ]
           [ "$(ls assets/linux-*_i386.deb | wc -l)" = 2 ]
           for f in assets/*.deb; do dpkg-deb -f "$f" Package Version Architecture Multi-Arch Breaks; echo; done | tee control.txt
-          [ "$(grep -c "^Version: .*$VERSION\$" control.txt)" = 11 ]
+          [ "$(grep -c "^Version: .*$VERSION\$" control.txt)" = 13 ]
           # the release's Mesa and firmware break the kernels before their uAPI
           [ "$(grep '^Breaks:' control.txt | grep -cF "$(cat mesa/debian/BREAKS)")" = 3 ]
           (cd assets && sha256sum -c SHA256SUMS)
