@@ -1,9 +1,9 @@
-# Allwinner A31 and A83T boards
+# Linux GPU driver for the Allwinner A31 and A83T (PowerVR SGX544)
 
-The Allwinner A31 and A83T have a PowerVR SGX544, a USSE2 core. Its port is
-**experimental** and still out of tree: its kernel and microkernel parts aren't on `dev`
-yet, and its shared driver and compiler fixes are in review (#529). Nothing in the
-packages drives it yet.
+The Allwinner A31 and A83T, in tablets and boards, have a PowerVR SGX544, a USSE2 core.
+Its port is **experimental** and still out of tree: its kernel and microkernel parts
+aren't on `dev` yet, and its shared driver and compiler fixes are in review (#529).
+Nothing in the packages drives it yet.
 
 ## Check
 

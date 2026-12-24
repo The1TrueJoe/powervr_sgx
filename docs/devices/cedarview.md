@@ -1,8 +1,8 @@
-# Cedarview netbooks and nettops
+# Linux GPU driver for the Atom N2600, N2800, D2500, D2550 and D2700 (GMA 3600/3650)
 
-Intel's Atom N2600, N2800, D2500, D2550 and D2700 have "Intel GMA 3600" or "GMA 3650"
-graphics: a PowerVR SGX545, which this driver supports. They are in many 2012-era
-netbooks (HP Mini 110-4300, Asus Eee PC 1025C) and small desktop boards.
+Intel's Atom N2600, N2800, D2500, D2550 and D2700 (Cedarview) have "Intel GMA 3600" or
+"GMA 3650" graphics: a PowerVR SGX545, which this driver supports. They are in many
+2012-era netbooks (HP Mini 110-4300, Asus Eee PC 1025C) and small desktop boards.
 
 ## Check
 

@@ -1,4 +1,4 @@
-# Clover Trail tablets
+# Linux GPU driver for the Atom Z2760 (Clover Trail) tablets
 
 The Intel Atom Z2760 (Clover Trail) in Windows 8 tablets such as the HP ElitePad 900 has a
 PowerVR SGX545, which this driver supports. Setting one up takes more than the other

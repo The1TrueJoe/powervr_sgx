@@ -1,8 +1,8 @@
-# TI OMAP3 boards
+# Linux GPU driver for the TI OMAP3630 and DM3730 (PowerVR SGX530)
 
-TI's OMAP3630 and DM3730 have a PowerVR SGX530. Its support is **experimental**: the code
-is in the same driver, and stays off until you ask for it. The OMAP3430, AM335x and AM3517
-have the same core and are untried.
+TI's OMAP3630 and DM3730, on the BeagleBoard-xM and similar boards, have a PowerVR SGX530.
+Its support is **experimental**: the code is in the same driver, and stays off until you
+ask for it. The OMAP3430, AM335x and AM3517 have the same core and are untried.
 
 ## Check
 
