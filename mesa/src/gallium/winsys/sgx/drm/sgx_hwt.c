@@ -31,12 +31,14 @@
  *                       same text, `name:` labels and `@name` phas.i targets;
  *                       its attributes are x, y and the vertex's index (an
  *                       integer's bits) in pa0-pa2
- *   vcount N            optional, with vs: N vertices (a multiple of 3), the
- *                       test's triangle drawn N / 3 times
+ *   vcount N            optional, with vs: N vertices (a multiple of 3 without
+ *                       vert lines), the test's triangle drawn N / 3 times
  *   vert X Y            optional, with vs: vertex i at the (i mod n)th of
  *                       these n positions (clip x, y) instead of the
  *                       triangle's corners
  *   dump N              optional: print the buffer's first N dwords
+ *   prim N              optional: the test draw's primitive (0 triangles,
+ *                       1 lines, 2 points, 3 strip), and its state with it
  *   vdm N OR [AND]      optional: the test draw's VDM index-list word N
  *                       (0-5, STATE.md "VDM draw") as (w & AND) | OR, hex;
  *                       AND defaults to ffffffff (docs/GL3.md "GL 3.2")
@@ -186,9 +188,9 @@ run(struct sgxws_ctx *c, struct sgxws_rt *rt, struct sgxws_target *t,
     const char *name, char lines[][160], unsigned n, char eot[][160],
     unsigned n_eot, char vsl[][160], unsigned n_vs, unsigned vcount,
     unsigned n_dump, const uint32_t *init, unsigned n_init, int has_texel,
-    uint32_t texel, const struct sgxws_hwt_vdm *poke, const float *vert,
-    unsigned n_vert, const uint32_t *pixels, uint32_t w, uint32_t h,
-    uint32_t stride)
+    uint32_t texel, const struct sgxws_hwt_vdm *poke, uint32_t prim,
+    const float *vert, unsigned n_vert, const uint32_t *pixels, uint32_t w,
+    uint32_t h, uint32_t stride)
 {
    static uint32_t xyi[MAX_VERTS * 3];
    uint32_t vsw[2 * MAX_VS_INSTS], n_vsw = 0, nreloc = 0;
@@ -222,7 +224,7 @@ run(struct sgxws_ctx *c, struct sgxws_rt *rt, struct sgxws_target *t,
 
    if (n_vs) {
       /* the triangle's corners again and again, each with its index */
-      if (!vcount || vcount % 3 || vcount > MAX_VERTS) {
+      if (!vcount || (!n_vert && vcount % 3) || vcount > MAX_VERTS) {
          printf("%s error vcount %u\n", name, vcount);
          return 0;
       }
@@ -257,6 +259,7 @@ run(struct sgxws_ctx *c, struct sgxws_rt *rt, struct sgxws_target *t,
       return 0;
    }
    st.color_mask = 0xf;
+   st.line_width = 8.0f; /* lines (prim 1) wide enough to see */
    st.clip = (struct sgxws_rect){0, 0, w, h};
    st.vp_scale[0] = w / 2.0f;
    st.vp_translate[0] = w / 2.0f;
@@ -269,7 +272,7 @@ run(struct sgxws_ctx *c, struct sgxws_rt *rt, struct sgxws_target *t,
    uint32_t fsc[SGXWS_FS_UNIFORM_DWORDS] = {0};
    struct sgxws_draw d = {
       .fs_consts = fsc,
-      .prim = SGXWS_TRIANGLES,
+      .prim = prim,
       .count = n_vs ? vcount : 3,
       .verts = n_vs ? xyi : (const uint32_t *)verts,
       .vs = &vs,
@@ -382,7 +385,7 @@ main(int argc, char **argv)
    int has_texel = 0;
    struct sgxws_hwt_vdm poke;
    static float vert[2 * MAX_VERTS];
-   unsigned n_vert = 0;
+   unsigned n_vert = 0, prim = SGXWS_TRIANGLES;
    memset(&poke, 0, sizeof(poke));
    memset(poke.and_mask, 0xff, sizeof(poke.and_mask));
    int status = 0;
@@ -397,6 +400,7 @@ main(int argc, char **argv)
          vcount = 3;
          has_texel = 0;
          n_vert = 0;
+         prim = SGXWS_TRIANGLES;
          memset(&poke, 0, sizeof(poke));
          memset(poke.and_mask, 0xff, sizeof(poke.and_mask));
       } else if (!strncmp(s, "vs ", 3)) {
@@ -412,6 +416,8 @@ main(int argc, char **argv)
          unsigned k, o;
          if (sscanf(s + 6, "%u %x", &k, &o) == 2 && k < 2)
             poke.doutu_or[k] = o;
+      } else if (!strncmp(s, "prim ", 5)) {
+         prim = MIN2(strtoul(s + 5, NULL, 0), SGXWS_TRIANGLE_STRIP);
       } else if (!strncmp(s, "vert ", 5)) {
          if (n_vert < MAX_VERTS && sscanf(s + 5, "%f %f", &vert[2 * n_vert],
                                           &vert[2 * n_vert + 1]) == 2)
@@ -442,7 +448,7 @@ main(int argc, char **argv)
       } else if (!strcmp(s, "end")) {
          if (run(c, rt, &t, &buf, &tex, &color2, name, lines, n, eot, n_eot,
                  vsl, n_vs, vcount, n_dump, init, n_init, has_texel, texel,
-                 &poke, vert, n_vert, color.map, w, h, stride)) {
+                 &poke, prim, vert, n_vert, color.map, w, h, stride)) {
             status = 1;
             break;
          }
