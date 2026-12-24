@@ -17,7 +17,7 @@ microkernel source. A new core is added as data in each of them, not by copying 
 | SGX535 | USSE | Intel CE4100, Intel Poulsbo (GMA 500), Apple A4 | Bring-up on a CE4100 |
 | SGX530 | USSE | TI OMAP3, TI AM335x and AM3517 | Experimental, on an OMAP3630 board; fact sheet: [cores/sgx530.md](cores/sgx530.md); a host-tiled 3D path proposal: [cores/sgx530-host-tiling.md](cores/sgx530-host-tiling.md) |
 | SGX540 | USSE | TI OMAP4 | Wanted |
-| SGX544 | USSE2 | Allwinner A31 and A83T, TI OMAP5 and AM57xx | Experimental, being ported; needs USSE2 support in the compiler and assembler |
+| SGX544 | USSE2 | Allwinner A31 and A83T, TI OMAP5 and AM57xx | Experimental, being ported; needs USSE2 support in the compiler and assembler. The USSE2 instruction set: [cores/usse2-isa.md](cores/usse2-isa.md), summarized in [ISA.md](../ISA.md) "USSE2 (SGX544)"; how its facts are known: [CLEANROOM-COVERAGE.md](../CLEANROOM-COVERAGE.md), "The SGX544's documents" |
 | SGX543, SGX554 | USSE2 | Some MediaTek SoCs | Wanted; share the SGX544's USSE2 work |
 
 The tiers, what each core does today, and the rules for shared code are in

@@ -274,6 +274,24 @@ re-read these rows against the sections named:
   is rewritten from the DDK's code: the free-list loads, the counter save,
   0x63c, and the DPM modes. A fresh scene clears and doesn't load.
 
+## The SGX544's documents
+
+The SGX544 (USSE2, the Allwinner A31's SGX544MP2) is specified in the pages below. The
+row tables of this map predate it: no shipped code uses these pages yet, so they have no
+rows. The SGX544's code gets its rows as it lands. Each page tags every fact; the tags map
+to this project's as shown.
+
+| Page | What it specifies | How its facts are known |
+|---|---|---|
+| [porting/cores/usse2-isa.md](porting/cores/usse2-isa.md) | The USSE2 instruction set, field by field | ISA.md "How the USSE2 facts are established": **corpus**, **rewrite**, **usse1-fit**, fieldmap `oracle` (the stock compiler on our own GLSL, run as a black box); **C**/**hardware** `hardware`; **O** `capture` |
+| [ISA.md](ISA.md) "USSE2 (SGX544)", "On the SGX544" | The summary of the above, and the discard's program form | as the fact sheet |
+
+What these pages do not hold: the stock driver's or compiler's binaries, its programs'
+words as dumps (a decoded field's value stays as a number beside its meaning), or a
+disassembly or decompile of its code. A stock program is described by what each
+instruction does. The stock compiler's words for our own shaders are oracle output, and the
+fact sheet quotes them only as encoding examples.
+
 ## Code against docs
 
 Places where the code, not the docs, falls short. They are listed for the code
