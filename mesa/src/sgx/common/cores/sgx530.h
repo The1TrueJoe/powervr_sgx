@@ -53,6 +53,11 @@ static const struct sgx_core sgx_core_sgx530 = {
    .src0_abs_negates = true,
    .rpt_steps_all = true,
    .host_tiled = true,
+   .pbe_bgra_only = true,
+   .pbe_rows_only = true,
+   .twiddle_square_morton = true,
+   .tex_old_layouts = true,
+
    .sample_texture_heap_only = true,
 };
 

@@ -230,6 +230,9 @@ the vendor driver's behavior, **[G]** a working guess.
 | `f16`, `f16_sample_return` | false until a dEQP run with them is clean |
 | `fsin`, `fsqrt`, `fminmax3`, `fdual`, `c10`, `efo_coissue`, ... | the instruction-set properties: false until a hardware test shows them ([isa.md](isa.md)) |
 | `host_tiled` | true only for a core whose frames are binned on the CPU (the SGX530 today) |
+| `pbe_bgra_only`, `pbe_rows_only`, `zls_morton` | what its frames store: the PBE's formats and order, and the ZLS buffer's depth order (`sgx_resource.c` `zls_index`) |
+| `twiddle_square_morton`, `tex_shadow_compare` | the texture unit's twiddle order and shadow compares: `sgx_tex_encode`, then dEQP `functional.texture.*` |
+| `tex_old_layouts` | false for a new core: true keeps the SGX530's first texture layouts, untested anywhere else |
 | `sample_texture_heap_only`, `npot_mip_hangs` | true until shown safe: these steer around hangs |
 
 Anything else that differs between cores becomes a field of `struct sgx_core`
