@@ -14,6 +14,7 @@
  * run on the hardware, with the quote beside it.
  */
 
+#include <algorithm>
 #include <sstream>
 #include <map>
 #include <ctype.h>
