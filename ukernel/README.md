@@ -121,6 +121,7 @@ behavior on these bits, not on the build id.
 | `core` | the SGX core this image targets (see Per-core images) |
 | `version` | microkernel interface version, `major.minor` |
 | `features` | the feature-bit word (see Feature bits) |
+| `usse` | the instruction set, the `.usse` header's `isa`: 1 USSE1, 2 USSE2 (`USSE` in `cores/<core>.py`) |
 | `build_id` | a free-form build identifier (`UK_BUILD_ID`, default `dev`) |
 | `bytes`, `instructions` | image size and instruction count |
 | `entries` | byte offset of each entry/label the loader points its PDS programs and host-kick table at |

@@ -6,8 +6,10 @@
 
     mkukfw.py IMAGE -o OUT [--entry PROG:OFF]... [--patch OFF:VALUE]...
               [--features N] [--interface MAJOR.MINOR] [--core-rev N] [--build-id TEXT]
+              [--isa usse1|usse2]
     mkukfw.py IMAGE -o OUT --manifest JSON    the same, from ukernel/build.py's manifest:
-              entries.event, patches.ctlblk and, if present, "features" and "build_id"
+              entries.event, patches.ctlblk and, if present, "features", "build_id"
+              and "usse" (the instruction set, 1 or 2)
     mkukfw.py --check FILE      print and check a file as the driver does
 
 VALUE is a number or one of ta3dctl, hostctl, ccbctl, ccb, misc, pdtable.
@@ -20,6 +22,7 @@ import zlib
 MAGIC = (0x35584753, 0x4E524B55)
 HEADER = struct.Struct("<2I10I4I32s")
 FORMAT = 1 << 16  # format 1.0, the word at 0x30
+ISAS = {"usse1": 1, "usse2": 2}  # the isa word at 0x34; 0 in older files reads as usse1
 VALUES = {"ta3dctl": 1, "hostctl": 2, "ccbctl": 3, "ccb": 4, "misc": 5, "pdtable": 6}
 FEATURES = 0x3f  # CLEANUP_V2 | SECURE | DONE_SEQ | SINGLE_CONTEXT | VIS_RESULTS | SGX530_ZLS,
                  # the driver's UKFW_FEATURES
@@ -37,7 +40,7 @@ def pair(s, names=None):
     return num(a), (names[b] if names and b in names else num(b))
 
 
-def build(image, entries, patches, features, interface, core_rev, build_id):
+def build(image, entries, patches, features, interface, core_rev, build_id, isa=1):
     hsize = HEADER.size
     eoff = hsize
     poff = eoff + 8 * len(entries)
@@ -47,7 +50,7 @@ def build(image, entries, patches, features, interface, core_rev, build_id):
     header_size = (total + 7) & ~7
     hdr = HEADER.pack(*MAGIC, header_size, interface, features, len(image),
                       zlib.crc32(image), len(entries), eoff, len(patches),
-                      poff if patches else 0, core_rev, FORMAT, 0, 0, 0,
+                      poff if patches else 0, core_rev, FORMAT, isa, 0, 0,
                       build_id.encode()[:32])
     return hdr + body + b"\0" * (header_size - total) + image
 
@@ -60,10 +63,13 @@ def check(data):
     f = HEADER.unpack_from(data)
     if f[0:2] != MAGIC:
         return ["no magic"]
-    hsize, iface, feat, isize, crc, ne, eoff, np_, poff, rev, fmt = f[2:13]
+    hsize, iface, feat, isize, crc, ne, eoff, np_, poff, rev, fmt, isa = f[2:14]
     if fmt and fmt >> 16 != FORMAT >> 16:
         return [f"format {fmt >> 16}.{fmt & 0xffff} not supported"]
-    print(f"header {hsize:#x}, interface {iface >> 16}.{iface & 0xffff}, features {feat:#x}, "
+    if isa not in (0, *ISAS.values()):
+        return [f"instruction set {isa} not supported"]
+    print(f"header {hsize:#x}, usse{isa or 1}, interface {iface >> 16}.{iface & 0xffff}, "
+          f"features {feat:#x}, "
           f"image {isize:#x} crc {crc:#010x}, core rev {rev:#x}, build {f[16].rstrip(bytes(1)).decode()!r}")
     if hsize < 0x60 or hsize % 8 or hsize > len(data) or not isize or isize % 8 \
             or isize > len(data) - hsize or isize > MAX_IMAGE:
@@ -109,7 +115,7 @@ def selftest():
     block (ta3dctl) and the PD table (pdtable) come through."""
     img = bytearray(0x20)
     for off in (8, 16):
-        struct.pack_into("<2I", img, off, 0xDBEEF, 0)	# a limm placeholder
+        struct.pack_into("<2I", img, off, 0xDBEEF, 0xFC200000)	# limm r0, #0xdbeef
     patches = {"ctlblk": 8, "pdtable": 16}
     bufs = {"ctlblk": "ta3dctl", "pdtable": "pdtable"}
     data = build(bytes(img), [pair("0:0")],
@@ -134,6 +140,7 @@ def main():
     ap.add_argument("--interface", default="1.0")
     ap.add_argument("--core-rev", type=num, default=0)
     ap.add_argument("--build-id", default="")
+    ap.add_argument("--isa", choices=sorted(ISAS), help="the instruction set (default usse1)")
     ap.add_argument("--manifest")
     ap.add_argument("--selftest", action="store_true",
                     help="pack a single-context manifest and verify both patches, then exit")
@@ -159,12 +166,14 @@ def main():
         a.patch = a.patch or [f"{o}:{bufs[n]}" for n, o in m["patches"].items()]
         a.features = m.get("features", a.features)
         a.build_id = a.build_id or m.get("build_id", "")
+        a.isa = a.isa or f"usse{m.get('usse', 1)}"
     major, minor = (int(x) for x in a.interface.split("."))
     patches = [pair(p, VALUES) for p in a.patch]
     if a.features & SINGLE_CONTEXT and VALUES["pdtable"] not in [v for _, v in patches]:
         ap.error("a single-context image (features bit 3) needs a pdtable patch; none given")
     data = build(open(a.file, "rb").read(), [pair(e) for e in a.entry or ["0:0"]],
-                 patches, a.features, major << 16 | minor, a.core_rev, a.build_id)
+                 patches, a.features, major << 16 | minor, a.core_rev, a.build_id,
+                 ISAS[a.isa or "usse1"])
     errs = check(data)
     for e in errs:
         print("error:", e)

@@ -42,6 +42,9 @@
 #define UKFW_HEADER_MIN		0x60
 #define UKFW_FORMAT_MAJOR	1
 #define UKFW_IF_MAJOR		1
+/* The isa word: the instruction set the image is for; 0 in older files, read as USSE1. */
+#define UKFW_ISA_USSE1		1
+#define UKFW_ISA_USSE2		2
 #define UKFW_FEATURES		(PVRSGX_UKFW_CLEANUP_V2 | PVRSGX_UKFW_SECURE | \
 				 PVRSGX_UKFW_DONE_SEQ | PVRSGX_UKFW_SINGLE_CONTEXT | \
 				 PVRSGX_UKFW_VIS_RESULTS | PVRSGX_UKFW_SGX530_ZLS)
@@ -63,7 +66,8 @@ struct ukfw_header {
 	__le32 core_rev;
 	/* major << 16 | minor; 0 in files older than the field, read as 1.0 */
 	__le32 format;
-	__le32 reserved[3];
+	__le32 isa;
+	__le32 reserved[2];
 	char build_id[32];
 };
 
@@ -79,6 +83,17 @@ enum ukfw_patch_value {
 	UKFW_MISC,
 	UKFW_PDTABLE,	/* single-context cores only */
 };
+
+/* The isa word each core table instruction set takes. */
+static const u32 ukfw_isa_of[] = {
+	[PVRSGX_ISA_SGX545] = UKFW_ISA_USSE1,
+};
+
+/* Whether an image's isa word fits a core that runs isa. */
+static bool ukfw_isa_ok(enum pvrsgx_isa isa, u32 word)
+{
+	return isa < ARRAY_SIZE(ukfw_isa_of) && (word ?: UKFW_ISA_USSE1) == ukfw_isa_of[isa];
+}
 
 /* The POWER command: data word 1. */
 #define POWER_OFF			1
@@ -316,6 +331,9 @@ static int ukfw_parse(const u8 *data, size_t size, struct pvrsgx_fw *f, const ch
 	*why = "file format not supported";
 	if (format && format >> 16 != UKFW_FORMAT_MAJOR)
 		return -EINVAL;
+	*why = "instruction set not supported";
+	if (le32_to_cpu(h->isa) > UKFW_ISA_USSE2)
+		return -EINVAL;
 	hsize = le32_to_cpu(h->header_size);
 	isize = le32_to_cpu(h->image_size);
 	iface = le32_to_cpu(h->interface);
@@ -372,6 +390,11 @@ static int ukfw_load(struct pvrsgx_device *sdev, const struct firmware *fw)
 		drm_err(&sdev->base, "%s: %s\n", f->name, why);
 	if (err)
 		return err;
+	if (!ukfw_isa_ok(sdev->family->isa, le32_to_cpu(h->isa))) {
+		drm_err(&sdev->base, "%s: an image for USSE%u, this core runs USSE%u\n", f->name,
+			le32_to_cpu(h->isa) ?: UKFW_ISA_USSE1, ukfw_isa_of[sdev->family->isa]);
+		return -EINVAL;
+	}
 	/*
 	 * Secure mode keeps the firmware out of every client directory, which a
 	 * single-context core can't do: there the image must not claim it.

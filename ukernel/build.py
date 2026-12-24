@@ -154,7 +154,8 @@ def write_usse(out, data, manifest):
     bufs = {"ctlblk": mkukfw.VALUES["ta3dctl"], "pdtable": mkukfw.VALUES["pdtable"]}
     blob = mkukfw.build(data, [(0, manifest["entries"]["event"])],
                         [(o, bufs[n]) for n, o in manifest["patches"].items()],
-                        manifest["features"], ukernel.UK_VERSION, 0, manifest["build_id"])
+                        manifest["features"], ukernel.UK_VERSION, 0, manifest["build_id"],
+                        manifest["usse"])
     path = os.path.splitext(out)[0] + ".usse"
     with open(path, "wb") as f:
         f.write(blob)
@@ -186,6 +187,7 @@ def main():
         "bytes": len(data),
         "instructions": len(words),
         "features": features,
+        "usse": ukernel.USSE,               # the instruction set: 1 USSE1, 2 USSE2
         "build_id": build_id,
         "assembler": used,                  # "sgx-asm" (from sgx.xml)
         "entries": {k: v * 8 for k, v in offset.items()},    # byte offsets

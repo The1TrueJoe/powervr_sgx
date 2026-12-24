@@ -24,19 +24,28 @@ ui = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ui)
 
 SECURE, SINGLE = 0x2, 0x8
+LIMM_HI = 0xFC200000    # the high word of limm r0, #imm with the immediate's high bits clear
 TA3DCTL, HOSTCTL, PDTABLE = 1, 2, 6
 
 
 def image():
     img = bytearray(0x40)
     for off in (8, 16):
-        struct.pack_into("<2I", img, off, 0xDBEEF, 0)    # a limm placeholder
+        struct.pack_into("<2I", img, off, 0xDBEEF, LIMM_HI)    # limm r0, #0xdbeef
     return bytes(img)
 
 
-def good(features=SECURE, patches=((8, TA3DCTL), (16, HOSTCTL)), entries=((0, 0),)):
+def good(features=SECURE, patches=((8, TA3DCTL), (16, HOSTCTL)), entries=((0, 0),), isa=1):
     return bytearray(mkukfw.build(image(), list(entries), list(patches), features,
-                                  1 << 16, 0, "test"))
+                                  1 << 16, 0, "test", isa))
+
+
+def not_limm(data):
+    """Turn the placeholder at image offset 8 into a word that isn't limm, the
+    immediate bits the driver checks left as they are."""
+    hs = struct.unpack_from("<I", data, 8)[0]
+    struct.pack_into("<I", data, hs + 12, 0)
+    return put(data, "format", 1 << 16)
 
 
 def put(data, field, value):
@@ -71,6 +80,10 @@ BAD = [
     ("magic", lambda: good().replace(b"UKRN", b"UKRX", 1), None, "no SGX5UKRN magic"),
     ("format 2.0", lambda: put(good(), "format", 2 << 16), None, "format 2.0"),
     ("format 0.3", lambda: put(good(), "format", 3), None, "format 0.3"),
+    ("isa 3", lambda: put(good(), "isa", 3), None, "isa 3"),
+    ("USSE2 image, USSE1 core", lambda: good(isa=2), "sgx545", "an image for USSE2; sgx545 runs USSE1"),
+    ("USSE1 image, USSE2 core", lambda: good(), "sgx544", "an image for USSE1; sgx544 runs USSE2"),
+    ("isa word 0, USSE2 core", lambda: put(good(), "isa", 0), "sgx544", "an image for USSE1"),
     ("header_size small", lambda: put(good(), "header_size", 0x58), None, "header_size"),
     ("header_size odd", lambda: put(good(), "header_size", 0x74), None, "header_size"),
     ("image_size 0", lambda: put(good(), "image_size", 0), None, "image_size"),
@@ -106,10 +119,16 @@ ACCEPTED = [
     ("good, sgx530", lambda: good(features=SINGLE | 0x20, patches=((8, TA3DCTL), (16, PDTABLE))),
      "sgx530", None),
     ("format word 0", lambda: put(good(), "format", 0), None, "format word 0"),
+    ("format word 0, isa word 0", lambda: put(put(good(), "format", 0), "isa", 0), "sgx545",
+     "format word 0"),
+    ("good, sgx544", lambda: good(isa=2), "sgx544", None),
+    ("isa word 0, format 1", lambda: put(good(), "isa", 0), "sgx545", "isa word 0"),
+    ("placeholder not limm", lambda: not_limm(good()), None, "not a USSE1 limm"),
     ("format 1.3", lambda: put(good(), "format", 1 << 16 | 3), None, "newer than this reader"),
     ("private bit 16", lambda: put(good(), "features", SECURE | 1 << 16), None, "XFER_BANK_ALL"),
     ("interface 1.2", lambda: put(good(), "interface", 1 << 16 | 2), None, "ignores the minor"),
     ("reserved word", lambda: put(good(), "reserved1", 5), None, "reserved words"),
+    ("reserved word 0x38", lambda: put(good(), "reserved0", 5), None, "reserved words"),
     ("trailing bytes", lambda: good() + b"\0" * 8, None, "after the image"),
     ("program 0 twice", lambda: good(entries=((0, 0), (0, 8))), None, "listed twice"),
     ("program 2", lambda: good(entries=((0, 0), (2, 8))), None, "enters through 0 only"),
@@ -147,11 +166,11 @@ def main():
         if not r["errors"] and mkukfw.check(data):
             print(f"FAIL {name}: mkukfw --check disagrees")
             bad += 1
-    # The mkukfw header carries format 1.0 and the image unchanged.
+    # The mkukfw header carries format 1.0, the isa and the image unchanged.
     data = bytes(good())
     h = ui.parse(data)["header"]
-    if h["format"] != 1 << 16 or data[h["header_size"]:] != image():
-        print("FAIL mkukfw: not format 1.0 or the image moved")
+    if h["format"] != 1 << 16 or h["isa"] != 1 or data[h["header_size"]:] != image():
+        print("FAIL mkukfw: not format 1.0 and USSE1, or the image moved")
         bad += 1
     text, hdr = example()
     r = ui.parse(hdr, "sgx545", image=False)

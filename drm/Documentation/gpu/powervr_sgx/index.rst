@@ -42,8 +42,9 @@ table before writing any register.
 For the SGX545 the file is ``powervr_sgx/sgx545.usse`` (format 1 of the
 .usse format; the driver also loads the deprecated name
 ``powervr_sgx/sgx545_ukernel.bin``). It starts with a header giving the file
-format and host interface versions, feature bits, the image's CRC, its entry
-points and the immediates the driver fills with buffer addresses.
+format and host interface versions, the instruction set the image is for
+(which must be the core's), feature bits, the image's CRC, its entry points
+and the immediates the driver fills with buffer addresses.
 The driver only loads an image that declares secure mode, in which no client
 page directory maps the firmware's memory. After the start it asks the
 microkernel for its version and features.

@@ -5,7 +5,8 @@
 (format 1, docs/USSE-FORMAT.md).
 
     usse-info.py FILE...                print the header and tables, check them
-    usse-info.py --core sgx530 FILE     also the rules that depend on the core
+    usse-info.py --core sgx530 FILE     also the rules that depend on the core:
+                                        its instruction set and context mode
     usse-info.py --hexdump FILE         the header area in hex, as the spec shows it
     usse-info.py --json FILE            the fields and findings as JSON
     usse-info.py --strict FILE          warnings fail too
@@ -30,7 +31,7 @@ MAX_TABLE = 64
 
 FIELDS = ("header_size", "interface", "features", "image_size", "image_crc32",
           "n_entries", "entries_off", "n_patches", "patches_off", "core_rev",
-          "format", "reserved0", "reserved1", "reserved2")
+          "format", "isa", "reserved0", "reserved1")
 
 # Bits 0-15: the host must know them. Bits 16-31: the microkernel's own.
 FEATURES = {0: "CLEANUP_V2", 1: "SECURE", 2: "DONE_SEQ", 3: "SINGLE_CONTEXT",
@@ -48,8 +49,19 @@ VALUES = {1: ("ta3dctl", "TA3D control block"),
           6: ("pdtable", "page-directory table, single-context cores")}
 PDTABLE = 6
 
-# Whether the core runs single-context (docs/USSE-FORMAT.md, "Core rules").
-CORES = {"sgx545": False, "sgx530": True}
+# The isa word: 0 in files older than the field, read as USSE1.
+ISAS = {1: "USSE1", 2: "USSE2"}
+
+# The placeholder (docs/USSE-FORMAT.md, "The placeholder"): the immediate bits
+# the driver checks, then the rest of the two-word limm, the same in both ISAs.
+IMM_MASK = (0x001FFFFF, 0x0003F1F0)
+PLACEHOLDER_IMM = 0xDBEEF
+LIMM_MASK = {1: (0xF0000000, 0xFF30000C), 2: (0xF0000000, 0xFF30000C)}
+LIMM_BITS = {1: (0x00000000, 0xFC200000), 2: (0x00000000, 0xFC200000)}
+
+# Each core's instruction set and whether it runs single-context (None: not
+# settled yet, the context rules are skipped). docs/USSE-FORMAT.md, "Core rules".
+CORES = {"sgx545": (1, False), "sgx530": (1, True), "sgx544": (2, None)}
 
 
 def bits(word, names):
@@ -90,6 +102,12 @@ def parse(data, core=None, image=True):
         warn(f"format {ver(fmt)} is newer than this reader ({FORMAT[0]}.{FORMAT[1]}); "
              "what it adds is not checked")
     newer = fmt & 0xffff > FORMAT[1]
+    isa = h["isa"] or 1
+    if h["isa"] not in (0, *ISAS):
+        err(f"isa {h['isa']}: this reader knows 1 (USSE1) and 2 (USSE2)")
+        return r
+    if not h["isa"] and fmt:
+        warn("isa word 0: a format 1 writer sets it; read as USSE1")
 
     hsize, isize = h["header_size"], h["image_size"]
     size = len(data) if image else hsize
@@ -161,7 +179,9 @@ def parse(data, core=None, image=True):
     if ents and 0 not in seen:
         err("no program 0 (event) entry")
 
-    single = CORES.get(core)
+    core_isa, single = CORES.get(core, (None, None))
+    if core_isa and isa != core_isa:
+        err(f"an image for {ISAS[isa]}; {core} runs {ISAS[core_isa]}")
     seen = set()
     for off, val in pats:
         r["patches"].append({"offset": off, "value": val})
@@ -176,8 +196,10 @@ def parse(data, core=None, image=True):
             err(f"patch +{off:#x} <- pdtable on a multi-context core")
         if image:
             w0, w1 = struct.unpack_from("<2I", data, hsize + off)
-            if w0 & 0x1FFFFF != 0xDBEEF or w1 & 0x0003F1F0:
+            if w0 & IMM_MASK[0] != PLACEHOLDER_IMM or w1 & IMM_MASK[1]:
                 err(f"patch +{off:#x}: no limm placeholder there")
+            elif (w0 & LIMM_MASK[isa][0], w1 & LIMM_MASK[isa][1]) != LIMM_BITS[isa]:
+                warn(f"patch +{off:#x}: the placeholder is not a {ISAS[isa]} limm")
 
     if single is True and h["features"] & (SECURE | SINGLE_CONTEXT) != SINGLE_CONTEXT:
         err(f"{core} is single-context: the image must set SINGLE_CONTEXT, not SECURE")
@@ -187,7 +209,7 @@ def parse(data, core=None, image=True):
         err(f"{core} is multi-context: the image must set SECURE")
 
     if not newer and any(h[k] for k in ("reserved0", "reserved1", "reserved2")):
-        warn("reserved words at 0x34-0x3f are not 0")
+        warn("reserved words at 0x38-0x3f are not 0")
     tail = raw_id.split(b"\0", 1)[1] if b"\0" in raw_id else b""
     if tail.strip(b"\0") or any(c < 0x20 or c > 0x7e for c in raw_id.split(b"\0", 1)[0]):
         warn("build_id is not printable ASCII padded with NULs")
@@ -217,6 +239,8 @@ def show(name, r):
         feats = bits(h["features"], {**FEATURES, **PRIVATE})
         print(f"  format       {ver(h['format'] or 1 << 16)}" +
               (" (word 0)" if not h["format"] else ""))
+        print(f"  isa          {ISAS.get(h['isa'] or 1, h['isa'])}" +
+              (" (word 0)" if not h["isa"] else ""))
         print(f"  header_size  {h['header_size']:#x}")
         print(f"  interface    {ver(h['interface'])}")
         print(f"  features     {h['features']:#010x}  {' | '.join(feats) or '-'}")
