@@ -4,6 +4,7 @@
  */
 
 #include <errno.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <unistd.h>
 
@@ -280,11 +281,16 @@ sgx_resource_create(struct pipe_screen *pscreen,
       int e;
 
       simple_mtx_lock(&screen->lock);
+      /* PROBE (not for merging): room for a 4x target's unresolved store */
+      size_t probe_x = getenv("SGX_PROBE_PBE") && templ->nr_samples > 1 ? 8 : 1;
       e = sgxws_bo_alloc(screen->dev, &res->bo, SGXWS_MEM_TEXTURE,
-                         align(MAX2(sgx_tex_size(prsc), 1), 4096), 0x1000);
+                         align(MAX2(sgx_tex_size(prsc), 1) * probe_x, 4096),
+                         0x1000);
       simple_mtx_unlock(&screen->lock);
       if (e)
          goto fail;
+      if (probe_x > 1)
+         memset(res->bo.map, 0x5a, sgx_tex_size(prsc) * probe_x);
       res->texture = true;
       res->tail_from = templ->last_level;
       /* the X byte of a format without alpha is read as alpha: 1 from the

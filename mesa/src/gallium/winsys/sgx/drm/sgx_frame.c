@@ -1505,6 +1505,27 @@ eot_program(struct sgxws_ctx *c)
       /* 4x: the 2x2 samples resolved into the pixel (STATE.md
        * "Multisampling (4x)", ms4: 016f8000 -> 416f8000) */
       w2.downscale = t->samples > 1 ? 1 : 0;
+      /* PROBE (not for merging): SGX_PROBE_PBE=D,P,C on a 4x target:
+       * downscale D, pitch times P, clip max times C */
+      const char *e = getenv("SGX_PROBE_PBE");
+      unsigned pd = 1, pp = 1, pc = 1;
+      if (e && t->samples > 1 && sscanf(e, "%u,%u,%u", &pd, &pp, &pc) == 3) {
+         w2.downscale = pd;
+         w2.pitch = (t->stride * pp - 1) >> 1;
+         fprintf(stderr, "sgx probe: pbe downscale %u pitch %u clip x%u\n", pd,
+                 t->stride * pp, pc);
+      }
+   }
+   {
+      const char *e = getenv("SGX_PROBE_PBE");
+      unsigned pd, pp, pc;
+      if (e && t->samples > 1 && sscanf(e, "%u,%u,%u", &pd, &pp, &pc) == 3) {
+         sgx_pack(&pbe[1], PBE_STATE_WORD1, w1)
+         {
+            w1.x_max = s->w * pc - 1;
+            w1.y_max = s->h * pc - 1;
+         }
+      }
    }
    sgx_pack(&pbe[3], PBE_STATE_WORD3, w3) /* [D] */
       w3.address = SGX_DEV_ADDR(t->va);
@@ -2259,7 +2280,15 @@ mte_ctrl(const struct sgxws_state *st)
          mte.cull = st->front_ccw ? SGX_TA_CULL_CCW : SGX_TA_CULL_CW;
       mte.unknown_2_31 = SGX_TA_STATE_MTE_UNKNOWN_2_31_DRAW;
    }
-   return w;
+   /* PROBE (not for merging): SGX_PROBE_MTE=hex is XORed into a draw's word */
+   static int probe_set;
+   static uint32_t probe_xor;
+   if (!probe_set) {
+      const char *e = getenv("SGX_PROBE_MTE");
+      probe_xor = e ? strtoul(e, NULL, 16) : 0;
+      probe_set = 1;
+   }
+   return w ^ probe_xor;
 }
 
 static int kick_ta(struct sgxws_ctx *c);

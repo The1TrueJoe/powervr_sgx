@@ -1867,6 +1867,23 @@ sgx_blit_resolve(struct pipe_context *pctx, const struct pipe_blit_info *info)
    struct pipe_resource templ, *tmp;
    struct pipe_box box = info->src.box;
 
+   /* PROBE (not for merging): SGX_PROBE_DUMP=file, the 4x color buffer's
+    * memory as the render left it */
+   if (getenv("SGX_PROBE_DUMP") && (info->mask & PIPE_MASK_RGBA) &&
+       sgx_resource(info->src.resource)->texture) {
+      struct sgx_resource *r = sgx_resource(info->src.resource);
+      FILE *f = fopen(getenv("SGX_PROBE_DUMP"), "wb");
+
+      sgx_flush_resource_writes(sgx_context(pctx), r);
+      sgxws_wait_idle(sgx_context(pctx)->hw, 2000);
+      if (f) {
+         fwrite(r->bo.map, 1, sgx_tex_size(&r->base) * 8, f);
+         fclose(f);
+      }
+      fprintf(stderr, "sgx probe: dumped %zu bytes, %ux%u, row pitch %u\n",
+              sgx_tex_size(&r->base) * 8, r->base.width0, r->base.height0,
+              sgx_tex_row_pitch(&r->base, r->base.width0, r->base.height0));
+   }
    if (info->mask & PIPE_MASK_ZS) {
       if (!sgx_blit_zs(pctx, info))
          fprintf(stderr, "sgx: depth/stencil blit from a 4x buffer not done\n");
