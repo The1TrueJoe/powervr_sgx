@@ -52,13 +52,13 @@
       "firmware": ["powervr_sgx/sgx544.usse"],
       "kconfig": ["DRM_POWERVR_SGX", "DRM_POWERVR_SGX_OF"],
       "options": [],
-      "pending": "The SGX544 isn't in the driver on `dev` yet: its kernel and microkernel parts are still to land.",
+      "pending": "The SGX544 isn't in the driver on `dev` yet: its microkernel is, and its kernel part is still to land.",
       "platforms": "Allwinner A31 (the port's board); TI OMAP5, AM57xx and Allwinner A83T untried",
       "kernel": "Not on `dev` yet",
-      "microkernel": "Not on `dev` yet",
+      "microkernel": "Image in the same source, lowered to USSE2 (`ukernel/cores/sgx544`): the one-list TA/3D overlap build the board runs; the in-tree driver doesn't load it yet",
       "mesa": "The compiler's USSE2 backend is in tree (#610), with the port's shared fixes (#529); the driver doesn't run on the core yet",
       "gating": "To come: off unless a module option asks",
-      "tests": "To come with the core"
+      "tests": "`ukernel/golden/sgx544.sha256`; `ukernel/test_usse2.py`; the rest to come with the core"
     },
     {
       "id": "sgx535",
