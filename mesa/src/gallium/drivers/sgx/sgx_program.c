@@ -21,14 +21,15 @@
  */
 
 #include "compiler/nir/nir.h"
-#include "compiler/nir/nir_xfb_info.h"
 #include "compiler/nir/nir_builder.h"
 #include "compiler/nir/nir_builtin_builder.h"
 #include "compiler/nir/nir_control_flow.h"
 #include "compiler/nir/nir_format_convert.h"
+#include "compiler/nir/nir_xfb_info.h"
 #include "nir/tgsi_to_nir.h"
 #include "util/format/u_format.h"
 #include "util/os_time.h"
+#include "util/u_atomic.h"
 #include "util/u_debug.h"
 #include "util/u_memory.h"
 
@@ -7615,6 +7616,8 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
 
 static void sgx_delete_shader_state(struct pipe_context *pctx, void *hwcso);
 
+static uint32_t sgx_shader_ids;
+
 static void *
 sgx_create_shader_state(struct pipe_context *pctx,
                         const struct pipe_shader_state *cso)
@@ -7625,6 +7628,7 @@ sgx_create_shader_state(struct pipe_context *pctx,
 
    if (!so)
       return NULL;
+   so->id = p_atomic_inc_return(&sgx_shader_ids);
    so->discard_pa = -1;
    so->depth_pa = -1;
    if (cso->type == PIPE_SHADER_IR_NIR)
@@ -8509,6 +8513,8 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    (*slot)->depth_pa = -1;
    (*slot)->points = points;
    (*slot)->clip_halfz = clip_halfz;
+   (*slot)->gs_pass = vs->gs_pass;
+   (*slot)->gs_ubase = vs->gs_ubase;
    tex_key_set(*slot, &k);
    if (!compile_shader(ctx, *slot, vs->nir, fs ? fs->vary : NULL, k.srgb,
                        k.srgb_filter, k.swz, k.not_bgra, vtx_fmt, points,
@@ -8908,6 +8914,163 @@ sgx_fs_program(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    return va;
 }
 
+/* ------------------------------------------------------------ geometry */
+
+static void *
+sgx_create_gs_state(struct pipe_context *pctx,
+                    const struct pipe_shader_state *cso)
+{
+   struct sgx_pipe_shader *so = CALLOC_STRUCT(sgx_pipe_shader);
+
+   if (!so)
+      return NULL;
+   so->id = p_atomic_inc_return(&sgx_shader_ids);
+   so->nir = cso->type == PIPE_SHADER_IR_NIR
+                ? cso->ir.nir
+                : tgsi_to_nir(cso->tokens, pctx->screen, false);
+   return so;
+}
+
+static void
+sgx_bind_gs_state(struct pipe_context *pctx, void *hwcso)
+{
+   sgx_context(pctx)->gs = hwcso;
+}
+
+static void
+sgx_delete_gs_state(struct pipe_context *pctx, void *hwcso)
+{
+   struct sgx_pipe_shader *so = hwcso;
+
+   for (unsigned i = 0; i < so->n_gs_variants; i++) {
+      sgx_delete_shader_state(pctx, so->gs_variants[i].pass);
+      sgx_delete_shader_state(pctx, so->gs_variants[i].copy);
+   }
+   FREE(so->gs_variants);
+   ralloc_free(so->nir);
+   FREE(so);
+}
+
+/* the uniform words a shader reads (st's, lowered to words) */
+static unsigned
+uniform_words(const nir_shader *nir)
+{
+   unsigned n = 0;
+
+   nir_foreach_variable_with_modes (var, nir, nir_var_uniform) {
+      if (glsl_type_is_sampler(glsl_without_array(var->type)) ||
+          glsl_type_is_image(glsl_without_array(var->type)))
+         continue;
+      n = MAX2(n, var->data.driver_location +
+                     glsl_count_dword_slots(var->type, false));
+   }
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+            if (in->intrinsic != nir_intrinsic_load_uniform)
+               continue;
+            unsigned end =
+               nir_intrinsic_base(in) +
+               MAX2(nir_intrinsic_range(in), in->def.num_components);
+            if (nir_src_is_const(in->src[0]))
+               end = nir_intrinsic_base(in) + nir_src_as_uint(in->src[0]) +
+                     in->def.num_components;
+            n = MAX2(n, end);
+         }
+      }
+   }
+   return n;
+}
+
+/* a compiled vertex program from a pass's NIR (NULL if it didn't compile) */
+static struct sgx_pipe_shader *
+gs_program(struct pipe_context *pctx, nir_shader *nir)
+{
+   struct pipe_shader_state cso = {.type = PIPE_SHADER_IR_NIR, .ir.nir = nir};
+   struct sgx_pipe_shader *so = sgx_create_shader_state(pctx, &cso);
+
+   if (so && so->kind != SGX_SHADER_COMPILED) {
+      sgx_delete_shader_state(pctx, so);
+      so = NULL;
+   }
+   return so;
+}
+
+const struct sgx_gs_variant *
+sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
+           struct sgx_pipe_shader *gs, bool flatshade_first, const char **why)
+{
+   *why = NULL;
+   for (unsigned i = 0; i < gs->n_gs_variants; i++) {
+      const struct sgx_gs_variant *v = &gs->gs_variants[i];
+
+      if (v->vs_id == vs->id && v->flatshade_first == flatshade_first)
+         return v;
+   }
+   if (!vs->nir || vs->nir->info.stage != MESA_SHADER_VERTEX) {
+      *why = "a vertex shader the pass can't read";
+      return NULL;
+   }
+
+   struct sgx_gs_variant v = {.vs_id = vs->id,
+                              .flatshade_first = flatshade_first};
+   unsigned vec4s = 0;
+
+   nir_foreach_shader_in_variable (var, vs->nir)
+      vec4s = MAX2(vec4s, var->data.driver_location +
+                             glsl_count_attribute_slots(var->type, true));
+   v.record_vec4s = vec4s;
+   v.vertex_id =
+      BITSET_TEST(vs->nir->info.system_values_read, SYSTEM_VALUE_VERTEX_ID) ||
+      BITSET_TEST(vs->nir->info.system_values_read,
+                  SYSTEM_VALUE_VERTEX_ID_ZERO_BASE);
+
+   /* the geometry shader's uniforms after the vertex shader's */
+   unsigned base = align(uniform_words(vs->nir), 4);
+   if (base + uniform_words(gs->nir) > SGX_K_COVERAGE || base > UINT16_MAX) {
+      *why = "the two shaders' uniforms";
+      return NULL;
+   }
+   struct sgx_gs_pass_key key = {.k = SGX_K_GS,
+                                 .uniform_base = base,
+                                 .record_vec4s = v.record_vec4s,
+                                 .vertex_id = v.vertex_id,
+                                 .flatshade_first = flatshade_first};
+   nir_shader *pass = sgx_nir_gs_pass(vs->nir, gs->nir, &key, &v.info, why);
+
+   if (!pass)
+      return NULL;
+   nir_shader *copy = sgx_nir_gs_copy(gs->nir, &v.info);
+   v.pass = gs_program(&ctx->base, pass);
+   v.copy = gs_program(&ctx->base, copy);
+   if (!v.pass || !v.copy) {
+      if (v.pass)
+         sgx_delete_shader_state(&ctx->base, v.pass);
+      if (v.copy)
+         sgx_delete_shader_state(&ctx->base, v.copy);
+      *why = "a geometry pass that didn't compile";
+      return NULL;
+   }
+   v.pass->gs_pass = true;
+   v.pass->gs_ubase = base;
+
+   struct sgx_gs_variant *a =
+      REALLOC(gs->gs_variants, gs->n_gs_variants * sizeof(*a),
+              (gs->n_gs_variants + 1) * sizeof(*a));
+   if (!a) {
+      sgx_delete_shader_state(&ctx->base, v.pass);
+      sgx_delete_shader_state(&ctx->base, v.copy);
+      *why = "memory";
+      return NULL;
+   }
+   gs->gs_variants = a;
+   a[gs->n_gs_variants] = v;
+   return &a[gs->n_gs_variants++];
+}
+
 void
 sgx_program_init(struct sgx_context *ctx)
 {
@@ -8917,4 +9080,7 @@ sgx_program_init(struct sgx_context *ctx)
    ctx->base.create_fs_state = sgx_create_shader_state;
    ctx->base.bind_fs_state = sgx_bind_fs_state;
    ctx->base.delete_fs_state = sgx_delete_shader_state;
+   ctx->base.create_gs_state = sgx_create_gs_state;
+   ctx->base.bind_gs_state = sgx_bind_gs_state;
+   ctx->base.delete_gs_state = sgx_delete_gs_state;
 }
