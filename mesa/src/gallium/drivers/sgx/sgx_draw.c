@@ -801,10 +801,15 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
    /* a write to the texture waits for this render, as for one that samples it */
    if (target_res->texture)
       target_res->use_seq = sgxws_next_seq(ctx->hw);
-   /* drawn into after an invalidate: the render stores what it now holds */
+   /* drawn into after an invalidate: the render stores what it now holds.  But a clear that
+    * ends the render (draws before it, sgxws_clear_ends_render) first sends the render it
+    * ends, which keeps the invalidated depth unstored, and begins the next with its store on
+    * (sgxws_544_clear): an FBO app that invalidates its depth, flushes and clears the next
+    * frame (no kick at its flush) stored every frame's depth */
    if (zs && zs->zls_invalid) {
       zs->zls_invalid = false;
-      sgxws_zls_nostore(ctx->hw, false);
+      if (!(zs_cleared && sgxws_clear_ends_render(ctx->hw)))
+         sgxws_zls_nostore(ctx->hw, false);
    }
    if (folding) {
       unsigned n0 = sgxws_frame_objects(ctx->hw);
