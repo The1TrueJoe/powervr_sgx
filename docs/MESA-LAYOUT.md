@@ -216,12 +216,15 @@ on `dev`:
    programs, which the compiler's own tests cover (147 tests that decode every word). A
    GLSL 1.30 corpus is a follow-up. This needs `sgxc` to take a core (`-C sgx530`).
 2. **`driver-diff`, through the gallium driver.** A drm-shim for powervr_sgx
-   (`mesa/src/sgx/drm-shim/`, after Mesa's `src/imagination/drm-shim/`) answers the uAPI
-   from plain memory and signals every job at once. CI runs a fixed set of programs under
-   EGL surfaceless: the windowless tests in `mesa/tests/` and piglit `shader_runner` over
-   a committed list. It runs them as the SGX545 and as the SGX530 (`SGX_CORE`), with
-   `SGX_DUMP_CODE` and a new `SGX_DUMP_JOBS` (every submitted control stream, addresses
-   relative to their buffer). Both dumps must be byte-identical.
+   ([mesa/src/sgx/drm-shim](../mesa/src/sgx/drm-shim/README.md), after Mesa's
+   `src/imagination/drm-shim/`) answers the uAPI from plain memory and signals every job
+   at once. CI runs the EGL and GLES programs of
+   [mesa/tests/driver-diff/programs.txt](../mesa/tests/driver-diff/programs.txt) under EGL
+   surfaceless, as the SGX545 and as the SGX530 (`SGX_CORE`), with `SGX_DUMP_CODE` and
+   the shim's `SGX_DUMP_JOBS` (every job's command, extensions and kicks, and a digest of
+   every buffer its VM maps). Every program's exit status and both dumps must be
+   byte-identical, unless the pull request carries a `driver-change` label. Piglit's
+   `shader_runner` over a committed list is a follow-up.
 
 Then the hardware gate. Pure moves (renames, a function moved between files unchanged)
 need only the CI checks. A step that changes how code decides, such as the per-core

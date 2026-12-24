@@ -1,0 +1,26 @@
+# driver-diff
+
+The gallium driver's output, compared before and after a change. CI runs it
+on every pull request that touches Mesa (`.github/workflows/driver-diff.yml`),
+with the pull request's tree and with its base on `dev`, and fails on any
+difference ([docs/MESA-LAYOUT.md](../../../docs/MESA-LAYOUT.md), "Proving a
+move changes nothing").
+
+`driver_diff.sh CHECKOUT WORK OUT` builds the checkout's Mesa with the
+[drm-shim](../../src/sgx/drm-shim/README.md), then runs each program in
+`programs.txt` as the SGX545 and as the SGX530, under EGL surfaceless. For
+each it keeps:
+
+- `exit`: the exit status;
+- `code/`: every compiled program (`SGX_DUMP_CODE`);
+- `jobs`: every submitted job (`SGX_DUMP_JOBS`);
+- `log`: the program's output, which is not compared (it can hold timings).
+
+`compare.py BASE HEAD` compares two such outputs and exits 1 on a difference.
+A pull request that changes the driver's output on purpose carries the
+`driver-change` label and says what changed.
+
+The shim, the programs and their list come from the pull request's tree on
+both sides, so a change to them is compared against itself. A program belongs
+in the list if it uses EGL and GLES only and draws a fixed scene with no timed
+loop: two runs must submit the same jobs.

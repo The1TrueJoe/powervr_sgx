@@ -1,0 +1,108 @@
+# The gallium driver's output through the drm-shim, with the pull request's
+# Mesa and with its base's: every compiled program and every submitted job of
+# a fixed set of programs, as the SGX545 and as the SGX530. Any difference
+# fails (mesa/tests/driver-diff; docs/MESA-LAYOUT.md, "Proving a move changes
+# nothing"). A pull request that changes the driver's output on purpose
+# carries the driver-change label; after labeling, re-run the failed job.
+name: driver-diff
+
+on:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - mesa/src/**
+      - mesa/patches/**
+      - mesa/VERSION
+      - mesa/tests/driver-diff/**
+      - mesa/tests/sgx_*.c
+      - drm/powervr_sgx/include/uapi/**
+      - .github/workflows/driver-diff.yml
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    strategy:
+      matrix:
+        side: [base, head]
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 90
+    steps:
+      - name: Build dependencies
+        run: |
+          set -eux
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git perl patch xz-utils python3 python3-mako python3-yaml \
+            python3-packaging meson ninja-build pkg-config bison flex gcc g++ glslang-tools \
+            libdrm-dev libexpat1-dev zlib1g-dev libudev-dev libelf-dev
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      # base: where the pull request leaves its target branch
+      - name: The ${{ matrix.side }} tree
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -eux
+          git config --global --add safe.directory '*'
+          rev=HEAD
+          [ "${{ matrix.side }}" = head ] || rev=$(git merge-base "$BASE_SHA" HEAD)
+          git worktree add --detach build/side "$rev"
+          git -C build/side log -1 --format='%H %s'
+
+      - name: Mesa release tarball
+        uses: actions/cache@v4
+        with:
+          path: build/tarballs
+          key: driver-diff-mesa-${{ hashFiles('mesa/VERSION') }}
+
+      # the shim and the programs are the pull request's on both sides
+      - name: Build and run
+        run: |
+          SGX_MESA_TARBALLS=$PWD/build/tarballs \
+            sh mesa/tests/driver-diff/driver_diff.sh build/side build/work build/out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: driver-diff-${{ matrix.side }}
+          path: build/out
+          retention-days: 14
+
+  compare:
+    needs: run
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: driver-diff-base
+          path: build/base
+      - uses: actions/download-artifact@v4
+        with:
+          name: driver-diff-head
+          path: build/head
+      # the label as it is now, so a re-run after labeling sees it
+      - name: Compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -eu
+          allow=
+          if gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name' |
+             grep -qx driver-change; then
+            allow=--allow
+          fi
+          python3 -I mesa/tests/driver-diff/compare.py build/base build/head \
+            --summary "$GITHUB_STEP_SUMMARY" $allow
