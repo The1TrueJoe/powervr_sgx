@@ -1,0 +1,101 @@
+; SPDX-License-Identifier: MIT OR Apache-2.0
+; Copyright © 2026 Joseph Telaak
+
+        ; ======================================================================
+        ; xfer_done: a transfer's 3D finished. Advance its context's CCB past the
+        ; command (so the next transfer is found) and clear the in-flight marker,
+        ; then raise the host interrupt. (The destination sync-object update from
+        ; the transfer's SGXMKIF_TRANSFERCMD_SHARED is the next increment; docs/TEX.md.)
+        ; ======================================================================
+xfer_done:
+        .if !MULTI_MEM_CONTEXTS
+            restore_fw_pd                        ; before the first completion write (keeps r1)
+        .endif
+        mark 8
+        ld.a.d r5, r1, #CTX_CCB [moe]            ; transfer context CCB base
+        ld.a.d r2, r1, #CTX_CCBCTL [moe]         ; CCB control
+        wdf
+        ld.a.d r3, r2, #1 [moe]                  ; read offset (this command)
+        wdf
+        imae r6, r3, #1, r5 [t2=u32]             ; r6 = transfer command base
+        ; status word (sCtlStatusInfo: command 0x168 = address, 0x16c = value). Write it when
+        ; present. This is NOT the transfer's done signal -- that's asDstSyncs[0] below (§10) --
+        ; it's optional and a blit can leave 0x168 = 0. GUARD it: writing to a null status
+        ; address faults at ~0 and never reaches the dst-sync write (BIF_FAULT
+        ; 0x0f, transfer CCB not advanced, dst sync unwritten -- the status write was the null
+        ; deref; the blit's 0x168 was 0 while its real sync is 0x140 = 0x2d000004).
+        ld.a.d r7, r6, #XFER_SYNC_ADDR [moe]     ; status address (cmd+0x168)
+        ld.a.d r8, r6, #XFER_SYNC_VAL [moe]      ; status value (cmd+0x16c)
+        wdf
+        test.and.eq p0, r7, r7                   ; null status address -> skip
+        (p0) ba xfer_status_done
+        st.a.d r7, #0, r8 [moe]
+        idf
+        wdf
+xfer_status_done:
+        ; asDstSyncs[0] (SGXMKIF_TRANSFERCMD_SHARED word 0x134): set its write-ops-complete to
+        ; write-ops-pending + 1, the done signal powervr_sgx (and the DDK) actually poll for a
+        ; transfer -- the status word above (0x168/0x16c) is NOT it (UKERNEL.md §10). Layout:
+        ; 0x134 read-ops pending, 0x138 read-complete addr, 0x13c write-ops pending, 0x140
+        ; write-ops-complete addr. render_complete does the same for a render's deps sync.
+        ; The blit rendered right but the done word never changed without this.
+        ld.a.d r9, r6, #79 [moe]                 ; asDstSyncs[0] write-ops pending
+        ld.a.d r10, r6, #80 [moe]                ; write-ops-complete address
+        wdf
+        .if XFER_DONE_TRACE
+            st_sa SA_SELF, 0x37, 6               ; the command base
+            st_sa SA_SELF, 0x38, 10              ; the address as loaded
+        .endif
+        test.and.eq p0, r10, r10                 ; no complete addr -> skip
+        (p0) ba xfer_dstsync_done
+        inc32 9, 4                               ; pending + 1 (r4 reloaded below)
+        .if XFER_DONE_TRACE
+            st_sa SA_SELF, 0x39, 10              ; and as stored through
+        .endif
+        st.a.d r10, #0, r9 [moe]                 ; *write-ops-complete = pending + 1
+        idf
+        wdf
+xfer_dstsync_done:
+        limm r4, #TRANSFERCMD_BYTES
+        imae r3, r4, #1, r3 [t2=u32]             ; read offset += command size
+        st.a.d r2, #1, r3 [moe]                  ; advance the CCB read offset
+        limm r4, #0
+        st.a.d r1, #CTX_XFER0, r4 [moe]          ; clear ctx in-flight fields
+        st.a.d r1, #CTX_XFER1, r4 [moe]
+        st.a.d r17, #SC_XFER, r4 [moe]           ; no transfer in flight
+        idf
+        wdf
+        ; xfer_done falls through here; render_complete branches here. The idle/active-power
+        ; path jumps PAST this to raise_host_irq, so it does not bump the seqno.
+complete_irq:
+        mark 9
+        ; bump the host-visible completion seqno (SC_COMPLETED), then idf/wdf so it is
+        ; globally visible before the SW_EVENT edge: the host ISR reads it and signals every
+        ; job with ccb_seq <= it (M8, docs/UKERNEL.md). The per-job done word was made visible
+        ; by the idf/wdf at each caller before this.
+        ld.a.d r0, r17, #SC_COMPLETED [moe]
+        wdf
+        inc32 0, 5                               ; seqno += 1 (r5 reloaded below)
+        st.a.d r17, #SC_COMPLETED, r0 [moe]
+        idf
+        wdf
+raise_host_irq:
+        .if !MULTI_MEM_CONTEXTS
+            restore_fw_pd                        ; and on the idle path, in case
+        .endif
+        limm r0, #SW_EVENT
+        str #CR_EVENT_STATUS/4, r0               ; raise the host IRQ
+        ; After a completion (render_complete/xfer_done just cleared SC_INFLIGHT/SC_XFER),
+        ; service a command the host left queued in the kernel CCB right now instead of waiting
+        ; for the next 1 kHz timer tick (the DDK re-enters kick after completion).
+        ; Safe here, NOT in kick_end: the completion cleared the in-flight markers, so k_ta
+        ; won't defer the queued kick and there is no defer-loop; and the idle/active-power
+        ; path reaches this label only with an empty CCB (WO == RO), so it is a no-op there.
+        ld.a.d r5, r17, #SA_KCCBCTL [moe]
+        wdf
+        ld.a.d r6, r5, #0 [moe]                  ; kernel CCB write offset
+        ld.a.d r7, r5, #1 [moe]                  ; read offset
+        wdf
+        test.xor.ne p0, r6, r7                   ; WO != RO -> a command is queued
+        (p0) ba kick                             ; drain it now, don't wait a tick
+        end

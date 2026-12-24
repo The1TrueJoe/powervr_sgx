@@ -52,6 +52,9 @@ xvfb_down() {
 	XVFB_MOUNTED=
 }
 
+# a new-stack run on another renderer (llvmpipe: our Mesa not found) has no
+# score: glmark2 names its GL_RENDERER
+notsgx() { [ $WHO = new ] && ! echo "$1" | grep -q 'GL_RENDERER: *.*SGX'; }
 glmark() {   # NAME ARGS...: glmark2's score, the run voided by a recovery
 	name=$1; shift
 	r0=$(rec)
@@ -66,6 +69,7 @@ glmark() {   # NAME ARGS...: glmark2's score, the run voided by a recovery
 	s=$(echo "$out" | grep -o 'glmark2 Score: [0-9]*' | awk '{print $3}')
 	echo "$out" > "$O/$name-$run.log"
 	[ "$(rec)" = "$r0" ] || s=void
+	notsgx "$out" && s=not-sgx
 	put "$name" $run "${s:-fail}"
 }
 
@@ -100,6 +104,7 @@ for run in $(seq 1 $RUNS); do
 		echo "$out" > "$O/glmark2-es2-drm-$run.log"
 		s=$(echo "$out" | grep -o 'glmark2 Score: [0-9]*' | awk '{print $3}')
 		[ "$(rec)" = "$r0" ] || s=void
+		notsgx "$out" && s=not-sgx
 		put glmark2-es2-drm $run "${s:-fail}"
 	fi
 

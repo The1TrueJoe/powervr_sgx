@@ -1,0 +1,176 @@
+; SPDX-License-Identifier: MIT OR Apache-2.0
+; Copyright © 2026 Joseph Telaak
+
+        ; ======================================================================
+        ; event entry: the one task the event program starts, which dispatches
+        ; ======================================================================
+        ; The event program is a bare DOUTU (the DDK's is too; an event-kicked PDS
+        ; program is not relied on to run a DMA), so `sa` is empty here. This entry
+        ; loads the control block base from a loader-patched limm and populates the
+        ; four secondary attributes the handlers use (self/host-control/CCB-control/
+        ; kernel-CCB), the way the DDK's pds1 DMA would, then dispatches on whether
+        ; init has run and on EUR_CR_EVENT_STATUS (docs/UKERNEL.md §2). Every
+        ; handler is reached from here by a branch (one task), so only this entry
+        ; has the phase/end wrapper.
+        .entry event                             ; program 0: the host's event kick starts here
+event:
+        phas
+        ; (A `lock #1`/`release #1` task mutex was tried here + in a.end() to serialize
+        ; concurrent event tasks. It is offline-perfect (race_interleave 358/358) but
+        ; HW-neutral — the lockup_TA is unchanged with it, so the two-task
+        ; interleave is not what fails on hardware. Held out: a lock held across an
+        ; HWR reset is an unknown risk, for no measured benefit.)
+        .patch ta3dctl, r17                      ; r17 = control block base, reserved for the
+                                                 ; whole task. A task can write its own secondary
+                                                 ; attributes, but only after the emit-triggered
+                                                 ; pds1 DMA sets sa up; this event program is a
+                                                 ; bare DOUTU with no such DMA, so sa is empty on
+                                                 ; entry (writing it here wedges init). The
+                                                 ; handlers therefore derive host-control / CCB
+                                                 ; pointers from r17.
+        .if !MULTI_MEM_CONTEXTS
+            .patch pdtable, r14                  ; r14 = the host's PD table: read-only to the
+                                                 ; GPU, so its base lives in the (read-only)
+                                                 ; code, not in the writable control block
+        .endif
+        .if defined(HEARTBEAT)
+            ; a progress word for the host's watchdog, on a core whose EDM task
+            ; registers we can't name: +1 on every event
+            ld.a.d r3, r17, #HEARTBEAT [moe]
+            wdf
+            imae r3, r3, #1, #1 [t2=u32]
+            st.a.d r17, #HEARTBEAT, r3 [moe]
+            idf
+            wdf
+        .endif
+        mark 1
+        ; init not done yet (ui32InitStatus == 0) -> init. host control = *(ctlblk + 1).
+        ld.a.d r2, r17, #SA_HOSTCTL [moe]
+        wdf
+        ld.a.d r2, r2, #HC_INIT [moe]
+        wdf
+        test.and.eq p0, r2, r2
+        (p0) ba init
+        ; otherwise dispatch on the pending event bits
+        ldr r2, #CR_EVENT_STATUS/4
+        wdf
+        ; acknowledge a pending DCU-invalidate in EUR_CR_EVENT_STATUS2 first. The
+        ; dispatcher must read STATUS *and* STATUS2 and clear what it sees (docs
+        ; §2); an earlier version only dispatched STATUS bits, so the invalidate-done the
+        ; kernel leaves set after SysFinalise re-triggered the event program
+        ; forever — a storm that starved the SW_EVENT host kick and locked the
+        ; core (STATUS2=0x400, event re-entered 16+
+        ; times, the kick never serviced). Clearing a bit that is not set is a
+        ; no-op, so the acknowledge is unconditional and no handler reads it.
+        .if DCU_INVALID                          ; a core whose STATUS2 has the bit
+            limm r3, #DCU_INVALID
+            str #CR_EVENT_HOST_CLEAR2/4, r3
+        .endif
+        ; acknowledge the TA-finish (0x2000) and 3D-end (0x40000 pixel back-end,
+        ; 0x800000 ISP end-of-tile) events in EUR_CR_EVENT_STATUS the same way: the
+        ; dispatch() below only tests the r2 snapshot and branches, it never clears
+        ; the serviced bit, and neither did the handlers — so the TA-finish event
+        ; re-triggered ta_finished forever, starving the next host kick (kick 2's
+        ; render) so do_3d was never reached, and the watchdog stormed: ta_finish
+        ; stuck set at every lockup dump, do_ta + ta_finished markers present but
+        ; do_3d absent. The DDK acks these in its
+        ; handlers (str 0x134 = 0x2000 at TA finish, = 0x40000 at 3D end). Clearing an
+        ; unset bit is a no-op. Mask the acknowledge to the r2 SNAPSHOT (and r3,r2,r3)
+        ; so we clear ONLY the bits this task will dispatch: a bit that set after the
+        ; snapshot (e.g. a TA finish for a kick not yet dispatched) must survive to
+        ; re-trigger the event, else that kick is lost (race_interleave.py: the
+        ; unconditional ack dropped a kick in ~5 interleavings).
+        ; EVENT_TIMER (0x20000000, bit 29) is acked here too: init enables the periodic
+        ; timer to keep the EDM alive (see init_set), and if its event bit is not cleared
+        ; the event program re-triggers continuously (a storm). Acked and NOT dispatched,
+        ; a timer-only event falls through to `ba kick`, which returns at once on an empty
+        ; CCB — so each period runs one short task (0xb14 moves) and no more.
+        ; NOTE: 0x1 (DPM_3D_MEM_FREE) is deliberately NOT acked here -- free_done acks it.
+        ; A render completes via a RENDEZVOUS of two events (the DDK's trace): 0x40000
+        ; (pixel back-end, after the ISP clock idles) runs pixel_done and clears WAIT_3D; 0x1
+        ; runs free_done and clears WAIT_FREE; whichever runs SECOND does the completion. If
+        ; 0x1 arrives coincident with 0x40000, dispatch runs pixel_done (clears WAIT_3D, ends
+        ; as WAIT_FREE is still set); leaving 0x1 un-acked lets it re-raise so free_done still
+        ; runs and completes (else the render would never complete and a deferred cleanup
+        ; would stick).
+        limm r3, #0x842000|EVENT_TIMER
+        and r3, r2, r3                           ; ack only what the snapshot saw
+        str #CR_EVENT_HOST_CLEAR/4, r3
+        dispatch 0x2000, ta_finished             ; a TA finished
+        dispatch 0x40000, pixel_done             ; pixel back-end: rendezvous half 1 (3D writeout)
+        dispatch 0x800000, pixel_done            ; ISP end of tile (same handler)
+        dispatch 0x1, free_done                  ; DPM 3D memory free: rendezvous half 2
+        dispatch 0x6, k_oom                      ; DPM out of memory (MT 0x2 | GBL 0x4): pause + terminate
+        dispatch 0x1000, k_oom_terminate         ; TA_TERMINATE after an OOM pause: the partial render
+        ; 0x6 before 0x1000 (the proven order): k_oom always acks 0x6 and queues an overlap in
+        ; SC_OOM_PENDING, so a 2nd OOM is deferred by flag, never left pending to re-enter the partial render.
+        ; A timer-only event (bit 29 set, no TA/3D bit above) must NOT scan the kernel
+        ; CCB: at 1 kHz a CCB scan every tick races the doorbell task's dispatch /
+        ; read-offset advance (the two-task RO race — frames 2+ HWR).
+        ; The DDK's timer path only samples AP/lockup, never the CCB. So a timer event
+        ; ends via kick_end, which checks idle and re-raises ACTIVE_POWER but dispatches
+        ; nothing. Real host kicks arrive as their own EUR_CR_EVENT_KICK doorbell events
+        ; (sgxutils.c SGXScheduleCCBCommand) which leave NO EVENT_STATUS bit, so they
+        ; fall through (no bit 29) to `kick` and are serviced there. Gating `kick` on
+        ; SW_EVENT (0x4000) was wrong: that bit is the microkernel->host signal, not an
+        ; incoming event (GETMISCINFO sat unconsumed, core looping HWR).
+        limm r4, #0x20000000
+        test.and.ne p0, r2, r4                   ; timer event (bit 29)?
+        .if TMR_LOG || WAIT_LOG || FRAMEPROF
+            (!p0) ba not_timer_evt               ; not timer -> service doorbell
+            .if FRAMEPROF
+                ld.a.d r4, r17, #FP_TICK [moe]
+                wdf
+                imae r4, r4, #1, #1 [t2=u32]     ; frame-profile tick counter (0x3b) += 1
+                st_sa SA_SELF, FP_TICK, 4
+            .endif
+            .if TMR_LOG
+                ld.a.d r4, r17, #0x38 [moe]
+                wdf
+                imae r4, r4, #1, #1 [t2=u32]     ; tick counter (0x38) += 1
+                st_sa SA_SELF, 0x38, 4
+            .endif
+            .if WAIT_LOG
+                ; per-tick snapshot, last wins: the hang state as of the last tick
+                ldr r4, #CR_EVENT_STATUS/4
+                wdf
+                st_sa SA_SELF, 0x37, 4
+                ldr r4, #CR_EVENT_STATUS2/4
+                wdf
+                st_sa SA_SELF, 0x38, 4
+                ldr r4, #CR_CLKGATESTATUS/4
+                wdf
+                st_sa SA_SELF, 0x39, 4
+                ld.a.d r4, r17, #0x3b [moe]
+                wdf
+                imae r4, r4, #1, #1 [t2=u32]     ; tick counter
+                st_sa SA_SELF, 0x3b, 4           ; tick counter
+            .endif
+            ba tmr_tick_check                    ; timer event: check for a coincident doorbell
+not_timer_evt:
+            mark 2
+        .else
+            (p0) ba tmr_tick_check               ; timer event: check for a coincident doorbell
+        .endif
+        ba kick                                  ; not a timer event (bare doorbell): service it
+        ; A timer-only event (bit 29) must still service a HOST KICK that coincided with
+        ; this tick: a doorbell leaves NO EVENT_STATUS bit, so when it lands on the same
+        ; pass the snapshot shows only bit 29. Ending here without looking strands the
+        ; command in the kernel CCB until the NEXT doorbell -- which then runs the stale
+        ; kick against a context being torn down and FAULTS the EDM (the WAIT_LOG freeze
+        ; with waitsite=0). So read the kernel CCB: a command waiting
+        ; (WO != RO) -> `kick` services it; empty -> end directly (NOT via kick_end, whose
+        ; idle ACTIVE_POWER raise would fire a host IRQ every 1 kHz tick).
+tmr_tick_check:
+        mark 3
+        ; (Escape (b), the OOM terminate watchdog, was dropped: not DDK behavior. The next-OOM grant
+        ; is the real scene-finish mechanism, and the teardown + 0x658 fixes removed the hang it guarded.)
+        ld.a.d r5, r17, #SA_KCCBCTL [moe]
+        wdf
+        ld.a.d r6, r5, #0 [moe]                  ; kernel CCB write offset
+        ld.a.d r7, r5, #1 [moe]                  ; read offset
+        wdf
+        test.xor.ne p0, r6, r7                   ; WO != RO -> a command is waiting
+        (p0) ba kick                             ; service the coincident doorbell
+tmr_tick_end:
+        end                                      ; empty CCB: end, no AP raise / IRQ

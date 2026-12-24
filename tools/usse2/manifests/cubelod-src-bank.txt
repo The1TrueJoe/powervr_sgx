@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# The bias/lod source bank (src2 l28-29 with h16): a vertex explicit-lod
+# frame with its source at pa pair 0 (v0, bank 2) against one at sa pair 5
+# (lod_2d_v, bank 3). Both are 6-word frames with the smp at index 2; the
+# source's number moves with the bank, so the number bits are confounders.
+# OUTDIR lab/cubelod.
+bank=2 gen/vsrc_pa0.txt 0x2
+bank=3 gen/vsrc_sa5.txt 0x2

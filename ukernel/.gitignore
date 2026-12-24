@@ -1,3 +1,6 @@
 *.bin
 *.bin.pat
+*.img
+*.img.pat
 *.json
+*.usse

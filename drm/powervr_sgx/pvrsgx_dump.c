@@ -152,6 +152,7 @@ void pvrsgx_dump_status(struct seq_buf *sb, struct pvrsgx_device *sdev, bool reg
 		       pvrsgx_fw_hostctl(sdev, HOSTCTL_INTERRUPT_CLEAR),
 		       pvrsgx_fw_hostctl(sdev, HOSTCTL_ASSERT_FAIL));
 	seq_buf_printf(sb, "powered: %d\n", READ_ONCE(sdev->powered));
+	seq_buf_printf(sb, "pool: %lu pages\n", READ_ONCE(sdev->pool.count));
 	if (pvrsgx_kobj_pending(sdev, &kc))
 		seq_buf_printf(sb, "kobjs graveyard %u (%llu pages) unmapped %u (%llu pages)\n",
 			       kc.graveyard, kc.graveyard_pages, kc.unmapped, kc.unmapped_pages);
@@ -209,6 +210,7 @@ static void dump_bif(struct seq_buf *sb, struct pvrsgx_device *sdev, struct pvrs
 		       field_get(cr->bif_int_stat_fault_type, stat));
 	dump_lookup(sb, "job's", bad->ctx->vm->mmu, addr);
 	dump_lookup(sb, "firmware's", sdev->kernel_mmu, addr);
+	pvrsgx_kobj_dump_owner(sb, sdev, addr);
 	if (!pvrsgx_core_single_context(sdev->family))
 		dump_lookup(sb, "idle", sdev->idle_mmu, addr);
 }

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# The smp word of a plain texture2D whose coordinate the shader computes: the
+# dependent read's one 0x1c word (index 1 of a 3-word program). Its lod source
+# is unused by the shader, but it is encoded as an unused-pattern register that
+# moves with the varying the sample reads. Label value: 1 = the third and
+# fourth channels are not iterated, 2 = they are, 3 = they are, read from
+# another varying, 4 = the coordinate is computed from two varyings.
+ldep=1  texunp/oi/l0.txt 0x1
+ldep=2  texunp/oi/l3.txt 0x1
+ldep=4  texunp/oi/l4.txt 0x1
+ldep=3  texunp/oi/l7.txt 0x1

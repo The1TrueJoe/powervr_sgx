@@ -26,7 +26,7 @@
 #include "nir_builder.h"
 #include "sgx_compiler.h"
 #include "sgx_fixed.h"
-#include "sgx_fixed_golden.h"
+#include "sgx_fixed_words.h"
 #include "sgx_isa.h"
 
 namespace {
@@ -80,6 +80,7 @@ class sgx_compile_test : public ::testing::Test {
       opts.rt_packed = rt_packed;
       opts.sgx530 = sgx530;
       opts.poly_offset = poly_offset;
+      opts.line_clamp = line_clamp;
       opts.group_k = group_k;
       opts.verbose = verbose;
       opts.exact_exp2 = exact_exp2;
@@ -130,6 +131,7 @@ class sgx_compile_test : public ::testing::Test {
    uint8_t rt_packed = 0;
    bool sgx530 = false;
    unsigned poly_offset = 0;
+   unsigned line_clamp = 0;
    unsigned group_k = 0;
    bool verbose = false;
    bool exact_exp2 = false;
@@ -193,7 +195,7 @@ class sgx_compile_test : public ::testing::Test {
    }
 };
 
-TEST_F(sgx_compile_test, fragment_varying_to_colour)
+TEST_F(sgx_compile_test, fragment_varying_to_color)
 {
    start(MESA_SHADER_FRAGMENT);
    nir_variable *in =
@@ -289,7 +291,7 @@ TEST_F(sgx_compile_test, fragment_int_select_loop_bound)
 
 /* gl_FragColor with only some channels written (piglit
  * glsl-fs-post-increment-01): the others are undefined, not a crash */
-TEST_F(sgx_compile_test, fragment_partial_colour)
+TEST_F(sgx_compile_test, fragment_partial_color)
 {
    start(MESA_SHADER_FRAGMENT);
    nir_variable *in =
@@ -302,9 +304,9 @@ TEST_F(sgx_compile_test, fragment_partial_colour)
    expect_decodes();
 }
 
-/* A texel as the colour: its bytes moved into BGRA order (two pck.u8.u8),
+/* A texel as the color: its bytes moved into BGRA order (two pck.u8.u8),
  * not unpacked to floats and packed again */
-TEST_F(sgx_compile_test, fragment_texel_to_colour)
+TEST_F(sgx_compile_test, fragment_texel_to_color)
 {
    start(MESA_SHADER_FRAGMENT);
    nir_variable *uv =
@@ -332,9 +334,9 @@ TEST_F(sgx_compile_test, fragment_texel_to_colour)
    EXPECT_NE(s.find("pck.u8.u8"), std::string::npos) << s;
 }
 
-/* A uniform vec4 as the colour: one mov from a slot the driver fills with
- * the colour packed to BGRA8 (constant map format 0x12) */
-TEST_F(sgx_compile_test, fragment_uniform_colour_packed)
+/* A uniform vec4 as the color: one mov from a slot the driver fills with
+ * the color packed to BGRA8 (constant map format 0x12) */
+TEST_F(sgx_compile_test, fragment_uniform_color_packed)
 {
    start(MESA_SHADER_FRAGMENT);
    nir_variable *u = var(nir_var_uniform, glsl_vec4_type(), "color", -1);
@@ -405,7 +407,7 @@ TEST_F(sgx_compile_test, fragment_floor_infinity_generic_path)
    std::string s = disasm();
    EXPECT_NE(s.find("fsubflr"), std::string::npos) << s;
    /* the safe form: -floor(x) from fsubflr(0, x), a negated move, then +0
-    * canonicalisation so floor(0.5) is +0, not -0 */
+    * canonicalization so floor(0.5) is +0, not -0 */
    EXPECT_NE(s.find(", c48, pa0"), std::string::npos) << s;
    EXPECT_NE(s.find("-pa0, c48"), std::string::npos) << s;
    EXPECT_NE(s.find("movc.z.f32"), std::string::npos) << s;
@@ -453,9 +455,9 @@ TEST_F(sgx_compile_test, fragment_or_of_compares_as_masks)
    EXPECT_EQ(s.find("fmaxmin"), std::string::npos) << s;
 }
 
-/* a texel whose unit arrives BGRA-ordered (tex_bgra) is the colour as it
- * is: no instruction, the colour register is the sampled one */
-TEST_F(sgx_compile_test, fragment_bgra_texel_is_colour)
+/* a texel whose unit arrives BGRA-ordered (tex_bgra) is the color as it
+ * is: no instruction, the color register is the sampled one */
+TEST_F(sgx_compile_test, fragment_bgra_texel_is_color)
 {
    start(MESA_SHADER_FRAGMENT);
    nir_variable *uv =
@@ -478,7 +480,7 @@ TEST_F(sgx_compile_test, fragment_bgra_texel_is_colour)
    ASSERT_TRUE(compile(true, 1)) << out.log;
    EXPECT_EQ(out.n_code, 0u) << disasm();
    ASSERT_EQ(out.n_samples, 1u);
-   EXPECT_EQ(out.colour_pa, (unsigned)out.samples[0].reg);
+   EXPECT_EQ(out.color_pa, (unsigned)out.samples[0].reg);
 }
 
 /* ... and read as a value, its red and blue come from bytes 2 and 0 */
@@ -515,7 +517,7 @@ TEST_F(sgx_compile_test, fragment_bgra_texel_unpacks_zyxw)
 
 /* pds_samples_alone: a varying only a sample reads has no plain iteration;
  * the sample is the first PA register (a texture-only fs: one PDS sample
- * into pa0, the colour) */
+ * into pa0, the color) */
 TEST_F(sgx_compile_test, fragment_sample_only_varying_not_iterated)
 {
    start(MESA_SHADER_FRAGMENT);
@@ -541,7 +543,7 @@ TEST_F(sgx_compile_test, fragment_sample_only_varying_not_iterated)
    ASSERT_EQ(out.n_iters, 1u);
    EXPECT_TRUE(out.iters[0].sample);
    EXPECT_EQ(out.iters[0].pa, 0u);
-   EXPECT_EQ(out.colour_pa, 0u);
+   EXPECT_EQ(out.color_pa, 0u);
    EXPECT_EQ(out.n_code, 0u) << disasm();
 }
 
@@ -686,6 +688,8 @@ TEST_F(sgx_compile_test, fragment_flat_coordinate_sample_is_dependent)
       nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
                               "gl_FragColor", FRAG_RESULT_COLOR);
       tc->data.interpolation = INTERP_MODE_FLAT;
+      /* (mediump: a highp flat float is split) */
+      tc->data.precision = GLSL_PRECISION_MEDIUM;
       nir_deref_instr *sd = nir_build_deref_var(&b, smp);
       nir_def *v = nir_load_var(&b, tc);
       nir_tex_instr *tx = nir_tex_instr_create(b.shader, proj ? 4 : 3);
@@ -754,6 +758,27 @@ TEST_F(sgx_compile_test, fragment_f32_texel_not_unpacked)
       ralloc_free(b.shader);
       b.shader = NULL;
    }
+}
+
+/* mediump mix of f32 values: nir_opt_algebraic_late drops the conversions
+ * around the F16 flrp, leaving a flrp32 after nir_lower_flrp ran (dEQP's
+ * precision.mix.mediump_fragment.scalar did not compile) */
+TEST_F(sgx_compile_test, fragment_late_flrp32_lowered)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec_type(3), "v", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
+                           "gl_FragColor", FRAG_RESULT_COLOR);
+   nir_def *v = nir_load_var(&b, in);
+   nir_def *h = nir_f2fmp(&b, v);
+   nir_def *m = nir_flrp(&b, nir_channel(&b, h, 0), nir_channel(&b, h, 1),
+                         nir_channel(&b, h, 2));
+   nir_store_var(&b, col, nir_vec4(&b, nir_f2f32(&b, m), nir_imm_float(&b, 0),
+                                   nir_imm_float(&b, 0), nir_imm_float(&b, 1)),
+                 0xf);
+   ASSERT_TRUE(compile(true)) << out.log;
+   expect_decodes();
 }
 
 /* dep_f16_samples: a dependent mediump texel whose four channels are read
@@ -911,6 +936,8 @@ TEST_F(sgx_compile_test, fragment_flat_varyings)
       nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
                               "gl_FragColor", FRAG_RESULT_COLOR);
       a->data.interpolation = INTERP_MODE_FLAT;
+      /* (mediump: a highp flat float is split) */
+      a->data.precision = GLSL_PRECISION_MEDIUM;
       if (mixed) {
          a->type = glsl_vec2_type();
          nir_store_var(&b, col,
@@ -998,7 +1025,7 @@ TEST_F(sgx_compile_test, fragment_unsupported_int_op_fails)
 }
 
 /* split_phases: an alpha-tested texture program becomes phase 0 (the test
- * into p1, ending in the feedback nop) and phase 1 (the colour); phase 0
+ * into p1, ending in the feedback nop) and phase 1 (the color); phase 0
  * writes no PA register (the inputs phase 1 reads) */
 TEST_F(sgx_compile_test, fragment_alpha_test_split_in_two_phases)
 {
@@ -1143,9 +1170,9 @@ TEST_F(sgx_compile_test, fragment_16bit_normalize_dot_f32)
    EXPECT_EQ(rsq, 1u);
 }
 
-/* lowp: a colour from lowp uniforms only is computed in C10 (the colour
+/* lowp: a color from lowp uniforms only is computed in C10 (the color
  * classes) */
-TEST_F(sgx_compile_test, fragment_lowp_colour_in_c10)
+TEST_F(sgx_compile_test, fragment_lowp_color_in_c10)
 {
    start(MESA_SHADER_FRAGMENT);
    nir_variable *u0 = var(nir_var_uniform, glsl_vec4_type(), "u0", -1);
@@ -1199,6 +1226,55 @@ TEST_F(sgx_compile_test, fragment_dependent_sample)
    EXPECT_NE(std::string(text).find("skipinv"), std::string::npos) << text;
    for (unsigned i = 0; i < out.n_iters; i++)
       EXPECT_FALSE(out.iters[i].sample) << "a PDS sample";
+}
+
+/* an else arm that starts with a dependent sample (its coordinate from
+ * before the if, piglit texwrap's shape): the sample sits at the label, after
+ * it, so the driver's branch to the label runs it (not pre_label) */
+TEST_F(sgx_compile_test, fragment_dependent_sample_at_else_label)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *uv =
+      var(nir_var_shader_in, glsl_vec_type(2), "uv", VARYING_SLOT_VAR0);
+   nir_variable *u = var(nir_var_uniform, glsl_float_type(), "mode", -1);
+   nir_variable *smp =
+      var(nir_var_uniform,
+          glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+          "t", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   nir_def *c = nir_load_var(&b, uv);
+   nir_def *coord = nir_fadd_imm(&b, nir_fmul(&b, c, c), 0.1);
+   struct nir_tex_builder tb = {};
+   tb.texture_deref = sd;
+   tb.sampler_deref = sd;
+   tb.dim = GLSL_SAMPLER_DIM_2D;
+   tb.dest_type = nir_type_float32;
+   nir_push_if(&b, nir_flt_imm(&b, nir_load_var(&b, u), 0.5));
+   tb.coord = nir_fmul_imm(&b, coord, 0.5);
+   nir_store_var(&b, col, nir_build_tex_struct(&b, nir_texop_tex, tb), 0xf);
+   nir_push_else(&b, NULL);
+   tb.coord = coord;
+   nir_store_var(&b, col, nir_build_tex_struct(&b, nir_texop_tex, tb), 0xf);
+   nir_pop_if(&b, NULL);
+
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   ASSERT_GT(out.n_flow, 0u) << disasm();
+   ASSERT_EQ(out.n_samples, 2u);
+   unsigned at_label = 0;
+   for (unsigned k = 0; k < out.n_samples; k++) {
+      EXPECT_TRUE(out.samples[k].dependent);
+      for (unsigned i = 0; i < out.n_blocks; i++) {
+         if (out.blocks[i].kind == SGX_BLOCK_LABEL &&
+             out.blocks[i].at == out.samples[k].at) {
+            at_label++;
+            EXPECT_FALSE(out.samples[k].pre_label) << "sample " << k;
+         }
+      }
+   }
+   EXPECT_GT(at_label, 0u) << "no sample at a label: the test lost its shape";
 }
 
 /* vertex texture fetch (ISA.md "Vertex texture fetch"): a vertex program's
@@ -1314,7 +1390,7 @@ TEST_F(sgx_compile_test, fragment_discard_one_phase)
    EXPECT_TRUE(feedback);
 }
 
-/* an alpha test a uniform gates, between the sample and the colour math (an
+/* an alpha test a uniform gates, between the sample and the color math (an
  * alias-model shader's): phase 0 ends in the feedback nop */
 TEST_F(sgx_compile_test, fragment_uniform_gated_discard_ends_in_feedback)
 {
@@ -1678,12 +1754,12 @@ class sgx_depth_test : public sgx_compile_test {
    }
 
    /* the depth is clamped into its own PA register, after the inputs and
-    * the colour, and the program has a feedback point for the depthf */
+    * the color, and the program has a feedback point for the depthf */
    void expect_depth()
    {
       expect_decodes();
       EXPECT_TRUE(out.writes_depth);
-      EXPECT_NE(out.depth_pa, out.colour_pa);
+      EXPECT_NE(out.depth_pa, out.color_pa);
       EXPECT_LT(out.depth_pa, out.n_pa);
       std::string s = disasm();
       std::string w = depth_write(s, out.depth_pa);
@@ -1716,15 +1792,15 @@ TEST_F(sgx_depth_test, fragment_depth_and_discard)
    EXPECT_TRUE(out.discards);
 }
 
-/* gl_FragDepth = v.x: the colour is packed over pa0, where v.x is, so the
+/* gl_FragDepth = v.x: the color is packed over pa0, where v.x is, so the
  * depth is clamped out of it first */
-TEST_F(sgx_depth_test, fragment_depth_read_before_colour)
+TEST_F(sgx_depth_test, fragment_depth_read_before_color)
 {
    build(-1.0f, false, 0);
    ASSERT_TRUE(compile()) << out.log;
    expect_depth();
-   int clamp = -1, colour = -1;
-   std::string want = "pa" + std::to_string(out.colour_pa) + ",";
+   int clamp = -1, color = -1;
+   std::string want = "pa" + std::to_string(out.color_pa) + ",";
    for (unsigned i = 0; i < out.n_code; i++) {
       char text[256];
       sgx_disasm_one(out.code[i], NULL, text, sizeof(text));
@@ -1732,13 +1808,13 @@ TEST_F(sgx_depth_test, fragment_depth_read_before_colour)
       if (t.find("fminmax pa" + std::to_string(out.depth_pa) + ",") !=
           std::string::npos)
          clamp = (int)i;
-      else if (colour < 0 && t.find("pck.u8") != std::string::npos &&
+      else if (color < 0 && t.find("pck.u8") != std::string::npos &&
                t.find(want) != std::string::npos)
-         colour = (int)i;
+         color = (int)i;
    }
    ASSERT_GE(clamp, 0) << disasm();
-   ASSERT_GE(colour, 0) << disasm();
-   EXPECT_LT(clamp, colour) << disasm();
+   ASSERT_GE(color, 0) << disasm();
+   EXPECT_LT(clamp, color) << disasm();
 }
 
 /* a constant depth is a register write too (the clamp folds or reads a
@@ -1775,6 +1851,34 @@ TEST_F(sgx_compile_test, vertex_poly_offset_adds_units_times_w)
    EXPECT_NE(line.find(".w"), std::string::npos) << line;
    EXPECT_NE(line.find(".z"), std::string::npos) << line;
    expect_decodes();
+}
+
+/* A line draw's window clamp (lower_line_clamp): the program reads the
+ * four NDC bounds from k on, and the clamp (two strips, and the corner where
+ * a vertex stays) costs it a few instructions over the same program without */
+TEST_F(sgx_compile_test, vertex_line_clamp_reads_its_bounds)
+{
+   unsigned n[2];
+
+   for (unsigned with = 0; with < 2; with++) {
+      start(MESA_SHADER_VERTEX);
+      nir_variable *v = var(nir_var_shader_in, glsl_vec4_type(), "v",
+                            VERT_ATTRIB_GENERIC0);
+      nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(),
+                              "gl_Position", VARYING_SLOT_POS);
+      nir_store_var(&b, pos, nir_load_var(&b, v), 0xf);
+      line_clamp = with ? 2768 /* SGX_K_LINE from sgx_context.h */ : 0;
+      ASSERT_TRUE(compile()) << out.log;
+      expect_decodes();
+      n[with] = out.n_code;
+      unsigned seen = 0;
+      for (unsigned i = 0; i < out.n_consts; i++)
+         if (out.consts[i].k >= 2768 && out.consts[i].k < 2772)
+            seen |= 1u << (out.consts[i].k - 2768);
+      EXPECT_EQ(seen, with ? 0xfu : 0u);
+   }
+   EXPECT_GT(n[1], n[0]) << n[0] << " -> " << n[1];
+   EXPECT_LE(n[1], n[0] + 24) << n[0] << " -> " << n[1];
 }
 
 /* split_phases: a program that writes depth stays one phase (the depth is
@@ -1839,7 +1943,7 @@ TEST_F(sgx_compile_test, derivative_of_r32_plane_keeps_plane_index)
    EXPECT_EQ(out.samples[0].plane, 0u) << out.log;
 }
 
-/* a derivative never writes a register it reads: the neighbours of a quad
+/* a derivative never writes a register it reads: the neighbors of a quad
  * don't all read before any writes */
 TEST_F(sgx_compile_test, fragment_derivative_dest_not_source)
 {
@@ -2157,7 +2261,7 @@ TEST_F(sgx_compile_test, fragment_shadow_sample_is_pcf)
    /* (the driver samples a shadow unit as one F32 word a texel) */
    tex_f32 = 1u << 0;
    /* as GLSL's builtin expands it: vec4(sample, 0, 0, 1) with the three
-    * constants of one vec3, which the backend must still materialise */
+    * constants of one vec3, which the backend must still materialize */
    nir_def *k = nir_imm_vec3(&b, 0.0f, 0.0f, 1.0f);
    nir_store_var(&b, col,
                  nir_vec4(&b, r, nir_channel(&b, k, 0),
@@ -2518,8 +2622,9 @@ TEST(sgx_fixed, programs_assemble)
    EXPECT_EQ(p.vs_xy.reloc[1], 7u);
 }
 
-/* the words are the ones the winsys used before (sgx_fixed_golden.h) */
-TEST(sgx_fixed, programs_match_golden)
+/* the text assembles to sgx_fixed_words.h's words, the ones a context loads
+ * (and the winsys's own before the text) */
+TEST(sgx_fixed, programs_match_words)
 {
    struct sgx_fixed_progs p;
    char err[256] = "";
@@ -2540,7 +2645,7 @@ TEST(sgx_fixed, programs_match_golden)
       {"pe_emit", &p.pe_emit},
    };
    unsigned checked = 0;
-   for (const struct sgx_fixed_golden &g : sgx_fixed_golden) {
+   for (const struct sgx_fixed_words &g : sgx_fixed_words) {
       const struct sgx_fixed_prog *x = NULL;
       unsigned k;
       if (sscanf(g.name, "state_emit_%u", &k) == 1 && k >= 1 && k <= 32)
@@ -2559,6 +2664,27 @@ TEST(sgx_fixed, programs_match_golden)
       checked++;
    }
    EXPECT_EQ(checked, 42u);
+}
+
+/* sgx_fixed_progs_load gives what assembling gives, program by program */
+TEST(sgx_fixed, load_matches_build)
+{
+   struct sgx_fixed_progs a, l;
+   char err[256] = "";
+   ASSERT_TRUE(sgx_fixed_progs_build(&a, err, sizeof(err))) << err;
+   sgx_fixed_progs_load(&l);
+   const struct sgx_fixed_prog *pa = &a.empty, *pl = &l.empty;
+   const unsigned n = sizeof(a) / sizeof(a.empty);
+   for (unsigned i = 0; i < n; i++) {
+      const struct sgx_fixed_prog &x = pa[i], &y = pl[i];
+      EXPECT_EQ(x.n, y.n) << i;
+      for (unsigned k = 0; k < 2 * x.n; k++)
+         EXPECT_EQ(x.w[k], y.w[k]) << i << " word " << k;
+      EXPECT_EQ(x.nreloc, y.nreloc) << i;
+      for (unsigned k = 0; k < x.nreloc; k++)
+         EXPECT_EQ(x.reloc[k], y.reloc[k]) << i;
+      EXPECT_STREQ(x.name ? x.name : "", y.name ? y.name : "") << i;
+   }
 }
 
 /* native integers: 32-bit add, multiply, shift and or in the integer units */
@@ -2694,6 +2820,53 @@ TEST_F(sgx_compile_test, vertex_int_divide)
    EXPECT_TRUE(has(", #16 ")) << disasm();
 }
 
+/* native integers: power-of-two multiply and divide, and modulo by a
+ * power of two, are shifts and a mask; find_lsb on the constant folds */
+TEST_F(sgx_compile_test, vertex_int_power_of_two)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      return nir_iadd(b, nir_imul_imm(b, x, 2),
+                      nir_iadd(b, nir_udiv(b, x, nir_imm_int(b, 4)),
+                               nir_imod(b, x, nir_imm_int(b, 16))));
+   });
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("shl")) << disasm();
+   EXPECT_TRUE(has("shr")) << disasm();
+   EXPECT_TRUE(has(", #15 ")) << disasm();
+}
+
+/* a non-power-of-two constant divide takes nir_opt_idiv_const's multiply
+ * high, not nir_lower_idiv's frcp */
+TEST_F(sgx_compile_test, vertex_int_divide_constant)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      return nir_iadd(b, nir_idiv(b, x, nir_imm_int(b, 3)), y);
+   });
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_FALSE(has("frcp")) << disasm();
+   EXPECT_TRUE(has("ima32")) << disasm();
+}
+
+/* a modulo by 2^n - 1 (a hash's 0x7fffffff, issue #354): the n-bit digits
+ * summed (mersenne_umod_instr), not umul_high's 16x16 partial products
+ * (their halves shifted out by 16) */
+TEST_F(sgx_compile_test, vertex_int_mersenne_modulo)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      return nir_iadd(b, nir_umod(b, x, nir_imm_int(b, 0x7fffffff)), y);
+   });
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_FALSE(has("frcp")) << disasm();
+   EXPECT_FALSE(has(", #16 ")) << disasm();
+   EXPECT_TRUE(has(", #31 ")) << disasm();
+}
+
 /* int <-> float: 16-bit halves through pck */
 TEST_F(sgx_compile_test, vertex_int_float_conversions)
 {
@@ -2757,7 +2930,7 @@ TEST_F(sgx_compile_test, fragment_int_to_mediump_float)
 
 /* int() of a varying iterated in F16 (dEQP's lowp/mediump ivec division):
  * the interpolator gives the F16 value, and the truncation to int of one a
- * pixel centre away from an integer boundary is the neighbouring integer,
+ * pixel center away from an integer boundary is the neighboring integer,
  * so the quotient (24 / -3 = -8 against 24 / -2 = -12) is another one: the
  * loads that feed a conversion to an integer keep the varying in F32 */
 TEST_F(sgx_compile_test, fragment_int_divide_of_varyings)
@@ -2772,10 +2945,10 @@ TEST_F(sgx_compile_test, fragment_int_divide_of_varyings)
                            FRAG_RESULT_COLOR);
    a->data.precision = GLSL_PRECISION_MEDIUM;
    bv->data.precision = GLSL_PRECISION_MEDIUM;
-   nir_def *na = nir_swizzle(&b, nir_load_var(&b, a), (unsigned[]){1, 2, 3, 0},
-                             4);
-   nir_def *nb = nir_swizzle(&b, nir_load_var(&b, bv),
-                             (unsigned[]){3, 2, 1, 0}, 4);
+   /* named arrays: C++ takes no address of a temporary array */
+   static const unsigned yzwx[] = {1, 2, 3, 0}, wzyx[] = {3, 2, 1, 0};
+   nir_def *na = nir_swizzle(&b, nir_load_var(&b, a), yzwx, 4);
+   nir_def *nb = nir_swizzle(&b, nir_load_var(&b, bv), wzyx, 4);
    nir_def *q = nir_idiv(&b, nir_f2i32(&b, na), nir_f2i32(&b, nb));
    nir_store_var(&b, col, nir_f2f32(&b, nir_i2f16(&b, q)), 0xf);
    ASSERT_TRUE(compile(true)) << out.log;
@@ -3537,11 +3710,50 @@ TEST_F(sgx_compile_test, int_varying_as_halves)
    EXPECT_TRUE(has("pck.u16.f32")) << disasm();
 }
 
+/* A highp flat float (and one with no precision) travels as two exact
+ * 16-bit rows like an integer: one F32 row iterates three equal infinities
+ * to NaN (piglit isinf-and-isnan vs_fbo).  A mediump one keeps its row. */
+TEST_F(sgx_compile_test, flat_float_varying_desktop_as_halves)
+{
+   for (unsigned p = 0; p < 2; p++) {
+      int_vertex(
+         [](nir_builder *b, nir_def *x, nir_def *y) { return nir_fadd(b, x, y); },
+         glsl_vec4_type());
+      nir_find_variable_with_location(b.shader, nir_var_shader_out,
+                                      VARYING_SLOT_VAR0)
+         ->data.precision = p ? GLSL_PRECISION_MEDIUM : GLSL_PRECISION_HIGH;
+      struct sgx_varyings vv;
+      sgx_assign_varyings(b.shader, true, &vv);
+      ASSERT_EQ(vv.n, 1u);
+      EXPECT_EQ(vv.v[0].split, !p) << p;
+      EXPECT_EQ(vv.v[0].rows, p ? 1u : 2u) << p;
+      ASSERT_TRUE(compile()) << out.log;
+      expect_decodes();
+      EXPECT_EQ(has("pck.f32.u16 o"), !p) << disasm();
+      sgx_shader_free(&out);
+      compiled = false;
+      ralloc_free(b.shader);
+      b.shader = NULL;
+   }
+
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec4_type(), "r", VARYING_SLOT_VAR0);
+   in->data.interpolation = INTERP_MODE_FLAT;
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "color",
+                           FRAG_RESULT_COLOR);
+   nir_store_var(&b, col, nir_load_var(&b, in), 0xf);
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_EQ(out.n_iters, 2u);
+   EXPECT_TRUE(has("pck.u16.f32")) << disasm();
+}
+
 /* A flat highp integer keeps its two exact 16-bit rows even when the rows
  * overflow the ten sets: the layout must refuse the program instead of
  * carrying one raw dword.  An F32 iteration only copies a flat word's bits
  * while a scalar read through integer ALU consumes it; sent to an integer
- * colour output, NaN comes back as 0x7fffffff and denormals as 0. */
+ * color output, NaN comes back as 0x7fffffff and denormals as 0. */
 TEST_F(sgx_compile_test, flat_int_varying_overflow_keeps_two_exact_rows)
 {
    native = true;
@@ -3572,6 +3784,43 @@ TEST_F(sgx_compile_test, flat_int_varying_overflow_keeps_two_exact_rows)
    /* six ivec4s take twelve rows: packing must fail, which is how the
     * driver refuses to link the program. */
    EXPECT_FALSE(sgx_pack_varyings(&fv));
+}
+
+/* A layout the first fit leaves no room in though its components fit: ten
+ * vec2s take a set each, then a vec4 has none.  The search puts the vec4 in
+ * a set of its own and the vec2s two to a set, and keeps flat varyings out
+ * of the interpolated ones' sets. */
+TEST_F(sgx_compile_test, varying_pack_searches_past_first_fit)
+{
+   struct sgx_varyings fv = {};
+
+   for (unsigned i = 0; i < 10; i++) {
+      struct sgx_varying *v = &fv.v[fv.n++];
+      snprintf(v->name, sizeof(v->name), "v%u", i);
+      v->set = i;
+      v->rows = 1;
+      v->comps = 2;
+      v->flat = i & 1;
+   }
+   struct sgx_varying *w = &fv.v[fv.n++];
+   snprintf(w->name, sizeof(w->name), "w");
+   w->set = 10;
+   w->rows = 1;
+   w->comps = 4;
+   ASSERT_TRUE(sgx_pack_varyings(&fv));
+   uint8_t used[SGX_MAX_SETS] = {}, kind[SGX_MAX_SETS] = {};
+   for (unsigned i = 0; i < fv.n; i++) {
+      const struct sgx_varying *v = &fv.v[i];
+      unsigned mask = ((1u << v->comps) - 1) << v->comp;
+
+      ASSERT_LE(v->set + v->rows, (unsigned)SGX_MAX_SETS) << i;
+      ASSERT_LE(v->comp + v->comps, 4u) << i;
+      EXPECT_FALSE(used[v->set] & mask) << i;
+      used[v->set] |= mask;
+      EXPECT_TRUE(!kind[v->set] || kind[v->set] == 1u + v->flat) << i;
+      kind[v->set] = 1 + v->flat;
+      EXPECT_GE(fv.set_comps[v->set], v->comp + v->comps) << i;
+   }
 }
 
 /* st packs small varyings into one ivecN, taking the precision of the first
@@ -3826,7 +4075,7 @@ TEST_F(sgx_compile_test, fragment_states_in_temporaries_share_a_block)
    EXPECT_EQ(out.n_dep_states, 1u);
 }
 
-/* a render target word the driver packs (rt_packed): moved to the colour
+/* a render target word the driver packs (rt_packed): moved to the color
  * register as it is, and the tile's word read from o0 */
 TEST_F(sgx_compile_test, fragment_packed_render_target)
 {
@@ -3852,7 +4101,7 @@ TEST_F(sgx_compile_test, fragment_packed_render_target)
                  0x1);
    ASSERT_TRUE(compile()) << out.log;
    expect_decodes();
-   EXPECT_EQ(out.colour_pa, 0u);
+   EXPECT_EQ(out.color_pa, 0u);
    EXPECT_FALSE(has("pck.u8")) << disasm();
    EXPECT_TRUE(has(", o0, ")) << disasm();
 }
@@ -4093,56 +4342,6 @@ TEST_F(sgx_compile_test, r32_cube_one_3d_read_per_plane)
    EXPECT_EQ(planes, 0xfu);
 }
 
-/* a sample of smp, with a texel offset (1, 0, 0) or without */
-static nir_def *
-sample_with_offset(nir_builder *b, nir_variable *smp, nir_def *c,
-                   bool with_offset)
-{
-   nir_deref_instr *sd = nir_build_deref_var(b, smp);
-   struct nir_tex_builder tb = {};
-   tb.coord = c;
-   tb.texture_deref = sd;
-   tb.sampler_deref = sd;
-   tb.dim = glsl_get_sampler_dim(smp->type);
-   tb.dest_type = nir_type_float32;
-   nir_def *r = nir_build_tex_struct(b, nir_texop_tex, tb);
-   if (with_offset) {
-      nir_tex_instr *tex = nir_instr_as_tex(nir_def_instr(r));
-      nir_tex_instr_add_src(tex, nir_tex_src_offset,
-                            nir_imm_ivec3(b, 1, 0, 0));
-   }
-   return r;
-}
-
-TEST_F(sgx_compile_test, volume_offset_keeps_lod_on_sgx545)
-{
-   start(MESA_SHADER_FRAGMENT);
-   nir_variable *in =
-      var(nir_var_shader_in, glsl_vec_type(3), "v", VARYING_SLOT_VAR0);
-   nir_variable *smp = var(
-      nir_var_uniform,
-      glsl_sampler_type(GLSL_SAMPLER_DIM_3D, false, false, GLSL_TYPE_FLOAT),
-      "t", -1);
-   smp->data.binding = 3;
-   nir_variable *flat = var(
-      nir_var_uniform,
-      glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
-      "f", -1);
-   flat->data.binding = 5;
-   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
-                           "gl_FragColor", FRAG_RESULT_COLOR);
-   nir_def *c = nir_load_var(&b, in);
-   nir_def *r = sample_with_offset(&b, smp, c, true);
-   nir_def *r2 = sample_with_offset(&b, flat, nir_trim_vector(&b, c, 2), true);
-   nir_def *r3 = sample_with_offset(&b, smp, c, false);
-   nir_store_var(&b, col, nir_fadd(&b, nir_fadd(&b, r, r2), r3), 0xf);
-
-   /* the 3D unit's offset sample; not the 2D unit's */
-   EXPECT_EQ(sgx_vol_offset_units(b.shader, false), 1u << 3);
-   /* none on the SGX530 */
-   EXPECT_EQ(sgx_vol_offset_units(b.shader, true), 0u);
-}
-
 /* noperspective: the vertex shader writes v * gl_Position.w and w itself
  * (SGX_NOPERSPECTIVE_W), the fragment shader divides by w */
 TEST_F(sgx_compile_test, noperspective_through_w)
@@ -4186,11 +4385,11 @@ TEST_F(sgx_compile_test, noperspective_through_w)
    EXPECT_TRUE(has("frcp")) << disasm();
 }
 
-/* The PBE's colour word: red must land in byte 2, blue in byte 0, green in
+/* The PBE's color word: red must land in byte 2, blue in byte 0, green in
  * byte 1 and alpha in byte 3 for every packed target, including PBE 3 (565).
  * A swapped red/blue here shows up as the 565 render target reading back
  * with R and B interchanged. */
-TEST(sgx_pack_word, colour_channels_land_in_the_DDK_byte_order)
+TEST(sgx_pack_word, color_channels_land_in_the_DDK_byte_order)
 {
    glsl_type_singleton_init_or_ref();
    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT,
@@ -4319,6 +4518,334 @@ TEST_F(sgx_compile_test, sgx530_partial_repeat_split)
    }
    EXPECT_GE(n[1], 4u);
    EXPECT_LT(n[0], n[1]);
+}
+
+/* varying sums (sgx_vary_sum.c) */
+#define VSUM_VEC3 glsl_vector_type(GLSL_TYPE_FLOAT, 3)
+
+static unsigned
+vsum_count_alu(nir_shader *s, nir_op op)
+{
+   unsigned n = 0;
+
+   nir_foreach_function_impl (impl, s) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block)
+            n += instr->type == nir_instr_type_alu && nir_instr_as_alu(instr)->op == op;
+      }
+   }
+   return n;
+}
+
+static bool
+vsum_has_input(nir_shader *s, int loc)
+{
+   nir_foreach_shader_in_variable (var, s)
+      if (var->data.location == loc)
+         return true;
+   return false;
+}
+
+
+#define VSUM_VEC2 glsl_vector_type(GLSL_TYPE_FLOAT, 2)
+/* jellyfish's caustics coordinate: vWorld.x / 24 and (vWorld.z - vWorld.y) / 48 */
+#define VSUM_X_SCALE (1.0f / 24.0f)
+#define VSUM_ZY_SCALE (1.0f / 48.0f)
+
+static int
+vsum_input_width(nir_shader *s, int loc)
+{
+   nir_foreach_shader_in_variable (var, s)
+      if (var->data.location == loc)
+         return glsl_get_vector_elements(var->type);
+   return 0;
+}
+
+/* the term of a form for slot and component, or NULL */
+static const struct sgx_vary_sum_term *
+vsum_term(const struct sgx_vary_sum *f, unsigned slot, unsigned comp)
+{
+   for (unsigned j = 0; j < f->n_terms; j++)
+      if (f->term[j].slot == slot && f->term[j].comp == comp)
+         return &f->term[j];
+   return NULL;
+}
+
+/* jellyfish's color: (ambient + diffuse) times what isn't a constant: the fragment program
+ * reads the sum as one varying, in the lower of the two slots */
+TEST_F(sgx_compile_test, varying_sum_folds_two_addends)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *amb = var(nir_var_shader_in, VSUM_VEC3, "vAmbient", VARYING_SLOT_VAR3);
+   nir_variable *dif = var(nir_var_shader_in, VSUM_VEC3, "vDiffuse", VARYING_SLOT_VAR2);
+   nir_variable *u = var(nir_var_uniform, glsl_float_type(), "u", 0);
+   nir_variable *o = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor", FRAG_RESULT_COLOR);
+   amb->data.precision = GLSL_PRECISION_MEDIUM;
+   dif->data.precision = GLSL_PRECISION_HIGH;
+   nir_def *s = nir_fmul(&b, nir_fadd(&b, nir_load_var(&b, amb), nir_load_var(&b, dif)),
+                         nir_load_var(&b, u));
+   nir_store_var(&b, o, nir_vec4(&b, nir_channel(&b, s, 0), nir_channel(&b, s, 1),
+                                 nir_channel(&b, s, 2), nir_imm_float(&b, 1.0f)), 0xf);
+   struct sgx_vary_sum sums[SGX_MAX_VARY_SUMS];
+
+   ASSERT_EQ(sgx_nir_fold_varying_sums_ex(b.shader, sums, SGX_MAX_VARY_SUMS,
+                                          SGX_VARY_SUM_LINEAR), 3u);
+   for (unsigned c = 0; c < 3; c++) {
+      EXPECT_EQ(sums[c].slot, VARYING_SLOT_VAR2);
+      EXPECT_EQ(sums[c].comp, c);
+      EXPECT_EQ(sums[c].n_terms, 2u);
+      EXPECT_EQ(sums[c].k, 0.0f);
+      ASSERT_NE(vsum_term(&sums[c], VARYING_SLOT_VAR2, c), nullptr);
+      ASSERT_NE(vsum_term(&sums[c], VARYING_SLOT_VAR3, c), nullptr);
+      EXPECT_EQ(vsum_term(&sums[c], VARYING_SLOT_VAR3, c)->coef, 1.0f);
+   }
+   EXPECT_EQ(vsum_input_width(b.shader, VARYING_SLOT_VAR2), 3);
+   EXPECT_FALSE(vsum_has_input(b.shader, VARYING_SLOT_VAR3));
+   EXPECT_EQ(vsum_count_alu(b.shader, nir_op_fadd), 0u);
+   nir_validate_shader(b.shader, "varying sum");
+   EXPECT_TRUE(compile()) << out.log;
+}
+
+/* the same in the pairs mode (novarylin): the sum of two whole varyings is one */
+TEST_F(sgx_compile_test, varying_sum_pairs_mode_takes_a_pair)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *a = var(nir_var_shader_in, VSUM_VEC3, "a", VARYING_SLOT_VAR0);
+   nir_variable *d = var(nir_var_shader_in, VSUM_VEC3, "d", VARYING_SLOT_VAR1);
+   nir_variable *u = var(nir_var_uniform, glsl_float_type(), "u", 0);
+   nir_variable *o = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor", FRAG_RESULT_COLOR);
+   nir_def *s = nir_fmul(&b, nir_fadd(&b, nir_load_var(&b, a), nir_load_var(&b, d)),
+                         nir_load_var(&b, u));
+   nir_store_var(&b, o, nir_pad_vector_imm_int(&b, s, 0, 4), 0xf);
+   struct sgx_vary_sum sums[SGX_MAX_VARY_SUMS];
+
+   EXPECT_EQ(sgx_nir_fold_varying_sums_ex(b.shader, sums, SGX_MAX_VARY_SUMS, SGX_VARY_SUM_PAIRS),
+             3u);
+   EXPECT_FALSE(vsum_has_input(b.shader, VARYING_SLOT_VAR1));
+}
+
+TEST_F(sgx_compile_test, varying_sum_off_switch)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *a = var(nir_var_shader_in, VSUM_VEC3, "a", VARYING_SLOT_VAR0);
+   nir_variable *d = var(nir_var_shader_in, VSUM_VEC3, "d", VARYING_SLOT_VAR1);
+   nir_variable *o = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor", FRAG_RESULT_COLOR);
+   nir_def *s = nir_fadd(&b, nir_load_var(&b, a), nir_load_var(&b, d));
+   nir_store_var(&b, o, nir_pad_vector_imm_int(&b, s, 0, 4), 0xf);
+   struct sgx_vary_sum sums[SGX_MAX_VARY_SUMS];
+
+   EXPECT_EQ(sgx_nir_fold_varying_sums_ex(b.shader, sums, SGX_MAX_VARY_SUMS, SGX_VARY_SUM_OFF),
+             0u);
+   EXPECT_TRUE(vsum_has_input(b.shader, VARYING_SLOT_VAR1));
+   EXPECT_EQ(vsum_count_alu(b.shader, nir_op_fadd), 1u);
+}
+
+/* jellyfish's caustics coordinate: x / 24 + t / 20 and (z - y) / 48 + t / 40, t a uniform: z - y
+ * is the vertex program's, and the fragment program reads x and z - y as a two-component varying
+ * in vWorld's slot; its fmas keep the scales (forms are kept with a first coefficient of 1), so
+ * the uniform parts stay constants the driver computes */
+TEST_F(sgx_compile_test, varying_sum_takes_the_coordinate_forms)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *w = var(nir_var_shader_in, glsl_vec4_type(), "vWorld", VARYING_SLOT_VAR1);
+   nir_variable *t = var(nir_var_uniform, glsl_float_type(), "t", 0);
+   nir_variable *o = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor", FRAG_RESULT_COLOR);
+   nir_def *lw = nir_load_var(&b, w), *lt = nir_load_var(&b, t);
+   nir_def *cx = nir_ffma(&b, nir_channel(&b, lw, 0), nir_imm_float(&b, VSUM_X_SCALE),
+                          nir_fmul_imm(&b, lt, 0.05));
+   nir_def *cy = nir_ffma(&b, nir_fsub(&b, nir_channel(&b, lw, 2), nir_channel(&b, lw, 1)),
+                          nir_imm_float(&b, VSUM_ZY_SCALE), nir_fmul_imm(&b, lt, 0.025));
+   nir_store_var(&b, o, nir_vec4(&b, cx, cy, nir_imm_float(&b, 0.0f), nir_imm_float(&b, 1.0f)),
+                 0xf);
+   struct sgx_vary_sum sums[SGX_MAX_VARY_SUMS];
+
+   ASSERT_EQ(sgx_nir_fold_varying_sums_ex(b.shader, sums, SGX_MAX_VARY_SUMS,
+                                          SGX_VARY_SUM_LINEAR), 2u);
+   EXPECT_EQ(sums[0].slot, VARYING_SLOT_VAR1);
+   EXPECT_EQ(sums[0].comp, 0u);
+   ASSERT_EQ(sums[0].n_terms, 1u);
+   EXPECT_FLOAT_EQ(vsum_term(&sums[0], VARYING_SLOT_VAR1, 0)->coef, 1.0f);
+   EXPECT_EQ(sums[1].comp, 1u);
+   ASSERT_EQ(sums[1].n_terms, 2u);
+   EXPECT_FLOAT_EQ(vsum_term(&sums[1], VARYING_SLOT_VAR1, 2)->coef, 1.0f);
+   EXPECT_FLOAT_EQ(vsum_term(&sums[1], VARYING_SLOT_VAR1, 1)->coef, -1.0f);
+   EXPECT_EQ(vsum_input_width(b.shader, VARYING_SLOT_VAR1), 2);
+   EXPECT_EQ(vsum_count_alu(b.shader, nir_op_ffma), 2u);
+   EXPECT_EQ(vsum_count_alu(b.shader, nir_op_fsub), 0u);
+   EXPECT_EQ(vsum_count_alu(b.shader, nir_op_fneg), 0u);
+   nir_validate_shader(b.shader, "varying sum");
+   EXPECT_TRUE(compile()) << out.log;
+}
+
+/* no fold: two varyings iterated apart, nothing but a varying read as it is, more components
+ * than the varyings gave up, and a difference in the pairs mode */
+TEST_F(sgx_compile_test, varying_sum_needs_a_gain)
+{
+   for (unsigned k = 0; k < 4; k++) {
+      start(MESA_SHADER_FRAGMENT);
+      nir_variable *a = var(nir_var_shader_in, glsl_float_type(), "a", VARYING_SLOT_VAR0);
+      nir_variable *d = var(nir_var_shader_in, glsl_float_type(), "d", VARYING_SLOT_VAR1);
+      nir_variable *o = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                            FRAG_RESULT_COLOR);
+      nir_def *la = nir_load_var(&b, a), *ld = nir_load_var(&b, d), *s;
+      enum sgx_vary_sum_mode mode = SGX_VARY_SUM_LINEAR;
+      if (k == 0) { /* a noperspective */
+         a->data.interpolation = INTERP_MODE_NOPERSPECTIVE;
+         s = nir_vec4(&b, nir_fadd(&b, la, ld), la, la, la);
+      } else if (k == 1) /* a * d */
+         s = nir_vec4(&b, nir_fmul(&b, la, ld), la, ld, la);
+      else if (k == 2) /* a + d, a - d, 2a + d: three for two */
+         s = nir_vec4(&b, nir_fadd(&b, la, ld), nir_fsub(&b, la, ld),
+                      nir_ffma(&b, la, nir_imm_float(&b, 2.0f), ld), la);
+      else { /* a - d, pairs mode */
+         s = nir_vec4(&b, nir_fsub(&b, la, ld), la, la, la);
+         mode = SGX_VARY_SUM_PAIRS;
+      }
+      nir_store_var(&b, o, s, 0xf);
+      struct sgx_vary_sum sums[SGX_MAX_VARY_SUMS];
+
+      EXPECT_EQ(sgx_nir_fold_varying_sums_ex(b.shader, sums, SGX_MAX_VARY_SUMS, mode), 0u)
+         << "case " << k;
+      EXPECT_TRUE(vsum_has_input(b.shader, VARYING_SLOT_VAR1)) << "case " << k;
+      ralloc_free(b.shader);
+      b.shader = NULL;
+   }
+}
+
+/* the vertex program writes the forms to their slots; the outputs they name are gone */
+static nir_def *
+vsum_stored(nir_shader *s, int loc)
+{
+   nir_def *v = NULL;
+
+   nir_foreach_function_impl (impl, s) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+            if (in->intrinsic == nir_intrinsic_store_deref &&
+                nir_deref_instr_get_variable(nir_src_as_deref(in->src[0]))->data.location == loc)
+               v = in->src[1].ssa;
+         }
+      }
+   }
+   return v;
+}
+
+TEST_F(sgx_compile_test, varying_sum_vertex_writes_the_forms)
+{
+   start(MESA_SHADER_VERTEX);
+   nir_variable *p = var(nir_var_shader_in, glsl_vec4_type(), "p", VERT_ATTRIB_GENERIC0);
+   nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(), "gl_Position", VARYING_SLOT_POS);
+   nir_variable *a = var(nir_var_shader_out, VSUM_VEC3, "a", VARYING_SLOT_VAR0);
+   nir_variable *d = var(nir_var_shader_out, VSUM_VEC3, "d", VARYING_SLOT_VAR1);
+   nir_def *lp = nir_load_var(&b, p);
+   nir_store_var(&b, pos, lp, 0xf);
+   nir_store_var(&b, a, nir_channels(&b, lp, 0x7), 0x7);
+   nir_store_var(&b, d, nir_fmul_imm(&b, nir_channels(&b, lp, 0x7), 2.0), 0x7);
+   struct sgx_varyings fv = {};
+   fv.n_sum = 2;
+   fv.sum[0].slot = VARYING_SLOT_VAR0;
+   fv.sum[0].comp = 0;
+   fv.sum[0].n_terms = 2;
+   fv.sum[0].term[0] = (struct sgx_vary_sum_term){VARYING_SLOT_VAR0, 0, 1.0f};
+   fv.sum[0].term[1] = (struct sgx_vary_sum_term){VARYING_SLOT_VAR1, 0, 1.0f};
+   fv.sum[1].slot = VARYING_SLOT_VAR0;
+   fv.sum[1].comp = 1;
+   fv.sum[1].n_terms = 2;
+   fv.sum[1].k = 0.5f;
+   fv.sum[1].term[0] = (struct sgx_vary_sum_term){VARYING_SLOT_VAR0, 2, VSUM_ZY_SCALE};
+   fv.sum[1].term[1] = (struct sgx_vary_sum_term){VARYING_SLOT_VAR1, 1, -VSUM_ZY_SCALE};
+
+   ASSERT_TRUE(sgx_nir_apply_varying_sums(b.shader, &fv));
+   nir_validate_shader(b.shader, "varying sum");
+   nir_def *sa = vsum_stored(b.shader, VARYING_SLOT_VAR0);
+   ASSERT_NE(sa, nullptr);
+   EXPECT_EQ(sa->num_components, 2u);
+   EXPECT_EQ(vsum_stored(b.shader, VARYING_SLOT_VAR1), nullptr);
+   /* without forms in the layout: nothing */
+   struct sgx_varyings none = {};
+   EXPECT_FALSE(sgx_nir_apply_varying_sums(b.shader, &none));
+   EXPECT_TRUE(compile()) << out.log;
+}
+
+/* dEQP refract: k = 1 - eta^2 (1 - dot(N, I)^2), and sqrt(k) is only used
+ * where k >= 0. The SGX530 computes sqrt(k) as rcp(rsq(k)), NaN for k < 0;
+ * its input is clamped to 0 first, so the sqrt of the untaken arm is 0 */
+TEST_F(sgx_compile_test, refract_negative_k_sqrt_is_clamped)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *vi = var(nir_var_shader_in, glsl_vec4_type(), "v_in0", VARYING_SLOT_VAR0);
+   nir_variable *vn = var(nir_var_shader_in, glsl_vec4_type(), "v_in1", VARYING_SLOT_VAR1);
+   nir_variable *ve = var(nir_var_shader_in, glsl_vec4_type(), "v_in2", VARYING_SLOT_VAR2);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_def *in = nir_load_var(&b, vi);
+   nir_def *n = nir_load_var(&b, vn);
+   nir_def *eta = nir_channel(&b, nir_load_var(&b, ve), 1);
+   nir_def *ndi = nir_fdot4(&b, n, in);
+   nir_def *k = nir_fsub_imm(&b, 1.0,
+                             nir_fmul(&b, nir_fmul(&b, eta, eta),
+                                      nir_fsub_imm(&b, 1.0, nir_fmul(&b, ndi, ndi))));
+   nir_def *term = nir_fmul(&b, nir_fadd(&b, nir_fmul(&b, eta, ndi), nir_fsqrt(&b, k)), n);
+   nir_def *r = nir_bcsel(&b, nir_flt_imm(&b, k, 0.0), nir_imm_vec4(&b, 0, 0, 0, 0),
+                          nir_fsub(&b, nir_fmul(&b, eta, in), term));
+   nir_store_var(&b, col, r, 0xf);
+
+   sgx530 = true;
+   bool ok = false;
+   std::string nir = nir_dump(&ok);
+   ASSERT_TRUE(ok) << out.log;
+   expect_decodes();
+   EXPECT_FALSE(has("fsqrt")) << disasm();
+   /* the lowered program: frsq reads an fmax of k and 0 */
+   size_t rsq = nir.find("frsq");
+   ASSERT_NE(rsq, std::string::npos) << nir;
+   size_t line = nir.rfind('\n', rsq);
+   std::string rsq_line = nir.substr(line + 1, nir.find('\n', rsq) - line - 1);
+   size_t pct = rsq_line.find('%', rsq_line.find("frsq"));
+   ASSERT_NE(pct, std::string::npos) << rsq_line;
+   std::string src = rsq_line.substr(pct, rsq_line.find_first_of(" .\n", pct) - pct);
+   size_t def = nir.find(src + " = fmax");
+   EXPECT_NE(def, std::string::npos) << "frsq source " << src << " is not an fmax\n" << nir;
+}
+
+/* length/normalize/distance take the sqrt of dot(v, v), never negative: the
+ * SGX530's rcp(rsq(x)) needs no fmax of x and 0 for it, nor for x * x. The
+ * sqrt of an input that may be negative keeps it (the refract test above) */
+TEST_F(sgx_compile_test, sgx530_nonneg_sqrt_has_no_clamp)
+{
+   for (unsigned k = 0; k < 3; k++) {
+      if (k) {
+         sgx_shader_free(&out);
+         compiled = false;
+         ralloc_free(b.shader);
+         b.shader = NULL;
+      }
+      start(MESA_SHADER_FRAGMENT);
+      nir_variable *vi = var(nir_var_shader_in, glsl_vec4_type(), "v_in0", VARYING_SLOT_VAR0);
+      nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                              FRAG_RESULT_COLOR);
+      nir_def *v = nir_load_var(&b, vi);
+      nir_def *a = nir_channel(&b, v, 0);
+      nir_def *x = k == 0 ? nir_fdot4(&b, v, v)
+                 : k == 1 ? nir_fmul(&b, a, a)
+                          : nir_fsub_imm(&b, 1.0, a);	/* may be negative */
+      nir_store_var(&b, col, nir_vec4(&b, nir_fsqrt(&b, x), a, a, a), 0xf);
+
+      sgx530 = true;
+      bool ok = false;
+      std::string nir = nir_dump(&ok);
+      ASSERT_TRUE(ok) << out.log;
+      expect_decodes();
+      EXPECT_FALSE(has("fsqrt")) << disasm();
+      EXPECT_NE(nir.find("frsq"), std::string::npos) << nir;
+      if (k < 2)
+         EXPECT_EQ(nir.find(" = fmax"), std::string::npos) << "case " << k << " kept its clamp\n" << nir;
+      else
+         EXPECT_NE(nir.find(" = fmax"), std::string::npos) << "1 - a lost its clamp\n" << nir;
+   }
 }
 
 /* exp2 flushes its mantissa for |x| below ~2^-20 on the SGX545, so exp,

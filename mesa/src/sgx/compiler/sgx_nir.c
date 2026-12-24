@@ -18,63 +18,14 @@
 #include "nir_builtin_builder.h"
 #include "nir_deref.h"
 #include "nir_legacy.h"
+#include "nir_range_analysis.h"
 #include "util/log.h"
 #include "util/u_call_once.h"
 
 #include "sgx_priv.h"
 
-/* The units a 3D sample with a texel offset reads (texelFetchOffset's is
- * exact as it is), as the driver's tex_units() counts them.  None on the
- * SGX530, which keeps nir_lower_tex's offsets. */
-uint32_t
-sgx_vol_offset_units(const nir_shader *nir, bool host_tiled)
-{
-   if (host_tiled)
-      return 0;
-
-   uint32_t units = 0;
-
-   nir_foreach_function_impl (impl, nir) {
-      nir_foreach_block (block, impl) {
-         nir_foreach_instr (instr, block) {
-            if (instr->type != nir_instr_type_tex)
-               continue;
-            const nir_tex_instr *tex = nir_instr_as_tex(instr);
-            if (tex->sampler_dim != GLSL_SAMPLER_DIM_3D ||
-                tex->op == nir_texop_txf ||
-                nir_tex_instr_src_index(tex, nir_tex_src_offset) < 0)
-               continue;
-            int d = nir_tex_instr_src_index(tex, nir_tex_src_texture_deref);
-
-            if (d < 0) {
-               if (tex->texture_index < 32)
-                  units |= 1u << tex->texture_index;
-               continue;
-            }
-            nir_deref_instr *deref = nir_src_as_deref(tex->src[d].src);
-            nir_variable *var = nir_deref_instr_get_variable(deref);
-            if (!var) {
-               units = ~0u;
-               continue;
-            }
-            unsigned first = var->data.binding, n = 1;
-
-            if (deref->deref_type == nir_deref_type_array) {
-               if (nir_src_is_const(deref->arr.index))
-                  first += nir_src_as_uint(deref->arr.index);
-               else
-                  n = MAX2(glsl_get_aoa_size(var->type), 1);
-            }
-            if (first < 32)
-               units |= BITFIELD_RANGE(first, MIN2(n, 32 - first));
-         }
-      }
-   }
-   return units;
-}
-
-/* A packed colour word from a shader's output: kind 0/1 places the 8-bit
- * channels as B, G, R, A bytes (the DDK's colour order: PBE 0 writes them
+/* A packed color word from a shader's output: kind 0/1 places the 8-bit
+ * channels as B, G, R, A bytes (the DDK's color order: PBE 0 writes them
  * unchanged, PBE 1/3 stores them as it does for RGBA8888/RGB565); kind 2 is
  * R32 and kind 3+c a channel c of an RG32/RGBA32 plane.
  * Exported so the driver and the compiler tests use the very same lanes. */
@@ -169,6 +120,28 @@ init_options_ht(void)
    options_ht.max_unroll_iterations = 8;
 }
 
+/* Native integers: the hardware has 32-bit shifts and masks, so the
+ * power-of-two and bitwise rules in nir_opt_algebraic may run, and isign
+ * stays one op for the backend. The float path keeps the options above. */
+static nir_shader_compiler_options options_native;
+
+static void
+init_options_native(void)
+{
+   options_native = options;
+   options_native.lower_bitops = false;
+   options_native.lower_isign = false;
+   options_native.lower_uadd_sat = true;
+}
+
+static const nir_shader_compiler_options *
+native_nir_options(void)
+{
+   static util_once_flag once = UTIL_ONCE_FLAG_INIT;
+   util_call_once(&once, init_options_native);
+   return &options_native;
+}
+
 const nir_shader_compiler_options *
 sgx_nir_options_ht(void)
 {
@@ -236,6 +209,17 @@ var_used(nir_shader *nir, nir_variable *var, bool store)
       }
    }
    return false;
+}
+
+/* A fragment input the program uses. The noperspective w varying is added
+ * before assign_io but its loads only appear in lower_noperspective, after
+ * assign_io, so it counts as used even before they exist. */
+static bool
+frag_var_used(nir_shader *nir, nir_variable *var)
+{
+   if (var->name && !strcmp(var->name, SGX_NOPERSPECTIVE_W))
+      return true;
+   return var_used(nir, var, false);
 }
 
 bool
@@ -311,6 +295,21 @@ sgx_split_integer_varying(const struct nir_variable *var)
       return true;
    return var->name && !strncmp(var->name, "packed:", 7) &&
           strchr(var->name + 7, ',');
+}
+
+/* A highp flat float (every desktop one: st's inputs and outputs are
+ * highp) travels as two exact 16-bit rows too: the iteration of three equal
+ * infinities is NaN (inf - inf in the plane), and one F32 row loses NaN
+ * payloads and denormals (piglit isinf-and-isnan vs_fbo).  A flat float GLSL
+ * packs (a scalar, vec2 or vec3) is in an integer slot, split already; this
+ * is the unpacked vec4 or matrix column.  lowp/mediump ones keep one row. */
+bool
+sgx_split_flat_float(const struct nir_variable *var)
+{
+   return glsl_get_base_type(glsl_without_array(var->type)) ==
+             GLSL_TYPE_FLOAT &&
+          var->data.interpolation == INTERP_MODE_FLAT &&
+          !sgx_narrow_precision(var->data.precision);
 }
 
 bool
@@ -392,8 +391,9 @@ sgx_assign_varyings(nir_shader *nir, bool vertex, struct sgx_varyings *out)
       v->rows = len * cols;
       v->comps = glsl_get_vector_elements(e);
       v->precision = var->data.precision;
-      if (glsl_base_type_is_integer(glsl_get_base_type(e)) &&
-          sgx_split_integer_varying(var)) {
+      if ((glsl_base_type_is_integer(glsl_get_base_type(e)) &&
+           sgx_split_integer_varying(var)) ||
+          sgx_split_flat_float(var)) {
          var->data.precision = GLSL_PRECISION_HIGH;
          v->precision = GLSL_PRECISION_HIGH;
          v->split = true;
@@ -416,13 +416,163 @@ sgx_assign_varyings(nir_shader *nir, bool vertex, struct sgx_varyings *out)
    sgx_pack_varyings(out);
 }
 
+uint8_t
+sgx_frag_input_comps_read(nir_shader *nir, nir_variable *var)
+{
+   const nir_component_mask_t all =
+      nir_component_mask(glsl_get_vector_elements(glsl_without_array(var->type)));
+   nir_component_mask_t mask = 0;
+   int loc = var->data.location;
+
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type == nir_instr_type_deref) {
+               nir_deref_instr *d = nir_instr_as_deref(instr);
+
+               /* (anything but the variable itself: an element, a cast) */
+               if (d->deref_type != nir_deref_type_var && nir_deref_instr_get_variable(d) == var)
+                  return all;
+               continue;
+            }
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+
+            if (in->intrinsic == nir_intrinsic_load_input ||
+                in->intrinsic == nir_intrinsic_load_interpolated_input) {
+               if (nir_intrinsic_io_semantics(in).location == loc)
+                  mask |= nir_def_components_read(&in->def) << nir_intrinsic_component(in);
+               continue;
+            }
+            for (unsigned s = 0; s < nir_intrinsic_infos[in->intrinsic].num_srcs; s++) {
+               nir_deref_instr *d = nir_src_as_deref(in->src[s]);
+
+               if (!d || nir_deref_instr_get_variable(d) != var)
+                  continue;
+               if (in->intrinsic != nir_intrinsic_load_deref || d->deref_type != nir_deref_type_var)
+                  return all;
+               mask |= nir_def_components_read(&in->def);
+            }
+         }
+      }
+   }
+   return mask & all;
+}
+
+/* The packing below as a search, for a layout the first fit leaves no room
+ * in though its components fit (dEQP-GLES3 transform_feedback.random*: 36
+ * and 39 of the 40).  Largest varying first, each tried at every set and
+ * component; a set holds flat varyings or interpolated ones, not both (a
+ * mixed set is iterated, sgx_iter.flat), unless no layout keeps them apart.
+ * At most PACK_STEPS placements: a program that needs more fails to link. */
+#define PACK_STEPS 100000
+
+struct pack_state {
+   struct sgx_varyings *out;
+   uint8_t order[ARRAY_SIZE(((struct sgx_varyings *)0)->v)];
+   uint8_t used[SGX_MAX_SETS], kind[SGX_MAX_SETS];
+   unsigned steps, left;
+   bool kinds;
+};
+
+static bool
+pack_place(struct pack_state *p, unsigned k)
+{
+   if (k == p->out->n)
+      return true;
+   struct sgx_varying *v = &p->out->v[p->order[k]];
+   unsigned mask = (1u << v->comps) - 1, room = 0, need = v->rows * v->comps;
+   uint8_t kind = v->flat ? 1 : 2;
+
+   for (unsigned st = 0; st < SGX_MAX_SETS; st++)
+      room += 4 - util_bitcount(p->used[st]);
+   if (room < p->left)
+      return false;
+   for (unsigned st = 0; st + v->rows <= SGX_MAX_SETS; st++) {
+      for (unsigned c = 0; c + v->comps <= 4; c++) {
+         uint8_t kinds[SGX_MAX_SETS];
+         bool ok = true;
+
+         for (unsigned r = 0; r < v->rows && ok; r++) {
+            ok = !(p->used[st + r] & mask << c) &&
+                 (!p->kinds || !p->kind[st + r] || p->kind[st + r] == kind);
+         }
+         if (!ok)
+            continue;
+         if (++p->steps > PACK_STEPS)
+            return false;
+         memcpy(kinds, p->kind, sizeof(kinds));
+         for (unsigned r = 0; r < v->rows; r++) {
+            p->used[st + r] |= mask << c;
+            p->kind[st + r] = kind;
+         }
+         v->set = st;
+         v->comp = c;
+         p->left -= need;
+         if (pack_place(p, k + 1))
+            return true;
+         p->left += need;
+         for (unsigned r = 0; r < v->rows; r++)
+            p->used[st + r] &= ~(mask << c);
+         memcpy(p->kind, kinds, sizeof(kinds));
+      }
+   }
+   return false;
+}
+
+static bool
+pack_search(struct sgx_varyings *out)
+{
+   struct pack_state p = {.out = out};
+
+   for (unsigned i = 0; i < out->n; i++) {
+      unsigned j = i, sz = out->v[i].rows * out->v[i].comps;
+
+      /* (stable: rows * comps, then rows, falling) */
+      while (j && (out->v[p.order[j - 1]].rows * out->v[p.order[j - 1]].comps < sz ||
+                   (out->v[p.order[j - 1]].rows * out->v[p.order[j - 1]].comps == sz &&
+                    out->v[p.order[j - 1]].rows < out->v[i].rows))) {
+         p.order[j] = p.order[j - 1];
+         j--;
+      }
+      p.order[j] = i;
+   }
+   for (int kinds = 1; kinds >= 0; kinds--) {
+      memset(p.used, 0, sizeof(p.used));
+      memset(p.kind, 0, sizeof(p.kind));
+      if (out->point_size) {
+         p.used[0] = 0xf;
+         p.kind[0] = 3;
+      }
+      p.left = 0;
+      for (unsigned i = 0; i < out->n; i++)
+         p.left += out->v[i].rows * out->v[i].comps;
+      p.steps = 0;
+      p.kinds = kinds;
+      if (!pack_place(&p, 0))
+         continue;
+      memset(out->set_comps, 0, sizeof(out->set_comps));
+      if (out->point_size)
+         out->set_comps[0] = 2;
+      for (unsigned i = 0; i < out->n; i++)
+         for (unsigned r = 0; r < out->v[i].rows; r++)
+            out->set_comps[out->v[i].set + r] =
+               MAX2(out->set_comps[out->v[i].set + r],
+                    out->v[i].comp + out->v[i].comps);
+      return true;
+   }
+   return false;
+}
+
 bool
 sgx_pack_varyings(struct sgx_varyings *out)
 {
    bool fits = true;
    for (unsigned i = 0; i < out->n; i++)
-      fits &= out->v[i].set + out->v[i].rows <= SGX_MAX_SETS &&
-              out->v[i].comp + out->v[i].comps <= 4;
+      fits &= out->v[i].mem ||
+              (out->v[i].set + out->v[i].rows <= SGX_MAX_SETS &&
+               out->v[i].comp + out->v[i].comps <= 4);
    if (fits)
       return true;
 
@@ -442,6 +592,8 @@ sgx_pack_varyings(struct sgx_varyings *out)
       struct sgx_varying *v = &out->v[i];
       unsigned mask = (1u << v->comps) - 1;
       bool placed = false;
+      if (v->mem)
+         continue;
       if (next + v->rows <= SGX_MAX_SETS) {
          v->set = next;
          v->comp = 0;
@@ -461,13 +613,48 @@ sgx_pack_varyings(struct sgx_varyings *out)
          }
       }
       if (!placed)
-         return false;
+         return pack_search(out);
       for (unsigned r = 0; r < v->rows; r++) {
          used[v->set + r] |= mask << v->comp;
          out->set_comps[v->set + r] =
             MAX2(out->set_comps[v->set + r], v->comp + v->comps);
       }
    }
+   return true;
+}
+
+/* x % (2^n - 1), x unsigned 32-bit: as 2^n = 1 mod 2^n - 1, x's n-bit
+ * digits summed, (x & d) + (x >> n) until the sum is at most 2^n, then d
+ * itself to 0.  Ands, shifts and adds: 7 for 0x7fffffff, 10 for 0xffff,
+ * where nir_lower_idiv's umul_high costs 31 (issue #354).  Not where the
+ * folds would cost as much (a small n). */
+static bool
+mersenne_umod_instr(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   uint64_t d, bound = 0xffffffff;
+   unsigned n, folds = 0;
+
+   if (alu->op != nir_op_umod || alu->def.bit_size != 32 ||
+       !nir_src_is_const(alu->src[1].src))
+      return false;
+   d = nir_src_comp_as_uint(alu->src[1].src, alu->src[1].swizzle[0]);
+   for (unsigned i = 1; i < alu->def.num_components; i++)
+      if (nir_src_comp_as_uint(alu->src[1].src, alu->src[1].swizzle[i]) != d)
+         return false;
+   if (d < 3 || d >= 0xffffffff || (d & (d + 1)))
+      return false;
+   n = util_logbase2(d + 1);
+   for (uint64_t k = bound; k > d + 1; k = d + (k >> n))
+      folds++;
+   if (3 * folds + 4 > 16)
+      return false;
+   b->cursor = nir_before_instr(&alu->instr);
+   nir_def *x = nir_ssa_for_alu_src(b, alu, 0);
+   for (; bound > d + 1; bound = d + (bound >> n))
+      x = nir_iadd(b, nir_iand_imm(b, x, d), nir_ushr_imm(b, x, n));
+   x = nir_iand_imm(b, nir_iadd(b, x, nir_ushr_imm(b, nir_iadd_imm(b, x, 1), n)),
+                    d);
+   nir_def_replace(&alu->def, x);
    return true;
 }
 
@@ -860,10 +1047,10 @@ alu_of(nir_src s)
    return i->type == nir_instr_type_alu ? nir_instr_as_alu(i) : NULL;
 }
 
-/* The colour is packed to U8 with pck's saturation: a clamp to [0, 1] of
+/* The color is packed to U8 with pck's saturation: a clamp to [0, 1] of
  * what is stored there is the pack's own */
 static bool
-colour_sat_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
+color_sat_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
 {
    if (in->intrinsic != nir_intrinsic_store_output)
       return false;
@@ -963,7 +1150,7 @@ feeds_coord(nir_def *d, unsigned depth, const struct set *coord_ops)
  * it and its reader, ends in a conversion to an integer: int(v) or uint(v)
  * of a varying. Those can't be iterated in F16: the truncation is exact on
  * the float, so a pixel whose interpolated value is an F16 ULP on the other
- * side of an integer boundary gives the neighbouring integer (dEQP's
+ * side of an integer boundary gives the neighboring integer (dEQP's
  * lowp/mediump ivec division: 24 / int(-3.001) = -8, 24 / int(-2.999) = -12,
  * and 24 is no special case -- any small quotient above it) */
 static bool
@@ -2118,6 +2305,7 @@ quad_innermost(nir_block *blk)
 struct quad_plan {
    unsigned trips;
    bool counted, any;
+   unsigned every; /* any: the group votes every this many trips (2^n) */
 };
 
 /* a counter from a constant up by a constant step: its start and step */
@@ -2217,6 +2405,11 @@ quad_range_bound(nir_shader *s, nir_loop *loop, struct quad_plan *plan)
 /* a loop run until none of its group's four runs stops here all the same: a
  * vote gone wrong can't run it away (a GPU timeout) */
 #define QUAD_ANY_TRIPS 65536
+/* a loop run until none of its group's four runs votes on that every this
+ * many trips, not each one: a vote is a store, a load and a wait, which
+ * cost a short body more than the trips a done group runs on (held) till the
+ * next one.  SGX_COMPILER_VOTE_EVERY sets it (a power of two, 1 to 64) */
+#define QUAD_ANY_EVERY 4
 
 /* why the loop can't run to its bound for the whole quad, or NULL; with
  * any_ok, a loop without one runs until none of its group's four does */
@@ -2424,12 +2617,24 @@ quad_loop(nir_loop *loop, const struct quad_plan *plan)
    if (plan->any) {
       /* until none of the group runs: one instance decides each branch for
        * its group's four, so they share their flags first (quad_vote_any,
-       * through the group's slots in memory) */
+       * through the group's slots in memory).  Only every plan->every
+       * trips, and not before the first (every flag is set then): the trip
+       * count is the group's own, so the test is the same for its four */
       b.cursor = nir_after_phis(header);
+      nir_def *at = nir_ine_imm(&b, &trip->def, 0);
+
+      if (plan->every > 1)
+         at = nir_iand(&b, at,
+                       nir_ieq_imm(&b, nir_iand_imm(&b, &trip->def,
+                                                    plan->every - 1),
+                                   0));
+      nir_push_if(&b, nir_ior(&b, at, nir_uge_imm(&b, &trip->def,
+                                                   QUAD_ANY_TRIPS)));
       nir_push_if(&b, nir_ior(&b, nir_inot(&b, nir_quad_vote_any(&b, 1, &live->def)),
                               nir_uge_imm(&b, &trip->def, QUAD_ANY_TRIPS)));
       nir_jump(&b, nir_jump_break);
       nir_block *last = nir_cursor_current_block(b.cursor);
+      nir_pop_if(&b, NULL);
       nir_pop_if(&b, NULL);
       for (unsigned i = 0; i < n_out; i++)
          quad_add_src(outs[i], last, &keep[i]->def);
@@ -2499,7 +2704,7 @@ quad_analyze(nir_shader *s, nir_function_impl *impl)
 }
 
 static bool
-quad_loops(nir_shader *s, bool report, bool any_ok)
+quad_loops(nir_shader *s, bool report, bool any_ok, unsigned every)
 {
    bool progress = false;
    struct set *done = _mesa_pointer_set_create(NULL);
@@ -2510,6 +2715,7 @@ quad_loops(nir_shader *s, bool report, bool any_ok)
          nir_loop *l = quad_find(s, &impl->body, false, any_ok, done, &plan);
          if (!l)
             break;
+         plan.every = every;
          if (report)
             quad_report(s, &plan, NULL);
          quad_loop(l, &plan);
@@ -2625,8 +2831,8 @@ uniform_derivatives(nir_shader *s)
                                      nir_metadata_control_flow, NULL);
 }
 
-/* A derivative reads its 2x2 neighbours. If its value came from a texture,
- * the sample has to be dependent and run on helper instances, or the neighbour
+/* A derivative reads its 2x2 neighbors. If its value came from a texture,
+ * the sample has to be dependent and run on helper instances, or the neighbor
  * holds a stale/wrong texel. Walk backwards from the derivative's source and
  * flag the tex instructions it comes from. Run this after uniform_derivatives
  * (a derivative of a uniform is 0: nothing to mark) and after all the texture
@@ -2791,6 +2997,25 @@ find_varying(const struct sgx_varyings *v, const char *name)
    return NULL;
 }
 
+/* the varying is read by the program as it stands (after the lowering's
+ * dead-code elimination: an overwritten gl_FragColor's inputs are not).
+ * One no variable names is the layout's own (sgx_ov, read by the backend):
+ * used */
+static bool
+varying_used(nir_shader *s, const struct sgx_varying *vy)
+{
+   nir_foreach_shader_in_variable (var, s) {
+      if (var->name && !strcmp(var->name, vy->name))
+         return frag_var_used(s, var);
+      char names[8][64];
+      unsigned n = var_names(var, names, 8);
+      for (unsigned i = 0; i < n; i++)
+         if (!strcmp(names[i], vy->name))
+            return frag_var_used(s, var);
+   }
+   return true;
+}
+
 /* Did the VS compute this integer varying with ALU (a mediump product can
  * overflow 16 bits), rather than just pass a value through?  Only the former
  * needs narrowing when it is carried in one F32 dword.  quad_loops wraps a
@@ -2941,7 +3166,7 @@ def_float_bits(const nir_def *v, unsigned depth)
  * cases rely on that: with the exact two rows a NaN from sqrt/log2/... of an
  * out-of-domain input reaches the framebuffer and the case becomes Fail.
  * Zero those patterns in the VS, where the float origin is still visible,
- * and only on scalar outputs: a vector's two rows come from neighbouring
+ * and only on scalar outputs: a vector's two rows come from neighboring
  * vertices and must keep the halves it computed.  Transform feedback reads
  * the value through this same store, so it captures the sanitized zero as
  * well.  An integer number with a NaN-shaped value is never touched, nor a
@@ -3088,6 +3313,10 @@ map_varying(int *tab, int *hi, nir_variable *var,
       const struct sgx_varying *vy = find_varying(vary, names[i]);
       if (!vy)
          continue;
+      if (vy->mem) {
+         comp += vy->rows == 1 ? vy->comps : 0;
+         continue;
+      }
       /* an unsplit integer is a lowp/mediump one carried in an exact F32
        * dword, converted at the o/pa boundary by the backend; any other
        * raw integer word iterated as an F32 isn't kept exact (NaNs) */
@@ -3115,6 +3344,37 @@ map_varying(int *tab, int *hi, nir_variable *var,
    return ok;
 }
 
+/* per component of a varying in memory, its record word (and flatness) */
+static void
+map_spill(struct sgx_ctx *c, nir_variable *var)
+{
+   char names[8][64];
+   unsigned n = var_names(var, names, 8);
+   unsigned comp = var->data.location_frac;
+   for (unsigned i = 0; i < n; i++) {
+      const struct sgx_varying *vy = find_varying(c->vary, names[i]);
+      if (!vy)
+         continue;
+      for (unsigned r = 0; vy->mem && r < vy->rows; r++) {
+         for (unsigned j = 0; j < vy->comps && comp + j < 4; j++) {
+            unsigned at = (var->data.location + r) * 4 + comp + j;
+            if (at >= SGX_SPILL_OV_AT)
+               continue;
+            c->spill_dw[at] = vy->dword + r * vy->comps + j;
+            c->spill_flat[at] =
+               vy->flat || var->data.interpolation == INTERP_MODE_FLAT;
+         }
+      }
+      comp += vy->rows == 1 ? vy->comps : 0;
+   }
+}
+
+static const struct sgx_varying *
+spill_ov(const struct sgx_varyings *vary)
+{
+   return vary && vary->mem_dwords ? find_varying(vary, SGX_SPILL_OV) : NULL;
+}
+
 /* Assign I/O registers (c->in_reg / c->out_reg, per component). */
 static void
 assign_io(struct sgx_ctx *c)
@@ -3122,8 +3382,13 @@ assign_io(struct sgx_ctx *c)
    nir_shader *s = c->nir;
    const struct sgx_compile_options *o = c->opts;
 
-   for (unsigned i = 0; i < 512; i++)
+   for (unsigned i = 0; i < 512; i++) {
       c->in_reg[i] = c->out_reg[i] = c->in_hi[i] = c->out_hi[i] = -1;
+      c->spill_dw[i] = -1;
+      c->spill_flat[i] = false;
+   }
+   c->spill_ov_out = c->spill_base = c->spill_a = c->spill_b = -1;
+   const struct sgx_varying *ov = spill_ov(c->vary);
    if (s->info.stage == MESA_SHADER_VERTEX) {
       unsigned next_attr = first_free(o, SGX_LAYOUT_ATTRIB);
       nir_foreach_shader_in_variable (var, s) {
@@ -3188,6 +3453,13 @@ assign_io(struct sgx_ctx *c)
             if (!map_varying(c->out_reg, c->out_hi, var, c->vary, obase,
                              o->native_integers))
                sgx_fail(c, "integer varying %s not split", var->name);
+      if (ov && o->spill_k) {
+         nir_foreach_shader_out_variable (var, s)
+            if (var->data.location >= VARYING_SLOT_VAR0)
+               map_spill(c, var);
+         if (ov->set < SGX_MAX_SETS && obase[ov->set] >= 0)
+            c->spill_ov_out = obase[ov->set] + ov->comp;
+      }
    } else {
       /* in F16 mode, a varying every load of which is mediump is iterated as
        * F16 (list A format 2: two components per register) */
@@ -3255,7 +3527,8 @@ assign_io(struct sgx_ctx *c)
          nir_foreach_shader_in_variable (var, s) {
             char names[8][64];
             unsigned l = var->data.location, n = var_names(var, names, 8);
-            if (l < VARYING_SLOT_VAR0 || l >= 128)
+            if (l < VARYING_SLOT_VAR0 || l >= 128 ||
+                !frag_var_used(s, var))
                continue;
             for (unsigned i = 0; i < n; i++) {
                const struct sgx_varying *vy = find_varying(c->vary, names[i]);
@@ -3267,6 +3540,9 @@ assign_io(struct sgx_ctx *c)
                   (ok ? set16 : not16)[vy->set + r] = true;
             }
          }
+         /* (sgx_ov: whole numbers past F16's) */
+         if (ov && ov->set < SGX_MAX_SETS)
+            not16[ov->set] = true;
          for (unsigned set = 0; set < SGX_MAX_SETS; set++)
             set16[set] &= !not16[set];
       }
@@ -3276,7 +3552,8 @@ assign_io(struct sgx_ctx *c)
       nir_foreach_shader_in_variable (var, s) {
          char names[8][64];
          unsigned l = var->data.location, n = var_names(var, names, 8);
-         if (l < VARYING_SLOT_VAR0 || l >= 128)
+         if (l < VARYING_SLOT_VAR0 || l >= 128 ||
+             !frag_var_used(s, var))
             continue;
          bool f = var->data.interpolation == INTERP_MODE_FLAT;
          for (unsigned i = 0; i < n; i++) {
@@ -3288,12 +3565,16 @@ assign_io(struct sgx_ctx *c)
                (f ? flat : smooth)[vy->set + r] = true;
          }
       }
+      if (ov && ov->set < SGX_MAX_SETS)
+         smooth[ov->set] = true;
       /* gl_FragCoord first (list A iterator 14, F32),
        * then the sets in order; gl_PointCoord is set 0 */
       int pbase[SGX_MAX_SETS];
       unsigned pa = 0;
       bool fragcoord = false, pointcoord = false;
       nir_foreach_shader_in_variable (var, s) {
+         if (!frag_var_used(s, var))
+            continue;
          fragcoord |= var->data.location == VARYING_SLOT_POS;
          pointcoord |= var->data.location == VARYING_SLOT_PNTC;
       }
@@ -3325,32 +3606,43 @@ assign_io(struct sgx_ctx *c)
          unsigned comps = 0;
          for (unsigned v = 0; v < c->vary->n; v++) {
             const struct sgx_varying *vy = &c->vary->v[v];
-            if (set >= vy->set && set < vy->set + vy->rows)
+            if (set >= vy->set && set < vy->set + vy->rows &&
+                varying_used(s, vy))
                comps = MAX2(comps, vy->comp + vy->comps);
          }
          if (!comps)
             continue;
          struct sgx_iter *it = &c->iters[c->n_iters++];
          it->set = set;
-         /* (the colour source: four components packed BGRA8 in one
+         /* (the color source: four components packed BGRA8 in one
           * register) */
-         it->colour = c->vary->colour && set == 0;
-         it->comps = it->colour ? 4 : MIN2(comps, 4);
+         it->color = c->vary->color && set == 0;
+         it->comps = it->color ? 4 : MIN2(comps, 4);
          it->pa = pa;
-         it->f16 = set16[set] && !it->colour;
+         it->f16 = set16[set] && !it->color;
          it->flat = flat[set] && !smooth[set];
          /* F16: in_reg holds SGX_IN_HALF | the half index */
-         pbase[set] = it->colour ? (int)(SGX_IN_U8 | 4 * pa)
+         pbase[set] = it->color ? (int)(SGX_IN_U8 | 4 * pa)
                       : it->f16  ? (int)(SGX_IN_HALF | 2 * pa)
                                  : (int)pa;
-         pa += it->colour ? 1 : it->f16 ? (it->comps + 1) / 2 : it->comps;
+         pa += it->color ? 1 : it->f16 ? (it->comps + 1) / 2 : it->comps;
       }
       c->n_pa_inputs = pa;
       nir_foreach_shader_in_variable (var, s)
-         if (var->data.location >= VARYING_SLOT_VAR0)
+         if (var->data.location >= VARYING_SLOT_VAR0 &&
+             frag_var_used(s, var))
             if (!map_varying(c->in_reg, c->in_hi, var, c->vary, pbase,
                              o->native_integers))
                sgx_fail(c, "integer varying %s not split", var->name);
+      if (ov && o->spill_k) {
+         nir_foreach_shader_in_variable (var, s)
+            if (var->data.location >= VARYING_SLOT_VAR0)
+               map_spill(c, var);
+         if (ov->set < SGX_MAX_SETS && pbase[ov->set] >= 0 &&
+             !(pbase[ov->set] & (SGX_IN_HALF | SGX_IN_U8)))
+            for (unsigned j = 0; j < 3; j++)
+               c->in_reg[SGX_SPILL_OV_AT + j] = pbase[ov->set] + ov->comp + j;
+      }
    }
 
    /* uniforms: constant numbers */
@@ -3526,12 +3818,14 @@ all_offsets(const nir_instr *instr, const void *data)
 }
 
 /* texelFetch as an explicit-LOD read at the texel's center,
- * (i + 0.5) / max(size >> lod, 1): smp has no integer coordinates */
-static bool
-txf_to_txl_instr(nir_builder *b, nir_tex_instr *tex, void *data)
+ * (i + 0.5) / max(size >> lod, 1): smp has no integer coordinates.  Its
+ * offset already in the coordinate (lower_txf_offset) */
+bool
+sgx_txf_to_txl(nir_builder *b, nir_tex_instr *tex)
 {
    if (tex->op != nir_texop_txf || tex->sampler_dim == GLSL_SAMPLER_DIM_BUF ||
-       tex->sampler_dim == GLSL_SAMPLER_DIM_MS)
+       tex->sampler_dim == GLSL_SAMPLER_DIM_MS ||
+       nir_tex_instr_src_index(tex, nir_tex_src_offset) >= 0)
       return false;
    b->cursor = nir_before_instr(&tex->instr);
    int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
@@ -3567,6 +3861,12 @@ txf_to_txl_instr(nir_builder *b, nir_tex_instr *tex, void *data)
                             tex->src[ti].src.ssa);
    tex->backend_flags |= SGX_TEX_FETCH;
    return true;
+}
+
+static bool
+txf_to_txl_instr(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   return sgx_txf_to_txl(b, tex);
 }
 
 /* a texel of a tex_r32x4 / tex_r32x2 unit: N planes, each an R32 texture
@@ -3606,17 +3906,30 @@ r32_instr(nir_builder *b, nir_tex_instr *tex, void *data)
    unsigned bits = tex->def.bit_size;
    nir_def *res[4];
    /* a decoded sRGB copy's plane k: channels 2k and 2k + 1, as F32 (the
-    * compiler unpacks the two halves, emit_texel) */
+    * compiler unpacks the two halves, emit_texel); a 16-bit norm copy's the
+    * same, one plane for R16 and RG16 (B 0, A 1), snorm clamped to -1 */
    if (s16) {
+      bool one = o->tex_n16_one >> u & 1, sn = o->tex_n16_snorm >> u & 1;
+
       for (unsigned k = 0; k < 2; k++) {
+         if (one && k) {
+            res[2] = nir_imm_floatN_t(b, 0.0, bits);
+            res[3] = nir_imm_floatN_t(b, 1.0, bits);
+            break;
+         }
          nir_tex_instr *t =
             nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
          t->backend_flags |= SGX_TEX_PLANAR | k << SGX_TEX_PLANE_SHIFT;
          t->def.bit_size = 32;
          t->dest_type = nir_type_float32;
          nir_builder_instr_insert(b, &t->instr);
-         for (unsigned i = 0; i < 2; i++)
-            res[2 * k + i] = nir_f2fN(b, nir_channel(b, &t->def, i), bits);
+         for (unsigned i = 0; i < 2; i++) {
+            nir_def *c = nir_channel(b, &t->def, i);
+
+            if (sn)
+               c = nir_fmax(b, c, nir_imm_float(b, -1.0f));
+            res[2 * k + i] = nir_f2fN(b, c, bits);
+         }
       }
       nir_def_replace(&tex->def, nir_vec(b, res, tex->def.num_components));
       return true;
@@ -3954,7 +4267,13 @@ lower_noperspective(nir_shader *s, nir_variable *wv)
 
 /* The SGX530 has no fsqrt and no three-source clamp (ISA.md "SGX530"):
  * sqrt(x) = rcp(rsq(x)) (0 -> rcp(inf) = 0), fsat(x) = min(max(x, 0), 1).
- * After the last algebraic pass, which would fold the clamp back. */
+ * After the last algebraic pass, which would fold the clamp back. A
+ * negative sqrt input is undefined in GLSL ES; clamping it to 0 makes
+ * rcp(rsq(x)) 0 there, not NaN, so a guarded sqrt whose result is thrown
+ * away (refract's k < 0 arm) stays finite for anything that combines both
+ * arms arithmetically. An fsqrt whose input is known not to be negative
+ * (dot(v, v) under length, normalize and distance; x * x) keeps no fmax:
+ * data is the set sgx530_find_nonneg_sqrts made. */
 static bool
 sgx530_instr(nir_builder *b, nir_alu_instr *alu, void *data)
 {
@@ -3962,12 +4281,110 @@ sgx530_instr(nir_builder *b, nir_alu_instr *alu, void *data)
       return false;
    b->cursor = nir_before_instr(&alu->instr);
    nir_def *x = nir_ssa_for_alu_src(b, alu, 0);
+   const struct set *nonneg = data;
    nir_def *r = alu->op == nir_op_fsqrt
-                   ? nir_frcp(b, nir_frsq(b, x))
+                   ? nir_frcp(b, nir_frsq(b, _mesa_set_search(nonneg, alu)
+                                               ? x
+                                               : nir_fmax(b, x, nir_imm_floatN_t(b, 0.0, x->bit_size))))
                    : nir_fmin(b, nir_fmax(b, x, nir_imm_floatN_t(b, 0.0, x->bit_size)),
                               nir_imm_floatN_t(b, 1.0, x->bit_size));
    nir_def_replace(&alu->def, r);
    return true;
+}
+
+/* The SGX545 drops a whole 1-pixel line whose minor axis is within half a
+ * pixel of the target's left or top edge (window x or y in [0, 0.5), the
+ * hardware's frame): its band would cross 0, and the right and bottom edges,
+ * diagonals and a line running past an edge lengthwise draw (sgx_lineprobe on
+ * a CE5300 board; glcts KHR-GL30 transform_feedback.capture_vertex_* lose
+ * their bottom and left lines at 1/16).  Every point of such a line is in
+ * row or column 0, so a window coordinate in [0, 0.5] moves to 0.5: the
+ * line stays in its row or column, now drawn.  This is the form for a
+ * vertex alone, the driver's copy_line_inputs knowing the line's other end
+ * where the program allows: a vertex can't tell whether its coordinate in
+ * the strip is the line's minor one, and a major one moved shortens the line
+ * by up to half a pixel.  A sloped line from the strip moves at most half a
+ * pixel near that end, within GL's allowance for other line rules (each
+ * fragment within 1, the count within 1: sgx_lineprobe M, 200 lines).  k:
+ * the NDC of window 0 and 0.5 for x, then y, floats (sgx_draw.c
+ * fill_consts); a coordinate between them, w > 0, goes to the second, in
+ * clip space.  Only line draws compile it, and a capture stores the
+ * program's own position (sgx_draw.c splits the draw). */
+static bool
+lower_line_clamp(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   unsigned k = *(const unsigned *)data;
+   nir_def *p, *c[4];
+
+   if (in->intrinsic != nir_intrinsic_store_output ||
+       nir_intrinsic_io_semantics(in).location != VARYING_SLOT_POS ||
+       nir_intrinsic_write_mask(in) != 0xf ||
+       in->src[0].ssa->num_components != 4)
+      return false;
+   p = in->src[0].ssa;
+   b->cursor = nir_before_instr(&in->instr);
+   for (unsigned i = 0; i < 4; i++)
+      c[i] = nir_channel(b, p, i);
+   nir_def *front = nir_flt(b, nir_imm_float(b, 0.0f), c[3]);
+   nir_def *in_strip[2], *hi[2];
+   for (unsigned a = 0; a < 2; a++) {
+      nir_def *kk[2];
+
+      for (unsigned i = 0; i < 2; i++)
+         kk[i] = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0), .base = k + 2 * a + i,
+                                  .range = 1, .dest_type = nir_type_float32);
+      nir_def *lo = nir_fmul(b, kk[0], c[3]);
+      hi[a] = nir_fmul(b, kk[1], c[3]);
+      /* between them, either way round (a flipped y), ends included: at hi
+       * the move changes nothing */
+      in_strip[a] = nir_fge(b, nir_fmul(b, nir_fsub(b, c[a], lo), nir_fsub(b, hi[a], c[a])),
+                            nir_imm_float(b, 0.0f));
+   }
+   /* Not in the corner, in both strips: a diagonal from there draws (glcts
+    * KHR-GL30.clip_distance.functional's, from window 0,0, lit every pixel
+    * as drawn and lost its first moved to 0.5,0.5), and a vertex can't tell
+    * it from a line of another slope, which stays lost as before */
+   front = nir_iand(b, front, nir_inot(b, nir_iand(b, in_strip[0], in_strip[1])));
+   for (unsigned a = 0; a < 2; a++)
+      c[a] = nir_bcsel(b, nir_iand(b, in_strip[a], front), hi[a], c[a]);
+   nir_src_rewrite(&in->src[0], nir_vec(b, c, 4));
+   return true;
+}
+
+/* The fsqrts of one impl whose input the range analysis shows is never
+ * negative (sgx530_instr then leaves out their fmax): run before any of them
+ * is lowered, so the analysis sees the program as it was. NaN is allowed, as
+ * in nir_opt_algebraic's is_not_negative: GLSL ES leaves sqrt of NaN
+ * undefined. */
+static void
+sgx530_find_nonneg_sqrts(nir_function_impl *impl, struct set *nonneg)
+{
+   nir_fp_analysis_state fp = nir_create_fp_analysis_state(impl);
+
+   nir_foreach_block(block, impl) {
+      nir_foreach_instr(instr, block) {
+         if (instr->type != nir_instr_type_alu)
+            continue;
+         nir_alu_instr *alu = nir_instr_as_alu(instr);
+         if (alu->op == nir_op_fsqrt &&
+             !(nir_analyze_fp_class(&fp, alu->src[0].src.ssa) & FP_CLASS_ANY_NEG))
+            _mesa_set_add(nonneg, alu);
+      }
+   }
+   nir_free_fp_analysis_state(&fp);
+}
+
+static bool
+sgx530_lower(nir_shader *s)
+{
+   struct set *nonneg = _mesa_pointer_set_create(NULL);
+
+   nir_foreach_function_impl(impl, s)
+      sgx530_find_nonneg_sqrts(impl, nonneg);
+   bool progress = nir_shader_alu_pass(s, sgx530_instr,
+                                       nir_metadata_control_flow, nonneg);
+   _mesa_set_destroy(nonneg, NULL);
+   return progress;
 }
 
 /* The constant term of the polygon offset, added after the divide by w (GL
@@ -4059,13 +4476,16 @@ sgx_lower(struct sgx_ctx *c)
 
    /* the caller creates the shader with sgx_nir_options() */
    assert(s->options == &options);
+   if (c->opts->native_integers)
+      s->options = native_nir_options();
    NIR_PASS(_, s, nir_shader_alu_pass, copysign_instr,
             nir_metadata_control_flow, NULL);
    if (c->p16 && s->info.stage == MESA_SHADER_FRAGMENT &&
        (c->opts->fs_mediump || !sgx_debug(c, SGX_DBG_NO_MEDIUMP)))
       NIR_PASS(_, s, lower_mediump, c->opts->fs_mediump);
    nir_variable *w = add_noperspective_w(s);
-   assign_io(c);
+   if (s->info.stage == MESA_SHADER_VERTEX)
+      assign_io(c);
    NIR_PASS(_, s, nir_lower_io_vars_to_temporaries,
             nir_shader_get_entrypoint(s), nir_var_shader_out);
    NIR_PASS(_, s, nir_lower_global_vars_to_local);
@@ -4089,15 +4509,23 @@ sgx_lower(struct sgx_ctx *c)
    if (c->opts->native_integers && !sgx_debug(c, SGX_DBG_NO_QUAD_LOOPS)) {
       bool q = false;
       /* (vertex programs only: no fragment program has stored to memory
-       * yet without faulting; #279) */
+       * yet without faulting; #279. fsanyloops tries them) */
+      const char *ev = getenv("SGX_COMPILER_VOTE_EVERY");
+      unsigned every = ev ? (unsigned)atoi(ev) : QUAD_ANY_EVERY;
+
+      if (!every || every > 64 || (every & (every - 1)))
+         every = QUAD_ANY_EVERY;
       NIR_PASS(q, s, quad_loops, sgx_debug(c, SGX_DBG_LOOPS),
-               c->opts->group_k && s->info.stage == MESA_SHADER_VERTEX &&
-                  !sgx_debug(c, SGX_DBG_NO_ANY_LOOPS));
+               c->opts->group_k &&
+                  (s->info.stage == MESA_SHADER_VERTEX ||
+                   sgx_debug(c, SGX_DBG_FS_ANY_LOOPS)) &&
+                  !sgx_debug(c, SGX_DBG_NO_ANY_LOOPS),
+               every);
       if (q)
          optimize(s);
    }
    if (s->info.stage == MESA_SHADER_FRAGMENT &&
-       nir_shader_intrinsics_pass(s, colour_sat_instr,
+       nir_shader_intrinsics_pass(s, color_sat_instr,
                                   nir_metadata_control_flow, NULL))
       optimize(s);
    /* indexing of temporaries that unrolling didn't remove (a loop bounded by
@@ -4124,11 +4552,16 @@ sgx_lower(struct sgx_ctx *c)
       NIR_PASS(_, s, nir_shader_intrinsics_pass, front_true_instr,
                nir_metadata_control_flow, NULL);
 
+   if (s->info.stage != MESA_SHADER_VERTEX)
+      assign_io(c);
    NIR_PASS(_, s, nir_lower_io, nir_var_shader_in | nir_var_shader_out,
             type_size_vec4, 0);
    if (c->opts->poly_offset)
       NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_poly_offset,
                nir_metadata_control_flow, (void *)&c->opts->poly_offset);
+   if (c->opts->line_clamp)
+      NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_line_clamp,
+               nir_metadata_control_flow, (void *)&c->opts->line_clamp);
    if (w && lower_noperspective(s, w))
       NIR_PASS(_, s, nir_lower_vars_to_ssa);
    NIR_PASS(_, s, lower_uniforms, c);
@@ -4149,11 +4582,21 @@ sgx_lower(struct sgx_ctx *c)
    NIR_PASS(_, s, nir_opt_dce);
    if (c->opts->exact_exp2 && !c->opts->sgx530)
       NIR_PASS(_, s, lower_near_exp2);
+   /* before the loop: after it, the polynomial stays as written and the
+    * SGX545's fragment programs with sin/cos grow (dEQP-GLES2
+    * shaders.random.trigonometric.fragment, 20 programs: 908 -> 1025
+    * instructions) */
    NIR_PASS(_, s, lower_sincos, c->opts->sgx530);
    optimize(s);
    if (c->opts->native_integers) {
-      /* no integer divide: a reciprocal and a fix-up */
       bool idiv = false;
+      NIR_PASS(_, s, nir_shader_alu_pass, mersenne_umod_instr,
+               nir_metadata_control_flow, NULL);
+      NIR_PASS(idiv, s, nir_opt_idiv_const, 32);
+      if (idiv)
+         optimize(s);
+      /* no integer divide: a reciprocal and a fix-up */
+      idiv = false;
       NIR_PASS(idiv, s, nir_lower_idiv,
                &(nir_lower_idiv_options){.allow_fp16 = false});
       if (idiv)
@@ -4165,6 +4608,10 @@ sgx_lower(struct sgx_ctx *c)
    NIR_PASS(_, s, nir_lower_alu);
 
    optimize_late(s);
+   /* the late rules make f2f32(flrp16(f2fmp(a), ..)) a flrp32 (mediump mix
+    * of flat inputs), which the backend doesn't take */
+   s->info.flrp_lowered = false;
+   NIR_PASS(_, s, nir_lower_flrp, 32, false);
 
    if (c->p16 && s->info.stage == MESA_SHADER_FRAGMENT &&
        nir_shader_alu_pass(s, root_of_dot16_instr, nir_metadata_control_flow,
@@ -4218,8 +4665,7 @@ sgx_lower(struct sgx_ctx *c)
    NIR_PASS(_, s, nir_opt_dce);
 
    if (c->opts->sgx530)
-      NIR_PASS(_, s, nir_shader_alu_pass, sgx530_instr,
-               nir_metadata_control_flow, NULL);
+      NIR_PASS(_, s, sgx530_lower);
 
    NIR_PASS(_, s, nir_convert_from_ssa, true, false);
    /* 16-bit vectors stay vecN: the backend packs F16 halves itself */

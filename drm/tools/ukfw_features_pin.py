@@ -11,7 +11,7 @@ tree: the shipped image's host-visible features must be a subset of the in-tree
 driver's UKFW_FEATURES. Private bits 16-31 are the microkernel's own and ignored.
 
     ukfw_features_pin.py                     build the default image, check it
-    ukfw_features_pin.py --image FILE        check a built sgx545_ukernel.bin
+    ukfw_features_pin.py --image FILE        check a built .usse (sgx545.usse)
     ukfw_features_pin.py --features N         check a literal features word
     ukfw_features_pin.py --driver DIR         driver dir (default drm/powervr_sgx)
     ukfw_features_pin.py --kernel-mask N      override the accepted mask (testing)
@@ -54,7 +54,8 @@ def macro_body(text, name):
     m = re.search(r"#define\s+" + re.escape(name) + r"\b(.*)", text)
     if not m:
         return None
-    line, rest = m.group(1), text[m.end():]
+    # rest starts after the first line's newline, so continuations are read
+    line, rest = m.group(1), text[m.end():].split("\n", 1)[-1]
     while line.rstrip().endswith("\\"):
         nl = rest.split("\n", 1)
         line = line.rstrip()[:-1] + nl[0]
@@ -63,7 +64,7 @@ def macro_body(text, name):
 
 
 def image_features(path):
-    """The features word from a built sgx545_ukernel.bin (mkukfw header)."""
+    """The features word from a built .usse file (mkukfw header)."""
     data = open(path, "rb").read()
     f = mkukfw.HEADER.unpack_from(data)
     if tuple(f[0:2]) != mkukfw.MAGIC:
@@ -82,7 +83,7 @@ def default_features():
     subprocess.run([sys.executable, os.path.join(REPO, "ukernel", "build.py"), binp, jsonp],
                    check=True, stdout=subprocess.DEVNULL, env=env)
     feat = json.load(open(jsonp))["features"]
-    for p in (binp, jsonp, binp + ".pat"):
+    for p in (binp, jsonp, binp + ".pat", binp[:-4] + ".usse"):
         if os.path.exists(p):
             os.remove(p)
     return feat

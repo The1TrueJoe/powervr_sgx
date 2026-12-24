@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# gl_Position = p.<sw>, index 0
+swz=xyzw s_xyzw.txt 0
+swz=xyxy s_xyxy.txt 0
+swz=zwzw s_zwzw.txt 0
+swz=wwzz s_wwzz.txt 0
+swz=xxxx s_xxxx2.txt 0
+swz=yyyy s_yyyy2.txt 0
+swz=zzzz s_zzzz.txt 0
+swz=wwww s_wwww.txt 0

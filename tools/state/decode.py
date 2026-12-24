@@ -68,7 +68,7 @@ def ispa(v):
     f = [f"dcmp={CMP[bits(v, 22, 3)]} [C]", "dwrite=off [D]" if v & 0x100000 else "dwrite=on [D]",
          f"passtype={bits(v, 25, 3)} ({PASS.get(bits(v, 25, 3), '?')}) [D]"]
     if v & 0x200000:
-        f.append("b21 no-colour-write (mask 0 or a blend that keeps dst) [D]")
+        f.append("b21 no-color-write (mask 0 or a blend that keeps dst) [D]")
     if v & 0x800:
         f.append("b11 two-sided stencil [D]")
     if v & 0x200:
@@ -86,7 +86,7 @@ def ispa(v):
 
 
 def ispb(v):
-    f = [f"colour mask (R8 G4 B2 A1)={bits(v, 4, 4):x} [D]", f"line/point width*16={bits(v, 8, 8)} [D]"]
+    f = [f"color mask (R8 G4 B2 A1)={bits(v, 4, 4):x} [D]", f"line/point width*16={bits(v, 8, 8)} [D]"]
     if v & 0x800000:
         f.append("b23 depth bias (polygon offset) [D]")
     rest = v & ~(0xf0 | 0xff00 | 0x800000)

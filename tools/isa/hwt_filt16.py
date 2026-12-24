@@ -7,7 +7,7 @@ plane a channel, and filtered by the TPU (TEX.md "Gaps").
 
 A 2x2 strided texture (T1 layout 6, pitch field 7) over the "pat" heap
 (dword i = 0x5a5a0000 | i): as 16-bit texels, row 0 starts 0x0000, 0x5a5a.
-t = 0.25 is row 0's centre, so only s mixes.
+t = 0.25 is row 0's center, so only s mixes.
 
 - `c<code>_n0`: NEAREST at s = 0.25 (texel 0)
 - `c<code>_n1`: NEAREST at s = 0.75 (texel 1)

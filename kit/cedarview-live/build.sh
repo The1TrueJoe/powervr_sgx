@@ -38,7 +38,7 @@ install -d "$ROOT/usr/local/lib/kit" "$ROOT/usr/local/share/kit"
 for t in powervr_sgx_test powervr_sgx_frame powervr_sgx_blit powervr_sgx_hang; do
 	install -m 0755 "$TESTS/$t" "$ROOT/usr/local/lib/kit/"
 done
-[ -n "$FWX" ] && install -m 0644 "$FWX" "$ROOT/usr/local/lib/kit/sgx545_ukernel-xferbank.bin"
+[ -n "$FWX" ] && install -m 0644 "$FWX" "$ROOT/usr/local/lib/kit/sgx545-xferbank.usse"
 install -m 0755 "$HERE/kit-live-run" "$ROOT/usr/local/sbin/"
 install -m 0755 "$HERE/kit-xvariant" "$HERE/kit-session" "$HERE/kit-smoke" "$HERE/kit-xorg" \
 	"$HERE/kit-display" "$HERE/kit-save" "$HERE/kit-hangcap" "$HERE/kit-wdt" "$ROOT/usr/local/bin/"

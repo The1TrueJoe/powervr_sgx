@@ -4,10 +4,12 @@
 #
 # Build the ISA library (mesa/src/sgx/isa), sgx_isa_test, sgx-asm and
 # sgx-disasm without a Mesa build, against an unpacked Mesa tree of
-# mesa/VERSION's release (needs python3 with mako):
+# mesa/VERSION's release (needs python3 with mako); and the same for USSE2
+# (sgx2.xml): sgx2_isa_test, sgx2-asm and sgx2-disasm:
 #
 #    mesa/tests/isa-standalone/standalone.sh <mesa-tree> [out-dir]  &&
-#       <out-dir>/sgx_isa_test mesa/src/sgx/isa/tests/*.txt
+#       <out-dir>/sgx_isa_test mesa/src/sgx/isa/tests/*.txt  &&
+#       <out-dir>/sgx2_isa_test mesa/src/sgx/isa/tests/sgx2/*.txt
 set -e
 T=$(cd "$(dirname "$0")" && pwd)
 HERE=$(cd "$T/../../src/sgx/isa" && pwd)
@@ -47,4 +49,24 @@ done
 ${CC:-cc} "${CF[@]}" $HERE/tests/sgx_isa_test.c "${OBJS[@]}" -o $B/sgx_isa_test
 ${CC:-cc} "${CF[@]}" $HERE/assembler.c "${OBJS[@]}" -o $B/sgx-asm
 ${CC:-cc} "${CF[@]}" $HERE/disasm.c "${OBJS[@]}" -o $B/sgx-disasm
+
+# USSE2: sgx2.xml through the same generators, its own glue
+$PY $W/decode.py --xml $HERE/sgx2.xml --out-c $B/sgx2-isa.c --out-h $B/sgx2-isa.h
+$PY $W/encode.py --xml $HERE/sgx2.xml --out-h $B/sgx2-isa-encode.h
+PYTHONPATH=$W $PY $HERE/sgx_isa_enums.py --xml $HERE/sgx2.xml \
+  --out-h $B/sgx2-isa-enums.h --prefix sgx2_isa \
+  --values '#pred3,#pred2,#test-alu,#test-cond,#testmask-type,#ld-am,#ld-size'
+OBJS2=()
+for f in $B/sgx2-isa.c $HERE/sgx2_isa_encode.c $HERE/sgx2_isa_disasm.c \
+         $HERE/sgx2_isa_asm.c; do
+  o=$B/obj/$(basename $f .c).o
+  ${CC:-cc} "${CF[@]}" -c $f -o $o
+  OBJS2+=($o)
+done
+for f in standalone_stubs isaspec ralloc hash_table half_float softfloat; do
+  OBJS2+=($B/obj/$f.o)
+done
+${CC:-cc} "${CF[@]}" $HERE/tests/sgx2_isa_test.c "${OBJS2[@]}" -o $B/sgx2_isa_test
+${CC:-cc} "${CF[@]}" $HERE/sgx2_assembler.c "${OBJS2[@]}" -o $B/sgx2-asm
+${CC:-cc} "${CF[@]}" $HERE/sgx2_disassembler.c "${OBJS2[@]}" -o $B/sgx2-disasm
 echo "$B/sgx_isa_test"

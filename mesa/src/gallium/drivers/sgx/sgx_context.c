@@ -108,7 +108,7 @@ sgx_flush_frame(struct sgx_context *ctx)
    /* SGX_DEBUG=serial: wait for every frame's render (as before frames
     * overlapped) */
    e = sgxws_flush(ctx->hw, (sgx_drv_debug & SGX_DEBUG_SERIAL) ? 2000 : 0);
-   sgx_check_reset(ctx);
+   sgx_check_reset(ctx, false);
    if (sgx_drv_debug & SGX_DEBUG_ZLS_DUMP)
       dump_zls(ctx);
    simple_mtx_unlock(&screen->lock);
@@ -139,15 +139,15 @@ sgx_finish(struct sgx_context *ctx)
    simple_mtx_unlock(&screen->lock);
 }
 
-void
-sgx_stats_report(struct sgx_context *ctx)
+static void
+stats_report(struct sgx_context *ctx, bool last)
 {
    uint64_t now = os_time_get_nano(), dt = now - ctx->stats.t0, cpu;
    double ms = 1e-6;
    struct sgxws_stats ws = {0};
    struct timespec ts;
 
-   if (dt < 2000000000ull)
+   if (dt < 2000000000ull && !last)
       return;
    /* the thread's own CPU time: the rest of the window it waited */
    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
@@ -164,9 +164,13 @@ sgx_stats_report(struct sgx_context *ctx)
    fprintf(
       stderr,
       "sgx stats: renders by cause: end of frame %u, other flush %u, target switch %u "
-      "(%u of clears only), readback %u, deferred %u; zero-copy draws %u (%llu KB copied from mapped buffers); vertex cache %u hits, %u misses, %u not cacheable, %u KB; fence waits %.0f ms; render latency (kick to done, renders a wait saw end) %.1f ms over %u, into scanout %.1f ms over %u\n",
+      "(%u of clears only), readback %u, deferred %u; depth/stencil unbound in a frame %u; clears held %u: %u started a render, %u cleared again, %u a render of their own, %u written over by an upload; rendered depth textures sampled in place %u, copied on the GPU %u, on the CPU %u; zero-copy draws %u (%llu KB copied from mapped buffers); vertex cache %u hits, %u misses, %u not cacheable, %u KB; fence waits %.0f ms; render latency (kick to done, renders a wait saw end) %.1f ms over %u, into scanout %.1f ms over %u\n",
       ctx->stats.fl_eof, ctx->stats.fl_other, ctx->stats.fl_switch,
       ctx->stats.fl_switch_clear, ctx->stats.fl_read, ctx->stats.fl_deferred,
+      ctx->stats.zs_kept, ctx->stats.lz_held, ctx->stats.lz_folded,
+      ctx->stats.lz_replaced, ctx->stats.lz_alone, ctx->stats.lz_dropped,
+      ctx->stats.zls_direct,
+      ctx->stats.zls_gpu, ctx->stats.zls_copied,
       ctx->stats.zc_draws,
       (unsigned long long)(ctx->stats.zc_mapped_bytes >> 10), ctx->stats.vc_hits, ctx->stats.vc_misses,
       ctx->stats.vc_uncacheable, (unsigned)(ctx->vcache_bytes >> 10),
@@ -182,18 +186,23 @@ sgx_stats_report(struct sgx_context *ctx)
            ctx->stats.rt_nsizes == SGX_STATS_RT_SIZES ? "+" : "");
    fprintf(
       stderr,
-      "sgx stats: blits: GPU %u, copy %u, CPU %u (%llu px, %.0f ms); textures read back %.0f ms (%llu KB)\n",
+      "sgx stats: blits: GPU %u, copy %u, CPU %u (%llu px, %.0f ms); textures read back %.0f ms (%llu KB); "
+      "uploads %u (%u straight from the application's rows) %.0f ms (%llu KB); render-target maps waited %.0f ms\n",
       ctx->stats.blit_gpu, ctx->stats.blit_copy, ctx->stats.blit_cpu,
       (unsigned long long)ctx->stats.blit_cpu_px, ctx->stats.blit_cpu_ns * ms,
-      ctx->stats.rb_ns * ms, (unsigned long long)(ctx->stats.rb_bytes >> 10));
+      ctx->stats.rb_ns * ms, (unsigned long long)(ctx->stats.rb_bytes >> 10),
+      ctx->stats.up_n, ctx->stats.up_direct, ctx->stats.up_ns * ms,
+      (unsigned long long)(ctx->stats.up_bytes >> 10),
+      ctx->stats.rtmap_ns * ms);
    fprintf(
       stderr,
       "sgx stats: GPU draws were given %llu indices into %llu vertices (%.0f / %.0f a frame); TA state blocks %u sent, %u skipped; "
-      "buffers %u allocated, %u from the cache (%u cached still in use)\n",
+      "buffers %u allocated, %u from the cache (%u cached still in use; %llu KiB made anew, the largest %u KiB)\n",
       (unsigned long long)ws.gpu_indices, (unsigned long long)ws.gpu_verts,
       ctx->stats.frames ? (double)ws.gpu_indices / ctx->stats.frames : 0.0,
       ctx->stats.frames ? (double)ws.gpu_verts / ctx->stats.frames : 0.0,
-      ws.state_sent, ws.state_skipped, ws.bo_allocs, ws.bo_cached, ws.bo_busy);
+      ws.state_sent, ws.state_skipped, ws.bo_allocs, ws.bo_cached, ws.bo_busy,
+      (unsigned long long)(ws.bo_new_bytes >> 10), ws.bo_new_max >> 10);
    fprintf(stderr,
            "sgx stats: GEM objects %u live (%llu KiB): %u made, %u closed, %u code chunks emptied; freed and held: %u for the GPU (%llu KiB), %u cached (%llu KiB)\n",
            ws.gem_live, (unsigned long long)(ws.gem_bytes >> 10), ws.gem_made,
@@ -217,6 +226,13 @@ sgx_stats_report(struct sgx_context *ctx)
    ctx->stats.cpu0 = cpu;
 }
 
+/* every 2 s, at a flush */
+void
+sgx_stats_report(struct sgx_context *ctx)
+{
+   stats_report(ctx, false);
+}
+
 void
 sgx_flush_resource_writes(struct sgx_context *ctx, struct sgx_resource *res)
 {
@@ -232,6 +248,10 @@ sgx_flush(struct pipe_context *pctx, struct pipe_fence_handle **fence,
 
    if (flags & PIPE_FLUSH_END_OF_FRAME)
       ctx->stats.frames++;
+   /* held clears (sgx_draw.c) are done by a fence or the end of a frame:
+    * what another context or process reads after it */
+   if (fence || (flags & PIPE_FLUSH_END_OF_FRAME))
+      sgx_lazy_apply_all(ctx);
    /* A plain flush (glFlush) of an off-screen frame is deferred, as GL
     * allows: submitting it split the frame, and the draws after it into the
     * same target (an application that flushes, then draws an overlay) waited
@@ -267,6 +287,7 @@ sgx_flush(struct pipe_context *pctx, struct pipe_fence_handle **fence,
 static void
 sgx_flush_resource(struct pipe_context *pctx, struct pipe_resource *prsc)
 {
+   sgx_lazy_apply(sgx_context(pctx), sgx_resource(prsc));
    sgx_flush_resource_writes(sgx_context(pctx), sgx_resource(prsc));
 }
 
@@ -299,8 +320,15 @@ sgx_context_destroy(struct pipe_context *pctx)
    struct sgx_context *ctx = sgx_context(pctx);
    struct sgx_screen *screen = sgx_screen(pctx->screen);
 
+   sgx_lazy_apply_all(ctx);
    sgx_finish(ctx);
+   /* the last window's, however short (a test that runs under 2 s) */
+   if (ctx->stats.on)
+      stats_report(ctx, true);
    sgx_draw_fini(ctx);
+   for (unsigned i = 0; i < ARRAY_SIZE(ctx->zls_fs); i++)
+      if (ctx->zls_fs[i].fs)
+         ctx->base.delete_fs_state(&ctx->base, ctx->zls_fs[i].fs);
    if (ctx->blitter)
       util_blitter_destroy(ctx->blitter);
    util_unreference_framebuffer_state(&ctx->framebuffer);
@@ -319,6 +347,8 @@ sgx_context_destroy(struct pipe_context *pctx)
       pipe_so_target_reference(&ctx->so_targets[i], NULL);
    if (sgxws_bo_valid(&ctx->xfb_scratch))
       sgxws_bo_free(screen->dev, &ctx->xfb_scratch);
+   if (sgxws_bo_valid(&ctx->vid_table))
+      sgxws_bo_free(screen->dev, &ctx->vid_table);
    if (sgxws_bo_valid(&ctx->group_slots))
       sgxws_bo_free(screen->dev, &ctx->group_slots);
    if (pctx->stream_uploader)
@@ -355,13 +385,15 @@ sgx_context_destroy(struct pipe_context *pctx)
  * kernel context, so a context that didn't ask about resets keeps rendering
  * (the frames in flight were lost); one made to lose itself on a reset gets
  * st's callback, which makes it refuse every call until the application
- * makes another.  Called with the screen lock held. */
+ * makes another.  ask: the kernel too, for a reset no submit has met yet
+ * (a frame waited for and read back, #406).  Called with the screen lock
+ * held. */
 void
-sgx_check_reset(struct sgx_context *ctx)
+sgx_check_reset(struct sgx_context *ctx, bool ask)
 {
    enum pipe_reset_status status;
 
-   switch (sgxws_reset_status(ctx->hw)) {
+   switch (sgxws_reset_status(ctx->hw, ask)) {
    case SGXWS_RESET_GUILTY:
       status = PIPE_GUILTY_CONTEXT_RESET;
       break;
@@ -388,7 +420,8 @@ sgx_get_device_reset_status(struct pipe_context *pctx)
    enum pipe_reset_status status;
 
    simple_mtx_lock(&screen->lock);
-   sgx_check_reset(ctx);
+   /* the application asked: the kernel too (#406) */
+   sgx_check_reset(ctx, true);
    status = ctx->reset;
    ctx->reset = PIPE_NO_RESET;
    simple_mtx_unlock(&screen->lock);
@@ -405,6 +438,54 @@ sgx_set_device_reset_callback(struct pipe_context *pctx,
       ctx->reset_cb = *cb;
    else
       memset(&ctx->reset_cb, 0, sizeof(ctx->reset_cb));
+}
+
+/* The SGX545's first render after a power-up interpolates the varyings of
+ * its first primitive or two wrong: the first tiles a quad covers come out
+ * with other planes (measured on a CE5300 board, mesa/tests/sgx_firstdraw.c;
+ * a reload of the kernel module doesn't bring it back, a reboot does).  Any
+ * render before it puts that right, so a screen's first context draws one,
+ * a clear of a 32x32 target waited for, while the kernel says none has
+ * finished since the GPU powered up (or can't say).  Two processes that
+ * start then both draw one, and the first render is a warm-up either way. */
+static void
+warm_up(struct sgx_context *ctx)
+{
+   struct pipe_context *pctx = &ctx->base;
+   struct pipe_screen *ps = pctx->screen;
+   const struct pipe_resource templ = {
+      .target = PIPE_TEXTURE_2D,
+      .format = PIPE_FORMAT_B8G8R8A8_UNORM,
+      .width0 = 32,
+      .height0 = 32,
+      .depth0 = 1,
+      .array_size = 1,
+      .bind = PIPE_BIND_RENDER_TARGET,
+   };
+   struct pipe_resource *rt = ps->resource_create(ps, &templ);
+   struct pipe_framebuffer_state fb = {
+      .width = 32,
+      .height = 32,
+      .layers = 1,
+      .nr_cbufs = 1,
+   };
+   static const union pipe_color_union black;
+   struct pipe_fence_handle *fence = NULL;
+
+   if (!rt)
+      return;
+   fb.cbufs[0].texture = rt;
+   fb.cbufs[0].format = templ.format;
+   pctx->set_framebuffer_state(pctx, &fb);
+   pctx->clear(pctx, PIPE_CLEAR_COLOR0, 0xf, 0, NULL, &black, 0.0, 0);
+   pctx->flush(pctx, &fence, 0);
+   if (fence) {
+      ps->fence_finish(ps, pctx, fence, OS_TIMEOUT_INFINITE);
+      ps->fence_reference(ps, &fence, NULL);
+   }
+   memset(&fb, 0, sizeof(fb));
+   pctx->set_framebuffer_state(pctx, &fb);
+   pipe_resource_reference(&rt, NULL);
 }
 
 struct pipe_context *
@@ -431,6 +512,11 @@ sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
       screen->hw = sgxws_ctx_create(screen->dev, prio);
    }
    ctx->hw = screen->hw;
+   /* (the SGX530's isn't measured) */
+   bool warm = ctx->hw && !screen->warmed && !screen->core->host_tiled &&
+               sgxws_rendered(screen->dev) != 1;
+
+   screen->warmed |= ctx->hw != NULL;
    ctx->sample_mask = ~0u; /* every sample, GL_SAMPLE_COVERAGE off */
    if (ctx->hw) {
       sgxws_prog_builtin(ctx->hw, SGXWS_VS_XY, &ctx->vs_xy);
@@ -471,6 +557,8 @@ sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
    ctx->base.const_uploader = ctx->base.stream_uploader;
    /* after every hook it creates state through */
    ctx->blitter = util_blitter_create(&ctx->base);
+   if (warm)
+      warm_up(ctx);
    return &ctx->base;
 }
 

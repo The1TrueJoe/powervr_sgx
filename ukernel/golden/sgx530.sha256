@@ -1,8 +1,8 @@
 # SGX530 serial microkernel image, built by ukernel/build.py sgx530 (bring-up:
 # bounded waits on). Never checked in; this hash + size is the golden the
 # ukernel-golden CI enforces, so a shared change that perturbs the 530 is
-# caught. The image before XFER_DONE_TRACE and STORE_MARK was gated on the SGX530 board (2026-12-10); the 530 is
+# caught. This image was gated on the SGX530 board (2026-12-24); the 530 is
 # still being brought up, so its image will change on purpose: regenerate with
 #   python3 ukernel/golden/check.py sgx530 --write
-sha256 65dab379dd0ab2812af39ebb1a5d74baaf36d8b3637f68ec0d2a012e3ae96482
-bytes  18624
+sha256 673f25f27322d045e1c7e22713222cc49bdff46923a91dbc018f7f3e0efe4175
+bytes  17608

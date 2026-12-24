@@ -5,9 +5,10 @@
 
 /*
  * What a core is: one entry per SGX core, found by the kernel's core id and
- * revision.  Everything the driver, the winsys and the compiler need to know
- * about a core and the kernel doesn't report lives here, so adding a core is
- * adding an entry (docs/porting/mesa.md).  No code tests a core's id.
+ * revision, each in a file of its own (cores/<core>.h).  Everything the
+ * driver, the winsys and the compiler need to know about a core and the
+ * kernel doesn't report lives here, so adding a core is adding an entry
+ * (docs/porting/mesa.md, docs/MESA-LAYOUT.md).  No code tests a core's id.
  *
  * The state words (csbgen) and the instruction sets (isaspec, PDS) are per
  * family, not here: a core of another family needs its own descriptions.
@@ -28,12 +29,21 @@ enum sgx_usse {
    SGX_USSE2 = 2, /* SGX543, 544, 554 */
 };
 
+/* docs/CORES.md's tiers: the winsys refuses a bring-up core unless
+ * SGX_DEBUG=bringup, and says once that an experimental one is */
+enum sgx_tier {
+   SGX_TIER_SUPPORTED,
+   SGX_TIER_EXPERIMENTAL,
+   SGX_TIER_BRINGUP,
+};
+
 struct sgx_core {
    const char *name; /* "SGX545" */
    uint16_t id;      /* EUR_CR_CORE_ID bits 16-31 */
    /* revisions (EUR_CR_CORE_REVISION, major << 16 | minor << 8 | maint) */
    uint32_t rev_min, rev_max;
    enum sgx_usse usse;
+   enum sgx_tier tier;
    /* where it has run: the machines whose dEQP-GLES2 mustpass and desktop
     * sessions accepted this entry (docs/porting/mesa.md) */
    const char *verified_on;
@@ -84,5 +94,9 @@ struct sgx_core {
 
 /* the core with this id and revision, or NULL: not driven */
 const struct sgx_core *sgx_core_lookup(uint32_t core_id, uint32_t core_revision);
+
+/* the core with this name ("sgx530", any case), or NULL: for the tools and
+ * the drm-shim, which have no kernel to ask */
+const struct sgx_core *sgx_core_by_name(const char *name);
 
 #endif

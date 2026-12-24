@@ -1,0 +1,413 @@
+; SPDX-License-Identifier: MIT OR Apache-2.0
+; Copyright © 2026 Joseph Telaak
+
+        ; ======================================================================
+        ; pixel_done: 0x40000 (pixel back-end) / 0x800000 (ISP end) -- rendezvous half 1
+        ; ======================================================================
+        ; The 3D has finished rendering. The writeout is truly done only once the ISP clock
+        ; goes idle; wait for that, clear WAIT_3D, and complete the render ONLY if WAIT_FREE
+        ; (the DPM free, 0x1) has already cleared -- else end and let free_done complete it.
+        ; A TRANSFER completes here directly (no rendezvous; its bookkeeping differs).
+pixel_done:
+        mark 7
+        ld.a.d r1, r17, #SC_XFER [moe]
+        wdf
+        test.and.ne p0, r1, r1
+        (p0) ba xfer_done
+        .if !EDM_HOST_MEMORY
+            ld.a.d r1, r17, #SC_INFLIGHT [moe]   ; a render in flight?
+            wdf
+            test.and.eq p0, r1, r1
+            (p0) ba pixel_done_end               ; no render: spurious 3D-end
+        .endif
+        ; EDM_HOST_MEMORY: SC_INFLIGHT is a dropped marker (always 0), so skip this
+        ; check — else every PIXELBE_END looks spurious and we never raise SW_EVENT.
+        ; ISP-idle rendezvous: if CLKGATECTL&3==2 (clock-on-demand; 0xA6AA,
+        ; so always), poll CLKGATESTATUS (0x008) bit 0 until it reads 0. Bounded,
+        ; so a stuck clock can never wedge the EDM; after the bound we proceed anyway.
+        ldr r5, #CR_CLKGATECTL/4                 ; EUR_CR_CLKGATECTL
+        wdf
+        limm r7, #CLKGATE_ISP_MASK
+        and r5, r5, r7
+        limm r7, #CLKGATE_ISP_AUTO               ; ISP not on demand -> no ISP wait
+        test.xor.ne p0, r5, r7                   ; ISP not on demand -> no ISP wait
+        (p0) ba pixel_isp_done
+        limm r6, #0                              ; spin counter
+pixel_isp_loop:
+        ldr r5, #CR_CLKGATESTATUS/4              ; EUR_CR_CLKGATESTATUS
+        wdf
+        limm r7, #CLKGATESTATUS_ISP              ; ISP clock bit
+        and r5, r5, r7                           ; ISP clock bit
+        test.and.eq p0, r5, r5                   ; bit 0 == 0 -> ISP idle
+        (p0) ba pixel_isp_done
+        .if OVERLAP
+            ; UNBOUNDED spin, as the DDK does (PBE_END handler). The bounded version below can proceed
+            ; with the ISP still clocking on a big render; serially that's harmless (the next 3D is a whole TA
+            ; away), but under overlap render_complete -> do_3d(N+1) writes the 0x428 kick immediately, and the HW
+            ; DROPS it while the ISP is still clocked -> the queued 3D never triggers (EVENT_STATUS2=0, no clock) =
+            ; the silent hang. So the completion must wait for the 3D pipe to be truly idle.
+            ba pixel_isp_loop
+        .else
+            imae r6, r6, #1, #1 [t2=u32]         ; counter += 1
+            limm r7, #4096
+            test.xor.ne p0, r6, r7               ; under the bound -> keep polling
+            (p0) ba pixel_isp_loop
+        .endif
+pixel_isp_done:
+        .if EDM_HOST_MEMORY
+            ; host-owned completion: the WAIT_3D/WAIT_FREE rendezvous can't run (both st.a.d
+            ; drop on the 530), so raise ONE SW_EVENT per render. The host's SW_EVENT IRQ
+            ; signals the oldest job's dma_fence and advances the CCB read offset. free_done
+            ; (DPM free) acks and ends on its own (SC_INFLIGHT=0 -> render_done_noop), so there
+            ; is exactly one SW_EVENT per render and no double-complete.
+            .if !MULTI_MEM_CONTEXTS
+                restore_fw_pd                    ; firmware PD back before signaling
+            .endif
+            limm r0, #SW_EVENT
+            str #CR_EVENT_STATUS/4, r0           ; raise the host IRQ
+            idf
+            wdf
+            end
+        .else
+            limm r4, #0
+            st.a.d r17, #WAIT_3D, r4 [moe]       ; WAIT_3D = 0 (3D writeout done)
+            idf
+            wdf
+            ld.a.d r1, r17, #WAIT_FREE [moe]     ; DPM free already done?
+            wdf
+            test.and.eq p0, r1, r1
+            (p0) ba render_complete              ; both halves done -> complete
+pixel_done_end:
+            idf
+            wdf
+            end                                  ; 3D writeout done; await 0x1
+        .endif
+
+        ; ======================================================================
+        ; free_done: 0x1 (DPM 3D memory free) -- rendezvous half 2
+        ; ======================================================================
+        ; Ack 0x1 (not acked up-front, so a coincident 0x1 re-raises), clear WAIT_FREE, and
+        ; complete the render ONLY if WAIT_3D (the 3D writeout) has already cleared -- else
+        ; end and let pixel_done complete it. A 0x1 with no render in flight (SC_INFLIGHT==0:
+        ; a transfer's free, or a spurious event) has nothing to complete -- ack and end.
+free_done:
+        .if WAIT_LOG
+            limm r4, #4                          ; stage: reached free_done
+            st_sa SA_SELF, 0x3a, 4               ; stage: reached free_done
+        .endif
+        .if DEBUG_SENTINEL
+            limm r6, #0x4D04
+            st_sa SA_SELF, 0x3A, 6
+        .endif
+        limm r4, #1
+        str #CR_EVENT_HOST_CLEAR/4, r4           ; ack EVENT_STATUS bit 0 (0x1)
+        ld.a.d r1, r17, #SC_INFLIGHT [moe]       ; a render in flight?
+        wdf
+        test.and.eq p0, r1, r1
+        (p0) ba render_done_noop                 ; no render: a transfer/spurious free
+        limm r4, #0
+        st.a.d r17, #WAIT_FREE, r4 [moe]         ; WAIT_FREE = 0 (pages freed)
+        idf
+        wdf
+        ld.a.d r1, r17, #WAIT_3D [moe]           ; 3D writeout already done?
+        wdf
+        test.and.eq p0, r1, r1
+        (p0) ba render_complete                  ; both halves done -> complete
+        idf
+        wdf
+        end                                      ; pages freed; await 0x40000
+
+        ; ======================================================================
+        ; render_complete: both halves of the rendezvous done -- complete ONCE
+        ; ======================================================================
+        ; Walk the render's HW device sync list, set each destination's write-ops-complete
+        ; to pending+1 (docs/UKERNEL.md §5), tear the render down, and interrupt the host.
+render_complete:
+        ; the visibility counters into the render's results block, when it has one
+        .if OVERLAP
+            ld.a.d r0, r17, #TD_RD [moe]
+        .else
+            ld.a.d r0, r17, #SC_RD [moe]
+        .endif
+        wdf
+        ld.a.d r1, r0, #RD_VIS_RESULTS [moe]
+        wdf
+        test.and.eq p0, r1, r1                   ; no results block -> skip
+        (p0) ba vis_results_done
+        ldr r4, #(CR_ISP_VISTEST_VISIBLE0+0)/4
+        ld.a.d r5, r1, #0 [moe]
+        wdf
+        test.iadd32.ne p2, r5, r5, r4            ; results[n] += VISIBLE<n>, all 32 bits
+        st.a.d r1, #0, r5 [moe]
+        ldr r4, #(CR_ISP_VISTEST_VISIBLE0+4)/4
+        ld.a.d r5, r1, #1 [moe]
+        wdf
+        test.iadd32.ne p2, r5, r5, r4            ; results[n] += VISIBLE<n>, all 32 bits
+        st.a.d r1, #1, r5 [moe]
+        ldr r4, #(CR_ISP_VISTEST_VISIBLE0+8)/4
+        ld.a.d r5, r1, #2 [moe]
+        wdf
+        test.iadd32.ne p2, r5, r5, r4            ; results[n] += VISIBLE<n>, all 32 bits
+        st.a.d r1, #2, r5 [moe]
+        ldr r4, #(CR_ISP_VISTEST_VISIBLE0+0xc)/4
+        ld.a.d r5, r1, #3 [moe]
+        wdf
+        test.iadd32.ne p2, r5, r5, r4            ; results[n] += VISIBLE<n>, all 32 bits
+        st.a.d r1, #3, r5 [moe]
+        ldr r4, #(CR_ISP_VISTEST_VISIBLE0+0x10)/4
+        ld.a.d r5, r1, #4 [moe]
+        wdf
+        test.iadd32.ne p2, r5, r5, r4            ; results[n] += VISIBLE<n>, all 32 bits
+        st.a.d r1, #4, r5 [moe]
+        ldr r4, #(CR_ISP_VISTEST_VISIBLE0+0x14)/4
+        ld.a.d r5, r1, #5 [moe]
+        wdf
+        test.iadd32.ne p2, r5, r5, r4            ; results[n] += VISIBLE<n>, all 32 bits
+        st.a.d r1, #5, r5 [moe]
+        ldr r4, #(CR_ISP_VISTEST_VISIBLE0+0x18)/4
+        ld.a.d r5, r1, #6 [moe]
+        wdf
+        test.iadd32.ne p2, r5, r5, r4            ; results[n] += VISIBLE<n>, all 32 bits
+        st.a.d r1, #6, r5 [moe]
+        ldr r4, #(CR_ISP_VISTEST_VISIBLE0+0x1c)/4
+        ld.a.d r5, r1, #7 [moe]
+        wdf
+        test.iadd32.ne p2, r5, r5, r4            ; results[n] += VISIBLE<n>, all 32 bits
+        st.a.d r1, #7, r5 [moe]
+        idf
+        wdf
+vis_results_done:
+        .if FRAMEPROF
+            ld.a.d r4, r17, #FP_TICK [moe]       ; frameprof: 3D finished
+            wdf                                  ; frameprof: 3D finished
+            st_sa SA_SELF, FP_3D_FIN, 4          ; frameprof: 3D finished
+            ld.a.d r5, r17, #FP_3D_KICK [moe]
+            wdf
+            test.isub16.ne p2, r4, r4, r5        ; r4 = (tick - 3D_kick) & 0xffff = this render's 3D busy ticks
+            ld.a.d r6, r17, #FP_3D_BUSY [moe]
+            wdf
+            ; running total is the full-32-bit addend (imae truncates the multiplicands to 16 bits)
+            imae r6, r4, #1, r6 [t2=u32]         ; 3D-busy total += delta
+            st.a.d r17, #FP_3D_BUSY, r6 [moe]    ; 3D-busy total += delta
+            limm r5, #256                        ; 256*256 = 0x10000: add to the HIGH 16 of the packed counts
+            ld.a.d r6, r17, #FP_COUNTS [moe]
+            wdf
+            imae r6, r5, r5, r6 [t2=u32]         ; 3D count (high 16) += 1
+            st.a.d r17, #FP_COUNTS, r6 [moe]     ; 3D count (high 16) += 1
+        .endif
+        ; OOM partial render done (SC_OOM==2): UNPAUSE the TA FIRST, then close the
+        ; DPM control and resume the allocation (0x69c=1), and SKIP the scene teardown -- the scene isn't done;
+        ; the TA keeps binning (in its live slot 0) into the pages this partial render freed from slot 1.
+        ; ORDER MATTERS (DDK ground truth): the DDK unpauses BEFORE 0x698=2/0x69c=1 so the
+        ; TA is live when the control clear + resume land, and it climbs straight back to the threshold to re-OOM.
+        ; My earlier order unpaused LAST, leaving the TA paused through the control clear -> on HW the resumed TA
+        ; grabbed only ~2 pages then stalled below threshold with no new OOM.
+        ld.a.d r1, r17, #SC_OOM [moe]
+        wdf
+        test.xor.ne p0, r1, #2                   ; SC_OOM != 2 -> normal teardown
+        (p0) ba render_complete_oom1             ; SC_OOM != 2 -> finish-during-OOM check, then normal
+        ; Grant re-check, while the TA is still paused and the 3D has freed: did
+        ; this partial render free < 2 pages? If so set OOM_G (and OOM_G2 in the GBL case) so the NEXT OOM grants
+        ; reserve pages instead of rendering again. OOM_G is sticky until TA finish.
+        ld.a.d r2, r17, #OOM_MARK_TA [moe]
+        ldr r3, #457
+        wdf
+        shr r3, r3, #16                          ; count after the free
+        test.isub16.neg p0, r2, r3               ; mark_ta - count < 0 (count > mark_ta = freed < 2 TA)
+        (!p0) ba rc_oom_gl                       ; TA freed >= 2 -> check the GBL mark
+        ld.a.d r2, r17, #OOM_FLAGS [moe]
+        wdf
+        or r2, r2, #OOM_G
+        st.a.d r17, #OOM_FLAGS, r2 [moe]
+        ba rc_oom_flag_done
+rc_oom_gl:
+        ld.a.d r2, r17, #OOM_MARK_GL [moe]
+        ldr r3, #459
+        wdf
+        shr r3, r3, #16
+        test.isub16.neg p0, r2, r3               ; count > mark_gl -> set G|G2
+        (!p0) ba rc_oom_flag_done
+        ld.a.d r2, r17, #OOM_FLAGS [moe]
+        wdf
+        or r2, r2, #OOM_G|OOM_G2
+        st.a.d r17, #OOM_FLAGS, r2 [moe]
+rc_oom_flag_done:
+        ldr r5, #669
+        wdf
+        shr r5, r5, #1                           ; unpause the TA FIRST (clear 0xa74 b0)
+        shl r5, r5, #1
+        str #669, r5
+        ; NO 0x65c = 1 before the 0x698 = 2 control clear: the DDK never sets DPM load-select on the OOM terminate
+        ; path (r65c = 0 in all 1.04M DDK rows). With it set, the control clear dropped page-ring entries the final
+        ; free never relinked -> the MT-onset short-ring dry.
+        limm r4, #2
+        str #CR_DPM_CONTROL/4, r4                ; 0x698 = 2: DPM control clear
+        limm r4, #0
+        str #406, r4                             ; 0x658 = 0
+        wait CR_EVENT_STATUS, 0x200, CR_EVENT_HOST_CLEAR ; DPM_CONTROL_CLEAR
+        limm r4, #0
+        str #CR_DPM_LOADSEL/4, r4                ; 0x65c = 0
+        limm r4, #1
+        str #CR_DPM_OOM/4, r4                    ; 0x69c = 1: resume the TA's allocation
+        limm r4, #0
+        st.a.d r17, #SC_OOM, r4 [moe]            ; clear SC_OOM
+        ; an OOM fired during this episode (ack'd + queued in k_oom to avoid an EDM storm)? start a fresh
+        ; episode now on the resumed TA -- the DDK's post-partial re-check, so no OOM is ever lost.
+        ld.a.d r1, r17, #SC_OOM_PENDING [moe]
+        wdf
+        test.and.eq p0, r1, r1                   ; no pending OOM -> done
+        (p0) ba kick_end                         ; skip the scene teardown; the TA continues
+        limm r4, #0
+        st.a.d r17, #SC_OOM_PENDING, r4 [moe]    ; clear the queued flag
+        ba k_oom                                 ; re-terminate the resumed TA for the queued OOM
+render_complete_oom1:
+        ; SC_OOM==1 at a normal render completion = the TA FINISHED during an OOM pause (its last allocation hit
+        ; the limit, so it raised TA_FINISHED instead of TA_TERMINATE). This render just freed the scene's pages at
+        ; the DPM free, so NOW it is safe to release the held allocation: unpause + 0x69c=1 + clear SC_OOM. The old
+        ; escape (a) released at ta_finished, BEFORE the pages were freed, so the TA grabbed a page past the limit
+        ; into an exhausted free list and walked off the end -> BIF fault 0x1ffff000 (ep#1). The DDK
+        ; has no abort and never hits this (0/1206 TA_FINISHED during a pause); this path only fires if HW does.
+        ld.a.d r1, r17, #SC_OOM [moe]
+        wdf
+        test.xor.ne p0, r1, #1                   ; SC_OOM != 1 -> normal render, nothing held
+        (p0) ba render_complete_normal
+        ldr r5, #669
+        wdf
+        shr r5, r5, #1                           ; unpause the TA (clear 0xa74 b0)
+        shl r5, r5, #1
+        str #669, r5
+        limm r4, #1
+        str #CR_DPM_OOM/4, r4                    ; 0x69c = 1: release the held allocation (pages are back)
+        limm r4, #0
+        st.a.d r17, #SC_OOM, r4 [moe]            ; clear SC_OOM
+        st.a.d r17, #SC_OOM_PENDING, r4 [moe]    ; any queued overlap is moot: the scene finished
+render_complete_normal:
+        .if !MULTI_MEM_CONTEXTS
+            restore_fw_pd                        ; before the first completion write
+        .endif
+        .if OVERLAP
+            ld.a.d r0, r17, #TD_RD [moe]         ; the completing 3D's render details (SC_RD may now be N+1's TA)
+        .else
+            ld.a.d r0, r17, #SC_RD [moe]         ; render details
+        .endif
+        wdf
+        ; Destination sync 0 (docs/UKERNEL.md §5 "3D end of render"): clear the
+        ; render's own sync ops-pending word (render-details word 0x34 = byte 0xD0 =
+        ; rd_sync, an H_SYNC object the EDM's kernel PD maps) so the next render on
+        ; this RT starts from zero pending ops.
+        ld.a.d r2, r0, #RD_SYNC0 [moe]           ; sync 0 = *(rd+0xD0) = rd_sync
+        wdf
+        st.a.d r2, #0, #0 [moe]                  ; *sync0 = 0
+        idf
+        wdf
+        ; TA3D dependency block (render details word 56 = byte 0xE0). The DDK reads
+        ; all its other 3D-completion client writes from here (the DDK's memory
+        ; trace); if the block pointer is 0 none of them run.
+        ;   - sync 1 = *(*(deps+0x00)) cleared to 0 -- the destination access sync.
+        ;     This fires whenever deps != 0, regardless of the complete-addr below.
+        ;   - complete counter: *(deps+0x14) = *(deps+0x10) + 1 (single render, slot 0).
+        ; The OLD sync-1 took its address from rd+0x240, which is PAST the 0x1ec
+        ; render-details structure (STATE.md §6; 0x240 is a TA-command offset, not an
+        ; rd one) -- a stale/zero pointer the EDM (dir-list 15 = kernel PD) wrote 0
+        ; through: a BIF page fault at a client general-heap page or NULL = the
+        ; render hang (DDK renders 10/10 without that bug). All the DDK's
+        ; targets are SYNCINFO-heap (0x2d00xxxx), which the kernel PD maps.
+        ld.a.d r2, r0, #56 [moe]                 ; deps = *(rd+0xE0)
+        wdf
+        test.and.eq p0, r2, r2                   ; no deps -> skip sync1 + counter
+        (p0) ba rd_wops
+        ld.a.d r3, r2, #0 [moe]                  ; sync 1 address = deps[0]
+        wdf
+        test.and.eq p0, r3, r3                   ; null entry -> skip the clear
+        (p0) ba rd_sync1_done
+        st.a.d r3, #0, #0 [moe]                  ; *sync1 = 0
+        idf
+        wdf
+rd_sync1_done:
+        ld.a.d r4, r2, #4 [moe]                  ; pending  (deps + 0x10)
+        ld.a.d r5, r2, #5 [moe]                  ; complete address (deps + 0x14)
+        wdf
+        test.and.eq p0, r5, r5                   ; no complete address -> skip
+        (p0) ba rd_wops
+        inc32 4, 3                               ; pending + 1 (rd_wops reloads r3)
+        st.a.d r5, #0, r4 [moe]                  ; *complete = pending + 1
+        idf
+        wdf
+rd_wops:
+        ; write-ops tracking: render details word 65 vs frame+1; reset word 66
+        ld.a.d r2, r0, #65 [moe]
+        wdf
+        limm r3, #1                              ; frame index 0 + 1
+        test.xor.ne p1, r2, r3
+        (!p1) st.a.d r0, #66, #0 [moe]
+        (p1) st.a.d r0, #66, r3 [moe]
+        idf
+        wdf
+        ; Render-in-flight teardown / DPM 3D memory free (docs/UKERNEL.md §5). The
+        ; render has completed, so free its slot and RT and clear the in-flight
+        ; markers do_ta/do_3d set: mark the RT-data complete, move the render state
+        ; to "freed", release the RT, and empty the context and control-block in-
+        ; flight slots. One context: the in-flight "list" is the single control-
+        ; block slot, cleared to 0 (not an unlink), which is also what tells the
+        ; cleanup and power handlers no render is running.
+        .if OVERLAP
+            ld.a.d r1, r17, #TD_ENTRY [moe]      ; the completing 3D's RT entry (not N+1's TA)
+            ld.a.d r2, r17, #TD_CTX [moe]        ; and its HW render context
+        .else
+            ld.a.d r1, r17, #SC_RTENTRY [moe]    ; RT-data entry
+            ld.a.d r2, r17, #SC_CTX [moe]        ; HW render context
+        .endif
+        wdf
+        ld.a.d r3, r1, #RT_DATA [moe]            ; rtdata = *(rtentry+0x30)
+        wdf
+        limm r4, #1
+        st.a.d r3, #0, r4 [moe]                  ; rtdata[0] = 1 (render complete)
+        limm r4, #0
+        st.a.d r1, #RT_RENDER, r4 [moe]          ; rtentry+0x4 = 0 (RT free)
+        limm r4, #RT_IDLE_STATE
+        st.a.d r1, #RT_STATE, r4 [moe]           ; rtentry+0x34 = 0x10 (RT idle)
+        limm r4, #0
+        st.a.d r2, #CTX_INFLIGHT0, r4 [moe]      ; ctx+0x28 = 0
+        st.a.d r2, #CTX_INFLIGHT1, r4 [moe]      ; ctx+0x2c = 0
+        st.a.d r2, #CTX_INFLIGHT_FLAG, r4 [moe]  ; ctx+0x3c = 0
+        st.a.d r0, #RD_ACTIVE, r4 [moe]          ; rd+0x12c = 0 (render inactive)
+        st.a.d r17, #SC_INFLIGHT, r4 [moe]       ; control block +0x50 = 0 (none in flight);
+                                                 ; this runs on 0x1 (after the page free), so
+                                                 ; clearing it lets a deferred cleanup free safely
+        .if OVERLAP
+            st.a.d r17, #TD_ENTRY, r4 [moe]      ; 3D done: clear the slot-pick gate (the next first kick's
+                                                 ; slot pick resets 0x630, so the 3D's b1 needn't be cleared here)
+        .endif
+        limm r5, #RD_STATE
+        imae r5, r5, #1, r0 [t2=u32]             ; &(rd+0x2a4)
+        limm r4, #2
+        st.a.d r5, #0, r4 [moe]                  ; rd+0x2a4 = 2 (render freed; DDK does this at completion)
+        idf
+        wdf
+        .if OVERLAP
+            ; a 3D queued behind this one (its TA finished while this 3D ran)? Raise this render's completion IRQ,
+            ; then start the queued 3D: do_3d reads SC_* = the queued scene, which credit=2 kept ours. Else normal end.
+            ld.a.d r3, r17, #PENDING_3D [moe]
+            wdf
+            test.and.ne p0, r3, r3
+            (!p0) ba complete_irq                ; no queued 3D: bump the seqno + SW_EVENT, normal end
+            limm r3, #0
+            st.a.d r17, #PENDING_3D, r3 [moe]    ; dequeue
+            ld.a.d r0, r17, #SC_COMPLETED [moe]  ; queued 3D starts next, so bump the seqno inline
+            wdf
+            inc32 0, 3                           ; seqno += 1 (do_3d reloads r3)
+            st.a.d r17, #SC_COMPLETED, r0 [moe]
+            idf
+            wdf
+            limm r0, #SW_EVENT
+            str #CR_EVENT_STATUS/4, r0           ; raise this render's completion IRQ (inline)
+            ba do_3d                             ; start the queued 3D on the freed 3D engine
+        .endif
+        ba complete_irq                          ; render (3D) done: bump the seqno, then SW_EVENT
+        ; render_done_noop: a DPM 3D-memory-free event (0x1) arrived with no render in
+        ; flight -- a transfer's own free, or a spurious/duplicate event. 0x1 is already
+        ; acked at render_done's head; there is nothing to complete, so just end.
+render_done_noop:
+        idf
+        wdf
+        end

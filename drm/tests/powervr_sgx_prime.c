@@ -300,7 +300,7 @@ static unsigned check(const uint32_t *p, uint32_t stride, unsigned w, unsigned h
 			else if (v != tri && v != bg)
 				bad++;
 		}
-	/* the triangle's centre and a corner */
+	/* the triangle's center and a corner */
 	if (p[(size_t)(h / 2) * stride + w / 2] != tri || p[2 * stride + 2] != bg)
 		bad++;
 	return bad + *poison;
@@ -439,7 +439,7 @@ int main(int argc, char **argv)
 				}
 				out_wait_ms = (unsigned)((now_ns() - t0) / 1000000);
 			}
-			printf("%c) frame %u %-8s: buffer %s (centre %08x, %u wrong, %u stale), scanout %s (%u wrong, %u stale, %u ms)\n",
+			printf("%c) frame %u %-8s: buffer %s (center %08x, %u wrong, %u stale), scanout %s (%u wrong, %u stale, %u ms)\n",
 			       'a' + pass - 1, f, mode_name[mode], gpu_bad ? "WRONG" : "right",
 			       map[(size_t)(h / 2) * stride + w / 2], gpu_bad, gpu_poison,
 			       !k.scanout ? "not checked" : out_bad + out_poison ? "WRONG" : "right",

@@ -62,7 +62,7 @@ read.
   refuses banks 5 and 6. The pixel task's r0-r3 don't carry into the end-of-tile task (a pixel
   task that preloads them leaves the PBE's writes unchanged).
 - **Only an o-bank write is also read as an address**, by requestor b1. That's the 0x0f00f000
-  "fixed read" (the clear colour). It matches the TA's state task, whose o0 the MTE reads as an
+  "fixed read" (the clear color). It matches the TA's state task, whose o0 the MTE reads as an
   address (sgx530.md, "The TA stream").
 - `limm o0, #0x0b8f0100` puts 0x0b8f0100 in the tile, not the word at that address. So the
   b1 read isn't where the tile's data comes from.

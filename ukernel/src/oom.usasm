@@ -1,0 +1,396 @@
+; SPDX-License-Identifier: MIT OR Apache-2.0
+; Copyright © 2026 Joseph Telaak
+
+        ; ======================================================================
+        ; OOM partial render
+        ; ======================================================================
+k_oom:
+        ; DPM out of memory mid-scene (DPM_OUT_OF_MEMORY_MT 0x2 | _GBL 0x4): the TA filled the
+        ; parameter buffer while binning the open scene. Recover like the DDK:
+        ; the TA must be TERMINATED before the partial render. OTPM flush, hold the allocation
+        ; (0x69c=4), PAUSE the TA (0xa74 b0); the hardware then raises TA_TERMINATE (EVENT_STATUS b12),
+        ; which k_oom_terminate turns into the partial render. Terminate only when no render is in the
+        ; 3D (WAIT_3D clear); if one is, defer -- it must free first. Dormant unless the OOM fires.
+        ; Ack 0x6 unconditionally: an un-acked EVENT_STATUS bit STORMS the EDM (the DCU storm).
+        ; If an OOM episode is already in flight (SC_OOM != 0), remember it in SC_OOM_PENDING and let this
+        ; episode's teardown re-dispatch k_oom -- the DDK's post-partial re-check, storm-free.
+        limm r4, #6
+        str #CR_EVENT_HOST_CLEAR/4, r4           ; ack EVENT_STATUS 0x6 (MT | GBL)
+        ld.a.d r2, r17, #SC_OOM [moe]            ; already handling an OOM?
+        wdf
+        test.and.eq p0, r2, r2                   ; SC_OOM == 0 -> take this OOM now
+        (p0) ba k_oom_take
+        limm r4, #1
+        st.a.d r17, #SC_OOM_PENDING, r4 [moe]    ; SC_OOM != 0 -> queue it; teardown re-dispatches k_oom
+        ba kick_end
+k_oom_take:
+        ld.a.d r2, r17, #SC_RD [moe]             ; open scene present?
+        wdf
+        test.and.eq p0, r2, r2
+        (p0) ba kick_end                         ; no open scene -> nothing to do (already acked)
+        ld.a.d r2, r17, #WAIT_3D [moe]           ; a render's 3D in flight?
+        wdf
+        test.and.ne p0, r2, r2
+        (p0) ba kick_end                         ; busy -> defer (serialized hits WAIT_3D clear)
+        ; Stage-1 gate: 0x734 b0 = macrotile (MT) shortage; moving the GLOBAL threshold can't
+        ; help an MT shortage, so skip stage 1 and go to the decision. Otherwise the DDK alternates a stage-1 RAISE
+        ; (flag clear) with its UNDO (flag set): the raise moves the global threshold to the current 0x72c count and
+        ; reloads the TA free list WITHOUT a render; the undo restores + reloads, then the scene gets a partial
+        ; render (or grant). This is the DDK's free-list-sync mechanism -- the reload rides with the threshold move,
+        ; so there is NO bare reload at the partial render (a bare reload leaves a seed the ring can't track).
+        ldr r2, #461
+        wdf
+        test.and.ne p0, r2, #1                   ; 0x734 b0 (MT shortage) -> skip stage 1
+        (p0) ba k_oom_decision
+        ld.a.d r2, r17, #STAGE1_FLAG [moe]
+        wdf
+        test.and.ne p0, r2, r2                   ; stage-1 flag set -> UNDO
+        (p0) ba k_oom_stage1_undo
+        ; STAGE-1 RAISE: 0x628 -> current count, reload, no render. Flag carries across scenes; next OOM undoes it.
+        ldr r4, #394                             ; save the global threshold
+        wdf
+        st.a.d r17, #STAGE1_SAVED_628, r4 [moe]
+        ldr r5, #669
+        wdf
+        or r5, r5, #1                            ; pause the TA
+        str #669, r5
+        ta_settle k_s1r
+        ldr r4, #459                             ; 0x628 = (0x72c>>16) | 0x10000 (may lower it; don't clamp)
+        wdf
+        shr r4, r4, #16
+        limm r5, #0x10000
+        or r4, r4, r5
+        str #394, r4
+        ta_freelist_reload
+        ldr r5, #669                             ; unpause
+        wdf
+        shr r5, r5, #1
+        shl r5, r5, #1
+        str #669, r5
+        limm r4, #1
+        st.a.d r17, #STAGE1_FLAG, r4 [moe]       ; set the stage-1 flag
+        limm r4, #1
+        str #CR_DPM_OOM/4, r4                    ; 0x69c = 1: resume the TA, NO render
+        ba kick_end
+k_oom_stage1_undo:
+        ; STAGE-1 UNDO: restore 0x628 + reload, then fall into the decision (partial render or +16 grant).
+        ldr r5, #669
+        wdf
+        or r5, r5, #1                            ; pause the TA
+        str #669, r5
+        ta_settle k_s1u
+        ld.a.d r4, r17, #STAGE1_SAVED_628 [moe]  ; 0x628 = saved | 0x10000
+        wdf
+        limm r5, #0x10000
+        or r4, r4, r5
+        str #394, r4
+        ta_freelist_reload
+        ldr r5, #669                             ; unpause
+        wdf
+        shr r5, r5, #1
+        shl r5, r5, #1
+        str #669, r5
+        limm r4, #0
+        st.a.d r17, #STAGE1_FLAG, r4 [moe]       ; clear the stage-1 flag
+k_oom_decision:
+        ; Grant-vs-partial decision: if the last partial render freed < 2 pages
+        ; (OOM_G set), this scene hasn't been granted yet (OOM_GRANTED clear), and the count is still above the
+        ; saved mark, take the GRANT path instead of another near-empty partial render -- that is what lets a
+        ; dense scene finish. Otherwise fall through to the terminate + partial render (the common case).
+        ld.a.d r2, r17, #OOM_FLAGS [moe]
+        wdf
+        test.and.eq p0, r2, #OOM_G               ; OOM_G clear -> partial render
+        (p0) ba k_oom_partial
+        test.and.ne p0, r2, #OOM_GRANTED         ; already granted this scene -> partial render
+        (p0) ba k_oom_partial
+        test.and.ne p0, r2, #OOM_G2              ; OOM_G2 set -> decide on the GBL mark
+        (p0) ba k_oom_dec_gl
+        ldr r3, #457                             ; TA case: count = 0x724 >> 16
+        wdf
+        shr r3, r3, #16
+        ld.a.d r2, r17, #OOM_MARK_TA [moe]
+        wdf
+        test.isub16.pos p0, r2, r3               ; mark_ta - count >= 0 (count <= mark) -> partial
+        (p0) ba k_oom_partial
+        ba k_oom_grant
+k_oom_dec_gl:
+        ldr r3, #459                             ; GBL case: count = 0x72c >> 16
+        wdf
+        shr r3, r3, #16
+        ld.a.d r2, r17, #OOM_MARK_GL [moe]
+        wdf
+        test.isub16.pos p0, r2, r3
+        (p0) ba k_oom_partial
+        ba k_oom_grant
+k_oom_partial:
+        ; Save the marks: mark_ta = (0x724>>16) - 2 (16-bit, count<2 wraps
+        ; harmlessly), mark_gl = max((0x72c>>16) - 2, 0). The teardown re-check and the next OOM compare to them.
+        ldr r3, #457
+        wdf
+        shr r3, r3, #16
+        ima16.sgn r3, r3, #1, -#2                ; count - 2
+        st.a.d r17, #OOM_MARK_TA, r3 [moe]
+        ldr r3, #459
+        wdf
+        shr r3, r3, #16
+        test.isub16.neg p0, r3, r3, #2           ; r3 -= 2; p0 = (result < 0)
+        (p0) limm r3, #0                         ; clamp at 0
+        st.a.d r17, #OOM_MARK_GL, r3 [moe]
+        ; Pause the TA for the terminate. NO free-list reload here: the DDK does the reload in stage 1 (the
+        ; threshold raise/undo above), never at the partial render (its teardown has no 0x684). A bare reload at the
+        ; partial render leaves a seed the ring can't track and leaks. HW raises TA_TERMINATE once
+        ; the TA is paused + held.
+        ldr r5, #669
+        wdf
+        or r5, r5, #1                            ; pause the TA
+        str #669, r5
+        ; OTPM flush before the terminate (0x24c = 1, wait OTPM_INV b20, ack).
+        limm r4, #1
+        str #CR_OTPM/4, r4
+        wait CR_EVENT_STATUS, 0x100000, CR_EVENT_HOST_CLEAR
+        ; hold the TA allocation (0x69c = 4); the TA is already paused. HW then raises TA_TERMINATE.
+        limm r4, #4
+        str #CR_DPM_OOM/4, r4                    ; 0x69c = 4: hold the TA's allocation
+        limm r4, #1
+        st.a.d r17, #SC_OOM, r4 [moe]            ; SC_OOM = 1: paused, awaiting TA_TERMINATE
+        ba kick_end
+
+k_oom_grant:
+        ; The grant: give the TA its reserve pages so a dense scene finishes,
+        ; instead of another partial render that frees almost nothing. Mark GRANTED, pause + settle, raise the
+        ; TA/GBL thresholds, reload the TA free list from the live counters, resume. No render; SC_OOM stays 0.
+        ; Undone at TA finish (0x624/0x628 restored, flags cleared).
+        ld.a.d r2, r17, #OOM_FLAGS [moe]
+        wdf
+        or r2, r2, #OOM_GRANTED
+        st.a.d r17, #OOM_FLAGS, r2 [moe]
+        ; pause the TA, then wait for 0x700 to settle: spin-read until two reads 400 apart match
+        ; (r17 is the control-block base here, so the settle uses r5/r6/r7, not the DDK's r16/r17).
+        ldr r5, #669
+        wdf
+        or r5, r5, #1                            ; pause the TA
+        str #669, r5
+k_grant_settle:
+        ldr r5, #448                             ; first read
+        wdf
+        limm r6, #400
+k_grant_spin:
+        test.isubu16.ne p2, r6, r6, #1           ; r6 -= 1, spin while nonzero
+        (p2) ba k_grant_spin
+        ldr r7, #448                             ; second read
+        wdf
+        test.xor.ne p2, r7, r5                   ; changed? re-read and re-spin
+        (p2) ba k_grant_settle
+        ; 0x624 += 32, saving the original for the TA-finish undo.
+        ldr r4, #393
+        wdf
+        st.a.d r17, #OOM_SAVED_624, r4 [moe]
+        imae r4, r4, #1, #32 [t2=u32]
+        str #393, r4
+        ; 0x628 = ((0x628 & 0xffff) + 16) | 0x10000, saving the original for the undo.
+        ldr r4, #394
+        wdf
+        st.a.d r17, #OOM_SAVED_628, r4 [moe]
+        limm r5, #0xffff
+        and r4, r4, r5
+        imae r4, r4, #1, #16 [t2=u32]
+        limm r5, #0x10000
+        or r4, r4, r5
+        str #394, r4
+        ; reload the TA free list from the live counters.
+        ldr r4, #448
+        wdf
+        str #391, r4
+        ldr r4, #452
+        wdf
+        shl r4, r4, #16
+        str #402, r4
+        ldr r4, #457
+        wdf
+        shr r4, r4, #16                          ; 0x724 high half -> low 16
+        ldr r5, #459
+        wdf
+        shr r5, r5, #16
+        shl r5, r5, #16                          ; 0x72c high half -> high 16
+        or r4, r4, r5
+        str #398, r4
+        limm r5, #1
+        str #CR_DPM_TA_FL/4, r5
+        wait CR_EVENT_STATUS2, 0x1, CR_EVENT_HOST_CLEAR2
+        ; resume: unpause the TA (0xa74 b0), then 0x69c = 1.
+        ldr r5, #669
+        wdf
+        shr r5, r5, #1
+        shl r5, r5, #1
+        str #669, r5
+        limm r4, #1
+        str #CR_DPM_OOM/4, r4                    ; 0x69c = 1
+        ba kick_end
+
+k_oom_terminate:
+        ; TA_TERMINATE (EVENT_STATUS b12 = 0x1000) after the OOM pause: the TA has stopped, so run the
+        ; partial render of the open scene now (do_3d on SC_RD/SC_PB, which do_ta left set). do_3d under
+        ; SC_OOM==2 skips the TPC flush and 0x630=0, does the DPM slot shuffle, and sets 0x658=1.
+        limm r4, #4096                           ; 0x1000
+        str #CR_EVENT_HOST_CLEAR/4, r4           ; ack TA_TERMINATE
+        ld.a.d r2, r17, #SC_OOM [moe]
+        wdf
+        test.xor.ne p0, r2, #1                   ; SC_OOM != 1 -> not our terminate, ignore
+        (p0) ba kick_end
+        limm r4, #2
+        st.a.d r17, #SC_OOM, r4 [moe]            ; SC_OOM = 2: partial render in flight
+        ba do_3d                                 ; partial render = do_3d on the open scene
+
+        ; transfer (data[1] = HW transfer context): a 3D-only render whose single
+        ; background object samples the source and writes the destination (texture
+        ; uploads and the swap blit; docs/TEX.md §3). The transfer context carries a
+        ; CCB at the same word offsets as a render context; its command's words 0..15
+        ; program the 3D. Point the BIF at the context, invalidate the 3D-side
+        ; caches, program the 3D from the command, and kick it. Completion comes
+        ; back through the 3D-end event like any render.
+k_transfer:
+        mark 5
+        ; Defer while a render's 3D is in flight (SC_INFLIGHT). Starting the transfer's own 3D now
+        ; would re-kick the busy 3D and overwrite its ISP/PBE state, and the transfer's 0x63c=0
+        ; disarms the render's DPM page release mid-render -> those pages never return to the free
+        ; list -> the TA walks to the 0xffff terminator and faults. The DDK never starts a transfer
+        ; from the host kick; it queues it and the 3D scheduler starts it only when the 3D is free.
+        ; Leave the command in the kernel CCB (ba kick_end, no RO
+        ; advance); the completion path's re-dispatch and the timer tick relaunch it once SC_INFLIGHT
+        ; clears -- exactly as k_ta serializes on SC_TAFLIGHT. A readback transfer depends on the
+        ; render it follows, so deferring it until that render completes can't deadlock.
+        ld.a.d r2, r17, #SC_INFLIGHT [moe]
+        wdf
+        test.and.ne p0, r2, r2                   ; a render in flight -> defer
+        (p0) ba kick_end
+        mov r16, r8 [mask=1]                     ; transfer context
+        ld.a.d r1, r16, #CTX_CCB [moe]           ; client CCB base
+        ld.a.d r2, r16, #CTX_CCBCTL [moe]        ; CCB control
+        wdf
+        ld.a.d r3, r2, #1 [moe]                  ; read offset (bytes)
+        wdf
+        imae r9, r3, #1, r1 [t2=u32]             ; r9 = transfer command base
+        .if MULTI_MEM_CONTEXTS
+            ld.a.d r4, r16, #CTX_PD [moe]        ; context page directory
+            wdf
+        .else
+            job_pd 4, 16                         ; from the read-only PD table
+        .endif
+        str #CTX_DIR_LIST/4, r4                  ; DIR_LIST_BASE1 = ctx PD (slot 1), list 0 (kernel PD) left intact
+        ; BIF directory-cache invalidate after the PD switch (EUR_CR_BIF_CTRL 0xc00 bit 3 =
+        ; INVALDC), as do_ta does on its PD load. The transfer path omitted it, so a 2nd
+        ; client's first transfer translated through the 1st client's cached list-1 PD entries
+        ; and BIF-faulted reading stale background/PDS program offsets (exec base +0/+0x4000
+        ; instead of +0x1020); only a microkernel restart cleared it. The DDK pulses this on a
+        ; PD change; we pulse every transfer, which is cheap.
+        limm r5, #8                              ; BIF_CTRL: INVALDC (flush dir cache)
+        str #768, r5
+        limm r5, #0
+        str #768, r5                             ; restore BIF_CTRL = 0
+        .if FIX_HW_BRN_28889
+            bif_settle                           ; the BIF invalidate drains before the MADD one
+        .endif
+        invalidate CR_PDS_INV1, INV_DONE_3D
+        ; transfer's 3D field (b22-26) into 0xa74: xfer cmd word 101
+        ; (+0x194), masked replace like the render 3D field. r9 = transfer cmd base.
+        ld.a.d r5, r9, #101 [moe]                ; xfer cmd+0x194 = 3D flags
+        ldr r6, #669
+        limm r7, #0xf83fffff                     ; ~0x07c00000: keep all but the 3D field
+        wdf
+        and r6, r6, r7
+        or r5, r5, r6
+        str #669, r5
+        program 9, T3_CMD
+        consts T3_CONST
+        st_sa SA_SELF, SC_XFER, 16               ; remember the transfer in flight
+        ; route the transfer's 3D requestor to list 1 (the ctx PD set in 0xc38 above), as
+        ; do_3d does for a render -- EUR_CR_BIF_BANK0 = 0x101f (EDM=15, TA/3D=list 1). Without
+        ; it BANK0 stays at its 0x0f idle default (EDM only), so the 3D's client-address reads
+        ; fall through to list 0. Under srvinit list 0 is a shared PD that happens to map them;
+        ; under powervr_sgx list 0 is an empty idle PD and the transfer BIF-faults on a client
+        ; address (BANK0=0x0f, DIR_LIST_BASE0=idle, FAULT on 0x3e001000). We do
+        ; NOT write the ctx PD into list 0 -- that clobbers the kernel PD the 3D/ISP/PBE read
+        ; through and wedged srvinit (do_ta note); routing via BANK0 avoids that.
+        .if MULTI_MEM_CONTEXTS                   ; one context: every requestor is on list 0
+            limm r5, #XFER_BANK_ALL?0x1111f:0x101f
+            str #798, r5                         ; BIF_BANK0: TA/3D (or all DMs if XFER_BANK_ALL) -> list 1 (ctx PD)
+            ldr r5, #798                         ; read-back + fence
+            wdf
+        .endif
+        .if XFER_KICK_LAST
+            ; advance the kernel CCB, then start the 3D and end: no register after the kick
+            ld.a.d r1, r17, #SA_KCCBCTL [moe]
+            wdf
+            ld.a.d r3, r1, #1 [moe]
+            wdf
+            imae r3, r3, #1, #1 [t2=u32]
+            and r3, r3, #255
+            st.a.d r1, #1, r3 [moe]
+            idf
+            wdf
+            limm r5, #1
+            str #CR_3D_KICK/4, r5                ; start the 3D
+            ba kick_idle_done
+        .endif
+        limm r5, #1
+        str #CR_3D_KICK/4, r5                    ; start the 3D
+        ba kick_adv
+kick_adv:
+        mark 15
+        ; read offset := (read offset + 1) & 0xff
+        ld.a.d r1, r17, #SA_KCCBCTL [moe]
+        wdf
+        ld.a.d r3, r1, #1 [moe]
+        wdf
+        imae r3, r3, #1, #1 [t2=u32]
+        and r3, r3, #255
+        st.a.d r1, #1, r3 [moe]
+        idf
+        wdf
+kick_end:
+        mark 6
+        ; active-power idle signal: if the kernel CCB is now empty and nothing is in
+        ; flight, tell the host the microkernel is idle so it can power the core
+        ; down. Without this the host never powers down a quiescent GPU and its
+        ; watchdog (SGXOSTimer, which reads 0xb14^0xb20) HWRs the halted, event-
+        ; driven EDM. ui32InterruptFlags is host-
+        ; control word 8; the host gates its power-down on ui32InterruptClearFlags,
+        ; so re-raising the bit is idempotent and never storms.
+        ; Not on the SGX530 (IDLE_ACTIVE_POWER): its host only acks the notice, and
+        ; with the notice in, transfer jobs hang (#380).
+        ld.a.d r1, r17, #SA_KCCBCTL [moe]
+        wdf
+        ld.a.d r2, r1, #0 [moe]                  ; write offset
+        ld.a.d r3, r1, #1 [moe]                  ; read offset
+        wdf
+        .if CCB_TRACE
+            st_sa SA_SELF, 0x3a, 2               ; kernel CCB write offset
+            st_sa SA_SELF, 0x3b, 3               ; kernel CCB read offset
+            idf
+            wdf
+        .endif
+        .if IDLE_ACTIVE_POWER && !NO_IDLE_AP
+            test.xor.eq p0, r2, r3               ; queue empty?
+            (!p0) ba kick_idle_done
+            ld.a.d r2, r17, #SC_INFLIGHT [moe]   ; a render in flight?
+            wdf
+            test.and.eq p0, r2, r2
+            (!p0) ba kick_idle_done
+            ld.a.d r2, r17, #SC_XFER [moe]       ; a transfer in flight?
+            wdf
+            test.and.eq p0, r2, r2
+            (!p0) ba kick_idle_done
+            ; idle: raise ACTIVE_POWER in host control, then the host IRQ
+            ld.a.d r1, r17, #SA_HOSTCTL [moe]
+            wdf
+            ld.a.d r2, r1, #HC_INTFLAGS [moe]
+            wdf
+            or r2, r2, #EDM_INTERRUPT_ACTIVE_POWER
+            st.a.d r1, #HC_INTFLAGS, r2 [moe]
+            idf
+            wdf
+            limm r0, #SW_EVENT
+            ba raise_host_irq                    ; write SW_EVENT to EVENT_STATUS
+        .endif
+kick_idle_done:
+        end

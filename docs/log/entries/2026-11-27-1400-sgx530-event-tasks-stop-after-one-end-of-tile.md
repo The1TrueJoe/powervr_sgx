@@ -15,7 +15,7 @@ render):
 - A single-tile b27 job completed in one run and timed out in another with the same setup. So
   whether that end of render is handled is a race.
 
-**A pixel task with `phas.i` and memory traffic, and its colour in r0:** pixel tasks get r0-r3
+**A pixel task with `phas.i` and memory traffic, and its color in r0:** pixel tasks get r0-r3
 only (11-27), so there's no spare temporary for the memory op. With r1/r2 for it, the
 end-of-tile task runs about once per tile, but the PBE writes nothing. The combined form
 isn't possible as asked.
@@ -32,7 +32,7 @@ reads 0), was started from the host (`probe_init=0xacc,0x01030d40`). It ticks:
 | `limm r0` | the PBE emits | one tile written. Then the timer event, and later the end of render too (0x20040000), pending and unhandled |
 | `limm r0` | `nop` (`-E -E`) | the same block |
 | `limm o0`, its address page mapped | the counter, or the PBE emits | one end-of-tile, one tile (252/256 right), then the same block |
-| `limm o0`, no page mapped | `nop` | the b1 read of the colour as an address faults first, and the driver recovers |
+| `limm o0`, no page mapped | `nop` | the b1 read of the color as an address faults first, and the driver recovers |
 
 So **after the first end-of-tile task is launched, the core issues no further event tasks of
 any kind**:

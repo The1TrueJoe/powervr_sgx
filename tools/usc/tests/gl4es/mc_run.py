@@ -10,7 +10,7 @@ with the vertex shader under test (both stages are compiled; hwcmp.py
 --stage both substitutes both). --calibrate runs usc/hw/calib.py on each to
 learn glslcompiler's constant numbers, and the compile uses them.
 The draws use game-like state: a cut-out atlas texture (alpha test
-discards), a lightmap with its texture matrix, per-vertex colour, and
+discards), a lightmap with its texture matrix, per-vertex color, and
 linear fog over a tilted quad.
 """
 import argparse

@@ -8,7 +8,7 @@ ship. This is the checklist for flipping it on.
 
 ## The two words that must agree
 
-- **Image features word** — `ukernel/build.py`, `UK_FEATURES` (default `2`). mkukfw
+- **Image features word** — `ukernel/build.py`, `UK_FEATURES` (the core's `FEATURES` by default: `0x12` on the SGX545). mkukfw
   writes it into the file header; `mkukfw --check` prints `features 0x…`. Bits 0-15
   are host-visible (the driver must know them); bits 16-31 are the microkernel's own
   build variants, which the driver accepts and ignores.

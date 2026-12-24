@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# The destination's bank (DB h7) is not reachable yet: the compiler's two reads
+# that write r both only wait (smpc_out's frame at a 6-word length is a pa
+# write), and the frames that differ in h7 differ in the lod mode too. This
+# manifest covers those two: explicit lod at pair 0 in r (smpc_lodx) against
+# bias at pair 0 in pa (smpc_bias), everything else but the source's h16 held.
+# OUTDIR lab/smp/geno. A reading aid: the run cannot separate h7 from lod.
+pair=0 geno/smpc_lodx.txt 0x1
+pair=1 geno/smpc_bias.txt 0x1

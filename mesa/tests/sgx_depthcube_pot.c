@@ -5,8 +5,8 @@
 
 /*
  * depth-cube-pot probe v2 (reuses and fixes cube-plane-faces' v6).
- * Distinct constant per face and per mip level, read at each face centre.
- * Control: RGBA8 POT 8x8 and NPOT 7x7, exact on all six centres with both
+ * Distinct constant per face and per mip level, read at each face center.
+ * Control: RGBA8 POT 8x8 and NPOT 7x7, exact on all six centers with both
  * samplers.  Depth: D16, D24S8, D32F POT 32x32 and 8x8, with a NEAREST
  * (no mipmap -> cube0 copy) and a NEAREST_MIPMAP_NEAREST (chain) sampler.
  *
@@ -229,7 +229,7 @@ main(void)
    };
    GLuint pf = prog(FS_F), pd = prog(FS_D), pk = prog(FS_K);
 
-   printf("DIRECT COLOUR CONTROL:");
+   printf("DIRECT COLOR CONTROL:");
    glUseProgram(pk);
    for (int i = 0; i < 6; i++) {
       unsigned char p[4] = {0, 0, 0, 0};
