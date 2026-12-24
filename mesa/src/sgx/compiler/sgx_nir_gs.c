@@ -552,7 +552,7 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    _mesa_hash_table_insert(gmap, gst.in, gs_in);
 
    nir_def *p = nir_load_vertex_id(&b);
-   /* (in words, as st's lowered uniforms are) */
+   /* (in the key's units, as the shaders' own uniforms) */
    nir_def *k =
       nir_load_uniform(&b, 3, 32, nir_imm_int(&b, 0), .base = key->k,
                        .range = 1, .dest_type = nir_type_int32);

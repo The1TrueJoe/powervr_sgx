@@ -931,10 +931,12 @@ bool sgx_hoist_eval(const struct sgx_hoist_node *nodes, unsigned n, const uint32
  * (sgx_nir_gs.c; docs/GL3.md, "Geometry shaders on the GPU") */
 #define SGX_GS_MAX_OUT 32 /* vec4s an output vertex: GL 3.2's 128 components */
 struct sgx_gs_pass_key {
-   /* the driver's words, from constant k (a multiple of 4): the corner
-    * records' address, the slots' address, the piece's first primitive */
+   /* load_uniform's units, as the shaders' own (gallium's: vec4 slots,
+    * rescaled to words before sgx_compile). The driver's words at k: the
+    * corner records' address, the slots' address, the piece's first
+    * primitive */
    uint16_t k;
-   /* words the geometry shader's own uniforms move by (past the vertex
+   /* what the geometry shader's own uniforms move by (past the vertex
     * shader's) */
    uint16_t uniform_base;
    /* a corner's record: a vec4 per vertex input (as the draw fetches it),
