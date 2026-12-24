@@ -33,6 +33,8 @@ struct pvrsgx_pb {
 	u32 base;
 	/** @fw_gen: The microkernel run (pvrsgx_device.fw_gen) it was last set up for. */
 	u32 fw_gen;
+	/** @used: A context has had it, so the GPU may have used it. */
+	bool used;
 };
 
 struct pvrsgx_render_ctx {
@@ -140,6 +142,7 @@ struct pvrsgx_render_job {
 void pvrsgx_render_job_done(struct pvrsgx_job *job);
 
 int pvrsgx_render_ctx_init(struct pvrsgx_device *sdev, struct pvrsgx_context *ctx, u32 pb_pages);
+u32 pvrsgx_pb_prewarm(struct pvrsgx_device *sdev);
 void pvrsgx_render_ctx_fini(struct pvrsgx_device *sdev, struct pvrsgx_context *ctx);
 
 struct pvrsgx_rt_dataset *pvrsgx_rtds_create(struct pvrsgx_context *ctx, u32 w, u32 h, u32 samples);

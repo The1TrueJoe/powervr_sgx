@@ -12,7 +12,7 @@
  *   sgx_dev       the services connection (libpvr/pvr.c)
  *   sgx_ctx       one GL context: HW render context, CCB, parameter buffer,
  *                 the fixed programs, and the frame being recorded
- *   sgx_surface   a render target (colour buffer + the TA/3D structures
+ *   sgx_surface   a render target (color buffer + the TA/3D structures
  *                 SGXAddRenderTarget makes for it)
  *   sgx_shader    a vertex or fragment program (USSE code + what the PDS
  *                 programs need to know about it)
@@ -154,7 +154,7 @@ struct sgx_ctx {
 	struct sgx_dev *dev;
 #ifdef SGXGEN_DRM
 	uint32_t ctx;			/* render context handle */
-	uint32_t syncobj;		/* signalled by each frame */
+	uint32_t syncobj;		/* signaled by each frame */
 	int ta_kicks;			/* 1: one kick renders; 2 (default): stream, then terminate */
 #else
 	struct sgx_bo pb, freelist, pbdesc, pbblocks, ccb, ccbctl, scratch, sync3d;
@@ -170,7 +170,7 @@ struct sgx_ctx {
 	uint32_t preterm;		/* SGXGEN_PRETERM530: the 530 vendor stream's pre-terminate DOUTAs */
 	uint32_t empty_rows, term_rows, preterm_rows;	/* their PDS data rows, for the VDM info words */
 	uint32_t pds_empty_p;			/* pixel PDS program: run the empty task */
-	uint32_t clear_pds;			/* pixel PDS program: iterate colour, copy_fs */
+	uint32_t clear_pds;			/* pixel PDS program: iterate color, copy_fs */
 	uint32_t idx;				/* identity 16-bit index buffer */
 	uint32_t vdm_counter;			/* the DDK's rotating TA-state buffer index */
 	/* the frame being recorded */
@@ -223,7 +223,7 @@ struct sgx_job {
 	struct drm_powervr_sgx_job job;
 };
 void sgx_render_job(struct sgx_ctx *c, struct sgx_job *j);
-/* A surface whose colour buffer is a GEM handle the caller holds (an imported
+/* A surface whose color buffer is a GEM handle the caller holds (an imported
  * dma-buf), stride in pixels; map is the caller's CPU view of it, or NULL. */
 struct sgx_surface *sgx_surface_import(struct sgx_ctx *c, uint32_t w, uint32_t h, uint32_t stride,
 				       uint32_t handle, uint32_t size, uint32_t *map);

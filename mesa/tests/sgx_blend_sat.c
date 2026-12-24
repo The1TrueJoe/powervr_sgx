@@ -9,14 +9,14 @@
  * GL defines the factor as min(A_s, 1 - A_d) on the RGB channels and 1 on
  * alpha (Table 4.1; dEQP-GLES3 fragment_ops.blend assumes the same on both
  * the src and dst sides).  The sop2 epilogue already computes that; the
- * constant-colour epilogue (sopwm) builds the destination product as
+ * constant-color epilogue (sopwm) builds the destination product as
  * `sopwm r1, Y, o0 [c1=zero c2=Fd]`, and with the factor reading the tile
  * Y was o0, so src1 and src2 were both the tile: min(A_d, 1 - A_d).  The
  * reverse_subtract equations with the factor on either side also land in
  * the sopwm form (the swapped sop2 cannot express asat).
  *
  * Each case draws a full-target quad (the destination), then blends a
- * second quad with a constant colour and every factor combination; the
+ * second quad with a constant color and every factor combination; the
  * pixel is checked against the formula above.  The first four cases are
  * the failure; the rest are controls of the same epilogue.
  *
@@ -117,7 +117,7 @@ struct cas {
 };
 
 static const struct cas cases[] = {
-   /* constant-colour epilogue, asat destination: the bug */
+   /* constant-color epilogue, asat destination: the bug */
    {"add const_color -> asat", GL_FUNC_ADD, GL_CONSTANT_COLOR, GL_SRC_ALPHA_SATURATE},
    {"add const_alpha -> asat", GL_FUNC_ADD, GL_CONSTANT_ALPHA, GL_SRC_ALPHA_SATURATE},
    {"add 1-const_color -> asat", GL_FUNC_ADD, GL_ONE_MINUS_CONSTANT_COLOR, GL_SRC_ALPHA_SATURATE},
@@ -207,7 +207,7 @@ main(void)
       glReadPixels(W / 2, H / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
 
       /* dEQP's reference: both factors are computed from the shader's
-       * colour (float) and the tile (RGBA8), the same formula on either
+       * color (float) and the tile (RGBA8), the same formula on either
        * side for SRC_ALPHA_SATURATE */
       for (int c = 0; c < 4; c++)
          s[c] = src_c[c];

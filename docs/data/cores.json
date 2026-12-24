@@ -1,0 +1,358 @@
+{
+  "about": "Every SGX core, chip and device family this project knows, in one place. docs/CORES.md's support matrix and docs/CHIPS.md's tables are generated from it (python3 tools/cores/gen.py), the site renders those pages, and powervr-sgx-detect reads it. Text fields are Markdown.",
+  "site": "https://telaak.dev/powervr_sgx",
+  "tiers": {
+    "supported": "Releases are about this core: tested on hardware before every release, and a regression blocks the release.",
+    "experimental": "In the same packages, off by default: a module option turns it on. It works for some things and is being built out.",
+    "bring-up": "Being identified and brought up. Nothing in a release drives it yet.",
+    "wanted": "Not started. Hardware and testers welcome."
+  },
+  "cores": [
+    {
+      "id": "sgx545",
+      "name": "SGX545",
+      "tier": "supported",
+      "isa": "USSE1",
+      "firmware": ["powervr_sgx/sgx545.usse", "powervr_sgx/sgx545_ukernel.bin"],
+      "kconfig": ["DRM_POWERVR_SGX"],
+      "options": [],
+      "platforms": "A CE5300 board (rev 1.0.14); Cedarview, Atom N2600/N2800/D2500/D2550/D2700 (rev 1.0.13); Clover Trail, Atom Z2760",
+      "kernel": "Full: GEM, VM, scheduler, recovery, runtime PM",
+      "microkernel": "Ships in the firmware package",
+      "mesa": "OpenGL 3.1, OpenGL ES 3.0 ([GL3.md](GL3.md))",
+      "gating": "None: binds by default (Cedarview with `DRM_POWERVR_SGX_GMA500`)",
+      "tests": "`ukernel/golden/sgx545.sha256`; `drm/powervr_sgx/tests/` (KUnit, `pvrsgx_equiv_545.txt`); `mesa/src/gallium/drivers/sgx/ci/` (dEQP and piglit expectations)"
+    },
+    {
+      "id": "sgx530",
+      "name": "SGX530",
+      "tier": "experimental",
+      "isa": "USSE1",
+      "firmware": ["powervr_sgx/sgx530.usse", "powervr_sgx/sgx530_ukernel.bin"],
+      "kconfig": ["DRM_POWERVR_SGX", "DRM_POWERVR_SGX_OF"],
+      "options": [
+        {
+          "name": "allow_unisolated",
+          "value": "1",
+          "meaning": "The SGX530 runs with one GPU memory context, so programs using the GPU aren't isolated from the firmware or from each other: one program can disturb another's rendering, or the GPU. Use it for testing, on a machine where you trust every program that draws."
+        }
+      ],
+      "platforms": "An OMAP3630 board (rev 1.2.5); other TI OMAP3, AM335x and AM3517 untried",
+      "kernel": "Powers, identifies and runs the core; one memory context, so clients aren't isolated",
+      "microkernel": "Boots and runs jobs; image in the same source",
+      "mesa": "OpenGL ES 2.0 subset through a host-tiled path (no TA yet); dEQP-GLES2 partly",
+      "gating": "`DRM_POWERVR_SGX_OF`, then `powervr_sgx.allow_unisolated=1`",
+      "tests": "`ukernel/golden/sgx530.sha256`; `ukernel/test_sgx530.py`; `mesa/tests/sgx_hwt530.c`; `tools/isa/hwt_out/sgx530/`; the `powervr-sgx-omap3630` build"
+    },
+    {
+      "id": "sgx544",
+      "name": "SGX544",
+      "tier": "experimental",
+      "isa": "USSE2",
+      "firmware": ["powervr_sgx/sgx544.usse"],
+      "kconfig": ["DRM_POWERVR_SGX", "DRM_POWERVR_SGX_OF"],
+      "options": [],
+      "pending": "The SGX544 isn't in the driver on `dev` yet: its kernel and microkernel parts are still to land.",
+      "platforms": "Allwinner A31 (the port's board); TI OMAP5, AM57xx and Allwinner A83T untried",
+      "kernel": "Not on `dev` yet",
+      "microkernel": "Not on `dev` yet",
+      "mesa": "The compiler's USSE2 backend is in tree (#610), with the port's shared fixes (#529); the driver doesn't run on the core yet",
+      "gating": "To come: off unless a module option asks",
+      "tests": "To come with the core"
+    },
+    {
+      "id": "sgx535",
+      "name": "SGX535",
+      "tier": "bring-up",
+      "isa": "USSE1",
+      "firmware": ["powervr_sgx/sgx535.usse"],
+      "kconfig": ["DRM_POWERVR_SGX", "DRM_POWERVR_SGX_SGX535"],
+      "options": [],
+      "pending": "The SGX535 is identified on a topic branch only: no release drives it yet.",
+      "platforms": "A CE4100 box; Intel Poulsbo (GMA 500) untried",
+      "kernel": "Identification only, on a topic branch; lands on `dev` behind a module option",
+      "microkernel": "Core configuration being written",
+      "mesa": "None yet",
+      "gating": "A module option, off by default, before the driver touches the core; its PCI ID also behind a Kconfig option that defaults to `n`",
+      "tests": "To come with the core"
+    },
+    {
+      "id": "sgx520",
+      "name": "SGX520",
+      "tier": "wanted",
+      "isa": "USSE1",
+      "platforms": "No widely sold chips",
+      "firmware": [],
+      "kconfig": [],
+      "options": [],
+      "matrix": false
+    },
+    {
+      "id": "sgx531",
+      "name": "SGX531",
+      "tier": "wanted",
+      "isa": "USSE1",
+      "firmware": [],
+      "kconfig": [],
+      "options": [],
+      "matrix": false
+    },
+    {
+      "id": "sgx540",
+      "name": "SGX540",
+      "tier": "wanted",
+      "isa": "USSE1",
+      "firmware": [],
+      "kconfig": [],
+      "options": [],
+      "matrix": false
+    },
+    {
+      "id": "sgx543",
+      "name": "SGX543",
+      "tier": "wanted",
+      "isa": "USSE2",
+      "firmware": [],
+      "kconfig": [],
+      "options": [],
+      "matrix": false
+    },
+    {
+      "id": "sgx554",
+      "name": "SGX554",
+      "tier": "wanted",
+      "isa": "USSE2",
+      "firmware": [],
+      "kconfig": [],
+      "options": [],
+      "matrix": false
+    }
+  ],
+  "families": [
+    {
+      "id": "cedarview",
+      "title": "Cedarview netbooks and nettops",
+      "arch": ["amd64", "i386"],
+      "kernel": "sgx-kernel",
+      "apt": "powervr-sgx",
+      "note": "The GPU shares its PCI device with the display driver, gma500. Our kernel package carries the gma500 change that hands the GPU to powervr_sgx."
+    },
+    {
+      "id": "ce5300",
+      "title": "Intel Atom CE5300 boards",
+      "arch": ["amd64", "i386"],
+      "kernel": "dkms",
+      "apt": "powervr-sgx-dkms powervr-sgx",
+      "note": "The driver is built by DKMS for the board's own kernel, Linux 7.1 or newer."
+    },
+    {
+      "id": "clovertrail",
+      "title": "Clover Trail tablets",
+      "arch": ["i386"],
+      "kernel": "dkms",
+      "apt": "powervr-sgx-dkms powervr-sgx",
+      "note": "These tablets run a 32-bit kernel without PAE and without gma500, which no Debian 13 package provides: build one as [porting/cores/clovertrail.md](porting/cores/clovertrail.md) describes, then the driver with DKMS."
+    },
+    {
+      "id": "omap3",
+      "title": "TI OMAP3 boards",
+      "arch": ["armhf"],
+      "kernel": "dkms",
+      "apt": null,
+      "note": "No Debian packages for armhf yet: the board's kit is built in CI (`powervr-sgx-omap3630`)."
+    },
+    {
+      "id": "allwinner",
+      "title": "Allwinner A31 and A83T boards",
+      "arch": ["armhf"],
+      "kernel": "dkms",
+      "apt": null,
+      "note": "The SGX544 port is still out of tree."
+    },
+    {
+      "id": "ce4100",
+      "title": "Intel CE4100 (Logitech Revue)",
+      "arch": ["i386"],
+      "kernel": "none",
+      "apt": null,
+      "note": "The SGX535 is in bring-up: nothing to install yet."
+    }
+  ],
+  "chips": [
+    {
+      "name": "Intel Cedarview (GMA 3600/3650)",
+      "devices": "Atom N2600, N2800, D2500, D2550, D2700",
+      "core": "sgx545",
+      "family": "cedarview",
+      "pci": ["8086:0be0-0bef"],
+      "alias": "auxiliary:gma500_gfx.sgx",
+      "needs": "DRM_POWERVR_SGX_GMA500",
+      "tested": true
+    },
+    {
+      "name": "Intel Atom CE5300 / CE5310",
+      "devices": "CE5300 set-top and media boards",
+      "core": "sgx545",
+      "family": "ce5300",
+      "pci": ["8086:089b"],
+      "alias": "pci:v00008086d0000089Bsv",
+      "needs": "DRM_POWERVR_SGX",
+      "tested": true
+    },
+    {
+      "name": "Intel Clover Trail (Atom Z2760)",
+      "devices": "Windows 8 tablets such as the HP ElitePad 900",
+      "core": "sgx545",
+      "family": "clovertrail",
+      "pci": ["8086:08cf"],
+      "alias": "pci:v00008086d000008CFsv",
+      "needs": "DRM_POWERVR_SGX",
+      "tested": true
+    },
+    {
+      "name": "TI OMAP3630 / DM3730",
+      "devices": "BeagleBoard-xM and other OMAP3630 boards",
+      "core": "sgx530",
+      "family": "omap3",
+      "dt": ["ti,omap3630-gpu"],
+      "alias": "of:N*T*Cimg,powervr-sgx530",
+      "needs": "DRM_POWERVR_SGX_OF",
+      "tested": true
+    },
+    {
+      "name": "TI OMAP3430",
+      "devices": "BeagleBoard and other OMAP3430 boards",
+      "core": "sgx530",
+      "family": "omap3",
+      "dt": ["ti,omap3430-gpu"],
+      "alias": "of:N*T*Cimg,powervr-sgx530",
+      "needs": "DRM_POWERVR_SGX_OF",
+      "tested": false
+    },
+    {
+      "name": "TI AM335x",
+      "devices": "BeagleBone and other AM335x boards",
+      "core": "sgx530",
+      "family": "omap3",
+      "dt": ["ti,am3352-gpu"],
+      "alias": "of:N*T*Cimg,powervr-sgx530",
+      "needs": "DRM_POWERVR_SGX_OF",
+      "tested": false
+    },
+    {
+      "name": "TI AM3517",
+      "devices": "AM3517 boards",
+      "core": "sgx530",
+      "family": "omap3",
+      "dt": ["ti,am3517-gpu"],
+      "alias": "of:N*T*Cimg,powervr-sgx530",
+      "needs": "DRM_POWERVR_SGX_OF",
+      "tested": false
+    },
+    {
+      "name": "Allwinner A31",
+      "devices": "A31 tablets and boards",
+      "core": "sgx544",
+      "family": "allwinner",
+      "dt": ["allwinner,sun6i-a31-gpu"],
+      "tested": true
+    },
+    {
+      "name": "Allwinner A83T",
+      "devices": "A83T boards",
+      "core": "sgx544",
+      "family": "allwinner",
+      "dt": ["allwinner,sun8i-a83t-gpu"],
+      "tested": false
+    },
+    {
+      "name": "TI OMAP5 / AM57xx",
+      "devices": "OMAP5 and AM57xx boards",
+      "core": "sgx544",
+      "family": null,
+      "dt": ["ti,omap5432-gpu", "ti,am5728-gpu"],
+      "tested": false
+    },
+    {
+      "name": "Intel CE4100",
+      "devices": "Logitech Revue",
+      "core": "sgx535",
+      "family": "ce4100",
+      "pci": ["8086:2e5b"],
+      "tested": true
+    },
+    {
+      "name": "Intel Poulsbo (GMA 500)",
+      "devices": "Atom Z5xx netbooks and tablets",
+      "core": "sgx535",
+      "family": null,
+      "pci": ["8086:8108", "8086:8109"],
+      "tested": false
+    },
+    {
+      "name": "TI OMAP4430 / OMAP4460",
+      "devices": "PandaBoard and other OMAP4 boards",
+      "core": "sgx540",
+      "family": null,
+      "dt": ["ti,omap4430-gpu"],
+      "tested": false
+    },
+    {
+      "name": "Ingenic JZ4780",
+      "devices": "MIPS Creator CI20",
+      "core": "sgx540",
+      "family": null,
+      "dt": ["ingenic,jz4780-gpu"],
+      "tested": false
+    },
+    {
+      "name": "Samsung Exynos 3110 (S5PV210)",
+      "devices": "S5PV210 phones and tablets",
+      "core": "sgx540",
+      "family": null,
+      "tested": false
+    },
+    {
+      "name": "Intel Atom Z2420 / Z2460",
+      "devices": "Medfield and Lexington phones and tablets",
+      "core": "sgx540",
+      "family": null,
+      "tested": false
+    },
+    {
+      "name": "MediaTek MT6513 / MT6573 / MT6575 / MT6577",
+      "devices": "Phones and tablets ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70) tracks one)",
+      "core": "sgx531",
+      "family": null,
+      "tested": false
+    },
+    {
+      "name": "Apple A5 / A5X / A6",
+      "devices": "iPhone 4S and 5, iPad 2 and 3",
+      "core": "sgx543",
+      "family": null,
+      "tested": false
+    },
+    {
+      "name": "Sony PS Vita",
+      "devices": "PS Vita",
+      "core": "sgx543",
+      "family": null,
+      "tested": false
+    },
+    {
+      "name": "Renesas R-Car H1",
+      "devices": "R-Car H1 automotive boards",
+      "core": "sgx543",
+      "family": null,
+      "tested": false
+    },
+    {
+      "name": "Apple A6X",
+      "devices": "iPad (4th generation)",
+      "core": "sgx554",
+      "family": null,
+      "tested": false
+    }
+  ]
+}

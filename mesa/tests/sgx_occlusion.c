@@ -15,14 +15,14 @@
  *   hidden-later  a quad drawn, then covered by a nearer one
  *                 after the query ends                           true
  *   behind        a quad drawn behind one drawn before it        false
- *   colormask     colour mask 0, depth writes off (a bounding
+ *   colormask     color mask 0, depth writes off (a bounding
  *                 box), in front / behind                        true / false
  *   discard       every pixel discarded / half of them           false / true
  *                 (with the ISP's counters a discarded draw says its covered
  *                 samples: 1 here, the counters' floor -- see "path")
  *   stencil       the stencil test failing everywhere            false
  *   scissor       a scissor box the quad misses / hits           false / true
- *   sliver        a triangle that covers no pixel centre         false
+ *   sliver        a triangle that covers no pixel center         false
  *   many          200 queries in one frame (no depth writes), every
  *                 other one behind the depth buffer              alternating
  *   poll          GL_QUERY_RESULT_AVAILABLE goes true without
@@ -380,7 +380,7 @@ main(int argc, char **argv)
    check("scissor miss", q[11], 0);
    check("scissor hit", q[12], 1);
 
-   /* between the centres of columns 31 and 32 (x 31.5 and 32.5): clip x
+   /* between the centers of columns 31 and 32 (x 31.5 and 32.5): clip x
     * 0.0 to 0.015 is pixels 32.0 to 32.48 */
    reset();
    Q(13);

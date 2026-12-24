@@ -67,5 +67,5 @@ runs.
 
   With `EVENT_PIXEL_PDS_INFO`'s attribute size at 0, the left 8 columns of every tile are
   lost instead.
-- **Per-vertex TSP data:** iterated colour and texture coordinates, in place of a constant
-  colour per object.
+- **Per-vertex TSP data:** iterated color and texture coordinates, in place of a constant
+  color per object.

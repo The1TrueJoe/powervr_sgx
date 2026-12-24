@@ -178,7 +178,12 @@ static int pvrsgx_resume(struct device *dev)
 {
 	struct pvrsgx_device *sdev = dev_get_drvdata(dev);
 	int err = pm_runtime_force_resume(dev);
+	unsigned long flags;
 
+	/* Powered up again: no render yet (DRM_POWERVR_SGX_STATE_RENDERED). */
+	spin_lock_irqsave(&sdev->fence_lock, flags);
+	sdev->renders_at_power_up = sdev->renders_done;
+	spin_unlock_irqrestore(&sdev->fence_lock, flags);
 	pvrsgx_job_unquiesce(sdev);
 	return err;
 }

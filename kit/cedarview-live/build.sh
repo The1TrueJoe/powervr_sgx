@@ -8,7 +8,7 @@
 #   build.sh DEBS TESTS OUTDIR VERSION [XFERBANK_FW]
 #
 # DEBS holds the packages a user installs (docs/INSTALL.md): the kernel
-# (linux-image-*-sgx), sgx545-firmware and mesa-sgx; the amd64 and all ones go in
+# (linux-image-*-sgx), powervr-sgx-firmware and mesa-sgx; the amd64 and all ones go in
 # with apt, as the guide says (an i386 mesa-sgx stays out: the root is amd64 only). TESTS holds powervr_sgx_test/_frame/_blit/_hang (static).
 # XFERBANK_FW is the open microkernel's blit variant B. Open code only.
 # Needs mmdebstrap, squashfs-tools, dosfstools, grub-pc-bin, grub-efi-amd64-bin,
@@ -38,7 +38,7 @@ install -d "$ROOT/usr/local/lib/kit" "$ROOT/usr/local/share/kit"
 for t in powervr_sgx_test powervr_sgx_frame powervr_sgx_blit powervr_sgx_hang; do
 	install -m 0755 "$TESTS/$t" "$ROOT/usr/local/lib/kit/"
 done
-[ -n "$FWX" ] && install -m 0644 "$FWX" "$ROOT/usr/local/lib/kit/sgx545_ukernel-xferbank.bin"
+[ -n "$FWX" ] && install -m 0644 "$FWX" "$ROOT/usr/local/lib/kit/sgx545-xferbank.usse"
 install -m 0755 "$HERE/kit-live-run" "$ROOT/usr/local/sbin/"
 install -m 0755 "$HERE/kit-xvariant" "$HERE/kit-session" "$HERE/kit-smoke" "$HERE/kit-xorg" \
 	"$HERE/kit-display" "$HERE/kit-save" "$HERE/kit-hangcap" "$HERE/kit-wdt" "$ROOT/usr/local/bin/"

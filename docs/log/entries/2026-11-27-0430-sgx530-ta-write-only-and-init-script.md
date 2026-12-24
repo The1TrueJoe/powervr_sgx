@@ -62,7 +62,7 @@ The end-of-tile store of 2026-11-27-0500, repeated:
 | 1 (ours) | 0 of 4 jobs | a fault at 0x08039000, every time |
 | 0x4ffe (the stock's) | 3 of 8 | no fault, then the job timeout |
 
-0x4ffe changes the end-of-tile task's behaviour and sometimes gives it working registers. It
+0x4ffe changes the end-of-tile task's behavior and sometimes gives it working registers. It
 isn't the whole fix.
 
 ## Where the TA stands

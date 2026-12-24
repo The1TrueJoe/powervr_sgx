@@ -9,7 +9,7 @@ F32. Each is run with .pcf16.f16 and, as the control, .pcf.f16.
 - the F32 depth format 0x12 (the DDK's words, every texel 0.5), NEAREST, LESS
   at ref 0.25 and 0.75: a compare gives 1 then 0;
 - hwt_pcf9's L8 texture (4x4, every dword 0x00ffffff, three of the four
-  texels around the centre 0xff), LINEAR, LESS at ref 0.25, 0.5 and 0.9: a
+  texels around the center 0xff), LINEAR, LESS at ref 0.25, 0.5 and 0.9: a
   filtered compare gives 0.75 at all three; the plain filtered texel
   (ffc0c0c0) means no compare.
 

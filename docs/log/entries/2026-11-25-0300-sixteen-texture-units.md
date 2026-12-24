@@ -29,7 +29,7 @@ but every dEQP `texture.units.all_units` case with cube maps failed:
 
 **Tests:**
 - `mesa/tests/sgx_units16`: one program reads 16 mipmapped units, 2D on even units and cube on
-  odd ones, each through a matrix uniform, and column k must be unit k's colour.
+  odd ones, each through a matrix uniform, and column k must be unit k's color.
 
   | Mesa | result |
   |---|---|

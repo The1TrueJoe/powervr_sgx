@@ -6,8 +6,8 @@
  * and init scripts it needs.
  *
  * The host interface is version 1 of the microkernel's own
- * (DRM_POWERVR_SGX_FW_IF_V1). The microkernel file's header lists its entry
- * points and patch sites.
+ * (DRM_POWERVR_SGX_FW_IF_V1). The microkernel file (a .usse file, format 1,
+ * docs/USSE-FORMAT.md) lists its entry points and patch sites.
  */
 
 #include <drm/drm_print.h>
@@ -40,7 +40,11 @@
 #define UKFW_MAGIC0		0x35584753	/* "SGX5" */
 #define UKFW_MAGIC1		0x4e524b55	/* "UKRN" */
 #define UKFW_HEADER_MIN		0x60
+#define UKFW_FORMAT_MAJOR	1
 #define UKFW_IF_MAJOR		1
+/* The isa word: the instruction set the image is for; 0 in older files, read as USSE1. */
+#define UKFW_ISA_USSE1		1
+#define UKFW_ISA_USSE2		2
 #define UKFW_FEATURES		(PVRSGX_UKFW_CLEANUP_V2 | PVRSGX_UKFW_SECURE | \
 				 PVRSGX_UKFW_DONE_SEQ | PVRSGX_UKFW_SINGLE_CONTEXT | \
 				 PVRSGX_UKFW_VIS_RESULTS | PVRSGX_UKFW_SGX530_ZLS)
@@ -60,7 +64,10 @@ struct ukfw_header {
 	__le32 n_patches;
 	__le32 patches_off;
 	__le32 core_rev;
-	__le32 reserved[4];
+	/* major << 16 | minor; 0 in files older than the field, read as 1.0 */
+	__le32 format;
+	__le32 isa;
+	__le32 reserved[2];
 	char build_id[32];
 };
 
@@ -76,6 +83,17 @@ enum ukfw_patch_value {
 	UKFW_MISC,
 	UKFW_PDTABLE,	/* single-context cores only */
 };
+
+/* The isa word each core table instruction set takes. */
+static const u32 ukfw_isa_of[] = {
+	[PVRSGX_ISA_SGX545] = UKFW_ISA_USSE1,
+};
+
+/* Whether an image's isa word fits a core that runs isa. */
+static bool ukfw_isa_ok(enum pvrsgx_isa isa, u32 word)
+{
+	return isa < ARRAY_SIZE(ukfw_isa_of) && (word ?: UKFW_ISA_USSE1) == ukfw_isa_of[isa];
+}
 
 /* The POWER command: data word 1. */
 #define POWER_OFF			1
@@ -121,12 +139,14 @@ static_assert(0x3000 + sizeof(struct pvrsgx_fw_ta3d_ctl) <= 0x3100);
  * 15 with data-master 3, which makes it the EDM requestor, so EDMPROTECT admits
  * its stores (confirmed on hardware: the control block commits under EDMPROTECT).
  * The microkernel owns its own state; the host owns ui32InitStatus and does not
- * wait on it. Off by default; only a single-context core acts on it, so the
- * SGX545 path is unaffected.
+ * wait on it. On by default: the other launch's DOUTU declares no temporaries
+ * by the SGX530's packing, where the stock declares 32 for every microkernel
+ * task. Only a single-context core acts on it, so the SGX545 path is
+ * unaffected.
  */
-bool pvrsgx_edm_init;
+bool pvrsgx_edm_init = true;
 module_param_named(edm_init, pvrsgx_edm_init, bool, 0444);
-MODULE_PARM_DESC(edm_init, "Start the open microkernel via the §9 launch folded into real init (single-context cores)");
+MODULE_PARM_DESC(edm_init, "Start the open microkernel via the §9 launch folded into real init (single-context cores; default on)");
 
 /* Bring-up probe (SGX530): a value for 0xa74 in place of the init script's (0 = the script's). */
 static unsigned int probe_a74;
@@ -301,12 +321,19 @@ static u32 (*ukfw_table(const u8 *data, size_t size, u32 off, u32 n))[2]
 static int ukfw_parse(const u8 *data, size_t size, struct pvrsgx_fw *f, const char **why)
 {
 	const struct ukfw_header *h = (const void *)data;
-	u32 hsize, isize, iface;
+	u32 hsize, isize, iface, format;
 	bool entry0 = false;
 
 	if (size < UKFW_HEADER_MIN || le32_to_cpu(h->magic[0]) != UKFW_MAGIC0 ||
 	    le32_to_cpu(h->magic[1]) != UKFW_MAGIC1)
 		return -ENOENT;
+	format = le32_to_cpu(h->format);
+	*why = "file format not supported";
+	if (format && format >> 16 != UKFW_FORMAT_MAJOR)
+		return -EINVAL;
+	*why = "instruction set not supported";
+	if (le32_to_cpu(h->isa) > UKFW_ISA_USSE2)
+		return -EINVAL;
 	hsize = le32_to_cpu(h->header_size);
 	isize = le32_to_cpu(h->image_size);
 	iface = le32_to_cpu(h->interface);
@@ -363,6 +390,11 @@ static int ukfw_load(struct pvrsgx_device *sdev, const struct firmware *fw)
 		drm_err(&sdev->base, "%s: %s\n", f->name, why);
 	if (err)
 		return err;
+	if (!ukfw_isa_ok(sdev->family->isa, le32_to_cpu(h->isa))) {
+		drm_err(&sdev->base, "%s: an image for USSE%u, this core runs USSE%u\n", f->name,
+			le32_to_cpu(h->isa) ?: UKFW_ISA_USSE1, ukfw_isa_of[sdev->family->isa]);
+		return -EINVAL;
+	}
 	/*
 	 * Secure mode keeps the firmware out of every client directory, which a
 	 * single-context core can't do: there the image must not claim it.
@@ -522,6 +554,25 @@ static int fw_arenas(struct pvrsgx_device *sdev)
 	return fw_build(sdev, f->image);
 }
 
+/* The file under its name, else under its deprecated one. */
+static int fw_request(struct pvrsgx_device *sdev, const struct firmware **fw)
+{
+	const struct pvrsgx_core_info *c = sdev->core;
+	int err;
+
+	sdev->fw.name = c->fw_name;
+	err = firmware_request_nowarn(fw, c->fw_name, sdev->base.dev);
+	if (!err || !c->fw_legacy)
+		return err;
+	err = firmware_request_nowarn(fw, c->fw_legacy, sdev->base.dev);
+	if (err)
+		return err;
+	sdev->fw.name = c->fw_legacy;
+	drm_warn(&sdev->base, "%s: deprecated name, install the file as %s\n",
+		 c->fw_legacy, c->fw_name);
+	return 0;
+}
+
 int pvrsgx_fw_init(struct pvrsgx_device *sdev)
 {
 	struct pvrsgx_fw *f = &sdev->fw;
@@ -529,10 +580,9 @@ int pvrsgx_fw_init(struct pvrsgx_device *sdev)
 	int err;
 
 	ida_init(&f->pd_slots);
-	f->name = sdev->core->fw_name;
-	err = request_firmware(&fw, f->name, sdev->base.dev);
+	err = fw_request(sdev, &fw);
 	if (err) {
-		drm_err(&sdev->base, "no microkernel: %s (%d)\n", f->name, err);
+		drm_err(&sdev->base, "no microkernel: %s (%d)\n", sdev->core->fw_name, err);
 		return err;
 	}
 	err = ukfw_load(sdev, fw);

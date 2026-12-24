@@ -101,6 +101,7 @@ the two sizes. A NULL pointer returns the size.
 | `LIMITS_GET` | RT size and samples limits, PB min/default/max in pages, largest TA kick count | capture: default PB of 0x400 pages (STATE.md 6). gap: RT limits (G14) |
 | `QUIRKS_GET` | quirk numbers, mandatory ones first, as pvr | design. The list is empty on rev 1014 until an erratum that reaches userspace is documented (G25) |
 | `HEAP_INFO_GET` | array of `drm_powervr_sgx_heap`, see section 5 | capture, section 5 |
+| `STATE_GET` | `DRM_POWERVR_SGX_STATE_RENDERED`: a render has finished since the GPU last powered up (probe, system resume). Mesa draws a warm-up clear while it's clear | hardware: an SGX545's first render after a reboot gets its first primitives' varyings wrong (#481) |
 
 ### CREATE_BO, GET_BO_MMAP_OFFSET
 

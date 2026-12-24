@@ -13,7 +13,7 @@
  * pixel.  Texel (x, y) of level l holds 37 * (l + 1) + x + y * s, a level id
  * and a texel id in one byte, so a read names the level and the texel it came
  * from; the byte formats are checked against that value, the packed 16-bit
- * ones against the same level uploaded alone (their channels are quantised,
+ * ones against the same level uploaded alone (their channels are quantized,
  * the pattern does not survive).
  *
  * A cube face's pixel-to-texel map is not the identity (the face is sampled
@@ -207,7 +207,7 @@ fill_level(uint8_t *buf, enum kind k, int s, int l, unsigned stride)
 }
 
 /* what texel i of level l must read as, for the byte formats; 0 when the
- * format is quantised and the level alone is the only rule */
+ * format is quantized and the level alone is the only rule */
 static int
 expected(const struct form *f, int l, int i, uint8_t o[4])
 {
@@ -495,7 +495,7 @@ run(const struct form *f, int cube)
             int have = expected(f, l, map[l][face][i], want);
 
             if (!have) {
-               /* a quantised format: the level alone is the rule */
+               /* a quantized format: the level alone is the rule */
                if (!memcmp(px + 4 * i, ref + 4 * i, 4))
                   continue;
                noverdict++;

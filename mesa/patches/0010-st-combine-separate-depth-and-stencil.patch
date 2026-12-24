@@ -31,7 +31,11 @@ other channel is current) and have the framebuffer state re-emitted; the next
 bind copies both attachments in again instead of using the stale resource,
 and a resolve of a stale copy is a no-op (the attachments are the newer one).
 Without that, a draw right after such a copy tests the depth or stencil from
-before it.
+before it.  glDrawPixels and glCopyPixels of stencil without
+shader_stencil_export write the stencil attachment through a CPU map
+(draw_stencil_pixels, copy_stencil_pixels), so they resolve first, for the
+part of it they don't write and for glCopyPixels's source, and mark the copy
+stale after.
 
 If the combined resource cannot be allocated, or a map for the copies fails,
 the code raises GL_OUT_OF_MEMORY and hands the driver no zsbuf (rather than
@@ -443,6 +447,60 @@ index f821ce7..a7fb872 100644
 +    * depth/stencil resource that stands in for it */
 +   st_ds_combine_note_write(st, dst_res);
  }
+diff --git a/src/mesa/state_tracker/st_cb_drawpixels.c b/src/mesa/state_tracker/st_cb_drawpixels.c
+--- a/src/mesa/state_tracker/st_cb_drawpixels.c
++++ b/src/mesa/state_tracker/st_cb_drawpixels.c
+@@ -975,6 +975,10 @@
+    else {
+       usage = PIPE_MAP_WRITE;
+    }
++
++   /* the rest of the attachment may only live in the combined depth/stencil
++    * resource */
++   st_ds_combine_resolve(st);
+ 
+    stmap = pipe_texture_map(pipe, rb->texture,
+                              rb->surface.level,
+@@ -1108,6 +1112,10 @@
+ 
+    /* unmap the stencil buffer */
+    pipe_texture_unmap(pipe, pt);
++
++   /* the write went into the attachment, not into the combined
++    * depth/stencil resource that stands in for it */
++   st_ds_combine_note_write(st, rb->texture);
+ }
+ 
+ 
+@@ -1475,6 +1483,8 @@
+ 
+    /* unmap the stencil buffer */
+    pipe_texture_unmap(pipe, ptDraw);
++
++   st_ds_combine_note_write(st_context(ctx), rbDraw->texture);
+ }
+ 
+ 
+@@ -1638,6 +1648,8 @@
+                                          blit.dst.resource->nr_storage_samples,
+                                          PIPE_BIND_RENDER_TARGET)) {
+             pipe->blit(pipe, &blit);
++            if (type != GL_COLOR)
++               st_ds_combine_note_write(st_context(ctx), rbDraw->texture);
+             return GL_TRUE;
+          }
+       }
+@@ -1676,6 +1688,10 @@
+ 
+    ST_PIPELINE_META_STATE_MASK(mask);
+    st_validate_state(st, mask);
++   /* the depth or stencil read below may only live in the combined
++    * depth/stencil resource */
++   if (type != GL_COLOR)
++      st_ds_combine_resolve(st);
+ 
+    if (blit_copy_pixels(ctx, srcx, srcy, width, height, dstx, dsty, type))
+       return;
 diff --git a/src/mesa/state_tracker/st_cb_flush.c b/src/mesa/state_tracker/st_cb_flush.c
 index 8e92ce5..2adddd7 100644
 --- a/src/mesa/state_tracker/st_cb_flush.c

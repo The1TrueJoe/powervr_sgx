@@ -20,7 +20,7 @@ clean:
 	$(MAKE) -C $(KERNELDIR) M=$(PWD) clean
 	find . -name '*.o' -o -name '*.ko' -o -name '.*.cmd' | xargs -r rm -f
 
-# Compile and summarise: which files failed, and the distinct error kinds.
+# Compile and summarize: which files failed, and the distinct error kinds.
 # The whole port is a loop over this target.
 errors:
 	@$(MAKE) -C $(KERNELDIR) M=$(PWD) modules 2>&1 | tee /tmp/build.log | tail -5 || true

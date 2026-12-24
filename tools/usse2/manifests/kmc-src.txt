@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# kmscube vertex position, stock compiler: which matrix word each product
+# takes, in the form the program is built for. The shader is gen.py's kmscube
+# family @vert kmc_mvp (gl_Position = mw * p; o0 = p;), compiled to
+# lab/kmcube/gen-o/kmc_mvp.txt (OUTDIR lab/kmcube/gen), and the label is the
+# source register number of each class 0x03 product word in turn (words 3, 4,
+# 5, 6 take 5, 6, 1, 0: the srcA pair bits 0-1, then bit 2 read from the next
+# word's source pair). One file cannot give four values of one field, so each
+# word of the multiply is its own label; the fieldmap run says which bits all
+# of them share.
+src=5  o/kmc_mvp.txt  3
+src=6  o/kmc_mvp.txt  4
+src=1  o/kmc_mvp.txt  5
+src=0  o/kmc_mvp.txt  6
