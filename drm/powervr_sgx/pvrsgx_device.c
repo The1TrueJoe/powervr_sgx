@@ -656,8 +656,10 @@ static void twod_free(struct pvrsgx_device *sdev, struct twod_test *t)
 {
 	if (t->fw_mapped)
 		pvrsgx_mmu_unmap(sdev->kernel_mmu, TWOD_WIN_FW, SGX_MMU_PAGE_SIZE);
-	if (t->client)
+	if (t->client) {
+		pvrsgx_mmu_unmap(t->client, TWOD_WIN_CLIENT, SGX_MMU_PAGE_SIZE);
 		pvrsgx_mmu_destroy(t->client);
+	}
 	if (t->cpu)
 		pvrsgx_table_unmap(t->cpu);
 	if (t->page) {
