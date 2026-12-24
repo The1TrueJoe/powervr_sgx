@@ -53,7 +53,7 @@
 'core: shared':
   - changed-files:
       - all-globs-to-any-file:
-          - '{drm/powervr_sgx,drm/shmem,drm/tools,drm/tests,drm/dkms,docs/uapi,libdrm,mesa/src,mesa/patches,mesa/tests,ukernel,tools/isa,tools/gen,tools/usc,tools/ukernel,tools/pds,tools/tex}/**'
+          - '{drm/powervr_sgx,drm/shmem,drm/tools,drm/tests,drm/dkms,docs/uapi,libdrm,mesa/src,mesa/patches,mesa/tests,ukernel,tools/isa,tools/gen,tools/usc,tools/ukernel,tools/usse,tools/pds,tools/tex}/**'
           - '!**/*sgx5[0-9][0-9]*'
           - '!**/*sgx5[0-9][0-9]*/**'
           - '!**/*5[0-9][0-9].[ch]'
@@ -86,6 +86,7 @@
       - any-glob-to-any-file:
           - 'ukernel/**'
           - 'tools/ukernel/**'
+          - 'tools/usse/**'
           - 'drm/tools/mkukfw.py'
           - 'drm/tools/ukfw_features_pin.py'
 
