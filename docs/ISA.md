@@ -400,9 +400,9 @@ values (c28 = 0x402df854, c32 = 0x3f490fdb, c35 = 0x3ea2f983, c40 =
 ### Special registers (g<n>), read back
 
 **Hardware** (2026-12-14, a CE5300 board, SGX545), no fault or reset in any
-run. The compiler's `g17colour` debug option writes a special register
+run. The compiler's `g17color` debug option writes a special register
 (`SGX_COMPILER_GREG`; `=pack` puts g17, g21, g25, g22 in bytes 0-3) as the
-colour word of every fragment instance, helpers too, or as every
+color word of every fragment instance, helpers too, or as every
 transform-feedback component of a vertex. `sgx_divloop g` draws one 64x64
 quad (1,024 2x2 quads); `sgx_divloop x` captures 1,024 points. Fragment
 g0-g45 were each read in a draw of their own, twice; the packed words three
@@ -434,7 +434,7 @@ an `l` (local) load or store is offset per instance by the hardware (hw
 A vote keyed on g17 alone would give a quarter of the quads one slot.
 
 **Instance slots** (hardware, 2026-12-14, `sgx_divloop x 1` with
-`g17colour` and `SGX_COMPILER_GREG=slot`): in a vertex program, key =
+`g17color` and `SGX_COMPILER_GREG=slot`): in a vertex program, key =
 g17 << 11 | g21 << 6 | g22 << 2 | g25 numbers the instances in flight, and
 a group's four are key & ~3 .. key | 3. Each vertex stored a token from
 this draw at 4 * key past a buffer's address (`st.a.d`), then loaded the
@@ -442,8 +442,22 @@ slot of key ^ 1 (`ld.a.d`, `wdf`): in three draws of 1,024 points, every
 vertex read its lane-mate's token from that draw, none a stale, its own or
 another's. So a store is seen by the group's other instances by the time
 they load. Our compiler's group vote (`emit_quad_vote_any`, #279) is keyed
-on it. Not run in a fragment program yet: there g21 and g22 are one value
-per quad too.
+on it.
+
+In a fragment program (hardware, a CE5300 board, 2026-12-22, kit at
+0647d97e, `SGX_COMPILER_DEBUG=fsanyloops`): the same vote, keyed the same
+way, gave every pixel its own trip count. `sgx_divloop -1 while` (a while
+loop whose count differs inside a quad, eight patterns of 64x64) had 0 of
+4,096 pixels wrong in each pattern, against 64 wrong in pattern 7 with the
+plain break; piglit `fs-discard-exit-2` passed (it fails without). Both
+ran 21 times, and 4,343 dEQP-GLES3 cases (`shaders.loops`, `.functions`,
+`.discard` and others) ran with the switch: the same results as without,
+0 job timeouts and 0 page faults throughout. It costs the loop a store, a
+load and a wait each trip: `sgx_divloop b 3000 w` (a 64x64 while of 16
+trips that every pixel runs alike, so it needs no vote) took 8.0 to
+10.0 ms a frame with the vote against 4.0 ms without, off/on/on/off on one
+boot (`glFinish` frame times come in steps of about 2 ms there). So
+fragment votes stay behind the switch.
 
 The vote faulted twice (2026-12-13 and 12-14, `sgx_divloop`'s loops with no
 bound): "job page fault at 0x00000000" (the SGX545's BIF_FAULT keeps bits
@@ -457,7 +471,8 @@ invalid instances too. **Unconfirmed**: an invalid vertex instance's o and
 pa registers aren't backed, so it stored through a garbage address. The
 compiler now keeps every value a skipinv-clear instruction of a vertex
 program touches in r (`keep_noskip_in_r`); the straight-line probe above,
-whose values were in r, never faulted.
+whose values were in r, never faulted, and neither did the fragment votes
+above (which came after it).
 
 ## Float, moves and dual issue (hw 00-06, 1b)
 
@@ -1738,7 +1753,7 @@ example after `smlsi #1, #1, #0.zyxw, #1` the next block has 0x8001 0x8001
 | 0 | `idf [drc=d path=p]` | h0 DRC, h14 path (#0/#1) | oracle; exercised by the open stack (dEQP-GLES2); idf = issue data fence (guess) |
 | 1 | `wdf [drc=d]` | h0 DRC; waits until the loads/samples that signal that DRC have written their results | oracle, corpus (after every uniform load and before the first use of a loaded or sampled register); exercised by the open stack (dEQP-GLES2) |
 | 2 | `op0xd7 #n` | n l0-3 (below 16) | oracle; unknown |
-| 3 | `emit.<t0..t3> src0, src1, src2 [n f10 f12 f13 f3_20 imm end]` | tgt h14-15 (0-3, printed t0-t3); f12 h12; f13 h13; f10 h10; l21 = f3_20; n h0-1 + h9 (0..5); h18 end; h11 nosched; imm: a 14-bit immediate (bits 0-5 in l22-27, 6-11 in h3-8, 12-13 in h22-23). The forms the vendor assembler emits for the SGX545: t0 with src0 (extension h19) + src1 (+ src2), with or without the immediate (without it, h8 is set: immediate 0x800); t2 with src0 + src1 (+ src2) and the immediate; t1 with src1 + src2; t3 with src2 only. f10 on t1 and t3, f12 on t1, t2 and t3, f13 on t1 and t2. Unused sources hold #0. In the word all three source slots exist whatever the form (src0: l14-20, bank h2, extension h19; src1, src2 generic), the text always shows all three, and `imm=` and `n=` are the raw fields (n: bits 0-1 in h0-1, bit 2 in h9) | oracle; t1 is a geometry-shader vertex emit and f13 on t1 is "emit and cut" (**unconfirmed**); target names unknown |
+| 3 | `emit.<t0..t3> src0, src1, src2 [n f10 f12 f13 f3_20 imm end]` | tgt h14-15 (0-3, printed t0-t3); f12 h12; f13 h13; f10 h10; l21 = f3_20; n h0-1 + h9 (0..5); h18 end; h11 nosched; imm: a 14-bit immediate (bits 0-5 in l22-27, 6-11 in h3-8, 12-13 in h22-23). The forms the vendor assembler emits for the SGX545: t0 with src0 (extension h19) + src1 (+ src2), with or without the immediate (without it, h8 is set: immediate 0x800); t2 with src0 + src1 (+ src2) and the immediate; t1 with src1 + src2; t3 with src2 only. f10 on t1 and t3, f12 on t1, t2 and t3, f13 on t1 and t2. Unused sources hold #0. In the word all three source slots exist whatever the form (src0: l14-20, bank h2, extension h19; src1, src2 generic), the text always shows all three, and `imm=` and `n=` are the raw fields (n: bits 0-1 in h0-1, bit 2 in h9) | oracle (forms); **hardware** (open stack): t1 is the MTE, the emit every vertex task ends with (`emit.t1 r0, #0, #0 [end f12 f10 f3_20]`) and the state task too (`emit.t1 o0`); t3 ends a vertex program's output phase; t2 starts a PDS task (§"Settled on the hardware"); t0 is the pixel-event program's emit. On a vertex task (2026-12-24, `tools/isa/hwt_gs.py`): a second t3 or t1 sends the same output slot again, so an instance gives the MTE one vertex, its last outputs; f13 on t1 or t3 locks up the TA; n = 1-5, every bit of src0's value, and imm bits 0-13 on t1 change nothing seen. The vendor assembler's "geometry vertex emit" and "emit and cut" names for t1 and f13 have no stage behind them on the paths probed (docs/GL3.md H10) |
 | 4 | `limm dst, #imm32` | dst = destination slot (l21-27, h0-1, h19); imm l0-20 (bits 0-20), h4-8 (21-25), h12-17 (26-31); a label operand encodes its absolute address (+ offset); h9-11 pred (PRED3); h23 skipinv; h22 nosched; h18 end | oracle, corpus (`limm r0, #4096` before indexed stores); **hardware** (every hwt test loads its inputs with it: 0x12345678, 0xdeadbeef exact) |
 | 5 | `lock #n` / `release #n` | l0 = 0 / 1; n l4-6 (below 8) | oracle; names guess (mutexes) |
 | 6 | `ldr dst, addr [drc=d]`, `str addr, data` | h19 = str; dst l21-27 + h7 (r/pa); addr = src2 slot whose immediate form has 14 bits (low 7 l0-6, high 7 l14-20, and the slot's immediate bank: l29 + h16); data = src1 slot; h0 DRC (ldr); h23 skipinv; h11 nosched | oracle; names guess |
@@ -2128,7 +2143,7 @@ driver runs the result), unconfirmed.
 | 0x04 | u32 | version | `0x23` (the loader rejects anything else: **unconfirmed**) | capture; hardware (A/B) |
 | 0x08 | u32 | size | size of the binary **minus 12** | capture; hardware (A/B) |
 | 0x0c | u32 | block type | 1: PC shader header, always first | capture; hardware (A/B) |
-| 0x10 | u32 | program type | 0 fragment, 1 vertex, 2 geometry (2 **unconfirmed**) | capture; hardware (A/B) |
+| 0x10 | u32 | program type | 0 fragment, 1 vertex, 2 geometry (2 **unconfirmed**; the container's own value: no hardware stage runs a geometry program, docs/GL3.md H10) | capture; hardware (A/B) |
 | 0x14 | u32 | flags A | 2: meaning unknown; 4: the finalizer then lets the color stay in pa0 in output mode 3 (**unconfirmed**); **8 = feedback split**: the compiler split the program at a feedback point; 0x10: **unconfirmed**. Corpus: 2 most texture shaders, 8 dc_* except dc_always, else 0 | capture, corpus; hardware (A/B: 2, 8); meaning of 2/4 unknown |
 | 0x18 | u32 | compile flags | the flags the GLSL compiler passes to the vendor compiler. b5 (0x20) = the driver will insert visibility feedback (**unconfirmed**); discard shaders also get b11 (0x800); b3 with dynamically indexed uniforms (ix_n, vix_*); b29/b30 vary | capture, corpus; hardware (A/B); other bits unknown |
 | 0x1c | u32 | flags B | 1 = all dc_*; 2 = the last instruction cannot take `end` (**unconfirmed**); 4 = the draw-time builder sets `phas` h13 (**unconfirmed**); 8 / 0x10: meaning **unconfirmed** (0x10: the finalizer counts one more color register); 0x20: unknown; **0x40 = no secondary update program**. The finalizer adds 0x100 when a branch is out of range (**unconfirmed**) | capture, corpus; hardware (A/B: 1, 0x40) |
@@ -2428,6 +2443,21 @@ Open: the atst8 / depthf / pcoeff operand meanings, the 0x22 iterator
 source, why lines break, and whether an unconditional discard
 (dc_always: USP header flags A 8 clear) behaves differently.
 
+### On the SGX544 (A31, 2026-12-18)
+
+The same program form discards on the SGX544, with no `pcoeff` and no depth-plane
+iteration: `phas.i #<phase 1>, #<temps/4> [wait=1]`, the keep test into p1,
+`(p1) atst8 pa0, pa0, sa3, sa4 [end]` (`f0000184 f9340406`) ending phase 0, phase 1 without
+`end`, then `phas.i #0, #0 [end wait=7]`; the draw's secondary loads sa3 = `0x0000e008`, sa4
+= 0, and the ISPA pass type is 4 ([usse2-isa.md](porting/cores/usse2-isa.md), "Control flow
+from the compiler"). On the SGX544
+the render also has to be set up as the stock driver's: its pixel-event program's third
+path (neither cc3 nor cc4) must start a task that only ends (`phas.i #0, #0 [end wait=7]`,
+0 temporaries) with data word 6 = 0 and its DOUTU's third word from src2 row 1. With the
+transfer's form (a second end-of-tile store there) the punch-through render timed out on
+both cores after each core's first tile; with the render's form it completes and kills
+exactly the left half (**hardware**, the same section).
+
 ## What a compiler needs
 
 A summary for a backend (a future Mesa gallium driver). Everything here is
@@ -2523,7 +2553,7 @@ backed above; this section only collects it.
   predicate says. With each pixel running a loop n(x, y) times, every pixel
   of a quad ran the loop as many times as the pixel at even x, odd y in
   `gl_FragCoord` (a pbuffer surface), more or fewer than its own n.
-  Neighbouring quads never mix: n alternating every 8 columns or every 4
+  Neighboring quads never mix: n alternating every 8 columns or every 4
   rows came out right. That pixel is also the one the derivatives start
   from (below). The `for` and the break-in-the-middle forms behave the
   same. Earlier (2026-11-26, piglit `arb_texture_buffer_range-ranges`) an
@@ -2587,13 +2617,13 @@ backed above; this section only collects it.
     phase 0 = `phas.i #phase1, #t [wait=1]`, then `pcoeff` when the program
     also discards, otherwise `mov pa0, pa0 [skipinv rcnt]` in its place (as
     the vendor driver's points path); the shader up to the feedback nop;
-    `depthf` [end] there; phase 1 = the colour out and `phas.i #0, #0 [end]`.
+    `depthf` [end] there; phase 1 = the color out and `phas.i #0, #0 [end]`.
     The draw's ISPA pass type is 5 for triangles too; sa3/sa4 hold the same
     depth words as a discard's atst8 (STATE.md "Alpha test (ES1)").
   - **H10** (a CE5300 board, `mesa/tests/sgx_fragdepth.c`): a 128×64 FBO
     with 24-bit depth; a full quad at depth 0.5 writes gl_FragDepth =
     x / 128 (from gl_FragCoord, or from a varying), depth test ALWAYS,
-    green; a second quad at 0.5 with LESS, red. Read back colour and depth
+    green; a second quad at 0.5 with LESS, red. Read back color and depth
     (ZLS). Without depthf every pixel stores 0.5 and the red quad covers
     nothing. With it all three cases are exact, 8064 of 8064 pixels each
     (the middle two columns left out), worst depth error 0: the ramp left of
@@ -2603,11 +2633,11 @@ backed above; this section only collects it.
     `early-z` and the `depthstencil-default_fb-copypixels` and
     `-drawpixels-float-and-ushort` tests at 1, 2 and 4 samples all pass
     (they failed without it); no GPU resets.
-  - The clamp runs before the colour is written: the colour may be packed
+  - The clamp runs before the color is written: the color may be packed
     over an input the depth reads (pa0), so depth_pa is past every register
-    the colour can take, `max(inputs, 1) + 1`.
+    the color can take, `max(inputs, 1) + 1`.
   - The test: piglit `glsl-1.10-fragdepth` and `glsl-bug-22603` (a shader
-    depth against a depth-tested second draw, read back as colour); the
+    depth against a depth-tested second draw, read back as color); the
     `*-copypixels` / `*-drawpixels` depth tests also need depth loaded and
     stored between renders (ZLS), so they test both.
 - **Derivatives** (corpus c3 dsx, dsy, fwidth): `fdsx d, x, x` / `fdsy d,
@@ -2640,22 +2670,22 @@ backed above; this section only collects it.
   neither, so no derivative reads it.
 - **Logic ops** (GL 1.1 `glLogicOp`; piglit `gl-1.0-logicop`, 16 subtests,
   `gl-1.1-xor`, `gl-1.1-xor-copypixels`): there is no fixed-function logic
-  op, as there is no blender. Like blending they are code after the colour,
-  in a translucent pass where o0 starts as the tile's colour (STATE.md
+  op, as there is no blender. Like blending they are code after the color,
+  in a translucent pass where o0 starts as the tile's color (STATE.md
   "Blending and the color mask are shader code"), on the packed BGRA8 word.
   The bitwise class has and, or and xor with src2 optionally inverted
   (`.inv` on the mnemonic; src1 takes no modifier), each **hardware**
   (hwt_p7 `bit_*`, `and.inv #1`), and an immediate src2 is inverted too.
-  With S = pa<c> (the colour) and D = o0:
+  With S = pa<c> (the color) and D = o0:
 
   | GL | code |
   |---|---|
   | CLEAR | `and o0, o0, #0` |
   | AND | `and o0, pa<c>, o0` |
   | AND_REVERSE (S & ~D) | `and.inv o0, pa<c>, o0` |
-  | COPY | nothing (the plain colour write) |
+  | COPY | nothing (the plain color write) |
   | AND_INVERTED (~S & D) | `and.inv o0, o0, pa<c>` |
-  | NOOP | `mov o0, o0` (or write nothing: colour mask 0) |
+  | NOOP | `mov o0, o0` (or write nothing: color mask 0) |
   | XOR | `xor o0, pa<c>, o0` |
   | OR | `or o0, pa<c>, o0` |
   | NOR | `or r, pa<c>, o0`; `xor.inv o0, r, #0` |
@@ -2673,8 +2703,8 @@ backed above; this section only collects it.
   op may write o0 (its dst slot takes o: oracle) and read the tile there in
   a translucent pass as sop2 does: **guess**, to be confirmed by a DDK ES1
   capture with `glLogicOp` (`tools/probe/probe1.c` PROBE_LOGICOP) or by the
-  piglit tests on the open driver. With a colour mask the logic op goes
-  first, then the masked move. Only for unsigned normalized colour buffers
+  piglit tests on the open driver. With a color mask the logic op goes
+  first, then the masked move. Only for unsigned normalized color buffers
   (GL ignores the logic op for float ones).
 - **User clip planes** are clipped by the TA (STATE.md "Clip planes, shading,
   polygon and line state": capture `cp1`, `cp2`, `cp6`). For plane n the DDK's
@@ -2817,6 +2847,113 @@ backed above; this section only collects it.
 - Vertex texture fetch is always a USSE `smp` with LOD (c48 = 0.0 for
   `texture2D`).
 
+## USSE2 (SGX544)
+
+The SGX544, and the SGX543 and SGX554 after it, run USSE2. It is a different instruction set
+from the SGX545's, though many classes keep its encoding. This section is the summary: what
+carries over, what changes, and how each encoding is known. The word-by-word evidence is
+[docs/porting/cores/usse2-isa.md](porting/cores/usse2-isa.md), the USSE2 fact sheet. Mesa's
+USSE2 description (`sgx2.xml`, with its assembler and disassembler) and the SGX544 microkernel
+are written from it; they come to this tree in later pull requests. Its section names are
+given below as "§name". The bit names, the operand slots and the text notation are this
+page's.
+
+### How the USSE2 facts are established
+
+The fact sheet's tags map to [CLEANROOM.md](CLEANROOM.md)'s like this:
+
+| Fact sheet | CLEANROOM | What it means for USSE2 |
+|---|---|---|
+| **corpus**, **rewrite** | `oracle` | The SGX544's own shader compiler (DDK 1.9, from the A31 tablet's Android) runs on a PC under `qemu-arm` as a black box (the harness, `tools/usse2`, comes with the ISA tools). We write the shaders, record the finished words, and compare two shaders that differ in one thing. **rewrite**: a UniFlex program edited before the compiler finishes it, for ops GLSL ES 1.00 can't express (the bitwise ops). |
+| **usse1-fit** | `oracle` | The SGX545's field is in the same place, and every USSE2 word of the class decodes with the SGX545 tables, with no unexplained bit and operands that fit the shader. It settles where a field is. Its meaning stays the SGX545's until hardware confirms it. |
+| fieldmap runs (the harness's `fieldmap.sh`) | `oracle` | One field swept across its values through the compiler, with every word decoded. |
+| **hardware**, **C** with a date | `hardware` | Run on the A31's SGX544MP2. Most of these runs are EDM tasks (debugfs `edm_task`) or a pixel task of the `--copy` blit that writes `o0`. Each result is read back on all 4096 pixels. |
+| **O**, the stock driver's uploaded programs | `capture` | The vendor driver's programs and state, read from its copies in memory while it ran (for example §"The jellyfish program as the stock driver uploads it"). Fields and counts only. |
+| **probable**, **inferred**, **guess**, **open** | (none) | Not yet a fact. Shipping code may rely on one only where it is marked as such (a guessed word, such as `end_guess` below). |
+
+A fact sheet heading's tag is that section's latest kind of evidence. The tag on each field
+in the body is the one that counts: some sections dated **C** still hold oracle-only fields.
+
+### The word and the classes
+
+The word is 64 bits, stored low word first, with the class in h27-31 (corpus). Per class:
+
+| Class | SGX545 (USSE1) | On USSE2 | Encoding | How known |
+|---|---|---|---|---|
+| 0x00 | fmad | `fma`: `a*b+c` (add and mul as forms of it) over one register **pair**, two lanes a word, so a vec4 is two words | re-encoded | oracle; hardware for the operand pairs, the lanes and the high bits (§"fma on hardware", §"The fma's high bits") |
+| 0x01 | scalar functions | two-source float ops | re-encoded | oracle; hardware for the ops listed under "What is settled enough to describe" (§"Ops on hardware") |
+| 0x02 | dot products | F16 arithmetic, two lanes a word | re-encoded | oracle (§"F16 arithmetic") |
+| 0x03 | min/max | dot products; widths 2 and 6 are the float add and multiply into internal registers | re-encoded | hardware (§"The dot products on hardware", §"Class 0x03 widths 2 and 6 on the tablet"); the operand fields oracle |
+| 0x05 | moves | the if-converted select | re-encoded | hardware for the mask register and its numbering (§"0x05: select"); the rewritten form is open |
+| 0x06 | fmad16 | scalar functions | decodes, meaning re-read | oracle |
+| 0x07 | efo | vector moves and the vertex `?:` select | re-encoded | oracle (§"0x07: vector moves", §"0x07: the `?:` select") |
+| 0x08 | pck | conversions, lane renames and the color pack (float to 8-bit unorm) | re-encoded | hardware for the pack's conversion and lane order (§"0x08: conversions and the color pack") |
+| 0x09, 0x0f | test, testmask | compares | SGX545's | usse1-fit; hardware for the predicate write, `(p0)` guards and register numbering |
+| 0x0a-0x0d | bitwise | the bitwise ops; `or d, s, #0` is the scalar move | SGX545's, with h12-15 a repeat count | usse1-fit; hardware for the immediate forms |
+| 0x10-0x12, 0x18, 0x19 | sop2, sop3, sopwm, dot3/4, fpma | lowp (C10) math | SGX545's | usse1-fit (§"The lowp classes") |
+| 0x14, 0x15, 0x1a | ima16, imae, ima32 | index and address arithmetic | SGX545's | usse1-fit; hardware for `imae` (§"Integer ops on hardware") |
+| 0x1c | smp | texture reads, dependent and in vertex programs | SGX545's layout, register fields count pairs | usse1-fit; hardware for the return format, wrap and the read's placement (§"0x1c on hardware ...") |
+| 0x1d, 0x1e | ld, st | memory | SGX545's, with size 3 | hardware (§"Settled on the hardware") |
+| 0x1f | special | nop, br, ba, lapc, limm, wdf, smlsi, emit, ldr/str | SGX545's, with 20-bit branch targets | hardware (§"Settled on the hardware") |
+
+### What differs from USSE1
+
+Each item is **hardware** unless it says otherwise:
+
+- **h18 ends the program** in `nop`. Without it the USSE fetches past the end of the program
+  and faults. Where the SGX545 has `end` at h18 in other classes, it is `end_guess` until a
+  test settles it.
+- **Branch targets are 20 bits** (l0-19). They are relative to the branch and sign-extended
+  from bit 19. Forward and backward branches, call (`br [link]`) and return (`lapc`) all
+  work. Whether `ba #n` counts from the code window or from the program start is open.
+- **Load and store addresses: h21 (`moe`) decides.** Without it the address is base + 4·(i + 1),
+  the SGX545 rule. With it the address is base + 4·i. Size 3 (`.q`) loads 64 bits into two
+  consecutive registers, and the offset unit is the access size.
+- **Register fields count pairs in the float classes** (field n is r(2n)), and single
+  registers in the integer and bitwise classes. In test and testmask, the op and the bank
+  decide which: a float test counts pairs and compares lane 0 only, while an integer or
+  bitwise test counts single registers. The pack's destination counts single registers.
+  Fields 124-127 are the internal registers in either numbering. The full table is
+  §"Register numbering by class".
+- **The bitwise classes' h12-15 is a repeat count** (components - 1), with h21 never set.
+  This is corpus evidence. test's h12-15 had no effect on a scalar integer test.
+- **`limm` loads all 32 bits**, bits 27-29 and 31 included.
+- **`imae d, a, #1, b`** without `t2=u32` adds b's low 16 bits, zero-extended, so adding
+  0xffffffff doesn't subtract.
+- **`ldr` and `str` (immediate) read and write core registers.** `ldr`'s destination counts
+  pairs and `str`'s source single registers. b29 of the low word is set in every form tried,
+  and its meaning is unknown.
+- **`emit`** (`00c00082 fb20b108`) starts the task a PDS program describes. Bit 24 of its
+  control word limits that task to ten memory operations. Its bits 8-12 must be nonzero, and
+  what else they mean is open. An event task also needs `00000000 fa440700` after the
+  `emit` and before its end, or the core starts no further event task until a reset. What
+  that word is remains open; it is named by its bits.
+- **gl_FrontFacing is special register g16**, bit 0 (oracle, §"gl_FrontFacing").
+
+### What is settled enough to describe, and what is still open
+
+Settled enough for an ISA description (the next pull request's `sgx2.xml`):
+
+- the kept classes, as `sgx.xml` does with the differences above;
+- the float forms the fact sheet settles: fma (0x00), the two-source ops (0x01: add, sub,
+  mul, min, max, the derivatives), the dot products (0x03), the select (0x05), the scalar
+  functions (0x06: rcp, rsq, log2, exp2) and the vector moves and pack;
+- `smp` (0x1c), `smlsi`, `phas`, `fa440700`, and `atst8`, the discard's kill.
+
+A field the fact sheet has no meaning for is named by its bits. Classes 0x02, 0x04, 0x0e,
+0x13, 0x16, 0x17 and 0x1b are not settled enough to describe: a disassembler should print
+them as raw words.
+
+Open, with the test that would settle each, in the fact sheet's §"Still unknown, for the
+microkernel" and in the open items of each class section:
+
+- `emit`'s control bits 8-12 and r4;
+- `fa440700`;
+- `setl`, `savl` and `ba`'s base;
+- test's h12-15 for float and vector tests;
+- the 0x05 select as rewritten;
+- how pa, sa and the other banks number under each class.
+
 ## Gaps
 
 Facts above tagged **unconfirmed**, each with the hardware test or capture that would
@@ -2850,7 +2987,7 @@ vendor driver; the open stack doesn't use the container.
 ### smp, ld/st and the special class
 
 - hw 1d: eld: size 0 = dword, 1 = quad (what each size loads) → hwt eld.d / eld.q from a known buffer, count the registers written.
-- hw 1f: emit: t1 is a geometry-shader vertex emit and its f13 is "emit and cut" → capture of a vendor program using emit.t1, or a hwt draw on a core that runs geometry; low priority on the SGX545 (GLES2 has no geometry stage).
+- hw 1f: emit's f13 on a vertex task locks up the TA, and n, src0's value and imm show no effect there (2026-12-24, `tools/isa/hwt_gs.py`); what they do on another target or task (a pixel-event or state task) → hwt draws of those tasks with each field set. The "geometry" reading of t1 is settled: t1 is the MTE (docs/GL3.md H10).
 - Open questions: br/ba h10 (f1_22) and op0xd7's limit are tied to the same core feature → hwt br with h10 set vs clear, and op0xd7 n sweep, looking for any behavior difference.
 
 ### Phases, discard, constants and vertex shaders
@@ -2901,7 +3038,7 @@ vendor driver; the open stack doesn't use the container.
 - The texture-sample sequence: LOD reads (gradient operand layout: done, `hwt_grad.py`, above).
 - The texture-sample sequence: vertex texture fetch with LOD c48 and skipinv → hwt or open-stack vertex texture test on the CE5300 board.
 - Header: version other than 0x23 rejected → A/B: version 0x22.
-- Header: program type 2 = geometry → none on GLES2; leave unsupported.
+- Header: program type 2 = geometry → none on GLES2, and no hardware stage found to run one (docs/GL3.md H10); leave unsupported.
 - Header: flags A 4 (color may stay in pa0 in output mode 3) and 0x10 → A/B: set each and capture the finalized program.
 - Header: compile flags b5 = the driver inserts visibility feedback → A/B: a discard shader without b5, capture the finalized program.
 - Header: flags B 2 (last instruction cannot take `end`), 4 (draw-time `phas` h13), 8 / 0x10 (one more color register), finalizer's 0x100 on an out-of-range branch → A/B: toggle each and capture the finalized program and phas words.

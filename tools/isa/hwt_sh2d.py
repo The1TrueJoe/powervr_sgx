@@ -2,7 +2,7 @@
 
 Hardware, not compiler: a 16x16 depth texture stored as the DDK stores it
 (TEX.md 15: F32 texels, T0 00060e00, T1 d200f00f, T3 00800800), sampled with
-an F32 coordinate at the centre and a reference swept to +/- 1 ulp of the
+an F32 coordinate at the center and a reference swept to +/- 1 ulp of the
 stored texel, with every compare function in T3 b29-31.  o0 is the compare
 result's raw F32 word.  Controls: a plain smp (must read the texel), NEVER
 and ALWAYS (must read 0 and 1), plus references far below/above.

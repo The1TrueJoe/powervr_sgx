@@ -73,10 +73,14 @@ What to check per core, roughly in the order it bites:
 
 ## 2. A USSE2 core: establish the encoding from scratch
 
-The SGX543, SGX544 and SGX554 use USSE2, a different encoding. This project has
-established nothing about it. Treat everything, the 64-bit word included, as a
-hypothesis until a hardware test says otherwise. The overall model is likely to carry
-over (banks, PDS-fed attributes, predicates, repeats); the bits are not.
+The SGX543, SGX544 and SGX554 use USSE2, a different encoding. What is established for
+the SGX544, from its stock compiler's words for our own shaders and from tests on an
+Allwinner A31, is in [cores/usse2-isa.md](cores/usse2-isa.md), and summarized in
+[ISA.md](../ISA.md) "USSE2 (SGX544)": the integer, memory, test and special classes keep
+the SGX545's layout, the float and vector classes don't. For another USSE2 core, treat
+that page as a hypothesis until a hardware test says otherwise. The overall model is
+likely to carry over (banks, PDS-fed attributes, predicates, repeats); the bits may not.
+The steps below are how the SGX544's encoding was established.
 
 1. **Bring up the instrument.** You need a frame you can replay and a pixel program you
    can replace (see "What you need first").

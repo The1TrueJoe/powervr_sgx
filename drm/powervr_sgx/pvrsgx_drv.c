@@ -170,6 +170,16 @@ static int pvrsgx_ioctl_dev_query(struct drm_device *drm, void *data, struct drm
 			c.transfer_exts &= ~BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_ZLS);
 		return query_put(ptr, &args->size, &c, sizeof(c));
 	}
+	case DRM_POWERVR_SGX_DEV_QUERY_STATE_GET: {
+		struct drm_powervr_sgx_dev_query_state st = {};
+		unsigned long flags;
+
+		spin_lock_irqsave(&sdev->fence_lock, flags);
+		if (sdev->renders_done != sdev->renders_at_power_up)
+			st.flags |= DRM_POWERVR_SGX_STATE_RENDERED;
+		spin_unlock_irqrestore(&sdev->fence_lock, flags);
+		return query_put(ptr, &args->size, &st, sizeof(st));
+	}
 	default:
 		return -EINVAL;
 	}
@@ -301,13 +311,17 @@ int pvrsgx_probe_common(struct pvrsgx_device *sdev)
 	/* Runtime PM is set up before userspace can reach the device. */
 	pvrsgx_power_init(sdev);
 	err = drm_dev_register(&sdev->base, 0);
-	if (err)
+	if (err) {
 		hw_stop(sdev);
-	return err;
+		return err;
+	}
+	pvrsgx_device_prewarm(sdev);
+	return 0;
 }
 
 void pvrsgx_remove_common(struct pvrsgx_device *sdev)
 {
+	cancel_work_sync(&sdev->prewarm_work);
 	/* No new ioctl, and the running ones done, before the hardware goes. */
 	drm_dev_unplug(&sdev->base);
 	hw_stop(sdev);
@@ -324,6 +338,7 @@ void pvrsgx_shutdown_common(struct pvrsgx_device *sdev)
 
 	if (!sdev)
 		return;
+	cancel_work_sync(&sdev->prewarm_work);
 	active = pm_runtime_get_if_active(sdev->base.dev);
 	pvrsgx_job_unplug(sdev);
 	if (active > 0)
@@ -473,6 +488,7 @@ static int __init pvrsgx_init(void)
 {
 	int err;
 
+	pvrsgx_bo_pool_default();
 	pvrsgx_put_wq = alloc_workqueue("powervr_sgx_put", WQ_UNBOUND, 0);
 	if (!pvrsgx_put_wq)
 		return -ENOMEM;

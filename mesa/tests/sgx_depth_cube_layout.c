@@ -53,8 +53,13 @@ main(void)
       {"depth POT cube chain", PIPE_TEXTURE_CUBE, true, true, false, true},
       {"depth POT 2D chain", PIPE_TEXTURE_2D, true, true, false, true},
       {"depth POT array chain", PIPE_TEXTURE_2D_ARRAY, true, true, false, true},
+      {"depth POT 1D chain", PIPE_TEXTURE_1D, true, true, false, true},
+      {"depth POT 1D array chain", PIPE_TEXTURE_1D_ARRAY, true, true, false, true},
+      {"1D chain host_tiled", PIPE_TEXTURE_1D, true, true, true, false},
       {"depth POT 3D (no chain)", PIPE_TEXTURE_3D, true, true, false, false},
-      {"short chain", PIPE_TEXTURE_CUBE, false, true, false, false},
+      /* a cube's words read twiddled, at any level count */
+      {"short chain cube", PIPE_TEXTURE_CUBE, false, true, false, true},
+      {"short chain 2D", PIPE_TEXTURE_2D, false, true, false, false},
       {"NPOT (not twiddled)", PIPE_TEXTURE_CUBE, true, false, false, false},
       {"cube chain host_tiled", PIPE_TEXTURE_CUBE, true, true, true, false},
    };
@@ -65,6 +70,23 @@ main(void)
              ch[i].n, ch[i].t, ch[i].full, ch[i].tw, ch[i].ht, got,
              ch[i].want);
       if (got != ch[i].want)
+         fails++;
+   }
+
+   /* which levels count as the full chain: a cube's base level alone too */
+   struct { const char *n; unsigned t, last, top; bool want; } fc[] = {
+      {"cube 256 one level", PIPE_TEXTURE_CUBE, 0, 8, true},
+      {"cube 256 full chain", PIPE_TEXTURE_CUBE, 8, 8, true},
+      {"cube 256 short chain", PIPE_TEXTURE_CUBE, 3, 8, false},
+      {"2D 256 one level", PIPE_TEXTURE_2D, 0, 8, false},
+      {"2D 256 full chain", PIPE_TEXTURE_2D, 8, 8, true},
+      {"array 256 one level", PIPE_TEXTURE_2D_ARRAY, 0, 8, false},
+   };
+   for (unsigned i = 0; i < sizeof(fc) / sizeof(fc[0]); i++) {
+      bool got = sgx_tex_depth_full_chain(fc[i].t, fc[i].last, fc[i].top);
+      printf("%-28s target=%u last=%u top=%u -> full=%d (want %d)\n",
+             fc[i].n, fc[i].t, fc[i].last, fc[i].top, got, fc[i].want);
+      if (got != fc[i].want)
          fails++;
    }
 

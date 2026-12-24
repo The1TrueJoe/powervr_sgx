@@ -145,7 +145,7 @@ quad(void)
    glDrawArrays(GL_TRIANGLES, 0, 6);
 }
 
-/* layer l's colour */
+/* layer l's color */
 static void
 lc(int l, unsigned char *c)
 {
@@ -616,7 +616,7 @@ main(void)
    }
 
    /* 14 an sRGB array with LINEAR: GL decodes before it filters, so the
-    * program takes four taps at the texels' centres and mixes them
+    * program takes four taps at the texels' centers and mixes them
     * (lower_srgb_filter), of the one layer the sample names */
    {
       GLuint t14, p14;

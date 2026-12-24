@@ -28,7 +28,7 @@ stays the SGXMKIF build-options and struct-size checks.
 ## Checks
 
 - `test_emu.py`: `init` now also asserts the version word; `transfer
-  completion` now asserts the destination sync is signalled and the ctx
+  completion` now asserts the destination sync is signaled and the ctx
   in-flight fields clear. All 5 checks OK.
 - `test_commands.py` OK; `run_ours.py` fake/v1/v2/xfer/xfer-rect still MATCH
   (the kick-phase registers are unchanged).

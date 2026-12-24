@@ -12,15 +12,15 @@
  *
  *   depth    a plane, window depth 0.05 + 0.9 * (Y - 0.5 + X / w) / h at
  *            window position (X, Y), written with GL_ALWAYS: at a pixel's
- *            centre the row is the integer part of the depth's scaled value
+ *            center the row is the integer part of the depth's scaled value
  *            and (X / w) the fraction, so every
  *            stored float gives back the position it was computed at (a
- *            pixel's centre at 1x, a sample's position at 4x)
+ *            pixel's center at 1x, a sample's position at 4x)
  *   stencil  8x8 blocks, block (bx, by) set to bx << 4 | by (GL_REPLACE)
  *
  * at 96x64 and 120x72 (padded to 128x80: neither a whole number of 32x16
  * tiles), with GL_DEPTH_COMPONENT24 and GL_DEPTH24_STENCIL8, at 1 and 4
- * samples, then GL_DEPTH_COMPONENT16 once, and once with no colour buffer (a
+ * samples, then GL_DEPTH_COMPONENT16 once, and once with no color buffer (a
  * depth-only framebuffer).  docs/TEX.md section 7 has the depth order from
  * window captures; this checks it for FBOs, 16-bit depth and the stencil.  One
  * glFinish a case, so one ZLS dump a case, in the order printed.
@@ -90,7 +90,7 @@ G(glReadBuffer);
 static int failures;
 
 static void
-run(int w, int h, GLenum fmt, int samples, int colour)
+run(int w, int h, GLenum fmt, int samples, int color)
 {
    GLuint f, rb[2];
    int stencil = fmt == GL_DEPTH24_STENCIL8;
@@ -105,7 +105,7 @@ run(int w, int h, GLenum fmt, int samples, int colour)
    glGenFramebuffers_(1, &f);
    glBindFramebuffer_(GL_FRAMEBUFFER, f);
    glGenRenderbuffers_(2, rb);
-   if (colour) {
+   if (color) {
       glBindRenderbuffer_(GL_RENDERBUFFER, rb[0]);
       glRenderbufferStorageMultisample_(GL_RENDERBUFFER, samples, GL_RGBA8, w,
                                         h);
@@ -128,7 +128,7 @@ run(int w, int h, GLenum fmt, int samples, int colour)
           stencil ? "Z24_UNORM_S8_UINT"
           : fmt == GL_DEPTH_COMPONENT16 ? "Z16_UNORM" : "Z24X8_UNORM",
           samples ? samples : 1,
-          colour ? "colour" : "depth-only",
+          color ? "color" : "depth-only",
           st == GL_FRAMEBUFFER_COMPLETE ? "complete" : "INCOMPLETE");
    if (st != GL_FRAMEBUFFER_COMPLETE) {
       failures++;

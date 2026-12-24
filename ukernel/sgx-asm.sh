@@ -3,9 +3,11 @@
 # Copyright © 2026 Joseph Telaak
 #
 # Build the sgx-asm host tool ukernel/build.py assembles with (from
-# mesa/src/sgx/isa's sgx.xml, without a Mesa build):
+# mesa/src/sgx/isa's sgx.xml, without a Mesa build), and the USSE2 (SGX544)
+# pair from sgx2.xml:
 #
-#   sh ukernel/sgx-asm.sh DIR      -> DIR/sgx-asm, DIR/sgx-disasm
+#   sh ukernel/sgx-asm.sh DIR      -> DIR/sgx-asm, DIR/sgx-disasm,
+#                                     DIR/sgx2-asm, DIR/sgx2-disasm
 #
 # Needs python3 with mako and a C compiler. SGX_MESA_TREE points at an unpacked
 # Mesa release of mesa/VERSION; otherwise the release is downloaded into DIR.
@@ -23,5 +25,6 @@ if [ -z "$T" ]; then
 fi
 bash "$R/mesa/tests/isa-standalone/standalone.sh" "$T" "$D/build" >"$D/build.log" 2>&1 ||
 	{ tail -30 "$D/build.log" >&2; exit 1; }
-cp "$D/build/sgx-asm" "$D/build/sgx-disasm" "$D/"
+cp "$D/build/sgx-asm" "$D/build/sgx-disasm" "$D/build/sgx2-asm" \
+   "$D/build/sgx2-disasm" "$D/"
 echo "$D/sgx-asm"

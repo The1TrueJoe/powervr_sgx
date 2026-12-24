@@ -29,7 +29,8 @@ part of a known core is only a new `struct pvrsgx_core_info`.
 | `family.init_regs` | init script part 2 | [SRVINIT.md](../SRVINIT.md), "Init scripts"; captured from a working boot |
 | `info.core_rev` | expected `CORE_REVISION` | read back on the hardware |
 | `info.clock_hz` | core clock, for the microkernel's timer | the platform's clock tree; the order of magnitude is enough |
-| `info.fw_name` | `powervr_sgx/sgx<core>_ukernel.bin` | the open microkernel built for the core ([UKERNEL.md 4a](../UKERNEL.md#4a-the-firmware-file)) |
+| `info.fw_name` | `powervr_sgx/sgx<core>.usse` | the open microkernel built for the core ([USSE-FORMAT.md](../USSE-FORMAT.md#file-names)) |
+| `info.fw_legacy` | `powervr_sgx/sgx<core>_ukernel.bin` | its deprecated name, tried second; a new core leaves it unset |
 
 The driver refuses a core whose family is missing, lacks a required feature, or has
 fewer than 32 address bits, before it writes a register. `KUnit powervr_sgx_core` checks

@@ -65,9 +65,9 @@ export type Level = 1 | 2 | 3 | 4;
 export const LEVELS: Record<Level, string> = { 1: 'wanted', 2: 'bring-up', 3: 'works', 4: 'supported' };
 
 function levelOf(status: string): Level {
-	const s = plainMd(status).toLowerCase();
+	const s = plainMd(status).toLowerCase().replace(/^[^a-z]+/, '');
 	if (s.startsWith('supported')) return 4;
-	if (s.startsWith('works')) return 3;
+	if (s.startsWith('works') || s.startsWith('experimental')) return 3;
 	if (s.startsWith('in bring-up') || s.startsWith('bring-up')) return 2;
 	return 1;
 }
@@ -86,15 +86,55 @@ export function gpuTable(): GpuRow[] {
 	const [, ...rows] = tableUnder('README.md', 'What works');
 	return rows.map(([gpu, hardware, status]) => {
 		const level = levelOf(status);
-		const note = status.replace(/^\*\*[^*]+\*\*[.:,]?\s*/, '');
-		return { gpu, hardware, status, level, label: LEVELS[level], note };
+		const note = status.replace(/^[^*]*\*\*[^*]+\*\*[.:,]?\s*/, '');
+		// the status's own bold word (Supported, Works, Experimental, In bring-up, Not started)
+		const word = status.match(/\*\*([^*]+?)[.:,]?\*\*/)?.[1].toLowerCase();
+		return { gpu, hardware, status, level, label: word ?? LEVELS[level], note };
 	});
+}
+
+export interface CoreRow {
+	core: string;
+	platforms: string;
+	tier: string;
+	level: Level;
+	note: string;
+}
+
+const TIER_LEVEL: Record<string, Level> = { supported: 4, experimental: 3, 'bring-up': 2, wanted: 1 };
+
+/** docs/data/cores.json, the one list of cores, chips and families (docs/CORES.md). */
+export function coresData(): any {
+	return JSON.parse(read('docs/data/cores.json'));
+}
+
+/** Every core with its tier, from docs/data/cores.json. */
+export function coresTable(): CoreRow[] {
+	const d = coresData();
+	return d.cores.map((c: any) => ({
+		core: c.name,
+		platforms:
+			c.platforms ??
+			d.chips
+				.filter((ch: any) => ch.core === c.id)
+				.map((ch: any) => ch.name)
+				.join(', '),
+		tier: c.tier,
+		level: TIER_LEVEL[c.tier] ?? 1,
+		note: c.mesa ?? '',
+	}));
 }
 
 /** README.md's "Games" table. */
 export function gamesTable(): { game: string; result: string }[] {
 	const [, ...rows] = tableUnder('README.md', 'Games');
 	return rows.map(([game, result]) => ({ game, result }));
+}
+
+/** README.md's "Conformance" table: the suites and their pass and fail counts. */
+export function conformanceTable(): { suite: string; passed: string; failed: string }[] {
+	const [, ...rows] = tableUnder('README.md', 'Conformance');
+	return rows.map(([suite, passed, failed]) => ({ suite, passed, failed }));
 }
 
 /** README.md's "Results" table: [what, this driver, Intel's driver]. */
@@ -126,7 +166,7 @@ export function aptCommands() {
 	return {
 		key: pick(/^sudo curl -fsSLo \/usr\/share\/keyrings\/powervr-sgx\.gpg \S+$/m, 'key'),
 		source: pick(/^printf 'Types: deb.*powervr-sgx\.sources$/m, 'sources'),
-		install: pick(/^sudo apt install linux-image-\S+ sgx545-firmware mesa-sgx$/m, 'install'),
+		install: pick(/^sudo apt install powervr-sgx$/m, 'install'),
 		fingerprint: fpr,
 	};
 }

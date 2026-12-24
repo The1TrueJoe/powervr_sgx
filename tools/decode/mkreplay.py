@@ -5,7 +5,7 @@
 Authoring the frame instead of copying it (addresses default to the probe's
 ref.bin capture; see docs/NOTES.md):
     --verts x0,y0,x1,y1,x2,y2   triangle positions (clip space), as floats
-    --clear r,g,b,a             clear colour (0..1), the background object's ARGB8888
+    --clear r,g,b,a             clear color (0..1), the background object's ARGB8888
     --color r,g,b,a             the fragment uniform c, as FP16 pairs
     --usse VA:'insn; insn'      USSE instructions assembled by tools/isa/asm.py
     --poke VA:word,word         raw words
@@ -370,7 +370,7 @@ def overrides(a):
         r, g, b, al = floats(a.clear, 4)
         argb = u8(al) << 24 | u8(r) << 16 | u8(g) << 8 | u8(b)
         for i in range(3):
-            out.append((a.vb + 0x10 * i + 0xc, [argb], f"clear vertex {i} colour {a.clear}"))
+            out.append((a.vb + 0x10 * i + 0xc, [argb], f"clear vertex {i} color {a.clear}"))
     if a.color:
         r, g, b, al = floats(a.color, 4)
         out.append((a.uniform, [f16(r) | f16(g) << 16, f16(b) | f16(al) << 16], f"uniform c = {a.color}"))

@@ -155,6 +155,15 @@ Coherency is not established (UAPI.md G19). Tables and kernel memory are write-c
 in every CPU mapping (`set_pages_array_wc`), shmem objects are mapped write-combined, and
 every kick is preceded by a write barrier.
 
+On x86, changing a page's caching is slow (a flush on every CPU), so freed write-combined
+pages stay in a driver pool for the next object or kernel memory. The module parameter
+`bo_pool_mb` (writable in `/sys/module/powervr_sgx/parameters/`) caps the pool at 8 MiB
+plus that many MiB; it defaults to 1/32 of RAM, at most 64. Writing a smaller value gives
+the pages past it back at once, and 0 keeps only the 8 MiB and backs new objects with
+shmem instead. A shrinker returns idle pages under memory pressure, and debugfs `status`
+shows the `pool:` count. When you measure memory, note that `drop_caches` 2 or 3 runs
+every shrinker and so empties the pool too; 1 drops only the page cache.
+
 `VM_UNMAP` clears the entries, asks the next kernel CCB command to invalidate the BIF's
 directory and table caches (`ui32CacheControl`), and waits for every job submitted to the
 VM so far before it lets go of the pages.

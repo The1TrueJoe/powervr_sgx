@@ -3,7 +3,7 @@
 2026-11-20 07:16-07:59 UTC, an OMAP3630 board. Joseph approved observing the stock stack
 on this board's SGX530. Observation only: no stock-stack code,
 binary, disassembly or capture enters any repo. The facts below are register values, in our
-own words. They're summarised in `docs/porting/cores/sgx530.md`, "Observed on the stock stack".
+own words. They're summarized in `docs/porting/cores/sgx530.md`, "Observed on the stock stack".
 
 ## Method
 

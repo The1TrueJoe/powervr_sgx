@@ -13,7 +13,7 @@ texels alone (byte 1 = 0); one that filters across the edge takes a quarter
 of -Z's (byte 1 about 0x40).
 
 Controls: NEAREST at the same direction (+X's last texel), LINEAR at the
-face's centre, and LINEAR at the edge. Then the LINEAR edge sample with one
+face's center, and LINEAR at the edge. Then the LINEAR edge sample with one
 of the T0 bits no capture sets (0-2, 11, 13-16, 27-29, 31), and one T3 bit
 at a time (all but the U8 return's b11, b23); `layout_N` tries the T1
 layouts no capture uses (1, 4, 5, 7) in place of the cube's 2.
@@ -31,7 +31,7 @@ def f32(x):
 
 
 EDGE = (1.0, 0.0, -0.9375)
-CENTRE = (1.0, 0.0, 0.0)
+CENTER = (1.0, 0.0, 0.0)
 TESTS, TEXS = [], {}
 
 
@@ -52,7 +52,7 @@ def add(name, d, t0=T0, t1=T1, t3=T3):
 
 
 add("ctl_nearest_edge", EDGE, t0=T0 & ~0x1400)
-add("ctl_linear_centre", CENTRE)
+add("ctl_linear_center", CENTER)
 add("ctl_linear_edge", EDGE)
 for b in (0, 1, 2, 11, 13, 14, 15, 16, 27, 28, 29, 31):
     add(f"t0_b{b}", EDGE, t0=T0 | (1 << b))

@@ -48,7 +48,7 @@ from, its hash, and what the module does without it.
 
 ## Provenance
 
-The start-up sequence and the register behaviour were established
+The start-up sequence and the register behavior were established
 by watching the Windows driver on this tablet and confirming each step on the
 hardware. The page above says how each fact was established; the register map
 and the sequences are repeated in the module's comments.

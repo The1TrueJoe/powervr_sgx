@@ -8,7 +8,7 @@
  * LUMINANCE_ALPHA half floats (OES_texture_half_float, F32 planes on the
  * device) and RGBA and LUMINANCE floats (OES_texture_float), each texel of
  * each face and level a value of its own.  Every texel of every face and
- * level is drawn at its centre, NEAREST_MIPMAP_NEAREST in a viewport of the
+ * level is drawn at its center, NEAREST_MIPMAP_NEAREST in a viewport of the
  * level's size, and read back; then level 0 with NEAREST and no mipmaps
  * (the level-0 copy), and a 16x16 face magnified 4x with LINEAR (four taps
  * in the shader; where the format's _linear extension is offered), whose
@@ -180,7 +180,7 @@ near(unsigned a, unsigned b, unsigned tol)
    return a > b ? a - b <= tol : b - a <= tol;
 }
 
-/* each texel of each face of levels 0..levels-1 at its centre */
+/* each texel of each face of levels 0..levels-1 at its center */
 static int
 check_nearest(GLuint p, const struct fmt *fm, unsigned size, unsigned levels,
               const char *what)

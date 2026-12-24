@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# gl_Position = p.<l><l><l><l>: 0=x 1=y 2=z 3=w, attribute source, word 0
+lane=0 s_xxxx2.txt 0
+lane=1 s_yyyy2.txt 0
+lane=2 s_zzzz.txt 0
+lane=3 s_wwww.txt 0

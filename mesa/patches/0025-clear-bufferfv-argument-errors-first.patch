@@ -1,0 +1,39 @@
+mesa: glClearBufferfv reports a bad buffer or draw buffer before an incomplete framebuffer
+
+clear_bufferfv returned GL_INVALID_FRAMEBUFFER_OPERATION for an
+incomplete framebuffer before looking at its arguments, so a call with an
+invalid buffer or draw buffer on such a framebuffer got that error
+instead of GL_INVALID_ENUM or GL_INVALID_VALUE.
+dEQP-GLES3.functional.negative_api.buffer.clear_bufferfv makes its
+framebuffer of an RGBA32F texture, which is incomplete on an ES 3.0
+context without EXT_color_buffer_float, and expects the argument errors.
+Check the arguments first.
+
+--- a/src/mesa/main/clear.c
++++ b/src/mesa/main/clear.c
+@@ -561,6 +561,25 @@ clear_bufferfv(struct gl_context *ctx, GLenum buffer, GLint drawbuffer,
+       _mesa_update_clear_state( ctx );
+    }
+ 
++   /* An invalid buffer or draw buffer is an error whatever is attached:
++    * report it before an incomplete framebuffer, as dEQP-GLES3's
++    * negative_api.buffer.clear_bufferfv expects of a framebuffer that
++    * isn't complete (an RGBA32F texture without EXT_color_buffer_float).
++    */
++   if (!no_error) {
++      if (buffer != GL_DEPTH && buffer != GL_COLOR) {
++         _mesa_error(ctx, GL_INVALID_ENUM, "glClearBufferfv(buffer=%s)",
++                     _mesa_enum_to_string(buffer));
++         return;
++      }
++      if (buffer == GL_DEPTH ? drawbuffer != 0 :
++          make_color_buffer_mask(ctx, drawbuffer) == INVALID_MASK) {
++         _mesa_error(ctx, GL_INVALID_VALUE, "glClearBufferfv(drawbuffer=%d)",
++                     drawbuffer);
++         return;
++      }
++   }
++
+    if (!no_error && ctx->DrawBuffer->_Status != GL_FRAMEBUFFER_COMPLETE) {
+       _mesa_error(ctx, GL_INVALID_FRAMEBUFFER_OPERATION,
+                   "glClearBufferfv(incomplete framebuffer)");

@@ -12,7 +12,7 @@ x offset were exact, and swapping the two triangles' order passed. The PDS contr
 were 4 apart: tasks issued and never done.
 
 These made no difference:
-- the colour programs without `skipinv`;
+- the color programs without `skipinv`;
 - `ISP_IPFMISC`'s `TTE_SCALE` (b24-25, named in the GPL header; 1, 2 and 3);
 - `DMS_CTRL`'s EDM-task limit at 63 alone.
 
@@ -64,6 +64,6 @@ SGX545's init table is untouched.
 ## Still open
 
 - The rare stall, about 1 frame in 35 back to back.
-- The fill rule (edge pixels against pixel-centre sampling).
-- The iterated colour (Gouraud).
+- The fill rule (edge pixels against pixel-center sampling).
+- The iterated color (Gouraud).
 - Targets over 16 tiles (16 region headers a transfer).

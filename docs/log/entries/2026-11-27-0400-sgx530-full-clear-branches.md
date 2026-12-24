@@ -6,7 +6,7 @@ program cleared 32×32 pixels and loops didn't work.
 
 ## Result
 
-**The whole 64×64 destination reads back as the clear colour, 4096/4096 pixels right.** The
+**The whole 64×64 destination reads back as the clear color, 4096/4096 pixels right.** The
 background object's pixel program is a store loop:
 
     phas.i #0, #0 [wait=7]
