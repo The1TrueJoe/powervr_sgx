@@ -752,8 +752,9 @@ static void bringup_start_failed(struct pvrsgx_device *sdev)
 		req[i] = sgx_rd(sdev, SGX_CR_BIF_MEM_REQ_STAT);
 		usleep_range(100, 200);
 	}
-	drm_info(&sdev->base, "MEM_REQ_STAT samples: %x %x %x %x %x %x %x %x\n",
-		 req[0], req[1], req[2], req[3], req[4], req[5], req[6], req[7]);
+	drm_info(&sdev->base, "MEM_REQ_STAT samples: %x %x %x %x %x %x %x %x; EVENT_TIMER 0x%08x\n",
+		 req[0], req[1], req[2], req[3], req[4], req[5], req[6], req[7],
+		 sgx_rd(sdev, SGX_CR_EVENT_TIMER));
 	if (!buf)
 		return;
 	seq_buf_init(&sb, buf, SZ_4K);

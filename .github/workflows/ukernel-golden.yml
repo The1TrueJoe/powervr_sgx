@@ -53,6 +53,17 @@ jobs:
           python3 drm/tools/mkukfw.py fw/uk535.bin -o fw/sgx535_ukernel.bin \
             --manifest fw/uk535.json --core-rev 0 --build-id "ukernel-$(git rev-parse --short HEAD)"
           python3 drm/tools/mkukfw.py --check fw/sgx535_ukernel.bin
+          # Gate 3's diagnostic entry (cores/sgx535_diag.py): bring-up only, never packaged.
+          python3 ukernel/build.py sgx535_diag fw/diag.bin fw/diag.json
+          mkdir -p fw/diag
+          python3 drm/tools/mkukfw.py fw/diag.bin -o fw/diag/sgx535_ukernel.bin \
+            --manifest fw/diag.json --core-rev 0 --build-id "diag-$(git rev-parse --short HEAD)"
+          python3 drm/tools/mkukfw.py --check fw/diag/sgx535_ukernel.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sgx535-ukernel-diag
+          path: fw/diag/sgx535_ukernel.bin
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
           name: sgx535-ukernel
