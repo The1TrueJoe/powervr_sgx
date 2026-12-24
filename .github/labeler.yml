@@ -29,6 +29,9 @@
           - '**/*544.[ch]'
           - '**/*usse2*'
           - '**/*usse2*/**'
+          - '**/sgx2_*'
+          - '**/sgx2.xml'
+          - '**/sgx2/**'
 
 'core: sgx545':
   - changed-files:
@@ -57,6 +60,9 @@
           - '!**/*_5[0-9][0-9].*'
           - '!**/*{omap3,ce4100,ce53[01]0,cedarview,clovertrail,usse2}*'
           - '!**/*{omap3,ce4100,ce53[01]0,cedarview,clovertrail,usse2}*/**'
+          - '!**/sgx2_*'
+          - '!**/sgx2.xml'
+          - '!**/sgx2/**'
           - '!tools/isa/hwt530*'
           - '!mesa/src/gallium/drivers/sgx/ci/sgx-*'
 

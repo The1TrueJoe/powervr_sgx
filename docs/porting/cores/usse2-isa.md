@@ -840,7 +840,8 @@ pair; and four class 0x03 words with h20-22 = 3 (fop03), the last two writing o 
 (o0,o1) and o pair 1 (o2,o3).
 
 The op itself is not decoded — the page's hardware dots are h20-22 = 0 or 1, and the
-class's other ops (h20-22 = 2, 3, 6) are **open**, and vo_mvp's four are h20-22 = 3 — the
+class's other ops (h20-22 = 2, 3, 6) are **open** (3 is settled later: "Class 0x03 with
+h20-21 = 3"), and vo_mvp's four are h20-22 = 3 — the
 same fop03 the attribute shaders use (va3, va4, va2s2, va2s3, va3s3 all contain one,
 h20-22 = 2). Reading the words with the dot layout (A pair l0-5, A bank l30-31; dst pair
 l22-27, dst bank h0-1), the four carry bank 3 = sa in l30-31 — the matrix — and the last
@@ -2670,8 +2671,8 @@ sum. The log names the runs in lower case.
 hardware; h11, h15 and h23; the third select bit of sel1 and sel3 (l11, l17), by pattern
 only; whether a dot can read i2 or i3 (l29 is never set in a dot, though the corpus
 moves into 126); the class 0x07 word the vertex `dot(a.xy, b.xy)` uses in place of the
-move; and the other class 0x03 ops (h20-22 = 2, 3 and 6 in the corpus), which also read
-l28-29.
+move; and the other class 0x03 ops (h20-22 = 2 and 6 in the corpus; 3 is the staged
+multiply-add below), which also read l28-29.
 
 **In a vertex program a movi straight after another word is not reliable (H 2026-12-18).**
 The probes above ran as pixel tasks. In vertex programs on the tablet (our driver,
@@ -2714,6 +2715,79 @@ landed on word 7 wrong. The compiler now holds the word before any internal writ
 movi, now with nosched. By the table the nop is not needed at the other places; it is kept because
 only these programs were run without it. Whether a movi's reader must come straight after it, as the
 row with a nop between suggested, is **open** again for the same reason.
+
+### Class 0x03 with h20-21 = 3: the staged multiply-add (oracle and C 2026-12-17)
+
+**The form (oracle).** The compiler uses a class-0x03 word with h20 and h21 both set for
+four-lane multiply-adds whose operands it stages in internal registers: `a * b + c * d`,
+`a * b.yzwx + c`, `mix`, the constant chains of the r04/r06/w shaders and the vertex
+`gl_Position = a * b + c * d`. The word computes, lane by lane, **destination = A * B + C**:
+A is a run starting at the pair in l0-5 (bank l30-31), B and C are internal registers
+selected by l28-29 and l12-13. h22 is not part of the op: it is bit 4 of C's swizzle code,
+so h20-22 reads 3 when that bit is 0 and 7 when it is 1. Each source has a five-bit swizzle
+code. The fieldmap manifests are `c3mad-*` (spec-side workspace).
+
+- **Operands and banks (confirmed).** A's pair is l0-5; its bank l30-31 is 0 for the r
+  bank (the internal registers are r pairs 60-63), 2 for pa and 3 for sa (uniforms). Bank 1
+  appears with h17 set on the constant-bank words of the long constant chain
+  (**probable**). `c3mad-pair` prints `p[0..2] at l0-l2` over six pair values and
+  `c3mad-bank` `p[0..1] at l30-l31` over four banks. B is an internal register selected by
+  l28-29 (values 0, 1 and 2 seen, 3 not; `c3mad-bsel`, **probable**), C one selected by
+  l12-13 (0, 1 and 2 seen; `c3mad-csel`, **probable**). l29 is the high bit of B's selector;
+  l11 is always 0.
+- **Swizzle codes (confirmed for the bit positions).** A's code is l6-10, B's l18-21 with
+  bit 4 at h2, C's l14-17 with bit 4 at h22. `c3mad-swz-a` (eight permutations of a in
+  `a.<perm> * b + c * d`) prints `s[0..4] at l6-l10`; `c3mad-swz-b` prints `s[0..3] at
+  l18-l21` and `s[4..4] at h2-h2`; `c3mad-swz-c` prints `s[0..3] at l14-l17` and `s[4..4] at
+  h22-h22`. The four-lane codes seen: 0-3 broadcast x, y, z, w (`c3mad-bcast`), 4 identity,
+  and 9, 10, 16, 17, 18, 27 and 29 for the permutations the compiler encodes directly (xywz,
+  zxyw, yzxw, zwxy, xzwy, xzyw, zyxw); the other permutations go through a class-0x08 move
+  first. Into a pair (two lanes per word, as the vertex outputs are written) a code picks
+  two lanes of the run: 4 (x, y), 5 (y, z), 11 (z, w), 14 (x, z), 20 (w, y), 21 (w, z), 24
+  (x, w) and 29 (z, y). Whether the codes never seen are accepted is **open**.
+- **Stages (confirmed by the data flow of `a*b + c*d`, `mix` and the chains).** In `a*b +
+  c*d` a class-0x01 multiply writes c*d to an internal register (C) and a class-0x08 move
+  stages b into another (B); this word then computes a*B + C. In `mix(a, b, t)` the first
+  class-0x03 word computes a*t + b into an internal register and the second negates its
+  product (h6) and adds that register as C.
+- **Destination and mask (confirmed).** The destination pair is l22-27, bank h0-1 (0 r, 1 o,
+  2 pa); `c3mad-dst` prints l22-24, l25-27 and h0 over four destinations. In a fragment
+  shader one word writes the internal register and the pack reads it; in a vertex shader two
+  words write the two o pairs. The compiler's words all have the lane mask h7-8 = 3.
+- **Modifiers (confirmed).** h5 is abs on A, h14 abs on B, h3 abs on C, h4 negates C, h6
+  negates the product. `c3mad-mod` prints these over six variants (`abs(a)*b + c*d`,
+  `a*abs(b) + c*d`, `abs(a*b) + c*d`, `(-a)*b + c*d`, `a*b - c*d` and the base).
+- **Form bits (probable).** h15, h16 and h23 are 1 in every word of the form and h12-13 are
+  0. h9-10 are 3 when the destination is an internal register and 0 otherwise (`c3mad-int`).
+  h11 is 1 when a later word reads the result and 0 when it goes straight to the pack or
+  output (`c3mad-read`, two values). h17's meaning is **open**.
+
+**On the hardware (C 2026-12-17).** Pixel-task probes with r0-r3 = 1, 2, 3, 4 and two movi
+filling i0 = 1, 2, 3, 4 and i1 = 3, 4, 1, 2, then one multiply-add into the pair r4/r5 and
+the result to o0 (`fmad4` is sgx2.xml's text; each code is written `.p<n>`). Every probe
+read back right on all 4,096 pixels, with no fault.
+
+| word | read | result | what it shows |
+|---|---|---|---|
+| `fmad4 r4, r0.p4, i0.p4, i1.p4 [h11=1]` | r4, r5 | 4, 8 | identity codes; A in bank r |
+| the same word | r6, r7 | 99, 99 kept | it writes one pair, not four registers |
+| A code 3 (`r0.p3`) | r4 | 7 | w for both lanes |
+| B code 1 (`i0.p1`) | r4 | 5 | y for both lanes |
+| `-i1.p4` | r4 | -2 | h4 negates C |
+| `-r0.p4` | r4 | 2 | h6 negates the product |
+| destination `o0` | o0 | 4 | destination bank o |
+| A code 17 | r4 | 6 | code 17 into a pair: its first lane is z |
+| B `i1`, C `i0` | r5 | 10 | B's register is l28, C's l12-13 |
+| code 11 on all three | r4, r5 | 10, 18 | lanes z, w |
+| A code 14 | r5 | 10 | lanes x, z |
+| B code 20 | r4 | 7 | (w, y): B's bit 4 is h2 |
+| C code 21 | r4 | 3 | (w, z): C's bit 4 is h22 |
+| `r4.x` (h7-8 = 1) | r4, r5 | 4, 99 kept | lane 0 alone |
+| `r4.y` (h7-8 = 2) | r4, r5 | 99 kept, 8 | lane 1 alone |
+
+So the form, the three sources, their codes, the destination bank r and o, the mask and the
+two negates are **hardware**; the abs bits, pa and sa for A, and the form bits stay
+**oracle**.
 
 ### 0x07: vector moves (oracle, 2026-12-13, re-measured 2026-12-13)
 

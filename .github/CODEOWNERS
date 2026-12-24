@@ -27,6 +27,9 @@
 **/*544.c                           @The1TrueJoe
 **/*544.h                           @The1TrueJoe
 **/*usse2*                          @The1TrueJoe
+**/sgx2_*                           @The1TrueJoe
+**/sgx2.xml                         @The1TrueJoe
+**/sgx2/                            @The1TrueJoe
 
 # SGX545 and its platforms
 **/*sgx545*                         @The1TrueJoe
