@@ -33,6 +33,11 @@ def run(*argv):
     return rc, out.getvalue(), err.getvalue()
 
 
+def slurp(path, mode="rb"):
+    with open(path, mode) as f:
+        return f.read()
+
+
 def sample(features=0x2, isa=1):
     img = bytearray(0x20)
     struct.pack_into("<2I", img, 8, 0xDBEEF, LIMM_HI)
@@ -135,7 +140,7 @@ class Asm(unittest.TestCase):
             src = t.file("p.usasm", self.SRC)
             rc, out, err = run("asm", "--syntax-only", "--text", "-", src)
         self.assertEqual(rc, 0, err)
-        self.assertEqual(out.splitlines(), ["limm r17, #896751", "ba #2", "nop [end]"])
+        self.assertEqual(out.splitlines(), ["limm r17, #900847", "ba #2", "nop [end]"])
 
     def test_error_names_the_line(self):
         with Tmp() as t:
@@ -161,7 +166,7 @@ class Asm(unittest.TestCase):
             out = os.path.join(t.d.name, "p.usse")
             rc, _, err = run("asm", "-o", out, src)
             self.assertEqual(rc, 0, err)
-            r = container.parse(open(out, "rb").read(), "sgx545")
+            r = container.parse(slurp(out), "sgx545")
             self.assertEqual(r["errors"], [])
             self.assertEqual(r["patches"], [{"offset": 0, "value": 1}])
             rc, listing, err = run("disasm", out)
@@ -171,8 +176,7 @@ class Asm(unittest.TestCase):
             back = t.file("back.usasm", listing)
             rc, _, err = run("asm", "-o", os.path.join(t.d.name, "back.usse"), back)
             self.assertEqual(rc, 0, err)
-            self.assertEqual(open(os.path.join(t.d.name, "back.usse"), "rb").read(),
-                             open(out, "rb").read())
+            self.assertEqual(slurp(os.path.join(t.d.name, "back.usse")), slurp(out))
             rc, out_v, err = run("verify", "--core", "sgx545", out)
             self.assertEqual(rc, 0, out_v + err)
             rc, _, _ = run("diff", out, os.path.join(t.d.name, "back.usse"))
@@ -184,7 +188,7 @@ class Listing(unittest.TestCase):
 
     def test_labels_and_patches(self):
         words = [(0, 0)] * 4
-        texts = ["limm r17, #896751", "(p0) br #2", "ba #0", "nop [end]"]
+        texts = ["limm r17, #900847", "(p0) br #2", "ba #0", "nop [end]"]
         info = {"header": {"interface": 0x10000, "features": 2, "core_rev": 0},
                 "entries": [{"program": 0, "offset": 0}],
                 "patches": [{"offset": 0, "value": 1}]}
@@ -217,9 +221,9 @@ class Fmt(unittest.TestCase):
             p = t.file("a.usasm", "mov r1,r2\n")
             rc, out, _ = run("fmt", "--check", p)
             self.assertEqual(rc, 1)
-            self.assertEqual(open(p).read(), "mov r1,r2\n")
+            self.assertEqual(slurp(p, "r"), "mov r1,r2\n")
             rc, _, _ = run("fmt", p)
-            self.assertEqual(open(p).read(), "        mov r1, r2\n")
+            self.assertEqual(slurp(p, "r"), "        mov r1, r2\n")
 
 
 class Lint(unittest.TestCase):

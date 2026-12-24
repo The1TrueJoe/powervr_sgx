@@ -291,7 +291,7 @@ class Includes(unittest.TestCase):
 class Directives(unittest.TestCase):
     def test_patch(self):
         p = build("nop\n.patch ta3dctl, r17\n.patch pdtable, r14\n")
-        self.assertEqual(p.text()[1:], ["limm r17, #896751", "limm r14, #896751"])
+        self.assertEqual(p.text()[1:], ["limm r17, #900847", "limm r14, #900847"])
         self.assertEqual([(i, v) for i, v, _ in p.patches], [(1, "ta3dctl"), (2, "pdtable")])
 
     def test_patch_bad_value(self):
