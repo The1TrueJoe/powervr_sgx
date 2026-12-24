@@ -193,6 +193,23 @@ make_scanout(struct sgx_screen *screen, struct sgx_resource *res)
    }
 }
 
+bool
+sgx_ms_texture_format(enum pipe_format format)
+{
+   return sgx_tex_format(format) && !util_format_is_depth_or_stencil(format) &&
+          !util_format_is_pure_integer(format) && !sgx_tex_raw32(format) &&
+          !sgx_rt8_format(format) && util_format_get_blocksize(format) <= 4;
+}
+
+bool
+sgx_ms_texture(const struct pipe_resource *t)
+{
+   return t->nr_samples > 1 &&
+          (t->flags & PIPE_RESOURCE_FLAG_TEXTURING_MORE_LIKELY) &&
+          (t->target == PIPE_TEXTURE_2D || t->target == PIPE_TEXTURE_2D_ARRAY) &&
+          sgx_ms_texture_format(t->format);
+}
+
 static struct pipe_resource *
 sgx_resource_create(struct pipe_screen *pscreen,
                     const struct pipe_resource *templ)
@@ -209,21 +226,15 @@ sgx_resource_create(struct pipe_screen *pscreen,
    prsc->screen = pscreen;
 
    /* a multisample texture: its samples are a texture of their own */
-   if (templ->target == PIPE_TEXTURE_2D_MULTISAMPLE ||
-       templ->target == PIPE_TEXTURE_2D_MULTISAMPLE_ARRAY) {
+   if (sgx_ms_texture(templ)) {
       struct pipe_resource t = *templ;
 
-      t.target = templ->target == PIPE_TEXTURE_2D_MULTISAMPLE
-                    ? PIPE_TEXTURE_2D
-                    : PIPE_TEXTURE_2D_ARRAY;
       t.width0 = 2 * templ->width0;
       t.height0 = 2 * templ->height0;
       t.last_level = 0;
       t.nr_samples = t.nr_storage_samples = 0;
       t.bind |= PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW;
       t.flags |= SGX_RESOURCE_LINEAR;
-      /* (one sample asked: four, sample 0 what texelFetch reads) */
-      prsc->nr_samples = prsc->nr_storage_samples = 4;
       res->ms = sgx_resource_create(pscreen, &t);
       if (!res->ms)
          goto fail;

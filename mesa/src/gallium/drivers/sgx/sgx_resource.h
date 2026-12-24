@@ -275,6 +275,15 @@ bool sgx_resource_srgb16(struct sgx_context *ctx, struct sgx_resource *res);
 void sgx_resource_tail(struct sgx_context *ctx, struct sgx_resource *res,
                        unsigned first, unsigned last, bool mips);
 
+/* a multisample texture's format (sgx_resource.ms): a color format of a
+ * word or less a texel that renders in one pass and that the TPU samples as
+ * it is stored, not integer (no 4x integer targets) */
+bool sgx_ms_texture_format(enum pipe_format format);
+/* t is a multisample texture (ARB_texture_multisample): 4 samples, made by
+ * st as a texture (TEXTURING_MORE_LIKELY: renderbuffers aren't), in a
+ * format above.  Its samples live in sgx_resource.ms */
+bool sgx_ms_texture(const struct pipe_resource *t);
+
 /* the 8-bit format a 16-bit unorm one renders as (sgx_resource.rt8), or
  * PIPE_FORMAT_NONE */
 enum pipe_format sgx_rt8_format(enum pipe_format format);
