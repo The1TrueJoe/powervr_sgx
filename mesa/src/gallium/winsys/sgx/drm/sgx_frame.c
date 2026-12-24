@@ -982,6 +982,16 @@ sgxws_dev_create(int fd, const struct sgxws_dev_options *opts)
       d->kif->dev_destroy(d);
       return NULL;
    }
+   /* docs/CORES.md's tiers: a bring-up core only when asked for */
+   if (d->core->tier == SGX_TIER_BRINGUP && !opts->bringup) {
+      mesa_loge("sgx: PowerVR %s is being brought up: SGX_DEBUG=bringup drives it",
+                d->core->name);
+      d->kif->dev_destroy(d);
+      return NULL;
+   }
+   if (d->core->tier != SGX_TIER_SUPPORTED)
+      mesa_logw("sgx: PowerVR %s support is %s", d->core->name,
+                d->core->tier == SGX_TIER_BRINGUP ? "being brought up" : "experimental");
    /* render-target limits the kernel didn't report: the core's */
    if (!d->info.rt_max_width) {
       d->info.rt_max_width = d->core->rt_max_width;
