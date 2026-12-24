@@ -8,8 +8,8 @@ what a geometry pass does with its slots. The second (vs2) reads them back:
 - ld_*: its program loads them with ld.a.d (a pass-through that loads);
 - fetch_*: its PDS DMA fetches them as its vertices (sgx_hwt's fetch2: the
   pass-through draw of the slots).
-Either way it stores what it got at BUF + 16 * (256 + index), which `dump`
-prints. Before the run the slots hold (-2, -2, index): a stale read shows
+Either way it stores what it got at BUF + 16 * (256 + index) + 4, which
+`dump` prints. Before the run the slots hold (-2, -2, index): a stale read shows
 as c0000000 c0000000. slow_* puts 40 ALU instructions before the first
 draw's stores. Run each test without and with `-t 1` (a TA kick between the
 draws, the safe order). vcount 192 is 64 triangles, a 8x8 grid.
@@ -24,7 +24,10 @@ OUT = ["mov o0, pa0 [skipinv rcnt rpt=4]"]
 E3 = ["emit.t3 r0, #0, #0 [end f12 f10]"]
 P2 = ["p2:", "phas.i #0, #0 [wait=7]"]
 E1 = ["emit.t1 r0, #0, #0 [end f12 f10 f3_20]"]
-SLOT = ["limm r2, BUF [skipinv]", "ima32 r1, pa2, #12, r2 [skipinv]"]
+# r1 = BUF + 12 * index - 4: st/ld #i reach r1 + 4 * (i + 1), the PDS
+# fetch reads from the vertex's address itself
+SLOT = ["limm r2, BUF [skipinv]", "limm r3, #0xfffffffc [skipinv]",
+        "ima32 r4, pa2, #12, r3 [skipinv]", "ima32 r1, r4, #1, r2 [skipinv]"]
 PUT = SLOT + ["st.a.d r1, #0, pa0 [skipinv]", "st.a.d r1, #1, pa1 [skipinv]",
               "st.a.d r1, #2, pa2 [skipinv]"]
 SLOW = ["fmad r6, pa0, c52, c52 [skipinv]"] * 40
@@ -58,7 +61,7 @@ def t(name, n, prod, cons, fetch):
     T[name] = ([f"test {name}", f"vcount {n}"] + [f"vert {x:g} {y:g}" for x, y in map(grid, range(n))]
                + bufl + ["vs " + l for l in HEAD + prod + OUT + E3 + P2 + E1]
                + ["vs2 " + l for l in HEAD + cons + OUT + E3 + P2 + E1]
-               + (["fetch2"] if fetch else []) + [f"dump {(256 + n) * 4}"] + FS + ["end"])
+               + (["fetch2"] if fetch else []) + [f"dump {(256 + n) * 4 + 4}"] + FS + ["end"])
 
 
 for n in (3, 48, 192):
