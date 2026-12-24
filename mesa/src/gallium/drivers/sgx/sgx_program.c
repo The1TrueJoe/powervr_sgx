@@ -8511,12 +8511,12 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
       }
    }
    return k->srgb || k->srgb_filter || k->plane || any_swz || k->not_bgra ||
-          k->r32x4 || k->r32x2 || k->f16x2 || k->srgb16 || k->snorm ||
-          k->wrap_rep || k->wrap_mir || k->wrap_r_rep || k->wrap_r_mir ||
-          k->border || k->dep_mip || k->lod_ctl || k->es2_mag || k->seamless ||
-          any_buf ||
-          (!host_tiled &&
-           (any_cmp || k->ref_clamp || k->shadow_lin || k->shadow_lin_mag));
+          k->r32x4 || k->r32x2 || k->srgb16 || k->snorm || k->wrap_rep ||
+          k->wrap_mir || k->wrap_r_rep || k->wrap_r_mir || k->border ||
+          k->dep_mip || k->lod_ctl || k->es2_mag || k->seamless || any_buf ||
+          k->f16x2 ||
+          (!host_tiled && (any_cmp || k->ref_clamp ||
+                           k->shadow_lin || k->shadow_lin_mag));
 }
 
 static bool
