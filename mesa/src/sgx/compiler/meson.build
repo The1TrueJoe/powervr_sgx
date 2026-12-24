@@ -33,4 +33,28 @@ if with_tests
     suite : ['sgx'],
     protocol : 'gtest',
   )
+  test(
+    'sgx2_compiler',
+    executable(
+      'sgx2_compiler_test',
+      files('tests/sgx2_compile_test.cpp'),
+      cpp_args : [cpp_msvc_compat_args],
+      include_directories : [inc_include, inc_src, inc_mesa, inc_gallium, inc_gallium_aux],
+      dependencies : [idep_gtest, idep_nir, idep_mesautil, idep_sgx2_isa, idep_sgx_compiler],
+    ),
+    suite : ['sgx'],
+    protocol : 'gtest',
+  )
+  test(
+    'sgx2_operator',
+    executable(
+      'sgx2_operator_test',
+      files('tests/sgx2_operator_test.cpp'),
+      cpp_args : [cpp_msvc_compat_args],
+      include_directories : [inc_include, inc_src, inc_mesa, inc_gallium, inc_gallium_aux],
+      dependencies : [idep_gtest, idep_nir, idep_mesautil, idep_sgx2_isa, idep_sgx_compiler],
+    ),
+    suite : ['sgx'],
+    protocol : 'gtest',
+  )
 endif

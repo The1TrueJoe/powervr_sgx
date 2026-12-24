@@ -124,6 +124,7 @@ jobs:
           ninja -C build/mesa/debian/check src/sgx/isa/tests/sgx_isa_test \
             src/sgx/pds/tests/sgx_pds_test src/sgx/csbgen/tests/sgx_csb_test \
             src/sgx/compiler/sgx_compiler_test src/sgx/isa/sgx-asm src/sgx/isa/sgx-disasm \
+            src/sgx/compiler/sgx2_compiler_test src/sgx/compiler/sgx2_operator_test \
             src/sgx/isa/tests/sgx2_isa_test src/sgx/isa/sgx2-asm src/sgx/isa/sgx2-disasm \
             src/gallium/drivers/sgx/sgx_cube_atlas src/gallium/drivers/sgx/sgx_tex_encode \
             src/gallium/drivers/sgx/sgx_scanout_test
