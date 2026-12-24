@@ -108,6 +108,25 @@ struct sgx_core {
    /* ---- how frames are built ---- */
    bool host_tiled; /* the TA isn't driven: frames are binned on the CPU and run
                        as 3D-only transfers (sgx_frame530.c) */
+   bool pbe_bgra_only; /* the PBE stores B, G, R, A bytes only, so RGBA8
+                          textures are kept swapped (sgx_frame530.c) */
+   bool pbe_rows_only; /* the PBE writes rows only, never twiddled
+                          (sgx_frame530.c) */
+   bool zls_morton;    /* the ZLS buffer holds depth in 16x16 Morton tiles, so
+                          a draw samples it in place; else 32x32 blocks of
+                          rows (sgx_resource.c zls_index) */
+
+   /* ---- textures ---- */
+   bool twiddle_square_morton; /* a twiddled level's tiles are in Morton order
+                                  inside each min(w, h) square, not row by
+                                  row [HW] */
+   bool tex_shadow_compare;    /* the TPU does shadow compares (T3 b29-31);
+                                  else the program does [HW] */
+   bool tex_old_layouts;       /* keeps the texture layouts and words it was
+                                  brought up on, bit for bit: none of the later
+                                  ones (word and depth chains, flat 3D, cube
+                                  copies past level 0, sRGB and N16 copies,
+                                  per-level selection), untested there */
 
    /* ---- what hangs it ---- */
    bool sample_texture_heap_only; /* sampling outside the texture heap hangs

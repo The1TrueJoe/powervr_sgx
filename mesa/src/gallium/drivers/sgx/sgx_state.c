@@ -1558,7 +1558,7 @@ zls_copy_ok(const struct sgx_context *ctx, const struct sgx_resource *res)
           res->zls_w == p->width0 && res->zls_h == p->height0 &&
           !sgx_tex_word_chain(p) &&
           !(sgx_drv_debug & SGX_DEBUG_NO_ZLS_SAMPLE) &&
-          !sgx_screen(p->screen)->core->host_tiled;
+          sgx_screen(p->screen)->core->zls_morton;
 }
 
 /* the ZLS buffer's depth as a 16m x 16rows twiddled R32F texture, its memory
