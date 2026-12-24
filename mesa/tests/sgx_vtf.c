@@ -140,7 +140,10 @@ main(void)
    const EGLint ca[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE};
    EGLConfig cfg;
    EGLint n = 0;
-   eglChooseConfig(d, ca, &cfg, 1, &n);
+   if (!eglChooseConfig(d, ca, &cfg, 1, &n) || n < 1) {
+      printf("no config 0x%x\n", eglGetError());
+      return 1;
+   }
    const EGLint xa3[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_NONE};
    const EGLint xa2[] = {EGL_CONTEXT_MAJOR_VERSION, 2, EGL_NONE};
    EGLContext c = eglCreateContext(d, cfg, EGL_NO_CONTEXT, xa3);
