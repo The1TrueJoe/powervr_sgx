@@ -3783,7 +3783,7 @@ TEST_F(sgx_compile_test, flat_int_varying_overflow_keeps_two_exact_rows)
    }
    /* six ivec4s take twelve rows: packing must fail, which is how the
     * driver refuses to link the program. */
-   EXPECT_FALSE(sgx_pack_varyings(&fv));
+   EXPECT_FALSE(sgx_pack_varyings(&fv, false));
 }
 
 /* A layout the first fit leaves no room in though its components fit: ten
@@ -3807,7 +3807,7 @@ TEST_F(sgx_compile_test, varying_pack_searches_past_first_fit)
    w->set = 10;
    w->rows = 1;
    w->comps = 4;
-   ASSERT_TRUE(sgx_pack_varyings(&fv));
+   ASSERT_TRUE(sgx_pack_varyings(&fv, false));
    uint8_t used[SGX_MAX_SETS] = {}, kind[SGX_MAX_SETS] = {};
    for (unsigned i = 0; i < fv.n; i++) {
       const struct sgx_varying *v = &fv.v[i];

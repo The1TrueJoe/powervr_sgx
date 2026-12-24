@@ -1,0 +1,71 @@
+# The Khronos GL CTS (glcts, VK-GL-CTS opengl-cts-$DEQP_GL_VERSION, the release
+# Mesa's CI runs) for the desktop test root: x11_glx, built natively on Debian 13
+# (trixie) amd64 like the root, as a tarball artifact with the KHR-GL30/31/32/33
+# mustpass lists. It runs in the root under Xorg on GLX with our Mesa from
+# /opt/sgx; deqp-runner comes from the x86_64 gate kit.
+name: glcts
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - .github/workflows/glcts.yml
+
+permissions:
+  contents: read
+
+env:
+  DEQP_GL_VERSION: 4.6.8.0
+
+jobs:
+  glcts:
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 180
+    steps:
+      - name: Build dependencies
+        run: |
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ca-certificates git python3 cmake ninja-build g++ \
+            pkg-config libx11-dev libxcb1-dev libgl-dev libegl-dev zstd
+      - name: Restore the build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: out
+          key: glcts-x11_glx-trixie-${{ env.DEQP_GL_VERSION }}-${{ hashFiles('.github/workflows/glcts.yml') }}
+      - name: glcts
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -eux
+          git clone --depth 1 --branch "opengl-cts-$DEQP_GL_VERSION" https://github.com/KhronosGroup/VK-GL-CTS.git src
+          (cd src && python3 external/fetch_sources.py)
+          cmake -S src -B build -G Ninja -DDEQP_TARGET=x11_glx -DCMAKE_BUILD_TYPE=Release \
+            -DSELECTED_BUILD_TARGETS=glcts
+          ninja -C build glcts
+          M=build/external/openglcts/modules
+          strip $M/glcts
+          mkdir -p out/mustpass
+          cp $M/glcts out/
+          # the CTS data glcts reads (--deqp-archive-dir=out)
+          cp -R $M/gl_cts out/
+          for v in 30 31 32 33; do
+            cp src/external/openglcts/data/gl_cts/data/mustpass/gl/khronos_mustpass/main/gl$v-main.txt out/mustpass/
+          done
+          echo "opengl-cts-$DEQP_GL_VERSION $(git -C src rev-parse HEAD)" > out/version
+          rm -rf src build
+      - name: The kit
+        run: |
+          set -eux
+          find out -name '*.o' -delete
+          du -sh out
+          tar -C out -cf - . | zstd -T0 -12 -o glcts-x11_glx-trixie.tar.zst
+          ls -l glcts-x11_glx-trixie.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glcts-x11_glx-trixie
+          path: glcts-x11_glx-trixie.tar.zst
+          retention-days: 30

@@ -12,3 +12,7 @@ subdir('pds')
 if gallium_drivers.contains('sgx')
   subdir('compiler')
 endif
+# powervr_sgx answered from memory, for CI
+if with_tools.contains('drm-shim')
+  subdir('drm-shim')
+endif

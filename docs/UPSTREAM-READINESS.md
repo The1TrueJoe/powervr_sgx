@@ -303,7 +303,7 @@ earlier licensing and provenance audit.
 
 ## Firmware (the open SGX microkernel, `ukernel/`)
 
-The microkernel is MIT-licensed source (`ukernel/ukernel.py`) assembled to a
+The microkernel is MIT-licensed assembly source (`ukernel/ukernel.usasm`) assembled to a
 small binary a loader runs on the SGX core. Upstreaming has two destinations:
 the **source** (its own repository) and the **built binary** (linux-firmware,
 loaded by the DRM driver).
@@ -314,7 +314,7 @@ loaded by the DRM driver).
 | Pinned toolchain | **Done (documented).** Only CPython ≥ 3.7; no external packages. Recorded in `ukernel/README.md` → Building. |
 | MIT license | **Done.** `ukernel/LICENSE` + an `SPDX-License-Identifier: MIT` header on every source file. |
 | Release manifest | **Done.** `core`, `version` (major.minor), `features`, `build_id`, sizes, entry offsets, patch sites. |
-| Per-core identity | **Done.** `ukernel.py:CORE_NAME` names the target SGX core; build.py derives the binary name and manifest `core` from it, so SGX540/SGX531/… images never collide. |
+| Per-core identity | **Done.** `.core` in `ukernel/cores/<core>/core.usasm` names the target SGX core; build.py derives the binary name and manifest `core` from it, so SGX540/SGX531/… images never collide. |
 | Feature-bit documentation | **Done.** `ukernel/README.md` → Feature bits (bit 0 CLEANUP_V2, bit 1 SECURE). |
 | Build/feature README | **Done.** `ukernel/README.md`. |
 | linux-firmware WHENCE entry | **Draft below** (not submitted). |
@@ -332,7 +332,7 @@ Driver: powervr_sgx — PowerVR SGX5xx (e.g. SGX545 on the Intel Atom CE5300)
 
 File: powervr_sgx/sgx545.usse
 Version: 1.0
-Source: <source-repository-url>/ukernel   (ukernel.py + build.py; the DRM
+Source: <source-repository-url>/ukernel   (ukernel.usasm + build.py; the DRM
         driver's packaging tool applies the header/feature bits)
 License: MIT.  See LICENSE.<id> for details.
 ```
@@ -532,7 +532,7 @@ Decided (main, 2026-11-08):
   - The DDK image keeps its own name, `sgx545-ukernel-1.7.862890.bin`.
 
 Later and optional: the inline hardware-provenance comments in
-`ukernel/ukernel.py` (see the firmware section).
+`ukernel/src/*.usasm` (see the firmware section).
 
 ## Clean-room trees: `mesa/src/sgx/isa`, `pds`, `csbgen`
 
