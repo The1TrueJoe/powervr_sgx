@@ -8975,19 +8975,13 @@ sgx_delete_gs_state(struct pipe_context *pctx, void *hwcso)
    FREE(so);
 }
 
-/* the uniform words a shader reads (st's, lowered to words) */
+/* the vec4 slots of uniforms a shader reads: st's load_uniform, in slots
+ * until sgx_create_shader_state rescales them (rescale_uniform) */
 static unsigned
-uniform_words(const nir_shader *nir)
+uniform_slots(const nir_shader *nir)
 {
    unsigned n = 0;
 
-   nir_foreach_variable_with_modes (var, nir, nir_var_uniform) {
-      if (glsl_type_is_sampler(glsl_without_array(var->type)) ||
-          glsl_type_is_image(glsl_without_array(var->type)))
-         continue;
-      n = MAX2(n, var->data.driver_location +
-                     glsl_count_dword_slots(var->type, false));
-   }
    nir_foreach_function_impl (impl, nir) {
       nir_foreach_block (block, impl) {
          nir_foreach_instr (instr, block) {
@@ -8997,11 +8991,10 @@ uniform_words(const nir_shader *nir)
             if (in->intrinsic != nir_intrinsic_load_uniform)
                continue;
             unsigned end =
-               nir_intrinsic_base(in) +
-               MAX2(nir_intrinsic_range(in), in->def.num_components);
-            if (nir_src_is_const(in->src[0]))
-               end = nir_intrinsic_base(in) + nir_src_as_uint(in->src[0]) +
-                     in->def.num_components;
+               nir_src_is_const(in->src[0])
+                  ? nir_intrinsic_base(in) + nir_src_as_uint(in->src[0]) +
+                       DIV_ROUND_UP(in->def.num_components, 4)
+                  : nir_intrinsic_base(in) + MAX2(nir_intrinsic_range(in), 1);
             n = MAX2(n, end);
          }
       }
@@ -9052,13 +9045,14 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
       BITSET_TEST(vs->nir->info.system_values_read,
                   SYSTEM_VALUE_VERTEX_ID_ZERO_BASE);
 
-   /* the geometry shader's uniforms after the vertex shader's */
-   unsigned base = align(uniform_words(vs->nir), 4);
-   if (base + uniform_words(gs->nir) > SGX_K_COVERAGE || base > UINT16_MAX) {
+   /* the geometry shader's uniforms after the vertex shader's (the key in
+    * the NIR's vec4 slots, the constants in words) */
+   unsigned base = uniform_slots(vs->nir);
+   if ((base + uniform_slots(gs->nir)) * 4 > SGX_K_COVERAGE) {
       *why = "the two shaders' uniforms";
       return NULL;
    }
-   struct sgx_gs_pass_key key = {.k = SGX_K_GS,
+   struct sgx_gs_pass_key key = {.k = SGX_K_GS / 4,
                                  .uniform_base = base,
                                  .record_vec4s = v.record_vec4s,
                                  .vertex_id = v.vertex_id,
@@ -9079,7 +9073,7 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
       return NULL;
    }
    v.pass->gs_pass = true;
-   v.pass->gs_ubase = base;
+   v.pass->gs_ubase = base * 4;
 
    struct sgx_gs_variant *a =
       REALLOC(gs->gs_variants, gs->n_gs_variants * sizeof(*a),
