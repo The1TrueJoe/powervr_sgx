@@ -72,6 +72,7 @@
 #define SGX_DEBUG_CUBE_LOD_EXACT     (1ull << 55)
 /* from the top, clear of the bits dev adds in order */
 #define SGX_DEBUG_NO_EXPORT_FENCE    (1ull << 63)
+#define SGX_DEBUG_BRINGUP            (1ull << 62)
 
 extern uint64_t sgx_drv_debug;
 struct sgx_screen;

@@ -356,6 +356,11 @@ offset bits 3-14 at bits 7-18 and offset bit 15 at bit 4 (below):
   bit.
 - Vertex and state tasks have 0. Microkernel tasks have 2 (the DOUTU swizzle
   of the entry programs sends it as word 1: hardware, srvinit).
+- On a vertex task (hardware, 2026-12-24, `tools/isa/hwt_gs.py`): bit 0
+  runs only the task's first instance (vertex 0's stores land, the others'
+  don't, and nothing is drawn); bits 23, 24 and 25 lock up the TA (bit 23
+  after drawing the triangle with a few stray pixels); every other bit
+  changes nothing seen. Word 0 bits 22-23 change nothing either.
 - The pixel-event program computes word 1 at run time: an OR of the tile
   position fields, 0x00800000 and 0x00400000.
 
