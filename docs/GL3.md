@@ -165,7 +165,7 @@ Formats wider than 32 bits, and more than one draw buffer, need either:
 | GLSL 1.30 | integer ALU, bitwise, int↔float conversion exist | gl3-compiler's work | ISA.md "What a backend would use beyond GLSL ES 1.0" (encoder; hardware for the bitwise ops, hwt_p7) | medium (compiler) |
 | 8 draw buffers (MRT), `EXT_draw_buffers2` | unknown how; **listed** (ICD: 8) | H1; fallback a 3D pass per target. Mesa accepts 4. `EXT_draw_buffers2` (per-target blend and mask) is free once MRT works: blend and mask are shader code per output | see "The pixel path" | medium |
 | float textures, RGBA32F / RGBA16F / R32F … (`ARB_texture_float`) | one F32 one-channel sampler format, 0x12, unfiltered | done (`SGX_DEBUG=glsl130`): RG32F / RGBA32F are F32 planes as RGBA32UI; R16F / RG16F / RGBA16F, R11G11B10F, RGB9E5 and RGB10_A2 converted to F32 planes on upload (`sgx_tex_f32_conv`), back on readback; LINEAR at one level by four taps in the shader (`lower_srgb_filter`, `OES_texture_half_float_linear`). A 2D one of power-of-two levels is a twiddled chain of planes sampled through 0x0c, NEAREST, so its levels are sampled (`sgx_tex_word_chain`, "Status"), and a cube one is six faces of such chains a plane (#187, TEX.md §8); others are strided F32, one level: a mipmapped NPOT one samples its base level | `mesa/tests/sgx_es3fmt.c` on Clover Trail; TEX.md §15 (0x12 unfiltered) | done (glsl130), mips open |
-| float render targets (`ARB_color_buffer_float`) | unknown PBE codes | 32-bit formats by shader packing (above); wider ones need H1. Clamping control is shader work. Done (glsl130, `EXT_color_buffer_float`): R32F and R16F a word, RG16F / RG32F / RGBA16F / RGBA32F F32 planes a pass a plane, as R11G11B10F; the 16F ones and R11G11B10F blended in the program, the plane's channel with the tile's word (`blend_plane`), the 32F ones not (no `EXT_float_blend`); R11G11B10F's negatives stored 0. RGB10_A2 as F32 planes too, blended in the program, clamped to [0, 1] before and after the blend and rounded to its 10- and 2-bit steps (`rt_unorm10`), so a later blend and readback see the stored value; an R, G or B plane's blend reads the destination alpha from the alpha plane at the pixel, as the previous draw stored it (`rt_dst_alpha`, `SGX_RT_ALPHA_UNIT`). Not multisampled (dEQP wants 4× of R16F, RG16F and R11G11B10F), not array or volume layers | STATE.md §4 PBE words (o0 raw); listed; dEQP-GLES3 `fbo`, `fragment_out` (2026-12-07) | done (glsl130) |
+| float render targets (`ARB_color_buffer_float`) | unknown PBE codes | 32-bit formats by shader packing (above); wider ones need H1. Clamping control is shader work. Done (glsl130, `EXT_color_buffer_float`): R32F and R16F a word, RG16F / RG32F / RGBA16F / RGBA32F F32 planes a pass a plane, as R11G11B10F; the 16F ones and R11G11B10F blended in the program, the plane's channel with the tile's word (`blend_plane`), the 32F ones not (no `EXT_float_blend`); R11G11B10F's negatives stored 0. RGB10_A2 as F32 planes too, blended in the program, clamped to [0, 1] before and after the blend and rounded to its 10- and 2-bit steps (`rt_unorm10`), so a later blend and readback see the stored value; an R, G or B plane's blend reads the destination alpha from the alpha plane at the pixel, as the previous draw stored it (`rt_dst_alpha`, `SGX_RT_ALPHA_UNIT`). Not multisampled (`EXT_color_buffer_float` wants 4× of R16F, RG16F and R11G11B10F, so it is off on ES by default: "ES float render targets" below), not array or volume layers | STATE.md §4 PBE words (o0 raw); listed; dEQP-GLES3 `fbo`, `fragment_out` (2026-12-07) | done (glsl130) |
 | half-float vertex attributes (`ARB_half_float_vertex`) | — | the driver gathers vertices on the CPU (`sgx_draw.c`) and converts | hardware, open driver (the gather) | high |
 | integer textures (`EXT_texture_integer`) | no integer sampler format known | 8-bit: sample the unorm format (0x0d, 0x1a, 0x1b) NEAREST and scale by 255 in the shader; 32-bit one-channel: 0x12 if it returns the stored bits unchanged (**H2**); wider, or as a general path: `texelFetch` through `ld` from the texel's address. Integer textures are never filtered, so NEAREST is all GL asks | TEX.md §1 (formats), §15 (0x12); ISA.md `ld` (capture); the ICD doesn't list the extension | medium |
 | integer render targets | — | ≤ 32 bits per pixel by shader packing; no blending, no dither | STATE.md §4 | high (≤ 32 bit) |
@@ -1117,6 +1117,66 @@ fixed since 5f73fe31 are in this file at 3750fadd and at cb138197.
 2. `matrix.mul.dynamic.{lowp,mediump,highp}_mat3_mat4x3_vertex`: one of
    the three fails once and passes once in a run (5f73fe31 mediump,
    6be9103a lowp, c538f14e highp). All three are in the flakes list.
+
+### KHR-GLES3 known failure: unsized half-float textures
+
+glcts KHR-GLES3 (mustpass `gles3-khr-main`, 6,498 cases), first run, on dev
+15e03aa4 (a CE5300 board, 2026-12-23): 6,262 pass, 3 fail, 233 skip. Two of
+the three are a known failure:
+
+- `packed_pixels.varied_rectangle.rgb_format_rgb` and `.rgba_format_rgba`:
+  "FBO is complete but expected incomplete". The test makes a texture with
+  an unsized `GL_RGB` or `GL_RGBA` internal format and type
+  `GL_HALF_FLOAT_OES`, attaches it, and wants the framebuffer incomplete,
+  whatever extensions the context has. We expose `OES_texture_half_float`
+  and `EXT_color_buffer_half_float`, and the latter says (Dependencies on
+  OES_texture_half_float) that textures created with internal format and
+  format `RGBA` and type `HALF_FLOAT_OES` are renderable. Mesa's framebuffer
+  check (`gles_check_float_renderable` in `main/fbobject.c`) follows it, and
+  takes unsized `RGB` the same way as `RGB16F`, which the extension makes
+  color-renderable. Unsized float, `UNSIGNED_INT_2_10_10_10_REV` and
+  `UNSIGNED_INT_10F_11F_11F_REV` uploads are incomplete, as the test wants.
+  The `rgba` case can't pass without breaking the extension; the CTS has
+  not changed this check (VK-GL-CTS main, 2026-12).
+
+The third, `framebuffer_blit.multisampled_to_singlesampled_blit_color_config_test`,
+was a 4x `R11F_G11F_B10F` renderbuffer, which `EXT_color_buffer_float`
+requires; it is not supported now that the extension is off by default (below).
+
+### ES float render targets: `EXT_color_buffer_float` off by default
+
+`EXT_color_buffer_float` leaves out only `RGBA16F`, `R32F`, `RG32F` and
+`RGBA32F` from the rule that a renderbuffer format works with up to
+`MAX_SAMPLES` samples, so `R11F_G11F_B10F`, `RG16F` and `R16F` must work at
+4x. The driver stores float targets as words and F32 planes, which the PBE's
+4x resolve can't average, so it renders them with one sample only
+(`sgx_is_format_supported`). Mesa patch 0023 has st expose the extension only
+when those three formats are render targets at `MaxSamples`, so an ES context
+doesn't get it:
+
+- An ES 3.0 context no longer renders to `R32F`, `RG32F`, `RGBA32F` or
+  `R11F_G11F_B10F` (renderbuffer storage of them is `GL_INVALID_ENUM`, a
+  texture of them attached is an incomplete framebuffer). A WebGL2 page
+  that asks for `EXT_color_buffer_float` doesn't get it.
+- `RGBA16F`, `RG16F` and `R16F` stay renderable through
+  `EXT_color_buffer_half_float`, which promises no multisampling, so they
+  are still single-sample only.
+- Desktop GL is unchanged: GL 3.0 and 3.1 render every float format, as
+  before.
+
+To turn it on again for an application that wants float render targets
+without multisampling: `MESA_EXTENSION_OVERRIDE=+GL_EXT_color_buffer_float`,
+or in drirc, per executable:
+
+```xml
+<application name="..." executable="...">
+    <option name="mesa_extension_override" value="+GL_EXT_color_buffer_float" />
+</application>
+```
+
+With it on, 4x `R11F_G11F_B10F`, `RG16F` and `R16F` framebuffers are
+`GL_FRAMEBUFFER_UNSUPPORTED`, as before. Real 4x float targets (an
+unresolved surface and a resolve in a program at the blit): #585.
 
 ## Status
 

@@ -30,6 +30,7 @@
 | 0020 | st/mesa: EXT_frag_depth, OES_texture_border_clamp and OES_depth_texture from the driver, not dummy_true |
 | 0021 | st/mesa: the edge flag's output base counts a point size added late |
 | 0022 | st/mesa: a texture whose type asks for a renderable format may be sampled only |
+| 0023 | st/mesa: EXT_color_buffer_float only with its float formats multisampled |
 
 ## Why 0013 is core and not the driver's
 
