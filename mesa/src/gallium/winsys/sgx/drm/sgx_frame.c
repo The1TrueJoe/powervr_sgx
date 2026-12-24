@@ -2769,6 +2769,16 @@ sgxws_seq_done(struct sgxws_ctx *c, uint32_t seq)
    return !sgxws_seq_after(seq, c->done_seq);
 }
 
+int
+sgxws_seq_syncobj(struct sgxws_ctx *c, uint32_t seq, uint32_t *syncobj, uint64_t *point)
+{
+   if (!c->dev->kif->seq_syncobj)
+      return -ENOTSUP;
+   if (!seq || sgxws_seq_after(seq, c->kicks) || sgxws_seq_done(c, seq))
+      return -ENOENT;
+   return c->dev->kif->seq_syncobj(c, seq, syncobj, point);
+}
+
 static int sgxws_wait_seq_(struct sgxws_ctx *c, uint32_t seq,
                            unsigned timeout_ms);
 
