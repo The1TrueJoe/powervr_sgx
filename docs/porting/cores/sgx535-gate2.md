@@ -40,9 +40,8 @@ What the SGX535 adds:
   HW), so the SGX545 routing is the first thing to try. It waits for the
   board's revision, and gate 2 runs no TA.
 - **`BIF_MEM_REQ_STAT`**: the reads field is b0 to b7 on the SGX535, b0 to b10
-  on the SGX545 (Public). The idle wait in `pvrsgx_fw.c` masks with the
-  SGX545's width. The SGX535's
-  table now carries its own mask (`bif_mem_req_stat_reads`).
+  on the SGX545 (Public). The idle wait in `pvrsgx_fw.c` takes the SGX535's
+  width from its table (`bif_mem_req_stat_reads`).
 
 ## Gate 2a: the reset and the lists (passed 2026-12-24)
 
