@@ -18,7 +18,7 @@ export const GROUPS: { title: string; blurb: string; ids: string[] }[] = [
 	{
 		title: 'The microkernel',
 		blurb: 'The open firmware that runs on the GPU’s own processor.',
-		ids: ['ukernel', 'ukernel-decisions', 'ukernel-tooling', 'ukfw-features-migration'],
+		ids: ['ukernel', 'usse-format', 'ukernel-decisions', 'ukernel-tooling', 'ukfw-features-migration'],
 	},
 	{
 		title: 'The drivers',
