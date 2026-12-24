@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# Varyings, the pixel side: the float classes that move a bare varying to
+# gl_FragColor, by its precision, at the first word (all 1-word programs).
+# form: 8 highp, 13 mediump, 14 lowp (vy_1v4, vy_m, vy_l), and 15 for a
+# highp vec4 written to .yz only (vy_vtwo).
+form=8 vy_1v4.txt 0
+form=13 vy_m.txt 0
+form=14 vy_l.txt 0
+form=15 vy_vtwo.txt 0
