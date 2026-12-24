@@ -14,6 +14,11 @@ as it is, and report. Don't retry a step that hung the board.
   flash.
 - **After an oops or a GPU wedge:** stop and report. No `reboot -f`, no sysrq. A plain
   `reboot` only on a healthy system.
+- **No unit register while its clock is gated.** With `CLKGATECTL` 0, a read of
+  `USE_CODE_BASE_0` (0x0a0c) never returned and took the CE4100 off the network
+  (2026-12-24). The registers [sgx535.md](sgx535.md#the-vendor-stacks-init-state) lists
+  answered in that state; anything else is read through the driver, after it has forced
+  the clocks on.
 - **What the kernel must provide:** a 32-bit x86 kernel with `CONFIG_PCI`, `CONFIG_DRM`,
   `CONFIG_DEBUG_FS`, module loading, and the GPU's PCI function enumerated with its BAR 0
   assigned and an interrupt routed. `powervr_sgx` is built for it with
