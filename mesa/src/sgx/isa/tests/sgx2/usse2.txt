@@ -1,0 +1,829 @@
+# Copyright © 2026 Andrew Haines
+# SPDX-License-Identifier: MIT
+#
+# USSE2 (SGX544, sgx2.xml) in the text notation: "<text> ; <lo> <hi>".
+# The first part follows the forms docs/porting/cores/usse2-isa.md describes
+# for the classes sgx2.xml covers, each written as text and encoded by
+# sgx2-asm (other registers than the page's where the page gives no text);
+# "page: <text>" is the page's own text for it, which sgx2_tools_test.py
+# compares with ours after dropping the items the page leaves out
+# ("page-differs:" lines are reported, not failed: the page's text doesn't
+# fit the word). "hw:" words ran on the hardware; "constructed" words are
+# built from a field table. This list lives apart from ../*.txt, which are
+# SGX545 lists.
+
+# --- usse2-isa.md: nop and the end candidate ---------------------------------
+nop [nosched]                                  ; 00000000 f8000940 ; page: nop [nosched]
+nop                                            ; 00000000 f8000140 ; page: nop
+nop [end]                                      ; 00000000 f8040140
+
+# --- usse2-isa.md: limm (the immediate's bit positions) ----------------------
+limm r124, #3072                               ; 0f800c00 fc200000 ; page: limm r124, #3072
+limm r124, #1048576                            ; 0f900000 fc200000 ; page: limm r124, #1048576
+limm r124, #2097152                            ; 0f800000 fc200010 ; page: limm r124, #2097152
+limm r124, #4194304                            ; 0f800000 fc200020 ; page: limm r124, #4194304
+limm r124, #33554432                           ; 0f800000 fc200100 ; page: limm r124, #33554432
+limm r124, #67108864                           ; 0f800000 fc201000 ; page: limm r124, #67108864
+limm r124, #1073741824                         ; 0f800000 fc210000 ; page: limm r124, #1073741824
+limm pa26, #4                                  ; 03400004 fc200002 ; page: limm pa26, #4
+
+# --- usse2-isa.md: bitwise -----------------------------------------------------
+and o0, pa4, pa0 [rpt=4]                       ; a0000200 50003001 ; page: and o0, pa4, pa0 [rpt=4]
+or o0, pa4, pa0 [rpt=4]                        ; a0000200 50003009 ; page: or o0, pa4, pa0 [rpt=4]
+xor o0, pa4, pa0 [rpt=4]                       ; a0000200 58003001 ; page: xor o0, pa4, pa0 [rpt=4]
+xor.inv o0, pa0, #0 [rpt=4]                    ; a0000000 58013801 ; page: xor.inv o0, pa0, #0 [rpt=4]
+shl o0, pa0, pa4 [rpt=4]                       ; a0000004 60003001 ; page: shl o0, pa0, pa4 [rpt=4]
+shr o0, pa0, pa4 [rpt=4]                       ; a0000004 68003001 ; page: shr o0, pa0, pa4 [rpt=4]
+asr o0, pa0, pa4 [rpt=4]                       ; a0000004 68003009 ; page: asr o0, pa0, pa4 [rpt=4]
+or r0, sa12, #0                                ; e0000600 50010008 ; page: or r0, sa12, #0
+and o0, sa10, pa0 [rpt=4]                      ; e0000500 50003001 ; page-differs: and o0, sa10, pa0
+and pa0, sa10, pa0                             ; e0000500 50000002 ; page-differs: and o0, sa10, pa0
+
+# --- usse2-isa.md: imae, ima16, ima32 -----------------------------------------
+imae.sgn pa0, pa1, #16, sa10 [t2=u32]          ; b000480a a8020886 ; page: imae.sgn pa0, pa1, #16, sa10 [t2=u32]
+imae pa26, pa26, g45, g17 [nosched t2=u32]     ; 5346b6d1 a8430086 ; page: imae pa26, pa26, g45, g17 [nosched t2=u32]
+imae pa0, r124, pa26, pa0 [t2=u32]             ; a01f0d00 a8000082 ; page: imae pa0, r124, pa26, pa0 [t2=u32]
+ima32 pa0, r124, pa10, pa0                     ; a01f0500 d0000002 ; page: ima32 pa0, r124, pa10, pa0
+ima16.sgn idx1, r124, #2, sa10 [f1=u8]         ; b03f010a a00a0842 ; page: ima16.sgn idx1, r124, #2, sa10 [f1=u8]
+
+# --- skipinv (h23), which the page's texts leave out, on the page's forms
+and o0, pa6, pa4 [skipinv rpt=2] ; a0000304 50801001
+ld.a.d r4, sa3, #0 [skipinv] ; a080c000 e8870004
+limm r118, #7 [skipinv] ; 0ec00007 fca00000
+sopwm pa6, pa76, pa78 [skipinv c1=one c2=one] ; a0c0264e 9180f802
+testmask.fsub.lt.dword pa12, pa6, pa14 [skipinv nosched h12_15=8] ; a193830e 78c086a2
+
+# --- usse2-isa.md: test and testmask (the page gives the condition; other registers)
+testmask.fsub.gt.dword pa8, pa10, pa12 [nosched h12_15=8] ; a113850c 78408aa2
+test.fsub.gt p0, pa4, pa6 [h12_15=12 chan=1] ; a0038206 4808ca91
+testmask.fsub.ge.dword pa8, pa10, pa12 [nosched h12_15=8] ; a113850c 78408922
+test.fsub.ge p0, pa4, pa6 [h12_15=12 chan=1] ; a0038206 4808c911
+testmask.fsub.lt.dword pa8, pa10, pa12 [nosched h12_15=8] ; a113850c 784086a2
+test.fsub.lt p0, pa4, pa6 [h12_15=12 chan=1] ; a0038206 4808c691
+testmask.fsub.le.dword pa8, pa10, pa12 [nosched h12_15=8] ; a113850c 78408522
+test.fsub.le p0, pa4, pa6 [h12_15=12 chan=1] ; a0038206 4808c511
+testmask.fsub.eq.dword pa8, pa10, pa12 [nosched h12_15=8] ; a113850c 784081a2
+test.fsub.eq p0, pa4, pa6 [h12_15=12 chan=1] ; a0038206 4808c191
+testmask.fsub.ne.dword pa8, pa10, pa12 [nosched h12_15=8] ; a113850c 784082a2
+test.fsub.ne p0, pa4, pa6 [h12_15=12 chan=1] ; a0038206 4808c291
+test.and.ne p1, #0, #0                         ; a00c0000 480b0285 ; page: test.and.ne p1, #0, #0
+test.alu02.ge p0, sa5, r0 [h12_15=8 fmt]       ; c0008280 480c8901 ; page: test.alu02.ge p0, sa5, r0
+test.alu02.lt p0, c6, r0 [h12_15=12 chan=1 fmt]  ; 40008300 480ec691 ; page: test.alu02.lt p0, c6, r0
+
+# --- usse2-isa.md: branches ------------------------------------------------------
+(p0) br #6                                     ; 00000006 f9000040 ; page: (p0) br #6
+(p0) br #-6                                    ; 000ffffa f9000040 ; page: (p0) br #-6
+br #-9 [link]                                  ; 000ffff7 f8000240 ; page: br #-9 [link]
+lapc                                           ; 00000000 f8000080 ; page: lapc
+(!p0) br #6 [syncend]                          ; 00000006 fd800040 ; page: (!p0) br #6 [syncend]
+
+# --- usse2-isa.md: loads, stores, fences ----------------------------------------
+st.l.d sa0, sa10, pa0 [moe rpt=16]             ; e0000500 f024f404 ; page: st.l.d sa0, sa10, pa0 [moe rpt=16]
+st.l.d sa0, pa0, pa2 [moe]                     ; a0000002 f0240404 ; page: st.l.d sa0, pa0, pa2 [moe]
+st.l.d sa1, #32, pa0 [moe]                     ; a0005000 f0260404 ; page: st.l.d sa1, #32, pa0 [moe]
+ld.l.d pa2, sa0, sa10 [moe rpt=2]              ; e0400500 e8251484 ; page: ld.l.d pa2, sa0, sa10 [moe rpt=2]
+ld.l.d pa4, sa0, sa16 [drc=1 moe rpt=2]        ; e0800800 e8251485 ; page: ld.l.d pa4, sa0, sa16 [drc=1 moe rpt=2]
+ld.a.d r0, sa0, #0                             ; a0000000 e8070004 ; page: ld.a.d r0, sa0, #0
+ld.a.q r0, sa0, c0 [rpt=2]                     ; 60000000 e8071034 ; page: ld.a.q r0, sa0, c0 [rpt=2]
+wdf                                            ; 00000000 f9200000 ; page: wdf
+wdf [drc=1]                                    ; 00000000 f9200001 ; page: wdf [drc=1]
+
+# --- usse2-isa.md: emit (r0 control word, r2 PDS address >> 4, r4 = 0) ------------
+# the page leaves the fields out; they decode with the layout of the SGX544MP2
+# fact sheet (sgx544-a31.md, which comes with the kernel's pull request),
+# and the immediate carries h7
+emit.t2 r0, r1, r2 [f12 f13 imm=2115]         ; 00c00082 fb20b108 ; page-differs: emit
+emit.t2 r0, r1, r2 [f12 f13 imm=3139]         ; 00c00082 fb20b188 ; page-differs: emit [h7]
+# --- a task's ending emit, ending the task (sgx544-a31.md, as above) -------------
+emit.t1 r0, #0, #0 [end f12 f3_20]            ; a0200000 fb275000 ; hw: the vertex
+# task's ending; the pass finishes with this word and with f12 set
+emit.t1 o0, #0, #0 [end f3_20]                ; a0200000 fb2f4000 ; hw: the state
+# task's ending
+# --- usse2-isa.md: ldr and str (immediate index); ldr's field counts pairs ------
+ldr r2, #8                                     ; 20400008 fe210000
+ldr r10, #8                                    ; 21400008 fe210000
+ldr r14, #9                                    ; 21c00009 fe210000
+str #657, r3                                   ; 20014191 fe290000
+ldr r126, #16383
+str #16383, r127
+
+# what it does is unknown; an event task runs it between emit and nop [end]
+fa440700                                       ; 00000000 fa440700
+
+# --- the discard's two-phase form (usse2-isa.md "The stock form"), other operands
+# a phase header (pc 3, two temporaries), the predicated kill, the closing word
+phas.i #3, #2 [wait=1]                         ; 00000003 fa440102
+(p1) atst8 pa2, pa0, sa5, sa6 [end]            ; f0400286 f9340406
+phas.i #0, #0 [end wait=5]                     ; 00000000 fa4c0500
+phas.i #262143, #255 [wait=3]                  ; 0003ffff fa4403ff
+atst8 o2, pa1, sa5, sa6                        ; f0404286 f9300005
+
+# --- usse2-isa.md: smlsi --------------------------------------------------------
+smlsi #1, #1, #1, #1                           ; 01010101 fa100000 ; page: smlsi #1, #1, #1, #1
+smlsi #1, #1, #0.xyxy, #1                      ; 01014401 fa100002
+smlsi #2, #1, #-1, #-1 [nosched]               ; 0201ffff fa140000 ; page: smlsi #2, #1, #-1, #-1 [nosched]
+
+# --- usse2-isa.md: fma (class 0x00), "fma on hardware" ---------------------------
+# hw: the GPU's result, with set A = r0-r3 2, 3, 0.5, 5 and set B = 1.5, 7, 10, -1
+fma o0, r0, r0, r0                             ; 00000000 00a09181 ; hw: o0 = 6.0 for set A (F2)
+fma o0, r0, r0, r4                             ; 00000002 00a09181 ; hw: r4 unloaded, garbage (F3)
+fma o0, r0, r0, r2                             ; 00000001 00a09181 ; hw: o0 = 4.5, A; 12.25, B (F4, F5)
+fma o0, r0, r2, r0                             ; 00000040 00a09181 ; hw: o0 = 3.0, A (F6)
+fma o0, r2, r0, r0                             ; 00001000 00a09181 ; hw: o0 = 3.0, A (F7)
+fma o0, r2, r2, r2                             ; 00001041 00a09181 ; hw: o0 = 110.0, B (F8)
+fma r2, r0, r0, r0                             ; 00400000 00a09180 ; hw: r2 = 6.0, r3 = 12.0, A (F14, F15)
+fma o0, r0, r0, pa0                            ; 20000000 00a09181 ; hw: o0 = 104.0 for r0 = 2, pa0 = 100 (F19)
+fma o0, r0, pa0, r0                            ; 80000000 00a09181 ; hw: o0 = 202.0, the same (F20)
+fma o0, pa0, r0, r0                            ; 00000000 00a09185 ; hw: o0 = 202.0, the same (F21)
+fma o0, pa0, pa0, pa0                          ; a0000000 00a09185 ; hw: o0 = 20.0 for pa0 = 4 (F22)
+fma pa0, r0, r0, r0                            ; 00000000 00a09182 ; hw: pa0 = 6.0, A (F23)
+fma o0, r0.vy, r2, r0                          ; 00040040 00a09181 ; hw: o0 = 3.5 = r1 * r2 + r0, A (F28)
+fma o0, r0, r2.vy, r0                          ; 00200040 00a09181 ; hw: o0 = 12.0 = r0 * r3 + r0, A (F29)
+fma r2, r0.vy, r0, r0                          ; 00440000 00a09180 ; hw: r3 = r1, the product 0 (F39, F41)
+fma o0, r0, |r2|, r0                           ; 00000040 00a091c1 ; hw: o0 = -10.0 for r0 = -2, r2 = 4 (F42)
+fma o0, r0, r0, |r0|                           ; 00000000 00a09191 ; hw: o0 = 6.0 for r0 = -2 (F44)
+fma o0, |r0|, r2, r0                           ; 00000040 00a49181 ; hw: o0 = 6.0 for r0 = -2, r2 = 4 (F45)
+fma o0, -r0, r0, -r0                           ; 00000000 00a091a9 ; hw: o0 = -3.75, B (F49)
+fma r4, r0, r2.vy, r0                          ; 00a00040 00a09180 ; hw: r5 = 18.0 = r1 * r3 + r1, A (G15)
+# the fma's compiler-word form (gl_Position = a0 * a1 + a2: pa0, pa4, pa8),
+# re-encoded with other destinations and sources
+fma o2, pa0, pa4, pa8                          ; a0400084 00a09185
+fma pa6, pa0, pa4, pa8                         ; a0c00084 00a09186
+fma pa2, pa2, pa6, pa10                        ; a04010c5 00a09186
+fma pa4, pa8, pa12, pa16                       ; a0804188 00a09186
+fma pa2, pa10, pa14, pa18                      ; a04051c9 00a09186
+# constructed from the page's field table ("The fma's high bits": one bit of
+# 00400000 00a09180 changed), not quoted
+fma r2.x, r0, r0, r0                           ; 00400000 00a09080 ; constructed: h8 clear, hw: r3 keeps 5.0
+fma r2.y, r0, r0, r0                           ; 00400000 00a09100 ; constructed: h7 clear, hw: r2 keeps 0.5
+fma r2, r0.x, r0, r0                           ; 00400000 00809180 ; constructed: h21 clear, hw: r3 = 9.0
+fma r2, r0, r0.x, r0                           ; 00400000 00a08180 ; constructed: h12 clear, hw: r3 = 9.0
+fma r2, r0, r0, r0.x                           ; 00400000 00a01180 ; constructed: h15 clear, hw: r3 = 11.0
+fma r2, r0, r0, r0 [h13]                       ; 00400000 00a0b180 ; constructed: h13 set, hw: r3 = 9.0
+fma r2, r0, r0, r0 [l19_20=3]                  ; 00580000 00a09180 ; constructed: l19-20 set, hw: r3 = 12.0
+fma o0, r0, r0, o0                             ; 10000000 00a09181 ; constructed: addend bank o (G11)
+fma o0, r0, o0, r0                             ; 40000000 00a09181 ; constructed: srcb bank o (G12)
+
+# --- usse2-isa.md: class 0x01, "Ops on hardware" and the rounding family -------
+# hw: the GPU's result; the default set is r0-r5 = 4, 0.5, 2, 16, 8, 0.25
+fmin o0, r4, r0                                ; 00045002 08a44185 ; hw: o0 = 4 for r0 = 4, r4 = 8 (M1)
+fmax o0, r4, r0                                ; 00046002 08a44185 ; hw: o0 = 8, the same (M2)
+fmin o0, r2, r4                                ; 00045081 08a44185 ; hw: o0 = 2 for r4 = 8, r2 = 2 (M3)
+fmax o0, r2, r4                                ; 00046081 08a44185 ; hw: o0 = 8, the same (M4)
+fmin o0, r4, r0.x                              ; 00005002 08a44185 ; hw: o0 = 4, as M1 (M5)
+fmin o0, r4, -r0                               ; 00045002 08a441a5 ; hw: o0 = -4, as M1 (M9)
+fadd o0, r4, r0                                ; 00041002 08a44185 ; hw: o0 = 12 for r0 = 4, r4 = 8 (M10)
+fsub o0, r4, r0                                ; 00041002 08a441a5 ; hw: o0 = 4, the same (M11)
+fadd r2, r4, r0.x                              ; 00401002 08a44184 ; hw: r2 = 11 for r0 = 1, r4 = 10 (H11)
+fadd r2, r4, r0                                ; 00441002 08a44184 ; hw: r3 = 0.75 for r1 = 0.5, r5 = 0.25 (H13)
+fdsx o0, r0, r0.x                              ; 00003000 08a44185 ; hw: o0 = 0 for r0 = 5, a uniform input (X1)
+fdsy o0, r0, r0.x                              ; 00004000 08a44185 ; hw: o0 = 0, the same (X2)
+ffrc o0, r0, r0 [h2=0 h9_11=7]                 ; 00042000 08a44f81 ; hw: o0 = 0.75 for r0 = 2.75
+ffrc o0, r0, r0.x [h2=0 h9_11=7 h16_17=2 h18=0 h21=0] ; 00002000 08824f81 ; hw: 0.75 on about 1000 of 4096 pixels
+# the fmin/fmax/ffrc/fmul compiler-word forms, re-encoded with other registers
+fmin r118, r118, pa12 [h9_11=3]                ; 8ec451bb 08a44784
+fmax r118, r118, pa12 [h9_11=3]                ; 8ec461bb 08a44784
+ffrc r118, r118, o0.x [h2=0 h9_11=7 h16_17=2 h18=0 h21=0] ; 4ec0203b 08824f80
+ffrc r118, r118, r118 [h9_11=7]                ; 0ec42efb 08a44f84
+ffrc r118, r118, -pa4 [h9_11=7]                ; 8ec420bb 08a44fa4
+ffrc o2, r118, pa4                             ; 804420bb 08a44185
+fmul r118, o2, -pa0 [h9_11=7 h12=1 h14=0 h16_17=1] ; 9ec40001 08a51fa4
+fmul r118, r122, -r118 [h9_11=7]               ; 0ec40efd 08a44fa4
+fmul r118, r118, pa4 [h9_11=7]                 ; 8ec400bb 08a44f84
+# constructed: X3's low word with X1's high word (the page gives the low word only)
+fdsx o0, pa0, pa0.x                            ; a0003000 08a44185 ; constructed
+
+# --- usse2-isa.md: class 0x06, the scalar functions ("Ops on hardware") --------
+frcp o0, r0.x                                  ; 00000003 30800001 ; hw: 0.25 for r0 = 4 (S1)
+frcp o0, r2.x                                  ; 00000083 30800001 ; hw: 0.5 for r2 = 2 (S3)
+frcp o0, r4.x                                  ; 00000103 30800001 ; hw: 0.125 for r4 = 8 (S7)
+frcp o0.x, r0.y                                ; 00000001 30800009 ; hw: 2.0 for r1 = 0.5 (S12)
+frcp o0.x, r2.y                                ; 00000081 30800009 ; hw: 0.0625 for r3 = 16 (S13)
+frcp o0.x, pa0.x                               ; 80000001 30800001 ; hw: 8.0 for pa0 = 0.125 (S20)
+frsq o0.x, r0.x                                ; 00000001 30800201 ; hw: 0.5 for r0 = 4 (S14)
+frsq o0.x, r2.y                                ; 00000081 30800209 ; hw: 0.25 for r3 = 16 (S15)
+flog2 o0.x, r4.x                               ; 00000101 30800401 ; hw: 3.00000024 for r4 = 8 (S16)
+flog2 o0.x, r4.y                               ; 00000101 30800409 ; hw: -1.99999964 for r5 = 0.25 (S17)
+fexp2 o0.x, r2.x                               ; 00000081 30800601 ; hw: 4.0 for r2 = 2 (S18)
+fexp2 o0.x, r0.y                               ; 00000001 30800609 ; hw: 1.41421366 for r1 = 0.5 (S19)
+# the scalar functions' compiler-word form (vertex shaders: 1.0 / a0 and the
+# others), re-encoded with another destination
+frcp o2, pa0.x                                 ; 80200003 30800001
+frsq o2, pa0.x                                 ; 80200003 30800201
+flog2 o2, pa0.x                                ; 80200003 30800401
+fexp2 o2, pa0.x                                ; 80200003 30800601
+# constructed from the field table: the mask's lane 1 alone, nothing, dst r
+frcp o0.y, r0.x                                ; 00000002 30800001 ; constructed: l1 alone
+frcp o0._, r0.x                                ; 00000000 30800001 ; constructed: mask 0 (S2, S5)
+frcp r2, r0.x                                  ; 00200003 30800000 ; constructed: dst r pair 1 (S8)
+
+# --- usse2-isa.md: class 0x03, "The dot products on hardware" ------------------
+# hw: the GPU's result; each dot ran after a movi filling i0 (below)
+fdp4 o0.x, r0.xyzw, i0.xyzw                    ; 0011a200 18918081 ; hw: o0 = 113.25 for r0-r3 = 3, 0.5, -2, 10 (W1)
+# the op map's dp3 and dp4 forms, and the same with the banks cleared (D1-D10,
+# which read i0's leftovers), and the two bare words; re-encoded with other operands
+fdp3 pa10.y, pa14.xyzz, i0.xyzw                ; 81512207 18818102 ; dot3 (the op map)
+fdp4 pa12.x, pa16.xyzw, i0.xyzw                ; 8191a208 18918082 ; dot4 (the op map)
+fdp3 o2, r2.xyzz, i0.xyzw                      ; 00512201 18818181
+fdp4 o2, r2.zxzw, i0.xyzw                      ; 0051a081 18918181
+fdp3 o2, r2.xxzx, i0.xxxx                      ; 00402001 18818181
+fdp3 o0._, r2.xxxy, i0.xxxx [h15=0 h16=0 h23=0] ; 00008001 18000001
+# constructed: the page gives the low words only; W1's high word
+fdp4 o0.x, r2.xyzw, i0.xyzw                    ; 0011a201 18918081 ; constructed: A pair 1, hw: 2 (E7)
+fdp4 o0.x, r4.xyzw, i0.xyzw                    ; 0011a202 18918081 ; constructed: A pair 2, hw: 87 (F3)
+# constructed from the page's field table: one field of W1's word changed
+fdp4 o0.x, r0.wzyx, i0.xyzw                    ; 001014c0 18918081 ; constructed: sel wzyx, hw: 58 (F4)
+fdp4 o0.x, r0.0yzw, i0.xyzw                    ; 0011a300 18918081 ; constructed: sel0 = 4, hw: 84 for 1, 2, 4, 8 (E28)
+fdp3 o0.x, r0.xyz0, i0.xyzw                    ; 00122200 18818081 ; constructed: three lanes, sel2 = 4, hw: 9.25 (E23)
+fdp3 o0.x, r0.xyzw, i0.xyzw                    ; 0011a200 18818081 ; constructed: h20 clear, hw: 13.25 (E22)
+fdp4 o0.x, -r0.xyzw, i0.xyzw                   ; 0011a200 189180c1 ; constructed: h6, the sum negated (E24, E29)
+fdp4 o0.x, |r0.xyzw|, i0.xyzw                  ; 0011a200 189180a1 ; constructed: h5, A's abs (E25, E30)
+fdp4 o0.x, -|r0.xyzw|, i0.xyzw                 ; 0011a200 189180e1 ; constructed: h5 + h6, hw: -77 (E31)
+fdp4 o0.x, r0.xyzw, |i0.xyzw|                  ; 0011a200 1891c081 ; constructed: h14, B's abs (F1, F2)
+fdp4 o0.x, r0.xyzw, i1.xyzw                    ; 1011a200 18918081 ; constructed: l28 reads i1 (E8, E26)
+fdp4 r6, r0.xyzw, i0.xyzw                      ; 00d1a200 18918180 ; constructed: r pair 3, both lanes (E16, E17)
+fdp4 o0.x, r0.xyzw, i0.xywz                    ; 0025a200 18918081 ; constructed: B order 9 (K1, K2)
+fdp4 o0.x, r0.xyzw, i0.zxyw                    ; 0029a200 18918081 ; constructed: B order 10 (K3, K4)
+fdp4 o0.x, r0.xyzw, i0.xxxx                    ; 0001a200 18918081 ; constructed: B order 0 (T1)
+
+# --- usse2-isa.md: class 0x03 with h20-21 = 3, the staged multiply-add -------------
+# hw: the o0 probes (2026-12-17); r0-r3 = 1, 2, 3, 4, i0 = 1, 2, 3, 4 and i1 = 3, 4, 1, 2
+# from two movi; the destination pair's lane 0 (r4) or lane 1 (r5)
+fmad4 r4, r0.p4, i0.p4, i1.p4 [h11=1]          ; 00911100 18b18980 ; hw: r4 = 4, r5 = 8 (c0)
+fmad4 r4, r0.p3, i0.p4, i1.p4 [h11=1]          ; 009110c0 18b18980 ; hw: r4 = 7, A's w for both (c1)
+fmad4 r4, r0.p4, i0.p1, i1.p4 [h11=1]          ; 00851100 18b18980 ; hw: r4 = 5, B's y for both (c2)
+fmad4 r4, r0.p4, i0.p4, -i1.p4 [h11=1]         ; 00911100 18b18990 ; hw: r4 = -2, h4 negates C (c3)
+fmad4 r4, -r0.p4, i0.p4, i1.p4 [h11=1]         ; 00911100 18b189c0 ; hw: r4 = 2, h6 negates the product (c4)
+fmad4 o0, r0.p4, i0.p4, i1.p4 [h11=1]          ; 00111100 18b18981 ; hw: o0 = 4, the o bank (c5)
+fmad4 r4, r0.p17, i0.p4, i1.p4 [h11=1]         ; 00911440 18b18980 ; hw: r4 = 6, code 17's first lane z (c6)
+fmad4 r4, r0.p4, i1.p4, i0.p4 [h11=1]          ; 10910100 18b18980 ; hw: r5 = 10, B i1 and C i0 (c7)
+fmad4 r4, r0.p11, i0.p11, i1.p11 [h11=1]       ; 00aed2c0 18b18980 ; hw: r4 = 10, r5 = 18 (e1)
+fmad4 r4, r0.p14, i0.p4, i1.p4 [h11=1]         ; 00911380 18b18980 ; hw: r5 = 10, code 14 x z (e2)
+fmad4 r4, r0.p4, i0.p20, i1.p4 [h11=1]         ; 00911100 18b18984 ; hw: r4 = 7, B's code bit 4 in h2 (e3)
+fmad4 r4, r0.p4, i0.p4, i1.p21 [h11=1]         ; 00915100 18f18980 ; hw: r4 = 3, C's code bit 4 in h22 (e4)
+fmad4 r4.x, r0.p4, i0.p4, i1.p4 [h11=1]        ; 00911100 18b18880 ; hw: r4 = 4, r5 kept (g1)
+fmad4 r4.y, r0.p4, i0.p4, i1.p4 [h11=1]        ; 00911100 18b18900 ; hw: r4 kept, r5 = 8 (g2)
+
+# --- usse2-isa.md: class 0x08, the pack and the dot's move ------------------------
+pck o0, r0.xyzw, r2                            ; 001d8002 40800c3d ; hw: o0 = 0x004080ff for r0-r3 = 1.0, 0.5, 0.25, 0.0
+pck pa4, pa8.xyzw, pa10                        ; a09d840a 40800c3e
+pck pa2, pa4.xyzw, pa4 [h9_11=5 h16=1]         ; a05d8204 40810a3e ; mediump
+pck pa2, r116.xyzw, pa2 [h16=1]                ; 205dba02 40810c3e
+movi i0, r0.xyzw, r2                           ; 0f998002 40c00dbc ; hw: i0 = r0-r3, read by the dot (W1)
+movi i0, pa8.xyzw, pa10                        ; af99840a 40c00dbc ; i0 = pa4..pa7, dot(a0, a1)
+movi i1, pa16.xyzw, pa18                       ; afb98812 40c00dbc
+# indexed reads, the compiler's form with other registers: the sources are sa[idx1 + offset] (field 0x30 | offset,
+# h17_21=1 and h16 mark them); the assembler takes them as plain pair fields
+movi i0, r104.xyzw, r106 [h16=1 h17_21=1]      ; 0f99b46a 40c30dbc ; indexed u[i], one vec4
+pck pa4.xy, r104.xwxx, r104 [l18=0 h7_8=3 h16=1 h17_21=1]  ; 00833468 40830d8e ; indexed read in a pack
+# constructed: the page gives the low words only; W1's move's high word
+movi i0, r4.xyzw, r2                           ; 0f998202 40c00dbc ; constructed: x,y pair 2, z,w pair 1 (E5)
+movi i0, r4.xyzw, r0                           ; 0f998200 40c00dbc ; constructed: pairs 2 and 0 (E6, E10-E12)
+movi i0, r4.xyzw, r6                           ; 0f998206 40c00dbc ; constructed: pairs 2 and 3 (F3)
+
+# --- usse2-isa.md: smp (class 0x1c), "0x1c: texture reads" --------------------
+# the base word: the dependent 2D read at highp; the page's text shows the
+# lod source (#0) and drc=0, which this form leaves out and does not print
+smp.2d pa0, pa0, sa0                           ; e0000000 e0010484 ; page-differs: smp.2d pa0, pa0, sa0, #0 [drc=0]
+# the destination is a REGISTER number (hardware, 2026-12-16): pa4 is DN 4, where the coordinate and
+# state fields count pairs; the cube lands at pa4 and the bias at pa2 as named
+smp.2d pa4, pa0, sa0                           ; e0800000 e0010484
+smp.2d pa2, pa0, sa0                           ; e0400000 e0010484
+# the uniform-coordinate anomaly: the fields sit where the table puts them,
+# the operands do not fit the main program's window (pair 5, pair 10, the
+# state in pa, the lod source the unused pattern for a replace lod)
+smp.2d.lod pa14, pa14, pa4, #0 ; a1c1c100 e0010684
+# the internal register i0 is the coordinate field's 124 (hardware, 2026-12-16);
+# i0 and r124 are the same register and assemble the same cube-coordinate word
+smp.3d r2, r124, sa2                           ; e05f0080 e0010800
+smp.3d r2, i0, sa2 == smp.3d r2, r124, sa2
+smp.3d pa2, r124, sa2                          ; e05f0080 e0010880
+smp.3d pa2, i0, sa2 == smp.3d pa2, r124, sa2
+
+# --- usse2-isa.md: the lowp classes, "The lowp classes" -----------------------
+# the census forms, one op per shader, re-encoded with other registers; usse1-fit:
+# every form decodes with the SGX545 tables and no unexplained bit
+# (add_l a sopwm add of two varyings, mad_l an fpma of the same three, dp4_l
+# a dot4, mix_l a sop3l with c1=1-s0 c2=s0). SGX545 reads the operands under
+# the C10 format select and prints them .c10 (pa0.c10, pa2.c10); USSE2 has no
+# format control, so the number reads plainly (pa68, pa70) - the flag bit is
+# part of the number here.
+sopwm pa2, pa68, pa70 [c1=one c2=one]          ; a0402246 9100f802
+sopwm pa2, pa68, pa70 [c1=s2 c2=zero]          ; a0402246 90007982
+fpma pa2, pa72, pa68, pa70 [c0=s0 c1=s1 c2=s2 a0=s0a sat]  ; a0522246 c8000806
+sop3 pa2, pa68, pa70, sa78 [c1=1-s2 c2=s0 a=1-s2a]  ; b051234e 890071a6
+sopwm pa2, pa68, #0 [c1=one c2=one cop=max aop=max]  ; a0402200 9131fe02
+dot4 pa2, pa68, pa70 [a1=zero a2=x3]           ; a0402246 c1000602
+sopwm pa70, pa70, sa78 [c1=s2 c2=zero]         ; b8c0234e 90007982
+fpma pa2, pa70, pa68, sa80 [c0=s0 c1=s1 c2=s2 a0=s0a sat]  ; b051a250 c8000806
+sop3 pa12, pa80, pa78, pa82 [c1=one c2=s0 cop=sub a=one aop=sub]  ; a1942752 89104226
+lrp1 pa2, pa68, c60, r68 [l1=zero l2=s2 cs=s0 c1=one c2=zero]  ; 40511e44 89221006
+sop2 pa0, pa0, c56 [c1=one c2=zero a1=zero a2=one]  ; 90000038 81010006 ; page: sop2 pa0, pa0, c56 [c1=one c2=zero a1=zero a2=one]
+sop3 pa68, pa72, pa68, sa78 [c1=1-s2 c2=s0 a=1-s2a]  ; b892224e 890071a6
+sopwm pa2, pa68, #0 [c1=one c2=zero]           ; a0402200 91017802
+sop3l pa2, pa72, pa70, pa68 [c1=1-s0 c2=s0 a1=s1a a2=s2a]  ; a0522344 89003526
+
+# --- usse2-isa.md: the vector move (class 0x07), "0x07: vector moves" ----------
+# the smallest vertex program, gl_Position = a: every bit it holds is a usual
+# value, so the text carries no item
+move                                            ; 83000000 38801521
+# the fsel / fbranch_vice form: a slot, select y, and raw fields that differ
+# from the smallest program's word (other values than the compiler's)
+move.y [slot=5 l7_8=1 l9_11=5 l18=1 l22_23=2 l26_29=2 l30_31=0 h0_2=0 h5=0 h11=1 h12_13=0]  ; 0bac0ac0 38800d00
+
+# --- usse2-isa.md: the select (class 0x05), "0x05: select" ----------------------
+# the if-converted if, else or ?: word after its testmask. l21-27 is the mask
+# register, the condition and the destination, counting single registers; the
+# two value operands are not decoded, so their bits print as raw fields when
+# they differ from the usual select word; the raw values here are made up
+sel r124 [l0_20=1048577]                       ; df900001 28c40010
+# fifelse's form: another mask register and l28_31
+sel r123 [l0_20=1048578 l28_31=8]              ; 8f700002 28c40010
+# fnest2's and the fcmp family's forms
+sel r2 [l0_20=1048579 l28_31=9 h0_3=1 h8=1]    ; 90500003 28c40111
+sel r121 [l0_20=1048580 l28_31=14]             ; ef300004 28c40010
+# the output select's fields (usse2-isa.md "0x05: select"), with l0_20 set to 1
+sel r0 [l0_20=1 l28_31=10 h0_3=1 h4=0 h12_15=1 h16_17=1 h19_26=16] ; a0000001 28851001
+
+# --- usse2-isa.md: a class sgx2.xml doesn't describe ------------------------
+unknown 0x12345678, 0x17654321
+
+# --- the rest of each form's fields ------------------------------------------------
+# bitwise: every op, the repeat count's range, an immediate's 16 bits and rot
+rol r1, r2, r3 [rpt=2]
+and r0, r1, r2 [rpt=16]
+(p1) or.inv i0, i1, i2 [nosched syncs partial]
+and r0, r1, #65535 [rot=31]
+xor r3, pa4, #4660 [end_guess]
+shl o5, sa6, c7
+shr r0, g17, r1
+and r0, r[idx1+2], pa2
+# test: a destination, nodst, the other spellings of a condition; without fmt
+# bank r counts pairs in a float test's sources and a float testmask's operands (r2 is
+# field 1), bank o single in test, the other banks the field's number
+test.isub16.ne p2, r1, r2, r4 [syncs f2_0]
+# an integer or bitwise test names single registers, odd ones too
+test.and.eq p0, r5, r5
+test.xor.ne p0, r6, r7
+test.isubu16.ne p0, r15, r15, #1
+testmask.and.ne.dword r5, r3, r7
+test.fsub.lt p0, r2, o1
+test.fsub.lt p0, r254, o127
+test.fsub.lt p0, o1, pa3
+testmask.fsub.gt.dword r254, r0, r252
+(!p1) test.iadd32.s3z1o p3, r0, #5 [h12_15=4 nodst=1]
+testmask.and.eq.byte r0, r2, r4
+testmask.xor.s0z0a.word r2, r4 [h12_15=15 nodst=0]
+test.fsub.lt p0, r1.f16.hi, r2.f16.lo [fmt]
+# integer forms
+ima16 r0, r1, r2, r3
+ima16 r0, pa1, r2, -r3 [rpt=2 f1=s8 f2=o8 s1hi s2hi sat f2_15=3 dflag1]
+(p0) imae r0, r1, #1, r2
+imae r0, r1, r2, r3 [rpt=8 t2=s16 s0hi s1hi s2hi cout cin ci=i1 sat f2_15=7]
+(!p0) ima32.sgn r0, sa1, r2, -r3 [end_guess hi=i1 cin=i2 negp]
+ima32 r0, o1, r2, r3 [hi=3]
+# memory
+ld.a.b pa127, sa127, #127, #0 [preinc postinc range]
+ld.t.w r0, r1, r2 [syncs f2_2 f2_3 f2_9]
+(p0) st.a.q pa0, r1, r2 [nosched f3_13]
+st.am3.d sa0, #0, r9 [rpt=8]
+# special
+ba #0
+ba #1048575 [nosched xsyncend link f1_22]
+br #524287
+br #-524288
+(pn) lapc [nosched syncend xsyncend]
+nop [nosched syncs end f2_26 f3_5]
+wdf [nosched]
+smlsi #-128, #0.wzyx, #127, #0.xxxx [nosched lim0=15 lim1=1 lim2=8]
+limm r0, #4294967295 [nosched end_guess]
+(p1) limm sa3, #3758096384
+limm o9, #671088640
+limm i1, #0
+limm g10, #7
+# fma: every field
+fma r2._, r0, r0, r0
+fma r2, r0.y, r0.y, r0
+fma o126, -|pa126.vy|, |o126.vy|, -|pa126.x|
+fma b3_0, r0, b3_2, b3_4
+fma pa62.y, -r124, r126.x, |r2.x|
+fma r0, r0, r0, r0 [l19_20=1 h9_11=7 h13 h14=1 h16_17=3 h19_20=2 h22=1 h23=0 h24_26=5]
+# class 0x01: every sub-op, the banks, b's negate and lane, the unnamed bits
+fmul r0, r2, r4
+fop7 o126, pa126, -b3_126.x
+fmax b3_0, o2, -pa4
+fdsy pa2, b3_4, o6
+fsub r0, r0, r0.x
+fadd r0, r0, r0 [l15_17=7 l19_21=7 h2=0 h3=1 h4=1 h6=1 h7_8=0 h9_11=7 h12=1 h13=1 h14=0 h15=1 h16_17=3 h18=0 h19_20=3 h21=0 h22=1 h23=0 h24_26=7]
+# class 0x06: every op, the banks, the unnamed bits
+fexp2 b3_126.y, b3_126.y
+flog2 pa0._, o2.x
+frsq r0, r0.x [l2_6=31 l13_20=255 l27_29=7 h2=1 h4_8=31 h11_22=4095 h23=0 h24_26=7]
+# class 0x03: the width codes, every field, the unnamed bits
+c03 r0, r0.xyzw, i0.xyzw [h20_22=5]
+fmul4 r120, r120.p4, i1.p4 [h9_10=1 h11=1]
+fadd4 r120, r120.p4, i1.p4 [h9_10=1 h11=1]
+fadd4 o2.y, -|pa4.p19|, -|i3.p11|
+fmul4 pa0.x, -|b3_4.p0|, |i2.p20|
+fmad4 o2.y, pa4.p19, i1.p11, i1.p16
+fdp4 b3_0.y, -|o126.0567|, |i1.xyzx|
+fdp3 pa126._, b3_2.w0x5, i0.yzxz
+fdp3 r0, r0.xyzw, i0.xyzw [l29=1 h2_4=7 h9_10=3 h11=1 h12_13=3 h15=0 h16=0 h17_19=7 h23=0 h24_26=7]
+# class 0x08: masks, swizzles, banks, vmov, movi, the unnamed bits
+pck o0.xz, r0.wzyx, r2
+pck b3_127._, b3_126.xxxx, o4 [l18=0 h7_8=3 h6=1 h9_11=0 h12_15=15 h16=1 h17_21=31 h23=0 h24_26=7]
+vmov r0.yw, o2.yxwz, pa4
+vmov pa127, r0.xyzw, r0 [l18=1 h7_8=0]
+vmov r123.xyz, r0.xyzw, r0
+movi i3.w, r126.zzzz, b3_2
+# every class sgx2.xml doesn't describe
+unknown 0x00000000, 0x10000000
+unknown 0xffffffff, 0x70000000
+unknown 0x12345678, 0x17654321
+unknown 0x01234567, 0x7089abcd
+
+# other spellings
+and r0, r1, r2 [rpt=1] == and r0, r1, r2
+or r0, r1, #0x10 == or r0, r1, #16
+move [slot=0] == move
+move.x == move
+test.fsub.s2z2a p0, r0, r2 == test.fsub.gt p0, r0, r2
+
+fma o0, r0, r0, r0 [h23=1] == fma o0, r0, r0, r0
+fma o0.x, -r0, r0, r0 [h9_11=0] == fma o0.x, -r0, r0, r0
+fadd o0, r4, r0 [h23=1 h2=1] == fadd o0, r4, r0
+frcp o0, r0.x [h23=1] == frcp o0, r0.x
+fdp4 o0, r0.xyzw, i0.xyzw [h15=1 h16=1] == fdp4 o0, r0.xyzw, i0.xyzw
+pck o0.xyzw, r0.xyzw, r2 == pck o0, r0.xyzw, r2
+pck o0, r0.xyzw, r2 [l18=1 h7_8=0] == pck o0, r0.xyzw, r2
+movi i0, r0.xyzw, r2 [l18=0 h7_8=3] == movi i0, r0.xyzw, r2
+
+# not assemblable
+reject fma o1, r0, r0, r0
+reject fma o0, r0, r3, r0
+reject fma o0, r128, r0, r0
+reject fma o0, o0, r0, r0
+reject fma o0, b3_0, r0, r0
+reject fma o0, r0, -r0, r0
+reject fma o0, r0, r0, r0.y
+reject fma o0, r0, r0, r0.vy
+reject fma o0.vy, r0, r0, r0
+reject fma o0, r0._, r0, r0
+reject fma -o0, r0, r0, r0
+reject fma |o0|, r0, r0, r0
+reject fma o0, r0, r0, #1
+reject fma o0, i0, r0, r0
+reject fma o0, c0, r0, r0
+reject fma o0, r0.f16, r0, r0
+reject fma o0, r[idx1+0], r0, r0
+reject fma o0, r0, r0
+reject (p0) fma o0, r0, r0, r0
+reject fma o0, r0, r0, r0 [nosched]
+reject fma o0, r0, r0, r0 [h23=2]
+reject fma o0, r0, r0, r0 [h24_26=8]
+reject fma o0, r0, r0, r0 [h12_15=1]
+reject fma o0, r0, r0, r0 [h12]
+reject and r0.x, r1, r2
+reject and r0, |r1|, r2
+reject and r0, r1, r2.vy
+reject and b3_0, r1, r2
+reject or r0, r1, #0 [h13]
+reject or r0, r1, #0 [h23=1]
+reject unknown 0x00000000, 0x00000000
+reject unknown 0x00000000, 0x08000000
+reject unknown 0x00000000, 0x30000000
+reject fadd o0, r4, -r0
+reject fsub o0, r4, -r0
+reject fadd o0.x, r4, r0
+reject fadd o0, r4.x, r0
+reject fadd o0, -r4, r0
+reject fadd o0, r4, |r0|
+reject fmin o0, r4, r0.y
+reject fmin o0, r4, r0.vy
+reject fmin o0, r3, r0
+reject fmul o0, r4, #1
+reject fadd o0, r4, r0, r2
+reject (p0) fadd o0, r4, r0
+reject fadd o0, r4, r0 [h13]
+reject fadd o0, r4, r0 [h3=2]
+reject fadd o0, r4, r0 [h5=1]
+reject frcp o0, r0
+reject frcp o0, r0.vy
+reject frcp o0, -r0.x
+reject frcp o0, |r0.x|
+reject frcp o0.vy, r0.x
+reject frcp o1, r0.x
+reject frcp o0, r0.x, r2.x
+reject frcp o0, r0.x [h3=1]
+reject frcp o0, r0.x [h11_22=4096]
+reject frcp o0, r0.x [h9_11=1]
+reject fdp4 o0, r1.xyzw, i0.xyzw
+reject fdp4 o0, r0, i0.xyzw
+reject fdp4 o0, r0.xyz, i0.xyzw
+reject fdp4 o0, r0.x, i0.xyzw
+reject fdp4 o0, r0.xyzw, i0
+reject fdp4 o0, r0.xyzw, i2.xyzw
+reject fdp4 o0, r0.xyzw, i0.wzyx
+reject fdp4 o0, r0.xyzw, i0.0yzw
+reject fdp4 o0, r0.xyzw, r0.xyzw
+reject fdp4 o0, r0.xyzw, -i0.xyzw
+reject fdp4 o0.xyzw, r0.xyzw, i0.xyzw
+reject fdp4 o1, r0.xyzw, i0.xyzw
+reject fdp4 o0, i0.xyzw, i0.xyzw
+reject fdp4 o0, r0.xyzw, i0.xyzw, r0
+reject fdp4 o0, r0.xyzw, i0.xyzw [h20_22=2]
+reject fdp4 o0, r0.xyzw, i0.xyzw [h17_19=8]
+reject (p0) fdp4 o0, r0.xyzw, i0.xyzw
+reject c03 o0, r0.xyzw, i0.xyzw
+reject c03 o0, r0.xyzw, i0.xyzw [h20_22=1]
+reject c03 o0, r0.xyzw, i0.xyzw [h20_22=8]
+reject pck o0, r0, r2
+reject pck o0, r0.xyzw, r3
+reject pck o0, r1.xyzw, r2
+reject pck o0, r0.xy0w, r2
+reject pck o0, r0.xyz, r2
+reject pck o0.zx, r0.xyzw, r2
+reject pck o0.xx, r0.xyzw, r2
+reject pck o0.vy, r0.xyzw, r2
+reject pck o0, r0.xyzw, r2.x
+reject pck o0, r0.xyzw, r2.xyzw
+reject pck o0, -r0.xyzw, r2
+reject pck |o0|, r0.xyzw, r2
+reject pck o128, r0.xyzw, r2
+reject pck i0, r0.xyzw, r2
+reject pck sa0, r0.xyzw, r2
+reject pck o0, r0.xyzw
+reject pck o0, r0.xyzw, r2 [h7_8=4]
+reject pck o0, r0.xyzw, r2 [h22=1]
+reject (p0) pck o0, r0.xyzw, r2
+reject vmov r124, r0.xyzw, r2
+reject movi i4, r0.xyzw, r2
+reject movi r0, r0.xyzw, r2
+reject fma o0, r0.xyzw, r0, r0
+reject fadd o0, r0, r0.xy
+reject frcp o0, r0.xyzw
+reject and r0, r1.xyzw, r2
+reject unknown 0x00000000, 0x18000000
+reject unknown 0x00000000, 0x40000000
+reject and r0, r1, r2 [rcnt]
+reject and r0, r1, r2 [rpt=17]
+reject and r0, r1, #65536
+reject and.sgn r0, r1, r2
+reject br #524288
+reject br #-524289
+reject ba #-1
+reject ba #1048576
+reject (p0) nop
+reject (p0) wdf
+reject limm r0, #0 [end]
+reject and r0, r1, r2 [end]
+reject nop [link]
+reject wdf [drc=2]
+reject (p0) emit
+reject emit r0, r2, r4
+reject emit.t4 r0, #0, #0
+reject emit.t1 r0, #0
+reject (p0) emit.t1 r0, #0, #0
+reject emit.t1 r0, #0, #0 [h12=1]
+reject nop [h7]
+reject (p0) fa440700
+reject fa440700 [nosched]
+reject fa440700 r0
+# fa440700 is phas.i #0, #0 [wait=7]: phas.i without end takes waits 0-3; pc is 18 bits
+reject phas.i #0, #0 [wait=7]
+reject phas.i #262144, #0 [wait=1]
+reject phas.i #0, #256 [wait=1]
+reject (p0) phas.i #1, #0 [wait=1]
+reject phas.i #0, #0 [end wait=8]
+reject (p2) atst8 pa0, pa0, sa3, sa4 [end]
+reject atst8 pa0, r0, sa3, sa4
+reject atst8 pa0, pa0, r3, sa4
+reject atst8 pa0, pa0, sa3, sa4 [nosched]
+reject ldr r3, #8
+reject ldr pa2, #8
+reject ldr r2, #16384
+reject (p0) ldr r2, #8
+reject str #16384, r3
+reject str #8, pa3
+reject str #8, #3
+reject test.fsub.lt p0, r0, r2 [rpt=2]
+reject test.fsub.lt p0, r0, r2 [h12_15=16]
+reject test.fsub.lt p0, r1, r2
+reject test.fsub.lt p0, r2, r3
+reject test.fsub.lt p0, r256, r0
+reject testmask.fsub.eq.byte r1, r2, r4
+reject testmask.fsub.eq.byte r0, r3, r4
+reject ima16 r0, r1, r2, r3 [rpt=9]
+reject imae r0, r1, #128, r2
+reject (pn) imae r0, r1, r2, r3
+reject ima16 r0, r1, r2, r3 [t2=u32]
+reject imae r0, r1, r2, r3 [f1=u8]
+reject ima32 r0, r1, r2, r3 [ci=i1]
+reject imae r0, i4, r2, r3
+reject ld.a.d i4, sa0, #0
+reject and r0, g64, r1
+reject ld.a.d r0, sa0, #0 [nosched]
+reject st.a.d r0, r1, r2, r3
+reject eld.d r0, r1, r2, #0, r3
+reject mov r0, r1
+reject setfc #0, #1
+reject idf
+reject ldr r0, r1
+reject unknown 0x00000000, 0xf8000000
+reject unknown 0x00000000, 0x48000000
+reject smp pa0, pa0, sa0
+reject smp.4d pa0, pa0, sa0
+reject smp.2d pa0, pa0
+reject smp.2d pa0, pa0, sa0, #0
+reject smp.2d.lod pa20, pa10, pa0
+reject smp.2d pa0, pa0, sa0 [h1]
+reject smp.2d pa0, r0.f16, sa0
+reject unknown 0x0, 0x1 [skipinv]
+reject (p0) unknown 0x0, 0x1
+reject unknown 0x100000000, 0x1
+reject unknown 0x00000000, 0x38000000
+reject move.r
+reject move r0
+reject move [slot=8]
+reject move [sel=y]
+reject move [h5=2]
+reject (p0) move
+reject sel
+reject sel r128
+reject sel pa0
+reject sel r126, r127
+reject (p0) sel r126
+reject smlsi #256, #0, #0, #0
+reject limm r0, #4294967296
+
+# --- usse2-isa.md: the other words the page quotes, by class ----------------
+# (the text is ours; four quoted words are not here: e00f8000 e0010480 and
+# e00f8000 e001c480, the page's note of an earlier encoder's smp word, and
+# 00000000 f8200000 and ffffffff ffffffff, which are not instructions)
+# class 0x00
+fma o0, pa0, pa4, pa8                          ; a0000084 00a09185
+fma pa0, pa2, pa6, pa10                        ; a00010c5 00a09186
+fma pa0, pa10, pa14, pa18                      ; a00051c9 00a09186
+fma pa2, pa8, pa12, pa16                       ; a0404188 00a09186
+fma pa4, pa0, pa4, pa8                         ; a0800084 00a09186
+fma pa0.x, pa0, b3_10, b3_10 [h9_11=1 h24_26=4] ; f0000145 04a09286
+# class 0x01
+fmul pa2, o0, pa0.x [h23=0]                    ; 90400000 08244186
+fmul pa0, b3_8, pa0.x [h2=0 h7_8=1 h12=1 h14=0 h18=0 h21=0] ; b0000004 08801082
+ffrc r120, r120, o0.x [h2=0 h9_11=7 h16_17=2 h18=0 h21=0] ; 4f00203c 08824f80
+fadd r120, b3_10, pa0 [h9_11=3 h14=0]          ; bf041005 08a40784
+ffrc o0, r120, pa4                             ; 800420bc 08a44185
+fmul pa0, pa8, pa4                             ; a0040084 08a44186
+fmin r120, r120, pa14 [h9_11=3]                ; 8f0451fc 08a44784
+fmax r120, r120, pa14 [h9_11=3]                ; 8f0461fc 08a44784
+ffrc r120, r120, r120 [h9_11=7]                ; 0f042f3c 08a44f84
+fmul r120, r120, pa4 [h9_11=7]                 ; 8f0400bc 08a44f84
+fmul r120, r122, -r120 [h9_11=7]               ; 0f040f3d 08a44fa4
+ffrc r120, r120, -pa4 [h9_11=7]                ; 8f0420bc 08a44fa4
+fmul r120, o2, -pa0 [h9_11=7 h12=1 h14=0 h16_17=1] ; 9f040001 08a51fa4
+# class 0x03
+fdp3 o0._, r0.xxxy, i0.xxxx [h15=0 h16=0 h23=0] ; 00008000 18000001
+fdp3 pa8.y, pa12.xyzz, i0.xyzw                 ; 81112206 18818102
+fdp3 o0, r0.xxzx, i0.xxxx                      ; 00002000 18818181
+fdp3 o0, r0.xyzz, i0.xyzw                      ; 00112200 18818181
+fdp4 pa10.x, pa14.xyzw, i0.xyzw                ; 8151a207 18918082
+fdp4 o0, r0.zxzw, i0.xyzw                      ; 0011a080 18918181
+fadd4 r120, r120.p4, i1.p4 [h9_10=1 h11=1]     ; 0f1d113c 18a18b84
+fadd4 r120, pa4.p4, i1.p4 [h9_10=1 h11=1]      ; 8f1d1102 18a18b84
+fmad4 r120, b3_10.p0, i0.p4, i0.p4 [h9_10=3]   ; cf110005 18b18780
+fmul4 r120, r120.p4, i1.p4 [h9_10=1 h11=1]     ; 1f11813c 18e18b80
+fmul4 r120, pa0.p4, i0.p4 [h9_10=1 h11=1]      ; 8f118100 18e18b80
+# class 0x05
+sel r126                                       ; dfd41b85 28c40010
+sel r125 [l0_20=1320837 l28_31=14]             ; efb42785 28c40010
+# class 0x06
+frcp o0, pa0.x                                 ; 80000003 30800001
+frsq o0, pa0.x                                 ; 80000003 30800201
+flog2 o0, pa0.x                                ; 80000003 30800401
+fexp2 o0, pa0.x                                ; 80000003 30800601
+# class 0x07
+move [l18=1 l30_31=1 h12_13=0]                 ; 43040000 38800521
+move [slot=6 l22_23=3 l26_29=3 h0_2=0 h5=0 h11=1 h12_13=0] ; 8ff00000 38800d00
+move.y [l7_8=2 h0_2=2 h11=1 h12_13=0]          ; 83000140 38800d22
+move [slot=6 l0_5=4 l7_8=3 l12_17=60 l18=1 l22_23=3 l26_29=8 h0_2=0 h11=1 h12_13=0 h14_22=1] ; a3f7c184 38804d20
+move [slot=6 l0_5=5 l7_8=2 l12_17=60 l18=1 l22_23=3 l26_29=12 h0_2=0 h11=1 h12_13=0 h14_22=1] ; b3f7c105 38804d20
+move.y [slot=6 l0_5=4 l7_8=2 l12_17=60 l18=1 l22_23=3 l26_29=8 l30_31=3 h0_2=0 h11=1 h12_13=0 h14_22=1] ; e3f7c144 38804d20
+move [slot=6 l0_5=4 l7_8=3 l12_17=60 l18=1 l22_23=3 l26_29=8 h0_2=4 h11=1 h12_13=0 h14_22=2] ; a3f7c184 38808d24
+move.w [l30_31=1 h5=0 h12_13=0 h14_22=8]       ; 43000040 38820509
+# class 0x08
+pck pa0, pa0.xyzw, pa2                         ; a01d8002 40800c3e
+pck pa1.xy, pa0.yzxx, pa2 [l18=0 h9_11=0 h16=1] ; a0220003 4081000e
+pck pa1.zw, pa0.yxxx, pa0 [l18=0 h9_11=0 h16=1] ; a0200001 40810032
+pck pa0, pa0.xxxx, pa0 [l18=0 h9_11=0 h16=1]   ; a0000000 4081003e
+pck pa0, pa0.yyyy, pa0 [l18=0 h9_11=0 h16=1]   ; a0094001 4081003e
+pck pa0, pa0.xzzz, pa2 [l18=0 h9_11=0 h16=1]   ; a0128002 4081003e
+pck pa0, pa0.ywww, pa2 [l18=0 h9_11=0 h16=1]   ; a01bc003 4081003e
+pck pa0.x, pa0.xxxx, pa0 [h7_8=3 h9_11=0 h16=1] ; a0040000 40810186
+pck pa0, pa0.xxxx, pa0 [h9_11=5 h16=1]         ; a0040000 40810a3e
+pck pa0, pa0.xyzw, pa0 [h9_11=5 h16=1]         ; a01d8000 40810a3e
+pck pa0, r120.xyzw, pa0 [h16=1]                ; 201dbc00 40810c3e
+pck pa10, pa10.yyyy, pa0 [h16=1]               ; a14d4501 40810c3e
+pck pa0.xy, r96.xwxx, r96 [l18=0 h7_8=3 h16=1 h17_21=1] ; 00033060 40830d8e
+movi i0, pa0.xyzw, pa2                         ; af998002 40c00dbc
+movi i0, pa2.xyzw, pa4                         ; af998104 40c00dbc
+movi i0, pa4.xyzw, pa6                         ; af998206 40c00dbc
+movi i1, pa12.xyzw, pa14                       ; afb9860e 40c00dbc
+movi i0, pa0.xyzw, pa0 [l18=1 h9_11=0 h16=1]   ; af9d8000 40c101bc
+movi i0, pa0.xyzw, pa0 [h9_11=5 h16=1]         ; af998000 40c10bbc
+# class 0x09
+test.and.ne p0, g16, #1 [skipinv]              ; 600c2801 488b0281
+test.and.ne p1, #0, #0 [skipinv]               ; a00c0000 488b0285
+# class 0x0a
+and r2, r1, #65280                             ; 205f8080 50010030
+and pa0, sa10, pa0 [skipinv]                   ; e0000500 50800002
+and.inv r3, r0, r1 [skipinv]                   ; 00600001 50800800
+or.inv r3, r0, r1 [skipinv]                    ; 00600001 50800808
+and o0, sa10, pa0 [skipinv rpt=4]              ; e0000500 50803001
+or r0, sa12, #0 [skipinv]                      ; e0000600 50810008
+or o0, r3, #0 [skipinv]                        ; 20000180 50810009
+or o6, pa2, #0 [skipinv]                       ; a0c00100 50810009
+or pa0, sa10, #0 [skipinv]                     ; e0000500 5081000a
+(!p0) or pa0, sa10, #0 [skipinv]               ; e0000500 5581000a
+# class 0x0b
+xor.inv r3, r0, r1 [skipinv]                   ; 00600001 58800800
+# class 0x0c
+shl r3, r0, r1 [skipinv]                       ; 00600001 60800000
+# class 0x0d
+asr r3, r0, r1 [skipinv]                       ; 00600001 68800008
+# class 0x0f
+testmask.fsub.ge.dword pa5, pa5, pa5 [skipinv h12_15=12] ; a0b38285 7880c922
+testmask.xor.eq.byte r2, r0, r1 [skipinv nosched h12_15=8] ; 005c8001 78c08180
+testmask.fsub.eq.dword r4, r0, r2 [skipinv nosched h12_15=8] ; 00538001 78c081a0
+testmask.iadd32.eq.dword r2, r0, r1 [skipinv nosched h12_15=8] ; 00570001 78c081a0
+testmask.and.eq.dword r2, r0, r1 [skipinv nosched h12_15=8] ; 005c0001 78c081a0
+testmask.or.eq.dword r2, r0, r1 [skipinv nosched h12_15=8] ; 005c4001 78c081a0
+testmask.xor.eq.dword r2, r0, r1 [skipinv nosched h12_15=8] ; 005c8001 78c081a0
+testmask.fsub.gt.dword r252, pa0, sa8 [skipinv nosched h12_15=8] ; bfd38008 78c08aa0
+# class 0x10
+sop2 pa0, pa0, c56 [skipinv c1=one c2=zero a1=zero a2=one] ; 90000038 81810006
+# class 0x11
+sop3l pa0, pa68, pa66, pa64 [skipinv c1=1-s0 c2=s0 a1=s1a a2=s2a] ; a0112140 89803526
+sop3 pa0, pa64, pa66, sa74 [skipinv c1=1-s2 c2=s0 a=1-s2a] ; b010214a 898071a6
+sop3 pa64, pa68, pa64, sa74 [skipinv c1=1-s2 c2=s0 a=1-s2a] ; b811204a 898071a6
+sop3 pa10, pa76, pa74, pa78 [skipinv c1=one c2=s0 cop=sub a=one aop=sub] ; a153254e 89904226
+lrp1 pa0, pa64, c56, r64 [skipinv l1=zero l2=s2 cs=s0 c1=one c2=zero] ; 40101c40 89a21006
+# class 0x12
+sopwm pa0, pa0, pa0 [skipinv c1=s2 c2=zero]    ; a0000000 90807982
+sopwm pa0, pa0, sa74 [skipinv c1=s2a c2=zero]  ; b000004a 908079c2
+sopwm pa0, pa64, #0 [skipinv c1=one c2=zero]   ; a0002000 91817802
+# class 0x15
+imae.sgn pa0, pa1, #16, sa10 [skipinv t2=u32]  ; b000480a a8820886
+# class 0x1a
+ima32 r3, r0, r1, r2 [skipinv]                 ; 00600082 d0800000
+ima32 r3, r0, r1, -r2 [skipinv]                ; 00600082 d0800080
+ima32.sgn r3, r0, r1, r2 [skipinv]             ; 00600082 d0800200
+# class 0x1c
+smp.2d.bias pa1, pa2, sa0, pa4                 ; e0204002 e0000584
+smp.2d.bias pa0, pa0, sa0, sa10                ; f0000005 e0000584
+smp.2d.bias r0, r0, sa0, pa4 [h12_15=12]       ; e0000002 e000c500
+smp.2d.bias r0, r0, sa0, sa10 [h12_15=12]      ; f0000005 e000c500
+smp.2d.bias r0, pa0, sa0, sa10 [h12_15=12]     ; f0000005 e000c504
+smp.2d.bias pa0, pa0, sa0, sa10 [h12_15=12]    ; f0000005 e000c584
+smp.2d.lod pa0, pa0, sa0, sa10 [h12_15=12]     ; f0000005 e000c684
+smp.3d.bias r0, r124, sa0, pa4 [h12_15=12]     ; e01f0002 e000c900
+smp.3d.bias r0, r124, sa0, sa10 [h12_15=12]    ; f01f0005 e000c900
+smp.2d pa0, pa0, sa4 [drc=1]                   ; e0000100 e0010485
+smp.3d pa0, r0, sa0                            ; e0000000 e0010880
+smp.3d pa0, r124, sa0                          ; e01f0000 e0010880
+smp.3d pa2, pa4, sa0                           ; e0408000 e0010884
+smp.2d pa0, pa0, sa4 [h12_15=8]                ; e0000100 e0018484
+smp.2d r0, r0, sa0 [h12_15=12]                 ; e0000000 e001c400
+smp.2d r4, r4, sa0 [h12_15=12]                 ; e0808000 e001c400
+smp.2d pa0, pa0, sa0 [h12_15=12]               ; e0000000 e001c484
+smp.3d r0, r124, sa0 [h12_15=12]               ; e01f0000 e001c800
+smp.2d.grad pa0, pa0, sa0, pa2 [skipinv]       ; e0000001 e0800784
+smp.2d.lod r0, pa4, sa0, sa10 [skipinv h12_15=12] ; f0008005 e080c604
+smp.2d.lod pa0, pa0, sa0, sa10 [skipinv h12_15=12] ; f0000005 e080c684
+smp.2d.lod pa0, pa4, sa0, sa10 [skipinv h12_15=12] ; f0008005 e080c684
+smp.2d.lod pa2, pa2, sa0, sa10 [skipinv h12_15=12] ; f0404005 e080c684
+smp.2d.lod pa4, pa4, sa0, sa10 [skipinv h12_15=12] ; f0808005 e080c684
+smp.2d.grad pa4, r0, sa0, pa4 [skipinv h12_15=12] ; e0800002 e080c780
+smp.3d.lod r0, r124, sa0, sa10 [skipinv h12_15=12] ; f01f0005 e080ca00
+smp.2d.lod pa10, pa10, pa0, #0 [skipinv]       ; a1414000 e0810684
+# class 0x1e
+st.a.d r16, #0, r0 [moe rpt=8]                 ; 80040000 f0227000
+st.l.d sa1, sa9, pa0 [skipinv moe rpt=8]       ; e0004480 f0a47404
+# class 0x1f
+ba #5                                          ; 00000005 f8000000
+(p0) br #-7                                    ; 000ffff9 f9000040
+(p1) atst8 pa0, pa0, sa3, sa4                  ; f0000184 f9300406
+(p1) atst8 pa0, pa0, sa3, sa4 [end]            ; f0000184 f9340406
+phas.i #0, #0 [end wait=7]                     ; 00000000 fa4c0700
+limm pa26, #4 [skipinv]                        ; 03400004 fca00002
+
+# --- edges a bit-by-bit round trip of this list found --------------------------
+# atst8's destination bank code 3 (meaning unknown) prints and assembles as b3_
+atst8 b3_2, pa1, sa5, sa6                      ; f0404286 f9300007
+# ldr's destination counts pairs over its whole 7-bit field
+ldr r130, #8                                   ; 30400008 fe210000
+ldr r254, #8                                   ; 3fc00008 fe210000
+reject ldr r256, #8
+# width 2 or 6 with the fields fadd4's or fmul4's text leaves out set
+# otherwise is c03 (B not i0 with code 23; C not register 0 code 6)
+c03 o0._, r2.xxxy, i0.xxxx [h20_22=2 h15=0 h16=0 h23=0]  ; 00008001 18200001
+c03 o2.y, -|pa4.wz75|, i0.xxyz [h20_22=2 h2_4=6]  ; 805ef4c2 18a18179

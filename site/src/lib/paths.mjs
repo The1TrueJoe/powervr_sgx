@@ -21,7 +21,7 @@ export const REPO_ROOT = (() => {
 export const DOCS_DIR = path.join(REPO_ROOT, 'docs');
 
 // The Markdown under docs/ that the site renders, relative to docs/.
-export const DOC_PATTERNS = ['*.md', 'porting/**/*.md', 'uapi/*.md', 'log/BUILDLOG.md'];
+export const DOC_PATTERNS = ['*.md', 'devices/*.md', 'porting/**/*.md', 'uapi/*.md', 'log/BUILDLOG.md'];
 
 /** docs/porting/cores/sgx530.md -> porting/cores/sgx530; docs/porting/README.md -> porting */
 export function docId(rel) {
@@ -46,6 +46,7 @@ export function sitePathFor(repoRel) {
 	const rendered =
 		/^[^/]+\.md$/.test(inDocs) ||
 		inDocs.startsWith('porting/') ||
+		/^devices\/[^/]+\.md$/.test(inDocs) ||
 		/^uapi\/[^/]+\.md$/.test(inDocs) ||
 		inDocs === 'log/BUILDLOG.md';
 	return rendered ? `/docs/${docId(inDocs)}/` : null;

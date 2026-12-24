@@ -1,0 +1,94 @@
+st/mesa: EXT_color_buffer_float only with its float formats multisampled
+
+EXT_color_buffer_float leaves out only RGBA16F, R32F, RG32F and RGBA32F
+from the rule that a renderbuffer format works with up to MAX_SAMPLES
+samples: R11F_G11F_B10F, RG16F and R16F must.  st exposed the extension
+whenever the six float formats are single-sample render targets, so a
+driver that renders float formats with one sample only (its multisample
+resolve averages fixed-point channels) offered it, and a 4x
+R11F_G11F_B10F framebuffer was then unsupported:
+KHR-GLES3.framebuffer_blit.multisampled_to_singlesampled_blit_color_config_test
+fails.  Ask for the three formats at MaxSamples before exposing it.
+
+With the extension off an ES 3.0 context still made R32F, RG32F and
+RGBA32F renderbuffers and called R32F and RG32F texture attachments
+color-renderable: _mesa_base_fbo_format took every ES 3.0 context to have
+the extension, and is_format_color_renderable didn't name R32F and RG32F
+among the formats that need it.  Ask for it in both.  RGBA16F, RG16F and
+R16F stay renderable through EXT_color_buffer_half_float, which promises no
+multisampling.
+
+mesa_extension_override ("+GL_EXT_color_buffer_float", per application in
+drirc, or MESA_EXTENSION_OVERRIDE) still turns the extension on.
+
+--- a/src/mesa/main/fbobject.c
++++ b/src/mesa/main/fbobject.c
+@@ -862,6 +862,8 @@ is_format_color_renderable(const struct gl_context *ctx, mesa_format format,
+    case GL_RGBA16F:
+       return _mesa_is_gles3(ctx) ||
+              _mesa_has_EXT_color_buffer_half_float(ctx);
++   case GL_R32F:
++   case GL_RG32F:
+    case GL_RGBA32F:
+    case GL_R11F_G11F_B10F:
+       return _mesa_has_EXT_color_buffer_float(ctx);
+@@ -2593,7 +2595,7 @@ _mesa_base_fbo_format(const struct gl_context *ctx, GLenum internalFormat)
+       return ((_mesa_is_desktop_gl(ctx) &&
+                ctx->Extensions.ARB_texture_rg &&
+                ctx->Extensions.ARB_texture_float) ||
+-              _mesa_is_gles3(ctx) /* EXT_color_buffer_float */ )
++              _mesa_has_EXT_color_buffer_float(ctx))
+          ? GL_RED : 0;
+    case GL_RG16F:
+       return ((_mesa_is_desktop_gl(ctx) &&
+@@ -2607,7 +2609,7 @@ _mesa_base_fbo_format(const struct gl_context *ctx, GLenum internalFormat)
+       return ((_mesa_is_desktop_gl(ctx) &&
+                ctx->Extensions.ARB_texture_rg &&
+                ctx->Extensions.ARB_texture_float) ||
+-              _mesa_is_gles3(ctx) /* EXT_color_buffer_float */ )
++              _mesa_has_EXT_color_buffer_float(ctx))
+          ? GL_RG : 0;
+    case GL_RGB16F:
+       return (_mesa_has_ARB_texture_float(ctx) ||
+@@ -2624,7 +2626,7 @@ _mesa_base_fbo_format(const struct gl_context *ctx, GLenum internalFormat)
+    case GL_RGBA32F:
+       return ((_mesa_is_desktop_gl(ctx) &&
+                ctx->Extensions.ARB_texture_float) ||
+-              _mesa_is_gles3(ctx) /* EXT_color_buffer_float */ )
++              _mesa_has_EXT_color_buffer_float(ctx))
+          ? GL_RGBA : 0;
+    case GL_RGB9_E5:
+       return (_mesa_is_desktop_gl(ctx) && ctx->Extensions.EXT_texture_shared_exponent)
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1535,6 +1535,30 @@ void st_init_extensions(struct pipe_screen *screen,
+       }
+    }
+ 
++   /* EXT_color_buffer_float spares only RGBA16F and the 32-bit float formats
++    * from the multisample counts every renderbuffer format must support:
++    * R11F_G11F_B10F, RG16F and R16F renderbuffers have to work with up to
++    * MAX_SAMPLES samples.  Don't expose it on a driver that renders those
++    * formats with one sample only (mesa_extension_override can still turn
++    * it on, for applications that want float render targets without
++    * multisampling).
++    */
++   if (extensions->EXT_color_buffer_float && consts->MaxSamples >= 2) {
++      static const enum pipe_format float_formats[] = {
++         PIPE_FORMAT_R11G11B10_FLOAT,
++         PIPE_FORMAT_R16G16_FLOAT,
++         PIPE_FORMAT_R16_FLOAT,
++      };
++
++      for (unsigned i = 0; i < ARRAY_SIZE(float_formats); i++) {
++         if (!screen->is_format_supported(screen, float_formats[i],
++                                          PIPE_TEXTURE_2D, consts->MaxSamples,
++                                          consts->MaxSamples,
++                                          PIPE_BIND_RENDER_TARGET))
++            extensions->EXT_color_buffer_float = GL_FALSE;
++      }
++   }
++
+    if (consts->MaxSamples >= 2) {
+       /* Real MSAA support */
+       extensions->EXT_framebuffer_multisample = GL_TRUE;

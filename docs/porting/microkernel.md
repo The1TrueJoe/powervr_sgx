@@ -16,8 +16,9 @@ exists — the per-core config, the build's core selector (`build.py <core>` /
 `SGX_CORE`), the ISA-coverage gate, and `build.py` assembling through the shared
 `sgx-asm` host tool built from `sgx.xml`
 ([`UKERNEL-TOOLING.md`](../UKERNEL-TOOLING.md) §6) —
-[`cores/sgx545.py`](../../ukernel/cores/sgx545.py) is the first core. Adding a
-second core is now additive: a config file plus tests (§7), coordinated in your
+[`cores/sgx545/core.usasm`](../../ukernel/cores/sgx545/core.usasm) is the first core. Adding a
+second core is now additive: a config file (`cores/<core>/core.usasm`, which may
+include another core's and set only what differs) plus tests (§7), coordinated in your
 core's issue. Most stages below are "confirm the shared handler works on this
 core"; only a few need new code, and those are called out.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright © 2026 Joseph Telaak
 # SPDX-License-Identifier: MIT
-"""The colour image of an apitrace state dump (eglretrace -D) as a PNG.
+"""The color image of an apitrace state dump (eglretrace -D) as a PNG.
 
     fbimage.py DUMP.json OUT.png [BUFFER]     (BUFFER: GL_BACK by default)
 

@@ -4,7 +4,9 @@
 #
 #   kernel:  linux-image/linux-headers, the Cedarview kernel in its release
 #            flavor (no test-kit patches), amd64 and i386   powervr-sgx-deb.yml
-#   mesa:    mesa-sgx (amd64, i386) and sgx545-firmware   mesa-debian.yml
+#   mesa:    mesa-sgx (amd64, i386), powervr-sgx-firmware (and sgx545-firmware,
+#            transitional) and the powervr-sgx metapackage   mesa-debian.yml
+#   dkms:    powervr-sgx-dkms, the driver for other kernels   powervr-sgx-dkms.yml
 #   release: SHA256SUMS over all of them, and the draft, with the notes from
 #            docs/releases/<tag>.md when there is one
 #
@@ -67,8 +69,14 @@ jobs:
     with:
       release_version: ${{ needs.version.outputs.version }}
 
+  dkms:
+    needs: version
+    uses: ./.github/workflows/powervr-sgx-dkms.yml
+    with:
+      release_version: ${{ needs.version.outputs.version }}
+
   release:
-    needs: [version, kernel, mesa]
+    needs: [version, kernel, mesa, dkms]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
@@ -86,6 +94,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: ${{ needs.mesa.outputs.artifact }}
+          path: assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.dkms.outputs.artifact }}
           path: assets
 
       - name: Checksums
@@ -108,9 +120,15 @@ jobs:
           - \`linux-image-*-sgx\` (and its headers): Linux with the powervr_sgx driver,
             installed next to Debian's kernel. The i386 one is for Cedarview machines
             whose BIOS turns 64-bit mode off.
-          - \`sgx545-firmware\`: the open microkernel the driver loads.
-          - \`mesa-sgx\`: Mesa with the sgx driver, in /opt/sgx, used ahead of Debian's Mesa;
-            the i386 one is for 32-bit programs, installed beside the amd64 one.
+          - \`powervr-sgx\`: installs all of it, \`sudo apt install powervr-sgx\`.
+          - \`powervr-sgx-firmware\`: the open microkernels the driver loads, one per
+            SGX core, and \`powervr-sgx-detect\`, which says what a machine needs.
+            \`sgx545-firmware\` is now an empty package that moves 0.3.x to it.
+          - \`powervr-sgx-dkms\`: the same driver as source, built by DKMS for other
+            kernels (Linux 7.1 or newer): CE5300 boards and Clover Trail tablets.
+          - \`mesa-sgx\`: Mesa with the sgx driver, in /opt/sgx beside Debian's Mesa, used
+            where the powervr_sgx driver is loaded (Debian's llvmpipe elsewhere); the i386
+            one is for 32-bit programs, installed beside the amd64 one.
 
           Install and removal: docs/INSTALL.md. Check the downloads with
           \`sha256sum -c SHA256SUMS\`.
@@ -127,8 +145,8 @@ jobs:
           diff listed.txt served.txt
 
   rehearsal:
-    needs: [version, kernel, mesa]
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.mesa.result == 'success' && (needs.kernel.result == 'success' || needs.kernel.result == 'skipped') }}
+    needs: [version, kernel, mesa, dkms]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.mesa.result == 'success' && needs.dkms.result == 'success' && (needs.kernel.result == 'success' || needs.kernel.result == 'skipped') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -166,6 +184,10 @@ jobs:
         with:
           name: ${{ needs.mesa.outputs.artifact }}
           path: assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.dkms.outputs.artifact }}
+          path: assets
 
       - name: The release's files, as the draft would carry them
         env:
@@ -173,15 +195,16 @@ jobs:
         run: |
           set -eux
           sh tools/release/assets.sh assets
-          # seven: the kernel image and headers for amd64 and i386, the firmware,
-          # Mesa for amd64 and i386
+          # eleven: the kernel image and headers for amd64 and i386, the firmware and
+          # its transitional sgx545-firmware, Mesa and the metapackage for amd64 and
+          # i386, the DKMS driver
           ls assets
-          [ "$(ls assets/*.deb | wc -l)" = 7 ]
+          [ "$(ls assets/*.deb | wc -l)" = 11 ]
           [ "$(ls assets/linux-*_i386.deb | wc -l)" = 2 ]
           for f in assets/*.deb; do dpkg-deb -f "$f" Package Version Architecture Multi-Arch Breaks; echo; done | tee control.txt
-          [ "$(grep -c "^Version: .*$VERSION\$" control.txt)" = 7 ]
+          [ "$(grep -c "^Version: .*$VERSION\$" control.txt)" = 11 ]
           # the release's Mesa and firmware break the kernels before their uAPI
-          [ "$(grep -c "^Breaks: $(cat mesa/debian/BREAKS)\$" control.txt)" = 3 ]
+          [ "$(grep '^Breaks:' control.txt | grep -cF "$(cat mesa/debian/BREAKS)")" = 3 ]
           (cd assets && sha256sum -c SHA256SUMS)
 
       - name: The previous published release
@@ -214,25 +237,17 @@ jobs:
           set -eux
           docker run --rm --platform linux/386 -v "$PWD:/w" -w /w debian:trixie sh tools/release/repo-test.sh site "$PREV" i386
 
-      # The CE5300 path (docs/INSTALL.md): the driver built by DKMS, here against
-      # the release kernel's own headers, for each arch. A pull of the other arch
-      # retags debian:trixie, and run --platform doesn't pull again: pull each time.
-      - name: DKMS build of the driver
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
+      # powervr-sgx-dkms as users install it (tools/release/dkms-test.sh): on
+      # trixie-backports' amd64 kernel, and on the release's own i386 headers, which
+      # Debian 13 has no kernel for (those carry the driver already, so DKMS must
+      # leave them alone, then build once that is taken out of their .config). A pull
+      # of the other arch retags debian:trixie, and run --platform doesn't pull again.
+      - name: DKMS, from the package
         run: |
           set -eux
-          for A in amd64 i386; do
-          P=linux/$A X=; [ $A = i386 ] && P=linux/386 X=linux32
-          docker pull -q --platform $P debian:trixie
-          docker run --rm --platform $P -v "$PWD:/w" -w /w -e VERSION -e A=$A debian:trixie $X sh -euxc '
-            apt-get update -qq
-            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-              dkms build-essential bc bison flex libelf-dev ./assets/linux-headers-7.3.3-sgx_*_"$A".deb
-            v=$(printf %s "$VERSION" | tr "~" ".")
-            sh drm/dkms/mkdkms.sh "$v"
-            dkms add "powervr_sgx/$v"
-            dkms build "powervr_sgx/$v" -k 7.3.3-sgx --kernelsourcedir /usr/src/linux-headers-7.3.3-sgx ||
-              { cat /var/lib/dkms/powervr_sgx/"$v"/build/make.log; exit 1; }
-            find /var/lib/dkms/powervr_sgx -name "powervr_sgx.ko*" | grep .'
-          done
+          docker pull -q --platform linux/amd64 debian:trixie
+          docker run --rm --platform linux/amd64 -v "$PWD:/w" -w /w debian:trixie \
+            sh tools/release/dkms-test.sh assets backports amd64
+          docker pull -q --platform linux/386 debian:trixie
+          docker run --rm --platform linux/386 -v "$PWD:/w" -w /w debian:trixie linux32 \
+            sh tools/release/dkms-test.sh assets headers "$(ls assets/linux-headers-7.3.3-sgx_*_i386.deb)"

@@ -4,7 +4,7 @@
 import { getEntry, render } from 'astro:content';
 import Doc from '../layouts/Doc.astro';
 import CodeBlock from '../components/CodeBlock.astro';
-import { aptCommands, summaryOf, titleOf } from '../lib/repo';
+import { aptCommands, summaryOf, titleOf, withBase } from '../lib/repo';
 
 const entry = await getEntry('docs', 'install');
 if (!entry) throw new Error('docs/INSTALL.md is missing');
@@ -21,13 +21,14 @@ const apt = aptCommands();
 	active="install"
 >
 	<div slot="head" class="quick">
-		<CodeBlock label="apt quick start · Debian 13 · Cedarview" lines={[apt.key, apt.source, 'sudo apt update', apt.install]} />
+		<CodeBlock label="apt quick start · Debian 13" lines={[apt.key, apt.source, 'sudo apt update', apt.install]} />
 		<div class="note">
 			<span class="note-label">Check</span>
 			<p>
 				The key’s fingerprint must read <span class="fpr mono">{apt.fingerprint}</span>. Check it with
-				<code>gpg --show-keys /usr/share/keyrings/powervr-sgx.gpg</code> before you install. On a CE5300 board, or
-				to remove it all again, read on.
+				<code>gpg --show-keys /usr/share/keyrings/powervr-sgx.gpg</code> before you install. Not sure which chip you
+				have? <a href={withBase('/docs/chips/')}>Which chip do I have?</a> On a CE5300 board or a Clover Trail
+				tablet, or to remove it all again, read on.
 			</p>
 		</div>
 	</div>

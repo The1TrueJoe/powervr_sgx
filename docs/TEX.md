@@ -565,7 +565,7 @@ every stored float names the window position it was computed at, and 8×8
 stencil blocks set to `bx << 4 | by`; the buffer is read back after the
 render. Cases: 96×64 (3 × 4 whole tiles) and 120×72 (padded to 128 × 80),
 DEPTH_COMPONENT24 and DEPTH24_STENCIL8, at 1 and 4 samples, plus
-DEPTH_COMPONENT16 at 1 sample and a DEPTH24_STENCIL8 FBO with no colour
+DEPTH_COMPONENT16 at 1 sample and a DEPTH24_STENCIL8 FBO with no color
 buffer. In **every case every word fits the order above** and no
 alternative fits: 6144/6144 and 8640/8640 depths at 1 sample, 24576/24576
 and 34560/34560 samples at 4.
@@ -585,8 +585,8 @@ and 34560/34560 samples at 4.
   `padded width × padded height × samples × 4`), **in the same order as the
   depth**: byte i is the stencil of depth word i. 6144/6144 and 8640/8640 at
   1 sample, 24576/24576 and 34560/34560 at 4.
-- A **depth-only FBO** (no colour attachment; the open driver binds a dummy
-  colour target for the PBE) stores the same way.
+- A **depth-only FBO** (no color attachment; the open driver binds a dummy
+  color target for the PBE) stores the same way.
 - The padding (columns past the width, rows past the height) holds no
   drawn values: 10240 − 8640 words at 120×72.
 
@@ -1076,12 +1076,18 @@ minification, which still clamps to the edge.
     (`DIV_ROUND_UP(side, t)`). A level one slice deep is plain rows (t = 1),
     which is why layout 1 with depth 0 reads linear rows. It is the 2D
     rule (section 1) with a third axis.
+  - **A side of 1** (t = 1) is rows and slices too, a side over 1 rounded
+    up to even when another side is over 1: a 49x1x4 level reads slice z
+    50 * z texels on, a 1x129x9 one 130 * z (piglit texelFetch
+    `sampler3D` size sweeps, 98x1x9 to 98x3x9 at level 1 and 1x129x9 at
+    level 0, read the next texels over when the slices were w * h apart).
+    One slice deep, it is section 1's rule.
   - **Levels follow one another with no padding** (`.lod`, 8x8x8, 4x4x16,
     16x4x4, 32x32x2: level 1 at w * h * d texels, and so on down to 1x1x1).
     A level's depth halves with it, to 1.
   - **NPOT volumes** are addressed in their rounded-up cubes (12x4x6 is
     cubes of 4, three across and two deep), with the coordinate scaled by
-    the real size: a texel centre reads its texel. But the sampler puts the
+    the real size: a texel center reads its texel. But the sampler puts the
     next level only w * h * d texels on (12x4x6: level 1 at 288, inside
     level 0's cubes, which reach texel 351), so an NPOT volume's levels
     overlap where the sampler mipmaps through them. The driver stores an
@@ -1133,7 +1139,7 @@ texels, all right.
     texel 1 is `0x37800080` (1/65535), and depth32 and d24s8 hold their
     value / (2^32 - 1) and / (2^24 - 1). The stencil byte of d24s8 is
     dropped.
-  - The DDK's shader returns (d, d, d, 1): the centre texel (136 / 65535
+  - The DDK's shader returns (d, d, d, 1): the center texel (136 / 65535
     for depth16, about 8e-6 for the others) reads back as (1, 1, 1, 255) and
     (0, 0, 0, 255). The sampler itself writes the depth to r0 only and
     leaves r1-r3 alone (**hardware**, `hwt_pcf*.py`, 2026-11-11), so the
@@ -1180,7 +1186,7 @@ texels, all right.
 - **The sampler compare is exact to one ULP on the Clover Trail SGX545**
   (**hardware**, 2026-12-14, `tools/isa/hwt_sh2d.py` through `sgx_hwt`): a
   16x16 F32 depth texture stored with the DDK's words (T0 `00060e00`, T1
-  `d200f00f`, T3 `00800800`) is sampled at the texel centre with a reference
+  `d200f00f`, T3 `00800800`) is sampled at the texel center with a reference
   one ULP below, exactly at, and one ULP above the stored value, for all six
   compare functions and both the F32 `0.5` (`0x3f000000`) and the depth16
   upload `1/65535` (`0x37800080`) texels.  The result switches only at the
@@ -1192,7 +1198,7 @@ texels, all right.
   therefore the sampler's, exact to one ULP.
 - **No compare on a format the TPU filters, so no PCF in the sampler**
   (**hardware**, 2026-12-15, `tools/isa/hwt_pcf9.py` through `sgx_hwt`): a
-  4x4 L8, A8, LA88 or RGB565 texture, clamped, sampled at its centre where
+  4x4 L8, A8, LA88 or RGB565 texture, clamped, sampled at its center where
   the four texels mix passing and failing values. `smp.2d.pcf` with LESS
   returns the plain sample's result: LINEAR L8 `ffc0c0c0` (0.75 filtered),
   A8 `c0000000`, LA88 `80ffffff`, RGB565 `ff808eff`, NEAREST the nearest

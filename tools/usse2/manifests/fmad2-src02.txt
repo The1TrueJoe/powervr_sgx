@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+src2=1 s2_1.txt 1
+src2=2 s2_2.txt 1
+src2=3 s2_3.txt 1
+src2=4 s2_4.txt 1
+src2=5 s2_5.txt 1
+src2=6 s2_6.txt 1
+src2=7 s2_7.txt 1

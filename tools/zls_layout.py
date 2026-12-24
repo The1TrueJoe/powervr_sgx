@@ -9,7 +9,7 @@ depth and stencil lie (docs/TEX.md section 7).
 
 The test's depth plane is 0.05 + 0.9 * (Y - 0.5 + X / w) / h at window
 position (X, Y), so each stored float gives back the position it was computed
-at (the row exactly, at a pixel centre); its
+at (the row exactly, at a pixel center); its
 stencil blocks are bx << 4 | by for 8x8 blocks. For every dump this prints
 the first stored entries as positions, then how well some layouts fit:
 TEX.md section 7's order (32x16 tiles, twiddled inside; at 4x one surface of
