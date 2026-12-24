@@ -95,6 +95,8 @@ DRIVER = False
 MEDIUMP = False
 DRIVER_ALL = False
 DEP_F16 = False
+# more sgxc arguments for every shader (shader_diff.py: -C, -S, -G)
+EXTRA = []
 
 
 def compile_one(sgxc, kind, name, src, outdir, idx, use_layout):
@@ -133,13 +135,14 @@ def compile_one(sgxc, kind, name, src, outdir, idx, use_layout):
             args += ["-B", "0xffffffff", "-H", "-P"]
         if DEP_F16:
             args.append("-J")
+    args += EXTRA
     args += ["-o", base, base + ".vert", base + ".frag"]
     r = subprocess.run(args, capture_output=True, text=True)
     stem = os.path.join(outdir, f"{idx:03d}-{name}")
     # (constants in memory: code only, no USP)
     ok = r.returncode == 0 and os.path.exists(f"{base}.{kind}.code")
     if ok:
-        for ext in ("usp", "code", "code1"):
+        for ext in ("usp", "code", "code1", "info"):
             if os.path.exists(f"{base}.{kind}.{ext}"):
                 os.replace(f"{base}.{kind}.{ext}", f"{stem}.{ext}")
     line = [x for x in r.stdout.splitlines() if x.startswith(kind + ":")]
