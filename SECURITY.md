@@ -13,7 +13,9 @@ hardware, so we treat security reports seriously.
 
 ## Reporting a vulnerability
 
-Please don't open a public issue for a security problem. Email **joseph@telaak.dev** with:
+Please don't open a public issue for a security problem. Report it privately through
+[GitHub's vulnerability reporting](https://github.com/The1TrueJoe/powervr_sgx/security/advisories/new)
+(the Security tab, "Report a vulnerability"), or email **joseph@telaak.dev**, with:
 
 - what is affected (the kernel driver, the microkernel, Mesa, the packages or the apt
   repository) and which version;
