@@ -4,16 +4,9 @@
 # the code are still compared, and the head's two runs (compare.py) report a
 # listed mapping that no longer moves.
 #
-# The bug: bytes the CPU never set reach a GPU buffer. A depth or stencil
-# resource's CPU copy (sgx_resource.c, res->data) is align_malloc'd and never
-# zeroed, and zls_write copies it whole into the ZLS buffer (the 0x50000 and
-# 0x5000 mappings of the sgx_d16s8 programs, one pair per format). The
-# sgx_points_ibo mapping is 256x256x4 bytes in the same heap; its writer is
-# not found yet. Each line goes once the fix lands.
-sgx530 sgx_d16s8_blit *
-sgx545 sgx_d16s8      *
-sgx545 sgx_d16s8_blit *
-sgx545 sgx_d16s8_es3  *
+# The bug: bytes the CPU never set reach a GPU buffer. The sgx_points_ibo
+# mapping is 256x256x4 bytes from the heap; its writer is not found yet. The
+# line goes once the fix lands.
 sgx545 sgx_points_ibo 0x3e441000
 #
 # Not a bug: the winsys's buffer cache drops a buffer idle for a second
