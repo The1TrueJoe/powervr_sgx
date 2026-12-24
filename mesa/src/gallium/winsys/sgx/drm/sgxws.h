@@ -63,6 +63,8 @@ enum sgxws_mem {
 #define SGXWS_LINES          1
 #define SGXWS_POINTS         2
 #define SGXWS_TRIANGLE_STRIP 3
+/* or'd into the VDM's primitive only (sgxws_draw.adjacency) */
+#define SGXWS_ADJACENCY      0x10
 
 /* where a frame's pixels go */
 struct sgxws_target {
@@ -301,6 +303,9 @@ struct sgxws_block {
 
 struct sgxws_draw {
    uint32_t prim;         /* SGXWS_* */
+   /* the indices in GL's adjacency form of prim (lists and the strip):
+    * the VDM draws without the adjacent ones (VDM draw word 0 b24) */
+   bool adjacency;
    /* TSP word 1 bits besides the vertex program's: the sets the fragment
     * program iterates as F16 and doesn't sample from (SGX_DEBUG=tspf16) */
    uint32_t tsp_f16;

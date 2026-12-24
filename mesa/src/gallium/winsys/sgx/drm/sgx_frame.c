@@ -1869,7 +1869,8 @@ vdm_fetch(struct sgxws_ctx *c, uint32_t prim, uint32_t count, uint32_t idx,
       dw[i] = vdm_slot(c);
    sgx_pack(dw[0], VDMCTRL_INDEX_LIST0, w0)
    {
-      w0.prim = prim;
+      w0.prim = prim & 3;
+      w0.adjacency = (prim & SGXWS_ADJACENCY) != 0;
       w0.index_count = count;
    }
    sgx_pack(dw[1], VDMCTRL_INDEX_LIST1, w1) w1.index_addr =
@@ -2600,12 +2601,13 @@ sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
 
    c->gpu_indices += n_idx;
    c->gpu_verts += d->count;
+   uint32_t vdm_prim = d->prim | (d->adjacency ? SGXWS_ADJACENCY : 0);
    if (d->n_fetch)
-      vdm_fetch(c, d->prim, n_idx, idx, fetch, d->n_fetch, vs->code,
+      vdm_fetch(c, vdm_prim, n_idx, idx, fetch, d->n_fetch, vs->code,
                 vs->in_dwords, vs->out_dwords, vs->temps,
                 vertices_per_task(c->dev->core, vs->out_dwords));
    else
-      vdm_draw(c, d->prim, n_idx, idx, v.va, vw, vs->attr_dwords, vs->code,
+      vdm_draw(c, vdm_prim, n_idx, idx, v.va, vw, vs->attr_dwords, vs->code,
                vs->in_dwords, vs->out_dwords, vs->temps,
                vertices_per_task(c->dev->core, vs->out_dwords));
    c->draws++;
