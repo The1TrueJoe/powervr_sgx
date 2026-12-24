@@ -66,8 +66,8 @@ def chips(d):
             status += ", untried"
         fam = fams.get(ch.get("family") or "")
         rows.append([ch["name"], ch.get("devices", ""), chip_id(ch), core["name"], status,
-                     fam["title"] if fam else "None yet"])
-    return table(["Chip", "Found in", "ID", "Core", "Status", "Family"], rows)
+                     "[%s](devices/%s.md)" % (fam["title"], fam["id"]) if fam else "None yet"])
+    return table(["Chip", "Found in", "ID", "Core", "Status", "Install"], rows)
 
 
 TABLES = {

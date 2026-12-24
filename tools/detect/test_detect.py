@@ -104,6 +104,8 @@ class Data(unittest.TestCase):
             self.assertIn(c["tier"], d["tiers"], c["id"])
         for f in d["families"]:
             self.assertIn(f["kernel"], ("sgx-kernel", "dkms", "none"), f["id"])
+            # the page the tool and docs/CHIPS.md link to
+            self.assertTrue(os.path.isfile(os.path.join(HERE, "..", "..", "docs", "devices", f["id"] + ".md")), f["id"])
         for ch in d["chips"]:
             self.assertIn(ch["core"], cores, ch["name"])
             self.assertTrue(ch["family"] is None or ch["family"] in fams, ch["name"])

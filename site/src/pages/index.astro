@@ -229,8 +229,9 @@ const specs = [
 		<div class="install">
 			<div class="install-text">
 				<p>
-					On Debian 13 with a Cedarview computer, add the apt repository and install the kernel, the firmware
-					and Mesa. <code>apt upgrade</code> keeps all three matched.
+					On Debian 13, add the apt repository and install <code>powervr-sgx</code>: it brings the kernel piece,
+					the firmware and Mesa your machine needs, and <code>apt upgrade</code> keeps them matched.
+					<a href={withBase('/docs/chips/')}>Which chip do I have?</a>
 				</p>
 				<p>
 					Debian’s own kernel and Mesa stay installed, so the boot menu always has a way back.

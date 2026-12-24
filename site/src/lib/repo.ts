@@ -158,7 +158,7 @@ export function aptCommands() {
 	return {
 		key: pick(/^sudo curl -fsSLo \/usr\/share\/keyrings\/powervr-sgx\.gpg \S+$/m, 'key'),
 		source: pick(/^printf 'Types: deb.*powervr-sgx\.sources$/m, 'sources'),
-		install: pick(/^sudo apt install linux-image-\S+ sgx545-firmware mesa-sgx$/m, 'install'),
+		install: pick(/^sudo apt install powervr-sgx$/m, 'install'),
 		fingerprint: fpr,
 	};
 }
