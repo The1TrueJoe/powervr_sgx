@@ -1,0 +1,48 @@
+mesa/fbobject: let depth_stencil_combine satisfy the ES3 "same image" rule
+
+ES 3.0's framebuffer completeness forbids a depth-only and a stencil-only
+attachment unless they are the same image.  A driver that advertises
+screen->caps.depth_stencil_combine turns exactly that pair into one
+Z24_UNORM_S8_UINT resource in st (mesa/patches/0010), copying each channel in
+at bind and back out before the attachments are read: from the pipe's point
+of view the pair IS the same image.  The rule was added to Mesa core, is not
+conditioned on that cap, and rejects the pair before st can combine it.
+
+This only relaxed the ES2-only check in 0010.  ES 3.0 became the default in
+dev (commit ac28cf9d), so dEQP-GLES2 now runs on an ES3 context and all 91
+dEQP-GLES2.functional.fbo.render.*depth_component16_stencil_index8 cases
+came back NotSupported with GL_FRAMEBUFFER_UNSUPPORTED.  Gate the ES3 rule on
+the same cap as the ES2 one, for the pair st combines (two renderbuffers,
+depth-only and stencil-only, one size, single-sampled), which keeps ES3 on
+by default and leaves the rule intact for every other pair and for drivers
+without the cap.
+
+--- a/src/mesa/main/fbobject.c
++++ b/src/mesa/main/fbobject.c
+@@ -1750,10 +1750,25 @@
+     *    "Depth and stencil attachments, if present, are the same image."
+     *
+     * This restriction is not present in the OpenGL ES2 spec.
++    *
++    * A driver that advertises depth_stencil_combine satisfies it for the
++    * pair st combines (mesa/patches/0010): a depth-only and a stencil-only
++    * renderbuffer of one size, single-sampled, bound as one
++    * Z24_UNORM_S8_UINT resource.  Any other pair keeps the rule.
+     */
++   const struct gl_renderbuffer_attachment *da = &fb->Attachment[BUFFER_DEPTH];
++   const struct gl_renderbuffer_attachment *sa = &fb->Attachment[BUFFER_STENCIL];
++   bool combined_by_st =
++      ctx->screen->caps.depth_stencil_combine &&
++      da->Type == GL_RENDERBUFFER && sa->Type == GL_RENDERBUFFER &&
++      da->Renderbuffer->_BaseFormat == GL_DEPTH_COMPONENT &&
++      sa->Renderbuffer->_BaseFormat == GL_STENCIL_INDEX &&
++      da->Renderbuffer->Width == sa->Renderbuffer->Width &&
++      da->Renderbuffer->Height == sa->Renderbuffer->Height &&
++      da->Renderbuffer->NumSamples <= 1 && sa->Renderbuffer->NumSamples <= 1;
+    if (_mesa_is_gles3(ctx) &&
+        has_stencil_attachment && has_depth_attachment &&
+-       !_mesa_has_depthstencil_combined(fb)) {
++       !_mesa_has_depthstencil_combined(fb) && !combined_by_st) {
+       fb->_Status = GL_FRAMEBUFFER_UNSUPPORTED;
+       fbo_incomplete(ctx, "Depth and stencil attachments must be the same image", -1);
+       return;

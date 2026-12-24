@@ -4,7 +4,7 @@
  */
 
 /*
- * Buffer textures (SGX_DEBUG=tbo,glsl130, docs/GL3.md): texelFetch of a
+ * Buffer textures (on by default; docs/GL3.md): texelFetch of a
  * samplerBuffer, isamplerBuffer or usamplerBuffer, every texel's bits
  * rendered into a 32x32 RGBA32UI FBO (pixel p reads texel p + base) and
  * compared on the CPU with what the buffer holds, decoded as GL says:
@@ -17,11 +17,10 @@
  *   - textureSize;
  *   - a glBufferSubData between two draws of one frame: the first draw keeps
  *     the old texels;
- *   - a vertex program's texelFetch (SGX_DEBUG=vtf): a point a pixel.
+ *   - a vertex program's texelFetch: a point a pixel.
  * Unorm and snorm texels are compared within 1e-6, the rest bit for bit.
  *
- *   SGX_DEBUG=tbo,glsl130,vtf MESA_GL_VERSION_OVERRIDE=3.1 \
- *   MESA_GLSL_VERSION_OVERRIDE=140 sgx_tbo
+ *   sgx_tbo
  *
  * zig cc -target x86_64-linux-gnu.2.36 -I<mesa include> -o sgx_tbo sgx_tbo.c
  * -ldl -lm
@@ -439,7 +438,7 @@ main(void)
           glGetString_(GL_RENDERER), glGetString_(GL_VERSION),
           glGetString_(GL_SHADING_LANGUAGE_VERSION), max, align);
    if (!ext || !strstr(ext, "GL_ARB_texture_buffer_object")) {
-      printf("FAIL: no ARB_texture_buffer_object (SGX_DEBUG=tbo,glsl130?)\n");
+      printf("FAIL: no ARB_texture_buffer_object (SGX_DEBUG=notbo?)\n");
       return 1;
    }
    bool range = strstr(ext, "GL_ARB_texture_buffer_range") && align > 0;
@@ -599,7 +598,7 @@ main(void)
       bad += !!wrong;
       free(a);
    } else {
-      printf("skip vertex program texelFetch: no vertex units (SGX_DEBUG=vtf)\n");
+      printf("skip vertex program texelFetch: no vertex units (SGX_DEBUG=novtf)\n");
    }
    if (glGetError_())
       printf("GL error\n");

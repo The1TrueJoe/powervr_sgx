@@ -31,9 +31,14 @@ smp_template(struct sgx_ctx *c, const struct sgx_sample *s, uint64_t *w)
    struct sgx_ins *i = s->ins;
    struct sgx_isa_instr m;
    sgx_form_init(&m, SGX_OP_SMP);
-   m.skipinv = true;
+   /* a sample feeding a derivative runs on the quad's helper instances too:
+    * the neighbor must hold a real texel, not a stale register */
+   m.skipinv = !i->noskip;
    m.dim = s->dim == 3 ? 2 : 1;
    m.lod = s->lod;
+   /* the shadow compare (TEX.md section 15): the coordinate's last value is
+    * the reference and the state's T3 b29-31 the function */
+   m.pcf = s->pcf;
    m.dst = (struct sgx_isa_src){.file = SGX_ISA_FILE_R};
    struct sgx_ref cr = i->op[1];
    unsigned cn = cr.file == SGX_F_U ? sgx_const_sa(c, cr.n) : phys(c, &cr);
@@ -96,18 +101,26 @@ sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out)
       if (i->kind != SGX_INS_ALU)
          run = -1;
       switch (i->kind) {
-      case SGX_INS_ALU:
-         if (sgx_encode_ins(c, i, &w))
-            goto fail;
-         if (run < 0) {
-            run = util_dynarray_num_elements(&blocks, struct sgx_block);
-            block(&blocks, SGX_BLOCK_CODE, 0, at, 0);
+      case SGX_INS_ALU: {
+         /* (one instruction, or one a lane: sgx_ins_lanes) */
+         unsigned lanes = sgx_ins_lanes(c, i);
+
+         for (unsigned l = 0; l < lanes; l++) {
+            if (lanes > 1 ? sgx_encode_lane(c, i, l, &w) : sgx_encode_ins(c, i, &w))
+               goto fail;
+            if (run < 0) {
+               run = util_dynarray_num_elements(&blocks, struct sgx_block);
+               block(&blocks, SGX_BLOCK_CODE, 0, at, 0);
+            }
+            util_dynarray_element(&blocks, struct sgx_block, run)->n++;
+            util_dynarray_append_typed(&flat, uint64_t, w);
+            out->n_alu++;
          }
-         util_dynarray_element(&blocks, struct sgx_block, run)->n++;
-         util_dynarray_append_typed(&flat, uint64_t, w);
-         out->n_alu++;
          break;
+      }
       case SGX_INS_LABEL:
+         for (unsigned k = 0; k < out->n_samples; k++)
+            out->samples[k].pre_label |= out->samples[k].at == at;
          block(&blocks, SGX_BLOCK_LABEL, i->label, at, 0);
          if (i->label < 512)
             label_at[i->label] = at;
@@ -152,6 +165,7 @@ sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out)
          o->fetch = s->fetch;
          o->plane = s->plane;
          o->state = s->state;
+         o->pre_label = 0;
          o->state_in_r = s->state_reg;
          o->state_r = s->state_reg ? phys(c, &s->ins->op[3]) : 0;
          o->reg = s->dependent ? phys(c, &s->ins->op[0]) : s->pa;
@@ -179,7 +193,7 @@ sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out)
       fw[fix[k].at] = sgx_isa_encode(&m, NULL);
    }
 
-   /* PA registers: the iterations and the colour */
+   /* PA registers: the iterations and the color */
    unsigned n_pa = 0;
    if (frag) {
       for (unsigned i = 0; i < c->n_iters; i++) {
@@ -189,7 +203,7 @@ sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out)
                                     : it->comps;
          n_pa = MAX2(n_pa, it->pa + regs);
       }
-      n_pa = MAX2(n_pa, c->colour_pa + 1);
+      n_pa = MAX2(n_pa, c->color_pa + 1);
       if (c->has_depth)
          n_pa = MAX2(n_pa, c->depth_pa + 1);
    }
@@ -238,6 +252,7 @@ sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out)
                                                  : c->slot_sa[c->const_slot[k]];
       m->mem = c->mem_dwords ? c->const_slot[k] + 1 : 0;
       m->shift = c->const_shift[k];
+      m->int_word = c->const_int[k];
       m->fmt = c->const_fmt[k] == 4   ? 3
                : c->const_fmt[k] == 5 ? 0x10
                : c->const_fmt[k]      ? c->const_fmt[k]
@@ -251,6 +266,7 @@ sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out)
                                                : c->slot_sa[c->lit_slot[i]];
       m->mem = c->mem_dwords ? c->lit_slot[i] + 1 : 0;
       m->shift = 0;
+      m->int_word = 0;
       m->fmt = packed ? 0x12 : 0x11;
       m->value = packed ? 0 : c->lit_bits[i];
    }
@@ -262,7 +278,7 @@ sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out)
       o->comps = it->comps;
       o->pa = it->pa;
       o->regs = it->sample   ? (it->f16 ? 2 : 1)
-                : it->colour ? 1
+                : it->color ? 1
                 : it->f16    ? (it->comps + 1) / 2
                              : it->comps;
       o->f16 = it->f16;
@@ -272,7 +288,7 @@ sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out)
       o->pointcoord = it->pointcoord;
       o->flat = it->flat;
    }
-   out->colour_pa = c->colour_pa;
+   out->color_pa = c->color_pa;
    out->discards = c->discards;
    out->writes_depth = c->has_depth;
    out->depth_pa = c->depth_pa;

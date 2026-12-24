@@ -15,6 +15,11 @@
 /* The same mode in every 2-bit field of mask. */
 #define SGX_CLKG_ALL(mask, mode)		((mask) / 3 * (mode))
 
+/* BIF request bases: not in the SGX545 header; the offsets of the SGX535 and SGX530 headers. */
+#define SGX_CR_BIF_TA_REQ_BASE			0x0c90
+#define SGX_CR_BIF_3D_REQ_BASE			0x0cac
+#define SGX_CR_BIF_ZLS_REQ_BASE			0x0cb0
+
 /*
  * SGX545 registers not in the GPL header; the names are the driver's, from
  * what the microkernel and the init script do with them. Code reaches them
@@ -27,6 +32,15 @@
 #define SGX545_CR_EVENT_PDS_DATA1		0x0a70
 #define SGX545_CR_EDM_TASK_REG0			0x0b14	/* where the microkernel is */
 #define SGX545_CR_EDM_TASK_REG1			0x0b20
+/*
+ * The DPM's live page state (docs/UKERNEL.md "Out of memory"): the TA's and
+ * the 3D's free-list heads, and the TA's and the global page counts. They move
+ * while the TA allocates and the 3D frees.
+ */
+#define SGX545_CR_DPM_TA_HEAD			0x0700
+#define SGX545_CR_DPM_3D_HEAD			0x070c
+#define SGX545_CR_DPM_TA_PAGES			0x0724
+#define SGX545_CR_DPM_GBL_PAGES			0x072c
 
 /* Directory lists 1 and up are consecutive; 0 sits apart. */
 #define SGX_BIF_MAX_DIRLISTS			16

@@ -2,10 +2,12 @@
 # Copyright © 2026 Joseph Telaak
 # SPDX-License-Identifier: MIT
 #
-# On the EA (powervr_sgx up, the Debian root staged by mc-x64-stage.sh): one
+# On the CE5300 board (powervr_sgx up, the Debian root staged by mc-x64-stage.sh): one
 # run of the A/B rig's benchmark (mcbench.sh) on the 64-bit GLX path: the
 # fixed world restored, the same clicks, SECS seconds in it, then the
 # driver's FPS (SGX_DEBUG=stats, every 2 s) and the GPU's job timeouts.
+# SGX_DEBUG, when set, is the game's instead (keep stats in it: the FPS
+# come from it); SGX_PREFIX goes to x11-up.sh.
 #
 #   mc-x64-bench.sh ROOT [SECS]
 #
@@ -26,7 +28,7 @@ rm -rf "$G/saves" && mkdir -p "$G/saves" "$G/logs"
 cp -a "$G/bench-world" "$G/saves/bench"
 t0=$(dmesg | grep -c 'job timed out' || true)
 "$here/x11-up.sh" "$R" run env -u MESA_GL_VERSION_OVERRIDE -u MESA_GLSL_VERSION_OVERRIDE \
-	SGX_DEBUG=stats /opt/mc-x64/mc-x64.sh > "$L" 2>&1 &
+	SGX_DEBUG="${SGX_DEBUG:-stats}" /opt/mc-x64/mc-x64.sh > "$L" 2>&1 &
 # the menu: the item atlas is the last texture the title screen loads
 for i in $(seq 1 120); do grep -q 'textures/items-atlas' "$L" && break; sleep 1; done
 sleep 10

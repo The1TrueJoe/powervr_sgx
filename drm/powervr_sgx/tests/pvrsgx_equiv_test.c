@@ -294,6 +294,7 @@ static struct eq_fx *eq_device(struct kunit *test, unsigned int core, u32 core_r
 	sdev->core = pvrsgx_core_lookup(sdev->family, sdev->core_id, sdev->core_rev);
 	KUNIT_ASSERT_NOT_NULL(test, sdev->core);
 
+	KUNIT_ASSERT_EQ(test, pvrsgx_kmem_pool_init(sdev), 0);
 	sdev->kernel_mmu = pvrsgx_mmu_create(sdev);
 	sdev->idle_mmu = pvrsgx_mmu_create(sdev);
 	sdev->reset_mmu = pvrsgx_mmu_create(sdev);
@@ -340,6 +341,7 @@ static void eq_fini(struct eq_fx *fx)
 	pvrsgx_mmu_destroy(sdev->reset_mmu);
 	pvrsgx_mmu_destroy(sdev->idle_mmu);
 	pvrsgx_mmu_destroy(sdev->kernel_mmu);
+	pvrsgx_kmem_pool_fini(sdev);
 	mutex_destroy(&sdev->pb_lock);
 	mutex_destroy(&sdev->done_lock);
 	mutex_destroy(&sdev->ccb_lock);

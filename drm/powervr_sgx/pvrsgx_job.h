@@ -13,6 +13,9 @@
 #include "pvrsgx_render.h"
 #include "pvrsgx_transfer.h"
 
+/* The DPM registers of pvrsgx_core_regs.dpm_progress, and the kicks taken. */
+#define PVRSGX_JOB_PROGRESS_WORDS	5
+
 struct drm_device;
 struct drm_file;
 struct drm_syncobj;
@@ -96,7 +99,7 @@ struct pvrsgx_job {
 	/** @type: enum drm_powervr_sgx_job_type. */
 	u32 type;
 
-	/** @hw_fence: Signalled when the firmware has finished the job. */
+	/** @hw_fence: Signaled when the firmware has finished the job. */
 	struct dma_fence *hw_fence;
 	/** @hw_fence_mem: @hw_fence's memory from submit until run_job initializes it. */
 	struct dma_fence *hw_fence_mem;
@@ -106,6 +109,13 @@ struct pvrsgx_job {
 	u64 ccb_seq;
 	/** @noops_before: pvrsgx_device.noops_sent once the job was sent. */
 	u32 noops_before;
+	/**
+	 * @progress: The GPU's state at the last timeout that found it moving
+	 * (pvrsgx_job_progressed()), zero before the first.
+	 */
+	u32 progress[PVRSGX_JOB_PROGRESS_WORDS];
+	/** @sent_in_part: Some of its kicks never reached the microkernel. */
+	bool sent_in_part;
 	/** @node: In pvrsgx_device.active while on the GPU. */
 	struct list_head node;
 	/**

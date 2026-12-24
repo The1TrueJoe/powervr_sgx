@@ -1,0 +1,50 @@
+From 2f0a1c8d3b1e5c9a4f6d7e8a9b0c1d2e3f4a5b6c Mon Sep 17 00:00:00 2001
+From: servidorjarvis1-svg <servidorjarvis1-svg@users.noreply.github.com>
+Date: Thu, 19 Nov 2026 16:25:00 +0100
+Subject: [PATCH] vo_gpu: dmabuf_interop_gl: move GR88 green into alpha for la8 planes
+
+On GL 2.1 without GL_ARB_texture_float, and on GLES 2, the renderer has no
+rg8 format and picks the "la8" luminance-alpha hack for the chroma plane of
+NV12: the shader reads it as .ra. The dmabuf interop still imports that plane
+as DRM_FORMAT_GR88, which GL samples as (r, g, 0, 1), so V comes back as 1.0
+and the picture goes orange/magenta.
+
+When the plane's ra_format is luminance_alpha, put the second component where
+the shader reads it: GL_TEXTURE_SWIZZLE_A = GL_GREEN (GL_ARB/EXT_texture_swizzle,
+core in GLES 3). Without a swizzle extension nothing changes.
+
+This is the fix the Clover Trail stack was validated with (mpv 0.40, bit-exact
+against --hwdec=no on the tablet). The general fix in 0001 clears
+luminance_alpha for imported GR formats instead, which makes this condition
+false: with 0001 applied this patch is inert, and it is kept only for builds
+that do not carry 0001.
+
+Signed-off-by: servidorjarvis1-svg <servidorjarvis1-svg@users.noreply.github.com>
+---
+ video/out/hwdec/dmabuf_interop_gl.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/video/out/hwdec/dmabuf_interop_gl.c b/video/out/hwdec/dmabuf_interop_gl.c
+--- a/video/out/hwdec/dmabuf_interop_gl.c
++++ b/video/out/hwdec/dmabuf_interop_gl.c
+@@ -306,6 +306,18 @@ static bool vaapi_gl_map(struct ra_hwdec_mapper *mapper,
+             } else {
+                 p->EGLImageTargetTexture2DOES(GL_TEXTURE_2D, p->images[n]);
+             }
++            /*
++             * A 2-component plane the renderer reads as luminance-alpha
++             * (.ra), imported as GR88 (r, g, 0, 1): move g to alpha.
++             */
++            if (p->planes[n] && p->planes[n]->luminance_alpha &&
++                (gl->es >= 300 ||
++                 gl_check_extension(gl->extensions, "GL_ARB_texture_swizzle") ||
++                 gl_check_extension(gl->extensions, "GL_EXT_texture_swizzle")))
++            {
++                gl->TexParameteri(GL_TEXTURE_2D, 0x8E45 /* GL_TEXTURE_SWIZZLE_A */,
++                                  0x1904 /* GL_GREEN */);
++            }
+ 
+             mapper->tex[n] = p_mapper->tex[n];
+         }
+-- 
+2.47.2

@@ -56,6 +56,16 @@ struct seq_buf;
  * directory back on list 0 before any completion (single-context cores).
  */
 #define PVRSGX_UKFW_SINGLE_CONTEXT	BIT(3)
+/*
+ * At a render's completion (partial ones too), adds the ISP's eight
+ * visibility counters into the 8 words render_details.vis_results names.
+ */
+#define PVRSGX_UKFW_VIS_RESULTS		BIT(4)
+/*
+ * SGX530: transfer command words 17-22 are ISP_ZLSCTL, the depth and stencil
+ * load and store bases and BIF_ZLS_REQ_BASE (struct pvrsgx_fw_transfer_cmd).
+ */
+#define PVRSGX_UKFW_SGX530_ZLS		BIT(5)
 
 #define HOSTCTL_INIT_COMPLETE		BIT(0)
 #define HOSTCTL_POWMAN_POWEROFF_COMPLETE BIT(3)
@@ -67,6 +77,7 @@ int pvrsgx_fw_pd_slot_get(struct pvrsgx_device *sdev, u32 pd);
 void pvrsgx_fw_pd_slot_put(struct pvrsgx_device *sdev, int slot);
 void pvrsgx_fw_fini(struct pvrsgx_device *sdev);
 int pvrsgx_fw_start(struct pvrsgx_device *sdev);
+int pvrsgx_fw_restart(struct pvrsgx_device *sdev);
 void pvrsgx_fw_stop(struct pvrsgx_device *sdev);
 void pvrsgx_fw_halt(struct pvrsgx_device *sdev);
 u32 pvrsgx_fw_hostctl(struct pvrsgx_device *sdev, unsigned int word);

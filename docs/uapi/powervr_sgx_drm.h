@@ -310,6 +310,8 @@ enum drm_powervr_sgx_dev_query {
 	 * @DRM_POWERVR_SGX_DEV_QUERY_COMMANDS_GET: &struct drm_powervr_sgx_dev_query_commands.
 	 */
 	DRM_POWERVR_SGX_DEV_QUERY_COMMANDS_GET,
+	/** @DRM_POWERVR_SGX_DEV_QUERY_STATE_GET: &struct drm_powervr_sgx_dev_query_state. */
+	DRM_POWERVR_SGX_DEV_QUERY_STATE_GET,
 };
 
 /**
@@ -334,6 +336,31 @@ struct drm_powervr_sgx_dev_query_commands {
 
 	/** @transfer_exts: Bit n: extension name n is accepted in a transfer command. */
 	__u64 transfer_exts;
+};
+
+/**
+ * DRM_POWERVR_SGX_STATE_RENDERED - A render job has finished since the GPU
+ * last powered up (the driver's probe, or a resume from system sleep).
+ *
+ * Until one has, an SGX545's first render interpolates the varyings of its
+ * first primitive or two wrong; any render before it puts that right. A client
+ * that sees this bit clear draws a small render of its own first.
+ */
+#define DRM_POWERVR_SGX_STATE_RENDERED _BITUL(0)
+
+/**
+ * struct drm_powervr_sgx_dev_query_state - What the device has done since it
+ * powered up
+ *
+ * Fetched with %DRM_POWERVR_SGX_DEV_QUERY_STATE_GET. A kernel without it
+ * fails the query with -EINVAL.
+ */
+struct drm_powervr_sgx_dev_query_state {
+	/** @flags: ``DRM_POWERVR_SGX_STATE_*`` bits. */
+	__u32 flags;
+
+	/** @_padding_4: Reserved. This field must be zero. */
+	__u32 _padding_4;
 };
 
 /**
@@ -831,15 +858,22 @@ struct drm_powervr_sgx_ext {
 	__u64 next;
 };
 
-/* &struct drm_powervr_sgx_ext_sgx545_render, for sgx545 */
+/* &struct drm_powervr_sgx_ext_sgx545_render, for sgx545, sgx530 */
 #define DRM_POWERVR_SGX_EXT_SGX545_RENDER 1
-/* &struct drm_powervr_sgx_ext_sgx545_ta_kick, for sgx545 */
+/* &struct drm_powervr_sgx_ext_sgx545_ta_kick, for sgx545, sgx530 */
 #define DRM_POWERVR_SGX_EXT_SGX545_TA_KICK 2
+/* &struct drm_powervr_sgx_ext_sgx530_transfer, for sgx530 */
+#define DRM_POWERVR_SGX_EXT_SGX530_TRANSFER 3
+/* &struct drm_powervr_sgx_ext_vis_results, for sgx545 */
+#define DRM_POWERVR_SGX_EXT_VIS_RESULTS 4
+
+/* &struct drm_powervr_sgx_ext_sgx530_zls, for sgx530 */
+#define DRM_POWERVR_SGX_EXT_SGX530_ZLS 5
 
 /**
  * struct drm_powervr_sgx_cmd_render - A render command
  *
- * Extensions: &struct drm_powervr_sgx_ext_sgx545_render.
+ * Extensions: &struct drm_powervr_sgx_ext_sgx545_render, &struct drm_powervr_sgx_ext_vis_results.
  */
 struct drm_powervr_sgx_cmd_render {
 	/** @head: The common head. */
@@ -900,6 +934,9 @@ struct drm_powervr_sgx_cmd_ta_kick {
 
 /**
  * struct drm_powervr_sgx_cmd_transfer - A transfer command
+ *
+ * Extensions: &struct drm_powervr_sgx_ext_sgx530_transfer,
+ * &struct drm_powervr_sgx_ext_sgx530_zls.
  */
 struct drm_powervr_sgx_cmd_transfer {
 	/** @head: The common head. */
@@ -933,7 +970,7 @@ struct drm_powervr_sgx_cmd_transfer {
 /**
  * struct drm_powervr_sgx_ext_sgx545_render - Extension %DRM_POWERVR_SGX_EXT_SGX545_RENDER
  *
- * For &struct drm_powervr_sgx_cmd_render, on sgx545.
+ * For &struct drm_powervr_sgx_cmd_render, on sgx545, sgx530.
  * Absent, its fields read as zero.
  */
 struct drm_powervr_sgx_ext_sgx545_render {
@@ -948,9 +985,29 @@ struct drm_powervr_sgx_ext_sgx545_render {
 };
 
 /**
+ * struct drm_powervr_sgx_ext_vis_results - Extension %DRM_POWERVR_SGX_EXT_VIS_RESULTS
+ *
+ * For &struct drm_powervr_sgx_cmd_render, on sgx545.
+ * Absent, its fields read as zero.
+ */
+struct drm_powervr_sgx_ext_vis_results {
+	/** @base: The common head. */
+	struct drm_powervr_sgx_ext base;
+
+	/**
+	 * @results_handle: GEM handle of the buffer the eight 32-bit counters
+	 * go to, or 0 for none.
+	 */
+	__u32 results_handle;
+
+	/** @results_offset: Byte offset of the 32 bytes in it, a multiple of 32. */
+	__u32 results_offset;
+};
+
+/**
  * struct drm_powervr_sgx_ext_sgx545_ta_kick - Extension %DRM_POWERVR_SGX_EXT_SGX545_TA_KICK
  *
- * For &struct drm_powervr_sgx_cmd_ta_kick, on sgx545.
+ * For &struct drm_powervr_sgx_cmd_ta_kick, on sgx545, sgx530.
  * Absent, its fields read as zero.
  */
 struct drm_powervr_sgx_ext_sgx545_ta_kick {
@@ -964,7 +1021,73 @@ struct drm_powervr_sgx_ext_sgx545_ta_kick {
 	__u32 _padding_14;
 };
 
+/**
+ * struct drm_powervr_sgx_ext_sgx530_transfer - Extension %DRM_POWERVR_SGX_EXT_SGX530_TRANSFER
+ *
+ * For &struct drm_powervr_sgx_cmd_transfer, on sgx530.
+ * Absent, its fields read as zero.
+ */
+struct drm_powervr_sgx_ext_sgx530_transfer {
+	/** @base: The common head. */
+	struct drm_powervr_sgx_ext base;
+
+	/** @flags: Bit 0: render region_headers_addr's tiles (render type 0). */
+	__u32 flags;
+
+	/** @_padding_14: Reserved. This field must be zero. */
+	__u32 _padding_14;
+
+	/**
+	 * @region_headers_addr: Region headers, 12 bytes per tile of the tile
+	 * range; nonzero exactly when bit 0 is set.
+	 */
+	__u64 region_headers_addr;
+};
+
+/**
+ * struct drm_powervr_sgx_ext_sgx530_zls - Extension %DRM_POWERVR_SGX_EXT_SGX530_ZLS
+ *
+ * For &struct drm_powervr_sgx_cmd_transfer, on sgx530.
+ * Absent, its fields read as zero.
+ */
+struct drm_powervr_sgx_ext_sgx530_zls {
+	/** @base: The common head. */
+	struct drm_powervr_sgx_ext base;
+
+	/**
+	 * @flags: Bit 0: load depth and stencil before the tiles render, else
+	 * start from the background object's.
+	 */
+	__u32 flags;
+
+	/** @_padding_14: Reserved. This field must be zero. */
+	__u32 _padding_14;
+
+	/** @depth_addr: Depth, a float per pixel in 32x32 blocks, loaded and stored; 0 for none. */
+	__u64 depth_addr;
+
+	/**
+	 * @stencil_addr: Stencil, a byte per pixel in 32x32 blocks, loaded and
+	 * stored; 0 for none.
+	 */
+	__u64 stencil_addr;
+};
+
 /* END commands */
+
+/*
+ * &drm_powervr_sgx_ext_sgx530_transfer.flags: render type 0. The 3D walks the
+ * region headers at region_headers_addr (12 bytes per tile, the last with bits
+ * 31 and 28 set) and their control streams instead of the transfer's tiles.
+ */
+#define DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED _BITUL(0)
+
+/*
+ * &drm_powervr_sgx_ext_sgx530_zls.flags: load depth_addr's depth and
+ * stencil_addr's stencil before the tiles render. Both are stored at the end
+ * either way.
+ */
+#define DRM_POWERVR_SGX_EXT_SGX530_ZLS_LOAD _BITUL(0)
 
 /**
  * DOC: PowerVR SGX IOCTL SUBMIT_JOBS interface
@@ -973,7 +1096,7 @@ struct drm_powervr_sgx_ext_sgx545_ta_kick {
  * Jobs on one context run in submission order. Jobs on different contexts are
  * ordered only by the sync operations.
  *
- * A job has one out-fence, signalled from the completion interrupt when the whole
+ * A job has one out-fence, signaled from the completion interrupt when the whole
  * job is done: for a render job, when its 3D has finished. A job that does not
  * finish within the driver's timeout is killed and the GPU reset.
  */

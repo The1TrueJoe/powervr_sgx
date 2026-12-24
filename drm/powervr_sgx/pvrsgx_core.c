@@ -44,6 +44,7 @@ static const struct pvrsgx_core_regs sgx545_regs = {
 	.bif_fault_addr = SGX_MMU_ADDR_MASK,
 	.bif_bank_set = SGX_CR_BIF_BANK_SET,
 	.bif_bank0 = SGX_CR_BIF_BANK0,
+	.bif_mem_req_stat = SGX_CR_BIF_MEM_REQ_STAT,
 	.use_code_base_dm_shift = 25,
 	.use_code_base_addr_shift = 7,
 	.cr_b30 = 0x0b30,
@@ -54,6 +55,8 @@ static const struct pvrsgx_core_regs sgx545_regs = {
 	.event_pds_data1 = SGX545_CR_EVENT_PDS_DATA1,
 	.edm_task_reg0 = SGX545_CR_EDM_TASK_REG0,
 	.edm_task_reg1 = SGX545_CR_EDM_TASK_REG1,
+	.dpm_progress = { SGX545_CR_DPM_TA_HEAD, SGX545_CR_DPM_3D_HEAD,
+			  SGX545_CR_DPM_TA_PAGES, SGX545_CR_DPM_GBL_PAGES },
 };
 
 /* Each heap runs to the next one's base. */
@@ -129,8 +132,12 @@ static const struct pvrsgx_core_regs sgx530_regs = {
 static const struct pvrsgx_core_init_reg sgx530_init_regs[] = {
 	{ SGX_CR_EVENT_HOST_ENABLE, SGX_CR_EVENT_STATUS_SW_EVENT },
 	{ SGX_CR_EVENT_HOST_ENABLE2, 0 },
-	/* Unnamed; without it the PDS fetches nothing. */
-	{ 0xa74, 0x208200 },
+	/*
+	 * DMS_CTRL: 32 vertex and EDM tasks, 63 pixel tasks. Without it the PDS
+	 * fetches nothing; at 32 pixel tasks, frames whose objects hide part of
+	 * each other stall (docs/log 2026-12-03-0600).
+	 */
+	{ 0xa74, 0x2083f0 },
 };
 
 /*
@@ -172,6 +179,7 @@ static const struct pvrsgx_core_family families[] = {
 		.va_bits = 32,
 		.heaps = &sgx545_heaps,
 		.tile_w_log2 = 5,
+		.rtds_line = 64,
 		.screen_y_shift = 16,
 		.te_aa = 0x20000000,
 		.vdm_ctl = 0xa2,
@@ -188,11 +196,17 @@ static const struct pvrsgx_core_family families[] = {
 		.core_id = 0x01120000,
 		.regs = &sgx530_regs,
 		.isa = PVRSGX_ISA_SGX545,
-		.features = PVRSGX_FEATURE_DOUTU_OFFSET_BYTES | PVRSGX_FEATURE_PDS_EVENT_OFFSET,
+		.features = PVRSGX_FEATURE_DOUTU_OFFSET_BYTES | PVRSGX_FEATURE_PDS_EVENT_OFFSET |
+			    PVRSGX_FEATURE_IMPORT_DMA_SYNC,
 		.num_dir_lists = 1,
 		.va_bits = 28,
 		.heaps = &sgx530_heaps,
-		.quirks = PVRSGX_QUIRK_BRN_28889,
+		.quirks = PVRSGX_QUIRK_BRN_28889 | PVRSGX_QUIRK_KICKER_SKIP_ZERO,
+		/*
+		 * Its jobs are transfers of at most 16 tiles, done in milliseconds;
+		 * a stalled one waits the whole timeout before its frame is redone.
+		 */
+		.job_timeout_ms = 100,
 		.event_pds_guessed = true,
 		/* Its task's stores to EDMPROTECT pages fault. */
 		.data_no_edmprotect = true,
@@ -205,7 +219,7 @@ static const struct pvrsgx_core_family families[] = {
 		.screen_y_shift = 12,
 		.te_aa = 0,
 		.vdm_ctl = 0x1a2,
-		.pixel_event_cfg = 0x4ffe,
+		.pixel_event_cfg = 0x100ffe,
 		.cmds = &pvrsgx_cmd_core_sgx530,
 		.init_regs = sgx530_init_regs,
 		.num_init_regs = ARRAY_SIZE(sgx530_init_regs),

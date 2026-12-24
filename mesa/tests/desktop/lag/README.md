@@ -19,7 +19,7 @@ four minutes.
 | `lag-wl.sh` | box, as `desk` | one workload, driven by xdotool at 60 Hz |
 | `lag-analyze.py` | host | the summary table |
 
-Workloads: `idle` (15 s), `drag` (a terminal dragged by its title bar for
+Workloads: `idle` (15 s), `gtkstack` (GTK3 page transitions, crossfade and slide, as Mint's Software Manager's: frames a transition and their mean interval; needs python3-gi), `drag` (a terminal dragged by its title bar for
 10 s), `term` (60,000 lines into a terminal, in lines a second), `menus` (the
 panel's and the desktop's menus, 10 times each), `drag-gl` (the drag while
 glmark2 draws in a window: "laggy while a game runs"), and `firefox` (a long

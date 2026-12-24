@@ -2,7 +2,7 @@
  * Copyright © 2026 Joseph Telaak
  * SPDX-License-Identifier: MIT
  *
- * EGL initialised, used, terminated and initialised again in one process, as
+ * EGL initialized, used, terminated and initialized again in one process, as
  * gl4es does (its hardware probe, then the real display). The EGL and GLES
  * libraries are dlopen'd, so one i386 build runs on the DDK and on ours:
  *
@@ -62,7 +62,7 @@ main(int argc, char **argv)
 
       if (!eglInitialize(dpy, NULL, NULL) || !eglChooseConfig(dpy, cattr, &cfg, 1, &n) || !n)
          return printf("round %d: EGL init failed %#x\n", r, eglGetError()), 1;
-      printf("round %d: initialised, creating a %dx%d pbuffer\n", r, pb[1], pb[3]);
+      printf("round %d: initialized, creating a %dx%d pbuffer\n", r, pb[1], pb[3]);
       surf = eglCreatePbufferSurface(dpy, cfg, pb);
       ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, ctx_attr);
       if (!surf || !ctx || !eglMakeCurrent(dpy, surf, surf, ctx))

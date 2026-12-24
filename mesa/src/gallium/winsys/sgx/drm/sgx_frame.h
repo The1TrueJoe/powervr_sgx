@@ -11,7 +11,7 @@
  * docs/ISA.md (docs/GEN.md maps each buffer to its source).  What it
  * adds to sgxgen:
  *
- *  - colour buffers are the caller's (a pipe_resource, a wrapped fbdev
+ *  - color buffers are the caller's (a pipe_resource, a wrapped fbdev
  *    mapping, an imported dma-buf); a render target (sgxws_rt) is only the
  *    TA/3D structures for one size;
  *  - any number of frames per context and per render target, one kick per
@@ -73,16 +73,22 @@ struct sgxws_dev {
    uint32_t heap_base[16];        /* device address of each heap, by heap id */
    uint8_t usse_base_index[2];    /* the first code base register of the pixel,
                                      vertex USSE heap */
+   uint8_t usse_window_log2;      /* each code base's window (the pixel heap's) */
+   bool doutu_offset_bytes;       /* a DOUTU's code offset is in bytes */
    int verbose;
    bool flush_rt; /* sgxws_dev_options */
    unsigned frame_gap_us;
    bool state_always; /* every draw its own programs and TA state */
+   bool grow_rings;
    unsigned slots;
    int dry_run;
    unsigned ta_split; /* sgxws_dev_options */
    /* buffers allocated; of those, the backend's cache gave; and cached ones
     * of the size passed over, still in use (SGX_STATS) */
    unsigned bo_allocs, bo_cached, bo_busy;
+   /* of those, the ones made anew: their bytes, and the largest */
+   uint64_t bo_new_bytes;
+   uint32_t bo_new_max;
    /* the backend's GEM objects (SGX_STATS): live, and their bytes; made and
     * closed since the last report; of those made, code chunks emptied */
    unsigned gem_live, gem_made, gem_closed, code_resets;
@@ -110,6 +116,14 @@ struct sgxws_bo_impl {
  * is then a copy the backend uploads, [0, uploaded) on the GPU already. */
 #define SGXWS_MAX_SLOTS 8
 
+/* A growing ring's slot: the chunks its frame recorded into, the last one
+ * current (sgx_frame.c, ring_chunk) */
+struct sgxws_ring_slot {
+   struct sgxws_bo *bo;
+   unsigned n, cap;
+   uint32_t bytes; /* their sizes together */
+};
+
 struct sgxws_ring {
    struct sgxws_bo bo;
    uint32_t size;
@@ -120,6 +134,12 @@ struct sgxws_ring {
    /* PDS rings: the slot's last programs, for a draw that needs one again
     * (NULL: not kept) */
    struct sgxws_pds_memo *memo;
+   /* growing (SGXWS_MAX_SLOTS of slot): bo is the persistent part alone until
+    * the mark, then a copy of the slot's current chunk */
+   enum sgx_heap heap;
+   struct sgxws_bo base;
+   struct sgxws_ring_slot *slot; /* NULL: parts of bo */
+   uint32_t want, cap; /* a slot's first chunk; the most a frame takes */
 };
 
 /* USSE program code: chunks, each only appended to (powervr_sgx checks code
@@ -188,9 +208,9 @@ struct sgxws_ctx {
    uint32_t sec_wait; /* pixel secondary task: wait for the constants' DMA */
    uint32_t empty_state, terminate; /* VDM state programs (PDS vertex heap) */
    uint32_t pds_empty_p;            /* pixel PDS program: run the empty task */
-   uint32_t clear_pds; /* pixel PDS program: iterate colour, copy_fs */
+   uint32_t clear_pds; /* pixel PDS program: iterate color, copy_fs */
    uint32_t
-      clear_pds_masked[16]; /* the same with a colour mask (by byte mask) */
+      clear_pds_masked[16]; /* the same with a color mask (by byte mask) */
    uint32_t idx;            /* identity 16-bit index buffer */
    uint32_t defaults;       /* what a fetch leaves out (vdm_fetch) */
    uint32_t idx_count;
@@ -202,6 +222,18 @@ struct sgxws_ctx {
    uint32_t bg_pds[3];
    uint32_t pixev, pixev_rows; /* its pixel event program */
    unsigned draws;             /* objects recorded in this frame */
+   /* a host-tiled core (sgx_core.host_tiled): its frame state, and the
+    * transfer the flush submits (sgx_frame530.c) */
+   struct sgxws_ht *ht;
+   struct sgxws_ht_job {
+      uint32_t bg_block, pixel_event, pixel_event_rows;
+      /* n_parts transfers: part k's region headers at region_headers + k *
+       * part_stride */
+      uint32_t region_headers, n_parts, part_stride;
+      uint32_t last_tile_x, last_tile_y;
+      float bg_depth;
+      const struct sgxws_bo *pb;
+   } ht_job;
    /* kick_ta: the TA kicks of this frame's scene so far, and the objects
     * since the last one */
    unsigned ta_kicks, seg_draws;
@@ -257,6 +289,12 @@ struct sgxws_ctx {
    uint64_t gpu_indices,
       gpu_verts; /* stats: the VDM's indices and the vertices behind them */
    unsigned state_sent, state_skipped; /* stats: draws' TA state blocks */
+   /* occlusion-query results: SGXWS_VIS_SLOTS of 32 bytes the kernel writes
+    * a frame's counters to; the recording frame's slot (-1: none) */
+   struct sgxws_bo vis_bo;
+   int vis_slot;
+   unsigned vis_next;
+   uint32_t vis_seq[SGXWS_VIS_SLOTS]; /* the kick each slot's frame was */
 };
 
 /*
@@ -308,6 +346,14 @@ struct sgxws_kif {
    int (*wait_seq)(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms);
    /* the frame line SGX_DEBUG=frame prints, the backend's part */
    void (*frame_info)(struct sgxws_ctx *c, char *buf, unsigned size);
+   /* optional: the kernel writes a frame's visibility counters
+    * (sgxws_vis_slot) */
+   bool (*vis_ok)(struct sgxws_dev *d);
+   /* optional: ask the kernel whether a reset hit the context since its last
+    * submit, and set c->reset if one did */
+   void (*reset_probe)(struct sgxws_ctx *c);
+   /* optional: sgxws_rendered's answer */
+   int (*rendered)(struct sgxws_dev *d);
 };
 
 /* the backends: 0 and *d, or -ENODEV when fd isn't their kernel driver */
@@ -319,7 +365,7 @@ int sgxws_powervr_sgx_dev_create(int fd, const struct sgxws_dev_options *opts,
 int sgxws_bo_alloc_heap(struct sgxws_dev *d, struct sgxws_bo *bo,
                         enum sgx_heap heap, uint32_t attribs, uint32_t size,
                         uint32_t align);
-/* the attributes of a colour buffer the GPU renders to [D] */
+/* the attributes of a color buffer the GPU renders to [D] */
 #define SGXWS_ATTRIBS_COLOR 0x10000003
 
 /* Upload a USSE program to the code heaps (phas.i targets in reloc[] are
@@ -327,6 +373,16 @@ int sgxws_bo_alloc_heap(struct sgxws_dev *d, struct sgxws_bo *bo,
  * Returns its device address. */
 uint32_t sgxws_usse_upload(struct sgxws_ctx *c, bool vertex, const uint32_t *w,
                            unsigned n, const uint8_t *reloc, unsigned nreloc);
+/* bytes of the PDS pixel ring for this frame: the device address, the CPU's in *cpu */
+uint32_t sgxws_pds_pix_alloc(struct sgxws_ctx *c, uint32_t bytes, uint32_t **cpu);
+
+/* host-tiled frames (sgx_frame530.c) */
+int sgxws_ht_init(struct sgxws_ctx *c);
+void sgxws_ht_fini(struct sgxws_ctx *c);
+void sgxws_ht_begin(struct sgxws_ctx *c);
+void sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth, bool color,
+                    bool write_depth, int stencil);
+int sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j);
 
 /* the words every VDM stream ends with */
 void sgxws_vdm_end(struct sgxws_ctx *c);

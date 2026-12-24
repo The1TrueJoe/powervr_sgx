@@ -11,7 +11,7 @@ idep_sgx_ws = declare_dependency(
 
 # The powervr_sgx backend: the uAPI header (include/drm-uapi), its command
 # structs included.
-sgx_ws_files = files('sgx_frame.c', 'sgx_powervr_sgx.c')
+sgx_ws_files = files('sgx_frame.c', 'sgx_frame530.c', 'sgx_powervr_sgx.c')
 sgx_ws_args = []
 sgx_ws_inc = [include_directories('.')]
 

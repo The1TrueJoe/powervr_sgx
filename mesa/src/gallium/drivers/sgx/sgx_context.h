@@ -16,6 +16,7 @@
 #include "sgxws.h"
 
 struct sgx_resource;
+struct sgx_screen;
 struct nir_shader;
 struct sgx_varyings;
 
@@ -26,6 +27,9 @@ enum sgx_shader_kind {
    SGX_SHADER_VS_POSITION, /* gl_Position = attribute 0 */
    SGX_SHADER_FS_UNIFORM,  /* gl_FragColor = a vec4 uniform */
    SGX_SHADER_FS_CONSTANT, /* gl_FragColor = a constant */
+   SGX_SHADER_FS_VARYING,  /* gl_FragColor = a vec4 varying (host-tiled only) */
+   SGX_SHADER_FS_TEXTURE,  /* gl_FragColor = texture2D(s, a varying's xy),
+                              or that times a vec4 varying (host-tiled only) */
 };
 
 /* a constant in secondary attributes: sa[base + slot] = constant buffer 0 float
@@ -36,6 +40,9 @@ struct sgx_const {
                   * 0x10 F16 half of the C10 value, 0x11 the literal `value`;
                   * slot 0xffff: in the memory block only */
    uint16_t mem; /* word of the constant memory block, 0 none */
+   /* an integer (1) or boolean (2) uniform a float-integer program reads:
+    * its word uploaded as (float)(int32_t)word, or 1.0 or 0.0 */
+   uint8_t int_word;
    uint32_t value;
 };
 
@@ -46,6 +53,12 @@ struct sgx_const {
  * lights (librw's gl3 skin shader needs about 304, issue #5) */
 #define SGX_MAX_VS_UNIFORMS 384
 #define SGX_MAX_VS_CONST_DWORDS ((SGX_MAX_VS_UNIFORMS + 9) * 4)
+/* a fragment program's uniforms, in vec4 (GL_MAX_FRAGMENT_UNIFORM_VECTORS):
+ * GL 3.0's 1024 components (ES 3.0 asks 224 vec4), and the 1 st keeps on
+ * top for the lowered alpha test (its 4 components come off the limit, so
+ * the application's 256 stay) */
+#define SGX_MAX_FS_UNIFORMS 256
+#define SGX_MAX_FS_CONST_DWORDS ((SGX_MAX_FS_UNIFORMS + 1) * 4)
 /* constants the driver fills: texture unit u's level-0 width and height at
  * SGX_K_TEXSIZE + 2u (st's textureSize, as its rectangle lookups scale by
  * it); past every uniform's number (a uniform is its dword in constant
@@ -57,6 +70,18 @@ struct sgx_const {
 #define SGX_K_INSTANCE 2040
 static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
               "the texture sizes overlap gl_InstanceID");
+/* the vertex constant the draw fills with the polygon offset's constant term,
+ * units * r, a float (the compiler's lower_poly_offset) */
+#define SGX_K_POLYOFF 2041
+/* 1 / the color buffer's width and height, floats: an R, G or B plane's
+ * blend reads the alpha plane at the pixel (blend_plane, SGX_RT_ALPHA_UNIT) */
+#define SGX_K_RT_SIZE 2042
+/* the instance slots' address - 4, a raw word (the compiler's group_k:
+ * quad_vote_any, a loop whose instances leave at different trips and that
+ * has no bound) */
+#define SGX_K_GROUP 2044
+/* the sampler unit that alpha plane is read through, past the API's */
+#define SGX_RT_ALPHA_UNIT (PIPE_MAX_SAMPLERS - 1)
 /* The driver's block of constant numbers for programs compiled with the
  * compiler's native integers (docs/GL3.md, "Crossing the driver/compiler
  * line"): unit u's base-level width, height and depth at SGX_K_SIZE + 3u,
@@ -64,10 +89,21 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
  * GPU address at SGX_K_UBO + n */
 #define SGX_K_SIZE         2048
 #define SGX_K_SIZE_UNITS   16
+static_assert(SGX_K_INSTANCE < SGX_K_POLYOFF && SGX_K_POLYOFF < SGX_K_SIZE,
+              "the offset's constant is past gl_InstanceID");
+static_assert(SGX_K_RT_SIZE + 2 <= SGX_K_GROUP && SGX_K_GROUP < SGX_K_SIZE,
+              "the instance slots' address between them");
+static_assert(SGX_K_POLYOFF < SGX_K_RT_SIZE && SGX_K_RT_SIZE + 2 <= SGX_K_SIZE,
+              "the color buffer's size overlaps the native-integer block");
 #define SGX_K_INSTANCE_INT 2096
 #define SGX_K_UBO          2104
 #define SGX_UBO_BYTES      65536 /* a block's size, GL_MAX_UNIFORM_BLOCK_SIZE */
 #define SGX_MAX_UBOS       12 /* load_ubo's blocks 0-11: constant buffers 1-12 */
+/* varyings in memory (docs/GL3.md "Varyings past the ten sets"): the
+ * draw piece's record block address at SGX_K_SPILL (both stages), then
+ * corners A's and B's byte offsets from the provoking record (fragment), raw
+ * words */
+#define SGX_K_SPILL        2116
 /* unit u's level count (textureQueryLevels, and the compiler's own level
  * choice for word-by-word fetches) at SGX_K_LEVELS + u, a raw integer */
 #define SGX_K_LEVELS       2120
@@ -78,6 +114,9 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
  * fill_consts): a vertex shader samples an array too */
 #define SGX_K_TEXSTATE     2136
 #define SGX_K_TEXSTATE_N   10
+/* transform feedback buffer b's capture address - 4 at SGX_K_XFB + b (the
+ * compiler's xfb_k: st.a.d #i writes base + 4 * (i + 1)), a raw word */
+#define SGX_K_XFB          2296
 /* unit u's sampler LOD bias, MIN_LOD and MAX_LOD as floats at SGX_K_LOD +
  * 3u (lower_lod_ctl; past 2304, the 2D arrays' and transform feedback's) */
 #define SGX_K_LOD       2304
@@ -86,18 +125,67 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
  * raw integer (sgx_program.c lower_tbo; its size in texels is SGX_K_SIZE +
  * 3u's width) */
 #define SGX_K_TBO          2368
+/* unit u's levels for a mipmapped view the TPU can't mipmap (an NPOT one:
+ * sgx_tex_level_select), raw words from SGX_K_NPOT + 16u: T0, T1 and T3 of
+ * its base level sampled alone, the view's last level counted from its base,
+ * then each level's address (T2), from the base on (sgx_program.c
+ * npot_levels) */
+#define SGX_K_NPOT        2384
+#define SGX_K_NPOT_N      16
+#define SGX_K_NPOT_LEVELS 12
+#define SGX_K_NPOT_UNITS  16
+/* unit u's border color at SGX_K_BORDER + 4u, R, G, B, A: floats, or raw
+ * integers for an integer view (sgx_program.c lower_border) */
+#define SGX_K_BORDER       2640
+#define SGX_K_BORDER_UNITS 16
+/* and its LINEAR border weights' constants (lower_border): -w, 0.5 + w / 2
+ * for s, then for t, w the base level's size */
+#define SGX_K_BORDER_W     2704
+/* a line draw's window clamp (sgx_program.c copy_line_inputs, the
+ * compiler's lower_line_clamp): the NDC of window x 0 and 0.5, then of
+ * window y, floats from the viewport */
+#define SGX_K_LINE         2768
+
+/* the sample coverage emulation's floats (sgx_program.c lower_coverage): the
+ * draw's sample mask, a float a bit of the emulated 2x2 lattice
+ * (GL_SAMPLE_COVERAGE), and 1 when the fragment's alpha is to coverage
+ * (GL_SAMPLE_ALPHA_TO_COVERAGE) (sgx_draw.c fill_consts) */
+#define SGX_K_COVERAGE     2000
+
+static_assert(SGX_MAX_VS_CONST_DWORDS <= SGX_K_COVERAGE,
+              "the coverage constants are past every uniform");
+static_assert(SGX_K_COVERAGE + 5 <= SGX_K_TEXSIZE,
+              "and before the texture sizes");
 
 static_assert(SGX_MAX_VS_CONST_DWORDS <= SGX_K_TEXSIZE,
               "the driver's constants are past every uniform");
+static_assert(SGX_MAX_FS_CONST_DWORDS <= SGX_K_TEXSIZE,
+              "in a fragment program too");
+static_assert(SGX_K_UBO + SGX_MAX_UBOS <= SGX_K_SPILL &&
+                 SGX_K_SPILL + 3 <= SGX_K_LEVELS,
+              "the record block between the uniform blocks and the levels");
 static_assert(SGX_K_LEVELS + SGX_K_SIZE_UNITS <= SGX_K_TEXSTATE,
               "a unit's level count before the array state");
 static_assert(SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * SGX_K_SIZE_UNITS <=
-                 SGX_K_LOD,
-              "the array state ends before the LOD controls");
+                 SGX_K_XFB,
+              "the array state ends before the capture addresses");
+static_assert(SGX_K_XFB + PIPE_MAX_SO_BUFFERS <= SGX_K_LOD,
+              "the capture addresses end before the LOD controls");
 static_assert(SGX_K_TBO + SGX_K_SIZE_UNITS <= SGX_MAX_CONST_K,
               "and under the compiler's limit");
 static_assert(SGX_K_LOD + 3 * SGX_K_LOD_UNITS <= SGX_K_TBO,
               "the LOD controls end before the buffer textures");
+static_assert(SGX_K_TBO + SGX_K_SIZE_UNITS <= SGX_K_NPOT &&
+                 SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS <=
+                    SGX_MAX_CONST_K &&
+                 4 + SGX_K_NPOT_LEVELS <= SGX_K_NPOT_N,
+              "the NPOT levels after the buffer textures, under the limit");
+static_assert(SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS <= SGX_K_BORDER &&
+                 SGX_K_BORDER + 4 * SGX_K_BORDER_UNITS <= SGX_K_BORDER_W &&
+                 SGX_K_BORDER_W + 4 * SGX_K_BORDER_UNITS <= SGX_K_LINE &&
+                 SGX_K_LINE + 4 <= SGX_MAX_CONST_K,
+              "the border colors and weights after the NPOT levels, then the "
+              "line clamp, under the limit");
 
 /* a fragment program's dependent samples, and their texture state blocks
  * (the compiler's sgx_sample_info.state: one per way a unit is read, 4 SA
@@ -108,13 +196,38 @@ static_assert(SGX_K_LOD + 3 * SGX_K_LOD_UNITS <= SGX_K_TBO,
 /* the fragment driver block's register that sets gl_FrontFacing's sense:
  * bit 0 clear when gallium's front_ccw is set (A/B against the DDK) */
 #define SGX_SA_FRONT 5
+/* a host-tiled program's set 0 is gl_PointCoord, the draw's (ht_point) */
+#define SGX_HT_SLOT_PNTC 0xfe
+/* and a set the draw fills with gl_FragCoord, iterated affine (ht_emit) */
+#define SGX_HT_SLOT_FRAGCOORD 0xfd
+
+struct draw_context;
+struct draw_vertex_shader;
+struct ht_stage;
 
 struct sgx_pipe_shader {
    struct nir_shader *nir;
+   /* a host-tiled core's vertex shader (sgx_draw530.c): st's NIR, kept for
+    * the draw module, and the draw module's shader from it */
+   struct nir_shader *ht_nir;
+   struct draw_vertex_shader *ht_dvs;
+   /* and a compiled fragment program's: the winsys's record, and the VAR
+    * slot each of its varying sets (four components) comes from */
+   struct sgxws_ht_prog ht_prog;
+   bool ht_compiled;   /* ht_prog runs it (a fixed kind's too) */
+   const char *ht_why; /* else why not (ht_finish_fs) */
+   int8_t ht_plane; /* with ht_prog.doutu1: a discard's depth plane's pa */
+   uint8_t ht_slot[SGXWS_HT_MAX_SETS / 2]; /* 0xff none, SGX_HT_SLOT_PNTC, _FRAGCOORD */
+   uint8_t ht_tex_unit[SGXWS_HT_MAX_SAMPLES]; /* ht_prog.tex[k]'s sampler unit */
+   unsigned ht_n_sa; /* its SA words from SGXWS_HT_SA_BASE */
    enum sgx_shader_kind kind;
    unsigned
       ubo_offset; /* FS_UNIFORM: byte offset of the vec4 in constant buffer 0 */
    float color[4]; /* FS_CONSTANT */
+   unsigned varying_loc; /* FS_VARYING: its gl_varying_slot */
+   bool varying_flat;    /* FS_VARYING: flat-shaded */
+   unsigned tex_unit;    /* FS_TEXTURE: the sampler; varying_loc the coordinates */
+   int tex_color_loc;   /* FS_TEXTURE: the varying the texel is multiplied by, or -1 */
    /* COMPILED: */
    struct sgxws_prog prog;
    unsigned n_consts, const_dwords;
@@ -129,15 +242,42 @@ struct sgx_pipe_shader {
     * under native integers, otherwise a float */
    unsigned vertex_id_slot;
    bool vertex_id_int;
-   /* fragment: the shader's code, kept for the blend variants (the colour
+   /* vertex: reads gl_InstanceID (an instanced draw goes an instance at a
+    * time, sgx_draw_vbo) */
+   bool reads_instance_id;
+   /* vertex: the attribute slots only flat outputs read, which the draw
+    * takes from each primitive's provoking vertex (flat_only_inputs) */
+   uint32_t flat_inputs;
+   /* vertex: a slot's source slot + 1 when it is a copy of an input a flat
+    * output reads (sgx_program.c copy_flat_inputs), else 0 */
+   uint8_t flat_copy[16];
+   /* vertex, a line draw's: flat_inputs are the copies the position reads,
+    * taken from the line's other vertex, not the provoking one
+    * (sgx_program.c copy_line_inputs) */
+   bool line_ends;
+   /* vertex: transform feedback's slot input (attribute slot + 1, 0: no
+    * capture), which the draw fills with each captured vertex's number,
+    * and the capture's dwords per vertex per buffer */
+   unsigned xfb_slot;
+   uint16_t xfb_stride[PIPE_MAX_SO_BUFFERS];
+   /* fragment: the shader's code, kept for the blend variants (the color
     * epilogue is the blend, sgxws_blend) */
    uint64_t *code; /* with the dependent samples' smp put in */
    unsigned n_code, color_reg, temps;
    /* split around its discard (unless SGX_DEBUG=nophasesplit): code is phase 0
-    * (the test), code1 phase 1 (the colour, into pa<color_reg>) */
+    * (the test), code1 phase 1 (the color, into pa<color_reg>) */
    uint64_t *code1;
    unsigned n_code1;
    int discard_pa; /* discards: the depth plane's first PA register; -1 doesn't */
+   /* fragment: the inputs need more DOUTIs than SGXWS_MAX_DOUTI (no program);
+    * no_pds_samples: compiled with every sample dependent, which needs none */
+   bool douti_overflow, no_pds_samples;
+   /* fragment: the inputs take more than SGXWS_MAX_PA registers (no program) */
+   bool pa_overflow;
+   /* the program's SA runs past sa127 (no program); state_spill: compiled
+    * again with every sample's texture state from its unit's constants
+    * (sgx_program.c lower_tex_state_room) */
+   bool sa_overflow, state_spill;
    /* writes gl_FragDepth: in pa<depth_pa> at the feedback nop for a depthf;
     * -1 doesn't */
    int depth_pa;
@@ -158,6 +298,7 @@ struct sgx_pipe_shader {
       struct sgxws_blend key;
       bool blended, ms4;
       uint32_t code;
+      uint32_t doutu1; /* a host-tiled discard's (sgxws_ht_prog) */
    } variants[32];
    unsigned n_variants, next_variant;
    bool uses_front_face;      /* fragment: reads SGX_SA_FRONT */
@@ -177,11 +318,20 @@ struct sgx_pipe_shader {
    /* vertex: st's program writes gl_PointSize, and this variant keeps it as
     * an output (points draws; the others drop it, sgx_vs_for) */
    bool writes_psize, points;
+   /* vertex: compiled for a [0,1] clip depth (rasterizer.clip_halfz), with
+    * z >= 0 as a user clip plane of its own (add_halfz_clip_plane) */
+   bool clip_halfz;
    /* fragment: the same decoding what the samplers in its mask sample as
     * sRGB, and swizzling what each sampler view's swizzle says (formats st
     * stores in another, GL_R16 as RGBA8; 0: none) (sgx_fs_for) */
    unsigned srgb;
    uint32_t srgb_filter; /* of those, the ones it filters (lower_srgb_filter) */
+   /* the sRGB units whose every sample it filters: the TPU reads them
+    * NEAREST (sgx_tex_words) */
+   uint32_t srgb_near;
+   /* float-plane word chains filtered in the shader (lower_plane_filter),
+    * with the sampler's mag, min and mip filters and whether it's mipmapped */
+   uint32_t plane, plane_mag, plane_min, plane_mip, plane_mipped, plane_half;
    uint16_t swz[PIPE_MAX_SAMPLERS];
    uint32_t not_bgra; /* units bound to a texture not sampled B, G, R, A
                          ordered (sgx_tex_bgra) */
@@ -190,27 +340,85 @@ struct sgx_pipe_shader {
                          binary (sgx_tex_snorm, lower_snorm_texel) */
    /* bit 2 * unit + axis (s 0, t 1): a strided F32 texture's REPEAT and
     * MIRRORED_REPEAT axes, wrapped in the shader (lower_word32_wrap) */
-   uint32_t wrap_rep, wrap_mir;
-   /* colour buffer 0 is an integer format (pack_int_outputs): 0 not, 1 one of
+   uint32_t wrap_rep, wrap_mir, wrap_r_rep, wrap_r_mir;
+   /* bit 3 * unit + axis (s, t, r): CLAMP_TO_BORDER axes, whose samples
+    * outside the texture take the sampler's border color (lower_border,
+    * SGX_K_BORDER) */
+   uint64_t border;
+   /* of those, GL_CLAMP's (PIPE_TEX_WRAP_CLAMP, with border_lin only): the
+    * coordinate clamped to [0, 1] first, so the border is never all of it */
+   uint64_t gl_clamp;
+   /* units of those filtered LINEAR at one level by the TPU, the border
+    * mixed in by its weight (lower_border), and those whose border color
+    * is 0 */
+   uint32_t border_lin, border_zero;
+   /* color buffer 0 is an integer format (pack_int_outputs): 0 not, 1 one of
     * 8 bits a channel, 2 R32, 3 + c channel c's plane of RG32 / RGBA32 */
    uint8_t rt_int;
-   /* MRT: 1 + the colour buffer this variant draws into, its DATA output
+   /* and an unsigned float one (R11G11B10F's planes): negative stored 0 */
+   bool rt_ufloat;
+   /* color buffer 0 is native RGB565 (PBE 3): output 0's channels packed
+    * as the DDK's color word (pack_565_outputs) */
+   bool rt_565;
+   /* an 8-bit one is signed: its channels clamped to [-128, 127], else to
+    * [0, 255], whatever the output's type (clamp_bytes) */
+   bool rt_sint;
+   /* a unorm one's planes (RGB10_A2, 16-bit unorm: sgx_tex_unorm_planes):
+    * clamped to [0, 1] before and after the blend, then rounded to the
+    * step the format holds; PIPE_FORMAT_NONE otherwise */
+   enum pipe_format rt_unorm;
+   /* 1 + the alpha plane, when this R, G or B plane's blend reads the
+    * destination alpha (DST_ALPHA, SRC_ALPHA_SATURATE): it is read there
+    * as the previous draw stored it */
+   uint8_t rt_dst_alpha;
+   /* MRT: 1 + the color buffer this variant draws into, its DATA output
     * made output 0 (remap_outputs); 0 a single buffer */
    uint8_t rt_target;
-   /* colour buffer 0 is sRGB (lower_srgb_output): 0 not, 1 the colour
-    * encoded, 2 blended first, in linear, with the tile's colour decoded (as
+   /* color buffer 0 is sRGB (lower_srgb_output): 0 not, 1 the color
+    * encoded, 2 blended first, in linear, with the tile's color decoded (as
     * rt_blend and rt_blend_color say; the compiler's rt_packed), the sop2
     * epilogue left out.  reads_tile: it does read the tile (pass type) */
    uint8_t rt_srgb;
    /* for lines: without its discards (drop_discards) */
    bool no_discard;
+   /* fragment: with the sample coverage emulation's discard (lower_coverage,
+    * SGX_K_COVERAGE): GL_SAMPLE_COVERAGE or GL_SAMPLE_ALPHA_TO_COVERAGE on a
+    * 4x target */
+   bool cov;
+   /* a fragment variant that didn't compile, kept so its key isn't
+    * compiled again every draw (sgx_fs_for returns NULL for it) */
+   bool failed;
    bool reads_tile;
    struct pipe_rt_blend_state rt_blend; /* colormask 0: the epilogue's */
    float rt_blend_color[4];             /* 0 unless a factor reads it */
    /* units bound to an RGBA32 / RG32 texture, read a plane at a time (the
     * compiler's tex_r32x4 / tex_r32x2) */
    uint32_t r32x4, r32x2;
-   /* shadow samples: each unit's compare function (lower_shadow) */
+   /* units bound to an sRGB texture read from its decoded copy, two planes
+    * of unorm16 pairs (sgx_tex_srgb16, the compiler's tex_srgb16) */
+   uint32_t srgb16;
+   /* shadow samples: the units whose depth texture is a fixed-point format,
+    * whose reference GL clamps to [0, 1] (lower_shadow_sample).  A .pcf
+    * compare's function is the state's (T3 b29-31, sgx_tex_words), so
+    * changing it costs no variant */
+   uint32_t ref_clamp;
+   /* ... and of those, the ones whose sampler has a LINEAR filter: the TPU
+    * doesn't filter the compare's result either, so the four taps are the
+    * shader's (lower_shadow_filter) */
+   uint32_t shadow_lin;
+   /* ... and of those, the ones whose MIN filter is NEAREST while MAG is
+    * LINEAR: the four taps apply to magnification only, minification keeps
+    * the sampler's nearest comparison (dEQP's *_mipmap_* shadow cases) */
+   uint32_t shadow_lin_mag;
+   /* shadow units with a mip filter and more than one level: their level is
+    * picked in the program from the LOD the sampler pass worked out, and of
+    * those the ones that blend two levels (LINEAR_MIPMAP_*) */
+   uint32_t shadow_mip, shadow_mip_lin;
+   /* each shadow unit's compare function, compare_func + 1, 0 the unit's
+    * state unseen: smp's 3D compare is unmeasured (TEX.md section 15), so a
+    * program with a cube map's shadow sample keeps every compare in the
+    * shader (lower_shadow_in_shader), which reads the functions from here,
+    * as the SGX530's does; 0 in every other program (tex_key_of) */
    uint8_t compare[PIPE_MAX_SAMPLERS];
    /* fragment: the units an implicit-LOD sample reads dependently
     * (dep_lod_units, the base shader's), and of those the ones bound to a
@@ -220,11 +428,57 @@ struct sgx_pipe_shader {
    /* the units whose sampler has a LOD bias, MIN_LOD or MAX_LOD: this
     * variant's samples there take an explicit LOD (lower_lod_ctl) */
    uint32_t lod_ctl;
+   /* the units a sample with a texel offset reads (offset_units, the base
+    * shader's), and of those the ones bound to a mipmapped view and
+    * sampler, whose offset is scaled by the level read (lower_offset_level),
+    * and the ones of them that blend two levels (LINEAR_MIPMAP_*) */
+   uint32_t offset_units, ofs, ofs_lin;
+   /* the units the base shader only asks the size or levels of (query_units):
+    * no sample of them for the TPU to read */
+   uint32_t query_units;
+   /* the units whose sampler has a LINEAR magnifier and a NEAREST in-level
+    * minifier with a mipmap mode: an explicit LOD at most 0.5 magnifies
+    * there, as dEQP's GLES2 reference does (lower_es2_mag) */
+   uint32_t es2_mag;
+   /* the cube units filtered across their faces in the program (ES 3.0's
+    * seamless cube maps, lower_seamless_cube), and each one's filters
+    * (SGX_SEAM_*) */
+   uint32_t seamless;
+   uint8_t seam_filt[SGX_K_TEXSIZE_UNITS];
+   /* of those, the units whose levels the program picks itself
+    * (sgx_tex_level_select, npot_levels), and the ones of them that blend
+    * two levels (LINEAR_MIPMAP_*) */
+   uint32_t npot, npot_lin;
+   /* of the seamless units, views from a later BASE_LEVEL */
+   uint32_t seam_base;
+   /* NPOT cube units, read by taps of their faces' levels (sgx_lower_npot_cube) */
+   uint32_t npot_cube;
+   /* of those, the depth ones: their atlas is strided at depth_pitch, so
+    * the level state's T0 carries the pitch (npot_state's strided) */
+   uint32_t cube_strided;
+   /* vertex: a variant adding the polygon offset's constant term to the
+    * position (lower_poly_offset) */
+   bool poly_off;
+   /* vertex: a line draw's variant moving a window x or y in [0, 0.5) out
+    * of the strip the hardware drops, SGX_LINE_ALONE or SGX_LINE_ENDS
+    * (sgx_program.h) */
+   uint8_t line_clamp;
    /* the format of the buffer texture bound to each unit, which texelFetch
     * unpacks (lower_tbo); PIPE_FORMAT_NONE: none, which reads 0 */
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
-   struct sgx_pipe_shader *variants_srgb[8];
+   /* (room for a variant each of 8 color buffers and a few more, so a draw
+    * into all 8 doesn't compile them again every time) */
+   struct sgx_pipe_shader *variants_srgb[16];
    unsigned next_variant_srgb;
+   /* vertex: the spill input (attribute slot + 1, 0: no varyings in
+    * memory): the vertex's record in the piece, its primitive's provoking
+    * record and its weights (sgx_draw.c spill_vertex) */
+   unsigned spill_slot;
+   /* of the srgb16 units, a 16-bit norm one's copy: one plane, snorm16
+    * (tex_n16_*); last, as the hot fields' layout swings the draw path */
+   uint32_t n16_one, n16_snorm;
+   /* of those, units whose plane reads the PDS may make (tex_n16_pds) */
+   uint32_t n16_pds;
 };
 
 struct sgx_vertex_elements {
@@ -241,7 +495,7 @@ struct sgx_dsa {
 };
 
 /* a render target's blend in a draw's pass for it (sgx_blend_rt): each pass
- * has its own colour epilogue, so each target may blend and mask its own way
+ * has its own color epilogue, so each target may blend and mask its own way
  * (indep_blend_enable, indep_blend_func: GL_EXT_draw_buffers2,
  * GL_ARB_draw_buffers_blend) */
 #define SGX_BLEND_RTS 8
@@ -253,7 +507,11 @@ struct sgx_blend {
 };
 
 /* one render target's TA/3D structures, by size (sgxws_rt) */
-#define SGX_MAX_RTS 8
+#define SGX_MAX_RTS 32
+#define SGX_MAX_RTS_HOST_TILED 8 /* boards with far less memory: as before */
+#define SGX_MIN_RTS 8   /* a context may always have */
+#define SGX_FILE_RTS 64 /* the kernel's limit a file (PVRSGX_MAX_FILE_RTDS) */
+#define SGX_STATS_RT_SIZES 256
 
 struct vcache_chunk;
 
@@ -270,8 +528,10 @@ struct sgx_sampler {
 struct sgx_view {
    struct pipe_sampler_view base;
    uint32_t words_sampler, words_va, words_cube0_va;
-   bool words_valid;
+   bool words_valid, words_near, words_zls;
    uint32_t words[4];
+   /* its texture's rt8 seen through the same view (sgx_resource.rt8) */
+   struct pipe_sampler_view *rt8;
 };
 
 struct sgx_context {
@@ -292,7 +552,7 @@ struct sgx_context {
     * render needs a ZLS buffer, one per sample (sgx_draw.c zls_target) */
    struct sgxws_bo ms_zls;
    uint32_t ms_zls_bytes;
-   /* the colour buffer of a framebuffer with none (depth only): renders
+   /* the color buffer of a framebuffer with none (depth only): renders
     * need a target, so they write this one, which nothing reads.  Sized in
     * set_framebuffer_state to the framebuffer, with its depth buffer's
     * samples. */
@@ -311,19 +571,31 @@ struct sgx_context {
    bool cond_cond;
    enum pipe_render_cond_flag cond_mode;
    uint64_t rt_used[SGX_MAX_RTS], rt_clock;       /* when each was last taken */
-   unsigned num_rts;
+   unsigned num_rts, max_rts;
    struct sgx_resource *recording; /* the target of the frame being recorded */
    struct sgx_resource *recording_zs; /* and its depth/stencil buffer */
-   /* An RG32 or RGBA32 colour buffer is rendered a pass a channel into its
+   /* the frame's render target set, and the depth/stencil buffer bound now:
+    * NULL while the frame's is unbound (begin_frame keeps the frame) */
+   struct sgxws_rt *recording_rt;
+   struct sgx_resource *bound_zs;
+   /* The volume whose layer the framebuffer renders into, and that layer:
+    * the PBE can't write a volume's interleaved slices, so the renders go to
+    * the volume's 2D stand-in (sgx_resource.vol_rt), which holds the layer
+    * from set_framebuffer_state on (sgx_resource_vol_prepare).  vol_dirty:
+    * rendered into and not yet stored back (sgx_resource_vol_store). */
+   struct pipe_resource *vol_target;
+   unsigned vol_level, vol_layer;
+   bool vol_dirty;
+   /* An RG32 or RGBA32 color buffer is rendered a pass a channel into its
     * planes (sgx_tex_plane_stride): the plane the draw or clear is on, the
     * frame's plane, and whether an earlier pass of this draw already wrote
     * depth and stencil (a later one tests depth EQUAL, writes neither) */
    unsigned rt_plane, recording_plane;
    bool rt_later_pass;
-   /* MRT, a pass a colour buffer: the one this pass draws or clears into */
+   /* MRT, a pass a color buffer: the one this pass draws or clears into */
    /* sgx_fs_for's and sgx_vs_for's last answers, good while the counter
     * for what each reads holds: fs_gen (fragment views and samplers, the
-    * framebuffer, the blend state and colour), vs_gen (vertex views and
+    * framebuffer, the blend state and color), vs_gen (vertex views and
     * samplers); both go up when any variant ends.  A draw looked them up
     * again, texture key and all (Quake 3 and GoldSrc draw hundreds a frame;
     * the vertex shader's rarely changes between them). */
@@ -339,12 +611,20 @@ struct sgx_context {
       uint32_t gen;
       const void *vs, *fs;
       uint8_t vtx_fmt[16];
-      bool points;
+       bool points, clip_halfz, poly_off;
+      uint8_t line_clamp;
       void *out;
    } vs_memo;
+   /* the draw's flat inputs come from each line's other vertex, not the
+    * provoking one (sgx_pipe_shader.line_ends): flat_draw, spill_draw */
+   bool flat_ends;
    unsigned rt_index;
    /* one past the highest view bound to the fragment and vertex stages */
    unsigned n_views, n_vs_views;
+   /* GL_SAMPLE_COVERAGE's mask (sgx_set_sample_mask), and whether this draw's
+    * fragment program emulates the coverage (sgx_draw_vbo, lower_coverage) */
+   unsigned sample_mask;
+   bool cov_need;
 
    struct pipe_framebuffer_state framebuffer;
    struct pipe_viewport_state viewport;
@@ -372,7 +652,7 @@ struct sgx_context {
    bool tbo_failed;
    struct pipe_sampler_state *samplers[PIPE_MAX_SAMPLERS]; /* fragment */
    struct pipe_sampler_view *views[PIPE_MAX_SHADER_SAMPLER_VIEWS]; /* fragment */
-   /* the vertex stage's (SGX_DEBUG=vtf: sgx_vtf) */
+   /* the vertex stage's (sgx_vtf) */
    struct pipe_sampler_state *vs_samplers[PIPE_MAX_SAMPLERS];
    struct pipe_sampler_view *vs_views[PIPE_MAX_SHADER_SAMPLER_VIEWS];
 
@@ -383,17 +663,43 @@ struct sgx_context {
    struct {
       bool on;
       uint64_t t0, cpu0, draw_ns, flush_ns, tex_ns, compile_ns, rb_ns, rb_bytes;
+      /* texture_subdata: all of it, the writes, those straight from the
+       * application's rows, bytes; render-target maps' waits */
+      uint64_t up_ns, up_bytes, rtmap_ns;
+      unsigned up_n, up_direct;
       unsigned frames, draws, verts, flushes, tex_writes, tex_flushes;
       unsigned fl_eof, fl_other, fl_switch, fl_read,
          fl_deferred;           /* flushes by cause */
       unsigned fl_switch_clear; /* of the switches, of a frame of clears only */
+      /* lazy clears: held, then started a render into their target, were
+       * cleared again before that, or made a render of their own */
+      unsigned lz_held, lz_folded, lz_replaced, lz_alone, lz_dropped;
+      unsigned zs_kept; /* depth/stencil unbound, the frame kept */
+      /* depth textures a draw sampled in their ZLS buffer, or copied there
+       * first, on the GPU or the CPU (sgx_resource_zls_for_sampling) */
+      unsigned zls_direct, zls_gpu, zls_copied;
       unsigned vc_hits, vc_misses, vc_uncacheable, zc_draws;
+      uint64_t zc_mapped_bytes; /* copied from buffers mapped for writes */
       unsigned blit_gpu, blit_copy, blit_cpu;
       uint64_t blit_cpu_px, blit_cpu_ns;
+      /* render-target sets: taken, made, made by evicting one; the
+       * sizes asked for (w << 16 | h), up to SGX_STATS_RT_SIZES */
+      unsigned rt_gets, rt_made, rt_evicted, rt_nsizes;
+      uint32_t rt_sizes[SGX_STATS_RT_SIZES];
    } stats;
 
    struct blitter_context
       *blitter; /* GPU blits: a quad through our own shaders */
+   /* the ZLS copy's programs, one a ZLS layout (sgx_zls_copy_gpu) */
+   struct {
+      uint32_t key;
+      void *fs;
+   } zls_fs[4];
+   unsigned zls_fs_next;
+   /* a host-tiled core's draws (sgx_draw530.c): the draw module, and its
+    * last stage, ours */
+   struct draw_context *ht_draw;
+   struct ht_stage *ht_stage;
 
    /* draws from unchanged buffers, their vertices gathered and indices
     * rebased once into device memory (sgx_draw.c) */
@@ -411,12 +717,89 @@ struct sgx_context {
    uint32_t *mem_consts[2]; /* a draw's constants in memory, vertex and fragment
                                (sgx_draw.c) */
    unsigned idx_staging_size;
+   /* the polygon offset's constant term for this draw, units * r as a float:
+    * the vertex program's SGX_K_POLYOFF (sgx_draw.c, fill_consts) */
+   float poly_off;
    /* the instance this draw is (an instanced draw is one draw per instance,
     * sgx_draw_vbo): gl_InstanceID, and the draw's first instance */
    unsigned instance, base_instance;
+   /* an instanced draw's instances drawn as one (batch_draw), 0 otherwise */
+   unsigned batch_instances;
    bool warned_shader, warned_prim, warned_blend, warned_varyings, warned_cube,
       warned_frag_depth;
+
+   /* transform feedback (sgx_xfb): the bound buffers */
+   struct pipe_stream_output_target *so_targets[PIPE_MAX_SO_BUFFERS];
+   unsigned num_so_targets;
+   /* the draw's capture addresses (SGX_K_XFB), and where a pass that only
+    * repeats a capture (MRT, planes) stores it instead */
+   uint32_t xfb_base[PIPE_MAX_SO_BUFFERS];
+   struct sgxws_bo xfb_scratch;
+   unsigned xfb_scratch_size;
+   /* gl_VertexID's values for a batched draw's DMA (sgx_draw.c batch_zc) */
+   struct sgxws_bo vid_table;
+   /* SGX_K_GROUP's memory, SGX_GROUP_BYTES for each stage, made at the
+    * first draw that needs it */
+   struct sgxws_bo group_slots;
+   /* a capture with flat_draw's inputs, drawn twice (sgx_draw_vbo_impl):
+    * the capture with nothing drawn, then the draw with its stores in
+    * xfb_scratch */
+   enum { SGX_XFB_BOTH, SGX_XFB_CAPTURE, SGX_XFB_DRAW } xfb_pass;
+   /* primitives the capture wrote / the draws generated, for queries */
+   uint64_t xfb_prims_written, xfb_prims_generated;
+
+   /* occlusion queries in the ISP's visibility registers (sgx_state.c): each
+    * register's last frame (kick) in use, so no other query takes it in that
+    * frame */
+   uint32_t vis_reg_seq[8];
+   bool vis_reg_used[8];
+   /* the last frame of the last query that drew (vis_last_set: there was one),
+    * which a query that draws nothing waits for: results come in order */
+   uint32_t vis_last;
+   bool vis_last_set;
+   /* queries past the eighth in a frame (late; sgx_state.c vis_reg): what
+    * ending the frame for eight more registers (split) saved against
+    * #52's store (spill), in eighths of a render, from late counts, within
+    * +-64; above 0 they split.  A visible spilled one's count is unknown:
+    * vis_spill_visible counts them, and once 8 have come and 256 kicks
+    * passed since vis_probe_seq, one split measures (a probe) */
+   int16_t vis_late_score;
+   uint16_t vis_spill_visible;
+   uint32_t vis_probe_seq;
+   bool vis_probed;
+   /* the render the last split started (vis_split_set: there was one): its
+    * queries are late too */
+   uint32_t vis_split_seq;
+   bool vis_split_set;
+   /* SGX_K_SPILL's place in each stage's constants (fill_consts: index,
+    * -1 none; and memory block word, 0 none), for the record block each
+    * draw piece gets (sgx_draw.c spill_ubos); the draw's primitive's
+    * vertices (1, 2, 3) for the fragment program's corner offsets */
+   int spill_sa[2];
+   unsigned spill_mem[2];
+   unsigned spill_per;
 };
+
+/* a transform feedback buffer: where the next vertex goes, in bytes from
+ * buffer_offset (an append after a pause carries on from it) */
+struct sgx_so_target {
+   struct pipe_stream_output_target base;
+   unsigned written;
+   /* the device memory the vertex program stores into (buffer_size bytes
+    * from buffer_offset), copied into the buffer after the draw */
+   struct sgxws_bo bo;
+};
+
+static inline struct sgx_so_target *
+sgx_so_target(struct pipe_stream_output_target *t)
+{
+   return (struct sgx_so_target *)t;
+}
+
+struct sgx_query;
+/* the active occlusion query's register for a draw (sgxws_state.vis), and
+ * whether its fragment program discards (the ISP doesn't count those) */
+uint8_t sgx_vis_draw(struct sgx_context *ctx, bool discards);
 
 /* the blend state's render target for the pass being drawn (rt_index) */
 static inline unsigned
@@ -446,6 +829,34 @@ void sgx_query_drawn(struct sgx_context *ctx, bool stored);
 bool sgx_render_condition_passes(struct sgx_context *ctx);
 void sgx_draw_init(struct sgx_context *ctx);
 void sgx_draw_fini(struct sgx_context *ctx);
+/* the frame into color buffer 0, started or going on (screen lock held) */
+bool sgx_draw_begin_frame(struct sgx_context *ctx);
+void sgx_lazy_apply(struct sgx_context *ctx, struct sgx_resource *res);
+void sgx_lazy_apply_all(struct sgx_context *ctx);
+void sgx_lazy_forget(struct sgx_screen *screen, struct sgx_resource *res);
+void sgx_lazy_overwrite(struct sgx_context *ctx, struct sgx_resource *res,
+                        bool whole);
+/* a stage's constant buffer 0, or NULL */
+const void *sgx_draw_constants(struct sgx_context *ctx, mesa_shader_stage stage);
+/* a compiled shader's SA image: block[base + slot] its constants' words */
+void sgx_draw_fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
+                          const struct sgx_pipe_shader *so, uint32_t *block, unsigned base);
+/* and its constants in memory (mem_dwords), into m (sgx_draw.c mem_consts) */
+void sgx_draw_mem_consts(struct sgx_context *ctx, mesa_shader_stage stage,
+                         const struct sgx_pipe_shader *so, uint32_t *block, unsigned base,
+                         struct sgxws_const_mem *m);
+/* the bound color buffer's blend and color mask (false: neither), and the
+ * draw's depth, stencil and mask state, as the other cores' draws take them */
+bool sgx_draw_color_epilogue(const struct sgx_context *ctx, struct sgxws_blend *epi);
+void sgx_draw_build_state(struct sgx_context *ctx, struct sgxws_state *st);
+/* a host-tiled core's draws (sgx_draw530.c) */
+void sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
+                     unsigned drawid_offset,
+                     const struct pipe_draw_indirect_info *indirect,
+                     const struct pipe_draw_start_count_bias *draws,
+                     unsigned num_draws);
+void sgx_draw530_shader_deleted(struct sgx_context *ctx, struct sgx_pipe_shader *so);
+void sgx_draw530_fini(struct sgx_context *ctx);
 void sgx_program_init(struct sgx_context *ctx);
 
 void sgx_stats_report(struct sgx_context *ctx);
@@ -454,6 +865,7 @@ void sgx_stats_report(struct sgx_context *ctx);
 void sgx_flush_frame(struct sgx_context *ctx);
 /* submit it and wait for every render submitted */
 void sgx_finish(struct sgx_context *ctx);
+void sgx_buffer_written(struct sgx_context *ctx, struct sgx_resource *res);
 /* before the CPU touches res: finish any frame that renders into it */
 void sgx_flush_resource_writes(struct sgx_context *ctx,
                                struct sgx_resource *res);
@@ -464,7 +876,7 @@ void sgx_flush_resource_writes(struct sgx_context *ctx,
  * Compares addresses only: the resource may be gone. */
 struct sgx_resource *sgx_recording(struct sgx_context *ctx);
 
-/* the colour buffer the draw or clear pass is on (MRT: a pass a buffer,
+/* the color buffer the draw or clear pass is on (MRT: a pass a buffer,
  * rt_index), or an empty surface */
 static inline const struct pipe_surface *
 sgx_cbuf(const struct sgx_context *ctx)
@@ -475,6 +887,6 @@ sgx_cbuf(const struct sgx_context *ctx)
              ? &ctx->framebuffer.cbufs[ctx->rt_index]
              : &none;
 }
-void sgx_check_reset(struct sgx_context *ctx);
+void sgx_check_reset(struct sgx_context *ctx, bool ask);
 
 #endif

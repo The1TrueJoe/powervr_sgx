@@ -50,14 +50,14 @@ ls /dev/dri
 step "4. Mesa: apt install ./mesa-sgx_*.deb"
 inroot "cd /tmp && apt-get install -y ./mesa-sgx_*.deb" > $O/4-apt.txt 2>&1; echo "apt rc=$?"
 tail -3 $O/4-apt.txt
-inroot "cat /etc/ld.so.conf.d/00-sgx.conf /etc/glvnd/egl_vendor.d/10_sgx.json; ldconfig -p | grep -m2 'libGLX_mesa\|libEGL_mesa'"
+inroot "cat /etc/glvnd/egl_vendor.d/10_sgx.json /usr/share/X11/xorg.conf.d/50-sgx.conf; ls -l /usr/lib/x86_64-linux-gnu/libGLX_sgx.so.0 /usr/lib/x86_64-linux-gnu/dri/ce5300_dri.so"
 echo "-- check it: glxinfo -B (desktop up)"
 desk with-sgx
 
 step "rollback: apt remove mesa-sgx"
 inroot "apt-get remove -y mesa-sgx" > $O/r-apt.txt 2>&1; echo "apt rc=$?"
 tail -2 $O/r-apt.txt
-inroot "ls /opt/sgx 2>&1 | head -2; ls /etc/ld.so.conf.d/00-sgx.conf 2>&1; ldconfig -p | grep -m2 'libGLX_mesa\|libEGL_mesa'"
+inroot "ls /opt/sgx 2>&1 | head -2; ls /etc/glvnd/egl_vendor.d/10_sgx.json /usr/lib/x86_64-linux-gnu/libGLX_sgx.so.0 2>&1"
 echo "-- Debian's Mesa back: glxinfo -B (desktop up)"
 desk after-remove
 

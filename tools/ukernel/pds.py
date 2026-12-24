@@ -10,7 +10,7 @@ microkernel path can be checked offline.
 It models the data-master effects (DOUTD/DOUTA/DOUTU), the small ALU/TST/BRA
 the entry programs use, and HALT. What it does NOT model is whether a given
 invocation context (an EVENT_KICK vs an emit from the microkernel) actually
-executes a DOUTD/DOUTA — that is hardware behaviour the disassembly doesn't
+executes a DOUTD/DOUTA — that is hardware behavior the disassembly doesn't
 show. So a program that runs cleanly here is logically correct; whether the
 hardware runs it in the event-kick context is a separate question.
 

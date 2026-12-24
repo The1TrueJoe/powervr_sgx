@@ -2,7 +2,7 @@
 # Build Mesa with the sgx gallium driver (over powervr_sgx), the EGL fbdev
 # platform, and GBM.
 #
-#   mesa/build.sh [x86_64] [i386] [x86_64-gl] [x86_64-x11] [i386-x11] [debian]   (default: x86_64 i386)
+#   mesa/build.sh [x86_64] [i386] [armhf] [x86_64-gl] [x86_64-x11] [i386-x11] [debian]   (default: x86_64 i386)
 #
 # Fetches the release in mesa/VERSION (checked against its sha256), unpacks
 # it under $SGX_MESA_BUILD (default build/mesa in the repo), applies
@@ -12,10 +12,11 @@
 # zig cc for each target:
 #   x86_64  glibc 2.36 ABI: newer glibc userspaces (2.42) run it;
 #   i386    glibc 2.36: the Debian bookworm i386 root the Minecraft runtime uses.
+#   armhf   musl, ARMv7 (Cortex-A8): the SGX530 board's userspace.
 #   x86_64-gl  x86_64 with desktop GL through libglvnd (libEGL_mesa), for
 #           piglit (mesa/tests/piglit); finds glvnd in $GLVND_SYSROOT.
 #   x86_64-x11 x86_64 with desktop GL, GLX and the X11 platform through
-#           libglvnd, for an X server (DRI3 + Present) on the EA; compiles
+#           libglvnd, for an X server (DRI3 + Present) on the CE5300 board; compiles
 #           against the Debian root in $X11_SYSROOT (mesa/tests/x11/mkroot.py).
 #   i386-x11   the same for i386, against the Debian i386 root in $X11_SYSROOT
 #           (the Clover Trail tablet: Xorg with glamor on simpledrm, GLX over DRI3).
@@ -37,21 +38,42 @@ REPO=$(cd "$HERE/.." && pwd)
 B=${SGX_MESA_BUILD:-$REPO/build/mesa}
 TREE=$B/mesa-$MESA_VERSION
 TARBALL=$B/mesa-$MESA_VERSION.tar.xz
+FALLBACK=$B/mesa-$MESA_VERSION-gitlab.tar.gz
 ARCHES=${*:-x86_64 i386}
 
+fetch() {
+	curl -fL --retry 5 --retry-all-errors --retry-delay 15 --connect-timeout 30 \
+		-o "$2.part" "$1" && mv "$2.part" "$2"
+}
+
+# the release tarball, else GitLab's archive of its tag (mesa/VERSION); each
+# checked against its own sha256
 mkdir -p "$B"
-if [ ! -f "$TARBALL" ]; then
-	curl -fL -o "$TARBALL.part" "$MESA_URL"
-	mv "$TARBALL.part" "$TARBALL"
+if [ ! -f "$TARBALL" ] && [ ! -f "$FALLBACK" ]; then
+	fetch "$MESA_URL" "$TARBALL" || {
+		echo "build.sh: $MESA_URL failed; trying $MESA_FALLBACK_URL" >&2
+		rm -f "$TARBALL.part"
+		fetch "$MESA_FALLBACK_URL" "$FALLBACK"
+	}
 fi
-echo "$MESA_SHA256  $TARBALL" | shasum -a 256 -c - >/dev/null || {
-	echo "build.sh: $TARBALL does not match mesa/VERSION's sha256" >&2; exit 1; }
+if [ -f "$TARBALL" ]; then
+	echo "$MESA_SHA256  $TARBALL" | shasum -a 256 -c - >/dev/null || {
+		echo "build.sh: $TARBALL does not match mesa/VERSION's sha256" >&2; exit 1; }
+else
+	echo "$MESA_FALLBACK_SHA256  $FALLBACK" | shasum -a 256 -c - >/dev/null || {
+		echo "build.sh: $FALLBACK does not match mesa/VERSION's sha256" >&2; exit 1; }
+fi
 
 # the tree is unpacked and patched again whenever mesa/patches changes
 PATCHSUM=$(cat "$HERE"/patches/*.patch "$HERE"/patches/local/*.patch | shasum -a 256 | cut -d' ' -f1)
 if [ "$(cat "$TREE/.sgx-patched" 2>/dev/null)" != "$PATCHSUM" ]; then
 	rm -rf "$TREE"
-	tar -xJf "$TARBALL" -C "$B"
+	if [ -f "$TARBALL" ]; then
+		tar -xJf "$TARBALL" -C "$B"
+	else
+		mkdir -p "$TREE"
+		tar -xzf "$FALLBACK" -C "$TREE" --strip-components=1
+	fi
 	for p in "$HERE"/patches/*.patch "$HERE"/patches/local/*.patch; do
 		patch -d "$TREE" -p1 --batch --forward < "$p"
 	done
@@ -69,22 +91,28 @@ for arch in $ARCHES; do
 	case $arch in
 	x86_64|x86_64-gl|x86_64-x11) target=x86_64-linux-gnu.2.36; family=x86_64; cpu=x86_64 ;;
 	i386|i386-x11) target=x86-linux-gnu.2.36; family=x86; cpu=i686 ;;
+	armhf) target=arm-linux-musleabihf; family=arm; cpu=armv7 ;;
 	debian) ;;
 	*) echo "build.sh: unknown arch $arch" >&2; exit 1 ;;
 	esac
 	if [ "$arch" = debian ]; then
 		# Native, on a Debian system with Mesa's build dependencies, for /opt/sgx:
-		# GLX and EGL through glvnd, GBM, X11 and Wayland; sgx on powervr_sgx, and
-		# llvmpipe (as Debian ships it) so a machine without the GPU or its driver
-		# keeps a usable GL.
+		# GLX and EGL through glvnd as the "sgx" vendor, GBM, X11 and Wayland; only
+		# sgx, on powervr_sgx. It installs beside Debian's Mesa: the vendor libraries
+		# step aside where no render node is powervr_sgx's, so glvnd uses Debian's
+		# (llvmpipe without the GPU). No LLVM, so a program start reads less. Our
+		# libraries find each other by their run path, not ld.so.conf.
 		O=$B/debian
 		L=${SGX_MESA_LIBDIR:-lib}
 		[ -f "$O/build/build.ninja" ] ||
 			meson setup "$O/build" "$TREE" --buildtype=release --prefix=/opt/sgx --libdir="$L" \
 				-Dplatforms=x11,wayland -Degl-native-platform=x11 -Dglx=dri -Dglvnd=enabled \
-				-Dgallium-drivers=sgx,llvmpipe -Dvulkan-drivers= -Dopengl=true \
-				-Dgles1=enabled -Dgles2=enabled -Degl=enabled -Dgbm=enabled -Dllvm=enabled \
-				-Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled ${SGX_MESA_MESON_ARGS:-}
+				-Dglvnd-vendor-name=sgx -Dglvnd-require-driver=powervr_sgx \
+				-Dgallium-drivers=sgx -Dvulkan-drivers= -Dopengl=true \
+				-Dgles1=enabled -Dgles2=enabled -Degl=enabled -Dgbm=enabled -Dllvm=disabled \
+				-Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled \
+				-Dc_link_args="-Wl,-rpath,/opt/sgx/$L" -Dcpp_link_args="-Wl,-rpath,/opt/sgx/$L" \
+				${SGX_MESA_MESON_ARGS:-}
 		ninja -C "$O/build" ${SGX_NINJA_ARGS:-} all src/gallium/winsys/sgx/drm/sgx_frame_test src/gallium/winsys/sgx/drm/sgx_hwt
 		rm -rf "$O/install"
 		DESTDIR="$O/install" meson install -C "$O/build" --no-rebuild --quiet
@@ -96,6 +124,8 @@ for arch in $ARCHES; do
 	mkdir -p "$O"
 	sed -e "s|@ZIGCC@|$HERE/cross/zigcc|" -e "s|@TARGET@|$target|" -e "s|@FAMILY@|$family|" \
 		-e "s|@CPU@|$cpu|" "$HERE/cross/cross.ini.in" > "$O/cross.ini"
+	[ "$arch" = armhf ] &&
+		sed -i.bak "s|^c = \[\(.*\)\]|c = [\1, '-mcpu=cortex_a8']|; s|^cpp = \[\(.*\)\]|cpp = [\1, '-mcpu=cortex_a8']|" "$O/cross.ini"
 	api="-Dopengl=false -Dglvnd=disabled"
 	if [ "$arch" = x86_64-gl ]; then
 		# a plain sysroot (usr/lib/pkgconfig) or a Debian one (multiarch)
@@ -128,7 +158,7 @@ for arch in $ARCHES; do
 			-Dgbm=enabled -Dllvm=disabled -Dxmlconfig=disabled -Dexpat=disabled \
 			-Dzstd=disabled -Dzlib=disabled -Dshader-cache=disabled -Dvalgrind=disabled \
 			-Dlibunwind=disabled -Dlmsensors=disabled \
-			-Dallow-fallback-for=libdrm -Dlibdrm:tests=false
+			-Dallow-fallback-for=libdrm -Dlibdrm:tests=false -Dlibdrm:man-pages=disabled
 	fi
 	ninja -C "$O/build" all src/gallium/winsys/sgx/drm/sgx_frame_test src/gallium/winsys/sgx/drm/sgx_hwt
 	rm -rf "$O/install"

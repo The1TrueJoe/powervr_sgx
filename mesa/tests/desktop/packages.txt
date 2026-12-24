@@ -26,3 +26,6 @@ mesa-utils-bin
 glmark2-es2-x11
 picom
 linux-perf
+# python3-gi, gir1.2-gtk-3.0: GTK3 page transitions (lag/gtkstack.py, issue #36).
+python3-gi
+gir1.2-gtk-3.0

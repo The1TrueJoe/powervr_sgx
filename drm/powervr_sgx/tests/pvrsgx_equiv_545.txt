@@ -211,6 +211,7 @@ recover wr 0130 00000000
 recover wr 0110 00000000
 recover wr 0000 00000000
 recover wr 0004 00000000
+recover wr 0080 0000003e
 recover wr 0080 0000003f
 recover wr 0000 0000a6aa
 recover wr 0004 00aaaaaa

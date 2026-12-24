@@ -373,8 +373,19 @@ struct pvrsgx_fw_render_details {
 	/** @unk_13c: 0x7c00000. */
 	u32 unk_13c;
 	/* private: */
-	u32 pad_140[43];
+	u32 pad_140[32];
+	/* public: */
+	/**
+	 * @vis_results: 0, or the device address of the 8 words the microkernel
+	 * adds the ISP visibility counters into at the render's completion
+	 * (PVRSGX_UKFW_VIS_RESULTS).
+	 */
+	u32 vis_results;
+	/* private: */
+	u32 pad_1c4[10];
 };
+
+static_assert(offsetof(struct pvrsgx_fw_render_details, vis_results) == 0x1c0);
 
 static_assert(offsetof(struct pvrsgx_fw_render_details, unk_cc) == 0xcc);
 static_assert(offsetof(struct pvrsgx_fw_render_details, unk_104) == 0x104);
@@ -455,17 +466,19 @@ static_assert(sizeof(struct pvrsgx_fw_hw_transfer_ctx) == 0xb4);
 struct pvrsgx_fw_transfer_cmd {
 	/** @bg_object: 0x2000000 | (background block - @req_base_3d) >> 4. */
 	u32 bg_object;
-	/** @unk_04: 0x200. */
+	/** @unk_04: 0x200; 0x300 host-tiled (the background object on). */
 	u32 unk_04;
 	/** @bg_depth: Depth every tile starts from, a float. */
 	u32 bg_depth;
-	/** @unk_0c: 3. */
+	/** @unk_0c: The render type: 3, or 0 host-tiled. */
 	u32 unk_0c;
-	/* private: */
-	u32 pad_10;
-	/* public: */
-	/** @unk_14: 0x100. */
-	u32 unk_14;
+	/** @rgn_base: Host-tiled: the region headers; else 0. */
+	u32 rgn_base;
+	/**
+	 * @ipfmisc: ISP_IPFMISC: 0x100 (process empty tiles); host-tiled also
+	 * pass start 15 (b16-19).
+	 */
+	u32 ipfmisc;
 	/** @req_base_3d: 3D request base, 1 MiB aligned. */
 	u32 req_base_3d;
 	/** @rt_ctl: Bit 31. */
@@ -487,7 +500,26 @@ struct pvrsgx_fw_transfer_cmd {
 	/** @pds_exec_base: PDS execution base: the pixel PDS heap. */
 	u32 pds_exec_base;
 	/* private: */
-	u32 pad_40[25];
+	u32 pad_40;
+	/* public: */
+	/*
+	 * SGX530 ZLS (PVRSGX_UKFW_SGX530_ZLS): words 17-22. Bases count from
+	 * @zls_req_base; all 0 is no ZLS.
+	 */
+	/** @zls_ctl: ISP_ZLSCTL. */
+	u32 zls_ctl;
+	/** @zload_base: ISP_ZLOAD_BASE. */
+	u32 zload_base;
+	/** @zstore_base: ISP_ZSTORE_BASE. */
+	u32 zstore_base;
+	/** @sload_base: ISP_STENCIL_LOAD_BASE, bit 31 on. */
+	u32 sload_base;
+	/** @sstore_base: ISP_STENCIL_STORE_BASE, bit 31 on. */
+	u32 sstore_base;
+	/** @zls_req_base: BIF_ZLS_REQ_BASE, 1 MiB aligned. */
+	u32 zls_req_base;
+	/* private: */
+	u32 pad_5c[18];
 	/* public: */
 	/** @size: The command's size in bytes. */
 	u32 size;
@@ -515,6 +547,8 @@ struct pvrsgx_fw_transfer_cmd {
 	u32 pad_198[10];
 };
 
+static_assert(offsetof(struct pvrsgx_fw_transfer_cmd, zls_ctl) == 0x44);
+static_assert(offsetof(struct pvrsgx_fw_transfer_cmd, zls_req_base) == 0x58);
 static_assert(offsetof(struct pvrsgx_fw_transfer_cmd, size) == 0xa4);
 static_assert(offsetof(struct pvrsgx_fw_transfer_cmd, num_dst) == 0x130);
 static_assert(offsetof(struct pvrsgx_fw_transfer_cmd, unk_194) == 0x194);

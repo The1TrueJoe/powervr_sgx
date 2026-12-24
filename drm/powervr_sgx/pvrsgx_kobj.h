@@ -45,15 +45,28 @@ struct pvrsgx_kobj {
 	u64 flush_seq;
 	/** @grave_restarts: pvrsgx_device.restarts when it was released. */
 	u32 grave_restarts;
+	/**
+	 * @pack: The object this one is a slice of, or NULL. A slice has no
+	 * memory of its own: it is @pack's at @off, and goes with @pack.
+	 */
+	struct pvrsgx_kobj *pack;
+	/** @off: The slice's offset in @pack. */
+	u32 off;
+	/** @creator: Who made it, for a fault's dump. */
+	unsigned long creator;
 };
 
 static inline u32 *kobj_cpu(struct pvrsgx_kobj *o)
 {
+	if (o->pack)
+		return (u32 *)((u8 *)o->pack->km.cpu + o->off);
 	return o->km.cpu;
 }
 
 static inline u32 kobj_va(struct pvrsgx_kobj *o)
 {
+	if (o->pack)
+		return o->pack->km.dev_addr + o->off;
 	return o->km.dev_addr;
 }
 
@@ -82,5 +95,6 @@ void pvrsgx_kobj_drop(struct pvrsgx_device *sdev, struct pvrsgx_kobj **o);
 void pvrsgx_kobj_drop_sent(struct pvrsgx_device *sdev, struct pvrsgx_kobj **o, bool sent);
 void pvrsgx_kobj_dump(struct seq_buf *sb, const char *name, struct pvrsgx_kobj *o, u32 off,
 		      u32 bytes);
+void pvrsgx_kobj_dump_owner(struct seq_buf *sb, struct pvrsgx_device *sdev, u32 addr);
 
 #endif /* PVRSGX_KOBJ_H */

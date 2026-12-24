@@ -254,7 +254,7 @@ static void vm_free_cb(struct dma_fence *fence, struct dma_fence_cb *cb)
 {
 	struct pvrsgx_vm_free *f = container_of(cb, struct pvrsgx_vm_free, cb);
 
-	queue_work(system_dfl_wq, &f->work);
+	queue_work(pvrsgx_put_wq, &f->work);
 }
 
 /*
@@ -281,7 +281,7 @@ static void vm_free_after_jobs(struct pvrsgx_vm *vm, struct pvrsgx_vm_free *f, b
 	if (now)
 		vm_free_work(&f->work);
 	else
-		queue_work(system_dfl_wq, &f->work);
+		queue_work(pvrsgx_put_wq, &f->work);
 }
 
 static struct pvrsgx_vm_free *vm_free_alloc(void)
@@ -714,7 +714,7 @@ static int bind_op_check(struct drm_file *file, struct pvrsgx_vm *vm, struct bin
 				     in->size);
 	if (err)
 		return err;
-	o->sgt = drm_gem_shmem_get_pages_sgt(to_drm_gem_shmem_obj(o->obj));
+	o->sgt = pvrsgx_gem_get_pages_sgt(o->obj);
 	if (IS_ERR(o->sgt)) {
 		err = PTR_ERR(o->sgt);
 		o->sgt = NULL;

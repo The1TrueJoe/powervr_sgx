@@ -30,7 +30,7 @@ static inline void pvrsgx_pages_wb(struct page **pages, unsigned int n)
 	set_pages_array_wb(pages, n);
 }
 
-/* A page table's CPU mapping: its linear map is already write-combined. */
+/* A page table's or one-page kmem's CPU mapping: its linear map is already write-combined. */
 static inline u32 *pvrsgx_table_map(struct page *p)
 {
 	return page_address(p);

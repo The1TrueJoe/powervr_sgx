@@ -1,0 +1,3 @@
+# 2026-12-14: dev 5e6ae266, 44768 tests: Fail 556, Flake 1, Pass 43586, Skip 339, Timeout 6, Warn 280
+# dEQP-GLES3 (VK-GL-CTS 4.6.8.0) on a CE5300 board (SGX545), pbuffer 256x256 rgba8888d24s8, mesa/tests/deqp/run-deqp.sh, 3 jobs, two full passes
+# 2026-12-22, dev 3750fadd: the six 3D linear_mipmap_linear cases that were over the 60 s timeout pass in 0.7 to 3.1 s (#488); none is skipped

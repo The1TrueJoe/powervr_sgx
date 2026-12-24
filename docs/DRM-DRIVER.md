@@ -155,6 +155,15 @@ Coherency is not established (UAPI.md G19). Tables and kernel memory are write-c
 in every CPU mapping (`set_pages_array_wc`), shmem objects are mapped write-combined, and
 every kick is preceded by a write barrier.
 
+On x86, changing a page's caching is slow (a flush on every CPU), so freed write-combined
+pages stay in a driver pool for the next object or kernel memory. The module parameter
+`bo_pool_mb` (writable in `/sys/module/powervr_sgx/parameters/`) caps the pool at 8 MiB
+plus that many MiB; it defaults to 1/32 of RAM, at most 64. Writing a smaller value gives
+the pages past it back at once, and 0 keeps only the 8 MiB and backs new objects with
+shmem instead. A shrinker returns idle pages under memory pressure, and debugfs `status`
+shows the `pool:` count. When you measure memory, note that `drop_caches` 2 or 3 runs
+every shrinker and so empties the pool too; 1 drops only the page cache.
+
 `VM_UNMAP` clears the entries, asks the next kernel CCB command to invalidate the BIF's
 directory and table caches (`ui32CacheControl`), and waits for every job submitted to the
 VM so far before it lets go of the pages.
@@ -180,6 +189,18 @@ VM so far before it lets go of the pages.
   guilty job, `-ECANCELED` otherwise, and for that context's queued jobs, which never run), and the microkernel is stopped and started from a
   clean control block and an empty CCB. This is the "discard" recovery of UKERNEL.md 5a.
   If it does not start again, the device is lost and every later job fails with `-EIO`.
+- A render bigger than the parameter buffer is drawn in pieces (UKERNEL.md "Out of
+  memory") and may outlast one timeout while it works. At a render's timeout the driver
+  reads the DPM's page state (the TA's and 3D's free-list heads, 0x700 and 0x70c, and
+  the page counts, 0x724 and 0x72c) and the kicks the microkernel has taken. If any of
+  them moved since the last timeout, the job isn't hung and gets another timeout, up to
+  5 timeouts from its kick (10 s). The driver reads them only at a timeout, never when
+  it kicks a job, so the first timeout has nothing to compare with and always gets a
+  second: a hung render is reset at its second timeout (4 s), a page fault at once.
+  The done check reads the BIF after the done counts, and while a fault shows, no job
+  signals as done: a render can fault and still finish (#388), and would otherwise reach
+  the client as a good frame. The reset then fails them, the oldest with `-EFAULT` and
+  its context guilty, the rest with `-ECANCELED`.
   Before the restart the driver does what an unload does: deinit script, cores held in
   reset, bus mastering dropped (`restart_quiesce`). With the per-VM PB, **14 forced
   hangs in a row** (TA page faults from an unmapped vertex address, `SGXGEN_FAULT=1`,

@@ -4,6 +4,7 @@
 #ifndef PVRSGX_RENDER_H
 #define PVRSGX_RENDER_H
 
+#include <linux/iosys-map.h>
 #include <linux/kref.h>
 #include <linux/types.h>
 
@@ -12,6 +13,7 @@
 #include "pvrsgx_cmd_defs.h"
 
 struct drm_device;
+struct drm_gem_object;
 struct drm_file;
 struct pvrsgx_context;
 struct pvrsgx_device;
@@ -31,6 +33,8 @@ struct pvrsgx_pb {
 	u32 base;
 	/** @fw_gen: The microkernel run (pvrsgx_device.fw_gen) it was last set up for. */
 	u32 fw_gen;
+	/** @used: A context has had it, so the GPU may have used it. */
+	bool used;
 };
 
 struct pvrsgx_render_ctx {
@@ -58,6 +62,9 @@ struct pvrsgx_rt_numbers {
 	u32 te_aa, rt_flags;
 };
 
+/* A dataset's slices of its packs (pvrsgx_rtds_create()). */
+#define PVRSGX_RTDS_SLICES	17
+
 struct pvrsgx_rt_dataset {
 	struct kref ref;
 	struct pvrsgx_context *ctx;
@@ -73,6 +80,23 @@ struct pvrsgx_rt_dataset {
 	struct pvrsgx_kobj *rd_sync[2], *hwsync_access[2], *bgblock[2];
 	struct pvrsgx_kobj *rtword, *rtdata, *entword[2], *done;
 	struct pvrsgx_kobj *tailptr, *ta40, *ta50, *rgn[2], *ta88[2];
+	/**
+	 * @packs: What only the microkernel reads, small: slices of one object
+	 * a range where the core packs them (its rtds_line), else of an object
+	 * each (#36). @npacks of them.
+	 */
+	struct pvrsgx_kobj *packs[PVRSGX_RTDS_SLICES];
+	/** @npacks: Objects in @packs. */
+	u32 npacks;
+	/** @slices: PVRSGX_RTDS_SLICES of them, in one allocation. */
+	struct pvrsgx_kobj *slices;
+	/**
+	 * @vis: Occlusion-query result blocks, PVRSGX_VIS_SLOTS of 32 bytes,
+	 * taken in turn by the renders that ask for one.
+	 */
+	struct pvrsgx_kobj *vis;
+	/** @vis_next: The next block @vis gives out. */
+	u32 vis_next;
 	/** @frames: Renders into this dataset so far. */
 	u32 frames;
 	/** @sent: A kick into it was built: its objects may be the GPU's. */
@@ -101,9 +125,24 @@ struct pvrsgx_render_job {
 	u32 cmd_off;
 	/** @entry: The RT-data entry (frame parity) the render used. */
 	u32 entry;
+	/**
+	 * @vis_obj: The buffer the visibility counters go to at completion
+	 * (DRM_POWERVR_SGX_EXT_VIS_RESULTS), mapped at @vis_map, or NULL.
+	 */
+	struct drm_gem_object *vis_obj;
+	struct iosys_map vis_map;
+	/** @vis_off: Their offset in @vis_obj. */
+	u32 vis_off;
+	/** @vis_slot: The rtds' result block the microkernel adds them into. */
+	u32 vis_slot;
 };
 
+#define PVRSGX_VIS_SLOTS	16
+
+void pvrsgx_render_job_done(struct pvrsgx_job *job);
+
 int pvrsgx_render_ctx_init(struct pvrsgx_device *sdev, struct pvrsgx_context *ctx, u32 pb_pages);
+u32 pvrsgx_pb_prewarm(struct pvrsgx_device *sdev);
 void pvrsgx_render_ctx_fini(struct pvrsgx_device *sdev, struct pvrsgx_context *ctx);
 
 struct pvrsgx_rt_dataset *pvrsgx_rtds_create(struct pvrsgx_context *ctx, u32 w, u32 h, u32 samples);

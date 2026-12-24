@@ -64,6 +64,10 @@ On a CE5300 board (CE5310 board) on 2026-11-09, in the Debian 13 test root, with
 | `apt remove mesa-sgx` | `/opt/sgx` and the settings files are gone; `glxinfo -B` reads "llvmpipe (LLVM 19.1.7)", "Mesa 25.0.7-2+deb13u1"; the desktop and es2gears keep working on Debian's Mesa |
 | `apt remove sgx545-firmware` | the firmware file is gone |
 
+That `mesa-sgx` still put `/opt/sgx/lib` ahead of Debian's libraries. Later packages install
+beside Debian's Mesa as the `sgx` glvnd vendor, with no `ld.so.conf` entry
+(`mesa/debian/package.sh`).
+
 Not covered by that run:
 
 - The Cedarview kernel package (`linux-image-7.1.8-sgx`): it needs a Cedarview computer. CI

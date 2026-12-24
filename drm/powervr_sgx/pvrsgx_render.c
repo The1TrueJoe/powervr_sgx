@@ -116,6 +116,16 @@ static void pb_init(struct pvrsgx_pb *pb)
  * VM (pvrsgx_pb_map). The first context sets the size; later requests for
  * another size are refused.
  */
+/* Never given to a context, so never the GPU's: freed now, so the next PB gets the heap's base. */
+static void pb_free_unused(struct pvrsgx_device *sdev, struct pvrsgx_pb *pb)
+{
+	pvrsgx_kobj_free_unused(sdev, &pb->blocks);
+	pvrsgx_kobj_free_unused(sdev, &pb->desc);
+	pvrsgx_kobj_free_unused(sdev, &pb->freelist);
+	pvrsgx_kobj_free_unused(sdev, &pb->buf);
+	kfree(pb);
+}
+
 static struct pvrsgx_pb *pb_create(struct pvrsgx_device *sdev, u32 req_pages)
 {
 	struct pvrsgx_pb *pb = kzalloc_obj(*pb);
@@ -153,12 +163,7 @@ static struct pvrsgx_pb *pb_create(struct pvrsgx_device *sdev, u32 req_pages)
 	return pb;
 
 fail:
-	/* Never sent to the GPU: freed now, so a retry gets the heap's base again. */
-	pvrsgx_kobj_free_unused(sdev, &pb->blocks);
-	pvrsgx_kobj_free_unused(sdev, &pb->desc);
-	pvrsgx_kobj_free_unused(sdev, &pb->freelist);
-	pvrsgx_kobj_free_unused(sdev, &pb->buf);
-	kfree(pb);
+	pb_free_unused(sdev, pb);
 	return ERR_PTR(err);
 }
 
@@ -186,6 +191,12 @@ static struct pvrsgx_pb *dev_pb_get(struct pvrsgx_device *sdev, u32 req_pages)
 	struct pvrsgx_pb *pb;
 
 	mutex_lock(&sdev->pb_lock);
+	/* Made ahead at the default size, and no context has had it: made again at this one. */
+	if (sdev->pb && !sdev->pb->used && req_pages &&
+	    req_pages != sdev->pb->pages - PB_EXTRA_PAGES) {
+		pb_free_unused(sdev, sdev->pb);
+		sdev->pb = NULL;
+	}
 	if (!sdev->pb) {
 		pb = pb_create(sdev, req_pages);
 		if (IS_ERR(pb)) {
@@ -200,9 +211,33 @@ static struct pvrsgx_pb *dev_pb_get(struct pvrsgx_device *sdev, u32 req_pages)
 		return ERR_PTR(-EINVAL);
 	}
 	pb = sdev->pb;
+	pb->used = true;
 	kref_get(&pb->ref);
 	mutex_unlock(&sdev->pb_lock);
 	return pb;
+}
+
+/*
+ * The device's PB at the default size, ahead of the first context: making it
+ * (16 MiB written and switched to write-combined) was most of that context's
+ * creation after a boot. Its size in pages, or 0 if there was one already or
+ * it couldn't be made.
+ */
+u32 pvrsgx_pb_prewarm(struct pvrsgx_device *sdev)
+{
+	struct pvrsgx_pb *pb;
+	u32 pages = 0;
+
+	mutex_lock(&sdev->pb_lock);
+	if (!sdev->pb) {
+		pb = pb_create(sdev, 0);
+		if (!IS_ERR(pb)) {
+			sdev->pb = pb;
+			pages = pb->pages;
+		}
+	}
+	mutex_unlock(&sdev->pb_lock);
+	return pages;
 }
 
 static struct pvrsgx_kobj *pb_mapped(struct pvrsgx_pb *pb, int i)
@@ -408,21 +443,17 @@ static void rtds_release(struct kref *ref)
 	struct pvrsgx_device *sdev = s->ctx->sdev;
 	bool sent = READ_ONCE(s->sent);
 
-	pvrsgx_kobj_drop_sent(sdev, &s->rtword, sent);
-	pvrsgx_kobj_drop_sent(sdev, &s->rtdata, sent);
-	pvrsgx_kobj_drop_sent(sdev, &s->done, sent);
+	/* The slices' memory goes with them. */
+	for (u32 i = 0; i < s->npacks; i++)
+		pvrsgx_kobj_drop_sent(sdev, &s->packs[i], sent);
+	kfree(s->slices);
 	pvrsgx_kobj_drop_sent(sdev, &s->tailptr, sent);
 	pvrsgx_kobj_drop_sent(sdev, &s->ta40, sent);
 	pvrsgx_kobj_drop_sent(sdev, &s->ta50, sent);
+	if (s->vis)
+		pvrsgx_kobj_drop_sent(sdev, &s->vis, sent);
 	for (int i = 0; i < 2; i++) {
 		pvrsgx_kobj_drop_sent(sdev, &s->bgblock[i], sent);
-		pvrsgx_kobj_drop_sent(sdev, &s->rd[i], sent);
-		pvrsgx_kobj_drop_sent(sdev, &s->rd_w8[i], sent);
-		pvrsgx_kobj_drop_sent(sdev, &s->rd_w4[i], sent);
-		pvrsgx_kobj_drop_sent(sdev, &s->hwsync[i], sent);
-		pvrsgx_kobj_drop_sent(sdev, &s->rd_sync[i], sent);
-		pvrsgx_kobj_drop_sent(sdev, &s->hwsync_access[i], sent);
-		pvrsgx_kobj_drop_sent(sdev, &s->entword[i], sent);
 		pvrsgx_kobj_drop_sent(sdev, &s->rgn[i], sent);
 		pvrsgx_kobj_drop_sent(sdev, &s->ta88[i], sent);
 	}
@@ -522,6 +553,79 @@ static void rtds_init(struct pvrsgx_rt_dataset *s)
 	}
 }
 
+struct rtds_slice {
+	struct pvrsgx_kobj **dst;
+	u32 size;
+};
+
+/*
+ * The slices @sl in objects of @range, in @s->slices from *@next: one object
+ * for all, each slice on its own line, where the core packs them; else an
+ * object each.
+ */
+static int rtds_pack(struct pvrsgx_rt_dataset *s, enum pvrsgx_krange range,
+		     const struct rtds_slice *sl, int n, int *next)
+{
+	u32 line = s->ctx->sdev->family->rtds_line;
+
+	if (WARN_ON(*next + n > PVRSGX_RTDS_SLICES))
+		return -EINVAL;
+	for (int i = 0, k; i < n; i += k) {
+		struct pvrsgx_kobj **pack = &s->packs[s->npacks];
+		u32 size = 0, off = 0;
+		int err;
+
+		k = line ? n : 1;
+		for (int j = i; j < i + k; j++)
+			size += line ? ALIGN(sl[j].size, line) : sl[j].size;
+		err = pvrsgx_kobj_new(s->ctx->sdev, pack, range, size, 0, NULL);
+		if (err)
+			return err;
+		s->npacks++;
+		for (int j = i; j < i + k; j++) {
+			struct pvrsgx_kobj *o = &s->slices[(*next)++];
+
+			o->pack = *pack;
+			o->off = off;
+			*sl[j].dst = o;
+			off += line ? ALIGN(sl[j].size, line) : 0;
+		}
+	}
+	return 0;
+}
+
+static int rtds_pack_all(struct pvrsgx_rt_dataset *s)
+{
+	const struct rtds_slice kdata[] = {
+		{ &s->rtword, 4 },
+		{ &s->rtdata, sizeof(struct pvrsgx_fw_rt_data) },
+		{ &s->entword[0], 4 },
+		{ &s->entword[1], 4 },
+		{ &s->rd[0], sizeof(struct pvrsgx_fw_render_details) },
+		{ &s->rd[1], sizeof(struct pvrsgx_fw_render_details) },
+		{ &s->rd_w8[0], 8 },
+		{ &s->rd_w8[1], 8 },
+		{ &s->rd_w4[0], 4 },
+		{ &s->rd_w4[1], 4 },
+		{ &s->hwsync[0], sizeof(struct pvrsgx_fw_rt_deps) },
+		{ &s->hwsync[1], sizeof(struct pvrsgx_fw_rt_deps) },
+	};
+	const struct rtds_slice sync[] = {
+		{ &s->done, SYNC_DATA_BYTES },
+		{ &s->rd_sync[0], 8 },
+		{ &s->rd_sync[1], 8 },
+		{ &s->hwsync_access[0], 8 },
+		{ &s->hwsync_access[1], 8 },
+	};
+	int next = 0, err;
+
+	s->slices = kcalloc(PVRSGX_RTDS_SLICES, sizeof(*s->slices), GFP_KERNEL);
+	if (!s->slices)
+		return -ENOMEM;
+	err = rtds_pack(s, PVRSGX_KRANGE_KDATA, kdata, ARRAY_SIZE(kdata), &next);
+	return err ?: rtds_pack(s, PVRSGX_KRANGE_SYNC, sync, ARRAY_SIZE(sync), &next);
+}
+
 struct pvrsgx_rt_dataset *pvrsgx_rtds_create(struct pvrsgx_context *ctx, u32 w, u32 h, u32 samples)
 {
 	struct pvrsgx_device *sdev = ctx->sdev;
@@ -540,31 +644,22 @@ struct pvrsgx_rt_dataset *pvrsgx_rtds_create(struct pvrsgx_context *ctx, u32 w, 
 	s->samples = samples;
 	rt_numbers(&s->n, w, h, samples, core_tile_w_log2(sdev->family));
 
-	err = pvrsgx_kobj_new(sdev, &s->rtword, PVRSGX_KRANGE_KDATA, 4, 0, NULL);
-	err = err ?: pvrsgx_kobj_new(sdev, &s->rtdata, PVRSGX_KRANGE_KDATA,
-				     sizeof(struct pvrsgx_fw_rt_data), 0, NULL);
-	err = err ?: pvrsgx_kobj_new(sdev, &s->done, PVRSGX_KRANGE_SYNC, SYNC_DATA_BYTES, 0, NULL);
+	err = rtds_pack_all(s);
 	/* What the TA writes and the 3D reads, under the VM's directory too. */
 	err = err ?: pvrsgx_kobj_new(sdev, &s->tailptr, PVRSGX_KRANGE_TADATA,
 				     s->n.tailptr_bytes, 0, vm);
 	err = err ?: pvrsgx_kobj_new(sdev, &s->ta40, PVRSGX_KRANGE_TADATA, 0x40, 0, vm);
 	err = err ?: pvrsgx_kobj_new(sdev, &s->ta50, PVRSGX_KRANGE_TADATA, 0x50, 0, vm);
+	/* Occlusion-query result blocks, which the microkernel writes. */
+	if (sdev->fw.features & PVRSGX_UKFW_VIS_RESULTS)
+		err = err ?: pvrsgx_kobj_new(sdev, &s->vis, PVRSGX_KRANGE_KDATA,
+					     PVRSGX_VIS_SLOTS * 32, 0, NULL);
 	for (int i = 0; i < 2; i++) {
 		err = err ?: pvrsgx_kobj_new(sdev, &s->bgblock[i], PVRSGX_KRANGE_3DPARAMS, 0x200,
 					     r->pb->base, vm);
 		err = err ?: pvrsgx_kobj_new(sdev, &s->rgn[i], PVRSGX_KRANGE_TADATA,
 					     s->n.region_bytes, 0, vm);
 		err = err ?: pvrsgx_kobj_new(sdev, &s->ta88[i], PVRSGX_KRANGE_TADATA, 0x88, 0, vm);
-		err = err ?: pvrsgx_kobj_new(sdev, &s->entword[i], PVRSGX_KRANGE_KDATA, 4, 0, NULL);
-		err = err ?: pvrsgx_kobj_new(sdev, &s->rd[i], PVRSGX_KRANGE_KDATA,
-					     sizeof(struct pvrsgx_fw_render_details), 0, NULL);
-		err = err ?: pvrsgx_kobj_new(sdev, &s->rd_w8[i], PVRSGX_KRANGE_KDATA, 8, 0, NULL);
-		err = err ?: pvrsgx_kobj_new(sdev, &s->rd_w4[i], PVRSGX_KRANGE_KDATA, 4, 0, NULL);
-		err = err ?: pvrsgx_kobj_new(sdev, &s->hwsync[i], PVRSGX_KRANGE_KDATA,
-					     sizeof(struct pvrsgx_fw_rt_deps), 0, NULL);
-		err = err ?: pvrsgx_kobj_new(sdev, &s->rd_sync[i], PVRSGX_KRANGE_SYNC, 8, 0, NULL);
-		err = err ?: pvrsgx_kobj_new(sdev, &s->hwsync_access[i], PVRSGX_KRANGE_SYNC, 8, 0,
-					     NULL);
 	}
 	if (err)
 		goto fail;
@@ -693,7 +788,7 @@ int pvrsgx_cmd_take(struct pvrsgx_device *sdev, const struct pvrsgx_cmd_def *def
 #if IS_ENABLED(CONFIG_DEBUG_FS)
 /*
  * debugfs "render" keeps the last render submitted: a reference, swapped in
- * the ioctl, so the old one is put outside fence signalling. A new dataset
+ * the ioctl, so the old one is put outside fence signaling. A new dataset
  * forgets the last kick, so a freed dataset's address can't match it.
  */
 static struct pvrsgx_rt_dataset *dbg_track(struct pvrsgx_render_dbg *d,
@@ -722,6 +817,8 @@ static void dbg_kicked(struct pvrsgx_render_dbg *d, struct pvrsgx_rt_dataset *s,
 	spin_unlock(&d->lock);
 }
 #endif
+
+static int vis_results_init(struct drm_file *file, struct pvrsgx_job *job);
 
 int pvrsgx_render_job_init(struct drm_file *file, struct pvrsgx_job *job,
 			   const struct drm_powervr_sgx_job *in)
@@ -781,6 +878,7 @@ int pvrsgx_render_job_init(struct drm_file *file, struct pvrsgx_job *job,
 		err = err ?: pvrsgx_cmd_take(sdev, kdef, &cctx, vm, &rj->kick[k], present);
 	}
 	kvfree(kicks);
+	err = err ?: vis_results_init(file, job);
 #if IS_ENABLED(CONFIG_DEBUG_FS)
 	if (!err)
 		pvrsgx_rtds_put(dbg_track(&sdev->dbg_render, rj->rtds));
@@ -790,8 +888,69 @@ int pvrsgx_render_job_init(struct drm_file *file, struct pvrsgx_job *job,
 
 void pvrsgx_render_job_fini(struct pvrsgx_job *job)
 {
-	pvrsgx_rtds_put(job->render.rtds);
-	job->render.rtds = NULL;
+	struct pvrsgx_render_job *rj = &job->render;
+
+	if (rj->vis_obj) {
+		drm_gem_vunmap(rj->vis_obj, &rj->vis_map);
+		drm_gem_object_put(rj->vis_obj);
+		rj->vis_obj = NULL;
+	}
+	pvrsgx_rtds_put(rj->rtds);
+	rj->rtds = NULL;
+}
+
+/*
+ * Where the render's visibility counters go (DRM_POWERVR_SGX_EXT_VIS_RESULTS):
+ * the buffer is mapped here, at submit, as completion runs in the fence
+ * signaling path, where a mapping can't be taken.
+ */
+static int vis_results_init(struct drm_file *file, struct pvrsgx_job *job)
+{
+	struct pvrsgx_render_job *rj = &job->render;
+	const struct drm_powervr_sgx_ext_vis_results *v = &rj->render.vis_results;
+	struct drm_gem_object *obj;
+	int err;
+
+	if (!v->results_handle)
+		return 0;
+	if (!rj->rtds->vis)
+		return -EOPNOTSUPP;
+	obj = drm_gem_object_lookup(file, v->results_handle);
+	if (!obj)
+		return -ENOENT;
+	if ((u64)v->results_offset + 32 > obj->size) {
+		drm_gem_object_put(obj);
+		return -EINVAL;
+	}
+	err = drm_gem_vmap(obj, &rj->vis_map);
+	if (err) {
+		drm_gem_object_put(obj);
+		return err;
+	}
+	rj->vis_obj = obj;
+	rj->vis_off = v->results_offset;
+	return 0;
+}
+
+/*
+ * A render done: its counters, which the microkernel summed into the
+ * dataset's result block, to the client's buffer. In the fence signaling
+ * path: no allocation, no lock that waits.
+ */
+void pvrsgx_render_job_done(struct pvrsgx_job *job)
+{
+	struct pvrsgx_render_job *rj = &job->render;
+	u32 counts[8];
+
+	if (!rj->vis_obj)
+		return;
+	memcpy(counts, kobj_cpu(rj->rtds->vis) + 8 * rj->vis_slot, sizeof(counts));
+	iosys_map_memcpy_to(&rj->vis_map, rj->vis_off, counts, sizeof(counts));
+	/*
+	 * The client's counters are in its buffer before a later render's
+	 * completion can write over them.
+	 */
+	wmb();
 }
 
 static u32 pds_word(u64 pds, u64 addr, u32 rows)
@@ -879,6 +1038,18 @@ int pvrsgx_render_job_build(struct pvrsgx_job *job, u32 k, u32 data[6])
 							    in->pixel_event_pds_addr);
 		rd->pixel_event_rows = in->pixel_event_pds_rows;
 		rd->rt_data_entry = entry;
+		/* A fresh result block for the counters, or none */
+		rd->vis_results = 0;
+		if (rj->vis_obj) {
+			rj->vis_slot = s->vis_next++ % PVRSGX_VIS_SLOTS;
+			memset(kobj_cpu(s->vis) + 8 * rj->vis_slot, 0, 32);
+			/*
+			 * The cleared block is in memory before the render
+			 * details that name it are given to the microkernel.
+			 */
+			wmb();
+			rd->vis_results = kobj_va(s->vis) + 32 * rj->vis_slot;
+		}
 		kobj_cpu(s->rd_w4[p])[0] = pds_word(pds, in->bg_pds_primary_addr,
 						    in->bg_pds_primary_rows);
 
@@ -1071,10 +1242,21 @@ void pvrsgx_render_dump_last(struct seq_buf *sb, struct pvrsgx_device *sdev)
 	pvrsgx_rtds_put(s);
 }
 
+/*
+ * At unbind: the dataset holds its context, VM and so the DRM device, whose
+ * release would otherwise wait for it. No submit runs after the unplug.
+ */
 void pvrsgx_render_dbg_fini(struct pvrsgx_device *sdev)
 {
-	pvrsgx_rtds_put(sdev->dbg_render.rtds);
-	sdev->dbg_render.rtds = NULL;
+	struct pvrsgx_render_dbg *d = &sdev->dbg_render;
+	struct pvrsgx_rt_dataset *s;
+
+	spin_lock(&d->lock);
+	s = d->rtds;
+	d->rtds = NULL;
+	d->kicked = NULL;
+	spin_unlock(&d->lock);
+	pvrsgx_rtds_put(s);
 }
 #endif
 

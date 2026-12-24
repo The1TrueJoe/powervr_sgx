@@ -23,7 +23,9 @@
 #include <linux/delay.h>
 #include <linux/dma-fence-chain.h>
 #include <linux/dma-resv.h>
+#include <linux/iopoll.h>
 #include <linux/ktime.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/pm_qos.h>
 #include <linux/sched/mm.h>
@@ -49,9 +51,70 @@
 
 #define PVRSGX_MAX_JOBS		64
 #define PVRSGX_MAX_SYNC_OPS	64
-static unsigned int job_timeout_ms = 2000;
-module_param(job_timeout_ms, uint, 0444);
-MODULE_PARM_DESC(job_timeout_ms, "How long a job may run before the GPU is reset (default 2000 ms)");
+#define PVRSGX_JOB_TIMEOUT_MS	2000
+static int job_timeout_ms = -1;
+module_param(job_timeout_ms, int, 0444);
+MODULE_PARM_DESC(job_timeout_ms,
+		 "How long a job may run before the GPU is reset, in ms (-1, the default: the core's own, 100 on the SGX530, 2000 elsewhere)");
+
+static unsigned int pvrsgx_job_timeout_ms(const struct pvrsgx_device *sdev)
+{
+	if (job_timeout_ms >= 0)
+		return job_timeout_ms;
+	return sdev->family->job_timeout_ms ?: PVRSGX_JOB_TIMEOUT_MS;
+}
+
+/*
+ * A render bigger than the parameter buffer is drawn in pieces: the TA runs
+ * out of pages, the microkernel renders what is binned to free them, and the
+ * TA goes on (docs/UKERNEL.md "Out of memory"). Such a frame can take longer
+ * than one timeout and still be working. A job whose GPU has moved since the
+ * last look gets another timeout, up to PVRSGX_JOB_MAX_TIMEOUTS in all. The
+ * state is read only at a timeout, never on the kick path, so the first look
+ * compares with zero and a render's first timeout gets a second.
+ */
+#define PVRSGX_JOB_MAX_TIMEOUTS	5
+
+static_assert(sizeof_field(struct pvrsgx_job, progress) ==
+	      (PVRSGX_DPM_PROGRESS_REGS + 1) * sizeof(u32));
+
+/*
+ * What moves while the GPU works on a render: the DPM's page state, as the TA
+ * allocates and the 3D frees, and the kicks the microkernel has taken.
+ */
+static void pvrsgx_job_progress(struct pvrsgx_device *sdev, u32 *p)
+{
+	const u32 *regs = sdev->cr->dpm_progress;
+
+	for (unsigned int i = 0; i < PVRSGX_DPM_PROGRESS_REGS; i++)
+		p[i] = regs[i] ? sgx_rd(sdev, regs[i]) : 0;
+	p[PVRSGX_DPM_PROGRESS_REGS] = pvrsgx_ccb_consumed(sdev);
+}
+
+/* Has @job's GPU moved since the last look, within the job's longest time? */
+static bool pvrsgx_job_progressed(struct pvrsgx_device *sdev, struct pvrsgx_job *job)
+{
+	u32 now[ARRAY_SIZE(job->progress)];
+	u64 ran = ktime_get_ns() - job->start_ns;
+
+	if (job->type != DRM_POWERVR_SGX_JOB_TYPE_RENDER || !sdev->cr->dpm_progress[0] ||
+	    job->sent_in_part || sdev->faulted || !READ_ONCE(sdev->powered) ||
+	    ran >= (u64)PVRSGX_JOB_MAX_TIMEOUTS * pvrsgx_job_timeout_ms(sdev) * NSEC_PER_MSEC)
+		return false;
+	/* A page fault stalls the TA while the microkernel goes on: never more time. */
+	if (sgx_rd(sdev, SGX_CR_BIF_INT_STAT) & sdev->cr->bif_int_stat_fault_req) {
+		WRITE_ONCE(sdev->faulted, true);
+		return false;
+	}
+	pvrsgx_job_progress(sdev, now);
+	if (!memcmp(now, job->progress, sizeof(now)))
+		return false;
+	memcpy(job->progress, now, sizeof(now));
+	drm_dbg_driver(&sdev->base, "render still drawing after %llu ms\n",
+		       div_u64(ran, NSEC_PER_MSEC));
+	return true;
+}
+
 static int cpu_latency_us = -1;
 module_param(cpu_latency_us, int, 0444);
 MODULE_PARM_DESC(cpu_latency_us,
@@ -179,7 +242,7 @@ static s64 jobs_finished(struct pvrsgx_device *sdev)
 
 /*
  * The completions a counting microkernel reports before @job's: one per no-op
- * the kernel sent ahead of it since the last job signalled, and its own.
+ * the kernel sent ahead of it since the last job signaled, and its own.
  */
 static u32 job_completions(struct pvrsgx_device *sdev, struct pvrsgx_job *job)
 {
@@ -219,27 +282,20 @@ bool pvrsgx_job_oldest_done(struct pvrsgx_device *sdev)
 
 /*
  * A page fault stalls the faulting requestor, and the SGX545 raises no host
- * event for it: check the BIF here, and end the job at once rather than at its
- * timeout. Only while jobs are out, so the core is powered.
+ * event for it: the done check reads the BIF. Caller holds the reset lock, so
+ * no reset is gating the clocks or clearing the fault.
  */
-static bool pvrsgx_job_fault_check(struct pvrsgx_device *sdev)
+static bool pvrsgx_job_bif_fault(struct pvrsgx_device *sdev)
 {
 	bool fault = false;
 	int idx;
 
-	/* Not during a reset, which gates the clocks and clears the fault. */
-	if (!mutex_trylock(&sdev->reset_lock))
-		return false;
-	if (!sdev->faulted && !sdev->lost && READ_ONCE(sdev->powered) &&
-	    drm_dev_enter(&sdev->base, &idx)) {
+	if (sdev->faulted)
+		return true;
+	if (!sdev->lost && READ_ONCE(sdev->powered) && drm_dev_enter(&sdev->base, &idx)) {
 		fault = sgx_rd(sdev, SGX_CR_BIF_INT_STAT) & sdev->cr->bif_int_stat_fault_req;
 		drm_dev_exit(idx);
-		if (fault)
-			WRITE_ONCE(sdev->faulted, true);
 	}
-	mutex_unlock(&sdev->reset_lock);
-	if (fault)
-		drm_sched_fault(&sdev->sched);
 	return fault;
 }
 
@@ -248,19 +304,29 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 {
 	struct pvrsgx_job *job, *tmp;
 	unsigned long flags;
-	bool more, reap = false;
+	bool more, reap = false, locked, held, fault = false;
 	LIST_HEAD(finished);
 	bool cookie;
 	u64 consumed;
 	s64 n;
 
 	mutex_lock(&sdev->done_lock);
+	/* A reset under way: no BIF to read, so nothing signals until the next look. */
+	locked = mutex_trylock(&sdev->reset_lock);
 	/* Under the lock a reset fails the old jobs under: no count from before it. */
 	consumed = pvrsgx_ccb_consumed(sdev);
 	cookie = dma_fence_begin_signalling();
 	spin_lock_irqsave(&sdev->fence_lock, flags);
 	n = jobs_finished(sdev);
+	/*
+	 * Read after the done counts: a render that faulted and still finished
+	 * shows both. Then none signals as done; the reset fails them all, the
+	 * oldest with -EFAULT and its context guilty.
+	 */
+	held = !locked || pvrsgx_job_bif_fault(sdev);
 	list_for_each_entry_safe(job, tmp, &sdev->active, node) {
+		if (held)
+			break;
 		if (n >= 0) {
 			u32 need = job_completions(sdev, job);
 
@@ -283,9 +349,18 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 	}
 	more = !list_empty(&sdev->active);
 	spin_unlock_irqrestore(&sdev->fence_lock, flags);
+	if (locked && held && more && !sdev->faulted) {
+		WRITE_ONCE(sdev->faulted, true);
+		fault = true;
+	}
+	if (locked)
+		mutex_unlock(&sdev->reset_lock);
 
-	list_for_each_entry(job, &finished, node)
+	list_for_each_entry(job, &finished, node) {
 		pvrsgx_prime_flush(job, true);
+		if (job->type == DRM_POWERVR_SGX_JOB_TYPE_RENDER)
+			pvrsgx_render_job_done(job);
+	}
 	spin_lock_irqsave(&sdev->fence_lock, flags);
 	list_for_each_entry_safe(job, tmp, &finished, node) {
 		list_del_init(&job->node);
@@ -300,12 +375,15 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 		queue_work(sdev->free_wq, &sdev->reap_work);
 	mutex_unlock(&sdev->done_lock);
 
-	if (more && pvrsgx_job_fault_check(sdev))
+	/* End the jobs at once rather than at their timeout. */
+	if (fault) {
+		drm_sched_fault(&sdev->sched);
 		return;
+	}
 	/* With a count the interrupt does it, and the poll is only a backstop. */
 	if (more)
 		mod_delayed_work(sdev->wq, &sdev->poll_work,
-				 sdev->fw.features & PVRSGX_UKFW_DONE_SEQ ? HZ / 10 : 1);
+				 sdev->fw.features & PVRSGX_UKFW_DONE_SEQ && locked ? HZ / 10 : 1);
 }
 
 static void reap_work_fn(struct work_struct *work)
@@ -340,6 +418,9 @@ static void poll_work_fn(struct work_struct *work)
  * missing free is found. Only when idle: no job, and the ISP's (b4) and
  * 2D's (b0) clocks off. The USE's, TSP's and TA's stay on with no job
  * (idle, after a copy, after a TA timeout). The USE reset is bit 4.
+ *
+ * A host-tiled frame is a transfer per 16 tiles, so this runs before each:
+ * it spins rather than sleeps, as each sleep cost more than the transfer.
  */
 static void sgx530_use_reset(struct pvrsgx_device *sdev)
 {
@@ -347,6 +428,7 @@ static void sgx530_use_reset(struct pvrsgx_device *sdev)
 	const u32 busy = BIT(4) | BIT(0);
 	unsigned long flags;
 	bool idle;
+	u32 gate;
 
 	if (sdev->family->core != 530)
 		return;
@@ -355,20 +437,18 @@ static void sgx530_use_reset(struct pvrsgx_device *sdev)
 	spin_unlock_irqrestore(&sdev->fence_lock, flags);
 	if (!idle)
 		return;
-	for (int i = 0; sgx_rd(sdev, cr->clkgatestatus) & busy; i++) {
-		if (i == 50) {
-			drm_dbg_ratelimited(&sdev->base, "SGX530 USE reset skipped: clocks 0x%08x\n",
-					    sgx_rd(sdev, cr->clkgatestatus));
-			return;
-		}
-		usleep_range(20, 40);
+	if (read_poll_timeout_atomic(sgx_rd, gate, !(gate & busy), 1, 2000, false,
+				     sdev, cr->clkgatestatus)) {
+		drm_dbg_ratelimited(&sdev->base, "SGX530 USE reset skipped: clocks 0x%08x\n",
+				    gate);
+		return;
 	}
 	sgx_wr(sdev, SGX_CR_SOFT_RESET, BIT(4));
 	sgx_rd(sdev, SGX_CR_SOFT_RESET);
-	usleep_range(10, 20);
+	udelay(5);
 	sgx_wr(sdev, SGX_CR_SOFT_RESET, 0);
 	sgx_rd(sdev, SGX_CR_SOFT_RESET);
-	usleep_range(10, 20);
+	udelay(5);
 }
 
 static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
@@ -388,7 +468,7 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 	if (READ_ONCE(job->ctx->state) != DRM_POWERVR_SGX_CONTEXT_STATE_OK)
 		return ERR_PTR(-ECANCELED);
 
-	/* Allocated at submit: nothing here may wait for memory (dma-fence signalling). */
+	/* Allocated at submit: nothing here may wait for memory (dma-fence signaling). */
 	fence = job->hw_fence_mem;
 	job->hw_fence_mem = NULL;
 	spin_lock_irqsave(&sdev->fence_lock, flags);
@@ -464,6 +544,7 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 		 */
 		drm_err_ratelimited(&sdev->base, "render sent in part (%u of %u kicks, %d); resetting\n",
 				    sent, job->render.nkicks, err);
+		job->sent_in_part = true;
 		drm_sched_fault(&sdev->sched);
 	} else {
 		mod_delayed_work(sdev->wq, &sdev->poll_work, 0);
@@ -499,6 +580,16 @@ static enum drm_gpu_sched_stat pvrsgx_timedout_job(struct drm_sched_job *sched_j
 	if (sdev->quiesced || (bad->hw_fence && dma_fence_is_signaled(bad->hw_fence))) {
 		mutex_unlock(&sdev->reset_lock);
 		return DRM_GPU_SCHED_STAT_NO_HANG;
+	}
+	/* Still working, in pieces: not a hang yet. */
+	if (!sdev->lost && drm_dev_enter(&sdev->base, &idx)) {
+		bool moving = pvrsgx_job_progressed(sdev, bad);
+
+		drm_dev_exit(idx);
+		if (moving) {
+			mutex_unlock(&sdev->reset_lock);
+			return DRM_GPU_SCHED_STAT_NO_HANG;
+		}
 	}
 	drm_sched_wqueue_stop(&sdev->sched);
 	fault = sdev->faulted;
@@ -557,7 +648,7 @@ fail:
 	WRITE_ONCE(sdev->fw_running, false);
 	/* The restart's reset clears the BIF's fault state. */
 	WRITE_ONCE(sdev->faulted, false);
-	if (pvrsgx_fw_start(sdev)) {
+	if (pvrsgx_fw_restart(sdev)) {
 		drm_err(&sdev->base, "microkernel did not restart: device lost\n");
 		/* Lost: the cores stay in reset, and run_job fails every job. */
 		pvrsgx_fw_halt(sdev);
@@ -703,7 +794,7 @@ int pvrsgx_job_init(struct pvrsgx_device *sdev)
 		.ops = &pvrsgx_sched_ops,
 		.num_rqs = DRM_SCHED_PRIORITY_COUNT,
 		.credit_limit = 1,
-		.timeout = msecs_to_jiffies(job_timeout_ms),
+		.timeout = msecs_to_jiffies(pvrsgx_job_timeout_ms(sdev)),
 		.name = "powervr_sgx",
 		.dev = sdev->base.dev,
 	};
@@ -785,7 +876,7 @@ void pvrsgx_job_unplug(struct pvrsgx_device *sdev)
  */
 int pvrsgx_job_quiesce(struct pvrsgx_device *sdev)
 {
-	long left = msecs_to_jiffies(job_timeout_ms) + HZ;
+	long left = msecs_to_jiffies(pvrsgx_job_timeout_ms(sdev)) + HZ;
 
 	/* A reset restarts submission; stop it again after one. */
 	for (int i = 0; i < 2; i++) {
@@ -918,7 +1009,7 @@ err_put:
 
 static void context_destroy(struct pvrsgx_context *ctx)
 {
-	/* Its queued jobs are on the GPU or cancelled before its VM's mappings may go. */
+	/* Its queued jobs are on the GPU or canceled before its VM's mappings may go. */
 	drm_sched_entity_destroy(&ctx->entity);
 	pvrsgx_vm_user_put(ctx->vm);
 	context_put(ctx);

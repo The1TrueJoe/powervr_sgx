@@ -184,6 +184,13 @@ maps ... not drawn yet` per context. With it the two tests take 0.6 s and no
 recoveries. The fix is the DDK's layout for these, from a capture, after which
 the guard goes.
 
+**Status (2026-12-08):** the 8- and 16-bit formats no longer need the guard.
+Their NPOT cubes are kept as per-level face atlases and read by the fragment
+program, never by the sampler as a cube (TEX.md §8, "NPOT faces"). The guard
+stays for the formats that path doesn't cover: sRGB, faces over 341 texels,
+a later base level and vertex samples (depth and the 32-bit word formats now
+take the atlas too).
+
 ## The DDK's desktop GL, as an oracle
 
 The DDK ships a desktop GL: `libPVROGL_MESA.so` (IMG's GL built on Mesa, with

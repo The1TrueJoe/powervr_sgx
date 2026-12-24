@@ -1,0 +1,32 @@
+mesa/fbobject: check a texture attachment's real target in the format query
+
+do_validate_attachment() asked is_format_supported() about PIPE_TEXTURE_2D
+even when the attached texture is a 3D volume: a driver that supports the
+format only for 2D render targets then reported a complete framebuffer for
+a volume layer it cannot store, and the draw failed.  Ask about the actual
+resource target instead.
+
+--- a/src/mesa/main/fbobject.c
++++ b/src/mesa/main/fbobject.c
+@@ -1198,14 +1198,20 @@
+     * Later when we create a surface, we change the format to a linear one. */
+    if (!ctx->Extensions.EXT_sRGB && _mesa_is_format_srgb(texFormat)) {
+       const mesa_format linearFormat = _mesa_get_srgb_format_linear(texFormat);
+       format = st_mesa_format_to_pipe_format(st_context(ctx), linearFormat);
+    }
+ 
++   /* A layer attached to a framebuffer is a 2D image, but the resource it
++    * comes from may be a volume: ask the screen about the target it was
++    * created for, so a format the driver cannot render into a volume is
++    * reported unsupported instead of promising a framebuffer that will
++    * fail at draw time.
++    */
+    valid = screen->is_format_supported(screen, format,
+-                                       PIPE_TEXTURE_2D,
++                                       stObj->pt->target,
+                                        stObj->pt->nr_samples,
+                                        stObj->pt->nr_storage_samples,
+                                        bindings);
+    if (!valid) {
+       /* this is the actual texture, so check the bind flags for more info */
+       if (stObj->pt->bind & (PIPE_BIND_RENDER_TARGET | PIPE_BIND_DEPTH_STENCIL)) {

@@ -59,8 +59,8 @@ PROGS = {
     # a task that does nothing (empty secondary updates, vertex and pixel)
     "empty": ["phas.i #0, #0 [end wait=7]"],
 
-    # clear: screen-space x, y, z and an ARGB8888 colour per vertex (16 bytes)
-    # -> position (w = c3 = 1.0) and the colour as four floats 0..1
+    # clear: screen-space x, y, z and an ARGB8888 color per vertex (16 bytes)
+    # -> position (w = c3 = 1.0) and the color as four floats 0..1
     "clear_vs": [
         "phas.i @end, #0 [wait=2]",
     ] + PROLOGUE + [
@@ -84,7 +84,7 @@ PROGS = {
         "emit.t3 r0, #0, #0 [end f12 f10]",
         "end:",
     ] + VS_EPILOGUE,
-    # the iterated colour (PDS DOUTI colour x4) is already the packed pixel
+    # the iterated color (PDS DOUTI color x4) is already the packed pixel
     "copy_fs": [
         "phas.i #0, #0 [wait=7]",
         "mov o0, pa0 [skipinv end rcnt]",
@@ -149,7 +149,7 @@ for n in range(1, 33):
 
 
 # SGX530 forms (a probe, picked by SGXGEN_EMIT530). The SGX535's public driver
-# (poulsback, MIT) ends a TA state task with one "emit.t1 r0, #n, #0 [end f3_20]"
+# (https://github.com/ishad0w/poulsback, MIT) ends a TA state task with one "emit.t1 r0, #n, #0 [end f3_20]"
 # (n = the words in o0..) and a vertex task with "emit.t1 r0, #0, #0 [end f12
 # f3_20]", each in one phase; the SGX545's are the emit.t3 forms above. Leads
 # for the SGX530 until the board confirms them.

@@ -15,6 +15,7 @@
  */
 #include <math.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "util/half_float.h"
@@ -29,7 +30,7 @@
 
 #include "sgx_priv.h"
 
-#define SGX_F_K 20 /* constant bits, resolved to c<n> or limm when legalised */
+#define SGX_F_K 20 /* constant bits, resolved to c<n> or limm when legalized */
 
 enum { VAL_NONE, VAL_V, VAL_PA, VAL_U, VAL_CONST, VAL_REFS };
 
@@ -329,7 +330,7 @@ insert_before(struct sgx_ins *at, struct sgx_ins *n)
 static void legalize(struct sgx_ctx *c, struct sgx_ins *i);
 static int lit_run(struct sgx_ctx *c, const uint32_t *w, unsigned n);
 
-/* append, legalising its operands (copies go in front of it) */
+/* append, legalizing its operands (copies go in front of it) */
 static struct sgx_ins *
 emit(struct sgx_ctx *c, struct sgx_ins *i)
 {
@@ -415,15 +416,19 @@ legalize(struct sgx_ctx *c, struct sgx_ins *i)
             if (cls != CLS_INC && cls != CLS_ALL && cls != CLS_TESTMASK)
                h = -1;
          }
+         /* ima's src2 negate subtracts: -x is two's complement there */
+         bool ineg = i->form == SGX_OP_IMA32 || i->form == SGX_OP_IMA16;
          uint32_t want = r->n;
          if (r->abs)
             want &= 0x7fffffff;
          if (r->neg)
-            want ^= 0x80000000u;
+            want = ineg ? -want : want ^ 0x80000000u;
+         uint32_t nwant = ineg ? -want : want ^ 0x80000000u;
          if ((h = hw_const(want)) >= 0) {
             *r = cref(h);
             r->step = i->rpt > 1 && (h == 48 || h == 52) ? 1 : 0;
-         } else if (negok && (h = hw_const(want ^ 0x80000000u)) >= 0) {
+         } else if (negok && i->form != SGX_OP_IMA16 &&
+                    (h = hw_const(nwant)) >= 0) {
             bool st = r->step;
             *r = cref(h);
             r->neg = 1;
@@ -526,9 +531,18 @@ src_comp(struct sgx_ctx *c, nir_legacy_src *ls, unsigned comp)
          return r;
       }
       return ref(SGX_F_K, v->lc ? v->lc->value[comp].u32 : 0);
-   default:
+   default: {
+      /* a 32-bit constant no pass recorded (a vec3 load_const a lowering
+       * left behind, e.g. the 0, 0, 1 of a shadow sample's vec4): still a
+       * constant */
+      nir_instr *in = nir_def_instr(ls->ssa);
+
+      if (in && in->type == nir_instr_type_load_const &&
+          ls->ssa->bit_size == 32 && comp < ls->ssa->num_components)
+         return ref(SGX_F_K, nir_instr_as_load_const(in)->value[comp].u32);
       sgx_fail(c, "use of a value with no register (ssa %u)", ls->ssa->index);
       return ref(SGX_F_C, 48);
+   }
    }
 }
 
@@ -643,6 +657,8 @@ static void emit_runs_raw(struct sgx_ctx *c, unsigned form, unsigned wmask,
                           struct sgx_ref dst[4], unsigned nsrc,
                           struct sgx_ref src[][4], const struct fieldset *fs,
                           uint8_t pred);
+static void emit_bw(struct sgx_ctx *c, unsigned form, struct sgx_ref d,
+                    struct sgx_ref a, struct sgx_ref b, bool inv);
 
 /* components are written in order, so a source naming a register an earlier
  * component already wrote (r = r.yzwx in a loop) would read the new value:
@@ -652,6 +668,41 @@ emit_runs(struct sgx_ctx *c, unsigned form, unsigned wmask,
           struct sgx_ref dst[4], unsigned nsrc, struct sgx_ref src[][4],
           const struct fieldset *fs, uint8_t pred)
 {
+   /* the SGX530 reads src0's abs bit of fmad, fadm and fmsa as a negate
+    * (ISA.md "SGX530"): src0 takes |x| from a register, max(x, -x) */
+   struct sgx_ref s530[3][4];
+   if (c->opts->sgx530 && nsrc == 3 &&
+       (form == SGX_OP_FMAD || form == SGX_OP_FADM || form == SGX_OP_FMSA)) {
+      bool abs0 = false;
+      for (unsigned k = 0; k < 4; k++)
+         abs0 |= (wmask >> k & 1) && src[0][k].abs;
+      if (abs0) {
+         unsigned t = new_vreg(c, 4);
+         struct sgx_ref td[4], mx[3][4];
+         memcpy(s530, src, sizeof(s530));
+         for (unsigned k = 0; k < 4; k++) {
+            bool ab = src[0][k].abs;
+
+            td[k] = vref(t, k);
+            mx[0][k] = mx[1][k] = mx[2][k] = src[0][k];
+            mx[0][k].abs = mx[1][k].abs = mx[2][k].abs = 0;
+            if (ab) {
+               mx[0][k].neg = mx[1][k].neg = 0;
+               mx[2][k].neg = 1;
+            }
+            s530[0][k] = td[k];
+            if (ab && src[0][k].neg) {
+               /* src0 has no negate: -|x| * y = |x| * -y */
+               if (form != SGX_OP_FMAD)
+                  sgx_fail(c, "%s: -|src0|", sgx_form_name(form));
+               s530[1][k].neg ^= 1;
+            }
+         }
+         /* (sub 1 is max(src1, src2) there) */
+         emit_runs_raw(c, SGX_OP_FMINMAX, wmask, td, 3, mx, &(struct fieldset){0}, 0);
+         src = s530;
+      }
+   }
    bool clash = false;
    for (unsigned w = 0; w < 4; w++)
       for (unsigned k = w + 1; k < 4; k++)
@@ -755,6 +806,27 @@ is_rpa(const struct sgx_ref *r)
  * ALU */
 
 static const struct fieldset NOF = {0};
+
+/* d = min(max(s0, s1), s2).  One fminmax on the SGX545; the SGX530's
+ * min/max take two sources (sub 1 max, sub 0 min of src1 and src2, ISA.md
+ * "SGX530"), so there it is max into a temporary, then min */
+static void
+emit_clamp(struct sgx_ctx *c, unsigned wmask, struct sgx_ref d[4], struct sgx_ref s[3][4])
+{
+   if (!c->opts->sgx530) {
+      emit_runs(c, SGX_OP_FMINMAX, wmask, d, 3, s, &NOF, 0);
+      return;
+   }
+   unsigned t = new_vreg(c, 4);
+   struct sgx_ref td[4], mx[3][4], mn[3][4];
+   for (unsigned k = 0; k < 4; k++) {
+      td[k] = vref(t, k);
+      mx[0][k] = s[0][k], mx[1][k] = s[0][k], mx[2][k] = s[1][k];
+      mn[0][k] = td[k], mn[1][k] = td[k], mn[2][k] = s[2][k];
+   }
+   emit_runs(c, SGX_OP_FMINMAX, wmask, td, 3, mx, &NOF, 0);
+   emit_runs(c, SGX_OP_FMAXMIN, wmask, d, 3, mn, &NOF, 0);
+}
 
 /* ------------------------------------------------------------------------
  * float16 (mediump): values are F16 halves, two per
@@ -1313,6 +1385,24 @@ emit_alu16(struct sgx_ctx *c, nir_alu_instr *alu)
    if ((alu->op == nir_op_fcsel || alu->op == nir_op_b32csel) &&
        csel16(c, alu, s))
       return;
+   if (alu->op == nir_op_b2f16 && c->opts->native_integers) {
+      /* a boolean is 0 / ~0 with native integers, so the halves it names
+       * read as 0xffff (a NaN) or 0: 1.0's 0x3c00 masked out of it */
+      struct sgx_ref r[4];
+      for (unsigned k = 0; k < nc; k++) {
+         if (s[0][k].file == SGX_F_K) {
+            r[k] = ref(SGX_F_K, s[0][k].n ? 0x3c00 : 0);
+            r[k].h16 = 1;
+            continue;
+         }
+         unsigned t = new_vreg(c, 1);
+         emit_bw(c, SGX_OP_AND, vref(t, 0), s[0][k], ref(SGX_F_K, 0x3c00),
+                 false);
+         r[k] = href(t, 0);
+      }
+      set_refs(c, &alu->def, r, nc);
+      return;
+   }
    if (alu->op == nir_op_fmin || alu->op == nir_op_fmax ||
        alu->op == nir_op_fdot2 || alu->op == nir_op_fdot3 ||
        alu->op == nir_op_fdot4 || alu->op == nir_op_fsat ||
@@ -1375,7 +1465,7 @@ emit_alu16(struct sgx_ctx *c, nir_alu_instr *alu)
             r[k] = f32_to_h(c, r[k]);
          }
          /* (a vecN or mov of an f32 value, a fract's: it stays f32; an F16
-          * reader converts it, the colour packs it from f32) */
+          * reader converts it, the color packs it from f32) */
       }
       set_refs(c, &alu->def, r, nc);
       return;
@@ -1486,17 +1576,39 @@ emit_alu16(struct sgx_ctx *c, nir_alu_instr *alu)
             struct sgx_ins *i = ins_alloc(c, SGX_INS_ALU, SGX_OP_FSUBFLR);
             i->nops = 3;
             i->op[0] = vref(f, 0);
-            i->op[1] = s[0][li];
+            /* hw (hwt_pfs, F16 format select): fsubflr(0, -inf) = +inf,
+             * whereas fsubflr(-inf, -inf) is NaN and fmad16 flushes it to
+             * 0.0 (dEQP floor.lowp_vertex.scalar). Keep -floor(x) and
+             * negate it with a second free source negation. */
+            i->op[1] = ref(SGX_F_C, 48);
             i->op[2] = s[0][li];
             emit(c, i);
+            unsigned nf = new_vreg(c, 1);
+            struct sgx_ins *j = ins_alloc(c, SGX_INS_ALU, SGX_OP_FSUBFLR);
+            j->nops = 3;
+            j->op[0] = vref(nf, 0);
+            j->op[1] = vref(f, 0);
+            j->op[1].neg = 1;
+            j->op[2] = ref(SGX_F_C, 48);
+            emit(c, j);
+            /* -floor(x) is -0 for 0 <= x < 1; fmad16 would keep that sign
+             * and dEQP's common.floor.* lowp expects +0. movc.z maps -0 to
+             * the hardware +0, leaving infinities and NaNs untouched. */
+            unsigned zf = new_vreg(c, 1);
+            struct fieldset fz = {1, {{SGX_FLD_COND, SGX_ISA_MOVC_COND_Z}}};
+            struct sgx_ref zd[4] = {vref(zf, 0)};
+            struct sgx_ref zs[3][4] = {{vref(nf, 0)}, {cref(48)}, {vref(nf, 0)}};
+            emit_runs(c, SGX_OP_MOVC_F32, 1, zd, 3, zs, &fz, 0);
             unsigned t = new_vreg16(c, 2);
             struct sgx_ref mm[3][2];
             if (alu->op == nir_op_ffloor) {
-               mm[0][0] = mm[0][1] = vref(f, 0);
-               mm[1][0] = ref(SGX_F_K, 0xbc00);
+               mm[0][0] = mm[0][1] = vref(zf, 0);
+               mm[1][0] = ref(SGX_F_K, 0x3c00);
                mm[1][0].h16 = 1;
                mm[1][1] = mm[1][0];
-               mm[2][0] = mm[2][1] = s[0][li];
+               mm[2][0] = mm[2][1] = ref(SGX_F_K, 0);
+               mm[2][0].h16 = 1;
+               mm[2][1] = mm[2][0];
             } else {
                mm[0][0] = mm[0][1] = vref(f, 0);
                mm[1][0] = ref(SGX_F_K, 0x3c00);
@@ -2075,6 +2187,15 @@ emit_i2f(struct sgx_ctx *c, struct sgx_ref d, struct sgx_ref a, bool sgn)
    emit_fmad(c, d, h, ref(SGX_F_K, 0x47800000), l);
 }
 
+/* A lowp/mediump whole number travels in one exact F32 dword: only its low
+ * 16 bits are meaningful, even when the ALU computed a wider product. */
+static void
+emit_i2f_narrow(struct sgx_ctx *c, struct sgx_ref d, struct sgx_ref a, bool sgn)
+{
+   emit_pck(c, sgn ? SGX_OP_PCK_F32_S16 : SGX_OP_PCK_F32_U16, d,
+            half16(a, false), ref(SGX_F_IMM, 0), &NOF);
+}
+
 /* uint(x) of |trunc(x)|, x = trunc'd value t: the high half floor(|t| /
  * 65536) and the low half |t| - 65536 * high, both exact, packed as u16 */
 static void
@@ -2364,7 +2485,7 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
          r[k] = alu_src(c, alu, 0, k);
       nir_legacy_alu_dest fd = nir_legacy_chase_alu_dest(&alu->def);
       if (!fd.dest.is_ssa && !c->def_dest) {
-         /* stored to a 32-bit register (the colour, dEQP random
+         /* stored to a 32-bit register (the color, dEQP random
           * trigonometric.72): widen into it, x.f16 - floor(0) */
          unsigned vreg, base;
          def_dest(c, &alu->def, &fd.dest, &vreg, &base);
@@ -2494,7 +2615,7 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
                         ts[3][4] = {{res},
                                     {ref(SGX_F_K, 0)},
                                     {ref(SGX_F_K, 0x3f800000)}};
-         emit_runs(c, SGX_OP_FMINMAX, 1, td, 3, ts, &NOF, 0);
+         emit_clamp(c, 1, td, ts);
          res = vref(t, 0);
       }
       if (ld.dest.is_ssa) {
@@ -2565,7 +2686,27 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
    }
 
    if (c->opts->native_integers && int_op(alu->op)) {
-      /* one component at a time: the integer forms don't repeat */
+      /* one component at a time: the integer forms don't repeat. Each
+       * component is its own instruction, so emit_runs' guard can't see a
+       * component reading a register an earlier one wrote (r = r.yzwx in a
+       * loop): compute into a temporary, then copy */
+      struct sgx_ref od[4];
+      for (unsigned k = 0; k < 4; k++)
+         od[k] = d[k];
+      bool clash = false;
+      for (unsigned k = 0; k < 4 && !clash; k++) {
+         if (!(wmask & (1u << k)))
+            continue;
+         for (unsigned m = 0; m < 4; m++)
+            for (unsigned j = 0; j < nin && j < 3; j++)
+               if (m != k && same_vreg_reg(&d[k], &s[j][m]))
+                  clash = true;
+      }
+      if (clash) {
+         unsigned t = new_vreg(c, 4);
+         for (unsigned k = 0; k < 4; k++)
+            d[k] = vref(t, k);
+      }
       for (unsigned k = 0; k < 4; k++) {
          if (!(wmask & (1u << k)))
             continue;
@@ -2582,7 +2723,13 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
             ss[1][k] = ref(SGX_F_K, 0);
             ss[2][k] = ref(SGX_F_K, 0x3f800000);
          }
-         emit_runs(c, SGX_OP_FMINMAX, wmask, d, 3, ss, &NOF, 0);
+         emit_clamp(c, wmask, d, ss);
+      }
+      if (clash) {
+         struct sgx_ref ts[1][4];
+         for (unsigned k = 0; k < 4; k++)
+            ts[0][k] = d[k];
+         emit_runs(c, SGX_OP_MOV, wmask, od, 1, ts, &NOF, 0);
       }
       return;
    }
@@ -2672,7 +2819,13 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
          a = &s[1];
          b = &s[0];
       }
-      if (alu->op == nir_op_fmin) {
+      if (c->opts->sgx530) {
+         /* sub 1 = max(s1, s2), sub 0 = min(s1, s2) (ISA.md "SGX530") */
+         form = alu->op == nir_op_fmin ? SGX_OP_FMAXMIN : SGX_OP_FMINMAX;
+         SRC(0, (*a)[k]);
+         SRC(1, (*a)[k]);
+         SRC(2, (*b)[k]);
+      } else if (alu->op == nir_op_fmin) {
          form = SGX_OP_FMINMAX;
          SRC(0, (*a)[k]);
          SRC(1, (*a)[k]);
@@ -2722,48 +2875,71 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
       n = 2;
       break;
    case nir_op_ffloor: {
-      /* x - fract(x) */
+      /* floor(x) = -fsubflr(0, x). The generic x - fract(x) form below
+       * computes fsubflr(x, x) = x - floor(x), which is inf - inf = NaN for
+       * x = +/-inf. fsubflr(0, x) keeps the infinity; negating the result
+       * (free on the fsubflr source) gives floor(inf) = inf. */
       unsigned t = new_vreg(c, 4);
-      struct sgx_ref td[4], ts[2][4];
+      struct sgx_ref td[4], ts[2][4], nd[4];
       for (unsigned k = 0; k < 4; k++) {
          td[k] = vref(t, k);
-         ts[0][k] = ts[1][k] = s[0][k];
+         ts[0][k] = ref(SGX_F_C, 48);
+         ts[1][k] = s[0][k];
+         nd[k] = vref(t, k);
+         nd[k].neg = 1;
       }
       emit_runs(c, SGX_OP_FSUBFLR, wmask, td, 2, ts, &NOF, 0);
-      form = SGX_OP_FMAD;
-      SRC(0, td[k]);
-      SRC(1, ref(SGX_F_K, 0xbf800000));
-      SRC(2, s[0][k]);
-      n = 3;
-      break;
+      /* fsubflr(0, x) is -0 for 0 <= x < 1; negating it would leave -0,
+       * which GLSL floor and dEQP's common.floor.* expect to be +0. */
+      unsigned z = new_vreg(c, 4);
+      struct sgx_ref zd[4], zs[2][4], ms[3][4];
+      for (unsigned k = 0; k < 4; k++) {
+         zd[k] = vref(z, k);
+         zs[0][k] = nd[k];
+         zs[1][k] = ref(SGX_F_C, 48);
+         ms[0][k] = vref(z, k);
+         ms[1][k] = cref(48);
+         ms[2][k] = vref(z, k);
+      }
+      emit_runs(c, SGX_OP_FSUBFLR, wmask, zd, 2, zs, &NOF, 0);
+      struct fieldset fz = {1, {{SGX_FLD_COND, SGX_ISA_MOVC_COND_Z}}};
+      emit_runs(c, SGX_OP_MOVC_F32, wmask, d, 3, ms, &fz, 0);
+      if (ld.fsat) {
+         struct sgx_ref ss[3][4];
+         for (unsigned k = 0; k < 4; k++) {
+            ss[0][k] = d[k];
+            ss[1][k] = ref(SGX_F_K, 0);
+            ss[2][k] = ref(SGX_F_K, 0x3f800000);
+         }
+         emit_clamp(c, wmask, d, ss);
+      }
+      return;
    }
    case nir_op_ftrunc: {
-      /* sign(x) * floor(|x|): f = fract(|x|); a = |x| - f; x < 0 ? -a : a */
+      /* sign(x) * floor(|x|): f = -floor(|x|) from fsubflr(0, |x|), then
+       * negate it twice with free source negations instead of subtracting
+       * fract(|x|) from |x| (inf - inf = NaN for x = +/-inf). */
       unsigned f = new_vreg(c, 4), a = new_vreg(c, 4), na = new_vreg(c, 4);
-      struct sgx_ref fd[4], ad[4], nd[4], ts[3][4];
+      struct sgx_ref fd[4], ad[4], nd[4], ts[2][4], ns[2][4];
       for (unsigned k = 0; k < 4; k++) {
          fd[k] = vref(f, k);
          ad[k] = vref(a, k);
          nd[k] = vref(na, k);
-         ts[0][k] = ts[1][k] = s[0][k];
-         ts[0][k].abs = ts[1][k].abs = 1;
-         ts[0][k].neg = ts[1][k].neg = 0;
+         ts[0][k] = ref(SGX_F_C, 48);
+         ts[1][k] = s[0][k];
+         ts[1][k].abs = 1;
+         ts[1][k].neg = 0;
+         ns[0][k] = vref(f, k);
+         ns[0][k].neg = 1;
+         ns[1][k] = ref(SGX_F_C, 48);
       }
       emit_runs(c, SGX_OP_FSUBFLR, wmask, fd, 2, ts, &NOF, 0);
+      emit_runs(c, SGX_OP_FSUBFLR, wmask, ad, 2, ns, &NOF, 0);
       for (unsigned k = 0; k < 4; k++) {
-         ts[0][k] = fd[k];
-         ts[1][k] = ref(SGX_F_K, 0xbf800000);
-         ts[2][k] = s[0][k];
-         ts[2][k].abs = 1;
-         ts[2][k].neg = 0;
+         ns[0][k] = vref(a, k);
+         ns[0][k].neg = 1;
       }
-      emit_runs(c, SGX_OP_FMAD, wmask, ad, 3, ts, &NOF, 0);
-      for (unsigned k = 0; k < 4; k++) {
-         ts[0][k] = ad[k];
-         ts[1][k] = ref(SGX_F_K, 0xbf800000);
-         ts[2][k] = ref(SGX_F_K, 0x80000000);
-      }
-      emit_runs(c, SGX_OP_FMAD, wmask, nd, 3, ts, &NOF, 0);
+      emit_runs(c, SGX_OP_FSUBFLR, wmask, nd, 2, ns, &NOF, 0);
       form = SGX_OP_MOVC_F32;
       fs.n = 1;
       fs.f[0].id = SGX_FLD_COND;
@@ -2845,7 +3021,7 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
          ss[1][k] = ref(SGX_F_K, 0);
          ss[2][k] = ref(SGX_F_K, 0x3f800000);
       }
-      emit_runs(c, SGX_OP_FMINMAX, wmask, d, 3, ss, &NOF, 0);
+      emit_clamp(c, wmask, d, ss);
    }
 }
 
@@ -2997,7 +3173,19 @@ static bool
 raw_unit(const struct sgx_ctx *c, unsigned unit)
 {
    return unit < 32 && ((c->opts->tex_f32 | c->opts->tex_r32x4 |
-                         c->opts->tex_r32x2) >> unit & 1);
+                         c->opts->tex_r32x2 | c->opts->tex_srgb16) >>
+                            unit &
+                         1);
+}
+
+/* a plane read of a tex_n16_pds unit: the PDS may make it (plane 1 from
+ * the state at unit + SGX_N16_PLANE1_UNIT, below the blend's alpha unit) */
+static bool
+n16_pds(const struct sgx_ctx *c, const nir_tex_instr *t)
+{
+   return (t->backend_flags & SGX_TEX_PLANAR) &&
+          t->texture_index < SGX_N16_PLANE1_UNIT - 1 &&
+          (c->opts->tex_n16_pds >> t->texture_index & 1);
 }
 
 /* A vertex attribute in a raw format (opts.vtx_fmt): the components the
@@ -3030,13 +3218,13 @@ vtx_unpack(struct sgx_ctx *c, nir_intrinsic_instr *in, int r, unsigned fmt)
       if (!(rd >> k & 1))
          continue;
       /* pck.f32.u8 [scale] takes byte n (/255), pck.f32.s16 half n / 2 */
-      bool s16 = fmt == SGX_VF_SSCALED16_2;
+      bool s16 = fmt == SGX_VF_SSCALED16_2 || fmt == SGX_VF_SSCALED16_4;
       struct sgx_ins *p = ins_alloc(
          c, SGX_INS_ALU, s16 ? SGX_OP_PCK_F32_S16 : SGX_OP_PCK_F32_U8);
       p->nops = 3;
       p->op[0] = vref(t, k);
-      p->op[1] = ref(SGX_F_PA, base);
-      p->op[1].lane = s16                                    ? 2 * comp
+      p->op[1] = ref(SGX_F_PA, base + (s16 ? comp / 2 : 0));
+      p->op[1].lane = s16                                    ? 2 * (comp & 1)
                       : fmt == SGX_VF_BGRA8_4 && !(comp & 1) ? 2 - comp
                                                              : comp;
       p->op[2] = ref(SGX_F_IMM, 0);
@@ -3047,16 +3235,16 @@ vtx_unpack(struct sgx_ctx *c, nir_intrinsic_instr *in, int r, unsigned fmt)
    set_refs(c, &in->def, x, nc);
 }
 
-/* The vertex colour's components the shader reads, from its one register
+/* The vertex color's components the shader reads, from its one register
  * (BGRA8: channel k in byte 2 - k for red and blue) to f32 or F16; b is
  * 4 * pa + the first component */
 static void
-colour_unpack(struct sgx_ctx *c, nir_intrinsic_instr *in, unsigned b)
+color_unpack(struct sgx_ctx *c, nir_intrinsic_instr *in, unsigned b)
 {
    struct sgx_ref raw = ref(SGX_F_PA, b / 4);
    unsigned k0 = b % 4, nc = in->def.num_components;
    nir_component_mask_t rd = nir_def_components_read(&in->def);
-#define COLOUR_LANE(k) (!((k) & 1) ? 2 - (k) : (k))
+#define COLOR_LANE(k) (!((k) & 1) ? 2 - (k) : (k))
    struct sgx_ref x[4];
    if (in->def.bit_size == 16) {
       unsigned t = new_vreg16(c, ALIGN_POT(nc, 2));
@@ -3070,9 +3258,9 @@ colour_unpack(struct sgx_ctx *c, nir_intrinsic_instr *in, unsigned b)
          p->nops = 3;
          p->op[0] = href(t, k);
          p->op[1] = raw;
-         p->op[1].lane = COLOUR_LANE(k0 + k);
+         p->op[1].lane = COLOR_LANE(k0 + k);
          p->op[2] = raw;
-         p->op[2].lane = COLOUR_LANE(MIN2(k0 + k + 1, 3));
+         p->op[2].lane = COLOR_LANE(MIN2(k0 + k + 1, 3));
          fld(p, SGX_FLD_SCALE, 1);
          emit(c, p);
       }
@@ -3086,13 +3274,13 @@ colour_unpack(struct sgx_ctx *c, nir_intrinsic_instr *in, unsigned b)
          p->nops = 3;
          p->op[0] = vref(t, k);
          p->op[1] = raw;
-         p->op[1].lane = COLOUR_LANE(k0 + k);
+         p->op[1].lane = COLOR_LANE(k0 + k);
          p->op[2] = ref(SGX_F_IMM, 0);
          fld(p, SGX_FLD_SCALE, 1);
          emit(c, p);
       }
    }
-#undef COLOUR_LANE
+#undef COLOR_LANE
    set_refs(c, &in->def, x, nc);
 }
 
@@ -3202,6 +3390,521 @@ emit_load_global(struct sgx_ctx *c, nir_intrinsic_instr *in, struct sgx_val *v)
    emit_ld_words(c, v, a4, 0, nc);
 }
 
+/* transform feedback (docs/GL3.md H4): this output's captured components,
+ * each st.a.d'd to its buffer at (its constant: the address - 4) + slot *
+ * stride, dword #i of the vertex's record, as a 32-bit word */
+/* g17color: what the color word (fragment) or every captured component
+ * (vertex) becomes: g17, SGX_COMPILER_GREG's special register; with
+ * SGX_COMPILER_GREG=pack, g17 | g21 << 8 | g25 << 16 | g22 << 24; with =k,
+ * group_k's word (the slot address - 4) */
+static struct sgx_ref
+debug_greg(struct sgx_ctx *c)
+{
+   const char *g = getenv("SGX_COMPILER_GREG");
+   if (g && !strcmp(g, "k") && c->opts->group_k) {
+      /* the slot address constant itself */
+      c->const_used[c->opts->group_k] = 1;
+      return ref(SGX_F_U, c->opts->group_k);
+   }
+   if (!g || strcmp(g, "pack"))
+      return ref(SGX_F_G, g ? CLAMP(atoi(g), 0, 45) : 17);
+   static const uint8_t reg[4] = {17, 21, 25, 22};
+   unsigned w = new_vreg(c, 1), t = new_vreg(c, 1);
+   struct list_head *last = c->ins.prev;
+   emit_bw(c, SGX_OP_AND, vref(w, 0), ref(SGX_F_G, reg[0]), ref(SGX_F_K, 0xff),
+           false);
+   for (unsigned i = 1; i < 4; i++) {
+      emit_bw(c, SGX_OP_AND, vref(t, 0), ref(SGX_F_G, reg[i]),
+              ref(SGX_F_K, 0xff), false);
+      emit_bw(c, SGX_OP_SHL, vref(t, 0), vref(t, 0), ref(SGX_F_K, 8 * i),
+              false);
+      emit_bw(c, SGX_OP_OR, vref(w, 0), vref(w, 0), vref(t, 0), false);
+   }
+   list_for_each_entry_from (struct sgx_ins, i, last->next, &c->ins, link)
+      i->noskip = true;
+   return vref(w, 0);
+}
+
+static void group_guard(struct sgx_ctx *c);
+/* the instance's slot number in vertex programs: g17 << 11 | g21 << 6 |
+ * g22 << 2 | g25, each masked to its range, so 0..8191 (ISA.md "Special
+ * registers"; SGX_GROUP_BYTES holds 8192 dwords). A group's four (g25 = 0-3)
+ * are the aligned four. Into a new vreg */
+static unsigned
+emit_instance_key(struct sgx_ctx *c)
+{
+   static const struct {
+      uint8_t g, mask, shift;
+   } part[4] = {{17, 3, 11}, {21, 31, 6}, {22, 15, 2}, {25, 3, 0}};
+   unsigned a = new_vreg(c, 1), t = new_vreg(c, 1);
+   for (unsigned i = 0; i < 4; i++) {
+      struct sgx_ref d = vref(i ? t : a, 0);
+      emit_bw(c, SGX_OP_AND, d, ref(SGX_F_G, part[i].g),
+              ref(SGX_F_K, part[i].mask), false);
+      if (part[i].shift)
+         emit_bw(c, SGX_OP_SHL, d, d, ref(SGX_F_K, part[i].shift), false);
+      if (i)
+         emit_bw(c, SGX_OP_OR, vref(a, 0), vref(a, 0), d, false);
+   }
+   return a;
+}
+
+/* g17color with SGX_COMPILER_GREG=slot: store token at the instance's slot
+ * (emit_instance_key, a dword each past group_k's address), then read back
+ * the slot of lane g25 ^ 1. With no
+ * slots (the address 0) the result is the token. To test whether that key
+ * numbers the instances in flight, and a group's four see each other's
+ * stores. */
+static struct sgx_ref
+debug_slot(struct sgx_ctx *c, struct sgx_ref token)
+{
+   const struct sgx_compile_options *o = c->opts;
+   struct list_head *last = c->ins.prev;
+   unsigned t = new_vreg(c, 1), own = new_vreg(c, 1), mate = new_vreg(c, 1),
+            r = new_vreg(c, 1);
+   if (c->group_k_reg < 0)
+      c->group_k_reg = new_vreg(c, 1);
+   c->const_used[o->group_k] = 1;
+   struct sgx_ref kd[4] = {vref(c->group_k_reg, 0)},
+                  ks[1][4] = {{ref(SGX_F_U, o->group_k)}};
+   emit_runs(c, SGX_OP_MOV, 1, kd, 1, ks, &NOF, 0);
+   unsigned a = emit_instance_key(c);
+   emit_bw(c, SGX_OP_SHL, vref(t, 0), vref(a, 0), ref(SGX_F_K, 2), false);
+   emit_ima32(c, vref(own, 0), vref(t, 0), ref(SGX_F_K, 1),
+              vref(c->group_k_reg, 0), 0);
+   emit_bw(c, SGX_OP_XOR, vref(t, 0), vref(a, 0), ref(SGX_F_K, 1), false);
+   emit_bw(c, SGX_OP_SHL, vref(t, 0), vref(t, 0), ref(SGX_F_K, 2), false);
+   emit_ima32(c, vref(mate, 0), vref(t, 0), ref(SGX_F_K, 1),
+              vref(c->group_k_reg, 0), 0);
+   struct sgx_ref rd[4] = {vref(r, 0)}, rs[1][4] = {{token}};
+   emit_runs(c, SGX_OP_MOV, 1, rd, 1, rs, &NOF, 0);
+   group_guard(c);
+   struct sgx_ins *st = ins_alloc(c, SGX_INS_ALU, SGX_OP_ST);
+   st->nops = 3;
+   st->ndst = 0;
+   st->pred = 5;
+   st->op[0] = vref(own, 0);
+   st->op[1] = ref(SGX_F_IMM, 0);
+   st->op[2] = vref(r, 0);
+   emit(c, st);
+   struct sgx_ins *ld = ins_alloc(c, SGX_INS_ALU, SGX_OP_LD);
+   ld->nops = 3;
+   ld->pred = 5;
+   ld->op[0] = vref(r, 0);
+   ld->op[1] = vref(mate, 0);
+   ld->op[2] = ref(SGX_F_IMM, 0);
+   emit(c, ld);
+   struct sgx_ins *wdf = ins_alloc(c, SGX_INS_ALU, SGX_OP_WDF);
+   wdf->ndst = 0;
+   emit(c, wdf);
+   list_for_each_entry_from (struct sgx_ins, i, last->next, &c->ins, link)
+      i->noskip = true;
+   return vref(r, 0);
+}
+
+static bool
+debug_slot_mode(struct sgx_ctx *c)
+{
+   const char *g = getenv("SGX_COMPILER_GREG");
+   return sgx_debug(c, SGX_DBG_G17_COLOR) && g && !strcmp(g, "slot") &&
+          c->opts->group_k;
+}
+
+static void
+emit_xfb(struct sgx_ctx *c, unsigned slot, unsigned wmask, unsigned comp0,
+         nir_legacy_src *ls)
+{
+   const struct sgx_compile_options *o = c->opts;
+   struct sgx_ref base[SGX_MAX_XFB_BUFFERS];
+   bool have[SGX_MAX_XFB_BUFFERS] = {false};
+
+   for (unsigned i = 0; i < o->xfb_n; i++) {
+      const struct sgx_xfb_out *x = &o->xfb[i];
+      unsigned k = x->at % 4, b = x->buffer;
+
+      if (x->at / 4 != slot || !(wmask & (1u << k)) ||
+          b >= SGX_MAX_XFB_BUFFERS)
+         continue;
+      if (!have[b]) {
+         c->const_used[o->xfb_k + b] = 1;
+         base[b] = vref(new_vreg(c, 1), 0);
+         emit_ima32(c, base[b], ref(SGX_F_PA, o->xfb_slot_pa),
+                    ref(SGX_F_K, o->xfb_stride[b] * 4u),
+                    ref(SGX_F_U, o->xfb_k + b), 0);
+         have[b] = true;
+      }
+      struct sgx_ref d[4] = {vref(new_vreg(c, 1), 0)};
+      struct sgx_ref ss[1][4] = {
+         {debug_slot_mode(c) ? debug_slot(c, src_comp(c, ls, k - comp0))
+          : sgx_debug(c, SGX_DBG_G17_COLOR) ? debug_greg(c)
+                                             : src_comp(c, ls, k - comp0)}};
+      emit_runs(c, SGX_OP_MOV, 1, d, 1, ss, &NOF, 0);
+      struct sgx_ins *st = ins_alloc(c, SGX_INS_ALU, SGX_OP_ST);
+      st->nops = 3;
+      st->ndst = 0;
+      st->op[0] = base[b];
+      st->op[1] = ref(SGX_F_IMM, x->dword);
+      st->op[2] = d[0];
+      emit(c, st);
+   }
+}
+
+/* ------------------------------------------------------------------------
+ * Varyings in memory (sgx_varying.mem, docs/GL3.md "Varyings past the ten
+ * sets"): the vertex program stores them at its record, the fragment one
+ * loads the provoking vertex's and, smooth, corners A's and B's, and mixes
+ * them by sgx_ov's weights. Records hold 32-bit words. */
+
+/* the instructions emitted after mark, moved to the program's start */
+static void
+move_to_entry(struct sgx_ctx *c, struct list_head *mark)
+{
+   struct list_head *first = mark->next, *last = c->ins.prev, *h;
+
+   if (first == &c->ins)
+      return;
+   mark->next = &c->ins;
+   c->ins.prev = mark;
+   h = c->ins.next;
+   c->ins.next = first;
+   first->prev = &c->ins;
+   last->next = h;
+   h->prev = last;
+}
+
+/* vertex: this vertex's record address - 4 and sgx_ov, at entry */
+static void
+emit_spill_vs_entry(struct sgx_ctx *c)
+{
+   const struct sgx_compile_options *o = c->opts;
+   struct sgx_ref a = vref(new_vreg(c, 1), 0);
+
+   c->spill_base = new_vreg(c, 1);
+   c->const_used[o->spill_k] = 1;
+   emit_ima32(c, a, ref(SGX_F_PA, o->spill_slot_pa),
+              ref(SGX_F_K, c->vary->mem_dwords * 4), ref(SGX_F_U, o->spill_k),
+              0);
+   emit_isub(c, vref(c->spill_base, 0), a, ref(SGX_F_K, 4));
+   if (c->spill_ov_out >= 0) {
+      struct sgx_ref d[4], ss[1][4];
+      for (unsigned j = 0; j < 4; j++) {
+         d[j] = ref(SGX_F_O, c->spill_ov_out + j);
+         ss[0][j] = ref(SGX_F_PA, o->spill_slot_pa + 1 + j);
+      }
+      emit_runs(c, SGX_OP_MOV, 7, d, 1, ss, &NOF, 0);
+   }
+}
+
+/* fragment: the provoking record's address - 4 (floor(sgx_ov.x + 0.5)) and
+ * corners A's and B's, at entry */
+static bool
+spill_fs_entry(struct sgx_ctx *c)
+{
+   const struct sgx_compile_options *o = c->opts;
+   int ov = c->in_reg[SGX_SPILL_OV_AT];
+
+   if (c->spill_base >= 0)
+      return true;
+   if (ov < 0 || !o->spill_k) {
+      sgx_fail(c, "a varying in memory without sgx_ov");
+      return false;
+   }
+   struct list_head *mark = c->ins.prev;
+   struct sgx_ref t = vref(new_vreg(c, 1), 0), f = vref(new_vreg(c, 1), 0),
+                  p = vref(new_vreg(c, 1), 0), a = vref(new_vreg(c, 1), 0);
+   struct fieldset fl = {2, {{SGX_FLD_SCALE, 1}, {SGX_FLD_RND, 1}}};
+
+   c->spill_base = new_vreg(c, 1);
+   c->spill_a = new_vreg(c, 1);
+   c->spill_b = new_vreg(c, 1);
+   for (unsigned k = 0; k < 3; k++)
+      c->const_used[o->spill_k + k] = 1;
+   emit_fmad(c, t, ref(SGX_F_PA, ov), cref(52), ref(SGX_F_K, 0x3f000000));
+   emit_pck(c, SGX_OP_PCK_F32_F32, f, t, ref(SGX_F_IMM, 0), &fl);
+   emit_f2u_abs(c, p, f);
+   emit_ima32(c, a, p, ref(SGX_F_K, c->vary->mem_dwords * 4),
+              ref(SGX_F_U, o->spill_k), 0);
+   emit_isub(c, vref(c->spill_base, 0), a, ref(SGX_F_K, 4));
+   emit_ima32(c, vref(c->spill_a, 0), vref(c->spill_base, 0), ref(SGX_F_K, 1),
+              ref(SGX_F_U, o->spill_k + 1), 0);
+   emit_ima32(c, vref(c->spill_b, 0), vref(c->spill_base, 0), ref(SGX_F_K, 1),
+              ref(SGX_F_U, o->spill_k + 2), 0);
+   move_to_entry(c, mark);
+   return true;
+}
+
+static void
+emit_spill_ld(struct sgx_ctx *c, struct sgx_ref d, int base, unsigned dw)
+{
+   struct sgx_ins *ld = ins_alloc(c, SGX_INS_ALU, SGX_OP_LD);
+   ld->nops = 3;
+   ld->op[0] = d;
+   ld->op[1] = vref(base, 0);
+   ld->op[2] = ref(SGX_F_IMM, dw);
+   emit(c, ld);
+}
+
+/* fragment: a load of a varying in memory: vP + b0 (vA - vP) + b1 (vB -
+ * vP), or vP flat */
+static void
+emit_spill_load(struct sgx_ctx *c, nir_intrinsic_instr *in, unsigned at,
+                struct sgx_val *v)
+{
+   unsigned nc = in->def.num_components;
+   int ov = c->in_reg[SGX_SPILL_OV_AT];
+
+   if (in->def.bit_size != 32 || at + nc > SGX_SPILL_OV_AT) {
+      sgx_fail(c, "varying load from memory");
+      return;
+   }
+   for (unsigned j = 0; j < nc; j++) {
+      if (c->spill_dw[at + j] < 0) {
+         sgx_fail(c, "a varying partly in memory");
+         return;
+      }
+   }
+   if (!spill_fs_entry(c))
+      return;
+   bool smooth = false;
+   for (unsigned j = 0; j < nc; j++)
+      smooth |= !c->spill_flat[at + j];
+   unsigned lp = new_vreg(c, nc), la = smooth ? new_vreg(c, nc) : 0,
+            lb = smooth ? new_vreg(c, nc) : 0;
+   for (unsigned j = 0; j < nc; j++) {
+      unsigned dw = c->spill_dw[at + j];
+      emit_spill_ld(c, vref(lp, j), c->spill_base, dw);
+      if (c->spill_flat[at + j])
+         continue;
+      emit_spill_ld(c, vref(la, j), c->spill_a, dw);
+      emit_spill_ld(c, vref(lb, j), c->spill_b, dw);
+   }
+   struct sgx_ins *w = ins_alloc(c, SGX_INS_ALU, SGX_OP_WDF);
+   w->ndst = 0;
+   emit(c, w);
+   v->kind = VAL_V;
+   v->n = lp;
+   v->comp = 0;
+   if (!smooth)
+      return;
+   unsigned r = new_vreg(c, nc);
+   for (unsigned j = 0; j < nc; j++) {
+      struct sgx_ref vp = vref(lp, j), np = vp;
+      np.neg = 1;
+      if (c->spill_flat[at + j]) {
+         struct sgx_ref d[4] = {vref(r, j)}, ss[1][4] = {{vp}};
+         emit_runs(c, SGX_OP_MOV, 1, d, 1, ss, &NOF, 0);
+         continue;
+      }
+      struct sgx_ref da = vref(new_vreg(c, 1), 0), db = vref(new_vreg(c, 1), 0),
+                     t = vref(new_vreg(c, 1), 0);
+      emit_fmad(c, da, vref(la, j), cref(52), np);
+      emit_fmad(c, db, vref(lb, j), cref(52), np);
+      emit_fmad(c, t, ref(SGX_F_PA, ov + 1), da, vp);
+      emit_fmad(c, vref(r, j), ref(SGX_F_PA, ov + 2), db, t);
+   }
+   v->n = r;
+}
+
+/* p0 = (the slot address is 0): the memory ops that follow are (!p0) */
+static void
+group_guard(struct sgx_ctx *c)
+{
+   struct sgx_ref k = vref(c->group_k_reg, 0);
+   emit_test(c, 0, k, k, 0x30, 20);
+}
+
+/* the instance's slot and its group's first (group_own, group_base): made
+ * once, at the program's start, where every instance clears its own slot,
+ * the invalid ones too, so those read 0 */
+static void
+group_slots(struct sgx_ctx *c)
+{
+   const struct sgx_compile_options *o = c->opts;
+
+   if (c->group_own >= 0)
+      return;
+   struct list_head *last = c->ins.prev;
+   unsigned s = new_vreg(c, 1), q = new_vreg(c, 1), z = new_vreg(c, 1);
+   c->group_own = new_vreg(c, 1);
+   c->group_base = new_vreg(c, 1);
+   c->group_k_reg = new_vreg(c, 1);
+   c->const_used[o->group_k] = 1;
+   struct sgx_ref kd[4] = {vref(c->group_k_reg, 0)},
+                  ks[1][4] = {{ref(SGX_F_U, o->group_k)}};
+   emit_runs(c, SGX_OP_MOV, 1, kd, 1, ks, &NOF, 0);
+   emit_bw(c, SGX_OP_SHL, vref(s, 0), vref(emit_instance_key(c), 0),
+           ref(SGX_F_K, 2), false);
+   emit_bw(c, SGX_OP_AND, vref(q, 0), vref(s, 0), ref(SGX_F_K, ~15u),
+           false);
+   emit_ima32(c, vref(c->group_own, 0), vref(s, 0), ref(SGX_F_K, 1),
+              vref(c->group_k_reg, 0), 0);
+   emit_ima32(c, vref(c->group_base, 0), vref(q, 0), ref(SGX_F_K, 1),
+              vref(c->group_k_reg, 0), 0);
+   struct sgx_ref zd[4] = {vref(z, 0)}, zs[1][4] = {{ref(SGX_F_K, 0)}};
+   emit_runs(c, SGX_OP_MOV, 1, zd, 1, zs, &NOF, 0);
+   group_guard(c);
+   struct sgx_ins *st = ins_alloc(c, SGX_INS_ALU, SGX_OP_ST);
+   st->nops = 3;
+   st->ndst = 0;
+   st->pred = 5;
+   st->op[0] = vref(c->group_own, 0);
+   st->op[1] = ref(SGX_F_IMM, 0);
+   st->op[2] = vref(z, 0);
+   emit(c, st);
+   /* to the program's start, in order, all on invalid instances too */
+   struct list_head moved;
+   list_inithead(&moved);
+   while (c->ins.prev != last) {
+      struct sgx_ins *i = list_last_entry(&c->ins, struct sgx_ins, link);
+      i->noskip = true;
+      list_del(&i->link);
+      list_add(&i->link, &moved);
+   }
+   list_splice(&moved, &c->ins);
+}
+
+/* Whether any of the instance's group of four has its flag (0 / ~0) set:
+ * one instance decides each branch for its group (ISA.md "A divergent
+ * branch"), so a loop whose instances leave at different trips runs on this
+ * (sgx_nir.c quad_loop). Each instance has a dword at group_k's address +
+ * 4 * its key (emit_instance_key), and its group's four are the aligned four
+ * (ISA.md "Special registers"); the masks keep every access inside the
+ * slots. Vertex programs only (#279). At entry every instance clears its own, the invalid ones too,
+ * so those read 0; each vote stores the flag of the valid ones and reads the
+ * four with skipinv clear, so whichever instance decides has them. With no
+ * slots (the address 0) nothing is stored or loaded and the vote is the
+ * instance's own flag: the plain break.
+ *
+ * The instance that decides the group's branches decides this one too: while
+ * its own flag is set the answer is yes for all four, so they branch past the
+ * memory. It tests a copy that only the valid instances make (skipinv) over a
+ * 0 that all make, so a helper or discarded instance that decides reads 0 and
+ * takes the memory vote. The copy and the test are noskip from the start, so
+ * mark_helpers leaves the flag's own instructions skipinv. A loop whose four
+ * run alike then shares flags once, when it ends */
+static unsigned new_label(struct sgx_ctx *c);
+static void emit_label(struct sgx_ctx *c, unsigned l);
+static void emit_br(struct sgx_ctx *c, unsigned l, unsigned pred);
+
+static void
+emit_quad_vote_any(struct sgx_ctx *c, nir_intrinsic_instr *in,
+                   struct sgx_val *v)
+{
+   const struct sgx_compile_options *o = c->opts;
+   if (!o->group_k) {
+      sgx_fail(c, "quad vote without the instance slots");
+      return;
+   }
+   group_slots(c);
+   nir_legacy_src ls = nir_legacy_chase_src(&in->src[0]);
+   unsigned w = new_vreg(c, 4), t = new_vreg(c, 2), d = new_vreg(c, 1);
+   struct sgx_ref f[4] = {vref(w, 0)};
+   struct sgx_ref fs[1][4] = {{src_comp(c, &ls, 0)}};
+   emit_runs(c, SGX_OP_MOV, 1, f, 1, fs, &NOF, 0);
+   int skip = -1;
+   if (!sgx_debug(c, SGX_DBG_NO_VOTE_SKIP)) {
+      unsigned own = new_vreg(c, 1);
+      struct sgx_ref dd[4] = {vref(d, 0)}, ds[1][4] = {{ref(SGX_F_K, ~0u)}};
+      struct sgx_ref od[4] = {vref(own, 0)}, oz[1][4] = {{ref(SGX_F_K, 0)}};
+      emit_runs(c, SGX_OP_MOV, 1, dd, 1, ds, &NOF, 0);
+      emit_runs(c, SGX_OP_MOV, 1, od, 1, oz, &NOF, 0);
+      list_last_entry(&c->ins, struct sgx_ins, link)->noskip = true;
+      emit_runs(c, SGX_OP_MOV, 1, od, 1, fs, &NOF, 0);
+      skip = new_label(c);
+      emit_test(c, 0, od[0], od[0], 0x30, 20)->noskip = true;
+      emit_br(c, skip, 5);
+   }
+   struct list_head *last = c->ins.prev;
+   group_guard(c);
+   struct sgx_ins *st = ins_alloc(c, SGX_INS_ALU, SGX_OP_ST);
+   st->nops = 3;
+   st->ndst = 0;
+   st->pred = 5;
+   st->op[0] = vref(c->group_own, 0);
+   st->op[1] = ref(SGX_F_IMM, 0);
+   st->op[2] = f[0];
+   emit(c, st);
+   /* without the slots: the own flag (w0), the rest 0 */
+   for (unsigned j = 1; j < 4; j++) {
+      struct sgx_ref zd[4] = {vref(w, j)}, zs[1][4] = {{ref(SGX_F_K, 0)}};
+      emit_runs(c, SGX_OP_MOV, 1, zd, 1, zs, &NOF, 0);
+   }
+   for (unsigned j = 0; j < 4; j++) {
+      struct sgx_ins *ld = ins_alloc(c, SGX_INS_ALU, SGX_OP_LD);
+      ld->nops = 3;
+      ld->pred = 5;
+      ld->op[0] = vref(w, j);
+      ld->op[1] = vref(c->group_base, 0);
+      ld->op[2] = ref(SGX_F_IMM, j);
+      emit(c, ld);
+   }
+   struct sgx_ins *wdf = ins_alloc(c, SGX_INS_ALU, SGX_OP_WDF);
+   wdf->ndst = 0;
+   emit(c, wdf);
+   emit_bw(c, SGX_OP_OR, vref(t, 0), vref(w, 0), vref(w, 1), false);
+   emit_bw(c, SGX_OP_OR, vref(t, 1), vref(w, 2), vref(w, 3), false);
+   emit_bw(c, SGX_OP_OR, vref(d, 0), vref(t, 0), vref(t, 1), false);
+   /* (but the store: only the valid instances' flags count) */
+   list_for_each_entry_from (struct sgx_ins, i, last->next, &c->ins, link)
+      i->noskip = i->form != SGX_OP_ST;
+   if (skip >= 0)
+      emit_label(c, skip);
+   v->kind = VAL_V;
+   v->n = d;
+   v->comp = 0;
+}
+
+/* v as instance j of the instance's group of four has it (quad_broadcast,
+ * j a constant): each stores its own in its slot and loads the group's j-th,
+ * with skipinv clear so the invalid ones read the same.  A vertex program's
+ * sample with its state in temporaries reads one instance's state for the
+ * group (sgx_program.c lower_tex_array), so its group's four states are
+ * made known to all four.  With no slots, the instance's own value */
+static void
+emit_quad_broadcast(struct sgx_ctx *c, nir_intrinsic_instr *in,
+                    struct sgx_val *v)
+{
+   if (!nir_src_is_const(in->src[1]) || in->def.num_components != 1 ||
+       in->def.bit_size != 32) {
+      sgx_fail(c, "quad broadcast of other than a 32-bit scalar");
+      return;
+   }
+   unsigned j = nir_src_as_uint(in->src[1]) & 3;
+   nir_legacy_src ls = nir_legacy_chase_src(&in->src[0]);
+   unsigned d = new_vreg(c, 1);
+   struct sgx_ref dd[4] = {vref(d, 0)}, ds[1][4] = {{src_comp(c, &ls, 0)}};
+   emit_runs(c, SGX_OP_MOV, 1, dd, 1, ds, &NOF, 0);
+   v->kind = VAL_V;
+   v->n = d;
+   v->comp = 0;
+   if (!c->opts->group_k)
+      return;
+   group_slots(c);
+   struct list_head *last = c->ins.prev;
+   group_guard(c);
+   struct sgx_ins *st = ins_alloc(c, SGX_INS_ALU, SGX_OP_ST);
+   st->nops = 3;
+   st->ndst = 0;
+   st->pred = 5;
+   st->op[0] = vref(c->group_own, 0);
+   st->op[1] = ref(SGX_F_IMM, 0);
+   st->op[2] = vref(d, 0);
+   emit(c, st);
+   struct sgx_ins *ld = ins_alloc(c, SGX_INS_ALU, SGX_OP_LD);
+   ld->nops = 3;
+   ld->pred = 5;
+   ld->op[0] = vref(d, 0);
+   ld->op[1] = vref(c->group_base, 0);
+   ld->op[2] = ref(SGX_F_IMM, j);
+   emit(c, ld);
+   struct sgx_ins *wdf = ins_alloc(c, SGX_INS_ALU, SGX_OP_WDF);
+   wdf->ndst = 0;
+   emit(c, wdf);
+   /* (but the store: only the valid instances' values count) */
+   list_for_each_entry_from (struct sgx_ins, i, last->next, &c->ins, link)
+      i->noskip = i->form != SGX_OP_ST;
+}
+
 static void
 emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
 {
@@ -3291,7 +3994,7 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
                                  : nir_legacy_chase_dest(val);
          /* (only when it really wrote the register: a texture's unpack and
           * the aliasing paths leave the value somewhere of its own, dEQP
-          * random all_features.5's texture2DProj colour) */
+          * random all_features.5's texture2DProj color) */
          if (!ld.is_ssa && c->vals[val->index].kind == VAL_NONE)
             return;
       }
@@ -3422,6 +4125,11 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
       unsigned slot = nir_intrinsic_io_semantics(in).location +
                       (o >= 0x10000 ? (uint32_t)uif(o) : o);
       unsigned at = slot * 4 + nir_intrinsic_component(in);
+      if (c->stage == MESA_SHADER_FRAGMENT && at < SGX_SPILL_OV_AT &&
+          c->spill_dw[at] >= 0) {
+         emit_spill_load(c, in, at, v);
+         return;
+      }
       int r = at < ARRAY_SIZE(c->in_reg) ? c->in_reg[at] : -1;
       for (unsigned j = 1; j < in->def.num_components; j++)
          if (r >= 0 && (at + j >= ARRAY_SIZE(c->in_reg) ||
@@ -3437,8 +4145,13 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
          vtx_unpack(c, in, r, c->opts->vtx_fmt[r / 4]);
          return;
       }
+      bool isgn = false;
+      bool ifloat = c->stage == MESA_SHADER_FRAGMENT &&
+                    sgx_int_as_float(c->nir,
+                                     nir_intrinsic_io_semantics(in).location,
+                                     &isgn);
       if (r & SGX_IN_U8) {
-         colour_unpack(c, in, r & ~SGX_IN_U8);
+         color_unpack(c, in, r & ~SGX_IN_U8);
          return;
       }
       if (c->stage == MESA_SHADER_FRAGMENT && c->in_hi[at] >= 0) {
@@ -3463,11 +4176,26 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
             hr[j].h16 = 1;
          }
          set_refs(c, &in->def, hr, in->def.num_components);
+      } else if (ifloat) {
+         /* the F32 dword holds the whole number exactly: convert once,
+          * before any integer ALU reads it */
+         unsigned w = new_vreg(c, in->def.num_components);
+         for (unsigned j = 0; j < in->def.num_components; j++)
+            emit_f2i(c, vref(w, j), ref(SGX_F_PA, r + j), isgn);
+         v->kind = VAL_V;
+         v->n = w;
+         v->comp = 0;
       }
       return;
    }
    case nir_intrinsic_load_front_face:
       front_face(c, v, &in->def);
+      return;
+   case nir_intrinsic_quad_vote_any:
+      emit_quad_vote_any(c, in, v);
+      return;
+   case nir_intrinsic_quad_broadcast:
+      emit_quad_broadcast(c, in, v);
       return;
    case nir_intrinsic_load_ubo:
       emit_load_ubo(c, in, v);
@@ -3513,9 +4241,9 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
             return;
          }
          c->has_color = true;
-         if (in->src[0].ssa == c->colour_end &&
-             (c->has_colour_raw || c->colour_k >= 0)) {
-            c->has_colour_packed = !c->has_colour_raw;
+         if (in->src[0].ssa == c->color_end &&
+             (c->has_color_raw || c->color_k >= 0)) {
+            c->has_color_packed = !c->has_color_raw;
             return;
          }
          nir_legacy_src ls = nir_legacy_chase_src(&in->src[0]);
@@ -3528,6 +4256,28 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
       /* per component: a varying the fragment shader doesn't read, or the
        * linker's default point size, has no register */
       nir_legacy_src ls = nir_legacy_chase_src(&in->src[0]);
+      if (c->opts->xfb_n)
+         emit_xfb(c, slot, wmask, nir_intrinsic_component(in), &ls);
+      /* a varying in memory: its words to the vertex's record */
+      for (unsigned k = 0;
+           c->stage == MESA_SHADER_VERTEX && c->spill_base >= 0 && k < 4;
+           k++) {
+         int dw = slot * 4 + k < SGX_SPILL_OV_AT ? c->spill_dw[slot * 4 + k]
+                                                 : -1;
+         if (!(wmask & (1u << k)) || dw < 0)
+            continue;
+         struct sgx_ref d[4] = {vref(new_vreg(c, 1), 0)};
+         struct sgx_ref ss[1][4] = {
+            {src_comp(c, &ls, k - nir_intrinsic_component(in))}};
+         emit_runs(c, SGX_OP_MOV, 1, d, 1, ss, &NOF, 0);
+         struct sgx_ins *st = ins_alloc(c, SGX_INS_ALU, SGX_OP_ST);
+         st->nops = 3;
+         st->ndst = 0;
+         st->op[0] = vref(c->spill_base, 0);
+         st->op[1] = ref(SGX_F_IMM, dw);
+         st->op[2] = d[0];
+         emit(c, st);
+      }
       struct sgx_ref d[4], ss[1][4];
       unsigned m = 0;
       if (slot == VARYING_SLOT_CLIP_DIST0 || slot == VARYING_SLOT_CLIP_DIST1) {
@@ -3557,10 +4307,15 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
             emit_runs(c, SGX_OP_MOV, 1, dd, 1, ks, &NOF, 0);
          } else {
             struct sgx_ref ts[3][4] = {{x}, {x}, {ref(SGX_F_K, max)}};
-            emit_runs(c, SGX_OP_FMINMAX, 1, dd, 3, ts, &NOF, 0);
+            emit_clamp(c, 1, dd, ts);
          }
          return;
       }
+      bool vsgn = false, vnarrow = false;
+      bool ifloat = c->stage == MESA_SHADER_VERTEX &&
+                    sgx_int_as_float_ex(c->nir,
+                                     nir_intrinsic_io_semantics(in).location,
+                                     &vsgn, &vnarrow);
       for (unsigned k = 0; k < 4; k++) {
          d[k] = ss[0][k] = ref(SGX_F_C, 48);
          int r = slot * 4 + k < ARRAY_SIZE(c->out_reg)
@@ -3577,6 +4332,23 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
             emit_pck(c, SGX_OP_PCK_F32_U16, ref(SGX_F_O, h), half16(x, true),
                      ref(SGX_F_IMM, 0), &NOF);
             continue;
+         }
+         if (ifloat) {
+            /* transform feedback above captured the original integer: only
+             * the iterated o register carries the exact F32 conversion, and
+             * a lowp/mediump value is its low 16 bits even after a wider
+             * product (dEQP's mediump_mul_vertex) */
+            struct sgx_ref f = vref(new_vreg(c, 1), 0);
+            /* a highp unsigned fragment output reads the raw bits: a float
+             * bitcast computed with integer ALU (unpackHalf2x16) then keeps
+             * its high 16 bits instead of the lowp/mediump narrow path */
+            if (vnarrow && !(c->vary && sgx_varying_bits(
+                                c->vary,
+                                nir_intrinsic_io_semantics(in).location)))
+               emit_i2f_narrow(c, f, x, vsgn);
+            else
+               emit_i2f(c, f, x, vsgn);
+            x = f;
          }
          d[k] = ref(SGX_F_O, r);
          ss[0][k] = x;
@@ -3726,7 +4498,7 @@ is_input_load(struct sgx_ctx *c, nir_def *d)
 static unsigned
 iter_reg(const struct sgx_iter *it)
 {
-   return it->colour ? (SGX_IN_U8 | 4 * it->pa)
+   return it->color ? (SGX_IN_U8 | 4 * it->pa)
           : it->f16  ? (SGX_IN_HALF | 2 * it->pa)
                      : it->pa;
 }
@@ -3736,7 +4508,7 @@ static unsigned
 iter_regs(const struct sgx_iter *it)
 {
    return it->sample   ? (it->f16 ? 2 : 1)
-          : it->colour ? 1
+          : it->color ? 1
           : it->f16    ? (it->comps + 1) / 2
                        : it->comps;
 }
@@ -3798,8 +4570,14 @@ sample_only_load(struct sgx_ctx *c, nir_intrinsic_instr *ld, unsigned comps)
          return false;
       nir_tex_instr *t = nir_instr_as_tex(ui);
       int ci = nir_tex_instr_src_index(t, nir_tex_src_coord);
-      /* (a sample with its state in temporaries is dependent: emit_tex) */
-      if (t->op != nir_texop_tex || (t->backend_flags & SGX_TEX_PLANAR) ||
+      /* (a sample with its state in temporaries is dependent: emit_tex; so
+       * is one whose texel feeds a derivative, and so is a compare, the PDS
+       * having no .pcf: its coordinate is read from the registers the plain
+       * iteration fills) */
+      if (t->op != nir_texop_tex ||
+          (t->backend_flags & (SGX_TEX_PCF | SGX_TEX_DERIV)) ||
+          ((t->backend_flags & SGX_TEX_PLANAR) && !n16_pds(c, t)) ||
+          nir_tex_instr_src_index(t, nir_tex_src_comparator) >= 0 ||
           nir_tex_instr_src_index(t, nir_tex_src_texture_handle) >= 0 ||
           ci < 0 || u != &t->src[ci].src ||
           nir_tex_instr_src_index(t, nir_tex_src_bias) >= 0 ||
@@ -3835,6 +4613,12 @@ drop_sample_only_iters(struct sgx_ctx *c, nir_function_impl *impl)
       unsigned regs = iter_regs(it);
       /* (a flat set isn't one: the PDS would interpolate its coordinate) */
       if (it->sample || it->pointcoord || it->flat || it->set >= SGX_MAX_SETS) {
+         n++;
+         continue;
+      }
+      /* (sgx_ov's set: read past NIR, by the loads from memory) */
+      int ovr = c->in_reg[SGX_SPILL_OV_AT];
+      if (ovr >= 0 && (unsigned)ovr >= it->pa && (unsigned)ovr < it->pa + regs) {
          n++;
          continue;
       }
@@ -3978,7 +4762,7 @@ interleave_samples(struct sgx_ctx *c)
             for (unsigned k = 0; k < c->n_samples && !busy; k++)
                busy |= !c->samples[k]->dependent &&
                        c->samples[k]->coord_pa == (int)pi->pa;
-            if (pi->sample || pi->pointcoord || pi->colour ||
+            if (pi->sample || pi->pointcoord || pi->color ||
                 pi->set >= SGX_MAX_SETS || pi->f16 != (bool)f16 || busy)
                continue;
             partner[s] = p;
@@ -4042,8 +4826,8 @@ interleave_samples(struct sgx_ctx *c)
       c->iters[k] = old[order[k]];
       c->iters[k].pa = map[old[order[k]].pa];
    }
-   if (c->colour_pa < c->n_pa_inputs)
-      c->colour_pa = map[c->colour_pa];
+   if (c->color_pa < c->n_pa_inputs)
+      c->color_pa = map[c->color_pa];
    if (c->depth_pa < c->n_pa_inputs)
       c->depth_pa = map[c->depth_pa];
 }
@@ -4077,8 +4861,11 @@ find_projected(struct sgx_ctx *c, nir_function_impl *impl)
          nir_tex_instr *tex = nir_instr_as_tex(instr);
          int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
          int pi = nir_tex_instr_src_index(tex, nir_tex_src_projector);
+         /* (a compare is the program's sample, emit_tex: its coordinate's
+          * movs must stay in the program) */
          if (ci < 0 || pi < 0 || tex->coord_components != 2 ||
-             tex->op != nir_texop_tex ||
+             tex->op != nir_texop_tex || (tex->backend_flags & SGX_TEX_PCF) ||
+             nir_tex_instr_src_index(tex, nir_tex_src_comparator) >= 0 ||
              nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) >= 0 ||
              nir_tex_instr_src_index(tex, nir_tex_src_bias) >= 0)
             continue;
@@ -4477,7 +5264,7 @@ emit_cf_list(struct sgx_ctx *c, struct exec_list *list,
  * textures: a USP sample block; the finalizer writes the smp code */
 
 /* the texel of sample s (raw: its RGBA8 register, or F16 pairs), as tex's
- * value: unpacked, or the colour's bytes as they are */
+ * value: unpacked, or the color's bytes as they are */
 static void
 emit_texel(struct sgx_ctx *c, nir_tex_instr *tex, struct sgx_sample *s,
            struct sgx_ref raw)
@@ -4485,18 +5272,65 @@ emit_texel(struct sgx_ctx *c, nir_tex_instr *tex, struct sgx_sample *s,
    /* the byte holding channel k (zyxw for a unit in tex_bgra) */
    bool bgra = c->opts->tex_bgra >> s->sampler & 1;
 #define TEXEL_LANE(k) (bgra && !((k) & 1) ? 2 - (k) : (k))
-   if (tex == c->colour_tex && !s->dependent) {
-      /* the colour is this texel: emit_color moves its bytes, so neither the
+   if (tex == c->color_tex && !s->dependent) {
+      /* the color is this texel: emit_color moves its bytes, so neither the
        * unpack nor the conversions to the store are emitted */
-      c->has_colour_raw = true;
-      c->colour_raw = raw;
-      c->colour_raw_bgra = bgra;
-      for (nir_def *d = &tex->def; d != c->colour_end;) {
+      c->has_color_raw = true;
+      c->color_raw = raw;
+      c->color_raw_bgra = bgra;
+      for (nir_def *d = &tex->def; d != c->color_end;) {
          nir_instr *u =
             nir_src_use_instr(list_first_entry(&d->uses, nir_src, use_link));
          _mesa_set_add(c->skip, u);
          d = &nir_instr_as_alu(u)->def;
       }
+      return;
+   }
+   if (raw_unit(c, s->sampler) && (c->opts->tex_srgb16 >> s->sampler & 1)) {
+      /* a plane of a decoded sRGB copy: two unorm16 halves, each to F32
+       * and scaled (sgx_lower_tex made the read 32-bit); a 16-bit norm
+       * copy's snorm16 halves sign-extended (sgx_lower_tex clamps -1) */
+      bool sn = c->opts->tex_n16_snorm >> s->sampler & 1;
+      struct sgx_ref r[4];
+      for (unsigned k = 0; k < 2; k++) {
+         struct sgx_ref t = vref(new_vreg(c, 1), 0);
+         r[k] = vref(new_vreg(c, 1), 0);
+         emit_pck(c, sn ? SGX_OP_PCK_F32_S16 : SGX_OP_PCK_F32_U16, t,
+                  half16(raw, k), ref(SGX_F_IMM, 0), &NOF);
+         emit_fmad(c, r[k], t,
+                   ref(SGX_F_K, sn ? 0x38000100   /* 1 / 32767 */
+                                   : 0x37800080), /* 1 / 65535 */
+                   ref(SGX_F_K, 0));
+      }
+      r[2] = r[0];
+      r[3] = r[1];
+      set_refs(c, &tex->def, r, 4);
+      return;
+   }
+   if (s->pcf) {
+      /* the compare's result: one F32 in the register, GL's sample being
+       * (r, 0, 0, 1) (the driver's lower_shadow_sample expands anything the
+       * view's swizzle says differently, before this) */
+      struct sgx_ref r[4] = {raw, ref(SGX_F_K, 0), ref(SGX_F_K, 0),
+                             ref(SGX_F_K, 0x3f800000)};
+
+      if (tex->def.bit_size == 16) {
+         /* (the F32 result to F16, as a raw unit's below) */
+         unsigned t = new_vreg16(c, 2);
+         struct sgx_ins *pk = ins_alloc(c, SGX_INS_ALU, SGX_OP_PCK_F16_F32);
+         pk->nops = 3;
+         pk->op[0] = href(t, 0);
+         pk->op[1] = raw;
+         pk->op[2] = raw;
+         emit(c, pk);
+         r[0] = href(t, 0);
+         for (unsigned k = 1; k < 4; k++) {
+            r[k].h16 = 1;
+            if (k == 3)
+               r[k].n = 0x3c00;
+         }
+      }
+      set_refs(c, &tex->def, r, 4);
       return;
    }
    if (raw_unit(c, s->sampler)) {
@@ -4640,9 +5474,12 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
       emit_texel(c, tex, ps, ref(SGX_F_PA, ps->pa));
       return;
    }
-   /* (a compare sample is the driver's to lower: nir_lower_tex_shadow) */
-   if (tex->is_shadow ||
-       nir_tex_instr_src_index(tex, nir_tex_src_comparator) >= 0) {
+   /* (a compare sample is the sampler's: smp .pcf, the driver's lower_shadow
+    * marking it SGX_TEX_PCF and its reference the coordinate's last
+    * component.  Anything else is the driver's to lower) */
+   if ((tex->is_shadow ||
+        nir_tex_instr_src_index(tex, nir_tex_src_comparator) >= 0) &&
+       !(tex->backend_flags & SGX_TEX_PCF)) {
       sgx_fail(c, "shadow sampler not lowered");
       return;
    }
@@ -4664,7 +5501,9 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
    s->coord_pa = -1;
    s->sampler = tex->texture_index;
    s->fetch = tex->backend_flags & SGX_TEX_FETCH;
-   bool planar = tex->backend_flags & SGX_TEX_PLANAR;
+   s->pcf = tex->backend_flags & SGX_TEX_PCF;
+   /* (a tex_n16_pds plane the PDS may make, as any plain read) */
+   bool planar = (tex->backend_flags & SGX_TEX_PLANAR) && !n16_pds(c, tex);
    s->plane = tex->backend_flags >> SGX_TEX_PLANE_SHIFT & 3;
    /* the texture state as a value of the program's (a 2D array layer's
     * address): a dependent sample whose state is in temporaries */
@@ -4678,6 +5517,16 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
     * iterates, no bias; the PDS then samples and leaves the texel in pa */
    nir_legacy_src ls = nir_legacy_chase_src(&tex->src[ci].src);
    unsigned ncoord = tex->coord_components;
+   /* a compare's reference: the coordinate's last component (TEX.md 15: the
+    * third of a 2-D sample, r10 for r8-r10), divided by a projector with
+    * the rest of it below */
+   int mi = s->pcf ? nir_tex_instr_src_index(tex, nir_tex_src_comparator) : -1;
+   if (s->pcf && mi < 0) {
+      sgx_fail(c, "compare sample without a reference");
+      return;
+   }
+   if (mi >= 0)
+      ncoord++;
    s->dependent = true;
    struct hash_entry *he = _mesa_hash_table_search(c->proj, tex);
    struct hash_entry *ss =
@@ -4685,8 +5534,13 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
                 : NULL;
    if (he && !ss)
       ss = _mesa_hash_table_search(c->sample_set, he->data);
-   if (planar || hi >= 0)
+   if (planar || hi >= 0 || (tex->backend_flags & SGX_TEX_DERIV))
       ss = he = NULL;
+   /* (a compare sample is the program's: the PDS has no .pcf) */
+   if (s->pcf) {
+      ss = he = NULL;
+      s->dependent = true;
+   }
    if (ss) {
       /* a set only samples read: no plain iteration (drop_sample_only_iters) */
       s->dependent = false;
@@ -4709,7 +5563,13 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
          sgx_fail(c, "projected read of a varying that isn't iterated");
          return;
       }
-   } else if (!vertex && bi < 0 && pi < 0 && !planar && !grad && hi < 0) {
+   } else if (!vertex && bi < 0 && pi < 0 && !planar && !grad && hi < 0 &&
+              !s->pcf && !(c->opts->sgx530 && s->dim == 3) &&
+              !(tex->backend_flags & SGX_TEX_DERIV) &&
+              !c->opts->no_pds_samples) {
+      /* (the SGX530's PDS hands a sample two coordinates: a cube or a
+       * volume is an smp; a compare is the program's, the PDS has no
+       * .pcf) */
       /* (a whole varying, or its first components; directly or through a
        * mov that takes its first components in order) */
       int pa = -1;
@@ -4747,15 +5607,15 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
    struct sgx_ref raw, st = {0};
    if (!s->dependent) {
       /* a texel read at mediump returns F16 (f16_samples); one that is the
-       * colour as it is keeps RGBA8 for the byte path */
+       * color as it is keeps RGBA8 for the byte path */
       s->f16_return = c->opts->f16_samples && tex->def.bit_size == 16 &&
                       !raw_unit(c, tex->texture_index) &&
-                      tex != c->colour_tex &&
+                      tex != c->color_tex &&
                       !sgx_debug(c, SGX_DBG_NO_F16_SAMPLES);
       struct sgx_iter *it = &c->iters[c->n_iters++];
       it->sample = true;
       it->proj = s->proj;
-      it->sampler = s->sampler;
+      it->sampler = s->sampler + (s->plane ? SGX_N16_PLANE1_UNIT : 0);
       it->set = s->set;
       it->comps = 0;
       it->f16 = s->f16_return;
@@ -4767,8 +5627,14 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
       /* the smp the finalizer writes: raw texel -> a temporary; coordinate
        * in consecutive registers of one bank */
       struct sgx_ref cr[4] = {0};
-      for (unsigned k = 0; k < ncoord; k++)
+      for (unsigned k = 0; k < tex->coord_components; k++)
          cr[k] = src_comp(c, &ls, k);
+      if (mi >= 0) {
+         /* the compare's reference, the coordinate's last component */
+         nir_legacy_src lm = nir_legacy_chase_src(&tex->src[mi].src);
+
+         cr[ncoord - 1] = src_comp(c, &lm, 0);
+      }
       if (pi >= 0) {
          /* projective: no smp bit for it, divide first */
          nir_legacy_src lp = nir_legacy_chase_src(&tex->src[pi].src);
@@ -4788,7 +5654,7 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
          for (unsigned k = 0; k < ncoord; k++)
             cr[k] = vref(t, k);
       }
-      bool h16 = pi < 0;
+      bool h16 = pi < 0 && !s->pcf;
       for (unsigned k = 0; k < ncoord; k++)
          h16 &= cr[k].h16;
       bool run = !cr[0].neg && !cr[0].abs && cr[0].file != SGX_F_K &&
@@ -4848,7 +5714,7 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
       s->f16_return = c->opts->f16_samples && c->opts->dep_f16_samples &&
                       tex->def.bit_size == 16 && hi < 0 &&
                       !raw_unit(c, tex->texture_index) &&
-                      tex != c->colour_tex && (rd & 3) && (rd & 12) &&
+                      tex != c->color_tex && (rd & 3) && (rd & 12) &&
                       !sgx_debug(c, SGX_DBG_NO_DEP_F16) &&
                       !sgx_debug(c, SGX_DBG_NO_F16_SAMPLES);
       if (s->f16_return) {
@@ -4914,13 +5780,28 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
       s->ins = i;
    }
    emit(c, i);
+   /* a cube map's fetch (the seamless filter's taps) with its level in a
+    * constant register reads other texels (on hardware: dEQP-GLES2 cube
+    * filtering at level 0): the level from a temporary */
+   bool lod_reg = (s->fetch || (tex->backend_flags & SGX_TEX_LOD_REG)) &&
+                  tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
+   /* the SGX545's dependent smp of a volume does not take a hardware
+    * constant in its LOD slot (textureLod(s, c, 0.0) reads level 1 there; the
+    * probe with a uniform LOD reads the right one): a constant explicit LOD
+    * on a 3D sample is materialized into a register instead.  A 2D one reads
+    * the right level from the constant, so it keeps it (one word less), as
+    * does a host-tiled core (the SGX530). */
+   bool lod_vol = s->lod == 2 && !c->opts->sgx530 &&
+                  tex->sampler_dim == GLSL_SAMPLER_DIM_3D;
+
    if (s->dependent && i->nops == 3 && i->op[2].file == SGX_F_K &&
-       hw_const(i->op[2].n) >= 0)
+       hw_const(i->op[2].n) >= 0 && !lod_reg && !lod_vol)
       i->op[2] = cref(hw_const(i->op[2].n));
    /* (the bias is an f32 source: a mediump one widens; gradients are four
     * registers of their own already) */
    if (s->dependent && i->nops == 3 && s->lod != 3 &&
-       (i->op[2].h16 || !slot_ok(SGX_OP_SMP, 3, &i->op[2]))) {
+       (i->op[2].h16 || !slot_ok(SGX_OP_SMP, 3, &i->op[2]) ||
+        (lod_reg && i->op[2].file != SGX_F_V))) {
       struct sgx_ref m = materialize(c, i, i->op[2], 1);
       i->op[2] = m;
       i->op[2].step = 0;
@@ -4940,17 +5821,17 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
 }
 
 /* ------------------------------------------------------------------------
- * fragment epilogue: colour to packed BGRA8, discard feedback */
+ * fragment epilogue: color to packed BGRA8, discard feedback */
 
 /* ------------------------------------------------------------------------
  * lowp in C10: a lowp vec4 expression over lowp
- * uniforms that only the colour reads runs in the colour classes on 10-bit
+ * uniforms that only the color reads runs in the color classes on 10-bit
  * fixed point (sop2, sop3, sopwm). Its leaves are the uniforms
  * as C10 (xyz in one SA slot, w in channel 0 of another). A value goes into
  * an internal register (pck.c10.c10 i, xyz, w [scale]) for sopwm (add, sub,
  * min, max), sop3l (mul, mix) and sop3 (x - y * z); rcp, log2 and exp2 run
  * channel by channel and floor is x - fract(x) through F16. The root writes
- * the U8 colour itself. */
+ * the U8 color itself. */
 
 static bool
 c10_leaf(struct sgx_ctx *c, nir_def *d)
@@ -5052,10 +5933,10 @@ c10_tree(struct sgx_ctx *c, nir_def *d, struct set *set)
    return true;
 }
 
-/* the colour's value as a C10 tree that nothing else reads */
-/* the fragment colour as a texel or a vec4 uniform as it is: a store of all
+/* the color's value as a C10 tree that nothing else reads */
+/* the fragment color as a texel or a vec4 uniform as it is: a store of all
  * four channels whose source is one, through value-preserving conversions
- * with no other uses. The texel is then written to the colour with byte
+ * with no other uses. The texel is then written to the color with byte
  * moves (emit_tex decides: a non-dependent sample only), the uniform from a
  * constant slot the driver packs to BGRA8 (driver_consts) */
 static bool
@@ -5071,7 +5952,7 @@ plain_vec4(const nir_alu_instr *a)
 }
 
 static void
-find_colour_source(struct sgx_ctx *c, nir_function_impl *impl)
+find_color_source(struct sgx_ctx *c, nir_function_impl *impl)
 {
    nir_intrinsic_instr *st = NULL;
    unsigned n = 0;
@@ -5101,8 +5982,8 @@ find_colour_source(struct sgx_ctx *c, nir_function_impl *impl)
          if (tex->op == nir_texop_tex && tex->def.num_components == 4 &&
              !raw_unit(c, tex->texture_index) &&
              !sgx_debug(c, SGX_DBG_NO_TEX_COLOR)) {
-            c->colour_end = end;
-            c->colour_tex = tex;
+            c->color_end = end;
+            c->color_tex = tex;
          }
          return;
       }
@@ -5121,8 +6002,8 @@ find_colour_source(struct sgx_ctx *c, nir_function_impl *impl)
          for (unsigned j = 0; j < 4; j++)
             if (c->const_fmt[k + j] == 3)
                return; /* (a C10 load emits its own conversion) */
-         c->colour_end = end;
-         c->colour_k = k;
+         c->color_end = end;
+         c->color_k = k;
          _mesa_set_add(c->skip, p);
          for (unsigned j = 0; j < nconv; j++)
             _mesa_set_add(c->skip, &conv[j]->instr);
@@ -5333,7 +6214,7 @@ c10_sop(struct sgx_ctx *c, unsigned form, struct sgx_ref dst,
    add(c, i);
 }
 
-/* d into dst (the colour, U8), or, with dst NONE, into a new internal
+/* d into dst (the color, U8), or, with dst NONE, into a new internal
  * register left on top of st->held */
 static void
 emit_c10(struct sgx_ctx *c, struct c10_state *st, nir_def *d,
@@ -5616,9 +6497,9 @@ reads_pa0(const struct sgx_ref *r)
    return r->file == SGX_F_PA && (r->h16 ? r->n / 2 : r->n) == 0;
 }
 
-/* gl_FragDepth clamped to [0, 1] into pa<depth_pa>, before the colour:
- * the colour may be written over an input the depth reads, so the depth
- * goes past every register the colour can take (pa0, an input's,
+/* gl_FragDepth clamped to [0, 1] into pa<depth_pa>, before the color:
+ * the color may be written over an input the depth reads, so the depth
+ * goes past every register the color can take (pa0, an input's,
  * pa<max(inputs, 1)>) */
 static void
 emit_depth(struct sgx_ctx *c)
@@ -5631,10 +6512,10 @@ emit_depth(struct sgx_ctx *c)
    struct sgx_ref s[3][4] = {{c->depth},
                              {ref(SGX_F_K, 0)},
                              {ref(SGX_F_K, 0x3f800000)}};
-   emit_runs(c, SGX_OP_FMINMAX, 1, d, 3, s, &NOF, 0);
+   emit_clamp(c, 1, d, s);
 }
 
-/* The feedback point (USP labels 4/5), after the colour: p1 = keep for a
+/* The feedback point (USP labels 4/5), after the color: p1 = keep for a
  * discard, gl_FragDepth clamped to [0, 1] in pa<depth_pa>. The driver puts
  * its atst8, or (p1) depthf pa<depth_pa> for a depth write, in the nop's
  * place. */
@@ -5643,6 +6524,18 @@ emit_feedback(struct sgx_ctx *c)
 {
    if (c->phase1)
       return; /* (phase 0 ended in it) */
+   if (sgx_debug(c, SGX_DBG_G17_COLOR)) {
+      /* for every instance */
+      struct sgx_ref x = debug_slot_mode(c)
+                            ? debug_slot(c, ref(SGX_F_PA, c->color_pa))
+                            : debug_greg(c);
+      struct sgx_ins *m = ins_alloc(c, SGX_INS_ALU, SGX_OP_MOV);
+      m->nops = 2;
+      m->noskip = true;
+      m->op[0] = ref(SGX_F_PA, c->color_pa);
+      m->op[1] = x;
+      emit(c, m);
+   }
    if (c->discards && !c->keep_pred)
       emit_test(c, 1, vref(c->keep_vreg, 0), ref(SGX_F_K, 0), 0, 24);
    emit_depth(c);
@@ -5667,7 +6560,7 @@ emit_color(struct sgx_ctx *c)
       }
       struct sgx_ref x =
          c->has_color && (c->color_mask & 1) ? c->color[0] : ref(SGX_F_K, 0);
-      c->colour_pa = 0;
+      c->color_pa = 0;
       struct sgx_ref dd[4] = {ref(SGX_F_PA, 0)}, ss[1][4] = {{x}};
       emit_runs(c, SGX_OP_MOV, 1, dd, 1, ss, &NOF, 0);
       emit_feedback(c);
@@ -5676,7 +6569,7 @@ emit_color(struct sgx_ctx *c)
    if (c->c10_root) {
       struct c10_state st = {0};
       struct list_head *before = c->ins.prev;
-      c->colour_pa = 0;
+      c->color_pa = 0;
       emit_c10(c, &st, c->c10_root, ref(SGX_F_PA, 0));
       /* internal registers don't survive a deschedule: nosched on all but
        * the last two instructions of the sequence (found on hardware) */
@@ -5688,26 +6581,26 @@ emit_color(struct sgx_ctx *c)
       emit_feedback(c);
       return;
    }
-   if (c->has_colour_raw && c->colour_raw_bgra) {
-      /* already in the colour's byte order: its register is the colour */
-      c->colour_pa = c->colour_raw.n;
+   if (c->has_color_raw && c->color_raw_bgra) {
+      /* already in the color's byte order: its register is the color */
+      c->color_pa = c->color_raw.n;
       emit_feedback(c);
       return;
    }
-   if (c->has_colour_raw) {
+   if (c->has_color_raw) {
       /* the texel's bytes in BGRA order: (B, G) then (R, A), into a
        * register other than the texel's (the second reads it) */
-      unsigned d = c->colour_raw.file == SGX_F_PA && c->colour_raw.n == 0
+      unsigned d = c->color_raw.file == SGX_F_PA && c->color_raw.n == 0
                       ? MAX2(c->n_pa_inputs, 1)
                       : 0;
       static const uint8_t lane[2][2] = {{2, 1}, {0, 3}};
-      c->colour_pa = d;
+      c->color_pa = d;
       for (unsigned h = 0; h < 2; h++) {
          struct sgx_ins *p = ins_alloc(c, SGX_INS_ALU, SGX_OP_PCK_U8_U8);
          p->nops = 3;
          p->op[0] = ref(SGX_F_PA, d);
          for (unsigned j = 0; j < 2; j++) {
-            p->op[1 + j] = c->colour_raw;
+            p->op[1 + j] = c->color_raw;
             p->op[1 + j].lane = lane[h][j];
          }
          fld(p, SGX_FLD_DMASK, h ? 12 : 3);
@@ -5716,12 +6609,12 @@ emit_color(struct sgx_ctx *c)
       emit_feedback(c);
       return;
    }
-   if (c->has_colour_packed && c->n_lits < ARRAY_SIZE(c->lit_bits)) {
+   if (c->has_color_packed && c->n_lits < ARRAY_SIZE(c->lit_bits)) {
       /* the uniform packed to BGRA8 by the driver (const map 0x12) */
       unsigned l = c->n_lits++;
       c->lit_bits[l] = 0;
-      c->lit_packed_k[l] = c->colour_k;
-      c->colour_pa = 0;
+      c->lit_packed_k[l] = c->color_k;
+      c->color_pa = 0;
       struct sgx_ins *m = ins_alloc(c, SGX_INS_ALU, SGX_OP_MOV);
       m->nops = 2;
       m->op[0] = ref(SGX_F_PA, 0);
@@ -5730,8 +6623,8 @@ emit_color(struct sgx_ctx *c)
       emit_feedback(c);
       return;
    }
-   if (c->has_colour_packed) {
-      sgx_fail(c, "no literal slot left for the packed colour");
+   if (c->has_color_packed) {
+      sgx_fail(c, "no literal slot left for the packed color");
       return;
    }
    struct sgx_ref col[4];
@@ -5745,7 +6638,7 @@ emit_color(struct sgx_ctx *c)
                             (col[k].n == 0 || col[k].n == 0x3f800000));
    if (h16) {
       /* pck.u8.f16 D, r, a [dmask=12] then D, b, g [dmask=3]: an F16
-       * colour */
+       * color */
       struct sgx_ref orig[4];
       memcpy(orig, col, sizeof(orig));
       for (unsigned k = 0; k < 4; k++) {
@@ -5786,7 +6679,7 @@ emit_color(struct sgx_ctx *c)
       }
       /* (g, r) [dmask=6] and (b, a) [dmask=9] when r, g share a register and
        * b, a another (a vec4 as it is): each pck reads one register, so the
-       * first one's may become the colour */
+       * first one's may become the color */
       bool rg = same_reg16(&col[0], &col[1]) && same_reg16(&col[2], &col[3]);
       struct sgx_ref pr[2][2] = {{col[0], col[3]}, {col[2], col[1]}};
       unsigned dm[2] = {12, 3};
@@ -5802,7 +6695,7 @@ emit_color(struct sgx_ctx *c)
       bool second = reads_pa0(&pr[1][0]) || reads_pa0(&pr[1][1]);
       unsigned d = second && first ? MAX2(c->n_pa_inputs, 1) : 0;
       bool swap = second && !first;
-      c->colour_pa = d;
+      c->color_pa = d;
       for (unsigned hh = 0; hh < 2; hh++) {
          unsigned q = (hh == 0) != swap ? 0 : 1;
          struct sgx_ins *p = ins_alloc(c, SGX_INS_ALU, SGX_OP_PCK_U8_F16);
@@ -5846,7 +6739,7 @@ emit_color(struct sgx_ctx *c)
       d = MAX2(c->n_pa_inputs, 1);
    else if (second_reads0)
       swap = true;
-   c->colour_pa = d;
+   c->color_pa = d;
    for (unsigned h = 0; h < 2; h++) {
       bool lohalf = (h == 0) != swap;
       struct sgx_ins *p = ins_alloc(c, SGX_INS_ALU, SGX_OP_PCK_U8_F32);
@@ -6156,7 +7049,7 @@ chain_efos(struct sgx_ctx *c)
 /* ------------------------------------------------------------------------
  * helper instances
  *
- * A derivative reads its 2x2 neighbours, and a dependent sample takes its LOD
+ * A derivative reads its 2x2 neighbors, and a dependent sample takes its LOD
  * from them, so whatever feeds one runs with skipinv clear: helper instances
  * then hold real values. Flow-
  * insensitive: every writer of a needed register is needed, and with any of
@@ -6220,7 +7113,9 @@ mark_helpers(struct sgx_ctx *c)
 {
    unsigned nv = util_dynarray_num_elements(&c->vregs, struct sgx_vreg);
    BITSET_WORD *nd = rzalloc_array(c, BITSET_WORD, BITSET_WORDS(NEED_V + nv));
-   bool any = false;
+   /* (a quad vote's branch: whichever instance decides it must have its
+    * predicate) */
+   bool any = c->group_own >= 0;
    list_for_each_entry (struct sgx_ins, i, &c->ins, link) {
       if (i->kind == SGX_INS_ALU &&
           (i->form == SGX_OP_FDSX || i->form == SGX_OP_FDSY)) {
@@ -6244,6 +7139,20 @@ mark_helpers(struct sgx_ctx *c)
    for (bool progress = true; progress;) {
       progress = false;
       list_for_each_entry (struct sgx_ins, i, &c->ins, link) {
+         if (!c->opts->sgx530 && i->kind == SGX_INS_SAMPLE &&
+             i->smp->dependent && !i->noskip &&
+             need_ref(nd, &i->op[0], i->rpt, false)) {
+            /* the texel the derivative reads: emit it with skipinv clear
+             * and keep its coordinate, LOD/bias, gradients and state live
+             * in the helper instances too */
+            i->noskip = true;
+            progress = true;
+            for (unsigned k = 1; k < i->nops; k++)
+               need_ref(nd, &i->op[k], i->rpt, true);
+            if (i->pred)
+               BITSET_SET(nd, NEED_P + (i->pred & 3) - 1);
+            continue;
+         }
          if (i->kind != SGX_INS_ALU || i->noskip)
             continue;
          bool hit =
@@ -6280,7 +7189,7 @@ touch(struct sgx_ctx *c, const struct sgx_ref *r, int at, unsigned span)
 
 /* Temporaries in PA registers the program no longer needs: an input after
  * its last read, any PA register below the count the program has anyway
- * (fragment: iterations and colour; vertex: the attributes it reads).
+ * (fragment: iterations and color; vertex: the attributes it reads).
  * Fewer temporaries per instance, more instances resident. */
 /* A 32-bit vreg nothing reads or writes as a run (no repeat steps through
  * it) becomes one vreg per component: each is allocated, or placed in PA,
@@ -6387,6 +7296,24 @@ struct loop_span {
 /* place_in_o's candidates: ok[v], every reference of v can name O;
  * inplace[v], the output register an explicit output write reading v, aligned,
  * where v dies, puts it in (-1: none) */
+/* In a vertex program, a value that an instruction with skipinv clear reads
+ * or writes stays in r: that instruction runs on the invalid instances too,
+ * whose output and attribute registers may not be backed (#279: the group
+ * vote's slot addresses in o2-o4 faulted at page 0). Clears ok[] for those */
+static void
+keep_noskip_in_r(struct sgx_ctx *c, unsigned nv, bool *ok)
+{
+   if (c->stage != MESA_SHADER_VERTEX && c->group_own < 0)
+      return;
+   list_for_each_entry (struct sgx_ins, i, &c->ins, link) {
+      if (!i->noskip)
+         continue;
+      for (unsigned k = 0; k < i->nops; k++)
+         if (i->op[k].file == SGX_F_V && i->op[k].n < nv)
+            ok[i->op[k].n] = false;
+   }
+}
+
 static void
 o_candidates(struct sgx_ctx *c, unsigned nv, int *inplace, bool *ok)
 {
@@ -6421,6 +7348,7 @@ o_candidates(struct sgx_ctx *c, unsigned nv, int *inplace, bool *ok)
       ok[v] = r->first >= 0 && !r->pa && !r->half && (int)v != c->keep_vreg &&
               (int)v != c->face_vreg && (int)v != c->face_f32;
    }
+   keep_noskip_in_r(c, nv, ok);
    list_for_each_entry (struct sgx_ins, i, &c->ins, link) {
       for (unsigned k = 0; k < i->nops; k++) {
          const struct sgx_ref *r = &i->op[k];
@@ -6454,7 +7382,13 @@ place_in_o(struct sgx_ctx *c, const BITSET_WORD *six, unsigned nins,
          const struct sgx_ref *r = &i->op[k];
          if (r->file != SGX_F_O)
             continue;
-         unsigned n = r->step && i->rpt > 1 ? i->rpt : 1;
+         /* (an fdp's or fdpc's destination is its result register alone:
+          * counted upward by rpt, plane 7's distance ran one past the last
+          * output, and a temporary placed there read back garbage) */
+         unsigned n = r->step && i->rpt > 1 &&
+                            !(k < i->ndst && is_fdp(i->form))
+                         ? i->rpt
+                         : 1;
          int at = 2 * i->ip + (k < i->ndst && (i->rpt == 1 || is_fdp(i->form)));
          for (unsigned j = r->n; j < r->n + n && j < 128; j++) {
             if (from[j] < 0 || at < from[j])
@@ -6527,12 +7461,12 @@ place_in_pa(struct sgx_ctx *c, const BITSET_WORD *six, unsigned nins,
          npa++;
       for (unsigned p = 0; p < npa && p < 128; p++)
          input[p] = true;
-      npa = MAX2(npa, c->colour_pa + 1);
+      npa = MAX2(npa, c->color_pa + 1);
       if (c->has_depth)
          npa = MAX2(npa, c->depth_pa + 1);
    }
    /* what the program does with PA itself: inputs busy until their last
-    * read, a written register (colour, depth) from its write to the end */
+    * read, a written register (color, depth) from its write to the end */
    int last[128], first_w[128];
    for (unsigned p = 0; p < 128; p++)
       last[p] = first_w[p] = -1;
@@ -6558,8 +7492,8 @@ place_in_pa(struct sgx_ctx *c, const BITSET_WORD *six, unsigned nins,
          unsigned n = r->step && i->rpt > 1 ? i->rpt : 1;
          for (unsigned j = lo; j < lo + n && j < 128; j++) {
             if (k < i->ndst) {
-               /* (a single instruction reads before it writes: the colour's
-                * own sources may sit in the colour register) */
+               /* (a single instruction reads before it writes: the color's
+                * own sources may sit in the color register) */
                if (first_w[j] < 0)
                   first_w[j] = 2 * i->ip + (i->rpt == 1 || is_fdp(i->form));
             } else {
@@ -6611,6 +7545,7 @@ place_in_pa(struct sgx_ctx *c, const BITSET_WORD *six, unsigned nins,
    for (unsigned v = 0; v < nv; v++)
       ok[v] = sgx_vreg(c, v)->first >= 0 && (int)v != c->keep_vreg &&
               (int)v != c->face_vreg && (int)v != c->face_f32;
+   keep_noskip_in_r(c, nv, ok);
    if (c->stage == MESA_SHADER_VERTEX && !sgx_debug(c, SGX_DBG_NO_OUT)) {
       int *oin = malloc(nv * sizeof(int));
       bool *ook = calloc(nv, sizeof(bool));
@@ -6679,7 +7614,7 @@ place_in_pa(struct sgx_ctx *c, const BITSET_WORD *six, unsigned nins,
          ipt[d->n * 16 + d->comp + j] = 2 * i->ip;
    }
    /* each component's own last use (a 32-bit vreg's register k is free
-    * once component k is: the colour's first pck reads .x, its second .z) */
+    * once component k is: the color's first pck reads .x, its second .z) */
    int *lastc = malloc(nv * 16 * sizeof(int)),
        *firstc = malloc(nv * 16 * sizeof(int));
    bool *odd = calloc(nv, sizeof(bool));
@@ -6786,7 +7721,7 @@ allocate(struct sgx_ctx *c)
    /* uses at 2*ip, writes at 2*ip+1, except that a repeated instruction's
     * destination is live while it reads (iterations interleave; not fdp's,
     * which writes once, after its last read), and so is a derivative's (a
-    * neighbour instance reads the source after this one has written) */
+    * neighbor instance reads the source after this one has written) */
    bool *first_is_read = calloc(nv, sizeof(bool));
    list_for_each_entry (struct sgx_ins, i, &c->ins, link) {
       i->ip = ip;
@@ -7013,7 +7948,9 @@ operand_slots(const struct sgx_ctx *c, const struct sgx_ins *i,
 /* The dependent samples' texture state blocks: one for each way a unit is
  * read (sampler, F16 return, texelFetch, plane), shared by the samples that
  * read it that way (a blur's taps of one texture use one block, not one
- * each). Returns the number of blocks. */
+ * each). A sample with its state in registers reads no block, but the driver
+ * still binds its unit through one: one block a unit for those. Returns the
+ * number of blocks. */
 static unsigned
 dep_states(struct sgx_ctx *c)
 {
@@ -7026,8 +7963,9 @@ dep_states(struct sgx_ctx *c)
       for (unsigned j = 0; j < i; j++) {
          const struct sgx_sample *t = c->samples[j];
          if (t->dependent && t->sampler == s->sampler &&
-             t->f16_return == s->f16_return && t->fetch == s->fetch &&
-             t->plane == s->plane) {
+             t->state_reg == s->state_reg &&
+             (s->state_reg || (t->f16_return == s->f16_return &&
+                               t->fetch == s->fetch && t->plane == s->plane))) {
             s->state = t->state;
             break;
          }
@@ -7176,6 +8114,19 @@ mem_index(struct sgx_ctx *c)
       cl->op[1] = vref(x0, 0);
       cl->op[2] = cref(48);
       cl->op[3] = vref(lim, 0);
+      if (c->opts->sgx530) {
+         /* two-source there (s0 unused): max(x, 0) (sub 1), then
+          * min(., lim) (sub 0) */
+         cl->op[2] = vref(x0, 0);
+         cl->op[3] = cref(48);
+         insert_before(pk, cl);
+         cl = ins_alloc(c, SGX_INS_ALU, SGX_OP_FMAXMIN);
+         cl->nops = 4;
+         cl->op[0] = vref(x0, 0);
+         cl->op[1] = vref(x0, 0);
+         cl->op[2] = vref(x0, 0);
+         cl->op[3] = vref(lim, 0);
+      }
       insert_before(pk, cl);
       pk->op[1] = vref(x0, 0);
 
@@ -7488,8 +8439,40 @@ phys_opd(struct sgx_ctx *c, const struct sgx_ref *r)
    return o;
 }
 
+static int encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, int lane, uint64_t *w);
+
 int
 sgx_encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, uint64_t *w)
+{
+   return encode_ins(c, i, -1, w);
+}
+
+/* The SGX530 steps every operand of a repeat (h21 is a count there): a
+ * repeat stepping only some of them is one instruction a lane, each
+ * operand that steps offset by the lane (sgx_encode_lane) */
+unsigned
+sgx_ins_lanes(const struct sgx_ctx *c, const struct sgx_ins *i)
+{
+   if (!c->opts->sgx530 || i->kind != SGX_INS_ALU || i->rpt < 2 ||
+       form_class(i->form) != CLS_INC || is_fdp(i->form))
+      return 1;
+   for (unsigned k = i->ndst; k < i->nops; k++)
+      if (!i->op[k].step)
+         return i->rpt;
+   return 1;
+}
+
+int
+sgx_encode_lane(struct sgx_ctx *c, const struct sgx_ins *i, unsigned lane, uint64_t *w)
+{
+   struct sgx_ins t = *i;
+
+   t.rpt = 1;
+   return encode_ins(c, &t, lane, w);
+}
+
+static int
+encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, int lane, uint64_t *w)
 {
    unsigned form = i->form;
    struct sgx_isa_instr x;
@@ -7538,6 +8521,8 @@ sgx_encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, uint64_t *w)
          assert(o.num >= i->rpt - 1u);
          o.num -= i->rpt - 1;
       }
+      if (lane > 0 && i->op[k].step)
+         o.num += lane;
       sgx_form_opd(&x, form, k, &o);
    }
    for (unsigned k = 0; k < i->nfld; k++)
@@ -7547,12 +8532,24 @@ sgx_encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, uint64_t *w)
       x.skipinv = true;
    if (i->pred)
       x.pred = i->pred;
+   if (c->opts->sgx530 && (form == SGX_OP_FMAD16 || form == SGX_OP_EFO ||
+                           form == SGX_OP_FDUAL || form == SGX_OP_FSQRT ||
+                           form == SGX_OP_FSIN || form == SGX_OP_FCOS || fmt)) {
+      sgx_fail(c, "%s: not on the SGX530 yet", sgx_form_name(form));
+      return -1;
+   }
    if (cls == CLS_INC) {
       x.rpt = i->rpt;
       bool all = true;
       for (unsigned k = i->ndst; k < i->nops; k++)
          all &= i->op[k].step || i->rpt == 1;
-      if (all) {
+      /* the SGX530 reads h21 as a count and steps every operand: a repeat
+       * that steps only some has no form there (ISA.md "SGX530") */
+      if (c->opts->sgx530 && !all) {
+         sgx_fail(c, "%s: a repeat stepping only some sources", sgx_form_name(form));
+         return -1;
+      }
+      if (all || c->opts->sgx530) {
          x.moe = true;
       } else {
          for (unsigned k = i->ndst; k < i->nops; k++) {
@@ -7591,7 +8588,7 @@ sgx_encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, uint64_t *w)
 /* ------------------------------------------------------------------------ */
 
 /* ------------------------------------------------------------------------
- * split_phases: the discard's slice in phase 0, the colour's in phase 1 */
+ * split_phases: the discard's slice in phase 0, the color's in phase 1 */
 
 static void
 slice_add(struct set *set, struct util_dynarray *work, nir_instr *instr)
@@ -7638,7 +8635,7 @@ slice_of(struct sgx_ctx *c, nir_instr *root)
    return set;
 }
 
-/* a straight-line fragment program with one discard and a colour store, no
+/* a straight-line fragment program with one discard and a color store, no
  * gl_FrontFacing (made once at entry) or depth: its two slices, else false */
 static bool
 split_slices(struct sgx_ctx *c, nir_function_impl *impl, struct set **s0,
@@ -7648,7 +8645,7 @@ split_slices(struct sgx_ctx *c, nir_function_impl *impl, struct set **s0,
        sgx_debug(c, SGX_DBG_NO_PHASES) || c->c10_root ||
        exec_list_length(&impl->body) != 1)
       return false;
-   nir_instr *disc = NULL, *colour = NULL;
+   nir_instr *disc = NULL, *color = NULL;
    unsigned nd = 0;
    nir_foreach_block (b, impl) {
       nir_foreach_instr (instr, b) {
@@ -7666,9 +8663,9 @@ split_slices(struct sgx_ctx *c, nir_function_impl *impl, struct set **s0,
          case nir_intrinsic_store_output:
             if (nir_intrinsic_io_semantics(in).location == FRAG_RESULT_DEPTH)
                return false;
-            if (colour)
+            if (color)
                return false;
-            colour = instr;
+            color = instr;
             break;
          case nir_intrinsic_load_front_face:
             return false;
@@ -7676,16 +8673,20 @@ split_slices(struct sgx_ctx *c, nir_function_impl *impl, struct set **s0,
          case nir_intrinsic_load_interpolated_input:
             if (nir_intrinsic_io_semantics(in).location == VARYING_SLOT_FACE)
                return false;
+            /* (a varying in memory: its addresses are made once at entry) */
+            if (input_at(in) >= 0 && input_at(in) < 512 &&
+                c->spill_dw[input_at(in)] >= 0)
+               return false;
             break;
          default:
             break;
          }
       }
    }
-   if (nd != 1 || !colour)
+   if (nd != 1 || !color)
       return false;
    *s0 = slice_of(c, disc);
-   *s1 = slice_of(c, colour);
+   *s1 = slice_of(c, color);
    /* (register declarations in both: they only name the registers) */
    nir_foreach_block (b, impl)
       nir_foreach_instr (instr, b)
@@ -7791,15 +8792,46 @@ static const struct debug_named_value sgx_debug_options[] = {
     "Keep 1 * k - x as is (a limm for src0), not x * -1 + k"},
    {"unrollexits", SGX_DBG_UNROLL_EXITS,
     "Unroll loops that can exit early (into select trees)"},
+   {"noquadloops", SGX_DBG_NO_QUAD_LOOPS,
+    "Leave loops whose pixels can leave at different trips as they are"},
+   {"loops", SGX_DBG_LOOPS,
+    "Print each loop with a divergent break and what became of it"},
+   {"g17color", SGX_DBG_G17_COLOR,
+    "Write g17 (or SGX_COMPILER_GREG's g register, or =pack) as the fragment color word or each captured vertex output"},
+   {"noanyloops", SGX_DBG_NO_ANY_LOOPS,
+    "Leave loops whose pixels can leave at different trips and that have no bound as they are"},
+   {"fsanyloops", SGX_DBG_FS_ANY_LOOPS,
+    "Run a fragment loop whose pixels leave at different trips and that has no bound until none of its quad's four does, as in vertex programs (an experiment, #279)"},
+   {"novoteskip", SGX_DBG_NO_VOTE_SKIP,
+    "Share the group's flags through memory at every quad vote, even when the instance that decides is still running"},
+   {"noubocl", SGX_DBG_NO_UBO_CLAMP,
+    "Leave a uniform block load's offset in a register unclamped, and an if around it a branch"},
    {"notexcolor", SGX_DBG_NO_TEX_COLOR,
-    "Unpack a texel that is the colour instead of moving its bytes"},
+    "Unpack a texel that is the color instead of moving its bytes"},
    {"nopackedcolor", SGX_DBG_NO_PACKED_COLOR,
-    "Pack a uniform colour in the shader, not at upload"},
+    "Pack a uniform color in the shader, not at upload"},
    DEBUG_NAMED_VALUE_END,
 };
 
 DEBUG_GET_ONCE_FLAGS_OPTION(sgx_debug, "SGX_COMPILER_DEBUG", sgx_debug_options,
                             0)
+
+static const struct debug_named_value sgx_debug2_options[] = {
+   {"novarysum", SGX_DBG2_NO_VARY_SUM,
+    "the fragment program reads two float varyings it only adds as they are, as before, not one varying the vertex program writes as their sum"},
+   {"novarylin", SGX_DBG2_NO_VARY_LIN,
+    "only sums of two whole varyings are read as one varying, as before, not every linear form of varyings with constant coefficients"},
+   DEBUG_NAMED_VALUE_END,
+};
+
+DEBUG_GET_ONCE_FLAGS_OPTION(sgx_debug2, "SGX_COMPILER_DEBUG2", sgx_debug2_options, 0)
+
+/* SGX_COMPILER_DEBUG2 as the environment gives it, for passes that run before sgx_compile */
+uint64_t
+sgx_debug2_env(void)
+{
+   return debug_get_option_sgx_debug2();
+}
 
 int
 sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
@@ -7815,8 +8847,9 @@ sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
    c->stage = nir->info.stage;
    c->keep_vreg = -1;
    c->face_vreg = -1;
+   c->group_own = c->group_base = c->group_k_reg = -1;
    c->face_f32 = -1;
-   c->colour_k = -1;
+   c->color_k = -1;
    memset(c->lit_packed_k, 0xff, sizeof(c->lit_packed_k));
    c->p16 = opts->f16;
    c->sa_base = c->stage == MESA_SHADER_FRAGMENT ? 9 : 10;
@@ -7845,20 +8878,30 @@ sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
    c->tex_sample = _mesa_pointer_hash_table_create(c);
    if (!sgx_debug(c, SGX_DBG_NO_IF_TEST))
       find_if_compares(c, impl);
-   if (!sgx_debug(c, SGX_DBG_NO_COISSUE))
+   /* not in a pixel program: there its efo runs' results vary from run to
+    * run unless it has 97 or more temporaries (ISA.md "efo in pixel
+    * programs") */
+   if (!sgx_debug(c, SGX_DBG_NO_COISSUE) && !opts->sgx530 &&
+       c->stage != MESA_SHADER_FRAGMENT)
       find_efo(c, impl);
    if (c->stage == MESA_SHADER_FRAGMENT) {
-      find_projected(c, impl);
+      /* (no_pds_samples: a projected read divides in the program) */
+      if (!opts->no_pds_samples)
+         find_projected(c, impl);
       drop_sample_only_iters(c, impl);
       find_discard(c, impl);
       if (!(opts->rt_packed & 1)) {
-         find_c10(c, impl);
+         if (!opts->sgx530)
+            find_c10(c, impl);
          if (!c->c10_root)
-            find_colour_source(c, impl);
+            find_color_source(c, impl);
       }
    }
    c->shadow_regs = _mesa_pointer_set_create(c);
    find_shadow_regs(c, impl);
+   if (c->stage == MESA_SHADER_VERTEX && opts->spill_k && vary &&
+       vary->mem_dwords)
+      emit_spill_vs_entry(c);
    struct set *s0, *s1;
    bool split = split_slices(c, impl, &s0, &s1);
    if (split) {
@@ -7867,7 +8910,7 @@ sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
       emit_cf_list(c, &impl->body, NULL);
       if (!c->failed)
          emit_feedback(c);
-      /* phase 1: the colour, from the inputs again (no value crosses) */
+      /* phase 1: the color, from the inputs again (no value crosses) */
       c->phase1 = true;
       c->emit_filter = s1;
       c->vals = rzalloc_array(c, struct sgx_val, impl->ssa_alloc + 1);
@@ -7891,7 +8934,7 @@ sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
       mem_index(c);
    if (!c->failed)
       mem_uniforms(c);
-   if (!c->failed && c->stage == MESA_SHADER_FRAGMENT)
+   if (!c->failed && (c->stage == MESA_SHADER_FRAGMENT || c->group_own >= 0))
       mark_helpers(c);
    if (!c->failed)
       efo_runs(c);

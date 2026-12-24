@@ -318,8 +318,8 @@ assembler or the handler logic.** The staged bring-up blueprint is
 [`docs/porting/microkernel.md`](porting/microkernel.md) — the processor booting our
 code through OOM and overlap, each stage with its tools, its "done", and the traps
 that cost time, plus the fragile-board safety rules. This section is the summary;
-approve them together. The likely first outside port is SGX535 — the reMESA SGX535
-developer.
+approve them together. The likely first outside port is SGX535, by the developer of an open SGX535
+driver.
 
 **Provenance rule.** Every hardware fact in a core config or `ISA.md` section comes
 from tests on real hardware — register probes, captured command streams, devcd

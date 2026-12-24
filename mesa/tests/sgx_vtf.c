@@ -4,12 +4,12 @@
  */
 
 /*
- * Vertex texture fetch (SGX_DEBUG=vtf,glsl130, docs/GL3.md), checked by
- * reading pixels back from a 64x64 FBO:
+ * Vertex texture fetch (not with SGX_DEBUG=novtf or noglsl130, docs/GL3.md),
+ * checked by reading pixels back from a 64x64 FBO:
  *  0. GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS
- *  1. colour per quad from a 4x1 RGBA8 texture read in the vertex shader
+ *  1. color per quad from a 4x1 RGBA8 texture read in the vertex shader
  * (NEAREST)
- *  2. the vertex sampler's filter honoured: LINEAR halfway between black and
+ *  2. the vertex sampler's filter honored: LINEAR halfway between black and
  * white
  *  3. displacement (terrain): the quad's top edge from the texel's red
  *  4. vertex unit 0 and fragment unit 0 bound to different textures
@@ -21,7 +21,7 @@
  *     vertex shader (checked) and the fragment shader (for comparison)
  *  8. (ES 3.0 context) implicit LOD in a fragment shader (for comparison)
  *
- *   MESA_GLES_VERSION_OVERRIDE=3.0 SGX_DEBUG=vtf,glsl130 DISPLAY=:0 sgx_vtf
+ *   MESA_GLES_VERSION_OVERRIDE=3.0 DISPLAY=:0 sgx_vtf
  *
  * zig cc -target x86-linux-gnu.2.36 -isystem <root>/usr/include -o sgx_vtf
  * sgx_vtf.c <root>/usr/lib/i386-linux-gnu/libEGL.so.1
@@ -209,11 +209,11 @@ main(void)
       printf("   quad %d: %d,%d,%d (want %d,%d,%d)\n", q, p[0], p[1], p[2],
              t4[4 * q], t4[4 * q + 1], t4[4 * q + 2]);
    }
-   printf("1 a colour a vertex from a NEAREST texture: %s\n",
+   printf("1 a color a vertex from a NEAREST texture: %s\n",
           ok1 ? "OK" : "FAIL");
    fails += !ok1;
 
-   /* 2: LINEAR at u = 0.5 of black|white = mid grey */
+   /* 2: LINEAR at u = 0.5 of black|white = mid gray */
    const unsigned char t2[] = {0, 0, 0, 255, 255, 255, 255, 255};
    GLuint tx2 = tex(2, 1, t2, GL_LINEAR);
    GLuint p2 = prog(
@@ -263,7 +263,7 @@ main(void)
           ok3 ? "OK" : "FAIL");
    fails += !ok3;
 
-   /* 4: vertex unit 0 = tx4 (colour), fragment unit 1 = tx2 (grey) multiplied */
+   /* 4: vertex unit 0 = tx4 (color), fragment unit 1 = tx2 (gray) multiplied */
    GLuint p4 = prog(
       "attribute vec3 a;\nuniform sampler2D tv;\nvarying vec4 c;\n"
       "void main(){ gl_Position = vec4(a.xy, 0.0, 1.0); c = texture2DLod(tv, vec2(a.z, 0.5), 0.0); }\n",

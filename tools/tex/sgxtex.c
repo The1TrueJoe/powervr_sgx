@@ -71,7 +71,8 @@ uint32_t sgxtex_twiddle(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 
 	if (log2u(h) < n)
 		n = log2u(h);
-	if (log2u(TILE) < n)
+	/* the SGX530 twiddles the whole level, as the SGX535 (L, img-sgx); C on an SGX530 */
+	if (log2u(TILE) < n && !core.sgx530)
 		n = log2u(TILE);
 	for (uint32_t b = 0; b < n; b++)
 		i |= (y >> b & 1) << (2 * b) | (x >> b & 1) << (2 * b + 1);
@@ -196,6 +197,26 @@ void sgxpbe_eot_program(uint32_t *o, const struct sgxpbe *p)
 	o[13] = 0xfb240000 | (p->side & 0x3000) << 10 | (p->side >> 3 & 0x1f8);
 }
 
+/*
+ * SGX530: the PBE words and the pitch DMA'd into pa0-pa4 by the pixel-event
+ * program, so the end-of-tile task writes no temporaries; ours share storage
+ * with output still in flight and landed in other tiles (docs/log 2026-12-01).
+ */
+void sgxpbe_dma_words(uint32_t out[SGXPBE_DMA_WORDS], const struct sgxpbe *p)
+{
+	memcpy(out, p->w, sizeof(p->w));
+	out[4] = p->pitch;
+}
+
+void sgxpbe_eot_program_dma(uint32_t *o, const struct sgxpbe *p)
+{
+	for (int i = 0; i < 10; i += 2)
+		o[i] = 0x00000000, o[i + 1] = 0xf8000140;	/* nop */
+	o[10] = 0xa4200084, o[11] = 0xfb200004;		/* emit.t0 pa0, pa1, pa4 [f3_20 imm=16] */
+	o[12] = (p->side & 0x3f) << 22 | 0xa0208184;	/* emit.t0 pa2, pa3, pa4 [end f3_20 side] */
+	o[13] = 0xfb240004 | (p->side & 0x3000) << 10 | (p->side >> 3 & 0x1f8);
+}
+
 const uint32_t sgxtex_copy_shader[4] = { 0x00000000, 0xfa440700, 0xa0000000, 0x28851001 };
 /* or o0, pa0, pa0 [skipinv end]: the SGX530's copy (mov hangs there, C) */
 const uint32_t sgxtex_copy_shader_530[2] = { 0xa0000000, 0x50841009 };
@@ -215,7 +236,8 @@ void sgxtex_blit_command(uint32_t *c, const struct sgxtex_blit_ctx *x, uint32_t 
 	c[8] = 0x88;
 	c[9] = x->pds_event & ~0xfu;		/* the pixel-event program and its data rows */
 	c[10] = SGXTEX_EVENT_ROWS;
-	c[11] = core.sgx530 ? 0x4ffe : 1;	/* 0xa64: the SGX530's end of tile needs attribute size 2 */
+	/* 0xa64, as the kernel sets it: attribute size 128 on the SGX530 (2026-12-01) */
+	c[11] = core.sgx530 ? 0x100ffe : 1;
 	c[12] = 0;				/* first tile */
 	c[13] = (((w + (1u << core.tile_w_log2) - 1) >> core.tile_w_log2) - 1) << 16 |
 		(((h + 15) >> 4) - 1);	/* last tile */
@@ -364,6 +386,7 @@ void sgxtex_blit_build(struct sgxtex_blit *b, const struct sgxtex_blit_ctx *c, c
 	pixel_program_tex(b->pds, c, tex);
 	sgxpbe_words(&p, dst->w, dst->h, tw ? dst->w : dst->pitch, dst->addr, dst->pbefmt, tw, 0);
 	sgxpbe_eot_program(b->eot, &p);
+	b->pbe = p;
 }
 
 static uint32_t f32(float f)
@@ -404,6 +427,7 @@ int sgxtex_blit_build_rect(struct sgxtex_blit *b, const struct sgxtex_blit_ctx *
 		p.w[1] = y1 << 12 | x1;
 	}
 	sgxpbe_eot_program(b->eot, &p);
+	b->pbe = p;
 	return 0;
 }
 
@@ -488,10 +512,29 @@ void sgxtex_xctx_secondary(uint32_t *p, uint32_t nop_use)
  *   then the end-of-tile task with the tile position in w1;
  *   in1 & 4 -> the emit task (ds0[2..3]).
  */
+static void pixel_event(uint32_t *p, uint32_t eot_use, uint32_t emit_use, uint32_t pbe_va);
+
 void sgxtex_xctx_pixel_event(uint32_t *p, uint32_t eot_use, uint32_t emit_use)
 {
-	/* the SGX530's end-of-tile program uses r0-r7 */
-	const uint32_t eot = sgxtex_doutu(eot_use, core.sgx530 ? 8 : 4), emit = sgxtex_doutu(emit_use, 4);
+	pixel_event(p, eot_use, emit_use, 0);
+}
+
+/* The same, the end-of-tile task's PBE words DMA'd from pbe_va into pa0-pa4 (SGX530) */
+void sgxtex_xctx_pixel_event_dma(uint32_t *p, uint32_t eot_use, uint32_t emit_use, uint32_t pbe_va)
+{
+	pixel_event(p, eot_use, emit_use, pbe_va);
+}
+
+static void pixel_event(uint32_t *p, uint32_t eot_use, uint32_t emit_use, uint32_t pbe_va)
+{
+	/*
+	 * The SGX530's limm end-of-tile program uses r0-r7. Its DMA one and its `ptoff`
+	 * task use none, and asking for unused temporaries makes stalls likelier
+	 * (docs/log 2026-12-02).
+	 */
+	const int no_temps = core.sgx530 && pbe_va;
+	const uint32_t eot = sgxtex_doutu(eot_use, no_temps ? 0 : core.sgx530 ? 8 : 4);
+	const uint32_t emit = sgxtex_doutu(emit_use, no_temps ? 0 : 4);
 	/* rows of DS0 DS0 DS1 DS1 */
 	uint32_t data[4 * SGXTEX_EVENT_ROWS] = {
 		eot, 0x00800000, eot, 0,		/* ds0[0..1] ptoff; ds1[0] eot w0, ds1[1] DOUTA's control */
@@ -559,6 +602,11 @@ void sgxtex_xctx_pixel_event(uint32_t *p, uint32_t eot_use, uint32_t emit_use)
 	if (core.pe_dma[0]) {	/* ds0[6..7]: the SGX535's DOUTD of the PBE words (L) */
 		data[12] = core.pe_dma[0];
 		data[13] = core.pe_dma[1];
+		code[13] = PDS_MOVS(3, 0, 0, 1, 3);
+	}
+	if (pbe_va) {		/* the same DOUTD, SGXPBE_DMA_WORDS from pbe_va */
+		data[12] = pbe_va;
+		data[13] = 0x80000000 | (SGXPBE_DMA_WORDS - 1);
 		code[13] = PDS_MOVS(3, 0, 0, 1, 3);
 	}
 	memcpy(p, data, sizeof data);

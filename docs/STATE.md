@@ -345,7 +345,64 @@ which groups follow, in this order:
 | 20 | depth write disable | capture (`dmask0`); hardware (open driver) |
 | 21 | no color write: color mask 0, or a blend that keeps the destination (ZERO, ONE) | capture (`cmask0`); hardware (open driver) |
 | 22-24 | depth compare, `GL enum - 0x200`: never, less, equal, lequal, greater, notequal, gequal, always. Depth test off, or no depth buffer, gives always + no write (`0x01d00000`) | hardware (greater); capture (`dless`, `dnever`, `dgreater`); hardware (open driver) |
-| 25-27 | pass type: 0 opaque, 1 translucent (any glBlendFunc; `b1`/`b2`/`b3` captures), 2 translucent + discard, **3 viewport/scissor generate** (`viewport`/`scissor` captures), 4 punch-through (discard/alpha test), 5 depth-only (stencil/discard special case) | capture (0, 1, 3); hardware (4: run a5; 0, 1, 3, 4: open driver); unconfirmed (2, 5) |
+| 25-27 | pass type: 0 opaque, 1 translucent (any glBlendFunc; `b1`/`b2`/`b3` captures), 2 translucent + discard, **3 viewport/scissor generate** (`viewport`/`scissor` captures), 4 punch-through (discard/alpha test), 5 depth-only (stencil/discard special case) | capture (0, 1, 3; 2 and 4: the SGX530's discard, "SGX530 discard"); hardware (4: run a5; 0, 1, 3, 4: open driver); unconfirmed (5) |
+
+The SGX530's host-tiled objects read ISPA and ISPB the same way: the depth compare and write
+disable, pass type 1 for a blend (o0 starts as the tile's color), b21 and ISPB b4-7 for the
+color mask, each checked pixel by pixel (log 2026-12-07-0600). ISPC is the same too (b8,
+the reference in b0-7). Its stream entry has to count it: the object word's b22-23 are the
+ISP words, 2 (`0x44a8ffff`) for A and B and 3 (`0x44e8ffff`) with C. Left at 2, the objects
+with ISPC stalled the 3D. There is no two-sided bit: each triangle carries its own face's words
+(log 2026-12-07-0800).
+
+#### SGX530 discard (punch-through)
+
+Provenance: the words are from a capture of the stock stack drawing one discarding triangle on
+the OMAP3630 test board (2026-12-14; its object words, PDS words and DMA'd secondary
+attributes, no USSE program read) [capture]. What the DOUTU word 1 fields mean, and the
+program's form, come from img-sgx, a cleared SGX535 source [L: img-sgx]. Whether our
+encodings run is tagged where it is tested.
+
+- **The object:** ISPA pass type 4 (`0x09d00200` with the depth test off, `0x08400200` with
+  LESS and depth writes) [capture]. With a blend it is pass type 2, translucent + discard
+  (`0x05d00200`, `0x04400200` with LESS and writes); a color mask alone keeps type 4 and the
+  usual ISPB mask (`0xb0` for r, b, a). Everything else below is the same with either
+  [capture, 2026-12-15]. The blend or mask itself is phase 1's color out.
+- **The pixel PDS program:** `DOUTU`, one `DOUTI` per input, then a `DOUTI` for the depth
+  plane, then `HALT` [capture]. The depth plane's DOUTI word is `0x0f80e00f`: no sample, USE
+  issue 14, three components, perspective on, the last iteration. It is the SGX545's DOUTI
+  source 0x22 [capture]. The second word of a non-sampling DOUTI isn't used (the stock program
+  leaves stale memory there) [capture].
+- **DOUTU word 1** is `0x0100002d` for this program and 0 for the stock's plain ones [capture].
+  b24-25 are the punch-through mode (0 off, 1 phase one, 2 phase two). b0 says phase 1's entry
+  is valid, and b1-11 hold that entry as word 0's b8-18, so phase 1 starts on 16 bytes in
+  word 0's code bank [L: img-sgx; capture: the entry is 0x20 bytes after phase 0's].
+- **The secondary attributes:** sa3 = `0xe000` | the depth compare (7 with the test off) |
+  8 without depth writes (`0xe00f` off, `0xe001` LESS + write), sa4 = `0xee00`. These are the
+  SGX545's words for its discard feedback [capture].
+- **The program:** there is no phase instruction; the PDS starts phase 1. Phase 0 starts with
+  the pcoeff that hands over the depth plane, which must not be in pa0, and ends with the
+  visibility test (atst8) on sa3 and sa4 [L: img-sgx].
+- **The object word** is `0x12078005` at pixel size 5. Program objects without a discard have
+  b25-29 = 16 (`0x20078003`). Whether b28 is a punch-through flag or this is a smaller task
+  count is open [capture].
+
+#### SGX530 gl_FrontFacing and gl_PointCoord
+
+Provenance: our own programs and objects on the OMAP3630 test board (2026-12-15), the
+test client's one counter-clockwise and one clockwise triangle, and a 16-pixel point; no
+stock capture [hardware].
+
+- **gl_FrontFacing:** the compiler's `g16 b0 ^ sa5 b0` (ISA.md "gl_FrontFacing") reads g16
+  b0 = 0 for both windings of the host's objects, so the draw sets sa5 per triangle to its
+  face, by the same window-space area the ISP words' face is picked by: front where the
+  area is <= 0 with `front_ccw`, > 0 without. A point's or a line's quad is front. Which
+  object word, if any, sets g16 b0 is open [hardware].
+- **gl_PointCoord:** a point is a quad the host builds, so the program's set 0, which the
+  compiler reserves for gl_PointCoord, carries the corners' coordinates: (0, 0) at the
+  top left, t flipped for a lower-left origin, nudged as the draw module's sprites
+  [hardware: s 0x06 to 0xf5 across 16 pixels]. The draw module's own sprite stage stays
+  off; it reads a fragment shader the draw module isn't given.
 
 ### ISPB
 
@@ -724,6 +781,23 @@ program runs):
 - Pixel centers inside the strip get the bit: moving its left edge from
   x 100 to 150 moved the scissor's edge [hardware: q2].
 - The set object only reaches its region clip's tiles [hardware: q3].
+- Host-tiled SGX530: a host-built triangle pair with ISPA `07f00300` (pass
+  type 3, ISPB follows, no depth or color write), ISPB 0 and ISPC b25 set
+  or clear sets or resets the bit in the tiles it is binned to. Draws
+  binned after it keep their **color** to the bit [hardware: the #330
+  gate].
+- With those words the bit does **not** keep a hidden pixel's depth and
+  stencil: a scissored draw's stencil ops and depth writes still reached
+  the pixels outside the scissor in its edge tiles, and later tests there
+  went wrong (`fragment_ops.random.61`, `.82`,
+  `interaction.basic_shader.41`) [hardware, 2026-12-14]. The driver cuts
+  such draws to the scissor instead.
+- The stock words (ISPA `07e00100`, ISPC, no ISPB, depth write on) don't
+  keep hidden pixels' depth or stencil either. One scissored stencil
+  replace draw, with its scissor (6,6)-(41,41) on a 64x64 target, set the
+  stencil on all 1079 pixels outside the scissor in the scissor's tiles
+  (48x48 minus 35x35). Its color stayed inside the scissor [hardware,
+  2026-12-14, #362].
 - **Region clip words:** `0x80000000 | x0/32 << 16 | (x1-1)/32`,
   `y0/16 << 16 | (y1-1)/16`, for a rectangle `[x0,x1) × [y0,y1)` in target
   pixels. `glScissor(37, 23, 101, 57)` on 720×480 = x 37..138, y 400..457 =
@@ -831,6 +905,48 @@ largest point size [capture; no draw of ours has run this yet].
   [hardware: p1-p3].
 - Without gl_PointSize written (`pt1`) the DDK draws nothing [capture].
 
+**An indexed point list drops entries** [hardware, 2026-12-02: a fragment
+counter, `plistb`/`plists` in `~/work-g2/g2cprobe.c`, additive blending and
+stencil INCR agree]. A `GL_POINTS` draw whose indices come from a 16-bit
+list does not rasterize every entry, and nothing in the six draw words
+changes it:
+
+- dEQP's `draw_elements.points` list (25 indices over 23 vertices, one
+  1-pixel point a draw) rasterizes **14 fragments**: 14 of its 19 distinct
+  values, and none of its 6 repeats (no pixel takes a second fragment).
+  dEQP's 25-index list loses entries 11 (v13), 14 (v12), 15 (v19), 22 (v20)
+  and 23 (v7).
+- The control is exact: 25 copies of one index draw **25 fragments on one
+  pixel**, and the identity list 0..24 draws 25 in 25 pixels. `glDrawArrays`
+  goes through the identity list and never loses one, which is why dEQP's
+  `drawArrays` cases pass.
+- Which entries go follows the *sequence*, not the vertex or the address:
+  16 rotations of the list keep the loss on the same entries, and a vertex's
+  data can be swapped without moving it [hardware].
+- The list has to continue past an entry for it to drop: in prefixes of the
+  failing list position 11 drops from n=12, 14 from n=15, 15 from n=16, 22
+  from n=23, 23 from n=25, and in 416 lists (the list's first L entries plus
+  one appended x, L 0..12, x 0..31) no appended entry drops. The VDM drains
+  at the end of a list.
+- A single new vertex earlier in the list changes the fate of later entries,
+  even ones before it; a value already fetched changes nothing (160
+  single-entry perturbations).
+- Repeats are not dropped in general, but they are not reliable either: 23
+  copies of index 5 after one 0 draw 24 fragments (all of them), `0,1`
+  twelve times draws 13 (one of the two values 12 times, the other once) and
+  `0..7` three times draws 10. So the count depends on the whole sequence,
+  not on a per-index rule.
+- 8-, 16- and 32-bit indices lose identically (`UNSIGNED_BYTE`,
+  `UNSIGNED_SHORT`, `UNSIGNED_INT`), so it is not the 16-bit packing; the
+  batch word (16 → 1), the max-index word and zero-copy vs the CPU gather
+  change nothing either.
+
+So the VDM's index list cannot be handed a point draw as it is: the driver
+gathers the vertices in list order and draws the identity list for
+`GL_POINTS` with an index buffer (`sgx_draw.c`, `sgx_draw_vbo_impl`). The
+DDK has no capture of a non-ascending point list to compare with (its point
+draws use the identity buffer), so there is no known-correct word to match.
+
 ### Clip planes, shading, polygon and line state: native or lowered
 
 What GL 2.1 asks of rasterization, against what the hardware is known to do.
@@ -847,7 +963,7 @@ vertex buffers), so CPU expansion costs a copy it already makes.
 | line strips and loops | lowered: no strip primitive; expanded to line lists | hardware |
 | discard, alpha test on lines | dropped: a line drawn by a discarding program locks the 3D up, so lines get a variant without the discards; gl_FragDepth on lines works (ISA.md "Phases, visibility feedback and discard") | hardware |
 | scissor, viewport | native: region clip plus pass-type-3 objects | hardware |
-| user clip planes | native: `fdpc` into cp<n> in the vertex program, enabled by output select b0-5 | capture (`cp1`, `cp2`, `cp6`, `cpnone`) |
+| user clip planes | native: `fdpc` into cp<n> in the vertex program, enabled by output select b0-7 (8 planes); the results after the sets, before the point size | capture (`cp1`, `cp2`, `cp6`, `cpnone`); hardware (`sgx_ucp`, planes 6 and 7, points) |
 | flat shading, provoking vertex | native for the color source (0x20): pixel PDS DOUTI b25-26 = 2; coordinate sets have no flat switch; the last vertex provokes | hardware (`fl-douti` replay); capture (`flat`) |
 | logic ops | shader code: pass type 1, and the program combines its color with o0, which holds the destination | capture (`lxor`, `lcinv`) |
 | polygon mode LINE/POINT, edge flags | native for the mode: ISPA object type 5 draws a triangle's edges, 6 its vertices; edge flags not known | hardware (`ot5`, `ot6` replays) |
@@ -872,32 +988,34 @@ control, TA header or ISP word):
 - **Output select** (TA block word, `0x304110b4` in these captures) gets
   one bit per plane in b0-5 and one more output dword per plane:
   `00083800` with none, `00093801` with one, `000a3803` with two,
-  `000e383f` with six. The `fdpc` result is that extra output. Which output
-  register it lands in (o7+n as printed, or o8+n after the repeat) is
-  **unconfirmed**: the count says 8 + n dwords.
+  `000e383f` with six. The `fdpc` result is that extra output, o(8+n)
+  (fdpc writes its last iteration's register, ISA.md): plane p's in
+  o<clip_o + p>, with clip_o the first dword after the sets [hardware,
+  below].
 - **The VDM draw words** follow the bigger program: the vertex PDS
   program's address and data size.
 
 So the TA clips against the `fdpc` results of the planes whose bit is set.
-The driver sets `caps->clip_planes = 0` today, so st/mesa lowers user planes
-into the vertex shader (`nir_lower_clip_vs` writes gl_ClipDistance). The
-native path is: the compiler emits each distance with an `fdpc` into cp<n>
-as an extra output, and the driver sets output select's mask and count. How
-the compiler gets a gl_ClipDistance through `fdpc` (a dot product of the
-distance with a unit vector, or of the position with the plane) is its
-choice (**guess** until the hardware test below). Clipping in the TA works
-on lines too, so the discard fallback, which can't run on lines, isn't
-needed.
+The driver sets `caps->clip_planes = 0`, so st/mesa lowers user planes into
+the vertex shader (`nir_lower_clip_vs` writes gl_ClipDistance). The
+compiler emits each distance with an `fdpc` into cp<n> as an extra output,
+and the driver sets output select's mask and count. How
+the compiler gets a gl_ClipDistance through `fdpc` is its choice: it
+takes the dot product of (distance, 0) with (1, 0) (`emit_clip_distance`).
 
-- **Test (open stack):** a replay or `sgx_hwt` frame with one `fdpc` into
-  cp0 and output select `00093801`, drawing a triangle and a line across
-  the plane, read back. It confirms the output slot and that lines clip.
-- **Fallback, if the test fails:** `nir_lower_clip_fs` turns the distances
-  into varyings and a discard. That costs the punch-through pass and a
-  varying per four planes, and **not on lines:** any program with
-  visibility feedback breaks a frame drawn with lines, whether or not the
-  discard is taken (ISA.md, "Phases, visibility feedback and discard":
-  hardware). Clipped lines would have to be drawn as thin triangles.
+- **Planes 6 and 7** (GLSL 1.30's 8 clip distances): output select b6 and
+  b7 enable cp6 and cp7, as b0-5 do the first six [hardware].
+- **With a point size:** output select b8 takes the *last* output dword as
+  the size, so the clip results go before it. After it, a point under a
+  plane at distance 4 was drawn 4 px wide [hardware].
+- **Test:** `mesa/tests/sgx_ucp.c` (2026-11-26, a CE5300 board, SGX545 rev
+  1014): plane 0 keeps x ≥ 0 for a quad, a strip, a transformed plane, a
+  line, a row of points, an FBO and a GLSL 1.20 gl_ClipVertex; plane 5;
+  planes 6 and 7 and gl_ClipDistance[7] (glsl130); 1 px points under a plane
+  that keeps all. Lines clip in the TA, so the discard path
+  (`nir_lower_clip_fs`, which can't run on lines: ISA.md, "Phases,
+  visibility feedback and discard") isn't needed. Not yet run on rev 10131
+  (Cedarview).
 
 **Flat shading.** ES1 has `glShadeModel(GL_FLAT)`, so a `probe1` capture with
 `PROBE_SHADEMODEL=0x1D00` against the base (`0x1D01`) (**capture**, `flat`,
@@ -939,7 +1057,7 @@ base, two things change: ISPA goes from pass type 0 to 1 (`01d00200` →
 `03d00200`), and the pixel program's one instruction, `mov o0, pa0`,
 becomes `xor o0, pa0, o0` for XOR and `and.inv o0, c56, pa0` for
 COPY_INVERTED (c56 holding all ones). Under pass type 1, o0 starts as the
-destination pixel, packed 8888. The read-backs agree: the centre's
+destination pixel, packed 8888. The read-backs agree: the center's
 (63, 64, 128, 160) over the background (0, 0, 128, 255) gives (63, 64, 0, 95)
 for XOR and (192, 191, 127, 95) for COPY_INVERTED. `nir_lower_blend` already
 takes a logic op (`logicop_enable`, `logicop_func`). The compiler's side, a bitwise table of

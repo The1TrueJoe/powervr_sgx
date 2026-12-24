@@ -13,6 +13,7 @@ The project site renders these same files: https://telaak.dev/powervr_sgx/docs/
 | [PERF.md](PERF.md) | The performance suite, the new stack against the old, and every result so far |
 | [PIGLIT.md](PIGLIT.md) | Building and running piglit for desktop GL, and what setting it up taught us |
 | [MAIN-MERGE.md](MAIN-MERGE.md) | The checklist for merging the open stack into `main`, with the known issues |
+| [CORES.md](CORES.md) | The four cores: where each stands, what its tier means, and the rules for changes to shared code |
 
 ## The hardware
 
@@ -30,6 +31,7 @@ The project site renders these same files: https://telaak.dev/powervr_sgx/docs/
 | [GL3.md](GL3.md) | OpenGL 3.0-3.2 feature by feature: what the hardware does, what the driver emulates, the tests still to run |
 | [UAPI.md](UAPI.md) | Draft of the `powervr_sgx` DRM driver's uAPI: ioctls, client commands, heaps, threat model ([header](uapi/powervr_sgx_drm.h), [commands](uapi/powervr_sgx_cmd.xml), [rev 3](uapi/rev3-commands.md)) |
 | [MSVDX.md](MSVDX.md) | Cedarview MSVDX host and its VA-API userspace: provenance, trust boundary, presentation |
+| [MSVDX-CLOVERTRAIL.md](MSVDX-CLOVERTRAIL.md) | Clover Trail MSVDX: `drm/msvdx/`, the psb_video port, start-up and how each step was established, what is measured, firmware |
 | [porting/kernel.md](porting/kernel.md) | Bringing `powervr_sgx` up on a new SGX core or board: the stages, the tests that show each, the traps |
 | [log/](log/BUILDLOG.md) | The build log: how all of the above was found, with frames and data |
 

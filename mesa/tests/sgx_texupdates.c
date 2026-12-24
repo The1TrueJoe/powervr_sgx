@@ -10,7 +10,7 @@
  *   sgx_texupdates [updates [frames [overdraw]]]   (default 32, 100, 0)
  *
  * Draw i fills the 8-pixel column i of a 256x128 target from a 128x128 RGB
- * texture whose top-left 16x16 box was just replaced with colour i; overdraw
+ * texture whose top-left 16x16 box was just replaced with color i; overdraw
  * first blends that many full-target quads of another texture, so a wait
  * for the GPU costs what it does under a game's frame. Prints
  * the time per frame and PASS/FAIL per column; exit 0 when all pass. Run with
@@ -56,7 +56,7 @@ static double now_ms(void)
    return ts.tv_sec * 1e3 + ts.tv_nsec * 1e-6;
 }
 
-static void colour(int i, unsigned char *c)
+static void color(int i, unsigned char *c)
 {
    c[0] = (unsigned char)(i * 8);
    c[1] = (unsigned char)(255 - i * 8);
@@ -144,7 +144,7 @@ int main(int argc, char **argv)
    glMatrixMode(GL_MODELVIEW);
    glLoadIdentity();
 
-   /* a lightmap page: 128x128 RGB, grey, NEAREST */
+   /* a lightmap page: 128x128 RGB, gray, NEAREST */
    static unsigned char page[T * T * 3], box[B * B * 3];
    memset(page, 128, sizeof(page));
    GLuint tex, bg;
@@ -193,7 +193,7 @@ int main(int argc, char **argv)
       }
       for (int i = 0; i < n; i++) {
          unsigned char ci[3];
-         colour(i, ci);
+         color(i, ci);
          for (int p = 0; p < B * B; p++)
             memcpy(box + p * 3, ci, 3);
          glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, B, B, GL_RGB, GL_UNSIGNED_BYTE, box);
@@ -219,7 +219,7 @@ int main(int argc, char **argv)
    glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
    for (int i = 0; i < n; i++) {
       unsigned char want[3], *p = px + ((H / 2) * W + i * 8 + 4) * 4;
-      colour(i, want);
+      color(i, want);
       int ok = abs(p[0] - want[0]) <= 3 && abs(p[1] - want[1]) <= 3 &&
                abs(p[2] - want[2]) <= 3;
       if (!ok || i == 0 || i == n - 1)

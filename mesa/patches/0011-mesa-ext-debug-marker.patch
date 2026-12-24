@@ -1,0 +1,101 @@
+mesa: GL_EXT_debug_marker, the three calls as no-ops
+
+EXT_debug_marker has no state: three calls that annotate the command stream
+for a capture tool, and nothing here consumes them (the SGX driver has no
+capture, and a no-op is what a driver without one does).  dEQP-GLES2's
+debug_marker cases fail as NotSupported without the extension string and its
+entry points; its "invalid" case also requires that a negative length and a
+NULL marker report no error, which is what these do.
+
+The entry points are added to glapi's gl_API.xml (the description its
+generators read) with es2="2.0", and their dispatch offsets appended at the
+end of static_data.py's all_functions so that the existing ones don't move.
+The implementations live beside glStringMarkerGREMEDY.
+
+diff --git a/src/mesa/glapi/glapi/gen/gl_API.xml b/src/mesa/glapi/glapi/gen/gl_API.xml
+index dcce935..6ab9e48 100644
+--- a/src/mesa/glapi/glapi/gen/gl_API.xml
++++ b/src/mesa/glapi/glapi/gen/gl_API.xml
+@@ -10765,6 +10765,20 @@
+   </function>
+ </category>
+ 
++<category name="GL_EXT_debug_marker" number="492">
++  <function name="InsertEventMarkerEXT" es1="1.1" es2="2.0">
++    <param name="length" type="GLsizei"/>
++    <param name="marker" type="const GLchar *"/>
++  </function>
++
++  <function name="PushGroupMarkerEXT" es1="1.1" es2="2.0">
++    <param name="length" type="GLsizei"/>
++    <param name="marker" type="const GLchar *"/>
++  </function>
++
++  <function name="PopGroupMarkerEXT" es1="1.1" es2="2.0"/>
++</category>
++
+ <xi:include href="AMD_gpu_shader_int64.xml" xmlns:xi="http://www.w3.org/2001/XInclude"/>
+ 
+ <category name="GL_NV_fill_rectangle" number="466">
+diff --git a/src/mesa/glapi/glapi/gen/static_data.py b/src/mesa/glapi/glapi/gen/static_data.py
+index 42396ff..75df794 100644
+--- a/src/mesa/glapi/glapi/gen/static_data.py
++++ b/src/mesa/glapi/glapi/gen/static_data.py
+@@ -1666,6 +1666,10 @@ all_functions = [
+     "GetnHistogramARB",
+     "GetnMinmaxARB",
+     "GetnSeparableFilterARB",
++    # GL_EXT_debug_marker (appended: the offsets of the others don't move)
++    "InsertEventMarkerEXT",
++    "PushGroupMarkerEXT",
++    "PopGroupMarkerEXT",
+ ]
+ 
+ offsets = {}
+diff --git a/src/mesa/main/debug_output.c b/src/mesa/main/debug_output.c
+index 2fa6980..b46692f 100644
+--- a/src/mesa/main/debug_output.c
++++ b/src/mesa/main/debug_output.c
+@@ -1369,6 +1369,30 @@ _mesa_destroy_debug_output(struct gl_context *ctx)
+    simple_mtx_destroy(&ctx->DebugMutex);
+ }
+ 
++/* GL_EXT_debug_marker: annotations for a capture tool to show.  Nothing here
++ * consumes them (the SGX driver has no capture), and the extension asks for
++ * no state: the three calls accept anything, a negative length and a NULL
++ * marker included, and report no error (dEQP-GLES2 debug_marker.invalid
++ * measures exactly that; the marker string is a hint, not a GL object). */
++void GLAPIENTRY
++_mesa_InsertEventMarkerEXT(GLsizei length, const GLchar *marker)
++{
++   (void)length;
++   (void)marker;
++}
++
++void GLAPIENTRY
++_mesa_PushGroupMarkerEXT(GLsizei length, const GLchar *marker)
++{
++   (void)length;
++   (void)marker;
++}
++
++void GLAPIENTRY
++_mesa_PopGroupMarkerEXT(void)
++{
++}
++
+ void GLAPIENTRY
+ _mesa_StringMarkerGREMEDY(GLsizei len, const GLvoid *string)
+ {
+diff --git a/src/mesa/main/extensions_table.h b/src/mesa/main/extensions_table.h
+index ecfc6cd..a765a65 100644
+--- a/src/mesa/main/extensions_table.h
++++ b/src/mesa/main/extensions_table.h
+@@ -237,6 +237,7 @@ EXT(EXT_conservative_depth                  , ARB_conservative_depth
+ EXT(EXT_copy_image                          , OES_copy_image                         ,  x ,  x ,  x ,  30, 2014)
+ EXT(EXT_copy_texture                        , dummy_true                             , GLL,  x ,  x ,  x , 1995)
+ EXT(EXT_debug_label                         , dummy_true                             , GLL, GLC,  11, ES2, 2013)
++EXT(EXT_debug_marker                        , dummy_true                             , GLL, GLC, ES1, ES2, 2013)
+ EXT(EXT_demote_to_helper_invocation         , EXT_demote_to_helper_invocation        , GLL, GLC, ES1, ES2, 2019)
+ EXT(EXT_depth_bounds_test                   , EXT_depth_bounds_test                  , GLL, GLC,  x ,  x , 2002)
+ EXT(EXT_depth_clamp                         , ARB_depth_clamp                        ,  x ,  x ,  x , ES2, 2019)

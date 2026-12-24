@@ -35,10 +35,21 @@ struct pvrsgx_cmd_core;
  * not a device address (SGX530: docs/porting/cores/sgx530.md, 3D-only).
  */
 #define PVRSGX_FEATURE_PDS_EVENT_OFFSET		BIT(5)
+/*
+ * An import's cache maintenance goes through the DMA API on its attachment's
+ * mapping, not through the exporter's CPU mapping (SGX530: a non-coherent ARM
+ * SoC, where drm_clflush_virt_range() doesn't exist).
+ */
+#define PVRSGX_FEATURE_IMPORT_DMA_SYNC		BIT(6)
 
 /* Errata the kernel works around (the GPL headers' FIX_HW_BRN_*). */
 /* A BIF directory or table invalidate and a data invalidate never in one command. */
 #define PVRSGX_QUIRK_BRN_28889			BIT(0)
+/*
+ * A kick whose kicker count is 0 (the count after a ring of 256, from the
+ * count's start at reset) is never taken: the count skips 0.
+ */
+#define PVRSGX_QUIRK_KICKER_SKIP_ZERO		BIT(1)
 
 /* The USSE instruction set, for the shader validator's tables. */
 enum pvrsgx_isa {
@@ -118,6 +129,9 @@ struct pvrsgx_part {
 	u32 flags;
 };
 
+/* Registers whose values move while the GPU works (pvrsgx_core_regs.dpm_progress). */
+#define PVRSGX_DPM_PROGRESS_REGS	4
+
 /*
  * struct pvrsgx_core_regs - Registers that move or change between SGX5xx cores
  *
@@ -149,6 +163,7 @@ struct pvrsgx_core_regs {
 	u32 bif_fault_addr;		/* BIF_FAULT's address field */
 	u32 bif_bank_set;
 	u32 bif_bank0;
+	u32 bif_mem_req_stat;		/* BIF_MEM_REQ_STAT, 0 if unknown */
 	u32 use_code_base_dm_shift;	/* USE_CODE_BASE's data-master field */
 	u32 use_code_base_addr_shift;	/* USE_CODE_BASE's address unit, log2 bytes */
 	u32 cr_b30;			/* unnamed, 0x100 at start on the SGX545 */
@@ -160,6 +175,8 @@ struct pvrsgx_core_regs {
 	u32 event_pds_data1;
 	u32 edm_task_reg0;
 	u32 edm_task_reg1;
+	/* The DPM's page state, which moves while the GPU works (0: unknown). */
+	u32 dpm_progress[PVRSGX_DPM_PROGRESS_REGS];
 };
 
 /* One write of a core's init script. */
@@ -196,6 +213,16 @@ struct pvrsgx_core_family {
 	/** @quirks: PVRSGX_QUIRK_*. */
 	u32 quirks;
 	/**
+	 * @rtds_line: The line a dataset's microkernel structures are packed
+	 * to, each slice on its own, or 0 for an object each (pvrsgx_render.c).
+	 */
+	u32 rtds_line;
+	/**
+	 * @job_timeout_ms: How long a job may run before the GPU is reset, or 0
+	 * for the driver's default (pvrsgx_job.c).
+	 */
+	u32 job_timeout_ms;
+	/**
 	 * @event_pds_guessed: The event PDS registers are a guess, not yet
 	 * confirmed on this core: refuse to kick if the program address
 	 * doesn't read back.
@@ -218,8 +245,9 @@ struct pvrsgx_core_family {
 	u32 vdm_ctl;
 	/**
 	 * @pixel_event_cfg: The 3D's 0xa64, next to the pixel-event program's
-	 * address and rows: 1 on the SGX545. The SGX530's end-of-tile task sees
-	 * its own registers only with 0x4ffe (docs/porting/cores/sgx530.md).
+	 * address and rows: 1 on the SGX545. On the SGX530 its attribute size
+	 * (b13-21) is 128, room for the end-of-tile task's DMA'd PBE words
+	 * (docs/porting/cores/sgx530.md).
 	 */
 	u32 pixel_event_cfg;
 	/** @cmds: What its client commands are checked against (pvrsgx_cmd_defs.c). */

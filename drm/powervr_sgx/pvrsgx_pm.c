@@ -131,7 +131,7 @@ static int pvrsgx_runtime_resume(struct device *dev)
 
 	/* A failed start loses the device: run_job then fails every job with -EIO. */
 	mutex_lock(&sdev->reset_lock);
-	if (!sdev->lost && pvrsgx_fw_start(sdev)) {
+	if (!sdev->lost && pvrsgx_fw_restart(sdev)) {
 		drm_err(&sdev->base, "microkernel did not start on resume: device lost\n");
 		pvrsgx_fw_stop(sdev);
 		sdev->lost = true;
@@ -178,7 +178,12 @@ static int pvrsgx_resume(struct device *dev)
 {
 	struct pvrsgx_device *sdev = dev_get_drvdata(dev);
 	int err = pm_runtime_force_resume(dev);
+	unsigned long flags;
 
+	/* Powered up again: no render yet (DRM_POWERVR_SGX_STATE_RENDERED). */
+	spin_lock_irqsave(&sdev->fence_lock, flags);
+	sdev->renders_at_power_up = sdev->renders_done;
+	spin_unlock_irqrestore(&sdev->fence_lock, flags);
 	pvrsgx_job_unquiesce(sdev);
 	return err;
 }

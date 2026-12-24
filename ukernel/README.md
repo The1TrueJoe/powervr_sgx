@@ -1,7 +1,7 @@
 # ukernel: an open SGX545 microkernel
 
 The open replacement for Imagination's USSE microkernel (the "EDM"). Written
-from the behavioural spec in `docs/UKERNEL.md` — what the DDK microkernel
+from the behavioral spec in `docs/UKERNEL.md` — what the DDK microkernel
 *does*, reproduced in our own code and layout — never translated from its
 bytes.
 
@@ -9,7 +9,7 @@ bytes.
 |---|---|
 | `ukernel.py` | the microkernel in USSE assembly (entries as labels; register-programming tables = docs/UKERNEL.md §7) |
 | `build.py` | assembles it with `sgx-asm` (built from `sgx.xml` by `sgx-asm.sh`; `SGX_ASM` points at it) into the firmware image, plus a JSON manifest of entry byte-offsets |
-| `test_emu.py` | drives each entry through the offline emulator (`tools/ukernel/`) and asserts docs/UKERNEL.md's behaviour; no GPU, no trace |
+| `test_emu.py` | drives each entry through the offline emulator (`tools/ukernel/`) and asserts docs/UKERNEL.md's behavior; no GPU, no trace |
 | `run_ours.py` | runs ours through a whole frame and lists the core registers it programs, per phase |
 | `build.sh` | build + test |
 
@@ -57,7 +57,7 @@ Implemented and validated offline (no hardware):
 
 `run_ours.py` confirms ours programs **every** struct-sourced core register
 with the same value as the DDK, per phase, for four frames (the reference DDK
-capture and three `frame-fake` scenes: default, a 320×200 clear+colour, and a
+capture and three `frame-fake` scenes: default, a 320×200 clear+color, and a
 depth test), and that the TA status-value writes to the sync heap match the
 DDK's (7 on the reference capture).
 
@@ -108,13 +108,14 @@ from it) declares the capabilities the loader must assume. Bits:
 | bit | name | meaning |
 |---|---|---|
 | 0 (0x1) | `CLEANUP_V2` | the DDK's two-phase resource cleanup. **This image does NOT set it** — this microkernel uses a simpler defer-and-hold cleanup, so the loader must not expect the v2 protocol. |
-| 1 (0x2) | `SECURE` | the background-object PDS block is written by the host (CPU) at submit, not by the microkernel's event-driven module, so the loader can isolate each client address space from the firmware's own heaps instead of mapping them into every context. Set by default (`UK_FEATURES`, default 2). |
+| 1 (0x2) | `SECURE` | the background-object PDS block is written by the host (CPU) at submit, not by the microkernel's event-driven module, so the loader can isolate each client address space from the firmware's own heaps instead of mapping them into every context. Set by default. |
+| 4 (0x10) | `VIS_RESULTS` | (SGX545) at each render's completion the microkernel adds the ISP's eight visibility counters to the result block the render details name, so occlusion queries count in hardware. Set by default; the SGX545's `UK_FEATURES` default is 0x12. |
 
-A loader keys its behaviour on these bits, not on the build id, so an image can
+A loader keys its behavior on these bits, not on the build id, so an image can
 state exactly which protocol it implements. The upstream DRM driver loads only
 images that declare `SECURE` (bit 1) unless a compat config is set, so a
-feature-0 image is a dev/test-only build; `UK_FEATURES` defaults to 2 so the
-default build is the upstream-loadable one.
+feature-0 image is a dev/test-only build; the default build sets `SECURE` so it
+is the upstream-loadable one.
 
 ## Manifest fields
 

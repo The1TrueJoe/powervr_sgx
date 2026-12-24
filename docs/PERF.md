@@ -43,6 +43,50 @@ How each stack runs the shared measures:
 | 2026-11-04 | aee60b3 | DDK | minecraft-standing (mc-oldnew.sh only) | 13.5 | 6.1 | 0.45 |
 | 2026-11-04 | aee60b3 | DDK | minecraft-walking (mc-oldnew.sh only) | 16.3 | 6.4 | 0.39 |
 
+## The standing baseline
+
+A short set, run on dev and again after each GL3/ES3 merge, to catch regressions:
+`mesa/tests/perf/baseline.sh MESA_LIBDIR [ROUNDS]` on a CE5300 board, EGL surfaceless,
+nothing else on the GPU, 3 rounds, medians. A run with a job timeout is void.
+
+| measure | what | unit |
+|---|---|---|
+| `micro-fill`, `-fill-blend`, `-tex`, `-verts`, `-rows` | `sgx_perfmicro -c -s 5` at 720x480 | frames a second |
+| `es2gears` | `sgx_es2gears -p 720 480 -n 1500`, default EGL platform | frames a second |
+| `bigscene` | `sgx_bigscene 120000 8`: 120,000 quads a frame, several times the parameter buffer, so it is drawn in pieces (partial renders); median of frames 1-7 | ms a frame |
+
+| date | board | Mesa | kernel | fill | fill-blend | tex | verts | rows | es2gears | bigscene |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-08 | a CE5300 board, v1 | dev 90091281 | installed 7.3.3, powervr_sgx built in (v0.2.2's interrupt bug) | 676.4 | 191.1 | 847.1 | 342.7 | 82.8 | 2790 | 100 |
+| 2026-12-08 | a CE5300 board, v2 | dev 90091281 | installed 7.3.3, powervr_sgx built in (v0.2.2's interrupt bug) | 474.5 | 164.6 | 478.4 | 250.5 | 75.4 | n/a | 101 |
+| 2026-12-09 | a CE5300 board, v2 | dev d333e7da | dev 47c39d50 (CI kernel, RAM boot) | 675.8 | 191.6 | 838.6 | 342.0 | 81.2 | n/a | 100 |
+
+The first two rows were measured on a driver with v0.2.2's interrupt bug (806cacaa, fixed
+by fd1285f1 in v0.2.3): each job waited for the poll to be seen done. Don't compare against
+them. On dev, the v2 board's row matches v1's: the gap between the boards was the bug.
+v1 is still to be measured again on dev.
+
+Rounds varied by under 1% (es2gears 2743-2878) on v1 and by under 3% on v2 (2026-12-09:
+under 3%). 0 job timeouts. es2gears doesn't run on v2: its image has no `/dev/fb0`, so the default EGL
+platform has nothing to open.
+
+The two rows are the same Mesa build and the same kernel version on two different
+CE5300 boards. The vertex-bound bigscene is the same on both, so the GPU runs at the
+same rate. Fill and tex are 30% and 44% lower on v2, and blend 14% lower: the work
+that reads and writes the most memory loses the most. So the difference is the
+board's memory, not the driver, and a row compares only with rows from the same board.
+
+The frames drawn in pieces cost what their size says, on the same board and Mesa
+(`sgx_bigscene N 6`, frames 1-5):
+
+| quads a frame | 30,000 | 60,000 | 120,000 | 240,000 | 400,000 |
+|---|---|---|---|---|---|
+| ms a frame | 29 | 51 | 100 | 196 | 325 |
+
+About 0.8-1.0 us a quad throughout. A frame several times the parameter buffer adds no
+visible cost for its partial renders: it is bound by the vertex rate. So a long frame
+(issue #74) needs a timeout that allows for its size more than cheaper pieces.
+
 ## Where the time goes on the new stack
 
 `mesa/tests/perf/profile-new.sh` runs glmark2 and the microbenchmark under `perf record` on the
@@ -129,10 +173,10 @@ is higher on ours too.
 4. Ring depth (`SGX_SLOTS`): done, six since 2026-11-16 (below). The SLOTS=6 hang was in
    the jobs' contents, not the depth (`docs/log/entries/2026-11-08-2040-drm-queue-depth.md`).
 
-### Measured 2026-11-09: the colour fast paths
+### Measured 2026-11-09: the color fast paths
 
 usse-compiler's speed pass (9ce70e2: items 1 and 2's interim form, a
-uniform colour as one mov from a 0x12 slot and a texel as colour by two
+uniform color as one mov from a 0x12 slot and a texel as color by two
 `pck.u8.u8`, plus 82f3f5c, 1ead616, 64d06e4, 729718d, 60eea0e). Measured on
 the CE5300 board under the DDK microkernel, with `-c`, 3 s a test, in frames a second.
 The baseline is dev without those commits. Its 1440x960 numbers match the
@@ -273,7 +317,7 @@ on every kick), so the GPU tiles while the CPU records the rest.
 - Correct: dEQP fragment_ops/draw/fbo/depth_stencil_clear/texture.units/
   builtin_variable/rasterization unchanged with n = 2 (2,818 tests),
   0 recoveries.
-- perfmicro's new `rows` test (the verts mesh as 127 draws, a colour each):
+- perfmicro's new `rows` test (the verts mesh as 127 draws, a color each):
   1440x960 58.4 → 63.3 fps, 720x480 80.4 → 86 fps with n = 16-32. verts and
   fill are unchanged (one or eight draws).
 - A scene left open, with a first kick and no last one (a client killed
@@ -543,7 +587,7 @@ How:
 - **Output registers** (60c90ff): a vertex shader's temporaries go in output registers before
   their first write, as libusc does (`fmad o0, pa0, sa18, o0`). The `mat4 * v` accumulator ends
   in `o0`.
-- **Color clamp** (649281d): `clamp(colour, 0, 1)` goes, since the U8 `pck` saturates.
+- **Color clamp** (649281d): `clamp(color, 0, 1)` goes, since the U8 `pck` saturates.
 
 What still holds temporaries:
 - internal registers (libusc's `efo` keeps `mat4 * v` partials in i0/i1);
@@ -605,7 +649,7 @@ encoding of nothing it doesn't intend to.
 
 | step | commit | what | effect |
 |---|---|---|---|
-| colour fast paths | 8f3d5f0 (merged fe15537) | a texel that is the colour as two `pck.u8.u8` byte picks; a uniform colour as one `mov` from a slot the driver packs to BGRA8 (constant map 0x12) | `texture2D` to colour 6 → 2 instructions, 0 temporaries; flat colour 2 → 1 |
+| color fast paths | 8f3d5f0 (merged fe15537) | a texel that is the color as two `pck.u8.u8` byte picks; a uniform color as one `mov` from a slot the driver packs to BGRA8 (constant map 0x12) | `texture2D` to color 6 → 2 instructions, 0 temporaries; flat color 2 → 1 |
 | early-exit loops | 82f3f5c | a loop whose trip count isn't exact (an early `break`) stays a loop | `loop_v` 31 → 4 temporaries (libusc 9); c2 temporaries 198 → 171 |
 | floor / in place | 1ead616 | `floor` as one `fsubflr d, c48, x` read negated (`ceil` becomes libusc's one instruction); split repeats write in place over the inputs they read last | c2 1647 / 171 → 1635 / 143, c1 797 / 280 → 785 / 276 |
 | mask booleans | 64d06e4 | or / and of comparisons stay test masks (bitwise `or` / `and`) | glamor radial gradient 225 → 205 instructions, linear 163 → 145; c3 slots −15, glmark2 −6 |
@@ -648,8 +692,8 @@ Still open, in order:
   that the DMA skips. Parked behind the items below;
 - fixed-function fragment programs in F16 (`fs_mediump` didn't apply to Minecraft's
   programs; the cause is being checked in the driver);
-- 8-bit colour math (`sopwm`, `sop2` on texels and lowp colours, as libusc does);
-- the texel's channel swizzle in the sample, so a texel colour is 0 instructions.
+- 8-bit color math (`sopwm`, `sop2` on texels and lowp colors, as libusc does);
+- the texel's channel swizzle in the sample, so a texel color is 0 instructions.
 
 ### The desktop's programs (glamor, xfwm4), 2026-11-11
 
@@ -700,6 +744,87 @@ a running X server.
 
 The fragment secondary preamble isn't worth building for the desktop. The gradients
 (15-34 ops a program, above) are the only glamor programs it would help, and those are rare.
+
+### GTK page transitions under glamor (#36), CE5300 board, 2026-12-08/09
+
+`tests/desktop/lag/gtkstack.py` is a GTK3 window with a GtkStack of three pages of
+buttons, switched every second with a crossfade or a slide, as Mint's Software Manager
+switches its pages. The description and the #270 row below were measured on a board's
+installed kernel, whose powervr_sgx had v0.2.2's interrupt bug (see "A render's cost"
+below): each of the target-switch renders took about 2 ms instead of 0.2. They are to be
+measured again on dev; until then, don't quote them. On a bare Xorg (modesetting, 720x480), GTK draws 5 frames in 15
+crossfades under glamor, against 61 with `AccelMethod "none"`. Xorg is CPU-bound:
+about 11 s of CPU in an 18 s run. In 3.4 s it makes 1596 draws (0.45 ms of driver
+time each) and 483 renders for target switches.
+
+Each step was measured on one board and one boot, against dev:
+
+| step | PR | measure | dev | step |
+|---|---|---|---|---|
+| fill an R8/RG8 texture's device copy without its layout a texel | #270 | Xorg CPU, 16 s crossfade / slide | 12.0-12.2 / 12.3-12.4 s | 10.8 / 10.1 s |
+| keep write-combined kernel pages in a pool | #273 | `sgx_rtchurn 2000 64`, a target | 4737-4783 us | 3015-3035 us |
+| evict a render target without waiting for the GPU | none | `sgx_rtchurn 3000 64` / `3000 8`, a target, ABBA | 2946, 3031 / 483, 431 us | 3014, 3022 / 422, 414 us |
+
+The last row was not merged: the change is within noise on the 64-size churn, where
+almost every target evicts, and the standing baseline didn't move. What's left of a
+target that needs a new RT dataset is making the dataset: about 2.5 ms (the 64-size
+churn against the 8-size one).
+
+### A render's cost, and the completion count (CE5300 board, 2026-12-09)
+
+`mesa/tests/perf/sgx_drawcpu` draws the way glamor does: every draw changes its program,
+texture, color and blend state and streams its four vertices, into one of sixteen
+small FBOs, switched every K draws. With `-k 1` every draw is a render of its own. Same
+Mesa (dev 668d1a95) and the same board for every row; wall µs a draw, and the share of
+the time the GPU has a job (fdinfo's `drm-engine-render`):
+
+| kernel | `-k 1` | GPU busy | `-k 3` | `-k 0` |
+|---|---|---|---|---|
+| installed 7.3.3, powervr_sgx of 2026-11-20 (v0.2.2's interrupt bug) | 2052-2113 | 96-97% | 695-716 | 67.6-68.8 |
+| dev 47c39d50 (CI kernel, RAM boot) | 224-229 | 64-67% | 134-139 | 64-70 |
+
+On the installed kernel every interrupt was returned unhandled (806cacaa, fixed by
+fd1285f1 in v0.2.3; `docs/log/entries/2026-11-24-0000-irq-unhandled-0.2.2.md`), so a job
+was seen done only by the poll: about 2 ms from kick to done for a render of one quad.
+On dev a render costs about 0.2 ms, and with no target switches (`-k 0`) a draw is
+62-68 µs of CPU.
+
+The microkernel's completion count (`DONE_SEQ`, features 6 instead of 2: the same image
+bytes, its header changed, on dev 47c39d50, order 2 6 6 2) changed nothing measurable:
+`-k 1` 226.0 / 224.2 / 228.7 / 225.9 µs, `sgx_rtchurn 3000 8` 460 / 437 / 452 / 432 µs a
+target, and GLES2 the same on both (17046 pass, 8 fail, 4 warn). The interrupt already
+finds the job done, so the shipped image stays at features 2.
+
+Where that CPU goes (Mesa dev d333e7da, the same kernel, 2026-12-09; a SIGPROF sampler
+every 250 µs of CPU, user and kernel time, about 8,000 samples a run):
+
+- `-k 0` (66 µs a draw): 84% in libgallium, spread thin. Nothing is over 8%:
+  `sgx_draw_vbo_impl` 7.6%, `sgxws_draw` 3.4%, `tex_key_of` 2.3%, `st_update_rasterizer`
+  2.2%, `fill_consts` 2.0%, `pds_emit` 1.8%, `update_program` 1.7%. libc is 12%, mostly
+  `memcpy` and its neighbors.
+- `-k 3` (148 µs) and `-k 1` (233 µs): the ioctls, kernel time included, take 28% and
+  38%, about 90-120 µs a render. The rest is the `-k 0` spread.
+
+So a draw has no single hot spot. A render's submission is the largest piece, and it
+is mostly kernel time.
+
+Don't drop the kernel's 1 ms completion poll (tried in #316, 2026-12-10, closed). The
+interrupt does report every render and transfer: over a GLES2 run, 37,528 jobs were
+signaled by the interrupt and 11 by a 100 ms backstop poll. But without the 1 ms poll,
+`-k 1` was 11% slower in wall time on two CE5300 boards, with no change in the
+results. Same boot, same Mesa, dev module against #316's, wall / process CPU / all
+cores' CPU in µs a draw:
+
+| board, microkernel | dev | without the 1 ms poll |
+|---|---|---|
+| v0.2.1, 6 runs a side | 224.7 / 222.1 / 431.3 | 250.1 / 247.4 / 442.3 |
+| v0.2.2, 4 runs a side | 223.8 / 217.7 / 420.2 | 250.0 / 245.4 / 462.9 |
+
+`-k 3` was 3% slower, `-k 0` and `sgx_rtchurn` the same. Neither board has cpufreq or a
+cpuidle driver, so this isn't a governor. Under a profiler that samples every core
+every 250 µs, the two ran the same (320 µs a draw). The poll's regular wakeups help the
+single-threaded submit path, and they cost less than they save: all cores' CPU a draw is
+lower with the poll.
 
 ## GoldSrc's immediate mode (CE5300 board, 2026-11-20)
 
@@ -800,7 +925,7 @@ overlap. The DDK's hardware work per frame is not smaller.
   at four slots is 23 ms median (20-53, n=20) against 25 ms at three, no damage
   lost, Minecraft 13.6 / 11.0 fps standing / walking against 12.6 / 9.2 at
   three. Four slots were the default from then (`SGX_SLOTS=3` for the old
-  behaviour); gma500 never had the wait.
+  behavior); gma500 never had the wait.
 - Six slots are the default since 2026-11-16
   (`docs/log/entries/2026-11-16-2130-ring-slots-six.md`). A frame of four renders (Minecraft's two
   plus a capture's blit and pack) left four slots one frame deep, and the CPU waited out the GPU's
@@ -818,7 +943,7 @@ overlap. The DDK's hardware work per frame is not smaller.
   both (`noffmediump`, `nof16samples` turn them off). The phase split is the
   default too (piglit identical with it, dEQP clean, no slower;
   `nophasesplit` turns it off): neutral in Minecraft, but it is the DDK's form
-  and spares overdrawn alpha-tested pixels their colour work.
+  and spares overdrawn alpha-tested pixels their color work.
 
 ### Where the world render's TA and 3D go, and the plan
 
@@ -889,7 +1014,7 @@ its TA.
 
 **The world render's state matches the DDK's except in the iteration.** About
 99% of both world renders' indices go to one terrain class. Both use
-punch-through, `lequal`, depth write on and colour mask `f`. Both sample the
+punch-through, `lequal`, depth write on and color mask `f`. Both sample the
 512×256 BGRA8888 atlas (nearest, repeat, no mipmaps) and the 16×16 lightmap
 (linear, clamp), with projected samples. Both pixel programs are 17 instructions
 of F16 math ending in `atst8`. Ours uses 0 temporaries against the DDK's 8.
@@ -901,8 +1026,8 @@ The difference is the PDS:
 
 | | DOUTIs per pixel | iterated into PA |
 |---|---|---|
-| DDK | 3: `iterate tc0 x4 f16; sample tc1 proj`, `iterate tc3 x1 f16; sample tc2 proj`, the colour (`src22 x3`) | 3 dwords plus the 3 of the colour |
-| ours | 7: `iterate tc0 x4 f16`, `iterate tc1 x1 f16`, `iterate tc2 x4`, `iterate tc3 x4`, `sample tc2 proj`, `sample tc3 proj`, the colour | 11 dwords plus the 3 of the colour |
+| DDK | 3: `iterate tc0 x4 f16; sample tc1 proj`, `iterate tc3 x1 f16; sample tc2 proj`, the color (`src22 x3`) | 3 dwords plus the 3 of the color |
+| ours | 7: `iterate tc0 x4 f16`, `iterate tc1 x1 f16`, `iterate tc2 x4`, `iterate tc3 x4`, `sample tc2 proj`, `sample tc3 proj`, the color | 11 dwords plus the 3 of the color |
 
 Our program never reads `tc2` and `tc3` (pa3-pa10). They're the two sampled
 coordinates, iterated as F32×4 on top of the samples that iterate them again.
@@ -920,13 +1045,13 @@ iteration of another set.
 | renders a frame | 4: the window's clear (1 draw); the world, into the FBO; the window (the FBO blit, one draw, a depth quad); the present copy | 2: clear, world and GUI into the FBO in one scene; the window (clear, blit, depth quad) in one render. The present goes as a transfer. |
 | clear | its own render: 1.0 ms of 3D, depth and stencil stored | drawn in the next render's scene |
 | world render ZLS | `001710b4`: depth and stencil stored at every tile, never loaded again | `001440b0`: no store, no load |
-| window render ZLS | `001770b6`: loaded and stored. Its background object also loads the clear's colour. 3.0 ms. | `001110b0`: neither, and the clear is in the render |
+| window render ZLS | `001770b6`: loaded and stored. Its background object also loads the clear's color. 3.0 ms. | `001110b0`: neither, and the clear is in the render |
 | present | a 3D render, 0.9 ms | `SUBMITTRANSFER` |
 
 Our ZLS buffer is stored at the end of every render (`zls_target`) and loaded
 unless the render starts with a full clear. A target switch flushes a frame
 that holds only a clear (`sgx_set_framebuffer_state`, then `begin_frame`). The
-window render then has to load the colour and depth that the clear render
+window render then has to load the color and depth that the clear render
 stored, and the depth it loads is overwritten by its own depth quad before
 anything reads it. Each store or load moves the 720×480 ZLS buffer, 5 bytes a
 pixel, 1.7 MB.
@@ -944,7 +1069,7 @@ pixel, 1.7 MB.
 2. **Lazy clears.** Keep a frame that holds only full clears pending on its
    target instead of rendering it at a target switch. The next render of that
    target starts with the clear: no background load, no ZLS load. That removes
-   the 1.0 ms clear render and the window render's colour and depth loads.
+   the 1.0 ms clear render and the window render's color and depth loads.
    Measured: the window render takes 3.0 ms against 0.9 ms for the present
    copy, a full-screen sample without loads, so ~2 ms of loads and stores. About
    3 ms a frame in all.
@@ -967,3 +1092,27 @@ transfer or a flip, 0.9 ms) is in the plan above.
 - Capture A is a services-path build of 2026-11-10. Lever 1's cause is
   unchanged in today's compiler (`sample_only_load`). Lever 2's is unchanged in
   today's driver (`zls_target`, the target-switch flush).
+
+## Cube LOD (CE5300 board, 2026-12-23)
+
+A cube LOD the program works out (`cube_lod`) is exact, the face
+coordinates' derivative, where the shader gives a bias or gradients. Where it
+doesn't, it's the direction's derivative over |ma| unless
+`SGX_DEBUG=cubelodexact` (docs/GL3.md, the `cubelod` known failure).
+Fragment program sizes in instructions for one cube sample, and `cubebench`
+(eight full-target quads on a 256 RGBA8 cube, nearest mipmapped, k=1),
+dev d5ae7536 against #565:
+
+| | dev | #565 | #565, `cubelodexact` |
+|---|---|---|---|
+| `cubelod` sample | 24 | 24 | 41 |
+| sample with a bias | 27 | 44 | 44 |
+| MIN_LOD sample | 26 | 26 | 43 |
+| seamless LINEAR | 175 | 175 | 182 |
+| `cubebench`, `cubelod` | 115.7 fps | 115.7 fps | 58.5 fps |
+| `cubebench`, seamless LINEAR | 58.7 fps | 58.7 fps | 57.8 fps |
+| `cubebench`, the PDS's sample | 858 fps | 848 fps | 854 fps |
+
+The implicit programs are word for word dev's. The exact LOD doubles a
+`cubelod` program and halves its fill rate; a bias's costs 17 instructions,
+paid only where a shader biases a cube sample. Two runs each, within 1%.

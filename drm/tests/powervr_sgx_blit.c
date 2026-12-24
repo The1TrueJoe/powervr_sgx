@@ -41,21 +41,33 @@
  *   -j         the ptoff event runs the end-of-tile program too
  *   -Y         the clear as one job per tile
  *   -U bits    ORed into the end-of-tile task's DOUTU word 0
- *   -H         a host-written parameter buffer for tile (0,0) (addresses printed)
+ *   -H         a host-written parameter buffer for tile (0,0) (addresses printed), rendered
+ *              through the SGX530 transfer extension (render type 0)
  *   -I off     its region array entry's low bits
  *   -J off=val,...   words poked into it (byte offsets; from 0x3000, the background block)
  *   -L         with -H, a stream and region header for every tile of the 64x64 target
  *   -o words   with -H, the object's own pixel shader (hex words, comma separated)
+ *   -q n       with -H, n TSP words per vertex in the object (default 2), its vertex format 0x40 | n
+ *   -x word    (SGX530) the textured primary program's DOUTI word
+ *   -e i=x,... (SGX530) bits x flipped in word i of the end-of-tile program
+ *   -i n       the pixel-event program's task words get b24-31 = n (the clear's are left alone)
+ *   -h words   (SGX530, with -P) instructions before the limm end-of-tile program
+ *   -u off     with -o, the object's shader at this offset (below 0x200) of the main shader buffer
+ *   -z         with -o and a source, the object's program also samples it (ignored by its shader)
+ *   -y word[:or[:first]]   with -o, its primary PDS program also issues a DOUTI with this
+ *              iterator word; or: ORed into its DOUTU word 0; first: the DOUTI before the DOUTU
  *   -F val     tile (0,0) of the clear's destination starts as val, not 0
  *   -M w0,w1,w2,w3[,ctl]   the end of tile DMAs these into pa0-pa3 (ctl default 0x80000003)
  *
  * Cases, 64x64 BGRA8888:
- *   clear    nothing  -> strided            every pixel the clear shader's colour
+ *   clear    nothing  -> strided            every pixel the clear shader's color
  * and from a CPU-written pattern:
  *   copy   strided  -> strided            exact copy
  *   up     strided  -> twiddled           (texture upload)
  *   down   twiddled -> linear             the upload read back: equals the pattern
  *   mipl   twiddled -> 32x32 strided, LINEAR  box filter
+ * On the SGX530 the upload is twiddled on the CPU (no PBE twiddled write is known there),
+ * and down and mipl read that.
  *
  * Exit 0 when every byte is right; 77 when there is no powervr_sgx device.
  */
@@ -214,9 +226,28 @@ static uint32_t hpb_poke[128][2];
 static int hpb_npoke;
 /* -L (bring-up): the host PB covers every tile, each stream holding the one object */
 static int hpb_all_tiles;
+/* -q n (bring-up): the host-PB object's TSP words per vertex (default 2: 1.0 and the color) */
+static uint32_t hpb_tsp = 2;
+/* -x word (bring-up, SGX530): the textured primary program's DOUTI word (ds1[1]) */
+static uint32_t tex_douti;
+static int tex_douti_set;
 /* -o words (bring-up): the host-PB object's pixel shader, its PDS program at the clear's + 0x200 */
 static uint32_t obj_shader[64];
 static uint32_t obj_words, obj_use;
+/* -y word (bring-up): the object's primary program also issues a DOUTI with this iterator word */
+static uint32_t obj_iter, obj_w0_or;
+static int obj_iter_set, obj_iter_first;
+/* -z (bring-up, SGX530): the object's own program takes the copy's texture issue too (a dummy
+ * sample its shader ignores), DOUTU waiting on it */
+static int obj_dummy_tex;
+/* -u off (bring-up): the object's shader at this offset (< 0x200) of the main shader buffer */
+static uint32_t obj_in_usse;
+/* -e idx=xor,... (bring-up): bits flipped in end-of-tile program words after it is built */
+static uint32_t eot_xor[8][2];
+static int eot_nxor;
+/* -h words (bring-up, SGX530): instructions run before the limm end-of-tile program (with -P) */
+static uint32_t eot_pre[16];
+static uint32_t eot_npre;
 static struct buf objb;
 /* -F val (bring-up): tile (0,0) of the clear's destination starts as val */
 static int prefill_set;
@@ -233,8 +264,8 @@ static uint32_t clear_w = 64;
 static int event_at_0;
 static struct buf evb;
 
-/* phas.i #0, #0 [wait=7]; limm o0, #CLEAR_COLOUR [end] */
-static uint32_t CLEAR_COLOUR = 0xff00ff00u;
+/* phas.i #0, #0 [wait=7]; limm o0, #CLEAR_COLOR [end] */
+static uint32_t CLEAR_COLOR = 0xff00ff00u;
 static uint32_t clear_shader[4096] = { 0x00000000, 0xfa440700, 0x0000ff00, 0xfc27f181 };
 static uint32_t clear_words = 4;
 static int clear_user;	/* -S or -K given: the clear shader as given, on any core */
@@ -257,6 +288,10 @@ static int pbe_ptr;
 static int event_simple;
 static uint32_t event_w1;
 static struct buf pbeblk;
+/* SGX530: each blit's PBE words, DMA'd into its end-of-tile task (one 32-byte slot per program) */
+static struct buf pbeb;
+static int eot_dma;
+static uint32_t pbe_va;
 /* -W w2, -O bits (bring-up): the clear's DOUTU word 2, and bits ORed into its word 0 */
 static uint32_t clear_w2, clear_w0_or, clear_w1 = 4;
 /* -A off (bring-up): an inline clear shader at this offset in the code object (default 0x140) */
@@ -264,6 +299,9 @@ static uint32_t clear_off = 0x140;
 /* -a off (bring-up): a clear shader in its own code object starts this far into it */
 static uint32_t clear_bo_off;
 static int temps_set;
+/* -i n (bring-up): the pixel-event program's task words get b24-31 = n, the clear's untouched */
+static int ev_temps_set;
+static uint32_t ev_temps;
 static uint32_t temps_field;
 static int pbe_set[5];
 static uint32_t pbe_val[5];
@@ -291,8 +329,12 @@ static void eot_place(void)
 	if (eot_next + 0x80 > usse.size)
 		die("out of code space", ENOSPC);
 	X.eot_use = usse.va + eot_next;
+	pbe_va = pbeb.va + eot_next / 0x80 * 32;
 	eot_next += 0x80;
-	sgxtex_xctx_pixel_event(ev, X.eot_use, emit);
+	if (eot_dma)
+		sgxtex_xctx_pixel_event_dma(ev, X.eot_use, emit, pbe_va);
+	else
+		sgxtex_xctx_pixel_event(ev, X.eot_use, emit);
 	if (event_simple) {
 		/* DOUTU ds0[0..1] (ds1[0] word 2), HALT, after the 4 data rows the command names */
 		memset(ev, 0, sizeof(ev));
@@ -303,10 +345,12 @@ static void eot_place(void)
 		put_pds(event_at_0 ? &evb : &pdsc, X.pds_event, ev, SGXTEX_EVENT_ROWS, 2);
 		return;
 	}
-	if (temps_set) {
+	if (temps_set || ev_temps_set) {
+		uint32_t tf = ev_temps_set ? ev_temps : temps_field;
+
 		/* ds0[0] and ds1[0]: the end-of-tile task's word 0 (sgxtex_xctx_pixel_event) */
-		ev[0] = (ev[0] & 0x00ffffff) | temps_field << 24;
-		ev[2] = (ev[2] & 0x00ffffff) | temps_field << 24;
+		ev[0] = (ev[0] & 0x00ffffff) | tf << 24;
+		ev[2] = (ev[2] & 0x00ffffff) | tf << 24;
 	}
 	put_pds(event_at_0 ? &evb : &pdsc, X.pds_event, ev, SGXTEX_EVENT_ROWS,
 		SGXTEX_EVENT_WORDS - 4 * SGXTEX_EVENT_ROWS);
@@ -347,7 +391,10 @@ static void programs(void)
 	if (pe_tile535 || core_cfg.sgx530)
 		put(&usse, emit, (const uint32_t[2]){ 0, 0xf8348000 }, 2);
 	put(&usse, nop, sgxtex_nop_shader, 4);
-	if (obj_words) {
+	if (obj_words && obj_in_usse) {	/* below 0x200: uploaded with the static programs */
+		obj_use = usse.va + obj_in_usse;
+		put(&usse, obj_use, obj_shader, obj_words);
+	} else if (obj_words) {
 		objb = bo(DRM_POWERVR_SGX_HEAP_USSE_PIXEL, 0x200);
 		obj_use = objb.va;
 		put(&objb, obj_use, obj_shader, obj_words);
@@ -379,6 +426,10 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 {
 	struct sgxtex_blit b;
 	struct drm_powervr_sgx_cmd_transfer t = { .head.size = sizeof(t) };
+	struct drm_powervr_sgx_ext_sgx530_transfer ht = {
+		.base.name = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER,
+		.flags = DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED,
+	};
 	struct drm_powervr_sgx_sync_op op = {
 		.handle = syncobj,
 		.flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_SIGNAL |
@@ -408,11 +459,24 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		if (temps_set)
 			b.pds[0] = (b.pds[0] & 0x00ffffff) | temps_field << 24;
 	}
+	if (tex_douti_set && !clr)
+		b.pds[3] = tex_douti;
 	put_pds(&pdsp, X.pds_primary, b.pds, 3, 4);
 	if (obj_words) {
 		uint32_t op[SGXTEX_BLIT_PDS_WORDS];
 
 		sgxtex_clear_pixel_program(op, obj_use);
+		if (obj_dummy_tex && !clr) {
+			memcpy(op, b.pds, sizeof(op));
+			op[0] = sgxtex_doutu(obj_use, 0) | 1u << 20;
+		}
+		if (obj_iter_set) {	/* DOUTU; DOUTI ds1[1] (with ds0[2], ds0[3] zero); HALT */
+			op[0] |= obj_w0_or;
+			op[3] = obj_iter;
+			op[12 + !obj_iter_first] = 0x070418a2;
+			op[12 + obj_iter_first] = 0x07000305;
+			op[14] = 0xaf000000;
+		}
 		put_pds(&pdsp, X.pds_primary + 0x200, op, 3, 4);
 	}
 	if (host_pb)		/* -J offsets from 0x3000: the background block, right after the PB */
@@ -424,23 +488,25 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		/* at 3D_REQ_BASE, as the stock frame's PB: object page 0, control streams page 1,
 		 * region array 0x2000 and region headers 0x2640 */
 		static uint32_t w[0x3000 / 4];
-		uint32_t base = X.bg & 0xfff00000u, *o = w + 9;
+		uint32_t base = X.bg & 0xfff00000u, *o = w + 3 + 3 * hpb_tsp;
 		static const uint32_t isp[] = {
-			0x01d00200, 0x000000f0, 0x46124612, 0x00000042, 0x40000000,
+			0x01d00200, 0x000000f0, 0x46124612, 0x00000040, 0x40000000,
 			0x41004000, 0x3f000000, 0x40004100, 0x3f000000, 0x40004000, 0x3f000000,
 		};
 
 		memset(w, 0, sizeof(w));
-		o[-9] = b.bg[0];			/* PDS: the clear's secondary, control, primary */
-		o[-8] = b.bg[1];
-		o[-7] = b.bg[2] + (obj_words ? 0x200 >> 4 : 0);	/* -o: the object's own program */
-		for (int i = 0; i < 3; i++) {		/* per vertex: 1.0 and the colour */
-			o[-6 + 2 * i] = 0x3f800000;
-			o[-5 + 2 * i] = 0xff00ff00;
+		w[0] = b.bg[0];			/* PDS: the clear's secondary, control, primary */
+		w[1] = b.bg[1];
+		w[2] = b.bg[2] + (obj_words ? 0x200 >> 4 : 0);	/* -o: the object's own program */
+		for (uint32_t i = 0; i < 3; i++) {	/* per vertex: 1.0, the color, then zeros */
+			w[3 + i * hpb_tsp] = 0x3f800000;
+			if (hpb_tsp > 1)
+				w[4 + i * hpb_tsp] = 0xff00ff00;
 		}
 		memcpy(o, isp, sizeof(isp));
-		w[0x1000 / 4] = 0x44a8ffff;		/* tile 0's stream: one object, at dword 9 */
-		w[0x1000 / 4 + 1] = 9;
+		o[3] |= hpb_tsp;		/* the vertex format: TSP words per vertex */
+		w[0x1000 / 4] = 0x44a8ffff;		/* tile 0's stream: one object, at its ISP word A */
+		w[0x1000 / 4 + 1] = o - w;
 		w[0x1000 / 4 + 2] = 0xc0000000;
 		w[0x2000 / 4] = 0x90000000 | hpb_ra_low;	/* region array: tile 0, the last */
 		w[0x2640 / 4] = 0x90000000;		/* region header: tile (0,0), the last */
@@ -452,7 +518,7 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 				uint32_t *st = w + (0x1000 + 0x40 * t) / 4, *h = w + 0x2640 / 4 + 3 * t;
 
 				st[0] = 0x44a8ffff;
-				st[1] = 9;
+				st[1] = o - w;
 				st[2] = 0xc0000000;
 				h[0] = (t % nx) * tw / 8 << 16 | (t / nx) * 16 / 8;
 				h[1] = 0x1000 + 0x40 * t;
@@ -467,7 +533,7 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		printf("host PB at 0x%08x (3D base 0x%08x): region array +0x2000, region header +0x2640; PDS %08x %08x %08x\n",
 		       hpb.va, base, b.bg[0], b.bg[1], b.bg[2]);
 		if (obj_words)
-			printf("object's own pixel program: PDS word 2 %08x, shader at 0x%08x\n", o[-7], obj_use);
+			printf("object's own pixel program: PDS word 2 %08x, shader at 0x%08x\n", w[2], obj_use);
 	}
 	if (verbose)
 		printf("background block at 0x%08x\n", X.bg);
@@ -484,6 +550,13 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		if (verbose)
 			printf("PBE %08x %08x %08x %08x side %08x\n", p.w[0], p.w[1], p.w[2], p.w[3], p.side);
 		sgxpbe_eot_program(b.eot, &p);
+		for (int i = 0; i < eot_nxor; i++)
+			b.eot[eot_xor[i][0]] ^= eot_xor[i][1];
+		if (eot_npre) {
+			memcpy(eot_words, eot_pre, eot_npre * 4);
+			memcpy(eot_words + eot_npre, b.eot, SGXPBE_EOT_WORDS * 4);
+			eot_n = eot_npre + SGXPBE_EOT_WORDS;
+		}
 	}
 	if (pbe_ptr) {
 		struct sgxpbe p;
@@ -500,6 +573,15 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		eot_words[2] = v & 0x1fffff;
 		eot_words[3] = 0xfca00000 | (v >> 21 & 0x1f) << 4 | (v >> 26) << 12 | 1;
 		memcpy(eot_words + 4, b.eot + 2, (SGXPBE_EOT_WORDS - 2) * 4);
+	}
+	if (eot_dma) {
+		uint32_t w[SGXPBE_DMA_WORDS];
+
+		sgxpbe_dma_words(w, &b.pbe);
+		put(&pbeb, pbe_va, w, SGXPBE_DMA_WORDS);
+		sgxpbe_eot_program_dma(b.eot, &b.pbe);
+		for (int i = 0; i < eot_nxor; i++)
+			b.eot[eot_xor[i][0]] ^= eot_xor[i][1];
 	}
 	if (eot_nop) {
 		memset(b.eot, 0, sizeof(b.eot));
@@ -529,6 +611,10 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		t.last_tile_y = tile_range[3];
 	}
 	t.bg_depth_f32 = b.cmd[2];
+	if (host_pb) {		/* render type 0 over the host PB's region headers */
+		ht.region_headers_addr = hpb.va + 0x2640;
+		t.head.extensions = (uintptr_t)&ht;
+	}
 
 	xioctl(DRM_IOCTL_SYNCOBJ_RESET, &r);
 	if ((e = xioctl(DRM_IOCTL_POWERVR_SGX_SUBMIT_JOBS, &a)))
@@ -589,7 +675,7 @@ static int check(const char *name, int e, const struct buf *b, uint32_t w, uint3
 		for (uint32_t i = 0; i < h * pitch; i++) {
 			if (!p[i])
 				continue;
-			if (n++ < 64)
+			if (n++ < 4096)	/* a whole 64x64 target */
 				printf("  nz %5u (%u,%u) %08x\n", i, i % pitch, i / pitch, p[i]);
 			x0 = i % pitch < x0 ? i % pitch : x0;
 			x1 = i % pitch > x1 ? i % pitch : x1;
@@ -617,10 +703,10 @@ static uint32_t box(uint32_t x, uint32_t y)
 	return v;
 }
 
-static uint32_t clear_colour(uint32_t x, uint32_t y)
+static uint32_t clear_color(uint32_t x, uint32_t y)
 {
 	(void)x, (void)y;
-	return CLEAR_COLOUR;
+	return CLEAR_COLOR;
 }
 
 /*
@@ -715,7 +801,10 @@ int main(int argc, char **argv)
 	int opt, e, bad = 0, two = 0, clear_only = 0, copy_only = 0;
 	uint32_t pad = 0;
 
-	while ((opt = getopt(argc, argv, "vn:T2cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:o:L")) != -1) {
+	static const char *opts =
+		"vn:T2cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:";
+
+	while ((opt = getopt(argc, argv, opts)) != -1) {
 		switch (opt) {
 		case 'v': verbose = 1; break;
 		case 'T': src_heap = DRM_POWERVR_SGX_HEAP_TEXTURE; break;
@@ -754,6 +843,38 @@ int main(int argc, char **argv)
 		case 'Q': pbe_ptr = 1; break;
 		case 'G': pe_tile535 = 1; break;
 		case 'L': hpb_all_tiles = 1; break;
+		case 'z': obj_dummy_tex = 1; break;
+		case 'h':
+			eot_npre = 0;
+			for (char *t = strtok(optarg, ","); t && eot_npre < 16;
+			     t = strtok(NULL, ","))
+				eot_pre[eot_npre++] = strtoul(t, NULL, 16);
+			eot_npre &= ~1u;	/* whole instructions */
+			break;
+		case 'e':
+			for (char *t = strtok(optarg, ","); t && eot_nxor < 8; t = strtok(NULL, ",")) {
+				char *eq = strchr(t, '=');
+
+				if (!eq || strtoul(t, NULL, 0) >= SGXPBE_EOT_WORDS)
+					continue;
+				eot_xor[eot_nxor][0] = strtoul(t, NULL, 0);
+				eot_xor[eot_nxor++][1] = strtoul(eq + 1, NULL, 0);
+			}
+			break;
+		case 'u': obj_in_usse = strtoul(optarg, NULL, 0); break;
+		case 'x': tex_douti = strtoul(optarg, NULL, 0); tex_douti_set = 1; break;
+		case 'q': hpb_tsp = strtoul(optarg, NULL, 0); break;
+		case 'y': {
+			char *e;
+
+			obj_iter = strtoul(optarg, &e, 0);
+			obj_iter_set = 1;
+			if (*e == ':')
+				obj_w0_or = strtoul(e + 1, &e, 0);
+			if (*e == ':')
+				obj_iter_first = !!strtoul(e + 1, &e, 0);
+			break;
+		}
 		case 'o':
 			obj_words = 0;
 			for (char *t = strtok(optarg, ","); t && obj_words < 64; t = strtok(NULL, ","))
@@ -789,6 +910,10 @@ int main(int argc, char **argv)
 			sscanf(optarg, "%i,%i,%i,%i,%i", (int *)&pe_tile[0], (int *)&pe_tile[1], (int *)&pe_tile[2],
 			       (int *)&pe_tile[3], (int *)&pe_tile[4]);
 			break;
+		case 'i':
+			ev_temps = strtoul(optarg, NULL, 0) & 0xff;
+			ev_temps_set = 1;
+			break;
 		case 't':
 			temps_set = 1;
 			temps_field = (uint32_t)strtoul(optarg, NULL, 0) & 0xff;
@@ -808,7 +933,7 @@ int main(int argc, char **argv)
 			break;
 		}
 		case 'K':
-			CLEAR_COLOUR = 0x12345678;
+			CLEAR_COLOR = 0x12345678;
 			memcpy(clear_shader, clear_shader_k, sizeof(clear_shader_k));
 			clear_user = 1;
 			break;
@@ -873,6 +998,10 @@ int main(int argc, char **argv)
 	lin = bo(DRM_POWERVR_SGX_HEAP_GENERAL, 64 * 64 * 4);
 	mip = bo(DRM_POWERVR_SGX_HEAP_GENERAL, 32 * 32 * 4);
 
+	eot_dma = core_cfg.sgx530 && !pe_dma_on && !pbe_ptr && !event_simple && !eot_nop &&
+		  !(pbe_set[0] | pbe_set[1] | pbe_set[2] | pbe_set[3] | pbe_set[4]);
+	if (eot_dma)		/* after the others, so their addresses don't move */
+		pbeb = bo(DRM_POWERVR_SGX_HEAP_GENERAL, 0x8000);
 	if (pe_dma_on) {	/* after the others, so their addresses don't move */
 		peblk = bo(DRM_POWERVR_SGX_HEAP_GENERAL, 0x1000);
 		put(&peblk, peblk.va, pe_words, 4);
@@ -902,7 +1031,7 @@ int main(int argc, char **argv)
 		s_clr.w = s_clr.h = clear_w;
 		if (!copy_only) {
 			e = clear(&s_clr);
-			bad |= check("clear", e, &sb, clear_w, clear_w, 64, clear_colour);
+			bad |= check("clear", e, &sb, clear_w, clear_w, 64, clear_color);
 		}
 		if (clear_only)
 			continue;
@@ -914,6 +1043,17 @@ int main(int argc, char **argv)
 		bad |= check("copy", e, &sb, 64, 64, 64, pattern);
 		if (copy_only)
 			continue;
+		if (core_cfg.sgx530) {
+			/* the upload twiddled on the CPU: no PBE twiddled write found here yet */
+			sgxtex_encode_level(tw.cpu, src.cpu, 64 * 4, 64, 64, 4);
+			if (verbose)
+				printf("up    on the CPU\n");
+			e = blit(&s_tw, &s_lin, SGXTEX_FILTER_NEAREST);
+			bad |= check("down", e, &lin, 64, 64, sgxtex_pitch(64), pattern);
+			e = blit(&s_tw, &s_mip, SGXTEX_FILTER_LINEAR);
+			bad |= check("mipl", e, &mip, 32, 32, 32, box);
+			continue;
+		}
 		e = blit(&s_src, &s_tw, SGXTEX_FILTER_NEAREST);
 		e |= blit(&s_tw, &s_lin, SGXTEX_FILTER_NEAREST);
 		bad |= check("down", e, &lin, 64, 64, sgxtex_pitch(64), pattern);
