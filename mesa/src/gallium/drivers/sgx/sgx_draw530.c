@@ -50,6 +50,9 @@ struct ht_stage {
    struct sgxws_const_mem mem; /* and those in memory (mem_dwords), if any */
    bool scissored;
    bool visible; /* scissored with the ISP's visible bit (ht_scissor), else cut */
+   /* a GLES2 point or line, unclipped in x and y (ht_draw): scissored, its
+    * rect the viewport's */
+   bool guard;
    float scissor[4]; /* x0, y0, x1, y1, in window coordinates */
    /* a varying color's program, for a triangle whose color leaves [0, 1]:
     * the core clamps a vertex's color before it interpolates */
@@ -360,6 +363,12 @@ ht_point(struct draw_stage *s, struct prim_header *h)
    /* (clamped to the size range: no fixed-function clamp on this path) */
    r = 0.5f * CLAMP(st->psize >= 0 ? h->v[0]->data[st->psize][0] : rs->point_size, 1.0f,
                     st->ctx->base.screen->caps.max_point_size);
+   /* (unclipped: a square off the viewport has no pixel to draw, and its
+    * corners may be past what the core takes) */
+   if (st->guard &&
+       !(q[0].v[0] + r + 1 > st->scissor[0] && q[0].v[0] - r - 1 < st->scissor[2] &&
+         q[0].v[1] + r + 1 > st->scissor[1] && q[0].v[1] - r - 1 < st->scissor[3]))
+      return;
    for (int i = 3; i >= 0; i--) {
       q[i] = q[0];
       q[i].v[0] += dx[i] * r + b;
@@ -405,6 +414,46 @@ ht_band(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b, uns
    ht_quad(st, q, n);
 }
 
+/* An unclipped line (st->guard) cut to the scissor rect grown by m, in
+ * window coordinates: its ends far off it may be past what the core takes.
+ * The pixels a band draws inside the rect come from the part of the line
+ * within m of it.  False when none is */
+static bool
+ht_line_cut(const struct ht_stage *st, struct ht_vtx e[2], float m, unsigned n)
+{
+   double g0 = 0.0, g1 = 1.0;
+
+   for (unsigned k = 0; k < 2; k++) {
+      double a = e[0].v[k], d = (double)e[1].v[k] - a;
+      double lo = st->scissor[k] - m, hi = st->scissor[k + 2] + m;
+
+      if (d == 0.0) {
+         if (a < lo || a > hi)
+            return false;
+         continue;
+      }
+      double ta = (lo - a) / d, tb = (hi - a) / d;
+
+      g0 = MAX2(g0, MIN2(ta, tb));
+      g1 = MIN2(g1, MAX2(ta, tb));
+   }
+   if (g0 > g1)
+      return false;
+   if (g0 > 0.0 || g1 < 1.0) {
+      struct ht_vtx c[2];
+      const double g[2] = {g0, g1};
+
+      for (unsigned i = 0; i < 2; i++) {
+         ht_along(&e[0], &e[1], (float)g[i], n, &c[i]);
+         for (unsigned k = 0; k < 2; k++)
+            c[i].v[k] = (float)(e[0].v[k] + g[i] * ((double)e[1].v[k] - e[0].v[k]));
+      }
+      e[0] = c[0];
+      e[1] = c[1];
+   }
+   return true;
+}
+
 /* a line: a band its width wide across its major axis, moved half a pixel
  * back along that axis so its first pixel is drawn and its last isn't. The
  * moved end takes the line's z and attributes there, so each pixel takes its
@@ -424,6 +473,8 @@ ht_line(struct draw_stage *s, struct prim_header *h)
       return;
    n = ht_load(st, h->v[0], pv, &e[0]);
    ht_load(st, h->v[1], pv, &e[1]);
+   if (st->guard && !ht_line_cut(st, e, r + 1.0f, n))
+      return;
 
    /* w: the axis it's widened along, l: the one it runs along */
    bool xmajor = fabsf(e[1].v[0] - e[0].v[0]) > fabsf(e[1].v[1] - e[0].v[1]);
@@ -489,6 +540,13 @@ ht_draw(struct sgx_context *ctx)
    /* a point is ht_point's quad, gl_PointCoord its corners': not the draw
     * module's sprites (which read a fragment shader it isn't given) */
    draw_enable_point_sprites(ctx->ht_draw, false);
+   /* a wide line is ht_line's band too, not the draw module's quad, whose
+    * ends keep their vertices' attributes half a pixel off */
+   draw_wide_line_threshold(ctx->ht_draw, 1e6f);
+   /* GLES2 points and lines (point_line_tri_clip) aren't clipped in x and y:
+    * a wide one centred outside the viewport keeps its pixels inside it, and
+    * the draw cuts them to the viewport (sgx_draw530_vbo) */
+   draw_set_driver_clipping(ctx->ht_draw, false, false, false, true);
    ctx->ht_stage = st;
    return ctx->ht_draw;
 }
@@ -726,6 +784,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    st = ctx->ht_stage;
    st->col = st->flat = -1;
    st->wide = NULL;
+   st->guard = false;
    /* the scissor, when it leaves out part of the target: the visible bit
     * (ht_scissor), or a cut (ht_put) for a draw that may write depth or
     * stencil */
@@ -741,6 +800,38 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       st->scissor[2] = sc->maxx, st->scissor[3] = sc->maxy;
    }
    st->visible = st->scissored && !ht_writes_zs(ctx);
+   /* GLES2 points and lines, unclipped in x and y (ht_draw): cut to the
+    * viewport and the target, whatever the scissor */
+   if (u_reduced_prim(info->mode) != MESA_PRIM_TRIANGLES &&
+       ctx->rasterizer->base.point_line_tri_clip) {
+      const struct pipe_viewport_state *vp = &ctx->viewport;
+      const float vr[4] = {
+         roundf(vp->translate[0] - fabsf(vp->scale[0])),
+         roundf(vp->translate[1] - fabsf(vp->scale[1])),
+         roundf(vp->translate[0] + fabsf(vp->scale[0])),
+         roundf(vp->translate[1] + fabsf(vp->scale[1])),
+      };
+
+      if (!st->scissored) {
+         st->scissor[0] = st->scissor[1] = 0;
+         st->scissor[2] = ctx->framebuffer.width;
+         st->scissor[3] = ctx->framebuffer.height;
+      }
+      st->scissor[0] = MAX2(st->scissor[0], vr[0]);
+      st->scissor[1] = MAX2(st->scissor[1], vr[1]);
+      st->scissor[2] = MIN2(st->scissor[2], vr[2]);
+      st->scissor[3] = MIN2(st->scissor[3], vr[3]);
+      if (st->scissor[0] >= st->scissor[2] || st->scissor[1] >= st->scissor[3])
+         return;
+      /* a rect that is the whole target needs no cut: the core draws only
+       * inside it.  Else the visible bit as for a scissor, so a thin band
+       * isn't cut on the 1/16 grid (ht_clip) */
+      st->scissored = st->scissor[0] > 0 || st->scissor[1] > 0 ||
+                      st->scissor[2] < ctx->framebuffer.width ||
+                      st->scissor[3] < ctx->framebuffer.height;
+      st->visible = st->scissored && !ht_writes_zs(ctx);
+      st->guard = true;
+   }
 
    /* the ISP words (STATE.md "ISPA", "ISPB"): the depth compare and write,
     * the color mask; a blend's pass is translucent (o0 starts as the
