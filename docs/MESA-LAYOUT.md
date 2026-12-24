@@ -295,7 +295,7 @@ merges where they touch the same files.
 | 7 | `host_tiled` into named properties: textures, then shaders, then screen and context | `driver-diff`, hardware gate | |
 | 8 | Draw functions per frame model | `driver-diff`, hardware gate | |
 | 9 | The large files cut into topic files (`sgx_compile.c`, `sgx_program.c`, `sgx_draw.c`), each a move with no edits | both checks | |
-| 10 | [porting/new-core.md](porting/new-core.md), [porting/mesa.md](porting/mesa.md), [porting/isa.md](porting/isa.md) and the directory READMEs, for today's tree; steps 7 to 9 update the pages they move | n/a | |
+| 10 | [porting/new-core.md](porting/new-core.md), [porting/mesa.md](porting/mesa.md), [porting/isa.md](porting/isa.md) and the directory READMEs, for today's tree; steps 7 to 9 update the pages they move | n/a | [#671](https://github.com/The1TrueJoe/powervr_sgx/pull/671) |
 
 The USSE2 slot is ready after step 5. The compiler steps come before the drm-shim so that
 the slot isn't waiting on it.
