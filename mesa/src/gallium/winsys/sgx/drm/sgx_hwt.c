@@ -13,8 +13,10 @@
  * 32-bit register. The clear color (0xcc336699) shows a program that
  * never ran.
  *
- *   sgx_hwt [-d node] [-o frame.bin] [-t N] tests.txt
- *   (-o: the last frame, BGRA; -t: a TA kick every N draws, SGX_TA_SPLIT)
+ *   sgx_hwt [-d node] [-o frame.bin] [-t N] [-f MS] tests.txt
+ *   (-o: the last frame, BGRA; -t: a TA kick every N draws, SGX_TA_SPLIT,
+ *   where the kernel has one; -f: vs2's draw in a frame of its own, the
+ *   first submitted before it, waited for up to MS ms when MS > 0)
  *
  * tests.txt:
  *   test NAME
@@ -81,6 +83,8 @@
 #define MAX_VERTS 192
 #define TEX_DWORDS 1024
 #define TEX_IDX_DWORDS (1u << 22)
+
+static int split_ms = -1; /* -f */
 
 /* a line with BUF / TEX replaced by the address */
 static void
@@ -317,6 +321,18 @@ run(struct sgxws_ctx *c, struct sgxws_rt *rt, struct sgxws_target *t,
    if (n_vs2) {
       struct sgxws_draw d2 = d;
 
+      /* -f: the first draw a frame of its own (the kernel's job order) */
+      if (split_ms >= 0) {
+         if ((e = sgxws_flush(c, split_ms))) {
+            printf("%s error split flush %d\n", name, e);
+            return 1;
+         }
+         if (sgxws_begin(c, rt, t))
+            return 1;
+         sgxws_use_bo(c, buf, true);
+         sgxws_use_bo(c, tex, false);
+      }
+
       d2.vs = &vs2;
       if (fetch2) {
          d2.verts = NULL;
@@ -367,9 +383,11 @@ main(int argc, char **argv)
    const char *dump = NULL;
    int opt;
 
-   while ((opt = getopt(argc, argv, "d:o:t:")) != -1) {
+   while ((opt = getopt(argc, argv, "d:f:o:t:")) != -1) {
       if (opt == 'd')
          node = optarg;
+      else if (opt == 'f')
+         split_ms = strtol(optarg, NULL, 0);
       else if (opt == 't')
          opts.ta_split = strtoul(optarg, NULL, 0);
       else if (opt == 'o')

@@ -11,8 +11,11 @@ what a geometry pass does with its slots. The second (vs2) reads them back:
 Either way it stores what it got at BUF + 16 * (256 + index) + 4, which
 `dump` prints. Before the run the slots hold (-2, -2, index): a stale read shows
 as c0000000 c0000000. slow_* puts 40 ALU instructions before the first
-draw's stores. Run each test without and with `-t 1` (a TA kick between the
-draws, the safe order). vcount 192 is 64 triangles, a 8x8 grid.
+draw's stores. Run each test as it is (one TA kick), with `-f 0` (the
+second draw a frame of its own, submitted after the first) and with
+`-f 2000` (the first frame waited for). `-t 1` does nothing on powervr_sgx,
+which has no TA-only kick. vcount 192 is 64 triangles, a 8x8 grid. Only
+r0-r3: an instance's r4 and up are another instance's in sgx_hwt.
 """
 import os
 import sys
@@ -26,15 +29,15 @@ P2 = ["p2:", "phas.i #0, #0 [wait=7]"]
 E1 = ["emit.t1 r0, #0, #0 [end f12 f10 f3_20]"]
 # r1 = BUF + 12 * index - 4: st/ld #i reach r1 + 4 * (i + 1), the PDS
 # fetch reads from the vertex's address itself
-SLOT = ["limm r2, BUF [skipinv]", "limm r3, #0xfffffffc [skipinv]",
-        "ima32 r4, pa2, #12, r3 [skipinv]", "ima32 r1, r4, #1, r2 [skipinv]"]
+SLOT = ["limm r2, BUF [skipinv]", "ima32 r3, pa2, #12, r2 [skipinv]",
+        "ima32 r1, r3, #1, -#4 [skipinv]"]
 PUT = SLOT + ["st.a.d r1, #0, pa0 [skipinv]", "st.a.d r1, #1, pa1 [skipinv]",
               "st.a.d r1, #2, pa2 [skipinv]"]
-SLOW = ["fmad r6, pa0, c52, c52 [skipinv]"] * 40
+SLOW = ["fmad r1, pa0, c52, c52 [skipinv]"] * 40
 GET = SLOT + ["ld.a.d pa0, r1, #0 [skipinv]", "ld.a.d pa1, r1, #1 [skipinv]", "wdf"]
 # what it got, at BUF + 16 * (256 + index)
-SEEN = ["limm r2, BUF [skipinv]", "limm r3, #256 [skipinv]", "ima32 r4, pa2, #1, r3 [skipinv]",
-        "ima32 r1, r4, #16, r2 [skipinv]", "st.a.d r1, #0, pa0 [skipinv]",
+SEEN = ["limm r2, BUF [skipinv]", "limm r3, #256 [skipinv]", "ima32 r1, pa2, #1, r3 [skipinv]",
+        "ima32 r1, r1, #16, r2 [skipinv]", "st.a.d r1, #0, pa0 [skipinv]",
         "st.a.d r1, #1, pa1 [skipinv]", "st.a.d r1, #2, pa2 [skipinv]"]
 FS = ["limm r0, #0x11223344 [skipinv]", "mov o0, r0 [skipinv end mask=1]"]
 
