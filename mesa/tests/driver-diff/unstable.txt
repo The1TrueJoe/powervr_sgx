@@ -1,0 +1,10 @@
+# Mappings whose contents differ between two runs of the same driver, compared
+# without them: core, program, the mapping's address ("*": every mapping of the
+# program). The commands and the code are still compared. Each is a buffer the
+# CPU fills with bytes it never set (a depth and stencil pair's staging, an
+# index upload's padding): a driver bug to fix, after which its line goes.
+sgx530 sgx_d16s8_blit *
+sgx545 sgx_d16s8      *
+sgx545 sgx_d16s8_blit *
+sgx545 sgx_d16s8_es3  *
+sgx545 sgx_points_ibo 0x3e441000

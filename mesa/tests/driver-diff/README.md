@@ -20,6 +20,11 @@ each it keeps:
 A pull request that changes the driver's output on purpose carries the
 `driver-change` label and says what changed.
 
+`unstable.txt` lists the mappings whose contents differ between two runs of
+the same driver: buffers the CPU fills with bytes it never set. They are
+compared without their contents, the commands and code still in full. Each
+line is a driver bug to fix, and goes once it is.
+
 The shim, the programs and their list come from the pull request's tree on
 both sides, so a change to them is compared against itself. A program belongs
 in the list if it uses EGL and GLES only and draws a fixed scene with no timed

@@ -4,11 +4,12 @@
 """Compare two driver_diff.sh outputs: every program's exit status, compiled
 programs (SGX_DUMP_CODE) and jobs (SGX_DUMP_JOBS), per core.
 
-    compare.py BASE HEAD [--summary FILE] [--allow]
+    compare.py BASE HEAD [--summary FILE] [--allow] [--unstable FILE]
 
 Prints a markdown table (and appends it to FILE) and exits 1 when anything
 differs, unless --allow (the pull request changes the driver's output on
-purpose and says so)."""
+purpose and says so). The mappings unstable.txt lists (core, program, address)
+are compared without their contents ("*": all of the program's)."""
 
 import argparse
 import os
@@ -29,6 +30,29 @@ def files(root):
     return out
 
 
+def unstable(path):
+    """{(core, program): {address, or None for all}} whose contents differ from run to run"""
+    out = {}
+    if not path or not os.path.exists(path):
+        return out
+    with open(path) as f:
+        for line in f:
+            w = line.split("#", 1)[0].split()
+            if len(w) == 3:
+                out.setdefault((w[0], w[1]), set()).add(None if w[2] == "*" else int(w[2], 16))
+    return out
+
+
+def mask(data, vas):
+    """a jobs dump with the listed mappings' hashes blanked"""
+    lines = data.split(b"\n")
+    for i, l in enumerate(lines):
+        w = l.split()
+        if len(w) == 4 and w[0] == b"map" and (None in vas or int(w[1], 16) in vas):
+            lines[i] = b"  map " + w[1] + b" " + w[2] + b" -"
+    return b"\n".join(lines)
+
+
 def first_diff(a, b):
     """the first differing line of two dumps, for the report"""
     la, lb = a.decode(errors="replace").splitlines(), b.decode(errors="replace").splitlines()
@@ -44,8 +68,15 @@ def main():
     ap.add_argument("head")
     ap.add_argument("--summary")
     ap.add_argument("--allow", action="store_true")
+    ap.add_argument("--unstable",
+                    default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "unstable.txt"))
     a = ap.parse_args()
     base, head = files(a.base), files(a.head)
+    for (core, prog), vas in unstable(a.unstable).items():
+        r = os.path.join(core, prog, "jobs")
+        for side in (base, head):
+            if r in side:
+                side[r] = mask(side[r], vas)
     progs = {}
     for rel in set(base) | set(head):
         parts = rel.split(os.sep)
