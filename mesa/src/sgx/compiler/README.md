@@ -15,6 +15,7 @@ constants, PDS iterations, texture samples, branches, register counts.
 | `sgx_compiler.c` | `sgx_compile()`: the backend for the core's instruction set; `sgx_shader_free()` |
 | `sgx_backend.h` | what a backend provides (`struct sgx_backend`) |
 | `sgx_nir.c` | NIR lowering (`sgx_lower()`, shared by both backends for now): I/O and uniforms to the hardware's numbering, mediump to F16, integers and booleans to floats, the optimization loops |
+| `sgx_nir_gs.c` | geometry shaders: the vertex-program pass that runs one, and the draw of its output |
 | `sgx_vary_sum.c` | varying sums: a fragment program's sum of two varyings, written by the vertex program |
 | `sgx_priv.h` | the USSE1 backend's IR (`sgx_ins`, `sgx_ref`, vregs), the compile context, and the USSE2 backend's entries |
 | `usse1/sgx_compile.c` | instruction selection, the backend passes, register allocation, encoding; the compile driver both backends use for now |

@@ -13,10 +13,11 @@
  * 32-bit register. The clear color (0xcc336699) shows a program that
  * never ran.
  *
- *   sgx_hwt [-d node] [-o frame.bin] [-t N] [-f MS] tests.txt
+ *   sgx_hwt [-d node] [-o frame.bin] [-t N] [-f MS] [-p] tests.txt
  *   (-o: the last frame, BGRA; -t: a TA kick every N draws, SGX_TA_SPLIT,
  *   where the kernel has one; -f: vs2's draw in a frame of its own, the
- *   first submitted before it, waited for up to MS ms when MS > 0)
+ *   first submitted before it, waited for up to MS ms when MS > 0; -p: the
+ *   first draw the frame's pre-pass, sgxws_pre_draw, kicked ahead of it)
  *
  * tests.txt:
  *   test NAME
@@ -89,6 +90,7 @@
 #define TEX_IDX_DWORDS (1u << 22)
 
 static int split_ms = -1; /* -f */
+static bool pre_lane;     /* -p */
 
 /* a line with BUF / TEX replaced by the address */
 static void
@@ -318,7 +320,8 @@ run(struct sgxws_ctx *c, struct sgxws_rt *rt, struct sgxws_target *t,
    struct sgxws_hwt_vdm pk = *poke;
    pk.vs = vs.code;
    sgxws_hwt_vdm(c, &pk);
-   e = sgxws_draw(c, &d);
+   /* -p: the first draw the frame's pre-pass (sgxws_pre_draw), with vs2 */
+   e = pre_lane && n_vs2 ? sgxws_pre_draw(c, &d) : sgxws_draw(c, &d);
    sgxws_hwt_vdm(c, NULL);
    if (e)
       return 1;
@@ -387,11 +390,13 @@ main(int argc, char **argv)
    const char *dump = NULL;
    int opt;
 
-   while ((opt = getopt(argc, argv, "d:f:o:t:")) != -1) {
+   while ((opt = getopt(argc, argv, "d:f:o:pt:")) != -1) {
       if (opt == 'd')
          node = optarg;
       else if (opt == 'f')
          split_ms = strtol(optarg, NULL, 0);
+      else if (opt == 'p')
+         pre_lane = true;
       else if (opt == 't')
          opts.ta_split = strtoul(optarg, NULL, 0);
       else if (opt == 'o')

@@ -84,6 +84,7 @@ mesa/src/
       sgx_compiler.c      picks the backend from the core's ISA
       sgx_backend.h       the backend interface
       sgx_nir.c           the shared front end: I/O, uniforms, varyings, lowering
+      sgx_nir_gs.c        shared: geometry shaders as a vertex-program pass
       sgx_vary_sum.c      shared
       sgx_priv.h          the compile context
       usse1/              the USSE1 backend (SGX530, SGX535, SGX545)

@@ -129,8 +129,8 @@ struct sgx_compile_options {
    uint64_t debug2;
    /* code for a USSE2 core (SGX543/544/554), through usse2/sgx2_compile.c
     * and the sgx2 encoder, as for a core whose usse is SGX_USSE2: no F16
-    * yet (the caller leaves f16 off), sqrt and saturate lowered as for the
-    * SGX530, sin/cos by polynomial */
+    * yet (the caller leaves f16 off), sqrt and saturate lowered as on a
+    * core without them, sin/cos by polynomial */
    bool usse2;
    bool verbose;
    /* highp fexp2 near one rebuilt as 1 + x*ln2 (sgx_nir.c lower_near_exp2):
@@ -421,12 +421,12 @@ struct sgx_compile_options {
 
 /* USSE2: a texel of four bytes read as the 32-bit word it is stored as: channel 0 is that word (a
  * float's bits, for a depth buffer's), the others are nothing. Every read of a unit has the mark or
- * none has (bit 6) */
-#define SGX_TEX_WORD 64
+ * none has */
+#define SGX_TEX_WORD 2048
 
 /* a cube sample's explicit level from a temporary, as a fetch's (a constant
  * level in a constant register reads other texels) */
-#define SGX_TEX_LOD_REG 64
+#define SGX_TEX_LOD_REG 4096
 
 /* a vertex attribute's raw format in PA, unpacked by the shader. Components
  * a format doesn't hold read as 0, 0, 1 (y, z, w) */
@@ -533,7 +533,7 @@ struct sgx_varyings {
 #define SGX_SLOT_NONE     0xffff
 /* constant numbers: uniforms from 0, the driver's own above them, from 2008
  * (docs/GL3.md) */
-#define SGX_MAX_CONST_K   2772
+#define SGX_MAX_CONST_K   2776
 /* what an integer or boolean uniform's word is, for the program that reads it as a float */
 #define SGX_INT_WORD_INT  1 /* its value, (float)(int32_t)word */
 #define SGX_INT_WORD_BOOL 2 /* 1.0 when the word isn't 0, else 0.0 */
@@ -927,6 +927,42 @@ void sgx_shader_free(struct sgx_shader *s);
  * 0. False if a node is malformed (its value is then 0) */
 bool sgx_hoist_eval(const struct sgx_hoist_node *nodes, unsigned n, const uint32_t *cb,
                     unsigned n_cb, uint32_t *vals);
+
+/* Geometry shaders as a vertex-program pass, then a draw of its slots
+ * (sgx_nir_gs.c; docs/GL3.md, "Geometry shaders on the GPU") */
+#define SGX_GS_MAX_OUT 32 /* vec4s an output vertex: GL 3.2's 128 components */
+struct sgx_gs_pass_key {
+   /* the driver's words, from constant k (a multiple of 4): the corner
+    * records' address, the slots' address, the piece's first primitive */
+   uint16_t k;
+   /* words the geometry shader's own uniforms move by (past the vertex
+    * shader's) */
+   uint16_t uniform_base;
+   /* a corner's record: a vec4 per vertex input (as the draw fetches it),
+    * then the vertex id when vertex_id */
+   uint8_t record_vec4s;
+   bool vertex_id;
+   bool flatshade_first;
+};
+struct sgx_gs_pass_info {
+   unsigned prim;               /* mesa_prim: points, lines, triangles */
+   uint8_t verts_in;            /* corners an input primitive */
+   uint16_t slots;              /* vertices an input primitive's slots hold */
+   uint8_t n_out;               /* vec4s a vertex */
+   uint8_t pos;                 /* the vec4 of gl_Position, or 0xff */
+   uint8_t loc[SGX_GS_MAX_OUT]; /* each vec4's varying slot */
+};
+/* The pass: a vertex program run once per input primitive (its vertex id);
+ * NULL with *why when this pair can't run as one */
+struct nir_shader *sgx_nir_gs_pass(const struct nir_shader *vs,
+                                   const struct nir_shader *gs,
+                                   const struct sgx_gs_pass_key *key,
+                                   struct sgx_gs_pass_info *info,
+                                   const char **why);
+/* The draw's vertex program: slot vec4 j from generic attribute j to the
+ * geometry shader's outputs */
+struct nir_shader *sgx_nir_gs_copy(const struct nir_shader *gs,
+                                   const struct sgx_gs_pass_info *info);
 
 #ifdef __cplusplus
 }

@@ -3393,6 +3393,39 @@ emit_load_global(struct sgx_ctx *c, nir_intrinsic_instr *in, struct sgx_val *v)
    emit_ld_words(c, v, a4, 0, nc);
 }
 
+/* A store to a 32-bit address (the geometry pass's slots: docs/GL3.md
+ * "Geometry shaders on the GPU"): st.a.d #i writes the address less one
+ * word + 4 * (i + 1), so each written component at #its index */
+static void
+emit_store_global(struct sgx_ctx *c, nir_intrinsic_instr *in)
+{
+   unsigned nc = in->src[0].ssa->num_components;
+   unsigned wmask = nir_intrinsic_write_mask(in);
+   if (in->src[0].ssa->bit_size != 32 || in->src[1].ssa->bit_size != 32 ||
+       in->src[1].ssa->num_components != 1 || nc > 4) {
+      sgx_fail(c, "global store");
+      return;
+   }
+   nir_legacy_src la = nir_legacy_chase_src(&in->src[1]);
+   nir_legacy_src lv = nir_legacy_chase_src(&in->src[0]);
+   struct sgx_ref a4 = vref(new_vreg(c, 1), 0);
+   emit_isub(c, a4, src_comp(c, &la, 0), ref(SGX_F_K, 4));
+   for (unsigned k = 0; k < nc; k++) {
+      if (!(wmask & (1u << k)))
+         continue;
+      struct sgx_ref d[4] = {vref(new_vreg(c, 1), 0)};
+      struct sgx_ref ss[1][4] = {{src_comp(c, &lv, k)}};
+      emit_runs(c, SGX_OP_MOV, 1, d, 1, ss, &NOF, 0);
+      struct sgx_ins *st = ins_alloc(c, SGX_INS_ALU, SGX_OP_ST);
+      st->nops = 3;
+      st->ndst = 0;
+      st->op[0] = a4;
+      st->op[1] = ref(SGX_F_IMM, k);
+      st->op[2] = d[0];
+      emit(c, st);
+   }
+}
+
 /* transform feedback (docs/GL3.md H4): this output's captured components,
  * each st.a.d'd to its buffer at (its constant: the address - 4) + slot *
  * stride, dword #i of the vertex's record, as a 32-bit word */
@@ -4077,6 +4110,10 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
       if (off >= 0x10000)
          off = (uint32_t)uif(off);
       v->n = nir_intrinsic_base(in) + off;
+      if (v->n + in->def.num_components > SGX_MAX_CONST_K) {
+         sgx_fail(c, "constant %u past the constant space", v->n);
+         return;
+      }
       if (v->n < ARRAY_SIZE(c->const_fmt) && c->const_fmt[v->n] == 3) {
          /* C10 in SA (a lowp vector): to F16 with
           * pck.f16.c10 [scale], channel n at bits 10n holds constant
@@ -4204,7 +4241,11 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
       emit_load_ubo(c, in, v);
       return;
    case nir_intrinsic_load_global_constant:
+   case nir_intrinsic_load_global:
       emit_load_global(c, in, v);
+      return;
+   case nir_intrinsic_store_global:
+      emit_store_global(c, in);
       return;
    case nir_intrinsic_load_output: {
       /* the tile's packed word (rt_packed), for a blend in the program */
