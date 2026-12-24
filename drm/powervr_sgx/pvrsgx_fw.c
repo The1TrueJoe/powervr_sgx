@@ -847,6 +847,17 @@ int pvrsgx_fw_start(struct pvrsgx_device *sdev)
 				hc[HOSTCTL_INIT_STATUS], sgx_rd(sdev, SGX_CR_EVENT_STATUS),
 				sgx_rd(sdev, SGX_CR_BIF_INT_STAT), fault,
 				sgx_rd(sdev, SGX_CR_BIF_MEM_REQ_STAT), pde, pte);
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+			/* Bring-up: where the event PDS registers might be (sgx535.md, gate 3). */
+			if (sdev->family->core == 535)
+				drm_info(&sdev->base,
+					 "event program 0x%08x kicker 0x%08x; 0x0a58-0x0a70: %08x %08x %08x %08x %08x %08x %08x; BANK0 0x%08x\n",
+					 event_pds_addr(sdev), sdev->fw.addr[PVRSGX_FW_KICKER],
+					 sgx_rd(sdev, 0x0a58), sgx_rd(sdev, 0x0a5c),
+					 sgx_rd(sdev, 0x0a60), sgx_rd(sdev, 0x0a64),
+					 sgx_rd(sdev, 0x0a68), sgx_rd(sdev, 0x0a6c),
+					 sgx_rd(sdev, 0x0a70), sgx_rd(sdev, cr->bif_bank0));
+#endif
 			return err;
 		}
 	}
