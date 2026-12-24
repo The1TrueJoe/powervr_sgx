@@ -16,7 +16,10 @@
  *    (strips unrolled, flat outputs from the provoking vertex in every
  *    corner) into the input primitive's fixed slots; the slots it doesn't
  *    fill get a position outside the clip volume. Its own vertex is outside
- *    the clip volume too.
+ *    the clip volume too. One instance decides each branch for its group of
+ *    four (ISA.md, "A divergent branch"), so the stores are branch-free: one
+ *    that doesn't land goes to a spare primitive after the slots, which the
+ *    fill puts outside the clip volume at the end.
  * 2. The draw (sgx_nir_gs_copy): a vertex program that copies a slot's
  *    vec4s to the geometry shader's outputs, the slots drawn as a list.
  */
@@ -185,19 +188,45 @@ struct gs_state {
    nir_variable *cnt, *emitted, *slot;
    uint32_t flat; /* the output vec4s that are flat */
    unsigned max_vertices;
+   unsigned spare; /* the spare primitive's first slot */
 };
 
-/* the corner's vec4s at slot s (param 0: the primitive's first slot) */
+/* vertices an output primitive */
+static unsigned
+prim_verts(enum mesa_prim prim)
+{
+   return prim == MESA_PRIM_TRIANGLES ? 3 : prim == MESA_PRIM_LINES ? 2 : 1;
+}
+
 static void
-store_corner(nir_builder *b, struct gs_state *s, nir_def *at, nir_variable *src,
-             nir_variable *flat_src)
+load_vec4s(nir_builder *b, nir_variable *v, unsigned n, nir_def **w)
+{
+   for (unsigned j = 0; j < n; j++)
+      w[j] = nir_load_deref(
+         b, nir_build_deref_array_imm(b, nir_build_deref_var(b, v), j));
+}
+
+/* if c, w into v; else v as it is */
+static void
+store_vec4s_if(nir_builder *b, nir_variable *v, unsigned n, nir_def *c,
+               nir_def **w, nir_def **old)
+{
+   for (unsigned j = 0; j < n; j++) {
+      nir_deref_instr *d =
+         nir_build_deref_array_imm(b, nir_build_deref_var(b, v), j);
+      nir_store_deref(b, d, nir_bcsel(b, c, w[j], old[j]), 0xf);
+   }
+}
+
+/* the corner's vec4s at slot at (param 0: the primitive's first slot) */
+static void
+store_corner(nir_builder *b, struct gs_state *s, nir_def *at, nir_def **src,
+             nir_def **flat_src)
 {
    const struct sgx_gs_pass_info *info = s->info;
 
    for (unsigned j = 0; j < info->n_out; j++) {
-      nir_variable *v = (s->flat & (1u << j)) ? flat_src : src;
-      nir_def *w = nir_load_deref(
-         b, nir_build_deref_array_imm(b, nir_build_deref_var(b, v), j));
+      nir_def *w = (s->flat & (1u << j)) ? flat_src[j] : src[j];
       nir_def *a = nir_iadd(
          b, nir_load_param(b, 0),
          nir_iadd_imm(b, nir_imul_imm(b, at, info->n_out * 16), j * 16));
@@ -205,70 +234,54 @@ store_corner(nir_builder *b, struct gs_state *s, nir_def *at, nir_variable *src,
    }
 }
 
-static void
-copy_vec4s(nir_builder *b, nir_variable *dst, nir_variable *src, unsigned n)
-{
-   for (unsigned j = 0; j < n; j++)
-      nir_store_deref(
-         b, nir_build_deref_array_imm(b, nir_build_deref_var(b, dst), j),
-         nir_load_deref(
-            b, nir_build_deref_array_imm(b, nir_build_deref_var(b, src), j)),
-         0xf);
-}
-
 /* EmitVertex: the primitive this vertex completes, whole, at the next
- * slots; GL's order and provoking vertex (a strip's odd triangle i is
- * i+1, i, i+2, its first vertex i) */
+ * slots (or the spare one); GL's order and provoking vertex (a strip's odd
+ * triangle i is i+1, i, i+2, its first vertex i). No branches. */
 static void
 emit(nir_builder *b, struct gs_state *s)
 {
+   const unsigned n_out = s->info->n_out;
    const enum mesa_prim prim = s->info->prim;
+   const unsigned vpp = prim_verts(prim);
+   const bool first = s->key->flatshade_first;
    nir_def *n = nir_load_var(b, s->emitted);
+   nir_def *cnt = nir_load_var(b, s->cnt);
+   nir_def *slot = nir_load_var(b, s->slot);
+   nir_def *live = nir_ult_imm(b, n, s->max_vertices);
+   nir_def *done = nir_iand(b, live, nir_uge_imm(b, cnt, vpp - 1));
+   nir_def *at = nir_bcsel(b, done, slot, nir_imm_int(b, s->spare));
+   nir_def *cur[SGX_GS_MAX_OUT], *p1[SGX_GS_MAX_OUT], *p2[SGX_GS_MAX_OUT];
 
-   nir_push_if(b, nir_ult_imm(b, n, s->max_vertices));
-   {
-      nir_def *cnt = nir_load_var(b, s->cnt);
-      nir_def *slot = nir_load_var(b, s->slot);
-      bool first = s->key->flatshade_first;
+   load_vec4s(b, s->cur, n_out, cur);
+   if (prim != MESA_PRIM_POINTS)
+      load_vec4s(b, s->p1, n_out, p1);
+   if (prim == MESA_PRIM_TRIANGLES) {
+      nir_def *odd = nir_i2b(b, nir_iand_imm(b, cnt, 1));
+      nir_def *c0[SGX_GS_MAX_OUT], *c1[SGX_GS_MAX_OUT];
 
-      if (prim == MESA_PRIM_TRIANGLES) {
-         nir_push_if(b, nir_uge_imm(b, cnt, 2));
-         {
-            nir_variable *pv = first ? s->p2 : s->cur;
-
-            nir_push_if(b, nir_i2b(b, nir_iand_imm(b, cnt, 1)));
-            store_corner(b, s, slot, s->p1, pv);
-            store_corner(b, s, nir_iadd_imm(b, slot, 1), s->p2, pv);
-            nir_push_else(b, NULL);
-            store_corner(b, s, slot, s->p2, pv);
-            store_corner(b, s, nir_iadd_imm(b, slot, 1), s->p1, pv);
-            nir_pop_if(b, NULL);
-            store_corner(b, s, nir_iadd_imm(b, slot, 2), s->cur, pv);
-            nir_store_var(b, s->slot, nir_iadd_imm(b, slot, 3), 1);
-         }
-         nir_pop_if(b, NULL);
-      } else if (prim == MESA_PRIM_LINES) {
-         nir_push_if(b, nir_uge_imm(b, cnt, 1));
-         {
-            nir_variable *pv = first ? s->p1 : s->cur;
-
-            store_corner(b, s, slot, s->p1, pv);
-            store_corner(b, s, nir_iadd_imm(b, slot, 1), s->cur, pv);
-            nir_store_var(b, s->slot, nir_iadd_imm(b, slot, 2), 1);
-         }
-         nir_pop_if(b, NULL);
-      } else {
-         store_corner(b, s, slot, s->cur, s->cur);
-         nir_store_var(b, s->slot, nir_iadd_imm(b, slot, 1), 1);
+      load_vec4s(b, s->p2, n_out, p2);
+      for (unsigned j = 0; j < n_out; j++) {
+         c0[j] = nir_bcsel(b, odd, p1[j], p2[j]);
+         c1[j] = nir_bcsel(b, odd, p2[j], p1[j]);
       }
-      if (prim == MESA_PRIM_TRIANGLES)
-         copy_vec4s(b, s->p2, s->p1, s->info->n_out);
-      if (prim != MESA_PRIM_POINTS)
-         copy_vec4s(b, s->p1, s->cur, s->info->n_out);
-      nir_store_var(b, s->cnt, nir_iadd_imm(b, cnt, 1), 1);
-      nir_store_var(b, s->emitted, nir_iadd_imm(b, n, 1), 1);
+      nir_def **pv = first ? p2 : cur;
+      store_corner(b, s, at, c0, pv);
+      store_corner(b, s, nir_iadd_imm(b, at, 1), c1, pv);
+      store_corner(b, s, nir_iadd_imm(b, at, 2), cur, pv);
+      store_vec4s_if(b, s->p2, n_out, live, p1, p2);
+   } else if (prim == MESA_PRIM_LINES) {
+      nir_def **pv = first ? p1 : cur;
+      store_corner(b, s, at, p1, pv);
+      store_corner(b, s, nir_iadd_imm(b, at, 1), cur, pv);
+   } else {
+      store_corner(b, s, at, cur, cur);
    }
-   nir_pop_if(b, NULL);
+   if (prim != MESA_PRIM_POINTS)
+      store_vec4s_if(b, s->p1, n_out, live, cur, p1);
+   nir_def *step = nir_bcsel(b, done, nir_imm_int(b, vpp), nir_imm_int(b, 0));
+   nir_store_var(b, s->slot, nir_iadd(b, slot, step), 1);
+   nir_store_var(b, s->cnt, nir_iadd(b, cnt, nir_b2i32(b, live)), 1);
+   nir_store_var(b, s->emitted, nir_iadd(b, n, nir_b2i32(b, live)), 1);
 }
 
 static bool
@@ -425,6 +438,10 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
       return NULL;
    }
    info->verts_in = verts;
+   /* and the spare primitive */
+   const unsigned spare = info->slots;
+   if (info->slots)
+      info->slots += prim_verts(info->prim);
 
    nir_shader *vs = prepare(vs_src), *gs = prepare(gs_src);
 
@@ -497,7 +514,8 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
                           .vs_loc = vs_loc,
                           .n_vs = n_vs,
                           .flat = flat,
-                          .max_vertices = maxv};
+                          .max_vertices = maxv,
+                          .spare = spare};
    nir_function_impl *gimpl = nir_shader_get_entrypoint(gs);
    gimpl->function->is_entrypoint = false;
    set_params(gimpl->function, 2);
@@ -520,20 +538,24 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    }
    NIR_PASS(_, gs, nir_shader_intrinsics_pass, lower_gs_io, nir_metadata_none,
             &gst);
-   /* the slots it didn't fill: their positions outside the clip volume */
+   /* the slots it didn't fill and the spare: their positions outside the
+    * clip volume (every instance the same trips; the filled ones store into
+    * the spare instead) */
    if (pos >= 0 && info->slots) {
       nir_builder gb = nir_builder_at(nir_after_impl(gimpl));
       nir_variable *j = nir_local_variable_create(gimpl, glsl_uint_type(), "j");
 
-      nir_store_var(&gb, j, nir_load_var(&gb, gst.slot), 1);
+      nir_store_var(&gb, j, nir_imm_int(&gb, 0), 1);
       nir_push_loop(&gb);
       {
          nir_def *jv = nir_load_var(&gb, j);
 
          nir_break_if(&gb, nir_uge_imm(&gb, jv, info->slots));
+         nir_def *filled = nir_ult(&gb, jv, nir_load_var(&gb, gst.slot));
+         nir_def *at = nir_bcsel(&gb, filled, nir_imm_int(&gb, spare), jv);
          nir_def *a =
             nir_iadd(&gb, nir_load_param(&gb, 0),
-                     nir_iadd_imm(&gb, nir_imul_imm(&gb, jv, info->n_out * 16),
+                     nir_iadd_imm(&gb, nir_imul_imm(&gb, at, info->n_out * 16),
                                   pos * 16));
          nir_store_global(
             &gb,
