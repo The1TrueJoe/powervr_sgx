@@ -167,6 +167,12 @@ a program can be bisected on the hardware; a few turn a probe form on.
 ## Tests
 
 `meson test --suite sgx` runs these tests and the ISA round-trip tests.
-`tests/sgx_compile_test.cpp` builds each case with `nir_builder` (47 cases:
-selection, F16 and C10, textures, discard and phases, constants in memory,
-helper instances, branches).
+`usse1/tests/sgx_compile_test.cpp` builds each case with `nir_builder`
+(selection, F16 and C10, textures, discard and phases, constants in memory,
+helper instances, branches, and the SGX530's properties), compiles it and
+decodes every word. `usse2/tests/` does the same for the USSE2 backend.
+
+The `shader-diff` check compiles a fixed corpus for every core and option set
+and compares the words with the base branch (`tools/usc/README.md`, "The
+shader-diff check"). A new core gets a line in its `CONFIGS`
+(`docs/porting/new-core.md`).
