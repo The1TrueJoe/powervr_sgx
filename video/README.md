@@ -6,10 +6,17 @@ launchers and reproducible tests. It supports progressive 8-bit H.264 through
 coded 1920x1088 on Atom N2800. See [MSVDX architecture and provenance](../docs/MSVDX-USERSPACE.md)
 for the kernel/private ABI, admission limits, storage lifetime and firmware.
 
-The gma500 host needs the default-off `CONFIG_DRM_GMA500_MSVDX` build option
-and runtime opt-in `gma500_gfx.msvdx=1`. Its private device is root-only;
+The gma500 host needs the `CONFIG_DRM_GMA500_MSVDX` build option (default off
+upstream, on in our Debian kernels) and runtime opt-in `gma500_gfx.msvdx=1`. Its private device is root-only;
 the broker authorizes one configured desktop UID. This is a downstream prototype
 interface, not a mainline media/DRM ABI or a general multi-user decoder service.
+
+## Debian package
+
+On Debian 13, `powervr-sgx-video` from our apt repository (also the nightly suite)
+installs all of this, built by `packaging/mkdeb.sh`, with the broker as the template
+units `cedar-decoder@UID.path` and `.service`. Our kernel packages build the host in.
+[docs/VIDEO.md](../docs/VIDEO.md) is the user's page: install, enable, firmware, check.
 
 ## Build and stage userspace
 

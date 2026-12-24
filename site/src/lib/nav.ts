@@ -51,7 +51,7 @@ export const GROUPS: { title: string; blurb: string; ids: string[] }[] = [
 	{
 		title: 'Video',
 		blurb: 'H.264 decoding on the MSVDX block.',
-		ids: ['msvdx', 'msvdx-userspace', 'msvdx-clovertrail'],
+		ids: ['video', 'msvdx', 'msvdx-userspace', 'msvdx-clovertrail'],
 	},
 	{
 		title: 'Porting',

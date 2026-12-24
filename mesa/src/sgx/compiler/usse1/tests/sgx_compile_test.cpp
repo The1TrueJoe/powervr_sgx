@@ -674,6 +674,46 @@ TEST_F(sgx_compile_test, fragment_proj_sample_only_varying_not_iterated)
    EXPECT_EQ(proj, 1u);
 }
 
+/* the SGX530's: no projected PDS sample (ht_finish_fs), so texture2DProj's
+ * vec4 divides by w in the program and samples with an smp */
+TEST_F(sgx_compile_test, sgx530_proj_sample_divides_in_program)
+{
+   sgx530 = true;
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *tc =
+      var(nir_var_shader_in, glsl_vec4_type(), "tc", VARYING_SLOT_VAR0);
+   nir_variable *smp =
+      var(nir_var_uniform,
+          glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT),
+          "t", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_deref_instr *sd = nir_build_deref_var(&b, smp);
+   nir_def *v = nir_load_var(&b, tc);
+   nir_tex_instr *tx = nir_tex_instr_create(b.shader, 4);
+   tx->op = nir_texop_tex;
+   tx->sampler_dim = GLSL_SAMPLER_DIM_2D;
+   tx->dest_type = nir_type_float32;
+   tx->coord_components = 2;
+   tx->src[0] =
+      nir_tex_src_for_ssa(nir_tex_src_coord, nir_channels(&b, v, 0x3));
+   tx->src[1] =
+      nir_tex_src_for_ssa(nir_tex_src_projector, nir_channel(&b, v, 3));
+   tx->src[2] = nir_tex_src_for_ssa(nir_tex_src_texture_deref, &sd->def);
+   tx->src[3] = nir_tex_src_for_ssa(nir_tex_src_sampler_deref, &sd->def);
+   nir_def_init(&tx->instr, &tx->def, 4, 32);
+   nir_builder_instr_insert(&b, &tx->instr);
+   nir_store_var(&b, col, &tx->def, 0xf);
+
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   for (unsigned i = 0; i < out.n_iters; i++)
+      EXPECT_FALSE(out.iters[i].sample && out.iters[i].proj) << out.log;
+   ASSERT_EQ(out.n_samples, 1u) << out.log;
+   EXPECT_TRUE(out.samples[0].dependent) << out.log;
+   EXPECT_TRUE(has("frcp")) << disasm();
+}
+
 /* a flat texture coordinate, plain and projected: the PDS would interpolate
  * it as it samples, so the set is iterated flat and the sample is dependent */
 TEST_F(sgx_compile_test, fragment_flat_coordinate_sample_is_dependent)

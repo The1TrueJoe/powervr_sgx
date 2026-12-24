@@ -652,6 +652,17 @@ struct sgx_context {
    struct sgx_pipe_shader *vs, *fs, *gs;
    /* a geometry pass draw's words (SGX_K_GS) */
    uint32_t gs_words[3];
+   /* geometry shader draws (sgx_draw.c gs_draw): chunks of their records
+    * and slots, each used again once the kicks that read it are done; the
+    * variant whose slots a copy draw reads, and their address */
+   struct sgx_gs_chunk {
+      struct sgxws_bo bo;
+      uint32_t size, used, seq;
+   } gs_mem[8];
+   unsigned n_gs_mem, gs_cur;
+   const struct sgx_gs_variant *gs_copy;
+   uint32_t gs_slots_va;
+   bool warned_gs;
    struct pipe_vertex_buffer vertex_buffers[PIPE_MAX_ATTRIBS];
    unsigned num_vertex_buffers;
    struct pipe_constant_buffer constants[MESA_SHADER_STAGES];

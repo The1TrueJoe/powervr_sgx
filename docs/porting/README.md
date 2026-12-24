@@ -35,8 +35,13 @@ larger project.
 
 ## The guides
 
+Start with [new-core.md](new-core.md): the checklist for a new core, from the first issue
+to a supported core, with the files it adds, the checks, the gates and how to report
+facts. The stage guides hold the method.
+
 | Guide | Covers |
 |---|---|
+| [new-core.md](new-core.md) | Adding a core end to end: its record in `cores.json`, the kernel, microkernel and Mesa entries, the compiler per instruction set, the checks, gating, clean-room reporting |
 | [kernel.md](kernel.md) | Publishing the GPU, power, the MMU, loading the microkernel, kicks, interrupts, recovery, runtime PM |
 | [microkernel.md](microkernel.md) | Bringing the open microkernel up on a new core, from first boot to full frames |
 | [first-output.md](first-output.md) | First pixels in memory from a 3D-only render, before the TA works (the SGX530's recipe) |
@@ -114,7 +119,7 @@ stage.
 ## Adding a core
 
 1. Open a "New SGX core" issue with your hardware and what you can already run on it.
-2. Work through the guides for the parts you're doing. You can do one part at a time: a
+2. Follow [new-core.md](new-core.md), and work through the guides for the parts you're doing. You can do one part at a time: a
    core can be accepted in the kernel before it draws anything, as long as what it claims
    is tested.
 3. Attach the hardware evidence each guide asks for to your pull request.

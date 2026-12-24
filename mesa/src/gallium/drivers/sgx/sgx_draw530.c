@@ -661,8 +661,8 @@ ht_wrap(enum pipe_tex_wrap w)
 /* The texture a unit samples: a 2D texture or a cube map, not A8, L8 or
  * LA88; false when this core can't sample it yet.  Mipmaps are sampled from
  * a twiddled chain (each level after the last, TEX.md "Mipmaps"), so a
- * linear texture's are refused: an NPOT one, or a render target made
- * without mipmaps (sgx_tex_twiddled).  A linear level's rows are its width
+ * linear texture (an NPOT one, or a render target made without mipmaps,
+ * sgx_tex_twiddled) is sampled at its base level only.  A linear level's rows are its width
  * rounded up to 8 apart, as in the texture heap (2026-12-04); a buffer read
  * in place (a render target, an import) has to have rows so far apart (its
  * pitch, a multiple of 32).  A cube's faces are twiddled, square and a power of two,
@@ -700,8 +700,10 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
       h *= 6;
    mips = !atlas && sampler && sampler->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
           view->u.tex.last_level > base;
+   /* a linear texture's levels aren't a chain the TPU knows (chain_offset
+    * stores them apart): its base level is sampled alone */
    if (mips && (!res->texture || !sgx_tex_twiddled(view->texture, w, h)))
-      return false;
+      mips = false;
    if (base && !sgx_tex_twiddled(view->texture, w, h))
       return false;
    memset(t, 0, sizeof(*t));
@@ -770,7 +772,7 @@ static void
 ht_cant_sample(struct sgx_context *ctx)
 {
    if (!ctx->warned_shader) {
-      fprintf(stderr, "sgx: a texture this core can't sample yet (linear mipmaps, not 2D "
+      fprintf(stderr, "sgx: a texture this core can't sample yet (not 2D "
                       "or a cube, A8, L8 or LA88)\n");
       ctx->warned_shader = true;
    }
@@ -993,6 +995,16 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
                     (((isp[f].a >> 25) & 7) == 1 ? 2u : 4u) << 25;
    }
    draw_set_viewport_states(draw, 0, 1, &ctx->viewport);
+   /* polygon offset is the draw module's (draw_pipe_offset), on the z the
+    * ISP takes: its units term is units * mrd * 2, so mrd is half the
+    * SGX545's r (sgx_draw.c depth_unit: four steps of the target's depth) */
+   if (ctx->framebuffer.zsbuf.format != PIPE_FORMAT_NONE) {
+      draw_set_zs_format(draw, ctx->framebuffer.zsbuf.format);
+      if (!draw->floating_point_depth)
+         draw->mrd = ctx->framebuffer.zsbuf.format == PIPE_FORMAT_Z16_UNORM
+                        ? 0.5 / 16384.0
+                        : 0.5 / 4194304.0;
+   }
    draw_set_rasterizer_state(draw, &ctx->rasterizer->base, ctx->rasterizer);
    draw_bind_vertex_shader(draw, dvs);
    draw_set_vertex_elements(draw, ctx->velems->num_elements, ctx->velems->elements);

@@ -38,3 +38,13 @@ powervr_sgx binds and identifies the core). `0002` hung its first importer (X's 
 (the `cedarview` and Debian package jobs).
 
 `0100` adds optional MSVDX H.264 decoding, built with `CONFIG_DRM_GMA500_MSVDX=y` and disabled unless `msvdx=1`. See [docs/MSVDX.md](../../docs/MSVDX.md) for the interface and companion userspace. Firmware is obtained separately; no binary is included.
+
+`0101`, on top of it, names the firmware's full path and [docs/VIDEO.md](../../docs/VIDEO.md)
+once when the image is missing, instead of only the firmware loader's error -2. It points
+at this project's page, so it stays downstream: it is not for the gma500 maintainers.
+
+Our Debian kernel packages (`deb.fragment`) build the host in, `CONFIG_DRM_GMA500_MSVDX=y`.
+It stays off unless the kernel command line has `gma500_gfx.msvdx=1`: until then
+`cdv_msvdx_register()` returns before it maps a register or registers `/dev/cedar-msvdx`,
+the host takes no interrupt at all (it polls), and only a picture written to that device
+requests the firmware. The test kernel (`cedarview-kernel.sh`) leaves it out.
