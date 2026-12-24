@@ -4,7 +4,8 @@
 #
 #   kernel:  linux-image/linux-headers, the Cedarview kernel in its release
 #            flavor (no test-kit patches), amd64 and i386   powervr-sgx-deb.yml
-#   mesa:    mesa-sgx (amd64, i386) and sgx545-firmware   mesa-debian.yml
+#   mesa:    mesa-sgx (amd64, i386), powervr-sgx-firmware (and sgx545-firmware,
+#            transitional) and the powervr-sgx metapackage   mesa-debian.yml
 #   dkms:    powervr-sgx-dkms, the driver for other kernels   powervr-sgx-dkms.yml
 #   release: SHA256SUMS over all of them, and the draft, with the notes from
 #            docs/releases/<tag>.md when there is one
@@ -119,7 +120,10 @@ jobs:
           - \`linux-image-*-sgx\` (and its headers): Linux with the powervr_sgx driver,
             installed next to Debian's kernel. The i386 one is for Cedarview machines
             whose BIOS turns 64-bit mode off.
-          - \`sgx545-firmware\`: the open microkernel the driver loads.
+          - \`powervr-sgx\`: installs all of it, \`sudo apt install powervr-sgx\`.
+          - \`powervr-sgx-firmware\`: the open microkernels the driver loads, one per
+            SGX core, and \`powervr-sgx-detect\`, which says what a machine needs.
+            \`sgx545-firmware\` is now an empty package that moves 0.3.x to it.
           - \`powervr-sgx-dkms\`: the same driver as source, built by DKMS for other
             kernels (Linux 7.1 or newer): CE5300 boards and Clover Trail tablets.
           - \`mesa-sgx\`: Mesa with the sgx driver, in /opt/sgx beside Debian's Mesa, used
@@ -191,15 +195,16 @@ jobs:
         run: |
           set -eux
           sh tools/release/assets.sh assets
-          # eight: the kernel image and headers for amd64 and i386, the firmware,
-          # Mesa for amd64 and i386, the DKMS driver
+          # eleven: the kernel image and headers for amd64 and i386, the firmware and
+          # its transitional sgx545-firmware, Mesa and the metapackage for amd64 and
+          # i386, the DKMS driver
           ls assets
-          [ "$(ls assets/*.deb | wc -l)" = 8 ]
+          [ "$(ls assets/*.deb | wc -l)" = 11 ]
           [ "$(ls assets/linux-*_i386.deb | wc -l)" = 2 ]
           for f in assets/*.deb; do dpkg-deb -f "$f" Package Version Architecture Multi-Arch Breaks; echo; done | tee control.txt
-          [ "$(grep -c "^Version: .*$VERSION\$" control.txt)" = 8 ]
+          [ "$(grep -c "^Version: .*$VERSION\$" control.txt)" = 11 ]
           # the release's Mesa and firmware break the kernels before their uAPI
-          [ "$(grep -c "^Breaks: $(cat mesa/debian/BREAKS)\$" control.txt)" = 3 ]
+          [ "$(grep '^Breaks:' control.txt | grep -cF "$(cat mesa/debian/BREAKS)")" = 3 ]
           (cd assets && sha256sum -c SHA256SUMS)
 
       - name: The previous published release
