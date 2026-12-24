@@ -138,6 +138,27 @@ instead of the USSE backend. The facts it relies on are in
 not known to be better ahead (with and without the internal registers, other
 layouts) and keeps the cheaper result (`sgx2_better()`).
 
+A large pixel program's selections run on worker threads, beside each
+other, and are taken in the order they would have been made in, so the
+result is the same (`SGX_COMPILER_DEBUG2=serialtries`: one after another).
+The scheduler remembers its order for the last few large programs, by a
+hash of what it reads, so a program made again for other limm values (a
+texture's state words) is not scheduled again
+(`SGX_COMPILER_DEBUG2=noschedmemo`).
+
+Behind options, for the driver to ask for:
+
+- **Spilling** (`spill`): a program past its task's register window spills
+  pairs to per-instance scratch memory (`docs/porting/sgx2-spilling.md`).
+- **Blending** (`blend`, `struct sgx2_blend`): the blend equation, color
+  mask and logic op as an epilogue of the pixel program, which reads the
+  tile's color in o0.
+- **Lowering passes** the driver calls before `sgx_compile()`:
+  `sgx_lower_stipple_fs()` (polygon stipple), `sgx_lower_slices_fs()` (3D
+  textures as slices in a 2D one) and `sgx_lower_npot_wrap()` (the LINEAR
+  filter of a repeated or mirrored NPOT axis, which the SGX544's sampler gets
+  wrong at the edge).
+
 The USSE2 switches are in the same `SGX_COMPILER_DEBUG` list and in a
 second list, `SGX_COMPILER_DEBUG2`; both tables, with a line on each flag,
 are at the end of `sgx_compile.c`. Most turn one USSE2 optimization off, so
