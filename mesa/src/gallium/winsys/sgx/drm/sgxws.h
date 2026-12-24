@@ -402,6 +402,7 @@ struct sgxws_dev_options {
                              kernel's default) */
    bool no_export_fence;  /* SGX_DEBUG=noexportfence: no fence of earlier renders on a buffer's dma-buf
                              at its export (powervr_sgx) */
+   bool bringup;          /* SGX_DEBUG=bringup: drive a bring-up core too */
 };
 
 /* fd: the GPU's kernel driver; opts may be NULL */
