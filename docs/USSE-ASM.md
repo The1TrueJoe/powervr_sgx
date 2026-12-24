@@ -97,7 +97,8 @@ ukernel.usasm (includes)  ├─> front end ─> one line of USSE text per instr
 2. Then the program file, with its includes, top to bottom. Macros expand and
    loops unroll as they are met. Each instruction line becomes one item.
 3. At the end every `ba`/`br` label is resolved and the header directives are
-   checked.
+   checked. A lowered program (`.lower`, below) is rewritten line by line in
+   step 2, before this, so its branches resolve to the lines it emits.
 4. The back end assembles the text with the encoder of the core named by
    `.isa` and returns the words. An encoder error points back at the `.usasm`
    line, through every macro expansion that produced it.
@@ -187,6 +188,49 @@ undefined symbol fails to assemble with the line that names it.
 `.core NAME` sets the symbol `CORE` to the name, as a string, so a source can
 test `.if CORE == "sgx530"`. Prefer testing a property the core sets (such as
 `MULTI_MEM_CONTEXTS`) over testing the core's name.
+
+`.isa` sets the symbol `ISA` to the instruction set's number, 1 or 2, so a
+source can keep a sequence to one set (`.if ISA == 2`), and a core file that
+includes another core's can say its own set first (`.if !defined(ISA)` around
+the included file's `.isa`).
+
+## Lowering
+
+A USSE2 core can run a program written in USSE1's assembly: `.lower usse1`
+after `.isa usse2` and before the first instruction has the front end rewrite
+each instruction line, after its immediates are evaluated and before the labels
+are resolved, into the USSE2 lines below (`tools/usse/usse/lower.py`). The
+microkernel's handlers are one source for every core, written in USSE1's
+spelling; the SGX544's core file lowers them. Like the rest of the front end,
+the rewrite is text to text and knows no encodings. The rules come from what
+ran on the SGX544MP2 ([usse2-isa.md](porting/cores/usse2-isa.md), "Settled on
+the hardware").
+
+| USSE1 | USSE2 | why |
+|---|---|---|
+| `ba LABEL [flags]` | `br LABEL [flags]` | the relative branch is the one that ran. A `ba` to a number has no lowering and is an error. |
+| `ldr rD, #i` | `ldr r14, #i`, `wdf`, `or rD, r14, #0` | `ldr`'s destination counts register pairs, and whether it writes the odd half is unknown, so every load goes to the pair r14/r15, is waited for and copied. A lowered program must not name r14 or r15. A predicated `ldr` is an error. |
+| `nop [end]` | `fa440700`, `nop [end]` | without that word before it, a task's end leaves the core starting no further event task until a reset. Not doubled when the word is the line just before, with no label between. |
+| `mov rD, rS [mask=1]` | `or rD, rS, #0` | the compiler's own move. |
+| `phas ...` | (dropped) | the SGX544's event tasks ran without a phase word. |
+| `idf`, `setl`, `savl` | what `.lower` names | no USSE2 form is known. |
+
+The forms with no known USSE2 form are written as the program says:
+`.lower usse1, idf=TEXT` writes TEXT (one instruction, with no comma in it) for
+every `idf`, and `idf=drop` writes nothing. A program that uses one without
+saying stops the build, which lists every use by the label it follows:
+
+```
+error: no USSE2 form is known for these USSE1 forms (docs/USSE-ASM.md, "Lowering"):
+  idf: 89 use(s), the data fence (SGX545: other group op 0, the word f8200000)
+    in worker (1), init (2), init_set (1), ...
+say what to write instead: .lower usse1, idf=TEXT|drop
+```
+
+The SGX544 writes `idf` as `f8200000`, the SGX545's own word, which
+`sgx2.xml` decodes as a one-word instruction of that name; the hardware runs
+it ([usse2-isa.md](porting/cores/usse2-isa.md)). Its handlers use no `setl`
+or `savl` (`SAVE_LINK`).
 
 ## Expressions
 
@@ -352,9 +396,10 @@ appear anywhere in the sources: in a core file, the program, or a macro.
 |---|---|
 | `.isa usse1\|usse2 [, CORE]` | The instruction set (header `isa`). The optional core names the encoder to use; the default is `sgx545` for USSE1 and `sgx544` for USSE2. Saying a different set twice is an error. Required. |
 | `.core NAME` | The core this build is for. Sets `CORE`. |
-| `.entry PROGRAM [, LABEL]` | The program (`event`, `pds1` to `pds4`, or 0 to 4) starts at LABEL, by default the label of the program's own name. `.entry event` is required. |
-| `.patch VALUE, rN` | Emits `limm rN, #0xdbeef`, the placeholder the driver patches with VALUE at load: `ta3dctl`, `hostctl`, `ccbctl`, `ccb`, `misc` or `pdtable`. |
-| `.feature NAME\|expr [, ...]` | ORs bits into the header's features word: `CLEANUP_V2`, `SECURE`, `DONE_SEQ`, `SINGLE_CONTEXT`, `VIS_RESULTS`, `SGX530_ZLS`, `XFER_BANK_ALL`, or a number. |
+| `.lower usse1 [, FORM=TEXT\|drop ...]` | Lowers a USSE1-spelled program for a USSE2 core (Lowering, above). After `.isa usse2`, before the first instruction, once. |
+| `.entry PROGRAM [, LABEL]` | The program (`event`, `pds1` to `pds4`, `worker`, or 0 to 5) starts at LABEL, by default the label of the program's own name. `.entry event` is required. `worker` (5) is the task the SGX544's event task emits. |
+| `.patch VALUE, rN` | Emits `limm rN, #0xdbeef`, the placeholder the driver patches with VALUE at load: `ta3dctl`, `hostctl`, `ccbctl`, `ccb`, `misc`, `pdtable` or `emitpds` (the SGX544's emitted PDS program's address >> 4). |
+| `.feature NAME\|expr [, ...]` | ORs bits into the header's features word: `CLEANUP_V2`, `SECURE`, `DONE_SEQ`, `SINGLE_CONTEXT`, `VIS_RESULTS`, `SGX530_ZLS`, `DCU_INVAL`, `RENDER_3D`, `HOST_TA_EVENTS`, `XR_RELEASE_BY_HOST`, `HOST_EVENTS`, `XFER_BANK_ALL`, or a number. |
 | `.interface expr` | The host interface version (header `interface`). |
 | `.core_rev expr` | The core revision the image needs, or 0 for any (header `core_rev`). |
 | `.waitsite ID, POLL, MASK, "set"\|"clear"` | Records a bounded wait for the manifest: the register it polls, the bits, and whether it waits for them to set or clear. |
@@ -383,8 +428,8 @@ the instruction.
 | `ukernel/options.usasm` | The build options, each a `.default` that `-D` overrides. |
 | `ukernel/defs.usasm` | Core-independent words, and what follows from the core's values. |
 | `ukernel/macros.usasm` | The building blocks: waits, invalidates, register tables, the PD switch. |
-| `ukernel/src/*.usasm` | The handlers: event dispatch, init, kick, OOM, TA, TA finished, 3D, render end, transfer. |
-| `ukernel/cores/<core>/core.usasm` | One core's registers, values and tables. A core may include another's and change what differs, as the SGX530 does with the SGX545's. |
+| `ukernel/src/*.usasm` | The handlers: event dispatch, init, kick, OOM, TA, TA finished, 3D, render end, transfer, and the SGX544's render form of the 3D kick (`render3d.usasm`, two macros). |
+| `ukernel/cores/<core>/core.usasm` | One core's registers, values and tables. A core may include another's and change what differs, as the SGX530 and the SGX544 do with the SGX545's. |
 
 `ukernel/build.py` assembles `ukernel.usasm` with each core's `core.usasm`
 and writes the `.usse` file and its manifest. The `UK_*` environment

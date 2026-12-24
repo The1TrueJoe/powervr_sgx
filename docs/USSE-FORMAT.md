@@ -32,7 +32,7 @@ firmware search path:
 |---|---|---|
 | SGX545 | `powervr_sgx/sgx545.usse` | the CE5300, Cedarview and Clover Trail entries of the core table |
 | SGX530 | `powervr_sgx/sgx530.usse` | the OMAP3630 entry |
-| SGX544 | `powervr_sgx/sgx544.usse` | reserved for the SGX544 port; no core table entry on `dev` yet |
+| SGX544 | `powervr_sgx/sgx544.usse` | the SGX544 port (`ukernel/cores/sgx544`); its core table entry comes with the driver's SGX544 support |
 
 The rule is `powervr_sgx/sgx<core>.usse`, where `<core>` is the core's number
 (the `core` field of the driver's `struct pvrsgx_core_family`). Revisions of
@@ -114,7 +114,7 @@ which encoding its `limm` placeholders have:
 | 2 | USSE2 | SGX543, SGX544, SGX554 | `mesa/src/sgx/isa/sgx2.xml`, [porting/cores/usse2-isa.md](porting/cores/usse2-isa.md) |
 
 A writer MUST set it (the builder takes it from the core's configuration,
-`USSE` in `ukernel/cores/<core>.py`). The driver refuses a value above 2, and
+`.isa` in `ukernel/cores/<core>/core.usasm`). The driver refuses a value above 2, and
 refuses a file whose `isa` is not the instruction set of the core it probed
 (the `isa` of the driver's core table entry). An image in the wrong
 instruction set would decode as other instructions, so this check stands in
@@ -132,16 +132,19 @@ logs a warning.
 
 `n_entries` pairs `{ u32 program, u32 offset }`:
 
-- `program` names one of the five PDS programs the driver builds to start a
+- `program` names one of the PDS programs the driver builds to start a
   microkernel task: 0 is the event program, which the host's event kick runs;
   1 to 4 are the programs with the DDK's roles ([UKERNEL.md](UKERNEL.md) §1,
-  "The five entry PDS programs").
+  "The five entry PDS programs"); 5 is the worker, the task an SGX544 event
+  task starts with `emit` ([UKERNEL.md](UKERNEL.md) §1, "The SGX544: the event
+  task emits a worker"). The driver writes the PDS program the event task
+  emits for it and patches that program's address (`emitpds`, below).
 - `offset` is where that program enters the image, in bytes from the image's
   start: 8-aligned (an instruction boundary) and less than `image_size`.
 
 The table MUST list program 0. A program it doesn't list enters where program
-0 does. The open microkernel lists program 0 only: its event entry dispatches
-every event itself. A writer MUST NOT list a program twice; a reader that
+0 does. The open microkernel lists program 0 only, its event entry dispatching
+every event itself, except on the SGX544, whose image lists 0 and 5. A writer MUST NOT list a program twice; a reader that
 finds one listed twice uses the last pair.
 
 ## Patch table
@@ -158,8 +161,9 @@ that the driver fills with the device address `value` names:
 | 4 | `ccb` | the kernel CCB |
 | 5 | `misc` | the misc-info buffer |
 | 6 | `pdtable` | the page-directory table; single-context cores only |
+| 7 | `emitpds` | the PDS program the event task emits, `>> 4`; an image that lists program 5 |
 
-Value 0 and values above 6 are invalid. Several pairs MAY name the same
+Value 0 and values above 7 are invalid. Several pairs MAY name the same
 value; a writer MUST NOT name the same offset twice.
 
 **The placeholder** is an `limm` instruction of the file's `isa` that loads
@@ -187,7 +191,8 @@ them. The destination, the predicate and the `skipinv`, `nosched` and end
 flags are the writer's.
 
 The SGX545 image patches `ta3dctl` once. The SGX530 image patches `ta3dctl`
-and `pdtable`.
+and `pdtable`, the SGX544 image `emitpds` (in its event task) and `ta3dctl`
+(at the start of its worker).
 
 ## Feature bits
 
@@ -204,12 +209,21 @@ which it ignores.
 | 3 | 0x8 | `SINGLE_CONTEXT` | it runs on directory list 0 with the jobs, loads page directories from the PD table (`pdtable` patch), and puts the firmware's directory back on list 0 before any completion |
 | 4 | 0x10 | `VIS_RESULTS` | at a render's completion (partial ones too) it adds the ISP's eight visibility counters into the 8 words `render_details.vis_results` names |
 | 5 | 0x20 | `SGX530_ZLS` | SGX530: transfer command words 17-22 are `ISP_ZLSCTL`, the depth and stencil load and store bases and `BIF_ZLS_REQ_BASE` |
-| 6-15 | | | reserved; the driver refuses a file that sets one |
+| 6 | 0x40 | `DCU_INVAL` | it invalidates the data cache itself, at the start of every event task and before each transfer's 3D kick; the host needn't before the init kick |
+| 7 | 0x80 | `RENDER_3D` | it runs the kernel CCB command `CMD_RENDER_3D` (8): a render job's 3D in the render form ([UKERNEL.md](UKERNEL.md) §1, "The SGX544") |
+| 8 | 0x100 | `HOST_TA_EVENTS` | the TA's events (`TA_FINISHED`, out of memory, `TA_TERMINATE`) are the host's: the microkernel neither acknowledges nor handles them, and the driver keeps them from starting the event program |
+| 9 | 0x200 | `XR_RELEASE_BY_HOST` | the render form completes at the end of the render and keeps the 3D's pages; the host returns them |
+| 10 | 0x400 | `HOST_EVENTS` | `HOST_TA_EVENTS`, and the DPM's pages-freed event is the host's too; set only with `XR_RELEASE_BY_HOST` |
+| 11-15 | | | reserved; the driver refuses a file that sets one |
 | 16 | 0x10000 | `XFER_BANK_ALL` | private: transfer bank routing for every data master (variant B, `UK_XFER_BANK=1`) |
 | 17-31 | | | private, unassigned |
 
-The default images declare 0x12 (SGX545: `SECURE | VIS_RESULTS`) and 0x28
-(SGX530: `SINGLE_CONTEXT | SGX530_ZLS`). The names are the driver's `PVRSGX_UKFW_*`
+The default images declare 0x12 (SGX545: `SECURE | VIS_RESULTS`), 0x28
+(SGX530: `SINGLE_CONTEXT | SGX530_ZLS`) and 0x6d2 (SGX544: `SECURE |
+VIS_RESULTS | DCU_INVAL | RENDER_3D | XR_RELEASE_BY_HOST | HOST_EVENTS`; its
+serial variant 0x1d2, with `HOST_TA_EVENTS` for the last two). Bits 6-10 are
+the SGX544's: a driver learns them with its SGX544 support, and one without
+it refuses the SGX544's image, as it must. The names are the driver's `PVRSGX_UKFW_*`
 (`drm/powervr_sgx/pvrsgx_fw.h`). How a new host-visible bit reaches the
 shipped image without breaking released kernels is in
 [UKFW-FEATURES-MIGRATION.md](UKFW-FEATURES-MIGRATION.md).
@@ -217,9 +231,9 @@ shipped image without breaking released kernels is in
 **Core rules.** An image's `isa` MUST be its core's instruction set (see
 [Header](#header)). On a single-context core (the SGX530) an image MUST set
 `SINGLE_CONTEXT` and MUST NOT set `SECURE`: the core can't keep the firmware
-out of client directories. On a multi-context core (the SGX545) an image MUST
-set `SECURE` and MUST NOT set `SINGLE_CONTEXT`, and its patch table MUST NOT
-name `pdtable`.
+out of client directories. On a multi-context core (the SGX545 and the SGX544)
+an image MUST set `SECURE` and MUST NOT set `SINGLE_CONTEXT`, and its patch
+table MUST NOT name `pdtable`.
 
 ## Encoding rules
 
@@ -259,7 +273,7 @@ unless all of these hold. The log line names the file and the reason.
 | `header_size` at least 0x60, a multiple of 8, inside the file; `image_size` nonzero, a multiple of 8, inside the file after the header, at most 0xddf0 | `bad sizes` |
 | `interface` major 1; no unknown host-visible feature bit | `interface or features not supported` |
 | `image_crc32` matches | `image CRC mismatch` |
-| each table 4-aligned, inside the file, 1-64 entries and 0-64 patches; each entry's program 0-4 and its offset 8-aligned inside the image; program 0 listed; each patch's offset 8-aligned and at most `image_size - 8`, its value 1-6 | `bad entry or patch table` |
+| each table 4-aligned, inside the file, 1-64 entries and 0-64 patches; each entry's program 0-4 and its offset 8-aligned inside the image; program 0 listed; each patch's offset 8-aligned and at most `image_size - 8`, its value 1-6 (with SGX544 support: program 0-5, value 1-7) | `bad entry or patch table` |
 | `isa` (0 read as 1) is the core's instruction set | `an image for USSE2, this core runs USSE1` |
 | on a single-context core: `SINGLE_CONTEXT` set, `SECURE` clear | `not an image for a single-context core` |
 | on a multi-context core: `SINGLE_CONTEXT` clear | `an image for a single-context core` |
@@ -372,5 +386,6 @@ including that the worked example above is exactly what it prints. The
 
 | version | change |
 |---|---|
+| format 1.0 | No layout change: entry program 5 (`worker`), patch value 7 (`emitpds`) and feature bits 6-10, for the SGX544 |
 | format 1.0, v0.4.0 | This page. The words at 0x30 and 0x34, reserved before, became `format` and `isa`; the files take the `.usse` name, one per core. Header layout, checks and image bytes are otherwise as before |
 | before v0.4.0 | The same layout with 0x30 and 0x34 reserved, specified in [UKERNEL.md](UKERNEL.md) §4a and installed as `powervr_sgx/sgx<core>_ukernel.bin` |
