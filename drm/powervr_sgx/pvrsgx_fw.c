@@ -730,6 +730,42 @@ static void reset_drained(struct pvrsgx_device *sdev)
  * Start: clocks, init script part 1, reset, part 2, then the first event kick,
  * and the microkernel's init entry sets INIT_COMPLETE.
  */
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+/*
+ * Bring-up (sgx535.md, gate 3): a failed SGX535 start. The event PDS
+ * registers, eight samples of the reads in flight (one stuck read, or a loop
+ * that reads), and the control blocks, which show whether the microkernel ran.
+ */
+static void bringup_start_failed(struct pvrsgx_device *sdev)
+{
+	char *buf = kmalloc(SZ_4K, GFP_KERNEL), *p = buf, *line;
+	u32 req[8];
+	struct seq_buf sb;
+
+	drm_info(&sdev->base,
+		 "event program 0x%08x kicker 0x%08x; 0x0a58-0x0a70: %08x %08x %08x %08x %08x %08x %08x; BANK0 0x%08x\n",
+		 event_pds_addr(sdev), sdev->fw.addr[PVRSGX_FW_KICKER],
+		 sgx_rd(sdev, 0x0a58), sgx_rd(sdev, 0x0a5c), sgx_rd(sdev, 0x0a60),
+		 sgx_rd(sdev, 0x0a64), sgx_rd(sdev, 0x0a68), sgx_rd(sdev, 0x0a6c),
+		 sgx_rd(sdev, 0x0a70), sgx_rd(sdev, sdev->cr->bif_bank0));
+	for (unsigned int i = 0; i < ARRAY_SIZE(req); i++) {
+		req[i] = sgx_rd(sdev, SGX_CR_BIF_MEM_REQ_STAT);
+		usleep_range(100, 200);
+	}
+	drm_info(&sdev->base, "MEM_REQ_STAT samples: %x %x %x %x %x %x %x %x\n",
+		 req[0], req[1], req[2], req[3], req[4], req[5], req[6], req[7]);
+	if (!buf)
+		return;
+	seq_buf_init(&sb, buf, SZ_4K);
+	pvrsgx_fw_dump(&sb, sdev, PVRSGX_FW_TA3DCTL, "ta3dctl");
+	pvrsgx_fw_dump(&sb, sdev, PVRSGX_FW_HOSTCTL, "hostctl");
+	while ((line = strsep(&p, "\n")))
+		if (*line)
+			drm_info(&sdev->base, "  %s\n", line);
+	kfree(buf);
+}
+#endif
+
 int pvrsgx_fw_start(struct pvrsgx_device *sdev)
 {
 	const struct pvrsgx_core_regs *cr = sdev->cr;
@@ -848,15 +884,8 @@ int pvrsgx_fw_start(struct pvrsgx_device *sdev)
 				sgx_rd(sdev, SGX_CR_BIF_INT_STAT), fault,
 				sgx_rd(sdev, SGX_CR_BIF_MEM_REQ_STAT), pde, pte);
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
-			/* Bring-up: where the event PDS registers might be (sgx535.md, gate 3). */
 			if (sdev->family->core == 535)
-				drm_info(&sdev->base,
-					 "event program 0x%08x kicker 0x%08x; 0x0a58-0x0a70: %08x %08x %08x %08x %08x %08x %08x; BANK0 0x%08x\n",
-					 event_pds_addr(sdev), sdev->fw.addr[PVRSGX_FW_KICKER],
-					 sgx_rd(sdev, 0x0a58), sgx_rd(sdev, 0x0a5c),
-					 sgx_rd(sdev, 0x0a60), sgx_rd(sdev, 0x0a64),
-					 sgx_rd(sdev, 0x0a68), sgx_rd(sdev, 0x0a6c),
-					 sgx_rd(sdev, 0x0a70), sgx_rd(sdev, cr->bif_bank0));
+				bringup_start_failed(sdev);
 #endif
 			return err;
 		}
