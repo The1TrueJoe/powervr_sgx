@@ -11,6 +11,10 @@ refactors meant to preserve the image are caught automatically.
 - `sgx530.sha256` — SGX530 image (17248 B), built by
   `ukernel/build.py sgx530`. It is still being brought up, so it changes on
   purpose; the golden catches a shared change that moves it unintentionally.
+- `sgx544.sha256` — SGX544 image (20624 B), built by `ukernel/build.py
+  sgx544` with its core file's defaults: the one-list TA/3D overlap image the
+  SGX544MP2 board's default firmware runs. It assembles with `sgx2-asm`,
+  which `ukernel/sgx-asm.sh` builds beside `sgx-asm`.
 
 The golden is the image only. The `.usse` header around it
 ([docs/USSE-FORMAT.md](../../docs/USSE-FORMAT.md)) is outside the hash: the
@@ -24,6 +28,7 @@ Verify locally:
 
     python3 ukernel/golden/check.py
     python3 ukernel/golden/check.py sgx530
+    python3 ukernel/golden/check.py sgx544
 
 Regenerate after an intentional change:
 

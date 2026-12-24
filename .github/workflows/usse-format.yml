@@ -46,7 +46,7 @@ jobs:
         run: |
           set -eux
           mkdir -p fw
-          for c in sgx545 sgx530; do
+          for c in sgx545 sgx530 sgx544; do
             python3 -I ukernel/build.py $c fw/$c.img fw/$c.json
             python3 -I tools/ukernel/usse-info.py --strict --core $c fw/$c.usse
             python3 -I tools/ukernel/usse-info.py --hexdump fw/$c.usse
@@ -61,7 +61,7 @@ jobs:
       - name: usse asm builds every core byte-identical to build.py; verify, disasm, lint
         run: |
           set -eux
-          for c in sgx545 sgx530; do
+          for c in sgx545 sgx530 sgx544; do
             usse asm ukernel/ukernel.usasm -c $c -o fw/$c.cli.usse --image fw/$c.cli.img -v
             cmp fw/$c.cli.img fw/$c.img
             usse verify --core $c fw/$c.usse

@@ -1,0 +1,210 @@
+; SPDX-License-Identifier: MIT OR Apache-2.0
+; Copyright © 2026 Andrew Haines
+; Per-core microkernel configuration for the SGX544MP2 of the Allwinner A31
+; (docs/UKERNEL-TOOLING.md §3; docs/UKERNEL.md, "The SGX544").
+;
+; Each value carries its tag from the SGX544MP2 fact sheet (sgx544-a31.md, which
+; comes with the kernel's SGX544 support): K (the A31 DDK's GPL/MIT kernel
+; headers), C (confirmed on the A31 board, with its date), O (observed on the
+; board while the DDK's own driver ran), D (derived), G (a guess), U (unknown).
+; Everything this file doesn't set is the SGX545's value: the host interface (the
+; control block, the host control block, the kernel CCB command and the client
+; commands) is the layout the driver writes, the same on every core.
+;
+; The core is USSE2. The handlers are written in USSE1's assembly, so the front
+; end lowers them (`.lower usse1`, docs/USSE-ASM.md "Lowering"): ba becomes br,
+; each ldr loads the pair r14/r15 and is copied, every task end gets the word
+; fa440700 before it, and the data fence idf, which has no known USSE2 form, is
+; written as the SGX545's word, f8200000, which the hardware runs.
+;
+; The microkernel runs on core 0, the core the event PDS starts. This is the image
+; the board runs: the TA is the host's, the 3D comes in the render form, and TA/3D
+; overlap runs on one free list (HOST_EVENTS and XR_RELEASE_BY_HOST below).
+        .isa usse2, sgx544
+        .lower usse1, idf=f8200000
+        .include "../sgx545/core.usasm"         ; the SGX545 is the base; override what differs
+
+        .core sgx544
+        MISC_CORE = 544                  ; get-misc-info's core number
+
+; ---- identification (K; C 2026-12-10: 0x01191201, 0x00010105 in every bank) --
+        CR_CORE_ID = 0x20
+        CR_CORE_REVISION = 0x24
+
+; ---- events -------------------------------------------------------------------
+; The status/enable/clear pairs, EVENT_TIMER and SW_EVENT keep the SGX545's
+; offsets and bits (K; EVENT_STATUS read, EVENT_HOST_CLEAR written and the timer's
+; b29 seen on the board, C 2026-12-10). EVENT_STATUS2's DCU done bit is b7 here.
+        DCU_INVALID = 0x80
+
+; ---- caches -------------------------------------------------------------------
+; BIF: no INVALDC or FLUSH in BIF_CTRL; BIF_CTRL_INVAL (0x0c34) has ALL b3 and PTE
+; b2, and the DDK invalidates the directory cache there when the register exists
+; (K). Pulsed and put back to 0, as on the SGX545.
+        CR_BIF_INVAL = 0xC34
+        BIF_INVAL_PD = 0x8
+        BIF_INVAL_PT = 0x4
+; No MADD: the SGX544's clock gating names no MADD unit and its EVENT_STATUS b26 is
+; TCU_INVALCOMPLETE (K). A command's INVAL_DATA does nothing here, and the TA/3D
+; invalidates skip the MADD; the DCU invalidates below stand in for it.
+        HAS_MADD = 0
+        .undef CR_MADD_INVAL
+        .undef MADD_INVAL_BIT
+        .undef EV_MADD_DONE
+; The 3D side's invalidate-done bits: 0x138 reads 0x5 where the SGX545's 0x4b never
+; comes (C 2026-12-11). The TA side's stays the SGX545's (U): the host runs the TA.
+        INV_DONE_3D = 0x5
+; The waits are bounded: after WAIT_BOUND polls a wait goes on, and leaves its
+; number at control block +0xa0 (WAIT_TIMEOUT_ID; the manifest's `waits` names it),
+; a count at +0xa4 and the last value it polled at +0xa8, which shows the bits this
+; core sets. Words 0x28-0x2a are no other use's.
+        WAIT_BOUND = 0xffff
+        WAIT_TIMEOUT_LAST = 0x2a
+; The cache units' control registers (G, as tested): the DCU invalidate is 0x0810 =
+; 1, then EVENT_STATUS2 b7, cleared through EVENT_HOST_CLEAR2; the TCU's is 0x0808 =
+; 1, then EVENT_STATUS b26, cleared through EVENT_HOST_CLEAR; then 0x0a08 = 1, with
+; no done bit.
+        CR_DCU_INVAL = 0x810
+        CR_TCU_INVAL = 0x808
+        TCU_INVAL_DONE = 0x04000000
+        CACHE_INVAL_LAST = 0xa08
+; With the DCU on (0x0814 = 0xffff, set by the driver) the microkernel's loads go
+; through it, and host-written words (the kernel CCB's offsets, the commands) read
+; stale unless it is invalidated first: each event task invalidates it before its
+; first load, and k_transfer invalidates the DCU, the TCU and 0x0a08 before the 3D
+; kick (C).
+        EVENT_DCU_INVAL = 1
+        XFER_CACHE_INVAL = 1
+; 0x0a74's 3D field is b22-25 here (b22-26 on the SGX545): each transfer replaces
+; those bits with command word 101's, the rest kept (G, as tested).
+        XFER_A74_FIELD = 0x03c00000
+        XFER_A74_MASK_CMD = 1
+
+; ---- init ---------------------------------------------------------------------
+; init writes nothing to the DPM here: the SGX545's load-select and slot-select
+; registers are U on this core.
+        .table INIT_DPM_CLEAR
+        .endtable
+; init_set's control-block stores are left out: the driver zeroes the whole block
+; before every start, so they do nothing.
+        INIT_SKIP_CB_ZERO = 1
+
+; ---- the event entry: two tasks -------------------------------------------------
+; A task the event PDS starts may make only ten memory operations, loads and
+; stores alike; the eleventh stalls it. A task started by `emit` with bit 24 of the
+; control word clear has no such limit (C 2026-12-11: 60 stores landed in order).
+; So the event task makes no memory operation: r0 = EMIT_CTRL, r2 = the emitted PDS
+; program's address >> 4 (loader-patched, `emitpds`), r4 = 0, `emit`, the word
+; fa440700 (without it the emitted task never starts; what it does is U), the end.
+; The PDS program (four data words DOUTU0 DOUTU1 0 0, then DOUTU and halt, 16-byte
+; aligned; the loader writes it) starts `worker` (program 5), which is the SGX545's
+; event entry unchanged: the control-block load, the init check, the dispatch and
+; the handlers.
+        EVENT_EMIT = 1
+; Bit 24 clear (no limit); bits 8-12 nonzero, needed for a task to start at all
+; (0x900 is what ran; their meaning is U); bit 23 changed nothing seen (C).
+        EMIT_CTRL = 0x00800900
+        EMIT_IMM = 2115                  ; the emit word's immediate field, as it ran (usse2-isa.md)
+; No USSE2 word is known for savl/setl; k_ta's call to do_ta doesn't need them
+; (k_ta is never inside a call), so they are left out.
+        SAVE_LINK = 0
+
+; ---- transfers ------------------------------------------------------------------
+; k_transfer programs the SGX545's T3_CMD registers (G: the same offsets; 0x4c4 is
+; an offset from BIF_3D_REQ_BASE as there, C), but not PDS_EXEC_BASE (0x0ab8),
+; which the SGX544 header doesn't have and writing which changed nothing; 0xa5c
+; takes a full device address (C 2026-12-11).
+        .table T3_CMD
+            0x4c4, 0
+            0x4bc, 1
+            0x4b8, 2
+            0x404, 3
+            0x408, 4
+            0x414, 5
+            0xcac, 6
+            0x42c, 7
+            0x4c8, 8
+            0xa5c, 9
+            0xa60, 10
+            0xa64, 11
+            0x40c, 12
+            0x410, 13
+            0x400, 14
+            0x148, 16
+        .endtable
+; The SGX545's transfer also writes 0x0480 and 0x063c = 0. On this core the host's
+; DPM steps own both (the DDK's render kick writes 0x063c = 2 and computes 0x0480, O),
+; so the transfer writes only 0x043c = 1.
+        .table T3_CONST
+            0x43c, 1
+        .endtable
+; BIF_BANK0's EDM index: the last directory list, 7 of 8 (the driver's reset writes
+; the same); TA b4-7 and 3D b12-15 as the SGX545's (K).
+        BANK0_EDM = 0x7
+; ta_finished follows the open scene's render details and TA command (SC_RD,
+; SC_CMD); with no TA of the microkernel's in flight those are 0. A TA the host
+; runs itself leaves TA_FINISHED set where the dispatch reads it, so ta_finished
+; ignores a finish with SC_TAFLIGHT clear.
+        TA_FINISH_GUARD = 1
+
+; ---- the render form of the 3D kick (C 2026-12-15) -------------------------------
+; A render job's 3D (a TA scene's, not a copy's) comes as its own kernel CCB
+; command, CMD_RENDER_3D, with the same transfer command and context as
+; CMD_TRANSFER; k_render3d (src/render3d.usasm) runs it in the order a working
+; render's 3D kick has (O): the 3D's registers first (T3_CMD; never 0x063c, 0x0480
+; or 0x043c), then the cache invalidates 0x0a08, 0x0ad4, 0x0ae0, then 0x043c = 1,
+; a wait for 0x0138 & 5, acknowledged in 0x0140, then 0x050c, the BIF routing and
+; the start. The render completes when both EVENT_STATUS b18 (end of render) and b0
+; (the DPM's 3D memory freed) have come, in either order; then, if 0x063c is set, it
+; is committed once more (0x06a4 = 1, EVENT_STATUS b0) and cleared, and 0x0658 is
+; put back to 0 (a copy runs with it 0). The image declares it with feature bit 7
+; (RENDER_3D), so a driver sends CMD_RENDER_3D only to an image that has it.
+        RENDER_3D_FORM = 1
+        CMD_RENDER_3D = 8
+        SC_XFER_RENDER = 0x2b            ; control block +0xac: the halves still to come (0: none)
+        XR_WAIT_END = 0x1                ; EVENT_STATUS b18 still to come
+        XR_WAIT_FREE = 0x2               ; EVENT_STATUS b0 still to come
+        XR_WAIT_BOTH = XR_WAIT_END | XR_WAIT_FREE
+        SC_XR_FREE_ACKS = 0x2c           ; control block +0xb0: b0s acknowledged since the kick
+        SC_XR_FREE_AFTER_END = 0x2d      ; control block +0xb4: those that came after b18
+        SC_XR_END_LOG = 0x3c             ; control block +0xf0: 0x063c as xr_end read it, the
+        XR_END_LOG_COUNT_SHIFT = 16      ; ISP poll's count in the high half
+        DPM_063C_KEEP = 0                ; the 3D returns no page
+        EV_RENDER_END = 0x40000          ; EVENT_STATUS b18, the end of a render
+        EV_DPM_3D_FREE = 0x1             ; EVENT_STATUS b0, the DPM's 3D memory freed
+        CR_DPM_063C = 0x63c              ; the render's DPM mode, committed through 0x06a4
+        CR_DPM_COMMIT = 0x6a4            ; 1: commit 0x063c; EVENT_STATUS b0 when done
+        DPM_COMMIT_RUN = 1
+        CR_ISP_ZLSCTL = 0x480            ; ISP_ZLSCTL: the host's
+; The end of a render on two cores: each core's CLKGATESTATUS, ORed, until b0 (the
+; ISP) is clear on every core (O).
+        CR_CORE0_CLKGATESTATUS = 0x8008
+        CR_CORE1_CLKGATESTATUS = 0xc008
+        ISP_IDLE_BOUND = 4096            ; polls before going on anyway, as pixel_done's
+; The master's event-program enable (the driver sets 0x0804300f at init). Its b0 lets
+; EVENT_STATUS b0 start the event program, so a commit that polls for b0 itself
+; clears it around the commit (O).
+        CR_MASTER_EVENT_PDS_ENABLE = 0x4a58
+        MASTER_EVENT_PDS_ENABLE_B0 = 0x1
+        CR_DPM_0658 = 0x658              ; 1 for a render, 0 for a copy
+        DPM_0658_COPY = 0
+        CR_3D_HANDSHAKE = 0x43c          ; 1 after the render's invalidates
+        HANDSHAKE_3D_RUN = 1
+        HANDSHAKE_DONE_3D = 0x5          ; 0x0138's bits for it, acknowledged in 0x0140
+        CR_REGION_ARRAY = 0x50c          ; set before the start: the frame word's value, else 0x0408
+        CR_REGION_HEADERS = 0x408
+; The transfer command's +0xb4: with per-core region arrays, the per-frame buffer
+; each core's 0x050c names (O); 0 for one array, 0x050c = 0x0408.
+        XFER_FRAME_3D_WORD = 0xb4 / 4
+
+; ---- who owns the TA's and the DPM's events (options.usasm) ------------------------
+; The host runs the TA and returns the 3D's pages, so the TA's events and the DPM's
+; pages freed are its own: the dispatcher neither acknowledges nor handles them, and
+; the render form completes at the end of the render without returning the pages.
+; With these, the driver runs TA/3D overlap on one free list. `-D HOST_EVENTS=0 -D
+; XR_RELEASE_BY_HOST=0 -D HOST_TA_EVENTS=1` builds the serial image, which leaves
+; only the TA's events to the host.
+        .default HOST_EVENTS, 1
+        .default XR_RELEASE_BY_HOST, 1
+; FEATURES stays the SGX545's (SECURE | VIS_RESULTS); DCU_INVAL, RENDER_3D and the
+; event owners' bits follow from the values above (defs.usasm).

@@ -79,3 +79,7 @@ jobs:
           echo "== every variant on"
           env $(grep -oE 'environ.get\("UK_[A-Z0-9_]+"\) == "1"' ukernel/*.py | grep -oE 'UK_[A-Z0-9_]+' | sort -u | sed 's/$/=1/') \
             python3 -I ukernel/build.py fw/all.bin fw/all.json
+          echo "== sgx544 (USSE2, through sgx2-asm), and its serial variant"
+          python3 -I ukernel/build.py sgx544 fw/sgx544.bin fw/sgx544.json
+          env UK_HOST_EVENTS=0 UK_XR_RELEASE_BY_HOST=0 UK_HOST_TA_EVENTS=1 \
+            python3 -I ukernel/build.py sgx544 fw/sgx544-serial.bin fw/sgx544-serial.json
