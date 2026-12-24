@@ -107,6 +107,11 @@ usse2c's options reach inputs GLSL ES 1.00 can't express. Pass them through `run
 - `-x OFF:MASK` XORs the libusc parameter word at byte OFF for the HW compile only.
   corpus.sh's k_mem set uses `-x 0x24:0x1f4` to leave two constant SAs, so constants
   load from memory.
+- `-i OFF:VALUE` sets the GLSL init-block word at byte OFF before `GLSLInitCompiler`;
+  give it more than once for several words. The word at byte 0x6c is
+  `gl_MaxDrawBuffers`. usse2c passes **1** there by default, as the tablet's driver
+  does, so `gl_FragData` has one element; `-i 0x6c:4` gives four, for multiple render
+  targets.
 
 ## How it works
 

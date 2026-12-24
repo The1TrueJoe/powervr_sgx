@@ -33,6 +33,8 @@
 //   -s K:S:TYPE:NUM[:W2]  set source S of UniFlex instruction K (see uniflex_pass)
 //   -D K:NUM       set UniFlex instruction K's destination register number
 //   -x OFF:MASK    XOR the libusc parameter word at byte OFF, HW compile only
+//   -i OFF:VALUE   set the GLSL init-block word at byte OFF before
+//                  GLSLInitCompiler (-i 0x6c:4: gl_MaxDrawBuffers 4)
 
 #ifndef USSE2C_GLIBC
 #include <dlfcn.h>
@@ -321,10 +323,16 @@ static uint32_t *find_plt_slot(const char *path, void *handle, const char *ancho
 
 /* The GLSL init block as the stock GLES2 driver fills it: default
  * precisions and the GLES2 limits. The word at byte 0x6c is
- * gl_MaxDrawBuffers, which the tablet's driver passes as 1. */
+ * gl_MaxDrawBuffers, which the tablet's driver passes as 1 (oracle: with 1,
+ * gl_FragData has one element; with -i 0x6c:4 a shader writing gl_FragData[0]
+ * to [3] compiles). */
 static uint32_t init_block[INIT_BLOCK_WORDS];
 #define INIT_MAX_DRAW_BUFFERS 0x6c
 #define INIT_MAX_DRAW_BUFFERS_DEFAULT 1
+/* -i OFF:VALUE: words set over the driver's values before GLSLInitCompiler. */
+#define MAX_INIT_SETS 16
+static uint32_t init_set_word[MAX_INIT_SETS], init_set_val[MAX_INIT_SETS];
+static int init_sets;
 
 static void fill_init(uint32_t *p)
 {
@@ -508,6 +516,18 @@ int main(int argc, char **argv)
 			param_xor = strtoul(colon + 1, NULL, 0);
 			argv += 2;
 			argc -= 2;
+		} else if (argc > 2 && !strcmp(argv[1], "-i") && init_sets < MAX_INIT_SETS) {
+			uint32_t off = strtoul(argv[2], &colon, 0);
+
+			if (*colon != ':' || off % 4 || off >= INIT_BLOCK_SIZE) {
+				fprintf(stderr, "usse2c: -i wants OFF:VALUE, OFF a word inside the 0x%x-byte init block\n",
+					INIT_BLOCK_SIZE);
+				return 2;
+			}
+			init_set_word[init_sets] = off / 4;
+			init_set_val[init_sets++] = strtoul(colon + 1, NULL, 0);
+			argv += 2;
+			argc -= 2;
 		} else if (argc > 2 && !strcmp(argv[1], "-u") && rewrites < MAX_REWRITES) {
 			rewrite_from[rewrites] = strtoul(argv[2], &colon, 0);
 			rewrite_to[rewrites++] = strtoul(colon + 1, NULL, 0);
@@ -530,7 +550,7 @@ int main(int argc, char **argv)
 		}
 	}
 	if (argc != 3 && !list_ops) {
-		fprintf(stderr, "usage: usse2c [-l] [-d] [-x BYTEOFF:MASK] [-u FROM:TO]... [-s K:S:TYPE:NUM]... [-D K:NUM]... "
+		fprintf(stderr, "usage: usse2c [-l] [-d] [-x BYTEOFF:MASK] [-i BYTEOFF:VALUE]... [-u FROM:TO]... [-s K:S:TYPE:NUM]... [-D K:NUM]... "
 			"CORPUS.glsl OUTDIR\n");
 		return 2;
 	}
@@ -576,6 +596,12 @@ int main(int argc, char **argv)
 	*slot = (uint32_t)hook_usp;
 
 	fill_init(init_block);
+	{
+		int i;
+
+		for (i = 0; i < init_sets; i++)
+			init_block[init_set_word[i]] = init_set_val[i];
+	}
 	if (!glsl_init(init_block)) {
 		fprintf(stderr, "GLSLInitCompiler failed\n");
 		return 1;
