@@ -337,8 +337,8 @@ class sgx2_compile_test : public ::testing::Test {
 constexpr uint32_t PCK_PA0_HI = 0x40800c3e;
 constexpr uint32_t PCK_R0_R2_BGRA_LO = 0x001d0082;
 
-/* the program's first word; the body's last instruction (the move to o0)
- * ends it */
+/* the program's first word; the body's last instruction (the move to o0, or
+ * the blend epilogue's sop2) ends it */
 const char *const START = "fa440700\n";
 
 std::string
@@ -599,10 +599,42 @@ TEST_F(sgx2_compile_test, constant_color)
    EXPECT_EQ(out.n_temps, 4u);
 }
 
-/* a constant color: four limms, the pack into pa0, and the program ends on its output move */
-TEST_F(sgx2_compile_test, constant_color_ends_on_its_output_move)
+static struct sgx2_blend
+blend_opts(uint8_t rgb_func, uint8_t rgb_src, uint8_t rgb_dst,
+           uint8_t alpha_func, uint8_t alpha_src, uint8_t alpha_dst,
+           uint32_t color = 0)
+{
+   return (struct sgx2_blend){
+      .enable = true,
+      .rgb_func = rgb_func,
+      .alpha_func = alpha_func,
+      .rgb_src = rgb_src,
+      .rgb_dst = rgb_dst,
+      .alpha_src = alpha_src,
+      .alpha_dst = alpha_dst,
+      .color = color,
+   };
+}
+
+/* the constant-color body's four limms and pack, with the pack into pa0
+ * for a blended draw */
+static std::string
+blend_body(const std::string &tail)
+{
+   return std::string(START) +
+      "limm r0, #1065353216 [skipinv]\n"
+      "limm r1, #1056964608 [skipinv]\n"
+      "limm r2, #1048576000 [skipinv]\n"
+      "limm r3, #1065353216 [skipinv]\n"
+      "pck pa0, r0.zyxw, r2\n" +
+      tail;
+}
+
+/* blend disabled: the program ends on its output move */
+TEST_F(sgx2_compile_test, blend_disabled_unchanged)
 {
    color(nir_imm_vec4(&b, 1.0, 0.5, 0.25, 1.0));
+   extra_opts.blend.enable = false;
    ASSERT_TRUE(compile()) << out.log;
    EXPECT_EQ(text(), program(
       "limm r0, #1065353216 [skipinv]\n"
@@ -612,6 +644,205 @@ TEST_F(sgx2_compile_test, constant_color_ends_on_its_output_move)
       "pck pa0, r0.zyxw, r2\n"
       "or o0, pa0, #0 [skipinv end_guess]\n"
    ));
+}
+
+/* SRC_ALPHA / ONE_MINUS_SRC_ALPHA, ADD */
+TEST_F(sgx2_compile_test, blend_src_alpha_one_minus_src_alpha)
+{
+   color(nir_imm_vec4(&b, 1.0, 0.5, 0.25, 1.0));
+   extra_opts.blend = blend_opts(SGX2_BLEND_FUNC_ADD,
+                                 SGX2_BLEND_FACTOR_SRC_ALPHA,
+                                 SGX2_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                                 SGX2_BLEND_FUNC_ADD,
+                                 SGX2_BLEND_FACTOR_SRC_ALPHA,
+                                 SGX2_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+   ASSERT_TRUE(compile()) << out.log;
+   EXPECT_EQ(text(), blend_body(
+      "sop2 o0, pa0, o0 [skipinv end_guess c1=s1a c2=1-s1a a1=s1a a2=1-s1a]\n"));
+}
+
+/* ONE / ONE, ADD */
+TEST_F(sgx2_compile_test, blend_one_one)
+{
+   color(nir_imm_vec4(&b, 1.0, 0.5, 0.25, 1.0));
+   extra_opts.blend = blend_opts(SGX2_BLEND_FUNC_ADD,
+                                 SGX2_BLEND_FACTOR_ONE, SGX2_BLEND_FACTOR_ONE,
+                                 SGX2_BLEND_FUNC_ADD,
+                                 SGX2_BLEND_FACTOR_ONE, SGX2_BLEND_FACTOR_ONE);
+   ASSERT_TRUE(compile()) << out.log;
+   EXPECT_EQ(text(), blend_body(
+      "sop2 o0, pa0, o0 [skipinv end_guess c1=one c2=one a1=one a2=one]\n"));
+}
+
+/* ONE / ONE, FUNC_SUBTRACT */
+TEST_F(sgx2_compile_test, blend_subtract)
+{
+   color(nir_imm_vec4(&b, 1.0, 0.5, 0.25, 1.0));
+   extra_opts.blend = blend_opts(SGX2_BLEND_FUNC_SUBTRACT,
+                                 SGX2_BLEND_FACTOR_ONE, SGX2_BLEND_FACTOR_ONE,
+                                 SGX2_BLEND_FUNC_SUBTRACT,
+                                 SGX2_BLEND_FACTOR_ONE, SGX2_BLEND_FACTOR_ONE);
+   ASSERT_TRUE(compile()) << out.log;
+   EXPECT_EQ(text(), blend_body(
+      "sop2 o0, pa0, o0 [skipinv end_guess c1=one c2=one cop=sub a1=one a2=one aop=sub]\n"));
+}
+
+/* ONE / ONE, FUNC_REVERSE_SUBTRACT: the operands trade places */
+TEST_F(sgx2_compile_test, blend_reverse_subtract)
+{
+   color(nir_imm_vec4(&b, 1.0, 0.5, 0.25, 1.0));
+   extra_opts.blend = blend_opts(SGX2_BLEND_FUNC_REVERSE_SUBTRACT,
+                                 SGX2_BLEND_FACTOR_ONE, SGX2_BLEND_FACTOR_ONE,
+                                 SGX2_BLEND_FUNC_REVERSE_SUBTRACT,
+                                 SGX2_BLEND_FACTOR_ONE, SGX2_BLEND_FACTOR_ONE);
+   ASSERT_TRUE(compile()) << out.log;
+   EXPECT_EQ(text(), blend_body(
+      "sop2 o0, o0, pa0 [skipinv end_guess c1=one c2=one cop=sub a1=one a2=one aop=sub]\n"));
+}
+
+/* SRC_ALPHA / ONE_MINUS_SRC_ALPHA, FUNC_REVERSE_SUBTRACT: with the operands traded the
+ * destination factor goes with the tile in s1 and the source factor with the color in s2
+ * (o0 * (1 - pa0.a) - pa0 * pa0.a) */
+TEST_F(sgx2_compile_test, blend_reverse_subtract_two_factors)
+{
+   color(nir_imm_vec4(&b, 1.0, 0.5, 0.25, 1.0));
+   extra_opts.blend = blend_opts(SGX2_BLEND_FUNC_REVERSE_SUBTRACT,
+                                 SGX2_BLEND_FACTOR_SRC_ALPHA,
+                                 SGX2_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                                 SGX2_BLEND_FUNC_REVERSE_SUBTRACT,
+                                 SGX2_BLEND_FACTOR_ZERO, SGX2_BLEND_FACTOR_DST_ALPHA);
+   ASSERT_TRUE(compile()) << out.log;
+   EXPECT_EQ(text(), blend_body(
+      "sop2 o0, o0, pa0 [skipinv end_guess c1=1-s2a c2=s2a cop=sub a1=s1a a2=zero aop=sub]\n"));
+}
+
+/* separate RGB and alpha factors */
+TEST_F(sgx2_compile_test, blend_separate_factors)
+{
+   color(nir_imm_vec4(&b, 1.0, 0.5, 0.25, 1.0));
+   extra_opts.blend = blend_opts(SGX2_BLEND_FUNC_ADD,
+                                 SGX2_BLEND_FACTOR_SRC_ALPHA,
+                                 SGX2_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                                 SGX2_BLEND_FUNC_ADD,
+                                 SGX2_BLEND_FACTOR_ONE, SGX2_BLEND_FACTOR_ZERO);
+   ASSERT_TRUE(compile()) << out.log;
+   EXPECT_EQ(text(), blend_body(
+      "sop2 o0, pa0, o0 [skipinv end_guess c1=s1a c2=1-s1a a1=one a2=zero]\n"));
+}
+
+/* SRC_ALPHA_SATURATE's color selector is asat, its alpha factor is one */
+TEST_F(sgx2_compile_test, blend_saturate)
+{
+   color(nir_imm_vec4(&b, 1.0, 0.5, 0.25, 1.0));
+   extra_opts.blend = blend_opts(SGX2_BLEND_FUNC_ADD,
+                                 SGX2_BLEND_FACTOR_SRC_ALPHA_SATURATE,
+                                 SGX2_BLEND_FACTOR_ONE,
+                                 SGX2_BLEND_FUNC_ADD,
+                                 SGX2_BLEND_FACTOR_ONE, SGX2_BLEND_FACTOR_ZERO);
+   ASSERT_TRUE(compile()) << out.log;
+   EXPECT_EQ(text(), blend_body(
+      "sop2 o0, pa0, o0 [skipinv end_guess c1=asat c2=one a1=one a2=zero]\n"));
+}
+
+/* CONSTANT_COLOR / ZERO: the blend color is an immediate in r2 and the
+ * factors are multiplied out with sopwm before the final sop2 */
+TEST_F(sgx2_compile_test, blend_constant_color_zero)
+{
+   color(nir_imm_vec4(&b, 1.0, 0.5, 0.25, 1.0));
+   extra_opts.blend = blend_opts(SGX2_BLEND_FUNC_ADD,
+                                 SGX2_BLEND_FACTOR_CONST_COLOR,
+                                 SGX2_BLEND_FACTOR_ZERO,
+                                 SGX2_BLEND_FUNC_ADD,
+                                 SGX2_BLEND_FACTOR_ONE, SGX2_BLEND_FACTOR_ZERO,
+                                 0xff4080bfu);
+   ASSERT_TRUE(compile()) << out.log;
+   EXPECT_EQ(text(), blend_body(
+      "limm r2, #4282417343 [skipinv]\n"
+      "sopwm r0, pa0, r2 [skipinv c1=s2 c2=zero]\n"
+      "sopwm r1, pa0, o0 [skipinv c1=zero c2=zero]\n"
+      "sopwm r0, pa0, pa0 [skipinv mask=8 c1=one c2=zero]\n"
+      "sopwm r1, pa0, o0 [skipinv mask=8 c1=zero c2=zero]\n"
+      "sop2 o0, r0, r1 [skipinv end_guess c1=one c2=one a1=one a2=one]\n"));
+}
+
+/* what a logic op's epilogue leaves in o0, its bitwise instructions run over registers that start as
+ * pa0 = color and o0 = tile; ended says whether its last one, and no other, ends the program */
+static uint32_t
+run_logicop(const std::string &tail, uint32_t color, uint32_t tile, bool *ended)
+{
+   std::map<std::string, uint32_t> r = {{"pa0", color}, {"o0", tile}};
+   std::istringstream lines(tail);
+   std::string line;
+   unsigned ends = 0;
+   bool last_ends = false;
+
+   while (std::getline(lines, line)) {
+      std::string opc, d, a, b;
+      std::istringstream w(line.substr(0, line.find('[')));
+
+      w >> opc >> d >> a >> b;
+      auto value = [&](std::string o) {
+         if (!o.empty() && o.back() == ',')
+            o.pop_back();
+         if (!o.empty() && o[0] == '#')
+            return (uint32_t)std::stoll(o.substr(1), nullptr, 0);
+         EXPECT_TRUE(r.count(o)) << o << " read before it is written: " << line;
+         return r[o];
+      };
+      d.pop_back();
+      last_ends = line.find("end_guess") != std::string::npos;
+      ends += last_ends;
+      if (opc == "limm") {
+         r[d] = value(a);
+         continue;
+      }
+      const bool inv = opc.size() > 4 && opc.substr(opc.size() - 4) == ".inv";
+      const uint32_t x = value(a), y = inv ? ~value(b) : value(b);
+
+      opc = opc.substr(0, opc.find('.'));
+      EXPECT_TRUE(opc == "and" || opc == "or" || opc == "xor") << line;
+      r[d] = opc == "and" ? x & y : opc == "or" ? x | y : x ^ y;
+   }
+   *ended = last_ends && ends == 1;
+   return r["o0"];
+}
+
+/* glLogicOp: each op's number is its truth table over the color's 1100 and the tile's 1010, and a
+ * color mask keeps the tile's bytes */
+TEST_F(sgx2_compile_test, logicop_truth_tables)
+{
+   const uint32_t src = 0xcccccccc, dst = 0xaaaaaaaa;
+   static const struct {
+      uint8_t keep;
+      uint32_t kept;
+   } masks[] = {
+      {0, 0},
+      {SGX2_BLEND_KEEP_A_FLAG, 0xff000000},
+      {SGX2_BLEND_KEEP_B_FLAG | SGX2_BLEND_KEEP_R_FLAG, 0x00ff00ff},
+   };
+   color(nir_imm_vec4(&b, 1.0, 0.5, 0.25, 1.0));
+   nir_shader *base = b.shader;
+
+   for (unsigned op = 0; op < 16; op++) {
+      for (const auto &m : masks) {
+         b.shader = nir_shader_clone(NULL, base);
+         extra_opts.blend = {};
+         extra_opts.blend.enable = true;
+         extra_opts.blend.logicop = op + SGX2_LOGICOP_BIAS;
+         extra_opts.blend.keep = m.keep;
+         ASSERT_TRUE(compile()) << out.log;
+         const std::string t = text(), head = blend_body("");
+         ASSERT_EQ(t.substr(0, head.size()), head);
+         bool ended = false;
+         const uint32_t got = run_logicop(t.substr(head.size()), src, dst, &ended);
+
+         EXPECT_EQ(got, ((op * 0x11111111u) & ~m.kept) | (dst & m.kept))
+            << "op " << op << " keep " << (unsigned)m.keep << "\n" << t;
+         EXPECT_TRUE(ended) << t;
+         ralloc_free(b.shader);
+      }
+   }
+   b.shader = base;
 }
 
 /* A read of one level of a mipmap (sgx_lower_level_reads, SGX_TEX_LEVEL_STATE), by its LOD in the
@@ -691,6 +922,102 @@ TEST_F(sgx2_compile_test, level_read_linear)
 TEST_F(sgx2_compile_test, level_read_linear_half)
 {
    level_read(true, true);
+}
+
+/* a color mask keeping green and alpha, no blending: the products are the color and
+ * nothing, then the kept bytes the tile and nothing */
+TEST_F(sgx2_compile_test, color_mask_keeps_green_alpha)
+{
+   color(nir_imm_vec4(&b, 1.0, 0.5, 0.25, 1.0));
+   extra_opts.blend = blend_opts(SGX2_BLEND_FUNC_ADD,
+                                 SGX2_BLEND_FACTOR_ONE, SGX2_BLEND_FACTOR_ZERO,
+                                 SGX2_BLEND_FUNC_ADD,
+                                 SGX2_BLEND_FACTOR_ONE, SGX2_BLEND_FACTOR_ZERO);
+   extra_opts.blend.keep = SGX2_BLEND_KEEP_G_FLAG | SGX2_BLEND_KEEP_A_FLAG;
+   ASSERT_TRUE(compile()) << out.log;
+   EXPECT_EQ(text(), blend_body(
+      "sopwm r0, pa0, pa0 [skipinv c1=one c2=zero]\n"
+      "sopwm r1, pa0, o0 [skipinv c1=zero c2=zero]\n"
+      "sopwm r0, pa0, pa0 [skipinv mask=8 c1=one c2=zero]\n"
+      "sopwm r1, pa0, o0 [skipinv mask=8 c1=zero c2=zero]\n"
+      "sopwm r0, o0, o0 [skipinv mask=10 c1=one c2=zero]\n"
+      "sopwm r1, o0, o0 [skipinv mask=10 c1=zero c2=zero]\n"
+      "sop2 o0, r0, r1 [skipinv end_guess c1=one c2=one a1=one a2=one]\n"));
+}
+
+/* a color mask keeping blue with MAX: both operands' kept byte is the tile */
+TEST_F(sgx2_compile_test, color_mask_keeps_blue_max)
+{
+   color(nir_imm_vec4(&b, 1.0, 0.5, 0.25, 1.0));
+   extra_opts.blend = blend_opts(SGX2_BLEND_FUNC_MAX,
+                                 SGX2_BLEND_FACTOR_ONE, SGX2_BLEND_FACTOR_ONE,
+                                 SGX2_BLEND_FUNC_ADD,
+                                 SGX2_BLEND_FACTOR_ONE, SGX2_BLEND_FACTOR_ONE);
+   extra_opts.blend.keep = SGX2_BLEND_KEEP_B_FLAG;
+   ASSERT_TRUE(compile()) << out.log;
+   std::string t = text();
+   EXPECT_NE(t.find("sopwm r0, o0, o0 [skipinv mask=1 c1=one c2=zero]\n"
+                    "sopwm r1, o0, o0 [skipinv mask=1 c1=one c2=zero]\n"
+                    "sop2 o0, r0, r1 [skipinv end_guess"),
+             std::string::npos) << t;
+}
+
+/* RGB SUBTRACT with alpha REVERSE_SUBTRACT: the products trade the alpha
+ * byte between r0 and r1 (atrade) so one final sop2 subtracts both ways */
+TEST_F(sgx2_compile_test, blend_mixed_subtract_reverse)
+{
+   color(nir_imm_vec4(&b, 1.0, 0.5, 0.25, 1.0));
+   extra_opts.blend = blend_opts(SGX2_BLEND_FUNC_SUBTRACT,
+                                 SGX2_BLEND_FACTOR_ONE, SGX2_BLEND_FACTOR_ONE,
+                                 SGX2_BLEND_FUNC_REVERSE_SUBTRACT,
+                                 SGX2_BLEND_FACTOR_ONE, SGX2_BLEND_FACTOR_ONE);
+   ASSERT_TRUE(compile()) << out.log;
+   EXPECT_EQ(text(), blend_body(
+      "sopwm r0, pa0, pa0 [skipinv c1=one c2=zero]\n"
+      "sopwm r1, pa0, o0 [skipinv c1=zero c2=one]\n"
+      "sopwm r1, pa0, pa0 [skipinv mask=8 c1=one c2=zero]\n"
+      "sopwm r0, pa0, o0 [skipinv mask=8 c1=zero c2=one]\n"
+      "sop2 o0, r0, r1 [skipinv end_guess c1=one c2=one cop=sub a1=one a2=one aop=sub]\n"));
+}
+
+/* a reverse subtract with SRC_ALPHA_SATURATE: asat cannot be traded by
+ * swapping the sop2 operands, so the products form it first */
+TEST_F(sgx2_compile_test, blend_reverse_saturate)
+{
+   color(nir_imm_vec4(&b, 1.0, 0.5, 0.25, 1.0));
+   extra_opts.blend = blend_opts(SGX2_BLEND_FUNC_REVERSE_SUBTRACT,
+                                 SGX2_BLEND_FACTOR_SRC_ALPHA_SATURATE,
+                                 SGX2_BLEND_FACTOR_ONE,
+                                 SGX2_BLEND_FUNC_ADD,
+                                 SGX2_BLEND_FACTOR_ONE, SGX2_BLEND_FACTOR_ZERO);
+   ASSERT_TRUE(compile()) << out.log;
+   EXPECT_EQ(text(), blend_body(
+      "sopwm r0, pa0, o0 [skipinv c1=asat c2=zero]\n"
+      "sopwm r1, pa0, o0 [skipinv c1=zero c2=one]\n"
+      "sopwm r0, pa0, pa0 [skipinv mask=8 c1=one c2=zero]\n"
+      "sopwm r1, pa0, o0 [skipinv mask=8 c1=zero c2=zero]\n"
+      "sop2 o0, r1, r0 [skipinv end_guess c1=one c2=one cop=sub a1=one a2=one]\n"));
+}
+
+/* CONSTANT_ALPHA / ONE_MINUS_CONSTANT_ALPHA: the alpha selector forms */
+TEST_F(sgx2_compile_test, blend_constant_alpha)
+{
+   color(nir_imm_vec4(&b, 1.0, 0.5, 0.25, 1.0));
+   extra_opts.blend = blend_opts(SGX2_BLEND_FUNC_ADD,
+                                 SGX2_BLEND_FACTOR_CONST_ALPHA,
+                                 SGX2_BLEND_FACTOR_ONE_MINUS_CONST_ALPHA,
+                                 SGX2_BLEND_FUNC_ADD,
+                                 SGX2_BLEND_FACTOR_CONST_ALPHA,
+                                 SGX2_BLEND_FACTOR_ONE_MINUS_CONST_ALPHA,
+                                 0x604080bfu);
+   ASSERT_TRUE(compile()) << out.log;
+   EXPECT_EQ(text(), blend_body(
+      "limm r2, #1614839999 [skipinv]\n"
+      "sopwm r0, pa0, r2 [skipinv c1=s2a c2=zero]\n"
+      "sopwm r1, r2, o0 [skipinv c1=zero c2=1-s1a]\n"
+      "sopwm r0, pa0, r2 [skipinv mask=8 c1=s2a c2=zero]\n"
+      "sopwm r1, r2, o0 [skipinv mask=8 c1=zero c2=1-s1a]\n"
+      "sop2 o0, r0, r1 [skipinv end_guess c1=one c2=one a1=one a2=one]\n"));
 }
 
 TEST_F(sgx2_compile_test, varying_passthrough)
@@ -2423,6 +2750,31 @@ TEST_F(sgx2_compile_test, texture_plain_read_in_other_order_converts_and_packs)
    EXPECT_NE(t.find("or o0, pa0, #0 [skipinv end_guess]"), std::string::npos) << t; /* the end move */
 }
 
+/* a plain read as the color under blending: the texel the PDS put in pa0 is what the blend
+ * epilogue reads, so the main program is empty and the blend ends the task */
+TEST_F(sgx2_compile_test, texture_plain_read_as_color_with_blending)
+{
+   nir_variable *uv = varying("uv", 2, VARYING_SLOT_VAR0);
+   nir_variable *smp = var(nir_var_uniform,
+      glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT), "t", -1);
+
+   extra_opts.tex_bgra = 1;
+   extra_opts.blend = blend_opts(SGX2_BLEND_FUNC_ADD,
+                                 SGX2_BLEND_FACTOR_SRC_ALPHA,
+                                 SGX2_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                                 SGX2_BLEND_FUNC_ADD,
+                                 SGX2_BLEND_FACTOR_SRC_ALPHA,
+                                 SGX2_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+   color(tex_of(b, smp, nir_load_var(&b, uv)));
+   ASSERT_TRUE(compile()) << out.log;
+   ASSERT_EQ(out.n_iters, 1u);
+   EXPECT_EQ(out.iters[0].sample, 1u);
+   EXPECT_EQ(out.iters[0].pa, 0u);
+   EXPECT_EQ(out.iters[0].regs, 1u); /* packed U8 */
+   EXPECT_EQ(text(), std::string(START) +
+      "sop2 o0, pa0, o0 [skipinv end_guess c1=s1a c2=1-s1a a1=s1a a2=1-s1a]\n");
+}
+
 /* part of a texel as the color (a single channel splat) converts too, in either order */
 TEST_F(sgx2_compile_test, texture_single_channel_as_color_converts)
 {
@@ -3112,6 +3464,59 @@ TEST_F(sgx2_compile_test, derivatives)
       EXPECT_EQ(words[0], (n + 1) / 2) << t;
       EXPECT_EQ(words[1], (n + 1) / 2) << t;
    }
+}
+
+/* with blending and no depth or stencil written (discard_keeps_tile): no kill. The blended color is
+ * in a pa, and o0 is written once, by the last word, from it or from the tile under the mask */
+#define TEST_LOGICOP_XOR 6 /* enum pipe_logicop's */
+TEST_F(sgx2_compile_test, discard_with_blending_keeps_the_tile)
+{
+   for (unsigned form = 0; form < 4; form++) {
+      const bool always = form == 1;
+
+      start_fragment();
+      extra_opts.blend = {};
+      extra_opts.blend.enable = true;
+      extra_opts.discard_keeps_tile = true;
+      extra_opts.blend.rgb_src = extra_opts.blend.alpha_src = SGX2_BLEND_FACTOR_ONE;
+      extra_opts.blend.rgb_dst = extra_opts.blend.alpha_dst = SGX2_BLEND_FACTOR_ONE;
+      if (form == 2) /* the product form */
+         extra_opts.blend.keep = SGX2_BLEND_KEEP_A_FLAG;
+      if (form == 3)
+         extra_opts.blend.logicop = TEST_LOGICOP_XOR + SGX2_LOGICOP_BIAS;
+      nir_variable *v = varying("v", 4, VARYING_SLOT_VAR0);
+      nir_def *x = nir_load_var(&b, v);
+      if (always)
+         nir_discard(&b);
+      else
+         nir_discard_if(&b, nir_flt_imm(&b, nir_channel(&b, x, 0), 0.5f));
+      color(x);
+      ASSERT_TRUE(compile()) << out.log;
+      EXPECT_FALSE(out.discards);
+      EXPECT_EQ(out.phase1, 0u);
+      EXPECT_EQ(out.n_pa, 6u); /* the varying's four, the mask, the blended color */
+      std::string t = text();
+
+      EXPECT_EQ(t.find("atst8"), std::string::npos) << t;
+      size_t o0 = t.find("or o0, "), end = t.find("end");
+      ASSERT_NE(o0, std::string::npos) << t;
+      EXPECT_GT(end, o0) << t;
+      EXPECT_EQ(t.find(" o0, ", o0 + 5), std::string::npos) << t;
+      EXPECT_NE(t.find("and r1, o0, pa4"), std::string::npos) << t;
+   }
+}
+
+/* with blending the draw would not be punch-through; its form is not known on the SGX544 */
+TEST_F(sgx2_compile_test, discard_with_blending_is_refused)
+{
+   extra_opts.blend.enable = true;
+   nir_variable *v = varying("v", 4, VARYING_SLOT_VAR0);
+   nir_def *x = nir_load_var(&b, v);
+   nir_discard_if(&b, nir_flt_imm(&b, nir_channel(&b, x, 0), 0.5f));
+   color(x);
+   EXPECT_FALSE(compile());
+   ASSERT_NE(out.log, nullptr);
+   EXPECT_NE(strstr(out.log, "discard with blending"), nullptr) << out.log;
 }
 
 /* A vertex program's texture2D (usse2-isa.md "0x1c, texture reads in a vertex program"): the

@@ -93,6 +93,61 @@ struct sgx_tex_base {
 #define SGX_SPILL_KEY_PARTS_MAX 4u /* special registers a spill slot key is built from */
 #define SGX_SPILL_FORM_BYTES    256u /* sgx_shader.spill_form: the spill form as text */
 
+/* A GL blend factor for the SGX544 pixel epilogue (sgx2_compile.c). */
+enum sgx2_blend_factor {
+   SGX2_BLEND_FACTOR_ZERO,
+   SGX2_BLEND_FACTOR_ONE,
+   SGX2_BLEND_FACTOR_SRC_COLOR,
+   SGX2_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
+   SGX2_BLEND_FACTOR_SRC_ALPHA,
+   SGX2_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+   SGX2_BLEND_FACTOR_DST_COLOR,
+   SGX2_BLEND_FACTOR_ONE_MINUS_DST_COLOR,
+   SGX2_BLEND_FACTOR_DST_ALPHA,
+   SGX2_BLEND_FACTOR_ONE_MINUS_DST_ALPHA,
+   SGX2_BLEND_FACTOR_SRC_ALPHA_SATURATE,
+   SGX2_BLEND_FACTOR_CONST_COLOR,
+   SGX2_BLEND_FACTOR_ONE_MINUS_CONST_COLOR,
+   SGX2_BLEND_FACTOR_CONST_ALPHA,
+   SGX2_BLEND_FACTOR_ONE_MINUS_CONST_ALPHA,
+   SGX2_BLEND_FACTOR_MAX,
+};
+
+/* A GL blend equation for the SGX544 pixel epilogue. */
+enum sgx2_blend_func {
+   SGX2_BLEND_FUNC_ADD,
+   SGX2_BLEND_FUNC_SUBTRACT,
+   SGX2_BLEND_FUNC_REVERSE_SUBTRACT,
+   SGX2_BLEND_FUNC_MIN,
+   SGX2_BLEND_FUNC_MAX,
+   SGX2_BLEND_FUNC_COUNT,
+};
+
+/* the bytes of the packed color (BGRA8, as sgx2_blend color) a color mask keeps */
+#define SGX2_BLEND_KEEP_B_FLAG (1u << 0)
+#define SGX2_BLEND_KEEP_G_FLAG (1u << 1)
+#define SGX2_BLEND_KEEP_R_FLAG (1u << 2)
+#define SGX2_BLEND_KEEP_A_FLAG (1u << 3)
+
+/* The SGX544 pixel program's blend epilogue: an sop2 combining the
+ * program's color with the tile's (o0), or sopwm products followed by an
+ * sop2 when a factor reads the blend color or an equation needs them.
+ * color is the blend color packed BGRA8 (A << 24 | R << 16 | G << 8 | B). */
+struct sgx2_blend {
+   bool enable;
+   uint8_t rgb_func, alpha_func; /* enum sgx2_blend_func */
+   uint8_t rgb_src, rgb_dst;     /* enum sgx2_blend_factor */
+   uint8_t alpha_src, alpha_dst; /* enum sgx2_blend_factor */
+   uint32_t color;
+   /* the bytes of the packed color the draw leaves as the tile has them (its color mask):
+    * SGX2_BLEND_KEEP_*_FLAG, 0 for none. With no blending the factors are ONE and ZERO. */
+   uint8_t keep;
+   /* glLogicOp: the op's number (enum pipe_logicop's, not GL's order) +
+    * SGX2_LOGICOP_BIAS, the functions, factors and color then unread; 0 for none */
+   uint8_t logicop;
+};
+#define SGX2_LOGICOP_BIAS 1u
+
 /* what a USSE2 compile that failed was made again without (sgx_compile, sgx_shader.fallback) */
 enum sgx_fallback {
    SGX_FALLBACK_NONE = 0,
@@ -316,6 +371,10 @@ struct sgx_compile_options {
     * predicate tested into p1, then (p1) atst8 [end] ending phase 0 of a two-phase program
     * (docs/porting/cores/usse2-isa.md "Control flow from the compiler") */
    bool no_discard;
+   /* USSE2 with blending: a discarded pixel is the tile's color again, not killed (the pass type of
+    * a draw that blends and kills is not known). Right for a draw that writes no depth or stencil
+    * and counts no samples */
+   bool discard_keeps_tile;
    /* USSE2 fragment program: the PDS samples one plain texture2D(s, v) (v a vec2 varying that
     * nothing else reads) beside up to SGX2_PDS_MERGE_ITERS_MAX other F32 iterations and the
     * program's dependent reads. Its DOUTI is merged into the last iteration's (the round-47
@@ -393,6 +452,9 @@ struct sgx_compile_options {
    unsigned dep_smp_mask; /* the smp word's h12-15 (SGX_DEP_SMP_MASK): 0xc is the stock compiler's mark of a texel waited on and then used as floats (usse2-isa.md "The mask h12-15") */
    bool dep_coord_const;
    float dep_coord_const_val[2];
+   /* a USSE2 fragment program's blend epilogue (sgx2_compile.c); disabled:
+    * the program ends in nop [end] as before */
+   struct sgx2_blend blend;
    /* the constant number whose word the driver loads with the address - 4
     * of SGX_GROUP_BYTES of memory: a dword for each instance slot (ISA.md
     * "Instance slots"). A vertex loop whose instances leave at different

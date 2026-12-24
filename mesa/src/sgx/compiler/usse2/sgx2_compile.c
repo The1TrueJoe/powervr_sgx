@@ -21,7 +21,7 @@
  *     writes both lanes of a pair never lands on another value.
  *  4. encoding: operands to registers, labels to branch offsets, the task's
  *     start word before the program; a pixel program ends on its output
- *     instruction (the move to o0).
+ *     instruction (the move to o0, or the blend epilogue's sop2).
  *
  * The facts each step relies on are in docs/porting/cores/usse2-isa.md
  * ("the page" below) and the SGX544MP2 fact sheet, sgx544-a31.md (it comes
@@ -143,8 +143,6 @@
 
 /* the one output a pixel program writes: o0, which the end-of-tile program stores */
 #define S2_COLOR_O_REG 0
-/* the pa register a pixel program packs its color into before the move to o0 */
-#define S2_COLOR_PA 0
 /*
  * The byte o0's color component k is packed into: the target is BGRA8888
  * (B in byte 0, the word 0xAARRGGBB), stored as o0 holds it with the
@@ -163,6 +161,65 @@ static const uint8_t s2_color_byte[4] = {2, 1, 0, 3};
 #define S2_UNIFORM_FLOAT_OFFSET_MIN 0x10000u
 /* the most sources an operation folded on constants has (ffma) */
 #define S2_FOLD_SRCS_MAX 3u
+
+/*
+ * The SGX544's blend epilogue (sgx544-a31.md "Blending and color kept
+ * across renders under the stock driver", usse2-isa.md "The lowp classes").
+ * A blended draw runs in a translucent pass: o0 starts as the tile's
+ * color. The program's color is packed into pa0 instead of o0, and the
+ * epilogue's sop2 combines pa0 with o0 into o0. A constant factor or a
+ * mixed subtract/reverse-subtract equation is built with sopwm products
+ * into r0 and r1, then combined by a final sop2; the blend color is
+ * loaded into r2 as an immediate. A color mask keeping some channels
+ * (sgx2_blend keep, blending or not) takes the product form too, the
+ * products' kept bytes rewritten from the tile by masked sopwms.
+ */
+enum s2_blend_reg {
+   S2_BLEND_COLOR_PA = 0,
+   S2_BLEND_SRC_PRODUCT_REG = 0,
+   S2_BLEND_DST_PRODUCT_REG = 1,
+   S2_BLEND_CONST_REG = 2,
+};
+#define S2_BLEND_PRODUCT_TEMPS 2u
+#define S2_BLEND_CONST_TEMPS 3u
+
+/* sop2 selectors (sgx2.xml #sop2-c1, #sop2-c2, #sop2-a1, #sop2-a2) */
+enum s2_sop2_csel {
+   S2_SOP2_C_ZERO = 0,
+   S2_SOP2_C_S1 = 1,
+   S2_SOP2_C_S2 = 2,
+   S2_SOP2_C_S1A = 3,
+   S2_SOP2_C_S2A = 4,
+   S2_SOP2_C_ASAT = 5,
+};
+enum s2_sop2_asel {
+   S2_SOP2_A_ZERO = 0,
+   S2_SOP2_A_S1A = 1,
+   S2_SOP2_A_S2A = 2,
+};
+/* sopwm selectors (sgx2.xml #sopwm-c1, #sopwm-c2) */
+enum s2_sopwm_sel {
+   S2_SOPWM_ZERO = 0,
+   S2_SOPWM_ASAT = 1,
+   S2_SOPWM_S1 = 2,
+   S2_SOPWM_S1A = 3,
+   S2_SOPWM_S2 = 6,
+   S2_SOPWM_S2A = 7,
+};
+/* the cop/aop values (#cop4, #aop4) */
+enum s2_sop_op {
+   S2_SOP_OP_ADD = 0,
+   S2_SOP_OP_SUB = 1,
+   S2_SOP_OP_MIN = 2,
+   S2_SOP_OP_MAX = 3,
+};
+/* sopwm's byte write mask: all four bytes, the color's three, or the alpha byte alone (bit n
+ * is byte n of the packed BGRA8 color, as SGX2_BLEND_KEEP_*_FLAG) */
+enum s2_sopwm_wmask {
+   S2_SOPWM_WMASK_RGB = 7,
+   S2_SOPWM_WMASK_ALPHA = 8,
+   S2_SOPWM_WMASK_ALL = 15,
+};
 
 /*
  * Uniform components, one SA register each, from sa10 in both stages: the
@@ -634,6 +691,9 @@ struct s2_ctx {
    bool discard_on, discards, straight;
    /* the kill after the color (sgx_ctx.late_kill): the discard, kept until the color is made */
    nir_intrinsic_instr *late_discard;
+   /* a discard that keeps the tile's color (discard_keeps_tile): the word that writes its mask, all
+    * ones where the pixel is discarded, to a pa */
+   struct s2_ins *tile_mask;
    unsigned n_discards;
 };
 
@@ -3730,6 +3790,13 @@ s2_cmp_only_for_ifs(struct s2_ctx *s, nir_alu_instr *alu, bool at_alu)
    return !list_is_empty(&alu->def.uses);
 }
 
+/* a blended draw's discard that puts the tile's color back, instead of a kill */
+static bool
+s2_discard_keeps_tile(const struct s2_ctx *s)
+{
+   return s->c->opts->blend.enable && s->c->opts->discard_keeps_tile;
+}
+
 /* a comparison whose every use is a discard's condition: the discard tests its
  * inverse straight into p1 (the stock compiler's discard form), and the value
  * is never made. Only SSA sources are deferred: a register variable's value
@@ -3738,7 +3805,7 @@ static bool
 s2_cmp_only_for_discard(struct s2_ctx *s, nir_alu_instr *alu)
 {
    enum sgx2_isa_test_cond cond;
-   if (!s->discard_on || !s2_cmp_cond(alu->op, &cond) || alu->def.num_components != 1)
+   if (!s->discard_on || s2_discard_keeps_tile(s) || !s2_cmp_cond(alu->op, &cond) || alu->def.num_components != 1)
       return false;
    nir_legacy_alu_dest ld = nir_legacy_chase_alu_dest(&alu->def);
    if (!ld.dest.is_ssa || ld.fsat)
@@ -5225,6 +5292,37 @@ static void s2_test_p(struct s2_ctx *s, unsigned pdst, enum sgx2_isa_test_cond c
                       struct s2_ref a, struct s2_ref b);
 
 /*
+ * discard_keeps_tile: the condition (1.0 or ~0, else 0) as a mask over the whole word, written to a pa
+ * after the color (s2_late_discard) and read by the blend epilogue (s2_emit_blend). The pa is
+ * settled in s2_finish; until then it is one no other word names.
+ */
+#define S2_TILE_MASK_TRUE_SHIFT 2u /* 1.0's highest set bit, 29, and ~0's to the sign */
+#define S2_TILE_MASK_SIGN_SHIFT 31u
+static unsigned s2_pixel_pa_regs(struct s2_ctx *s);
+
+static void
+s2_emit_tile_mask(struct s2_ctx *s, nir_intrinsic_instr *in, bool cond)
+{
+   const struct s2_ref d = s2_ref(S2_PA, s2_pixel_pa_regs(s));
+
+   if (cond) {
+      nir_legacy_src ls = nir_legacy_chase_src(&in->src[0]);
+      struct s2_ref top = s2_vref(s2_new_vreg(s, 1), 0);
+      struct s2_ins *i;
+
+      s2_bitwise(s, SGX2_ISA_OPC_SHL, top, s2_src_comp(s, &ls, 0),
+                 s2_ref(S2_K, S2_TILE_MASK_TRUE_SHIFT), false);
+      i = s2_add(s, SGX2_ISA_OPC_ASR);
+      i->dst = d;
+      i->src[1] = top;
+      i->src[2] = s2_ref(S2_IMM, S2_TILE_MASK_SIGN_SHIFT);
+   } else {
+      s2_limm(s, d, ~0u);
+   }
+   s->tile_mask = list_last_entry(&s->ins, struct s2_ins, link);
+}
+
+/*
  * A discard: the stock compiler's form, a test writing the keep predicate p1 (the
  * inverted condition) and a nop at the feedback point (usse2-isa.md "discard").
  * s2_finish puts the kill, (p1) atst8 pa0, pa0 [end], before that nop and splits the
@@ -5249,6 +5347,16 @@ s2_emit_discard(struct s2_ctx *s, nir_intrinsic_instr *in)
        s->n_discards != 1 || c->stage != MESA_SHADER_FRAGMENT) {
       sgx_fail(c, "USSE2: discard: only one discard, past the branches and loops of a "
                   "fragment program, is supported");
+      return;
+   }
+   if (s2_discard_keeps_tile(s)) {
+      s2_emit_tile_mask(s, in, cond);
+      return;
+   }
+   /* LOUD STUB: with the blend epilogue the draw is not punch-through (the SGX545 takes pass
+    * type 2 there); the SGX544's form was not observed */
+   if (c->opts->blend.enable) {
+      sgx_fail(c, "USSE2: discard with blending: its pass type is not known on the SGX544");
       return;
    }
    if (cond) {
@@ -5708,7 +5816,7 @@ s2_emit_intrinsic(struct s2_ctx *s, nir_intrinsic_instr *in)
    case nir_intrinsic_terminate_if:
    case nir_intrinsic_demote:
    case nir_intrinsic_demote_if:
-      if (s->c->late_kill && s->discard_on && !s->late_discard)
+      if ((s->c->late_kill || s2_discard_keeps_tile(s)) && s->discard_on && !s->late_discard)
          s->late_discard = in;
       else
          s2_emit_discard(s, in);
@@ -7075,13 +7183,14 @@ s2_plan_layouts(struct s2_ctx *s, nir_function_impl *impl)
    }
 }
 
-/* Where a pixel program's color goes: pa0. The move from pa0 to o0 is the
+/* Where a pixel program's color goes: pa0. The blend epilogue combines it
+ * with the tile in o0; without blending the move from pa0 to o0 is the
  * output instruction and ends the task. */
 /* the color's pa0, named as it will be (s2_ref.final_pa) */
 static struct s2_ref
 s2_color_pa(void)
 {
-   struct s2_ref r = s2_ref(S2_PA, S2_COLOR_PA);
+   struct s2_ref r = s2_ref(S2_PA, S2_BLEND_COLOR_PA);
 
    r.final_pa = true;
    return r;
@@ -7104,7 +7213,8 @@ s2_color_move(struct s2_ctx *s, struct s2_ref r)
    s2_copy(s, d, r);
 }
 
-/* The move from pa0 to o0 is the output write and ends the task: the clear program's bug (a separate nop [end] after the output loses
+/* Without blending, the move from pa0 to o0 is the output write and ends the
+ * task: the clear program's bug (a separate nop [end] after the output loses
  * partially covered blocks) does not apply to the shaders either. */
 /* late_kill: the color is in pa0, and the discard comes here, before the move to o0 */
 static void
@@ -7118,6 +7228,8 @@ static void
 s2_color_finish(struct s2_ctx *s)
 {
    s2_late_discard(s);
+   if (s->c->opts->blend.enable)
+      return;
    s2_copy(s, s2_ref(S2_O, S2_COLOR_O_REG), s2_color_pa());
    s->color_out = list_last_entry(&s->ins, struct s2_ins, link);
 }
@@ -7369,6 +7481,11 @@ s2_emit_color(struct s2_ctx *s)
    i->src[2] = pairs[1];
    if (!alpha_one) {
       s2_color_finish(s);
+      return;
+   }
+   if (s->c->opts->blend.enable) {
+      s2_bitop_into(s, SGX2_ISA_OPC_OR, s2_color_dst(s), s2_color_dst(s), S2_COLOR_ALPHA_MASK);
+      s2_late_discard(s);
       return;
    }
    s2_late_discard(s);
@@ -11539,6 +11656,678 @@ s2_sample_layout(struct s2_ctx *s)
    return true;
 }
 
+/* ---- the SGX544 blend epilogue ----------------------------------------- */
+
+/* Which source operand a sopwm product reads its factor from. */
+enum s2_blend_read {
+   S2_BLEND_READ_COLOR,
+   S2_BLEND_READ_TILE,
+   S2_BLEND_READ_CONSTANT,
+};
+
+struct s2_blend_sel {
+   uint8_t sel;
+   bool inv;
+   uint8_t read;
+};
+
+static bool
+s2_blend_factor_constant(uint8_t f)
+{
+   return f == SGX2_BLEND_FACTOR_CONST_COLOR ||
+          f == SGX2_BLEND_FACTOR_ONE_MINUS_CONST_COLOR ||
+          f == SGX2_BLEND_FACTOR_CONST_ALPHA ||
+          f == SGX2_BLEND_FACTOR_ONE_MINUS_CONST_ALPHA;
+}
+
+static bool
+s2_blend_op(uint8_t func, uint8_t *op)
+{
+   switch (func) {
+   case SGX2_BLEND_FUNC_ADD:
+      *op = S2_SOP_OP_ADD;
+      return true;
+   case SGX2_BLEND_FUNC_SUBTRACT:
+   case SGX2_BLEND_FUNC_REVERSE_SUBTRACT:
+      *op = S2_SOP_OP_SUB;
+      return true;
+   case SGX2_BLEND_FUNC_MIN:
+      *op = S2_SOP_OP_MIN;
+      return true;
+   case SGX2_BLEND_FUNC_MAX:
+      *op = S2_SOP_OP_MAX;
+      return true;
+   default:
+      return false;
+   }
+}
+
+/* GL blend factors as sop2's color and alpha selectors. False for the
+ * constant factors (the sopwm path) and unknown values. */
+static bool
+s2_blend_sel_sop2_rgb(uint8_t f, uint8_t *sel, bool *inv)
+{
+   uint8_t s;
+   bool i = false;
+
+   switch (f) {
+   case SGX2_BLEND_FACTOR_ZERO:
+      s = S2_SOP2_C_ZERO;
+      break;
+   case SGX2_BLEND_FACTOR_ONE:
+      s = S2_SOP2_C_ZERO;
+      i = true;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_COLOR:
+      s = S2_SOP2_C_S1;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_SRC_COLOR:
+      s = S2_SOP2_C_S1;
+      i = true;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_ALPHA:
+      s = S2_SOP2_C_S1A;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA:
+      s = S2_SOP2_C_S1A;
+      i = true;
+      break;
+   case SGX2_BLEND_FACTOR_DST_COLOR:
+      s = S2_SOP2_C_S2;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_DST_COLOR:
+      s = S2_SOP2_C_S2;
+      i = true;
+      break;
+   case SGX2_BLEND_FACTOR_DST_ALPHA:
+      s = S2_SOP2_C_S2A;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_DST_ALPHA:
+      s = S2_SOP2_C_S2A;
+      i = true;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_ALPHA_SATURATE:
+      s = S2_SOP2_C_ASAT;
+      break;
+   default:
+      return false;
+   }
+   *sel = s;
+   *inv = i;
+   return true;
+}
+
+static bool
+s2_blend_sel_sop2_alpha(uint8_t f, uint8_t *sel, bool *inv)
+{
+   uint8_t s;
+   bool i = false;
+
+   switch (f) {
+   case SGX2_BLEND_FACTOR_ZERO:
+      s = S2_SOP2_A_ZERO;
+      break;
+   case SGX2_BLEND_FACTOR_ONE:
+      s = S2_SOP2_A_ZERO;
+      i = true;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_COLOR:
+   case SGX2_BLEND_FACTOR_SRC_ALPHA:
+      s = S2_SOP2_A_S1A;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_SRC_COLOR:
+   case SGX2_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA:
+      s = S2_SOP2_A_S1A;
+      i = true;
+      break;
+   case SGX2_BLEND_FACTOR_DST_COLOR:
+   case SGX2_BLEND_FACTOR_DST_ALPHA:
+      s = S2_SOP2_A_S2A;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_DST_COLOR:
+   case SGX2_BLEND_FACTOR_ONE_MINUS_DST_ALPHA:
+      s = S2_SOP2_A_S2A;
+      i = true;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_ALPHA_SATURATE:
+      /* its alpha factor is 1 */
+      s = S2_SOP2_A_ZERO;
+      i = true;
+      break;
+   default:
+      return false;
+   }
+   *sel = s;
+   *inv = i;
+   return true;
+}
+
+/* The selectors with the two sources traded (sop2 o0, o0, pa0). asat
+ * cannot be traded: it is always min(s1.a, 1 - s2.a). */
+static bool
+s2_blend_swap_sop2_rgb(uint8_t *sel)
+{
+   switch (*sel) {
+   case S2_SOP2_C_ZERO:
+      return true;
+   case S2_SOP2_C_S1:
+      *sel = S2_SOP2_C_S2;
+      return true;
+   case S2_SOP2_C_S2:
+      *sel = S2_SOP2_C_S1;
+      return true;
+   case S2_SOP2_C_S1A:
+      *sel = S2_SOP2_C_S2A;
+      return true;
+   case S2_SOP2_C_S2A:
+      *sel = S2_SOP2_C_S1A;
+      return true;
+   default:
+      return false;
+   }
+}
+
+static bool
+s2_blend_swap_sop2_alpha(uint8_t *sel)
+{
+   switch (*sel) {
+   case S2_SOP2_A_ZERO:
+      return true;
+   case S2_SOP2_A_S1A:
+      *sel = S2_SOP2_A_S2A;
+      return true;
+   case S2_SOP2_A_S2A:
+      *sel = S2_SOP2_A_S1A;
+      return true;
+   default:
+      return false;
+   }
+}
+
+/* A factor of one of the sopwm products: the selector, its complement,
+ * and which operand carries the factor (the program's color in pa0, the
+ * tile in o0, or the blend color in the constant register). */
+static bool
+s2_blend_sel_sopwm_rgb(uint8_t f, bool dst_side, struct s2_blend_sel *o)
+{
+   uint8_t s, read;
+   bool i = false;
+
+   switch (f) {
+   case SGX2_BLEND_FACTOR_ZERO:
+      s = S2_SOPWM_ZERO;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_ONE:
+      s = S2_SOPWM_ZERO;
+      i = true;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_COLOR:
+      s = S2_SOPWM_S1;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_SRC_COLOR:
+      s = S2_SOPWM_S1;
+      i = true;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_ALPHA:
+      s = S2_SOPWM_S1A;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA:
+      s = S2_SOPWM_S1A;
+      i = true;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_DST_COLOR:
+      s = S2_SOPWM_S2;
+      read = S2_BLEND_READ_TILE;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_DST_COLOR:
+      s = S2_SOPWM_S2;
+      i = true;
+      read = S2_BLEND_READ_TILE;
+      break;
+   case SGX2_BLEND_FACTOR_DST_ALPHA:
+      s = S2_SOPWM_S2A;
+      read = S2_BLEND_READ_TILE;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_DST_ALPHA:
+      s = S2_SOPWM_S2A;
+      i = true;
+      read = S2_BLEND_READ_TILE;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_ALPHA_SATURATE:
+      /* asat is min(s1.a, 1 - s2.a): s1 is pa0 and s2 o0, so the side
+       * names which operand slot carries the other source */
+      s = S2_SOPWM_ASAT;
+      read = dst_side ? S2_BLEND_READ_COLOR : S2_BLEND_READ_TILE;
+      break;
+   case SGX2_BLEND_FACTOR_CONST_COLOR:
+      s = dst_side ? S2_SOPWM_S1 : S2_SOPWM_S2;
+      read = S2_BLEND_READ_CONSTANT;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_CONST_COLOR:
+      s = dst_side ? S2_SOPWM_S1 : S2_SOPWM_S2;
+      i = true;
+      read = S2_BLEND_READ_CONSTANT;
+      break;
+   case SGX2_BLEND_FACTOR_CONST_ALPHA:
+      s = dst_side ? S2_SOPWM_S1A : S2_SOPWM_S2A;
+      read = S2_BLEND_READ_CONSTANT;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_CONST_ALPHA:
+      s = dst_side ? S2_SOPWM_S1A : S2_SOPWM_S2A;
+      i = true;
+      read = S2_BLEND_READ_CONSTANT;
+      break;
+   default:
+      return false;
+   }
+   *o = (struct s2_blend_sel){.sel = s, .inv = i, .read = read};
+   return true;
+}
+
+static bool
+s2_blend_sel_sopwm_alpha(uint8_t f, bool dst_side, struct s2_blend_sel *o)
+{
+   uint8_t s, read;
+   bool i = false;
+
+   switch (f) {
+   case SGX2_BLEND_FACTOR_ZERO:
+      s = S2_SOPWM_ZERO;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_ONE:
+      s = S2_SOPWM_ZERO;
+      i = true;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_COLOR:
+   case SGX2_BLEND_FACTOR_SRC_ALPHA:
+      s = S2_SOPWM_S1A;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_SRC_COLOR:
+   case SGX2_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA:
+      s = S2_SOPWM_S1A;
+      i = true;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_DST_COLOR:
+   case SGX2_BLEND_FACTOR_DST_ALPHA:
+      s = S2_SOPWM_S2A;
+      read = S2_BLEND_READ_TILE;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_DST_COLOR:
+   case SGX2_BLEND_FACTOR_ONE_MINUS_DST_ALPHA:
+      s = S2_SOPWM_S2A;
+      i = true;
+      read = S2_BLEND_READ_TILE;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_ALPHA_SATURATE:
+      s = S2_SOPWM_ZERO;
+      i = true;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_CONST_COLOR:
+   case SGX2_BLEND_FACTOR_CONST_ALPHA:
+      s = dst_side ? S2_SOPWM_S1A : S2_SOPWM_S2A;
+      read = S2_BLEND_READ_CONSTANT;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_CONST_COLOR:
+   case SGX2_BLEND_FACTOR_ONE_MINUS_CONST_ALPHA:
+      s = dst_side ? S2_SOPWM_S1A : S2_SOPWM_S2A;
+      i = true;
+      read = S2_BLEND_READ_CONSTANT;
+      break;
+   default:
+      return false;
+   }
+   *o = (struct s2_blend_sel){.sel = s, .inv = i, .read = read};
+   return true;
+}
+
+static struct sgx2_isa_src
+s2_blend_operand(uint8_t read)
+{
+   struct sgx2_isa_src o = {0};
+
+   switch (read) {
+   case S2_BLEND_READ_COLOR:
+      o.file = SGX2_ISA_FILE_PA;
+      o.num = S2_BLEND_COLOR_PA;
+      break;
+   case S2_BLEND_READ_TILE:
+      o.file = SGX2_ISA_FILE_O;
+      o.num = S2_COLOR_O_REG;
+      break;
+   case S2_BLEND_READ_CONSTANT:
+      o.file = SGX2_ISA_FILE_R;
+      o.num = S2_BLEND_CONST_REG;
+      break;
+   }
+   return o;
+}
+
+/* one sopwm product into a temporary: (src1 * c1) + (src2 * c2), with the
+ * factor in c1 or c2 and the other selector zero */
+static void
+s2_blend_sopwm(struct util_dynarray *code, uint8_t dst_reg,
+               struct sgx2_isa_src src1, struct sgx2_isa_src src2,
+               bool use_c1, uint8_t sel, bool inv, uint8_t mask)
+{
+   struct sgx2_isa_instr in = {.opc = SGX2_ISA_OPC_SOPWM};
+
+   in.skipinv = true;
+   in.dst.file = SGX2_ISA_FILE_R;
+   in.dst.num = dst_reg;
+   in.src[1] = src1;
+   in.src[2] = src2;
+   if (use_c1) {
+      in.c1 = sel;
+      in.c1c = inv;
+      in.c2 = S2_SOPWM_ZERO;
+   } else {
+      in.c1 = S2_SOPWM_ZERO;
+      in.c2 = sel;
+      in.c2c = inv;
+   }
+   in.cop = S2_SOP_OP_ADD;
+   in.aop = S2_SOP_OP_ADD;
+   in.mask = mask;
+   util_dynarray_append_typed(code, uint64_t,
+                              sgx2_isa_encode(&in, SGX2_ISA_CORE_SGX544));
+}
+
+/* the epilogue's sop2 into out, ending the program if that is o0 */
+static void
+s2_blend_sop2(struct util_dynarray *code, struct sgx2_isa_src out, struct sgx2_isa_src src1,
+              struct sgx2_isa_src src2, uint8_t c1, bool c1i, uint8_t c2,
+              bool c2i, uint8_t a1, bool a1i, uint8_t a2, bool a2i,
+              uint8_t cop, uint8_t aop)
+{
+   struct sgx2_isa_instr in = {.opc = SGX2_ISA_OPC_SOP2};
+
+   in.skipinv = true;
+   in.end_guess = out.file == SGX2_ISA_FILE_O;
+   in.dst.file = out.file;
+   in.dst.num = out.num;
+   in.src[1] = src1;
+   in.src[2] = src2;
+   in.c1 = c1;
+   in.c1c = c1i;
+   in.c2 = c2;
+   in.c2c = c2i;
+   in.a1 = a1;
+   in.a1c = a1i;
+   in.a2 = a2;
+   in.a2c = a2i;
+   in.cop = cop;
+   in.aop = aop;
+   util_dynarray_append_typed(code, uint64_t,
+                              sgx2_isa_encode(&in, SGX2_ISA_CORE_SGX544));
+}
+
+/* a logic op's two operands and result, as bit patterns over (source, destination): the op's number
+ * (enum pipe_logicop's) is its own truth table, COPY the source's 1100 and NOOP
+ * the destination's 1010 */
+struct s2_logicop {
+   uint8_t opc;       /* enum sgx2_isa_opc: and, or or xor */
+   bool inv_b;        /* the second operand inverted */
+   bool tile_first;   /* the tile is the first operand, the color the second */
+   bool same;         /* both operands are the first one */
+   bool invert;       /* the result inverted, by a second instruction */
+};
+#define S2_LOGICOP_COUNT 16u
+/* the packed color's bytes, B to A (SGX2_BLEND_KEEP_*_FLAG's order) */
+#define S2_LOGICOP_BYTES     4u
+#define S2_LOGICOP_BYTE_BITS 8u
+#define S2_LOGICOP_BYTE_MASK 0xffu
+static const struct s2_logicop s2_logicops[S2_LOGICOP_COUNT] = {
+   {.opc = SGX2_ISA_OPC_XOR, .same = true},                         /* CLEAR */
+   {.opc = SGX2_ISA_OPC_OR, .invert = true},                        /* NOR */
+   {.opc = SGX2_ISA_OPC_AND, .inv_b = true, .tile_first = true},    /* AND_INVERTED */
+   {.opc = SGX2_ISA_OPC_OR, .same = true, .invert = true},          /* COPY_INVERTED */
+   {.opc = SGX2_ISA_OPC_AND, .inv_b = true},                        /* AND_REVERSE */
+   {.opc = SGX2_ISA_OPC_OR, .tile_first = true, .same = true, .invert = true}, /* INVERT */
+   {.opc = SGX2_ISA_OPC_XOR},                                       /* XOR */
+   {.opc = SGX2_ISA_OPC_AND, .invert = true},                       /* NAND */
+   {.opc = SGX2_ISA_OPC_AND},                                       /* AND */
+   {.opc = SGX2_ISA_OPC_XOR, .inv_b = true},                        /* EQUIV */
+   {.opc = SGX2_ISA_OPC_OR, .tile_first = true, .same = true},      /* NOOP */
+   {.opc = SGX2_ISA_OPC_OR, .inv_b = true, .tile_first = true},     /* OR_INVERTED */
+   {.opc = SGX2_ISA_OPC_OR, .same = true},                          /* COPY */
+   {.opc = SGX2_ISA_OPC_OR, .inv_b = true},                         /* OR_REVERSE */
+   {.opc = SGX2_ISA_OPC_OR},                                        /* OR */
+   {.opc = SGX2_ISA_OPC_XOR, .inv_b = true, .same = true},          /* SET */
+};
+
+/* one bitwise instruction of the epilogue: dst = a OP b, or a OP ~b */
+static void
+s2_blend_bitwise(struct util_dynarray *code, enum sgx2_isa_opc opc, bool inv_b,
+                 struct sgx2_isa_src dst, struct sgx2_isa_src a, struct sgx2_isa_src b, bool end)
+{
+   struct sgx2_isa_instr in = {.opc = opc};
+
+   in.skipinv = true;
+   in.inv = inv_b;
+   in.end_guess = end;
+   in.dst.file = dst.file;
+   in.dst.num = dst.num;
+   in.src[1] = a;
+   in.src[2] = b;
+   util_dynarray_append_typed(code, uint64_t, sgx2_isa_encode(&in, SGX2_ISA_CORE_SGX544));
+}
+
+/* glLogicOp: the packed color in pa0 and the tile's in o0 combined bit by bit into o0, the bytes a
+ * color mask keeps (keep) left as the tile has them */
+static bool
+s2_emit_logicop(struct s2_ctx *s, struct util_dynarray *code, unsigned op, uint8_t keep,
+                struct sgx2_isa_src to)
+{
+   const struct sgx2_isa_src color = {.file = SGX2_ISA_FILE_PA, .num = S2_BLEND_COLOR_PA};
+   const struct sgx2_isa_src tile = {.file = SGX2_ISA_FILE_O, .num = S2_COLOR_O_REG};
+   const struct sgx2_isa_src result = {.file = SGX2_ISA_FILE_R, .num = S2_BLEND_SRC_PRODUCT_REG};
+   const struct sgx2_isa_src mask = {.file = SGX2_ISA_FILE_R, .num = S2_BLEND_DST_PRODUCT_REG};
+   const struct sgx2_isa_src zero = {.file = SGX2_ISA_FILE_IMM, .num = 0};
+
+   if (op >= S2_LOGICOP_COUNT) {
+      sgx_fail(s->c, "USSE2: logic op %u is not supported", op);
+      return false;
+   }
+   const struct s2_logicop *l = &s2_logicops[op];
+   const struct sgx2_isa_src a = l->tile_first ? tile : color;
+   const struct sgx2_isa_src b = l->same ? a : l->tile_first ? color : tile;
+   const struct sgx2_isa_src out = keep ? result : to;
+   const bool end = to.file == SGX2_ISA_FILE_O;
+
+   if (keep || l->invert)
+      s->n_temps = MAX2(s->n_temps, S2_BLEND_PRODUCT_TEMPS);
+   s2_blend_bitwise(code, l->opc, l->inv_b, l->invert ? result : out, a, b,
+                    end && !keep && !l->invert);
+   /* (not is xor.inv with 0: s2_invert) */
+   if (l->invert)
+      s2_blend_bitwise(code, SGX2_ISA_OPC_XOR, true, out, result, zero, end && !keep);
+   if (!keep)
+      return true;
+   struct sgx2_isa_instr in = {.opc = SGX2_ISA_OPC_LIMM};
+
+   in.skipinv = true;
+   in.dst.file = mask.file;
+   in.dst.num = mask.num;
+   for (unsigned k = 0; k < S2_LOGICOP_BYTES; k++)
+      if (!(keep >> k & 1))
+         in.imm |= S2_LOGICOP_BYTE_MASK << (k * S2_LOGICOP_BYTE_BITS);
+   util_dynarray_append_typed(code, uint64_t, sgx2_isa_encode(&in, SGX2_ISA_CORE_SGX544));
+   s2_blend_bitwise(code, SGX2_ISA_OPC_AND, false, result, result, mask, false);
+   s2_blend_bitwise(code, SGX2_ISA_OPC_AND, true, mask, tile, mask, false);
+   s2_blend_bitwise(code, SGX2_ISA_OPC_OR, false, to, result, mask, end);
+   return true;
+}
+
+/* Append the blend epilogue to the pixel program: the program's color is
+ * in pa0 and the tile's in o0, and the epilogue ends in out: o0, the program's
+ * end, or a pa. */
+static bool
+s2_emit_blend_into(struct s2_ctx *s, struct util_dynarray *code, struct sgx2_isa_src out)
+{
+   struct sgx2_blend b = s->c->opts->blend;
+
+   if (b.logicop)
+      return s2_emit_logicop(s, code, b.logicop - SGX2_LOGICOP_BIAS, b.keep, out);
+   if (b.rgb_func >= SGX2_BLEND_FUNC_COUNT ||
+       b.alpha_func >= SGX2_BLEND_FUNC_COUNT ||
+       b.rgb_src >= SGX2_BLEND_FACTOR_MAX ||
+       b.rgb_dst >= SGX2_BLEND_FACTOR_MAX ||
+       b.alpha_src >= SGX2_BLEND_FACTOR_MAX ||
+       b.alpha_dst >= SGX2_BLEND_FACTOR_MAX) {
+      sgx_fail(s->c, "USSE2: blend function/factor %u/%u/%u/%u/%u/%u is not supported",
+               b.rgb_func, b.alpha_func, b.rgb_src, b.rgb_dst, b.alpha_src, b.alpha_dst);
+      return false;
+   }
+   /* MIN and MAX ignore the factors */
+   if (b.rgb_func == SGX2_BLEND_FUNC_MIN || b.rgb_func == SGX2_BLEND_FUNC_MAX)
+      b.rgb_src = b.rgb_dst = SGX2_BLEND_FACTOR_ONE;
+   if (b.alpha_func == SGX2_BLEND_FUNC_MIN || b.alpha_func == SGX2_BLEND_FUNC_MAX)
+      b.alpha_src = b.alpha_dst = SGX2_BLEND_FACTOR_ONE;
+
+   uint8_t cop, aop;
+
+   if (!s2_blend_op(b.rgb_func, &cop) || !s2_blend_op(b.alpha_func, &aop)) {
+      sgx_fail(s->c, "USSE2: blend function %u/%u is not supported",
+               b.rgb_func, b.alpha_func);
+      return false;
+   }
+
+   bool constant = s2_blend_factor_constant(b.rgb_src) ||
+                   s2_blend_factor_constant(b.rgb_dst) ||
+                   s2_blend_factor_constant(b.alpha_src) ||
+                   s2_blend_factor_constant(b.alpha_dst);
+   bool rgb_rev = b.rgb_func == SGX2_BLEND_FUNC_REVERSE_SUBTRACT;
+   bool alpha_rev = b.alpha_func == SGX2_BLEND_FUNC_REVERSE_SUBTRACT;
+   bool rgb_sub = b.rgb_func == SGX2_BLEND_FUNC_SUBTRACT;
+   bool alpha_sub = b.alpha_func == SGX2_BLEND_FUNC_SUBTRACT;
+   bool swap = rgb_rev || alpha_rev;
+   /* a color mask merges the tile into the products (below), so it takes the product form */
+   bool single = !b.keep && !constant && !((rgb_rev && alpha_sub) || (alpha_rev && rgb_sub));
+   uint8_t c1 = 0, c2 = 0, a1 = 0, a2 = 0;
+   bool c1i = false, c2i = false, a1i = false, a2i = false;
+
+   if (single &&
+       (!s2_blend_sel_sop2_rgb(b.rgb_src, &c1, &c1i) ||
+        !s2_blend_sel_sop2_rgb(b.rgb_dst, &c2, &c2i) ||
+        !s2_blend_sel_sop2_alpha(b.alpha_src, &a1, &a1i) ||
+        !s2_blend_sel_sop2_alpha(b.alpha_dst, &a2, &a2i)))
+      single = false;
+   if (single && swap &&
+       (!s2_blend_swap_sop2_rgb(&c1) || !s2_blend_swap_sop2_rgb(&c2) ||
+        !s2_blend_swap_sop2_alpha(&a1) || !s2_blend_swap_sop2_alpha(&a2)))
+      single = false;
+   /* sop2 is (s1 * c1) op (s2 * c2): with the tile in s1 and the color in s2 the destination
+    * factor goes with c1 and the source factor with c2, not only the selectors renamed. With
+    * them left in place a reverse subtract was tile * f(src) - color * f(dst), right only when
+    * the two factors are the same (the 90 dEQP blend.equation_src_func_dst_func
+    * reverse_subtract cases of two different non-constant factors failed) */
+   if (single && swap) {
+      SWAP(c1, c2);
+      SWAP(c1i, c2i);
+      SWAP(a1, a2);
+      SWAP(a1i, a2i);
+   }
+
+   if (single) {
+      struct sgx2_isa_src s1 = {0}, s2 = {0};
+
+      if (swap) {
+         s1.file = SGX2_ISA_FILE_O;
+         s1.num = S2_COLOR_O_REG;
+         s2.file = SGX2_ISA_FILE_PA;
+         s2.num = S2_BLEND_COLOR_PA;
+      } else {
+         s1.file = SGX2_ISA_FILE_PA;
+         s1.num = S2_BLEND_COLOR_PA;
+         s2.file = SGX2_ISA_FILE_O;
+         s2.num = S2_COLOR_O_REG;
+      }
+      s2_blend_sop2(code, out, s1, s2, c1, c1i, c2, c2i, a1, a1i, a2, a2i, cop, aop);
+      return true;
+   }
+
+   /* The product form: a constant factor, a mixed subtract/reverse, or a
+    * reverse subtract with asat. The final sop2's operand order is set by
+    * the color equation; the alpha products trade registers (atrade) when
+    * the alpha equation subtracts the other way. */
+   bool pswap = rgb_rev;
+   bool atrade = (pswap && alpha_sub) || (!pswap && alpha_rev);
+   struct s2_blend_sel fs, fd, fsa, fda;
+
+   if (!s2_blend_sel_sopwm_rgb(b.rgb_src, false, &fs) ||
+       !s2_blend_sel_sopwm_rgb(b.rgb_dst, true, &fd) ||
+       !s2_blend_sel_sopwm_alpha(b.alpha_src, false, &fsa) ||
+       !s2_blend_sel_sopwm_alpha(b.alpha_dst, true, &fda)) {
+      sgx_fail(s->c, "USSE2: blend factor %u/%u/%u/%u is not supported",
+               b.rgb_src, b.rgb_dst, b.alpha_src, b.alpha_dst);
+      return false;
+   }
+   s->n_temps = MAX2(s->n_temps, constant ? S2_BLEND_CONST_TEMPS : S2_BLEND_PRODUCT_TEMPS);
+   if (constant) {
+      struct sgx2_isa_instr in = {.opc = SGX2_ISA_OPC_LIMM};
+
+      in.skipinv = true;
+      in.dst.file = SGX2_ISA_FILE_R;
+      in.dst.num = S2_BLEND_CONST_REG;
+      in.imm = b.color;
+      util_dynarray_append_typed(code, uint64_t,
+                                 sgx2_isa_encode(&in, SGX2_ISA_CORE_SGX544));
+   }
+   struct sgx2_isa_src color = {.file = SGX2_ISA_FILE_PA, .num = S2_BLEND_COLOR_PA};
+   struct sgx2_isa_src tile = {.file = SGX2_ISA_FILE_O, .num = S2_COLOR_O_REG};
+
+   s2_blend_sopwm(code, S2_BLEND_SRC_PRODUCT_REG, color, s2_blend_operand(fs.read),
+                  true, fs.sel, fs.inv, S2_SOPWM_WMASK_ALL);
+   s2_blend_sopwm(code, S2_BLEND_DST_PRODUCT_REG, s2_blend_operand(fd.read), tile,
+                  false, fd.sel, fd.inv, S2_SOPWM_WMASK_ALL);
+   s2_blend_sopwm(code, atrade ? S2_BLEND_DST_PRODUCT_REG : S2_BLEND_SRC_PRODUCT_REG,
+                  color, s2_blend_operand(fsa.read),
+                  true, fsa.sel, fsa.inv, S2_SOPWM_WMASK_ALPHA);
+   s2_blend_sopwm(code, atrade ? S2_BLEND_SRC_PRODUCT_REG : S2_BLEND_DST_PRODUCT_REG,
+                  s2_blend_operand(fda.read), tile,
+                  false, fda.sel, fda.inv, S2_SOPWM_WMASK_ALPHA);
+   struct sgx2_isa_src s1 = {
+      .file = SGX2_ISA_FILE_R,
+      .num = pswap ? S2_BLEND_DST_PRODUCT_REG : S2_BLEND_SRC_PRODUCT_REG,
+   };
+   struct sgx2_isa_src s2 = {
+      .file = SGX2_ISA_FILE_R,
+      .num = pswap ? S2_BLEND_SRC_PRODUCT_REG : S2_BLEND_DST_PRODUCT_REG,
+   };
+
+   /* A color mask: in the bytes it keeps, the sop2's first operand is the tile and its second
+    * nothing (an add or subtract leaves the tile), or the tile too (a min or max does). A sopwm
+    * of (tile * one) + (tile * zero) is the tile, of zero and zero nothing. */
+   if (b.keep) {
+      bool rgb_minmax = cop == S2_SOP_OP_MIN || cop == S2_SOP_OP_MAX;
+      bool alpha_minmax = aop == S2_SOP_OP_MIN || aop == S2_SOP_OP_MAX;
+      uint8_t tile_too = (rgb_minmax ? b.keep & S2_SOPWM_WMASK_RGB : 0) |
+                         (alpha_minmax ? b.keep & S2_SOPWM_WMASK_ALPHA : 0);
+      uint8_t nothing = b.keep & ~tile_too;
+
+      s2_blend_sopwm(code, s1.num, tile, tile, true, S2_SOPWM_ZERO, true, b.keep);
+      if (tile_too)
+         s2_blend_sopwm(code, s2.num, tile, tile, true, S2_SOPWM_ZERO, true, tile_too);
+      if (nothing)
+         s2_blend_sopwm(code, s2.num, tile, tile, true, S2_SOPWM_ZERO, false, nothing);
+   }
+
+   s2_blend_sop2(code, out, s1, s2, S2_SOP2_C_ZERO, true, S2_SOP2_C_ZERO, true,
+                 S2_SOP2_A_ZERO, true, S2_SOP2_A_ZERO, true, cop, aop);
+   return true;
+}
+
 /* a movi: a move into an internal register */
 static bool
 s2_is_movi(const struct s2_ins *i)
@@ -11764,14 +12553,14 @@ s2_late_kill_keep_color(struct s2_ctx *s)
       if (i->feedback)
          fb = i;
       for (unsigned k = 0; fb && i != fb && k < ARRAY_SIZE(i->src); k++)
-         read |= i->src[k].file == S2_PA && i->src[k].n == S2_COLOR_PA;
+         read |= i->src[k].file == S2_PA && i->src[k].n == S2_BLEND_COLOR_PA;
    }
    if (!read)
       return;
    s->kill_pa = s2_pixel_pa_regs(s);
    list_for_each_entry_from (struct s2_ins, i, &fb->link, &s->ins, link)
       for (unsigned k = 0; k < ARRAY_SIZE(i->src); k++)
-         if (i->src[k].file == S2_PA && i->src[k].n == S2_COLOR_PA)
+         if (i->src[k].file == S2_PA && i->src[k].n == S2_BLEND_COLOR_PA)
             i->src[k].n = s->kill_pa;
    s2_copy(s, s2_ref(S2_PA, s->kill_pa), s2_color_pa());
    struct s2_ins *keep = list_last_entry(&s->ins, struct s2_ins, link);
@@ -11807,6 +12596,28 @@ s2_atst8_word(unsigned kill_sa)
    return sgx2_isa_encode(&in, SGX2_ISA_CORE_SGX544);
 }
 
+/* ... and where the discard's mask is set, the tile's color as it was (discard_keeps_tile) */
+static bool
+s2_emit_blend(struct s2_ctx *s, struct util_dynarray *code)
+{
+   const struct sgx2_isa_src tile = {.file = SGX2_ISA_FILE_O, .num = S2_COLOR_O_REG};
+
+   if (!s->tile_mask)
+      return s2_emit_blend_into(s, code, tile);
+   const struct sgx2_isa_src mask = {.file = SGX2_ISA_FILE_PA, .num = s->tile_mask->dst.n};
+   const struct sgx2_isa_src blended = {.file = SGX2_ISA_FILE_PA, .num = s->kill_pa};
+   const struct sgx2_isa_src kept = {.file = SGX2_ISA_FILE_R, .num = S2_BLEND_SRC_PRODUCT_REG};
+   const struct sgx2_isa_src back = {.file = SGX2_ISA_FILE_R, .num = S2_BLEND_DST_PRODUCT_REG};
+
+   if (!s2_emit_blend_into(s, code, blended))
+      return false;
+   s->n_temps = MAX2(s->n_temps, S2_BLEND_PRODUCT_TEMPS);
+   s2_blend_bitwise(code, SGX2_ISA_OPC_AND, true, kept, blended, mask, false);
+   s2_blend_bitwise(code, SGX2_ISA_OPC_AND, false, back, tile, mask, false);
+   s2_blend_bitwise(code, SGX2_ISA_OPC_OR, false, tile, kept, back, true);
+   return true;
+}
+
 static int
 s2_finish(struct s2_ctx *s, struct sgx_shader *out)
 {
@@ -11819,7 +12630,11 @@ s2_finish(struct s2_ctx *s, struct sgx_shader *out)
 
    if (frag && s->n_samples && !s2_sample_layout(s))
       return -1;
-   if (frag && s->late_discard) {
+   if (frag && s->tile_mask) {
+      /* the mask's pa and the blended color's, past the others */
+      s->tile_mask->dst.n = s2_pixel_pa_regs(s);
+      s->kill_pa = s->tile_mask->dst.n + 1;
+   } else if (frag && s->late_discard) {
       s2_late_kill_keep_color(s);
    }
    s2_movi_gaps(s);
@@ -11827,7 +12642,7 @@ s2_finish(struct s2_ctx *s, struct sgx_shader *out)
    /*
     * A pixel program starts with fa440700 (the plan's "Forms the backend
     * needs": program start) and ends on its output instruction: the move to
-    * o0 carries h18. A vertex program
+    * o0 carries h18, or the blend epilogue's last sop2 does. A vertex program
     * is its body alone: the driver puts phas.i (wait 7) before it and the
     * vertex emit, `emit.t1 r0, #0, #0 [end f12 f3_20]`, after it, as for the
     * compiler's own vertex programs (usse2-isa.md "The end of a vertex
@@ -11869,9 +12684,9 @@ s2_finish(struct s2_ctx *s, struct sgx_shader *out)
          at += kill && i->feedback ? 2 : 1;
    }
 
-   /* the move to o0 ends a pixel program: h18 on that word (a discarding program ends on its
-    * closing phas.i instead) */
-   if (frag && s->color_out && !kill)
+   /* the move to o0 ends a non-blended pixel program: h18 on that word (a discarding program
+    * ends on its closing phas.i instead) */
+   if (frag && !c->opts->blend.enable && s->color_out && !kill)
       s->color_out->in.end_guess = true;
 
    uint32_t unlisted_bases = 0;
@@ -11929,10 +12744,14 @@ s2_finish(struct s2_ctx *s, struct sgx_shader *out)
 
    out->tex_base_units &= ~unlisted_bases;
 
-   /* The move to o0 ends the program (h18 on the output instruction); a program with no
+   /* The blend epilogue ends the program when blending is on. Otherwise the
+    * move to o0 ends it (h18 on the output instruction); a program with no
     * color output keeps nop [end]. */
    if (frag) {
-      if (kill) {
+      if (c->opts->blend.enable) {
+         if (!s2_emit_blend(s, &code))
+            return -1;
+      } else if (kill) {
          util_dynarray_append_typed(&code, uint64_t, s2_phas_word(0, 0, S2_KILL_END_WAIT, true));
       } else if (!s->color_out) {
          struct sgx2_isa_instr end = {.opc = SGX2_ISA_OPC_NOP, .end_guess = true};
@@ -12056,7 +12875,7 @@ s2_finish(struct s2_ctx *s, struct sgx_shader *out)
                       : s->texel_f16 || mode == S2_SMP_F16 ? SGX_TEXEL_F16_REGS : 1;
 
       /* a plain color from a texel is the color's instructions alone: its move to o0, or with
-       * with
+       * blending none (the texel is in pa0, where the blend epilogue reads the color), and with
        * its alpha byte set the or, after the mask's limm unless the mask is a literal the draw's
        * secondary writes to sa (sec_sa). Nothing comes before them */
       if (!s->texel_f16 && !s->texel_u8 && !mixed &&
