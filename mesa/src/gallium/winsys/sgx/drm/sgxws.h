@@ -595,6 +595,12 @@ bool sgxws_use_bo_room(const struct sgxws_ctx *c,
 int sgxws_clear(struct sgxws_ctx *c, const float rgba[4], float depth,
                 bool write_depth, unsigned wmask, int stencil);
 int sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
+/* A draw for the frame's pre-pass: run before every draw of the frame
+ * begun (sgxws_begin), as a job of its own the flush kicks first, its stores
+ * visible to them. It draws nothing (its vertices outside the clip volume);
+ * its state's clip is the pre-pass target's. -ENOTSUP with no frame begun or
+ * on a host-tiled core. */
+int sgxws_pre_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
 /* a core that bins frames on the CPU (sgx_core.host_tiled): a triangle the
  * driver shaded and clipped, in window coordinates (x and y in pixels from
  * the target's top left, z 0 to 1, then 1/w), with a color per vertex
