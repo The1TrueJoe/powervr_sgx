@@ -33,6 +33,9 @@
  *                       integer's bits) in pa0-pa2
  *   vcount N            optional, with vs: N vertices (a multiple of 3), the
  *                       test's triangle drawn N / 3 times
+ *   vert X Y            optional, with vs: vertex i at the (i mod n)th of
+ *                       these n positions (clip x, y) instead of the
+ *                       triangle's corners
  *   dump N              optional: print the buffer's first N dwords
  *   vdm N OR [AND]      optional: the test draw's VDM index-list word N
  *                       (0-5, STATE.md "VDM draw") as (w & AND) | OR, hex;
@@ -183,8 +186,9 @@ run(struct sgxws_ctx *c, struct sgxws_rt *rt, struct sgxws_target *t,
     const char *name, char lines[][160], unsigned n, char eot[][160],
     unsigned n_eot, char vsl[][160], unsigned n_vs, unsigned vcount,
     unsigned n_dump, const uint32_t *init, unsigned n_init, int has_texel,
-    uint32_t texel, const struct sgxws_hwt_vdm *poke, const uint32_t *pixels,
-    uint32_t w, uint32_t h, uint32_t stride)
+    uint32_t texel, const struct sgxws_hwt_vdm *poke, const float *vert,
+    unsigned n_vert, const uint32_t *pixels, uint32_t w, uint32_t h,
+    uint32_t stride)
 {
    static uint32_t xyi[MAX_VERTS * 3];
    uint32_t vsw[2 * MAX_VS_INSTS], n_vsw = 0, nreloc = 0;
@@ -223,7 +227,8 @@ run(struct sgxws_ctx *c, struct sgxws_rt *rt, struct sgxws_target *t,
          return 0;
       }
       for (unsigned i = 0; i < vcount; i++) {
-         memcpy(&xyi[3 * i], &verts[2 * (i % 3)], 8);
+         memcpy(&xyi[3 * i],
+                n_vert ? &vert[2 * (i % n_vert)] : &verts[2 * (i % 3)], 8);
          xyi[3 * i + 2] = i;
       }
       if (!assemble_vs(name, vsl, n_vs, vsw, &n_vsw, reloc, &nreloc, buf->va))
@@ -376,6 +381,8 @@ main(int argc, char **argv)
    unsigned n = 0, n_eot = 0, n_init = 0;
    int has_texel = 0;
    struct sgxws_hwt_vdm poke;
+   static float vert[2 * MAX_VERTS];
+   unsigned n_vert = 0;
    memset(&poke, 0, sizeof(poke));
    memset(poke.and_mask, 0xff, sizeof(poke.and_mask));
    int status = 0;
@@ -389,6 +396,7 @@ main(int argc, char **argv)
          n = n_eot = n_init = n_vs = n_dump = 0;
          vcount = 3;
          has_texel = 0;
+         n_vert = 0;
          memset(&poke, 0, sizeof(poke));
          memset(poke.and_mask, 0xff, sizeof(poke.and_mask));
       } else if (!strncmp(s, "vs ", 3)) {
@@ -404,6 +412,10 @@ main(int argc, char **argv)
          unsigned k, o;
          if (sscanf(s + 6, "%u %x", &k, &o) == 2 && k < 2)
             poke.doutu_or[k] = o;
+      } else if (!strncmp(s, "vert ", 5)) {
+         if (n_vert < MAX_VERTS &&
+             sscanf(s + 5, "%f %f", &vert[2 * n_vert], &vert[2 * n_vert + 1]) == 2)
+            n_vert++;
       } else if (!strncmp(s, "vcount ", 7)) {
          vcount = strtoul(s + 7, NULL, 0);
       } else if (!strncmp(s, "dump ", 5)) {
@@ -430,7 +442,7 @@ main(int argc, char **argv)
       } else if (!strcmp(s, "end")) {
          if (run(c, rt, &t, &buf, &tex, &color2, name, lines, n, eot, n_eot,
                  vsl, n_vs, vcount, n_dump, init, n_init, has_texel, texel,
-                 &poke, color.map, w, h, stride)) {
+                 &poke, vert, n_vert, color.map, w, h, stride)) {
             status = 1;
             break;
          }
