@@ -7552,6 +7552,14 @@ s2_emit_color(struct s2_ctx *s)
 /* placement search limits when a program is still past its register budget */
 #define S2_SCHED_SEARCH_MOVES_MAX 64u
 #define S2_SCHED_SEARCH_EVALS_MAX 20000u
+/*
+ * and the words placed over all the evaluations at most (each costs about one placement of
+ * the program): a program of a thousand words or more otherwise spent nearly all of its
+ * compile here, in dEQP's 2D array filtering over 95%, about 4.5 s a program on the tablet,
+ * and lowered no program's temporaries. In 677 searches of dEQP's shader, texture and
+ * cube cases every search that lowered its temporaries did so within 6.7 million words.
+ */
+#define S2_SCHED_SEARCH_WORDS_MAX 8000000u
 #define S2_SCHED_SEARCH_BLOCK_MAX 4u /* words moved together (a def and its uses) */
 #define S2_NO_PLACEMENT UINT_MAX
 
@@ -8730,16 +8738,18 @@ static void
 s2_sched_local_search(struct s2_eval *e, unsigned *order, unsigned *top_io, unsigned budget)
 {
    unsigned n = e->n, top = *top_io, evals = 0, area = 0;
+   const unsigned words_evals = S2_SCHED_SEARCH_WORDS_MAX / MAX2(n, 1u);
+   const unsigned evals_max = MIN2(S2_SCHED_SEARCH_EVALS_MAX, words_evals);
 
    s2_eval_top(e, order, &area);
    if (s2_fast_sched(e->s))
       s2_search_start(e, order);
    for (unsigned move = 0; move < S2_SCHED_SEARCH_MOVES_MAX && top > budget &&
-                            evals < S2_SCHED_SEARCH_EVALS_MAX; move++) {
+                            evals < evals_max; move++) {
       bool improved = false;
 
       for (unsigned len = 1; len <= S2_SCHED_SEARCH_BLOCK_MAX && !improved; len++) {
-         for (unsigned pos = 0; pos + len <= n && !improved; pos++) {
+         for (unsigned pos = 0; pos + len <= n && !improved && evals < words_evals; pos++) {
             bool ok = true;
             for (unsigned k = 0; k < len; k++)
                ok &= !e->nodes[order[pos + k]].barrier;
