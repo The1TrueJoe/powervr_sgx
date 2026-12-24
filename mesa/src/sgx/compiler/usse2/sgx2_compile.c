@@ -47,8 +47,10 @@
 
 #include "util/list.h"
 #include "util/macros.h"
+#include "util/mesa-blake3.h"
 #include "util/os_time.h"
 #include "util/ralloc.h"
+#include "util/simple_mtx.h"
 #include "util/u_debug.h"
 #include "util/u_dynarray.h"
 #include "util/u_math.h"
@@ -8951,6 +8953,123 @@ s2_order_top(struct s2_ctx *s, struct s2_ins **arr, unsigned n)
  * program still past its register budget is then improved by a bounded
  * search over relocations of pure words (and small blocks of them).
  */
+/*
+ * The orders s2_schedule chose for its last few large programs, by a hash of all it reads: the
+ * words and their operands but a limm's value, the vregs, and the context the budget and the
+ * late order come from. A program made again with the same words before scheduling (for another
+ * texture's words, which are limms, or a uniform value its words do not hold) takes its order at
+ * once: dEQP's 2D array filtering draws two textures with each program, which made it three
+ * times a case, and each compile was nearly all scheduling (about 3.5 s on the tablet for a
+ * program of a thousand words). SGX_COMPILER_DEBUG2=noschedmemo:
+ * every program scheduled; schedcheck: scheduled anyway, and a remembered order that differs
+ * from the one made is printed.
+ */
+#define S2_SCHED_MEMO_ENTRIES   8u
+#define S2_SCHED_MEMO_MIN_WORDS 256u /* below this the schedule costs less than the hash */
+
+struct s2_sched_memo {
+   blake3_hash key;
+   unsigned n;
+   unsigned *order; /* malloc'd: the words' places in the list as given, in the order chosen */
+};
+
+static struct {
+   simple_mtx_t lock;
+   unsigned next; /* the entry replaced next */
+   struct s2_sched_memo e[S2_SCHED_MEMO_ENTRIES];
+} s2_sched_memos = {.lock = SIMPLE_MTX_INITIALIZER};
+
+static void
+s2_memo_ref(blake3_hasher *h, const struct s2_ref *r)
+{
+   const uint32_t f[] = {r->file, r->neg, r->abs, r->n, r->comp, r->own, r->uni, r->final_pa};
+
+   _mesa_blake3_update(h, f, sizeof(f));
+}
+
+/* the hash of what s2_schedule reads (arr: the words in the list's order) */
+static void
+s2_sched_memo_key(struct s2_ctx *s, struct s2_ins **arr, unsigned n, unsigned budget,
+                  blake3_hash key)
+{
+   struct sgx_ctx *c = s->c;
+   blake3_hasher h;
+   unsigned color_out = UINT_MAX;
+
+   _mesa_blake3_init(&h);
+   for (unsigned k = 0; k < n; k++) {
+      const struct s2_ins *i = arr[k];
+      const uint32_t f[] = {i->kind, i->label, i->ip, i->spill_packed, i->feedback, i->dep_coord,
+                            i->helper, i->tex_base};
+
+      if (i == s->color_out)
+         color_out = k;
+      _mesa_blake3_update(&h, f, sizeof(f));
+      /* (a limm's value left out: no pass to the allocator's reads it, and a texture's words
+       * are limms the draw changes) */
+      struct sgx2_isa_instr in = i->in;
+
+      in.imm = 0;
+      _mesa_blake3_update(&h, &in, sizeof(in));
+      s2_memo_ref(&h, &i->dst);
+      for (unsigned j = 0; j < ARRAY_SIZE(i->src); j++)
+         s2_memo_ref(&h, &i->src[j]);
+   }
+   const unsigned nv = util_dynarray_num_elements(&s->vregs, struct s2_vreg);
+   for (unsigned v = 0; v < nv; v++) {
+      const struct s2_vreg *r = util_dynarray_element(&s->vregs, struct s2_vreg, v);
+      const uint32_t f[] = {r->size, r->contig, r->min_reg, r->spill_tmp, r->no_pa_reuse, r->ssa,
+                            r->permuted, r->perm[0], r->perm[1], r->perm[2], r->perm[3]};
+
+      _mesa_blake3_update(&h, f, sizeof(f));
+   }
+   const uint64_t g[] = {n, nv, budget, color_out, c->stage, c->debug, c->debug2, c->n_pa_inputs,
+                         s->lean, s->n_labels, s->n_loops, s->sched_iregs, s->discards,
+                         s->pds_tex != NULL, s->n_dep, s->dep_pa_top, s->c->opts->pixel_window_regs};
+
+   _mesa_blake3_update(&h, g, sizeof(g));
+   _mesa_blake3_update(&h, s->loops, sizeof(s->loops[0]) * s->n_loops);
+   _mesa_blake3_final(&h, key);
+}
+
+/* the remembered order of key into order (true), else false */
+static bool
+s2_sched_memo_get(const blake3_hash key, unsigned n, unsigned *order)
+{
+   bool found = false;
+
+   simple_mtx_lock(&s2_sched_memos.lock);
+   for (unsigned k = 0; k < S2_SCHED_MEMO_ENTRIES && !found; k++) {
+      const struct s2_sched_memo *m = &s2_sched_memos.e[k];
+
+      if (m->order && m->n == n && !memcmp(m->key, key, sizeof(blake3_hash))) {
+         memcpy(order, m->order, sizeof(*order) * n);
+         found = true;
+      }
+   }
+   simple_mtx_unlock(&s2_sched_memos.lock);
+   return found;
+}
+
+static void
+s2_sched_memo_put(const blake3_hash key, unsigned n, const unsigned *order)
+{
+   unsigned *copy = malloc(sizeof(*copy) * n);
+
+   if (!copy)
+      return;
+   memcpy(copy, order, sizeof(*copy) * n);
+   simple_mtx_lock(&s2_sched_memos.lock);
+   struct s2_sched_memo *m = &s2_sched_memos.e[s2_sched_memos.next];
+
+   s2_sched_memos.next = (s2_sched_memos.next + 1) % S2_SCHED_MEMO_ENTRIES;
+   free(m->order);
+   memcpy(m->key, key, sizeof(blake3_hash));
+   m->n = n;
+   m->order = copy;
+   simple_mtx_unlock(&s2_sched_memos.lock);
+}
+
 static void
 s2_schedule(struct s2_ctx *s)
 {
@@ -8975,6 +9094,24 @@ s2_schedule(struct s2_ctx *s)
    for (k = 0; k < n; k++)
       map[k] = (struct s2_sched_ptr){.ins = arr[k], .idx = k};
    qsort(map, n, sizeof(*map), s2_cmp_sched_ptr);
+
+   const bool memo = n >= S2_SCHED_MEMO_MIN_WORDS && !sgx_debug2(s->c, SGX_DBG2_NO_SCHED_MEMO);
+   const bool memo_check = memo && sgx_debug2(s->c, SGX_DBG2_SCHED_CHECK);
+   blake3_hash memo_key;
+   unsigned *memo_order = NULL;
+   bool memo_hit = false;
+
+   if (memo) {
+      s2_sched_memo_key(s, arr, n, s2_sched_budget(s), memo_key);
+      memo_order = ralloc_array(s->c, unsigned, n);
+      memo_hit = s2_sched_memo_get(memo_key, n, memo_order);
+      if (memo_hit && !memo_check) {
+         list_inithead(&s->ins);
+         for (k = 0; k < n; k++)
+            list_addtail(&arr[memo_order[k]]->link, &s->ins);
+         return;
+      }
+   }
 
    struct s2_eval e;
    s2_eval_init(&e, s, arr, n);
@@ -9019,6 +9156,16 @@ s2_schedule(struct s2_ctx *s)
       const unsigned top_late = s2_order_top(s, late, n);
       if (top_late < s2_order_top(s, warr, n))
          memcpy(warr, late, sizeof(*late) * n);
+   }
+   if (memo) {
+      for (k = 0; k < n; k++)
+         work[k] = s2_sched_ptr_index(map, n, warr[k]);
+      if (memo_hit) {
+         if (memcmp(work, memo_order, sizeof(*work) * n))
+            fprintf(stderr, "sgx: schedcheck: a remembered order of %u words is not the one made\n", n);
+      } else {
+         s2_sched_memo_put(memo_key, n, work);
+      }
    }
    list_inithead(&s->ins);
    for (k = 0; k < n; k++)

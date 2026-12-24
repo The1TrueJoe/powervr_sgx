@@ -571,6 +571,12 @@ enum sgx_debug2 {
    /* USSE2: sin and cos lowered before the optimization loop, as on the other cores, not after
     * it (sgx2_sincos_late) */
    SGX_DBG2_SINCOS_EARLY = BITFIELD64_BIT(41),
+   /* USSE2: every program scheduled, none given the order remembered for the same words
+    * (s2_sched_memo_key) */
+   SGX_DBG2_NO_SCHED_MEMO = BITFIELD64_BIT(42),
+   /* USSE2: a program with a remembered order is scheduled anyway, and a remembered order that
+    * is not the one made is printed */
+   SGX_DBG2_SCHED_CHECK = BITFIELD64_BIT(43),
 };
 
 static inline bool
