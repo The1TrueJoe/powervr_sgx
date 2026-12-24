@@ -34,6 +34,11 @@
  *   vcount N            optional, with vs: N vertices (a multiple of 3), the
  *                       test's triangle drawn N / 3 times
  *   dump N              optional: print the buffer's first N dwords
+ *   vdm N OR [AND]      optional: the test draw's VDM index-list word N
+ *                       (0-5, STATE.md "VDM draw") as (w & AND) | OR, hex;
+ *                       AND defaults to ffffffff (docs/GL3.md "GL 3.2")
+ *   doutu N OR          optional: its vertex task's DOUTU word N (0, 1) ORed
+ *                       with OR, hex
  *   eot limm r0, #RT    optional: the frame's end-of-tile program instead of
  *   eot raw HI LO       the target's (docs/GL3.md, test H1), the same text;
  *                       RT and RT2 in it are the two render targets'
@@ -178,8 +183,8 @@ run(struct sgxws_ctx *c, struct sgxws_rt *rt, struct sgxws_target *t,
     const char *name, char lines[][160], unsigned n, char eot[][160],
     unsigned n_eot, char vsl[][160], unsigned n_vs, unsigned vcount,
     unsigned n_dump, const uint32_t *init, unsigned n_init, int has_texel,
-    uint32_t texel, const uint32_t *pixels, uint32_t w, uint32_t h,
-    uint32_t stride)
+    uint32_t texel, const struct sgxws_hwt_vdm *poke, const uint32_t *pixels,
+    uint32_t w, uint32_t h, uint32_t stride)
 {
    static uint32_t xyi[MAX_VERTS * 3];
    uint32_t vsw[2 * MAX_VS_INSTS], n_vsw = 0, nreloc = 0;
@@ -274,7 +279,12 @@ run(struct sgxws_ctx *c, struct sgxws_rt *rt, struct sgxws_target *t,
       sgxws_use_bo(c, rt2, true);
    sgxws_use_bo(c, buf, true);
    sgxws_use_bo(c, tex, false);
-   if (sgxws_draw(c, &d))
+   struct sgxws_hwt_vdm pk = *poke;
+   pk.vs = vs.code;
+   sgxws_hwt_vdm(c, &pk);
+   e = sgxws_draw(c, &d);
+   sgxws_hwt_vdm(c, NULL);
+   if (e)
       return 1;
    e = sgxws_flush(c, 2000);
    sgxws_hwt_eot(c, NULL, 0);
@@ -365,6 +375,9 @@ main(int argc, char **argv)
    uint32_t init[BUF_DWORDS], texel = 0;
    unsigned n = 0, n_eot = 0, n_init = 0;
    int has_texel = 0;
+   struct sgxws_hwt_vdm poke;
+   memset(&poke, 0, sizeof(poke));
+   memset(poke.and_mask, 0xff, sizeof(poke.and_mask));
    int status = 0;
    while (fgets(ln, sizeof(ln), f)) {
       ln[strcspn(ln, "\r\n")] = 0;
@@ -376,9 +389,21 @@ main(int argc, char **argv)
          n = n_eot = n_init = n_vs = n_dump = 0;
          vcount = 3;
          has_texel = 0;
+         memset(&poke, 0, sizeof(poke));
+         memset(poke.and_mask, 0xff, sizeof(poke.and_mask));
       } else if (!strncmp(s, "vs ", 3)) {
          if (n_vs < ARRAY_SIZE(vsl))
             snprintf(vsl[n_vs++], sizeof(vsl[0]), "%s", s + 3);
+      } else if (!strncmp(s, "vdm ", 4)) {
+         unsigned k, o, a = ~0u;
+         if (sscanf(s + 4, "%u %x %x", &k, &o, &a) >= 2 && k < 6) {
+            poke.or_mask[k] = o;
+            poke.and_mask[k] = a;
+         }
+      } else if (!strncmp(s, "doutu ", 6)) {
+         unsigned k, o;
+         if (sscanf(s + 6, "%u %x", &k, &o) == 2 && k < 2)
+            poke.doutu_or[k] = o;
       } else if (!strncmp(s, "vcount ", 7)) {
          vcount = strtoul(s + 7, NULL, 0);
       } else if (!strncmp(s, "dump ", 5)) {
@@ -405,7 +430,7 @@ main(int argc, char **argv)
       } else if (!strcmp(s, "end")) {
          if (run(c, rt, &t, &buf, &tex, &color2, name, lines, n, eot, n_eot,
                  vsl, n_vs, vcount, n_dump, init, n_init, has_texel, texel,
-                 color.map, w, h, stride)) {
+                 &poke, color.map, w, h, stride)) {
             status = 1;
             break;
          }

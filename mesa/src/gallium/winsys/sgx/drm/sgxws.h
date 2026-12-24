@@ -565,6 +565,17 @@ void sgxws_zls_nostore(struct sgxws_ctx *c, bool on);
 #define SGXWS_EOT_OVERRIDE_WORDS 64
 void sgxws_hwt_eot(struct sgxws_ctx *c, const uint32_t *words, unsigned n);
 
+/* Hardware tests only (sgx_hwt): every draw whose vertex program is at vs
+ * gets its six VDM index-list words (STATE.md "VDM draw") as (w & and_mask)
+ * | or_mask, and its vertex task's DOUTU words 0 and 1 ORed with doutu_or;
+ * NULL stops it. */
+struct sgxws_hwt_vdm {
+   uint32_t vs;
+   uint32_t and_mask[6], or_mask[6];
+   uint32_t doutu_or[2];
+};
+void sgxws_hwt_vdm(struct sgxws_ctx *c, const struct sgxws_hwt_vdm *poke);
+
 /* a shared buffer the frame being recorded reads (a texture) or writes */
 void sgxws_use_bo(struct sgxws_ctx *c, const struct sgxws_bo *bo, bool write);
 /* whether the frame's list has room for these buffers as well (every shared
