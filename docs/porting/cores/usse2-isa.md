@@ -599,7 +599,7 @@ bit 19. Every back-edge lands exactly on the loop head: `ffor2/4/8` br@9 -7 → 
 fadd); `fbrk` br@11 -9 → 2 (the test); `fwhile` br@13 -7 → 6 (the fadd); `fwhile_f`
 br@11 -7 → 4 (the fadd). Forward targets land on the instruction past the end — `fbrk`
 br@3 +9 → 12 of a 12-instruction program; `fwhile` br@3 +11 → 14 of 14; `fnest3` br@11
-+21 → 32 of 32 — or on the last instruction itself, `fwhile_f` br@1 +12 → 13, the colour
++21 → 32 of 32 — or on the last instruction itself, `fwhile_f` br@1 +12 → 13, the color
 pack. "Past the end" is the compiler's exit for a loop whose result is already in its
 destination register; `fwhile_f`'s zero-trip branch instead lands ON the pack, so past
 the end is not the only forward target. A 32-bit-word reading is ruled out: the odd
@@ -625,7 +625,7 @@ with the inverted condition, then a nop placeholder:
 | `if (a.x == b.y) discard` | ne | 0, 2, 1 | 2 |
 | `if (u.x > 0.5) discard` | le | 1, 1, 0 | 14 |
 
-Then `00000000 f8000140` (nop, h18 clear, h8 set) at index 1, then the colour computation
+Then `00000000 f8000140` (nop, h18 clear, h8 set) at index 1, then the color computation
 and pack. No instruction in the compiled program kills a pixel. On the SGX545 the
 draw-time builder replaces the discard nop with `atst8` predicated on p1 and splits the
 program into two phases (ISA.md); the same division of labour is the natural reading
@@ -1585,7 +1585,7 @@ test.
 
 **h7-17 and l19-20 are otherwise not decoded.** The rest of h7-17 (h9, h10, h11, h14, h16,
 h17) and l19-20 vary across the corpus, but no family here moved them on their own: h16 and
-h17 come with a constant addend, where the compiler materialises the constant in a register
+h17 come with a constant addend, where the compiler materializes the constant in a register
 and the number fields move with it, and l19-20 was never varied. h23 is set in every fma word
 and never cleared, so it stays unnamed. The probes `ctl_base.txt` and `l1920.txt` bound the
 last two. **open**, hardware pending.
@@ -1683,8 +1683,8 @@ word h16-31 = 00080000 (`...f9200800`) where the same read moved straight to
 bits, only using it does (a read times `vec4(1.0)`, which folds away, keeps them 0).
 The bits are in the `wdf`'s high word, not in the sample's (the 0x1c word is
 `e0000000 e001c484` and is the same before and after), so they are the wait's control
-and not a field of the sample itself. The table in "0x08: conversions and the colour
-pack" reads a varying arriving as U8 to the colour output the same way: a `highp`
+and not a field of the sample itself. The table in "0x08: conversions and the color
+pack" reads a varying arriving as U8 to the color output the same way: a `highp`
 `gl_FragColor = v` ends in a pack that converts float to unorm, `mediump` and `lowp`
 give one other word, and no instruction pre-converts the varying. So a float result
 out of `texture2D` (any precision: a highp, mediump and lowp `texture2D(s, v)` all
@@ -1736,7 +1736,7 @@ compiler's words; a copy to a mediump *or* lowp temporary gives the fma a source
 that format, and the fma taking it is class 0x08 rather than the float 0x00-0x01.
 Without a copy the texel reaches the fma as the `movi` writes it, and nothing in the
 fma or the `movi` then says which format that is. That it is f32 is a reading of the
-sample's behaviour (the paragraph above): **probable**. That the texel's lanes in the
+sample's behavior (the paragraph above): **probable**. That the texel's lanes in the
 `movi` are U8 is its text in the census move (`dest` four U8, `src` four U8, from
 docs/ISA.md); **probable**, since this run never read the lanes.
 
@@ -1792,13 +1792,13 @@ folder as `OUTDIR`).
 1. A fragment shader at mediump or lowp does F16 arithmetic in **class 0x02**, **two
    lanes per word**, and a full-vec4 op is one 0x02 word. `texture2D(s, v) * u` from a
    mediump varying and a mediump sampler is `e0040140 10a44786`: one word, then the
-   colour pack.
+   color pack.
 2. **There is no F16-to-F32 conversion word.** A highp use of a texel or a mediump
    varying is a class 0x08 `movi` (the move the page reads as a copy) plus the
    ordinary F32 class 0x01 op.
 3. **There is no F16 add or F16 fma word.** An F16 add is the 0x02 word with l12 = 1;
    a fused multiply-add over a texel (`texture2D(s,v) * u + u`) is F32, class 0x00.
-4. The F16 **move to the colour output** is the ordinary class-0x08 pack
+4. The F16 **move to the color output** is the ordinary class-0x08 pack
    (`a0040000 40810a3e` for a one-lane F16 value), the same word the F32 path ends in;
    nothing extra packs the pair. So the compiler never converts: it either writes the
    texel/varying straight out (`gl_FragColor = v`, main 0 and 1 word) or stays in F16
@@ -1888,7 +1888,7 @@ the half each lane reads.
 
 **Open.** The per-lane samples (`texture2D(s, v).r * u.a`) run in the compiler's
 "slow" kernel with one lane per word, and nothing above pins their form. The pair
-numbers and the operand banks of the four-lane form were never swept. The colour
+numbers and the operand banks of the four-lane form were never swept. The color
 pack's exact reading of an F16 source is not settled either. So for our compiler, path
 (A) is the one this corner supports.
 
@@ -1930,7 +1930,7 @@ programs differ. In the spec-side workspace (`floor(a0) * a1 * a2` against `ceil
 `ceil` adds a multiply before the shared rounding word that negates the input
 (`9f040001 08a51fa4`, negprod = 1), and the multiply after it has the opposite negate to
 `floor`'s (`8f0400bc 08a44f84` negprod = 0, against floor's `0f040f3d 08a44fa4` negprod = 1).
-So `ceil(x)` is compiled as `-floor(-x)`, with the negates folded into the neighbouring
+So `ceil(x)` is compiled as `-floor(-x)`, with the negates folded into the neighboring
 words. The rounding word itself (`4f00203c 08824f80`) is a floor. That `fract`'s word
 differs from it only in operand bits fits fract = x - floor(x) folded into one word, or a
 separate fract variant. Which one is still open. The text below compares only the one
@@ -2024,7 +2024,7 @@ Three readings agree, and none of them leaves a bit unexplained that could be a 
 **The rewrite is the decisive one, and it was read again here.** `-u 13:17`
 (`FRC` to `RND`) in the multiply frame turns `fract`'s word into `floor`'s and
 `ceil`'s byte for byte (`4f00203c 08824f80`), with the program's length unchanged at
-five words and the neighbouring words' positions unaltered. A mode bit cannot do
+five words and the neighboring words' positions unaltered. A mode bit cannot do
 that: rewriting the opcode the compiler *asked for* cannot reach a bit the hardware
 word uses to pick a mode, unless the compiler's choice is what fills those bits.
 `-u 14:13` (`FLR` to `FRC`) goes the other way and gives `floor` the `fract` word
@@ -2848,7 +2848,7 @@ read off the compiler's words, from fieldmaps whose runs printed no `warn:`.
 - **Whole-value, not per-component.** `vec4(p.x < q.x ? r.x : t.x, …)` compiles to a
   testmask, a copy, then the store: no component select instruction exists here.
 - **Fragment stage: a predicated store.** `gl_FragColor = a.x < b.x ? c : u` is a test
-  (0x09), the pack, and one class 0x0a word (`e0000500 5581000a`). The colour output
+  (0x09), the pack, and one class 0x0a word (`e0000500 5581000a`). The color output
   has no register a select could write.
 
 **Hardware probes (small `o0` programs) for the open parts**
@@ -2864,7 +2864,7 @@ the testmasks there are these selects; no test (0x09) is emitted for a `?:`, and
 predicate appears only in the fold above. The fragment form is a predicated store (a
 test, the pack, a class 0x0a word).
 
-### 0x08: conversions and the colour pack (C 2026-12-14)
+### 0x08: conversions and the color pack (C 2026-12-14)
 
 **On hardware (C 2026-12-14).** The compiler's pack word for `gl_FragColor = a.xyzw`
 (`a01d8002 40800c3e`), with the destination bank h0-1 set to 1 (o) and the source banks l29
@@ -2875,7 +2875,7 @@ float classes. **confirmed** for the conversion and the lane order. Left as emit
 read pa0 = 1.0 and pa1 = 0.5 into bytes 0 and 1. Bytes 2 and 3 read 0xff, because pa2 and pa3 lie
 outside the probe's register window. That fits l29/l31 being source bank bits (**probable**). The
 compiler's word has h0-1 = 2. In a real fragment program the pack's destination is not o0, and
-where the colour goes on its way to the PBE is open.
+where the color goes on its way to the PBE is open.
 
 **The pack's sources (C 2026-12-14, probable).** The class 0x08 move that feeds the dot
 products reads its x,y lanes from the pair numbered in l8-13 (bank l30-31) and its z,w
@@ -2886,7 +2886,7 @@ broadcast packs clear l1 because they need no z,w pair, not as a flag. One hardw
 only, so **probable**.
 
 Class 0x08 is where a fragment shader ends: `gl_FragColor = <anything>` is one word of
-this class, and the page's earlier note that a colour write is "class 0x08 too" holds. A
+this class, and the page's earlier note that a color write is "class 0x08 too" holds. A
 vertex shader never produces one of these words in the shaders tried here. The pack is the
 last word of a fragment program; when the value takes an operation first, the operation's
 words come before it and the pack word keeps its shape (`201dbc00 40810c3e` for
@@ -2926,7 +2926,7 @@ lane. `mf_sw8` (shaders `sw_wxyz`, `sw_wzyx`, `sw_xxyz`, `sw_xyzw`, `sw_xyzx`, `
 component for all four lanes (`xxxx`, `yyyy`, `zzzz`, `wwww`) do not follow that reading:
 they set **h16** and clear **l1**, where every swizzle that repeats no lane sets l1 and
 clears h16. The split is exact over all twelve (`h16 = 1` for exactly the four broadcasts),
-so the compiler recognises a broadcast and encodes it differently rather than filling the
+so the compiler recognizes a broadcast and encodes it differently rather than filling the
 same four selects with one value. Whether h16 is a broadcast flag or the pack's conversion
 indicator is **open**; what is **confirmed** is that l1 and h16 move together and only on
 that set.
@@ -3007,7 +3007,7 @@ how the sample is executed there is open. Projective reads carry **no projective
 bit**: the compiler divides the coordinate first (an `rcp` word among the float
 classes) and then emits the same plain 2D smp word, exactly as docs/ISA.md records
 for the SGX545. The `samplerCube` read sets dim (h10-11) to 2 and its coordinate is
-normalised into the internal register i0 (r124) by the movi and dot words before it —
+normalized into the internal register i0 (r124) by the movi and dot words before it —
 the same home the SGX545's projective templates use.
 
 **The base word.** `e0000000 e0010484`, the dependent 2D read at highp, is the compiler's
@@ -3054,7 +3054,7 @@ a four-value run:
 - **dim, h10-11**: 1 for texture2D and texture2DProj, 2 for textureCube — the SGX545's
   values (0 1D, 1 2D, 2 3D/cube). The cube word also moves its coordinate to r124.
   The 2D-against-cube run warns on program length (the cube coordinate needs its
-  normalising words), so the reading comes from the words, not the run.
+  normalizing words), so the reading comes from the words, not the run.
 - **the coordinate, l14-20 with bank h2 and h18**: the number counts **pairs** of
   32-bit registers, the fma's convention, not ISA.md's "first register". Four shaders
   agree: the swizzle `a.zw` of a varying at pa0-pa3 reads pair 1; the attribute q.xy
@@ -3246,7 +3246,7 @@ on the next use's dependency.
 
 **Still needs a hardware probe:** the mask values other than 0 and 0xc (is 0xc a GPR
 read format?); a dependent word whose state is at pair 5 with the four words there
-(sa10-13), read back through a texel whose colour names each word; the vertex bias
+(sa10-13), read back through a texel whose color names each word; the vertex bias
 form (needs the extension or another compiler); and whether two reads to pair 0 and
 pair 2 hardware honours the second pair the same way.
 
@@ -3261,7 +3261,7 @@ destination, pair 0). Their value is negative: the varying's identity and the
 sampler's number do not reach the word.
 
 **The probe, prepared, not run** (the spec-side workspace): the base word
-as the `--copy` round's pixel task, with the coordinate at the texture's centre and
+as the `--copy` round's pixel task, with the coordinate at the texture's center and
 the texel read back through o0. It needs the harness to put the bound texture's four
 state words in sa0-sa3 first — the compiler's word only names sa0, and on the real
 path the driver's finalizer fills it — which the file's comments spell out. On the
@@ -3347,7 +3347,7 @@ compiler word carries more than its name.
 - **explicit lod:** `smp.2d.lod pa0, pa0, sa0, sa10 [h12_15=0xc]` -> `f0000005 e000c684`, lod 2; the compiler's vertex word `f0008005 e080c604` has the same lod and skipinv.
 - **cube:** `smp.2d pa0, r124, sa0 [h12_15=0xc]` -> `e00f8000 e001c480`, dim 2; the compiler's `e01f0000 e001c800` differs only in h18 (the gaps).
 - **a dependent chain:** `smp.2d pa0, pa0, sa0`, `wdf`, `smp.2d pa0, pa0, sa2 [drc=1]`, `wdf [drc=1]`; the compiler's `e001c404`, `f9200000`, `e0010481`, `f9200001` (`probe/seq_chain.asm`) have drc 0 then 1 like this.
-- **the probe as a task** (`probe/seq_rd.asm`): `nop [nosched]`, the read, `wdf`, `fa440700` (the stock task's own word between sample and output), `or o0, pa0, #0 [rpt=3 skipinv]`, `nop [end]` -- `f8000940`, `e0010484`, `f9200000`, `fa440700`, `50812009`, `f8040140`. The harness sets pa0-pa1 to the texture's centre and puts the four state words at sa0-sa3 before the task runs.
+- **the probe as a task** (`probe/seq_rd.asm`): `nop [nosched]`, the read, `wdf`, `fa440700` (the stock task's own word between sample and output), `or o0, pa0, #0 [rpt=3 skipinv]`, `nop [end]` -- `f8000940`, `e0010484`, `f9200000`, `fa440700`, `50812009`, `f8040140`. The harness sets pa0-pa1 to the texture's center and puts the four state words at sa0-sa3 before the task runs.
 
 **Assembler gaps found (in `sgx2-asm`, not worked around).** Each line below is its own one-line source (kept in the spec-side workspace):
 - the smp state slot checks a pair number as a register: `smp.2d.bias pa0, pa0, sa5, sa10` and `smp.2d.bias pa0, pa0, sa0, sa5` both fail ("r5 is odd"), and `smp.2d pa0, sa5, pa0` too. With `sa0`/`sa10`, `smp.2d.bias pa0, pa0, sa0, sa5` writes the compiler's `f0000005 e0000584` (S1E 0, S2E 0, lod 1), and `smp.2d.bias pa0, pa0, sa0, sa10` fails on the lod source instead. So the bias with its uniform at sa pair 5 has no spelling whose state and source are both the compiler's: `f0000005 e000c584` (h16 set) at best.
@@ -3513,7 +3513,7 @@ with `SGX_DEP_TEXF32=1` (the `wdf` with h19 set, as the stock compiler writes be
 an arithmetic use) k=0..3 are word for word the runs without it, in all three formats.
 So no float channels appear in pa+0..pa+3. A program that reads the texel as four
 F32 registers from the destination reads the coordinate and stale registers, which is
-the alternate-row striping and wrong colours of every arithmetic dependent read. The
+the alternate-row striping and wrong colors of every arithmetic dependent read. The
 texel needs an unpack from the one U8 register (or a return-format state bit, as T3's
 F16 bit does for the PDS's samples; untried on smp).
 
@@ -3537,7 +3537,7 @@ pa(2N), not pa(N), for any destination above pa0. The cube's 3-component directi
 from the named register works on hardware once the texel lands.
 
 **Bias with mipmaps.** The bias runs read hashed level data, not solid levels: the
-test's solid-colour fill applies only inside its ETC1 branch, so `bias=B` cannot yet
+test's solid-color fill applies only inside its ETC1 branch, so `bias=B` cannot yet
 tell levels apart. Rerun after DN is fixed and the fill is moved.
 
 ### 0x1c on hardware: the return format (C 2026-12-18)
@@ -3571,7 +3571,7 @@ it is (`SGX_DEP_RAW=k`). Runs: `jgap` p1-p11, 2026-12-18.
 - **A cube's F32 return** (**hardware**, 2026-12-20) is right for half-float cubes in a pixel
   program: 21 of 21 dEQP-GLES2 cases.
 - **The wrap fields choose how a cube filters across its edges** (**hardware**, 2026-12-20, the
-  pictures of dEQP-GLES2 vertex.texturecubelod, LINEAR): with REPEAT the neighbouring faces' colours
+  pictures of dEQP-GLES2 vertex.texturecubelod, LINEAR): with REPEAT the neighboring faces' colors
   are blended in, so the filter is seamless, as ES3 asks; with clamp (`SGX_DEP_T0=07f81490`) it stays
   within the face. ES2 without seamless cubes repeats within the face, which neither does, and at the
   smallest levels, all edge, the case fails for it: a difference of 51.6 with REPEAT and 6.7 with
@@ -3609,7 +3609,7 @@ No run faulted, timed out or reset (timeouts=0 resets=0 faults=0 lost=0).
   `SGX_COMPILER_DEBUG2=nodephwwrap`, which takes the fraction or folds the coordinate in the
   program as before). With linear filtering and repeat, the caustics read of sm_jelly (a
   256 x 256 texture, its coordinate up to a few periods from 0) read the same CHECK pixels at
-  800x600 and one step closer to the stock driver's at 2048x1536 (the centre's red 59 to 60,
+  800x600 and one step closer to the stock driver's at 2048x1536 (the center's red 59 to 60,
   stock's value), and the 3D phase lost 7.5 ms (sgx544-a31.md, "The jellyfish 3D phase: texture
   layout, wrap and the dependent read").
 
@@ -3778,7 +3778,7 @@ giving 0-1 floats is the likely answer (G), not yet run.**
 - **The forms.** The stock jellyfish's four-lane words are all class 0x03, all writing the
   internal registers (DN pair 61):
   - vAmbient + vDiffuse and the + caustics.rgb are width (h20-22) **2**;
-  - the multiply by the colour map is width **6**.
+  - the multiply by the color map is width **6**.
 
   The program's one-lane words use the same forms: the alpha's add is width 2, the pow's
   multiply after the `flog2` is width 6. So width 2 is the add, width 6 the multiply. Neither
@@ -3973,17 +3973,17 @@ direct fieldmap for l22/l26/l27, and the full lane table of the five-bit pattern
 
 ### Class 0x03 widths 2 and 6 on the tablet (C 2026-12-19, hardware)
 
-sm_jelly at 2048x1536 (run `jg2`, res-f and a5) with its colour sums in
+sm_jelly at 2048x1536 (run `jg2`, res-f and a5) with its color sums in
 the internal registers (`SGX_COMPILER_DEBUG2=iregskeep`), then with its sum of the texel as a width-2
-word and the multiply by the colour map as a width-6 word, over xyz (`iregskeep,c03four`):
+word and the multiply by the color map as a width-6 word, over xyz (`iregskeep,c03four`):
 
-| form | words | 3D ms | centre pixel |
+| form | words | 3D ms | center pixel |
 |---|---|---|---|
 | pair words (default) | 17 | 43.35 | 60,28,24,186 |
 | class 0x01 four-lane, three words | 18 | 49.98 | 60,28,24,186 |
 | widths 2 and 6, and one class 0x01 four-lane | 19 | 51.10 | **10,28,78,186** |
 
-The corner and quarter pixels (the background, no dependent read) matched; the centre, where
+The corner and quarter pixels (the background, no dependent read) matched; the center, where
 the jellyfish is drawn, came out wrong. The words were `fadd4 r122, r4.p29, i0.p4`, `fmul4
 r120, pa12.p29, i1.p4`, each with h9_10 = 1 (xyz). Code 29 on
 A (our reading: z y x w) and the destination's lanes are the first suspects; the decode here
@@ -4176,7 +4176,7 @@ words is unchanged. Everything below is `oracle`.
   section.
 - **No core or revision selector in the options.** The harness passes the same
   Uniflex/usc option blocks to both compilers (the 0x328-byte block for the listing
-  compiler, the 0xac-byte initialisation block), and the field that could pick a
+  compiler, the 0xac-byte initialization block), and the field that could pick a
   core is not exercised by either. The single-word shaders agreeing exactly, which
   include the multiply-add and vector-move encodings, says the 1.17 compiler emits
   for the same core as 1.9 when the shader is simple enough for the schedule not to
@@ -4190,10 +4190,10 @@ words is unchanged. Everything below is `oracle`.
   `GL_EXT_shader_framebuffer_fetch` on a vertex shader, `#version 300`/`310` and
   the rest of the rejected list are still rejected with the same first error.
   **confirmed** — every name in the test compiled or failed the same way.
-- **One colour output.** `gl_FragData` is still an array of size one:
+- **One color output.** `gl_FragData` is still an array of size one:
   `gl_FragData[1] = a`, `[0]+[1]` and `[0..3]` all fail with "Array index '1' out
   of bounds. Array size is 1", and `gl_FragData[0] = a` gives the same one class
-  0x08 word as `gl_FragColor = a` — one colour output, no extra pack or emit word,
+  0x08 word as `gl_FragColor = a` — one color output, no extra pack or emit word,
   no second program. **confirmed** — the same three shapes as under 1.9.
 - **Framebuffer fetch does not reach the words.** `GL_EXT_shader_framebuffer_fetch`
   is accepted and `gl_LastFragData` is declared as one array of vec4, but only on
@@ -4203,7 +4203,7 @@ words is unchanged. Everything below is `oracle`.
   result is not a fetch instruction: `a` alone is one class 0x08 word (move), the
   same shader with `gl_LastFragData[0]` has two words, and with
   `gl_LastFragData[0] + a` four — classes 0x1f, 0x08, 0x01, 0x08 against 0x08
-  alone (0x1f is the special class; 0x08 the conversion/pack class the colour
+  alone (0x1f is the special class; 0x08 the conversion/pack class the color
   output always is). So the value
   reads as an ordinary varying-like input and the compiler does not mark the
   shader as wanting the previous fragment, or this build has no framebuffer for it.
@@ -4285,14 +4285,14 @@ Every other name tried fails on the name: `GL_EXT_draw_buffers`,
 `GL_IMG_draw_buffers` as a control). A name that is not an extension at all
 (`GL_OES_nonsense_not_real`) fails the same way, so the check is a plain table lookup.
 
-### One colour output
+### One color output
 
 `GL_EXT_draw_buffers` is rejected by name, but `gl_FragData` is declared anyway, as an
 array of **one** element. `gl_FragData[0] = a` compiles to the **same words** as
 `gl_FragColor = a` — one class 0x08 word — and the two program images come out
 byte-identical. `gl_FragData[1]`, alone and with `[0]` and `[2]`-`[3]` beside it, fails with
 "Array index '1' out of bounds. Array size is 1". So from the compiler's side the core has
-**one colour output**: no second pack or emit word, no second program, and no way to ask
+**one color output**: no second pack or emit word, no second program, and no way to ask
 for more. The program header was not compared across output counts, because there is no
 second count to compare; the one comparison available (index 0 against `gl_FragColor`)
 shows no difference in it either. **confirmed** — `gl_FragData[0]` and `gl_FragColor`
@@ -4583,7 +4583,7 @@ from a varying: flags 4 (plain iteration), sampler 0. The fields vary as follows
 - `gl_FragColor = vec4(gl_PointCoord, 0.0, 1.0)`, under a highp, mediump or lowp
   precision statement (all three give the same words): iterator 1, components 2,
   format 1 (F32), registers 2; header PA count 2. The main program reads pa pair 0:
-  its float word (class 0x01) has source bank pa at pair 0, and the colour pack then
+  its float word (class 0x01) has source bank pa at pair 0, and the color pack then
   reads the internal register that word wrote. The same shader with
   `gl_PointCoord.x` or `.y` gives iterator 1 and one register; `gl_PointCoord * 2.0`,
   a lowp local, or `vec4(gl_PointCoord, vec2(0.5))` gives components 2, format 2

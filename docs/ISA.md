@@ -2887,7 +2887,7 @@ The word is 64 bits, stored low word first, with the class in h27-31 (corpus). P
 | 0x05 | moves | the if-converted select | re-encoded | hardware for the mask register and its numbering (§"0x05: select"); the rewritten form is open |
 | 0x06 | fmad16 | scalar functions | decodes, meaning re-read | oracle |
 | 0x07 | efo | vector moves and the vertex `?:` select | re-encoded | oracle (§"0x07: vector moves", §"0x07: the `?:` select") |
-| 0x08 | pck | conversions, lane renames and the colour pack (float to 8-bit unorm) | re-encoded | hardware for the pack's conversion and lane order (§"0x08: conversions and the colour pack") |
+| 0x08 | pck | conversions, lane renames and the color pack (float to 8-bit unorm) | re-encoded | hardware for the pack's conversion and lane order (§"0x08: conversions and the color pack") |
 | 0x09, 0x0f | test, testmask | compares | SGX545's | usse1-fit; hardware for the predicate write, `(p0)` guards and register numbering |
 | 0x0a-0x0d | bitwise | the bitwise ops; `or d, s, #0` is the scalar move | SGX545's, with h12-15 a repeat count | usse1-fit; hardware for the immediate forms |
 | 0x10-0x12, 0x18, 0x19 | sop2, sop3, sopwm, dot3/4, fpma | lowp (C10) math | SGX545's | usse1-fit (§"The lowp classes") |
