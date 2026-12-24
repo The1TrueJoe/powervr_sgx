@@ -4832,12 +4832,13 @@ add_halfz_clip_plane(nir_shader *nir)
  * the divide, z * scale + w * translate (the viewport's, SGX_K_DCLAMP), and
  * w; the fragment program writes their quotient clamped to the depth range
  * as gl_FragDepth (lower_dclamp_fs).  A vec2 varying of its own, matched by
- * name */
+ * name, only for a fragment variant that writes it (a depth buffer bound):
+ * without one, z kept inside is all the clamp changes */
 #define SGX_DCLAMP_NAME "sgx_dclamp"
 #define SGX_DCLAMP_SLOT (VARYING_SLOT_VAR0 + 31)
 
 static void
-lower_dclamp_vs(nir_shader *nir)
+lower_dclamp_vs(nir_shader *nir, bool varying)
 {
    nir_function_impl *impl = nir_shader_get_entrypoint(nir);
    nir_variable *dv = NULL;
@@ -4859,7 +4860,7 @@ lower_dclamp_vs(nir_shader *nir)
              st->src[1].ssa->bit_size != 32 ||
              (nir_intrinsic_write_mask(st) & 0xf) != 0xf)
             continue;
-         if (!dv) {
+         if (varying && !dv) {
             dv = nir_variable_create(nir, nir_var_shader_out,
                                      glsl_vec_type(2), SGX_DCLAMP_NAME);
             dv->data.location = SGX_DCLAMP_SLOT;
@@ -4869,17 +4870,17 @@ lower_dclamp_vs(nir_shader *nir)
          nir_builder b = nir_builder_at(nir_before_instr(instr));
          nir_def *pos = st->src[1].ssa;
          nir_def *z = nir_channel(&b, pos, 2), *w = nir_channel(&b, pos, 3);
-         nir_def *k = nir_load_uniform(&b, 2, 32, nir_imm_int(&b, 0),
-                                       .base = SGX_K_DCLAMP, .range = 2,
-                                       .dest_type = nir_type_float32);
          nir_def *zc = nir_fmin(&b, nir_fmax(&b, z, nir_fneg(&b, w)), w);
 
-         nir_store_var(&b, dv,
-                       nir_vec2(&b,
-                                nir_ffma(&b, z, nir_channel(&b, k, 0),
-                                         nir_fmul(&b, w, nir_channel(&b, k, 1))),
-                                w),
-                       0x3);
+         if (dv) {
+            nir_def *k = nir_load_uniform(&b, 2, 32, nir_imm_int(&b, 0),
+                                          .base = SGX_K_DCLAMP, .range = 2,
+                                          .dest_type = nir_type_float32);
+            nir_def *d = nir_ffma(&b, z, nir_channel(&b, k, 0),
+                                  nir_fmul(&b, w, nir_channel(&b, k, 1)));
+
+            nir_store_var(&b, dv, nir_vec2(&b, d, w), 0x3);
+         }
          nir_src_rewrite(&st->src[1],
                          nir_vec4(&b, nir_channel(&b, pos, 0),
                                   nir_channel(&b, pos, 1), zc, w));
@@ -7055,7 +7056,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    /* ARB_depth_clamp: the depth through a varying of its own */
    if (so->dclamp) {
       if (vertex)
-         lower_dclamp_vs(nir);
+         lower_dclamp_vs(nir, so->dclamp == 2);
       else
          lower_dclamp_fs(nir);
    }
@@ -8619,8 +8620,12 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
                  ctx->base.screen->shader_caps[MESA_SHADER_VERTEX].integers,
                  ctx->vs_views, ctx->vs_samplers, &k);
 
-   /* (the fragment variant's depth clamp: its varying, lower_dclamp_vs) */
-   bool dclamp = fs && fs->dclamp;
+   /* the depth clamp: z kept inside, and the fragment variant's varying
+    * (lower_dclamp_vs) */
+   uint8_t dclamp =
+      !ctx->rasterizer || ctx->rasterizer->base.depth_clip_near ? 0
+      : fs && fs->dclamp                                         ? 2
+                                                                 : 1;
 
    if (!vtx_fmt)
       vtx_fmt = f32x4;
@@ -8709,8 +8714,12 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
    /* the sample coverage's dither (sgx_draw_vbo): only a draw that needs it
     * compiles this variant */
    bool cov = ctx->cov_need && !lines;
-   /* ARB_depth_clamp: the depth written clamped (lower_dclamp_fs) */
-   bool dclamp = ctx->rasterizer && !ctx->rasterizer->base.depth_clip_near;
+   /* ARB_depth_clamp: the depth written clamped (lower_dclamp_fs), where a
+    * depth buffer sees it (st's PBO draws clamp, into color alone) */
+   bool dclamp = ctx->rasterizer && !ctx->rasterizer->base.depth_clip_near &&
+                 ctx->framebuffer.zsbuf.texture &&
+                 util_format_has_depth(
+                    util_format_description(ctx->framebuffer.zsbuf.format));
    /* st's fixed color programs send a vec4 float to the builtin fragment
     * program; PBE 3 needs the packed word, so even they take a variant.
     * (a host-tiled core renders no RGB565: sgx_resource_target) */

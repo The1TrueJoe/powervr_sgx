@@ -341,10 +341,10 @@ struct sgx_pipe_shader {
    /* vertex: compiled for a [0,1] clip depth (rasterizer.clip_halfz), with
     * z >= 0 as a user clip plane of its own (add_halfz_clip_plane) */
    bool clip_halfz;
-   /* ARB_depth_clamp: a fragment variant writes its depth clamped to the
-    * range, from a vertex variant that keeps z inside the clip volume
-    * (lower_dclamp_vs/_fs); a vertex one has it from its fragment one */
-   bool dclamp;
+   /* ARB_depth_clamp (lower_dclamp_vs/_fs): a vertex variant keeps z inside
+    * the clip volume (1), and hands its fragment variant the depth (2); a
+    * fragment variant (1, with a depth buffer) writes it clamped */
+   uint8_t dclamp;
    /* fragment: the same decoding what the samplers in its mask sample as
     * sRGB, and swizzling what each sampler view's swizzle says (formats st
     * stores in another, GL_R16 as RGBA8; 0: none) (sgx_fs_for) */
