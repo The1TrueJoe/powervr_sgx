@@ -17,6 +17,10 @@
 #define CEDAR_BROKER_MAX_PACKET CEDAR_H264_PACKET_LIMIT
 #define CEDAR_BROKER_SURFACE_PAGES (CEDAR_H264_STORAGE_PAGES + CEDAR_H264_COLOCATED_BYTES / 4096U)
 #define CEDAR_BROKER_MAX_PAGES (64U * CEDAR_BROKER_SURFACE_PAGES)
+/* Install, enable and firmware page, for error messages. ENOENT from a
+ * submission is the host's request_firmware(): no image at CEDAR_FIRMWARE. */
+#define CEDAR_DOCS "https://telaak.dev/powervr_sgx/docs/video/"
+#define CEDAR_FIRMWARE "/lib/firmware/cedarview/msvdx_fw_mfld_DE2.0.bin"
 enum cedar_broker_operation {
     CEDAR_BROKER_CAPS = 1,
     CEDAR_BROKER_SURFACE,

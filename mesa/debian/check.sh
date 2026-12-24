@@ -26,6 +26,8 @@ for f in libGLX_sgx.so.0 dri/gma500_dri.so dri/ce5300_dri.so dri/simpledrm_dri.s
 	readlink "/usr/lib/$T/$f" | grep -q "^$L/" || fail "/usr/lib/$T/$f is not ours"
 done
 grep -q '"GlxVendorLibrary" "sgx mesa"' /usr/share/X11/xorg.conf.d/50-sgx.conf || fail "no X snippet"
+# an OutputClass without a driver leaves an X server with no xorg.conf no driver
+grep -q '^[[:space:]]*Driver "modesetting"' /usr/share/X11/xorg.conf.d/50-sgx.conf || fail "X snippet names no driver"
 ldconfig -p | grep -q "libGLX_sgx.so.0 ($C)" || fail "ld.so can't find libGLX_sgx.so.0"
 # nothing of ours in front of Debian's libraries
 ! ldconfig -p | grep "($C)" | grep -q "=> /opt/sgx" || {

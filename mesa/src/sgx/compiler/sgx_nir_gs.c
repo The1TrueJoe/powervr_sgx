@@ -552,7 +552,7 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    _mesa_hash_table_insert(gmap, gst.in, gs_in);
 
    nir_def *p = nir_load_vertex_id(&b);
-   /* (in words, as st's lowered uniforms are) */
+   /* (in the key's units, as the shaders' own uniforms) */
    nir_def *k =
       nir_load_uniform(&b, 3, 32, nir_imm_int(&b, 0), .base = key->k,
                        .range = 1, .dest_type = nir_type_int32);
@@ -611,6 +611,11 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
       NIR_PASS(progress, s, nir_lower_vars_to_ssa);
       NIR_PASS(progress, s, nir_opt_dce);
    } while (progress);
+   /* the two shaders' inputs and outputs the inlining brought in, read and
+    * written through memory now: only its own position and point size are
+    * left (the driver numbered the others as attributes and varyings) */
+   NIR_PASS(_, s, nir_remove_dead_variables,
+            nir_var_shader_in | nir_var_shader_out, NULL);
    nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
    return s;
 }
