@@ -4326,19 +4326,27 @@ lower_line_clamp(nir_builder *b, nir_intrinsic_instr *in, void *data)
    for (unsigned i = 0; i < 4; i++)
       c[i] = nir_channel(b, p, i);
    nir_def *front = nir_flt(b, nir_imm_float(b, 0.0f), c[3]);
+   nir_def *in_strip[2], *hi[2];
    for (unsigned a = 0; a < 2; a++) {
       nir_def *kk[2];
 
       for (unsigned i = 0; i < 2; i++)
          kk[i] = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0), .base = k + 2 * a + i,
                                   .range = 1, .dest_type = nir_type_float32);
-      nir_def *lo = nir_fmul(b, kk[0], c[3]), *hi = nir_fmul(b, kk[1], c[3]);
+      nir_def *lo = nir_fmul(b, kk[0], c[3]);
+      hi[a] = nir_fmul(b, kk[1], c[3]);
       /* between them, either way round (a flipped y), ends included: at hi
        * the move changes nothing */
-      nir_def *in_strip = nir_fge(b, nir_fmul(b, nir_fsub(b, c[a], lo), nir_fsub(b, hi, c[a])),
-                                  nir_imm_float(b, 0.0f));
-      c[a] = nir_bcsel(b, nir_iand(b, in_strip, front), hi, c[a]);
+      in_strip[a] = nir_fge(b, nir_fmul(b, nir_fsub(b, c[a], lo), nir_fsub(b, hi[a], c[a])),
+                            nir_imm_float(b, 0.0f));
    }
+   /* Not in the corner, in both strips: a diagonal from there draws (glcts
+    * KHR-GL30.clip_distance.functional's, from window 0,0, lit every pixel
+    * as drawn and lost its first moved to 0.5,0.5), and a vertex can't tell
+    * it from a line of another slope, which stays lost as before */
+   front = nir_iand(b, front, nir_inot(b, nir_iand(b, in_strip[0], in_strip[1])));
+   for (unsigned a = 0; a < 2; a++)
+      c[a] = nir_bcsel(b, nir_iand(b, in_strip[a], front), hi[a], c[a]);
    nir_src_rewrite(&in->src[0], nir_vec(b, c, 4));
    return true;
 }
