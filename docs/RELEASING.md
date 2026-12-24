@@ -92,8 +92,10 @@ and the package inside still says `0.2.0~rc1`.
    last tag, merge or cherry-pick the fix, rehearse and tag there.
 
 2. Wait for the `release` run to finish. The kernel build takes several hours.
-3. On the Releases page, check the draft: its eight files (the kernel image and headers
-   for amd64 and i386, the firmware, Mesa for amd64 and i386, and `SHA256SUMS`), and that
+3. On the Releases page, check the draft: its twelve files (the kernel image and headers
+   for amd64 and i386, `powervr-sgx-firmware` and the transitional `sgx545-firmware`,
+   Mesa and the `powervr-sgx` metapackage for amd64 and i386, `powervr-sgx-dkms`, and
+   `SHA256SUMS`), and that
    `SHA256SUMS` checks against a plain download:
 
    ```bash
