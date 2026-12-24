@@ -1157,7 +1157,6 @@ sgxws_ctx_create(struct sgxws_dev *d, int priority)
        ring_init(d, &c->gen, H_GENERAL,
                  0x80000 + fs * (ht > 1 ? 0x1000000 / 16 : 0x1000000)) ||
        ring_init(d, &c->vdm, H_GENERAL, d->slots * 0x80000 / ht + 0x1000) ||
-       ring_init(d, &c->pre_vdm, H_GENERAL, d->slots * 0x10000 + 0x1000) ||
        ring_init(d, &c->eot_pool[0], H_PIXSHADER,
                  SGXWS_EOT_CACHE * 0x80 + 0x100) ||
        ring_init(d, &c->eot_pool[1], H_PIXSHADER,
@@ -1249,13 +1248,11 @@ sgxws_ctx_create(struct sgxws_dev *d, int priority)
 
 mark:
 
-   c->pds_pix.parts = c->pds_vtx.parts = c->gen.parts = c->vdm.parts =
-      c->pre_vdm.parts = c->slots;
+   c->pds_pix.parts = c->pds_vtx.parts = c->gen.parts = c->vdm.parts = c->slots;
    ring_mark(&c->pds_pix);
    ring_mark(&c->pds_vtx);
    ring_mark(&c->gen);
    ring_mark(&c->vdm);
-   ring_mark(&c->pre_vdm);
    if (grow) {
       /* the frame part starts as a 256 KB chunk of vertices and 64 KB ones
        * of PDS programs a slot; a frame takes at most the share it had */
@@ -2958,6 +2955,17 @@ sgxws_pre_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
       return -ENOTSUP;
    if (!c->pre_frame && !(c->pre_frame = calloc(1, PRE_BYTES)))
       return -ENOMEM;
+   /* (made on first use: a context without one keeps its heap layout) */
+   if (!c->pre_vdm.size) {
+      if ((e = ring_init(c->dev, &c->pre_vdm, H_GENERAL,
+                         c->slots * 0x10000 + 0x1000))) {
+         c->pre_vdm.size = 0;
+         return e;
+      }
+      c->pre_vdm.parts = c->slots;
+      ring_mark(&c->pre_vdm);
+      ring_use_slot(&c->pre_vdm, c->slot);
+   }
    if (!c->pre_rt) {
       if (!c->pre_color.va &&
           (e = sgxws_bo_alloc(c->dev, &c->pre_color, SGXWS_MEM_VERTEX,
@@ -3070,7 +3078,8 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
    ring_use_slot(&c->pds_vtx, c->slot);
    ring_use_slot(&c->gen, c->slot);
    ring_use_slot(&c->vdm, c->slot);
-   ring_use_slot(&c->pre_vdm, c->slot);
+   if (c->pre_vdm.size)
+      ring_use_slot(&c->pre_vdm, c->slot);
    if (c->gen.slot) {
       int g;
 
