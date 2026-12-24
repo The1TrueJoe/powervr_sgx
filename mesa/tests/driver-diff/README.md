@@ -25,6 +25,12 @@ the same driver: buffers the CPU fills with bytes it never set. They are
 compared without their contents, the commands and code still in full. Each
 line is a driver bug to fix, and goes once it is.
 
+CI runs the head twice (`SGX_DIFF_RUNS=2`, into `OUT/again`), and
+`compare.py` checks the two runs against each other first. Anything they
+disagree on that `unstable.txt` doesn't list fails the check, even with
+`driver-change`. A listed mapping both runs agree on is reported, so the list
+only ever names what still moves.
+
 The shim, the programs and their list come from the pull request's tree on
 both sides, so a change to them is compared against itself. A program belongs
 in the list if it uses EGL and GLES only and draws a fixed scene with no timed

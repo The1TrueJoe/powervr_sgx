@@ -62,10 +62,12 @@ jobs:
           path: build/tarballs
           key: driver-diff-mesa-${{ hashFiles('mesa/VERSION') }}
 
-      # the shim and the programs are the pull request's on both sides
+      # the shim and the programs are the pull request's on both sides; the
+      # head runs twice, for what two runs of one driver don't agree on
       - name: Build and run
         run: |
           SGX_MESA_TARBALLS=$PWD/build/tarballs \
+            SGX_DIFF_RUNS=${{ matrix.side == 'head' && 2 || 1 }} \
             sh mesa/tests/driver-diff/driver_diff.sh build/side build/work build/out
 
       - uses: actions/upload-artifact@v4

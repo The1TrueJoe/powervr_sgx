@@ -9,7 +9,12 @@ programs (SGX_DUMP_CODE) and jobs (SGX_DUMP_JOBS), per core.
 Prints a markdown table (and appends it to FILE) and exits 1 when anything
 differs, unless --allow (the pull request changes the driver's output on
 purpose and says so). The mappings unstable.txt lists (core, program, address)
-are compared without their contents ("*": all of the program's)."""
+are compared without their contents ("*": all of the program's).
+
+When HEAD has a second run (HEAD/again, driver_diff.sh SGX_DIFF_RUNS=2), the
+two runs are compared first: anything they disagree on that unstable.txt
+doesn't list fails, whatever --allow says, and a listed mapping both runs
+agree on is reported, its line to go once the bug behind it is fixed."""
 
 import argparse
 import os
@@ -19,7 +24,9 @@ import sys
 def files(root):
     """{relative path: bytes} of the compared files under root/<core>/<prog>"""
     out = {}
-    for d, _, names in os.walk(root):
+    for d, dirs, names in os.walk(root):
+        if d == root and "again" in dirs:
+            dirs.remove("again")
         for n in names:
             p = os.path.join(d, n)
             rel = os.path.relpath(p, root)
@@ -53,6 +60,50 @@ def mask(data, vas):
     return b"\n".join(lines)
 
 
+def maps(data):
+    """{address: hash} of a jobs dump's mappings, the last of each"""
+    out = {}
+    for l in data.split(b"\n"):
+        w = l.split()
+        if len(w) == 4 and w[0] == b"map":
+            out[int(w[1], 16)] = w[3]
+    return out
+
+
+def no_maps(data):
+    """a jobs dump without its mappings' contents"""
+    return b"\n".join(l for l in data.split(b"\n") if not l.lstrip().startswith(b"map "))
+
+
+def two_runs(head, again, listed):
+    """rows for what two runs of the head disagree on (bad) and for listed
+    mappings they agree on (stale)"""
+    bad, stale = [], []
+    progs = sorted({tuple(r.split(os.sep)[:2]) for r in set(head) | set(again)
+                    if len(r.split(os.sep)) >= 3})
+    for core, prog in progs:
+        vas = listed.get((core, prog), set())
+        pre = os.path.join(core, prog) + os.sep
+        rels = sorted(r for r in set(head) | set(again) if r.startswith(pre))
+        jobs = os.path.join(core, prog, "jobs")
+        other = [r for r in rels if r != jobs and head.get(r) != again.get(r)]
+        a, b = head.get(jobs, b""), again.get(jobs, b"")
+        if no_maps(a) != no_maps(b):
+            other.append(jobs)
+        ma, mb = maps(a), maps(b)
+        moved = sorted(va for va in set(ma) | set(mb) if ma.get(va) != mb.get(va))
+        loose = [va for va in moved if None not in vas and va not in vas]
+        if other or loose:
+            what = ", ".join([os.path.relpath(r, pre) for r in other] +
+                             [f"map {va:#x}" for va in loose])
+            bad.append(f"| {core} | {prog} | {what} |")
+        if vas and not moved:
+            stale.append(f"| {core} | {prog} | " +
+                         ", ".join("*" if v is None else f"{v:#x}" for v in sorted(vas, key=lambda v: v or 0)) +
+                         " |")
+    return bad, stale
+
+
 def first_diff(a, b):
     """the first differing line of two dumps, for the report"""
     la, lb = a.decode(errors="replace").splitlines(), b.decode(errors="replace").splitlines()
@@ -72,7 +123,11 @@ def main():
                     default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "unstable.txt"))
     a = ap.parse_args()
     base, head = files(a.base), files(a.head)
-    for (core, prog), vas in unstable(a.unstable).items():
+    listed = unstable(a.unstable)
+    unsteady, stale = [], []
+    if os.path.isdir(os.path.join(a.head, "again")):
+        unsteady, stale = two_runs(head, files(os.path.join(a.head, "again")), listed)
+    for (core, prog), vas in listed.items():
         r = os.path.join(core, prog, "jobs")
         for side in (base, head):
             if r in side:
@@ -107,12 +162,19 @@ def main():
     out.append("")
     out.append(f"{differ} of {len(rows)} runs differ." if differ
                else f"All {len(rows)} runs identical.")
+    if unsteady:
+        out += ["", "Two runs of the head disagree, and unstable.txt doesn't list it:", "",
+                "| core | program | what |", "|---|---|---|"] + unsteady
+    if stale:
+        out += ["", "Listed in unstable.txt, but two runs of the head agree "
+                "(its line goes once the bug is fixed):", "",
+                "| core | program | listed |", "|---|---|---|"] + stale
     text = "\n".join(out) + "\n"
     sys.stdout.write(text)
     if a.summary:
         with open(a.summary, "a") as f:
             f.write("## driver-diff\n\n" + text)
-    if differ and not a.allow:
+    if unsteady or (differ and not a.allow):
         sys.exit(1)
 
 

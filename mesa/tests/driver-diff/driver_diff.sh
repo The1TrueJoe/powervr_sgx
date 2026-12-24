@@ -74,23 +74,30 @@ grep -v '^#' "$H/mesa/tests/driver-diff/programs.txt" | while read -r t args; do
 done
 
 # each program as each core: its compiled programs, its jobs and its exit
-# status (its output is kept, not compared: it can hold timings)
-for core in sgx545 sgx530; do
-	grep -v '^#' "$H/mesa/tests/driver-diff/programs.txt" | while read -r t args; do
-		[ -n "$t" ] || continue
-		R=$O/$core/$t
-		rm -rf "$R"
-		mkdir -p "$R/code"
-		set +e
-		# shellcheck disable=SC2086 # args are words
-		(cd "$R" && env LD_PRELOAD="$SHIM" LD_LIBRARY_PATH="$L" \
-			LIBGL_DRIVERS_PATH="$L/dri" EGL_PLATFORM=surfaceless \
-			MESA_SHADER_CACHE_DISABLE=true SGX_CORE=$core \
-			SGX_DUMP_CODE="$R/code" SGX_DUMP_JOBS="$R/jobs" \
-			timeout 60 "$W/bin/$t" $args > "$R/log" 2>&1 < /dev/null)
-		echo $? > "$R/exit"
-		set -e
-		echo "$core $t: exit $(cat "$R/exit"), $(grep -c '^job' "$R/jobs" 2>/dev/null) jobs, $(ls "$R/code" | wc -l) programs"
+# status (its output is kept, not compared: it can hold timings).
+# SGX_DIFF_RUNS=2 runs them all again into OUT/again, which compare.py checks
+# the first run against: what two runs of the same driver don't agree on.
+run_all() {
+	for core in sgx545 sgx530; do
+		grep -v '^#' "$H/mesa/tests/driver-diff/programs.txt" | while read -r t args; do
+			[ -n "$t" ] || continue
+			R=$1/$core/$t
+			rm -rf "$R"
+			mkdir -p "$R/code"
+			set +e
+			# shellcheck disable=SC2086 # args are words
+			(cd "$R" && env LD_PRELOAD="$SHIM" LD_LIBRARY_PATH="$L" \
+				LIBGL_DRIVERS_PATH="$L/dri" EGL_PLATFORM=surfaceless \
+				MESA_SHADER_CACHE_DISABLE=true SGX_CORE=$core \
+				SGX_DUMP_CODE="$R/code" SGX_DUMP_JOBS="$R/jobs" \
+				timeout 60 "$W/bin/$t" $args > "$R/log" 2>&1 < /dev/null)
+			echo $? > "$R/exit"
+			set -e
+			echo "$core $t: exit $(cat "$R/exit"), $(grep -c '^job' "$R/jobs" 2>/dev/null) jobs, $(ls "$R/code" | wc -l) programs"
+		done
 	done
-done
+}
+rm -rf "${O:?}/again"
+run_all "$O"
+[ "${SGX_DIFF_RUNS:-1}" -lt 2 ] || run_all "$O/again"
 echo "driver_diff.sh: $O"

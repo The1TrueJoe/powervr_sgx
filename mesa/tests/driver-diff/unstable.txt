@@ -1,8 +1,14 @@
 # Mappings whose contents differ between two runs of the same driver, compared
 # without them: core, program, the mapping's address ("*": every mapping of the
-# program). The commands and the code are still compared. Each is a buffer the
-# CPU fills with bytes it never set (a depth and stencil pair's staging, an
-# index upload's padding): a driver bug to fix, after which its line goes.
+# program). The commands and the code are still compared, and the head's two
+# runs (compare.py) report a listed mapping that no longer moves.
+#
+# The bug: bytes the CPU never set reach a GPU buffer. A depth or stencil
+# resource's CPU copy (sgx_resource.c, res->data) is align_malloc'd and never
+# zeroed, and zls_write copies it whole into the ZLS buffer (the 0x50000 and
+# 0x5000 mappings of the sgx_d16s8 programs, one pair per format). The
+# sgx_points_ibo mapping is 256x256x4 bytes in the same heap; its writer is
+# not found yet. Each line goes once the fix lands.
 sgx530 sgx_d16s8_blit *
 sgx545 sgx_d16s8      *
 sgx545 sgx_d16s8_blit *
