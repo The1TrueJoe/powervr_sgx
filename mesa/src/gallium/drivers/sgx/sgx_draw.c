@@ -1894,6 +1894,12 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
 {
    const float *cb = constant_data(ctx, stage);
    unsigned avail = ctx->constants[stage].buffer_size / 4;
+   /* a geometry pass: the geometry shader's uniforms after the vertex
+    * shader's */
+   const float *gcb =
+      so->gs_pass ? constant_data(ctx, MESA_SHADER_GEOMETRY) : NULL;
+   unsigned gavail =
+      so->gs_pass ? ctx->constants[MESA_SHADER_GEOMETRY].buffer_size / 4 : 0;
 
    /* F16 halves and C10 channels share a slot (or a word of the memory
     * block, filled the same way; mem is mem_dwords long) */
@@ -1910,6 +1916,9 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
    for (unsigned i = 0; i < so->n_consts; i++) {
       const struct sgx_const *k = &so->consts[i];
       float v = cb && k->k < avail ? cb[k->k] : 0.0f;
+      if (so->gs_pass && k->k >= so->gs_ubase && k->k < SGX_K_COVERAGE)
+         v = gcb && k->k - so->gs_ubase < gavail ? gcb[k->k - so->gs_ubase]
+                                                 : 0.0f;
 
       /* a texture's size (sgx_program.c lower_txs) */
       if (k->k >= SGX_K_TEXSIZE &&
@@ -1963,17 +1972,22 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
       /* a 32-bit word as it is: a uniform's bits (an integer's too), or one
        * of the native-integer block's integers; the driver's other
        * constants are the float v */
-      bool raw = cb && k->k < avail &&
-                 !(k->k >= SGX_K_COVERAGE && k->k <= SGX_K_COVERAGE + 4);
-      uint32_t word = raw ? ((const uint32_t *)cb)[k->k] : 0;
+        bool gsu = so->gs_pass && k->k >= so->gs_ubase && k->k < SGX_K_COVERAGE;
+        bool raw =
+           gsu ? gcb && k->k - so->gs_ubase < gavail
+               : cb && k->k < avail &&
+                    !(k->k >= SGX_K_COVERAGE && k->k <= SGX_K_COVERAGE + 4);
+        uint32_t word = !raw  ? 0
+                        : gsu ? ((const uint32_t *)gcb)[k->k - so->gs_ubase]
+                              : ((const uint32_t *)cb)[k->k];
 
-      /* an integer or boolean uniform of a program that runs its integers
-       * as floats (sgx_program.c float_ints): st uploads it as an integer
-       * word (a boolean's true ~0), the program reads a float, true 1.0 */
-      if (k->int_word && raw) {
-         v = k->int_word == 2 ? (word ? 1.0f : 0.0f) : (float)(int32_t)word;
-         raw = false;
-      }
+        /* an integer or boolean uniform of a program that runs its integers
+         * as floats (sgx_program.c float_ints): st uploads it as an integer
+         * word (a boolean's true ~0), the program reads a float, true 1.0 */
+        if (k->int_word && raw) {
+           v = k->int_word == 2 ? (word ? 1.0f : 0.0f) : (float)(int32_t)word;
+           raw = false;
+        }
 
       /* uniform block n's address: the winsys's copy of it, written in
        * where the constant lives (sgxws_ubo); 0 until then */
@@ -2172,6 +2186,9 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          int bytes = so->vary ? (int)so->vary->mem_dwords * 4 : 0;
 
          word = (uint32_t)((k->k == SGX_K_SPILL + 1 ? a : b) * bytes);
+         raw = true;
+      } else if (so->gs_pass && k->k >= SGX_K_GS && k->k < SGX_K_GS + 3) {
+         word = ctx->gs_words[k->k - SGX_K_GS];
          raw = true;
       } else if (stage == MESA_SHADER_VERTEX && k->k >= SGX_K_XFB &&
                  k->k < SGX_K_XFB + PIPE_MAX_SO_BUFFERS) {
