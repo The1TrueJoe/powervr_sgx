@@ -5874,14 +5874,38 @@ struct seamless_data {
    uint32_t npot_cube;
    uint32_t base;    /* views from a later BASE_LEVEL (tex_key.seam_base) */
    uint32_t lod_ctl; /* lower_lod_ctl's units: their LOD has the base added */
+   bool exp2_short;  /* exp2 of some negative integers is short (USSE2) */
 };
+
+/* 2^-l is raised by this before a level's size is floored (level_size) */
+#define LEVEL_EXP2_ROOM (1.0f + 0x1p-20f)
+
+/* level l's size, max(floor(size0 * 2^-l), 1), for an integer level l as a
+ * float.  A program's exp2 of some negative integers can be a hair short of
+ * the power of two (the SGX544's 2^-3, 2^-5, 2^-6 and 2^-7), which makes the
+ * size one texel less; LEVEL_EXP2_ROOM puts it back above, on a USSE2 core
+ * only (exp2_short: a USSE1 program keeps the plain product, 3.7% faster in
+ * trilinear textureLod).  The fraction of size0 * 2^-l is a multiple of
+ * 2^-l, and with size0 at most 4096 texels the room adds at most 2^-8 of
+ * that */
+static nir_def *
+level_size(nir_builder *b, nir_def *size0, nir_def *l, bool exp2_short)
+{
+   nir_def *k = nir_fexp2(b, nir_fneg(b, l));
+
+   if (exp2_short)
+      k = nir_fmul_imm(b, k, LEVEL_EXP2_ROOM);
+
+   return nir_fmax(b, nir_ffloor(b, nir_fmul(b, size0, k)), nir_imm_float(b, 1.0f));
+}
 
 /* tex at level lod (an integer as a float), filtered LINEAR across the
  * faces (filter_taps with the corners) or NEAREST (one tap) */
 static nir_def *
 seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
            nir_def *fn, nir_def *fu, nir_def *fv, nir_def *st, nir_def *size0,
-           nir_def *lod, nir_def *on, bool linear, nir_def *nearest)
+           nir_def *lod, nir_def *on, bool linear, nir_def *nearest,
+           bool exp2_short)
 {
    /* (the taps read the chain from level 0: the base level on) */
    nir_def *tl = on ? nir_fadd(b, lod, on) : lod;
@@ -5897,9 +5921,7 @@ seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
       return &tap->def;
    }
    /* the level's size: the base level's halved lod times, at least 1 */
-   nir_def *sz = nir_fmax(
-      b, nir_ffloor(b, nir_fmul(b, size0, nir_fexp2(b, nir_fneg(b, lod)))),
-      nir_imm_float(b, 1.0f));
+   nir_def *sz = level_size(b, size0, lod, exp2_short);
    struct taps_at at = {.sz = nir_vec2(b, sz, sz), .coord = dir, .fn = fn,
                         .fu = fu, .fv = fv, .lod = tl, .corners = true,
                         .nearest = nearest};
@@ -6065,7 +6087,8 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
     * level-0 taps selected */
    nir_def *near0 = !mag && min ? nir_inot(b, minify) : NULL;
 #define LEVEL(l, lin, nr)                                                      \
-   seam_level(b, tex, ci, dir, fn, fu, fv, st, size0, l, on, lin, nr)
+   seam_level(b, tex, ci, dir, fn, fu, fv, st, size0, l, on, lin, nr,          \
+              d->exp2_short)
    if (!mip) {
       r = LEVEL(zero, min, near0);
    } else if (mip == 1) {
@@ -6816,7 +6839,8 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (so->seamless && opts.native_integers) {
       /* (an NPOT unit's levels are npot_levels') */
       struct seamless_data sd = {so->seamless & ~so->npot, so->seam_filt,
-                                 so->npot_cube, so->seam_base, lod_ctl};
+                                 so->npot_cube, so->seam_base, lod_ctl,
+                                 screen->core->usse == SGX_USSE2};
 
       if (!vertex)
          nir_divergence_analysis(nir);
@@ -8951,19 +8975,13 @@ sgx_delete_gs_state(struct pipe_context *pctx, void *hwcso)
    FREE(so);
 }
 
-/* the uniform words a shader reads (st's, lowered to words) */
+/* the vec4 slots of uniforms a shader reads: st's load_uniform, in slots
+ * until sgx_create_shader_state rescales them (rescale_uniform) */
 static unsigned
-uniform_words(const nir_shader *nir)
+uniform_slots(const nir_shader *nir)
 {
    unsigned n = 0;
 
-   nir_foreach_variable_with_modes (var, nir, nir_var_uniform) {
-      if (glsl_type_is_sampler(glsl_without_array(var->type)) ||
-          glsl_type_is_image(glsl_without_array(var->type)))
-         continue;
-      n = MAX2(n, var->data.driver_location +
-                     glsl_count_dword_slots(var->type, false));
-   }
    nir_foreach_function_impl (impl, nir) {
       nir_foreach_block (block, impl) {
          nir_foreach_instr (instr, block) {
@@ -8973,11 +8991,10 @@ uniform_words(const nir_shader *nir)
             if (in->intrinsic != nir_intrinsic_load_uniform)
                continue;
             unsigned end =
-               nir_intrinsic_base(in) +
-               MAX2(nir_intrinsic_range(in), in->def.num_components);
-            if (nir_src_is_const(in->src[0]))
-               end = nir_intrinsic_base(in) + nir_src_as_uint(in->src[0]) +
-                     in->def.num_components;
+               nir_src_is_const(in->src[0])
+                  ? nir_intrinsic_base(in) + nir_src_as_uint(in->src[0]) +
+                       DIV_ROUND_UP(in->def.num_components, 4)
+                  : nir_intrinsic_base(in) + MAX2(nir_intrinsic_range(in), 1);
             n = MAX2(n, end);
          }
       }
@@ -9028,13 +9045,14 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
       BITSET_TEST(vs->nir->info.system_values_read,
                   SYSTEM_VALUE_VERTEX_ID_ZERO_BASE);
 
-   /* the geometry shader's uniforms after the vertex shader's */
-   unsigned base = align(uniform_words(vs->nir), 4);
-   if (base + uniform_words(gs->nir) > SGX_K_COVERAGE || base > UINT16_MAX) {
+   /* the geometry shader's uniforms after the vertex shader's (the key in
+    * the NIR's vec4 slots, the constants in words) */
+   unsigned base = uniform_slots(vs->nir);
+   if ((base + uniform_slots(gs->nir)) * 4 > SGX_K_COVERAGE) {
       *why = "the two shaders' uniforms";
       return NULL;
    }
-   struct sgx_gs_pass_key key = {.k = SGX_K_GS,
+   struct sgx_gs_pass_key key = {.k = SGX_K_GS / 4,
                                  .uniform_base = base,
                                  .record_vec4s = v.record_vec4s,
                                  .vertex_id = v.vertex_id,
@@ -9055,7 +9073,7 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
       return NULL;
    }
    v.pass->gs_pass = true;
-   v.pass->gs_ubase = base;
+   v.pass->gs_ubase = base * 4;
 
    struct sgx_gs_variant *a =
       REALLOC(gs->gs_variants, gs->n_gs_variants * sizeof(*a),
