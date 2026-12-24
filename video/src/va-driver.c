@@ -11,6 +11,7 @@
 #include <sys/mman.h>
 #include "cedar-msvdx.h"
 #include "decoder-transport.h"
+#include "cedar-broker.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -955,7 +956,10 @@ static VAStatus decode_picture(Driver *d) {
     do result = cedar_decoder_submit(d->fd, d->broker, packet, packet_bytes); while (result < 0 && errno == EINTR);
     free(packet);
     if (result != (ssize_t)packet_bytes) {
-        fprintf(stderr, "cedar-va: picture submission failed (%s), slices=%u type=%d POC=%d\n", strerror(errno), d->slice_count, type, poc);
+        int error = errno;
+        fprintf(stderr, "cedar-va: picture submission failed (%s), slices=%u type=%d POC=%d\n", strerror(error), d->slice_count, type, poc);
+        if (error == ENOENT)
+            fprintf(stderr, "cedar-va: no decoder firmware at " CEDAR_FIRMWARE ", see " CEDAR_DOCS "#firmware\n");
         return VA_STATUS_ERROR_DECODING_ERROR;
     }
     if (d->dmabuf) {
@@ -1125,6 +1129,7 @@ VAStatus CDV_VA_INIT_NAME(VA_MAJOR_VERSION, VA_MINOR_VERSION)(VADriverContextP c
     int fd = cedar_decoder_open(&d->broker);
     if (fd < 0 || cedar_decoder_caps(fd, d->broker, &d->caps)) {
         fprintf(stderr, "cedar-va: capability query failed: %s\n", strerror(errno));
+        fprintf(stderr, "cedar-va: needs gma500_gfx.msvdx=1 and the cedar-decoder@UID.path unit, see " CEDAR_DOCS "\n");
         if (fd >= 0) close(fd);
         free(d); return VA_STATUS_ERROR_OPERATION_FAILED;
     }

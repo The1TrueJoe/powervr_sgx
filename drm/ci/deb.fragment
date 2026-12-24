@@ -4,6 +4,9 @@ CONFIG_DRM_GMA500=m
 CONFIG_DRM_POWERVR_SGX=m
 CONFIG_DRM_POWERVR_SGX_GMA500=y
 CONFIG_AUXILIARY_BUS=y
+# The MSVDX H.264 host, built in but off: gma500_gfx.msvdx=1 turns it on
+# (docs/VIDEO.md). Off, it maps no register, takes no IRQ, loads no firmware.
+CONFIG_DRM_GMA500_MSVDX=y
 # Debian signs with its own keys; ours isn't signed. No debug info: a smaller,
 # faster build.
 # CONFIG_MODULE_SIG is not set

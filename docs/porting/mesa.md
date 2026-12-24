@@ -228,6 +228,8 @@ the vendor driver's behavior, **[G]** a working guess.
 | `vertex_task_dwords`, `vertex_task_max` | the vendor driver's VDM words at several output sizes |
 | `dma_chunk_dwords` | the largest PDS DMA that copies correctly (`sgx_frame_test`) |
 | `f16`, `f16_sample_return` | false until a dEQP run with them is clean |
+| `fsin`, `fsqrt`, `fminmax3`, `fdual`, `c10`, `efo_coissue`, ... | the instruction-set properties: false until a hardware test shows them ([isa.md](isa.md)) |
+| `host_tiled` | true only for a core whose frames are binned on the CPU (the SGX530 today) |
 | `sample_texture_heap_only`, `npot_mip_hangs` | true until shown safe: these steer around hangs |
 
 Anything else that differs between cores becomes a field of `struct sgx_core`
@@ -241,16 +243,23 @@ core reports 1.0.14). powervr_sgx doesn't use it.
 
 ### The compiler
 
-- **USSE1 cores** (SGX530, 531, 535, 540): the same instruction families as
-  the SGX545. Expect differences in register files and in which instructions
-  exist (F16 and C10 arithmetic, efo co-issue, fdual, PDS samples, constant
-  memory). Each becomes a field the compiler reads through
-  `sgx_compile_options`. Check whether your core encodes any instruction
-  differently against the shared ISA description (`mesa/src/sgx/isa`).
-- **USSE2 cores** (543, 544, 554): a different instruction set. That means a
-  separate ISA description, and selection and scheduling of their own: a
-  larger port. Start with the ISA description and its assembler and
-  disassembler tests.
+The compiler has a backend per instruction set, picked from the entry's `usse`
+field ([new-core.md](new-core.md#the-compiler-per-instruction-set) has the
+directories).
+
+- **USSE1 cores** (SGX520, 530, 531, 535, 540) run `compiler/usse1/`, the
+  SGX545's backend. Expect differences in register files and in which
+  instructions exist (F16 and C10 arithmetic, efo co-issue, fdual, PDS
+  samples, constant memory). Each is a property in the core's entry, which
+  the compiler reads through `opts->core`: the SGX530 brought `fsin`,
+  `fsqrt`, `fminmax3`, `fdual`, `pds_sample_3d`, `deriv_samples` and four
+  quirks. Leave them false until a hardware test shows them, and check
+  whether your core encodes any instruction differently against the shared
+  ISA description (`mesa/src/sgx/isa/sgx.xml`).
+- **USSE2 cores** (543, 544, 554) run `compiler/usse2/`, the SGX544's
+  backend, which encodes through `isa/sgx2.xml`. Another USSE2 core starts
+  from the SGX544's encoding and confirms it on hardware ([isa.md](isa.md),
+  section 2).
 - The state words (`mesa/src/sgx/csbgen`) and PDS programs
   (`mesa/src/sgx/pds`) are per family too.
 
