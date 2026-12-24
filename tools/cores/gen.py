@@ -51,7 +51,7 @@ def chip_id(ch):
         lo, _, hi = dev.partition("-")
         ids.append("PCI `%s:%s` to `%s:%s`" % (v, lo, v, hi) if hi else "PCI `%s`" % p)
     ids += ["`%s`" % c for c in ch.get("dt", [])]
-    return ", ".join(ids)
+    return ", ".join(ids) or "None in mainline"
 
 
 def chips(d):
@@ -62,7 +62,7 @@ def chips(d):
     for ch in sorted(d["chips"], key=lambda ch: order[cores[ch["core"]]["tier"]]):
         core = cores[ch["core"]]
         status = tier_label(core["tier"])
-        if not ch.get("tested"):
+        if not ch.get("tested") and core["tier"] != "wanted":
             status += ", untried"
         fam = fams.get(ch.get("family") or "")
         rows.append([ch["name"], ch.get("devices", ""), chip_id(ch), core["name"], status,

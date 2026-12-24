@@ -77,6 +77,27 @@
       "tests": "To come with the core"
     },
     {
+      "id": "sgx520",
+      "name": "SGX520",
+      "tier": "wanted",
+      "isa": "USSE1",
+      "platforms": "No widely sold chips",
+      "firmware": [],
+      "kconfig": [],
+      "options": [],
+      "matrix": false
+    },
+    {
+      "id": "sgx531",
+      "name": "SGX531",
+      "tier": "wanted",
+      "isa": "USSE1",
+      "firmware": [],
+      "kconfig": [],
+      "options": [],
+      "matrix": false
+    },
+    {
       "id": "sgx540",
       "name": "SGX540",
       "tier": "wanted",
@@ -269,11 +290,68 @@
       "tested": false
     },
     {
-      "name": "TI OMAP4",
-      "devices": "PandaBoard and other OMAP4430/4460 boards",
+      "name": "TI OMAP4430 / OMAP4460",
+      "devices": "PandaBoard and other OMAP4 boards",
       "core": "sgx540",
       "family": null,
       "dt": ["ti,omap4430-gpu"],
+      "tested": false
+    },
+    {
+      "name": "Ingenic JZ4780",
+      "devices": "MIPS Creator CI20",
+      "core": "sgx540",
+      "family": null,
+      "dt": ["ingenic,jz4780-gpu"],
+      "tested": false
+    },
+    {
+      "name": "Samsung Exynos 3110 (S5PV210)",
+      "devices": "S5PV210 phones and tablets",
+      "core": "sgx540",
+      "family": null,
+      "tested": false
+    },
+    {
+      "name": "Intel Atom Z2420 / Z2460",
+      "devices": "Medfield and Lexington phones and tablets",
+      "core": "sgx540",
+      "family": null,
+      "tested": false
+    },
+    {
+      "name": "MediaTek MT6513 / MT6573 / MT6575 / MT6577",
+      "devices": "Phones and tablets ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70) tracks one)",
+      "core": "sgx531",
+      "family": null,
+      "tested": false
+    },
+    {
+      "name": "Apple A5 / A5X / A6",
+      "devices": "iPhone 4S and 5, iPad 2 and 3",
+      "core": "sgx543",
+      "family": null,
+      "tested": false
+    },
+    {
+      "name": "Sony PS Vita",
+      "devices": "PS Vita",
+      "core": "sgx543",
+      "family": null,
+      "tested": false
+    },
+    {
+      "name": "Renesas R-Car H1",
+      "devices": "R-Car H1 automotive boards",
+      "core": "sgx543",
+      "family": null,
+      "tested": false
+    },
+    {
+      "name": "Apple A6X",
+      "devices": "iPad (4th generation)",
+      "core": "sgx554",
+      "family": null,
       "tested": false
     }
   ]

@@ -51,7 +51,15 @@ Then find the ID in the table below.
 | TI OMAP5 / AM57xx | OMAP5 and AM57xx boards | `ti,omap5432-gpu`, `ti,am5728-gpu` | SGX544 | **Experimental**, untried | None yet |
 | Intel CE4100 | Logitech Revue | PCI `8086:2e5b` | SGX535 | **Bring-up** | [Intel CE4100 (Logitech Revue)](devices/ce4100.md) |
 | Intel Poulsbo (GMA 500) | Atom Z5xx netbooks and tablets | PCI `8086:8108`, PCI `8086:8109` | SGX535 | **Bring-up**, untried | None yet |
-| TI OMAP4 | PandaBoard and other OMAP4430/4460 boards | `ti,omap4430-gpu` | SGX540 | **Wanted**, untried | None yet |
+| TI OMAP4430 / OMAP4460 | PandaBoard and other OMAP4 boards | `ti,omap4430-gpu` | SGX540 | **Wanted** | None yet |
+| Ingenic JZ4780 | MIPS Creator CI20 | `ingenic,jz4780-gpu` | SGX540 | **Wanted** | None yet |
+| Samsung Exynos 3110 (S5PV210) | S5PV210 phones and tablets | None in mainline | SGX540 | **Wanted** | None yet |
+| Intel Atom Z2420 / Z2460 | Medfield and Lexington phones and tablets | None in mainline | SGX540 | **Wanted** | None yet |
+| MediaTek MT6513 / MT6573 / MT6575 / MT6577 | Phones and tablets ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70) tracks one) | None in mainline | SGX531 | **Wanted** | None yet |
+| Apple A5 / A5X / A6 | iPhone 4S and 5, iPad 2 and 3 | None in mainline | SGX543 | **Wanted** | None yet |
+| Sony PS Vita | PS Vita | None in mainline | SGX543 | **Wanted** | None yet |
+| Renesas R-Car H1 | R-Car H1 automotive boards | None in mainline | SGX543 | **Wanted** | None yet |
+| Apple A6X | iPad (4th generation) | None in mainline | SGX554 | **Wanted** | None yet |
 <!-- /cores.json:chips -->
 
 **Supported** chips are tested before every release. **Experimental** ones ship in the

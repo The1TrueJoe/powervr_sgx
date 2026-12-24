@@ -20,8 +20,9 @@ the data file, then run the script. The site and `powervr-sgx-detect` read the s
 | SGX535 | A CE4100 box; Intel Poulsbo (GMA 500) untried | **Bring-up** | Identification only, on a topic branch; lands on `dev` behind a module option | Core configuration being written | None yet | A module option, off by default, before the driver touches the core; its PCI ID also behind a Kconfig option that defaults to `n` | To come with the core |
 <!-- /cores.json:matrix -->
 
-The SGX540, SGX543 and SGX554 are wanted. The SGX543 and SGX554 are USSE2 cores like the
-SGX544 and will share its backend. A new board of a core that is already here is platform
+The rest of Series5 and Series5XT is wanted: the SGX520, SGX531 and SGX540 (USSE1), and the
+SGX543 and SGX554, USSE2 cores like the SGX544 that will share its backend.
+[CHIPS.md](CHIPS.md) lists the chips each one is in. A new board of a core that is already here is platform
 glue and gets a note under [porting/cores/](porting/cores/), not a row.
 
 ## What the tiers mean
