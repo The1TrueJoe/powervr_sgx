@@ -56,6 +56,34 @@ Each core's tier and state are in [docs/CORES.md](docs/CORES.md).
 - Documentation, comments, messages and the names we choose use American English spelling
   (color, center, behavior, initialize), except names taken from vendor or upstream code.
 
+## Running the tests
+
+These checks run on a development machine with no SGX hardware. For tests that need
+`sgx-asm` or `sgx-disasm`, build the standalone tools once (`python3-mako` required) and
+point `SGX_ASM` (and `SGX_DISASM` where noted) at the output directory:
+
+```bash
+sh ukernel/sgx-asm.sh /tmp/sgx-asm
+export SGX_ASM=/tmp/sgx-asm/sgx-asm
+export SGX_DISASM=/tmp/sgx-asm/sgx-disasm
+```
+
+| Area | Command | Needs | CI |
+| :--- | :--- | :--- | :--- |
+| Core tables | `python3 tools/cores/gen.py --check` | Python 3 | Yes (`cores-data.yml`) |
+| Hardware detector | `python3 tools/detect/test_detect.py` | Python 3 | Yes (`cores-data.yml`) |
+| CI core filter | `python3 tools/ci/cores_touched.py --selftest` | Python 3 | Yes (`cores-touched.yml`) |
+| Symbolic assembler | `python3 tools/isa/test_symbols.py` | Python 3 | No |
+| `sgxregs.sh` mock | `sh tools/ddk/test-sgxregs.sh` | POSIX `sh` | No |
+| `.usse` format spec | `python3 -I tools/ukernel/test_usse_info.py` | Python 3 | Yes (`usse-format.yml`) |
+| `.usse` packer | `python3 drm/tools/mkukfw.py --selftest` | Python 3 | Yes (`powervr-sgx.yml`, `usse-format.yml`) |
+| `.usse` image check | `python3 drm/tools/mkukfw.py --check FILE.usse` | Python 3, built `.usse` | Yes (`usse-format.yml`, `mesa-debian.yml`) |
+| Firmware feature pin | `python3 drm/tools/ukfw_features_pin.py` | Python 3, `SGX_ASM` | Yes (`ukfw-features-pin.yml`) |
+| Microkernel golden | `python3 ukernel/golden/check.py` (or `sgx530`) | Python 3, `SGX_ASM` | Yes (`pr-gate.yml`, `ukernel-golden.yml`) |
+| Microkernel emulator | `python3 ukernel/test_emu.py` | Python 3, `SGX_ASM` | No |
+| SGX530 emulator | `python3 ukernel/test_sgx530.py` | Python 3, `SGX_ASM` | Yes (`ukernel-golden.yml`) |
+| uAPI header and command checks | `sh docs/uapi/check.sh` | `zig`, host `cc`, Python 3 | Partly (`check_layout.c` in `powervr-sgx-upstream.yml`) |
+
 ## Docs and the website
 
 The website at [telaak.dev/powervr_sgx](https://telaak.dev/powervr_sgx/) is built from this
