@@ -1,22 +1,29 @@
-# SGX545 shader compiler
+# The SGX shader compiler
 
-NIR in, USSE code out. The compiler handles GLES2 vertex and fragment
-programs for the SGX545 (Intel GMA 600/3600/3650, Atom CE5300). It emits
-words through the isaspec encoder in `../isa`, and it fills
-`struct sgx_shader` with everything the driver needs to run the program:
-constants, PDS iterations, texture samples, branches, register counts.
+NIR in, USSE code out. The compiler handles vertex and fragment programs for
+every core, through a backend per instruction set: `usse1/` for the SGX530,
+SGX535 and SGX545, `usse2/` for the SGX543, SGX544 and SGX554 (not written
+yet). `sgx_compile()` picks the backend from the core's table entry
+(`opts->core`). Each backend fills `struct sgx_shader` with everything the
+driver needs to run the program: constants, PDS iterations, texture samples,
+branches, register counts. [docs/MESA-LAYOUT.md](../../../../docs/MESA-LAYOUT.md)
+has the layout.
 
 | file | what |
 |---|---|
 | `sgx_compiler.h` | the API: `sgx_compile()`, `struct sgx_compile_options`, `struct sgx_shader`, the varying-set assignment |
-| `sgx_nir.c` | NIR lowering (`sgx_lower()`): I/O and uniforms to the hardware's numbering, mediump to F16, integers and booleans to floats, the optimization loops |
-| `sgx_compile.c` | instruction selection, the backend passes, register allocation, encoding |
-| `sgx_program.c` | the finished program: flat code with branch offsets resolved, the block list, samples, the constant and iteration lists |
-| `sgx_forms.c`, `sgx_forms.h` | the instruction forms the compiler emits, as `struct sgx_isa_instr` templates for the encoder |
-| `sgx_fixed.c`, `sgx_fixed.h` | the fixed programs a frame needs besides the shaders (state emit, clear, pixel events, ...), as assembly text (`../isa` notation) |
-| `sgx_fixed_words.h` | those programs' words, which a context loads; the compiler test keeps them equal to the text |
-| `sgx_priv.h` | the backend IR (`sgx_ins`, `sgx_ref`, vregs) and the compile context |
-| `tests/sgx_compile_test.cpp` | end-to-end tests: shaders built with `nir_builder`, compiled, every word decoded |
+| `sgx_compiler.c` | `sgx_compile()`: the backend for the core's instruction set; `sgx_shader_free()` |
+| `sgx_backend.h` | what a backend provides (`struct sgx_backend`) |
+| `sgx_nir.c` | NIR lowering (`sgx_lower()`, run by the USSE1 backend): I/O and uniforms to the hardware's numbering, mediump to F16, integers and booleans to floats, the optimization loops |
+| `sgx_vary_sum.c` | varying sums: a fragment program's sum of two varyings, written by the vertex program |
+| `sgx_priv.h` | the USSE1 backend's IR (`sgx_ins`, `sgx_ref`, vregs) and the compile context |
+| `usse1/sgx_compile.c` | instruction selection, the backend passes, register allocation, encoding |
+| `usse1/sgx_program.c` | the finished program: flat code with branch offsets resolved, the block list, samples, the constant and iteration lists |
+| `usse1/sgx_forms.c`, `usse1/sgx_forms.h` | the instruction forms the compiler emits, as `struct sgx_isa_instr` templates for the encoder |
+| `usse1/sgx_fixed.c`, `usse1/sgx_fixed.h` | the fixed programs a frame needs besides the shaders (state emit, clear, pixel events, ...), as assembly text (`../isa` notation) |
+| `usse1/sgx_fixed_words.h` | those programs' words, which a context loads; the compiler test keeps them equal to the text |
+| `usse1/tests/sgx_compile_test.cpp` | end-to-end tests: shaders built with `nir_builder`, compiled, every word decoded |
+| `usse2/` | the USSE2 backend's slot: its README says what it provides |
 
 ## The pipeline
 

@@ -29,6 +29,7 @@
 #include "nir_legacy.h"
 
 #include "sgx_priv.h"
+#include "sgx_backend.h"
 
 #define SGX_F_K 20 /* constant bits, resolved to c<n> or limm when legalized */
 
@@ -8837,9 +8838,9 @@ sgx_debug2_env(void)
    return debug_get_option_sgx_debug2();
 }
 
-int
-sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
-            const struct sgx_varyings *vary, struct sgx_shader *out)
+static int
+usse1_compile(nir_shader *nir, const struct sgx_compile_options *opts,
+              const struct sgx_varyings *vary, struct sgx_shader *out)
 {
    struct sgx_ctx *c = rzalloc(NULL, struct sgx_ctx);
    int ret = -1;
@@ -8976,13 +8977,7 @@ sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
    return ret;
 }
 
-void
-sgx_shader_free(struct sgx_shader *s)
-{
-   free(s->blocks);
-   free(s->code);
-   free(s->blocks1);
-   free(s->code1);
-   free(s->log);
-   memset(s, 0, sizeof(*s));
-}
+const struct sgx_backend sgx_usse1_backend = {
+   .name = "USSE1",
+   .compile = usse1_compile,
+};

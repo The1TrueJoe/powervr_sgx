@@ -7,11 +7,14 @@
 
 inc_sgx_compiler = include_directories('.', 'usse1')
 
+subdir('usse1')
+subdir('usse2')
+
 libsgx_compiler = static_library(
   'sgx_compiler',
-  files('sgx_nir.c', 'sgx_vary_sum.c',
-        'usse1/sgx_forms.c', 'usse1/sgx_compile.c', 'usse1/sgx_program.c',
-        'usse1/sgx_fixed.c'),
+  [files('sgx_backend.h', 'sgx_compiler.c', 'sgx_compiler.h', 'sgx_nir.c',
+         'sgx_priv.h', 'sgx_vary_sum.c'),
+   files_sgx_usse1, files_sgx_usse2],
   include_directories : [inc_include, inc_src, inc_mesa, inc_gallium, inc_gallium_aux,
                          inc_sgx_compiler],
   c_args : [no_override_init_args],

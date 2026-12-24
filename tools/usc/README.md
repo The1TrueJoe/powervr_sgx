@@ -11,11 +11,11 @@ programs for the A/B harness; the compiler itself doesn't know the container.
 
 | file | what |
 |---|---|
-| `mesa/src/sgx/compiler/sgx_forms.[ch]` | the forms the compiler emits, as `struct sgx_isa_instr` for the isaspec encoder in `mesa/src/sgx/isa` |
-| `…/sgx_compiler.h` | the API: `sgx_nir_options()`, `sgx_assign_varyings()`, `sgx_compile()` |
+| `mesa/src/sgx/compiler/usse1/sgx_forms.[ch]` | the forms the compiler emits, as `struct sgx_isa_instr` for the isaspec encoder in `mesa/src/sgx/isa` |
+| `mesa/src/sgx/compiler/sgx_compiler.h` | the API: `sgx_nir_options()`, `sgx_assign_varyings()`, `sgx_compile()` |
 | `…/sgx_nir.c` | NIR lowering: I/O and varying sets, uniforms (constant numbers, F16/C10 formats), sin/cos range reduction, samplers |
-| `…/sgx_compile.c` | instruction selection (vector ops as one repeated instruction where the operands allow), F16, textures, discard, control flow, liveness and register allocation (Mesa's `util/ra`), encoding |
-| `…/sgx_program.c` | the finished program: flat code with branch offsets, its blocks and samples, constant and iteration lists |
+| `…/usse1/sgx_compile.c` | instruction selection (vector ops as one repeated instruction where the operands allow), F16, textures, discard, control flow, liveness and register allocation (Mesa's `util/ra`), encoding |
+| `…/usse1/sgx_program.c` | the finished program: flat code with branch offsets, its blocks and samples, constant and iteration lists |
 | `sgx_usp.[ch]` | the USP writer (harness only): header, list A/C, code, label, branch and sample blocks, from a `struct sgx_shader` |
 | `sgxc.cpp`, `meson.build` | standalone compiler: GLSL ES 1.00 via Mesa's GLSL frontend, each stage linked on its own; `-u/-a/-s` pins are its `struct sgx_layout` |
 | `check_out.py`, `sgx_usp.py` | every emitted word of sgxc's USPs: `sgx-disasm` decodes it whole and `sgx-asm` gives back the same bits; `sgx_usp.py` reads what `sgx_usp.c` writes |
