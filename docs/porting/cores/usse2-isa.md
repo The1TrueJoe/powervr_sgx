@@ -4226,6 +4226,44 @@ the fragment dependent read with no other constant the stock capture put them
 at pair 5 (sa10-13). The two-sampler state-pair allocation (0 and 2) and the
 list C four-slot shift are the same in both stages.
 
+### The vector form of class 0x01 (C, written up 2026-12-24)
+
+**Status: what the USSE2 compiler emits (`sgx2_compile.c`, `s2_falu_run`), on by default in
+the tablet's dEQP-GLES2 runs.** `SGX_COMPILER_DEBUG=nofalusel` turns the
+run form off.
+
+- **srcb (l6-11) names a run of four registers.** The field is the run's first pair. Each
+  lane reads any register of the run through its own select:
+  - lane 0's select is l15-16;
+  - lane 1's low bit is l18 (the "vector" bit) and its high bit l19.
+- **The addend slot (l0-5) reads per lane.** With h14 clear it reads one register instead,
+  the one h12 picks.
+- **The modifiers.** h4 is the addend's abs, h6 srcb's abs and h5 srcb's negate. h7-8 is the
+  write mask.
+
+### Bank 3 in the pair classes (C and hardware, written up 2026-12-24)
+
+**Status: the reference compiler's words, then the tablet.** In the reference compiler's
+words, bank 3 names sa in these slots:
+
+- fma's srcb and addend (srca has no bank 3);
+- class 0x01's operands;
+- class 0x03's A.
+
+What the tablet showed:
+
+- **A value the pixel task writes to sa itself does not hold.** After a `limm` to sa40, half
+  the pixels read the value and the rest garbage. So a probe of this kind says nothing about
+  bank 3.
+- **The first compiler form failed.** It kept the literals in constant-table slots and read
+  them through bank 3 (`SGX_COMPILER_DEBUG=pairsa`, 2026-12-18), and dEQP float cases failed.
+  A failing program differed from a passing one only in such a read.
+- **The secondary's values read right.** With the values written by the draw's secondary
+  PDS program, as the stock driver does, the same reads give the right results: with this
+  form on, dEQP-GLES2 passed 17,113 of 17,165 cases on 2026-12-22. That is the compiler's `sec_sa` form, the driver's default:
+  the pair classes read their literals from bank 3 there instead of a `limm` each, and a
+  uniform's own immediate stays a `limm`.
+
 ## Newer compilers (1.17)
 
 The tablet's compiler for this core is rev 115 of the 1.9 driver. TI ships a newer
