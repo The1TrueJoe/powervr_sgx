@@ -68,8 +68,8 @@ sgx_disasm = executable(
   install : false,
 )
 
-# USSE2 (SGX544): sgx2.xml through the same generators, with its own glue.
-# It shares no bitsets with sgx.xml.
+# USSE2 (SGX544): sgx2.xml through the same generators, with its own glue
+# and tools. It shares no bitsets with sgx.xml.
 sgx2_isa_depend_files = [files('sgx2.xml'), isaspec_py_deps]
 
 sgx2_isa_decode = custom_target(
@@ -102,7 +102,7 @@ sgx2_isa_enums_h = custom_target(
 libsgx2_isa = static_library(
   'sgx2_isa',
   [sgx2_isa_decode, sgx2_isa_encode_h, sgx2_isa_enums_h,
-   'sgx2_isa_encode.c', 'sgx2_isa_disasm.c'],
+   'sgx2_isa_encode.c', 'sgx2_isa_disasm.c', 'sgx2_isa_asm.c'],
   include_directories : [inc_include, inc_src, include_directories('.')],
   dependencies : [idep_mesautil, idep_isaspec_decode],
   link_with : [libisaspec],
@@ -114,6 +114,24 @@ idep_sgx2_isa = declare_dependency(
   include_directories : include_directories('.'),
   link_with : libsgx2_isa,
   sources : [sgx2_isa_enums_h],
+)
+
+sgx2_asm = executable(
+  'sgx2-asm',
+  'sgx2_assembler.c',
+  include_directories : [inc_include, inc_src],
+  dependencies : [idep_sgx2_isa, idep_mesautil],
+  build_by_default : with_tools.contains('sgx'),
+  install : false,
+)
+
+sgx2_disasm = executable(
+  'sgx2-disasm',
+  'sgx2_disassembler.c',
+  include_directories : [inc_include, inc_src],
+  dependencies : [idep_sgx2_isa, idep_mesautil],
+  build_by_default : with_tools.contains('sgx'),
+  install : false,
 )
 
 if with_tests
