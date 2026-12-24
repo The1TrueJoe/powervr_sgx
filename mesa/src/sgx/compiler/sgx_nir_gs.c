@@ -558,9 +558,9 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    fprintf(stderr, "GSDBG maps\n");
 
    nir_def *p = nir_load_vertex_id(&b);
-   /* (in st's vec4 slots, as the shaders' own uniforms are) */
+   /* (in words, as st's lowered uniforms are) */
    nir_def *k =
-      nir_load_uniform(&b, 3, 32, nir_imm_int(&b, 0), .base = key->k / 4,
+      nir_load_uniform(&b, 3, 32, nir_imm_int(&b, 0), .base = key->k,
                        .range = 1, .dest_type = nir_type_int32);
    nir_def *in_base = nir_channel(&b, k, 0);
    unsigned rec = (key->record_vec4s + key->vertex_id) * 16;

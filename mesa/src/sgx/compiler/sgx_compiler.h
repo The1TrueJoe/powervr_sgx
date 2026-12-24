@@ -532,7 +532,7 @@ struct sgx_varyings {
 #define SGX_SLOT_NONE     0xffff
 /* constant numbers: uniforms from 0, the driver's own above them, from 2008
  * (docs/GL3.md) */
-#define SGX_MAX_CONST_K   2772
+#define SGX_MAX_CONST_K   2776
 /* what an integer or boolean uniform's word is, for the program that reads it as a float */
 #define SGX_INT_WORD_INT  1 /* its value, (float)(int32_t)word */
 #define SGX_INT_WORD_BOOL 2 /* 1.0 when the word isn't 0, else 0.0 */
@@ -934,7 +934,7 @@ struct sgx_gs_pass_key {
    /* the driver's words, from constant k (a multiple of 4): the corner
     * records' address, the slots' address, the piece's first primitive */
    uint16_t k;
-   /* vec4 slots the geometry shader's own uniforms move by (past the vertex
+   /* words the geometry shader's own uniforms move by (past the vertex
     * shader's) */
    uint16_t uniform_base;
    /* a corner's record: a vec4 per vertex input (as the draw fetches it),
