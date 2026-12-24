@@ -1,0 +1,667 @@
+/*
+ * Copyright © 2026 Joseph Telaak
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * Geometry shaders as a vertex-program pass (docs/GL3.md, "Geometry shaders
+ * on the GPU"). The SGX545 has no geometry stage, so a draw with one runs
+ * twice:
+ *
+ * 1. The pass (sgx_nir_gs_pass): one vertex-program invocation per input
+ *    primitive, drawn as points. It loads its primitive's corners from the
+ *    records the driver gathered (one vec4 per vertex shader input, then the
+ *    vertex id), runs the vertex shader on each, then the geometry shader.
+ *    Every EmitVertex that completes a primitive stores that whole primitive
+ *    (strips unrolled, flat outputs from the provoking vertex in every
+ *    corner) into the input primitive's fixed slots; the slots it doesn't
+ *    fill get a position outside the clip volume. Its own vertex is outside
+ *    the clip volume too.
+ * 2. The draw (sgx_nir_gs_copy): a vertex program that copies a slot's
+ *    vec4s to the geometry shader's outputs, the slots drawn as a list.
+ */
+#include <string.h>
+
+#include "util/hash_table.h"
+#include "nir.h"
+#include "nir_builder.h"
+
+#include "sgx_compiler.h"
+
+/* where an unused slot or the pass's own vertex goes: behind the eye */
+static const float sgx_gs_nowhere[4] = {0.0f, 0.0f, 0.0f, -1.0f};
+
+static unsigned
+vec4_slots(const struct glsl_type *type, bool bindless)
+{
+   return glsl_count_attribute_slots(type, false);
+}
+
+static unsigned
+verts_in(enum mesa_prim prim)
+{
+   switch (prim) {
+   case MESA_PRIM_POINTS:
+      return 1;
+   case MESA_PRIM_LINES:
+      return 2;
+   case MESA_PRIM_LINES_ADJACENCY:
+      return 4;
+   case MESA_PRIM_TRIANGLES:
+      return 3;
+   case MESA_PRIM_TRIANGLES_ADJACENCY:
+      return 6;
+   default:
+      return 0;
+   }
+}
+
+/* the vec4 of a varying slot, or -1 */
+static int
+find_loc(const uint8_t *loc, unsigned n, unsigned slot)
+{
+   for (unsigned j = 0; j < n; j++)
+      if (loc[j] == slot)
+         return j;
+   return -1;
+}
+
+/* a variable's vec4s, in order; false past max */
+static bool
+add_locs(nir_shader *s, nir_variable_mode mode, uint8_t *loc, unsigned *n,
+         unsigned max)
+{
+   nir_foreach_variable_with_modes (var, s, mode) {
+      unsigned k = var->data.compact
+                      ? DIV_ROUND_UP(glsl_get_length(var->type), 4)
+                      : vec4_slots(var->type, false);
+
+      for (unsigned i = 0; i < k; i++) {
+         if (find_loc(loc, *n, var->data.location + i) >= 0)
+            continue;
+         if (*n == max)
+            return false;
+         loc[(*n)++] = var->data.location + i;
+      }
+   }
+   return true;
+}
+
+/* a vec4 with v at component c, the rest undefined */
+static nir_def *
+at_component(nir_builder *b, nir_def *v, unsigned c)
+{
+   nir_def *ch[4];
+   nir_def *u = nir_undef(b, 1, 32);
+
+   for (unsigned i = 0; i < 4; i++)
+      ch[i] =
+         i >= c && i < c + v->num_components ? nir_channel(b, v, i - c) : u;
+   return nir_vec(b, ch, 4);
+}
+
+/* io_semantics.location + the offset source: the vec4 an intrinsic reaches,
+ * as an SSA index into loc[] (base j of its location) */
+static nir_def *
+io_index(nir_builder *b, nir_intrinsic_instr *in, nir_src *offset,
+         const uint8_t *loc, unsigned n, bool *ok)
+{
+   int j = find_loc(loc, n, nir_intrinsic_io_semantics(in).location);
+
+   if (j < 0) {
+      *ok = false;
+      return NULL;
+   }
+   *ok = true;
+   return nir_iadd_imm(b, offset->ssa, j);
+}
+
+/* ------------------------------------------------------------------ VS */
+
+struct vs_state {
+   nir_variable *out; /* uvec4[n] */
+   const uint8_t *loc;
+   unsigned n;
+   const struct sgx_gs_pass_key *key;
+};
+
+/* the vertex shader's inputs from its corner's record (param 0: the record's
+ * address), its outputs to vs.out */
+static bool
+lower_vs_io(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   struct vs_state *s = data;
+
+   b->cursor = nir_before_instr(&in->instr);
+   switch (in->intrinsic) {
+   case nir_intrinsic_load_input: {
+      /* (32-bit words: the record holds the fetched values) */
+      nir_def *off = nir_iadd_imm(
+         b, nir_imul_imm(b, in->src[0].ssa, 16),
+         (nir_intrinsic_base(in) * 4 + nir_intrinsic_component(in)) * 4);
+      nir_def *v = nir_load_global(b, in->def.num_components, 32,
+                                   nir_iadd(b, nir_load_param(b, 0), off),
+                                   .align_mul = 4);
+      nir_def_replace(&in->def, v);
+      return true;
+   }
+   case nir_intrinsic_load_vertex_id:
+   case nir_intrinsic_load_vertex_id_zero_base: {
+      nir_def *v = nir_load_global(
+         b, 1, 32,
+         nir_iadd_imm(b, nir_load_param(b, 0), s->key->record_vec4s * 16),
+         .align_mul = 4);
+      nir_def_replace(&in->def, v);
+      return true;
+   }
+   case nir_intrinsic_store_output: {
+      bool ok;
+      nir_def *j = io_index(b, in, &in->src[1], s->loc, s->n, &ok);
+
+      if (ok) {
+         nir_deref_instr *d =
+            nir_build_deref_array(b, nir_build_deref_var(b, s->out), j);
+         nir_store_deref(
+            b, d, at_component(b, in->src[0].ssa, nir_intrinsic_component(in)),
+            nir_intrinsic_write_mask(in) << nir_intrinsic_component(in));
+      }
+      nir_instr_remove(&in->instr);
+      return true;
+   }
+   default:
+      return false;
+   }
+}
+
+/* ------------------------------------------------------------------ GS */
+
+struct gs_state {
+   const struct sgx_gs_pass_key *key;
+   struct sgx_gs_pass_info *info;
+   nir_variable *in;      /* uvec4[verts][n_vs] */
+   const uint8_t *vs_loc; /* the vertex shader's vec4s */
+   unsigned n_vs;
+   nir_variable *cur, *p1, *p2; /* uvec4[n_out]: this vertex, the last two */
+   nir_variable *cnt, *emitted, *slot;
+   uint32_t flat; /* the output vec4s that are flat */
+   unsigned max_vertices;
+};
+
+/* the corner's vec4s at slot s (param 0: the primitive's first slot) */
+static void
+store_corner(nir_builder *b, struct gs_state *s, nir_def *at, nir_variable *src,
+             nir_variable *flat_src)
+{
+   const struct sgx_gs_pass_info *info = s->info;
+
+   for (unsigned j = 0; j < info->n_out; j++) {
+      nir_variable *v = (s->flat & (1u << j)) ? flat_src : src;
+      nir_def *w = nir_load_deref(
+         b, nir_build_deref_array_imm(b, nir_build_deref_var(b, v), j));
+      nir_def *a = nir_iadd(
+         b, nir_load_param(b, 0),
+         nir_iadd_imm(b, nir_imul_imm(b, at, info->n_out * 16), j * 16));
+      nir_store_global(b, w, a, .align_mul = 16, .write_mask = 0xf);
+   }
+}
+
+static void
+copy_vec4s(nir_builder *b, nir_variable *dst, nir_variable *src, unsigned n)
+{
+   for (unsigned j = 0; j < n; j++)
+      nir_store_deref(
+         b, nir_build_deref_array_imm(b, nir_build_deref_var(b, dst), j),
+         nir_load_deref(
+            b, nir_build_deref_array_imm(b, nir_build_deref_var(b, src), j)),
+         0xf);
+}
+
+/* EmitVertex: the primitive this vertex completes, whole, at the next
+ * slots; GL's order and provoking vertex (a strip's odd triangle i is
+ * i+1, i, i+2, its first vertex i) */
+static void
+emit(nir_builder *b, struct gs_state *s)
+{
+   const enum mesa_prim prim = s->info->prim;
+   nir_def *n = nir_load_var(b, s->emitted);
+
+   nir_push_if(b, nir_ult_imm(b, n, s->max_vertices));
+   {
+      nir_def *cnt = nir_load_var(b, s->cnt);
+      nir_def *slot = nir_load_var(b, s->slot);
+      bool first = s->key->flatshade_first;
+
+      if (prim == MESA_PRIM_TRIANGLES) {
+         nir_push_if(b, nir_uge_imm(b, cnt, 2));
+         {
+            nir_variable *pv = first ? s->p2 : s->cur;
+
+            nir_push_if(b, nir_i2b(b, nir_iand_imm(b, cnt, 1)));
+            store_corner(b, s, slot, s->p1, pv);
+            store_corner(b, s, nir_iadd_imm(b, slot, 1), s->p2, pv);
+            nir_push_else(b, NULL);
+            store_corner(b, s, slot, s->p2, pv);
+            store_corner(b, s, nir_iadd_imm(b, slot, 1), s->p1, pv);
+            nir_pop_if(b, NULL);
+            store_corner(b, s, nir_iadd_imm(b, slot, 2), s->cur, pv);
+            nir_store_var(b, s->slot, nir_iadd_imm(b, slot, 3), 1);
+         }
+         nir_pop_if(b, NULL);
+      } else if (prim == MESA_PRIM_LINES) {
+         nir_push_if(b, nir_uge_imm(b, cnt, 1));
+         {
+            nir_variable *pv = first ? s->p1 : s->cur;
+
+            store_corner(b, s, slot, s->p1, pv);
+            store_corner(b, s, nir_iadd_imm(b, slot, 1), s->cur, pv);
+            nir_store_var(b, s->slot, nir_iadd_imm(b, slot, 2), 1);
+         }
+         nir_pop_if(b, NULL);
+      } else {
+         store_corner(b, s, slot, s->cur, s->cur);
+         nir_store_var(b, s->slot, nir_iadd_imm(b, slot, 1), 1);
+      }
+      if (prim == MESA_PRIM_TRIANGLES)
+         copy_vec4s(b, s->p2, s->p1, s->info->n_out);
+      if (prim != MESA_PRIM_POINTS)
+         copy_vec4s(b, s->p1, s->cur, s->info->n_out);
+      nir_store_var(b, s->cnt, nir_iadd_imm(b, cnt, 1), 1);
+      nir_store_var(b, s->emitted, nir_iadd_imm(b, n, 1), 1);
+   }
+   nir_pop_if(b, NULL);
+}
+
+static bool
+lower_gs_io(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   struct gs_state *s = data;
+
+   b->cursor = nir_before_instr(&in->instr);
+   switch (in->intrinsic) {
+   case nir_intrinsic_load_per_vertex_input: {
+      int j =
+         find_loc(s->vs_loc, s->n_vs, nir_intrinsic_io_semantics(in).location);
+      nir_def *v;
+
+      if (j < 0) {
+         /* (no vertex shader output there: undefined) */
+         v = nir_imm_zero(b, in->def.num_components, in->def.bit_size);
+      } else {
+         nir_deref_instr *d = nir_build_deref_array(
+            b,
+            nir_build_deref_array(b, nir_build_deref_var(b, s->in),
+                                  in->src[0].ssa),
+            nir_iadd_imm(b, in->src[1].ssa, j));
+         v = nir_channels(b, nir_load_deref(b, d),
+                          BITFIELD_MASK(in->def.num_components)
+                             << nir_intrinsic_component(in));
+      }
+      nir_def_replace(&in->def, v);
+      return true;
+   }
+   case nir_intrinsic_store_output: {
+      bool ok;
+      nir_def *j =
+         io_index(b, in, &in->src[1], s->info->loc, s->info->n_out, &ok);
+
+      if (ok) {
+         nir_deref_instr *d =
+            nir_build_deref_array(b, nir_build_deref_var(b, s->cur), j);
+         nir_store_deref(
+            b, d, at_component(b, in->src[0].ssa, nir_intrinsic_component(in)),
+            nir_intrinsic_write_mask(in) << nir_intrinsic_component(in));
+      }
+      nir_instr_remove(&in->instr);
+      return true;
+   }
+   case nir_intrinsic_emit_vertex:
+      if (nir_intrinsic_stream_id(in) == 0)
+         emit(b, s);
+      nir_instr_remove(&in->instr);
+      return true;
+   case nir_intrinsic_end_primitive:
+      if (nir_intrinsic_stream_id(in) == 0)
+         nir_store_var(b, s->cnt, nir_imm_int(b, 0), 1);
+      nir_instr_remove(&in->instr);
+      return true;
+   case nir_intrinsic_load_primitive_id:
+      nir_def_replace(&in->def, nir_load_param(b, 1));
+      return true;
+   case nir_intrinsic_load_invocation_id:
+      nir_def_replace(&in->def, nir_imm_int(b, 0));
+      return true;
+   case nir_intrinsic_load_uniform:
+      /* (the geometry shader's constants follow the vertex shader's) */
+      nir_intrinsic_set_base(in, nir_intrinsic_base(in) + s->key->uniform_base);
+      return true;
+   default:
+      return false;
+   }
+}
+
+static nir_variable *
+uvec4_array(nir_shader *s, nir_variable_mode mode, unsigned n, const char *name)
+{
+   return nir_variable_create(s, mode, glsl_array_type(glsl_uvec4_type(), n, 0),
+                              name);
+}
+
+static void
+set_params(nir_function *f, unsigned n)
+{
+   f->num_params = n;
+   f->params = rzalloc_array(f->shader, nir_parameter, n);
+   for (unsigned i = 0; i < n; i++) {
+      f->params[i].num_components = 1;
+      f->params[i].bit_size = 32;
+   }
+}
+
+/* the shader's own clone: io as intrinsics, returns and calls gone */
+static nir_shader *
+prepare(const nir_shader *src)
+{
+   nir_shader *s = nir_shader_clone(NULL, src);
+
+   NIR_PASS(_, s, nir_lower_returns);
+   NIR_PASS(_, s, nir_inline_functions);
+   nir_remove_non_entrypoints(s);
+   NIR_PASS(_, s, nir_lower_io, nir_var_shader_in | nir_var_shader_out,
+            vec4_slots, 0);
+   return s;
+}
+
+static bool
+has_ubo_or_tex(nir_shader *s)
+{
+   nir_foreach_function_impl (impl, s) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type == nir_instr_type_tex)
+               return true;
+            if (instr->type == nir_instr_type_intrinsic &&
+                nir_instr_as_intrinsic(instr)->intrinsic ==
+                   nir_intrinsic_load_ubo)
+               return true;
+         }
+      }
+   }
+   return false;
+}
+
+nir_shader *
+sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
+                const struct sgx_gs_pass_key *key,
+                struct sgx_gs_pass_info *info, const char **why)
+{
+   const struct shader_info *gi = &gs_src->info;
+   unsigned verts = verts_in(gi->gs.input_primitive);
+   unsigned maxv = gi->gs.vertices_out;
+   uint8_t vs_loc[SGX_GS_MAX_OUT];
+   unsigned n_vs = 0;
+
+   memset(info, 0, sizeof(*info));
+   *why = NULL;
+   if (!verts || gi->gs.invocations > 1 || !maxv) {
+      *why = "a geometry shader's input primitive or invocations";
+      return NULL;
+   }
+   switch (gi->gs.output_primitive) {
+   case MESA_PRIM_POINTS:
+      info->prim = MESA_PRIM_POINTS;
+      info->slots = maxv;
+      break;
+   case MESA_PRIM_LINE_STRIP:
+      info->prim = MESA_PRIM_LINES;
+      info->slots = (maxv - 1) * 2;
+      break;
+   case MESA_PRIM_TRIANGLE_STRIP:
+      info->prim = MESA_PRIM_TRIANGLES;
+      info->slots = maxv >= 2 ? (maxv - 2) * 3 : 0;
+      break;
+   default:
+      *why = "a geometry shader's output primitive";
+      return NULL;
+   }
+   info->verts_in = verts;
+
+   nir_shader *vs = prepare(vs_src), *gs = prepare(gs_src);
+
+   /* (their own variables still list the vec4s) */
+   nir_shader *vsv = nir_shader_clone(NULL, vs_src),
+              *gsv = nir_shader_clone(NULL, gs_src);
+   bool fits =
+      add_locs(vsv, nir_var_shader_out, vs_loc, &n_vs, SGX_GS_MAX_OUT) &&
+      add_locs(gsv, nir_var_shader_out, info->loc, &info->n_out,
+               SGX_GS_MAX_OUT);
+   uint32_t flat = 0;
+
+   nir_foreach_shader_out_variable (var, gsv) {
+      const struct glsl_type *t = glsl_without_array_or_matrix(var->type);
+
+      if (var->data.interpolation != INTERP_MODE_FLAT &&
+          !glsl_base_type_is_integer(glsl_get_base_type(t)) &&
+          var->data.location != VARYING_SLOT_PRIMITIVE_ID &&
+          var->data.location != VARYING_SLOT_LAYER &&
+          var->data.location != VARYING_SLOT_VIEWPORT)
+         continue;
+      unsigned k = var->data.compact
+                      ? DIV_ROUND_UP(glsl_get_length(var->type), 4)
+                      : vec4_slots(var->type, false);
+      for (unsigned i = 0; i < k; i++) {
+         int j = find_loc(info->loc, info->n_out, var->data.location + i);
+         if (j >= 0)
+            flat |= 1u << j;
+      }
+   }
+   ralloc_free(vsv);
+   ralloc_free(gsv);
+   if (!fits || has_ubo_or_tex(gs)) {
+      *why = !fits ? "a geometry shader's outputs"
+                   : "a geometry shader's "
+                     "uniform blocks or textures";
+      ralloc_free(vs);
+      ralloc_free(gs);
+      return NULL;
+   }
+   int pos = find_loc(info->loc, info->n_out, VARYING_SLOT_POS);
+   info->pos = pos < 0 ? 0xff : pos;
+
+   nir_builder b =
+      nir_builder_init_simple_shader(MESA_SHADER_VERTEX, vs->options, "sgx_gs");
+   nir_shader *s = b.shader;
+   nir_variable *vs_out =
+      uvec4_array(s, nir_var_shader_temp, MAX2(n_vs, 1), "sgx_vs_out");
+   nir_variable *gs_in = nir_variable_create(
+      s, nir_var_shader_temp,
+      glsl_array_type(glsl_array_type(glsl_uvec4_type(), MAX2(n_vs, 1), 0),
+                      verts, 0),
+      "sgx_gs_in");
+
+   /* the vertex shader: param 0 its corner's record */
+   struct vs_state vst = {.loc = vs_loc, .n = n_vs, .key = key};
+   vst.out = uvec4_array(vs, nir_var_shader_temp, MAX2(n_vs, 1), "out");
+   nir_function_impl *vimpl = nir_shader_get_entrypoint(vs);
+   /* (a function to inline now, not an entry point) */
+   vimpl->function->is_entrypoint = false;
+   set_params(vimpl->function, 1);
+   NIR_PASS(_, vs, nir_shader_intrinsics_pass, lower_vs_io, nir_metadata_none,
+            &vst);
+
+   /* the geometry shader: param 0 its first slot's address, 1 its primitive
+    * number */
+   struct gs_state gst = {.key = key,
+                          .info = info,
+                          .vs_loc = vs_loc,
+                          .n_vs = n_vs,
+                          .flat = flat,
+                          .max_vertices = maxv};
+   nir_function_impl *gimpl = nir_shader_get_entrypoint(gs);
+   gimpl->function->is_entrypoint = false;
+   set_params(gimpl->function, 2);
+   gst.in = nir_variable_create(gs, nir_var_shader_temp, gs_in->type, "in");
+   gst.cur = uvec4_array(gs, nir_var_shader_temp, info->n_out, "cur");
+   gst.p1 = uvec4_array(gs, nir_var_shader_temp, info->n_out, "p1");
+   gst.p2 = uvec4_array(gs, nir_var_shader_temp, info->n_out, "p2");
+   gst.cnt =
+      nir_variable_create(gs, nir_var_shader_temp, glsl_uint_type(), "cnt");
+   gst.emitted =
+      nir_variable_create(gs, nir_var_shader_temp, glsl_uint_type(), "emitted");
+   gst.slot =
+      nir_variable_create(gs, nir_var_shader_temp, glsl_uint_type(), "slot");
+   {
+      nir_builder gb = nir_builder_at(nir_before_impl(gimpl));
+
+      nir_store_var(&gb, gst.cnt, nir_imm_int(&gb, 0), 1);
+      nir_store_var(&gb, gst.emitted, nir_imm_int(&gb, 0), 1);
+      nir_store_var(&gb, gst.slot, nir_imm_int(&gb, 0), 1);
+   }
+   NIR_PASS(_, gs, nir_shader_intrinsics_pass, lower_gs_io, nir_metadata_none,
+            &gst);
+   /* the slots it didn't fill: their positions outside the clip volume */
+   if (pos >= 0 && info->slots) {
+      nir_builder gb = nir_builder_at(nir_after_impl(gimpl));
+      nir_variable *j = nir_local_variable_create(gimpl, glsl_uint_type(), "j");
+
+      nir_store_var(&gb, j, nir_load_var(&gb, gst.slot), 1);
+      nir_push_loop(&gb);
+      {
+         nir_def *jv = nir_load_var(&gb, j);
+
+         nir_break_if(&gb, nir_uge_imm(&gb, jv, info->slots));
+         nir_def *a =
+            nir_iadd(&gb, nir_load_param(&gb, 0),
+                     nir_iadd_imm(&gb, nir_imul_imm(&gb, jv, info->n_out * 16),
+                                  pos * 16));
+         nir_store_global(
+            &gb,
+            nir_imm_vec4(&gb, sgx_gs_nowhere[0], sgx_gs_nowhere[1],
+                         sgx_gs_nowhere[2], sgx_gs_nowhere[3]),
+            a, .align_mul = 16, .write_mask = 0xf);
+         nir_store_var(&gb, j, nir_iadd_imm(&gb, jv, 1), 1);
+      }
+      nir_pop_loop(&gb, NULL);
+   }
+
+   /* the pass: its invocation is primitive p of the piece */
+   struct hash_table *vmap = _mesa_pointer_hash_table_create(NULL);
+   struct hash_table *gmap = _mesa_pointer_hash_table_create(NULL);
+   _mesa_hash_table_insert(vmap, vst.out, vs_out);
+   _mesa_hash_table_insert(gmap, gst.in, gs_in);
+
+   nir_def *p = nir_load_vertex_id(&b);
+   /* (in st's vec4 slots, as the shaders' own uniforms are) */
+   nir_def *k =
+      nir_load_uniform(&b, 3, 32, nir_imm_int(&b, 0), .base = key->k / 4,
+                       .range = 1, .dest_type = nir_type_int32);
+   nir_def *in_base = nir_channel(&b, k, 0);
+   unsigned rec = (key->record_vec4s + key->vertex_id) * 16;
+
+   for (unsigned c = 0; c < verts; c++) {
+      nir_def *at =
+         nir_iadd(&b, in_base,
+                  nir_imul_imm(
+                     &b, nir_iadd_imm(&b, nir_imul_imm(&b, p, verts), c), rec));
+      nir_inline_function_impl(&b, vimpl, &at, vmap);
+      for (unsigned j = 0; j < n_vs; j++)
+         nir_store_deref(
+            &b,
+            nir_build_deref_array_imm(
+               &b,
+               nir_build_deref_array_imm(&b, nir_build_deref_var(&b, gs_in), c),
+               j),
+            nir_load_deref(&b, nir_build_deref_array_imm(
+                                  &b, nir_build_deref_var(&b, vs_out), j)),
+            0xf);
+   }
+   nir_def *out_base =
+      nir_iadd(&b, nir_channel(&b, k, 1),
+               nir_imul_imm(&b, p, info->slots * info->n_out * 16));
+   nir_def *prim = nir_iadd(&b, p, nir_channel(&b, k, 2));
+   nir_def *params[2] = {out_base, prim};
+   nir_inline_function_impl(&b, gimpl, params, gmap);
+   _mesa_hash_table_destroy(vmap, NULL);
+   _mesa_hash_table_destroy(gmap, NULL);
+   ralloc_free(vs);
+   ralloc_free(gs);
+
+   /* its own vertex: a point outside the clip volume */
+   nir_variable *opos = nir_variable_create(s, nir_var_shader_out,
+                                            glsl_vec4_type(), "gl_Position");
+   opos->data.location = VARYING_SLOT_POS;
+   nir_variable *psz = nir_variable_create(s, nir_var_shader_out,
+                                           glsl_float_type(), "gl_PointSize");
+   psz->data.location = VARYING_SLOT_PSIZ;
+   nir_store_var(&b, opos,
+                 nir_imm_vec4(&b, sgx_gs_nowhere[0], sgx_gs_nowhere[1],
+                              sgx_gs_nowhere[2], sgx_gs_nowhere[3]),
+                 0xf);
+   nir_store_var(&b, psz, nir_imm_float(&b, 1.0f), 1);
+
+   NIR_PASS(_, s, nir_lower_global_vars_to_local);
+   NIR_PASS(_, s, nir_lower_vars_to_ssa);
+   NIR_PASS(_, s, nir_opt_copy_prop);
+   NIR_PASS(_, s, nir_opt_dce);
+   nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
+   return s;
+}
+
+nir_shader *
+sgx_nir_gs_copy(const nir_shader *gs_src, const struct sgx_gs_pass_info *info)
+{
+   nir_builder b = nir_builder_init_simple_shader(
+      MESA_SHADER_VERTEX, gs_src->options, "sgx_gs_copy");
+   nir_shader *s = b.shader;
+   nir_def *a[SGX_GS_MAX_OUT];
+
+   for (unsigned j = 0; j < info->n_out; j++) {
+      nir_variable *in =
+         nir_variable_create(s, nir_var_shader_in, glsl_uvec4_type(), "slot");
+      in->data.location = VERT_ATTRIB_GENERIC0 + j;
+      in->data.driver_location = j;
+      a[j] = nir_load_var(&b, in);
+   }
+   nir_foreach_shader_out_variable (src, gs_src) {
+      nir_variable *var = nir_variable_clone(src, s);
+      int j0 = find_loc(info->loc, info->n_out, var->data.location);
+
+      var->data.stream = 0;
+      nir_shader_add_variable(s, var);
+      if (j0 < 0)
+         continue;
+      if (var->data.compact) {
+         for (unsigned i = 0; i < glsl_get_length(var->type); i++)
+            nir_store_deref(
+               &b,
+               nir_build_deref_array_imm(&b, nir_build_deref_var(&b, var), i),
+               nir_channel(&b, a[j0 + i / 4], i % 4), 1);
+         continue;
+      }
+      const struct glsl_type *t = var->type;
+      unsigned n = vec4_slots(t, false);
+
+      if (glsl_type_is_struct_or_ifc(glsl_without_array(t)))
+         continue; /* (structs: not drawn) */
+
+      if (n == 1) {
+         unsigned nc = glsl_get_vector_elements(t);
+         nir_store_var(&b, var, nir_trim_vector(&b, a[j0], nc),
+                       BITFIELD_MASK(nc));
+         continue;
+      }
+      /* an array or a matrix: an element (a column) a vec4 */
+      const struct glsl_type *e = glsl_type_is_matrix(t)
+                                     ? glsl_get_column_type(t)
+                                     : glsl_get_array_element(t);
+      unsigned nc = glsl_get_vector_elements(e);
+
+      if (vec4_slots(e, false) != 1)
+         continue; /* (arrays of matrices: not drawn) */
+      for (unsigned i = 0; i < n; i++)
+         nir_store_deref(
+            &b, nir_build_deref_array_imm(&b, nir_build_deref_var(&b, var), i),
+            nir_trim_vector(&b, a[j0 + i], nc), BITFIELD_MASK(nc));
+   }
+   nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
+   return s;
+}

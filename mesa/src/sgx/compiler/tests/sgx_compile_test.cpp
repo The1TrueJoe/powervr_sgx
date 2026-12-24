@@ -4005,6 +4005,119 @@ TEST_F(sgx_compile_test, vertex_global_store_in_if)
    EXPECT_TRUE(has("st.a.d")) << disasm();
 }
 
+/* gl_VertexID as attribute 0 (the driver's vertex_id_slot) */
+static bool
+vertex_id_input(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   if (in->intrinsic != nir_intrinsic_load_vertex_id)
+      return false;
+   b->cursor = nir_before_instr(&in->instr);
+   nir_def_replace(&in->def,
+                   nir_channel(b, nir_load_var(b, (nir_variable *)data), 0));
+   return true;
+}
+
+/* the geometry pass (sgx_nir_gs.c): a vertex shader passing a position and
+ * a varying, a geometry shader emitting its triangle again. The pass loads
+ * three corners and stores one triangle of two vec4s a corner (24 words),
+ * then fills the slots it left; the copy program draws them */
+TEST_F(sgx_compile_test, geometry_pass)
+{
+   native = true;
+   const nir_shader_compiler_options *o = sgx_nir_options();
+   nir_builder vb = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, o, "vs");
+   nir_variable *a =
+      nir_variable_create(vb.shader, nir_var_shader_in, glsl_vec4_type(), "a");
+   a->data.location = VERT_ATTRIB_GENERIC0;
+   nir_variable *vpos = nir_variable_create(vb.shader, nir_var_shader_out,
+                                            glsl_vec4_type(), "gl_Position");
+   vpos->data.location = VARYING_SLOT_POS;
+   nir_variable *vv =
+      nir_variable_create(vb.shader, nir_var_shader_out, glsl_vec4_type(), "v");
+   vv->data.location = VARYING_SLOT_VAR0;
+   nir_def *av = nir_load_var(&vb, a);
+   nir_store_var(&vb, vpos, av, 0xf);
+   nir_store_var(&vb, vv, nir_fmul_imm(&vb, av, 2.0), 0xf);
+
+   nir_builder gb =
+      nir_builder_init_simple_shader(MESA_SHADER_GEOMETRY, o, "gs");
+   gb.shader->info.gs.input_primitive = MESA_PRIM_TRIANGLES;
+   gb.shader->info.gs.output_primitive = MESA_PRIM_TRIANGLE_STRIP;
+   gb.shader->info.gs.vertices_out = 3;
+   gb.shader->info.gs.invocations = 1;
+   nir_variable *ipos = nir_variable_create(
+      gb.shader, nir_var_shader_in, glsl_array_type(glsl_vec4_type(), 3, 0),
+      "gl_in_Position");
+   ipos->data.location = VARYING_SLOT_POS;
+   nir_variable *iv =
+      nir_variable_create(gb.shader, nir_var_shader_in,
+                          glsl_array_type(glsl_vec4_type(), 3, 0), "v");
+   iv->data.location = VARYING_SLOT_VAR0;
+   nir_variable *opos = nir_variable_create(gb.shader, nir_var_shader_out,
+                                            glsl_vec4_type(), "gl_Position");
+   opos->data.location = VARYING_SLOT_POS;
+   nir_variable *ov =
+      nir_variable_create(gb.shader, nir_var_shader_out, glsl_vec4_type(), "w");
+   ov->data.location = VARYING_SLOT_VAR0;
+   for (unsigned i = 0; i < 3; i++) {
+      nir_store_var(
+         &gb, opos,
+         nir_load_deref(&gb, nir_build_deref_array_imm(
+                                &gb, nir_build_deref_var(&gb, ipos), i)),
+         0xf);
+      nir_store_var(
+         &gb, ov,
+         nir_load_deref(&gb, nir_build_deref_array_imm(
+                                &gb, nir_build_deref_var(&gb, iv), i)),
+         0xf);
+      nir_emit_vertex(&gb, .stream_id = 0);
+   }
+   nir_end_primitive(&gb, .stream_id = 0);
+
+   struct sgx_gs_pass_key key = {};
+   struct sgx_gs_pass_info info;
+   const char *why = NULL;
+   key.k = 2772;
+   key.record_vec4s = 1;
+   nir_shader *pass = sgx_nir_gs_pass(vb.shader, gb.shader, &key, &info, &why);
+   ASSERT_NE(pass, nullptr) << why;
+   EXPECT_EQ(info.prim, (unsigned)MESA_PRIM_TRIANGLES);
+   EXPECT_EQ(info.verts_in, 3u);
+   EXPECT_EQ(info.slots, 3u);
+   EXPECT_EQ(info.n_out, 2u);
+   EXPECT_EQ(info.loc[info.pos], VARYING_SLOT_POS);
+
+   /* compiled as the driver compiles it: the vertex id an attribute */
+   nir_variable *vid =
+      nir_variable_create(pass, nir_var_shader_in, glsl_ivec4_type(), "vid");
+   vid->data.location = VERT_ATTRIB_GENERIC0;
+   nir_shader_intrinsics_pass(pass, vertex_id_input, nir_metadata_none, vid);
+   ralloc_free(b.shader);
+   b.shader = pass;
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   std::string s = disasm();
+   unsigned st = 0, ld = 0;
+   for (size_t at = s.find("st.a.d"); at != std::string::npos;
+        at = s.find("st.a.d", at + 1))
+      st++;
+   for (size_t at = s.find("ld.a.d"); at != std::string::npos;
+        at = s.find("ld.a.d", at + 1))
+      ld++;
+   EXPECT_GE(st, 24u) << s;
+   EXPECT_GE(ld, 3u) << s;
+   sgx_shader_free(&out);
+   compiled = false;
+
+   nir_shader *copy = sgx_nir_gs_copy(gb.shader, &info);
+   ralloc_free(b.shader);
+   b.shader = copy;
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   ralloc_free(vb.shader);
+   ralloc_free(gb.shader);
+}
+
 /* vertex texture fetch: a dependent smp at LOD 0 (c48), as the vendor
  * compiler's vertex reads */
 TEST_F(sgx_compile_test, vertex_texture_fetch)
