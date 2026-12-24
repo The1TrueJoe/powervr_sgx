@@ -95,6 +95,11 @@ def report(root):
 
 
 class Data(unittest.TestCase):
+    def test_missing_data_file(self):
+        with self.assertRaises(SystemExit) as e:
+            detect.load_data(os.path.join(HERE, "no-such-cores.json"))
+        self.assertIn("no such file", str(e.exception.code))
+
     def test_references(self):
         with open(DATA) as f:
             d = json.load(f)

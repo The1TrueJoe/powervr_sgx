@@ -129,6 +129,12 @@ export function gamesTable(): { game: string; result: string }[] {
 	return rows.map(([game, result]) => ({ game, result }));
 }
 
+/** README.md's "Conformance" table: the suites and their pass and fail counts. */
+export function conformanceTable(): { suite: string; passed: string; failed: string }[] {
+	const [, ...rows] = tableUnder('README.md', 'Conformance');
+	return rows.map(([suite, passed, failed]) => ({ suite, passed, failed }));
+}
+
 /** README.md's "Results" table: [what, this driver, Intel's driver]. */
 export function resultsTable(): string[][] {
 	const [, ...rows] = tableUnder('README.md', 'Results');

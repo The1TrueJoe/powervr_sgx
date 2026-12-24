@@ -27,11 +27,11 @@ import mcGlx from '../../../docs/log/img/2026-11-04-0325-minecraft-x64-glx-world
 
 const gpus = gpuTable();
 const apis: { name: string; level: Level; label: string; note: string }[] = [
-	{ name: 'OpenGL 2.1', level: 4, label: 'supported', note: 'GLSL 1.20, in 64-bit and 32-bit programs, through GLX and EGL.' },
-	{ name: 'OpenGL ES 2.0', level: 4, label: 'supported', note: 'dEQP-GLES2 passes more tests than Intel’s own driver.' },
+	{ name: 'OpenGL 3.1', level: 4, label: 'supported', note: 'GLSL 1.40, in 64-bit and 32-bit programs, through GLX and EGL.' },
+	{ name: 'OpenGL ES 3.0', level: 4, label: 'supported', note: 'dEQP-GLES3 and the Khronos ES 3.0 tests pass.' },
+	{ name: 'OpenGL 2.1, OpenGL ES 2.0', level: 4, label: 'supported', note: 'SGX_DEBUG=noglsl130 turns the driver back to OpenGL 2.1.' },
 	{ name: 'Xorg with glamor', level: 4, label: 'supported', note: 'DRI3, GBM and EGL; a program that hangs the GPU is recovered.' },
-	{ name: 'OpenGL ES 3.0', level: 2, label: 'in progress', note: 'Feature by feature, behind SGX_DEBUG switches.' },
-	{ name: 'OpenGL 3.1', level: 2, label: 'in progress', note: 'After ES 3.0. Buffer textures and GLSL 1.40 have started.' },
+	{ name: 'Wayland', level: 3, label: 'works', note: 'GNOME on Wayland runs on the GPU.' },
 	{ name: 'H.264 decoding', level: 2, label: 'in progress', note: 'Cedarview’s MSVDX through VA-API, as source for now.' },
 ];
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -58,8 +58,8 @@ const whatChanged = (body?: string) => {
 };
 
 const specs = [
-	{ k: 'GPU cores', v: 'SGX545 · SGX530 in bring-up' },
-	{ k: 'Graphics APIs', v: 'OpenGL 2.1 · OpenGL ES 2.0' },
+	{ k: 'GPU cores', v: 'SGX545 · SGX530 experimental' },
+	{ k: 'Graphics APIs', v: 'OpenGL 3.1 · OpenGL ES 3.0' },
 	{ k: 'Kernel', v: 'powervr_sgx, a DRM driver' },
 	{ k: 'Firmware', v: 'Open, in USSE assembly' },
 	{ k: 'Latest release', v: latest ? `${latest.id}${latestGh?.date ? `, ${fmtDate(latestGh.date)}` : ''}` : '' },
@@ -72,13 +72,13 @@ const specs = [
 			<h1 class="title">Open graphics for PowerVR SGX GPUs</h1>
 			<p class="lede">
 				A Linux kernel driver, an open microkernel for the GPU, and a Mesa OpenGL driver for the SGX545 in Intel
-				Cedarview and the Atom CE5300. The SGX530 in TI’s OMAP3630 is next. No binary from Intel or Imagination
+				Cedarview and the Atom CE5300. The SGX530 in TI’s OMAP3 is experimental. No binary from Intel or Imagination
 				is needed anywhere.
 			</p>
 			<ul class="features">
 				<li>Hardware 3D on Cedarview netbooks and nettops (GMA 3600 and 3650) and CE5300 boards</li>
-				<li>OpenGL 2.1 and OpenGL ES 2.0, in 64-bit and 32-bit programs</li>
-				<li>Xorg with glamor, DRI3, EGL and GBM; hung programs are recovered</li>
+				<li>OpenGL 3.1 and OpenGL ES 3.0, in 64-bit and 32-bit programs</li>
+				<li>Xorg with glamor and GNOME on Wayland, DRI3, EGL and GBM; hung programs are recovered</li>
 				<li>Debian 13 packages from a signed apt repository</li>
 			</ul>
 			<div class="actions">
