@@ -45,9 +45,12 @@ and the package inside still says `0.2.0~rc1`.
 ## Steps
 
 0. Put the notes in `docs/releases/v<version>.md` on `dev`; the tag's draft takes them.
-   Then merge `dev` into `main` with a merge commit (a pull request from `dev` into `main`,
-   merged with "Create a merge commit"), so `main`'s tree is `dev`'s. Releases are cut on
-   `main`.
+   Then merge `dev` into `main` with a merge commit, so `main`'s tree is `dev`'s. Releases
+   are cut on `main`. Open the pull request from a branch cut from `dev`, such as
+   `release-merge/v<version>`, never from `dev` itself: the repository deletes a pull
+   request's head branch when it merges, and an admin's merge gets past the rule that keeps
+   `dev`. Deleting `dev` moves every open pull request on it to `main`. Merge it with
+   "Create a merge commit".
 
    Rehearse the release on `main`: run `release` by hand with a version such as
    `0.2.4~rc0`:
