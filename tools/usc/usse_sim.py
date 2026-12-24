@@ -3,7 +3,7 @@ conversion code, run on one instance, from the disassembler's text.
 
     python3 -I tools/usc/usse_sim.py PROGRAM.code pa0=1 pa4=0x10 ... [-o o4,o5]
 
-The semantics are docs/ISA.md's: what is tagged hardware there is modelled as
+The semantics are docs/ISA.md's: what is tagged hardware there is modeled as
 measured, the rest as documented (oracle) or as the compiler assumes it
 (flagged ASSUMED below). This checks that emitted sequences compute what
 they should under those semantics; it is no substitute for hwt tests on the

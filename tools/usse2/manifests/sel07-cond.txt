@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+C=0x2 s07cond_lt.txt 0x00
+C=0x8 s07cond_ge.txt 0x00
+C=0x9 s07cond_gt.txt 0x00
+C=0x0 s07cond_ne.txt 0x00

@@ -13,7 +13,7 @@ permissions:
 on:
   workflow_dispatch:
   push:
-    branches: [dev, sgx530, wip/multicore, 'wip/sgx530-*']
+    branches: [dev, 'core/sgx530/**', 'wip/sgx530-*']
     paths:
       - drm/powervr_sgx/**
       - docs/uapi/cmd/**
@@ -21,8 +21,10 @@ on:
       - drm/ci/omap3630*
       - drm/ci/compat*
       - .github/workflows/powervr-sgx-omap3630.yml
+      - .github/workflows/cores-touched.yml
+      - tools/ci/cores_touched.py
   pull_request:
-    branches: [dev, sgx530]
+    branches: [dev]
     paths:
       - drm/powervr_sgx/**
       - docs/uapi/cmd/**
@@ -30,6 +32,8 @@ on:
       - drm/ci/omap3630*
       - drm/ci/compat*
       - .github/workflows/powervr-sgx-omap3630.yml
+      - .github/workflows/cores-touched.yml
+      - tools/ci/cores_touched.py
 
 # Per ref: a pull request's runs (refs/pull/N/merge) and its branch's push runs
 # are separate groups, and a new push cancels only its own group's older run.
@@ -38,7 +42,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # the cores this pull request touches (cores-touched.yml)
+  cores:
+    uses: ./.github/workflows/cores-touched.yml
+
   build:
+    needs: cores
+    if: needs.cores.outputs.arm == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:

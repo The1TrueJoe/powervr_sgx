@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# Varyings, the pixel side: what a bare vec4 varying's class-0x08 move names. The
+# byte-identical word for the first to the fifth vec4 varying of one, two, three,
+# four and five declared (varypa/outsrc5, R_v1..R_v5): five distinct values for a
+# one-variant label print no field, which is the result. Entry index as the label.
+e1=1 R_v1.txt 0
+e2=2 R_v2.txt 0
+e3=3 R_v3.txt 0
+e4=4 R_v4.txt 0
+e5=5 R_v5.txt 0

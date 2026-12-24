@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# The bias read's source register (src2: l0-6, bank l28-29, h16), on 3-word
+# frames with the smp at index 1: bias from a varying at pa pair 0 (p0), pair
+# 1 (p1), pair 2 (p2), and from a uniform at sa pair 5 (t_u). The value is
+# the pair number; the bank moves only for the sa member. OUTDIR lab/cubelod.
+n=0 gen/bias_p0.txt 0x1
+n=1 gen/bias_p1.txt 0x1
+n=2 gen/bias_p2.txt 0x1
+n=5 gen/bias_sa5.txt 0x1

@@ -99,7 +99,7 @@ struct pvrsgx_job {
 	/** @type: enum drm_powervr_sgx_job_type. */
 	u32 type;
 
-	/** @hw_fence: Signalled when the firmware has finished the job. */
+	/** @hw_fence: Signaled when the firmware has finished the job. */
 	struct dma_fence *hw_fence;
 	/** @hw_fence_mem: @hw_fence's memory from submit until run_job initializes it. */
 	struct dma_fence *hw_fence_mem;

@@ -1,0 +1,20 @@
+st/mesa: a texture whose type asks for a renderable format may be sampled only
+
+GL_RGBA with GL_UNSIGNED_SHORT_4_4_4_4, _5_5_5_1 or GL_UNSIGNED_INT_8_8_8_8,
+and GL_RGB with GL_UNSIGNED_SHORT_5_6_5, are looked up as a renderbuffer's
+format would be, with no second try for sampling alone. A driver that
+samples 3D textures and renders into none of them had no format for a
+glTexImage3D of those: an assert in a debug build, a texture of no format
+in a release build. Only a renderbuffer goes without the second try.
+
+--- a/src/mesa/state_tracker/st_format.c
++++ b/src/mesa/state_tracker/st_format.c
+@@ -1453,7 +1453,7 @@
+    pFormat = choose_format_with_bindings(ctx, internalFormat, format, type,
+                                          pTarget, bindings);
+ 
+-   if (pFormat == PIPE_FORMAT_NONE && !is_renderbuffer) {
++   if (pFormat == PIPE_FORMAT_NONE && target != GL_RENDERBUFFER) {
+       pFormat = choose_format_with_bindings(ctx, internalFormat, format, type,
+                                             pTarget, PIPE_BIND_SAMPLER_VIEW);
+    }

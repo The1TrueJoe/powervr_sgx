@@ -1,0 +1,23 @@
+st/mesa: the edge flag's output base counts a point size added late
+
+When the driver wants every vertex shader to write a point size, st adds
+the write (gl_nir_add_point_size) after the output bases were given, so
+shader->num_outputs does not count it. nir_lower_passthrough_edgeflags
+takes the edge flag's base from num_outputs and asserts that it counts
+every output: a debug build aborted at the first draw with glPolygonMode
+GL_LINE or GL_POINT and an edge flag array or a false edge flag. Gather
+the outputs and give the bases again before that pass.
+
+--- a/src/mesa/state_tracker/st_program.c
++++ b/src/mesa/state_tracker/st_program.c
+@@ -822,6 +822,10 @@
+       NIR_PASS(_, state.ir.nir, nir_lower_clamp_color_outputs);
+    }
+    if (key->passthrough_edgeflags) {
++      /* a point size added after the output bases were given (gl_nir_add_point_size) isn't in
++       * num_outputs, from which the edge flag's own base is taken */
++      nir_shader_gather_info(state.ir.nir, nir_shader_get_entrypoint(state.ir.nir));
++      nir_recompute_io_bases(state.ir.nir, nir_var_shader_out);
+       NIR_PASS(finalize, state.ir.nir, nir_lower_passthrough_edgeflags);
+    }
+ 

@@ -8,8 +8,8 @@
 On a host-tiled core, `sgx_draw_vbo` goes to `sgx_draw530.c`. Mesa's draw module runs the
 vertex shader (st's NIR), clips and culls on the CPU. A last draw stage hands each triangle in
 window coordinates to the winsys (`sgxws_ht_tri`). The winsys bins each triangle into the
-tiles its bounding box touches, as a stock-layout object block, with a `limm o0, #colour`
-program per colour. The fragment shader has to be a constant or uniform colour so far
+tiles its bounding box touches, as a stock-layout object block, with a `limm o0, #color`
+program per color. The fragment shader has to be a constant or uniform color so far
 (`match_fs`).
 
 ## Render targets are linear on this core (C)
@@ -41,8 +41,8 @@ Replayed through the blit tool, with a triangle that always stalled over the bac
 
 | per-tile stream | result |
 |---|---|
-| depth clear, colour-clear object, the triangle (its own program) | no stall, 2 of 2 |
-| colour-clear object, the triangle | no stall, 2 of 2 |
+| depth clear, color-clear object, the triangle (its own program) | no stall, 2 of 2 |
+| color-clear object, the triangle | no stall, 2 of 2 |
 | depth clear, the triangle (background visible) | stalls, 2 of 2 |
 | the triangle alone (background visible) | stalls, 2 of 2 |
 
@@ -66,7 +66,7 @@ is gone.
   `rect` passes and others fail). At 0-2 nothing renders, and at 20 or more nothing either. So
   it's how pixels are grouped into PDS tasks when part of an earlier object's group is hidden.
 - **The rarer stall** in single-triangle frames, and the last tile now and then.
-- **The iterated colour** (`DOUTI` + `or o0, pa0, pa0`, pixel size 2) delivered zero colour in
-  some frames and stalled pairs, so the objects use a `limm` per colour. The background object
-  takes no iterated colour in any TSP layout tried.
-- **The fill rule:** the edge pixels against a pixel-centre rasterizer.
+- **The iterated color** (`DOUTI` + `or o0, pa0, pa0`, pixel size 2) delivered zero color in
+  some frames and stalled pairs, so the objects use a `limm` per color. The background object
+  takes no iterated color in any TSP layout tried.
+- **The fill rule:** the edge pixels against a pixel-center rasterizer.

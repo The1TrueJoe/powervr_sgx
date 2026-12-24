@@ -20,7 +20,7 @@
  *   8  arithmetic on an int uniform
  *
  * The draw runs once for each i, then once more into an RGB565 FBO.  That
- * variant packs its colour with integer ops, so it keeps native integers: the
+ * variant packs its color with integer ops, so it keeps native integers: the
  * check fails if the driver says it compiled a program that did not compile
  * (an integer-as-float attempt it then redid with native integers).  Run it with and without
  * SGX_DEBUG=nativeints (every program on native integers):
@@ -159,7 +159,7 @@ main(void)
       fails += !pass;
    }
 
-   /* the RGB565 colour buffer's variant, the driver's stderr captured */
+   /* the RGB565 color buffer's variant, the driver's stderr captured */
    GLuint fb, rb;
    FILE *log = tmpfile();
    int err = dup(2);

@@ -19,14 +19,14 @@
  *   -C face[,front]      cull (0x404 FRONT, 0x405 BACK; front 0x900 CW, 0x901 CCW)
  *   -T x0,y0,x1,y1,x2,y2[,z]:r,g,b,a
  *                        draw a triangle list (any multiple of 3 vertices) with the
- *                        uniform colour r,g,b,a; with z, a vec3 position at that clip z
+ *                        uniform color r,g,b,a; with z, a vec3 position at that clip z
  * With no -T it draws the probe's reference triangle
- * (-0.5,-0.5 0.5,-0.5 0,0.5, colour 0,1,0,1).
+ * (-0.5,-0.5 0.5,-0.5 0,0.5, color 0,1,0,1).
  *
  * -F ADDR only sends SGX_FLUSH_HW_RENDER_TARGET for another client's RT data set
  * (cmd +0x40 of its TA command), to clean up after a client that didn't.
  *
- * -o writes the colour buffer as the GPU left it: BGRA8888, top row first, pitch
+ * -o writes the color buffer as the GPU left it: BGRA8888, top row first, pitch
  * w rounded up to 32 (tools/decode/cmpfb.py and tools/decode/fig.py read it). -t writes a
  * pvrtrace log of the run for tools/state/decode.py and tools/pds/dis.py.
  */

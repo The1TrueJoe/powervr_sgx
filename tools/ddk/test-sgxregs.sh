@@ -50,7 +50,7 @@ want 'found at 0000:01:02.0'          'locates the SGX by vendor:device'
 want '16384 KB'                       'BAR0 size from start/end pair'
 want 'revision    1\.0\.14'           'revision bit-fields decode'
 want 'SGX_CORE_REV 1014'              'revision renders as the errata-table spelling'
-want 'matches the driver'"'"'s default' 'recognises 1014 as the expected revision'
+want 'matches the driver'"'"'s default' 'recognizes 1014 as the expected revision'
 
 # An unclocked block reads back all-ones; that has to be caught, not decoded.
 cat > "$R/bin/devmem" <<'EOS'

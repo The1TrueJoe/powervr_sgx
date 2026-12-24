@@ -28,7 +28,7 @@ assembled by `sgx-asm` from our own source, and blit-tool knobs (all off by defa
     DOUTU word 2 = **0x10000000 | ((in0 << 11) & 0x07f7f800) | ((in1 << 25) & 0x08000000)**.
   - ours (the SGX545's form) sends 0x00800000 | ((in0 << 3) & 0x3ffff8) | ((in1 << 20) &
     0x400000).
-- **The clear** is one `limm o0, #colour [skipinv end]`.
+- **The clear** is one `limm o0, #color [skipinv end]`.
 
 **TI's header (L) names 0xa64 `EVENT_PIXEL_PDS_INFO`.** Its fields:
 - SD b0;
@@ -92,8 +92,8 @@ That's the first output on this core that isn't a store from a pixel task.
 
 **Open:**
 - **The other tiles.** One tile's event writes, and the others write nothing or stall. With a
-  uniform colour, which tile's event wrote it can't be told. The next step is a per-tile
-  marker, for example a colour from the event, or a target that only one tile can reach. Then
+  uniform color, which tile's event wrote it can't be told. The next step is a per-tile
+  marker, for example a color from the event, or a target that only one tile can reach. Then
   the tile word's x/y fields.
 - **The meaning of the words.** The row field turned out to live in the emits' third operand,
   r0, which our program and img-sgx's both name. Which of the 530's six emitted words carries
