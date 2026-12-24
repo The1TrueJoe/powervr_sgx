@@ -293,7 +293,7 @@ dev_width(enum pipe_format format, unsigned w)
    return w;
 }
 
-/* A host-tiled core's PBE stores B, G, R, A bytes only (sgx_frame530.c), so
+/* A core whose PBE stores B, G, R, A bytes only (pbe_bgra_only), so
  * its textures of R, G, B, A bytes (T1 0x0d: RGBA8, and R8 and RG8 widened
  * to it) are kept as B, G, R, A bytes and sampled as 0x0c, which delivers
  * the same texel; encode_rect and decode_box swap R and B */
@@ -304,7 +304,7 @@ sgx_tex_rb_swap(const struct pipe_resource *prsc)
 
    return res->texture && !res->plane_format &&
           sgx_tex_format(prsc->format) == 0x0d &&
-          sgx_screen(prsc->screen)->core->host_tiled;
+          sgx_screen(prsc->screen)->core->pbe_bgra_only;
 }
 
 static inline void
@@ -338,9 +338,10 @@ sgx_tex_depth(enum pipe_format format)
  * F32 (a word chain of one level), which is the order of its ZLS buffer's
  * depth, 16 x 16 Morton tiles row-major over the width (sgx_resource.c
  * zls_index), so a draw can sample what a render stored there in place
- * (sgx_resource_zls_direct).  Not on a host-tiled core, whose ZLS buffer
- * keeps 32 x 32 blocks of rows.  Such a texture starts as strided rows and
- * takes this layout when a framebuffer first attaches it (zls_layout). */
+ * (sgx_resource_zls_direct).  Only where the ZLS buffer is in that order
+ * (zls_morton); otherwise it keeps 32 x 32 blocks of rows.  Such a texture
+ * starts as strided rows and takes this layout when a framebuffer first
+ * attaches it (zls_layout). */
 bool
 sgx_tex_zls_fits(const struct pipe_resource *prsc)
 {
@@ -351,7 +352,7 @@ sgx_tex_zls_fits(const struct pipe_resource *prsc)
           util_is_power_of_two_nonzero(prsc->width0) &&
           util_is_power_of_two_nonzero(prsc->height0) &&
           !(sgx_drv_debug & SGX_DEBUG_NO_ZLS_SAMPLE) &&
-          !sgx_screen(prsc->screen)->core->host_tiled;
+          sgx_screen(prsc->screen)->core->zls_morton;
 }
 
 bool
@@ -390,17 +391,18 @@ sgx_tex_bpp(enum pipe_format format)
  * are stored as F32 rows, linear at the 8-texel pitch for the word-chain
  * formats or strided at depth_pitch for depth (docs/TEX.md).  The atlas fits
  * T1's height up to faces of 341 texels.  Only where the program can read it:
- * the native integers (its state in temporaries), or a host-tiled core,
- * whose program reads level 0's atlas as a 2D texture without them
- * (lower_npot_cube_ht) */
+ * the native integers (its state in temporaries), or a core on the old
+ * layouts (tex_old_layouts), whose program reads level 0's atlas as a 2D
+ * texture without them (lower_npot_cube_ht) */
 bool
 sgx_tex_npot_cube(const struct pipe_resource *prsc)
 {
    return prsc->target == PIPE_TEXTURE_CUBE &&
-          /* SGX530 (host_tiled) has no native integers and its level-0 path
+          /* the SGX530 has no native integers and its level-0 path
            * (lower_npot_cube_ht) has no plane offset: keep the word formats
-           * on its old stopgap.  On the SGX545 they take the atlas. */
-          (sgx_screen(prsc->screen)->core->host_tiled
+           * on its old stopgap (tex_old_layouts).  On the SGX545 they take
+           * the atlas. */
+          (sgx_screen(prsc->screen)->core->tex_old_layouts
               ? !sgx_tex_word32(prsc->format)
               : prsc->screen->shader_caps[MESA_SHADER_FRAGMENT].integers) &&
           !util_is_power_of_two_nonzero(prsc->width0) &&
@@ -428,11 +430,11 @@ sgx_tex_twiddled(const struct pipe_resource *prsc, unsigned w, unsigned h)
        (!util_is_power_of_two_nonzero(prsc->width0) ||
         !util_is_power_of_two_nonzero(prsc->height0)))
       return false;
-   /* a host-tiled core's PBE writes rows only (sgx_frame530.c); a cube map
+   /* a PBE that writes rows only (pbe_rows_only); a cube map
     * has no linear form, so it stays twiddled and isn't rendered to, and so
     * does a mipmapped 2D texture, whose chain the sampler reads twiddled */
    if ((prsc->bind & PIPE_BIND_RENDER_TARGET) && prsc->target != PIPE_TEXTURE_CUBE &&
-       sgx_screen(prsc->screen)->core->host_tiled)
+       sgx_screen(prsc->screen)->core->pbe_rows_only)
       return prsc->target == PIPE_TEXTURE_2D && prsc->last_level;
    /* (a 2D array's layers are rendered into as 2D textures) */
    return !((prsc->target == PIPE_TEXTURE_2D ||
@@ -454,7 +456,7 @@ word_1d(const struct pipe_resource *prsc)
    return (prsc->target == PIPE_TEXTURE_1D ||
            prsc->target == PIPE_TEXTURE_1D_ARRAY) &&
           sgx_tex_raw32(prsc->format) &&
-          !sgx_screen(prsc->screen)->core->host_tiled;
+          !sgx_screen(prsc->screen)->core->tex_old_layouts;
 }
 
 /* A 3D texture one slice deep: not a volume (sgx_tex_volume), its levels a
@@ -464,7 +466,7 @@ static bool
 flat_3d(const struct pipe_resource *prsc)
 {
    return prsc->target == PIPE_TEXTURE_3D && prsc->depth0 == 1 &&
-          !sgx_screen(prsc->screen)->core->host_tiled;
+          !sgx_screen(prsc->screen)->core->tex_old_layouts;
 }
 
 /* a 2D array, or a word_1d array */
@@ -495,7 +497,7 @@ sgx_tex_word_chain(const struct pipe_resource *prsc)
     * base level at every LOD.  A render into it goes to its ZLS buffer and
     * is re-encoded before sampling (sgx_resource_zls_for_sampling).  A short
     * chain keeps the rows, its tail can't be filtered (fill_tail); so does a
-    * host-tiled core, untested there. */
+    * core on the old layouts (tex_old_layouts), untested there. */
    if (sgx_tex_depth(prsc->format) &&
        sgx_tex_depth_chain(
           prsc->target,
@@ -503,7 +505,7 @@ sgx_tex_word_chain(const struct pipe_resource *prsc)
              prsc->target, prsc->last_level,
              util_logbase2(MAX2(prsc->width0, prsc->height0))),
           sgx_tex_twiddled(prsc, prsc->width0, prsc->height0),
-          sgx_screen(prsc->screen)->core->host_tiled))
+          sgx_screen(prsc->screen)->core->tex_old_layouts))
       return true;
    /* a 2D array's layers each such a chain, at the layer stride */
    return sgx_tex_raw32(prsc->format) &&
@@ -563,14 +565,14 @@ row_count(const struct pipe_resource *prsc, unsigned w, unsigned h)
 }
 
 /* tile (tx, ty)'s place among a twiddled w x h level's tiles of 2^n texels
- * square: row by row; on a host-tiled core (the SGX530) the tiles of each
- * min(w, h) square in Morton order (y in bit 0), the squares row by row, so
- * the square is one Morton order (a 64x64 cube's faces, 2026-12-07) */
+ * square: row by row; with twiddle_square_morton (the SGX530) the tiles of
+ * each min(w, h) square in Morton order (y in bit 0), the squares row by
+ * row, so the square is one Morton order (a 64x64 cube's faces, 2026-12-07) */
 static size_t
 tile_at(const struct pipe_resource *prsc, unsigned w, unsigned h, unsigned n,
         unsigned tx, unsigned ty)
 {
-   if (!sgx_screen(prsc->screen)->core->host_tiled)
+   if (!sgx_screen(prsc->screen)->core->twiddle_square_morton)
       return (size_t)ty * (w >> n) + tx;
 
    unsigned q = util_logbase2(MIN2(w, h)) - n, m = 0;
@@ -1787,19 +1789,19 @@ sgx_tex_uses_cube0(const struct pipe_sampler_view *view,
           ((const struct sgx_resource *)prsc)->texture &&
           (!(sampler && sampler->min_mip_filter != PIPE_TEX_MIPFILTER_NONE) ||
            (!view->u.tex.last_level &&
-            !sgx_screen(prsc->screen)->core->host_tiled));
+            !sgx_screen(prsc->screen)->core->tex_old_layouts));
 }
 
 /* The level that copy holds: the view's base level (without mipmapping the
  * sampler reads the copy's one level; piglit tex-miplevel-selection Cube
- * at BASE_LEVEL 1 read level 0).  Level 0 on a host-tiled core and for
- * the strided 32-bit words, as before. */
+ * at BASE_LEVEL 1 read level 0).  Level 0 on the old layouts
+ * (tex_old_layouts) and for the strided 32-bit words, as before. */
 unsigned
 sgx_tex_cube0_level(const struct pipe_sampler_view *view)
 {
    const struct pipe_resource *prsc = view->texture;
 
-   return sgx_screen(prsc->screen)->core->host_tiled ||
+   return sgx_screen(prsc->screen)->core->tex_old_layouts ||
                 (sgx_tex_word32(prsc->format) && !sgx_tex_word_chain(prsc))
              ? 0
              : MIN2(view->u.tex.first_level, prsc->last_level);
@@ -1990,7 +1992,7 @@ sgx_tex_srgb_levels(const struct pipe_sampler_view *view,
    const struct pipe_resource *prsc = view->texture;
 
    if (!ss || !util_format_is_srgb(view->format) ||
-       sgx_screen(prsc->screen)->core->host_tiled)
+       sgx_screen(prsc->screen)->core->tex_old_layouts)
       return false;
    bool mipped = ss->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
                  view->u.tex.last_level > view->u.tex.first_level;
@@ -2039,7 +2041,7 @@ n16_copy(const struct pipe_sampler_view *view,
    struct sgx_resource tmp;
 
    if (debug_get_option_sgx_no_n16() || !ss ||
-       sgx_screen(prsc->screen)->core->host_tiled ||
+       sgx_screen(prsc->screen)->core->tex_old_layouts ||
        view->format != prsc->format || prsc->target != PIPE_TEXTURE_2D ||
        view->target != PIPE_TEXTURE_2D || !res->texture || !res->data ||
        res->shared || res->targeted || res->plane_format ||
@@ -2060,7 +2062,7 @@ sgx_tex_srgb16(const struct pipe_sampler_view *view,
    if (sgx_tex_n16_planes(prsc->format))
       return n16_copy(view, ss);
    if (debug_get_option_sgx_no_srgb16() || !ss ||
-       sgx_screen(prsc->screen)->core->host_tiled ||
+       sgx_screen(prsc->screen)->core->tex_old_layouts ||
        view->format != prsc->format ||
        (prsc->format != PIPE_FORMAT_R8G8B8A8_SRGB &&
         prsc->format != PIPE_FORMAT_R8G8B8X8_SRGB &&
@@ -2105,7 +2107,7 @@ tex_words(const struct pipe_sampler_view *view,
     * (sgx_tex_word_chain) */
    bool chain = sgx_tex_word_chain(prsc);
    /* 0x0c returns a word unchanged through B, G, R, A; a depth chain keeps
-    * its own 0x12, one F32 a texel.  The host-tiled core's B/G/R/A swap
+    * its own 0x12, one F32 a texel.  A pbe_bgra_only core's B/G/R/A swap
     * (sgx_tex_rb_swap) still takes 0x0c on its own. */
    bool dchain = chain && sgx_tex_depth(prsc->format);
    unsigned fmt =
@@ -2224,11 +2226,11 @@ tex_words(const struct pipe_sampler_view *view,
     * bytes apart (sgx_tex_offset, sgx_tex_encode_cube0), and a strided T1
     * has no face offset at all, so every face would read face 0.  Its F32
     * texels are stored on the cube's chain grid (TEX.md section 8), which
-    * the sampler walks from the cube words.  A host-tiled core is left
-    * alone: the SGX530 keeps its old words bit for bit. */
+    * the sampler walks from the cube words.  A core on the old layouts
+    * (tex_old_layouts) keeps its old words bit for bit. */
    if (sgx_tex_word32(prsc->format) &&
        sgx_tex_word_strided(cube, chain, volume,
-                            sgx_screen(prsc->screen)->core->host_tiled)) {
+                            sgx_screen(prsc->screen)->core->tex_old_layouts)) {
       /* rows of depth_pitch texels, strided as a render target is read
        * (16x16: T0 00060e00, T1 d200f00f), base level only; an RG32 or
        * RGBA32 texture's plane 0 (a read of channel c adds c planes,
@@ -2274,7 +2276,7 @@ tex_words(const struct pipe_sampler_view *view,
           sampler->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE &&
           view->target != PIPE_TEXTURE_CUBE &&
           view->target != PIPE_TEXTURE_CUBE_ARRAY &&
-          !sgx_screen(prsc->screen)->core->host_tiled) {
+          sgx_screen(prsc->screen)->core->tex_shadow_compare) {
          /* 0 NEVER, 1 GREATER, 2 EQUAL, 3 GEQUAL, 4 LESS, 5 LEQUAL,
           * 6 NOTEQUAL, 7 ALWAYS */
          static const uint8_t code[PIPE_FUNC_ALWAYS + 1] = {0, 4, 2, 5, 1,
@@ -2343,7 +2345,7 @@ sgx_tex_level_select(const struct pipe_sampler_view *view,
                 (sampler->compare_mode == PIPE_TEX_COMPARE_NONE ||
                  !(sgx_drv_debug & SGX_DEBUG_SHADOW_PCF) ||
                  sampler->mag_img_filter != PIPE_TEX_FILTER_LINEAR) &&
-                !sgx_screen(prsc->screen)->core->host_tiled;
+                !sgx_screen(prsc->screen)->core->tex_old_layouts;
 
    if (util_format_is_depth_or_stencil(prsc->format) && !depth)
       return false;

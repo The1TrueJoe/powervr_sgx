@@ -138,6 +138,11 @@ changes:
 | native integers, GLSL 1.30 and up | `native_int` | yes | no |
 | volume textures; array textures | `tex_volume`, `tex_array` | yes | no |
 | shadow compares done by the texture unit | `tex_shadow_compare` | yes | no |
+| the PBE stores B, G, R, A bytes only (RGBA8 textures kept swapped) | `pbe_bgra_only` | no | yes |
+| the PBE writes rows only, never twiddled | `pbe_rows_only` | no | yes |
+| depth in the ZLS buffer as 16x16 Morton tiles, sampled in place | `zls_morton` | yes | no |
+| a twiddled level's tiles in Morton order inside each square | `twiddle_square_morton` | no | yes |
+| the texture layouts and words it was brought up on, kept bit for bit | `tex_old_layouts` | no | yes |
 | instance slots: per-group loop exits, instance id | `instance_slots` | yes | no |
 | the larger varying sets | `big_varyings` | yes | no |
 | loop trips NIR unrolls | `max_unroll` | 16 | 8 |

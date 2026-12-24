@@ -1005,8 +1005,8 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
     * supplies the color dword in B, G, R, A byte order, as the DDK's clear
     * does for all of formats 0/1/3/4/5 (STATE.md §4, TEX.md §4) */
    case PIPE_FORMAT_B5G6R5_UNORM:
-      /* (a host-tiled core's PBE stores BGRA8888 only: not a target) */
-      if (screen->core->host_tiled)
+      /* (a PBE that stores BGRA8888 only: not a target) */
+      if (screen->core->pbe_bgra_only)
          return false;
       t->pbe_format = 3;
       t->t1_format = 0x05;
@@ -1173,11 +1173,12 @@ zls_index(bool ht, uint32_t w, uint32_t h, unsigned samples, uint32_t x,
           (iy >> 3 & 1) << 6 | x3 << 7 | (ix >> 4 & 1) << 8;
 }
 
-/* the resource's ZLS buffer is a host-tiled core's (zls_index) */
+/* the resource's ZLS buffer is in 32x32 blocks of rows, not Morton tiles
+ * (zls_index) */
 static bool
 zls_ht(const struct sgx_resource *res)
 {
-   return sgx_screen(res->base.screen)->core->host_tiled;
+   return !sgx_screen(res->base.screen)->core->zls_morton;
 }
 
 /* the rows of a level's layer in the CPU copy and their stride */

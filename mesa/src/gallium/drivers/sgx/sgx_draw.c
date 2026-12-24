@@ -1735,7 +1735,9 @@ staging(struct sgx_context *ctx, size_t dwords)
    if (dwords * 4 > ctx->staging_size) {
       free(ctx->staging);
       ctx->staging_size = MAX2(dwords * 4, 64 * 1024);
-      ctx->staging = malloc(ctx->staging_size);
+      /* zeroed once: a raw input fills only its bytes of its four words,
+       * and the words past them reach the GPU with the vertex */
+      ctx->staging = calloc(1, ctx->staging_size);
       if (!ctx->staging)
          ctx->staging_size = 0;
    }
