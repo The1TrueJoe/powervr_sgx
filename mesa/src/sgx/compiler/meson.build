@@ -1,15 +1,22 @@
 # Copyright © 2026 Joseph Telaak
 # SPDX-License-Identifier: MIT
 
-# SGX shader compiler: NIR -> USSE (SGX530/545) or USSE2 (SGX544,
-# sgx2_compile.c), encoded through the isaspec encoders in ../isa.
+# The shader compiler: NIR -> USSE. The front end and the API here, a
+# backend per instruction set below (docs/MESA-LAYOUT.md), each encoding
+# through its isaspec encoder in ../isa.
+
+inc_sgx_compiler = include_directories('.', 'usse1', 'usse2')
+
+subdir('usse1')
+subdir('usse2')
 
 libsgx_compiler = static_library(
   'sgx_compiler',
-  files('sgx_forms.c', 'sgx_nir.c', 'sgx_compile.c', 'sgx_program.c',
-        'sgx_fixed.c', 'sgx2_compile.c', 'sgx2_hoist.c', 'sgx_vary_sum.c',
-        'sgx_nir_gs.c'),
-  include_directories : [inc_include, inc_src, inc_mesa, inc_gallium, inc_gallium_aux],
+  [files('sgx_backend.h', 'sgx_compiler.c', 'sgx_compiler.h', 'sgx_nir.c',
+         'sgx_nir_gs.c', 'sgx_priv.h', 'sgx_vary_sum.c'),
+   files_sgx_usse1, files_sgx_usse2],
+  include_directories : [inc_include, inc_src, inc_mesa, inc_gallium, inc_gallium_aux,
+                         inc_sgx_compiler],
   c_args : [no_override_init_args],
   dependencies : [idep_nir, idep_mesautil, idep_sgx_isa, idep_sgx2_isa, idep_sgx_core],
   gnu_symbol_visibility : 'hidden',
@@ -19,7 +26,7 @@ libsgx_compiler = static_library(
 idep_sgx_compiler = declare_dependency(
   link_with : [libsgx_compiler, libsgx_isa, libsgx2_isa],
   dependencies : [idep_sgx_core],
-  include_directories : include_directories('.'),
+  include_directories : inc_sgx_compiler,
 )
 
 if with_tests
@@ -27,7 +34,7 @@ if with_tests
     'sgx_compiler',
     executable(
       'sgx_compiler_test',
-      files('tests/sgx_compile_test.cpp'),
+      files('usse1/tests/sgx_compile_test.cpp'),
       cpp_args : [cpp_msvc_compat_args],
       include_directories : [inc_include, inc_src, inc_mesa, inc_gallium, inc_gallium_aux],
       dependencies : [idep_gtest, idep_nir, idep_mesautil, idep_sgx_isa, idep_sgx_compiler],
@@ -39,7 +46,7 @@ if with_tests
     'sgx2_compiler',
     executable(
       'sgx2_compiler_test',
-      files('tests/sgx2_compile_test.cpp'),
+      files('usse2/tests/sgx2_compile_test.cpp'),
       cpp_args : [cpp_msvc_compat_args],
       include_directories : [inc_include, inc_src, inc_mesa, inc_gallium, inc_gallium_aux],
       dependencies : [idep_gtest, idep_nir, idep_mesautil, idep_sgx2_isa, idep_sgx_compiler],
@@ -51,7 +58,7 @@ if with_tests
     'sgx2_operator',
     executable(
       'sgx2_operator_test',
-      files('tests/sgx2_operator_test.cpp'),
+      files('usse2/tests/sgx2_operator_test.cpp'),
       cpp_args : [cpp_msvc_compat_args],
       include_directories : [inc_include, inc_src, inc_mesa, inc_gallium, inc_gallium_aux],
       dependencies : [idep_gtest, idep_nir, idep_mesautil, idep_sgx2_isa, idep_sgx_compiler],

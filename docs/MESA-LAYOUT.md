@@ -81,21 +81,25 @@ mesa/src/
     csbgen/               unchanged: state words (a second family gets csbgen/<family>/)
     compiler/
       sgx_compiler.h      the one API the gallium driver calls, unchanged
-      sgx_compiler.c      new, small: picks the backend from the core's ISA
-      sgx_nir.c           the shared front end: I/O, uniforms, varyings, shared lowering
+      sgx_compiler.c      picks the backend from the core's ISA
+      sgx_backend.h       the backend interface
+      sgx_nir.c           the shared front end: I/O, uniforms, varyings, lowering
+      sgx_nir_gs.c        shared: geometry shaders as a vertex-program pass
       sgx_vary_sum.c      shared
-      sgx_program.c       shared, if the audit finds no encoding in it (else to usse1/)
+      sgx_priv.h          the compile context
       usse1/              the USSE1 backend (SGX530, SGX535, SGX545)
         sgx_compile.c     selection, register allocation, scheduling, encoding
+        sgx_program.c     vertex and fragment epilogues, PDS programs
         sgx_forms.[ch]
         sgx_fixed.[ch], sgx_fixed_words.h
-        sgx_priv.h
-        sgx_usse1_nir.c   the USSE1-only NIR passes, moved out of sgx_nir.c
         tests/
       usse2/              the USSE2 backend (SGX543, SGX544, SGX554): #561
         README.md
         meson.build
-      tests/              front-end tests
+        sgx_usse2_compile.c   the entry: the shared driver with opts->usse2 set
+        sgx2_compile.c    selection, scheduling, register pairs, encoding (#610)
+        sgx2_hoist.c      uniform-only expressions worked out once a draw
+        tests/
     drm-shim/             new: powervr_sgx answered from memory, for CI
   gallium/
     drivers/sgx/          shared gallium code, plus files named for a core
@@ -149,26 +153,31 @@ The gallium driver keeps calling `sgx_compile()` and `sgx_nir_options()`. Both p
 backend from the core's instruction set:
 
 ```c
-/* illustrative: the PR settles the names */
 struct sgx_backend {
-   const struct nir_shader_compiler_options *(*nir_options)(const struct sgx_core *core);
-   void (*lower)(nir_shader *s, const struct sgx_compile_options *opts);
-   int (*compile)(nir_shader *s, const struct sgx_compile_options *opts, ...);
-   const struct sgx_fixed_programs *fixed; /* state emit, clear, pixel events */
+   const char *name;
+   int (*compile)(nir_shader *s, const struct sgx_compile_options *opts,
+                  const struct sgx_varyings *vary, struct sgx_shader *out);
 };
 ```
+
+The interface starts with the one hook the USSE1 backend needs to be called through.
+NIR options and the fixed programs join it when a USSE2 core needs them to differ.
 
 - **The output stays shared.** `struct sgx_shader` (code, constants, iterations, samples,
   register counts) is what the driver consumes from either backend. A field only one
   instruction set needs says so in its comment.
-- **The front end stays shared.** I/O, uniforms, varying assignment and the lowering both
-  instruction sets need stay in `sgx_nir.c`. Passes only USSE1 runs move to
-  `usse1/sgx_usse1_nir.c`.
+- **The front end stays shared.** I/O, uniforms, varying assignment and the lowering
+  stay in `sgx_nir.c` and `sgx_priv.h`. The USSE1 backend runs them today. The parts a
+  USSE2 backend needs move into shared functions in a pull request of their own, once
+  #561 shows which they are; the rest moves into `usse1/`.
 - **The fixed programs are per instruction set.** They are USSE1 assembly today, so they
-  move with the backend, and a USSE2 core brings its own.
-- **The USSE2 slot.** `usse2/` starts with a README that says what the backend must
-  provide, a `meson.build`, and a stub that refuses to compile ("no USSE2 backend yet").
-  It is built in every configuration, so CI catches a shared change that breaks it.
+  moved with the backend, and a USSE2 core brings its own.
+- **The USSE2 backend.** `usse2/` holds the SGX544 backend from #610 (`sgx2_compile.c`,
+  `sgx2_hoist.c` and their tests) and its entry, `sgx_usse2_compile.c`. For now it
+  shares the USSE1 compile driver and `sgx_lower()`, with `opts->usse2` set: the
+  lowered NIR goes to `sgx2_compile_lowered()`. `sgx_compile()` picks it for
+  `opts->usse2` or a core whose `usse` is `SGX_USSE2`. It is built in every
+  configuration, so CI catches a shared change that breaks it.
 
 ## The gallium driver and the winsys
 
@@ -276,7 +285,7 @@ merges where they touch the same files.
 | 2 | `shader-diff`: the corpus check, and `sgxc -C` | the check runs green against itself | [#606](https://github.com/The1TrueJoe/powervr_sgx/pull/606) |
 | 3 | The core table: one header per core, `tier`, `sgx_core_by_name()` | `shader-diff` | [#609](https://github.com/The1TrueJoe/powervr_sgx/pull/609) |
 | 4 | The compiler's `sgx530` flag into named properties | `shader-diff`, hardware gate | [#612](https://github.com/The1TrueJoe/powervr_sgx/pull/612) |
-| 5 | The backend interface; USSE1 into `usse1/` (a commit of renames alone); USSE1-only passes out of `sgx_nir.c`; the `usse2/` slot | `shader-diff`, hardware gate | [#616](https://github.com/The1TrueJoe/powervr_sgx/pull/616) |
+| 5 | The backend interface; USSE1 into `usse1/` (a commit of renames alone); the `usse2/` slot | `shader-diff`, hardware gate | [#616](https://github.com/The1TrueJoe/powervr_sgx/pull/616) |
 | 6 | The drm-shim and `driver-diff` | the check runs green against itself | [#619](https://github.com/The1TrueJoe/powervr_sgx/pull/619) |
 | 7 | `host_tiled` into named properties: textures, then shaders, then screen and context | `driver-diff`, hardware gate | |
 | 8 | Draw functions per frame model | `driver-diff`, hardware gate | |
