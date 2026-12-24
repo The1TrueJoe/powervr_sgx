@@ -562,8 +562,8 @@ ht_wrap(enum pipe_tex_wrap w)
 /* The texture a unit samples: a 2D texture or a cube map, not A8, L8 or
  * LA88; false when this core can't sample it yet.  Mipmaps are sampled from
  * a twiddled chain (each level after the last, TEX.md "Mipmaps"), so a
- * linear texture's are refused: an NPOT one, or a render target made
- * without mipmaps (sgx_tex_twiddled).  A linear level's rows are its width
+ * linear texture (an NPOT one, or a render target made without mipmaps,
+ * sgx_tex_twiddled) is sampled at its base level only.  A linear level's rows are its width
  * rounded up to 8 apart, as in the texture heap (2026-12-04); a buffer read
  * in place (a render target, an import) has to have rows so far apart (its
  * pitch, a multiple of 32).  A cube's faces are twiddled, square and a power of two,
@@ -601,8 +601,10 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
       h *= 6;
    mips = !atlas && sampler && sampler->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
           view->u.tex.last_level > base;
+   /* a linear texture's levels aren't a chain the TPU knows (chain_offset
+    * stores them apart): its base level is sampled alone */
    if (mips && (!res->texture || !sgx_tex_twiddled(view->texture, w, h)))
-      return false;
+      mips = false;
    if (base && !sgx_tex_twiddled(view->texture, w, h))
       return false;
    memset(t, 0, sizeof(*t));
@@ -671,7 +673,7 @@ static void
 ht_cant_sample(struct sgx_context *ctx)
 {
    if (!ctx->warned_shader) {
-      fprintf(stderr, "sgx: a texture this core can't sample yet (linear mipmaps, not 2D "
+      fprintf(stderr, "sgx: a texture this core can't sample yet (not 2D "
                       "or a cube, A8, L8 or LA88)\n");
       ctx->warned_shader = true;
    }
