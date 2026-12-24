@@ -12,6 +12,7 @@ on:
       - tools/ukernel/test_usse_info.py
       - drm/tools/mkukfw.py
       - ukernel/**
+      - tools/usse/**
       - .github/workflows/usse-format.yml
   pull_request:
     paths:
@@ -20,6 +21,7 @@ on:
       - tools/ukernel/test_usse_info.py
       - drm/tools/mkukfw.py
       - ukernel/**
+      - tools/usse/**
       - .github/workflows/usse-format.yml
 
 permissions:
