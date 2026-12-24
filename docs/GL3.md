@@ -412,9 +412,14 @@ What it needs:
 - **Gallium.** Geometry shader CSOs; at a draw with one bound, a slot buffer of
   `n * max_vertices * stride` (GL 3.2 needs 256 output vertices and 1024
   output components), the geometry pass, then the draw. The two must be in
-  order: whether a later vertex task in the same TA kick sees an earlier one's
-  stores is not measured, so the first version kicks the TA between them
-  (`kick_ta`). Transform feedback and `PRIMITIVES_GENERATED` read the slots.
+  order, and **one TA kick does not order them** (hardware, 2026-12-24,
+  `tools/isa/hwt_gs_order.py`): a draw's loads and PDS fetch see the draw
+  before it's stores only when enough vertices lie between them, and the
+  load/store cache bits and `idf` change nothing. **Separate jobs do**, with no
+  CPU wait: the kernel runs a context's jobs in order. So every geometry pass
+  of a flush goes into one pre-pass job, submitted ahead of the scene's job;
+  flushes without a geometry shader pay nothing. Transform feedback and
+  `PRIMITIVES_GENERATED` read the slots.
   Without a geometry shader, the adjacency primitives use the VDM's own
   adjacency (b24) and need no pass.
 - **Microkernel, kernel, uAPI:** nothing new.
