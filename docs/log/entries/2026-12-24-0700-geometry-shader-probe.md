@@ -1,6 +1,6 @@
 # Looking for a geometry-shader path on the SGX545
 
-**2026-12-24 07:00-09:30 UTC. A CE5300 board on its normal boot (kernel 7.3.3, the
+**2026-12-24 07:20-08:10 UTC. A CE5300 board on its normal boot (kernel 7.3.3, the
 open microkernel), dev Mesa 5aae67d6 and this branch's `sgx_hwt`. Under the box
 lock and the GPU lock; every TA hang below was recovered by the driver's reset,
 and the board ended healthy.**
@@ -18,7 +18,7 @@ vertex, MTE and VDM paths on the hardware.
 ## How
 
 `sgx_hwt` draws one triangle with a test's own vertex program (`vs` lines,
-the H4 rig) and reads the frame back. This branch adds three test lines to it:
+the H4 rig) and reads the frame back. This branch adds these test lines to it:
 
 - `vdm N OR [AND]` and `doutu N OR`: change the test draw's six VDM
   index-list words and its vertex task's DOUTU words, nothing else;
@@ -119,13 +119,27 @@ vertices reach no program at all on this path.
 
 ## Under line state
 
-PENDING
+`prim 1` draws the test with the line state (8 pixels wide) and the four-
+column layout (v0 (bx, -.8), v1 (bx + .5, -.8), v2 (bx, 0), v3 (bx + .5, .8)):
+
+![lines of 12; lines with b24 of 12; code 5 of 12](../img/2026-12-24-0700-geometry-shader-probe-3.png)
+
+- Plain lines: (0, 1), (2, 3) ... as expected.
+- **Lines with b24 are lines with adjacency**: four indices a line, drawn from
+  1 to 2 (`GL_LINES_ADJACENCY`); 4, 8 and 12 indices draw one, two and three.
+  Only indices 1, 2, 5, 6, 9, 10 are shaded.
+- Code 5 under line state draws (4, 5) and (8, 9) from twelve indices, (4, 5)
+  from eight and nothing from four, and shades 0, 1, 2 of each four as under
+  the triangle state. With b24 as well it locks up the TA. What code 5 is for
+  stays open; it isn't an adjacency form GL has.
 
 ## What this says
 
 - The SGX545 **does** have DX10's adjacency input assembly in the VDM:
-  triangles and triangle strips with adjacency are one bit (word 0 b24), and
-  the VDM throws the adjacent vertices away itself.
+  lines, triangles and triangle strips with adjacency are one bit (word 0
+  b24) on the line, triangle and strip codes, and the VDM throws the adjacent
+  vertices away itself. (Line strips with adjacency have no code, as line
+  strips have none: the driver unrolls both.)
 - No probe found a stage that runs a program per primitive, or a vertex task
   that can emit more than one vertex. The vertex task's emits send one output
   slot; the "cut" candidate (f13) only locks up the TA; no DOUTU or VDM bit

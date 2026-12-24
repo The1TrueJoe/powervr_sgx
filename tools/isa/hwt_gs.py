@@ -129,7 +129,10 @@ for code in (1, 5):  # under line state (prim 1), b24 or not
 for name, extra in (("shade_list", []), ("shade_b24", ["vdm 0 1000000 e3ffffff"]),
                     ("shade_b24_strip", ["vdm 0 d000000 e3ffffff"]),
                     ("shade_code5", ["vdm 0 14000000 e3ffffff"]),
-                    ("shade_doutu_w1_bit0", ["doutu 1 1"])):
+                    ("shade_doutu_w1_bit0", ["doutu 1 1"]),
+                    ("shade_lines", ["prim 1"]),
+                    ("shade_lines_b24", ["prim 1", "vdm 0 5000000 e3ffffff"]),
+                    ("shade_lines_code5", ["prim 1", "vdm 0 14000000 e3ffffff"])):
     t(name, vs(STORE, OUT, [E3], P2, [E1]), 12, extra, dump=52)
 
 if __name__ == "__main__":

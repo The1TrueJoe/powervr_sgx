@@ -371,7 +371,7 @@ such a program failed at link.
 | feature | hardware | the driver's path | evidence | confidence |
 |---|---|---|---|---|
 | geometry shaders (GLSL 1.50) | **no stage found** (H10, 2026-12-24): `emit.t1` is the MTE emit that every vertex task already ends with, not a geometry-only one; a vertex instance sends one vertex however many times it emits; `f13` on an emit (the "emit and cut" candidate) locks up the TA; no VDM draw bit or DOUTU bit hands a primitive's vertices to a program; and the VDM drops adjacent vertices before any program runs (next row). The USP's program type 2 is the vendor container's, which the hardware never reads. Not in the ICD (GL 3.0) | GPU passes, no CPU ("Geometry shaders on the GPU" below): a per-primitive vertex program `ld`s its primitive's inputs, runs the vertex and geometry shaders, and `st`s the emitted strips as whole triangles into fixed slots, unused slots degenerate; then a pass-through draw of that buffer. The CPU `draw` module stays ruled out | log `2026-12-24-0700-geometry-shader-probe`, `tools/isa/hwt_gs.py`; H4 (`st` from a vertex program) | native: none (high, for the paths probed); GPU passes: medium |
-| adjacency primitives (`GL_*_ADJACENCY`) | **native for triangles**: VDM draw word 0 b24 on the triangle or strip code draws `GL_TRIANGLES_ADJACENCY` / `GL_TRIANGLE_STRIP_ADJACENCY` as GL does without a geometry shader (triangles (0, 2, 4), (6, 8, 10) ... pixel-exact), and only the drawn vertices are shaded. LINES_ADJACENCY_ROW | without a geometry shader: the b24 draw for triangles; LINES_PATH. With one, the geometry pass reads all six (four) indices itself | log `2026-12-24-0700-geometry-shader-probe` (hardware, open stack) | high (triangles) |
+| adjacency primitives (`GL_*_ADJACENCY`) | **native**: VDM draw word 0 b24 on the triangle or strip code draws `GL_TRIANGLES_ADJACENCY` / `GL_TRIANGLE_STRIP_ADJACENCY` as GL does without a geometry shader (triangles (0, 2, 4), (6, 8, 10) ... pixel-exact), and only the drawn vertices are shaded. **Lines too**: b24 on the lines code is `GL_LINES_ADJACENCY` (line 1-2 of each four, only 1 and 2 shaded) | without a geometry shader: the b24 draw; `GL_LINE_STRIP_ADJACENCY` unrolled on the CPU into a b24 line list, as line strips already are. With one, the geometry pass reads all six (four) indices itself | log `2026-12-24-0700-geometry-shader-probe` (hardware, open stack) | high |
 | depth clamp (`ARB_depth_clamp`) | no z-clip control known | the vertex program keeps z inside the clip volume and passes the real depth as a varying; the fragment program writes the clamped depth. Needs gl_FragDepth, which isn't written yet (PIGLIT.md) | STATE.md §3 | low |
 | seamless cube maps (`ARB_seamless_cube_map`) | none found: no T0 or T3 bit and no T1 layout filters across faces (**H8**, done) | in the program when the sampler asks (`seamless_cube_map`: ES 3.0 contexts): `lower_seamless_cube`, four NEAREST taps a level turned back into directions, corners averaged | TEX.md §8; `tools/isa/hwt_cubeseam.py` | done (ES 3.0) |
 | multisample textures (`ARB_texture_multisample`) | depends on MSAA (above) | with 2×2 supersampling, an unresolved surface is a texture at twice the size and `texelFetch(s, p, i)` reads texel `2p + offset(i)` | — | follows MSAA |
@@ -508,9 +508,9 @@ style), unless it says capture. In order of how much each unblocks:
   `doutu`, `vert` and `prim` lines). **Done, none found** (a CE5300 board,
   2026-12-24, log `2026-12-24-0700-geometry-shader-probe`): a vertex task's
   emits, the VDM draw words and the vertex DOUTU words, swept a bit at a
-  time. Found instead: VDM draw word 0 b24 is triangles with adjacency
-  (adjacent vertices never shaded), and the code with b28 on lines takes
-  indices in fours. Not tried: unseen VDM block types (wedge risk on a board
+  time. Found instead: VDM draw word 0 b24 is lines, triangles and
+  triangle strips with adjacency (adjacent vertices never shaded), and the
+  code with b28 on lines takes indices in fours. Not tried: unseen VDM block types (wedge risk on a board
   without remote power), op0xf3.s6/s7 and op0xd6 #1-#5 (the kernel's
   validator refuses them).
 
@@ -609,7 +609,7 @@ the fallback is a 3D pass per target.
   per-instance draws, UBOs by `ld.a.d` (which runs today), snorm by shader
   conversion, primitive restart on the CPU. It's driver and compiler work.
 - **GL 3.2 is not planned.** The hardware has the adjacency primitives (one
-  VDM bit for triangles) but no geometry-shader stage that any probe reached
+  VDM bit) but no geometry-shader stage that any probe reached
   (H10, 2026-12-24): a vertex task emits one vertex, and nothing hands a
   primitive to a program. Running geometry shaders on the CPU (the `draw`
   module) was ruled out (decision, 2026-11-11). What remains is the GPU path
