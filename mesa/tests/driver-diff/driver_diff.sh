@@ -89,7 +89,7 @@ run_all() {
 			# shellcheck disable=SC2086 # args are words
 			(cd "$R" && env LD_PRELOAD="$SHIM" LD_LIBRARY_PATH="$L" \
 				LIBGL_DRIVERS_PATH="$L/dri" EGL_PLATFORM=surfaceless EGL_LOG_LEVEL=debug \
-				MESA_SHADER_CACHE_DISABLE=true SGX_CORE=$core \
+				MESA_SHADER_CACHE_DISABLE=true SGX_CORE=$core SGX_DEBUG=sync,draw,frame \
 				SGX_DUMP_CODE="$R/code" SGX_DUMP_JOBS="$R/jobs" \
 				timeout 60 "$W/bin/$t" $args > "$R/log" 2>&1 < /dev/null)
 			echo $? > "$R/exit"

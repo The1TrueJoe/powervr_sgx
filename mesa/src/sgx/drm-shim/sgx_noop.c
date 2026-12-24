@@ -546,6 +546,19 @@ dump_job(const struct drm_powervr_sgx_job *j, uint32_t vm)
       if (m->vm == vm)
          fprintf(s.dump, "  map %#010" PRIx64 " %#" PRIx64 " %016" PRIx64 "\n",
                  m->va, m->size, digest(m));
+      if (m->vm == vm && m->size == 0x40000) {
+         char name[512];
+         uint8_t buf[0x40000];
+         snprintf(name, sizeof(name), "%s.%" PRIu64 ".%" PRIx64,
+                  debug_get_option("SGX_DUMP_JOBS", "x"), s.jobs, m->va);
+         FILE *f = fopen(name, "w");
+         ssize_t got = pread(shim_device.mem_fd, buf, sizeof(buf),
+                             m->bo->mem_addr + m->bo_offset);
+         if (f && got > 0)
+            fwrite(buf, 1, got, f);
+         if (f)
+            fclose(f);
+      }
    }
 }
 
