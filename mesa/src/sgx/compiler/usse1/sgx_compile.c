@@ -30,6 +30,7 @@
 #include "nir_legacy.h"
 
 #include "sgx_priv.h"
+#include "sgx_backend.h"
 
 #define SGX_F_K 20 /* constant bits, resolved to c<n> or limm when legalized */
 
@@ -9183,17 +9184,6 @@ sgx_compile_once(nir_shader *nir, const struct sgx_compile_options *opts,
    return ret;
 }
 
-void
-sgx_shader_free(struct sgx_shader *s)
-{
-   free(s->blocks);
-   free(s->code);
-   free(s->blocks1);
-   free(s->code1);
-   free(s->log);
-   memset(s, 0, sizeof(*s));
-}
-
 /*
  * A cheap value (a comparison of uniforms or inputs, a scaled vector) read more than once is
  * computed once and kept, or computed again at each use (remat_uses_pass): fewer words, or fewer
@@ -9249,9 +9239,9 @@ sgx_compile_remat(nir_shader *nir, const struct sgx_compile_options *opts,
  * later compile is of a copy made first. The first compile's log is kept when every one fails.
  * SGX_COMPILER_DEBUG2=nofallback: the first failure stands, as before.
  */
-int
-sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
-            const struct sgx_varyings *vary, struct sgx_shader *out)
+static int
+usse1_compile(nir_shader *nir, const struct sgx_compile_options *opts,
+              const struct sgx_varyings *vary, struct sgx_shader *out)
 {
    const uint64_t debug = debug_get_option_sgx_debug() | opts->debug;
    const bool iregs = opts->iregs || (debug & SGX_DBG_IREGS) || !(debug & SGX_DBG_NO_IREGS);
@@ -9297,3 +9287,10 @@ sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
    ralloc_free(copy);
    return ret;
 }
+
+/* USSE2 shares this driver and the NIR lowering for now (opts->usse2):
+ * sgx_compile_once hands the lowered NIR to usse2/sgx2_compile.c */
+const struct sgx_backend sgx_usse1_backend = {
+   .name = "USSE1",
+   .compile = usse1_compile,
+};
