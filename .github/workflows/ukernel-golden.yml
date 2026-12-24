@@ -12,14 +12,20 @@ on:
     branches: [dev, main]
     paths:
       - ukernel/**
+      - tools/usse/**
       - mesa/src/sgx/isa/**
       - mesa/tests/isa-standalone/**
+      - tools/ukernel/usse-info.py
+      - drm/tools/mkukfw.py
       - .github/workflows/ukernel-golden.yml
   pull_request:
     paths:
       - ukernel/**
+      - tools/usse/**
       - mesa/src/sgx/isa/**
       - mesa/tests/isa-standalone/**
+      - tools/ukernel/usse-info.py
+      - drm/tools/mkukfw.py
 
 permissions:
   contents: read

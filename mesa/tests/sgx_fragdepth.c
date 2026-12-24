@@ -10,15 +10,15 @@
  * It passed on a CE5300 board on 2026-11-12, and has been the driver's
  * default since then.
  *
- * Each case is a 128x64 FBO with a colour and a 24-bit depth buffer, depth
+ * Each case is a 128x64 FBO with a color and a 24-bit depth buffer, depth
  * cleared to 1:
  *
  *   1. a full quad at z = 0 whose shader writes gl_FragDepth = x / w (a
- *      ramp across the width), depth test ALWAYS, colour green;
- *   2. a full quad at depth 0.5, depth test LESS, colour red: where the ramp
+ *      ramp across the width), depth test ALWAYS, color green;
+ *   2. a full quad at depth 0.5, depth test LESS, color red: where the ramp
  *      is above 0.5 (the right half) it is drawn, where below kept green.
  *
- * Read back: the colour (green left of the middle, red right of it) and
+ * Read back: the color (green left of the middle, red right of it) and
  * the depth (through the ZLS buffer: the ramp, against x / w).  Without
  * depthf the first quad stores 0.5 everywhere, and the second covers
  * nothing (LESS fails at 0.5).  Cases: no discard; a discard of the top
@@ -219,7 +219,7 @@ run(unsigned k, GLuint ramp, GLuint flat)
    glReadPixels_(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
    glReadPixels_(0, 0, W, H, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
 
-   /* colour: green where the ramp is below 0.5, red above; the discarded
+   /* color: green where the ramp is below 0.5, red above; the discarded
     * rows red (depth 1 from the clear); a column at the middle either */
    unsigned cok = 0, ctot = 0, dok = 0, dtot = 0, red = 0, green = 0,
             flat05 = 0;
@@ -250,7 +250,7 @@ run(unsigned k, GLuint ramp, GLuint flat)
       }
    int pass = cok == ctot && dok == dtot;
    failures += !pass;
-   printf("%s %s: colour %u/%u, depth %u/%u (worst %.6f); red %u green %u, "
+   printf("%s %s: color %u/%u, depth %u/%u (worst %.6f); red %u green %u, "
           "depth 0.5 at %u pixels; depth row 8: %.4f %.4f %.4f %.4f\n",
           pass ? "PASS" : "FAIL", case_name[k], cok, ctot, dok, dtot, worst,
           red, green, flat05, depth[8 * W + 0], depth[8 * W + 32],

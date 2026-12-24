@@ -348,8 +348,8 @@ which groups follow, in this order:
 | 25-27 | pass type: 0 opaque, 1 translucent (any glBlendFunc; `b1`/`b2`/`b3` captures), 2 translucent + discard, **3 viewport/scissor generate** (`viewport`/`scissor` captures), 4 punch-through (discard/alpha test), 5 depth-only (stencil/discard special case) | capture (0, 1, 3; 2 and 4: the SGX530's discard, "SGX530 discard"); hardware (4: run a5; 0, 1, 3, 4: open driver); unconfirmed (5) |
 
 The SGX530's host-tiled objects read ISPA and ISPB the same way: the depth compare and write
-disable, pass type 1 for a blend (o0 starts as the tile's colour), b21 and ISPB b4-7 for the
-colour mask, each checked pixel by pixel (log 2026-12-07-0600). ISPC is the same too (b8,
+disable, pass type 1 for a blend (o0 starts as the tile's color), b21 and ISPB b4-7 for the
+color mask, each checked pixel by pixel (log 2026-12-07-0600). ISPC is the same too (b8,
 the reference in b0-7). Its stream entry has to count it: the object word's b22-23 are the
 ISP words, 2 (`0x44a8ffff`) for A and B and 3 (`0x44e8ffff`) with C. Left at 2, the objects
 with ISPC stalled the 3D. There is no two-sided bit: each triangle carries its own face's words
@@ -1057,7 +1057,7 @@ base, two things change: ISPA goes from pass type 0 to 1 (`01d00200` →
 `03d00200`), and the pixel program's one instruction, `mov o0, pa0`,
 becomes `xor o0, pa0, o0` for XOR and `and.inv o0, c56, pa0` for
 COPY_INVERTED (c56 holding all ones). Under pass type 1, o0 starts as the
-destination pixel, packed 8888. The read-backs agree: the centre's
+destination pixel, packed 8888. The read-backs agree: the center's
 (63, 64, 128, 160) over the background (0, 0, 128, 255) gives (63, 64, 0, 95)
 for XOR and (192, 191, 127, 95) for COPY_INVERTED. `nir_lower_blend` already
 takes a logic op (`logicop_enable`, `logicop_func`). The compiler's side, a bitwise table of
@@ -1601,8 +1601,10 @@ What b8, b10, b13-15, b17 and b25 mean is U.
 |---|---|---|---|
 | 0 | 31 | draw marker (1) | K |
 | 0 | 26-27 | primitive: 0 triangles, 1 lines, 2 points, 3 strip | K |
-| 0 | 28 | fan (with primitive 0) | K |
-| 0 | 22-23 | 3 in every draw | O |
+| 0 | 28 | fan (with primitive 0). With primitive 1 (code 5): indices in fours, the fourth never shaded; under triangle state each four draws the triangle of its first three, and a count that isn't a multiple of four locks up the TA. With 2 (code 6) nothing is drawn; with 3 (code 7) the TA locks up (both under triangle state) | K (fan); hardware (5-7, 2026-12-24) |
+| 0 | 24 | **adjacency**: with primitive 0, triangles with adjacency (six indices a triangle, drawn from 0, 2, 4); with 3, a triangle strip with adjacency; with 1 (and the line state), lines with adjacency (four indices a line, drawn from 1 to 2). Only the drawn vertices are shaded. An incomplete primitive draws nothing. (The SGX530's vendor draws set b24 on plain triangles, log `2026-11-14-2145-sgx530-vdm-state-words-null`: that core's word differs) | hardware (2026-12-24, log `2026-12-24-0700-geometry-shader-probe`) |
+| 0 | 25 | set: the VDM faults at address 0 | hardware (2026-12-24) |
+| 0 | 22-23 | 3 in every draw. 0 locks up the TA; 1 and 2 make the VDM fault at 0x07000000, so the field changes how the block is read | O; hardware (2026-12-24) |
 | 0 | 0-? | index count; ≤ 22 bits (b0-21); seen up to 192 | K (width U) |
 | 1 | 0-31 | index buffer address; b0 clear for 16-bit, b0-1 for 32-bit indices | K (32-bit: unconfirmed) |
 | 2 | 28-31 | batch − 1: 15 in every draw | O |
@@ -1613,7 +1615,7 @@ What b8, b10, b13-15, b17 and b25 mean is U.
 | 4 | 0-27 | vertex PDS program `addr>>4` | K |
 | 5 | 0-6 | PDS data rows | K |
 | 5 | 7-21 | ceil(input attribute bytes / 16) | K |
-| 5 | 22-23 | 3 in every draw. Vertices per task − 1 is ≥ 7 in every capture, so "min(n, 3)" with n = vertices per task − 1 can't be told from a constant 3 | O |
+| 5 | 22-23 | 3 in every draw. Vertices per task − 1 is ≥ 7 in every capture, so "min(n, 3)" with n = vertices per task − 1 can't be told from a constant 3. 0, 1 and 2 change nothing seen on a three-vertex draw (2026-12-24) | O |
 | 5 | 24-31 | ceil(output dwords / 4) | K |
 
 ### TA state block (§3)

@@ -41,14 +41,14 @@ The stock frame's parameter buffer, read back on 11-20 (O, register and memory v
 - **Control streams** (page 1): `0x44a8ffff` + the object's dword offset, ended by 0xc0000000.
 - **Object blocks** (page 0):
   - the three PDS binding words;
-  - the per-vertex TSP data, (1.0, colour);
+  - the per-vertex TSP data, (1.0, color);
   - ISPA, then ISPB when ISPA b9 is set;
   - 0x46124612, then 0x42 (0x41 for the second triangle), then 0x40000000 (0);
   - three vertices of XY (12.4 fixed point, +0x4000 bias) and Z (float).
 - Every offset is from `3D_REQ_BASE`, which is the buffer's base (0x08800000 there).
 
 Built the same way in our VM, at the 1 MiB base of the background block (`-B 0xff000`: host
-buffer 0x01900000 = `3D_REQ_BASE`). One object: the clear's PDS words, the clear colour, a
+buffer 0x01900000 = `3D_REQ_BASE`). One object: the clear's PDS words, the clear color, a
 lower-left triangle of tile (0,0) at Z 0.5. Driven through k_transfer:
 - `probe_xfer` set the render type (0x404) to 0 and 0x408 to the region array;
 - `probe_init` set 0x21c to the region header;

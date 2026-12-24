@@ -39,7 +39,7 @@ struct sgxws_bo {
 
 /* what a buffer is for: where it lives and how it is mapped */
 enum sgxws_mem {
-   SGXWS_MEM_RENDER_TARGET, /* a colour buffer the GPU renders to and the CPU
+   SGXWS_MEM_RENDER_TARGET, /* a color buffer the GPU renders to and the CPU
                                may read */
    SGXWS_MEM_TEXTURE,       /* the texture heap (twiddled or strided texels) */
    SGXWS_MEM_VERTEX,        /* vertices and indices the VDM reads */
@@ -147,7 +147,7 @@ struct sgxws_prog {
    uint32_t tsp_prec;    /* TA state: sets with precision value <= 2 */
    bool point_size;      /* vertex: the last output dword is the point size */
    uint32_t clip_planes; /* vertex: user clip planes, output select b0-7 */
-   bool colour; /* vertex: set 0 is the vertex colour (output select b11) */
+   bool color; /* vertex: set 0 is the vertex color (output select b11) */
    /* fragment: */
    uint32_t sec_dwords; /* constant dwords DMA'd for the secondary program */
    /* DOUTIs, one per iterated input or sample (and the depth plane) */
@@ -165,10 +165,10 @@ struct sgxws_prog {
 };
 
 /* Blending is fragment code (STATE.md section 3): in a translucent pass o0
- * holds the tile's colour, and the colour epilogue is
+ * holds the tile's color, and the color epilogue is
  *    sop2 o0, pa<c>, o0 [skipinv end c1 c2 cop a1 a2 aop]
  * dst.rgb = (s1 * c1) cop (s2 * c2), dst.a = (s1.a * a1) aop (s2.a * a2),
- * s1 the shader's colour, s2 the tile's; with swap the sources trade places
+ * s1 the shader's color, s2 the tile's; with swap the sources trade places
  * (sop2 o0, o0, pa<c>), for a reverse subtract.  SRC_ALPHA,
  * ONE_MINUS_SRC_ALPHA is c1=a1=s1a, c2=a2=1-s1a, add. */
 enum sgxws_bsel {
@@ -177,14 +177,14 @@ enum sgxws_bsel {
    SGXWS_BS_S2,
    SGXWS_BS_S1A,
    SGXWS_BS_S2A,
-   SGXWS_BS_ASAT,    /* colour only: min(s1.a, 1 - s2.a) */
+   SGXWS_BS_ASAT,    /* color only: min(s1.a, 1 - s2.a) */
    SGXWS_BS_INV = 8, /* or'd in: 1 - the selection */
 };
 enum sgxws_bop { SGXWS_BOP_ADD, SGXWS_BOP_SUB, SGXWS_BOP_MIN, SGXWS_BOP_MAX };
 
-/* The colour epilogue: blend (sop2), then the colour mask.  A colour mask is
+/* The color epilogue: blend (sop2), then the color mask.  A color mask is
  *    sopwm o0, pa<c>, pa<c> [skipinv end mask=wmask c1=zero c2=zero cop=max
- * aop=max] after the colour, a bit per byte of the packed BGRA8 (B b0, G b1, R
+ * aop=max] after the color, a bit per byte of the packed BGRA8 (B b0, G b1, R
  * b2, A b3); with a blend before it, the
  * sop2 writes pa<c> back and doesn't end the program. */
 struct sgxws_blend {
@@ -194,13 +194,13 @@ struct sgxws_blend {
    uint8_t swap;
    uint8_t wmask; /* bytes written; 0xf: no sopwm */
    /* With a constant factor sop2's selectors can't name it (STATE.md
-    * "Constant-colour blending"): each side is multiplied out with sopwm into
+    * "Constant-color blending"): each side is multiplied out with sopwm into
     * r0, r1 and the two added, in place of the sop2 above.  Factors as
-    * enum sgxws_bfactor; the blend colour, packed BGRA8, in sa2. */
+    * enum sgxws_bfactor; the blend color, packed BGRA8, in sa2. */
    uint8_t constant;
    uint8_t fs, fd, fsa, fda;
    /* the alpha side's products trade r0 and r1, so its subtract runs the
-    * other way from the colour's (SUBTRACT against REVERSE_SUBTRACT) */
+    * other way from the color's (SUBTRACT against REVERSE_SUBTRACT) */
    uint8_t atrade;
    /* every pixel shaded (past a discard's feedback) stores 1 at
     * sa[SGXWS_VISIBLE_SA] + 4: occlusion queries */
@@ -208,7 +208,7 @@ struct sgxws_blend {
 };
 #define SGXWS_VISIBLE_SA 6
 
-/* a constant-colour blend's factors, in glBlendFunc's order */
+/* a constant-color blend's factors, in glBlendFunc's order */
 enum sgxws_bfactor {
    SGXWS_BF_ZERO,
    SGXWS_BF_ONE,
@@ -240,9 +240,9 @@ struct sgxws_state {
    uint32_t cull;       /* 0, SGXWS_FRONT or SGXWS_BACK */
    bool front_ccw;      /* front faces wind CCW in the target's memory
                          * (gallium's sense: y down) */
-   uint32_t color_mask; /* ISPB colour mask: R8 G4 B2 A1 */
+   uint32_t color_mask; /* ISPB color mask: R8 G4 B2 A1 */
    uint32_t pass_type;  /* ISPA b25-27: 0 opaque, 1 translucent (o0
-                         * starts as the tile's colour: blending),
+                         * starts as the tile's color: blending),
                          * 2 translucent with discard, 4 punch-through
                          * (discard) */
    /* the viewport transform, as gallium gives it */
@@ -400,6 +400,9 @@ struct sgxws_dev_options {
    unsigned pb_pages;     /* the parameter buffer's size; the device's first
                              render context sizes it for everyone (0: the
                              kernel's default) */
+   bool no_export_fence;  /* SGX_DEBUG=noexportfence: no fence of earlier renders on a buffer's dma-buf
+                             at its export (powervr_sgx) */
+   bool bringup;          /* SGX_DEBUG=bringup: drive a bring-up core too */
 };
 
 /* fd: the GPU's kernel driver; opts may be NULL */
@@ -475,13 +478,13 @@ void sgxws_rt_destroy(struct sgxws_ctx *c, struct sgxws_rt *rt);
 
 /*
  * Compiled programs (mesa/src/sgx/compiler: flat USSE words, low word
- * first), finalised into phases (docs/ISA.md "Phases, visibility feedback
+ * first), finalized into phases (docs/ISA.md "Phases, visibility feedback
  * and discard") and uploaded:
  *  - vertex: phase 0 = the prologue; phase 1 = the shader (temps
  *    temporaries), then emit the vertex; then the epilogue phase every
  *    vertex program needs (docs/GEN.md);
  *  - fragment: phas, the shader, then `mov o0, pa<color_pa> [end]` (output
- *    mode 1: the packed BGRA8 colour to the PBE), or the blend and colour
+ *    mode 1: the packed BGRA8 color to the PBE), or the blend and color
  *    mask epilogue (sgxws_blend; a blend draws with sgxws_state.translucent);
  *  - fragment secondary (uniform-only code): phas, the code, `nop [end]`.
  */
@@ -507,7 +510,7 @@ uint32_t sgxws_upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned n,
                          unsigned color_pa, const struct sgxws_blend *blend,
                          const struct sgxws_fs_feedback *fb, unsigned temps);
 /* a program split around its discard: code (phase 0) ends at the feedback
- * nop, code1 (phase 1, only for the pixels that pass) leaves the colour in
+ * nop, code1 (phase 1, only for the pixels that pass) leaves the color in
  * pa<color_pa1> */
 uint32_t sgxws_upload_fs_split(struct sgxws_ctx *c, const uint64_t *code,
                                unsigned n, const uint64_t *code1, unsigned n1,
@@ -517,8 +520,8 @@ uint32_t sgxws_upload_fs_split(struct sgxws_ctx *c, const uint64_t *code,
                                unsigned temps);
 void sgxws_blend_words(const struct sgxws_blend *b, unsigned color_pa, bool end,
                        uint32_t w[2]);
-/* a program's colour out, with no phase after it: the blend (NULL: none),
- * then the colour mask, or `mov o0, pa<c> [end]`; at most
+/* a program's color out, with no phase after it: the blend (NULL: none),
+ * then the color mask, or `mov o0, pa<c> [end]`; at most
  * SGXWS_EPILOGUE_MAX instructions into w, their count returned */
 #define SGXWS_EPILOGUE_MAX 6
 unsigned sgxws_fs_epilogue(uint32_t *w, const struct sgxws_blend *blend,
@@ -563,6 +566,17 @@ void sgxws_zls_nostore(struct sgxws_ctx *c, bool on);
 #define SGXWS_EOT_OVERRIDE_WORDS 64
 void sgxws_hwt_eot(struct sgxws_ctx *c, const uint32_t *words, unsigned n);
 
+/* Hardware tests only (sgx_hwt): every draw whose vertex program is at vs
+ * gets its six VDM index-list words (STATE.md "VDM draw") as (w & and_mask)
+ * | or_mask, and its vertex task's DOUTU words 0 and 1 ORed with doutu_or;
+ * NULL stops it. */
+struct sgxws_hwt_vdm {
+   uint32_t vs;
+   uint32_t and_mask[6], or_mask[6];
+   uint32_t doutu_or[2];
+};
+void sgxws_hwt_vdm(struct sgxws_ctx *c, const struct sgxws_hwt_vdm *poke);
+
 /* a shared buffer the frame being recorded reads (a texture) or writes */
 void sgxws_use_bo(struct sgxws_ctx *c, const struct sgxws_bo *bo, bool write);
 /* whether the frame's list has room for these buffers as well (every shared
@@ -578,10 +592,10 @@ int sgxws_clear(struct sgxws_ctx *c, const float rgba[4], float depth,
 int sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
 /* a core that bins frames on the CPU (sgx_core.host_tiled): a triangle the
  * driver shaded and clipped, in window coordinates (x and y in pixels from
- * the target's top left, z 0 to 1, then 1/w), with a colour per vertex
+ * the target's top left, z 0 to 1, then 1/w), with a color per vertex
  * (blended across it), over what the frame drew before it */
 int sgxws_ht_tri(struct sgxws_ctx *c, const float xyzw[3][4], const float rgba[3][4]);
-int sgxws_ht_clear_tris(struct sgxws_ctx *c, uint32_t argb, float depth, bool colour,
+int sgxws_ht_clear_tris(struct sgxws_ctx *c, uint32_t argb, float depth, bool color,
                         bool write_depth, int stencil);
 /* a texture a host-tiled triangle samples (level 0): its address, size, the
  * T1 format (sgx_tex_format), twiddled or linear rows or a cube map's six
@@ -599,7 +613,7 @@ struct sgxws_ht_tex {
 /* its three texture words (T0, T1, T2): a DOUTT's, or an smp's in SA */
 void sgxws_ht_tex_words(const struct sgxws_ht_tex *x, uint32_t t[3]);
 /* the same, its pixels the texture sampled at (u, v) per vertex, times the
- * colour per vertex (blended) when rgba isn't NULL */
+ * color per vertex (blended) when rgba isn't NULL */
 int sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyzw[3][4], const float uv[3][2],
                      const struct sgxws_ht_tex *tex, const float rgba[3][4]);
 /* a compiled pixel program for host-tiled triangles (sgxws_ht_upload_fs):
@@ -624,12 +638,12 @@ struct sgxws_ht_prog {
     * phase 1's entry); 0 for the others */
    uint32_t doutu1;
 };
-/* the compiler's code, then its colour out (sgxws_fs_epilogue): its address.
+/* the compiler's code, then its color out (sgxws_fs_epilogue): its address.
  * With plane_pa >= 0 the code discards (its last instruction the feedback
  * nop): it runs as two phases, the visibility test on the depth plane the
  * PDS iterates into pa<plane_pa>.. ending phase 0, and *doutu1 is set */
 uint32_t sgxws_ht_upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned n,
-                            unsigned colour_pa, const struct sgxws_blend *blend,
+                            unsigned color_pa, const struct sgxws_blend *blend,
                             int plane_pa, uint32_t *doutu1);
 /* the ISP words the triangles from here take (STATE.md "ISPA", "ISPB",
  * "ISPC"): the depth compare and write, the pass type, the color mask, and
@@ -686,6 +700,11 @@ bool sgxws_seq_known_done(struct sgxws_ctx *c, uint32_t seq);
  * used again SGXWS_VIS_SLOTS frames later.  -1: none (no memory). */
 #define SGXWS_VIS_SLOTS 128
 bool sgxws_vis_ok(struct sgxws_dev *d);
+
+/* 1 when a render has finished since the GPU last powered up, 0 when none
+ * has (an SGX545's first one interpolates its first primitives' varyings
+ * wrong: sgx_context.c warm_up), -1 when the kernel doesn't say */
+int sgxws_rendered(struct sgxws_dev *d);
 int sgxws_vis_slot(struct sgxws_ctx *c);
 const uint32_t *sgxws_vis_counts(const struct sgxws_ctx *c, unsigned slot);
 /* visibility register reg's samples over the frames (kicks) lo to hi; false

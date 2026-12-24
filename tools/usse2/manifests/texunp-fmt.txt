@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# The class-0x08 move that feeds the fma taking the texel after two dependent
+# reads, when the shader first copies the texel to a temporary: the copy's
+# precision sets the move's source format. One word at index 4 of a 6-word
+# program (the coordinate fma, the smp, wdf, the fma, this move, the pack).
+# Label = 1 + the copy's precision: 0 highp, 1 mediump, 2 lowp.
+fmt=1  texunp/ostf/st_d.txt 0x4
+fmt=2  texunp/ostf/st_b.txt 0x4
+fmt=3  texunp/ostf/st_c.txt 0x4

@@ -39,9 +39,12 @@ firmware file. The bus tells the driver which core to expect, since even the
 core ID register moves between cores: the PCI ID for the CE5300, the gma500
 auxiliary device for Cedarview. The driver refuses a core that isn't in the
 table before writing any register.
-For the CE5300 the file is ``powervr_sgx/sgx545_ukernel.bin``. It starts
-with a header giving the host interface version, feature bits, the image's CRC,
-its entry points and the immediates the driver fills with buffer addresses.
+For the SGX545 the file is ``powervr_sgx/sgx545.usse`` (format 1 of the
+.usse format; the driver also loads the deprecated name
+``powervr_sgx/sgx545_ukernel.bin``). It starts with a header giving the file
+format and host interface versions, the instruction set the image is for
+(which must be the core's), feature bits, the image's CRC, its entry points
+and the immediates the driver fills with buffer addresses.
 The driver only loads an image that declares secure mode, in which no client
 page directory maps the firmware's memory. After the start it asks the
 microkernel for its version and features.

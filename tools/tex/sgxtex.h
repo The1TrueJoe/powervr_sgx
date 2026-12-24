@@ -198,7 +198,7 @@ void sgxtex_blit_command_full(uint32_t out[SGXTEX_CMD_BYTES / 4], const struct s
 
 /*
  * A texture the PBE renders into and the sampler then reads as it is (what
- * the DDK does for FBO colour attachments, docs/TEX.md section 4):
+ * the DDK does for FBO color attachments, docs/TEX.md section 4):
  * power-of-two sizes twiddled (PBE sideband b13, PBE pitch = width, T1
  * layout 0), anything else linear with the pitch rounded up to 8 pixels (PBE
  * pitch = that, T1 layout 3). Both the transfer-queue blits and a TA/3D

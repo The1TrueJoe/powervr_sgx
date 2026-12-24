@@ -1,23 +1,31 @@
+<p align="center">
+  <img src="docs/assets/logo.svg" width="112" alt="powervr_sgx logo">
+</p>
+
 <h1 align="center">powervr_sgx</h1>
 
 <p align="center">
-  <strong>Open graphics for the PowerVR SGX.</strong><br>
-  A Linux kernel driver, an open GPU microkernel and a Mesa OpenGL driver, with no binary blobs.
+  <strong>Open graphics for PowerVR SGX GPUs.</strong><br>
+  A Linux DRM driver, an open GPU microkernel and a Mesa driver for OpenGL 3.1 and OpenGL ES 3.0.<br>
+  No binary blobs: not in the kernel, the firmware or userspace.
 </p>
 
 <p align="center">
   <a href="https://github.com/The1TrueJoe/powervr_sgx/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/The1TrueJoe/powervr_sgx?style=flat-square&color=d24a0f&label=release"></a>
+  <a href="https://github.com/The1TrueJoe/powervr_sgx/actions/workflows/mesa-debian.yml"><img alt="Mesa build" src="https://img.shields.io/github/actions/workflow/status/The1TrueJoe/powervr_sgx/mesa-debian.yml?branch=dev&style=flat-square&label=mesa"></a>
+  <a href="https://github.com/The1TrueJoe/powervr_sgx/actions/workflows/powervr-sgx.yml"><img alt="Kernel driver build" src="https://img.shields.io/github/actions/workflow/status/The1TrueJoe/powervr_sgx/powervr-sgx.yml?branch=dev&style=flat-square&label=kernel"></a>
   <a href="https://telaak.dev/powervr_sgx/install/"><img alt="Debian 13 apt repository" src="https://img.shields.io/badge/apt-Debian%2013-1d5fd1?style=flat-square"></a>
-  <a href="https://github.com/The1TrueJoe/powervr_sgx/actions/workflows/apt-repo.yml"><img alt="Site and apt repository" src="https://img.shields.io/github/actions/workflow/status/The1TrueJoe/powervr_sgx/apt-repo.yml?style=flat-square&label=pages"></a>
   <a href="#licensing"><img alt="License: MIT and GPL-2.0" src="https://img.shields.io/badge/license-MIT%20%2B%20GPL--2.0-555?style=flat-square"></a>
+  <a href="https://github.com/The1TrueJoe/powervr_sgx/discussions"><img alt="Discussions" src="https://img.shields.io/github/discussions/The1TrueJoe/powervr_sgx?style=flat-square&label=discussions"></a>
 </p>
 
 <p align="center">
   <a href="https://telaak.dev/powervr_sgx/"><b>Website</b></a> ·
-  <a href="https://telaak.dev/powervr_sgx/docs/">Docs</a> ·
   <a href="https://telaak.dev/powervr_sgx/install/">Install</a> ·
+  <a href="https://telaak.dev/powervr_sgx/docs/">Docs</a> ·
   <a href="https://telaak.dev/powervr_sgx/status/">Status</a> ·
   <a href="https://github.com/The1TrueJoe/powervr_sgx/releases">Releases</a> ·
+  <a href="#get-involved">Get involved</a> ·
   <a href="https://github.com/The1TrueJoe/powervr_sgx/discussions">Discussions</a>
 </p>
 
@@ -27,11 +35,25 @@
 </p>
 <p align="center"><sub>Frames read back from the GPU: Minecraft on a CE5300 board, and glxgears under Xorg.</sub></p>
 
-This is an out-of-tree driver stack for the PowerVR **SGX** GPUs, all built from this
-repository. It brings hardware 3D to old Intel Atom netbooks and nettops with **Cedarview**
-graphics (GMA 3600/3650) and to **Intel Atom CE5300** boards, with the **SGX530** in TI's
-OMAP3630 in bring-up. No Intel or Imagination binary is needed anywhere: not in the kernel, the
-firmware or userspace.
+## Why powervr_sgx
+
+The PowerVR SGX is in millions of netbooks, nettops, tablets and boards: Intel's Cedarview
+Atoms, the Atom CE5300, Clover Trail tablets, TI's OMAP3 and OMAP5, and Allwinner's A31.
+Its only drivers were closed, and they stopped at old kernels and OpenGL ES 2.0. This project
+replaces all of it with open code, written from scratch:
+
+- **Modern OpenGL on old hardware.** OpenGL 3.1 and OpenGL ES 3.0 on the SGX545, with EGL,
+  GLX, GBM and DRI3, in 64-bit and 32-bit programs. The vendor driver never went past
+  OpenGL ES 2.0.
+- **A current kernel.** `powervr_sgx` is a DRM driver for today's Linux, with GEM, a GPU VM,
+  a `drm_sched` job queue, runtime PM, devcoredump and hang recovery that keeps your desktop
+  running.
+- **Open firmware.** The GPU's own microkernel is rewritten in our own assembly, built with
+  our own assembler. No Imagination firmware is loaded.
+- **Packages that just work.** Signed Debian 13 packages in an apt repository, updated with
+  `apt upgrade`, with Debian's own kernel and Mesa kept as a way back.
+- **One stack for every SGX core.** The SGX545 is supported. The SGX530, SGX535 and SGX544 are
+  being brought up in the same tree, by the same driver, as data, not as copies.
 
 ## Quick start
 
@@ -47,25 +69,39 @@ sudo apt update && sudo apt install linux-image-7.3.3-sgx sgx545-firmware mesa-s
 Check the key first: `gpg --show-keys /usr/share/keyrings/powervr-sgx.gpg` must show
 `5C26DC64CAEC63910424E220E0DD2B7AD794C167`. Restart, and Debian's own kernel stays in the boot
 menu as a way back. [docs/INSTALL.md](docs/INSTALL.md) has every step, the CE5300 steps, and how
-to remove it all again.
+to remove it all again. To try it without installing anything, boot the
+[test USB stick](docs/TESTING-CEDARVIEW.md).
 
 ## What works
 
 | GPU | Hardware | Status |
 |---|---|---|
-| SGX545 | Intel Cedarview: Atom N2600, N2800, D2500, D2550, D2700 | **Supported.** Debian 13 packages |
-| SGX545 | Intel Atom CE5300 / CE5310 | **Supported** |
-| SGX545 | Intel Clover Trail: Atom Z2760 | **Works**, tested on an HP ElitePad 900; manual setup ([notes](https://github.com/The1TrueJoe/powervr_sgx/blob/dev/docs/porting/cores/clovertrail.md)) |
-| SGX530 | TI OMAP3 (OMAP3430, OMAP3630, DM3730), AM335x, AM3517 | **In bring-up** on the OMAP3630 test board; not usable yet ([notes](docs/porting/cores/sgx530.md)) |
-| SGX535, SGX540, SGX543, SGX544, SGX554 | Intel Poulsbo, TI OMAP4/5, Allwinner A31/A83T, and others | Wanted: see [Contributing](#contributing) |
+| SGX545 | Intel Cedarview: Atom N2100, N2600, N2800, D2500, D2550, D2560, D2700 (GMA 3600/3650) | 🟢 **Supported.** Debian 13 packages, OpenGL 3.1 and ES 3.0 |
+| SGX545 | Intel Atom CE5300 series (CE5310 to CE5348) | 🟢 **Supported.** OpenGL 3.1 and ES 3.0 |
+| SGX545 | Intel Clover Trail: Atom Z2760 | 🟢 **Works**, tested on an HP ElitePad 900; manual setup ([notes](docs/porting/cores/clovertrail.md)) |
+| SGX530 | TI OMAP3 (OMAP3430, OMAP3530, OMAP3630, DM3730), AM335x, AM3517 | 🟡 **Experimental**, off by default: OpenGL ES 2.0 in part, on an OMAP3630 board ([notes](docs/porting/cores/sgx530.md), [help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/560)) |
+| SGX544 (5XT) | Allwinner A31, A83T; TI OMAP4470, OMAP5, AM57xx; MediaTek MT6589, MT8125 | 🟡 **Experimental**: being ported, not in the packages yet ([help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/561)) |
+| SGX535 | Intel CE4100 (Logitech Revue), CE3100, CE4200; Poulsbo (GMA 500), Oak Trail (GMA 600) | 🟠 **In bring-up** on a CE4100 ([help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/562)) |
+| SGX540 | TI OMAP4430, OMAP4460; Samsung Exynos 3110 (S5PV210); Ingenic JZ4780; Intel Atom Z2420, Z2460 | ⚪ **Not started**: [have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware) |
+| SGX531 | MediaTek MT6513, MT6573, MT6575, MT6577 | ⚪ **Not started**: one device is tracked in [#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70) |
+| SGX543 (5XT) | Apple A5, A5X, A6; Sony PlayStation Vita; Renesas R-Car H1 | ⚪ **Not started**: [have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware) |
+| SGX554 (5XT) | Apple A6X | ⚪ **Not started**: [have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware) |
+| SGX520 | No widely sold chips | ⚪ **Not started** |
+
+🟢 supported or works &nbsp;·&nbsp; 🟡 experimental, behind an option &nbsp;·&nbsp; 🟠 in bring-up &nbsp;·&nbsp; ⚪ not started: hardware and help wanted ([Get involved](#get-involved)). Every PowerVR Series5 (SGX) and Series5XT core is listed; 5XT cores are marked.
+
+[docs/CORES.md](docs/CORES.md) has each core's state, what the tiers mean, and how a core
+moves up.
 
 On the SGX545:
 
-- **OpenGL 2.1 and OpenGL ES 2.0**, with EGL, GBM, GLX and DRI3, in 64-bit and 32-bit programs.
-- **Desktops:** Xorg with glamor and Xfce, on the GPU.
-  When one program hangs the GPU, the driver recovers it and the desktop keeps running.
-- **Coming:** OpenGL ES 3.0, then OpenGL 3.1 ([docs/GL3.md](https://github.com/The1TrueJoe/powervr_sgx/blob/dev/docs/GL3.md)), and hardware
-  H.264 video decoding on Cedarview.
+- **OpenGL 3.1 and OpenGL ES 3.0 by default:** transform feedback, uniform buffers, integer
+  and float render targets, 3D textures and texture arrays, 8 draw buffers, 8 clip distances
+  and seamless cube maps. `SGX_DEBUG=noglsl130` turns it back to OpenGL 2.1.
+- **Desktops on the GPU:** Xorg with glamor and Xfce. When one program hangs the GPU, the
+  driver recovers it and the desktop keeps running.
+- **Hardware occlusion queries**, `EXT_clip_control`, multisampled render to texture, and
+  4x sample coverage and alpha to coverage.
 
 ## Results
 
@@ -73,12 +109,26 @@ Measured on a CE5300 board, against Intel's own Linux driver for this GPU:
 
 | | This driver | Intel's driver |
 |---|---|---|
+| Highest API | **OpenGL 3.1 and OpenGL ES 3.0** | OpenGL ES 2.0 |
 | dEQP-GLES2 tests passed (the same Mesa on each kernel driver and microkernel) | **16,587**, with 0 GPU hangs | 16,566 |
 | One render job, submit to finish | **315 µs**, one interrupt | 344 µs, three interrupts |
 | Minecraft 1.7.10, standing in a world | **12.6 to 13.4 FPS**, 64-bit Java on desktop OpenGL | 12.8 FPS, 32-bit Java through a GL-to-GLES translator |
 | Desktop OpenGL and X11 | **Yes** | No: OpenGL ES on a bare framebuffer only |
 
 Minecraft also runs in its world for 15 minutes without a single GPU recovery.
+
+### Conformance
+
+v0.3.0 on a CE5300 board, with no GPU timeouts, faults or oopses. Every remaining failure is
+classified in the [release notes](docs/releases/v0.3.0.md#known-failures).
+
+| Suite | Passed | Failed |
+|---|---:|---:|
+| dEQP-GLES2 | 17,145 | 0 |
+| dEQP-GLES3 | 43,872 | 3, intermittent |
+| Khronos CTS, OpenGL ES 3.0 | 6,262 | 2 |
+| Khronos CTS, OpenGL 3.1 | 860 | 7 |
+| piglit, OpenGL 3.0 and 3.1 | 3,597 | 3 |
 
 ### Games
 
@@ -99,64 +149,105 @@ On Atom N2600 netbooks:
 | Minecraft 1.14.4 and 1.16.5 with OptiFine, and with Sodium | Run |
 | Minecraft 1.8.9 with OptiFine | Runs, but using the fishing rod hangs the GPU (#71) |
 | Luanti | Plays with a longer GPU time limit (#74) |
-| Red Eclipse 1.6 | In dev: draws correctly, 8 FPS with its occlusion queries and 15 to 16 with `oqfrags 0` (#75) |
+| Red Eclipse 1.6 | Draws correctly, 8 FPS with its occlusion queries and 15 to 16 with `oqfrags 0` (#75) |
 | SuperTuxKart | 15 to 20 FPS |
 | Call of Duty (Wine), PCSX-R with its OpenGL plugin | Run |
 | Half-Life: Source | Reaches the menu, then crashes loading a map (#72) |
 
-Something wrong in a game? Open a [bug report](https://github.com/The1TrueJoe/powervr_sgx/issues/new?template=bug.yml).
-Results and benchmarks go in [Show and tell](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-and-tell),
-and questions in [Q&A](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/q-a).
+Tried a game? Post the result in
+[Show and tell](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-and-tell),
+or open a [bug report](https://github.com/The1TrueJoe/powervr_sgx/issues/new?template=bug.yml)
+if something is wrong.
 
-## Installing
+## How it fits together
 
-The packages come from the apt repository above and stay up to date with `apt upgrade`. They
-are also on the [Releases page](https://github.com/The1TrueJoe/powervr_sgx/releases) as `.deb`
-files. Debian's own kernel and Mesa stay installed, so the boot menu always has a way back.
-The whole guide, with checking your GPU first, is [docs/INSTALL.md](docs/INSTALL.md) and
-[on the website](https://telaak.dev/powervr_sgx/install/).
+```mermaid
+flowchart TB
+    app["Programs and games<br/>OpenGL 3.1 · OpenGL ES 3.0 · EGL · GLX · GBM"]
+    mesa["Mesa <b>sgx</b> driver · mesa/<br/>gallium driver, NIR → USSE compiler"]
+    drm["<b>powervr_sgx</b> DRM driver · drm/<br/>GEM · GPU VM · drm_sched · runtime PM · hang recovery"]
+    uk["Open microkernel · ukernel/<br/>runs on the GPU's own processor"]
+    gpu[("PowerVR SGX")]
+    app --> mesa --> drm --> uk --> gpu
+```
 
-## Trying it without installing
+| Part | Where | What it is |
+|---|---|---|
+| Kernel driver | [`drm/`](drm/) | `powervr_sgx`, a new DRM driver. On Cedarview it takes the GPU over from `gma500` through an auxiliary device. |
+| Firmware | [`ukernel/`](ukernel/) | The open microkernel for the GPU's embedded processor, in USSE assembly, built with our own assembler. |
+| GL driver | [`mesa/`](mesa/) | `sgx`, a Mesa gallium driver with a NIR to USSE compiler, kept as a patch series on Mesa 26.2.5. |
+| Tools | [`tools/`](tools/) | The ISA assemblers and disassemblers, the offline microkernel emulator, decoders and hardware tests. |
+| Packages | [`.github/workflows/`](.github/workflows/) | The Debian 13 packages, built and tested in CI on every release. |
+| Test stick | [`kit/`](kit/) | The live Debian USB image for Cedarview testers. |
+| Website | [`site/`](site/) | The project website, built from this README and `docs/`, published with the apt repository. |
+| Documentation | [`docs/`](docs/) | The hardware as we understand it ([ISA](docs/ISA.md), [state](docs/STATE.md), [microkernel](docs/UKERNEL.md), [uAPI](docs/UAPI.md)), [performance](docs/PERF.md) and the [build log](docs/log/BUILDLOG.md). |
 
-[docs/TESTING-CEDARVIEW.md](docs/TESTING-CEDARVIEW.md) walks you through the test USB stick:
-write it, boot your Cedarview computer from it, and attach the results file to
-[issue #5](https://github.com/The1TrueJoe/powervr_sgx/issues/5). Nothing is installed.
+Every hardware fact behind the code is written down first, with how it was established, and
+the code is written from those notes: [docs/CLEANROOM.md](docs/CLEANROOM.md) describes the
+process. `kernel/` and `libpvr/` hold the earlier path (Intel's GPL DDK kernel driver ported to
+modern Linux); the current stack doesn't use them.
+
+## Roadmap
+
+| Release | What |
+|---|---|
+| v0.3.0 | OpenGL 3.1 and OpenGL ES 3.0 on the SGX545 ([released](https://github.com/The1TrueJoe/powervr_sgx/releases/tag/v0.3.0)) |
+| v0.3.x | Fixes |
+| v0.4.0 | The `.usse` firmware format with an assembler and a `usse` developer toolset ([#588](https://github.com/The1TrueJoe/powervr_sgx/issues/588)), one-command install for every core ([#589](https://github.com/The1TrueJoe/powervr_sgx/issues/589)), and the Mesa driver split per core |
+| v1.0.0 | Once that settles, for the SGX545 |
+
+Other cores come along as they reach each tier. [docs/CORES.md](docs/CORES.md) tracks them.
 
 ## Known issues
 
 - Some Cedarview panels stay dark with `gma500`, Debian's kernel as well as ours. The test
   stick records why.
 - Half-Life: Source and Portal show a black screen, and GTA Vice City doesn't render yet.
-- PPSSPP, DuckStation, and GPU acceleration in Firefox and Chrome need OpenGL ES 3.0 or
-  OpenGL 3, which are in progress. Minecraft 1.17 and newer need OpenGL 3.2, which isn't
-  planned.
-- The full list is in [docs/MAIN-MERGE.md](docs/MAIN-MERGE.md#known-issues-to-state-with-the-merge).
+- PPSSPP, DuckStation, and GPU acceleration in Firefox and Chrome now have the OpenGL ES 3.0
+  and OpenGL 3.1 they need, but haven't been tried: results are welcome. Minecraft 1.17 and
+  newer need OpenGL 3.2, which isn't planned.
+- The conformance failures still open are in the
+  [v0.3.0 notes](docs/releases/v0.3.0.md#known-failures).
 
-## Contributing
+## Get involved
 
-Contributions are welcome, including support for other PowerVR SGX cores. Start with
-[CONTRIBUTING.md](CONTRIBUTING.md) and the porting guide, [docs/porting/](docs/porting/README.md).
+Four SGX cores are being worked on here at once, and each one needs people. Every core has a
+tracking issue with what works, what's next as a checklist, the skills each item needs, and
+how to start:
 
-## For developers
+| Core | Hardware | Tier | Where to start |
+|---|---|---|---|
+| SGX545 | Cedarview, Clover Trail, CE5300 | Supported | [#559](https://github.com/The1TrueJoe/powervr_sgx/issues/559) |
+| SGX530 | TI OMAP3, AM335x, AM3517 | Experimental | [#560](https://github.com/The1TrueJoe/powervr_sgx/issues/560) |
+| SGX544 | Allwinner A31 and A83T, TI OMAP5 and AM57xx | Experimental | [#561](https://github.com/The1TrueJoe/powervr_sgx/issues/561) |
+| SGX535 | Intel CE4100, Poulsbo (GMA 500) | Bring-up | [#562](https://github.com/The1TrueJoe/powervr_sgx/issues/562) |
 
-| Part | Where | What it is |
-|---|---|---|
-| Kernel driver | [`drm/`](drm/) | `powervr_sgx`, a new DRM driver (GEM, VM, a `drm_sched` job queue, runtime PM, devcoredump). On Cedarview it takes the GPU over from `gma500` through an auxiliary device. |
-| Firmware | [`ukernel/`](ukernel/) | An open microkernel for the GPU's embedded processor, written in USSE assembly and built with our own assembler. It replaces Imagination's microkernel. |
-| GL driver | [`mesa/`](mesa/) | `sgx`, a Mesa gallium driver with a NIR to USSE compiler, kept as a patch series on Mesa 26.2.5. |
-| Packages | [`.github/workflows/`](.github/workflows/) | Debian 13 packages built in CI: `mesa-sgx`, `sgx545-firmware`, and a kernel for Cedarview. |
-| Test sticks | [`kit/`](kit/) | The live Debian USB image for Cedarview testers. |
-| Tools | [`tools/`](tools/) | The ISA assembler and disassembler, the offline microkernel emulator, decoders, frame and blit generators, and hardware tests. |
-| Website | [`site/`](site/) | The project website, built with Astro from this README and `docs/`, and published with the apt repository. |
-| Documentation | [`docs/`](docs/) | The hardware as we understand it ([ISA](docs/ISA.md), [state](docs/STATE.md), [microkernel](docs/UKERNEL.md), [uAPI](docs/UAPI.md)), [performance](docs/PERF.md), and the [build log](docs/log/BUILDLOG.md). |
+No driver experience is needed to help. Running the test stick, trying a game, or testing a
+board nobody has tried is just as useful as code.
 
-The cores marked USSE in [docs/porting/](docs/porting/README.md) share an instruction set with
-the SGX545, so most of a port is that core's facts and its platform glue. One kernel driver,
-one Mesa driver and one microkernel source cover the family: a new core is added as data, not
-as a copy of the code.
+- **Talk to us** in Discussions: in your core's category
+  ([SGX545](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/sgx545),
+  [SGX530](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/sgx530),
+  [SGX544](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/sgx544),
+  [SGX535](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/sgx535)),
+  in [Show your hardware](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware)
+  for a device you'd like supported, or in
+  [Testing reports](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/testing-reports).
+- **Send code:** start with [CONTRIBUTING.md](CONTRIBUTING.md), the tiers in
+  [docs/CORES.md](docs/CORES.md) and the porting guide, [docs/porting/](docs/porting/README.md).
+  The SGX cores marked USSE there share the SGX545's instruction set, so most of a port is
+  that core's facts and its platform glue.
+- **Report a bug** with the [bug template](https://github.com/The1TrueJoe/powervr_sgx/issues/new?template=bug.yml),
+  and a security problem as [SECURITY.md](SECURITY.md) describes.
 
-`kernel/` and `libpvr/` are the earlier path: Intel's GPL DDK kernel driver (`pvrsrvkm`)
-ported to modern Linux, and our own client library. The current stack doesn't use them.
+Everyone here follows the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Video decoding
+
+The optional [VA-API driver and broker](video/README.md) decode H.264 on Cedarview through the
+separately proposed gma500 MSVDX host, with CPU-copy playback today; Clover Trail's is in the
+source ([#162](https://github.com/The1TrueJoe/powervr_sgx/issues/162)). Firmware is supplied
+separately, and the kernel interface is opt-in.
 
 ## Licensing
 
@@ -166,11 +257,24 @@ ported to modern Linux, and our own client library. The current stack doesn't us
 - `libpvr/`: GPL-2.0-only (built against and generated from `kernel/src`'s headers).
 - Everything else here (the microkernel, the Mesa driver, the tools, the test sticks): MIT.
 
-Compatibility patches under `video/patches/` retain their upstream licenses.
+Compatibility patches under `video/patches/` keep their upstream licenses. Each file carries
+an SPDX line; the full texts are in [LICENSES/](LICENSES/).
 
-## Cedarview H.264 decoding
+## Thanks
 
-The optional [VAAPI driver and broker](video/README.md) use the separately
-proposed gma500 MSVDX host. They support CPU-copy playback; direct import
-additionally needs NV12 SGX sampling and the player compatibility change.
-Firmware is supplied separately and the private kernel interface is opt-in.
+To everyone who has tested, reported and contributed, and in particular to
+[@servidorjarvis1-svg](https://github.com/servidorjarvis1-svg) for transform feedback, the
+OpenGL ES 3.0 limits and occlusion counters, [@andrewd207](https://github.com/andrewd207) for
+the SGX544 port and its instruction set, [@danilolc](https://github.com/danilolc) for the Wine,
+page-flip and depth-buffer finds, and [@canteroman](https://github.com/canteroman) and the
+testers on #72 for the game logs behind the speed work.
+
+<a href="https://github.com/The1TrueJoe/powervr_sgx/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=The1TrueJoe/powervr_sgx" alt="Contributors">
+</a>
+
+If this project brings an old machine of yours back to life, a star helps others find it.
+
+<a href="https://star-history.com/#The1TrueJoe/powervr_sgx&Date">
+  <img src="https://api.star-history.com/svg?repos=The1TrueJoe/powervr_sgx&type=Date" width="560" alt="Star history">
+</a>

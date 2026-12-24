@@ -4,15 +4,15 @@
  * D3D9-to-GL layer (ToGL) binds D3D9's 16 samplers without checking
  * GL_MAX_TEXTURE_IMAGE_UNITS (issue #5, Half-Life: Source). The odd units
  * are cube maps and the even ones 2D, all 8x8 and mipmapped
- * (LINEAR_MIPMAP_LINEAR), each a colour of its own at every level and face,
+ * (LINEAR_MIPMAP_LINEAR), each a color of its own at every level and face,
  * and each read through a coordinate from a uniform matrix, so a dependent
  * sample that takes its LOD from derivatives (lower_dep_lod). With 8 units the
  * texture-size constants held units 0-7 only and the program didn't compile
  * for a cube on units 8-15.
  *
  * Column k of the 64x4 target is drawn with u_sel picking unit k alone and
- * must be unit k's colour: a unit that reads another's texture, or a skipped
- * draw (the clear colour), shows in its column. Also checks
+ * must be unit k's color: a unit that reads another's texture, or a skipped
+ * draw (the clear color), shows in its column. Also checks
  * GL_MAX_TEXTURE_IMAGE_UNITS >= 16 and that glActiveTexture(GL_TEXTURE15)
  * and glUniform1i(sampler, 15) raise no error. Surfaceless EGL, GLES2.
  *
@@ -84,7 +84,7 @@ static const char *vs_src = "attribute vec2 pos;\n"
                             "   v_coord = pos * 0.5;\n"
                             "}\n";
 
-/* the unit's colour, distinct for each, the same at every level and face */
+/* the unit's color, distinct for each, the same at every level and face */
 static void
 unit_color(int u, unsigned char c[4])
 {

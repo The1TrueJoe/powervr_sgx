@@ -1,5 +1,5 @@
 """hwt.py suite for full-frame dumps (run with --full DIR): the replay with its captured main program
-(no test program: the uniform colour over the hwt clear colour), and two tests from p1/p2."""
+(no test program: the uniform color over the hwt clear color), and two tests from p1/p2."""
 import hwt_p1
 import hwt_p2
 

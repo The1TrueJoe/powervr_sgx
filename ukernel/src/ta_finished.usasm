@@ -1,0 +1,205 @@
+; SPDX-License-Identifier: MIT OR Apache-2.0
+; Copyright © 2026 Joseph Telaak
+
+        ; ======================================================================
+        ; ta_finished: write the TA status values, then program and start the 3D
+        ; ======================================================================
+ta_finished:
+        .if FRAMEPROF
+            ld.a.d r4, r17, #FP_TICK [moe]       ; frameprof: TA finished
+            wdf                                  ; frameprof: TA finished
+            st_sa SA_SELF, FP_TA_FIN, 4          ; frameprof: TA finished
+            ld.a.d r5, r17, #FP_TA_KICK [moe]
+            wdf
+            test.isub16.ne p2, r4, r4, r5        ; r4 = (tick - TA_kick) & 0xffff = this TA's busy ticks
+            ld.a.d r6, r17, #FP_TA_BUSY [moe]
+            wdf
+            ; imae truncates its MULTIPLICANDS to 16 bits (emu op_imae), so the running total must be the
+            ; full-32-bit ADDEND (ops[3], t2=u32): total = delta*1 + total, delta (<65536) in the mul slot.
+            imae r6, r4, #1, r6 [t2=u32]         ; TA-busy total += delta
+            st.a.d r17, #FP_TA_BUSY, r6 [moe]    ; TA-busy total += delta
+            ld.a.d r6, r17, #FP_COUNTS [moe]
+            wdf
+            limm r5, #1
+            imae r6, r5, #1, r6 [t2=u32]         ; TA count (low 16) += 1
+            st.a.d r17, #FP_COUNTS, r6 [moe]     ; TA count (low 16) += 1
+        .endif
+        .if WAIT_LOG
+            limm r4, #2                          ; stage: reached ta_finished
+            st_sa SA_SELF, 0x3a, 4               ; stage: reached ta_finished
+        .endif
+        .if DEBUG_SENTINEL
+            limm r6, #0x7AF1
+            st_sa SA_SELF, 0x38, 6
+        .endif
+        ; NOTE: no abort-on-TA_FINISHED here. The DDK never unpauses / writes 0x69c=1 in its TA-finish
+        ; handler (0 of 1206 TA_FINISHED rows land during an OOM pause). If HW does deliver a
+        ; 0x2000 while SC_OOM==1, the hold stays and render_complete releases it AFTER the scene's final
+        ; render frees the pages -- releasing earlier over-allocates past the limit (the ep#1 fault).
+ta_oom_unwound:
+        ; Undo a +16 grant at TA finish (the rare granted scene): restore 0x624/
+        ; 0x628, re-seed the TA free list, and clear the grant flags. The per-OOM free-list reload that keeps the
+        ; ring in sync is now in k_oom at each OOM pause (the DDK's position), NOT here -- a TA-finish reload seeds
+        ; a stale mid-scene snapshot and made the leak worse.
+        ld.a.d r4, r17, #OOM_FLAGS [moe]
+        wdf
+        test.and.eq p0, r4, #OOM_GRANTED         ; not granted this scene -> nothing to undo
+        (p0) ba ta_grant_restored
+        ld.a.d r4, r17, #OOM_SAVED_628 [moe]     ; 0x628 = saved | 0x10000
+        wdf
+        limm r5, #0x10000
+        or r4, r4, r5
+        str #394, r4
+        ld.a.d r4, r17, #OOM_SAVED_624 [moe]     ; 0x624 = saved
+        wdf
+        str #393, r4
+        ; pause + settle + the reload + unpause (the DDK grant undo).
+        ldr r5, #669
+        wdf
+        or r5, r5, #1                            ; pause
+        str #669, r5
+ta_oom_settle:
+        ldr r5, #448
+        wdf
+        limm r6, #400
+ta_oom_spin:
+        test.isubu16.ne p2, r6, r6, #1
+        (p2) ba ta_oom_spin
+        ldr r7, #448
+        wdf
+        test.xor.ne p2, r7, r5
+        (p2) ba ta_oom_settle
+        ldr r4, #448
+        wdf
+        str #391, r4
+        ldr r4, #452
+        wdf
+        shl r4, r4, #16
+        str #402, r4
+        ldr r4, #457
+        wdf
+        shr r4, r4, #16
+        ldr r5, #459
+        wdf
+        shr r5, r5, #16
+        shl r5, r5, #16
+        or r4, r4, r5
+        str #398, r4
+        limm r5, #1
+        str #CR_DPM_TA_FL/4, r5
+        wait CR_EVENT_STATUS2, 0x1, CR_EVENT_HOST_CLEAR2
+        ldr r5, #669
+        wdf
+        shr r5, r5, #1
+        shl r5, r5, #1
+        str #669, r5
+        limm r4, #0
+        st.a.d r17, #OOM_FLAGS, r4 [moe]
+        st.a.d r17, #OOM_SAVED_628, r4 [moe]
+        st.a.d r17, #OOM_SAVED_624, r4 [moe]
+ta_grant_restored:
+        ; this TA is no longer in flight; clear the flag so a deferred kick can launch.
+        limm r4, #0
+        st_sa SA_SELF, SC_TAFLIGHT, 4
+        ; clear 0xa74's low nibble (b0-3) at TA finish, as the DDK does: per-kick TA
+        ; state that must not carry into the next scene (multi-frame hygiene).
+        ldr r5, #669
+        limm r6, #0xfffffff0
+        wdf
+        and r5, r5, r6
+        str #669, r5
+        ; save the TA state register 0x274 across the scene's kicks. At TA finish the
+        ; DDK reads CR 0x274 and stores it to rd+0x124; the next kick's
+        ; TA_RD restore (0x274 <- rd+0x124, program() at the TA kick) reloads it. Ours
+        ; restored but never saved, so kick 2 got the client's 0 instead of kick 1's
+        ; TA state (0x00020000) -> inconsistent kick-2 tiling / region headers ->
+        ; the ISP stalls at tile 0 with a clean BIF. The
+        ; DDK does this on the non-last finish; it is harmless on the last.
+        ld.a.d r3, r17, #SC_RD [moe]             ; render details
+        ldr r4, #157                             ; CR 0x274 (TA scene state)
+        wdf
+        st.a.d r3, #73, r4 [moe]                 ; rd+0x124 = CR 0x274
+        idf
+        wdf
+        ; TA status-value list (docs/UKERNEL.md §5): CMDTA_SHARED holds a count at
+        ; command+0x5c and that many {sStatusDevAddr, ui32StatusValue} pairs from
+        ; command+0x118; write each value to its address (sync-heap counters the
+        ; host and the next client wait on).
+        ld.a.d r1, r17, #SC_CMD [moe]            ; TA command base
+        wdf
+        ld.a.d r2, r1, #23 [moe]                 ; NumTAStatusVals
+        wdf
+        test.and.eq p0, r2, r2                   ; count == 0 -> skip
+        (p0) ba ta_status_done
+        ; entries base = command + 0x118; walk by index i (imae truncates its
+        ; first operand to 16 bits, so a small index must drive the addressing,
+        ; not a 32-bit pointer advanced through imae)
+        limm r7, #280
+        imae r6, r7, #1, r1 [t2=u32]             ; r6 = command + 0x118
+        limm r8, #0                              ; i = 0
+ta_status_loop:
+        imae r3, r8, #8, r6 [t2=u32]             ; r3 = r6 + i*8
+        ld.a.d r4, r3, #0 [moe]                  ; sStatusDevAddr
+        ld.a.d r5, r3, #1 [moe]                  ; ui32StatusValue
+        wdf
+        st.a.d r4, #0, r5 [moe]                  ; *addr = value
+        idf
+        imae r8, r8, #1, #1 [t2=u32]             ; i++
+        test.isub16.ne p0, r2, r2, #1            ; --count != 0 -> loop
+        (p0) ba ta_status_loop
+ta_status_done:
+        wdf
+        ; start the 3D once the scene's LAST TA has finished. The last-in-scene kick
+        ; is the TA command's flags word (cmd+0x04) bit 1: sgxgen writes 0x62 for the
+        ; bLastInScene / render kick and 0x71 for a first/stream kick (bit 1 set only
+        ; on 0x62). Command word 0 is the command SIZE (0x2c0, STATE.md §1), not a
+        ; flags word — testing its bit 0 is always 0, so do_3d never ran on hardware
+        ; (ta_finished reached, do_3d marker absent). run_ours injects
+        ; the 3D phase, so it could not catch this.
+        ld.a.d r1, r17, #SC_CMD [moe]            ; TA command base
+        wdf
+        ld.a.d r2, r1, #1 [moe]                  ; cmd+0x04 = TA flags (0x71/0x62)
+        wdf
+        test.and.ne p0, r2, #2                   ; bLastInScene (bit 1)? render
+        .if OVERLAP
+            ; 3D QUEUE: a scene's 3D can start only when the 3D engine is free (never two 3Ds). If a 3D is in
+            ; flight (TD_ENTRY != 0), queue this scene's 3D; render_complete starts it after the current 3D frees.
+            ; Credit = 2 blocks a 3rd TA, so SC_* stays this scene's until then. Not last -> kick re-dispatch.
+            (!p0) ba ov_ta_notlast
+            ; TPC flush at the LAST TA finish (DDK order): flush the tail-pointer
+            ; cache now, while the TE/TPC still holds THIS scene's tail state and -- on the queued
+            ; route -- A's 3D is still running (the DDK flushes here too, mid-A-3D; safe, the TPC
+            ; holds the TA's tail, separate from A's active ISP). do_3d used to flush itself, which
+            ; on the queued route runs long after this TA finished -> B's tail state is gone and the
+            ; 0x428 kick is refused. Do it for BOTH the start-now and the queued paths; do_3d skips
+            ; it under OVERLAP. (0x224=0x40000000, wait EVENT_STATUS b10=0x400, ack 0x134=0x400.)
+            limm r5, #0x40000000
+            str #CR_TPC/4, r5
+            wait CR_EVENT_STATUS, 0x400, CR_EVENT_HOST_CLEAR
+            ld.a.d r3, r17, #TD_ENTRY [moe]      ; a 3D already in flight?
+            wdf
+            test.and.eq p0, r3, r3               ; none -> start this 3D now
+            (p0) ba do_3d
+            limm r3, #1
+            st.a.d r17, #PENDING_3D, r3 [moe]    ; queue it (render_complete starts it)
+            ba kick
+ov_ta_notlast:
+        .else
+            (p0) ba do_3d
+        .endif
+        .if DPM_LOG                              ; point C: TA1's finish (non-last)
+            ldr r5, #448
+            wdf
+            st_sa SA_SELF, 0x38, 5
+            ldr r5, #457
+            wdf
+            st_sa SA_SELF, 0x39, 5
+        .endif
+        ; not the last TA of the scene: the 3D waits. Re-enter the kick dispatch so a
+        ; host kick that was deferred while this TA ran (SC_TAFLIGHT) launches now (the
+        ; DDK re-launches the kick task from its TA-finished handler). If none is
+        ; pending the dispatch falls through to kick_end and the event ends.
+        ; NOTE: the DDK runs op0x100 #3 (USE/EDM data-cache flush) in the shared task-end
+        ; tail here. Tried it: no improvement (10/30 frames,
+        ; same as op0xff) — the cache ops are not the terminate-kick cause.
+        ba kick

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# The dependent read's wait (wdf, index 4) and the word after it: a texel
+# read as F32 and scaled, written to pa by the next word (h_x2) against the
+# same read scaled into an internal register (h_mul), and the texel only
+# swizzled to the output, pack words after the wait (h_sw). All 7-word frames
+# with the read at index 3; OUTDIR lab/depread/out. ireg = the word after the
+# wait writes an internal register.
+ireg=0 h_x2.txt 4
+ireg=1 h_mul.txt 4
+ireg=0 h_sw.txt 4

@@ -9,7 +9,7 @@ between 3D jobs, what its pixel-event, end-of-tile and end-of-render tasks do, a
 
 It is a clean-room spec. The facts were read from TI's SGX530 user space and microkernel
 (DDK 1.14, the SGX530 rev 1.2.5 build) and are written here in our own words as hardware
-behaviour. No vendor code or tables are reproduced. Instruction words are given in our own
+behavior. No vendor code or tables are reproduced. Instruction words are given in our own
 USSE and PDS notation ([ISA.md](../../ISA.md), [PDS.md](../../PDS.md)), as our
 disassemblers print them. Register names are the ones our docs already use.
 

@@ -1,0 +1,145 @@
+glvnd: let the vendor libraries step aside without their GPU
+
+A distribution that installs a second Mesa beside its own, built for one
+GPU under its own glvnd vendor name, wants glvnd to use that Mesa where the
+GPU is and the distribution's own everywhere else. glvnd picks EGL vendors
+in the order of their JSON files and GLX vendors in the order the X server
+names them, and a vendor library that loads is used whether or not its GPU
+is there.
+
+The new glvnd-require-driver option names a kernel driver. When it is set,
+__egl_Main and __glx_Main return false unless a DRM render node is bound to
+that driver (or to an auxiliary driver of that module, <driver>.<name>),
+so glvnd drops the vendor and goes on to the next one. The check reads
+sysfs and needs no access to the node.
+
+--- a/meson.build
++++ b/meson.build
+@@ -692,6 +692,9 @@
+ with_glvnd = dep_glvnd.found()
+ pre_args += '-DUSE_LIBGLVND=@0@'.format(with_glvnd.to_int())
+ glvnd_vendor_name = get_option('glvnd-vendor-name')
++if with_glvnd and get_option('glvnd-require-driver') != ''
++  pre_args += '-DGLVND_REQUIRE_DRIVER="@0@"'.format(get_option('glvnd-require-driver'))
++endif
+ 
+ if with_vulkan_icd_dir == ''
+   with_vulkan_icd_dir = join_paths(get_option('datadir'), 'vulkan/icd.d')
+--- a/meson.options
++++ b/meson.options
+@@ -420,6 +420,15 @@
+ )
+ 
+ option(
++  'glvnd-require-driver',
++  type : 'string',
++  value : '',
++  description : 'The kernel driver a render node must be bound to for the ' +
++                'glvnd vendor libraries to load: without one they step ' +
++                'aside, so glvnd uses the next vendor (empty: always load)'
++)
++
++option(
+    'glx-read-only-text',
+    type : 'boolean',
+    value : false,
+--- a/src/egl/main/eglglvnd.c
++++ b/src/egl/main/eglglvnd.c
+@@ -33,6 +33,7 @@
+ #include "eglcurrent.h"
+ #include "egldispatchstubs.h"
+ #include "eglglobals.h"
++#include "util/drm_driver_present.h"
+ 
+ static const __EGLapiExports *__eglGLVNDApiExports = NULL;
+ 
+@@ -86,6 +87,12 @@
+    if (EGL_VENDOR_ABI_GET_MAJOR_VERSION(version) !=
+        EGL_VENDOR_ABI_MAJOR_VERSION)
+       return EGL_FALSE;
++
++#ifdef GLVND_REQUIRE_DRIVER
++   /* Without its GPU this vendor steps aside, so glvnd uses the next one. */
++   if (!drm_driver_present(GLVND_REQUIRE_DRIVER))
++      return EGL_FALSE;
++#endif
+ 
+    __eglGLVNDApiExports = exports;
+    __eglInitDispatchStubs(exports);
+--- a/src/glx/glxglvnd.c
++++ b/src/glx/glxglvnd.c
+@@ -5,6 +5,7 @@
+ #include "glvnd/libglxabi.h"
+ 
+ #include "glxglvnd.h"
++#include "util/drm_driver_present.h"
+ 
+ static Bool __glXGLVNDIsScreenSupported(Display *dpy, int screen)
+ {
+@@ -64,6 +65,13 @@
+         GLX_VENDOR_ABI_GET_MINOR_VERSION(version) <
+         GLX_VENDOR_ABI_MINOR_VERSION)
+         return False;
++
++#ifdef GLVND_REQUIRE_DRIVER
++    /* Without its GPU this vendor steps aside, so glvnd tries the next
++     * vendor name the X server gave for the screen. */
++    if (!drm_driver_present(GLVND_REQUIRE_DRIVER))
++        return False;
++#endif
+ 
+     if (!initDone) {
+         initDone = True;
+--- a/src/util/drm_driver_present.h
++++ b/src/util/drm_driver_present.h
+@@ -0,0 +1,50 @@
++/*
++ * Copyright © 2026 Joseph Telaak
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef DRM_DRIVER_PRESENT_H
++#define DRM_DRIVER_PRESENT_H
++
++#include <dirent.h>
++#include <limits.h>
++#include <stdbool.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++/* Whether a DRM render node is bound to the kernel driver @name, or to an
++ * auxiliary driver of that module (@name.<driver>). It reads sysfs, so it
++ * needs no access to the node itself. */
++static inline bool
++drm_driver_present(const char *name)
++{
++   DIR *dir = opendir("/sys/class/drm");
++   struct dirent *ent;
++   bool found = false;
++
++   if (!dir)
++      return false;
++   while (!found && (ent = readdir(dir))) {
++      char path[PATH_MAX], link[PATH_MAX];
++      const char *base;
++      size_t len = strlen(name);
++      ssize_t n;
++
++      if (strncmp(ent->d_name, "renderD", 7))
++         continue;
++      snprintf(path, sizeof(path), "/sys/class/drm/%s/device/driver",
++               ent->d_name);
++      n = readlink(path, link, sizeof(link) - 1);
++      if (n <= 0)
++         continue;
++      link[n] = '\0';
++      base = strrchr(link, '/');
++      base = base ? base + 1 : link;
++      found = !strncmp(base, name, len) && (!base[len] || base[len] == '.');
++   }
++   closedir(dir);
++   return found;
++}
++
++#endif

@@ -35,7 +35,7 @@ own copy of the kernel.
    bus.
 3. `modprobe powervr_sgx`. The driver reads the core id and revision and refuses a core it
    doesn't know before writing any register. A known core gets the open microkernel
-   (`sgx545_ukernel.bin`, built in CI from `ukernel/`, secure mode), never Intel's.
+   (`sgx545.usse`, built in CI from `ukernel/`, secure mode), never Intel's.
 4. Only when the microkernel started: `powervr_sgx_test` (the uAPI tests),
    `powervr_sgx_frame -n 10` and `powervr_sgx_blit -n 4`. The first job timeout ends this
    step. Last, on a GPU that was fine, `powervr_sgx_hang`: a deliberate fault and the

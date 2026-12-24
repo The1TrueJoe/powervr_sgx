@@ -39,7 +39,7 @@ in1 b2.
 ## Ruled out (C)
 
 With the GPU kept powered, each leaves job 2 hanging (or failing the other way: its pixel tasks
-run and the microkernel faults reading the clear colour as an address, the overlap of its
+run and the microkernel faults reading the clear color as an address, the overlap of its
 registers with output partition 0):
 - the pixel-event program at `PDS_EXEC_BASE` + 0, as the stock's;
 - the stock's `EVENT_PDS_ENABLE` (SW event on);

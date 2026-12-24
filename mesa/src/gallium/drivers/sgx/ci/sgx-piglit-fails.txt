@@ -1524,7 +1524,7 @@ spec@ext_framebuffer_object@fbo-3d,Fail
 spec@glsl-1.10@execution@texture3d,Fail
 spec@glsl-1.10@execution@texture3d-computed-coord,Fail
 
-# wrap modes and border colour: GL_CLAMP and CLAMP_TO_BORDER are drawn as CLAMP_TO_EDGE (no border colour); texwrap also fails NEAREST/REPEAT on GL_RGBA8, not diagnosed
+# wrap modes and border color: GL_CLAMP and CLAMP_TO_BORDER are drawn as CLAMP_TO_EDGE (no border color); texwrap also fails NEAREST/REPEAT on GL_RGBA8, not diagnosed
 spec@!opengl 1.1@texwrap 1d bordercolor,Fail
 spec@!opengl 1.1@texwrap 1d bordercolor@GL_RGBA8- border color only,Fail
 spec@!opengl 1.1@texwrap 1d proj bordercolor,Fail
@@ -1767,15 +1767,13 @@ spec@arb_vertex_program@big-param,Fail
 spec@glsl-1.10@execution@glsl-fs-uniform-array-7,Fail
 spec@glsl-1.10@execution@glsl-vs-large-uniform-array,Fail
 
-# occlusion queries: GetObjivAval_multi2 (several queries in flight) fails, not diagnosed
-spec@arb_occlusion_query@occlusion_query_conform,Fail
-spec@arb_occlusion_query@occlusion_query_conform@GetObjivAval_multi2,Fail
-# no counter: SAMPLES_PASSED is the framebuffer's samples when any passed (docs/GL3.md H5)
-spec@arb_occlusion_query@occlusion_query,Fail
+# occlusion queries in the ISP's counters (VIS_RESULTS): they don't count a program that
+# discards, so a query that saw one reports at least what its draws covered (the floor)
+spec@!opengl 2.0@occlusion-query-discard,Fail
+# occlusion queries: meta_fragments not diagnosed
 spec@arb_occlusion_query@occlusion_query_meta_fragments,Fail
-spec@arb_occlusion_query@occlusion_query_meta_save,Fail
 
-# ARB and ATI fragment programs: wrong colours, not diagnosed
+# ARB and ATI fragment programs: wrong colors, not diagnosed
 spec@arb_fragment_program@fp-fragment-position,Fail
 spec@arb_fragment_program@fp-incomplete-tex,Fail
 spec@arb_fragment_program@fp-indirections2,Fail
@@ -1804,7 +1802,7 @@ spec@!opengl 1.1@ppgtt_memory_alignment,Crash
 spec@!opengl 3.0@gl30basic,Crash
 spec@ext_framebuffer_blit@fbo-blit-check-limits,Crash
 
-# vertex colour clamping: wrong colours, not diagnosed
+# vertex color clamping: wrong colors, not diagnosed
 spec@glsl-1.10@execution@glsl-clamp-vertex-color,Fail
 
 # FBO completeness: renderbuffers of different sizes aren't reported incomplete
@@ -1816,7 +1814,7 @@ spec@ext_framebuffer_object@fbo-maxsize,Fail
 # materials in display lists: wrong lighting, not diagnosed
 spec@!opengl 1.0@gl-1.0-dlist-materials,Fail
 
-# GLSL programs drawing wrong colours, not diagnosed
+# GLSL programs drawing wrong colors, not diagnosed
 shaders@glsl-kwin-blur-1,Fail
 
 # API checks that fail (client memory bounds; an Intel query), not diagnosed
@@ -2269,7 +2267,7 @@ wgl@wgl-sanity,Missing
 # a 1024x1024 BGRX FBO reads back white where only a clear and lines were drawn: BGRA targets are twiddled textures since 868b2eb, and the clear does not land at this size (suspected twiddled render-target size limit, not checked); Minecraft's FBO is window-sized and linear
 spec@!opengl 1.0@gl-1.0-long-line-loop,Fail
 
-# sRGB textures (EXT_texture_sRGB, offered for GL 2.1, which X's glamor needs): the fragment shader decodes what the TPU returns, so LINEAR filtering mixes encoded values (a white texel next to a darker one reads 237 for 255), plus alpha test against an sRGB FBO and border colour
+# sRGB textures (EXT_texture_sRGB, offered for GL 2.1, which X's glamor needs): the fragment shader decodes what the TPU returns, so LINEAR filtering mixes encoded values (a white texel next to a darker one reads 237 for 255), plus alpha test against an sRGB FBO and border color
 spec@ext_texture_srgb@fbo-alphatest-formats,Fail
 spec@ext_texture_srgb@fbo-alphatest-formats@GL_SRGB,Fail
 spec@ext_texture_srgb@fbo-alphatest-formats@GL_SRGB8,Fail
@@ -2310,3 +2308,9 @@ spec@ext_texture_srgb@texwrap formats@GL_SRGB8_ALPHA8- swizzled,Fail
 # GL 2.1 limits: no 3D textures (minmax reads GL_MAX_3D_TEXTURE_SIZE below 16); polygon stipple is not implemented
 spec@!opengl 2.1@minmax,Fail
 spec@!opengl 2.1@polygon-stipple-fs,Fail
+
+# known failures in v0.3.0, each fixed by a switch left off for its cost (docs/GL3.md):
+# SGX_COMPILER_DEBUG=fsanyloops (a fragment loop with no bound), SGX_DEBUG=cubelod (a cube's LOD across a face edge)
+spec@glsl-1.30@execution@fs-discard-exit-2,Fail
+spec@glsl-1.20@execution@tex-miplevel-selection gl2:texture() cube,Fail
+spec@glsl-1.30@execution@tex-miplevel-selection texture() cube,Fail

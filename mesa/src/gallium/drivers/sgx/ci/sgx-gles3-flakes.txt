@@ -2,7 +2,10 @@
 # dEQP-GLES3 (VK-GL-CTS 4.6.8.0) on a CE5300 board (SGX545), pbuffer 256x256 rgba8888d24s8, mesa/tests/deqp/run-deqp.sh, 3 jobs, two full passes
 # tests whose result changed between the two passes or within one
 # 2026-12-21, dev 5f73fe31: mediump_mat3_mat4x3_vertex failed once and passed once
+# 2026-12-22, dev 6be9103a: lowp_mat3_mat4x3_vertex failed once and passed once
+# 2026-12-22, dev c538f14e: highp_mat3_mat4x3_vertex failed once and passed once
 dEQP-GLES3.functional.fbo.invalidate.sub.unbind_blit_color
 dEQP-GLES3.functional.fbo.invalidate.target.read_framebuffer_read_framebuffer_color
+dEQP-GLES3.functional.shaders.matrix.mul.dynamic.highp_mat3_mat4x3_vertex
 dEQP-GLES3.functional.shaders.matrix.mul.dynamic.lowp_mat3_mat4x3_vertex
 dEQP-GLES3.functional.shaders.matrix.mul.dynamic.mediump_mat3_mat4x3_vertex

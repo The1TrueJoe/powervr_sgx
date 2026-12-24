@@ -13,7 +13,8 @@ constants, PDS iterations, texture samples, branches, register counts.
 | `sgx_compile.c` | instruction selection, the backend passes, register allocation, encoding |
 | `sgx_program.c` | the finished program: flat code with branch offsets resolved, the block list, samples, the constant and iteration lists |
 | `sgx_forms.c`, `sgx_forms.h` | the instruction forms the compiler emits, as `struct sgx_isa_instr` templates for the encoder |
-| `sgx_fixed.c`, `sgx_fixed.h` | the fixed programs a frame needs besides the shaders (state emit, clear, pixel events, ...), as assembly text assembled through `../isa` when a context is created |
+| `sgx_fixed.c`, `sgx_fixed.h` | the fixed programs a frame needs besides the shaders (state emit, clear, pixel events, ...), as assembly text (`../isa` notation) |
+| `sgx_fixed_words.h` | those programs' words, which a context loads; the compiler test keeps them equal to the text |
 | `sgx_priv.h` | the backend IR (`sgx_ins`, `sgx_ref`, vregs) and the compile context |
 | `tests/sgx_compile_test.cpp` | end-to-end tests: shaders built with `nir_builder`, compiled, every word decoded |
 
@@ -33,7 +34,7 @@ constants, PDS iterations, texture samples, branches, register counts.
    - `find_efo`: vector-times-scalar sums, co-issued as efo;
    - `find_projected`: projected texture reads that the PDS iterates;
    - `find_discard`: the single discard comparison;
-   - `find_c10`: lowp colour expressions computed in C10;
+   - `find_c10`: lowp color expressions computed in C10;
    - `find_shadow_regs`: 16-bit registers that are only assembled, then read.
 3. **Selection** (`emit_cf_list()`): one `sgx_ins` per USSE instruction over
    virtual registers. A vector op becomes one instruction with a repeat

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# The read's lod mode (h8-9) over all four values, on 6-word frames with the
+# smp at index 1: none (smpc_use), bias (smpc_bias), explicit lod (smpc_lodx)
+# and gradients (g2, texture2DGradEXT + a). The frames' other fields (the
+# src2 source and the gradient frame's destination) move with the mode, so
+# they print as confounders. OUTDIR lab/cubelod.
+lod=0 gen/lod_none.txt 0x1
+lod=1 gen/lod_bias.txt 0x1
+lod=2 gen/lod_lod.txt 0x1
+lod=3 gen/lod_grad.txt 0x1
