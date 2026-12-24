@@ -76,6 +76,21 @@
 ; strictly one at a time (a 3D queue in render_complete). The kernel driver credits 2 behind `overlap`.
         .default OVERLAP, 0
 
+; Who owns the TA's and the DPM's events, on a core with the render form of the 3D kick
+; (RENDER_3D_FORM, the SGX544), whose host runs the TA itself (docs/UKERNEL.md, "The
+; SGX544"). Each needs a driver that knows it, so each declares a host-visible feature bit.
+; HOST_TA_EVENTS (UK_HOST_TA_EVENTS=1): TA_FINISHED (b13), out of memory (b1, b2) and
+; TA_TERMINATE (b12) are the host's; the dispatcher neither acknowledges nor handles them,
+; so a timer task can't take one the host waits for. Pages freed (b0) stays ours.
+; XR_RELEASE_BY_HOST (UK_XR_RELEASE_BY_HOST=1): the render form completes at the end of the
+; render and never returns the 3D's pages; the driver does, with neither a TA nor a 3D
+; running. HOST_EVENTS (UK_HOST_EVENTS=1, needs XR_RELEASE_BY_HOST): HOST_TA_EVENTS, and
+; pages freed (b0) is the host's too. The SGX544's core file turns the last two on: its
+; image is the one-list TA/3D overlap image.
+        .default HOST_TA_EVENTS, 0
+        .default HOST_EVENTS, 0
+        .default XR_RELEASE_BY_HOST, 0
+
 ; EVENT_TIMER period divisor for the perf measurement: UK_TIMERDIV=N makes the EDM keep-
 ; alive timer N times slower (1 = default 1 kHz, 4 = 250 Hz, 10 = 100 Hz). Scales the
 ; host-set period at init and at power-resume. Default 1 emits nothing -> byte-identical.

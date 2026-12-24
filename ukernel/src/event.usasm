@@ -14,6 +14,24 @@
         ; has the phase/end wrapper.
         .entry event                             ; program 0: the host's event kick starts here
 event:
+        .if EVENT_EMIT
+            ; The SGX544's event task (cores/sgx544/core.usasm, EVENT_EMIT): no memory
+            ; operation, so the ten a task the event starts may make don't bind; it
+            ; emits the worker below as a task of its own, with no such limit. r0 =
+            ; the control word, r2 = the emitted PDS program's address >> 4 (the
+            ; loader patches it and writes the program), r4 = 0 (docs/UKERNEL.md, "The
+            ; SGX544"). The word fa440700 must come between the emit and the end, or
+            ; the emitted task never starts; what it does is unknown.
+            limm r0, #EMIT_CTRL
+            .patch emitpds, r2
+            limm r4, #0
+            emit.t2 r0, r1, r2 [f12 f13 imm=%{EMIT_IMM}]
+            fa440700
+            end
+            ; The worker: the event entry of a core that runs it in the event task.
+            .entry worker                        ; program 5: the event task's emit starts here
+worker:
+        .endif
         phas
         ; (A `lock #1`/`release #1` task mutex was tried here + in a.end() to serialize
         ; concurrent event tasks. It is offline-perfect (race_interleave 358/358) but
@@ -28,6 +46,10 @@ event:
                                                  ; entry (writing it here wedges init). The
                                                  ; handlers therefore derive host-control / CCB
                                                  ; pointers from r17.
+        .if EVENT_DCU_INVAL
+            ; before the first load: host-written words must not come from the DCU
+            cache_inval CR_DCU_INVAL, CR_EVENT_STATUS2, DCU_INVALID, CR_EVENT_HOST_CLEAR2
+        .endif
         .if !MULTI_MEM_CONTEXTS
             .patch pdtable, r14                  ; r14 = the host's PD table: read-only to the
                                                  ; GPU, so its base lives in the (read-only)
@@ -92,15 +114,24 @@ event:
         ; as WAIT_FREE is still set); leaving 0x1 un-acked lets it re-raise so free_done still
         ; runs and completes (else the render would never complete and a deferred cleanup
         ; would stick).
-        limm r3, #0x842000|EVENT_TIMER
+        ; With HOST_TA (HOST_TA_EVENTS or HOST_EVENTS) the TA's events are the host's, which
+        ; runs the TA, and with HOST_EVENTS the DPM's pages freed (0x1) too: none of them is
+        ; acknowledged or dispatched here.
+        limm r3, #(HOST_TA ? 0 : EV_TA_FINISHED)|EV_PIXEL_END|EV_ISP_END_TILE|EVENT_TIMER
         and r3, r2, r3                           ; ack only what the snapshot saw
         str #CR_EVENT_HOST_CLEAR/4, r3
-        dispatch 0x2000, ta_finished             ; a TA finished
+        .if !HOST_TA
+            dispatch 0x2000, ta_finished         ; a TA finished
+        .endif
         dispatch 0x40000, pixel_done             ; pixel back-end: rendezvous half 1 (3D writeout)
         dispatch 0x800000, pixel_done            ; ISP end of tile (same handler)
-        dispatch 0x1, free_done                  ; DPM 3D memory free: rendezvous half 2
-        dispatch 0x6, k_oom                      ; DPM out of memory (MT 0x2 | GBL 0x4): pause + terminate
-        dispatch 0x1000, k_oom_terminate         ; TA_TERMINATE after an OOM pause: the partial render
+        .if !HOST_EVENTS
+            dispatch 0x1, free_done              ; DPM 3D memory free: rendezvous half 2
+        .endif
+        .if !HOST_TA
+            dispatch 0x6, k_oom                  ; DPM out of memory (MT 0x2 | GBL 0x4): pause + terminate
+            dispatch 0x1000, k_oom_terminate     ; TA_TERMINATE after an OOM pause: the partial render
+        .endif
         ; 0x6 before 0x1000 (the proven order): k_oom always acks 0x6 and queues an overlap in
         ; SC_OOM_PENDING, so a 2nd OOM is deferred by flag, never left pending to re-enter the partial render.
         ; A timer-only event (bit 29 set, no TA/3D bit above) must NOT scan the kernel

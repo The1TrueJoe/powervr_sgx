@@ -282,26 +282,24 @@ k_transfer:
         ; and BIF-faulted reading stale background/PDS program offsets (exec base +0/+0x4000
         ; instead of +0x1020); only a microkernel restart cleared it. The DDK pulses this on a
         ; PD change; we pulse every transfer, which is cheap.
-        limm r5, #8                              ; BIF_CTRL: INVALDC (flush dir cache)
-        str #768, r5
-        limm r5, #0
-        str #768, r5                             ; restore BIF_CTRL = 0
+        bif_inval BIF_INVAL_PD                   ; BIF_CTRL: INVALDC, then 0
         .if FIX_HW_BRN_28889
             bif_settle                           ; the BIF invalidate drains before the MADD one
         .endif
         invalidate CR_PDS_INV1, INV_DONE_3D
         ; transfer's 3D field (b22-26) into 0xa74: xfer cmd word 101
         ; (+0x194), masked replace like the render 3D field. r9 = transfer cmd base.
-        ld.a.d r5, r9, #101 [moe]                ; xfer cmd+0x194 = 3D flags
-        ldr r6, #669
-        limm r7, #0xf83fffff                     ; ~0x07c00000: keep all but the 3D field
-        wdf
-        and r6, r6, r7
-        or r5, r5, r6
-        str #669, r5
+        xfer_a74
         program 9, T3_CMD
         consts T3_CONST
         st_sa SA_SELF, SC_XFER, 16               ; remember the transfer in flight
+        .if XFER_CACHE_INVAL
+            ; the caches the transfer's units read through, before its 3D starts
+            cache_inval CR_DCU_INVAL, CR_EVENT_STATUS2, DCU_INVALID, CR_EVENT_HOST_CLEAR2
+            cache_inval CR_TCU_INVAL, CR_EVENT_STATUS, TCU_INVAL_DONE, CR_EVENT_HOST_CLEAR
+            limm r5, #1
+            str #CACHE_INVAL_LAST/4, r5
+        .endif
         ; route the transfer's 3D requestor to list 1 (the ctx PD set in 0xc38 above), as
         ; do_3d does for a render -- EUR_CR_BIF_BANK0 = 0x101f (EDM=15, TA/3D=list 1). Without
         ; it BANK0 stays at its 0x0f idle default (EDM only), so the 3D's client-address reads
@@ -311,7 +309,7 @@ k_transfer:
         ; NOT write the ctx PD into list 0 -- that clobbers the kernel PD the 3D/ISP/PBE read
         ; through and wedged srvinit (do_ta note); routing via BANK0 avoids that.
         .if MULTI_MEM_CONTEXTS                   ; one context: every requestor is on list 0
-            limm r5, #XFER_BANK_ALL?0x1111f:0x101f
+            limm r5, #(XFER_BANK_ALL?BANK0_ALL_LIST1:BANK0_TA_LIST1|BANK0_3D_LIST1)|BANK0_EDM
             str #798, r5                         ; BIF_BANK0: TA/3D (or all DMs if XFER_BANK_ALL) -> list 1 (ctx PD)
             ldr r5, #798                         ; read-back + fence
             wdf
@@ -334,6 +332,9 @@ k_transfer:
         limm r5, #1
         str #CR_3D_KICK/4, r5                    ; start the 3D
         ba kick_adv
+        .if RENDER_3D_FORM
+            render_3d_kick
+        .endif
 kick_adv:
         ; read offset := (read offset + 1) & 0xff
         ld.a.d r1, r17, #SA_KCCBCTL [moe]

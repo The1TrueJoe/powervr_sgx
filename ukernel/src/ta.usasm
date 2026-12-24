@@ -277,10 +277,10 @@ skip_bif_pd:
             wdf
             limm r6, #0xf000
             and r5, r5, r6
-            limm r6, #0x1f
+            limm r6, #BANK0_TA_LIST1|BANK0_EDM
             or r5, r5, r6
         .elif MULTI_MEM_CONTEXTS
-            limm r5, #0x1f                       ; BIF_BANK0: EDM=list 15, TA=list 1
+            limm r5, #BANK0_TA_LIST1|BANK0_EDM             ; BIF_BANK0: EDM=list 15, TA=list 1
         .endif
         .if MULTI_MEM_CONTEXTS
             str #798, r5
@@ -293,10 +293,7 @@ skip_bif_pd:
             test.and.eq p0, r13, r13             ; render kick? skip INVALDC
         .endif
         (p0) ba skip_bif_invaldc
-        limm r5, #8                              ; BIF_CTRL: INVALDC (flush dir cache)
-        str #768, r5
-        limm r5, #0
-        str #768, r5
+        bif_inval BIF_INVAL_PD                   ; BIF_CTRL: INVALDC (flush dir cache)
         .if FIX_HW_BRN_28889
             bif_settle                           ; the BIF invalidate drains before the MADD one
         .endif

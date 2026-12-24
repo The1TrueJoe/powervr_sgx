@@ -41,9 +41,38 @@
             .error "OVERLAP needs MULTI_MEM_CONTEXTS: this core has one memory context"
         .endif
 
+; EVENT_STATUS bits the dispatcher acknowledges itself
+        EV_TA_FINISHED = 0x2000          ; b13: a TA finished
+        EV_PIXEL_END = 0x40000           ; b18: the pixel back-end's end of render
+        EV_ISP_END_TILE = 0x800000       ; b23: the ISP's end of tile
+
+; the TA's events are the host's: HOST_TA_EVENTS, or HOST_EVENTS, which includes them
+        HOST_TA = HOST_TA_EVENTS || HOST_EVENTS
+        .if HOST_EVENTS && !XR_RELEASE_BY_HOST
+            .error "HOST_EVENTS needs XR_RELEASE_BY_HOST: the host waits for the pages it returns"
+        .endif
+        .if (HOST_TA || XR_RELEASE_BY_HOST) && !RENDER_3D_FORM
+            .error "HOST_TA_EVENTS, HOST_EVENTS and XR_RELEASE_BY_HOST are the render form's (RENDER_3D_FORM)"
+        .endif
+
 ; the .usse header
         .interface UK_VERSION
         .feature FEATURES
         .if XFER_BANK_ALL
             .feature XFER_BANK_ALL           ; private bit 16: all-data-master transfer bank routing
+        .endif
+        .if EVENT_DCU_INVAL && XFER_CACHE_INVAL
+            .feature DCU_INVAL               ; bit 6: it invalidates the data cache itself
+        .endif
+        .if RENDER_3D_FORM
+            .feature RENDER_3D               ; bit 7: it runs CMD_RENDER_3D
+        .endif
+        .if HOST_TA_EVENTS
+            .feature HOST_TA_EVENTS          ; bit 8: it leaves the TA's events to the host
+        .endif
+        .if XR_RELEASE_BY_HOST
+            .feature XR_RELEASE_BY_HOST      ; bit 9: the host returns the render form's pages
+        .endif
+        .if HOST_EVENTS
+            .feature HOST_EVENTS             ; bit 10: it leaves the TA's and the DPM's events to the host
         .endif

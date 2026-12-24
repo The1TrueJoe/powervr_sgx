@@ -28,31 +28,37 @@ init:
         wdf
 init_set:
         limm r0, #0
-        st.a.d r17, #SC_TAFLIGHT, r0 [moe]       ; TA-in-flight flag must start clear
-        st.a.d r17, #CLEANUP_DEFER_CT, r0 [moe]  ; cleanup defer counter clear
-        st.a.d r17, #WAIT_3D, r0 [moe]           ; rendezvous flags clear (no render yet)
-        st.a.d r17, #WAIT_FREE, r0 [moe]
-        st.a.d r17, #SC_OOM, r0 [moe]            ; no OOM partial render pending
-        st.a.d r17, #SC_COMPLETED, r0 [moe]      ; completion seqno starts at 0 (host resyncs on restart)
-        .if OVERLAP
-            st.a.d r17, #TD_ENTRY, r0 [moe]      ; no 3D in flight (overlap state clean at start)
-            st.a.d r17, #PENDING_3D, r0 [moe]    ; no 3D queued
+        ; the control-block words start clear, unless the core's host zeroes the whole
+        ; block before every start (INIT_SKIP_CB_ZERO: powervr_sgx's SGX544 path)
+        .if !INIT_SKIP_CB_ZERO
+            st.a.d r17, #SC_TAFLIGHT, r0 [moe]   ; TA-in-flight flag must start clear
+            st.a.d r17, #CLEANUP_DEFER_CT, r0 [moe] ; cleanup defer counter clear
+            st.a.d r17, #WAIT_3D, r0 [moe]       ; rendezvous flags clear (no render yet)
+            st.a.d r17, #WAIT_FREE, r0 [moe]
+            st.a.d r17, #SC_OOM, r0 [moe]        ; no OOM partial render pending
+            st.a.d r17, #SC_COMPLETED, r0 [moe]  ; completion seqno starts at 0 (host resyncs on restart)
+            .if OVERLAP
+                st.a.d r17, #TD_ENTRY, r0 [moe]  ; no 3D in flight (overlap state clean at start)
+                st.a.d r17, #PENDING_3D, r0 [moe] ; no 3D queued
+            .endif
+            st.a.d r17, #SC_OOM_PENDING, r0 [moe] ; no deferred OOM queued
+            st.a.d r17, #OOM_SAVED_628, r0 [moe] ; no threshold grant outstanding
+            st.a.d r17, #OOM_FLAGS, r0 [moe]     ; OOM grant flags clear (G/G2/GRANTED)
+            st.a.d r17, #OOM_MARK_TA, r0 [moe]   ; no grant marks yet
+            st.a.d r17, #OOM_MARK_GL, r0 [moe]
+            st.a.d r17, #OOM_SAVED_624, r0 [moe]
+            st.a.d r17, #STAGE1_FLAG, r0 [moe]   ; no stage-1 raise outstanding
+            st.a.d r17, #STAGE1_SAVED_628, r0 [moe]
+            st.a.d r17, #SLOT1_INIT, r0 [moe]    ; slot 1's DPM control is whatever reset left: unset
         .endif
-        st.a.d r17, #SC_OOM_PENDING, r0 [moe]    ; no deferred OOM queued
-        st.a.d r17, #OOM_SAVED_628, r0 [moe]     ; no threshold grant outstanding
-        st.a.d r17, #OOM_FLAGS, r0 [moe]         ; OOM grant flags clear (G/G2/GRANTED)
-        st.a.d r17, #OOM_MARK_TA, r0 [moe]       ; no grant marks yet
-        st.a.d r17, #OOM_MARK_GL, r0 [moe]
-        st.a.d r17, #OOM_SAVED_624, r0 [moe]
-        st.a.d r17, #STAGE1_FLAG, r0 [moe]       ; no stage-1 raise outstanding
-        st.a.d r17, #STAGE1_SAVED_628, r0 [moe]
-        st.a.d r17, #SLOT1_INIT, r0 [moe]        ; slot 1's DPM control is whatever reset left: unset
         .for r in INIT_DPM_CLEAR                 ; 0x65c, 0x630 = 0: clean DPM load-select and
             str #r/4, r0                         ; slot select, no stale OOM-shuffle state for
                                                  ; the first post-reset 3D
         .endfor
-        st.a.d r17, #PB_TA_LOADED, r0 [moe]      ; no PB free list loaded yet: an HWR
-        st.a.d r17, #PB_3D_LOADED, r0 [moe]      ; wiped the HW DPM, so force a reload
+        .if !INIT_SKIP_CB_ZERO
+            st.a.d r17, #PB_TA_LOADED, r0 [moe]  ; no PB free list loaded yet: an HWR
+            st.a.d r17, #PB_3D_LOADED, r0 [moe]  ; wiped the HW DPM, so force a reload
+        .endif
         ; Enable EUR_CR_EVENT_TIMER (0xacc) = host timer period | ENABLE, as the DDK does
         ; at init/RESUME. A periodic timer task keeps the EDM running
         ; (EDMTaskReg0 0xb14 moves), so the host watchdog (SGXOSTimer: 30 ms of no

@@ -37,10 +37,7 @@ kick:
         wdf
         test.and.eq p0, r4, #2                   ; PD clear? -> try PT
         (p0) ba cc_pt
-        limm r2, #8                              ; BIF_CTRL = INVALDC (dir + PT)
-        str #768, r2
-        limm r2, #0
-        str #768, r2
+        bif_inval BIF_INVAL_PD, 2                ; BIF_CTRL = INVALDC (dir + PT)
         .if FIX_HW_BRN_28889
             ; BRN_28889: no data invalidate in the same pass as a BIF one. Leave the
             ; command queued with only its data bit; the next event services it.
@@ -57,10 +54,7 @@ kick:
 cc_pt:
         test.and.eq p0, r4, #1                   ; PT clear? -> data
         (p0) ba cc_data
-        limm r2, #4                              ; BIF_CTRL = FLUSH (page-table)
-        str #768, r2
-        limm r2, #0
-        str #768, r2
+        bif_inval BIF_INVAL_PT, 2                ; BIF_CTRL = FLUSH (page-table)
         .if FIX_HW_BRN_28889
             ; BRN_28889: no data invalidate in the same pass as a BIF one. Leave the
             ; command queued with only its data bit; the next event services it.
@@ -74,17 +68,15 @@ cc_pt:
             ba kick_end
         .endif
 cc_data:
-        test.and.eq p0, r4, #8                   ; DATA clear? -> dispatch
-        (p0) ba cc_done
-        limm r5, #268435456                      ; 0x10000000: MADD cache invalidate
-        ldr r4, #513
-        wdf
-        or r4, r4, r5
-        str #513, r4
-        wait CR_EVENT_STATUS, 0x04000000, CR_EVENT_HOST_CLEAR ; MADD done (clobbers r5, r6)
-        ld.a.d r6, r17, #SA_KCCB [moe]           ; recompute &command (wait clobbered r6)
-        wdf
-        imae r6, r3, #CMD_WORDS*4, r6 [t2=u32]
+        .if HAS_MADD                             ; (no data-cache invalidate known otherwise)
+            test.and.eq p0, r4, #8               ; DATA clear? -> dispatch
+            (p0) ba cc_done
+            madd_request                         ; MADD cache invalidate
+            wait CR_EVENT_STATUS, EV_MADD_DONE, CR_EVENT_HOST_CLEAR ; MADD done (clobbers r5, r6)
+            ld.a.d r6, r17, #SA_KCCB [moe]       ; recompute &command (wait clobbered r6)
+            wdf
+            imae r6, r3, #CMD_WORDS*4, r6 [t2=u32]
+        .endif
 cc_done:
         ld.a.d r7, r6, #CMD_SERVICE [moe]        ; type
         ld.a.d r8, r6, #CMD_DATA1 [moe]          ; data[1] = context
@@ -104,6 +96,10 @@ cc_done:
         (p0) ba k_cleanup
         test.xor.eq p0, r7, #CMD_TRANSFER
         (p0) ba k_transfer
+        .if RENDER_3D_FORM
+            test.xor.eq p0, r7, #CMD_RENDER_3D
+            (p0) ba k_render3d
+        .endif
         ; process-queues / unhandled: a no-op job, retired as soon as it is taken. Bump the
         ; completion seqno so its fence can signal; the SW_EVENT comes from the next job's
         ; completion or, if the CCB is now empty, the idle/active-power raise in kick_end.
@@ -123,9 +119,16 @@ k_ta:
         test.and.ne p0, r2, r2                   ; TA already in flight -> defer
         (p0) ba k_ta_defer
         mov r16, r8 [mask=1]                     ; context
-        savl r23
+        ; k_ta is reached by branches only, never inside a call, so the link holds
+        ; nothing to keep across this one; a core without the save and restore
+        ; forms (SAVE_LINK 0, the SGX544) leaves them out.
+        .if SAVE_LINK
+            savl r23
+        .endif
         ba do_ta [link]
-        setl r23
+        .if SAVE_LINK
+            setl r23
+        .endif
         ba kick_adv
 k_ta_defer:
         .if DEBUG_SENTINEL
