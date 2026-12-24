@@ -1163,6 +1163,10 @@ doesn't get it:
   are still single-sample only.
 - Desktop GL is unchanged: GL 3.0 and 3.1 render every float format, as
   before.
+- Mesa patches 0024 and 0025 keep dEQP-GLES3 passing without it: an `R32F`,
+  `RG32F` or `RGBA32F` texture attached is `GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT`,
+  not unsupported, and `glClearBufferfv` reports a bad buffer or draw
+  buffer before an incomplete framebuffer.
 
 To turn it on again for an application that wants float render targets
 without multisampling: `MESA_EXTENSION_OVERRIDE=+GL_EXT_color_buffer_float`,
