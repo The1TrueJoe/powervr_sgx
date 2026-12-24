@@ -603,6 +603,22 @@ TEST_F(sgx2_compile_test, constant_color)
    EXPECT_EQ(out.n_temps, 4u);
 }
 
+/* A target of 32-bit words (R32UI, a plane of RGBA32I, ...): output 0's x is the word the driver
+ * packed (rt_packed), handed to o0 by one move where an 8888 color takes four values and a pack */
+TEST_F(sgx2_compile_test, packed_word_color)
+{
+   extra_opts.rt_packed = 1;
+   extra_opts.native_integers = true;
+   nir_variable *col =
+      var(nir_var_shader_out, glsl_uint_type(), "out0", FRAG_RESULT_DATA0);
+   nir_store_var(&b, col, nir_imm_int(&b, 0x12345678), 0x1);
+   ASSERT_TRUE(compile()) << out.log;
+   EXPECT_EQ(text(), program(
+      "limm pa0, #305419896 [skipinv]\n"
+      "or o0, pa0, #0 [skipinv end_guess]\n"
+   ));
+}
+
 static struct sgx2_blend
 blend_opts(uint8_t rgb_func, uint8_t rgb_src, uint8_t rgb_dst,
            uint8_t alpha_func, uint8_t alpha_src, uint8_t alpha_dst,

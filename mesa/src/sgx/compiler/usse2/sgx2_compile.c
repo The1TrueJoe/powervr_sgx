@@ -153,6 +153,7 @@
 static const uint8_t s2_color_byte[4] = {2, 1, 0, 3};
 #define S2_COLOR_BYTE_BITS 8u
 #define S2_COLOR_ALPHA_COMP 3u /* w */
+#define S2_COLOR_WORD_WMASK 0x1u /* a packed target word (rt_packed): output 0's x alone */
 /* the color word's alpha byte (component w's, s2_color_byte) */
 #define S2_COLOR_ALPHA_MASK GENMASK(31, 24)
 /* the vectors only the color reads that a program keeps as their components (S2_VAL_REFS) */
@@ -635,6 +636,8 @@ struct s2_ctx {
    uint32_t dep_own_units; /* those with a T2 of the program's (sgx_shader.tex_own_units) */
    int dep_color_pa;
    int dep_raw_pa; /* the register a raw-bits probe writes to o0 (SGX_DEP_RAW), -1 none */
+   /* output 0 is the target's word already packed (rt_packed), in color[0]: moved as it is */
+   bool color_word;
    unsigned pa_extra; /* pa registers past the iterations and the coordinate pairs the program uses */
    int kill_pa; /* late_kill: the pa the color crosses the kill in, -1 none */
    unsigned dep_pa_next; /* the first pa register past the dependent reads' coordinates, texels and lod values */
@@ -5733,6 +5736,15 @@ s2_emit_intrinsic(struct s2_ctx *s, nir_intrinsic_instr *in)
       }
       unsigned wm = nir_intrinsic_write_mask(in) << nir_intrinsic_component(in);
       nir_legacy_src ls = nir_legacy_chase_src(&in->src[0]);
+      if (s->c->opts->rt_packed & 1) {
+         /* the driver packed the word for its target (pack_int_outputs): it is the color */
+         if ((wm & S2_COLOR_WORD_WMASK) && !nir_intrinsic_component(in)) {
+            s->color[0] = s2_src_comp(s, &ls, 0);
+            s->color_mask = S2_COLOR_WORD_WMASK;
+            s->color_word = true;
+         }
+         return;
+      }
       if (ls.is_ssa && s->vals[ls.ssa->index].kind == S2_VAL_DEPTEXEL &&
           !s->dep_eager && !s->dep_f32[s->vals[ls.ssa->index].k[0]] &&
           wm == SGX2_ISA_MOVE_WMASK_VAL_XYZW && !nir_intrinsic_component(in) &&
@@ -7373,6 +7385,13 @@ s2_emit_color(struct s2_ctx *s)
       s2_color_finish(s);
       return;
    }
+   if (s->color_word) {
+      /* a target of words (R32I, a plane of RGBA32UI, ...): the word to o0 as it is, a move where
+       * a color takes a pack */
+      s2_color_move(s, s->color[0]);
+      s2_color_finish(s);
+      return;
+   }
    if (s->texel_color >= 0 && s->texel_f16) {
       /* the texel also read arithmetically: it is F16 pairs, so the color is its channels as F32 */
       for (unsigned k = 0; k < S2_VEC4; k++)
@@ -7388,6 +7407,17 @@ s2_emit_color(struct s2_ctx *s)
          s2_color_move(s, s2_pa(s, s->texel_color));
       s2_color_finish(s);
       return;
+   }
+   /* a color of fewer than four components (out float, vec2, vec3): the rest are undefined in
+    * GL, and a pack that writes only some bytes of the word leaves the others as the register
+    * had them, so they are the defaults a texel's missing channels take, 0 and alpha 1, and the
+    * pack writes the whole word */
+   if (s->color_mask != SGX2_ISA_MOVE_WMASK_VAL_XYZW) {
+      for (unsigned k = 0; k < S2_VEC4; k++)
+         if (!(s->color_mask & BIT(k)))
+            s->color[k] = s2_ref(S2_K, k == S2_COLOR_ALPHA_COMP ? S2_F32_ONE_BITS
+                                                                : S2_F32_ZERO_BITS);
+      s->color_mask = SGX2_ISA_MOVE_WMASK_VAL_XYZW;
    }
    /* (no_uniform_fold: a color of uniform values is packed by the program, below) */
    if (s->color_mask == SGX2_ISA_MOVE_WMASK_VAL_XYZW && s->c->opts->cheap_color &&
