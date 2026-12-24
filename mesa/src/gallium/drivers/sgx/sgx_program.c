@@ -5876,6 +5876,23 @@ struct seamless_data {
    uint32_t lod_ctl; /* lower_lod_ctl's units: their LOD has the base added */
 };
 
+/* 2^-l is raised by this before a level's size is floored (level_size) */
+#define LEVEL_EXP2_ROOM (1.0f + 0x1p-20f)
+
+/* level l's size, max(floor(size0 * 2^-l), 1), for an integer level l as a
+ * float.  A program's exp2 of some negative integers can be a hair short of
+ * the power of two (the SGX544's 2^-3, 2^-5, 2^-6 and 2^-7), which makes the
+ * size one texel less; LEVEL_EXP2_ROOM puts it back above.  The fraction of
+ * size0 * 2^-l is a multiple of 2^-l, and with size0 at most 4096 texels the
+ * room adds at most 2^-8 of that */
+static nir_def *
+level_size(nir_builder *b, nir_def *size0, nir_def *l)
+{
+   nir_def *k = nir_fmul_imm(b, nir_fexp2(b, nir_fneg(b, l)), LEVEL_EXP2_ROOM);
+
+   return nir_fmax(b, nir_ffloor(b, nir_fmul(b, size0, k)), nir_imm_float(b, 1.0f));
+}
+
 /* tex at level lod (an integer as a float), filtered LINEAR across the
  * faces (filter_taps with the corners) or NEAREST (one tap) */
 static nir_def *
@@ -5897,9 +5914,7 @@ seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
       return &tap->def;
    }
    /* the level's size: the base level's halved lod times, at least 1 */
-   nir_def *sz = nir_fmax(
-      b, nir_ffloor(b, nir_fmul(b, size0, nir_fexp2(b, nir_fneg(b, lod)))),
-      nir_imm_float(b, 1.0f));
+   nir_def *sz = level_size(b, size0, lod);
    struct taps_at at = {.sz = nir_vec2(b, sz, sz), .coord = dir, .fn = fn,
                         .fu = fu, .fv = fv, .lod = tl, .corners = true,
                         .nearest = nearest};
