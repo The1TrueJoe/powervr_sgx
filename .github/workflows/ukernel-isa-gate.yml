@@ -1,6 +1,6 @@
-# The microkernel's ISA gate: sgx.xml's own tests, and every build variant of
-# ukernel/ assembled through sgx-asm (built from sgx.xml), which refuses any
-# instruction sgx.xml doesn't cover.
+# The microkernel's ISA gate: sgx.xml's and sgx2.xml's own tests, and every
+# build variant of ukernel/ assembled through sgx-asm (built from sgx.xml),
+# which refuses any instruction sgx.xml doesn't cover.
 name: ukernel-isa-gate
 
 on:
@@ -61,6 +61,11 @@ jobs:
         run: |
           mesa/tests/isa-standalone/standalone.sh "$PWD/mesa-tree" "$PWD/isa-build"
           isa-build/sgx_isa_test mesa/src/sgx/isa/tests/*.txt
+      - name: sgx2_isa_test (USSE2, sgx2.xml)
+        run: |
+          isa-build/sgx2_isa_test mesa/src/sgx/isa/tests/sgx2/*.txt -f 100000
+          python3 -I mesa/src/sgx/isa/tests/sgx2_tools_test.py isa-build/sgx2-asm \
+            isa-build/sgx2-disasm mesa/src/sgx/isa/tests/sgx2/*.txt
       - name: Every build variant assembles through sgx-asm
         run: |
           set -eu
@@ -74,3 +79,4 @@ jobs:
           echo "== every variant on"
           env $(grep -oE 'environ.get\("UK_[A-Z0-9_]+"\) == "1"' ukernel/*.py | grep -oE 'UK_[A-Z0-9_]+' | sort -u | sed 's/$/=1/') \
             python3 -I ukernel/build.py fw/all.bin fw/all.json
+
