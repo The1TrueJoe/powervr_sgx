@@ -150,7 +150,7 @@ const specs = [
 							<tr>
 								<td class="key mono">{plainMd(g.gpu)}</td>
 								<td set:html={inlineMd(g.hardware)} />
-								<td><Mark level={g.level} /></td>
+								<td><Mark level={g.level} label={g.label} /></td>
 								<td set:html={inlineMd(cap(g.note || ''))} />
 							</tr>
 						))

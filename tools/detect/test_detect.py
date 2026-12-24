@@ -189,6 +189,17 @@ class Families(unittest.TestCase):
         self.assertIn("linux-image-amd64", steps)
         self.assertIn("sudo apt install powervr-sgx-dkms powervr-sgx", steps)
 
+    def test_clovertrail_no_backports_on_i386(self):
+        self.t.kernel("6.1.0-40-686", "").pci("0000:00:02.0", 0x8086, 0x08cf).dpkg("i386")
+        rc, g = report(self.tmp.name)
+        self.assertEqual(rc, 1)
+        problems = " ".join(g[0]["problems"])
+        self.assertIn("needs Linux 7.1 or newer", problems)
+        self.assertIn("no 32-bit kernel", problems)
+        steps = " | ".join(g[0]["steps"])
+        self.assertNotIn("trixie-backports", steps + problems)
+        self.assertIn("/docs/devices/clovertrail/", steps)
+
     def test_ce5300_missing_helpers(self):
         self.t.kernel("7.3.4+bpo-amd64", "CONFIG_DRM_SCHED=m\n").pci("0000:01:00.0", 0x8086, 0x089b).dpkg("amd64")
         rc, g = report(self.tmp.name)

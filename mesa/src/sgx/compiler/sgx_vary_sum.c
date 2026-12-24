@@ -580,9 +580,7 @@ sgx_nir_fold_varying_sums_ex(nir_shader *fs, struct sgx_vary_sum *sums, unsigned
 
    /* the distinct forms, numbered per group, and the components each group gives up */
    unsigned comps_old[VSUM_MAX_VARS] = {0}, comps_new[VSUM_MAX_VARS] = {0};
-   int slot_of[VSUM_MAX_VARS];
    for (unsigned i = 0; i < c->n; i++) {
-      slot_of[i] = -1;
       if (c->v[i].touched)
          comps_old[vsum_find(parent, i)] +=
             util_last_bit(sgx_frag_input_comps_read(fs, c->v[i].var));
@@ -737,6 +735,25 @@ sgx_nir_fold_varying_sums_ex(nir_shader *fs, struct sgx_vary_sum *sums, unsigned
             .coef = rt->form.t[j].coef};
       }
    }
+   /* a root of a constant (vec3(v * 2.0, 2.0).z) is left as it is, and its vector still reads the
+    * varying for channels nothing takes: every channel that is taken had a root above. Those reads are of
+    * a variable the shader no longer has */
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr_safe (instr, block) {
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+         const nir_variable *var = in->intrinsic == nir_intrinsic_load_deref ? nir_intrinsic_get_var(in, 0) : NULL;
+
+         for (unsigned i = 0; var && i < c->n; i++) {
+            if (c->v[i].var != var || !c->v[i].touched)
+               continue;
+            b.cursor = nir_before_instr(instr);
+            nir_def_replace(&in->def, nir_imm_zero(&b, in->def.num_components, in->def.bit_size));
+            break;
+         }
+      }
+   }
    nir_opt_dce(fs);
    nir_progress(true, impl, nir_metadata_control_flow);
 out:
@@ -870,7 +887,8 @@ sgx_nir_apply_varying_sums(nir_shader *vs, const struct sgx_varyings *fs_vary)
          continue;
       }
       nir_variable *keep = nir_variable_clone(orig[i], vs);
-      keep->name = ralloc_asprintf(keep, "%s#vsum", orig[i]->name ? orig[i]->name : "v");
+      /* (a variable is no ralloc context) */
+      nir_variable_set_namef(vs, keep, "%s#vsum", orig[i]->name ? orig[i]->name : "v");
       keep->data.location = free;
       nir_shader_add_variable(vs, keep);
       nir_store_var(&b, keep, val[i], nir_component_mask(glsl_get_vector_elements(keep->type)));
