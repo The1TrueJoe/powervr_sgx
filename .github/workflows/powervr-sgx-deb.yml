@@ -166,6 +166,7 @@ jobs:
           modinfo $P | tee modinfo.txt
           grep -q '^alias: *auxiliary:gma500_gfx.sgx' modinfo.txt
           grep -q '^alias: *pci:v00008086d0000089B' modinfo.txt
+          grep -q '^firmware: *powervr_sgx/sgx545.usse' modinfo.txt
           grep -q '^firmware: *powervr_sgx/sgx545_ukernel.bin' modinfo.txt
           # udev loads powervr_sgx when gma500 publishes the SGX.
           depmod -b root "$(basename $M)"

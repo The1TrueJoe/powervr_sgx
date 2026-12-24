@@ -62,8 +62,8 @@ jobs:
           mkdir -p fw
           UK_XFER_BANK=1 UK_BUILD_ID="ukernel-xferbank-$(git rev-parse --short HEAD)" \
             python3 ukernel/build.py fw/xb.bin fw/xb.json
-          python3 drm/tools/mkukfw.py fw/xb.bin -o fw/sgx545_ukernel-xferbank.bin --manifest fw/xb.json --core-rev 0
-          python3 drm/tools/mkukfw.py --check fw/sgx545_ukernel-xferbank.bin
+          python3 drm/tools/mkukfw.py fw/xb.bin -o fw/sgx545-xferbank.usse --manifest fw/xb.json --core-rev 0
+          python3 drm/tools/mkukfw.py --check fw/sgx545-xferbank.usse
 
       - name: Host tools
         run: |
@@ -83,9 +83,9 @@ jobs:
           set -eux
           v=$(git rev-parse --short HEAD)
           sudo KEYRING=/usr/local/share/keyrings/debian-archive-keyring.gpg sh kit/cedarview-live/build.sh \
-            debs tests out "$v" fw/sgx545_ukernel-xferbank.bin
+            debs tests out "$v" fw/sgx545-xferbank.usse
           { echo "kit $(cat kit/cedarview-live/SERIES) ($v) from ${GITHUB_SHA}"; cat sources.txt;
-            echo "variant B: $(python3 drm/tools/mkukfw.py --check fw/sgx545_ukernel-xferbank.bin | head -1)";
+            echo "variant B: $(python3 drm/tools/mkukfw.py --check fw/sgx545-xferbank.usse | head -1)";
           } | tee out/BUILD-INFO.txt
 
       - name: Boot it in QEMU, BIOS and UEFI, and once with a hung X (results with screenshots; the other disk untouched)

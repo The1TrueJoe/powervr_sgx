@@ -4,6 +4,8 @@
 """Rebuild a core's serial image and verify it against the recorded golden
 hash (ukernel/golden/<core>.sha256, default sgx545). The image is never stored
 in the repo, so the hash + size is the byte-for-byte golden. Exit 1 on any drift.
+The hash covers the image only, not the .usse header around it; the check also
+confirms the builder's .usse carries exactly these bytes (README.md).
 
     python3 ukernel/golden/check.py             # build + verify sha256 and size
     python3 ukernel/golden/check.py sgx530      # the same for another core
@@ -14,6 +16,7 @@ in the repo, so the hash + size is the byte-for-byte golden. Exit 1 on any drift
                                                 # fresh build (intentional change)
 """
 import hashlib
+import importlib.util
 import os
 import struct
 import subprocess
@@ -27,11 +30,29 @@ CORE = "sgx545"
 SHAFILE = os.path.join(GOLDEN, CORE + ".sha256")
 
 
+def usse_payload(path, image):
+    """Check the builder's .usse (tools/ukernel/usse-info.py) and that its
+    payload is the image byte for byte."""
+    spec = importlib.util.spec_from_file_location(
+        "usse_info", os.path.join(REPO, "tools", "ukernel", "usse-info.py"))
+    ui = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ui)
+    with open(path, "rb") as f:
+        data = f.read()
+    r = ui.parse(data, CORE if CORE in ui.CORES else None)
+    hs = r["header"]["header_size"] if r["header"] else 0
+    if r["errors"] or data[hs:] != image:
+        sys.exit(f"::error::{CORE}: the builder's .usse is invalid or does not carry the image: "
+                 f"{r['errors']}")
+    print(f"{CORE} .usse: format 1, header {hs:#x}, payload = the image")
+
+
 def build_image():
     """Build the default (sgx545, serial) image to a temp file; return bytes."""
     fd, binp = tempfile.mkstemp(suffix=".bin")
     os.close(fd)
     jsonp = binp[:-4] + ".json"
+    ussep = binp[:-4] + ".usse"
     env = dict(os.environ)
     env.pop("UK_OVERLAP", None)                             # the golden is serial
     env.pop("SGX_CORE", None)
@@ -39,6 +60,8 @@ def build_image():
                    stdout=subprocess.DEVNULL, env=env)
     with open(binp, "rb") as f:
         data = f.read()
+    usse_payload(ussep, data)
+    os.remove(ussep)
     os.remove(binp)
     if os.path.exists(jsonp):
         os.remove(jsonp)

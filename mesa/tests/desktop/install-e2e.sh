@@ -37,10 +37,11 @@ step "3. firmware: apt install ./sgx545-firmware_*.deb"
 cp ${DEBS:-/root/e2e-debs}/*.deb $R/tmp/
 inroot "cd /tmp && apt-get install -y ./sgx545-firmware_*.deb" > $O/3-apt.txt 2>&1; echo "apt rc=$?"
 tail -3 $O/3-apt.txt
-inroot "ls -l /lib/firmware/powervr_sgx/ && md5sum /lib/firmware/powervr_sgx/sgx545_ukernel.bin"
+inroot "ls -l /lib/firmware/powervr_sgx/ && md5sum /lib/firmware/powervr_sgx/sgx545.usse"
 # the box's own kernel loads from the box's /lib/firmware: load the file the package installed
-cp $F/sgx545_ukernel.bin $F/sgx545_ukernel-before-e2e.bin
-cp $R/lib/firmware/powervr_sgx/sgx545_ukernel.bin $F/sgx545_ukernel.bin
+rm -f $F/sgx545-before-e2e.usse
+[ -e $F/sgx545.usse ] && cp $F/sgx545.usse $F/sgx545-before-e2e.usse
+cp $R/lib/firmware/powervr_sgx/sgx545.usse $F/sgx545.usse
 D0=$(dmesg | wc -l)
 rmmod powervr_sgx; insmod /root/m3/k/modules/powervr_sgx.ko; sleep 2
 echo "-- check it: dmesg | grep powervr_sgx; ls /dev/dri"
@@ -65,5 +66,5 @@ step "rollback: apt remove sgx545-firmware"
 inroot "apt-get remove -y sgx545-firmware" > $O/rf-apt.txt 2>&1; echo "apt rc=$?"
 inroot "ls /lib/firmware/powervr_sgx/ 2>&1"
 rm -f $R/tmp/*.deb
-cp $F/sgx545_ukernel-before-e2e.bin $F/sgx545_ukernel.bin
+if [ -e $F/sgx545-before-e2e.usse ]; then mv $F/sgx545-before-e2e.usse $F/sgx545.usse; else rm -f $F/sgx545.usse; fi
 echo; echo "######## done"

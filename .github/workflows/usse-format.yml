@@ -1,0 +1,56 @@
+# The .usse firmware format (docs/USSE-FORMAT.md): its reader against the
+# spec, and the .usse the builder writes for every core, checked by it.
+name: usse-format
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev, main]
+    paths:
+      - docs/USSE-FORMAT.md
+      - tools/ukernel/usse-info.py
+      - tools/ukernel/test_usse_info.py
+      - drm/tools/mkukfw.py
+      - ukernel/**
+      - .github/workflows/usse-format.yml
+  pull_request:
+    paths:
+      - docs/USSE-FORMAT.md
+      - tools/ukernel/usse-info.py
+      - tools/ukernel/test_usse_info.py
+      - drm/tools/mkukfw.py
+      - ukernel/**
+      - .github/workflows/usse-format.yml
+
+permissions:
+  contents: read
+
+jobs:
+  usse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: sgx-asm, from sgx.xml (ukernel/build.py assembles with it)
+        run: |
+          set -eux
+          python3 -m pip install -q mako
+          sh ukernel/sgx-asm.sh "$RUNNER_TEMP/sgx-asm"
+          echo "SGX_ASM=$RUNNER_TEMP/sgx-asm/sgx-asm" >> "$GITHUB_ENV"
+      - name: The builder's .usse for every core passes usse-info --strict
+        run: |
+          set -eux
+          mkdir -p fw
+          for c in sgx545 sgx530; do
+            python3 -I ukernel/build.py $c fw/$c.img fw/$c.json
+            python3 -I tools/ukernel/usse-info.py --strict --core $c fw/$c.usse
+            python3 -I tools/ukernel/usse-info.py --hexdump fw/$c.usse
+          done
+          python3 -I drm/tools/mkukfw.py --check fw/sgx545.usse
+      - name: usse-info against the spec
+        run: python3 -I tools/ukernel/test_usse_info.py
+      - name: mkukfw's manifest path
+        run: python3 -I drm/tools/mkukfw.py --selftest

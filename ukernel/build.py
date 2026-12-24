@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Copyright © 2026 Joseph Telaak
-"""Assemble the open microkernel (ukernel.py) into the binary srvinit loads
-and a manifest of its entry offsets.
+"""Assemble the open microkernel (ukernel.py) into its image, a manifest of
+its entry offsets, and the .usse file powervr_sgx loads (docs/USSE-FORMAT.md).
 
-    python3 ukernel/build.py [core] [out.bin] [manifest.json]
+    python3 ukernel/build.py [core] [out.img] [manifest.json]
+
+The defaults are ukernel/<core>.img and <core>.json; the .usse goes beside the
+image, its extension replaced (ukernel/<core>.usse).
 
 `core` is an optional leading bare token (e.g. `sgx545`) selecting
 `cores/<core>.py`; it defaults to sgx545, and because output paths carry a
@@ -24,6 +27,7 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _select_core():
@@ -143,9 +147,24 @@ def assemble():
     return _encode_sgxasm(items, tool), offset, patches, "sgx-asm"
 
 
+def write_usse(out, data, manifest):
+    """The image in its .usse file, packed by drm/tools/mkukfw.py as CI packs it."""
+    sys.path.insert(0, os.path.join(REPO, "drm", "tools"))
+    import mkukfw
+    bufs = {"ctlblk": mkukfw.VALUES["ta3dctl"], "pdtable": mkukfw.VALUES["pdtable"]}
+    blob = mkukfw.build(data, [(0, manifest["entries"]["event"])],
+                        [(o, bufs[n]) for n, o in manifest["patches"].items()],
+                        manifest["features"], ukernel.UK_VERSION, 0, manifest["build_id"],
+                        manifest["usse"])
+    path = os.path.splitext(out)[0] + ".usse"
+    with open(path, "wb") as f:
+        f.write(blob)
+    return path
+
+
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), f"{ukernel.CORE_NAME}_ukernel.bin")
+        os.path.dirname(os.path.abspath(__file__)), f"{ukernel.CORE_NAME}.img")
     man = sys.argv[2] if len(sys.argv) > 2 else out.rsplit(".", 1)[0] + ".json"
     words, offset, patches, used = assemble()
     data = b"".join(struct.pack("<II", lo, hi) for lo, hi in words)
@@ -168,6 +187,7 @@ def main():
         "bytes": len(data),
         "instructions": len(words),
         "features": features,
+        "usse": ukernel.USSE,               # the instruction set: 1 USSE1, 2 USSE2
         "build_id": build_id,
         "assembler": used,                  # "sgx-asm" (from sgx.xml)
         "entries": {k: v * 8 for k, v in offset.items()},    # byte offsets
@@ -188,7 +208,9 @@ def main():
         f.write(f"entry event {offset['event'] * 8}\n")   # the event program starts this
         for name, i in patches.items():
             f.write(f"patch {name} {i * 8}\n")
+    usse = write_usse(out, data, manifest)
     print(f"{out}: {len(data)} bytes, {len(words)} instructions, assembled with {used}")
+    print(f"{usse}: the image in a .usse file (format 1)")
     print(f"{man}: entries " + ", ".join(f"{k}=0x{v * 8:x}" for k, v in offset.items()))
     print(f"{man}: patches " + ", ".join(f"{k}=0x{v * 8:x}" for k, v in patches.items()))
 

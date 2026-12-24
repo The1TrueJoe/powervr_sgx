@@ -1,4 +1,4 @@
-# Nightly packages from dev: the kernel, the firmware and Mesa at dev's head, as
+# Nightly packages from dev: the kernel, the firmware, Mesa and the DKMS driver at dev's head, as
 # <last release>+git<date>.<time>.<commit>, which sorts above that release and below
 # the next one. apt-repo.yml serves the newest as the trixie-nightly suite.
 #
@@ -98,8 +98,15 @@ jobs:
     with:
       release_version: ${{ needs.version.outputs.version }}
 
+  dkms:
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    uses: ./.github/workflows/powervr-sgx-dkms.yml
+    with:
+      release_version: ${{ needs.version.outputs.version }}
+
   publish:
-    needs: [version, kernel, mesa]
+    needs: [version, kernel, mesa, dkms]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -118,6 +125,10 @@ jobs:
         with:
           name: ${{ needs.mesa.outputs.artifact }}
           path: assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.dkms.outputs.artifact }}
+          path: assets
 
       - name: The nightly's packages
         env:
@@ -126,11 +137,11 @@ jobs:
           set -eux
           sh tools/release/assets.sh assets
           # the kernel image and headers for amd64 and i386, the firmware, Mesa for
-          # amd64 and i386, all at this nightly's version
+          # amd64 and i386, the DKMS driver, all at this nightly's version
           set -- assets/*.deb
-          [ $# = 7 ]
+          [ $# = 8 ]
           for f in assets/*.deb; do dpkg-deb -f "$f" Version; done | tee versions.txt
-          [ "$(grep -c -- "$VERSION\$" versions.txt)" = 7 ]
+          [ "$(grep -c -- "$VERSION\$" versions.txt)" = 8 ]
           (cd assets && sha256sum -c SHA256SUMS)
 
       - uses: actions/upload-artifact@v4

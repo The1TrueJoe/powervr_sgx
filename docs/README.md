@@ -49,10 +49,12 @@ The project site renders these same files: https://telaak.dev/powervr_sgx/docs/
 | [DRM-DRIVER.md](DRM-DRIVER.md) | `powervr_sgx`, the DRM render driver: how it boots the GPU and runs submitted jobs |
 | [WINSYS.md](WINSYS.md) | The Mesa winsys: one frame recorder over two kernel drivers |
 | [UKERNEL.md](UKERNEL.md) | The open USSE microkernel: what it does on the GPU and how the host talks to it |
+| [USSE-FORMAT.md](USSE-FORMAT.md) | The `.usse` firmware file the driver loads: format 1, its header, tables, checks and versioning |
 | [UKERNEL-DECISIONS.md](UKERNEL-DECISIONS.md) | The microkernel's recorded decisions: license, build, host interface |
 | [UKERNEL-TOOLING.md](UKERNEL-TOOLING.md) | Microkernel tooling for the whole SGX family: core configs and the assembler |
 | [UKFW-FEATURES-MIGRATION.md](UKFW-FEATURES-MIGRATION.md) | Moving the shipped microkernel to per-job completion interrupts |
 | [COMPILER-GL3.md](COMPILER-GL3.md) | What the shader compiler needs past GLES 2.0, feature by feature |
+| [MESA-LAYOUT.md](MESA-LAYOUT.md) | Where the Mesa driver's code lives per core and per instruction set, how a new core plugs in, and the steps to get there |
 | [MSVDX-USERSPACE.md](MSVDX-USERSPACE.md) | The Cedarview MSVDX host and how decoded video reaches the screen |
 
 ## Upstream and releases
