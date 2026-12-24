@@ -12,6 +12,7 @@ on:
     branches: [dev, main]
     paths:
       - ukernel/**
+      - tools/usse/**
       - mesa/src/sgx/isa/**
       - mesa/tests/isa-standalone/**
       - tools/ukernel/usse-info.py
@@ -20,6 +21,7 @@ on:
   pull_request:
     paths:
       - ukernel/**
+      - tools/usse/**
       - mesa/src/sgx/isa/**
       - mesa/tests/isa-standalone/**
       - tools/ukernel/usse-info.py

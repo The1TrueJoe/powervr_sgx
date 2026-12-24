@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Copyright © 2026 Joseph Telaak
-"""Transition check, removed with ukernel.py: the .usasm sources assemble to
-the instruction stream ukernel.py emits, for every core and build option.
+"""Transition check, removed with ukernel.py: build.py's program (the .usasm
+sources through usse) is the instruction stream ukernel.py emits, for every
+core and build option.
 
     python3 ukernel/port_check.py [--show N]
 
@@ -18,6 +19,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(REPO, "tools", "usse"))
+sys.path.insert(0, HERE)
+import build  # noqa: E402  (the new build: usse and the .usasm sources)
 from usse import asm  # noqa: E402
 from usse.errors import UsseError  # noqa: E402
 
@@ -35,43 +38,48 @@ VARIANTS += [("sgx530", {"UK530_KICKVAL": "3"}),
                          "UK530_KICKVAL": "5"}),
              ("sgx545", {"UK_OVERLAP": "1", "UK_FRAMEPROF": "1", "UK_WAITLOG": "1"}),
              ("sgx545", dict.fromkeys(FLAGS, "1")),
-             ("sgx530", dict.fromkeys([f for f in FLAGS if f != "UK_OVERLAP"], "1"))]
+             ("sgx530", dict.fromkeys([f for f in FLAGS if f != "UK_OVERLAP"], "1")),
+             ("sgx530", {"UK530_POKE": "0x10:0x5,0xa2c:7"}),
+             ("sgx545", {"UK530_POKE": "0x4:0x1"})]
 
 OLD = r"""
-import json, os, sys
+import json, re, sys
 sys.path.insert(0, sys.argv[1])
-sys.argv = ["build.py"]
-import build, ukernel
-items, offset, patches = build.resolve()
+import ukernel
+a = ukernel.program()
+idx, pending, offset, patches = 0, [], {}, {}
+for kind, val in a.lines:                     # labels mark the next instruction
+    if kind == "label":
+        pending.append(val)
+        continue
+    for n in pending:
+        offset[n] = idx
+    pending.clear()
+    if kind == "patch":
+        patches[val[1]] = idx
+    idx += 1
+for n in pending:
+    offset[n] = idx
+items, idx = [], 0
+for kind, val in a.lines:                     # ba absolute, br relative, as build.py did
+    if kind == "label":
+        continue
+    if kind == "raw":
+        items.append(("raw", (val[1], val[0])))
+        idx += 1
+        continue
+    text = f"limm r{val[0]}, #0xdbeef" if kind == "patch" else val
+    m = re.match(r"(\(!?p\d\)\s*)?(ba|br)\s+([A-Za-z_]\w*)\s*(\[.*\])?$", text.strip())
+    if m:
+        name = m.group(3)
+        text = text.replace(name, f"#{offset[name] - (idx if m.group(2) == 'br' else 0)}")
+    items.append(("text", text))
+    idx += 1
 feat = ukernel.FEATURES | (1 << 16 if ukernel.XFER_BANK_ALL else 0)
-json.dump({"items": items, "labels": offset, "patches": patches,
-           "waits": build.resolve.waits, "features": feat,
-           "version": ukernel.UK_VERSION, "core": ukernel.CORE_NAME,
+json.dump({"items": items, "labels": offset, "patches": patches, "waits": a.waits,
+           "features": feat, "version": ukernel.UK_VERSION, "core": ukernel.CORE_NAME,
            "isa": ukernel.ISA_CORE}, sys.stdout)
 """
-
-# environment variable -> -D symbol (ukernel/build.py has the same table)
-ENV = {"UK_SENTINEL": "DEBUG_SENTINEL", "UK_XFER_BANK": "XFER_BANK_ALL", "UK_RTLOG": "RT_LOG",
-       "UK_CCBTRACE": "CCB_TRACE", "UK_PWRLOG": "CR_PWRLOG", "UK_K2LOG": "K2_LOG",
-       "UK_DPMLOG": "DPM_LOG", "UK_TMRLOG": "TMR_LOG", "UK_WAITLOG": "WAIT_LOG",
-       "UK_FRAMEPROF": "FRAMEPROF", "UK_OVERLAP": "OVERLAP"}
-
-
-def defines(env):
-    d = {}
-    for k, v in env.items():
-        if k in ENV:
-            d[ENV[k]] = int(v == "1")
-        elif k == "UK_TIMERDIV":
-            d["TIMER_DIV"] = int(v)
-        elif k == "UK_NO_IDLE_AP":
-            d["NO_IDLE_AP"] = int(v)
-        elif k == "UK530_VAR":
-            for s in filter(None, v.split(",")):
-                d["UK530_" + s.upper()] = 1
-        elif k == "UK530_KICKVAL":
-            d["UK530_KICKVAL"] = int(v, 0)
-    return d
 
 
 def old(core, env):
@@ -84,13 +92,12 @@ def old(core, env):
 
 
 def new(core, env):
-    return asm.assemble(os.path.join(HERE, "ukernel.usasm"), defines=defines(env),
-                        prelude=[os.path.join(HERE, "cores", core, "core.usasm")])
+    return build.program(core, env)
 
 
 def canon_old(kind, v):
     if kind == "raw":
-        return f"raw {v[1]:#x} {v[0]:#x}"
+        return f"raw {v[0]:#x} {v[1]:#x}"
     return asm.canonical(v)
 
 
