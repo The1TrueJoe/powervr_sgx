@@ -4021,7 +4021,8 @@ vertex_id_input(nir_builder *b, nir_intrinsic_instr *in, void *data)
 /* the geometry pass (sgx_nir_gs.c): a vertex shader passing a position and
  * a varying, a geometry shader emitting its triangle again. The pass loads
  * three corners and stores one triangle of two vec4s a corner (24 words),
- * then fills the slots it left; the copy program draws them */
+ * then fills the slots it left and the spare triangle; the copy program
+ * draws them */
 TEST_F(sgx_compile_test, geometry_pass)
 {
    native = true;
@@ -4084,7 +4085,7 @@ TEST_F(sgx_compile_test, geometry_pass)
    ASSERT_NE(pass, nullptr) << why;
    EXPECT_EQ(info.prim, (unsigned)MESA_PRIM_TRIANGLES);
    EXPECT_EQ(info.verts_in, 3u);
-   EXPECT_EQ(info.slots, 3u);
+   EXPECT_EQ(info.slots, 6u); /* and the spare triangle */
    EXPECT_EQ(info.n_out, 2u);
    EXPECT_EQ(info.loc[info.pos], VARYING_SLOT_POS);
 
