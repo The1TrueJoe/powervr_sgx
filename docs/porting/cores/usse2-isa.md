@@ -3701,6 +3701,39 @@ build, so fma's write mask into pa and its x broadcast hold ahead of a dependent
 (`coal` j1 and j2). The nop before the smp is kept: the no-hazard
 rule above was measured between ALU words only, and every stock read has the nop.
 
+### 0x1c on hardware: NPOT textures, the filter and the LOD (C 2026-12-16 to 2026-12-22)
+
+What the compiler's NPOT wrap (`sgx_lower_npot_wrap`, sgx_compiler.h `SGX_NPOT_WRAP_*`) relies
+on. All of it is from our own programs on the SGX544MP2 tablet (`sgx_tri544`, `sgx_seam544`,
+`sgx_gl21_544 npotseam`), the images compared with the CPU's GL reference; the fuller record is
+in the fact sheet (sgx544-a31.md, "NPOT linear filtering is a fixed-point lerp" and the sections
+after it).
+
+- **LINEAR filtering is fixed point (confirmed, 2026-12-16).** For a 17 x 13 RGBA8888 texture
+  under clamp, repeat and mirror, over five coordinate ranges, a model fitted every channel of
+  every pixel exactly: the position is `u * size` a hair under the exact product (a relative
+  2e-6 to 2e-5), the weight is its top 6 fraction bits (0 to 63, floored), and each lerp is
+  `(a * (64 - w) + b * w + 32) >> 6`, along x on both rows and then along y. Mirror folds the
+  fixed-point position, not the float. So a position at a texel's center plus half a weight step
+  (1/128 texel) gives the next texel a weight of 0 (`SGX_NPOT_WRAP_NUDGE`).
+- **A repeated or mirrored NPOT axis read LINEAR is wrong at the edge (confirmed, 2026-12-21).**
+  Past the last texel's center the sampler takes the last texel again where GL takes texel 0, so
+  the last half texel before the edge is not mixed; MIRRORED_REPEAT reads a texel from the wrong
+  end at a few pixels right on a period's edge. It is so with mipmaps and without, at every
+  level, for the PDS's sample, a dependent read and a biased read alike, and writing the padding
+  changes nothing. POT textures and CLAMP_TO_EDGE are right. So the program does such an axis's
+  LINEAR filter itself, reading each of the two texels at its center inside the first period.
+- **The sampler's LOD of an NPOT mipmap is taken from the padded size (probable, 2026-12-21).**
+  NEAREST_MIPMAP_LINEAR reads of a 63 x 57 mipmap mix in the next level by about
+  log2(64 / 57) = 0.17 more than GL along t, at every LOD tried; that fits a LOD computed from the
+  power-of-two padded size. Deduced from the images, not measured directly. So a unit with the
+  wrap's fix can take the program's own LOD (`lod_fix`, `SGX_NPOT_LOD_*`).
+- **A branch is decided for a 2 x 2 by its even x, even y pixel (confirmed, 2026-12-22).** A
+  branch around a read whose test was true at one place of each 2 x 2 lit all four pixels for
+  that place (x0y0 of a framebuffer object, the same pixel in a pbuffer's turned-over y) and
+  none for the others, 992 of 992 2 x 2s; dFdx and dFdy were +1 both ways from that pixel. So
+  BAND's band need only be widened toward the other three pixels (`SGX_NPOT_BAND_HW`).
+
 ### 0x1c on hardware: the coordinate and texel in temporaries (C 2026-12-18)
 
 **Status: hardware, 2026-12-18, our own programs only.** The stock compiler's dependent
@@ -4225,6 +4258,44 @@ texture-state words at a free SA pair and patch the state operand, whereas in
 the fragment dependent read with no other constant the stock capture put them
 at pair 5 (sa10-13). The two-sampler state-pair allocation (0 and 2) and the
 list C four-slot shift are the same in both stages.
+
+### The vector form of class 0x01 (C, written up 2026-12-24)
+
+**Status: what the USSE2 compiler emits (`sgx2_compile.c`, `s2_falu_run`), on by default in
+the tablet's dEQP-GLES2 runs.** `SGX_COMPILER_DEBUG=nofalusel` turns the
+run form off.
+
+- **srcb (l6-11) names a run of four registers.** The field is the run's first pair. Each
+  lane reads any register of the run through its own select:
+  - lane 0's select is l15-16;
+  - lane 1's low bit is l18 (the "vector" bit) and its high bit l19.
+- **The addend slot (l0-5) reads per lane.** With h14 clear it reads one register instead,
+  the one h12 picks.
+- **The modifiers.** h4 is the addend's abs, h6 srcb's abs and h5 srcb's negate. h7-8 is the
+  write mask.
+
+### Bank 3 in the pair classes (C and hardware, written up 2026-12-24)
+
+**Status: the reference compiler's words, then the tablet.** In the reference compiler's
+words, bank 3 names sa in these slots:
+
+- fma's srcb and addend (srca has no bank 3);
+- class 0x01's operands;
+- class 0x03's A.
+
+What the tablet showed:
+
+- **A value the pixel task writes to sa itself does not hold.** After a `limm` to sa40, half
+  the pixels read the value and the rest garbage. So a probe of this kind says nothing about
+  bank 3.
+- **The first compiler form failed.** It kept the literals in constant-table slots and read
+  them through bank 3 (`SGX_COMPILER_DEBUG=pairsa`, 2026-12-18), and dEQP float cases failed.
+  A failing program differed from a passing one only in such a read.
+- **The secondary's values read right.** With the values written by the draw's secondary
+  PDS program, as the stock driver does, the same reads give the right results: with this
+  form on, dEQP-GLES2 passed 17,113 of 17,165 cases on 2026-12-22. That is the compiler's `sec_sa` form, the driver's default:
+  the pair classes read their literals from bank 3 there instead of a `limm` each, and a
+  uniform's own immediate stays a `limm`.
 
 ## Newer compilers (1.17)
 

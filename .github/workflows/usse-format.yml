@@ -52,6 +52,25 @@ jobs:
             python3 -I tools/ukernel/usse-info.py --hexdump fw/$c.usse
           done
           python3 -I drm/tools/mkukfw.py --check fw/sgx545.usse
+      - name: The usse package installs; its unit tests
+        run: |
+          set -eux
+          python3 -m pip install -q ./tools/usse
+          usse --version
+          python3 -I -m unittest discover -s tools/usse/tests -v
+      - name: usse asm builds every core byte-identical to build.py; verify, disasm, lint
+        run: |
+          set -eux
+          for c in sgx545 sgx530; do
+            usse asm ukernel/ukernel.usasm -c $c -o fw/$c.cli.usse --image fw/$c.cli.img -v
+            cmp fw/$c.cli.img fw/$c.img
+            usse verify --core $c fw/$c.usse
+            usse disasm fw/$c.usse -o fw/$c.listing.usasm
+            usse diff fw/$c.usse fw/$c.cli.usse
+            usse lint ukernel/ukernel.usasm -c $c | tail -5
+          done
+      - name: The sources are laid out as usse fmt lays them out
+        run: usse fmt --diff ukernel/*.usasm ukernel/src/*.usasm ukernel/cores/*/core.usasm
       - name: usse-info against the spec
         run: python3 -I tools/ukernel/test_usse_info.py
       - name: mkukfw's manifest path

@@ -9,6 +9,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "sgx_compiler.h"
+
 struct nir_builder;
 struct nir_tex_instr;
 struct nir_shader_compiler_options;
@@ -41,6 +43,24 @@ struct sgx_pipe_shader *sgx_vs_for(struct sgx_context *ctx,
                                    const uint8_t *vtx_fmt, bool points,
                                     bool clip_halfz, bool poly_off,
                                    unsigned line_clamp);
+
+/* a geometry shader's draw (docs/GL3.md "Geometry shaders on the GPU"):
+ * the pass, a vertex shader drawn once per input primitive that runs vs and
+ * gs and stores gs's primitives into slots, and the copy, the vertex shader
+ * drawing the slots (sgx_nir_gs.c) */
+struct sgx_gs_variant {
+   uint32_t vs_id;
+   bool flatshade_first;
+   struct sgx_pipe_shader *pass, *copy;
+   struct sgx_gs_pass_info info;
+   uint8_t record_vec4s; /* a corner's record: its vec4s, then the vertex id */
+   bool vertex_id;
+};
+/* gs's variant for vs (NULL with *why when the pair can't be drawn) */
+const struct sgx_gs_variant *sgx_gs_for(struct sgx_context *ctx,
+                                        struct sgx_pipe_shader *vs,
+                                        struct sgx_pipe_shader *gs,
+                                        bool flatshade_first, const char **why);
 
 /* the texture units a fragment shader samples (all, when it isn't known) */
 uint32_t sgx_fs_textures_used(const struct sgx_pipe_shader *fs);

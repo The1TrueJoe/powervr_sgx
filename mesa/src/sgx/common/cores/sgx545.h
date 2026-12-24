@@ -62,6 +62,15 @@ static const struct sgx_core sgx_core_sgx545 = {
    .pds_samples = true,
    .f16_sample_return = true,
 
+   .fsin = true,
+   .fsqrt = true,
+   .fminmax3 = true,
+   .fdual = true,
+   .pds_sample_3d = true,
+   .deriv_samples = true,
+   .vol_lod_no_const = true,
+   .exp2_flat_near_one = true,
+
    .sample_texture_heap_only = true,
    .npot_mip_hangs = true,
 };

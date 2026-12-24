@@ -4,7 +4,9 @@ A release is a tag. Pushing a tag `v<version>` (for example `v0.1.0`) runs
 `.github/workflows/release.yml`. It builds, from that tag:
 - the Cedarview kernel package in its release flavor, which has no test-kit patches,
   for amd64 and i386 (`powervr-sgx-deb.yml`);
-- `mesa-sgx` for amd64 and i386, and `sgx545-firmware` (`mesa-debian.yml`);
+- `mesa-sgx` for amd64 and i386, `powervr-sgx-firmware` with every core's firmware and
+  `powervr-sgx-detect`, the empty transitional `sgx545-firmware` that moves 0.3.x to it,
+  and the `powervr-sgx` metapackage for amd64 and i386 (`mesa-debian.yml`);
 - `powervr-sgx-dkms`, the driver's source for DKMS on other kernels (`powervr-sgx-dkms.yml`);
 - `SHA256SUMS` over all of them.
 
@@ -13,7 +15,7 @@ when that file exists (generic notes otherwise). Nothing is public until a perso
 publishes the draft on GitHub. Publishing runs `.github/workflows/apt-repo.yml`, which
 rebuilds the signed apt repository on GitHub Pages from every published release.
 
-Between releases, `.github/workflows/nightly.yml` builds the same eight packages from
+Between releases, `.github/workflows/nightly.yml` builds the same eleven packages from
 `dev` once a day when `dev` has moved, as `<release>+git<date>.<time>.<commit>`, and runs
 `apt-repo` again, which serves the newest of them as the `trixie-nightly` suite. Its
 schedule runs on `main` and only dispatches the build on `dev`, so the workflow file has
@@ -25,7 +27,7 @@ The packages take their versions from the tag:
 |---|---|
 | `linux-image-7.3.3-sgx`, `linux-headers-7.3.3-sgx` (amd64, i386) | `7.3.3-sgx0.1.0` |
 | `mesa-sgx` | `<Mesa version>+sgx0.1.0` |
-| `sgx545-firmware` | `0.1.0` |
+| `powervr-sgx-firmware`, `sgx545-firmware`, `powervr-sgx` (amd64, i386) | `0.1.0` |
 | `powervr-sgx-dkms` | `0.1.0` (its DKMS module version has `.` for `~`: `powervr_sgx/0.2.0.rc1`) |
 
 A CI build that isn't a release numbers its packages `0~git<date>.<commit>` (the
@@ -33,15 +35,24 @@ kernel `7.3.3-sgx0~git…`, Mesa `<Mesa version>+sgx0~git…`), which sorts belo
 release, so apt moves from a test build to the next release by itself.
 
 The kernel and Mesa must come from the same release once the uAPI changes. A release's
-`mesa-sgx` and `sgx545-firmware` carry `Breaks:` on the kernels before their uAPI
+`mesa-sgx` and `powervr-sgx-firmware` carry `Breaks:` on the kernels before their uAPI
 (`mesa/debian/BREAKS`), so apt upgrades the kernel with them. Raise it when the uAPI's
 major version changes.
+
+`powervr-sgx` depends on `mesa-sgx`, `powervr-sgx-firmware`, and
+`linux-image-7.3.3-sgx | powervr-sgx-dkms`. apt takes the first alternative, our kernel,
+unless the second is already installed or named on the same command line, so
+`apt install powervr-sgx` is the Cedarview install and
+`apt install powervr-sgx-dkms powervr-sgx` the DKMS one. `sgx545-firmware` is an empty
+package that depends on `powervr-sgx-firmware`, which `Breaks` and `Replaces` the older
+`sgx545-firmware`, so `apt upgrade` (which installs new dependencies) moves a 0.3.x
+system across. `tools/release/repo-test.sh` checks all three.
 
 A tag is `v` and a version that starts with a digit: digits, letters, dots, `+` and
 `-`. A `-` becomes `~` in the package versions, so a pre-release sorts before its release
 (`v0.2.0-rc1` gives `0.2.0~rc1`, which apt treats as older than `0.2.0`).
 GitHub doesn't keep a `~` in a file name, so the release files carry a `.`
-there (`sgx545-firmware_0.2.0.rc1_all.deb`). `SHA256SUMS` lists those names,
+there (`powervr-sgx-firmware_0.2.0.rc1_all.deb`). `SHA256SUMS` lists those names,
 and the package inside still says `0.2.0~rc1`.
 
 ## Steps
@@ -81,8 +92,10 @@ and the package inside still says `0.2.0~rc1`.
    last tag, merge or cherry-pick the fix, rehearse and tag there.
 
 2. Wait for the `release` run to finish. The kernel build takes several hours.
-3. On the Releases page, check the draft: its eight files (the kernel image and headers
-   for amd64 and i386, the firmware, Mesa for amd64 and i386, and `SHA256SUMS`), and that
+3. On the Releases page, check the draft: its twelve files (the kernel image and headers
+   for amd64 and i386, `powervr-sgx-firmware` and the transitional `sgx545-firmware`,
+   Mesa and the `powervr-sgx` metapackage for amd64 and i386, `powervr-sgx-dkms`, and
+   `SHA256SUMS`), and that
    `SHA256SUMS` checks against a plain download:
 
    ```bash
@@ -129,14 +142,13 @@ git tag -d v0.0.0-test
 lands on `dev` first, so the next minor release has it. A fix that also belongs in 0.3.x gets
 the `backport v0.3` label, before or after it merges. Features and 0.4.0 work stay on `dev`.
 
-When a labeled pull request merges, `.github/workflows/backport.yml` cherry-picks its merge
-commit onto `release/v0.3` and opens a pull request titled `[v0.3] …`. Checks don't run on a
-pull request the workflow's token opens, so a maintainer closes and reopens it, then merges it
-once they pass. If the cherry-pick conflicts, the workflow opens an issue instead, and the fix
-is ported by hand.
+When a labeled pull request merges, a maintainer cherry-picks its merge commit
+(`git cherry-pick -x -m 1`) onto a `backport/v0.3/<number>` branch cut from `release/v0.3`,
+drops anything that only exists on `dev` (such as `driver-diff` lists), and opens a pull
+request titled `[v0.3] …` that merges once its checks pass.
 
 To release 0.3.x, rehearse and tag on `release/v0.3` as in the steps above, with
-`--ref release/v0.3`. Backports end when 0.4.0 ships: then remove the label and the workflow.
+`--ref release/v0.3`. Backports end when 0.4.0 ships: then remove the label.
 
 ## One-time setup for the apt repository
 
