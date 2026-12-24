@@ -127,9 +127,10 @@ struct sgx_compile_options {
    /* SGX_COMPILER_DEBUG2 flags (sgx_priv.h enum sgx_debug2), the same way: the second word, the
     * first's 64 bits being taken */
    uint64_t debug2;
-   /* code for a USSE2 core (SGX543/544/554), through sgx2_compile.c and the
-    * sgx2 encoder: no F16 yet (the caller leaves f16 off), sqrt and
-    * saturate lowered as on a core without them, sin/cos by polynomial */
+   /* code for a USSE2 core (SGX543/544/554), through usse2/sgx2_compile.c
+    * and the sgx2 encoder, as for a core whose usse is SGX_USSE2: no F16
+    * yet (the caller leaves f16 off), sqrt and saturate lowered as on a
+    * core without them, sin/cos by polynomial */
    bool usse2;
    bool verbose;
    /* highp fexp2 near one rebuilt as 1 + x*ln2 (sgx_nir.c lower_near_exp2):
