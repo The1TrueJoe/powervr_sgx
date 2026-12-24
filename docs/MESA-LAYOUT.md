@@ -136,10 +136,12 @@ changes:
 | loop trips NIR unrolls | `max_unroll` | 16 | 8 |
 | render targets kept in the context's cache (memory) | `max_rts` | 32 | 8 |
 
-- **The compiler's `sgx530` flag** becomes properties read through the options
-  (`opts->core`): `fsin`, `fsqrt`, `fminmax3`, `rpt_all_operands` (the repeat count in
-  `h21`), the quirk `src0_abs_negates`, and `fdual` beside the existing `f16`, `c10` and
-  `efo_coissue`.
+- **The compiler's `sgx530` flag** is gone (step 4): the compiler reads the core
+  through the options (`opts->core`, NULL meaning the SGX545). The properties are
+  `fsin`, `fsqrt`, `fminmax3`, `fdual`, `pds_sample_3d` and `deriv_samples`, beside the
+  existing `f16`, `c10` and `efo_coissue`, and the quirks `src0_abs_negates`,
+  `rpt_steps_all` (the repeat count in `h21`), `vol_lod_no_const` and
+  `exp2_flat_near_one`.
 
 ## The compiler
 

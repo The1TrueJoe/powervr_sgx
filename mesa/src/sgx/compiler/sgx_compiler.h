@@ -33,6 +33,7 @@ extern "C" {
 #endif
 
 struct nir_variable;
+struct sgx_core;
 struct nir_shader;
 struct nir_shader_compiler_options;
 struct nir_tex_instr;
@@ -116,20 +117,19 @@ enum sgx_remat {
 
 struct sgx_compile_options {
    const struct sgx_layout *layout; /* NULL: the compiler's own numbering */
+   /* the core the code is for (sgx_core.h: its instruction set's
+    * properties); NULL: the SGX545. The caller leaves f16 off on a core
+    * without it. */
+   const struct sgx_core *core;
    /* SGX_COMPILER_DEBUG flags (sgx_priv.h enum sgx_debug) added to the environment's: a test
     * turns one change off for one compile */
    uint64_t debug;
    /* SGX_COMPILER_DEBUG2 flags (sgx_priv.h enum sgx_debug2), the same way: the second word, the
     * first's 64 bits being taken */
    uint64_t debug2;
-   /* code for the SGX530 (ISA.md "SGX530"): the float 3-source and dot
-    * classes with h21 (a count) set, repeats only where every operand
-    * steps, two-source min/max, sqrt and saturate lowered, and none of
-    * F16, C10, efo or fdual (the caller leaves f16 off) */
-   bool sgx530;
    /* code for a USSE2 core (SGX543/544/554), through sgx2_compile.c and the
     * sgx2 encoder: no F16 yet (the caller leaves f16 off), sqrt and
-    * saturate lowered as for the SGX530, sin/cos by polynomial */
+    * saturate lowered as on a core without them, sin/cos by polynomial */
    bool usse2;
    bool verbose;
    /* highp fexp2 near one rebuilt as 1 + x*ln2 (sgx_nir.c lower_near_exp2):

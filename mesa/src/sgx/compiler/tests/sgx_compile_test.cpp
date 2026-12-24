@@ -25,6 +25,7 @@
 #include "nir.h"
 #include "nir_builder.h"
 #include "sgx_compiler.h"
+#include "sgx_core.h"
 #include "sgx_fixed.h"
 #include "sgx_fixed_words.h"
 #include "sgx_isa.h"
@@ -78,7 +79,7 @@ class sgx_compile_test : public ::testing::Test {
       opts.native_integers = native;
       opts.ubo_base_k = ubo_base_k;
       opts.rt_packed = rt_packed;
-      opts.sgx530 = sgx530;
+      opts.core = sgx530 ? sgx_core_by_name("sgx530") : NULL;
       opts.poly_offset = poly_offset;
       opts.line_clamp = line_clamp;
       opts.group_k = group_k;

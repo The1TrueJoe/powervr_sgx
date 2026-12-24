@@ -142,14 +142,13 @@ git tag -d v0.0.0-test
 lands on `dev` first, so the next minor release has it. A fix that also belongs in 0.3.x gets
 the `backport v0.3` label, before or after it merges. Features and 0.4.0 work stay on `dev`.
 
-When a labeled pull request merges, `.github/workflows/backport.yml` cherry-picks its merge
-commit onto `release/v0.3` and opens a pull request titled `[v0.3] …`. Checks don't run on a
-pull request the workflow's token opens, so a maintainer closes and reopens it, then merges it
-once they pass. If the cherry-pick conflicts, the workflow opens an issue instead, and the fix
-is ported by hand.
+When a labeled pull request merges, a maintainer cherry-picks its merge commit
+(`git cherry-pick -x -m 1`) onto a `backport/v0.3/<number>` branch cut from `release/v0.3`,
+drops anything that only exists on `dev` (such as `driver-diff` lists), and opens a pull
+request titled `[v0.3] …` that merges once its checks pass.
 
 To release 0.3.x, rehearse and tag on `release/v0.3` as in the steps above, with
-`--ref release/v0.3`. Backports end when 0.4.0 ships: then remove the label and the workflow.
+`--ref release/v0.3`. Backports end when 0.4.0 ships: then remove the label.
 
 ## One-time setup for the apt repository
 

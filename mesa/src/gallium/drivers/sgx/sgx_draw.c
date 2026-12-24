@@ -5206,6 +5206,14 @@ batches_instances(const struct sgx_context *ctx,
           !ctx->num_so_targets;
 }
 
+/* the units a shader samples (one that didn't compile draws nothing) */
+static uint32_t
+sampled_units(const struct sgx_pipe_shader *so)
+{
+   return so && so->kind != SGX_SHADER_UNSUPPORTED ? sgx_fs_textures_used(so)
+                                                   : 0;
+}
+
 static void
 sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
              unsigned drawid_offset,
@@ -5247,24 +5255,26 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
    /* (up to the highest unit bound, not every slot: a draw looked at all
     * 128 of each, 15% of this function's own time in Quake 3) */
    /* and held clears of textures it samples (lazy_hold), first */
+   /* Only the units the shaders sample.  u_blitter binds unit 0 alone, so
+    * the ZLS copy's own draw found the texture it copies still bound at
+    * another unit and copied it again, without end (#646) */
    bool lazy = sgx_screen(pctx->screen)->n_lazy;
 
-   for (unsigned i = 0; i < ctx->n_views; i++) {
-      if (ctx->views[i] && ctx->views[i]->texture &&
-          ctx->views[i]->target != PIPE_BUFFER) {
-         if (lazy)
-            sgx_lazy_apply(ctx, sgx_resource(ctx->views[i]->texture));
-         sgx_resource_zls_for_sampling(ctx,
-                                       sgx_resource(ctx->views[i]->texture));
-      }
-   }
-   for (unsigned i = 0; i < ctx->n_vs_views; i++) {
-      if (ctx->vs_views[i] && ctx->vs_views[i]->texture &&
-          ctx->vs_views[i]->target != PIPE_BUFFER) {
-         if (lazy)
-            sgx_lazy_apply(ctx, sgx_resource(ctx->vs_views[i]->texture));
-         sgx_resource_zls_for_sampling(ctx,
-                                       sgx_resource(ctx->vs_views[i]->texture));
+   for (unsigned stage = 0; stage < 2; stage++) {
+      bool vtx = stage == 1;
+      struct pipe_sampler_view **views = vtx ? ctx->vs_views : ctx->views;
+      uint32_t used = sampled_units(vtx ? ctx->vs : ctx->fs) &
+                      BITFIELD_MASK(MIN2(vtx ? ctx->n_vs_views : ctx->n_views,
+                                         32));
+
+      u_foreach_bit (i, used) {
+         if (views[i] && views[i]->texture &&
+             views[i]->target != PIPE_BUFFER) {
+            if (lazy)
+               sgx_lazy_apply(ctx, sgx_resource(views[i]->texture));
+            sgx_resource_zls_for_sampling(ctx,
+                                          sgx_resource(views[i]->texture));
+         }
       }
    }
    if (ctx->stats.on)
