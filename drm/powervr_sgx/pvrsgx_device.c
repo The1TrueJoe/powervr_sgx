@@ -476,7 +476,7 @@ static void log_reset_state(struct pvrsgx_device *sdev)
 #define TWOD_WIN_CLIENT		0x50000000	/* the test page, EDM-protected, in a client's */
 #define TWOD_FILL_W		32		/* 32 by 32 ARGB8888: one 4 KiB page */
 #define TWOD_FILL_STRIDE	(TWOD_FILL_W * 4)
-#define TWOD_WORDS		(SGX_MMU_PAGE_SIZE / 4)
+#define TWOD_WORDS		((unsigned int)(SGX_MMU_PAGE_SIZE / 4))
 #define TWOD_TIMEOUT_US		100000
 
 struct twod_test {
