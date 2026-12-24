@@ -53,6 +53,8 @@ if with_tests
     ),
     suite : ['sgx'],
     protocol : 'gtest',
+    # (the NPOT wrap's band folds many 2 x 2s through the model sampler: about 30 s in a debug build)
+    timeout : 120,
   )
   test(
     'sgx2_operator',

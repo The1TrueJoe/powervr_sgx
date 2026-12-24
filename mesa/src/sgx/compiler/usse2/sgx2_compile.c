@@ -21,7 +21,7 @@
  *     writes both lanes of a pair never lands on another value.
  *  4. encoding: operands to registers, labels to branch offsets, the task's
  *     start word before the program; a pixel program ends on its output
- *     instruction (the move to o0).
+ *     instruction (the move to o0, or the blend epilogue's sop2).
  *
  * The facts each step relies on are in docs/porting/cores/usse2-isa.md
  * ("the page" below) and the SGX544MP2 fact sheet, sgx544-a31.md (it comes
@@ -41,14 +41,18 @@
  * outside straight-line code) and clip distances. There is no fallback.
  */
 
+#include <inttypes.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "util/list.h"
 #include "util/macros.h"
+#include "util/mesa-blake3.h"
 #include "util/os_time.h"
 #include "util/ralloc.h"
+#include "util/u_cpu_detect.h"
 #include "util/u_debug.h"
 #include "util/u_dynarray.h"
 #include "util/u_math.h"
@@ -143,8 +147,6 @@
 
 /* the one output a pixel program writes: o0, which the end-of-tile program stores */
 #define S2_COLOR_O_REG 0
-/* the pa register a pixel program packs its color into before the move to o0 */
-#define S2_COLOR_PA 0
 /*
  * The byte o0's color component k is packed into: the target is BGRA8888
  * (B in byte 0, the word 0xAARRGGBB), stored as o0 holds it with the
@@ -155,6 +157,7 @@
 static const uint8_t s2_color_byte[4] = {2, 1, 0, 3};
 #define S2_COLOR_BYTE_BITS 8u
 #define S2_COLOR_ALPHA_COMP 3u /* w */
+#define S2_COLOR_WORD_WMASK 0x1u /* a packed target word (rt_packed): output 0's x alone */
 /* the color word's alpha byte (component w's, s2_color_byte) */
 #define S2_COLOR_ALPHA_MASK GENMASK(31, 24)
 /* the vectors only the color reads that a program keeps as their components (S2_VAL_REFS) */
@@ -163,6 +166,65 @@ static const uint8_t s2_color_byte[4] = {2, 1, 0, 3};
 #define S2_UNIFORM_FLOAT_OFFSET_MIN 0x10000u
 /* the most sources an operation folded on constants has (ffma) */
 #define S2_FOLD_SRCS_MAX 3u
+
+/*
+ * The SGX544's blend epilogue (sgx544-a31.md "Blending and color kept
+ * across renders under the stock driver", usse2-isa.md "The lowp classes").
+ * A blended draw runs in a translucent pass: o0 starts as the tile's
+ * color. The program's color is packed into pa0 instead of o0, and the
+ * epilogue's sop2 combines pa0 with o0 into o0. A constant factor or a
+ * mixed subtract/reverse-subtract equation is built with sopwm products
+ * into r0 and r1, then combined by a final sop2; the blend color is
+ * loaded into r2 as an immediate. A color mask keeping some channels
+ * (sgx2_blend keep, blending or not) takes the product form too, the
+ * products' kept bytes rewritten from the tile by masked sopwms.
+ */
+enum s2_blend_reg {
+   S2_BLEND_COLOR_PA = 0,
+   S2_BLEND_SRC_PRODUCT_REG = 0,
+   S2_BLEND_DST_PRODUCT_REG = 1,
+   S2_BLEND_CONST_REG = 2,
+};
+#define S2_BLEND_PRODUCT_TEMPS 2u
+#define S2_BLEND_CONST_TEMPS 3u
+
+/* sop2 selectors (sgx2.xml #sop2-c1, #sop2-c2, #sop2-a1, #sop2-a2) */
+enum s2_sop2_csel {
+   S2_SOP2_C_ZERO = 0,
+   S2_SOP2_C_S1 = 1,
+   S2_SOP2_C_S2 = 2,
+   S2_SOP2_C_S1A = 3,
+   S2_SOP2_C_S2A = 4,
+   S2_SOP2_C_ASAT = 5,
+};
+enum s2_sop2_asel {
+   S2_SOP2_A_ZERO = 0,
+   S2_SOP2_A_S1A = 1,
+   S2_SOP2_A_S2A = 2,
+};
+/* sopwm selectors (sgx2.xml #sopwm-c1, #sopwm-c2) */
+enum s2_sopwm_sel {
+   S2_SOPWM_ZERO = 0,
+   S2_SOPWM_ASAT = 1,
+   S2_SOPWM_S1 = 2,
+   S2_SOPWM_S1A = 3,
+   S2_SOPWM_S2 = 6,
+   S2_SOPWM_S2A = 7,
+};
+/* the cop/aop values (#cop4, #aop4) */
+enum s2_sop_op {
+   S2_SOP_OP_ADD = 0,
+   S2_SOP_OP_SUB = 1,
+   S2_SOP_OP_MIN = 2,
+   S2_SOP_OP_MAX = 3,
+};
+/* sopwm's byte write mask: all four bytes, the color's three, or the alpha byte alone (bit n
+ * is byte n of the packed BGRA8 color, as SGX2_BLEND_KEEP_*_FLAG) */
+enum s2_sopwm_wmask {
+   S2_SOPWM_WMASK_RGB = 7,
+   S2_SOPWM_WMASK_ALPHA = 8,
+   S2_SOPWM_WMASK_ALL = 15,
+};
 
 /*
  * Uniform components, one SA register each, from sa10 in both stages: the
@@ -220,6 +282,8 @@ enum s2_file {
    S2_K,   /* a 32-bit constant, n its bits: no register until legalized */
    S2_IMM, /* an immediate field, n */
    S2_G,   /* special register g<n> */
+   S2_SPILL, /* the spill pair: n S2_SPILL_BASE_REG or S2_SPILL_OFFSET_REG, two temporaries
+              * placed past the allocator's (s2_allocate) */
 };
 
 struct s2_ref {
@@ -252,6 +316,7 @@ struct s2_ins {
    struct sgx2_isa_instr in;
    struct s2_ref dst, src[3];
    unsigned ip;
+   bool spill_packed; /* an `l` spill's offset limm: the slot bytes go in its high half */
    bool feedback; /* a discard's feedback nop (SGX_BLOCK_FEEDBACK) */
    bool dep_coord; /* a copy of a dependent read's coordinate into its pa (s2_coalesce_copies) */
    bool helper;    /* runs on a quad's uncovered pixels too (s2_mark_helpers) */
@@ -264,6 +329,7 @@ struct s2_vreg {
    int *pfirst, *plast; /* live range of each pair, -1 unused */
    bool contig;   /* its pairs must be in a row (a four-register run) */
    unsigned min_reg; /* not placed below this register (the dependent read's state probe) */
+   bool spill_tmp; /* made by the spiller (a reload or a stored definition): never spilled */
    /* not placed in dead pa (s2_pa_reuse_scan): a dependent read's coordinate whose texel comes back
     * in temporaries (s2_emit_dep_tex) */
    bool no_pa_reuse;
@@ -574,6 +640,8 @@ struct s2_ctx {
    uint32_t dep_own_units; /* those with a T2 of the program's (sgx_shader.tex_own_units) */
    int dep_color_pa;
    int dep_raw_pa; /* the register a raw-bits probe writes to o0 (SGX_DEP_RAW), -1 none */
+   /* output 0 is the target's word already packed (rt_packed), in color[0]: moved as it is */
+   bool color_word;
    unsigned pa_extra; /* pa registers past the iterations and the coordinate pairs the program uses */
    int kill_pa; /* late_kill: the pa the color crosses the kill in, -1 none */
    unsigned dep_pa_next; /* the first pa register past the dependent reads' coordinates, texels and lod values */
@@ -590,7 +658,16 @@ struct s2_ctx {
    /* internal registers' keys past the vregs' (sched_iregs: s2_sched_ireg_word) */
    unsigned ireg_key_base;
    bool sched_iregs;
+   /* spilling: the sa register holding the scratch base (0 none), slots used */
+   unsigned spill_sa;
+   unsigned n_spill_slots;
    bool helpers; /* the program has a read that uncovered pixels take part in (s2_mark_helpers) */
+   /* with a slot key: the pa register holding this instance's base (and the next, a
+    * temporary of the prologue), 0 none; the slot bytes */
+   bool spill_keyed;
+   bool spill_local; /* SGX_SPILL_MODE=l: `l` words, packed offset registers */
+   unsigned spill_r; /* the spill pair's first temporary (s2_allocate) */
+   unsigned spill_slot_bytes;
    /* the block's pair copies (struct s2_copy_cache), oldest first */
    struct s2_copy_cache copies[S2_COPY_CACHE_MAX];
    unsigned n_copies;
@@ -621,6 +698,9 @@ struct s2_ctx {
    bool discard_on, discards, straight;
    /* the kill after the color (sgx_ctx.late_kill): the discard, kept until the color is made */
    nir_intrinsic_instr *late_discard;
+   /* a discard that keeps the tile's color (discard_keeps_tile): the word that writes its mask, all
+    * ones where the pixel is discarded, to a pa */
+   struct s2_ins *tile_mask;
    unsigned n_discards;
 };
 
@@ -675,21 +755,11 @@ s2_add(struct s2_ctx *s, enum sgx2_isa_opc opc)
    return i;
 }
 
-/* an instruction not yet in the list (the caller places it) */
-static struct s2_ins *
-s2_new_ins(struct s2_ctx *s, enum sgx2_isa_opc opc)
-{
-   struct s2_ins *i = rzalloc(s->c, struct s2_ins);
-   i->kind = S2_INS_ALU;
-   i->in.opc = opc;
-   return i;
-}
-
 /* a register file that has a bank in the pair-numbered classes */
 static bool
 s2_pair_file(unsigned file)
 {
-   return file == S2_V || file == S2_PA || file == S2_O;
+   return file == S2_V || file == S2_PA || file == S2_O || file == S2_SPILL;
 }
 
 /* ... or sa, in a slot that reads bank 3 (forms: S2_FORM_*_FLAG) */
@@ -2705,7 +2775,8 @@ s2_plan_iregs(struct s2_ctx *s, nir_function_impl *impl)
 {
    if (!s->iregs || s->c->stage != MESA_SHADER_FRAGMENT)
       return;
-   nir_index_instrs(impl);
+   if (!s->c->instrs_indexed)
+      nir_index_instrs(impl);
    s->iv_internal = rzalloc_array(s->c, uint8_t, impl->ssa_alloc + 1);
    s->iv_last = rzalloc_array(s->c, unsigned, impl->ssa_alloc + 1);
    memset(s->ireg_owner, -1, sizeof(s->ireg_owner));
@@ -3727,6 +3798,13 @@ s2_cmp_only_for_ifs(struct s2_ctx *s, nir_alu_instr *alu, bool at_alu)
    return !list_is_empty(&alu->def.uses);
 }
 
+/* a blended draw's discard that puts the tile's color back, instead of a kill */
+static bool
+s2_discard_keeps_tile(const struct s2_ctx *s)
+{
+   return s->c->opts->blend.enable && s->c->opts->discard_keeps_tile;
+}
+
 /* a comparison whose every use is a discard's condition: the discard tests its
  * inverse straight into p1 (the stock compiler's discard form), and the value
  * is never made. Only SSA sources are deferred: a register variable's value
@@ -3735,7 +3813,7 @@ static bool
 s2_cmp_only_for_discard(struct s2_ctx *s, nir_alu_instr *alu)
 {
    enum sgx2_isa_test_cond cond;
-   if (!s->discard_on || !s2_cmp_cond(alu->op, &cond) || alu->def.num_components != 1)
+   if (!s->discard_on || s2_discard_keeps_tile(s) || !s2_cmp_cond(alu->op, &cond) || alu->def.num_components != 1)
       return false;
    nir_legacy_alu_dest ld = nir_legacy_chase_alu_dest(&alu->def);
    if (!ld.dest.is_ssa || ld.fsat)
@@ -5222,6 +5300,37 @@ static void s2_test_p(struct s2_ctx *s, unsigned pdst, enum sgx2_isa_test_cond c
                       struct s2_ref a, struct s2_ref b);
 
 /*
+ * discard_keeps_tile: the condition (1.0 or ~0, else 0) as a mask over the whole word, written to a pa
+ * after the color (s2_late_discard) and read by the blend epilogue (s2_emit_blend). The pa is
+ * settled in s2_finish; until then it is one no other word names.
+ */
+#define S2_TILE_MASK_TRUE_SHIFT 2u /* 1.0's highest set bit, 29, and ~0's to the sign */
+#define S2_TILE_MASK_SIGN_SHIFT 31u
+static unsigned s2_pixel_pa_regs(struct s2_ctx *s);
+
+static void
+s2_emit_tile_mask(struct s2_ctx *s, nir_intrinsic_instr *in, bool cond)
+{
+   const struct s2_ref d = s2_ref(S2_PA, s2_pixel_pa_regs(s));
+
+   if (cond) {
+      nir_legacy_src ls = nir_legacy_chase_src(&in->src[0]);
+      struct s2_ref top = s2_vref(s2_new_vreg(s, 1), 0);
+      struct s2_ins *i;
+
+      s2_bitwise(s, SGX2_ISA_OPC_SHL, top, s2_src_comp(s, &ls, 0),
+                 s2_ref(S2_K, S2_TILE_MASK_TRUE_SHIFT), false);
+      i = s2_add(s, SGX2_ISA_OPC_ASR);
+      i->dst = d;
+      i->src[1] = top;
+      i->src[2] = s2_ref(S2_IMM, S2_TILE_MASK_SIGN_SHIFT);
+   } else {
+      s2_limm(s, d, ~0u);
+   }
+   s->tile_mask = list_last_entry(&s->ins, struct s2_ins, link);
+}
+
+/*
  * A discard: the stock compiler's form, a test writing the keep predicate p1 (the
  * inverted condition) and a nop at the feedback point (usse2-isa.md "discard").
  * s2_finish puts the kill, (p1) atst8 pa0, pa0 [end], before that nop and splits the
@@ -5246,6 +5355,16 @@ s2_emit_discard(struct s2_ctx *s, nir_intrinsic_instr *in)
        s->n_discards != 1 || c->stage != MESA_SHADER_FRAGMENT) {
       sgx_fail(c, "USSE2: discard: only one discard, past the branches and loops of a "
                   "fragment program, is supported");
+      return;
+   }
+   if (s2_discard_keeps_tile(s)) {
+      s2_emit_tile_mask(s, in, cond);
+      return;
+   }
+   /* LOUD STUB: with the blend epilogue the draw is not punch-through (the SGX545 takes pass
+    * type 2 there); the SGX544's form was not observed */
+   if (c->opts->blend.enable) {
+      sgx_fail(c, "USSE2: discard with blending: its pass type is not known on the SGX544");
       return;
    }
    if (cond) {
@@ -5622,6 +5741,15 @@ s2_emit_intrinsic(struct s2_ctx *s, nir_intrinsic_instr *in)
       }
       unsigned wm = nir_intrinsic_write_mask(in) << nir_intrinsic_component(in);
       nir_legacy_src ls = nir_legacy_chase_src(&in->src[0]);
+      if (s->c->opts->rt_packed & 1) {
+         /* the driver packed the word for its target (pack_int_outputs): it is the color */
+         if ((wm & S2_COLOR_WORD_WMASK) && !nir_intrinsic_component(in)) {
+            s->color[0] = s2_src_comp(s, &ls, 0);
+            s->color_mask = S2_COLOR_WORD_WMASK;
+            s->color_word = true;
+         }
+         return;
+      }
       if (ls.is_ssa && s->vals[ls.ssa->index].kind == S2_VAL_DEPTEXEL &&
           !s->dep_eager && !s->dep_f32[s->vals[ls.ssa->index].k[0]] &&
           wm == SGX2_ISA_MOVE_WMASK_VAL_XYZW && !nir_intrinsic_component(in) &&
@@ -5705,7 +5833,7 @@ s2_emit_intrinsic(struct s2_ctx *s, nir_intrinsic_instr *in)
    case nir_intrinsic_terminate_if:
    case nir_intrinsic_demote:
    case nir_intrinsic_demote_if:
-      if (s->c->late_kill && s->discard_on && !s->late_discard)
+      if ((s->c->late_kill || s2_discard_keeps_tile(s)) && s->discard_on && !s->late_discard)
          s->late_discard = in;
       else
          s2_emit_discard(s, in);
@@ -7072,13 +7200,14 @@ s2_plan_layouts(struct s2_ctx *s, nir_function_impl *impl)
    }
 }
 
-/* Where a pixel program's color goes: pa0. The move from pa0 to o0 is the
+/* Where a pixel program's color goes: pa0. The blend epilogue combines it
+ * with the tile in o0; without blending the move from pa0 to o0 is the
  * output instruction and ends the task. */
 /* the color's pa0, named as it will be (s2_ref.final_pa) */
 static struct s2_ref
 s2_color_pa(void)
 {
-   struct s2_ref r = s2_ref(S2_PA, S2_COLOR_PA);
+   struct s2_ref r = s2_ref(S2_PA, S2_BLEND_COLOR_PA);
 
    r.final_pa = true;
    return r;
@@ -7101,7 +7230,8 @@ s2_color_move(struct s2_ctx *s, struct s2_ref r)
    s2_copy(s, d, r);
 }
 
-/* The move from pa0 to o0 is the output write and ends the task: the clear program's bug (a separate nop [end] after the output loses
+/* Without blending, the move from pa0 to o0 is the output write and ends the
+ * task: the clear program's bug (a separate nop [end] after the output loses
  * partially covered blocks) does not apply to the shaders either. */
 /* late_kill: the color is in pa0, and the discard comes here, before the move to o0 */
 static void
@@ -7115,6 +7245,8 @@ static void
 s2_color_finish(struct s2_ctx *s)
 {
    s2_late_discard(s);
+   if (s->c->opts->blend.enable)
+      return;
    s2_copy(s, s2_ref(S2_O, S2_COLOR_O_REG), s2_color_pa());
    s->color_out = list_last_entry(&s->ins, struct s2_ins, link);
 }
@@ -7258,6 +7390,13 @@ s2_emit_color(struct s2_ctx *s)
       s2_color_finish(s);
       return;
    }
+   if (s->color_word) {
+      /* a target of words (R32I, a plane of RGBA32UI, ...): the word to o0 as it is, a move where
+       * a color takes a pack */
+      s2_color_move(s, s->color[0]);
+      s2_color_finish(s);
+      return;
+   }
    if (s->texel_color >= 0 && s->texel_f16) {
       /* the texel also read arithmetically: it is F16 pairs, so the color is its channels as F32 */
       for (unsigned k = 0; k < S2_VEC4; k++)
@@ -7273,6 +7412,17 @@ s2_emit_color(struct s2_ctx *s)
          s2_color_move(s, s2_pa(s, s->texel_color));
       s2_color_finish(s);
       return;
+   }
+   /* a color of fewer than four components (out float, vec2, vec3): the rest are undefined in
+    * GL, and a pack that writes only some bytes of the word leaves the others as the register
+    * had them, so they are the defaults a texel's missing channels take, 0 and alpha 1, and the
+    * pack writes the whole word */
+   if (s->color_mask != SGX2_ISA_MOVE_WMASK_VAL_XYZW) {
+      for (unsigned k = 0; k < S2_VEC4; k++)
+         if (!(s->color_mask & BIT(k)))
+            s->color[k] = s2_ref(S2_K, k == S2_COLOR_ALPHA_COMP ? S2_F32_ONE_BITS
+                                                                : S2_F32_ZERO_BITS);
+      s->color_mask = SGX2_ISA_MOVE_WMASK_VAL_XYZW;
    }
    /* (no_uniform_fold: a color of uniform values is packed by the program, below) */
    if (s->color_mask == SGX2_ISA_MOVE_WMASK_VAL_XYZW && s->c->opts->cheap_color &&
@@ -7368,6 +7518,11 @@ s2_emit_color(struct s2_ctx *s)
       s2_color_finish(s);
       return;
    }
+   if (s->c->opts->blend.enable) {
+      s2_bitop_into(s, SGX2_ISA_OPC_OR, s2_color_dst(s), s2_color_dst(s), S2_COLOR_ALPHA_MASK);
+      s2_late_discard(s);
+      return;
+   }
    s2_late_discard(s);
    s2_bitop_into(s, SGX2_ISA_OPC_OR, s2_ref(S2_O, S2_COLOR_O_REG), s2_color_dst(s),
                  S2_COLOR_ALPHA_MASK);
@@ -7402,6 +7557,17 @@ s2_emit_color(struct s2_ctx *s)
 /* placement search limits when a program is still past its register budget */
 #define S2_SCHED_SEARCH_MOVES_MAX 64u
 #define S2_SCHED_SEARCH_EVALS_MAX 20000u
+/*
+ * and the words placed over all the evaluations at most (each costs about one placement of
+ * the program): a program of a thousand words or more otherwise spent nearly all of its
+ * compile here, in dEQP's 2D array filtering over 95%, about 4.5 s a program on the tablet,
+ * and lowered no program's temporaries. In 677 searches of dEQP's shader, texture and
+ * cube cases every search that lowered its temporaries did so within 6.7 million words.
+ */
+#define S2_SCHED_SEARCH_WORDS_MAX 8000000u
+/* SGX_SCHED_SEARCH_WORDS=N: that bound instead, to measure what the search's work buys on the GPU
+ * (0: no search) */
+DEBUG_GET_ONCE_NUM_OPTION(sgx_sched_search_words, "SGX_SCHED_SEARCH_WORDS", S2_SCHED_SEARCH_WORDS_MAX)
 #define S2_SCHED_SEARCH_BLOCK_MAX 4u /* words moved together (a def and its uses) */
 #define S2_NO_PLACEMENT UINT_MAX
 
@@ -8580,16 +8746,18 @@ static void
 s2_sched_local_search(struct s2_eval *e, unsigned *order, unsigned *top_io, unsigned budget)
 {
    unsigned n = e->n, top = *top_io, evals = 0, area = 0;
+   const unsigned words_evals = (unsigned)(debug_get_option_sgx_sched_search_words() / MAX2(n, 1u));
+   const unsigned evals_max = MIN2(S2_SCHED_SEARCH_EVALS_MAX, words_evals);
 
    s2_eval_top(e, order, &area);
    if (s2_fast_sched(e->s))
       s2_search_start(e, order);
    for (unsigned move = 0; move < S2_SCHED_SEARCH_MOVES_MAX && top > budget &&
-                            evals < S2_SCHED_SEARCH_EVALS_MAX; move++) {
+                            evals < evals_max; move++) {
       bool improved = false;
 
       for (unsigned len = 1; len <= S2_SCHED_SEARCH_BLOCK_MAX && !improved; len++) {
-         for (unsigned pos = 0; pos + len <= n && !improved; pos++) {
+         for (unsigned pos = 0; pos + len <= n && !improved && evals < words_evals; pos++) {
             bool ok = true;
             for (unsigned k = 0; k < len; k++)
                ok &= !e->nodes[order[pos + k]].barrier;
@@ -8791,6 +8959,123 @@ s2_order_top(struct s2_ctx *s, struct s2_ins **arr, unsigned n)
  * program still past its register budget is then improved by a bounded
  * search over relocations of pure words (and small blocks of them).
  */
+/*
+ * The orders s2_schedule chose for its last few large programs, by a hash of all it reads: the
+ * words and their operands but a limm's value, the vregs, and the context the budget and the
+ * late order come from. A program made again with the same words before scheduling (for another
+ * texture's words, which are limms, or a uniform value its words do not hold) takes its order at
+ * once: dEQP's 2D array filtering draws two textures with each program, which made it three
+ * times a case, and each compile was nearly all scheduling (about 3.5 s on the tablet for a
+ * program of a thousand words). SGX_COMPILER_DEBUG2=noschedmemo:
+ * every program scheduled; schedcheck: scheduled anyway, and a remembered order that differs
+ * from the one made is printed.
+ */
+#define S2_SCHED_MEMO_ENTRIES   8u
+#define S2_SCHED_MEMO_MIN_WORDS 256u /* below this the schedule costs less than the hash */
+
+struct s2_sched_memo {
+   blake3_hash key;
+   unsigned n;
+   unsigned *order; /* malloc'd: the words' places in the list as given, in the order chosen */
+};
+
+static struct {
+   pthread_mutex_t lock; /* a pthread mutex (not a simple_mtx), which a thread checker sees */
+   unsigned next; /* the entry replaced next */
+   struct s2_sched_memo e[S2_SCHED_MEMO_ENTRIES];
+} s2_sched_memos = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+static void
+s2_memo_ref(blake3_hasher *h, const struct s2_ref *r)
+{
+   const uint32_t f[] = {r->file, r->neg, r->abs, r->n, r->comp, r->own, r->uni, r->final_pa};
+
+   _mesa_blake3_update(h, f, sizeof(f));
+}
+
+/* the hash of what s2_schedule reads (arr: the words in the list's order) */
+static void
+s2_sched_memo_key(struct s2_ctx *s, struct s2_ins **arr, unsigned n, unsigned budget,
+                  blake3_hash key)
+{
+   struct sgx_ctx *c = s->c;
+   blake3_hasher h;
+   unsigned color_out = UINT_MAX;
+
+   _mesa_blake3_init(&h);
+   for (unsigned k = 0; k < n; k++) {
+      const struct s2_ins *i = arr[k];
+      const uint32_t f[] = {i->kind, i->label, i->ip, i->spill_packed, i->feedback, i->dep_coord,
+                            i->helper, i->tex_base};
+
+      if (i == s->color_out)
+         color_out = k;
+      _mesa_blake3_update(&h, f, sizeof(f));
+      /* (a limm's value left out: no pass to the allocator's reads it, and a texture's words
+       * are limms the draw changes) */
+      struct sgx2_isa_instr in = i->in;
+
+      in.imm = 0;
+      _mesa_blake3_update(&h, &in, sizeof(in));
+      s2_memo_ref(&h, &i->dst);
+      for (unsigned j = 0; j < ARRAY_SIZE(i->src); j++)
+         s2_memo_ref(&h, &i->src[j]);
+   }
+   const unsigned nv = util_dynarray_num_elements(&s->vregs, struct s2_vreg);
+   for (unsigned v = 0; v < nv; v++) {
+      const struct s2_vreg *r = util_dynarray_element(&s->vregs, struct s2_vreg, v);
+      const uint32_t f[] = {r->size, r->contig, r->min_reg, r->spill_tmp, r->no_pa_reuse, r->ssa,
+                            r->permuted, r->perm[0], r->perm[1], r->perm[2], r->perm[3]};
+
+      _mesa_blake3_update(&h, f, sizeof(f));
+   }
+   const uint64_t g[] = {n, nv, budget, color_out, c->stage, c->debug, c->debug2, c->n_pa_inputs,
+                         s->lean, s->n_labels, s->n_loops, s->sched_iregs, s->discards,
+                         s->pds_tex != NULL, s->n_dep, s->dep_pa_top, s->c->opts->pixel_window_regs};
+
+   _mesa_blake3_update(&h, g, sizeof(g));
+   _mesa_blake3_update(&h, s->loops, sizeof(s->loops[0]) * s->n_loops);
+   _mesa_blake3_final(&h, key);
+}
+
+/* the remembered order of key into order (true), else false */
+static bool
+s2_sched_memo_get(const blake3_hash key, unsigned n, unsigned *order)
+{
+   bool found = false;
+
+   pthread_mutex_lock(&s2_sched_memos.lock);
+   for (unsigned k = 0; k < S2_SCHED_MEMO_ENTRIES && !found; k++) {
+      const struct s2_sched_memo *m = &s2_sched_memos.e[k];
+
+      if (m->order && m->n == n && !memcmp(m->key, key, sizeof(blake3_hash))) {
+         memcpy(order, m->order, sizeof(*order) * n);
+         found = true;
+      }
+   }
+   pthread_mutex_unlock(&s2_sched_memos.lock);
+   return found;
+}
+
+static void
+s2_sched_memo_put(const blake3_hash key, unsigned n, const unsigned *order)
+{
+   unsigned *copy = malloc(sizeof(*copy) * n);
+
+   if (!copy)
+      return;
+   memcpy(copy, order, sizeof(*copy) * n);
+   pthread_mutex_lock(&s2_sched_memos.lock);
+   struct s2_sched_memo *m = &s2_sched_memos.e[s2_sched_memos.next];
+
+   s2_sched_memos.next = (s2_sched_memos.next + 1) % S2_SCHED_MEMO_ENTRIES;
+   free(m->order);
+   memcpy(m->key, key, sizeof(blake3_hash));
+   m->n = n;
+   m->order = copy;
+   pthread_mutex_unlock(&s2_sched_memos.lock);
+}
+
 static void
 s2_schedule(struct s2_ctx *s)
 {
@@ -8815,6 +9100,24 @@ s2_schedule(struct s2_ctx *s)
    for (k = 0; k < n; k++)
       map[k] = (struct s2_sched_ptr){.ins = arr[k], .idx = k};
    qsort(map, n, sizeof(*map), s2_cmp_sched_ptr);
+
+   const bool memo = n >= S2_SCHED_MEMO_MIN_WORDS && !sgx_debug2(s->c, SGX_DBG2_NO_SCHED_MEMO);
+   const bool memo_check = memo && sgx_debug2(s->c, SGX_DBG2_SCHED_CHECK);
+   blake3_hash memo_key;
+   unsigned *memo_order = NULL;
+   bool memo_hit = false;
+
+   if (memo) {
+      s2_sched_memo_key(s, arr, n, s2_sched_budget(s), memo_key);
+      memo_order = ralloc_array(s->c, unsigned, n);
+      memo_hit = s2_sched_memo_get(memo_key, n, memo_order);
+      if (memo_hit && !memo_check) {
+         list_inithead(&s->ins);
+         for (k = 0; k < n; k++)
+            list_addtail(&arr[memo_order[k]]->link, &s->ins);
+         return;
+      }
+   }
 
    struct s2_eval e;
    s2_eval_init(&e, s, arr, n);
@@ -8859,6 +9162,16 @@ s2_schedule(struct s2_ctx *s)
       const unsigned top_late = s2_order_top(s, late, n);
       if (top_late < s2_order_top(s, warr, n))
          memcpy(warr, late, sizeof(*late) * n);
+   }
+   if (memo) {
+      for (k = 0; k < n; k++)
+         work[k] = s2_sched_ptr_index(map, n, warr[k]);
+      if (memo_hit) {
+         if (memcmp(work, memo_order, sizeof(*work) * n))
+            fprintf(stderr, "sgx: schedcheck: a remembered order of %u words is not the one made\n", n);
+      } else {
+         s2_sched_memo_put(memo_key, n, work);
+      }
    }
    list_inithead(&s->ins);
    for (k = 0; k < n; k++)
@@ -8928,6 +9241,7 @@ s2_ref_may_alias(const struct s2_ref *a, const struct s2_ref *b)
    case S2_V:
       return a->n == b->n;
    case S2_I:
+   case S2_SPILL:
       return true;
    case S2_PA:
    case S2_O:
@@ -8955,12 +9269,13 @@ s2_wdf_sink_movable(const struct s2_ins *i, unsigned pa, unsigned regs)
    if (i->kind != S2_INS_ALU || i->in.nosched || i->in.pred || i->in.end_guess ||
        i->in.opc == SGX2_ISA_OPC_SMP || i->in.opc == SGX2_ISA_OPC_WDF ||
        i->in.opc == SGX2_ISA_OPC_NOP || i->in.opc == SGX2_ISA_OPC_TEST ||
-       i->in.opc == SGX2_ISA_OPC_TESTMASK || i->dst.file == S2_O || i->dst.file == S2_I)
+       i->in.opc == SGX2_ISA_OPC_TESTMASK || i->dst.file == S2_O || i->dst.file == S2_I ||
+       i->dst.file == S2_SPILL)
       return false;
    for (unsigned k = 0; k <= ARRAY_SIZE(i->src); k++) {
       const struct s2_ref *r = k < ARRAY_SIZE(i->src) ? &i->src[k] : &i->dst;
 
-      if (r->file == S2_I || r->file == S2_O)
+      if (r->file == S2_I || r->file == S2_SPILL || r->file == S2_O)
          return false;
       if (r->file == S2_PA && r->n + S2_VEC4 > pa && r->n < pa + regs)
          return false;
@@ -9694,7 +10009,7 @@ s2_pa_reuse_scan(struct s2_ctx *s, const struct s2_ins **by_ip, unsigned n_ins)
    struct sgx_ctx *c = s->c;
 
    if (sgx_debug2(c, SGX_DBG2_NO_PA_REUSE) || c->stage != MESA_SHADER_FRAGMENT || s->n_loops ||
-       s->discards || (s->n_samples && !s->pds_tex))
+       s->discards || s->spill_keyed || s->n_spill_slots || (s->n_samples && !s->pds_tex))
       return NULL;
    unsigned nv = util_dynarray_num_elements(&s->vregs, struct s2_vreg);
    struct s2_pa_live *L = rzalloc(c, struct s2_pa_live);
@@ -9706,7 +10021,7 @@ s2_pa_reuse_scan(struct s2_ctx *s, const struct s2_ins **by_ip, unsigned n_ins)
    for (unsigned v = 0; v < nv; v++) {
       const struct s2_vreg *r = s2_vreg(s, v);
 
-      L->ok[v] = !r->min_reg && !r->no_pa_reuse;
+      L->ok[v] = !r->min_reg && !r->spill_tmp && !r->no_pa_reuse;
       L->reg_base[v] = regs;
       regs += DIV_ROUND_UP(r->size, S2_LANES) * S2_LANES;
    }
@@ -9922,6 +10237,777 @@ s2_place(struct s2_ctx *s, bool apply)
       }
    }
    return top;
+}
+
+/* ------------------------------------------------------------------------
+ * liveness by pair and spilling (docs/porting/sgx2-spilling.md)
+ *
+ * s2_liveness() gives each vreg pair one interval; the spiller also needs
+ * every touch of a pair: where it is read, where it is written, how deep in
+ * loops each touch is, and so the next use after any point and the last use
+ * of all. s2_live_build() records them per pair key (s2_sched_key_layout()'s
+ * numbering), over the instruction order s2_liveness() numbered.
+ */
+
+/* a touch's kind */
+#define S2_LIVE_USE_FLAG  BIT(0) /* a source reads the pair */
+#define S2_LIVE_DEF_FLAG  BIT(1) /* the destination writes it */
+#define S2_LIVE_PRED_FLAG BIT(2) /* ... under a predicate: the old value may survive */
+#define S2_LIVE_NONE      UINT_MAX /* no touch */
+
+struct s2_live_touch {
+   unsigned ip;
+   uint8_t flags;
+   uint8_t depth; /* loops around the touch */
+};
+
+struct s2_live {
+   unsigned n_ins;
+   struct s2_ins **ins;          /* by ip */
+   unsigned *depth;              /* loop depth by ip */
+   unsigned *first_touch;        /* per key: index into touches */
+   unsigned *n_touch;            /* per key */
+   struct s2_live_touch *touches;
+};
+
+/* the key of a ref's pair, or S2_LIVE_NONE for a ref that names no vreg */
+static unsigned
+s2_live_key(struct s2_ctx *s, const struct s2_ref *r)
+{
+   if (r->file != S2_V)
+      return S2_LIVE_NONE;
+   struct s2_vreg *v = s2_vreg(s, r->n);
+   unsigned np = DIV_ROUND_UP(v->size, S2_LANES);
+   return s->vreg_key_base[r->n] + MIN2(r->comp / S2_LANES, np - 1);
+}
+
+static uint8_t
+s2_live_flags(struct s2_ctx *s, const struct s2_ins *i, unsigned key)
+{
+   uint8_t f = 0;
+   if (s2_live_key(s, &i->dst) == key)
+      f |= S2_LIVE_DEF_FLAG | (i->in.pred ? S2_LIVE_PRED_FLAG : 0);
+   for (unsigned k = 0; k < ARRAY_SIZE(i->src); k++)
+      if (s2_live_key(s, &i->src[k]) == key)
+         f |= S2_LIVE_USE_FLAG;
+   return f;
+}
+
+/* every touch of every pair, after s2_liveness() numbered the instructions */
+static void
+s2_live_build(struct s2_ctx *s, struct s2_live *L)
+{
+   s2_sched_key_layout(s);
+   unsigned n = 0;
+   list_for_each_entry (struct s2_ins, i, &s->ins, link)
+      n++;
+   L->n_ins = n;
+   L->ins = ralloc_array(s->c, struct s2_ins *, MAX2(n, 1));
+   L->depth = rzalloc_array(s->c, unsigned, MAX2(n, 1));
+   L->first_touch = rzalloc_array(s->c, unsigned, s->n_keys);
+   L->n_touch = rzalloc_array(s->c, unsigned, s->n_keys);
+   unsigned k = 0;
+   list_for_each_entry (struct s2_ins, i, &s->ins, link)
+      L->ins[k++] = i;
+
+   /* loop depth: the loops whose head label is at or before ip and whose exit is past it */
+   int *label_ip = ralloc_array(s->c, int, MAX2(s->n_labels, 1));
+   for (k = 0; k < n; k++)
+      if (L->ins[k]->kind == S2_INS_LABEL)
+         label_ip[L->ins[k]->label] = k;
+   for (unsigned l = 0; l < s->n_loops; l++)
+      for (int ip = label_ip[s->loops[l].head]; ip < label_ip[s->loops[l].exit]; ip++)
+         L->depth[ip]++;
+
+   /* count, then fill (a key appears at most once per instruction) */
+   unsigned total = 0;
+   for (k = 0; k < n; k++) {
+      struct s2_ins *i = L->ins[k];
+      uint32_t seen[ARRAY_SIZE(i->src) + 1];
+      unsigned ns = 0;
+      unsigned keys[ARRAY_SIZE(i->src) + 1] = {
+         s2_live_key(s, &i->dst), s2_live_key(s, &i->src[0]), s2_live_key(s, &i->src[1]),
+         s2_live_key(s, &i->src[2]),
+      };
+      for (unsigned j = 0; j < ARRAY_SIZE(keys); j++) {
+         bool dup = keys[j] == S2_LIVE_NONE;
+         for (unsigned m = 0; m < ns && !dup; m++)
+            dup = seen[m] == keys[j];
+         if (dup)
+            continue;
+         seen[ns++] = keys[j];
+         L->n_touch[keys[j]]++;
+         total++;
+      }
+   }
+   L->touches = ralloc_array(s->c, struct s2_live_touch, MAX2(total, 1));
+   unsigned at = 0;
+   for (unsigned key = 0; key < s->n_keys; key++) {
+      L->first_touch[key] = at;
+      at += L->n_touch[key];
+      L->n_touch[key] = 0;
+   }
+   for (k = 0; k < n; k++) {
+      struct s2_ins *i = L->ins[k];
+      unsigned keys[ARRAY_SIZE(i->src) + 1] = {
+         s2_live_key(s, &i->dst), s2_live_key(s, &i->src[0]), s2_live_key(s, &i->src[1]),
+         s2_live_key(s, &i->src[2]),
+      };
+      for (unsigned j = 0; j < ARRAY_SIZE(keys); j++) {
+         unsigned key = keys[j];
+         if (key == S2_LIVE_NONE)
+            continue;
+         struct s2_live_touch *t = &L->touches[L->first_touch[key]];
+         if (L->n_touch[key] && t[L->n_touch[key] - 1].ip == k)
+            continue;
+         t[L->n_touch[key]++] = (struct s2_live_touch){
+            .ip = k, .flags = s2_live_flags(s, i, key), .depth = L->depth[k],
+         };
+      }
+   }
+}
+
+/* the first touch of key after ip, or S2_LIVE_NONE */
+static unsigned
+s2_live_next_touch(const struct s2_live *L, unsigned key, unsigned ip)
+{
+   const struct s2_live_touch *t = &L->touches[L->first_touch[key]];
+   for (unsigned k = 0; k < L->n_touch[key]; k++)
+      if (t[k].ip > ip)
+         return t[k].ip;
+   return S2_LIVE_NONE;
+}
+
+/* the next read of key after ip (a use, not a write), or S2_LIVE_NONE */
+static unsigned
+s2_live_next_use(const struct s2_live *L, unsigned key, unsigned ip)
+{
+   const struct s2_live_touch *t = &L->touches[L->first_touch[key]];
+   for (unsigned k = 0; k < L->n_touch[key]; k++)
+      if (t[k].ip > ip && (t[k].flags & S2_LIVE_USE_FLAG))
+         return t[k].ip;
+   return S2_LIVE_NONE;
+}
+
+/*
+ * The last instruction the pair's register must hold its value for: its
+ * interval's end (s2_liveness(): the last touch, or the exit of a loop it is
+ * carried around). The register is free from the next instruction on.
+ */
+static int
+s2_live_last(struct s2_ctx *s, unsigned v, unsigned pair)
+{
+   return s2_vreg(s, v)->plast[pair];
+}
+
+/* spilling's limits and weights */
+#define S2_SPILL_SLOT_DWORDS     S2_LANES /* a pair */
+#define S2_SPILL_SLOTS_MAX       ((S2_SPILL_OFFSET_MAX + 1) / S2_SPILL_SLOT_DWORDS)
+#define S2_SPILL_LOOP_WEIGHT     8u       /* a touch in a loop counts this much per depth */
+#define S2_SPILL_LOOP_DEPTH_MAX  6u       /* (the weight's power stops here) */
+#define S2_SPILL_SCORE_SCALE     16u      /* fixed point for the gap per weighted touch */
+#define S2_SPILL_PAIR_REGS       2u       /* the spill pair: the base, then the offset (the prologue's temporary) */
+#define S2_SPILL_BASE_REG        0u       /* S2_SPILL n: the base */
+#define S2_SPILL_OFFSET_REG      1u       /* S2_SPILL n: the offset */
+#define S2_SPILL_PAD_SET_REGS    2u       /* the dummy second iteration after one set: a pair */
+#define S2_WORD_BITS             32u
+#define S2_SPILL_LOCAL_SLOT_SHIFT     16u /* `l` offset register: the slot bytes in the high half */
+#define S2_SPILL_LOCAL_SLOT_MIN_BYTES 16u /* S, a multiple of 16 (usse2-isa.md) */
+#define S2_SPILL_LOCAL_REGION_SLOTS   64u /* a region is 64 x S bytes */
+#define S2_SPILL_LOCAL_SCRATCH_SLOTS  512u /* 8 regions */
+#define S2_SPILL_FORM_TEXT_BYTES      160u
+#define S2_SPILL_LOCAL_HIGH_SHIFT     2u  /* the region key: g45 x 4 + g17 */
+#define S2_G_PIPE                     17u
+#define S2_G_SLOT_HIGH                45u
+
+/* a touch's weight for the spill cost: S2_SPILL_LOOP_WEIGHT ^ depth */
+static unsigned
+s2_spill_weight(unsigned depth)
+{
+   unsigned w = 1;
+   for (unsigned d = 0; d < MIN2(depth, S2_SPILL_LOOP_DEPTH_MAX); d++)
+      w *= S2_SPILL_LOOP_WEIGHT;
+   return w;
+}
+
+/*
+ * The registers a program may use before its task's window is full, as the
+ * winsys checks it: a pixel task's temporaries plus its pa registers (at
+ * least the pair) in the window, 96 or pixel_window_regs (sgx544_pctl_iterated()); a vertex task's
+ * temporaries, rounded up to fours, plus its attribute dwords in 64.
+ */
+static unsigned s2_pixel_pa_regs(struct s2_ctx *s);
+
+static unsigned
+s2_window_budget(struct s2_ctx *s)
+{
+   if (s->c->stage == MESA_SHADER_VERTEX) {
+      unsigned attr = 0;
+      for (unsigned n = 0; n < S2_PA_MASK_WORDS * S2_PA_MASK_WORD_BITS; n++)
+         if (s->pa_read[n / S2_PA_MASK_WORD_BITS] & BIT(n % S2_PA_MASK_WORD_BITS))
+            attr = n + 1;
+      attr = MAX2(attr, S2_VERTEX_ATTR_DWORDS_MIN);
+      return MIN2((S2_VERTEX_WINDOW_MAX_REGS - attr) / S2_VERTEX_TEMPS_PER_UNIT * S2_VERTEX_TEMPS_PER_UNIT,
+                  S2_VERTEX_MAX_TEMPS);
+   }
+   unsigned window = s2_pixel_window_regs(s);
+   unsigned pa = MAX2(s2_pixel_pa_regs(s), S2_WINDOW_PA_PAIR_REGS);
+   /* a spilling program's base and offset: two temporaries past the allocator's */
+   unsigned pair = s->spill_keyed ? S2_SPILL_PAIR_REGS : 0;
+
+   return pa + pair >= window ? 0 : window - pa - pair;
+}
+
+/*
+ * The groups spill code may not split: a run from a word that writes an
+ * internal register to the last word reading one (a wait deschedules, and
+ * i0-i3 are assumed lost over it), and a word flagged nosched with the word
+ * after it. group_end[ip] is the last ip of ip's group; reloads go before the
+ * group's first word, stores after its last.
+ */
+static void
+s2_spill_groups(const struct s2_live *L, unsigned *group_start, unsigned *group_end)
+{
+   unsigned n = L->n_ins;
+   /* each word's own reach */
+   for (unsigned ip = 0; ip < n; ip++) {
+      const struct s2_ins *i = L->ins[ip];
+      unsigned end = ip;
+      if (i->kind == S2_INS_ALU && i->dst.file == S2_I) {
+         /* to the last reader of an internal register before the next write of it */
+         for (unsigned k = ip + 1; k < n; k++) {
+            const struct s2_ins *j = L->ins[k];
+            if (j->kind != S2_INS_ALU)
+               break;
+            for (unsigned m = 0; m < ARRAY_SIZE(j->src); m++)
+               if (j->src[m].file == S2_I)
+                  end = k;
+            if (j->dst.file == S2_I && j->dst.n == i->dst.n)
+               break;
+         }
+      }
+      if (i->kind == S2_INS_ALU && i->in.nosched && ip + 1 < n &&
+          L->ins[ip + 1]->kind == S2_INS_ALU)
+         end = MAX2(end, ip + 1);
+      group_end[ip] = end;
+   }
+   /* overlapping reaches merge into one group */
+   for (unsigned ip = 0; ip < n;) {
+      unsigned st = ip, end = group_end[ip];
+      for (ip++; ip < n && ip <= end; ip++)
+         end = MAX2(end, group_end[ip]);
+      for (unsigned k = st; k < ip; k++) {
+         group_start[k] = st;
+         group_end[k] = end;
+      }
+   }
+}
+
+/* whether a pair may be spilled: an ordinary temporary, alone */
+static bool
+s2_spillable(struct s2_ctx *s, unsigned v)
+{
+   struct s2_vreg *r = s2_vreg(s, v);
+   return !r->contig && !r->min_reg && !r->spill_tmp;
+}
+
+static struct s2_ins *
+s2_new_ins(struct s2_ctx *s, enum sgx2_isa_opc opc)
+{
+   struct s2_ins *i = rzalloc(s->c, struct s2_ins);
+   i->kind = S2_INS_ALU;
+   i->in.opc = opc;
+   return i;
+}
+
+static void s2_spill_describe(struct s2_ctx *s, struct sgx_shader *out);
+
+/* a spill word's mode: `l` with SGX_SPILL_MODE=l, `a` from a keyed base, else `l` (shared) */
+static unsigned
+s2_spill_am(const struct s2_ctx *s)
+{
+   return s->spill_keyed && !s->spill_local ? S2_LDST_AM_VAL_ABSOLUTE : S2_LDST_AM_VAL_LOCAL;
+}
+
+/*
+ * A spill word's offset operand: the dword immediate, or in `l` mode the stock form
+ * (usse2-isa.md, "The spill instructions"), a register holding (S << 16) | byte offset, S the
+ * slot bytes: a limm into the spill pair's offset temporary, its high half filled in once S is known
+ * (s2_spill_prologue). The limm goes before `at` (before) or right after it (!before).
+ */
+static struct s2_ref
+s2_spill_offset(struct s2_ctx *s, unsigned dword, bool skipinv, struct list_head *at, bool before)
+{
+   if (!s->spill_local)
+      return s2_ref(S2_IMM, dword);
+   struct s2_ins *l = s2_new_ins(s, SGX2_ISA_OPC_LIMM);
+   l->in.imm = dword * S2_SPILL_DWORD_BYTES;
+   l->in.skipinv = skipinv;
+   l->spill_packed = true;
+   l->dst = s2_ref(S2_SPILL, S2_SPILL_OFFSET_REG);
+   if (before)
+      list_addtail(&l->link, at);
+   else
+      list_add(&l->link, at);
+   return l->dst;
+}
+
+/* the register a spill load or store addresses from: this instance's base in the spill pair with
+ * a slot key, else the scratch base in sa */
+static struct s2_ref
+s2_spill_base(const struct s2_ctx *s)
+{
+   return s->spill_keyed ? s2_ref(S2_SPILL, S2_SPILL_BASE_REG) : s2_ref(S2_SA, s->spill_sa);
+}
+
+/*
+ * Spill everywhere: every group that touches the pair gets a new vreg in its
+ * place (the allocator puts it in whatever pair is free there), loaded from
+ * the pair's slot before the group when the group reads the pair or writes it
+ * after its first definition (a one-lane or predicated write keeps the other
+ * lane), and stored back after the group when the group writes it. Each load
+ * is waited on right before the group (phase 2: DRC 0, no latency hiding).
+ */
+static void
+s2_spill_pair(struct s2_ctx *s, const struct s2_live *L, const unsigned *group_start,
+              const unsigned *group_end, unsigned v, unsigned pair)
+{
+   unsigned key = s->vreg_key_base[v] + pair;
+   const struct s2_live_touch *t = &L->touches[L->first_touch[key]];
+   unsigned nt = L->n_touch[key];
+   unsigned slot = s->n_spill_slots++;
+   unsigned offset = slot * S2_SPILL_SLOT_DWORDS;
+   struct s2_vreg *r = s2_vreg(s, v);
+   unsigned dwords = MIN2(r->size - pair * S2_LANES, S2_SPILL_SLOT_DWORDS);
+   unsigned first_def_ip = S2_LIVE_NONE;
+   unsigned np = DIV_ROUND_UP(r->size, S2_LANES);
+
+   for (unsigned k = 0; k < nt && first_def_ip == S2_LIVE_NONE; k++)
+      if (t[k].flags & S2_LIVE_DEF_FLAG)
+         first_def_ip = t[k].ip;
+
+   for (unsigned k = 0; k < nt;) {
+      unsigned g0 = group_start[t[k].ip], g1 = group_end[t[k].ip];
+      bool load = false, store = false, skipinv = false, helper = false;
+      unsigned nv = s2_new_vreg(s, S2_SPILL_SLOT_DWORDS);
+      s2_vreg(s, nv)->spill_tmp = true;
+      r = s2_vreg(s, v); /* (the array may have moved) */
+
+      for (; k < nt && t[k].ip <= g1; k++) {
+         if (t[k].flags & S2_LIVE_USE_FLAG)
+            load = true;
+         if (t[k].flags & S2_LIVE_DEF_FLAG) {
+            store = true;
+            /* the first write needs nothing kept; any later one keeps the
+             * lane (or the whole value, predicated) it does not write */
+            if (t[k].ip != first_def_ip || (t[k].flags & S2_LIVE_PRED_FLAG))
+               load = true;
+         }
+      }
+      for (unsigned ip = g0; ip <= g1; ip++) {
+         struct s2_ins *i = L->ins[ip];
+         struct s2_ref *refs[] = {&i->dst, &i->src[0], &i->src[1], &i->src[2]};
+         skipinv |= i->in.skipinv;
+         helper |= i->helper;
+         for (unsigned m = 0; m < ARRAY_SIZE(refs); m++)
+            if (refs[m]->file == S2_V && refs[m]->n == v &&
+                MIN2(refs[m]->comp / S2_LANES, np - 1) == pair) {
+               refs[m]->n = nv;
+               refs[m]->comp %= S2_LANES;
+            }
+      }
+      /*
+       * One word a dword, each with [moe] (the address is base + 4 x offset; without it
+       * base + 4 x (offset + 1)), and no repeat: a repeat with moe steps every operand,
+       * the base register too (usse2-isa.md, "Loads and stores from a pixel task").
+       */
+      /* (a value an uncovered pixel needs is stored and reloaded there too) */
+      skipinv &= !helper;
+      if (load) {
+         for (unsigned d = 0; d < dwords; d++) {
+            struct s2_ins *ld = s2_new_ins(s, SGX2_ISA_OPC_LD);
+            ld->in.am = s2_spill_am(s);
+            ld->in.size = S2_LDST_SIZE_VAL_DWORD;
+            ld->in.rpt = S2_SPILL_RPT;
+            ld->in.moe = true;
+            ld->in.drc = S2_SPILL_DRC;
+            ld->in.skipinv = skipinv;
+            ld->dst = s2_vref(nv, d);
+            ld->src[0] = s2_spill_base(s);
+            ld->src[1] = s2_spill_offset(s, offset + d, skipinv, &L->ins[g0]->link, true);
+            ld->src[2] = s2_ref(S2_IMM, 0); /* no range: the assembler's unused source */
+            list_addtail(&ld->link, &L->ins[g0]->link);
+         }
+         struct s2_ins *w = s2_new_ins(s, SGX2_ISA_OPC_WDF);
+         w->in.drc = S2_SPILL_DRC;
+         w->in.skipinv = skipinv;
+         list_addtail(&w->link, &L->ins[g0]->link);
+      }
+      if (store) {
+         /* list_add after g1 in reverse, so the words run in dword order */
+         for (unsigned d = dwords; d-- > 0;) {
+            struct s2_ins *st = s2_new_ins(s, SGX2_ISA_OPC_ST);
+            st->in.am = s2_spill_am(s);
+            st->in.size = S2_LDST_SIZE_VAL_DWORD;
+            st->in.rpt = S2_SPILL_RPT;
+            st->in.moe = true;
+            st->in.skipinv = skipinv;
+            st->src[0] = s2_spill_base(s);
+            st->src[2] = s2_vref(nv, d);
+            list_add(&st->link, &L->ins[g1]->link);
+            /* (its offset limm, added after g1 now, runs before it) */
+            st->src[1] = s2_spill_offset(s, offset + d, skipinv, &L->ins[g1]->link, false);
+         }
+      }
+   }
+}
+
+/*
+ * Pick the pair to spill: over the instructions where more pairs are live
+ * than the budget holds, the pair live there but not touched there whose
+ * span without a touch around it is longest per weighted touch (Belady's
+ * furthest next use, with loops counting S2_SPILL_LOOP_WEIGHT per depth).
+ * Returns false when no pair would relieve any of them.
+ */
+static bool
+s2_spill_pick(struct s2_ctx *s, const struct s2_live *L, unsigned budget_pairs,
+              unsigned *pv, unsigned *ppair)
+{
+   unsigned n = L->n_ins, nv = util_dynarray_num_elements(&s->vregs, struct s2_vreg);
+   unsigned *live = rzalloc_array(s->c, unsigned, MAX2(n, 1));
+   for (unsigned v = 0; v < nv; v++) {
+      struct s2_vreg *r = s2_vreg(s, v);
+      for (unsigned j = 0; j < DIV_ROUND_UP(r->size, S2_LANES); j++)
+         if (r->pfirst[j] >= 0)
+            for (int ip = r->pfirst[j]; ip <= r->plast[j]; ip++)
+               live[ip]++;
+   }
+   uint64_t best = 0;
+   bool found = false;
+   for (unsigned v = 0; v < nv; v++) {
+      if (!s2_spillable(s, v))
+         continue;
+      struct s2_vreg *r = s2_vreg(s, v);
+      for (unsigned j = 0; j < DIV_ROUND_UP(r->size, S2_LANES); j++) {
+         unsigned key = s->vreg_key_base[v] + j;
+         const struct s2_live_touch *t = &L->touches[L->first_touch[key]];
+         unsigned nt = L->n_touch[key], weight = 0;
+         if (r->pfirst[j] < 0 || !nt)
+            continue;
+         for (unsigned k = 0; k < nt; k++)
+            weight += s2_spill_weight(t[k].depth);
+         /* the longest gap between two touches (or the last touch and the
+          * interval's end) over an instruction past the budget */
+         unsigned gap = 0;
+         for (unsigned k = 0; k < nt; k++) {
+            unsigned from = t[k].ip;
+            unsigned to = k + 1 < nt ? t[k + 1].ip : (unsigned)r->plast[j] + 1;
+            bool over = false;
+            for (unsigned ip = from + 1; ip < to && !over; ip++)
+               over = live[ip] > budget_pairs;
+            if (over)
+               gap = MAX2(gap, to - from);
+         }
+         if (!gap)
+            continue;
+         uint64_t score = (uint64_t)gap * S2_SPILL_SCORE_SCALE / weight;
+         if (!found || score > best) {
+            best = score;
+            *pv = v;
+            *ppair = j;
+            found = true;
+         }
+      }
+   }
+   return found;
+}
+
+/*
+ * Spill pairs, one at a time, until the allocator places the program within
+ * its budget. The spill code goes in after scheduling, so the words a program
+ * that fits gets are never touched. Fails (and leaves the rest to
+ * s2_allocate()'s messages) when nothing more can be spilled.
+ */
+static unsigned s2_pixel_pa_regs(struct s2_ctx *s);
+
+/*
+ * With a slot key (sgx_compile_options.spill_key_*), the program's first words make this
+ * instance's base: the spill pair's base = sa base | (key x slot bytes), the key's parts
+ * shifted and ORed (the pair's offset register a temporary). The scratch is aligned to its
+ * size, so the OR is the add.
+ */
+static void
+s2_spill_prologue(struct s2_ctx *s)
+{
+   const struct sgx_compile_options *o = s->c->opts;
+   unsigned bytes = util_next_power_of_two(MAX2(s->n_spill_slots * S2_SPILL_SLOT_DWORDS * S2_SPILL_DWORD_BYTES,
+                                                S2_SPILL_LOCAL_SLOT_MIN_BYTES));
+   unsigned slot_shift = util_logbase2(bytes);
+   struct list_head *at = &s->ins;
+   struct s2_ref base = s2_ref(S2_SPILL, S2_SPILL_BASE_REG), tmp = s2_ref(S2_SPILL, S2_SPILL_OFFSET_REG);
+   /* `l` mode: the region key 4 x g45 + g17 (usse2-isa.md, "The per-instance scratch
+    * slot"), each region S2_SPILL_LOCAL_REGION_SLOTS slots; else the options' key */
+   static const uint8_t local_g[] = {S2_G_SLOT_HIGH, S2_G_PIPE}, local_shift[] = {S2_SPILL_LOCAL_HIGH_SHIFT, 0};
+   const uint8_t *key_g = s->spill_local ? local_g : o->spill_key_g;
+   const uint8_t *key_shift = s->spill_local ? local_shift : o->spill_key_shift;
+   unsigned n_key = s->spill_local ? ARRAY_SIZE(local_g) : o->n_spill_key;
+
+   s->spill_slot_bytes = bytes;
+   if (s->spill_local) {
+      slot_shift += util_logbase2(S2_SPILL_LOCAL_REGION_SLOTS);
+      list_for_each_entry(struct s2_ins, i, &s->ins, link)
+         if (i->spill_packed)
+            i->in.imm |= bytes << S2_SPILL_LOCAL_SLOT_SHIFT;
+   }
+   for (unsigned k = 0; k <= n_key; k++) {
+      bool last = k == n_key;
+      struct s2_ins *i = s2_new_ins(s, last || k ? SGX2_ISA_OPC_OR : SGX2_ISA_OPC_SHL);
+
+      if (!last && key_shift[k] + slot_shift >= S2_WORD_BITS) {
+         sgx_fail(s->c, "USSE2: the spill key's part %u shifted past 32 bits", k);
+         return;
+      }
+      if (!last && k) { /* tmp = g << shift, then base |= tmp */
+         struct s2_ins *sh = s2_new_ins(s, SGX2_ISA_OPC_SHL);
+         sh->dst = tmp;
+         sh->src[1] = s2_ref(S2_G, key_g[k]);
+         sh->src[2] = s2_ref(S2_IMM, key_shift[k] + slot_shift);
+         list_add(&sh->link, at);
+         at = &sh->link;
+      }
+      i->dst = base;
+      if (last) {
+         i->src[1] = base;
+         i->src[2] = s2_ref(S2_SA, s->spill_sa);
+      } else if (k) {
+         i->src[1] = base;
+         i->src[2] = tmp;
+      } else {
+         i->src[1] = s2_ref(S2_G, key_g[k]);
+         i->src[2] = s2_ref(S2_IMM, key_shift[k] + slot_shift);
+      }
+      list_add(&i->link, at);
+      at = &i->link;
+   }
+}
+
+static void s2_spill_loop(struct s2_ctx *s, unsigned budget);
+static unsigned s2_sa_past_used(struct s2_ctx *s);
+
+static void
+s2_spill(struct s2_ctx *s, unsigned budget)
+{
+   if (!s->spill_sa) {
+      /* (sec_sa: past the program's own values, which may reach sa10) */
+      unsigned reg = s->c->sec_sa ? MAX2(S2_SA_FIRST_UNIFORM_REG + s->n_uniforms++, s2_sa_past_used(s))
+                                  : S2_SA_FIRST_UNIFORM_REG + s->n_uniforms++;
+      if (reg > S2_SA_LAST_REG) {
+         sgx_fail(s->c, "USSE2: no sa register left for the scratch base");
+         return;
+      }
+      s->spill_sa = reg;
+   }
+   if (s->c->stage == MESA_SHADER_FRAGMENT) {
+      /* the stock `l` form (sgx2-spilling.md, "Sixth round": 18/18 on the tablet); a key in
+       * the options is the `a`-mode debug form (SGX_SPILL_MODE=a) */
+      s->spill_keyed = true;
+      s->spill_local = !s->c->opts->n_spill_key;
+      /* the spill pair (the base and the offset) takes two of the window's temporaries */
+      budget = MIN2(budget, s2_window_budget(s));
+      /* SGX_SPILL_MAX_TEMPS (an A/B knob): fewer temporaries, the pair included */
+      if (s->c->opts->spill_max_temps)
+         budget = MIN2(budget, s->c->opts->spill_max_temps > S2_SPILL_PAIR_REGS
+                                  ? s->c->opts->spill_max_temps - S2_SPILL_PAIR_REGS : 0);
+   }
+   s2_spill_loop(s, budget);
+   if (s->spill_keyed && s->n_spill_slots && !s->c->failed) {
+      s2_spill_prologue(s);
+      s2_liveness(s);
+   }
+}
+
+static void
+s2_spill_loop(struct s2_ctx *s, unsigned budget)
+{
+   for (;;) {
+      s2_liveness(s);
+      unsigned top = s2_place(s, false);
+      if (top != S2_NO_PLACEMENT && top <= budget)
+         return;
+      if (s->n_spill_slots == S2_SPILL_SLOTS_MAX)
+         return;
+      struct s2_live L;
+      s2_live_build(s, &L);
+      unsigned *gs = ralloc_array(s->c, unsigned, MAX2(L.n_ins, 1));
+      unsigned *ge = ralloc_array(s->c, unsigned, MAX2(L.n_ins, 1));
+      s2_spill_groups(&L, gs, ge);
+      unsigned v, pair;
+      if (!s2_spill_pick(s, &L, budget / S2_LANES, &v, &pair))
+         return;
+      s2_spill_pair(s, &L, gs, ge, v, pair);
+   }
+}
+
+/* ------------------------------------------------------------------------
+ * liveness checks on hand-built programs (sgx2_compile_test's liveness_*) */
+
+struct s2_selftest {
+   char *msg;
+   size_t n;
+   unsigned failed;
+};
+
+static void
+s2_selftest_check(struct s2_selftest *t, bool ok, const char *what, unsigned got, unsigned want)
+{
+   if (ok)
+      return;
+   if (!t->failed++)
+      snprintf(t->msg, t->n, "%s: %u, expected %u", what, got, want);
+}
+
+#define S2_SELFTEST_EQ(t, got, want, what) \
+   s2_selftest_check((t), (unsigned)(got) == (unsigned)(want), (what), (got), (want))
+
+static struct s2_ins *
+s2_selftest_op(struct s2_ctx *s, struct s2_ref d, struct s2_ref a, struct s2_ref b)
+{
+   struct s2_ins *i = s2_add(s, SGX2_ISA_OPC_FADD);
+   i->dst = d;
+   i->src[1] = a;
+   i->src[2] = b;
+   return i;
+}
+
+static struct s2_ctx *
+s2_selftest_ctx(void *mem)
+{
+   struct sgx_ctx *c = rzalloc(mem, struct sgx_ctx);
+   struct s2_ctx *s = rzalloc(mem, struct s2_ctx);
+   c->stage = MESA_SHADER_FRAGMENT;
+   s->c = c;
+   util_dynarray_init(&s->vregs, c);
+   list_inithead(&s->ins);
+   return s;
+}
+
+unsigned
+sgx2_liveness_selftest(char *msg, size_t n)
+{
+   struct s2_selftest t = {.msg = msg, .n = n};
+   void *mem = ralloc_context(NULL);
+   struct s2_live L;
+   const struct s2_ref none = {0}, out = s2_ref(S2_O, 0);
+
+   if (n)
+      msg[0] = '\0';
+
+   /* straight code: a = 1; b = 2; c = a + b; o0 = c + c */
+   {
+      struct s2_ctx *s = s2_selftest_ctx(mem);
+      unsigned a = s2_new_vreg(s, 1), b = s2_new_vreg(s, 1), c = s2_new_vreg(s, 1);
+      s2_selftest_op(s, s2_vref(a, 0), none, none);
+      s2_selftest_op(s, s2_vref(b, 0), none, none);
+      s2_selftest_op(s, s2_vref(c, 0), s2_vref(a, 0), s2_vref(b, 0));
+      s2_selftest_op(s, out, s2_vref(c, 0), s2_vref(c, 0));
+      s2_liveness(s);
+      s2_live_build(s, &L);
+      S2_SELFTEST_EQ(&t, s2_live_last(s, a, 0), 2, "straight: a's last use");
+      S2_SELFTEST_EQ(&t, s2_live_last(s, c, 0), 3, "straight: c's last use");
+      S2_SELFTEST_EQ(&t, s2_live_next_use(&L, s->vreg_key_base[a], 0), 2, "straight: a's next use");
+      S2_SELFTEST_EQ(&t, s2_live_next_use(&L, s->vreg_key_base[a], 2), S2_LIVE_NONE,
+                     "straight: a after its last use");
+      S2_SELFTEST_EQ(&t, L.touches[L.first_touch[s->vreg_key_base[c]]].flags, S2_LIVE_DEF_FLAG,
+                     "straight: c's first touch");
+      S2_SELFTEST_EQ(&t, L.touches[L.first_touch[s->vreg_key_base[c]] + 1].flags,
+                     S2_LIVE_USE_FLAG, "straight: c's read");
+      /* a and b are read for the last time at 2, where c is written: a one-pair float word
+       * reads before it writes, so c takes a's pair (s2_inplace_ok) */
+      S2_SELFTEST_EQ(&t, s2_place(s, false), S2_LANES * 2, "straight: temporaries");
+      /* SGX_COMPILER_DEBUG2=noinplace: c takes a third pair (a register is free after its
+       * last use, not at it) */
+      s->c->debug2 = SGX_DBG2_NO_INPLACE;
+      S2_SELFTEST_EQ(&t, s2_place(s, false), S2_LANES * 3, "straight: temporaries, noinplace");
+      s->c->debug2 = 0;
+   }
+
+   /* one-lane writes: v.x = 1; v.y = 2 (predicated); o0 = v.x + v.y */
+   {
+      struct s2_ctx *s = s2_selftest_ctx(mem);
+      unsigned v = s2_new_vreg(s, S2_LANES);
+      s2_selftest_op(s, s2_vref(v, 0), none, none);
+      s2_selftest_op(s, s2_vref(v, 1), none, none)->in.pred = SGX2_ISA_PRED3_P0;
+      s2_selftest_op(s, out, s2_vref(v, 0), s2_vref(v, 1));
+      s2_liveness(s);
+      s2_live_build(s, &L);
+      unsigned key = s->vreg_key_base[v];
+      S2_SELFTEST_EQ(&t, L.n_touch[key], 3, "lanes: touches of the pair");
+      S2_SELFTEST_EQ(&t, L.touches[L.first_touch[key] + 1].flags,
+                     S2_LIVE_DEF_FLAG | S2_LIVE_PRED_FLAG, "lanes: the predicated write");
+      S2_SELFTEST_EQ(&t, s2_live_next_touch(&L, key, 0), 1, "lanes: the touch after the first");
+   }
+
+   /* a loop: a = 1; loop { o0 = a + a } ; a is carried to the loop's exit */
+   {
+      struct s2_ctx *s = s2_selftest_ctx(mem);
+      unsigned a = s2_new_vreg(s, 1);
+      struct s2_loop l = {.head = s2_new_label(s), .exit = s2_new_label(s)};
+      s->loops[s->n_loops++] = l;
+      s2_selftest_op(s, s2_vref(a, 0), none, none); /* 0 */
+      s2_label(s, l.head);                          /* 1 */
+      s2_selftest_op(s, out, s2_vref(a, 0), s2_vref(a, 0)); /* 2 */
+      s2_br(s, l.head, SGX2_ISA_PRED3_P0);          /* 3 */
+      s2_label(s, l.exit);                          /* 4 */
+      s2_liveness(s);
+      s2_live_build(s, &L);
+      S2_SELFTEST_EQ(&t, s2_live_last(s, a, 0), 4, "loop: a lives to the loop's exit");
+      S2_SELFTEST_EQ(&t, L.depth[0], 0, "loop: depth before the loop");
+      S2_SELFTEST_EQ(&t, L.depth[2], 1, "loop: depth in the loop");
+      S2_SELFTEST_EQ(&t, L.touches[L.first_touch[s->vreg_key_base[a]] + 1].depth, 1,
+                     "loop: the read's depth");
+   }
+
+   /* a loop-carried value with nothing before the loop: loop { o0 = a + a; b = 1; a = b } (tmp
+    * of dEQP's vector_subscript dynamic-loop writes). a is read before the body writes it, so it
+    * holds the last trip's value on the next one: it lives from the head to the exit, and b,
+    * written between, takes another pair */
+   {
+      struct s2_ctx *s = s2_selftest_ctx(mem);
+      unsigned a = s2_new_vreg(s, 1), b = s2_new_vreg(s, 1);
+      struct s2_loop l = {.head = s2_new_label(s), .exit = s2_new_label(s)};
+      s->loops[s->n_loops++] = l;
+      s2_label(s, l.head);                                  /* 0 */
+      s2_selftest_op(s, out, s2_vref(a, 0), s2_vref(a, 0)); /* 1 */
+      s2_selftest_op(s, s2_vref(b, 0), none, none);         /* 2 */
+      s2_selftest_op(s, s2_vref(a, 0), s2_vref(b, 0), none); /* 3 */
+      s2_br(s, l.head, SGX2_ISA_PRED3_P0);                  /* 4 */
+      s2_label(s, l.exit);                                  /* 5 */
+      s2_liveness(s);
+      S2_SELFTEST_EQ(&t, s2_vreg(s, a)->pfirst[0], 0, "carried: a lives from the loop's head");
+      S2_SELFTEST_EQ(&t, s2_live_last(s, a, 0), 5, "carried: a lives to the loop's exit");
+      S2_SELFTEST_EQ(&t, s2_vreg(s, b)->plast[0], 3, "carried: b ends at its read");
+   }
+
+   /* a group: an internal register's writer and its readers stay together */
+   {
+      struct s2_ctx *s = s2_selftest_ctx(mem);
+      unsigned a = s2_new_vreg(s, S2_LANES), d = s2_new_vreg(s, S2_LANES);
+      s2_selftest_op(s, s2_vref(a, 0), none, none);                 /* 0 */
+      s2_selftest_op(s, s2_ref(S2_I, 0), s2_vref(a, 0), none);      /* 1 */
+      s2_selftest_op(s, s2_vref(d, 0), s2_ref(S2_I, 0), none);      /* 2 */
+      s2_selftest_op(s, s2_vref(d, 1), s2_ref(S2_I, 0), none);      /* 3 */
+      s2_selftest_op(s, out, s2_vref(d, 0), s2_vref(d, 1));         /* 4 */
+      s2_liveness(s);
+      s2_live_build(s, &L);
+      unsigned gs[5], ge[5];
+      s2_spill_groups(&L, gs, ge);
+      S2_SELFTEST_EQ(&t, gs[3], 1, "group: start of the internal register's run");
+      S2_SELFTEST_EQ(&t, ge[1], 3, "group: end of the internal register's run");
+      S2_SELFTEST_EQ(&t, ge[4], 4, "group: a word alone");
+   }
+
+   ralloc_free(mem);
+   return t.failed;
 }
 
 /* ------------------------------------------------------------------------
@@ -10386,12 +11472,27 @@ static void
 s2_allocate(struct s2_ctx *s)
 {
    s2_mark_helpers(s);
+   if (s->c->opts->spill) {
+      s2_liveness(s);
+      unsigned need = s2_place(s, false), budget = s2_window_budget(s);
+      if (need == S2_NO_PLACEMENT || need > budget)
+         s2_spill(s, budget);
+      if (s->c->failed)
+         return;
+   }
    s2_liveness(s);
 
    unsigned top = s2_place(s, true);
    if (top == S2_NO_PLACEMENT) {
       sgx_fail(s->c, "USSE2: out of register pairs");
       return;
+   }
+   /* the spill pair: two temporaries past the rest, inside the window. As pa past the
+    * iterated inputs they hung the GPU in tasks with one DOUTI (sgx2-spilling.md,
+    * "Eighth round") */
+   if (s->spill_keyed && s->n_spill_slots) {
+      s->spill_r = ALIGN_POT(top, S2_LANES);
+      top = s->spill_r + S2_SPILL_PAIR_REGS;
    }
    s->n_temps = top;
    if (s->c->stage == MESA_SHADER_VERTEX) {
@@ -10404,7 +11505,7 @@ s2_allocate(struct s2_ctx *s)
                      "window holds at most %u registers, %u of them the pa "
                      "pair (sgx544-a31.md \"The pixel task's register window\")",
                top, s2_pixel_window_regs(s), S2_WINDOW_PA_PAIR_REGS);
-   } else if (s->c->opts->native_integers) {
+   } else if (s->c->opts->native_integers || s->spill_keyed) {
       /* the pa registers sit at the window's top: temporaries plus the
        * iterated inputs must fit the window, not just its temporaries */
       unsigned pa = MAX2(MAX2(s->c->n_pa_inputs, S2_WINDOW_PA_PAIR_REGS),
@@ -10466,6 +11567,11 @@ s2_operand(struct s2_ctx *s, const struct s2_ref *r, struct sgx2_isa_src *o)
    case S2_G:
       o->file = SGX2_ISA_FILE_G;
       o->num = r->n;
+      break;
+   case S2_SPILL:
+      o->file = SGX2_ISA_FILE_R;
+      o->num = s->spill_r + r->n;
+      s->r_used = MAX2(s->r_used, o->num + 1);
       break;
    default:
       /* (constants are legalized into registers during selection) */
@@ -10575,11 +11681,38 @@ static int s2_dump(struct s2_ctx *s, const struct sgx_shader *out);
 /* a pixel task's pa registers, as s2_finish() reports them (sgx_shader.n_pa) */
 static unsigned s2_pixel_pa_regs_used(struct s2_ctx *s);
 
+/* the pa a spilling program of plain iterations is padded to: a second iteration
+ * (spill_pad_one_set) after one set, or SGX_SPILL_MIN_PA's count; else its own */
+static unsigned
+s2_spill_padded_pa(const struct s2_ctx *s)
+{
+   const struct sgx_compile_options *o = s->c->opts;
+   unsigned n = s->c->n_pa_inputs;
+
+   if (!s->spill_keyed || s->n_samples || s->n_dep || !s->c->n_iters)
+      return n;
+   if (o->spill_pad_one_set && s->c->n_iters == 1)
+      n = ALIGN_POT(n, S2_LANES) + S2_SPILL_PAD_SET_REGS;
+   if (o->spill_min_pa)
+      n = MAX2(n, ALIGN_POT(o->spill_min_pa, S2_LANES));
+   return n;
+}
+
+static bool
+s2_spill_pads_pa(const struct s2_ctx *s)
+{
+   return s2_spill_padded_pa(s) > s->c->n_pa_inputs;
+}
+
 static unsigned
 s2_pixel_pa_regs(struct s2_ctx *s)
 {
    unsigned n = s2_pixel_pa_regs_used(s);
 
+   /* (the spill pair is two temporaries, not pa: s2_allocate); a spilling program of one set
+    * gets a dummy second iteration (s2_spill_padded_pa) */
+   if (s2_spill_pads_pa(s))
+      n = MAX2(n, s2_spill_padded_pa(s));
    if (s->kill_pa >= 0)
       n = MAX2(n, (unsigned)s->kill_pa + 1);
    return n;
@@ -10713,6 +11846,678 @@ s2_sample_layout(struct s2_ctx *s)
          }
       }
    }
+   return true;
+}
+
+/* ---- the SGX544 blend epilogue ----------------------------------------- */
+
+/* Which source operand a sopwm product reads its factor from. */
+enum s2_blend_read {
+   S2_BLEND_READ_COLOR,
+   S2_BLEND_READ_TILE,
+   S2_BLEND_READ_CONSTANT,
+};
+
+struct s2_blend_sel {
+   uint8_t sel;
+   bool inv;
+   uint8_t read;
+};
+
+static bool
+s2_blend_factor_constant(uint8_t f)
+{
+   return f == SGX2_BLEND_FACTOR_CONST_COLOR ||
+          f == SGX2_BLEND_FACTOR_ONE_MINUS_CONST_COLOR ||
+          f == SGX2_BLEND_FACTOR_CONST_ALPHA ||
+          f == SGX2_BLEND_FACTOR_ONE_MINUS_CONST_ALPHA;
+}
+
+static bool
+s2_blend_op(uint8_t func, uint8_t *op)
+{
+   switch (func) {
+   case SGX2_BLEND_FUNC_ADD:
+      *op = S2_SOP_OP_ADD;
+      return true;
+   case SGX2_BLEND_FUNC_SUBTRACT:
+   case SGX2_BLEND_FUNC_REVERSE_SUBTRACT:
+      *op = S2_SOP_OP_SUB;
+      return true;
+   case SGX2_BLEND_FUNC_MIN:
+      *op = S2_SOP_OP_MIN;
+      return true;
+   case SGX2_BLEND_FUNC_MAX:
+      *op = S2_SOP_OP_MAX;
+      return true;
+   default:
+      return false;
+   }
+}
+
+/* GL blend factors as sop2's color and alpha selectors. False for the
+ * constant factors (the sopwm path) and unknown values. */
+static bool
+s2_blend_sel_sop2_rgb(uint8_t f, uint8_t *sel, bool *inv)
+{
+   uint8_t s;
+   bool i = false;
+
+   switch (f) {
+   case SGX2_BLEND_FACTOR_ZERO:
+      s = S2_SOP2_C_ZERO;
+      break;
+   case SGX2_BLEND_FACTOR_ONE:
+      s = S2_SOP2_C_ZERO;
+      i = true;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_COLOR:
+      s = S2_SOP2_C_S1;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_SRC_COLOR:
+      s = S2_SOP2_C_S1;
+      i = true;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_ALPHA:
+      s = S2_SOP2_C_S1A;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA:
+      s = S2_SOP2_C_S1A;
+      i = true;
+      break;
+   case SGX2_BLEND_FACTOR_DST_COLOR:
+      s = S2_SOP2_C_S2;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_DST_COLOR:
+      s = S2_SOP2_C_S2;
+      i = true;
+      break;
+   case SGX2_BLEND_FACTOR_DST_ALPHA:
+      s = S2_SOP2_C_S2A;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_DST_ALPHA:
+      s = S2_SOP2_C_S2A;
+      i = true;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_ALPHA_SATURATE:
+      s = S2_SOP2_C_ASAT;
+      break;
+   default:
+      return false;
+   }
+   *sel = s;
+   *inv = i;
+   return true;
+}
+
+static bool
+s2_blend_sel_sop2_alpha(uint8_t f, uint8_t *sel, bool *inv)
+{
+   uint8_t s;
+   bool i = false;
+
+   switch (f) {
+   case SGX2_BLEND_FACTOR_ZERO:
+      s = S2_SOP2_A_ZERO;
+      break;
+   case SGX2_BLEND_FACTOR_ONE:
+      s = S2_SOP2_A_ZERO;
+      i = true;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_COLOR:
+   case SGX2_BLEND_FACTOR_SRC_ALPHA:
+      s = S2_SOP2_A_S1A;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_SRC_COLOR:
+   case SGX2_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA:
+      s = S2_SOP2_A_S1A;
+      i = true;
+      break;
+   case SGX2_BLEND_FACTOR_DST_COLOR:
+   case SGX2_BLEND_FACTOR_DST_ALPHA:
+      s = S2_SOP2_A_S2A;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_DST_COLOR:
+   case SGX2_BLEND_FACTOR_ONE_MINUS_DST_ALPHA:
+      s = S2_SOP2_A_S2A;
+      i = true;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_ALPHA_SATURATE:
+      /* its alpha factor is 1 */
+      s = S2_SOP2_A_ZERO;
+      i = true;
+      break;
+   default:
+      return false;
+   }
+   *sel = s;
+   *inv = i;
+   return true;
+}
+
+/* The selectors with the two sources traded (sop2 o0, o0, pa0). asat
+ * cannot be traded: it is always min(s1.a, 1 - s2.a). */
+static bool
+s2_blend_swap_sop2_rgb(uint8_t *sel)
+{
+   switch (*sel) {
+   case S2_SOP2_C_ZERO:
+      return true;
+   case S2_SOP2_C_S1:
+      *sel = S2_SOP2_C_S2;
+      return true;
+   case S2_SOP2_C_S2:
+      *sel = S2_SOP2_C_S1;
+      return true;
+   case S2_SOP2_C_S1A:
+      *sel = S2_SOP2_C_S2A;
+      return true;
+   case S2_SOP2_C_S2A:
+      *sel = S2_SOP2_C_S1A;
+      return true;
+   default:
+      return false;
+   }
+}
+
+static bool
+s2_blend_swap_sop2_alpha(uint8_t *sel)
+{
+   switch (*sel) {
+   case S2_SOP2_A_ZERO:
+      return true;
+   case S2_SOP2_A_S1A:
+      *sel = S2_SOP2_A_S2A;
+      return true;
+   case S2_SOP2_A_S2A:
+      *sel = S2_SOP2_A_S1A;
+      return true;
+   default:
+      return false;
+   }
+}
+
+/* A factor of one of the sopwm products: the selector, its complement,
+ * and which operand carries the factor (the program's color in pa0, the
+ * tile in o0, or the blend color in the constant register). */
+static bool
+s2_blend_sel_sopwm_rgb(uint8_t f, bool dst_side, struct s2_blend_sel *o)
+{
+   uint8_t s, read;
+   bool i = false;
+
+   switch (f) {
+   case SGX2_BLEND_FACTOR_ZERO:
+      s = S2_SOPWM_ZERO;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_ONE:
+      s = S2_SOPWM_ZERO;
+      i = true;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_COLOR:
+      s = S2_SOPWM_S1;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_SRC_COLOR:
+      s = S2_SOPWM_S1;
+      i = true;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_ALPHA:
+      s = S2_SOPWM_S1A;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA:
+      s = S2_SOPWM_S1A;
+      i = true;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_DST_COLOR:
+      s = S2_SOPWM_S2;
+      read = S2_BLEND_READ_TILE;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_DST_COLOR:
+      s = S2_SOPWM_S2;
+      i = true;
+      read = S2_BLEND_READ_TILE;
+      break;
+   case SGX2_BLEND_FACTOR_DST_ALPHA:
+      s = S2_SOPWM_S2A;
+      read = S2_BLEND_READ_TILE;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_DST_ALPHA:
+      s = S2_SOPWM_S2A;
+      i = true;
+      read = S2_BLEND_READ_TILE;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_ALPHA_SATURATE:
+      /* asat is min(s1.a, 1 - s2.a): s1 is pa0 and s2 o0, so the side
+       * names which operand slot carries the other source */
+      s = S2_SOPWM_ASAT;
+      read = dst_side ? S2_BLEND_READ_COLOR : S2_BLEND_READ_TILE;
+      break;
+   case SGX2_BLEND_FACTOR_CONST_COLOR:
+      s = dst_side ? S2_SOPWM_S1 : S2_SOPWM_S2;
+      read = S2_BLEND_READ_CONSTANT;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_CONST_COLOR:
+      s = dst_side ? S2_SOPWM_S1 : S2_SOPWM_S2;
+      i = true;
+      read = S2_BLEND_READ_CONSTANT;
+      break;
+   case SGX2_BLEND_FACTOR_CONST_ALPHA:
+      s = dst_side ? S2_SOPWM_S1A : S2_SOPWM_S2A;
+      read = S2_BLEND_READ_CONSTANT;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_CONST_ALPHA:
+      s = dst_side ? S2_SOPWM_S1A : S2_SOPWM_S2A;
+      i = true;
+      read = S2_BLEND_READ_CONSTANT;
+      break;
+   default:
+      return false;
+   }
+   *o = (struct s2_blend_sel){.sel = s, .inv = i, .read = read};
+   return true;
+}
+
+static bool
+s2_blend_sel_sopwm_alpha(uint8_t f, bool dst_side, struct s2_blend_sel *o)
+{
+   uint8_t s, read;
+   bool i = false;
+
+   switch (f) {
+   case SGX2_BLEND_FACTOR_ZERO:
+      s = S2_SOPWM_ZERO;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_ONE:
+      s = S2_SOPWM_ZERO;
+      i = true;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_COLOR:
+   case SGX2_BLEND_FACTOR_SRC_ALPHA:
+      s = S2_SOPWM_S1A;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_SRC_COLOR:
+   case SGX2_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA:
+      s = S2_SOPWM_S1A;
+      i = true;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_DST_COLOR:
+   case SGX2_BLEND_FACTOR_DST_ALPHA:
+      s = S2_SOPWM_S2A;
+      read = S2_BLEND_READ_TILE;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_DST_COLOR:
+   case SGX2_BLEND_FACTOR_ONE_MINUS_DST_ALPHA:
+      s = S2_SOPWM_S2A;
+      i = true;
+      read = S2_BLEND_READ_TILE;
+      break;
+   case SGX2_BLEND_FACTOR_SRC_ALPHA_SATURATE:
+      s = S2_SOPWM_ZERO;
+      i = true;
+      read = S2_BLEND_READ_COLOR;
+      break;
+   case SGX2_BLEND_FACTOR_CONST_COLOR:
+   case SGX2_BLEND_FACTOR_CONST_ALPHA:
+      s = dst_side ? S2_SOPWM_S1A : S2_SOPWM_S2A;
+      read = S2_BLEND_READ_CONSTANT;
+      break;
+   case SGX2_BLEND_FACTOR_ONE_MINUS_CONST_COLOR:
+   case SGX2_BLEND_FACTOR_ONE_MINUS_CONST_ALPHA:
+      s = dst_side ? S2_SOPWM_S1A : S2_SOPWM_S2A;
+      i = true;
+      read = S2_BLEND_READ_CONSTANT;
+      break;
+   default:
+      return false;
+   }
+   *o = (struct s2_blend_sel){.sel = s, .inv = i, .read = read};
+   return true;
+}
+
+static struct sgx2_isa_src
+s2_blend_operand(uint8_t read)
+{
+   struct sgx2_isa_src o = {0};
+
+   switch (read) {
+   case S2_BLEND_READ_COLOR:
+      o.file = SGX2_ISA_FILE_PA;
+      o.num = S2_BLEND_COLOR_PA;
+      break;
+   case S2_BLEND_READ_TILE:
+      o.file = SGX2_ISA_FILE_O;
+      o.num = S2_COLOR_O_REG;
+      break;
+   case S2_BLEND_READ_CONSTANT:
+      o.file = SGX2_ISA_FILE_R;
+      o.num = S2_BLEND_CONST_REG;
+      break;
+   }
+   return o;
+}
+
+/* one sopwm product into a temporary: (src1 * c1) + (src2 * c2), with the
+ * factor in c1 or c2 and the other selector zero */
+static void
+s2_blend_sopwm(struct util_dynarray *code, uint8_t dst_reg,
+               struct sgx2_isa_src src1, struct sgx2_isa_src src2,
+               bool use_c1, uint8_t sel, bool inv, uint8_t mask)
+{
+   struct sgx2_isa_instr in = {.opc = SGX2_ISA_OPC_SOPWM};
+
+   in.skipinv = true;
+   in.dst.file = SGX2_ISA_FILE_R;
+   in.dst.num = dst_reg;
+   in.src[1] = src1;
+   in.src[2] = src2;
+   if (use_c1) {
+      in.c1 = sel;
+      in.c1c = inv;
+      in.c2 = S2_SOPWM_ZERO;
+   } else {
+      in.c1 = S2_SOPWM_ZERO;
+      in.c2 = sel;
+      in.c2c = inv;
+   }
+   in.cop = S2_SOP_OP_ADD;
+   in.aop = S2_SOP_OP_ADD;
+   in.mask = mask;
+   util_dynarray_append_typed(code, uint64_t,
+                              sgx2_isa_encode(&in, SGX2_ISA_CORE_SGX544));
+}
+
+/* the epilogue's sop2 into out, ending the program if that is o0 */
+static void
+s2_blend_sop2(struct util_dynarray *code, struct sgx2_isa_src out, struct sgx2_isa_src src1,
+              struct sgx2_isa_src src2, uint8_t c1, bool c1i, uint8_t c2,
+              bool c2i, uint8_t a1, bool a1i, uint8_t a2, bool a2i,
+              uint8_t cop, uint8_t aop)
+{
+   struct sgx2_isa_instr in = {.opc = SGX2_ISA_OPC_SOP2};
+
+   in.skipinv = true;
+   in.end_guess = out.file == SGX2_ISA_FILE_O;
+   in.dst.file = out.file;
+   in.dst.num = out.num;
+   in.src[1] = src1;
+   in.src[2] = src2;
+   in.c1 = c1;
+   in.c1c = c1i;
+   in.c2 = c2;
+   in.c2c = c2i;
+   in.a1 = a1;
+   in.a1c = a1i;
+   in.a2 = a2;
+   in.a2c = a2i;
+   in.cop = cop;
+   in.aop = aop;
+   util_dynarray_append_typed(code, uint64_t,
+                              sgx2_isa_encode(&in, SGX2_ISA_CORE_SGX544));
+}
+
+/* a logic op's two operands and result, as bit patterns over (source, destination): the op's number
+ * (enum pipe_logicop's) is its own truth table, COPY the source's 1100 and NOOP
+ * the destination's 1010 */
+struct s2_logicop {
+   uint8_t opc;       /* enum sgx2_isa_opc: and, or or xor */
+   bool inv_b;        /* the second operand inverted */
+   bool tile_first;   /* the tile is the first operand, the color the second */
+   bool same;         /* both operands are the first one */
+   bool invert;       /* the result inverted, by a second instruction */
+};
+#define S2_LOGICOP_COUNT 16u
+/* the packed color's bytes, B to A (SGX2_BLEND_KEEP_*_FLAG's order) */
+#define S2_LOGICOP_BYTES     4u
+#define S2_LOGICOP_BYTE_BITS 8u
+#define S2_LOGICOP_BYTE_MASK 0xffu
+static const struct s2_logicop s2_logicops[S2_LOGICOP_COUNT] = {
+   {.opc = SGX2_ISA_OPC_XOR, .same = true},                         /* CLEAR */
+   {.opc = SGX2_ISA_OPC_OR, .invert = true},                        /* NOR */
+   {.opc = SGX2_ISA_OPC_AND, .inv_b = true, .tile_first = true},    /* AND_INVERTED */
+   {.opc = SGX2_ISA_OPC_OR, .same = true, .invert = true},          /* COPY_INVERTED */
+   {.opc = SGX2_ISA_OPC_AND, .inv_b = true},                        /* AND_REVERSE */
+   {.opc = SGX2_ISA_OPC_OR, .tile_first = true, .same = true, .invert = true}, /* INVERT */
+   {.opc = SGX2_ISA_OPC_XOR},                                       /* XOR */
+   {.opc = SGX2_ISA_OPC_AND, .invert = true},                       /* NAND */
+   {.opc = SGX2_ISA_OPC_AND},                                       /* AND */
+   {.opc = SGX2_ISA_OPC_XOR, .inv_b = true},                        /* EQUIV */
+   {.opc = SGX2_ISA_OPC_OR, .tile_first = true, .same = true},      /* NOOP */
+   {.opc = SGX2_ISA_OPC_OR, .inv_b = true, .tile_first = true},     /* OR_INVERTED */
+   {.opc = SGX2_ISA_OPC_OR, .same = true},                          /* COPY */
+   {.opc = SGX2_ISA_OPC_OR, .inv_b = true},                         /* OR_REVERSE */
+   {.opc = SGX2_ISA_OPC_OR},                                        /* OR */
+   {.opc = SGX2_ISA_OPC_XOR, .inv_b = true, .same = true},          /* SET */
+};
+
+/* one bitwise instruction of the epilogue: dst = a OP b, or a OP ~b */
+static void
+s2_blend_bitwise(struct util_dynarray *code, enum sgx2_isa_opc opc, bool inv_b,
+                 struct sgx2_isa_src dst, struct sgx2_isa_src a, struct sgx2_isa_src b, bool end)
+{
+   struct sgx2_isa_instr in = {.opc = opc};
+
+   in.skipinv = true;
+   in.inv = inv_b;
+   in.end_guess = end;
+   in.dst.file = dst.file;
+   in.dst.num = dst.num;
+   in.src[1] = a;
+   in.src[2] = b;
+   util_dynarray_append_typed(code, uint64_t, sgx2_isa_encode(&in, SGX2_ISA_CORE_SGX544));
+}
+
+/* glLogicOp: the packed color in pa0 and the tile's in o0 combined bit by bit into o0, the bytes a
+ * color mask keeps (keep) left as the tile has them */
+static bool
+s2_emit_logicop(struct s2_ctx *s, struct util_dynarray *code, unsigned op, uint8_t keep,
+                struct sgx2_isa_src to)
+{
+   const struct sgx2_isa_src color = {.file = SGX2_ISA_FILE_PA, .num = S2_BLEND_COLOR_PA};
+   const struct sgx2_isa_src tile = {.file = SGX2_ISA_FILE_O, .num = S2_COLOR_O_REG};
+   const struct sgx2_isa_src result = {.file = SGX2_ISA_FILE_R, .num = S2_BLEND_SRC_PRODUCT_REG};
+   const struct sgx2_isa_src mask = {.file = SGX2_ISA_FILE_R, .num = S2_BLEND_DST_PRODUCT_REG};
+   const struct sgx2_isa_src zero = {.file = SGX2_ISA_FILE_IMM, .num = 0};
+
+   if (op >= S2_LOGICOP_COUNT) {
+      sgx_fail(s->c, "USSE2: logic op %u is not supported", op);
+      return false;
+   }
+   const struct s2_logicop *l = &s2_logicops[op];
+   const struct sgx2_isa_src a = l->tile_first ? tile : color;
+   const struct sgx2_isa_src b = l->same ? a : l->tile_first ? color : tile;
+   const struct sgx2_isa_src out = keep ? result : to;
+   const bool end = to.file == SGX2_ISA_FILE_O;
+
+   if (keep || l->invert)
+      s->n_temps = MAX2(s->n_temps, S2_BLEND_PRODUCT_TEMPS);
+   s2_blend_bitwise(code, l->opc, l->inv_b, l->invert ? result : out, a, b,
+                    end && !keep && !l->invert);
+   /* (not is xor.inv with 0: s2_invert) */
+   if (l->invert)
+      s2_blend_bitwise(code, SGX2_ISA_OPC_XOR, true, out, result, zero, end && !keep);
+   if (!keep)
+      return true;
+   struct sgx2_isa_instr in = {.opc = SGX2_ISA_OPC_LIMM};
+
+   in.skipinv = true;
+   in.dst.file = mask.file;
+   in.dst.num = mask.num;
+   for (unsigned k = 0; k < S2_LOGICOP_BYTES; k++)
+      if (!(keep >> k & 1))
+         in.imm |= S2_LOGICOP_BYTE_MASK << (k * S2_LOGICOP_BYTE_BITS);
+   util_dynarray_append_typed(code, uint64_t, sgx2_isa_encode(&in, SGX2_ISA_CORE_SGX544));
+   s2_blend_bitwise(code, SGX2_ISA_OPC_AND, false, result, result, mask, false);
+   s2_blend_bitwise(code, SGX2_ISA_OPC_AND, true, mask, tile, mask, false);
+   s2_blend_bitwise(code, SGX2_ISA_OPC_OR, false, to, result, mask, end);
+   return true;
+}
+
+/* Append the blend epilogue to the pixel program: the program's color is
+ * in pa0 and the tile's in o0, and the epilogue ends in out: o0, the program's
+ * end, or a pa. */
+static bool
+s2_emit_blend_into(struct s2_ctx *s, struct util_dynarray *code, struct sgx2_isa_src out)
+{
+   struct sgx2_blend b = s->c->opts->blend;
+
+   if (b.logicop)
+      return s2_emit_logicop(s, code, b.logicop - SGX2_LOGICOP_BIAS, b.keep, out);
+   if (b.rgb_func >= SGX2_BLEND_FUNC_COUNT ||
+       b.alpha_func >= SGX2_BLEND_FUNC_COUNT ||
+       b.rgb_src >= SGX2_BLEND_FACTOR_MAX ||
+       b.rgb_dst >= SGX2_BLEND_FACTOR_MAX ||
+       b.alpha_src >= SGX2_BLEND_FACTOR_MAX ||
+       b.alpha_dst >= SGX2_BLEND_FACTOR_MAX) {
+      sgx_fail(s->c, "USSE2: blend function/factor %u/%u/%u/%u/%u/%u is not supported",
+               b.rgb_func, b.alpha_func, b.rgb_src, b.rgb_dst, b.alpha_src, b.alpha_dst);
+      return false;
+   }
+   /* MIN and MAX ignore the factors */
+   if (b.rgb_func == SGX2_BLEND_FUNC_MIN || b.rgb_func == SGX2_BLEND_FUNC_MAX)
+      b.rgb_src = b.rgb_dst = SGX2_BLEND_FACTOR_ONE;
+   if (b.alpha_func == SGX2_BLEND_FUNC_MIN || b.alpha_func == SGX2_BLEND_FUNC_MAX)
+      b.alpha_src = b.alpha_dst = SGX2_BLEND_FACTOR_ONE;
+
+   uint8_t cop, aop;
+
+   if (!s2_blend_op(b.rgb_func, &cop) || !s2_blend_op(b.alpha_func, &aop)) {
+      sgx_fail(s->c, "USSE2: blend function %u/%u is not supported",
+               b.rgb_func, b.alpha_func);
+      return false;
+   }
+
+   bool constant = s2_blend_factor_constant(b.rgb_src) ||
+                   s2_blend_factor_constant(b.rgb_dst) ||
+                   s2_blend_factor_constant(b.alpha_src) ||
+                   s2_blend_factor_constant(b.alpha_dst);
+   bool rgb_rev = b.rgb_func == SGX2_BLEND_FUNC_REVERSE_SUBTRACT;
+   bool alpha_rev = b.alpha_func == SGX2_BLEND_FUNC_REVERSE_SUBTRACT;
+   bool rgb_sub = b.rgb_func == SGX2_BLEND_FUNC_SUBTRACT;
+   bool alpha_sub = b.alpha_func == SGX2_BLEND_FUNC_SUBTRACT;
+   bool swap = rgb_rev || alpha_rev;
+   /* a color mask merges the tile into the products (below), so it takes the product form */
+   bool single = !b.keep && !constant && !((rgb_rev && alpha_sub) || (alpha_rev && rgb_sub));
+   uint8_t c1 = 0, c2 = 0, a1 = 0, a2 = 0;
+   bool c1i = false, c2i = false, a1i = false, a2i = false;
+
+   if (single &&
+       (!s2_blend_sel_sop2_rgb(b.rgb_src, &c1, &c1i) ||
+        !s2_blend_sel_sop2_rgb(b.rgb_dst, &c2, &c2i) ||
+        !s2_blend_sel_sop2_alpha(b.alpha_src, &a1, &a1i) ||
+        !s2_blend_sel_sop2_alpha(b.alpha_dst, &a2, &a2i)))
+      single = false;
+   if (single && swap &&
+       (!s2_blend_swap_sop2_rgb(&c1) || !s2_blend_swap_sop2_rgb(&c2) ||
+        !s2_blend_swap_sop2_alpha(&a1) || !s2_blend_swap_sop2_alpha(&a2)))
+      single = false;
+   /* sop2 is (s1 * c1) op (s2 * c2): with the tile in s1 and the color in s2 the destination
+    * factor goes with c1 and the source factor with c2, not only the selectors renamed. With
+    * them left in place a reverse subtract was tile * f(src) - color * f(dst), right only when
+    * the two factors are the same (the 90 dEQP blend.equation_src_func_dst_func
+    * reverse_subtract cases of two different non-constant factors failed) */
+   if (single && swap) {
+      SWAP(c1, c2);
+      SWAP(c1i, c2i);
+      SWAP(a1, a2);
+      SWAP(a1i, a2i);
+   }
+
+   if (single) {
+      struct sgx2_isa_src s1 = {0}, s2 = {0};
+
+      if (swap) {
+         s1.file = SGX2_ISA_FILE_O;
+         s1.num = S2_COLOR_O_REG;
+         s2.file = SGX2_ISA_FILE_PA;
+         s2.num = S2_BLEND_COLOR_PA;
+      } else {
+         s1.file = SGX2_ISA_FILE_PA;
+         s1.num = S2_BLEND_COLOR_PA;
+         s2.file = SGX2_ISA_FILE_O;
+         s2.num = S2_COLOR_O_REG;
+      }
+      s2_blend_sop2(code, out, s1, s2, c1, c1i, c2, c2i, a1, a1i, a2, a2i, cop, aop);
+      return true;
+   }
+
+   /* The product form: a constant factor, a mixed subtract/reverse, or a
+    * reverse subtract with asat. The final sop2's operand order is set by
+    * the color equation; the alpha products trade registers (atrade) when
+    * the alpha equation subtracts the other way. */
+   bool pswap = rgb_rev;
+   bool atrade = (pswap && alpha_sub) || (!pswap && alpha_rev);
+   struct s2_blend_sel fs, fd, fsa, fda;
+
+   if (!s2_blend_sel_sopwm_rgb(b.rgb_src, false, &fs) ||
+       !s2_blend_sel_sopwm_rgb(b.rgb_dst, true, &fd) ||
+       !s2_blend_sel_sopwm_alpha(b.alpha_src, false, &fsa) ||
+       !s2_blend_sel_sopwm_alpha(b.alpha_dst, true, &fda)) {
+      sgx_fail(s->c, "USSE2: blend factor %u/%u/%u/%u is not supported",
+               b.rgb_src, b.rgb_dst, b.alpha_src, b.alpha_dst);
+      return false;
+   }
+   s->n_temps = MAX2(s->n_temps, constant ? S2_BLEND_CONST_TEMPS : S2_BLEND_PRODUCT_TEMPS);
+   if (constant) {
+      struct sgx2_isa_instr in = {.opc = SGX2_ISA_OPC_LIMM};
+
+      in.skipinv = true;
+      in.dst.file = SGX2_ISA_FILE_R;
+      in.dst.num = S2_BLEND_CONST_REG;
+      in.imm = b.color;
+      util_dynarray_append_typed(code, uint64_t,
+                                 sgx2_isa_encode(&in, SGX2_ISA_CORE_SGX544));
+   }
+   struct sgx2_isa_src color = {.file = SGX2_ISA_FILE_PA, .num = S2_BLEND_COLOR_PA};
+   struct sgx2_isa_src tile = {.file = SGX2_ISA_FILE_O, .num = S2_COLOR_O_REG};
+
+   s2_blend_sopwm(code, S2_BLEND_SRC_PRODUCT_REG, color, s2_blend_operand(fs.read),
+                  true, fs.sel, fs.inv, S2_SOPWM_WMASK_ALL);
+   s2_blend_sopwm(code, S2_BLEND_DST_PRODUCT_REG, s2_blend_operand(fd.read), tile,
+                  false, fd.sel, fd.inv, S2_SOPWM_WMASK_ALL);
+   s2_blend_sopwm(code, atrade ? S2_BLEND_DST_PRODUCT_REG : S2_BLEND_SRC_PRODUCT_REG,
+                  color, s2_blend_operand(fsa.read),
+                  true, fsa.sel, fsa.inv, S2_SOPWM_WMASK_ALPHA);
+   s2_blend_sopwm(code, atrade ? S2_BLEND_SRC_PRODUCT_REG : S2_BLEND_DST_PRODUCT_REG,
+                  s2_blend_operand(fda.read), tile,
+                  false, fda.sel, fda.inv, S2_SOPWM_WMASK_ALPHA);
+   struct sgx2_isa_src s1 = {
+      .file = SGX2_ISA_FILE_R,
+      .num = pswap ? S2_BLEND_DST_PRODUCT_REG : S2_BLEND_SRC_PRODUCT_REG,
+   };
+   struct sgx2_isa_src s2 = {
+      .file = SGX2_ISA_FILE_R,
+      .num = pswap ? S2_BLEND_SRC_PRODUCT_REG : S2_BLEND_DST_PRODUCT_REG,
+   };
+
+   /* A color mask: in the bytes it keeps, the sop2's first operand is the tile and its second
+    * nothing (an add or subtract leaves the tile), or the tile too (a min or max does). A sopwm
+    * of (tile * one) + (tile * zero) is the tile, of zero and zero nothing. */
+   if (b.keep) {
+      bool rgb_minmax = cop == S2_SOP_OP_MIN || cop == S2_SOP_OP_MAX;
+      bool alpha_minmax = aop == S2_SOP_OP_MIN || aop == S2_SOP_OP_MAX;
+      uint8_t tile_too = (rgb_minmax ? b.keep & S2_SOPWM_WMASK_RGB : 0) |
+                         (alpha_minmax ? b.keep & S2_SOPWM_WMASK_ALPHA : 0);
+      uint8_t nothing = b.keep & ~tile_too;
+
+      s2_blend_sopwm(code, s1.num, tile, tile, true, S2_SOPWM_ZERO, true, b.keep);
+      if (tile_too)
+         s2_blend_sopwm(code, s2.num, tile, tile, true, S2_SOPWM_ZERO, true, tile_too);
+      if (nothing)
+         s2_blend_sopwm(code, s2.num, tile, tile, true, S2_SOPWM_ZERO, false, nothing);
+   }
+
+   s2_blend_sop2(code, out, s1, s2, S2_SOP2_C_ZERO, true, S2_SOP2_C_ZERO, true,
+                 S2_SOP2_A_ZERO, true, S2_SOP2_A_ZERO, true, cop, aop);
    return true;
 }
 
@@ -10900,6 +12705,8 @@ s2_kill_sa(struct s2_ctx *s)
 static const char *
 s2_kill_crossing(struct s2_ctx *s, const struct s2_ins *fb)
 {
+   if (s->n_spill_slots)
+      return "it spills";
    s2_liveness(s);
    unsigned nv = util_dynarray_num_elements(&s->vregs, struct s2_vreg);
    for (unsigned v = 0; v < nv; v++) {
@@ -10939,14 +12746,14 @@ s2_late_kill_keep_color(struct s2_ctx *s)
       if (i->feedback)
          fb = i;
       for (unsigned k = 0; fb && i != fb && k < ARRAY_SIZE(i->src); k++)
-         read |= i->src[k].file == S2_PA && i->src[k].n == S2_COLOR_PA;
+         read |= i->src[k].file == S2_PA && i->src[k].n == S2_BLEND_COLOR_PA;
    }
    if (!read)
       return;
    s->kill_pa = s2_pixel_pa_regs(s);
    list_for_each_entry_from (struct s2_ins, i, &fb->link, &s->ins, link)
       for (unsigned k = 0; k < ARRAY_SIZE(i->src); k++)
-         if (i->src[k].file == S2_PA && i->src[k].n == S2_COLOR_PA)
+         if (i->src[k].file == S2_PA && i->src[k].n == S2_BLEND_COLOR_PA)
             i->src[k].n = s->kill_pa;
    s2_copy(s, s2_ref(S2_PA, s->kill_pa), s2_color_pa());
    struct s2_ins *keep = list_last_entry(&s->ins, struct s2_ins, link);
@@ -10982,6 +12789,28 @@ s2_atst8_word(unsigned kill_sa)
    return sgx2_isa_encode(&in, SGX2_ISA_CORE_SGX544);
 }
 
+/* ... and where the discard's mask is set, the tile's color as it was (discard_keeps_tile) */
+static bool
+s2_emit_blend(struct s2_ctx *s, struct util_dynarray *code)
+{
+   const struct sgx2_isa_src tile = {.file = SGX2_ISA_FILE_O, .num = S2_COLOR_O_REG};
+
+   if (!s->tile_mask)
+      return s2_emit_blend_into(s, code, tile);
+   const struct sgx2_isa_src mask = {.file = SGX2_ISA_FILE_PA, .num = s->tile_mask->dst.n};
+   const struct sgx2_isa_src blended = {.file = SGX2_ISA_FILE_PA, .num = s->kill_pa};
+   const struct sgx2_isa_src kept = {.file = SGX2_ISA_FILE_R, .num = S2_BLEND_SRC_PRODUCT_REG};
+   const struct sgx2_isa_src back = {.file = SGX2_ISA_FILE_R, .num = S2_BLEND_DST_PRODUCT_REG};
+
+   if (!s2_emit_blend_into(s, code, blended))
+      return false;
+   s->n_temps = MAX2(s->n_temps, S2_BLEND_PRODUCT_TEMPS);
+   s2_blend_bitwise(code, SGX2_ISA_OPC_AND, true, kept, blended, mask, false);
+   s2_blend_bitwise(code, SGX2_ISA_OPC_AND, false, back, tile, mask, false);
+   s2_blend_bitwise(code, SGX2_ISA_OPC_OR, false, tile, kept, back, true);
+   return true;
+}
+
 static int
 s2_finish(struct s2_ctx *s, struct sgx_shader *out)
 {
@@ -10994,7 +12823,11 @@ s2_finish(struct s2_ctx *s, struct sgx_shader *out)
 
    if (frag && s->n_samples && !s2_sample_layout(s))
       return -1;
-   if (frag && s->late_discard) {
+   if (frag && s->tile_mask) {
+      /* the mask's pa and the blended color's, past the others */
+      s->tile_mask->dst.n = s2_pixel_pa_regs(s);
+      s->kill_pa = s->tile_mask->dst.n + 1;
+   } else if (frag && s->late_discard) {
       s2_late_kill_keep_color(s);
    }
    s2_movi_gaps(s);
@@ -11002,7 +12835,7 @@ s2_finish(struct s2_ctx *s, struct sgx_shader *out)
    /*
     * A pixel program starts with fa440700 (the plan's "Forms the backend
     * needs": program start) and ends on its output instruction: the move to
-    * o0 carries h18. A vertex program
+    * o0 carries h18, or the blend epilogue's last sop2 does. A vertex program
     * is its body alone: the driver puts phas.i (wait 7) before it and the
     * vertex emit, `emit.t1 r0, #0, #0 [end f12 f3_20]`, after it, as for the
     * compiler's own vertex programs (usse2-isa.md "The end of a vertex
@@ -11044,9 +12877,9 @@ s2_finish(struct s2_ctx *s, struct sgx_shader *out)
          at += kill && i->feedback ? 2 : 1;
    }
 
-   /* the move to o0 ends a pixel program: h18 on that word (a discarding program ends on its
-    * closing phas.i instead) */
-   if (frag && s->color_out && !kill)
+   /* the move to o0 ends a non-blended pixel program: h18 on that word (a discarding program
+    * ends on its closing phas.i instead) */
+   if (frag && !c->opts->blend.enable && s->color_out && !kill)
       s->color_out->in.end_guess = true;
 
    uint32_t unlisted_bases = 0;
@@ -11104,10 +12937,14 @@ s2_finish(struct s2_ctx *s, struct sgx_shader *out)
 
    out->tex_base_units &= ~unlisted_bases;
 
-   /* The move to o0 ends the program (h18 on the output instruction); a program with no
+   /* The blend epilogue ends the program when blending is on. Otherwise the
+    * move to o0 ends it (h18 on the output instruction); a program with no
     * color output keeps nop [end]. */
    if (frag) {
-      if (kill) {
+      if (c->opts->blend.enable) {
+         if (!s2_emit_blend(s, &code))
+            return -1;
+      } else if (kill) {
          util_dynarray_append_typed(&code, uint64_t, s2_phas_word(0, 0, S2_KILL_END_WAIT, true));
       } else if (!s->color_out) {
          struct sgx2_isa_instr end = {.opc = SGX2_ISA_OPC_NOP, .end_guess = true};
@@ -11150,6 +12987,10 @@ s2_finish(struct s2_ctx *s, struct sgx_shader *out)
                                  i->in.opc == SGX2_ISA_OPC_FMUL || i->in.opc == SGX2_ISA_OPC_FMIN ||
                                  i->in.opc == SGX2_ISA_OPC_FMAX);
    out->discards = s->discards;
+   out->spill_dwords = s->n_spill_slots * S2_SPILL_SLOT_DWORDS;
+   out->spill_sa = s->n_spill_slots ? s->spill_sa : 0;
+   out->spill_slot_bytes = s->n_spill_slots ? s->spill_slot_bytes : 0;
+   out->spill_form[0] = 0;
    out->uniform_dwords_read = s->uniform_dwords_read;
    out->uniform_folded = s->uniform_folded;
 
@@ -11197,6 +13038,8 @@ s2_finish(struct s2_ctx *s, struct sgx_shader *out)
       };
       out->sa_slots = MAX2(out->sa_slots, slot + 1);
    }
+   if (out->spill_sa)
+      out->sa_slots = MAX2(out->sa_slots, out->spill_sa - c->sa_base + 1);
 
    if (!frag) {
       /* the input mask is the pa registers read, the PA count the last of
@@ -11225,7 +13068,7 @@ s2_finish(struct s2_ctx *s, struct sgx_shader *out)
                       : s->texel_f16 || mode == S2_SMP_F16 ? SGX_TEXEL_F16_REGS : 1;
 
       /* a plain color from a texel is the color's instructions alone: its move to o0, or with
-       * with
+       * blending none (the texel is in pa0, where the blend epilogue reads the color), and with
        * its alpha byte set the or, after the mask's limm unless the mask is a literal the draw's
        * secondary writes to sa (sec_sa). Nothing comes before them */
       if (!s->texel_f16 && !s->texel_u8 && !mixed &&
@@ -11301,7 +13144,59 @@ s2_finish(struct s2_ctx *s, struct sgx_shader *out)
          .flat = it->flat,
       };
    }
+   /* a spilling program's padding (s2_spill_padded_pa): the last set iterated again into it,
+    * a second DOUTI the program never reads */
+   if (s2_spill_pads_pa(s) && out->n_iters < ARRAY_SIZE(out->iters)) {
+      const struct sgx_iter *last = &c->iters[c->n_iters - 1];
+      unsigned regs = out->n_pa - c->n_pa_inputs;
+
+      out->iters[out->n_iters++] = (struct sgx_iter_info){
+         .set = last->set,
+         .comps = MIN2(regs, last->comps),
+         .pa = c->n_pa_inputs,
+         .regs = MIN2(regs, last->comps),
+         .flat = last->flat,
+      };
+   }
+   s2_spill_describe(s, out);
    return s2_dump(s, out);
+}
+
+/* sgx_shader.spill_form: which spill form the program uses, and its first spill word */
+static void
+s2_spill_describe(struct s2_ctx *s, struct sgx_shader *out)
+{
+   const struct sgx_compile_options *o = s->c->opts;
+   char first[S2_SPILL_FORM_TEXT_BYTES] = "none found";
+   int n;
+
+   if (!s->n_spill_slots)
+      return;
+   for (unsigned k = 0; k < out->n_code; k++) {
+      char text[S2_SPILL_FORM_TEXT_BYTES];
+
+      if (sgx2_disasm_one(out->code[k], SGX2_ISA_CORE_SGX544, text, sizeof(text)) &&
+          (!strncmp(text, "st.", 3) || !strncmp(text, "ld.", 3))) {
+         snprintf(first, sizeof(first), "%s", text);
+         break;
+      }
+   }
+   if (s->spill_local)
+      n = snprintf(out->spill_form, sizeof(out->spill_form),
+                   "l-mode, S=%u, regions 8x64*S (4*g45+g17), scratch %u bytes",
+                   s->spill_slot_bytes, S2_SPILL_LOCAL_SCRATCH_SLOTS * s->spill_slot_bytes);
+   else if (s->spill_keyed) {
+      n = snprintf(out->spill_form, sizeof(out->spill_form), "a-mode key");
+      for (unsigned k = 0; k < o->n_spill_key && n > 0 && (size_t)n < sizeof(out->spill_form); k++)
+         n += snprintf(out->spill_form + n, sizeof(out->spill_form) - n, "%sg%u:%u", k ? "," : " ",
+                       o->spill_key_g[k], o->spill_key_shift[k]);
+      if (n > 0 && (size_t)n < sizeof(out->spill_form))
+         n += snprintf(out->spill_form + n, sizeof(out->spill_form) - n, ", %u bytes a key",
+                       s->spill_slot_bytes);
+   } else
+      n = snprintf(out->spill_form, sizeof(out->spill_form), "shared (l-mode, immediate offsets, no key)");
+   if (n > 0 && (size_t)n < sizeof(out->spill_form))
+      snprintf(out->spill_form + n, sizeof(out->spill_form) - n, "; first spill word: %s", first);
 }
 
 static int
@@ -11334,7 +13229,9 @@ s2_iregs_on(struct sgx_ctx *c)
 
 /*
  * SGX_COMPILE_TIMES=1: each compile's time on stderr, the lowering, the selections it made and
- * each of their passes, in microseconds.
+ * each of their passes, in microseconds, then the program's words, temporaries, pa, window and
+ * a hash of its words. (With selections on worker threads a pass's time is the sum of theirs,
+ * the select time the compile's own.)
  */
 enum s2_pass {
    S2_PASS_PLAN,
@@ -11348,6 +13245,8 @@ enum s2_pass {
    S2_PASS_COUNT,
 };
 #define S2_NS_PER_US 1000u
+#define S2_TIMES_FNV_BASIS 0xcbf29ce484222325ull
+#define S2_TIMES_FNV_PRIME 0x100000001b3ull
 
 struct s2_times {
    uint64_t ns[S2_PASS_COUNT];
@@ -11553,12 +13452,17 @@ sgx2_past_fast_window(const struct sgx_shader *a)
    return s2_window_of(a) > s2_fast_window_of(a);
 }
 
+/* (a spill's cost is not in s2_cost: a program that spills less is the better one) */
 bool
 sgx2_better(uint64_t debug2, const struct sgx_shader *a, const struct sgx_shader *b)
 {
+   if (a->spill_dwords != b->spill_dwords)
+      return a->spill_dwords < b->spill_dwords;
    return s2_cost(debug2, a) < s2_cost(debug2, b);
 }
 
+/* the sa register a spilling program's scratch base takes (sec_sa keeps one for it) */
+#define S2_SPILL_SA_WORDS 1u
 
 /* sec_sa: the dependent reads' state quads a program may take, at most: one for each texture unit
  * its reads name, but a read the PDS samples (pds_sample_merge) */
@@ -11607,7 +13511,7 @@ sgx2_any_discard(nir_function_impl *impl)
 
 /*
  * sec_sa: the sa values a pixel program has of its own, which the draw's secondary writes besides
- * the dependent reads' words (room kept for those and a discard's kill words): the
+ * the dependent reads' words (room kept for those, a discard's kill words and a spill base): the
  * hoisted uniform expressions first (sgx2_hoist_uniforms), then the literals the pair classes read
  * from bank 3 (s2_lit), from the sa after the dependent reads' quads.
  */
@@ -11621,7 +13525,8 @@ s2_plan_sec_sa(struct sgx_ctx *c)
       return;
    nir_function_impl *impl = nir_shader_get_entrypoint(c->nir);
    unsigned dep = S2_DEP_TEX_STATE_REGS * s2_dep_quads_bound(c, impl);
-   unsigned reserve = dep + (sgx2_any_discard(impl) ? S2_KILL_SA_WORDS : 0);
+   unsigned reserve = dep + (sgx2_any_discard(impl) ? S2_KILL_SA_WORDS : 0) +
+                      (o->spill ? S2_SPILL_SA_WORDS : 0);
    unsigned budget = reserve < SGX_SEC_SA_MAX ? SGX_SEC_SA_MAX - reserve : 0;
 
    c->sec_sa = true;
@@ -11633,12 +13538,198 @@ s2_plan_sec_sa(struct sgx_ctx *c)
    c->sec_lit_max = budget - c->n_hoist_sa;
 }
 
+/*
+ * A large pixel program's selections on worker threads. Each selection is a compile of its own
+ * from the same NIR and options, and nearly all of a large program's compile is its schedule: a
+ * 2D array filtering program of a thousand words made its four selections one after another,
+ * about 1.5 s each on the tablet. The iregs alternative starts beside the first selection, and
+ * the lean selections the rules may make start beside each other once those two are in, each
+ * with a copy of the context and a log of its own. They are taken in the order and by the rules
+ * the selections were made in before: one the rules skip is waited for and dropped. A selection
+ * reads the context and the NIR and writes only its log, failed and the flags s2_par_take merges
+ * (it never reads them), so the program and its log are the ones made one after another.
+ * SGX_COMPILER_DEBUG2=serialtries: one after another.
+ */
+#define S2_PAR_MIN_NIR_INSTRS 128u /* the iregs selection beside the first from this size */
+#define S2_PAR_MIN_WORDS 256u      /* the lean selections beside each other from this size */
+#define S2_PAR_TRIES_MAX 5u        /* the iregs alternative and the four lean selections */
+/* a worker's stack: the compiling thread's room, not musl's 128 KiB default (address space only
+ * until touched) */
+#define S2_PAR_STACK_BYTES (8u << 20)
+#define S2_PAR_LOG_SLACK_BYTES 4096u /* room past a log taken in, for the next */
+
+struct s2_par_try {
+   bool started;
+   unsigned lean;
+   pthread_t thread;
+   struct sgx_ctx *c; /* the selection's own context: the caller's copied, its log empty */
+   struct sgx_shader in, out;
+   unsigned matters;
+   int ret;
+   bool timed;
+   struct s2_times times;
+};
+
+struct s2_par {
+   unsigned n;
+   struct s2_par_try t[S2_PAR_TRIES_MAX];
+};
+
 /* the selections one compile has made, to make none twice */
 #define S2_TRIES_MAX 6u
 struct s2_tried {
    unsigned n;
    unsigned lean[S2_TRIES_MAX], matters[S2_TRIES_MAX];
+   struct s2_par *par; /* the selections started on worker threads, NULL none */
 };
+
+static void *
+s2_par_run(void *arg)
+{
+   struct s2_par_try *t = arg;
+
+   t->ret = s2_compile_try(t->c, &t->out, t->lean, t->timed ? &t->times : NULL, &t->matters);
+   return NULL;
+}
+
+/* whether worker threads may make c's selections */
+static bool
+s2_par_on(const struct sgx_ctx *c)
+{
+   return c->stage == MESA_SHADER_FRAGMENT && !sgx_debug2(c, SGX_DBG2_SERIAL_TRIES) &&
+          util_get_cpu_caps()->nr_cpus > 1;
+}
+
+/* selection lean of in on a worker thread, from c as it is (failed clear) */
+static void
+s2_par_start(struct sgx_ctx *c, struct s2_par *par, unsigned lean, const struct sgx_shader *in,
+             bool timed)
+{
+   if (par->n >= S2_PAR_TRIES_MAX)
+      return;
+   struct sgx_ctx *tc = ralloc(NULL, struct sgx_ctx);
+
+   if (!tc)
+      return;
+   memcpy(tc, c, sizeof(*tc));
+   tc->log = NULL;
+   tc->log_len = tc->log_cap = 0;
+   tc->failed = false;
+   struct s2_par_try *t = &par->t[par->n];
+
+   *t = (struct s2_par_try){.lean = lean, .c = tc, .in = *in, .out = *in, .matters = ~0u,
+                            .timed = timed};
+   pthread_attr_t attr;
+   bool made = !pthread_attr_init(&attr);
+
+   if (made) {
+      pthread_attr_setstacksize(&attr, S2_PAR_STACK_BYTES);
+      made = !pthread_create(&t->thread, &attr, s2_par_run, t);
+      pthread_attr_destroy(&attr);
+   }
+   if (!made) {
+      ralloc_free(tc);
+      return;
+   }
+   t->started = true;
+   par->n++;
+}
+
+/* the selection's program freed, as a dropped selection's is */
+static void
+s2_par_free_out(struct s2_par_try *t)
+{
+   if (t->out.code != t->in.code)
+      free(t->out.code);
+   if (t->out.blocks != t->in.blocks)
+      free(t->out.blocks);
+   if (t->out.code1 != t->in.code1)
+      free(t->out.code1);
+   if (t->out.blocks1 != t->in.blocks1)
+      free(t->out.blocks1);
+}
+
+static void
+s2_par_join(struct s2_par_try *t)
+{
+   if (!t->started)
+      return;
+   pthread_join(t->thread, NULL);
+   t->started = false;
+}
+
+/* every selection still on a worker thread waited for and dropped */
+static void
+s2_par_drop_all(struct s2_par *par)
+{
+   for (unsigned k = 0; par && k < par->n; k++) {
+      struct s2_par_try *t = &par->t[k];
+
+      if (!t->c)
+         continue;
+      s2_par_join(t);
+      s2_par_free_out(t);
+      free(t->c->log);
+      ralloc_free(t->c);
+      t->c = NULL;
+   }
+}
+
+/* the started selection of lean, if any (and c's failed clear, as it started) */
+static struct s2_par_try *
+s2_par_find(const struct sgx_ctx *c, struct s2_par *par, unsigned lean)
+{
+   for (unsigned k = 0; par && k < par->n && !c->failed; k++)
+      if (par->t[k].c && par->t[k].lean == lean)
+         return &par->t[k];
+   return NULL;
+}
+
+/* the selection's log appended to c's, as its compile on c would have written it */
+static void
+s2_par_log(struct sgx_ctx *c, const char *log, size_t len)
+{
+   if (!len)
+      return;
+   if (c->log_len + len + 1 > c->log_cap) {
+      const size_t cap = MAX2(c->log_cap * 2, c->log_len + len + S2_PAR_LOG_SLACK_BYTES);
+      char *grown = realloc(c->log, cap);
+
+      if (!grown)
+         return;
+      c->log = grown;
+      c->log_cap = cap;
+   }
+   memcpy(c->log + c->log_len, log, len);
+   c->log_len += len;
+   c->log[c->log_len] = '\0';
+}
+
+/* a started selection taken as if made on c now */
+static int
+s2_par_take(struct sgx_ctx *c, struct s2_par_try *t, struct sgx_shader *out,
+            struct s2_times *times, unsigned *matters)
+{
+   s2_par_join(t);
+   struct sgx_ctx *tc = t->c;
+
+   *out = t->out;
+   *matters = t->matters;
+   s2_par_log(c, tc->log, tc->log_len);
+   c->failed = tc->failed;
+   c->state_first |= tc->state_first;
+   c->pds_merged |= tc->pds_merged;
+   c->kill_split_failed |= tc->kill_split_failed;
+   if (times && t->timed) {
+      for (unsigned p = 0; p < S2_PASS_COUNT; p++)
+         times->ns[p] += t->times.ns[p];
+      times->tries += t->times.tries;
+   }
+   free(tc->log);
+   ralloc_free(tc);
+   t->c = NULL;
+   return t->ret;
+}
 
 /* whether a selection made gives the program lean would: lean only adds flags to it that would
  * have changed nothing (no reuse of copies at all stands in for a short one) */
@@ -11665,11 +13756,29 @@ s2_try(struct sgx_ctx *c, struct sgx_shader *out, unsigned lean, struct s2_times
    assert(k < S2_TRIES_MAX);
    t->lean[k] = lean;
    t->matters[k] = ~0u;
+   struct s2_par_try *p = s2_par_find(c, t->par, lean);
+
+   if (p)
+      return s2_par_take(c, p, out, times, &t->matters[k]);
    return s2_compile_try(c, out, lean, times, &t->matters[k]);
 }
 
+/* the number of the NIR's instructions, past max not counted on */
+static unsigned
+s2_nir_instrs_upto(nir_shader *nir, unsigned max)
+{
+   unsigned n = 0;
+
+   nir_foreach_block (blk, nir_shader_get_entrypoint(nir))
+      nir_foreach_instr (instr, blk)
+         if (++n >= max)
+            return n;
+   return n;
+}
+
 static int
-s2_compile_selections(struct sgx_ctx *c, struct sgx_shader *out, struct s2_times *times)
+s2_compile_selections_on(struct sgx_ctx *c, struct sgx_shader *out, struct s2_times *times,
+                         struct s2_par *par)
 {
    static const unsigned leans[] = {
       S2_LEAN_SHORT_REUSE_FLAG,
@@ -11680,7 +13789,13 @@ s2_compile_selections(struct sgx_ctx *c, struct sgx_shader *out, struct s2_times
    const struct sgx_shader in = *out;
    size_t log_len0 = c->log ? strlen(c->log) : 0;
 
-   struct s2_tried tried = {0};
+   struct s2_tried tried = {.par = par};
+   /* (the iregs alternative beside the first: it reads no instruction numbers, which the first
+    * writes) */
+   if (par && c->stage == MESA_SHADER_FRAGMENT && s2_iregs_on(c) &&
+       !sgx_debug2(c, SGX_DBG2_IREGS_KEEP) && !c->failed &&
+       s2_nir_instrs_upto(c->nir, S2_PAR_MIN_NIR_INSTRS) >= S2_PAR_MIN_NIR_INSTRS)
+      s2_par_start(c, par, S2_LEAN_NO_IREGS_FLAG, out, times != NULL);
    int ret = s2_try(c, out, 0, times, &tried);
    /* iregs: the program without them too, the better kept */
    if (c->stage == MESA_SHADER_FRAGMENT && s2_iregs_on(c) &&
@@ -11714,6 +13829,20 @@ s2_compile_selections(struct sgx_ctx *c, struct sgx_shader *out, struct s2_times
    if (ret || c->stage != MESA_SHADER_FRAGMENT || s2_window_of(out) <= s2_fast_window_of(out) ||
        c->kept_uses || sgx_debug(c, SGX_DBG_NO_LEAN))
       return ret;
+   /* the lean selections the rules may make, beside each other (the iregs alternative's thread
+    * done first: every selection with iregs reads the instruction numbers, made now once) */
+   if (par && !c->failed && out->n_code >= S2_PAR_MIN_WORDS) {
+      s2_par_drop_all(par);
+      par->n = 0;
+      nir_index_instrs(nir_shader_get_entrypoint(c->nir));
+      const bool indexed = c->instrs_indexed;
+
+      c->instrs_indexed = true;
+      for (unsigned k = 0; k < ARRAY_SIZE(leans); k++)
+         if (!s2_tried_same(c, &tried, leans[k]))
+            s2_par_start(c, par, leans[k], &in, times != NULL);
+      c->instrs_indexed = indexed;
+   }
    for (unsigned k = 0; k < ARRAY_SIZE(leans); k++) {
       if (s2_tried_same(c, &tried, leans[k]))
          continue;
@@ -11740,6 +13869,20 @@ s2_compile_selections(struct sgx_ctx *c, struct sgx_shader *out, struct s2_times
       }
    }
    return 0;
+}
+
+static int
+s2_compile_selections(struct sgx_ctx *c, struct sgx_shader *out, struct s2_times *times)
+{
+   struct s2_par par = {0};
+   const bool on = s2_par_on(c);
+
+   /* the search's bound read once here, before a worker could read it at the same time */
+   (void)debug_get_option_sgx_sched_search_words();
+   const int ret = s2_compile_selections_on(c, out, times, on ? &par : NULL);
+
+   s2_par_drop_all(&par);
+   return ret;
 }
 
 /* A discard whose program does not split at its test (phase 1 reads a temporary phase 0 wrote) is
@@ -11821,6 +13964,15 @@ sgx2_compile_lowered(struct sgx_ctx *c, struct sgx_shader *out)
    for (unsigned p = 0; p < S2_PASS_COUNT && n < (int)sizeof(line); p++)
       n += snprintf(line + n, sizeof(line) - n, " %s %u", names[p],
                     (unsigned)(times.ns[p] / S2_NS_PER_US));
-   fprintf(stderr, "%s, %u words\n", line, ret ? 0 : out->n_code);
+   /* (and the program's registers, and an FNV-1a hash of its words, to tell programs apart) */
+   uint64_t hash = S2_TIMES_FNV_BASIS;
+
+   for (unsigned k = 0; !ret && k < out->n_code; k++) {
+      hash ^= out->code[k];
+      hash *= S2_TIMES_FNV_PRIME;
+   }
+   fprintf(stderr, "%s, %u words, temps %u pa %u window %u code %016" PRIx64 "\n", line,
+           ret ? 0 : out->n_code, ret ? 0 : out->n_temps, ret ? 0 : out->n_pa,
+           ret ? 0 : s2_window_of(out), hash);
    return ret;
 }

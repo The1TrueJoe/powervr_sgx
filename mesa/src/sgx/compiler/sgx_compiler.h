@@ -27,6 +27,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "util/u_math.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -79,7 +80,7 @@ struct sgx_layout {
 #define SGX_DEP_SA_MAX    16u /* state words in sa: four a read, up to four reads */
 /* the values an SGX544 pixel secondary writes to sa, all kinds together (its DOUTA rows,
  * SGX544_SECONDARY_SA_MAX): dependent-read words, the program's own (sgx_shader.sec_sa), a
- * discard's two kill words */
+ * discard's two kill words and a spill base */
 #define SGX_SEC_SA_MAX    16u
 /* the words of a program that hold a texture's address (sgx_shader.tex_base), the most listed */
 #define SGX_TEX_BASES_MAX 64u
@@ -90,6 +91,63 @@ struct sgx_tex_base {
 /* a hoisted uniform expression (sgx_shader.hoist): its nodes, and each node's sources */
 #define SGX_HOIST_NODES_MAX 64u
 #define SGX_HOIST_SRCS_MAX  3u
+#define SGX_SPILL_KEY_PARTS_MAX 4u /* special registers a spill slot key is built from */
+#define SGX_SPILL_FORM_BYTES    256u /* sgx_shader.spill_form: the spill form as text */
+
+/* A GL blend factor for the SGX544 pixel epilogue (sgx2_compile.c). */
+enum sgx2_blend_factor {
+   SGX2_BLEND_FACTOR_ZERO,
+   SGX2_BLEND_FACTOR_ONE,
+   SGX2_BLEND_FACTOR_SRC_COLOR,
+   SGX2_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
+   SGX2_BLEND_FACTOR_SRC_ALPHA,
+   SGX2_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+   SGX2_BLEND_FACTOR_DST_COLOR,
+   SGX2_BLEND_FACTOR_ONE_MINUS_DST_COLOR,
+   SGX2_BLEND_FACTOR_DST_ALPHA,
+   SGX2_BLEND_FACTOR_ONE_MINUS_DST_ALPHA,
+   SGX2_BLEND_FACTOR_SRC_ALPHA_SATURATE,
+   SGX2_BLEND_FACTOR_CONST_COLOR,
+   SGX2_BLEND_FACTOR_ONE_MINUS_CONST_COLOR,
+   SGX2_BLEND_FACTOR_CONST_ALPHA,
+   SGX2_BLEND_FACTOR_ONE_MINUS_CONST_ALPHA,
+   SGX2_BLEND_FACTOR_MAX,
+};
+
+/* A GL blend equation for the SGX544 pixel epilogue. */
+enum sgx2_blend_func {
+   SGX2_BLEND_FUNC_ADD,
+   SGX2_BLEND_FUNC_SUBTRACT,
+   SGX2_BLEND_FUNC_REVERSE_SUBTRACT,
+   SGX2_BLEND_FUNC_MIN,
+   SGX2_BLEND_FUNC_MAX,
+   SGX2_BLEND_FUNC_COUNT,
+};
+
+/* the bytes of the packed color (BGRA8, as sgx2_blend color) a color mask keeps */
+#define SGX2_BLEND_KEEP_B_FLAG (1u << 0)
+#define SGX2_BLEND_KEEP_G_FLAG (1u << 1)
+#define SGX2_BLEND_KEEP_R_FLAG (1u << 2)
+#define SGX2_BLEND_KEEP_A_FLAG (1u << 3)
+
+/* The SGX544 pixel program's blend epilogue: an sop2 combining the
+ * program's color with the tile's (o0), or sopwm products followed by an
+ * sop2 when a factor reads the blend color or an equation needs them.
+ * color is the blend color packed BGRA8 (A << 24 | R << 16 | G << 8 | B). */
+struct sgx2_blend {
+   bool enable;
+   uint8_t rgb_func, alpha_func; /* enum sgx2_blend_func */
+   uint8_t rgb_src, rgb_dst;     /* enum sgx2_blend_factor */
+   uint8_t alpha_src, alpha_dst; /* enum sgx2_blend_factor */
+   uint32_t color;
+   /* the bytes of the packed color the draw leaves as the tile has them (its color mask):
+    * SGX2_BLEND_KEEP_*_FLAG, 0 for none. With no blending the factors are ONE and ZERO. */
+   uint8_t keep;
+   /* glLogicOp: the op's number (enum pipe_logicop's, not GL's order) +
+    * SGX2_LOGICOP_BIAS, the functions, factors and color then unread; 0 for none */
+   uint8_t logicop;
+};
+#define SGX2_LOGICOP_BIAS 1u
 
 /* what a USSE2 compile that failed was made again without (sgx_compile, sgx_shader.fallback) */
 enum sgx_fallback {
@@ -277,8 +335,28 @@ struct sgx_compile_options {
     * the program's words, only its literals (the driver's value signatures leave equality out
     * for these). NULL: equal bits are shared */
    const uint8_t *uniform_distinct;
+   /* USSE2: a program past its task's register window spills pairs to per-instance
+    * scratch memory instead of failing (docs/porting/sgx2-spilling.md). The driver
+    * must then load sgx_shader.spill_sa with the scratch base; until it does,
+    * leave this off */
+   bool spill;
+   /* USSE2 spilling is the stock `l` form: `l` words whose offset register holds
+    * (S << 16) | byte offset, from a base its prologue moves by region, 64 x S x
+    * (4 x g45 + g17); the scratch is 512 x S bytes (spill_slot_bytes = S). A fragment
+    * program only; a vertex program that spills uses the shared form (one slot).
+    * Debug only (SGX_SPILL_MODE=a): n_spill_key > 0 gives the `a`-mode form instead, the
+    * instance key (g<spill_key_g[k]> << spill_key_shift[k]) ORed over the parts, each base
+    * the scratch base OR key x the slot bytes (7/18 on the tablet) */
+   uint8_t spill_key_g[SGX_SPILL_KEY_PARTS_MAX];
+   uint8_t spill_key_shift[SGX_SPILL_KEY_PARTS_MAX];
+   unsigned n_spill_key;
+   /* a spilling fragment program that iterates one set gets a second iteration, a pair the
+    * program never reads: with one DOUTI a spilling task hung the GPU, with two it ran
+    * (sgx2-spilling.md, "Tenth round"); the window's own pixel control bits ran it with one
+    * (the SGX_FS_PCTL_OR runs), so the driver leaves it off unless SGX_SPILL_PAD_ONE_SET=1 */
+   bool spill_pad_one_set;
    /* USSE2: the pixel task's register window, its temporaries and pa registers (0: the
-    * window field's 96, the stock's limit): a program past it fails to compile. The
+    * window field's 96, the stock's limit). A fragment program spills only past it. The
     * driver sets it from SGX_FS_WINDOW_MAX (e.g. 28, the window before b30-31 were known) */
    unsigned pixel_window_regs;
    /* USSE2: sa read straight from bank 3 of the pair classes, with the literals kept in sa: the
@@ -294,6 +372,10 @@ struct sgx_compile_options {
     * predicate tested into p1, then (p1) atst8 [end] ending phase 0 of a two-phase program
     * (docs/porting/cores/usse2-isa.md "Control flow from the compiler") */
    bool no_discard;
+   /* USSE2 with blending: a discarded pixel is the tile's color again, not killed (the pass type of
+    * a draw that blends and kills is not known). Right for a draw that writes no depth or stencil
+    * and counts no samples */
+   bool discard_keeps_tile;
    /* USSE2 fragment program: the PDS samples one plain texture2D(s, v) (v a vec2 varying that
     * nothing else reads) beside up to SGX2_PDS_MERGE_ITERS_MAX other F32 iterations and the
     * program's dependent reads. Its DOUTI is merged into the last iteration's (the round-47
@@ -312,6 +394,12 @@ struct sgx_compile_options {
     * the secondary's sa values, which the driver works out once a draw from the uniform values
     * (sgx_shader.hoist, sgx_hoist_eval). SGX_COMPILER_DEBUG=nohoist: off */
    bool hoist_uniforms;
+   /* debug A/B knobs for a spilling fragment program (0: off). spill_min_pa: its pa padded
+    * to at least this many with a dummy iteration of its last set (a second DOUTI);
+    * spill_max_temps: it spills until its temporaries, the spill pair included, are at
+    * most this many (sgx2-spilling.md, "Ninth round") */
+   unsigned spill_min_pa;
+   unsigned spill_max_temps;
    const uint32_t *uniform_values;
    unsigned uniform_dwords;
    /* a USSE2 fragment program's dependent texture reads (a sample at a computed coordinate):
@@ -365,6 +453,9 @@ struct sgx_compile_options {
    unsigned dep_smp_mask; /* the smp word's h12-15 (SGX_DEP_SMP_MASK): 0xc is the stock compiler's mark of a texel waited on and then used as floats (usse2-isa.md "The mask h12-15") */
    bool dep_coord_const;
    float dep_coord_const_val[2];
+   /* a USSE2 fragment program's blend epilogue (sgx2_compile.c); disabled:
+    * the program ends in nop [end] as before */
+   struct sgx2_blend blend;
    /* the constant number whose word the driver loads with the address - 4
     * of SGX_GROUP_BYTES of memory: a dword for each instance slot (ISA.md
     * "Instance slots"). A vertex loop whose instances leave at different
@@ -780,6 +871,15 @@ struct sgx_shader {
    /* USSE2: the class 0x01 words that write four lanes of an internal register (s2_cost) */
    unsigned n_four_lane_words;
    unsigned n_pa; /* PA registers: inputs and color */
+   /* with sgx_compile_options.spill, a program that spilled: the dwords of scratch
+    * one instance uses (0: none), and the absolute sa register the driver loads
+    * with the scratch base the program's `l` loads and stores address */
+   unsigned spill_dwords;
+   unsigned spill_sa;
+   /* and with a key (n_spill_key), the bytes each key's slot takes (a power of two) */
+   unsigned spill_slot_bytes;
+   /* the spill form, in words, and its first spill word's disassembly (SGX_DEBUG=draw) */
+   char spill_form[SGX_SPILL_FORM_BYTES];
    /* USSE2: the optional pass the program was made again without, its first compile having
     * failed (sgx_compile) */
    enum sgx_fallback fallback;
@@ -881,6 +981,74 @@ bool sgx_nir_apply_varying_sums(struct nir_shader *vs, const struct sgx_varyings
  * discarding program breaks a lines draw. */
 bool sgx_lower_clip_fs(struct nir_shader *fs, unsigned ucp_enables);
 
+/* A polygon stipple (glPolygonStipple): SGX_STIPPLE_SIZE rows of as many bits, the highest bit the
+ * leftmost pixel, repeated over the target from its top left */
+#define SGX_STIPPLE_SIZE 32u
+struct nir_builder;
+struct nir_def;
+/* whether the pixel with its center at x, y (floats, gl_FragCoord's) is drawn: its bit is set */
+struct nir_def *sgx_stipple_bit(struct nir_builder *b, struct nir_def *x, struct nir_def *y,
+                                const uint32_t rows[SGX_STIPPLE_SIZE]);
+/* discard the pixels the stipple leaves out; for triangles only, as sgx_lower_clip_fs */
+bool sgx_lower_stipple_fs(struct nir_shader *fs, const uint32_t rows[SGX_STIPPLE_SIZE]);
+
+/* A 3D texture on a core whose sampler has no volume layout (the SGX544): its slices as tiles of one
+ * 2D texture, cols of them to a row, each with a gutter of SGX_SLICE_GUTTER texels around it that
+ * repeats the slice's opposite edge. A mipmap's levels are below one another, each with as many tiles
+ * to a row and its own tiles' size */
+#define SGX_SLICE_GUTTER 1u
+#define SGX_SLICE_AXES   3u
+#define SGX_SLICE_LEVELS_MAX 8u /* 128 texels a side */
+#define SGX_SLICE_RHO2_MIN   0x1p-64f /* texels squared: a level of detail of -32 */
+enum sgx_slice_wrap {
+   SGX_SLICE_WRAP_CLAMP, /* to the edge */
+   SGX_SLICE_WRAP_REPEAT,
+   SGX_SLICE_WRAP_MIRROR,
+};
+enum sgx_slice_mip {
+   SGX_SLICE_MIP_NONE,
+   SGX_SLICE_MIP_NEAREST,
+   SGX_SLICE_MIP_LINEAR,
+};
+/* with one filter NEAREST and the other LINEAR, the one the program makes by rounding to a texel's
+ * middle */
+enum sgx_slice_snap {
+   SGX_SLICE_SNAP_NONE,
+   SGX_SLICE_SNAP_MIN,
+   SGX_SLICE_SNAP_MAG,
+};
+struct sgx_slices {
+   uint16_t size[SGX_SLICE_AXES]; /* level 0's texels; 0 for a unit with no 3D texture */
+   uint16_t cols, rows;           /* (level 0's) */
+   uint8_t levels;                /* in the tiles; 0 is one */
+   uint8_t first, sampled;        /* the levels a sample reads: from first, sampled of them; 0 is one */
+   uint8_t mip, snap;             /* enum sgx_slice_mip, sgx_slice_snap */
+   bool mag_half;                 /* a level of detail up to 0.5, not 0, magnifies */
+   float bias, min_lod, max_lod;  /* the sampler's (with mip or snap alone) */
+   uint8_t wrap[SGX_SLICE_AXES]; /* enum sgx_slice_wrap */
+   bool linear;                  /* two slices mixed by r, else the nearest one */
+};
+/* the row of the tiles' image where level's begin; level == the count: its height */
+static inline unsigned
+sgx_slices_level_y(const struct sgx_slices *s, unsigned level)
+{
+   unsigned y = 0;
+
+   for (unsigned l = 0; l < level; l++)
+      y += DIV_ROUND_UP(u_minify(s->size[2], l), s->cols) *
+           (u_minify(s->size[1], l) + 2 * SGX_SLICE_GUTTER);
+   return y;
+}
+/* where str (normalized, three floats) reads the tiles of level (a whole number from 0; NULL: of
+ * s->first): the coordinates of the slice and, with a LINEAR filter, of the next one and its weight;
+ * the return says whether there is a next one. snap (or NULL): whether to read a texel's middle */
+bool sgx_slice_coords(struct nir_builder *b, struct nir_def *str, const struct sgx_slices *s,
+                      struct nir_def *level, struct nir_def *snap, struct nir_def *at[2],
+                      struct nir_def **weight);
+/* a fragment program's 3D samples as samples of the tiles, units[u] (n of them) unit u's. Before
+ * nir_lower_tex */
+bool sgx_lower_slices_fs(struct nir_shader *fs, const struct sgx_slices *units, unsigned n);
+
 /* A mipmapped texture whose levels the program reads one at a time, each as a texture of its own
  * without mipmaps (the SGX544's sampler doesn't wrap a LINEAR filter's farther texel past the edge
  * of a mipmapped texture whose size is no power of two): its levels' words */
@@ -896,6 +1064,130 @@ struct sgx_level_reads {
 /* the SGX_TEX_LEVEL_READ samples of 2D textures as reads of single levels, units[u] unit u's.
  * A sample with a state of its own (a 2D array's layer) keeps its T2 as the base */
 bool sgx_lower_level_reads(struct nir_shader *s, const struct sgx_level_reads *units, unsigned n);
+
+/*
+ * A repeated or mirrored NPOT axis read LINEAR (sgx_seam544, hardware 2026-12-21): the SGX544's
+ * sampler clamps the tap past the texture's real edge, so the last half texel mixes the last texel
+ * with itself, not with texel 0, with mipmaps and without, in a plain (PDS), a dependent and a biased
+ * read alike; and MIRRORED_REPEAT reads a texel from the wrong end at a few pixels right on a
+ * period's edge. Writing into the padding changes nothing (it is not read). So the pixel program does
+ * such a unit's LINEAR filter along those axes itself (sgx_lower_npot_wrap): per axis it takes the
+ * two texels GL's filter mixes, wraps their indices itself, and reads each at its center inside the
+ * first period, where the sampler's own filter along that axis gives that texel alone; the other
+ * axis stays the sampler's. Two reads for one axis, four for two, twice that for a LINEAR mip
+ * filter; NEAREST, POT, CLAMP and the other units keep their one read.
+ */
+#define SGX_NPOT_WRAP_S_SHIFT      0
+#define SGX_NPOT_WRAP_S_FLAG       BITFIELD_BIT(SGX_NPOT_WRAP_S_SHIFT)
+#define SGX_NPOT_WRAP_T_SHIFT      1
+#define SGX_NPOT_WRAP_T_FLAG       BITFIELD_BIT(SGX_NPOT_WRAP_T_SHIFT)
+#define SGX_NPOT_WRAP_AXES         2u
+/* the mip filter: none (one level read), the nearest level, two levels mixed */
+#define SGX_NPOT_WRAP_MIP_NONE     0u
+#define SGX_NPOT_WRAP_MIP_NEAREST  1u
+#define SGX_NPOT_WRAP_MIP_LINEAR   2u
+/* the center's nudge, in texels: past the center by half the sampler's weight step (1/64 texel,
+ * sgx544-a31.md "NPOT linear filtering is a fixed-point lerp"), so a position a hair under it still
+ * gives the next texel a weight of 0 */
+#define SGX_NPOT_WRAP_WEIGHT_STEPS 64.0f
+#define SGX_NPOT_WRAP_NUDGE        (0.5f / SGX_NPOT_WRAP_WEIGHT_STEPS)
+#define SGX_NPOT_WRAP_LOD_WORDS    3u /* the bias, the least and the most LOD */
+/* the LOD up to which a sampler magnifies: 0, or 0.5 beside a NEAREST_MIPMAP_* minification in
+ * OpenGL 2.1 and ES 2.0 (mag_half) */
+#define SGX_NPOT_WRAP_MAG_HALF     0.5f
+/*
+ * The program's form (SGX_NPOT_WRAP=FORM, sgx_draw_knobs.npot_wrap; 0 leaves the unit to the sampler):
+ * FULL: every pixel's filter done by the program, as above (two to eight reads, the LOD worked out for
+ * every read). BAND: one read of the sampler's own, and the program's filter only on the pixels near a
+ * period's edge, where the sampler is wrong, in a branch (the band: from half a texel before the edge to
+ * SGX_NPOT_WRAP_BAND_GUARD after it, REPEAT; half a texel and the guard either side, MIRRORED_REPEAT;
+ * for a mipmap the band of the coarsest level the LOD reads; widened by the 2 x 2's reach, |dx| + |dy|,
+ * either side, since one pixel decides the branch for its 2 x 2; SGX_NPOT_BAND: one side). FLAT: BAND's
+ * arithmetic (the band of the pixel alone), both sides worked out and one picked, no branch (for the A/B
+ * of the branch, and BAND's form in divergent flow).
+ */
+#define SGX_NPOT_WRAP_FORM_FULL    1u
+#define SGX_NPOT_WRAP_FORM_BAND    2u
+#define SGX_NPOT_WRAP_FORM_FLAT    3u
+/* the form unless SGX_NPOT_WRAP says */
+#define SGX_NPOT_WRAP_FORM_DEFAULT SGX_NPOT_WRAP_FORM_BAND
+/* past the edge, in texels: the sampler's position is the product of the coordinate and the size a
+ * hair under (a relative 2e-6 to 2e-5), so a pixel just past the edge may still be in its wrong half
+ * texel; the band's other end is where GL's filter and the sampler's meet, and needs none */
+#define SGX_NPOT_WRAP_BAND_GUARD   0.25f
+/*
+ * The sampler's own LOD of an NPOT mipmap is not GL's (npotseam, 2026-12-21: NEAREST_MIPMAP_LINEAR
+ * reads of 63 x 57 along t mix the next level in by about log2(64 / 57) = 0.17 more than GL, along s
+ * by log2(64 / 63), lost in the tolerance): it is taken from the padded size. With lod_fix the fast
+ * read of BAND and FLAT, or a unit's one read, takes the program's LOD explicitly (SGX_NPOT_LOD:
+ * 0 never, 1 the units with a repeated or mirrored NPOT axis, 2 every NPOT mipmap).
+ */
+#define SGX_NPOT_LOD_OFF           0u
+#define SGX_NPOT_LOD_WRAP          1u
+#define SGX_NPOT_LOD_ALL           2u
+/* an explicit LOD that magnifies: the fast read's in the magnification range, any LOD at or below 0
+ * would do */
+#define SGX_NPOT_WRAP_MAG_LOD      (-1.0f)
+/*
+ * BAND's band of a 2 x 2 (SGX_NPOT_BAND, sgx_draw_knobs.npot_band). One pixel's test takes the branch
+ * for all four (ISA.md "A divergent branch"), so the band is widened by the 2 x 2's reach.
+ * TWO_SIDED (0): |d/dx| + |d/dy| either side of the deciding pixel's coordinate.
+ * ONE_SIDED to ONE_SIDED + 3: only toward the side the other three pixels lie on, the deciding pixel
+ * at a corner, by the corner's SGX_NPOT_BAND_CORNER_* bits (the value less ONE_SIDED): the next column
+ * at -d/dx with NEG_X (at +d/dx without), the next row at -d/dy with NEG_Y. The derivatives are the
+ * hardware's own, fdsx and fdsy (not turned over for the target). ONE_SIDED itself: the deciding pixel
+ * is the one the derivatives start from (ISA.md "Derivatives"), the others at +d/dx and +d/dy.
+ * sgx_seam544 decider prints which it is on the hardware: ONE_SIDED (job-band1, 2026-12-22: the
+ * first column and row of a framebuffer object's, the derivatives +1 both ways; the pbuffer the same
+ * pixel, its y turned over). AUTO (the default): HW for a mipmap, TWO_SIDED without one
+ * (sgx_program.c npot_band_pick): one-sided pays where the 2 x 2's reach is wide against the band,
+ * minified (wrapcost's wrap-st-mips-min 72.4 ms to 56.8); magnified the same 2 x 2s take the branch
+ * either way, and without a mipmap it costs one or two instructions more (wrap-s 10.5 to 11.7).
+ */
+#define SGX_NPOT_BAND_TWO_SIDED         0u
+#define SGX_NPOT_BAND_ONE_SIDED         1u
+#define SGX_NPOT_BAND_CORNERS           4u
+#define SGX_NPOT_BAND_CORNER_NEG_X_SHIFT 0
+#define SGX_NPOT_BAND_CORNER_NEG_X_FLAG BITFIELD_BIT(SGX_NPOT_BAND_CORNER_NEG_X_SHIFT)
+#define SGX_NPOT_BAND_CORNER_NEG_Y_SHIFT 1
+#define SGX_NPOT_BAND_CORNER_NEG_Y_FLAG BITFIELD_BIT(SGX_NPOT_BAND_CORNER_NEG_Y_SHIFT)
+#define SGX_NPOT_BAND_AUTO              (SGX_NPOT_BAND_ONE_SIDED + SGX_NPOT_BAND_CORNERS)
+/* the corner the hardware decides a 2 x 2 by (sgx_seam544 decider) */
+#define SGX_NPOT_BAND_HW                SGX_NPOT_BAND_ONE_SIDED
+#define SGX_NPOT_BAND_DEFAULT           SGX_NPOT_BAND_AUTO
+/*
+ * BAND's instructions before its branch (SGX_NPOT_LEAN, sgx_draw_knobs.npot_lean; the values are the
+ * same either way). 1 (the default): the band's test for all the axes at once, a level's constant band
+ * folded, and the sampler's own read in the branch's else, when its LOD is explicit or not needed (no
+ * mipmaps and one filter), so its texel is not carried past the program's filter. 0: as before.
+ */
+#define SGX_NPOT_LEAN_OFF               0u
+#define SGX_NPOT_LEAN_ON                1u
+#define SGX_NPOT_LEAN_DEFAULT           SGX_NPOT_LEAN_ON
+
+struct sgx_npot_wrap {
+   uint8_t axes;      /* SGX_NPOT_WRAP_S_FLAG | SGX_NPOT_WRAP_T_FLAG: the axes filtered in the program; 0 none */
+   uint8_t mirror;    /* the same bits: the axes whose wrap is MIRRORED_REPEAT (REPEAT the others) */
+   uint8_t mip;       /* SGX_NPOT_WRAP_MIP_*: NONE for a view of one level */
+   uint8_t form;      /* SGX_NPOT_WRAP_FORM_*; 0 for a unit with no axis */
+   bool lod_fix;      /* the read takes the program's LOD (a mipmap, BAND and FLAT only) */
+   bool mag_linear, min_linear;
+   bool mag_half;     /* it magnifies up to a LOD of SGX_NPOT_WRAP_MAG_HALF, not 0 */
+   uint8_t top;       /* the view's last level, counted from its first */
+   uint8_t band;      /* BAND's: SGX_NPOT_BAND_* */
+   bool lean;         /* BAND's: SGX_NPOT_LEAN_ON */
+   uint16_t size[SGX_NPOT_WRAP_AXES]; /* the view's first level */
+   /* the sampler's LOD bias, least and most LOD (GL's clamps, not the levels') */
+   float lod[SGX_NPOT_WRAP_LOD_WORDS];
+};
+/* a fragment program's samples of 2D textures with the filter above, units[u] (n of them) unit u's
+ * (a unit with axes or lod_fix). Before nir_lower_tex; after the divergence analysis */
+bool sgx_lower_npot_wrap(struct nir_shader *s, const struct sgx_npot_wrap *units, unsigned n);
+/* its arithmetic along one axis: the centers c[0] and c[1] (in the first period) of the two texels GL's
+ * filter mixes along an axis of a level sz texels wide (inv: 1 / sz, both floats) at coordinate x,
+ * with the wrap of a MIRRORED_REPEAT axis (mirror) or a REPEAT one; returns the second one's weight */
+struct nir_def *sgx_npot_wrap_axis(struct nir_builder *b, struct nir_def *x, struct nir_def *sz,
+                                   struct nir_def *inv, bool mirror, struct nir_def *c[2]);
 
 /* GLSL 1.30's texture functions on what smp has: textureGrad as an
  * explicit LOD, the Offset variants and rectangle textures through the
