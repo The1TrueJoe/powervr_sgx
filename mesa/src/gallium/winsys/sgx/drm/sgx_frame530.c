@@ -1336,8 +1336,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
              * the rest of its block) */
             end_entry[0] = 0xc0000000;
             memset(end_entry + 1, 0,
-                   at[i] + DIV_ROUND_UP(cnt[i] + 1, HT_BLOCK_ENTRIES) * HT_BLOCK -
-                      ((char *)(end_entry + 1) - (char *)w));
+                   at[i] + (last + 1) * HT_BLOCK - ((char *)(end_entry + 1) - (char *)w));
             uint32_t *r = w + HT_HEADERS / 4 + 3 * k++;
 
             /* (macrotile m is the 4x4 grid's 0, 3, 12 or 15; the flags
