@@ -69,8 +69,8 @@ jobs:
             usse diff fw/$c.usse fw/$c.cli.usse
             usse lint ukernel/ukernel.usasm -c $c | tail -5
           done
-      - name: usse fmt over the sources (report only)
-        run: usse fmt --diff ukernel/*.usasm ukernel/src/*.usasm ukernel/cores/*/core.usasm | head -80 || true
+      - name: The sources are laid out as usse fmt lays them out
+        run: usse fmt --diff ukernel/*.usasm ukernel/src/*.usasm ukernel/cores/*/core.usasm
       - name: usse-info against the spec
         run: python3 -I tools/ukernel/test_usse_info.py
       - name: mkukfw's manifest path
