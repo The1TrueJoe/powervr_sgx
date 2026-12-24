@@ -1561,6 +1561,8 @@ def build(a):
     # driven EDM. ui32InterruptFlags is host-
     # control word 8; the host gates its power-down on ui32InterruptClearFlags,
     # so re-raising the bit is idempotent and never storms.
+    # Not on the SGX530 (IDLE_ACTIVE_POWER): its host only acks the notice, and
+    # with the notice in, transfer jobs hang (#380).
     a.i(f"ld.a.d r1, r17, #{SA_KCCBCTL} [moe]")
     a.i("wdf")
     a.i("ld.a.d r2, r1, #0 [moe]")                 # write offset
@@ -1570,7 +1572,7 @@ def build(a):
         a.st_sa(SA_SELF, 0x3a, 2)                  # kernel CCB write offset
         a.st_sa(SA_SELF, 0x3b, 3)                  # kernel CCB read offset
         a.i("idf"); a.i("wdf")
-    if not NO_IDLE_AP:
+    if IDLE_ACTIVE_POWER and not NO_IDLE_AP:
         a.i("test.xor.eq p0, r2, r3")                  # queue empty?
         a.i("(!p0) ba kick_idle_done")
         a.i(f"ld.a.d r2, r17, #{SC_INFLIGHT} [moe]")   # a render in flight?

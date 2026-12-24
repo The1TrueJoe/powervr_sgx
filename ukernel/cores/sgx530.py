@@ -48,6 +48,8 @@ BIF_MEM_REQ_MASK = 0xff      # BIF_MEM_REQ_STAT reads b0-7 here (K); the fence a
 MULTI_EVENT_KICK = False     # FIX_HW_BRN_22934: EVENT_KICK only; the host's init kick
                              # uses it too. No microkernel change (see sgx545.py).
 DCU_INVALID = 0              # EVENT_STATUS2 has only b0/b1 (the DPM free-list loads)
+IDLE_ACTIVE_POWER = False    # no idle notice at kick_end: the host only acks it (the core
+                             # stays powered), and with it the #380 resets come back (G)
 # dpm_load's OTPM waits: STATUS b20 is unknown here (kept, bounded); the SGX545's
 # STATUS2 b12 doesn't exist. STATUS b21, OTPM loaded, is the SGX530's own and the
 # first candidate if b20 times out (G).
