@@ -9,7 +9,8 @@ programs (SGX_DUMP_CODE) and jobs (SGX_DUMP_JOBS), per core.
 Prints a markdown table (and appends it to FILE) and exits 1 when anything
 differs, unless --allow (the pull request changes the driver's output on
 purpose and says so). The mappings unstable.txt lists (core, program, address)
-are compared without their contents ("*": all of the program's).
+are compared without their contents; a program listed "*" has its jobs
+compared without their mappings at all (which buffers it maps can change).
 
 When HEAD has a second run (HEAD/again, driver_diff.sh SGX_DIFF_RUNS=2), the
 two runs are compared first: anything they disagree on that unstable.txt
@@ -51,11 +52,14 @@ def unstable(path):
 
 
 def mask(data, vas):
-    """a jobs dump with the listed mappings' hashes blanked"""
+    """a jobs dump with the listed mappings' hashes blanked, or without its
+    mappings when all of them are listed"""
+    if None in vas:
+        return no_maps(data)
     lines = data.split(b"\n")
     for i, l in enumerate(lines):
         w = l.split()
-        if len(w) == 4 and w[0] == b"map" and (None in vas or int(w[1], 16) in vas):
+        if len(w) == 4 and w[0] == b"map" and int(w[1], 16) in vas:
             lines[i] = b"  map " + w[1] + b" " + w[2] + b" -"
     return b"\n".join(lines)
 

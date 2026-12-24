@@ -238,7 +238,7 @@ The draw is six words:
 
 | word | ref.bin | meaning |
 |---|---|---|
-| 0 | 80c00003 | `0x80000000 \| 0x00c00000 \| prim<<26 \| index count`. prim: triangles 0, lines 1, points 2, strip 3, fan 4 (the bits are `0x4000000·k`) [capture; hardware, open driver] |
+| 0 | 80c00003 | `0x80000000 \| 0x00c00000 \| prim<<26 \| index count`. prim: triangles 0, lines 1, points 2, strip 3, fan 4 (the bits are `0x4000000·k`) [capture; hardware, open driver]. b24 on lines, triangles or the strip: GL's adjacency forms, the adjacent indices dropped before shading [hardware, open driver: log `2026-12-24-0700-geometry-shader-probe`] |
 | 1 | 3e517004 | index buffer address; bit 0 is cleared for 16-bit indices [capture; hardware, open driver], bits 0-1 for 32-bit [unconfirmed] |
 | 2 | f0000000 | `(batch-1)<<28` [capture], \| 0x1000000 for 32-bit indices [unconfirmed], \| index offset [unconfirmed]. The batch is 16 in every DDK draw: triangles, lines, strips and fans, 3 to 192 indices, 1 to 8 draws a frame (2026-11-08 captures). What it batches is [guess] |
 | 3 | 003fffff | max index (constant) [capture] |

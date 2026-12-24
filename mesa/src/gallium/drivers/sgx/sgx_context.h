@@ -145,6 +145,9 @@ static_assert(SGX_K_POLYOFF < SGX_K_RT_SIZE && SGX_K_RT_SIZE + 2 <= SGX_K_SIZE,
  * compiler's lower_line_clamp): the NDC of window x 0 and 0.5, then of
  * window y, floats from the viewport */
 #define SGX_K_LINE         2768
+/* a geometry pass's words (sgx_nir_gs_pass): its corner records' address,
+ * its slots' address, its first primitive (ctx->gs_words) */
+#define SGX_K_GS           2772
 
 /* the sample coverage emulation's floats (sgx_program.c lower_coverage): the
  * draw's sample mask, a float a bit of the emulated 2x2 lattice
@@ -183,9 +186,10 @@ static_assert(SGX_K_TBO + SGX_K_SIZE_UNITS <= SGX_K_NPOT &&
 static_assert(SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS <= SGX_K_BORDER &&
                  SGX_K_BORDER + 4 * SGX_K_BORDER_UNITS <= SGX_K_BORDER_W &&
                  SGX_K_BORDER_W + 4 * SGX_K_BORDER_UNITS <= SGX_K_LINE &&
-                 SGX_K_LINE + 4 <= SGX_MAX_CONST_K,
+                 SGX_K_LINE + 4 <= SGX_K_GS &&
+                 SGX_K_GS + 3 <= SGX_MAX_CONST_K && SGX_K_GS % 4 == 0,
               "the border colors and weights after the NPOT levels, then the "
-              "line clamp, under the limit");
+              "line clamp, then the geometry pass's words, under the limit");
 
 /* a fragment program's dependent samples, and their texture state blocks
  * (the compiler's sgx_sample_info.state: one per way a unit is read, 4 SA
@@ -205,8 +209,18 @@ struct draw_context;
 struct draw_vertex_shader;
 struct ht_stage;
 
+struct sgx_gs_variant;
+
 struct sgx_pipe_shader {
    struct nir_shader *nir;
+   uint32_t id; /* unique: a geometry variant's key (pointers are reused) */
+   /* vertex, a geometry pass's (sgx_gs_for): the geometry shader's uniforms
+    * start at this word (0: none) */
+   uint16_t gs_ubase;
+   bool gs_pass;
+   /* geometry: its passes for the vertex shaders it was drawn with */
+   struct sgx_gs_variant *gs_variants;
+   unsigned n_gs_variants;
    /* a host-tiled core's vertex shader (sgx_draw530.c): st's NIR, kept for
     * the draw module, and the draw module's shader from it */
    struct nir_shader *ht_nir;
@@ -635,7 +649,9 @@ struct sgx_context {
    struct sgx_dsa *dsa;
    struct sgx_blend *blend;
    struct sgx_vertex_elements *velems;
-   struct sgx_pipe_shader *vs, *fs;
+   struct sgx_pipe_shader *vs, *fs, *gs;
+   /* a geometry pass draw's words (SGX_K_GS) */
+   uint32_t gs_words[3];
    struct pipe_vertex_buffer vertex_buffers[PIPE_MAX_ATTRIBS];
    unsigned num_vertex_buffers;
    struct pipe_constant_buffer constants[MESA_SHADER_STAGES];

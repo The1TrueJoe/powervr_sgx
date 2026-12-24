@@ -30,6 +30,7 @@
 #include "nir_legacy.h"
 
 #include "sgx_priv.h"
+#include "sgx_backend.h"
 
 #define SGX_F_K 20 /* constant bits, resolved to c<n> or limm when legalized */
 
@@ -669,10 +670,11 @@ emit_runs(struct sgx_ctx *c, unsigned form, unsigned wmask,
           struct sgx_ref dst[4], unsigned nsrc, struct sgx_ref src[][4],
           const struct fieldset *fs, uint8_t pred)
 {
-   /* the SGX530 reads src0's abs bit of fmad, fadm and fmsa as a negate
-    * (ISA.md "SGX530"): src0 takes |x| from a register, max(x, -x) */
+   /* a core that reads src0's abs bit of fmad, fadm and fmsa as a negate
+    * (the SGX530, ISA.md "SGX530"): src0 takes |x| from a register,
+    * max(x, -x) */
    struct sgx_ref s530[3][4];
-   if (c->opts->sgx530 && nsrc == 3 &&
+   if (c->core->src0_abs_negates && nsrc == 3 &&
        (form == SGX_OP_FMAD || form == SGX_OP_FADM || form == SGX_OP_FMSA)) {
       bool abs0 = false;
       for (unsigned k = 0; k < 4; k++)
@@ -814,7 +816,7 @@ static const struct fieldset NOF = {0};
 static void
 emit_clamp(struct sgx_ctx *c, unsigned wmask, struct sgx_ref d[4], struct sgx_ref s[3][4])
 {
-   if (!c->opts->sgx530) {
+   if (c->core->fminmax3) {
       emit_runs(c, SGX_OP_FMINMAX, wmask, d, 3, s, &NOF, 0);
       return;
    }
@@ -2820,7 +2822,7 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
          a = &s[1];
          b = &s[0];
       }
-      if (c->opts->sgx530) {
+      if (!c->core->fminmax3) {
          /* sub 1 = max(s1, s2), sub 0 = min(s1, s2) (ISA.md "SGX530") */
          form = alu->op == nir_op_fmin ? SGX_OP_FMAXMIN : SGX_OP_FMINMAX;
          SRC(0, (*a)[k]);
@@ -3389,6 +3391,39 @@ emit_load_global(struct sgx_ctx *c, nir_intrinsic_instr *in, struct sgx_val *v)
    struct sgx_ref a4 = vref(new_vreg(c, 1), 0);
    emit_isub(c, a4, src_comp(c, &ls, 0), ref(SGX_F_K, 4));
    emit_ld_words(c, v, a4, 0, nc);
+}
+
+/* A store to a 32-bit address (the geometry pass's slots: docs/GL3.md
+ * "Geometry shaders on the GPU"): st.a.d #i writes the address less one
+ * word + 4 * (i + 1), so each written component at #its index */
+static void
+emit_store_global(struct sgx_ctx *c, nir_intrinsic_instr *in)
+{
+   unsigned nc = in->src[0].ssa->num_components;
+   unsigned wmask = nir_intrinsic_write_mask(in);
+   if (in->src[0].ssa->bit_size != 32 || in->src[1].ssa->bit_size != 32 ||
+       in->src[1].ssa->num_components != 1 || nc > 4) {
+      sgx_fail(c, "global store");
+      return;
+   }
+   nir_legacy_src la = nir_legacy_chase_src(&in->src[1]);
+   nir_legacy_src lv = nir_legacy_chase_src(&in->src[0]);
+   struct sgx_ref a4 = vref(new_vreg(c, 1), 0);
+   emit_isub(c, a4, src_comp(c, &la, 0), ref(SGX_F_K, 4));
+   for (unsigned k = 0; k < nc; k++) {
+      if (!(wmask & (1u << k)))
+         continue;
+      struct sgx_ref d[4] = {vref(new_vreg(c, 1), 0)};
+      struct sgx_ref ss[1][4] = {{src_comp(c, &lv, k)}};
+      emit_runs(c, SGX_OP_MOV, 1, d, 1, ss, &NOF, 0);
+      struct sgx_ins *st = ins_alloc(c, SGX_INS_ALU, SGX_OP_ST);
+      st->nops = 3;
+      st->ndst = 0;
+      st->op[0] = a4;
+      st->op[1] = ref(SGX_F_IMM, k);
+      st->op[2] = d[0];
+      emit(c, st);
+   }
 }
 
 /* transform feedback (docs/GL3.md H4): this output's captured components,
@@ -4075,6 +4110,10 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
       if (off >= 0x10000)
          off = (uint32_t)uif(off);
       v->n = nir_intrinsic_base(in) + off;
+      if (v->n + in->def.num_components > SGX_MAX_CONST_K) {
+         sgx_fail(c, "constant %u past the constant space", v->n);
+         return;
+      }
       if (v->n < ARRAY_SIZE(c->const_fmt) && c->const_fmt[v->n] == 3) {
          /* C10 in SA (a lowp vector): to F16 with
           * pck.f16.c10 [scale], channel n at bits 10n holds constant
@@ -4202,7 +4241,11 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
       emit_load_ubo(c, in, v);
       return;
    case nir_intrinsic_load_global_constant:
+   case nir_intrinsic_load_global:
       emit_load_global(c, in, v);
+      return;
+   case nir_intrinsic_store_global:
+      emit_store_global(c, in);
       return;
    case nir_intrinsic_load_output: {
       /* the tile's packed word (rt_packed), for a blend in the program */
@@ -5565,7 +5608,7 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
          return;
       }
    } else if (!vertex && bi < 0 && pi < 0 && !planar && !grad && hi < 0 &&
-              !s->pcf && !(c->opts->sgx530 && s->dim == 3) &&
+              !s->pcf && !(!c->core->pds_sample_3d && s->dim == 3) &&
               !(tex->backend_flags & SGX_TEX_DERIV) &&
               !c->opts->no_pds_samples) {
       /* (the SGX530's PDS hands a sample two coordinates: a cube or a
@@ -5792,7 +5835,7 @@ emit_tex(struct sgx_ctx *c, nir_tex_instr *tex)
     * on a 3D sample is materialized into a register instead.  A 2D one reads
     * the right level from the constant, so it keeps it (one word less), as
     * does a host-tiled core (the SGX530). */
-   bool lod_vol = s->lod == 2 && !c->opts->sgx530 &&
+   bool lod_vol = s->lod == 2 && c->core->vol_lod_no_const &&
                   tex->sampler_dim == GLSL_SAMPLER_DIM_3D;
 
    if (s->dependent && i->nops == 3 && i->op[2].file == SGX_F_K &&
@@ -7140,7 +7183,7 @@ mark_helpers(struct sgx_ctx *c)
    for (bool progress = true; progress;) {
       progress = false;
       list_for_each_entry (struct sgx_ins, i, &c->ins, link) {
-         if (!c->opts->sgx530 && i->kind == SGX_INS_SAMPLE &&
+         if (c->core->deriv_samples && i->kind == SGX_INS_SAMPLE &&
              i->smp->dependent && !i->noskip &&
              need_ref(nd, &i->op[0], i->rpt, false)) {
             /* the texel the derivative reads: emit it with skipinv clear
@@ -8115,7 +8158,7 @@ mem_index(struct sgx_ctx *c)
       cl->op[1] = vref(x0, 0);
       cl->op[2] = cref(48);
       cl->op[3] = vref(lim, 0);
-      if (c->opts->sgx530) {
+      if (!c->core->fminmax3) {
          /* two-source there (s0 unused): max(x, 0) (sub 1), then
           * min(., lim) (sub 0) */
          cl->op[2] = vref(x0, 0);
@@ -8454,7 +8497,7 @@ sgx_encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, uint64_t *w)
 unsigned
 sgx_ins_lanes(const struct sgx_ctx *c, const struct sgx_ins *i)
 {
-   if (!c->opts->sgx530 || i->kind != SGX_INS_ALU || i->rpt < 2 ||
+   if (!c->core->rpt_steps_all || i->kind != SGX_INS_ALU || i->rpt < 2 ||
        form_class(i->form) != CLS_INC || is_fdp(i->form))
       return 1;
    for (unsigned k = i->ndst; k < i->nops; k++)
@@ -8533,10 +8576,13 @@ encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, int lane, uint64_t *w)
       x.skipinv = true;
    if (i->pred)
       x.pred = i->pred;
-   if (c->opts->sgx530 && (form == SGX_OP_FMAD16 || form == SGX_OP_EFO ||
-                           form == SGX_OP_FDUAL || form == SGX_OP_FSQRT ||
-                           form == SGX_OP_FSIN || form == SGX_OP_FCOS || fmt)) {
-      sgx_fail(c, "%s: not on the SGX530 yet", sgx_form_name(form));
+   if ((form == SGX_OP_FMAD16 && !c->core->f16) ||
+       (form == SGX_OP_EFO && !c->core->efo_coissue) ||
+       (form == SGX_OP_FDUAL && !c->core->fdual) ||
+       (form == SGX_OP_FSQRT && !c->core->fsqrt) ||
+       ((form == SGX_OP_FSIN || form == SGX_OP_FCOS) && !c->core->fsin) ||
+       (fmt && !c->core->f16)) {
+      sgx_fail(c, "%s: not on the %s yet", sgx_form_name(form), c->core->name);
       return -1;
    }
    if (cls == CLS_INC) {
@@ -8546,11 +8592,11 @@ encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, int lane, uint64_t *w)
          all &= i->op[k].step || i->rpt == 1;
       /* the SGX530 reads h21 as a count and steps every operand: a repeat
        * that steps only some has no form there (ISA.md "SGX530") */
-      if (c->opts->sgx530 && !all) {
+      if (c->core->rpt_steps_all && !all) {
          sgx_fail(c, "%s: a repeat stepping only some sources", sgx_form_name(form));
          return -1;
       }
-      if (all || c->opts->sgx530) {
+      if (all || c->core->rpt_steps_all) {
          x.moe = true;
       } else {
          for (unsigned k = i->ndst; k < i->nops; k++) {
@@ -8984,6 +9030,8 @@ sgx_compile_once(nir_shader *nir, const struct sgx_compile_options *opts,
    c->keep_uses = keep_uses;
    c->start_ns = os_time_get_nano();
    c->opts = opts;
+   /* (the compiler's tests name no core) */
+   c->core = opts->core ? opts->core : sgx_core_by_name("sgx545");
    c->vary = vary;
    /* USSE2 (the SGX544): a set of an odd number of components is laid out
     * one larger, a whole number of register pairs. The TA's set sizes word
@@ -9047,7 +9095,7 @@ sgx_compile_once(nir_shader *nir, const struct sgx_compile_options *opts,
    /* not in a pixel program: there its efo runs' results vary from run to
     * run unless it has 97 or more temporaries (ISA.md "efo in pixel
     * programs") */
-   if (!sgx_debug(c, SGX_DBG_NO_COISSUE) && !opts->sgx530 &&
+   if (!sgx_debug(c, SGX_DBG_NO_COISSUE) && c->core->efo_coissue &&
        c->stage != MESA_SHADER_FRAGMENT)
       find_efo(c, impl);
    if (c->stage == MESA_SHADER_FRAGMENT) {
@@ -9057,7 +9105,7 @@ sgx_compile_once(nir_shader *nir, const struct sgx_compile_options *opts,
       drop_sample_only_iters(c, impl);
       find_discard(c, impl);
       if (!(opts->rt_packed & 1)) {
-         if (!opts->sgx530)
+         if (c->core->c10)
             find_c10(c, impl);
          if (!c->c10_root)
             find_color_source(c, impl);
@@ -9136,17 +9184,6 @@ sgx_compile_once(nir_shader *nir, const struct sgx_compile_options *opts,
    return ret;
 }
 
-void
-sgx_shader_free(struct sgx_shader *s)
-{
-   free(s->blocks);
-   free(s->code);
-   free(s->blocks1);
-   free(s->code1);
-   free(s->log);
-   memset(s, 0, sizeof(*s));
-}
-
 /*
  * A cheap value (a comparison of uniforms or inputs, a scaled vector) read more than once is
  * computed once and kept, or computed again at each use (remat_uses_pass): fewer words, or fewer
@@ -9202,9 +9239,9 @@ sgx_compile_remat(nir_shader *nir, const struct sgx_compile_options *opts,
  * later compile is of a copy made first. The first compile's log is kept when every one fails.
  * SGX_COMPILER_DEBUG2=nofallback: the first failure stands, as before.
  */
-int
-sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
-            const struct sgx_varyings *vary, struct sgx_shader *out)
+static int
+usse1_compile(nir_shader *nir, const struct sgx_compile_options *opts,
+              const struct sgx_varyings *vary, struct sgx_shader *out)
 {
    const uint64_t debug = debug_get_option_sgx_debug() | opts->debug;
    const bool iregs = opts->iregs || (debug & SGX_DBG_IREGS) || !(debug & SGX_DBG_NO_IREGS);
@@ -9250,3 +9287,10 @@ sgx_compile(nir_shader *nir, const struct sgx_compile_options *opts,
    ralloc_free(copy);
    return ret;
 }
+
+/* USSE2 shares this driver and the NIR lowering for now (opts->usse2):
+ * sgx_compile_once hands the lowered NIR to usse2/sgx2_compile.c */
+const struct sgx_backend sgx_usse1_backend = {
+   .name = "USSE1",
+   .compile = usse1_compile,
+};

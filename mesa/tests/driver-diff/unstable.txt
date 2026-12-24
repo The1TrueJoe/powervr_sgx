@@ -1,7 +1,8 @@
 # Mappings whose contents differ between two runs of the same driver, compared
-# without them: core, program, the mapping's address ("*": every mapping of the
-# program). The commands and the code are still compared, and the head's two
-# runs (compare.py) report a listed mapping that no longer moves.
+# without them: core, program, the mapping's address ("*": the program's jobs
+# compared without their mappings, addresses and sizes too). The commands and
+# the code are still compared, and the head's two runs (compare.py) report a
+# listed mapping that no longer moves.
 #
 # The bug: bytes the CPU never set reach a GPU buffer. A depth or stencil
 # resource's CPU copy (sgx_resource.c, res->data) is align_malloc'd and never
@@ -14,3 +15,10 @@ sgx545 sgx_d16s8      *
 sgx545 sgx_d16s8_blit *
 sgx545 sgx_d16s8_es3  *
 sgx545 sgx_points_ibo 0x3e441000
+#
+# Not a bug: the winsys's buffer cache drops a buffer idle for a second
+# (sgx_powervr_sgx.c PSGX_CACHE_NS). sgx_xfbidle's big draws take about that
+# long under the shim, so one run reuses a cached buffer, old bytes and all,
+# where a slower one gets a new one, at another address and with another
+# mapping beside it. This line stays.
+sgx545 sgx_xfbidle    *

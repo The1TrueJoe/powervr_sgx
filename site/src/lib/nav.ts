@@ -8,7 +8,21 @@ export const GROUPS: { title: string; blurb: string; ids: string[] }[] = [
 	{
 		title: 'Using it',
 		blurb: 'Installing, testing on your own machine, and what to expect.',
-		ids: ['install', 'chips', 'testing-cedarview', 'main-merge', 'perf', 'piglit', 'gl3'],
+		ids: [
+			'install',
+			'chips',
+			'devices/cedarview',
+			'devices/ce5300',
+			'devices/clovertrail',
+			'devices/omap3',
+			'devices/allwinner',
+			'devices/ce4100',
+			'testing-cedarview',
+			'main-merge',
+			'perf',
+			'piglit',
+			'gl3',
+		],
 	},
 	{
 		title: 'The hardware',

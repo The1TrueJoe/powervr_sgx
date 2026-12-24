@@ -29,7 +29,7 @@ Status (CE5300 board, 2026-10-28; `docs/log/entries/2026-10-28-1020-mesa-driver.
 
 `build.sh` also links `kernel/src` into the tree as `include/sgx-kernel` (the
 bridge structures). The fixed USSE programs are assembly text in
-`src/sgx/compiler/sgx_fixed.c`, assembled when a context is created.
+`src/sgx/compiler/usse1/sgx_fixed.c`, assembled when a context is created.
 
 ## Licensing boundary (AGENTS.md section 3.5)
 

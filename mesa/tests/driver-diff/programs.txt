@@ -54,4 +54,5 @@ sgx_vtfcubelod
 sgx_vtxlayer
 sgx_xfb
 sgx_xfbidle
+sgx_zlscopy_units
 sgx_zskeep
