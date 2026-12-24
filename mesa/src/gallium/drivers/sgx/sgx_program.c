@@ -1989,7 +1989,7 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
    vary->point_size = sprite;
    if (sprite)
       vary->set_comps[0] = 2;
-   vary->overflow = !sgx_pack_varyings(vary);
+   vary->overflow = !sgx_pack_varyings(vary, false);
    if (vary->overflow && !quiet && !warned) {
       fprintf(stderr, "sgx: varyings past ten sets of four components\n");
       warned = true;
