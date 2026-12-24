@@ -333,7 +333,7 @@ offset bits 3-14 at bits 7-18 and offset bit 15 at bit 4 (below):
   0x1000, 0x2000 and 0x4000 alike. With the bit-19 result above, the layout is
   offset bits 3-14 at bits 7-18 and offset bit 15 at bit 4, so a code base
   reaches 64 KiB. (Bits 5-6 are unknown; they may carry offset bits 16-17.)
-- The public SGX535 driver (MIT) encodes a task's entry the same way: bank in
+- The public SGX535 driver [poulsback](https://github.com/ishad0w/poulsback) (MIT) encodes a task's entry the same way: bank in
   bits 0-3, the entry in 16-byte units with its low 11 bits at bits 8-18 and its
   high bits at bits 4-7. That is offset bits 4-14 at bits 8-18 and bits 15-18 at
   bits 4-7, which fits both SGX530 results.
@@ -356,6 +356,11 @@ offset bits 3-14 at bits 7-18 and offset bit 15 at bit 4 (below):
   bit.
 - Vertex and state tasks have 0. Microkernel tasks have 2 (the DOUTU swizzle
   of the entry programs sends it as word 1: hardware, srvinit).
+- On a vertex task (hardware, 2026-12-24, `tools/isa/hwt_gs.py`): bit 0
+  runs only the task's first instance (vertex 0's stores land, the others'
+  don't, and nothing is drawn); bits 23, 24 and 25 lock up the TA (bit 23
+  after drawing the triangle with a few stray pixels); every other bit
+  changes nothing seen. Word 0 bits 22-23 change nothing either.
 - The pixel-event program computes word 1 at run time: an OR of the tile
   position fields, 0x00800000 and 0x00400000.
 

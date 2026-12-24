@@ -1480,7 +1480,7 @@ static void vdm_draw(struct sgx_ctx *c, uint32_t prim, uint32_t count, uint32_t 
 		bf = vpt >= 16 ? 3 : vpt >= 8 ? 2 : vpt >= 4 ? 1 : 0;
 	}
 	/* SGXGEN_DRAW535 (bring-up probe): the public SGX535 driver's draw entry, without
-	 * b23 and the index-range word it flags */
+	 * b23 and the index-range word it flags (https://github.com/ishad0w/poulsback) */
 	int d535 = getenv("SGXGEN_DRAW535") != NULL;
 
 	vdm(c, 0x80000000 | (d535 ? 0x00400000 : 0x00c00000) | (d530 ? 0x01000000 : 0) | prim << 26 | count);

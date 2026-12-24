@@ -1,14 +1,19 @@
-# ukernel: an open SGX545 microkernel
+# ukernel: an open SGX microkernel
 
 The open replacement for Imagination's USSE microkernel (the "EDM"). Written
-from the behavioral spec in `docs/UKERNEL.md` — what the DDK microkernel
-*does*, reproduced in our own code and layout — never translated from its
+from the behavioral spec in `docs/UKERNEL.md` (what the DDK microkernel
+*does*, reproduced in our own code and layout), never translated from its
 bytes.
 
 | file | what |
 |---|---|
-| `ukernel.py` | the microkernel in USSE assembly (entries as labels; register-programming tables = docs/UKERNEL.md §7) |
-| `build.py` | assembles it with `sgx-asm` (built from `sgx.xml` by `sgx-asm.sh`; `SGX_ASM` points at it) into the firmware image, plus a JSON manifest of entry byte-offsets |
+| `ukernel.usasm` | the microkernel in USSE assembly ([docs/USSE-ASM.md](../docs/USSE-ASM.md)): includes the files below in order |
+| `options.usasm` | the build options, each a `.default` that `-D` (or a `UK_*` variable, through `build.py`) overrides |
+| `defs.usasm` | core-independent words, and what follows from the core's values |
+| `macros.usasm` | the building blocks: waits, invalidates, register tables, the PD switch |
+| `src/*.usasm` | the handlers, one module each (event, init, kick, oom, ta, ta_finished, d3, render, xfer) |
+| `cores/<core>/core.usasm` | one core's registers, control-block layout, tables and features (register-programming tables = docs/UKERNEL.md §7) |
+| `build.py` | assembles it for a core with the `usse` front end (`tools/usse`) and `sgx-asm` (built from `sgx.xml` by `sgx-asm.sh`; `SGX_ASM` points at it) into the image, the `.usse` file and a JSON manifest of entry byte-offsets |
 | `test_emu.py` | drives each entry through the offline emulator (`tools/ukernel/`) and asserts docs/UKERNEL.md's behavior; no GPU, no trace |
 | `run_ours.py` | runs ours through a whole frame and lists the core registers it programs, per phase |
 | `build.sh` | build + test |
@@ -80,41 +85,55 @@ insertion order, which the manifest relies on, is guaranteed from 3.7):
 
 or just the assemble step:
 
-    python3 ukernel/build.py [OUT.bin] [MANIFEST.json]
+    python3 ukernel/build.py [core] [OUT.img] [MANIFEST.json]
+
+`usse asm ukernel/ukernel.usasm -c sgx545` does the same assembly from the
+command line (`tools/usse`); `build.py` adds the manifest and the `UK_*`
+switches below.
+
+| variable | `-D` symbol | effect |
+|---|---|---|
+| `UK_SENTINEL=1` | `DEBUG_SENTINEL` | chain markers in the control block |
+| `UK_XFER_BANK=1` | `XFER_BANK_ALL` | transfer BANK routing for every data master (feature bit 16) |
+| `UK_RTLOG=1`, `UK_CCBTRACE=1`, `UK_PWRLOG=1`, `UK_K2LOG=1`, `UK_DPMLOG=1`, `UK_TMRLOG=1`, `UK_WAITLOG=1`, `UK_FRAMEPROF=1` | `RT_LOG`, `CCB_TRACE`, `CR_PWRLOG`, `K2_LOG`, `DPM_LOG`, `TMR_LOG`, `WAIT_LOG`, `FRAMEPROF` | debug logs (`options.usasm` describes each) |
+| `UK_OVERLAP=1` | `OVERLAP` | TA/3D overlap (multi-context cores) |
+| `UK_TIMERDIV=N` | `TIMER_DIV` | the EDM keep-alive timer N times slower |
+| `UK_NO_IDLE_AP=1` | `NO_IDLE_AP` | skip the idle active-power raise, keep only the timer keep-alive |
+| `UK530_VAR=a,b` | `UK530_NORESET`, ... | SGX530 bring-up variants: noreset, nofl, nodpmload, noinv, otpm1, kick2 |
+| `UK530_KICKVAL=N` | `UK530_KICKVAL` | the SGX530 TA_KICK value |
+| `UK530_POKE=reg:val,...` | `UK530_POKE` | SGX530 register writes after the TA soft reset |
+| `UK_FEATURES=N` | | the header's feature bits 0-15, in place of the core's |
+| `UK_BUILD_ID=TEXT` | | the manifest and header `build_id` |
 
 The build is **reproducible**: `sgx-asm` and the label resolution write no timestamps,
-host paths or randomness, so the same source produces byte-identical `.bin` and
+host paths or randomness, so the same source produces byte-identical `.img` and
 `.json` on any machine and any supported Python. `UK_BUILD_ID` sets the manifest
 `build_id` (default `dev`); set it to the commit for a release. The outputs
-(`<core>_ukernel.bin`, its `.bin.pat`, and the `.json` manifest) are
-generated, not committed.
+(the image `<core>.img`, its `.img.pat`, the `.json` manifest, and
+`<core>.usse`, the file the driver loads, [docs/USSE-FORMAT.md](../docs/USSE-FORMAT.md))
+are generated, not committed. Install `<core>.usse` as
+`/lib/firmware/powervr_sgx/<core>.usse`; the raw `.img` is not loadable.
 
 ## Per-core images
 
 The microkernel programs the SGX core registers for one specific SGX5xx variant
-(the register-programming tables are docs/UKERNEL.md §7). `ukernel.py`'s
-`CORE_NAME` names that core — `sgx545`, the GPU in the Intel Atom CE5300 — and
-build.py names the output binary and the manifest `core` field from it, so a
-build for another core (e.g. `sgx540`, `sgx531`) produces a distinctly-named
-image and the two never collide. Porting to another SGX5xx core means a
-core-specific source and its own `CORE_NAME`; the loader selects the image by
-core.
+(the register-programming tables are docs/UKERNEL.md §7). Each core's
+`cores/<core>/core.usasm` names it with `.core` (`sgx545`, the GPU in the
+Intel Atom CE5300; `sgx530`, on an OMAP3630 board), and build.py names the
+output files and the manifest `core` field from it, so builds for two cores
+never collide. Porting to another SGX5xx core means a new
+`cores/<core>/core.usasm`, which may include an existing core's file and set
+only what differs; the loader selects the image by core.
 
 ## Feature bits
 
-The manifest's `features` word (and the image header a packaging tool writes
-from it) declares the capabilities the loader must assume. Bits:
-
-| bit | name | meaning |
-|---|---|---|
-| 0 (0x1) | `CLEANUP_V2` | the DDK's two-phase resource cleanup. **This image does NOT set it** — this microkernel uses a simpler defer-and-hold cleanup, so the loader must not expect the v2 protocol. |
-| 1 (0x2) | `SECURE` | the background-object PDS block is written by the host (CPU) at submit, not by the microkernel's event-driven module, so the loader can isolate each client address space from the firmware's own heaps instead of mapping them into every context. Set by default (`UK_FEATURES`, default 2). |
-
-A loader keys its behavior on these bits, not on the build id, so an image can
-state exactly which protocol it implements. The upstream DRM driver loads only
-images that declare `SECURE` (bit 1) unless a compat config is set, so a
-feature-0 image is a dev/test-only build; `UK_FEATURES` defaults to 2 so the
-default build is the upstream-loadable one.
+The manifest's `features` word, which the `.usse` header carries, declares the
+capabilities the loader must assume. Each core's default is its `FEATURES`
+(`cores/<core>/core.usasm`, emitted with `.feature`): 0x12 (`SECURE | VIS_RESULTS`) for the SGX545, 0x28
+(`SINGLE_CONTEXT | SGX530_ZLS`) for the SGX530; `UK_FEATURES` overrides it.
+Every bit, and the rules a loader applies to them, are in
+[docs/USSE-FORMAT.md](../docs/USSE-FORMAT.md#feature-bits). A loader keys its
+behavior on these bits, not on the build id.
 
 ## Manifest fields
 
@@ -125,10 +144,14 @@ default build is the upstream-loadable one.
 | `core` | the SGX core this image targets (see Per-core images) |
 | `version` | microkernel interface version, `major.minor` |
 | `features` | the feature-bit word (see Feature bits) |
+| `usse` | the instruction set, the `.usse` header's `isa`: 1 USSE1, 2 USSE2 (`.isa` in `cores/<core>/core.usasm`) |
 | `build_id` | a free-form build identifier (`UK_BUILD_ID`, default `dev`) |
 | `bytes`, `instructions` | image size and instruction count |
 | `entries` | byte offset of each entry/label the loader points its PDS programs and host-kick table at |
 | `patches` | byte offset of each `limm` site the loader fills at load (e.g. `ctlblk`, the control-block base) |
+| `temps` | the temporary registers the image uses (its highest `rN` plus 1) |
+| `isa` | the core whose encodings it was assembled with, when not its own (the SGX530 uses the SGX545's) |
+| `waits` | each bounded wait's id and what it polls, on a core built with `WAIT_BOUND` |
 
 ## License
 

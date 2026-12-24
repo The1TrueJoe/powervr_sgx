@@ -1,0 +1,54 @@
+mesa/fbobject: GL_FRAMEBUFFER_UNSUPPORTED for a float attachment only where no extension makes it renderable
+
+With EXT_color_buffer_half_float, a float texture attachment that isn't
+color-renderable makes the framebuffer GL_FRAMEBUFFER_UNSUPPORTED rather
+than incomplete, as CTS tests of that extension expect.  That took in
+R32F, RG32F and RGBA32F textures on an ES 3.0 context without
+EXT_color_buffer_float too, where dEQP-GLES3's
+fbo.completeness.renderable.texture.color0.{r32f,rg32f,rgba32f} expect
+GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT: those formats are valid textures
+that only that extension makes renderable.  Leave them out of the special
+case.  An unsized GL_FLOAT texture, which gets a 32-bit float internal
+format as well, keeps it.
+
+--- a/src/mesa/main/fbobject.c
++++ b/src/mesa/main/fbobject.c
+@@ -937,6 +937,28 @@ gles_check_float_renderable(const struct gl_context *ctx,
+                                      att->Renderbuffer->InternalFormat);
+ }
+ 
++/**
++ * A texture attachment with a 32-bit float internal format that
++ * EXT_color_buffer_float makes color-renderable, given by name rather than
++ * uploaded unsized with type GL_FLOAT (which also gets a 32-bit float
++ * internal format).
++ */
++static bool
++is_sized_float32_texture(const struct gl_renderbuffer_attachment *att)
++{
++   if (!att->Texture || att->Texture->_IsFloat)
++      return false;
++
++   switch (att->Renderbuffer->InternalFormat) {
++   case GL_R32F:
++   case GL_RG32F:
++   case GL_RGBA32F:
++      return true;
++   default:
++      return false;
++   }
++}
++
+ /**
+  * Is the given base format a legal format for a depth/stencil renderbuffer?
+  */
+@@ -1407,7 +1429,8 @@ _mesa_test_framebuffer_completeness(struct gl_context *ctx,
+              * CTS tests expect unsupported framebuffer status instead of incomplete.
+              */
+             if (_mesa_has_EXT_color_buffer_half_float(ctx) &&
+-                !gles_check_float_renderable(ctx, att)) {
++                !gles_check_float_renderable(ctx, att) &&
++                !is_sized_float32_texture(att)) {
+                fb->_Status = GL_FRAMEBUFFER_UNSUPPORTED;
+                return;
+             }

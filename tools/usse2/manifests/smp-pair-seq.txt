@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# The destination's pair number: 0 and 1 (gen.py's smpc_two2, the two reads of
+# one frame, which differ in nothing but their words), and 32, the pair the
+# compiler writes in r when the texel must outlive the shared wait (h16 set,
+# i.e. bit 5 of the number).
+pair=0 geno/smpc_two2.txt 0x1
+pair=1 geno/smpc_two2.txt 0x3
+# the next is a reading aid (a different destination bank, h7)
+pair=32 geno/smpc_two2.txt 0x3

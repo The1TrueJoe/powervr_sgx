@@ -2,12 +2,15 @@
  * quad reading one texture of the format asked for, LINEAR (or NEAREST, or
  * mipmapped), drawn several times a frame.  Prints the format's stored bits
  * and milliseconds a draw; compare -f rgba16 with and without
- * SGX_DEBUG=norm16 (without it the driver stores GL_RGBA16 as RGBA8), and
- * with -f rgba8.
+ * SGX_DEBUG=nonorm16 (with it the driver stores GL_RGBA16 as RGBA8) and
+ * SGX_NO_N16=1 (the F32 planes, not the copy the TPU filters), and with
+ * -f rgba8.  -r draws into a texture of that format instead of the pbuffer
+ * (an RGBA8 texture sampled with -f rgba8).
  *
- *   sgx_norm16bench [-f rgba16|rg16|r16|rgba8] [-t texture side] [-N (NEAREST)]
- *                   [-m (mipmapped)] [-l draws a frame] [-n frames]
- *                   [-w width -h height]
+ *   sgx_norm16bench [-f rgba16|rg16|r16|rgba16s|rg16s|r16s|rgba8]
+ *                   [-r the same formats] [-t texture side] [-N (NEAREST)]
+ *                   [-c (CLAMP_TO_EDGE)] [-m (mipmapped)] [-l draws a frame]
+ *                   [-n frames] [-w width -h height]
  *
  * Surfaceless EGL, desktop GL (compatibility) on a pbuffer.
  * zig cc -target x86_64-linux-gnu.2.36 -O2 -I<mesa include> -o sgx_norm16bench sgx_norm16bench.c -ldl
@@ -32,6 +35,13 @@
 #define GL_RG16_                     0x822C
 #define GL_RG_                       0x8227
 #define GL_RED_                      0x1903
+#define GL_R16_SNORM_                0x8F98
+#define GL_RG16_SNORM_               0x8F99
+#define GL_RGBA16_SNORM_             0x8F9B
+#define GL_FRAMEBUFFER_              0x8D40
+#define GL_COLOR_ATTACHMENT0_        0x8CE0
+#define GL_FRAMEBUFFER_COMPLETE_     0x8CD5
+#define GL_CLAMP_TO_EDGE_            0x812F
 
 #define EGLF(X)                                                                                    \
    X(EGLDisplay, eglGetPlatformDisplay, (EGLenum, void *, const EGLAttrib *))                     \
@@ -66,7 +76,11 @@
    X(void, glMultiTexCoord4fARB, (GLenum, GLfloat, GLfloat, GLfloat, GLfloat))                     \
    X(void, glGenProgramsARB, (GLsizei, GLuint *))                                                  \
    X(void, glBindProgramARB, (GLenum, GLuint))                                                     \
-   X(void, glProgramStringARB, (GLenum, GLenum, GLsizei, const void *))
+   X(void, glProgramStringARB, (GLenum, GLenum, GLsizei, const void *))                            \
+   X(void, glGenFramebuffers, (GLsizei, GLuint *))                                                 \
+   X(void, glBindFramebuffer, (GLenum, GLuint))                                                    \
+   X(void, glFramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint))                        \
+   X(GLenum, glCheckFramebufferStatus, (GLenum))
 
 #define DECL(r, n, a) static r(*p_##n) a;
 EGLF(DECL)
@@ -116,14 +130,42 @@ static void drm_mem(const char *when)
    printf("\n");
 }
 
+/* a format name's internal format, base format, channels and whether 16-bit
+ * (snorm: -1) */
+static int format_of(const char *fmt, GLenum *ifmt, GLenum *base, int *ch)
+{
+   static const struct {
+      const char *name;
+      GLenum ifmt, base;
+      int ch, sixteen;
+   } f[] = {
+      {"rgba16", GL_RGBA16, GL_RGBA, 4, 1},
+      {"rg16", GL_RG16_, GL_RG_, 2, 1},
+      {"r16", GL_R16_, GL_RED_, 1, 1},
+      {"rgba16s", GL_RGBA16_SNORM_, GL_RGBA, 4, -1},
+      {"rg16s", GL_RG16_SNORM_, GL_RG_, 2, -1},
+      {"r16s", GL_R16_SNORM_, GL_RED_, 1, -1},
+      {"rgba8", GL_RGBA8, GL_RGBA, 4, 0},
+   };
+
+   for (unsigned i = 0; i < sizeof(f) / sizeof(f[0]); i++)
+      if (!strcmp(fmt, f[i].name)) {
+         *ifmt = f[i].ifmt, *base = f[i].base, *ch = f[i].ch;
+         return f[i].sixteen;
+      }
+   return 2;
+}
+
 int main(int argc, char **argv)
 {
-   const char *fmt = "rgba16";
-   int side = 256, nearest = 0, mip = 0, passes = 8, frames = 100, w = 512, h = 512, c;
+   const char *fmt = "rgba16", *rt = NULL;
+   int side = 256, nearest = 0, mip = 0, clamp = 0, passes = 8, frames = 100, w = 512, h = 512, c;
 
-   while ((c = getopt(argc, argv, "f:t:Nml:n:w:h:")) != -1) {
+   while ((c = getopt(argc, argv, "f:r:t:Ncml:n:w:h:")) != -1) {
       switch (c) {
       case 'f': fmt = optarg; break;
+      case 'r': rt = optarg; break;
+      case 'c': clamp = 1; break;
       case 't': side = atoi(optarg); break;
       case 'N': nearest = 1; break;
       case 'm': mip = 1; break;
@@ -134,17 +176,9 @@ int main(int argc, char **argv)
       default: return 2;
       }
    }
-   GLenum ifmt, base;
-   int ch, sixteen = 1;
-   if (!strcmp(fmt, "rgba16"))
-      ifmt = GL_RGBA16, base = GL_RGBA, ch = 4;
-   else if (!strcmp(fmt, "rg16"))
-      ifmt = GL_RG16_, base = GL_RG_, ch = 2;
-   else if (!strcmp(fmt, "r16"))
-      ifmt = GL_R16_, base = GL_RED_, ch = 1;
-   else if (!strcmp(fmt, "rgba8"))
-      ifmt = GL_RGBA8, base = GL_RGBA, ch = 4, sixteen = 0;
-   else
+   GLenum ifmt, base, rt_ifmt = 0, rt_base;
+   int ch, rt_ch, sixteen = format_of(fmt, &ifmt, &base, &ch);
+   if (sixteen == 2 || (rt && format_of(rt, &rt_ifmt, &rt_base, &rt_ch) == 2))
       return 2;
    if (side < 1 || side > 1024 || passes < 1 || frames < 1)
       return 2;
@@ -198,7 +232,8 @@ int main(int argc, char **argv)
       for (size_t j = 0; j < (size_t)s2 * s2 * ch * bpc; j++)
          pix[j] = (unsigned char)(rnd() | 0x40);
       p_glTexImage2D(GL_TEXTURE_2D, l, ifmt, s2, s2, 0, base,
-                     sixteen ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE, pix);
+                     sixteen < 0 ? GL_SHORT : sixteen ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE,
+                     pix);
       if (!mip || s2 == 1)
          break;
       s2 = s2 > 1 ? s2 / 2 : 1;
@@ -207,14 +242,33 @@ int main(int argc, char **argv)
    p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
                      nearest ? GL_NEAREST : mip ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
    p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, nearest ? GL_NEAREST : GL_LINEAR);
-   p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-   p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+   p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, clamp ? GL_CLAMP_TO_EDGE_ : GL_REPEAT);
+   p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, clamp ? GL_CLAMP_TO_EDGE_ : GL_REPEAT);
    GLint bits = 0;
    p_glFinish();
    drm_mem("after it");
    p_glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_RED_SIZE, &bits);
-   printf("%s %dx%d%s, %s, stored with %d red bits; %dx%d, %d draws a frame\n", fmt, side, side,
-          mip ? " mipmapped" : "", nearest ? "NEAREST" : "LINEAR", bits, w, h, passes);
+   printf("%s %dx%d%s, %s%s, stored with %d red bits; %dx%d, %d draws a frame\n", fmt, side,
+          side, mip ? " mipmapped" : "", nearest ? "NEAREST" : "LINEAR", clamp ? " clamped" : "",
+          bits, w, h, passes);
+   if (rt) {
+      /* the target: a texture of rt's format, w x h */
+      GLuint rtt, fb;
+      GLint rbits = 0;
+
+      p_glGenTextures(1, &rtt);
+      p_glBindTexture(GL_TEXTURE_2D, rtt);
+      p_glTexImage2D(GL_TEXTURE_2D, 0, rt_ifmt, w, h, 0, rt_base, GL_UNSIGNED_BYTE, NULL);
+      p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+      p_glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_RED_SIZE, &rbits);
+      p_glBindTexture(GL_TEXTURE_2D, t);
+      p_glGenFramebuffers(1, &fb);
+      p_glBindFramebuffer(GL_FRAMEBUFFER_, fb);
+      p_glFramebufferTexture2D(GL_FRAMEBUFFER_, GL_COLOR_ATTACHMENT0_, GL_TEXTURE_2D, rtt, 0);
+      if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER_) != GL_FRAMEBUFFER_COMPLETE_)
+         return printf("target %s incomplete\n", rt), 1;
+      printf("into a %s target, stored with %d red bits\n", rt, rbits);
+   }
 
    static const char fp[] = "!!ARBfp1.0\n"
                             "TEMP c;\n"
