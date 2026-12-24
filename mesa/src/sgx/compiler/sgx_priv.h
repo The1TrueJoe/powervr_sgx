@@ -211,6 +211,9 @@ struct sgx_ctx {
    bool kill_split_failed, late_kill;
    /* a dependent read's state quad started the program (state_first), and the retry without that */
    bool state_first, state_late;
+   /* the NIR's instructions are numbered already (nir_index_instrs): a selection on a worker
+    * thread does not number them again, as the others read them (s2_par_start) */
+   bool instrs_indexed;
    uint8_t hoist_reg[SGX_SEC_SA_MAX];
    uint32_t hoist_val[SGX_SEC_SA_MAX];
    int16_t hoist_node[SGX_SEC_SA_MAX];
@@ -577,6 +580,9 @@ enum sgx_debug2 {
    /* USSE2: a program with a remembered order is scheduled anyway, and a remembered order that
     * is not the one made is printed */
    SGX_DBG2_SCHED_CHECK = BITFIELD64_BIT(43),
+   /* USSE2: a large pixel program's selections made one after another on the compiling thread,
+    * as before, not beside each other on worker threads (s2_compile_selections) */
+   SGX_DBG2_SERIAL_TRIES = BITFIELD64_BIT(44),
 };
 
 static inline bool

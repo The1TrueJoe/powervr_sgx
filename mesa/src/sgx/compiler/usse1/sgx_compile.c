@@ -8996,6 +8996,8 @@ static const struct debug_named_value sgx_debug2_options[] = {
     "USSE2: every program scheduled, none given the order remembered for the same words before scheduling"},
    {"schedcheck", SGX_DBG2_SCHED_CHECK,
     "USSE2: a program with a remembered order is scheduled anyway, and a remembered order that differs is printed"},
+   {"serialtries", SGX_DBG2_SERIAL_TRIES,
+    "USSE2: a large pixel program's selections made one after another, as before, not on worker threads (the same code)"},
    {"sincosearly", SGX_DBG2_SINCOS_EARLY,
     "USSE2: lower sin and cos before the optimization loop, as the other cores do, not after it"},
    {"iregscross", SGX_DBG2_IREGS_CROSS,

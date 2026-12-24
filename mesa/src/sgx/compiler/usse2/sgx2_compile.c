@@ -41,7 +41,9 @@
  * outside straight-line code) and clip distances. There is no fallback.
  */
 
+#include <inttypes.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -50,7 +52,7 @@
 #include "util/mesa-blake3.h"
 #include "util/os_time.h"
 #include "util/ralloc.h"
-#include "util/simple_mtx.h"
+#include "util/u_cpu_detect.h"
 #include "util/u_debug.h"
 #include "util/u_dynarray.h"
 #include "util/u_math.h"
@@ -2773,7 +2775,8 @@ s2_plan_iregs(struct s2_ctx *s, nir_function_impl *impl)
 {
    if (!s->iregs || s->c->stage != MESA_SHADER_FRAGMENT)
       return;
-   nir_index_instrs(impl);
+   if (!s->c->instrs_indexed)
+      nir_index_instrs(impl);
    s->iv_internal = rzalloc_array(s->c, uint8_t, impl->ssa_alloc + 1);
    s->iv_last = rzalloc_array(s->c, unsigned, impl->ssa_alloc + 1);
    memset(s->ireg_owner, -1, sizeof(s->ireg_owner));
@@ -7562,6 +7565,9 @@ s2_emit_color(struct s2_ctx *s)
  * cube cases every search that lowered its temporaries did so within 6.7 million words.
  */
 #define S2_SCHED_SEARCH_WORDS_MAX 8000000u
+/* SGX_SCHED_SEARCH_WORDS=N: that bound instead, to measure what the search's work buys on the GPU
+ * (0: no search) */
+DEBUG_GET_ONCE_NUM_OPTION(sgx_sched_search_words, "SGX_SCHED_SEARCH_WORDS", S2_SCHED_SEARCH_WORDS_MAX)
 #define S2_SCHED_SEARCH_BLOCK_MAX 4u /* words moved together (a def and its uses) */
 #define S2_NO_PLACEMENT UINT_MAX
 
@@ -8740,7 +8746,7 @@ static void
 s2_sched_local_search(struct s2_eval *e, unsigned *order, unsigned *top_io, unsigned budget)
 {
    unsigned n = e->n, top = *top_io, evals = 0, area = 0;
-   const unsigned words_evals = S2_SCHED_SEARCH_WORDS_MAX / MAX2(n, 1u);
+   const unsigned words_evals = (unsigned)(debug_get_option_sgx_sched_search_words() / MAX2(n, 1u));
    const unsigned evals_max = MIN2(S2_SCHED_SEARCH_EVALS_MAX, words_evals);
 
    s2_eval_top(e, order, &area);
@@ -8974,10 +8980,10 @@ struct s2_sched_memo {
 };
 
 static struct {
-   simple_mtx_t lock;
+   pthread_mutex_t lock; /* a pthread mutex (not a simple_mtx), which a thread checker sees */
    unsigned next; /* the entry replaced next */
    struct s2_sched_memo e[S2_SCHED_MEMO_ENTRIES];
-} s2_sched_memos = {.lock = SIMPLE_MTX_INITIALIZER};
+} s2_sched_memos = {.lock = PTHREAD_MUTEX_INITIALIZER};
 
 static void
 s2_memo_ref(blake3_hasher *h, const struct s2_ref *r)
@@ -9038,7 +9044,7 @@ s2_sched_memo_get(const blake3_hash key, unsigned n, unsigned *order)
 {
    bool found = false;
 
-   simple_mtx_lock(&s2_sched_memos.lock);
+   pthread_mutex_lock(&s2_sched_memos.lock);
    for (unsigned k = 0; k < S2_SCHED_MEMO_ENTRIES && !found; k++) {
       const struct s2_sched_memo *m = &s2_sched_memos.e[k];
 
@@ -9047,7 +9053,7 @@ s2_sched_memo_get(const blake3_hash key, unsigned n, unsigned *order)
          found = true;
       }
    }
-   simple_mtx_unlock(&s2_sched_memos.lock);
+   pthread_mutex_unlock(&s2_sched_memos.lock);
    return found;
 }
 
@@ -9059,7 +9065,7 @@ s2_sched_memo_put(const blake3_hash key, unsigned n, const unsigned *order)
    if (!copy)
       return;
    memcpy(copy, order, sizeof(*copy) * n);
-   simple_mtx_lock(&s2_sched_memos.lock);
+   pthread_mutex_lock(&s2_sched_memos.lock);
    struct s2_sched_memo *m = &s2_sched_memos.e[s2_sched_memos.next];
 
    s2_sched_memos.next = (s2_sched_memos.next + 1) % S2_SCHED_MEMO_ENTRIES;
@@ -9067,7 +9073,7 @@ s2_sched_memo_put(const blake3_hash key, unsigned n, const unsigned *order)
    memcpy(m->key, key, sizeof(blake3_hash));
    m->n = n;
    m->order = copy;
-   simple_mtx_unlock(&s2_sched_memos.lock);
+   pthread_mutex_unlock(&s2_sched_memos.lock);
 }
 
 static void
@@ -13223,7 +13229,9 @@ s2_iregs_on(struct sgx_ctx *c)
 
 /*
  * SGX_COMPILE_TIMES=1: each compile's time on stderr, the lowering, the selections it made and
- * each of their passes, in microseconds.
+ * each of their passes, in microseconds, then the program's words, temporaries, pa, window and
+ * a hash of its words. (With selections on worker threads a pass's time is the sum of theirs,
+ * the select time the compile's own.)
  */
 enum s2_pass {
    S2_PASS_PLAN,
@@ -13237,6 +13245,8 @@ enum s2_pass {
    S2_PASS_COUNT,
 };
 #define S2_NS_PER_US 1000u
+#define S2_TIMES_FNV_BASIS 0xcbf29ce484222325ull
+#define S2_TIMES_FNV_PRIME 0x100000001b3ull
 
 struct s2_times {
    uint64_t ns[S2_PASS_COUNT];
@@ -13528,12 +13538,198 @@ s2_plan_sec_sa(struct sgx_ctx *c)
    c->sec_lit_max = budget - c->n_hoist_sa;
 }
 
+/*
+ * A large pixel program's selections on worker threads. Each selection is a compile of its own
+ * from the same NIR and options, and nearly all of a large program's compile is its schedule: a
+ * 2D array filtering program of a thousand words made its four selections one after another,
+ * about 1.5 s each on the tablet. The iregs alternative starts beside the first selection, and
+ * the lean selections the rules may make start beside each other once those two are in, each
+ * with a copy of the context and a log of its own. They are taken in the order and by the rules
+ * the selections were made in before: one the rules skip is waited for and dropped. A selection
+ * reads the context and the NIR and writes only its log, failed and the flags s2_par_take merges
+ * (it never reads them), so the program and its log are the ones made one after another.
+ * SGX_COMPILER_DEBUG2=serialtries: one after another.
+ */
+#define S2_PAR_MIN_NIR_INSTRS 128u /* the iregs selection beside the first from this size */
+#define S2_PAR_MIN_WORDS 256u      /* the lean selections beside each other from this size */
+#define S2_PAR_TRIES_MAX 5u        /* the iregs alternative and the four lean selections */
+/* a worker's stack: the compiling thread's room, not musl's 128 KiB default (address space only
+ * until touched) */
+#define S2_PAR_STACK_BYTES (8u << 20)
+#define S2_PAR_LOG_SLACK_BYTES 4096u /* room past a log taken in, for the next */
+
+struct s2_par_try {
+   bool started;
+   unsigned lean;
+   pthread_t thread;
+   struct sgx_ctx *c; /* the selection's own context: the caller's copied, its log empty */
+   struct sgx_shader in, out;
+   unsigned matters;
+   int ret;
+   bool timed;
+   struct s2_times times;
+};
+
+struct s2_par {
+   unsigned n;
+   struct s2_par_try t[S2_PAR_TRIES_MAX];
+};
+
 /* the selections one compile has made, to make none twice */
 #define S2_TRIES_MAX 6u
 struct s2_tried {
    unsigned n;
    unsigned lean[S2_TRIES_MAX], matters[S2_TRIES_MAX];
+   struct s2_par *par; /* the selections started on worker threads, NULL none */
 };
+
+static void *
+s2_par_run(void *arg)
+{
+   struct s2_par_try *t = arg;
+
+   t->ret = s2_compile_try(t->c, &t->out, t->lean, t->timed ? &t->times : NULL, &t->matters);
+   return NULL;
+}
+
+/* whether worker threads may make c's selections */
+static bool
+s2_par_on(const struct sgx_ctx *c)
+{
+   return c->stage == MESA_SHADER_FRAGMENT && !sgx_debug2(c, SGX_DBG2_SERIAL_TRIES) &&
+          util_get_cpu_caps()->nr_cpus > 1;
+}
+
+/* selection lean of in on a worker thread, from c as it is (failed clear) */
+static void
+s2_par_start(struct sgx_ctx *c, struct s2_par *par, unsigned lean, const struct sgx_shader *in,
+             bool timed)
+{
+   if (par->n >= S2_PAR_TRIES_MAX)
+      return;
+   struct sgx_ctx *tc = ralloc(NULL, struct sgx_ctx);
+
+   if (!tc)
+      return;
+   memcpy(tc, c, sizeof(*tc));
+   tc->log = NULL;
+   tc->log_len = tc->log_cap = 0;
+   tc->failed = false;
+   struct s2_par_try *t = &par->t[par->n];
+
+   *t = (struct s2_par_try){.lean = lean, .c = tc, .in = *in, .out = *in, .matters = ~0u,
+                            .timed = timed};
+   pthread_attr_t attr;
+   bool made = !pthread_attr_init(&attr);
+
+   if (made) {
+      pthread_attr_setstacksize(&attr, S2_PAR_STACK_BYTES);
+      made = !pthread_create(&t->thread, &attr, s2_par_run, t);
+      pthread_attr_destroy(&attr);
+   }
+   if (!made) {
+      ralloc_free(tc);
+      return;
+   }
+   t->started = true;
+   par->n++;
+}
+
+/* the selection's program freed, as a dropped selection's is */
+static void
+s2_par_free_out(struct s2_par_try *t)
+{
+   if (t->out.code != t->in.code)
+      free(t->out.code);
+   if (t->out.blocks != t->in.blocks)
+      free(t->out.blocks);
+   if (t->out.code1 != t->in.code1)
+      free(t->out.code1);
+   if (t->out.blocks1 != t->in.blocks1)
+      free(t->out.blocks1);
+}
+
+static void
+s2_par_join(struct s2_par_try *t)
+{
+   if (!t->started)
+      return;
+   pthread_join(t->thread, NULL);
+   t->started = false;
+}
+
+/* every selection still on a worker thread waited for and dropped */
+static void
+s2_par_drop_all(struct s2_par *par)
+{
+   for (unsigned k = 0; par && k < par->n; k++) {
+      struct s2_par_try *t = &par->t[k];
+
+      if (!t->c)
+         continue;
+      s2_par_join(t);
+      s2_par_free_out(t);
+      free(t->c->log);
+      ralloc_free(t->c);
+      t->c = NULL;
+   }
+}
+
+/* the started selection of lean, if any (and c's failed clear, as it started) */
+static struct s2_par_try *
+s2_par_find(const struct sgx_ctx *c, struct s2_par *par, unsigned lean)
+{
+   for (unsigned k = 0; par && k < par->n && !c->failed; k++)
+      if (par->t[k].c && par->t[k].lean == lean)
+         return &par->t[k];
+   return NULL;
+}
+
+/* the selection's log appended to c's, as its compile on c would have written it */
+static void
+s2_par_log(struct sgx_ctx *c, const char *log, size_t len)
+{
+   if (!len)
+      return;
+   if (c->log_len + len + 1 > c->log_cap) {
+      const size_t cap = MAX2(c->log_cap * 2, c->log_len + len + S2_PAR_LOG_SLACK_BYTES);
+      char *grown = realloc(c->log, cap);
+
+      if (!grown)
+         return;
+      c->log = grown;
+      c->log_cap = cap;
+   }
+   memcpy(c->log + c->log_len, log, len);
+   c->log_len += len;
+   c->log[c->log_len] = '\0';
+}
+
+/* a started selection taken as if made on c now */
+static int
+s2_par_take(struct sgx_ctx *c, struct s2_par_try *t, struct sgx_shader *out,
+            struct s2_times *times, unsigned *matters)
+{
+   s2_par_join(t);
+   struct sgx_ctx *tc = t->c;
+
+   *out = t->out;
+   *matters = t->matters;
+   s2_par_log(c, tc->log, tc->log_len);
+   c->failed = tc->failed;
+   c->state_first |= tc->state_first;
+   c->pds_merged |= tc->pds_merged;
+   c->kill_split_failed |= tc->kill_split_failed;
+   if (times && t->timed) {
+      for (unsigned p = 0; p < S2_PASS_COUNT; p++)
+         times->ns[p] += t->times.ns[p];
+      times->tries += t->times.tries;
+   }
+   free(tc->log);
+   ralloc_free(tc);
+   t->c = NULL;
+   return t->ret;
+}
 
 /* whether a selection made gives the program lean would: lean only adds flags to it that would
  * have changed nothing (no reuse of copies at all stands in for a short one) */
@@ -13560,11 +13756,29 @@ s2_try(struct sgx_ctx *c, struct sgx_shader *out, unsigned lean, struct s2_times
    assert(k < S2_TRIES_MAX);
    t->lean[k] = lean;
    t->matters[k] = ~0u;
+   struct s2_par_try *p = s2_par_find(c, t->par, lean);
+
+   if (p)
+      return s2_par_take(c, p, out, times, &t->matters[k]);
    return s2_compile_try(c, out, lean, times, &t->matters[k]);
 }
 
+/* the number of the NIR's instructions, past max not counted on */
+static unsigned
+s2_nir_instrs_upto(nir_shader *nir, unsigned max)
+{
+   unsigned n = 0;
+
+   nir_foreach_block (blk, nir_shader_get_entrypoint(nir))
+      nir_foreach_instr (instr, blk)
+         if (++n >= max)
+            return n;
+   return n;
+}
+
 static int
-s2_compile_selections(struct sgx_ctx *c, struct sgx_shader *out, struct s2_times *times)
+s2_compile_selections_on(struct sgx_ctx *c, struct sgx_shader *out, struct s2_times *times,
+                         struct s2_par *par)
 {
    static const unsigned leans[] = {
       S2_LEAN_SHORT_REUSE_FLAG,
@@ -13575,7 +13789,13 @@ s2_compile_selections(struct sgx_ctx *c, struct sgx_shader *out, struct s2_times
    const struct sgx_shader in = *out;
    size_t log_len0 = c->log ? strlen(c->log) : 0;
 
-   struct s2_tried tried = {0};
+   struct s2_tried tried = {.par = par};
+   /* (the iregs alternative beside the first: it reads no instruction numbers, which the first
+    * writes) */
+   if (par && c->stage == MESA_SHADER_FRAGMENT && s2_iregs_on(c) &&
+       !sgx_debug2(c, SGX_DBG2_IREGS_KEEP) && !c->failed &&
+       s2_nir_instrs_upto(c->nir, S2_PAR_MIN_NIR_INSTRS) >= S2_PAR_MIN_NIR_INSTRS)
+      s2_par_start(c, par, S2_LEAN_NO_IREGS_FLAG, out, times != NULL);
    int ret = s2_try(c, out, 0, times, &tried);
    /* iregs: the program without them too, the better kept */
    if (c->stage == MESA_SHADER_FRAGMENT && s2_iregs_on(c) &&
@@ -13609,6 +13829,20 @@ s2_compile_selections(struct sgx_ctx *c, struct sgx_shader *out, struct s2_times
    if (ret || c->stage != MESA_SHADER_FRAGMENT || s2_window_of(out) <= s2_fast_window_of(out) ||
        c->kept_uses || sgx_debug(c, SGX_DBG_NO_LEAN))
       return ret;
+   /* the lean selections the rules may make, beside each other (the iregs alternative's thread
+    * done first: every selection with iregs reads the instruction numbers, made now once) */
+   if (par && !c->failed && out->n_code >= S2_PAR_MIN_WORDS) {
+      s2_par_drop_all(par);
+      par->n = 0;
+      nir_index_instrs(nir_shader_get_entrypoint(c->nir));
+      const bool indexed = c->instrs_indexed;
+
+      c->instrs_indexed = true;
+      for (unsigned k = 0; k < ARRAY_SIZE(leans); k++)
+         if (!s2_tried_same(c, &tried, leans[k]))
+            s2_par_start(c, par, leans[k], &in, times != NULL);
+      c->instrs_indexed = indexed;
+   }
    for (unsigned k = 0; k < ARRAY_SIZE(leans); k++) {
       if (s2_tried_same(c, &tried, leans[k]))
          continue;
@@ -13635,6 +13869,20 @@ s2_compile_selections(struct sgx_ctx *c, struct sgx_shader *out, struct s2_times
       }
    }
    return 0;
+}
+
+static int
+s2_compile_selections(struct sgx_ctx *c, struct sgx_shader *out, struct s2_times *times)
+{
+   struct s2_par par = {0};
+   const bool on = s2_par_on(c);
+
+   /* the search's bound read once here, before a worker could read it at the same time */
+   (void)debug_get_option_sgx_sched_search_words();
+   const int ret = s2_compile_selections_on(c, out, times, on ? &par : NULL);
+
+   s2_par_drop_all(&par);
+   return ret;
 }
 
 /* A discard whose program does not split at its test (phase 1 reads a temporary phase 0 wrote) is
@@ -13716,6 +13964,15 @@ sgx2_compile_lowered(struct sgx_ctx *c, struct sgx_shader *out)
    for (unsigned p = 0; p < S2_PASS_COUNT && n < (int)sizeof(line); p++)
       n += snprintf(line + n, sizeof(line) - n, " %s %u", names[p],
                     (unsigned)(times.ns[p] / S2_NS_PER_US));
-   fprintf(stderr, "%s, %u words\n", line, ret ? 0 : out->n_code);
+   /* (and the program's registers, and an FNV-1a hash of its words, to tell programs apart) */
+   uint64_t hash = S2_TIMES_FNV_BASIS;
+
+   for (unsigned k = 0; !ret && k < out->n_code; k++) {
+      hash ^= out->code[k];
+      hash *= S2_TIMES_FNV_PRIME;
+   }
+   fprintf(stderr, "%s, %u words, temps %u pa %u window %u code %016" PRIx64 "\n", line,
+           ret ? 0 : out->n_code, ret ? 0 : out->n_temps, ret ? 0 : out->n_pa,
+           ret ? 0 : s2_window_of(out), hash);
    return ret;
 }
