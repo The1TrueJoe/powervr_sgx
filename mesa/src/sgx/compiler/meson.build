@@ -1,14 +1,19 @@
 # Copyright © 2026 Joseph Telaak
 # SPDX-License-Identifier: MIT
 
-# SGX545 shader compiler: NIR -> USSE, encoded through the isaspec
-# encoder in ../isa.
+# The shader compiler: NIR -> USSE. The front end and the API here, a
+# backend per instruction set below (docs/MESA-LAYOUT.md): usse1/ encodes
+# through the isaspec encoder in ../isa.
+
+inc_sgx_compiler = include_directories('.', 'usse1')
 
 libsgx_compiler = static_library(
   'sgx_compiler',
-  files('sgx_forms.c', 'sgx_nir.c', 'sgx_compile.c', 'sgx_program.c',
-        'sgx_fixed.c', 'sgx_vary_sum.c'),
-  include_directories : [inc_include, inc_src, inc_mesa, inc_gallium, inc_gallium_aux],
+  files('sgx_nir.c', 'sgx_vary_sum.c',
+        'usse1/sgx_forms.c', 'usse1/sgx_compile.c', 'usse1/sgx_program.c',
+        'usse1/sgx_fixed.c'),
+  include_directories : [inc_include, inc_src, inc_mesa, inc_gallium, inc_gallium_aux,
+                         inc_sgx_compiler],
   c_args : [no_override_init_args],
   dependencies : [idep_nir, idep_mesautil, idep_sgx_isa, idep_sgx_core],
   gnu_symbol_visibility : 'hidden',
@@ -18,7 +23,7 @@ libsgx_compiler = static_library(
 idep_sgx_compiler = declare_dependency(
   link_with : [libsgx_compiler, libsgx_isa],
   dependencies : [idep_sgx_core],
-  include_directories : include_directories('.'),
+  include_directories : inc_sgx_compiler,
 )
 
 if with_tests
@@ -26,7 +31,7 @@ if with_tests
     'sgx_compiler',
     executable(
       'sgx_compiler_test',
-      files('tests/sgx_compile_test.cpp'),
+      files('usse1/tests/sgx_compile_test.cpp'),
       cpp_args : [cpp_msvc_compat_args],
       include_directories : [inc_include, inc_src, inc_mesa, inc_gallium, inc_gallium_aux],
       dependencies : [idep_gtest, idep_nir, idep_mesautil, idep_sgx_isa, idep_sgx_compiler],
