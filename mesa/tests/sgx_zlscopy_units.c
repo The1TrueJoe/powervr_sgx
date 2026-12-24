@@ -131,15 +131,17 @@ main(void)
       return 2;
    }
    eglBindAPI(EGL_OPENGL_ES_API);
-   EGLint ca[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_NONE};
+   EGLint ca[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE,
+                  EGL_PBUFFER_BIT, EGL_NONE};
+   EGLint pa[] = {EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE};
    EGLint xa[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
    if (!eglChooseConfig(d, ca, &c, 1, &n) || n < 1) {
       fprintf(stderr, "no ES3 config\n");
       return 2;
    }
+   EGLSurface sf = eglCreatePbufferSurface(d, c, pa);
    EGLContext x = eglCreateContext(d, c, EGL_NO_CONTEXT, xa);
-   if (x == EGL_NO_CONTEXT ||
-       !eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, x)) {
+   if (x == EGL_NO_CONTEXT || !eglMakeCurrent(d, sf, sf, x)) {
       fprintf(stderr, "no ES3 context (0x%x)\n", eglGetError());
       return 2;
    }
@@ -191,16 +193,16 @@ main(void)
    GLuint fill = prog("#version 300 es\nprecision highp float;\n"
                       "out vec4 o; void main(){ o = vec4(1.0); }\n");
    GLuint both = prog("#version 300 es\nprecision highp float;\n"
-                      "uniform sampler2D c; uniform sampler2D z;\n"
+                      "uniform sampler2D c; uniform sampler2D d;\n"
                       "in vec2 uv; out vec4 o;\n"
-                      "void main(){ o = vec4(texture(z, uv).r,\n"
+                      "void main(){ o = vec4(texture(d, uv).r,\n"
                       "  texture(c, uv).g, 0.0, 1.0); }\n");
    GLuint one = prog("#version 300 es\nprecision highp float;\n"
                      "uniform sampler2D c; in vec2 uv; out vec4 o;\n"
                      "void main(){ o = vec4(0.0, texture(c, uv).g, 0.0, 1.0); }\n");
    glUseProgram(both);
    glUniform1i(glGetUniformLocation(both, "c"), 0);
-   glUniform1i(glGetUniformLocation(both, "z"), 1);
+   glUniform1i(glGetUniformLocation(both, "d"), 1);
    glUseProgram(one);
    glUniform1i(glGetUniformLocation(one, "c"), 0);
 
