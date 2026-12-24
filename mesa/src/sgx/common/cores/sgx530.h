@@ -49,6 +49,9 @@ static const struct sgx_core sgx_core_sgx530 = {
    .dma_chunk_dwords = 16,
 
    .pds_samples = true,
+   /* not tried yet, so off: deriv_samples, exp2_flat_near_one */
+   .src0_abs_negates = true,
+   .rpt_steps_all = true,
    .host_tiled = true,
    .sample_texture_heap_only = true,
 };

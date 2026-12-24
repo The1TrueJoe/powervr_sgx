@@ -6636,6 +6636,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
     * filter works its LOD out here instead (see lower_plane_filter) */
    uint32_t lod_ctl = so->lod_ctl;
 
+   opts.core = screen->core;
    opts.verbose = (sgx_drv_debug & SGX_DEBUG_NIR) != 0;
    opts.exact_exp2 = (sgx_drv_debug & SGX_DEBUG_EXACT_EXP2) != 0;
    /* The point size (st gives every vertex program one) is an output only
@@ -7138,7 +7139,6 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (opts.native_integers && !screen->core->host_tiled)
       opts.group_k = SGX_K_GROUP;
    if (screen->core->host_tiled) {
-      opts.sgx530 = true;
       opts.f16 = opts.fs_mediump = false;
       opts.f16_samples = opts.dep_f16_samples = false;
       opts.pds_samples_alone = false;
