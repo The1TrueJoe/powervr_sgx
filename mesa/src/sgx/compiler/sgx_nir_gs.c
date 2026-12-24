@@ -20,7 +20,6 @@
  * 2. The draw (sgx_nir_gs_copy): a vertex program that copies a slot's
  *    vec4s to the geometry shader's outputs, the slots drawn as a list.
  */
-#include <stdio.h>
 #include <string.h>
 
 #include "util/hash_table.h"
@@ -428,7 +427,6 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    info->verts_in = verts;
 
    nir_shader *vs = prepare(vs_src), *gs = prepare(gs_src);
-   fprintf(stderr, "GSDBG prepared\n");
 
    /* (their own variables still list the vec4s) */
    nir_shader *vsv = nir_shader_clone(NULL, vs_src),
@@ -461,7 +459,6 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    }
    ralloc_free(vsv);
    ralloc_free(gsv);
-   fprintf(stderr, "GSDBG locs\n");
    if (!fits || has_ubo_or_tex(gs)) {
       *why = !fits ? "a geometry shader's outputs"
                    : "a geometry shader's "
@@ -492,7 +489,6 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    set_params(vimpl->function, 1);
    NIR_PASS(_, vs, nir_shader_intrinsics_pass, lower_vs_io, nir_metadata_none,
             &vst);
-   fprintf(stderr, "GSDBG vs lowered\n");
 
    /* the geometry shader: param 0 its first slot's address, 1 its primitive
     * number */
@@ -524,7 +520,6 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    }
    NIR_PASS(_, gs, nir_shader_intrinsics_pass, lower_gs_io, nir_metadata_none,
             &gst);
-   fprintf(stderr, "GSDBG gs lowered\n");
    /* the slots it didn't fill: their positions outside the clip volume */
    if (pos >= 0 && info->slots) {
       nir_builder gb = nir_builder_at(nir_after_impl(gimpl));
@@ -555,7 +550,6 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    struct hash_table *gmap = _mesa_pointer_hash_table_create(NULL);
    _mesa_hash_table_insert(vmap, vst.out, vs_out);
    _mesa_hash_table_insert(gmap, gst.in, gs_in);
-   fprintf(stderr, "GSDBG maps\n");
 
    nir_def *p = nir_load_vertex_id(&b);
    /* (in words, as st's lowered uniforms are) */
@@ -586,13 +580,10 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    nir_def *prim = nir_iadd(&b, p, nir_channel(&b, k, 2));
    nir_def *params[2] = {out_base, prim};
    nir_inline_function_impl(&b, gimpl, params, gmap);
-   fprintf(stderr, "GSDBG gs inlined\n");
    _mesa_hash_table_destroy(vmap, NULL);
    _mesa_hash_table_destroy(gmap, NULL);
    ralloc_free(vs);
    ralloc_free(gs);
-
-   fprintf(stderr, "GSDBG freed\n");
 
    /* its own vertex: a point outside the clip volume */
    nir_variable *opos = nir_variable_create(s, nir_var_shader_out,
@@ -617,7 +608,6 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
       NIR_PASS(progress, s, nir_lower_vars_to_ssa);
       NIR_PASS(progress, s, nir_opt_dce);
    } while (progress);
-   fprintf(stderr, "GSDBG opt\n");
    nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
    return s;
 }
