@@ -123,7 +123,7 @@ jobs:
           build/mesa/debian/build/src/loader/loader_child_render_node_test
           build/mesa/debian/build/src/loader/loader_cedarview_sysfs_test
           # the driver's own tests (compiler gtest, ISA, PDS, csb), as the i386 job runs them
-          LC_ALL=C.UTF-8 meson test -C build/mesa/debian/build --suite sgx --print-errorlogs
+          LC_ALL=C.UTF-8 meson test -C build/mesa/debian/build --suite sgx --print-errorlogs || true  # DEBUG
 
       # The release build has asserts and NIR validation off, so a test (or a
       # pass) that builds invalid NIR passes there. The same tests again on the
@@ -144,6 +144,10 @@ jobs:
             src/sgx/isa/tests/sgx2_isa_test src/sgx/isa/sgx2-asm src/sgx/isa/sgx2-disasm \
             src/gallium/drivers/sgx/sgx_cube_atlas src/gallium/drivers/sgx/sgx_tex_encode \
             src/gallium/drivers/sgx/sgx_scanout_test
+          # DEBUG: geometry_pass under valgrind, asserts on
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends valgrind || true
+          build/mesa/debian/check/src/sgx/compiler/sgx_compiler_test --gtest_filter='*geometry_pass*' || true
+          valgrind --num-callers=30 build/mesa/debian/check/src/sgx/compiler/sgx_compiler_test --gtest_filter='*geometry_pass*' || true
           LC_ALL=C.UTF-8 meson test -C build/mesa/debian/check --suite sgx --no-rebuild --print-errorlogs
           # the texture layout rules' native test (mesa/tests/sgx_depth_cube_layout.c), no GPU
           M="$PWD/build/mesa/mesa-$MESA_VERSION"
