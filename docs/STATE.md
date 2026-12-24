@@ -1601,8 +1601,10 @@ What b8, b10, b13-15, b17 and b25 mean is U.
 |---|---|---|---|
 | 0 | 31 | draw marker (1) | K |
 | 0 | 26-27 | primitive: 0 triangles, 1 lines, 2 points, 3 strip | K |
-| 0 | 28 | fan (with primitive 0) | K |
-| 0 | 22-23 | 3 in every draw | O |
+| 0 | 28 | fan (with primitive 0). With primitive 1 (code 5): indices in fours, the fourth never shaded; under triangle state each four draws the triangle of its first three, and a count that isn't a multiple of four locks up the TA. With 2 (code 6) nothing is drawn; with 3 (code 7) the TA locks up (both under triangle state) | K (fan); hardware (5-7, 2026-12-24) |
+| 0 | 24 | **adjacency**: with primitive 0, triangles with adjacency (six indices a triangle, drawn from 0, 2, 4); with 3, a triangle strip with adjacency. Only the drawn vertices are shaded. Fewer than six indices draw nothing. (The SGX530's vendor draws set b24 on plain triangles, log `2026-11-14-2145-sgx530-vdm-state-words-null`: that core's word differs) | hardware (2026-12-24, log `2026-12-24-0700-geometry-shader-probe`) |
+| 0 | 25 | set: the VDM faults at address 0 | hardware (2026-12-24) |
+| 0 | 22-23 | 3 in every draw. 0 locks up the TA; 1 and 2 make the VDM fault at 0x07000000, so the field changes how the block is read | O; hardware (2026-12-24) |
 | 0 | 0-? | index count; ≤ 22 bits (b0-21); seen up to 192 | K (width U) |
 | 1 | 0-31 | index buffer address; b0 clear for 16-bit, b0-1 for 32-bit indices | K (32-bit: unconfirmed) |
 | 2 | 28-31 | batch − 1: 15 in every draw | O |
@@ -1613,7 +1615,7 @@ What b8, b10, b13-15, b17 and b25 mean is U.
 | 4 | 0-27 | vertex PDS program `addr>>4` | K |
 | 5 | 0-6 | PDS data rows | K |
 | 5 | 7-21 | ceil(input attribute bytes / 16) | K |
-| 5 | 22-23 | 3 in every draw. Vertices per task − 1 is ≥ 7 in every capture, so "min(n, 3)" with n = vertices per task − 1 can't be told from a constant 3 | O |
+| 5 | 22-23 | 3 in every draw. Vertices per task − 1 is ≥ 7 in every capture, so "min(n, 3)" with n = vertices per task − 1 can't be told from a constant 3. 0, 1 and 2 change nothing seen on a three-vertex draw (2026-12-24) | O |
 | 5 | 24-31 | ceil(output dwords / 4) | K |
 
 ### TA state block (§3)

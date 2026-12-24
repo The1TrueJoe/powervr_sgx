@@ -3,7 +3,9 @@
 The first target is OpenGL ES 3.0, then desktop GL 3.1 (decision, 2026-11-16:
 Firefox's hardware WebRender and Chromium's GPU process need ES ≥ 3.0 or
 desktop GL ≥ 3.2, and GL 3.1 reaches neither; see "OpenGL ES 3.0"). 3.2 is
-not planned, since no hardware geometry-shader path is known (see "Verdict").
+not planned: a probe of the hardware (H10) found adjacency primitives but no
+geometry-shader stage, so geometry shaders would run as extra GPU passes (see
+"GL 3.2" and "Verdict").
 
 For each feature that GL 3.0, 3.1 and 3.2 add, this says whether the SGX545
 does it in hardware, what the driver does if it doesn't, the evidence for
@@ -368,7 +370,8 @@ such a program failed at link.
 
 | feature | hardware | the driver's path | evidence | confidence |
 |---|---|---|---|---|
-| geometry shaders (GLSL 1.50) | an `emit.t1` "geometry vertex emit" and a USP program type 2 exist in the encoder; nothing shows where a geometry program runs or how vertices reach it. Not in the ICD (GL 3.0) | gallium's `draw` module on the CPU: a draw with a geometry shader runs its vertex and geometry shaders on the CPU, then the hardware draws the result with a pass-through vertex program. Slow, correct, and how softpipe and i915g run them | ISA.md hw 1f (encoder); program type 2 unconfirmed | low (native: none) |
+| geometry shaders (GLSL 1.50) | **no stage found** (H10, 2026-12-24): `emit.t1` is the MTE emit that every vertex task already ends with, not a geometry-only one; a vertex instance sends one vertex however many times it emits; `f13` on an emit (the "emit and cut" candidate) locks up the TA; no VDM draw bit or DOUTU bit hands a primitive's vertices to a program; and the VDM drops adjacent vertices before any program runs (next row). The USP's program type 2 is the vendor container's, which the hardware never reads. Not in the ICD (GL 3.0) | GPU passes, no CPU ("Geometry shaders on the GPU" below): a per-primitive vertex program `ld`s its primitive's inputs, runs the vertex and geometry shaders, and `st`s the emitted strips as whole triangles into fixed slots, unused slots degenerate; then a pass-through draw of that buffer. The CPU `draw` module stays ruled out | log `2026-12-24-0700-geometry-shader-probe`, `tools/isa/hwt_gs.py`; H4 (`st` from a vertex program) | native: none (high, for the paths probed); GPU passes: medium |
+| adjacency primitives (`GL_*_ADJACENCY`) | **native for triangles**: VDM draw word 0 b24 on the triangle or strip code draws `GL_TRIANGLES_ADJACENCY` / `GL_TRIANGLE_STRIP_ADJACENCY` as GL does without a geometry shader (triangles (0, 2, 4), (6, 8, 10) ... pixel-exact), and only the drawn vertices are shaded. LINES_ADJACENCY_ROW | without a geometry shader: the b24 draw for triangles; LINES_PATH. With one, the geometry pass reads all six (four) indices itself | log `2026-12-24-0700-geometry-shader-probe` (hardware, open stack) | high (triangles) |
 | depth clamp (`ARB_depth_clamp`) | no z-clip control known | the vertex program keeps z inside the clip volume and passes the real depth as a varying; the fragment program writes the clamped depth. Needs gl_FragDepth, which isn't written yet (PIGLIT.md) | STATE.md §3 | low |
 | seamless cube maps (`ARB_seamless_cube_map`) | none found: no T0 or T3 bit and no T1 layout filters across faces (**H8**, done) | in the program when the sampler asks (`seamless_cube_map`: ES 3.0 contexts): `lower_seamless_cube`, four NEAREST taps a level turned back into directions, corners averaged | TEX.md §8; `tools/isa/hwt_cubeseam.py` | done (ES 3.0) |
 | multisample textures (`ARB_texture_multisample`) | depends on MSAA (above) | with 2×2 supersampling, an unresolved surface is a texture at twice the size and `texelFetch(s, p, i)` reads texel `2p + offset(i)` | — | follows MSAA |
@@ -377,6 +380,50 @@ such a program failed at link.
 | `ARB_fragment_coord_conventions` | upper-left, half-integer origin | st lowers the other conventions | `sgx_screen.c` | high |
 | `ARB_sync` | fences on the completion of a kick | already (fence objects in the winsys) | hardware, open driver | high |
 | `EXT_vertex_array_bgra` | — | the CPU gather swizzles | — | high |
+
+### Geometry shaders on the GPU
+
+No hardware stage runs a geometry shader (H10), but the parts a GPU path needs
+are all known: a vertex program can `ld` (UBOs) and `st` (H4, transform
+feedback) at addresses it computes, and its index comes in pa2. So a draw with
+a geometry shader becomes two draws:
+
+1. **The geometry pass.** One vertex-program invocation per input primitive,
+   through an identity index list of n primitives. The program `ld`s its
+   primitive's indices from the application's index buffer (or computes them
+   for arrays, strips, fans and the adjacency forms), `ld`s each input
+   vertex's attributes, runs the vertex shader on each, then the geometry
+   shader. Each `EmitVertex` that completes a triangle (a line, a point)
+   `st`s a whole primitive into the primitive's fixed slots, so strips are
+   unrolled and `EndPrimitive` only resets the strip; the slots it doesn't
+   fill get a degenerate position. Its own output to the MTE is one point
+   outside the clip volume, so the TA draws nothing.
+2. **The draw.** A pass-through vertex program draws the slots as a plain
+   triangle (line, point) list, `max_vertices`-bound slots per primitive.
+
+What it needs:
+
+- **Compiler.** NIR's `nir_lower_gs_intrinsics` gives per-stream vertex and
+  primitive counts. A new lowering turns the vertex and geometry shaders into
+  one vertex program: index and attribute loads as `ld` (the UBO path), the
+  geometry shader's outputs as `st` at `slot * stride` (the transform-feedback
+  path), and the strip unrolling. Instancing (`gl_InvocationID` is GL 4.0) and
+  streams other than 0 are not needed for 3.2.
+- **Gallium.** Geometry shader CSOs; at a draw with one bound, a slot buffer of
+  `n * max_vertices * stride` (GL 3.2 needs 256 output vertices and 1024
+  output components), the geometry pass, then the draw. The two must be in
+  order: whether a later vertex task in the same TA kick sees an earlier one's
+  stores is not measured, so the first version kicks the TA between them
+  (`kick_ta`). Transform feedback and `PRIMITIVES_GENERATED` read the slots.
+  Without a geometry shader, the adjacency primitives use the VDM's own
+  adjacency (b24) and need no pass.
+- **Microkernel, kernel, uAPI:** nothing new.
+- **Cost:** every primitive pays `max_vertices` slots in memory and in the
+  pass-through draw whatever it emits, and shared input vertices are shaded
+  once per primitive. Fine for the small expansions most programs use
+  (`max_vertices` 3-6), slow for large ones.
+- **Effort,** roughly: compiler lowering 2-3 weeks, gallium 1-2, piglit and
+  dEQP-GL geometry tests 1-2.
 
 ## Tests that settle the open hardware questions
 
@@ -457,6 +504,15 @@ style), unless it says capture. In order of how much each unblocks:
   at two sizes that aren't whole tiles. The buffer is written out after the
   render, and the script fits the order. Unblocks ARB_framebuffer_object
   (with mixed attachment sizes) and the depth/stencil resolve.
+- **H10, a geometry-shader path** (`tools/isa/hwt_gs.py`, `sgx_hwt`'s `vdm`,
+  `doutu`, `vert` and `prim` lines). **Done, none found** (a CE5300 board,
+  2026-12-24, log `2026-12-24-0700-geometry-shader-probe`): a vertex task's
+  emits, the VDM draw words and the vertex DOUTU words, swept a bit at a
+  time. Found instead: VDM draw word 0 b24 is triangles with adjacency
+  (adjacent vertices never shaded), and the code with b28 on lines takes
+  indices in fours. Not tried: unseen VDM block types (wedge risk on a board
+  without remote power), op0xf3.s6/s7 and op0xd6 #1-#5 (the kernel's
+  validator refuses them).
 
 ### Results (a CE5300 board, 2026-11-11)
 
@@ -552,10 +608,15 @@ the fallback is a 3D pass per target.
 - **GL 3.1 adds nothing the hardware has to do** beyond 3.0: instancing by
   per-instance draws, UBOs by `ld.a.d` (which runs today), snorm by shader
   conversion, primitive restart on the CPU. It's driver and compiler work.
-- **GL 3.2 is not planned.** No hardware geometry-shader path is known, and
-  running geometry shaders on the CPU (the `draw` module) was ruled out
-  (decision, 2026-11-11). Depth clamp, seamless cube maps and the other 3.2
-  pieces in the table above stay recorded, but nothing is built for them.
+- **GL 3.2 is not planned.** The hardware has the adjacency primitives (one
+  VDM bit for triangles) but no geometry-shader stage that any probe reached
+  (H10, 2026-12-24): a vertex task emits one vertex, and nothing hands a
+  primitive to a program. Running geometry shaders on the CPU (the `draw`
+  module) was ruled out (decision, 2026-11-11). What remains is the GPU path
+  in "Geometry shaders on the GPU": compiler and gallium work, no microkernel
+  or kernel change, a geometry draw costing two kicks. Depth clamp, seamless
+  cube maps and the other 3.2 pieces in the table above stay recorded, but
+  nothing is built for them until that is decided.
 
 **Targets: OpenGL ES 3.0 first, then GL 3.1 (GLSL 1.40)** (2026-11-16). Until
 the pieces below work, Mesa's versions stay at ES 2.0 and GL 2.1, but each
@@ -597,7 +658,8 @@ behind its cap only when piglit and dEQP pass it.
    `essl_feature_level` 300, 3D textures ≥ 256 (the volume layout, TEX.md
    section 14), the ES sampling formats, then dEQP-GLES3. Items 6 and 7 come
    before GL 3.1's own pieces (GLSL 1.40, rectangle textures, TBOs).
-9. GL 3.2 is not planned (see "Verdict").
+9. GL 3.2 is not planned (see "Verdict"); if it is, "Geometry shaders on the
+   GPU" is the plan.
 
 Outside contributions go in the same way: small PRs on dev, one feature
 each, behind its own cap.
