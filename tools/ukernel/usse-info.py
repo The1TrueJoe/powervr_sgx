@@ -208,7 +208,7 @@ def parse(data, core=None, image=True):
     elif single is False and not h["features"] & SECURE:
         err(f"{core} is multi-context: the image must set SECURE")
 
-    if not newer and any(h[k] for k in ("reserved0", "reserved1", "reserved2")):
+    if not newer and any(h[k] for k in ("reserved0", "reserved1")):
         warn("reserved words at 0x38-0x3f are not 0")
     tail = raw_id.split(b"\0", 1)[1] if b"\0" in raw_id else b""
     if tail.strip(b"\0") or any(c < 0x20 or c > 0x7e for c in raw_id.split(b"\0", 1)[0]):
