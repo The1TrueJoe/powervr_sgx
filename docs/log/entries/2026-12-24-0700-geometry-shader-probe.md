@@ -88,7 +88,9 @@ code, six indices draw triangle (0, 2, 4) and twelve draw (0, 2, 4) and
 the strip-with-adjacency pattern ((0, 2, 4), (2, 6, 4), (4, 6, 8),
 (6, 10, 8)). These are GL's `GL_TRIANGLES_ADJACENCY` and
 `GL_TRIANGLE_STRIP_ADJACENCY`, drawn as GL draws them when no geometry shader
-is bound.
+is bound. Rasterizing the predicted triangles differs from the frames in no
+pixel (48 shared-edge pixels, 0.07%, on the strip); the same check holds for
+code 5 below and the controls above.
 
 ![b24: a list of 6, a list of 12, a strip of 12; b24 on the fan code](../img/2026-12-24-0700-geometry-shader-probe-1.png)
 
@@ -100,9 +102,9 @@ and so do six; three draw nothing.
 ![code 5 under triangle state: a list of 12, code 5 of 12, code 5 of 24](../img/2026-12-24-0700-geometry-shader-probe-2.png)
 
 Code 6 (b28 on points) draws nothing for 3, 6 or 12 indices, without an
-error. Code 7 (b28 on the strip) locks up the TA. Lines and points codes under
-the triangle state lock up the TA too, so codes 5-7 are only partly read
-here; see "Under line state" below.
+error. Code 7 (b28 on the strip) locks up the TA. The lines code under the
+triangle state locks up the TA too, so codes 5-7 are only partly read here;
+see "Under line state" below.
 
 **The adjacent vertices are never shaded.** A vertex program that stores
 each index it runs for (H4's `st`) shows which indices reach the USE:
@@ -150,7 +152,7 @@ column layout (v0 (bx, -.8), v1 (bx + .5, -.8), v2 (bx, 0), v3 (bx + .5, .8)):
   this search didn't reach: an unseen VDM block type, a microkernel or TA
   mode, or instructions the kernel's validator refuses (op0xf3.s6/s7,
   op0xd6 #1-#5).
-- The open shared result: a geometry shader can still run **on the GPU**, as
+- What remains: a geometry shader can still run **on the GPU**, as
   passes of vertex programs that load and store memory (H4 shows the stores),
   the way Mesa's Asahi driver runs geometry shaders as compute work. See
   docs/GL3.md "GL 3.2".
