@@ -413,8 +413,8 @@ main(int argc, char **argv)
          if (sscanf(s + 6, "%u %x", &k, &o) == 2 && k < 2)
             poke.doutu_or[k] = o;
       } else if (!strncmp(s, "vert ", 5)) {
-         if (n_vert < MAX_VERTS &&
-             sscanf(s + 5, "%f %f", &vert[2 * n_vert], &vert[2 * n_vert + 1]) == 2)
+         if (n_vert < MAX_VERTS && sscanf(s + 5, "%f %f", &vert[2 * n_vert],
+                                          &vert[2 * n_vert + 1]) == 2)
             n_vert++;
       } else if (!strncmp(s, "vcount ", 7)) {
          vcount = strtoul(s + 7, NULL, 0);
