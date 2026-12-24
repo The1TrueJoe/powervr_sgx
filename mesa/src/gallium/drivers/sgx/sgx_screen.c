@@ -357,6 +357,13 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       MIN3(f->max_texture_size, screen->info->rt_max_width,
            screen->info->rt_max_height);
    caps->max_texture_cube_levels = f->max_cube_levels;
+   /* ARB_seamless_cube_map and AMD_seamless_cubemap_per_texture: the
+    * sampler's seamless_cube_map, filtered across the faces in the program
+    * as ES 3.0's always is (lower_seamless_cube; the TPU has no seamless
+    * mode, GL3.md H8), which needs the native integers.  Desktop GL sets
+    * it only when the app asks */
+   caps->seamless_cube_map = caps->seamless_cube_map_per_texture =
+      sgx_glsl130();
    /* 3D textures: volumes to 256 (ES 3.0's minimum, the ICD's size)
     * (sgx_tex_volume); with SGX_DEBUG=notex3d one texel, sampled as a 1x1
     * 2D texture (sgx_program.c lower_tex_3d).  0 would refuse every

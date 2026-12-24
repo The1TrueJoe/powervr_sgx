@@ -7999,7 +7999,9 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
        * 3.8.10), and dEQP's reference uses lodThreshold = 0 there rather
        * than 0.5.  st copies ctx->Texture.CubeMapSeamless, which Mesa sets
        * from _mesa_is_gles3(), into every pipe sampler's seamless_cube_map,
-       * so the driver has the context's API without a core-Mesa change. */
+       * so the driver has the context's API without a core-Mesa change (a
+       * desktop context with GL_TEXTURE_CUBE_MAP_SEAMLESS on reads as
+       * ES 3.0 here). */
       if (nir->info.stage == MESA_SHADER_VERTEX && samplers[unit] &&
           !samplers[unit]->seamless_cube_map &&
           samplers[unit]->mag_img_filter == PIPE_TEX_FILTER_LINEAR &&
