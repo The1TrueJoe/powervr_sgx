@@ -26,7 +26,7 @@
  *             microkernel's DPM samples 0x35..0x39
  *   -n n      n quads a frame (default 1), blended over each other
  *   -T        sgx_gamefix bigfbo's fragment shader: four samples of an 8x8 texture,
- *             added (blend ONE, ONE), instead of the flat half-transparent colour
+ *             added (blend ONE, ONE), instead of the flat half-transparent color
  *   -q x0,y0,x1,y1  the quad's corners in clip space (default -1,-1,1,1); x0 > x1: no
  *             draw, the clear alone
  *   rounds    default 30
@@ -36,7 +36,7 @@
  * when the last round's frames at a size take more than twice as long as the
  * fastest of rounds 2 to 5 (and over 1 ms more), or when a pixel of the last size
  * drawn that the quad covers differs from its bottom-left one (with -T: still holds
- * the clear colour), printed by quarter.
+ * the clear color), printed by quarter.
  *
  * zig cc -target x86_64-linux-gnu.2.36 -I<mesa include> -o sgx_fboslow sgx_fboslow.c -ldl
  */
@@ -499,14 +499,14 @@ main(int argc, char **argv)
       GLubyte px[4] = {0};
 
       glReadPixels_(sizes[big][0] / 2, sizes[big][1] / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
-      printf("centre pixel of %dx%d: %d %d %d %d (expected about 153 102 51 191); GL error 0x%x\n",
+      printf("center pixel of %dx%d: %d %d %d %d (expected about 153 102 51 191); GL error 0x%x\n",
              sizes[big][0], sizes[big][1], px[0], px[1], px[2], px[3], glGetError_());
    }
    if (quad_box[0] < quad_box[2]) {
       /* coverage: the pixels the quad covers that differ from its bottom-left
-       * one (a tile drawn without some of the quads, or none: the clear colour
+       * one (a tile drawn without some of the quads, or none: the clear color
        * 51 77 102), in a 4x4 grid of the target, bottom row first.  -T's
-       * texture varies by pixel: count the clear colour only. */
+       * texture varies by pixel: count the clear color only. */
       int w = sizes[big][0], h = sizes[big][1];
       GLubyte *all = malloc((size_t)w * h * 4);
       int x0 = (quad_box[0] + 1) * w / 2, x1 = (quad_box[2] + 1) * w / 2;
@@ -529,7 +529,7 @@ main(int argc, char **argv)
             }
          }
       printf("%s pixels under the quad in %dx%d: %ld; by quarter (x across, y up):\n",
-             textured ? "clear-colour" : "differing", w, h, total);
+             textured ? "clear-color" : "differing", w, h, total);
       for (int gy = 0; gy < 4; gy++)
          printf("  %8ld %8ld %8ld %8ld\n", cell[gy][0], cell[gy][1], cell[gy][2], cell[gy][3]);
       if (total)

@@ -12,7 +12,7 @@
  *  2. a quad behind an earlier one (depth LESS): hidden
  *  3. nothing drawn: hidden
  *  4. depth GL_NEVER: hidden
- *  5. colour mask off, in front: visible (the samples pass)
+ *  5. color mask off, in front: visible (the samples pass)
  *  6. a quad outside the viewport (clipped): hidden
  *  7. eight queries in one frame, the odd ones hidden: each its own
  *  8. twelve in one frame (more than the eight registers): each its own
@@ -181,7 +181,7 @@ main(void)
    quad(-1, -1, 1, 1, 0);
    glEndQuery(GL_ANY_SAMPLES_PASSED);
    glColorMask(1, 1, 1, 1);
-   check("5 colour mask off", q[0], 1);
+   check("5 color mask off", q[0], 1);
 
    clear();
    glBeginQuery(GL_ANY_SAMPLES_PASSED, q[0]);

@@ -6,7 +6,7 @@
 /*
  * sgx_kmscube: GLES2 frames through GBM on a KMS-only display device,
  * rendered by the SGX545 under powervr_sgx (Mesa's kmsro pairs the two) and
- * flipped onto the display.  Each frame clears to a colour of its own and
+ * flipped onto the display.  Each frame clears to a color of its own and
  * draws a green triangle; the last one is checked in the memory the display
  * scans out, read through /dev/mem (simpledrm copies a committed frame there).
  *
@@ -99,7 +99,7 @@ flip_done(int fd, unsigned frame, unsigned sec, unsigned usec, void *data)
    *(int *)data = 0;
 }
 
-/* the frame's clear colour, as XRGB8888 */
+/* the frame's clear color, as XRGB8888 */
 static uint32_t
 frame_rgb(unsigned f)
 {
@@ -279,7 +279,7 @@ main(int argc, char **argv)
                   bad++;
             }
          }
-         printf("scanout: centre %06x (want %06x), corner %06x (want %06x), %d pixels neither\n",
+         printf("scanout: center %06x (want %06x), corner %06x (want %06x), %d pixels neither\n",
                 p[(size_t)(h / 2) * stride + w / 2] & 0xffffff, tri, p[2 * stride + 2] & 0xffffff, bg, bad);
          if ((p[(size_t)(h / 2) * stride + w / 2] & 0xffffff) != tri || (p[2 * stride + 2] & 0xffffff) != bg)
             bad++;

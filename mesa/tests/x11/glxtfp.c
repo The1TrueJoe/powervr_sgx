@@ -8,9 +8,9 @@
  * refilled (green, white) and bound again, as a compositor does every frame.
  *
  *   glxtfp [-v] [-r] [-s WxH]   exit 0 when every depth the server has passes
- *     -r     GL_TEXTURE_RECTANGLE (unnormalised coordinates), not 2D
+ *     -r     GL_TEXTURE_RECTANGLE (unnormalized coordinates), not 2D
  *     -s     the pixmap's size (64x64 by default; a compositor's is the screen's)
- * First, the swap itself: the window cleared to a colour, swapped, and read
+ * First, the swap itself: the window cleared to a color, swapped, and read
  * back through X (XGetImage), to see that a GL swap reaches X at all.
  */
 #include <stdio.h>
@@ -140,14 +140,14 @@ test_depth(Display *dpy, int screen, Window win, GLXContext ctx, int depth)
                                     : GLX_TEXTURE_FORMAT_RGB_EXT,
                         None};
    GLXPixmap gp = glXCreatePixmap(dpy, cfg, pix, attrs);
-   const unsigned colours[2][2][3] = {{{255, 0, 0}, {0, 0, 255}},
+   const unsigned colors[2][2][3] = {{{255, 0, 0}, {0, 0, 255}},
                                       {{0, 255, 0}, {255, 255, 255}}};
    GLuint tex;
 
    glGenTextures(1, &tex);
    for (int round = 0; round < 2; round++) {
       unsigned char left[4], right[4];
-      const unsigned *l = colours[round][0], *r = colours[round][1];
+      const unsigned *l = colors[round][0], *r = colors[round][1];
 
       XSetForeground(dpy, gc, pixel(depth, l[0], l[1], l[2]));
       XFillRectangle(dpy, pix, gc, 0, 0, pw / 2, ph);

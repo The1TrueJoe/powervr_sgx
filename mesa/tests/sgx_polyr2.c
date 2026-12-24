@@ -75,7 +75,7 @@ store_equal(float cf, float cu, int k)
    glEnableVertexAttribArray(0);
    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, &flat[0][0]);
    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-   /* remove the writer's colour, keep its depth */
+   /* remove the writer's color, keep its depth */
    glDepthMask(GL_FALSE);
    glClearColor(0, 0, 0, 1);
    glClear(GL_COLOR_BUFFER_BIT);

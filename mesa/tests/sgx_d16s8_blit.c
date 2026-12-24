@@ -107,7 +107,7 @@ shader(GLenum type, const char *src)
    return s;
 }
 
-/* the colour at (x, y), 0x00rrggbb */
+/* the color at (x, y), 0x00rrggbb */
 static unsigned
 rgb_at(GLint x, GLint y)
 {
@@ -180,7 +180,7 @@ make_fbo(GLuint cb, GLuint db, GLuint sb)
    return f;
 }
 
-/* colour only: the depth and stencil of the pair must survive it */
+/* color only: the depth and stencil of the pair must survive it */
 static void
 clear_color(void)
 {

@@ -87,7 +87,7 @@ program(const char *vsrc, const char *fsrc)
 static int
 lit(const unsigned char *px, float cx, float cy)
 {
-   /* the pixel the centre falls in, as dEQP's reference takes it: its
+   /* the pixel the center falls in, as dEQP's reference takes it: its
     * fixed-point position, truncated */
    int x = (int)(cx * 256) >> 8, y = (int)(cy * 256) >> 8;
 

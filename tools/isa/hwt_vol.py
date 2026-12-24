@@ -8,7 +8,7 @@ layouts 1, 4, 5 and 7 (TEX.md: T1's unused layout codes), and layout 0
 (twiddled 2D) as the control. T0 is the 2D nearest/repeat word of hwt_smp, so
 the depth, if it lives in T0 b0-2 or T3, is the default here: a layout that
 reads r at all shows it as a different dword for each r. One dependent
-smp.3d at (s, t, r) per test, s and t at texel centres.
+smp.3d at (s, t, r) per test, s and t at texel centers.
 """
 import struct
 
