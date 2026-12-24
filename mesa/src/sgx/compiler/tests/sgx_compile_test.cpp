@@ -3959,6 +3959,52 @@ TEST_F(sgx_compile_test, vertex_global_loads)
    EXPECT_TRUE(k);
 }
 
+/* a store to a 32-bit address (the geometry pass's slots): st.a.d from the
+ * address less one word, #0 onwards, only the written components */
+TEST_F(sgx_compile_test, vertex_global_stores)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      nir_def *base = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
+                                       .base = 2368, .range = 1,
+                                       .dest_type = nir_type_int32);
+      nir_def *addr = nir_iadd(b, base, nir_imul_imm(b, nir_channel(b, x, 0), 16));
+      nir_store_global(b, nir_iadd(b, x, y), addr, .align_mul = 4,
+                       .write_mask = 0xb);
+      return y;
+   });
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   std::string s = disasm();
+   unsigned n = 0;
+   for (size_t at = s.find("st.a.d"); at != std::string::npos;
+        at = s.find("st.a.d", at + 1))
+      n++;
+   EXPECT_EQ(n, 3u) << s;
+   EXPECT_TRUE(has(", #3, ")) << s; /* w: base + 4 * (3 + 1) */
+   EXPECT_FALSE(has(", #2, ")) << s;
+}
+
+/* the same under a branch on an input (a geometry shader's conditional
+ * EmitVertex): it compiles and still stores */
+TEST_F(sgx_compile_test, vertex_global_store_in_if)
+{
+   native = true;
+   int_vertex([](nir_builder *b, nir_def *x, nir_def *y) {
+      nir_def *base = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
+                                       .base = 2368, .range = 1,
+                                       .dest_type = nir_type_int32);
+      nir_push_if(b, nir_ilt(b, nir_channel(b, x, 1), nir_channel(b, y, 1)));
+      nir_store_global(b, y, nir_iadd(b, base, nir_channel(b, x, 0)),
+                       .align_mul = 4, .write_mask = 0x1);
+      nir_pop_if(b, NULL);
+      return x;
+   });
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("st.a.d")) << disasm();
+}
+
 /* vertex texture fetch: a dependent smp at LOD 0 (c48), as the vendor
  * compiler's vertex reads */
 TEST_F(sgx_compile_test, vertex_texture_fetch)
