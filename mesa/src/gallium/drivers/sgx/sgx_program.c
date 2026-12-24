@@ -5983,35 +5983,53 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
     * half texel at the coarser level a minified sample reads (with a level
     * to spare for the TPU's own LOD) and at level 0.
     * A plain sample only: a bias, MIN_LOD, MAX_LOD or BASE_LEVEL moves the
-    * level off the derivatives', and an NPOT cube has no TPU sample */
-   bool fast = implicit && !vertex && tex->op == nir_texop_tex && bi < 0 &&
-               !((d->base | d->lod_ctl | d->npot_cube) >> unit & 1);
+    * level off the derivatives', and an NPOT cube has no TPU sample.
+    * A fragment textureLod has one too, at its own LOD: the filter's half
+    * texel at the coarser level it reads, ma * 2^(lod + 1) / size0 with the
+    * LOD clamped at 0, inside the face */
+   bool plain = !((d->base | d->lod_ctl | d->npot_cube) >> unit & 1);
+   bool fast =
+      implicit && !vertex && tex->op == nir_texop_tex && bi < 0 && plain;
+   bool fast_lod = !implicit && !vertex && plain;
    nir_def *hw = NULL, *dx = NULL, *dy = NULL;
    nir_def *fn, *fu, *fv;
    nir_if *nif = NULL;
-   if (fast) {
+   if (fast || fast_lod) {
       nir_tex_instr *t =
          nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
 
       nir_builder_instr_insert(b, &t->instr);
       hw = &t->def;
-      dx = nir_ddx_coarse(b, dir);
-      dy = nir_ddy_coarse(b, dir);
+      if (fast) {
+         dx = nir_ddx_coarse(b, dir);
+         dy = nir_ddy_coarse(b, dir);
+      }
       nir_def *a = nir_fabs(b, dir);
       nir_def *ax = nir_channel(b, a, 0), *ay = nir_channel(b, a, 1),
               *az = nir_channel(b, a, 2);
       nir_def *mxy = nir_fmax(b, ax, ay);
       nir_def *ma = nir_fmax(b, mxy, az);
       nir_def *mid = nir_fmax(b, nir_fmin(b, ax, ay), nir_fmin(b, mxy, az));
-      nir_def *g = nir_fadd(b, nir_fabs(b, dx), nir_fabs(b, dy));
-      nir_def *e = nir_fadd(b, nir_fadd(b, nir_channel(b, g, 0),
-                                        nir_channel(b, g, 1)),
-                            nir_channel(b, g, 2));
-      nir_def *room =
-         nir_ffma(b, e, nir_imm_float(b, -4.0f), nir_fsub(b, ma, mid));
-      nir_def *inside =
-         nir_flt(b, ma, nir_fmul(b, room, tex_size_f(b, tex, 0)));
+      nir_def *inside;
 
+      if (fast) {
+         nir_def *g = nir_fadd(b, nir_fabs(b, dx), nir_fabs(b, dy));
+         nir_def *e =
+            nir_fadd(b, nir_fadd(b, nir_channel(b, g, 0), nir_channel(b, g, 1)),
+                     nir_channel(b, g, 2));
+         nir_def *room =
+            nir_ffma(b, e, nir_imm_float(b, -4.0f), nir_fsub(b, ma, mid));
+
+         inside = nir_flt(b, ma, nir_fmul(b, room, tex_size_f(b, tex, 0)));
+      } else {
+         nir_def *l = nir_fmax(b, nir_f2f32(b, tex->src[li].src.ssa),
+                               nir_imm_float(b, 0.0f));
+         nir_def *reach =
+            nir_fmul(b, ma, nir_fexp2(b, nir_fadd_imm(b, l, 1.0f)));
+
+         inside = nir_flt(
+            b, reach, nir_fmul(b, nir_fsub(b, ma, mid), tex_size_f(b, tex, 0)));
+      }
       nif = nir_push_if(b, nir_inot(b, inside));
    }
 
