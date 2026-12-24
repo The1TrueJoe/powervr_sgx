@@ -33,7 +33,9 @@
  *   vs p1:              gl_Position = a0.xy one (docs/GL3.md, test H4), the
  *                       same text, `name:` labels and `@name` phas.i targets;
  *                       its attributes are x, y and the vertex's index (an
- *                       integer's bits) in pa0-pa2
+ *                       integer's bits) in pa0-pa2. Temporaries: r0-r3
+ *                       only; an instance's r4 and up are another
+ *                       instance's (wrong values, faulting addresses)
  *   vcount N            optional, with vs: N vertices (a multiple of 3 without
  *                       vert lines), the test's triangle drawn N / 3 times
  *   vert X Y            optional, with vs: vertex i at the (i mod n)th of
@@ -42,7 +44,9 @@
  *   dump N              optional: print the buffer's first N dwords
  *   vs2 ...             optional, with vs: a second draw of vcount
  *                       vertices after the test draw, in the same TA kick
- *                       (or the next, with -t 1), with this vertex program
+ *                       (or the next job, with -f), with this vertex
+ *                       program. -t does nothing on powervr_sgx: it has
+ *                       no TA-only kick
  *   fetch2              optional, with vs2: its vertices fetched from the
  *                       buffer (x, y, index: 12 bytes each) instead
  *   prim N              optional: the test draw's primitive (0 triangles,
