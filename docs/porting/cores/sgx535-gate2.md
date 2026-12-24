@@ -82,12 +82,13 @@ On the CE4100 on 2026-12-24 every pass condition held, with no fault-loop lines
 What 2a doesn't prove: the BIF has walked a directory. Every list now points
 at real directories, but nothing has issued a request.
 
-## Gate 2b: the first translation
+## Gate 2b: the first translation (in the code)
 
 A request through the MMU needs a requestor. Without the microkernel, the 2D core is one:
 two open Poulsbo drivers drive it from the host, and its command format is public
 ([sgx535-open-drivers.md](sgx535-open-drivers.md#the-2d-core-settles-gate-2b)). So gate 2b
-uses the 2D, and gate 3's first fetch is no longer the first MMU test.
+uses the 2D, and gate 3's first fetch is no longer the first MMU test. The CE4100's BAR 0
+is 16 MiB (gap 1), so the slave port is in reach.
 
 It needs a register window of at least 0x8000: the 2D slave port is at 0x4000. If the
 CE4100's BAR 0 is smaller (gap 1), gate 2b falls back to gate 3, with one deliberate fault
@@ -117,9 +118,38 @@ it goes back into reset:
 Every wait is bounded; a timeout puts the core back in reset and stops. Each step logs
 `BIF_INT_STAT`, `BIF_FAULT`, `2D_SOCIF` and `2D_BLIT_STATUS`.
 
-For the code: the 2D's registers, a page mapped in `kernel_mmu` (the firmware heap's
-arena), and the steps behind `bringup_gate=3`, the same way gate 2a sits behind 2. The
-SGX545 heap layout (`pvrsgx_core.c`) fits for later gates: 32 bits, the EDM's PDS data
+### What the driver does at `bringup_gate=3`
+
+`twod_bringup()` in `pvrsgx_device.c` runs after gate 2a's checks pass, before the core
+goes back into reset. The 2D's registers and command words are mainline gma500's
+(`psb_reg.h`, Public): `2D_SOCIF` and `2D_BLIT_STATUS` for idle, the slave port at 0x4000
+fed in bursts of at most 0x60 words and posted with a read, surface addresses as byte
+offsets from `BIF_TWOD_REQ_BASE`. Each job is one 32×32 ARGB8888 fill (stride 128 bytes,
+exactly one 4 KiB page): destination surface, a blit with `USE_FILL` and ROP 0xf0f0, the
+color, position and size, then a flush. It waits up to 100 ms for a fault in
+`BIF_INT_STAT`, or for the 2D idle with `EVENT_STATUS` b27.
+
+1. `BIF_TWOD_REQ_BASE` 0x30000000, nothing mapped there, `BANK0` as gate 2a leaves it
+   (the TA and 2D on list 0, the empty idle directory). The fill must fault. Recovery is
+   `pvrsgx_reset()` with the fault pending: BRN_23944's clear-fault branch, then the
+   reset's fault loop. Both run here for the first time.
+2. One page, prefilled 0xdeadbeef, mapped at 0x40000000 in the firmware directory (list
+   15); `BANK0`'s TA and 2D indices on list 15. The fill writes 0x12345678 and the CPU
+   counts the words.
+3. The same page mapped EDM-protected at 0x50000000 in a fresh client directory on list
+   0, with `BANK0` back to the EDM alone. The fill must fault and leave every word
+   0xdeadbeef.
+
+Each step logs `BIF_INT_STAT`, `BIF_FAULT`, `2D_SOCIF`, `2D_BLIT_STATUS` and
+`EVENT_STATUS`, and a step that fails ends the gate. Then the core goes back into reset as
+at gate 2a, `BIF_TWOD_REQ_BASE` is cleared, and the page, its mappings and the client
+directory are freed.
+
+`2D_ALPHA` is left alone. Its value is a **Lead**, so it stays out of the code:
+`powervr_sgx.bringup_2d_alpha=<value>` writes it before each job, for a board run that
+needs it.
+
+The SGX545 heap layout (`pvrsgx_core.c`) fits for later gates: 32 bits, the EDM's PDS data
 reachable over the full range. Gate 2b doesn't need it.
 
 ## What stays the same elsewhere
