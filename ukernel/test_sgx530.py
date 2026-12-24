@@ -173,25 +173,41 @@ def test_getmiscinfo(code, man):
 
 
 def test_restore_pd(code, man):
-    """a command that leaves the core idle reaches raise_host_irq through
-    kick_end's idle path, which must put the firmware PD back"""
-    u, mem, regs = machine(code)
-    regs.v[C.CR_BIF_DIR_LIST_BASE0] = CPD             # a job's PD left in the list
-    queue(mem, C.CMD_GETMISCINFO, data1=MISC)
-    event(u, man, regs)
+    """a transfer's completion reaches raise_host_irq with the job's PD still
+    loaded, which must put the firmware PD back before the host IRQ. An idle
+    command raises nothing: no idle notice on the SGX530 (#380)"""
+    ctx, ccb, ccbctl = 0x3000f000, 0x32020000, 0x32021000
+
+    def xfer_done(pd):
+        u, mem, regs = machine(code)
+        regs.v[C.CR_BIF_DIR_LIST_BASE0] = pd
+        mem.wr(CTLBLK + 4 * C.SC_XFER, ctx)           # a transfer in flight
+        mem.wr(ctx + 4 * C.CTX_CCB, ccb)
+        mem.wr(ctx + 4 * C.CTX_CCBCTL, ccbctl)        # read offset 0, no status or dst sync
+        event(u, man, regs, status=0x40000)           # its 3D end
+        assert mem.rd(CTLBLK + 4 * C.SC_XFER) == 0, "the transfer must complete"
+        return regs
+
+    regs = xfer_done(CPD)                             # the job's PD left in the list
     assert regs.v[C.CR_BIF_DIR_LIST_BASE0] == KPD, "raise_host_irq must restore the firmware PD"
     ctl = [v for (op, a, v, pc) in regs.log if op == "str" and a == C.CR_BIF_CTRL]
     assert ctl == [C.BIF_CTRL_INVALDC, 0], f"the switch back needs an INVALDC pulse, got {ctl}"
     sw = [v for (op, a, v, pc) in regs.log if op == "str" and a == C.CR_EVENT_STATUS]
     assert sw == [C.SW_EVENT], sw
     # already on the firmware PD: no write, no invalidate
-    u, mem, regs = machine(code)
-    regs.v[C.CR_BIF_DIR_LIST_BASE0] = KPD
-    queue(mem, C.CMD_GETMISCINFO, data1=MISC)
-    event(u, man, regs)
+    regs = xfer_done(KPD)
     assert not [1 for (op, a, v, pc) in regs.log if op == "str" and
                 a in (C.CR_BIF_DIR_LIST_BASE0, C.CR_BIF_CTRL)], "a PD hit must not write the BIF"
-    print("  idle -> raise_host_irq: client PD -> firmware PD + INVALDC; none on a hit  OK")
+    # idle after a command: no ACTIVE_POWER, no host IRQ
+    u, mem, regs = machine(code)
+    queue(mem, C.CMD_GETMISCINFO, data1=MISC)
+    event(u, man, regs)
+    assert not mem.rd(HOSTCTL + 4 * C.HC_INTFLAGS) & C.EDM_INTERRUPT_ACTIVE_POWER, \
+        "no idle ACTIVE_POWER notice on the SGX530"
+    assert not [1 for (op, a, v, pc) in regs.log if op == "str" and a == C.CR_EVENT_STATUS], \
+        "an idle command must not raise the host IRQ"
+    print("  transfer done -> raise_host_irq: client PD -> firmware PD + INVALDC; none on a hit;"
+          " no idle notice  OK")
 
 
 def test_bounded_wait(code, man):

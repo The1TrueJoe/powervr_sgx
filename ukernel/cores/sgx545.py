@@ -256,6 +256,7 @@ CR_EVENT_HOST_CLEAR_0x140 = 0x140    # the invalidate-done acknowledge register
 INV_DONE_TA = 0x27           # 0x138 bits for the TA-side invalidate
 INV_DONE_3D = 0x4B           # 0x138 bits for the 3D-side invalidate
 SW_EVENT = 0x4000
+IDLE_ACTIVE_POWER = True     # kick_end's idle notice (host runtime PM)
 DCU_INVALID = 0x400          # EUR_CR_EVENT_STATUS2: a data-cache-unit invalidate
                              # completion. Pending after the kernel's SysFinalise;
                              # the event program must acknowledge it
