@@ -178,7 +178,7 @@ def main():
         same += diff == 0
         px = open(da, "rb").read()
         mid = px[(H // 2 * W + W // 2) * 4:(H // 2 * W + W // 2) * 4 + 4].hex()
-        out.append(f"{name:16} {'SAME' if diff == 0 else 'DIFF'} {diff:5}/{n} px differ, max {maxd:3}  centre {mid}")
+        out.append(f"{name:16} {'SAME' if diff == 0 else 'DIFF'} {diff:5}/{n} px differ, max {maxd:3}  center {mid}")
     out.append(f"{same}/{len(names)} identical")
     open(os.path.join(hw, "results.txt"), "w").write("\n".join(out) + "\n")
     print("\n".join(out))

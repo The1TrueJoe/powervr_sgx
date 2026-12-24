@@ -106,6 +106,7 @@ struct psgx_dev {
    uint64_t render_exts; /* the render extensions this core accepts */
    uint64_t transfer_exts; /* and the transfer's */
    bool lost;         /* -EIO: the GPU couldn't be recovered; nothing is sent */
+   bool export_fence; /* export_pending_writes (off: SGX_DEBUG=noexportfence) */
    unsigned pb_pages; /* the parameter buffer's size (0: the kernel's) */
    uint32_t vm;       /* VM context */
    uint32_t timeline; /* syncobj: every job signals the next point */
@@ -814,25 +815,69 @@ fail:
    return e;
 }
 
+/*
+ * A buffer exported after renders into it were submitted: they went while it wasn't shared,
+ * so they put no fence on its dma-buf, and its first other user would not wait for them.  A
+ * Wayland window's buffer is exported at its first swap, after the flush that submits the
+ * frame drawn into it (platform_wayland.c), so the compositor sampled it, or the display
+ * scanned it out, while the 3D was still writing it: the early frames' stale tiles.  The last
+ * of those renders (point, its write_point) goes onto the dma-buf as a write fence.
+ */
+static void
+export_pending_writes(struct psgx_dev *dd, struct psgx_bo *impl, uint64_t point)
+{
+   uint32_t tmp = 0;
+   int fd = -1;
+
+   /* done already (timeline_wait polls: 0 once reached) */
+   if (!point || !timeline_wait(dd, point, 0))
+      return;
+   if (drmSyncobjCreate(dd->fd, 0, &tmp)) {
+      mesa_loge("sgx: a syncobj for an exported buffer's renders: %d", -errno);
+      return;
+   }
+   if (drmSyncobjTransfer(dd->fd, tmp, 0, dd->timeline, point, 0) ||
+       drmSyncobjExportSyncFile(dd->fd, tmp, &fd)) {
+      mesa_loge("sgx: an exported buffer's renders as a sync file: %d", -errno);
+   } else {
+      struct dma_buf_import_sync_file x = {
+         .flags = DMA_BUF_SYNC_WRITE,
+         .fd = fd,
+      };
+
+      if (drmIoctl(impl->dmabuf_fd, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &x))
+         mesa_loge("sgx: IMPORT_SYNC_FILE at export failed: %d", -errno);
+      close(fd);
+   }
+   drmSyncobjDestroy(dd->fd, tmp);
+}
+
 static int
 psgx_bo_export(struct sgxws_dev *d, const struct sgxws_bo *bo, int *fd)
 {
    struct psgx_bo *impl = dbo(bo);
+   struct psgx_dev *dd = ddev(d);
+   uint64_t pending = 0;
 
    if (impl->code)
       return -EINVAL;
-   simple_mtx_lock(&ddev(d)->lock);
+   simple_mtx_lock(&dd->lock);
    impl->seen = true;
-   simple_mtx_unlock(&ddev(d)->lock);
-   if (drmPrimeHandleToFD(ddev(d)->fd, impl->handle, DRM_CLOEXEC | DRM_RDWR,
-                          fd))
+   simple_mtx_unlock(&dd->lock);
+   if (drmPrimeHandleToFD(dd->fd, impl->handle, DRM_CLOEXEC | DRM_RDWR, fd))
       return -errno;
-   simple_mtx_lock(&ddev(d)->lock);
+   simple_mtx_lock(&dd->lock);
+   /* its renders so far fenced nothing on the dma-buf: the last one, to add below */
+   if (!impl->shared && dd->export_fence)
+      pending = impl->write_point;
    if (impl->dmabuf_fd < 0)
       impl->dmabuf_fd = fcntl(*fd, F_DUPFD_CLOEXEC, 3);
    impl->shared = impl->dmabuf_fd >= 0;
-   simple_mtx_unlock(&ddev(d)->lock);
-   return impl->shared ? 0 : -errno;
+   simple_mtx_unlock(&dd->lock);
+   if (!impl->shared)
+      return -errno;
+   export_pending_writes(dd, impl, pending);
+   return 0;
 }
 
 static int
@@ -1635,6 +1680,19 @@ psgx_wait_seq(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms)
    return frame_wait(ddev(c->dev), &k->point[seq % c->slots], timeout_ms);
 }
 
+static int
+psgx_seq_syncobj(struct sgxws_ctx *c, uint32_t seq, uint32_t *syncobj, uint64_t *point)
+{
+   struct psgx_ctx *k = c->k;
+   const uint64_t p = k->point[seq % c->slots];
+
+   if (!p)
+      return -ENOENT;
+   *syncobj = ddev(c->dev)->timeline;
+   *point = p;
+   return 0;
+}
+
 /* ------------------------------------------------------------------ device */
 
 static void
@@ -1701,6 +1759,7 @@ static const struct sgxws_kif psgx_kif = {
    .rt_fini = psgx_rt_fini,
    .kick = psgx_kick,
    .wait_seq = psgx_wait_seq,
+   .seq_syncobj = psgx_seq_syncobj,
    .vis_ok = psgx_vis_ok,
    .reset_probe = psgx_reset_probe,
    .rendered = psgx_rendered,
@@ -1741,6 +1800,7 @@ sgxws_powervr_sgx_dev_create(int fd, const struct sgxws_dev_options *opts,
    d->kif = &psgx_kif;
    dd->fd = fd;
    dd->pb_pages = opts->pb_pages;
+   dd->export_fence = !opts->no_export_fence;
    if (opts->trace)
       mesa_logw("sgx: SGX_TRACE is for the services driver; ignored");
    ver = drmGetVersion(fd);

@@ -56,11 +56,23 @@
 #define SGX_DEBUG_EXACT_EXP2         (1ull << 39)
 #define SGX_DEBUG_SHADOW_PCF         (1ull << 40)
 #define SGX_DEBUG_NO_INST_BATCH      (1ull << 41)
-#define SGX_DEBUG_NORM16             (1ull << 42)
-#define SGX_DEBUG_FLAT_MIXED         (1ull << 43)
+#define SGX_DEBUG_NO_NORM16          (1ull << 42)
+#define SGX_DEBUG_NO_FLAT_MIXED      (1ull << 43)
 #define SGX_DEBUG_NO_ZS_KEEP         (1ull << 44)
 #define SGX_DEBUG_NO_SUBDATA_KEEP    (1ull << 45)
 #define SGX_DEBUG_NO_DIRECT_UPLOAD   (1ull << 46)
+#define SGX_DEBUG_CUBE_LOD           (1ull << 47)
+#define SGX_DEBUG_NO_LAZY_CLEAR      (1ull << 48)
+#define SGX_DEBUG_NO_ZLS_SAMPLE      (1ull << 49)
+#define SGX_DEBUG_NO_FLAT_ZC         (1ull << 50)
+#define SGX_DEBUG_VIS_SPLIT          (1ull << 51)
+#define SGX_DEBUG_VIS_SPILL          (1ull << 52)
+#define SGX_DEBUG_NO_LINE_CLAMP      (1ull << 53)
+#define SGX_DEBUG_LINE_ENDS          (1ull << 54)
+#define SGX_DEBUG_CUBE_LOD_EXACT     (1ull << 55)
+/* from the top, clear of the bits dev adds in order */
+#define SGX_DEBUG_NO_EXPORT_FENCE    (1ull << 63)
+#define SGX_DEBUG_BRINGUP            (1ull << 62)
 
 extern uint64_t sgx_drv_debug;
 struct sgx_screen;
@@ -98,11 +110,12 @@ sgx_bigvary(void)
    return sgx_glsl130() && !(sgx_drv_debug & SGX_DEBUG_NO_BIGVARY);
 }
 
-/* 16-bit norm textures kept at 16 bits (F32 planes), opt-in */
+/* 16-bit norm textures kept at 16 bits (F32 planes, sampled from a copy the
+ * TPU filters: sgx_tex_srgb16), unless nonorm16 */
 static inline bool
 sgx_norm16(void)
 {
-   return sgx_glsl130() && (sgx_drv_debug & SGX_DEBUG_NORM16);
+   return sgx_glsl130() && !(sgx_drv_debug & SGX_DEBUG_NO_NORM16);
 }
 bool sgx_vtf(void);
 bool sgx_tbo(void);
@@ -125,12 +138,15 @@ struct sgx_screen {
    /* the services connection; one per screen, used under lock */
    struct sgxws_dev *dev;
    simple_mtx_t lock;
+   /* clears held back (sgx_resource.lazy), under lock */
+   struct sgx_lazy_clear *lazy[16];
+   unsigned n_lazy;
    uint64_t spare_bytes; /* textures' spare copies (p_atomic) */
    /* render-target sets of all its contexts, and its contexts (p_atomic):
     * the kernel's limit on sets is the file's (sgx_draw.c) */
    int rt_sets, rt_ctxs;
    /* The one hardware render context (CCB, parameter buffer) of the process,
-    * shared by every pipe context and serialised by the lock, as the DDK runs a
+    * shared by every pipe context and serialized by the lock, as the DDK runs a
     * GL client on one render context: a second render context with a parameter
     * buffer of its own makes the microkernel's renders slow and then lock up
     * (an application with two GL contexts).  A frame being

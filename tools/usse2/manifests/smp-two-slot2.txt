@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# The second of two dependent reads in one program (main-program index 3) and
+# the pair it writes: 1 in the three ten-word frames whose two coordinates
+# are separate temporaries, 0 where the second coordinate is a shared one (an
+# eight-word frame, so a confounded member; a reading aid).
+slot=1 ofin/m_x1.txt 0x3
+slot=1 ofin/m_x2.txt 0x3
+slot=1 ofin/m_r.txt 0x3
+slot=0 ot3/r3.txt 0x3

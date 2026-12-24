@@ -90,7 +90,7 @@ for v in (0, 1):
                 1 + (x + 0.5) / w, 1 + 0.5 / h, 0.0, 2)
 
 # filters: LINEAR half way between texels 1 and 2 of row 0; LINEAR_MIPMAP
-# at lod 0.5 on texel 0's centre
+# at lod 0.5 on texel 0's center
 TL = T0M | 1 << 12 | 1 << 10
 for w, h in ((5, 7), (63, 29)):
     add(f"lin_{w}x{h}_s", TL, t1(1, w, h), 2.0 / w, 0.5 / h, 0.0, 2)

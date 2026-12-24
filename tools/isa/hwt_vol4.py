@@ -1,7 +1,7 @@
 """hwt suite for hwt_open.py: volume textures past 4x4xD (TEX.md 14).
 
 The heap is sgx_hwt's `texidx` one: dword i = i, so a texel names its index.
-RGBA8888 volumes, nearest, one dependent smp.3d at a texel centre per test.
+RGBA8888 volumes, nearest, one dependent smp.3d at a texel center per test.
 
   map_WxHxD_*   layout 1 (the twiddled volume), T3 low bits = D - 1: one
                 coordinate bit at a time (x = 2^k, y = 0, z = 0, ...), then a

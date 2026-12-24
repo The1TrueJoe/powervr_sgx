@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# The fma's destination temporary in a chain of N independent fmas summed
+# (vector temporaries t0..tN-1, summed left to right). The observed word is
+# word 4 of each program, the third or later fma of the chain; label dst = the
+# temporary that fma would take if the allocator gave each one its own.
+# (Re-run: the word is not the fma in every variant; see the doc.)
+# usse2/lab/fmad4/o3
+dst=2 Cha3.txt 4
+dst=3 Cha4.txt 4
+dst=4 Cha5.txt 4
+dst=5 Cha6.txt 4
+dst=6 Cha7.txt 4
+dst=7 Cha8.txt 4

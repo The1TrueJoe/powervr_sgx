@@ -70,7 +70,7 @@ shader(GLenum type, const char *src)
    return s;
 }
 
-/* the colour at (x, y), 0x00rrggbb */
+/* the color at (x, y), 0x00rrggbb */
 static unsigned
 rgb_at(GLint x, GLint y)
 {
@@ -205,7 +205,7 @@ main(void)
    glColorMask(0, 0, 0, 0);
    quad(0, 0.1f, 0);
    glColorMask(1, 1, 1, 1);
-   check_rgb("nothing drawn while colour was masked", SZ / 2, SZ / 2, 0);
+   check_rgb("nothing drawn while color was masked", SZ / 2, SZ / 2, 0);
    glStencilFunc(GL_EQUAL, 0x5a, 0xff);
    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
    quad(1, 0.05f, RED);               /* left half, stencil 0x5a: passes */

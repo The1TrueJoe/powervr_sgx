@@ -16,7 +16,7 @@ fragment now sets it (3ca68ab) for the next run.
 | blits | all right |
 | PRIME both ways with simpledrm | right (the control frames, which skip the sync, are stale as designed) |
 | hang recovery, devcoredump, runtime PM from suspend | right |
-| a faulting render with four renders queued behind it | one timeout, one reset (count 1 -> 2), 2.1 s; the queued jobs cancelled (440895f) |
+| a faulting render with four renders queued behind it | one timeout, one reset (count 1 -> 2), 2.1 s; the queued jobs canceled (440895f) |
 
 One finding: DMA-API debug warned that a shmem object's scatterlist had a
 128 KiB segment where the device allows 64 KiB (the PCI default). The GPU's

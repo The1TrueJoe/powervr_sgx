@@ -14,7 +14,9 @@
  *
  * bench: what the queries cost. Frames of 16 full-target quads into a
  * 1024x600 FBO, front to back and back to front, each quad in a query of its
- * own or none: a query makes its draws a translucent pass.
+ * own or none: a query makes its draws a translucent pass. Then culling's
+ * shape: CULL_BOXES small visible boxes, each in a query, color and depth
+ * writes off, then a full-target quad.
  *
  * Surfaceless EGL, desktop OpenGL.
  * zig cc -target x86_64-linux-gnu.2.36 -O2 -I<mesa include> -o sgx_samplespassed sgx_samplespassed.c -ldl
@@ -45,6 +47,8 @@
    X(void, glClear, (GLbitfield))                                                                  \
    X(void, glEnable, (GLenum))                                                                     \
    X(void, glDepthFunc, (GLenum))                                                                  \
+   X(void, glColorMask, (GLboolean, GLboolean, GLboolean, GLboolean))                              \
+   X(void, glDepthMask, (GLboolean))                                                               \
    X(void, glGenTextures, (GLsizei, GLuint *))                                                     \
    X(void, glBindTexture, (GLenum, GLuint))                                                        \
    X(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *)) \
@@ -87,6 +91,8 @@ GLF(DECL)
 #define BENCH_W 1024
 #define BENCH_H 600
 #define LAYERS 16
+#define CULL_BOXES 64
+#define CULL_SIZE 32
 
 static const char *vs_src = "#version 110\n"
                             "attribute vec2 pos;\n"
@@ -145,6 +151,45 @@ static double bench(const GLuint *q, int frames, int queries, int back_to_front)
       }
       for (int l = 0; queries && l < LAYERS; l++)
          p_glGetQueryObjectuiv(q[l], GL_QUERY_RESULT, &v);
+      p_glFinish();
+   }
+   return (now() - t0) * 1e3 / frames;
+}
+
+/* ms a frame of culling's shape: CULL_BOXES boxes of CULL_SIZE pixels square
+ * (a viewport each), visible, color and depth writes off, a query around each
+ * or none; then a full-target quad; the results read after the frame */
+static double cull(const GLuint *q, int frames, int queries, int w, int h)
+{
+   GLuint v;
+   double t0 = 0;
+
+   for (int f = -2; f < frames; f++) {
+      if (f == 0) {
+         p_glFinish();
+         t0 = now();
+      }
+      p_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+      p_glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+      p_glDepthMask(GL_FALSE);
+      p_glUniform1f(z_loc, 0.0f);
+      for (int b = 0; b < CULL_BOXES; b++) {
+         int x = (b * 97 * CULL_SIZE / 4) % (w - CULL_SIZE), y = (b * 53 * CULL_SIZE / 4) % (h - CULL_SIZE);
+
+         p_glViewport(x, y, CULL_SIZE, CULL_SIZE);
+         if (queries)
+            p_glBeginQuery(GL_SAMPLES_PASSED, q[b]);
+         p_glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+         if (queries)
+            p_glEndQuery(GL_SAMPLES_PASSED);
+      }
+      p_glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+      p_glDepthMask(GL_TRUE);
+      p_glViewport(0, 0, w, h);
+      p_glUniform1f(z_loc, 0.5f);
+      p_glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+      for (int b = 0; queries && b < CULL_BOXES; b++)
+         p_glGetQueryObjectuiv(q[b], GL_QUERY_RESULT, &v);
       p_glFinish();
    }
    return (now() - t0) * 1e3 / frames;
@@ -231,9 +276,9 @@ int main(int argc, char **argv)
    p_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
    GLint bits = -1;
-   GLuint q[LAYERS];
+   GLuint q[CULL_BOXES];
    p_glGetQueryiv(GL_SAMPLES_PASSED, GL_QUERY_COUNTER_BITS, &bits);
-   p_glGenQueries(LAYERS, q);
+   p_glGenQueries(CULL_BOXES, q);
    printf("counter bits %d\n", bits);
 
    if (bench_frames > 0) {
@@ -245,6 +290,10 @@ int main(int argc, char **argv)
             printf("%s, %d quads %dx%d: no queries %.2f ms, a query each %.2f ms a frame\n",
                    order ? "back to front" : "front to back", LAYERS, w, h, none, with);
          }
+         double none = cull(q, bench_frames, 0, w, h), with = cull(q, bench_frames, 1, w, h);
+
+         printf("cull, %d visible %dx%d boxes then a full-target quad: no queries %.2f ms, a query each %.2f ms a frame\n",
+                CULL_BOXES, CULL_SIZE, CULL_SIZE, none, with);
       }
       return p_glGetError() ? 1 : 0;
    }

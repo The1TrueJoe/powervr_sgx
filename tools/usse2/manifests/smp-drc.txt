@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# The read's drc (h0): the dependent read that waits on the previous one's
+# texel (smpc_chain, index 3) against the second read of a frame whose reads
+# share one wait (smpc_two2, index 3). The two differ in their lengths too, so
+# OUTDIR lab/smp/geno is a reading aid; the words are the evidence.
+dep=0 geno/smpc_two2.txt 0x3
+dep=1 geno/smpc_chain.txt 0x3

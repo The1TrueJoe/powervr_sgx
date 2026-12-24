@@ -137,7 +137,7 @@ check_level(const struct tcase *c, const uint8_t *up, unsigned uw,
             } else if (half) {
                want = (unsigned)lrintf((a + b + d + e) / 4.0f);
             } else {
-               /* not exactly half: a bilinear sample at the texel's centre */
+               /* not exactly half: a bilinear sample at the texel's center */
                float fx = (x + 0.5f) * uw / w - 0.5f,
                      fy = (y + 0.5f) * uh / h - 0.5f;
                int sx0 = fx < 0 ? 0 : (int)fx, sy0 = fy < 0 ? 0 : (int)fy;

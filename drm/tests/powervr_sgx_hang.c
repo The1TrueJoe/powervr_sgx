@@ -24,7 +24,7 @@
  *
  * queued B again, with four more renders queued behind the faulting one in the
  *        same SUBMIT_JOBS: one timeout and one reset in all; the queued jobs are
- *        cancelled, not run into the same hang one by one.
+ *        canceled, not run into the same hang one by one.
  *
  * -H skips the hang case. Exit 0 when everything is right; 77 when there is
  * no powervr_sgx device.
@@ -245,12 +245,12 @@ static void rc_create(struct rc *r)
 
 static const uint32_t want_bg = 0xff000080;
 
-static uint32_t tri_colour(unsigned f)
+static uint32_t tri_color(unsigned f)
 {
 	return f & 1 ? 0xffffff00 : 0xff00ff00;
 }
 
-/* Record a clear and a triangle (colour by frame number) into r's frame. */
+/* Record a clear and a triangle (color by frame number) into r's frame. */
 static void record(struct rc *r, unsigned f)
 {
 	static const struct sgx_state st = { .front = SGX_CCW };
@@ -271,11 +271,11 @@ static void record(struct rc *r, unsigned f)
 
 static int frame_ok(const char *name, const uint32_t *p, uint32_t pitch, unsigned f)
 {
-	uint32_t centre = p[H / 2 * pitch + W / 2], corner = p[2 * pitch + 2];
-	int ok = centre == tri_colour(f) && corner == want_bg;
+	uint32_t center = p[H / 2 * pitch + W / 2], corner = p[2 * pitch + 2];
+	int ok = center == tri_color(f) && corner == want_bg;
 
 	if (verbose || !ok)
-		printf("  %s: centre %08x (want %08x), corner %08x (want %08x)\n", name, centre, tri_colour(f),
+		printf("  %s: center %08x (want %08x), corner %08x (want %08x)\n", name, center, tri_color(f),
 		       corner, want_bg);
 	return ok;
 }
@@ -662,7 +662,7 @@ static int pbe_into_code(void)
 		die("copy of the code object", e);
 	for (uint32_t i = 0; i < W * H; i++) {
 		changed += copy.map[i] != code.map[i];
-		pixels += copy.map[i] == tri_colour(0) || copy.map[i] == want_bg;
+		pixels += copy.map[i] == tri_color(0) || copy.map[i] == want_bg;
 	}
 	printf("  code object afterwards: %d of %d words changed, %d look like the frame's pixels\n",
 	       changed, W * H, pixels);

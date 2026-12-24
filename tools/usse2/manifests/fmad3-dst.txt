@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# The fma's first word in vfmad_dst<k> (gen.py); the limm load of q heads it
+# in k = 1 and 4-8, sits at word 3 in k = 2 and at word 2 in k = 3. OUTDIR
+# lab/fmad3/gen.
+dst=1 vfmad_dst1.txt 0
+dst=4 vfmad_dst4.txt 0
+dst=5 vfmad_dst5.txt 0
+dst=6 vfmad_dst6.txt 0
+dst=7 vfmad_dst7.txt 0
+dst=8 vfmad_dst8.txt 0

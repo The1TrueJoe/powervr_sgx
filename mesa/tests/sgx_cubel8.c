@@ -36,7 +36,7 @@ static const char *vs =
    "attribute vec4 a; uniform vec3 n, u, v; varying vec3 d;"
    /* 0.9: the quad's corners stay inside the face (at 1.0 they are 45 degree
     * directions, where the major axis is a tie and the sampler may pick a
-    * neighbour) */
+    * neighbor) */
    "void main(){ d = n + 0.9 * (u * a.x + v * a.y); gl_Position = a; }";
 static const char *fs = "precision mediump float; uniform samplerCube s;"
                         "varying vec3 d;"

@@ -41,7 +41,7 @@ Supported APIs
 
 Shaders compile through NIR to the USSE instruction set (``src/sgx/compiler``).
 Mediump and lowp fragment arithmetic runs in 16 bits (F16, and C10 for
-colour constants).
+color constants).
 
 Known limitations
 -----------------
@@ -55,7 +55,7 @@ Known limitations
 - ``glPolygonOffset``'s units and factor are one pair per render: a draw
   with another pair ends the render.
 - sRGB textures sample right, but mipmap generation, alpha test against an
-  sRGB framebuffer, and mirrored-repeat and border-colour filtering of them
+  sRGB framebuffer, and mirrored-repeat and border-color filtering of them
   are wrong.
 
 Environment variables

@@ -13,7 +13,7 @@ The frame is the probe's ref.bin replay (tools/decode/mkreplay.py) with:
   ending with the test's last instruction, which must carry `end`;
 - the main program's DOUTU (PDS data 0x2e018020) given 16 temporaries
   (word 0 top byte 4; the captured program had none);
-- a known clear colour, so a program that never ran is obvious.
+- a known clear color, so a program that never ran is obvious.
 The data file is the same for every test (uploaded once); only the pokes differ.
 
 Environment: CAP (dir with ref.bin), REPLAY (static replay binary), CE5300 board (ssh helper).
@@ -70,7 +70,7 @@ def _setfc(text, fc):
 
 def program(lines):
     """assemble, tracking format control (setfc) the way the hardware does; it starts
-    with the colour C10 select on (hwt_p6)"""
+    with the color C10 select on (hwt_p6)"""
     fc, words, run = 1, [], []
 
     def flush():
@@ -93,7 +93,7 @@ def program(lines):
 
 
 def script(tmpl, name, words, pokes=(), full=False):
-    # no words: leave the captured main program (`mov o0, sa9`, the uniform colour) in place
+    # no words: leave the captured main program (`mov o0, sa9`, the uniform color) in place
     p = [f"poke {PROG:#x} " + " ".join(f"{w:#010x}" for w in words)] if words else []
     p += [f"poke {va:#x} " + " ".join(f"{w:#010x}" for w in ws) for va, ws in pokes]
     y, x, n = ROW

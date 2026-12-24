@@ -4,15 +4,15 @@
  */
 
 /*
- * MRT a pass a colour buffer (docs/GL3.md): a 64x64 FBO with
- * eight RGBA8 colour textures (GL 3.0's draw buffers) and a 24-bit depth
+ * MRT a pass a color buffer (docs/GL3.md): a 64x64 FBO with
+ * eight RGBA8 color textures (GL 3.0's draw buffers) and a 24-bit depth
  * buffer.  A shader writes a
- * different colour into each gl_FragData[i]; a quad near the eye over the
+ * different color into each gl_FragData[i]; a quad near the eye over the
  * left two thirds, then one farther away over the right two thirds with
- * depth LESS.  Each buffer must have the near quad's colour on the left,
+ * depth LESS.  Each buffer must have the near quad's color on the left,
  * the far one's on the right and the near one's where they overlap (the
  * later passes' depth EQUAL keeping the first pass's result), the clear
- * colour nowhere.
+ * color nowhere.
  *
  *   sgx_mrt
  *
@@ -103,7 +103,7 @@ static const char *fs = "#version 110\n"
                         "   gl_FragData[7] = vec4(far, far, 0.0, 1.0);\n"
                         "}\n";
 
-/* buffer i's colour for the near (far = 0) or far (far = 1) quad */
+/* buffer i's color for the near (far = 0) or far (far = 1) quad */
 static void
 want(unsigned i, int far, unsigned char c[4])
 {
@@ -265,7 +265,7 @@ main(void)
       unsigned ok = 0, tot = 0;
       for (unsigned y = 0; y < S; y++)
          for (unsigned x = 0; x < S; x++) {
-            /* pixel centre in clip space; skip the two seams */
+            /* pixel center in clip space; skip the two seams */
             float cx = (x + 0.5f) / S * 2 - 1;
             if ((cx > -1.0f / 3 - 0.04f && cx < -1.0f / 3 + 0.04f) ||
                 (cx > 1.0f / 3 - 0.04f && cx < 1.0f / 3 + 0.04f))

@@ -7,14 +7,14 @@
  * Uniform blocks (not with SGX_DEBUG=noubo or noglsl130, docs/GL3.md): four
  * quads into a 64x64 RGBA8 FBO, one a quadrant, in one frame, every one placed by a
  * vertex-program block (V, rewritten with glBufferSubData before each draw)
- * and coloured from a fragment-program block:
+ * and colored from a fragment-program block:
  *   0 (bottom left)  A.color, red;
  *   1 (bottom right) B.far, a member at byte 1280 (dword 320: past the
  *                    load's immediate 0-127), blue;
  *   2 (top left)     D.arr[i], i a uniform (the offset in a register), green;
  *   3 (top right)    A.color again, after A is rewritten to yellow in the
  *                    same frame (quad 0 must keep red: a copy a draw).
- * Then every pixel of each quadrant is checked against its colour.
+ * Then every pixel of each quadrant is checked against its color.
  *
  *   sgx_ubo
  *
@@ -250,8 +250,8 @@ main(void)
    glUseProgram_(pd);
    glUniform1i_(glGetUniformLocation_(pd, "i"), 2);
 
-   /* V: the quad's offset; A: a colour; B: 80 vec4s of grey, then blue;
-    * D: four colours, green at 2 */
+   /* V: the quad's offset; A: a color; B: 80 vec4s of gray, then blue;
+    * D: four colors, green at 2 */
    static const float red[4] = {1, 0, 0, 1}, yellow[4] = {1, 1, 0, 1};
    static float bdata[81][4], ddata[4][4] = {
       {1, 1, 1, 1}, {1, 0, 1, 1}, {0, 1, 0, 1}, {0, 0, 0, 1}};

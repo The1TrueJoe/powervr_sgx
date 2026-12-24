@@ -10,9 +10,11 @@
 #include <linux/pagemap.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
+#include <linux/vmalloc.h>
 
 #include <uapi/drm/powervr_sgx_drm.h>
 
+#include "pvrsgx_device.h"
 #include "pvrsgx_drv.h"
 #include "pvrsgx_gem.h"
 
@@ -149,6 +151,240 @@ static const struct drm_gem_object_funcs pvrsgx_gem_funcs = {
 	.vm_ops = &pvrsgx_gem_vm_ops,
 };
 
+/*
+ * A pooled object (the bo_pool_mb parameter, x86): its pages come from the
+ * device's pool of write-combined pages and go back to it when the object is
+ * freed, instead of from a shmem file whose pages are switched to
+ * write-combined and back for each object. The pages are allocated at the
+ * first CPU or GPU mapping, kept until the object is freed, and never swapped:
+ * a shmem object's pages are pinned for as long as it is mapped or bound too.
+ * The object keeps its pages, sg table and kernel mapping in the shmem
+ * object's fields, but none of the shmem helpers is ever called on it.
+ */
+
+/* Pages the GPU can address. A pooled page's linear map is write-combined. */
+#define PVRSGX_BO_GFP	(GFP_USER | __GFP_DMA32 | __GFP_ZERO | __GFP_RETRY_MAYFAIL | \
+			 __GFP_NOWARN | __GFP_ACCOUNT)
+
+static const struct drm_gem_object_funcs pvrsgx_pool_funcs;
+
+static bool pvrsgx_gem_is_pooled(struct drm_gem_object *obj)
+{
+	return obj->funcs == &pvrsgx_pool_funcs;
+}
+
+/* The object's pages, from the pool first; the pool's come back dirty, so zero them. */
+static int pool_get_pages(struct drm_gem_object *obj)
+{
+	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
+	struct pvrsgx_device *sdev = to_pvrsgx_device(obj->dev);
+	unsigned int i, pooled, n = obj->size >> PAGE_SHIFT;
+	struct page **pages;
+
+	dma_resv_assert_held(obj->resv);
+	if (shmem->pages)
+		return 0;
+	pages = kvmalloc_array(n, sizeof(*pages), GFP_KERNEL_ACCOUNT);
+	if (!pages)
+		return -ENOMEM;
+	pooled = pvrsgx_pool_take(sdev, pages, n);
+	for (i = 0; i < pooled; i++)
+		clear_page(page_address(pages[i]));
+	for (; i < n; i++) {
+		pages[i] = alloc_page(PVRSGX_BO_GFP);
+		if (!pages[i])
+			goto err;
+	}
+	if (pvrsgx_pages_wc(obj->dev->dev, pages + pooled, n - pooled))
+		goto err;
+	shmem->pages = pages;
+	return 0;
+
+err:
+	/* Only the pooled pages are surely write-combined: the new ones go back write-back. */
+	while (i-- > pooled)
+		__free_page(pages[i]);
+	pvrsgx_pool_give(sdev, pages, pooled);
+	kvfree(pages);
+	return -ENOMEM;
+}
+
+static void pool_free(struct drm_gem_object *obj)
+{
+	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
+
+	drm_WARN_ON(obj->dev, shmem->vaddr);
+	if (shmem->sgt) {
+		dma_unmap_sgtable(obj->dev->dev, shmem->sgt, DMA_BIDIRECTIONAL, 0);
+		sg_free_table(shmem->sgt);
+		kfree(shmem->sgt);
+	}
+	if (shmem->pages) {
+		pvrsgx_pool_give(to_pvrsgx_device(obj->dev), shmem->pages,
+				 obj->size >> PAGE_SHIFT);
+		kvfree(shmem->pages);
+	}
+	drm_gem_object_release(obj);
+	kfree(to_pvrsgx_bo(obj));
+}
+
+/* An exporter's pin, before the importer's sg table: the pages stay until the free. */
+static int pool_pin(struct drm_gem_object *obj)
+{
+	return pool_get_pages(obj);
+}
+
+static void pool_unpin(struct drm_gem_object *obj) { }
+
+static struct sg_table *pool_get_sg_table(struct drm_gem_object *obj)
+{
+	return drm_prime_pages_to_sg(obj->dev, to_drm_gem_shmem_obj(obj)->pages,
+				     obj->size >> PAGE_SHIFT);
+}
+
+static int pool_vmap(struct drm_gem_object *obj, struct iosys_map *map)
+{
+	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
+	struct pvrsgx_bo *bo = to_pvrsgx_bo(obj);
+	int err;
+
+	dma_resv_assert_held(obj->resv);
+	if (!bo->vmaps) {
+		err = pool_get_pages(obj);
+		if (err)
+			return err;
+		shmem->vaddr = vmap(shmem->pages, obj->size >> PAGE_SHIFT, VM_MAP,
+				    pgprot_writecombine(PAGE_KERNEL));
+		if (!shmem->vaddr)
+			return -ENOMEM;
+	}
+	bo->vmaps++;
+	iosys_map_set_vaddr(map, shmem->vaddr);
+	return 0;
+}
+
+static void pool_vunmap(struct drm_gem_object *obj, struct iosys_map *map)
+{
+	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
+	struct pvrsgx_bo *bo = to_pvrsgx_bo(obj);
+
+	dma_resv_assert_held(obj->resv);
+	if (drm_WARN_ON_ONCE(obj->dev, !bo->vmaps) || --bo->vmaps)
+		return;
+	vunmap(shmem->vaddr);
+	shmem->vaddr = NULL;
+}
+
+static int pool_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
+{
+	int err;
+
+	/* No private writable (copy-on-write) mappings, as the shmem helper refuses them. */
+	if (!(to_pvrsgx_bo(obj)->flags & DRM_POWERVR_SGX_BO_ALLOW_CPU_ACCESS) ||
+	    (vma->vm_flags & (VM_SHARED | VM_MAYWRITE)) == VM_MAYWRITE)
+		return -EINVAL;
+	dma_resv_lock(obj->resv, NULL);
+	err = pool_get_pages(obj);
+	dma_resv_unlock(obj->resv);
+	if (err)
+		return err;
+	vm_flags_set(vma, VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
+	vma->vm_page_prot = pgprot_writecombine(vm_get_page_prot(vma->vm_flags));
+	return 0;
+}
+
+static const struct vm_operations_struct pvrsgx_pool_vm_ops = {
+	.fault = pvrsgx_gem_fault,
+	.open = drm_gem_vm_open,
+	.close = drm_gem_vm_close,
+};
+
+static void pool_print_info(struct drm_printer *p, unsigned int indent,
+			    const struct drm_gem_object *obj)
+{
+	const struct pvrsgx_bo *bo = container_of_const(obj, struct pvrsgx_bo, base.base);
+
+	drm_printf_indent(p, indent, "pooled, pages %s, vmaps %u\n",
+			  bo->base.pages ? "in" : "not yet", bo->vmaps);
+}
+
+static const struct drm_gem_object_funcs pvrsgx_pool_funcs = {
+	.free = pool_free,
+	.export = pvrsgx_gem_export,
+	.print_info = pool_print_info,
+	.pin = pool_pin,
+	.unpin = pool_unpin,
+	.get_sg_table = pool_get_sg_table,
+	.vmap = pool_vmap,
+	.vunmap = pool_vunmap,
+	.mmap = pool_mmap,
+	.status = pvrsgx_gem_status,
+	.rss = pvrsgx_gem_rss,
+	.vm_ops = &pvrsgx_pool_vm_ops,
+};
+
+static struct drm_gem_object *pool_create(struct drm_device *drm, size_t size)
+{
+	struct pvrsgx_bo *bo = kzalloc_obj(*bo);
+
+	if (!bo)
+		return ERR_PTR(-ENOMEM);
+	drm_gem_private_object_init(drm, &bo->base.base, size);
+	bo->base.base.funcs = &pvrsgx_pool_funcs;
+	bo->base.map_wc = true;
+	return &bo->base.base;
+}
+
+/* A kernel mapping of the object, with its reservation held. */
+int pvrsgx_gem_vmap_locked(struct drm_gem_object *obj, struct iosys_map *map)
+{
+	if (pvrsgx_gem_is_pooled(obj))
+		return pool_vmap(obj, map);
+	return drm_gem_shmem_vmap_locked(to_drm_gem_shmem_obj(obj), map);
+}
+
+void pvrsgx_gem_vunmap_locked(struct drm_gem_object *obj, struct iosys_map *map)
+{
+	if (pvrsgx_gem_is_pooled(obj))
+		pool_vunmap(obj, map);
+	else
+		drm_gem_shmem_vunmap_locked(to_drm_gem_shmem_obj(obj), map);
+}
+
+/* The pages' sg table, mapped for the GPU; it stays with the object. */
+struct sg_table *pvrsgx_gem_get_pages_sgt(struct drm_gem_object *obj)
+{
+	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
+	struct sg_table *sgt;
+	int err;
+
+	if (!pvrsgx_gem_is_pooled(obj))
+		return drm_gem_shmem_get_pages_sgt(shmem);
+	err = dma_resv_lock_interruptible(obj->resv, NULL);
+	if (err)
+		return ERR_PTR(err);
+	if (shmem->sgt)
+		goto out;
+	err = pool_get_pages(obj);
+	if (err)
+		goto out;
+	sgt = pool_get_sg_table(obj);
+	if (IS_ERR(sgt)) {
+		err = PTR_ERR(sgt);
+		goto out;
+	}
+	err = dma_map_sgtable(obj->dev->dev, sgt, DMA_BIDIRECTIONAL, 0);
+	if (err) {
+		sg_free_table(sgt);
+		kfree(sgt);
+		goto out;
+	}
+	shmem->sgt = sgt;
+out:
+	dma_resv_unlock(obj->resv);
+	return err ? ERR_PTR(err) : shmem->sgt;
+}
+
 struct drm_gem_object *pvrsgx_gem_create_object(struct drm_device *drm, size_t size)
 {
 	struct pvrsgx_bo *bo = kzalloc_obj(*bo);
@@ -174,6 +410,17 @@ int pvrsgx_ioctl_create_bo(struct drm_device *drm, void *data, struct drm_file *
 	if ((args->flags & DRM_POWERVR_SGX_BO_CODE) &&
 	    (args->flags & DRM_POWERVR_SGX_BO_ALLOW_CPU_ACCESS))
 		return -EINVAL;
+
+	if (pvrsgx_bo_pooled()) {
+		struct drm_gem_object *obj = pool_create(drm, args->size);
+
+		if (IS_ERR(obj))
+			return PTR_ERR(obj);
+		to_pvrsgx_bo(obj)->flags = args->flags;
+		err = drm_gem_handle_create(file, obj, &args->handle);
+		drm_gem_object_put(obj);
+		return err;
+	}
 
 	shmem = drm_gem_shmem_create(drm, args->size);
 	if (IS_ERR(shmem))
