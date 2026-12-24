@@ -97,6 +97,9 @@ DRIVER_ALL = False
 DEP_F16 = False
 # more sgxc arguments for every shader (shader_diff.py: -C, -S, -G)
 EXTRA = []
+# a #version line for both stages' sources that have none (shader_diff.py's
+# GLSL 1.30 run: without one a source is GLSL 1.10)
+VERSION = ""
 
 
 def compile_one(sgxc, kind, name, src, outdir, idx, use_layout):
@@ -105,6 +108,8 @@ def compile_one(sgxc, kind, name, src, outdir, idx, use_layout):
     base = os.path.join(work, name)
     vs = vert_for(src) if kind == "frag" else src
     fs = src if kind == "frag" else frag_for(src)
+    if VERSION:
+        vs, fs = (s if s.lstrip().startswith("#version") else VERSION + "\n" + s for s in (vs, fs))
     open(base + ".vert", "w").write(vs)
     open(base + ".frag", "w").write(fs)
     args = [sgxc]
