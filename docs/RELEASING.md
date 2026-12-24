@@ -88,7 +88,8 @@ and the package inside still says `0.2.0~rc1`.
    ```
 
    The workflow writes short generic notes. Replace them with the release's own notes
-   (what changed, what was tested, the known issues), then publish it.
+   (what changed, what was tested, the known issues), then publish it. Name contributors by
+   their GitHub login with an `@` (`@andrewd207`), so the release links and credits them.
 4. Publishing starts `apt-repo`. When it finishes, the repository is live, and
    `sudo apt update` on a machine set up as in `docs/INSTALL.md` sees the new versions.
    Check that the served index has them:
