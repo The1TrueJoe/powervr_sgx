@@ -329,7 +329,45 @@ sgx_lazy_apply_all(struct sgx_context *ctx)
    simple_mtx_unlock(&screen->lock);
 }
 
-/* res is being destroyed: its held clear goes, and a held clear of it as a
+/* res is written from the CPU (sgx_texture_subdata), which would land
+ * under a held clear of it: the clear is done first, or dropped when the
+ * write covers all of what it clears (whole: all of level 0) */
+void
+sgx_lazy_overwrite(struct sgx_context *ctx, struct sgx_resource *res,
+                   bool whole)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+
+   if (!res->lazy && !res->lazy_owner)
+      return;
+   simple_mtx_lock(&screen->lock);
+   if (whole && res->lazy_owner) {
+      struct sgx_lazy_clear *o = res->lazy_owner->lazy;
+
+      /* as a depth/stencil buffer: the other target's clear keeps its
+       * color only */
+      if (o && o->zs == res) {
+         o->zs = NULL;
+         o->depth_on = false;
+         o->stencil = -1;
+         if (o->res->lazy_dead)
+            lazy_drop(screen, o);
+      }
+      res->lazy_owner = NULL;
+   }
+   if (whole && res->lazy && !res->lazy->zs) {
+      lazy_drop(screen, res->lazy);
+      ctx->stats.lz_dropped++;
+   }
+   if (!res->lazy && res->lazy_owner)
+      res = res->lazy_owner;
+   if (res->lazy)
+      lazy_apply(ctx, res->lazy);
+   simple_mtx_unlock(&screen->lock);
+}
+
+/* res is being destroyed: its held clear goes (the caller keeps one that
+ * clears a depth/stencil buffer: lazy_dead), and a held clear of it as a
  * depth/stencil buffer clears color only; with the lock held */
 void
 sgx_lazy_forget(struct sgx_screen *screen, struct sgx_resource *res)
@@ -343,6 +381,8 @@ sgx_lazy_forget(struct sgx_screen *screen, struct sgx_resource *res)
          l->zs = NULL;
          l->depth_on = false;
          l->stencil = -1;
+         if (l->res->lazy_dead)
+            lazy_drop(screen, l);
       }
       res->lazy_owner = NULL;
    }
@@ -408,6 +448,8 @@ lazy_hold(struct sgx_context *ctx, const float rgba[4], float depth,
       o->depth_on = false;
       o->stencil = -1;
       zs->lazy_owner = NULL;
+      if (o->res->lazy_dead)
+         lazy_drop(screen, o);
    }
    /* held already: cleared again, nothing read it in between.  A held
     * clear of another depth/stencil buffer is done first; one of the same
