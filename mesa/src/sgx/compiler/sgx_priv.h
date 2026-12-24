@@ -19,6 +19,7 @@
 #include "util/u_dynarray.h"
 
 #include "sgx_compiler.h"
+#include "sgx_core.h"
 #include "sgx_forms.h"
 
 struct nir_shader;
@@ -145,6 +146,7 @@ struct sgx_ctx {
    uint64_t debug; /* enum sgx_debug */
    struct nir_shader *nir;
    const struct sgx_compile_options *opts;
+   const struct sgx_core *core; /* opts->core, or the SGX545 */
    const struct sgx_varyings *vary;
    unsigned stage;
    char *log;

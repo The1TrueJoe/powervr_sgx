@@ -10,13 +10,14 @@ libsgx_compiler = static_library(
         'sgx_fixed.c', 'sgx_vary_sum.c'),
   include_directories : [inc_include, inc_src, inc_mesa, inc_gallium, inc_gallium_aux],
   c_args : [no_override_init_args],
-  dependencies : [idep_nir, idep_mesautil, idep_sgx_isa],
+  dependencies : [idep_nir, idep_mesautil, idep_sgx_isa, idep_sgx_core],
   gnu_symbol_visibility : 'hidden',
   build_by_default : false,
 )
 
 idep_sgx_compiler = declare_dependency(
   link_with : [libsgx_compiler, libsgx_isa],
+  dependencies : [idep_sgx_core],
   include_directories : include_directories('.'),
 )
 

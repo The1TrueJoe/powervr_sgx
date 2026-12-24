@@ -33,6 +33,7 @@ extern "C" {
 #endif
 
 struct nir_variable;
+struct sgx_core;
 struct nir_shader;
 struct nir_shader_compiler_options;
 struct nir_tex_instr;
@@ -65,11 +66,10 @@ struct sgx_layout {
 
 struct sgx_compile_options {
    const struct sgx_layout *layout; /* NULL: the compiler's own numbering */
-   /* code for the SGX530 (ISA.md "SGX530"): the float 3-source and dot
-    * classes with h21 (a count) set, repeats only where every operand
-    * steps, two-source min/max, sqrt and saturate lowered, and none of
-    * F16, C10, efo or fdual (the caller leaves f16 off) */
-   bool sgx530;
+   /* the core the code is for (sgx_core.h: its instruction set's
+    * properties); NULL: the SGX545. The caller leaves f16 off on a core
+    * without it. */
+   const struct sgx_core *core;
    bool verbose;
    /* highp fexp2 near one rebuilt as 1 + x*ln2 (sgx_nir.c lower_near_exp2):
     * four more instructions an exp2, so pow, exp, sinh and tanh pay them

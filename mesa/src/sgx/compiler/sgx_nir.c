@@ -681,7 +681,7 @@ lower_sincos_instr(nir_builder *b, nir_alu_instr *alu, void *data)
    nir_def *t = nir_fmad(b, u, nir_imm_float(b, 4.0), nir_imm_float(b, -2.0));
    nir_def *r;
    if (*(const bool *)data) {
-      /* the SGX530 has no fsin (ISA.md "SGX530"): fold t onto [-1, 1]
+      /* no fsin (the SGX530, ISA.md "SGX530"): fold t onto [-1, 1]
        * (sin(t * pi/2) = sin((2 - t) * pi/2)), then sin's odd Taylor
        * polynomial to f^11, within 2e-7 there */
       static const float k[] = {-3.598843235e-06f, 1.604411848e-04f, -4.681754135e-03f,
@@ -704,10 +704,10 @@ lower_sincos_instr(nir_builder *b, nir_alu_instr *alu, void *data)
 }
 
 static bool
-lower_sincos(nir_shader *s, bool sgx530)
+lower_sincos(nir_shader *s, bool no_fsin)
 {
    return nir_shader_alu_pass(s, lower_sincos_instr, nir_metadata_control_flow,
-                              &sgx530);
+                              &no_fsin);
 }
 
 /* fexp2 flushes its mantissa for small arguments: on the SGX545 the result
@@ -4003,8 +4003,7 @@ sgx_lower_tex(nir_shader *s, const struct sgx_compile_options *opts)
       .lower_offset_filter = all_offsets,
    };
    bool progress = false;
-   if (!opts || !opts->sgx530)
-      NIR_PASS(progress, s, nir_shader_tex_pass, project_offset_instr,
+   NIR_PASS(progress, s, nir_shader_tex_pass, project_offset_instr,
                nir_metadata_control_flow, NULL);
    NIR_PASS(progress, s, nir_lower_tex, &to);
    NIR_PASS(progress, s, nir_shader_tex_pass, r32_instr,
@@ -4265,23 +4264,32 @@ lower_noperspective(nir_shader *s, nir_variable *wv)
    return true;
 }
 
-/* The SGX530 has no fsqrt and no three-source clamp (ISA.md "SGX530"):
- * sqrt(x) = rcp(rsq(x)) (0 -> rcp(inf) = 0), fsat(x) = min(max(x, 0), 1).
+/* A core without fsqrt or the three-source clamp (the SGX530, ISA.md
+ * "SGX530"): sqrt(x) = rcp(rsq(x)) (0 -> rcp(inf) = 0), fsat(x) =
+ * min(max(x, 0), 1).
  * After the last algebraic pass, which would fold the clamp back. A
  * negative sqrt input is undefined in GLSL ES; clamping it to 0 makes
  * rcp(rsq(x)) 0 there, not NaN, so a guarded sqrt whose result is thrown
  * away (refract's k < 0 arm) stays finite for anything that combines both
  * arms arithmetically. An fsqrt whose input is known not to be negative
  * (dot(v, v) under length, normalize and distance; x * x) keeps no fmax:
- * data is the set sgx530_find_nonneg_sqrts made. */
+ * data's set is the one find_nonneg_sqrts made. */
+struct lower_sqrt_sat_data {
+   const struct sgx_core *core;
+   struct set *nonneg;
+};
+
 static bool
-sgx530_instr(nir_builder *b, nir_alu_instr *alu, void *data)
+lower_sqrt_sat_instr(nir_builder *b, nir_alu_instr *alu, void *data)
 {
-   if (alu->op != nir_op_fsqrt && alu->op != nir_op_fsat)
+   const struct lower_sqrt_sat_data *d = data;
+
+   if (!(alu->op == nir_op_fsqrt && !d->core->fsqrt) &&
+       !(alu->op == nir_op_fsat && !d->core->fminmax3))
       return false;
    b->cursor = nir_before_instr(&alu->instr);
    nir_def *x = nir_ssa_for_alu_src(b, alu, 0);
-   const struct set *nonneg = data;
+   const struct set *nonneg = d->nonneg;
    nir_def *r = alu->op == nir_op_fsqrt
                    ? nir_frcp(b, nir_frsq(b, _mesa_set_search(nonneg, alu)
                                                ? x
@@ -4352,12 +4360,12 @@ lower_line_clamp(nir_builder *b, nir_intrinsic_instr *in, void *data)
 }
 
 /* The fsqrts of one impl whose input the range analysis shows is never
- * negative (sgx530_instr then leaves out their fmax): run before any of them
+ * negative (lower_sqrt_sat_instr then leaves out their fmax): run before any of them
  * is lowered, so the analysis sees the program as it was. NaN is allowed, as
  * in nir_opt_algebraic's is_not_negative: GLSL ES leaves sqrt of NaN
  * undefined. */
 static void
-sgx530_find_nonneg_sqrts(nir_function_impl *impl, struct set *nonneg)
+find_nonneg_sqrts(nir_function_impl *impl, struct set *nonneg)
 {
    nir_fp_analysis_state fp = nir_create_fp_analysis_state(impl);
 
@@ -4375,15 +4383,15 @@ sgx530_find_nonneg_sqrts(nir_function_impl *impl, struct set *nonneg)
 }
 
 static bool
-sgx530_lower(nir_shader *s)
+lower_sqrt_sat(nir_shader *s, const struct sgx_core *core)
 {
-   struct set *nonneg = _mesa_pointer_set_create(NULL);
+   struct lower_sqrt_sat_data d = {core, _mesa_pointer_set_create(NULL)};
 
    nir_foreach_function_impl(impl, s)
-      sgx530_find_nonneg_sqrts(impl, nonneg);
-   bool progress = nir_shader_alu_pass(s, sgx530_instr,
-                                       nir_metadata_control_flow, nonneg);
-   _mesa_set_destroy(nonneg, NULL);
+      find_nonneg_sqrts(impl, d.nonneg);
+   bool progress = nir_shader_alu_pass(s, lower_sqrt_sat_instr,
+                                       nir_metadata_control_flow, &d);
+   _mesa_set_destroy(d.nonneg, NULL);
    return progress;
 }
 
@@ -4502,8 +4510,8 @@ sgx_lower(struct sgx_ctx *c)
       NIR_PASS(_, s, nir_shader_intrinsics_pass, clamp_ubo_instr,
                nir_metadata_control_flow, NULL);
    NIR_PASS(_, s, uniform_derivatives);
-   /* (the SGX545's: the SGX530 keeps its PDS samples) */
-   if (!c->opts->sgx530)
+   /* (a core without deriv_samples keeps its PDS samples) */
+   if (c->core->deriv_samples)
       NIR_PASS(_, s, derivative_tex);
    optimize(s);
    if (c->opts->native_integers && !sgx_debug(c, SGX_DBG_NO_QUAD_LOOPS)) {
@@ -4580,13 +4588,13 @@ sgx_lower(struct sgx_ctx *c)
       NIR_PASS(_, s, uniform_formats, c);
    }
    NIR_PASS(_, s, nir_opt_dce);
-   if (c->opts->exact_exp2 && !c->opts->sgx530)
+   if (c->opts->exact_exp2 && c->core->exp2_flat_near_one)
       NIR_PASS(_, s, lower_near_exp2);
    /* before the loop: after it, the polynomial stays as written and the
     * SGX545's fragment programs with sin/cos grow (dEQP-GLES2
     * shaders.random.trigonometric.fragment, 20 programs: 908 -> 1025
     * instructions) */
-   NIR_PASS(_, s, lower_sincos, c->opts->sgx530);
+   NIR_PASS(_, s, lower_sincos, !c->core->fsin);
    optimize(s);
    if (c->opts->native_integers) {
       bool idiv = false;
@@ -4664,8 +4672,8 @@ sgx_lower(struct sgx_ctx *c)
    NIR_PASS(_, s, nir_opt_cse);
    NIR_PASS(_, s, nir_opt_dce);
 
-   if (c->opts->sgx530)
-      NIR_PASS(_, s, sgx530_lower);
+   if (!c->core->fsqrt || !c->core->fminmax3)
+      NIR_PASS(_, s, lower_sqrt_sat, c->core);
 
    NIR_PASS(_, s, nir_convert_from_ssa, true, false);
    /* 16-bit vectors stay vecN: the backend packs F16 halves itself */
