@@ -68,6 +68,54 @@ sgx_disasm = executable(
   install : false,
 )
 
+# USSE2 (SGX544): sgx2.xml through the same generators, with its own glue.
+# It shares no bitsets with sgx.xml.
+sgx2_isa_depend_files = [files('sgx2.xml'), isaspec_py_deps]
+
+sgx2_isa_decode = custom_target(
+  'sgx2-isa',
+  input : 'sgx2.xml',
+  output : ['sgx2-isa.c', 'sgx2-isa.h'],
+  command : [prog_isaspec_decode, '--xml', '@INPUT@',
+             '--out-c', '@OUTPUT0@', '--out-h', '@OUTPUT1@'],
+  depend_files : sgx2_isa_depend_files,
+)
+
+sgx2_isa_encode_h = custom_target(
+  'sgx2-isa-encode.h',
+  input : 'sgx2.xml',
+  output : 'sgx2-isa-encode.h',
+  command : [prog_isaspec_encode, '--xml', '@INPUT@', '--out-h', '@OUTPUT@'],
+  depend_files : sgx2_isa_depend_files,
+)
+
+sgx2_isa_enums_h = custom_target(
+  'sgx2-isa-enums.h',
+  input : 'sgx2.xml',
+  output : 'sgx2-isa-enums.h',
+  command : [prog_python, files('sgx_isa_enums.py'), '--xml', '@INPUT@',
+             '--out-h', '@OUTPUT@', '--prefix', 'sgx2_isa', '--values',
+             '#pred3,#pred2,#test-alu,#test-cond,#testmask-type,#ld-am,#ld-size'],
+  depend_files : [sgx2_isa_depend_files, files('sgx_isa_enums.py')],
+)
+
+libsgx2_isa = static_library(
+  'sgx2_isa',
+  [sgx2_isa_decode, sgx2_isa_encode_h, sgx2_isa_enums_h,
+   'sgx2_isa_encode.c', 'sgx2_isa_disasm.c'],
+  include_directories : [inc_include, inc_src, include_directories('.')],
+  dependencies : [idep_mesautil, idep_isaspec_decode],
+  link_with : [libisaspec],
+  gnu_symbol_visibility : 'hidden',
+  build_by_default : false,
+)
+
+idep_sgx2_isa = declare_dependency(
+  include_directories : include_directories('.'),
+  link_with : libsgx2_isa,
+  sources : [sgx2_isa_enums_h],
+)
+
 if with_tests
   subdir('tests')
 endif
