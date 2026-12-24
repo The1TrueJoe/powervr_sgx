@@ -82,4 +82,25 @@
 #define SGX_CR_BIF_MEM_REQ_STAT			0x0ca8
 #define   SGX_CR_BIF_MEM_REQ_STAT_READS		GENMASK(10, 0)
 
+/* The SGX535's 2D core, fed from the host (mainline gma500's psb_reg.h). */
+#define SGX_CR_BIF_TWOD_REQ_BASE		0x0c88
+#define SGX_CR_2D_BLIT_STATUS			0x0e04
+#define   SGX_CR_2D_BLIT_STATUS_BUSY		BIT(24)
+#define SGX_CR_2D_SOCIF				0x0e18
+#define   SGX_CR_2D_SOCIF_FREE			GENMASK(7, 0)
+#define   SGX_CR_2D_SOCIF_EMPTY			0x80
+#define SGX_CR_2D_ALPHA				0x0e1c
+#define   SGX_CR_EVENT_STATUS_TWOD_COMPLETE	BIT(27)
+#define SGX_2D_SLAVE_PORT			0x4000
+#define SGX_2D_BURST_WORDS			0x60
+#define SGX_2D_BLIT_BH				0x80000000
+#define   SGX_2D_BLIT_USE_FILL			0
+#define   SGX_2D_BLIT_ROP3_PATCOPY		0xf0f0
+#define   SGX_2D_BLIT_X			GENMASK(23, 12)
+#define   SGX_2D_BLIT_Y			GENMASK(11, 0)
+#define SGX_2D_DST_SURF_BH			0xa0000000
+#define   SGX_2D_SURF_8888ARGB			0x00060000
+#define   SGX_2D_SURF_STRIDE			GENMASK(14, 0)
+#define SGX_2D_FLUSH_BH				0xf0000000
+
 #endif /* PVRSGX_REGS_H */

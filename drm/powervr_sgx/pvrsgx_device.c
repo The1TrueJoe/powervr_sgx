@@ -10,6 +10,7 @@
 #include <linux/bitfield.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
+#include <linux/iopoll.h>
 #include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/pci.h>
@@ -443,7 +444,12 @@ static irqreturn_t pvrsgx_irq_thread(int irq, void *arg)
 static uint pvrsgx_bringup_gate = 1;
 module_param_named(bringup_gate, pvrsgx_bringup_gate, uint, 0444);
 MODULE_PARM_DESC(bringup_gate,
-		 "SGX535 bring-up: 1 reads registers only, 2 also runs the reset and BIF set-up, then puts the core back in reset (default 1)");
+		 "SGX535 bring-up: 1 reads registers only, 2 also runs the reset and BIF set-up, then puts the core back in reset, 3 also drives the 2D core through the MMU (default 1)");
+
+static int pvrsgx_bringup_2d_alpha = -1;
+module_param_named(bringup_2d_alpha, pvrsgx_bringup_2d_alpha, int, 0444);
+MODULE_PARM_DESC(bringup_2d_alpha,
+		 "SGX535 bring-up: a value written to 2D_ALPHA before each 2D job at gate 3; -1 leaves it (default -1)");
 
 /*
  * A core in bring-up that the driver identifies but can't run (SGX535): the
@@ -464,6 +470,202 @@ static void log_reset_state(struct pvrsgx_device *sdev)
 		 host_enable, bif_ctrl);
 }
 
+/* Gate 2b's device addresses: one 2D request window each, 256 MiB apart. */
+#define TWOD_WIN_FAULT		0x30000000	/* never mapped */
+#define TWOD_WIN_FW		0x40000000	/* the test page, in the firmware's directory */
+#define TWOD_WIN_CLIENT		0x50000000	/* the test page, EDM-protected, in a client's */
+#define TWOD_FILL_W		32		/* 32 by 32 ARGB8888: one 4 KiB page */
+#define TWOD_FILL_STRIDE	(TWOD_FILL_W * 4)
+#define TWOD_WORDS		(SGX_MMU_PAGE_SIZE / 4)
+#define TWOD_TIMEOUT_US		100000
+
+struct twod_test {
+	struct page *page;
+	u32 *cpu;
+	struct pvrsgx_mmu *client;
+	bool fw_mapped;
+};
+
+static bool twod_idle(struct pvrsgx_device *sdev)
+{
+	return sgx_rd(sdev, SGX_CR_2D_SOCIF) == SGX_CR_2D_SOCIF_EMPTY &&
+	       !(sgx_rd(sdev, SGX_CR_2D_BLIT_STATUS) & SGX_CR_2D_BLIT_STATUS_BUSY);
+}
+
+/* 1: a fault; 0: the 2D idle with its completion event; -EBUSY: neither yet. */
+static int twod_state(struct pvrsgx_device *sdev)
+{
+	if (sgx_rd(sdev, SGX_CR_BIF_INT_STAT) & sdev->cr->bif_int_stat_fault_req)
+		return 1;
+	if (twod_idle(sdev) &&
+	    (sgx_rd(sdev, SGX_CR_EVENT_STATUS) & SGX_CR_EVENT_STATUS_TWOD_COMPLETE))
+		return 0;
+	return -EBUSY;
+}
+
+/* One fill of the window's first page, fed through the slave port in one burst. */
+static int twod_fill(struct pvrsgx_device *sdev, u32 color)
+{
+	const u32 w[] = {
+		SGX_2D_DST_SURF_BH | SGX_2D_SURF_8888ARGB |
+			FIELD_PREP(SGX_2D_SURF_STRIDE, TWOD_FILL_STRIDE),
+		0,
+		SGX_2D_BLIT_BH | SGX_2D_BLIT_USE_FILL | SGX_2D_BLIT_ROP3_PATCOPY,
+		color,
+		FIELD_PREP(SGX_2D_BLIT_X, 0) | FIELD_PREP(SGX_2D_BLIT_Y, 0),
+		FIELD_PREP(SGX_2D_BLIT_X, TWOD_FILL_W) | FIELD_PREP(SGX_2D_BLIT_Y, TWOD_FILL_W),
+		SGX_2D_FLUSH_BH,
+	};
+	u32 socif;
+	int ret, st;
+
+	BUILD_BUG_ON(ARRAY_SIZE(w) > SGX_2D_BURST_WORDS);
+	ret = read_poll_timeout(sgx_rd, socif,
+				FIELD_GET(SGX_CR_2D_SOCIF_FREE, socif) >= ARRAY_SIZE(w),
+				10, TWOD_TIMEOUT_US, false, sdev, SGX_CR_2D_SOCIF);
+	if (ret)
+		return ret;
+	if (pvrsgx_bringup_2d_alpha >= 0)
+		sgx_wr(sdev, SGX_CR_2D_ALPHA, pvrsgx_bringup_2d_alpha);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR, SGX_CR_EVENT_STATUS_TWOD_COMPLETE);
+	for (unsigned int i = 0; i < ARRAY_SIZE(w); i++)
+		sgx_wr(sdev, SGX_2D_SLAVE_PORT + i * 4, w[i]);
+	sgx_rd(sdev, SGX_2D_SLAVE_PORT + (ARRAY_SIZE(w) - 1) * 4);
+
+	ret = read_poll_timeout(twod_state, st, st != -EBUSY, 10, TWOD_TIMEOUT_US, false, sdev);
+	return ret ?: st;
+}
+
+static void twod_log(struct pvrsgx_device *sdev, const char *what, int ret)
+{
+	drm_info(&sdev->base,
+		 "%s 2D %s: ret %d BIF_INT_STAT 0x%08x BIF_FAULT 0x%08x 2D_SOCIF 0x%08x 2D_BLIT_STATUS 0x%08x EVENT_STATUS 0x%08x\n",
+		 sdev->family->name, what, ret, sgx_rd(sdev, SGX_CR_BIF_INT_STAT),
+		 sgx_rd(sdev, SGX_CR_BIF_FAULT), sgx_rd(sdev, SGX_CR_2D_SOCIF),
+		 sgx_rd(sdev, SGX_CR_2D_BLIT_STATUS), sgx_rd(sdev, SGX_CR_EVENT_STATUS));
+}
+
+static unsigned int twod_count(const u32 *cpu, u32 v)
+{
+	unsigned int n = 0;
+
+	rmb();	/* the 2D's writes, seen idle, before the page */
+	for (unsigned int i = 0; i < TWOD_WORDS; i++)
+		n += READ_ONCE(cpu[i]) == v;
+	return n;
+}
+
+/* After a fault: BRN_23944's clear-fault, the reset and its fault loop. */
+static bool twod_recover(struct pvrsgx_device *sdev, const char *what)
+{
+	pvrsgx_reset(sdev, true);
+	twod_log(sdev, what, 0);
+	if ((sgx_rd(sdev, SGX_CR_BIF_INT_STAT) & sdev->cr->bif_int_stat_fault_req) ||
+	    !twod_idle(sdev)) {
+		drm_warn(&sdev->base, "%s: the 2D or the BIF didn't recover\n", sdev->family->name);
+		return false;
+	}
+	return true;
+}
+
+/*
+ * Gate 2b (docs/porting/cores/sgx535-gate2.md), with the core as gate 2a leaves
+ * it: a fill that faults on list 0's empty directory, a fill through a page on
+ * the firmware's list, then the same page EDM-protected in a client's
+ * directory, which must fault. The 2D writes through BANK0's TA index.
+ */
+static void twod_bringup(struct pvrsgx_device *sdev, struct twod_test *t)
+{
+	const struct pvrsgx_core_regs *cr = sdev->cr;
+	unsigned int edm = pvrsgx_dirlist_edm(sdev);
+	unsigned int n;
+	int ret;
+
+	if (pci_resource_len(sdev->pdev, 0) < sdev->part->regs_off + 2 * SGX_2D_SLAVE_PORT) {
+		drm_info(&sdev->base, "%s: no 2D slave port in the window\n", sdev->family->name);
+		return;
+	}
+	t->page = alloc_page(GFP_KERNEL | __GFP_ZERO | __GFP_DMA32);
+	if (!t->page)
+		return;
+	if (pvrsgx_pages_wc(sdev->base.dev, &t->page, 1)) {
+		__free_page(t->page);
+		t->page = NULL;
+		return;
+	}
+	t->cpu = pvrsgx_table_map(t->page);
+	if (!t->cpu)
+		return;
+
+	/* 1. A deliberate fault at the window's base. */
+	sgx_wr(sdev, SGX_CR_BIF_TWOD_REQ_BASE, TWOD_WIN_FAULT);
+	ret = twod_fill(sdev, 0xff00ff00);
+	twod_log(sdev, "unmapped fill", ret);
+	if (ret != 1)
+		drm_warn(&sdev->base, "%s: the unmapped fill didn't fault\n", sdev->family->name);
+	if (!twod_recover(sdev, "after the unmapped fill's reset") || ret != 1)
+		return;
+
+	/* 2. A fill through a page on the firmware's list. */
+	memset32(t->cpu, 0xdeadbeef, TWOD_WORDS);
+	wmb();	/* the page's old contents before the 2D can write it */
+	if (!pvrsgx_mmu_range_empty(sdev->kernel_mmu, TWOD_WIN_FW, SGX_MMU_PAGE_SIZE) ||
+	    pvrsgx_mmu_map_pages(sdev->kernel_mmu, TWOD_WIN_FW, &t->page, 1, 0))
+		return;
+	t->fw_mapped = true;
+	wmb();	/* the page table before the directory cache is invalidated */
+	sgx_wr(sdev, cr->bif_bank0, FIELD_PREP(SGX_CR_BIF_BANK0_INDEX_EDM, edm) |
+	       FIELD_PREP(SGX_CR_BIF_BANK0_INDEX_TA, edm) |
+	       FIELD_PREP(SGX_CR_BIF_BANK0_INDEX_2D, edm));
+	inval_dc(sdev);
+	sgx_wr(sdev, SGX_CR_BIF_TWOD_REQ_BASE, TWOD_WIN_FW);
+	ret = twod_fill(sdev, 0x12345678);
+	twod_log(sdev, "mapped fill", ret);
+	n = twod_count(t->cpu, 0x12345678);
+	drm_info(&sdev->base, "%s 2D mapped fill: %u of %u words hold 0x12345678, word 0 0x%08x\n",
+		 sdev->family->name, n, TWOD_WORDS, READ_ONCE(t->cpu[0]));
+	if (ret == 1)
+		twod_recover(sdev, "after the mapped fill's reset");
+	if (ret || n != TWOD_WORDS)
+		return;
+
+	/* 3. EDM-protect: the same page, on list 0, must fault and stay as it is. */
+	t->client = pvrsgx_mmu_create(sdev);
+	if (IS_ERR(t->client)) {
+		t->client = NULL;
+		return;
+	}
+	if (pvrsgx_mmu_map_pages(t->client, TWOD_WIN_CLIENT, &t->page, 1, SGX_MMU_PTE_EDMPROTECT))
+		return;
+	memset32(t->cpu, 0xdeadbeef, TWOD_WORDS);
+	wmb();	/* the client's tables, then the page */
+	sgx_wr(sdev, sgx_cr_bif_dir_list_base(0), pvrsgx_mmu_pd_addr(t->client));
+	sgx_wr(sdev, cr->bif_bank0, FIELD_PREP(SGX_CR_BIF_BANK0_INDEX_EDM, edm));
+	inval_dc(sdev);
+	sgx_wr(sdev, SGX_CR_BIF_TWOD_REQ_BASE, TWOD_WIN_CLIENT);
+	ret = twod_fill(sdev, 0x0badf00d);
+	twod_log(sdev, "EDM-protected fill", ret);
+	n = twod_count(t->cpu, 0xdeadbeef);
+	drm_info(&sdev->base, "%s 2D EDM-protected fill: %s, %u of %u words unchanged\n",
+		 sdev->family->name, ret == 1 ? "faulted" : "didn't fault", n, TWOD_WORDS);
+	twod_recover(sdev, "after the EDM-protected fill's reset");
+}
+
+/* With the core back in reset: no list or request base points at these any more. */
+static void twod_free(struct pvrsgx_device *sdev, struct twod_test *t)
+{
+	if (t->fw_mapped)
+		pvrsgx_mmu_unmap(sdev->kernel_mmu, TWOD_WIN_FW, SGX_MMU_PAGE_SIZE);
+	if (t->client)
+		pvrsgx_mmu_destroy(t->client);
+	if (t->cpu)
+		pvrsgx_table_unmap(t->cpu);
+	if (t->page) {
+		pvrsgx_pages_wb(&t->page, 1);
+		__free_page(t->page);
+	}
+}
+
 /*
  * Gate 2 (docs/porting/cores/sgx535-gate2.md): every unit's clock forced on,
  * the reset the microkernel's start runs, its directory lists read back, then
@@ -476,6 +678,8 @@ static void bif_bringup(struct pvrsgx_device *sdev)
 	unsigned int edm = pvrsgx_dirlist_edm(sdev);
 	u32 clkgatectl = sgx_rd(sdev, SGX_CR_CLKGATECTL);
 	u32 list0, list_edm, bank0, stat, fault, reads;
+	struct twod_test t = {};
+	bool ok = true;
 
 	sgx_wr(sdev, SGX_CR_CLKGATECTL, SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_ON));
 	pvrsgx_reset(sdev, true);
@@ -493,11 +697,17 @@ static void bif_bringup(struct pvrsgx_device *sdev)
 		 list0, edm, list_edm, stat, fault, reads);
 	if (list0 != pvrsgx_mmu_pd_addr(pvrsgx_idle_mmu(sdev)) ||
 	    list_edm != pvrsgx_mmu_pd_addr(sdev->kernel_mmu) ||
-	    FIELD_GET(SGX_CR_BIF_BANK0_INDEX_EDM, bank0) != edm)
+	    FIELD_GET(SGX_CR_BIF_BANK0_INDEX_EDM, bank0) != edm) {
 		drm_warn(&sdev->base, "%s: a directory list didn't read back as written\n",
 			 sdev->family->name);
-	if (stat & cr->bif_int_stat_fault_req)
+		ok = false;
+	}
+	if (stat & cr->bif_int_stat_fault_req) {
 		drm_warn(&sdev->base, "%s: a page fault after the reset\n", sdev->family->name);
+		ok = false;
+	}
+	if (ok && pvrsgx_bringup_gate >= 3)
+		twod_bringup(sdev, &t);
 
 	bif_pause(sdev);
 	soft_reset(sdev, true);
@@ -506,7 +716,10 @@ static void bif_bringup(struct pvrsgx_device *sdev)
 	sgx_wr(sdev, cr->bif_bank0, 0);
 	for (unsigned int i = 0; i < sdev->family->num_dir_lists; i++)
 		sgx_wr(sdev, sgx_cr_bif_dir_list_base(i), 0);
+	if (pvrsgx_bringup_gate >= 3)
+		sgx_wr(sdev, SGX_CR_BIF_TWOD_REQ_BASE, 0);
 	sgx_wr(sdev, SGX_CR_CLKGATECTL, clkgatectl);
+	twod_free(sdev, &t);
 }
 
 static void bringup(struct pvrsgx_device *sdev)
