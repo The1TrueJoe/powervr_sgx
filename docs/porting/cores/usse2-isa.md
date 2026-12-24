@@ -2377,8 +2377,8 @@ exp2 of a negative integer is not always exact: in pixel and vertex programs (dE
 than size × 2^-l for l = 3, 5, 6 and 7, and not for l = 1, 2 or 4, so exp2(-3), exp2(-5),
 exp2(-6) and exp2(-7) are a little short of the power of two. By how much is not measured (any
 amount short gives the same floor), and l past 7 was not reached. **probable** (from images,
-through the driver's seamless cube filter). A program that needs 2^-l exactly makes it from the
-exponent or raises exp2's result a little first (sgx_program.c `level_size`).
+through the driver's seamless cube filter). A program that needs floor(size × 2^-l) exactly shifts
+the integer size right by l instead (sgx_program.c `level_size`).
 
 **Class 0x01 keeps the fma's operand fields, without srca.** The sub-op sits in srca's slot
 (l12-14), and the two sources are the fma's addend (l0-5, bank l28-29) and srcb (l6-11,
