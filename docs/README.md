@@ -48,6 +48,7 @@ The project site renders these same files: https://telaak.dev/powervr_sgx/docs/
 | [UKERNEL-TOOLING.md](UKERNEL-TOOLING.md) | Microkernel tooling for the whole SGX family: core configs and the assembler |
 | [UKFW-FEATURES-MIGRATION.md](UKFW-FEATURES-MIGRATION.md) | Moving the shipped microkernel to per-job completion interrupts |
 | [COMPILER-GL3.md](COMPILER-GL3.md) | What the shader compiler needs past GLES 2.0, feature by feature |
+| [MESA-LAYOUT.md](MESA-LAYOUT.md) | Where the Mesa driver's code lives per core and per instruction set, how a new core plugs in, and the steps to get there |
 | [MSVDX-USERSPACE.md](MSVDX-USERSPACE.md) | The Cedarview MSVDX host and how decoded video reaches the screen |
 
 ## Upstream and releases
