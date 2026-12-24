@@ -248,10 +248,13 @@ Everyone here follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Video decoding
 
-The optional [VA-API driver and broker](video/README.md) decode H.264 on Cedarview through the
-separately proposed gma500 MSVDX host, with CPU-copy playback today; Clover Trail's is in the
-source ([#162](https://github.com/The1TrueJoe/powervr_sgx/issues/162)). Firmware is supplied
-separately, and the kernel interface is opt-in.
+Cedarview can decode H.264 in hardware for mpv, ffmpeg and other VA-API programs: install
+`powervr-sgx-video` beside the driver, add Intel's decoder firmware, which you get yourself,
+and boot with `gma500_gfx.msvdx=1`. It is experimental and off by default, plays through CPU
+copies of the frames, and serves one program at a time: [docs/VIDEO.md](docs/VIDEO.md) has the
+install, the firmware, the checks and the limits. The [VA-API driver and broker](video/README.md)
+are in `video/`; Clover Trail's is in the source too
+([#162](https://github.com/The1TrueJoe/powervr_sgx/issues/162)).
 
 ## Licensing
 
