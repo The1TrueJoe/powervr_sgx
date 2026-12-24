@@ -91,15 +91,21 @@ jobs:
 
       # docs/CORES.md, the shared-code rule: every core's image stays identical
       # unless the pull request changes its golden and says why.
-      - name: Microkernel golden hashes, every core
+      # usse golden rebuilds each core and checks its hash; usse verify checks
+      # each core's .usse strictly, decodes it and assembles it back.
+      - name: Microkernel golden hashes and .usse files, every core (usse golden, usse verify)
         run: |
           set -eu
-          python3 -m pip install -q mako
+          python3 -m pip install -q mako ./tools/usse
           sh ukernel/sgx-asm.sh "$RUNNER_TEMP/sgx-asm" >/dev/null
           export SGX_ASM=$RUNNER_TEMP/sgx-asm/sgx-asm
+          cores=$(for g in ukernel/golden/*.sha256; do basename "$g" .sha256; done)
           rc=0
-          for g in ukernel/golden/*.sha256; do
-            python3 ukernel/golden/check.py "$(basename "$g" .sha256)" || rc=1
+          usse golden $cores || rc=1
+          mkdir -p "$RUNNER_TEMP/fw"
+          for c in $cores; do
+            python3 ukernel/build.py "$c" "$RUNNER_TEMP/fw/$c.img" "$RUNNER_TEMP/fw/$c.json" >/dev/null
+            usse verify --core "$c" "$RUNNER_TEMP/fw/$c.usse" || rc=1
           done
           for g in $(git diff --name-only "$BASE...$HEAD" -- 'ukernel/golden/*.sha256'); do
             echo "::warning file=$g::this pull request changes $(basename "$g" .sha256)'s golden: say why in its description"

@@ -1,60 +1,61 @@
-# Installing the open PowerVR SGX545 driver on Debian
+# Installing the open PowerVR SGX driver on Debian
 
-This guide installs the open graphics driver for the PowerVR SGX545 GPU on Debian 13
-("trixie"). It covers:
+This guide installs the open graphics driver for PowerVR SGX GPUs on Debian 13 ("trixie").
+The supported chips are the SGX545 of:
 
 - **Intel Cedarview** computers: Atom N2600, N2800, D2500, D2550 and D2700, with "Intel GMA
   3600" or "GMA 3650" graphics. Many 2012-era netbooks and small desktop boards.
 - **Intel Atom CE5300 / CE5310** boards.
+- **Intel Clover Trail** tablets (Atom Z2760), which need a kernel of their own.
 
-Intel Clover Trail tablets (Atom Z2760) work too, but they need a 32-bit kernel and setup this
-guide doesn't cover: see `docs/porting/cores/clovertrail.md`.
+The SGX530 in TI's OMAP3630 and DM3730 is experimental ([its page](devices/omap3.md)), and
+other SGX cores are in bring-up. [Which chip do I have?](CHIPS.md) lists every chip, with a
+page for each family.
 
 Everything here is open source. No Intel or Imagination software is installed.
 
-> **Status: early.** 3D works in our tests, but long desktop sessions haven't been fully
-> tested yet. Keep the rollback steps at the end of this page handy.
+## Quick start
+
+1. **Find out what you have.** The detection tool names the chip, says whether this driver
+   supports it, and prints what to install. It only reads, and needs no root:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/The1TrueJoe/powervr_sgx/main/tools/detect/powervr-sgx-detect | python3
+   ```
+
+   (Install `curl` first with `sudo apt install curl` if it is missing.)
+2. **Add the apt repository**, as [The apt repository](#the-apt-repository) below shows.
+3. **Install the driver:**
+
+   ```bash
+   sudo apt install powervr-sgx
+   ```
+
+   On a CE5300 board or a Clover Trail tablet, name the DKMS package on the same line,
+   so apt builds the driver for your own kernel instead of installing ours:
+   `sudo apt install powervr-sgx-dkms powervr-sgx`. See your device's page first:
+   [CE5300](devices/ce5300.md), [Clover Trail](devices/clovertrail.md).
+4. **Restart**, then run the detection tool again (`powervr-sgx-detect` is installed now).
+   It says "All set" when the driver drives the GPU.
 
 ## What you install
 
-There are three pieces, and each one is easy to remove again:
+`powervr-sgx` is a metapackage: it installs the pieces your machine needs, and each can be
+removed again.
 
-1. **A Linux kernel** with the GPU driver (`powervr_sgx`), as a Debian package. It installs
-   next to Debian's own kernel, which stays on your computer and in the boot menu.
-2. **The GPU firmware**, as the package `sgx545-firmware`.
-3. **Mesa with the `sgx` driver** (OpenGL, OpenGL ES, EGL, GBM), as the package `mesa-sgx`,
-   in `/opt/sgx`. Debian's own Mesa stays installed beside it: programs use ours where the
-   GPU driver is loaded, and Debian's everywhere else.
+| Piece | Package | What it is |
+|---|---|---|
+| Kernel | `linux-image-7.3.3-sgx` (Cedarview) or `powervr-sgx-dkms` (others) | The GPU driver, `powervr_sgx`. Our kernel installs next to Debian's, which stays in the boot menu. The DKMS package builds the driver for kernels that don't need ours. |
+| Firmware | `powervr-sgx-firmware` | The open microkernel every SGX core runs, and `powervr-sgx-detect`. |
+| Mesa | `mesa-sgx` | Mesa with the `sgx` driver (OpenGL, OpenGL ES, EGL, GBM) in `/opt/sgx`. Debian's Mesa stays: programs use ours where the GPU driver is loaded, and Debian's everywhere else. |
 
 You need Debian 13 already installed, an internet connection, and a user that can run
-`sudo`. The packages come from our apt repository, or as `.deb` files from a release on the
-project's [Releases page](https://github.com/The1TrueJoe/powervr_sgx/releases).
-
-## 1. Check what you have
-
-Open a terminal and run:
-
-```bash
-lspci -nn | grep -i -E 'vga|display'
-```
-
-- `[8086:0be1]` or another `[8086:0be?]` on a "GMA 3600" line: **Cedarview**. Follow the
-  Cedarview steps below.
-- `[8086:089b]`: a **CE5300** GPU. Follow the CE5300 steps below.
-
-On Cedarview, also check that the BIOS leaves 64-bit mode on:
-
-```bash
-grep -cw lm /proc/cpuinfo
-```
-
-If it prints `0`, the machine only runs 32-bit Linux: see "Cedarview without 64-bit mode"
-below.
+`sudo`.
 
 ## The apt repository
 
-On Cedarview you can install all three pieces from our apt repository, and `apt upgrade`
-then keeps them up to date. Add the repository's signing key (if `curl` is missing, install
+The packages come from our apt repository, and `apt upgrade` then keeps them up to date.
+Add the repository's signing key (if `curl` is missing, install
 it first with `sudo apt install curl`):
 
 ```bash
@@ -74,39 +75,23 @@ delete the file and stop. Then add the repository's entry:
 printf 'Types: deb\nURIs: https://telaak.dev/powervr_sgx\nSuites: trixie\nComponents: main\nSigned-By: /usr/share/keyrings/powervr-sgx.gpg\n' | sudo tee /etc/apt/sources.list.d/powervr-sgx.sources
 ```
 
-Then install the three packages:
+Then update apt's package lists and install:
 
 ```bash
 sudo apt update
 ```
 
 ```bash
-sudo apt install linux-image-7.3.3-sgx sgx545-firmware mesa-sgx
+sudo apt install powervr-sgx
 ```
 
-Restart, and go on with the checks in "3. The firmware" and "4. Mesa" below. To remove
-the repository again, delete `/etc/apt/sources.list.d/powervr-sgx.sources` and
-`/usr/share/keyrings/powervr-sgx.gpg`.
-
-On a CE5300 board, add the repository the same way but install only
-`sudo apt install sgx545-firmware mesa-sgx`, and build the kernel driver as in "2. The
-kernel" below.
-
-If you'd rather install the files by hand, download them from the newest release on the
-[Releases page](https://github.com/The1TrueJoe/powervr_sgx/releases): the `.deb` files
-and `SHA256SUMS`. Put them in one folder and check them there:
-
-```bash
-sha256sum -c SHA256SUMS
-```
-
-Every line must end in `OK`. Sections 2 to 4 then install them one by one.
+Restart, and go on with "Check it" below. To remove the repository again, delete
+`/etc/apt/sources.list.d/powervr-sgx.sources` and `/usr/share/keyrings/powervr-sgx.gpg`.
 
 ### Nightly builds
 
-The same repository has a second suite, `trixie-nightly`: the kernel, the firmware and
-Mesa built from the `dev` branch, at most once a day and only when `dev` has changed.
-They are builds of work in progress, not checked the way a release is, for trying fixes
+The same repository has a second suite, `trixie-nightly`: every package built from the
+`dev` branch, at most once a day and only when `dev` has changed. They are builds of work in progress, not checked the way a release is, for trying fixes
 early. Their versions, such as `26.2.5+sgx0.2.4+git20261213.181502.b2e7c68c`, sort above
 the release they follow and below the next one.
 
@@ -121,65 +106,9 @@ the new kernel runs with the new Mesa. To go back to releases, put `trixie` back
 file; apt moves on at the next release, or right away with the `--allow-downgrades` line
 in "Upgrading" below.
 
-## 2. The kernel
+## Check it
 
-The driver needs Linux 7.1 or newer. Debian 13 ships 6.12, so install our kernel package
-(Linux 7.3.3).
-
-### Cedarview
-
-On Cedarview, the GPU shares its PCI device with the display driver (`gma500`). Our kernel
-has a small change to `gma500` that hands the GPU to `powervr_sgx`. It is Debian's own
-kernel configuration with that change added.
-
-1. From the release, take `linux-image-7.3.3-sgx_7.3.3-sgx….deb` (the headers package
-   next to it is only needed to build other kernel modules).
-2. Install it:
-
-   ```bash
-   sudo apt install ./linux-image-7.3.3-sgx_*.deb
-   ```
-
-3. Restart. The new kernel is the default in the boot menu. Debian's kernel stays under
-   "Advanced options".
-
-### CE5300
-
-There is no kernel package for CE5300 boards, because their kernels need board-specific
-changes. Use a Linux 7.1 or newer kernel for your board, and build only the driver with
-DKMS. The kernel must have four helper parts the driver uses. Check with:
-
-```bash
-grep -E 'DRM_(GPUVM|EXEC|SCHED|GEM_SHMEM_HELPER)=' /boot/config-$(uname -r)
-```
-
-All four must show `=y` or `=m`. Then, from a copy of this repository:
-
-```bash
-sudo apt install dkms build-essential linux-headers-$(uname -r)
-sudo drm/dkms/mkdkms.sh 0.2
-sudo dkms add powervr_sgx/0.2 && sudo dkms install powervr_sgx/0.2
-```
-
-If the old vendor driver `pvrsrvkm` is installed, block it so it doesn't take the GPU:
-
-```bash
-echo 'blacklist pvrsrvkm' | sudo tee /etc/modprobe.d/sgx-no-pvrsrvkm.conf
-```
-
-## 3. The firmware
-
-From the release, take `sgx545-firmware_….deb` and install it:
-
-```bash
-sudo apt install ./sgx545-firmware_*.deb
-```
-
-It puts the file `/lib/firmware/powervr_sgx/sgx545.usse` in place (and the
-deprecated name `sgx545_ukernel.bin`, a link to it, for older kernels). Restart, or load
-the driver now with `sudo modprobe powervr_sgx`.
-
-### Check it
+After the restart, `powervr-sgx-detect` checks everything below at once. By hand:
 
 ```bash
 sudo dmesg | grep powervr_sgx
@@ -195,42 +124,24 @@ powervr_sgx ...: microkernel started
 ```
 
 On a CE5300 board, the first line reads `revision 0x0001000e: Intel CE5300 (SGX545 1.0.14, 400 MHz)`
-instead.
+instead. On Cedarview, `ls /sys/bus/auxiliary/devices/` should also list `gma500_gfx.sgx.`
+followed by a number: the kernel has the change that hands the GPU over.
 
-On Cedarview, `ls /sys/bus/auxiliary/devices/` should also list `gma500_gfx.sgx.` followed by a number. That
-shows the kernel has the change that hands the GPU over.
+If it says `no microkernel`, the firmware isn't installed. If it says `is not one this
+driver knows`, please report the two numbers on that line to us.
 
-If it says `no microkernel`, the firmware file isn't in the right place. If it says
-`is not one this driver knows`, please report the two numbers on that line to us.
-
-## 4. Mesa
-
-From the release, take `mesa-sgx_…_amd64.deb` and install it:
-
-```bash
-sudo apt install ./mesa-sgx_*_amd64.deb
-```
-
-It installs into `/opt/sgx` beside Debian's Mesa, which it leaves alone. A settings file
-tells EGL programs to try ours first, another tells the X server to name ours first to GLX
-programs, and a few links in `/usr/lib` lead into `/opt/sgx`. Without the GPU driver
-(`powervr_sgx`) ours steps aside and programs use Debian's Mesa (`llvmpipe`). Where the
-GPU is, your login also points EGL at ours alone (`__EGL_VENDOR_LIBRARY_FILENAMES`), so
-programs start without loading Debian's Mesa too; a value you set yourself is kept. Log
-out and back in, or restart.
-
-### Check it
+Then Mesa:
 
 ```bash
 sudo apt install mesa-utils
 glxinfo -B | grep -E 'renderer|version'
 ```
 
-The renderer line should name the **SGX545**. If it says `llvmpipe`, Debian's software
-Mesa is in use: check that steps 2 to 4 worked and that `/dev/dri` has a `renderD` node
-from `powervr_sgx` (`ls -l /sys/class/drm/renderD*/device/driver`).
+The renderer line should name the **SGX**. If it says `llvmpipe`, Debian's software Mesa is
+in use: run `powervr-sgx-detect`, and check that `/dev/dri` has a `renderD` node from
+`powervr_sgx` (`ls -l /sys/class/drm/renderD*/device/driver`).
 
-### 32-bit games
+## 32-bit games
 
 32-bit programs, such as older Steam games, load a 32-bit Mesa. Without one they fall back
 to Debian's software renderer (`llvmpipe`). Install the 32-bit `mesa-sgx` beside the
@@ -261,7 +172,7 @@ installed together. It steps aside without the GPU driver too, so 32-bit program
 Debian's 32-bit Mesa if it's installed (`libgl1-mesa-dri:i386`). Where the GPU is, a
 32-bit EGL program needs `mesa-sgx:i386`: the login points EGL at the installed `mesa-sgx`
 packages alone. A 32-bit game's renderer (in its log or console) should then name the
-**SGX545**. Steam's runtime picks up the system's Mesa. This hasn't been tested with every
+**SGX**. Steam's runtime picks up the system's Mesa. This hasn't been tested with every
 runtime yet, so if a game still reports `llvmpipe`, please report it.
 
 Each program using the GPU keeps up to six renders in flight (`SGX_SLOTS`, 2 to 8; six by
@@ -291,17 +202,14 @@ Debian 13 has no 32-bit kernel and no 32-bit installer, so install Debian 12 fir
    In short: change `bookworm` to `trixie` in `/etc/apt/sources.list`, then run
    `sudo apt update && sudo apt full-upgrade` and restart. Debian 12's kernel stays installed
    and is the one you boot until ours is in; keep it as the fallback in the boot menu.
-3. Add our apt repository as in "The apt repository" above and install the same three
-   packages. On a 32-bit system apt picks the i386 ones:
+3. Add our apt repository as in "The apt repository" above and install the driver the
+   same way. On a 32-bit system apt picks the i386 packages:
 
    ```bash
-   sudo apt install linux-image-7.3.3-sgx sgx545-firmware mesa-sgx
+   sudo apt install powervr-sgx
    ```
 
-   From a release, take the `_i386.deb` files of the kernel and `mesa-sgx`, and the
-   firmware, and install them with `sudo apt install ./…`.
-4. Restart, and do the checks in "3. The firmware" and "4. Mesa". Mesa is in
-   `/opt/sgx/lib/i386-linux-gnu`.
+4. Restart, and do the checks in "Check it". Mesa is in `/opt/sgx/lib/i386-linux-gnu`.
 
 Debian supports Debian 13 on i386 only for 32-bit programs on 64-bit machines, and its
 release notes advise against this upgrade. It works on these machines because they meet
@@ -353,22 +261,28 @@ fall back to Debian's software renderer (`llvmpipe`) until the kernel matches.
 sudo apt update && sudo apt upgrade
 ```
 
-Then restart right away, so the new kernel runs with the new Mesa. Since 0.2.0, apt moves
-all three packages together, and the 32-bit `mesa-sgx:i386` with them.
+Then restart right away, so the new kernel runs with the new Mesa. apt moves all the
+packages together, and the 32-bit `mesa-sgx:i386` with them.
+
+From 0.3.x to 0.4.0, the firmware package is renamed: `sgx545-firmware` becomes
+`powervr-sgx-firmware`, which carries every core's firmware. `apt upgrade` makes the
+move by itself. Afterwards `sgx545-firmware` is an empty transitional package, which
+`sudo apt autoremove` can take away. To have apt track the right pieces from then on,
+install the metapackage once: `sudo apt install powervr-sgx`.
 
 **From packages you downloaded from GitHub Actions** (test builds, not a release): their
 version numbers, such as `26.2.5+sgx20261112.694a777` or `7.3.3-sgx1`, sort above the
 releases, so `apt upgrade` keeps them. Check what you have:
 
 ```bash
-dpkg -l 'linux-image-7.3.3-sgx' sgx545-firmware 'mesa-sgx*' | grep '^ii'
+dpkg -l 'linux-image-7.3.3-sgx' '*sgx*-firmware' 'mesa-sgx*' | grep '^ii'
 ```
 
-Replace them with the release, naming its version (0.2.0 here). Add `mesa-sgx:i386=…` if
+Replace them with the release, naming its version (0.4.0 here). Add `mesa-sgx:i386=…` if
 you have the 32-bit package; leave it out otherwise:
 
 ```bash
-sudo apt update && sudo apt install --allow-downgrades linux-image-7.3.3-sgx=7.3.3-sgx0.2.0 sgx545-firmware=0.2.0 mesa-sgx:amd64=26.2.5+sgx0.2.0 mesa-sgx:i386=26.2.5+sgx0.2.0
+sudo apt update && sudo apt install --allow-downgrades linux-image-7.3.3-sgx=7.3.3-sgx0.4.0 powervr-sgx-firmware=0.4.0 mesa-sgx:amd64=26.2.5+sgx0.4.0 mesa-sgx:i386=26.2.5+sgx0.4.0
 ```
 
 Then restart. Test builds from 0.2.0 on number themselves below the next release, so this
@@ -376,16 +290,115 @@ is needed only once.
 
 ## Removing it again
 
-You can undo each piece on its own.
+`sudo apt remove powervr-sgx` removes only the metapackage. Remove the pieces themselves:
 
 - **Mesa:** `sudo apt remove mesa-sgx`. Programs use Debian's Mesa only. The 32-bit one is
   `sudo apt remove mesa-sgx:i386`.
-- **The firmware:** `sudo apt remove sgx545-firmware`. On its own, it does nothing anyway.
-- **The kernel (Cedarview):** pick Debian's kernel under "Advanced options" in the boot menu
-  (on a 32-bit system, Debian 12's).
-  To uninstall ours, run `sudo apt remove linux-image-7.3.3-sgx`.
-- **DKMS (CE5300):** run `sudo dkms remove powervr_sgx/0.2 --all`. If you blocked
-  `pvrsrvkm` and want it back, delete `/etc/modprobe.d/sgx-no-pvrsrvkm.conf`.
+- **The firmware:** `sudo apt remove powervr-sgx-firmware`. On its own, it does nothing.
+- **Our kernel (Cedarview):** pick Debian's kernel under "Advanced options" in the boot menu
+  (on a 32-bit system, Debian 12's). To uninstall ours, run
+  `sudo apt remove linux-image-7.3.3-sgx`.
+- **DKMS:** `sudo apt remove powervr-sgx-dkms` removes the driver from every kernel. If you
+  blocked `pvrsrvkm` and want it back, delete `/etc/modprobe.d/sgx-no-pvrsrvkm.conf`.
+
+## Advanced: the pieces one by one
+
+`powervr-sgx` is only a convenience. Each piece installs on its own, from the repository by
+name or from a release's files.
+
+### Without the repository
+
+Download the newest release's `.deb` files and `SHA256SUMS` from the
+[Releases page](https://github.com/The1TrueJoe/powervr_sgx/releases), put them in one
+folder and check them there:
+
+```bash
+sha256sum -c SHA256SUMS
+```
+
+Every line must end in `OK`. Then install each file with `sudo apt install ./FILE.deb`,
+as below.
+
+### The kernel, Cedarview
+
+The driver needs Linux 7.1 or newer, and on Cedarview a `gma500` that hands the GPU over.
+Debian 13 ships 6.12 without it, so install our kernel package (Linux 7.3.3), Debian's own
+kernel configuration with that change added:
+
+```bash
+sudo apt install linux-image-7.3.3-sgx
+```
+
+From a release, take `linux-image-7.3.3-sgx_7.3.3-sgx….deb` (the headers package next to
+it is only needed to build other kernel modules). Restart: the new kernel is the default
+in the boot menu, and Debian's stays under "Advanced options".
+
+### The kernel, other machines: DKMS
+
+`powervr-sgx-dkms` holds the driver's source. DKMS builds it for every installed kernel
+that is Linux 7.1 or newer and has the four helpers the driver uses, now and for kernels
+installed later with their headers. It leaves alone kernels that already carry the driver,
+such as ours. Check the running kernel:
+
+```bash
+grep -E 'DRM_(GPUVM|EXEC|SCHED|GEM_SHMEM_HELPER)=' /boot/config-$(uname -r)
+```
+
+All four must show `=y` or `=m`. Debian 13's own kernel (6.12) is too old: the driver
+needs Linux 7.1 or newer, so install the trixie-backports kernel, which has all four. On
+amd64, for example (`linux-image-armmp` on armhf):
+
+```bash
+echo 'deb http://deb.debian.org/debian trixie-backports main' | sudo tee /etc/apt/sources.list.d/trixie-backports.list
+sudo apt update && sudo apt install -t trixie-backports linux-image-amd64 linux-headers-amd64
+```
+
+Debian 13 has no i386 kernel at all; on i386, build Linux 7.1 or newer yourself
+([devices/clovertrail.md](devices/clovertrail.md)) and install its headers. With the
+kernel's headers installed:
+
+```bash
+sudo apt install powervr-sgx-dkms
+```
+
+`dkms status` shows what it built. From a copy of this repository instead, without the
+package:
+
+```bash
+sudo apt install dkms build-essential linux-headers-$(uname -r)
+sudo drm/dkms/mkdkms.sh 0.4
+sudo dkms add powervr_sgx/0.4 && sudo dkms install powervr_sgx/0.4
+```
+
+If the old vendor driver `pvrsrvkm` is installed, block it so it doesn't take the GPU:
+
+```bash
+echo 'blacklist pvrsrvkm' | sudo tee /etc/modprobe.d/sgx-no-pvrsrvkm.conf
+```
+
+### The firmware
+
+```bash
+sudo apt install powervr-sgx-firmware
+```
+
+It puts every core's microkernel in `/lib/firmware/powervr_sgx/`, such as `sgx545.usse`,
+with the old names (`sgx545_ukernel.bin`) as links for older kernels, and installs
+`powervr-sgx-detect`. Restart, or load the driver now with `sudo modprobe powervr_sgx`.
+
+### Mesa
+
+```bash
+sudo apt install mesa-sgx
+```
+
+It installs into `/opt/sgx` beside Debian's Mesa, which it leaves alone. A settings file
+tells EGL programs to try ours first, another tells the X server to name ours first to GLX
+programs, and a few links in `/usr/lib` lead into `/opt/sgx`. Without the GPU driver
+(`powervr_sgx`) ours steps aside and programs use Debian's Mesa (`llvmpipe`). Where the
+GPU is, your login also points EGL at ours alone (`__EGL_VENDOR_LIBRARY_FILENAMES`), so
+programs start without loading Debian's Mesa too; a value you set yourself is kept. Log
+out and back in, or restart.
 
 ## Reporting problems
 

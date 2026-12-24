@@ -136,12 +136,13 @@ jobs:
         run: |
           set -eux
           sh tools/release/assets.sh assets
-          # the kernel image and headers for amd64 and i386, the firmware, Mesa for
-          # amd64 and i386, the DKMS driver, all at this nightly's version
+          # the kernel image and headers for amd64 and i386, the firmware and
+          # sgx545-firmware, Mesa and the metapackage for amd64 and i386, the DKMS
+          # driver, all at this nightly's version
           set -- assets/*.deb
-          [ $# = 8 ]
+          [ $# = 11 ]
           for f in assets/*.deb; do dpkg-deb -f "$f" Version; done | tee versions.txt
-          [ "$(grep -c -- "$VERSION\$" versions.txt)" = 8 ]
+          [ "$(grep -c -- "$VERSION\$" versions.txt)" = 11 ]
           (cd assets && sha256sum -c SHA256SUMS)
 
       - uses: actions/upload-artifact@v4

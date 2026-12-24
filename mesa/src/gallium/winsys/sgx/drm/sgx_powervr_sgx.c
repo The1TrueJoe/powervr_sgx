@@ -1680,6 +1680,19 @@ psgx_wait_seq(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms)
    return frame_wait(ddev(c->dev), &k->point[seq % c->slots], timeout_ms);
 }
 
+static int
+psgx_seq_syncobj(struct sgxws_ctx *c, uint32_t seq, uint32_t *syncobj, uint64_t *point)
+{
+   struct psgx_ctx *k = c->k;
+   const uint64_t p = k->point[seq % c->slots];
+
+   if (!p)
+      return -ENOENT;
+   *syncobj = ddev(c->dev)->timeline;
+   *point = p;
+   return 0;
+}
+
 /* ------------------------------------------------------------------ device */
 
 static void
@@ -1746,6 +1759,7 @@ static const struct sgxws_kif psgx_kif = {
    .rt_fini = psgx_rt_fini,
    .kick = psgx_kick,
    .wait_seq = psgx_wait_seq,
+   .seq_syncobj = psgx_seq_syncobj,
    .vis_ok = psgx_vis_ok,
    .reset_probe = psgx_reset_probe,
    .rendered = psgx_rendered,

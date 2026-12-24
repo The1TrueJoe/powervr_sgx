@@ -268,6 +268,18 @@ struct sgxws_ctx {
       bool write;
    } use[32];
    unsigned room_flushes; /* frames submitted early because a ring filled */
+   /* The pre-pass lane (sgxws_pre_draw): draws whose stores the frame's own
+    * draws read, recorded into a VDM stream of their own on a small target of
+    * their own and kicked as a job ahead of the frame's (one TA kick doesn't
+    * order a store before a later draw's load; the kernel's job order does).
+    * While one lane records, the other's frame state (rt up to here) and VDM
+    * ring wait in pre_frame and pre_vdm. */
+   struct sgxws_ring pre_vdm;
+   void *pre_frame;
+   bool in_pre;
+   struct sgxws_rt *pre_rt;
+   struct sgxws_bo pre_color;
+   unsigned pre_kicks; /* stats */
    /* frames in flight: the ring slot recording now, and the kick that last
     * used each slot */
    unsigned slot, slots;
@@ -346,6 +358,8 @@ struct sgxws_kif {
    unsigned ring_kicks;
    /* 0 once kick seq is done; timeout 0 polls */
    int (*wait_seq)(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms);
+   /* optional: the syncobj and point kick seq signals (sgxws_seq_syncobj) */
+   int (*seq_syncobj)(struct sgxws_ctx *c, uint32_t seq, uint32_t *syncobj, uint64_t *point);
    /* the frame line SGX_DEBUG=frame prints, the backend's part */
    void (*frame_info)(struct sgxws_ctx *c, char *buf, unsigned size);
    /* optional: the kernel writes a frame's visibility counters

@@ -371,7 +371,7 @@ such a program failed at link.
 | feature | hardware | the driver's path | evidence | confidence |
 |---|---|---|---|---|
 | geometry shaders (GLSL 1.50) | **no stage found** (H10, 2026-12-24): `emit.t1` is the MTE emit that every vertex task already ends with, not a geometry-only one; a vertex instance sends one vertex however many times it emits; `f13` on an emit (the "emit and cut" candidate) locks up the TA; no VDM draw bit or DOUTU bit hands a primitive's vertices to a program; and the VDM drops adjacent vertices before any program runs (next row). The USP's program type 2 is the vendor container's, which the hardware never reads. Not in the ICD (GL 3.0) | GPU passes, no CPU ("Geometry shaders on the GPU" below): a per-primitive vertex program `ld`s its primitive's inputs, runs the vertex and geometry shaders, and `st`s the emitted strips as whole triangles into fixed slots, unused slots degenerate; then a pass-through draw of that buffer. The CPU `draw` module stays ruled out | log `2026-12-24-0700-geometry-shader-probe`, `tools/isa/hwt_gs.py`; H4 (`st` from a vertex program) | native: none (high, for the paths probed); GPU passes: medium |
-| adjacency primitives (`GL_*_ADJACENCY`) | **native**: VDM draw word 0 b24 on the triangle or strip code draws `GL_TRIANGLES_ADJACENCY` / `GL_TRIANGLE_STRIP_ADJACENCY` as GL does without a geometry shader (triangles (0, 2, 4), (6, 8, 10) ... pixel-exact), and only the drawn vertices are shaded. **Lines too**: b24 on the lines code is `GL_LINES_ADJACENCY` (line 1-2 of each four, only 1 and 2 shaded) | without a geometry shader: the b24 draw; `GL_LINE_STRIP_ADJACENCY` unrolled on the CPU into a b24 line list, as line strips already are. With one, the geometry pass reads all six (four) indices itself | log `2026-12-24-0700-geometry-shader-probe` (hardware, open stack) | high |
+| adjacency primitives (`GL_*_ADJACENCY`) | **native**: VDM draw word 0 b24 on the triangle or strip code draws `GL_TRIANGLES_ADJACENCY` / `GL_TRIANGLE_STRIP_ADJACENCY` as GL does without a geometry shader (triangles (0, 2, 4), (6, 8, 10) ... pixel-exact), and only the drawn vertices are shaded. **Lines too**: b24 on the lines code is `GL_LINES_ADJACENCY` (line 1-2 of each four, only 1 and 2 shaded) | without a geometry shader: a 16-bit index buffer drawn as it is (`zc_draw_resident`) is the b24 draw (lines and triangles with adjacency); every draw whose indices the CPU reads anyway drops the adjacent vertices there (`expanded_vertex`), and the strips are unrolled into lists as line strips already are. With one, the geometry pass reads all six (four) indices itself. Tests: `mesa/tests/gl32/*-adjacency.shader_test` | log `2026-12-24-0700-geometry-shader-probe` (hardware, open stack) | high |
 | depth clamp (`ARB_depth_clamp`) | no z-clip control known | the vertex program keeps z inside the clip volume and passes the real depth as a varying; the fragment program writes the clamped depth. Needs gl_FragDepth, which isn't written yet (PIGLIT.md) | STATE.md §3 | low |
 | seamless cube maps (`ARB_seamless_cube_map`) | none found: no T0 or T3 bit and no T1 layout filters across faces (**H8**, done) | in the program when the sampler asks (`seamless_cube_map`: ES 3.0 contexts): `lower_seamless_cube`, four NEAREST taps a level turned back into directions, corners averaged | TEX.md §8; `tools/isa/hwt_cubeseam.py` | done (ES 3.0) |
 | multisample textures (`ARB_texture_multisample`) | depends on MSAA (above) | with 2×2 supersampling, an unresolved surface is a texture at twice the size and `texelFetch(s, p, i)` reads texel `2p + offset(i)` | — | follows MSAA |
@@ -412,9 +412,14 @@ What it needs:
 - **Gallium.** Geometry shader CSOs; at a draw with one bound, a slot buffer of
   `n * max_vertices * stride` (GL 3.2 needs 256 output vertices and 1024
   output components), the geometry pass, then the draw. The two must be in
-  order: whether a later vertex task in the same TA kick sees an earlier one's
-  stores is not measured, so the first version kicks the TA between them
-  (`kick_ta`). Transform feedback and `PRIMITIVES_GENERATED` read the slots.
+  order, and **one TA kick does not order them** (hardware, 2026-12-24,
+  `tools/isa/hwt_gs_order.py`): a draw's loads and PDS fetch see the draw
+  before it's stores only when enough vertices lie between them, and the
+  load/store cache bits and `idf` change nothing. **Separate jobs do**, with no
+  CPU wait: the kernel runs a context's jobs in order. So every geometry pass
+  of a flush goes into one pre-pass job, submitted ahead of the scene's job;
+  flushes without a geometry shader pay nothing. Transform feedback and
+  `PRIMITIVES_GENERATED` read the slots.
   Without a geometry shader, the adjacency primitives use the VDM's own
   adjacency (b24) and need no pass.
 - **Microkernel, kernel, uAPI:** nothing new.

@@ -63,6 +63,8 @@ enum sgxws_mem {
 #define SGXWS_LINES          1
 #define SGXWS_POINTS         2
 #define SGXWS_TRIANGLE_STRIP 3
+/* or'd into the VDM's primitive only (sgxws_draw.adjacency) */
+#define SGXWS_ADJACENCY      0x10
 
 /* where a frame's pixels go */
 struct sgxws_target {
@@ -301,6 +303,9 @@ struct sgxws_block {
 
 struct sgxws_draw {
    uint32_t prim;         /* SGXWS_* */
+   /* the indices in GL's adjacency form of prim (lists and the strip):
+    * the VDM draws without the adjacent ones (VDM draw word 0 b24) */
+   bool adjacency;
    /* TSP word 1 bits besides the vertex program's: the sets the fragment
     * program iterates as F16 and doesn't sample from (SGX_DEBUG=tspf16) */
    uint32_t tsp_f16;
@@ -534,7 +539,7 @@ uint32_t sgxws_upload_fs_secondary(struct sgxws_ctx *c, const uint64_t *code,
  * done */
 void sgxws_code_free(struct sgxws_ctx *c, uint32_t va);
 
-/* built-in shaders (src/sgx/compiler/sgx_fixed.c) */
+/* built-in shaders (src/sgx/compiler/usse1/sgx_fixed.c) */
 enum sgxws_builtin {
    SGXWS_VS_XY,      /* gl_Position = vec4(a0.xy, 0, 1) */
    SGXWS_VS_XYZ,     /* gl_Position = vec4(a0.xyz, 1) */
@@ -590,6 +595,12 @@ bool sgxws_use_bo_room(const struct sgxws_ctx *c,
 int sgxws_clear(struct sgxws_ctx *c, const float rgba[4], float depth,
                 bool write_depth, unsigned wmask, int stencil);
 int sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
+/* A draw for the frame's pre-pass: run before every draw of the frame
+ * begun (sgxws_begin), as a job of its own the flush kicks first, its stores
+ * visible to them. It draws nothing (its vertices outside the clip volume);
+ * its state's clip is the pre-pass target's. -ENOTSUP with no frame begun or
+ * on a host-tiled core. */
+int sgxws_pre_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
 /* a core that bins frames on the CPU (sgx_core.host_tiled): a triangle the
  * driver shaded and clipped, in window coordinates (x and y in pixels from
  * the target's top left, z 0 to 1, then 1/w), with a color per vertex
@@ -683,6 +694,11 @@ int sgxws_flush(struct sgxws_ctx *c, unsigned timeout_ms);
 int sgxws_wait_idle(struct sgxws_ctx *c, unsigned timeout_ms);
 /* wait for the renders up to kick number seq (0 when done; timeout 0 polls) */
 int sgxws_wait_seq(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms);
+/* the syncobj (on the device's fd) and its timeline point that kick seq signals, for a client's
+ * own fences (a Vulkan fence or semaphore made to follow the render): 0 with both set; -ENOENT
+ * when seq is done already or was never kicked (nothing to follow), -ENOTSUP when the kernel
+ * interface has no syncobjs. Valid until seq's slot is kicked again (c->slots kicks on). */
+int sgxws_seq_syncobj(struct sgxws_ctx *c, uint32_t seq, uint32_t *syncobj, uint64_t *point);
 /* the last kick known done, looking without waiting; the kick number the
  * frame being recorded will get (renders finish in kick order) */
 uint32_t sgxws_done_seq(struct sgxws_ctx *c);

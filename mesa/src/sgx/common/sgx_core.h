@@ -23,6 +23,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* the USSE generation: its instruction set and register files */
 enum sgx_usse {
    SGX_USSE1 = 1, /* SGX520-545 */
@@ -82,6 +86,25 @@ struct sgx_core {
    bool pds_samples;      /* the PDS samples non-dependent textures [HW] */
    bool f16_sample_return; /* the TAG returns F16 texels (T3 01028800) [HW] */
 
+   /* ---- the instruction set (ISA.md "SGX530") ---- */
+   bool fsin;          /* fsin and fcos [HW] */
+   bool fsqrt;         /* fsqrt [HW] */
+   bool fminmax3;      /* fminmax and fmaxmin take three sources,
+                          min(max(s0, s1), s2) [HW] */
+   bool fdual;         /* fdual co-issue [HW] */
+   bool pds_sample_3d; /* the PDS samples cubes and volumes (three
+                          coordinates) [HW] */
+   bool deriv_samples; /* a texel a derivative reads is sampled by the
+                          program, in the helper instances too [HW] */
+   bool src0_abs_negates;   /* fmad, fadm and fmsa read src0's abs bit as a
+                               negate [HW] */
+   bool rpt_steps_all;      /* h21 is a repeat count and every operand of a
+                               repeat steps [HW] */
+   bool vol_lod_no_const;   /* a dependent smp of a volume misreads a
+                               hardware constant as its LOD [HW] */
+   bool exp2_flat_near_one; /* fexp2 is 1.0 for |x| <= 11 * 2^-24
+                               (SGX_DEBUG=exactexp) [HW] */
+
    /* ---- how frames are built ---- */
    bool host_tiled; /* the TA isn't driven: frames are binned on the CPU and run
                        as 3D-only transfers (sgx_frame530.c) */
@@ -98,5 +121,9 @@ const struct sgx_core *sgx_core_lookup(uint32_t core_id, uint32_t core_revision)
 /* the core with this name ("sgx530", any case), or NULL: for the tools and
  * the drm-shim, which have no kernel to ask */
 const struct sgx_core *sgx_core_by_name(const char *name);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

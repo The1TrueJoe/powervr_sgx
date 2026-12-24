@@ -27,6 +27,7 @@
 #include "standalone_scaffolding.h"
 
 #include "sgx_compiler.h"
+#include "sgx_core.h"
 #include "sgx_usp.h"
 
 /* -u / -a / -s pins: glslcompiler's constant numbers, attribute slots and
@@ -267,12 +268,11 @@ main(int argc, char **argv)
    while ((c = getopt(argc, argv, "vpFLDMHPJSC:G:B:U:u:a:s:o:V:")) != -1) {
       switch (c) {
       case 'C':                                     /* the core */
-         if (!strcmp(optarg, "sgx530")) {
-            host_tiled = true;
-         } else if (strcmp(optarg, "sgx545")) {
-            fprintf(stderr, "sgxc: -C: sgx545 or sgx530, not '%s'\n", optarg);
+         if (!(opts.core = sgx_core_by_name(optarg))) {
+            fprintf(stderr, "sgxc: -C: no core '%s' (sgx_core.c)\n", optarg);
             return 2;
          }
+         host_tiled = opts.core->host_tiled;
          break;
       case 'S': info = true; break;                 /* prefix.<stage>.info too */
       case 'F': opts.front_sa = 5; break;   /* gl_FrontFacing as the gallium driver reads it */
@@ -307,10 +307,9 @@ main(int argc, char **argv)
     * instruction subset, no F16, one phase */
    if (host_tiled) {
       if (glsl_version >= 130) {
-         fprintf(stderr, "sgxc: -C sgx530 has no GLSL 1.30\n");
+         fprintf(stderr, "sgxc: -C %s has no GLSL 1.30\n", opts.core->name);
          return 2;
       }
-      opts.sgx530 = true;
       lowp16 = false;
       opts.f16 = opts.fs_mediump = false;
       opts.f16_samples = opts.dep_f16_samples = false;

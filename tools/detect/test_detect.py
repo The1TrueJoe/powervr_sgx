@@ -95,6 +95,11 @@ def report(root):
 
 
 class Data(unittest.TestCase):
+    def test_missing_data_file(self):
+        with self.assertRaises(SystemExit) as e:
+            detect.load_data(os.path.join(HERE, "no-such-cores.json"))
+        self.assertIn("no such file", str(e.exception.code))
+
     def test_references(self):
         with open(DATA) as f:
             d = json.load(f)
@@ -104,10 +109,14 @@ class Data(unittest.TestCase):
             self.assertIn(c["tier"], d["tiers"], c["id"])
         for f in d["families"]:
             self.assertIn(f["kernel"], ("sgx-kernel", "dkms", "none"), f["id"])
+            # the page the tool and docs/CHIPS.md link to
+            self.assertTrue(os.path.isfile(os.path.join(HERE, "..", "..", "docs", "devices", f["id"] + ".md")), f["id"])
         for ch in d["chips"]:
             self.assertIn(ch["core"], cores, ch["name"])
             self.assertTrue(ch["family"] is None or ch["family"] in fams, ch["name"])
-            self.assertTrue(ch.get("pci") or ch.get("dt"), ch["name"])
+            # only a wanted core's chip may have no ID mainline Linux knows
+            if {c["id"]: c["tier"] for c in d["cores"]}[ch["core"]] != "wanted":
+                self.assertTrue(ch.get("pci") or ch.get("dt"), ch["name"])
             for p in ch.get("pci", []):
                 self.assertRegex(p, r"^[0-9a-f]{4}:[0-9a-f]{4}(-[0-9a-f]{4})?$")
 
@@ -179,6 +188,17 @@ class Families(unittest.TestCase):
         self.assertIn("trixie-backports", steps)
         self.assertIn("linux-image-amd64", steps)
         self.assertIn("sudo apt install powervr-sgx-dkms powervr-sgx", steps)
+
+    def test_clovertrail_no_backports_on_i386(self):
+        self.t.kernel("6.1.0-40-686", "").pci("0000:00:02.0", 0x8086, 0x08cf).dpkg("i386")
+        rc, g = report(self.tmp.name)
+        self.assertEqual(rc, 1)
+        problems = " ".join(g[0]["problems"])
+        self.assertIn("needs Linux 7.1 or newer", problems)
+        self.assertIn("no 32-bit kernel", problems)
+        steps = " | ".join(g[0]["steps"])
+        self.assertNotIn("trixie-backports", steps + problems)
+        self.assertIn("/docs/devices/clovertrail/", steps)
 
     def test_ce5300_missing_helpers(self):
         self.t.kernel("7.3.4+bpo-amd64", "CONFIG_DRM_SCHED=m\n").pci("0000:01:00.0", 0x8086, 0x089b).dpkg("amd64")
