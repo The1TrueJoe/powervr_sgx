@@ -174,9 +174,9 @@ static const struct pvrsgx_heap_layout sgx530_heaps = {
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
 /*
  * SGX535, from the GPL sgx535defs.h: the SGX530's identity, clock and reset
- * registers, and the SGX545's BIF, with 16 directory lists and banks. No event
- * PDS registers, heap layout or command table yet, so the driver only
- * identifies it (docs/porting/cores/sgx535.md).
+ * registers, and the SGX545's BIF, with 16 directory lists and banks. The event
+ * PDS registers aren't in the GPL header: the SGX545's offsets, a guess, read
+ * back before the first kick (docs/porting/cores/sgx535.md).
  */
 static const struct pvrsgx_core_regs sgx535_regs = {
 	.core_id = 0x0010,
@@ -205,6 +205,24 @@ static const struct pvrsgx_core_regs sgx535_regs = {
 	.use_code_base_dm_shift = 25,
 	/* 128-byte units, as on the SGX545 (psb-kmp; two open drivers run it). */
 	.use_code_base_addr_shift = 7,
+	.event_pds_enable = SGX545_CR_EVENT_PDS_ENABLE,
+	.event_pds_enable_all = SGX545_CR_EVENT_PDS_ENABLE_ALL,
+	.event_pds_base = SGX545_CR_EVENT_PDS_BASE,
+	.event_pds_data0 = SGX545_CR_EVENT_PDS_DATA0,
+	.event_pds_data1 = SGX545_CR_EVENT_PDS_DATA1,
+};
+
+/*
+ * Init script part 2 for the SGX535: the host's interrupt, then what the
+ * vendor stack had left in these registers on a CE4100, read with the core
+ * idle (docs/porting/cores/sgx535.md, "The vendor stack's init state").
+ */
+static const struct pvrsgx_core_init_reg sgx535_init_regs[] = {
+	{ SGX_CR_EVENT_HOST_ENABLE, SGX_CR_EVENT_STATUS_SW_EVENT },
+	{ SGX_CR_EVENT_HOST_ENABLE2, 0 },
+	{ 0xca0, 0xc07c }, { 0x13c, 0 }, { 0xa7c, 0 }, { 0xa80, 0 },
+	{ 0xa74, 0x093f8200 }, { 0xa78, 0 }, { 0xaac, 0x44 }, { 0xabc, 0x4c },
+	{ 0x804, 0x1000ffff }, { 0xa00, 0x7c000 }, { 0x630, 0 },
 };
 #endif
 
@@ -270,10 +288,13 @@ static const struct pvrsgx_core_family families[] = {
 	},
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
 	{
-		/* Identify only: pvrsgx_core_family_usable() is false. */
+		/*
+		 * Bring-up: below bringup_gate=4 the driver only identifies it. The
+		 * heaps, commands and TA/3D values are the SGX545's, unconfirmed.
+		 */
 		.name = "SGX535",
 		.core = 535,
-		/* Read on a Poulsbo SGX535 by an open driver; the CE4100's is to confirm. */
+		/* Read on a CE4100. */
 		.core_id = 0x01130000,
 		.regs = &sgx535_regs,
 		.features = PVRSGX_FEATURE_MULTIPLE_MEM_CONTEXTS |
@@ -281,7 +302,18 @@ static const struct pvrsgx_core_family families[] = {
 		.isa = PVRSGX_ISA_SGX545,
 		.num_dir_lists = 16,
 		.va_bits = 32,
+		.heaps = &sgx545_heaps,
 		.quirks = PVRSGX_QUIRK_BRN_23944,
+		.event_pds_guessed = true,
+		.tile_w_log2 = 5,
+		.rtds_line = 64,
+		.screen_y_shift = 16,
+		.te_aa = 0x20000000,
+		.vdm_ctl = 0xa2,
+		.pixel_event_cfg = 1,
+		.cmds = &pvrsgx_cmd_core_sgx545,
+		.init_regs = sgx535_init_regs,
+		.num_init_regs = ARRAY_SIZE(sgx535_init_regs),
 	},
 #endif
 };
@@ -328,10 +360,26 @@ static const struct pvrsgx_core_info cores[] = {
 		.clock_hz = 200000000,
 		.fw_name = "powervr_sgx/sgx530_ukernel.bin",
 	},
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+	{
+		/*
+		 * Revision read on a CE4100. The microkernel's timer needs only
+		 * the clock's order of magnitude.
+		 */
+		.family = &families[2],
+		.name = "Intel CE4100 (SGX535 1.2.1)",
+		.core_rev = 0x00010201,
+		.clock_hz = 400000000,
+		.fw_name = "powervr_sgx/sgx535_ukernel.bin",
+	},
+#endif
 };
 
 MODULE_FIRMWARE("powervr_sgx/sgx545_ukernel.bin");
 MODULE_FIRMWARE("powervr_sgx/sgx530_ukernel.bin");
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+MODULE_FIRMWARE("powervr_sgx/sgx535_ukernel.bin");
+#endif
 
 /*
  * Without EDM_VERTEX_PDSADDR_FULL_RANGE, a heap the EDM runs PDS code from

@@ -40,17 +40,12 @@ static void core_test_unknown(struct kunit *test)
 	KUNIT_EXPECT_NULL(test, pvrsgx_core_family_get(544));
 }
 
-/*
- * Every entry is one the driver can drive, with the registers it reads first,
- * but the SGX535's, which it only identifies (core_test_sgx535).
- */
+/* Every entry is one the driver can drive, with the registers it reads first. */
 static void core_test_table(struct kunit *test)
 {
 	for (unsigned int i = 0; i < ARRAY_SIZE(families); i++) {
 		const struct pvrsgx_core_family *f = &families[i];
 
-		if (f->core == 535)
-			continue;
 		KUNIT_EXPECT_TRUE(test, pvrsgx_core_family_usable(f));
 		KUNIT_EXPECT_NE(test, f->regs->core_id, 0);
 		KUNIT_EXPECT_NE(test, f->regs->core_revision, 0);
@@ -139,16 +134,18 @@ static void core_test_sgx530(struct kunit *test)
 
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
 /*
- * The SGX535 is identified, never run: its ID registers are the SGX530's, its
- * BIF the SGX545's, with one kick, and no part or firmware names it yet.
+ * The SGX535 in bring-up: its ID registers are the SGX530's, its BIF the
+ * SGX545's, with one kick; the CE4100's revision and its own firmware.
  */
 static void core_test_sgx535(struct kunit *test)
 {
 	const struct pvrsgx_core_family *f = pvrsgx_core_family_get(535);
 
 	KUNIT_ASSERT_NOT_NULL(test, f);
-	KUNIT_EXPECT_FALSE(test, pvrsgx_core_family_usable(f));
+	KUNIT_EXPECT_TRUE(test, pvrsgx_core_family_usable(f));
 	KUNIT_EXPECT_FALSE(test, pvrsgx_core_single_context(f));
+	KUNIT_EXPECT_TRUE(test, f->event_pds_guessed);
+	KUNIT_EXPECT_EQ(test, f->regs->bif_mem_req_stat_reads, GENMASK(7, 0));
 	KUNIT_EXPECT_EQ(test, f->num_dir_lists, 16);
 	KUNIT_EXPECT_EQ(test, f->va_bits, 32);
 	KUNIT_EXPECT_EQ(test, f->regs->core_id, 0x0010);
@@ -161,9 +158,11 @@ static void core_test_sgx535(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, f->regs->bif_fault_addr, SGX_MMU_ADDR_MASK);
 	KUNIT_EXPECT_EQ(test, f->regs->bif_int_stat_fault_req, GENMASK(13, 0));
 	KUNIT_EXPECT_TRUE(test, f->quirks & PVRSGX_QUIRK_BRN_23944);
-	KUNIT_EXPECT_NULL(test, pvrsgx_core_lookup(f, 0x01130000, 0x00010201));
-	for (unsigned int i = 0; i < ARRAY_SIZE(cores); i++)
-		KUNIT_EXPECT_PTR_NE(test, cores[i].family, f);
+	KUNIT_EXPECT_STREQ(test, pvrsgx_core_lookup(f, 0x01130000, 0x00010201)->name,
+			   "Intel CE4100 (SGX535 1.2.1)");
+	KUNIT_EXPECT_STREQ(test, pvrsgx_core_lookup(f, 0x01130000, 0x00010201)->fw_name,
+			   "powervr_sgx/sgx535_ukernel.bin");
+	KUNIT_EXPECT_NULL(test, pvrsgx_core_lookup(f, 0x01130000, 0x00010103));
 }
 #endif
 

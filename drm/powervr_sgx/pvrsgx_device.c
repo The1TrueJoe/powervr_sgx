@@ -14,7 +14,9 @@
 #include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/pci.h>
+#include <linux/seq_buf.h>
 #include <linux/shrinker.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
 
@@ -444,7 +446,7 @@ static irqreturn_t pvrsgx_irq_thread(int irq, void *arg)
 static uint pvrsgx_bringup_gate = 1;
 module_param_named(bringup_gate, pvrsgx_bringup_gate, uint, 0444);
 MODULE_PARM_DESC(bringup_gate,
-		 "SGX535 bring-up: 1 reads registers only, 2 also runs the reset and BIF set-up, then puts the core back in reset, 3 also drives the 2D core through the MMU (default 1)");
+		 "SGX535 bring-up: 1 reads registers only, 2 also runs the reset and BIF set-up, then puts the core back in reset, 3 also drives the 2D core through the MMU, 4 starts the microkernel instead, then stops it (default 1)");
 
 static int pvrsgx_bringup_2d_alpha = -1;
 module_param_named(bringup_2d_alpha, pvrsgx_bringup_2d_alpha, int, 0444);
@@ -730,8 +732,60 @@ static void bringup(struct pvrsgx_device *sdev)
 	if (pvrsgx_bringup_gate >= 2)
 		bif_bringup(sdev);
 }
+
+/* Below gate 4 an SGX535 is only identified, and bringup() runs. */
+static bool bringup_identify_only(struct pvrsgx_device *sdev)
+{
+	return sdev->family->core == 535 && pvrsgx_bringup_gate < 4;
+}
+
+static void bringup_fw_state(struct pvrsgx_device *sdev, const char *when, char *buf)
+{
+	const struct pvrsgx_core_regs *cr = sdev->cr;
+	struct seq_buf sb;
+	char *line;
+
+	drm_info(&sdev->base,
+		 "%s microkernel %s: EVENT_STATUS 0x%08x CLKGATESTATUS 0x%08x BIF_INT_STAT 0x%08x BIF_FAULT 0x%08x\n",
+		 sdev->family->name, when, sgx_rd(sdev, SGX_CR_EVENT_STATUS),
+		 sgx_rd(sdev, cr->clkgatestatus), sgx_rd(sdev, SGX_CR_BIF_INT_STAT),
+		 sgx_rd(sdev, SGX_CR_BIF_FAULT));
+	if (!buf)
+		return;
+	seq_buf_init(&sb, buf, SZ_4K);
+	pvrsgx_fw_dump(&sb, sdev, PVRSGX_FW_TA3DCTL, "ta3dctl");
+	pvrsgx_fw_dump(&sb, sdev, PVRSGX_FW_HOSTCTL, "hostctl");
+	while ((line = strsep(&buf, "\n")))
+		if (*line)
+			drm_info(&sdev->base, "  %s\n", line);
+}
+
+/*
+ * Gate 3 (bringup_gate=4, docs/porting/cores/sgx535.md): the microkernel has
+ * started. Its control blocks, then again after an event with no command,
+ * which only advances its heartbeat. Then it stops, host-side: its own
+ * power-off gates the clocks before deinit_script() writes a USE register, and
+ * a USE register read while gated hung a CE4100. The probe then fails.
+ */
+static int bringup_fw(struct pvrsgx_device *sdev)
+{
+	char *buf = kmalloc(SZ_4K, GFP_KERNEL);
+
+	bringup_fw_state(sdev, "started", buf);
+	/* The kicker count unchanged: no command to take. */
+	sgx_wr(sdev, SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);
+	msleep(20);
+	bringup_fw_state(sdev, "after an event", buf);
+	kfree(buf);
+
+	sgx_wr(sdev, SGX_CR_CLKGATECTL, SGX_CLKG_ALL(sdev->cr->clkgatectl_units, SGX_CLKG_ON));
+	sgx_rd(sdev, SGX_CR_CLKGATECTL);
+	WRITE_ONCE(sdev->fw_running, false);
+	return -ENODEV;
+}
 #else
 static inline void bringup(struct pvrsgx_device *sdev) { }
+static inline bool bringup_identify_only(struct pvrsgx_device *sdev) { return false; }
 #endif
 
 /*
@@ -750,7 +804,7 @@ static int identify(struct pvrsgx_device *sdev)
 	sdev->core_id = sgx_rd(sdev, sdev->cr->core_id);
 	sdev->core_rev = sgx_rd(sdev, sdev->cr->core_revision);
 
-	if (!pvrsgx_core_family_usable(sdev->family)) {
+	if (!pvrsgx_core_family_usable(sdev->family) || bringup_identify_only(sdev)) {
 		drm_info(&sdev->base,
 			 "%s core id 0x%08x revision 0x%08x: this driver can't run an %s yet; not touching it further\n",
 			 sdev->family->name, sdev->core_id, sdev->core_rev, sdev->family->name);
@@ -965,6 +1019,10 @@ int pvrsgx_device_init(struct pvrsgx_device *sdev)
 		return err;
 
 	err = pvrsgx_fw_start(sdev);
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+	if (!err && sdev->family->core == 535 && pvrsgx_bringup_gate >= 4)
+		err = bringup_fw(sdev);
+#endif
 	if (err) {
 		pvrsgx_fw_stop(sdev);
 		irq_teardown(sdev);

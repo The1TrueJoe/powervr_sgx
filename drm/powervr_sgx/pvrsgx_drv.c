@@ -367,7 +367,7 @@ static const struct pvrsgx_part pvrsgx_parts[] = {
 	},
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
 	[PVRSGX_PART_CE4100] = {
-		/* Identified only (docs/porting/cores/sgx535.md). */
+		/* Bring-up (docs/porting/cores/sgx535.md). */
 		.name = "Intel CE4100",
 		.core = 535,
 		.regs_off = 0,		/* the SGX is the whole PCI function, as on the CE5300 */

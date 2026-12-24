@@ -131,12 +131,12 @@ MODULE_PARM_DESC(edm_init, "Start the open microkernel via the §9 launch folded
 /* Bring-up probe (SGX530): a value for 0xa74 in place of the init script's (0 = the script's). */
 static unsigned int probe_a74;
 module_param(probe_a74, uint, 0444);
-MODULE_PARM_DESC(probe_a74, "Bring-up (SGX530): value written to 0xa74 at init instead of the script's (default 0, off)");
+MODULE_PARM_DESC(probe_a74, "Bring-up (SGX530, SGX535): value written to 0xa74 at init instead of the script's (default 0, off)");
 static unsigned int probe_a58, probe_clkgate;
 module_param(probe_a58, uint, 0444);
-MODULE_PARM_DESC(probe_a58, "Bring-up (SGX530): event PDS enable value instead of the core's (default 0, off)");
+MODULE_PARM_DESC(probe_a58, "Bring-up (SGX530, SGX535): event PDS enable value instead of the core's (default 0, off)");
 module_param(probe_clkgate, uint, 0444);
-MODULE_PARM_DESC(probe_clkgate, "Bring-up (SGX530): CLKGATECTL value at start instead of the core's (default 0, off)");
+MODULE_PARM_DESC(probe_clkgate, "Bring-up (SGX530, SGX535): CLKGATECTL value at start instead of the core's (default 0, off)");
 
 /* Bring-up probe (SGX530): the EDM launch's event PDS data and info words (0 = the default). */
 static unsigned int probe_edm_data, probe_edm_info;
@@ -149,11 +149,18 @@ MODULE_PARM_DESC(probe_edm_info, "Bring-up (SGX530, edm_init): event PDS info wo
 static unsigned int probe_init[32];
 static int probe_init_n;
 module_param_array(probe_init, uint, &probe_init_n, 0444);
-MODULE_PARM_DESC(probe_init, "Bring-up (SGX530): reg,value pairs written after the init script (default none)");
+MODULE_PARM_DESC(probe_init, "Bring-up (SGX530, SGX535): reg,value pairs written after the init script (default none)");
 
 static bool probe_530(struct pvrsgx_device *sdev, unsigned int v)
 {
 	return v && sdev->family->core == 530;
+}
+
+/* The init-script probes: the SGX530's, and the SGX535's in bring-up. */
+static bool probe_init_core(struct pvrsgx_device *sdev, unsigned int v)
+{
+	return v && (sdev->family->core == 530 ||
+		     (IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535) && sdev->family->core == 535));
 }
 
 static u32 *fw_words(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf b)
@@ -620,13 +627,13 @@ static int init_script_part2(struct pvrsgx_device *sdev)
 	for (u32 i = 0; i < fam->num_init_regs; i++) {
 		u32 val = fam->init_regs[i].val;
 
-		if (probe_a74 && fam->core == 530 && fam->init_regs[i].reg == 0xa74) {
+		if (probe_init_core(sdev, probe_a74) && fam->init_regs[i].reg == 0xa74) {
 			drm_warn(&sdev->base, "probe: 0xa74 = 0x%08x\n", probe_a74);
 			val = probe_a74;
 		}
 		sgx_wr(sdev, fam->init_regs[i].reg, val);
 	}
-	for (int i = 0; fam->core == 530 && i + 1 < probe_init_n; i += 2) {
+	for (int i = 0; probe_init_core(sdev, probe_init_n) && i + 1 < probe_init_n; i += 2) {
 		if (probe_init[i] >= 0x4000 || probe_init[i] & 3)
 			continue;
 		drm_warn(&sdev->base, "probe: init 0x%04x = 0x%08x\n",
@@ -669,7 +676,7 @@ static int init_script_part2(struct pvrsgx_device *sdev)
 	if (err)
 		return err;
 	sgx_wr(sdev, cr->event_pds_enable,
-	       probe_530(sdev, probe_a58) ? probe_a58 : cr->event_pds_enable_all);
+	       probe_init_core(sdev, probe_a58) ? probe_a58 : cr->event_pds_enable_all);
 	return 0;
 }
 
@@ -780,7 +787,7 @@ int pvrsgx_fw_start(struct pvrsgx_device *sdev)
 	mutex_unlock(&sdev->ccb_lock);
 
 	/* Every unit's clock gated automatically, but the DPM's: it stays on. */
-	sgx_wr(sdev, SGX_CR_CLKGATECTL, probe_530(sdev, probe_clkgate) ? probe_clkgate :
+	sgx_wr(sdev, SGX_CR_CLKGATECTL, probe_init_core(sdev, probe_clkgate) ? probe_clkgate :
 	       (SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_AUTO) & ~cr->clkgatectl_dpm) |
 	       field_prep(cr->clkgatectl_dpm, SGX_CLKG_ON));
 	sgx_wr_opt(sdev, cr->clkgatectl2, SGX_CLKG_ALL(cr->clkgatectl2_units, SGX_CLKG_AUTO));
