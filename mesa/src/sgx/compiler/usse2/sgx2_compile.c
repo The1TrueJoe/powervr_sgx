@@ -220,6 +220,8 @@ enum s2_file {
    S2_K,   /* a 32-bit constant, n its bits: no register until legalized */
    S2_IMM, /* an immediate field, n */
    S2_G,   /* special register g<n> */
+   S2_SPILL, /* the spill pair: n S2_SPILL_BASE_REG or S2_SPILL_OFFSET_REG, two temporaries
+              * placed past the allocator's (s2_allocate) */
 };
 
 struct s2_ref {
@@ -252,6 +254,7 @@ struct s2_ins {
    struct sgx2_isa_instr in;
    struct s2_ref dst, src[3];
    unsigned ip;
+   bool spill_packed; /* an `l` spill's offset limm: the slot bytes go in its high half */
    bool feedback; /* a discard's feedback nop (SGX_BLOCK_FEEDBACK) */
    bool dep_coord; /* a copy of a dependent read's coordinate into its pa (s2_coalesce_copies) */
    bool helper;    /* runs on a quad's uncovered pixels too (s2_mark_helpers) */
@@ -264,6 +267,7 @@ struct s2_vreg {
    int *pfirst, *plast; /* live range of each pair, -1 unused */
    bool contig;   /* its pairs must be in a row (a four-register run) */
    unsigned min_reg; /* not placed below this register (the dependent read's state probe) */
+   bool spill_tmp; /* made by the spiller (a reload or a stored definition): never spilled */
    /* not placed in dead pa (s2_pa_reuse_scan): a dependent read's coordinate whose texel comes back
     * in temporaries (s2_emit_dep_tex) */
    bool no_pa_reuse;
@@ -590,7 +594,16 @@ struct s2_ctx {
    /* internal registers' keys past the vregs' (sched_iregs: s2_sched_ireg_word) */
    unsigned ireg_key_base;
    bool sched_iregs;
+   /* spilling: the sa register holding the scratch base (0 none), slots used */
+   unsigned spill_sa;
+   unsigned n_spill_slots;
    bool helpers; /* the program has a read that uncovered pixels take part in (s2_mark_helpers) */
+   /* with a slot key: the pa register holding this instance's base (and the next, a
+    * temporary of the prologue), 0 none; the slot bytes */
+   bool spill_keyed;
+   bool spill_local; /* SGX_SPILL_MODE=l: `l` words, packed offset registers */
+   unsigned spill_r; /* the spill pair's first temporary (s2_allocate) */
+   unsigned spill_slot_bytes;
    /* the block's pair copies (struct s2_copy_cache), oldest first */
    struct s2_copy_cache copies[S2_COPY_CACHE_MAX];
    unsigned n_copies;
@@ -675,21 +688,11 @@ s2_add(struct s2_ctx *s, enum sgx2_isa_opc opc)
    return i;
 }
 
-/* an instruction not yet in the list (the caller places it) */
-static struct s2_ins *
-s2_new_ins(struct s2_ctx *s, enum sgx2_isa_opc opc)
-{
-   struct s2_ins *i = rzalloc(s->c, struct s2_ins);
-   i->kind = S2_INS_ALU;
-   i->in.opc = opc;
-   return i;
-}
-
 /* a register file that has a bank in the pair-numbered classes */
 static bool
 s2_pair_file(unsigned file)
 {
-   return file == S2_V || file == S2_PA || file == S2_O;
+   return file == S2_V || file == S2_PA || file == S2_O || file == S2_SPILL;
 }
 
 /* ... or sa, in a slot that reads bank 3 (forms: S2_FORM_*_FLAG) */
@@ -8928,6 +8931,7 @@ s2_ref_may_alias(const struct s2_ref *a, const struct s2_ref *b)
    case S2_V:
       return a->n == b->n;
    case S2_I:
+   case S2_SPILL:
       return true;
    case S2_PA:
    case S2_O:
@@ -8955,12 +8959,13 @@ s2_wdf_sink_movable(const struct s2_ins *i, unsigned pa, unsigned regs)
    if (i->kind != S2_INS_ALU || i->in.nosched || i->in.pred || i->in.end_guess ||
        i->in.opc == SGX2_ISA_OPC_SMP || i->in.opc == SGX2_ISA_OPC_WDF ||
        i->in.opc == SGX2_ISA_OPC_NOP || i->in.opc == SGX2_ISA_OPC_TEST ||
-       i->in.opc == SGX2_ISA_OPC_TESTMASK || i->dst.file == S2_O || i->dst.file == S2_I)
+       i->in.opc == SGX2_ISA_OPC_TESTMASK || i->dst.file == S2_O || i->dst.file == S2_I ||
+       i->dst.file == S2_SPILL)
       return false;
    for (unsigned k = 0; k <= ARRAY_SIZE(i->src); k++) {
       const struct s2_ref *r = k < ARRAY_SIZE(i->src) ? &i->src[k] : &i->dst;
 
-      if (r->file == S2_I || r->file == S2_O)
+      if (r->file == S2_I || r->file == S2_SPILL || r->file == S2_O)
          return false;
       if (r->file == S2_PA && r->n + S2_VEC4 > pa && r->n < pa + regs)
          return false;
@@ -9694,7 +9699,7 @@ s2_pa_reuse_scan(struct s2_ctx *s, const struct s2_ins **by_ip, unsigned n_ins)
    struct sgx_ctx *c = s->c;
 
    if (sgx_debug2(c, SGX_DBG2_NO_PA_REUSE) || c->stage != MESA_SHADER_FRAGMENT || s->n_loops ||
-       s->discards || (s->n_samples && !s->pds_tex))
+       s->discards || s->spill_keyed || s->n_spill_slots || (s->n_samples && !s->pds_tex))
       return NULL;
    unsigned nv = util_dynarray_num_elements(&s->vregs, struct s2_vreg);
    struct s2_pa_live *L = rzalloc(c, struct s2_pa_live);
@@ -9706,7 +9711,7 @@ s2_pa_reuse_scan(struct s2_ctx *s, const struct s2_ins **by_ip, unsigned n_ins)
    for (unsigned v = 0; v < nv; v++) {
       const struct s2_vreg *r = s2_vreg(s, v);
 
-      L->ok[v] = !r->min_reg && !r->no_pa_reuse;
+      L->ok[v] = !r->min_reg && !r->spill_tmp && !r->no_pa_reuse;
       L->reg_base[v] = regs;
       regs += DIV_ROUND_UP(r->size, S2_LANES) * S2_LANES;
    }
@@ -9922,6 +9927,777 @@ s2_place(struct s2_ctx *s, bool apply)
       }
    }
    return top;
+}
+
+/* ------------------------------------------------------------------------
+ * liveness by pair and spilling (docs/porting/sgx2-spilling.md)
+ *
+ * s2_liveness() gives each vreg pair one interval; the spiller also needs
+ * every touch of a pair: where it is read, where it is written, how deep in
+ * loops each touch is, and so the next use after any point and the last use
+ * of all. s2_live_build() records them per pair key (s2_sched_key_layout()'s
+ * numbering), over the instruction order s2_liveness() numbered.
+ */
+
+/* a touch's kind */
+#define S2_LIVE_USE_FLAG  BIT(0) /* a source reads the pair */
+#define S2_LIVE_DEF_FLAG  BIT(1) /* the destination writes it */
+#define S2_LIVE_PRED_FLAG BIT(2) /* ... under a predicate: the old value may survive */
+#define S2_LIVE_NONE      UINT_MAX /* no touch */
+
+struct s2_live_touch {
+   unsigned ip;
+   uint8_t flags;
+   uint8_t depth; /* loops around the touch */
+};
+
+struct s2_live {
+   unsigned n_ins;
+   struct s2_ins **ins;          /* by ip */
+   unsigned *depth;              /* loop depth by ip */
+   unsigned *first_touch;        /* per key: index into touches */
+   unsigned *n_touch;            /* per key */
+   struct s2_live_touch *touches;
+};
+
+/* the key of a ref's pair, or S2_LIVE_NONE for a ref that names no vreg */
+static unsigned
+s2_live_key(struct s2_ctx *s, const struct s2_ref *r)
+{
+   if (r->file != S2_V)
+      return S2_LIVE_NONE;
+   struct s2_vreg *v = s2_vreg(s, r->n);
+   unsigned np = DIV_ROUND_UP(v->size, S2_LANES);
+   return s->vreg_key_base[r->n] + MIN2(r->comp / S2_LANES, np - 1);
+}
+
+static uint8_t
+s2_live_flags(struct s2_ctx *s, const struct s2_ins *i, unsigned key)
+{
+   uint8_t f = 0;
+   if (s2_live_key(s, &i->dst) == key)
+      f |= S2_LIVE_DEF_FLAG | (i->in.pred ? S2_LIVE_PRED_FLAG : 0);
+   for (unsigned k = 0; k < ARRAY_SIZE(i->src); k++)
+      if (s2_live_key(s, &i->src[k]) == key)
+         f |= S2_LIVE_USE_FLAG;
+   return f;
+}
+
+/* every touch of every pair, after s2_liveness() numbered the instructions */
+static void
+s2_live_build(struct s2_ctx *s, struct s2_live *L)
+{
+   s2_sched_key_layout(s);
+   unsigned n = 0;
+   list_for_each_entry (struct s2_ins, i, &s->ins, link)
+      n++;
+   L->n_ins = n;
+   L->ins = ralloc_array(s->c, struct s2_ins *, MAX2(n, 1));
+   L->depth = rzalloc_array(s->c, unsigned, MAX2(n, 1));
+   L->first_touch = rzalloc_array(s->c, unsigned, s->n_keys);
+   L->n_touch = rzalloc_array(s->c, unsigned, s->n_keys);
+   unsigned k = 0;
+   list_for_each_entry (struct s2_ins, i, &s->ins, link)
+      L->ins[k++] = i;
+
+   /* loop depth: the loops whose head label is at or before ip and whose exit is past it */
+   int *label_ip = ralloc_array(s->c, int, MAX2(s->n_labels, 1));
+   for (k = 0; k < n; k++)
+      if (L->ins[k]->kind == S2_INS_LABEL)
+         label_ip[L->ins[k]->label] = k;
+   for (unsigned l = 0; l < s->n_loops; l++)
+      for (int ip = label_ip[s->loops[l].head]; ip < label_ip[s->loops[l].exit]; ip++)
+         L->depth[ip]++;
+
+   /* count, then fill (a key appears at most once per instruction) */
+   unsigned total = 0;
+   for (k = 0; k < n; k++) {
+      struct s2_ins *i = L->ins[k];
+      uint32_t seen[ARRAY_SIZE(i->src) + 1];
+      unsigned ns = 0;
+      unsigned keys[ARRAY_SIZE(i->src) + 1] = {
+         s2_live_key(s, &i->dst), s2_live_key(s, &i->src[0]), s2_live_key(s, &i->src[1]),
+         s2_live_key(s, &i->src[2]),
+      };
+      for (unsigned j = 0; j < ARRAY_SIZE(keys); j++) {
+         bool dup = keys[j] == S2_LIVE_NONE;
+         for (unsigned m = 0; m < ns && !dup; m++)
+            dup = seen[m] == keys[j];
+         if (dup)
+            continue;
+         seen[ns++] = keys[j];
+         L->n_touch[keys[j]]++;
+         total++;
+      }
+   }
+   L->touches = ralloc_array(s->c, struct s2_live_touch, MAX2(total, 1));
+   unsigned at = 0;
+   for (unsigned key = 0; key < s->n_keys; key++) {
+      L->first_touch[key] = at;
+      at += L->n_touch[key];
+      L->n_touch[key] = 0;
+   }
+   for (k = 0; k < n; k++) {
+      struct s2_ins *i = L->ins[k];
+      unsigned keys[ARRAY_SIZE(i->src) + 1] = {
+         s2_live_key(s, &i->dst), s2_live_key(s, &i->src[0]), s2_live_key(s, &i->src[1]),
+         s2_live_key(s, &i->src[2]),
+      };
+      for (unsigned j = 0; j < ARRAY_SIZE(keys); j++) {
+         unsigned key = keys[j];
+         if (key == S2_LIVE_NONE)
+            continue;
+         struct s2_live_touch *t = &L->touches[L->first_touch[key]];
+         if (L->n_touch[key] && t[L->n_touch[key] - 1].ip == k)
+            continue;
+         t[L->n_touch[key]++] = (struct s2_live_touch){
+            .ip = k, .flags = s2_live_flags(s, i, key), .depth = L->depth[k],
+         };
+      }
+   }
+}
+
+/* the first touch of key after ip, or S2_LIVE_NONE */
+static unsigned
+s2_live_next_touch(const struct s2_live *L, unsigned key, unsigned ip)
+{
+   const struct s2_live_touch *t = &L->touches[L->first_touch[key]];
+   for (unsigned k = 0; k < L->n_touch[key]; k++)
+      if (t[k].ip > ip)
+         return t[k].ip;
+   return S2_LIVE_NONE;
+}
+
+/* the next read of key after ip (a use, not a write), or S2_LIVE_NONE */
+static unsigned
+s2_live_next_use(const struct s2_live *L, unsigned key, unsigned ip)
+{
+   const struct s2_live_touch *t = &L->touches[L->first_touch[key]];
+   for (unsigned k = 0; k < L->n_touch[key]; k++)
+      if (t[k].ip > ip && (t[k].flags & S2_LIVE_USE_FLAG))
+         return t[k].ip;
+   return S2_LIVE_NONE;
+}
+
+/*
+ * The last instruction the pair's register must hold its value for: its
+ * interval's end (s2_liveness(): the last touch, or the exit of a loop it is
+ * carried around). The register is free from the next instruction on.
+ */
+static int
+s2_live_last(struct s2_ctx *s, unsigned v, unsigned pair)
+{
+   return s2_vreg(s, v)->plast[pair];
+}
+
+/* spilling's limits and weights */
+#define S2_SPILL_SLOT_DWORDS     S2_LANES /* a pair */
+#define S2_SPILL_SLOTS_MAX       ((S2_SPILL_OFFSET_MAX + 1) / S2_SPILL_SLOT_DWORDS)
+#define S2_SPILL_LOOP_WEIGHT     8u       /* a touch in a loop counts this much per depth */
+#define S2_SPILL_LOOP_DEPTH_MAX  6u       /* (the weight's power stops here) */
+#define S2_SPILL_SCORE_SCALE     16u      /* fixed point for the gap per weighted touch */
+#define S2_SPILL_PAIR_REGS       2u       /* the spill pair: the base, then the offset (the prologue's temporary) */
+#define S2_SPILL_BASE_REG        0u       /* S2_SPILL n: the base */
+#define S2_SPILL_OFFSET_REG      1u       /* S2_SPILL n: the offset */
+#define S2_SPILL_PAD_SET_REGS    2u       /* the dummy second iteration after one set: a pair */
+#define S2_WORD_BITS             32u
+#define S2_SPILL_LOCAL_SLOT_SHIFT     16u /* `l` offset register: the slot bytes in the high half */
+#define S2_SPILL_LOCAL_SLOT_MIN_BYTES 16u /* S, a multiple of 16 (usse2-isa.md) */
+#define S2_SPILL_LOCAL_REGION_SLOTS   64u /* a region is 64 x S bytes */
+#define S2_SPILL_LOCAL_SCRATCH_SLOTS  512u /* 8 regions */
+#define S2_SPILL_FORM_TEXT_BYTES      160u
+#define S2_SPILL_LOCAL_HIGH_SHIFT     2u  /* the region key: g45 x 4 + g17 */
+#define S2_G_PIPE                     17u
+#define S2_G_SLOT_HIGH                45u
+
+/* a touch's weight for the spill cost: S2_SPILL_LOOP_WEIGHT ^ depth */
+static unsigned
+s2_spill_weight(unsigned depth)
+{
+   unsigned w = 1;
+   for (unsigned d = 0; d < MIN2(depth, S2_SPILL_LOOP_DEPTH_MAX); d++)
+      w *= S2_SPILL_LOOP_WEIGHT;
+   return w;
+}
+
+/*
+ * The registers a program may use before its task's window is full, as the
+ * winsys checks it: a pixel task's temporaries plus its pa registers (at
+ * least the pair) in the window, 96 or pixel_window_regs (sgx544_pctl_iterated()); a vertex task's
+ * temporaries, rounded up to fours, plus its attribute dwords in 64.
+ */
+static unsigned s2_pixel_pa_regs(struct s2_ctx *s);
+
+static unsigned
+s2_window_budget(struct s2_ctx *s)
+{
+   if (s->c->stage == MESA_SHADER_VERTEX) {
+      unsigned attr = 0;
+      for (unsigned n = 0; n < S2_PA_MASK_WORDS * S2_PA_MASK_WORD_BITS; n++)
+         if (s->pa_read[n / S2_PA_MASK_WORD_BITS] & BIT(n % S2_PA_MASK_WORD_BITS))
+            attr = n + 1;
+      attr = MAX2(attr, S2_VERTEX_ATTR_DWORDS_MIN);
+      return MIN2((S2_VERTEX_WINDOW_MAX_REGS - attr) / S2_VERTEX_TEMPS_PER_UNIT * S2_VERTEX_TEMPS_PER_UNIT,
+                  S2_VERTEX_MAX_TEMPS);
+   }
+   unsigned window = s2_pixel_window_regs(s);
+   unsigned pa = MAX2(s2_pixel_pa_regs(s), S2_WINDOW_PA_PAIR_REGS);
+   /* a spilling program's base and offset: two temporaries past the allocator's */
+   unsigned pair = s->spill_keyed ? S2_SPILL_PAIR_REGS : 0;
+
+   return pa + pair >= window ? 0 : window - pa - pair;
+}
+
+/*
+ * The groups spill code may not split: a run from a word that writes an
+ * internal register to the last word reading one (a wait deschedules, and
+ * i0-i3 are assumed lost over it), and a word flagged nosched with the word
+ * after it. group_end[ip] is the last ip of ip's group; reloads go before the
+ * group's first word, stores after its last.
+ */
+static void
+s2_spill_groups(const struct s2_live *L, unsigned *group_start, unsigned *group_end)
+{
+   unsigned n = L->n_ins;
+   /* each word's own reach */
+   for (unsigned ip = 0; ip < n; ip++) {
+      const struct s2_ins *i = L->ins[ip];
+      unsigned end = ip;
+      if (i->kind == S2_INS_ALU && i->dst.file == S2_I) {
+         /* to the last reader of an internal register before the next write of it */
+         for (unsigned k = ip + 1; k < n; k++) {
+            const struct s2_ins *j = L->ins[k];
+            if (j->kind != S2_INS_ALU)
+               break;
+            for (unsigned m = 0; m < ARRAY_SIZE(j->src); m++)
+               if (j->src[m].file == S2_I)
+                  end = k;
+            if (j->dst.file == S2_I && j->dst.n == i->dst.n)
+               break;
+         }
+      }
+      if (i->kind == S2_INS_ALU && i->in.nosched && ip + 1 < n &&
+          L->ins[ip + 1]->kind == S2_INS_ALU)
+         end = MAX2(end, ip + 1);
+      group_end[ip] = end;
+   }
+   /* overlapping reaches merge into one group */
+   for (unsigned ip = 0; ip < n;) {
+      unsigned st = ip, end = group_end[ip];
+      for (ip++; ip < n && ip <= end; ip++)
+         end = MAX2(end, group_end[ip]);
+      for (unsigned k = st; k < ip; k++) {
+         group_start[k] = st;
+         group_end[k] = end;
+      }
+   }
+}
+
+/* whether a pair may be spilled: an ordinary temporary, alone */
+static bool
+s2_spillable(struct s2_ctx *s, unsigned v)
+{
+   struct s2_vreg *r = s2_vreg(s, v);
+   return !r->contig && !r->min_reg && !r->spill_tmp;
+}
+
+static struct s2_ins *
+s2_new_ins(struct s2_ctx *s, enum sgx2_isa_opc opc)
+{
+   struct s2_ins *i = rzalloc(s->c, struct s2_ins);
+   i->kind = S2_INS_ALU;
+   i->in.opc = opc;
+   return i;
+}
+
+static void s2_spill_describe(struct s2_ctx *s, struct sgx_shader *out);
+
+/* a spill word's mode: `l` with SGX_SPILL_MODE=l, `a` from a keyed base, else `l` (shared) */
+static unsigned
+s2_spill_am(const struct s2_ctx *s)
+{
+   return s->spill_keyed && !s->spill_local ? S2_LDST_AM_VAL_ABSOLUTE : S2_LDST_AM_VAL_LOCAL;
+}
+
+/*
+ * A spill word's offset operand: the dword immediate, or in `l` mode the stock form
+ * (usse2-isa.md, "The spill instructions"), a register holding (S << 16) | byte offset, S the
+ * slot bytes: a limm into the spill pair's offset temporary, its high half filled in once S is known
+ * (s2_spill_prologue). The limm goes before `at` (before) or right after it (!before).
+ */
+static struct s2_ref
+s2_spill_offset(struct s2_ctx *s, unsigned dword, bool skipinv, struct list_head *at, bool before)
+{
+   if (!s->spill_local)
+      return s2_ref(S2_IMM, dword);
+   struct s2_ins *l = s2_new_ins(s, SGX2_ISA_OPC_LIMM);
+   l->in.imm = dword * S2_SPILL_DWORD_BYTES;
+   l->in.skipinv = skipinv;
+   l->spill_packed = true;
+   l->dst = s2_ref(S2_SPILL, S2_SPILL_OFFSET_REG);
+   if (before)
+      list_addtail(&l->link, at);
+   else
+      list_add(&l->link, at);
+   return l->dst;
+}
+
+/* the register a spill load or store addresses from: this instance's base in the spill pair with
+ * a slot key, else the scratch base in sa */
+static struct s2_ref
+s2_spill_base(const struct s2_ctx *s)
+{
+   return s->spill_keyed ? s2_ref(S2_SPILL, S2_SPILL_BASE_REG) : s2_ref(S2_SA, s->spill_sa);
+}
+
+/*
+ * Spill everywhere: every group that touches the pair gets a new vreg in its
+ * place (the allocator puts it in whatever pair is free there), loaded from
+ * the pair's slot before the group when the group reads the pair or writes it
+ * after its first definition (a one-lane or predicated write keeps the other
+ * lane), and stored back after the group when the group writes it. Each load
+ * is waited on right before the group (phase 2: DRC 0, no latency hiding).
+ */
+static void
+s2_spill_pair(struct s2_ctx *s, const struct s2_live *L, const unsigned *group_start,
+              const unsigned *group_end, unsigned v, unsigned pair)
+{
+   unsigned key = s->vreg_key_base[v] + pair;
+   const struct s2_live_touch *t = &L->touches[L->first_touch[key]];
+   unsigned nt = L->n_touch[key];
+   unsigned slot = s->n_spill_slots++;
+   unsigned offset = slot * S2_SPILL_SLOT_DWORDS;
+   struct s2_vreg *r = s2_vreg(s, v);
+   unsigned dwords = MIN2(r->size - pair * S2_LANES, S2_SPILL_SLOT_DWORDS);
+   unsigned first_def_ip = S2_LIVE_NONE;
+   unsigned np = DIV_ROUND_UP(r->size, S2_LANES);
+
+   for (unsigned k = 0; k < nt && first_def_ip == S2_LIVE_NONE; k++)
+      if (t[k].flags & S2_LIVE_DEF_FLAG)
+         first_def_ip = t[k].ip;
+
+   for (unsigned k = 0; k < nt;) {
+      unsigned g0 = group_start[t[k].ip], g1 = group_end[t[k].ip];
+      bool load = false, store = false, skipinv = false, helper = false;
+      unsigned nv = s2_new_vreg(s, S2_SPILL_SLOT_DWORDS);
+      s2_vreg(s, nv)->spill_tmp = true;
+      r = s2_vreg(s, v); /* (the array may have moved) */
+
+      for (; k < nt && t[k].ip <= g1; k++) {
+         if (t[k].flags & S2_LIVE_USE_FLAG)
+            load = true;
+         if (t[k].flags & S2_LIVE_DEF_FLAG) {
+            store = true;
+            /* the first write needs nothing kept; any later one keeps the
+             * lane (or the whole value, predicated) it does not write */
+            if (t[k].ip != first_def_ip || (t[k].flags & S2_LIVE_PRED_FLAG))
+               load = true;
+         }
+      }
+      for (unsigned ip = g0; ip <= g1; ip++) {
+         struct s2_ins *i = L->ins[ip];
+         struct s2_ref *refs[] = {&i->dst, &i->src[0], &i->src[1], &i->src[2]};
+         skipinv |= i->in.skipinv;
+         helper |= i->helper;
+         for (unsigned m = 0; m < ARRAY_SIZE(refs); m++)
+            if (refs[m]->file == S2_V && refs[m]->n == v &&
+                MIN2(refs[m]->comp / S2_LANES, np - 1) == pair) {
+               refs[m]->n = nv;
+               refs[m]->comp %= S2_LANES;
+            }
+      }
+      /*
+       * One word a dword, each with [moe] (the address is base + 4 x offset; without it
+       * base + 4 x (offset + 1)), and no repeat: a repeat with moe steps every operand,
+       * the base register too (usse2-isa.md, "Loads and stores from a pixel task").
+       */
+      /* (a value an uncovered pixel needs is stored and reloaded there too) */
+      skipinv &= !helper;
+      if (load) {
+         for (unsigned d = 0; d < dwords; d++) {
+            struct s2_ins *ld = s2_new_ins(s, SGX2_ISA_OPC_LD);
+            ld->in.am = s2_spill_am(s);
+            ld->in.size = S2_LDST_SIZE_VAL_DWORD;
+            ld->in.rpt = S2_SPILL_RPT;
+            ld->in.moe = true;
+            ld->in.drc = S2_SPILL_DRC;
+            ld->in.skipinv = skipinv;
+            ld->dst = s2_vref(nv, d);
+            ld->src[0] = s2_spill_base(s);
+            ld->src[1] = s2_spill_offset(s, offset + d, skipinv, &L->ins[g0]->link, true);
+            ld->src[2] = s2_ref(S2_IMM, 0); /* no range: the assembler's unused source */
+            list_addtail(&ld->link, &L->ins[g0]->link);
+         }
+         struct s2_ins *w = s2_new_ins(s, SGX2_ISA_OPC_WDF);
+         w->in.drc = S2_SPILL_DRC;
+         w->in.skipinv = skipinv;
+         list_addtail(&w->link, &L->ins[g0]->link);
+      }
+      if (store) {
+         /* list_add after g1 in reverse, so the words run in dword order */
+         for (unsigned d = dwords; d-- > 0;) {
+            struct s2_ins *st = s2_new_ins(s, SGX2_ISA_OPC_ST);
+            st->in.am = s2_spill_am(s);
+            st->in.size = S2_LDST_SIZE_VAL_DWORD;
+            st->in.rpt = S2_SPILL_RPT;
+            st->in.moe = true;
+            st->in.skipinv = skipinv;
+            st->src[0] = s2_spill_base(s);
+            st->src[2] = s2_vref(nv, d);
+            list_add(&st->link, &L->ins[g1]->link);
+            /* (its offset limm, added after g1 now, runs before it) */
+            st->src[1] = s2_spill_offset(s, offset + d, skipinv, &L->ins[g1]->link, false);
+         }
+      }
+   }
+}
+
+/*
+ * Pick the pair to spill: over the instructions where more pairs are live
+ * than the budget holds, the pair live there but not touched there whose
+ * span without a touch around it is longest per weighted touch (Belady's
+ * furthest next use, with loops counting S2_SPILL_LOOP_WEIGHT per depth).
+ * Returns false when no pair would relieve any of them.
+ */
+static bool
+s2_spill_pick(struct s2_ctx *s, const struct s2_live *L, unsigned budget_pairs,
+              unsigned *pv, unsigned *ppair)
+{
+   unsigned n = L->n_ins, nv = util_dynarray_num_elements(&s->vregs, struct s2_vreg);
+   unsigned *live = rzalloc_array(s->c, unsigned, MAX2(n, 1));
+   for (unsigned v = 0; v < nv; v++) {
+      struct s2_vreg *r = s2_vreg(s, v);
+      for (unsigned j = 0; j < DIV_ROUND_UP(r->size, S2_LANES); j++)
+         if (r->pfirst[j] >= 0)
+            for (int ip = r->pfirst[j]; ip <= r->plast[j]; ip++)
+               live[ip]++;
+   }
+   uint64_t best = 0;
+   bool found = false;
+   for (unsigned v = 0; v < nv; v++) {
+      if (!s2_spillable(s, v))
+         continue;
+      struct s2_vreg *r = s2_vreg(s, v);
+      for (unsigned j = 0; j < DIV_ROUND_UP(r->size, S2_LANES); j++) {
+         unsigned key = s->vreg_key_base[v] + j;
+         const struct s2_live_touch *t = &L->touches[L->first_touch[key]];
+         unsigned nt = L->n_touch[key], weight = 0;
+         if (r->pfirst[j] < 0 || !nt)
+            continue;
+         for (unsigned k = 0; k < nt; k++)
+            weight += s2_spill_weight(t[k].depth);
+         /* the longest gap between two touches (or the last touch and the
+          * interval's end) over an instruction past the budget */
+         unsigned gap = 0;
+         for (unsigned k = 0; k < nt; k++) {
+            unsigned from = t[k].ip;
+            unsigned to = k + 1 < nt ? t[k + 1].ip : (unsigned)r->plast[j] + 1;
+            bool over = false;
+            for (unsigned ip = from + 1; ip < to && !over; ip++)
+               over = live[ip] > budget_pairs;
+            if (over)
+               gap = MAX2(gap, to - from);
+         }
+         if (!gap)
+            continue;
+         uint64_t score = (uint64_t)gap * S2_SPILL_SCORE_SCALE / weight;
+         if (!found || score > best) {
+            best = score;
+            *pv = v;
+            *ppair = j;
+            found = true;
+         }
+      }
+   }
+   return found;
+}
+
+/*
+ * Spill pairs, one at a time, until the allocator places the program within
+ * its budget. The spill code goes in after scheduling, so the words a program
+ * that fits gets are never touched. Fails (and leaves the rest to
+ * s2_allocate()'s messages) when nothing more can be spilled.
+ */
+static unsigned s2_pixel_pa_regs(struct s2_ctx *s);
+
+/*
+ * With a slot key (sgx_compile_options.spill_key_*), the program's first words make this
+ * instance's base: the spill pair's base = sa base | (key x slot bytes), the key's parts
+ * shifted and ORed (the pair's offset register a temporary). The scratch is aligned to its
+ * size, so the OR is the add.
+ */
+static void
+s2_spill_prologue(struct s2_ctx *s)
+{
+   const struct sgx_compile_options *o = s->c->opts;
+   unsigned bytes = util_next_power_of_two(MAX2(s->n_spill_slots * S2_SPILL_SLOT_DWORDS * S2_SPILL_DWORD_BYTES,
+                                                S2_SPILL_LOCAL_SLOT_MIN_BYTES));
+   unsigned slot_shift = util_logbase2(bytes);
+   struct list_head *at = &s->ins;
+   struct s2_ref base = s2_ref(S2_SPILL, S2_SPILL_BASE_REG), tmp = s2_ref(S2_SPILL, S2_SPILL_OFFSET_REG);
+   /* `l` mode: the region key 4 x g45 + g17 (usse2-isa.md, "The per-instance scratch
+    * slot"), each region S2_SPILL_LOCAL_REGION_SLOTS slots; else the options' key */
+   static const uint8_t local_g[] = {S2_G_SLOT_HIGH, S2_G_PIPE}, local_shift[] = {S2_SPILL_LOCAL_HIGH_SHIFT, 0};
+   const uint8_t *key_g = s->spill_local ? local_g : o->spill_key_g;
+   const uint8_t *key_shift = s->spill_local ? local_shift : o->spill_key_shift;
+   unsigned n_key = s->spill_local ? ARRAY_SIZE(local_g) : o->n_spill_key;
+
+   s->spill_slot_bytes = bytes;
+   if (s->spill_local) {
+      slot_shift += util_logbase2(S2_SPILL_LOCAL_REGION_SLOTS);
+      list_for_each_entry(struct s2_ins, i, &s->ins, link)
+         if (i->spill_packed)
+            i->in.imm |= bytes << S2_SPILL_LOCAL_SLOT_SHIFT;
+   }
+   for (unsigned k = 0; k <= n_key; k++) {
+      bool last = k == n_key;
+      struct s2_ins *i = s2_new_ins(s, last || k ? SGX2_ISA_OPC_OR : SGX2_ISA_OPC_SHL);
+
+      if (!last && key_shift[k] + slot_shift >= S2_WORD_BITS) {
+         sgx_fail(s->c, "USSE2: the spill key's part %u shifted past 32 bits", k);
+         return;
+      }
+      if (!last && k) { /* tmp = g << shift, then base |= tmp */
+         struct s2_ins *sh = s2_new_ins(s, SGX2_ISA_OPC_SHL);
+         sh->dst = tmp;
+         sh->src[1] = s2_ref(S2_G, key_g[k]);
+         sh->src[2] = s2_ref(S2_IMM, key_shift[k] + slot_shift);
+         list_add(&sh->link, at);
+         at = &sh->link;
+      }
+      i->dst = base;
+      if (last) {
+         i->src[1] = base;
+         i->src[2] = s2_ref(S2_SA, s->spill_sa);
+      } else if (k) {
+         i->src[1] = base;
+         i->src[2] = tmp;
+      } else {
+         i->src[1] = s2_ref(S2_G, key_g[k]);
+         i->src[2] = s2_ref(S2_IMM, key_shift[k] + slot_shift);
+      }
+      list_add(&i->link, at);
+      at = &i->link;
+   }
+}
+
+static void s2_spill_loop(struct s2_ctx *s, unsigned budget);
+static unsigned s2_sa_past_used(struct s2_ctx *s);
+
+static void
+s2_spill(struct s2_ctx *s, unsigned budget)
+{
+   if (!s->spill_sa) {
+      /* (sec_sa: past the program's own values, which may reach sa10) */
+      unsigned reg = s->c->sec_sa ? MAX2(S2_SA_FIRST_UNIFORM_REG + s->n_uniforms++, s2_sa_past_used(s))
+                                  : S2_SA_FIRST_UNIFORM_REG + s->n_uniforms++;
+      if (reg > S2_SA_LAST_REG) {
+         sgx_fail(s->c, "USSE2: no sa register left for the scratch base");
+         return;
+      }
+      s->spill_sa = reg;
+   }
+   if (s->c->stage == MESA_SHADER_FRAGMENT) {
+      /* the stock `l` form (sgx2-spilling.md, "Sixth round": 18/18 on the tablet); a key in
+       * the options is the `a`-mode debug form (SGX_SPILL_MODE=a) */
+      s->spill_keyed = true;
+      s->spill_local = !s->c->opts->n_spill_key;
+      /* the spill pair (the base and the offset) takes two of the window's temporaries */
+      budget = MIN2(budget, s2_window_budget(s));
+      /* SGX_SPILL_MAX_TEMPS (an A/B knob): fewer temporaries, the pair included */
+      if (s->c->opts->spill_max_temps)
+         budget = MIN2(budget, s->c->opts->spill_max_temps > S2_SPILL_PAIR_REGS
+                                  ? s->c->opts->spill_max_temps - S2_SPILL_PAIR_REGS : 0);
+   }
+   s2_spill_loop(s, budget);
+   if (s->spill_keyed && s->n_spill_slots && !s->c->failed) {
+      s2_spill_prologue(s);
+      s2_liveness(s);
+   }
+}
+
+static void
+s2_spill_loop(struct s2_ctx *s, unsigned budget)
+{
+   for (;;) {
+      s2_liveness(s);
+      unsigned top = s2_place(s, false);
+      if (top != S2_NO_PLACEMENT && top <= budget)
+         return;
+      if (s->n_spill_slots == S2_SPILL_SLOTS_MAX)
+         return;
+      struct s2_live L;
+      s2_live_build(s, &L);
+      unsigned *gs = ralloc_array(s->c, unsigned, MAX2(L.n_ins, 1));
+      unsigned *ge = ralloc_array(s->c, unsigned, MAX2(L.n_ins, 1));
+      s2_spill_groups(&L, gs, ge);
+      unsigned v, pair;
+      if (!s2_spill_pick(s, &L, budget / S2_LANES, &v, &pair))
+         return;
+      s2_spill_pair(s, &L, gs, ge, v, pair);
+   }
+}
+
+/* ------------------------------------------------------------------------
+ * liveness checks on hand-built programs (sgx2_compile_test's liveness_*) */
+
+struct s2_selftest {
+   char *msg;
+   size_t n;
+   unsigned failed;
+};
+
+static void
+s2_selftest_check(struct s2_selftest *t, bool ok, const char *what, unsigned got, unsigned want)
+{
+   if (ok)
+      return;
+   if (!t->failed++)
+      snprintf(t->msg, t->n, "%s: %u, expected %u", what, got, want);
+}
+
+#define S2_SELFTEST_EQ(t, got, want, what) \
+   s2_selftest_check((t), (unsigned)(got) == (unsigned)(want), (what), (got), (want))
+
+static struct s2_ins *
+s2_selftest_op(struct s2_ctx *s, struct s2_ref d, struct s2_ref a, struct s2_ref b)
+{
+   struct s2_ins *i = s2_add(s, SGX2_ISA_OPC_FADD);
+   i->dst = d;
+   i->src[1] = a;
+   i->src[2] = b;
+   return i;
+}
+
+static struct s2_ctx *
+s2_selftest_ctx(void *mem)
+{
+   struct sgx_ctx *c = rzalloc(mem, struct sgx_ctx);
+   struct s2_ctx *s = rzalloc(mem, struct s2_ctx);
+   c->stage = MESA_SHADER_FRAGMENT;
+   s->c = c;
+   util_dynarray_init(&s->vregs, c);
+   list_inithead(&s->ins);
+   return s;
+}
+
+unsigned
+sgx2_liveness_selftest(char *msg, size_t n)
+{
+   struct s2_selftest t = {.msg = msg, .n = n};
+   void *mem = ralloc_context(NULL);
+   struct s2_live L;
+   const struct s2_ref none = {0}, out = s2_ref(S2_O, 0);
+
+   if (n)
+      msg[0] = '\0';
+
+   /* straight code: a = 1; b = 2; c = a + b; o0 = c + c */
+   {
+      struct s2_ctx *s = s2_selftest_ctx(mem);
+      unsigned a = s2_new_vreg(s, 1), b = s2_new_vreg(s, 1), c = s2_new_vreg(s, 1);
+      s2_selftest_op(s, s2_vref(a, 0), none, none);
+      s2_selftest_op(s, s2_vref(b, 0), none, none);
+      s2_selftest_op(s, s2_vref(c, 0), s2_vref(a, 0), s2_vref(b, 0));
+      s2_selftest_op(s, out, s2_vref(c, 0), s2_vref(c, 0));
+      s2_liveness(s);
+      s2_live_build(s, &L);
+      S2_SELFTEST_EQ(&t, s2_live_last(s, a, 0), 2, "straight: a's last use");
+      S2_SELFTEST_EQ(&t, s2_live_last(s, c, 0), 3, "straight: c's last use");
+      S2_SELFTEST_EQ(&t, s2_live_next_use(&L, s->vreg_key_base[a], 0), 2, "straight: a's next use");
+      S2_SELFTEST_EQ(&t, s2_live_next_use(&L, s->vreg_key_base[a], 2), S2_LIVE_NONE,
+                     "straight: a after its last use");
+      S2_SELFTEST_EQ(&t, L.touches[L.first_touch[s->vreg_key_base[c]]].flags, S2_LIVE_DEF_FLAG,
+                     "straight: c's first touch");
+      S2_SELFTEST_EQ(&t, L.touches[L.first_touch[s->vreg_key_base[c]] + 1].flags,
+                     S2_LIVE_USE_FLAG, "straight: c's read");
+      /* a and b are read for the last time at 2, where c is written: a one-pair float word
+       * reads before it writes, so c takes a's pair (s2_inplace_ok) */
+      S2_SELFTEST_EQ(&t, s2_place(s, false), S2_LANES * 2, "straight: temporaries");
+      /* SGX_COMPILER_DEBUG2=noinplace: c takes a third pair (a register is free after its
+       * last use, not at it) */
+      s->c->debug2 = SGX_DBG2_NO_INPLACE;
+      S2_SELFTEST_EQ(&t, s2_place(s, false), S2_LANES * 3, "straight: temporaries, noinplace");
+      s->c->debug2 = 0;
+   }
+
+   /* one-lane writes: v.x = 1; v.y = 2 (predicated); o0 = v.x + v.y */
+   {
+      struct s2_ctx *s = s2_selftest_ctx(mem);
+      unsigned v = s2_new_vreg(s, S2_LANES);
+      s2_selftest_op(s, s2_vref(v, 0), none, none);
+      s2_selftest_op(s, s2_vref(v, 1), none, none)->in.pred = SGX2_ISA_PRED3_P0;
+      s2_selftest_op(s, out, s2_vref(v, 0), s2_vref(v, 1));
+      s2_liveness(s);
+      s2_live_build(s, &L);
+      unsigned key = s->vreg_key_base[v];
+      S2_SELFTEST_EQ(&t, L.n_touch[key], 3, "lanes: touches of the pair");
+      S2_SELFTEST_EQ(&t, L.touches[L.first_touch[key] + 1].flags,
+                     S2_LIVE_DEF_FLAG | S2_LIVE_PRED_FLAG, "lanes: the predicated write");
+      S2_SELFTEST_EQ(&t, s2_live_next_touch(&L, key, 0), 1, "lanes: the touch after the first");
+   }
+
+   /* a loop: a = 1; loop { o0 = a + a } ; a is carried to the loop's exit */
+   {
+      struct s2_ctx *s = s2_selftest_ctx(mem);
+      unsigned a = s2_new_vreg(s, 1);
+      struct s2_loop l = {.head = s2_new_label(s), .exit = s2_new_label(s)};
+      s->loops[s->n_loops++] = l;
+      s2_selftest_op(s, s2_vref(a, 0), none, none); /* 0 */
+      s2_label(s, l.head);                          /* 1 */
+      s2_selftest_op(s, out, s2_vref(a, 0), s2_vref(a, 0)); /* 2 */
+      s2_br(s, l.head, SGX2_ISA_PRED3_P0);          /* 3 */
+      s2_label(s, l.exit);                          /* 4 */
+      s2_liveness(s);
+      s2_live_build(s, &L);
+      S2_SELFTEST_EQ(&t, s2_live_last(s, a, 0), 4, "loop: a lives to the loop's exit");
+      S2_SELFTEST_EQ(&t, L.depth[0], 0, "loop: depth before the loop");
+      S2_SELFTEST_EQ(&t, L.depth[2], 1, "loop: depth in the loop");
+      S2_SELFTEST_EQ(&t, L.touches[L.first_touch[s->vreg_key_base[a]] + 1].depth, 1,
+                     "loop: the read's depth");
+   }
+
+   /* a loop-carried value with nothing before the loop: loop { o0 = a + a; b = 1; a = b } (tmp
+    * of dEQP's vector_subscript dynamic-loop writes). a is read before the body writes it, so it
+    * holds the last trip's value on the next one: it lives from the head to the exit, and b,
+    * written between, takes another pair */
+   {
+      struct s2_ctx *s = s2_selftest_ctx(mem);
+      unsigned a = s2_new_vreg(s, 1), b = s2_new_vreg(s, 1);
+      struct s2_loop l = {.head = s2_new_label(s), .exit = s2_new_label(s)};
+      s->loops[s->n_loops++] = l;
+      s2_label(s, l.head);                                  /* 0 */
+      s2_selftest_op(s, out, s2_vref(a, 0), s2_vref(a, 0)); /* 1 */
+      s2_selftest_op(s, s2_vref(b, 0), none, none);         /* 2 */
+      s2_selftest_op(s, s2_vref(a, 0), s2_vref(b, 0), none); /* 3 */
+      s2_br(s, l.head, SGX2_ISA_PRED3_P0);                  /* 4 */
+      s2_label(s, l.exit);                                  /* 5 */
+      s2_liveness(s);
+      S2_SELFTEST_EQ(&t, s2_vreg(s, a)->pfirst[0], 0, "carried: a lives from the loop's head");
+      S2_SELFTEST_EQ(&t, s2_live_last(s, a, 0), 5, "carried: a lives to the loop's exit");
+      S2_SELFTEST_EQ(&t, s2_vreg(s, b)->plast[0], 3, "carried: b ends at its read");
+   }
+
+   /* a group: an internal register's writer and its readers stay together */
+   {
+      struct s2_ctx *s = s2_selftest_ctx(mem);
+      unsigned a = s2_new_vreg(s, S2_LANES), d = s2_new_vreg(s, S2_LANES);
+      s2_selftest_op(s, s2_vref(a, 0), none, none);                 /* 0 */
+      s2_selftest_op(s, s2_ref(S2_I, 0), s2_vref(a, 0), none);      /* 1 */
+      s2_selftest_op(s, s2_vref(d, 0), s2_ref(S2_I, 0), none);      /* 2 */
+      s2_selftest_op(s, s2_vref(d, 1), s2_ref(S2_I, 0), none);      /* 3 */
+      s2_selftest_op(s, out, s2_vref(d, 0), s2_vref(d, 1));         /* 4 */
+      s2_liveness(s);
+      s2_live_build(s, &L);
+      unsigned gs[5], ge[5];
+      s2_spill_groups(&L, gs, ge);
+      S2_SELFTEST_EQ(&t, gs[3], 1, "group: start of the internal register's run");
+      S2_SELFTEST_EQ(&t, ge[1], 3, "group: end of the internal register's run");
+      S2_SELFTEST_EQ(&t, ge[4], 4, "group: a word alone");
+   }
+
+   ralloc_free(mem);
+   return t.failed;
 }
 
 /* ------------------------------------------------------------------------
@@ -10386,12 +11162,27 @@ static void
 s2_allocate(struct s2_ctx *s)
 {
    s2_mark_helpers(s);
+   if (s->c->opts->spill) {
+      s2_liveness(s);
+      unsigned need = s2_place(s, false), budget = s2_window_budget(s);
+      if (need == S2_NO_PLACEMENT || need > budget)
+         s2_spill(s, budget);
+      if (s->c->failed)
+         return;
+   }
    s2_liveness(s);
 
    unsigned top = s2_place(s, true);
    if (top == S2_NO_PLACEMENT) {
       sgx_fail(s->c, "USSE2: out of register pairs");
       return;
+   }
+   /* the spill pair: two temporaries past the rest, inside the window. As pa past the
+    * iterated inputs they hung the GPU in tasks with one DOUTI (sgx2-spilling.md,
+    * "Eighth round") */
+   if (s->spill_keyed && s->n_spill_slots) {
+      s->spill_r = ALIGN_POT(top, S2_LANES);
+      top = s->spill_r + S2_SPILL_PAIR_REGS;
    }
    s->n_temps = top;
    if (s->c->stage == MESA_SHADER_VERTEX) {
@@ -10404,7 +11195,7 @@ s2_allocate(struct s2_ctx *s)
                      "window holds at most %u registers, %u of them the pa "
                      "pair (sgx544-a31.md \"The pixel task's register window\")",
                top, s2_pixel_window_regs(s), S2_WINDOW_PA_PAIR_REGS);
-   } else if (s->c->opts->native_integers) {
+   } else if (s->c->opts->native_integers || s->spill_keyed) {
       /* the pa registers sit at the window's top: temporaries plus the
        * iterated inputs must fit the window, not just its temporaries */
       unsigned pa = MAX2(MAX2(s->c->n_pa_inputs, S2_WINDOW_PA_PAIR_REGS),
@@ -10466,6 +11257,11 @@ s2_operand(struct s2_ctx *s, const struct s2_ref *r, struct sgx2_isa_src *o)
    case S2_G:
       o->file = SGX2_ISA_FILE_G;
       o->num = r->n;
+      break;
+   case S2_SPILL:
+      o->file = SGX2_ISA_FILE_R;
+      o->num = s->spill_r + r->n;
+      s->r_used = MAX2(s->r_used, o->num + 1);
       break;
    default:
       /* (constants are legalized into registers during selection) */
@@ -10575,11 +11371,38 @@ static int s2_dump(struct s2_ctx *s, const struct sgx_shader *out);
 /* a pixel task's pa registers, as s2_finish() reports them (sgx_shader.n_pa) */
 static unsigned s2_pixel_pa_regs_used(struct s2_ctx *s);
 
+/* the pa a spilling program of plain iterations is padded to: a second iteration
+ * (spill_pad_one_set) after one set, or SGX_SPILL_MIN_PA's count; else its own */
+static unsigned
+s2_spill_padded_pa(const struct s2_ctx *s)
+{
+   const struct sgx_compile_options *o = s->c->opts;
+   unsigned n = s->c->n_pa_inputs;
+
+   if (!s->spill_keyed || s->n_samples || s->n_dep || !s->c->n_iters)
+      return n;
+   if (o->spill_pad_one_set && s->c->n_iters == 1)
+      n = ALIGN_POT(n, S2_LANES) + S2_SPILL_PAD_SET_REGS;
+   if (o->spill_min_pa)
+      n = MAX2(n, ALIGN_POT(o->spill_min_pa, S2_LANES));
+   return n;
+}
+
+static bool
+s2_spill_pads_pa(const struct s2_ctx *s)
+{
+   return s2_spill_padded_pa(s) > s->c->n_pa_inputs;
+}
+
 static unsigned
 s2_pixel_pa_regs(struct s2_ctx *s)
 {
    unsigned n = s2_pixel_pa_regs_used(s);
 
+   /* (the spill pair is two temporaries, not pa: s2_allocate); a spilling program of one set
+    * gets a dummy second iteration (s2_spill_padded_pa) */
+   if (s2_spill_pads_pa(s))
+      n = MAX2(n, s2_spill_padded_pa(s));
    if (s->kill_pa >= 0)
       n = MAX2(n, (unsigned)s->kill_pa + 1);
    return n;
@@ -10900,6 +11723,8 @@ s2_kill_sa(struct s2_ctx *s)
 static const char *
 s2_kill_crossing(struct s2_ctx *s, const struct s2_ins *fb)
 {
+   if (s->n_spill_slots)
+      return "it spills";
    s2_liveness(s);
    unsigned nv = util_dynarray_num_elements(&s->vregs, struct s2_vreg);
    for (unsigned v = 0; v < nv; v++) {
@@ -11150,6 +11975,10 @@ s2_finish(struct s2_ctx *s, struct sgx_shader *out)
                                  i->in.opc == SGX2_ISA_OPC_FMUL || i->in.opc == SGX2_ISA_OPC_FMIN ||
                                  i->in.opc == SGX2_ISA_OPC_FMAX);
    out->discards = s->discards;
+   out->spill_dwords = s->n_spill_slots * S2_SPILL_SLOT_DWORDS;
+   out->spill_sa = s->n_spill_slots ? s->spill_sa : 0;
+   out->spill_slot_bytes = s->n_spill_slots ? s->spill_slot_bytes : 0;
+   out->spill_form[0] = 0;
    out->uniform_dwords_read = s->uniform_dwords_read;
    out->uniform_folded = s->uniform_folded;
 
@@ -11197,6 +12026,8 @@ s2_finish(struct s2_ctx *s, struct sgx_shader *out)
       };
       out->sa_slots = MAX2(out->sa_slots, slot + 1);
    }
+   if (out->spill_sa)
+      out->sa_slots = MAX2(out->sa_slots, out->spill_sa - c->sa_base + 1);
 
    if (!frag) {
       /* the input mask is the pa registers read, the PA count the last of
@@ -11301,7 +12132,59 @@ s2_finish(struct s2_ctx *s, struct sgx_shader *out)
          .flat = it->flat,
       };
    }
+   /* a spilling program's padding (s2_spill_padded_pa): the last set iterated again into it,
+    * a second DOUTI the program never reads */
+   if (s2_spill_pads_pa(s) && out->n_iters < ARRAY_SIZE(out->iters)) {
+      const struct sgx_iter *last = &c->iters[c->n_iters - 1];
+      unsigned regs = out->n_pa - c->n_pa_inputs;
+
+      out->iters[out->n_iters++] = (struct sgx_iter_info){
+         .set = last->set,
+         .comps = MIN2(regs, last->comps),
+         .pa = c->n_pa_inputs,
+         .regs = MIN2(regs, last->comps),
+         .flat = last->flat,
+      };
+   }
+   s2_spill_describe(s, out);
    return s2_dump(s, out);
+}
+
+/* sgx_shader.spill_form: which spill form the program uses, and its first spill word */
+static void
+s2_spill_describe(struct s2_ctx *s, struct sgx_shader *out)
+{
+   const struct sgx_compile_options *o = s->c->opts;
+   char first[S2_SPILL_FORM_TEXT_BYTES] = "none found";
+   int n;
+
+   if (!s->n_spill_slots)
+      return;
+   for (unsigned k = 0; k < out->n_code; k++) {
+      char text[S2_SPILL_FORM_TEXT_BYTES];
+
+      if (sgx2_disasm_one(out->code[k], SGX2_ISA_CORE_SGX544, text, sizeof(text)) &&
+          (!strncmp(text, "st.", 3) || !strncmp(text, "ld.", 3))) {
+         snprintf(first, sizeof(first), "%s", text);
+         break;
+      }
+   }
+   if (s->spill_local)
+      n = snprintf(out->spill_form, sizeof(out->spill_form),
+                   "l-mode, S=%u, regions 8x64*S (4*g45+g17), scratch %u bytes",
+                   s->spill_slot_bytes, S2_SPILL_LOCAL_SCRATCH_SLOTS * s->spill_slot_bytes);
+   else if (s->spill_keyed) {
+      n = snprintf(out->spill_form, sizeof(out->spill_form), "a-mode key");
+      for (unsigned k = 0; k < o->n_spill_key && n > 0 && (size_t)n < sizeof(out->spill_form); k++)
+         n += snprintf(out->spill_form + n, sizeof(out->spill_form) - n, "%sg%u:%u", k ? "," : " ",
+                       o->spill_key_g[k], o->spill_key_shift[k]);
+      if (n > 0 && (size_t)n < sizeof(out->spill_form))
+         n += snprintf(out->spill_form + n, sizeof(out->spill_form) - n, ", %u bytes a key",
+                       s->spill_slot_bytes);
+   } else
+      n = snprintf(out->spill_form, sizeof(out->spill_form), "shared (l-mode, immediate offsets, no key)");
+   if (n > 0 && (size_t)n < sizeof(out->spill_form))
+      snprintf(out->spill_form + n, sizeof(out->spill_form) - n, "; first spill word: %s", first);
 }
 
 static int
@@ -11553,12 +12436,17 @@ sgx2_past_fast_window(const struct sgx_shader *a)
    return s2_window_of(a) > s2_fast_window_of(a);
 }
 
+/* (a spill's cost is not in s2_cost: a program that spills less is the better one) */
 bool
 sgx2_better(uint64_t debug2, const struct sgx_shader *a, const struct sgx_shader *b)
 {
+   if (a->spill_dwords != b->spill_dwords)
+      return a->spill_dwords < b->spill_dwords;
    return s2_cost(debug2, a) < s2_cost(debug2, b);
 }
 
+/* the sa register a spilling program's scratch base takes (sec_sa keeps one for it) */
+#define S2_SPILL_SA_WORDS 1u
 
 /* sec_sa: the dependent reads' state quads a program may take, at most: one for each texture unit
  * its reads name, but a read the PDS samples (pds_sample_merge) */
@@ -11607,7 +12495,7 @@ sgx2_any_discard(nir_function_impl *impl)
 
 /*
  * sec_sa: the sa values a pixel program has of its own, which the draw's secondary writes besides
- * the dependent reads' words (room kept for those and a discard's kill words): the
+ * the dependent reads' words (room kept for those, a discard's kill words and a spill base): the
  * hoisted uniform expressions first (sgx2_hoist_uniforms), then the literals the pair classes read
  * from bank 3 (s2_lit), from the sa after the dependent reads' quads.
  */
@@ -11621,7 +12509,8 @@ s2_plan_sec_sa(struct sgx_ctx *c)
       return;
    nir_function_impl *impl = nir_shader_get_entrypoint(c->nir);
    unsigned dep = S2_DEP_TEX_STATE_REGS * s2_dep_quads_bound(c, impl);
-   unsigned reserve = dep + (sgx2_any_discard(impl) ? S2_KILL_SA_WORDS : 0);
+   unsigned reserve = dep + (sgx2_any_discard(impl) ? S2_KILL_SA_WORDS : 0) +
+                      (o->spill ? S2_SPILL_SA_WORDS : 0);
    unsigned budget = reserve < SGX_SEC_SA_MAX ? SGX_SEC_SA_MAX - reserve : 0;
 
    c->sec_sa = true;

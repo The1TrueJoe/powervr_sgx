@@ -280,6 +280,7 @@ class sgx2_compile_test : public ::testing::Test {
       extra_opts.cheap_color = true;
       extra_opts.pds_sample_merge = true;
       extra_opts.sec_sa = extra_opts.hoist_uniforms = true;
+      extra_opts.spill = true;
    }
 
    void level_read(bool mip_linear, bool mag_half);
@@ -5531,6 +5532,252 @@ TEST_F(sgx2_compile_test, split_varying_needs_native_integers)
    nir_def *x = nir_load_var(&b, v);
    color(nir_vec4(&b, x, x, x, x));
    EXPECT_FALSE(compile()) << text();
+}
+
+/* ------------------------------------------------------------------------
+ * spilling (docs/porting/sgx2-spilling.md) */
+
+extern "C" unsigned sgx2_liveness_selftest(char *msg, size_t n);
+
+/* the backend's liveness on hand-built programs: last use, next use, a
+ * one-lane and a predicated write, a loop's carried value, internal-register
+ * groups */
+TEST(sgx2_liveness, selftest)
+{
+   char msg[TEXT_SIZE];
+   EXPECT_EQ(sgx2_liveness_selftest(msg, sizeof(msg)), 0u) << msg;
+}
+
+/* a pixel task's whole window: the field's 96 by default, 28 (the window before b30-31,
+ * sgx544-a31.md "The pixel window past 16") through pixel_window_regs, as the spill tests
+ * set it */
+constexpr unsigned PIXEL_WINDOW_REGS = 28;
+constexpr unsigned PIXEL_WINDOW_DEFAULT_REGS = 96;
+constexpr unsigned SPILL_SLOT_MIN_BYTES = 16; /* the `l` form's S, a multiple of 16 */
+constexpr unsigned SPILL_PAIR_REGS = 2;      /* the spill base and offset, the window's top temporaries */
+constexpr unsigned PRESSURE_VARYING_PA_REGS = 4; /* the pressure shader's one vec4 varying */
+constexpr unsigned SPILL_PAD_SET_REGS = 2;     /* the second iteration after one set */
+constexpr unsigned PADDED_ITERATIONS = 2;      /* the one set and its dummy */
+constexpr unsigned PIXEL_PA_MIN_REGS = 2;
+/* the values of a pressure shader: each vec4 takes two pairs */
+constexpr unsigned SPILL_REGS_PER_VALUE = 4;
+
+class sgx2_spill_test : public sgx2_compile_test {
+ protected:
+   bool late_order = false;
+
+   /*
+    * n vec4 values fract(x * k + c), all live at once: the color is the sum
+    * of every product of two of them, so each value is read until its last
+    * product. That needs about n * 4 temporaries.
+    */
+   void pressure(unsigned n)
+   {
+      /* (the spill words: without the late order and dead pa, which fit thirty and the 120 of
+       * past_the_default_window_it_spills unspilled, the_late_order_fits_thirty_unspilled) */
+      if (!late_order)
+         extra_opts.debug2 |= SGX_DBG2_NO_PA_REUSE;
+      nir_def *x = nir_load_var(&b, varying("x", 4, VARYING_SLOT_VAR0));
+      std::vector<nir_def *> v;
+      for (unsigned i = 0; i < n; i++)
+         v.push_back(nir_ffract(&b, nir_ffma(&b, x, nir_imm_vec4(&b, 1.5f + i, 2.25f + i, 0.75f * i, 3.0f),
+                                             nir_imm_vec4(&b, 0.125f * i, 0.5f, 0.25f, 0.0625f * i))));
+      nir_def *sum = nir_imm_vec4(&b, 0, 0, 0, 0);
+      for (unsigned i = 0; i < n; i++)
+         for (unsigned j = i + 1; j < n; j++)
+            sum = nir_fadd(&b, sum, nir_fmul(&b, v[i], v[j]));
+      color(sum);
+   }
+
+   /* the temporaries the shader needs with no spilling, or 0 if over the pixel limit */
+   unsigned need_without_spill(unsigned n)
+   {
+      pressure(n);
+      bool ok = compile();
+      return ok ? out.n_temps : 0;
+   }
+
+   /*
+    * Every ld's destination is waited on (wdf on its channel) before any
+    * word reads or writes it, and no load is pending at the end. The text
+    * is the program, one word a line.
+    */
+   std::string fence_errors(const std::string &t)
+   {
+      std::vector<int> pending(REGISTER_COUNT, -1);
+      std::string err;
+      size_t at = 0;
+      for (unsigned line = 0; at < t.size(); line++) {
+         size_t nl = t.find('\n', at);
+         std::string w = t.substr(at, nl - at);
+         at = nl + 1;
+         unsigned drc = w.find("drc=1") != std::string::npos ? 1 : 0;
+         if (w.rfind("wdf", 0) == 0) {
+            for (int &p : pending)
+               if (p == (int)drc)
+                  p = -1;
+            continue;
+         }
+         /* every rN the word names */
+         for (size_t k = 0; (k = w.find('r', k)) != std::string::npos; k++) {
+            if (k && isalnum((unsigned char)w[k - 1]))
+               continue;
+            unsigned r;
+            if (sscanf(w.c_str() + k, "r%u", &r) == 1 && r < REGISTER_COUNT && pending[r] >= 0)
+               err += "line " + std::to_string(line) + ": r" + std::to_string(r) +
+                      " before its wdf: " + w + "\n";
+         }
+         unsigned d, rpt = 1;
+         if (sscanf(w.c_str(), "ld.l.d r%u", &d) == 1) {
+            size_t p = w.find("rpt=");
+            if (p != std::string::npos)
+               rpt = atoi(w.c_str() + p + 4);
+            for (unsigned k = 0; k < rpt && d + k < REGISTER_COUNT; k++)
+               pending[d + k] = drc;
+         }
+      }
+      for (unsigned r = 0; r < REGISTER_COUNT; r++)
+         if (pending[r] >= 0)
+            err += "r" + std::to_string(r) + " pending at the end\n";
+      return err;
+   }
+
+   /* n values spilled to fit a window of `window` registers (28 unless given) */
+   void expect_spilled_within_window(unsigned n, unsigned window = PIXEL_WINDOW_REGS)
+   {
+      extra_opts.spill = true;
+      extra_opts.pixel_window_regs = window;
+      pressure(n);
+      ASSERT_TRUE(compile()) << out.log;
+      std::string t = text();
+      EXPECT_GT(out.spill_dwords, 0u);
+      EXPECT_NE(out.spill_sa, 0u);
+      EXPECT_LE(out.n_temps + std::max(out.n_pa, PIXEL_PA_MIN_REGS), window) << t;
+      /* the `l` form: from the prologue's base, through a packed offset register, the two
+       * the window's top temporaries (not pa past the inputs: sgx2-spilling.md, "Eighth
+       * round") */
+      std::string base = "r" + std::to_string(out.n_temps - SPILL_PAIR_REGS);
+      std::string offset = "r" + std::to_string(out.n_temps - SPILL_PAIR_REGS + 1);
+      EXPECT_NE(t.find("st.l.d " + base + ", " + offset + ", "), std::string::npos) << t;
+      EXPECT_NE(t.find("ld.l.d r"), std::string::npos) << t;
+      EXPECT_NE(t.find("shl " + base + ", g"), std::string::npos) << t;
+      EXPECT_GE(out.spill_slot_bytes, SPILL_SLOT_MIN_BYTES);
+      EXPECT_EQ(out.spill_slot_bytes & (out.spill_slot_bytes - 1), 0u);
+      EXPECT_EQ(fence_errors(t), "") << t;
+   }
+};
+
+/* the late order (s2_schedule_late) and dead pa: thirty values' pressure fits the window with
+ * nothing spilled, in fewer words (125 against 215 spilled) */
+TEST_F(sgx2_spill_test, the_late_order_fits_thirty_unspilled)
+{
+   late_order = true;
+   extra_opts.spill = true;
+   extra_opts.pixel_window_regs = PIXEL_WINDOW_REGS;
+   pressure(30 / SPILL_REGS_PER_VALUE);
+   ASSERT_TRUE(compile()) << out.log;
+   EXPECT_EQ(out.spill_dwords, 0u);
+   EXPECT_LE(out.n_temps + std::max(out.n_pa, PIXEL_PA_MIN_REGS), PIXEL_WINDOW_REGS);
+}
+
+/* 30, 40 and 60 temporaries of pressure fit the window once pairs are spilled */
+TEST_F(sgx2_spill_test, thirty_temporaries)
+{
+   expect_spilled_within_window(30 / SPILL_REGS_PER_VALUE);
+}
+
+TEST_F(sgx2_spill_test, forty_temporaries)
+{
+   expect_spilled_within_window(40 / SPILL_REGS_PER_VALUE);
+}
+
+TEST_F(sgx2_spill_test, sixty_temporaries)
+{
+   expect_spilled_within_window(60 / SPILL_REGS_PER_VALUE);
+}
+
+/*
+ * One vec4 varying: one DOUTI, its four pa. The spill pair is not pa4-pa5 past them (a
+ * task like that hung the GPU on its first job): the pa stay the inputs', and the pair
+ * is the window's top two temporaries.
+ */
+TEST_F(sgx2_spill_test, one_douti_keeps_the_pair_out_of_pa)
+{
+   expect_spilled_within_window(40 / SPILL_REGS_PER_VALUE);
+   std::string t = text();
+   EXPECT_EQ(out.n_pa, PRESSURE_VARYING_PA_REGS) << t;
+   for (unsigned k = PRESSURE_VARYING_PA_REGS; k < PRESSURE_VARYING_PA_REGS + SPILL_PAIR_REGS; k++) {
+      std::string pa = "pa" + std::to_string(k);
+      for (size_t at = 0; (at = t.find(pa, at)) != std::string::npos; at += pa.size())
+         EXPECT_TRUE(at + pa.size() < t.size() && isdigit((unsigned char)t[at + pa.size()])) << pa << " named:\n" << t;
+   }
+}
+
+/*
+ * spill_pad_one_set (the driver's SGX_SPILL_PAD_ONE_SET, off by default now that the window's
+ * pixel control bits ran it with one DOUTI): one iterated set gets a second iteration, a pair
+ * the program never reads. The window's registers stay within 28.
+ */
+TEST_F(sgx2_spill_test, one_set_gets_a_second_iteration)
+{
+   extra_opts.spill_pad_one_set = true;
+   expect_spilled_within_window(40 / SPILL_REGS_PER_VALUE);
+   std::string t = text();
+   ASSERT_EQ(out.n_iters, PADDED_ITERATIONS) << t;
+   EXPECT_EQ(out.n_pa, PRESSURE_VARYING_PA_REGS + SPILL_PAD_SET_REGS) << t;
+   EXPECT_EQ(out.iters[1].set, out.iters[0].set);
+   EXPECT_EQ(out.iters[1].pa, PRESSURE_VARYING_PA_REGS);
+   EXPECT_EQ(out.iters[1].regs, SPILL_PAD_SET_REGS);
+}
+
+/* without the option, the same shader is over a window of 28: spilling is what makes it fit */
+TEST_F(sgx2_spill_test, without_spilling_it_does_not_fit)
+{
+   extra_opts.pixel_window_regs = PIXEL_WINDOW_REGS;
+   unsigned need = need_without_spill(40 / SPILL_REGS_PER_VALUE);
+   if (need) {
+      EXPECT_GT(need + std::max(out.n_pa, PIXEL_PA_MIN_REGS), PIXEL_WINDOW_REGS);
+   }
+}
+
+/* at the default window (96) 40 and 60 temporaries of pressure fit unspilled, past 28 */
+TEST_F(sgx2_spill_test, the_default_window_takes_sixty_unspilled)
+{
+   extra_opts.spill = true;
+   pressure(60 / SPILL_REGS_PER_VALUE);
+   ASSERT_TRUE(compile()) << out.log;
+   EXPECT_EQ(out.spill_dwords, 0u) << text();
+   EXPECT_GT(out.n_temps + std::max(out.n_pa, PIXEL_PA_MIN_REGS), PIXEL_WINDOW_REGS);
+   EXPECT_LE(out.n_temps + std::max(out.n_pa, PIXEL_PA_MIN_REGS), PIXEL_WINDOW_DEFAULT_REGS);
+}
+
+/* spilling starts only past the default window: 120 temporaries of pressure spill into 96 */
+TEST_F(sgx2_spill_test, past_the_default_window_it_spills)
+{
+   expect_spilled_within_window(120 / SPILL_REGS_PER_VALUE, PIXEL_WINDOW_DEFAULT_REGS);
+}
+
+/* spilling off, a program past the default window is refused */
+TEST_F(sgx2_spill_test, past_the_default_window_unspilled_is_refused)
+{
+   EXPECT_EQ(need_without_spill(120 / SPILL_REGS_PER_VALUE), 0u);
+}
+
+/* a program that fits is not changed by the option: the same words */
+TEST_F(sgx2_spill_test, a_fitting_program_keeps_its_words)
+{
+   pressure(2);
+   ASSERT_TRUE(compile()) << out.log;
+   std::vector<uint64_t> before(out.code, out.code + out.n_code);
+   sgx_shader_free(&out);
+   compiled = false;
+   ralloc_free(b.shader);
+   b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, sgx_nir_options(), "test");
+   extra_opts.spill = true;
+   pressure(2);
+   ASSERT_TRUE(compile()) << out.log;
+   EXPECT_EQ(std::vector<uint64_t>(out.code, out.code + out.n_code), before);
+   EXPECT_EQ(out.spill_dwords, 0u);
 }
 
 /*

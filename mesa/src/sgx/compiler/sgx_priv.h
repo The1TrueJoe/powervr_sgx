@@ -334,6 +334,9 @@ bool sgx2_any_discard(struct nir_function_impl *impl);
  * (s2_cost); debug2: SGX_COMPILER_DEBUG2's flags */
 bool sgx2_past_fast_window(const struct sgx_shader *a);
 bool sgx2_better(uint64_t debug2, const struct sgx_shader *a, const struct sgx_shader *b);
+/* the USSE2 backend's liveness checks on hand-built programs (sgx2_compile_test):
+ * the number that failed, the first one's description in msg */
+unsigned sgx2_liveness_selftest(char *msg, size_t n);
 /* pds_sample_merge (sgx2_compile.c): the read the PDS samples beside the other iterations, or
  * NULL; m gets the coordinate's iteration, each other iteration's pa and their registers */
 struct sgx2_pds_merge {

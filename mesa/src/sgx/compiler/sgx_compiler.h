@@ -79,7 +79,7 @@ struct sgx_layout {
 #define SGX_DEP_SA_MAX    16u /* state words in sa: four a read, up to four reads */
 /* the values an SGX544 pixel secondary writes to sa, all kinds together (its DOUTA rows,
  * SGX544_SECONDARY_SA_MAX): dependent-read words, the program's own (sgx_shader.sec_sa), a
- * discard's two kill words */
+ * discard's two kill words and a spill base */
 #define SGX_SEC_SA_MAX    16u
 /* the words of a program that hold a texture's address (sgx_shader.tex_base), the most listed */
 #define SGX_TEX_BASES_MAX 64u
@@ -90,6 +90,8 @@ struct sgx_tex_base {
 /* a hoisted uniform expression (sgx_shader.hoist): its nodes, and each node's sources */
 #define SGX_HOIST_NODES_MAX 64u
 #define SGX_HOIST_SRCS_MAX  3u
+#define SGX_SPILL_KEY_PARTS_MAX 4u /* special registers a spill slot key is built from */
+#define SGX_SPILL_FORM_BYTES    256u /* sgx_shader.spill_form: the spill form as text */
 
 /* what a USSE2 compile that failed was made again without (sgx_compile, sgx_shader.fallback) */
 enum sgx_fallback {
@@ -277,8 +279,28 @@ struct sgx_compile_options {
     * the program's words, only its literals (the driver's value signatures leave equality out
     * for these). NULL: equal bits are shared */
    const uint8_t *uniform_distinct;
+   /* USSE2: a program past its task's register window spills pairs to per-instance
+    * scratch memory instead of failing (docs/porting/sgx2-spilling.md). The driver
+    * must then load sgx_shader.spill_sa with the scratch base; until it does,
+    * leave this off */
+   bool spill;
+   /* USSE2 spilling is the stock `l` form: `l` words whose offset register holds
+    * (S << 16) | byte offset, from a base its prologue moves by region, 64 x S x
+    * (4 x g45 + g17); the scratch is 512 x S bytes (spill_slot_bytes = S). A fragment
+    * program only; a vertex program that spills uses the shared form (one slot).
+    * Debug only (SGX_SPILL_MODE=a): n_spill_key > 0 gives the `a`-mode form instead, the
+    * instance key (g<spill_key_g[k]> << spill_key_shift[k]) ORed over the parts, each base
+    * the scratch base OR key x the slot bytes (7/18 on the tablet) */
+   uint8_t spill_key_g[SGX_SPILL_KEY_PARTS_MAX];
+   uint8_t spill_key_shift[SGX_SPILL_KEY_PARTS_MAX];
+   unsigned n_spill_key;
+   /* a spilling fragment program that iterates one set gets a second iteration, a pair the
+    * program never reads: with one DOUTI a spilling task hung the GPU, with two it ran
+    * (sgx2-spilling.md, "Tenth round"); the window's own pixel control bits ran it with one
+    * (the SGX_FS_PCTL_OR runs), so the driver leaves it off unless SGX_SPILL_PAD_ONE_SET=1 */
+   bool spill_pad_one_set;
    /* USSE2: the pixel task's register window, its temporaries and pa registers (0: the
-    * window field's 96, the stock's limit): a program past it fails to compile. The
+    * window field's 96, the stock's limit). A fragment program spills only past it. The
     * driver sets it from SGX_FS_WINDOW_MAX (e.g. 28, the window before b30-31 were known) */
    unsigned pixel_window_regs;
    /* USSE2: sa read straight from bank 3 of the pair classes, with the literals kept in sa: the
@@ -312,6 +334,12 @@ struct sgx_compile_options {
     * the secondary's sa values, which the driver works out once a draw from the uniform values
     * (sgx_shader.hoist, sgx_hoist_eval). SGX_COMPILER_DEBUG=nohoist: off */
    bool hoist_uniforms;
+   /* debug A/B knobs for a spilling fragment program (0: off). spill_min_pa: its pa padded
+    * to at least this many with a dummy iteration of its last set (a second DOUTI);
+    * spill_max_temps: it spills until its temporaries, the spill pair included, are at
+    * most this many (sgx2-spilling.md, "Ninth round") */
+   unsigned spill_min_pa;
+   unsigned spill_max_temps;
    const uint32_t *uniform_values;
    unsigned uniform_dwords;
    /* a USSE2 fragment program's dependent texture reads (a sample at a computed coordinate):
@@ -780,6 +808,15 @@ struct sgx_shader {
    /* USSE2: the class 0x01 words that write four lanes of an internal register (s2_cost) */
    unsigned n_four_lane_words;
    unsigned n_pa; /* PA registers: inputs and color */
+   /* with sgx_compile_options.spill, a program that spilled: the dwords of scratch
+    * one instance uses (0: none), and the absolute sa register the driver loads
+    * with the scratch base the program's `l` loads and stores address */
+   unsigned spill_dwords;
+   unsigned spill_sa;
+   /* and with a key (n_spill_key), the bytes each key's slot takes (a power of two) */
+   unsigned spill_slot_bytes;
+   /* the spill form, in words, and its first spill word's disassembly (SGX_DEBUG=draw) */
+   char spill_form[SGX_SPILL_FORM_BYTES];
    /* USSE2: the optional pass the program was made again without, its first compile having
     * failed (sgx_compile) */
    enum sgx_fallback fallback;
