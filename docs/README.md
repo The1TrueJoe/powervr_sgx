@@ -9,11 +9,12 @@ The project site renders these same files: https://telaak.dev/powervr_sgx/docs/
 | Document | Covers |
 |---|---|
 | [INSTALL.md](INSTALL.md) | Installing the packages on Debian 13: the apt repository, Cedarview and CE5300 steps, and removing it all again |
+| [CHIPS.md](CHIPS.md) | Which chip do I have? Every chip with an SGX that we know, its PCI ID or device tree name, and the detection tool |
 | [TESTING-CEDARVIEW.md](TESTING-CEDARVIEW.md) | The test USB stick for Cedarview computers: nothing to install, one results file to send |
 | [PERF.md](PERF.md) | The performance suite, the new stack against the old, and every result so far |
 | [PIGLIT.md](PIGLIT.md) | Building and running piglit for desktop GL, and what setting it up taught us |
 | [MAIN-MERGE.md](MAIN-MERGE.md) | The checklist for merging the open stack into `main`, with the known issues |
-| [CORES.md](CORES.md) | The four cores: where each stands, what its tier means, and the rules for changes to shared code |
+| [CORES.md](CORES.md) | The cores: where each stands (generated from [data/cores.json](data/cores.json)), what its tier means, and the rules for changes to shared code |
 
 ## The hardware
 
@@ -47,6 +48,7 @@ The project site renders these same files: https://telaak.dev/powervr_sgx/docs/
 | [UKERNEL-TOOLING.md](UKERNEL-TOOLING.md) | Microkernel tooling for the whole SGX family: core configs and the assembler |
 | [UKFW-FEATURES-MIGRATION.md](UKFW-FEATURES-MIGRATION.md) | Moving the shipped microkernel to per-job completion interrupts |
 | [COMPILER-GL3.md](COMPILER-GL3.md) | What the shader compiler needs past GLES 2.0, feature by feature |
+| [MESA-LAYOUT.md](MESA-LAYOUT.md) | Where the Mesa driver's code lives per core and per instruction set, how a new core plugs in, and the steps to get there |
 | [MSVDX-USERSPACE.md](MSVDX-USERSPACE.md) | The Cedarview MSVDX host and how decoded video reaches the screen |
 
 ## Upstream and releases

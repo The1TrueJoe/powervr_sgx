@@ -5,6 +5,7 @@ A release is a tag. Pushing a tag `v<version>` (for example `v0.1.0`) runs
 - the Cedarview kernel package in its release flavor, which has no test-kit patches,
   for amd64 and i386 (`powervr-sgx-deb.yml`);
 - `mesa-sgx` for amd64 and i386, and `sgx545-firmware` (`mesa-debian.yml`);
+- `powervr-sgx-dkms`, the driver's source for DKMS on other kernels (`powervr-sgx-dkms.yml`);
 - `SHA256SUMS` over all of them.
 
 It then attaches them to a **draft pre-release**, with `docs/releases/<tag>.md` as its notes
@@ -12,7 +13,7 @@ when that file exists (generic notes otherwise). Nothing is public until a perso
 publishes the draft on GitHub. Publishing runs `.github/workflows/apt-repo.yml`, which
 rebuilds the signed apt repository on GitHub Pages from every published release.
 
-Between releases, `.github/workflows/nightly.yml` builds the same seven packages from
+Between releases, `.github/workflows/nightly.yml` builds the same eight packages from
 `dev` once a day when `dev` has moved, as `<release>+git<date>.<time>.<commit>`, and runs
 `apt-repo` again, which serves the newest of them as the `trixie-nightly` suite. Its
 schedule runs on `main` and only dispatches the build on `dev`, so the workflow file has
@@ -25,6 +26,7 @@ The packages take their versions from the tag:
 | `linux-image-7.3.3-sgx`, `linux-headers-7.3.3-sgx` (amd64, i386) | `7.3.3-sgx0.1.0` |
 | `mesa-sgx` | `<Mesa version>+sgx0.1.0` |
 | `sgx545-firmware` | `0.1.0` |
+| `powervr-sgx-dkms` | `0.1.0` (its DKMS module version has `.` for `~`: `powervr_sgx/0.2.0.rc1`) |
 
 A CI build that isn't a release numbers its packages `0~git<date>.<commit>` (the
 kernel `7.3.3-sgx0~git…`, Mesa `<Mesa version>+sgx0~git…`), which sorts below every
@@ -88,7 +90,8 @@ and the package inside still says `0.2.0~rc1`.
    ```
 
    The workflow writes short generic notes. Replace them with the release's own notes
-   (what changed, what was tested, the known issues), then publish it.
+   (what changed, what was tested, the known issues), then publish it. Name contributors by
+   their GitHub login with an `@` (`@andrewd207`), so the release links and credits them.
 4. Publishing starts `apt-repo`. When it finishes, the repository is live, and
    `sudo apt update` on a machine set up as in `docs/INSTALL.md` sees the new versions.
    Check that the served index has them:

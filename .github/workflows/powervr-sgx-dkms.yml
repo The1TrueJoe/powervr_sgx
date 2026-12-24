@@ -1,13 +1,32 @@
 # SPDX-License-Identifier: MIT
 # Copyright © 2026 Joseph Telaak
 #
-# The DKMS package against a stock distribution kernel, as a tester installs
-# it: Arch Linux's own linux-headers and dkms (which passes KERNELRELEASE on
-# make's command line), plain and with --cedarview.
+# The powervr-sgx-dkms package (drm/dkms/mkdeb.sh), installed with apt as a user
+# does, so DKMS builds it through the package's own postinst:
+#
+#   debian    Debian 13: amd64 and armhf (emulated) on trixie-backports' kernel,
+#             which DKMS builds for (armhf with the device tree binding); amd64 on
+#             trixie's own 6.12, which dkms.conf turns away without failing the
+#             install. Debian 13 has no i386 kernel: release.yml builds i386
+#             against the release kernel's headers.
+#   arch      Arch Linux's own linux-headers and dkms (which passes KERNELRELEASE
+#             on make's command line), plain and with --cedarview.
+#
+# release.yml and nightly.yml call it for the release's package.
 name: powervr-sgx-dkms
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_version:
+        description: the package version (0.4.0); empty for a git snapshot
+        type: string
+        default: ''
+    outputs:
+      artifact:
+        description: the name of the artifact holding the package
+        value: powervr-sgx-dkms-deb
   push:
     branches: [dev, 'wip/**']
     paths:
@@ -16,13 +35,77 @@ on:
       - drm/ci/compat*
       - drm/gma500/0001-*
       - docs/uapi/**
+      - tools/release/dkms-test.sh
+      - .github/workflows/powervr-sgx-dkms.yml
+  pull_request:
+    paths:
+      - drm/dkms/**
+      - drm/powervr_sgx/**
+      - drm/ci/compat*
+      - drm/gma500/0001-*
+      - docs/uapi/**
+      - tools/release/dkms-test.sh
       - .github/workflows/powervr-sgx-dkms.yml
 
+permissions:
+  contents: read
+
 concurrency:
-  group: powervr-sgx-dkms-${{ github.ref }}
-  cancel-in-progress: true
+  group: powervr-sgx-dkms-${{ github.ref }}-${{ inputs.release_version }}
+  cancel-in-progress: ${{ !inputs.release_version }}
 
 jobs:
+  deb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: The package
+        env:
+          RELEASE: ${{ inputs.release_version }}
+        run: |
+          set -eux
+          v=$(git rev-parse --short HEAD)
+          d=$(git log -1 --format=%cd --date=format:%Y%m%d)
+          # as mesa-debian.yml: a snapshot sorts below every release
+          ver=${RELEASE:-0~git$d.$v}
+          sh drm/dkms/mkdeb.sh "$ver" .
+          dpkg-deb -I powervr-sgx-dkms_*_all.deb
+          dpkg-deb -c powervr-sgx-dkms_*_all.deb | grep -E 'dkms.conf|Makefile$'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: powervr-sgx-dkms-deb
+          path: '*.deb'
+          retention-days: 30
+
+  debian:
+    needs: deb
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, platform: linux/amd64, kernel: backports, flavor: amd64 }
+          - { arch: amd64, platform: linux/amd64, kernel: stock, flavor: amd64 }
+          - { arch: armhf, platform: linux/arm/v7, kernel: backports, flavor: armmp }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+        if: matrix.arch != 'amd64'
+      - uses: actions/download-artifact@v4
+        with:
+          name: powervr-sgx-dkms-deb
+          path: debs
+      - name: apt install powervr-sgx-dkms (${{ matrix.arch }}, ${{ matrix.kernel }} kernel)
+        env:
+          KERNEL: ${{ matrix.kernel }}
+          FLAVOR: ${{ matrix.flavor }}
+        run: |
+          set -eux
+          docker run --rm --platform ${{ matrix.platform }} -v "$PWD:/w" -w /w -e KERNEL -e FLAVOR debian:trixie \
+            sh tools/release/dkms-test.sh debs "$KERNEL" "$FLAVOR"
+
   arch:
     runs-on: ubuntu-24.04
     timeout-minutes: 45

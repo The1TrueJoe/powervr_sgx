@@ -1,12 +1,13 @@
 ---
 // SPDX-License-Identifier: MIT
-// Read from README.md's "What works" and "Games" tables, so the two never disagree.
+// The cores come from docs/data/cores.json (as docs/CORES.md does), the games from
+// README.md's "Games" table, so none of them disagree.
 import Base from '../layouts/Base.astro';
 import PageHead from '../components/PageHead.astro';
 import Mark from '../components/Mark.astro';
-import { GITHUB, gamesTable, gpuTable, inlineMd, plainMd, withBase, type Level } from '../lib/repo';
+import { GITHUB, coresTable, gamesTable, inlineMd, withBase, type Level } from '../lib/repo';
 
-const gpus = gpuTable();
+const gpus = coresTable();
 const games = gamesTable();
 const features: { what: string; level: Level; state: string; note: string }[] = [
 	{ what: 'OpenGL 2.1 (GLSL 1.20)', level: 4, state: 'supported', note: 'Desktop GL through GLX and EGL, in 64-bit and 32-bit programs.' },
@@ -49,10 +50,10 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 						{
 							gpus.map((g) => (
 								<tr>
-									<td class="key mono">{plainMd(g.gpu)}</td>
-									<td set:html={inlineMd(g.hardware)} />
-									<td><Mark level={g.level} /></td>
-									<td set:html={inlineMd(cap(g.note || ''))} />
+									<td class="key mono">{g.core}</td>
+									<td set:html={inlineMd(g.platforms, 'docs/CORES.md')} />
+									<td><Mark level={g.level} label={g.tier} /></td>
+									<td set:html={inlineMd(cap(g.note || ''), 'docs/CORES.md')} />
 								</tr>
 							))
 						}
