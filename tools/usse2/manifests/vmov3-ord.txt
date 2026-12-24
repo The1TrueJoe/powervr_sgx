@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# two varying writes, order swapped: 0=z then y, 1=y then z; word 0
+ord=0 o0z_o1y.txt 0
+ord=1 o1y_o0z.txt 0

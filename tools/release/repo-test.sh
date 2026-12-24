@@ -15,7 +15,7 @@
 # amd64 at all), instead:
 #   upgrade   when the previous release has an i386 kernel: it installed, then `apt upgrade`
 #   fresh     the docs/INSTALL.md install: kernel, firmware, mesa-sgx, then
-#             mesa/debian/check.sh: ours ahead of Debian's Mesa
+#             mesa/debian/check.sh: ours beside Debian's Mesa, which serves without the GPU
 #   breaks    a kernel older than the new Mesa's Breaks bound moves with mesa-sgx
 #
 #   tools/release/repo-test.sh SITE OLD_DIR [i386]

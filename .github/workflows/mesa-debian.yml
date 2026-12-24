@@ -1,6 +1,6 @@
 # Mesa with the sgx driver for Debian 13 (trixie) users: built natively in a
-# trixie container (mesa/build.sh debian) for /opt/sgx, packed with the two files
-# that put it ahead of Debian's Mesa (mesa/debian/package.sh, etc.<arch>), for
+# trixie container (mesa/build.sh debian) for /opt/sgx, packed as the "sgx" glvnd
+# vendor beside Debian's Mesa (mesa/debian/package.sh), for
 # amd64 and for i386 (32-bit games; Multi-Arch: same, installed beside amd64's,
 # or alone on an i386 system).
 # docs/INSTALL.md.
@@ -25,7 +25,7 @@ on:
         description: the name of the artifact holding the packages
         value: mesa-sgx-trixie
   push:
-    branches: [dev, main]
+    branches: [dev, main, release/v0.3]
     paths:
       - mesa/**
       - drm/powervr_sgx/include/uapi/**
@@ -37,7 +37,7 @@ on:
       - .github/workflows/mesa-debian.yml
   # pull requests run it themselves (no test branches)
   pull_request:
-    branches: [dev, main]
+    branches: [dev, main, release/v0.3]
     paths:
       - mesa/**
       - drm/powervr_sgx/include/uapi/**
@@ -126,7 +126,9 @@ jobs:
           ninja -C build/mesa/debian/check src/sgx/isa/tests/sgx_isa_test \
             src/sgx/pds/tests/sgx_pds_test src/sgx/csbgen/tests/sgx_csb_test \
             src/sgx/compiler/sgx_compiler_test src/sgx/isa/sgx-asm src/sgx/isa/sgx-disasm \
-            src/gallium/drivers/sgx/sgx_cube_atlas src/gallium/drivers/sgx/sgx_tex_encode
+            src/sgx/isa/tests/sgx2_isa_test src/sgx/isa/sgx2-asm src/sgx/isa/sgx2-disasm \
+            src/gallium/drivers/sgx/sgx_cube_atlas src/gallium/drivers/sgx/sgx_tex_encode \
+            src/gallium/drivers/sgx/sgx_scanout_test
           LC_ALL=C.UTF-8 meson test -C build/mesa/debian/check --suite sgx --no-rebuild --print-errorlogs
           # the texture layout rules' native test (mesa/tests/sgx_depth_cube_layout.c), no GPU
           M="$PWD/build/mesa/mesa-$MESA_VERSION"
@@ -172,7 +174,7 @@ jobs:
           # A release's Mesa and firmware break the release kernels before their uAPI
           # (mesa/debian/BREAKS), so apt moves the kernel with them
           brk=; [ -z "$RELEASE" ] || brk=$(cat mesa/debian/BREAKS)
-          # mesa-sgx: /opt/sgx and the two files that put it ahead of Debian's Mesa
+          # mesa-sgx: /opt/sgx and what selects it beside Debian's Mesa
           MESA_SGX_BREAKS="$brk" sh mesa/debian/package.sh build/mesa/debian/install amd64 "$mver"
 
           # sgx545-firmware: the open microkernel
@@ -269,7 +271,7 @@ jobs:
         run: |
           set -eux
           SGX_MESA_BUILD=$PWD/build/mesa SGX_MESA_LIBDIR=lib/i386-linux-gnu SGX_NINJA_ARGS="-k 0" \
-          SGX_MESA_MESON_ARGS="--cross-file=$PWD/cross-i386.txt -Dwerror=true -Dbuild-tests=true -Dc_args=-Wno-error=stringop-overflow -Dcpp_args=-Wno-error=deprecated-declarations -Dc_link_args=-Wl,--no-warn-rwx-segments -Dcpp_link_args=-Wl,--no-warn-rwx-segments" \
+          SGX_MESA_MESON_ARGS="--cross-file=$PWD/cross-i386.txt -Dwerror=true -Dbuild-tests=true -Dc_args=-Wno-error=stringop-overflow -Dcpp_args=-Wno-error=deprecated-declarations -Dc_link_args=-Wl,--no-warn-rwx-segments,-rpath,/opt/sgx/lib/i386-linux-gnu -Dcpp_link_args=-Wl,--no-warn-rwx-segments,-rpath,/opt/sgx/lib/i386-linux-gnu" \
             sh mesa/build.sh debian 2>&1 | tee build-i386.log
           file -L build/mesa/debian/install/opt/sgx/lib/i386-linux-gnu/libgallium-*.so | grep 'ELF 32-bit'
 
@@ -328,7 +330,7 @@ jobs:
             export DEBIAN_FRONTEND=noninteractive
             [ -z "$(dpkg --print-foreign-architectures)" ]
             apt-get update -qq
-            apt-get install -y --no-install-recommends libgbm1 libegl-mesa0 libglx-mesa0 mesa-utils ./debs/mesa-sgx_*_i386.deb
+            apt-get install -y --no-install-recommends libgbm1 libegl-mesa0 libglx-mesa0 libgl1-mesa-dri mesa-utils ./debs/mesa-sgx_*_i386.deb
             dpkg -l "mesa-sgx*" | grep "^ii.*i386"
             sh mesa/debian/check.sh i386'
 
@@ -493,6 +495,7 @@ jobs:
     runs-on: ubuntu-24.04
     container: debian:trixie
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: mesa-sgx-amd64
@@ -506,15 +509,14 @@ jobs:
           ls -l
           dpkg --add-architecture i386
           apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ./mesa-sgx_*_amd64.deb ./mesa-sgx_*_i386.deb
+          # with their Recommends: Debian's Mesa, the fallback without the GPU
+          DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            ./mesa-sgx_*_amd64.deb ./mesa-sgx_*_i386.deb mesa-utils
           dpkg -l 'mesa-sgx*' | grep '^ii'
           [ "$(dpkg -l 'mesa-sgx*' | grep -c '^ii')" = 2 ]
-          # each architecture's driver, and ld.so finding ours ahead of the system's
-          test -e /opt/sgx/lib/dri/gma500_dri.so
-          test -e /opt/sgx/lib/i386-linux-gnu/dri/gma500_dri.so
-          ldconfig -p | grep 'libEGL_mesa.so.0 (libc6,x86-64) => /opt/sgx/lib/libEGL_mesa'
-          ldconfig -p | grep 'libEGL_mesa.so.0 (libc6) => /opt/sgx/lib/i386-linux-gnu/libEGL_mesa'
+          # each beside Debian's Mesa, shadowing none of it; EGL falls back to llvmpipe
+          sh mesa/debian/check.sh amd64
+          sh mesa/debian/check.sh i386
           # removing one leaves the other whole, the shared /opt/sgx/share too
           find /opt/sgx/share -type f | sort > share.txt
           [ -s share.txt ]

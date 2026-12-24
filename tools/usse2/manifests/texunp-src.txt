@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# The U8 texel as a source operand of the fma that follows the dependent read,
+# one word at index 3 of a 6-word frame (the coordinate fma, the smp, wdf, this
+# fma, the pack's source move, the pack). At this point the compiler has the
+# texel in f32 already: the fma word's format fields say f32 whatever the other
+# source is. Label = the other source: 1 varying, 2 uniform, 3 texel (no other
+# source), 4 varying, added rather than multiplied, 5 uniform, added.
+src=1  texunp/omf/m0.txt 0x3
+src=2  texunp/omf/m1.txt 0x3
+src=3  texunp/omf/m0.txt 0x3
+src=4  texunp/omf/m3.txt 0x3
+src=5  texunp/omf/m4.txt 0x3

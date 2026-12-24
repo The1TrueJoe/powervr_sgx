@@ -165,7 +165,7 @@ Formats wider than 32 bits, and more than one draw buffer, need either:
 | GLSL 1.30 | integer ALU, bitwise, int↔float conversion exist | gl3-compiler's work | ISA.md "What a backend would use beyond GLSL ES 1.0" (encoder; hardware for the bitwise ops, hwt_p7) | medium (compiler) |
 | 8 draw buffers (MRT), `EXT_draw_buffers2` | unknown how; **listed** (ICD: 8) | H1; fallback a 3D pass per target. Mesa accepts 4. `EXT_draw_buffers2` (per-target blend and mask) is free once MRT works: blend and mask are shader code per output | see "The pixel path" | medium |
 | float textures, RGBA32F / RGBA16F / R32F … (`ARB_texture_float`) | one F32 one-channel sampler format, 0x12, unfiltered | done (`SGX_DEBUG=glsl130`): RG32F / RGBA32F are F32 planes as RGBA32UI; R16F / RG16F / RGBA16F, R11G11B10F, RGB9E5 and RGB10_A2 converted to F32 planes on upload (`sgx_tex_f32_conv`), back on readback; LINEAR at one level by four taps in the shader (`lower_srgb_filter`, `OES_texture_half_float_linear`). A 2D one of power-of-two levels is a twiddled chain of planes sampled through 0x0c, NEAREST, so its levels are sampled (`sgx_tex_word_chain`, "Status"), and a cube one is six faces of such chains a plane (#187, TEX.md §8); others are strided F32, one level: a mipmapped NPOT one samples its base level | `mesa/tests/sgx_es3fmt.c` on Clover Trail; TEX.md §15 (0x12 unfiltered) | done (glsl130), mips open |
-| float render targets (`ARB_color_buffer_float`) | unknown PBE codes | 32-bit formats by shader packing (above); wider ones need H1. Clamping control is shader work. Done (glsl130, `EXT_color_buffer_float`): R32F and R16F a word, RG16F / RG32F / RGBA16F / RGBA32F F32 planes a pass a plane, as R11G11B10F; the 16F ones and R11G11B10F blended in the program, the plane's channel with the tile's word (`blend_plane`), the 32F ones not (no `EXT_float_blend`); R11G11B10F's negatives stored 0. RGB10_A2 as F32 planes too, blended in the program, clamped to [0, 1] before and after the blend and rounded to its 10- and 2-bit steps (`rt_unorm10`), so a later blend and readback see the stored value; an R, G or B plane's blend reads the destination alpha from the alpha plane at the pixel, as the previous draw stored it (`rt_dst_alpha`, `SGX_RT_ALPHA_UNIT`). Not multisampled (dEQP wants 4× of R16F, RG16F and R11G11B10F), not array or volume layers | STATE.md §4 PBE words (o0 raw); listed; dEQP-GLES3 `fbo`, `fragment_out` (2026-12-07) | done (glsl130) |
+| float render targets (`ARB_color_buffer_float`) | unknown PBE codes | 32-bit formats by shader packing (above); wider ones need H1. Clamping control is shader work. Done (glsl130, `EXT_color_buffer_float`): R32F and R16F a word, RG16F / RG32F / RGBA16F / RGBA32F F32 planes a pass a plane, as R11G11B10F; the 16F ones and R11G11B10F blended in the program, the plane's channel with the tile's word (`blend_plane`), the 32F ones not (no `EXT_float_blend`); R11G11B10F's negatives stored 0. RGB10_A2 as F32 planes too, blended in the program, clamped to [0, 1] before and after the blend and rounded to its 10- and 2-bit steps (`rt_unorm10`), so a later blend and readback see the stored value; an R, G or B plane's blend reads the destination alpha from the alpha plane at the pixel, as the previous draw stored it (`rt_dst_alpha`, `SGX_RT_ALPHA_UNIT`). Not multisampled (`EXT_color_buffer_float` wants 4× of R16F, RG16F and R11G11B10F, so it is off on ES by default: "ES float render targets" below), not array or volume layers | STATE.md §4 PBE words (o0 raw); listed; dEQP-GLES3 `fbo`, `fragment_out` (2026-12-07) | done (glsl130) |
 | half-float vertex attributes (`ARB_half_float_vertex`) | — | the driver gathers vertices on the CPU (`sgx_draw.c`) and converts | hardware, open driver (the gather) | high |
 | integer textures (`EXT_texture_integer`) | no integer sampler format known | 8-bit: sample the unorm format (0x0d, 0x1a, 0x1b) NEAREST and scale by 255 in the shader; 32-bit one-channel: 0x12 if it returns the stored bits unchanged (**H2**); wider, or as a general path: `texelFetch` through `ld` from the texel's address. Integer textures are never filtered, so NEAREST is all GL asks | TEX.md §1 (formats), §15 (0x12); ISA.md `ld` (capture); the ICD doesn't list the extension | medium |
 | integer render targets | — | ≤ 32 bits per pixel by shader packing; no blending, no dither | STATE.md §4 | high (≤ 32 bit) |
@@ -674,21 +674,48 @@ turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
   differ, at the same sizes.
 - [ ] Off by default for their cost, and so known failures in v0.3.0 (on,
   the rows they fix pass):
-  - `SGX_COMPILER_DEBUG=fsanyloops`: `fs-discard-exit-2` (class H); a
-    store, a load and a wait each trip of a fragment loop with no bound
-    (an unbounded `while` 4.00 → 6.00 ms a frame in sgx_divloop; the 78 of
-    3,481 dEQP-GLES3 loop, discard and function fragment programs it
-    touches are 3.3 times the words);
+  - `SGX_COMPILER_DEBUG=fsanyloops`: `fs-discard-exit-2` (class H). Every
+    fragment loop with no bound gets the quad vote, not only one whose exit
+    depends on a discard. Since #540 the vote skips its memory while the
+    deciding instance still runs the loop, but it still costs: an unbounded
+    `while` in `sgx_divloop b 3000 w`, 3.56 ms a frame with the plain
+    break, 4.73 with the vote (it was 6.00 before #540; a CE5300 board,
+    2026-12-23). The 78 of 3,481 dEQP-GLES3 loop, discard and function
+    fragment programs it touches are 3.3 times the words. The fast path
+    that would let it go on by default: the vote only on loops whose exit
+    depends on a discard, found at compile time, so other loops pay
+    nothing (not started);
   - `SGX_DEBUG=cubelod`: `tex-miplevel-selection` `texture() Cube` and
     `GL2:texture() Cube` (class A, one subtest each). A cube sample of a
-    varying is the PDS's, and the hardware takes its LOD from the face
-    coordinates of the quad's pixels, a level high in a quad across a face
-    edge. With the switch the program works the LOD out (`cube_lod`):
-    about 28 instructions where the PDS sampled alone, 857 → 116 fps on a
-    cube-only fill of nearest mipmapped cubes (#525). It touches desktop
-    GL's mipmapped cubes without seamless filtering, and ES's with both
-    filters NEAREST; ES's LINEAR cubes are seamless, their LOD the
-    program's already.
+    varying is the PDS's, and the hardware's cube LOD is coarse at large
+    derivatives. Measured on a CE5300 board against the exact LOD (the
+    derivative of the face coordinates), with 2 to 4 pixel rectangles on a
+    32 cube: about 1% of pixels miss at LOD 1 and 45% at LOD 4. The rate
+    is the same in quads that are fully covered and on one face as in
+    partly covered or face-crossing ones, so neither coverage nor seams
+    predict a miss, and no test cheaper than the program's own LOD does.
+    A face edge alone doesn't move it: with a quad's edge cutting any one
+    pixel, the hardware read the right level. The TPU's LOD is the quad's
+    own difference of d/|ma| (the projected direction): a program taking
+    that difference missed the same pixels as the hardware on every
+    one-face quad, at every LOD. It leaves out how the face coordinates
+    bend inside the quad, which grows with the angle a pixel spans.
+    piglit's small cubes at high levels are that regime. With the switch
+    the program works the LOD out (`cube_lod`): about 28 instructions
+    where the PDS sampled alone, 857 → 116 fps on a cube-only fill of
+    nearest mipmapped cubes (#525). It touches desktop GL's mipmapped
+    cubes without seamless filtering, and ES's with both filters NEAREST;
+    ES's LINEAR cubes are seamless, their LOD the program's already.
+    The program's LOD is exact (the face coordinates' derivative, each
+    pixel's own major axis) where the shader gives a bias or gradients
+    (#565). Where it doesn't (`cubelod`, MIN_LOD, seamless LINEAR) it is
+    the direction's derivative over |ma|, which reads a level low at
+    turning face edges and missed 19% of a 54,000-pixel cube probe's
+    pixels; dEQP's tolerance and piglit pass it. `SGX_DEBUG=cubelodexact`
+    makes those exact too: about 17 instructions more each (24 → 41 for a
+    `cubelod` sample, 175 → 182 for seamless LINEAR), 116 → 58.5 fps on
+    that fill with `cubelod`, 58.7 → 57.8 fps seamless (docs/PERF.md, "Cube
+    LOD"). It fixes no conformance row.
 
 ### GL 3.1's features
 
@@ -875,8 +902,10 @@ and 8 `textureSize`.
   reads at the base level for every LOD (it now gets the twiddled chain a
   2D one has)
 - [x] A 2DShadow `tex-miplevel-selection` (16): 15 pass since #438 (the
-  ZLS cause). Left: `textureProj` 2DShadow, 58199 of 58212 comparisons, at
-  base level 3 and max level 5
+  ZLS cause), `textureProj` 2DShadow since #572: the PDS never projects a
+  shadow sample, so a projected one was dependent and read the base level
+  at every LOD; it now takes `lower_dep_lod`'s LOD from the divided
+  coordinate's derivatives (the GL2 `textureProj` 2DShadow case too)
 - [x] A rectangle and cube shadow `tex-miplevel-selection` (12 on the GL 3.1
   list, and the GL2 and `*GradARB` rectangle ones): every compare came back
   0 at level 0. A render into a rectangle's or a cube face's depth stayed
@@ -998,8 +1027,9 @@ The fails by cause (the GL31 names; GL30's are the same):
 
 - Depth textures at mip levels 1 and 2 (24): `texture_repeat_mode`'s
   `depth24_stencil8` and `depth_component16` cases at levels 1 and 2, every
-  wrap mode. Level 0 and the color formats pass. The same pattern as the
-  ES 3.0 shadow rows at levels 1 and 2.
+  wrap mode. Level 0 and the color formats pass. A compare on a depth
+  texture's rows read the base level, and a level picked for a repeated or
+  mirrored axis came from the wrapped coordinate. Fixed by #551.
 - Transform feedback of vertex outputs (4): `transform_feedback`'s
   `capture_vertex_*` and `query_vertex_*`, with no message logged; the
   geometry, discard and draw cases pass.
@@ -1087,6 +1117,70 @@ fixed since 5f73fe31 are in this file at 3750fadd and at cb138197.
 2. `matrix.mul.dynamic.{lowp,mediump,highp}_mat3_mat4x3_vertex`: one of
    the three fails once and passes once in a run (5f73fe31 mediump,
    6be9103a lowp, c538f14e highp). All three are in the flakes list.
+
+### KHR-GLES3 known failure: unsized half-float textures
+
+glcts KHR-GLES3 (mustpass `gles3-khr-main`, 6,498 cases), first run, on dev
+15e03aa4 (a CE5300 board, 2026-12-23): 6,262 pass, 3 fail, 233 skip. Two of
+the three are a known failure:
+
+- `packed_pixels.varied_rectangle.rgb_format_rgb` and `.rgba_format_rgba`:
+  "FBO is complete but expected incomplete". The test makes a texture with
+  an unsized `GL_RGB` or `GL_RGBA` internal format and type
+  `GL_HALF_FLOAT_OES`, attaches it, and wants the framebuffer incomplete,
+  whatever extensions the context has. We expose `OES_texture_half_float`
+  and `EXT_color_buffer_half_float`, and the latter says (Dependencies on
+  OES_texture_half_float) that textures created with internal format and
+  format `RGBA` and type `HALF_FLOAT_OES` are renderable. Mesa's framebuffer
+  check (`gles_check_float_renderable` in `main/fbobject.c`) follows it, and
+  takes unsized `RGB` the same way as `RGB16F`, which the extension makes
+  color-renderable. Unsized float, `UNSIGNED_INT_2_10_10_10_REV` and
+  `UNSIGNED_INT_10F_11F_11F_REV` uploads are incomplete, as the test wants.
+  The `rgba` case can't pass without breaking the extension; the CTS has
+  not changed this check (VK-GL-CTS main, 2026-12).
+
+The third, `framebuffer_blit.multisampled_to_singlesampled_blit_color_config_test`,
+was a 4x `R11F_G11F_B10F` renderbuffer, which `EXT_color_buffer_float`
+requires; it is not supported now that the extension is off by default (below).
+
+### ES float render targets: `EXT_color_buffer_float` off by default
+
+`EXT_color_buffer_float` leaves out only `RGBA16F`, `R32F`, `RG32F` and
+`RGBA32F` from the rule that a renderbuffer format works with up to
+`MAX_SAMPLES` samples, so `R11F_G11F_B10F`, `RG16F` and `R16F` must work at
+4x. The driver stores float targets as words and F32 planes, which the PBE's
+4x resolve can't average, so it renders them with one sample only
+(`sgx_is_format_supported`). Mesa patch 0023 has st expose the extension only
+when those three formats are render targets at `MaxSamples`, so an ES context
+doesn't get it:
+
+- An ES 3.0 context no longer renders to `R32F`, `RG32F`, `RGBA32F` or
+  `R11F_G11F_B10F` (renderbuffer storage of them is `GL_INVALID_ENUM`, a
+  texture of them attached is an incomplete framebuffer). A WebGL2 page
+  that asks for `EXT_color_buffer_float` doesn't get it.
+- `RGBA16F`, `RG16F` and `R16F` stay renderable through
+  `EXT_color_buffer_half_float`, which promises no multisampling, so they
+  are still single-sample only.
+- Desktop GL is unchanged: GL 3.0 and 3.1 render every float format, as
+  before.
+- Mesa patches 0024 and 0025 keep dEQP-GLES3 passing without it: an `R32F`,
+  `RG32F` or `RGBA32F` texture attached is `GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT`,
+  not unsupported, and `glClearBufferfv` reports a bad buffer or draw
+  buffer before an incomplete framebuffer.
+
+To turn it on again for an application that wants float render targets
+without multisampling: `MESA_EXTENSION_OVERRIDE=+GL_EXT_color_buffer_float`,
+or in drirc, per executable:
+
+```xml
+<application name="..." executable="...">
+    <option name="mesa_extension_override" value="+GL_EXT_color_buffer_float" />
+</application>
+```
+
+With it on, 4x `R11F_G11F_B10F`, `RG16F` and `R16F` framebuffers are
+`GL_FRAMEBUFFER_UNSUPPORTED`, as before. Real 4x float targets (an
+unresolved surface and a resolve in a program at the blit): #585.
 
 ## Status
 

@@ -1,0 +1,121 @@
+# Pull request labels from the paths a change touches (workflows/labeler.yml).
+# A file named for a core, or for one of its platforms, gets that core's label;
+# a file every core runs gets "core: shared". Keep the per-core paths in step
+# with .github/CODEOWNERS and docs/CORES.md. The labeler reads this file from
+# the default branch (main).
+
+'core: sgx530':
+  - changed-files:
+      - any-glob-to-any-file:
+          - '**/*sgx530*'
+          - '**/*sgx530*/**'
+          - '**/*530.[ch]'
+          - 'tools/isa/hwt530*'
+          - '**/*omap3*'
+
+'core: sgx535':
+  - changed-files:
+      - any-glob-to-any-file:
+          - '**/*sgx535*'
+          - '**/*sgx535*/**'
+          - '**/*535.[ch]'
+          - '**/*ce4100*'
+
+'core: sgx544':
+  - changed-files:
+      - any-glob-to-any-file:
+          - '**/*sgx544*'
+          - '**/*sgx544*/**'
+          - '**/*544.[ch]'
+          - '**/*usse2*'
+          - '**/*usse2*/**'
+          - '**/sgx2_*'
+          - '**/sgx2.xml'
+          - '**/sgx2/**'
+
+'core: sgx545':
+  - changed-files:
+      - any-glob-to-any-file:
+          - '**/*sgx545*'
+          - '**/*sgx545*/**'
+          - '**/*545.[ch]'
+          - '**/*_545.*'
+          - '**/*ce53[01]0*'
+          - '**/*ce53[01]0*/**'
+          - '**/*{cedarview,CEDARVIEW}*'
+          - '**/*{cedarview,CEDARVIEW}*/**'
+          - '**/*{clovertrail,CLOVERTRAIL}*'
+          - '**/*{clovertrail,CLOVERTRAIL}*/**'
+          - 'drm/gma500/**'
+          - 'mesa/src/gallium/drivers/sgx/ci/sgx-*'
+
+# Code every core runs, minus the per-core files above.
+'core: shared':
+  - changed-files:
+      - all-globs-to-any-file:
+          - '{drm/powervr_sgx,drm/shmem,drm/tools,drm/tests,drm/dkms,docs/uapi,libdrm,mesa/src,mesa/patches,mesa/tests,ukernel,tools/isa,tools/gen,tools/usc,tools/ukernel,tools/pds,tools/tex}/**'
+          - '!**/*sgx5[0-9][0-9]*'
+          - '!**/*sgx5[0-9][0-9]*/**'
+          - '!**/*5[0-9][0-9].[ch]'
+          - '!**/*_5[0-9][0-9].*'
+          - '!**/*{omap3,ce4100,ce53[01]0,cedarview,clovertrail,usse2}*'
+          - '!**/*{omap3,ce4100,ce53[01]0,cedarview,clovertrail,usse2}*/**'
+          - '!**/sgx2_*'
+          - '!**/sgx2.xml'
+          - '!**/sgx2/**'
+          - '!tools/isa/hwt530*'
+          - '!mesa/src/gallium/drivers/sgx/ci/sgx-*'
+
+'area: kernel':
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'drm/**'
+          - 'docs/uapi/**'
+          - 'kernel/**'
+          - 'libpvr/**'
+
+'area: mesa':
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'mesa/**'
+          - 'libdrm/**'
+          - 'tools/usc/**'
+
+'area: microkernel':
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'ukernel/**'
+          - 'tools/ukernel/**'
+          - 'drm/tools/mkukfw.py'
+          - 'drm/tools/ukfw_features_pin.py'
+
+'area: video':
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'video/**'
+          - 'drm/msvdx/**'
+          - 'docs/MSVDX*'
+
+'area: docs':
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'docs/**'
+          - '*.md'
+          - '**/README.md'
+          - 'site/**'
+
+'area: ci':
+  - changed-files:
+      - any-glob-to-any-file:
+          - '.github/**'
+          - '**/ci/**'
+
+'area: packaging':
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'mesa/debian/**'
+          - 'drm/dkms/**'
+          - 'drm/ci/deb*'
+          - 'kit/**'
+          - 'tools/release/**'
+          - '.github/workflows/{release,nightly,apt-repo,apt-smoke,mesa-debian,powervr-sgx-deb,powervr-sgx-dkms,cedarview-kit,cedarview-live}.yml'

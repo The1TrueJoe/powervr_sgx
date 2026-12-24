@@ -43,6 +43,7 @@ export const GROUPS: { title: string; blurb: string; ids: string[] }[] = [
 		title: 'Porting',
 		blurb: 'Bringing up another SGX core or board.',
 		ids: [
+			'cores',
 			'porting',
 			'porting/first-output',
 			'porting/kernel',

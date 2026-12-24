@@ -145,15 +145,18 @@ sgxws_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgxws_mem mem,
     * texture heap is full. */
    switch (mem) {
    case SGXWS_MEM_RENDER_TARGET:
-      e = d->core->sample_texture_heap_only
-             ? sgxws_bo_alloc_heap(d, bo, SGX_HEAP_TEXTURE, SGXWS_ATTRIBS_COLOR,
-                                   size, align)
-             : -ENOMEM;
-      if (e) {
-         texture_heap_full();
+      /* a core that samples anywhere puts its targets in the general heap
+       * at once: the texture heap was not full, only not asked */
+      e = -ENOMEM;
+      if (d->core->sample_texture_heap_only) {
+         e = sgxws_bo_alloc_heap(d, bo, SGX_HEAP_TEXTURE, SGXWS_ATTRIBS_COLOR,
+                                 size, align);
+         if (e)
+            texture_heap_full();
+      }
+      if (e)
          e = sgxws_bo_alloc_heap(d, bo, SGX_HEAP_GENERAL, SGXWS_ATTRIBS_COLOR,
                                  size, align);
-      }
       if (!e)
          sgxws_bo_prepare_target(d, bo);
       return e;

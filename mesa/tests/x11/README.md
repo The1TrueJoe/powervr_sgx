@@ -21,7 +21,9 @@ gl4es and no shims in the clients. Logs: `docs/log/entries/2026-11-04-0250-*` an
      packages listed in the 0250 log entry, plus `xdotool` for the benchmark's clicks.
    - `X11_SYSROOT=<root> mesa/build.sh x86_64-x11`.
    - Put the build's `lib` and `share` in `<root>/opt/sgx`. Point
-     `share/glvnd/egl_vendor.d/50_mesa.json` at `/opt/sgx/lib/libEGL_mesa.so.0`.
+     `share/glvnd/egl_vendor.d/50_mesa.json` at `/opt/sgx/lib/libEGL_mesa.so.0`. (The
+     mesa-sgx package's `/opt/sgx`, vendor `sgx`, works too; `x11-up.sh` picks the vendor by
+     the `libGLX_*` there, and its `start` fails if glamor isn't on the SGX.)
    - Put a Zulu 8 x64 JRE in `<root>/opt/java/jre8-x64`; check its sha256 against Azul's
      metadata API.
 2. **Boot**: hold `~/Documents/GitHub/sgx545-work/locks/ce5310.lock`. RAM-boot a dev `powervr-sgx-ce5310-v1`

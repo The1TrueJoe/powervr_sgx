@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# Destination pair (l21-27) of a dependent 2D read. Two genuine members: 0
+# where the coordinate's multiply runs in place (its own destination, pair 0)
+# and 1 where the shader's result waits in pair 1 and the word writes there.
+# The run is a reading aid: two values, and the other members of the family
+# confound the pair number with the bank and with the coordinate.
+vpair=0 a/e_a.txt 0x1
+vpair=1 a/x4.txt 0x1

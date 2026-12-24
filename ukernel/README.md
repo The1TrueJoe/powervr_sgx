@@ -106,9 +106,9 @@ core.
 
 The manifest's `features` word, which the `.usse` header carries, declares the
 capabilities the loader must assume. Each core's default is its `FEATURES`
-(`cores/<core>.py`): 0x2 (`SECURE`) for the SGX545, 0x28 (`SINGLE_CONTEXT |
-SGX530_ZLS`) for the SGX530; `UK_FEATURES` overrides it. Every bit, and the
-rules a loader applies to them, are in
+(`cores/<core>.py`): 0x12 (`SECURE | VIS_RESULTS`) for the SGX545, 0x28
+(`SINGLE_CONTEXT | SGX530_ZLS`) for the SGX530; `UK_FEATURES` overrides it.
+Every bit, and the rules a loader applies to them, are in
 [docs/USSE-FORMAT.md](../docs/USSE-FORMAT.md#feature-bits). A loader keys its
 behavior on these bits, not on the build id.
 

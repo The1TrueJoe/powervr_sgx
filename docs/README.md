@@ -13,6 +13,7 @@ The project site renders these same files: https://telaak.dev/powervr_sgx/docs/
 | [PERF.md](PERF.md) | The performance suite, the new stack against the old, and every result so far |
 | [PIGLIT.md](PIGLIT.md) | Building and running piglit for desktop GL, and what setting it up taught us |
 | [MAIN-MERGE.md](MAIN-MERGE.md) | The checklist for merging the open stack into `main`, with the known issues |
+| [CORES.md](CORES.md) | The four cores: where each stands, what its tier means, and the rules for changes to shared code |
 
 ## The hardware
 
@@ -23,7 +24,7 @@ The project site renders these same files: https://telaak.dev/powervr_sgx/docs/
 | [NOTES.md](NOTES.md) | Services bridge, heaps, the two kicks per frame, capture and replay |
 | [STATE.md](STATE.md) | TA/3D render state: VDM stream, ISP/TSP words, PBE, textures, ZLS |
 | [PDS.md](PDS.md) | The PDS instruction set and the DOUT words that start USSE tasks |
-| [ISA.md](ISA.md) | The USSE shader instruction set, hardware constants, the USP container |
+| [ISA.md](ISA.md) | The USSE shader instruction set, hardware constants, the USP container; a summary of USSE2 (SGX544), whose fact sheet is [porting/cores/usse2-isa.md](porting/cores/usse2-isa.md) |
 | [SRVINIT.md](SRVINIT.md) | Microkernel bring-up without `libsrv_init` |
 | [TEX.md](TEX.md) | Texture memory layout, uploads, render to texture, depth/stencil (ZLS), presentation to fb0 |
 | [GEN.md](GEN.md) | Generating a whole frame from code (`tools/gen`) |

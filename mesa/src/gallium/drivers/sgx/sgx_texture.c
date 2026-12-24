@@ -324,9 +324,10 @@ sgx_tex_depth(enum pipe_format format)
  * depth, 16 x 16 Morton tiles row-major over the width (sgx_resource.c
  * zls_index), so a draw can sample what a render stored there in place
  * (sgx_resource_zls_direct).  Not on a host-tiled core, whose ZLS buffer
- * keeps 32 x 32 blocks of rows. */
+ * keeps 32 x 32 blocks of rows.  Such a texture starts as strided rows and
+ * takes this layout when a framebuffer first attaches it (zls_layout). */
 bool
-sgx_tex_zls_shape(const struct pipe_resource *prsc)
+sgx_tex_zls_fits(const struct pipe_resource *prsc)
 {
    return sgx_tex_depth(prsc->format) && prsc->target == PIPE_TEXTURE_2D &&
           !prsc->last_level && prsc->array_size <= 1 &&
@@ -336,6 +337,13 @@ sgx_tex_zls_shape(const struct pipe_resource *prsc)
           util_is_power_of_two_nonzero(prsc->height0) &&
           !(sgx_drv_debug & SGX_DEBUG_NO_ZLS_SAMPLE) &&
           !sgx_screen(prsc->screen)->core->host_tiled;
+}
+
+bool
+sgx_tex_zls_shape(const struct pipe_resource *prsc)
+{
+   return sgx_tex_zls_fits(prsc) &&
+          ((const struct sgx_resource *)prsc)->zls_layout;
 }
 
 static unsigned
@@ -973,6 +981,93 @@ tile16_words(uint8_t *d, const uint8_t *s, size_t stride, uint32_t set,
    }
 }
 
+/* A depth chain's level (sgx_tex_word_chain), one F32 a texel: unpacked t rows
+ * at a time, and a twiddled tile the box covers whole written into the
+ * write-combined heap in its own order (a texel at a time, scattered, was
+ * five times slower) */
+static void
+depth_chain_rect(const struct pipe_resource *prsc, unsigned w, unsigned h,
+                 const uint8_t *src, size_t src_stride, unsigned cbpp,
+                 uint8_t *dst, unsigned x0, unsigned y0, unsigned x1,
+                 unsigned y1)
+{
+   if (!twiddled(w, h)) {
+      size_t pitch = (size_t)sgx_tex_row_pitch(prsc, w, h) * 4;
+
+      for (unsigned y = y0; y < y1; y++)
+         util_format_unpack_z_float(
+            prsc->format, (float *)(dst + y * pitch) + x0,
+            src + y * src_stride + (size_t)x0 * cbpp, x1 - x0);
+      return;
+   }
+
+   unsigned n = MIN3(util_logbase2(w), util_logbase2(h), util_logbase2(TILE)),
+            t = 1u << n;
+   uint32_t spread[TILE];
+   /* t rows of up to BAND_TILES tiles across, unpacked a row a call; a
+    * whole tile is read from it in the heap's order (off: the band word of
+    * each tile word, for a band bw wide) and written straight in */
+#define BAND_TILES 16u
+   float band[TILE * BAND_TILES * TILE];
+   uint32_t off[TILE * TILE];
+   unsigned off_bw = 0;
+
+   for (unsigned i = 0; i < t; i++) {
+      spread[i] = 0;
+      for (unsigned b = 0; b < n; b++)
+         spread[i] |= (i >> b & 1) << (2 * b);
+   }
+   for (unsigned ty = y0 >> n; ty <= (y1 - 1) >> n; ty++) {
+      unsigned by = ty << n, ya = MAX2(by, y0), yb = MIN2(by + t, y1);
+
+      for (unsigned cx = x0, ce; cx < x1; cx = ce) {
+         unsigned bw;
+
+         ce = MIN2(((cx >> n) + BAND_TILES) << n, x1);
+         bw = ce - cx;
+         if (bw != off_bw) {
+            for (unsigned i = 0; i < t * t; i++) {
+               unsigned dx = 0, dy = 0;
+
+               for (unsigned b = 0; b < n; b++) {
+                  dy |= (i >> (2 * b) & 1) << b;
+                  dx |= (i >> (2 * b + 1) & 1) << b;
+               }
+               off[i] = dy * bw + dx;
+            }
+            off_bw = bw;
+         }
+         for (unsigned y = ya; y < yb; y++)
+            util_format_unpack_z_float(prsc->format, band + (y - by) * bw,
+                                       src + y * src_stride + (size_t)cx * cbpp,
+                                       bw);
+         for (unsigned tx = cx >> n; tx <= (ce - 1) >> n; tx++) {
+            unsigned bx = tx << n;
+            float *d =
+               (float *)(dst + tile_at(prsc, w, h, n, tx, ty) * t * t * 4);
+            bool whole = bx >= x0 && by >= y0 && bx + t <= x1 && by + t <= y1;
+            unsigned xa = MAX2(bx, cx), xb = MIN2(bx + t, ce);
+
+            if (whole) {
+               const float *bp = band + (bx - cx);
+
+               for (unsigned i = 0; i < t * t; i++)
+                  d[i] = bp[off[i]];
+               continue;
+            }
+            for (unsigned y = ya; y < yb; y++) {
+               const float *r = band + (y - by) * bw;
+               uint32_t sy = spread[y - by];
+
+               for (unsigned x = xa; x < xb; x++)
+                  d[sy | spread[x - bx] << 1] = r[x - cx];
+            }
+         }
+      }
+   }
+#undef BAND_TILES
+}
+
 /* Copy the box x0..x1, y0..y1 of a level from the CPU copy into the texture
  * heap.  The heap is write-combined: a twiddled tile the box covers whole is
  * put together on the stack and written in one go, only partly covered tiles
@@ -1008,16 +1103,8 @@ copy_rect_s(struct sgx_resource *res, unsigned level, int plane,
       return;
    if (sgx_tex_depth(prsc->format)) {
       if (sgx_tex_word_chain(prsc)) {
-         /* a chain's level: each texel at its own index (word_index) */
-         for (unsigned y = y0; y < y1; y++)
-            for (unsigned x = x0; x < x1; x++) {
-               float f;
-
-               util_format_unpack_z_float(prsc->format, &f,
-                                          src + y * src_stride +
-                                             (size_t)x * cbpp, 1);
-               memcpy(dst + word_index(prsc, w, h, x, y) * 4, &f, 4);
-            }
+         depth_chain_rect(prsc, w, h, src, src_stride, cbpp, dst, x0, y0, x1,
+                          y1);
       } else {
          size_t pitch = (size_t)depth_pitch(w) * 4;
 
@@ -1037,21 +1124,63 @@ copy_rect_s(struct sgx_resource *res, unsigned level, int plane,
       unsigned c0 = plane >= 0 ? (unsigned)plane : 0,
                c1 = plane >= 0 ? (unsigned)plane + 1 : n;
       bool conv = sgx_tex_f32_conv(prsc->format);
+      bool twid = sgx_tex_word_chain(prsc) && twiddled(w, h);
+      /* strided rows: word (x, y) at y * pitch + x (word_index) */
+      size_t pitch = twid ? 0 : word_index(prsc, w, h, 0, 1);
+      unsigned tn = 0, tt = 1;
+      uint32_t spread[TILE];
 
-      for (unsigned y = y0; y < y1; y++)
-         for (unsigned x = x0; x < x1; x++) {
-            const uint8_t *t = src + y * src_stride + (size_t)x * cbpp;
-            size_t at = word_index(prsc, w, h, x, y) * 4;
-            float f[4];
-
-            /* channel c as an F32 into plane c */
-            if (conv) {
-               util_format_unpack_rgba(prsc->format, f, t, 1);
-               t = (const uint8_t *)f;
-            }
-            for (unsigned c = c0; c < c1; c++)
-               memcpy(dst + (c - c0) * ps + at, t + 4 * c, 4);
+      if (twid) {
+         tn = MIN3(util_logbase2(w), util_logbase2(h), util_logbase2(TILE));
+         tt = 1u << tn;
+         for (unsigned i = 0; i < tt; i++) {
+            spread[i] = 0;
+            for (unsigned b = 0; b < tn; b++)
+               spread[i] |= (i >> b & 1) << (2 * b);
          }
+      }
+      /* a run of up to 64 texels of a row at a time (within a tile when
+       * twiddled), unpacked together when converted: word c of each texel
+       * into plane c, a row a memcpy for one plane of rows */
+      for (unsigned y = y0; y < y1; y++) {
+         for (unsigned xa = x0; xa < x1;) {
+            unsigned xb = MIN2(x1, xa + 64);
+            const uint8_t *s = src + y * src_stride + (size_t)xa * cbpp;
+            unsigned step = cbpp;
+            float f[64][4];
+            size_t base;
+
+            if (twid) {
+               xb = MIN2(xb, ((xa >> tn) + 1) << tn);
+               base = tile_at(prsc, w, h, tn, xa >> tn, y >> tn) * tt * tt +
+                      spread[y & (tt - 1)];
+            } else {
+               base = (size_t)y * pitch;
+            }
+            /* channels as F32s */
+            if (conv) {
+               util_format_unpack_rgba(prsc->format, f, s, xb - xa);
+               s = (const uint8_t *)f;
+               step = sizeof(f[0]);
+            }
+            for (unsigned c = c0; c < c1; c++) {
+               uint8_t *d = dst + (c - c0) * ps;
+               const uint8_t *t = s + 4 * c;
+
+               if (twid) {
+                  for (unsigned x = xa; x < xb; x++, t += step)
+                     memcpy(d + (base + (spread[x & (tt - 1)] << 1)) * 4, t,
+                            4);
+               } else if (step == 4) {
+                  memcpy(d + (base + xa) * 4, t, (size_t)(xb - xa) * 4);
+               } else {
+                  for (unsigned x = xa; x < xb; x++, t += step)
+                     memcpy(d + (base + x) * 4, t, 4);
+               }
+            }
+            xa = xb;
+         }
+      }
       return;
    }
    if (!twiddled(w, h)) {
@@ -2174,10 +2303,12 @@ sgx_tex_words(const struct pipe_sampler_view *view,
  * renders into), whose chain locks the 3D on cores with npot_mip_hangs; an
  * NPOT volume, whose levels the sampler would overlap (sgx_tex_volume); and
  * an NPOT R32 or R32F texture, read as strided rows (sgx_tex_word_chain),
- * and a depth one alike when it doesn't compare (dEQP-GLES3
- * texture.specification.*depth*_2d / _2d_array read the base level at
- * every LOD).  Not a depth chain, a compare, or the planar RG32 / RGBA32
- * 2D and 2D array ones
+ * and a depth one alike (dEQP-GLES3 texture.specification.*depth*_2d /
+ * _2d_array, and with a compare glcts texture_repeat_mode's depth cases,
+ * read the base level at every LOD): each level's state carries the
+ * compare (T3), so the TPU still compares.  Not a depth chain, a compare
+ * whose levels shadowpcf's taps pick (lower_shadow_filter), or the planar
+ * RG32 / RGBA32 2D and 2D array ones
  * (the compiler splits their reads by plane: tex_r32x2 / x4); a planar
  * volume's planes are moved in the program (lower_plane_handle). */
 bool
@@ -2194,7 +2325,9 @@ sgx_tex_level_select(const struct pipe_sampler_view *view,
       return false;
    /* a depth view's strided rows, as an R32 texture's */
    bool depth = sgx_tex_depth(view->format) && !sgx_tex_word_chain(prsc) &&
-                sampler->compare_mode == PIPE_TEX_COMPARE_NONE &&
+                (sampler->compare_mode == PIPE_TEX_COMPARE_NONE ||
+                 !(sgx_drv_debug & SGX_DEBUG_SHADOW_PCF) ||
+                 sampler->mag_img_filter != PIPE_TEX_FILTER_LINEAR) &&
                 !sgx_screen(prsc->screen)->core->host_tiled;
 
    if (util_format_is_depth_or_stencil(prsc->format) && !depth)

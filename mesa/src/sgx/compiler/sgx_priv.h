@@ -334,8 +334,19 @@ enum sgx_debug {
    SGX_DBG_NO_ANY_LOOPS = BITFIELD64_BIT(33),
    SGX_DBG_G17_COLOR = BITFIELD64_BIT(34),
    SGX_DBG_FS_ANY_LOOPS = BITFIELD64_BIT(35),
+   SGX_DBG_NO_VOTE_SKIP = BITFIELD64_BIT(36),
    SGX_DBG_NO_TEX_COLOR = BITFIELD64_BIT(16),
    SGX_DBG_NO_PACKED_COLOR = BITFIELD64_BIT(17),
+};
+
+/* SGX_COMPILER_DEBUG2: the switches past the first word's 64 */
+enum sgx_debug2 {
+   /* the fragment program reads two float varyings it only adds as they are, as before, not
+    * one varying the vertex program writes as their sum (sgx_vary_sum.c) */
+   SGX_DBG2_NO_VARY_SUM = BITFIELD64_BIT(0),
+   /* only sums of two whole varyings are read as one, as before, not every linear form with
+    * constant coefficients (sgx_vary_sum.c) */
+   SGX_DBG2_NO_VARY_LIN = BITFIELD64_BIT(1),
 };
 
 static inline bool
@@ -343,6 +354,9 @@ sgx_debug(const struct sgx_ctx *c, uint64_t flag)
 {
    return (c->debug & flag) != 0;
 }
+
+/* SGX_COMPILER_DEBUG2 from the environment (sgx_compile.c), for passes before sgx_compile */
+uint64_t sgx_debug2_env(void);
 
 static inline unsigned
 sgx_const_sa(const struct sgx_ctx *c, unsigned k)

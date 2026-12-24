@@ -15,6 +15,11 @@
 /* The same mode in every 2-bit field of mask. */
 #define SGX_CLKG_ALL(mask, mode)		((mask) / 3 * (mode))
 
+/* BIF request bases: not in the SGX545 header; the offsets of the SGX535 and SGX530 headers. */
+#define SGX_CR_BIF_TA_REQ_BASE			0x0c90
+#define SGX_CR_BIF_3D_REQ_BASE			0x0cac
+#define SGX_CR_BIF_ZLS_REQ_BASE			0x0cb0
+
 /*
  * SGX545 registers not in the GPL header; the names are the driver's, from
  * what the microkernel and the init script do with them. Code reaches them

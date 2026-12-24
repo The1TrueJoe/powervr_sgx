@@ -1092,3 +1092,27 @@ transfer or a flip, 0.9 ms) is in the plan above.
 - Capture A is a services-path build of 2026-11-10. Lever 1's cause is
   unchanged in today's compiler (`sample_only_load`). Lever 2's is unchanged in
   today's driver (`zls_target`, the target-switch flush).
+
+## Cube LOD (CE5300 board, 2026-12-23)
+
+A cube LOD the program works out (`cube_lod`) is exact, the face
+coordinates' derivative, where the shader gives a bias or gradients. Where it
+doesn't, it's the direction's derivative over |ma| unless
+`SGX_DEBUG=cubelodexact` (docs/GL3.md, the `cubelod` known failure).
+Fragment program sizes in instructions for one cube sample, and `cubebench`
+(eight full-target quads on a 256 RGBA8 cube, nearest mipmapped, k=1),
+dev d5ae7536 against #565:
+
+| | dev | #565 | #565, `cubelodexact` |
+|---|---|---|---|
+| `cubelod` sample | 24 | 24 | 41 |
+| sample with a bias | 27 | 44 | 44 |
+| MIN_LOD sample | 26 | 26 | 43 |
+| seamless LINEAR | 175 | 175 | 182 |
+| `cubebench`, `cubelod` | 115.7 fps | 115.7 fps | 58.5 fps |
+| `cubebench`, seamless LINEAR | 58.7 fps | 58.7 fps | 57.8 fps |
+| `cubebench`, the PDS's sample | 858 fps | 848 fps | 854 fps |
+
+The implicit programs are word for word dev's. The exact LOD doubles a
+`cubelod` program and halves its fill rate; a bias's costs 17 instructions,
+paid only where a shader biases a cube sample. Two runs each, within 1%.
