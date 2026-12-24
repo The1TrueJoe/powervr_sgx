@@ -1,0 +1,351 @@
+; SPDX-License-Identifier: MIT OR Apache-2.0
+; Copyright © 2026 Joseph Telaak
+
+        ; ======================================================================
+        ; do_3d: program and start the 3D for the scene (run on the last TA's finish)
+        ; ======================================================================
+do_3d:
+        .if WAIT_LOG
+            limm r4, #3                          ; stage: reached do_3d
+            st_sa SA_SELF, 0x3a, 4               ; stage: reached do_3d
+        .endif
+        .if DEBUG_SENTINEL
+            limm r6, #0x3DED
+            st_sa SA_SELF, 0x39, 6
+        .endif
+        ; CR 0x630: a double-buffered TA/3D context select. The DDK r-m-w's
+        ; it on the TA and 3D paths so bits 0-2 are clear by the 3D kick; ours never wrote
+        ; it, so a non-zero power-up/srvinit value can point the 3D at the slot the TA did
+        ; NOT fill -> ISP stalls at tile 0 with a clean BIF. Clear bits 0-2 (the DDK's net
+        ; effect for this single-RT frame). Log the inherited value first (word 0x35).
+        ; OOM partial render (SC_OOM==2): skip the 0x630 clear AND the TPC flush below. The DPM
+        ; shuffle sets 0x630 itself, and the TA was already TERMINATED (TA_TERMINATE) so there is
+        ; no unterminated control stream to flush -- flushing it would be the normal-path assumption.
+        ld.a.d r4, r17, #SC_OOM [moe]
+        wdf
+        test.xor.eq p0, r4, #2                   ; SC_OOM == 2 -> skip 0x630 clear + TPC flush
+        (p0) ba do_3d_after_tpc
+        ldr r5, #396
+        wdf
+        .if DEBUG_SENTINEL
+            st_sa SA_SELF, 0x35, 5               ; log 0x630's inherited value
+        .endif
+        .if OVERLAP
+            ; 3D start: the 3D takes this scene's slot (0x630 b2) -> set b1 = b2 (DDK: 5 -> 7 for slot 1, 0 -> 0
+            ; for slot 0). DON'T clear the slot bits; the TA may already be binning the next scene on the other
+            ; slot. Then populate the 3D set so render_complete and the next TA's slot pick see this 3D in flight.
+            limm r6, #4
+            and r6, r5, r6                       ; b2 = the scene's slot (0 or 4)
+            shr r6, r6, #1                       ; -> b1 position (0 or 2)
+            or r5, r5, r6                        ; 0x630 b1 = b2
+            str #396, r5
+            ld.a.d r6, r17, #SC_RTENTRY [moe]
+            ld.a.d r7, r17, #SC_RD [moe]
+            wdf
+            st.a.d r17, #TD_ENTRY, r6 [moe]      ; the in-flight 3D's RT entry
+            st.a.d r17, #TD_RD, r7 [moe]         ; and its render details
+            ld.a.d r6, r17, #SC_CTX [moe]
+            wdf
+            st.a.d r17, #TD_CTX, r6 [moe]        ; and its HW render context
+            ; EARLY BIF dir-cache invalidate for the queued render (DDK, right after
+            ; 0x630 -> 7 and BEFORE the 3D register block): render A changed the BIF directory state,
+            ; so flush the MADD+USE caches and re-assert BANK0 to list 1 now, else B's 3D translates
+            ; through A's STALE directory cache and the 0x428 kick is REFUSED. The register VALUES
+            ; already match the DDK (oracle-clean); this early invalidate -- a HW effect the sim
+            ; can't model -- is the one structural difference left on the queued route.
+            limm r5, #268435456                  ; 0x10000000: MADD cache
+            ldr r4, #513
+            wdf
+            or r4, r4, r5
+            str #513, r4
+            wait CR_EVENT_STATUS, 0x04000000, CR_EVENT_HOST_CLEAR ; MADD done (b26), ack 0x134
+            limm r5, #1
+            str #CR_USE_INVAL/4, r5              ; 0xa08 USE invalidate
+            limm r5, #0x101f
+            str #798, r5                         ; BANK0 = 0x101f (3D requestor -> list 1)
+            ldr r5, #798                         ; read-back fence
+            wdf
+        .else
+            shr r5, r5, #3
+            shl r5, r5, #3                       ; clear bits 0-2
+            str #396, r5
+        .endif
+        ; flush the tail-pointer cache before the 3D. The last TA's final control-
+        ; stream terminates and tail pointers sit in the TPC, not yet written back to
+        ; the parameter buffer; without the flush the ISP walks UNTERMINATED region
+        ; streams through valid PB pages and hangs with BIF_FAULT=0
+        ; (lockup_3d, do_3d reached, render_done never). The DDK flushes it
+        ; first thing on the last-in-scene TA finish (ddk-ref "TA finished (2)"):
+        ; CR_TPC (0x224) = 0x40000000, wait EUR_CR_EVENT_STATUS bit 10 (0x400,
+        ; TPC_FLUSH), clear it.
+        .if !OVERLAP
+            ; Serial flushes the TPC here. Under OVERLAP the flush moved to ta_finished's last-kick
+            ; path (DDK order) so the queued 3D doesn't re-flush long after its TA finished, when the
+            ; TE/TPC no longer holds its tail state -- which refused the 0x428 kick.
+            limm r5, #0x40000000
+            str #CR_TPC/4, r5
+            wait CR_EVENT_STATUS, 0x400, CR_EVENT_HOST_CLEAR
+        .endif
+do_3d_after_tpc:
+        ld.a.d r10, r17, #SC_RD [moe]            ; render details
+        ld.a.d r11, r17, #SC_PB [moe]            ; PB descriptor
+        wdf
+        ; mark the context's in-flight render (the DDK sets these once the scene's
+        ; last TA has finished and the 3D is about to start; the completion handler
+        ; clears them). No rd+0x2a4 "3D running" flag: it is never read, the DDK
+        ; never writes it, and at 0x2a4 it lands 0xb8 past the end of the 0x1ec-byte
+        ; render details, clobbering a word of the following kdata the 3D reads
+        ; (the sole write ours did that the DDK did not).
+        ld.a.d r2, r17, #SC_CTX [moe]
+        wdf
+        st.a.d r2, #CTX_INFLIGHT0, r10 [moe]     ; ctx+0x28 = render details
+        st.a.d r2, #CTX_INFLIGHT1, r10 [moe]     ; ctx+0x2c = render details
+        idf
+        wdf
+        ; DPM allocated-page handover to the 3D (from the DDK
+        ; microkernel save_ta_state + load_3d_state). The TA's
+        ; allocated-page counters (EUR_CR 0x700/0x710/0x724/0x72c) go through the PB
+        ; descriptor into the 3D's free/dealloc registers (0x604/0x64c/0x660), so the
+        ; 3D frees the right pages; do_3d wrote only 0x600 before.
+        ; Load the 3D free list + save_ta_state only when the PB changed (the per-PB rule, same
+        ; as the TA side: the DDK loads once per PB and the HW keeps the ring in sync). When it
+        ; is unchanged, 0x63c=3 and the ISP/PBE state (D3_CONST/D3_RD) below still run every 3D.
+        ld.a.d r4, r17, #PB_3D_LOADED [moe]
+        wdf
+        test.xor.eq p0, r4, r11                  ; same PB already loaded -> skip
+        (p0) ba skip_3d_fl
+        ; save_ta_state: stash the TA page counters in the PB descriptor, shifted.
+        ldr r4, #448
+        ldr r5, #452
+        ldr r6, #457
+        ldr r7, #459
+        wdf
+        shl r5, r5, #16                          ; CR0x710 << 16
+        shr r6, r6, #16                          ; (CR0x724 & 0xffff0000) >> 16
+        shr r7, r7, #16                          ; CR0x72c >> 16
+        st.a.d r11, #6, r4 [moe]                 ; pb+0x18 = CR0x700
+        st.a.d r11, #7, r5 [moe]                 ; pb+0x1c = CR0x710 << 16
+        st.a.d r11, #8, r6 [moe]                 ; pb+0x20 = CR0x724 >> 16
+        st.a.d r11, #9, r7 [moe]                 ; pb+0x24 = CR0x72c >> 16
+        idf
+        wdf
+        ; load_3d_state: 0x600/0x604/0x64c/0x660 from the PB descriptor.
+        ld.a.d r4, r11, #4 [moe]                 ; pb+0x10 (free-list address)
+        wdf
+        shr r4, r4, #4                           ; (pb+0x10) & ~0xf
+        shl r4, r4, #4
+        str #384, r4
+        ld.a.d r4, r11, #6 [moe]                 ; pb+0x18
+        ld.a.d r5, r11, #7 [moe]                 ; pb+0x1c
+        ld.a.d r6, r11, #8 [moe]                 ; pb+0x20
+        ld.a.d r7, r11, #9 [moe]                 ; pb+0x24
+        wdf
+        str #385, r4                             ; 0x604 = pb+0x18
+        str #403, r5                             ; 0x64c = pb+0x1c
+        shl r7, r7, #16                          ; pb+0x24 << 16
+        or r6, r6, r7                            ; pb+0x20 | (pb+0x24 << 16)
+        str #408, r6                             ; 0x660
+        dpm_freelist 5, CR_DPM_3D_FL, 0x2        ; 0x664=5, 0x680=1, wait: load the 3D free list
+        st.a.d r17, #PB_3D_LOADED, r11 [moe]     ; remember the loaded PB
+        idf
+        wdf
+skip_3d_fl:
+        ; OOM partial render (SC_OOM==2): the DPM slot shuffle.
+        ; Render a COPY of the TA's partly-binned DPM state in the OTHER slot (1) so the 3D frees that
+        ; copy's pages while the TA keeps its live slot (0) to continue binning the same scene. Without
+        ; it the 3D freed the TA's own live slot -> the resumed scene read freed pages (the 7th-OOM fault
+        ; 0x1f0b8000). One scene at a time -> the other slot is always empty: no eviction, no ctlblk slot
+        ; words (SC_INFLIGHT/SC_XFER untouched). r10/r11 (SC_RD/SC_PB) survive for the register program.
+        ld.a.d r4, r17, #SC_OOM [moe]
+        wdf
+        test.xor.ne p0, r4, #2                   ; SC_OOM != 2 -> normal render, skip the shuffle
+        (p0) ba skip_oom_shuffle
+        ld.a.d r2, r17, #SC_RTENTRY [moe]        ; rtentry
+        wdf
+        ld.a.d r3, r2, #5 [moe]                  ; rtentry word 5 (+0x14)
+        wdf
+        ; Slot-1 control-init: the shuffle renders slot 1, so the 3D's frees go through
+        ; slot 1's DPM control (0x698/0x634). We never run a real scene in slot 1, so that control is whatever
+        ; reset left -> frees link pages off the TA's chain (leak: count recovers, ring short). Give slot 1 a
+        ; valid control ONCE, like a DDK first kick into slot 1: 0x630=5, 0x674=w5, 0x634=w6, 0x694=0x698=2,
+        ; wait 0x240. Gated on SLOT1_INIT so it runs only before the first shuffle.
+        ld.a.d r4, r17, #SLOT1_INIT [moe]
+        wdf
+        test.and.ne p0, r4, r4                   ; slot-1 control already set up -> straight to shuffle
+        (p0) ba skip_slot1_init
+        ld.a.d r5, r2, #6 [moe]                  ; rtentry word 6 (+0x18)
+        wdf
+        ldr r7, #396                             ; save 0x630 (survives a.wait; r5/r6 don't)
+        wdf
+        limm r4, #5                              ; 0x630 = 5: slot 1 (b0|b2), as a DDK first kick
+        str #396, r4
+        str #413, r3                             ; slot-1 state register = rtentry w5
+        str #397, r5                             ; slot-1 control register = rtentry w6
+        limm r4, #2
+        str #CR_DPM_STATE/4, r4                  ; 0x694 = 2: load the slot-1 state
+        str #CR_DPM_CONTROL/4, r4                ; 0x698 = 2: load the slot-1 control
+        wait CR_EVENT_STATUS, 0x240, CR_EVENT_HOST_CLEAR ; b6 state + b9 control load done
+        str #396, r7                             ; restore 0x630 (the shuffle re-selects below)
+        limm r4, #1
+        st.a.d r17, #SLOT1_INIT, r4 [moe]        ; slot-1 control is now valid; do this once
+skip_slot1_init:
+        limm r4, #2                              ; 0x630 = 2: TA slot 0, 3D slot 1
+        str #396, r4
+        str #395, r3                             ; slot-0 register = rtentry w5
+        ; NO 0x65c = 1 on the OOM terminate path: the DDK never sets DPM load-select here (sa8 b1 is always set by
+        ; the terminate path, so it skips both 0x65c=1 writes) -- r65c = 0 in all 1.04M DDK rows; ours set it in 4.
+        ; With 0x65c = 1 the 0x698 = 2 control clear at teardown widened to the free-list bookkeeping and dropped
+        ; ring entries the final free never relinked (page count back to 0 but the ring short -> the MT-onset dry).
+        ; (The paired 0x65c = 0 below is now a no-op; kept so 0x65c stays 0.)
+        limm r4, #1
+        str #CR_DPM_STATE/4, r4                  ; 0x694 = 1: store the TA slot's partial state
+        wait CR_EVENT_STATUS, 0x10, CR_EVENT_HOST_CLEAR
+        limm r4, #2
+        str #CR_DPM_STATE/4, r4                  ; 0x694 = 2: clear the TA slot (TA keeps binning)
+        wait CR_EVENT_STATUS, 0x40, CR_EVENT_HOST_CLEAR ; b6 state-clear done (0x694-only; NOT the 0x240 combined)
+        limm r4, #3                              ; 0x630 = 3: select the other slot (1)
+        str #396, r4
+        str #413, r3                             ; slot-1 register = rtentry w5
+        limm r4, #4
+        str #CR_DPM_STATE/4, r4                  ; 0x694 = 4: load the stored state into slot 1
+        wait CR_EVENT_STATUS, 0x20, CR_EVENT_HOST_CLEAR ; load done (0x20/0x100100)
+        limm r4, #2                              ; 0x630 = 2: back to the TA's slot 0
+        str #396, r4
+        limm r4, #0
+        str #CR_DPM_LOADSEL/4, r4                ; 0x65c = 0
+skip_oom_shuffle:
+        consts D3_CONST
+        ; OOM partial render: 0x658 = 1 (D3_CONST leaves it 0 on the normal path).
+        ld.a.d r4, r17, #SC_OOM [moe]
+        wdf
+        test.xor.ne p0, r4, #2
+        (p0) ba skip_oom_658
+        limm r4, #1
+        str #406, r4                             ; 0x658 = 1
+skip_oom_658:
+        program 10, D3_RD
+        ; OOM partial render (SC_OOM==2): redirect the "next" region headers (0x50c) to THIS render's
+        ; (0x408), so the partial render RESETS the lists it binned; the TA then resumes into empty lists
+        ; and the scene's final render re-bins. Without this the final render walks the rendered lists a
+        ; second time and the DPM frees their pages AGAIN -> r724 high-half underflow (0xedf9) + hang.
+        ; D3_RD set 0x50c = rd+0x28 (the normal "other" array); override here.
+        ld.a.d r4, r17, #SC_OOM [moe]
+        wdf
+        test.xor.ne p0, r4, #2                   ; SC_OOM != 2 -> normal, keep D3_RD's 0x50c
+        (p0) ba skip_oom_50c
+        ldr r4, #258                             ; this render's region headers
+        wdf
+        str #323, r4                             ; 0x50c = 0x408
+skip_oom_50c:
+        ; D: 3D flags. 0xa74's 3D field (b22-26) = the render details'
+        ; word 0x13c (0x07c00000), masked REPLACE (clear b22-26, OR in) so a stale 3D
+        ; field from a previous scene is cleared, not accumulated; keeps the TA field
+        ; (0x50000000) and srvinit's 0x208200 -> 0x57e08200. Then 0x658 = 0; 0x43c = 1.
+        ldr r4, #669
+        ld.a.d r5, r10, #79 [moe]                ; rd+0x13c = 3D flags (b22-26)
+        limm r6, #0xf83fffff                     ; ~0x07c00000: keep all but the 3D field
+        wdf
+        and r4, r4, r6
+        or r4, r4, r5                            ; a74 = (a74 & ~3D-field) | flags
+        str #669, r4
+        ; 0x658 = 0 only on the NORMAL path. do_3d clears 0x658 twice (D3_CONST, then here); the OOM override
+        ; above set it to 1, but THIS second clear undid it, so the partial render ran as a NORMAL render for its
+        ; whole duration (r658=1 only ~15us) -> the 3D treated the scene as finished and the second resume died.
+        ; Keep 0x658 = 1 through the OOM partial render; only the teardown clears it.
+        ld.a.d r4, r17, #SC_OOM [moe]
+        wdf
+        test.xor.eq p0, r4, #2                   ; SC_OOM == 2 -> skip this 0x658 = 0
+        (p0) ba skip_oom658_clear
+        limm r5, #0
+        str #406, r5                             ; 0x658 = 0 (normal render)
+skip_oom658_clear:
+        limm r5, #1
+        str #271, r5
+        ; invalidate the 3D-side caches and wait. On the overlap queued route this do_3d
+        ; can run with the 3D units clock-gated off (render_complete -> do_3d), so use the
+        ; DDK order (MADD waited first, PDS/USE right before the 0x4b spin); the serial path
+        ; keeps the serial invalidate() (units warm from the TA).
+        .if OVERLAP
+            invalidate3d
+        .else
+            invalidate CR_PDS_INV1, INV_DONE_3D
+        .endif
+        ; C (DDK): the background-object PDS words. The client
+        ; leaves bgblock[0..2] = 0, so without these the ISP's background object runs a
+        ; zeroed PDS program and the 3D hangs (lockup_3d, BIF_FAULT 0). bgblock VA =
+        ; *(rtentry+0x10); word0/1 = TA cmd+0x08/+0x0c; word2 = the kernel-data list
+        ; the PDS primary points at, *(*(rd+0x114) + 4*rd[0x108]). Route the 3D
+        ; requestor to list 1 (EUR_CR_BIF_BANK0 b12-15 = 1 -> 0x101f = the client PD),
+        ; then pulse the EDM field to list 1 too (0x1011) so the EDM can write the
+        ; client-PD bgblock, and back to 0x101f (EDM=15), with an idf/wdf fence so the
+        ; writes land before the EDM returns to list 15. The DDK c78 at 3D =
+        ; 0x101f, bg pulse 0x1011->0x101f, c84 never touched.
+        ; BANK0: route the 3D requestor to list 1 (the client PD) -- the render needs this
+        ; whether or not the EDM writes the bgblock below.
+        .if MULTI_MEM_CONTEXTS
+            limm r5, #0x101f                     ; BANK0: EDM=15, TA=1, 3D -> list 1
+            str #798, r5
+            ldr r5, #798                         ; read-back + fence
+            wdf
+        .endif
+        ; Background-object PDS block. The EDM writes bgblock[0..2] into the CLIENT PD, which
+        ; needs a transient EDM->list-1 pulse (0x1011) -- but that routes the EDM's own
+        ; instruction fetch onto the client PD and faults it under secure/no-share
+        ; (KERNEL_CODE+0x20d0). When the host wrote the block on the CPU it sets
+        ; HOSTCTL_HOST_BGBLOCK (hostctl word 15 bit 0, UKERNEL.md §4a); skip the whole
+        ; pulse + write then (its three words are known at submit). The DDK/srvinit path has
+        ; the flag clear and does the pulse. Skipping also avoids the kernel-value loads below,
+        ; which the EDM would otherwise read while routed to the client PD.
+        ld.a.d r5, r17, #SA_HOSTCTL [moe]
+        wdf
+        ld.a.d r5, r5, #HC_BGBLOCK [moe]         ; hostctl word 15 (+0x3c)
+        wdf
+        and r5, r5, #1                           ; bit 0 = HOSTCTL_HOST_BGBLOCK
+        test.and.ne p0, r5, r5
+        (p0) ba skip_bgblock                     ; host wrote it -> skip the EDM pulse
+        ld.a.d r12, r17, #SC_RTENTRY [moe]       ; RT-data entry
+        ld.a.d r9, r17, #SC_CMD [moe]            ; TA command base
+        wdf
+        ld.a.d r2, r12, #4 [moe]                 ; bgblock VA = *(rtentry+0x10)
+        ld.a.d r3, r9, #2 [moe]                  ; cmd+0x08  (bg PDS secondary)
+        ld.a.d r4, r9, #3 [moe]                  ; cmd+0x0c  (bg PDS middle)
+        ld.a.d r6, r10, #69 [moe]                ; rd+0x114 = kernel-data list base
+        ld.a.d r7, r10, #66 [moe]                ; rd+0x108 = index
+        wdf
+        imae r6, r7, #4, r6 [t2=u32]             ; list base + 4*index
+        ld.a.d r6, r6, #0 [moe]                  ; word2 (bg PDS primary)
+        wdf
+        .if MULTI_MEM_CONTEXTS                   ; one context: the EDM is already on the job's PD
+            limm r5, #0x1011                     ; BANK0: EDM -> list 1 for the bg stores
+            str #798, r5
+            ldr r5, #798                         ; read-back + fence
+            wdf
+        .endif
+        st.a.d r2, #0, r3 [moe]                  ; bgblock[0] = cmd+0x08
+        st.a.d r2, #1, r4 [moe]                  ; bgblock[1] = cmd+0x0c
+        st.a.d r2, #2, r6 [moe]                  ; bgblock[2] = list word
+        idf
+        wdf
+        .if MULTI_MEM_CONTEXTS
+            limm r5, #0x101f                     ; BANK0: EDM -> list 15, 3D stays list 1
+            str #798, r5
+            ldr r5, #798
+            wdf
+        .endif
+skip_bgblock:
+        ; arm the completion rendezvous: this render is not done until BOTH the 3D writeout
+        ; (pixel_done, 0x40000 + ISP idle) and the DPM free (free_done, 0x1) have happened.
+        limm r5, #1
+        st.a.d r17, #WAIT_3D, r5 [moe]
+        st.a.d r17, #WAIT_FREE, r5 [moe]
+        idf
+        wdf
+        ; start the 3D
+        limm r5, #1
+        str #CR_3D_KICK/4, r5
+        .if FRAMEPROF
+            ld.a.d r4, r17, #FP_TICK [moe]       ; frameprof: 3D kick (render path)
+            wdf                                  ; frameprof: 3D kick (render path)
+            st_sa SA_SELF, FP_3D_KICK, 4         ; frameprof: 3D kick (render path)
+        .endif
+        end

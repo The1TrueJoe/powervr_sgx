@@ -65,9 +65,9 @@ export type Level = 1 | 2 | 3 | 4;
 export const LEVELS: Record<Level, string> = { 1: 'wanted', 2: 'bring-up', 3: 'works', 4: 'supported' };
 
 function levelOf(status: string): Level {
-	const s = plainMd(status).toLowerCase();
+	const s = plainMd(status).toLowerCase().replace(/^[^a-z]+/, '');
 	if (s.startsWith('supported')) return 4;
-	if (s.startsWith('works')) return 3;
+	if (s.startsWith('works') || s.startsWith('experimental')) return 3;
 	if (s.startsWith('in bring-up') || s.startsWith('bring-up')) return 2;
 	return 1;
 }
@@ -86,8 +86,10 @@ export function gpuTable(): GpuRow[] {
 	const [, ...rows] = tableUnder('README.md', 'What works');
 	return rows.map(([gpu, hardware, status]) => {
 		const level = levelOf(status);
-		const note = status.replace(/^\*\*[^*]+\*\*[.:,]?\s*/, '');
-		return { gpu, hardware, status, level, label: LEVELS[level], note };
+		const note = status.replace(/^[^*]*\*\*[^*]+\*\*[.:,]?\s*/, '');
+		// the status's own bold word (Supported, Works, Experimental, In bring-up, Not started)
+		const word = status.match(/\*\*([^*]+?)[.:,]?\*\*/)?.[1].toLowerCase();
+		return { gpu, hardware, status, level, label: word ?? LEVELS[level], note };
 	});
 }
 

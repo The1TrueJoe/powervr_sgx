@@ -142,9 +142,17 @@ struct sgx_sample {
    struct sgx_ins *ins;
 };
 
+/* USSE2 (the SGX544): sets are laid out, and iterated, in whole register
+ * pairs (sgx_compile, assign_io). The TA has no set size of one component,
+ * and a DOUTI after one of an odd register count lands a register early, on
+ * the pair (sgx544-a31.md, "a fifth iterated register") */
+#define SGX_USSE2_SET_COMPS_ALIGN 2u
+
 struct sgx_ctx {
    uint64_t debug; /* enum sgx_debug */
+   uint64_t debug2; /* enum sgx_debug2 */
    struct nir_shader *nir;
+   int64_t start_ns; /* when sgx_compile started (SGX_COMPILE_TIMES) */
    const struct sgx_compile_options *opts;
    const struct sgx_core *core; /* opts->core, or the SGX545 */
    const struct sgx_varyings *vary;
@@ -177,6 +185,38 @@ struct sgx_ctx {
    struct sgx_iter iters[16];
    unsigned n_iters;
    unsigned n_pa_inputs;
+   /* pds_sample_merge: the texture unit + 1 of the read lower_dep_wrap left to the PDS
+    * (sgx2_pds_merge_pick), 0 none */
+   unsigned pds_merge_unit;
+   /* the program was planned with a merged PDS sample (pds_sample_merge): a compile that fails
+    * is made again without it (sgx_compile) */
+   bool pds_merged;
+   /* USSE2: a cheap value read more than once is computed once and kept (sgx_compile_remat), and
+    * whether the program has one, so that computing it again at each use gives another program */
+   bool keep_uses;
+   bool kept_uses;
+   /* the texture units whose dependent reads' wrap lower_dep_wrap left to the texture unit (bit
+    * n: unit n, an axis of it clamping to edge, repeating or mirroring), sgx_shader.dep_hw_clamp */
+   uint32_t dep_hw_clamp;
+   /* USSE2 sec_sa: the program's own sa values the draw's secondary writes. The hoisted ones
+    * (sgx2_hoist_uniforms) take sa<hoist_sa_base> on, value j in sa<hoist_reg[j]> (each value
+    * from an even register, its components in a row), read as the uniform component
+    * SGX_HOIST_K_BASE + j and worked out by node hoist_node[j] of hoist[] (its value for the
+    * compile's uniforms in hoist_val[j]); the literals follow from sa<sec_lit_base>, at most
+    * sec_lit_max of them */
+   bool sec_sa;
+   unsigned hoist_sa_base, n_hoist_sa;
+   /* USSE2 discard: a selection did not split into two phases at its test; the kill goes after
+    * the color instead */
+   bool kill_split_failed, late_kill;
+   /* a dependent read's state quad started the program (state_first), and the retry without that */
+   bool state_first, state_late;
+   uint8_t hoist_reg[SGX_SEC_SA_MAX];
+   uint32_t hoist_val[SGX_SEC_SA_MAX];
+   int16_t hoist_node[SGX_SEC_SA_MAX];
+   struct sgx_hoist_node hoist[SGX_HOIST_NODES_MAX];
+   unsigned n_hoist;
+   unsigned sec_lit_base, sec_lit_max;
    unsigned psize_reg, n_out_regs;
    /* vertex: user clip distances 0..n_clip-1, one fdpc each into
     * o<clip_o + p> and cp<p> */
@@ -287,7 +327,44 @@ struct sgx_ctx {
 void sgx_lower(struct sgx_ctx *c);
 void sgx_logf(struct sgx_ctx *c, const char *fmt, ...);
 void sgx_fail(struct sgx_ctx *c, const char *fmt, ...);
+/* the USSE2 backend (sgx2_compile.c), over sgx_lower()'s NIR */
+int sgx2_compile_lowered(struct sgx_ctx *c, struct sgx_shader *out);
+bool sgx2_any_discard(struct nir_function_impl *impl);
+/* whether a program's window is past the fast one, and whether program a costs less than b
+ * (s2_cost); debug2: SGX_COMPILER_DEBUG2's flags */
+bool sgx2_past_fast_window(const struct sgx_shader *a);
+bool sgx2_better(uint64_t debug2, const struct sgx_shader *a, const struct sgx_shader *b);
+/* pds_sample_merge (sgx2_compile.c): the read the PDS samples beside the other iterations, or
+ * NULL; m gets the coordinate's iteration, each other iteration's pa and their registers */
+struct sgx2_pds_merge {
+   int coord_iter;
+   unsigned others_regs;
+   uint8_t iter_pa[16];
+};
+struct nir_function_impl;
+struct nir_tex_instr *sgx2_pds_merge_pick(const struct sgx_ctx *c, struct nir_function_impl *impl,
+                                          struct sgx2_pds_merge *m);
+/* a pixel program of several reads that computes with a texel: all dependent (sgx2_compile.c) */
+bool sgx2_two_reads_in_arithmetic(const struct sgx_ctx *c, struct nir_function_impl *impl);
+bool sgx2_reads_a_cube(const struct sgx_ctx *c, struct nir_function_impl *impl);
+bool sgx2_reads_by_state(struct nir_function_impl *impl);
+/* a read whose texture state is the program's, not the draw's */
+static inline bool
+sgx_tex_own_state(const nir_tex_instr *tex)
+{
+   return nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) >= 0 ||
+          (tex->backend_flags & SGX_TEX_LEVEL_STATE);
+}
+bool sgx2_sample_beside_varyings(const struct sgx_ctx *c, struct nir_function_impl *impl);
 int sgx_finish_program(struct sgx_ctx *c, struct sgx_shader *out);
+/* the uniform component numbers that name a hoisted value (sgx2_hoist_uniforms): value j is
+ * SGX_HOIST_K_BASE + j, past every real component */
+#define SGX_HOIST_K_BASE (SGX_MAX_CONST_MAP + 0x100u)
+/* sec_sa: hoist the program's uniform expressions into at most budget sa values from sa<base>
+ * on (c->hoist_reg); *next_reg is one past the last
+ * (sgx2_hoist.c); the number hoisted */
+unsigned sgx2_hoist_uniforms(struct sgx_ctx *c, unsigned base, unsigned budget,
+                             unsigned *next_reg);
 int sgx_encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, uint64_t *w);
 unsigned sgx_ins_lanes(const struct sgx_ctx *c, const struct sgx_ins *i);
 int sgx_encode_lane(struct sgx_ctx *c, const struct sgx_ins *i, unsigned lane, uint64_t *w);
@@ -337,18 +414,160 @@ enum sgx_debug {
    SGX_DBG_G17_COLOR = BITFIELD64_BIT(34),
    SGX_DBG_FS_ANY_LOOPS = BITFIELD64_BIT(35),
    SGX_DBG_NO_VOTE_SKIP = BITFIELD64_BIT(36),
+   SGX_DBG_NO_PAIR_LAYOUT = BITFIELD64_BIT(37),
+   SGX_DBG_NO_OUT_DIRECT = BITFIELD64_BIT(38),
+   SGX_DBG_NO_FALU_SEL = BITFIELD64_BIT(39),
+   SGX_DBG_NO_FALU_SPAN = BITFIELD64_BIT(40),
+   SGX_DBG_NO_FALU_MASK = BITFIELD64_BIT(41),
+   SGX_DBG_NO_LEAN = BITFIELD64_BIT(42),
+   SGX_DBG_NO_FMAD4 = BITFIELD64_BIT(43),
+   SGX_DBG_NO_FMAD4_REUSE = BITFIELD64_BIT(44),
+   SGX_DBG_PAIR_SA = BITFIELD64_BIT(45),
+   SGX_DBG_IREGS = BITFIELD64_BIT(46),
+   SGX_DBG_NO_PAIR_REUSE = BITFIELD64_BIT(47),
+   SGX_DBG_NO_IREGS = BITFIELD64_BIT(48),
+   SGX_DBG_NO_DISCARD = BITFIELD64_BIT(49),
+   SGX_DBG_NO_MOVI_GAP = BITFIELD64_BIT(50),
+   SGX_DBG_NO_DEP_F32 = BITFIELD64_BIT(53),
+   SGX_DBG_NO_ALPHA_OR = BITFIELD64_BIT(54),
+   SGX_DBG_NO_COLOR_VEC = BITFIELD64_BIT(55),
+   SGX_DBG_NO_SEC_SA = BITFIELD64_BIT(56),
+   SGX_DBG_NO_HOIST = BITFIELD64_BIT(57),
+   SGX_DBG_NO_COORD_VEC = BITFIELD64_BIT(58),
+   SGX_DBG_NO_DEP_HW_CLAMP = BITFIELD64_BIT(59),
+   SGX_DBG_NO_COPY_PA = BITFIELD64_BIT(60),
+   SGX_DBG_NO_COPY_LANES = BITFIELD64_BIT(61),
+   SGX_DBG_NO_PAIR_BCAST = BITFIELD64_BIT(62),
+   SGX_DBG_NO_DEP_TEMPS = BITFIELD64_BIT(63),
+   SGX_DBG_NO_PA_COPY_CACHE = BITFIELD64_BIT(51),
+   SGX_DBG_REMAT_EVERY_USE = BITFIELD64_BIT(52),
    SGX_DBG_NO_TEX_COLOR = BITFIELD64_BIT(16),
    SGX_DBG_NO_PACKED_COLOR = BITFIELD64_BIT(17),
 };
 
 /* SGX_COMPILER_DEBUG2: the switches past the first word's 64 */
 enum sgx_debug2 {
+   /* USSE2: an instruction's destination never takes a pair one of its own operands reads for
+    * the last time (s2_place) */
+   SGX_DBG2_NO_INPLACE = BITFIELD64_BIT(18),
+   /* USSE2: a program with dependent reads is scheduled for fewer temporaries only past the
+    * window of 28 less its iterated pa, as other programs are (s2_sched_budget) */
+   SGX_DBG2_NO_TEX_BUDGET = BITFIELD64_BIT(20),
+   /* USSE2: a dependent read's repeat or mirror axis is wrapped in the shader, not by the texture
+    * unit (lower_dep_wrap) */
+   SGX_DBG2_NO_DEP_HW_WRAP = BITFIELD64_BIT(2),
+   /* USSE2: no vreg pair is placed in a pa pair whose iterated value is dead (s2_place), and a
+    * dependent read's coordinate shares its texel's run of temporaries as before */
+   SGX_DBG2_NO_PA_REUSE = BITFIELD64_BIT(3),
+   /* USSE2: vec3 chains stay out of the internal registers, and the wait's h11 is left clear
+    * (s2_v4_op, s2_wdf_h11) */
+   SGX_DBG2_NO_VEC3_IREGS = BITFIELD64_BIT(4),
+   /* USSE2: a nop [nosched] before every dependent read's smp, as before */
+   SGX_DBG2_SMP_NOP = BITFIELD64_BIT(5),
+   /* USSE2: the wait's h11 left clear whatever the word after it (s2_wdf_h11) */
+   SGX_DBG2_NO_WDF_H11 = BITFIELD64_BIT(6),
+   /* USSE2: a four-lane internal-register word costs one word in choosing a program (s2_cost) */
+   SGX_DBG2_NO_FOUR_COST = BITFIELD64_BIT(7),
+   /* USSE2: a uniform read at a run-time index is left to the backend (which refuses it), not
+    * made a chain of selects over the elements (uniform_ladder_instr) */
+   SGX_DBG2_NO_UNIFORM_LADDER = BITFIELD64_BIT(16),
+   /* USSE2: a dependent read's F32 texel comes back as 0-255 (T3 b31 clear) and is scaled by
+    * 1/255 in the program, as before (s2_dep_unorm) */
+   SGX_DBG2_DEP_F32_SCALE = BITFIELD64_BIT(8),
+   /* USSE2: an internal-register multiply of a run by an internal register as one class 0x03
+    * word of width 6 (usse2-isa.md "Class 0x03 width 6"), not class 0x01's four-lane form
+    * (s2_v4_c03_mul, s2_v4_c03_add); a probe. On the tablet (2026-12-19)
+    * sm_jelly's color came out wrong with it and 3D took longer: an operand reading of the
+    * oracle decode is off, and the words are no cheaper than class 0x01's */
+   SGX_DBG2_C03_FOUR = BITFIELD64_BIT(9),
+   /* USSE2: a pixel program keeps its internal-register form when it compiles, not the better of
+    * it and the form without (sgx2_compile_lowered); a probe of the four-lane words' cost */
+   SGX_DBG2_IREGS_KEEP = BITFIELD64_BIT(10),
+   /* USSE2: every word that reads or writes an internal register a scheduling barrier again, as
+    * at first (s2_sched_ireg_word); the vec3 chains kept (a probe: the 11 dynamic-indexing
+    * cases failed with it as without, 2026-12-19) */
+   SGX_DBG2_NO_IREG_SCHED = BITFIELD64_BIT(11),
+   /* USSE2: only the four-lane writes and the fmad4 words carry h11, not every word over an
+    * internal value's life (s2_ireg_nosched), as before */
+   SGX_DBG2_NO_IREG_NOSCHED = BITFIELD64_BIT(12),
+   /* USSE2: a dependent read whose texel is the color with some channels constant
+    * (vec4(t.rgb, 0.6)) returns F32 and the color is packed from it, as before, not packed U8
+    * with the constant bytes masked in (s2_dep_color_k) */
+   SGX_DBG2_NO_U8_CONST = BITFIELD64_BIT(13),
+   /* USSE2: an fma writing lane 0 alone copies a product operand held in a pair's second
+    * register into a pair of its own, as before, not read through the operand's lane select
+    * (sela l18, selb l21: lane 0 reads the pair's second register; s2_pair_form) */
+   SGX_DBG2_NO_FMA_VY = BITFIELD64_BIT(17),
    /* the fragment program reads two float varyings it only adds as they are, as before, not
     * one varying the vertex program writes as their sum (sgx_vary_sum.c) */
    SGX_DBG2_NO_VARY_SUM = BITFIELD64_BIT(0),
+   /* USSE2: no second late order once the copies are coalesced, as before (s2_late_again) */
+   SGX_DBG2_NO_LATE_AGAIN = BITFIELD64_BIT(19),
    /* only sums of two whole varyings are read as one, as before, not every linear form with
     * constant coefficients (sgx_vary_sum.c) */
    SGX_DBG2_NO_VARY_LIN = BITFIELD64_BIT(1),
+   /* USSE2: the packing may put a varying the program samples at as it is in a set with others,
+    * as before, not in a set of its own (sgx_pack_varyings, sgx_varying.coord) */
+   SGX_DBG2_NO_COORD_SET = BITFIELD64_BIT(21),
+   /* USSE2, the lane select in vertex programs (s2_fma): a vertex program's fma reads a pair's
+    * second register through srca's select (sela, l18) too, a probe (wrong on the tablet on an
+    * input pa pair); none through srcb's (selb, l21), as before */
+   SGX_DBG2_VS_VY_A = BITFIELD64_BIT(22),
+   SGX_DBG2_NO_VS_VY_B = BITFIELD64_BIT(23),
+   /* USSE2: dead-pa reuse counts an fma's source as its whole pair, as before, not the registers
+    * its written lanes read (s2_pa_reuse_extent) */
+   SGX_DBG2_NO_FMA_LANES = BITFIELD64_BIT(24),
+   /* USSE2: a dependent read's coordinate may go to dead pa when its texel comes back in
+    * temporaries (slower on the tablet: s2_emit_dep_tex) */
+   SGX_DBG2_DEP_COORD_PA = BITFIELD64_BIT(25),
+   /* USSE2: the relocation search places every move from scratch, and both treatments of a testmask
+    * are tried without one, as before (slower, the same code: s2_fast_sched) */
+   SGX_DBG2_SLOW_SCHED = BITFIELD64_BIT(26),
+   /* USSE2: a selection is made for each way of making it, as before, though an earlier one is
+    * known to give the same program (s2_tried_same) */
+   SGX_DBG2_ALL_TRIES = BITFIELD64_BIT(27),
+   /* USSE2: two plain reads used in arithmetic stay the PDS's, packed U8, as before, not
+    * dependent reads that return F32 (sgx2_two_reads_in_arithmetic) */
+   SGX_DBG2_NO_DEP_TWO = BITFIELD64_BIT(28),
+   /* USSE2: the moves that make a dependent read's coordinate skip a quad's uncovered pixels, as
+    * before: its level is wrong along triangle edges (s2_mark_helpers) */
+   SGX_DBG2_NO_HELPERS = BITFIELD64_BIT(29),
+   /* USSE2: a cube map read at a varying is the PDS's, as before: its level is wrong along
+    * triangle edges (sgx2_reads_a_cube) */
+   SGX_DBG2_CUBE_PDS = BITFIELD64_BIT(30),
+   /* USSE2: a discard whose program does not split into two phases at its test is refused, as
+    * before, not killed after its color (s2_compile_tries) */
+   SGX_DBG2_NO_LATE_KILL = BITFIELD64_BIT(31),
+   /* USSE2: a copy is folded into the word that made its value even when one lane of it then reads
+    * the register the other lane writes, as before (s2_coal_lane_clash), to measure that form */
+   SGX_DBG2_COAL_CROSS_LANE = BITFIELD64_BIT(32),
+   /* USSE2: a program whose compile fails is not made again without the merged PDS sample and the
+    * internal registers: the failure stands, as before (sgx_compile) */
+   SGX_DBG2_NO_FALLBACK = BITFIELD64_BIT(33),
+   /* USSE2, for the tests: a program planned with a merged PDS sample fails its layout, as one
+    * whose merge cannot keep its rule would (s2_sample_layout; the fallback's test) */
+   SGX_DBG2_FAIL_MERGED = BITFIELD64_BIT(34),
+   /* USSE2: a word with no nosched bit is moved out of the one internal value's life it is in, as
+    * before, not out of the whole run of lives that meet it (s2_ireg_chain); a word moved into the
+    * next life of a chain then went back and forth until the move count ran out, and stayed */
+   SGX_DBG2_IREG_ONE_LIFE = BITFIELD64_BIT(35),
+   /* USSE2: a cheap value read more than once is computed again at each use, as before, also where
+    * the registers do not run short (sgx_compile_remat) */
+   SGX_DBG2_REMAT_ALWAYS = BITFIELD64_BIT(36),
+   /* one wait after a run of uniform array reads (load_global_constant_offset), not one after each */
+   SGX_DBG2_MEM_BATCH = BITFIELD64_BIT(37),
+   /* USSE2, for the depwrap check: every dependent read of a pixel program with two reads or more is
+    * unpacked after its wait and takes the pa of the window's first read again, as a program with more
+    * reads than the window does past it (s2_emit_dep_tex) */
+   SGX_DBG2_DEP_WRAP = BITFIELD64_BIT(38),
+   /* USSE2, with iregs: internal registers kept across samples and branches (the clobber probe) */
+   SGX_DBG2_IREGS_CROSS = BITFIELD64_BIT(39),
+   /* USSE2: independent words after a dependent read's wdf move before it (latency hiding, a
+    * measurement) */
+   SGX_DBG2_WDF_SINK = BITFIELD64_BIT(40),
+   /* USSE2: sin and cos lowered before the optimization loop, as on the other cores, not after
+    * it (sgx2_sincos_late) */
+   SGX_DBG2_SINCOS_EARLY = BITFIELD64_BIT(41),
 };
 
 static inline bool
@@ -357,8 +576,23 @@ sgx_debug(const struct sgx_ctx *c, uint64_t flag)
    return (c->debug & flag) != 0;
 }
 
+static inline bool
+sgx_debug2(const struct sgx_ctx *c, uint64_t flag)
+{
+   return (c->debug2 & flag) != 0;
+}
+
 /* SGX_COMPILER_DEBUG2 from the environment (sgx_compile.c), for passes before sgx_compile */
 uint64_t sgx_debug2_env(void);
+
+/* the driver's copy of a uniform array (sgx_nir.c uniform_mem_instr): read only, and the address inside
+ * the copy whatever the index, so a pixel program reads it too, also for a pixel that is not covered */
+static inline bool
+sgx_is_uniform_mem(nir_instr *instr)
+{
+   return instr && instr->type == nir_instr_type_intrinsic &&
+          nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_load_global_constant_offset;
+}
 
 static inline unsigned
 sgx_const_sa(const struct sgx_ctx *c, unsigned k)

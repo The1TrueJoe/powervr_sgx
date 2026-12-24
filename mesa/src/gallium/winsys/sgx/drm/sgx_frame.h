@@ -202,6 +202,8 @@ struct sgxws_ctx {
    /* a hardware test's own end-of-tile program (sgxws_hwt_eot) */
    uint32_t eot_override[SGXWS_EOT_OVERRIDE_WORDS];
    unsigned n_eot_override;
+   /* a hardware test's change to its own draw's words (sgxws_hwt_vdm) */
+   struct sgxws_hwt_vdm hwt_vdm;
    /* fixed programs */
    uint32_t empty_v, empty_p, copy_fs, clear_vs, vpgen_vs, pe_ptoff, pe_emit,
       state_emit[33];
