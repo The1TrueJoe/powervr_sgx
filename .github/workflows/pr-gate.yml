@@ -29,19 +29,19 @@ jobs:
           persist-credentials: false
 
       # CONTRIBUTING.md rule 3. Merge commits (dev merged into a branch) are skipped.
-      # Warns for now; becomes a failure after v0.3.0.
       - name: Every commit is signed off
         run: |
           n=0
           for c in $(git rev-list --no-merges "$BASE..$HEAD"); do
             if ! git log -1 --format=%B "$c" | grep -qE '^Signed-off-by: .+ <[^>]+@[^>]+>'; then
-              echo "::warning::$(git log -1 --format='%h %s' "$c"): no Signed-off-by line"
+              echo "::error::$(git log -1 --format='%h %s' "$c"): no Signed-off-by line"
               n=$((n + 1))
             fi
           done
           if [ $n != 0 ]; then
             echo "$n commit(s) without a Signed-off-by line. Sign off new commits with git commit -s;"
             echo "for commits already made: git rebase --signoff $BASE, then push again."
+            exit 1
           fi
 
       - name: Shell scripts parse (dash -n for sh, bash -n for bash)

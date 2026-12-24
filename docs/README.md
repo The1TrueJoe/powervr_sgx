@@ -9,11 +9,12 @@ The project site renders these same files: https://telaak.dev/powervr_sgx/docs/
 | Document | Covers |
 |---|---|
 | [INSTALL.md](INSTALL.md) | Installing the packages on Debian 13: the apt repository, Cedarview and CE5300 steps, and removing it all again |
+| [CHIPS.md](CHIPS.md) | Which chip do I have? Every chip with an SGX that we know, its PCI ID or device tree name, and the detection tool |
 | [TESTING-CEDARVIEW.md](TESTING-CEDARVIEW.md) | The test USB stick for Cedarview computers: nothing to install, one results file to send |
 | [PERF.md](PERF.md) | The performance suite, the new stack against the old, and every result so far |
 | [PIGLIT.md](PIGLIT.md) | Building and running piglit for desktop GL, and what setting it up taught us |
 | [MAIN-MERGE.md](MAIN-MERGE.md) | The checklist for merging the open stack into `main`, with the known issues |
-| [CORES.md](CORES.md) | The four cores: where each stands, what its tier means, and the rules for changes to shared code |
+| [CORES.md](CORES.md) | The cores: where each stands (generated from [data/cores.json](data/cores.json)), what its tier means, and the rules for changes to shared code |
 
 ## The hardware
 
@@ -42,6 +43,7 @@ The project site renders these same files: https://telaak.dev/powervr_sgx/docs/
 | [DRM-DRIVER.md](DRM-DRIVER.md) | `powervr_sgx`, the DRM render driver: how it boots the GPU and runs submitted jobs |
 | [WINSYS.md](WINSYS.md) | The Mesa winsys: one frame recorder over two kernel drivers |
 | [UKERNEL.md](UKERNEL.md) | The open USSE microkernel: what it does on the GPU and how the host talks to it |
+| [USSE-FORMAT.md](USSE-FORMAT.md) | The `.usse` firmware file the driver loads: format 1, its header, tables, checks and versioning |
 | [UKERNEL-DECISIONS.md](UKERNEL-DECISIONS.md) | The microkernel's recorded decisions: license, build, host interface |
 | [UKERNEL-TOOLING.md](UKERNEL-TOOLING.md) | Microkernel tooling for the whole SGX family: core configs and the assembler |
 | [UKFW-FEATURES-MIGRATION.md](UKFW-FEATURES-MIGRATION.md) | Moving the shipped microkernel to per-job completion interrupts |

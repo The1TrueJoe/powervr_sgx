@@ -12,6 +12,14 @@ refactors meant to preserve the image are caught automatically.
   `ukernel/build.py sgx530`. It is still being brought up, so it changes on
   purpose; the golden catches a shared change that moves it unintentionally.
 
+The golden is the image only. The `.usse` header around it
+([docs/USSE-FORMAT.md](../../docs/USSE-FORMAT.md)) is outside the hash: the
+build ID and the format word live there. `check.py` also checks the `.usse` the
+builder writes beside the image with `tools/ukernel/usse-info.py` and confirms
+its payload is these bytes. When the header changed for format 1 (the reserved
+word at 0x30 became `format`, written as 0x00010000), the image bytes and both
+hashes stayed the same.
+
 Verify locally:
 
     python3 ukernel/golden/check.py
