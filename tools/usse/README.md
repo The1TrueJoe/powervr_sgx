@@ -33,6 +33,9 @@ through the host tools generated from the ISA descriptions: `sgx-asm` and
 `asm --syntax-only` and `verify --header-only` need no tools at all. `emu`
 and `golden` run inside a checkout of the repository.
 
+New to it? `docs/USSE-ASM.md` starts with a quick start: install, build the
+encoder tools, then assemble and inspect a short program.
+
 The language is described in `docs/USSE-ASM.md`, the file format in
 `docs/USSE-FORMAT.md`, and the microkernel build in
 `docs/UKERNEL-TOOLING.md`. The unit tests are run with

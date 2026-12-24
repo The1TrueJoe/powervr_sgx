@@ -1,21 +1,18 @@
 # SPDX-License-Identifier: MIT
 # Copyright © 2026 Joseph Telaak
-"""usse: assemble, read and check USSE programs and .usse files.
+"""usse: the toolchain for USSE programs, the code that runs on a PowerVR SGX
+core's shader engine, and for the .usse files powervr_sgx loads them from.
 
-    usse asm SRC.usasm [-c CORE] [-o OUT.usse]    assemble (docs/USSE-ASM.md)
-    usse disasm FILE                              a listing `usse asm` reads back
-    usse info FILE...                             print and check a .usse header
-    usse verify FILE...                           strict checks, decode, round trip
-    usse diff A B                                 the instructions that differ
-    usse emu FILE                                 run a task in the emulator
-    usse golden [CORE...]                         rebuild the microkernel, check its hash
-    usse fmt SRC...                               lay out .usasm sources
-    usse lint SRC                                 assemble and report likely mistakes
+A program is written in .usasm (docs/USSE-ASM.md), assembled into a .usse file
+(docs/USSE-FORMAT.md), and read back, checked, compared and run from there.
 
-`usse COMMAND --help` describes each. The encoders and decoders are the host
-tools generated from the ISA descriptions (sgx-asm for USSE1, sgx2-asm for
-USSE2); `sh ukernel/sgx-asm.sh DIR` builds them, and SGX_ASM names them.
-emu and golden work inside a checkout of the repository.
+Run `usse COMMAND --help` for a command's options and examples.
+
+Encoding and decoding use the host tools generated from the ISA descriptions
+(sgx-asm and sgx-disasm for USSE1, sgx2-asm and sgx2-disasm for USSE2).
+Build them once with `sh ukernel/sgx-asm.sh DIR` and set SGX_ASM=DIR/sgx-asm.
+info, fmt, `asm --syntax-only` and `verify --header-only` need no tools;
+emu and golden run inside a powervr_sgx checkout.
 """
 import argparse
 import difflib
@@ -24,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+import textwrap
 
 from . import __version__, asm, backend, container
 from .errors import UsseError
@@ -82,8 +80,9 @@ def isa_arg(text):
 
 
 def common_source_args(ap):
-    ap.add_argument("source", help="the .usasm file")
-    ap.add_argument("-c", "--core", help="read cores/CORE/core.usasm beside the source first")
+    ap.add_argument("source", help="the .usasm file to assemble")
+    ap.add_argument("-c", "--core", help="read cores/CORE/core.usasm beside the source "
+                    "first (the microkernel's per-core configuration)")
     ap.add_argument("-p", "--prelude", action="append", default=[], metavar="FILE",
                     help="a file read before the source, as if included at its top")
     ap.add_argument("-I", dest="include", action="append", default=[], metavar="DIR",
@@ -477,89 +476,157 @@ def cmd_lint(a):
 
 
 # ---- the command line -------------------------------------------------------
+MAIN_EX = """\
+examples:
+  usse asm hello.usasm && usse info hello.usse
+                                             assemble a program, read its header
+  usse asm ukernel/ukernel.usasm -c sgx545 -o sgx545.usse
+                                             build the SGX545 microkernel
+  usse verify --core sgx545 sgx545.usse      check it and round-trip it
+"""
+ASM_EX = """\
+examples:
+  usse asm hello.usasm                       writes hello.usse
+  usse asm ukernel/ukernel.usasm -c sgx530   the SGX530 microkernel
+  usse asm --syntax-only --text - hello.usasm
+                                             check a source and print its
+                                             instructions, without the ISA tools
+"""
+DISASM_EX = """\
+examples:
+  usse disasm sgx545.usse                    a listing on standard output
+  usse disasm sgx545.usse -o back.usasm && usse asm back.usasm
+                                             builds the same words again
+"""
+INFO_EX = """\
+examples:
+  usse info sgx545.usse
+  usse info --core sgx530 --strict sgx530.usse
+"""
+VERIFY_EX = """\
+examples:
+  usse verify --core sgx545 sgx545.usse
+"""
+DIFF_EX = """\
+examples:
+  usse diff old.usse new.usse                exit status 1 when they differ
+"""
+EMU_EX = """\
+examples:
+  usse emu sgx545.usse --reg 0x12c=0x20000000
+                                             run the event task with a timer
+                                             event pending
+  usse emu --check                           the microkernel's emulator tests
+"""
+GOLDEN_EX = """\
+examples:
+  usse golden                                both cores
+  usse golden sgx530 --write                 accept an intended change
+"""
+FMT_EX = """\
+examples:
+  usse fmt --check ukernel/src/*.usasm       exit 1 if a file would change
+  usse fmt hello.usasm                       rewrite in place
+"""
+LINT_EX = """\
+examples:
+  usse lint ukernel/ukernel.usasm -c sgx545
+"""
+
+
 def parser():
-    ap = argparse.ArgumentParser(prog="usse", description=__doc__,
+    ap = argparse.ArgumentParser(prog="usse", description=__doc__, epilog=MAIN_EX,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", action="version", version=f"usse {__version__}")
-    sub = ap.add_subparsers(dest="cmd", metavar="COMMAND")
+    sub = ap.add_subparsers(dest="cmd", metavar="COMMAND", title="commands")
     sub.required = True
 
-    s = sub.add_parser("asm", help="assemble a .usasm source into a .usse file",
+    s = sub.add_parser("asm", epilog=ASM_EX, formatter_class=argparse.RawDescriptionHelpFormatter, help="assemble a .usasm source into a .usse file",
                        description="Assemble a .usasm source (docs/USSE-ASM.md) into a .usse "
                        "file (docs/USSE-FORMAT.md).")
     common_source_args(s)
-    s.add_argument("-o", "--output", help="the .usse file (default: the source's name, .usse)")
+    s.add_argument("-o", "--output", metavar="OUT.usse",
+                   help="the .usse file (default: the source's name, .usse)")
     s.add_argument("--image", metavar="FILE", help="also write the bare image")
     s.add_argument("--text", metavar="FILE", help="also write the resolved instruction text "
                    "('-' for standard output)")
     s.add_argument("--syntax-only", action="store_true",
                    help="read the source but do not encode it (no ISA tools needed)")
-    s.add_argument("--build-id", default="", help="the header's build_id (up to 32 characters)")
-    s.add_argument("--features", type=lambda x: int(x, 0),
+    s.add_argument("--build-id", default="", metavar="TEXT", help="the header's build_id (up to 32 characters)")
+    s.add_argument("--features", type=lambda x: int(x, 0), metavar="N",
                    help="the header's features word, in place of the source's .feature")
     s.add_argument("--asm-tool", metavar="PATH", help="the ISA assembler (default: SGX_ASM)")
-    s.add_argument("-v", "--verbose", action="store_true")
+    s.add_argument("-v", "--verbose", action="store_true",
+                   help="print the instruction count, size, ISA and features")
     s.set_defaults(fn=cmd_asm)
 
-    s = sub.add_parser("disasm", help="disassemble a .usse file or image",
+    s = sub.add_parser("disasm", epilog=DISASM_EX, formatter_class=argparse.RawDescriptionHelpFormatter, help="disassemble into a listing that asm reads back",
                        description="Disassemble a .usse file or a bare image into a .usasm "
                        "listing that `usse asm` assembles back to the same words.")
-    s.add_argument("file")
+    s.add_argument("file", help="a .usse file, or a bare image")
     s.add_argument("--isa", type=isa_arg, help="usse1 or usse2 (default: the header's; "
                    "a bare image is usse1)")
-    s.add_argument("--encoding", help="the core whose encodings to decode with")
+    s.add_argument("--encoding", metavar="CORE",
+                   help="the core whose encodings to decode with (default: the ISA's)")
     s.add_argument("--raw", action="store_true",
                    help="offsets, words and text, not a listing")
-    s.add_argument("-o", "--output")
-    s.add_argument("--disasm-tool", metavar="PATH")
+    s.add_argument("-o", "--output", help="write the listing here (default: standard output)")
+    s.add_argument("--disasm-tool", metavar="PATH",
+                   help="the ISA disassembler (default: beside SGX_ASM)")
     s.set_defaults(fn=cmd_disasm)
 
-    s = sub.add_parser("info", help="print and check .usse headers",
+    s = sub.add_parser("info", epilog=INFO_EX, formatter_class=argparse.RawDescriptionHelpFormatter, help="print a .usse header and check it as the driver does",
                        description="Print a .usse file's header and tables and check them as "
                        "the driver does. Exit status 1 when a file has errors.")
-    s.add_argument("files", nargs="+")
+    s.add_argument("files", nargs="+", help=".usse files")
     s.add_argument("--core", choices=sorted(container.CORES),
                    help="also the rules that depend on the core")
     s.add_argument("--strict", action="store_true", help="warnings fail too")
-    s.add_argument("--json", action="store_true")
+    s.add_argument("--json", action="store_true", help="print JSON")
     s.add_argument("--hexdump", action="store_true", help="the header area in hex")
     s.set_defaults(fn=cmd_info)
 
-    s = sub.add_parser("verify", help="strict checks, decode and round trip",
+    s = sub.add_parser("verify", epilog=VERIFY_EX, formatter_class=argparse.RawDescriptionHelpFormatter, help="check strictly, decode every word, assemble back",
                        description="Check each .usse file strictly, then that every "
                        "instruction decodes and the disassembly assembles back to the image.")
-    s.add_argument("files", nargs="+")
-    s.add_argument("--core", choices=sorted(container.CORES))
-    s.add_argument("--encoding")
+    s.add_argument("files", nargs="+", help=".usse files")
+    s.add_argument("--core", choices=sorted(container.CORES),
+                   help="also the rules that depend on the core")
+    s.add_argument("--encoding", metavar="CORE",
+                   help="the core whose encodings to use (default: the ISA's)")
     s.add_argument("--header-only", action="store_true",
                    help="the header checks only (no ISA tools needed)")
     s.set_defaults(fn=cmd_verify)
 
-    s = sub.add_parser("diff", help="the instructions two images differ in",
+    s = sub.add_parser("diff", epilog=DIFF_EX, formatter_class=argparse.RawDescriptionHelpFormatter, help="show the instructions two images differ in",
                        description="Disassemble two .usse files or images and print a unified "
                        "diff of their instructions. Exit status 1 when they differ.")
-    s.add_argument("a")
-    s.add_argument("b")
-    s.add_argument("--isa", type=isa_arg)
-    s.add_argument("--encoding")
+    s.add_argument("a", help="a .usse file or bare image")
+    s.add_argument("b", help="another")
+    s.add_argument("--isa", type=isa_arg, help="usse1 or usse2 (default: the headers')")
+    s.add_argument("--encoding", metavar="CORE",
+                   help="the core whose encodings to decode with (default: the ISA's)")
     s.add_argument("--words", action="store_true", help="show the words too")
-    s.add_argument("-U", "--context", type=int, default=3)
+    s.add_argument("-U", "--context", type=int, default=3, metavar="N",
+                   help="lines of context around each change (default 3)")
     s.set_defaults(fn=cmd_diff)
 
-    s = sub.add_parser("emu", help="run a task in the emulator",
+    s = sub.add_parser("emu", epilog=EMU_EX, formatter_class=argparse.RawDescriptionHelpFormatter, help="run one task in the emulator",
                        description="Run one task of a .usse file in the USSE emulator "
                        "(tools/ukernel/emu.py) and print its register traffic, or with "
                        "--check run the microkernel's emulator tests.")
-    s.add_argument("file", nargs="?")
-    s.add_argument("--program", choices=sorted(asm.PROGRAMS), default="event")
+    s.add_argument("file", nargs="?", help="the .usse file (not with --check)")
+    s.add_argument("--program", choices=sorted(asm.PROGRAMS), default="event",
+                   help="the task to run (default: event)")
     s.add_argument("--reg", action="append", default=[], metavar="OFF=VALUE",
                    help="a register's value before the task (byte offset)")
-    s.add_argument("--steps", type=int, default=200000)
+    s.add_argument("--steps", type=int, default=200000, metavar="N",
+                   help="fail if the task has not ended after N instructions (default 200000)")
     s.add_argument("--check", action="store_true",
                    help="run ukernel/test_emu.py and ukernel/test_sgx530.py")
     s.set_defaults(fn=cmd_emu)
 
-    s = sub.add_parser("golden", help="rebuild the microkernel, check its golden hash",
+    s = sub.add_parser("golden", epilog=GOLDEN_EX, formatter_class=argparse.RawDescriptionHelpFormatter, help="rebuild the microkernel and check its golden hash",
                        description="Rebuild each core's microkernel and check it against "
                        "ukernel/golden/<core>.sha256.")
     s.add_argument("cores", nargs="*", help="default: sgx545 sgx530")
@@ -568,22 +635,25 @@ def parser():
                    "differs from this image")
     s.set_defaults(fn=cmd_golden)
 
-    s = sub.add_parser("fmt", help="lay out .usasm sources",
-                       description="Indent instructions and directives eight columns, put "
-                       "labels at column 0, align trailing comments, and drop trailing "
-                       "whitespace and repeated blank lines.")
-    s.add_argument("files", nargs="+")
+    s = sub.add_parser("fmt", epilog=FMT_EX, formatter_class=argparse.RawDescriptionHelpFormatter, help="lay out .usasm sources",
+                       description="Lay out .usasm sources: labels at column 0, code indented "
+                       "at least eight columns in steps of four, spacing squeezed, "
+                       "trailing comments kept at their columns, trailing whitespace "
+                       "and repeated blank lines dropped.")
+    s.add_argument("files", nargs="+", help=".usasm sources, rewritten in place")
     s.add_argument("--check", action="store_true", help="change nothing; exit 1 if a file "
                    "would change")
     s.add_argument("--diff", action="store_true", help="print the changes instead")
     s.set_defaults(fn=cmd_fmt)
 
-    s = sub.add_parser("lint", help="assemble and report likely mistakes",
+    s = sub.add_parser("lint", epilog=LINT_EX, formatter_class=argparse.RawDescriptionHelpFormatter, help="assemble a source and report likely mistakes",
                        description="Assemble a source and report its warnings, labels "
                        "nothing branches to, tabs and trailing whitespace.")
     common_source_args(s)
     s.add_argument("--strict", action="store_true", help="exit 1 on any finding")
     s.set_defaults(fn=cmd_lint)
+    for s in sub.choices.values():
+        s.description = textwrap.fill(s.description, 79)
     return ap
 
 

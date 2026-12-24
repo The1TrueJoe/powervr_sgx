@@ -1,9 +1,14 @@
 # USSE assembly sources (`.usasm`)
 
-A `.usasm` file is the source of a USSE program: today the open microkernel
-(`ukernel/ukernel.usasm`), later any program that ships as a `.usse` file
-(`docs/USSE-FORMAT.md`). The assembler in `tools/usse` reads it with a core's
-configuration and writes the `.usse` file the driver loads.
+USSE is the programmable shader engine in PowerVR SGX cores. Besides shaders,
+it runs the microkernel: the firmware that takes the driver's commands and
+drives the rest of the core. A `.usasm` file is the source of such a program:
+today the open microkernel (`ukernel/ukernel.usasm`), later any program that
+ships as a `.usse` file (`docs/USSE-FORMAT.md`). The `usse` command in
+`tools/usse` assembles it, with a core's configuration, into the `.usse` file
+the driver loads.
+
+New here? Start with the [quick start](#quick-start).
 
 The language has two layers:
 
@@ -16,6 +21,64 @@ The language has two layers:
 - **The assembler language** around them: includes, symbols, expressions,
   tables, macros, conditionals and loops, labels, and the directives that fill
   the `.usse` header.
+
+## Quick start
+
+Install the command. It is pure Python with no dependencies:
+
+```
+pip install ./tools/usse
+```
+
+Build the encoder tools once. They are generated from the ISA descriptions
+and need python3 with mako and a C compiler, but no Mesa build:
+
+```
+sh ukernel/sgx-asm.sh ~/sgx-tools
+export SGX_ASM=~/sgx-tools/sgx-asm
+```
+
+A whole program: each time the event task runs, it adds 1 to a word of the
+control block the driver hands it, then ends.
+
+```usasm
+; hello.usasm
+        .isa usse1                       ; the instruction set: USSE1
+        .entry event                     ; program 0 (the event task) starts at `event`
+
+        COUNT = 0x30                     ; the word, in dwords from the block's start
+
+event:
+        .patch ta3dctl, r17              ; r17 = the control block, filled in at load
+        ld.a.d r1, r17, #COUNT [moe]     ; load the word
+        wdf                              ; wait for the load
+        imae r1, r1, #1, #1 [t2=u32]     ; r1 = r1 * 1 + 1
+        st.a.d r17, #COUNT, r1 [moe]     ; store it back
+        idf                              ; flush the store to memory
+        wdf                              ; and wait for it
+        nop [end]                        ; end the task
+```
+
+Assemble it, then read it back:
+
+```
+usse asm hello.usasm             # writes hello.usse
+usse info hello.usse             # the header, checked as the driver checks it
+usse disasm hello.usse           # a listing that `usse asm` reads back
+usse verify hello.usse           # decode every word and round-trip the image
+```
+
+`usse asm --syntax-only --text - hello.usasm` checks a source and prints the
+instructions it resolves to without the encoder tools. The open microkernel
+builds the same way, with a core's configuration read first:
+
+```
+usse asm ukernel/ukernel.usasm -c sgx545 -o sgx545.usse
+usse golden                      # rebuild every core, check the golden hashes
+```
+
+The rest of this page is the reference. The instructions themselves are in
+`docs/ISA.md`.
 
 ## How it assembles
 

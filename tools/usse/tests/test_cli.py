@@ -244,11 +244,51 @@ class Help(unittest.TestCase):
             rc, out, _ = run(cmd, "--help")
             self.assertEqual(rc, 0, cmd)
             self.assertIn("usage: usse " + cmd, out)
+            self.assertIn("examples:", out)
+            for line in out.splitlines():
+                self.assertLessEqual(len(line), 80, f"{cmd}: {line!r}")
 
     def test_version(self):
         rc, out, _ = run("--version")
         self.assertEqual(rc, 0)
         self.assertIn("usse 0.4.0", out)
+
+
+
+DOC = os.path.join(HERE, "..", "..", "..", "docs", "USSE-ASM.md")
+
+
+class DocExample(unittest.TestCase):
+    """The quick start's program in docs/USSE-ASM.md assembles as the page says."""
+
+    def source(self):
+        with open(DOC) as f:
+            doc = f.read()
+        start = doc.index("```usasm\n") + len("```usasm\n")
+        return doc[start:doc.index("```", start)]
+
+    def test_resolves(self):
+        with Tmp() as t:
+            src = t.file("hello.usasm", self.source())
+            rc, out, err = run("asm", "--syntax-only", "--text", "-", src)
+        self.assertEqual(rc, 0, err)
+        lines = out.strip().splitlines()
+        self.assertEqual(lines[0], "limm r17, #900847")
+        self.assertEqual(lines[1], "ld.a.d r1, r17, #48 [moe]")
+        self.assertEqual(lines[-1], "nop [end]")
+        self.assertEqual(len(lines), 8)
+
+    @unittest.skipUnless(HAVE_TOOLS, "needs SGX_ASM")
+    def test_assembles_and_verifies(self):
+        with Tmp() as t:
+            src = t.file("hello.usasm", self.source())
+            rc, _, err = run("asm", src)
+            self.assertEqual(rc, 0, err)
+            out = os.path.join(t.d.name, "hello.usse")
+            rc, info, err = run("info", out)
+            self.assertEqual(rc, 0, info + err)
+            rc, res, err = run("verify", out)
+            self.assertEqual(rc, 0, res + err)
 
 
 if __name__ == "__main__":
