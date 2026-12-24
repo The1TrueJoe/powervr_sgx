@@ -729,6 +729,7 @@ void pvrsgx_hw_unplug(struct pvrsgx_device *sdev);
 void pvrsgx_event_timer_run(struct pvrsgx_device *sdev, u32 period, u32 n);
 void pvrsgx_irq_sync(struct pvrsgx_device *sdev);
 void pvrsgx_reset(struct pvrsgx_device *sdev, bool recovery);
+void pvrsgx_mp_power_up(struct pvrsgx_device *sdev);
 void pvrsgx_bif_dir_list0(struct pvrsgx_device *sdev, u32 pd);
 void pvrsgx_probe_list3d(struct pvrsgx_device *sdev, u32 list, u32 pd, bool bank0);
 u32 pvrsgx_reset_bif_value(struct pvrsgx_device *sdev, u32 i);

@@ -493,6 +493,16 @@ static void mp_clocks_on(struct pvrsgx_device *sdev)
 		sgx_wr(sdev, mp->clocks_on[i].reg, mp->clocks_on[i].val);
 }
 
+/*
+ * After a power-up, before any other register access: an MP part's core
+ * clocks, as identify() switches them on at load. Nothing on a single core.
+ */
+void pvrsgx_mp_power_up(struct pvrsgx_device *sdev)
+{
+	if (sdev->family->mp)
+		mp_clocks_on(sdev);
+}
+
 /* A few core clocks for a master reset write to take effect. */
 static void mp_reset_sleep(struct pvrsgx_device *sdev)
 {

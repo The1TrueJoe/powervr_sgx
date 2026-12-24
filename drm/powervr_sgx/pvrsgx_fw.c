@@ -1268,6 +1268,14 @@ int pvrsgx_fw_start(struct pvrsgx_device *sdev)
 		WRITE_ONCE(sdev->restarts, sdev->restarts + 1);
 		queue_work(sdev->free_wq, &sdev->reap_work);
 	}
+	/*
+	 * Fresh from a power-up (the load, or a runtime resume after the domain
+	 * was off): the master has lost the cores' clocks, and the clock gating
+	 * writes below go through bank 0 to every core, which hangs the bus
+	 * until the master has switched them on. The load did this in identify().
+	 */
+	if (!was_powered)
+		pvrsgx_mp_power_up(sdev);
 	memset(hc, 0, layout[PVRSGX_FW_HOSTCTL].size);
 	/* The rate now, not at probe: it may have changed while the GPU was off. */
 	pvrsgx_clock_read(sdev);
