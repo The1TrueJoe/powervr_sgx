@@ -696,8 +696,13 @@ static void deinit_script(struct pvrsgx_device *sdev)
 static void reset_drained(struct pvrsgx_device *sdev)
 {
 	const struct pvrsgx_core_regs *cr = sdev->cr;
-	const u32 m = SGX_CR_BIF_MEM_REQ_STAT_READS;
+	u32 m = SGX_CR_BIF_MEM_REQ_STAT_READS;
 	u32 reads = 0, left = 0;
+
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+	if (cr->bif_mem_req_stat_reads)
+		m = cr->bif_mem_req_stat_reads;
+#endif
 
 	sgx_wr(sdev, SGX_CR_SOFT_RESET, cr->soft_reset_cores);
 	sgx_rd(sdev, SGX_CR_SOFT_RESET);

@@ -201,8 +201,9 @@ static const struct pvrsgx_core_regs sgx535_regs = {
 	.bif_bank_set = SGX_CR_BIF_BANK_SET,
 	.bif_bank0 = SGX_CR_BIF_BANK0,
 	.bif_mem_req_stat = SGX_CR_BIF_MEM_REQ_STAT,
+	.bif_mem_req_stat_reads = GENMASK(7, 0),
 	.use_code_base_dm_shift = 25,
-	/* The SGX545's 128-byte unit, a guess: the SGX530's is 256. */
+	/* 128-byte units, as on the SGX545 (psb-kmp; two open drivers run it). */
 	.use_code_base_addr_shift = 7,
 };
 #endif

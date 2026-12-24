@@ -169,6 +169,9 @@ struct pvrsgx_core_regs {
 	u32 bif_bank_set;
 	u32 bif_bank0;
 	u32 bif_mem_req_stat;		/* BIF_MEM_REQ_STAT, 0 if unknown */
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+	u32 bif_mem_req_stat_reads;	/* its reads field, 0 for the SGX545's */
+#endif
 	u32 use_code_base_dm_shift;	/* USE_CODE_BASE's data-master field */
 	u32 use_code_base_addr_shift;	/* USE_CODE_BASE's address unit, log2 bytes */
 	u32 cr_b30;			/* unnamed, 0x100 at start on the SGX545 */
