@@ -6,6 +6,12 @@
 
 *                                   @The1TrueJoe
 
+# The compiler's backends, one per instruction set (docs/MESA-LAYOUT.md)
+# The USSE1 backend (SGX530, SGX535, SGX545): shared code
+/mesa/src/sgx/compiler/usse1/       @The1TrueJoe
+# The USSE2 backend (SGX543, SGX544, SGX554)
+/mesa/src/sgx/compiler/usse2/       @The1TrueJoe
+
 # SGX530
 **/*sgx530*                         @The1TrueJoe
 **/*sgx530*/                        @The1TrueJoe
@@ -27,6 +33,9 @@
 **/*544.c                           @The1TrueJoe
 **/*544.h                           @The1TrueJoe
 **/*usse2*                          @The1TrueJoe
+**/sgx2_*                           @The1TrueJoe
+**/sgx2.xml                         @The1TrueJoe
+**/sgx2/                            @The1TrueJoe
 
 # SGX545 and its platforms
 **/*sgx545*                         @The1TrueJoe

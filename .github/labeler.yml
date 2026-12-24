@@ -29,6 +29,9 @@
           - '**/*544.[ch]'
           - '**/*usse2*'
           - '**/*usse2*/**'
+          - '**/sgx2_*'
+          - '**/sgx2.xml'
+          - '**/sgx2/**'
 
 'core: sgx545':
   - changed-files:
@@ -46,17 +49,41 @@
           - 'drm/gma500/**'
           - 'mesa/src/gallium/drivers/sgx/ci/sgx-*'
 
+# The instruction set a change is about (docs/MESA-LAYOUT.md): its backend,
+# its ISA description and tools.
+'isa: usse1':
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'mesa/src/sgx/compiler/usse1/**'
+          - 'mesa/src/sgx/isa/sgx.xml'
+          - 'mesa/src/sgx/isa/sgx_isa*'
+          - 'mesa/src/sgx/isa/tests/*.txt'
+          - 'mesa/src/sgx/isa/tests/sgx_isa_test.c'
+
+'isa: usse2':
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'mesa/src/sgx/compiler/usse2/**'
+          - '**/*usse2*'
+          - '**/*usse2*/**'
+          - '**/sgx2_*'
+          - '**/sgx2.xml'
+          - '**/sgx2/**'
+
 # Code every core runs, minus the per-core files above.
 'core: shared':
   - changed-files:
       - all-globs-to-any-file:
-          - '{drm/powervr_sgx,drm/shmem,drm/tools,drm/tests,drm/dkms,docs/uapi,libdrm,mesa/src,mesa/patches,mesa/tests,ukernel,tools/isa,tools/gen,tools/usc,tools/ukernel,tools/pds,tools/tex}/**'
+          - '{drm/powervr_sgx,drm/shmem,drm/tools,drm/tests,drm/dkms,docs/uapi,libdrm,mesa/src,mesa/patches,mesa/tests,ukernel,tools/isa,tools/gen,tools/usc,tools/ukernel,tools/usse,tools/pds,tools/tex}/**'
           - '!**/*sgx5[0-9][0-9]*'
           - '!**/*sgx5[0-9][0-9]*/**'
           - '!**/*5[0-9][0-9].[ch]'
           - '!**/*_5[0-9][0-9].*'
           - '!**/*{omap3,ce4100,ce53[01]0,cedarview,clovertrail,usse2}*'
           - '!**/*{omap3,ce4100,ce53[01]0,cedarview,clovertrail,usse2}*/**'
+          - '!**/sgx2_*'
+          - '!**/sgx2.xml'
+          - '!**/sgx2/**'
           - '!tools/isa/hwt530*'
           - '!mesa/src/gallium/drivers/sgx/ci/sgx-*'
 
@@ -80,6 +107,7 @@
       - any-glob-to-any-file:
           - 'ukernel/**'
           - 'tools/ukernel/**'
+          - 'tools/usse/**'
           - 'drm/tools/mkukfw.py'
           - 'drm/tools/ukfw_features_pin.py'
 

@@ -3,7 +3,9 @@
 The first target is OpenGL ES 3.0, then desktop GL 3.1 (decision, 2026-11-16:
 Firefox's hardware WebRender and Chromium's GPU process need ES ≥ 3.0 or
 desktop GL ≥ 3.2, and GL 3.1 reaches neither; see "OpenGL ES 3.0"). 3.2 is
-not planned, since no hardware geometry-shader path is known (see "Verdict").
+not planned: a probe of the hardware (H10) found adjacency primitives but no
+geometry-shader stage, so geometry shaders would run as extra GPU passes (see
+"GL 3.2" and "Verdict").
 
 For each feature that GL 3.0, 3.1 and 3.2 add, this says whether the SGX545
 does it in hardware, what the driver does if it doesn't, the evidence for
@@ -165,7 +167,7 @@ Formats wider than 32 bits, and more than one draw buffer, need either:
 | GLSL 1.30 | integer ALU, bitwise, int↔float conversion exist | gl3-compiler's work | ISA.md "What a backend would use beyond GLSL ES 1.0" (encoder; hardware for the bitwise ops, hwt_p7) | medium (compiler) |
 | 8 draw buffers (MRT), `EXT_draw_buffers2` | unknown how; **listed** (ICD: 8) | H1; fallback a 3D pass per target. Mesa accepts 4. `EXT_draw_buffers2` (per-target blend and mask) is free once MRT works: blend and mask are shader code per output | see "The pixel path" | medium |
 | float textures, RGBA32F / RGBA16F / R32F … (`ARB_texture_float`) | one F32 one-channel sampler format, 0x12, unfiltered | done (`SGX_DEBUG=glsl130`): RG32F / RGBA32F are F32 planes as RGBA32UI; R16F / RG16F / RGBA16F, R11G11B10F, RGB9E5 and RGB10_A2 converted to F32 planes on upload (`sgx_tex_f32_conv`), back on readback; LINEAR at one level by four taps in the shader (`lower_srgb_filter`, `OES_texture_half_float_linear`). A 2D one of power-of-two levels is a twiddled chain of planes sampled through 0x0c, NEAREST, so its levels are sampled (`sgx_tex_word_chain`, "Status"), and a cube one is six faces of such chains a plane (#187, TEX.md §8); others are strided F32, one level: a mipmapped NPOT one samples its base level | `mesa/tests/sgx_es3fmt.c` on Clover Trail; TEX.md §15 (0x12 unfiltered) | done (glsl130), mips open |
-| float render targets (`ARB_color_buffer_float`) | unknown PBE codes | 32-bit formats by shader packing (above); wider ones need H1. Clamping control is shader work. Done (glsl130, `EXT_color_buffer_float`): R32F and R16F a word, RG16F / RG32F / RGBA16F / RGBA32F F32 planes a pass a plane, as R11G11B10F; the 16F ones and R11G11B10F blended in the program, the plane's channel with the tile's word (`blend_plane`), the 32F ones not (no `EXT_float_blend`); R11G11B10F's negatives stored 0. RGB10_A2 as F32 planes too, blended in the program, clamped to [0, 1] before and after the blend and rounded to its 10- and 2-bit steps (`rt_unorm10`), so a later blend and readback see the stored value; an R, G or B plane's blend reads the destination alpha from the alpha plane at the pixel, as the previous draw stored it (`rt_dst_alpha`, `SGX_RT_ALPHA_UNIT`). Not multisampled (dEQP wants 4× of R16F, RG16F and R11G11B10F), not array or volume layers | STATE.md §4 PBE words (o0 raw); listed; dEQP-GLES3 `fbo`, `fragment_out` (2026-12-07) | done (glsl130) |
+| float render targets (`ARB_color_buffer_float`) | unknown PBE codes | 32-bit formats by shader packing (above); wider ones need H1. Clamping control is shader work. Done (glsl130, `EXT_color_buffer_float`): R32F and R16F a word, RG16F / RG32F / RGBA16F / RGBA32F F32 planes a pass a plane, as R11G11B10F; the 16F ones and R11G11B10F blended in the program, the plane's channel with the tile's word (`blend_plane`), the 32F ones not (no `EXT_float_blend`); R11G11B10F's negatives stored 0. RGB10_A2 as F32 planes too, blended in the program, clamped to [0, 1] before and after the blend and rounded to its 10- and 2-bit steps (`rt_unorm10`), so a later blend and readback see the stored value; an R, G or B plane's blend reads the destination alpha from the alpha plane at the pixel, as the previous draw stored it (`rt_dst_alpha`, `SGX_RT_ALPHA_UNIT`). Not multisampled (`EXT_color_buffer_float` wants 4× of R16F, RG16F and R11G11B10F, so it is off on ES by default: "ES float render targets" below), not array or volume layers | STATE.md §4 PBE words (o0 raw); listed; dEQP-GLES3 `fbo`, `fragment_out` (2026-12-07) | done (glsl130) |
 | half-float vertex attributes (`ARB_half_float_vertex`) | — | the driver gathers vertices on the CPU (`sgx_draw.c`) and converts | hardware, open driver (the gather) | high |
 | integer textures (`EXT_texture_integer`) | no integer sampler format known | 8-bit: sample the unorm format (0x0d, 0x1a, 0x1b) NEAREST and scale by 255 in the shader; 32-bit one-channel: 0x12 if it returns the stored bits unchanged (**H2**); wider, or as a general path: `texelFetch` through `ld` from the texel's address. Integer textures are never filtered, so NEAREST is all GL asks | TEX.md §1 (formats), §15 (0x12); ISA.md `ld` (capture); the ICD doesn't list the extension | medium |
 | integer render targets | — | ≤ 32 bits per pixel by shader packing; no blending, no dither | STATE.md §4 | high (≤ 32 bit) |
@@ -368,7 +370,8 @@ such a program failed at link.
 
 | feature | hardware | the driver's path | evidence | confidence |
 |---|---|---|---|---|
-| geometry shaders (GLSL 1.50) | an `emit.t1` "geometry vertex emit" and a USP program type 2 exist in the encoder; nothing shows where a geometry program runs or how vertices reach it. Not in the ICD (GL 3.0) | gallium's `draw` module on the CPU: a draw with a geometry shader runs its vertex and geometry shaders on the CPU, then the hardware draws the result with a pass-through vertex program. Slow, correct, and how softpipe and i915g run them | ISA.md hw 1f (encoder); program type 2 unconfirmed | low (native: none) |
+| geometry shaders (GLSL 1.50) | **no stage found** (H10, 2026-12-24): `emit.t1` is the MTE emit that every vertex task already ends with, not a geometry-only one; a vertex instance sends one vertex however many times it emits; `f13` on an emit (the "emit and cut" candidate) locks up the TA; no VDM draw bit or DOUTU bit hands a primitive's vertices to a program; and the VDM drops adjacent vertices before any program runs (next row). The USP's program type 2 is the vendor container's, which the hardware never reads. Not in the ICD (GL 3.0) | GPU passes, no CPU ("Geometry shaders on the GPU" below): a per-primitive vertex program `ld`s its primitive's inputs, runs the vertex and geometry shaders, and `st`s the emitted strips as whole triangles into fixed slots, unused slots degenerate; then a pass-through draw of that buffer. The CPU `draw` module stays ruled out | log `2026-12-24-0700-geometry-shader-probe`, `tools/isa/hwt_gs.py`; H4 (`st` from a vertex program) | native: none (high, for the paths probed); GPU passes: medium |
+| adjacency primitives (`GL_*_ADJACENCY`) | **native**: VDM draw word 0 b24 on the triangle or strip code draws `GL_TRIANGLES_ADJACENCY` / `GL_TRIANGLE_STRIP_ADJACENCY` as GL does without a geometry shader (triangles (0, 2, 4), (6, 8, 10) ... pixel-exact), and only the drawn vertices are shaded. **Lines too**: b24 on the lines code is `GL_LINES_ADJACENCY` (line 1-2 of each four, only 1 and 2 shaded) | without a geometry shader: a 16-bit index buffer drawn as it is (`zc_draw_resident`) is the b24 draw (lines and triangles with adjacency); every draw whose indices the CPU reads anyway drops the adjacent vertices there (`expanded_vertex`), and the strips are unrolled into lists as line strips already are. With one, the geometry pass reads all six (four) indices itself. Tests: `mesa/tests/gl32/*-adjacency.shader_test` | log `2026-12-24-0700-geometry-shader-probe` (hardware, open stack) | high |
 | depth clamp (`ARB_depth_clamp`) | no z-clip control known | the vertex program keeps z inside the clip volume and passes the real depth as a varying; the fragment program writes the clamped depth. Needs gl_FragDepth, which isn't written yet (PIGLIT.md) | STATE.md §3 | low |
 | seamless cube maps (`ARB_seamless_cube_map`) | none found: no T0 or T3 bit and no T1 layout filters across faces (**H8**, done) | in the program when the sampler asks (`seamless_cube_map`: ES 3.0 contexts): `lower_seamless_cube`, four NEAREST taps a level turned back into directions, corners averaged | TEX.md §8; `tools/isa/hwt_cubeseam.py` | done (ES 3.0) |
 | multisample textures (`ARB_texture_multisample`) | depends on MSAA (above) | with 2×2 supersampling, an unresolved surface is a texture at twice the size and `texelFetch(s, p, i)` reads texel `2p + offset(i)` | — | follows MSAA |
@@ -377,6 +380,55 @@ such a program failed at link.
 | `ARB_fragment_coord_conventions` | upper-left, half-integer origin | st lowers the other conventions | `sgx_screen.c` | high |
 | `ARB_sync` | fences on the completion of a kick | already (fence objects in the winsys) | hardware, open driver | high |
 | `EXT_vertex_array_bgra` | — | the CPU gather swizzles | — | high |
+
+### Geometry shaders on the GPU
+
+No hardware stage runs a geometry shader (H10), but the parts a GPU path needs
+are all known: a vertex program can `ld` (UBOs) and `st` (H4, transform
+feedback) at addresses it computes, and its index comes in pa2. So a draw with
+a geometry shader becomes two draws:
+
+1. **The geometry pass.** One vertex-program invocation per input primitive,
+   through an identity index list of n primitives. The program `ld`s its
+   primitive's indices from the application's index buffer (or computes them
+   for arrays, strips, fans and the adjacency forms), `ld`s each input
+   vertex's attributes, runs the vertex shader on each, then the geometry
+   shader. Each `EmitVertex` that completes a triangle (a line, a point)
+   `st`s a whole primitive into the primitive's fixed slots, so strips are
+   unrolled and `EndPrimitive` only resets the strip; the slots it doesn't
+   fill get a degenerate position. Its own output to the MTE is one point
+   outside the clip volume, so the TA draws nothing.
+2. **The draw.** A pass-through vertex program draws the slots as a plain
+   triangle (line, point) list, `max_vertices`-bound slots per primitive.
+
+What it needs:
+
+- **Compiler.** NIR's `nir_lower_gs_intrinsics` gives per-stream vertex and
+  primitive counts. A new lowering turns the vertex and geometry shaders into
+  one vertex program: index and attribute loads as `ld` (the UBO path), the
+  geometry shader's outputs as `st` at `slot * stride` (the transform-feedback
+  path), and the strip unrolling. Instancing (`gl_InvocationID` is GL 4.0) and
+  streams other than 0 are not needed for 3.2.
+- **Gallium.** Geometry shader CSOs; at a draw with one bound, a slot buffer of
+  `n * max_vertices * stride` (GL 3.2 needs 256 output vertices and 1024
+  output components), the geometry pass, then the draw. The two must be in
+  order, and **one TA kick does not order them** (hardware, 2026-12-24,
+  `tools/isa/hwt_gs_order.py`): a draw's loads and PDS fetch see the draw
+  before it's stores only when enough vertices lie between them, and the
+  load/store cache bits and `idf` change nothing. **Separate jobs do**, with no
+  CPU wait: the kernel runs a context's jobs in order. So every geometry pass
+  of a flush goes into one pre-pass job, submitted ahead of the scene's job;
+  flushes without a geometry shader pay nothing. Transform feedback and
+  `PRIMITIVES_GENERATED` read the slots.
+  Without a geometry shader, the adjacency primitives use the VDM's own
+  adjacency (b24) and need no pass.
+- **Microkernel, kernel, uAPI:** nothing new.
+- **Cost:** every primitive pays `max_vertices` slots in memory and in the
+  pass-through draw whatever it emits, and shared input vertices are shaded
+  once per primitive. Fine for the small expansions most programs use
+  (`max_vertices` 3-6), slow for large ones.
+- **Effort,** roughly: compiler lowering 2-3 weeks, gallium 1-2, piglit and
+  dEQP-GL geometry tests 1-2.
 
 ## Tests that settle the open hardware questions
 
@@ -457,6 +509,15 @@ style), unless it says capture. In order of how much each unblocks:
   at two sizes that aren't whole tiles. The buffer is written out after the
   render, and the script fits the order. Unblocks ARB_framebuffer_object
   (with mixed attachment sizes) and the depth/stencil resolve.
+- **H10, a geometry-shader path** (`tools/isa/hwt_gs.py`, `sgx_hwt`'s `vdm`,
+  `doutu`, `vert` and `prim` lines). **Done, none found** (a CE5300 board,
+  2026-12-24, log `2026-12-24-0700-geometry-shader-probe`): a vertex task's
+  emits, the VDM draw words and the vertex DOUTU words, swept a bit at a
+  time. Found instead: VDM draw word 0 b24 is lines, triangles and
+  triangle strips with adjacency (adjacent vertices never shaded), and the
+  code with b28 on lines takes indices in fours. Not tried: unseen VDM block types (wedge risk on a board
+  without remote power), op0xf3.s6/s7 and op0xd6 #1-#5 (the kernel's
+  validator refuses them).
 
 ### Results (a CE5300 board, 2026-11-11)
 
@@ -552,10 +613,15 @@ the fallback is a 3D pass per target.
 - **GL 3.1 adds nothing the hardware has to do** beyond 3.0: instancing by
   per-instance draws, UBOs by `ld.a.d` (which runs today), snorm by shader
   conversion, primitive restart on the CPU. It's driver and compiler work.
-- **GL 3.2 is not planned.** No hardware geometry-shader path is known, and
-  running geometry shaders on the CPU (the `draw` module) was ruled out
-  (decision, 2026-11-11). Depth clamp, seamless cube maps and the other 3.2
-  pieces in the table above stay recorded, but nothing is built for them.
+- **GL 3.2 is not planned.** The hardware has the adjacency primitives (one
+  VDM bit) but no geometry-shader stage that any probe reached
+  (H10, 2026-12-24): a vertex task emits one vertex, and nothing hands a
+  primitive to a program. Running geometry shaders on the CPU (the `draw`
+  module) was ruled out (decision, 2026-11-11). What remains is the GPU path
+  in "Geometry shaders on the GPU": compiler and gallium work, no microkernel
+  or kernel change, a geometry draw costing two kicks. Depth clamp, seamless
+  cube maps and the other 3.2 pieces in the table above stay recorded, but
+  nothing is built for them until that is decided.
 
 **Targets: OpenGL ES 3.0 first, then GL 3.1 (GLSL 1.40)** (2026-11-16). Until
 the pieces below work, Mesa's versions stay at ES 2.0 and GL 2.1, but each
@@ -597,7 +663,8 @@ behind its cap only when piglit and dEQP pass it.
    `essl_feature_level` 300, 3D textures ≥ 256 (the volume layout, TEX.md
    section 14), the ES sampling formats, then dEQP-GLES3. Items 6 and 7 come
    before GL 3.1's own pieces (GLSL 1.40, rectangle textures, TBOs).
-9. GL 3.2 is not planned (see "Verdict").
+9. GL 3.2 is not planned (see "Verdict"); if it is, "Geometry shaders on the
+   GPU" is the plan.
 
 Outside contributions go in the same way: small PRs on dev, one feature
 each, behind its own cap.
@@ -687,14 +754,35 @@ turns on `tbo` and `cbf` as well. With all eight, Mesa reports GL 3.1 / GLSL
     nothing (not started);
   - `SGX_DEBUG=cubelod`: `tex-miplevel-selection` `texture() Cube` and
     `GL2:texture() Cube` (class A, one subtest each). A cube sample of a
-    varying is the PDS's, and the hardware takes its LOD from the face
-    coordinates of the quad's pixels, a level high in a quad across a face
-    edge. With the switch the program works the LOD out (`cube_lod`):
-    about 28 instructions where the PDS sampled alone, 857 → 116 fps on a
-    cube-only fill of nearest mipmapped cubes (#525). It touches desktop
-    GL's mipmapped cubes without seamless filtering, and ES's with both
-    filters NEAREST; ES's LINEAR cubes are seamless, their LOD the
-    program's already.
+    varying is the PDS's, and the hardware's cube LOD is coarse at large
+    derivatives. Measured on a CE5300 board against the exact LOD (the
+    derivative of the face coordinates), with 2 to 4 pixel rectangles on a
+    32 cube: about 1% of pixels miss at LOD 1 and 45% at LOD 4. The rate
+    is the same in quads that are fully covered and on one face as in
+    partly covered or face-crossing ones, so neither coverage nor seams
+    predict a miss, and no test cheaper than the program's own LOD does.
+    A face edge alone doesn't move it: with a quad's edge cutting any one
+    pixel, the hardware read the right level. The TPU's LOD is the quad's
+    own difference of d/|ma| (the projected direction): a program taking
+    that difference missed the same pixels as the hardware on every
+    one-face quad, at every LOD. It leaves out how the face coordinates
+    bend inside the quad, which grows with the angle a pixel spans.
+    piglit's small cubes at high levels are that regime. With the switch
+    the program works the LOD out (`cube_lod`): about 28 instructions
+    where the PDS sampled alone, 857 → 116 fps on a cube-only fill of
+    nearest mipmapped cubes (#525). It touches desktop GL's mipmapped
+    cubes without seamless filtering, and ES's with both filters NEAREST;
+    ES's LINEAR cubes are seamless, their LOD the program's already.
+    The program's LOD is exact (the face coordinates' derivative, each
+    pixel's own major axis) where the shader gives a bias or gradients
+    (#565). Where it doesn't (`cubelod`, MIN_LOD, seamless LINEAR) it is
+    the direction's derivative over |ma|, which reads a level low at
+    turning face edges and missed 19% of a 54,000-pixel cube probe's
+    pixels; dEQP's tolerance and piglit pass it. `SGX_DEBUG=cubelodexact`
+    makes those exact too: about 17 instructions more each (24 → 41 for a
+    `cubelod` sample, 175 → 182 for seamless LINEAR), 116 → 58.5 fps on
+    that fill with `cubelod`, 58.7 → 57.8 fps seamless (docs/PERF.md, "Cube
+    LOD"). It fixes no conformance row.
 
 ### GL 3.1's features
 
@@ -1096,6 +1184,70 @@ fixed since 5f73fe31 are in this file at 3750fadd and at cb138197.
 2. `matrix.mul.dynamic.{lowp,mediump,highp}_mat3_mat4x3_vertex`: one of
    the three fails once and passes once in a run (5f73fe31 mediump,
    6be9103a lowp, c538f14e highp). All three are in the flakes list.
+
+### KHR-GLES3 known failure: unsized half-float textures
+
+glcts KHR-GLES3 (mustpass `gles3-khr-main`, 6,498 cases), first run, on dev
+15e03aa4 (a CE5300 board, 2026-12-23): 6,262 pass, 3 fail, 233 skip. Two of
+the three are a known failure:
+
+- `packed_pixels.varied_rectangle.rgb_format_rgb` and `.rgba_format_rgba`:
+  "FBO is complete but expected incomplete". The test makes a texture with
+  an unsized `GL_RGB` or `GL_RGBA` internal format and type
+  `GL_HALF_FLOAT_OES`, attaches it, and wants the framebuffer incomplete,
+  whatever extensions the context has. We expose `OES_texture_half_float`
+  and `EXT_color_buffer_half_float`, and the latter says (Dependencies on
+  OES_texture_half_float) that textures created with internal format and
+  format `RGBA` and type `HALF_FLOAT_OES` are renderable. Mesa's framebuffer
+  check (`gles_check_float_renderable` in `main/fbobject.c`) follows it, and
+  takes unsized `RGB` the same way as `RGB16F`, which the extension makes
+  color-renderable. Unsized float, `UNSIGNED_INT_2_10_10_10_REV` and
+  `UNSIGNED_INT_10F_11F_11F_REV` uploads are incomplete, as the test wants.
+  The `rgba` case can't pass without breaking the extension; the CTS has
+  not changed this check (VK-GL-CTS main, 2026-12).
+
+The third, `framebuffer_blit.multisampled_to_singlesampled_blit_color_config_test`,
+was a 4x `R11F_G11F_B10F` renderbuffer, which `EXT_color_buffer_float`
+requires; it is not supported now that the extension is off by default (below).
+
+### ES float render targets: `EXT_color_buffer_float` off by default
+
+`EXT_color_buffer_float` leaves out only `RGBA16F`, `R32F`, `RG32F` and
+`RGBA32F` from the rule that a renderbuffer format works with up to
+`MAX_SAMPLES` samples, so `R11F_G11F_B10F`, `RG16F` and `R16F` must work at
+4x. The driver stores float targets as words and F32 planes, which the PBE's
+4x resolve can't average, so it renders them with one sample only
+(`sgx_is_format_supported`). Mesa patch 0023 has st expose the extension only
+when those three formats are render targets at `MaxSamples`, so an ES context
+doesn't get it:
+
+- An ES 3.0 context no longer renders to `R32F`, `RG32F`, `RGBA32F` or
+  `R11F_G11F_B10F` (renderbuffer storage of them is `GL_INVALID_ENUM`, a
+  texture of them attached is an incomplete framebuffer). A WebGL2 page
+  that asks for `EXT_color_buffer_float` doesn't get it.
+- `RGBA16F`, `RG16F` and `R16F` stay renderable through
+  `EXT_color_buffer_half_float`, which promises no multisampling, so they
+  are still single-sample only.
+- Desktop GL is unchanged: GL 3.0 and 3.1 render every float format, as
+  before.
+- Mesa patches 0024 and 0025 keep dEQP-GLES3 passing without it: an `R32F`,
+  `RG32F` or `RGBA32F` texture attached is `GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT`,
+  not unsupported, and `glClearBufferfv` reports a bad buffer or draw
+  buffer before an incomplete framebuffer.
+
+To turn it on again for an application that wants float render targets
+without multisampling: `MESA_EXTENSION_OVERRIDE=+GL_EXT_color_buffer_float`,
+or in drirc, per executable:
+
+```xml
+<application name="..." executable="...">
+    <option name="mesa_extension_override" value="+GL_EXT_color_buffer_float" />
+</application>
+```
+
+With it on, 4x `R11F_G11F_B10F`, `RG16F` and `R16F` framebuffers are
+`GL_FRAMEBUFFER_UNSUPPORTED`, as before. Real 4x float targets (an
+unresolved surface and a resolve in a program at the blit): #585.
 
 ## Status
 

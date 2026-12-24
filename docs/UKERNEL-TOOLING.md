@@ -3,14 +3,18 @@
 **Status: approved by Joseph, 2026-11-11. Migration in progress (§6).** Both
 recommendations were accepted: the core config is a Python module of plain
 constants, and `isaspec` patch 0004 and the core-id parameter are carried pinned
-until they land upstream.
+until they land upstream. Since 0.4.0 the microkernel is assembly source
+(§6, step 9).
 
-Today's microkernel is one Python module, `ukernel/ukernel.py`, hardcoded to
-SGX545 (`CORE_NAME = "sgx545"`), assembled by `sgx-asm` (from `sgx.xml`) and packaged by
-`drm/tools/mkukfw.py`. It works, and its serial image is a fixed 14400 bytes we
-treat as a regression oracle. This document proposes how to grow that into tooling
-for the whole SGX family without forking per core and without losing that
-byte-for-byte regression check.
+The microkernel is `ukernel/ukernel.usasm`, written in the language of
+[USSE-ASM.md](USSE-ASM.md), with one configuration per core in
+`ukernel/cores/<core>/core.usasm`. `ukernel/build.py` assembles it with the
+`usse` front end (`tools/usse`) and the `sgx-asm` encoder generated from
+`sgx.xml`, and writes the `.usse` file the driver loads. Until 0.4.0 it was one
+Python module, `ukernel/ukernel.py`; the move kept every image byte-identical.
+Each core's serial image is checked against a golden hash as a regression
+oracle. This document records how that tooling grew to cover the SGX family
+without forking per core and without losing the byte-for-byte check.
 
 **Cores, in the order we expect to support them:**
 
@@ -25,7 +29,7 @@ byte-for-byte regression check.
 
 - Upstream layout: one kernel driver (`powervr_sgx`) with a per-core table; one
   Mesa driver; firmware binaries per core into `linux-firmware`
-  (`powervr_sgx/sgx<core>_ukernel.bin`) with `WHENCE` pointing at the source; the
+  (`powervr_sgx/sgx<core>.usse`, [USSE-FORMAT.md](USSE-FORMAT.md)) with `WHENCE` pointing at the source; the
   microkernel source and its assembler in this repository, `powervr_sgx`, the monorepo
   for all the PowerVR work (Joseph, 2026-11-11; this replaces "their own repository"), because Mesa does
   not host firmware.
@@ -109,9 +113,10 @@ everything that ships.
 
 ## 2. The assembler
 
-The microkernel is written in USSE assembly (`ukernel.py`'s `a.i("fmad r1, pa2,
--sa3, c52 [rpt=4 moe]")` lines) and assembled at build time; today that is
-`tools/isa/asm.py` riding `hw.py`, whose tables are not from `ISA.md`. The
+The microkernel is written in USSE assembly (the `.usasm` sources,
+[USSE-ASM.md](USSE-ASM.md); before 0.4.0, `ukernel.py`'s `a.i("fmad r1, pa2,
+-sa3, c52 [rpt=4 moe]")` lines) and assembled at build time; before the switch
+below that was `tools/isa/asm.py` riding `hw.py`, whose tables are not from `ISA.md`. The
 clean-room fix (§1) is
 to assemble against `sgx.xml` instead — and, per usse-compiler, **without writing a
 second encoder.** There is one tested encoder (Mesa's, generated from `sgx.xml` by
@@ -134,15 +139,14 @@ encoder:
   slot order, bracketed flags and fields. (Not `tools/isa/dis.py`, which sits next to
   `hw.py` and is not from `ISA.md`.) µK lines `sgx_isa_asm.c` does not parse yet
   are added to the parser from `ISA.md`, never copied from `asm.py`.
-- **Macros / includes.** The microkernel today builds instructions through Python
-  helpers (`invalidate()`, `dpm_freelist()`, `wait()`); those stay as the authoring
-  layer. The assembler proper needs: symbolic constants (register addresses,
-  control-block word offsets) and simple include of a per-core constants file, so a
-  line can read `str #{CR_3D_KICK}` instead of a literal.
+- **Macros / includes.** The helpers that were Python methods (`invalidate()`,
+  `dpm_freelist()`, `wait()`) are `.usasm` macros (`ukernel/macros.usasm`). The
+  front end provides symbolic constants, tables, includes and conditionals, so a
+  line reads `str #CR_3D_KICK/4, r5` and a core's file sets the values.
 - **Symbols and relocations for the control block.** The event program carries the
   control-block base in a loader-patched `limm` (§1 of `UKERNEL.md`); control-block
   words are referenced symbolically (`SC_INFLIGHT`, `TD_ENTRY`, …) in the µK source
-  and resolved by `build.py` from the per-core layout *before* the line reaches
+  and resolved by the `usse` front end from the per-core layout *before* the line reaches
   sgx-asm (which takes only numeric immediates), so the same source assembles for a
   core whose layout differs.
 - **Listing / map output.** `build.py` already emits a manifest of entry offsets;
@@ -208,9 +212,10 @@ per-core config the build selects.
 
 **How the build picks a core.** `build.py sgx545 out.bin manifest.json` (or
 `SGX_CORE=sgx545`), defaulting to sgx545 so existing callers are unchanged. The
-config is a data file (`cores/sgx545.py` or `.json`) the builder imports; the
-handler logic in `ukernel.py` reads from the selected config instead of module-level
-constants. A core with no behavioral difference is *only* a config file.
+config is `cores/<core>/core.usasm`, plain assignments and `.table`s that the
+front end reads before the program; a core may include another's file and set only
+what differs (the SGX530 includes the SGX545's). A core with no behavioral
+difference is *only* a config file.
 
 ---
 
@@ -221,12 +226,13 @@ decision), today `The1TrueJoe/powervr_sgx`'s `ukernel/` + `tools/isa/`. Proposed
 shape:
 
 ```
-ukernel/            the microkernel source (handlers) + per-core configs
-  ukernel.py        core-independent handler logic
-  cores/            sgx545.py, sgx535.py, ... (register map, features, layout)
-  build.py          build.py <core> <out.bin> <manifest.json>
-isa/                the ISA description (pinned copy of Mesa's) + generated assembler
-tools/              oracle, interleave, run_ours, disassembler (§5)
+ukernel/            the microkernel source + per-core configs
+  ukernel.usasm     the program: options, defs, macros, src/*.usasm handlers
+  cores/<core>/     core.usasm (register map, features, layout)
+  build.py          build.py <core> <out.img> <manifest.json>
+mesa/src/sgx/isa/   the ISA descriptions (sgx.xml, sgx2.xml) and generated tools
+tools/usse/         the usse front end and command (asm, disasm, info, verify, ...)
+tools/ukernel/      the emulator, oracle and run_ours harness (§5)
 ```
 
 - **Reproducible output.** `build.py <core>` is deterministic; the 545 output is
@@ -234,10 +240,11 @@ tools/              oracle, interleave, run_ours, disassembler (§5)
   compares each against its checked-in golden image.
 - **Firmware header / versioning.** `build.py` already emits a manifest
   (`core`, `version` = `UK_VERSION` major.minor, entry offsets, `build_id`);
-  `drm/tools/mkukfw.py` wraps the `.bin` + manifest into the firmware blob the
-  kernel loads (feature bits in the header, e.g. cleanup-v2). The versioning and the
-  header checks `mkukfw.py` enforces generalize per core unchanged.
-- **CI publishes binaries per core.** CI builds `sgx<core>_ukernel.bin` for each
+  `drm/tools/mkukfw.py` wraps the image + manifest into the `.usse` file the
+  kernel loads (feature bits in the header; format and checks in
+  [USSE-FORMAT.md](USSE-FORMAT.md)). The versioning and the header checks
+  generalize per core unchanged.
+- **CI publishes binaries per core.** CI builds `sgx<core>.usse` for each
   core and stages them for `linux-firmware` with `WHENCE` pointing at this repo and
   the exact source commit, so the published firmware is reproducible from source.
 
@@ -304,6 +311,14 @@ behavior.
 8. **USSE2 later.** When a 543/544/554 target is real, add the USSE2 ISA tables and
    a core config; the schema already left room (§1).
 
+9. **Assembly sources and the `usse` toolchain** (0.4.0, #552, #588). The
+   microkernel moved from `ukernel.py` and `cores/*.py` to `.usasm` sources
+   ([USSE-ASM.md](USSE-ASM.md)) read by the `usse` front end, one front end with a
+   back end per ISA (`sgx-asm` for USSE1, `sgx2-asm` for USSE2). CI compared the old
+   and new output for every core and build option before `ukernel.py` was deleted;
+   every image is byte-identical and the goldens did not change. The `.usse` header
+   gained the `isa` word so the driver refuses an image for the other instruction set.
+
 Steps 1-4 are pure refactors of this repo. Steps 5-6 are the cross-repo piece with
 Mesa — the §1 clean-room boundary is settled, coverage is proven, and the µK
 assembles through the `sgx-asm` host tool (§2). Steps 7-8 are additive, and step 7
@@ -348,7 +363,7 @@ scores the core's clean-room ISA against its corpus, and the round trip checks t
 assembler. So a new core contributes: its config, its `ISA.md` section + corpus (if
 its ISA differs from 545's), its reference-firmware oracle, and a golden image.
 
-**Evidence to publish a core's firmware** — before `sgx<core>_ukernel.bin` is staged
+**Evidence to publish a core's firmware** — before `sgx<core>.usse` is staged
 for `linux-firmware`:
 
 - the per-phase oracle matches the reference firmware (TA/3D, completion, transfer);
@@ -369,8 +384,10 @@ check the final draft. What is left to settle:
 - **The core-id isaspec parameter** (§1): a new parameter, distinct from `gpu_id`'s
   format-control state, that cleanroom-isa designs so `<override>` can select
   per-core fields.
-- **Decided (Joseph, 2026-11-11) — core-config language:** a Python module of plain
-  constants (not a general program): imported directly by the Python builder with no
+- **Superseded in 0.4.0 (#588) — core-config language:** the config is now a
+  `.usasm` file of plain assignments and tables, read by the same front end as the
+  program, so a contributor still edits only values. The 2026-11-11 decision was a
+  Python module of plain constants (not a general program): imported directly by the Python builder with no
   loader, it matches the existing module and can carry the few derived register
   values a pure-data file cannot, while a contributor still edits only values, never
   logic.

@@ -6,7 +6,7 @@ name: pr-gate
 
 on:
   pull_request:
-    branches: [dev, main]
+    branches: [dev, main, release/v0.3]
 
 permissions:
   contents: read
@@ -29,19 +29,19 @@ jobs:
           persist-credentials: false
 
       # CONTRIBUTING.md rule 3. Merge commits (dev merged into a branch) are skipped.
-      # Warns for now; becomes a failure after v0.3.0.
       - name: Every commit is signed off
         run: |
           n=0
           for c in $(git rev-list --no-merges "$BASE..$HEAD"); do
             if ! git log -1 --format=%B "$c" | grep -qE '^Signed-off-by: .+ <[^>]+@[^>]+>'; then
-              echo "::warning::$(git log -1 --format='%h %s' "$c"): no Signed-off-by line"
+              echo "::error::$(git log -1 --format='%h %s' "$c"): no Signed-off-by line"
               n=$((n + 1))
             fi
           done
           if [ $n != 0 ]; then
             echo "$n commit(s) without a Signed-off-by line. Sign off new commits with git commit -s;"
             echo "for commits already made: git rebase --signoff $BASE, then push again."
+            exit 1
           fi
 
       - name: Shell scripts parse (dash -n for sh, bash -n for bash)
@@ -91,15 +91,21 @@ jobs:
 
       # docs/CORES.md, the shared-code rule: every core's image stays identical
       # unless the pull request changes its golden and says why.
-      - name: Microkernel golden hashes, every core
+      # usse golden rebuilds each core and checks its hash; usse verify checks
+      # each core's .usse strictly, decodes it and assembles it back.
+      - name: Microkernel golden hashes and .usse files, every core (usse golden, usse verify)
         run: |
           set -eu
-          python3 -m pip install -q mako
+          python3 -m pip install -q mako ./tools/usse
           sh ukernel/sgx-asm.sh "$RUNNER_TEMP/sgx-asm" >/dev/null
           export SGX_ASM=$RUNNER_TEMP/sgx-asm/sgx-asm
+          cores=$(for g in ukernel/golden/*.sha256; do basename "$g" .sha256; done)
           rc=0
-          for g in ukernel/golden/*.sha256; do
-            python3 ukernel/golden/check.py "$(basename "$g" .sha256)" || rc=1
+          usse golden $cores || rc=1
+          mkdir -p "$RUNNER_TEMP/fw"
+          for c in $cores; do
+            python3 ukernel/build.py "$c" "$RUNNER_TEMP/fw/$c.img" "$RUNNER_TEMP/fw/$c.json" >/dev/null
+            usse verify --core "$c" "$RUNNER_TEMP/fw/$c.usse" || rc=1
           done
           for g in $(git diff --name-only "$BASE...$HEAD" -- 'ukernel/golden/*.sha256'); do
             echo "::warning file=$g::this pull request changes $(basename "$g" .sha256)'s golden: say why in its description"

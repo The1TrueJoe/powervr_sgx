@@ -324,9 +324,10 @@ sgx_tex_depth(enum pipe_format format)
  * depth, 16 x 16 Morton tiles row-major over the width (sgx_resource.c
  * zls_index), so a draw can sample what a render stored there in place
  * (sgx_resource_zls_direct).  Not on a host-tiled core, whose ZLS buffer
- * keeps 32 x 32 blocks of rows. */
+ * keeps 32 x 32 blocks of rows.  Such a texture starts as strided rows and
+ * takes this layout when a framebuffer first attaches it (zls_layout). */
 bool
-sgx_tex_zls_shape(const struct pipe_resource *prsc)
+sgx_tex_zls_fits(const struct pipe_resource *prsc)
 {
    return sgx_tex_depth(prsc->format) && prsc->target == PIPE_TEXTURE_2D &&
           !prsc->last_level && prsc->array_size <= 1 &&
@@ -336,6 +337,13 @@ sgx_tex_zls_shape(const struct pipe_resource *prsc)
           util_is_power_of_two_nonzero(prsc->height0) &&
           !(sgx_drv_debug & SGX_DEBUG_NO_ZLS_SAMPLE) &&
           !sgx_screen(prsc->screen)->core->host_tiled;
+}
+
+bool
+sgx_tex_zls_shape(const struct pipe_resource *prsc)
+{
+   return sgx_tex_zls_fits(prsc) &&
+          ((const struct sgx_resource *)prsc)->zls_layout;
 }
 
 static unsigned
@@ -1116,21 +1124,63 @@ copy_rect_s(struct sgx_resource *res, unsigned level, int plane,
       unsigned c0 = plane >= 0 ? (unsigned)plane : 0,
                c1 = plane >= 0 ? (unsigned)plane + 1 : n;
       bool conv = sgx_tex_f32_conv(prsc->format);
+      bool twid = sgx_tex_word_chain(prsc) && twiddled(w, h);
+      /* strided rows: word (x, y) at y * pitch + x (word_index) */
+      size_t pitch = twid ? 0 : word_index(prsc, w, h, 0, 1);
+      unsigned tn = 0, tt = 1;
+      uint32_t spread[TILE];
 
-      for (unsigned y = y0; y < y1; y++)
-         for (unsigned x = x0; x < x1; x++) {
-            const uint8_t *t = src + y * src_stride + (size_t)x * cbpp;
-            size_t at = word_index(prsc, w, h, x, y) * 4;
-            float f[4];
-
-            /* channel c as an F32 into plane c */
-            if (conv) {
-               util_format_unpack_rgba(prsc->format, f, t, 1);
-               t = (const uint8_t *)f;
-            }
-            for (unsigned c = c0; c < c1; c++)
-               memcpy(dst + (c - c0) * ps + at, t + 4 * c, 4);
+      if (twid) {
+         tn = MIN3(util_logbase2(w), util_logbase2(h), util_logbase2(TILE));
+         tt = 1u << tn;
+         for (unsigned i = 0; i < tt; i++) {
+            spread[i] = 0;
+            for (unsigned b = 0; b < tn; b++)
+               spread[i] |= (i >> b & 1) << (2 * b);
          }
+      }
+      /* a run of up to 64 texels of a row at a time (within a tile when
+       * twiddled), unpacked together when converted: word c of each texel
+       * into plane c, a row a memcpy for one plane of rows */
+      for (unsigned y = y0; y < y1; y++) {
+         for (unsigned xa = x0; xa < x1;) {
+            unsigned xb = MIN2(x1, xa + 64);
+            const uint8_t *s = src + y * src_stride + (size_t)xa * cbpp;
+            unsigned step = cbpp;
+            float f[64][4];
+            size_t base;
+
+            if (twid) {
+               xb = MIN2(xb, ((xa >> tn) + 1) << tn);
+               base = tile_at(prsc, w, h, tn, xa >> tn, y >> tn) * tt * tt +
+                      spread[y & (tt - 1)];
+            } else {
+               base = (size_t)y * pitch;
+            }
+            /* channels as F32s */
+            if (conv) {
+               util_format_unpack_rgba(prsc->format, f, s, xb - xa);
+               s = (const uint8_t *)f;
+               step = sizeof(f[0]);
+            }
+            for (unsigned c = c0; c < c1; c++) {
+               uint8_t *d = dst + (c - c0) * ps;
+               const uint8_t *t = s + 4 * c;
+
+               if (twid) {
+                  for (unsigned x = xa; x < xb; x++, t += step)
+                     memcpy(d + (base + (spread[x & (tt - 1)] << 1)) * 4, t,
+                            4);
+               } else if (step == 4) {
+                  memcpy(d + (base + xa) * 4, t, (size_t)(xb - xa) * 4);
+               } else {
+                  for (unsigned x = xa; x < xb; x++, t += step)
+                     memcpy(d + (base + x) * 4, t, 4);
+               }
+            }
+            xa = xb;
+         }
+      }
       return;
    }
    if (!twiddled(w, h)) {

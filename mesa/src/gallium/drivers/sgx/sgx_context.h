@@ -141,6 +141,13 @@ static_assert(SGX_K_POLYOFF < SGX_K_RT_SIZE && SGX_K_RT_SIZE + 2 <= SGX_K_SIZE,
 /* and its LINEAR border weights' constants (lower_border): -w, 0.5 + w / 2
  * for s, then for t, w the base level's size */
 #define SGX_K_BORDER_W     2704
+/* a line draw's window clamp (sgx_program.c copy_line_inputs, the
+ * compiler's lower_line_clamp): the NDC of window x 0 and 0.5, then of
+ * window y, floats from the viewport */
+#define SGX_K_LINE         2768
+/* a geometry pass's words (sgx_nir_gs_pass): its corner records' address,
+ * its slots' address, its first primitive (ctx->gs_words) */
+#define SGX_K_GS           2772
 
 /* the sample coverage emulation's floats (sgx_program.c lower_coverage): the
  * draw's sample mask, a float a bit of the emulated 2x2 lattice
@@ -178,9 +185,11 @@ static_assert(SGX_K_TBO + SGX_K_SIZE_UNITS <= SGX_K_NPOT &&
               "the NPOT levels after the buffer textures, under the limit");
 static_assert(SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS <= SGX_K_BORDER &&
                  SGX_K_BORDER + 4 * SGX_K_BORDER_UNITS <= SGX_K_BORDER_W &&
-                 SGX_K_BORDER_W + 4 * SGX_K_BORDER_UNITS <= SGX_MAX_CONST_K,
-              "the border colors and weights after the NPOT levels, under the "
-              "limit");
+                 SGX_K_BORDER_W + 4 * SGX_K_BORDER_UNITS <= SGX_K_LINE &&
+                 SGX_K_LINE + 4 <= SGX_K_GS &&
+                 SGX_K_GS + 3 <= SGX_MAX_CONST_K && SGX_K_GS % 4 == 0,
+              "the border colors and weights after the NPOT levels, then the "
+              "line clamp, then the geometry pass's words, under the limit");
 
 /* a fragment program's dependent samples, and their texture state blocks
  * (the compiler's sgx_sample_info.state: one per way a unit is read, 4 SA
@@ -200,8 +209,18 @@ struct draw_context;
 struct draw_vertex_shader;
 struct ht_stage;
 
+struct sgx_gs_variant;
+
 struct sgx_pipe_shader {
    struct nir_shader *nir;
+   uint32_t id; /* unique: a geometry variant's key (pointers are reused) */
+   /* vertex, a geometry pass's (sgx_gs_for): the geometry shader's uniforms
+    * start at this word (0: none) */
+   uint16_t gs_ubase;
+   bool gs_pass;
+   /* geometry: its passes for the vertex shaders it was drawn with */
+   struct sgx_gs_variant *gs_variants;
+   unsigned n_gs_variants;
    /* a host-tiled core's vertex shader (sgx_draw530.c): st's NIR, kept for
     * the draw module, and the draw module's shader from it */
    struct nir_shader *ht_nir;
@@ -246,6 +265,10 @@ struct sgx_pipe_shader {
    /* vertex: a slot's source slot + 1 when it is a copy of an input a flat
     * output reads (sgx_program.c copy_flat_inputs), else 0 */
    uint8_t flat_copy[16];
+   /* vertex, a line draw's: flat_inputs are the copies the position reads,
+    * taken from the line's other vertex, not the provoking one
+    * (sgx_program.c copy_line_inputs) */
+   bool line_ends;
    /* vertex: transform feedback's slot input (attribute slot + 1, 0: no
     * capture), which the draw fills with each captured vertex's number,
     * and the capture's dwords per vertex per buffer */
@@ -450,6 +473,10 @@ struct sgx_pipe_shader {
    /* vertex: a variant adding the polygon offset's constant term to the
     * position (lower_poly_offset) */
    bool poly_off;
+   /* vertex: a line draw's variant moving a window x or y in [0, 0.5) out
+    * of the strip the hardware drops, SGX_LINE_ALONE or SGX_LINE_ENDS
+    * (sgx_program.h) */
+   uint8_t line_clamp;
    /* the format of the buffer texture bound to each unit, which texelFetch
     * unpacks (lower_tbo); PIPE_FORMAT_NONE: none, which reads 0 */
    uint16_t buf_fmt[PIPE_MAX_SAMPLERS];
@@ -515,7 +542,7 @@ struct sgx_sampler {
 struct sgx_view {
    struct pipe_sampler_view base;
    uint32_t words_sampler, words_va, words_cube0_va;
-   bool words_valid, words_near;
+   bool words_valid, words_near, words_zls;
    uint32_t words[4];
    /* its texture's rt8 seen through the same view (sgx_resource.rt8) */
    struct pipe_sampler_view *rt8;
@@ -599,8 +626,12 @@ struct sgx_context {
       const void *vs, *fs;
       uint8_t vtx_fmt[16];
        bool points, clip_halfz, poly_off;
+      uint8_t line_clamp;
       void *out;
    } vs_memo;
+   /* the draw's flat inputs come from each line's other vertex, not the
+    * provoking one (sgx_pipe_shader.line_ends): flat_draw, spill_draw */
+   bool flat_ends;
    unsigned rt_index;
    /* one past the highest view bound to the fragment and vertex stages */
    unsigned n_views, n_vs_views;
@@ -618,7 +649,9 @@ struct sgx_context {
    struct sgx_dsa *dsa;
    struct sgx_blend *blend;
    struct sgx_vertex_elements *velems;
-   struct sgx_pipe_shader *vs, *fs;
+   struct sgx_pipe_shader *vs, *fs, *gs;
+   /* a geometry pass draw's words (SGX_K_GS) */
+   uint32_t gs_words[3];
    struct pipe_vertex_buffer vertex_buffers[PIPE_MAX_ATTRIBS];
    unsigned num_vertex_buffers;
    struct pipe_constant_buffer constants[MESA_SHADER_STAGES];
@@ -656,7 +689,7 @@ struct sgx_context {
       unsigned fl_switch_clear; /* of the switches, of a frame of clears only */
       /* lazy clears: held, then started a render into their target, were
        * cleared again before that, or made a render of their own */
-      unsigned lz_held, lz_folded, lz_replaced, lz_alone;
+      unsigned lz_held, lz_folded, lz_replaced, lz_alone, lz_dropped;
       unsigned zs_kept; /* depth/stencil unbound, the frame kept */
       /* depth textures a draw sampled in their ZLS buffer, or copied there
        * first, on the GPU or the CPU (sgx_resource_zls_for_sampling) */
@@ -817,6 +850,8 @@ bool sgx_draw_begin_frame(struct sgx_context *ctx);
 void sgx_lazy_apply(struct sgx_context *ctx, struct sgx_resource *res);
 void sgx_lazy_apply_all(struct sgx_context *ctx);
 void sgx_lazy_forget(struct sgx_screen *screen, struct sgx_resource *res);
+void sgx_lazy_overwrite(struct sgx_context *ctx, struct sgx_resource *res,
+                        bool whole);
 /* a stage's constant buffer 0, or NULL */
 const void *sgx_draw_constants(struct sgx_context *ctx, mesa_shader_stage stage);
 /* a compiled shader's SA image: block[base + slot] its constants' words */

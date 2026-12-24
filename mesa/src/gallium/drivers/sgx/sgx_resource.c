@@ -77,6 +77,32 @@ import_plane(const struct pipe_resource *templ)
    }
 }
 
+/* A resource's CPU copy, 64-byte aligned; zeroed for a depth or stencil
+ * format, whose copy the CPU never writes and zls_write copies whole, so no
+ * bytes nobody set reach the ZLS buffer. Others stay unzeroed: a texture
+ * made each frame would pay a memset (sgx_perfmicro upload-new, 8%). The
+ * block malloc returned sits in the word before. */
+static void *
+cpu_copy_alloc(size_t size, bool zero)
+{
+   size_t n = size + 64 + sizeof(void *);
+   uint8_t *raw = zero ? calloc(1, n) : malloc(n);
+   uint8_t *p;
+
+   if (!raw)
+      return NULL;
+   p = (uint8_t *)(((uintptr_t)raw + sizeof(void *) + 63) & ~(uintptr_t)63);
+   ((void **)p)[-1] = raw;
+   return p;
+}
+
+static void
+cpu_copy_free(void *p)
+{
+   if (p)
+      free(((void **)p)[-1]);
+}
+
 static size_t
 texture_size(struct pipe_resource *prsc, uint32_t stride)
 {
@@ -187,7 +213,7 @@ sgx_resource_create(struct pipe_screen *pscreen,
 
       res->uid = p_atomic_inc_return(&next_uid);
       res->stride = templ->width0;
-      res->data = align_malloc(MAX2(templ->width0, 1), 64);
+      res->data = cpu_copy_alloc(MAX2(templ->width0, 1), false);
       if (!res->data)
          goto fail;
       return prsc;
@@ -240,7 +266,8 @@ sgx_resource_create(struct pipe_screen *pscreen,
    for (unsigned l = 0;
         l <= templ->last_level && l < ARRAY_SIZE(res->level_offset); l++)
       res->level_offset[l] = level_offset(prsc, res->stride, l);
-   res->data = align_malloc(MAX2(texture_size(prsc, res->stride), 1), 64);
+   res->data = cpu_copy_alloc(MAX2(texture_size(prsc, res->stride), 1),
+                              util_format_is_depth_or_stencil(templ->format));
    if (!res->data)
       goto fail;
    /* (a depth buffer that isn't sampled has none: the ISP keeps depth) */
@@ -838,8 +865,7 @@ resource_free(struct sgx_screen *screen, struct sgx_resource *res)
       renderonly_scanout_destroy(res->scanout, screen->ro);
    pipe_resource_reference(&res->vol_rt, NULL);
    pipe_resource_reference(&res->rt8, NULL);
-   if (res->data)
-      align_free(res->data);
+   cpu_copy_free(res->data);
    FREE(res);
 }
 
@@ -858,8 +884,26 @@ doomed_size(struct sgx_resource *res)
  * the test's textures were new GEM objects and it took 220 s. */
 #define SGX_DOOMED_MAX (16u << 20)
 
-/* the destroyed resources whose frame has been submitted go; all of them
- * (all, at teardown) */
+/* res joins the doomed; with the lock held */
+static bool
+doom(struct sgx_screen *screen, struct sgx_resource *res)
+{
+   if (screen->n_doomed == screen->max_doomed) {
+      unsigned max = screen->max_doomed ? 2 * screen->max_doomed : 64;
+      struct sgx_resource **d = realloc(screen->doomed, max * sizeof(*d));
+
+      if (!d)
+         return false;
+      screen->doomed = d;
+      screen->max_doomed = max;
+   }
+   screen->doomed[screen->n_doomed++] = res;
+   screen->doomed_bytes += doomed_size(res);
+   return true;
+}
+
+/* the destroyed resources whose frame has been submitted go, and whose
+ * held clear is done (lazy_dead); all of them (all, at teardown) */
 static void
 doomed_reap(struct sgx_screen *screen, bool all)
 {
@@ -872,7 +916,11 @@ doomed_reap(struct sgx_screen *screen, bool all)
       for (unsigned i = 0; i < screen->n_doomed && n < ARRAY_SIZE(done);) {
          struct sgx_resource *res = screen->doomed[i];
 
-         if (all || !in_frame(screen, res)) {
+         if (all && res->lazy) {
+            res->lazy_dead = false;
+            sgx_lazy_forget(screen, res);
+         }
+         if (all || (!in_frame(screen, res) && !res->lazy)) {
             done[n++] = res;
             screen->doomed_bytes -= doomed_size(res);
             screen->doomed[i] = screen->doomed[--screen->n_doomed];
@@ -899,28 +947,22 @@ sgx_resource_destroy(struct pipe_screen *pscreen, struct pipe_resource *prsc)
     * frame short and waiting for the GPU to go idle (glamor frees a texture
     * or two a draw). */
    simple_mtx_lock(&screen->lock);
+   /* a render target whose held clear clears a depth/stencil buffer that
+    * lives on: kept until the clear is done (sgx_draw.c) */
+   if (res->lazy && res->lazy->zs && doom(screen, res)) {
+      res->lazy_dead = true;
+      simple_mtx_unlock(&screen->lock);
+      return;
+   }
    sgx_lazy_forget(screen, res);
    if (in_frame(screen, res) && sgxws_target_bo(screen->hw) != &res->bo &&
-       screen->doomed_bytes + doomed_size(res) <= SGX_DOOMED_MAX) {
-      if (screen->n_doomed == screen->max_doomed) {
-         unsigned max = screen->max_doomed ? 2 * screen->max_doomed : 64;
-         struct sgx_resource **d =
-            realloc(screen->doomed, max * sizeof(*d));
-
-         if (d) {
-            screen->doomed = d;
-            screen->max_doomed = max;
-         }
-      }
-      if (screen->n_doomed < screen->max_doomed) {
-         screen->doomed[screen->n_doomed++] = res;
-         screen->doomed_bytes += doomed_size(res);
-         /* (the GPU reads only the device copy) */
-         align_free(res->data);
-         res->data = NULL;
-         simple_mtx_unlock(&screen->lock);
-         return;
-      }
+       screen->doomed_bytes + doomed_size(res) <= SGX_DOOMED_MAX &&
+       doom(screen, res)) {
+      /* (the GPU reads only the device copy) */
+      cpu_copy_free(res->data);
+      res->data = NULL;
+      simple_mtx_unlock(&screen->lock);
+      return;
    }
    simple_mtx_unlock(&screen->lock);
    resource_free(screen, res);
@@ -1682,6 +1724,7 @@ tex_write(struct sgx_context *ctx, struct sgx_resource *res, unsigned level,
 {
    uint32_t done = ctx->hw ? sgxws_done_seq(ctx->hw) : 0;
 
+   res->tex_written = true;
    /* the sampled copy is the newer now (sgx_resource_zls_direct) */
    if (!level)
       res->zls_newest = res->zls_sampled = false;
@@ -1928,10 +1971,29 @@ sgx_resource_zls_for_sampling(struct sgx_context *ctx, struct sgx_resource *res)
    res->zls_unsampled = false;
 }
 
+/* A depth texture that fits the ZLS layout (sgx_tex_zls_fits), attached
+ * for the first time, leaves its strided rows for the twiddled order its ZLS
+ * buffer can stand in for: what was written goes into its sampled copy in
+ * that order, once.  One only uploaded and sampled keeps the rows, which an
+ * upload writes in one pass. */
+static void
+zls_layout_switch(struct sgx_context *ctx, struct sgx_resource *res)
+{
+   if (res->zls_layout || !res->texture || !sgx_tex_zls_fits(&res->base))
+      return;
+   /* what direct writes left on the device comes back while it is rows */
+   stale_catch_up(res, ~0u);
+   res->zls_layout = true;
+   spares_stale(res);
+   if (res->tex_written)
+      tex_write(ctx, res, 0, 0, 0, 0, ~0u, ~0u, NULL, 0);
+}
+
 void
 sgx_resource_zls_attach(struct sgx_context *ctx, struct sgx_resource *res,
                         unsigned level, unsigned layer)
 {
+   zls_layout_switch(ctx, res);
    if ((level == res->zls_level && layer == res->zls_layer) ||
        !zls_texture(res))
       return;
@@ -2393,9 +2455,15 @@ sgx_texture_subdata(struct pipe_context *pctx, struct pipe_resource *prsc,
    struct sgx_context *ctx = sgx_context(pctx);
    struct sgx_resource *res = sgx_resource(prsc);
    uint64_t t = ctx->stats.on ? os_time_get_nano() : 0;
+   bool direct;
+
+   /* a held clear of it (sgx_draw.c) first: the direct write below doesn't
+    * map, so nothing else would */
+   sgx_lazy_overwrite(ctx, res, !level && !box->z && box->depth == 1 &&
+                                   whole_level(res, 0, box));
    /* a part of a level only on an idle texture without spares: a spare's
     * catch-up would read it back from the device (a hot atlas, a lightmap) */
-   bool direct = !(sgx_drv_debug & SGX_DEBUG_NO_DIRECT_UPLOAD) &&
+   direct = !(sgx_drv_debug & SGX_DEBUG_NO_DIRECT_UPLOAD) &&
                  sgx_tex_direct_ok(res, level, box) && !res->rendered &&
                  sgx_recording(ctx) != res && ctx->vol_target != prsc &&
                  stride >= (unsigned)box->width * 4 &&

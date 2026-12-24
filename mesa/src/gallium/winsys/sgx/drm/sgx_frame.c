@@ -14,6 +14,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -226,6 +227,13 @@ sgxws_bo_wait(const struct sgxws_bo *bo, unsigned timeout_ms)
 {
    return bo->impl ? bo->impl->kif->bo_wait(bo, timeout_ms) : 0;
 }
+
+/* the frame state the pre-pass lane swaps (sgx_frame.h: rt up to
+ * room_flushes) */
+#define PRE_BYTES                                                              \
+   (offsetof(struct sgxws_ctx, room_flushes) - offsetof(struct sgxws_ctx, rt))
+#define PRE_OFF(f)                                                             \
+   (offsetof(struct sgxws_ctx, f) - offsetof(struct sgxws_ctx, rt))
 
 static int
 ring_init(struct sgxws_dev *d, struct sgxws_ring *r, enum sgx_heap heap,
@@ -982,6 +990,16 @@ sgxws_dev_create(int fd, const struct sgxws_dev_options *opts)
       d->kif->dev_destroy(d);
       return NULL;
    }
+   /* docs/CORES.md's tiers: a bring-up core only when asked for */
+   if (d->core->tier == SGX_TIER_BRINGUP && !opts->bringup) {
+      mesa_loge("sgx: PowerVR %s is being brought up: SGX_DEBUG=bringup drives it",
+                d->core->name);
+      d->kif->dev_destroy(d);
+      return NULL;
+   }
+   if (d->core->tier != SGX_TIER_SUPPORTED)
+      mesa_logw("sgx: PowerVR %s support is %s", d->core->name,
+                d->core->tier == SGX_TIER_BRINGUP ? "being brought up" : "experimental");
    /* render-target limits the kernel didn't report: the core's */
    if (!d->info.rt_max_width) {
       d->info.rt_max_width = d->core->rt_max_width;
@@ -1035,7 +1053,8 @@ static void
 ctx_free(struct sgxws_ctx *c)
 {
    struct sgxws_ring *rings[] = {&c->pds_pix, &c->pds_vtx,     &c->gen,
-                                 &c->vdm,     &c->eot_pool[0], &c->eot_pool[1]};
+                                 &c->vdm,     &c->eot_pool[0], &c->eot_pool[1],
+                                 &c->pre_vdm};
 
    for (unsigned i = 0; i < sizeof(rings) / sizeof(rings[0]); i++) {
       struct sgxws_ring *r = rings[i];
@@ -1060,6 +1079,13 @@ ctx_free(struct sgxws_ctx *c)
    sgxws_bo_free(c->dev, &c->vis_bo);
    free(c->pds_pix.memo);
    free(c->last_u);
+   if (c->pre_frame) {
+      uint32_t *u;
+
+      memcpy(&u, (char *)c->pre_frame + PRE_OFF(last_u), sizeof(u));
+      free(u);
+      free(c->pre_frame);
+   }
    c->dev->kif->ctx_fini(c);
    free(c);
 }
@@ -1313,6 +1339,9 @@ sgxws_ctx_destroy(struct sgxws_ctx *c)
    sgxws_flush(c, 0);
    sgxws_wait_idle(c, 2000);
    sgxws_ht_fini(c);
+   if (c->pre_rt)
+      sgxws_rt_destroy(c, c->pre_rt);
+   sgxws_bo_free(c->dev, &c->pre_color);
    ctx_free(c);
 }
 
@@ -1506,6 +1535,15 @@ eot_program(struct sgxws_ctx *c)
    };
    pool->last_seq = sgxws_next_seq(c);
    return p.va;
+}
+
+void
+sgxws_hwt_vdm(struct sgxws_ctx *c, const struct sgxws_hwt_vdm *poke)
+{
+   if (poke)
+      c->hwt_vdm = *poke;
+   else
+      memset(&c->hwt_vdm, 0, sizeof(c->hwt_vdm));
 }
 
 void
@@ -1837,34 +1875,43 @@ vdm_fetch(struct sgxws_ctx *c, uint32_t prim, uint32_t count, uint32_t idx,
          CODE(&p, pds_movs(MV, row, 0, 0, 1, 2, 2, DOUTD));
       }
    }
-   pds_d0(&p, 2 * row, doutu_w0(c, vs, true, temps));
-   pds_d0(&p, 2 * row + 1, 0);
+   const struct sgxws_hwt_vdm *poke =
+      c->hwt_vdm.vs && c->hwt_vdm.vs == vs ? &c->hwt_vdm : NULL;
+   pds_d0(&p, 2 * row,
+          doutu_w0(c, vs, true, temps) | (poke ? poke->doutu_or[0] : 0));
+   pds_d0(&p, 2 * row + 1, poke ? poke->doutu_or[1] : 0);
    CODE(&p, pds_movs(MV_CC3, row, 0, 0, 1, 3, 3, DOUTU));
    CODE(&p, pds_halt());
    va = pds_emit(&c->pds_vtx, &p, &rows);
-   sgx_pack(vdm_slot(c), VDMCTRL_INDEX_LIST0, w0)
+   uint32_t *dw[6];
+   for (unsigned i = 0; i < 6; i++)
+      dw[i] = vdm_slot(c);
+   sgx_pack(dw[0], VDMCTRL_INDEX_LIST0, w0)
    {
-      w0.prim = prim;
+      w0.prim = prim & 3;
+      w0.adjacency = (prim & SGXWS_ADJACENCY) != 0;
       w0.index_count = count;
    }
-   sgx_pack(vdm_slot(c), VDMCTRL_INDEX_LIST1, w1) w1.index_addr =
+   sgx_pack(dw[1], VDMCTRL_INDEX_LIST1, w1) w1.index_addr =
       SGX_DEV_ADDR(idx); /* 16-bit indices */
-   sgx_pack(vdm_slot(c), VDMCTRL_INDEX_LIST2, w2) w2.batch = batch - 1;
-   sgx_pack(vdm_slot(c), VDMCTRL_INDEX_LIST3, w3)
+   sgx_pack(dw[2], VDMCTRL_INDEX_LIST2, w2) w2.batch = batch - 1;
+   sgx_pack(dw[3], VDMCTRL_INDEX_LIST3, w3)
    {
    }
-   sgx_pack(vdm_slot(c), VDMCTRL_INDEX_LIST4, w4)
+   sgx_pack(dw[4], VDMCTRL_INDEX_LIST4, w4)
    {
       w4.vertices_per_task = vpt - 1;
       w4.pds_addr = SGX_DEV_ADDR(va);
    }
-   sgx_pack(vdm_slot(c), VDMCTRL_INDEX_LIST5, w5)
+   sgx_pack(dw[5], VDMCTRL_INDEX_LIST5, w5)
    {
       w5.out_size = (out_dwords + 3) >> 2;
       w5.n_min3 = vpt - 1 < 3 ? vpt - 1 : 3;
       w5.in_size = (in_dwords * 4 + 0xf) >> 4;
       w5.data_rows = rows;
    }
+   for (unsigned i = 0; poke && i < 6; i++)
+      *dw[i] = (*dw[i] & poke->and_mask[i]) | poke->or_mask[i];
 }
 
 /* the vertices packed, attr_dwords apart at vb: DMAs of at most 16 dwords,
@@ -1921,6 +1968,8 @@ make_room(struct sgxws_ctx *c, uint32_t vertex_bytes)
 
    if (frame_has_room(c, vertex_bytes) || frame_grow(c, vertex_bytes))
       return 0;
+   if (c->in_pre) /* (the pre-pass can't submit the frame it precedes) */
+      return -E2BIG;
    c->room_flushes++;
    if ((e = sgxws_flush(c, 0)))
       return e;
@@ -1941,7 +1990,7 @@ depth_bias(struct sgxws_ctx *c, const struct sgxws_state *st)
    struct sgxws_target t = c->target;
    int e;
 
-   if (!st->depth_bias)
+   if (!st->depth_bias || c->in_pre)
       return 0;
    if (c->bias_set &&
        (c->bias_units != st->bias_units || c->bias_factor != st->bias_factor)) {
@@ -2573,12 +2622,13 @@ sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
 
    c->gpu_indices += n_idx;
    c->gpu_verts += d->count;
+   uint32_t vdm_prim = d->prim | (d->adjacency ? SGXWS_ADJACENCY : 0);
    if (d->n_fetch)
-      vdm_fetch(c, d->prim, n_idx, idx, fetch, d->n_fetch, vs->code,
+      vdm_fetch(c, vdm_prim, n_idx, idx, fetch, d->n_fetch, vs->code,
                 vs->in_dwords, vs->out_dwords, vs->temps,
                 vertices_per_task(c->dev->core, vs->out_dwords));
    else
-      vdm_draw(c, d->prim, n_idx, idx, v.va, vw, vs->attr_dwords, vs->code,
+      vdm_draw(c, vdm_prim, n_idx, idx, v.va, vw, vs->attr_dwords, vs->code,
                vs->in_dwords, vs->out_dwords, vs->temps,
                vertices_per_task(c->dev->core, vs->out_dwords));
    c->draws++;
@@ -2719,6 +2769,16 @@ sgxws_seq_done(struct sgxws_ctx *c, uint32_t seq)
    return !sgxws_seq_after(seq, c->done_seq);
 }
 
+int
+sgxws_seq_syncobj(struct sgxws_ctx *c, uint32_t seq, uint32_t *syncobj, uint64_t *point)
+{
+   if (!c->dev->kif->seq_syncobj)
+      return -ENOTSUP;
+   if (!seq || sgxws_seq_after(seq, c->kicks) || sgxws_seq_done(c, seq))
+      return -ENOENT;
+   return c->dev->kif->seq_syncobj(c, seq, syncobj, point);
+}
+
 static int sgxws_wait_seq_(struct sgxws_ctx *c, uint32_t seq,
                            unsigned timeout_ms);
 
@@ -2853,6 +2913,102 @@ sgxws_flush(struct sgxws_ctx *c, unsigned timeout_ms)
    return e;
 }
 
+/* the pre-pass lane's frame state and VDM ring for the frame's, or back */
+static void
+pre_swap(struct sgxws_ctx *c)
+{
+   char t[PRE_BYTES];
+   struct sgxws_ring r = c->vdm;
+
+   memcpy(t, (char *)c + offsetof(struct sgxws_ctx, rt), PRE_BYTES);
+   memcpy((char *)c + offsetof(struct sgxws_ctx, rt), c->pre_frame, PRE_BYTES);
+   memcpy(c->pre_frame, t, PRE_BYTES);
+   c->vdm = c->pre_vdm;
+   c->pre_vdm = r;
+}
+
+/* the pre-pass's job, when the frame has one: kicked as seq, the frame's
+ * then the next */
+static int
+pre_kick(struct sgxws_ctx *c, uint32_t *seq)
+{
+   struct sgxws_rt *rt;
+   int e;
+
+   if (!c->pre_frame)
+      return 0;
+   memcpy(&rt, (char *)c->pre_frame + PRE_OFF(rt), sizeof(rt));
+   if (!rt)
+      return 0;
+   pre_swap(c);
+   sgxws_vdm_end(c);
+   e = c->dev->kif->kick(c, *seq);
+   rt->seq = *seq;
+   rt->seq_slot = c->slot;
+   rt->frames++;
+   c->rt = NULL;
+   pre_swap(c);
+   c->kicks = (*seq)++;
+   c->pre_kicks++;
+   if (e)
+      mesa_loge("sgx: pre-pass kick: %d", e);
+   return e;
+}
+
+int
+sgxws_pre_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
+{
+   enum { W = 32, H = 32 };
+   int e = 0;
+
+   if (!c->rt || c->dev->core->host_tiled)
+      return -ENOTSUP;
+   if (!c->pre_frame && !(c->pre_frame = calloc(1, PRE_BYTES)))
+      return -ENOMEM;
+   /* (made on first use: a context without one keeps its heap layout) */
+   if (!c->pre_vdm.size) {
+      if ((e = ring_init(c->dev, &c->pre_vdm, H_GENERAL,
+                         c->slots * 0x10000 + 0x1000))) {
+         c->pre_vdm.size = 0;
+         return e;
+      }
+      c->pre_vdm.parts = c->slots;
+      ring_mark(&c->pre_vdm);
+      ring_use_slot(&c->pre_vdm, c->slot);
+   }
+   if (!c->pre_rt) {
+      if (!c->pre_color.va &&
+          (e = sgxws_bo_alloc(c->dev, &c->pre_color, SGXWS_MEM_VERTEX,
+                              W * H * 4, 0x1000)))
+         return e;
+      if (!(c->pre_rt = sgxws_rt_create(c, W, H)))
+         return -ENOMEM;
+   }
+
+   struct sgxws_state st = *d->state;
+   struct sgxws_draw pd = *d;
+
+   st.clip = (struct sgxws_rect){0, 0, W, H};
+   st.depth_bias = false;
+   pd.state = &st;
+   pre_swap(c);
+   c->in_pre = true;
+   if (!c->rt) {
+      struct sgxws_target t = {.va = c->pre_color.va,
+                               .stride = W,
+                               .bo = &c->pre_color,
+                               .t1_format = 0x0c,
+                               .t1_layout = 6};
+
+      e = sgxws_begin(c, c->pre_rt, &t);
+   }
+   if (!e)
+      e = sgxws_draw(c, &pd);
+   c->in_pre = false;
+   pre_swap(c);
+   return e;
+}
+
 static int
 sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
 {
@@ -2873,8 +3029,12 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
       mesa_loge("sgx: shader upload refused: %d", e);
    else if (built)
       e = built == -ENOTSUP ? 0 : built; /* nothing this core renders yet */
-   else
+   else {
+      int pe = pre_kick(c, &seq);
+
       e = kif->kick(c, seq);
+      e = e ? e : pe;
+   }
    c->kicks = seq;
    c->slot_kick[c->slot].seq = seq;
    c->slot_kick[c->slot].kicked_ns = sgxws_now_ns();
@@ -2928,6 +3088,8 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
    ring_use_slot(&c->pds_vtx, c->slot);
    ring_use_slot(&c->gen, c->slot);
    ring_use_slot(&c->vdm, c->slot);
+   if (c->pre_vdm.size)
+      ring_use_slot(&c->pre_vdm, c->slot);
    if (c->gen.slot) {
       int g;
 

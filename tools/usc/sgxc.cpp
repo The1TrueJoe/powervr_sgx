@@ -8,7 +8,9 @@
  * (the main program's words as "hi lo" hex lines) and prefix.<stage>.txt (the
  * compiler's log). -u/-a/-s pin uniform constant numbers, attribute slots and
  * sampler units (the DDK's GLSL compiler chooses these; see sgx_compiler.h).
- * A name prefixed "vert:" or "frag:" applies to that stage only.
+ * A name prefixed "vert:" or "frag:" applies to that stage only. -C picks the
+ * core, as the gallium driver sets it up (sgx545 by default); -S also writes
+ * prefix.<stage>.info, the rest of struct sgx_shader (shader_diff.py).
  */
 #include <getopt.h>
 #include <stdio.h>
@@ -25,6 +27,7 @@
 #include "standalone_scaffolding.h"
 
 #include "sgx_compiler.h"
+#include "sgx_core.h"
 #include "sgx_usp.h"
 
 /* -u / -a / -s pins: glslcompiler's constant numbers, attribute slots and
@@ -101,6 +104,63 @@ write_file(const char *prefix, const char *suffix, const void *d, size_t n)
       perror(path);
       exit(1);
    }
+   fclose(f);
+}
+
+/* -S: every field of the compiler's output but the code, one per line */
+static void
+write_info(const char *prefix, const char *sname, const struct sgx_shader *o)
+{
+   char path[1024];
+   snprintf(path, sizeof path, "%s.%s.info", prefix, sname);
+   FILE *f = fopen(path, "w");
+   if (!f) {
+      perror(path);
+      exit(1);
+   }
+   fprintf(f, "stage %u sa_base %u color_pa %u discards %d writes_depth %d depth_pa %u\n",
+           o->stage, o->sa_base, o->color_pa, o->discards, o->writes_depth, o->depth_pa);
+   fprintf(f, "in_mask %08x %08x %08x %08x\nset_comps", o->in_mask[0], o->in_mask[1],
+           o->in_mask[2], o->in_mask[3]);
+   for (unsigned i = 0; i < SGX_MAX_SETS; i++)
+      fprintf(f, " %u", o->set_comps[i]);
+   fprintf(f, "\npoint_size %d n_out_regs %u n_clip %u clip_o %u sa_slots %u mem_dwords %u\n",
+           o->point_size, o->n_out_regs, o->n_clip, o->clip_o, o->sa_slots, o->mem_dwords);
+   fprintf(f, "mem_base_slot");
+   for (unsigned i = 0; i < o->n_mem_bases; i++)
+      fprintf(f, " %u", o->mem_base_slot[i]);
+   fprintf(f, "\nuses_front_face %d n_dep_states %u\n", o->uses_front_face, o->n_dep_states);
+   fprintf(f, "counts alu %u tex %u flow %u temps %u pa %u\n", o->n_alu, o->n_tex, o->n_flow,
+           o->n_temps, o->n_pa);
+   for (unsigned i = 0; i < o->n_consts; i++) {
+      const struct sgx_const_map *c = &o->consts[i];
+      fprintf(f, "const k %u slot %u mem %u shift %u fmt %u int_word %u value %08x\n", c->k,
+              c->slot, c->mem, c->shift, c->fmt, c->int_word, c->value);
+   }
+   for (unsigned i = 0; i < o->n_iters; i++) {
+      const struct sgx_iter_info *t = &o->iters[i];
+      fprintf(f,
+              "iter set %u comps %u pa %u regs %u f16 %u sample %u proj %u sampler %u "
+              "pointcoord %u flat %u\n",
+              t->set, t->comps, t->pa, t->regs, t->f16, t->sample, t->proj, t->sampler,
+              t->pointcoord, t->flat);
+   }
+   for (unsigned i = 0; i < o->n_samples; i++) {
+      const struct sgx_sample_info *m = &o->samples[i];
+      fprintf(f,
+              "sample at %u id %u sampler %u set %u dim %u dependent %u proj %u reg %u "
+              "coord_pa %d phase %u f16 %u fetch %u plane %u state %u state_in_r %u "
+              "state_r %u pre_label %u smp %016llx\n",
+              m->at, m->id, m->sampler, m->set, m->dim, m->dependent, m->proj, m->reg,
+              m->coord_pa, m->phase, m->f16, m->fetch, m->plane, m->state, m->state_in_r,
+              m->state_r, m->pre_label, (unsigned long long)m->smp);
+   }
+   for (unsigned i = 0; i < o->n_blocks; i++)
+      fprintf(f, "block kind %u label %u at %u n %u\n", o->blocks[i].kind,
+              o->blocks[i].label, o->blocks[i].at, o->blocks[i].n);
+   for (unsigned i = 0; i < o->n_blocks1; i++)
+      fprintf(f, "block1 kind %u label %u at %u n %u\n", o->blocks1[i].kind,
+              o->blocks1[i].label, o->blocks1[i].at, o->blocks1[i].n);
    fclose(f);
 }
 
@@ -203,10 +263,18 @@ main(int argc, char **argv)
    int c;
 
    memset(&opts, 0, sizeof(opts));
-   bool lowp16 = false, driver_uniforms = false;
+   bool lowp16 = false, driver_uniforms = false, info = false, host_tiled = false;
    unsigned glsl_version = 100;
-   while ((c = getopt(argc, argv, "vpFLDMHPJG:B:U:u:a:s:o:V:")) != -1) {
+   while ((c = getopt(argc, argv, "vpFLDMHPJSC:G:B:U:u:a:s:o:V:")) != -1) {
       switch (c) {
+      case 'C':                                     /* the core */
+         if (!(opts.core = sgx_core_by_name(optarg))) {
+            fprintf(stderr, "sgxc: -C: no core '%s' (sgx_core.c)\n", optarg);
+            return 2;
+         }
+         host_tiled = opts.core->host_tiled;
+         break;
+      case 'S': info = true; break;                 /* prefix.<stage>.info too */
       case 'F': opts.front_sa = 5; break;   /* gl_FrontFacing as the gallium driver reads it */
       case 'L': driver_uniforms = true; break;
       case 'D': opts.driver_consts = opts.pds_samples_alone = true; break; /* our driver: its constant formats, PDS samples without the plain iteration */
@@ -230,9 +298,23 @@ main(int argc, char **argv)
       case 's': named(&pins, SGX_LAYOUT_SAMPLER, optarg); break;
       case 'o': prefix = optarg; break;
       default:
-         fprintf(stderr, "usage: sgxc [-v] [-p] [-L] [-D] [-M] [-G version] [-U k] [-B unitmask] [-H] [-P] [-V slot=fmt] [-u name=k] [-a name=slot] [-s name=unit] -o prefix a.vert b.frag\n");
+         fprintf(stderr, "usage: sgxc [-v] [-p] [-C core] [-S] [-L] [-D] [-M] [-G version] [-U k] [-B unitmask] [-H] [-P] [-V slot=fmt] [-u name=k] [-a name=slot] [-s name=unit] -o prefix a.vert b.frag\n");
          return 2;
       }
+   }
+
+   /* a host-tiled core (the SGX530), as sgx_program.c sets it up: its
+    * instruction subset, no F16, one phase */
+   if (host_tiled) {
+      if (glsl_version >= 130) {
+         fprintf(stderr, "sgxc: -C %s has no GLSL 1.30\n", opts.core->name);
+         return 2;
+      }
+      lowp16 = false;
+      opts.f16 = opts.fs_mediump = false;
+      opts.f16_samples = opts.dep_f16_samples = false;
+      opts.pds_samples_alone = false;
+      opts.split_phases = false;
    }
 
    /* GLSL 1.30 and later (and ES 3.00): integers in the integer units */
@@ -321,7 +403,7 @@ main(int argc, char **argv)
          NIR_PASS(_, nir, gl_nir_lower_buffers, sep);
       }
       /* the standalone frontend builds NIR with its own options */
-      nir->options = sgx_nir_options();
+      nir->options = host_tiled ? sgx_nir_options_ht() : sgx_nir_options();
       if (glsl_version >= 110)
          remap_legacy_varyings(nir);
       const char *sname = st == MESA_SHADER_VERTEX ? "vert" : "frag";
@@ -375,6 +457,8 @@ main(int argc, char **argv)
          if (opts.verbose || r)
             fputs(out.log, stderr);
       }
+      if (!r && info)
+         write_info(prefix, sname, &out);
       if (r) {
          fprintf(stderr, "sgxc: %s shader: compile failed\n", sname);
          status = 1;

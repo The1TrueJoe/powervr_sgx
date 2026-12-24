@@ -8,15 +8,21 @@ another.
 
 ## Support matrix
 
+This table is generated from [data/cores.json](data/cores.json) by `tools/cores/gen.py`: edit
+the data file, then run the script. The site and `powervr-sgx-detect` read the same file.
+
+<!-- cores.json:matrix -->
 | Core | Platforms | Tier | Kernel | Microkernel | Mesa, GL/ES level | Gating | Tests and expectations |
 |---|---|---|---|---|---|---|---|
-| SGX545 | A CE5300 board (rev 1.0.14); Cedarview, Atom N2600/N2800/D2500/D2550/D2700 (rev 1.0.13); Clover Trail, Atom Z2760 | **Supported** | Full: GEM, VM, scheduler, recovery, runtime PM | Ships as `sgx545-firmware` | OpenGL 2.1, OpenGL ES 2.0; ES 3.0 and GL 3.1 in progress ([GL3.md](GL3.md)) | None: binds by default (Cedarview with `DRM_POWERVR_SGX_GMA500`) | `ukernel/golden/sgx545.sha256`; `drm/powervr_sgx/tests/` (KUnit, `pvrsgx_equiv_545.txt`); `mesa/src/gallium/drivers/sgx/ci/` (dEQP and piglit expectations) |
+| SGX545 | A CE5300 board (rev 1.0.14); Cedarview, Atom N2600/N2800/D2500/D2550/D2700 (rev 1.0.13); Clover Trail, Atom Z2760 | **Supported** | Full: GEM, VM, scheduler, recovery, runtime PM | Ships in the firmware package | OpenGL 3.1, OpenGL ES 3.0 ([GL3.md](GL3.md)) | None: binds by default (Cedarview with `DRM_POWERVR_SGX_GMA500`) | `ukernel/golden/sgx545.sha256`; `drm/powervr_sgx/tests/` (KUnit, `pvrsgx_equiv_545.txt`); `mesa/src/gallium/drivers/sgx/ci/` (dEQP and piglit expectations) |
 | SGX530 | An OMAP3630 board (rev 1.2.5); other TI OMAP3, AM335x and AM3517 untried | **Experimental** | Powers, identifies and runs the core; one memory context, so clients aren't isolated | Boots and runs jobs; image in the same source | OpenGL ES 2.0 subset through a host-tiled path (no TA yet); dEQP-GLES2 partly | `DRM_POWERVR_SGX_OF`, then `powervr_sgx.allow_unisolated=1` | `ukernel/golden/sgx530.sha256`; `ukernel/test_sgx530.py`; `mesa/tests/sgx_hwt530.c`; `tools/isa/hwt_out/sgx530/`; the `powervr-sgx-omap3630` build |
-| SGX544 | Allwinner A31 (the port's board); TI OMAP5, AM57xx and Allwinner A83T untried | **Experimental** | Not on `dev` yet | Not on `dev` yet | USSE2 backend out of tree; its shared driver and compiler fixes are in review (#529) | To come: off unless a module option asks | To come with the core |
+| SGX544 | Allwinner A31 (the port's board); TI OMAP5, AM57xx and Allwinner A83T untried | **Experimental** | Not on `dev` yet | Not on `dev` yet | The compiler's USSE2 backend is in tree (#610), with the port's shared fixes (#529); the driver doesn't run on the core yet | To come: off unless a module option asks | To come with the core |
 | SGX535 | A CE4100 box; Intel Poulsbo (GMA 500) untried | **Bring-up** | Identification only, on a topic branch; lands on `dev` behind a module option | Core configuration being written | None yet | A module option, off by default, before the driver touches the core; its PCI ID also behind a Kconfig option that defaults to `n` | To come with the core |
+<!-- /cores.json:matrix -->
 
-The SGX540, SGX543 and SGX554 are wanted. The SGX543 and SGX554 are USSE2 cores like the
-SGX544 and will share its backend. A new board of a core that is already here is platform
+The rest of Series5 and Series5XT is wanted: the SGX520, SGX531 and SGX540 (USSE1), and the
+SGX543 and SGX554, USSE2 cores like the SGX544 that will share its backend.
+[CHIPS.md](CHIPS.md) lists the chips each one is in. A new board of a core that is already here is platform
 glue and gets a note under [porting/cores/](porting/cores/), not a row.
 
 ## What the tiers mean
@@ -45,7 +51,7 @@ All of these, each with its evidence in the pull request:
    hardware (tagged as confirmed, with the date).
 2. The kernel's core-table entry on `dev`, gated, with the KUnit core-table test updated,
    and a CI workflow that builds the module for the platform.
-3. `ukernel/cores/<core>.py`, an image that builds reproducibly, and its golden hash in
+3. `ukernel/cores/<core>/`, an image that builds reproducibly, and its golden hash in
    `ukernel/golden/<core>.sha256`.
 4. The microkernel booting on the hardware and answering a kick.
 5. A first frame rendered by the GPU, read back from memory and compared, with a build log
@@ -75,11 +81,14 @@ moves back to experimental.
 
 Shared code is the code every core runs: the core-independent parts of the kernel driver
 (`drm/powervr_sgx/`), the Mesa driver and compiler (`mesa/src/`, `mesa/patches/`), the
-microkernel (`ukernel/` apart from `ukernel/cores/<core>.py` and the golden hashes), the
+microkernel (`ukernel/` apart from `ukernel/cores/<core>/` and the golden hashes), the
 uAPI (`docs/uapi/`) and the ISA tools (`tools/isa/`). A core's own files are the ones
-named for it (`sgx_draw530.c`, `ukernel/cores/sgx530.py`, `drm/ci/omap3630*`) and its
+named for it (`sgx_draw530.c`, `ukernel/cores/sgx530/`, `drm/ci/omap3630*`) and its
 entries in the tables. `.github/labeler.yml` holds the full list of paths, and labels each
-pull request `core: <core>` or `core: shared` from it.
+pull request `core: <core>` or `core: shared` from it. CI follows the same list
+(`tools/ci/cores_touched.py`): a pull request that touches only one core's files runs that
+core's platform builds (x86 for the SGX545 and SGX535, ARM for the SGX530 and SGX544), and
+one that touches anything shared runs them all.
 
 **A change to shared code must not change any other core's output.**
 

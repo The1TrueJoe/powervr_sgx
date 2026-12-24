@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# the source register slot of the word: 0=p 1=q 2=r 3=t (attribute use order)
+slot=0 s0.txt 1
+slot=1 s1.txt 1
+slot=1 s2.txt 1
+slot=2 s3.txt 3
+slot=3 s3.txt 5
+slot=0 s4.txt 5
+slot=3 s4.txt 7

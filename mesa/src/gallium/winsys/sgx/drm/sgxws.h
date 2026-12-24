@@ -63,6 +63,8 @@ enum sgxws_mem {
 #define SGXWS_LINES          1
 #define SGXWS_POINTS         2
 #define SGXWS_TRIANGLE_STRIP 3
+/* or'd into the VDM's primitive only (sgxws_draw.adjacency) */
+#define SGXWS_ADJACENCY      0x10
 
 /* where a frame's pixels go */
 struct sgxws_target {
@@ -301,6 +303,9 @@ struct sgxws_block {
 
 struct sgxws_draw {
    uint32_t prim;         /* SGXWS_* */
+   /* the indices in GL's adjacency form of prim (lists and the strip):
+    * the VDM draws without the adjacent ones (VDM draw word 0 b24) */
+   bool adjacency;
    /* TSP word 1 bits besides the vertex program's: the sets the fragment
     * program iterates as F16 and doesn't sample from (SGX_DEBUG=tspf16) */
    uint32_t tsp_f16;
@@ -402,6 +407,7 @@ struct sgxws_dev_options {
                              kernel's default) */
    bool no_export_fence;  /* SGX_DEBUG=noexportfence: no fence of earlier renders on a buffer's dma-buf
                              at its export (powervr_sgx) */
+   bool bringup;          /* SGX_DEBUG=bringup: drive a bring-up core too */
 };
 
 /* fd: the GPU's kernel driver; opts may be NULL */
@@ -533,7 +539,7 @@ uint32_t sgxws_upload_fs_secondary(struct sgxws_ctx *c, const uint64_t *code,
  * done */
 void sgxws_code_free(struct sgxws_ctx *c, uint32_t va);
 
-/* built-in shaders (src/sgx/compiler/sgx_fixed.c) */
+/* built-in shaders (src/sgx/compiler/usse1/sgx_fixed.c) */
 enum sgxws_builtin {
    SGXWS_VS_XY,      /* gl_Position = vec4(a0.xy, 0, 1) */
    SGXWS_VS_XYZ,     /* gl_Position = vec4(a0.xyz, 1) */
@@ -565,6 +571,17 @@ void sgxws_zls_nostore(struct sgxws_ctx *c, bool on);
 #define SGXWS_EOT_OVERRIDE_WORDS 64
 void sgxws_hwt_eot(struct sgxws_ctx *c, const uint32_t *words, unsigned n);
 
+/* Hardware tests only (sgx_hwt): every draw whose vertex program is at vs
+ * gets its six VDM index-list words (STATE.md "VDM draw") as (w & and_mask)
+ * | or_mask, and its vertex task's DOUTU words 0 and 1 ORed with doutu_or;
+ * NULL stops it. */
+struct sgxws_hwt_vdm {
+   uint32_t vs;
+   uint32_t and_mask[6], or_mask[6];
+   uint32_t doutu_or[2];
+};
+void sgxws_hwt_vdm(struct sgxws_ctx *c, const struct sgxws_hwt_vdm *poke);
+
 /* a shared buffer the frame being recorded reads (a texture) or writes */
 void sgxws_use_bo(struct sgxws_ctx *c, const struct sgxws_bo *bo, bool write);
 /* whether the frame's list has room for these buffers as well (every shared
@@ -578,6 +595,12 @@ bool sgxws_use_bo_room(const struct sgxws_ctx *c,
 int sgxws_clear(struct sgxws_ctx *c, const float rgba[4], float depth,
                 bool write_depth, unsigned wmask, int stencil);
 int sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
+/* A draw for the frame's pre-pass: run before every draw of the frame
+ * begun (sgxws_begin), as a job of its own the flush kicks first, its stores
+ * visible to them. It draws nothing (its vertices outside the clip volume);
+ * its state's clip is the pre-pass target's. -ENOTSUP with no frame begun or
+ * on a host-tiled core. */
+int sgxws_pre_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
 /* a core that bins frames on the CPU (sgx_core.host_tiled): a triangle the
  * driver shaded and clipped, in window coordinates (x and y in pixels from
  * the target's top left, z 0 to 1, then 1/w), with a color per vertex
@@ -671,6 +694,11 @@ int sgxws_flush(struct sgxws_ctx *c, unsigned timeout_ms);
 int sgxws_wait_idle(struct sgxws_ctx *c, unsigned timeout_ms);
 /* wait for the renders up to kick number seq (0 when done; timeout 0 polls) */
 int sgxws_wait_seq(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms);
+/* the syncobj (on the device's fd) and its timeline point that kick seq signals, for a client's
+ * own fences (a Vulkan fence or semaphore made to follow the render): 0 with both set; -ENOENT
+ * when seq is done already or was never kicked (nothing to follow), -ENOTSUP when the kernel
+ * interface has no syncobjs. Valid until seq's slot is kicked again (c->slots kicks on). */
+int sgxws_seq_syncobj(struct sgxws_ctx *c, uint32_t seq, uint32_t *syncobj, uint64_t *point);
 /* the last kick known done, looking without waiting; the kick number the
  * frame being recorded will get (renders finish in kick order) */
 uint32_t sgxws_done_seq(struct sgxws_ctx *c);

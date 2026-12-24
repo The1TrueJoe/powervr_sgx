@@ -1,0 +1,49 @@
+; SPDX-License-Identifier: MIT OR Apache-2.0
+; Copyright © 2026 Joseph Telaak
+;
+; Control-block words and registers the handlers use on every core, and what
+; follows from the core's configuration and the build options.
+
+; the ISP's eight visibility counters, EUR_CR_ISP_VISTEST_VISIBLE0..7 (0x498-0x4b4); the 3D
+; start clears them (D3_CONST's 0x494 = 0xff)
+        CR_ISP_VISTEST_VISIBLE0 = 0x498
+; Occlusion-query results (docs/GL3.md H5): the render details' word RD_VIS_RESULTS (byte 0x1c0,
+; in the structure's unused tail) holds 0 or the device address of 8 words the kernel set aside for
+; this render. At every completion, partial (OOM) ones too since each 3D start clears the counters,
+; the eight EUR_CR_ISP_VISTEST_VISIBLE0..7 are ADDED to those words, as the DDK's
+; VisibilityQueryAccumulator does. A render the kernel asks nothing of (word 0) costs two loads.
+        RD_VIS_RESULTS = 0x1c0 / 4
+        FP_TICK = 0x3b
+        FP_TA_KICK = 0x37
+        FP_TA_FIN = 0x38
+        FP_3D_KICK = 0x39
+        FP_3D_FIN = 0x3a
+; Running totals (words 0x3d-0x3f are free; 0x40 is hostctl). Two host reads 5 s apart give the averages
+; over ~50 frames so the 1 ms tick error averages out and regsample needn't catch each render. (Zeroed at every
+; microkernel start; survive within a session while the GPU stays up.)
+        FP_TA_BUSY = 0x3d                     ; TA-busy ticks
+        FP_3D_BUSY = 0x3e                     ; 3D-busy ticks
+        FP_COUNTS = 0x3f                      ; TA count (low 16) | 3D count (high 16)
+; The overlap build's in-flight 3D set (OVERLAP, options.usasm)
+        TD_ENTRY = 0x19                       ; control block +0x64: the in-flight 3D's RT-data entry (0 = no 3D). Set at the 3D kick,
+                                              ; cleared at the DPM free. The slot pick reads it ("is a 3D in flight, and on 0x630 b1").
+        TD_RD = 0x1c                          ; control block +0x70: the in-flight 3D's render details. render_complete reads it instead
+                                              ; of SC_RD, because by completion the TA set may already be N+1's. (DDK uses ctx +0x28/+0x2c.)
+        TD_CTX = 0x20                         ; control block +0x80: the in-flight 3D's HW render context (for the completion teardown's
+                                              ; ctx in-flight clears). Populated at the 3D kick with TD_ENTRY/TD_RD.
+        PENDING_3D = 0x26                     ; control block +0x98: set when a scene's last TA finished but a 3D was already in flight,
+                                              ; so its 3D is QUEUED (never two 3Ds). render_complete starts it after the current 3D frees.
+
+; the directory list a job's page directory goes in: list 1 with BANK0 routing, or
+; on a one-context core the only list, switched per job and restored after it
+        CTX_DIR_LIST = MULTI_MEM_CONTEXTS ? CR_BIF_DIR_LIST_BASE1 : CR_BIF_DIR_LIST_BASE0
+        .if OVERLAP && !MULTI_MEM_CONTEXTS
+            .error "OVERLAP needs MULTI_MEM_CONTEXTS: this core has one memory context"
+        .endif
+
+; the .usse header
+        .interface UK_VERSION
+        .feature FEATURES
+        .if XFER_BANK_ALL
+            .feature XFER_BANK_ALL           ; private bit 16: all-data-master transfer bank routing
+        .endif

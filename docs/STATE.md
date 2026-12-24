@@ -238,7 +238,7 @@ The draw is six words:
 
 | word | ref.bin | meaning |
 |---|---|---|
-| 0 | 80c00003 | `0x80000000 \| 0x00c00000 \| prim<<26 \| index count`. prim: triangles 0, lines 1, points 2, strip 3, fan 4 (the bits are `0x4000000·k`) [capture; hardware, open driver] |
+| 0 | 80c00003 | `0x80000000 \| 0x00c00000 \| prim<<26 \| index count`. prim: triangles 0, lines 1, points 2, strip 3, fan 4 (the bits are `0x4000000·k`) [capture; hardware, open driver]. b24 on lines, triangles or the strip: GL's adjacency forms, the adjacent indices dropped before shading [hardware, open driver: log `2026-12-24-0700-geometry-shader-probe`] |
 | 1 | 3e517004 | index buffer address; bit 0 is cleared for 16-bit indices [capture; hardware, open driver], bits 0-1 for 32-bit [unconfirmed] |
 | 2 | f0000000 | `(batch-1)<<28` [capture], \| 0x1000000 for 32-bit indices [unconfirmed], \| index offset [unconfirmed]. The batch is 16 in every DDK draw: triangles, lines, strips and fans, 3 to 192 indices, 1 to 8 draws a frame (2026-11-08 captures). What it batches is [guess] |
 | 3 | 003fffff | max index (constant) [capture] |
@@ -1601,8 +1601,10 @@ What b8, b10, b13-15, b17 and b25 mean is U.
 |---|---|---|---|
 | 0 | 31 | draw marker (1) | K |
 | 0 | 26-27 | primitive: 0 triangles, 1 lines, 2 points, 3 strip | K |
-| 0 | 28 | fan (with primitive 0) | K |
-| 0 | 22-23 | 3 in every draw | O |
+| 0 | 28 | fan (with primitive 0). With primitive 1 (code 5): indices in fours, the fourth never shaded; under triangle state each four draws the triangle of its first three, and a count that isn't a multiple of four locks up the TA. With 2 (code 6) nothing is drawn; with 3 (code 7) the TA locks up (both under triangle state) | K (fan); hardware (5-7, 2026-12-24) |
+| 0 | 24 | **adjacency**: with primitive 0, triangles with adjacency (six indices a triangle, drawn from 0, 2, 4); with 3, a triangle strip with adjacency; with 1 (and the line state), lines with adjacency (four indices a line, drawn from 1 to 2). Only the drawn vertices are shaded. An incomplete primitive draws nothing. (The SGX530's vendor draws set b24 on plain triangles, log `2026-11-14-2145-sgx530-vdm-state-words-null`: that core's word differs) | hardware (2026-12-24, log `2026-12-24-0700-geometry-shader-probe`) |
+| 0 | 25 | set: the VDM faults at address 0 | hardware (2026-12-24) |
+| 0 | 22-23 | 3 in every draw. 0 locks up the TA; 1 and 2 make the VDM fault at 0x07000000, so the field changes how the block is read | O; hardware (2026-12-24) |
 | 0 | 0-? | index count; ≤ 22 bits (b0-21); seen up to 192 | K (width U) |
 | 1 | 0-31 | index buffer address; b0 clear for 16-bit, b0-1 for 32-bit indices | K (32-bit: unconfirmed) |
 | 2 | 28-31 | batch − 1: 15 in every draw | O |
@@ -1613,7 +1615,7 @@ What b8, b10, b13-15, b17 and b25 mean is U.
 | 4 | 0-27 | vertex PDS program `addr>>4` | K |
 | 5 | 0-6 | PDS data rows | K |
 | 5 | 7-21 | ceil(input attribute bytes / 16) | K |
-| 5 | 22-23 | 3 in every draw. Vertices per task − 1 is ≥ 7 in every capture, so "min(n, 3)" with n = vertices per task − 1 can't be told from a constant 3 | O |
+| 5 | 22-23 | 3 in every draw. Vertices per task − 1 is ≥ 7 in every capture, so "min(n, 3)" with n = vertices per task − 1 can't be told from a constant 3. 0, 1 and 2 change nothing seen on a three-vertex draw (2026-12-24) | O |
 | 5 | 24-31 | ceil(output dwords / 4) | K |
 
 ### TA state block (§3)
