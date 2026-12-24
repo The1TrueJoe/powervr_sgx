@@ -461,8 +461,10 @@ class Asm:
 # list: noreset (no TA soft reset at a first kick), nofl (no TA free-list load), nodpmload
 # (no DPM state/control load or OTPM clear), noinv (no TA-side PDS_INV0 invalidates),
 # otpm1 (OTPM clear value 1, not 9), kick2 (write TA_KICK twice). UK530_KICKVAL is the
-# TA_KICK value (default 1).
+# TA_KICK value (default 1). quiet: after the TA kick, 32 register reads, then every later
+# event only ORs its EVENT_STATUS into dump word 0x39, counts in 0x3b, acks and ends (0x37 = on).
 UK530_VAR = set(filter(None, os.environ.get("UK530_VAR", "").split(",")))
+QUIET_ON, QUIET_SEEN, QUIET_N = 0x37, 0x39, 0x3b
 UK530_KICKVAL = int(os.environ.get("UK530_KICKVAL", "1"), 0)
 
 
@@ -755,6 +757,24 @@ def build(a):
     # otherwise dispatch on the pending event bits
     a.i(f"ldr r2, #{CR_EVENT_STATUS // 4}")
     a.i("wdf")
+    if "quiet" in UK530_VAR:
+        assert not (CCB_TRACE or DEBUG_SENTINEL or WAIT_LOG), "quiet uses dump words 0x37-0x3b"
+        a.i(f"ld.a.d r3, r17, #{QUIET_ON} [moe]")
+        a.i("wdf")
+        a.i("test.and.eq p0, r3, r3")
+        a.i("(p0) ba quiet_off")
+        a.i(f"ld.a.d r3, r17, #{QUIET_SEEN} [moe]")
+        a.i(f"ld.a.d r4, r17, #{QUIET_N} [moe]")
+        a.i("wdf")
+        a.i("or r3, r3, r2")
+        a.i("imae r4, r4, #1, #1 [t2=u32]")
+        a.i(f"st.a.d r17, #{QUIET_SEEN}, r3 [moe]")
+        a.i(f"st.a.d r17, #{QUIET_N}, r4 [moe]")
+        a.i("idf")
+        a.i("wdf")
+        a.i(f"str #{CR_EVENT_HOST_CLEAR // 4}, r2")
+        a.end()
+        a.label("quiet_off")
     # acknowledge a pending DCU-invalidate in EUR_CR_EVENT_STATUS2 first. The
     # dispatcher must read STATUS *and* STATUS2 and clear what it sees (docs
     # §2); an earlier version only dispatched STATUS bits, so the invalidate-done the
@@ -887,6 +907,9 @@ def build(a):
     a.label("init_set")
     a.i("limm r0, #0")
     a.i(f"st.a.d r17, #{SC_TAFLIGHT}, r0 [moe]")  # TA-in-flight flag must start clear
+    if "quiet" in UK530_VAR:
+        for _w in (QUIET_ON, QUIET_SEEN, QUIET_N):
+            a.i(f"st.a.d r17, #{_w}, r0 [moe]")
     a.i(f"st.a.d r17, #{CLEANUP_DEFER_CT}, r0 [moe]")      # cleanup defer counter clear
     a.i(f"st.a.d r17, #{WAIT_3D}, r0 [moe]")              # rendezvous flags clear (no render yet)
     a.i(f"st.a.d r17, #{WAIT_FREE}, r0 [moe]")
@@ -2022,6 +2045,12 @@ def build(a):
     a.i(f"str #{CR_TA_KICK // 4}, r5")
     if "kick2" in UK530_VAR:
         a.i(f"str #{CR_TA_KICK // 4}, r5")
+    if "quiet" in UK530_VAR:
+        for _ in range(32):
+            a.i(f"ldr r5, #{CR_EVENT_STATUS // 4}")
+            a.i("wdf")
+        a.i("limm r5, #1")
+        a.st_sa(SA_SELF, QUIET_ON, 5)
     if FRAMEPROF:
         a.i(f"ld.a.d r4, r17, #{FP_TICK} [moe]"); a.i("wdf"); a.st_sa(SA_SELF, FP_TA_KICK, 4)  # frameprof: TA kick
     if DEBUG_SENTINEL:
