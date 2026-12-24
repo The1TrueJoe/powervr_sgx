@@ -30,6 +30,8 @@ on:
       - tools/isa/asm.py
       - tools/gen/mkusse.py
       - .github/workflows/powervr-sgx.yml
+      - .github/workflows/cores-touched.yml
+      - tools/ci/cores_touched.py
   # pull requests run it themselves (no test branches)
   pull_request:
     branches: [dev, main, release/v0.3]
@@ -42,6 +44,8 @@ on:
       - tools/isa/asm.py
       - tools/gen/mkusse.py
       - .github/workflows/powervr-sgx.yml
+      - .github/workflows/cores-touched.yml
+      - tools/ci/cores_touched.py
 
 concurrency:
   group: powervr-sgx-${{ github.ref }}-${{ inputs.board || 'ea1-v1' }}-${{ inputs.debug && 'debug' || 'plain' }}-${{ inputs.linux || 'default' }}
@@ -54,7 +58,13 @@ env:
   SET: ${{ inputs.board || 'ea1-v1' }}${{ inputs.debug && '-debug' || '' }}${{ inputs.linux && format('-linux-{0}', inputs.linux) || '' }}
 
 jobs:
+  # the cores this pull request touches (cores-touched.yml)
+  cores:
+    uses: ./.github/workflows/cores-touched.yml
+
   build:
+    needs: cores
+    if: needs.cores.outputs.x86 == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:

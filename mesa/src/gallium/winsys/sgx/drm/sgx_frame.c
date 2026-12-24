@@ -982,6 +982,16 @@ sgxws_dev_create(int fd, const struct sgxws_dev_options *opts)
       d->kif->dev_destroy(d);
       return NULL;
    }
+   /* docs/CORES.md's tiers: a bring-up core only when asked for */
+   if (d->core->tier == SGX_TIER_BRINGUP && !opts->bringup) {
+      mesa_loge("sgx: PowerVR %s is being brought up: SGX_DEBUG=bringup drives it",
+                d->core->name);
+      d->kif->dev_destroy(d);
+      return NULL;
+   }
+   if (d->core->tier != SGX_TIER_SUPPORTED)
+      mesa_logw("sgx: PowerVR %s support is %s", d->core->name,
+                d->core->tier == SGX_TIER_BRINGUP ? "being brought up" : "experimental");
    /* render-target limits the kernel didn't report: the core's */
    if (!d->info.rt_max_width) {
       d->info.rt_max_width = d->core->rt_max_width;
@@ -1509,6 +1519,15 @@ eot_program(struct sgxws_ctx *c)
 }
 
 void
+sgxws_hwt_vdm(struct sgxws_ctx *c, const struct sgxws_hwt_vdm *poke)
+{
+   if (poke)
+      c->hwt_vdm = *poke;
+   else
+      memset(&c->hwt_vdm, 0, sizeof(c->hwt_vdm));
+}
+
+void
 sgxws_hwt_eot(struct sgxws_ctx *c, const uint32_t *words, unsigned n)
 {
    c->n_eot_override = words ? MIN2(n, SGXWS_EOT_OVERRIDE_WORDS) : 0;
@@ -1837,34 +1856,42 @@ vdm_fetch(struct sgxws_ctx *c, uint32_t prim, uint32_t count, uint32_t idx,
          CODE(&p, pds_movs(MV, row, 0, 0, 1, 2, 2, DOUTD));
       }
    }
-   pds_d0(&p, 2 * row, doutu_w0(c, vs, true, temps));
-   pds_d0(&p, 2 * row + 1, 0);
+   const struct sgxws_hwt_vdm *poke =
+      c->hwt_vdm.vs && c->hwt_vdm.vs == vs ? &c->hwt_vdm : NULL;
+   pds_d0(&p, 2 * row,
+          doutu_w0(c, vs, true, temps) | (poke ? poke->doutu_or[0] : 0));
+   pds_d0(&p, 2 * row + 1, poke ? poke->doutu_or[1] : 0);
    CODE(&p, pds_movs(MV_CC3, row, 0, 0, 1, 3, 3, DOUTU));
    CODE(&p, pds_halt());
    va = pds_emit(&c->pds_vtx, &p, &rows);
-   sgx_pack(vdm_slot(c), VDMCTRL_INDEX_LIST0, w0)
+   uint32_t *dw[6];
+   for (unsigned i = 0; i < 6; i++)
+      dw[i] = vdm_slot(c);
+   sgx_pack(dw[0], VDMCTRL_INDEX_LIST0, w0)
    {
       w0.prim = prim;
       w0.index_count = count;
    }
-   sgx_pack(vdm_slot(c), VDMCTRL_INDEX_LIST1, w1) w1.index_addr =
+   sgx_pack(dw[1], VDMCTRL_INDEX_LIST1, w1) w1.index_addr =
       SGX_DEV_ADDR(idx); /* 16-bit indices */
-   sgx_pack(vdm_slot(c), VDMCTRL_INDEX_LIST2, w2) w2.batch = batch - 1;
-   sgx_pack(vdm_slot(c), VDMCTRL_INDEX_LIST3, w3)
+   sgx_pack(dw[2], VDMCTRL_INDEX_LIST2, w2) w2.batch = batch - 1;
+   sgx_pack(dw[3], VDMCTRL_INDEX_LIST3, w3)
    {
    }
-   sgx_pack(vdm_slot(c), VDMCTRL_INDEX_LIST4, w4)
+   sgx_pack(dw[4], VDMCTRL_INDEX_LIST4, w4)
    {
       w4.vertices_per_task = vpt - 1;
       w4.pds_addr = SGX_DEV_ADDR(va);
    }
-   sgx_pack(vdm_slot(c), VDMCTRL_INDEX_LIST5, w5)
+   sgx_pack(dw[5], VDMCTRL_INDEX_LIST5, w5)
    {
       w5.out_size = (out_dwords + 3) >> 2;
       w5.n_min3 = vpt - 1 < 3 ? vpt - 1 : 3;
       w5.in_size = (in_dwords * 4 + 0xf) >> 4;
       w5.data_rows = rows;
    }
+   for (unsigned i = 0; poke && i < 6; i++)
+      *dw[i] = (*dw[i] & poke->and_mask[i]) | poke->or_mask[i];
 }
 
 /* the vertices packed, attr_dwords apart at vb: DMAs of at most 16 dwords,

@@ -50,7 +50,7 @@ All of these, each with its evidence in the pull request:
    hardware (tagged as confirmed, with the date).
 2. The kernel's core-table entry on `dev`, gated, with the KUnit core-table test updated,
    and a CI workflow that builds the module for the platform.
-3. `ukernel/cores/<core>.py`, an image that builds reproducibly, and its golden hash in
+3. `ukernel/cores/<core>/`, an image that builds reproducibly, and its golden hash in
    `ukernel/golden/<core>.sha256`.
 4. The microkernel booting on the hardware and answering a kick.
 5. A first frame rendered by the GPU, read back from memory and compared, with a build log
@@ -80,11 +80,14 @@ moves back to experimental.
 
 Shared code is the code every core runs: the core-independent parts of the kernel driver
 (`drm/powervr_sgx/`), the Mesa driver and compiler (`mesa/src/`, `mesa/patches/`), the
-microkernel (`ukernel/` apart from `ukernel/cores/<core>.py` and the golden hashes), the
+microkernel (`ukernel/` apart from `ukernel/cores/<core>/` and the golden hashes), the
 uAPI (`docs/uapi/`) and the ISA tools (`tools/isa/`). A core's own files are the ones
-named for it (`sgx_draw530.c`, `ukernel/cores/sgx530.py`, `drm/ci/omap3630*`) and its
+named for it (`sgx_draw530.c`, `ukernel/cores/sgx530/`, `drm/ci/omap3630*`) and its
 entries in the tables. `.github/labeler.yml` holds the full list of paths, and labels each
-pull request `core: <core>` or `core: shared` from it.
+pull request `core: <core>` or `core: shared` from it. CI follows the same list
+(`tools/ci/cores_touched.py`): a pull request that touches only one core's files runs that
+core's platform builds (x86 for the SGX545 and SGX535, ARM for the SGX530 and SGX544), and
+one that touches anything shared runs them all.
 
 **A change to shared code must not change any other core's output.**
 

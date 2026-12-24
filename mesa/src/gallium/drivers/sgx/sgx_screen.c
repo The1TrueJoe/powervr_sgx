@@ -131,6 +131,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "occlusion queries past the eighth in a frame always take their draws' stores (#52) in a translucent pass, as #567 did, never ending the frame where such queries came back mostly visible"},
    {"noexportfence", SGX_DEBUG_NO_EXPORT_FENCE,
     "a buffer exported (a Wayland window's, at its first swap) after renders into it were submitted gets no fence of theirs on its dma-buf, as before: the compositor or the display may read it before they finish"},
+   {"bringup", SGX_DEBUG_BRINGUP,
+    "drive a core that is being brought up (docs/CORES.md's bring-up tier), which is refused otherwise"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
     "send SGX_FLUSH_HW_RENDER_TARGET at a target's destruction (hangs a srvinit microkernel)"},
    DEBUG_NAMED_VALUE_END};
@@ -843,6 +845,7 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
       .grow_rings = !(sgx_drv_debug & SGX_DEBUG_NO_GROW_RINGS),
       .pb_pages = debug_get_option_sgx_pb_pages(),
       .no_export_fence = (sgx_drv_debug & SGX_DEBUG_NO_EXPORT_FENCE) != 0,
+      .bringup = (sgx_drv_debug & SGX_DEBUG_BRINGUP) != 0,
    };
 
    if (screen->dev_fd == fd && !(screen->dev = sgxws_dev_create(fd, &wsopts))) {

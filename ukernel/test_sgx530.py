@@ -14,13 +14,17 @@ import os
 import subprocess
 import sys
 import tempfile
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools", "ukernel"))
 sys.path.insert(0, HERE)
 from emu import USSE, Mem, Regs  # noqa: E402
 from test_emu import patch_limm, CTLBLK, HOSTCTL, KCCBCTL  # noqa: E402
-from cores import sgx530 as C  # noqa: E402
+import build  # noqa: E402
+
+PROGRAM = build.program("sgx530")            # the sources, assembled for the SGX530
+C = types.SimpleNamespace(**PROGRAM.symbols)  # its symbols: registers, words, flags
 
 KCCB = 0x32000000
 KPD = 0x0abc0000             # the firmware PD: PD table slot 0
@@ -96,12 +100,10 @@ def event(u, man, regs, status=0, steps=200000):
 def test_static(man):
     """no instruction of the image addresses a register the SGX530 lacks"""
     import re
-    os.environ["SGX_CORE"] = "sgx530"
-    import ukernel
-    assert ukernel.CORE_NAME == "sgx530"
+    assert PROGRAM.core == "sgx530"
     bad = []
-    for kind, text in ukernel.program().lines:
-        m = kind == "i" and re.match(r"(?:\(!?p\d\)\s*)?(str|ldr)\s.*#(\d+)", text)
+    for text in PROGRAM.text():
+        m = text and re.match(r"(?:\(!?p\d\)\s*)?(str|ldr)\s.*#(\d+)", text)
         if m and int(m.group(2)) * 4 in ABSENT:
             bad.append(f"{text} ({ABSENT[int(m.group(2)) * 4]})")
     assert not bad, "the SGX530 image names SGX545-only registers: " + "; ".join(bad)
@@ -142,18 +144,6 @@ def test_stage1_named(code, man):
     assert not bad, "stage 1 touches unnamed registers: " + ", ".join(f"{a:#x}" for a in bad)
     print(f"  stage 1: only named registers ({len(STAGE1_NAMED)}), none of the host's "
           "EVENT_HOST_ENABLE/ENABLE2  OK")
-
-
-def man_text(core):
-    """a diagnostic image's instruction texts, by index"""
-    os.environ["SGX_CORE"] = core
-    import importlib
-    import ukernel
-    importlib.reload(ukernel)
-    out = [t for kind, t in ukernel.program().lines if kind in ("i", "patch", "raw")]
-    os.environ["SGX_CORE"] = "sgx530"
-    importlib.reload(ukernel)
-    return [t if isinstance(t, str) else "limm" for t in out]
 
 
 def test_getmiscinfo(code, man):
