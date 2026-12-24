@@ -25,7 +25,8 @@ apt-get update -qq
 case $K in
 backports) apt-get install -y --no-install-recommends -t trixie-backports "linux-headers-$F" ;;
 stock) apt-get install -y --no-install-recommends "linux-headers-$F" ;;
-headers) apt-get install -y --no-install-recommends libelf-dev bc "$(cd "$(dirname "$F")" && pwd)/$(basename "$F")" ;;
+# bindeb-pkg headers, unlike Debian's, do not pull in the compiler
+headers) apt-get install -y --no-install-recommends gcc libelf-dev bc "$(cd "$(dirname "$F")" && pwd)/$(basename "$F")" ;;
 *) echo "dkms-test.sh: $K?" >&2; exit 2 ;;
 esac
 kver=$(ls /lib/modules | sort -V | tail -1)
