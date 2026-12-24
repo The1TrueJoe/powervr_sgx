@@ -3,7 +3,7 @@
 [ISA.md](../../ISA.md) and [PDS.md](../../PDS.md) describe the SGX545. The SGX530 (rev 1.2.5,
 the "USSE and its code base" section of [sgx530.md](sgx530.md)) shares the family, and our
 compiler emits the SGX545 forms for it, with SGX530 exceptions in
-`mesa/src/sgx/compiler/sgx_compile.c` and `mesa/src/gallium/drivers/sgx/sgx_program.c`. This
+`mesa/src/sgx/compiler/usse1/sgx_compile.c` and `mesa/src/gallium/drivers/sgx/sgx_program.c`. This
 page lists what the stock SGX530 stack shows about where the two instruction sets differ:
 - instructions and modifiers that exist on one core only;
 - field widths (repeat counts, register numbers, immediates, predicates);
