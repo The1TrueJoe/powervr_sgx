@@ -714,7 +714,7 @@ static int bind_op_check(struct drm_file *file, struct pvrsgx_vm *vm, struct bin
 				     in->size);
 	if (err)
 		return err;
-	o->sgt = drm_gem_shmem_get_pages_sgt(to_drm_gem_shmem_obj(o->obj));
+	o->sgt = pvrsgx_gem_get_pages_sgt(o->obj);
 	if (IS_ERR(o->sgt)) {
 		err = PTR_ERR(o->sgt);
 		o->sgt = NULL;

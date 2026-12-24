@@ -9,11 +9,11 @@ permissions:
   contents: read
 
 # workflow_dispatch needs the file on the default branch to appear in the UI;
-# the push trigger on wip/** is what actually runs it on this feature branch.
+# the push trigger is what runs it, on SGX530 topic and probe branches.
 on:
   workflow_dispatch:
   push:
-    branches: ['wip/**']
+    branches: ['core/sgx530/**', 'wip/**']
     paths:
       - tools/gen/**
       - tools/ukernel/**

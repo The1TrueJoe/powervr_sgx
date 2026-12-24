@@ -200,14 +200,16 @@ Most of our wrong turns were measurement mistakes:
 
 ## Adding a core
 
-The Mesa side of a new core is one entry in
-`mesa/src/sgx/common/sgx_core.c`, plus what its generation needs from the
-compiler. Mesa finds a core by the kernel's core id and revision. A core
+The Mesa side of a new core is one entry, a file of its own in
+`mesa/src/sgx/common/cores/` listed in `sgx_core.c`, plus what its generation
+needs from the compiler ([MESA-LAYOUT.md](../MESA-LAYOUT.md) says where each
+piece goes). Mesa finds a core by the kernel's core id and revision. A core
 without an entry is refused ("has no description").
 
 ### The entry
 
-Copy the SGX545 entry and change what differs. Say how you know each value in
+Copy the closest core's file (`cores/sgx545.h`) to `cores/<core>.h`, rename
+its variable, add it to the list in `sgx_core.c`, and change what differs. Say how you know each value in
 its comment: **[HW]** measured on the core with the open stack, **[D]** from
 the vendor driver's behavior, **[G]** a working guess.
 
@@ -216,6 +218,7 @@ the vendor driver's behavior, **[G]** a working guess.
 | `name`, `id` | the kernel's core id, bits 16-31 (`dmesg` prints it) |
 | `rev_min`, `rev_max` | the revisions you tested; widen only with a test on each |
 | `usse` | `SGX_USSE1` for SGX520-545, `SGX_USSE2` for 543/544/554 |
+| `tier` | `SGX_TIER_BRINGUP` to start: the winsys refuses it unless `SGX_DEBUG=bringup`. `SGX_TIER_EXPERIMENTAL` once [CORES.md](../CORES.md) moves it up (the winsys says so once), `SGX_TIER_SUPPORTED` for a supported core |
 | `verified_on` | the machines your dEQP run and desktop session used |
 | `max_texture_size`, `max_cube_levels`, `samplers` | the vendor driver's limits; then piglit `max-texture-size` |
 | `vs_inputs`, `vs_outputs`, `fs_inputs`, `coord_sets` | the vendor driver's limits; dEQP `functional.shaders.*` at the limit |

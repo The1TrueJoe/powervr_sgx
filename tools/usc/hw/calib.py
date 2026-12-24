@@ -7,7 +7,7 @@ For every test in OUTDIR (a run_corpus.py output) whose shader under test
 has uniforms: draw the real program (DDK-compiled, so the DDK's numbering
 applies) with every uniform component set to a marker value code/255, but
 with a probe shader of ours substituted that outputs constants k..k+3 as its
-colour. Two passes, with codes 1.. and 101..: a constant that holds a
+color. Two passes, with codes 1.. and 101..: a constant that holds a
 uniform component reads code + 100 in the second pass, a literal reads the
 same in both. Vertex shaders are probed with a vertex shader that writes
 constants k..k+3 into the real shader's first vec4 varying and a fragment

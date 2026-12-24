@@ -6,7 +6,7 @@ winsys, with no captured frame and nothing from the vendor stack.
 
 Same suites as hwt.py (TESTS = [(name, [insn, ...], expect), ...]). A test's
 last line moves its result to o0 and ends the program (hwt_lib.out), before the
-winsys's colour epilogue. Tests that poke the replay (a fourth field) don't
+winsys's color epilogue. Tests that poke the replay (a fourth field) don't
 apply and are skipped. A suite may give BUFS = {name: [dwords]}:
 the data buffer's first dwords for that test; BUF in a line is its address.
 TEXS = {name: texel} fills that test's texture heap (4 KiB) with one dword;
@@ -30,7 +30,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = re.compile(r"^mov o0, (\S+)\s+\[.*\bend\b.*\]$")
-CLEAR = 0xCC336699  # the clear colour: the program never ran
+CLEAR = 0xCC336699  # the clear color: the program never ran
 
 
 def convert(lines):

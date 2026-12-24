@@ -303,7 +303,7 @@ earlier licensing and provenance audit.
 
 ## Firmware (the open SGX microkernel, `ukernel/`)
 
-The microkernel is MIT-licensed source (`ukernel/ukernel.py`) assembled to a
+The microkernel is MIT-licensed assembly source (`ukernel/ukernel.usasm`) assembled to a
 small binary a loader runs on the SGX core. Upstreaming has two destinations:
 the **source** (its own repository) and the **built binary** (linux-firmware,
 loaded by the DRM driver).
@@ -314,7 +314,7 @@ loaded by the DRM driver).
 | Pinned toolchain | **Done (documented).** Only CPython ≥ 3.7; no external packages. Recorded in `ukernel/README.md` → Building. |
 | MIT license | **Done.** `ukernel/LICENSE` + an `SPDX-License-Identifier: MIT` header on every source file. |
 | Release manifest | **Done.** `core`, `version` (major.minor), `features`, `build_id`, sizes, entry offsets, patch sites. |
-| Per-core identity | **Done.** `ukernel.py:CORE_NAME` names the target SGX core; build.py derives the binary name and manifest `core` from it, so SGX540/SGX531/… images never collide. |
+| Per-core identity | **Done.** `.core` in `ukernel/cores/<core>/core.usasm` names the target SGX core; build.py derives the binary name and manifest `core` from it, so SGX540/SGX531/… images never collide. |
 | Feature-bit documentation | **Done.** `ukernel/README.md` → Feature bits (bit 0 CLEANUP_V2, bit 1 SECURE). |
 | Build/feature README | **Done.** `ukernel/README.md`. |
 | linux-firmware WHENCE entry | **Draft below** (not submitted). |
@@ -330,20 +330,20 @@ requests (header + feature bits applied by the driver's packaging tool over the
 ```
 Driver: powervr_sgx — PowerVR SGX5xx (e.g. SGX545 on the Intel Atom CE5300)
 
-File: powervr_sgx/sgx_ukernel.bin
+File: powervr_sgx/sgx545.usse
 Version: 1.0
-Source: <source-repository-url>/ukernel   (ukernel.py + build.py; the DRM
+Source: <source-repository-url>/ukernel   (ukernel.usasm + build.py; the DRM
         driver's packaging tool applies the header/feature bits)
 License: MIT.  See LICENSE.<id> for details.
 ```
 
 Naming (no project name upstream; per core; the driver's own subdirectory):
-`powervr_sgx/<core>_ukernel.bin`, so `powervr_sgx/sgx_ukernel.bin` here and
-`powervr_sgx/sgx540_ukernel.bin` for another core. The directory matches the DRM
-driver's module/request path (`powervr_sgx/`, not `powervr/`). build.py emits
-`<core>_ukernel.bin`; the driver's `firmware=` request and its packaging tool
-must use the same name — kept in sync across build.py, the driver, the docs and
-the test scripts. Open before this is real: the MIT text must be added to
+`powervr_sgx/sgx<core>.usse`, so `powervr_sgx/sgx545.usse` here and
+`powervr_sgx/sgx530.usse` for the SGX530 ([USSE-FORMAT.md](USSE-FORMAT.md),
+"File names"). The directory matches the DRM driver's module/request path
+(`powervr_sgx/`, not `powervr/`). build.py and mkukfw.py write `<core>.usse`,
+the name the driver requests; the deprecated `sgx<core>_ukernel.bin`, which the
+driver still loads second, is not submitted. Open before this is real: the MIT text must be added to
 linux-firmware's license set, and `Source` needs the public repository URL. The
 source and the built binary are versioned together by `version` + `build_id`.
 
@@ -477,7 +477,7 @@ a PCI function.
   - `mesa/tests`, `mesa/patches` and `kit/` name no project and no board.
   - The box password comes from `BOX_PASS`.
   - The RAM-boot script is `mesa/tests/x11/ce5300-ramboot.sh`.
-  - The firmware file is `sgx545_ukernel.bin`.
+  - The firmware file is `sgx545.usse`.
 
 ## Docs: neutral platform wording
 
@@ -524,14 +524,15 @@ Decided (main, 2026-11-08):
   facts and their evidence directly. Our own `docs/` may keep the pointers.
 - **Firmware file names follow the per-core naming, without a project name**
   (open-ukernel 69b4427, m2's next driver commit).
-  - The build writes `<core>_ukernel.bin`, i.e. `sgx_ukernel.bin`, plus
-    `.bin.pat` and `.json`. SRVINIT.md's `srvinit -o` example uses it.
-  - The driver requests `powervr_sgx/sgx_ukernel.bin`, the same name in
-    the driver's directory; UKERNEL.md §4a uses it.
+  - The build writes `<core>.usse`, plus the raw `<core>.img`, its
+    `.img.pat` and `.json`.
+  - The driver requests `powervr_sgx/<core>.usse`, the same name in the
+    driver's directory, then the deprecated `powervr_sgx/<core>_ukernel.bin`;
+    USSE-FORMAT.md specifies both.
   - The DDK image keeps its own name, `sgx545-ukernel-1.7.862890.bin`.
 
 Later and optional: the inline hardware-provenance comments in
-`ukernel/ukernel.py` (see the firmware section).
+`ukernel/src/*.usasm` (see the firmware section).
 
 ## Clean-room trees: `mesa/src/sgx/isa`, `pds`, `csbgen`
 
@@ -622,9 +623,10 @@ uAPI header `docs/uapi/powervr_sgx_drm.h`. Status as of m2-drm 2026-11-08.
   auxiliary-device probe checks the BAR size and parent.
 - [x] **Cedarview entry.** SGX545 1.0.13 (0x0001000d), from the first tester
   report (an N2600): same features, ISA and microkernel as the CE5300.
-- [x] **Firmware name.** The CE5300 entry names
-  `powervr_sgx/sgx545_ukernel.bin`, the name agreed with the firmware section
-  (one file per core under the module's directory).
+- [x] **Firmware name.** The SGX545 entries name
+  `powervr_sgx/sgx545.usse`, the name agreed with the firmware section
+  (one file per core under the module's directory), with the deprecated
+  `powervr_sgx/sgx545_ukernel.bin` as a fallback.
 - [ ] **Upstream tree layout.** The uAPI header moves to
   `include/uapi/drm/powervr_sgx_drm.h` (now a symlink under the driver);
   `drm/MAINTAINERS.fragment` and `drm/Documentation/gpu/powervr_sgx/` are

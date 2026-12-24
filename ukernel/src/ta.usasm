@@ -1,0 +1,540 @@
+; SPDX-License-Identifier: MIT OR Apache-2.0
+; Copyright © 2026 Joseph Telaak
+
+        ; ======================================================================
+        ; do_ta: program and start the TA for the context in r16 (subroutine)
+        ; ======================================================================
+do_ta:
+        ; client CCB and its control, then the TA command base. Load it first: the
+        ; first-kick flag that gates the per-scene setup lives in the command.
+        ld.a.d r1, r16, #CTX_CCB [moe]           ; client CCB base
+        ld.a.d r2, r16, #CTX_CCBCTL [moe]        ; client CCB control
+        wdf
+        ld.a.d r3, r2, #1 [moe]                  ; client read offset (bytes)
+        wdf
+        imae r9, r3, #1, r1 [t2=u32]             ; r9 = command base (bytes)
+        .if CCB_TRACE
+            ; count++ (0x35), and record THIS do_ta's client RO (0x37), cmd+0x04
+            ; flags (0x38), and the kernel ready flag cmd+0x58 (0x39), pre-advance.
+            ld.a.d r6, r17, #0x35 [moe]
+            wdf
+            imae r6, r6, #1, #1 [t2=u32]
+            st_sa SA_SELF, 0x35, 6
+            st_sa SA_SELF, 0x37, 3               ; client read offset (bytes)
+            ld.a.d r5, r9, #1 [moe]              ; cmd+0x04
+            wdf                                  ; cmd+0x04
+            st_sa SA_SELF, 0x38, 5               ; cmd+0x04
+            ld.a.d r5, r9, #22 [moe]
+            wdf
+            st_sa SA_SELF, 0x39, 5               ; cmd+0x58 (kernel ready flag)
+            idf
+            wdf
+        .endif
+        ; advance the client CCB read offset past this command so the NEXT kick reads
+        ; its own command, not this one again. The read offset (client CCB control
+        ; word 1, bytes) is the microkernel's to advance — the client advances the
+        ; write offset. Without this, every TA kick re-read kick 1's command:
+        ; do_ta ran twice but both reads landed on the 0x71 first kick
+        ; (sentinel: count 2, flag 1), so kick 2's 0x62 terminate was never
+        ; seen, the TA locked up, and do_3d never ran. do_ta has already taken the
+        ; command's pointers; the TA reads the (separate) VDM stream, not the command,
+        ; so freeing the slot now is safe. (Single frame: no wrap; a multi-frame CCB
+        ; must mask by its size.)
+        ld.a.d r4, r9, #0 [moe]                  ; command size (cmd+0x00, bytes)
+        wdf
+        imae r3, r4, #1, r3 [t2=u32]             ; read offset += command size
+        st.a.d r2, #1, r3 [moe]                  ; client CCB control word 1
+        idf
+        wdf
+        ; first-kick flag: TA command +0x04 bit 0 is bFirstKickOrResume (0x71), and
+        ; is clear on the render / bLastInScene kick (0x62). A scene's first kick does
+        ; the full per-scene setup (TA soft reset, PB descriptor, DPM free-list + state
+        ; load, OTPM, RT region registers, client page directory); re-running any of
+        ; that on a later kick re-initializes the parameter buffer / free list
+        ; mid-scene and HANGS the TA (kick 2: lockup_ta, do_3d
+        ; unreached). The DDK does only a minimal kick there (ddk-ref "TA kick 2":
+        ; TE/MTE, invalidate, RD, flags, kick). r13 = 1 on the first kick, 0 on a
+        ; render kick; each setup block below is gated on it.
+        ld.a.d r13, r9, #1 [moe]                 ; cmd+0x04 (word 1)
+        wdf
+        and r13, r13, #1                         ; r13 = bFirstKickOrResume
+        .if RT_LOG
+            ; interleave detector (render-to-texture / Minecraft): a FIRST kick (r13!=0) that starts
+            ; a scene on a different RT entry while a render is still in flight means two scenes share
+            ; our single DPM context, so this kick's dpm_load clear corrupts the in-flight scene's
+            ; free list (the DDK uses a 2nd DPM slot). Flag it in word 0x3c.
+            ; Track the OPEN scene's RT in ctlblk word 0x37, set at a FIRST kick and cleared at
+            ; render completion. The interleave corrupts at the TA level (B's first kick runs its
+            ; dpm_load clear while A's scene is open but A's 3D has not started, so SC_INFLIGHT is
+            ; still 0 — my earlier SC_INFLIGHT check missed it). Flag 0x3a when a first kick's RT
+            ; differs from the already-open one. Both words are inside the devcd dump (<=0x3a).
+            test.and.ne p0, r13, r13             ; first kick (r13 != 0)?
+            (!p0) ba rtlog_clear                 ; terminate (r13 == 0) -> this scene closes
+            ld.a.d r5, r9, #CMDTA_RTENTRY [moe]  ; this kick's RT-data entry (cmd+0x44)
+            ld.a.d r6, r17, #0x37 [moe]          ; OPEN_RT: the open scene's RT (0 = none open)
+            wdf
+            st.a.d r17, #0x37, r5 [moe]          ; this scene is now the open one
+            idf
+            wdf
+            test.and.eq p0, r6, r6               ; none open -> not an interleave
+            (p0) ba rtlog_done
+            test.xor.eq p0, r5, r6               ; same RT -> not an interleave
+            (p0) ba rtlog_done
+            limm r6, #0x1217
+            st_sa SA_SELF, 0x3a, 6               ; a first kick opened a 2nd scene on a diff RT
+            ba rtlog_done
+rtlog_clear:                                     ; terminate kick: the scene's TA closes, so a
+            limm r5, #0                          ; serialized next scene isn't a false interleave
+            st.a.d r17, #0x37, r5 [moe]          ; (this write is in the TA phase, not the
+            idf                                  ; render-teardown the oracle diffs)
+            wdf                                  ; render-teardown the oracle diffs)
+rtlog_done:
+        .endif
+        .if WAIT_LOG
+            ; stage marker: RESET to 1 only on the FIRST kick of a scene (r13!=0), so
+            ; 0x3a tracks the CURRENT scene's furthest stage (a terminate-kick reset
+            ; would mask a terminate-TA hang as "stuck at do_ta").
+            test.and.eq p0, r13, r13             ; render/terminate kick? don't reset
+            (p0) ba waitlog_do_ta_done
+            limm r4, #1
+            st_sa SA_SELF, 0x3a, 4
+waitlog_do_ta_done:
+        .endif
+        .if DPM_LOG
+            ; kick-1 entry: log 0x740 (CR read by the DDK's DPM slot-1 free step) to
+            ; 0x3a and STASH hostctl[11] (NumActivePowerEvents) in word 0x3c.
+            ; terminate entry: 0x3b = hostctl[11] now - the stashed kick-1 value
+            ; (>0 means a power event happened between the two kicks).
+            test.and.eq p0, r13, r13             ; terminate (r13 == 0)? delta branch
+            (p0) ba dpmlog_term
+            ldr r5, #464
+            wdf
+            st_sa SA_SELF, 0x3a, 5
+            ld.a.d r5, r17, #SA_HOSTCTL [moe]
+            wdf
+            ld.a.d r6, r5, #11 [moe]             ; hostctl[11] NumActivePowerEvents
+            wdf                                  ; hostctl[11] NumActivePowerEvents
+            st_sa SA_SELF, 0x3c, 6               ; stash kick-1 value (scratch, not dumped)
+            ba dpmlog_entry_done
+dpmlog_term:
+            ld.a.d r5, r17, #SA_HOSTCTL [moe]
+            wdf
+            ld.a.d r6, r5, #11 [moe]             ; hostctl[11] at the terminate
+            wdf                                  ; hostctl[11] at the terminate
+            ld.a.d r7, r17, #0x3c [moe]          ; the stashed kick-1 value
+            wdf                                  ; the stashed kick-1 value
+            test.isub16.ne p0, r6, r6, r7        ; r6 = (now - kick1) & 0xffff
+            st_sa SA_SELF, 0x3b, 6
+dpmlog_entry_done:
+        .endif
+        .if TMR_LOG
+            ; terminate kick only (r13==0): log 0xb14^0xb20 -> 0x3a and 0xb14 raw -> 0x3b.
+            ; Compared with the init value (0x39): if the watchdog metric moved between
+            ; init and here, the EDM ran tasks across the gap (timer works); if equal, a
+            ; bare timer pass doesn't advance the task registers (needs a real handler).
+            test.and.ne p0, r13, r13             ; first kick (r13!=0)? skip
+            (p0) ba tmrlog_term_done
+            ldr r5, #709
+            wdf
+            ldr r6, #712
+            wdf
+            st_sa SA_SELF, 0x3b, 5               ; 0xb14 raw at terminate
+            xor r5, r5, r6
+            st_sa SA_SELF, 0x3a, 5               ; 0xb14 ^ 0xb20 at terminate
+tmrlog_term_done:
+        .endif
+        .if CR_PWRLOG
+            ; first kick only (render kick r13==0 skips): log the power-up CR values
+            ; before do_ta reprograms any of them, into the dump words.
+            test.and.eq p0, r13, r13
+            (p0) ba pwrlog_done
+            ldr r5, #396
+            wdf
+            st_sa SA_SELF, 53, 5
+            ldr r5, #32
+            wdf
+            st_sa SA_SELF, 55, 5
+            ldr r5, #16
+            wdf
+            st_sa SA_SELF, 56, 5
+            ldr r5, #928
+            wdf
+            st_sa SA_SELF, 57, 5
+            ldr r5, #669
+            wdf
+            st_sa SA_SELF, 58, 5
+            ldr r5, #157
+            wdf
+            st_sa SA_SELF, 59, 5
+            idf
+            wdf
+pwrlog_done:
+        .endif
+        .if DEBUG_SENTINEL
+            ld.a.d r6, r17, #0x35 [moe]
+            wdf
+            imae r6, r6, #1, #1 [t2=u32]
+            st_sa SA_SELF, 0x35, 6
+            st_sa SA_SELF, 0x36, 13
+        .endif
+        ; soft-reset the TA (EUR_CR_SOFT_RESET 0x080 bit 2) on the first kick only, so
+        ; it begins the scene clean (the DDK does this early, ddk-ref line 22).
+        test.and.eq p0, r13, r13                 ; render kick (r13 == 0)? skip
+        (p0) ba skip_ta_reset
+        .if !UK530_NORESET
+            limm r5, #SOFT_RESET_TA
+            str #CR_SOFT_RESET/4, r5
+            limm r5, #0
+            str #CR_SOFT_RESET/4, r5
+        .endif
+skip_ta_reset:
+        ; UK530_POKE (bring-up switch, SGX530; empty by default): register writes
+        ; right after the TA soft reset, e.g. to test a register the reset restores
+        .for _reg, _val in UK530_POKE
+            limm r5, #_val
+            str #_reg/4, r5
+        .endfor
+        ; remember context, command, and the pointers the 3D phase needs
+        ld.a.d r10, r9, #CMDTA_RD [moe]          ; render details
+        ld.a.d r11, r9, #CMDTA_PB [moe]          ; PB descriptor
+        ld.a.d r12, r9, #CMDTA_RTENTRY [moe]     ; RT entry
+        wdf
+        ; Copy the HW device sync list pointer (TA command +0x3c) into render-details
+        ; word 56 (byte 0xE0), as the DDK does at every TA kick.
+        ; render_done reads rd+0xE0 to find the dependency block and sync1;
+        ; the client leaves rd+0xE0 zeroed (sgxgen memsets the 0x1ec render details and
+        ; never sets it), so without this copy the 3D-end sync-1 clear is skipped on HW.
+        ld.a.d r5, r9, #15 [moe]                 ; cmd+0x3c = HW device sync list
+        wdf
+        st.a.d r10, #56, r5 [moe]                ; rd+0xE0 = sync list pointer
+        idf
+        wdf
+        st_sa SA_SELF, SC_CTX, 16
+        st_sa SA_SELF, SC_CMD, 9
+        st_sa SA_SELF, SC_RD, 10
+        st_sa SA_SELF, SC_PB, 11
+        st_sa SA_SELF, SC_RTENTRY, 12
+        ; record this render in flight (the DDK's render-in-flight bookkeeping, so
+        ; the completion handler can free it and cleanup/power can tell a render is
+        ; running): the control-block in-flight slot holds this RT entry, the RT
+        ; entry points back at this render, and the RT-data completion flag is reset.
+        st_sa SA_SELF, SC_INFLIGHT, 12           ; control block +0x50 = RT entry
+        st.a.d r12, #RT_RENDER, r10 [moe]        ; rtentry+0x4 = render details
+        ld.a.d r3, r12, #RT_DATA [moe]           ; rtdata = *(rtentry+0x30)
+        wdf
+        st.a.d r3, #0, #0 [moe]                  ; rtdata[0] = 0 (render in progress)
+        idf
+        wdf
+        ; point the BIF at this context's page directory. Load the client PD into
+        ; directory-list 1 (EUR_CR_BIF_DIR_LIST_BASE1 = 0xc38), leaving list 0
+        ; (0xc84 = the kernel PD that the 3D/ISP/PBE still read through) INTACT, pulse
+        ; the BIF directory-cache invalidate (EUR_CR_BIF_CTRL 0xc00 bit 3 = INVALDC),
+        ; then route the TA requestor to list 1 while the EDM stays on list 15
+        ; (EUR_CR_BIF_BANK0 = 0xc78 = 0x1f: b0-3 EDM=15, b4-7 TA=1). We used to write
+        ; the client PD into list 0 (0xc84), which clobbered the kernel PD and wedged
+        ; the 3D: it reads kernel data through list 0 and stalls (lockup_3d, BIF_FAULT
+        ; 0). The DDK keeps 0xc84, puts the ctx PD in 0xc38,
+        ; and BANK0 goes 0x0f->0x1f(TA)->0x101f(3D). client PD (0xc38): first kick
+        ; only — the render kick reuses the scene's PD (ddk-ref "TA kick 2" = 0x1f, no
+        ; reload). Then invalidate the PDS/USE caches.
+        .if OVERLAP
+            limm r7, #0                          ; r7 = "do INVALDC" flag (0 = render kick or PD-hit)
+        .endif
+        test.and.eq p0, r13, r13                 ; render kick (r13 == 0)? skip
+        (p0) ba skip_bif_pd
+        .if OVERLAP
+            ; DDK PD-point routine: skip the DIR_LIST_BASE1 write AND the INVALDC when list
+            ; 1 already holds this PD (a hit). On the overlap route this first kick is B's TA WHILE A's
+            ; 3D is translating through list 1 (same-context -> same PD -> a hit), and a directory-cache
+            ; invalidate under a live 3D is the overlap-only, sim-invisible hazard that refuses B's later
+            ; 3D kick (the DDK invalidates only on a real PD change, never evicting the list
+            ; the other unit uses). Serial never hits it (no 3D runs during a TA first kick), so this stays
+            ; OVERLAP-gated and the serial image is byte-identical.
+            ldr r5, #782                         ; current list-1 PD
+            ld.a.d r4, r16, #CTX_PD [moe]        ; this context's PD
+            wdf
+            test.xor.eq p0, r5, r4               ; 0xc38 == CTX_PD -> unchanged (hit): skip write + INVALDC
+            (p0) ba skip_bif_pd
+            str #782, r4                         ; real PD change (miss): load list 1
+            limm r7, #1                          ; and do the INVALDC
+        .else
+            .if MULTI_MEM_CONTEXTS
+                ld.a.d r4, r16, #CTX_PD [moe]
+                wdf
+            .else
+                job_pd 4, 16                     ; from the read-only PD table
+            .endif
+            str #CTX_DIR_LIST/4, r4              ; BIF_DIR_LIST_BASE1 = client PD (slot 1)
+        .endif
+skip_bif_pd:
+        .if OVERLAP
+            ; PRESERVE the 3D nibble (BANK0 b12-15). On a host kick arriving while a previous render's 3D is still
+            ; in flight (credit=2: the next command's EVENT_KICK comes during job N's 3D), a bare BANK0=0x1f would
+            ; ZERO b12-15 and re-route N's in-flight 3D to list 0 = the idle PD -> the 3D faults on its next fetch
+            ; (the storm symptom: BANK0 0x1f, 3D on the idle DIR_LIST_BASE0). Read-modify-write so the
+            ; 3D keeps its list: result = (BANK0 & 0xf000) | 0x1f (EDM=15, TA=1, 3D nibble untouched).
+            ldr r5, #798
+            wdf
+            limm r6, #0xf000
+            and r5, r5, r6
+            limm r6, #0x1f
+            or r5, r5, r6
+        .elif MULTI_MEM_CONTEXTS
+            limm r5, #0x1f                       ; BIF_BANK0: EDM=list 15, TA=list 1
+        .endif
+        .if MULTI_MEM_CONTEXTS
+            str #798, r5
+        .endif
+        ; directory-cache invalidate (INVALDC): first kick only, and under OVERLAP only on a real PD
+        ; change (r7 set above) -- never under a live 3D on a PD hit (the queued-kick fix).
+        .if OVERLAP
+            test.and.eq p0, r7, r7               ; r7 == 0 (render kick or PD hit) -> skip INVALDC
+        .else
+            test.and.eq p0, r13, r13             ; render kick? skip INVALDC
+        .endif
+        (p0) ba skip_bif_invaldc
+        limm r5, #8                              ; BIF_CTRL: INVALDC (flush dir cache)
+        str #768, r5
+        limm r5, #0
+        str #768, r5
+        .if FIX_HW_BRN_28889
+            bif_settle                           ; the BIF invalidate drains before the MADD one
+        .endif
+skip_bif_invaldc:
+        .if !UK530_NOINV
+            invalidate CR_PDS_INV0, INV_DONE_TA
+        .endif
+        ; 0xa74's TA-flags field (b27-31) is written below, read-modify-write so
+        ; srvinit's init bits (0x00208200, b9/b15/b21 — TA/ISP config the 3D needs)
+        ; are PRESERVED. We used to clear 0xa74 to 0 first, which dropped 0x208200:
+        ; the TA still ran but the 3D stalled after the kick (TRIG_3D, lockup_3d, no
+        ; tile retires; DDK a74=0x50208200, ours was 0x50000000).
+        ; parameter-buffer registers + TA free-list load: first kick only. These set
+        ; up the scene's parameter buffer; re-running them on the render kick reloads
+        ; the free list the first kick already allocated pages from and hangs the TA
+        ; (the DDK skips them, ddk-ref "TA kick 2").
+        test.and.eq p0, r13, r13                 ; render kick? skip PB + free list
+        (p0) ba skip_pb_fl
+        ; Load the TA free list only when the PB changed. The DDK loads it ONCE PER PB and
+        ; lets the hardware keep the free-list ring in sync; we reloaded on every scene's
+        ; first kick, which re-seeds the head from pb+0x18 (last frame's saved 0x700) and
+        ; skips the ~25 pages the 3D freed, exhausting the PB at ~frame 40 (DPM_OUT_OF_MEM_MT,
+        ; the M1 exit). PB_TA_LOADED is the DDK's own
+        ; ta3d+0xb8 marker; init and cleanup reset it so an HWR or a same-address realloc reloads.
+        ld.a.d r5, r17, #PB_TA_LOADED [moe]
+        wdf
+        test.xor.eq p0, r5, r11                  ; same PB already loaded -> skip the reload
+        (p0) ba skip_pb_fl
+        program 11, TA_PB
+        .if !UK530_NOFL
+            dpm_freelist 3, CR_DPM_TA_FL, 0x1    ; load the TA free list before the kick
+        .endif
+        st.a.d r17, #PB_TA_LOADED, r11 [moe]     ; remember the loaded PB
+        idf
+        wdf
+        .if DPM_LOG                              ; point A: 0x700 after the free-list load (kick 1)
+            ldr r5, #448
+            wdf
+            st_sa SA_SELF, 0x35, 5
+        .endif
+skip_pb_fl:
+        ; TE / macrotile / screen layout from the command tail
+        program 9, TA_TE
+        zero_regs TA_ZERO                        ; registers this core keeps at 0 for a TA
+        ; 0xa74's TA field (b27-31) = the command's flags word (cmd+0x14), as the DDK
+        ; writes it after the TE registers and before the kick (ddk-ref;
+        ; STATE.md cmd+0x14 = 0x50000000 when kick flag 0x2000000 is clear). Masked
+        ; REPLACE: clear the TA field (mask ~0xf8000000) and OR the flags in, so
+        ; srvinit's init bits (0x208200) survive AND a stale TA field from a previous
+        ; scene is cleared, not accumulated. The DDK's a74 after the TA = 0x50208200.
+        ld.a.d r9, r17, #SC_CMD [moe]
+        wdf
+        ld.a.d r5, r9, #5 [moe]                  ; cmd+0x14 = TA flags (b27-31)
+        ldr r6, #669                             ; current a74 (srvinit init 0x208200)
+        limm r7, #0x07ffffff                     ; ~0xf8000000: keep all but the TA field
+        wdf
+        and r6, r6, r7
+        or r5, r5, r6                            ; a74 = (a74 & ~TA-field) | flags
+        str #669, r5
+        ; RT region-header / tail-pointer base registers (0x62c/0x634/0x234): first
+        ; kick only — they describe the scene's parameter-buffer regions, set once and
+        ; reused (the DDK skips them on the render kick).
+        test.and.eq p0, r13, r13                 ; render kick? skip RT region regs
+        (p0) ba skip_rt
+        .if OVERLAP
+            ; Slot pick, as the DDK does: bind the DPM slot the in-flight 3D is NOT on, so this TA can bin while
+            ; that 3D renders + frees the other slot. 0x630 b2 = TA slot, b1 = 3D slot, b0 = first-kick slot.
+            ; A 3D is in flight iff TD_ENTRY != 0; its slot is 0x630 b1. Only slot 1 is needed (one 3D at a time):
+            ; a 3D on slot 0 -> this TA on slot 1 (0x630 = 4 then 5, RT state reg 0x674); else slot 0 (0x630 = 0,
+            ; RT state reg 0x62c via TA_RT). Matches interleave_ours.py --order overlap: 0/0/0/4,5/5/7.
+            ld.a.d r5, r17, #TD_ENTRY [moe]      ; the in-flight 3D's RT entry (0 = none)
+            wdf
+            test.and.eq p0, r5, r5               ; no 3D in flight -> slot 0
+            (p0) ba ov_slot0
+            ldr r6, #396
+            wdf
+            test.and.ne p0, r6, #2               ; 3D on slot 1 (b1 set) -> this TA on slot 0
+            (p0) ba ov_slot0
+            limm r5, #4                          ; slot 1: 0x630 = 4 (b2), then 5 (b2 | b0)
+            str #396, r5
+            limm r5, #5
+            str #396, r5
+            ld.a.d r5, r12, #5 [moe]             ; RT entry words 5/6/7
+            ld.a.d r6, r12, #6 [moe]
+            ld.a.d r7, r12, #7 [moe]
+            wdf
+            str #413, r5                         ; slot-1 state reg = w5 (0x62c is slot 0's)
+            str #397, r6                         ; control reg = w6 (shared)
+            str #141, r7                         ; tail-pointer reg = w7 (shared)
+            ba skip_rt
+ov_slot0:
+            limm r5, #0                          ; slot 0: 0x630 = 0 twice (b2 then b0; DDK writes both)
+            str #396, r5
+            str #396, r5
+        .endif
+        program 12, TA_RT
+skip_rt:
+        program 10, TA_RD
+        ; cmd -> render-details copy block (DDK routine, called on EVERY
+        ; TA kick; ours omitted it entirely). The render details are
+        ; microkernel-internal (HW never reads rd); these words feed do_3d's register
+        ; programming and the completion path, so without them do_3d programs the 3D from
+        ; stale/zero fields and the ISP stalls at tile 0. r9 = command, r10 = render
+        ; details. Fixed single-word copies first, batched to share fences:
+        ld.a.d r2, r9, #7 [moe]
+        ld.a.d r3, r9, #15 [moe]
+        ld.a.d r4, r9, #29 [moe]
+        ld.a.d r5, r9, #30 [moe]
+        ld.a.d r6, r9, #31 [moe]
+        ld.a.d r7, r9, #32 [moe]
+        wdf
+        st.a.d r10, #53, r2 [moe]
+        st.a.d r10, #56, r3 [moe]
+        st.a.d r10, #57, r4 [moe]
+        st.a.d r10, #58, r5 [moe]
+        st.a.d r10, #59, r6 [moe]
+        st.a.d r10, #60, r7 [moe]
+        idf
+        ld.a.d r2, r9, #19 [moe]
+        ld.a.d r3, r9, #20 [moe]
+        ld.a.d r4, r9, #18 [moe]
+        ld.a.d r5, r9, #2 [moe]
+        ld.a.d r6, r9, #3 [moe]
+        ld.a.d r7, r9, #4 [moe]
+        wdf
+        st.a.d r10, #70, r2 [moe]
+        st.a.d r10, #71, r3 [moe]
+        st.a.d r10, #72, r4 [moe]
+        st.a.d r10, #76, r5 [moe]
+        st.a.d r10, #77, r6 [moe]
+        st.a.d r10, #78, r7 [moe]
+        idf
+        ld.a.d r2, r9, #8 [moe]
+        ld.a.d r3, r9, #24 [moe]
+        ld.a.d r4, r9, #33 [moe]
+        wdf
+        st.a.d r10, #80, r2 [moe]
+        st.a.d r10, #81, r3 [moe]
+        st.a.d r10, #90, r4 [moe]
+        idf
+        wdf
+        ; conditional: if the 3D flags (cmd+0x1c) have bit 9 (0x200), copy cmd+0x110/0x114
+        ; into rd+0xfc/0x100 (the DDK's 0x200-gated pair).
+        ld.a.d r2, r9, #7 [moe]
+        wdf
+        limm r3, #512                            ; 0x200
+        test.and.eq p0, r2, r3                   ; (cmd+0x1c & 0x200) == 0 -> skip
+        (p0) ba skip_rd_cond
+        ld.a.d r2, r9, #68 [moe]
+        ld.a.d r3, r9, #69 [moe]
+        wdf
+        st.a.d r10, #63, r2 [moe]
+        st.a.d r10, #64, r3 [moe]
+        idf
+        wdf
+skip_rd_cond:
+        ; (The DDK also runs three counted blocks here — rd+0x168 from cmd+0x88,
+        ; rd+0x144 pairs from cmd+0x218, and deferred updates from cmd+0x2a8 — but they
+        ; feed the completion path, not do_3d's register programming (D3_RD reads only
+        ; rd 0x00-0xcc + 0x108), and block B's source is still being confirmed.
+        ; Left out until validated, so the test binary carries only the
+        ; confirmed fixed copies.)
+        ; second cache invalidate (both kicks), then the DPM state/control load. The
+        ; load is first kick only: it loads the scene's DPM state, and re-running it
+        ; mid-scene disturbs the in-flight parameter state (the DDK skips it on the
+        ; render kick). Done before the TE registers, dpm_load's 0x240 done event
+        ; never fired and do_ta stalled, so it stays
+        ; after them (ddk-ref-frame-registers.txt lines 102-127).
+        .if !UK530_NOINV
+            invalidate CR_PDS_INV0, INV_DONE_TA
+        .endif
+        test.and.eq p0, r13, r13                 ; render kick? skip DPM state load
+        (p0) ba skip_dpm_load
+        .if !UK530_NODPMLOAD
+            dpm_load
+        .endif
+        .if DPM_LOG                              ; point B: 0x700 after dpm_load (kick 1)
+            ldr r5, #448
+            wdf
+            st_sa SA_SELF, 0x37, 5
+        .endif
+skip_dpm_load:
+        ; TA flags 2 (0x218): the command word, always with bit 24, plus bit 23
+        ; when the RT entry's word 13 bit 23 is set (docs/UKERNEL.md §7)
+        ldr r4, #134
+        ld.a.d r3, r12, #13 [moe]
+        wdf
+        limm r5, #16777216                       ; 0x01000000, always
+        or r4, r4, r5
+        test.shl.neg p0, r3, #23
+        limm r5, #8388608                        ; 0x00800000, conditional
+        (p0) or r4, r4, r5
+        str #134, r4
+        .if K2_LOG
+            ; terminate kick only (r13==0): log TA1/finish's leftover state BEFORE the
+            ; 0x200. 0x118 EVENT_STATUS2 is the key one (already TRIG_TA/OOM?).
+            test.and.ne p0, r13, r13             ; first kick (r13!=0)? skip
+            (p0) ba k2log_done
+            ldr r5, #70
+            wdf
+            st_sa SA_SELF, 53, 5
+            ldr r5, #75
+            wdf
+            st_sa SA_SELF, 55, 5
+            ldr r5, #2
+            wdf
+            st_sa SA_SELF, 56, 5
+            ldr r5, #457
+            wdf
+            st_sa SA_SELF, 57, 5
+            ldr r5, #459
+            wdf
+            st_sa SA_SELF, 58, 5
+            ldr r5, #448
+            wdf
+            st_sa SA_SELF, 59, 5
+            idf
+            wdf
+k2log_done:
+        .endif
+        ; start the TA. Mark it in flight first (SC_TAFLIGHT) so a host kick arriving
+        ; while it runs is deferred, not dispatched on top of it.
+        limm r5, #1
+        st_sa SA_SELF, SC_TAFLIGHT, 5            ; TA in flight
+        .if UK530_KICKVAL != 1
+            limm r5, #UK530_KICKVAL
+        .endif
+        str #CR_TA_KICK/4, r5
+        .if UK530_KICK2
+            str #CR_TA_KICK/4, r5
+        .endif
+        .if FRAMEPROF
+            ld.a.d r4, r17, #FP_TICK [moe]       ; frameprof: TA kick
+            wdf                                  ; frameprof: TA kick
+            st_sa SA_SELF, FP_TA_KICK, 4         ; frameprof: TA kick
+        .endif
+        .if DEBUG_SENTINEL
+            limm r6, #0xC01C
+            st_sa SA_SELF, 0x37, 6
+        .endif
+        lapc

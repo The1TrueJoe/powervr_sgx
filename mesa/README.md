@@ -21,7 +21,7 @@ Status (CE5300 board, 2026-10-28; `docs/log/entries/2026-10-28-1020-mesa-driver.
 | `build.sh` | fetch, check, patch, overlay, build (x86_64 and/or i386) |
 | `patches/` | the hooks Mesa needs outside the overlay (meson options, loader, pipe-loader, EGL platform wiring); small, applied with `patch -p1` |
 | `cross/` | the zig cc wrapper and the meson cross-file template |
-| `src/gallium/drivers/sgx/` | the gallium driver: screen, context, state, resources, draw/clear, shaders (`sgx_program.c` is the USP finaliser) |
+| `src/gallium/drivers/sgx/` | the gallium driver: screen, context, state, resources, draw/clear, shaders (`sgx_program.c` is the USP finalizer) |
 | `src/gallium/winsys/sgx/drm/` | the winsys: `sgxws.h` (all the driver sees of it); `sgx_frame.c` (`tools/gen`'s sgxgen as a multi-frame library: rings, PDS programs, TA state, VDM) over a kernel backend, `sgx_powervr_sgx.c` (the powervr_sgx DRM driver) or `sgx_pvr.c` (pvrsrvkm through `libpvr/`, linked in by build.sh); `sgx_frame_test.c` exercises it without Mesa. `docs/WINSYS.md` says which runs when |
 | `src/sgx/compiler/` | the NIR → USSE compiler (`sgx_compiler.h`); its tools and checks are in `tools/usc` |
 | `src/egl/drivers/dri2/platform_fbdev.c` | EGL's `fbdev` platform: window = the framebuffer console |
@@ -29,7 +29,7 @@ Status (CE5300 board, 2026-10-28; `docs/log/entries/2026-10-28-1020-mesa-driver.
 
 `build.sh` also links `kernel/src` into the tree as `include/sgx-kernel` (the
 bridge structures). The fixed USSE programs are assembly text in
-`src/sgx/compiler/sgx_fixed.c`, assembled when a context is created.
+`src/sgx/compiler/usse1/sgx_fixed.c`, assembled when a context is created.
 
 ## Licensing boundary (AGENTS.md section 3.5)
 
@@ -59,6 +59,10 @@ configured with:
 - no LLVM, no GBM, no xmlconfig/zlib/zstd/expat. The armhf (SGX530) build takes
   LLVM from `$SGX_LLVM` (`mesa/cross/llvm.sh` builds it; CI caches it), so the
   draw module JITs vertex shaders; `DRAW_USE_LLVM=0` runs its interpreter for an A/B.
+  `mesa/cross/llvm/*.patch` go on LLVM first: MCJIT finds the ARM runtime
+  helpers JIT code calls (`__aeabi_uidiv`, ...) in the program, as zig links
+  them statically and hidden. The kit's `llvm_jitcheck` shows what LLVM detects
+  on the board (`-mcpu`, `-mattr`) and whether JIT code links and runs there.
 
 The targets are glibc 2.36 x86_64 (newer glibc userspaces, 2.42, run it) and
 glibc 2.36 i386 (a Debian bookworm root).
@@ -114,7 +118,7 @@ the default path depends on the environment.
   - A frame is recorded into per-context rings (PDS, USSE, vertices, VDM) and
     submitted with one TA kick, first and last in scene, at flush, swap,
     readback, or a ring filling up. The driver waits for every render, so
-    fences are always signalled.
+    fences are always signaled.
   - Per frame the client writes what the DDK writes: the RT data frame counter,
     render details +0xdc and the re-armed sync words. Without those the 4th
     frame hangs (the log entry tells how this was found).
@@ -129,14 +133,14 @@ the default path depends on the environment.
   `mesa/src/sgx/compiler`. The driver reads the USP's lists and does what
   the DDK's GL driver did:
   - a vertex program becomes prologue phase, shader + `emit`, epilogue phase;
-  - a fragment program becomes `phas`, shader, `mov o0, pa<colour> [end mask=1]`;
+  - a fragment program becomes `phas`, shader, `mov o0, pa<color> [end mask=1]`;
     with blending, the last instruction is instead a `sop2` that blends the
-    colour into o0. In a translucent pass (ISPA pass type 1), o0 starts as the
-    tile's colour. Every GL factor but the constant ones maps onto sop2's
+    color into o0. In a translucent pass (ISPA pass type 1), o0 starts as the
+    tile's color. Every GL factor but the constant ones maps onto sop2's
     selectors. Reverse subtract trades the sources (`sop2 o0, o0, pa<c>`).
-    A colour mask appends `sopwm o0, pa<c>, pa<c> [end mask=…]`, one bit per
+    A color mask appends `sopwm o0, pa<c>, pa<c> [end mask=…]`, one bit per
     byte of the packed BGRA8. Each fragment shader keeps a program per blend
-    and colour-mask state it has drawn with.
+    and color-mask state it has drawn with.
   - constants go into secondary attributes per list C, DMA'd in 16-dword chunks;
   - each varying is iterated with a DOUTI. A varying's set is its location -
     VARYING_SLOT_VAR0 on both sides, so stages compiled apart agree.
@@ -151,7 +155,7 @@ lists in `src/gallium/drivers/sgx/ci/` say what each costs):
    changes. Stores work (TEX.md section 7); nothing has made a render load one yet.
 2. **Textures, the rest**: 4444, 5551 and 565 as native formats (st uses RGBA8
    today, and T1 0x05 hands the compiler's unpack R and B swapped), LOD limits,
-   border colours. Compressed formats go through Mesa's CPU fallback.
+   border colors. Compressed formats go through Mesa's CPU fallback.
 3. **Present without tearing.** Render into a back buffer and blit to fb0 with the
    transfer queue, the way the DDK swaps, or flip a double-height fbdev.
 4. **Performance**: zero-copy vertex buffers (the PDS fetching from device
@@ -244,13 +248,13 @@ The rig (the CE5310 board's copy of it is off limits):
   (unpacked: the runtime's apt can't install it), and the traces to `/ctest`.
 - Each replay: Xvfb `:1`, `glretrace --singlethread` with
   `LIBGL_FB=3` (pbuffer) and `LIBGL_EGL`/`LIBGL_GLES` naming one stack.
-- `LIBGL_NOTEST=1` for both stacks. gl4es' hardware probe initialises EGL,
-  terminates it and initialises it again; the DDK can't create a render target
+- `LIBGL_NOTEST=1` for both stacks. gl4es' hardware probe initializes EGL,
+  terminates it and initializes it again; the DDK can't create a render target
   after that (a NULL dereference in `SGXAddRenderTarget`), so without it the DDK
   replays nothing.
 - `tests/gpuwatch.sh` runs every replay under the GPU lock and kills it at its
   first SGX recovery. On this box one lockup, the DDK's or ours, often leaves
-  the microkernel unable to re-initialise ("SGXInitialise failed (24)"), so a
+  the microkernel unable to re-initialize ("SGXInitialise failed (24)"), so a
   suite run checks the GPU before every replay and power-cycles the CE5300 board when
   the reference scene no longer renders.
 - The GPU is brought up by the DDK's `sgxinit` (as `S95ohc-display` does at
@@ -261,7 +265,7 @@ The rig (the CE5310 board's copy of it is off limits):
 What the first runs found, all fixed in the driver:
 
 - **One render context per process.** Mesa creates two pipe contexts under
-  glretrace, and gl4es initialises EGL twice. A second render context with its
+  glretrace, and gl4es initializes EGL twice. A second render context with its
   own parameter buffer made renders take 100-900 ms in a period-4 pattern and
   then locked the 3D; the screen now owns the one render context, and keeps it
   (with the services connection) across `eglTerminate`, as the DDK keeps its

@@ -5,7 +5,7 @@ program hangs the GPU? (docs/GL3.md, H1 results.)
 These split it up, each to be run on its own with -k, since one hang stops
 sgx_hwt:
 
-- `eot_rt2_only`: RT2's PBE words alone, ended. RT keeps the clear colour,
+- `eot_rt2_only`: RT2's PBE words alone, ended. RT keeps the clear color,
   and RT2 reads 0x11111111 if the second target is set up right.
 - `eot_rt_twice`: the frame's target emitted twice, the first emit not
   ending the program. Does a non-final emit hang by itself?

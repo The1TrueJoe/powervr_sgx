@@ -7,9 +7,12 @@
 #
 #   mesa/cross/llvm.sh PREFIX
 #
-# Needs: zig, cmake, ninja, and the same release's llvm-tblgen for the build
-# machine ($LLVM_TBLGEN, default llvm-tblgen-19; Debian's llvm-19).
+# mesa/cross/llvm/*.patch go on LLVM's tree first.
+#
+# Needs: zig, cmake, ninja, patch, and the same release's llvm-tblgen for the
+# build machine ($LLVM_TBLGEN, default llvm-tblgen-19; Debian's llvm-19).
 set -eu
+HERE=$(cd "$(dirname "$0")" && pwd)
 LLVM_VERSION=19.1.7
 LLVM_URL=https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM_VERSION
 LLVM_SHA256="96f833c6ad99a3e8e1d9aca5f439b8fd2c7efdcf83b664e0af1c0712c5315910  llvm-$LLVM_VERSION.src.tar.xz
@@ -35,6 +38,9 @@ done
 echo "$LLVM_SHA256" | shasum -a 256 -c -
 for t in llvm cmake third-party; do
 	rm -rf "$t" && tar -xJf "$t-$LLVM_VERSION.src.tar.xz" && mv "$t-$LLVM_VERSION.src" "$t"
+done
+for p in "$HERE"/llvm/*.patch; do
+	patch -d "$B/src/llvm" -p1 --batch --forward < "$p"
 done
 
 # zig as cmake's single-path compilers

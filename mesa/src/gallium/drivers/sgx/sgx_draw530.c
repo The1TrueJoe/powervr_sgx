@@ -8,7 +8,7 @@
  * the draw module runs the vertex shader, clips and culls, and its last stage
  * hands each triangle in window coordinates to the winsys (sgxws_ht_tri),
  * which bins it into the tiles' streams; a point or a line is one quad or two
- * (ht_point, ht_line).  The fragment shader's colour is
+ * (ht_point, ht_line).  The fragment shader's color is
  * a constant, a uniform, or a varying the triangle's vertices carry (Gouraud,
  * or the provoking vertex's when flat), or a 2D texture's sample at a
  * varying's x and y; or a compiled program's (ht_finish_fs), its varyings
@@ -19,6 +19,10 @@
 #include "draw/draw_pipe.h"
 #include "draw/draw_private.h"
 #include "nir.h"
+#include "compiler/nir/nir_builder.h"
+#if DRAW_LLVM_AVAILABLE
+#include "gallivm/lp_bld_nir.h"
+#endif
 #include "tgsi/tgsi_from_mesa.h"
 #include "util/format/u_format.h"
 #include "util/u_math.h"
@@ -37,10 +41,10 @@ struct ht_stage {
    struct sgx_context *ctx;
    float rgba[4];
    int pos;  /* the position output */
-   int col;  /* the colour's output (a varying colour), else -1 */
+   int col;  /* the color's output (a varying color), else -1 */
    int flat; /* flat: the provoking vertex, else -1 */
    bool textured; /* col is the texture coordinates' output */
-   int tcol;      /* textured: the colour's output it's multiplied by, else -1 */
+   int tcol;      /* textured: the color's output it's multiplied by, else -1 */
    struct sgxws_ht_tex tex;
    /* a compiled program, else NULL; each of its varying sets' output */
    const struct sgx_pipe_shader *prog;
@@ -58,6 +62,7 @@ struct ht_stage {
    int psize;  /* gl_PointSize's output, else -1 */
    bool front; /* the front's ISP words are [1] (ht_quad) */
    bool pntc;  /* the program's set 0 is gl_PointCoord (ht_point) */
+   int fc_set; /* the program's set that is gl_FragCoord (ht_emit), else -1 */
    /* gl_FrontFacing's SA word, st->sa[face_sa], per triangle (ht_emit),
     * else -1; a quad's (a point's, a line's) always front */
    int face_sa;
@@ -72,7 +77,7 @@ ht_stage(struct draw_stage *s)
 }
 
 /* x, y, z and 1/w, then the attributes: a compiled program's sets, a
- * texture's coordinates and colour, or a colour */
+ * texture's coordinates and color, or a color */
 #define HT_ATTRS (2 * SGXWS_HT_MAX_SETS)
 struct ht_vtx {
    float v[4 + HT_ATTRS];
@@ -91,6 +96,16 @@ ht_emit(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
       memcpy(xyz[i], t[i]->v, sizeof(xyz[i]));
    if (st->prog) {
       const float *v[3] = {a->v + 4, b->v + 4, c->v + 4};
+      float fc[3][HT_ATTRS];
+
+      /* gl_FragCoord: each corner's own x, y, z and 1/w, after any cut */
+      if (st->fc_set >= 0) {
+         for (int i = 0; i < 3; i++) {
+            memcpy(fc[i], t[i]->v + 4, sizeof(fc[i]));
+            memcpy(fc[i] + 4 * st->fc_set, xyz[i], sizeof(xyz[i]));
+            v[i] = fc[i];
+         }
+      }
 
       /* gl_FrontFacing: the program's g16 b0 reads 0 for both windings of
        * our objects (STATE.md "SGX530 gl_FrontFacing"), so sa5 is the face,
@@ -462,6 +477,10 @@ ht_draw(struct sgx_context *ctx)
       return ctx->ht_draw;
    if (!(ctx->ht_draw = draw_create(&ctx->base)))
       return NULL;
+   /* the JIT bounds a constant buffer in dwords (gallivm's load_ubo), as
+    * llvmpipe sets it; draw's default counts vec4s and so the JIT read only a
+    * vec4 uniform's .x. (The interpreter bounds by the buffer's bytes.) */
+   draw_set_constant_buffer_stride(ctx->ht_draw, sizeof(float));
    if (!(st = CALLOC_STRUCT(ht_stage))) {
       draw_destroy(ctx->ht_draw);
       return ctx->ht_draw = NULL;
@@ -483,8 +502,85 @@ ht_draw(struct sgx_context *ctx)
    return ctx->ht_draw;
 }
 
+/* fmad, which st fuses for our options (sgx_nir.c), has no code in gallivm:
+ * the product rounded, then the add, as fmad means */
+static bool
+ht_split_fmad(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   if (alu->op != nir_op_fmad)
+      return false;
+   b->cursor = nir_before_instr(&alu->instr);
+   nir_def *mul = nir_fmul(b, nir_ssa_for_alu_src(b, alu, 0),
+                           nir_ssa_for_alu_src(b, alu, 1));
+   nir_def_replace(&alu->def, nir_fadd(b, mul, nir_ssa_for_alu_src(b, alu, 2)));
+   return true;
+}
+
+#if DRAW_LLVM_AVAILABLE
+/* what the draw module's JIT has code for: llvmpipe's NIR options
+ * (gallivm_nir_options in lp_screen.c). Ours (sgx_nir.c) keep ops the USSE
+ * has and gallivm hasn't (flrp, fmad, the comparisons that give floats,
+ * bitfield and pack ops, ...). Two fields say what the shader already is and
+ * stay ours: no_integers (integer uniforms are stored as floats; gallivm's
+ * prepasses read it) and lower_uniforms_to_ubo (off, so draw lowers them) */
+static const struct nir_shader_compiler_options ht_gallivm_options = {
+   .lower_scmp = true,
+   .lower_flrp32 = true,
+   .lower_flrp64 = true,
+   .lower_fsat = true,
+   .lower_bitfield_insert = true,
+   .lower_bitfield_extract8 = true,
+   .lower_bitfield_extract16 = true,
+   .lower_bitfield_extract = true,
+   .lower_fdph = true,
+   .float_mul_add16 = nir_float_muladd_support_keep_weak_ffma,
+   .float_mul_add32 = nir_float_muladd_support_keep_weak_ffma,
+   .float_mul_add64 = nir_float_muladd_support_keep_weak_ffma,
+   .lower_flrp16 = true,
+   .lower_fmod = true,
+   .lower_hadd = true,
+   .lower_uadd_sat = true,
+   .lower_usub_sat = true,
+   .lower_iadd_sat = true,
+   .lower_pack_snorm_2x16 = true,
+   .lower_pack_snorm_4x8 = true,
+   .lower_pack_unorm_2x16 = true,
+   .lower_pack_unorm_4x8 = true,
+   .lower_pack_half_2x16 = true,
+   .lower_pack_64_4x16 = true,
+   .lower_pack_split = true,
+   .lower_unpack_snorm_2x16 = true,
+   .lower_unpack_snorm_4x8 = true,
+   .lower_unpack_unorm_2x16 = true,
+   .lower_unpack_unorm_4x8 = true,
+   .lower_unpack_half_2x16 = true,
+   .lower_extract_byte = true,
+   .lower_extract_word = true,
+   .lower_insert_byte = true,
+   .lower_insert_word = true,
+   .lower_uadd_carry = true,
+   .lower_usub_borrow = true,
+   .lower_mul_2x32_64 = true,
+   .lower_ifind_msb = true,
+   .lower_int64_options = nir_lower_imul_2x32_64 | nir_lower_bitfield_extract64,
+   .lower_doubles_options = nir_lower_dround_even,
+   .max_unroll_iterations = 32,
+   .lower_to_scalar = true,
+   .lower_device_index_to_zero = true,
+   .support_16bit_alu = true,
+   .lower_fisnormal = true,
+   .lower_fquantize2f16 = true,
+   .lower_fminmax_signed_zero = true,
+   .driver_functions = true,
+   .scalarize_ddx = true,
+   .no_integers = true,
+   .support_indirect_inputs = (uint8_t)BITFIELD_MASK(MESA_SHADER_STAGES),
+   .support_indirect_outputs = (uint8_t)BITFIELD_MASK(MESA_SHADER_STAGES),
+};
+#endif
+
 /* the vertex shader for the draw module: from the shader's own NIR, kept for
- * it (sgx_create_shader_state) */
+ * it (sgx_create_shader_state); on a copy, which only the draw module sees */
 static struct draw_vertex_shader *
 ht_vs(struct sgx_context *ctx, struct sgx_pipe_shader *vs)
 {
@@ -493,6 +589,20 @@ ht_vs(struct sgx_context *ctx, struct sgx_pipe_shader *vs)
    if (vs->ht_dvs || !vs->ht_nir)
       return vs->ht_dvs;
    state.ir.nir = nir_shader_clone(NULL, vs->ht_nir);
+   nir_shader_alu_pass(state.ir.nir, ht_split_fmad, nir_metadata_control_flow, NULL);
+#if DRAW_LLVM_AVAILABLE
+   /* for the JIT: gallivm's options, and the lowering llvmpipe's finalize_nir
+    * gives a shader under them (flrp, fsat, scmp, fmod, bitfield, pack, ...) */
+   if (ctx->ht_draw->llvm) {
+      assert(state.ir.nir->options->no_integers == ht_gallivm_options.no_integers &&
+             !state.ir.nir->options->lower_uniforms_to_ubo);
+      state.ir.nir->options = &ht_gallivm_options;
+      /* the linker's nir_lower_flrp (ours: 32-bit only) marks the shader
+       * lowered, and gallivm's own would then skip the flrp left */
+      state.ir.nir->info.flrp_lowered = false;
+      lp_build_opt_nir(state.ir.nir);
+   }
+#endif
    vs->ht_dvs = draw_create_vertex_shader(ctx->ht_draw, &state);
    return vs->ht_dvs;
 }
@@ -696,7 +806,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
        * apart, a single level's sampler steps from one face to the next as
        * if each were level 0 alone, so it reads the level-0 copy */
       if (cube && sgx_tex_uses_cube0(view, sampler)) {
-         if (!sgx_resource_cube0(ctx, res))
+         if (!sgx_resource_cube0(ctx, res, 0))
             return false;
          t->va = res->cube0.va;
       }
@@ -803,12 +913,12 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    st->visible = st->scissored && !ht_writes_zs(ctx);
 
    /* the ISP words (STATE.md "ISPA", "ISPB"): the depth compare and write,
-    * the colour mask; a blend's pass is translucent (o0 starts as the
-    * tile's colour).  A blend or a partial mask is the program's epilogue,
+    * the color mask; a blend's pass is translucent (o0 starts as the
+    * tile's color).  A blend or a partial mask is the program's epilogue,
     * so such a draw takes the compiled program, a fixed kind's too */
    struct sgxws_state hs;
    struct sgxws_blend epi = {0};
-   bool epilogue = sgx_cbuf(ctx)->texture && sgx_draw_colour_epilogue(ctx, &epi);
+   bool epilogue = sgx_cbuf(ctx)->texture && sgx_draw_color_epilogue(ctx, &epi);
    struct sgxws_ht_isp isp[2];
 
    sgx_draw_build_state(ctx, &hs);
@@ -833,7 +943,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    if (epilogue && hs.color_mask) {
       if (!fs->ht_compiled) {
          if (!ctx->warned_shader) {
-            fprintf(stderr, "sgx: a blend or colour mask needs a program this core can't "
+            fprintf(stderr, "sgx: a blend or color mask needs a program this core can't "
                             "run yet\n");
             ctx->warned_shader = true;
          }
@@ -891,7 +1001,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    default:
       if (!ctx->warned_shader) {
          fprintf(stderr, "sgx: only a constant, uniform or varying fragment "
-                         "colour is drawn on this core yet\n");
+                         "color is drawn on this core yet\n");
          ctx->warned_shader = true;
       }
       return;
@@ -1002,13 +1112,18 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       st->prog = kind == SGX_SHADER_COMPILED ? fs : NULL;
       st->pntc = st->prog && fs->ht_slot[0] == SGX_HT_SLOT_PNTC &&
                  ctx->rasterizer->base.point_quad_rasterization;
+      st->fc_set = -1;
+      for (unsigned s = 0; st->prog && s < fs->ht_prog.n_sets / 2; s++)
+         if (fs->ht_slot[s] == SGX_HT_SLOT_FRAGCOORD)
+            st->fc_set = s;
       sgxws_ht_state(ctx->hw, isp);
       /* its constants in memory, the block's address in its base words */
       sgxws_ht_const_mem(ctx->hw,
                          kind == SGX_SHADER_COMPILED && st->mem.dwords ? &st->mem : NULL,
                          st->prog_hw.sa_base);
       for (unsigned s = 0; st->prog && s < fs->ht_prog.n_sets / 2; s++)
-         st->set_out[s] = fs->ht_slot[s] == 0xff || fs->ht_slot[s] == SGX_HT_SLOT_PNTC
+         st->set_out[s] = fs->ht_slot[s] == 0xff || fs->ht_slot[s] == SGX_HT_SLOT_PNTC ||
+                                fs->ht_slot[s] == SGX_HT_SLOT_FRAGCOORD
                              ? -1
                              : find_output(draw, VARYING_SLOT_VAR0 + fs->ht_slot[s]);
       if (st->textured)
@@ -1018,15 +1133,15 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       for (unsigned k = 0; st->prog && k < fs->n_deps; k++)
          ht_use_texture(ctx, fs->dep_sampler[k]);
       if (kind == SGX_SHADER_FS_VARYING || st->textured) {
-         bool colour = fs->varying_loc == VARYING_SLOT_COL0 ||
+         bool color = fs->varying_loc == VARYING_SLOT_COL0 ||
                        fs->varying_loc == VARYING_SLOT_COL1;
 
          st->col = find_output(draw, fs->varying_loc);
-         /* (a colour the texel is multiplied by that isn't written: white) */
-         st->tcol = st->textured && fs->tex_colour_loc >= 0
-                       ? find_output(draw, fs->tex_colour_loc)
+         /* (a color the texel is multiplied by that isn't written: white) */
+         st->tcol = st->textured && fs->tex_color_loc >= 0
+                       ? find_output(draw, fs->tex_color_loc)
                        : -1;
-         if (fs->varying_flat || (colour && ctx->rasterizer->base.flatshade))
+         if (fs->varying_flat || (color && ctx->rasterizer->base.flatshade))
             st->flat = ctx->rasterizer->base.flatshade_first ? 0 : 2;
          if (st->col < 0) { /* not written: undefined; black */
             static const float black[4] = {0, 0, 0, 1};

@@ -1,0 +1,58 @@
+RuntimeDyld: link ARM JIT code without a libgcc_s to find helpers in
+
+MCJIT finds the symbols JIT code calls with dlsym. On 32-bit ARM that code
+calls the EABI runtime: __aeabi_uidiv and friends (a core without a hardware
+divider, such as the Cortex-A8), and every function without nounwind gets an
+R_ARM_NONE to __aeabi_unwind_cpp_pr0 in .ARM.exidx. glibc systems export
+them from libgcc_s.so. A program that links the runtime statically, as
+Android does and as zig's musl toolchain does (compiler-rt's builtins and
+libunwind, hidden), exports none of them, so the lookup fails. MCJIT then
+records the error and skips every external relocation, libm's included, and
+the code's first call to a helper jumps to address 0.
+
+- Look the ARM helpers up in the program itself on non-glibc Linux too, as
+  is done for Android already.
+- Don't resolve the symbol of an R_ARM_NONE: it has nothing to patch.
+
+--- a/lib/ExecutionEngine/RuntimeDyld/RTDyldMemoryManager.cpp
++++ b/lib/ExecutionEngine/RuntimeDyld/RTDyldMemoryManager.cpp
+@@ -144,8 +144,12 @@
+ 
+ // ARM math functions are statically linked on Android from libgcc.a, but not
+ // available at runtime for dynamic linking. On Linux these are usually placed
+-// in libgcc_s.so so can be found by normal dynamic lookup.
+-#if defined(__BIONIC__) && defined(__arm__)
++// in libgcc_s.so so can be found by normal dynamic lookup. A non-glibc Linux
++// program can have them statically linked too (compiler-rt's builtins, with
++// hidden visibility), so look them up here there as well.
++#if defined(__arm__) &&                                                        \
++    (defined(__BIONIC__) || (defined(__linux__) && !defined(__GLIBC__)))
++#define LLVM_RTDYLD_ARM_MATH_IMPORTS
+ // List of functions which are statically linked on Android and can be generated
+ // by LLVM. This is done as a nested macro which is used once to declare the
+ // imported functions with ARM_MATH_DECL and once to compare them to the
+@@ -249,7 +253,7 @@
+ #endif // __linux__ && __GLIBC__
+ 
+   // See ARM_MATH_IMPORTS definition for explanation
+-#if defined(__BIONIC__) && defined(__arm__)
++#ifdef LLVM_RTDYLD_ARM_MATH_IMPORTS
+   if (Name.compare(0, 8, "__aeabi_") == 0) {
+     // Check if the user has requested any of the functions listed in
+     // ARM_MATH_IMPORTS, and if so redirect to the statically linked symbol.
+--- a/lib/ExecutionEngine/RuntimeDyld/RuntimeDyldELF.cpp
++++ b/lib/ExecutionEngine/RuntimeDyld/RuntimeDyldELF.cpp
+@@ -1227,6 +1227,13 @@
+     ObjSectionToIDMap &ObjSectionToID, StubMap &Stubs) {
+   const auto &Obj = cast<ELFObjectFileBase>(O);
+   uint64_t RelType = RelI->getType();
++
++  // R_ARM_NONE patches nothing: it only keeps its symbol (an EHABI personality
++  // routine, __aeabi_unwind_cpp_pr0) alive for a static linker. Don't make
++  // the symbol a dependency: the process may not export it.
++  if (Arch == Triple::arm && RelType == ELF::R_ARM_NONE)
++    return ++RelI;
++
+   int64_t Addend = 0;
+   if (Expected<int64_t> AddendOrErr = ELFRelocationRef(*RelI).getAddend())
+     Addend = *AddendOrErr;

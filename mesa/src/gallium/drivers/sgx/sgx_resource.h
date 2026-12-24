@@ -28,8 +28,28 @@ struct sgx_tex_copy {
 
 struct sgx_vbo_entry;
 
+/* A clear of all of a render target held back (sgx_draw.c, lazy clears):
+ * the next render into it starts with it, or it is a render of its own
+ * before anything else reads the target or its depth/stencil buffer. */
+struct sgx_lazy_clear {
+   struct sgx_resource *res, *zs; /* zs: cleared with it, all of it */
+   enum pipe_format cformat, zformat;
+   uint16_t width, height; /* the framebuffer's */
+   float rgba[4];          /* as sgxws_clear takes them */
+   unsigned wmask;
+   float depth;
+   bool depth_on;
+   int stencil; /* -1: not cleared */
+};
+
 struct sgx_resource {
    struct pipe_resource base;
+
+   struct sgx_lazy_clear *lazy;      /* held for this render target */
+   struct sgx_resource *lazy_owner;  /* the render target whose held clear
+                                        clears this depth/stencil buffer */
+   bool lazy_dead; /* destroyed, kept (doomed) for its held clear of a
+                      depth/stencil buffer */
 
    /*
     * Buffers (vertex, index, constant) live in CPU memory: the draw path
@@ -39,6 +59,7 @@ struct sgx_resource {
    void *data;
    struct sgxws_bo bo;
    bool wrapped; /* resource_from_user_memory: an fbdev mapping */
+   bool borrowed; /* bo is another's (sgx_zls_copy_gpu's view): not freed */
    bool shared;  /* imported or exported dma-buf: its frames name it
                     (sgxws_use_bo) */
    struct renderonly_scanout
@@ -53,11 +74,18 @@ struct sgx_resource {
     * vbo_seq is the last kick that reads it */
    struct sgxws_bo vbo;
    uint32_t vbo_seq;
+   /* bytes [vbo_rd_lo, vbo_rd_hi) of vbo: what the kicks up to vbo_seq may
+    * read (sgx_buffer_vbo), which a synchronized write must not change */
+   uint32_t vbo_rd_lo, vbo_rd_hi;
    /* vbo is this slab entry's (sgx_screen.vbo_slabs), not a BO of its own */
    struct sgx_vbo_entry *vbo_entry;
    /* write maps open (a stream uploader keeps its buffer mapped while it
     * writes more into it: sgx_buffer_vbo) */
    unsigned write_maps;
+   /* buffers: bytes [dirty_lo, dirty_hi) the CPU wrote since the device copy
+    * last took them: unmaps and explicit flushes add to it, and
+    * sgx_buffer_vbo copies the part a draw reads (screen lock) */
+   uint32_t dirty_lo, dirty_hi;
    uint64_t written_ns;     /* buffers: when last written */
    uint32_t stride;         /* bytes per row of level 0 */
    size_t level_offset[16]; /* each level in the linear CPU copy */
@@ -65,6 +93,8 @@ struct sgx_resource {
                          sgx_texture.c) */
    uint32_t rendered; /* a texture's levels rendered into since data was last
                          brought up to date */
+   uint32_t stale;    /* levels a direct write (sgx_texture_subdata) left
+                         behind in data: the device copy has them */
    uint32_t pitch;    /* pixels per row of a render target (a multiple of 32) */
    /* An imported 8- or 16-bit plane (a video decoder's NV12 as R8 + GR88,
     * EGL_EXT_image_dma_buf_import): sampled where it is, strided, as L8 or
@@ -85,9 +115,12 @@ struct sgx_resource {
     * spaces the faces by level 0 alone, so it samples a copy of the six
     * level-0 faces laid out that way (docs/TEX.md: 0x1800 bytes for a 16x16
     * RGBA cube with 5 levels, 0x3000 with mipmapping).
-    * level0_gen counts the writes to level 0; cube0_gen is the one cube0 has. */
+    * level0_gen counts the writes to cube0_level, the level cube0 copies
+    * (the view's base level: sgx_tex_cube0_level); cube0_gen is the one
+    * cube0 has. */
    struct sgxws_bo cube0;
    uint32_t level0_gen, cube0_gen;
+   unsigned cube0_level;
 
    /* A volume's slice isn't a 2D image the PBE can write: renders into one
     * of its layers go to this 2D texture of the same format, made the first
@@ -95,7 +128,8 @@ struct sgx_resource {
    struct pipe_resource *vol_rt;
 
    /* An sRGB texture's decoded copy (sgx_tex_srgb16), which the TPU filters
-    * after the decode.  Writes keep it current while srgb16_ok; one under a
+    * after the decode; a 16-bit norm one's texels as unorm16 / snorm16
+    * pairs, which it filters where the F32 planes can't be.  Writes keep it current while srgb16_ok; one under a
     * render that may sample it clears srgb16_ok, and the next draw rebuilds
     * it.  targeted: ever a render target, so sampled the old way. */
    struct sgxws_bo srgb16;
@@ -116,16 +150,40 @@ struct sgx_resource {
     * the count a load has to match (zls_target converts it, the PBE doesn't
     * resolve depth) */
    uint8_t zls_samples;
+   /* the level and layer of a depth texture the ZLS buffer holds: the one
+    * the framebuffer attaches (sgx_resource_zls_attach) */
+   uint8_t zls_level;
+   uint16_t zls_layer;
    /* a render stored into zls after the CPU copy (data) was last brought
     * up from it: a map reads it back first (sgx_transfer_map) */
    bool zls_stored;
    /* a depth texture's CPU copy brought up from zls by a map, which its
     * sampled copy doesn't have yet (sgx_resource_zls_for_sampling) */
    bool zls_unsampled;
+   /* zls holds the texture's newest depth (a render stored it, or the CPU
+    * copy was written into it), which a draw then samples in place
+    * (sgx_resource_zls_direct); a write of the sampled copy alone clears it */
+   bool zls_newest;
+   /* the sampled copy holds what zls does: a GPU copy wrote it
+    * (sgx_zls_copy_gpu), the CPU copy may still be behind (zls_stored) */
+   bool zls_sampled;
+   /* a depth texture that fits the ZLS layout (sgx_tex_zls_fits) and that a
+    * framebuffer has attached: its sampled copy is twiddled from then on.
+    * Until then it is strided rows, the same bytes, which an upload writes
+    * in one pass (sgx_resource_zls_attach) */
+   bool zls_layout;
+   /* tex_write has written the sampled copy */
+   bool tex_written;
    /* its depth and stencil are undefined since the last render into it
     * (invalidate_resource): the next render loads neither, and the one being
     * recorded, if nothing more is drawn, doesn't store them */
    bool zls_invalid;
+
+   /* A 16-bit unorm resource once bound as a color buffer: its texels from
+    * then on, at 8 bits (RGBA8 or RGBX8, sgx_resource_rt8), rendered in
+    * one pass where the F32 planes take a pass a channel.  Framebuffers,
+    * views and blits use it in its place; maps carry texels across. */
+   struct pipe_resource *rt8;
 };
 
 static inline struct sgx_resource *
@@ -153,6 +211,7 @@ sgx_resource_sampleable(const struct sgx_resource *res)
 
 struct sgx_transfer {
    struct pipe_transfer base;
+   void *ptr; /* a map of a resource with an rt8: its texels */
 };
 
 void sgx_resource_screen_init(struct sgx_screen *screen);
@@ -168,7 +227,7 @@ bool sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
                          unsigned level, unsigned layer,
                          struct sgxws_target *t);
 
-/* A layer of a volume as a colour buffer (TEX.md section 14), without the
+/* A layer of a volume as a color buffer (TEX.md section 14), without the
  * screen lock: vol_prepare makes the volume's 2D stand-in hold the layer and
  * makes it the context's vol_target; vol_store ends the render into the
  * stand-in and writes it back into the layer, if anything was rendered. */
@@ -182,19 +241,38 @@ void sgx_resource_vol_store(struct sgx_context *ctx);
 bool sgx_resource_zls_recount(struct sgx_resource *res, unsigned from,
                               unsigned to, uint32_t w, uint32_t h);
 
+/* a depth texture's level and layer the framebuffer attaches: the ZLS buffer
+ * holding another goes into the texture first, and then holds this one;
+ * without the screen lock (set_framebuffer_state) */
+void sgx_resource_zls_attach(struct sgx_context *ctx,
+                             struct sgx_resource *res, unsigned level,
+                             unsigned layer);
+
 /* before a draw samples res: a depth texture's stored depth (ZLS) into its
  * sampled copy */
+bool sgx_resource_zls_direct(const struct sgx_resource *res);
+uint32_t sgx_resource_tex_va(const struct sgx_resource *res);
+bool sgx_zls_copy_gpu(struct sgx_context *ctx, struct sgx_resource *res);
 void sgx_resource_zls_for_sampling(struct sgx_context *ctx,
                                    struct sgx_resource *res);
 
 /* before the CPU reads res's texels in place: what renders wrote, there */
 void sgx_resource_cpu_current(struct sgx_context *ctx, struct sgx_resource *res);
 
-/* brings res->cube0 up to date with level 0 (sgx_tex_words samples it) */
-bool sgx_resource_cube0(struct sgx_context *ctx, struct sgx_resource *res);
+/* brings res->cube0 up to date with a level (sgx_tex_words samples it) */
+bool sgx_resource_cube0(struct sgx_context *ctx, struct sgx_resource *res,
+                        unsigned level);
 bool sgx_resource_srgb16(struct sgx_context *ctx, struct sgx_resource *res);
 
 void sgx_resource_tail(struct sgx_context *ctx, struct sgx_resource *res,
                        unsigned first, unsigned last, bool mips);
+
+/* the 8-bit format a 16-bit unorm one renders as (sgx_resource.rt8), or
+ * PIPE_FORMAT_NONE */
+enum pipe_format sgx_rt8_format(enum pipe_format format);
+/* res's rt8, made from its texels the first time (NULL: res keeps rendering
+ * into its F32 planes: SGX_NO_RT8, shared, or out of memory) */
+struct pipe_resource *sgx_resource_rt8(struct pipe_context *pctx,
+                                       struct sgx_resource *res);
 
 #endif

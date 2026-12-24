@@ -8,7 +8,21 @@ export const GROUPS: { title: string; blurb: string; ids: string[] }[] = [
 	{
 		title: 'Using it',
 		blurb: 'Installing, testing on your own machine, and what to expect.',
-		ids: ['install', 'testing-cedarview', 'main-merge', 'perf', 'piglit', 'gl3'],
+		ids: [
+			'install',
+			'chips',
+			'devices/cedarview',
+			'devices/ce5300',
+			'devices/clovertrail',
+			'devices/omap3',
+			'devices/allwinner',
+			'devices/ce4100',
+			'testing-cedarview',
+			'main-merge',
+			'perf',
+			'piglit',
+			'gl3',
+		],
 	},
 	{
 		title: 'The hardware',
@@ -18,7 +32,7 @@ export const GROUPS: { title: string; blurb: string; ids: string[] }[] = [
 	{
 		title: 'The microkernel',
 		blurb: 'The open firmware that runs on the GPU’s own processor.',
-		ids: ['ukernel', 'ukernel-decisions', 'ukernel-tooling', 'ukfw-features-migration'],
+		ids: ['ukernel', 'usse-format', 'ukernel-decisions', 'ukernel-tooling', 'ukfw-features-migration'],
 	},
 	{
 		title: 'The drivers',
@@ -43,6 +57,7 @@ export const GROUPS: { title: string; blurb: string; ids: string[] }[] = [
 		title: 'Porting',
 		blurb: 'Bringing up another SGX core or board.',
 		ids: [
+			'cores',
 			'porting',
 			'porting/first-output',
 			'porting/kernel',
