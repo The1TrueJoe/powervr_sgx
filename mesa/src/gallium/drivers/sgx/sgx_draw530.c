@@ -24,6 +24,7 @@
 #include "gallivm/lp_bld_nir.h"
 #endif
 #include "tgsi/tgsi_from_mesa.h"
+#include "util/u_debug.h"
 #include "util/u_math.h"
 #include "util/u_memory.h"
 #include "util/u_prim.h"
@@ -322,6 +323,19 @@ ht_tri(struct draw_stage *s, struct prim_header *h)
       return;
    for (int i = 0; i < 3; i++)
       n = ht_load(st, h->v[i], st->flat < 0 ? NULL : h->v[st->flat], &v[i]);
+   /* probe: SGX_HT_VDUMP=1 prints each triangle's words, to diff the JIT
+    * against the interpreter */
+   static int vdump = -1;
+
+   if (vdump < 0)
+      vdump = debug_get_bool_option("SGX_HT_VDUMP", false);
+   if (vdump) {
+      fprintf(stderr, "htv %u", n);
+      for (int i = 0; i < 3; i++)
+         for (unsigned k = 0; k < 4 + n && k < ARRAY_SIZE(v[i].v); k++)
+            fprintf(stderr, " %08x", fui(v[i].v[k]));
+      fprintf(stderr, "\n");
+   }
    ht_put(st, &v[0], &v[1], &v[2], n);
 }
 
