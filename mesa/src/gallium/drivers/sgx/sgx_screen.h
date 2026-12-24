@@ -74,6 +74,7 @@
 /* from the top, clear of the bits dev adds in order */
 #define SGX_DEBUG_NO_EXPORT_FENCE    (1ull << 63)
 #define SGX_DEBUG_BRINGUP            (1ull << 62)
+#define SGX_DEBUG_GS                 (1ull << 61)
 
 extern uint64_t sgx_drv_debug;
 struct sgx_screen;
@@ -120,6 +121,7 @@ sgx_norm16(void)
 }
 bool sgx_vtf(void);
 bool sgx_tbo(void);
+bool sgx_gs(void);
 /* SGX_DUMP_CODE=dir: every compiled program's instructions written there */
 const char *sgx_dump_code_dir(void);
 

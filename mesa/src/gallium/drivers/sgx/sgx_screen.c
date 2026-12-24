@@ -133,6 +133,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "a buffer exported (a Wayland window's, at its first swap) after renders into it were submitted gets no fence of theirs on its dma-buf, as before: the compositor or the display may read it before they finish"},
    {"bringup", SGX_DEBUG_BRINGUP,
     "drive a core that is being brought up (docs/CORES.md's bring-up tier), which is refused otherwise"},
+   {"gs", SGX_DEBUG_GS,
+    "geometry shaders and GLSL 1.50 (GPU passes, docs/GL3.md), before GL 3.2 is advertised: MESA_GL_VERSION_OVERRIDE=3.2 to use them"},
    {"novbuf", SGX_DEBUG_NO_VBUF,
     "SGX530: every triangle through the draw module's pipeline to its last stage, not a draw's unclipped triangles as a vertex buffer (each vertex's words made once)"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
@@ -217,15 +219,41 @@ sgx_tbo(void)
    return sgx_glsl130() && !(sgx_drv_debug & SGX_DEBUG_NO_TBO);
 }
 
+/* geometry shaders as GPU passes (sgx_draw.c gs_draw) with SGX_DEBUG=gs,
+ * on GLSL 1.40's stack */
+bool
+sgx_gs(void)
+{
+   return sgx_ubos() && sgx_tbo() && (sgx_drv_debug & SGX_DEBUG_GS);
+}
+
 static void
 sgx_init_shader_caps(struct pipe_screen *pscreen)
 {
    const struct sgx_core *f = sgx_screen(pscreen)->core;
+   const bool gs = sgx_gs() && !f->host_tiled;
 
-   for (unsigned s = MESA_SHADER_VERTEX; s <= MESA_SHADER_FRAGMENT;
-        s += MESA_SHADER_FRAGMENT) {
+   for (unsigned s = MESA_SHADER_VERTEX; s <= MESA_SHADER_FRAGMENT; s++) {
       struct pipe_shader_caps *caps =
          (struct pipe_shader_caps *)&pscreen->shader_caps[s];
+
+      if (s == MESA_SHADER_GEOMETRY && gs) {
+         /* (the pass: the vertex shader's inputs from records, no textures
+          * or blocks yet; its uniforms after the vertex shader's) */
+         caps->max_instructions = caps->max_alu_instructions =
+            caps->max_tex_instructions = 16384;
+         caps->max_control_flow_depth = 32;
+         caps->max_inputs = 16;
+         caps->max_outputs = 16;
+         caps->max_const_buffer0_size = 1024 * sizeof(float);
+         caps->max_const_buffers = 1;
+         caps->indirect_const_addr = true;
+         caps->max_temps = f->gl_max_temps;
+         caps->integers = true;
+         continue;
+      }
+      if (s != MESA_SHADER_VERTEX && s != MESA_SHADER_FRAGMENT)
+         continue;
 
       caps->max_instructions = caps->max_alu_instructions =
          caps->max_tex_instructions = 16384;
@@ -245,11 +273,12 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
          caps->max_inputs = MAX2(caps->max_inputs, 16);
       /* (sgx_bigvary's ES 3.0 counts: st's max_varyings_es) */
       /* fragment: one output a pass, so as many as color buffers (MRT a
-       * pass a buffer): GL 3.0's 8 */
+       * pass a buffer): GL 3.0's 8.  A host-tiled core draws buffer 0 only */
       caps->max_outputs = s == MESA_SHADER_VERTEX
                              ? f->vs_outputs
-                          : sgx_drv_debug & SGX_DEBUG_NO_MRT ? 1
-                                                             : 8;
+                          : (sgx_drv_debug & SGX_DEBUG_NO_MRT) || f->host_tiled
+                             ? 1
+                             : 8;
       if (s == MESA_SHADER_VERTEX && sgx_bigvary() && !f->host_tiled)
          caps->max_outputs = MAX2(caps->max_outputs, 17);
       /* Constants live in SA registers, sa9 (sa10 in a vertex program) to
@@ -383,6 +412,11 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       caps->max_texel_buffer_elements = SGX_TBO_MAX_TEXELS;
       caps->texture_buffer_offset_alignment = 16;
    }
+   /* GL 3.2's least (SGX_DEBUG=gs): every primitive pays its slots */
+   if (sgx_gs() && !f->host_tiled) {
+      caps->max_geometry_output_vertices = 256;
+      caps->max_geometry_total_output_components = 1024;
+   }
    /* ARB_color_buffer_float unless SGX_DEBUG=nocbf: the driver has no color
     * clamp of its own, so st clamps with fsat in the shader as GL's state
     * asks. Mesa leaves the extension out of core contexts */
@@ -398,8 +432,11 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
    caps->conditional_render = caps->conditional_render_inverted =
       caps->occlusion_query;
    /* a pass a color buffer (sgx_draw_vbo), so GL 3.0's 8 (a draw runs once
-    * for each buffer its shader writes); SGX_DEBUG=nomrt for one */
-   caps->max_render_targets = sgx_drv_debug & SGX_DEBUG_NO_MRT ? 1 : 8;
+    * for each buffer its shader writes); SGX_DEBUG=nomrt for one.  A
+    * host-tiled core (sgx_draw530_vbo) draws buffer 0 only: one, so
+    * gl_FragData has one element and gl_FragData[i] stores to it */
+   caps->max_render_targets =
+      (sgx_drv_debug & SGX_DEBUG_NO_MRT) || f->host_tiled ? 1 : 8;
    /* each target's pass has its own color epilogue (sgx_blend_rt): its own
     * blend and color mask, GL_EXT_draw_buffers2 and
     * GL_ARB_draw_buffers_blend (Portal and other Source games use
@@ -448,9 +485,10 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * well (SGX_DEBUG=notbo keeps 1.30), Mesa taking it only with GL 3.1;
     * 1.20 and 1.00 with SGX_DEBUG=noglsl130 */
    caps->glsl_feature_level = caps->glsl_feature_level_compatibility =
-      sgx_ubos() && sgx_tbo() ? 140
-      : sgx_glsl130()         ? 130
-                              : 120;
+      sgx_gs() && !f->host_tiled ? 150
+      : sgx_ubos() && sgx_tbo()  ? 140
+      : sgx_glsl130()            ? 130
+                                 : 120;
    caps->essl_feature_level = sgx_glsl130() ? 300 : 100;
    caps->max_viewports = 1;
    /* EXT_clip_control (ARB_clip_control): both clip depth ranges, [-1,1] and
