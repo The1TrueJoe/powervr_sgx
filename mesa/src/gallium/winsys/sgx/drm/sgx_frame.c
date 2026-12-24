@@ -2596,7 +2596,17 @@ sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
       vp.z_scale = st->vp_scale[2];
    }
    n += SGX_TA_STATE_VIEWPORT_length;
-   blk[n++] = 0; /* header 0x200 */
+   /* PROBE (not for merging): SGX_PROBE_UW=hex is a draw's header 0x200 word */
+   {
+      static int uw_set;
+      static uint32_t uw;
+      if (!uw_set) {
+         const char *e = getenv("SGX_PROBE_UW");
+         uw = e ? strtoul(e, NULL, 16) : 0;
+         uw_set = 1;
+      }
+      blk[n++] = uw; /* header 0x200 */
+   }
    sgx_pack(&blk[n++], TA_STATE_OUTSELECT, os)
    {
       os.out_dwords = vs->out_dwords;
