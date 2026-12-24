@@ -4102,9 +4102,10 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
       return; /* (GL's error) */
    if (!v->info.slots)
       return;
-   if (v->pass->n_attribs != 1 || v->pass->vertex_id_slot != 1 ||
-       v->pass->mem_dwords || v->copy->spill_slot)
-      GS_SKIP("a geometry pass with inputs or constants it can't take");
+   if (v->pass->n_attribs != 1 || v->pass->vertex_id_slot != 1)
+      GS_SKIP("a geometry pass with inputs past its vertex id");
+   if (v->copy->spill_slot)
+      GS_SKIP("geometry shader outputs past the varying sets");
 
    const unsigned verts = v->info.verts_in;
    const unsigned rec = (v->record_vec4s + v->vertex_id) * 4; /* dwords */
@@ -4179,7 +4180,12 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
          ctx->gs_words[1] = sva;
          ctx->gs_words[2] = p0;
          ctx->n_draw_ubos = 0;
-         fill_consts(ctx, MESA_SHADER_VERTEX, v->pass, vsc, 0, NULL);
+         struct sgxws_const_mem vs_mem = {0};
+
+         if (v->pass->mem_dwords)
+            mem_consts(ctx, MESA_SHADER_VERTEX, v->pass, vsc, 0, &vs_mem);
+         else
+            fill_consts(ctx, MESA_SHADER_VERTEX, v->pass, vsc, 0, NULL);
 
          struct sgxws_state st = {
             .vp_scale = {16, 16, 0.5f},
@@ -4196,6 +4202,7 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
             .state = &st,
             .fs_consts = fsc,
             .vs_consts = vsc,
+            .vs_mem = vs_mem,
             .ubos = ctx->draw_ubos,
             .n_ubos = ctx->n_draw_ubos,
          };
