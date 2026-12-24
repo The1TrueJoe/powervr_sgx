@@ -4102,8 +4102,8 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
       return; /* (GL's error) */
    if (!v->info.slots)
       return;
-   if (v->pass->n_attribs != 1 || v->pass->vertex_id_slot != 1)
-      GS_SKIP("a geometry pass with inputs past its vertex id");
+   if (!v->pass->vertex_id_slot || v->pass->n_attribs > PIPE_MAX_ATTRIBS)
+      GS_SKIP("a geometry pass without its vertex id");
    if (v->copy->spill_slot)
       GS_SKIP("geometry shader outputs past the varying sets");
 
@@ -4164,9 +4164,11 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
             }
          }
 
-         /* the pass: np points, its vertex id the primitive in the piece */
+         /* the pass: np points, its vertex id the primitive in the piece
+          * (any other input 0, 0, 0, 1) */
          struct fetch fv = {0};
-         uint32_t *vid = staging(ctx, (size_t)np * 4);
+         const unsigned na = v->pass->n_attribs;
+         uint32_t *vid = staging(ctx, (size_t)np * na * 4);
 
          if (!vid || !begin_frame(ctx, false)) {
             simple_mtx_unlock(&screen->lock);
@@ -4174,8 +4176,20 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
          }
          setup_vertex_id(&fv, v->pass->vertex_id_int);
          fv.dwords = 4;
-         for (unsigned p = 0; p < np; p++)
-            fetch_vertex(&fv, p, vid + 4 * p);
+         for (unsigned p = 0; p < np; p++) {
+            for (unsigned e = 0; e < na; e++) {
+               uint32_t *dst = vid + 4 * (p * na + e);
+
+               if (e + 1 == v->pass->vertex_id_slot) {
+                  fetch_vertex(&fv, p, dst);
+               } else {
+                  dst[0] = dst[1] = dst[2] = 0;
+                  dst[3] = fui(1.0f);
+               }
+            }
+         }
+         SGX_DBG(DRAW, "geometry pass x%u: %u inputs, vertex id %u\n", np, na,
+                 v->pass->vertex_id_slot - 1);
          ctx->gs_words[0] = rva;
          ctx->gs_words[1] = sva;
          ctx->gs_words[2] = p0;
