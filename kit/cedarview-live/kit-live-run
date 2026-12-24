@@ -20,7 +20,9 @@ umask 022
 R=/tmp/results M=/run/live/medium
 PROG=$M/kit-progress.txt
 T=/usr/local/lib/kit
-FW=/lib/firmware/powervr_sgx/sgx545_ukernel.bin
+# the .usse name; a firmware package older than it has only the deprecated one
+FW=/lib/firmware/powervr_sgx/sgx545.usse
+[ -e "$FW" ] || FW=/lib/firmware/powervr_sgx/sgx545_ukernel.bin
 CMD=${KIT_CMDLINE:-$(cat /proc/cmdline)}
 has() { [[ " $CMD " == *" $1 "* ]]; }
 mkdir -p "$R/screenshots"
@@ -188,12 +190,12 @@ s_blit() {
 	# the decisive pair: plain on the default image, plain on variant B; -T (broken on
 	# every SGX545 so far) runs last as an extra, so a hang there cannot hide variant B
 	try_blit plain
-	if ! lost && [ -f "$T/sgx545_ukernel-xferbank.bin" ]; then
-		cp "$FW" /tmp/sgx545_ukernel-default.bin
-		reload "$T/sgx545_ukernel-xferbank.bin"
+	if ! lost && [ -f "$T/sgx545-xferbank.usse" ]; then
+		cp "$FW" /tmp/sgx545-default.usse
+		reload "$T/sgx545-xferbank.usse"
 		try_blit "transfer bank (microkernel variant B)"
 		lost || try_blit "extra, not decisive: variant B with a texture-heap source (-T)" -T
-		reload /tmp/sgx545_ukernel-default.bin
+		reload /tmp/sgx545-default.usse
 	fi
 	lost || try_blit "extra, not decisive: texture-heap source (-T)" -T
 	# a second client at the same addresses after a first one exits; only in test builds

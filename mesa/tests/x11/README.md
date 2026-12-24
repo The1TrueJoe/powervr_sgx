@@ -29,7 +29,7 @@ gl4es and no shims in the clients. Logs: `docs/log/entries/2026-11-04-0250-*` an
 2. **Boot**: hold `~/Documents/GitHub/sgx545-work/locks/ce5310.lock`. RAM-boot a dev `powervr-sgx-ce5310-v1`
    artifact with the one-shot `drm/ci/ea-ramboot/S00aramboot`. Load its modules, and load
    `powervr_sgx` with `firmware=powervr_sgx/sgx545-ukernel-1.7.862890.bin` unless the run
-   is meant to use the open microkernel: the driver prefers `sgx545_ukernel.bin`
+   is meant to use the open microkernel: the driver prefers `sgx545.usse`
    whenever it's present.
 3. **Copy the root** to the box with `gunzip -c | tar -xof -` into `/opt/x64root`. Busybox
    tar has no `-z`, and `-o` keeps root ownership. Never remove `/opt/x64root` while

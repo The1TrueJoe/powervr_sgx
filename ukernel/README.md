@@ -80,14 +80,16 @@ insertion order, which the manifest relies on, is guaranteed from 3.7):
 
 or just the assemble step:
 
-    python3 ukernel/build.py [OUT.bin] [MANIFEST.json]
+    python3 ukernel/build.py [core] [OUT.img] [MANIFEST.json]
 
 The build is **reproducible**: `sgx-asm` and the label resolution write no timestamps,
-host paths or randomness, so the same source produces byte-identical `.bin` and
+host paths or randomness, so the same source produces byte-identical `.img` and
 `.json` on any machine and any supported Python. `UK_BUILD_ID` sets the manifest
 `build_id` (default `dev`); set it to the commit for a release. The outputs
-(`<core>_ukernel.bin`, its `.bin.pat`, and the `.json` manifest) are
-generated, not committed.
+(the image `<core>.img`, its `.img.pat`, the `.json` manifest, and
+`<core>.usse`, the file the driver loads, [docs/USSE-FORMAT.md](../docs/USSE-FORMAT.md))
+are generated, not committed. Install `<core>.usse` as
+`/lib/firmware/powervr_sgx/<core>.usse`; the raw `.img` is not loadable.
 
 ## Per-core images
 
@@ -102,20 +104,13 @@ core.
 
 ## Feature bits
 
-The manifest's `features` word (and the image header a packaging tool writes
-from it) declares the capabilities the loader must assume. Bits:
-
-| bit | name | meaning |
-|---|---|---|
-| 0 (0x1) | `CLEANUP_V2` | the DDK's two-phase resource cleanup. **This image does NOT set it** — this microkernel uses a simpler defer-and-hold cleanup, so the loader must not expect the v2 protocol. |
-| 1 (0x2) | `SECURE` | the background-object PDS block is written by the host (CPU) at submit, not by the microkernel's event-driven module, so the loader can isolate each client address space from the firmware's own heaps instead of mapping them into every context. Set by default. |
-| 4 (0x10) | `VIS_RESULTS` | (SGX545) at each render's completion the microkernel adds the ISP's eight visibility counters to the result block the render details name, so occlusion queries count in hardware. Set by default; the SGX545's `UK_FEATURES` default is 0x12. |
-
-A loader keys its behavior on these bits, not on the build id, so an image can
-state exactly which protocol it implements. The upstream DRM driver loads only
-images that declare `SECURE` (bit 1) unless a compat config is set, so a
-feature-0 image is a dev/test-only build; the default build sets `SECURE` so it
-is the upstream-loadable one.
+The manifest's `features` word, which the `.usse` header carries, declares the
+capabilities the loader must assume. Each core's default is its `FEATURES`
+(`cores/<core>.py`): 0x12 (`SECURE | VIS_RESULTS`) for the SGX545, 0x28
+(`SINGLE_CONTEXT | SGX530_ZLS`) for the SGX530; `UK_FEATURES` overrides it.
+Every bit, and the rules a loader applies to them, are in
+[docs/USSE-FORMAT.md](../docs/USSE-FORMAT.md#feature-bits). A loader keys its
+behavior on these bits, not on the build id.
 
 ## Manifest fields
 
@@ -126,6 +121,7 @@ is the upstream-loadable one.
 | `core` | the SGX core this image targets (see Per-core images) |
 | `version` | microkernel interface version, `major.minor` |
 | `features` | the feature-bit word (see Feature bits) |
+| `usse` | the instruction set, the `.usse` header's `isa`: 1 USSE1, 2 USSE2 (`USSE` in `cores/<core>.py`) |
 | `build_id` | a free-form build identifier (`UK_BUILD_ID`, default `dev`) |
 | `bytes`, `instructions` | image size and instruction count |
 | `entries` | byte offset of each entry/label the loader points its PDS programs and host-kick table at |

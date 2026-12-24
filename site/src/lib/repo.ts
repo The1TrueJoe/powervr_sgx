@@ -91,6 +91,38 @@ export function gpuTable(): GpuRow[] {
 	});
 }
 
+export interface CoreRow {
+	core: string;
+	platforms: string;
+	tier: string;
+	level: Level;
+	note: string;
+}
+
+const TIER_LEVEL: Record<string, Level> = { supported: 4, experimental: 3, 'bring-up': 2, wanted: 1 };
+
+/** docs/data/cores.json, the one list of cores, chips and families (docs/CORES.md). */
+export function coresData(): any {
+	return JSON.parse(read('docs/data/cores.json'));
+}
+
+/** Every core with its tier, from docs/data/cores.json. */
+export function coresTable(): CoreRow[] {
+	const d = coresData();
+	return d.cores.map((c: any) => ({
+		core: c.name,
+		platforms:
+			c.platforms ??
+			d.chips
+				.filter((ch: any) => ch.core === c.id)
+				.map((ch: any) => ch.name)
+				.join(', '),
+		tier: c.tier,
+		level: TIER_LEVEL[c.tier] ?? 1,
+		note: c.mesa ?? '',
+	}));
+}
+
 /** README.md's "Games" table. */
 export function gamesTable(): { game: string; result: string }[] {
 	const [, ...rows] = tableUnder('README.md', 'Games');

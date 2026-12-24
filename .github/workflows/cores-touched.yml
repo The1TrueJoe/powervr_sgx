@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Joseph Telaak
+#
+# Which cores a pull request touches (tools/ci/cores_touched.py, from
+# .github/labeler.yml's per-core paths), so a workflow runs the jobs of those
+# cores and of shared code, and skips the rest:
+#
+#   jobs:
+#     cores:
+#       uses: ./.github/workflows/cores-touched.yml
+#     build:
+#       needs: cores
+#       if: needs.cores.outputs.x86 == 'true'
+#
+# Anything but a pull request (a push, a dispatch, a release calling the
+# workflow) runs everything: every output is true.
+name: cores-touched
+
+on:
+  workflow_call:
+    outputs:
+      x86:
+        description: the x86 builds run (sgx545, sgx535 or shared code touched)
+        value: ${{ jobs.cores.outputs.x86 }}
+      arm:
+        description: the ARM builds run (sgx530, sgx544 or shared code touched)
+        value: ${{ jobs.cores.outputs.arm }}
+      shared:
+        description: code every core runs was touched
+        value: ${{ jobs.cores.outputs.shared }}
+
+permissions:
+  contents: read
+
+jobs:
+  cores:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      x86: ${{ steps.c.outputs.x86 }}
+      arm: ${{ steps.c.outputs.arm }}
+      shared: ${{ steps.c.outputs.shared }}
+    steps:
+      # a pull request's checkout is its merge commit: its first parent is the
+      # base, so the diff between them is the pull request's change
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            tools/ci
+            .github/labeler.yml
+      - id: c
+        run: |
+          set -eu
+          python3 tools/ci/cores_touched.py --selftest
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            printf 'x86=true\narm=true\nshared=true\n' | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --name-only --no-renames HEAD^1 HEAD > files.txt
+          cat files.txt
+          python3 tools/ci/cores_touched.py < files.txt | tee -a "$GITHUB_OUTPUT"

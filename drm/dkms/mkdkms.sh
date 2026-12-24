@@ -11,6 +11,9 @@
 # (they are symlinks in a checkout), the uAPI header under include/, and
 # gma500's include/drm/gma500_sgx.h, which drm/gma500/0001 adds to a kernel.
 #
+# On ARM (with CONFIG_OF) it also builds the device tree binding,
+# DRM_POWERVR_SGX_OF.
+#
 # --cedarview builds the binding to gma500's auxiliary device: the kernel
 # needs gma500 with drm/gma500/0001 (and 0002 for PRIME), built in or as a
 # module of its own. The Kconfig symbol goes in as a make variable (for the
@@ -37,5 +40,15 @@ awk '/^\+\+\+ b\/include\/drm\/gma500_sgx.h$/ { on = 1; next }
      on && /^\+/ { print substr($0, 2) }' \
 	"$HERE"/../gma500/0001-*.patch > "$DST/include/drm/gma500_sgx.h"
 [ -s "$DST/include/drm/gma500_sgx.h" ]
+# On ARM, the device tree binding: the reason to build there (an experimental
+# core still waits for its module option). It must precede the object lists.
+awk '{ print } /^ifneq \(\$\(KERNELRELEASE\),\)$/ && !done {
+	print "ifeq ($(SRCARCH)$(CONFIG_OF),army)"
+	print "CONFIG_DRM_POWERVR_SGX_OF := y"
+	print "ccflags-y += -DCONFIG_DRM_POWERVR_SGX_OF=1"
+	print "endif"
+	done = 1 }' "$DST/Makefile" > "$DST/Makefile.new"
+mv "$DST/Makefile.new" "$DST/Makefile"
+grep -q 'CONFIG_DRM_POWERVR_SGX_OF := y' "$DST/Makefile"
 sed "s/@VERSION@/$VER/; s/@OPTIONS@/$OPTIONS/" "$HERE/dkms.conf" > "$DST/dkms.conf"
 echo "$DST"
