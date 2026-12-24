@@ -77,15 +77,16 @@ import_plane(const struct pipe_resource *templ)
    }
 }
 
-/* A resource's CPU copy: 64-byte aligned and zeroed, so a device copy made
- * from it never carries bytes nobody set (a level or a depth buffer the CPU
- * never wrote). calloc takes fresh zero pages for a large one, so the zeroing
- * costs nothing over the first write. The block calloc returned sits in the
- * word before. */
+/* A resource's CPU copy, 64-byte aligned; zeroed for a depth or stencil
+ * format, whose copy the CPU never writes and zls_write copies whole, so no
+ * bytes nobody set reach the ZLS buffer. Others stay unzeroed: a texture
+ * made each frame would pay a memset (sgx_perfmicro upload-new, 8%). The
+ * block malloc returned sits in the word before. */
 static void *
-cpu_copy_alloc(size_t size)
+cpu_copy_alloc(size_t size, bool zero)
 {
-   uint8_t *raw = calloc(1, size + 64 + sizeof(void *));
+   size_t n = size + 64 + sizeof(void *);
+   uint8_t *raw = zero ? calloc(1, n) : malloc(n);
    uint8_t *p;
 
    if (!raw)
@@ -212,7 +213,7 @@ sgx_resource_create(struct pipe_screen *pscreen,
 
       res->uid = p_atomic_inc_return(&next_uid);
       res->stride = templ->width0;
-      res->data = cpu_copy_alloc(MAX2(templ->width0, 1));
+      res->data = cpu_copy_alloc(MAX2(templ->width0, 1), false);
       if (!res->data)
          goto fail;
       return prsc;
@@ -265,7 +266,8 @@ sgx_resource_create(struct pipe_screen *pscreen,
    for (unsigned l = 0;
         l <= templ->last_level && l < ARRAY_SIZE(res->level_offset); l++)
       res->level_offset[l] = level_offset(prsc, res->stride, l);
-   res->data = cpu_copy_alloc(MAX2(texture_size(prsc, res->stride), 1));
+   res->data = cpu_copy_alloc(MAX2(texture_size(prsc, res->stride), 1),
+                              util_format_is_depth_or_stencil(templ->format));
    if (!res->data)
       goto fail;
    /* (a depth buffer that isn't sampled has none: the ISP keeps depth) */
