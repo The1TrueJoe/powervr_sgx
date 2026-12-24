@@ -9,7 +9,7 @@
  * triangle in window coordinates to the winsys (sgxws_ht_tri), which bins it
  * into the tiles' streams: a draw of unclipped triangles as a vertex buffer
  * and indices (ht_render), the rest through its pipeline's last stage
- * (ht_stage); a point or a line is one quad or two (ht_point, ht_line).  The fragment shader's colour is
+ * (ht_stage); a point or a line is one quad or two (ht_point, ht_line).  The fragment shader's color is
  * a constant, a uniform, or a varying the triangle's vertices carry (Gouraud,
  * or the provoking vertex's when flat), or a 2D texture's sample at a
  * varying's x and y; or a compiled program's (ht_finish_fs), its varyings
@@ -39,10 +39,10 @@ struct ht_stage {
    struct sgx_context *ctx;
    float rgba[4];
    int pos;  /* the position output */
-   int col;  /* the colour's output (a varying colour), else -1 */
+   int col;  /* the color's output (a varying color), else -1 */
    int flat; /* flat: the provoking vertex, else -1 */
    bool textured; /* col is the texture coordinates' output */
-   int tcol;      /* textured: the colour's output it's multiplied by, else -1 */
+   int tcol;      /* textured: the color's output it's multiplied by, else -1 */
    struct sgxws_ht_tex tex;
    /* a compiled program, else NULL; each of its varying sets' output */
    const struct sgx_pipe_shader *prog;
@@ -62,6 +62,7 @@ struct ht_stage {
    int psize;  /* gl_PointSize's output, else -1 */
    bool front; /* the front's ISP words are [1] (ht_quad) */
    bool pntc;  /* the program's set 0 is gl_PointCoord (ht_point) */
+   int fc_set; /* the program's set that is gl_FragCoord (ht_emit), else -1 */
    /* gl_FrontFacing's SA word, st->sa[face_sa], per triangle (ht_emit),
     * else -1; a quad's (a point's, a line's) always front */
    int face_sa;
@@ -77,7 +78,7 @@ ht_stage(struct draw_stage *s)
 }
 
 /* x, y, z and 1/w, then the attributes: a compiled program's sets, a
- * texture's coordinates and colour, or a colour */
+ * texture's coordinates and color, or a color */
 #define HT_ATTRS (2 * SGXWS_HT_MAX_SETS)
 struct ht_vtx {
    float v[4 + HT_ATTRS];
@@ -110,9 +111,9 @@ ht_prog_tri(struct ht_stage *st, const struct sgxws_ht_vert *const v[3])
    st->err = sgxws_ht_tri_prog(st->ctx->hw, v, &st->prog_hw, st->sa, st->n_sa);
 }
 
-/* a colour's triangle; wide: a vertex's colour leaves [0, 1] */
+/* a color's triangle; wide: a vertex's color leaves [0, 1] */
 static void
-ht_colour_tri(struct ht_stage *st, const struct sgxws_ht_vert *const v[3], bool wide)
+ht_color_tri(struct ht_stage *st, const struct sgxws_ht_vert *const v[3], bool wide)
 {
    if (wide && st->wide)
       st->err = sgxws_ht_tri_prog(st->ctx->hw, v, st->wide, NULL, 0);
@@ -127,6 +128,7 @@ ht_emit(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
    const struct ht_vtx *t[3] = {a, b, c};
    struct sgxws_ht_vert hv[3];
    const struct sgxws_ht_vert *v[3] = {&hv[0], &hv[1], &hv[2]};
+   float fc[3][HT_ATTRS];
    bool wide = false;
 
    if (st->err)
@@ -135,7 +137,12 @@ ht_emit(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
       const float *p = t[i]->v;
 
       if (st->prog) {
-         sgxws_ht_vert(&hv[i], p, p + 4, NULL);
+         /* gl_FragCoord: each corner's own x, y, z and 1/w, after any cut */
+         if (st->fc_set >= 0) {
+            memcpy(fc[i], p + 4, sizeof(fc[i]));
+            memcpy(fc[i] + 4 * st->fc_set, p, 4 * sizeof(float));
+         }
+         sgxws_ht_vert(&hv[i], p, st->fc_set >= 0 ? fc[i] : p + 4, NULL);
       } else if (st->textured) {
          sgxws_ht_vert(&hv[i], p, p + 4, st->tcol >= 0 ? p + 6 : NULL);
       } else {
@@ -148,7 +155,7 @@ ht_emit(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
    else if (st->textured)
       st->err = sgxws_ht_tri_tex(st->ctx->hw, v, &st->tex, st->tcol >= 0);
    else
-      ht_colour_tri(st, v, wide);
+      ht_color_tri(st, v, wide);
 }
 
 /* The scissor (this core's ISP has none). The tiles inside it take the
@@ -459,7 +466,7 @@ ht_line(struct draw_stage *s, struct prim_header *h)
 }
 
 /* The vertex buffer path (vbuf_render): a draw whose triangles need none of
- * the pipeline's stages (unclipped, filled, no offset or two-sided colour)
+ * the pipeline's stages (unclipped, filled, no offset or two-sided color)
  * comes as shaded vertices, ht_vtx's layout (ht_vinfo), and the triangles'
  * indices.  Each vertex's words are made once (sgxws_ht_vert) for all its
  * triangles, which go to the winsys as ht_tri's would, culled as the cull
@@ -475,7 +482,7 @@ struct ht_render {
    bool front_ccw;
    float *verts;   /* stride floats each, at most an ht_vtx */
    struct sgxws_ht_vert *hv;
-   bool *wide;     /* a colour leaving [0, 1] (ht_colour_tri) */
+   bool *wide;     /* a color leaving [0, 1] (ht_color_tri) */
    unsigned stride, n, max;
 };
 
@@ -573,9 +580,13 @@ ht_vb_unmap_vertices(struct vbuf_render *vr, uint16_t min, uint16_t max)
    const struct ht_stage *st = r->st;
 
    for (unsigned i = min; i <= max && i < r->n; i++) {
-      const float *p = r->verts + i * r->stride;
+      float *p = r->verts + i * r->stride;
 
       if (st->prog) {
+         /* gl_FragCoord's set (no output: draw left it zero) is the corner's
+          * own x, y, z and 1/w */
+         if (st->fc_set >= 0)
+            memcpy(p + 4 + 4 * st->fc_set, p, 4 * sizeof(float));
          sgxws_ht_vert(&r->hv[i], p, p + 4, NULL);
       } else if (st->textured) {
          sgxws_ht_vert(&r->hv[i], p, p + 4, st->tcol >= 0 ? p + 6 : NULL);
@@ -621,16 +632,16 @@ ht_vb_tri(struct ht_render *r, unsigned i0, unsigned i1, unsigned i2)
    } else if (st->textured) {
       st->err = sgxws_ht_tri_tex(st->ctx->hw, v, &st->tex, st->tcol >= 0);
    } else if (st->flat >= 0) {
-      /* the provoking vertex's colour */
+      /* the provoking vertex's color */
       const struct sgxws_ht_vert *pv = v[st->flat];
       struct sgxws_ht_vert f[3] = {*v[0], *v[1], *v[2]};
       const struct sgxws_ht_vert *fv[3] = {&f[0], &f[1], &f[2]};
 
       for (int i = 0; i < 3; i++)
          f[i].attr = pv->attr, f[i].argb = pv->argb;
-      ht_colour_tri(st, fv, r->wide[ix[st->flat]]);
+      ht_color_tri(st, fv, r->wide[ix[st->flat]]);
    } else {
-      ht_colour_tri(st, v, r->wide[i0] || r->wide[i1] || r->wide[i2]);
+      ht_color_tri(st, v, r->wide[i0] || r->wide[i1] || r->wide[i2]);
    }
 }
 
@@ -917,7 +928,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
        * apart, a single level's sampler steps from one face to the next as
        * if each were level 0 alone, so it reads the level-0 copy */
       if (cube && sgx_tex_uses_cube0(view, sampler)) {
-         if (!sgx_resource_cube0(ctx, res))
+         if (!sgx_resource_cube0(ctx, res, 0))
             return false;
          t->va = res->cube0.va;
       }
@@ -1024,12 +1035,12 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    st->visible = st->scissored && !ht_writes_zs(ctx);
 
    /* the ISP words (STATE.md "ISPA", "ISPB"): the depth compare and write,
-    * the colour mask; a blend's pass is translucent (o0 starts as the
-    * tile's colour).  A blend or a partial mask is the program's epilogue,
+    * the color mask; a blend's pass is translucent (o0 starts as the
+    * tile's color).  A blend or a partial mask is the program's epilogue,
     * so such a draw takes the compiled program, a fixed kind's too */
    struct sgxws_state hs;
    struct sgxws_blend epi = {0};
-   bool epilogue = sgx_cbuf(ctx)->texture && sgx_draw_colour_epilogue(ctx, &epi);
+   bool epilogue = sgx_cbuf(ctx)->texture && sgx_draw_color_epilogue(ctx, &epi);
    struct sgxws_ht_isp isp[2];
 
    sgx_draw_build_state(ctx, &hs);
@@ -1054,7 +1065,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    if (epilogue && hs.color_mask) {
       if (!fs->ht_compiled) {
          if (!ctx->warned_shader) {
-            fprintf(stderr, "sgx: a blend or colour mask needs a program this core can't "
+            fprintf(stderr, "sgx: a blend or color mask needs a program this core can't "
                             "run yet\n");
             ctx->warned_shader = true;
          }
@@ -1112,7 +1123,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    default:
       if (!ctx->warned_shader) {
          fprintf(stderr, "sgx: only a constant, uniform or varying fragment "
-                         "colour is drawn on this core yet\n");
+                         "color is drawn on this core yet\n");
          ctx->warned_shader = true;
       }
       return;
@@ -1223,13 +1234,18 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       st->prog = kind == SGX_SHADER_COMPILED ? fs : NULL;
       st->pntc = st->prog && fs->ht_slot[0] == SGX_HT_SLOT_PNTC &&
                  ctx->rasterizer->base.point_quad_rasterization;
+      st->fc_set = -1;
+      for (unsigned s = 0; st->prog && s < fs->ht_prog.n_sets / 2; s++)
+         if (fs->ht_slot[s] == SGX_HT_SLOT_FRAGCOORD)
+            st->fc_set = s;
       sgxws_ht_state(ctx->hw, isp);
       /* its constants in memory, the block's address in its base words */
       sgxws_ht_const_mem(ctx->hw,
                          kind == SGX_SHADER_COMPILED && st->mem.dwords ? &st->mem : NULL,
                          st->prog_hw.sa_base);
       for (unsigned s = 0; st->prog && s < fs->ht_prog.n_sets / 2; s++)
-         st->set_out[s] = fs->ht_slot[s] == 0xff || fs->ht_slot[s] == SGX_HT_SLOT_PNTC
+         st->set_out[s] = fs->ht_slot[s] == 0xff || fs->ht_slot[s] == SGX_HT_SLOT_PNTC ||
+                                fs->ht_slot[s] == SGX_HT_SLOT_FRAGCOORD
                              ? -1
                              : find_output(draw, VARYING_SLOT_VAR0 + fs->ht_slot[s]);
       if (st->textured)
@@ -1239,15 +1255,15 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       for (unsigned k = 0; st->prog && k < fs->n_deps; k++)
          ht_use_texture(ctx, fs->dep_sampler[k]);
       if (kind == SGX_SHADER_FS_VARYING || st->textured) {
-         bool colour = fs->varying_loc == VARYING_SLOT_COL0 ||
+         bool color = fs->varying_loc == VARYING_SLOT_COL0 ||
                        fs->varying_loc == VARYING_SLOT_COL1;
 
          st->col = find_output(draw, fs->varying_loc);
-         /* (a colour the texel is multiplied by that isn't written: white) */
-         st->tcol = st->textured && fs->tex_colour_loc >= 0
-                       ? find_output(draw, fs->tex_colour_loc)
+         /* (a color the texel is multiplied by that isn't written: white) */
+         st->tcol = st->textured && fs->tex_color_loc >= 0
+                       ? find_output(draw, fs->tex_color_loc)
                        : -1;
-         if (fs->varying_flat || (colour && ctx->rasterizer->base.flatshade))
+         if (fs->varying_flat || (color && ctx->rasterizer->base.flatshade))
             st->flat = ctx->rasterizer->base.flatshade_first ? 0 : 2;
          if (st->col < 0) { /* not written: undefined; black */
             static const float black[4] = {0, 0, 0, 1};

@@ -13,7 +13,7 @@
  *           texelFetch into an RGBA8 framebuffer as bytes (an R32 value's
  *           four bytes; an 8-bit channel's byte): every texel against what
  *           was uploaded, the missing channels as (0, 0, 1)
- *   render  a 16x16 integer colour buffer (RGBA8UI, RG8UI, R8UI, R32UI,
+ *   render  a 16x16 integer color buffer (RGBA8UI, RG8UI, R8UI, R32UI,
  *           RG32UI, RGBA32UI: the last two a pass a channel)
  *           cleared with glClearColorIuiEXT, then a draw over its left half
  *           writing values made from the pixel's position; read back with
@@ -192,7 +192,7 @@ sample_case(const struct sfmt *f)
          uint32_t v = pattern(i, c);
          memcpy(data + (i * f->comps + c) * f->bytes, &v, f->bytes);
       }
-   /* the texel's bytes into the colour: an R32 value's four, else each
+   /* the texel's bytes into the color: an R32 value's four, else each
     * channel's low byte */
    if (f->bytes == 4)
       snprintf(fs, sizeof(fs),

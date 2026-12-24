@@ -1,5 +1,5 @@
 """hwt.py suite: pck.u8.u8 byte picks, which the compiler uses to write a texel to
-the colour register in BGRA order (ISA.md "Pack/unpack": an 8-bit source's lane
+the color register in BGRA order (ISA.md "Pack/unpack": an 8-bit source's lane
 picks a byte; the first source fills the lowest dmask lane, the second the next).
 r0 = 0x44332211: byte n is 0x11 * (n + 1), so every result byte names its source."""
 from hwt_lib import load, out

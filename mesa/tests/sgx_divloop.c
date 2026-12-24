@@ -19,7 +19,7 @@
  *
  * `sgx_divloop d` prints dFdx and dFdy of a value distinct at each pixel of
  * a 2x2 quad instead, to show which pixels a derivative reads.
- * `sgx_divloop g` with SGX_COMPILER_DEBUG=g17colour prints each pixel's g17
+ * `sgx_divloop g` with SGX_COMPILER_DEBUG=g17color prints each pixel's g17
  * (the instance slots the loops above share their flags through);
  * `sgx_divloop x [1 [count]]` captures each vertex's through transform
  * feedback (with 1, the slot check, on count vertices).
@@ -159,10 +159,13 @@ deriv(void)
 static GLuint shader(GLenum type, const char *src);
 static GLuint program(const char *v, const char *fs);
 
-/* sgx_divloop b [frames]: loops with a uniform count, which take no vote:
+/* sgx_divloop b [frames [w]]: loops with a uniform count, which take no vote:
  * per frame 4096 points whose vertex shader loops n = 64 times, then the
  * surface with a fragment loop of n = 16; glFinish each frame. Prints the
- * median frame time */
+ * median frame time.  With w, the fragment loop is a while whose count the
+ * compiler can't prove uniform (n plus x & zero, zero = 0): every pixel runs
+ * 16, but it takes the vote where fragment votes are on (fsanyloops), so
+ * the two times show the vote's cost */
 static const char *vs_bench = "#version 300 es\n"
                               "uniform int n;\n"
                               "out float v;\n"
@@ -186,6 +189,17 @@ static const char *fs_bench = "#version 300 es\n"
                               "      a = a * 0.5 + gl_FragCoord.x;\n"
                               "   o = vec4(fract(a), 0.0, 0.0, 1.0);\n"
                               "}\n";
+static const char *fs_benchw =
+   "#version 300 es\n"
+   "precision highp float;\n"
+   "uniform int n, zero;\n"
+   "out vec4 o;\n"
+   "void main() {\n"
+   "   float a = 0.0;\n"
+   "   int m = n + (int(gl_FragCoord.x) & zero), i = 0;\n"
+   "   while (i < m) { a = a * 0.5 + gl_FragCoord.x; i++; }\n"
+   "   o = vec4(fract(a), 0.0, 0.0, 1.0);\n"
+   "}\n";
 static const char *fs_benchpt = "#version 300 es\n"
                                 "precision mediump float;\n"
                                 "in float v;\n"
@@ -200,9 +214,10 @@ cmp_double(const void *a, const void *b)
 }
 
 static void
-bench(int frames)
+bench(int frames, int w)
 {
-   GLuint pv = program(vs_bench, fs_benchpt), pf = program(vs, fs_bench);
+   GLuint pv = program(vs_bench, fs_benchpt),
+          pf = program(vs, w ? fs_benchw : fs_bench);
    double *t = calloc(frames, sizeof(*t));
    unsigned char px[4];
 
@@ -210,6 +225,8 @@ bench(int frames)
    glUniform1i(glGetUniformLocation(pv, "n"), 64);
    glUseProgram(pf);
    glUniform1i(glGetUniformLocation(pf, "n"), 16);
+   if (w)
+      glUniform1i(glGetUniformLocation(pf, "zero"), 0);
    for (int f = -20; f < frames; f++) {
       struct timespec a, b;
       clock_gettime(CLOCK_MONOTONIC, &a);
@@ -264,7 +281,7 @@ groups(const char *what, const uint32_t *w, int n)
              b, one[b], n / 4, four[b]);
 }
 
-/* run with SGX_COMPILER_DEBUG=g17colour and transform feedback: each
+/* run with SGX_COMPILER_DEBUG=g17color and transform feedback: each
  * vertex's captured output is its g17 (or SGX_COMPILER_GREG's); groups are
  * vertex indices 4k..4k+3 */
 static const char *vs_x = "#version 300 es\n"
@@ -281,7 +298,7 @@ static const char *fs_x = "#version 300 es\n"
                           "out vec4 o;\n"
                           "void main() { o = vec4(float(v)); }\n";
 
-/* SGX_COMPILER_GREG=slot: each pixel's colour should be pixel (x ^ 1, y)'s
+/* SGX_COMPILER_GREG=slot: each pixel's color should be pixel (x ^ 1, y)'s
  * (R x, G y, B pat) */
 static const char *fs_slot = "#version 300 es\n"
                              "precision highp float;\n"
@@ -398,7 +415,7 @@ vtx(int pat, int count)
    groups("vertex", w, N);
 }
 
-/* run with SGX_COMPILER_DEBUG=g17colour: each pixel's colour word is its
+/* run with SGX_COMPILER_DEBUG=g17color: each pixel's color word is its
  * instance's g17 (BGRA8: B the low byte). Prints the words of an 8x4 block,
  * the bits seen, and whether each 2x2 quad's four share g17 >> 2 with
  * distinct low bits */
@@ -617,7 +634,7 @@ main(int argc, char **argv)
    glDisable(GL_BLEND);
 
    if (argc > 1 && argv[1][0] == 'b') {
-      bench(argc > 2 ? atoi(argv[2]) : 3000);
+      bench(argc > 2 ? atoi(argv[2]) : 3000, argc > 3);
       return 0;
    }
    if (argc > 1 && argv[1][0] == 'x') {

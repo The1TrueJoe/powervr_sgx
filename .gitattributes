@@ -2,3 +2,6 @@
 
 # Kernel patch context retains leading spaces before tabs.
 drm/gma500/*.patch -whitespace
+
+# USSE assembly sources
+*.usasm linguist-language=Assembly linguist-detectable

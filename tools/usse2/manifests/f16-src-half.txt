@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# F16 (class 0x02) source half by the shader's lane choice, the constant read
+# as u.x (low half) against u.a (high half): t_r_mul_ux, t_r_mul_uz,
+# t_r_mul_uw. The three words differ only in that half and their operand
+# banks, so the run pins field positions, not that a separate per-source bit
+# exists. Run with the lab folder as OUTDIR.
+s0=0 out/e/t_r_mul_ux.txt 0
+s0=1 out/e/t_r_mul_uz.txt 0
+s0=2 out/e/t_r_mul_uw.txt 0

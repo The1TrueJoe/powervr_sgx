@@ -32,7 +32,7 @@ int main(void)
 	globals4es.vertexfog = 1;
 	fpe_state_t st;
 
-	/* terrain: atlas (unit 0) x vertex colour x lightmap (unit 1, texture matrix), alpha > 0.1, linear vertex fog */
+	/* terrain: atlas (unit 0) x vertex color x lightmap (unit 1, texture matrix), alpha > 0.1, linear vertex fog */
 	memset(&st, 0, sizeof st);
 	st.texture[0].textype = FPE_TEX_2D;
 	st.texture[1].textype = FPE_TEX_2D; st.texture[1].texmat = 1;
@@ -40,20 +40,20 @@ int main(void)
 	st.fog = 1; st.fogmode = FPE_FOG_LINEAR; st.fogvertex = 1;
 	emit("mc_terrain", &st);
 
-	/* items / entities without the lightmap: texture x colour, alpha test, fog */
+	/* items / entities without the lightmap: texture x color, alpha test, fog */
 	memset(&st, 0, sizeof st);
 	st.texture[0].textype = FPE_TEX_2D;
 	st.alphatest = 1; st.alphafunc = FPE_GREATER;
 	st.fog = 1; st.fogmode = FPE_FOG_LINEAR; st.fogvertex = 1;
 	emit("mc_texfog", &st);
 
-	/* GUI / text: texture x colour, alpha test, no fog */
+	/* GUI / text: texture x color, alpha test, no fog */
 	memset(&st, 0, sizeof st);
 	st.texture[0].textype = FPE_TEX_2D;
 	st.alphatest = 1; st.alphafunc = FPE_GREATER;
 	emit("mc_gui", &st);
 
-	/* sky / untextured: colour with fog */
+	/* sky / untextured: color with fog */
 	memset(&st, 0, sizeof st);
 	st.fog = 1; st.fogmode = FPE_FOG_LINEAR; st.fogvertex = 1;
 	emit("mc_sky", &st);

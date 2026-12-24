@@ -64,8 +64,8 @@ the triangle was rasterized.
 ## Open
 
 - **Two or three stray pixels** in the tile hold a word like 0x0e93d500, instead of the shaded
-  colour. They mostly stay at the same places from run to run, and don't come from the
+  color. They mostly stay at the same places from run to run, and don't come from the
   counting programs or `PDSTASK`.
 - **More than one tile**, and the event stall after the first end-of-tile.
-- **Vertices and TSP data from a real draw:** iterated colour or texture coordinates in place of
+- **Vertices and TSP data from a real draw:** iterated color or texture coordinates in place of
   a constant per object.

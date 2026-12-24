@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# Reading the fma's source field back: label src = n + 2, the temporary the fma
+# reads its unchanged addend from, for fmas whose addend is a2/a3. A run here
+# is a self-check of the field l19-27, not a destination measurement.
+# usse2/lab/fmad4/o5
+src=2 H0.txt 3
+src=2 H3.txt 3
+src=3 H2.txt 3
+src=4 H1.txt 3
+# usse2/lab/fmad4/o2
+src=2 D0.txt 3
+src=3 D1.txt 3
+src=4 D2.txt 3

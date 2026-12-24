@@ -6,6 +6,8 @@
 | `sgxsim.py` | the kernel-data layout the emulator runs use and a model of the registers the microkernel polls |
 | `fromtrace.py` | device memory, HW render contexts and kick parameters from a pvrtrace log (DDK capture or `tools/gen` `frame-fake -t`) |
 | `pds.py` | a PDS program interpreter: runs an event/entry PDS program (DOUTD DMA into the secondary attributes, DOUTA into a primary-attribute register, DOUTU launch) against device memory and starts the USSE task, so the whole event-program -> microkernel path runs offline |
+| `usse-info.py` | prints a `.usse` firmware file and checks it against [docs/USSE-FORMAT.md](../../docs/USSE-FORMAT.md): what the driver refuses is an error, what a writer must not do a warning (`--core`, `--strict`, `--json`, `--hexdump`) |
+| `test_usse_info.py` | `usse-info.py` against the spec, its worked example included (the `usse-format` workflow runs it) |
 
 `frame-fake` builds on macOS too (clang, `-D__linux__`, an empty
 `linux/ioctl.h` stub that includes `<sys/ioctl.h>`), so a generated frame can

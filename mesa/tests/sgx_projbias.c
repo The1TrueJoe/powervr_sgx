@@ -9,7 +9,7 @@
  * LOD comes from the quad's coordinate registers, which is not the LOD of a
  * value the program computed: the whole quad took the chain's last level.
  * dEQP-GLES2 functional.shaders.texture_functions.fragment.
- * texture2dproj_vec4_bias failed that way (two extreme colours, the
+ * texture2dproj_vec4_bias failed that way (two extreme colors, the
  * coarsest level).
  *
  * The LOD of a projected coordinate is the divided one's (GL 2.0 §3.8.11:
@@ -19,8 +19,8 @@
  *
  *   sgx_projbias   exit 0 when every row samples level 0
  *
- * The texture has five levels and each its own colour (level 0 red, 1 blue,
- * 2 green, 3 white, 4 yellow), so the sampled colour names the level: a
+ * The texture has five levels and each its own color (level 0 red, 1 blue,
+ * 2 green, 3 white, 4 yellow), so the sampled color names the level: a
  * quad over the whole face with a derivative of one texel per pixel gives
  * LOD log2(16/64) = -2 at the outer level, i.e. level 0, whatever the w.
  *
@@ -132,7 +132,7 @@ row(GLuint prog, const char *what, float sx, float sy, float w, float bias,
    {
       /* every pixel of the 16x16 viewport, not the middle one: the wrong
        * LOD shows in part of the quad (the level the sample took is the
-       * chain's last, a different colour) */
+       * chain's last, a different color) */
       static unsigned char all[16 * 16 * 4];
       int bad = 0;
 
@@ -194,7 +194,7 @@ main(void)
       return 2;
    }
    /* a 16x16 viewport: the quad's derivative is one texel per pixel, LOD 0,
-    * so the level the bug took (the chain's last) is a different colour */
+    * so the level the bug took (the chain's last) is a different color */
    glViewport(0, 0, 16, 16);
    glDisable(GL_DEPTH_TEST);
    texture();

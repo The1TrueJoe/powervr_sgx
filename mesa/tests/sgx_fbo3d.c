@@ -4,12 +4,12 @@
  */
 
 /*
- * sgx_fbo3d: layers of a 3D texture as colour buffers.  A 64x64x4 RGBA8
- * volume gets a colour a layer from the CPU; then layer 2 is cleared whole,
+ * sgx_fbo3d: layers of a 3D texture as color buffers.  A 64x64x4 RGBA8
+ * volume gets a color a layer from the CPU; then layer 2 is cleared whole,
  * layer 1 only its left half (scissor), and every layer is checked twice,
  * through glReadPixels of the layer attached to a framebuffer and through a
  * program sampling it (texture() of a sampler3D, NEAREST) into a 2D texture.
- * The untouched layers and layer 1's right half must keep their colours.
+ * The untouched layers and layer 1's right half must keep their colors.
  * Controls first: a clear of a 2D texture, and both readbacks of the volume
  * as uploaded.  GL errors are reported with the step they follow.  Exit 0
  * when every check passes.
@@ -133,14 +133,14 @@ struct rgb {
    unsigned r, g, b;
 };
 
-/* the layer's colour as uploaded */
+/* the layer's color as uploaded */
 static struct rgb
 initial(unsigned k)
 {
    return (struct rgb){10 + k * 40, 20, 30};
 }
 
-/* px against the colour expected in the left (x < FB/2) and right halves */
+/* px against the color expected in the left (x < FB/2) and right halves */
 static void
 expect(const char *how, unsigned k, struct rgb left, struct rgb right)
 {
@@ -352,7 +352,7 @@ main(void)
    u_z = f_glGetUniformLocation(prog, "z");
    gl_check("program setup");
 
-   /* control: a 2D texture as colour buffer (the sampling draws' target),
+   /* control: a 2D texture as color buffer (the sampling draws' target),
     * on a unit of its own */
    f_glGenFramebuffers(1, &fbo2);
    f_glGenFramebuffers(1, &fbo3);
@@ -376,7 +376,7 @@ main(void)
    printf("control, a 2D texture cleared:\n");
    expect("readback", 0, c2, c2);
 
-   /* the volume: a uniform colour a layer, from the CPU */
+   /* the volume: a uniform color a layer, from the CPU */
    f_glActiveTexture(GL_TEXTURE0);
    f_glGenTextures(1, &tex3d);
    f_glBindTexture(GL_TEXTURE_3D, tex3d);
