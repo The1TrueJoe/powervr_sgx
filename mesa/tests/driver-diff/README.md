@@ -25,8 +25,10 @@ A pull request that changes the driver's output on purpose carries the
 
 `unstable.txt` lists the mappings whose contents differ between two runs of
 the same driver: buffers the CPU fills with bytes it never set. They are
-compared without their contents, the commands and code still in full. Each
-line is a driver bug to fix, and goes once it is.
+compared without their contents, the commands and code still in full. A
+program listed `*` has its jobs compared without their mappings at all, since
+which buffers it maps can change too. Each line is a driver bug to fix, and
+goes once it is, except `sgx_xfbidle`'s (the winsys's buffer cache timing).
 
 CI runs the head twice (`SGX_DIFF_RUNS=2`, into `OUT/again`), and
 `compare.py` checks the two runs against each other first. Anything they
