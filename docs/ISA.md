@@ -2847,6 +2847,113 @@ backed above; this section only collects it.
 - Vertex texture fetch is always a USSE `smp` with LOD (c48 = 0.0 for
   `texture2D`).
 
+## USSE2 (SGX544)
+
+The SGX544, and the SGX543 and SGX554 after it, run USSE2. It is a different instruction set
+from the SGX545's, though many classes keep its encoding. This section is the summary: what
+carries over, what changes, and how each encoding is known. The word-by-word evidence is
+[docs/porting/cores/usse2-isa.md](porting/cores/usse2-isa.md), the USSE2 fact sheet. Mesa's
+USSE2 description (`sgx2.xml`, with its assembler and disassembler) and the SGX544 microkernel
+are written from it; they come to this tree in later pull requests. Its section names are
+given below as "§name". The bit names, the operand slots and the text notation are this
+page's.
+
+### How the USSE2 facts are established
+
+The fact sheet's tags map to [CLEANROOM.md](CLEANROOM.md)'s like this:
+
+| Fact sheet | CLEANROOM | What it means for USSE2 |
+|---|---|---|
+| **corpus**, **rewrite** | `oracle` | The SGX544's own shader compiler (DDK 1.9, from the A31 tablet's Android) runs on a PC under `qemu-arm` as a black box (the harness, `tools/usse2`, comes with the ISA tools). We write the shaders, record the finished words, and compare two shaders that differ in one thing. **rewrite**: a UniFlex program edited before the compiler finishes it, for ops GLSL ES 1.00 can't express (the bitwise ops). |
+| **usse1-fit** | `oracle` | The SGX545's field is in the same place, and every USSE2 word of the class decodes with the SGX545 tables, with no unexplained bit and operands that fit the shader. It settles where a field is. Its meaning stays the SGX545's until hardware confirms it. |
+| fieldmap runs (the harness's `fieldmap.sh`) | `oracle` | One field swept across its values through the compiler, with every word decoded. |
+| **hardware**, **C** with a date | `hardware` | Run on the A31's SGX544MP2. Most of these runs are EDM tasks (debugfs `edm_task`) or a pixel task of the `--copy` blit that writes `o0`. Each result is read back on all 4096 pixels. |
+| **O**, the stock driver's uploaded programs | `capture` | The vendor driver's programs and state, read from its copies in memory while it ran (for example §"The jellyfish program as the stock driver uploads it"). Fields and counts only. |
+| **probable**, **inferred**, **guess**, **open** | (none) | Not yet a fact. Shipping code may rely on one only where it is marked as such (a guessed word, such as `end_guess` below). |
+
+A fact sheet heading's tag is that section's latest kind of evidence. The tag on each field
+in the body is the one that counts: some sections dated **C** still hold oracle-only fields.
+
+### The word and the classes
+
+The word is 64 bits, stored low word first, with the class in h27-31 (corpus). Per class:
+
+| Class | SGX545 (USSE1) | On USSE2 | Encoding | How known |
+|---|---|---|---|---|
+| 0x00 | fmad | `fma`: `a*b+c` (add and mul as forms of it) over one register **pair**, two lanes a word, so a vec4 is two words | re-encoded | oracle; hardware for the operand pairs, the lanes and the high bits (§"fma on hardware", §"The fma's high bits") |
+| 0x01 | scalar functions | two-source float ops | re-encoded | oracle; hardware for the ops listed under "What is settled enough to describe" (§"Ops on hardware") |
+| 0x02 | dot products | F16 arithmetic, two lanes a word | re-encoded | oracle (§"F16 arithmetic") |
+| 0x03 | min/max | dot products; widths 2 and 6 are the float add and multiply into internal registers | re-encoded | hardware (§"The dot products on hardware", §"Class 0x03 widths 2 and 6 on the tablet"); the operand fields oracle |
+| 0x05 | moves | the if-converted select | re-encoded | hardware for the mask register and its numbering (§"0x05: select"); the rewritten form is open |
+| 0x06 | fmad16 | scalar functions | decodes, meaning re-read | oracle |
+| 0x07 | efo | vector moves and the vertex `?:` select | re-encoded | oracle (§"0x07: vector moves", §"0x07: the `?:` select") |
+| 0x08 | pck | conversions, lane renames and the colour pack (float to 8-bit unorm) | re-encoded | hardware for the pack's conversion and lane order (§"0x08: conversions and the colour pack") |
+| 0x09, 0x0f | test, testmask | compares | SGX545's | usse1-fit; hardware for the predicate write, `(p0)` guards and register numbering |
+| 0x0a-0x0d | bitwise | the bitwise ops; `or d, s, #0` is the scalar move | SGX545's, with h12-15 a repeat count | usse1-fit; hardware for the immediate forms |
+| 0x10-0x12, 0x18, 0x19 | sop2, sop3, sopwm, dot3/4, fpma | lowp (C10) math | SGX545's | usse1-fit (§"The lowp classes") |
+| 0x14, 0x15, 0x1a | ima16, imae, ima32 | index and address arithmetic | SGX545's | usse1-fit; hardware for `imae` (§"Integer ops on hardware") |
+| 0x1c | smp | texture reads, dependent and in vertex programs | SGX545's layout, register fields count pairs | usse1-fit; hardware for the return format, wrap and the read's placement (§"0x1c on hardware ...") |
+| 0x1d, 0x1e | ld, st | memory | SGX545's, with size 3 | hardware (§"Settled on the hardware") |
+| 0x1f | special | nop, br, ba, lapc, limm, wdf, smlsi, emit, ldr/str | SGX545's, with 20-bit branch targets | hardware (§"Settled on the hardware") |
+
+### What differs from USSE1
+
+Each item is **hardware** unless it says otherwise:
+
+- **h18 ends the program** in `nop`. Without it the USSE fetches past the end of the program
+  and faults. Where the SGX545 has `end` at h18 in other classes, it is `end_guess` until a
+  test settles it.
+- **Branch targets are 20 bits** (l0-19). They are relative to the branch and sign-extended
+  from bit 19. Forward and backward branches, call (`br [link]`) and return (`lapc`) all
+  work. Whether `ba #n` counts from the code window or from the program start is open.
+- **Load and store addresses: h21 (`moe`) decides.** Without it the address is base + 4·(i + 1),
+  the SGX545 rule. With it the address is base + 4·i. Size 3 (`.q`) loads 64 bits into two
+  consecutive registers, and the offset unit is the access size.
+- **Register fields count pairs in the float classes** (field n is r(2n)), and single
+  registers in the integer and bitwise classes. In test and testmask, the op and the bank
+  decide which: a float test counts pairs and compares lane 0 only, while an integer or
+  bitwise test counts single registers. The pack's destination counts single registers.
+  Fields 124-127 are the internal registers in either numbering. The full table is
+  §"Register numbering by class".
+- **The bitwise classes' h12-15 is a repeat count** (components - 1), with h21 never set.
+  This is corpus evidence. test's h12-15 had no effect on a scalar integer test.
+- **`limm` loads all 32 bits**, bits 27-29 and 31 included.
+- **`imae d, a, #1, b`** without `t2=u32` adds b's low 16 bits, zero-extended, so adding
+  0xffffffff doesn't subtract.
+- **`ldr` and `str` (immediate) read and write core registers.** `ldr`'s destination counts
+  pairs and `str`'s source single registers. b29 of the low word is set in every form tried,
+  and its meaning is unknown.
+- **`emit`** (`00c00082 fb20b108`) starts the task a PDS program describes. Bit 24 of its
+  control word limits that task to ten memory operations. Its bits 8-12 must be nonzero, and
+  what else they mean is open. An event task also needs `00000000 fa440700` after the
+  `emit` and before its end, or the core starts no further event task until a reset. What
+  that word is remains open; it is named by its bits.
+- **gl_FrontFacing is special register g16**, bit 0 (oracle, §"gl_FrontFacing").
+
+### What is settled enough to describe, and what is still open
+
+Settled enough for an ISA description (the next pull request's `sgx2.xml`):
+
+- the kept classes, as `sgx.xml` does with the differences above;
+- the float forms the fact sheet settles: fma (0x00), the two-source ops (0x01: add, sub,
+  mul, min, max, the derivatives), the dot products (0x03), the select (0x05), the scalar
+  functions (0x06: rcp, rsq, log2, exp2) and the vector moves and pack;
+- `smp` (0x1c), `smlsi`, `phas`, `fa440700`, and `atst8`, the discard's kill.
+
+A field the fact sheet has no meaning for is named by its bits. Classes 0x02, 0x04, 0x0e,
+0x13, 0x16, 0x17 and 0x1b are not settled enough to describe: a disassembler should print
+them as raw words.
+
+Open, with the test that would settle each, in the fact sheet's §"Still unknown, for the
+microkernel" and in the open items of each class section:
+
+- `emit`'s control bits 8-12 and r4;
+- `fa440700`;
+- `setl`, `savl` and `ba`'s base;
+- test's h12-15 for float and vector tests;
+- the 0x05 select as rewritten;
+- how pa, sa and the other banks number under each class.
+
 ## Gaps
 
 Facts above tagged **unconfirmed**, each with the hardware test or capture that would
