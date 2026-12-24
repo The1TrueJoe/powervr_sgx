@@ -17,6 +17,9 @@ each it keeps:
 - `log`: the program's output, which is not compared (it can hold timings).
 
 `compare.py BASE HEAD` compares two such outputs and exits 1 on a difference.
+Both must come from the same machine: libm and other code that picks its path
+by the CPU write different bytes on another, so CI builds and runs both sides
+in one job.
 A pull request that changes the driver's output on purpose carries the
 `driver-change` label and says what changed.
 
