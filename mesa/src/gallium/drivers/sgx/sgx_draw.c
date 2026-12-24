@@ -2922,6 +2922,11 @@ sgx_draw_fini(struct sgx_context *ctx)
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
 
    sgx_draw530_fini(ctx);
+   simple_mtx_lock(&screen->lock);
+   for (unsigned i = 0; i < ctx->n_gs_mem; i++)
+      sgxws_bo_free(screen->dev, &ctx->gs_mem[i].bo);
+   ctx->n_gs_mem = 0;
+   simple_mtx_unlock(&screen->lock);
    if (!ctx->vcache)
       return;
    simple_mtx_lock(&screen->lock);
@@ -3861,6 +3866,380 @@ depth_unit(const struct sgx_context *ctx)
              : 1.0f / 1048576.0f;
 }
 
+/* Geometry shaders (docs/GL3.md, "Geometry shaders on the GPU"): bytes of
+ * device memory for a draw's records or slots, in ctx->gs_mem's chunks; the
+ * chunk's index in *k.  False when every chunk is still in use */
+static bool
+gs_alloc(struct sgx_context *ctx, uint32_t bytes, uint32_t **map, uint32_t *va,
+         unsigned *k)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+   struct sgx_gs_chunk *c = ctx->n_gs_mem ? &ctx->gs_mem[ctx->gs_cur] : NULL;
+
+   bytes = align(bytes, 64);
+   if (!c || c->used + bytes > c->size) {
+      int done = -1;
+
+      c = NULL;
+      /* (not the current one: the piece's records may be in it) */
+      for (unsigned i = 0; i < ctx->n_gs_mem && !c; i++) {
+         if (i == ctx->gs_cur || !sgxws_seq_done(ctx->hw, ctx->gs_mem[i].seq))
+            continue;
+         if (ctx->gs_mem[i].size >= bytes)
+            c = &ctx->gs_mem[i];
+         else
+            done = i;
+      }
+      if (!c) {
+         /* a new chunk, else a done one too small made again */
+         if (ctx->n_gs_mem < ARRAY_SIZE(ctx->gs_mem))
+            c = &ctx->gs_mem[ctx->n_gs_mem];
+         else if (done >= 0)
+            sgxws_bo_free(screen->dev, &(c = &ctx->gs_mem[done])->bo);
+         else
+            return false;
+         uint32_t size = align(MAX2(bytes, 1u << 20), 0x10000);
+
+         if (sgxws_bo_alloc(screen->dev, &c->bo, SGXWS_MEM_VERTEX, size,
+                            0x1000)) {
+            c->size = 0;
+            return false;
+         }
+         c->size = size;
+         c->seq = 0;
+         if (c == &ctx->gs_mem[ctx->n_gs_mem])
+            ctx->n_gs_mem++;
+      }
+      c->used = 0;
+      ctx->gs_cur = c - ctx->gs_mem;
+   }
+   *map = c->bo.map + c->used / 4;
+   *va = c->bo.va + c->used;
+   *k = c - ctx->gs_mem;
+   c->used += bytes;
+   return true;
+}
+
+/* the input primitives of count vertices of mode, as a geometry shader
+ * takes them */
+static unsigned
+gs_prims(enum mesa_prim mode, unsigned count)
+{
+   switch (mode) {
+   case MESA_PRIM_POINTS:
+      return count;
+   case MESA_PRIM_LINES:
+      return count / 2;
+   case MESA_PRIM_LINE_STRIP:
+      return count >= 2 ? count - 1 : 0;
+   case MESA_PRIM_LINE_LOOP:
+      return count >= 2 ? count : 0;
+   case MESA_PRIM_LINES_ADJACENCY:
+      return count / 4;
+   case MESA_PRIM_LINE_STRIP_ADJACENCY:
+      return count >= 4 ? count - 3 : 0;
+   case MESA_PRIM_TRIANGLES:
+      return count / 3;
+   case MESA_PRIM_TRIANGLE_STRIP:
+   case MESA_PRIM_TRIANGLE_FAN:
+      return count >= 3 ? count - 2 : 0;
+   case MESA_PRIM_TRIANGLES_ADJACENCY:
+      return count / 6;
+   case MESA_PRIM_TRIANGLE_STRIP_ADJACENCY:
+      return count >= 6 ? (count - 4) / 2 : 0;
+   default:
+      return 0;
+   }
+}
+
+/* the vertex (of the draw's) at corner c of input primitive p of n: GL's
+ * order (provoking first: the strips' odd triangles and fans turned as the
+ * draw module turns them); adjacency as gl_in has it, the corners at 0, 2
+ * and 4 */
+static unsigned
+gs_corner(enum mesa_prim mode, unsigned p, unsigned c, unsigned n,
+          unsigned count, bool first)
+{
+   switch (mode) {
+   case MESA_PRIM_LINES:
+      return 2 * p + c;
+   case MESA_PRIM_LINE_STRIP:
+   case MESA_PRIM_LINE_STRIP_ADJACENCY:
+      return p + c;
+   case MESA_PRIM_LINE_LOOP:
+      return (p + c) % count;
+   case MESA_PRIM_LINES_ADJACENCY:
+      return 4 * p + c;
+   case MESA_PRIM_TRIANGLES:
+      return 3 * p + c;
+   case MESA_PRIM_TRIANGLES_ADJACENCY:
+      return 6 * p + c;
+   case MESA_PRIM_TRIANGLE_STRIP: {
+      static const uint8_t odd[2][3] = {{1, 0, 2}, {0, 2, 1}};
+
+      return p + (p & 1 ? odd[first][c] : c);
+   }
+   case MESA_PRIM_TRIANGLE_FAN: {
+      static const uint8_t fan[2][3] = {{0, 1, 2}, {1, 2, 0}};
+      unsigned k = fan[first][c];
+
+      return k ? p + k : 0;
+   }
+   case MESA_PRIM_TRIANGLE_STRIP_ADJACENCY: {
+      /* GL 3.2 core, "Triangle strips with adjacency": triangle p's
+       * corners and the vertices past its edges 1-2, 2-3 and 3-1 */
+      const unsigned i = 2 * p;
+      bool last = p + 1 == n;
+      unsigned v[6];
+
+      if (n == 1) {
+         static const uint8_t only[6] = {0, 1, 2, 5, 4, 3};
+         return only[c];
+      }
+      if (p == 0) {
+         static const uint8_t lead[6] = {0, 1, 2, 6, 4, 3};
+         return lead[c];
+      }
+      if (!(p & 1)) {
+         v[0] = i, v[1] = i - 2, v[2] = i + 2, v[3] = last ? i + 5 : i + 6,
+         v[4] = i + 4, v[5] = i + 3;
+      } else {
+         v[0] = i + 2, v[1] = i - 2, v[2] = i, v[3] = i + 3, v[4] = i + 4,
+         v[5] = last ? i + 5 : i + 6;
+      }
+      return v[c];
+   }
+   default:
+      return p;
+   }
+}
+
+/* a geometry shader's input primitive class for a draw's mode */
+static enum mesa_prim
+gs_input_prim(enum mesa_prim mode)
+{
+   switch (mode) {
+   case MESA_PRIM_LINE_STRIP_ADJACENCY:
+      return MESA_PRIM_LINES_ADJACENCY;
+   case MESA_PRIM_TRIANGLE_STRIP_ADJACENCY:
+      return MESA_PRIM_TRIANGLES_ADJACENCY;
+   case MESA_PRIM_LINES_ADJACENCY:
+   case MESA_PRIM_TRIANGLES_ADJACENCY:
+      return mode;
+   default:
+      return u_reduced_prim(mode);
+   }
+}
+
+/* the copy draw's vertices start..start+count from the slots where they
+ * are (a DMA each output vec4, nothing gathered) */
+static void
+gs_copy_draw(struct sgx_context *ctx, struct sgxws_draw *d,
+             const struct fetch *f, unsigned n_fetch, unsigned start,
+             unsigned count)
+{
+   struct sgxws_fetch zf[PIPE_MAX_ATTRIBS];
+
+   for (unsigned e = 0; e < n_fetch; e++)
+      zf[e] = (struct sgxws_fetch){
+         .va = ctx->gs_slots_va + start * f[e].stride + f[e].offset,
+         .stride = f[e].stride,
+         .dwords = 4,
+         .reg = 4 * e};
+   d->fetch = zf;
+   d->n_fetch = n_fetch;
+   d->blocks = NULL;
+   d->n_blocks = 0;
+   d->indices = NULL;
+   d->n_indices = 0;
+   d->verts = NULL;
+   d->verts_va = 0;
+   d->count = count;
+   SGX_DBG(DRAW, "geometry copy draw x%u\n", count);
+   if (sgxws_draw(ctx->hw, d))
+      fprintf(stderr, "sgx: geometry copy draw of %u vertices dropped\n",
+              count);
+   d->fetch = NULL;
+   d->n_fetch = 0;
+}
+
+static void sgx_draw_vbo_impl(struct pipe_context *pctx,
+                              const struct pipe_draw_info *info,
+                              unsigned drawid_offset,
+                              const struct pipe_draw_indirect_info *indirect,
+                              const struct pipe_draw_start_count_bias *draws,
+                              unsigned num_draws);
+
+#define GS_SKIP(why)                                                           \
+   do {                                                                        \
+      if (!ctx->warned_gs)                                                     \
+         fprintf(stderr, "sgx: geometry shader draw skipped: %s\n", why);      \
+      ctx->warned_gs = true;                                                   \
+      return;                                                                  \
+   } while (0)
+
+/* A draw with a geometry shader: in pieces of whole input primitives, each
+ * corner's vertex shader inputs gathered into records, the pass drawn in
+ * the frame's pre-pass (sgxws_pre_draw: its stores ordered before the
+ * frame's loads), then the slots drawn in the frame by the copy program */
+static void
+gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
+        unsigned drawid_offset, const struct pipe_draw_start_count_bias *draws,
+        unsigned num_draws)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+   bool first = ctx->rasterizer && ctx->rasterizer->base.flatshade_first;
+   const struct sgx_gs_variant *v;
+   const char *why = NULL;
+
+   if (ctx->vs->kind != SGX_SHADER_COMPILED)
+      GS_SKIP("a vertex shader that isn't compiled");
+   if (!(v = sgx_gs_for(ctx, ctx->vs, ctx->gs, first, &why)))
+      GS_SKIP(why ? why : "no geometry pass");
+   if (info->instance_count > 1)
+      GS_SKIP("instances");
+   if (gs_input_prim(info->mode) != ctx->gs->nir->info.gs.input_primitive)
+      return; /* (GL's error) */
+   if (!v->info.slots)
+      return;
+   if (v->pass->n_attribs != 1 || v->pass->vertex_id_slot != 1 ||
+       v->pass->mem_dwords || v->copy->spill_slot)
+      GS_SKIP("a geometry pass with inputs or constants it can't take");
+
+   const unsigned verts = v->info.verts_in;
+   const unsigned rec = (v->record_vec4s + v->vertex_id) * 4; /* dwords */
+   const unsigned slot_bytes = v->info.slots * v->info.n_out * 16;
+   const unsigned piece =
+      MAX2(MIN2(3072u, SGXWS_MAX_INDICES / v->info.slots), 1u);
+   struct fetch f[PIPE_MAX_ATTRIBS];
+   const void *indices = NULL;
+
+   if (v->record_vec4s > PIPE_MAX_ATTRIBS)
+      GS_SKIP("vertex shader inputs");
+   for (unsigned e = 0; e < v->record_vec4s; e++) {
+      if (!setup_fetch(ctx, e, &f[e]))
+         GS_SKIP("a vertex input it can't fetch");
+      f[e].dwords = 4;
+      f[e].defaults = true;
+      f[e].raw = false;
+   }
+   if (info->index_size)
+      indices = info->has_user_indices
+                   ? info->index.user
+                   : sgx_resource(info->index.resource)->data;
+
+   for (unsigned n = 0; n < num_draws; n++) {
+      const unsigned count = draws[n].count;
+      const unsigned prims = gs_prims(info->mode, count);
+
+      for (unsigned p0 = 0, np; p0 < prims; p0 += np) {
+         uint32_t *rmap, *smap, rva, sva, vsc[SGX_MAX_CONSTS] = {0};
+         unsigned rk, sk;
+
+         np = MIN2(piece, prims - p0);
+         simple_mtx_lock(&screen->lock);
+         if (!gs_alloc(ctx, np * verts * rec * 4, &rmap, &rva, &rk) ||
+             !gs_alloc(ctx, np * slot_bytes, &smap, &sva, &sk)) {
+            simple_mtx_unlock(&screen->lock);
+            GS_SKIP("no memory for its slots");
+         }
+         /* the records: each corner's inputs as the draw fetches them, then
+          * its vertex id */
+         for (unsigned p = 0; p < np; p++) {
+            for (unsigned c = 0; c < verts; c++) {
+               unsigned k =
+                  gs_corner(info->mode, p0 + p, c, prims, count, first);
+               uint32_t index =
+                  info->index_size
+                     ? get_index(info, indices, draws[n].start + k) +
+                          draws[n].index_bias
+                     : draws[n].start + k;
+               uint32_t *dst = rmap + (size_t)(p * verts + c) * rec;
+
+               for (unsigned e = 0; e < v->record_vec4s; e++)
+                  fetch_vertex(&f[e], index, dst + 4 * e);
+               if (v->vertex_id)
+                  dst[v->record_vec4s * 4] = index;
+            }
+         }
+
+         /* the pass: np points, its vertex id the primitive in the piece */
+         struct fetch fv = {0};
+         uint32_t *vid = staging(ctx, (size_t)np * 4);
+
+         if (!vid || !begin_frame(ctx, false)) {
+            simple_mtx_unlock(&screen->lock);
+            return;
+         }
+         setup_vertex_id(&fv, v->pass->vertex_id_int);
+         fv.dwords = 4;
+         for (unsigned p = 0; p < np; p++)
+            fetch_vertex(&fv, p, vid + 4 * p);
+         ctx->gs_words[0] = rva;
+         ctx->gs_words[1] = sva;
+         ctx->gs_words[2] = p0;
+         ctx->n_draw_ubos = 0;
+         fill_consts(ctx, MESA_SHADER_VERTEX, v->pass, vsc, 0, NULL);
+
+         struct sgxws_state st = {
+            .vp_scale = {16, 16, 0.5f},
+            .vp_translate = {16, 16, 0.5f},
+            .line_width = 1,
+         };
+         uint32_t fsc[SGXWS_FS_UNIFORM_DWORDS] = {0};
+         struct sgxws_draw d = {
+            .prim = SGXWS_POINTS,
+            .verts = vid,
+            .count = np,
+            .vs = &v->pass->prog,
+            .fs = &ctx->fs_uniform,
+            .state = &st,
+            .fs_consts = fsc,
+            .vs_consts = vsc,
+            .ubos = ctx->draw_ubos,
+            .n_ubos = ctx->n_draw_ubos,
+         };
+         int e = sgxws_pre_draw(ctx->hw, &d);
+
+         if (e == -E2BIG) {
+            /* the pre-pass is full: the frame goes, with it */
+            sgxws_flush(ctx->hw, 0);
+            ctx->recording = NULL;
+            ctx->stats.fl_other++;
+            e = begin_frame(ctx, false) ? sgxws_pre_draw(ctx->hw, &d) : -EIO;
+         }
+         simple_mtx_unlock(&screen->lock);
+         if (e) {
+            if (!ctx->warned_gs)
+               fprintf(stderr, "sgx: geometry pass dropped (%d)\n", e);
+            ctx->warned_gs = true;
+            return;
+         }
+
+         /* the slots, drawn as a list by the copy program */
+         struct pipe_draw_info ci = {
+            .mode = v->info.prim,
+            .instance_count = 1,
+            .max_index = ~0u,
+         };
+         struct pipe_draw_start_count_bias cd = {.start = 0,
+                                                 .count = np * v->info.slots};
+         struct sgx_pipe_shader *vs = ctx->vs;
+
+         ctx->vs = v->copy;
+         ctx->gs_copy = v;
+         ctx->gs_slots_va = sva;
+         sgx_draw_vbo_impl(&ctx->base, &ci, drawid_offset + n, NULL, &cd, 1);
+         ctx->gs_copy = NULL;
+         ctx->vs = vs;
+         /* (after the draw: a full frame may have gone with it) */
+         simple_mtx_lock(&screen->lock);
+         ctx->gs_mem[rk].seq = ctx->gs_mem[sk].seq = sgxws_next_seq(ctx->hw);
+         simple_mtx_unlock(&screen->lock);
+      }
+   }
+}
+
 static void
 sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
                   unsigned drawid_offset,
@@ -3899,6 +4278,10 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
 
    if (indirect || !ctx->vs || !ctx->fs)
       SKIP("indirect, or no vertex or fragment shader");
+   if (ctx->gs && !ctx->gs_copy) {
+      gs_draw(ctx, info, drawid_offset, draws, num_draws);
+      return;
+   }
    /* varyings in memory: where the constants put the record block, and the
     * primitive's vertices for the corners (fill_consts) */
    ctx->spill_sa[0] = ctx->spill_sa[1] = -1;
@@ -4062,8 +4445,8 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
        * itself, when the compiler knows every format */
       /* (gl_VertexID's input a batched draw's: a dword, from batch_zc's
        * table or gathered) */
-      raw = sgx_screen(ctx->base.screen)->zero_copy && ctx->velems &&
-            (!ctx->vs->vertex_id_slot || ctx->batch_instances) &&
+      raw = !ctx->gs_copy && sgx_screen(ctx->base.screen)->zero_copy &&
+            ctx->velems && (!ctx->vs->vertex_id_slot || ctx->batch_instances) &&
             !ctx->vs->xfb_slot && ctx->vs->n_attribs <= 16;
       for (unsigned e = 0; raw && e < ctx->vs->n_attribs; e++) {
          if (e + 1 == ctx->vs->vertex_id_slot) {
@@ -4411,7 +4794,11 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
                         ? cvs->flat_copy[e] - 1
                         : e;
 
-      if (compiled && ctx->vs->vertex_id_slot == src + 1)
+      if (ctx->gs_copy)
+         f[e] = (struct fetch){.format = PIPE_FORMAT_R32G32B32A32_UINT,
+                               .offset = src * 16,
+                               .stride = ctx->gs_copy->info.n_out * 16};
+      else if (compiled && ctx->vs->vertex_id_slot == src + 1)
          setup_vertex_id(&f[e], ctx->vs->vertex_id_int);
       else if (compiled && cvs->xfb_slot == e + 1)
          setup_xfb_slot(&f[e]);
@@ -4514,11 +4901,13 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       sgx_query_drawn(ctx, query_va != 0);
    /* flat outputs from inputs of their own (flat_draw); a capture's draw
     * pass only (its stores in the scratch buffer) */
-   uint32_t flat_inputs =
-      compiled && (!xfb || ctx->xfb_pass == SGX_XFB_DRAW) &&
-            prim != SGXWS_POINTS
-         ? cvs->flat_inputs
-         : 0;
+   /* (a geometry shader's copy: the pass stored the provoking vertex's
+    * flat outputs in every corner) */
+   uint32_t flat_inputs = compiled && !ctx->gs_copy &&
+                                (!xfb || ctx->xfb_pass == SGX_XFB_DRAW) &&
+                                prim != SGXWS_POINTS
+                             ? cvs->flat_inputs
+                             : 0;
    ctx->flat_ends = flat_inputs && cvs->line_ends;
    if (ctx->xfb_pass == SGX_XFB_DRAW || xfb_idle)
       sgxws_use_bo(ctx->hw, &ctx->xfb_scratch, true);
@@ -4539,6 +4928,10 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       /* only whole primitives: the VDM takes the count as it is */
       if (!u_trim_pipe_prim(info->mode, &count))
          continue;
+      if (ctx->gs_copy) {
+         gs_copy_draw(ctx, &d, f, n_fetch, start, count);
+         continue;
+      }
       if (spill && !(xfb && ctx->xfb_pass != SGX_XFB_DRAW)) {
          /* (batched instances: one at a time, batch_draw's flat way) */
          for (unsigned k = 0; k < MAX2(ctx->batch_instances, 1u); k++) {

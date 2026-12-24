@@ -429,6 +429,13 @@ What it needs:
   (`max_vertices` 3-6), slow for large ones.
 - **Effort,** roughly: compiler lowering 2-3 weeks, gallium 1-2, piglit and
   dEQP-GL geometry tests 1-2.
+- **Status:** the pass and copy programs (`sgx_nir_gs.c`), the winsys
+  pre-pass job (`sgxws_pre_draw`) and the draw (`sgx_draw.c` `gs_draw`: the
+  corners' inputs gathered into records on the CPU, the copy draw a DMA from
+  the slots) are in, behind `SGX_DEBUG=gs` until GL 3.2 is advertised (run
+  with `MESA_GL_VERSION_OVERRIDE=3.2`). Not yet: textures and uniform blocks
+  in the vertex or geometry shader of a pass, instancing, transform feedback
+  of a geometry shader's outputs, `PRIMITIVES_GENERATED` with one.
 
 ## Tests that settle the open hardware questions
 
