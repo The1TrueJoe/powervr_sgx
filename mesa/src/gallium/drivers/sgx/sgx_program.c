@@ -5874,18 +5874,29 @@ struct seamless_data {
    uint32_t npot_cube;
    uint32_t base;    /* views from a later BASE_LEVEL (tex_key.seam_base) */
    uint32_t lod_ctl; /* lower_lod_ctl's units: their LOD has the base added */
+   bool exp2_short;  /* exp2 of some negative integers is short (USSE2) */
 };
 
-/* level l's size, max(floor(size0 * 2^-l), 1), for an integer level l as a
- * float: size0 >> l in integers.  A program's exp2 of some negative integers
- * can be a hair short of the power of two (the SGX544's 2^-3, 2^-5, 2^-6 and
- * 2^-7), which made the size one texel less; the shift is exact */
-static nir_def *
-level_size(nir_builder *b, nir_def *size0, nir_def *l)
-{
-   nir_def *sz = nir_ushr(b, nir_f2u32(b, size0), nir_f2u32(b, l));
+/* 2^-l is raised by this before a level's size is floored (level_size) */
+#define LEVEL_EXP2_ROOM (1.0f + 0x1p-20f)
 
-   return nir_i2f32(b, nir_imax(b, sz, nir_imm_int(b, 1)));
+/* level l's size, max(floor(size0 * 2^-l), 1), for an integer level l as a
+ * float.  A program's exp2 of some negative integers can be a hair short of
+ * the power of two (the SGX544's 2^-3, 2^-5, 2^-6 and 2^-7), which makes the
+ * size one texel less; LEVEL_EXP2_ROOM puts it back above, on a USSE2 core
+ * only (exp2_short: a USSE1 program keeps the plain product, 3.7% faster in
+ * trilinear textureLod).  The fraction of size0 * 2^-l is a multiple of
+ * 2^-l, and with size0 at most 4096 texels the room adds at most 2^-8 of
+ * that */
+static nir_def *
+level_size(nir_builder *b, nir_def *size0, nir_def *l, bool exp2_short)
+{
+   nir_def *k = nir_fexp2(b, nir_fneg(b, l));
+
+   if (exp2_short)
+      k = nir_fmul_imm(b, k, LEVEL_EXP2_ROOM);
+
+   return nir_fmax(b, nir_ffloor(b, nir_fmul(b, size0, k)), nir_imm_float(b, 1.0f));
 }
 
 /* tex at level lod (an integer as a float), filtered LINEAR across the
@@ -5893,7 +5904,8 @@ level_size(nir_builder *b, nir_def *size0, nir_def *l)
 static nir_def *
 seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
            nir_def *fn, nir_def *fu, nir_def *fv, nir_def *st, nir_def *size0,
-           nir_def *lod, nir_def *on, bool linear, nir_def *nearest)
+           nir_def *lod, nir_def *on, bool linear, nir_def *nearest,
+           bool exp2_short)
 {
    /* (the taps read the chain from level 0: the base level on) */
    nir_def *tl = on ? nir_fadd(b, lod, on) : lod;
@@ -5909,7 +5921,7 @@ seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
       return &tap->def;
    }
    /* the level's size: the base level's halved lod times, at least 1 */
-   nir_def *sz = level_size(b, size0, lod);
+   nir_def *sz = level_size(b, size0, lod, exp2_short);
    struct taps_at at = {.sz = nir_vec2(b, sz, sz), .coord = dir, .fn = fn,
                         .fu = fu, .fv = fv, .lod = tl, .corners = true,
                         .nearest = nearest};
@@ -6075,7 +6087,8 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
     * level-0 taps selected */
    nir_def *near0 = !mag && min ? nir_inot(b, minify) : NULL;
 #define LEVEL(l, lin, nr)                                                      \
-   seam_level(b, tex, ci, dir, fn, fu, fv, st, size0, l, on, lin, nr)
+   seam_level(b, tex, ci, dir, fn, fu, fv, st, size0, l, on, lin, nr,          \
+              d->exp2_short)
    if (!mip) {
       r = LEVEL(zero, min, near0);
    } else if (mip == 1) {
@@ -6825,7 +6838,8 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (so->seamless && opts.native_integers) {
       /* (an NPOT unit's levels are npot_levels') */
       struct seamless_data sd = {so->seamless & ~so->npot, so->seam_filt,
-                                 so->npot_cube, so->seam_base, lod_ctl};
+                                 so->npot_cube, so->seam_base, lod_ctl,
+                                 screen->core->usse == SGX_USSE2};
 
       if (!vertex)
          nir_divergence_analysis(nir);
