@@ -343,8 +343,18 @@ such as ours. Check the running kernel:
 grep -E 'DRM_(GPUVM|EXEC|SCHED|GEM_SHMEM_HELPER)=' /boot/config-$(uname -r)
 ```
 
-All four must show `=y` or `=m`. Debian 13's own kernel is too old; trixie-backports' has
-all four. With the kernel's headers installed:
+All four must show `=y` or `=m`. Debian 13's own kernel (6.12) is too old: the driver
+needs Linux 7.1 or newer, so install the trixie-backports kernel, which has all four. On
+amd64, for example (`linux-image-armmp` on armhf):
+
+```bash
+echo 'deb http://deb.debian.org/debian trixie-backports main' | sudo tee /etc/apt/sources.list.d/trixie-backports.list
+sudo apt update && sudo apt install -t trixie-backports linux-image-amd64 linux-headers-amd64
+```
+
+Debian 13 has no i386 kernel at all; on i386, build Linux 7.1 or newer yourself
+([devices/clovertrail.md](devices/clovertrail.md)) and install its headers. With the
+kernel's headers installed:
 
 ```bash
 sudo apt install powervr-sgx-dkms
