@@ -2,8 +2,8 @@
 
 **Status: spec side, from 2026-12-10.** The first sections are the stock compiler's words
 only; the sections dated **C**, and the facts tagged **hardware**, ran on the A31's SGX544MP2
-afterwards. This was stage 3 of the SGX544 bring-up plan: what the stock SGX544 shader compiler emits,
-read word by word, with the microkernel's subset first (plan §1.5: end of program, `limm`,
+afterwards. This was stage 3 of the SGX544 bring-up plan: what the stock SGX544 shader
+compiler emits, read word by word, with the microkernel's subset first (plan §1.5: end of program, `limm`,
 integer and/or/shift/add, test and branch, load and store with their fences). The
 SGX545's instruction set, USSE1, is [ISA.md](../../ISA.md); this page uses its bit names
 (`l<n>`/`h<n>`: bit n of the low or high 32-bit word, the low word stored first), its
@@ -14,7 +14,10 @@ Some sections cite pages and tools that come to this tree with later pull reques
 SGX544MP2 fact sheet (`sgx544-a31.md`, from power-up to the 3D, where the instrument's rounds
 are), the bring-up plan (`sgx544-a31-plan.md`), the compiler's design pages (`sgx2-vector.md`,
 `sgx2-spilling.md`), the USSE2 description `sgx2.xml` with its assembler and disassembler, and
-the oracle harness `tools/usse2`. They are named here as plain text until they land.
+the oracle harness `tools/usse2`. So do the parts of the SGX544 driver the hardware runs
+used: the kernel's `edm_task` debugfs file and probe programs, the blit's `--copy` pixel task, the USSE2
+compiler backend (`sgx2_*`) and its `SGX_*` switches, and test programs such as
+`sgx_gl21_544`. They are named here as plain text, to say how a run was made, until they land.
 
 ## Where the words come from
 
