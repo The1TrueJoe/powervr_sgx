@@ -135,7 +135,16 @@
       "arch": ["amd64", "i386"],
       "kernel": "sgx-kernel",
       "apt": "powervr-sgx",
-      "note": "The GPU shares its PCI device with the display driver, gma500. Our kernel package carries the gma500 change that hands the GPU to powervr_sgx."
+      "note": "The GPU shares its PCI device with the display driver, gma500. Our kernel package carries the gma500 change that hands the GPU to powervr_sgx.",
+      "optional": [
+        {
+          "what": "Experimental H.264 decoding (VA-API), with firmware you get yourself",
+          "apt": "powervr-sgx-video",
+          "device": "/dev/cedar-msvdx",
+          "enable": "boot with gma500_gfx.msvdx=1 and install the firmware",
+          "page": "docs/video"
+        }
+      ]
     },
     {
       "id": "ce5300",

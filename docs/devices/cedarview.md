@@ -52,3 +52,5 @@ started as Debian 12: see
 - [TESTING-CEDARVIEW.md](../TESTING-CEDARVIEW.md) has a USB stick that tests a machine
   without installing anything.
 - What each core can do: [CORES.md](../CORES.md).
+- Hardware H.264 decoding, experimental and with firmware you get yourself:
+  [VIDEO.md](../VIDEO.md).
