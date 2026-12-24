@@ -14,6 +14,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -145,15 +146,18 @@ sgxws_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgxws_mem mem,
     * texture heap is full. */
    switch (mem) {
    case SGXWS_MEM_RENDER_TARGET:
-      e = d->core->sample_texture_heap_only
-             ? sgxws_bo_alloc_heap(d, bo, SGX_HEAP_TEXTURE, SGXWS_ATTRIBS_COLOR,
-                                   size, align)
-             : -ENOMEM;
-      if (e) {
-         texture_heap_full();
+      /* a core that samples anywhere puts its targets in the general heap
+       * at once: the texture heap was not full, only not asked */
+      e = -ENOMEM;
+      if (d->core->sample_texture_heap_only) {
+         e = sgxws_bo_alloc_heap(d, bo, SGX_HEAP_TEXTURE, SGXWS_ATTRIBS_COLOR,
+                                 size, align);
+         if (e)
+            texture_heap_full();
+      }
+      if (e)
          e = sgxws_bo_alloc_heap(d, bo, SGX_HEAP_GENERAL, SGXWS_ATTRIBS_COLOR,
                                  size, align);
-      }
       if (!e)
          sgxws_bo_prepare_target(d, bo);
       return e;
@@ -223,6 +227,13 @@ sgxws_bo_wait(const struct sgxws_bo *bo, unsigned timeout_ms)
 {
    return bo->impl ? bo->impl->kif->bo_wait(bo, timeout_ms) : 0;
 }
+
+/* the frame state the pre-pass lane swaps (sgx_frame.h: rt up to
+ * room_flushes) */
+#define PRE_BYTES                                                              \
+   (offsetof(struct sgxws_ctx, room_flushes) - offsetof(struct sgxws_ctx, rt))
+#define PRE_OFF(f)                                                             \
+   (offsetof(struct sgxws_ctx, f) - offsetof(struct sgxws_ctx, rt))
 
 static int
 ring_init(struct sgxws_dev *d, struct sgxws_ring *r, enum sgx_heap heap,
@@ -797,7 +808,7 @@ pds_emit(struct sgxws_ring *r, const struct pds *p, uint32_t *rows_out)
 
 #define CODE(p, w) ((p)->code[(p)->nc++] = (w))
 
-/* the clear's DOUTI: iterate the colour, 4 components, the last plain iteration
+/* the clear's DOUTI: iterate the color, 4 components, the last plain iteration
  * [D] */
 static const struct sgx_pds_douti clear_douti = {
    .src = 0x20,
@@ -979,6 +990,16 @@ sgxws_dev_create(int fd, const struct sgxws_dev_options *opts)
       d->kif->dev_destroy(d);
       return NULL;
    }
+   /* docs/CORES.md's tiers: a bring-up core only when asked for */
+   if (d->core->tier == SGX_TIER_BRINGUP && !opts->bringup) {
+      mesa_loge("sgx: PowerVR %s is being brought up: SGX_DEBUG=bringup drives it",
+                d->core->name);
+      d->kif->dev_destroy(d);
+      return NULL;
+   }
+   if (d->core->tier != SGX_TIER_SUPPORTED)
+      mesa_logw("sgx: PowerVR %s support is %s", d->core->name,
+                d->core->tier == SGX_TIER_BRINGUP ? "being brought up" : "experimental");
    /* render-target limits the kernel didn't report: the core's */
    if (!d->info.rt_max_width) {
       d->info.rt_max_width = d->core->rt_max_width;
@@ -1032,7 +1053,8 @@ static void
 ctx_free(struct sgxws_ctx *c)
 {
    struct sgxws_ring *rings[] = {&c->pds_pix, &c->pds_vtx,     &c->gen,
-                                 &c->vdm,     &c->eot_pool[0], &c->eot_pool[1]};
+                                 &c->vdm,     &c->eot_pool[0], &c->eot_pool[1],
+                                 &c->pre_vdm};
 
    for (unsigned i = 0; i < sizeof(rings) / sizeof(rings[0]); i++) {
       struct sgxws_ring *r = rings[i];
@@ -1057,6 +1079,13 @@ ctx_free(struct sgxws_ctx *c)
    sgxws_bo_free(c->dev, &c->vis_bo);
    free(c->pds_pix.memo);
    free(c->last_u);
+   if (c->pre_frame) {
+      uint32_t *u;
+
+      memcpy(&u, (char *)c->pre_frame + PRE_OFF(last_u), sizeof(u));
+      free(u);
+      free(c->pre_frame);
+   }
    c->dev->kif->ctx_fini(c);
    free(c);
 }
@@ -1189,7 +1218,7 @@ sgxws_ctx_create(struct sgxws_dev *d, int priority)
    /* pixel programs shared by every object without inputs, and the clear's */
    c->pds_empty_p = pds_secondary(&c->pds_pix, 0, 0,
                                   doutu_w0(c, c->empty_p, false, 0), 0, NULL);
-   /* DOUTI: iterate the colour (source 0x20), 4 components, plain iteration,
+   /* DOUTI: iterate the color (source 0x20), 4 components, plain iteration,
     * last [D] */
    c->clear_pds =
       pds_pixel(c, doutu_w0(c, c->copy_fs, false, 0),
@@ -1209,7 +1238,7 @@ sgxws_ctx_create(struct sgxws_dev *d, int priority)
    p.p[3] = p.p[6] = p.p[9] = p.p[12] = f32(1.0f);
    c->defaults = p.va;
 
-   /* The clear's programs for every colour mask, made now: the persistent
+   /* The clear's programs for every color mask, made now: the persistent
     * part of the rings ends at the mark.  Made on demand they landed in the
     * frame part, which every frame reuses, so the next frame's masked clear
     * (an application that clears alpha at every swap) ran whatever
@@ -1310,6 +1339,9 @@ sgxws_ctx_destroy(struct sgxws_ctx *c)
    sgxws_flush(c, 0);
    sgxws_wait_idle(c, 2000);
    sgxws_ht_fini(c);
+   if (c->pre_rt)
+      sgxws_rt_destroy(c, c->pre_rt);
+   sgxws_bo_free(c->dev, &c->pre_color);
    ctx_free(c);
 }
 
@@ -1503,6 +1535,15 @@ eot_program(struct sgxws_ctx *c)
    };
    pool->last_seq = sgxws_next_seq(c);
    return p.va;
+}
+
+void
+sgxws_hwt_vdm(struct sgxws_ctx *c, const struct sgxws_hwt_vdm *poke)
+{
+   if (poke)
+      c->hwt_vdm = *poke;
+   else
+      memset(&c->hwt_vdm, 0, sizeof(c->hwt_vdm));
 }
 
 void
@@ -1834,34 +1875,43 @@ vdm_fetch(struct sgxws_ctx *c, uint32_t prim, uint32_t count, uint32_t idx,
          CODE(&p, pds_movs(MV, row, 0, 0, 1, 2, 2, DOUTD));
       }
    }
-   pds_d0(&p, 2 * row, doutu_w0(c, vs, true, temps));
-   pds_d0(&p, 2 * row + 1, 0);
+   const struct sgxws_hwt_vdm *poke =
+      c->hwt_vdm.vs && c->hwt_vdm.vs == vs ? &c->hwt_vdm : NULL;
+   pds_d0(&p, 2 * row,
+          doutu_w0(c, vs, true, temps) | (poke ? poke->doutu_or[0] : 0));
+   pds_d0(&p, 2 * row + 1, poke ? poke->doutu_or[1] : 0);
    CODE(&p, pds_movs(MV_CC3, row, 0, 0, 1, 3, 3, DOUTU));
    CODE(&p, pds_halt());
    va = pds_emit(&c->pds_vtx, &p, &rows);
-   sgx_pack(vdm_slot(c), VDMCTRL_INDEX_LIST0, w0)
+   uint32_t *dw[6];
+   for (unsigned i = 0; i < 6; i++)
+      dw[i] = vdm_slot(c);
+   sgx_pack(dw[0], VDMCTRL_INDEX_LIST0, w0)
    {
-      w0.prim = prim;
+      w0.prim = prim & 3;
+      w0.adjacency = (prim & SGXWS_ADJACENCY) != 0;
       w0.index_count = count;
    }
-   sgx_pack(vdm_slot(c), VDMCTRL_INDEX_LIST1, w1) w1.index_addr =
+   sgx_pack(dw[1], VDMCTRL_INDEX_LIST1, w1) w1.index_addr =
       SGX_DEV_ADDR(idx); /* 16-bit indices */
-   sgx_pack(vdm_slot(c), VDMCTRL_INDEX_LIST2, w2) w2.batch = batch - 1;
-   sgx_pack(vdm_slot(c), VDMCTRL_INDEX_LIST3, w3)
+   sgx_pack(dw[2], VDMCTRL_INDEX_LIST2, w2) w2.batch = batch - 1;
+   sgx_pack(dw[3], VDMCTRL_INDEX_LIST3, w3)
    {
    }
-   sgx_pack(vdm_slot(c), VDMCTRL_INDEX_LIST4, w4)
+   sgx_pack(dw[4], VDMCTRL_INDEX_LIST4, w4)
    {
       w4.vertices_per_task = vpt - 1;
       w4.pds_addr = SGX_DEV_ADDR(va);
    }
-   sgx_pack(vdm_slot(c), VDMCTRL_INDEX_LIST5, w5)
+   sgx_pack(dw[5], VDMCTRL_INDEX_LIST5, w5)
    {
       w5.out_size = (out_dwords + 3) >> 2;
       w5.n_min3 = vpt - 1 < 3 ? vpt - 1 : 3;
       w5.in_size = (in_dwords * 4 + 0xf) >> 4;
       w5.data_rows = rows;
    }
+   for (unsigned i = 0; poke && i < 6; i++)
+      *dw[i] = (*dw[i] & poke->and_mask[i]) | poke->or_mask[i];
 }
 
 /* the vertices packed, attr_dwords apart at vb: DMAs of at most 16 dwords,
@@ -1918,6 +1968,8 @@ make_room(struct sgxws_ctx *c, uint32_t vertex_bytes)
 
    if (frame_has_room(c, vertex_bytes) || frame_grow(c, vertex_bytes))
       return 0;
+   if (c->in_pre) /* (the pre-pass can't submit the frame it precedes) */
+      return -E2BIG;
    c->room_flushes++;
    if ((e = sgxws_flush(c, 0)))
       return e;
@@ -1938,7 +1990,7 @@ depth_bias(struct sgxws_ctx *c, const struct sgxws_state *st)
    struct sgxws_target t = c->target;
    int e;
 
-   if (!st->depth_bias)
+   if (!st->depth_bias || c->in_pre)
       return 0;
    if (c->bias_set &&
        (c->bias_units != st->bias_units || c->bias_factor != st->bias_factor)) {
@@ -2045,8 +2097,8 @@ apply_clip(struct sgxws_ctx *c, const struct sgxws_rect *r)
    c->clip = *r;
 }
 
-/* A clear: one triangle over the whole surface with the iterated colour.
- * wmask: the colour bytes written (B b0, G b1, R b2, A b3; 0xf all, 0 none:
+/* A clear: one triangle over the whole surface with the iterated color.
+ * wmask: the color bytes written (B b0, G b1, R b2, A b3; 0xf all, 0 none:
  * GL's glColorMask, which gallium hands the clear).  stencil: the value to
  * clear to, -1 to leave it (the clear object gets ISPC 0e0200ff: always,
  * zpass = replace, the value as its reference) */
@@ -2074,12 +2126,12 @@ sgxws_clear(struct sgxws_ctx *c, const float rgba[4], float depth,
    bool zwrite = write_depth && (depth != 1.0f || c->draws ||
                                  c->target.zls_load || c->target.zls_va);
 
-   /* nothing to write: no colour, and the depth a fresh render starts with */
+   /* nothing to write: no color, and the depth a fresh render starts with */
    if (!(wmask & 0xf) && !zwrite && stencil < 0)
       return 0;
    if (c->dev->core->host_tiled) {
       /* after draws: drawn in order (the clear object goes first in every
-       * stream); a partial colour mask ends the frame first, and the next
+       * stream); a partial color mask ends the frame first, and the next
        * starts from its pixels */
       if (c->draws && (wmask & 0xf) % 0xf == 0)
          return sgxws_ht_clear_tris(c, argb, depth, wmask & 0xf, write_depth, stencil);
@@ -2124,7 +2176,7 @@ sgxws_clear(struct sgxws_ctx *c, const float rgba[4], float depth,
          a.stencil_ref = stencil & 0xff;
       }
    }
-   /* ISPB: colour mask (R8 G4 B2 A1, from the byte mask) */
+   /* ISPB: color mask (R8 G4 B2 A1, from the byte mask) */
    sgx_pack(&blk[n++], TA_STATE_ISPB, b) b.color_mask =
       (wmask & 4 ? 8 : 0) | (wmask & 2 ? 4 : 0) | (wmask & 1 ? 2 : 0) |
       (wmask & 8 ? 1 : 0);
@@ -2438,7 +2490,7 @@ sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
       rows = 1;
    }
    apply_clip(c, &st->clip);
-   /* ISPB: line width * 16 (1.0 when the draw doesn't say), colour mask,
+   /* ISPB: line width * 16 (1.0 when the draw doesn't say), color mask,
     * depth bias */
    sgx_pack(&ispb, TA_STATE_ISPB, b)
    {
@@ -2508,8 +2560,8 @@ sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
    sgx_pack(&blk[n++], TA_STATE_OUTSELECT, os)
    {
       os.out_dwords = vs->out_dwords;
-      os.unknown_11_13 = vs->colour
-                            ? SGX_TA_STATE_OUTSELECT_UNKNOWN_11_13_DRAW_COLOUR
+      os.unknown_11_13 = vs->color
+                            ? SGX_TA_STATE_OUTSELECT_UNKNOWN_11_13_DRAW_COLOR
                             : SGX_TA_STATE_OUTSELECT_UNKNOWN_11_13_DRAW;
       os.point_size = vs->point_size;
       os.clip_planes = vs->clip_planes;
@@ -2528,7 +2580,7 @@ sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
    }
    /* a draw's block is DMAed as 25 dwords (kind 0), the 22-word two-sided one
     * as 27 (kind 2) [D]; the header says where it ends. 25 for the two-sided
-    * block draws nothing or the wrong colours from run to run (dEQP
+    * block draws nothing or the wrong colors from run to run (dEQP
     * fragment_ops.random; 27 and 28 draw it, 24 and 25 don't) */
    {
       uint32_t dma = n + 5 > 25 ? n + 5 : 25;
@@ -2570,12 +2622,13 @@ sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
 
    c->gpu_indices += n_idx;
    c->gpu_verts += d->count;
+   uint32_t vdm_prim = d->prim | (d->adjacency ? SGXWS_ADJACENCY : 0);
    if (d->n_fetch)
-      vdm_fetch(c, d->prim, n_idx, idx, fetch, d->n_fetch, vs->code,
+      vdm_fetch(c, vdm_prim, n_idx, idx, fetch, d->n_fetch, vs->code,
                 vs->in_dwords, vs->out_dwords, vs->temps,
                 vertices_per_task(c->dev->core, vs->out_dwords));
    else
-      vdm_draw(c, d->prim, n_idx, idx, v.va, vw, vs->attr_dwords, vs->code,
+      vdm_draw(c, vdm_prim, n_idx, idx, v.va, vw, vs->attr_dwords, vs->code,
                vs->in_dwords, vs->out_dwords, vs->temps,
                vertices_per_task(c->dev->core, vs->out_dwords));
    c->draws++;
@@ -2716,6 +2769,16 @@ sgxws_seq_done(struct sgxws_ctx *c, uint32_t seq)
    return !sgxws_seq_after(seq, c->done_seq);
 }
 
+int
+sgxws_seq_syncobj(struct sgxws_ctx *c, uint32_t seq, uint32_t *syncobj, uint64_t *point)
+{
+   if (!c->dev->kif->seq_syncobj)
+      return -ENOTSUP;
+   if (!seq || sgxws_seq_after(seq, c->kicks) || sgxws_seq_done(c, seq))
+      return -ENOENT;
+   return c->dev->kif->seq_syncobj(c, seq, syncobj, point);
+}
+
 static int sgxws_wait_seq_(struct sgxws_ctx *c, uint32_t seq,
                            unsigned timeout_ms);
 
@@ -2850,6 +2913,102 @@ sgxws_flush(struct sgxws_ctx *c, unsigned timeout_ms)
    return e;
 }
 
+/* the pre-pass lane's frame state and VDM ring for the frame's, or back */
+static void
+pre_swap(struct sgxws_ctx *c)
+{
+   char t[PRE_BYTES];
+   struct sgxws_ring r = c->vdm;
+
+   memcpy(t, (char *)c + offsetof(struct sgxws_ctx, rt), PRE_BYTES);
+   memcpy((char *)c + offsetof(struct sgxws_ctx, rt), c->pre_frame, PRE_BYTES);
+   memcpy(c->pre_frame, t, PRE_BYTES);
+   c->vdm = c->pre_vdm;
+   c->pre_vdm = r;
+}
+
+/* the pre-pass's job, when the frame has one: kicked as seq, the frame's
+ * then the next */
+static int
+pre_kick(struct sgxws_ctx *c, uint32_t *seq)
+{
+   struct sgxws_rt *rt;
+   int e;
+
+   if (!c->pre_frame)
+      return 0;
+   memcpy(&rt, (char *)c->pre_frame + PRE_OFF(rt), sizeof(rt));
+   if (!rt)
+      return 0;
+   pre_swap(c);
+   sgxws_vdm_end(c);
+   e = c->dev->kif->kick(c, *seq);
+   rt->seq = *seq;
+   rt->seq_slot = c->slot;
+   rt->frames++;
+   c->rt = NULL;
+   pre_swap(c);
+   c->kicks = (*seq)++;
+   c->pre_kicks++;
+   if (e)
+      mesa_loge("sgx: pre-pass kick: %d", e);
+   return e;
+}
+
+int
+sgxws_pre_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
+{
+   enum { W = 32, H = 32 };
+   int e = 0;
+
+   if (!c->rt || c->dev->core->host_tiled)
+      return -ENOTSUP;
+   if (!c->pre_frame && !(c->pre_frame = calloc(1, PRE_BYTES)))
+      return -ENOMEM;
+   /* (made on first use: a context without one keeps its heap layout) */
+   if (!c->pre_vdm.size) {
+      if ((e = ring_init(c->dev, &c->pre_vdm, H_GENERAL,
+                         c->slots * 0x10000 + 0x1000))) {
+         c->pre_vdm.size = 0;
+         return e;
+      }
+      c->pre_vdm.parts = c->slots;
+      ring_mark(&c->pre_vdm);
+      ring_use_slot(&c->pre_vdm, c->slot);
+   }
+   if (!c->pre_rt) {
+      if (!c->pre_color.va &&
+          (e = sgxws_bo_alloc(c->dev, &c->pre_color, SGXWS_MEM_VERTEX,
+                              W * H * 4, 0x1000)))
+         return e;
+      if (!(c->pre_rt = sgxws_rt_create(c, W, H)))
+         return -ENOMEM;
+   }
+
+   struct sgxws_state st = *d->state;
+   struct sgxws_draw pd = *d;
+
+   st.clip = (struct sgxws_rect){0, 0, W, H};
+   st.depth_bias = false;
+   pd.state = &st;
+   pre_swap(c);
+   c->in_pre = true;
+   if (!c->rt) {
+      struct sgxws_target t = {.va = c->pre_color.va,
+                               .stride = W,
+                               .bo = &c->pre_color,
+                               .t1_format = 0x0c,
+                               .t1_layout = 6};
+
+      e = sgxws_begin(c, c->pre_rt, &t);
+   }
+   if (!e)
+      e = sgxws_draw(c, &pd);
+   c->in_pre = false;
+   pre_swap(c);
+   return e;
+}
+
 static int
 sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
 {
@@ -2870,8 +3029,12 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
       mesa_loge("sgx: shader upload refused: %d", e);
    else if (built)
       e = built == -ENOTSUP ? 0 : built; /* nothing this core renders yet */
-   else
+   else {
+      int pe = pre_kick(c, &seq);
+
       e = kif->kick(c, seq);
+      e = e ? e : pe;
+   }
    c->kicks = seq;
    c->slot_kick[c->slot].seq = seq;
    c->slot_kick[c->slot].kicked_ns = sgxws_now_ns();
@@ -2925,6 +3088,8 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
    ring_use_slot(&c->pds_vtx, c->slot);
    ring_use_slot(&c->gen, c->slot);
    ring_use_slot(&c->vdm, c->slot);
+   if (c->pre_vdm.size)
+      ring_use_slot(&c->pre_vdm, c->slot);
    if (c->gen.slot) {
       int g;
 
@@ -3034,7 +3199,7 @@ alpha_sel(unsigned s)
 }
 
 /* end: the blend is the last instruction and writes o0; otherwise it
- * writes pa<c> back for the colour mask */
+ * writes pa<c> back for the color mask */
 void
 sgxws_blend_words(const struct sgxws_blend *b, unsigned color_pa, bool end,
                   uint32_t w[2])
@@ -3053,25 +3218,25 @@ sgxws_blend_words(const struct sgxws_blend *b, unsigned color_pa, bool end,
    w[1] = hi;
 }
 
-/* A constant-colour blend (STATE.md "Constant-colour blending"):
+/* A constant-color blend (STATE.md "Constant-color blending"):
  *    sopwm r1, Y, o0      [c1=zero c2=Fd]           dst * Fd, all four bytes
  *    sopwm r1, Y, o0      [mask=8 c1=zero c2=Fda]   the alpha byte: dst.a * Fda
  *    sopwm r0, pa<c>, X   [c1=Fs c2=zero]           src * Fs
  *    sopwm r0, pa<c>, X   [mask=8 c1=Fsa c2=zero]   src.a * Fsa
  *    sop2  o0, r0, r1     [end c1=one c2=one cop a1=one a2=one aop]
- * X and Y are the colour, the tile or the constant, whichever the factor
- * reads.  With end false the sop2 writes pa<c> back for the colour mask; with
+ * X and Y are the color, the tile or the constant, whichever the factor
+ * reads.  With end false the sop2 writes pa<c> back for the color mask; with
  * swap it reads r1, r0 (a reverse subtract).  With atrade the two alpha
  * products go to the other register (r0.a = dst.a * Fda, r1.a = src.a * Fsa),
- * after both whole-colour ones, so alpha subtracts the other way round. */
+ * after both whole-color ones, so alpha subtracts the other way round. */
 /* A GL blend factor as one sopwm factor select (ISA.md "sopwm": 0 zero,
  * 1 asat, 2 s1, 3 s1a, 6 s2, 7 s2a, and a complement bit) and the operand the
  * instruction reads for it.  The dst-side product is src1 * 0 + o0 * Fd: src1 is
  * the operand the factor reads, src2 (o0) the tile.  The src-side product is
- * pa<c> * Fs + src2 * 0: src1 is the source colour, src2 the operand the factor
- * reads.  So the source colour is s1 on both sides, the tile s2 on both, and
+ * pa<c> * Fs + src2 * 0: src1 is the source color, src2 the operand the factor
+ * reads.  So the source color is s1 on both sides, the tile s2 on both, and
  * the constant s1 on the dst side and s2 on the src side. */
-enum blend_reads { BLEND_READS_COLOUR, BLEND_READS_TILE, BLEND_READS_CONSTANT };
+enum blend_reads { BLEND_READS_COLOR, BLEND_READS_TILE, BLEND_READS_CONSTANT };
 
 struct blend_factor_sel {
    enum blend_reads reads;
@@ -3094,10 +3259,10 @@ blend_factor_sel(unsigned factor, bool dst_side, bool host_tiled)
    switch (factor) {
    case SGXWS_BF_SRC_COLOR:
    case SGXWS_BF_ONE_MINUS_SRC_COLOR:
-      return (struct blend_factor_sel){BLEND_READS_COLOUR, S1, inv};
+      return (struct blend_factor_sel){BLEND_READS_COLOR, S1, inv};
    case SGXWS_BF_SRC_ALPHA:
    case SGXWS_BF_ONE_MINUS_SRC_ALPHA:
-      return (struct blend_factor_sel){BLEND_READS_COLOUR, S1A, inv};
+      return (struct blend_factor_sel){BLEND_READS_COLOR, S1A, inv};
    case SGXWS_BF_DST_COLOR:
    case SGXWS_BF_ONE_MINUS_DST_COLOR:
       return (struct blend_factor_sel){BLEND_READS_TILE, S2, inv};
@@ -3106,13 +3271,13 @@ blend_factor_sel(unsigned factor, bool dst_side, bool host_tiled)
       return (struct blend_factor_sel){BLEND_READS_TILE, S2A, inv};
    case SGXWS_BF_SRC_ALPHA_SATURATE:
       /* min(src1.a, 1 - src2.a) = min(As, 1 - Ad).  On the src side sopwm's
-       * src1 is the shader colour and the factor operand (X) is the tile.
+       * src1 is the shader color and the factor operand (X) is the tile.
        * On the dst side the product is `sopwm r1, Y, o0 [c1=zero c2=Fd]`, so
-       * src2 is always the tile and Y (src1) has to be the shader colour;
+       * src2 is always the tile and Y (src1) has to be the shader color;
        * with the tile there too the factor came out min(Ad, 1 - Ad).  A
        * host-tiled core keeps the old operand until measured there. */
       return (struct blend_factor_sel){
-         dst_side && !host_tiled ? BLEND_READS_COLOUR : BLEND_READS_TILE, ASAT,
+         dst_side && !host_tiled ? BLEND_READS_COLOR : BLEND_READS_TILE, ASAT,
          false};
    case SGXWS_BF_CONSTANT_COLOR:
    case SGXWS_BF_ONE_MINUS_CONSTANT_COLOR:
@@ -3121,7 +3286,7 @@ blend_factor_sel(unsigned factor, bool dst_side, bool host_tiled)
    case SGXWS_BF_ONE_MINUS_CONSTANT_ALPHA:
       return (struct blend_factor_sel){BLEND_READS_CONSTANT, ka, inv};
    default: /* ZERO, and ONE as its complement */
-      return (struct blend_factor_sel){BLEND_READS_COLOUR, ZERO, inv};
+      return (struct blend_factor_sel){BLEND_READS_COLOR, ZERO, inv};
    }
 }
 
@@ -3139,14 +3304,14 @@ blend_const_words(const struct sgxws_blend *b, unsigned color_pa, bool end,
       uint32_t lo, hi;
 
       if (i < 2) { /* src1 at l7-13, bank l30-31: pa 2, o 1, sa 3 */
-         lo = fs.reads == BLEND_READS_COLOUR ? 0x80000000u | color_pa << 7
+         lo = fs.reads == BLEND_READS_COLOR ? 0x80000000u | color_pa << 7
               : fs.reads == BLEND_READS_TILE ? 0x40000000u
                                              : 0xc0000000u | SGXWS_BLEND_CONST_SA << 7;
          lo |= 0x10200000; /* r1, src2 o0 */
          /* the factor is c2: h3-5, complement h15 */
          hi = fs.sel << 3 | (fs.inv ? 1u << 15 : 0) | (i ? 0x90800800 : 0x90807800);
       } else { /* src2 at l0-6, bank l28-29: pa 2, o 1, sa 3 */
-         lo = fs.reads == BLEND_READS_COLOUR ? 0x20000000u | color_pa
+         lo = fs.reads == BLEND_READS_COLOR ? 0x20000000u | color_pa
               : fs.reads == BLEND_READS_TILE ? 0x10000000u
                                              : 0x30000000u | SGXWS_BLEND_CONST_SA;
          lo |= color_pa << 7 | 0x80000000; /* r0, src1 pa<c> */
@@ -3269,7 +3434,7 @@ upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned count,
 
    if (!w)
       return 0;
-   /* a constant-colour blend works in r0, r1 */
+   /* a constant-color blend works in r0, r1 */
    if (blend && blend->blend && blend->constant && temps < 2)
       temps = 2;
    if (discard_pa >= 0 || depth_pa >= 0) {
@@ -3279,7 +3444,7 @@ upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned count,
        * phase 0 = phas to phase 1, pcoeff (hands the ISP the depth plane
        * the PDS iterated into pa<n>..), the shader with the keep predicate in
        * p1, and atst8 [end] in place of the compiler's feedback nop (its last
-       * instruction); phase 1, on an even instruction, = the colour out
+       * instruction); phase 1, on an even instruction, = the color out
        * without end, then phas.i #0, #0 [end].
        * A gl_FragDepth write puts depthf pa<depth_pa>, sa3, sa4 [end] there
        * instead ((p1) depthf with a discard), and without a discard a no-op
@@ -3310,7 +3475,7 @@ upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned count,
       w[0] = n;                      /* relocated to an absolute pc */
       if (visible)
          put(w, &n, ST_VISIBLE_LO, ST_VISIBLE_HI);
-      /* split: the colour's code runs here, only for the pixels that pass */
+      /* split: the color's code runs here, only for the pixels that pass */
       if (code1)
          put_code(w, &n, code1, count1);
       if (blend && blend->blend)
@@ -3355,8 +3520,8 @@ sgxws_upload_fs_secondary(struct sgxws_ctx *c, const uint64_t *code,
    return va;
 }
 
-/* The clear's pixel program with a colour mask (wmask: bytes of the packed
- * BGRA8, as sgxws_blend's): the iterated colour through the colour mask's
+/* The clear's pixel program with a color mask (wmask: bytes of the packed
+ * BGRA8, as sgxws_blend's): the iterated color through the color mask's
  * sopwm instead of copy_fs's mov. */
 static uint32_t
 clear_pds_masked(struct sgxws_ctx *c, unsigned wmask)

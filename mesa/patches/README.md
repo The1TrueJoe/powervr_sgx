@@ -27,6 +27,12 @@
 | 0017 | glsl: mark a flat packed varying that carries a float bit pattern |
 | 0018 | mesa/fbobject: let depth_stencil_combine satisfy the ES3 "same image" rule |
 | 0019 | st/mesa: a depth texture's border color goes out as its depth, unswizzled, where st swizzles borders |
+| 0020 | st/mesa: EXT_frag_depth, OES_texture_border_clamp and OES_depth_texture from the driver, not dummy_true |
+| 0021 | st/mesa: the edge flag's output base counts a point size added late |
+| 0022 | st/mesa: a texture whose type asks for a renderable format may be sampled only |
+| 0023 | st/mesa: EXT_color_buffer_float only with its float formats multisampled |
+| 0024 | mesa/fbobject: GL_FRAMEBUFFER_UNSUPPORTED for a float attachment only where no extension makes it renderable |
+| 0025 | mesa: glClearBufferfv reports a bad buffer or draw buffer before an incomplete framebuffer |
 
 ## Why 0013 is core and not the driver's
 

@@ -6,7 +6,7 @@ run:
 - the host buffer at `3D_REQ_BASE` (0x01900000);
 - render type 0, with 0x408 at its region header;
 - b27 in the end-of-tile tile word;
-- a pixel program that counts its runs, then writes the clear colour to o0 (with that
+- a pixel program that counts its runs, then writes the clear color to o0 (with that
   address's page mapped);
 - an end-of-tile program that counts its runs, then emits.
 

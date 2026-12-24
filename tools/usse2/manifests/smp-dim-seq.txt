@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# The read's dimension (h10-11): 1 for each of a 2D frame's two reads and 2
+# for the cube, on three 7-word-or-longer frames (gen.py's smpc_* family,
+# OUTDIR lab/smp/geno). The 2D members are different frames (their other
+# bits move with the dimension), so this is reading aid material.
+dim=1 geno/smpc_two2.txt 0x1
+dim=1 geno/smpc_chain.txt 0x3
+dim=2 geno/smpc_cube.txt 0x2

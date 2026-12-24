@@ -204,9 +204,9 @@ form in the table is now **hardware** (log in `tools/isa/hwt_out/open/`).
 What is not yet run on hardware is the compiled programs themselves
 (piglit's GLSL 1.30 tests, once the driver exposes integers).
 
-Flat varyings: the TA's vertex-colour source iterates flat, but into one
+Flat varyings: the TA's vertex-color source iterates flat, but into one
 register as BGRA8 unorm (clamped to [0, 1], 8 bits), so it carries only st's
-flat legacy primary colour (usse-compiler's `sgx_varyings.colour`). Every
+flat legacy primary color (usse-compiler's `sgx_varyings.color`). Every
 other flat varying iterates in its sets like a smooth one, and the driver makes
 its three vertices equal (provoking-vertex replication, a vertex-program variant
 over copied inputs). The compiler does nothing extra for them. Equal vertices

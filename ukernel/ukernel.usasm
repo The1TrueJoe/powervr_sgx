@@ -1,0 +1,56 @@
+; SPDX-License-Identifier: MIT OR Apache-2.0
+; Copyright © 2026 Joseph Telaak
+;
+; The open SGX USSE microkernel.
+;
+; The open replacement for Imagination's EDM microkernel, written from the
+; behavioral spec in `docs/UKERNEL.md` (what the DDK microkernel *does*),
+; reproduced in our own code and layout, never translated from its bytes.
+;
+; `usse asm` (tools/usse) assembles it, with a core's configuration
+; (cores/<core>/core.usasm), into the .usse file powervr_sgx loads; ukernel/build.py
+; does that for each core and writes the manifest srvinit reads. Everything is
+; checked in the offline emulator (`tools/ukernel/`, `ukernel/test_emu.py`,
+; `ukernel/run_ours.py`) before any hardware run.
+;
+; Design (one render context; the minimum the Mesa driver uses). The DDK keeps a
+; general multi-render scheduler; ours is the straight path a single client's
+; frame takes:
+;
+;   host kick (CCB command, type in ServiceAddress) --> dispatch
+;       type 0 (TA)        --> program + start the TA, remember the command
+;   TA-finished event      --> write TA status, program + start the 3D
+;   3D-end-of-render event --> update the destination sync objects, host IRQ
+;
+; State that must outlive a task is written to the TA3D control block in device
+; memory (addressed through `sa0`, its own base) so the next task's DMA reloads
+; it. Our scratch words (control block + 0x30..) carry the command and
+; render-details pointers from the TA to the 3D and the completion.
+;
+; The register tables (cores/<core>/core.usasm; reg byte-offset <- base word index) are the
+; per-register provenance from docs/UKERNEL.md §7, i.e. exactly which structure
+; word the DDK loads each core register from. Reproducing them is what makes our
+; microkernel program the cores identically for a frame; `run_ours.py` diffs our
+; writes against the DDK's.
+;
+; The source, in the order it assembles (docs/USSE-ASM.md):
+;   options.usasm   build options (-D NAME), all off by default
+;   defs.usasm      core-independent words, and what follows from the core
+;   macros.usasm    the building blocks: waits, invalidates, register tables
+;   src/*.usasm     the handlers, one module each
+; The core's configuration (cores/<core>/core.usasm, `usse asm --core`) comes
+; before all of it.
+
+        .include "options.usasm"
+        .include "defs.usasm"
+        .include "macros.usasm"
+
+        .include "src/event.usasm"              ; the event entry and its dispatch
+        .include "src/init.usasm"               ; init and recovery
+        .include "src/kick.usasm"               ; the host-kick dispatch: kernel CCB commands
+        .include "src/oom.usasm"                ; DPM out of memory: the partial render
+        .include "src/ta.usasm"                 ; do_ta: program and start the TA
+        .include "src/ta_finished.usasm"        ; TA finished: status, then the 3D
+        .include "src/d3.usasm"                 ; do_3d: program and start the 3D
+        .include "src/render.usasm"             ; 3D end: the completion rendezvous
+        .include "src/xfer.usasm"               ; a transfer's 3D finished

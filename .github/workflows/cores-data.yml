@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Joseph Telaak
+#
+# docs/data/cores.json and what reads it: the tables generated into the docs are
+# current, and powervr-sgx-detect gives the right answer for each device family
+# (fake /sys trees), from a checkout and piped into python3 as curl does.
+name: cores-data
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev, main]
+    paths:
+      - docs/data/**
+      - docs/CORES.md
+      - docs/CHIPS.md
+      - tools/cores/**
+      - tools/detect/**
+      - .github/workflows/cores-data.yml
+  pull_request:
+    paths:
+      - docs/data/**
+      - docs/CORES.md
+      - docs/CHIPS.md
+      - tools/cores/**
+      - tools/detect/**
+      - .github/workflows/cores-data.yml
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: The generated tables are current
+        run: python3 tools/cores/gen.py --check
+      - name: powervr-sgx-detect, per device family
+        run: python3 tools/detect/test_detect.py
+      - name: On this runner (no SGX), from a checkout and from stdin
+        run: |
+          set -eux
+          rc=0; tools/detect/powervr-sgx-detect || rc=$?
+          [ $rc = 2 ]
+          rc=0; tools/detect/powervr-sgx-detect --json > out.json || rc=$?
+          [ $rc = 2 ]
+          python3 -c 'import json; assert json.load(open("out.json")) == {"gpus": []}'
+          rc=0; POWERVR_SGX_CORES=docs/data/cores.json python3 - < tools/detect/powervr-sgx-detect || rc=$?
+          [ $rc = 2 ]

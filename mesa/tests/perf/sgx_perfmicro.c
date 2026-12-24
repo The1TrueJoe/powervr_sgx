@@ -10,14 +10,14 @@
  *
  *   sgx_perfmicro [-s SECONDS] [-w W] [-h H] [-d] [-c]
  *
- *   -c clears colour (and depth) at the start of every frame; without it every
+ *   -c clears color (and depth) at the start of every frame; without it every
  *   frame starts from the last one's pixels
  *
  *   fill        N full-target quads per frame, opaque (depth test off)
  *   fill-blend  the same with SRC_ALPHA, ONE_MINUS_SRC_ALPHA blending
  *   tex         the same, each sampling a 256x256 RGBA8 texture
  *   verts       one indexed mesh of small triangles in a VBO, drawn per frame
- *   rows        the same mesh as one draw a row (127), a colour each: a frame
+ *   rows        the same mesh as one draw a row (127), a color each: a frame
  *               of many draws, recorded while the GPU could already tile
  *   fill-depth  (-d: a depth buffer) the quads back to front with depth test
  *               LESS, each nearer than the last: every layer passes the test,
@@ -25,10 +25,19 @@
  *   upload      a 1024x1024 RGBA8 level replaced (glTexSubImage2D) and drawn
  *   upload-new  the same into a new texture each frame, deleted after the draw
  *   upload-sub  64 updates of 64x64 at 8-texel offsets (partial tiles), drawn
+ *   busy-video  upload's frame, read back every 4th frame only (glFlush the
+ *               rest): each level replaced while the frames before still
+ *               sample the last one (a video, a streamed texture)
+ *   busy-atlas  8 updates of 64x64 a frame to a 512x512 texture, each drawn
+ *               into its own eighth of the target before the next (a game's
+ *               lightmap or sprite atlas), read back every 4th frame
  *
  * Then the upload texture, one known level and 64 updates on it, drawn NEAREST
  * and read back whole: a checksum to compare between drivers (at -w 1024
- * -h 1024 every texel is a pixel).
+ * -h 1024 every texel is a pixel).  And the busy scenes' checksum: 8 levels
+ * and 8 frames of atlas updates without a readback, each draw into its own
+ * eighth of the target, NEAREST, so each must have sampled the texture as
+ * it was when drawn.
  *
  * Each test runs SECONDS (default 5), each frame rendered and read back (a
  * pixel: end_frame), and prints the
@@ -82,7 +91,7 @@ program(const char *vs, const char *fs)
    return p;
 }
 
-static int clear_frames;
+static int clear_frames, vw, vh;
 
 /* Each frame ends with a 1-pixel glReadPixels, which renders it: a glFinish
  * alone is a TA kick on the DDK, whose pbuffer scene stays open and renders
@@ -114,6 +123,28 @@ run(double secs, void (*draw)(void))
       frames++;
       t = now();
    } while (t - t0 < secs);
+   return frames / (t - t0);
+}
+
+/* run, but a frame read back every 4th only, glFlush ending the others:
+ * the CPU updates textures while the GPU still renders the frames before */
+static double
+run_busy(double secs, void (*draw)(void))
+{
+   unsigned frames = 0;
+   double t0, t;
+
+   draw();
+   end_frame();
+   t0 = now();
+   do {
+      draw();
+      if (++frames % 4)
+         glFlush();
+      else
+         end_frame();
+      t = now();
+   } while (t - t0 < secs || frames % 4);
    return frames / (t - t0);
 }
 
@@ -249,6 +280,42 @@ draw_upload_new(void)
    glDeleteTextures(1, &t);
 }
 
+/* the target's eighth i (columns) */
+static void
+eighth(unsigned i)
+{
+   glViewport(vw * i / 8, 0, vw * (i + 1) / 8 - vw * i / 8, vh);
+}
+
+static void
+draw_busy_video(void)
+{
+   eighth(up_frame & 7);
+   draw_upload();
+   glViewport(0, 0, vw, vh);
+}
+
+#define ATLAS 512
+static GLuint atlas_tex;
+
+static void
+draw_busy_atlas(void)
+{
+   glBindTexture(GL_TEXTURE_2D, atlas_tex);
+   for (unsigned i = 0; i < 8; i++) {
+      unsigned k = up_frame * 8 + i;
+      /* whole tiles and 8-texel offsets alike */
+      unsigned x = (k * 37 % 56) * 8, y = (k * 53 % 56) * 8;
+
+      glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, 64, 64, GL_RGBA,
+                      GL_UNSIGNED_BYTE, up_texels + (k & 63) * 64 * 64);
+      eighth(i);
+      draw_up_quad(atlas_tex);
+   }
+   glViewport(0, 0, vw, vh);
+   up_frame++;
+}
+
 static void
 draw_upload_sub(void)
 {
@@ -312,6 +379,7 @@ main(int argc, char **argv)
    }
    printf("renderer: %s (%s)\n", glGetString(GL_RENDERER), glGetString(GL_VERSION));
    glViewport(0, 0, w, h);
+   vw = w, vh = h;
 
    p_flat = program("attribute vec2 pos;\nuniform float z;\nvoid main() { gl_Position = vec4(pos, z, 1.0); }\n",
                     "precision mediump float;\nuniform vec4 color;\nvoid main() { gl_FragColor = color; }\n");
@@ -349,6 +417,12 @@ main(int argc, char **argv)
       glGenTextures(1, &up_tex);
       glBindTexture(GL_TEXTURE_2D, up_tex);
       glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, UP, UP, 0, GL_RGBA,
+                   GL_UNSIGNED_BYTE, up_texels);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glGenTextures(1, &atlas_tex);
+      glBindTexture(GL_TEXTURE_2D, atlas_tex);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ATLAS, ATLAS, 0, GL_RGBA,
                    GL_UNSIGNED_BYTE, up_texels);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -405,6 +479,10 @@ main(int argc, char **argv)
       printf("upload-new: %.1f fps, %.0f MB/s\n", fps, fps * UP * UP * 4 / 1e6);
       fps = run(secs, draw_upload_sub);
       printf("upload-sub: %.1f fps, %.0f MB/s\n", fps, fps * 64 * 64 * 64 * 4 / 1e6);
+      fps = run_busy(secs, draw_busy_video);
+      printf("busy-video: %.1f fps, %.0f MB/s\n", fps, fps * UP * UP * 4 / 1e6);
+      fps = run_busy(secs, draw_busy_atlas);
+      printf("busy-atlas: %.1f fps, %.0f updates/s\n", fps, fps * 8);
    }
    {
       uint32_t *px = malloc((size_t)w * h * 4), sum = 0;
@@ -421,6 +499,33 @@ main(int argc, char **argv)
       for (size_t i = 0; i < (size_t)w * h; i++)
          sum = (sum ^ px[i]) * 16777619u;
       printf("upload readback: %08x\n", sum);
+
+      /* each draw in its eighth, none read back before the end */
+      up_frame = 0;
+      for (unsigned f = 0; f < 8; f++) {
+         draw_busy_video();
+         glFlush();
+      }
+      glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+      sum = 0;
+      for (size_t i = 0; i < (size_t)w * h; i++)
+         sum = (sum ^ px[i]) * 16777619u;
+      printf("busy-video readback: %08x\n", sum);
+      glBindTexture(GL_TEXTURE_2D, atlas_tex);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ATLAS, ATLAS, 0, GL_RGBA,
+                   GL_UNSIGNED_BYTE, up_texels);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      up_frame = 0;
+      for (unsigned f = 0; f < 8; f++) {
+         draw_busy_atlas();
+         glFlush();
+      }
+      glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+      sum = 0;
+      for (size_t i = 0; i < (size_t)w * h; i++)
+         sum = (sum ^ px[i]) * 16777619u;
+      printf("busy-atlas readback: %08x\n", sum);
       free(px);
    }
    if (glGetError() != GL_NO_ERROR)

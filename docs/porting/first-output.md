@@ -48,9 +48,9 @@ devcoredump:
 - **A bounded wait timed out** (control block words 0x28/0x29): the microkernel waited for
   done bits the core doesn't set. Fix that first: it's a microkernel constant.
 - **`CLKGATESTATUS` shows the 3D units on** (ISP b4 and TSP b8 on the SGX530): the 3D started.
-- **A fault at your clear colour's address** (0xff00ff00 masked to the address width): the
+- **A fault at your clear color's address** (0xff00ff00 masked to the address width): the
   pixel task ran and its o0 was read as an address. That's progress, not a bug in your shader
-  words. `-K` changes the colour to 0x12345678, which moves the fault to 0x02345000 and proves
+  words. `-K` changes the color to 0x12345678, which moves the fault to 0x02345000 and proves
   it.
 
 ## Step 2: follow a fault with pages
@@ -83,7 +83,7 @@ first) replaces the clear shader. Assemble with `sgx-asm -L` (`ukernel/sgx-asm.s
        wdf
        nop [end]
 
-2. The clear as stores into the destination. `tools/first-output/clear_stores.py ADDR COLOUR W H
+2. The clear as stores into the destination. `tools/first-output/clear_stores.py ADDR COLOR W H
    PITCH` writes the shader. A full-width block (PITCH = W) is a loop; anything else is one
    store per pixel. On the SGX530, at the test's destination 0x0180a000:
 

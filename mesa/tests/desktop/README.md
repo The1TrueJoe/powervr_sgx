@@ -19,7 +19,9 @@ userspace, as a Cedarview owner would run it.
 2. Unpack the root on the box: `zstd -dc desktop-root-trixie.tar.zst | tar -xf - -C /opt/desk`.
    On a busybox box, unpack it on another machine and send it as a plain tar.
 3. Put a Mesa `x86_64-x11` build in `/opt/desk/opt/sgx`: `lib/` and `share/`, with
-   `share/glvnd/egl_vendor.d/50_mesa.json` naming `/opt/sgx/lib/libEGL_mesa.so.0`.
+   `share/glvnd/egl_vendor.d/50_mesa.json` naming `/opt/sgx/lib/libEGL_mesa.so.0`. The
+   mesa-sgx package's `/opt/sgx` works too: its vendor is `sgx`, and the scripts pick the
+   vendor by the `libGLX_*` there. `start` fails if glamor isn't on the SGX.
 4. `desktop-up.sh /opt/desk start`. Use the desktop. `desktop-up.sh /opt/desk stop`.
 
 "Usable" means windows move, the terminal and a browser draw, and a 30-minute session has no

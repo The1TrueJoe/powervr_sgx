@@ -1,7 +1,7 @@
 # SGX530: how the stock stack orders transfers against TA/3D kicks (clean-room spec)
 
 This page answers three questions about the stock stack's job submission on the SGX530:
-1. Can a TA/3D kick be submitted while a transfer is still running, or are they serialised?
+1. Can a TA/3D kick be submitted while a transfer is still running, or are they serialized?
 2. How does a transfer command tell the firmware where to write its completion value, and does
    the 3D path differ?
 3. What per-job state is reset or reloaded between a transfer and the next kick?
@@ -12,7 +12,7 @@ offset.
 
 It is a clean-room spec. The facts come from TI's SGX530 user space and microkernel (DDK 1.14,
 the SGX530 rev 1.2.5 build) and from the GPL kernel module of the same DDK family (openpvrsgx).
-They are written here in our own words as behaviour. No vendor code, tables or offsets are
+They are written here in our own words as behavior. No vendor code, tables or offsets are
 reproduced.
 
 | Tag | Meaning |
@@ -23,7 +23,7 @@ reproduced.
 
 ## Summary
 
-1. **Submission is not serialised. Execution is, by sync objects and by the microkernel.**
+1. **Submission is not serialized. Execution is, by sync objects and by the microkernel.**
    Renders and transfers have their own contexts and their own command buffers. Each submit
    posts a command to one shared kernel command ring, and neither the user space nor the
    kernel waits for the other kind of job. Ordering comes from sync objects named in each
@@ -170,7 +170,7 @@ clock has gated after the end of render
 
 ## What this suggests checking on our side
 
-Not code: these are the places the stock stack's behaviour differs from what a
+Not code: these are the places the stock stack's behavior differs from what a
 "heap base + garbage offset" fault needs.
 - **A 3D kick that runs with a register a transfer set,** above all `BIF_3D_REQ_BASE`. Any
   address the 3D reads relative to it lands at "base + offset". The stock rewrites it on

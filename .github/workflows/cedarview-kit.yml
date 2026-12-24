@@ -59,11 +59,11 @@ jobs:
           set -eux
           mkdir -p fw
           python3 ukernel/build.py fw/uk.bin fw/uk.json
-          python3 drm/tools/mkukfw.py fw/uk.bin -o fw/sgx545_ukernel.bin --manifest fw/uk.json \
+          python3 drm/tools/mkukfw.py fw/uk.bin -o fw/sgx545.usse --manifest fw/uk.json \
             --core-rev 0 --build-id "ukernel-$(git rev-parse --short HEAD)"
-          python3 drm/tools/mkukfw.py --check fw/sgx545_ukernel.bin | tee fw/check.txt
+          python3 drm/tools/mkukfw.py --check fw/sgx545.usse | tee fw/check.txt
           # features word <= the in-tree driver's accepted mask (not a hardcoded literal)
-          python3 drm/tools/ukfw_features_pin.py --image fw/sgx545_ukernel.bin
+          python3 drm/tools/ukfw_features_pin.py --image fw/sgx545.usse
 
       - name: Host tools
         run: |
@@ -76,7 +76,7 @@ jobs:
         run: |
           set -eux
           v=$(git rev-parse --short HEAD)
-          sudo sh kit/cedarview/build.sh kernel out "$v" fw/sgx545_ukernel.bin
+          sudo sh kit/cedarview/build.sh kernel out "$v" fw/sgx545.usse
           {
             echo "kit $v from ${GITHUB_SHA}"
             echo "kernel: powervr-sgx run $KERNEL_RUN: $(cat kernel/version)"
