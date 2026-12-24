@@ -34,6 +34,7 @@ on:
       - docs/uapi/**
       - tools/gen/**
       - .github/workflows/mesa-debian.yml
+      - .github/workflows/cores-touched.yml
   # pull requests run it themselves (no test branches)
   pull_request:
     branches: [dev, main, release/v0.3]
@@ -45,12 +46,19 @@ on:
       - docs/uapi/**
       - tools/gen/**
       - .github/workflows/mesa-debian.yml
+      - .github/workflows/cores-touched.yml
 
 permissions:
   contents: read
 
 jobs:
+  # the cores this pull request touches (cores-touched.yml)
+  cores:
+    uses: ./.github/workflows/cores-touched.yml
+
   mesa:
+    needs: cores
+    if: needs.cores.outputs.x86 == 'true'
     runs-on: ubuntu-24.04
     container: debian:trixie
     timeout-minutes: 90
@@ -211,6 +219,8 @@ jobs:
   # It packs mesa-sgx:i386 for 32-bit programs (games, their steam-runtime),
   # libdir lib/i386-linux-gnu.
   mesa-i386:
+    needs: cores
+    if: needs.cores.outputs.x86 == 'true'
     runs-on: ubuntu-24.04
     container: debian:trixie
     timeout-minutes: 120
@@ -332,6 +342,8 @@ jobs:
   # The SGX530 board's kit: Mesa, libdrm and the GLES2 checks for musl armhf,
   # cross-built with zig (mesa/build.sh armhf).
   armhf:
+    needs: cores
+    if: needs.cores.outputs.arm == 'true'
     runs-on: ubuntu-24.04
     container: debian:trixie
     timeout-minutes: 90
@@ -387,6 +399,8 @@ jobs:
   # -GLES3 with deqp-runner (mesa/tests/deqp/build-deqp.sh). It runs on the
   # board's host as it is; mesa/README.md ("The gate kit from CI").
   x86_64-kit:
+    needs: cores
+    if: needs.cores.outputs.x86 == 'true'
     runs-on: ubuntu-24.04
     container: debian:trixie
     timeout-minutes: 150
