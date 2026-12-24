@@ -259,7 +259,8 @@ run(struct sgxws_ctx *c, struct sgxws_rt *rt, struct sgxws_target *t,
       return 0;
    }
    st.color_mask = 0xf;
-   st.line_width = 8.0f; /* lines (prim 1) wide enough to see */
+   if (prim == SGXWS_LINES)
+      st.line_width = 8.0f; /* wide enough to see */
    st.clip = (struct sgxws_rect){0, 0, w, h};
    st.vp_scale[0] = w / 2.0f;
    st.vp_translate[0] = w / 2.0f;
