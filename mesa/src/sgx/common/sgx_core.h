@@ -122,11 +122,13 @@ struct sgx_core {
                                   row [HW] */
    bool tex_shadow_compare;    /* the TPU does shadow compares (T3 b29-31);
                                   else the program does [HW] */
-   bool tex_old_layouts;       /* keeps the texture layouts and words it was
-                                  brought up on, bit for bit: none of the later
-                                  ones (word and depth chains, flat 3D, cube
-                                  copies past level 0, sRGB and N16 copies,
-                                  per-level selection), untested there */
+   bool tex_old_layouts;       /* the later texture layouts are not yet
+                                  verified on this core (word and depth chains,
+                                  flat 3D, cube copies past level 0, sRGB and
+                                  N16 copies, per-level selection), so it keeps
+                                  the layouts and words it was brought up on,
+                                  bit for bit.  A new core leaves it off.  One
+                                  flag until hardware data separates them */
 
    /* ---- what hangs it ---- */
    bool sample_texture_heap_only; /* sampling outside the texture heap hangs
