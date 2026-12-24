@@ -1535,6 +1535,17 @@ eot_program(struct sgxws_ctx *c)
       sb.dither = !t->raw;
       sb.twiddled = t->t1_layout == SGX_TEXSTATE_LAYOUT_TWIDDLED;
    }
+   /* PROBE (not for merging): SGX_PROBE_PBEX=W2,SIDE (hex) on a 4x target:
+    * XORed into PBE word 2 and the sideband word */
+   {
+      const char *e = getenv("SGX_PROBE_PBEX");
+      unsigned x2 = 0, xs = 0;
+      if (e && t->samples > 1 && sscanf(e, "%x,%x", &x2, &xs) == 2) {
+         pbe[2] ^= x2;
+         side ^= xs;
+         fprintf(stderr, "sgx probe: pbe w2 %08x side %04x\n", pbe[2], side);
+      }
+   }
    p.p[0] = 0; /* phas.i #0, #0 [wait=7] */
    p.p[1] = 0xfa440700;
    for (uint32_t r = 0; r < 4; r++)
