@@ -15,7 +15,7 @@
 #       powervr-sgx-firmware, so `apt upgrade` moves to it
 #   powervr-sgx_VERSION_{amd64,i386}.deb   the metapackage: mesa-sgx, the firmware,
 #       and the kernel piece: our kernel, or powervr-sgx-dkms when that is named
-#       on the same apt line (docs/INSTALL.md)
+#       on the same apt line (docs/INSTALL.md); it suggests powervr-sgx-video
 #
 # BREAKS, a release's mesa/debian/BREAKS, goes on the firmware as on Mesa. The
 # kernel package's name comes from that file too.
@@ -103,6 +103,7 @@ Maintainer: Joseph Telaak <joseph@telaak.dev>
 Section: metapackages
 Priority: optional
 Depends: mesa-sgx (>= $MV), powervr-sgx-firmware (>= $V), $KPKG | powervr-sgx-dkms
+Suggests: powervr-sgx-video
 Description: Open driver stack for PowerVR SGX GPUs
  Installs what a PowerVR SGX needs: Mesa with the sgx driver (mesa-sgx),
  the GPU firmware (powervr-sgx-firmware) and the kernel driver.
@@ -112,6 +113,9 @@ Description: Open driver stack for PowerVR SGX GPUs
  tablets) build it for their own kernel with DKMS: name powervr-sgx-dkms
  on the same line, "apt install powervr-sgx-dkms powervr-sgx".
  powervr-sgx-detect says which applies.
+ .
+ Cedarview's experimental H.264 decoding is powervr-sgx-video, which this
+ package only suggests: it needs firmware no package may carry.
 EOF
 	build "$M"
 done

@@ -8,6 +8,8 @@ A release is a tag. Pushing a tag `v<version>` (for example `v0.1.0`) runs
   `powervr-sgx-detect`, the empty transitional `sgx545-firmware` that moves 0.3.x to it,
   and the `powervr-sgx` metapackage for amd64 and i386 (`mesa-debian.yml`);
 - `powervr-sgx-dkms`, the driver's source for DKMS on other kernels (`powervr-sgx-dkms.yml`);
+- `powervr-sgx-video` for amd64 and i386, Cedarview's optional VA-API H.264 decoding, which
+  the metapackage only suggests (`powervr-sgx-video-deb.yml`);
 - `SHA256SUMS` over all of them.
 
 It then attaches them to a **draft pre-release**, with `docs/releases/<tag>.md` as its notes
@@ -15,7 +17,7 @@ when that file exists (generic notes otherwise). Nothing is public until a perso
 publishes the draft on GitHub. Publishing runs `.github/workflows/apt-repo.yml`, which
 rebuilds the signed apt repository on GitHub Pages from every published release.
 
-Between releases, `.github/workflows/nightly.yml` builds the same eleven packages from
+Between releases, `.github/workflows/nightly.yml` builds the same thirteen packages from
 `dev` once a day when `dev` has moved, as `<release>+git<date>.<time>.<commit>`, and runs
 `apt-repo` again, which serves the newest of them as the `trixie-nightly` suite. Its
 schedule runs on `main` and only dispatches the build on `dev`, so the workflow file has
@@ -28,6 +30,7 @@ The packages take their versions from the tag:
 | `linux-image-7.3.3-sgx`, `linux-headers-7.3.3-sgx` (amd64, i386) | `7.3.3-sgx0.1.0` |
 | `mesa-sgx` | `<Mesa version>+sgx0.1.0` |
 | `powervr-sgx-firmware`, `sgx545-firmware`, `powervr-sgx` (amd64, i386) | `0.1.0` |
+| `powervr-sgx-video` (amd64, i386) | `0.1.0` |
 | `powervr-sgx-dkms` | `0.1.0` (its DKMS module version has `.` for `~`: `powervr_sgx/0.2.0.rc1`) |
 
 A CI build that isn't a release numbers its packages `0~git<date>.<commit>` (the
@@ -94,10 +97,10 @@ and the package inside still says `0.2.0~rc1`.
    last tag, merge or cherry-pick the fix, rehearse and tag there.
 
 2. Wait for the `release` run to finish. The kernel build takes several hours.
-3. On the Releases page, check the draft: its twelve files (the kernel image and headers
+3. On the Releases page, check the draft: its fourteen files (the kernel image and headers
    for amd64 and i386, `powervr-sgx-firmware` and the transitional `sgx545-firmware`,
-   Mesa and the `powervr-sgx` metapackage for amd64 and i386, `powervr-sgx-dkms`, and
-   `SHA256SUMS`), and that
+   Mesa and the `powervr-sgx` metapackage for amd64 and i386, `powervr-sgx-dkms`,
+   `powervr-sgx-video` for amd64 and i386, and `SHA256SUMS`), and that
    `SHA256SUMS` checks against a plain download:
 
    ```bash

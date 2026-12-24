@@ -143,6 +143,8 @@ static int request(int client, int device, const struct cedar_broker_header *h,
     int result=cedar_broker_send(client,h->operation,status,&response,status ? 0 : bytes,status ? -1 : right);
     if (right >= 0) close(right); /* SCM_RIGHTS receiver owns the duplicate. */
     if (status) fprintf(stderr,"cedar-broker: op=%u errno=%d\n",h->operation,status);
+    if (status == ENOENT && (h->operation == CEDAR_BROKER_SUBMIT || h->operation == CEDAR_BROKER_SUBMIT_FD))
+        fprintf(stderr,"cedar-broker: no decoder firmware at " CEDAR_FIRMWARE ", see " CEDAR_DOCS "#firmware\n");
     return result;
 }
 
