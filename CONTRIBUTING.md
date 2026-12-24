@@ -82,4 +82,28 @@ export SGX_DISASM=/tmp/sgx-asm/sgx-disasm
 | Microkernel golden | `python3 ukernel/golden/check.py` (or `sgx530`) | Python 3, `SGX_ASM` | Yes (`pr-gate.yml`, `ukernel-golden.yml`) |
 | Microkernel emulator | `python3 ukernel/test_emu.py` | Python 3, `SGX_ASM` | No |
 | SGX530 emulator | `python3 ukernel/test_sgx530.py` | Python 3, `SGX_ASM` | Yes (`ukernel-golden.yml`) |
-| uAPI header & cmd checks | `sh docs/uapi/check.sh` | `zig`, host `cc`, Python 3 | Partial (`check_layout.c` in `powervr-sgx-upstream.
+| uAPI header and command checks | `sh docs/uapi/check.sh` | `zig`, host `cc`, Python 3 | Partly (`check_layout.c` in `powervr-sgx-upstream.yml`) |
+
+## Docs and the website
+
+The website at [telaak.dev/powervr_sgx](https://telaak.dev/powervr_sgx/) is built from this
+repository: `site/` holds the Astro project, and it renders `README.md`, `docs/` and the
+release notes in `docs/releases/` at build time. Edit the Markdown, not the site, and the site
+follows. Relative links between docs become links between pages.
+
+To preview it (Node 22 or newer):
+
+```bash
+cd site && npm ci && npm run dev
+```
+
+`npm run build && npm run check-links` is what CI runs on pull requests that touch `site/`,
+`docs/` or the README. The site is published from `main` together with the apt repository,
+by `.github/workflows/apt-repo.yml`.
+
+## Adding a GPU core
+
+Adding a core means a set of table entries and configuration, plus evidence from real
+hardware, not a fork of the driver. [docs/porting/](docs/porting/README.md) has the
+overview and a checklist for each part, and [docs/CORES.md](docs/CORES.md#adding-a-core)
+the steps to land it.
