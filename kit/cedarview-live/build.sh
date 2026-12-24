@@ -8,7 +8,7 @@
 #   build.sh DEBS TESTS OUTDIR VERSION [XFERBANK_FW]
 #
 # DEBS holds the packages a user installs (docs/INSTALL.md): the kernel
-# (linux-image-*-sgx), sgx545-firmware and mesa-sgx; the amd64 and all ones go in
+# (linux-image-*-sgx), powervr-sgx-firmware and mesa-sgx; the amd64 and all ones go in
 # with apt, as the guide says (an i386 mesa-sgx stays out: the root is amd64 only). TESTS holds powervr_sgx_test/_frame/_blit/_hang (static).
 # XFERBANK_FW is the open microkernel's blit variant B. Open code only.
 # Needs mmdebstrap, squashfs-tools, dosfstools, grub-pc-bin, grub-efi-amd64-bin,

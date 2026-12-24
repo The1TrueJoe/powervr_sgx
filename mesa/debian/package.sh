@@ -69,7 +69,7 @@ Architecture: $ARCH
 Multi-Arch: same
 Maintainer: Joseph Telaak <joseph@telaak.dev>
 Depends: libc6, libdrm2, libglvnd0, libgl1, libegl1, libgles2, libgbm1, libx11-6, libx11-xcb1, libxcb1, libxcb-dri3-0, libxcb-present0, libxcb-sync1, libxcb-xfixes0, libxcb-randr0, libxshmfence1, libxxf86vm1, libwayland-client0, libwayland-server0, libexpat1, zlib1g, libzstd1
-Recommends: libegl-mesa0, libglx-mesa0, libgl1-mesa-dri
+Recommends: libegl-mesa0, libglx-mesa0, libgl1-mesa-dri, powervr-sgx-firmware
 ${MESA_SGX_BREAKS:+Breaks: $MESA_SGX_BREAKS
 }Section: libs
 Priority: optional
