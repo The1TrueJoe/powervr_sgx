@@ -82,7 +82,7 @@ On the CE4100 on 2026-12-24 every pass condition held, with no fault-loop lines
 What 2a doesn't prove: the BIF has walked a directory. Every list now points
 at real directories, but nothing has issued a request.
 
-## Gate 2b: the first translation (in the code)
+## Gate 2b: the first translation (passed 2026-12-24)
 
 A request through the MMU needs a requestor. Without the microkernel, the 2D core is one:
 two open Poulsbo drivers drive it from the host, and its command format is public
@@ -144,6 +144,9 @@ Each step logs `BIF_INT_STAT`, `BIF_FAULT`, `2D_SOCIF`, `2D_BLIT_STATUS` and
 `EVENT_STATUS`, and a step that fails ends the gate. Then the core goes back into reset as
 at gate 2a, `BIF_TWOD_REQ_BASE` is cleared, and the page, its mappings and the client
 directory are freed.
+
+On the CE4100 on 2026-12-24 all three steps came out as planned, with `2D_ALPHA` left
+alone ([sgx535.md](sgx535.md#gate-2b-the-first-translation)).
 
 `2D_ALPHA` is left alone. Its value is a **Lead**, so it stays out of the code:
 `powervr_sgx.bringup_2d_alpha=<value>` writes it before each job, for a board run that
