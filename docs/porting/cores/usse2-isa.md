@@ -180,7 +180,7 @@ skipinv (h23):
   (`e0000500 50800002`), and larger values (0xff and up) fail to compile (**rewrite**,
   2026-12-10). So the compiler can't show the immediate form; the instrument has to.
 - The compiler's scalar and vector register copies are `or d, s, #0` (0x0a, h3 = 1, src2 =
-  #0, i.e. bank 2 + extension h16): 60 of the 71 class-0x0a words (**corpus**). The
+  `#0`, i.e. bank 2 + extension h16): 60 of the 71 class-0x0a words (**corpus**). The
   SGX545's `mov` (class 0x05) isn't used; class 0x05 here holds 19 words the SGX545
   tables mostly don't decode, so `mov` is **unknown** on USSE2 and the microkernel's moves
   can be `or #0`.
@@ -246,7 +246,7 @@ word.** Every shader that uses `gl_FrontFacing` starts with the same class-0x09 
 `test.and.ne p0, g16, #1` (`600c2801 488b0281`); none of the same shaders without it
 has it. With the test layout above the word is bitwise AND (ALU group 0x30), condition
 nonzero/AND (ne), src1 the special register g16 (number 0x50 on the c/g bank), src2
-immediate #1 and destination p0; h12-15 = 0 and h4-6 = 0. The word is byte-identical
+immediate `#1` and destination p0; h12-15 = 0 and h4-6 = 0. The word is byte-identical
 in all eight 10-word forms (`facing-head`: 8 variants, 8 distinct values, every bit
 const, no `warn:`) and the 1.17 compiler emits it too (h22 nosched set). **The source
 is not an iterated input and no per-draw value is in the test**: the USP list A and
@@ -353,7 +353,7 @@ stores and loads also set skipinv (h23).
   hardware). For the SGX544 it is **unknown**: the compiler reads a lone constant with
   `#0` and stores array elements at byte offsets from imae (index × 16), which fits
   either base + offset or the SGX545's rule with an adjusted base. Stage 4's store test
-  settles it: `st.a.d` to a probe page with offsets #0 and #1.
+  settles it: `st.a.d` to a probe page with offsets `#0` and `#1`.
 - `st.a` (absolute store), `ld`/`st` sizes `b` and `w`, the range form (h6), pre/post
   increment (h8, h9) and `idf`: not in the corpus (**unknown**).
 
@@ -2202,7 +2202,7 @@ pack):
 | `a * b` | MUL | 1 | sopwm, c1=s2 c2=zero |
 | `a * b + c` | MUL, ADD fused | 1 | fpma, c0=s0 c1=s1 c2=s2 a0=s0a sat |
 | `mix(a, b, u)` | LRP | 1 | sop3, c1=1-s2 c2=s0 |
-| `clamp(a, 0.0, 1.0)` | MAX, MIN | 1 | sopwm, cop=max aop=max, against #0 |
+| `clamp(a, 0.0, 1.0)` | MAX, MIN | 1 | sopwm, cop=max aop=max, against `#0` |
 | `dot(a, b)` | DOT4 | 1 + pack | dot4, a1=zero a2=x3 |
 | `a * u + b * v` | MUL, MUL, ADD | 2 | sopwm mul, then fpma |
 
@@ -3080,7 +3080,7 @@ a four-value run:
   the compiler names sa0 and the driver has to put the bound texture's four state
   words there. Where the unit number lives is not in these words.
 - **the lod source, l0-6 with bank l28-29 and h16**: the unused pattern for lod 0 is
-  the SGX545's exactly (l29 plus h16, decoded as #0). A bias from a single-component
+  the SGX545's exactly (l29 plus h16, decoded as `#0`). A bias from a single-component
   uniform names sa5 (pa4 in pairs); a bias from a varying names the varying's pair (pa2
   = pa4, the third iteration entry, a compile whose main word named sa5); gradients
   name i0 or i1. *(Corrected 2026-12-15, below: an expression as the bias names a
@@ -3312,7 +3312,7 @@ bit on the zero (the unused-source pattern), whatever bank S2B names. The others
 - lod source, S2N l0-6, S2B l28-29, S2E h16: the unused pattern (S2B 2, S2E 1,
   S2N 0) with no lod; sa pair 5 (sa10-sa11) for a bias or a lod from a one-component
   uniform, with S2E 0. The assembler (`sgx2.xml`) reads h16 as one of the four
-  numbers (`…C1C_H1`, `CB0`, `CB1`) plus the #0 pattern.
+  numbers (`…C1C_H1`, `CB0`, `CB1`) plus the `#0` pattern.
 - the coordinate's format: h3 is set by mediump alone (`l6o/q_2d16`, h3 set; every highp read here has it clear).
 - mask h12-15 and the wait's h19 move only with a post-wait use (below).
 
@@ -4343,7 +4343,7 @@ probe page and read back (**hardware**, 2026-12-11):
 | what | program | result |
 |---|---|---|
 | end of program | the store, then `nop` with h18 set / clear | **h18 ends the task.** Without it the USSE fetched on past the program and faulted at the first address after it (BIF requestor b12) |
-| ld/st address rule | `st.a.d` and `ld.a.d` at #0-#3, each with and without `[moe]` (h21) | **h21 decides, for loads and stores alike.** Without moe: base + 4·(i + 1), the SGX545 rule (st #0 at +0x4, st #1 at +0x8, ld #0 from +0x4, ld #2 from +0xc). With moe: base + 4·i (st #1 at +0x4, #2 at +0x8, ld #2 from +0x8) |
+| ld/st address rule | `st.a.d` and `ld.a.d` at `#0`-`#3`, each with and without `[moe]` (h21) | **h21 decides, for loads and stores alike.** Without moe: base + 4·(i + 1), the SGX545 rule (`st #0` at +0x4, `st #1` at +0x8, `ld #0` from +0x4, `ld #2` from +0xc). With moe: base + 4·i (`st #1` at +0x4, `#2` at +0x8, `ld #2` from +0x8) |
 | `ld.a.q` | `ld.a.q r4, base, #0`, no moe | r4 = the word at +0x8, r5 = the word at +0xc: **size 3 loads 64 bits into two consecutive registers**, and the offset unit is the access size (base + 8·(0 + 1)) |
 | branch targets | `br #5` forward, then `br #-5` back to a store | both landed: **relative to the branch, sign-extended from bit 19** |
 | `test` h12-15 | `test.and.ne p0, r1, r2 [h12_15=n]` with n = 0, 4, 8, 12, r2 = 0xffffffff, r1 = one byte set (each of the four), p0 read through `(p0) br`; controls with the AND zero | **no effect on a scalar integer test**: every case with a byte set gave p0 = 1, the zero AND gave 0 (n = 0 and 8). What it does for float or vector tests is still open. The predicate write and `(p0) br` work both ways |
