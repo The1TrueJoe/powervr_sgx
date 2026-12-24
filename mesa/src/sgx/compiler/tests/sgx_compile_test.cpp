@@ -3969,8 +3969,8 @@ TEST_F(sgx_compile_test, vertex_global_stores)
                                        .base = 2368, .range = 1,
                                        .dest_type = nir_type_int32);
       nir_def *addr = nir_iadd(b, base, nir_imul_imm(b, nir_channel(b, x, 0), 16));
-      nir_store_global(b, nir_iadd(b, x, y), addr, .align_mul = 4,
-                       .write_mask = 0xb);
+      nir_store_global(b, nir_iadd(b, x, y), addr, .write_mask = 0xb,
+                       .align_mul = 4);
       return y;
    });
    ASSERT_TRUE(compile()) << out.log;
@@ -3996,7 +3996,7 @@ TEST_F(sgx_compile_test, vertex_global_store_in_if)
                                        .dest_type = nir_type_int32);
       nir_push_if(b, nir_ilt(b, nir_channel(b, x, 1), nir_channel(b, y, 1)));
       nir_store_global(b, y, nir_iadd(b, base, nir_channel(b, x, 0)),
-                       .align_mul = 4, .write_mask = 0x1);
+                       .write_mask = 0x1, .align_mul = 4);
       nir_pop_if(b, NULL);
       return x;
    });

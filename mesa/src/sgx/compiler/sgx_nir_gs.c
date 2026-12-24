@@ -201,7 +201,7 @@ store_corner(nir_builder *b, struct gs_state *s, nir_def *at, nir_variable *src,
       nir_def *a = nir_iadd(
          b, nir_load_param(b, 0),
          nir_iadd_imm(b, nir_imul_imm(b, at, info->n_out * 16), j * 16));
-      nir_store_global(b, w, a, .align_mul = 16, .write_mask = 0xf);
+      nir_store_global(b, w, a, .write_mask = 0xf, .align_mul = 16);
    }
 }
 
@@ -430,10 +430,12 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    /* (their own variables still list the vec4s) */
    nir_shader *vsv = nir_shader_clone(NULL, vs_src),
               *gsv = nir_shader_clone(NULL, gs_src);
+   unsigned n_out = 0;
    bool fits =
       add_locs(vsv, nir_var_shader_out, vs_loc, &n_vs, SGX_GS_MAX_OUT) &&
-      add_locs(gsv, nir_var_shader_out, info->loc, &info->n_out,
-               SGX_GS_MAX_OUT);
+      add_locs(gsv, nir_var_shader_out, info->loc, &n_out, SGX_GS_MAX_OUT);
+
+   info->n_out = n_out;
    uint32_t flat = 0;
 
    nir_foreach_shader_out_variable (var, gsv) {
@@ -537,7 +539,7 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
             &gb,
             nir_imm_vec4(&gb, sgx_gs_nowhere[0], sgx_gs_nowhere[1],
                          sgx_gs_nowhere[2], sgx_gs_nowhere[3]),
-            a, .align_mul = 16, .write_mask = 0xf);
+            a, .write_mask = 0xf, .align_mul = 16);
          nir_store_var(&gb, j, nir_iadd_imm(&gb, jv, 1), 1);
       }
       nir_pop_loop(&gb, NULL);
