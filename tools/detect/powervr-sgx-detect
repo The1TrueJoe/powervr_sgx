@@ -222,8 +222,13 @@ class System:
 
 
 def load_data(path=None):
+    if path:
+        if not os.path.isfile(path):
+            sys.exit("powervr-sgx-detect: %s: no such file" % path)
+        with open(path) as f:
+            return json.load(f)
     here = os.path.dirname(os.path.abspath(sys.argv[0])) if sys.argv and sys.argv[0] not in ("", "-") else None
-    tries = [path, os.environ.get("POWERVR_SGX_CORES")]
+    tries = [os.environ.get("POWERVR_SGX_CORES")]
     if here:
         tries += [os.path.join(here, "..", "..", "docs", "data", "cores.json"),
                   os.path.join(here, "..", "share", "powervr-sgx", "cores.json")]
@@ -232,8 +237,6 @@ def load_data(path=None):
         if p and os.path.isfile(p):
             with open(p) as f:
                 return json.load(f)
-    if path:
-        sys.exit("powervr-sgx-detect: %s: no such file" % path)
     import urllib.request
     try:
         with urllib.request.urlopen(DATA_URL, timeout=15) as r:

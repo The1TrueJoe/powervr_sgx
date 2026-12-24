@@ -37,21 +37,29 @@ Then find the ID in the table below.
 ## The chips
 
 <!-- cores.json:chips -->
-| Chip | Found in | ID | Core | Status | Family |
+| Chip | Found in | ID | Core | Status | Install |
 |---|---|---|---|---|---|
-| Intel Cedarview (GMA 3600/3650) | Atom N2600, N2800, D2500, D2550, D2700 | PCI `8086:0be0` to `8086:0bef` | SGX545 | **Supported** | Cedarview netbooks and nettops |
-| Intel Atom CE5300 / CE5310 | CE5300 set-top and media boards | PCI `8086:089b` | SGX545 | **Supported** | Intel Atom CE5300 boards |
-| Intel Clover Trail (Atom Z2760) | Windows 8 tablets such as the HP ElitePad 900 | PCI `8086:08cf` | SGX545 | **Supported** | Clover Trail tablets |
-| TI OMAP3630 / DM3730 | BeagleBoard-xM and other OMAP3630 boards | `ti,omap3630-gpu` | SGX530 | **Experimental** | TI OMAP3 boards |
-| TI OMAP3430 | BeagleBoard and other OMAP3430 boards | `ti,omap3430-gpu` | SGX530 | **Experimental**, untried | TI OMAP3 boards |
-| TI AM335x | BeagleBone and other AM335x boards | `ti,am3352-gpu` | SGX530 | **Experimental**, untried | TI OMAP3 boards |
-| TI AM3517 | AM3517 boards | `ti,am3517-gpu` | SGX530 | **Experimental**, untried | TI OMAP3 boards |
-| Allwinner A31 | A31 tablets and boards | `allwinner,sun6i-a31-gpu` | SGX544 | **Experimental** | Allwinner A31 and A83T boards |
-| Allwinner A83T | A83T boards | `allwinner,sun8i-a83t-gpu` | SGX544 | **Experimental**, untried | Allwinner A31 and A83T boards |
+| Intel Cedarview (GMA 3600/3650) | Atom N2600, N2800, D2500, D2550, D2700 | PCI `8086:0be0` to `8086:0bef` | SGX545 | **Supported** | [Cedarview netbooks and nettops](devices/cedarview.md) |
+| Intel Atom CE5300 / CE5310 | CE5300 set-top and media boards | PCI `8086:089b` | SGX545 | **Supported** | [Intel Atom CE5300 boards](devices/ce5300.md) |
+| Intel Clover Trail (Atom Z2760) | Windows 8 tablets such as the HP ElitePad 900 | PCI `8086:08cf` | SGX545 | **Supported** | [Clover Trail tablets](devices/clovertrail.md) |
+| TI OMAP3630 / DM3730 | BeagleBoard-xM and other OMAP3630 boards | `ti,omap3630-gpu` | SGX530 | **Experimental** | [TI OMAP3 boards](devices/omap3.md) |
+| TI OMAP3430 | BeagleBoard and other OMAP3430 boards | `ti,omap3430-gpu` | SGX530 | **Experimental**, untried | [TI OMAP3 boards](devices/omap3.md) |
+| TI AM335x | BeagleBone and other AM335x boards | `ti,am3352-gpu` | SGX530 | **Experimental**, untried | [TI OMAP3 boards](devices/omap3.md) |
+| TI AM3517 | AM3517 boards | `ti,am3517-gpu` | SGX530 | **Experimental**, untried | [TI OMAP3 boards](devices/omap3.md) |
+| Allwinner A31 | A31 tablets and boards | `allwinner,sun6i-a31-gpu` | SGX544 | **Experimental** | [Allwinner A31 and A83T boards](devices/allwinner.md) |
+| Allwinner A83T | A83T boards | `allwinner,sun8i-a83t-gpu` | SGX544 | **Experimental**, untried | [Allwinner A31 and A83T boards](devices/allwinner.md) |
 | TI OMAP5 / AM57xx | OMAP5 and AM57xx boards | `ti,omap5432-gpu`, `ti,am5728-gpu` | SGX544 | **Experimental**, untried | None yet |
-| Intel CE4100 | Logitech Revue | PCI `8086:2e5b` | SGX535 | **Bring-up** | Intel CE4100 (Logitech Revue) |
+| Intel CE4100 | Logitech Revue | PCI `8086:2e5b` | SGX535 | **Bring-up** | [Intel CE4100 (Logitech Revue)](devices/ce4100.md) |
 | Intel Poulsbo (GMA 500) | Atom Z5xx netbooks and tablets | PCI `8086:8108`, PCI `8086:8109` | SGX535 | **Bring-up**, untried | None yet |
-| TI OMAP4 | PandaBoard and other OMAP4430/4460 boards | `ti,omap4430-gpu` | SGX540 | **Wanted**, untried | None yet |
+| TI OMAP4430 / OMAP4460 | PandaBoard and other OMAP4 boards | `ti,omap4430-gpu` | SGX540 | **Wanted** | None yet |
+| Ingenic JZ4780 | MIPS Creator CI20 | `ingenic,jz4780-gpu` | SGX540 | **Wanted** | None yet |
+| Samsung Exynos 3110 (S5PV210) | S5PV210 phones and tablets | None in mainline | SGX540 | **Wanted** | None yet |
+| Intel Atom Z2420 / Z2460 | Medfield and Lexington phones and tablets | None in mainline | SGX540 | **Wanted** | None yet |
+| MediaTek MT6513 / MT6573 / MT6575 / MT6577 | Phones and tablets ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70) tracks one) | None in mainline | SGX531 | **Wanted** | None yet |
+| Apple A5 / A5X / A6 | iPhone 4S and 5, iPad 2 and 3 | None in mainline | SGX543 | **Wanted** | None yet |
+| Sony PS Vita | PS Vita | None in mainline | SGX543 | **Wanted** | None yet |
+| Renesas R-Car H1 | R-Car H1 automotive boards | None in mainline | SGX543 | **Wanted** | None yet |
+| Apple A6X | iPad (4th generation) | None in mainline | SGX554 | **Wanted** | None yet |
 <!-- /cores.json:chips -->
 
 **Supported** chips are tested before every release. **Experimental** ones ship in the
