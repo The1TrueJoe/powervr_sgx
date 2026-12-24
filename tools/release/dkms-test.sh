@@ -12,7 +12,7 @@
 #   dkms-test.sh DEBS headers DEB        a kernel headers .deb whose kernel carries
 #                                        powervr_sgx (linux-headers-*-sgx): DKMS
 #                                        leaves it alone; with that line dropped from
-#                                        its .config, as a kernel without the driver,
+#                                        its auto.conf, as a kernel without the driver,
 #                                        DKMS builds it
 #
 # DEBS holds powervr-sgx-dkms_*_all.deb.
@@ -48,7 +48,12 @@ backports)
 	[ -z "$m" ]
 	dpkg-query -W -f '${Status}\n' powervr-sgx-dkms | grep -qx 'install ok installed'
 	if [ "$K" = headers ]; then
-		sed -i '/^CONFIG_DRM_POWERVR_SGX=/d' "/lib/modules/$kver/build/.config"
+		# DKMS reads auto.conf first; a bindeb-pkg headers package has no .config
+		for c in include/config/auto.conf .config; do
+			[ ! -e "/lib/modules/$kver/build/$c" ] ||
+				sed -i '/^CONFIG_DRM_POWERVR_SGX=/d' "/lib/modules/$kver/build/$c"
+		done
+		if grep -q '^CONFIG_DRM_POWERVR_SGX=' "/lib/modules/$kver/build/include/config/auto.conf"; then exit 1; fi
 		dkms autoinstall -k "$kver" || { cat /var/lib/dkms/powervr_sgx/*/build/make.log 2>/dev/null || true; exit 1; }
 		[ -n "$(mod)" ]
 		modinfo "$(mod)" | grep -E '^(vermagic|alias):'
