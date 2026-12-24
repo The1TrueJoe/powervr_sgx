@@ -370,6 +370,58 @@ lower_txs_int(nir_builder *b, nir_tex_instr *tex)
    return true;
 }
 
+/* A multisample texture's samples are a 2D texture (array) twice as wide and
+ * high, sample s of texel (x, y) at (2x + (s & 1), 2y + (s >> 1))
+ * (sgx_resource.ms; the view is of that texture, rt8_view): texelFetch of
+ * sample s is a texelFetch there, and textureSize half its size */
+static bool
+lower_tex_ms(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   if (tex->sampler_dim != GLSL_SAMPLER_DIM_MS)
+      return false;
+   tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
+   if (tex->op == nir_texop_txs) {
+      b->cursor = nir_after_instr(&tex->instr);
+      nir_def *s = &tex->def, *c[3];
+
+      for (unsigned i = 0; i < s->num_components; i++)
+         c[i] = i < 2 ? nir_ushr_imm(b, nir_channel(b, s, i), 1)
+                      : nir_channel(b, s, i);
+      nir_def *half = nir_vec(b, c, s->num_components);
+
+      nir_def_rewrite_uses_after(s, half);
+      return true;
+   }
+   if (tex->op == nir_texop_samples_identical) {
+      b->cursor = nir_before_instr(&tex->instr);
+      nir_def_replace(&tex->def, nir_imm_false(b));
+      return true;
+   }
+   if (tex->op != nir_texop_txf_ms)
+      return true;
+   int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+   int si = nir_tex_instr_src_index(tex, nir_tex_src_ms_index);
+
+   b->cursor = nir_before_instr(&tex->instr);
+   nir_def *p = tex->src[ci].src.ssa;
+   nir_def *s = si >= 0 ? tex->src[si].src.ssa : nir_imm_int(b, 0);
+   nir_def *c[3] = {
+      nir_iadd(b, nir_ishl_imm(b, nir_channel(b, p, 0), 1),
+               nir_iand_imm(b, s, 1)),
+      nir_iadd(b, nir_ishl_imm(b, nir_channel(b, p, 1), 1),
+               nir_iand_imm(b, nir_ushr_imm(b, s, 1), 1)),
+      p->num_components > 2 ? nir_channel(b, p, 2) : NULL,
+   };
+
+   nir_src_rewrite(&tex->src[ci].src, nir_vec(b, c, p->num_components));
+   if (si >= 0)
+      nir_tex_instr_remove_src(tex, si);
+   if (nir_tex_instr_src_index(tex, nir_tex_src_lod) < 0)
+      nir_tex_instr_add_src(tex, nir_tex_src_lod, nir_imm_int(b, 0));
+   tex->op = nir_texop_txf;
+   return true;
+}
+
 /* a half float's bits (the low 16 of h) as a float's: no instruction
  * converts one, so its sign, exponent and mantissa are moved with integer
  * ops; a denormal is its mantissa * 2^-24 */
@@ -7636,6 +7688,9 @@ sgx_create_shader_state(struct pipe_context *pctx,
    else
       nir = tgsi_to_nir(cso->tokens, pctx->screen, false);
    so->nir = nir;
+   /* multisample textures' samples, before anything looks at a sample */
+   NIR_PASS(_, nir, nir_shader_tex_pass, lower_tex_ms, nir_metadata_control_flow,
+            NULL);
    nir_foreach_shader_out_variable (var, nir)
       so->writes_psize |= var->data.location == VARYING_SLOT_PSIZ;
    /* (and compile_shader's lower_instance_id, should the info miss it) */

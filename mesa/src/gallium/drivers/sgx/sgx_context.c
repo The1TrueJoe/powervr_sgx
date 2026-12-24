@@ -236,6 +236,9 @@ sgx_stats_report(struct sgx_context *ctx)
 void
 sgx_flush_resource_writes(struct sgx_context *ctx, struct sgx_resource *res)
 {
+   /* (a multisample texture's render is its samples') */
+   if (res->ms)
+      res = sgx_resource(res->ms);
    if (sgx_recording(ctx) == res)
       sgx_flush_frame(ctx);
 }

@@ -95,6 +95,11 @@ struct sgxws_target {
     * zls_va is then required, a buffer of 4x the bytes, a depth and a
     * stencil per sample (STATE.md "Multisampling (4x)").  0 or 1: one. */
    uint8_t samples;
+   /* with 4 samples: the PBE stores them unresolved, sample s of pixel
+    * (x, y) at (2x + (s & 1), 2y + (s >> 1)) of an image twice the render's
+    * width and height (stride is its pitch), and a load reads that image
+    * back (a multisample texture, sgx_resource.ms) */
+   bool unresolved;
 };
 
 /* A GPU reset since sgxws_reset_status last asked: this context's job

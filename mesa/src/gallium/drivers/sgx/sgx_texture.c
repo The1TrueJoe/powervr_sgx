@@ -405,7 +405,7 @@ sgx_tex_twiddled(const struct pipe_resource *prsc, unsigned w, unsigned h)
    /* (a volume's slice is converted as a linear one, then scattered into
     * the volume's order: encode_volume_slice) */
    if (!util_is_power_of_two_nonzero(w) || !util_is_power_of_two_nonzero(h) ||
-       sgx_tex_volume(prsc))
+       sgx_tex_volume(prsc) || (prsc->flags & SGX_RESOURCE_LINEAR))
       return false;
    /* an NPOT texture's levels are linear all the way down, a 2x2 one too:
     * each is sampled alone, its T1 made from its size (npot_levels) */

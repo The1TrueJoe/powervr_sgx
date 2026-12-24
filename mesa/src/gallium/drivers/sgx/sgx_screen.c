@@ -352,6 +352,13 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * PBE resolves each tile into the 1-sample texture as it stores it
     * (docs/STATE.md "Multisampling (4x)"), so no 4-sample storage exists */
    caps->surface_sample_count = true;
+   /* ARB_texture_multisample: a multisample texture's 4 samples a texel are
+    * a 2D texture twice as wide and high that the 4x render stores into
+    * unresolved (sgx_resource.ms, sgxws_target.unresolved), and texelFetch
+    * reads one of them there (lower_tex_ms, integer coordinates).  Color
+    * formats only (sgx_ms_texture_format) */
+   caps->texture_multisample =
+      sgx_glsl130() && screen->info->rt_max_samples >= 4;
    /* a texture can be a render target: no bigger than the kernel takes one */
    caps->max_texture_2d_size =
       MIN3(f->max_texture_size, screen->info->rt_max_width,
@@ -513,6 +520,17 @@ tex_planes_sampled(enum pipe_format format)
    return format != PIPE_FORMAT_R10G10B10A2_UNORM;
 }
 
+/* a multisample texture's format (sgx_resource.ms): a color format of a
+ * word or less a texel that renders in one pass and that the TPU samples as
+ * it is stored, not integer (no 4x integer targets) */
+static bool
+sgx_ms_texture_format(enum pipe_format format)
+{
+   return sgx_tex_format(format) && !util_format_is_depth_or_stencil(format) &&
+          !util_format_is_pure_integer(format) && !sgx_tex_raw32(format) &&
+          !sgx_rt8_format(format) && util_format_get_blocksize(format) <= 4;
+}
+
 static bool
 sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
                         enum pipe_texture_target target, unsigned sample_count,
@@ -536,9 +554,18 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
    if (sample_count > 1) {
       if (sample_count != 4 ||
           sgx_screen(pscreen)->info->rt_max_samples < 4 ||
-          target != PIPE_TEXTURE_2D ||
+          (target != PIPE_TEXTURE_2D &&
+           target != PIPE_TEXTURE_2D_MULTISAMPLE &&
+           target != PIPE_TEXTURE_2D_MULTISAMPLE_ARRAY) ||
           (usage & ~(PIPE_BIND_RENDER_TARGET | PIPE_BIND_DEPTH_STENCIL |
                      PIPE_BIND_SAMPLER_VIEW)))
+         return false;
+   }
+   /* a multisample texture (ARB_texture_multisample) */
+   if (target == PIPE_TEXTURE_2D_MULTISAMPLE ||
+       target == PIPE_TEXTURE_2D_MULTISAMPLE_ARRAY) {
+      if (!pscreen->caps.texture_multisample || !sgx_ms_texture_format(format) ||
+          (usage & PIPE_BIND_DEPTH_STENCIL))
          return false;
    }
 

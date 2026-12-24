@@ -556,6 +556,9 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
       }
       target_res = sgx_resource(res->vol_rt);
    }
+   /* a multisample texture: its samples' texture (sgx_resource.ms) */
+   if (res->ms)
+      target_res = sgx_resource(res->ms);
    t.scanout = res->wrapped;
    /* a planar color buffer: this pass's plane */
    t.va += ctx->rt_plane * sgx_tex_plane_stride(&target_res->base);

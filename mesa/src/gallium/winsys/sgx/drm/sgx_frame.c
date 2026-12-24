@@ -1455,7 +1455,7 @@ eot_program(struct sgxws_ctx *c)
       if (e->va == t->va && e->stride == t->stride && e->w == s->w &&
           e->h == s->h && e->pbe_format == t->pbe_format &&
           e->t1_layout == t->t1_layout && e->samples == MAX2(t->samples, 1) &&
-          e->raw == t->raw) {
+          e->raw == t->raw && e->unresolved == t->unresolved) {
          pool->last_seq = sgxws_next_seq(c);
          return e->code;
       }
@@ -1494,17 +1494,20 @@ eot_program(struct sgxws_ctx *c)
       w0.x_min = 0;
       w0.y_min = 0;
    }
+   /* (an unresolved 4x store: the samples' image, twice as wide and high) */
+   unsigned scale = t->samples > 1 && t->unresolved ? 2 : 1;
+
    sgx_pack(&pbe[1], PBE_STATE_WORD1, w1)
    { /* clip max [C] */
-      w1.x_max = s->w - 1;
-      w1.y_max = s->h - 1;
+      w1.x_max = s->w * scale - 1;
+      w1.y_max = s->h * scale - 1;
    }
    sgx_pack(&pbe[2], PBE_STATE_WORD2, w2) /* b15 [D] */
    {
       w2.pitch = (t->stride - 1) >> 1; /* [C] */
       /* 4x: the 2x2 samples resolved into the pixel (STATE.md
        * "Multisampling (4x)", ms4: 016f8000 -> 416f8000) */
-      w2.downscale = t->samples > 1 ? 1 : 0;
+      w2.downscale = t->samples > 1 && !t->unresolved ? 1 : 0;
    }
    sgx_pack(&pbe[3], PBE_STATE_WORD3, w3) /* [D] */
       w3.address = SGX_DEV_ADDR(t->va);
@@ -1531,6 +1534,7 @@ eot_program(struct sgxws_ctx *c)
       .t1_layout = t->t1_layout,
       .samples = MAX2(t->samples, 1),
       .raw = t->raw,
+      .unresolved = t->unresolved,
       .code = p.va,
    };
    pool->last_seq = sgxws_next_seq(c);
@@ -1657,12 +1661,15 @@ background(struct sgxws_ctx *c)
          t0.no_mipmaps = true;
       }
    }
+   /* (unresolved 4x: the samples' image, each pixel loading its sample 3) */
+   unsigned scale = c->target.samples > 1 && c->target.unresolved ? 2 : 1;
+
    sgx_pack(&tex[1], TEXSTATE_WORD1, t1)
    {
       t1.layout = c->target.t1_layout;
       t1.format = c->target.t1_format;
-      t1.width = s->w - 1;
-      t1.height = s->h - 1;
+      t1.width = s->w * scale - 1;
+      t1.height = s->h * scale - 1;
    }
    sgx_pack(&tex[2], TEXSTATE_WORD2, t2) t2.address =
       SGX_DEV_ADDR(c->target.va);

@@ -184,7 +184,18 @@ struct sgx_resource {
     * one pass where the F32 planes take a pass a channel.  Framebuffers,
     * views and blits use it in its place; maps carry texels across. */
    struct pipe_resource *rt8;
+   /* A multisample texture (ARB_texture_multisample): its 4 samples a texel
+    * are this 2D texture (array) twice as wide and high, sample s of texel
+    * (x, y) at (2x + (s & 1), 2y + (s >> 1)), linear (SGX_RESOURCE_LINEAR).
+    * A 4x render stores into it unresolved (sgxws_target.unresolved),
+    * views read it (sgx_program.c lower_tex_ms) and a resolve filters it
+    * (sgx_state.c ms_blit).  The resource itself has no memory. */
+   struct pipe_resource *ms;
 };
+
+/* a texture kept linear at any size (a multisample texture's samples,
+ * sgx_resource.ms) */
+#define SGX_RESOURCE_LINEAR PIPE_RESOURCE_FLAG_DRV_PRIV
 
 static inline struct sgx_resource *
 sgx_resource(struct pipe_resource *p)

@@ -208,6 +208,27 @@ sgx_resource_create(struct pipe_screen *pscreen,
    pipe_reference_init(&prsc->reference, 1);
    prsc->screen = pscreen;
 
+   /* a multisample texture: its samples are a texture of their own */
+   if (templ->target == PIPE_TEXTURE_2D_MULTISAMPLE ||
+       templ->target == PIPE_TEXTURE_2D_MULTISAMPLE_ARRAY) {
+      struct pipe_resource t = *templ;
+
+      t.target = templ->target == PIPE_TEXTURE_2D_MULTISAMPLE
+                    ? PIPE_TEXTURE_2D
+                    : PIPE_TEXTURE_2D_ARRAY;
+      t.width0 = 2 * templ->width0;
+      t.height0 = 2 * templ->height0;
+      t.last_level = 0;
+      t.nr_samples = t.nr_storage_samples = 0;
+      t.bind |= PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW;
+      t.flags |= SGX_RESOURCE_LINEAR;
+      /* (one sample asked: four, sample 0 what texelFetch reads) */
+      prsc->nr_samples = prsc->nr_storage_samples = 4;
+      res->ms = sgx_resource_create(pscreen, &t);
+      if (!res->ms)
+         goto fail;
+      return prsc;
+   }
    if (templ->target == PIPE_BUFFER) {
       static uint32_t next_uid;
 
@@ -865,6 +886,7 @@ resource_free(struct sgx_screen *screen, struct sgx_resource *res)
       renderonly_scanout_destroy(res->scanout, screen->ro);
    pipe_resource_reference(&res->vol_rt, NULL);
    pipe_resource_reference(&res->rt8, NULL);
+   pipe_resource_reference(&res->ms, NULL);
    cpu_copy_free(res->data);
    FREE(res);
 }
@@ -991,6 +1013,14 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
          return false;
       res->targeted = true;
       return sgx_resource_target(screen, sgx_resource(res->vol_rt), 0, 0, t);
+   }
+   /* a multisample texture: the 4x render stores its samples into theirs
+    * unresolved */
+   if (res->ms) {
+      bool ok = sgx_resource_target(screen, sgx_resource(res->ms), 0, layer, t);
+
+      t->unresolved = true;
+      return ok;
    }
    /* an sRGB texture renders as its linear format: the PBE stores the word
     * as it is, the program having encoded it (lower_srgb_output) */

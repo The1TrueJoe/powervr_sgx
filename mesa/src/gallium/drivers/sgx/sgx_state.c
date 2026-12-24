@@ -396,6 +396,18 @@ rt8_view(struct pipe_context *pctx, struct pipe_sampler_view *v)
                                                   : NULL;
    struct sgx_view *sv = (struct sgx_view *)v;
 
+   /* a multisample texture: the same view of its samples' texture, which
+    * texelFetch reads (lower_tex_ms) */
+   if (r && r->ms) {
+      if (!sv->rt8) {
+         struct pipe_sampler_view t = *v;
+
+         t.target = r->ms->target;
+         t.u.tex.first_level = t.u.tex.last_level = 0;
+         sv->rt8 = sgx_create_sampler_view(pctx, r->ms, &t);
+      }
+      return sv->rt8 ? sv->rt8 : v;
+   }
    if (!r || !r->rt8)
       return v;
    if (!sv->rt8) {
@@ -557,6 +569,25 @@ sgx_set_stencil_ref(struct pipe_context *pctx,
    sgx_context(pctx)->stencil_ref = ref;
 }
 
+/* GL_SAMPLE_POSITION: the 4x pattern the microkernel loads (STATE.md
+ * "Multisampling (4x)": the TA tail's +0x2a4 word eaa26e26, a nibble an
+ * axis in sixteenths), the rotated grid, top-left origin; sample s is the one
+ * in quadrant (s & 1, s >> 1), where the unresolved store keeps it
+ * (sgx_resource.ms) */
+static void
+sgx_get_sample_position(struct pipe_context *pctx, unsigned sample_count,
+                        unsigned sample_index, float *pos)
+{
+   static const uint8_t p4[4][2] = {{6, 2}, {14, 6}, {2, 10}, {10, 14}};
+
+   if (sample_count == 4 && sample_index < 4) {
+      pos[0] = p4[sample_index][0] / 16.0f;
+      pos[1] = p4[sample_index][1] / 16.0f;
+   } else {
+      pos[0] = pos[1] = 0.5f;
+   }
+}
+
 static void
 sgx_set_sample_mask(struct pipe_context *pctx, unsigned sample_mask)
 {
@@ -679,6 +710,47 @@ sgx_set_sampler_views(struct pipe_context *pctx, mesa_shader_stage shader,
 static void
 sgx_texture_barrier(struct pipe_context *pctx, unsigned flags)
 {
+}
+
+/* A blit out of a multisample texture is one out of its samples' texture
+ * (sgx_resource.ms) at twice the size: into a one-sample buffer, the resolve,
+ * each pixel's 2x2 samples filtered LINEAR at their center (the box filter
+ * of the PBE's own resolve); into another multisample texture, the samples
+ * copied.  A blit into one from a one-sample buffer is left to the draw,
+ * which renders 4x into the samples (sgx_resource_target). */
+static bool
+ms_blit(struct pipe_context *pctx, const struct pipe_blit_info *info)
+{
+   struct pipe_resource *src = info->src.resource, *dst = info->dst.resource;
+   struct sgx_resource *s = src->target != PIPE_BUFFER ? sgx_resource(src) : NULL;
+   struct sgx_resource *d = dst->target != PIPE_BUFFER ? sgx_resource(dst) : NULL;
+   struct pipe_blit_info b = *info;
+
+   if (!s || !s->ms || (info->mask & PIPE_MASK_ZS))
+      return false;
+   b.src.resource = s->ms;
+   b.src.level = 0;
+   b.src.box.x *= 2;
+   b.src.box.y *= 2;
+   b.src.box.width *= 2;
+   b.src.box.height *= 2;
+   if (d && d->ms) {
+      b.dst.resource = d->ms;
+      b.dst.level = 0;
+      b.dst.box.x *= 2;
+      b.dst.box.y *= 2;
+      b.dst.box.width *= 2;
+      b.dst.box.height *= 2;
+      b.scissor.minx *= 2;
+      b.scissor.miny *= 2;
+      b.scissor.maxx *= 2;
+      b.scissor.maxy *= 2;
+      b.filter = PIPE_TEX_FILTER_NEAREST;
+   } else {
+      b.filter = PIPE_TEX_FILTER_LINEAR;
+   }
+   pctx->blit(pctx, &b);
+   return true;
 }
 
 /*
@@ -2037,6 +2109,8 @@ sgx_blit(struct pipe_context *pctx, const struct pipe_blit_info *info)
       b.render_condition_enable = false;
       info = &b;
    }
+   if (ms_blit(pctx, info))
+      return;
    /* a 16-bit unorm destination renders into its rt8, made now, and a
     * source with one is read there (sgx_resource.rt8): on the GPU (gi);
     * the CPU ways keep info, as maps carry the texels across */
@@ -2209,6 +2283,7 @@ sgx_state_init(struct sgx_context *ctx)
    p->set_blend_color = sgx_set_blend_color;
    p->set_stencil_ref = sgx_set_stencil_ref;
    p->set_sample_mask = sgx_set_sample_mask;
+   p->get_sample_position = sgx_get_sample_position;
    p->set_polygon_stipple = sgx_set_polygon_stipple;
    p->set_clip_state = sgx_set_clip_state;
    p->create_sampler_state = sgx_create_sampler_state;

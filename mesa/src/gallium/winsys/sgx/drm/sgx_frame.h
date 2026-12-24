@@ -182,6 +182,7 @@ struct sgxws_eot {
    uint32_t va, stride, w, h;
    uint8_t pbe_format, t1_layout, samples;
    bool raw; /* sgxws_target.raw: no dither */
+   bool unresolved; /* sgxws_target.unresolved */
    uint32_t code;
 };
 
