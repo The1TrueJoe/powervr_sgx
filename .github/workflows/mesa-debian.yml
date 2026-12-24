@@ -34,6 +34,9 @@ on:
       - ukernel/**
       - docs/uapi/**
       - tools/gen/**
+      - tools/release/sgx-debs.sh
+      - tools/detect/**
+      - docs/data/cores.json
       - .github/workflows/mesa-debian.yml
       - .github/workflows/cores-touched.yml
   # pull requests run it themselves (no test branches)
@@ -47,6 +50,9 @@ on:
       - ukernel/**
       - docs/uapi/**
       - tools/gen/**
+      - tools/release/sgx-debs.sh
+      - tools/detect/**
+      - docs/data/cores.json
       - .github/workflows/mesa-debian.yml
       - .github/workflows/cores-touched.yml
 
@@ -168,6 +174,12 @@ jobs:
           # features word <= the in-tree driver's accepted mask (not a hardcoded
           # literal): the firmware and the kernel in this release move together.
           python3 drm/tools/ukfw_features_pin.py --image sgx545.usse
+          # every other core's, for powervr-sgx-firmware: build.py packs its .usse
+          UK_BUILD_ID="ukernel-$v" python3 ukernel/build.py sgx530 fw/sgx530.img fw/sgx530.json
+          grep -q '"assembler": "sgx-asm"' fw/sgx530.json
+          python3 tools/ukernel/usse-info.py --strict --core sgx530 fw/sgx530.usse
+          mkdir -p fw/pkg
+          cp sgx545.usse fw/sgx530.usse fw/pkg/
 
       - name: Packages (.deb)
         env:
@@ -186,29 +198,9 @@ jobs:
           # mesa-sgx: /opt/sgx and what selects it beside Debian's Mesa
           MESA_SGX_BREAKS="$brk" sh mesa/debian/package.sh build/mesa/debian/install amd64 "$mver"
 
-          # sgx545-firmware: the open microkernel
-          F=$PWD/deb/fw
-          mkdir -p $F/DEBIAN $F/lib/firmware/powervr_sgx
-          cp sgx545.usse $F/lib/firmware/powervr_sgx/
-          # the deprecated name, for kernels that know only it (docs/USSE-FORMAT.md)
-          ln -s sgx545.usse $F/lib/firmware/powervr_sgx/sgx545_ukernel.bin
-          cat > $F/DEBIAN/control <<CTL
-          Package: sgx545-firmware
-          Version: $fver
-          Architecture: all
-          Maintainer: Joseph Telaak <joseph@telaak.dev>
-          Section: kernel
-          Priority: optional
-          Description: Open microkernel for the PowerVR SGX545 (powervr_sgx)
-           The GPU firmware the powervr_sgx kernel driver loads, built from source
-           (MIT). No Intel or Imagination code.
-          CTL
-          sed -i 's/^          //' $F/DEBIAN/control
-          [ -z "$brk" ] || sed -i "/^Priority:/a Breaks: $brk" $F/DEBIAN/control
-          printf '#!/bin/sh\nset -e\nif command -v update-initramfs >/dev/null; then update-initramfs -u; fi\n' > $F/DEBIAN/postinst
-          cp $F/DEBIAN/postinst $F/DEBIAN/postrm
-          chmod 755 $F/DEBIAN/postinst $F/DEBIAN/postrm
-          dpkg-deb --root-owner-group --build $F sgx545-firmware_${fver}_all.deb
+          # powervr-sgx-firmware (every core's), the transitional sgx545-firmware, and
+          # the powervr-sgx metapackage for amd64 and i386
+          sh tools/release/sgx-debs.sh fw/pkg "$fver" "$mver" "$brk"
 
           for f in *.deb; do dpkg-deb -I $f | head -12; dpkg-deb -c $f | head -8; done
 
