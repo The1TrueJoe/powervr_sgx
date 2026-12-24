@@ -30,6 +30,10 @@ Restart. This installs three things:
 - `powervr-sgx-firmware`, the open microkernel the GPU runs.
 - `mesa-sgx`, Mesa with the `sgx` driver, in `/opt/sgx` beside Debian's Mesa.
 
+After the restart, run `powervr-sgx-detect`: it says "All set" when the driver drives the
+GPU. If not, it says what is missing. [Check it](../INSTALL.md#check-it) has the same
+checks by hand.
+
 For 32-bit games, add the 32-bit Mesa too, as
 [INSTALL.md](../INSTALL.md#32-bit-games) describes.
 

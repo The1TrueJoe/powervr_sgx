@@ -27,7 +27,8 @@ then:
 sudo apt install powervr-sgx-dkms powervr-sgx
 ```
 
-DKMS builds the driver for the running kernel. The screen stays on the firmware's
+DKMS builds the driver for the running kernel. Restart, and run `powervr-sgx-detect`: it
+says "All set" when the driver drives the GPU. The screen stays on the firmware's
 framebuffer through `simpledrm`, and Xorg's `modesetting` runs glamor on the GPU.
 
 ## Good to know

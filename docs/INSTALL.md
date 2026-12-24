@@ -8,8 +8,9 @@ The supported chips are the SGX545 of:
 - **Intel Atom CE5300 / CE5310** boards.
 - **Intel Clover Trail** tablets (Atom Z2760), which need a kernel of their own.
 
-Other SGX cores are experimental or in bring-up: [CHIPS.md](CHIPS.md) lists every chip,
-and each family has its own page under [devices/](devices/cedarview.md).
+The SGX530 in TI's OMAP3630 and DM3730 is experimental ([its page](devices/omap3.md)), and
+other SGX cores are in bring-up. [Which chip do I have?](CHIPS.md) lists every chip, with a
+page for each family.
 
 Everything here is open source. No Intel or Imagination software is installed.
 
@@ -23,7 +24,7 @@ Everything here is open source. No Intel or Imagination software is installed.
    ```
 
    (Install `curl` first with `sudo apt install curl` if it is missing.)
-2. **Add the apt repository**, as the next section shows.
+2. **Add the apt repository**, as [The apt repository](#the-apt-repository) below shows.
 3. **Install the driver:**
 
    ```bash
@@ -74,7 +75,7 @@ delete the file and stop. Then add the repository's entry:
 printf 'Types: deb\nURIs: https://telaak.dev/powervr_sgx\nSuites: trixie\nComponents: main\nSigned-By: /usr/share/keyrings/powervr-sgx.gpg\n' | sudo tee /etc/apt/sources.list.d/powervr-sgx.sources
 ```
 
-Then install:
+Then update apt's package lists and install:
 
 ```bash
 sudo apt update
@@ -89,8 +90,8 @@ Restart, and go on with "Check it" below. To remove the repository again, delete
 
 ### Nightly builds
 
-The same repository has a second suite, `trixie-nightly`: every package built from the `dev` branch, at most once a day and only when `dev` has changed.
-They are builds of work in progress, not checked the way a release is, for trying fixes
+The same repository has a second suite, `trixie-nightly`: every package built from the
+`dev` branch, at most once a day and only when `dev` has changed. They are builds of work in progress, not checked the way a release is, for trying fixes
 early. Their versions, such as `26.2.5+sgx0.2.4+git20261213.181502.b2e7c68c`, sort above
 the release they follow and below the next one.
 

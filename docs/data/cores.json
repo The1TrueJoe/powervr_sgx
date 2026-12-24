@@ -56,7 +56,7 @@
       "platforms": "Allwinner A31 (the port's board); TI OMAP5, AM57xx and Allwinner A83T untried",
       "kernel": "Not on `dev` yet",
       "microkernel": "Not on `dev` yet",
-      "mesa": "USSE2 backend out of tree; its shared driver and compiler fixes are in review (#529)",
+      "mesa": "The compiler's USSE2 backend is in tree (#610), with the port's shared fixes (#529); the driver doesn't run on the core yet",
       "gating": "To come: off unless a module option asks",
       "tests": "To come with the core"
     },

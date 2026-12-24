@@ -1,9 +1,9 @@
 # Linux GPU driver for the Allwinner A31 and A83T (PowerVR SGX544)
 
 The Allwinner A31 and A83T, in tablets and boards, have a PowerVR SGX544, a USSE2 core.
-Its port is **experimental** and still out of tree: its kernel and microkernel parts
-aren't on `dev` yet, and its shared driver and compiler fixes are in review (#529).
-Nothing in the packages drives it yet.
+Its port is **experimental** and not in a release yet. Mesa's compiler can already
+generate code for it, while its kernel and microkernel parts are still to land, so nothing
+in the packages drives it yet.
 
 ## Check
 
@@ -18,5 +18,5 @@ AM57xx have the same core and are untried.
 
 Once the core lands, it ships in the same packages as the others, off by default behind a
 module option, as the SGX530 does: `powervr-sgx-dkms` builds the driver for the board's
-kernel, and `powervr-sgx-firmware` carries `powervr_sgx/sgx544.usse`. Follow #529 and
-[CORES.md](../CORES.md).
+kernel, and `powervr-sgx-firmware` carries `powervr_sgx/sgx544.usse`.
+[CORES.md](../CORES.md) has where the port stands.
