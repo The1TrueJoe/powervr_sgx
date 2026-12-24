@@ -6,7 +6,7 @@ name: pr-gate
 
 on:
   pull_request:
-    branches: [dev, main]
+    branches: [dev, main, release/v0.3]
 
 permissions:
   contents: read

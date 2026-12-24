@@ -1,0 +1,56 @@
+# Fixes land on dev; one labeled "backport v0.3" also goes to release/v0.3
+# until 0.4.0 ships (docs/RELEASING.md). On merge, or on labeling after
+# merge, cherry-pick the merge commit onto release/v0.3 and open a pull
+# request. A conflict opens an issue instead, to resolve by hand. Checks
+# don't run on pull requests this token opens: a maintainer reopens it.
+name: backport
+
+on:
+  pull_request_target:
+    types: [closed, labeled]
+    branches: [dev]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  backport:
+    if: >-
+      github.event.pull_request.merged &&
+      contains(github.event.pull_request.labels.*.name, 'backport v0.3') &&
+      (github.event.action == 'closed' || github.event.label.name == 'backport v0.3')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      N: ${{ github.event.pull_request.number }}
+      TITLE: ${{ github.event.pull_request.title }}
+      SHA: ${{ github.event.pull_request.merge_commit_sha }}
+      TARGET: release/v0.3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: release/v0.3
+          fetch-depth: 0
+      - name: Cherry-pick and open the pull request
+        run: |
+          set -eu
+          b="backport/v0.3/$N"
+          if git ls-remote --exit-code --heads origin "$b" >/dev/null; then
+            echo "$b exists"; exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$b"
+          if [ "$(git rev-list --parents -n1 "$SHA" | wc -w)" -gt 2 ]; then m="-m 1"; else m=""; fi
+          if git cherry-pick -x $m "$SHA"; then
+            git push origin "$b"
+            gh pr create -B "$TARGET" -H "$b" -t "[v0.3] $TITLE" \
+              -b "Backport of #$N to $TARGET (cherry-pick of $SHA). A maintainer reopens this pull request so its checks run."
+          else
+            git cherry-pick --abort || true
+            gh issue create -t "Backport of #$N to $TARGET conflicts" \
+              -b "Cherry-picking $SHA onto $TARGET conflicts. Resolve by hand into a pull request on $TARGET."
+          fi
