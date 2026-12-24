@@ -58,6 +58,8 @@ and the package inside still says `0.2.0~rc1`.
 ## Steps
 
 0. Put the notes in `docs/releases/v<version>.md` on `dev`; the tag's draft takes them.
+   A draft of the notes carries a "Draft" note and **TODO** lines while work is still
+   landing: none may be left when you tag.
    Then merge `dev` into `main` with a merge commit, so `main`'s tree is `dev`'s. Releases
    are cut on `main`. Open the pull request from a branch cut from `dev`, such as
    `release-merge/v<version>`, never from `dev` itself: the repository deletes a pull
@@ -148,7 +150,17 @@ drops anything that only exists on `dev` (such as `driver-diff` lists), and open
 request titled `[v0.3] …` that merges once its checks pass.
 
 To release 0.3.x, rehearse and tag on `release/v0.3` as in the steps above, with
-`--ref release/v0.3`. Backports end when 0.4.0 ships: then remove the label.
+`--ref release/v0.3`.
+
+**Backports end when 0.4.0 ships.** Once v0.4.0 is published:
+
+1. Merge or close the open `[v0.3]` pull requests. If one of them should still reach 0.3.x
+   users, tag that last 0.3.x release first.
+2. Delete the `backport v0.3` label, so nothing new is marked for it.
+3. Leave `release/v0.3` and its tags where they are, for reference. Nothing more is
+   cherry-picked onto it.
+
+From then on, fixes reach users in the releases after 0.4.0.
 
 ## One-time setup for the apt repository
 
