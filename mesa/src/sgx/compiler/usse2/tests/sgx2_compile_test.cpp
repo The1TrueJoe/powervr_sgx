@@ -2044,6 +2044,63 @@ sgx2_compile_test::npot_wrap_reads(bool derivatives)
    }
 }
 
+/* a 2D array's read takes the program's filter too (FULL, one axis, no mipmaps): its two reads are
+ * array reads of s, t and the layer, the layer the sample's own */
+#define NW_ARRAY_COORDS     3u
+#define NW_ARRAY_LAYER      2u
+#define NW_ARRAY_FULL_READS 2u
+TEST_F(sgx2_compile_test, npot_wrap_array_keeps_layer)
+{
+   start_fragment();
+   driver_options();
+   struct sgx_npot_wrap nw = {};
+   nw.axes = SGX_NPOT_WRAP_S_FLAG;
+   nw.form = SGX_NPOT_WRAP_FORM_FULL;
+   nw.mip = SGX_NPOT_WRAP_MIP_NONE;
+   nw.mag_linear = true;
+   nw.min_linear = true;
+   nw.size[0] = 63;
+   nw.size[1] = 57;
+   nw.lod[1] = NW_MIN_LOD;
+   nw.lod[2] = NW_MAX_LOD;
+   nir_def *v = nir_load_var(&b, varying("v", NW_ARRAY_COORDS, VARYING_SLOT_VAR0));
+   nir_tex_instr *tex = nir_tex_instr_create(b.shader, 1);
+
+   tex->op = nir_texop_tex;
+   tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
+   tex->is_array = true;
+   tex->coord_components = NW_ARRAY_COORDS;
+   tex->dest_type = nir_type_float32;
+   tex->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, v);
+   nir_def_init(&tex->instr, &tex->def, 4, 32);
+   nir_builder_instr_insert(&b, &tex->instr);
+   color(&tex->def);
+   nir_divergence_analysis(b.shader);
+   ASSERT_TRUE(sgx_lower_npot_wrap(b.shader, &nw, 1));
+
+   const nir_scalar layer = nir_scalar_chase_movs(nir_get_scalar(v, NW_ARRAY_LAYER));
+   unsigned reads = 0;
+
+   nir_foreach_block (block, nir_shader_get_entrypoint(b.shader)) {
+      nir_foreach_instr (instr, block) {
+         if (instr->type != nir_instr_type_tex)
+            continue;
+         nir_tex_instr *t = nir_instr_as_tex(instr);
+         const int ci = nir_tex_instr_src_index(t, nir_tex_src_coord);
+
+         ASSERT_GE(ci, 0);
+         EXPECT_TRUE(t->is_array);
+         EXPECT_EQ(t->coord_components, NW_ARRAY_COORDS);
+         nir_def *c = t->src[ci].src.ssa;
+         ASSERT_EQ(c->num_components, NW_ARRAY_COORDS);
+         const nir_scalar got = nir_scalar_chase_movs(nir_get_scalar(c, NW_ARRAY_LAYER));
+         EXPECT_TRUE(got.def == layer.def && got.comp == layer.comp) << "read " << reads;
+         reads++;
+      }
+   }
+   EXPECT_EQ(reads, NW_ARRAY_FULL_READS);
+}
+
 /* a color mask keeping green and alpha, no blending: the products are the color and
  * nothing, then the kept bytes the tile and nothing */
 TEST_F(sgx2_compile_test, color_mask_keeps_green_alpha)

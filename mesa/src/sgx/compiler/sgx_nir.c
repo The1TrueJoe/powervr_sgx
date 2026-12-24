@@ -741,14 +741,28 @@ sgx_npot_wrap_axis(nir_builder *b, nir_def *x, nir_def *sz, nir_def *inv, bool m
    return nir_fsub(b, p, i);
 }
 
-/* a read like tex's at coord, at level lod (an integer as a float) when not NULL */
+/* a 2D array read's coordinate: s, t and the layer, which the program's reads keep */
+#define NPOT_WRAP_ARRAY_COORDS  3u
+#define NPOT_WRAP_LAYER_CHANNEL 2u
+
+/* a read like tex's at coord (s and t; an array's layer kept from tex), at level lod (an integer as
+ * a float) when not NULL */
 static nir_def *
 npot_wrap_read(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *lod)
 {
    nir_tex_instr *t = nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
+   const int ci = nir_tex_instr_src_index(t, nir_tex_src_coord);
 
+   if (tex->is_array) {
+      nir_def *orig = tex->src[nir_tex_instr_src_index(tex, nir_tex_src_coord)].src.ssa;
+      nir_def *s_coord = nir_channel(b, coord, 0);
+      nir_def *t_coord = nir_channel(b, coord, 1);
+      nir_def *layer = nir_channel(b, orig, NPOT_WRAP_LAYER_CHANNEL);
+
+      coord = nir_vec3(b, s_coord, t_coord, layer);
+   }
    nir_builder_instr_insert(b, &t->instr);
-   nir_src_rewrite(&t->src[nir_tex_instr_src_index(t, nir_tex_src_coord)].src, coord);
+   nir_src_rewrite(&t->src[ci].src, coord);
    if (lod) {
       static const nir_tex_src_type drop[] = {nir_tex_src_bias, nir_tex_src_ddx, nir_tex_src_ddy,
                                               nir_tex_src_lod, nir_tex_src_min_lod};
@@ -1005,7 +1019,8 @@ lower_npot_wrap(nir_builder *b, nir_tex_instr *tex, const struct npot_wrap_data 
    const unsigned u = tex->texture_index;
 
    if (u >= d->n || (!d->units[u].axes && !d->units[u].lod_fix) || tex->sampler_dim != GLSL_SAMPLER_DIM_2D ||
-       tex->is_array || tex->is_shadow || nir_alu_type_get_base_type(tex->dest_type) != nir_type_float ||
+       (tex->is_array && tex->coord_components != NPOT_WRAP_ARRAY_COORDS) || tex->is_shadow ||
+       nir_alu_type_get_base_type(tex->dest_type) != nir_type_float ||
        (tex->op != nir_texop_tex && tex->op != nir_texop_txb && tex->op != nir_texop_txl &&
         tex->op != nir_texop_txd) ||
        nir_tex_instr_src_index(tex, nir_tex_src_coord) < 0 ||
