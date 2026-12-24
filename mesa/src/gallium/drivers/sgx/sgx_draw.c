@@ -717,17 +717,30 @@ word_mask(const struct sgx_context *ctx, unsigned mask)
       return mask;
    if (rgb565)
       return mask ? PIPE_MASK_RGBA : 0;
+   /* an F16 pair: channel 2c in bytes 0-1 (B, G), 2c + 1 in 2-3 (R, A) */
+   if (sgx_tex_half_pairs(sgx_cbuf(ctx)->format))
+      return (mask >> (2 * ctx->rt_plane) & 1 ? PIPE_MASK_B | PIPE_MASK_G : 0) |
+             (mask >> (2 * ctx->rt_plane + 1) & 1 ? PIPE_MASK_R | PIPE_MASK_A
+                                                  : 0);
    return mask >> ctx->rt_plane & 1 ? PIPE_MASK_RGBA : 0;
 }
 
-/* the planes of a planar color buffer (RG32 2, RGBA32 4), 0 for others */
+/* the channels of plane c of a planar color buffer, as a color mask's bits */
+static unsigned
+plane_channels(const struct sgx_context *ctx, unsigned c)
+{
+   return sgx_tex_half_pairs(sgx_cbuf(ctx)->format) ? 3u << (2 * c) : 1u << c;
+}
+
+/* the planes of a planar color buffer (RG32 2, RGBA32 4; F16 pairs RG16F 1,
+ * RGBA16F 2), 0 for others */
 static unsigned
 planar_planes(const struct sgx_context *ctx)
 {
    if (!sgx_cbuf(ctx)->texture)
       return 0;
    unsigned n = sgx_tex_raw32(sgx_cbuf(ctx)->format);
-   return n > 1 ? n : 0;
+   return n > 1 || sgx_tex_half_pairs(sgx_cbuf(ctx)->format) ? n : 0;
 }
 
 /* does the bound fragment shader write color buffer t (gl_FragColor writes
@@ -815,8 +828,24 @@ clear_target(struct pipe_context *pctx, unsigned buffers,
                 scissor_state, color, depth, stencil);
       return;
    }
+   bool half = sgx_tex_half_pairs(sgx_cbuf(ctx)->format);
+
    for (unsigned c = 0; c < planes; c++) {
       union pipe_color_union v = {.ui = {color->ui[c]}};
+
+      /* an F16 pair: its word (clear_one stores it as it is), the mask by
+       * byte (word_mask) */
+      if (half) {
+         v.ui[0] = _mesa_float_to_half(color->f[2 * c]) |
+                   (uint32_t)_mesa_float_to_half(color->f[2 * c + 1]) << 16;
+         if (!(buffers & PIPE_CLEAR_COLOR0) && c)
+            break;
+         ctx->rt_plane = c;
+         clear_one(pctx, c ? buffers & PIPE_CLEAR_COLOR0 : buffers,
+                   word_mask(ctx, color_clear_mask), stencil_clear_mask,
+                   scissor_state, &v, depth, stencil);
+         continue;
+      }
 
       /* a unorm one (RGB10_A2, 16-bit): the value its channel holds, as
        * a draw writes it (rt_unorm) */
@@ -865,7 +894,8 @@ clear_one(struct pipe_context *pctx, unsigned buffers,
                            ctx->framebuffer.zsbuf.format));
 
    if (sgx_cbuf(ctx)->texture &&
-       !util_format_has_alpha(sgx_cbuf(ctx)->format) && cm)
+       !util_format_has_alpha(sgx_cbuf(ctx)->format) && cm &&
+       !sgx_tex_half_pairs(sgx_cbuf(ctx)->format))
       cm |= PIPE_MASK_A;
    /* R8 and RG8 (stored as RGBA8): a clear of all their channels writes
     * every byte with the color they read as, (r, g or 0, 0, 1) */
@@ -873,9 +903,10 @@ clear_one(struct pipe_context *pctx, unsigned buffers,
    bool rg_whole = tm != PIPE_MASK_RGBA && (cm & tm) == tm;
 
    cm = rg_whole ? PIPE_MASK_RGBA : cm & tm;
-   /* an R32 word, or a plane, is one channel: its four bytes or none */
-   if (sgx_cbuf(ctx)->texture &&
-       sgx_tex_raw32(sgx_cbuf(ctx)->format))
+   /* an R32 word, or a plane, is one channel: its four bytes or none (an
+    * F16 pair's mask is by byte already: clear_target) */
+   if (sgx_cbuf(ctx)->texture && sgx_tex_raw32(sgx_cbuf(ctx)->format) &&
+       !sgx_tex_half_pairs(sgx_cbuf(ctx)->format))
       cm = cm & PIPE_MASK_R ? PIPE_MASK_RGBA : 0;
    wmask = (cm & PIPE_MASK_B ? 1 : 0) | (cm & PIPE_MASK_G ? 2 : 0) |
            (cm & PIPE_MASK_R ? 4 : 0) | (cm & PIPE_MASK_A ? 8 : 0);
@@ -5329,7 +5360,8 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
       unsigned planes = planar_planes(ctx), cm = planes ? color_mask(ctx) : 1;
 
       for (unsigned c = 0; c < MAX2(planes, 1); c++) {
-         if (planes && !(cm >> c & 1) && (drawn || c + 1 < planes))
+         if (planes && !(cm & plane_channels(ctx, c)) &&
+             (drawn || c + 1 < planes))
             continue;
          ctx->rt_plane = c;
          ctx->rt_later_pass = drawn;

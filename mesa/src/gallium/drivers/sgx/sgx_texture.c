@@ -168,14 +168,29 @@ sgx_tex_format(enum pipe_format format)
    }
 }
 
+DEBUG_GET_ONCE_BOOL_OPTION(sgx_no_f16x2, "SGX_NO_F16X2", false)
+
+/* RG16F and RGBA16F as planes of F16 pairs, R | G << 16 then B | A << 16:
+ * one pass a pair renders them, a read a pair samples them.  SGX_NO_F16X2=1:
+ * F32 planes, one a channel */
+bool
+sgx_tex_half_pairs(enum pipe_format format)
+{
+   return (format == PIPE_FORMAT_R16G16_FLOAT ||
+           format == PIPE_FORMAT_R16G16B16A16_FLOAT) &&
+          !debug_get_option_sgx_no_f16x2();
+}
+
 /* The 32-bit words of a texel of an R32, RG32 or RGBA32 format (1, 2, 4);
  * RG32 and RGBA32 are stored planar, one R32 texture a channel at
  * sgx_tex_plane_stride apart, so that a pass per channel can render into
  * them (the PBE writes 32 bits a pixel) and a read per channel sample them;
- * 0 for other formats */
+ * F16 pairs a word a pair (sgx_tex_half_pairs); 0 for other formats */
 unsigned
 sgx_tex_raw32(enum pipe_format format)
 {
+   if (sgx_tex_half_pairs(format))
+      return util_format_get_blocksize(format) / 4;
    switch (format) {
    case PIPE_FORMAT_R32_UINT:
    case PIPE_FORMAT_R32_SINT:
@@ -2347,8 +2362,11 @@ sgx_tex_level_select(const struct pipe_sampler_view *view,
     * texture's, sgx_tex_offset) */
    if (prsc->target != PIPE_TEXTURE_2D && prsc->target != PIPE_TEXTURE_3D)
       return false;
+   /* (RG16F's one plane is a pair: planar, as RG32's) */
    if (sgx_tex_word32(prsc->format))
-      return (sgx_tex_raw32(prsc->format) == 1 || depth) &&
+      return ((sgx_tex_raw32(prsc->format) == 1 &&
+               !sgx_tex_half_pairs(prsc->format)) ||
+              depth) &&
              !sgx_tex_word_chain(prsc);
    return !twiddled(u_minify(prsc->width0, base),
                     u_minify(prsc->height0, base)) &&

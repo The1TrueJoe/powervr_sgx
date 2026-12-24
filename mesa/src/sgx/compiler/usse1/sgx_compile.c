@@ -4248,17 +4248,26 @@ emit_intrinsic(struct sgx_ctx *c, nir_intrinsic_instr *in)
       emit_store_global(c, in);
       return;
    case nir_intrinsic_load_output: {
-      /* the tile's packed word (rt_packed), for a blend in the program */
+      /* the tile's packed word (rt_packed), for a blend in the program;
+       * an F16 pair's two halves as F32 (rt_half) */
       nir_io_semantics sem = nir_intrinsic_io_semantics(in);
+      unsigned nc = c->opts->rt_half ? 2 : 1;
       if (c->stage != MESA_SHADER_FRAGMENT || !(c->opts->rt_packed & 1) ||
           (sem.location != FRAG_RESULT_DATA0 &&
            sem.location != FRAG_RESULT_COLOR) ||
-          in->def.num_components != 1 || in->def.bit_size != 32) {
+          in->def.num_components != nc || in->def.bit_size != 32) {
          sgx_fail(c, "output read");
          return;
       }
-      struct sgx_ref r = ref(SGX_F_O, 0);
-      set_refs(c, &in->def, &r, 1);
+      struct sgx_ref r[2] = {ref(SGX_F_O, 0)};
+      if (c->opts->rt_half) {
+         for (unsigned k = 0; k < 2; k++) {
+            r[k] = vref(new_vreg(c, 1), 0);
+            emit_pck(c, SGX_OP_PCK_F32_F16, r[k], half16(ref(SGX_F_O, 0), k),
+                     ref(SGX_F_IMM, 0), &NOF);
+         }
+      }
+      set_refs(c, &in->def, r, nc);
       return;
    }
    case nir_intrinsic_load_barycentric_pixel:
@@ -5333,10 +5342,18 @@ emit_texel(struct sgx_ctx *c, nir_tex_instr *tex, struct sgx_sample *s,
    if (raw_unit(c, s->sampler) && (c->opts->tex_srgb16 >> s->sampler & 1)) {
       /* a plane of a decoded sRGB copy: two unorm16 halves, each to F32
        * and scaled (sgx_lower_tex made the read 32-bit); a 16-bit norm
-       * copy's snorm16 halves sign-extended (sgx_lower_tex clamps -1) */
+       * copy's snorm16 halves sign-extended (sgx_lower_tex clamps -1); an
+       * F16 pair's halves to F32 (tex_f16) */
       bool sn = c->opts->tex_n16_snorm >> s->sampler & 1;
+      bool f16 = c->opts->tex_f16 >> s->sampler & 1;
       struct sgx_ref r[4];
       for (unsigned k = 0; k < 2; k++) {
+         if (f16) {
+            r[k] = vref(new_vreg(c, 1), 0);
+            emit_pck(c, SGX_OP_PCK_F32_F16, r[k], half16(raw, k),
+                     ref(SGX_F_IMM, 0), &NOF);
+            continue;
+         }
          struct sgx_ref t = vref(new_vreg(c, 1), 0);
          r[k] = vref(new_vreg(c, 1), 0);
          emit_pck(c, sn ? SGX_OP_PCK_F32_S16 : SGX_OP_PCK_F32_U16, t,
@@ -6594,6 +6611,36 @@ static void
 emit_color(struct sgx_ctx *c)
 {
    emit_depth(c);
+   if ((c->opts->rt_packed & 1) && c->opts->rt_half) {
+      /* an F16-pair plane: channels 0 and 1 as two F16 in one word,
+       * pck.f16.f32 straight into pa0 (it truncates: ISA.md) */
+      if (c->color_mask & ~3u) {
+         sgx_fail(c, "F16-pair render target: output 0 writes mask 0x%x",
+                  c->color_mask);
+         return;
+      }
+      struct sgx_ref x[2];
+      for (unsigned k = 0; k < 2; k++) {
+         x[k] = c->has_color && (c->color_mask >> k & 1) ? c->color[k]
+                                                         : ref(SGX_F_K, 0);
+         if (x[k].h16) {
+            struct sgx_ref w = vref(new_vreg(c, 1), 0);
+            emit_pck(c, SGX_OP_PCK_F32_F16, w, x[k], ref(SGX_F_IMM, 0), &NOF);
+            x[k] = w;
+         }
+      }
+      c->color_pa = 0;
+      struct sgx_ins *pk = ins_alloc(c, SGX_INS_ALU, SGX_OP_PCK_F16_F32);
+      struct sgx_ref d = ref(SGX_F_PA, 0);
+      d.h16 = 1;
+      pk->nops = 3;
+      pk->op[0] = d;
+      pk->op[1] = x[0];
+      pk->op[2] = x[1];
+      emit(c, pk);
+      emit_feedback(c);
+      return;
+   }
    if (c->opts->rt_packed & 1) {
       /* the render target's word, packed by the driver */
       if (c->color_mask & ~1u) {

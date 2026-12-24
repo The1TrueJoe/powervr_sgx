@@ -371,6 +371,9 @@ struct sgx_pipe_shader {
    uint8_t rt_int;
    /* and an unsigned float one (R11G11B10F's planes): negative stored 0 */
    bool rt_ufloat;
+   /* and its plane holds an F16 pair (sgx_tex_half_pairs): plane c is
+    * channels 2c and 2c + 1 (the compiler's rt_half) */
+   bool rt_half;
    /* color buffer 0 is native RGB565 (PBE 3): output 0's channels packed
     * as the DDK's color word (pack_565_outputs) */
    bool rt_565;
@@ -493,6 +496,9 @@ struct sgx_pipe_shader {
    uint32_t n16_one, n16_snorm;
    /* of those, units whose plane reads the PDS may make (tex_n16_pds) */
    uint32_t n16_pds;
+   /* units bound to planes of F16 pairs (sgx_tex_half_pairs; the compiler's
+    * tex_srgb16 + tex_f16), and of those RG16F's, one plane (tex_n16_one) */
+   uint32_t f16x2, f16_one;
 };
 
 struct sgx_vertex_elements {
