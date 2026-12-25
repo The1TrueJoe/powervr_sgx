@@ -323,7 +323,7 @@ run with two processes (two VMs) at different sizes.
   0x4d2c are written, and in which order relative to the TA kick?
 - **Q5 BIF.** At a TA kick while a 3D runs, in each bank (0x0000, 0x8000,
   0xc000): BIF_BANK0 (0x0c78) and DIR_LIST_BASE0/1/2 (0x0c84, 0x0c38, and
-  the third) — which list the TA and the 3D use, same VM and two VMs.
+  the third): which list the TA and the 3D use, same VM and two VMs.
 - **Q6 the render's end.** At the 3D's end while a TA is mid-scene: the
   writes to 0x06a4, 0x063c, 0x0658, 0x4a58, and anything else the DPM gets
   then; and whether the original driver waits for the TA before it, or not.

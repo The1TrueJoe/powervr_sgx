@@ -229,7 +229,7 @@ struct ht_stage;
 
 /* What a USSE2 program is compiled for (sgx_compile_options
  * uniform_values): set around compile_shader() by sgx_usse2_specialize() */
-/* the texture units a specialisation names words for, and the words of each (T0 to T3) */
+/* the texture units a specialization names words for, and the words of each (T0 to T3) */
 #define SGX_SPEC_TEX_UNITS 16u
 
 /* A rendered depth texture of the SGX544 read where the render stored it (SGX_DEPTH_INPLACE): the
@@ -345,7 +345,7 @@ struct sgx_usse2_spec {
    uint16_t border_size[SGX_SPEC_TEX_UNITS][2];
    /* the sampler view swizzles of the units, with an X format's alpha forced to 1 */
    uint16_t swz[PIPE_MAX_SAMPLERS];
-   bool specialised; /* made for a draw (the words are its); false: a trial at creation */
+   bool specialized; /* made for a draw (the words are its); false: a trial at creation */
    /* arithmetic on uniform values is left to the program, not folded into one immediate
     * (sgx_compile_options.no_uniform_fold): a program whose values keep changing is then
     * patched, not compiled again (sgx_pipe_shader spec.no_uniform_fold) */
@@ -830,7 +830,7 @@ struct sgx_pipe_shader {
     * into all 8 doesn't compile them again every time) */
    struct sgx_pipe_shader *variants_srgb[16];
    unsigned next_variant_srgb;
-   /* USSE2 pixel program: the same made for each other shape of its specialisation it was drawn
+   /* USSE2 pixel program: the same made for each other shape of its specialization it was drawn
     * with lately (the texture words but the bases, blend state and per-unit flags), so draws that
     * alternate between shapes, as a compositor's RGBX and RGBA views do, don't make it again
     * each time (sgx_usse2_specialize_fs) */

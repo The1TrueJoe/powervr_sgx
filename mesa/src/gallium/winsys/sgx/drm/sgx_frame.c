@@ -32,6 +32,8 @@
 #include "sgx_frame.h"
 #include "sgx_pds.h"
 
+DEBUG_GET_ONCE_BOOL_OPTION(sgx_tex_general_heap, "SGX_TEX_GENERAL_HEAP", false)
+
 /* Placement: PDS programs on 64 bytes, USSE programs on 128, DMA sources on
  * 32 [D: captured PDS programs start on 32; G: what the hardware needs is
  * untested] */
@@ -146,7 +148,7 @@ sgxws_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgxws_mem mem,
    /* SGX_TEX_GENERAL_HEAP: sampled buffers go to the general heap (addresses from 0x3e000000), a
     * probe of the dependent read's state address, whose top nibble may not be covered */
    if ((mem == SGXWS_MEM_TEXTURE || mem == SGXWS_MEM_RENDER_TARGET || mem == SGXWS_MEM_SCANOUT) &&
-       debug_get_bool_option("SGX_TEX_GENERAL_HEAP", false)) {
+       sgx_tex_general_heap()) {
       e = sgxws_bo_alloc_heap(d, bo, SGX_HEAP_GENERAL,
                               mem == SGXWS_MEM_TEXTURE ? 0x3 : color, size, align);
       if (!e && mem != SGXWS_MEM_TEXTURE)

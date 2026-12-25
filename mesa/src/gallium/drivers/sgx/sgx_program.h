@@ -30,7 +30,7 @@ uint32_t sgx_fs_program(struct sgx_context *ctx, struct sgx_pipe_shader *so,
 bool sgx_program_compile_nir(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                              struct nir_shader *orig);
 
-/* The same for a USSE2 draw's specialisation (sgx_usse2_specialize):
+/* The same for a USSE2 draw's specialization (sgx_usse2_specialize):
  * fs_vary is the fragment shader's varying layout for a vertex program, and
  * ctx->usse2_spec holds the draw's constant values and texture words.  No
  * upload: a compile on the host, as the tablet makes it, for a reproduction. */

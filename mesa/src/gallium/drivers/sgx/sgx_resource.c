@@ -308,10 +308,11 @@ sgx_resource_create(struct pipe_screen *pscreen,
       int e;
 
       res->pitch = sgx_scanout_pitch_px(templ->width0);
-      /* A scanout buffer of a screen without the display device (a Wayland client on
-       * the render node, whose compositor may put it on a plane): contiguous memory,
-       * which a display without an IOMMU imports */
-      bool contig = !screen->ro && (templ->bind & PIPE_BIND_SCANOUT) && shareable(templ) &&
+      /* On the SGX544, a scanout buffer of a screen without the display device (a Wayland
+       * client on the render node, whose compositor may put it on a plane): contiguous
+       * memory, which a display without an IOMMU imports */
+      bool contig = screen->core->usse == SGX_USSE2 && !screen->ro &&
+                    (templ->bind & PIPE_BIND_SCANOUT) && shareable(templ) &&
                     !(sgx_drv_debug2 & SGX_DEBUG2_NO_PLANES);
 
       res->stride = res->pitch * util_format_get_blocksize(templ->format);
@@ -2809,7 +2810,8 @@ display_has_planes(const struct renderonly *ro)
 void
 sgx_resource_screen_init(struct sgx_screen *screen)
 {
-   screen->display_planes =
+   /* the SGX544's displays (no IOMMU); other cores keep their buffers until measured */
+   screen->display_planes = screen->core->usse == SGX_USSE2 &&
       !(sgx_drv_debug2 & SGX_DEBUG2_NO_PLANES) && display_has_planes(screen->ro);
    screen->base.resource_create = sgx_resource_create;
    /* partial renders are the SGX544's (its region array's tiles) */
