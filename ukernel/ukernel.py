@@ -712,22 +712,21 @@ def build(a):
         if DIAG_R17_REG is not None:               # the patched value, before any memory access
             a.i(f"str #{DIAG_R17_REG // 4}, r17")
         if DIAG_VARIANTS:
-            # Which bank a write lands in: r0-r3, pa0-pa3 and o0-o3 stored r17-relative
-            # (words 0x40-0x4b), writes to each bank, then the same stores (0x50-0x5b).
-            # With r17 read as 0, they land on a page the host maps at 0. r-bank writes
-            # in every form left the r bank unchanged here.
-            regs = [f"{b}{n}" for b in ("r", "pa", "o") for n in range(4)]
-            for k, r in enumerate(regs):
-                a.i(f"st.a.d r17, #{0x40 + k}, {r} [moe]")
-            a.i("idf")
+            # What the pa bank takes (mov with mask=1 writes it, r writes don't land):
+            # a plain mov, a 32-bit constant by and/or, a load, an imae, and how far up
+            # writes reach. Stored r17-relative (words 0x50-0x5a); with r17 read as 0,
+            # onto a page the host maps at 0.
+            a.i("mov pa0, #5")
+            a.i("and pa1, pa1, #0 [skipinv mask=1]")
+            a.i("or pa1, pa1, #0x3000 [skipinv mask=1]")
+            a.i("or pa1, pa1, #0x3200 [skipinv rot=16 mask=1]")
+            a.i("ld.a.d pa2, pa1, #0 [moe]")             # the control block's word 0, itself
             a.i("wdf")
-            a.i("mov pa0, r0 [mask=1]")
-            a.i("limm pa1, #0x11111110 [skipinv]")
-            a.i("mov pa2, #5 [mask=1]")
-            a.i("mov o0, r0 [mask=1]")
-            a.i("limm o1, #0x22222220 [skipinv]")
-            a.i("mov o2, #6 [mask=1]")
-            a.i("mov r1, pa3 [mask=1]")
+            a.i("imae pa3, pa2, #1, #1 [t2=u32]")
+            a.i("mov pa4, pa1 [mask=1]")
+            for n in (8, 16, 24, 31, 35, 63):
+                a.i(f"mov pa{n}, #{n} [mask=1]")
+            regs = ["pa0", "pa1", "pa2", "pa3", "pa4", "pa8", "pa16", "pa24", "pa31", "pa35", "pa63"]
             for k, r in enumerate(regs):
                 a.i(f"st.a.d r17, #{0x50 + k}, {r} [moe]")
             a.i("idf")
