@@ -1,0 +1,21 @@
+gallivm: a no-integer shader's bcsel becomes an fcsel, not an flrp
+
+With no_integers, lp_build_nir_soa lowers booleans to floats with
+nir_lower_bool_to_float(nir, false). Without fcsel, that pass rewrites
+every bcsel as an flrp, after lp_build_opt_nir has already lowered flrp,
+and gallivm has no code for flrp: any vertex shader with a select (a
+conditional, a dynamic index into an array) dies in the draw module.
+gallivm's own no-integer rules already turn a 32-bit fcsel back into a
+bcsel on an fneu, which it emits, so ask for fcsel.
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
+@@ -6199,7 +6199,7 @@
+       NIR_PASS(_, nir, nir_lower_int_to_float);
+       NIR_PASS(_, nir, lp_nir_no_integer_intrinsic_fixup);
+       NIR_PASS(_, nir, nir_opt_copy_prop);
+-      NIR_PASS(_, nir, nir_lower_bool_to_float, false);
++      NIR_PASS(_, nir, nir_lower_bool_to_float, true);
+       NIR_PASS(_, nir, lp_nir_lower_if_float_cond);
+       NIR_PASS(_, nir, lp_nir_no_integer_lowering);
+    }

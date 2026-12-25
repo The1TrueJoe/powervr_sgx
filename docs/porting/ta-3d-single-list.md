@@ -1,9 +1,11 @@
 <!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright © 2026 Andrew Haines -->
+
 # One page list for the TA and the 3D (SGX544): a design
 
-**Built in parts:** the kernel's small form (§8) and the microkernel's late release (§9), both
-off by default. Labels (CLEANROOM.md tags in brackets): **S**, the original driver does it
+**Built in parts:** the kernel's small form (§8) and the microkernel's late release (§9). The
+kernel takes the small form by default when the microkernel image has the late release and the
+host's events (feature bits 9 and 10; `sgx544_overlap=-1`, §10-12). Labels (CLEANROOM.md tags in brackets): **S**, the original driver does it
 (`capture`, from a capture of the stock overlap; prose in
 runs-2026-12-19/overlap-spec/FINDINGS.md); **O**, seen on our hardware (`hardware`); **U**,
 unknown, with the test that would settle it.
@@ -142,8 +144,8 @@ A start count for each scene was tried first and isn't enough (ta-3d-overlap.md 
 
 ## 8. The small form: one list, loaded when idle
 
-`sgx544_ovl_one_list=1` (default 0, for `sgx544_overlap=2`) is the part of this design that
-needs no microkernel change:
+`sgx544_ovl_one_list=1` (for `sgx544_overlap=2`; the default, -1, takes it with an image that
+has feature bits 9 and 10) is the part of this design that needs no microkernel change:
 
 - A scene beside a running 3D writes nothing to the free list's registers or memory. It goes
   on at the live head, with the live count.
@@ -409,6 +411,7 @@ at 200 pages (§11); reuse at 600, 220 and 200 pages (§12); stored depth (15 pr
 checks); the geometry and load series above.
 
 **Before it could be the default**, what hasn't been shown:
+
 - one-core scenes, which Mesa never makes now, and three cores (SGX544MP3);
 - a scene larger than the whole buffer beside a 3D: the partial render isn't there (§11);
 - recovery after a reset while both run, and a client killed mid-scene;

@@ -211,6 +211,19 @@ void pvrsgx_dump_status(struct seq_buf *sb, struct pvrsgx_device *sdev, bool reg
 	u32 *ctl = sdev->fw.cpu[PVRSGX_FW_CCBCTL];
 	struct pvrsgx_kobj_counts kc;
 
+	/* A bring-up core: no firmware; its registers are debugfs "banks". */
+	if (sdev->hw_only) {
+		seq_buf_printf(sb, "bring-up, no microkernel; lost: %d power-ups: %u cores: %u\n",
+			       sdev->lost, sdev->power_ups, sdev->num_cores);
+		seq_buf_printf(sb, "irqs: %d timer irqs: %d\n", atomic_read(&sdev->irq_count),
+			       atomic_read(&sdev->timer.count));
+		seq_buf_printf(sb, "kernel PD 0x%08x idle PD 0x%08x\n",
+			       pvrsgx_mmu_pd_addr(sdev->kernel_mmu),
+			       pvrsgx_mmu_pd_addr(pvrsgx_idle_mmu(sdev)));
+		seq_buf_printf(sb, "powered: %d\n", READ_ONCE(sdev->powered));
+		return;
+	}
+
 	seq_buf_printf(sb, "firmware running: %d lost: %d resets: %u irqs: %d\n", sdev->fw_running,
 		       sdev->lost, sdev->reset_count, atomic_read(&sdev->irq_count));
 	if (sdev->vdc)
