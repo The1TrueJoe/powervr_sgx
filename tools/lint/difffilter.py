@@ -29,7 +29,7 @@ MSG = re.compile(
 def added_lines(base):
     mb = subprocess.run(["git", "merge-base", base, "HEAD"], capture_output=True,
                         text=True, check=True).stdout.strip()
-    diff = subprocess.run(["git", "diff", "-U0", "--no-renames", "--no-color", mb],
+    diff = subprocess.run(["git", "-c", "core.quotePath=false", "diff", "-U0", "--no-renames", "--no-color", mb],
                           capture_output=True, text=True, check=True).stdout
     added = {}
     path = None

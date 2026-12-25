@@ -29,7 +29,13 @@ git rev-parse -q --verify "$BASE^{commit}" >/dev/null || {
 	echo "lint: no $BASE; run git fetch origin, or set LINT_BASE" >&2
 	exit 2
 }
-MB=$(git merge-base "$BASE" HEAD)
+MB=$(git merge-base "$BASE" HEAD) || {
+	echo "lint: HEAD and $BASE share no history; set LINT_BASE" >&2
+	exit 2
+}
+out=$(mktemp) || exit 2
+trap 'rm -f "$out"' EXIT
+G="git -c core.quotePath=false"
 
 # Paths no style check reads: code kept as its upstream wrote it, and data.
 EXCLUDE='^(kernel/|video/clovertrail/|mesa/patches/|docs/log/data/|LICENSES/)|\.(patch|diff)$|^tools/lint/(en-GB_to_en-US|codespell-ignore)\.txt$'
@@ -38,9 +44,9 @@ EXCLUDE='^(kernel/|video/clovertrail/|mesa/patches/|docs/log/data/|LICENSES/)|\.
 # (with LINT_ALL, every tracked file).
 changed() {
 	if [ -n "$all" ]; then
-		git ls-files
+		$G ls-files
 	else
-		git diff --name-only --no-renames --diff-filter=d "$MB" --
+		$G diff --name-only --no-renames --diff-filter=d "$MB" --
 	fi | grep -E "$1" | grep -Ev "$EXCLUDE" || true
 }
 
@@ -54,37 +60,72 @@ have() {
 	return 1
 }
 
+# The messages in $out on lines this change adds, as annotations.
 filter() {
-	$PY -I "$here/difffilter.py" --check "$check" --base "$BASE" $all --fix "$1"
+	$PY -I "$here/difffilter.py" --check "$check" --base "$BASE" $all --fix "$1" < "$out"
 }
 
-# xargs with no input runs nothing
-xa() { tr '\n' '\0' | xargs -0 -r "$@"; }
+# tool OK_CODES CMD...: CMD's output into $out. An exit code outside OK_CODES
+# means the tool broke rather than found problems: show its output and fail.
+tool() {
+	ok=$1
+	shift
+	"$@" > "$out" 2>&1
+	rc=$?
+	case " $ok " in *" $rc "*) return 0 ;; esac
+	cat "$out"
+	say error "$check: $1 exited $rc, so it did not check anything"
+	return 1
+}
+
+# onlist LIST OK_CODES CMD...: tool, with each line of LIST as an argument.
+onlist() {
+	list=$1
+	shift
+	if [ -z "$list" ]; then
+		: > "$out"
+		return 0
+	fi
+	set -f
+	oifs=$IFS
+	IFS='
+'
+	# shellcheck disable=SC2086 # one path per line
+	tool "$@" $list
+	r=$?
+	IFS=$oifs
+	set +f
+	return $r
+}
 
 run_names() {
 	$PY -I "$here/textcheck.py" selftest >/dev/null || return 1
-	$PY -I "$here/textcheck.py" names | $PY -I "$here/difffilter.py" --check names --all \
+	tool "0 1" $PY -I "$here/textcheck.py" names || return 1
+	$PY -I "$here/difffilter.py" --check names --all < "$out" \
 		--fix "describe the hardware generically; .github/lint/forbidden-names.txt lists the names"
 }
 
 run_text() {
-	changed '.' | xa $PY -I "$here/textcheck.py" text | filter \
+	onlist "$(changed '.')" "0 1" $PY -I "$here/textcheck.py" text || return 1
+	filter \
 		"remove trailing spaces, end files with a newline, replace em dashes in prose"
 }
 
 run_spelling() {
 	have codespell || return 0
-	changed '\.(md|txt|rst|c|h|cc|cpp|py|sh|rs|ya?ml|toml|astro|mdx)$|(^|/)[^./]+$' |
-		xa codespell --builtin clear,rare,en-GB_to_en-US \
-			-D - -D "$here/en-GB_to_en-US.txt" \
-			-I "$here/codespell-ignore.txt" -q 3 | filter \
+	# codespell exits 65 when it finds something
+	onlist "$(changed '\.(md|txt|rst|c|h|cc|cpp|py|sh|rs|ya?ml|toml|astro|mdx)$|(^|/)[^./]+$')" \
+		"0 65" codespell --builtin clear,rare,en-GB_to_en-US \
+		-D - -D "$here/en-GB_to_en-US.txt" -I "$here/codespell-ignore.txt" -q 3 || return 1
+	filter \
 		"use American spelling: codespell -w FILE, then check the result"
 }
 
 run_python() {
 	have ruff || return 0
-	changed '\.py$' | xa ruff check --config "$here/ruff.toml" \
-		--output-format concise --no-fix | filter \
+	onlist "$(changed '\.py$')" "0 1" ruff check --config "$here/ruff.toml" \
+		--output-format concise --no-fix || return 1
+	filter \
 		"ruff check --config $here/ruff.toml --fix FILE"
 }
 
@@ -102,26 +143,34 @@ shell_files() {
 
 run_shell() {
 	have shellcheck || return 0
-	shell_files | xa shellcheck -f gcc -S warning -x | filter \
+	onlist "$(shell_files)" "0 1" shellcheck -f gcc -S warning -x || return 1
+	filter \
 		"shellcheck FILE; https://www.shellcheck.net/wiki/ explains each SCnnnn"
 }
 
 run_yaml() {
 	have yamllint || return 0
-	changed '\.ya?ml$' | xa yamllint -f parsable -c "$here/yamllint.yml" | filter \
+	onlist "$(changed '\.ya?ml$')" "0 1" yamllint -f parsable -c "$here/yamllint.yml" || return 1
+	filter \
 		"yamllint -c $here/yamllint.yml FILE"
 }
 
 run_markdown() {
 	have markdownlint-cli2 || return 0
-	changed '\.md$' | xa markdownlint-cli2 --config "$here/.markdownlint-cli2.yaml" 2>&1 | filter \
+	onlist "$(changed '\.md$')" "0 1" markdownlint-cli2 --config "$here/.markdownlint-cli2.yaml" ||
+		return 1
+	filter \
 		"markdownlint-cli2 --config $here/.markdownlint-cli2.yaml --fix FILE"
 }
 
 run_actions() {
 	have actionlint || return 0
 	# run: blocks get the same shellcheck level as the shell check
-	changed '^\.github/workflows/.*\.ya?ml$' | SHELLCHECK_OPTS='-S warning' xa actionlint -oneline | filter \
+	SHELLCHECK_OPTS='-S warning'
+	export SHELLCHECK_OPTS
+	onlist "$(changed '^\.github/workflows/.*\.ya?ml$')" "0 1" \
+		actionlint -oneline || return 1
+	filter \
 		"actionlint FILE"
 }
 
@@ -136,21 +185,15 @@ run_kernel() {
 		return 0
 	fi
 	rc=0
-	# shellcheck disable=SC2086 # one path per word
-	perl "$L/scripts/checkpatch.pl" --strict --no-tree --terse --show-types \
-		--ignore FILE_PATH_CHANGES,SPDX_LICENSE_TAG -f $files | filter \
-		"perl \$KERNEL_SCRIPTS/scripts/checkpatch.pl --strict --no-tree -f FILE" || rc=1
+	onlist "$files" "0 1" perl "$L/scripts/checkpatch.pl" --strict --no-tree --terse --show-types \
+		--ignore FILE_PATH_CHANGES,SPDX_LICENSE_TAG -f || return 1
+	filter "perl \$KERNEL_SCRIPTS/scripts/checkpatch.pl --strict --no-tree -f FILE" || rc=1
 	# kernel-doc prints "Warning: path:line message"; it exits non-zero only
 	# when it can't run
-	# shellcheck disable=SC2086
-	if ! kd=$("$PY" "$L/scripts/kernel-doc" -none -Wall $files 2>&1); then
-		printf '%s\n' "$kd"
-		say error "kernel-doc did not run"
-		return 1
-	fi
-	printf '%s\n' "$kd" |
-		sed -e 's/^[A-Za-z]*: //' -e 's/^\([^ :]*:[0-9][0-9]*\) /\1: /' | filter \
-		"\$KERNEL_SCRIPTS/scripts/kernel-doc -none -Wall FILE" || rc=1
+	onlist "$files" "0" "$PY" "$L/scripts/kernel-doc" -none -Wall || return 1
+	sed -e 's/^[A-Za-z]*: //' -e 's/^\([^ :]*:[0-9][0-9]*\) /\1: /' "$out" > "$out.kd" &&
+		mv "$out.kd" "$out"
+	filter "\$KERNEL_SCRIPTS/scripts/kernel-doc -none -Wall FILE" || rc=1
 	return $rc
 }
 
@@ -160,8 +203,11 @@ run_mesa() {
 	have git-clang-format || return 0
 	[ -n "$(changed '^mesa/src/.*\.(c|h|cc|cpp)$')" ] || return 0
 	# only the lines this change touches; .clang-format comes from the tree
-	git-clang-format --binary "$cf" --diff --extensions c,h,cc,cpp "$MB" -- mesa/src |
-		$PY -I "$here/textcheck.py" diffdiag clang-format | filter \
+	tool "0 1" git-clang-format --binary "$cf" --diff --extensions c,h,cc,cpp "$MB" -- mesa/src ||
+		return 1
+	$PY -I "$here/textcheck.py" diffdiag clang-format < "$out" > "$out.cf"
+	mv "$out.cf" "$out"
+	filter \
 		"git clang-format $MB -- mesa/src"
 }
 
