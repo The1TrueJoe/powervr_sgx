@@ -250,6 +250,15 @@ static int doutu_bytes;
 static uint32_t code_page_off, code_page_words;
 static uint32_t code_page[1024];
 
+/* -v: words as the tool wrote them, low word first, for -X and the assembler */
+static void print_words(const char *what, const uint32_t *w, uint32_t n)
+{
+	printf("%s:", what);
+	for (uint32_t i = 0; i < n; i++)
+		printf("%s%08x", i ? "," : " ", w[i]);
+	printf("\n");
+}
+
 static void code_page_place(void)
 {
 	const int h = DRM_POWERVR_SGX_HEAP_USSE_PIXEL;
@@ -622,6 +631,8 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 
 		sgxpbe_dma_words(w, &b.pbe);
 		put(&pbeb, pbe_va, w, SGXPBE_DMA_WORDS);
+		if (verbose)
+			print_words("PBE DMA words", w, SGXPBE_DMA_WORDS);
 		sgxpbe_eot_program_dma(b.eot, &b.pbe);
 		for (int i = 0; i < eot_nxor; i++)
 			b.eot[eot_xor[i][0]] ^= eot_xor[i][1];
@@ -637,6 +648,8 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		put(&usse, X.eot_use, b.eot, SGXPBE_EOT_WORDS);
 		upload(&usse, X.eot_use, SGXPBE_EOT_WORDS * 4);
 	}
+	if (verbose)
+		print_words("end of tile", eot_n ? eot_words : b.eot, eot_n ? eot_n : SGXPBE_EOT_WORDS);
 	__sync_synchronize();
 
 	/* The transfer command (uAPI revision 3): what the kernel turns into the firmware's */
