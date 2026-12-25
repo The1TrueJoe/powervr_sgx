@@ -827,7 +827,7 @@ def build(a):
     # as WAIT_FREE is still set); leaving 0x1 un-acked lets it re-raise so free_done still
     # runs and completes (else the render would never complete and a deferred cleanup
     # would stick).
-    a.i(f"limm r3, #{0x2000 | 0x40000 | 0x800000 | EVENT_TIMER | EVENT_ACK_EXTRA}")
+    a.i(f"limm r3, #{0x2000 | 0x40000 | 0x800000 | EVENT_TIMER}")
     a.i("and r3, r2, r3")                          # ack only what the snapshot saw
     a.i(f"str #{CR_EVENT_HOST_CLEAR // 4}, r3")
     a.dispatch(0x2000, "ta_finished")              # a TA finished
@@ -979,8 +979,8 @@ def build(a):
         a.i(f"ldr r4, #{0xb20 // 4}"); a.i("wdf")
         a.i("xor r3, r3, r4")
         a.st_sa(SA_SELF, 0x39, 3)                 # 0xb14 ^ 0xb20 at init
-    if EVENT_ACK_EXTRA:                            # the start's own events, left set, block
-        a.i(f"limm r0, #{EVENT_ACK_EXTRA | EVENT_TIMER}")  # every later launch
+    if INIT_EVENT_ACK:                             # the events left set from before the start
+        a.i(f"limm r0, #{INIT_EVENT_ACK | EVENT_TIMER}")
         a.i(f"str #{CR_EVENT_HOST_CLEAR // 4}, r0")
     a.i(f"limm r0, #{UK_VERSION}")
     a.i(f"st.a.d r17, #{SC_VERSION}, r0 [moe]")   # advisory version word

@@ -222,7 +222,8 @@ static const struct pvrsgx_core_init_reg sgx535_init_regs[] = {
 	{ SGX_CR_EVENT_HOST_ENABLE2, 0 },
 	{ 0xca0, 0xc07c }, { 0x13c, 0 }, { 0xa7c, 0 }, { 0xa80, 0 },
 	{ 0xa74, 0x093f8200 }, { 0xa78, 0 }, { 0xaac, 0x44 }, { 0xabc, 0x4c },
-	{ 0x804, 0x1000ffff }, { 0xa00, 0x7c000 }, { 0x630, 0 },
+	{ SGX535_CR_DC_CTRL, SGX535_DC_CTRL_INIT | SGX535_DC_CTRL_INVAL },
+	{ 0xa00, 0x7c000 }, { 0x630, 0 },
 };
 #endif
 
@@ -303,8 +304,12 @@ static const struct pvrsgx_core_family families[] = {
 		.num_dir_lists = 16,
 		.va_bits = 32,
 		.heaps = &sgx545_heaps,
-		/* A kick with the kicker count 0 isn't taken (hardware, a CE4100). */
-		.quirks = PVRSGX_QUIRK_BRN_23944 | PVRSGX_QUIRK_KICKER_SKIP_ZERO,
+		/*
+		 * A kick with the kicker count 0 isn't taken, and the kicker word
+		 * is read through the data cache (hardware, a CE4100).
+		 */
+		.quirks = PVRSGX_QUIRK_BRN_23944 | PVRSGX_QUIRK_KICKER_SKIP_ZERO |
+			  PVRSGX_QUIRK_KICKER_DC_INVAL,
 		.event_pds_guessed = true,
 		.tile_w_log2 = 5,
 		.rtds_line = 64,

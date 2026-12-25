@@ -814,6 +814,25 @@ static void bringup_start_failed(struct pvrsgx_device *sdev)
 }
 #endif
 
+/*
+ * EVENT_KICK, the kicker word already in memory. A core that reads that word
+ * through its data cache (PVRSGX_QUIRK_KICKER_DC_INVAL) has the cache
+ * invalidated first.
+ */
+void pvrsgx_fw_kick(struct pvrsgx_device *sdev)
+{
+	u32 s;
+
+	if (sdev->family->quirks & PVRSGX_QUIRK_KICKER_DC_INVAL) {
+		sgx_wr(sdev, SGX535_CR_DC_CTRL, SGX535_DC_CTRL_INIT | SGX535_DC_CTRL_INVAL);
+		if (read_poll_timeout_atomic(sgx_rd, s, s & SGX_CR_EVENT_STATUS_DC_INVAL_DONE,
+					     1, 1000, false, sdev, SGX_CR_EVENT_STATUS))
+			drm_warn_once(&sdev->base, "data cache invalidate not done before a kick\n");
+		sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR, SGX_CR_EVENT_STATUS_DC_INVAL_DONE);
+	}
+	sgx_wr(sdev, SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);
+}
+
 int pvrsgx_fw_start(struct pvrsgx_device *sdev)
 {
 	const struct pvrsgx_core_regs *cr = sdev->cr;
@@ -897,7 +916,7 @@ int pvrsgx_fw_start(struct pvrsgx_device *sdev)
 	if (cr->event_kick2)
 		sgx_wr(sdev, cr->event_kick2, cr->event_kick2_now);
 	else
-		sgx_wr(sdev, SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);
+		pvrsgx_fw_kick(sdev);
 
 	if (pvrsgx_edm_init && pvrsgx_core_single_context(sdev->family)) {
 		/*

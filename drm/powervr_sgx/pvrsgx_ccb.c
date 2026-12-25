@@ -19,6 +19,7 @@
 
 #include "pvrsgx_ccb.h"
 #include "pvrsgx_device.h"
+#include "pvrsgx_fw.h"
 
 #define CCB_WO 0
 #define CCB_RO 1
@@ -100,7 +101,7 @@ static int ccb_write(struct pvrsgx_device *sdev, enum pvrsgx_kcmd type, u32 cach
 	*(u32 *)sdev->fw.cpu[PVRSGX_FW_KICKER] = kick;
 	/* The command and the kicker count reach memory before the kick. */
 	wmb();
-	sgx_wr(sdev, SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);
+	pvrsgx_fw_kick(sdev);
 	return 0;
 }
 

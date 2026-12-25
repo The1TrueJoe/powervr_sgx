@@ -55,6 +55,12 @@ struct pvrsgx_cmd_core;
  * and the fault cleared first (SGX535 1.1.3 and 1.2.1; harmless on others).
  */
 #define PVRSGX_QUIRK_BRN_23944			BIT(2)
+/*
+ * The core reads the kicker word through its data cache: the cache is
+ * invalidated before each kick, or the core sees the count it read last and
+ * doesn't take the kick (SGX535, hardware: a CE4100).
+ */
+#define PVRSGX_QUIRK_KICKER_DC_INVAL		BIT(3)
 
 /* The USSE instruction set, for the shader validator's tables. */
 enum pvrsgx_isa {

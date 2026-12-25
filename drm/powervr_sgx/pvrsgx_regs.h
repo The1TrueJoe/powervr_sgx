@@ -42,6 +42,7 @@
 #define   SGX_CR_EVENT_STATUS_MASTER_INTERRUPT	BIT(31)
 #define   SGX_CR_EVENT_STATUS_TIMER		BIT(29)
 #define   SGX_CR_EVENT_STATUS_SW_EVENT		BIT(14)
+#define   SGX_CR_EVENT_STATUS_DC_INVAL_DONE	BIT(26)	/* the data cache invalidate finished */
 #define SGX_CR_EVENT_HOST_ENABLE		0x0130
 #define SGX_CR_EVENT_HOST_CLEAR			0x0134
 #define   SGX_CR_EVENT_HOST_CLEAR_MASTER_INTERRUPT	BIT(31)
@@ -51,6 +52,10 @@
 #define SGX_CR_PDS_EXEC_BASE			0x0ab8
 #define SGX_CR_EVENT_KICKER			0x0ac4
 #define SGX_CR_EVENT_KICK			0x0ac8
+/* Unnamed; the SGX535's init script value, b28 invalidates the data cache. */
+#define SGX535_CR_DC_CTRL			0x0804
+#define   SGX535_DC_CTRL_INIT			0x0000ffff
+#define   SGX535_DC_CTRL_INVAL			BIT(28)
 #define   SGX_CR_EVENT_KICK_NOW			BIT(0)
 #define SGX_CR_EVENT_TIMER			0x0acc
 #define SGX_CR_EVENT_KICK2			0x0ae8

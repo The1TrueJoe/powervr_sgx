@@ -121,6 +121,8 @@ static void core_test_sgx530(struct kunit *test)
 			continue;
 		KUNIT_EXPECT_EQ(test, !!(families[i].quirks & PVRSGX_QUIRK_KICKER_SKIP_ZERO),
 				families[i].core == 535);
+		KUNIT_EXPECT_EQ(test, !!(families[i].quirks & PVRSGX_QUIRK_KICKER_DC_INVAL),
+				families[i].core == 535);
 		KUNIT_EXPECT_FALSE(test, families[i].features & PVRSGX_FEATURE_IMPORT_DMA_SYNC);
 		KUNIT_EXPECT_EQ(test, families[i].job_timeout_ms, 0);
 	}

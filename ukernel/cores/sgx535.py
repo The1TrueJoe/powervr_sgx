@@ -47,10 +47,11 @@ OTPM_CLEAR_WAITS = [(CR_EVENT_STATUS, 0x100000, CR_EVENT_HOST_CLEAR)]  # noqa: F
 # write the image makes (hardware, sgx535.md "Gate 3"; ISA.md "SGX535 event task"): its
 # working registers r<n> are assembled as pa<n>.
 TEMP_BANK = "pa"
-# The init kick leaves EVENT_STATUS b26 set, and b29 (the timer) is latched before every
-# start; with both left set no later event launches a task (hardware, a CE4100). Init and
-# the dispatcher acknowledge them.
-EVENT_ACK_EXTRA = 0x04000000
+# The start leaves EVENT_STATUS b26 set (the init script's data cache invalidate), and b29
+# (the timer) is latched before every start (hardware, a CE4100): init acknowledges both.
+# The host waits for b26 before each kick (PVRSGX_QUIRK_KICKER_DC_INVAL), so the
+# dispatcher leaves it alone.
+INIT_EVENT_ACK = 0x04000000
 ISA_CORE = 545               # assembled with the SGX545's encodings, as the SGX530's
                              # image is: sgx.xml describes only the SGX545
 
