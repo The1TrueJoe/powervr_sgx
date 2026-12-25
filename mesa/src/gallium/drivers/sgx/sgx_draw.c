@@ -1242,8 +1242,8 @@ band_count(const struct sgx_context *ctx, const struct sgx_pipe_shader *fs,
    if (ms <= 0 || !fs->px_cost || ctx->num_so_targets || ctx->occlusion ||
        num_draws != 1 || draws[0].count > 64 || most < 2)
       return 1;
-   double ns = (double)w * h * fs->px_cost * debug_get_option_sgx_band_ps() /
-               1000.0;
+   double ns =
+      (double)w * h * fs->px_cost * debug_get_option_sgx_band_ps() / 1000.0;
 
    if (ns < ms * 1e6)
       return 1;
@@ -4580,9 +4580,10 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          unsigned sy = align(DIV_ROUND_UP(h, rows), 16);
          unsigned sx = align(DIV_ROUND_UP(w, cols), 16);
 
-         SGX_DBG(SYNC,
-                 "huge draw (%u instructions a pixel over %ux%u): %ux%u pieces\n",
-                 fs->px_cost, w, h, DIV_ROUND_UP(w, sx), DIV_ROUND_UP(h, sy));
+         SGX_DBG(
+            SYNC,
+            "huge draw (%u instructions a pixel over %ux%u): %ux%u pieces\n",
+            fs->px_cost, w, h, DIV_ROUND_UP(w, sx), DIV_ROUND_UP(h, sy));
          ctx->band_on = true;
          for (unsigned y = c.y0; y < c.y1; y = (y / sy + 1) * sy) {
             for (unsigned x = c.x0; x < c.x1; x = (x / sx + 1) * sx) {
