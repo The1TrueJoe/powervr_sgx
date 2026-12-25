@@ -148,7 +148,7 @@ sgxws_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgxws_mem mem,
    /* SGX_TEX_GENERAL_HEAP: sampled buffers go to the general heap (addresses from 0x3e000000), a
     * probe of the dependent read's state address, whose top nibble may not be covered */
    if ((mem == SGXWS_MEM_TEXTURE || mem == SGXWS_MEM_RENDER_TARGET || mem == SGXWS_MEM_SCANOUT) &&
-       sgx_tex_general_heap()) {
+       debug_get_option_sgx_tex_general_heap()) {
       e = sgxws_bo_alloc_heap(d, bo, SGX_HEAP_GENERAL,
                               mem == SGXWS_MEM_TEXTURE ? 0x3 : color, size, align);
       if (!e && mem != SGXWS_MEM_TEXTURE)
