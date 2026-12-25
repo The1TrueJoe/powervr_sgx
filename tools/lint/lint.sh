@@ -118,10 +118,12 @@ run_text() {
 
 run_spelling() {
 	have codespell || return 0
-	# codespell exits 65 when it finds something
+	# codespell exits 65 when it finds something; GitHub's cancelled() function
+	# keeps its spelling
 	onlist "$(changed '\.(md|txt|rst|c|h|cc|cpp|py|sh|rs|ya?ml|toml|astro|mdx)$|(^|/)[^./]+$')" \
 		"0 65" codespell --builtin clear,rare,en-GB_to_en-US \
-		-D - -D "$here/en-GB_to_en-US.txt" -I "$here/codespell-ignore.txt" -q 3 || return 1
+		-D - -D "$here/en-GB_to_en-US.txt" -I "$here/codespell-ignore.txt" -q 3 \
+		--ignore-regex '\bcancelled\(\)' || return 1
 	filter \
 		"use American spelling: codespell -w FILE, then check the result"
 }
