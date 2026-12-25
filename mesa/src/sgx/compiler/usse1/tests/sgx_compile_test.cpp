@@ -290,6 +290,56 @@ TEST_F(sgx_compile_test, fragment_int_select_loop_bound)
    EXPECT_GT(out.n_flow, 0u) << "the loop was folded away\n" << disasm();
 }
 
+/* px_cost: a loop of a known trip count counts each trip, one bounded by a
+ * uniform only once (a lower bound, for the driver's split of a huge draw) */
+static void
+counted_loop(nir_builder *b, nir_variable *in, nir_variable *col, nir_def *n)
+{
+   nir_variable *i = nir_local_variable_create(b->impl, glsl_int_type(), "i");
+   nir_variable *r = nir_local_variable_create(b->impl, glsl_vec4_type(), "r");
+
+   nir_store_var(b, r, nir_imm_vec4(b, 0, 0, 0, 0), 0xf);
+   nir_store_var(b, i, nir_imm_int(b, 0), 1);
+   nir_loop *loop = nir_push_loop(b);
+   {
+      nir_def *iv = nir_load_var(b, i);
+      nir_break_if(b, nir_ige(b, iv, n));
+      nir_def *x = nir_fmul(b, nir_load_var(b, in), nir_load_var(b, r));
+      nir_store_var(b, r, nir_fadd(b, x, nir_load_var(b, in)), 0xf);
+      nir_store_var(b, i, nir_iadd_imm(b, iv, 1), 1);
+   }
+   nir_pop_loop(b, loop);
+   nir_store_var(b, col, nir_load_var(b, r), 0xf);
+}
+
+TEST_F(sgx_compile_test, fragment_px_cost_counts_trips)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec4_type(), "v", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+
+   counted_loop(&b, in, col, nir_imm_int(&b, 1024));
+   ASSERT_TRUE(compile(true)) << out.log;
+   EXPECT_GE(out.px_cost, 1024u * 2) << disasm();
+}
+
+TEST_F(sgx_compile_test, fragment_px_cost_unknown_trips_once)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec4_type(), "v", VARYING_SLOT_VAR0);
+   nir_variable *n = var(nir_var_uniform, glsl_int_type(), "n", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+
+   counted_loop(&b, in, col, nir_load_var(&b, n));
+   ASSERT_TRUE(compile(true)) << out.log;
+   EXPECT_GT(out.px_cost, 0u);
+   EXPECT_LT(out.px_cost, 1024u) << disasm();
+}
+
 /* gl_FragColor with only some channels written (piglit
  * glsl-fs-post-increment-01): the others are undefined, not a crash */
 TEST_F(sgx_compile_test, fragment_partial_color)

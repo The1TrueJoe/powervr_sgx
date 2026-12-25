@@ -219,6 +219,8 @@ struct sgx_gs_variant;
 
 struct sgx_pipe_shader {
    struct nir_shader *nir;
+   /* fragment: at least this many instructions a pixel (sgx_shader.px_cost) */
+   uint32_t px_cost;
    uint32_t id; /* unique: a geometry variant's key (pointers are reused) */
    /* vertex, a geometry pass's (sgx_gs_for): the geometry shader's uniforms
     * start at this word (0: none) */
@@ -412,6 +414,10 @@ struct sgx_pipe_shader {
     * SGX_K_COVERAGE): GL_SAMPLE_COVERAGE or GL_SAMPLE_ALPHA_TO_COVERAGE on a
     * 4x target */
    bool cov;
+   /* compiled for a supersampled render into a multisample texture (sgx_ss):
+    * fragment, gl_FragCoord.xy halved, derivatives doubled and implicit LODs
+    * one level up; vertex, gl_PointSize doubled (lower_ss) */
+   bool ss;
    /* a fragment variant that didn't compile, kept so its key isn't
     * compiled again every draw (sgx_fs_for returns NULL for it) */
    bool failed;
@@ -560,7 +566,8 @@ struct sgx_view {
    uint32_t words_sampler, words_va, words_cube0_va;
    bool words_valid, words_near, words_zls;
    uint32_t words[4];
-   /* its texture's rt8 seen through the same view (sgx_resource.rt8) */
+   /* its texture's rt8 seen through the same view (sgx_resource.rt8), or a
+    * multisample texture's samples (sgx_resource.ms) */
    struct pipe_sampler_view *rt8;
 };
 
@@ -622,6 +629,9 @@ struct sgx_context {
     * depth and stencil (a later one tests depth EQUAL, writes neither) */
    unsigned rt_plane, recording_plane;
    bool rt_later_pass;
+   /* a huge draw's piece, a render each (band_count) */
+   bool band_on;
+   struct sgxws_rect band;
    /* MRT, a pass a color buffer: the one this pass draws or clears into */
    /* sgx_fs_for's and sgx_vs_for's last answers, good while the counter
     * for what each reads holds: fs_gen (fragment views and samplers, the
@@ -930,6 +940,12 @@ sgx_cbuf(const struct sgx_context *ctx)
              ? &ctx->framebuffer.cbufs[ctx->rt_index]
              : &none;
 }
+/* 2 when the color buffer is a multisample texture (sgx_resource.ms), else
+ * 1: its render is its samples' image, twice as wide and high, at one sample
+ * a pixel.  So a draw into one shades every sample, 4x the fragments of a 4x
+ * renderbuffer's, which the hardware shades once a pixel and resolves
+ * (sgx_draw.c begin_frame) */
+unsigned sgx_ss(const struct sgx_context *ctx);
 void sgx_check_reset(struct sgx_context *ctx, bool ask);
 
 #endif
