@@ -296,8 +296,10 @@ they change where some of it lives:
 
 - **Step 7:** `sgx_core.host_tiled` keeps one meaning, the frame model, and its other uses
   become named properties (`native_int`, `tex_volume`, `tex_array`, `tex_shadow_compare`,
-  `instance_slots`, `big_varyings`, `max_unroll`, `max_rts`). Until then, a core like the
-  SGX530 gets those behaviors by setting `host_tiled`.
+  `instance_slots`, `big_varyings`, `max_unroll`, `max_rts`). The texture code's are done
+  (`pbe_bgra_only`, `pbe_rows_only`, `zls_morton`, `twiddle_square_morton`,
+  `tex_shadow_compare`, `tex_old_layouts`); until the rest are, a core like the SGX530
+  gets those behaviors by setting `host_tiled`.
 - **Step 8:** the host-tiled path is reached through draw functions chosen once at
   context creation, not through branches in the draw code.
 - **Step 9:** the three largest files, the compiler's `usse1/sgx_compile.c` and the

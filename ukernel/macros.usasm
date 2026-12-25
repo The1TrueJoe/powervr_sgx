@@ -119,7 +119,10 @@
 ; Spin until (poll & mask) == mask, then write mask to the ack register. The
 ; mask goes in a register (test immediates are only 7 bits). With WAIT_BOUND
 ; (an unverified core) the wait gives up after WAIT_BOUND polls: a bit the
-; core lacks must not freeze the EDM.
+; core lacks must not freeze the EDM. A USSE2 core's bounded wait counts in r18
+; and polls into r19 (r14/r15 are the lowered ldr's pair, docs/USSE-ASM.md
+; "Lowering"; no handler uses r18/r19), and on giving up leaves the wait's
+; number, a count of timeouts and the last value polled in the control block.
         .macro wait poll, mask, ack
         .set _wl, _wl + 1
         .if WAIT_LOG                            ; name this wait while it spins
@@ -127,24 +130,47 @@
             st_sa SA_SELF, 0x35, 5
         .endif
         limm r6, #\mask
-        .if WAIT_BOUND
+        .if WAIT_BOUND && ISA == 2
             .waitsite _wl, \poll, \mask, "set"
-            limm r15, #WAIT_BOUND               ; r15: only the bounded wait uses it
-        .endif
+            limm r18, #WAIT_BOUND
 _wait%{_wl}:
-        ldr r5, #(\poll)/4
-        wdf
-        and r5, r5, r6
-        test.xor.ne p0, r5, r6
-        .if WAIT_BOUND
-            ; give up, name the wait in the control block, count it, and carry on
-            (!p0) ba _wait%{_wl}_ok
-            test.isubu16.ne p0, r15, r15, #1
+            ldr r19, #(\poll)/4
+            wdf
+            and r5, r19, r6
+            test.xor.eq p0, r5, r6
+            (p0) ba _wait%{_wl}_ok
+            test.isubu16.ne p0, r18, r18, #1
             (p0) ba _wait%{_wl}
-            timed_out _wl
+            limm r5, #_wl
+            st.a.d r17, #WAIT_TIMEOUT_ID, r5 [moe]
+            ld.a.d r5, r17, #WAIT_TIMEOUT_CT [moe]
+            wdf
+            imae r5, r5, #1, #1 [t2=u32]
+            st.a.d r17, #WAIT_TIMEOUT_CT, r5 [moe]
+            st.a.d r17, #WAIT_TIMEOUT_LAST, r19 [moe]
+            idf
+            wdf
 _wait%{_wl}_ok:
         .else
-            (p0) ba _wait%{_wl}
+            .if WAIT_BOUND
+                .waitsite _wl, \poll, \mask, "set"
+                limm r15, #WAIT_BOUND           ; r15: only the bounded wait uses it
+            .endif
+_wait%{_wl}:
+            ldr r5, #(\poll)/4
+            wdf
+            and r5, r5, r6
+            test.xor.ne p0, r5, r6
+            .if WAIT_BOUND
+                ; give up, name the wait in the control block, count it, and carry on
+                (!p0) ba _wait%{_wl}_ok
+                test.isubu16.ne p0, r15, r15, #1
+                (p0) ba _wait%{_wl}
+                timed_out _wl
+_wait%{_wl}_ok:
+            .else
+                (p0) ba _wait%{_wl}
+            .endif
         .endif
         str #(\ack)/4, r6
         .if WAIT_LOG                            ; wait returned: clear the id
@@ -217,22 +243,51 @@ _wait%{_wl}_ok:
 _fwpd%{_rl}:
         .endm
 
+; Pulse a BIF cache invalidate: CR_BIF_INVAL = bits, then 0. The register and
+; its bits are the core's: the SGX545's BIF_CTRL INVALDC/FLUSH, the SGX544's
+; BIF_CTRL_INVAL. Uses r<r>.
+        .macro bif_inval bits, r=5
+        limm r\r, #\bits
+        str #CR_BIF_INVAL/4, r\r
+        limm r\r, #0
+        str #CR_BIF_INVAL/4, r\r
+        .endm
+
+; One cache unit's invalidate: its register = 1, then wait for its done bit
+; in status and clear it through clear. Uses r5, r6 (and the wait's).
+        .macro cache_inval reg, status, done, clear
+        limm r5, #1
+        str #(\reg)/4, r5
+        wait \status, \done, \clear
+        .endm
+
+; Request the MADD (data) cache invalidate: CR_MADD_INVAL |= MADD_INVAL_BIT. Only
+; on a core with the MADD (HAS_MADD); its done bit is EV_MADD_DONE. Uses r4, r5.
+        .macro madd_request
+        limm r5, #MADD_INVAL_BIT
+        ldr r4, #CR_MADD_INVAL/4
+        wdf
+        or r4, r4, r5
+        str #CR_MADD_INVAL/4, r4
+        .endm
+
 ; Request a BIF/USE cache invalidate and wait for it (docs/UKERNEL.md §6).
 ; inv_reg is the PDS invalidate for this side (TA 0xad0, 3D 0xad4); the MADD
-; and USE caches are pulsed too, and their done bits waited on.
+; (where the core has one) and USE caches are pulsed too, and their done bits
+; waited on.
         .macro invalidate inv_reg, done_mask
         limm r5, #1
         str #(\inv_reg)/4, r5                   ; PDS cache invalidate
         str #CR_PDS_INV_CSC/4, r5               ; coefficient-store invalidate
-        limm r5, #268435456                     ; 0x10000000: MADD cache
-        ldr r4, #0x804/4
-        wdf
-        or r4, r4, r5
-        str #0x804/4, r4
+        .if HAS_MADD
+            madd_request                        ; MADD cache
+        .endif
         limm r5, #1
         str #CR_USE_INVAL/4, r5                 ; USE cache invalidate
-        wait 0x138, \done_mask, CR_EVENT_HOST_CLEAR_0x140
-        wait CR_EVENT_STATUS, 0x04000000, CR_EVENT_HOST_CLEAR   ; MADD done
+        wait CR_INV_DONE, \done_mask, CR_EVENT_HOST_CLEAR_0x140
+        .if HAS_MADD
+            wait CR_EVENT_STATUS, EV_MADD_DONE, CR_EVENT_HOST_CLEAR   ; MADD done
+        .endif
         ; NOTE: the DDK also runs op0xff #side (USE/EDM cache op) here after the
         ; MADD ack. Tried op0xff #0 on the TA side: no improvement (10/30 frames,
         ; still intermittent lockup_TA) -- the TA-cache invalidate is not the
@@ -251,12 +306,10 @@ _fwpd%{_rl}:
 ; warm from the just-finished TA, but on the queued route it spins on 0x4b
 ; before the units are up and deadlocks.
         .macro invalidate3d
-        limm r5, #268435456                     ; 0x10000000: MADD cache
-        ldr r4, #0x804/4
-        wdf
-        or r4, r4, r5
-        str #0x804/4, r4
-        wait CR_EVENT_STATUS, 0x04000000, CR_EVENT_HOST_CLEAR   ; MADD done (b26), ack 0x134
+        .if HAS_MADD
+            madd_request                        ; MADD cache
+            wait CR_EVENT_STATUS, EV_MADD_DONE, CR_EVENT_HOST_CLEAR   ; MADD done (b26), ack 0x134
+        .endif
         limm r5, #1
         ; No 0xa08 here. The early BIF block (do_3d, right after 0x630->7) already
         ; made the USE/PDS-code request ONCE this run (DDK r22 |= 0x40); the DDK's
@@ -266,7 +319,7 @@ _fwpd%{_rl}:
         ; the DDK does. 3D path only; the serial invalidate stands.
         str #CR_PDS_INV1/4, r5                  ; 0xad4 PDS 3D
         str #CR_PDS_INV_CSC/4, r5               ; 0xae0 coefficient store
-        wait 0x138, INV_DONE_3D, CR_EVENT_HOST_CLEAR_0x140  ; spin 0x4b (incl. 0x03 from the early 0xa08), ack 0x140
+        wait CR_INV_DONE, INV_DONE_3D, CR_EVENT_HOST_CLEAR_0x140  ; spin 0x4b (incl. 0x03 from the early 0xa08), ack 0x140
         .endm
 
 ; The TA must already be paused (0xa74 b0). Spin-read 0x700 until two reads
@@ -339,4 +392,22 @@ _fwpd%{_rl}:
         .for poll, mask, ack in OTPM_CLEAR_WAITS
             wait poll, mask, ack
         .endfor
+        .endm
+
+; A transfer's 3D field into 0xa74 (XFER_A74_FIELD: b22-26 on the SGX545): the
+; transfer command's word 101 (+0x194), masked replace like the render's 3D
+; field, the field alone taken from the command where XFER_A74_MASK_CMD. r9 =
+; the transfer command base. Uses r4-r7.
+        .macro xfer_a74
+        ld.a.d r5, r9, #XFER_3D_FLAGS [moe]     ; xfer cmd+0x194 = 3D flags
+        ldr r6, #CR_TA3D_MODE/4
+        limm r7, #~XFER_A74_FIELD & 0xffffffff  ; keep all but the 3D field
+        wdf
+        .if XFER_A74_MASK_CMD                   ; only the field from the command word
+            limm r4, #XFER_A74_FIELD
+            and r5, r5, r4
+        .endif
+        and r6, r6, r7
+        or r5, r5, r6
+        str #CR_TA3D_MODE/4, r5
         .endm

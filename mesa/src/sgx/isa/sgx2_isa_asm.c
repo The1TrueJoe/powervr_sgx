@@ -906,6 +906,7 @@ static const struct {
    {"wdf", SGX2_ISA_OPC_WDF, ""},        {"limm", SGX2_ISA_OPC_LIMM, "DM"},
    {"smlsi", SGX2_ISA_OPC_SMLSI, "LLLL"},
    {"fa440700", SGX2_ISA_OPC_FA440700, ""}, {"atst8", SGX2_ISA_OPC_ATST8, "D012"},
+   {"f8200000", SGX2_ISA_OPC_F8200000, ""},
    {"ldr", SGX2_ISA_OPC_LDR, "DM"},      {"str", SGX2_ISA_OPC_STR, "M1"},
    {"fma", SGX2_ISA_OPC_FMA, "D012"},
    {"fmul", SGX2_ISA_OPC_FMUL, "D21"},   {"fadd", SGX2_ISA_OPC_FADD, "D21"},
@@ -937,6 +938,7 @@ has_pred(enum sgx2_isa_opc opc)
    case SGX2_ISA_OPC_WDF:
    case SGX2_ISA_OPC_EMIT:
    case SGX2_ISA_OPC_FA440700:
+   case SGX2_ISA_OPC_F8200000:
    case SGX2_ISA_OPC_PHAS_I:
    case SGX2_ISA_OPC_PHAS_I_END:
    case SGX2_ISA_OPC_LDR:
