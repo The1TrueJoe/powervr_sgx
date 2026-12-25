@@ -19,10 +19,13 @@ permissions:
   contents: read
 
 jobs:
-  # the release: the one asked for, or the newest published one after the
-  # apt-repo run its publishing started
+  # the release: the one asked for, or the one whose publishing started the
+  # apt-repo run, once that deployed
   tag:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'release'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'release' &&
+       github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.t.outputs.tag }}
@@ -31,14 +34,12 @@ jobs:
       - id: t
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
         run: |
           set -eu
-          [ -n "$TAG" ] || TAG=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --limit 1 \
-            --json tagName --jq '.[0].tagName')
           case $TAG in v[0-9]*) ;; *) echo "::error::bad tag $TAG"; exit 1 ;; esac
           case $TAG in *[!0-9A-Za-z.~+-]*) echo "::error::bad tag $TAG"; exit 1 ;; esac
-          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha)
           printf 'tag=%s\nsha=%s\n' "$TAG" "$sha" | tee -a "$GITHUB_OUTPUT"
 
   install:

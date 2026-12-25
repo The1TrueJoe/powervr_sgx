@@ -1,7 +1,9 @@
 # GitHub's auto-merge, on for a pull request that may merge itself and off for
 # one that may not (tools/ci/automerge.py has the rules: a maintainer's pull
-# request into dev, or a maintainer's approval or "automerge" label;
-# never with "do-not-merge" or "design"). GitHub then merges it, as a merge
+# request into dev, a maintainer's own one labeled "automerge", or a
+# maintainer's approval of the head commit; never with "do-not-merge" or
+# "design", never one that changes .github/, tools/ci/ or tools/lint/).
+# GitHub then merges it, as a merge
 # commit, once every check the ruleset requires passes: pr-gate, lint and
 # required-gates. Nobody waits on a pull request to press the button.
 #
@@ -41,13 +43,12 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write       # merge
-      pull-requests: write  # auto-merge, the automerge label
+      pull-requests: write  # auto-merge
     steps:
-      # the scripts and settings from dev, where they change (dev takes
-      # only reviewed pull requests); never the pull request's code
+      # the script from the default branch, the same commit as this file;
+      # never the pull request's code
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: dev
           persist-credentials: false
           sparse-checkout: tools/ci
       - name: Auto-merge on or off

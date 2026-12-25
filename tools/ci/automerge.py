@@ -10,16 +10,16 @@ off for one that may not (.github/workflows/automerge.yml).
 
 A pull request may merge itself, as a merge commit once every check the
 ruleset requires passes, when it is not a draft, carries neither
-"do-not-merge" nor "design", and:
+"do-not-merge" nor "design", changes nothing under .github/, tools/ci/ or
+tools/lint/ (those a maintainer merges by hand), and:
   - a maintainer opened it against dev, or
-  - a maintainer approved its head commit (no maintainer's latest review asks
-    for changes), or
-  - a maintainer labeled it "automerge". The label is a one-time go-ahead for
-    the head it was given on: the workflow takes it off once auto-merge is on,
-    and GitHub turns auto-merge off when someone without write access pushes.
-For a go-ahead on someone else's commits, auto-merge is tied to that head
-commit (--match-head-commit). Into main or a release branch, only the label or
-an approval counts. Uses the gh CLI with GH_TOKEN.
+  - a maintainer opened it and a maintainer labeled it "automerge" (into main
+    or a release branch), or
+  - a maintainer approved its head commit, and no maintainer's latest review
+    asks for changes.
+For someone else's pull request only that approval counts, and auto-merge is
+tied to the approved commit (--match-head-commit): a new push needs a new
+approval. Uses the gh CLI with GH_TOKEN.
 """
 import argparse
 import json
@@ -29,6 +29,8 @@ import subprocess
 import sys
 
 BLOCK = {"do-not-merge", "design"}
+# the workflows, the scripts they run, and the lint rules: never merged unattended
+CI_PATHS = (".github/", "tools/ci/", "tools/lint/")
 LABEL = "automerge"
 MAINTAINER_PERMS = {"admin", "maintain", "write"}
 # who turns auto-merge on here: Actions' token, or the account of AUTOMERGE_TOKEN
@@ -36,7 +38,7 @@ OURS = {"github-actions", "github-actions[bot]", os.environ.get("AUTOMERGE_ACTOR
 FIELDS = "number,state,isDraft,author,labels,baseRefName,headRefOid,autoMergeRequest,reviews"
 
 
-def decide(pr, maintainers, label_by_maintainer):
+def decide(pr, maintainers, label_by_maintainer, ci_files=()):
     """('enable', why, match_head) | ('disable', why) | ('keep', why)."""
     labels = {lb["name"] for lb in pr["labels"]}
     am = pr.get("autoMergeRequest")
@@ -48,6 +50,10 @@ def decide(pr, maintainers, label_by_maintainer):
         return ("disable", f"labeled {', '.join(blocked)}") if am else ("keep", "blocked")
     if pr["isDraft"]:
         return ("disable", "a draft") if ours else ("keep", "a draft")
+    if ci_files:
+        why = f"changes {ci_files[0]}" + (f" and {len(ci_files) - 1} more CI files"
+                                          if len(ci_files) > 1 else "")
+        return ("disable", why) if ours else ("keep", f"{why}: a maintainer merges it")
     head = pr["headRefOid"]
     latest = {}
     for r in pr.get("reviews") or []:
@@ -63,10 +69,10 @@ def decide(pr, maintainers, label_by_maintainer):
                ("keep", "changes requested")
     if author in maintainers and pr["baseRefName"] == "dev":
         why, match = f"opened by {author}", False
-    elif LABEL in labels and label_by_maintainer:
-        why, match = f"labeled {LABEL} by a maintainer", author not in maintainers
+    elif author in maintainers and LABEL in labels and label_by_maintainer:
+        why, match = f"labeled {LABEL} by a maintainer", False
     elif approved:
-        why, match = f"approved by {', '.join(approved)}", author not in maintainers
+        why, match = f"approved by {', '.join(approved)} at {head[:12]}", author not in maintainers
     else:
         return ("disable", "no maintainer go-ahead on this head") if ours else \
                ("keep", "waiting for a maintainer's go-ahead")
@@ -117,15 +123,16 @@ def handle(repo, number):
     maintainers = {p for p in people if p and repo.is_maintainer(p)}
     labels = {lb["name"] for lb in pr["labels"]}
     by_maint = LABEL in labels and repo.label_by_maintainer(number)
-    d = decide(pr, maintainers, by_maint)
+    files = gh("api", "--paginate", f"repos/{repo.name}/pulls/{number}/files?per_page=100",
+               "--jq", ".[] | .filename, (.previous_filename // empty)").splitlines()
+    ci = sorted({f for f in files if f.startswith(CI_PATHS)})
+    d = decide(pr, maintainers, by_maint, ci)
     print(f"#{number}: {d[0]}: {d[1]}")
     if d[0] == "enable":
         args = ["pr", "merge", str(number), "-R", repo.name, "--auto", "--merge"]
         if d[2]:
             args += ["--match-head-commit", pr["headRefOid"]]
         repo.run(*args)
-        if LABEL in labels and pr["author"]["login"] not in maintainers:
-            repo.run("pr", "edit", str(number), "-R", repo.name, "--remove-label", LABEL)
     elif d[0] == "disable":
         repo.run("pr", "merge", str(number), "-R", repo.name, "--disable-auto")
 
@@ -150,7 +157,11 @@ def selftest():
         (pr(am=ours), False, ("keep",)),
         (pr(author="andrewd207"), False, ("keep",)),
         (pr(author="andrewd207", labels=["automerge"]), False, ("keep",)),
-        (pr(author="andrewd207", labels=["automerge"]), True, ("enable", True)),
+        (pr(author="andrewd207", labels=["automerge"]), True, ("keep",)),
+        (pr(author="andrewd207", labels=["automerge"], reviews=[rv("maint", "APPROVED")]), True,
+         ("enable", True)),
+        (pr(base="main", labels=["automerge"], am=ours), True, ("keep",)),
+        (pr(base="main", reviews=[rv("maint", "APPROVED")]), False, ("enable", False)),
         (pr(author="andrewd207", reviews=[rv("maint", "APPROVED")]), False, ("enable", True)),
         (pr(author="andrewd207", reviews=[rv("maint", "APPROVED", "old")]), False, ("keep",)),
         (pr(author="andrewd207", reviews=[rv("maint", "APPROVED", "old")], am=ours), False,
@@ -160,9 +171,17 @@ def selftest():
          False, ("keep",)),
         (pr(reviews=[rv("maint", "CHANGES_REQUESTED")], am=ours), False, ("disable",)),
     ]
+    ci = [".github/workflows/lint.yml"]
+    cases += [
+        (pr(), False, ("keep",), ci),
+        (pr(am=ours), False, ("disable",), ci),
+        (pr(am={"enabledBy": {"login": "The1TrueJoe"}}), False, ("keep",), ci),
+        (pr(author="andrewd207", reviews=[rv("maint", "APPROVED")]), False, ("keep",),
+         ["tools/ci/gates.py", "tools/lint/lint.sh"]),
+    ]
     bad = 0
-    for i, (p, lab, want) in enumerate(cases):
-        got = decide(p, M, lab)
+    for i, (p, lab, want, *files) in enumerate(cases):
+        got = decide(p, M, lab, *files)
         if got[0] != want[0] or (len(want) > 1 and got[2] != want[1]):
             print(f"automerge: case {i} gave {got}, want {want}")
             bad += 1

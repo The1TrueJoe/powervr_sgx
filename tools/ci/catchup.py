@@ -3,14 +3,15 @@
 # Copyright © 2026 Joseph Telaak
 """Start the push workflows a merge into dev didn't (.github/workflows/post-merge-catchup.yml).
 
-    catchup.py [--dry-run]     in a checkout of dev with its history
+    catchup.py --tree DIR [--dry-run]   DIR: a checkout of dev with its history,
+                                        read as data only
 
 A merge that Actions' own token made (auto-merge it turned on) starts no push
-workflows. When dev's head has no push or catch-up runs, this finds the newest
-first-parent commit that had push runs, and dispatches on dev every workflow
-whose push trigger covers dev and a path changed since, then
-close-fixed-issues for the merges in between. Uses the gh CLI with GH_TOKEN;
-needs PyYAML.
+workflows. For each workflow whose push trigger covers dev and that can be
+dispatched, this finds the newest first-parent commit of dev it ran on (by a
+push or an earlier catch-up) and, when that is not dev's head and a path its
+filter covers changed since, dispatches it on dev. close-fixed-issues gets the
+merges since its own last run. Uses the gh CLI with GH_TOKEN; needs PyYAML.
 """
 import argparse
 import glob
@@ -28,8 +29,9 @@ import cores_touched  # noqa: E402
 SKIP = {"close-fixed-issues.yml"}  # dispatched with the merges, below
 
 
-def git(*args):
-    return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout
+def git(tree, *args):
+    return subprocess.run(["git", "-C", tree, *args], capture_output=True, text=True,
+                          check=True).stdout
 
 
 def gh_json(*args):
@@ -66,37 +68,49 @@ def wanted(paths, files):
     return False
 
 
+def ran_on(repo, name):
+    """The dev commits this workflow last ran on, by a push or a dispatch."""
+    try:
+        runs = gh_json(f"repos/{repo}/actions/workflows/{name}/runs?branch=dev&per_page=100")
+    except subprocess.CalledProcessError:  # not registered yet
+        return set()
+    return {r["head_sha"] for r in runs.get("workflow_runs", [])
+            if r["event"] in ("push", "workflow_dispatch")}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"))
+    ap.add_argument("--tree", required=True)
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
-    head = git("rev-parse", "HEAD").strip()
-
-    def has_runs(sha, event):
-        return gh_json(f"repos/{a.repo}/actions/runs?head_sha={sha}&event={event}"
-                       "&per_page=1")["total_count"] > 0
-
-    if has_runs(head, "push") or has_runs(head, "workflow_dispatch"):
-        print(f"dev {head[:12]} has its post-merge runs")
-        return 0
-    chain = git("rev-list", "--first-parent", "--max-count=20", head).split()[1:]
-    # the last commit that got its runs, by a push or by an earlier catch-up
-    base = next((c for c in chain if has_runs(c, "push") or has_runs(c, "workflow_dispatch")), None)
-    if not base:
-        print("no dev commit with push runs among the last 20; leaving it to the nightly")
-        return 0
-    files = [f for f in git("diff", "--name-only", "--no-renames", base, head).splitlines() if f]
-    merges = git("rev-list", "--first-parent", f"{base}..{head}").split()
-    print(f"dev {head[:12]}: no push runs since {base[:12]} ({len(merges)} commits, {len(files)} files)")
+    chain = git(a.tree, "rev-list", "--first-parent", "--max-count=100", "HEAD").split()
+    head = chain[0]
     todo = []
-    for wf in sorted(glob.glob(".github/workflows/*.yml")):
+    for wf in sorted(glob.glob(os.path.join(a.tree, ".github/workflows/*.yml"))):
         name = os.path.basename(wf)
         covers, paths = push_paths(wf)
-        if name not in SKIP and covers and wanted(paths, files):
-            todo.append(["workflow", "run", name, "-R", a.repo, "--ref", "dev"])
-    todo.append(["workflow", "run", "close-fixed-issues.yml", "-R", a.repo, "--ref", "dev",
-                 "-f", "shas=" + " ".join(merges[:50])])
+        if not covers and name not in SKIP:
+            continue
+        done = ran_on(a.repo, name)
+        base = next((c for c in chain if c in done), None)
+        if base == head:
+            continue
+        if not base:
+            print(f"{name}: no run on the last {len(chain)} dev commits; leaving it")
+            continue
+        merges = git(a.tree, "rev-list", "--first-parent", f"{base}..{head}").split()
+        if name in SKIP:
+            todo.append(["workflow", "run", name, "-R", a.repo, "--ref", "refs/heads/dev",
+                         "-f", "shas=" + " ".join(merges[:50])])
+            continue
+        files = [f for f in git(a.tree, "diff", "--name-only", "--no-renames", base, head)
+                 .splitlines() if f]
+        if wanted(paths, files):
+            print(f"{name}: last ran on {base[:12]}, {len(merges)} commits behind")
+            todo.append(["workflow", "run", name, "-R", a.repo, "--ref", "refs/heads/dev"])
+    if not todo:
+        print(f"dev {head[:12]}: every push workflow is caught up")
     for args in todo:
         print("gh " + " ".join(args))
         if not a.dry_run:

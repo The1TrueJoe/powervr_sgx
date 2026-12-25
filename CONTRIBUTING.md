@@ -54,11 +54,14 @@ Pull requests merge themselves, as merge commits, once every required check pass
 explain them). The `automerge` workflow turns GitHub's auto-merge on when:
 
 - a maintainer opened the pull request against `dev`; or
-- a maintainer approved its latest commit, or labeled it `automerge`. Either is a go-ahead
-  for that commit only: a later push needs a new one.
+- a maintainer approved its latest commit. That approval covers that commit only:
+  auto-merge is tied to it, and a later push needs a new approval. For a pull
+  request from anyone else, this is the only way in; or
+- a maintainer opened it against `main` or a release branch and a maintainer
+  labeled it `automerge`.
 
-`do-not-merge` and `design` keep auto-merge off. Pull requests into `main` and release
-branches need the label or an approval, whoever opened them.
+`do-not-merge` and `design` keep auto-merge off. So does any change under `.github/`,
+`tools/ci/` or `tools/lint/`: a maintainer merges those by hand.
 
 ## Style
 
