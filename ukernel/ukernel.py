@@ -990,7 +990,18 @@ def build(a):
     a.i(f"st.a.d r1, #{HC_INIT}, r0 [moe]")   # ui32InitStatus = INIT_COMPLETE
     a.i("idf")
     a.i("wdf")
+    if DIAG_END_MARK:                              # init reached its end
+        a.i("limm r0, #0xe0d00001")
+        a.i(f"st.a.d r17, #{WAIT_TIMEOUT_ID}, r0 [moe]")
+        a.i("idf")
+        a.i("wdf")
     a.end()
+    if DIAG_END_MARK:                              # past its end: the end didn't end the task
+        a.i("limm r0, #0xe0d00002")
+        a.i(f"st.a.d r17, #{WAIT_TIMEOUT_ID + 1}, r0 [moe]")
+        a.i("idf")
+        a.i("wdf")
+        a.end()
 
     # ======================================================================
     # host-kick dispatch entry

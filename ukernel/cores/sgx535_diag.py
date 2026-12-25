@@ -2,15 +2,12 @@
 # Copyright © 2026 Joseph Telaak
 """The SGX535 image with a diagnostic event entry, for gate 3 (docs/porting/cores/sgx535.md).
 
-The same microkernel as cores/sgx535.py, but the event entry first writes
-markers the host reads after a failed start, then runs phas.i and the normal
-entry. Each marker answers one question: a register store (the USE task ran),
-then control-block stores (its memory writes land), then a register read and the
-heartbeat. A bring-up build only: it has no golden, keeps the SGX535 image's
+The same microkernel as cores/sgx535.py, with markers the host reads in the
+control block: init stores one before its end and one after it. A bring-up build only: it has no golden, keeps the SGX535 image's
 name so it drops in for it on a board, and never ships.
 """
 from .sgx535 import *  # noqa: F401,F403
 
-DIAG_TIMER = 0xa5a           # 1: EVENT_TIMER = this, b24 (enable) clear
-DIAG_ENTRY = 0xd1a60001      # 2: control block word 0x28 = this; 3: CORE_ID to word
-                             # 0x18; 4: heartbeat +1, then the normal entry's own +1
+DIAG_END_MARK = True         # init: 0xe0d00001 at control block word 0x28 before its
+                             # end, 0xe0d00002 at word 0x29 after it (lands only if the
+                             # end doesn't end the task)
