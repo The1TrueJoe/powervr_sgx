@@ -330,6 +330,11 @@ struct pvrsgx_device {
 		/** @ovl.mode: PVRSGX_OVL_* (pvrsgx_job.c). */
 		u32 mode;
 		/**
+		 * @ovl.one_list: The mode was picked by the image (sgx544_overlap=-1)
+		 * and is overlap: PBs take the one free list (sgx544_ovl_one_list=-1).
+		 */
+		bool one_list;
+		/**
 		 * @ovl.pending: The job whose TA stage has run and whose 3D stage
 		 * waits for the 3D before it to finish, or NULL. Under @done_lock.
 		 */

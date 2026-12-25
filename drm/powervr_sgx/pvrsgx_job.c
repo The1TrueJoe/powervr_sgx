@@ -130,18 +130,25 @@ static void pvrsgx_cache_invalidate_ta(struct pvrsgx_device *sdev)
  *    3D stage then waits in the completion path for that 3D to end;
  *  3 (PVRSGX_OVL_ANY_VM): 2, and across VMs: the 3D is routed to its own
  *    directory list in every bank and the TA to list 0.
- * 2 and 3 need sgx544_pb_halves=1 (else they act as 1). The default is 0, the
- * serial path: mode 2 is opt-in (with sgx544_pb_halves=1) until the
- * intermittent TA-finish hang beside a 3D is root-caused, and 3's cross-VM
- * routing hung a 3D once under Weston (docs/porting/ta-3d-overlap.md, §11).
+ * 2 and 3 need sgx544_pb_halves=1 or sgx544_ovl_one_list=1 (else they act as
+ * 1). The halves hang a TA beside a 3D now and then (the page count, §12 of
+ * docs/porting/ta-3d-overlap.md), and 3's cross-VM routing hung a 3D once
+ * under Weston (§11).
+ *
+ * The default, PVRSGX_OVL_AUTO (-1), picks by the microkernel image: 2 on the
+ * one free list when the image leaves the 3D's pages for the host to return
+ * and the TA's and the DPM's events to the host (PVRSGX_UKFW_FOR_ONE_LIST,
+ * docs/porting/ta-3d-single-list.md §10-12), the form that has run without a
+ * hang or a wrong frame; 0 with any other image.
  */
+#define PVRSGX_OVL_AUTO			(-1)
 #define PVRSGX_OVL_OFF			0u
 #define PVRSGX_OVL_SPLIT		1u
 #define PVRSGX_OVL_SAME_VM		2u
 #define PVRSGX_OVL_ANY_VM		3u
-static unsigned int sgx544_overlap = PVRSGX_OVL_OFF;
-module_param(sgx544_overlap, uint, 0444);
-MODULE_PARM_DESC(sgx544_overlap, "SGX544: TA/3D overlap: 0 off, 1 TA and 3D stages run apart but serially, 2 a render's TA beside the previous render's 3D in the same VM, 3 in any VM (default 0; 2 is opt-in until the intermittent TA-finish hang is root-caused; 2 and 3 need sgx544_pb_halves=1)");
+static int sgx544_overlap = PVRSGX_OVL_AUTO;
+module_param(sgx544_overlap, int, 0444);
+MODULE_PARM_DESC(sgx544_overlap, "SGX544: TA/3D overlap: -1 by the microkernel image (default: 2 on the one free list with an image whose features return the 3D's pages by the host and give it the TA's events, else 0), 0 off, 1 TA and 3D stages run apart but serially, 2 a render's TA beside the previous render's 3D in the same VM, 3 in any VM (2 and 3 need sgx544_pb_halves=1 or sgx544_ovl_one_list=1)");
 static unsigned int sgx544_ovl_ta_inval = 1;
 module_param(sgx544_ovl_ta_inval, uint, 0644);
 MODULE_PARM_DESC(sgx544_ovl_ta_inval, "SGX544 overlap: before a TA stage that a 3D runs beside, invalidate every cache as a serial job does (1, default) or the TA's side alone (0)");
@@ -1738,15 +1745,27 @@ int pvrsgx_job_init(struct pvrsgx_device *sdev)
 		.dev = sdev->base.dev,
 	};
 
-	int err;
+	bool safe;
+	int err, ovl;
 
-	/* TA/3D overlap: the SGX544's host-driven TA only (docs/porting/ta-3d-overlap.md) */
-	sdev->ovl.mode = sdev->family->core == PVRSGX_CORE_SGX544 ?
-			 min(READ_ONCE(sgx544_overlap), PVRSGX_OVL_ANY_VM) : PVRSGX_OVL_OFF;
+	/*
+	 * TA/3D overlap: the SGX544's host-driven TA only (docs/porting/ta-3d-overlap.md).
+	 * pvrsgx_fw_init() has read the image's features by now.
+	 */
+	ovl = READ_ONCE(sgx544_overlap);
+	safe = (sdev->fw.features & PVRSGX_UKFW_FOR_ONE_LIST) == PVRSGX_UKFW_FOR_ONE_LIST;
+	if (sdev->family->core != PVRSGX_CORE_SGX544)
+		sdev->ovl.mode = PVRSGX_OVL_OFF;
+	else if (ovl < 0)
+		sdev->ovl.mode = safe ? PVRSGX_OVL_SAME_VM : PVRSGX_OVL_OFF;
+	else
+		sdev->ovl.mode = min_t(u32, ovl, PVRSGX_OVL_ANY_VM);
+	sdev->ovl.one_list = ovl < 0 && sdev->ovl.mode == PVRSGX_OVL_SAME_VM;
 	if (sdev->ovl.mode >= PVRSGX_OVL_SAME_VM)
 		args.credit_limit = PVRSGX_SCHED_CREDITS_OVERLAP;
 	if (sdev->ovl.mode)
-		drm_info(&sdev->base, "TA/3D overlap mode %u\n", sdev->ovl.mode);
+		drm_info(&sdev->base, "TA/3D overlap mode %u%s\n", sdev->ovl.mode,
+			 sdev->ovl.one_list ? ", one free list, by the image's features" : "");
 
 	spin_lock_init(&sdev->fence_lock);
 	mutex_init(&sdev->reset_lock);

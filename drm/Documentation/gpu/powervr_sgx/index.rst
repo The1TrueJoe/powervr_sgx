@@ -284,14 +284,18 @@ Module parameters
     on). Off, the extension isn't offered and a render that names it is
     refused.
 
-``sgx544_overlap``, ``sgx544_pb_halves``
-    TA/3D overlap on the SGX544, off by default: 1 runs a render's TA and 3D
-    as stages apart but one after the other, 2 a render's TA beside the
-    previous render's 3D in the same VM, 3 in any VM. 2 and 3 need
-    ``sgx544_pb_halves=1``, a parameter buffer twice the size in two halves
-    that render scenes take by turns. Both are opt-in until an intermittent
-    TA-finish hang is understood. The ``sgx544_ovl_*`` parameters are that
-    work's trial switches; each keeps the serial behavior at its default.
+``sgx544_overlap``, ``sgx544_ovl_one_list``, ``sgx544_pb_halves``
+    TA/3D overlap on the SGX544: 0 off, 1 runs a render's TA and 3D as
+    stages apart but one after the other, 2 a render's TA beside the previous
+    render's 3D in the same VM, 3 in any VM. 2 and 3 need a parameter buffer
+    twice the size, as one free list (``sgx544_ovl_one_list=1``) or as two
+    halves that render scenes take by turns (``sgx544_pb_halves=1``). The
+    default, -1, picks by the microkernel image: 2 on the one list with an
+    image that leaves the 3D's page release and the TA's events to the host
+    (feature bits 9 and 10), else 0. The halves stay opt-in: their scenes
+    share one page count, which now and then hangs a TA beside a 3D. The
+    other ``sgx544_ovl_*`` parameters are that work's trial switches; each
+    keeps the tested behavior at its default.
 
 ``ta_wait_ms``
     how long an SGX544 TA finish may take before the job fails and the GPU is
