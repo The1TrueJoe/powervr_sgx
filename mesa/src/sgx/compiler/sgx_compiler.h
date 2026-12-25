@@ -1241,6 +1241,9 @@ struct sgx_gs_pass_key {
    /* what the geometry shader's own uniforms move by (past the vertex
     * shader's) */
    uint16_t uniform_base;
+   /* what the geometry shader's texture units move by (past the vertex
+    * shader's) */
+   uint8_t tex_base;
    /* a corner's record: a vec4 per vertex input (as the draw fetches it),
     * then the vertex id when vertex_id */
    uint8_t record_vec4s;
