@@ -430,6 +430,7 @@ static inline bool pvrsgx_data_edmprotect(const struct pvrsgx_core_family *f)
 }
 
 const struct pvrsgx_core_family *pvrsgx_core_family_get(unsigned int core);
+const struct pvrsgx_core_family *pvrsgx_core_family_get_single(unsigned int core);
 bool pvrsgx_core_family_usable(const struct pvrsgx_core_family *f);
 bool pvrsgx_core_enabled(unsigned int core, const char **param);
 const struct pvrsgx_core_info *pvrsgx_core_lookup(const struct pvrsgx_core_family *family,

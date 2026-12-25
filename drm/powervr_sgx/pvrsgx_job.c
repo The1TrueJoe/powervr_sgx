@@ -138,7 +138,8 @@ static void pvrsgx_cache_invalidate_ta(struct pvrsgx_device *sdev)
  * one free list when the image leaves the 3D's pages for the host to return
  * and the TA's and the DPM's events to the host (PVRSGX_UKFW_FOR_ONE_LIST,
  * docs/porting/ta-3d-single-list.md §10-12), the form that has run without a
- * hang or a wrong frame; 0 with any other image.
+ * hang or a wrong frame; 0 with any other image, and 0 on a core without a
+ * master (the OMAP4470's one-core SGX544), where overlap hasn't run.
  */
 #define PVRSGX_OVL_AUTO			(-1)
 #define PVRSGX_OVL_OFF			0u
@@ -147,7 +148,7 @@ static void pvrsgx_cache_invalidate_ta(struct pvrsgx_device *sdev)
 #define PVRSGX_OVL_ANY_VM		3u
 static int sgx544_overlap = PVRSGX_OVL_AUTO;
 module_param(sgx544_overlap, int, 0444);
-MODULE_PARM_DESC(sgx544_overlap, "SGX544: TA/3D overlap: -1 by the microkernel image (default: 2 on the one free list with an image whose features return the 3D's pages by the host and give it the TA's events, else 0), 0 off, 1 TA and 3D stages run apart but serially, 2 a render's TA beside the previous render's 3D in the same VM, 3 in any VM (2 and 3 need sgx544_pb_halves=1 or sgx544_ovl_one_list=1)");
+MODULE_PARM_DESC(sgx544_overlap, "SGX544: TA/3D overlap: -1 by the microkernel image (default: 2 on the one free list with an image whose features return the 3D's pages by the host and give it the TA's events, else 0; 0 on a one-core SGX544), 0 off, 1 TA and 3D stages run apart but serially, 2 a render's TA beside the previous render's 3D in the same VM, 3 in any VM (2 and 3 need sgx544_pb_halves=1 or sgx544_ovl_one_list=1)");
 static unsigned int sgx544_ovl_ta_inval = 1;
 module_param(sgx544_ovl_ta_inval, uint, 0644);
 MODULE_PARM_DESC(sgx544_ovl_ta_inval, "SGX544 overlap: before a TA stage that a 3D runs beside, invalidate every cache as a serial job does (1, default) or the TA's side alone (0)");
@@ -1756,7 +1757,7 @@ int pvrsgx_job_init(struct pvrsgx_device *sdev)
 	if (sdev->family->core != PVRSGX_CORE_SGX544)
 		sdev->ovl.mode = PVRSGX_OVL_OFF;
 	else if (ovl < 0)
-		sdev->ovl.mode = safe ? PVRSGX_OVL_SAME_VM : PVRSGX_OVL_OFF;
+		sdev->ovl.mode = safe && sdev->family->mp ? PVRSGX_OVL_SAME_VM : PVRSGX_OVL_OFF;
 	else
 		sdev->ovl.mode = min_t(u32, ovl, PVRSGX_OVL_ANY_VM);
 	sdev->ovl.one_list = ovl < 0 && sdev->ovl.mode == PVRSGX_OVL_SAME_VM;

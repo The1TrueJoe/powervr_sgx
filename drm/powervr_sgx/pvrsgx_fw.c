@@ -998,6 +998,16 @@ static int check_event_pds(struct pvrsgx_device *sdev)
 	return 0;
 }
 
+/* EVENT_STATUS b18, the end of a render, as an event that starts the event program. */
+#define SGX544SC_EVENT_PDS_RENDER_END_FLAG	BIT(18)
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_BRINGUP_PROBES)
+static bool sgx544sc_render_event = true;
+module_param(sgx544sc_render_event, bool, 0444);
+MODULE_PARM_DESC(sgx544sc_render_event, "Bring-up (one-core SGX544): a render's end starts the microkernel at once, not at its next timer tick (default 1)");
+#else
+static const bool sgx544sc_render_event = true;
+#endif
+
 /* Init script part 2: the core's script, then the bases. */
 static int init_script_part2(struct pvrsgx_device *sdev)
 {
@@ -1093,8 +1103,14 @@ static int init_script_part2(struct pvrsgx_device *sdev)
 	err = check_event_pds(sdev);
 	if (err)
 		return err;
+	/*
+	 * One core has no master to start the event program at a render's end:
+	 * its own enable takes b18, or the end waits for the next timer task.
+	 */
 	sgx_wr(sdev, ev + cr->event_pds_enable,
-	       et ? et->event_pds_enable :
+	       et ? et->event_pds_enable |
+		    (fam->core == PVRSGX_CORE_SGX544 && !fam->mp && sgx544sc_render_event ?
+		     SGX544SC_EVENT_PDS_RENDER_END_FLAG : 0) :
 	       probe_530(sdev, probe_a58) ? probe_a58 : cr->event_pds_enable_all);
 	if (fam->core == PVRSGX_CORE_SGX544 && fam->mp)
 		sgx_wr(sdev, SGX544_CR_MASTER_EVENT_PDS_ENABLE,

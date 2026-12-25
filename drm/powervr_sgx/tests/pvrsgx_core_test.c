@@ -227,6 +227,35 @@ static void core_test_sgx544_mp(struct kunit *test)
 }
 
 /*
+ * The one-core SGX544 (TI OMAP4470): a family of its own, without a master,
+ * reached only by pvrsgx_core_family_get_single(), so the SGX544 a plain
+ * lookup finds is still the MP part; each family takes only its own core ID.
+ */
+static void core_test_sgx544_single(struct kunit *test)
+{
+	const struct pvrsgx_core_family *mp = pvrsgx_core_family_get(544);
+	const struct pvrsgx_core_family *f = pvrsgx_core_family_get_single(544);
+
+	KUNIT_ASSERT_NOT_NULL(test, mp);
+	KUNIT_ASSERT_NOT_NULL(test, f);
+	KUNIT_EXPECT_PTR_NE(test, f, mp);
+	KUNIT_EXPECT_NOT_NULL(test, mp->mp);
+	KUNIT_EXPECT_NULL(test, f->mp);
+	KUNIT_EXPECT_STREQ(test, f->name, "SGX544SC");
+	KUNIT_EXPECT_TRUE(test, pvrsgx_core_family_usable(f));
+	KUNIT_EXPECT_PTR_EQ(test, f->regs, mp->regs);
+	KUNIT_EXPECT_PTR_EQ(test, f->edm_task, mp->edm_task);
+	KUNIT_EXPECT_EQ(test, f->core_id, 0x01190000);
+	KUNIT_EXPECT_STREQ(test, pvrsgx_core_lookup(f, 0x01190000, 0x00010102)->name,
+			   "TI OMAP4470 (SGX544 1.1.2)");
+	KUNIT_EXPECT_NULL(test, pvrsgx_core_lookup(f, 0x01191201, 0x00010105));
+	KUNIT_EXPECT_NULL(test, pvrsgx_core_lookup(mp, 0x01190000, 0x00010102));
+	/* A core that comes in one form only is its own single-core variant. */
+	KUNIT_EXPECT_PTR_EQ(test, pvrsgx_core_family_get_single(530), pvrsgx_core_family_get(530));
+	KUNIT_EXPECT_NULL(test, pvrsgx_core_family_get_single(540));
+}
+
+/*
  * Only Cedarview limits the CPU's wake-up latency, below its C4 exit (100 us)
  * and above C2's (20 us); the CE5300 shares the family but not the limit.
  */
@@ -253,6 +282,7 @@ static struct kunit_case pvrsgx_core_test_cases[] = {
 	KUNIT_CASE(core_test_sgx530),
 	KUNIT_CASE(core_test_sgx544),
 	KUNIT_CASE(core_test_sgx544_mp),
+	KUNIT_CASE(core_test_sgx544_single),
 	KUNIT_CASE(core_test_cpu_latency),
 	{}
 };

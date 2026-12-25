@@ -127,6 +127,13 @@
  */
 #define SGX544_CR_0BB4				0x0bb4
 #define   SGX544_CR_0BB4_LIST0			0
+/*
+ * TI's OCP wrapper round a single-core SGX544: with b31 set the core's
+ * interrupt reaches the line without the wrapper's own enable (ti-sysc writes
+ * the same for the OMAP3630's SGX530, but not for the OMAP4470).
+ */
+#define SGX_OCP_DEBUG_CONFIG			0xff08
+#define   SGX_OCP_DEBUG_CONFIG_INT_BYPASS_FLAG	BIT(31)
 /* Directory cache invalidate; SGX544's BIF_CTRL has no INVALDC. */
 #define SGX544_CR_BIF_CTRL_INVAL		0x0c34
 #define   SGX544_CR_BIF_CTRL_INVAL_ALL		BIT(3)
