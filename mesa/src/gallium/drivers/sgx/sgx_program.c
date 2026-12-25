@@ -422,6 +422,101 @@ lower_tex_ms(nir_builder *b, nir_tex_instr *tex, void *data)
    return true;
 }
 
+/* A supersampled render into a multisample texture (sgx_ss) runs at twice
+ * the width and height: the fragment program sees the pixel's GL window
+ * position, gl_FragCoord.xy halved (sample s's position, the ordered grid
+ * sgx_get_sample_position reports), derivatives a pixel apart (doubled)
+ * and implicit LODs one level up (+1 bias), as a 4x render would have
+ * them; the vertex program's gl_PointSize is doubled */
+static bool
+lower_ss_instr(nir_builder *b, nir_instr *instr, void *data)
+{
+   bool vertex = b->shader->info.stage == MESA_SHADER_VERTEX;
+
+   if (instr->type == nir_instr_type_tex && !vertex) {
+      nir_tex_instr *tex = nir_instr_as_tex(instr);
+
+      if ((tex->op != nir_texop_tex && tex->op != nir_texop_txb) ||
+          tex->sampler_dim == GLSL_SAMPLER_DIM_RECT ||
+          tex->sampler_dim == GLSL_SAMPLER_DIM_BUF)
+         return false;
+      b->cursor = nir_before_instr(instr);
+      int bi = nir_tex_instr_src_index(tex, nir_tex_src_bias);
+
+      if (bi >= 0) {
+         nir_src_rewrite(&tex->src[bi].src,
+                         nir_fadd_imm(b, tex->src[bi].src.ssa, 1.0f));
+      } else {
+         nir_tex_instr_add_src(tex, nir_tex_src_bias, nir_imm_float(b, 1.0f));
+         tex->op = nir_texop_txb;
+      }
+      return true;
+   }
+   if (instr->type != nir_instr_type_intrinsic)
+      return false;
+   nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+
+   if (vertex) {
+      if (in->intrinsic != nir_intrinsic_store_deref)
+         return false;
+      nir_variable *v =
+         nir_deref_instr_get_variable(nir_src_as_deref(in->src[0]));
+
+      if (!v || v->data.mode != nir_var_shader_out ||
+          v->data.location != VARYING_SLOT_PSIZ)
+         return false;
+      b->cursor = nir_before_instr(instr);
+      nir_src_rewrite(&in->src[1], nir_fmul_imm(b, in->src[1].ssa, 2.0f));
+      return true;
+   }
+   switch (in->intrinsic) {
+   case nir_intrinsic_ddx:
+   case nir_intrinsic_ddx_fine:
+   case nir_intrinsic_ddx_coarse:
+   case nir_intrinsic_ddy:
+   case nir_intrinsic_ddy_fine:
+   case nir_intrinsic_ddy_coarse: {
+      b->cursor = nir_after_instr(instr);
+      nir_def *d = nir_fmul_imm(b, &in->def, 2.0f);
+
+      nir_def_rewrite_uses_after(&in->def, d);
+      return true;
+   }
+   case nir_intrinsic_load_frag_coord:
+   case nir_intrinsic_load_deref: {
+      nir_variable *v =
+         in->intrinsic == nir_intrinsic_load_deref
+            ? nir_deref_instr_get_variable(nir_src_as_deref(in->src[0]))
+            : NULL;
+
+      if (in->intrinsic == nir_intrinsic_load_deref &&
+          (!v || v->data.mode != nir_var_shader_in ||
+           v->data.location != VARYING_SLOT_POS))
+         return false;
+      if (in->def.num_components < 2)
+         return false;
+      b->cursor = nir_after_instr(instr);
+      nir_def *c[4];
+
+      for (unsigned i = 0; i < in->def.num_components; i++)
+         c[i] = i < 2 ? nir_fmul_imm(b, nir_channel(b, &in->def, i), 0.5f)
+                      : nir_channel(b, &in->def, i);
+      nir_def_rewrite_uses_after(&in->def,
+                                 nir_vec(b, c, in->def.num_components));
+      return true;
+   }
+   default:
+      return false;
+   }
+}
+
+static void
+lower_ss(nir_shader *nir)
+{
+   NIR_PASS(_, nir, nir_shader_instructions_pass, lower_ss_instr,
+            nir_metadata_control_flow, NULL);
+}
+
 /* a half float's bits (the low 16 of h) as a float's: no instruction
  * converts one, so its sign, exponent and mantissa are moved with integer
  * ops; a denormal is its mantissa * 2^-24 */
@@ -6679,6 +6774,11 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    nir_shader *nir = nir_shader_clone(NULL, orig);
    struct sgx_compile_options opts = {0};
 
+   /* a supersampled render into a multisample texture: first, before the
+    * passes below make derivatives and LODs of their own (sgx_ss) */
+   if (so->ss)
+      lower_ss(nir);
+
    so->sa_overflow = false;
    struct sgx_varyings vary;
    struct sgx_shader out;
@@ -8566,6 +8666,8 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    if (!vtx_fmt)
       vtx_fmt = f32x4;
    points = points && vs->writes_psize;
+   /* points in a supersampled render: twice the size (lower_ss) */
+   bool ss = points && sgx_ss(ctx) > 1;
    if ((!vs->vary || !vary || same_varyings(vs->vary, vary)) &&
         !memcmp(vtx_fmt, f32x4, sizeof(f32x4)) && !points && !tex &&
         !clip_halfz && !poly_off && !line_clamp)
@@ -8577,7 +8679,8 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    for (unsigned i = 0; i < ARRAY_SIZE(vs->variants_vs); i++) {
       struct sgx_pipe_shader *v = vs->variants_vs[i];
 
-      if (v && v->points == points && v->clip_halfz == clip_halfz &&
+      if (v && v->points == points && v->ss == ss &&
+          v->clip_halfz == clip_halfz &&
           (!vary || (same_varyings(v->vary, vary) &&
                      v->vary->point_size == vary->point_size)) &&
           !memcmp(v->vtx_fmt, vtx_fmt, sizeof(v->vtx_fmt)) && tex_key_is(v, &k))
@@ -8593,6 +8696,7 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    (*slot)->discard_pa = -1;
    (*slot)->depth_pa = -1;
    (*slot)->points = points;
+   (*slot)->ss = ss;
    (*slot)->clip_halfz = clip_halfz;
    (*slot)->gs_pass = vs->gs_pass;
    (*slot)->gs_ubase = vs->gs_ubase;
@@ -8648,6 +8752,9 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
    /* the sample coverage's dither (sgx_draw_vbo): only a draw that needs it
     * compiles this variant */
    bool cov = ctx->cov_need && !lines;
+   /* a supersampled render into a multisample texture (lower_ss): a compiled
+    * program's variant; st's builtins read no position, derivative or LOD */
+   bool ss = sgx_ss(ctx) > 1 && fs->kind == SGX_SHADER_COMPILED;
    /* st's fixed color programs send a vec4 float to the builtin fragment
     * program; PBE 3 needs the packed word, so even they take a variant.
     * (a host-tiled core renders no RGB565: sgx_resource_target) */
@@ -8739,7 +8846,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
                    ctx->base.screen->shader_caps[MESA_SHADER_FRAGMENT].integers,
                    ctx->views, ctx->samplers,
                    &k) &&
-        !rt_int && !rt_565 && !rt_target && !rt_srgb && !lines && !cov)
+        !rt_int && !rt_565 && !rt_target && !rt_srgb && !lines && !cov && !ss)
       return fs;
    for (unsigned i = 0; i < ARRAY_SIZE(fs->variants_srgb); i++) {
       if (fs->variants_srgb[i] && tex_key_is(fs->variants_srgb[i], &k) &&
@@ -8753,6 +8860,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
           fs->variants_srgb[i]->rt_srgb == rt_srgb &&
           fs->variants_srgb[i]->no_discard == lines &&
            fs->variants_srgb[i]->cov == cov &&
+          fs->variants_srgb[i]->ss == ss &&
           !memcmp(&fs->variants_srgb[i]->rt_blend, &rt_blend,
                   sizeof(rt_blend)) &&
           !memcmp(fs->variants_srgb[i]->rt_blend_color, rt_blend_color,
@@ -8781,6 +8889,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
    (*slot)->rt_srgb = rt_srgb;
    (*slot)->no_discard = lines;
     (*slot)->cov = cov;
+   (*slot)->ss = ss;
    memcpy(&(*slot)->rt_blend, &rt_blend, sizeof(rt_blend));
    memcpy((*slot)->rt_blend_color, rt_blend_color, sizeof(rt_blend_color));
    if (k.plane)

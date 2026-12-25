@@ -501,8 +501,13 @@ sgx_set_framebuffer_state(struct pipe_context *pctx,
       sgx_resource_zls_attach(ctx, sgx_resource(fb->zsbuf.texture),
                               fb->zsbuf.level, fb->zsbuf.first_layer);
 
+   unsigned ss = sgx_ss(ctx);
+
    util_copy_framebuffer_state(&ctx->framebuffer, fb);
    ctx->fs_gen++;
+   /* into or out of a multisample texture: points change size (lower_ss) */
+   if (sgx_ss(ctx) != ss)
+      ctx->vs_gen++;
    /* depth only: a color buffer of the context's own to render into
     * (begin_frame), at least the framebuffer's size, with the depth buffer's
     * samples.  Made here, not in begin_frame, which runs with the screen
@@ -569,18 +574,23 @@ sgx_set_stencil_ref(struct pipe_context *pctx,
    sgx_context(pctx)->stencil_ref = ref;
 }
 
-/* GL_SAMPLE_POSITION: the 4x pattern the microkernel loads (STATE.md
- * "Multisampling (4x)": the TA tail's +0x2a4 word eaa26e26, a nibble an
- * axis in sixteenths), the rotated grid, top-left origin; sample s is the one
- * in quadrant (s & 1, s >> 1), where the unresolved store keeps it
- * (sgx_resource.ms) */
+/* GL_SAMPLE_POSITION of the draw framebuffer (st validates it first), top-left
+ * origin.  A multisample texture's render is supersampled (sgx_ss): sample s
+ * is pixel (2x + (s & 1), 2y + (s >> 1)) of its samples' image, the ordered
+ * grid.  A 4x renderbuffer's is the hardware's: the pattern the microkernel
+ * loads (STATE.md "Multisampling (4x)": the TA tail's +0x2a4 word eaa26e26,
+ * a nibble an axis in sixteenths), a rotated grid */
 static void
 sgx_get_sample_position(struct pipe_context *pctx, unsigned sample_count,
                         unsigned sample_index, float *pos)
 {
    static const uint8_t p4[4][2] = {{6, 2}, {14, 6}, {2, 10}, {10, 14}};
 
-   if (sample_count == 4 && sample_index < 4) {
+   if (sample_count == 4 && sample_index < 4 &&
+       sgx_ss(sgx_context(pctx)) > 1) {
+      pos[0] = (sample_index & 1) * 0.5f + 0.25f;
+      pos[1] = (sample_index >> 1) * 0.5f + 0.25f;
+   } else if (sample_count == 4 && sample_index < 4) {
       pos[0] = p4[sample_index][0] / 16.0f;
       pos[1] = p4[sample_index][1] / 16.0f;
    } else {
@@ -717,7 +727,7 @@ sgx_texture_barrier(struct pipe_context *pctx, unsigned flags)
  * each pixel's 2x2 samples filtered LINEAR at their center (the box filter
  * of the PBE's own resolve); into another multisample texture, the samples
  * copied.  A blit into one from a one-sample buffer is left to the draw,
- * which renders 4x into the samples (sgx_resource_target). */
+ * which renders every sample (sgx_ss). */
 static bool
 ms_blit(struct pipe_context *pctx, const struct pipe_blit_info *info)
 {

@@ -399,6 +399,10 @@ struct sgx_pipe_shader {
     * SGX_K_COVERAGE): GL_SAMPLE_COVERAGE or GL_SAMPLE_ALPHA_TO_COVERAGE on a
     * 4x target */
    bool cov;
+   /* compiled for a supersampled render into a multisample texture (sgx_ss):
+    * fragment, gl_FragCoord.xy halved, derivatives doubled and implicit LODs
+    * one level up; vertex, gl_PointSize doubled (lower_ss) */
+   bool ss;
    /* a fragment variant that didn't compile, kept so its key isn't
     * compiled again every draw (sgx_fs_for returns NULL for it) */
    bool failed;
@@ -915,6 +919,12 @@ sgx_cbuf(const struct sgx_context *ctx)
              ? &ctx->framebuffer.cbufs[ctx->rt_index]
              : &none;
 }
+/* 2 when the color buffer is a multisample texture (sgx_resource.ms), else
+ * 1: its render is its samples' image, twice as wide and high, at one sample
+ * a pixel.  So a draw into one shades every sample, 4x the fragments of a 4x
+ * renderbuffer's, which the hardware shades once a pixel and resolves
+ * (sgx_draw.c begin_frame) */
+unsigned sgx_ss(const struct sgx_context *ctx);
 void sgx_check_reset(struct sgx_context *ctx, bool ask);
 
 #endif

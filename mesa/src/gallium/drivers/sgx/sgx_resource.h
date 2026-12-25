@@ -187,9 +187,10 @@ struct sgx_resource {
    /* A multisample texture (ARB_texture_multisample): its 4 samples a texel
     * are this 2D texture (array) twice as wide and high, sample s of texel
     * (x, y) at (2x + (s & 1), 2y + (s >> 1)), linear (SGX_RESOURCE_LINEAR).
-    * A 4x render stores into it unresolved (sgxws_target.unresolved),
-    * views read it (sgx_program.c lower_tex_ms) and a resolve filters it
-    * (sgx_state.c ms_blit).  The resource itself has no memory. */
+    * A render into it is supersampled, every sample shaded (sgx_ss: no
+    * unresolved 4x store is known, issue #696), views read it
+    * (sgx_program.c lower_tex_ms) and a resolve filters it (sgx_state.c
+    * ms_blit).  The resource itself has no memory. */
    struct pipe_resource *ms;
 };
 

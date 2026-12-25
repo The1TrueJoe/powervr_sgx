@@ -382,10 +382,11 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * (docs/STATE.md "Multisampling (4x)"), so no 4-sample storage exists */
    caps->surface_sample_count = true;
    /* ARB_texture_multisample: a multisample texture's 4 samples a texel are
-    * a 2D texture twice as wide and high that the 4x render stores into
-    * unresolved (sgx_resource.ms, sgxws_target.unresolved), and texelFetch
-    * reads one of them there (lower_tex_ms, integer coordinates).  Color
-    * formats only (sgx_ms_texture_format) */
+    * a 2D texture twice as wide and high (sgx_resource.ms), rendered
+    * supersampled at one sample a pixel (sgx_ss: 4x the shading of a 4x
+    * renderbuffer, which keeps the hardware's resolve), and texelFetch
+    * reads one of them there (lower_tex_ms).  Color formats only
+    * (sgx_ms_texture_format) */
    caps->texture_multisample =
       sgx_glsl130() && screen->info->rt_max_samples >= 4;
    /* a texture can be a render target: no bigger than the kernel takes one */

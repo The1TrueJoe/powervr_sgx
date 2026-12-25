@@ -1025,14 +1025,10 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
       res->targeted = true;
       return sgx_resource_target(screen, sgx_resource(res->vol_rt), 0, 0, t);
    }
-   /* a multisample texture: the 4x render stores its samples into theirs
-    * unresolved */
-   if (res->ms) {
-      bool ok = sgx_resource_target(screen, sgx_resource(res->ms), 0, layer, t);
-
-      t->unresolved = true;
-      return ok;
-   }
+   /* a multisample texture: its samples' texture, rendered at one sample a
+    * pixel (sgx_ss) */
+   if (res->ms)
+      return sgx_resource_target(screen, sgx_resource(res->ms), 0, layer, t);
    /* an sRGB texture renders as its linear format: the PBE stores the word
     * as it is, the program having encoded it (lower_srgb_output) */
    switch (util_format_linear(res->base.format)) {
