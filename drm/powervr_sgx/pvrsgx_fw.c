@@ -1035,7 +1035,7 @@ void pvrsgx_fw_stop(struct pvrsgx_device *sdev)
 	u32 data[6] = { 0, POWER_OFF };
 
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
-	if (sdev->fw_running && sdev->family->core == 535) {
+	if (sdev->fw_running && sdev->family && sdev->family->core == 535) {
 		/*
 		 * Bring-up stop, host-side with every clock on: the microkernel's
 		 * power-off gates them before deinit_script() writes a USE
