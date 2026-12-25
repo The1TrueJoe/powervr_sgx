@@ -668,7 +668,7 @@ layer_state(nir_builder *b, unsigned u, nir_def *words, nir_def *sl,
  * (quad_broadcast, the compiler's emit_quad_broadcast; dEQP-GLES3
  * texture.vertex.2d_array).
  *
- * On a USSE2 core (spec: the draw's specialisation) the words and the layers are the draw's, so they
+ * On a USSE2 core (spec: the draw's specialization) the words and the layers are the draw's, so they
  * are immediates, and the compiler takes T2 alone from the state: the others are the unit's. This
  * core reads the state once a quad as well, from the quad's first covered pixel (a tablet run's
  * 2d_array MIRROR images; a read in divergent flow, which keeps each pixel's own state, gets it
@@ -832,7 +832,7 @@ lower_tex_halves(nir_shader *nir, const struct sgx_usse2_spec *spec)
    return nir_progress(progress, impl, nir_metadata_control_flow);
 }
 
-/* fold_tex_sizes' state: the draw's specialisation, and the units asked about */
+/* fold_tex_sizes' state: the draw's specialization, and the units asked about */
 struct tex_sizes_data {
    const struct sgx_usse2_spec *spec;
    uint32_t units;
@@ -6337,7 +6337,7 @@ fold_tex_consts(nir_builder *b, nir_intrinsic_instr *in, void *data)
    const unsigned first = size ? (k - SGX_K_TEXSIZE) / 2 : (k - SGX_K_LOD) / SGX_SPEC_LOD_WORDS;
 
    if ((!size && !lod) || (lod && !spec->level_reads[first].levels) ||
-       (size && spec->specialised && !(spec->tex_mask >> first & 1)))
+       (size && spec->specialized && !(spec->tex_mask >> first & 1)))
       return false;
    b->cursor = nir_before_instr(&in->instr);
    for (unsigned c = 0; c < in->def.num_components; c++) {
@@ -7647,7 +7647,7 @@ compile_shader_ints_mode(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_depth_taps, nir_metadata_control_flow, &taps);
       lower_z24_samples(nir, depth_units, ctx->usse2_spec.inplace, ctx->usse2_spec.compare, swz, z24_swz);
       swz = z24_swz;
-   } else if (opts.usse2 && !vertex && !ctx->usse2_spec.specialised) {
+   } else if (opts.usse2 && !vertex && !ctx->usse2_spec.specialized) {
       /* the program before its first draw (no views known): a compare unit's texture can
        * only be Z24 here, so it is unpacked and compared LEQUAL; the draw's variant has the
        * unit's own function (sgx544_tex_flags) */
@@ -7672,7 +7672,7 @@ compile_shader_ints_mode(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    uint16_t int_swz[PIPE_MAX_SAMPLERS];
 
    if (opts.usse2) {
-      lower_int_samples(nir, ctx->usse2_spec.specialised ? ctx->usse2_spec.int_texel : NULL, swz,
+      lower_int_samples(nir, ctx->usse2_spec.specialized ? ctx->usse2_spec.int_texel : NULL, swz,
                         int_swz);
       swz = int_swz;
    }
@@ -7824,7 +7824,7 @@ compile_shader_ints_mode(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    }
    /* the ES2 magnification rule at a level-0 explicit LOD (lower_es2_mag);
     * before lower_lod_ctl, whose clamps keep their own meaning */
-   /* (a USSE2 program's, from its specialisation: sgx_usse2_spec.es2_mag) */
+   /* (a USSE2 program's, from its specialization: sgx_usse2_spec.es2_mag) */
    if (opts.usse2 && vertex)
       es2_mag |= ctx->usse2_spec.es2_mag;
    if (es2_mag && vertex)
@@ -8305,7 +8305,7 @@ compile_shader_ints_mode(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       if (opts.spill && getenv("SGX_SPILL_MAX_TEMPS"))
          opts.spill_max_temps = MIN2((unsigned)atoi(getenv("SGX_SPILL_MAX_TEMPS")), SPILL_KNOB_REGS_MAX);
       /* (no words at all: a trial program, made again for the draw's textures) */
-      if (ctx->usse2_spec.specialised) {
+      if (ctx->usse2_spec.specialized) {
          const char *cc = getenv("SGX_DEP_COORD"); /* "u,v": the probe, a constant coordinate */
          float cu, cv;
 
@@ -8953,7 +8953,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    struct sgx_ints_result other = {0};
 
    /* the second compile owns nothing the first one does: its varyings are
-    * its own to free, and its program and specialisation are unused */
+    * its own to free, and its program and specialization are unused */
    memset(&scratch.prog, 0, sizeof(scratch.prog));
    memset(&scratch.spec, 0, sizeof(scratch.spec));
    scratch.vary = NULL;

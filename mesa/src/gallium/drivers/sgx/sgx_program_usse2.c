@@ -140,7 +140,7 @@ demote_sample_noperspective(nir_shader *nir)
 #define SGX_POINT_VARYING_SLOT  VARYING_SLOT_VAR31 /* the same in both stages: they are matched by slot */
 #define SGX_POINT_VARYING_COMPS 3u
 #define SGX_POINT_INV_SIZE_COMP 2u
-#define SGX_POINT_COORD_CENTRE  0.5f
+#define SGX_POINT_COORD_CENTER  0.5f
 #define SGX_POINT_SIZE_MIN      1.0f
 
 /* the point varying; NULL if the program has one of its own in the slot */
@@ -182,7 +182,7 @@ lower_point_coord_fs(nir_shader *nir, bool lower_left)
    nir_def *at = nir_fsub(&b, nir_trim_vector(&b, nir_load_var(&b, pos), 2),
                           nir_trim_vector(&b, pt, 2));
    nir_def *pc = nir_fadd_imm(&b, nir_fmul(&b, at, nir_channel(&b, pt, SGX_POINT_INV_SIZE_COMP)),
-                              SGX_POINT_COORD_CENTRE);
+                              SGX_POINT_COORD_CENTER);
 
    if (lower_left)
       pc = nir_vec2(&b, nir_channel(&b, pc, 0), nir_fsub_imm(&b, 1.0, nir_channel(&b, pc, 1)));
@@ -1476,7 +1476,7 @@ usse2_finish(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       unsigned pa = MAX2(out->n_pa, SGX_WINDOW_PA_PAIR_REGS);
 
       SGX_DBG(DRAW, "pixel program (%s): highest temporary named r%d, %u declared (allocator %u), %u pa, window %u registers%s\n",
-              ctx->usse2_spec.specialised ? "specialised for the draw" : "trial, no texture words", (int)out->n_temps_used - 1, so->prog.temps, out->n_temps, out->n_pa, ALIGN_POT(so->prog.temps + pa, SGX_WINDOW_ALIGN_REGS),
+              ctx->usse2_spec.specialized ? "specialized for the draw" : "trial, no texture words", (int)out->n_temps_used - 1, so->prog.temps, out->n_temps, out->n_pa, ALIGN_POT(so->prog.temps + pa, SGX_WINDOW_ALIGN_REGS),
               out->dep_tex_read ? ", with dependent reads" : "");
    }
    if (vertex) {
@@ -1946,15 +1946,15 @@ dep_words_probe(const struct sgx_draw_knobs *k, uint32_t t[SGX_SPEC_TEX_WORDS])
       t[w] = in[(k->dep_order[w] - '0') % SGX_SPEC_TEX_WORDS];
 }
 
-/* the blend words a specialisation's key holds (sgx2_blend's fields) */
+/* the blend words a specialization's key holds (sgx2_blend's fields) */
 #define SGX_SPEC_BLEND_WORDS 10u
-/* the flags a specialisation's key holds (srgb, not_bgra, points, face_invert, tex_float,
+/* the flags a specialization's key holds (srgb, not_bgra, points, face_invert, tex_float,
  * point_coord, point_replace, point_lower_left, clip_planes, stipple, coverage,
  * discard_keeps_tile, line_stipple, line_start, halfz, rt_pack, rt_srgb, point_vp) */
 #define SGX_SPEC_FLAG_WORDS  (17u + SGX_SPEC_POINT_VP_WORDS)
-/* the per-unit view swizzles a specialisation's key holds */
+/* the per-unit view swizzles a specialization's key holds */
 #define SGX_SPEC_SWZ_WORDS   PIPE_MAX_SAMPLERS
-/* the depth units and their compare functions a specialisation's key holds (zunpack, compare), then the
+/* the depth units and their compare functions a specialization's key holds (zunpack, compare), then the
  * units read where they were rendered and those with four taps, each one's words after them (inplace: sizes,
  * image, across and wraps; depth_taps: the size) */
 #define SGX_SPEC_INPLACE_WORDS 3u
@@ -1966,7 +1966,7 @@ dep_words_probe(const struct sgx_draw_knobs *k, uint32_t t[SGX_SPEC_TEX_WORDS])
 #define SGX_SPEC_TAPS_MODE_SHIFT 16
 /* the units' integer texel kinds (int_texel), a byte each */
 #define SGX_SPEC_INT_WORDS   DIV_ROUND_UP(SGX_SPEC_TEX_UNITS, 4u)
-/* the border state a specialisation's key holds: the axes (two words) and the units filtered, then
+/* the border state a specialization's key holds: the axes (two words) and the units filtered, then
  * for each unit with a border axis its color and its size */
 #define SGX_SPEC_BORDER_COLOR_WORDS 4u
 #define SGX_SPEC_BORDER_SIZE_WORDS   2u
@@ -2198,7 +2198,7 @@ spec_slices_words(const struct sgx_usse2_spec *spec, uint32_t *w)
    return n;
 }
 
-/* a specialisation's key: the constant buffer dwords the program read, then, for each texture unit
+/* a specialization's key: the constant buffer dwords the program read, then, for each texture unit
  * its dependent reads took, whether the unit had words and the four of them, then the blend
  * epilogue's state and color, then the per-unit texture flags */
 static unsigned
@@ -2321,7 +2321,7 @@ spec_rebase_textures(struct sgx_pipe_shader *so, const uint32_t *key)
 }
 
 /*
- * A program's shape for its specialisation's state (spec_key's, but for the uniform values and
+ * A program's shape for its specialization's state (spec_key's, but for the uniform values and
  * the texture bases, T2): the texture words but T2 of every unit it samples, the blend epilogue's
  * state and the per-unit flags, the words the compiler's refusals follow, hashed. (Of every unit
  * sampled, not only of the dependent reads' units, so the shape is not of what one compile read.)
@@ -3185,7 +3185,7 @@ spec_sig_log_new(const struct sgx_pipe_shader *so, const struct sgx_spec_signatu
 }
 
 /* a pixel program's variant for another shape: the shader as it was created, with no program
- * yet (made by its first specialisation) */
+ * yet (made by its first specialization) */
 static struct sgx_pipe_shader *
 spec_variant_new(const struct sgx_pipe_shader *so)
 {
@@ -3219,7 +3219,7 @@ spec_variant_new(const struct sgx_pipe_shader *so)
    return v;
 }
 
-/* the pixel program to specialise for a draw of shape shape_hash: so itself while it has no shape
+/* the pixel program to specialize for a draw of shape shape_hash: so itself while it has no shape
  * or has that one, else its variant of that shape, made in the next slot (the oldest one
  * forgotten) when it has none; NULL if one can't be made */
 static struct sgx_pipe_shader *
@@ -3271,7 +3271,7 @@ draw544_halfz(const struct sgx_context *ctx)
 }
 
 /* sgx_usse2_specialize, and with chosen (a pixel program) the variant of so for the draw's shape,
- * which it specialises, in *chosen */
+ * which it specializes, in *chosen */
 static bool
 usse2_specialize(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                  struct sgx_pipe_shader **chosen)
@@ -3292,7 +3292,7 @@ usse2_specialize(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                  SGX_SPEC_ARRAYS_WORDS + SGX_SPEC_LEVELS_WORDS + SGX_SPEC_NPOTS_WORDS +
                  SGX_SPEC_SIZES_WORDS + SGX_SPEC_LODS_WORDS + SGX_SPEC_SEAM_WORDS];
    unsigned n_key = 0;
-   struct sgx_usse2_spec spec = {.values = cb, .n_values = avail, .specialised = true,
+   struct sgx_usse2_spec spec = {.values = cb, .n_values = avail, .specialized = true,
                                  .no_uniform_fold = so->spec.no_uniform_fold};
    /* every value but a special constant is its component's own: which of them happen to be
     * equal does not change the program (a value signature leaves that out), and the probes'
