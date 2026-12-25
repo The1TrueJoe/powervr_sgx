@@ -47,8 +47,8 @@ done
 for t in cc:cc cxx:c++; do
 	printf '#!/bin/sh\nexec zig %s -target arm-linux-musleabihf -mcpu=cortex_a8 -g0 "$@"\n' "${t#*:}" > "$B/bin/z${t%:*}"
 done
-printf '#!/bin/sh\nexec zig ar "$@"\n' > "$B/bin/zar"
-printf '#!/bin/sh\nexec zig ranlib "$@"\n' > "$B/bin/zranlib"
+printf '#!/bin/sh\nexec zig ar "$@"\n' > "$B/bin/zig-ar"
+printf '#!/bin/sh\nexec zig ranlib "$@"\n' > "$B/bin/zig-ranlib"
 chmod +x "$B/bin/"*
 
 rm -rf "$B/build"
@@ -56,7 +56,7 @@ cmake -G Ninja -S "$B/src/llvm" -B "$B/build" \
 	-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$P" \
 	-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=arm \
 	-DCMAKE_C_COMPILER="$B/bin/zcc" -DCMAKE_CXX_COMPILER="$B/bin/zcxx" \
-	-DCMAKE_AR="$B/bin/zar" -DCMAKE_RANLIB="$B/bin/zranlib" \
+	-DCMAKE_AR="$B/bin/zig-ar" -DCMAKE_RANLIB="$B/bin/zig-ranlib" \
 	-DLLVM_HOST_TRIPLE=$TRIPLE -DLLVM_DEFAULT_TARGET_TRIPLE=$TRIPLE \
 	-DLLVM_TARGETS_TO_BUILD=ARM -DLLVM_TARGET_ARCH=ARM \
 	-DLLVM_TABLEGEN="$TBLGEN" -DLLVM_HEADERS_TABLEGEN="$TBLGEN" \
