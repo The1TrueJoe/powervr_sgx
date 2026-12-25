@@ -381,6 +381,7 @@ such a program failed at link.
 | `ARB_fragment_coord_conventions` | upper-left, half-integer origin | st lowers the other conventions | `sgx_screen.c` | high |
 | `ARB_sync` | fences on the completion of a kick | already (fence objects in the winsys) | hardware, open driver | high |
 | `EXT_vertex_array_bgra` | — | the CPU gather swizzles | — | high |
+| `ARB_transform_feedback2` (GL 4.0, but WebGL 2 on desktop GL needs it: Firefox's `transform_feedback2`) | not needed | a resume appends at the target's written offset; `glDrawTransformFeedback` draws written / stride vertices, both known on the CPU (`stream_output_pause_resume`) | `mesa/tests/sgx_xfb2.c`; piglit `spec/arb_transform_feedback2` | high |
 
 ### Geometry shaders on the GPU
 
@@ -438,8 +439,9 @@ What it needs:
   its group of four, so the pass's stores are branch-free (a store that
   doesn't land goes to a spare primitive after the slots). Samplers in either shader of a pass read as
   a vertex program's (the geometry shader's units after the vertex
-  shader's, 16 in all); not yet buffer textures there. Not yet: uniform
-  blocks in the vertex or geometry shader of a pass, instancing.
+  shader's, 16 in all); not yet buffer textures there. Uniform blocks
+  likewise: the geometry shader's after the vertex shader's, 12 in all.
+  Not yet: instancing.
 - **Transform feedback of a geometry shader's outputs:** a second copy
   program carries the geometry shader's capture (`copy_xfb`). A draw that
   captures waits for its pass, reads the counts, and draws the filled slots

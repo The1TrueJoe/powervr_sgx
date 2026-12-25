@@ -2228,15 +2228,20 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
            raw = false;
         }
 
-      /* uniform block n's address: the winsys's copy of it, written in
-       * where the constant lives (sgxws_ubo); 0 until then */
-      if (k->k >= SGX_K_UBO && k->k < SGX_K_UBO + SGX_MAX_UBOS) {
-         record_ubo(ctx, stage, k->k - SGX_K_UBO,
-                    k->slot != 0xffff ? (int)(base + k->slot) : -1,
-                    mem ? k->mem : 0);
-         word = 0;
-         raw = true;
-      }
+        /* uniform block n's address: the winsys's copy of it, written in
+         * where the constant lives (sgxws_ubo); 0 until then */
+        if (k->k >= SGX_K_UBO && k->k < SGX_K_UBO + SGX_MAX_UBOS) {
+           /* (a geometry pass's: the geometry shader's from gs_ubo_base) */
+           unsigned n = k->k - SGX_K_UBO;
+           bool g = so->gs_pass && n >= so->gs_ubo_base;
+
+           record_ubo(ctx, g ? MESA_SHADER_GEOMETRY : stage,
+                      g ? n - so->gs_ubo_base : n,
+                      k->slot != 0xffff ? (int)(base + k->slot) : -1,
+                      mem ? k->mem : 0);
+           word = 0;
+           raw = true;
+        }
 
       if (k->k >= SGX_K_TEXSTATE &&
           k->k < SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * SGX_K_SIZE_UNITS) {
@@ -5513,6 +5518,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
             if (!xfb_captured || xfb_to[b] == xfb_from[b])
                xfb_from[b] = so->written;
             so->written += got * cvs->xfb_stride[b] * 4;
+            so->stride = cvs->xfb_stride[b] * 4;
             xfb_to[b] = so->written;
          }
          if (!repeat) {
@@ -5768,6 +5774,19 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
            ctx->framebuffer.width, ctx->framebuffer.height);
    if (!info->instance_count || !sgx_render_condition_passes(ctx))
       return;
+   /* glDrawTransformFeedback: the vertices the target's last capture
+    * stored, known on the CPU (sgx_so_target.written) */
+   if (indirect && indirect->count_from_stream_output) {
+      struct sgx_so_target *so =
+         sgx_so_target(indirect->count_from_stream_output);
+      struct pipe_draw_start_count_bias d = {
+         .count = so->stride ? so->written / so->stride : 0,
+      };
+
+      if (d.count)
+         sgx_draw_vbo(pctx, info, drawid_offset, NULL, &d, 1);
+      return;
+   }
    if (sgx_screen(pctx->screen)->core->host_tiled) {
       sgx_draw530_vbo(ctx, info, drawid_offset, indirect, draws, num_draws);
       return;

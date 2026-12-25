@@ -1640,6 +1640,9 @@ blitter_save(struct sgx_context *ctx, struct pipe_scissor_state *scissor)
    util_blitter_save_viewport(ctx->blitter, &ctx->viewport);
    util_blitter_save_scissor(ctx->blitter, scissor);
    util_blitter_save_fragment_shader(ctx->blitter, ctx->fs);
+   /* with a geometry stage (SGX_DEBUG=gs) the blitter unbinds it for its
+    * draw and binds back what it was given: unsaved, an invalid pointer */
+   util_blitter_save_geometry_shader(ctx->blitter, ctx->gs);
    util_blitter_save_blend(ctx->blitter, ctx->blend);
    util_blitter_save_depth_stencil_alpha(ctx->blitter, ctx->dsa);
    /* the context's own: the blitter sets both for its draw and puts back

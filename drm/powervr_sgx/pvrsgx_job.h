@@ -10,6 +10,7 @@
 #include <linux/list.h>
 #include <linux/types.h>
 
+#include "pvrsgx_gputime.h"
 #include "pvrsgx_render.h"
 #include "pvrsgx_transfer.h"
 
@@ -105,6 +106,8 @@ struct pvrsgx_job {
 	struct dma_fence *hw_fence_mem;
 	/** @start_ns: When run_job sent it to the microkernel. */
 	u64 start_ns;
+	/** @gputime: The job's GPU timing sample state while it runs. */
+	struct pvrsgx_gputime_job gputime;
 	/** @ccb_seq: Kernel CCB command that carries the job. */
 	u64 ccb_seq;
 	/** @noops_before: pvrsgx_device.noops_sent once the job was sent. */
