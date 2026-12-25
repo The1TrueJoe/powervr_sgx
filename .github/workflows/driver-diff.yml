@@ -89,12 +89,16 @@ jobs:
         run: |
           set -eu
           allow=
+          # an older head's script has no --json
+          json=
+          if grep -q -- '"--json"' mesa/tests/driver-diff/compare.py; then json="--json build/result.json"; fi
           if gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name' |
              grep -qx driver-change; then
             allow=--allow
           fi
+          # shellcheck disable=SC2086 # $json and $allow are each zero or more words
           python3 -I mesa/tests/driver-diff/compare.py build/out/base build/out/head \
-            --summary "$GITHUB_STEP_SUMMARY" --json build/result.json $allow
+            --summary "$GITHUB_STEP_SUMMARY" $json $allow
 
       # which cores' output changed, for required-gates (tools/ci/gates.py)
       - uses: actions/upload-artifact@v4

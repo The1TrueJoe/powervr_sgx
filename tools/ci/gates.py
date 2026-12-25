@@ -29,9 +29,9 @@ sys.path.insert(0, HERE)
 import cores_touched  # noqa: E402
 
 CONTEXT = "required-gates"
-# drm-shim and compiler diffs: the workflow, its change label, its result artifact
-DIFFS = [("driver-diff", "driver-change", "diff-result"),
-         ("shader-diff", "shader-change", "shader-diff-result")]
+# drm-shim and compiler diffs: the workflow file, its change label, its result artifact
+DIFFS = [(".github/workflows/driver-diff.yml", "driver-change", "diff-result"),
+         (".github/workflows/shader-diff.yml", "shader-change", "shader-diff-result")]
 DIFF_CORES = {"sgx545", "sgx530"}  # the cores both diffs run
 
 
@@ -102,12 +102,13 @@ class Repo:
         gh("api", "-X", method, f"repos/{self.name}/{path}", "--input", "-", data=json.dumps(body))
 
     def latest_runs(self, sha):
-        """workflow name -> its newest pull_request run on sha."""
+        """workflow file -> its newest pull_request run on sha. By file, not by
+        name: a pull request can add a workflow with any name."""
         runs = api(f"repos/{self.name}/actions/runs?head_sha={sha}&per_page=100")["workflow_runs"]
         out = {}
         for r in sorted(runs, key=lambda r: (r["run_number"], r["run_attempt"])):
             if r["event"] == "pull_request":
-                out[r["name"]] = r
+                out[r["path"]] = r
         return out
 
     def diff_result(self, run_id, artifact):
@@ -136,11 +137,16 @@ def evaluate(repo, cfg, number, run_url):
                 api(f"repos/{repo.name}/commits/{sha}/status?per_page=100")["statuses"]}
     mine = statuses.get(CONTEXT, {}).get("description") or ""
     mine_state = statuses.get(CONTEXT, {}).get("state")
+    if mine_state is None:
+        # ours first, before anything here can fail
+        repo.write("POST", f"statuses/{sha}", {"state": "pending", "context": CONTEXT,
+                                              "description": "working out the gates"})
 
     failed, waiting, passed, notes = [], [], [], []
     diff_cores = set()
-    for wf, label, artifact in DIFFS:
-        r = runs.get(wf)
+    for path, label, artifact in DIFFS:
+        wf = os.path.basename(path)[:-len(".yml")]
+        r = runs.get(path)
         if not r:
             continue
         if r["status"] != "completed":
@@ -158,6 +164,11 @@ def evaluate(repo, cfg, number, run_url):
             waiting.append(f"{wf} {r['conclusion']}: re-run it")
 
     need = needs(cfg, files, labels, diff_cores, globs)
+    # a gate that has run on this head counts, whatever its label does now (the
+    # lab may take a label off once it queues the job)
+    for core, g in cfg["gate"].items():
+        if g["status"] in statuses and core not in need:
+            need[core] = ["has a status"]
     for core in sorted(need):
         lb = cfg["gate"][core]["label"]
         if lb not in labels:
@@ -165,7 +176,7 @@ def evaluate(repo, cfg, number, run_url):
 
     wanted = [(core, g["status"], g["enabled"]) for core, g in cfg["gate"].items() if core in need]
     wanted += [(name, r["status"], r["enabled"]) for name, r in cfg.get("run", {}).items()
-               if r["label"] in labels]
+               if r["label"] in labels or r["status"] in statuses]
     waived = cfg["waive_label"] in labels
     for core, ctx, enabled in wanted:
         if not enabled:

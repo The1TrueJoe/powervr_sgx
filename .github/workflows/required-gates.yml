@@ -6,8 +6,8 @@
 #
 # It runs when a pull request changes (pr-event), when a diff or pr-gate run
 # finishes, and when the lab posts a lab/* status: from the default branch's
-# copy of this file, with tools/ci and the settings from dev, checking out no
-# code from the pull request, so it is safe for forks. Like every workflow_run and status
+# copy of this file, tools/ci and the settings, checking out no code from the
+# pull request or from dev, so it is safe for forks. Like every workflow_run and status
 # workflow, it takes effect once it is on main.
 name: required-gates
 
@@ -42,11 +42,8 @@ jobs:
       pull-requests: write  # labels
       statuses: write       # required-gates
     steps:
-      # the scripts and settings from dev, where they change (dev takes
-      # only reviewed pull requests); never the pull request's code
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: dev
           persist-credentials: false
           sparse-checkout: |
             .github/gates.toml
@@ -68,3 +65,17 @@ jobs:
           status) python3 -I tools/ci/gates.py --sha "$STATUS_SHA" ;;
           *) python3 -I tools/ci/gates.py --pr "$PR" ;;
           esac
+      # a crash leaves an error, never an earlier pending or a job of the same
+      # name from a fork's own workflow as the only required-gates
+      - name: Report a crash
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.event.sha }}
+          PR: ${{ inputs.pr }}
+          URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -eu
+          [ -n "$SHA" ] || SHA=$(gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=error -f context=required-gates \
+            -f description="required-gates did not finish; its run has the log" -f target_url="$URL"
