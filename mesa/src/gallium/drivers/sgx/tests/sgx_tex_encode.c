@@ -31,6 +31,23 @@ static struct sgx_screen screen;
 static struct sgx_core core;
 static int fails;
 
+/* the frame and texture properties of the SGX530 entry, or the SGX545's */
+static void
+use_core(bool sgx530)
+{
+   const struct sgx_core *c = sgx_core_by_name(sgx530 ? "sgx530" : "sgx545");
+
+   memset(&core, 0, sizeof(core));
+   core.host_tiled = c->host_tiled;
+   core.pbe_bgra_only = c->pbe_bgra_only;
+   core.pbe_rows_only = c->pbe_rows_only;
+   core.zls_morton = c->zls_morton;
+   core.twiddle_square_morton = c->twiddle_square_morton;
+   core.tex_shadow_compare = c->tex_shadow_compare;
+   core.tex_old_layouts = c->tex_old_layouts;
+   screen.core = &core;
+}
+
 static uint32_t
 morton(unsigned x, unsigned y, unsigned bits)
 {
@@ -48,7 +65,7 @@ ref_index(unsigned w, unsigned h, unsigned x, unsigned y)
    unsigned tx = x >> n, ty = y >> n;
    size_t tile;
 
-   if (!core.host_tiled) {
+   if (!core.twiddle_square_morton) {
       tile = (size_t)ty * (w >> n) + tx;
    } else {
       unsigned q = util_logbase2(MIN2(w, h)) - n;
@@ -81,9 +98,7 @@ check(bool host_tiled, enum pipe_format format, unsigned w, unsigned h,
    size_t size;
    unsigned bad = 0;
 
-   memset(&core, 0, sizeof(core));
-   core.host_tiled = host_tiled;
-   screen.core = &core;
+   use_core(host_tiled);
    r->screen = &screen.base;
    r->target = PIPE_TEXTURE_2D;
    r->format = format;
@@ -144,9 +159,7 @@ check_direct(bool host_tiled, enum pipe_format format, unsigned w, unsigned h,
    size_t size;
    unsigned bad = 0;
 
-   memset(&core, 0, sizeof(core));
-   core.host_tiled = host_tiled;
-   screen.core = &core;
+   use_core(host_tiled);
    r->screen = &screen.base;
    r->target = PIPE_TEXTURE_2D;
    r->format = format;

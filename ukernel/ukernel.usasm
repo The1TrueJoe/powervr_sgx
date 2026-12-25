@@ -37,6 +37,7 @@
 ;   options.usasm   build options (-D NAME), all off by default
 ;   defs.usasm      core-independent words, and what follows from the core
 ;   macros.usasm    the building blocks: waits, invalidates, register tables
+;   src/render3d.usasm  the SGX544's render form of the 3D kick, as two macros
 ;   src/*.usasm     the handlers, one module each
 ; The core's configuration (cores/<core>/core.usasm, `usse asm --core`) comes
 ; before all of it.
@@ -44,6 +45,7 @@
         .include "options.usasm"
         .include "defs.usasm"
         .include "macros.usasm"
+        .include "src/render3d.usasm"           ; the render form's two handlers, as macros
 
         .include "src/event.usasm"              ; the event entry and its dispatch
         .include "src/init.usasm"               ; init and recovery

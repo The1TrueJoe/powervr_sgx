@@ -2372,6 +2372,14 @@ l6 changed nothing (S6). The compiler's vertex word `80000003 30800001` is
 rcp, rsq and exp2 of exact cases are exact; log2 is off by 1 to 3 units in the last
 place, and exp2(0.5) by one. **confirmed** for all four ops.
 
+exp2 of a negative integer is not always exact: in pixel and vertex programs (dEQP-GLES2 and
+-GLES3 cube mipmap cases on the SGX544, 2026-12-24), floor(size × exp2(-l)) came out one less
+than size × 2^-l for l = 3, 5, 6 and 7, and not for l = 1, 2 or 4, so exp2(-3), exp2(-5),
+exp2(-6) and exp2(-7) are a little short of the power of two. By how much is not measured (any
+amount short gives the same floor), and l past 7 was not reached. **probable** (from images,
+through the driver's seamless cube filter). A program that needs 2^-l exactly makes it from the
+exponent or raises exp2's result a little first (sgx_program.c `level_size`, on a USSE2 core).
+
 **Class 0x01 keeps the fma's operand fields, without srca.** The sub-op sits in srca's slot
 (l12-14), and the two sources are the fma's addend (l0-5, bank l28-29) and srcb (l6-11,
 bank l30-31); the destination is l22-27 with bank h0-1.
