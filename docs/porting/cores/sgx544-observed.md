@@ -18,7 +18,7 @@ the pixel control word clear. With two DOUTIs it was seen set only at the window
 On our driver, glmark2's jellyfish without b25 drew the same pixels slightly faster than
 with it (**hardware**, 2026-12-19).
 
-## 2. F32 texture reads come back normalised (capture)
+## 2. F32 texture reads come back normalized (capture)
 
 When a dependent read or a PDS sample returns F32 texels, the stock driver sets b31 of the
 texture state's last word (T3). The four floats are then 0.0-1.0, not 0-255, so the program
@@ -33,11 +33,11 @@ does not scale them. Our driver set the same bit and got the same 0-1 floats (**
   time, the stock compiler writes other values into that pa register: a dependent read's
   coordinate over the varying it is computed from, and an F32 texel's four registers over
   four dead pa.
-- **vec3 sums as four-lane words.** The stock compiler does a vec3 colour sum (glmark2's
+- **vec3 sums as four-lane words.** The stock compiler does a vec3 color sum (glmark2's
   jellyfish) with words that make a fourth lane as a copy of the third.
 - **A packed texel with constant channels.** For `vec4(t.rgb, 0.6)` of a dependent read whose
-  packed bytes are already the colour's order, the texel stays packed U8 in one register and
-  the colour is that register with the constant's byte masked in: an `and` that keeps the other
+  packed bytes are already the color's order, the texel stays packed U8 in one register and
+  the color is that register with the constant's byte masked in: an `and` that keeps the other
   bytes and an `or` of the constant byte (0.6 is 153). No temporaries hold the texel.
 
 ## 4. A discarding pixel program (capture)
@@ -48,11 +48,11 @@ The stock driver's discarding program on the SGX544 is two phases:
     phase 0: the program up to the keep test, which writes p1
     (p1) atst8 pa0, pa0, sa<k>, sa<k + 1> [end]   (h18 ends phase 0; p1 false kills)
     nop                                           (the feedback nop, never run)
-    phase 1: the rest, with its colour move to o0 and no end
+    phase 1: the rest, with its color move to o0 and no end
     phas.i #0, #0 [end wait=7]
 
 The phase-0 header's pc counts from the task's code base. There is no `pcoeff` and no
-depth plane. `atst8`'s colour is pa0, as both source and destination. The two sa words the
+depth plane. `atst8`'s color is pa0, as both source and destination. The two sa words the
 `atst8` reads are sa3 and sa4 unless the program uses them, and hold 0x0000e008 and 0.
 As the SGX545's depth and alpha test words those would test nothing that works, and every
 pixel with p1 true survives, so only the predicate kills. The kill works under ISPA pass

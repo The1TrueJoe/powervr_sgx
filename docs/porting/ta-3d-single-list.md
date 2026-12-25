@@ -65,7 +65,7 @@ list is U; the original never does it outside the release.
 The single list saves 16 MiB and is also more flexible: one large scene may use all that
 the small one beside it leaves, where a half is a hard limit for each.
 
-**The size needed** is the two largest neighbouring scenes together. Scenes measured so
+**The size needed** is the two largest neighboring scenes together. Scenes measured so
 far are small: 0x37 pages for a test scene (O, dpmq), and 153 for a 2048x1200 scene on
 another board (docs/STATE.md), against 4130. 16 MiB is enough for both until a heavy GL 2.1 client shows
 otherwise; `pvrsgx_ta_hang_log()` gives the count when it does.
@@ -76,7 +76,7 @@ The SGX544 path has no out-of-memory handling today, serial or not: the TA waits
 finish wait times out, and the GPU is reset. The single list neither needs nor gives a fix,
 but it changes what can happen:
 
-- **A shortage can now come from the neighbour.** The TA may run dry only because the 3D
+- **A shortage can now come from the neighbor.** The TA may run dry only because the 3D
   beside it hasn't released its pages yet. That is not an error: the pages come back when
   the 3D ends.
 - **So the first step of handling is to wait** (S, §3): pause the TA (0x0a74 b0), let the 3D
@@ -84,7 +84,7 @@ but it changes what can happen:
   driver the TA stage polls for its finish, so it can see EVENT_STATUS b1 or b2 there.
 - **If no 3D is running**, the scene alone is larger than the PB. The original then grows
   the thresholds once, and after that renders what it has (a partial render: 0x063c = 2, the
-  TA's state moved to the other slot, colour and depth stored and loaded back).
+  TA's state moved to the other slot, color and depth stored and loaded back).
 - **Proposed first version:** the wait, then a clean failure with its own message. A partial
   render is a project of its own: it also needs the depth and stencil store and load
   mid-scene. Until then a scene over the limit fails as it does today, only with the cause
