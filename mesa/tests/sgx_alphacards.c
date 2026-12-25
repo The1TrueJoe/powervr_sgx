@@ -21,8 +21,11 @@
  *   kill    tex: alpha < 0.5 of an RGBA texture sampled at the varying
  *           (alpha 0 in the left half: wined3d's alpha test),
  *           ref: a < ref.x || a >= ref.y with ref a uniform (librw's),
- *           u: the varying itself, no texture
- *   target  the pbuffer (24-bit depth), an FBO with a 16-bit depth buffer
+ *           u: the varying itself, no texture,
+ *           librw: vertex color times texture, fog, then ref's test,
+ *           wined3d: texture times vertex color, specular, fog, alpha >= ref
+ *   target  the pbuffer (24-bit depth), the same after an opaque quad behind
+ *           everything (pre), an FBO with a 16-bit depth buffer
  *
  *   sgx_alphacards
  */
@@ -57,11 +60,20 @@ shader(GLenum type, const char *src)
 static GLuint
 program(const char *fs)
 {
+   /* the varyings the game programs read: the vertex color (white), fog
+    * (1: none), a second coordinate and the specular color (0) */
    static const char *vs = "attribute vec2 p;\n"
+                           "attribute vec4 col;\n"
                            "uniform float z;\n"
                            "varying vec2 uv;\n"
+                           "varying vec4 v_color, v_spec, v_tc1;\n"
+                           "varying float v_fog;\n"
                            "void main() {\n"
                            "   uv = p * 0.5 + 0.5;\n"
+                           "   v_color = col;\n"
+                           "   v_spec = col * 0.0;\n"
+                           "   v_tc1 = vec4(uv, 0.0, 1.0);\n"
+                           "   v_fog = col.a;\n"
                            "   gl_Position = vec4(p, z, 1.0);\n"
                            "}\n";
    GLuint p = glCreateProgram();
@@ -70,6 +82,7 @@ program(const char *fs)
    glAttachShader(p, shader(GL_VERTEX_SHADER, vs));
    glAttachShader(p, shader(GL_FRAGMENT_SHADER, fs));
    glBindAttribLocation(p, 0, "p");
+   glBindAttribLocation(p, 1, "col");
    glLinkProgram(p);
    glGetProgramiv(p, GL_LINK_STATUS, &ok);
    if (!ok) {
@@ -83,15 +96,20 @@ static void
 quad(GLuint prog, float z)
 {
    static const float v[] = {-1, -1, 1, -1, -1, 1, 1, 1};
+   static const unsigned char c[16] = {255, 255, 255, 255, 255, 255, 255, 255,
+                                       255, 255, 255, 255, 255, 255, 255, 255};
 
    glUseProgram(prog);
    glUniform1f(glGetUniformLocation(prog, "z"), z);
    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, v);
    glEnableVertexAttribArray(0);
+   glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0, c);
+   glEnableVertexAttribArray(1);
    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
-static const char *kills[] = {"tex", "ref", "u"};
+#define NK 5
+static const char *kills[NK] = {"tex", "ref", "u", "librw", "wined3d"};
 static const char *fss[] = {
    "precision mediump float;\n"
    "uniform sampler2D t;\n"
@@ -116,13 +134,47 @@ static const char *fss[] = {
    "   if (uv.x < 0.5) discard;\n"
    "   gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0);\n"
    "}\n",
+   /* librw's default program: color, texture, fog, then the alpha test */
+   "precision mediump float;\n"
+   "uniform sampler2D t;\n"
+   "uniform vec4 ref;\n"
+   "uniform vec4 fogc;\n"
+   "varying vec2 uv;\n"
+   "varying vec4 v_color;\n"
+   "varying float v_fog;\n"
+   "void main() {\n"
+   "   vec4 c = v_color * texture2D(t, uv);\n"
+   "   c.rgb = mix(fogc.rgb, c.rgb, v_fog);\n"
+   "   if (c.a < ref.x || c.a >= ref.y) discard;\n"
+   "   gl_FragColor = c;\n"
+   "}\n",
+   /* a fixed-function emulation's: texture modulate, specular add, fog,
+    * the alpha test last */
+   "precision mediump float;\n"
+   "uniform sampler2D t;\n"
+   "uniform vec4 ref;\n"
+   "uniform vec4 fogc;\n"
+   "varying vec4 v_color, v_spec, v_tc1;\n"
+   "varying float v_fog;\n"
+   "void main() {\n"
+   "   vec4 c = texture2D(t, v_tc1.xy) * v_color;\n"
+   "   c.rgb += v_spec.rgb;\n"
+   "   c.rgb = mix(fogc.rgb, c.rgb, clamp(v_fog, 0.0, 1.0));\n"
+   "   if (!(c.a >= ref.x)) discard;\n"
+   "   gl_FragColor = c;\n"
+   "}\n",
 };
+
+/* pre: an opaque full-target quad first, at window depth 0.95 (opaque
+ * geometry drawn before the cards in the same render) */
+static int pre;
+static GLuint blue;
 
 static void
 run(const char *target, GLuint *progs, GLuint red)
 {
    for (int blend = 0; blend < 2; blend++) {
-      for (int k = 0; k < 3; k++) {
+      for (int k = 0; k < NK; k++) {
          unsigned char px[W * W * 4];
          char name[96], detail[160] = "";
          int bad = 0;
@@ -133,14 +185,18 @@ run(const char *target, GLuint *progs, GLuint red)
          glEnable(GL_DEPTH_TEST);
          glDepthFunc(GL_LESS);
          glDepthMask(GL_TRUE);
-         if (blend) {
-            glEnable(GL_BLEND);
-            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-         }
-         if (k == 1) {
+         if (k == 1 || k >= 3) {
             glUseProgram(progs[k]);
             glUniform4f(glGetUniformLocation(progs[k], "ref"), 0.5f, 1000.0f,
                         0, 0);
+            glUniform4f(glGetUniformLocation(progs[k], "fogc"), 0.5f, 0.5f,
+                        0.5f, 1);
+         }
+         if (pre)
+            quad(blue, 0.9f); /* window depth 0.95 */
+         if (blend) {
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
          }
          quad(progs[k], 0.0f); /* window depth 0.5 */
          glDisable(GL_BLEND);
@@ -186,7 +242,7 @@ main(void)
    EGLint n = 0;
    EGLSurface surf;
    EGLContext ctx;
-   GLuint progs[3], red, tex, fbo, rb[2];
+   GLuint progs[NK], red, tex, fbo, rb[2];
    unsigned char texels[W * 4];
 
    setvbuf(stdout, NULL, _IONBF, 0);
@@ -218,13 +274,18 @@ main(void)
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
-   for (int k = 0; k < 3; k++)
+   for (int k = 0; k < NK; k++)
       progs[k] = program(fss[k]);
    red = program("precision mediump float;\n"
                  "void main() { gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n");
    glViewport(0, 0, W, W);
 
+   blue = program("precision mediump float;\n"
+                  "void main() { gl_FragColor = vec4(0.0, 0.0, 1.0, 1.0); }\n");
    run("pbuffer", progs, red);
+   pre = 1;
+   run("pbuffer-pre", progs, red);
+   pre = 0;
 
    glGenFramebuffers(1, &fbo);
    glGenRenderbuffers(2, rb);
