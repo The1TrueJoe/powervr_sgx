@@ -9369,10 +9369,9 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    v.copy = gs_program(&ctx->base, copy);
    /* (a layered draw without its own copy draws every layer's primitives
     * into each layer) */
-   if (v.pass && v.copy &&
-       (gs->nir->info.outputs_written & VARYING_BIT_LAYER))
-      v.copy_layered = gs_program(
-         &ctx->base, sgx_nir_gs_copy(gs->nir, &v.info, &layered));
+   if (v.pass && v.copy && (gs->nir->info.outputs_written & VARYING_BIT_LAYER))
+      v.copy_layered =
+         gs_program(&ctx->base, sgx_nir_gs_copy(gs->nir, &v.info, &layered));
    if (!v.pass || !v.copy) {
       if (v.pass)
          sgx_delete_shader_state(&ctx->base, v.pass);

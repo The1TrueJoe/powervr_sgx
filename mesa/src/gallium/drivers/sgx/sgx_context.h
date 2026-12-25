@@ -155,8 +155,8 @@ static_assert(SGX_K_POLYOFF < SGX_K_RT_SIZE && SGX_K_RT_SIZE + 2 <= SGX_K_SIZE,
  * its slots' address, its first primitive (ctx->gs_words) */
 #define SGX_K_GS           2772
 /* a layered framebuffer's layer the geometry copy draw keeps, a raw integer
- * (sgx_nir_gs_copy's layer_k: the w of SGX_K_GS's vec4) */
-#define SGX_K_LAYER        (SGX_K_GS + 3)
+ * (sgx_gs_copy_opts.layer_k: the w of SGX_K_GS's vec4) */
+#define SGX_K_LAYER (SGX_K_GS + 3)
 
 /* the sample coverage emulation's floats (sgx_program.c lower_coverage): the
  * draw's sample mask, a float a bit of the emulated 2x2 lattice

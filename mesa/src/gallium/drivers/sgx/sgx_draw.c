@@ -870,8 +870,7 @@ static void
 clear_layer(struct pipe_context *pctx, unsigned buffers,
             uint32_t color_clear_mask, uint8_t stencil_clear_mask,
             const struct pipe_scissor_state *scissor_state,
-            const union pipe_color_union *color, double depth,
-            unsigned stencil)
+            const union pipe_color_union *color, double depth, unsigned stencil)
 {
    struct sgx_context *ctx = sgx_context(pctx);
    unsigned targets = MAX2(ctx->framebuffer.nr_cbufs, 1);
@@ -4379,8 +4378,8 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
                                                  .count = np * v->info.slots};
          struct sgx_pipe_shader *vs = ctx->vs;
 
-         ctx->vs = ctx->rt_layered && v->copy_layered ? v->copy_layered
-                                                      : v->copy;
+         ctx->vs =
+            ctx->rt_layered && v->copy_layered ? v->copy_layered : v->copy;
          ctx->gs_copy = v;
          ctx->gs_slots_va = sva;
          sgx_draw_vbo_impl(&ctx->base, &ci, drawid_offset + n, NULL, &cd, 1);
