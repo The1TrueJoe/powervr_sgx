@@ -1546,6 +1546,43 @@ eot_program(struct sgxws_ctx *c)
          fprintf(stderr, "sgx probe: pbe w2 %08x side %04x\n", pbe[2], side);
       }
    }
+   /* PROBE (not for merging): SGX_PROBE_EOT=PLANE:X0,X1,... (hex) on a 4x
+    * target: one PBE emit per X, emit q with word 2 ^ Xq and its address
+    * + q * PLANE bytes; the sideband's end on the last only. Not cached */
+   {
+      const char *e = getenv("SGX_PROBE_EOT");
+      unsigned plane = 0, x[4], n = 0;
+      const char *q;
+      if (e && t->samples > 1 && sscanf(e, "%x:", &plane) == 1 &&
+          (q = strchr(e, ':'))) {
+         for (q++; n < 4 && *q; n++) {
+            x[n] = strtoul(q, (char **)&q, 16);
+            if (*q == ',')
+               q++;
+         }
+         uint32_t w[2 + 4 * 12];
+         unsigned k = 2;
+         w[0] = 0;
+         w[1] = 0xfa440700;
+         for (unsigned i = 0; i < n; i++) {
+            uint32_t pw[4] = {pbe[0], pbe[1], pbe[2] ^ x[i],
+                              pbe[3] + ((i * plane) & ~3u)};
+            for (uint32_t r = 0; r < 4; r++, k += 2)
+               usse_limm(w + k, pw[r], r);
+            w[k++] = 0x00200080;
+            w[k++] = 0xfb200100;
+            w[k++] = (side & 0x3f) << 22 | 0x00208180;
+            w[k++] = (i + 1 == n ? 0xfb240000 : 0xfb200000) |
+                     (side & 0x3000) << 10 | ((side >> 3) & 0x1f8);
+            fprintf(stderr, "sgx probe: eot emit %u w2 %08x w3 %08x\n", i,
+                    pw[2], pw[3]);
+         }
+         struct sgxws_ptr pp = ring_alloc(pool, k * 4, USSE_ALIGN);
+         memcpy(pp.p, w, k * 4);
+         pool->last_seq = sgxws_next_seq(c);
+         return pp.va;
+      }
+   }
    p.p[0] = 0; /* phas.i #0, #0 [wait=7] */
    p.p[1] = 0xfa440700;
    for (uint32_t r = 0; r < 4; r++)
