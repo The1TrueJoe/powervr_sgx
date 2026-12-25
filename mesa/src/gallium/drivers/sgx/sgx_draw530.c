@@ -54,6 +54,9 @@ struct ht_stage {
     * rect the viewport's */
    bool guard;
    float scissor[4]; /* x0, y0, x1, y1, in window coordinates */
+   /* a guard draw's line cut: the viewport and the target, not the scissor,
+    * so a line scissored and not rasterizes alike */
+   float cut[4];
    /* a varying color's program, for a triangle whose color leaves [0, 1]:
     * the core clamps a vertex's color before it interpolates */
    const struct sgxws_ht_prog *wide;
@@ -425,8 +428,8 @@ ht_band(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b, uns
    ht_quad(st, q, n);
 }
 
-/* An unclipped line (st->guard) cut to the scissor rect grown by m, in
- * window coordinates: its ends far off it may be past what the core takes.
+/* An unclipped line (st->guard) cut to st->cut grown by m, in window
+ * coordinates: its ends far off it may be past what the core takes.
  * The pixels a band draws inside the rect come from the part of the line
  * within m of it.  False when none is */
 static bool
@@ -436,7 +439,7 @@ ht_line_cut(const struct ht_stage *st, struct ht_vtx e[2], float m, unsigned n)
 
    for (unsigned k = 0; k < 2; k++) {
       double a = e[0].v[k], d = (double)e[1].v[k] - a;
-      double lo = st->scissor[k] - m, hi = st->scissor[k + 2] + m;
+      double lo = st->cut[k] - m, hi = st->cut[k + 2] + m;
 
       if (d == 0.0) {
          if (a < lo || a > hi)
@@ -823,6 +826,10 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          roundf(vp->translate[1] + fabsf(vp->scale[1])),
       };
 
+      st->cut[0] = MAX2(vr[0], 0.0f);
+      st->cut[1] = MAX2(vr[1], 0.0f);
+      st->cut[2] = MIN2(vr[2], (float)ctx->framebuffer.width);
+      st->cut[3] = MIN2(vr[3], (float)ctx->framebuffer.height);
       if (!st->scissored) {
          st->scissor[0] = st->scissor[1] = 0;
          st->scissor[2] = ctx->framebuffer.width;
