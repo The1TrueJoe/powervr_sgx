@@ -40,8 +40,8 @@ set -eu
 
 die() { echo "run-guest.sh: $*" >&2; exit 2; }
 
-ARCH=x86_64 PROFILE=a31-mp2 QEMU= KERNEL= MODULES= FW= TEST= MODARGS=sgx544=1 TIMEOUT=300 TRACE=0 KEEP= EXTRA=
-DISPLAY_MODE= HOST_ROOT=0 RUN=
+ARCH=x86_64 PROFILE=a31-mp2 QEMU='' KERNEL='' MODULES='' FW='' TEST='' MODARGS=sgx544=1 TIMEOUT=300 TRACE=0 KEEP='' EXTRA=''
+DISPLAY_MODE='' HOST_ROOT=0 RUN=''
 while [ $# -gt 0 ]; do
 	case $1 in
 	--arch) ARCH=$2; shift 2 ;;

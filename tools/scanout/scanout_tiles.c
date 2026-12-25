@@ -93,7 +93,7 @@ enum { MAP_NONE, MAP_DUMB, MAP_DMABUF, MAP_FAILED_KIND };
 #define FENCE_UNKNOWN_SHIFT	10
 #define FENCE_UNKNOWN_FLAG	(1u << FENCE_UNKNOWN_SHIFT)
 #define FENCE_AT_SIGNAL_SHIFT	11
-#define FENCE_AT_SIGNAL_FLAG	(1u << FENCE_AT_SIGNAL_SHIFT)	/* sampled the moment its write fences signalled (grab -w) */
+#define FENCE_AT_SIGNAL_FLAG	(1u << FENCE_AT_SIGNAL_SHIFT)	/* sampled the moment its write fences signaled (grab -w) */
 #define FENCE_WAIT_MS_MAX	500	/* grab -w: the longest wait for a write fence */
 /* map_kind: the plane sampled (its index in GETPLANERESOURCES; PLANE_INDEX_VAL_CRTC: GETCRTC's
  * fb, no plane covered the mode) and how many of the CRTC's planes had an fb */

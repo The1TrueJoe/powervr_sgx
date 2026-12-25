@@ -17,7 +17,10 @@ floored mask the NIR imod/umod rule produces (e.g. -1 % 16 = 15).  NIR's
 irem keeps the dividend's sign and is checked by the compiler's
 sgx2_compiler_test (int_irem16_sign_adjust).
 """
-import argparse, os, subprocess, sys
+import argparse
+import os
+import subprocess
+import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import usse_sim as U
 

@@ -17,7 +17,7 @@
  *
  *   sgx_linelen [PPM]      PPM: the whole frame as a binary PPM, top row first
  *
- * Output lines: "MAJOR DIR K LEN | A0 M0 | c0 c1 ... cLEN", A0 and M0 the low end
+ * Output lines: "MAJOR DIR K LEN | A0 M0 | c0 c1 ... c[LEN]", A0 and M0 the low end
  * in 1/16 px (GL window coordinates), then each column's lit minor pixels as
  * offsets from the cell's origin in base 32 ('-' for none).
  *

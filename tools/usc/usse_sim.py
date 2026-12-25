@@ -593,7 +593,7 @@ class Sim:
         v = {"and": xv & yv, "or": xv | yv, "xor": xv ^ yv}[alu]
         return (v >> 31 == 1, v == 0)
 
-    def pair_lane(self, o, l):
+    def pair_lane(self, o, lane_i):
         o = o.strip()
         neg = absf = False
         while o.startswith("-") or o.startswith("|"):
@@ -610,11 +610,11 @@ class Sim:
         elif sfx == "y":
             n = n + 1
         elif sfx == "vy":
-            n = n + l
+            n = n + lane_i
         elif sfx in ("z", "w"):
             raise NotImplementedError("pair suffix " + sfx)
         else:
-            n = n + l
+            n = n + lane_i
         v = self.r.get((bank, n))
         if v is None:
             raise KeyError(f"read of {bank}{n} before a write")
@@ -625,27 +625,27 @@ class Sim:
             x = -x
         return x
 
-    def pair_lane_reg(self, o, l):
-        """the register (bank, number) lane l of a pair operand reads, None for one not read so"""
+    def pair_lane_reg(self, o, lane_i):
+        """the register (bank, number) lane lane_i of a pair operand reads, None for one not read so"""
         m = re.match(r"[-|]*([a-z]+)(\d+)(?:\.(x|y|vy))?\|?$", o.strip())
         if not m:
             return None
         n = int(m.group(2))
-        return (m.group(1), n + {"x": 0, "y": 1, "vy": 1}.get(m.group(3), l))  # (.vy: fma's select, lane 0 reads the second)
+        return (m.group(1), n + {"x": 0, "y": 1, "vy": 1}.get(m.group(3), lane_i))  # (.vy: fma's select, lane 0 reads the second)
 
-    def pair_dst(self, o, l, v, mask=False):
+    def pair_dst(self, o, lane_i, v, mask=False):
         m = re.match(r"([a-z]+)(\d+)(?:\.(x|y|_))?$", o.strip())
         if not m:
             raise NotImplementedError("pair dst " + o)
         bank, n, sfx = m.group(1), int(m.group(2)), m.group(3)
         if mask:
-            if sfx == "x" and l != 0:
+            if sfx == "x" and lane_i != 0:
                 return
-            if sfx == "y" and l != 1:
+            if sfx == "y" and lane_i != 1:
                 return
             if sfx == "_":
                 return
-        self.r[(bank, n + l)] = v & M32
+        self.r[(bank, n + lane_i)] = v & M32
 
     def conv_pck(self, a, fl):
         """class 0x08's format conversion move: a U8 byte (h9_11 = 0) or an
@@ -733,9 +733,9 @@ class Sim:
         reads per lane, or with h14 clear the one register h12 picks; h4 and h6 are
         the addend's and srcb's abs, h7-8 the write mask"""
         if base == "frcp":
-            for l in range(2):
-                x = self.pair_lane(a[1], l)
-                self.pair_dst(a[0], l, b(math.inf if x == 0 else 1.0 / x), mask=True)
+            for lane_i in range(2):
+                x = self.pair_lane(a[1], lane_i)
+                self.pair_dst(a[0], lane_i, b(math.inf if x == 0 else 1.0 / x), mask=True)
             return
         dst, sa = a[0], a[1]
         sb = a[2] if len(a) > 2 else None
@@ -762,33 +762,33 @@ class Sim:
                    int(fl.get("h18", "1")) | int(fl.get("h21", "1")) << 1)
             bk = self.ireg(bbank, bn)
         out, reads = [], []
-        for l in range(DOT_LANES if four else 2):
-            if not four and not (mask >> l) & 1:
+        for lane_i in range(DOT_LANES if four else 2):
+            if not four and not (mask >> lane_i) & 1:
                 continue
             if ak is not None:
                 if acode < FALU_ADDEND_CODE_BROADCASTS:
                     al = acode
                 elif acode in FMAD_FOUR_CODES:
-                    al = FMAD_FOUR_CODES[acode][l]
+                    al = FMAD_FOUR_CODES[acode][lane_i]
                 else:
                     raise NotImplementedError(f"class 0x01 addend code {acode}")
                 x = f(self.iread(ak, al))
                 x = abs(x) if aabs else x
                 x = -x if aneg else x
             else:
-                if l >= 2 and not scalar_a:
+                if lane_i >= 2 and not scalar_a:
                     raise NotImplementedError("class 0x01 four lanes from a register run addend")
-                ra = an + (a_lane if scalar_a else (0 if ax else l))
-                reads.append((l, (abank, ra)))
+                ra = an + (a_lane if scalar_a else (0 if ax else lane_i))
+                reads.append((lane_i, (abank, ra)))
                 x = self.falu_read(abank, ra, aneg, aabs)
             y = 0.0
             if sb is not None and bk is not None:
-                y = f(self.iread(bk, sel[l]))
+                y = f(self.iread(bk, sel[lane_i]))
                 y = abs(y) if babs else y
                 y = -y if bneg else y
             elif sb is not None:
-                reads.append((l, (bbank, bn + sel[l])))
-                y = self.falu_read(bbank, bn + sel[l], bneg, babs)
+                reads.append((lane_i, (bbank, bn + sel[lane_i])))
+                y = self.falu_read(bbank, bn + sel[lane_i], bneg, babs)
             if base == "fmul":
                 r = x * y
             elif base == "fadd":
@@ -801,7 +801,7 @@ class Sim:
                 r = min(x, y)
             elif base == "ffrc":
                 r = x - math.floor(x) if math.isfinite(x) else x
-            out.append((l, b(r)))
+            out.append((lane_i, b(r)))
         if four:
             m = re.match(r"r(\d+)$", dst.strip())
             k = self.ireg("r", int(m.group(1))) if m else None
@@ -812,11 +812,11 @@ class Sim:
             return
         # a lane reading the register the other lane writes: not measured, so not allowed
         dm = re.match(r"([a-z]+)(\d+)", dst.strip())
-        written = {(dm.group(1), int(dm.group(2)) + l) for l, _ in out}
-        if any(rd in written and rd != (dm.group(1), int(dm.group(2)) + l) for l, rd in reads):
+        written = {(dm.group(1), int(dm.group(2)) + lane_i) for lane_i, _ in out}
+        if any(rd in written and rd != (dm.group(1), int(dm.group(2)) + lane_i) for lane_i, rd in reads):
             raise SimError("class 0x01 lane reads a register the other lane writes")
-        for l, v in out:
-            self.pair_dst(dst, l, v, mask=True)
+        for lane_i, v in out:
+            self.pair_dst(dst, lane_i, v, mask=True)
 
     def fma_op(self, a, fl, st):
         dst, sa, sb, sc = a[0], a[1], a[2], a[3]
@@ -824,12 +824,12 @@ class Sim:
         # compiler's s2_inplace_lane_clash keeps such a word out of its in-place placement)
         dm = re.match(r"([a-z]+)(\d+)(?:\.(x|y|_))?$", dst.strip())
         if dm:
-            lanes = [l for l in range(2) if dm.group(3) in (None, "xy"[l])]
-            written = {(dm.group(1), int(dm.group(2)) + l) for l in lanes}
-            for l in lanes:
+            lanes = [lane_i for lane_i in range(2) if dm.group(3) in (None, "xy"[lane_i])]
+            written = {(dm.group(1), int(dm.group(2)) + lane_i) for lane_i in lanes}
+            for lane_i in lanes:
                 for o in (sa, sb, sc):
-                    rd = self.pair_lane_reg(o, l)
-                    if rd in written and rd != (dm.group(1), int(dm.group(2)) + l):
+                    rd = self.pair_lane_reg(o, lane_i)
+                    if rd in written and rd != (dm.group(1), int(dm.group(2)) + lane_i):
                         raise SimError("fma lane reads a register the other lane writes")
         # .vy on a product source (the vec form with its select, usse2-isa.md "fma on hardware"
         # F24-F29, F35-F41): lane 0 reads the pair's second register; lane 1 reads zero through
@@ -842,19 +842,19 @@ class Sim:
 
         if vy(sc):
             raise NotImplementedError("fma addend .vy")
-        lanes_written = [l for l in range(2) if not dm or dm.group(3) in (None, "xy"[l])]
+        lanes_written = [lane_i for lane_i in range(2) if not dm or dm.group(3) in (None, "xy"[lane_i])]
         out = []
-        for l in range(2):
-            if vy(sa) and l == 1:
-                if l in lanes_written:
+        for lane_i in range(2):
+            if vy(sa) and lane_i == 1:
+                if lane_i in lanes_written:
                     raise SimError("fma srca .vy: lane 1 reads zero (not a compiler form)")
                 continue
-            x = self.pair_lane(as_y(sa) if vy(sa) else sa, l)
-            y = self.pair_lane(as_y(sb) if vy(sb) else sb, l)
-            z = self.pair_lane(sc, l)
-            out.append((l, b(f(b(x * y)) + z)))
-        for l, v in out:
-            self.pair_dst(dst, l, v, mask=True)
+            x = self.pair_lane(as_y(sa) if vy(sa) else sa, lane_i)
+            y = self.pair_lane(as_y(sb) if vy(sb) else sb, lane_i)
+            z = self.pair_lane(sc, lane_i)
+            out.append((lane_i, b(f(b(x * y)) + z)))
+        for lane_i, v in out:
+            self.pair_dst(dst, lane_i, v, mask=True)
 
     def clobber_iregs(self):
         """a texture sample overwrites the internal registers i0-i3 (hardware,
@@ -967,7 +967,7 @@ class Sim:
                 bank, n = "i", k
             return bank, n, codes[code], neg, absf
 
-        def lane(src, l):
+        def lane(src, lane_i):
             bank, n, lanes, _, absf = src
             if bank == "i":
                 iv = self.ivec(n, "fmad4")
@@ -976,11 +976,11 @@ class Sim:
                         raise SimError(f"word {self.pc}: fmad4 reads i{n} after a sample "
                                        "clobbered it")
                     raise KeyError("fmad4 reads an internal register before a move")
-                v = iv[lanes[l]]
+                v = iv[lanes[lane_i]]
             else:
-                v = self.r.get((bank, n + lanes[l]))
+                v = self.r.get((bank, n + lanes[lane_i]))
                 if v is None:
-                    raise KeyError(f"fmad4 reads {bank}{n + lanes[l]} before a write")
+                    raise KeyError(f"fmad4 reads {bank}{n + lanes[lane_i]} before a write")
             return abs(f(v)) if absf else f(v)
 
         four = form != "fmad4" or fl.get("h9_10") == "3"
@@ -988,11 +988,11 @@ class Sim:
             return self.c03_two(a, fl, form, operand, lane)
         sa, sb, sc = operand(a[1]), operand(a[2]), operand(a[3])
         out = []
-        for l in range(DOT_LANES if four else 2):
-            p = f(b(lane(sa, l) * lane(sb, l)))
+        for lane_i in range(DOT_LANES if four else 2):
+            p = f(b(lane(sa, lane_i) * lane(sb, lane_i)))
             if sa[3]:
                 p = -p
-            c = lane(sc, l)
+            c = lane(sc, lane_i)
             out.append(b(p + (-c if sc[3] else c)))
         if four:
             m = re.match(r"r(\d+)$", a[0].strip())
@@ -1002,8 +1002,8 @@ class Sim:
             self.iv[k] = out
             self.iv_clobbered.discard(k)
             return
-        for l in range(2):
-            self.pair_dst(a[0], l, out[l], mask=True)
+        for lane_i in range(2):
+            self.pair_dst(a[0], lane_i, out[lane_i], mask=True)
 
     def c03_two(self, a, fl, form, operand, lane):
         """fmul4 dst, A, B and fadd4 dst, A, C (fmad4's helpers read the operands): A * B
@@ -1021,17 +1021,17 @@ class Sim:
         mask |= int(fl.get("h9_10", "0")) << C03_LANE_MASK_XY_BITS
         old = self.iv.get(k) or [None] * DOT_LANES
         out = list(old)
-        for l in range(DOT_LANES):
-            if not mask & (1 << l):
+        for lane_i in range(DOT_LANES):
+            if not mask & (1 << lane_i):
                 continue
-            x = lane(sa, l)
+            x = lane(sa, lane_i)
             if sa[3]:
                 x = -x
-            y = lane(sx, l)
+            y = lane(sx, lane_i)
             if form == "fmul4":
-                out[l] = b(x * y)
+                out[lane_i] = b(x * y)
             else:
-                out[l] = b(x + (-y if sx[3] else y))
+                out[lane_i] = b(x + (-y if sx[3] else y))
         self.iv[k] = out
         self.iv_clobbered.discard(k)
 
@@ -1069,8 +1069,8 @@ class Sim:
             total += x * (abs(y) if babs else y)
         if neg:
             total = -total
-        for l in range(2):
-            self.pair_dst(dst, l, b(total), mask=True)
+        for lane_i in range(2):
+            self.pair_dst(dst, lane_i, b(total), mask=True)
 
     def color_pck(self, a):
         dst, s1, s2 = a[0], a[1], a[2]
@@ -1592,7 +1592,7 @@ VERTEX_START_WORDS = 1  # phas.i
 def ireg_line_end_hazards(lines, vertex=False):
     """one message per internal write that ends an instruction line after a word without a
     nosched bit"""
-    words = [l for l in lines if line_op(l) is not None]
+    words = [ln for ln in lines if line_op(ln) is not None]
     hazards = []
     start = VERTEX_START_WORDS if vertex else 0
     for k in range(INSTR_LINE_WORDS - 1 - start, len(words), INSTR_LINE_WORDS):
@@ -1608,7 +1608,7 @@ def ireg_line_end_hazards(lines, vertex=False):
 def ireg_deschedule_hazards(lines):
     """One message per word without a nosched bit from a word writing an internal register up to
     (not including) the last word reading that value before it is written again."""
-    words = [(k, l) for k, l in enumerate(lines) if line_op(l) is not None]
+    words = [(k, ln) for k, ln in enumerate(lines) if line_op(ln) is not None]
     hazards = []
     for a, (k, line) in enumerate(words):
         n = writes_internal(line)
@@ -1652,9 +1652,9 @@ def main():
         # --cost A.code DISASM WINDOW: the estimate of the cost notes (smp marks dependent reads)
         a = sys.argv[2:]
         text = disasm(a[0], a[1])
-        words = sum(1 for l in text if l.strip() and not l.startswith("#"))
-        dep = any(l.split()[0].startswith("smp") for l in text if l.split())
-        four = sum(1 for l in text if is_four_lane_word(l))
+        words = sum(1 for ln in text if ln.strip() and not ln.startswith("#"))
+        dep = any(ln.split()[0].startswith("smp") for ln in text if ln.split())
+        four = sum(1 for ln in text if is_four_lane_word(ln))
         print(f"words {words} window {a[2]} dependent reads {dep} four-lane {four}: "
               f"cost {cost(words, int(a[2]), dep, 0, four):.0f}")
         sys.exit(0)

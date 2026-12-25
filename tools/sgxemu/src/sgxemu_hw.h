@@ -148,7 +148,7 @@
 #define   SGX_CR_BIF_BANK0_INDEX_3D_MASK	GENMASK(15, 12)
 #define   SGX_CR_BIF_BANK0_INDEX_2D_MASK	GENMASK(19, 16)
 #define SGX_CR_BIF_MEM_REQ_STAT		0x0ca8
-/* the fault requestors seen (sgx544-a31.md, "The first task ran", "First transfers") */
+/* the fault requesters seen (sgx544-a31.md, "The first task ran", "First transfers") */
 #define SGX544_BIF_REQ_ISP_SHIFT		7
 #define SGX544_BIF_REQ_USSE_CODE_SHIFT		12
 #define SGX544_BIF_REQ_PDS_SHIFT		13

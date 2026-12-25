@@ -12,9 +12,9 @@ A register's bits take the register's name as their stem, so a flag shows which
 register it belongs to:
 
 ```c
-#define SGX544_CR_EVENT_STATUS			0x012c	/* the register */
-#define SGX544_CR_EVENT_STATUS_TA_FINISHED_SHIFT	13
-#define SGX544_CR_EVENT_STATUS_TA_FINISHED_FLAG	BIT(SGX544_CR_EVENT_STATUS_TA_FINISHED_SHIFT)
+#define SGX544_CR_EVENT_STATUS                  0x012c  /* the register */
+#define SGX544_CR_EVENT_STATUS_TA_FINISHED_SHIFT        13
+#define SGX544_CR_EVENT_STATUS_TA_FINISHED_FLAG BIT(SGX544_CR_EVENT_STATUS_TA_FINISHED_SHIFT)
 ```
 
 Bits of an in-memory word (a command field, a stream word, a shader register) take
@@ -42,10 +42,10 @@ the word's name as their stem, e.g. `EOT_R0_`.
 ## Using them
 
 ```c
-v |= SGX544_CR_EVENT_STATUS_TA_FINISHED_FLAG;			/* set */
-if (v & SGX544_CR_EVENT_STATUS_TA_FINISHED_FLAG)		/* test */
-v |= FIELD_PREP(EOT_R0_CHAN_MASK, EOT_R0_CHAN_VAL_RGBA);	/* write a field */
-chan = FIELD_GET(EOT_R0_CHAN_MASK, r0);				/* read a field */
+v |= SGX544_CR_EVENT_STATUS_TA_FINISHED_FLAG;                   /* set */
+if (v & SGX544_CR_EVENT_STATUS_TA_FINISHED_FLAG)                /* test */
+v |= FIELD_PREP(EOT_R0_CHAN_MASK, EOT_R0_CHAN_VAL_RGBA);        /* write a field */
+chan = FIELD_GET(EOT_R0_CHAN_MASK, r0);                         /* read a field */
 ```
 
 - **Never write a bit inline:** no `BIT(13)`, `1 << 13` or `0x2000` in code. No `<<` or

@@ -246,7 +246,6 @@ executors and the quad loop. The obvious next steps are float words in the emitt
 (which must keep the interpreter's double arithmetic and its rounding, operation by
 operation), smaller pixel task starts, and texture fetches.
 
-
 Nothing in the cache is SGX544-specific beyond the USSE2 decode it borrows from
 `usse2.c`. Another USSE2 core (the SGX543, the SGX554, or another SGX544 part) uses it as it
 is. A USSE1 core (SGX530, SGX545) would need its own `sgxemu_usse_describe()` and probe
@@ -340,12 +339,14 @@ Before this, the driver had no counters on the PC. dEQP-GLES3's state reset then
 after each case, so every GLES3 run stopped after its first case.
 
 **Results with the counters.**
+
 - A GLES3 case list now runs as one batch.
 - dEQP-GLES3.functional.occlusion_query passes 62 of 62, as one batch. The tablet has no run of
   that group yet.
 
 **The `query` case without vissplit.** The case fails without vissplit, and the failure is in
 the driver, not the model:
+
 - Past the eighth query in a frame, the driver spills a query to its store from the pixel
   program (vis_reg's -1).
 - The SGX544's draws never make that store.

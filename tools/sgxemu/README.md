@@ -9,6 +9,7 @@ guesses and its open questions are in
 [docs/porting/sgx544-emulator.md](../../docs/porting/sgx544-emulator.md).
 
 What runs today:
+
 - The microkernel boots, and NULL jobs complete through the CCB, on the A31's SGX544MP2
   profile and on the OMAP4470's one-core profile, in both guests.
 - The TA runs the VDM stream: the state and vertex programs, clipping, the viewport,
@@ -226,7 +227,7 @@ What it can't explain yet:
 
 ## QEMU
 
-Use QEMU 8.2.2 (https://download.qemu.org/qemu-8.2.2.tar.xz), unpacked anywhere:
+Use QEMU 8.2.2 (<https://download.qemu.org/qemu-8.2.2.tar.xz>), unpacked anywhere:
 
     tools/sgxemu/qemu/build-qemu.sh qemu-8.2.2 qemu-build     # JOBS=3 by default
 
