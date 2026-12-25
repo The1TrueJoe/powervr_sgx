@@ -139,9 +139,15 @@ run_kernel() {
 	perl "$L/scripts/checkpatch.pl" --strict --no-tree --terse --show-types \
 		--ignore FILE_PATH_CHANGES,SPDX_LICENSE_TAG -f $files | filter \
 		"perl \$KERNEL_SCRIPTS/scripts/checkpatch.pl --strict --no-tree -f FILE" || rc=1
+	# kernel-doc prints "Warning: path:line message"; it exits non-zero only
+	# when it can't run
 	# shellcheck disable=SC2086
-	# kernel-doc prints "Warning: path:line message"
-	"$PY" "$L/scripts/kernel-doc" -none -Wall $files 2>&1 |
+	if ! kd=$("$PY" "$L/scripts/kernel-doc" -none -Wall $files 2>&1); then
+		printf '%s\n' "$kd"
+		say error "kernel-doc did not run"
+		return 1
+	fi
+	printf '%s\n' "$kd" |
 		sed -e 's/^[A-Za-z]*: //' -e 's/^\([^ :]*:[0-9][0-9]*\) /\1: /' | filter \
 		"\$KERNEL_SCRIPTS/scripts/kernel-doc -none -Wall FILE" || rc=1
 	return $rc

@@ -99,7 +99,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/linux
-          key: lint-kernel-scripts-${{ env.LINUX_COMMIT }}
+          key: lint-kernel-scripts-2-${{ env.LINUX_COMMIT }}
       - if: matrix.check == 'kernel'
         name: Kernel scripts
         run: |
@@ -111,7 +111,7 @@ jobs:
               https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git "$L"
             [ "$(git -C "$L" rev-parse HEAD)" = "$LINUX_COMMIT" ]
             git -C "$L" sparse-checkout set --no-cone /scripts/checkpatch.pl /scripts/spelling.txt \
-              /scripts/const_structs.checkpatch /scripts/kernel-doc /tools/lib/python/
+              /scripts/const_structs.checkpatch /scripts/kernel-doc /tools/docs/ /tools/lib/python/
             git -C "$L" checkout -q
           fi
           echo "KERNEL_SCRIPTS=$L" >> "$GITHUB_ENV"
