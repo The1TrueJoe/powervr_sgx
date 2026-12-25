@@ -63,7 +63,22 @@ status = "lab/sgx530-perf"
 label = "bench: sgx530"
 enabled = false
 
+[run.bench-sgx535]
+status = "lab/sgx535-perf"
+label = "bench: sgx535"
+enabled = false
+
 [run.smoke-sgx545]
 status = "lab/sgx545-smoke"
 label = "smoke: sgx545"
+enabled = false
+
+[run.smoke-sgx530]
+status = "lab/sgx530-smoke"
+label = "smoke: sgx530"
+enabled = false
+
+[run.smoke-sgx535]
+status = "lab/sgx535-smoke"
+label = "smoke: sgx535"
 enabled = false
