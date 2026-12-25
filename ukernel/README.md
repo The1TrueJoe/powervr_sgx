@@ -11,10 +11,12 @@ bytes.
 | `options.usasm` | the build options, each a `.default` that `-D` (or a `UK_*` variable, through `build.py`) overrides |
 | `defs.usasm` | core-independent words, and what follows from the core's values |
 | `macros.usasm` | the building blocks: waits, invalidates, register tables, the PD switch |
-| `src/*.usasm` | the handlers, one module each (event, init, kick, oom, ta, ta_finished, d3, render, xfer) |
+| `src/*.usasm` | the handlers, one module each (event, init, kick, oom, ta, ta_finished, d3, render, xfer; render3d, the SGX544's render form of the 3D kick) |
 | `cores/<core>/core.usasm` | one core's registers, control-block layout, tables and features (register-programming tables = docs/UKERNEL.md §7) |
 | `build.py` | assembles it for a core with the `usse` front end (`tools/usse`) and `sgx-asm` (built from `sgx.xml` by `sgx-asm.sh`; `SGX_ASM` points at it) into the image, the `.usse` file and a JSON manifest of entry byte-offsets |
 | `test_emu.py` | drives each entry through the offline emulator (`tools/ukernel/`) and asserts docs/UKERNEL.md's behavior; no GPU, no trace |
+| `test_usse2.py` | checks the SGX544's USSE2 image through `sgx2-disasm`: the lowering, the task ends, the branches, the event task and the worker |
+| `stores.py` | counts the memory operations each handler makes in one task (the SGX544's event task may make ten) |
 | `run_ours.py` | runs ours through a whole frame and lists the core registers it programs, per phase |
 | `build.sh` | build + test |
 
@@ -97,6 +99,9 @@ switches below.
 | `UK_XFER_BANK=1` | `XFER_BANK_ALL` | transfer BANK routing for every data master (feature bit 16) |
 | `UK_RTLOG=1`, `UK_CCBTRACE=1`, `UK_PWRLOG=1`, `UK_K2LOG=1`, `UK_DPMLOG=1`, `UK_TMRLOG=1`, `UK_WAITLOG=1`, `UK_FRAMEPROF=1` | `RT_LOG`, `CCB_TRACE`, `CR_PWRLOG`, `K2_LOG`, `DPM_LOG`, `TMR_LOG`, `WAIT_LOG`, `FRAMEPROF` | debug logs (`options.usasm` describes each) |
 | `UK_OVERLAP=1` | `OVERLAP` | TA/3D overlap (multi-context cores) |
+| `UK_HOST_TA_EVENTS=1` | `HOST_TA_EVENTS` | SGX544: the TA's events are the host's (feature bit 8) |
+| `UK_XR_RELEASE_BY_HOST=1` | `XR_RELEASE_BY_HOST` | SGX544: the host returns the render form's pages (feature bit 9; on by default there) |
+| `UK_HOST_EVENTS=1` | `HOST_EVENTS` | SGX544: the TA's and the DPM's events are the host's (feature bit 10; on by default there) |
 | `UK_TIMERDIV=N` | `TIMER_DIV` | the EDM keep-alive timer N times slower |
 | `UK_NO_IDLE_AP=1` | `NO_IDLE_AP` | skip the idle active-power raise, keep only the timer keep-alive |
 | `UK530_VAR=a,b` | `UK530_NORESET`, ... | SGX530 bring-up variants: noreset, nofl, nodpmload, noinv, otpm1, kick2 |
@@ -119,9 +124,21 @@ are generated, not committed. Install `<core>.usse` as
 The microkernel programs the SGX core registers for one specific SGX5xx variant
 (the register-programming tables are docs/UKERNEL.md §7). Each core's
 `cores/<core>/core.usasm` names it with `.core` (`sgx545`, the GPU in the
-Intel Atom CE5300; `sgx530`, on an OMAP3630 board), and build.py names the
-output files and the manifest `core` field from it, so builds for two cores
-never collide. Porting to another SGX5xx core means a new
+Intel Atom CE5300; `sgx530`, on an OMAP3630 board; `sgx544`, the SGX544MP2 of
+the Allwinner A31), and build.py names the output files and the manifest
+`core` field from it, so builds for two cores never collide.
+
+The SGX544 is a USSE2 core: its core file includes the SGX545's, says `.isa
+usse2` and lowers the USSE1-spelled handlers (docs/USSE-ASM.md, "Lowering"),
+and `build.py sgx544` assembles with `sgx2-asm` (beside `SGX_ASM`, or
+`SGX2_ASM`). Its image splits the event entry into the event task and the
+worker it emits, runs the render form of the 3D kick and leaves the TA's and
+the DPM's events to the host: docs/UKERNEL.md §1, "The SGX544". Its default
+build is the one-list TA/3D overlap image; `UK_HOST_EVENTS=0
+UK_XR_RELEASE_BY_HOST=0 UK_HOST_TA_EVENTS=1` builds the serial one.
+`python3 -I ukernel/test_usse2.py` checks the image through `sgx2-disasm`, and
+`python3 ukernel/stores.py sgx544` counts each handler's memory operations per
+task. Porting to another SGX5xx core means a new
 `cores/<core>/core.usasm`, which may include an existing core's file and set
 only what differs; the loader selects the image by core.
 
@@ -130,7 +147,9 @@ only what differs; the loader selects the image by core.
 The manifest's `features` word, which the `.usse` header carries, declares the
 capabilities the loader must assume. Each core's default is its `FEATURES`
 (`cores/<core>/core.usasm`, emitted with `.feature`): 0x12 (`SECURE | VIS_RESULTS`) for the SGX545, 0x28
-(`SINGLE_CONTEXT | SGX530_ZLS`) for the SGX530; `UK_FEATURES` overrides it.
+(`SINGLE_CONTEXT | SGX530_ZLS`) for the SGX530, 0x6d2 for the SGX544 (the
+SGX545's and `DCU_INVAL | RENDER_3D | XR_RELEASE_BY_HOST | HOST_EVENTS`, which
+follow from its values and options); `UK_FEATURES` overrides it.
 Every bit, and the rules a loader applies to them, are in
 [docs/USSE-FORMAT.md](../docs/USSE-FORMAT.md#feature-bits). A loader keys its
 behavior on these bits, not on the build id.
@@ -147,8 +166,8 @@ behavior on these bits, not on the build id.
 | `usse` | the instruction set, the `.usse` header's `isa`: 1 USSE1, 2 USSE2 (`.isa` in `cores/<core>/core.usasm`) |
 | `build_id` | a free-form build identifier (`UK_BUILD_ID`, default `dev`) |
 | `bytes`, `instructions` | image size and instruction count |
-| `entries` | byte offset of each entry/label the loader points its PDS programs and host-kick table at |
-| `patches` | byte offset of each `limm` site the loader fills at load (e.g. `ctlblk`, the control-block base) |
+| `entries` | byte offset of each entry/label the loader points its PDS programs and host-kick table at (`worker` on the SGX544: the task its event task emits) |
+| `patches` | byte offset of each `limm` site the loader fills at load (e.g. `ctlblk`, the control-block base; `emitpds` on the SGX544) |
 | `temps` | the temporary registers the image uses (its highest `rN` plus 1) |
 | `isa` | the core whose encodings it was assembled with, when not its own (the SGX530 uses the SGX545's) |
 | `waits` | each bounded wait's id and what it polls, on a core built with `WAIT_BOUND` |
