@@ -261,7 +261,7 @@ Module parameters
     off.
 
 ``sgx544``
-    run the experimental SGX544 (Allwinner A31). Without it the
+    run the experimental SGX544 (Allwinner A31, TI OMAP4470). Without it the
     driver leaves the core alone: no clock, reset or register is touched.
     Its client code is not validated and its clients are not isolated.
     Default off.

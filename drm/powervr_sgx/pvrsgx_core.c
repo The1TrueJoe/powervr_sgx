@@ -29,7 +29,7 @@ MODULE_PARM_DESC(allow_unisolated,
 static bool pvrsgx_enable_sgx544;
 module_param_named(sgx544, pvrsgx_enable_sgx544, bool, 0444);
 MODULE_PARM_DESC(sgx544,
-		 "Run the experimental SGX544 (Allwinner A31), whose client code is not validated and whose clients are not isolated (default off)");
+		 "Run the experimental SGX544 (Allwinner A31, TI OMAP4470), whose client code is not validated and whose clients are not isolated (default off)");
 
 static const struct pvrsgx_core_regs sgx545_regs = {
 	.core_id = SGX_CR_CORE_ID,
