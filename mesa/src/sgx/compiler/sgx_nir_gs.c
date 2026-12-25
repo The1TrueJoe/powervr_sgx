@@ -699,7 +699,8 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
 }
 
 nir_shader *
-sgx_nir_gs_copy(const nir_shader *gs_src, const struct sgx_gs_pass_info *info)
+sgx_nir_gs_copy(const nir_shader *gs_src, const struct sgx_gs_pass_info *info,
+                const struct sgx_gs_copy_opts *opts)
 {
    nir_builder b = nir_builder_init_simple_shader(
       MESA_SHADER_VERTEX, gs_src->options, "sgx_gs_copy");
@@ -712,6 +713,21 @@ sgx_nir_gs_copy(const nir_shader *gs_src, const struct sgx_gs_pass_info *info)
       in->data.location = VERT_ATTRIB_GENERIC0 + j;
       in->data.driver_location = j;
       a[j] = nir_load_var(&b, in);
+   }
+   /* a layered framebuffer's layer at a time: a primitive of another layer
+    * goes nowhere (its layer is the provoking vertex's in every corner) */
+   int lj = find_loc(info->loc, info->n_out, VARYING_SLOT_LAYER);
+
+   if (opts->layer_k >= 0 && lj >= 0 && info->pos != 0xff) {
+      nir_def *k =
+         nir_load_uniform(&b, 4, 32, nir_imm_int(&b, 0), .base = opts->layer_k,
+                          .range = 1, .dest_type = nir_type_int32);
+      nir_def *nowhere = nir_imm_vec4(&b, sgx_gs_nowhere[0], sgx_gs_nowhere[1],
+                                      sgx_gs_nowhere[2], sgx_gs_nowhere[3]);
+
+      a[info->pos] = nir_bcsel(
+         &b, nir_ieq(&b, nir_channel(&b, a[lj], 0), nir_channel(&b, k, 3)),
+         a[info->pos], nowhere);
    }
    nir_foreach_shader_out_variable (src, gs_src) {
       nir_variable *var = nir_variable_clone(src, s);

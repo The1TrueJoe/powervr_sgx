@@ -9533,6 +9533,8 @@ sgx_delete_gs_state(struct pipe_context *pctx, void *hwcso)
       sgx_delete_shader_state(pctx, so->gs_variants[i].copy);
       if (so->gs_variants[i].copy_xfb)
          sgx_delete_shader_state(pctx, so->gs_variants[i].copy_xfb);
+      if (so->gs_variants[i].copy_layered)
+         sgx_delete_shader_state(pctx, so->gs_variants[i].copy_layered);
    }
    FREE(so->gs_variants);
    ralloc_free(so->nir);
@@ -9637,24 +9639,35 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
 
    if (!pass)
       return NULL;
-   nir_shader *copy = sgx_nir_gs_copy(gs->nir, &v.info);
+   const struct sgx_gs_copy_opts all = {.layer_k = -1},
+                                 layered = {.layer_k = SGX_K_GS / 4};
+   nir_shader *copy = sgx_nir_gs_copy(gs->nir, &v.info, &all);
    v.pass = gs_program(&ctx->base, pass);
    v.copy = gs_program(&ctx->base, copy);
+   /* (a layered draw without its own copy draws every layer's primitives
+    * into each layer) */
+   if (v.pass && v.copy && (gs->nir->info.outputs_written & VARYING_BIT_LAYER))
+      v.copy_layered =
+         gs_program(&ctx->base, sgx_nir_gs_copy(gs->nir, &v.info, &layered));
    if (!v.pass || !v.copy) {
       if (v.pass)
          sgx_delete_shader_state(&ctx->base, v.pass);
       if (v.copy)
          sgx_delete_shader_state(&ctx->base, v.copy);
+      if (v.copy_layered)
+         sgx_delete_shader_state(&ctx->base, v.copy_layered);
       *why = "a geometry pass that didn't compile";
       return NULL;
    }
    v.pass->gs_pass = true;
    v.pass->gs_ubase = base * 4;
    v.copy->gs_copy = true;
+   if (v.copy_layered)
+      v.copy_layered->gs_copy = true;
    /* a capture: the copy again, storing the captured outputs (setup_xfb) */
    const nir_xfb_info *x = gs->nir->xfb_info;
    if (sgx_xfb() && x && x->output_count) {
-      nir_shader *cx = sgx_nir_gs_copy(gs->nir, &v.info);
+      nir_shader *cx = sgx_nir_gs_copy(gs->nir, &v.info, &all);
       size_t sz = nir_xfb_info_size(x->output_count);
 
       cx->xfb_info = ralloc_size(cx, sz);
@@ -9674,6 +9687,8 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
       sgx_delete_shader_state(&ctx->base, v.copy);
       if (v.copy_xfb)
          sgx_delete_shader_state(&ctx->base, v.copy_xfb);
+      if (v.copy_layered)
+         sgx_delete_shader_state(&ctx->base, v.copy_layered);
       *why = "memory";
       return NULL;
    }
