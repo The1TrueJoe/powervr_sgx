@@ -56,12 +56,15 @@ explain them). The `automerge` workflow turns GitHub's auto-merge on when:
 - a maintainer opened the pull request against `dev`; or
 - a maintainer approved its latest commit. That approval covers that commit only:
   auto-merge is tied to it, and a later push needs a new approval. For a pull
-  request from anyone else, this is the only way in; or
+  request from anyone else, or one whose branch is in a fork, this is the only way in; or
 - a maintainer opened it against `main` or a release branch and a maintainer
   labeled it `automerge`.
 
 `do-not-merge` and `design` keep auto-merge off. So does any change under `.github/`,
-`tools/ci/` or `tools/lint/`: a maintainer merges those by hand.
+`tools/ci/` or `tools/lint/`, and any pull request too large for GitHub to list all its
+files: a maintainer merges those by hand. When the `AUTOMERGE_TOKEN` secret holds a
+maintainer's token, the workflow can't tell auto-merge that maintainer turned on by hand from
+its own, and turns it off on a pull request that has no go-ahead above.
 
 ## Style
 

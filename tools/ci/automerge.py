@@ -17,9 +17,9 @@ tools/lint/ (those a maintainer merges by hand), and:
     or a release branch), or
   - a maintainer approved its head commit, and no maintainer's latest review
     asks for changes.
-For someone else's pull request only that approval counts, and auto-merge is
-tied to the approved commit (--match-head-commit): a new push needs a new
-approval. Uses the gh CLI with GH_TOKEN.
+For someone else's pull request, or one whose branch is in another repository
+(a fork), only that approval counts, and auto-merge is tied to the approved
+commit (--match-head-commit): a new push needs a new approval. Uses the gh CLI with GH_TOKEN.
 """
 import argparse
 import json
@@ -35,7 +35,10 @@ LABEL = "automerge"
 MAINTAINER_PERMS = {"admin", "maintain", "write"}
 # who turns auto-merge on here: Actions' token, or the account of AUTOMERGE_TOKEN
 OURS = {"github-actions", "github-actions[bot]", os.environ.get("AUTOMERGE_ACTOR", "")} - {""}
-FIELDS = "number,state,isDraft,author,labels,baseRefName,headRefOid,autoMergeRequest,reviews"
+FIELDS = ("number,state,isDraft,author,labels,baseRefName,headRefOid,autoMergeRequest,reviews,"
+          "isCrossRepository")
+# the most files GitHub lists for a pull request: a list that long may be cut short
+FILES_CAP = 3000
 
 
 def decide(pr, maintainers, label_by_maintainer, ci_files=()):
@@ -64,15 +67,18 @@ def decide(pr, maintainers, label_by_maintainer, ci_files=()):
     approved = [w for w, r in latest.items()
                 if r["state"] == "APPROVED" and (r.get("commit") or {}).get("oid") == head]
     author = pr["author"]["login"]
+    # commits from another repository (a fork, even a maintainer's pull request
+    # carrying someone's branch) get in only by an approval of that commit
+    own = author in maintainers and not pr.get("isCrossRepository")
     if changes:
         return ("disable", f"changes requested by {', '.join(changes)}") if ours else \
                ("keep", "changes requested")
-    if author in maintainers and pr["baseRefName"] == "dev":
+    if own and pr["baseRefName"] == "dev":
         why, match = f"opened by {author}", False
-    elif author in maintainers and LABEL in labels and label_by_maintainer:
+    elif own and LABEL in labels and label_by_maintainer:
         why, match = f"labeled {LABEL} by a maintainer", False
     elif approved:
-        why, match = f"approved by {', '.join(approved)} at {head[:12]}", author not in maintainers
+        why, match = f"approved by {', '.join(approved)} at {head[:12]}", not own
     else:
         return ("disable", "no maintainer go-ahead on this head") if ours else \
                ("keep", "waiting for a maintainer's go-ahead")
@@ -126,6 +132,8 @@ def handle(repo, number):
     files = gh("api", "--paginate", f"repos/{repo.name}/pulls/{number}/files?per_page=100",
                "--jq", ".[] | .filename, (.previous_filename // empty)").splitlines()
     ci = sorted({f for f in files if f.startswith(CI_PATHS)})
+    if len(files) >= FILES_CAP:
+        ci = ci or [f"{len(files)} files (GitHub may not list them all)"]
     d = decide(pr, maintainers, by_maint, ci)
     print(f"#{number}: {d[0]}: {d[1]}")
     if d[0] == "enable":
@@ -170,6 +178,12 @@ def selftest():
         (pr(author="andrewd207", reviews=[rv("maint", "APPROVED"), rv("maint", "CHANGES_REQUESTED")]),
          False, ("keep",)),
         (pr(reviews=[rv("maint", "CHANGES_REQUESTED")], am=ours), False, ("disable",)),
+    ]
+    cases += [
+        (dict(pr(), isCrossRepository=True), False, ("keep",)),
+        (dict(pr(base="main", labels=["automerge"]), isCrossRepository=True), True, ("keep",)),
+        (dict(pr(reviews=[rv("maint", "APPROVED")]), isCrossRepository=True), False,
+         ("enable", True)),
     ]
     ci = [".github/workflows/lint.yml"]
     cases += [
