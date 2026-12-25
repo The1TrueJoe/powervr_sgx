@@ -1862,6 +1862,8 @@ sgxws_begin(struct sgxws_ctx *c, struct sgxws_rt *rt,
    }
    c->rt = rt;
    c->target = *t;
+   if (t->partial)
+      c->damage544 = *t->damage;
    c->vdm_start = c->vdm.bo.va + c->vdm.used;
    c->draws = 0;
    c->ta_kicks = c->seg_draws = 0;

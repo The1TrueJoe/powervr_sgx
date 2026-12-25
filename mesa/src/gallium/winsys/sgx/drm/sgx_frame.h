@@ -249,6 +249,8 @@ struct sgxws_ctx {
     * region extension, and the TA extension once the TA stage runs */
    struct sgxws_sgx544_job sgx544_job;
    struct sgxws_544 *s544; /* its recorder (sgx_frame544_rec.c) */
+   /* the target's damage, when partial (sgxws_target.damage) */
+   struct sgxws_tile_mask damage544;
    /* kick_ta: the TA kicks of this frame's scene so far, and the objects
     * since the last one */
    unsigned ta_kicks, seg_draws;

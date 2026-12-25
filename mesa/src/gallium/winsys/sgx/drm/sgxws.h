@@ -178,7 +178,9 @@ struct sgxws_target {
     * EGL_KHR_partial_update region), the others keep the target's contents;
     * false: any tile may */
    bool partial;
-   struct sgxws_tile_mask damage;
+   /* (the buffer's, copied at sgxws_begin: a mask by value made every
+    * target, a draw's, 600 bytes) */
+   const struct sgxws_tile_mask *damage;
 };
 
 /* A GPU reset since sgxws_reset_status last asked: this context's job

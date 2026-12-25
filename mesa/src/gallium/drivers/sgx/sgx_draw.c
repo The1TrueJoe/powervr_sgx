@@ -638,7 +638,7 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
    if (res->partial && res->damage && target_res == res && !level && !layer &&
        t.samples <= 1 && !ctx->rt_plane) {
       t.partial = true;
-      t.damage = *res->damage;
+      t.damage = res->damage;
    }
    /* held clears (lazy_hold): another target's of this depth/stencil buffer
     * is done first; this target's starts the render, which then loads

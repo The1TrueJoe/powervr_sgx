@@ -1774,14 +1774,14 @@ s544_keep(struct sgxws_ctx *c, bool load, struct sgxws_tile_mask *m)
        c->rt->h > SGXWS_TILE_MASK_ROWS * SGXWS_TILE_MASK_TILE_PX || (all && !c->target.partial))
       return false;
    if (all) {
-      *m = c->target.damage;
+      *m = c->damage544;
       return true;
    }
    memset(m, 0, sizeof(*m));
    sgxws_tile_mask_add_rect(m, s->drawn.x0, s->drawn.y0, s->drawn.x1, s->drawn.y1);
    if (c->target.partial)
       for (unsigned i = 0; i < SGXWS_TILE_MASK_WORDS; i++)
-         m->words[i] &= c->target.damage.words[i];
+         m->words[i] &= c->damage544.words[i];
    return true;
 }
 
