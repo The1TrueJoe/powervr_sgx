@@ -292,8 +292,10 @@ Module parameters
     halves that render scenes take by turns (``sgx544_pb_halves=1``). The
     default, -1, picks by the microkernel image: 2 on the one list with an
     image that leaves the 3D's page release and the TA's events to the host
-    (feature bits 9 and 10), else 0. The halves stay opt-in: their scenes
-    share one page count, which now and then hangs a TA beside a 3D. The
+    (feature bits 9 and 10), else 0. On a one-core SGX544 (TI OMAP4470),
+    where overlap hasn't run, the default is 0. The halves stay opt-in:
+    their scenes share one page count, which now and then hangs a TA beside
+    a 3D. The
     other ``sgx544_ovl_*`` parameters are that work's trial switches; each
     keeps the tested behavior at its default.
 
