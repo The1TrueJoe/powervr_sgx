@@ -1,0 +1,104 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+Copyright © 2026 Andrew Haines
+
+QEMU 8.2.2's side of the emulated SGX: the device's Kconfig and meson
+entries (hw/misc/sgxemu.c and libsgxemu's sources, which build-qemu.sh
+copies in), the ARM virt machine's allowance of the dynamic sysbus device,
+and its device-tree node in hw/core/sysbus-fdt.c. Apply with patch -p1 in
+an unpacked qemu-8.2.2; tools/sgxemu/qemu/build-qemu.sh does.
+
+--- a/hw/arm/Kconfig
++++ b/hw/arm/Kconfig
+@@ -6,6 +6,7 @@
+     imply VFIO_PLATFORM
+     imply VFIO_XGMAC
+     imply TPM_TIS_SYSBUS
++    imply SGXEMU
+     imply TPM_TIS_I2C
+     imply NVDIMM
+     select ARM_GIC
+--- a/hw/arm/virt.c
++++ b/hw/arm/virt.c
+@@ -2951,6 +2951,8 @@
+ #ifdef CONFIG_TPM
+     machine_class_allow_dynamic_sysbus_dev(mc, TYPE_TPM_TIS_SYSBUS);
+ #endif
++    /* the emulated SGX (hw/misc/sgxemu.c), by name: it may not be built */
++    machine_class_allow_dynamic_sysbus_dev(mc, "sgxemu");
+     mc->block_default_type = IF_VIRTIO;
+     mc->no_cdrom = 1;
+     mc->pci_allow_0_address = true;
+--- a/hw/core/sysbus-fdt.c
++++ b/hw/core/sysbus-fdt.c
+@@ -471,6 +471,33 @@
+ }
+ #endif
+ 
++/* An emulated SGX (hw/misc/sgxemu.c): its window, its interrupt, its profile's compatible. */
++static int add_sgxemu_fdt_node(SysBusDevice *sbdev, void *opaque)
++{
++    PlatformBusFDTData *data = opaque;
++    PlatformBusDevice *pbus = data->pbus;
++    void *fdt = data->fdt;
++    uint32_t reg_attr[2], irq_attr[3];
++    uint64_t mmio_base;
++    char *nodename, *compat;
++
++    mmio_base = platform_bus_get_mmio_addr(pbus, sbdev, 0);
++    nodename = g_strdup_printf("%s/gpu@%" PRIx64, data->pbus_node_name, mmio_base);
++    compat = object_property_get_str(OBJECT(sbdev), "dt-compatible", &error_fatal);
++    qemu_fdt_add_subnode(fdt, nodename);
++    qemu_fdt_setprop_string(fdt, nodename, "compatible", compat);
++    reg_attr[0] = cpu_to_be32(mmio_base);
++    reg_attr[1] = cpu_to_be32(memory_region_size(sbdev->mmio[0].memory));
++    qemu_fdt_setprop(fdt, nodename, "reg", reg_attr, sizeof(reg_attr));
++    irq_attr[0] = cpu_to_be32(GIC_FDT_IRQ_TYPE_SPI);
++    irq_attr[1] = cpu_to_be32(platform_bus_get_irqn(pbus, sbdev, 0) + data->irq_start);
++    irq_attr[2] = cpu_to_be32(GIC_FDT_IRQ_FLAGS_LEVEL_HI);
++    qemu_fdt_setprop(fdt, nodename, "interrupts", irq_attr, sizeof(irq_attr));
++    g_free(compat);
++    g_free(nodename);
++    return 0;
++}
++
+ static int no_fdt_node(SysBusDevice *sbdev, void *opaque)
+ {
+     return 0;
+@@ -495,6 +522,7 @@
+     TYPE_BINDING(TYPE_TPM_TIS_SYSBUS, add_tpm_tis_fdt_node),
+ #endif
+     TYPE_BINDING(TYPE_RAMFB_DEVICE, no_fdt_node),
++    TYPE_BINDING("sgxemu", add_sgxemu_fdt_node),
+     TYPE_BINDING("", NULL), /* last element */
+ };
+ 
+--- a/hw/misc/Kconfig
++++ b/hw/misc/Kconfig
+@@ -25,6 +25,11 @@
+     default y if TEST_DEVICES
+     depends on PCI
+ 
++config SGXEMU
++    bool
++    default y if PCI_DEVICES
++    depends on PCI
++
+ config EDU
+     bool
+     default y if TEST_DEVICES
+--- a/hw/misc/meson.build
++++ b/hw/misc/meson.build
+@@ -24,6 +24,13 @@
+ system_ss.add(when: 'CONFIG_IOSB', if_true: files('iosb.c'))
+ 
+ # virt devices
++system_ss.add(when: 'CONFIG_SGXEMU', if_true: [files('sgxemu.c'), files(
++  'sgxemu/src/core.c', 'sgxemu/src/edm.c', 'sgxemu/src/mmu.c',
++  'sgxemu/src/pds.c', 'sgxemu/src/pds_sgx544.c', 'sgxemu/src/profile.c',
++  'sgxemu/src/sgx544.c', 'sgxemu/src/sgx544_3d.c', 'sgxemu/src/sgx544_ta.c',
++  'sgxemu/src/sgx544_tex.c', 'sgxemu/src/sgx544_time.c',
++  'sgxemu/src/usse2.c', 'sgxemu/src/usse2_float.c', 'sgxemu/src/usse2_lowp.c',
++  'sgxemu/src/usse2_jit.c', 'sgxemu/src/usse2_jit_x86.c')])
+ system_ss.add(when: 'CONFIG_VIRT_CTRL', if_true: files('virt_ctrl.c'))
+ 
+ # RISC-V devices
