@@ -1,0 +1,143 @@
+# Style and text checks, one job per check, each a few minutes or less.
+# tools/lint/lint.sh runs the same checks on a contributor's machine; every
+# problem shows as an annotation on its line with the fix command, and only
+# lines the pull request adds are checked (the "names" check reads every file).
+# The rulesets require the "lint" job, which passes when every check passes.
+# Read-only token, no secrets: safe on pull requests from forks.
+name: lint
+
+on:
+  pull_request:
+    branches: [dev, main, 'release/**']
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+    inputs:
+      all:
+        description: check every line of every file (a survey; expect failures)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  LINT_STRICT: 1
+  LINUX_VERSION: 7.3.3
+  LINUX_COMMIT: d50d994bffa3c7c6db2d8bc4c5f0c55e3f46b0cd
+  ACTIONLINT_VERSION: 1.7.12
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+
+jobs:
+  check:
+    name: lint (${{ matrix.check }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [names, text, spelling, python, shell, yaml, markdown, actions, kernel, mesa, commits]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: What to compare with
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+          ALL: ${{ inputs.all }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -eu
+          case $EVENT in
+          pull_request)
+            base=$PR_BASE
+            printf '%s\n\n%s\n' "$PR_TITLE" "$PR_BODY" > "$RUNNER_TEMP/pr-text"
+            echo "PR_TEXT_FILE=$RUNNER_TEMP/pr-text" >> "$GITHUB_ENV" ;;
+          push)
+            base=$BEFORE
+            case $base in ''|0000000000000000000000000000000000000000) base=HEAD^ ;; esac ;;
+          *) base=HEAD^ ;;
+          esac
+          echo "LINT_BASE=$base" >> "$GITHUB_ENV"
+          if [ "$ALL" = true ]; then echo "LINT_ALL=1" >> "$GITHUB_ENV"; fi
+          git log -1 --format='base %h %s' "$base"
+
+      - name: Tools
+        env:
+          CHECK: ${{ matrix.check }}
+        run: |
+          set -eu
+          case $CHECK in
+          spelling) pipx install codespell==2.4.3 ;;
+          python) pipx install ruff==0.17.8 ;;
+          shell) sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck ;;
+          yaml) pipx install yamllint==1.38.0 ;;
+          markdown) sudo npm install -g --no-fund --no-audit markdownlint-cli2@0.25.0 ;;
+          actions)
+            sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+            t=actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$t" \
+              "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/$t"
+            echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$t" | sha256sum -c
+            sudo tar xzf "$RUNNER_TEMP/$t" -C /usr/local/bin actionlint ;;
+          mesa) sudo apt-get update -qq && sudo apt-get install -y -qq clang-format ;;
+          esac
+
+      # checkpatch.pl and kernel-doc from the kernel the CI builds against
+      - if: matrix.check == 'kernel'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/linux
+          key: lint-kernel-scripts-2-${{ env.LINUX_COMMIT }}
+      - if: matrix.check == 'kernel'
+        name: Kernel scripts
+        run: |
+          set -eu
+          L=$RUNNER_TEMP/linux
+          if [ ! -f "$L/scripts/checkpatch.pl" ]; then
+            rm -rf "$L"
+            git clone -q --depth 1 --filter=blob:none --no-checkout -b "v$LINUX_VERSION" \
+              https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git "$L"
+            [ "$(git -C "$L" rev-parse HEAD)" = "$LINUX_COMMIT" ]
+            git -C "$L" sparse-checkout set --no-cone /scripts/checkpatch.pl /scripts/spelling.txt \
+              /scripts/const_structs.checkpatch /scripts/kernel-doc /tools/docs/ /tools/lib/python/
+            git -C "$L" checkout -q
+          fi
+          echo "KERNEL_SCRIPTS=$L" >> "$GITHUB_ENV"
+
+      - name: tools/lint/lint.sh ${{ matrix.check }}
+        env:
+          CHECK: ${{ matrix.check }}
+        run: |
+          if [ "$CHECK" = commits ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            echo "commits are checked on pull requests"; exit 0
+          fi
+          sh tools/lint/lint.sh "$CHECK"
+
+  # The required check: every lint check passed.
+  lint:
+    if: always()
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Every check passed
+        env:
+          RESULT: ${{ needs.check.result }}
+        run: |
+          echo "lint checks: $RESULT"
+          if [ "$RESULT" != success ]; then
+            echo "::error::a lint check failed: its job lists each problem with the fix, and tools/lint/lint.sh runs it locally"
+            exit 1
+          fi
