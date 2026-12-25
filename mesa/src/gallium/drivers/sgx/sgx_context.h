@@ -219,11 +219,15 @@ struct sgx_gs_variant;
 
 struct sgx_pipe_shader {
    struct nir_shader *nir;
+   /* fragment: at least this many instructions a pixel (sgx_shader.px_cost) */
+   uint32_t px_cost;
    uint32_t id; /* unique: a geometry variant's key (pointers are reused) */
    /* vertex, a geometry pass's (sgx_gs_for): the geometry shader's uniforms
     * start at this word (0: none) */
    uint16_t gs_ubase;
    bool gs_pass;
+   /* vertex: a geometry pass's copy program (its inputs are the slots) */
+   bool gs_copy;
    /* geometry: its passes for the vertex shaders it was drawn with */
    struct sgx_gs_variant *gs_variants;
    unsigned n_gs_variants;
@@ -262,6 +266,11 @@ struct sgx_pipe_shader {
     * under native integers, otherwise a float */
    unsigned vertex_id_slot;
    bool vertex_id_int;
+   /* vertex: the fragment shader's gl_PrimitiveID as an input slot + 1 (0:
+    * none), which flat_draw fills with each primitive's number
+    * (sgx_program.c add_primitive_id), an integer as vertex_id_slot's */
+   unsigned prim_id_slot;
+   bool prim_id_int;
    /* vertex: reads gl_InstanceID (an instanced draw goes an instance at a
     * time, sgx_draw_vbo) */
    bool reads_instance_id;
@@ -381,6 +390,9 @@ struct sgx_pipe_shader {
    uint8_t rt_int;
    /* and an unsigned float one (R11G11B10F's planes): negative stored 0 */
    bool rt_ufloat;
+   /* and its plane holds an F16 pair (sgx_tex_half_pairs): plane c is
+    * channels 2c and 2c + 1 (the compiler's rt_half) */
+   bool rt_half;
    /* color buffer 0 is native RGB565 (PBE 3): output 0's channels packed
     * as the DDK's color word (pack_565_outputs) */
    bool rt_565;
@@ -409,6 +421,10 @@ struct sgx_pipe_shader {
     * SGX_K_COVERAGE): GL_SAMPLE_COVERAGE or GL_SAMPLE_ALPHA_TO_COVERAGE on a
     * 4x target */
    bool cov;
+   /* compiled for a supersampled render into a multisample texture (sgx_ss):
+    * fragment, gl_FragCoord.xy halved, derivatives doubled and implicit LODs
+    * one level up; vertex, gl_PointSize doubled (lower_ss) */
+   bool ss;
    /* a fragment variant that didn't compile, kept so its key isn't
     * compiled again every draw (sgx_fs_for returns NULL for it) */
    bool failed;
@@ -503,6 +519,9 @@ struct sgx_pipe_shader {
    uint32_t n16_one, n16_snorm;
    /* of those, units whose plane reads the PDS may make (tex_n16_pds) */
    uint32_t n16_pds;
+   /* units bound to planes of F16 pairs (sgx_tex_half_pairs; the compiler's
+    * tex_srgb16 + tex_f16), and of those RG16F's, one plane (tex_n16_one) */
+   uint32_t f16x2, f16_one;
 };
 
 struct sgx_vertex_elements {
@@ -554,7 +573,8 @@ struct sgx_view {
    uint32_t words_sampler, words_va, words_cube0_va;
    bool words_valid, words_near, words_zls;
    uint32_t words[4];
-   /* its texture's rt8 seen through the same view (sgx_resource.rt8) */
+   /* its texture's rt8 seen through the same view (sgx_resource.rt8), or a
+    * multisample texture's samples (sgx_resource.ms) */
    struct pipe_sampler_view *rt8;
 };
 
@@ -616,6 +636,9 @@ struct sgx_context {
     * depth and stencil (a later one tests depth EQUAL, writes neither) */
    unsigned rt_plane, recording_plane;
    bool rt_later_pass;
+   /* a huge draw's piece, a render each (band_count) */
+   bool band_on;
+   struct sgxws_rect band;
    /* MRT, a pass a color buffer: the one this pass draws or clears into */
    /* sgx_fs_for's and sgx_vs_for's last answers, good while the counter
     * for what each reads holds: fs_gen (fragment views and samplers, the
@@ -643,8 +666,9 @@ struct sgx_context {
     * provoking one (sgx_pipe_shader.line_ends): flat_draw, spill_draw */
    bool flat_ends;
    unsigned rt_index;
-   /* one past the highest view bound to the fragment and vertex stages */
-   unsigned n_views, n_vs_views;
+   /* one past the highest view bound to the fragment, vertex and geometry
+    * stages */
+   unsigned n_views, n_vs_views, n_gs_views;
    /* GL_SAMPLE_COVERAGE's mask (sgx_set_sample_mask), and whether this draw's
     * fragment program emulates the coverage (sgx_draw_vbo, lower_coverage) */
    unsigned sample_mask;
@@ -692,6 +716,13 @@ struct sgx_context {
    /* the vertex stage's (sgx_vtf) */
    struct pipe_sampler_state *vs_samplers[PIPE_MAX_SAMPLERS];
    struct pipe_sampler_view *vs_views[PIPE_MAX_SHADER_SAMPLER_VIEWS];
+   /* the geometry stage's, read by its pass (gs_draw) */
+   struct pipe_sampler_state *gs_samplers[PIPE_MAX_SAMPLERS];
+   struct pipe_sampler_view *gs_views[PIPE_MAX_SHADER_SAMPLER_VIEWS];
+   /* while a geometry pass draws: its vertex program's units, the vertex
+    * shader's then the geometry shader's (sgx_vtx_views) */
+   struct pipe_sampler_view **pass_views;
+   struct pipe_sampler_state **pass_samplers;
 
    /* SGX_STATS=1: where the time goes, printed every 2 s */
    /* objects the frame being recorded has from clears (the stats tell a frame
@@ -852,6 +883,19 @@ sgx_context(struct pipe_context *pctx)
    return (struct sgx_context *)pctx;
 }
 
+/* the vertex program's units: a geometry pass's while it draws */
+static inline struct pipe_sampler_view **
+sgx_vtx_views(struct sgx_context *ctx)
+{
+   return ctx->pass_views ? ctx->pass_views : ctx->vs_views;
+}
+
+static inline struct pipe_sampler_state **
+sgx_vtx_samplers(struct sgx_context *ctx)
+{
+   return ctx->pass_samplers ? ctx->pass_samplers : ctx->vs_samplers;
+}
+
 struct pipe_context *sgx_context_create(struct pipe_screen *pscreen, void *priv,
                                         unsigned flags);
 
@@ -926,6 +970,12 @@ sgx_cbuf(const struct sgx_context *ctx)
              ? &ctx->framebuffer.cbufs[ctx->rt_index]
              : &none;
 }
+/* 2 when the color buffer is a multisample texture (sgx_resource.ms), else
+ * 1: its render is its samples' image, twice as wide and high, at one sample
+ * a pixel.  So a draw into one shades every sample, 4x the fragments of a 4x
+ * renderbuffer's, which the hardware shades once a pixel and resolves
+ * (sgx_draw.c begin_frame) */
+unsigned sgx_ss(const struct sgx_context *ctx);
 void sgx_check_reset(struct sgx_context *ctx, bool ask);
 
 #endif

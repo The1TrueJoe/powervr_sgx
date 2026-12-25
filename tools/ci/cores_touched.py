@@ -134,7 +134,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.selftest:
         return selftest(labeler_globs(a.labeler))
-    paths = [l.strip() for l in sys.stdin if l.strip()]
+    paths = [line.strip() for line in sys.stdin if line.strip()]
     out = classify(paths, labeler_globs(a.labeler))
     for k in CORES + ["shared", "x86", "arm"]:
         print("%s=%s" % (k, "true" if out[k] else "false"))

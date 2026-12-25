@@ -1,0 +1,108 @@
+# powervr_sgx for the SGX544MP2 of the Allwinner A31: an ARMv7 cross build
+# against the kernel's own sunxi_defconfig plus drm/ci/a31.fragment, in tree
+# and out of tree with W=1, through sparse. A compile check only: the SGX544 is
+# experimental (powervr_sgx.sgx544=1) and no board runs these modules.
+name: powervr-sgx-a31
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev, 'core/sgx544/**', 'wip/sgx544-*']
+    paths:
+      - drm/powervr_sgx/**
+      - docs/uapi/cmd/**
+      - docs/uapi/powervr_sgx_drm.h
+      - drm/ci/a31*
+      - drm/ci/compat*
+      - .github/workflows/powervr-sgx-a31.yml
+  pull_request:
+    branches: [dev]
+    paths:
+      - drm/powervr_sgx/**
+      - docs/uapi/cmd/**
+      - docs/uapi/powervr_sgx_drm.h
+      - drm/ci/a31*
+      - drm/ci/compat*
+      - .github/workflows/powervr-sgx-a31.yml
+
+concurrency:
+  group: powervr-sgx-a31-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        linux: ['7.3.3']
+    env:
+      LINUX_VERSION: ${{ matrix.linux }}
+      ARCH: arm
+      CROSS_COMPILE: arm-linux-gnueabihf-
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Host tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libelf-dev libssl-dev cpio ccache sparse gcc-arm-linux-gnueabihf
+
+      - name: Restore the kernel tarball
+        uses: actions/cache@v4
+        with:
+          path: linux-${{ env.LINUX_VERSION }}.tar.xz
+          key: linux-${{ env.LINUX_VERSION }}
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-a31-${{ env.LINUX_VERSION }}-${{ github.sha }}
+          restore-keys: ccache-a31-${{ env.LINUX_VERSION }}-
+
+      - name: Lay out the kernel
+        run: |
+          set -eux
+          [ -f linux-$LINUX_VERSION.tar.xz ] ||
+            curl -sfLO https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-$LINUX_VERSION.tar.xz
+          tar xf linux-$LINUX_VERSION.tar.xz
+          sh drm/ci/a31-kernel.sh "$PWD/linux-$LINUX_VERSION" "$PWD/drm"
+
+      - name: Build the kernel and modules
+        run: |
+          set -eux
+          export CCACHE_DIR=~/.cache/ccache
+          ccache -M 2G
+          make -C linux-$LINUX_VERSION CC="ccache ${CROSS_COMPILE}gcc" \
+            KCFLAGS=-Werror=implicit-function-declaration -j"$(nproc)" vmlinux modules
+          ccache -s
+
+      - name: The driver out of tree, with W=1
+        run: |
+          set -eux
+          sh drm/ci/compat.sh linux-$LINUX_VERSION drm/powervr_sgx
+          make -C linux-$LINUX_VERSION M=$PWD/drm/powervr_sgx CONFIG_DRM_POWERVR_SGX=m \
+            CONFIG_DRM_POWERVR_SGX_OF=y W=1 modules 2>&1 | tee oot.log
+          ! grep -E 'warning:|error:' oot.log
+
+      - name: The driver through sparse
+        run: |
+          set -eux
+          touch drm/powervr_sgx/*.c
+          make -C linux-$LINUX_VERSION M=$PWD/drm/powervr_sgx CONFIG_DRM_POWERVR_SGX=m \
+            CONFIG_DRM_POWERVR_SGX_OF=y C=2 modules 2>&1 | tee sparse.log
+          ! grep -E 'powervr_sgx/.*(warning|error):' sparse.log
+
+      - name: The SGX544 gate and the module's parameters
+        run: |
+          set -eux
+          ko=linux-$LINUX_VERSION/drivers/gpu/drm/powervr_sgx/powervr_sgx.ko
+          strings $ko | grep -qx 'parm=sgx544:.*'
+          strings $ko | grep -qx 'parm=allow_unisolated:.*'
+          strings $ko | grep -q 'allwinner,sun6i-a31-gpu'

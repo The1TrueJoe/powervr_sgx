@@ -52,6 +52,11 @@
 #define SGX_CR_PDS_INV0				0x0ad0
 #define SGX_CR_PDS_INV1				0x0ad4
 #define SGX_CR_PDS_INV_CSC			0x0ae0
+/* One per data master, DSC field; 0x0ad8 between them is EVENT_KICK3, not this. */
+#define SGX_CR_PDS_INV3				0x0adc
+/* Bit 0: the DSC field of PDS_INV0/1/3, the KICK field of PDS_INV_CSC. */
+#define   SGX_CR_PDS_INV_REQ_SHIFT		0
+#define   SGX_CR_PDS_INV_REQ_FLAG		BIT(SGX_CR_PDS_INV_REQ_SHIFT)
 #define SGX_CR_EVENT_KICKER			0x0ac4
 #define SGX_CR_EVENT_KICK			0x0ac8
 #define   SGX_CR_EVENT_KICK_NOW			BIT(0)

@@ -62,6 +62,10 @@ class Field:
             raise GenError(f"{owner}.{self.name}: check {self.check!r}")
         self.doc = el.get("doc", "")
         self.attrs = {a: el.get(a) for a in CHECK_ATTRS if el.get(a) is not None}
+        # <flag name="" shift="" doc=""/>: a one-bit flag of a mask field, a _SHIFT and a
+        # _FLAG #define in the header (docs/NAMING.md)
+        self.flags = [(f.get("name"), int(f.get("shift")), f.get("doc", ""))
+                      for f in el.findall("flag")]
         self.cores = {}
         for c in el.findall("core"):
             if c.get("absent"):
@@ -75,6 +79,9 @@ class Field:
         a = self.attrs
         if self.check == "addr" and self.size != 8:
             raise GenError(f"{owner}.{self.name}: an address is a u64")
+        for name, shift, _ in self.flags:
+            if self.check != "mask" or not num(a.get("mask", "0")) & (1 << shift):
+                raise GenError(f"{owner}.{self.name}: flag {name}: bit {shift} not in the mask")
         if self.check == "range" and "max" not in a and "max_limit" not in a:
             raise GenError(f"{owner}.{self.name}: a range needs max or max_limit")
         if a.get("heap") and a["heap"] not in HEAPS:
@@ -179,6 +186,7 @@ class Spec:
             s.id = num(e.get("id"))
             s.command = e.get("command")
             s.ext_cores = e.get("cores", "").split()
+            s.doc = e.get("doc", "")
             if not 1 <= s.id <= MAX_EXT_ID or s.id in seen:
                 raise GenError(f"extension {s.name}: id {s.id} (1..{MAX_EXT_ID}, unique)")
             seen.add(s.id)
@@ -232,6 +240,29 @@ def u(name):
 # ------------------------------------------------------------------ header
 
 
+def cores_text(cores):
+    """The cores an extension is for, as a list: "a, b"."""
+    return ", ".join(cores)
+
+
+def wrapped(text, width=80 - 4):
+    """A comment paragraph, wrapped for " * " lines under 80 columns."""
+    return textwrap.wrap(text, width)
+
+
+def flag_defines(e):
+    """The _SHIFT and _FLAG #defines of an extension's flag fields."""
+    out = []
+    for f in e.fields:
+        for name, shift, fdoc in f.flags:
+            stem = f"DRM_POWERVR_SGX_EXT_{u(e.name)}_{u(name)}"
+            out += ["/*"] + [f" * {line}" for line in
+                            wrapped(f"&drm_powervr_sgx_ext_{e.name.lower()}.{f.name}: {fdoc}")]
+            out += [" */", f"#define {stem}_SHIFT {shift}",
+                    f"#define {stem}_FLAG _BITUL({stem}_SHIFT)", ""]
+    return out
+
+
 def comment_block(lines, indent=""):
     out = [f"{indent}/**"]
     out += [f"{indent} * {line}" if line else f"{indent} *" for line in lines]
@@ -248,8 +279,16 @@ def field_doc(name, doc):
     return ["\t/**"] + [f"\t * {line}" for line in lines] + ["\t */"]
 
 
+def fit(line, wrapped_form):
+    """@line, or where it passes 100 columns (tabs of 8) @wrapped_form's lines."""
+    return [line] if len(line.expandtabs(8)) <= 100 else wrapped_form.split("\n")
+
+
 def struct_c(cname, s, head_type, head_name, doc_lines):
-    out = comment_block([f"struct {cname} - {doc_lines[0]}"] + doc_lines[1:])
+    title = f"struct {cname} - {doc_lines[0]}"
+    if len(" * " + title) > 100:   # the name line alone, its description below it
+        title, doc_lines = f"struct {cname} - An extension's fields", ["", "", *doc_lines]
+    out = comment_block([title] + doc_lines[1:])
     out.append(f"struct {cname} {{")
     out += [f"\t/** @{head_name}: The common head. */", f"\tstruct {head_type} {head_name};", ""]
     for off, it in s.items:
@@ -311,20 +350,24 @@ def header(spec):
         "",
     ]
     for e in spec.exts:
-        cores = ", ".join(e.ext_cores)
-        out.append(f"/* &struct drm_powervr_sgx_ext_{e.name.lower()}, for {cores} */")
-        out.append(f"#define DRM_POWERVR_SGX_EXT_{u(e.name)} {e.id}")
-    out.append("")
+        out.append(f"/* &struct drm_powervr_sgx_ext_{e.name.lower()}, for {cores_text(e.ext_cores)} */")
+        out += [f"#define DRM_POWERVR_SGX_EXT_{u(e.name)} {e.id}", ""]
     for c in spec.commands:
-        exts = ", ".join(f"&struct drm_powervr_sgx_ext_{e.name.lower()}" for e in spec.exts_of(c))
+        exts = [f"&struct drm_powervr_sgx_ext_{e.name.lower()}" for e in spec.exts_of(c)]
+        # one extension a line: "Extensions: a,", "b,", ..., "z."
+        ext_lines = [x + ("," if i < len(exts) - 1 else ".") for i, x in enumerate(exts)]
+        if ext_lines:
+            ext_lines[0] = "Extensions: " + ext_lines[0]
         out += struct_c(f"drm_powervr_sgx_cmd_{c.name}", c, "drm_powervr_sgx_cmd_head", "head",
                         [f"A {c.name.replace('_', ' ')} command",
-                         *([""] + [f"Extensions: {exts}."] if exts else [])])
+                         *([""] + ext_lines if ext_lines else [])])
     for e in spec.exts:
+        about = f"For &struct drm_powervr_sgx_cmd_{e.command}, on {cores_text(e.ext_cores)}."
+        out += flag_defines(e)
         out += struct_c(f"drm_powervr_sgx_ext_{e.name.lower()}", e, "drm_powervr_sgx_ext", "base",
                         [f"Extension %DRM_POWERVR_SGX_EXT_{u(e.name)}",
                          "",
-                         f"For &struct drm_powervr_sgx_cmd_{e.command}, on {', '.join(e.ext_cores)}.",
+                         *wrapped(f"{about} {e.doc}".strip()),
                          "Absent, its fields read as zero."])
     out.append(H_END)
     return "\n".join(out)
@@ -419,7 +462,9 @@ def pad_entries(all_t, member, s):
     for off, it in s.items:
         if isinstance(it, tuple):
             out += ["\t{", f"\t\t.name = \"_padding_{off:x}\",",
-                    f"\t\t.offset = offsetof(struct {all_t}, {member}._padding_{off:x}),",
+                    *fit(f"\t\t.offset = offsetof(struct {all_t}, {member}._padding_{off:x}),",
+                         "\t\t.offset = offsetof(struct {all_t},\n\t\t\t\t   {member}._padding_{off:x}),"
+                         .format(all_t=all_t, member=member, off=off)),
                     f"\t\t.size = {it[1]},", "\t\t.check = PVRSGX_CMD_CHECK_ZERO,", "\t},"]
     return out
 
@@ -449,7 +494,8 @@ def kernel_c(spec):
         out.append(f"static_assert(sizeof(struct {cname}) == {s.size});")
         out.append(f"static_assert(sizeof(struct {cname}) % 8 == 0);")
         for f in s.fields:
-            out.append(f"static_assert(offsetof(struct {cname}, {f.name}) == {f.offset});")
+            out += fit(f"static_assert(offsetof(struct {cname}, {f.name}) == {f.offset});",
+                       f"static_assert(offsetof(struct {cname}, {f.name}) ==\n\t      {f.offset});")
     out.append("")
     out.append(f"const u8 pvrsgx_cmd_ext_owner[{MAX_EXT_ID + 1}] = {{")
     for e in spec.exts:

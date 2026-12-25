@@ -154,7 +154,7 @@ static int inval_probe_show(struct seq_file *m, void *unused)
 		seq_printf(m, "  cleared: 0x%08x 0x%08x", sgx_rd(sdev, SGX_CR_EVENT_STATUS),
 			   sgx_rd(sdev, SGX_CR_EVENT_STATUS2));
 		/* SGX530: its invalidate-done register (unnamed; read only, cumulative) */
-		if (sdev->family->core == 530)
+		if (sdev->family->core == PVRSGX_CORE_SGX530)
 			seq_printf(m, "  0x138 0x%08x", sgx_rd(sdev, 0x138));
 		seq_puts(m, "\n");
 	}

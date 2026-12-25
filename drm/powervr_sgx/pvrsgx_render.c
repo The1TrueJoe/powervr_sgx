@@ -15,6 +15,7 @@
 #include <drm/drm_gpuvm.h>
 #include <drm/drm_print.h>
 
+#include <linux/bitfield.h>
 #include <linux/delay.h>
 #include <linux/module.h>
 #include <linux/sched.h>
@@ -36,12 +37,13 @@
 #include "pvrsgx_mmu.h"
 #include "pvrsgx_pm.h"
 #include "pvrsgx_render.h"
+#include "pvrsgx_ta.h"
 #include "pvrsgx_trace.h"
 #include "pvrsgx_transfer.h"
 #include "pvrsgx_vm.h"
 
-#define PB_EXTRA_PAGES		0x22
 #define FREELIST_BYTES		0x40000	/* one word per page of the 256 MiB range */
+#define PB_LINK_NEXT_MASK	GENMASK(15, 0)	/* a link's next page; the one before it above */
 #define CCB_BYTES		0x10420
 /* The background object's middle PDS word, a constant. */
 #define BG_PDS_MIDDLE		0x00030001
@@ -49,10 +51,39 @@
 #define TA_CTL			0x50000000
 /* 2x in X and in Y, ORed with the core's te_aa */
 #define TE_AA_4X		(BIT(31) | BIT(30))
+/* Tiles are 16 pixels high; a macrotile is 2 x 2 tiles a page, or 4 x 4. */
+#define SGX544_TA_TILE_H_LOG2	4
+#define PVRSGX_MT_TILES_SHIFT_2	1
+#define PVRSGX_MT_TILES_SHIFT_4	2
+#define PVRSGX_MT_LINE_SHIFT_LOG2	4	/* macrotiles a line of 4 pages */
+/* A macrotile's rows at b22-31, its columns at b12-21, the first at b0-11. */
+#define PVRSGX_MT_ROWS_MASK	GENMASK(31, 22)
+#define PVRSGX_MT_COLS_MASK	GENMASK(21, 12)
+#define PVRSGX_MT_CELL_MASK	GENMASK(11, 0)	/* the macrotile's first */
+#define PVRSGX_MTILE_4X_SHIFT	31
+#define PVRSGX_MTILE_4X_FLAG	BIT(PVRSGX_MTILE_4X_SHIFT)
+/*
+ * A PDS triple's word: rows at b26-31 (ORed in, their field's end unknown), the address in
+ * 16-byte units below them.
+ */
+#define PDS_STREAM_ROWS_SHIFT	26
+#define PDS_STREAM_UNIT_SHIFT	4
+/* ZLSCTL's extent, the last tile column, from b3 (ORed in, its field's end unknown). */
+#define PVRSGX_ZLSCTL_EXTENT_SHIFT	3
+/* The background block's word 18: the screen x at b8-31, its fixed part at b4. */
+#define PVRSGX_BG_SCREEN_X_MASK	GENMASK(31, 8)
+#define PVRSGX_BG_WORD18_FIXED	0x10
+/* pvrsgx_ta_revert's bits: the tile width 32, the screen size's shift, TE AA, VDM control. */
+#define PVRSGX_TA_REVERT_TILE32_SHIFT	0
+#define PVRSGX_TA_REVERT_TILE32_FLAG	BIT(PVRSGX_TA_REVERT_TILE32_SHIFT)
+#define PVRSGX_TA_REVERT_SCREEN_SHIFT_SHIFT	1
+#define PVRSGX_TA_REVERT_SCREEN_SHIFT_FLAG	BIT(PVRSGX_TA_REVERT_SCREEN_SHIFT_SHIFT)
+#define PVRSGX_TA_REVERT_TE_AA_SHIFT	2
+#define PVRSGX_TA_REVERT_TE_AA_FLAG	BIT(PVRSGX_TA_REVERT_TE_AA_SHIFT)
+#define PVRSGX_TA_REVERT_VDM_CTL_SHIFT	3
+#define PVRSGX_TA_REVERT_VDM_CTL_FLAG	BIT(PVRSGX_TA_REVERT_VDM_CTL_SHIFT)
+
 #define F32_1E_6		0x358637bd
-#define RT_FLAGS		0x88
-#define RT_FLAGS_4X		0xeaa26e26	/* the RT flags of a 4x render */
-#define RT_MAX_DIM		2048
 
 static u32 f32_one(void)
 {
@@ -70,40 +101,167 @@ static unsigned int pvrsgx_probe_pb_skip;
 module_param_named(probe_pb_skip, pvrsgx_probe_pb_skip, uint, 0444);
 MODULE_PARM_DESC(probe_pb_skip, "Bring-up (SGX530): free-list pages to skip at the PB's start (default 0)");
 
+/*
+ * The PB's free list in memory as new: every page linked to the next, first to
+ * last. The DPM rewrites these links as the 3D frees pages back, in the order
+ * it frees them, while a TA scene loads the list's registers as new (first,
+ * last, the tail); the two then disagree, and a scene that takes more pages
+ * than the last one follows a stale link off the list (sgx544-a31.md round
+ * 39). Each SGX544 scene sets the memory to match, with nothing in flight.
+ */
+static void pb_freelist_link(struct pvrsgx_pb *pb, u32 first, u32 last)
+{
+	u32 *fl = kobj_cpu(pb->freelist);
+
+	for (u32 i = first; i <= last; i++)
+		fl[i] = (i == first ? PB_FREELIST_END_VAL : i - 1) << SGX544_TA_PAGE_HIGH_BIT |
+			(i == last ? PB_FREELIST_END_VAL : i + 1);
+	/* The links are in memory before a scene loads the list's registers. */
+	wmb();
+}
+
+void pvrsgx_pb_freelist_reset(struct pvrsgx_pb *pb)
+{
+	pb_freelist_link(pb, pb->first, pb->last);
+}
+
+/*
+ * One half's pages only: the 3D may still be returning the other half's pages
+ * through their entries (docs/porting/ta-3d-overlap.md, "Parameter buffer").
+ */
+void pvrsgx_pb_freelist_reset_range(struct pvrsgx_pb *pb, const struct pvrsgx_pb_range *r)
+{
+	pb_freelist_link(pb, r->first, r->last);
+}
+
+/*
+ * The DPM thresholds of a free list of @pages: the ZLS's the pages beyond the
+ * extra ones, the TA's past the end, the PDS's a headroom below the lower.
+ */
+static void pb_thresholds(u32 pages, struct pvrsgx_pb_range *r)
+{
+	u32 pds;
+
+	r->zls_pages = pages - PB_EXTRA_PAGES;
+	r->ta_pages = pages + PVRSGX_PB_TA_EXTRA_PAGES;
+	pds = min(r->zls_pages, r->ta_pages);
+	r->pds_pages = pds > PVRSGX_PB_PDS_HEADROOM_PAGES ? pds - PVRSGX_PB_PDS_HEADROOM_PAGES : 0;
+}
+
+void pvrsgx_pb_range(const struct pvrsgx_pb *pb, u32 half, struct pvrsgx_pb_range *r)
+{
+	u32 n;
+
+	if (!pb->halves) {
+		r->first = pb->first;
+		r->last = pb->last;
+		r->ta_pages = pb->ta_pages;
+		r->zls_pages = pb->zls_pages;
+		r->pds_pages = ((struct pvrsgx_fw_pb_desc *)kobj_cpu(pb->desc))->pds_threshold;
+		return;
+	}
+	n = (pb->last - pb->first + 1) / PVRSGX_PB_HALVES;
+	r->first = pb->first + (half % PVRSGX_PB_HALVES) * n;
+	r->last = r->first + n - 1;
+	pb_thresholds(n, r);
+}
+
+bool pvrsgx_pb_list_due(u32 pages, u32 used, u32 scenes)
+{
+	return used + pages / PVRSGX_OVL_LIST_RESERVE_DIV > pages ||
+	       scenes >= PVRSGX_OVL_LIST_SCENES_MAX;
+}
+
+const char *pvrsgx_pb_list_check(struct pvrsgx_pb_list *l)
+{
+	u32 total = l->last - l->first + 1, k;
+
+	bitmap_zero(l->seen, total);
+	l->page = l->head;
+	l->pages = 0;
+	for (;;) {
+		if (l->page < l->first || l->page > l->last)
+			return "leaves the PB";
+		if (__test_and_set_bit(l->page - l->first, l->seen))
+			return "has a page twice";
+		l->pages++;
+		if (l->page == l->tail)
+			break;
+		l->page = READ_ONCE(l->links[l->page]) & PB_LINK_NEXT_MASK;
+	}
+	if (total - l->pages != l->used)
+		return "and the count disagree";
+	/* the scene took the pages up to the head */
+	for (k = 0; k < l->order_pages && l->order[k] != l->head; k++) {
+		l->page = l->order[k];
+		if (test_bit(l->page - l->first, l->seen))
+			return "has a page of the scene just binned";
+	}
+	/* (it can take more than the list had, when a release comes in the middle) */
+	if (k < l->order_pages && l->used != k)
+		return "lacks pages of an ended scene";
+	return NULL;
+}
+
+int pvrsgx_pb_release_run(const struct pvrsgx_pb_release_ops *ops, void *priv, u32 ended, u32 ta)
+{
+	int err = 0;
+
+	if (ta)
+		err = ops->store(priv, ta) ?: ops->clear(priv) ?: ops->load(priv, ended);
+	err = err ?: ops->release(priv);
+	if (ta)
+		err = err ?: ops->clear(priv) ?: ops->load(priv, ta);
+	return err;
+}
+
+u32 pvrsgx_pb_state_va(const struct pvrsgx_pb *pb)
+{
+	return kobj_va(pb->freelist) + FREELIST_BYTES - PAGE_SIZE;
+}
+
+u32 *pvrsgx_pb_state_cpu(const struct pvrsgx_pb *pb)
+{
+	return (u32 *)kobj_cpu(pb->freelist) + (FREELIST_BYTES - PAGE_SIZE) / sizeof(u32);
+}
+
 /* The PB's free list and descriptor as new: at creation, and after a reset (pb_rearm). */
 static void pb_init(struct pvrsgx_pb *pb)
 {
-	u32 pages = pb->pages, first, last, zls, ta, pds, *fl;
+	u32 pages = pb->pages, first, last, zls, ta, pds;
 	struct pvrsgx_fw_pb_desc *pd;
 
 	/* Free list: prev<<16 | next per page, indexed from the range's base. */
 	first = (kobj_va(pb->buf) - pvrsgx_heaps(pb->sdev)->params_3d.base) >> PAGE_SHIFT;
 	last = first + pages - 1;
-	if (pb->sdev->family->core == 530 && pvrsgx_probe_pb_skip < pages / 2)
+	if (pb->sdev->family->core == PVRSGX_CORE_SGX530 && pvrsgx_probe_pb_skip < pages / 2)
 		first += pvrsgx_probe_pb_skip;
-	fl = kobj_cpu(pb->freelist);
-	for (u32 i = first; i <= last; i++)
-		fl[i] = (i == first ? 0xffffu : i - 1) << 16 | (i == last ? 0xffffu : i + 1);
+	pb->first = first;
+	pb->last = last;
+	pvrsgx_pb_freelist_reset(pb);
 
 	kobj_cpu(pb->blocks)[0] = pages;
-	kobj_cpu(pb->blocks)[1] = first | last << 16;
+	kobj_cpu(pb->blocks)[1] = first | last << SGX544_TA_PAGE_HIGH_BIT;
 	kobj_cpu(pb->blocks)[2] = kobj_va(pb->desc);
 
 	zls = pages - PB_EXTRA_PAGES;
-	ta = pages + 0x10;
+	ta = pages + PVRSGX_PB_TA_EXTRA_PAGES;
 	pds = min(zls, ta);
+	pb->ta_pages = ta;
+	pb->zls_pages = zls;
 	pd = (struct pvrsgx_fw_pb_desc *)kobj_cpu(pb->desc);
 	memset(pd, 0, sizeof(*pd));
 	pd->pages = pages;
-	pd->free_head = last << 16 | first;
-	pd->free_tail = (last - 1) << 16;
+	pd->free_head = last << SGX544_TA_PAGE_HIGH_BIT | first;
+	pd->free_tail = (last - 1) << SGX544_TA_PAGE_HIGH_BIT;
 	pd->free_list = kobj_va(pb->freelist);
 	pd->free_head_copy = pd->free_head;
 	pd->free_tail_copy = pd->free_tail;
 	pd->ta_threshold = ta;
 	pd->zls_threshold = zls;
 	pd->global_threshold = zls;
-	pd->pds_threshold = pds > 0x100 ? pds - 0x100 : 0;
+	pd->pds_threshold = pds > PVRSGX_PB_PDS_HEADROOM_PAGES ?
+			    pds - PVRSGX_PB_PDS_HEADROOM_PAGES : 0;
 	pd->blocks = kobj_va(pb->blocks);
 }
 
@@ -116,6 +274,30 @@ static void pb_init(struct pvrsgx_pb *pb)
  * VM (pvrsgx_pb_map). The first context sets the size; later requests for
  * another size are refused.
  */
+/*
+ * SGX544 (default 0, read at the PB's creation; 1 with sgx544_overlap 2 or 3,
+ * which are opt-in): the PB twice the size asked
+ * for, its pages in two halves that render scenes take in turn, so that the
+ * TA of one scene can run while the 3D of the scene before it still reads its
+ * own half (docs/porting/ta-3d-overlap.md, stage a). Each scene's free-list
+ * load names its half's pages and thresholds; the DPM's registers are the
+ * same ones either way.
+ */
+/* one PB: the overlap modes that need halves are opt-in */
+#define PVRSGX_PB_HALVES_DEFAULT	0u
+static unsigned int pvrsgx_sgx544_pb_halves = PVRSGX_PB_HALVES_DEFAULT;
+module_param_named(sgx544_pb_halves, pvrsgx_sgx544_pb_halves, uint, 0444);
+MODULE_PARM_DESC(sgx544_pb_halves, "SGX544: the parameter buffer twice the size, in two halves that render scenes alternate between (default 0: one PB, every scene the whole of it; 1 is what sgx544_overlap 2 and 3 need, opt-in until the intermittent TA-finish hang is root-caused)");
+
+/*
+ * SGX544 overlap (default 0, read at the PB's creation; used by sgx544_overlap=2):
+ * one free list for the TA and the 3D, loaded only while the GPU is idle, in
+ * place of sgx544_pb_halves (docs/porting/ta-3d-single-list.md, "The small form").
+ */
+static unsigned int pvrsgx_sgx544_ovl_one_list;
+module_param_named(sgx544_ovl_one_list, pvrsgx_sgx544_ovl_one_list, uint, 0444);
+MODULE_PARM_DESC(sgx544_ovl_one_list, "SGX544 overlap, on trial: a TA beside a running 3D takes its pages from the live free list, which is loaded as new only when the GPU is idle; replaces sgx544_pb_halves (default 0)");
+
 /* Never given to a context, so never the GPU's: freed now, so the next PB gets the heap's base. */
 static void pb_free_unused(struct pvrsgx_device *sdev, struct pvrsgx_pb *pb)
 {
@@ -123,6 +305,8 @@ static void pb_free_unused(struct pvrsgx_device *sdev, struct pvrsgx_pb *pb)
 	pvrsgx_kobj_free_unused(sdev, &pb->desc);
 	pvrsgx_kobj_free_unused(sdev, &pb->freelist);
 	pvrsgx_kobj_free_unused(sdev, &pb->buf);
+	bitmap_free(pb->seen);
+	kvfree(pb->order);
 	kfree(pb);
 }
 
@@ -136,6 +320,22 @@ static struct pvrsgx_pb *pb_create(struct pvrsgx_device *sdev, u32 req_pages)
 		return ERR_PTR(-ENOMEM);
 	kref_init(&pb->ref);
 	pb->sdev = sdev;
+	pb->req_pages = req_pages;
+	/*
+	 * Twice the size asked for, when the 3D-params heap has room: two halves, or
+	 * one list that a scene finds at least half free (pvrsgx_pb_list_due()).
+	 */
+	if (sdev->family->core == PVRSGX_CORE_SGX544 &&
+	    (pvrsgx_sgx544_ovl_one_list || READ_ONCE(pvrsgx_sgx544_pb_halves))) {
+		if (pages * PVRSGX_PB_HALVES <= pvrsgx_heaps(sdev)->pb_max_pages + PB_EXTRA_PAGES) {
+			pages *= PVRSGX_PB_HALVES;
+			pb->one_list = pvrsgx_sgx544_ovl_one_list;
+			pb->halves = !pb->one_list;
+		} else {
+			drm_warn(&sdev->base, "sgx544_pb_halves: %#x pages twice is past the heap's %#x; one PB\n",
+				 pages, pvrsgx_heaps(sdev)->pb_max_pages);
+		}
+	}
 
 	/* The PB, and what is addressed from its 1 MiB-aligned base, in the VM. */
 	err = pvrsgx_kobj_new(sdev, &pb->buf, PVRSGX_KRANGE_3DPARAMS, pages << PAGE_SHIFT, 0, NULL);
@@ -157,6 +357,19 @@ static struct pvrsgx_pb *pb_create(struct pvrsgx_device *sdev, u32 req_pages)
 	if (err)
 		goto fail;
 
+	if (sdev->family->core == PVRSGX_CORE_SGX544) {
+		pb->seen = bitmap_zalloc(pages, GFP_KERNEL);
+		pb->order = kvcalloc(pages, sizeof(*pb->order), GFP_KERNEL);
+		/* (its last page has no links: pvrsgx_pb_state_va()) */
+		if (WARN_ON(pb->one_list && pages >= (FREELIST_BYTES - PAGE_SIZE) / sizeof(u32))) {
+			err = -E2BIG;
+			goto fail;
+		}
+		if (!pb->seen || !pb->order) {
+			err = -ENOMEM;
+			goto fail;
+		}
+	}
 	pb->pages = pages;
 	pb_init(pb);
 	pb->fw_gen = sdev->fw_gen;
@@ -176,6 +389,8 @@ static void pb_release(struct kref *ref)
 	pvrsgx_kobj_drop(sdev, &pb->desc);
 	pvrsgx_kobj_drop(sdev, &pb->freelist);
 	pvrsgx_kobj_drop(sdev, &pb->buf);
+	bitmap_free(pb->seen);
+	kvfree(pb->order);
 	kfree(pb);
 }
 
@@ -186,14 +401,18 @@ void pvrsgx_pb_put(struct pvrsgx_pb *pb)
 }
 
 /* The device's PB, created by the first render context; the device keeps one reference. */
-static struct pvrsgx_pb *dev_pb_get(struct pvrsgx_device *sdev, u32 req_pages)
+struct pvrsgx_pb *pvrsgx_pb_get(struct pvrsgx_device *sdev, u32 req_pages)
 {
 	struct pvrsgx_pb *pb;
+	u32 cap = sdev->family->core == PVRSGX_CORE_SGX544 ? pvrsgx_ta_pb_req_pages(sdev) : 0;
+
+	if (cap)	/* bring-up: sgx544_ta_pb_pages, for every context */
+		req_pages = cap;
 
 	mutex_lock(&sdev->pb_lock);
 	/* Made ahead at the default size, and no context has had it: made again at this one. */
 	if (sdev->pb && !sdev->pb->used && req_pages &&
-	    req_pages != sdev->pb->pages - PB_EXTRA_PAGES) {
+	    req_pages != (sdev->pb->req_pages ?: pvrsgx_pb_default_pages(sdev))) {
 		pb_free_unused(sdev, sdev->pb);
 		sdev->pb = NULL;
 	}
@@ -204,8 +423,10 @@ static struct pvrsgx_pb *dev_pb_get(struct pvrsgx_device *sdev, u32 req_pages)
 			return pb;
 		}
 		sdev->pb = pb;
-		drm_info(&sdev->base, "parameter buffer: %#x pages\n", pb->pages);
-	} else if (req_pages && req_pages != sdev->pb->pages - PB_EXTRA_PAGES) {
+		drm_info(&sdev->base, "parameter buffer: %#x pages%s\n", pb->pages,
+			 pb->halves ? ", two halves" : pb->one_list ? ", one list" : "");
+	} else if (req_pages && req_pages != (sdev->pb->req_pages ?:
+					      pvrsgx_pb_default_pages(sdev))) {
 		/* A size the live buffer doesn't have is refused, not ignored. */
 		mutex_unlock(&sdev->pb_lock);
 		return ERR_PTR(-EINVAL);
@@ -246,7 +467,7 @@ static struct pvrsgx_kobj *pb_mapped(struct pvrsgx_pb *pb, int i)
 }
 
 /* The PB and its free list into the VM, at their device addresses; once per VM. */
-static int pvrsgx_pb_map(struct pvrsgx_vm *vm, struct pvrsgx_pb *pb)
+int pvrsgx_pb_map(struct pvrsgx_vm *vm, struct pvrsgx_pb *pb)
 {
 	struct pvrsgx_device *sdev = vm->sdev;
 	int err = 0, i;
@@ -316,7 +537,7 @@ int pvrsgx_render_ctx_init(struct pvrsgx_device *sdev, struct pvrsgx_context *ct
 		return -ENOMEM;
 	ctx->render = r;
 
-	r->pb = dev_pb_get(sdev, req_pages);
+	r->pb = pvrsgx_pb_get(sdev, req_pages);
 	if (IS_ERR(r->pb)) {
 		err = PTR_ERR(r->pb);
 		r->pb = NULL;
@@ -393,7 +614,7 @@ MODULE_PARM_DESC(probe_vdm_ctl, "Bring-up: VDM control word for every TA kick in
 
 static u32 core_tile_w_log2(const struct pvrsgx_core_family *f)
 {
-	return pvrsgx_ta_revert & BIT(0) ? 5 : f->tile_w_log2;
+	return pvrsgx_ta_revert & PVRSGX_TA_REVERT_TILE32_FLAG ? 5 : f->tile_w_log2;
 }
 
 static void rt_numbers(struct pvrsgx_rt_numbers *r, u32 w, u32 h, u32 samples, u32 tile_w_log2)
@@ -401,31 +622,40 @@ static void rt_numbers(struct pvrsgx_rt_numbers *r, u32 w, u32 h, u32 samples, u
 	u32 aa = samples == 4 ? 2 : 1, xt, yt, mx, my, n, big, m;
 
 	r->xt = (w + BIT(tile_w_log2) - 1) >> tile_w_log2;
-	r->yt = (h + 15) >> 4;
+	r->yt = (h + (BIT(SGX544_TA_TILE_H_LOG2) - 0x1)) >> SGX544_TA_TILE_H_LOG2;
 	xt = r->xt * aa;
 	yt = r->yt * aa;
 	if (w * h * samples < 0x4b000) {
-		mx = (((xt + 1) >> 1) + 3) & ~3u;
-		my = (((yt + 1) >> 1) + 3) & ~3u;
+		/* Macrotiles of 2 x 2 tiles, one page each, to a 4-page line. */
+		mx = (((xt + 0x1) >> PVRSGX_MT_TILES_SHIFT_2) + 0x3) & ~0x3u;
+		my = (((yt + 0x1) >> PVRSGX_MT_TILES_SHIFT_2) + 0x3) & ~0x3u;
 		n = 2;
 	} else {
-		mx = (((xt + 3) >> 2) + 3) & ~3u;
-		my = (((yt + 3) >> 2) + 3) & ~3u;
+		/* 4 x 4 tiles a macrotile. */
+		mx = (((xt + 0x3) >> PVRSGX_MT_TILES_SHIFT_4) + 0x3) & ~0x3u;
+		my = (((yt + 0x3) >> PVRSGX_MT_TILES_SHIFT_4) + 0x3) & ~0x3u;
 		n = 4;
 	}
 	r->mx = mx / aa;
 	r->my = my / aa;
 	if (n == 2) {
-		r->mtile1 = r->mx << 22 | r->mx << 12 | r->mx;
-		r->mtile2 = r->my << 22 | r->my << 12 | r->my;
+		r->mtile1 = FIELD_PREP(PVRSGX_MT_ROWS_MASK, r->mx) |
+			    FIELD_PREP(PVRSGX_MT_COLS_MASK, r->mx) | r->mx;
+		r->mtile2 = FIELD_PREP(PVRSGX_MT_ROWS_MASK, r->my) |
+			    FIELD_PREP(PVRSGX_MT_COLS_MASK, r->my) | r->my;
 	} else {
-		r->mtile1 = BIT(31) | r->mx << 22 | 2 * r->mx << 12 | 3 * r->mx;
-		r->mtile2 = r->my << 22 | 2 * r->my << 12 | 3 * r->my;
+		r->mtile1 = PVRSGX_MTILE_4X_FLAG | FIELD_PREP(PVRSGX_MT_ROWS_MASK, r->mx) |
+			    FIELD_PREP(PVRSGX_MT_COLS_MASK, 2 * r->mx) |
+			    FIELD_PREP(PVRSGX_MT_CELL_MASK, 3 * r->mx);
+		r->mtile2 = FIELD_PREP(PVRSGX_MT_ROWS_MASK, r->my) |
+			    FIELD_PREP(PVRSGX_MT_COLS_MASK, 2 * r->my) |
+			    FIELD_PREP(PVRSGX_MT_CELL_MASK, 3 * r->my);
 	}
 	r->zls_xt = xt;
 	r->padx = mx * n;
 	r->pady = my * n;
-	r->te_screen = (r->yt - 1) << 12 | (r->xt - 1);
+	r->te_screen = ((r->yt - 0x1) << SGX544_TA_SCREEN_HEIGHT_SHIFT) |
+		       ((r->xt - 0x1) << SGX544_TA_SCREEN_WIDTH_SHIFT);
 	r->mt_tiles = r->mx * r->my;
 	r->rt_mt_tiles = mx * my;
 	r->region_bytes = r->padx * r->pady * 12;
@@ -434,7 +664,7 @@ static void rt_numbers(struct pvrsgx_rt_numbers *r, u32 w, u32 h, u32 samples, u
 		big <<= 1;
 	r->tailptr_bytes = big * big * 4;
 	r->te_aa = aa == 2 ? TE_AA_4X : 0;	/* | the core's te_aa, at the kick */
-	r->rt_flags = aa == 2 ? RT_FLAGS_4X : RT_FLAGS;
+	r->rt_flags = aa == 2 ? PVRSGX_RT_FLAGS_4X_VAL : PVRSGX_RT_FLAGS_VAL;
 }
 
 static void rtds_release(struct kref *ref)
@@ -479,12 +709,15 @@ static void rtds_init_entry(struct pvrsgx_rt_dataset *s, int i)
 	rd->req_base_3d = r->pb->base;
 	rd->unk_08 = 0x80;
 	rd->unk_0c = 0x000f0000;
-	rd->rt_ctl = BIT(31) | (s->samples == 4 ? BIT(1) : 0);
-	rd->stencil[0] = BIT(31);
-	rd->stencil[1] = BIT(31);
+	rd->rt_ctl = PVRSGX_RT_CTL_ON_FLAG |
+		     (s->samples == 4 ? PVRSGX_RT_CTL_4X_FLAG : 0);
+	rd->stencil[0] = PVRSGX_STENCIL_ON_FLAG;
+	rd->stencil[1] = PVRSGX_STENCIL_ON_FLAG;
 	rd->bg_depth = f32_one();
 	rd->unk_44 = 0x300;
-	rd->bg_object = 0x2000000 | (kobj_va(s->bgblock[i]) - r->pb->base) >> 4;
+	rd->bg_object = XTR_BG_OBJECT_MARK_MASK |
+			(((kobj_va(s->bgblock[i]) - r->pb->base) >> XTR_BG_OBJECT_BLOCK_SHIFT) &
+			 XTR_BG_OBJECT_BLOCK_MASK);
 	rd->rt_flags = s->n.rt_flags;
 	rd->unk_58 = 0x30;
 	rd->unk_64 = s->ctx->sdev->family->pixel_event_cfg;
@@ -522,7 +755,7 @@ static void rtds_init(struct pvrsgx_rt_dataset *s)
 		struct pvrsgx_fw_rt_entry *e = &rt->entry[i];
 
 		e->hw_render_ctx = kobj_va(r->hwctx);
-		e->mt_units = s->n.rt_mt_tiles >> 4;
+		e->mt_units = s->n.rt_mt_tiles >> PVRSGX_MT_LINE_SHIFT_LOG2;
 		e->mt_bytes = s->n.rt_mt_tiles * 0xc;
 		e->bg_block = kobj_va(s->bgblock[i]);
 		e->ta_data[0] = kobj_va(s->ta88[i]);
@@ -544,7 +777,8 @@ static void rtds_init(struct pvrsgx_rt_dataset *s)
 		b[15] = 0x100000;
 		b[16] = 0x1000;
 		b[17] = 0x3f80;
-		b[18] = ((w + 0x1000) * 0x100) << 8 | 0x10;
+		b[18] = FIELD_PREP(PVRSGX_BG_SCREEN_X_MASK, (w + 0x1000) * 0x100) |
+			PVRSGX_BG_WORD18_FIXED;
 		b[19] = f32_one();
 		b[20] = (h + 0x1000) * 0x100;
 		b[21] = 0x1000;
@@ -695,6 +929,14 @@ void pvrsgx_rtds_destroy_all(struct pvrsgx_file *sfile)
 	}
 }
 
+u32 pvrsgx_rt_max_samples(const struct pvrsgx_device *sdev)
+{
+	u32 n = sdev->family->cmds->max_samples;
+
+	return sdev->family->core == PVRSGX_CORE_SGX544 ?
+	       min(n, pvrsgx_transfer_sgx544_max_samples()) : n;
+}
+
 int pvrsgx_ioctl_create_rt_dataset(struct drm_device *drm, void *data, struct drm_file *file)
 {
 	struct drm_powervr_sgx_ioctl_create_rt_dataset_args *args = data;
@@ -705,9 +947,9 @@ int pvrsgx_ioctl_create_rt_dataset(struct drm_device *drm, void *data, struct dr
 
 	if (args->flags || (args->samples > 1 && args->samples != 4) || !args->width ||
 	    !args->height ||
-	    args->width > RT_MAX_DIM || args->height > RT_MAX_DIM)
+	    args->width > PVRSGX_RT_MAX_DIM || args->height > PVRSGX_RT_MAX_DIM)
 		return -EINVAL;
-	if (args->samples > to_pvrsgx_device(drm)->family->cmds->max_samples)
+	if (args->samples > pvrsgx_rt_max_samples(to_pvrsgx_device(drm)))
 		return -EOPNOTSUPP;
 	ctx = pvrsgx_context_lookup(sfile, args->context_handle);
 	if (!ctx)
@@ -818,8 +1060,6 @@ static void dbg_kicked(struct pvrsgx_render_dbg *d, struct pvrsgx_rt_dataset *s,
 }
 #endif
 
-static int vis_results_init(struct drm_file *file, struct pvrsgx_job *job);
-
 int pvrsgx_render_job_init(struct drm_file *file, struct pvrsgx_job *job,
 			   const struct drm_powervr_sgx_job *in)
 {
@@ -878,7 +1118,9 @@ int pvrsgx_render_job_init(struct drm_file *file, struct pvrsgx_job *job,
 		err = err ?: pvrsgx_cmd_take(sdev, kdef, &cctx, vm, &rj->kick[k], present);
 	}
 	kvfree(kicks);
-	err = err ?: vis_results_init(file, job);
+	if (!err && rj->render.vis_results.results_handle && !rj->rtds->vis)
+		err = -EOPNOTSUPP;
+	err = err ?: pvrsgx_render_vis_init(file, job);
 #if IS_ENABLED(CONFIG_DEBUG_FS)
 	if (!err)
 		pvrsgx_rtds_put(dbg_track(&sdev->dbg_render, rj->rtds));
@@ -904,7 +1146,7 @@ void pvrsgx_render_job_fini(struct pvrsgx_job *job)
  * the buffer is mapped here, at submit, as completion runs in the fence
  * signaling path, where a mapping can't be taken.
  */
-static int vis_results_init(struct drm_file *file, struct pvrsgx_job *job)
+int pvrsgx_render_vis_init(struct drm_file *file, struct pvrsgx_job *job)
 {
 	struct pvrsgx_render_job *rj = &job->render;
 	const struct drm_powervr_sgx_ext_vis_results *v = &rj->render.vis_results;
@@ -913,8 +1155,6 @@ static int vis_results_init(struct drm_file *file, struct pvrsgx_job *job)
 
 	if (!v->results_handle)
 		return 0;
-	if (!rj->rtds->vis)
-		return -EOPNOTSUPP;
 	obj = drm_gem_object_lookup(file, v->results_handle);
 	if (!obj)
 		return -ENOENT;
@@ -940,11 +1180,15 @@ static int vis_results_init(struct drm_file *file, struct pvrsgx_job *job)
 void pvrsgx_render_job_done(struct pvrsgx_job *job)
 {
 	struct pvrsgx_render_job *rj = &job->render;
-	u32 counts[8];
+	u32 counts[PVRSGX_VIS_COUNTERS];
 
 	if (!rj->vis_obj)
 		return;
-	memcpy(counts, kobj_cpu(rj->rtds->vis) + 8 * rj->vis_slot, sizeof(counts));
+	/* An SGX544 render runs as a transfer, and its ISP wrote the words itself. */
+	if (job->type == DRM_POWERVR_SGX_JOB_TYPE_TRANSFER)
+		pvrsgx_transfer_sgx544_vis_read(job, counts);
+	else
+		memcpy(counts, kobj_cpu(rj->rtds->vis) + 8 * rj->vis_slot, sizeof(counts));
 	iosys_map_memcpy_to(&rj->vis_map, rj->vis_off, counts, sizeof(counts));
 	/*
 	 * The client's counters are in its buffer before a later render's
@@ -955,7 +1199,7 @@ void pvrsgx_render_job_done(struct pvrsgx_job *job)
 
 static u32 pds_word(u64 pds, u64 addr, u32 rows)
 {
-	return rows << 26 | (u32)(addr - pds) >> 4;
+	return (rows << PDS_STREAM_ROWS_SHIFT) | (u32)(addr - pds) >> PDS_STREAM_UNIT_SHIFT;
 }
 
 /*
@@ -1027,10 +1271,11 @@ int pvrsgx_render_job_build(struct pvrsgx_job *job, u32 k, u32 data[6])
 		rd->depth_bias_factor = in->depth_bias_factor_f32;
 		rd->region_headers = rgn_this;
 		rd->region_headers_next = rgn_next;
-		rd->zls_ctl = x545->zls_control ? x545->zls_control | (s->n.zls_xt - 1) << 3 : 0;
+		rd->zls_ctl = x545->zls_control ? x545->zls_control |
+			      (s->n.zls_xt - 1) << PVRSGX_ZLSCTL_EXTENT_SHIFT : 0;
 		rd->depth[0] = in->depth_addr ? (u32)in->depth_addr - zls_base : 0;
 		rd->depth[1] = rd->depth[0];
-		rd->stencil[0] = BIT(31) |
+		rd->stencil[0] = PVRSGX_STENCIL_ON_FLAG |
 				 (in->stencil_addr ? (u32)in->stencil_addr - zls_base : 0);
 		rd->stencil[1] = rd->stencil[0];
 		rd->bg_depth = in->bg_depth_f32;
@@ -1112,19 +1357,22 @@ int pvrsgx_render_job_build(struct pvrsgx_job *job, u32 k, u32 data[6])
 		job->done_val = deps->write_pending + 1;
 	}
 
-	cmd->te_aa = s->n.te_aa | (pvrsgx_ta_revert & BIT(2) ? 0x20000000 : fam->te_aa);
+	cmd->te_aa = s->n.te_aa |
+		     (pvrsgx_ta_revert & PVRSGX_TA_REVERT_TE_AA_FLAG ? 0x20000000 : fam->te_aa);
 	cmd->te_mtile[0] = s->n.mtile1;
 	cmd->te_mtile[1] = s->n.mtile2;
 	cmd->te_screen = s->n.te_screen;
 	cmd->mt_tiles = s->n.mt_tiles;
 	cmd->ta_flags2 = rj->kick[k].sgx545_ta_kick.ta_flags2 | (last ? PVRSGX_TA2_RENDER : 0);
 	cmd->vdm_base = (u32)rj->kick[k].base.vdm_base;
-	cmd->vdm_ctl = pvrsgx_probe_vdm_ctl ?: pvrsgx_ta_revert & BIT(3) ? 0xa2 : fam->vdm_ctl;
+	cmd->vdm_ctl = pvrsgx_probe_vdm_ctl ?:
+		       pvrsgx_ta_revert & PVRSGX_TA_REVERT_VDM_CTL_FLAG ? 0xa2 : fam->vdm_ctl;
 	cmd->region_headers = rgn_this;
 	cmd->tail_pointers = kobj_va(s->tailptr);
 	cmd->eps[0] = F32_1E_6;
 	cmd->eps[1] = F32_1E_6;
-	cmd->screen_size = (s->h - 1) << (pvrsgx_ta_revert & BIT(1) ? 16 : fam->screen_y_shift) |
+	cmd->screen_size = (s->h - 1) << (pvrsgx_ta_revert & PVRSGX_TA_REVERT_SCREEN_SHIFT_FLAG ?
+					 16 : fam->screen_y_shift) |
 			   (s->w - 1);
 	cmd->params_base = r->pb->base;
 	cmd->rt_flags = s->n.rt_flags;
