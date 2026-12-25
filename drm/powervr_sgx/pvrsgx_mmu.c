@@ -4,18 +4,23 @@
 /*
  * SGX MMU page tables. One page directory of 1024 entries, each naming a page
  * table of 1024 four-KiB pages, so 4 GiB of device address space. Entries are
- * the physical address with flags in the low 12 bits, so every table and every
- * page the GPU sees must sit below 4 GiB.
+ * the bus address with flags in the low 12 bits, so every table and every
+ * page the GPU sees must sit below 4 GiB of bus address. The bus address is
+ * the device's DMA address of the page: the physical address on the PCI and
+ * OMAP cores, less the DRAM base on the A31, whose GPU sees DRAM at bus
+ * address 0 (docs/porting/cores/sgx544-a31.md, "The first task ran").
  *
  * Tables are write-combined: whether the BIF snoops the CPU caches is not
  * known. Callers order the writes before the GPU uses them by kicking the
  * firmware, which issues a write barrier first.
  */
 
+#include <linux/dma-direct.h>
 #include <linux/io.h>
 #include <linux/mm.h>
 #include <linux/mutex.h>
 #include <linux/scatterlist.h>
+#include <linux/seq_file.h>
 #include <linux/slab.h>
 
 #include "pvrsgx_device.h"
@@ -35,6 +40,18 @@ struct pvrsgx_mmu {
 	u32 *pd;
 	struct pvrsgx_mmu_pt *pt[SGX_MMU_PD_ENTRIES];
 };
+
+/* The address the GPU reaches @page at: its DMA address, offset and all. */
+static dma_addr_t page_bus(const struct pvrsgx_mmu *mmu, struct page *page)
+{
+	return phys_to_dma(mmu->sdev->base.dev, page_to_phys(page));
+}
+
+static u32 pde_of(const struct pvrsgx_mmu *mmu, const struct pvrsgx_mmu_pt *pt)
+{
+	return (lower_32_bits(page_bus(mmu, pt->page)) & SGX_MMU_ADDR_MASK) |
+	       SGX_MMU_PDE_PAGE_SIZE_4K | SGX_MMU_PDE_VALID;
+}
 
 static struct page *table_page_alloc(struct pvrsgx_device *sdev, u32 **cpu)
 {
@@ -104,7 +121,7 @@ void pvrsgx_mmu_destroy(struct pvrsgx_mmu *mmu)
  */
 int pvrsgx_mmu_fill(struct pvrsgx_mmu *mmu, struct page *page, u32 flags)
 {
-	phys_addr_t pa = page_to_phys(page);
+	dma_addr_t pa = page_bus(mmu, page);
 	struct pvrsgx_mmu_pt *pt;
 	u32 pde;
 
@@ -120,8 +137,7 @@ int pvrsgx_mmu_fill(struct pvrsgx_mmu *mmu, struct page *page, u32 flags)
 	}
 	for (unsigned int i = 0; i < SGX_MMU_PT_ENTRIES; i++)
 		pt->cpu[i] = (lower_32_bits(pa) & SGX_MMU_ADDR_MASK) | flags | SGX_MMU_PTE_VALID;
-	pde = (lower_32_bits(page_to_phys(pt->page)) & SGX_MMU_ADDR_MASK) |
-	      SGX_MMU_PDE_PAGE_SIZE_4K | SGX_MMU_PDE_VALID;
+	pde = pde_of(mmu, pt);
 
 	mutex_lock(&mmu->lock);
 	/* Freed once, through entry 0; the others are shared entries. */
@@ -134,7 +150,7 @@ int pvrsgx_mmu_fill(struct pvrsgx_mmu *mmu, struct page *page, u32 flags)
 
 u32 pvrsgx_mmu_pd_addr(struct pvrsgx_mmu *mmu)
 {
-	return lower_32_bits(page_to_phys(mmu->pd_page));
+	return lower_32_bits(page_bus(mmu, mmu->pd_page));
 }
 
 static u32 *pte_get(struct pvrsgx_mmu *mmu, u32 dev_addr, bool alloc)
@@ -156,13 +172,12 @@ static u32 *pte_get(struct pvrsgx_mmu *mmu, u32 dev_addr, bool alloc)
 			return NULL;
 		}
 		mmu->pt[pdi] = pt;
-		mmu->pd[pdi] = (lower_32_bits(page_to_phys(pt->page)) & SGX_MMU_ADDR_MASK) |
-			       SGX_MMU_PDE_PAGE_SIZE_4K | SGX_MMU_PDE_VALID;
+		mmu->pd[pdi] = pde_of(mmu, pt);
 	}
 	return &pt->cpu[pti];
 }
 
-static int pte_set(struct pvrsgx_mmu *mmu, u32 dev_addr, phys_addr_t pa, u32 flags)
+static int pte_set(struct pvrsgx_mmu *mmu, u32 dev_addr, dma_addr_t pa, u32 flags)
 {
 	u32 *pte;
 
@@ -200,7 +215,7 @@ int pvrsgx_mmu_map_pages(struct pvrsgx_mmu *mmu, u32 dev_addr,
 	mutex_lock(&mmu->lock);
 	for (i = 0; i < npages; i++) {
 		err = pte_set(mmu, dev_addr + i * SGX_MMU_PAGE_SIZE,
-			      page_to_phys(pages[i]), flags);
+			      page_bus(mmu, pages[i]), flags);
 		if (err)
 			break;
 	}
@@ -313,4 +328,62 @@ void pvrsgx_mmu_share(struct pvrsgx_mmu *dst, struct pvrsgx_mmu *src, u32 start,
 
 		dst->pd[i] = src->pd[i];
 	}
+}
+
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_KUNIT_TEST)
+#include "tests/pvrsgx_mmu_test.c"
+#endif
+
+static void show_run(struct seq_file *m, u64 start, u64 end, const char *what)
+{
+	seq_printf(m, "  0x%08llx-0x%08llx %6llu pages%s\n", start, end - 1,
+		   (end - start) >> SGX_MMU_PAGE_SHIFT, what);
+}
+
+/*
+ * For debugfs: each run of mapped pages in the directory, and each directory
+ * entry that names another directory's table (shared), as runs of 4 MiB.
+ */
+void pvrsgx_mmu_show_runs(struct pvrsgx_mmu *mmu, struct seq_file *m)
+{
+	const u64 span = (u64)SGX_MMU_PAGE_SIZE << SGX_MMU_PT_SHIFT;
+	u64 start = 0, shared = 0;
+	bool open = false, sh = false;
+
+	mutex_lock(&mmu->lock);
+	for (u32 pdi = 0; pdi < SGX_MMU_PD_ENTRIES; pdi++) {
+		struct pvrsgx_mmu_pt *pt = mmu->pt[pdi];
+		u64 base = pdi * span;
+
+		if (sh && (pt || !mmu->pd[pdi])) {
+			show_run(m, shared, base, " (another directory's tables)");
+			sh = false;
+		}
+		if (!pt) {
+			if (open)
+				show_run(m, start, base, "");
+			open = false;
+			if (mmu->pd[pdi] && !sh) {
+				shared = base;
+				sh = true;
+			}
+			continue;
+		}
+		for (u32 pti = 0; pti < SGX_MMU_PT_ENTRIES; pti++) {
+			bool valid = pt->cpu[pti] & SGX_MMU_PTE_VALID;
+			u64 a = base + ((u64)pti << SGX_MMU_PAGE_SHIFT);
+
+			if (valid && !open)
+				start = a;
+			else if (!valid && open)
+				show_run(m, start, a, "");
+			open = valid;
+		}
+	}
+	if (open)
+		show_run(m, start, (u64)SGX_MMU_PD_ENTRIES * span, "");
+	if (sh)
+		show_run(m, shared, (u64)SGX_MMU_PD_ENTRIES * span,
+			 " (another directory's tables)");
+	mutex_unlock(&mmu->lock);
 }

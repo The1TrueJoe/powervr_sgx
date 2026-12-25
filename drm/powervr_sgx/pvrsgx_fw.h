@@ -28,7 +28,9 @@ struct seq_buf;
 /* Each USE code base register covers a 512 KiB window. */
 #define PVRSGX_USSE_WINDOW_LOG2		19
 #define PVRSGX_USSE_PIXEL_BASE_INDEX	0
+#define PVRSGX_USSE_PIXEL_BASES		10	/* code bases 0-9 reach it */
 #define PVRSGX_USSE_VERTEX_BASE_INDEX	10
+#define PVRSGX_USSE_VERTEX_BASES	4	/* code bases 10-13 reach it */
 #define PVRSGX_USSE_SPARE_BASE_INDEX	14
 #define PVRSGX_USSE_UKERNEL_BASE_INDEX	15
 
@@ -66,18 +68,55 @@ struct seq_buf;
  * load and store bases and BIF_ZLS_REQ_BASE (struct pvrsgx_fw_transfer_cmd).
  */
 #define PVRSGX_UKFW_SGX530_ZLS		BIT(5)
+/*
+ * It invalidates the data cache itself: at the start of every event task and
+ * before each transfer's 3D kick. An image without it (built UK_DCU_INVAL=0)
+ * leaves the host to invalidate the cache once at init, before the init kick.
+ */
+#define PVRSGX_UKFW_DCU_INVAL		BIT(6)
+/*
+ * It runs PVRSGX_KCMD_RENDER_3D: a render job's 3D kicked in a render's order
+ * (0x043c's handshake after the invalidates), completed on both the end of
+ * render and the DPM's memory free, with the end-of-render 0x063c commit.
+ */
+#define PVRSGX_UKFW_RENDER_3D		BIT(7)
+/*
+ * SGX544 (UK_HOST_TA_EVENTS): the events of the TA, which the host runs, are the host's alone:
+ * TA_FINISHED, out of memory, TA_TERMINATE. The microkernel neither handles nor acknowledges
+ * them, and the driver keeps them from starting it. A driver that didn't would have the event
+ * program started without end, so the bit is one of those an older driver refuses.
+ */
+#define PVRSGX_UKFW_HOST_TA_EVENTS	BIT(8)
+/*
+ * A build variant on trial (UK_XR_RELEASE_BY_HOST, sgx544_ovl_one_list): a render's 3D completes
+ * at its end and keeps its pages; pvrsgx_ta.c's scene_release() returns them.
+ */
+#define PVRSGX_UKFW_RELEASE_BY_HOST	BIT(9)
+/*
+ * With it (UK_HOST_EVENTS): the TA's and the DPM's events are the host's alone. The microkernel
+ * neither handles nor acknowledges them, and the driver keeps them from starting it.
+ */
+#define PVRSGX_UKFW_HOST_EVENTS	BIT(10)
 
 #define HOSTCTL_INIT_COMPLETE		BIT(0)
 #define HOSTCTL_POWMAN_POWEROFF_COMPLETE BIT(3)
 #define HOSTCTL_INTERRUPT_HWR		BIT(0)
 #define HOSTCTL_INTERRUPT_ACTIVE_POWER	BIT(1)
 
+/* 0x4a58 for an SGX544 image with these features. */
+u32 pvrsgx_fw_master_events(u32 features);
+
 int pvrsgx_fw_init(struct pvrsgx_device *sdev);
 int pvrsgx_fw_pd_slot_get(struct pvrsgx_device *sdev, u32 pd);
 void pvrsgx_fw_pd_slot_put(struct pvrsgx_device *sdev, int slot);
 void pvrsgx_fw_fini(struct pvrsgx_device *sdev);
 int pvrsgx_fw_start(struct pvrsgx_device *sdev);
+void pvrsgx_probe_init_regs(struct pvrsgx_device *sdev);
+void pvrsgx_probe_init_late(struct pvrsgx_device *sdev);
+struct seq_file;
+void pvrsgx_fw_show_map(struct seq_file *m, struct pvrsgx_device *sdev);
 int pvrsgx_fw_restart(struct pvrsgx_device *sdev);
+void pvrsgx_fw_clock_changed(struct pvrsgx_device *sdev);
 void pvrsgx_fw_stop(struct pvrsgx_device *sdev);
 void pvrsgx_fw_halt(struct pvrsgx_device *sdev);
 u32 pvrsgx_fw_hostctl(struct pvrsgx_device *sdev, unsigned int word);

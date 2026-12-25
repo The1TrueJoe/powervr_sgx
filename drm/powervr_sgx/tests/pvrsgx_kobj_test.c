@@ -68,7 +68,7 @@ static void kobj_test_vm_held_by_graveyard(struct kunit *test)
 
 	vm = pvrsgx_vm_create(sdev);
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, vm);
-	pb = dev_pb_get(sdev, 0x40);
+	pb = pvrsgx_pb_get(sdev, 0x40);
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, pb);
 	KUNIT_ASSERT_EQ(test, pvrsgx_pb_map(vm, pb), 0);
 	KUNIT_ASSERT_EQ(test, pvrsgx_kobj_new(sdev, &scratch, PVRSGX_KRANGE_3DPARAMS, 0x40,
@@ -83,6 +83,35 @@ static void kobj_test_vm_held_by_graveyard(struct kunit *test)
 	kobj_test_fini(test, sdev);
 }
 
+/*
+ * The counts the unload reports: a VM held only by a released object in the
+ * graveyard is still a live VM, with one kernel object on it, until the
+ * unbind's reap frees both.
+ */
+static void kobj_test_live_counts(struct kunit *test)
+{
+	struct pvrsgx_device *sdev = kobj_test_device(test);
+	struct pvrsgx_kobj *o = NULL;
+	struct pvrsgx_vm *vm;
+
+	vm = pvrsgx_vm_create(sdev);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, vm);
+	KUNIT_EXPECT_EQ(test, atomic_read(&sdev->live.vms), 1);
+	KUNIT_ASSERT_EQ(test, pvrsgx_kobj_new(sdev, &o, PVRSGX_KRANGE_TADATA, 0x40, 0, vm), 0);
+	KUNIT_EXPECT_EQ(test, atomic_read(&vm->kobjs), 1);
+	KUNIT_EXPECT_TRUE(test, list_empty(&o->grave));
+
+	pvrsgx_kobj_drop(sdev, &o);
+	pvrsgx_vm_put(vm);
+	KUNIT_EXPECT_EQ(test, atomic_read(&sdev->live.vms), 1);
+	KUNIT_EXPECT_EQ(test, atomic_read(&vm->kobjs), 1);
+
+	/* What unbind does: everything goes, and the VM with it. */
+	pvrsgx_kobj_reap(sdev, U64_MAX, U64_MAX);
+	KUNIT_EXPECT_EQ(test, atomic_read(&sdev->live.vms), 0);
+	kobj_test_fini(test, sdev);
+}
+
 /* The VM goes first and nothing waits: the PB is the device's alone at unbind. */
 static void kobj_test_vm_gone_first(struct kunit *test)
 {
@@ -92,7 +121,7 @@ static void kobj_test_vm_gone_first(struct kunit *test)
 
 	vm = pvrsgx_vm_create(sdev);
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, vm);
-	pb = dev_pb_get(sdev, 0x40);
+	pb = pvrsgx_pb_get(sdev, 0x40);
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, pb);
 	KUNIT_ASSERT_EQ(test, pvrsgx_pb_map(vm, pb), 0);
 	pvrsgx_pb_put(pb);
@@ -257,6 +286,7 @@ static void kobj_test_kmem_pool(struct kunit *test)
 static struct kunit_case pvrsgx_kobj_test_cases[] = {
 	KUNIT_CASE(kobj_test_vm_held_by_graveyard),
 	KUNIT_CASE(kobj_test_vm_gone_first),
+	KUNIT_CASE(kobj_test_live_counts),
 	KUNIT_CASE(kobj_test_free_after_invalidate),
 	KUNIT_CASE(kobj_test_after_invalidate),
 	KUNIT_CASE(kobj_test_kinds),

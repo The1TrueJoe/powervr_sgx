@@ -11,12 +11,17 @@
 #define PVRSGX_DRIVER_MAJOR	1
 #define PVRSGX_DRIVER_MINOR	0
 
+/* The uAPI's flags a create_bo or a sync op may carry: the rest must be 0. */
 #define PVRSGX_BO_FLAGS_MASK		(DRM_POWERVR_SGX_BO_ALLOW_CPU_ACCESS | \
-					 DRM_POWERVR_SGX_BO_CODE)
+					 DRM_POWERVR_SGX_BO_CODE | \
+					 DRM_POWERVR_SGX_BO_CONTIGUOUS)
 #define PVRSGX_SYNC_OP_FLAGS_MASK	(DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_MASK | \
 					 DRM_POWERVR_SGX_SYNC_OP_FLAG_SIGNAL)
 
-/* The registers this driver touches all lie below this offset. */
+/*
+ * On a single-core part the registers this driver touches all lie below this
+ * offset. An MP part's window is its family's (struct pvrsgx_core_mp).
+ */
 #define PVRSGX_REGS_MIN			0x4000
 
 /*
@@ -43,9 +48,9 @@ void pvrsgx_shutdown_common(struct pvrsgx_device *sdev);
 /* For puts that may release a device, away from its own workqueues. */
 extern struct workqueue_struct *pvrsgx_put_wq;
 
-/* Module exit waits for every device's release. */
-void pvrsgx_live_get(void);
-void pvrsgx_live_put(void);
+/* Module exit waits for every device's release, and reports what holds one back. */
+void pvrsgx_live_get(struct pvrsgx_device *sdev);
+void pvrsgx_live_put(struct pvrsgx_device *sdev);
 
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_GMA500)
 int pvrsgx_aux_register(void);
@@ -58,9 +63,13 @@ static inline void pvrsgx_aux_unregister(void) { }
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_OF)
 int pvrsgx_of_register(void);
 void pvrsgx_of_unregister(void);
+int pvrsgx_of_power_on(struct pvrsgx_device *sdev);
+void pvrsgx_of_power_off(struct pvrsgx_device *sdev);
 #else
 static inline int pvrsgx_of_register(void) { return 0; }
 static inline void pvrsgx_of_unregister(void) { }
+static inline int pvrsgx_of_power_on(struct pvrsgx_device *sdev) { return 0; }
+static inline void pvrsgx_of_power_off(struct pvrsgx_device *sdev) { }
 #endif
 
 void *pvrsgx_obj_array_get(const struct drm_powervr_sgx_obj_array *in, u32 obj_size,
