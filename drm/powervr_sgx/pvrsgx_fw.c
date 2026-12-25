@@ -159,6 +159,10 @@ MODULE_PARM_DESC(probe_kicker, "Bring-up (SGX535): the kicker word's value at th
 module_param(probe_kicker_addr, uint, 0444);
 MODULE_PARM_DESC(probe_kicker_addr, "Bring-up (SGX535): EVENT_KICKER address instead of the kicker word's (default 0, off)");
 
+bool pvrsgx_probe_noprotect;
+module_param_named(probe_noprotect, pvrsgx_probe_noprotect, bool, 0444);
+MODULE_PARM_DESC(probe_noprotect, "Bring-up (SGX535): map the microkernel's data without EDM protection (default false)");
+
 static bool probe_535(struct pvrsgx_device *sdev, unsigned int v)
 {
 	return IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535) && v && sdev->family->core == 535;

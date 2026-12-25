@@ -323,8 +323,14 @@ static inline bool pvrsgx_core_edm_launch(const struct pvrsgx_core_family *f)
  * admits its writes while keeping client tasks (single-context: every VM sees
  * the firmware heaps) out.
  */
+extern bool pvrsgx_probe_noprotect;
+
 static inline bool pvrsgx_data_edmprotect(const struct pvrsgx_core_family *f)
 {
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+	if (f->core == 535 && pvrsgx_probe_noprotect)
+		return false;
+#endif
 	return !f->data_no_edmprotect || pvrsgx_edm_init;
 }
 
