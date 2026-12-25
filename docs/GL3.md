@@ -436,8 +436,14 @@ What it needs:
   with `MESA_GL_VERSION_OVERRIDE=3.2`). One instance decides each branch for
   its group of four, so the pass's stores are branch-free (a store that
   doesn't land goes to a spare primitive after the slots). Not yet: textures and uniform blocks
-  in the vertex or geometry shader of a pass, instancing, transform feedback
-  of a geometry shader's outputs.
+  in the vertex or geometry shader of a pass, instancing.
+- **Transform feedback of a geometry shader's outputs:** a second copy
+  program carries the geometry shader's capture (`copy_xfb`). A draw that
+  captures waits for its pass, reads the counts, and draws the filled slots
+  in order as an indexed list through that copy, capture only (`gs_capture`;
+  `xfb_draw` gathers them from the slots on the CPU). The plain copy then
+  draws as before. Only draws with both a geometry shader and a capture
+  wait; the others don't change.
 - **`PRIMITIVES_GENERATED` with a geometry shader** counts what it emitted:
   the pass stores its completed primitives' vertices in the x of the spare
   primitive's first position (`count_vec4`; w keeps it behind the eye).

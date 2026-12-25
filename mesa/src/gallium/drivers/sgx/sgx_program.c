@@ -9430,6 +9430,8 @@ sgx_delete_gs_state(struct pipe_context *pctx, void *hwcso)
    for (unsigned i = 0; i < so->n_gs_variants; i++) {
       sgx_delete_shader_state(pctx, so->gs_variants[i].pass);
       sgx_delete_shader_state(pctx, so->gs_variants[i].copy);
+      if (so->gs_variants[i].copy_xfb)
+         sgx_delete_shader_state(pctx, so->gs_variants[i].copy_xfb);
    }
    FREE(so->gs_variants);
    ralloc_free(so->nir);
@@ -9535,6 +9537,18 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    }
    v.pass->gs_pass = true;
    v.pass->gs_ubase = base * 4;
+   /* a capture: the copy again, storing the captured outputs (setup_xfb) */
+   const nir_xfb_info *x = gs->nir->xfb_info;
+   if (sgx_xfb() && x && x->output_count) {
+      nir_shader *cx = sgx_nir_gs_copy(gs->nir, &v.info);
+      size_t sz = nir_xfb_info_size(x->output_count);
+
+      cx->xfb_info = ralloc_size(cx, sz);
+      memcpy(cx->xfb_info, x, sz);
+      memcpy(cx->info.xfb_stride, gs->nir->info.xfb_stride,
+             sizeof(cx->info.xfb_stride));
+      v.copy_xfb = gs_program(&ctx->base, cx);
+   }
 
    struct sgx_gs_variant *a =
       REALLOC(gs->gs_variants, gs->n_gs_variants * sizeof(*a),
@@ -9542,6 +9556,8 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    if (!a) {
       sgx_delete_shader_state(&ctx->base, v.pass);
       sgx_delete_shader_state(&ctx->base, v.copy);
+      if (v.copy_xfb)
+         sgx_delete_shader_state(&ctx->base, v.copy_xfb);
       *why = "memory";
       return NULL;
    }

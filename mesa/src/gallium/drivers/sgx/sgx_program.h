@@ -52,6 +52,9 @@ struct sgx_gs_variant {
    uint32_t vs_id;
    bool flatshade_first;
    struct sgx_pipe_shader *pass, *copy;
+   /* the copy with the geometry shader's capture (NULL: none), for
+    * transform feedback (gs_draw) */
+   struct sgx_pipe_shader *copy_xfb;
    struct sgx_gs_pass_info info;
    uint8_t record_vec4s; /* a corner's record: its vec4s, then the vertex id */
    bool vertex_id;
