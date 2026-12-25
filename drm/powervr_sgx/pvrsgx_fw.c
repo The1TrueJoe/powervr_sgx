@@ -174,11 +174,6 @@ static int probe_init_n;
 module_param_array(probe_init, uint, &probe_init_n, 0444);
 MODULE_PARM_DESC(probe_init, "Bring-up (SGX530, SGX535): reg,value pairs written after the init script (default none)");
 
-static bool probe_530(struct pvrsgx_device *sdev, unsigned int v)
-{
-	return v && sdev->family->core == 530;
-}
-
 /* The init-script probes: the SGX530's, and the SGX535's in bring-up. */
 static bool probe_init_core(struct pvrsgx_device *sdev, unsigned int v)
 {
@@ -484,18 +479,18 @@ void pvrsgx_fw_pd_slot_put(struct pvrsgx_device *sdev, int slot)
  */
 static unsigned int probe_kpage;
 module_param(probe_kpage, uint, 0444);
-MODULE_PARM_DESC(probe_kpage, "Bring-up (SGX530): firmware-heap address to map a patterned page at (default 0, off)");
+MODULE_PARM_DESC(probe_kpage, "Bring-up (SGX530, SGX535): firmware-heap address to map a patterned page at (default 0, off)");
 /* With bit 0 of probe_kpage set: every word of the page is this value instead. */
 static unsigned int probe_kpage_fill;
 module_param(probe_kpage_fill, uint, 0444);
-MODULE_PARM_DESC(probe_kpage_fill, "Bring-up (SGX530): with probe_kpage bit 0 set, the value of every word of its page (default 0)");
+MODULE_PARM_DESC(probe_kpage_fill, "Bring-up (SGX530, SGX535): with probe_kpage bit 0 set, the value of every word of its page (default 0)");
 
 static int probe_kpage_init(struct pvrsgx_device *sdev)
 {
 	struct pvrsgx_kmem *km = &sdev->fw.probe_kpage;
 	int err;
 
-	if (!probe_530(sdev, probe_kpage))
+	if (!probe_init_core(sdev, probe_kpage))
 		return 0;
 	err = pvrsgx_kmem_alloc(sdev, km, probe_kpage & ~(SGX_MMU_PAGE_SIZE - 1),
 				SGX_MMU_PAGE_SIZE, 0, 0);
@@ -774,6 +769,7 @@ static void reset_drained(struct pvrsgx_device *sdev)
 static void bringup_start_failed(struct pvrsgx_device *sdev)
 {
 	char *buf = kmalloc(SZ_4K, GFP_KERNEL), *p = buf, *line;
+	struct pvrsgx_fw *f = &sdev->fw;
 	u32 req[8];
 	struct seq_buf sb;
 
@@ -802,6 +798,17 @@ static void bringup_start_failed(struct pvrsgx_device *sdev)
 			seq_buf_printf(&sb, "%s+%04x=%08x", n++ % 6 ? " " : "\n  ", i * 4,
 				       READ_ONCE(w[i]));
 	seq_buf_puts(&sb, "\n");
+	if (f->probe_kpage.pages) {
+		const u32 *w = f->probe_kpage.cpu;
+
+		seq_buf_printf(&sb, "probe page @ 0x%08x, changed:", f->probe_kpage.dev_addr);
+		for (u32 i = 0, n = 0; i < SGX_MMU_PAGE_SIZE / 4 && n < 48; i++)
+			if (w[i] != (f->probe_kpage_fill ? f->probe_kpage_val :
+				     PROBE_KPAGE_WORD(i)))
+				seq_buf_printf(&sb, "%s+%03x=%08x", n++ % 6 ? " " : "\n  ",
+					       i * 4, w[i]);
+		seq_buf_puts(&sb, "\n");
+	}
 	while ((line = strsep(&p, "\n")))
 		if (*line)
 			drm_info(&sdev->base, "  %s\n", line);

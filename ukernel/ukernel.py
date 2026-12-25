@@ -711,6 +711,27 @@ def build(a):
         a.patch(17, "ctlblk")
         if DIAG_R17_REG is not None:               # the patched value, before any memory access
             a.i(f"str #{DIAG_R17_REG // 4}, r17")
+        if DIAG_VARIANTS:
+            # One register per encoding, then every register stored r17-relative
+            # (words 0x40-0x4f): with r17 read as 0, onto a page the host maps at 0.
+            def orload(r, v, f=""):
+                a.i(f"and r{r}, r{r}, #0 [skipinv{f}]")
+                a.i(f"or r{r}, r{r}, #{v & 0xffff} [skipinv{f}]")
+                a.i(f"or r{r}, r{r}, #{v >> 16} [skipinv rot=16{f}]")
+            for k, r in ((0x40, 0), (0x41, 1), (0x42, 17)):     # as the task starts
+                a.i(f"st.a.d r17, #{k}, r{r} [moe]")
+            a.i("limm r1, #0x11111110")
+            a.i("limm r2, #0x22222220 [skipinv]")
+            orload(3, 0x33333330)
+            orload(4, 0x44444440, " rcnt")
+            orload(5, 0x55555550, " mask=1")
+            a.i("mov r6, #6 [mask=1]")
+            a.i("mov r7, #7 [rcnt]")
+            a.i("mov r8, #8")
+            for r in range(1, 9):
+                a.i(f"st.a.d r17, #{0x47 + r}, r{r} [moe]")
+            a.i("idf")
+            a.i("wdf")
         if not MULTI_MEM_CONTEXTS:
             a.patch(14, "pdtable")
         a.i(f"limm r0, #{DIAG_ENTRY}")

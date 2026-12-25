@@ -14,7 +14,7 @@ from .sgx535 import *  # noqa: F401,F403
 DIAG_TIMER = 0xa5a           # 1: EVENT_TIMER = this, b24 (enable) clear
 DIAG_ENTRY = 0xd1a60001      # 2: control block word 0x28 = this; 3: CORE_ID to word
                              # 0x18; 4: heartbeat +1, then the normal entry's own +1
-DIAG_ORLOAD = (0x0a5c, 0x12345670)  # 0: r0 = this by and/or (no limm), stored to the unused
-                             # pixel-event PDS base, which the start-failure log prints. A
-                             # limm of it left r0 unchanged there, and r17 read 0; built
-                             # without skipinv it didn't land either, so it now has skipinv
+DIAG_VARIANTS = True         # 0: limm, and/or, mov with and without skipinv, rcnt and mask=1,
+                             # each into its own register, stored r17-relative. r17 reads 0
+                             # after its limm here, so the host maps a page at 0 to catch them
+                             # (probe_kpage=1). limm and a plain and/or left r0 unchanged
