@@ -16,6 +16,7 @@
 #include "sgx_spec_patch.h"
 #include "sgx_umem.h"
 #include "sgxws.h"
+#include "sgx_tskip.h"
 
 /* The SGX544's color buffers: its end-of-tile task stores one target, so a draw into several
  * is a pass a buffer, as the SGX545's (sgx_draw544_vbo, sgx_usse2_mrt_variant): ES 3.0's 4.
@@ -1166,6 +1167,11 @@ struct sgx_context {
    uint32_t n_stipples;
    /* an instanced draw's instances drawn as one (batch_draw), 0 otherwise */
    unsigned batch_instances;
+   /* SGX_TSKIP (sgx_tskip.h, sgx_draw544.c): the draw's signature as built, the words of
+    * its part common to the call's draws and to its pieces, and the ns not yet handed on */
+   uint32_t tskip_sig[SGXWS_TSKIP_SIG_WORDS_MAX];
+   unsigned tskip_words, tskip_base_words, tskip_dr_words;
+   uint64_t tskip_ns;
    bool warned_shader, warned_prim, warned_blend, warned_varyings, warned_cube,
       warned_frag_depth, warned_fill;
 

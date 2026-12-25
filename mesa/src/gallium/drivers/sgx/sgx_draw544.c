@@ -637,6 +637,231 @@ mark_sampled(struct sgx_context *ctx, mesa_shader_stage stage, unsigned u)
    if (sgx_drv_debug2 & SGX_DEBUG2_NO_DEP_MARKS)
       r->use_seq = seq;
 }
+/* ---- SGX_TSKIP: the draw's change-tracking signature (sgx_tskip.h) ----
+ * What the draw renders from, never its vertex data: its programs, its uniform values, its
+ * buffers' and textures' identities and write counts, its render state. An input that can't
+ * be followed that way (user arrays, a buffer mapped for writes, a shared texture another
+ * process writes) marks it unknown: changed every frame. */
+
+/* a uniform block compared by its contents up to this many bytes, else by its write count */
+#define TSKIP_UBO_CONTENT_BYTES_MAX 1024u
+#define TSKIP_U32_BYTES             4u
+#define TSKIP_PTR_BITS              32u
+
+static bool
+tskip_on(void)
+{
+   static int on = -1;
+
+   if (on < 0) {
+      const char *e = getenv(SGXWS_TSKIP_ENV);
+
+      on = e && *e;
+   }
+   return on;
+}
+
+static void
+tskip_put(struct sgx_context *ctx, uint32_t v)
+{
+   if (ctx->tskip_words < SGXWS_TSKIP_SIG_WORDS_MAX)
+      ctx->tskip_sig[ctx->tskip_words++] = v;
+   else
+      ctx->tskip_sig[SGXWS_TSKIP_SIG_FLAGS_WORD] |= SGXWS_TSKIP_SIG_UNKNOWN_FLAG;
+}
+
+static void
+tskip_unknown(struct sgx_context *ctx)
+{
+   ctx->tskip_sig[SGXWS_TSKIP_SIG_FLAGS_WORD] |= SGXWS_TSKIP_SIG_UNKNOWN_FLAG;
+}
+
+static void
+tskip_ptr(struct sgx_context *ctx, const void *p)
+{
+   uint64_t u = (uintptr_t)p;
+
+   tskip_put(ctx, (uint32_t)u);
+   tskip_put(ctx, (uint32_t)(u >> TSKIP_PTR_BITS));
+}
+
+static void
+tskip_bytes(struct sgx_context *ctx, const void *p, size_t bytes)
+{
+   const uint8_t *b = p;
+   size_t whole = bytes / TSKIP_U32_BYTES;
+
+   tskip_put(ctx, (uint32_t)bytes);
+   if (ctx->tskip_words + whole + 1 > SGXWS_TSKIP_SIG_WORDS_MAX) {
+      tskip_unknown(ctx);
+      return;
+   }
+   memcpy(ctx->tskip_sig + ctx->tskip_words, b, whole * TSKIP_U32_BYTES);
+   ctx->tskip_words += whole;
+   if (bytes % TSKIP_U32_BYTES) {
+      uint32_t last = 0;
+
+      memcpy(&last, b + whole * TSKIP_U32_BYTES, bytes % TSKIP_U32_BYTES);
+      tskip_put(ctx, last);
+   }
+}
+
+/* a buffer: its identity and write count, or unknown */
+static void
+tskip_buffer(struct sgx_context *ctx, struct pipe_resource *p, bool user)
+{
+   struct sgx_resource *res = p ? sgx_resource(p) : NULL;
+
+   if (user || !res || res->write_maps)
+      tskip_unknown(ctx);
+   tskip_put(ctx, res ? res->uid : 0);
+   tskip_put(ctx, res ? res->gen : 0);
+}
+
+/* a stage's constants: the uniform values themselves; its blocks by contents or count */
+static void
+tskip_constants(struct sgx_context *ctx, mesa_shader_stage stage)
+{
+   const struct pipe_constant_buffer *cb = &ctx->constants[stage];
+   const uint8_t *data = cb->user_buffer;
+
+   if (!data && cb->buffer)
+      data = (const uint8_t *)sgx_resource(cb->buffer)->data + cb->buffer_offset;
+   tskip_bytes(ctx, data, data ? cb->buffer_size : 0);
+   for (unsigned i = 0; i < SGX_MAX_UBOS; i++) {
+      const struct pipe_constant_buffer *u = &ctx->ubos[stage][i];
+      const uint8_t *d = u->user_buffer;
+
+      if (!d && !u->buffer)
+         continue;
+      tskip_put(ctx, i);
+      if (!d && u->buffer_size > TSKIP_UBO_CONTENT_BYTES_MAX) {
+         tskip_buffer(ctx, u->buffer, false);
+         tskip_put(ctx, u->buffer_offset);
+         tskip_put(ctx, u->buffer_size);
+         continue;
+      }
+      if (!d)
+         d = (const uint8_t *)sgx_resource(u->buffer)->data + u->buffer_offset;
+      tskip_bytes(ctx, d, u->buffer_size);
+   }
+}
+
+/* the views a stage samples: each texture's identity and write counts, its sampler */
+static void
+tskip_views(struct sgx_context *ctx, struct pipe_sampler_view *const *views,
+            struct pipe_sampler_state *const *samplers, unsigned n)
+{
+   for (unsigned i = 0; i < n; i++) {
+      struct pipe_sampler_view *v = views[i];
+      struct sgx_resource *res = v && v->texture ? sgx_resource(v->texture) : NULL;
+
+      if (!v)
+         continue;
+      tskip_put(ctx, i);
+      tskip_ptr(ctx, v);
+      tskip_ptr(ctx, res);
+      tskip_ptr(ctx, samplers[i]);
+      if (!res)
+         continue;
+      /* another process's buffer is written where no count sees it; a buffer texture's
+       * buffer by its own count */
+      if (res->shared || res->write_maps)
+         tskip_unknown(ctx);
+      tskip_put(ctx, res->uid);
+      tskip_put(ctx, res->gen);
+      tskip_put(ctx, res->write_gen544);
+      tskip_put(ctx, res->level0_gen);
+      tskip_put(ctx, res->rendered);
+   }
+}
+
+/* The part every draw of the call shares: programs, uniforms, state, buffers, textures */
+static void
+tskip_base(struct sgx_context *ctx, const struct pipe_draw_info *info)
+{
+   uint64_t t0 = os_time_get_nano();
+
+   ctx->tskip_words = 0;
+   tskip_put(ctx, 0); /* the flags */
+   tskip_ptr(ctx, ctx->vs);
+   tskip_ptr(ctx, ctx->fs);
+   tskip_put(ctx, ctx->vs->prog.code);
+   tskip_put(ctx, ctx->fs->prog.code);
+   tskip_put(ctx, ctx->fs->prog.sec);
+   tskip_put(ctx, info->mode);
+   tskip_put(ctx, info->index_size);
+   tskip_put(ctx, info->primitive_restart ? info->restart_index : 0);
+   tskip_put(ctx, info->start_instance);
+   tskip_put(ctx, info->instance_count);
+   if (info->index_size)
+      tskip_buffer(ctx, info->has_user_indices ? NULL : info->index.resource,
+                   info->has_user_indices);
+   tskip_constants(ctx, MESA_SHADER_VERTEX);
+   tskip_constants(ctx, MESA_SHADER_FRAGMENT);
+   /* the vertex buffers the elements read */
+   tskip_ptr(ctx, ctx->velems);
+   for (unsigned k = 0; ctx->velems && k < ctx->velems->num_elements; k++) {
+      const struct pipe_vertex_element *ve = &ctx->velems->elements[k];
+      const struct pipe_vertex_buffer *vb;
+
+      if (ve->vertex_buffer_index >= ctx->num_vertex_buffers) {
+         tskip_unknown(ctx);
+         continue;
+      }
+      vb = &ctx->vertex_buffers[ve->vertex_buffer_index];
+      tskip_buffer(ctx, vb->is_user_buffer ? NULL : vb->buffer.resource, vb->is_user_buffer);
+      tskip_put(ctx, vb->buffer_offset);
+   }
+   tskip_views(ctx, ctx->views, ctx->samplers, ctx->n_views);
+   tskip_views(ctx, ctx->vs_views, ctx->vs_samplers, ctx->n_vs_views);
+   /* the state objects (immutable once made) and the values set beside them */
+   tskip_ptr(ctx, ctx->blend);
+   tskip_ptr(ctx, ctx->dsa);
+   tskip_ptr(ctx, ctx->rasterizer);
+   tskip_bytes(ctx, &ctx->blend_color, sizeof(ctx->blend_color));
+   tskip_bytes(ctx, &ctx->stencil_ref, sizeof(ctx->stencil_ref));
+   tskip_put(ctx, ctx->sample_mask);
+   ctx->tskip_base_words = ctx->tskip_words;
+   ctx->tskip_ns += os_time_get_nano() - t0;
+}
+
+/* One draw of the call (an instance's range) on top of the base */
+static void
+tskip_range(struct sgx_context *ctx, unsigned instance,
+            const struct pipe_draw_start_count_bias *dr)
+{
+   ctx->tskip_words = ctx->tskip_base_words;
+   tskip_put(ctx, instance);
+   tskip_put(ctx, dr->start);
+   tskip_put(ctx, dr->count);
+   tskip_put(ctx, (uint32_t)dr->index_bias);
+   ctx->tskip_dr_words = ctx->tskip_words;
+}
+
+/* A piece the range is drawn as: what reached the winsys (the render state, its vertex
+ * DMAs and texture words), on the draw @d it is handed on with */
+static void
+tskip_piece(struct sgx_context *ctx, struct sgxws_draw *d, const struct sgxws_state *st,
+            const struct draw_vfetch *vf)
+{
+   uint64_t t0 = os_time_get_nano();
+
+   ctx->tskip_words = ctx->tskip_dr_words;
+   tskip_put(ctx, d->count);
+   tskip_put(ctx, d->n_indices);
+   tskip_put(ctx, d->idx_va);
+   tskip_bytes(ctx, st, sizeof(*st));
+   for (unsigned k = 0; vf && k < vf->attrs; k++)
+      tskip_bytes(ctx, &vf->f[k], sizeof(vf->f[k]));
+   if (d->tex)
+      tskip_bytes(ctx, d->tex, d->fs->n_sample544 * sizeof(*d->tex));
+   d->tskip_sig = ctx->tskip_sig;
+   d->tskip_words = ctx->tskip_words;
+   d->tskip_ns = ctx->tskip_ns + (os_time_get_nano() - t0);
+   ctx->tskip_ns = 0;
+}
+
 /* A draw of gathered vertices (verts, n_verts of them, and indices), or with vf set the
  * vertex DMAs it describes (verts NULL; indices too when vf->ib is set) */
 static void
@@ -711,7 +936,7 @@ draw_submit(struct sgx_context *ctx, const uint32_t *verts, unsigned n_verts,
          .sa_fprint = sa_fprint,
       };
 
-      memset(&st, 0, sizeof(st));
+      memset(&st, 0, sizeof(st)); /* no stray padding in SGX_TSKIP's signature */
       sgx_draw_build_state(ctx, &st);
       /* glPolygonOffset, per draw on this core, in whole numbers (sgx544_ispb) */
       if (ctx->rasterizer) {
@@ -738,6 +963,8 @@ draw_submit(struct sgx_context *ctx, const uint32_t *verts, unsigned n_verts,
          st.depth_write = false;
       /* an occlusion query's draw: its result word (sgx_state.c) */
       st.vis = sgx_vis_draw(ctx, fs->discards544);
+      if (tskip_on())
+         tskip_piece(ctx, &d, &st, vf);
       if (sgxws_draw(ctx->hw, &d)) {
          SGX_DBG(DRAW, "SGX544: the draw wasn't recorded\n");
       } else {
@@ -1504,12 +1731,16 @@ draw544_pass(struct sgx_context *ctx, const struct pipe_draw_info *info,
    /* Instancing: one draw per instance, as the SGX545's (sgx_draw_vbo): its instanced elements
     * gathered on the CPU for it (fetch), the same programs (gl_InstanceID is an
     * input as well, id_attr) */
+   if (tskip_on())
+      tskip_base(ctx, info);
    ctx->base_instance = info->start_instance;
    for (unsigned inst = 0; inst < info->instance_count; inst++) {
       ctx->instance = inst;
       for (unsigned i = 0; i < num_draws; i++) {
          const struct pipe_draw_start_count_bias *dr = &draws[i];
 
+         if (tskip_on())
+            tskip_range(ctx, inst, dr);
          if (draw_flat(ctx, info, dr, tex, tex_fprint, sa_fprint))
             continue;
          if (info->mode == MESA_PRIM_TRIANGLE_STRIP || info->mode == MESA_PRIM_TRIANGLE_FAN ||

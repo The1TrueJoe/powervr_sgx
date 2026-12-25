@@ -190,7 +190,7 @@ if with_tests
     files('tests/sgx_drawbench.c',
           '../../winsys/sgx/drm/sgx_frame.c', '../../winsys/sgx/drm/sgx_frame530.c',
           '../../winsys/sgx/drm/sgx_frame544.c', '../../winsys/sgx/drm/sgx_frame544_rec.c',
-          '../../winsys/sgx/drm/sgx_fprint.c'),
+          '../../winsys/sgx/drm/sgx_fprint.c', '../../winsys/sgx/drm/sgx_tskip.c'),
     include_directories : [
       inc_src, inc_include, inc_gallium, inc_gallium_aux, inc_gallium_drivers,
       include_directories('../../winsys/sgx/drm', '../../../sgx/pds',
