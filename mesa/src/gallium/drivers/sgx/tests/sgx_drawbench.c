@@ -487,7 +487,7 @@ rotation(float a, float m[BENCH_MAT4_DWORDS])
    }
 }
 
-/* the scenes' programs, made again (their specialisations and templates start afresh) */
+/* the scenes' programs, made again (their specializations and templates start afresh) */
 static bool
 make_shaders(struct bench *bb)
 {

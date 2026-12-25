@@ -841,7 +841,7 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
       if (!usage)
          return true;
    }
-   /* and an sRGB BGRA8888 one (EXT_sRGB): its color encoded before the pack (the specialisation's
+   /* and an sRGB BGRA8888 one (EXT_sRGB): its color encoded before the pack (the specialization's
     * rt_srgb), not blended, one sample, 2D */
    if ((usage & PIPE_BIND_RENDER_TARGET) && sgx_screen(pscreen)->core->usse == SGX_USSE2 &&
        format == PIPE_FORMAT_B8G8R8A8_SRGB && sgx_es3_544(sgx_screen(pscreen)->core)) {
