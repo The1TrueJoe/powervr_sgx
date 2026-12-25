@@ -1,0 +1,45 @@
+# Every two hours: if dev's head started no push workflows (a merge that
+# Actions' own token made starts none), dispatch on dev the push workflows
+# whose paths changed since the last commit that ran them, and
+# close-fixed-issues for the merges in between (tools/ci/catchup.py). Runs from
+# main's copy of this file with the script from dev. Not needed once the
+# AUTOMERGE_TOKEN secret makes auto-merges a person's.
+name: post-merge-catchup
+
+on:
+  schedule:
+    - cron: '41 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: only print what it would start
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: post-merge-catchup
+
+jobs:
+  catchup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write   # dispatch workflows
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: dev
+          fetch-depth: 100
+          persist-credentials: false
+      - name: Dispatch what dev's last merges missed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: |
+          set -eu
+          # PyYAML from the user site, which python3 -I would skip
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install -q --user pyyaml
+          python3 tools/ci/catchup.py ${DRY:+"$DRY"}
