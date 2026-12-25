@@ -182,6 +182,12 @@ def evaluate(repo, cfg, number, run_url):
         if not enabled:
             notes.append(f"{ctx} advisory (lab not serving it yet)")
             continue
+        if ctx not in statuses and not waived:
+            # recorded on first sight: once it exists, taking the label off
+            # can't drop the requirement; the lab's own result replaces it
+            repo.write("POST", f"statuses/{sha}", {"state": "pending", "context": ctx,
+                                                  "description": "waiting for the board lab"})
+            statuses[ctx] = {"state": "pending"}
         st = statuses.get(ctx, {}).get("state")
         if waived:
             notes.append(f"{ctx} waived")
