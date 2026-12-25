@@ -1,0 +1,105 @@
+st/mesa, glsl: unpacked varyings beside transform feedback, up to a driver's limit
+
+st turns varying packing off for a driver with at most 8 texture
+indirections, but not when EXT_transform_feedback is on, because
+transform feedback once needed a packed layout. The linker has since
+handled that itself: with packing off it still packs the arrays,
+structs and matrices transform feedback captures, and varyings only
+transform feedback reads (is_varying_packing_safe,
+lower_packed_varying_needs_lowering).
+
+Add max_unpacked_varyings. A driver that sets it keeps its varyings
+unpacked with transform feedback on too, in a program that needs no
+more slots than that. The linker lays a larger program out again with
+packing on, so a program that only fits packed still links.
+
+On the SGX544 the layout matters: a varying alone in its coordinate set
+is a texture coordinate the PDS samples before the shader runs. Packed
+with another varying, the shader has to read it. glmark2's jellyfish
+went from 13 instructions and one sample a pixel to 20 and two, and lost
+about a fifth of its frame rate, when the driver started exposing
+transform feedback for ES 3.0.
+
+--- a/src/gallium/include/pipe/p_defines.h
++++ b/src/gallium/include/pipe/p_defines.h
+@@ -1142,6 +1142,10 @@
+    unsigned max_varyings;
+    /* ES contexts' max_varyings, when above it (0: the same) */
+    unsigned max_varyings_es;
++   /* With at most 8 texture indirections and transform feedback on: the
++    * varying slots a program keeps unpacked in; one that needs more is
++    * packed (0: every program is packed, as without the limit) */
++   unsigned max_unpacked_varyings;
+    unsigned dmabuf;
+    unsigned clip_planes;
+    unsigned max_vertex_buffers;
+--- a/src/mesa/main/consts_exts.h
++++ b/src/mesa/main/consts_exts.h
+@@ -485,6 +485,13 @@
+    /** Number of varying vectors between any two shader stages. */
+    GLuint MaxVarying;
+ 
++   /**
++    * With DisableVaryingPacking: the varying slots a program may take
++    * unpacked. A program that needs more is packed after all (0: no limit,
++    * never packed).
++    */
++   GLuint MaxUnpackedVaryings;
++
+    /** @{
+     * GL_ARB_uniform_buffer_object
+     */
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1666,6 +1666,16 @@
+        */
+       if (!extensions->EXT_transform_feedback)
+          consts->DisableVaryingPacking = GL_TRUE;
++      /* The linker still packs what transform feedback needs packed (arrays,
++       * structs, matrices, and varyings only transform feedback reads:
++       * is_varying_packing_safe), so a driver may keep the others unpacked
++       * with transform feedback too, as far as its limit: a program past it
++       * is packed.
++       */
++      else if (screen->caps.max_unpacked_varyings) {
++         consts->DisableVaryingPacking = GL_TRUE;
++         consts->MaxUnpackedVaryings = screen->caps.max_unpacked_varyings;
++      }
+    }
+ 
+    if (!screen->caps.packed_stream_output)
+--- a/src/compiler/glsl/gl_nir_link_varyings.c
++++ b/src/compiler/glsl/gl_nir_link_varyings.c
+@@ -3875,9 +3875,31 @@
+       }
+    }
+ 
++   /* Varyings the driver would keep unpacked (MaxUnpackedVaryings) are
++    * packed after all when they take more slots than that, unless packing
++    * was off for another reason (separate shaders' outward interfaces,
++    * tessellation's unpackable ones).
++    */
++   const bool pack_past_limit =
++      vm->disable_varying_packing && consts->MaxUnpackedVaryings &&
++      !is_unpackable_tess(vm->producer_stage, vm->consumer_stage) &&
++      !(prog->SeparateShader && (!producer || !consumer));
++   struct match *gathered = NULL;
++   if (pack_past_limit)
++      gathered = ralloc_array(mem_ctx, struct match, vm->num_matches);
++   if (gathered)
++      memcpy(gathered, vm->matches, vm->num_matches * sizeof(*vm->matches));
++
+    uint8_t components[MAX_VARYINGS_INCL_PATCH] = {0};
+-   const int slots_used =
++   int slots_used =
+       varying_matches_assign_locations(vm, prog, components, reserved_slots);
++   if (gathered && slots_used > (int)consts->MaxUnpackedVaryings) {
++      memcpy(vm->matches, gathered, vm->num_matches * sizeof(*vm->matches));
++      memset(components, 0, sizeof(components));
++      vm->disable_varying_packing = false;
++      slots_used =
++         varying_matches_assign_locations(vm, prog, components, reserved_slots);
++   }
+    if (slots_used == -1)
+       return false;
+ 
