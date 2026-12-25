@@ -403,7 +403,11 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
        * allocates them; a projected or plain read of a whole varying is then
        * sampled by the PDS before the shader runs, not by the shader.  A
        * host-tiled core has five sets: 9, so st packs them (with no
-       * transform feedback to make it) */
+       * transform feedback to make it). st packs them with transform
+       * feedback on too, unless the screen sets max_unpacked_varyings
+       * (mesa/patches/0028): the SGX544 does, below, so its varyings stay
+       * unpacked beside transform feedback. The SGX545 leaves it at 0 and
+       * packs with transform feedback on, as it always has */
       caps->max_tex_indirections = f->host_tiled ? 9 : 8;
       caps->max_control_flow_depth = 32;
       /* ISA.md: 16 attributes, 10 texture coordinate sets on the SGX545 */
@@ -515,6 +519,13 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       caps->max_varyings_es = 16;
    if (sgx_bigvary() && sgx_vary_mem(f))
       caps->max_varyings = 16;
+   /* The SGX544's varyings stay unpacked beside transform feedback (max_tex_indirections) in a
+    * program of up to its pixel task's eight sets; the linker packs a larger one
+    * (mesa/patches/0028), which then fits more varyings in the eight. Packed, glmark2
+    * jellyfish's texture coordinate shared a set with another varying and was read by the
+    * shader: 20 words and two samples a pixel instead of 13 and one */
+   if (f->usse == SGX_USSE2 && !f->host_tiled)
+      caps->max_unpacked_varyings = SGXWS_544_PIXEL_ITERS_MAX;
    /* blending is shader code (STATE.md section 3): any equation per channel */
    caps->blend_equation_separate = true;
    /* no separate stencil surface: st combines a depth-only and a stencil-only
