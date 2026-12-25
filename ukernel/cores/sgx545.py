@@ -235,6 +235,8 @@ CR_EVENT_TIMER = 0xACC       # EUR_CR_EVENT_TIMER: bit 24 = ENABLE, low bits = p
                              # false-HWR a quiescent core between kicks.
 EVENT_TIMER_ENABLE = 0x01000000
 EVENT_TIMER = 0x20000000     # EUR_CR_EVENT_STATUS bit 29: the timer event
+EVENT_ACK_EXTRA = 0          # more EVENT_STATUS bits the dispatcher acknowledges, and init
+                             # too with the timer's (0: none, init acknowledges nothing)
 CR_USE_INVAL = 0xA08         # USE cache invalidate
 CR_PDS_INV0 = 0xAD0          # PDS cache invalidate, TA side
 CR_PDS_INV1 = 0xAD4          # PDS cache invalidate, 3D side
