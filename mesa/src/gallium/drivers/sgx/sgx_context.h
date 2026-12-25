@@ -792,6 +792,8 @@ struct sgx_context {
     * last stage, ours */
    struct draw_context *ht_draw;
    struct ht_stage *ht_stage;
+   /* the vertex shader's samplers as the draw module samples them */
+   struct pipe_sampler_state ht_vs_samplers[PIPE_MAX_SAMPLERS];
 
    /* draws from unchanged buffers, their vertices gathered and indices
     * rebased once into device memory (sgx_draw.c) */
