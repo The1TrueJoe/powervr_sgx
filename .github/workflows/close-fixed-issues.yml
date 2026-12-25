@@ -9,6 +9,12 @@ name: close-fixed-issues
 on:
   push:
     branches: [dev]
+  # post-merge-catchup, for merges that started no push run
+  workflow_dispatch:
+    inputs:
+      shas:
+        description: commits on dev whose merged pull requests to look at
+        required: true
 
 permissions:
   issues: write
@@ -21,10 +27,11 @@ jobs:
       - name: Close the issues the merged PRs fix
         env:
           GH_TOKEN: ${{ github.token }}
-          SHAS: ${{ join(github.event.commits.*.id, ' ') }}
+          SHAS: ${{ inputs.shas || join(github.event.commits.*.id, ' ') }}
         run: |
           set -eu
           prs=$(for s in $SHAS; do
+            case $s in *[!0-9a-f]*|'') continue ;; esac
             gh api "repos/$GITHUB_REPOSITORY/commits/$s/pulls" \
               --jq '.[] | select(.merged_at != null and .base.ref == "dev") | .number'
           done | sort -un)
