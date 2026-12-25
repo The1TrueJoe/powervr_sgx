@@ -250,6 +250,8 @@ struct sgx_compile_options {
     * the snorm ones): n16_one, one plane (R | G << 16; B 0, A 1);
     * n16_snorm, snorm16 halves */
    uint32_t tex_n16_one, tex_n16_snorm;
+   /* of those, planes of F16 pairs (RG16F, RGBA16F: no scale) */
+   uint32_t tex_f16;
    /* of those, units whose plane reads the PDS may make (non-dependent, a
     * varying as the coordinate): plane 0 from the unit's state, plane 1 from
     * unit + SGX_N16_PLANE1_UNIT's, which the driver fills */
@@ -302,6 +304,10 @@ struct sgx_compile_options {
     * conversion. Only output 0 so far. A load_output of output 0 reads the
     * tile's word in o0, for a blend the driver writes in NIR */
    uint8_t rt_packed;
+   /* fragment: output 0's channels 0 and 1 go to color_pa as one word of two
+    * F16 (an F16-pair plane, R | G << 16); a load_output of output 0 reads
+    * the tile's pair as two F32 */
+   bool rt_half;
    /* vertex: transform feedback (docs/GL3.md H4). Each captured output
     * component is st.a.d'd to its buffer at (xfb_k + buffer's constant) +
     * slot * stride + 4 * dword, slot the raw integer the draw leaves in
