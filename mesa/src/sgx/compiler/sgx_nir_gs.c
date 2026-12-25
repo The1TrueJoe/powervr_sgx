@@ -348,6 +348,13 @@ lower_gs_io(nir_builder *b, nir_intrinsic_instr *in, void *data)
       /* (the geometry shader's constants follow the vertex shader's) */
       nir_intrinsic_set_base(in, nir_intrinsic_base(in) + s->key->uniform_base);
       return true;
+   case nir_intrinsic_load_ubo:
+      /* (and its blocks the vertex shader's) */
+      if (!s->key->ubo_base)
+         return false;
+      nir_src_rewrite(&in->src[0],
+                      nir_iadd_imm(b, in->src[0].ssa, s->key->ubo_base));
+      return true;
    default:
       return false;
    }
@@ -427,22 +434,6 @@ add_units(nir_shader *s, const nir_shader *src, unsigned base)
    }
 }
 
-static bool
-has_ubo(nir_shader *s)
-{
-   nir_foreach_function_impl (impl, s) {
-      nir_foreach_block (block, impl) {
-         nir_foreach_instr (instr, block) {
-            if (instr->type == nir_instr_type_intrinsic &&
-                nir_instr_as_intrinsic(instr)->intrinsic ==
-                   nir_intrinsic_load_ubo)
-               return true;
-         }
-      }
-   }
-   return false;
-}
-
 nir_shader *
 sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
                 const struct sgx_gs_pass_key *key,
@@ -516,9 +507,8 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    }
    ralloc_free(vsv);
    ralloc_free(gsv);
-   if (!fits || has_ubo(gs)) {
-      *why = !fits ? "a geometry shader's outputs"
-                   : "a geometry shader's uniform blocks";
+   if (!fits) {
+      *why = "a geometry shader's outputs";
       ralloc_free(vs);
       ralloc_free(gs);
       return NULL;
@@ -679,6 +669,9 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    NIR_PASS(_, s, nir_remove_dead_variables,
             nir_var_shader_in | nir_var_shader_out, NULL);
    nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
+   /* (its blocks: no variables came along) */
+   s->info.num_ubos =
+      MAX2(vs_src->info.num_ubos, key->ubo_base + gs_src->info.num_ubos);
    /* (the driver keys its variants and readies its units by these) */
    add_units(s, vs_src, 0);
    add_units(s, gs_src, key->tex_base);

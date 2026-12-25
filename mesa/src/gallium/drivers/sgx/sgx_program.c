@@ -9069,6 +9069,7 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    (*slot)->dclamp = dclamp;
    (*slot)->gs_pass = vs->gs_pass;
    (*slot)->gs_ubase = vs->gs_ubase;
+   (*slot)->gs_ubo_base = vs->gs_ubo_base;
    (*slot)->gs_copy = vs->gs_copy;
    tex_key_set(*slot, &k);
    if (!compile_shader(ctx, *slot, vs->nir, fs ? fs->vary : NULL, k.srgb,
@@ -9627,9 +9628,16 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
       return NULL;
    }
    v.tex_base = tex_base;
+   /* and its uniform blocks after the vertex shader's */
+   const unsigned ubo_base = vs->nir->info.num_ubos;
+   if (ubo_base + gs->nir->info.num_ubos > SGX_MAX_UBOS) {
+      *why = "the two shaders' uniform blocks";
+      return NULL;
+   }
    struct sgx_gs_pass_key key = {.k = SGX_K_GS / 4,
                                  .uniform_base = base,
                                  .tex_base = tex_base,
+                                 .ubo_base = ubo_base,
                                  .record_vec4s = v.record_vec4s,
                                  .vertex_id = v.vertex_id,
                                  .flatshade_first = flatshade_first};
@@ -9659,6 +9667,7 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    }
    v.pass->gs_pass = true;
    v.pass->gs_ubase = base * 4;
+   v.pass->gs_ubo_base = ubo_base;
    v.copy->gs_copy = true;
 
    struct sgx_gs_variant *a =

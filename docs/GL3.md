@@ -438,8 +438,9 @@ What it needs:
   its group of four, so the pass's stores are branch-free (a store that
   doesn't land goes to a spare primitive after the slots). Samplers in either shader of a pass read as
   a vertex program's (the geometry shader's units after the vertex
-  shader's, 16 in all); not yet buffer textures there. Not yet: uniform
-  blocks in the vertex or geometry shader of a pass, instancing, transform feedback
+  shader's, 16 in all); not yet buffer textures there. Uniform blocks
+  likewise: the geometry shader's after the vertex shader's, 12 in all.
+  Not yet: instancing, transform feedback
   of a geometry shader's outputs, `PRIMITIVES_GENERATED` with one.
 - **`gl_PrimitiveID` in the fragment shader:** a built-in varying both sides
   place in a VAR slot (`legacy_slots`). A geometry shader writes it; the pass

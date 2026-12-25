@@ -228,6 +228,8 @@ struct sgx_pipe_shader {
    /* vertex, a geometry pass's (sgx_gs_for): the geometry shader's uniforms
     * start at this word (0: none) */
    uint16_t gs_ubase;
+   /* and its uniform blocks from this one (gs_draw: the geometry stage's) */
+   uint8_t gs_ubo_base;
    bool gs_pass;
    /* vertex: a geometry pass's copy program (its inputs are the slots) */
    bool gs_copy;

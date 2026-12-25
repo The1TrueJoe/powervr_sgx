@@ -2228,15 +2228,20 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
            raw = false;
         }
 
-      /* uniform block n's address: the winsys's copy of it, written in
-       * where the constant lives (sgxws_ubo); 0 until then */
-      if (k->k >= SGX_K_UBO && k->k < SGX_K_UBO + SGX_MAX_UBOS) {
-         record_ubo(ctx, stage, k->k - SGX_K_UBO,
-                    k->slot != 0xffff ? (int)(base + k->slot) : -1,
-                    mem ? k->mem : 0);
-         word = 0;
-         raw = true;
-      }
+        /* uniform block n's address: the winsys's copy of it, written in
+         * where the constant lives (sgxws_ubo); 0 until then */
+        if (k->k >= SGX_K_UBO && k->k < SGX_K_UBO + SGX_MAX_UBOS) {
+           /* (a geometry pass's: the geometry shader's from gs_ubo_base) */
+           unsigned n = k->k - SGX_K_UBO;
+           bool g = so->gs_pass && n >= so->gs_ubo_base;
+
+           record_ubo(ctx, g ? MESA_SHADER_GEOMETRY : stage,
+                      g ? n - so->gs_ubo_base : n,
+                      k->slot != 0xffff ? (int)(base + k->slot) : -1,
+                      mem ? k->mem : 0);
+           word = 0;
+           raw = true;
+        }
 
       if (k->k >= SGX_K_TEXSTATE &&
           k->k < SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * SGX_K_SIZE_UNITS) {
