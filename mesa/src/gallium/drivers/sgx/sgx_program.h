@@ -52,9 +52,13 @@ struct sgx_gs_variant {
    uint32_t vs_id;
    bool flatshade_first;
    struct sgx_pipe_shader *pass, *copy;
+   /* the copy that keeps one layer's primitives (SGX_K_LAYER), when the
+    * geometry shader writes gl_Layer */
+   struct sgx_pipe_shader *copy_layered;
    struct sgx_gs_pass_info info;
    uint8_t record_vec4s; /* a corner's record: its vec4s, then the vertex id */
    bool vertex_id;
+   uint8_t tex_base; /* the geometry shader's first texture unit in the pass */
 };
 /* gs's variant for vs (NULL with *why when the pair can't be drawn) */
 const struct sgx_gs_variant *sgx_gs_for(struct sgx_context *ctx,
