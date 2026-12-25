@@ -1,0 +1,7 @@
+# ruff settings for tools/lint/lint.sh python (the lint workflow).
+# Only lines a change adds are checked.
+target-version = "py310"
+
+[lint]
+# pyflakes, syntax and statement errors, plus bugbear's likely bugs
+select = ["E4", "E7", "E9", "F", "B006", "B008", "B904"]

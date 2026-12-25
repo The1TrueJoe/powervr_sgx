@@ -1,0 +1,12 @@
+# powervr_sgx as a module on an Allwinner A31 (SGX544MP2) kernel, on top of
+# sunxi_defconfig (a31-kernel.sh). CI builds it only; nothing boots it.
+CONFIG_ARCH_SUNXI=y
+CONFIG_MACH_SUN6I=y
+CONFIG_MODULES=y
+CONFIG_MODULE_UNLOAD=y
+CONFIG_MODVERSIONS=y
+CONFIG_PM=y
+CONFIG_DEBUG_FS=y
+CONFIG_DRM=y
+CONFIG_DRM_POWERVR_SGX=m
+CONFIG_DRM_POWERVR_SGX_OF=y

@@ -135,6 +135,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "drive a core that is being brought up (docs/CORES.md's bring-up tier), which is refused otherwise"},
    {"gs", SGX_DEBUG_GS,
     "geometry shaders and GLSL 1.50 (GPU passes, docs/GL3.md), before GL 3.2 is advertised: MESA_GL_VERSION_OVERRIDE=3.2 to use them"},
+   {"novbuf", SGX_DEBUG_NO_VBUF,
+    "SGX530: every triangle through the draw module's pipeline to its last stage, not a draw's unclipped triangles as a vertex buffer (each vertex's words made once)"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
     "send SGX_FLUSH_HW_RENDER_TARGET at a target's destruction (hangs a srvinit microkernel)"},
    DEBUG_NAMED_VALUE_END};
@@ -381,6 +383,14 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * PBE resolves each tile into the 1-sample texture as it stores it
     * (docs/STATE.md "Multisampling (4x)"), so no 4-sample storage exists */
    caps->surface_sample_count = true;
+   /* ARB_texture_multisample: a multisample texture's 4 samples a texel are
+    * a 2D texture twice as wide and high (sgx_resource.ms), rendered
+    * supersampled at one sample a pixel (sgx_ss: 4x the shading of a 4x
+    * renderbuffer, which keeps the hardware's resolve), and texelFetch
+    * reads one of them there (lower_tex_ms).  Color formats only
+    * (sgx_ms_texture_format) */
+   caps->texture_multisample =
+      sgx_glsl130() && screen->info->rt_max_samples >= 4;
    /* a texture can be a render target: no bigger than the kernel takes one */
    caps->max_texture_2d_size =
       MIN3(f->max_texture_size, screen->info->rt_max_width,
@@ -583,11 +593,27 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
     * surface of EXT_multisampled_render_to_texture over a 1-sample texture:
     * that texture is sampled, but what it holds is the resolved pixel */
    if (sample_count > 1) {
-      if (sample_count != 4 ||
-          sgx_screen(pscreen)->info->rt_max_samples < 4 ||
-          target != PIPE_TEXTURE_2D ||
+      /* a sampler alone: a multisample texture (st's TexStorage and
+       * MAX_*_TEXTURE_SAMPLES; renderbuffers and
+       * EXT_multisampled_render_to_texture ask with a target bind), whose
+       * samples need a format sgx_resource.ms takes and a 4x target */
+      bool ms_tex =
+         usage == PIPE_BIND_SAMPLER_VIEW && pscreen->caps.texture_multisample;
+      /* a multisample array is a texture (no renderbuffer has layers):
+       * a layer renders into its samples' layer too */
+      bool ms_arr = target == PIPE_TEXTURE_2D_ARRAY &&
+                    pscreen->caps.texture_multisample &&
+                    !(usage & PIPE_BIND_DEPTH_STENCIL);
+
+      if (sample_count != 4 || sgx_screen(pscreen)->info->rt_max_samples < 4 ||
+          (target != PIPE_TEXTURE_2D && !ms_arr) ||
           (usage & ~(PIPE_BIND_RENDER_TARGET | PIPE_BIND_DEPTH_STENCIL |
                      PIPE_BIND_SAMPLER_VIEW)))
+         return false;
+      if ((ms_tex || ms_arr) &&
+          (!sgx_ms_texture_format(format) ||
+           !sgx_is_format_supported(pscreen, format, PIPE_TEXTURE_2D, 4, 4,
+                                    PIPE_BIND_RENDER_TARGET)))
          return false;
    }
 

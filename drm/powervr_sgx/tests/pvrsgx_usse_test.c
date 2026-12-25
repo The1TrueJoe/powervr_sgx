@@ -125,6 +125,22 @@ static void usse_test_reasons(struct kunit *test)
 	}
 }
 
+/* USSE2 has no table yet: every word is refused, even one USSE1 takes. */
+static void usse_test_usse2(struct kunit *test)
+{
+	for (int i = 0; i < ARRAY_SIZE(validate_words); i++) {
+		enum pvrsgx_usse_refusal why;
+		bool abs = false;
+
+		KUNIT_EXPECT_EQ_MSG(test, pvrsgx_usse_scan(PVRSGX_ISA_USSE2, &validate_words[i].w,
+							   1, 2, 512, 0x100,
+							   PVRSGX_USSE_WINDOW_INSTS, &abs, &why),
+				    0, "%s", validate_words[i].what);
+		KUNIT_EXPECT_EQ(test, why, PVRSGX_USSE_REFUSAL_FORM);
+		KUNIT_EXPECT_FALSE(test, abs);
+	}
+}
+
 /* Every slot set holds slots the checker knows, with pieces that fit a word. */
 static void usse_test_table(struct kunit *test)
 {
@@ -145,6 +161,7 @@ static struct kunit_case pvrsgx_usse_test_cases[] = {
 	KUNIT_CASE(usse_test_words),
 	KUNIT_CASE(usse_test_phas_place),
 	KUNIT_CASE(usse_test_reasons),
+	KUNIT_CASE(usse_test_usse2),
 	KUNIT_CASE(usse_test_table),
 	{}
 };
