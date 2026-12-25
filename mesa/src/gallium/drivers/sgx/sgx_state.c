@@ -861,8 +861,11 @@ struct sgx_query {
    /* past the eighth query in its frame (late), its result counted in
     * vis_late_score (late_seen) */
    bool late, late_seen;
-   /* transform feedback's primitive counts at begin [0] and end [1] */
-   uint64_t written[2], generated[2];
+   /* transform feedback's primitive counts at begin [0] and end [1], and
+    * the geometry passes' count serials (sgx_gs_gen_sum) */
+   uint64_t written[2], generated[2], gen[2];
+   bool counts_gen, gen_active;
+   struct list_head gen_link; /* in ctx->gen_list (counts_gen) */
 };
 
 static bool
@@ -876,11 +879,32 @@ occlusion(unsigned type)
 static struct pipe_query *
 sgx_create_query(struct pipe_context *pctx, unsigned query_type, unsigned index)
 {
+   struct sgx_context *ctx = sgx_context(pctx);
    struct sgx_query *q = CALLOC_STRUCT(sgx_query);
 
-   if (q)
-      q->type = query_type;
+   if (!q)
+      return NULL;
+   q->type = query_type;
+   q->counts_gen = query_type == PIPE_QUERY_PRIMITIVES_GENERATED ||
+                   query_type == PIPE_QUERY_SO_STATISTICS ||
+                   query_type == PIPE_QUERY_SO_OVERFLOW_PREDICATE ||
+                   query_type == PIPE_QUERY_SO_OVERFLOW_ANY_PREDICATE;
+   if (q->counts_gen) {
+      q->gen[0] = q->gen[1] = ctx->gs_gen_base + ctx->n_gs_gen;
+      list_addtail(&q->gen_link, &ctx->gen_list);
+   }
    return (struct pipe_query *)q;
+}
+
+/* the geometry passes' counts no query holds go */
+static void
+gen_trim(struct sgx_context *ctx)
+{
+   uint64_t lo = ctx->gs_gen_base + ctx->n_gs_gen;
+
+   list_for_each_entry (struct sgx_query, q, &ctx->gen_list, gen_link)
+      lo = MIN2(lo, q->gen[0]);
+   sgx_gs_gen_trim(ctx, lo);
 }
 
 static void
@@ -892,6 +916,14 @@ sgx_destroy_query(struct pipe_context *pctx, struct pipe_query *q)
       ctx->occlusion = NULL;
    if (ctx->cond_query == (struct sgx_query *)q)
       ctx->cond_query = NULL;
+   if (((struct sgx_query *)q)->counts_gen) {
+      struct sgx_query *g = (struct sgx_query *)q;
+
+      if (g->gen_active)
+         ctx->gen_queries--;
+      list_del(&g->gen_link);
+      gen_trim(ctx);
+   }
    FREE(q);
 }
 
@@ -903,8 +935,16 @@ query_snap(struct pipe_context *pctx, struct pipe_query *pq, unsigned end)
 
    q->written[end] = ctx->xfb_prims_written;
    q->generated[end] = ctx->xfb_prims_generated;
+   q->gen[end] = ctx->gs_gen_base + ctx->n_gs_gen;
+   if (q->counts_gen && q->gen_active == !end) {
+      q->gen_active = !end;
+      ctx->gen_queries += end ? -1 : 1;
+      if (!end)
+         gen_trim(ctx);
+   }
    if (!end)
-      q->written[1] = q->written[0], q->generated[1] = q->generated[0];
+      q->written[1] = q->written[0], q->generated[1] = q->generated[0],
+      q->gen[1] = q->gen[0];
 }
 
 /*
@@ -1128,12 +1168,19 @@ sgx_query_drawn(struct sgx_context *ctx, bool stored)
    sgxws_use_bo(ctx->hw, &ctx->query_bo, true);
 }
 
-/* a transform feedback query's result, from its CPU counts */
-static void
-xfb_query_result(const struct sgx_query *q, union pipe_query_result *result)
+/* a transform feedback query's result, from its CPU counts and the
+ * geometry passes' (read only now: a query no one reads waits for nothing) */
+static bool
+xfb_query_result(struct sgx_context *ctx, const struct sgx_query *q, bool wait,
+                 bool flush, union pipe_query_result *result)
 {
    uint64_t written = q->written[1] - q->written[0],
-            generated = q->generated[1] - q->generated[0];
+            generated = q->generated[1] - q->generated[0], gs = 0;
+
+   if (q->counts_gen &&
+       !sgx_gs_gen_sum(ctx, q->gen[0], q->gen[1], wait, flush, &gs))
+      return false;
+   generated += gs;
 
    switch (q->type) {
    case PIPE_QUERY_PRIMITIVES_EMITTED:
@@ -1153,6 +1200,7 @@ xfb_query_result(const struct sgx_query *q, union pipe_query_result *result)
    default:
       break;
    }
+   return true;
 }
 
 /* the counters' result: false when it isn't in (wait: never; flush: a query's
@@ -1211,10 +1259,8 @@ query_result(struct sgx_context *ctx, struct sgx_query *q, bool wait,
    uint64_t samples;
 
    memset(result, 0, sizeof(*result));
-   if (!occlusion(q->type)) {
-      xfb_query_result(q, result);
-      return true;
-   }
+   if (!occlusion(q->type))
+      return xfb_query_result(ctx, q, wait, flush, result);
    if (q->vis) {
       samples = 0;
       if (!vis_result(ctx, q, wait, flush, &samples))
@@ -2312,6 +2358,7 @@ sgx_state_init(struct sgx_context *ctx)
 {
    struct pipe_context *p = &ctx->base;
 
+   list_inithead(&ctx->gen_list);
    p->create_blend_state = sgx_create_blend_state;
    p->bind_blend_state = sgx_bind_blend_state;
    p->delete_blend_state = sgx_delete_state;

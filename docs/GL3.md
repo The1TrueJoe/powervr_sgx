@@ -441,8 +441,14 @@ What it needs:
   a vertex program's (the geometry shader's units after the vertex
   shader's, 16 in all); not yet buffer textures there. Uniform blocks
   likewise: the geometry shader's after the vertex shader's, 12 in all.
-  Not yet: instancing, transform feedback
-  of a geometry shader's outputs, `PRIMITIVES_GENERATED` with one.
+  Not yet: instancing, transform feedback of a geometry shader's outputs.
+- **`PRIMITIVES_GENERATED` with a geometry shader** counts what it emitted:
+  the pass stores its completed primitives' vertices in the x of the spare
+  primitive's first position (`count_vec4`; w keeps it behind the eye).
+  While a query that counts them is active, each piece's place is noted
+  (`sgx_gs_gen`). The counts are read only when the query's result is, or
+  when their chunk is used again (done by then, no wait). A query nobody
+  reads never waits; with none active, nothing is noted.
 - **`gl_PrimitiveID` in the fragment shader:** a built-in varying both sides
   place in a VAR slot (`legacy_slots`). A geometry shader writes it; the pass
   stores the provoking vertex's in every corner. Without one, the vertex

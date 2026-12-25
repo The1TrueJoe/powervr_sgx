@@ -3177,6 +3177,9 @@ sgx_draw_fini(struct sgx_context *ctx)
       sgxws_bo_free(screen->dev, &ctx->gs_mem[i].bo);
    ctx->n_gs_mem = 0;
    simple_mtx_unlock(&screen->lock);
+   free(ctx->gs_gen);
+   ctx->gs_gen = NULL;
+   ctx->n_gs_gen = ctx->max_gs_gen = 0;
    if (!ctx->vcache)
       return;
    simple_mtx_lock(&screen->lock);
@@ -4119,6 +4122,99 @@ depth_unit(const struct sgx_context *ctx)
              : 1.0f / 1048576.0f;
 }
 
+/* a geometry pass piece's count read from its slots (done) */
+static void
+gs_gen_read(struct sgx_context *ctx, struct sgx_gs_gen *g)
+{
+   const uint32_t *m = ctx->gs_mem[g->k].bo.map + g->off;
+   uint64_t v = 0;
+
+   for (unsigned p = 0; p < g->n; p++)
+      v += (uint32_t)uif(m[(size_t)p * g->stride]);
+   g->value = v / g->vpp;
+   g->read = true;
+}
+
+/* chunk k's counts, before it is used again */
+static void
+gs_gen_fold(struct sgx_context *ctx, unsigned k)
+{
+   for (unsigned i = 0; i < ctx->n_gs_gen; i++)
+      if (!ctx->gs_gen[i].read && ctx->gs_gen[i].k == k)
+         gs_gen_read(ctx, &ctx->gs_gen[i]);
+}
+
+bool
+sgx_gs_gen_sum(struct sgx_context *ctx, uint64_t lo, uint64_t hi, bool wait,
+               bool flush, uint64_t *sum)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+
+   *sum = 0;
+   lo = MAX2(lo, ctx->gs_gen_base);
+   hi = MIN2(hi, ctx->gs_gen_base + ctx->n_gs_gen);
+   for (uint64_t s = lo; s < hi; s++) {
+      struct sgx_gs_gen *g = &ctx->gs_gen[s - ctx->gs_gen_base];
+
+      if (!g->read && !sgxws_seq_done(ctx->hw, g->seq)) {
+         if (!wait) {
+            if (flush && g->seq == sgxws_next_seq(ctx->hw))
+               sgx_flush_frame(ctx);
+            return false;
+         }
+         if (g->seq == sgxws_next_seq(ctx->hw))
+            sgx_flush_frame(ctx);
+         simple_mtx_lock(&screen->lock);
+         if (sgxws_wait_idle(ctx->hw, 2000))
+            fprintf(stderr, "sgx: a render did not finish\n");
+         simple_mtx_unlock(&screen->lock);
+      }
+      if (!g->read)
+         gs_gen_read(ctx, g);
+      *sum += g->value;
+   }
+   return true;
+}
+
+void
+sgx_gs_gen_trim(struct sgx_context *ctx, uint64_t lo)
+{
+   unsigned n = MIN2(lo > ctx->gs_gen_base ? lo - ctx->gs_gen_base : 0,
+                     (uint64_t)ctx->n_gs_gen);
+
+   memmove(ctx->gs_gen, ctx->gs_gen + n,
+           (ctx->n_gs_gen - n) * sizeof(*ctx->gs_gen));
+   ctx->n_gs_gen -= n;
+   ctx->gs_gen_base += n;
+}
+
+/* a piece's counts while a query counts them: np input primitives from map
+ * m, count_vec4 into each one's slots */
+static void
+gs_gen_add(struct sgx_context *ctx, const struct sgx_gs_variant *v, unsigned k,
+           const uint32_t *m, unsigned np, uint32_t seq)
+{
+   if (ctx->n_gs_gen == ctx->max_gs_gen) {
+      unsigned max = MAX2(16, ctx->max_gs_gen * 2);
+      struct sgx_gs_gen *g = realloc(ctx->gs_gen, max * sizeof(*g));
+
+      if (!g)
+         return;
+      ctx->gs_gen = g;
+      ctx->max_gs_gen = max;
+   }
+   ctx->gs_gen[ctx->n_gs_gen++] = (struct sgx_gs_gen){
+      .off = (m - ctx->gs_mem[k].bo.map) + v->info.count_vec4 * 4,
+      .n = np,
+      .stride = v->info.slots * v->info.n_out * 4,
+      .seq = seq,
+      .k = k,
+      .vpp = v->info.prim == MESA_PRIM_POINTS  ? 1
+             : v->info.prim == MESA_PRIM_LINES ? 2
+                                               : 3,
+   };
+}
+
 /* Geometry shaders (docs/GL3.md, "Geometry shaders on the GPU"): bytes of
  * device memory for a draw's records or slots, in ctx->gs_mem's chunks; the
  * chunk's index in *k.  False when every chunk is still in use */
@@ -4143,13 +4239,16 @@ gs_alloc(struct sgx_context *ctx, uint32_t bytes, uint32_t **map, uint32_t *va,
          else
             done = i;
       }
+      if (c)
+         gs_gen_fold(ctx, c - ctx->gs_mem);
       if (!c) {
          /* a new chunk, else a done one too small made again */
          if (ctx->n_gs_mem < ARRAY_SIZE(ctx->gs_mem))
             c = &ctx->gs_mem[ctx->n_gs_mem];
-         else if (done >= 0)
+         else if (done >= 0) {
+            gs_gen_fold(ctx, done);
             sgxws_bo_free(screen->dev, &(c = &ctx->gs_mem[done])->bo);
-         else
+         } else
             return false;
          uint32_t size = align(MAX2(bytes, 1u << 20), 0x10000);
 
@@ -4621,6 +4720,8 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
          simple_mtx_lock(&screen->lock);
          ctx->gs_mem[rk].seq = ctx->gs_mem[sk].seq = sgxws_next_seq(ctx->hw);
          simple_mtx_unlock(&screen->lock);
+         if (ctx->gen_queries)
+            gs_gen_add(ctx, v, sk, smap, np, ctx->gs_mem[sk].seq);
       }
    }
 }
@@ -5670,7 +5771,7 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
    ctx->base_instance = info->start_instance;
    /* PRIMITIVES_GENERATED counts the draws without a capture too
     * (sgx_xfb; xfb_draw counts its own) */
-   if (sgx_xfb() &&
+   if (sgx_xfb() && !ctx->gs &&
        !(ctx->num_so_targets && ctx->vs && ctx->vs->xfb_slot)) {
       for (unsigned n = 0; n < num_draws; n++)
          ctx->xfb_prims_generated +=

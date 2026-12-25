@@ -595,6 +595,19 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
       }
       nir_pop_loop(&gb, NULL);
    }
+   /* the vertices of the primitives it emitted: x of the spare's first
+    * position (w still behind the eye), read only by a query */
+   info->count_vec4 = spare * info->n_out + (pos >= 0 ? pos : 0);
+   if (info->slots) {
+      nir_builder gb = nir_builder_at(nir_after_impl(gimpl));
+      nir_def *z = nir_imm_float(&gb, 0.0f);
+      nir_def *n = nir_u2f32(&gb, nir_load_var(&gb, gst.slot));
+
+      nir_store_global(
+         &gb, nir_vec4(&gb, n, z, z, nir_imm_float(&gb, -1.0f)),
+         nir_iadd_imm(&gb, nir_load_param(&gb, 0), info->count_vec4 * 16),
+         .write_mask = 0xf, .align_mul = 16);
+   }
 
    /* the pass: its invocation is primitive p of the piece */
    struct hash_table *vmap = _mesa_pointer_hash_table_create(NULL);
