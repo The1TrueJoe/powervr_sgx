@@ -12,6 +12,7 @@
 #include <linux/interrupt.h>
 #include <linux/iopoll.h>
 #include <linux/jiffies.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/pci.h>
 #include <linux/seq_buf.h>
@@ -844,6 +845,14 @@ static int bringup_fw(struct pvrsgx_device *sdev)
 	if (pvrsgx_bringup_gate >= 5)
 		bringup_fw_command(sdev, buf);
 	kfree(buf);
+	if (sdev->family->quirks & PVRSGX_QUIRK_KICKER_DC_INVAL) {
+		typeof(sdev->kick_inval) *k = &sdev->kick_inval;
+
+		drm_info(&sdev->base,
+			 "SGX535 kick invalidate: %llu waits, %u timeouts, min %llu ns mean %llu ns max %llu ns\n",
+			 k->n, k->timeouts, k->min_ns, k->n ? div64_u64(k->sum_ns, k->n) : 0,
+			 k->max_ns);
+	}
 
 	sgx_wr(sdev, SGX_CR_CLKGATECTL, SGX_CLKG_ALL(sdev->cr->clkgatectl_units, SGX_CLKG_ON));
 	sgx_rd(sdev, SGX_CR_CLKGATECTL);

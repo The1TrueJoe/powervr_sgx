@@ -10,6 +10,7 @@
 #include <linux/delay.h>
 #include <linux/module.h>
 #include <linux/ktime.h>
+#include <linux/math64.h>
 #include <linux/pm_runtime.h>
 #include <linux/seq_buf.h>
 #include <linux/seq_file.h>
@@ -163,11 +164,27 @@ static int inval_probe_show(struct seq_file *m, void *unused)
 	return 0;
 }
 
+/* The data cache invalidate before each kick (PVRSGX_QUIRK_KICKER_DC_INVAL). */
+static int kick_inval_show(struct seq_file *m, void *unused)
+{
+	struct drm_debugfs_entry *entry = m->private;
+	struct pvrsgx_device *sdev = to_pvrsgx_device(entry->dev);
+	typeof(sdev->kick_inval) k = sdev->kick_inval;
+
+	seq_printf(m, "waits %llu timeouts %u min %llu ns mean %llu ns max %llu ns\n", k.n,
+		   k.timeouts, k.min_ns, k.n ? div64_u64(k.sum_ns, k.n) : 0, k.max_ns);
+	for (unsigned int i = 0; i < ARRAY_SIZE(k.hist); i++)
+		seq_printf(m, "%s%u us: %u\n", i + 1 < ARRAY_SIZE(k.hist) ? "< " : ">= ",
+			   i + 1 < ARRAY_SIZE(k.hist) ? 1u << i : 1u << (i - 1), k.hist[i]);
+	return 0;
+}
+
 static const struct drm_debugfs_info pvrsgx_debugfs_list[] = {
 	{ "status", status_show, 0 },
 	{ "ctlblk", ctlblk_show, 0 },
 	{ "render", render_show, 0 },
 	{ "inval_probe", inval_probe_show, 0 },
+	{ "kick_inval", kick_inval_show, 0 },
 };
 
 void pvrsgx_debugfs_init(struct drm_minor *minor)

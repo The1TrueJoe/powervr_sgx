@@ -333,6 +333,17 @@ struct pvrsgx_device {
 	u32 noops_seen;
 	/** @restarts: Microkernel restarts; graveyard entries from before one can go. */
 	u32 restarts;
+	/**
+	 * @kick_inval: The data cache invalidate before each kick
+	 * (PVRSGX_QUIRK_KICKER_DC_INVAL): the waits for it in ns, their log2
+	 * histogram in us (bucket i below 2^i us, the last the rest), and the
+	 * waits that timed out. Statistics only, not locked.
+	 */
+	struct {
+		u64 n, sum_ns, min_ns, max_ns;
+		u32 hist[12];
+		u32 timeouts;
+	} kick_inval;
 	/** @coredump_work: Hands a hang's dump to devcoredump, outside the reset. */
 	struct work_struct coredump_work;
 	/** @coredump: The dump waiting for @coredump_work, or NULL (@fence_lock). */

@@ -18,6 +18,9 @@
 #include <linux/firmware.h>
 #include <linux/interrupt.h>
 #include <linux/iopoll.h>
+#include <linux/ktime.h>
+#include <linux/log2.h>
+#include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/pci.h>
 #include <linux/seq_buf.h>
@@ -815,22 +818,39 @@ static void bringup_start_failed(struct pvrsgx_device *sdev)
 #endif
 
 /*
- * EVENT_KICK, the kicker word already in memory. A core that reads that word
- * through its data cache (PVRSGX_QUIRK_KICKER_DC_INVAL) has the cache
- * invalidated first.
+ * EVENT_KICK, the kicker word and what it announces already in memory. A core
+ * that reads that word through its data cache (PVRSGX_QUIRK_KICKER_DC_INVAL)
+ * has the cache invalidated first, bounded at 1 ms and timed. What it
+ * announces may already be in the GPU's hands, so it kicks either way:
+ * -ETIMEDOUT says the kick may not be taken.
  */
-void pvrsgx_fw_kick(struct pvrsgx_device *sdev)
+int pvrsgx_fw_kick(struct pvrsgx_device *sdev)
 {
+	typeof(sdev->kick_inval) *k = &sdev->kick_inval;
+	u64 t0, ns;
+	int err = 0;
 	u32 s;
 
 	if (sdev->family->quirks & PVRSGX_QUIRK_KICKER_DC_INVAL) {
+		t0 = ktime_get_ns();
 		sgx_wr(sdev, SGX535_CR_DC_CTRL, SGX535_DC_CTRL_INIT | SGX535_DC_CTRL_INVAL);
-		if (read_poll_timeout_atomic(sgx_rd, s, s & SGX_CR_EVENT_STATUS_DC_INVAL_DONE,
-					     1, 1000, false, sdev, SGX_CR_EVENT_STATUS))
-			drm_warn_once(&sdev->base, "data cache invalidate not done before a kick\n");
+		err = read_poll_timeout_atomic(sgx_rd, s, s & SGX_CR_EVENT_STATUS_DC_INVAL_DONE,
+					       1, 1000, false, sdev, SGX_CR_EVENT_STATUS);
+		ns = ktime_get_ns() - t0;
 		sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR, SGX_CR_EVENT_STATUS_DC_INVAL_DONE);
+		if (err) {
+			k->timeouts++;
+		} else {
+			k->min_ns = k->n ? min(k->min_ns, ns) : ns;
+			k->max_ns = max(k->max_ns, ns);
+			k->sum_ns += ns;
+			k->n++;
+			k->hist[min_t(u64, ns < NSEC_PER_USEC ? 0 :
+				      ilog2(ns / NSEC_PER_USEC) + 1, ARRAY_SIZE(k->hist) - 1)]++;
+		}
 	}
 	sgx_wr(sdev, SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);
+	return err;
 }
 
 int pvrsgx_fw_start(struct pvrsgx_device *sdev)
@@ -915,8 +935,8 @@ int pvrsgx_fw_start(struct pvrsgx_device *sdev)
 	/* The init kick; a core with one kick register (BRN_22934) takes it there. */
 	if (cr->event_kick2)
 		sgx_wr(sdev, cr->event_kick2, cr->event_kick2_now);
-	else
-		pvrsgx_fw_kick(sdev);
+	else if (pvrsgx_fw_kick(sdev))
+		drm_warn(&sdev->base, "init kick: data cache invalidate not done\n");
 
 	if (pvrsgx_edm_init && pvrsgx_core_single_context(sdev->family)) {
 		/*

@@ -101,7 +101,12 @@ static int ccb_write(struct pvrsgx_device *sdev, enum pvrsgx_kcmd type, u32 cach
 	*(u32 *)sdev->fw.cpu[PVRSGX_FW_KICKER] = kick;
 	/* The command and the kicker count reach memory before the kick. */
 	wmb();
-	pvrsgx_fw_kick(sdev);
+	/*
+	 * The command is in the ring and is taken on a later kick if not this
+	 * one; the job's timeout covers it. The timeout is counted (debugfs).
+	 */
+	if (pvrsgx_fw_kick(sdev))
+		drm_warn_ratelimited(&sdev->base, "kick: data cache invalidate not done\n");
 	return 0;
 }
 
