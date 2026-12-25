@@ -4,5 +4,5 @@
 # caught. Its working registers are pa<n> (TEMP_BANK); the image will change on purpose during
 # bring-up: regenerate with
 #   python3 ukernel/golden/check.py sgx535 --write
-sha256 da11f4acb5fff7f69f0a3af87ca84f9c91f683140274f65b779120b39d1b9f4c
-bytes  17008
+sha256 aa8aa8f8268e72cdd831becbdb995e214d4440fb3698bfad3993297c2233d54e
+bytes  17024
