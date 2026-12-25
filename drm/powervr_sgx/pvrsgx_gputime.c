@@ -35,7 +35,7 @@
 static unsigned int pvrsgx_job_timing = PVRSGX_GPUTIME_LEVEL_OFF;
 module_param_named(job_timing, pvrsgx_job_timing, uint, 0644);
 MODULE_PARM_DESC(job_timing,
-		 "Record each job's phases for debugfs pvrsgx_job_times: 1 ktime and bank 0's SGX_CR_TIMER, 2 also the cores' banks and the perf counters (default 0: off)");
+		 "SGX544: record each job's phases for debugfs pvrsgx_job_times: 1 ktime and bank 0's SGX_CR_TIMER, 2 also the cores' banks and the perf counters (default 0: off)");
 
 static u32 gputime_level(void)
 {
