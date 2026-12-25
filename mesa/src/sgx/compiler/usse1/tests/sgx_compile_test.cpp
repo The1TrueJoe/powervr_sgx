@@ -4201,7 +4201,8 @@ TEST_F(sgx_compile_test, geometry_pass)
    sgx_shader_free(&out);
    compiled = false;
 
-   nir_shader *copy = sgx_nir_gs_copy(gb.shader, &info);
+   const struct sgx_gs_copy_opts all = {-1};
+   nir_shader *copy = sgx_nir_gs_copy(gb.shader, &info, &all);
    ralloc_free(b.shader);
    b.shader = copy;
    ASSERT_TRUE(compile()) << out.log;
