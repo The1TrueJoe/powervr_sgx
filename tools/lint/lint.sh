@@ -222,8 +222,10 @@ run_mesa() {
 		;;
 	esac
 	mv "$out.cf" "$out"
-	filter \
-		"git clang-format $MB -- mesa/src"
+	# a warning: the driver has never been clang-formatted as a whole, and a
+	# contributor isn't held to more than the code around theirs
+	$PY -I "$here/difffilter.py" --check "$check" --base "$BASE" $all --warn \
+		--fix "git clang-format $MB -- mesa/src" ${tool_failed:+--tool-failed} < "$out"
 }
 
 # A GitHub annotation in CI, a plain line otherwise.
@@ -231,7 +233,9 @@ say() {
 	if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::$1::$2"; else echo "$1: $2"; fi
 }
 
-# Commits on this branch: subject length, no fixup/WIP, no forbidden names.
+# Commits on this branch. A long subject or a fixup/WIP commit is a warning:
+# history is never rewritten, so an error there could never clear. A
+# forbidden name in a message is an error (a maintainer supersedes the PR).
 run_commits() {
 	rc=0
 	for c in $(git rev-list --no-merges "$MB..HEAD"); do
@@ -240,12 +244,10 @@ run_commits() {
 		n=${#s}
 		case $s in
 		fixup!*|squash!*|amend!*|WIP*|wip*|'[WIP]'*|'Draft:'*)
-			say error "commit $h \"$s\": a fixup or WIP commit; fold it into the commit it fixes (git rebase -i --autosquash)"
-			rc=1 ;;
+			say warning "commit $h \"$s\": a fixup or WIP commit; next time fold it into the commit it fixes" ;;
 		esac
 		if [ "$n" -gt 100 ]; then
-			say error "commit $h: the subject is $n characters; keep it to 100 (75 for a kernel patch)"
-			rc=1
+			say warning "commit $h: the subject is $n characters; keep it to 100 (75 for a kernel patch)"
 		elif [ "$n" -gt 75 ] && git diff-tree --no-commit-id --name-only -r "$c" | grep -q '^drm/'; then
 			say warning "commit $h: the subject is $n characters; a kernel patch keeps it to 75"
 		fi
