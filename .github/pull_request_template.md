@@ -24,7 +24,8 @@
 
 Board gates are automatic: `required-gates` labels the pull request `gate: <core>` when
 the change can affect that core, and the board lab runs it and posts the result
-(CONTRIBUTING.md, "Board gates").
+(CONTRIBUTING.md, "Board gates"). On a pull request from a fork, the lab waits until a
+maintainer applies `lab: approve` to run board tests on it.
 
 ## Checklist
 
