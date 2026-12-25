@@ -76,7 +76,7 @@ void pvrsgx_power_init(struct pvrsgx_device *sdev)
 		 * does an MP core running a microkernel (the SGX544, stage 5).
 		 */
 		if (pvrsgx_core_single_context(sdev->family) ||
-		    sdev->family->core == PVRSGX_CORE_SGX544) {
+		    (sdev->family->core == PVRSGX_CORE_SGX544 && !sdev->hw_only)) {
 			pm_runtime_get_noresume(dev);
 			sdev->pm_pinned = true;
 		}
@@ -118,7 +118,10 @@ static int pvrsgx_runtime_suspend(struct device *dev)
 		return -EBUSY;
 	/* Lost too: after a failed start the clocks are still on (fw_stop's second branch). */
 	mutex_lock(&sdev->reset_lock);
-	pvrsgx_fw_stop(sdev);
+	if (sdev->hw_only)
+		pvrsgx_hw_stop(sdev);
+	else
+		pvrsgx_fw_stop(sdev);
 	mutex_unlock(&sdev->reset_lock);
 	/* A device tree SoC's own GPU clocks and reset, if it has them; the domain follows. */
 	pvrsgx_of_power_off(sdev);
@@ -144,7 +147,11 @@ static int pvrsgx_runtime_resume(struct device *dev)
 		return err;
 	/* A failed start loses the device: run_job then fails every job with -EIO. */
 	mutex_lock(&sdev->reset_lock);
-	if (!sdev->lost && pvrsgx_fw_restart(sdev)) {
+	if (sdev->hw_only) {
+		/* The whole power-up order again: nothing survives a power-off. */
+		if (!sdev->lost)
+			pvrsgx_hw_start(sdev);
+	} else if (!sdev->lost && pvrsgx_fw_restart(sdev)) {
 		drm_err(&sdev->base, "microkernel did not start on resume: device lost\n");
 		pvrsgx_fw_stop(sdev);
 		sdev->lost = true;
@@ -177,12 +184,14 @@ static int pvrsgx_suspend(struct device *dev)
 		return -EBUSY;
 	}
 
-	err = pvrsgx_job_quiesce(sdev);
-
-	if (err)
-		return err;
+	/* A bring-up core runs no jobs. */
+	if (!sdev->hw_only) {
+		err = pvrsgx_job_quiesce(sdev);
+		if (err)
+			return err;
+	}
 	err = pm_runtime_force_suspend(dev);
-	if (err)
+	if (err && !sdev->hw_only)
 		pvrsgx_job_unquiesce(sdev);
 	return err;
 }
@@ -197,7 +206,8 @@ static int pvrsgx_resume(struct device *dev)
 	spin_lock_irqsave(&sdev->fence_lock, flags);
 	sdev->renders_at_power_up = sdev->renders_done;
 	spin_unlock_irqrestore(&sdev->fence_lock, flags);
-	pvrsgx_job_unquiesce(sdev);
+	if (!sdev->hw_only)
+		pvrsgx_job_unquiesce(sdev);
 	return err;
 }
 

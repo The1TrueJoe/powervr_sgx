@@ -230,7 +230,19 @@ struct sgx_resource {
     * one pass where the F32 planes take a pass a channel.  Framebuffers,
     * views and blits use it in its place; maps carry texels across. */
    struct pipe_resource *rt8;
+   /* A multisample texture (ARB_texture_multisample): its 4 samples a texel
+    * are this 2D texture (array) twice as wide and high, sample s of texel
+    * (x, y) at (2x + (s & 1), 2y + (s >> 1)), linear (SGX_RESOURCE_LINEAR).
+    * A render into it is supersampled, every sample shaded (sgx_ss: no
+    * unresolved 4x store is known, issue #696), views read it
+    * (sgx_program.c lower_tex_ms) and a resolve filters it (sgx_state.c
+    * ms_blit).  The resource itself has no memory. */
+   struct pipe_resource *ms;
 };
+
+/* a texture kept linear at any size (a multisample texture's samples,
+ * sgx_resource.ms) */
+#define SGX_RESOURCE_LINEAR PIPE_RESOURCE_FLAG_DRV_PRIV
 
 static inline struct sgx_resource *
 sgx_resource(struct pipe_resource *p)
@@ -327,6 +339,9 @@ bool sgx_depth_taps_on(void);
 #define SGX_DEPTH_PCF_VAL_DEFAULT SGX_DEPTH_PCF_VAL_SHARED /* SGX_DEPTH_PCF unset */
 unsigned sgx_depth_taps_mode(void); /* SGX_DEPTH_PCF_VAL_*; any other value is TAPS */
 
+/* before the CPU reads res's texels in place: what renders wrote, there */
+void sgx_resource_cpu_current(struct sgx_context *ctx, struct sgx_resource *res);
+
 /* brings res->cube0 up to date with a level (sgx_tex_words samples it) */
 bool sgx_resource_cube0(struct sgx_context *ctx, struct sgx_resource *res,
                         unsigned level);
@@ -334,6 +349,15 @@ bool sgx_resource_srgb16(struct sgx_context *ctx, struct sgx_resource *res);
 
 void sgx_resource_tail(struct sgx_context *ctx, struct sgx_resource *res,
                        unsigned first, unsigned last, bool mips);
+
+/* a multisample texture's format (sgx_resource.ms): a color format of a
+ * word or less a texel that renders in one pass and that the TPU samples as
+ * it is stored, not integer (no 4x integer targets) */
+bool sgx_ms_texture_format(enum pipe_format format);
+/* t is a multisample texture (ARB_texture_multisample): 4 samples, made by
+ * st as a texture (TEXTURING_MORE_LIKELY: renderbuffers aren't), in a
+ * format above.  Its samples live in sgx_resource.ms */
+bool sgx_ms_texture(const struct pipe_resource *t);
 
 /* the 8-bit format a 16-bit unorm one renders as (sgx_resource.rt8), or
  * PIPE_FORMAT_NONE */

@@ -1,0 +1,87 @@
+# The lint fixes a tool can make for a pull request, as a patch to review and
+# commit (tools/lint/fix.sh): spelling, trailing spaces and final newlines,
+# Python (ruff) and Mesa C (git clang-format), on the lines the pull request
+# adds. Em dashes, Markdown, kernel style and forbidden names need a person.
+#
+#   gh workflow run lint-fix.yml -f pr=N
+#   gh run download RUN -n lint-fix-N   # then: git apply lint-fix.patch
+#
+# Safe for pull requests from forks: the pull request's files are checked out
+# as data, the fixers and their settings come from this branch, and none of
+# them runs code from the pull request (so no markdownlint-cli2, which loads
+# .markdownlint-cli2.cjs files). The token reads only.
+name: lint-fix
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: pull request number
+        required: true
+
+permissions: {}
+
+jobs:
+  fix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: The pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+        run: |
+          set -eu
+          case $PR in ''|*[!0-9]*) echo "::error::pr must be a number"; exit 1 ;; esac
+          base=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .base.ref)
+          case $base in ''|*[!0-9A-Za-z._/-]*|-*) echo "::error::odd base branch $base"; exit 1 ;; esac
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: ci
+          persist-credentials: false
+          sparse-checkout: tools/lint
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: pr
+          ref: refs/pull/${{ inputs.pr }}/head
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Tools
+        run: |
+          set -eu
+          pipx install codespell==2.4.3
+          pipx install ruff==0.17.8
+          sudo apt-get update -qq && sudo apt-get install -y -qq clang-format
+      - name: Fix
+        env:
+          BASE: ${{ steps.pr.outputs.base }}
+          PR: ${{ inputs.pr }}
+        run: |
+          set -eu
+          git -C pr fetch -q --no-tags origin "refs/heads/$BASE:refs/remotes/origin/$BASE"
+          LINT_BASE="origin/$BASE" FIX_SKIP=markdown sh ci/tools/lint/fix.sh pr
+          git -C pr -c core.quotePath=false diff > "lint-fix-$PR.patch"
+          {
+            echo "### lint-fix for #$PR"
+            echo
+            if [ -s "lint-fix-$PR.patch" ]; then
+              echo '```'
+              git -C pr diff --stat | tail -40
+              echo '```'
+              echo
+              echo "\`gh run download $GITHUB_RUN_ID -n lint-fix-$PR\`, then \`git apply lint-fix-$PR.patch\`."
+            else
+              echo "Nothing a tool can fix."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lint-fix-${{ inputs.pr }}
+          path: lint-fix-${{ inputs.pr }}.patch
+          if-no-files-found: ignore
+          retention-days: 14
