@@ -795,6 +795,13 @@ static void bringup_start_failed(struct pvrsgx_device *sdev)
 	seq_buf_init(&sb, buf, SZ_4K);
 	pvrsgx_fw_dump(&sb, sdev, PVRSGX_FW_TA3DCTL, "ta3dctl");
 	pvrsgx_fw_dump(&sb, sdev, PVRSGX_FW_HOSTCTL, "hostctl");
+	/* Stores that landed off their mark: the nonzero words below the control block. */
+	seq_buf_printf(&sb, "nonzero below 0x%08x:", sdev->fw.addr[PVRSGX_FW_TA3DCTL]);
+	for (u32 i = 0, *w = fw_words(sdev, PVRSGX_FW_CCB), n = 0; i < 0x3000 / 4 && n < 32; i++)
+		if (READ_ONCE(w[i]))
+			seq_buf_printf(&sb, "%s+%04x=%08x", n++ % 6 ? " " : "\n  ", i * 4,
+				       READ_ONCE(w[i]));
+	seq_buf_puts(&sb, "\n");
 	while ((line = strsep(&p, "\n")))
 		if (*line)
 			drm_info(&sdev->base, "  %s\n", line);
