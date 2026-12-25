@@ -210,7 +210,8 @@ Other cores come along as they reach each tier. [docs/CORES.md](docs/CORES.md) t
   its sun glare is far too bright ([#693](https://github.com/The1TrueJoe/powervr_sgx/issues/693)).
 - On a Cedarview, PPSSPP runs at about 50 FPS and DuckStation draws correctly. Chromium is fully
   GPU-accelerated through ANGLE. Firefox runs WebGL on the GPU but blocklists WebRender, taking the
-  GPU for an old Intel one; setting `gfx.webrender.all` in `about:config` overrides it
+  GPU for an old Intel one. Setting `gfx.webrender.all` in `about:config` overrides that, but
+  scrolling is slower than Firefox's software renderer for now
   ([#635](https://github.com/The1TrueJoe/powervr_sgx/issues/635)). Minecraft 1.17 and newer need
   OpenGL 3.2, which is in progress.
 - The conformance failures still open are in the

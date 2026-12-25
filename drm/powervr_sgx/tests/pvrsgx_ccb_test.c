@@ -118,11 +118,43 @@ static void ccb_test_consumed(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, pvrsgx_ccb_consumed(sdev), 300);
 }
 
+/*
+ * The doorbell: EVENT_KICK on the SGX545; EVENT_KICK2 in core 0's bank on
+ * the SGX544, where EVENT_KICK starts nothing.
+ */
+static void ccb_test_doorbell(struct kunit *test)
+{
+	struct pvrsgx_device *sdev = ccb_test_device(test, 0);
+	static const u32 data[6];
+	const struct pvrsgx_core_family *f544 = pvrsgx_core_family_get(544);
+	u32 *regs;
+	u32 ev;
+
+	KUNIT_ASSERT_EQ(test, pvrsgx_ccb_send(sdev, PVRSGX_KCMD_TA, data, NULL), 0);
+	regs = (u32 __force *)sdev->regs;
+	KUNIT_EXPECT_EQ(test, regs[SGX_CR_EVENT_KICK / 4], SGX_CR_EVENT_KICK_NOW);
+	KUNIT_EXPECT_EQ(test, regs[sdev->cr->event_kick2 / 4], 0);
+
+	KUNIT_ASSERT_NOT_NULL(test, f544);
+	sdev->family = f544;
+	sdev->cr = f544->regs;
+	ev = pvrsgx_event_bank(sdev);
+	KUNIT_ASSERT_LT(test, ev + 0x1000, 0x20000);
+	regs = kunit_kzalloc(test, 0x20000, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, regs);
+	sdev->regs = (void __iomem __force *)regs;
+	KUNIT_ASSERT_EQ(test, pvrsgx_ccb_send(sdev, PVRSGX_KCMD_TA, data, NULL), 0);
+	KUNIT_EXPECT_EQ(test, regs[(ev + 0x0ac0) / 4], sdev->cr->event_kick2_now);
+	KUNIT_EXPECT_EQ(test, regs[(ev + SGX_CR_EVENT_KICK) / 4], 0);
+	KUNIT_EXPECT_EQ(test, regs[SGX_CR_EVENT_KICK / 4], 0);
+}
+
 static struct kunit_case pvrsgx_ccb_test_cases[] = {
 	KUNIT_CASE(ccb_test_inval_together),
 	KUNIT_CASE(ccb_test_inval_split),
 	KUNIT_CASE(ccb_test_inval_alone),
 	KUNIT_CASE(ccb_test_consumed),
+	KUNIT_CASE(ccb_test_doorbell),
 	{}
 };
 
