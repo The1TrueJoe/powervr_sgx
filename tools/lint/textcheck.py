@@ -17,7 +17,7 @@ import re
 import subprocess
 import sys
 
-NAMES_FILE = ".github/lint/forbidden-names.txt"
+NAMES_FILE = ".github/lint/forbidden-names.txt"  # and -tests.txt, its samples
 EM_DASH = "\u2014"
 MD_EXT = (".md", ".markdown")
 CODE_EXT = (".c", ".h", ".cc", ".cpp", ".py", ".sh", ".rs")
@@ -174,11 +174,11 @@ def diffdiag(check):
 def selftest():
     import tempfile
     rx = load_names()
-    for s in ("Control4", "openHC", "EA3", "ea3v2", "ea1-v1", "HC-250", "reMESA", "vitrail",
-              "igdogl32", "REA 0x10012345"):
-        assert rx.search(s), s
-    for s in ("idea1", "0xea1", "area 0x1000", "EA10", "open source", "remesh"):
-        assert not rx.search(s), s
+    with open(".github/lint/forbidden-names-tests.txt", encoding="utf-8") as f:
+        for line in f:
+            kind, _, sample = line.rstrip("\n").partition(" ")
+            if kind in ("hit", "miss"):
+                assert bool(rx.search(sample)) == (kind == "hit"), line
     md = "a \u2014 b\n```\nc \u2014 d\n```\n`e \u2014 f` ok\ng  \nno newline"
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as f:
         f.write(md)

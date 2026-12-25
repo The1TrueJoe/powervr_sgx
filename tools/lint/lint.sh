@@ -62,6 +62,7 @@ filter() {
 xa() { tr '\n' '\0' | xargs -0 -r "$@"; }
 
 run_names() {
+	$PY -I "$here/textcheck.py" selftest >/dev/null || return 1
 	$PY -I "$here/textcheck.py" names | $PY -I "$here/difffilter.py" --check names --all \
 		--fix "describe the hardware generically; .github/lint/forbidden-names.txt lists the names"
 }
