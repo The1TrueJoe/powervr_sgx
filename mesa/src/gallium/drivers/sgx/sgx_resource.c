@@ -193,6 +193,24 @@ make_scanout(struct sgx_screen *screen, struct sgx_resource *res)
    }
 }
 
+bool
+sgx_ms_texture_format(enum pipe_format format)
+{
+   return sgx_tex_format(format) && !util_format_is_depth_or_stencil(format) &&
+          !util_format_is_pure_integer(format) && !sgx_tex_raw32(format) &&
+          !sgx_rt8_format(format) && util_format_get_blocksize(format) <= 4;
+}
+
+bool
+sgx_ms_texture(const struct pipe_resource *t)
+{
+   return t->nr_samples > 1 &&
+          (t->flags & PIPE_RESOURCE_FLAG_TEXTURING_MORE_LIKELY) &&
+          (t->target == PIPE_TEXTURE_2D ||
+           t->target == PIPE_TEXTURE_2D_ARRAY) &&
+          sgx_ms_texture_format(t->format);
+}
+
 static struct pipe_resource *
 sgx_resource_create(struct pipe_screen *pscreen,
                     const struct pipe_resource *templ)
@@ -208,6 +226,21 @@ sgx_resource_create(struct pipe_screen *pscreen,
    pipe_reference_init(&prsc->reference, 1);
    prsc->screen = pscreen;
 
+   /* a multisample texture: its samples are a texture of their own */
+   if (sgx_ms_texture(templ)) {
+      struct pipe_resource t = *templ;
+
+      t.width0 = 2 * templ->width0;
+      t.height0 = 2 * templ->height0;
+      t.last_level = 0;
+      t.nr_samples = t.nr_storage_samples = 0;
+      t.bind |= PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW;
+      t.flags |= SGX_RESOURCE_LINEAR;
+      res->ms = sgx_resource_create(pscreen, &t);
+      if (!res->ms)
+         goto fail;
+      return prsc;
+   }
    if (templ->target == PIPE_BUFFER) {
       static uint32_t next_uid;
 
@@ -865,6 +898,7 @@ resource_free(struct sgx_screen *screen, struct sgx_resource *res)
       renderonly_scanout_destroy(res->scanout, screen->ro);
    pipe_resource_reference(&res->vol_rt, NULL);
    pipe_resource_reference(&res->rt8, NULL);
+   pipe_resource_reference(&res->ms, NULL);
    cpu_copy_free(res->data);
    FREE(res);
 }
@@ -992,6 +1026,10 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
       res->targeted = true;
       return sgx_resource_target(screen, sgx_resource(res->vol_rt), 0, 0, t);
    }
+   /* a multisample texture: its samples' texture, rendered at one sample a
+    * pixel (sgx_ss) */
+   if (res->ms)
+      return sgx_resource_target(screen, sgx_resource(res->ms), 0, layer, t);
    /* an sRGB texture renders as its linear format: the PBE stores the word
     * as it is, the program having encoded it (lower_srgb_output) */
    switch (util_format_linear(res->base.format)) {
