@@ -379,7 +379,7 @@ sgx_resource_create(struct pipe_screen *pscreen,
       res->tail_from = templ->last_level;
       if (((sgx_drv_debug2 & SGX_DEBUG2_NO_LAZY_ROWS) || !sgx_tex544_shadowed(prsc)) &&
           !tex_bo_make(screen, res)) {
-         align_free(res->data);
+         cpu_copy_free(res->data);
          goto fail;
       }
       sgx_tex_update_fprint(res);
