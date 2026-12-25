@@ -20,6 +20,7 @@
 #include <linux/iopoll.h>
 #include <linux/ktime.h>
 #include <linux/log2.h>
+#include <linux/math64.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/pci.h>
@@ -829,7 +830,7 @@ int pvrsgx_fw_kick(struct pvrsgx_device *sdev)
 	typeof(sdev->kick_inval) *k = &sdev->kick_inval;
 	u64 t0, ns;
 	int err = 0;
-	u32 s;
+	u32 s, us;
 
 	if (sdev->family->quirks & PVRSGX_QUIRK_KICKER_DC_INVAL) {
 		t0 = ktime_get_ns();
@@ -845,8 +846,8 @@ int pvrsgx_fw_kick(struct pvrsgx_device *sdev)
 			k->max_ns = max(k->max_ns, ns);
 			k->sum_ns += ns;
 			k->n++;
-			k->hist[min_t(u64, ns < NSEC_PER_USEC ? 0 :
-				      ilog2(ns / NSEC_PER_USEC) + 1, ARRAY_SIZE(k->hist) - 1)]++;
+			us = div_u64(ns, NSEC_PER_USEC);
+			k->hist[min_t(u32, us ? ilog2(us) + 1 : 0, ARRAY_SIZE(k->hist) - 1)]++;
 		}
 	}
 	sgx_wr(sdev, SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);

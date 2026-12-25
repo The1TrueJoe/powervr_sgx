@@ -124,6 +124,16 @@ jobs:
           make -C linux-$LINUX_VERSION ARCH=x86_64 M=$PWD/drm/powervr_sgx W=1 modules 2>&1 | tee oot.log
           if grep -E 'warning:|error:' oot.log; then exit 1; fi
 
+      - name: The SGX535 bring-up code, compiled
+        run: |
+          set -eux
+          # The CI kernel leaves the SGX535 option off; build its code too.
+          touch drm/powervr_sgx/*.c
+          make -C linux-$LINUX_VERSION ARCH=x86_64 M=$PWD/drm/powervr_sgx W=1 \
+            KCFLAGS="-DCONFIG_DRM_POWERVR_SGX_SGX535=1 -Werror=implicit-function-declaration" \
+            modules 2>&1 | tee sgx535.log
+          if grep -E 'warning:|error:' sgx535.log; then exit 1; fi
+
       - name: The driver through sparse and checkpatch --strict
         run: |
           set -eux
