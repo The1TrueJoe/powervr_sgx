@@ -1,0 +1,440 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright © 2026 Andrew Haines */
+
+/* libsgxemu's internals: the profile, the register banks, the EDM and its tasks. */
+#ifndef SGXEMU_INT_H
+#define SGXEMU_INT_H
+
+#include <stdarg.h>
+
+#include "../include/sgxemu.h"
+#include "sgxemu_hw.h"
+
+enum sgxemu_family {
+	SGXEMU_FAMILY_SGX544,
+	SGXEMU_FAMILY_SGX545,
+	SGXEMU_FAMILY_SGX530,
+};
+
+enum sgxemu_isa {
+	SGXEMU_ISA_USSE2,	/* SGX543/544/554: mesa/src/sgx/isa/sgx2.xml */
+	SGXEMU_ISA_USSE1,	/* SGX530/535/540/545: sgx.xml; not executed yet */
+};
+
+enum sgxemu_wrapper {
+	SGXEMU_WRAPPER_NONE,
+	SGXEMU_WRAPPER_TI_OCP,	/* OCP_DEBUG_CONFIG b31 lets the interrupt through */
+};
+
+enum sgxemu_bus {
+	SGXEMU_BUS_MMIO,	/* a device-tree SoC: ARM virt in QEMU */
+	SGXEMU_BUS_PCI,		/* the SGX545 of the CE5300 and Cedarview: x86, a PCI BAR */
+};
+
+/* One device, as far as our docs know it. A field marked guess in profile.c is one. */
+struct sgxemu;
+
+/*
+ * What one core of the family does beyond the registers every core shares: its kicks and
+ * the work they start (sgx544.c for the SGX544). NULL in a profile whose core has none
+ * modeled yet; it then has its registers and the EDM only.
+ */
+struct sgxemu_core_ops {
+	/* a register write the core acts on: true if it took the write */
+	bool (*write)(struct sgxemu *e, unsigned int core, uint32_t off, uint32_t v);
+	bool (*pending)(const struct sgxemu *e);	/* kicked work waits */
+	void (*run)(struct sgxemu *e);			/* run some of it */
+	void (*destroy)(struct sgxemu *e);		/* free what it holds */
+};
+extern const struct sgxemu_core_ops sgxemu_sgx544_ops;
+
+struct sgxemu_profile {
+	const char *name;
+	const char *desc;
+	enum sgxemu_family family;
+	enum sgxemu_isa isa;
+	enum sgxemu_bus bus;
+	enum sgxemu_wrapper wrapper;
+	unsigned int cores;
+	bool master;			/* a master bank at 0x4000 and core banks above it */
+	uint32_t core_id_off, core_rev_off;
+	uint32_t core_id, core_rev;	/* what bank 0 and each core read */
+	uint32_t master_core_id, master_core_rev;
+	uint32_t clock_hz;
+	uint32_t window_bytes;
+	uint64_t soc_base;		/* the SoC's own address for the window, 0 if not in our docs */
+	unsigned int soc_irq;		/* the SoC's interrupt (GIC SPI number), 0 if not in our docs */
+	unsigned int num_dir_lists;
+	bool pds_2dword_interleave;
+	bool clocks_off_at_power_on;	/* bank 0 and the cores hang the bus until the master's clock writes */
+	const char *dt_compatible;	/* the emulated device's, for the guest */
+	uint16_t pci_vendor, pci_device;
+	const struct sgxemu_core_ops *ops;	/* the core's own work, or NULL */
+};
+
+/* A core's registers, or the master's, as plain words with the model's side effects on top. */
+struct sgxemu_bank {
+	uint32_t w[SGX_BANK_WORDS];
+};
+
+struct sgxemu_pixel;
+struct sgxemu_ta_task;
+struct sgxemu_ta;
+struct sgxemu_ta_scene;
+struct sgxemu_tile;
+
+/* output registers a task has: a TA state task's block runs to o17 */
+#define SGXEMU_USSE_OUTPUTS		32
+#define SGXEMU_USSE_IREGS		4
+#define SGXEMU_USSE_IREG_LANES		4
+
+/*
+ * A 2 x 2 quad of pixel tasks run a step at a time together, so that a sample's derivatives
+ * can take the neighbors' coordinates. Index bit 0 is x, bit 1 is y. A task records the
+ * coordinate of each sample it has run, so a neighbor that runs the same sample later in
+ * the step still sees the value from before the sample wrote its destination.
+ */
+#define SGXEMU_QUAD_TASKS		4
+#define SGXEMU_QUAD_STATE_WORDS		4	/* a sample's state words (pixel.h SGXEMU_PDS_DOUTT_WORDS) */
+#define SGXEMU_QUAD_X_FLAG		1u
+#define SGXEMU_QUAD_Y_FLAG		2u
+#define SGXEMU_QUAD_COORD_COMPS		3
+struct sgxemu_quad {
+	struct sgxemu_task *t[SGXEMU_QUAD_TASKS];	/* NULL: no task at that place */
+	bool has[SGXEMU_QUAD_TASKS];
+	bool covered[SGXEMU_QUAD_TASKS];		/* false: a helper */
+	/* each task's last sample's state words (smp_state), and where that sample ran */
+	bool has_state[SGXEMU_QUAD_TASKS];
+	uint32_t state_pc[SGXEMU_QUAD_TASKS];
+	uint32_t state[SGXEMU_QUAD_TASKS][SGXEMU_QUAD_STATE_WORDS];
+	uint32_t smp_pc[SGXEMU_QUAD_TASKS];		/* where the recorded sample ran */
+	float coord[SGXEMU_QUAD_TASKS][SGXEMU_QUAD_COORD_COMPS];
+};
+
+/*
+ * What a task ran, counted as it runs for the time estimate (SGXEMU_TIME, sgx544_time.c):
+ * every word it issued, a predicate's false ones too, and of those the words
+ * sgxemu_usse2_time_flags() marks. The interpreter and the code cache count alike
+ * (sgxemu_time_word()), so SGXEMU_JIT_CHECK compares the counts too.
+ */
+struct sgxemu_task_time {
+	uint32_t words;
+	uint32_t four_lane;		/* class 0x01 words over four lanes of an internal register */
+	uint32_t samples;		/* smp: a read the program makes (a dependent read) */
+	uint32_t scalar;		/* fscalar: frcp, frsq, flog2, fexp2 */
+};
+
+/* sgxemu_usse2_time_flags(): what the time estimate counts a word as, beside a word */
+#define SGXEMU_TIME_WORD_FOUR_LANE_SHIFT	0
+#define SGXEMU_TIME_WORD_FOUR_LANE_FLAG		BIT(SGXEMU_TIME_WORD_FOUR_LANE_SHIFT)
+#define SGXEMU_TIME_WORD_SAMPLE_SHIFT		1
+#define SGXEMU_TIME_WORD_SAMPLE_FLAG		BIT(SGXEMU_TIME_WORD_SAMPLE_SHIFT)
+#define SGXEMU_TIME_WORD_SCALAR_SHIFT		2
+#define SGXEMU_TIME_WORD_SCALAR_FLAG		BIT(SGXEMU_TIME_WORD_SCALAR_SHIFT)
+
+struct sgxemu_task {
+	uint32_t pc;			/* device address of the next instruction */
+	uint32_t link;			/* br [link]'s return address, for lapc */
+	uint32_t code_base;		/* the USE code base the task started in */
+	uint32_t r[128], pa[128], o[SGXEMU_USSE_OUTPUTS], i[4];
+	/* the internal registers i0-i3, four 32-bit lanes each (usse2_float.c) */
+	uint32_t iv[SGXEMU_USSE_IREGS][SGXEMU_USSE_IREG_LANES];
+	bool p[4];
+	unsigned int mem_ops;		/* memory operations so far */
+	bool limited;			/* ten memory operations at most */
+	bool ran_fa44;			/* fa440700 ran: the EDM may start another event task */
+	bool event;			/* started by an event, not an emit */
+	unsigned int core;
+	/* a 3D task (pixel, end of tile): its pixel and tile; NULL for the EDM's tasks */
+	struct sgxemu_pixel *pix;
+	/* a TA task (a draw's state or vertex task): what its emit.t1 hands on; NULL otherwise */
+	struct sgxemu_ta_task *ta;
+	bool failed;			/* a 3D task stopped on something the model doesn't run */
+	bool killed;			/* a pixel task's atst8 killed its pixel */
+	struct sgxemu_quad *quad;	/* a pixel task run in a quad, or NULL */
+	bool clockwise;			/* its primitive is wound clockwise in memory */
+	unsigned int quad_idx;
+	bool has_phase1;		/* a phas.i named the next phase: */
+	uint32_t phase1;		/* its first instruction's device address */
+	/* the lines of r, pa and the internal registers written since the task was made
+	 * (SGXEMU_TASK_DIRTY_*), and whether any output past the kept ones: sgx544_3d.c
+	 * resets only those for the next pixel */
+	uint32_t dirty;
+	/* what it ran, for the time estimate (sgx544_time.c); last, so a reset clears it */
+	struct sgxemu_task_time time;
+};
+
+/*
+ * A task's dirty lines: r and pa in lines of SGXEMU_TASK_LINE_REGS registers, a bit each,
+ * and one bit for all the internal registers. Every write to r, pa or iv marks its line.
+ */
+#define SGXEMU_TASK_LINE_REGS		16
+#define SGXEMU_TASK_DIRTY_R_SHIFT	0
+#define SGXEMU_TASK_DIRTY_R_MASK	GENMASK(7, 0)
+#define SGXEMU_TASK_DIRTY_PA_SHIFT	8
+#define SGXEMU_TASK_DIRTY_PA_MASK	GENMASK(15, 8)
+#define SGXEMU_TASK_DIRTY_IV_SHIFT	16
+#define SGXEMU_TASK_DIRTY_IV_FLAG	BIT(SGXEMU_TASK_DIRTY_IV_SHIFT)
+/* the outputs past the ones a pixel keeps in its tile (pixel.h SGXEMU_PIXEL_OUTPUTS) */
+#define SGXEMU_TASK_KEPT_OUTPUTS	4
+#define SGXEMU_TASK_DIRTY_OHI_SHIFT	17
+#define SGXEMU_TASK_DIRTY_OHI_FLAG	BIT(SGXEMU_TASK_DIRTY_OHI_SHIFT)
+
+/* one word a task issued, with its sgxemu_usse2_time_flags() */
+static inline void sgxemu_time_word(struct sgxemu_task *t, uint32_t flags)
+{
+	t->time.words++;
+	t->time.four_lane += (flags >> SGXEMU_TIME_WORD_FOUR_LANE_SHIFT) & 1u;
+	t->time.samples += (flags >> SGXEMU_TIME_WORD_SAMPLE_SHIFT) & 1u;
+	t->time.scalar += (flags >> SGXEMU_TIME_WORD_SCALAR_SHIFT) & 1u;
+}
+
+/* the dirty bit of r @idx, of pa @idx (each below 128) */
+static inline uint32_t sgxemu_task_dirty_r(unsigned int idx)
+{
+	return BIT(SGXEMU_TASK_DIRTY_R_SHIFT + idx / SGXEMU_TASK_LINE_REGS);
+}
+
+static inline uint32_t sgxemu_task_dirty_pa(unsigned int idx)
+{
+	return BIT(SGXEMU_TASK_DIRTY_PA_SHIFT + idx / SGXEMU_TASK_LINE_REGS);
+}
+
+static inline uint32_t sgxemu_task_dirty_o(unsigned int idx)
+{
+	return idx >= SGXEMU_TASK_KEPT_OUTPUTS ? SGXEMU_TASK_DIRTY_OHI_FLAG : 0;
+}
+
+#define SGXEMU_TASK_QUEUE		16
+#define SGXEMU_LOG_BYTES		512
+
+struct sgxemu {
+	const struct sgxemu_profile *p;
+	struct sgxemu_host host;
+	uint32_t trace;
+	char err[SGXEMU_LOG_BYTES];
+	struct sgxemu_stats stats;
+
+	bool clocks_on;			/* the master's clock writes have been made */
+	struct sgxemu_bank master;	/* the master's own (bank 0 on a one-core part is core 0) */
+	struct sgxemu_bank core[SGX_MAX_CORES];
+	uint32_t ocp_debug_config;
+	int irq_level;
+	/* each core's secondary attributes: they persist between tasks */
+	uint32_t sa[SGX_MAX_CORES][128];
+
+	/* time */
+	uint64_t now_ns, timer_base_ns;
+	uint64_t event_timer_next_ns[SGX_MAX_CORES];
+
+	/* the EDM: whether it may start an event task, and what is waiting */
+	bool edm_wedged;		/* a task ended without fa440700 */
+	bool edm_running;
+	unsigned int event_pending;	/* event tasks asked for while one ran */
+	uint32_t emit_queue[SGXEMU_TASK_QUEUE];
+	uint32_t emit_ctrl[SGXEMU_TASK_QUEUE];
+	unsigned int emit_n;
+	unsigned int emit_held;		/* of those, the live event task's: they start only if it ends with fa440700 */
+	struct sgxemu_task task;
+	bool task_live;
+	uint32_t tasks_ended_fa44;
+	/* the 3D: the cores whose 0x0428 kick waits, the tile it works on */
+	uint32_t kick_3d;
+	uint32_t kick_ta;
+	struct sgxemu_ta *ta;		/* the TA's state and scene (sgx544_ta.c) */
+	const struct sgxemu_ta_scene *scene_3d;	/* the scene the running 3D render draws */
+	struct sgxemu_tile *tile;
+	/* the PBE's last target (sgxemu_last_store()) */
+	bool stored;
+	uint32_t store_va, store_w, store_h, store_pitch;
+	/* the DCU invalidate (sgxsim.py DcuInvalModel): reads left before its done bit */
+	int dcu_pending;
+	/* the USSE2 code cache and JIT (usse2_jit.c), NULL when SGXEMU_JIT=0 */
+	struct sgxemu_jit *jit;
+	/* the time estimate (sgx544_time.c), NULL unless SGXEMU_TIME is set */
+	struct sgxemu_time *time;
+};
+
+/* core.c */
+void sgxemu_logf(struct sgxemu *e, uint32_t cls, const char *fmt, ...)
+	__attribute__((format(printf, 3, 4)));
+void sgxemu_fail(struct sgxemu *e, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+uint32_t sgxemu_window_read(struct sgxemu *e, uint32_t off, bool from_gpu);
+void sgxemu_window_write(struct sgxemu *e, uint32_t off, uint32_t val, bool from_gpu);
+void sgxemu_raise(struct sgxemu *e, unsigned int core, uint32_t status_reg, uint32_t bits);
+void sgxemu_update_irq(struct sgxemu *e);
+struct sgxemu_bank *sgxemu_bank0(struct sgxemu *e);
+
+/* mmu.c: a device-virtual access through the requestor's directory list */
+enum sgxemu_req {
+	SGXEMU_REQ_EDM,
+	SGXEMU_REQ_TA,
+	SGXEMU_REQ_3D,
+	SGXEMU_REQ_HOST,
+	SGXEMU_REQ_2D,
+};
+int sgxemu_mmu_read(struct sgxemu *e, unsigned int core, enum sgxemu_req req, unsigned int reqbit,
+		    uint32_t va, void *buf, size_t len);
+int sgxemu_mmu_write(struct sgxemu *e, unsigned int core, enum sgxemu_req req, unsigned int reqbit,
+		     uint32_t va, const void *buf, size_t len);
+int sgxemu_mmu_translate(struct sgxemu *e, unsigned int core, enum sgxemu_req req, uint32_t va,
+			 bool write, uint64_t *pa);
+/* the same walk; @tables (if not NULL) gets the directory's and the page table's addresses */
+#define SGXEMU_MMU_LEVELS		2
+int sgxemu_mmu_walk(struct sgxemu *e, unsigned int core, enum sgxemu_req req, uint32_t va,
+		    uint64_t *pa, uint64_t tables[SGXEMU_MMU_LEVELS]);
+
+/* pds.c: run the PDS program at @addr; launches what its DOUTU asks for */
+int sgxemu_pds_run(struct sgxemu *e, unsigned int core, uint32_t addr, bool event, bool limited);
+/* where a program's code starts when nothing says (pds.c's heuristic), or -1 */
+int sgxemu_pds_code_start(const uint32_t *w, unsigned int n);
+
+/* usse2.c */
+void sgxemu_usse_start(struct sgxemu *e, unsigned int core, uint32_t pc, bool event, bool limited,
+		       const uint32_t *pa, unsigned int npa);
+/* run the live task; returns false when it ended or stalled */
+bool sgxemu_usse_step(struct sgxemu *e, uint64_t *budget);
+/* run a 3D task to its end; false if it stopped on an error (t->failed, sgxemu_last_error) */
+bool sgxemu_usse_run(struct sgxemu *e, struct sgxemu_task *t, uint64_t budget);
+/* one instruction of a 3D task: SGXEMU_TASK_STEP_* */
+#define SGXEMU_TASK_STEP_RUNNING	1
+#define SGXEMU_TASK_STEP_ENDED		0
+#define SGXEMU_TASK_STEP_FAILED		(-1)
+int sgxemu_usse_task_step(struct sgxemu *e, struct sgxemu_task *t);
+/*
+ * usse2_float.c: the float, vector, pack and sample classes (sgx2.xml's fma,
+ * falu, fdp, fscalar, sel, the moves, pck, vmov, movi, smp). _exec runs  if it
+ * is one of theirs: SGXEMU_FLOAT_NOT_MINE, _RAN (go on at the next instruction),
+ * _ENDED (it ended the task) or _FAILED (the error is set). _format prints it in
+ * sgx2-disasm's words and returns the length, or -1 if it is not theirs.
+ */
+enum { SGXEMU_FLOAT_FAILED = -1, SGXEMU_FLOAT_NOT_MINE = 0, SGXEMU_FLOAT_RAN = 1,
+       SGXEMU_FLOAT_ENDED = 2 };
+int sgxemu_usse2_float_exec(struct sgxemu *e, struct sgxemu_task *t, uint64_t w);
+/*
+ * _exec in two steps: _decode reads a word's fields once into @f (false: not a float-
+ * class word), and _run runs it from them, as often as the code cache likes. The form is
+ * usse2_float.c's own; this is only its storage.
+ */
+#define SGXEMU_FLOAT_FORM_WORDS		24
+struct sgxemu_float_form {
+	uint64_t opaque[SGXEMU_FLOAT_FORM_WORDS];
+};
+bool sgxemu_usse2_float_decode(uint64_t w, struct sgxemu_float_form *f);
+int sgxemu_usse2_float_run(struct sgxemu *e, struct sgxemu_task *t,
+			   const struct sgxemu_float_form *f);
+int sgxemu_usse2_float_format(uint32_t lo, uint32_t hi, char *buf, size_t len);
+/* what the time estimate counts word @w as beside a word: SGXEMU_TIME_WORD_* (0 for a word
+ * of no float class) */
+uint32_t sgxemu_usse2_time_flags(uint64_t w);
+/*
+ * usse2_lowp.c: the lowp classes (sgx2.xml's sop2, the sop3 family, sopwm,
+ * the dot products and fpma). _exec and _format work as the float ones do.
+ */
+enum { SGXEMU_LOWP_FAILED = -1, SGXEMU_LOWP_NOT_MINE = 0, SGXEMU_LOWP_RAN = 1,
+       SGXEMU_LOWP_ENDED = 2 };
+int sgxemu_usse2_lowp_exec(struct sgxemu *e, struct sgxemu_task *t, uint64_t w);
+int sgxemu_usse2_lowp_format(uint32_t lo, uint32_t hi, char *buf, size_t len);
+/* the registers an emit.t0 hands its unit (the end-of-tile store's r0-r5, sgx544_words.h) */
+#define SGXEMU_EMIT_REGS		6
+/* 3d.c: an emit.t0 of a 3D task; false if the model doesn't run its form */
+bool sgxemu_3d_emit(struct sgxemu *e, struct sgxemu_task *t, unsigned int l, const uint32_t s[SGXEMU_EMIT_REGS]);
+void sgxemu_3d_kick(struct sgxemu *e, unsigned int core);
+/* sgx544_ta.c: a TA task's emit.t1, the state block or a vertex's outputs in o0 up */
+bool sgxemu_ta_emit(struct sgxemu *e, struct sgxemu_task *t);
+bool sgxemu_3d_pending(const struct sgxemu *e);
+/* run the 3D kicks that wait, each to its end */
+void sgxemu_3d_run(struct sgxemu *e);
+bool sgxemu_usse_emit_limited(uint32_t ctrl);
+/* the text of one instruction, as sgx2-disasm prints the forms the model runs */
+int sgxemu_usse2_format(uint32_t lo, uint32_t hi, char *buf, size_t len);
+
+/*
+ * usse2.c, for the JIT (usse2_jit.c): _exec runs one fetched word as the interpreter does
+ * (false: the task ended or stopped). _fetch_exec fetches and runs one (@budget, if not
+ * NULL, is taken one when the fetch worked): SGXEMU_USSE_FETCH_*. _stall stops the task.
+ */
+#define SGXEMU_USSE_FETCH_FAULT		(-1)	/* the fetch faulted: the task has stalled */
+#define SGXEMU_USSE_FETCH_STOPPED	0	/* it ran, and the task ended or stopped */
+#define SGXEMU_USSE_FETCH_RAN		1
+bool sgxemu_usse_exec(struct sgxemu *e, struct sgxemu_task *t, uint64_t w);
+/* the same, decoded once: _predecode fills @dec (_insn_bytes() long) and returns true if the
+ * word is one of usse2.c's own classes; _exec_predecoded runs it */
+size_t sgxemu_usse_insn_bytes(void);
+bool sgxemu_usse_predecode(uint64_t w, void *dec);
+bool sgxemu_usse_exec_predecoded(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, const void *dec);
+int sgxemu_usse_fetch_exec(struct sgxemu *e, struct sgxemu_task *t, uint64_t *budget);
+bool sgxemu_usse_stall(struct sgxemu *e, struct sgxemu_task *t, const char *why);
+/*
+ * usse2.c, for the JIT's own handlers: what its decode reads in a word of the forms below
+ * (false for any other). A change to how usse2.c runs one of them must be made in
+ * usse2_jit.c's handler too; SGXEMU_JIT_CHECK and usse2-jit-test compare the two.
+ */
+enum sgxemu_usse_form_kind {
+	SGXEMU_USSE_FORM_OTHER, SGXEMU_USSE_FORM_LIMM, SGXEMU_USSE_FORM_BITWISE, SGXEMU_USSE_FORM_NOP,
+	SGXEMU_USSE_FORM_WDF, SGXEMU_USSE_FORM_IDF, SGXEMU_USSE_FORM_FA44, SGXEMU_USSE_FORM_PHAS,
+	SGXEMU_USSE_FORM_BR, SGXEMU_USSE_FORM_BA, SGXEMU_USSE_FORM_LAPC,
+};
+enum sgxemu_usse_form_bank {
+	SGXEMU_USSE_BANK_R, SGXEMU_USSE_BANK_O, SGXEMU_USSE_BANK_PA, SGXEMU_USSE_BANK_SA,
+	SGXEMU_USSE_BANK_IMM, SGXEMU_USSE_BANK_OTHER,
+};
+enum sgxemu_usse_form_op {
+	SGXEMU_USSE_BW_AND, SGXEMU_USSE_BW_OR, SGXEMU_USSE_BW_XOR, SGXEMU_USSE_BW_SHL,
+	SGXEMU_USSE_BW_ROL, SGXEMU_USSE_BW_SHR, SGXEMU_USSE_BW_ASR, SGXEMU_USSE_BW_NONE,
+};
+struct sgxemu_usse_opnd {
+	uint8_t bank;			/* SGXEMU_USSE_BANK_* */
+	uint32_t num;			/* the register, or the immediate */
+};
+struct sgxemu_usse_form {
+	uint8_t kind, pred, op;		/* SGXEMU_USSE_FORM_*, pred3's numbering, SGXEMU_USSE_BW_* */
+	struct sgxemu_usse_opnd d, s1, s2;
+	uint32_t imm;			/* limm's value, phas's next phase */
+	int32_t target;			/* br's and ba's */
+	uint8_t rpt, rot;
+	bool inv, link, end;
+};
+bool sgxemu_usse_describe(uint64_t w, struct sgxemu_usse_form *f);
+/*
+ * usse2_lowp.c, for the JIT's own handlers likewise: the fields of a sop2 or sopwm word
+ * (false for any other word), with its operands, selects and ops resolved; anything its
+ * exec() would refuse is _BANK_OTHER, _SEL_BAD, _OP_BAD or unmodeled.
+ */
+enum sgxemu_lowp_form_kind { SGXEMU_LOWP_FORM_SOP2, SGXEMU_LOWP_FORM_SOPWM };
+enum sgxemu_lowp_sel {
+	SGXEMU_LOWP_SEL_ZERO, SGXEMU_LOWP_SEL_ONE, SGXEMU_LOWP_SEL_S1, SGXEMU_LOWP_SEL_S2,
+	SGXEMU_LOWP_SEL_S1A, SGXEMU_LOWP_SEL_S2A, SGXEMU_LOWP_SEL_ASAT, SGXEMU_LOWP_SEL_BAD,
+};
+enum sgxemu_lowp_op {
+	SGXEMU_LOWP_OP_ADD, SGXEMU_LOWP_OP_SUB, SGXEMU_LOWP_OP_MIN, SGXEMU_LOWP_OP_MAX,
+	SGXEMU_LOWP_OP_BAD,
+};
+struct sgxemu_lowp_sel_form {
+	uint8_t sel;			/* SGXEMU_LOWP_SEL_* */
+	bool comp;			/* then 1 - it */
+};
+struct sgxemu_lowp_form {
+	uint8_t kind, pred;		/* SGXEMU_LOWP_FORM_*, pred3's numbering */
+	struct sgxemu_usse_opnd d, s1, s2;
+	struct sgxemu_lowp_sel_form c1, c2, a1, a2;	/* sopwm: c1 and c2 for every lane */
+	uint8_t cop, aop;		/* SGXEMU_LOWP_OP_* */
+	uint8_t mask;			/* sopwm: the lanes written */
+	bool cs1c, as1c;		/* sop2: s1's color, its alpha, complemented first */
+	bool unmodeled;		/* sop2's repeat or aneg */
+	bool end;
+};
+bool sgxemu_usse2_lowp_describe(uint64_t w, struct sgxemu_lowp_form *f);
+/* mmu.c: the reset's bypass bits are left in BIF_CTRL (nothing reaches memory) */
+bool sgxemu_mmu_bypassed(struct sgxemu *e, unsigned int core);
+
+/* edm.c */
+void sgxemu_edm_kick(struct sgxemu *e, unsigned int core);
+void sgxemu_edm_event(struct sgxemu *e, unsigned int core, uint32_t bits, uint32_t master_bits);
+void sgxemu_edm_emit(struct sgxemu *e, uint32_t pds_addr, uint32_t ctrl);
+void sgxemu_edm_task_end(struct sgxemu *e);
+/* start the next waiting task, if any; false if none */
+bool sgxemu_edm_next(struct sgxemu *e);
+uint32_t sgxemu_code_base(struct sgxemu *e, unsigned int core, unsigned int idx);
+
+#endif /* SGXEMU_INT_H */
