@@ -437,7 +437,8 @@ rt8_view(struct pipe_context *pctx, struct pipe_sampler_view *v)
 static void
 rt8_rebind(struct sgx_context *ctx)
 {
-   struct pipe_sampler_view **sets[] = {ctx->views, ctx->vs_views};
+   struct pipe_sampler_view **sets[] = {ctx->views, ctx->vs_views,
+                                        ctx->gs_views};
 
    for (unsigned k = 0; k < ARRAY_SIZE(sets); k++) {
       for (unsigned i = 0; i < PIPE_MAX_SHADER_SAMPLER_VIEWS; i++) {
@@ -651,9 +652,10 @@ sgx_bind_sampler_states(struct pipe_context *pctx, mesa_shader_stage shader,
 {
    struct sgx_context *ctx = sgx_context(pctx);
    struct pipe_sampler_state **s =
-      shader == MESA_SHADER_FRAGMENT ? ctx->samplers
-      : shader == MESA_SHADER_VERTEX ? ctx->vs_samplers
-                                     : NULL;
+      shader == MESA_SHADER_FRAGMENT   ? ctx->samplers
+      : shader == MESA_SHADER_VERTEX   ? ctx->vs_samplers
+      : shader == MESA_SHADER_GEOMETRY ? ctx->gs_samplers
+                                       : NULL;
 
    if (!s)
       return;
@@ -700,7 +702,9 @@ sgx_set_sampler_views(struct pipe_context *pctx, mesa_shader_stage shader,
    struct sgx_context *ctx = sgx_context(pctx);
    struct pipe_sampler_view **v = shader == MESA_SHADER_FRAGMENT ? ctx->views
                                   : shader == MESA_SHADER_VERTEX ? ctx->vs_views
-                                                                 : NULL;
+                                  : shader == MESA_SHADER_GEOMETRY
+                                     ? ctx->gs_views
+                                     : NULL;
 
    if (!v)
       return;
@@ -716,7 +720,9 @@ sgx_set_sampler_views(struct pipe_context *pctx, mesa_shader_stage shader,
             &v[s], rt8_view(pctx, i < nr && views ? views[i] : NULL));
    }
    /* one past the highest bound (what a draw looks through) */
-   unsigned *n = shader == MESA_SHADER_FRAGMENT ? &ctx->n_views : &ctx->n_vs_views;
+   unsigned *n = shader == MESA_SHADER_FRAGMENT ? &ctx->n_views
+                 : shader == MESA_SHADER_VERTEX ? &ctx->n_vs_views
+                                                : &ctx->n_gs_views;
    unsigned top = MIN2(MAX2(*n, start + nr + unbind_num_trailing_slots),
                        PIPE_MAX_SHADER_SAMPLER_VIEWS);
 
