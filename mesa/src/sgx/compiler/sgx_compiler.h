@@ -1277,9 +1277,14 @@ struct sgx_gs_copy_opts {
    /* >= 0: only the primitives whose gl_Layer is the w of uniform vec4
     * layer_k (the key's units) are drawn; -1: all */
    int layer_k;
+   /* the slots loaded by gl_VertexID from the y of uniform vec4 k (the
+    * slots' address), not fetched as attributes: for outputs past the
+    * varying sets, whose spill input a slot DMA can't feed */
+   bool load;
+   unsigned k;
 };
-/* The draw's vertex program: slot vec4 j from generic attribute j to the
- * geometry shader's outputs */
+/* The draw's vertex program: slot vec4 j from generic attribute j (or
+ * loaded, opts->load) to the geometry shader's outputs */
 struct nir_shader *sgx_nir_gs_copy(const struct nir_shader *gs,
                                    const struct sgx_gs_pass_info *info,
                                    const struct sgx_gs_copy_opts *opts);

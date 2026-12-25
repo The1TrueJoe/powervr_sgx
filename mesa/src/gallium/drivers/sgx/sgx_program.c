@@ -9071,6 +9071,7 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    (*slot)->gs_ubase = vs->gs_ubase;
    (*slot)->gs_ubo_base = vs->gs_ubo_base;
    (*slot)->gs_copy = vs->gs_copy;
+   (*slot)->gs_copy_ld = vs->gs_copy_ld;
    tex_key_set(*slot, &k);
    if (!compile_shader(ctx, *slot, vs->nir, fs ? fs->vary : NULL, k.srgb,
                        k.srgb_filter, k.swz, k.not_bgra, vtx_fmt, points,
@@ -9645,11 +9646,19 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
 
    if (!pass)
       return NULL;
-   const struct sgx_gs_copy_opts all = {.layer_k = -1},
-                                 layered = {.layer_k = SGX_K_GS / 4};
+   struct sgx_gs_copy_opts all = {.layer_k = -1},
+                           layered = {.layer_k = SGX_K_GS / 4};
    nir_shader *copy = sgx_nir_gs_copy(gs->nir, &v.info, &all);
    v.pass = gs_program(&ctx->base, pass);
    v.copy = gs_program(&ctx->base, copy);
+   /* outputs past the varying sets: a copy that loads its slots (the spill
+    * input needs gathered vertices, not the slots' DMA) */
+   if (v.pass && v.copy && v.copy->spill_slot) {
+      sgx_delete_shader_state(&ctx->base, v.copy);
+      all.load = layered.load = true;
+      all.k = layered.k = SGX_K_GS / 4;
+      v.copy = gs_program(&ctx->base, sgx_nir_gs_copy(gs->nir, &v.info, &all));
+   }
    /* (a layered draw without its own copy draws every layer's primitives
     * into each layer) */
    if (v.pass && v.copy && (gs->nir->info.outputs_written & VARYING_BIT_LAYER))
@@ -9669,6 +9678,9 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    v.pass->gs_ubase = base * 4;
    v.pass->gs_ubo_base = ubo_base;
    v.copy->gs_copy = true;
+   v.copy->gs_copy_ld = all.load;
+   if (v.copy_layered)
+      v.copy_layered->gs_copy_ld = all.load;
 
    struct sgx_gs_variant *a =
       REALLOC(gs->gs_variants, gs->n_gs_variants * sizeof(*a),
