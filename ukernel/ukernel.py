@@ -720,15 +720,18 @@ def build(a):
             a.i("and pa1, pa1, #0 [skipinv mask=1]")
             a.i("or pa1, pa1, #0x3000 [skipinv mask=1]")
             a.i("or pa1, pa1, #0x3200 [skipinv rot=16 mask=1]")
-            a.i("ld.a.d pa2, pa1, #0 [moe]")             # the control block's word 0, itself
-            a.i("wdf")
-            a.i("imae pa3, pa2, #1, #1 [t2=u32]")
             a.i("mov pa4, pa1 [mask=1]")
+            a.i("imae pa3, pa0, #1, #1 [t2=u32]")
             for n in (8, 16, 24, 31, 35, 63):
                 a.i(f"mov pa{n}, #{n} [mask=1]")
             regs = ["pa0", "pa1", "pa2", "pa3", "pa4", "pa8", "pa16", "pa24", "pa31", "pa35", "pa63"]
             for k, r in enumerate(regs):
                 a.i(f"st.a.d r17, #{0x50 + k}, {r} [moe]")
+            a.i("idf")
+            a.i("wdf")
+            a.i("ld.a.d pa2, pa1, #0 [moe]")             # the control block's word 0, itself
+            a.i("wdf")
+            a.i("st.a.d r17, #0x60, pa2 [moe]")
             a.i("idf")
             a.i("wdf")
         if not MULTI_MEM_CONTEXTS:
