@@ -105,7 +105,7 @@ A check whose tool isn't installed is skipped with a note. CI pins these version
 | :--- | :--- | :--- |
 | `names` | Names of private hardware and ruled-out references, listed in `.github/lint/forbidden-names.txt`, appear nowhere outside `.github/` | Python 3 |
 | `text` | No em dashes in Markdown prose or in code, no trailing whitespace, a newline at the end of every file | Python 3 |
-| `spelling` | Typos and British spellings (colour, behaviour, initialise); `tools/lint/codespell-ignore.txt` lists words to leave alone | `codespell` 2.4.3 |
+| `spelling` | Typos and British spellings (the `-our` and `-ise` forms); `tools/lint/codespell-ignore.txt` lists words to leave alone | `codespell` 2.4.3 |
 | `python` | `ruff check` with `tools/lint/ruff.toml` | `ruff` 0.17.8 |
 | `shell` | `shellcheck -S warning` | `shellcheck` |
 | `yaml` | `yamllint` with `tools/lint/yamllint.yml` | `yamllint` 1.38.0 |

@@ -32,7 +32,7 @@ git rev-parse -q --verify "$BASE^{commit}" >/dev/null || {
 MB=$(git merge-base "$BASE" HEAD)
 
 # Paths no style check reads: code kept as its upstream wrote it, and data.
-EXCLUDE='^(kernel/|video/clovertrail/|mesa/patches/|docs/log/data/|LICENSES/)|\.(patch|diff)$'
+EXCLUDE='^(kernel/|video/clovertrail/|mesa/patches/|docs/log/data/|LICENSES/)|\.(patch|diff)$|^tools/lint/(en-GB_to_en-US|codespell-ignore)\.txt$'
 
 # Files changed since the merge base that still exist, matching an ERE
 # (with LINT_ALL, every tracked file).
