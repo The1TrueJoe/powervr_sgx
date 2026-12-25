@@ -6,7 +6,7 @@ missing-pixel glitch in dEQP-GLES2.**
 ## What was seen
 
 About 160 dEQP-GLES2 shader cases failed now and then with a few pixels of the
-clear colour inside a drawn quad, and passed on a rerun. The cases draw two
+clear color inside a drawn quad, and passed on a rerun. The cases draw two
 triangles over a 128 x 128 viewport at `(vx, vy)` on a 256 x 256 pbuffer, cleared
 to `#204080`. In the logged images the lost pixels were a short run on the
 viewport's top row, and the failures came mostly at odd `vy`.
@@ -38,7 +38,7 @@ missing, on which edge, and their memory-row residues mod 16.
   odd `vpy`. **The 16-row band bias did not reproduce.**
 - The lost pixels are an aligned block **8 wide and 4 tall** at a quad edge: on the
   top edge, 8 top-row pixels with x a multiple of 8; on a side edge, one column of 4
-  rows. They keep the clear colour.
+  rows. They keep the clear color.
 - Failures per 100 by `vpx`: 0 → 0, 1 → 1, 4 → 2, 32 → 65, 37 → 90, 64 → 84,
   100 → 79, 127 → 54, 128 → 7.
 - `quad=1.0` and `1.001` failed 90 and 86 of 100. `1.01` and `1.5` failed 0: the
@@ -52,7 +52,7 @@ missing, on which edge, and their memory-row residues mod 16.
 ## The A/B
 
 Two switches took the glitch to 0 of 100. They did so on two cores and on one,
-over a `vpy=0..31` sweep and on an FBO, with exact colours and no faults:
+over a `vpy=0..31` sweep and on an FBO, with exact colors and no faults:
 
 - `SGX544_CLEAR_END=1`: the clear pixel program ends on its output instruction,
   not on a separate `nop [end]`;
@@ -68,28 +68,28 @@ did not fix it.
 ## Cause
 
 The clear is the 3D background object's pixel task. It runs for every tile before
-the tile's stream objects and writes the clear colour to o0 for every pixel. The
+the tile's stream objects and writes the clear color to o0 for every pixel. The
 draw then writes the pixels it covers. On this core the background and the draw are
 resolved in 8 x 4 blocks. A block that the draw covers fully always ends with the
-draw's colour. A block it covers only partly must merge the background's output for
+draw's color. A block it covers only partly must merge the background's output for
 the uncovered pixels with the draw's output for the covered ones.
 
 Our clear program was the one-phase opener, `limm o0, #argb`, the opener again, and
 `nop [end]`. The output write did not carry the end flag (h18), so the task ended
 one instruction later, on the `nop`. With that form a partly covered block's
 background output is not merged with the draw, and the draw's covered pixels in that
-block keep the clear colour. Ending the task on the output instruction itself,
+block keep the clear color. Ending the task on the output instruction itself,
 `limm r0, #argb [skipinv]` then `or o0, r0, #0 [skipinv end_guess]`, commits the output
 with the task's end. Then the partial block merges: 0 of 100 on the tablet
 (**hardware**, 2026-12-17). What happens inside the ISP's hidden-surface removal is
 **probable**, not observed.
 
 Pass type 1 works for a related reason. A translucent pass starts o0 at the tile's
-colour and the program's blend combines its own colour with it, so the draw's
+color and the program's blend combines its own color with it, so the draw's
 partial blocks avoid the opaque merge. Pass type 0 is cheaper, so the clear's ending
 is the fix.
 
-This is also the stock compiler's form (**oracle**: it packs the colour into pa and
+This is also the stock compiler's form (**oracle**: it packs the color into pa and
 ends the program on the move to o0). The stock driver's clear object also ends on its
 output instruction (**capture**, sgx544-a31.md round 34).
 
@@ -100,9 +100,9 @@ output instruction (**capture**, sgx544-a31.md round 34).
   are gone. `SGX544_DRAW_ISPA` stays, as a debug override.
 - `sgx544_load_program` (the background load) ended with `or o0, pa0, #0
   [skipinv]; nop [end]` and now ends on the `or`.
-- The USSE2 fragment epilogue (`sgx2_compile.c`) used to pack the colour straight to
+- The USSE2 fragment epilogue (`sgx2_compile.c`) used to pack the color straight to
   o0 and then issue `nop [end]`. It now packs into pa0 and ends on `or o0, pa0, #0
-  [skipinv end_guess]`. A program with no colour output keeps `nop [end]`.
+  [skipinv end_guess]`. A program with no color output keeps `nop [end]`.
 
 Checked and left alone: the blend epilogue's final `sop2` already ends the program.
 The SGX545 and SGX530 pixel epilogues and the copy shaders in `tools/tex/sgxtex.c`

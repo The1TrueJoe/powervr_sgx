@@ -182,7 +182,7 @@ MODULE_PARM_DESC(sgx544_ovl_log, "SGX544 overlap: b0 log the overlap counts ever
 /*
  * The SLC holds what USSE tasks store until something writes it back: the
  * flush and invalidate above runs only before a kick, so a job's stores sat in
- * the cache after its fence signalled and the CPU read the old memory (found
+ * the cache after its fence signaled and the CPU read the old memory (found
  * by the register-spilling probes). SLC_CTRL_FLUSH (0x4d2c) b4 writes
  * the whole cache back; written after jobs finish, before their fences signal.
  * No done bit is known for it (the bits read back as written): the read-back
@@ -896,7 +896,7 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 
 		list_del_init(&job->node);
 		job_account(job, now);
-		pvrsgx_gputime_job_signalled(sdev, job, now);
+		pvrsgx_gputime_job_signaled(sdev, job, now);
 		trace_pvrsgx_job_done(job->type, job->hw_fence->seqno);
 		dma_fence_signal_locked(job->hw_fence);
 	}
@@ -1189,7 +1189,7 @@ static struct dma_fence *run_job_split(struct pvrsgx_job *job, struct dma_fence 
 		job_stage_failed(sdev, job);
 		failed = true;
 	} else if (pvrsgx_job_gpu_busy(sdev)) {
-		/* never signalled before its kick: the accounting of a reset starts here */
+		/* never signaled before its kick: the accounting of a reset starts here */
 		job->start_ns = ktime_get_ns();
 		sdev->ovl.pending = job;
 		sdev->ovl.deferred++;
@@ -1219,7 +1219,7 @@ static struct dma_fence *run_job_split(struct pvrsgx_job *job, struct dma_fence 
 /*
  * The turn a held job has (@ovl.turn, its scheduled fence): what the job whose
  * scheduled fence is @own must wait for, or NULL when there is none or it is
- * its own. A turn that was taken, or whose job was killed, has signalled and is
+ * its own. A turn that was taken, or whose job was killed, has signaled and is
  * dropped. By context, as the scheduler ignores a wait on the entity's own jobs.
  */
 static struct dma_fence *ovl_turn_wait(struct pvrsgx_overlap *ovl, const struct dma_fence *own)
@@ -1243,7 +1243,7 @@ static struct dma_fence *ovl_turn_wait(struct pvrsgx_overlap *ovl, const struct 
  * all the credits too, waits until it is scheduled. Without that the running
  * VM's jobs kept passing it, each a new @last_fence to wait for. It can't
  * deadlock: the scheduler calls this only once the job's own dependencies have
- * signalled, so a held job waits for nothing but @last_fence, a job already on
+ * signaled, so a held job waits for nothing but @last_fence, a job already on
  * the GPU, which ends or is reset; the jobs that wait for the turn wait for
  * that one job alone; and a killed job's scheduled fence signals as well.
  */

@@ -275,11 +275,11 @@ void pvrsgx_gputime_jobs_done(struct pvrsgx_device *sdev, struct list_head *fini
 }
 
 /*
- * Its hardware fence signalled (the completion path, after the SLC write-back
+ * Its hardware fence signaled (the completion path, after the SLC write-back
  * and the import flushes): the time goes into the sample the job left, if the
  * ring hasn't wrapped over it since.
  */
-void pvrsgx_gputime_job_signalled(struct pvrsgx_device *sdev, struct pvrsgx_job *job, u64 now_ns)
+void pvrsgx_gputime_job_signaled(struct pvrsgx_device *sdev, struct pvrsgx_job *job, u64 now_ns)
 {
 	struct pvrsgx_gputime_ring *ring = &sdev->gputime;
 	struct pvrsgx_gputime_entry *e;
@@ -364,7 +364,7 @@ int pvrsgx_gputime_job_times_show(struct seq_file *m, void *unused)
 	seq_puts(m, "# kind: what was submitted (render: a TA scene; render3d: no TA kick)\n");
 	seq_puts(m, "# *_ns: ktime at submit, push to the queue, run_job, TA start, TA end (0: no TA), kick, completion\n");
 	seq_puts(m, "# ticks_*: (u32)(end - start) of SGX_CR_TIMER over kick to completion; core banks only at job_timing=2\n");
-	seq_puts(m, "# init_ns: ktime when submit had made the job's objects; signal_ns: when its fence signalled (0: not seen)\n");
+	seq_puts(m, "# init_ns: ktime when submit had made the job's objects; signal_ns: when its fence signaled (0: not seen)\n");
 	seq_puts(m, "# id kind client cores tiles_x tiles_y ta_kicks submit_ns queued_ns run_ns ta_start_ns ta_end_ns kick_ns end_ns ticks_bank0 ticks_core0 ticks_core1 init_ns signal_ns\n");
 	for (i = 0; i < count; i++) {
 		const struct pvrsgx_gputime_entry *e = &snap[i];
