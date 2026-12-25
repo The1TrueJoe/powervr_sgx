@@ -470,15 +470,15 @@ jobs:
               -L $I -Wl,-rpath-link,$I -lEGL -lGLESv2 -lm -lpthread ||
               echo "::warning file=$c::$t did not build for the kit"
           done
-          # the desktop GL and X11 programs, for a trixie root with X, glvnd and our package:
+          # the desktop GL, EGL and X11 programs, for a trixie root with X, glvnd and our package:
           # Debian's cc and libraries, after the zig ones (glibc's headers would come first)
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev libgl-dev libx11-dev
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev libgl-dev libegl-dev libx11-dev
           mkdir -p $K/tests-gl
           for c in mesa/tests/*.c mesa/tests/x11/glxtfp.c; do
             grep -q '#include <\(GL/\|X11/\)' $c || continue
             t=$(basename $c .c)
             cc -O2 -Wall -I build/mesa/mesa-*/include -o $K/tests-gl/$t $c \
-              -Wl,--as-needed -lGL -lX11 -lm -ldl -lpthread ||
+              -Wl,--as-needed -lEGL -lGL -lX11 -lm -ldl -lpthread ||
               echo "::warning file=$c::$t did not build for the kit"
           done
           # dEQP, with this tree's run script and expectations
