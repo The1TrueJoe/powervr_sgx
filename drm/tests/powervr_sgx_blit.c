@@ -59,6 +59,7 @@
  *   -F val     tile (0,0) of the clear's destination starts as val, not 0
  *   -b n       (bring-up) tiles 2^n pixels wide (an SGX535's width is unconfirmed)
  *   -3         (bring-up) the SGX530's words on any core (8-word PDS, 16-wide tiles, its 3D set)
+ *   -f         (bring-up) DOUTU code offsets in bytes (the driver's cap says otherwise)
  *   -N off     (bring-up) a page of `nop [end]` at this offset in the pixel shader heap
  *   -m words|@file   (bring-up) with -N, these code words at the page's start (hex, low word first)
  *   -M w0,w1,w2,w3[,ctl]   the end of tile DMAs these into pa0-pa3 (ctl default 0x80000003)
@@ -237,6 +238,9 @@ static unsigned int tile_w_log2_set;
 
 /* -3 (bring-up): the SGX530's words (sgxtex_core.sgx530) on another core */
 static int as_sgx530;
+
+/* -f (bring-up): DOUTU code offsets in bytes, whatever the driver reports */
+static int doutu_bytes;
 
 /*
  * -N off, -m words|@file (bring-up): a page of code at this offset in the pixel
@@ -783,6 +787,8 @@ static void set_core(const struct drm_powervr_sgx_heap *use)
 	/* An SGX535 (0x0113): 8-word PDS data, as its microkernel's launch measured. */
 	if (gi.core_id >> 16 == 0x0113)
 		c.pds_8word = 1;
+	if (doutu_bytes)
+		c.doutu_offset_bytes = 1;
 	if (as_sgx530) {
 		c.pds_8word = 1;
 		c.tile_w_log2 = 4;
@@ -852,7 +858,7 @@ int main(int argc, char **argv)
 	uint32_t pad = 0;
 
 	static const char *opts =
-		"vn:T23N:m:cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:Gb:Dg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:";
+		"vn:T23fN:m:cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:Gb:Dg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:";
 
 	while ((opt = getopt(argc, argv, opts)) != -1) {
 		switch (opt) {
@@ -893,6 +899,7 @@ int main(int argc, char **argv)
 		case 'Q': pbe_ptr = 1; break;
 		case 'G': pe_tile535 = 1; break;
 		case '3': as_sgx530 = 1; break;
+		case 'f': doutu_bytes = 1; break;
 		case 'N': code_page_off = (uint32_t)strtoul(optarg, NULL, 0) & ~0xfffu; break;
 		case 'm':
 			code_page_words = 0;
