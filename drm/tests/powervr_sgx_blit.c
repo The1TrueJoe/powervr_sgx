@@ -64,6 +64,7 @@
  *   -f         (bring-up) DOUTU code offsets in bytes (the driver's cap says otherwise)
  *   -N off     (bring-up) a page of `nop [end]` at this offset in the pixel shader heap
  *   -m words|@file   (bring-up) with -N, these code words at the page's start (hex, low word first)
+ *   -s words   (bring-up) the emit task's shader (hex words), at 0xe0 of the static code
  *   -M w0,w1,w2,w3[,ctl]   the end of tile DMAs these into pa0-pa3 (ctl default 0x80000003)
  *
  * Cases, 64x64 BGRA8888:
@@ -325,6 +326,8 @@ static struct buf clear_bo;
 /* -P i=v (bring-up): PBE word i (0-3, 4 the sideband) is v in the end-of-tile program */
 /* -X (bring-up): the end-of-tile program as up to 32 hex words, low word first */
 static uint32_t eot_words[32], eot_n;
+/* -s words (bring-up): the emit task's shader, at 0xe0 of the static code; ds0[2] runs it */
+static uint32_t eor_words[8], eor_n;
 /* -t (bring-up): DOUTU word 0 b24-31 of the end-of-tile task (and the clear's), raw */
 /*
  * -Q (bring-up): the end-of-tile program also puts the address of a block
@@ -392,6 +395,8 @@ static void eot_place(void)
 		sgxtex_xctx_pixel_event_dma(ev, X.eot_use, emit, pbe_va);
 	else
 		sgxtex_xctx_pixel_event(ev, X.eot_use, emit);
+	if (eor_n)
+		ev[4] = sgxtex_doutu(usse.va + 0xe0, 4);
 	for (int i = 0; i < ev_poke_n; i++)
 		ev[ev_poke[i][0]] = ev_poke[i][1];
 	if (event_simple) {
@@ -452,6 +457,8 @@ static void programs(void)
 	if (pe_tile535 || core_cfg.sgx530)
 		put(&usse, emit, (const uint32_t[2]){ 0, 0xf8348000 }, 2);
 	put(&usse, nop, sgxtex_nop_shader, 4);
+	if (eor_n)
+		put(&usse, usse.va + 0xe0, eor_words, eor_n);
 	if (obj_words && obj_in_usse) {	/* below 0x200: uploaded with the static programs */
 		obj_use = usse.va + obj_in_usse;
 		put(&usse, obj_use, obj_shader, obj_words);
@@ -894,7 +901,7 @@ int main(int argc, char **argv)
 	uint32_t pad = 0;
 
 	static const char *opts =
-		"vn:T23fN:m:d:l:cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:Gb:Dg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:";
+		"vn:T23fN:m:d:l:s:cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:Gb:Dg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:";
 
 	while ((opt = getopt(argc, argv, opts)) != -1) {
 		switch (opt) {
@@ -1029,6 +1036,11 @@ int main(int argc, char **argv)
 		case 't':
 			temps_set = 1;
 			temps_field = (uint32_t)strtoul(optarg, NULL, 0) & 0xff;
+			break;
+		case 's':
+			eor_n = 0;
+			for (char *t = strtok(optarg, ","); t && eor_n < 8; t = strtok(NULL, ","))
+				eor_words[eor_n++] = (uint32_t)strtoul(t, NULL, 16);
 			break;
 		case 'X': /* -T is taken by the texture heap */
 			eot_n = 0;
