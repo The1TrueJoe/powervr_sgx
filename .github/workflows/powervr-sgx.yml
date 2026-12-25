@@ -197,6 +197,8 @@ jobs:
           musl-gcc -static -O2 -fno-strict-aliasing -Wall -Wno-unused-function -DSGXGEN_DRM -I hdr/include -I hdr/include/drm \
             -I drm/powervr_sgx/include/uapi/drm -I tools/gen \
             -o powervr_sgx_prime drm/tests/powervr_sgx_prime.c tools/gen/sgxgen.c -lm
+          # The SGX544 tile-skip walk on the PC, over the module's captures.
+          musl-gcc -static -O2 -Wall -Wextra -Werror -o powervr_sgx_tskip drm/tests/powervr_sgx_tskip.c
           # The header on its own, as userspace sees it (layouts: docs/uapi/check.sh).
           echo '#include "powervr_sgx_drm.h"' | gcc -x c -fsyntax-only -Wall -Werror \
             -I hdr/include -I hdr/include/drm -I drm/powervr_sgx/include/uapi/drm -

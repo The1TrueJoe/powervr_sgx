@@ -891,6 +891,9 @@ struct sgx_shader {
    enum sgx_fallback fallback;
    /* USSE2: what it does with its cheap values read more than once (sgx_compile_remat) */
    enum sgx_remat remat;
+   /* fragment: at least this many instructions a pixel (sgx_nir.c
+    * px_cost), for the driver's split of a huge draw */
+   uint32_t px_cost;
    char *log;     /* listing / errors (malloc'd) */
 };
 
@@ -1238,6 +1241,12 @@ struct sgx_gs_pass_key {
    /* what the geometry shader's own uniforms move by (past the vertex
     * shader's) */
    uint16_t uniform_base;
+   /* what the geometry shader's texture units move by (past the vertex
+    * shader's) */
+   uint8_t tex_base;
+   /* what the geometry shader's uniform blocks move by (past the vertex
+    * shader's) */
+   uint8_t ubo_base;
    /* a corner's record: a vec4 per vertex input (as the draw fetches it),
     * then the vertex id when vertex_id */
    uint8_t record_vec4s;
@@ -1260,10 +1269,17 @@ struct nir_shader *sgx_nir_gs_pass(const struct nir_shader *vs,
                                    const struct sgx_gs_pass_key *key,
                                    struct sgx_gs_pass_info *info,
                                    const char **why);
+/* the draw's options (sgx_nir_gs_copy) */
+struct sgx_gs_copy_opts {
+   /* >= 0: only the primitives whose gl_Layer is the w of uniform vec4
+    * layer_k (the key's units) are drawn; -1: all */
+   int layer_k;
+};
 /* The draw's vertex program: slot vec4 j from generic attribute j to the
  * geometry shader's outputs */
 struct nir_shader *sgx_nir_gs_copy(const struct nir_shader *gs,
-                                   const struct sgx_gs_pass_info *info);
+                                   const struct sgx_gs_pass_info *info,
+                                   const struct sgx_gs_copy_opts *opts);
 
 #ifdef __cplusplus
 }

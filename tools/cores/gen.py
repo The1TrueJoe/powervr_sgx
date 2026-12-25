@@ -10,6 +10,7 @@ Each table sits between `<!-- cores.json:NAME -->` and `<!-- /cores.json:NAME --
 in its page. Edit cores.json, not the tables.
 """
 
+import argparse
 import json
 import os
 import re
@@ -84,7 +85,9 @@ def render(text, name, body):
 
 
 def main(argv):
-    check = "--check" in argv
+    ap = argparse.ArgumentParser(prog="gen.py", description="Regenerate the cores.json tables in the docs.")
+    ap.add_argument("--check", action="store_true", help="only report stale tables; write nothing")
+    check = ap.parse_args(argv).check
     with open(DATA) as f:
         d = json.load(f)
     stale = []

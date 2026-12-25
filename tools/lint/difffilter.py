@@ -57,6 +57,8 @@ def main():
     ap.add_argument("--base")
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--fix", default="")
+    ap.add_argument("--warn", action="store_true",
+                    help="report as warnings and pass (a check nobody is held to yet)")
     ap.add_argument("--tool-failed", action="store_true",
                     help="the tool exited non-zero: no message at all means it broke")
     a = ap.parse_args()
@@ -85,23 +87,24 @@ def main():
             # a GitHub annotation message keeps %0A breaks; textcheck makes them
             msg = msg.replace("\r", "")
             loc = f"file={esc(path, True)},line={line}" + (f",col={col}" if col else "")
-            print(f"::error {loc},title={esc(a.check, True)}::{msg}")
+            print(f"::{'warning' if a.warn else 'error'} {loc},title={esc(a.check, True)}::{msg}")
         else:
             print(f"{path}:{line}:{col + ':' if col else ''} {(sev + ': ') if sev else ''}{msg}")
     if kept:
-        print(f"{a.check}: {len(kept)} problem(s) on lines this change adds.", file=sys.stderr)
+        what = "warning(s)" if a.warn else "problem(s)"
+        print(f"{a.check}: {len(kept)} {what} on lines this change adds.", file=sys.stderr)
         if a.fix:
             print(f"Fix: {a.fix}", file=sys.stderr)
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a", encoding="utf-8") as f:
-                f.write(f"### {a.check}: {len(kept)} problem(s)\n\n")
+                f.write(f"### {a.check}: {len(kept)} {what}\n\n")
                 if a.fix:
                     f.write(f"Fix: `{a.fix}`\n\n")
                 for path, line, col, sev, msg in kept[:200]:
                     f.write(f"- `{path}:{line}` {msg.split('%0A')[0]}\n")
                 f.write("\n")
-        return 1
+        return 0 if a.warn else 1
     return 0
 
 

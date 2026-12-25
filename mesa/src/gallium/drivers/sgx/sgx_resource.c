@@ -193,6 +193,24 @@ make_scanout(struct sgx_screen *screen, struct sgx_resource *res)
    }
 }
 
+bool
+sgx_ms_texture_format(enum pipe_format format)
+{
+   return sgx_tex_format(format) && !util_format_is_depth_or_stencil(format) &&
+          !util_format_is_pure_integer(format) && !sgx_tex_raw32(format) &&
+          !sgx_rt8_format(format) && util_format_get_blocksize(format) <= 4;
+}
+
+bool
+sgx_ms_texture(const struct pipe_resource *t)
+{
+   return t->nr_samples > 1 &&
+          (t->flags & PIPE_RESOURCE_FLAG_TEXTURING_MORE_LIKELY) &&
+          (t->target == PIPE_TEXTURE_2D ||
+           t->target == PIPE_TEXTURE_2D_ARRAY) &&
+          sgx_ms_texture_format(t->format);
+}
+
 static struct pipe_resource *
 sgx_resource_create(struct pipe_screen *pscreen,
                     const struct pipe_resource *templ)
@@ -208,6 +226,21 @@ sgx_resource_create(struct pipe_screen *pscreen,
    pipe_reference_init(&prsc->reference, 1);
    prsc->screen = pscreen;
 
+   /* a multisample texture: its samples are a texture of their own */
+   if (sgx_ms_texture(templ)) {
+      struct pipe_resource t = *templ;
+
+      t.width0 = 2 * templ->width0;
+      t.height0 = 2 * templ->height0;
+      t.last_level = 0;
+      t.nr_samples = t.nr_storage_samples = 0;
+      t.bind |= PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW;
+      t.flags |= SGX_RESOURCE_LINEAR;
+      res->ms = sgx_resource_create(pscreen, &t);
+      if (!res->ms)
+         goto fail;
+      return prsc;
+   }
    if (templ->target == PIPE_BUFFER) {
       static uint32_t next_uid;
 
@@ -865,6 +898,7 @@ resource_free(struct sgx_screen *screen, struct sgx_resource *res)
       renderonly_scanout_destroy(res->scanout, screen->ro);
    pipe_resource_reference(&res->vol_rt, NULL);
    pipe_resource_reference(&res->rt8, NULL);
+   pipe_resource_reference(&res->ms, NULL);
    cpu_copy_free(res->data);
    FREE(res);
 }
@@ -992,6 +1026,10 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
       res->targeted = true;
       return sgx_resource_target(screen, sgx_resource(res->vol_rt), 0, 0, t);
    }
+   /* a multisample texture: its samples' texture, rendered at one sample a
+    * pixel (sgx_ss) */
+   if (res->ms)
+      return sgx_resource_target(screen, sgx_resource(res->ms), 0, layer, t);
    /* an sRGB texture renders as its linear format: the PBE stores the word
     * as it is, the program having encoded it (lower_srgb_output) */
    switch (util_format_linear(res->base.format)) {
@@ -1407,6 +1445,39 @@ zls_sync_for_map(struct sgx_context *ctx, struct sgx_resource *res)
    res->zls_unsampled = res->texture && !res->zls_sampled;
 }
 
+/* The CPU about to read res's texels where they are (the CPU copy, or a
+ * render target's own rows): what renders wrote into it, there first (as a
+ * map's write brings it up).  The SGX530's vertex textures (sgx_draw530.c) */
+void
+sgx_resource_cpu_current(struct sgx_context *ctx, struct sgx_resource *res)
+{
+   struct pipe_resource *prsc = &res->base;
+
+   if (prsc->target == PIPE_BUFFER)
+      return;
+   if (ctx->vol_target == prsc)
+      sgx_resource_vol_store(ctx);
+   if (res->bo.va && !res->texture) {
+      sgx_flush_resource_writes(ctx, res);
+      if (sgxws_bo_wait(&res->bo, 2000))
+         fprintf(stderr, "sgx: a render into a sampled buffer did not finish\n");
+   }
+   if (res->texture && res->rendered) {
+      sgx_flush_resource_writes(ctx, res);
+      if (sgxws_bo_wait(&res->bo, 2000))
+         fprintf(stderr, "sgx: a render into a sampled texture did not finish\n");
+      res->stale &= ~res->rendered;
+      u_foreach_bit (l, res->rendered)
+         sgx_tex_decode_level(res, l);
+      res->rendered = 0;
+   }
+   /* and the levels a direct write put on the device alone */
+   if (res->texture && res->stale)
+      stale_catch_up(res, res->stale);
+   if (util_format_is_depth_or_stencil(prsc->format))
+      zls_sync_for_map(ctx, res);
+}
+
 static void *
 sgx_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
                  unsigned level, unsigned usage, const struct pipe_box *box,
@@ -1496,6 +1567,13 @@ sgx_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
          ctx->stats.rb_bytes +=
             (uint64_t)util_format_get_stride(prsc->format, box->width) *
             box->height * box->depth;
+         /* all of the level: the CPU copy has it now, so the write map of
+          * the mipmap level made from it doesn't read it again (#699) */
+         if (whole_level(res, level, box) && !box->z &&
+             box->depth == (int)util_num_layers(prsc, level)) {
+            res->rendered &= ~(1u << level);
+            res->stale &= ~(1u << level);
+         }
       }
       if (ctx->stats.on)
          ctx->stats.rb_ns += os_time_get_nano() - t;

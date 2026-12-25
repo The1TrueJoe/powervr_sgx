@@ -1,6 +1,8 @@
 # After a release is published: install it from the live apt repository in a clean
 # Debian 13 container, amd64 with i386 beside it, and i386 alone; and check every SHA256SUMS entry against
 # the release's served files. docs/RELEASING.md.
+# It runs on its own once apt-repo finishes deploying a published release, and
+# posts the result as the "release/apt-smoke" status on the release's commit.
 name: apt-smoke
 
 on:
@@ -9,18 +11,45 @@ on:
       tag:
         description: the published release to check (v0.2.0)
         required: true
+  workflow_run:
+    workflows: [apt-repo]
+    types: [completed]
 
 permissions:
   contents: read
 
 jobs:
+  # the release: the one asked for, or the one whose publishing started the
+  # apt-repo run, once that deployed
+  tag:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'release' &&
+       github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.t.outputs.tag }}
+      sha: ${{ steps.t.outputs.sha }}
+    steps:
+      - id: t
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
+        run: |
+          set -eu
+          case $TAG in v[0-9]*) ;; *) echo "::error::bad tag $TAG"; exit 1 ;; esac
+          case $TAG in *[!0-9A-Za-z.~+-]*) echo "::error::bad tag $TAG"; exit 1 ;; esac
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha)
+          printf 'tag=%s\nsha=%s\n' "$TAG" "$sha" | tee -a "$GITHUB_OUTPUT"
+
   install:
+    needs: tag
     runs-on: ubuntu-24.04
     container: debian:trixie
     steps:
       - name: Install from https://telaak.dev/powervr_sgx
         env:
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ needs.tag.outputs.tag }}
         run: |
           set -eux
           export DEBIAN_FRONTEND=noninteractive
@@ -43,11 +72,12 @@ jobs:
   # A Cedarview whose BIOS turns 64-bit mode off: Debian 13 i386 with no amd64.
   # The job container would need the runner's amd64 node, so docker run.
   install-i386:
+    needs: tag
     runs-on: ubuntu-24.04
     steps:
       - name: Install from https://telaak.dev/powervr_sgx on i386 alone
         env:
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ needs.tag.outputs.tag }}
         run: |
           set -eux
           docker run --rm --platform linux/386 -e TAG debian:trixie sh -euxc '
@@ -67,12 +97,13 @@ jobs:
             test -e /opt/sgx/lib/i386-linux-gnu/dri/gma500_dri.so'
 
   assets:
+    needs: tag
     runs-on: ubuntu-24.04
     steps:
       - name: Every SHA256SUMS entry is a served file that matches
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ needs.tag.outputs.tag }}
         run: |
           set -eux
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D rel
@@ -81,3 +112,27 @@ jobs:
           awk '{print $2}' SHA256SUMS | sort > listed.txt
           ls *.deb | sort > served.txt
           diff listed.txt served.txt
+
+  # one status on the release's commit, so nobody watches this run
+  report:
+    needs: [tag, install, install-i386, assets]
+    if: always() && needs.tag.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      statuses: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.tag.outputs.sha }}
+          TAG: ${{ needs.tag.outputs.tag }}
+          RESULTS: ${{ needs.install.result }} ${{ needs.install-i386.result }} ${{ needs.assets.result }}
+          URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -eu
+          if [ "$RESULTS" = "success success success" ]; then
+            state=success desc="$TAG installs from the apt repository; SHA256SUMS matches"
+          else
+            state=failure desc="install, install-i386, assets: $RESULTS. New versions missing? Run apt-repo on main"
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$state" \
+            -f context=release/apt-smoke -f description="${desc:0:140}" -f target_url="$URL"
