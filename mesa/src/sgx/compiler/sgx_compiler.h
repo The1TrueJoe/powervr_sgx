@@ -1261,9 +1261,11 @@ struct nir_shader *sgx_nir_gs_pass(const struct nir_shader *vs,
                                    struct sgx_gs_pass_info *info,
                                    const char **why);
 /* The draw's vertex program: slot vec4 j from generic attribute j to the
- * geometry shader's outputs */
+ * geometry shader's outputs.  layer_k >= 0: only the primitives whose
+ * gl_Layer is the w of uniform vec4 layer_k (the key's units) are drawn */
 struct nir_shader *sgx_nir_gs_copy(const struct nir_shader *gs,
-                                   const struct sgx_gs_pass_info *info);
+                                   const struct sgx_gs_pass_info *info,
+                                   int layer_k);
 
 #ifdef __cplusplus
 }

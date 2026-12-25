@@ -9268,6 +9268,8 @@ sgx_delete_gs_state(struct pipe_context *pctx, void *hwcso)
    for (unsigned i = 0; i < so->n_gs_variants; i++) {
       sgx_delete_shader_state(pctx, so->gs_variants[i].pass);
       sgx_delete_shader_state(pctx, so->gs_variants[i].copy);
+      if (so->gs_variants[i].copy_layered)
+         sgx_delete_shader_state(pctx, so->gs_variants[i].copy_layered);
    }
    FREE(so->gs_variants);
    ralloc_free(so->nir);
@@ -9360,14 +9362,22 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
 
    if (!pass)
       return NULL;
-   nir_shader *copy = sgx_nir_gs_copy(gs->nir, &v.info);
+   nir_shader *copy = sgx_nir_gs_copy(gs->nir, &v.info, -1);
    v.pass = gs_program(&ctx->base, pass);
    v.copy = gs_program(&ctx->base, copy);
+   /* (a layered draw without its own copy draws every layer's primitives
+    * into each layer) */
+   if (v.pass && v.copy &&
+       (gs->nir->info.outputs_written & VARYING_BIT_LAYER))
+      v.copy_layered = gs_program(
+         &ctx->base, sgx_nir_gs_copy(gs->nir, &v.info, SGX_K_GS / 4));
    if (!v.pass || !v.copy) {
       if (v.pass)
          sgx_delete_shader_state(&ctx->base, v.pass);
       if (v.copy)
          sgx_delete_shader_state(&ctx->base, v.copy);
+      if (v.copy_layered)
+         sgx_delete_shader_state(&ctx->base, v.copy_layered);
       *why = "a geometry pass that didn't compile";
       return NULL;
    }
@@ -9380,6 +9390,8 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    if (!a) {
       sgx_delete_shader_state(&ctx->base, v.pass);
       sgx_delete_shader_state(&ctx->base, v.copy);
+      if (v.copy_layered)
+         sgx_delete_shader_state(&ctx->base, v.copy_layered);
       *why = "memory";
       return NULL;
    }

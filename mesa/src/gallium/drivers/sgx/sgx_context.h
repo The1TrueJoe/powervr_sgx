@@ -154,6 +154,9 @@ static_assert(SGX_K_POLYOFF < SGX_K_RT_SIZE && SGX_K_RT_SIZE + 2 <= SGX_K_SIZE,
 /* a geometry pass's words (sgx_nir_gs_pass): its corner records' address,
  * its slots' address, its first primitive (ctx->gs_words) */
 #define SGX_K_GS           2772
+/* a layered framebuffer's layer the geometry copy draw keeps, a raw integer
+ * (sgx_nir_gs_copy's layer_k: the w of SGX_K_GS's vec4) */
+#define SGX_K_LAYER        (SGX_K_GS + 3)
 
 /* the sample coverage emulation's floats (sgx_program.c lower_coverage): the
  * draw's sample mask, a float a bit of the emulated 2x2 lattice
@@ -193,7 +196,7 @@ static_assert(SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS <= SGX_K_BORDER &&
                  SGX_K_BORDER + 4 * SGX_K_BORDER_UNITS <= SGX_K_BORDER_W &&
                  SGX_K_BORDER_W + 4 * SGX_K_BORDER_UNITS <= SGX_K_LINE &&
                  SGX_K_LINE + 4 <= SGX_K_GS &&
-                 SGX_K_GS + 3 <= SGX_MAX_CONST_K && SGX_K_GS % 4 == 0,
+                 SGX_K_LAYER + 1 <= SGX_MAX_CONST_K && SGX_K_GS % 4 == 0,
               "the border colors and weights after the NPOT levels, then the "
               "line clamp, then the geometry pass's words, under the limit");
 
@@ -622,6 +625,11 @@ struct sgx_context {
     * depth and stencil (a later one tests depth EQUAL, writes neither) */
    unsigned rt_plane, recording_plane;
    bool rt_later_pass;
+   /* a layered framebuffer (gl_Layer from a geometry shader, a layered
+    * clear), a pass a layer: the layer past the surfaces' first, and whether
+    * the pass is one of those */
+   unsigned rt_layer;
+   bool rt_layered;
    /* MRT, a pass a color buffer: the one this pass draws or clears into */
    /* sgx_fs_for's and sgx_vs_for's last answers, good while the counter
     * for what each reads holds: fs_gen (fragment views and samplers, the
