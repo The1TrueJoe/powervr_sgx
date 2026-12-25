@@ -413,29 +413,40 @@ static void poll_work_fn(struct work_struct *work)
 }
 
 /*
- * SGX530: a transfer leaves the USE holding a resource; reset until the
- * missing free is found. Only when idle: no job, and the ISP's (b4) and
- * 2D's (b0) clocks off. The USE's, TSP's and TA's stay on with no job
- * (idle, after a copy, after a TA timeout). The USE reset is bit 4.
+ * SGX530 and SGX535: a transfer leaves the USE holding a resource; reset
+ * until the missing free is found. Only when idle: no job, and the ISP's
+ * (b4) and 2D's (b0) clocks off. The USE's, TSP's and TA's stay on with no
+ * job (idle, after a copy, after a TA timeout). The USE reset is bit 4.
+ * With every clock forced on (bring-up), the BIF's requests drained instead.
  */
-static void sgx530_use_reset(struct pvrsgx_device *sdev)
+static bool use_reset_busy(struct pvrsgx_device *sdev)
 {
 	const struct pvrsgx_core_regs *cr = sdev->cr;
-	const u32 busy = BIT(4) | BIT(0);
+	u32 units = SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_ON);
+
+	if (sdev->family->core == 535 &&
+	    (sgx_rd(sdev, SGX_CR_CLKGATECTL) & cr->clkgatectl_units) == units)
+		return sgx_rd(sdev, cr->bif_mem_req_stat) & cr->bif_mem_req_stat_reads;
+	return sgx_rd(sdev, cr->clkgatestatus) & (BIT(4) | BIT(0));
+}
+
+static void sgx530_use_reset(struct pvrsgx_device *sdev)
+{
 	unsigned long flags;
 	bool idle;
 
-	if (sdev->family->core != 530)
+	if (sdev->family->core != 530 &&
+	    !(IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535) && sdev->family->core == 535))
 		return;
 	spin_lock_irqsave(&sdev->fence_lock, flags);
 	idle = list_empty(&sdev->active);
 	spin_unlock_irqrestore(&sdev->fence_lock, flags);
 	if (!idle)
 		return;
-	for (int i = 0; sgx_rd(sdev, cr->clkgatestatus) & busy; i++) {
+	for (int i = 0; use_reset_busy(sdev); i++) {
 		if (i == 50) {
-			drm_dbg_ratelimited(&sdev->base, "SGX530 USE reset skipped: clocks 0x%08x\n",
-					    sgx_rd(sdev, cr->clkgatestatus));
+			drm_dbg_ratelimited(&sdev->base, "USE reset skipped: clocks 0x%08x\n",
+					    sgx_rd(sdev, sdev->cr->clkgatestatus));
 			return;
 		}
 		usleep_range(20, 40);
