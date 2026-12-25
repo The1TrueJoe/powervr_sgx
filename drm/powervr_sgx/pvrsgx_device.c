@@ -762,7 +762,7 @@ static void bringup_fw_state(struct pvrsgx_device *sdev, const char *when, char 
 
 /*
  * Gate 3 (bringup_gate=4, docs/porting/cores/sgx535.md): the microkernel has
- * started. Its control blocks, then again after an event with no command,
+ * started. Its control blocks, then again after a kick with no command,
  * which only advances its heartbeat. Then it stops, host-side: its own
  * power-off gates the clocks before deinit_script() writes a USE register, and
  * a USE register read while gated hung a CE4100. The probe then fails.
@@ -770,9 +770,13 @@ static void bringup_fw_state(struct pvrsgx_device *sdev, const char *when, char 
 static int bringup_fw(struct pvrsgx_device *sdev)
 {
 	char *buf = kmalloc(SZ_4K, GFP_KERNEL);
+	u32 *kicker = sdev->fw.cpu[PVRSGX_FW_KICKER];
 
 	bringup_fw_state(sdev, "started", buf);
-	/* The kicker count unchanged: no command to take. */
+	/* A kick with no command: the count moves (never to 0), the CCB doesn't. */
+	*kicker = ((*kicker + 1) & 0xff) ?: 1;
+	/* The count reaches memory before the kick. */
+	wmb();
 	sgx_wr(sdev, SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);
 	msleep(20);
 	bringup_fw_state(sdev, "after an event", buf);

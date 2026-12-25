@@ -303,7 +303,8 @@ static const struct pvrsgx_core_family families[] = {
 		.num_dir_lists = 16,
 		.va_bits = 32,
 		.heaps = &sgx545_heaps,
-		.quirks = PVRSGX_QUIRK_BRN_23944,
+		/* A kick with the kicker count 0 isn't taken (hardware, a CE4100). */
+		.quirks = PVRSGX_QUIRK_BRN_23944 | PVRSGX_QUIRK_KICKER_SKIP_ZERO,
 		.event_pds_guessed = true,
 		.tile_w_log2 = 5,
 		.rtds_line = 64,
