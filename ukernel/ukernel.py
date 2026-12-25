@@ -701,6 +701,11 @@ def build(a):
         if DIAG_LIMM is not None:                  # a known limm value, read back by the host
             a.i(f"limm r0, #{DIAG_LIMM[1]}")
             a.i(f"str #{DIAG_LIMM[0] // 4}, r0")
+        if DIAG_ORLOAD is not None:                # the same value without limm: 16-bit halves
+            a.i("and r0, r0, #0")
+            a.i(f"or r0, r0, #{DIAG_ORLOAD[1] & 0xffff}")
+            a.i(f"or r0, r0, #{DIAG_ORLOAD[1] >> 16} [rot=16]")
+            a.i(f"str #{DIAG_ORLOAD[0] // 4}, r0")
         a.i(f"limm r0, #{DIAG_TIMER}")
         a.i(f"str #{CR_EVENT_TIMER // 4}, r0")
         a.patch(17, "ctlblk")
