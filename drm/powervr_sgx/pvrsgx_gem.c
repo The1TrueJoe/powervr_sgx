@@ -26,45 +26,6 @@
 /* The GPU has 32-bit physical addresses and a 4 GiB address space. */
 #define PVRSGX_BO_MAX_SIZE	SZ_1G
 
-/* The scatterlist hands out one page at a time, so one page is cleaned at a time. */
-#define PVRSGX_BO_ZERO_BATCH	1
-
-/*
- * Clear an object's pages before a client gets it.
- *
- * A code object's contents arrive only through UPLOAD_CODE, one range at a
- * time (pvrsgx_validate.c), and it cannot be mmap'd, so a client has no way to
- * write the rest of it: every byte past the ranges it uploaded is whatever the
- * pages held from the object that had them before. A job whose program or task
- * reaches past what the client wrote then reads that (sgx544-a31.md, "Stale
- * state across jobs"). shmem zeroes its pages too; this is the clear the driver
- * owns, next to the allocation that made them.
- *
- * The clear goes through the pages' linear map, which stays cacheable on ARM
- * (pvrsgx_cache.h), so every page's lines are dirty when the clear ends and the
- * GPU, which does not snoop the CPU caches, would read the page's old contents.
- * Each page is written back and invalidated once after the clear, as
- * pvrsgx_kmem_alloc() does for the pages it allocates. Without that the zeros
- * never reach memory, and the lines' write-back lands whenever the page is
- * reclaimed, after the client has written its own code and data through the
- * write-combined mapping, which it then puts the zeros over.
- */
-static int pvrsgx_bo_zero(struct device *dev, struct sg_table *sgt)
-{
-	struct sg_page_iter piter;
-	struct page *page;
-	int err;
-
-	for_each_sg_page(sgt->sgl, &piter, sgt->orig_nents, 0) {
-		page = sg_page_iter_page(&piter);
-		memset(page_address(page), 0, PAGE_SIZE);
-		err = pvrsgx_pages_wc(dev, &page, PVRSGX_BO_ZERO_BATCH);
-		if (err)
-			return err;
-	}
-	return 0;
-}
-
 /*
  * A contiguous object (%DRM_POWERVR_SGX_BO_CONTIGUOUS): its memory from the
  * contiguous memory area through the DMA API, zeroed there, with its caches
@@ -577,8 +538,16 @@ int pvrsgx_ioctl_create_bo(struct drm_device *drm, void *data, struct drm_file *
 	m = shmem->base.filp->f_mapping;
 	mapping_set_gfp_mask(m, (mapping_gfp_mask(m) & ~__GFP_HIGHMEM) | __GFP_DMA32);
 	/*
-	 * Without x86's write-combined linear map the zeroing's lines stay dirty:
-	 * clean them now, before any write through a write-combined mapping.
+	 * Every object reads as zeros to the GPU before a client writes it: a
+	 * code object's bytes past its UPLOAD_CODE ranges are never written
+	 * (sgx544-a31.md, "Stale state across jobs"). shmem fills new pages
+	 * with zeros through the linear map. On x86 the helpers make that map
+	 * write-combined, flushing its lines, when they get the pages.
+	 * Elsewhere it stays cacheable and the zeros sit in dirty lines, which
+	 * would land over the client's writes through its write-combined
+	 * mapping: the sg table's DMA mapping cleans every page to memory
+	 * before the handle exists. The lines left are clean and never read,
+	 * as every CPU mapping of the object is write-combined.
 	 */
 	if (!IS_ENABLED(CONFIG_X86)) {
 		struct sg_table *sgt = drm_gem_shmem_get_pages_sgt(shmem);
@@ -586,12 +555,6 @@ int pvrsgx_ioctl_create_bo(struct drm_device *drm, void *data, struct drm_file *
 		if (IS_ERR(sgt)) {
 			drm_gem_object_put(&shmem->base);
 			return PTR_ERR(sgt);
-		}
-		/* The pages exist now: clear them before any job can read them. */
-		err = pvrsgx_bo_zero(drm->dev, sgt);
-		if (err) {
-			drm_gem_object_put(&shmem->base);
-			return err;
 		}
 	}
 
