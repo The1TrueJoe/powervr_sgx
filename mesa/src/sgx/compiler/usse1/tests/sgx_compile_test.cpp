@@ -4206,6 +4206,13 @@ TEST_F(sgx_compile_test, geometry_pass_samplers)
    }
    nir_end_primitive(&gb, .stream_id = 0);
 
+   /* (st's masks, from its sampler lowering) */
+   BITSET_SET(vb.shader->info.textures_used, 0);
+   BITSET_SET(vb.shader->info.samplers_used, 0);
+   BITSET_SET(gb.shader->info.textures_used, 0);
+   BITSET_SET(gb.shader->info.textures_used_by_txf, 0);
+   BITSET_SET(gb.shader->info.samplers_used, 0);
+
    struct sgx_gs_pass_key key = {};
    struct sgx_gs_pass_info info;
    const char *why = NULL;
@@ -4219,6 +4226,10 @@ TEST_F(sgx_compile_test, geometry_pass_samplers)
       if (glsl_type_is_sampler(glsl_without_array(var->type)))
          bindings |= 1u << var->data.binding;
    EXPECT_EQ(bindings, 3u);
+   /* the driver's variant key and units come from the masks */
+   EXPECT_EQ(pass->info.textures_used[0], 3u);
+   EXPECT_EQ(pass->info.textures_used_by_txf[0], 2u);
+   EXPECT_EQ(pass->info.samplers_used[0], 3u);
 
    nir_variable *vid =
       nir_variable_create(pass, nir_var_shader_in, glsl_ivec4_type(), "vid");
