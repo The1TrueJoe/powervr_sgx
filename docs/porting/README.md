@@ -54,6 +54,7 @@ facts. The stage guides hold the method.
 | [isa.md](isa.md) | Establishing a core's instruction set and getting the compiler to generate code for it |
 | [state.md](state.md) | Decoding command streams and GPU state, and checking them against the hardware |
 | [mesa.md](mesa.md) | The Mesa driver, from the first clear to a desktop, dEQP and performance |
+| [vulkan-sgx544.md](vulkan-sgx544.md) | The Vulkan driver (`sgxv`, `mesa/src/sgx/vulkan`): what the SGX544 can't do for Vulkan and what the driver does instead, what it reports, its per-core paths, GTK 4's needs |
 
 ## The order that works
 

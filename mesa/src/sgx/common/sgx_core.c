@@ -11,10 +11,12 @@
 /* one file per core (docs/MESA-LAYOUT.md), in the order they are looked up */
 #include "cores/sgx545.h"
 #include "cores/sgx530.h"
+#include "cores/sgx544.h"
 
 static const struct sgx_core *const sgx_cores[] = {
    &sgx_core_sgx545,
    &sgx_core_sgx530,
+   &sgx_core_sgx544,
 };
 
 const struct sgx_core *

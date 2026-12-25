@@ -27,6 +27,9 @@
 #           i386 package uses lib/i386-linux-gnu, beside amd64's lib.
 #           $SGX_MESA_MESON_ARGS adds meson setup options (a cross file, werror)
 #           and $SGX_NINJA_ARGS ninja's (-k 0).
+# $SGX_VULKAN_DRIVERS (default none) is -Dvulkan-drivers for the zig builds: "sgx" adds the
+# sgx Vulkan driver (src/sgx/vulkan, libvulkan_sgx.so and its ICD file), which draws on the
+# SGX544 and enumerates no device on the other cores. It is read when a build is first set up.
 # Installs into $SGX_MESA_BUILD/<arch>/install (lib/libEGL.so.1,
 # lib/libGLESv2.so.2, lib/libgallium-<ver>.so, ...), and copies the winsys
 # tests (sgx_frame_test, sgx_hwt) next to it.
@@ -175,7 +178,7 @@ for arch in $ARCHES; do
 		meson setup "$O/build" "$TREE" --cross-file "$O/cross.ini" \
 			--buildtype=release --prefix=/usr --libdir=lib \
 			$platforms \
-			-Dgallium-drivers=sgx -Dvulkan-drivers= \
+			-Dgallium-drivers=sgx -Dvulkan-drivers=${SGX_VULKAN_DRIVERS:-} \
 			$api -Dgles1=enabled -Dgles2=enabled -Degl=enabled \
 			-Dgbm=enabled $llvm -Dxmlconfig=disabled -Dexpat=disabled \
 			-Dzstd=disabled -Dzlib=disabled -Dshader-cache=disabled -Dvalgrind=disabled \

@@ -1,0 +1,45 @@
+vulkan: add the sgx driver for the PowerVR SGX family
+
+-Dvulkan-drivers=sgx builds src/sgx/vulkan, a Vulkan 1.0 driver for the
+SGX cores under the powervr_sgx kernel driver. It is entered after
+src/gallium because it records its frames through the gallium sgx
+driver's winsys (src/gallium/winsys/sgx/drm), so it needs
+-Dgallium-drivers=sgx as well.
+
+diff --git a/meson.build b/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -318,6 +318,7 @@
+ with_asahi_vk = _vulkan_drivers.contains('asahi')
+ with_gfxstream_vk = _vulkan_drivers.contains('gfxstream')
+ with_kosmickrisp_vk = _vulkan_drivers.contains('kosmickrisp')
++with_sgx_vk = _vulkan_drivers.contains('sgx')
+ with_any_vk = _vulkan_drivers.length() != 0
+ 
+ with_llvm = with_llvm \
+diff --git a/meson.options b/meson.options
+--- a/meson.options
++++ b/meson.options
+@@ -208,7 +208,7 @@
+   value : ['auto'],
+   choices : ['auto', 'amd', 'broadcom', 'freedreno', 'intel', 'intel_hasvk',
+              'panfrost', 'swrast', 'virtio', 'imagination',
+-             'microsoft-experimental', 'nouveau', 'asahi', 'gfxstream',
++             'microsoft-experimental', 'nouveau', 'asahi', 'gfxstream', 'sgx',
+              'kosmickrisp', 'all'],
+   description : 'List of vulkan drivers to build. If this is set to auto ' +
+                 'all drivers applicable to the target OS/architecture ' +
+diff --git a/src/meson.build b/src/meson.build
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -133,6 +133,10 @@
+ if with_gallium_or_lvp
+   subdir('gallium')
+ endif
++# (after gallium: the sgx Vulkan driver shares the gallium driver's winsys)
++if with_sgx_vk
++  subdir('sgx/vulkan')
++endif
+ # These require libgallium (shared_glapi_lib)
+ if with_gallium and (with_glx != 'disabled' or with_egl)
+   if with_gles1 and not with_glvnd
