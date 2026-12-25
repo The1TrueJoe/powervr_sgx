@@ -324,6 +324,7 @@ def examine(sysm, data, gpu):
         "problems": [],
         "steps": [],
         "options": [],
+        "optional": [],
         "state": "action",
     }
     facts, problems, steps = r["facts"], r["problems"], r["steps"]
@@ -432,6 +433,18 @@ def examine(sysm, data, gpu):
             problems.append("The %s is experimental: the driver leaves it alone unless you load powervr_sgx with "
                             "%s=%s." % (core["name"], opt["name"], opt["value"]))
 
+    # Optional pieces, such as Cedarview's video decoding: never a problem.
+    for x in fam.get("optional", []):
+        have = pkgs is not None and any(k.split(":")[0] == x["apt"] for k in pkgs)
+        if not have:
+            state = "Not installed: sudo apt install %s" % x["apt"]
+        elif sysm.exists(x["device"]):
+            state = "Installed and on."
+        else:
+            state = "Installed, off: %s." % x["enable"]
+        r["optional"].append({"what": x["what"], "package": x["apt"], "state": state,
+                              "page": "%s/%s/" % (site, x["page"])})
+
     # What to do.
     if not problems and bound and nodes:
         r["state"] = "ok"
@@ -486,6 +499,7 @@ def report_text(reports, out):
             w("  - %s\n" % f)
         if r["state"] == "ok":
             w("\nAll set: the open driver is installed and drives this GPU.\n")
+            report_optional(r, w)
             continue
         if r["problems"]:
             w("\nWhat's missing:\n")
@@ -500,6 +514,12 @@ def report_text(reports, out):
                 w("  %d. %s\n" % (n, s))
         if r["page"]:
             w("\nInstall guide: %s\n" % r["page"])
+        report_optional(r, w)
+
+
+def report_optional(r, w):
+    for o in r.get("optional", []):
+        w("\nOptional: %s\n  %s\n  %s\n" % (o["what"], o["state"], o["page"]))
 
 
 def main(argv=None):

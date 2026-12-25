@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+# Enable with the desktop user's numeric UID:
+#   sudo systemctl enable --now cedar-decoder@$(id -u).path
+# It waits for /dev/cedar-msvdx (gma500_gfx.msvdx=1), so boot never waits on it.
+[Unit]
+Description=Cedarview MSVDX decoder broker for UID %i, once the decoder exists
+Documentation=https://telaak.dev/powervr_sgx/docs/video/
+
+[Path]
+PathExists=/dev/cedar-msvdx
+
+[Install]
+WantedBy=multi-user.target

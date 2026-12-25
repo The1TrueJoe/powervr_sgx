@@ -172,6 +172,26 @@ class Families(unittest.TestCase):
         rc, out = run(self.tmp.name)
         self.assertEqual(rc, 0, out)
         self.assertIn("All set", out)
+        self.assertIn("Optional: Experimental H.264 decoding", out)
+        self.assertIn("sudo apt install powervr-sgx-video", out)
+        self.assertIn("/docs/video/", out)
+
+    def test_cedarview_video(self):
+        rel = "7.3.3-sgx"
+        (self.t.kernel(rel, HELPERS + "CONFIG_DRM_POWERVR_SGX=m\nCONFIG_DRM_POWERVR_SGX_GMA500=y\n",
+                       "kernel/drivers/gpu/drm/powervr_sgx/powervr_sgx.ko.xz", ["auxiliary:gma500_gfx.sgx"])
+         .pci("0000:00:02.0", 0x8086, 0x0be1, "gma500_gfx").loaded("gma500_gfx", "powervr_sgx")
+         .link("/sys/bus/auxiliary/devices/gma500_gfx.sgx.0/driver", "../../../bus/auxiliary/drivers/powervr_sgx")
+         .render().firmware("sgx545.usse")
+         .dpkg("amd64", **{"linux-image-7.3.3-sgx:amd64": "7.3.3-sgx0.4.0", "mesa-sgx:amd64": "26.2.5+sgx0.4.0",
+                           "powervr-sgx-video:amd64": "0.4.0"}))
+        rc, g = report(self.tmp.name)
+        self.assertEqual(rc, 0)
+        self.assertEqual(g[0]["optional"][0]["package"], "powervr-sgx-video")
+        self.assertIn("gma500_gfx.msvdx=1", g[0]["optional"][0]["state"])
+        self.t.file("/dev/cedar-msvdx")
+        rc, g = report(self.tmp.name)
+        self.assertEqual(g[0]["optional"][0]["state"], "Installed and on.")
 
     def test_cedarview_32bit_only(self):
         (self.t.kernel("6.1.0-40-686-pae").pci("0000:00:02.0", 0x8086, 0x0be1, "gma500_gfx")

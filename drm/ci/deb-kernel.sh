@@ -59,6 +59,6 @@ rm -rf "$T"
 
 ( cd "$SRC" && ARCH=$KARCH ./scripts/kconfig/merge_config.sh -m .config "$DRM/ci/deb.fragment" $frag ${EXTRA_FRAGMENTS:-} )
 make -C "$SRC" ARCH=$KARCH olddefconfig
-for want in CONFIG_DRM_GMA500=m CONFIG_DRM_POWERVR_SGX=m CONFIG_DRM_POWERVR_SGX_GMA500=y $need; do
+for want in CONFIG_DRM_GMA500=m CONFIG_DRM_GMA500_MSVDX=y CONFIG_DRM_POWERVR_SGX=m CONFIG_DRM_POWERVR_SGX_GMA500=y $need; do
 	grep -qx "$want" "$SRC/.config" || { echo "deb-kernel: $want missing" >&2; exit 1; }
 done

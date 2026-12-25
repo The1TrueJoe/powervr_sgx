@@ -1,4 +1,5 @@
-# Nightly packages from dev: the kernel, the firmware, Mesa and the DKMS driver at dev's head, as
+# Nightly packages from dev: the kernel, the firmware, Mesa, the DKMS driver and the
+# optional video decoding package at dev's head, as
 # <last release>+git<date>.<time>.<commit>, which sorts above that release and below
 # the next one. apt-repo.yml serves the newest as the trixie-nightly suite.
 #
@@ -105,8 +106,15 @@ jobs:
     with:
       release_version: ${{ needs.version.outputs.version }}
 
+  video:
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    uses: ./.github/workflows/powervr-sgx-video-deb.yml
+    with:
+      release_version: ${{ needs.version.outputs.version }}
+
   publish:
-    needs: [version, kernel, mesa, dkms]
+    needs: [version, kernel, mesa, dkms, video]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -129,6 +137,10 @@ jobs:
         with:
           name: ${{ needs.dkms.outputs.artifact }}
           path: assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.video.outputs.artifact }}
+          path: assets
 
       - name: The nightly's packages
         env:
@@ -138,11 +150,11 @@ jobs:
           sh tools/release/assets.sh assets
           # the kernel image and headers for amd64 and i386, the firmware and
           # sgx545-firmware, Mesa and the metapackage for amd64 and i386, the DKMS
-          # driver, all at this nightly's version
+          # driver, powervr-sgx-video for amd64 and i386, all at this nightly's version
           set -- assets/*.deb
-          [ $# = 11 ]
+          [ $# = 13 ]
           for f in assets/*.deb; do dpkg-deb -f "$f" Version; done | tee versions.txt
-          [ "$(grep -c -- "$VERSION\$" versions.txt)" = 11 ]
+          [ "$(grep -c -- "$VERSION\$" versions.txt)" = 13 ]
           (cd assets && sha256sum -c SHA256SUMS)
 
       - uses: actions/upload-artifact@v4

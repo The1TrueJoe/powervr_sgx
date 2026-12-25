@@ -1,0 +1,171 @@
+; SPDX-License-Identifier: MIT OR Apache-2.0
+; Copyright © 2026 Andrew Haines
+
+        ; ======================================================================
+        ; The render form of the 3D kick (RENDER_3D_FORM, the SGX544): a render
+        ; job's 3D comes as its own kernel CCB command, CMD_RENDER_3D, with a
+        ; transfer's command and context, because the host runs the TA itself
+        ; (docs/UKERNEL.md, "The SGX544"). Two macros, expanded where their code
+        ; goes: render_3d_kick in the kick dispatch beside k_transfer, and
+        ; render_3d_done after the render completion, before xfer_done.
+        ; ======================================================================
+
+; k_render3d: CMD_RENDER_3D. The command and context are a transfer's, and the
+; set-up up to the registers is k_transfer's; the kick is in a render's order:
+; the registers (never 0x063c, 0x0480 or 0x043c, which the host's DPM steps
+; own), the invalidates and 0x043c's handshake, 0x050c, the start.
+        .macro render_3d_kick
+k_render3d:
+        ld.a.d r2, r17, #SC_INFLIGHT [moe]
+        wdf
+        test.and.ne p0, r2, r2                   ; a render in flight -> defer
+        (p0) ba kick_end
+        mov r16, r8 [mask=1]                     ; the transfer context
+        ld.a.d r1, r16, #CTX_CCB [moe]
+        ld.a.d r2, r16, #CTX_CCBCTL [moe]
+        wdf
+        ld.a.d r3, r2, #1 [moe]
+        wdf
+        imae r9, r3, #1, r1 [t2=u32]             ; r9 = the command
+        ld.a.d r4, r16, #CTX_PD [moe]
+        wdf
+        str #CR_BIF_DIR_LIST_BASE1/4, r4         ; DIR_LIST_BASE1 = the context's PD
+        bif_inval BIF_INVAL_PD
+        xfer_a74                                 ; 0xa74's 3D field from command word 101
+        program 9, T3_CMD
+        .for reg, val in T3_CONST                ; the host's DPM steps own these three
+            .if reg != CR_DPM_063C && reg != CR_ISP_ZLSCTL && reg != CR_3D_HANDSHAKE
+                limm r4, #val
+                str #reg/4, r4
+            .endif
+        .endfor
+        st_sa SA_SELF, SC_XFER, 16               ; the context in flight
+        .if XR_RELEASE_BY_HOST
+            limm r5, #DPM_063C_KEEP
+            str #CR_DPM_063C/4, r5               ; no page back while it runs
+            limm r5, #XR_WAIT_END                ; so only the end to come
+        .else
+            limm r5, #XR_WAIT_BOTH
+        .endif
+        st_sa SA_SELF, SC_XFER_RENDER, 5         ; the halves to come
+        limm r5, #0
+        st_sa SA_SELF, SC_XR_FREE_ACKS, 5        ; no b0 yet
+        st_sa SA_SELF, SC_XR_FREE_AFTER_END, 5
+        .if XFER_CACHE_INVAL
+            cache_inval CR_DCU_INVAL, CR_EVENT_STATUS2, DCU_INVALID, CR_EVENT_HOST_CLEAR2
+            cache_inval CR_TCU_INVAL, CR_EVENT_STATUS, TCU_INVAL_DONE, CR_EVENT_HOST_CLEAR
+        .endif
+        ; a render's invalidates and handshake: 0x0a08, 0x0ad4, 0x0ae0, 0x043c = 1,
+        ; 0x0138 & 5, acknowledged in 0x0140
+        limm r5, #1
+        str #CR_USE_INVAL/4, r5
+        str #CR_PDS_INV1/4, r5
+        str #CR_PDS_INV_CSC/4, r5
+        limm r5, #HANDSHAKE_3D_RUN
+        str #CR_3D_HANDSHAKE/4, r5
+        wait CR_INV_DONE, HANDSHAKE_DONE_3D, CR_EVENT_HOST_CLEAR_0x140
+        ; 0x050c = the command's per-frame buffer, or 0x0408 when it names none
+        ld.a.d r5, r9, #XFER_FRAME_3D_WORD [moe]
+        wdf
+        test.and.ne p0, r5, r5
+        (p0) ba k3d_frame
+        ldr r5, #CR_REGION_HEADERS/4
+        wdf
+k3d_frame:
+        str #CR_REGION_ARRAY/4, r5
+        limm r5, #BANK0_TA_LIST1|BANK0_3D_LIST1|BANK0_EDM
+        str #CR_BIF_BANK0/4, r5                  ; BIF_BANK0: TA/3D -> list 1
+        ldr r5, #CR_BIF_BANK0/4
+        wdf
+        limm r5, #1
+        str #CR_3D_KICK/4, r5                    ; start the 3D
+        ba kick_adv
+        .endm
+
+; The render form's completion: xr_end (EVENT_STATUS b18) and xr_free (b0)
+; each clear their half of SC_XFER_RENDER; the second completes the render
+; through xfer_done, after the end-of-render commit. r2 holds the event
+; snapshot on entry to xr_end.
+        .macro render_3d_done
+xr_end:
+        limm r3, #EV_RENDER_END
+        and r4, r2, r3
+        test.and.eq p0, r4, r4                   ; an end-of-tile alone: not the end
+        (p0) ba xr_wait
+        ; every core's ISP idle: their CLKGATESTATUS ORed, b0 clear (bounded)
+        limm r6, #0
+xr_isp_loop:
+        ldr r5, #CR_CORE0_CLKGATESTATUS/4
+        ldr r7, #CR_CORE1_CLKGATESTATUS/4
+        wdf
+        or r5, r5, r7
+        limm r7, #CLKGATESTATUS_ISP
+        and r5, r5, r7
+        test.and.eq p0, r5, r5
+        (p0) ba xr_isp_idle
+        imae r6, r6, #1, #1 [t2=u32]
+        limm r7, #ISP_IDLE_BOUND
+        test.xor.ne p0, r6, r7
+        (p0) ba xr_isp_loop
+xr_isp_idle:
+        ; for the log: the poll's count << 16 | 0x063c as b18 found it
+        ldr r5, #CR_DPM_063C/4
+        wdf
+        shl r7, r6, #XR_END_LOG_COUNT_SHIFT
+        or r7, r7, r5
+        st_sa SA_SELF, SC_XR_END_LOG, 7
+        limm r3, #~XR_WAIT_END & 0xffffffff
+        ba xr_half
+xr_free:                                         ; free_done has acked this b0
+        ld.a.d r4, r17, #SC_XR_FREE_ACKS [moe]
+        wdf
+        inc32 4, 5
+        st_sa SA_SELF, SC_XR_FREE_ACKS, 4
+        limm r5, #XR_WAIT_END
+        and r5, r1, r5
+        test.and.ne p0, r5, r5                   ; b18 still to come
+        (p0) ba xr_free_counted
+        ld.a.d r4, r17, #SC_XR_FREE_AFTER_END [moe]
+        wdf
+        inc32 4, 5
+        st_sa SA_SELF, SC_XR_FREE_AFTER_END, 4
+xr_free_counted:
+        limm r3, #~XR_WAIT_FREE & 0xffffffff
+xr_half:                                         ; r1 = SC_XFER_RENDER, r3 = keep mask
+        and r1, r1, r3
+        st.a.d r17, #SC_XFER_RENDER, r1 [moe]
+        idf
+        wdf
+        test.and.eq p0, r1, r1
+        (p0) ba xr_complete
+xr_wait:
+        idf
+        wdf
+        end
+xr_complete:
+        ; the end-of-render commit: if 0x063c is set, commit it and clear it
+        .if XR_RELEASE_BY_HOST
+            ba xr_committed                      ; the host returns the pages
+        .endif
+        ldr r5, #CR_DPM_063C/4
+        wdf
+        test.and.eq p0, r5, r5
+        (p0) ba xr_committed
+        ldr r7, #CR_MASTER_EVENT_PDS_ENABLE/4    ; b0 masked during the commit
+        wdf
+        limm r5, #~MASTER_EVENT_PDS_ENABLE_B0 & 0xffffffff
+        and r5, r7, r5
+        str #CR_MASTER_EVENT_PDS_ENABLE/4, r5
+        limm r5, #DPM_COMMIT_RUN
+        str #CR_DPM_COMMIT/4, r5
+        wait CR_EVENT_STATUS, EV_DPM_3D_FREE, CR_EVENT_HOST_CLEAR
+        str #CR_MASTER_EVENT_PDS_ENABLE/4, r7    ; and back
+        limm r5, #0
+        str #CR_DPM_063C/4, r5
+xr_committed:
+        limm r5, #DPM_0658_COPY
+        str #CR_DPM_0658/4, r5
+        ld.a.d r1, r17, #SC_XFER [moe]           ; xfer_done's context
+        wdf
+        ba xfer_done
+        .endm

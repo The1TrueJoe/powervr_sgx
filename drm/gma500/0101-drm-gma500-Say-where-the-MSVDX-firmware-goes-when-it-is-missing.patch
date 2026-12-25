@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Joseph Telaak <joseph@telaak.dev>
+Date: Thu, 24 Dec 2026 15:06:58 -0500
+Subject: [PATCH] drm/gma500: Say where the MSVDX firmware goes when it is
+ missing
+
+The MSVDX firmware can't be shipped with the kernel or with distribution
+packages, so a user who turned the decoder on with msvdx=1 and has not
+installed the image gets only the firmware loader's "Direct firmware load
+... failed with error -2" at the first picture. Name the full path the
+host loads and the page that says where the image comes from, once.
+---
+ drivers/gpu/drm/gma500/cdv_msvdx.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/gma500/cdv_msvdx.c b/drivers/gpu/drm/gma500/cdv_msvdx.c
+index 7c5c802..614ea94 100644
+--- a/drivers/gpu/drm/gma500/cdv_msvdx.c
++++ b/drivers/gpu/drm/gma500/cdv_msvdx.c
+@@ -1855,8 +1855,13 @@ static int cdv_load_firmware(struct drm_device *dev, void __iomem *regs, u32 rev
+ 	if ((rev & 0xffffff) != 0x020103)
+ 		return -ENODEV;
+ 	ret = request_firmware(&fw, firmware_name, dev->dev);
+-	if (ret)
++	if (ret) {
++		/* The image is not redistributable: say where to put it. */
++		dev_err_once(dev->dev,
++			     "cedar-msvdx: no firmware /lib/firmware/%s (%d), see https://telaak.dev/powervr_sgx/docs/video/#firmware\n",
++			     firmware_name, ret);
+ 		return ret;
++	}
+ 	ret = cdv_parse_firmware(fw, &image);
+ 	if (ret)
+ 		goto release;

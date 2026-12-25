@@ -265,6 +265,7 @@
         CR_OTPM = 0x24C
         CR_TPC = 0x224
         CR_EVENT_HOST_CLEAR_0x140 = 0x140 ; the invalidate-done acknowledge register
+        CR_INV_DONE = 0x138              ; the invalidate-done status the waits spin on
         INV_DONE_TA = 0x27               ; 0x138 bits for the TA-side invalidate
         INV_DONE_3D = 0x4B               ; 0x138 bits for the 3D-side invalidate
         SW_EVENT = 0x4000
@@ -460,6 +461,28 @@
                                          ; a host watchdog that can't read EDM task registers
         PD_TABLE_SLOTS = 1024            ; one-context cores: the host's read-only PD table (a 4 KiB
                                          ; page of DIR_LIST_BASE0 values; slot 0 = the firmware PD)
+        HAS_MADD = 1                     ; the MADD (data) cache: CR_MADD_INVAL |= MADD_INVAL_BIT,
+        CR_MADD_INVAL = 0x804            ; done in EUR_CR_EVENT_STATUS b26 (EV_MADD_DONE)
+        MADD_INVAL_BIT = 0x10000000
+        EV_MADD_DONE = 0x04000000
+        INIT_SKIP_CB_ZERO = 0            ; init_set clears its control-block words itself (a
+                                         ; recovery re-init finds the previous run's values there)
+        EVENT_EMIT = 0                   ; the event program starts the event entry itself, which
+                                         ; does all the work in that one task (the SGX544 splits it)
+        SAVE_LINK = 1                    ; k_ta saves and restores the link register around do_ta
+        BANK0_EDM = 0xF                  ; BIF_BANK0's EDM index: the last directory list (15 of 16)
+        BANK0_TA_LIST1 = 0x10            ; BIF_BANK0's TA (b4-7) and 3D (b12-15) on list 1, the
+        BANK0_3D_LIST1 = 0x1000          ; context's PD; with XFER_BANK_ALL every data master's
+        BANK0_ALL_LIST1 = 0x11110        ; nibble but the EDM's
+        CR_TA3D_MODE = 0xA74             ; a mode word accumulated across kicks: b0 pauses the TA
+        XFER_3D_FLAGS = 0x194 / 4        ; transfer command word 101: the 3D flags for 0xa74
+        XFER_A74_FIELD = 0x07c00000      ; k_transfer replaces 0xa74's 3D field (b22-26) with
+        XFER_A74_MASK_CMD = 0            ; command word 101's; MASK_CMD: masked to the field first
+        EVENT_DCU_INVAL = 0              ; each event task invalidates the DCU before its first load
+        XFER_CACHE_INVAL = 0             ; k_transfer invalidates the DCU, the TCU and
+                                         ; CACHE_INVAL_LAST before its 3D kick
+        RENDER_3D_FORM = 0               ; CMD_RENDER_3D: a render job's 3D in the transfer's form
+        TA_FINISH_GUARD = 0              ; ta_finished ignores a TA_FINISHED with no TA of ours in flight
 
         .table INIT_DPM_CLEAR            ; init zeroes the DPM load-select and slot
                                          ; select, so an HWR leaves no stale OOM-shuffle state
@@ -468,7 +491,9 @@
         .endtable
 
 ; the instruction encodings: sgx-asm -c sgx<ISA_CORE>
-        .isa usse1, sgx545               ; the instruction set, the .usse header's isa word: 1 USSE1, 2 USSE2
+        .if !defined(ISA)                ; a core that includes this one may have said its own
+            .isa usse1, sgx545           ; the instruction set, the .usse header's isa word: 1 USSE1, 2 USSE2
+        .endif
 
 ; ---- clock gating, reset, BIF (EUR_CR byte offsets and fields) --------------
         CR_CLKGATECTL = 0x000
@@ -481,6 +506,9 @@
         CR_BIF_CTRL = 0xC00
         BIF_CTRL_FLUSH = 0x4
         BIF_CTRL_INVALDC = 0x8
+        CR_BIF_INVAL = CR_BIF_CTRL       ; the BIF cache invalidates, pulsed and put back to 0:
+        BIF_INVAL_PD = BIF_CTRL_INVALDC  ; the directory and the page tables
+        BIF_INVAL_PT = BIF_CTRL_FLUSH    ; the page tables
         CR_BIF_DIR_LIST_BASE0 = 0xC84
         CR_BIF_DIR_LIST_BASE1 = 0xC38
         CR_BIF_BANK0 = 0xC78
