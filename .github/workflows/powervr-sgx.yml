@@ -224,6 +224,60 @@ jobs:
           path: out/
           retention-days: 14
 
+  # The driver on 32-bit x86 (the CE4100's), with the SGX535 option, through
+  # modpost against an i386 vmlinux: a 64-bit division (__udivdi3) or a symbol
+  # the kernel doesn't export fails here, not on a board build.
+  build-i686:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Host tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bc bison flex libelf-dev libssl-dev ccache
+
+      - name: Restore the kernel tarball
+        uses: actions/cache@v4
+        with:
+          path: linux-${{ env.LINUX_VERSION }}.tar.xz
+          key: linux-${{ env.LINUX_VERSION }}
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-i686-${{ env.LINUX_VERSION }}-${{ github.sha }}
+          restore-keys: ccache-i686-${{ env.LINUX_VERSION }}-
+
+      - name: An i386 kernel with powervr_sgx in tree and the SGX535 option on
+        run: |
+          set -eux
+          [ -f linux-$LINUX_VERSION.tar.xz ] ||
+            curl -sfLO https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-$LINUX_VERSION.tar.xz
+          tar xf linux-$LINUX_VERSION.tar.xz
+          K=linux-$LINUX_VERSION
+          cp -RL drm/powervr_sgx $K/drivers/gpu/drm/powervr_sgx
+          sh drm/ci/compat.sh $K $K/drivers/gpu/drm/powervr_sgx
+          printf '\nsource "drivers/gpu/drm/powervr_sgx/Kconfig"\n' >> $K/drivers/gpu/drm/Kconfig
+          printf '\nobj-$(CONFIG_DRM_POWERVR_SGX) += powervr_sgx/\n' >> $K/drivers/gpu/drm/Makefile
+          make -C $K ARCH=i386 defconfig
+          $K/scripts/config --file $K/.config -e DRM -m DRM_POWERVR_SGX -e DRM_POWERVR_SGX_SGX535
+          make -C $K ARCH=i386 olddefconfig
+          grep -x 'CONFIG_DRM_POWERVR_SGX=m' $K/.config
+          grep -x 'CONFIG_DRM_POWERVR_SGX_SGX535=y' $K/.config
+
+      - name: Build it through modpost
+        run: |
+          set -eux
+          export CCACHE_DIR=~/.cache/ccache
+          ccache -M 1G
+          make -C linux-$LINUX_VERSION ARCH=i386 CC="ccache gcc" \
+            KCFLAGS=-Werror=implicit-function-declaration -j"$(nproc)" vmlinux modules
+          ls -l linux-$LINUX_VERSION/drivers/gpu/drm/powervr_sgx/powervr_sgx.ko
+          ccache -s
+
   # The validator's instruction check on the host: the kernel's own
   # pvrsgx_usse.c against random, mutated and per-form words, every accepted
   # one disassembled by sgx-disasm, built from sgx.xml (drm/tests/usse_fuzz).
