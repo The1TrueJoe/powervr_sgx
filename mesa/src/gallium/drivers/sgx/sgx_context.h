@@ -226,6 +226,8 @@ struct sgx_pipe_shader {
     * start at this word (0: none) */
    uint16_t gs_ubase;
    bool gs_pass;
+   /* vertex: a geometry pass's copy program (its inputs are the slots) */
+   bool gs_copy;
    /* geometry: its passes for the vertex shaders it was drawn with */
    struct sgx_gs_variant *gs_variants;
    unsigned n_gs_variants;
@@ -264,6 +266,11 @@ struct sgx_pipe_shader {
     * under native integers, otherwise a float */
    unsigned vertex_id_slot;
    bool vertex_id_int;
+   /* vertex: the fragment shader's gl_PrimitiveID as an input slot + 1 (0:
+    * none), which flat_draw fills with each primitive's number
+    * (sgx_program.c add_primitive_id), an integer as vertex_id_slot's */
+   unsigned prim_id_slot;
+   bool prim_id_int;
    /* vertex: reads gl_InstanceID (an instanced draw goes an instance at a
     * time, sgx_draw_vbo) */
    bool reads_instance_id;
@@ -659,8 +666,9 @@ struct sgx_context {
     * provoking one (sgx_pipe_shader.line_ends): flat_draw, spill_draw */
    bool flat_ends;
    unsigned rt_index;
-   /* one past the highest view bound to the fragment and vertex stages */
-   unsigned n_views, n_vs_views;
+   /* one past the highest view bound to the fragment, vertex and geometry
+    * stages */
+   unsigned n_views, n_vs_views, n_gs_views;
    /* GL_SAMPLE_COVERAGE's mask (sgx_set_sample_mask), and whether this draw's
     * fragment program emulates the coverage (sgx_draw_vbo, lower_coverage) */
    unsigned sample_mask;
@@ -722,6 +730,13 @@ struct sgx_context {
    /* the vertex stage's (sgx_vtf) */
    struct pipe_sampler_state *vs_samplers[PIPE_MAX_SAMPLERS];
    struct pipe_sampler_view *vs_views[PIPE_MAX_SHADER_SAMPLER_VIEWS];
+   /* the geometry stage's, read by its pass (gs_draw) */
+   struct pipe_sampler_state *gs_samplers[PIPE_MAX_SAMPLERS];
+   struct pipe_sampler_view *gs_views[PIPE_MAX_SHADER_SAMPLER_VIEWS];
+   /* while a geometry pass draws: its vertex program's units, the vertex
+    * shader's then the geometry shader's (sgx_vtx_views) */
+   struct pipe_sampler_view **pass_views;
+   struct pipe_sampler_state **pass_samplers;
 
    /* SGX_STATS=1: where the time goes, printed every 2 s */
    /* objects the frame being recorded has from clears (the stats tell a frame
@@ -880,6 +895,19 @@ static inline struct sgx_context *
 sgx_context(struct pipe_context *pctx)
 {
    return (struct sgx_context *)pctx;
+}
+
+/* the vertex program's units: a geometry pass's while it draws */
+static inline struct pipe_sampler_view **
+sgx_vtx_views(struct sgx_context *ctx)
+{
+   return ctx->pass_views ? ctx->pass_views : ctx->vs_views;
+}
+
+static inline struct pipe_sampler_state **
+sgx_vtx_samplers(struct sgx_context *ctx)
+{
+   return ctx->pass_samplers ? ctx->pass_samplers : ctx->vs_samplers;
 }
 
 struct pipe_context *sgx_context_create(struct pipe_screen *pscreen, void *priv,

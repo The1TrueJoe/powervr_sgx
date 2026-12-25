@@ -55,6 +55,7 @@ struct sgx_gs_variant {
    struct sgx_gs_pass_info info;
    uint8_t record_vec4s; /* a corner's record: its vec4s, then the vertex id */
    bool vertex_id;
+   uint8_t tex_base; /* the geometry shader's first texture unit in the pass */
 };
 /* gs's variant for vs (NULL with *why when the pair can't be drawn) */
 const struct sgx_gs_variant *sgx_gs_for(struct sgx_context *ctx,

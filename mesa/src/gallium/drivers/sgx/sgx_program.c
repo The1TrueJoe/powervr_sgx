@@ -1176,8 +1176,11 @@ static const gl_varying_slot legacy_slots[] = {
     * 4-7): the vertex program's distances go to the TA (emit_clip_distance),
     * not to a set, so it writes them again here (copy_clip_distances) */
    VARYING_SLOT_CLIP_DIST0, VARYING_SLOT_CLIP_DIST1,
+   /* gl_PrimitiveID: a geometry shader's output, else add_primitive_id's */
+   VARYING_SLOT_PRIMITIVE_ID,
 };
-#define SGX_LEGACY_CLIP 13 /* legacy_slots' CLIP_DIST0 */
+#define SGX_LEGACY_CLIP   13 /* legacy_slots' CLIP_DIST0 */
+#define SGX_LEGACY_PRIMID 15 /* legacy_slots' PRIMITIVE_ID */
 
 /* The fragment shader's input of the slot says flat (assign_varyings'
  * name for it).  Not the vertex output: a GLSL one carries no
@@ -1643,6 +1646,55 @@ lower_vertex_id(nir_builder *b, nir_intrinsic_instr *in, void *data)
    return true;
 }
 
+/* The fragment shader's gl_PrimitiveID with no geometry shader to write it
+ * (none, or not a copy program's): an input of the vertex program's own,
+ * in the slot after the rest, copied to the output.  Only that flat output
+ * reads it, so the draw goes as flat_draw, which fills it with each
+ * primitive's number.  NULL when there is none */
+static nir_variable *
+add_primitive_id(nir_shader *nir, const struct sgx_varyings *fs_vary, bool ints)
+{
+   char name[32];
+   bool read = false;
+
+   snprintf(name, sizeof(name), SGX_LEGACY_NAME "%u", SGX_LEGACY_PRIMID);
+   for (unsigned i = 0; fs_vary && i < fs_vary->n; i++)
+      read |= !strcmp(fs_vary->v[i].name, name);
+   nir_foreach_shader_out_variable (var, nir)
+      read &= var->data.location != VARYING_SLOT_PRIMITIVE_ID;
+   if (!read)
+      return NULL;
+
+   unsigned loc = VERT_ATTRIB_GENERIC0, slot = 0;
+
+   nir_foreach_shader_in_variable (var, nir) {
+      loc = MAX2(
+         loc, var->data.location + glsl_count_attribute_slots(var->type, true));
+      if (var->name)
+         slot = MAX2(slot, var->data.driver_location +
+                              glsl_count_attribute_slots(var->type, true));
+   }
+   nir_variable *in = nir_variable_create(
+      nir, nir_var_shader_in, ints ? glsl_int_type() : glsl_float_type(),
+      "sgx_primid");
+   in->data.location = loc;
+   in->data.driver_location = slot;
+   nir->info.inputs_read |= BITFIELD64_BIT(loc);
+
+   nir_variable *out = nir_variable_create(nir, nir_var_shader_out,
+                                           glsl_int_type(), "gl_PrimitiveID");
+   out->data.location = VARYING_SLOT_PRIMITIVE_ID;
+   out->data.interpolation = INTERP_MODE_FLAT;
+   nir->info.outputs_written |= BITFIELD64_BIT(VARYING_SLOT_PRIMITIVE_ID);
+
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_builder b = nir_builder_at(nir_after_impl(impl));
+
+   nir_store_var(&b, out, nir_load_var(&b, in), 1);
+   nir_progress(true, impl, nir_metadata_control_flow);
+   return in;
+}
+
 /*
  * varying -> set location - VAR0, the same on both sides.  Entries are named
  * the way the compiler looks varyings up (sgx_nir.c var_names): st names a
@@ -1653,10 +1705,11 @@ lower_vertex_id(nir_builder *b, nir_intrinsic_instr *in, void *data)
 static unsigned
 legacy_location(const nir_shader *nir, unsigned loc)
 {
-   for (unsigned i = 0; i < SGX_LEGACY_CLIP; i++) {
+   for (unsigned i = 0; i < ARRAY_SIZE(legacy_slots); i++) {
       char name[32];
 
-      if (loc != legacy_slots[i])
+      if (loc != legacy_slots[i] || i == SGX_LEGACY_CLIP ||
+          i == SGX_LEGACY_CLIP + 1)
          continue;
       snprintf(name, sizeof(name), SGX_LEGACY_NAME "%u", i);
       nir_foreach_shader_out_variable (var, nir) {
@@ -1844,7 +1897,7 @@ remap_legacy_varyings(nir_shader *nir, const struct sgx_varyings *fs_vary)
 
          /* (a vertex shader's clip distances stay for the TA) */
          if (var->data.location != (int)map[i] ||
-             (vertex && i >= SGX_LEGACY_CLIP))
+             (vertex && (i == SGX_LEGACY_CLIP || i == SGX_LEGACY_CLIP + 1)))
             continue;
          if (slot[i] < 0) {
             fprintf(stderr, "sgx: no VAR slot left for a built-in varying\n");
@@ -2025,7 +2078,8 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
        * against fog's vec4): the whole slot, under its own name */
       bool legacy = var->name && !strncmp(var->name, SGX_LEGACY_NAME,
                                           strlen(SGX_LEGACY_NAME));
-      if (legacy) {
+      /* (gl_PrimitiveID, an int, keeps its one component) */
+      if (legacy && !glsl_base_type_is_integer(glsl_get_base_type(t))) {
          frac = 0;
          comps = 4;
       }
@@ -7010,14 +7064,14 @@ float_ints(const nir_shader *nir, const struct sgx_pipe_shader *so)
 #define SGX_POS_LINE_ENDS  4u /* (copy_line_inputs where it can) */
 
 static bool
-compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
-                    nir_shader *orig, const struct sgx_varyings *fs_vary,
-                    unsigned srgb, uint32_t srgb_filter, const uint16_t *swz,
-                    uint32_t not_bgra, const uint8_t *vtx_fmt, bool points,
-                    uint32_t depth, const uint8_t *compare, uint32_t ref_clamp,
-                    uint32_t shadow_lin, uint32_t dep_mip,
-                    uint32_t es2_mag, bool cov, unsigned pos_epi,
-                    bool as_floats)
+compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
+                   nir_shader *orig, const struct sgx_varyings *fs_vary,
+                   unsigned srgb, uint32_t srgb_filter, const uint16_t *swz,
+                   uint32_t not_bgra, const uint8_t *vtx_fmt, bool points,
+                   uint32_t depth, const uint8_t *compare, uint32_t ref_clamp,
+                   uint32_t shadow_lin, uint32_t dep_mip, uint32_t es2_mag,
+                   bool cov, unsigned pos_epi, bool as_floats,
+                   struct sgx_shader *out)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
    nir_shader *nir = nir_shader_clone(NULL, orig);
@@ -7030,7 +7084,6 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
 
    so->sa_overflow = false;
    struct sgx_varyings vary;
-   struct sgx_shader out;
    struct prog_info info = {0};
    bool vertex = nir->info.stage == MESA_SHADER_VERTEX;
    /* the units the LOD passes below still have to handle: a float plane's
@@ -7349,6 +7402,13 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                nir_metadata_control_flow, &vid);
       so->vertex_id_slot = vid.var ? vid.var->data.driver_location + 1 : 0;
       so->vertex_id_int = vid.ints;
+      /* (after gl_VertexID's: the draw finds that one where the shader
+       * compiled with no fragment shader had it) */
+      nir_variable *pid =
+         so->gs_copy ? NULL : add_primitive_id(nir, fs_vary, vid.ints);
+
+      so->prim_id_slot = pid ? pid->data.driver_location + 1 : 0;
+      so->prim_id_int = vid.ints;
    }
    NIR_PASS(_, nir, nir_opt_dce);
    /* varying sums: the fragment program decides which two varyings it reads only as their sum
@@ -7500,7 +7560,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       nir_print_shader(nir, stderr);
    /* a discarding fragment program in two phases, as the DDK runs its
     * alpha-tested ones: the test before the visibility feedback, the color
-    * after it for the pixels that pass (out.code1); the compiler decides */
+    * after it for the pixels that pass (out->code1); the compiler decides */
    opts.split_phases = !vertex && !(sgx_drv_debug & SGX_DEBUG_NO_PHASE_SPLIT);
    if (vertex) {
       fill_clip_dist0(nir);
@@ -7561,10 +7621,10 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       opts.pds_samples_alone = false;
       opts.split_phases = false;
    }
-   if (sgx_compile(nir, &opts, &vary, &out)) {
+   if (sgx_compile(nir, &opts, &vary, out)) {
       fprintf(stderr, "sgx: %s shader did not compile:\n%s\n",
-              vertex ? "vertex" : "fragment", out.log ? out.log : "");
-      sgx_shader_free(&out);
+              vertex ? "vertex" : "fragment", out->log ? out->log : "");
+      sgx_shader_free(out);
       ralloc_free(nir);
       return false;
    }
@@ -7578,39 +7638,39 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       snprintf(path, sizeof(path), "%s/%s-%u.code", sgx_dump_code_dir(),
                vertex ? "vs" : "fs", seq);
       if ((fp = fopen(path, "w"))) {
-         for (unsigned i = 0; i < out.n_code; i++)
-            fprintf(fp, "%08x %08x\n", (unsigned)(out.code[i] >> 32),
-                    (unsigned)out.code[i]);
+         for (unsigned i = 0; i < out->n_code; i++)
+            fprintf(fp, "%08x %08x\n", (unsigned)(out->code[i] >> 32),
+                    (unsigned)out->code[i]);
          fclose(fp);
       }
       /* a split program's phase 1, as sgxc -P names it */
       snprintf(path, sizeof(path), "%s/fs-%u.code1", sgx_dump_code_dir(), seq);
-      if (out.n_code1 && (fp = fopen(path, "w"))) {
-         for (unsigned i = 0; i < out.n_code1; i++)
-            fprintf(fp, "%08x %08x\n", (unsigned)(out.code1[i] >> 32),
-                    (unsigned)out.code1[i]);
+      if (out->n_code1 && (fp = fopen(path, "w"))) {
+         for (unsigned i = 0; i < out->n_code1; i++)
+            fprintf(fp, "%08x %08x\n", (unsigned)(out->code1[i] >> 32),
+                    (unsigned)out->code1[i]);
          fclose(fp);
       }
       seq++;
    }
    /* phase 1 is straight-line (the compiler splits only such programs): no
     * branch offsets to move there */
-   for (unsigned i = 0; i < out.n_blocks1; i++) {
-      if (out.blocks1[i].kind == SGX_BLOCK_BRANCH) {
+   for (unsigned i = 0; i < out->n_blocks1; i++) {
+      if (out->blocks1[i].kind == SGX_BLOCK_BRANCH) {
          info.why = "a branch in phase 1";
-         out.n_code1 = 0;
+         out->n_code1 = 0;
          break;
       }
    }
-   if (info.why || !read_program(&out, so, &info)) {
+   if (info.why || !read_program(out, so, &info)) {
       so->sa_overflow = info.why && !strcmp(info.why, "too many dependent texture states");
       fprintf(stderr, "sgx: %s shader: not handled yet (%s)\n",
               vertex ? "vertex" : "fragment", info.why);
-      sgx_shader_free(&out);
+      sgx_shader_free(out);
       ralloc_free(nir);
       return false;
    }
-   so->px_cost = out.px_cost;
+   so->px_cost = out->px_cost;
 
    {
       /* An instruction names an SA register in 7 bits: a program's constants
@@ -7620,7 +7680,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
        * glsl-uniform-interstage-limits).  The compiler moves constants that
        * don't fit to memory (mem_dwords), so this only catches a program
        * whose SA use still runs past (a guard, not drawn). */
-      unsigned end = (vertex ? 10 : 9) + MAX2(so->const_dwords, out.sa_slots) +
+      unsigned end = (vertex ? 10 : 9) + MAX2(so->const_dwords, out->sa_slots) +
                      4 * info.n_states;
 
       if (end > 128) {
@@ -7631,7 +7691,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                stderr,
                "sgx: %s shader needs SA registers up to sa%u (sa127 is the last): not drawn\n",
                vertex ? "vertex" : "fragment", end - 1);
-         sgx_shader_free(&out);
+         sgx_shader_free(out);
          ralloc_free(nir);
          return false;
       }
@@ -7643,19 +7703,20 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    simple_mtx_lock(&screen->lock);
    sgxws_code_free(ctx->hw, old_code);
    if (screen->core->host_tiled) {
-      bool ok = ht_finish_fs(ctx, so, &out, &info, &vary);
+      bool ok = ht_finish_fs(ctx, so, out, &info, &vary);
 
-      so->uses_front_face = out.uses_front_face; /* (sa5, sgx_draw530.c) */
+      so->uses_front_face = out->uses_front_face; /* (sa5, sgx_draw530.c) */
 
       simple_mtx_unlock(&screen->lock);
       if (sgx_drv_debug & SGX_DEBUG_NIR)
-         fprintf(stderr,
-                 "sgx: compiled fragment shader for a host-tiled core: %u instructions, "
-                 "%u temps, %u pa, %u iterations, pixel size %u, %u SA words\n",
-                 out.n_code, out.n_temps, out.n_pa, so->ht_prog.n_iters, so->ht_prog.psize,
-                 so->ht_n_sa);
+         fprintf(
+            stderr,
+            "sgx: compiled fragment shader for a host-tiled core: %u instructions, "
+            "%u temps, %u pa, %u iterations, pixel size %u, %u SA words\n",
+            out->n_code, out->n_temps, out->n_pa, so->ht_prog.n_iters,
+            so->ht_prog.psize, so->ht_n_sa);
       so->kind = ok ? SGX_SHADER_COMPILED : SGX_SHADER_UNSUPPORTED;
-      sgx_shader_free(&out);
+      sgx_shader_free(out);
       ralloc_free(nir);
       return ok;
    }
@@ -7670,7 +7731,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          unsigned sa[SGX_MAX_DEP_SAMPLES], n;
          uint64_t *code;
 
-         so->const_dwords = MAX2(so->const_dwords, out.sa_slots);
+         so->const_dwords = MAX2(so->const_dwords, out->sa_slots);
          for (unsigned k = 0; k < info.n_states; k++)
             so->dep_sa[k] = 10 + so->const_dwords + 4 * k;
          for (unsigned j = 0; j < info.n_deps; j++) {
@@ -7684,13 +7745,13 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          }
          so->n_deps = info.n_states;
          so->const_dwords += 4 * info.n_states;
-         code = insert_samples(out.code, out.n_code, &info, sa, &n);
+         code = insert_samples(out->code, out->n_code, &info, sa, &n);
          so->prog.code =
-            code ? sgxws_upload_vs(ctx->hw, code, n, out.n_temps) : 0;
+            code ? sgxws_upload_vs(ctx->hw, code, n, out->n_temps) : 0;
          free(code);
       } else {
          so->prog.code =
-            sgxws_upload_vs(ctx->hw, out.code, out.n_code, out.n_temps);
+            sgxws_upload_vs(ctx->hw, out->code, out->n_code, out->n_temps);
       }
       so->prog.in_dwords = so->prog.attr_dwords = 4 * MAX2(so->n_attribs, 1);
       for (unsigned s = 0; s < SGX_MAX_SETS; s++) {
@@ -7724,32 +7785,33 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       sgx_pack(&so->prog.tsp_prec, TA_STATE_TSP1, t1) t1.f16 = sprite ? 1 : 0;
       /* user clip planes 0..n_clip-1 (st's clip distances, up to 8 with
        * GLSL 1.30), their results after the sets, before the point size */
-      so->prog.clip_planes = BITFIELD_MASK(out.n_clip);
-      so->prog.out_dwords = dwords + (vary.point_size ? 1 : 0) + out.n_clip;
+      so->prog.clip_planes = BITFIELD_MASK(out->n_clip);
+      so->prog.out_dwords = dwords + (vary.point_size ? 1 : 0) + out->n_clip;
       so->prog.const_dwords = so->const_dwords;
    } else {
       /* dependent samples: their state words go in SA after the constants */
       if (info.n_deps) {
          unsigned sa[SGX_MAX_DEP_SAMPLES], n;
 
-         if (MAX2(so->const_dwords, out.sa_slots) + 4 * info.n_states >
+         if (MAX2(so->const_dwords, out->sa_slots) + 4 * info.n_states >
              SGX_MAX_CONSTS) {
             so->sa_overflow = true;
             if (so->state_spill)
-               fprintf(stderr,
-                       "sgx: %u SA slots and %u dependent texture states: not drawn\n",
-                       out.sa_slots, info.n_states);
+               fprintf(
+                  stderr,
+                  "sgx: %u SA slots and %u dependent texture states: not drawn\n",
+                  out->sa_slots, info.n_states);
             simple_mtx_unlock(&screen->lock);
-            sgx_shader_free(&out);
+            sgx_shader_free(out);
             ralloc_free(nir);
             return false;
          }
          /* after every SA register the program uses: its constants (list C)
           * and the slots the compiler keeps for itself */
-         if (out.sa_slots > so->const_dwords)
+         if (out->sa_slots > so->const_dwords)
             SGX_DBG(NIR, "fragment program: %u SA slots, %u in list C\n",
-                    out.sa_slots, so->const_dwords);
-         so->const_dwords = MAX2(so->const_dwords, out.sa_slots);
+                    out->sa_slots, so->const_dwords);
+         so->const_dwords = MAX2(so->const_dwords, out->sa_slots);
          /* one block of 4 words per texture state, the dependent samples
           * that share it reading the same registers */
          for (unsigned k = 0; k < info.n_states; k++)
@@ -7765,7 +7827,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          }
          so->n_deps = info.n_states;
          so->const_dwords += 4 * info.n_states;
-         if (out.n_code1) {
+         if (out->n_code1) {
             /* each phase's dependent samples into its own block */
             struct prog_info i0 = info, i1 = info;
             unsigned sa0[SGX_MAX_DEP_SAMPLES], sa1[SGX_MAX_DEP_SAMPLES], n1;
@@ -7779,8 +7841,8 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                ps[pi->n_deps] = sa[j];
                pi->deps[pi->n_deps++] = info.deps[j];
             }
-            so->code = insert_samples(out.code, out.n_code, &i0, sa0, &n);
-            so->code1 = insert_samples(out.code1, out.n_code1, &i1, sa1, &n1);
+            so->code = insert_samples(out->code, out->n_code, &i0, sa0, &n);
+            so->code1 = insert_samples(out->code1, out->n_code1, &i1, sa1, &n1);
             if (!so->code || !so->code1) {
                free(so->code);
                free(so->code1);
@@ -7788,29 +7850,29 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
             }
             so->n_code1 = so->code1 ? n1 : 0;
          } else {
-            so->code = insert_samples(out.code, out.n_code, &info, sa, &n);
+            so->code = insert_samples(out->code, out->n_code, &info, sa, &n);
          }
          so->n_code = so->code ? n : 0;
-      } else if (out.n_code1) {
+      } else if (out->n_code1) {
          /* phase 0's code as the program's (it ends at the feedback nop, so
           * the discard handling below applies), phase 1's after the feedback */
-         so->code = malloc(out.n_code * sizeof(*so->code));
-         so->code1 = malloc(out.n_code1 * sizeof(*so->code1));
+         so->code = malloc(out->n_code * sizeof(*so->code));
+         so->code1 = malloc(out->n_code1 * sizeof(*so->code1));
          if (so->code && so->code1) {
-            memcpy(so->code, out.code, out.n_code * sizeof(*so->code));
-            memcpy(so->code1, out.code1, out.n_code1 * sizeof(*so->code1));
-            so->n_code = out.n_code;
-            so->n_code1 = out.n_code1;
+            memcpy(so->code, out->code, out->n_code * sizeof(*so->code));
+            memcpy(so->code1, out->code1, out->n_code1 * sizeof(*so->code1));
+            so->n_code = out->n_code;
+            so->n_code1 = out->n_code1;
          } else {
             free(so->code);
             free(so->code1);
             so->code = so->code1 = NULL;
          }
       } else {
-         so->code = malloc(MAX2(out.n_code, 1) * sizeof(*so->code));
+         so->code = malloc(MAX2(out->n_code, 1) * sizeof(*so->code));
          if (so->code) {
-            memcpy(so->code, out.code, out.n_code * sizeof(*so->code));
-            so->n_code = out.n_code;
+            memcpy(so->code, out->code, out->n_code * sizeof(*so->code));
+            so->n_code = out->n_code;
          }
       }
       /* a program that discards: its feedback nop is the last instruction
@@ -7820,7 +7882,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
        * texture's alpha is 1) */
       so->discard_pa = -1;
       so->depth_pa = -1;
-      if (out.discards) {
+      if (out->discards) {
          if (!so->n_code || so->code[so->n_code - 1] != (uint64_t)0xf8000140u
                                                            << 32) {
             fprintf(
@@ -7833,19 +7895,19 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       }
       /* gl_FragDepth waits in pa<depth_pa> at the feedback nop for a depthf
        * there (ISA.md, test H10) */
-      if (out.writes_depth && so->code && so->n_code &&
+      if (out->writes_depth && so->code && so->n_code &&
           so->code[so->n_code - 1] == (uint64_t)0xf8000140u << 32) {
-         so->depth_pa = out.depth_pa;
-      } else if (out.writes_depth && !ctx->warned_frag_depth) {
+         so->depth_pa = out->depth_pa;
+      } else if (out->writes_depth && !ctx->warned_frag_depth) {
          fprintf(stderr, "sgx: gl_FragDepth with no feedback point: the "
                          "triangle's depth is used\n");
          ctx->warned_frag_depth = true;
       }
-      so->uses_front_face = out.uses_front_face;
-      so->color_reg = out.color_pa;
-      so->temps = out.n_temps;
-      so->prog.temps = out.n_temps;
-      so->prog.pa_dwords = out.n_pa;
+      so->uses_front_face = out->uses_front_face;
+      so->color_reg = out->color_pa;
+      so->temps = out->n_temps;
+      so->prog.temps = out->n_temps;
+      so->prog.pa_dwords = out->n_pa;
       so->prog.sec_dwords = so->const_dwords ? 9 + so->const_dwords : 0;
       /* One DOUTI per iteration, in PA order (docs/PDS.md "DOUTI"): a
        * varying's iterator is its set + 1, or, with the vertex color in set
@@ -7859,11 +7921,11 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
 
       /* (more than the table holds: douti_overflow, below) */
       so->douti_overflow = false;
-      for (unsigned i = 0; i < out.n_iters; i++) {
-         unsigned it = out.iters[i].set + 1;
-         unsigned tc = out.iters[i].set + (vary.color ? 0 : 1);
+      for (unsigned i = 0; i < out->n_iters; i++) {
+         unsigned it = out->iters[i].set + 1;
+         unsigned tc = out->iters[i].set + (vary.color ? 0 : 1);
 
-         if (out.iters[i].sample) {
+         if (out->iters[i].sample) {
             /* sample half: coordinate set + 1, 2-D or projected (docs/PDS.md).
              * The sample half is independent of the iterate half, so a sample
              * is merged into the previous DOUTI when that one is a plain
@@ -7873,7 +7935,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
              * point coordinate's (its w1 bits are the sample half's), nor a
              * flat one's (b25-26 2 may take the sample's coordinate too).
              * Otherwise a pure sample (source 0x24). */
-            bool proj = out.iters[i].proj;
+            bool proj = out->iters[i].proj;
             unsigned prev = so->prog.n_douti - 1;
             struct sgx_pds_douti *d =
                so->prog.n_douti ? &so->prog.douti[prev] : NULL;
@@ -7886,14 +7948,14 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                d->sample_set = tc;
                d->dim2 = !proj;
                d->proj = proj;
-               so->prog.douti_tex[prev] = out.iters[i].sampler + 1;
+               so->prog.douti_tex[prev] = out->iters[i].sampler + 1;
                last_sample = prev;
             } else if (so->prog.n_douti == SGXWS_MAX_DOUTI) {
                so->douti_overflow = true;
                break;
             } else {
                last_sample = so->prog.n_douti;
-               so->prog.douti_tex[so->prog.n_douti] = out.iters[i].sampler + 1;
+               so->prog.douti_tex[so->prog.n_douti] = out->iters[i].sampler + 1;
                so->prog.douti[so->prog.n_douti++] = (struct sgx_pds_douti){
                   .sample_set = tc,
                   .dim2 = !proj,
@@ -7905,7 +7967,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
             /* returned F16, two registers (opts.f16_samples): the DDK's T3
              * for a sample its program does math on, as a whole word but a
              * volume's depth */
-            if (out.iters[i].f16) {
+            if (out->iters[i].f16) {
                so->prog.douti_t3_clr[last_sample] = ~SGX_TEX_T3_DEPTH;
                so->prog.douti_t3_set[last_sample] = 0x01028800u;
             }
@@ -7922,21 +7984,21 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          /* set 0 as the vertex color: source 0x20, four components into
           * one register as BGRA8 */
          bool color =
-            vary.color && out.iters[i].set == 0 && !out.iters[i].pointcoord;
+            vary.color && out->iters[i].set == 0 && !out->iters[i].pointcoord;
 
          last_plain = so->prog.n_douti;
          so->prog.douti[so->prog.n_douti++] = (struct sgx_pds_douti){
             .src = color ? 0x20 : tc,
-            .comps = color ? 4 : out.iters[i].comps,
+            .comps = color ? 4 : out->iters[i].comps,
             .iterate = true,
             /* 2: the provoking (last) vertex's value, 3 interpolated; only
              * the color source iterates flat */
-            .b25_26 = out.iters[i].flat ? 2 : 3,
-            .prec1 = out.iters[i].f16,
-            .w1 = out.iters[i].pointcoord ? 0x10 : 0,
+            .b25_26 = out->iters[i].flat ? 2 : 3,
+            .prec1 = out->iters[i].f16,
+            .w1 = out->iters[i].pointcoord ? 0x10 : 0,
          };
       }
-      if (so->code && out.discards && !so->douti_overflow) {
+      if (so->code && out->discards && !so->douti_overflow) {
          /* the triangle's depth plane (source 0x22, 3 components) after the
           * inputs: pa<n> on, n = the registers the iterations above fill (an
           * F32 component 1, an F16 pair 1, a sampled texel or the vertex
@@ -7956,8 +8018,8 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                pa++;
          }
          /* (an F16 sample fills two) */
-         for (unsigned i = 0; i < out.n_iters; i++)
-            pa = MAX2(pa, (unsigned)out.iters[i].pa + out.iters[i].regs);
+         for (unsigned i = 0; i < out->n_iters; i++)
+            pa = MAX2(pa, (unsigned)out->iters[i].pa + out->iters[i].regs);
          if (so->prog.n_douti == SGXWS_MAX_DOUTI) {
             so->douti_overflow = true;
          } else {
@@ -8011,12 +8073,36 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       fprintf(
          stderr,
          "sgx: compiled %s shader: %u instructions, %u temps, %u constants, %u iterators\n",
-         vertex ? "vertex" : "fragment", out.n_code, out.n_temps, so->n_consts,
-         out.n_iters);
+         vertex ? "vertex" : "fragment", out->n_code, out->n_temps,
+         so->n_consts, out->n_iters);
    so->kind = so->prog.code ? SGX_SHADER_COMPILED : SGX_SHADER_UNSUPPORTED;
-   sgx_shader_free(&out);
+   sgx_shader_free(out);
    ralloc_free(nir);
    return so->kind == SGX_SHADER_COMPILED;
+}
+
+/* (the program on the heap: a struct sgx_shader is tens of KB, and an app's
+ * thread compiling it may have a small stack) */
+static bool
+compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
+                    nir_shader *orig, const struct sgx_varyings *fs_vary,
+                    unsigned srgb, uint32_t srgb_filter, const uint16_t *swz,
+                    uint32_t not_bgra, const uint8_t *vtx_fmt, bool points,
+                    uint32_t depth, const uint8_t *compare, uint32_t ref_clamp,
+                    uint32_t shadow_lin, uint32_t dep_mip, uint32_t es2_mag,
+                    bool cov, unsigned pos_epi, bool as_floats)
+{
+   struct sgx_shader *out = calloc(1, sizeof(*out));
+   bool ok;
+
+   if (!out)
+      return false;
+   ok = compile_shader_out(ctx, so, orig, fs_vary, srgb, srgb_filter, swz,
+                           not_bgra, vtx_fmt, points, depth, compare, ref_clamp,
+                           shadow_lin, dep_mip, es2_mag, cov, pos_epi,
+                           as_floats, out);
+   free(out);
+   return ok;
 }
 
 /* A program float_ints picks compiled with its integers as floats, and
@@ -8936,7 +9022,7 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
       vs->nir &&
       tex_key_of(vs->nir, 0, vs->offset_units,
                  ctx->base.screen->shader_caps[MESA_SHADER_VERTEX].integers,
-                 ctx->vs_views, ctx->vs_samplers, &k);
+                 sgx_vtx_views(ctx), sgx_vtx_samplers(ctx), &k);
 
    /* the depth clamp: z kept inside, and the fragment variant's varying
     * (lower_dclamp_vs) */
@@ -8983,6 +9069,7 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    (*slot)->dclamp = dclamp;
    (*slot)->gs_pass = vs->gs_pass;
    (*slot)->gs_ubase = vs->gs_ubase;
+   (*slot)->gs_copy = vs->gs_copy;
    tex_key_set(*slot, &k);
    if (!compile_shader(ctx, *slot, vs->nir, fs ? fs->vary : NULL, k.srgb,
                        k.srgb_filter, k.swz, k.not_bgra, vtx_fmt, points,
@@ -9208,7 +9295,15 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
     * between levels (the nearer level's taps), then the filter (the TPU's
     * own unfiltered sample).  The variant keeps the key it was asked for;
     * one that still doesn't compile is kept as failed. */
-   const struct sgx_pipe_shader asked = **slot;
+   /* (a copy on the heap: tens of KB, and the app's thread compiling it may
+    * have a small stack) */
+   struct sgx_pipe_shader *asked = malloc(sizeof(*asked));
+
+   if (!asked) {
+      (*slot)->failed = true;
+      return fs->kind != SGX_SHADER_COMPILED ? fs : NULL;
+   }
+   *asked = **slot;
 
    for (unsigned step = 0;; step++) {
       if (compile_shader(ctx, *slot, fs->nir, NULL, k.srgb, k.srgb_filter,
@@ -9220,17 +9315,21 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
       free((*slot)->code);
       free((*slot)->code1);
       FREE((*slot)->vary);
-      **slot = asked;
-      if (step == 0 && asked.plane_mip) {
+      **slot = *asked;
+      if (step == 0 && asked->plane_mip) {
          (*slot)->plane_mip = 0;
-         fprintf(stderr, "sgx: units %#x filter one level only (out of "
-                         "temporaries)\n", asked.plane_mip);
-      } else if (step < 2 && asked.plane) {
+         fprintf(stderr,
+                 "sgx: units %#x filter one level only (out of "
+                 "temporaries)\n",
+                 asked->plane_mip);
+      } else if (step < 2 && asked->plane) {
          (*slot)->plane = (*slot)->plane_mag = (*slot)->plane_min = 0;
          (*slot)->plane_mip = (*slot)->plane_mipped = 0;
          (*slot)->plane_half = 0;
-         fprintf(stderr, "sgx: units %#x sampled unfiltered (out of "
-                         "temporaries)\n", asked.plane);
+         fprintf(stderr,
+                 "sgx: units %#x sampled unfiltered (out of "
+                 "temporaries)\n",
+                 asked->plane);
          step = 1;
       } else {
          (*slot)->failed = true;
@@ -9238,14 +9337,16 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
       }
    }
    if (!(*slot)->failed) {
-      (*slot)->plane = asked.plane;
-      (*slot)->plane_mag = asked.plane_mag;
-      (*slot)->plane_min = asked.plane_min;
-      (*slot)->plane_mip = asked.plane_mip;
-      (*slot)->plane_mipped = asked.plane_mipped;
-      (*slot)->plane_half = asked.plane_half;
+      (*slot)->plane = asked->plane;
+      (*slot)->plane_mag = asked->plane_mag;
+      (*slot)->plane_min = asked->plane_min;
+      (*slot)->plane_mip = asked->plane_mip;
+      (*slot)->plane_mipped = asked->plane_mipped;
+      (*slot)->plane_half = asked->plane_half;
+      free(asked);
       return *slot;
    }
+   free(asked);
    /* (a fixed program the dither couldn't compile: drawn as it was) */
    return fs->kind != SGX_SHADER_COMPILED ? fs : NULL;
 }
@@ -9513,8 +9614,20 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
       *why = "the two shaders' uniforms";
       return NULL;
    }
+   /* the geometry shader's texture units after the vertex shader's, all
+    * within the vertex stage's (SGX_K_SIZE_UNITS: their sizes' constants) */
+   const unsigned tex_base = MAX2(BITSET_LAST_BIT(vs->nir->info.textures_used),
+                                  BITSET_LAST_BIT(vs->nir->info.samplers_used));
+   if (tex_base + MAX2(BITSET_LAST_BIT(gs->nir->info.textures_used),
+                       BITSET_LAST_BIT(gs->nir->info.samplers_used)) >
+       SGX_K_SIZE_UNITS) {
+      *why = "the two shaders' textures";
+      return NULL;
+   }
+   v.tex_base = tex_base;
    struct sgx_gs_pass_key key = {.k = SGX_K_GS / 4,
                                  .uniform_base = base,
+                                 .tex_base = tex_base,
                                  .record_vec4s = v.record_vec4s,
                                  .vertex_id = v.vertex_id,
                                  .flatshade_first = flatshade_first};
@@ -9535,6 +9648,7 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    }
    v.pass->gs_pass = true;
    v.pass->gs_ubase = base * 4;
+   v.copy->gs_copy = true;
 
    struct sgx_gs_variant *a =
       REALLOC(gs->gs_variants, gs->n_gs_variants * sizeof(*a),

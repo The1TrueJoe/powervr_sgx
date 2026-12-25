@@ -435,8 +435,10 @@ What it needs:
   the slots) are in, behind `SGX_DEBUG=gs` until GL 3.2 is advertised (run
   with `MESA_GL_VERSION_OVERRIDE=3.2`). One instance decides each branch for
   its group of four, so the pass's stores are branch-free (a store that
-  doesn't land goes to a spare primitive after the slots). Not yet: textures and uniform blocks
-  in the vertex or geometry shader of a pass, instancing, transform feedback
+  doesn't land goes to a spare primitive after the slots). Samplers in either shader of a pass read as
+  a vertex program's (the geometry shader's units after the vertex
+  shader's, 16 in all); not yet buffer textures there. Not yet: uniform
+  blocks in the vertex or geometry shader of a pass, instancing, transform feedback
   of a geometry shader's outputs.
 - **`PRIMITIVES_GENERATED` with a geometry shader** counts what it emitted:
   the pass stores its completed primitives' vertices in the x of the spare
@@ -445,6 +447,14 @@ What it needs:
   (`sgx_gs_gen`). The counts are read only when the query's result is, or
   when their chunk is used again (done by then, no wait). A query nobody
   reads never waits; with none active, nothing is noted.
+- **`gl_PrimitiveID` in the fragment shader:** a built-in varying both sides
+  place in a VAR slot (`legacy_slots`). A geometry shader writes it; the pass
+  stores the provoking vertex's in every corner. Without one, the vertex
+  variant gets an input of its own copied to the output
+  (`add_primitive_id`); only that flat output reads it, so the draw goes as
+  `flat_draw`, which fills it with each primitive's number (a quad's two
+  triangles one number, a polygon 0). Not yet: point draws, which don't go
+  through `flat_draw`, read 0.
 
 ## Tests that settle the open hardware questions
 

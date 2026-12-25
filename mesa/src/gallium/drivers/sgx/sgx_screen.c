@@ -135,6 +135,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "drive a core that is being brought up (docs/CORES.md's bring-up tier), which is refused otherwise"},
    {"gs", SGX_DEBUG_GS,
     "geometry shaders and GLSL 1.50 (GPU passes, docs/GL3.md), before GL 3.2 is advertised: MESA_GL_VERSION_OVERRIDE=3.2 to use them"},
+   {"novbuf", SGX_DEBUG_NO_VBUF,
+    "SGX530: every triangle through the draw module's pipeline to its last stage, not a draw's unclipped triangles as a vertex buffer (each vertex's words made once)"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
     "send SGX_FLUSH_HW_RENDER_TARGET at a target's destruction (hangs a srvinit microkernel)"},
    DEBUG_NAMED_VALUE_END};
@@ -236,8 +238,9 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
          (struct pipe_shader_caps *)&pscreen->shader_caps[s];
 
       if (s == MESA_SHADER_GEOMETRY && gs) {
-         /* (the pass: the vertex shader's inputs from records, no textures
-          * or blocks yet; its uniforms after the vertex shader's) */
+         /* (the pass: the vertex shader's inputs from records, no blocks
+          * yet; its uniforms after the vertex shader's, its texture units
+          * after the vertex shader's, all within the vertex stage's) */
          caps->max_instructions = caps->max_alu_instructions =
             caps->max_tex_instructions = 16384;
          caps->max_control_flow_depth = 32;
@@ -248,6 +251,9 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
          caps->indirect_const_addr = true;
          caps->max_temps = f->gl_max_temps;
          caps->integers = true;
+         if (sgx_vtf())
+            caps->max_texture_samplers = caps->max_sampler_views =
+               SGX_K_SIZE_UNITS;
          continue;
       }
       if (s != MESA_SHADER_VERTEX && s != MESA_SHADER_FRAGMENT)
