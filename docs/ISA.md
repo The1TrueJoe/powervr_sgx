@@ -608,8 +608,11 @@ with `mask=1` writes the `pa` and `o` banks (`mov pa0, r0` copies `r0`; `mov o2,
 and register stores (`str`, `st`) read `r`, `pa` and `o` correctly. No write to the `r` bank
 lands, in any form tried: `limm` (plain and `skipinv`), `mov` (`mask=1`, `rcnt`, plain),
 `and`/`or` (`skipinv`, `mask=1`, `rcnt`), `imae`. `r0`-`r12` read the same fixed values in
-every run. `limm` as the SGX545 encodes it writes no bank here (`r`, `pa`, `o`). Whether
-plain `mov` into `pa` writes, and what allocates the event task's temporaries, aren't known.
+every run. Into `pa`: `limm` writes (a patched one too), as do `and`/`or`/`shl` (plain,
+`mask=1`, `rcnt`), `imae`, loads, and predicated `mov`s; `mov` needs `mask=1`, as on the
+SGX530. **`skipinv` stops the write** (`limm` and `or` with it leave `pa` unchanged). Writable
+`pa` reaches `pa35` (not `pa63`), the event info word's attribute size of 9 in fours. What
+allocates the event task's temporaries isn't known.
 
 h22 = fmt (format select, **oracle**): set when any source is F16; every
 source number then has 6 bits and number bit 6 marks that source as F16

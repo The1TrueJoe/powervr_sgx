@@ -43,6 +43,10 @@ DCU_INVALID = 0              # EVENT_STATUS2 has b0-7 only: no DCU invalidate ev
 # SGX545's second wait, EVENT_STATUS2 b12, has no bit here.
 OTPM_CLEAR_WAITS = [(CR_EVENT_STATUS, 0x100000, CR_EVENT_HOST_CLEAR)]  # noqa: F405
 
+# The event task's r bank takes no writes here, and its 36 primary attributes take every
+# write the image makes (hardware, sgx535.md "Gate 3"; ISA.md "SGX535 event task"): its
+# working registers r<n> are assembled as pa<n>.
+TEMP_BANK = "pa"
 ISA_CORE = 545               # assembled with the SGX545's encodings, as the SGX530's
                              # image is: sgx.xml describes only the SGX545
 

@@ -90,6 +90,9 @@ def resolve():
                                                 # limm_ours does not, so either works)
         else:
             text = val
+        bank = getattr(ukernel, "TEMP_BANK", "r")
+        if bank != "r":                        # the working registers in another bank
+            text = re.sub(r"\br(\d+)\b", lambda t: bank + t.group(1), text)
         m = re.match(r"(\(!?p\d\)\s*)?(ba|br)\s+([A-Za-z_]\w*)\s*(\[.*\])?$", text.strip())
         if m:
             name = m.group(3)
