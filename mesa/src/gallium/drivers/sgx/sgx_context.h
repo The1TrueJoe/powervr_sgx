@@ -80,6 +80,10 @@ static_assert(SGX_K_TEXSIZE + 2 * SGX_K_TEXSIZE_UNITS <= SGX_K_INSTANCE,
  * quad_vote_any, a loop whose instances leave at different trips and that
  * has no bound) */
 #define SGX_K_GROUP 2044
+/* ARB_depth_clamp (sgx_program.c lower_dclamp_vs/_fs), two floats: the
+ * vertex program's viewport z scale and translate, the fragment program's
+ * depth range (min, max) */
+#define SGX_K_DCLAMP 2045
 /* the sampler unit that alpha plane is read through, past the API's */
 #define SGX_RT_ALPHA_UNIT (PIPE_MAX_SAMPLERS - 1)
 /* The driver's block of constant numbers for programs compiled with the
@@ -93,6 +97,8 @@ static_assert(SGX_K_INSTANCE < SGX_K_POLYOFF && SGX_K_POLYOFF < SGX_K_SIZE,
               "the offset's constant is past gl_InstanceID");
 static_assert(SGX_K_RT_SIZE + 2 <= SGX_K_GROUP && SGX_K_GROUP < SGX_K_SIZE,
               "the instance slots' address between them");
+static_assert(SGX_K_GROUP < SGX_K_DCLAMP && SGX_K_DCLAMP + 2 <= SGX_K_SIZE,
+              "the depth clamp's constants overlap the native-integer block");
 static_assert(SGX_K_POLYOFF < SGX_K_RT_SIZE && SGX_K_RT_SIZE + 2 <= SGX_K_SIZE,
               "the color buffer's size overlaps the native-integer block");
 #define SGX_K_INSTANCE_INT 2096
@@ -335,6 +341,10 @@ struct sgx_pipe_shader {
    /* vertex: compiled for a [0,1] clip depth (rasterizer.clip_halfz), with
     * z >= 0 as a user clip plane of its own (add_halfz_clip_plane) */
    bool clip_halfz;
+   /* ARB_depth_clamp (lower_dclamp_vs/_fs): a vertex variant keeps z inside
+    * the clip volume (1), and hands its fragment variant the depth (2); a
+    * fragment variant (1, with a depth buffer) writes it clamped */
+   uint8_t dclamp;
    /* fragment: the same decoding what the samplers in its mask sample as
     * sRGB, and swizzling what each sampler view's swizzle says (formats st
     * stores in another, GL_R16 as RGBA8; 0: none) (sgx_fs_for) */
@@ -371,6 +381,9 @@ struct sgx_pipe_shader {
    uint8_t rt_int;
    /* and an unsigned float one (R11G11B10F's planes): negative stored 0 */
    bool rt_ufloat;
+   /* and its plane holds an F16 pair (sgx_tex_half_pairs): plane c is
+    * channels 2c and 2c + 1 (the compiler's rt_half) */
+   bool rt_half;
    /* color buffer 0 is native RGB565 (PBE 3): output 0's channels packed
     * as the DDK's color word (pack_565_outputs) */
    bool rt_565;
@@ -493,6 +506,9 @@ struct sgx_pipe_shader {
    uint32_t n16_one, n16_snorm;
    /* of those, units whose plane reads the PDS may make (tex_n16_pds) */
    uint32_t n16_pds;
+   /* units bound to planes of F16 pairs (sgx_tex_half_pairs; the compiler's
+    * tex_srgb16 + tex_f16), and of those RG16F's, one plane (tex_n16_one) */
+   uint32_t f16x2, f16_one;
 };
 
 struct sgx_vertex_elements {
