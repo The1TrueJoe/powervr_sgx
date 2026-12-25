@@ -60,9 +60,11 @@ have() {
 	return 1
 }
 
-# The messages in $out on lines this change adds, as annotations.
+# The messages in $out on lines this change adds, as annotations. When the
+# tool exited non-zero, it must have printed something difffilter can read.
 filter() {
-	$PY -I "$here/difffilter.py" --check "$check" --base "$BASE" $all --fix "$1" < "$out"
+	$PY -I "$here/difffilter.py" --check "$check" --base "$BASE" $all --fix "$1" \
+		${tool_failed:+--tool-failed} < "$out"
 }
 
 # tool OK_CODES CMD...: CMD's output into $out. An exit code outside OK_CODES
@@ -71,10 +73,12 @@ tool() {
 	ok=$1
 	shift
 	"$@" > "$out" 2>&1
-	rc=$?
-	case " $ok " in *" $rc "*) return 0 ;; esac
+	trc=$?
+	tool_failed=
+	[ "$trc" = 0 ] || tool_failed=1
+	case " $ok " in *" $trc "*) return 0 ;; esac
 	cat "$out"
-	say error "$check: $1 exited $rc, so it did not check anything"
+	say error "$check: $1 exited $trc, so it did not check anything"
 	return 1
 }
 
@@ -84,6 +88,7 @@ onlist() {
 	shift
 	if [ -z "$list" ]; then
 		: > "$out"
+		tool_failed=
 		return 0
 	fi
 	set -f
@@ -101,7 +106,7 @@ onlist() {
 run_names() {
 	$PY -I "$here/textcheck.py" selftest >/dev/null || return 1
 	tool "0 1" $PY -I "$here/textcheck.py" names || return 1
-	$PY -I "$here/difffilter.py" --check names --all < "$out" \
+	$PY -I "$here/difffilter.py" --check names --all ${tool_failed:+--tool-failed} < "$out" \
 		--fix "describe the hardware generically; .github/lint/forbidden-names.txt lists the names"
 }
 
@@ -206,6 +211,14 @@ run_mesa() {
 	tool "0 1" git-clang-format --binary "$cf" --diff --extensions c,h,cc,cpp "$MB" -- mesa/src ||
 		return 1
 	$PY -I "$here/textcheck.py" diffdiag clang-format < "$out" > "$out.cf"
+	case $? in
+	0 | 1) ;;
+	*)
+		cat "$out.cf"
+		say error "$check: textcheck.py diffdiag failed, so nothing was checked"
+		return 1
+		;;
+	esac
 	mv "$out.cf" "$out"
 	filter \
 		"git clang-format $MB -- mesa/src"
