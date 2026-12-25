@@ -448,6 +448,13 @@ module_param_named(bringup_gate, pvrsgx_bringup_gate, uint, 0444);
 MODULE_PARM_DESC(bringup_gate,
 		 "SGX535 bring-up: 1 reads registers only, 2 also runs the reset and BIF set-up, then puts the core back in reset, 3 also drives the 2D core through the MMU, 4 starts the microkernel instead, then stops it, 5 also sends it one empty command (default 1)");
 
+static uint pvrsgx_bringup_kicks[8];
+static int pvrsgx_bringup_kicks_n;
+module_param_array_named(bringup_kicks, pvrsgx_bringup_kicks, uint, &pvrsgx_bringup_kicks_n,
+			 0444);
+MODULE_PARM_DESC(bringup_kicks,
+		 "SGX535 bring-up: gate 3's follow-up kicks, each the kicker count b0-7, b30 writes EVENT_KICKER again first, b31 skips EVENT_KICK (default one kick, the count +1)");
+
 static int pvrsgx_bringup_2d_alpha = -1;
 module_param_named(bringup_2d_alpha, pvrsgx_bringup_2d_alpha, int, 0444);
 MODULE_PARM_DESC(bringup_2d_alpha,
@@ -761,6 +768,30 @@ static void bringup_fw_state(struct pvrsgx_device *sdev, const char *when, char 
 }
 
 /*
+ * One of bringup_kicks: the kicker count, then EVENT_KICK, and 20 ms later
+ * whether a task ran (the heartbeat) and what the core reads.
+ */
+static void bringup_fw_kick(struct pvrsgx_device *sdev, u32 k)
+{
+	const u32 *t = sdev->fw.cpu[PVRSGX_FW_TA3DCTL];
+	u32 *kicker = sdev->fw.cpu[PVRSGX_FW_KICKER];
+	u32 hb = READ_ONCE(t[0x2a]);
+
+	*kicker = k & 0xff;
+	/* The count reaches memory before the kick. */
+	wmb();
+	if (k & BIT(30))
+		sgx_wr(sdev, SGX_CR_EVENT_KICKER, sdev->fw.addr[PVRSGX_FW_KICKER]);
+	if (!(k & BIT(31)))
+		sgx_wr(sdev, SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);
+	msleep(20);
+	drm_info(&sdev->base,
+		 "SGX535 kick 0x%08x: heartbeat %u -> %u, kicker %u, EVENT_STATUS 0x%08x MEM_REQ_STAT 0x%08x\n",
+		 k, hb, READ_ONCE(t[0x2a]), READ_ONCE(*kicker), sgx_rd(sdev, SGX_CR_EVENT_STATUS),
+		 sgx_rd(sdev, sdev->cr->bif_mem_req_stat));
+}
+
+/*
  * Gate 4 (bringup_gate=5): one command through the CCB, a PROCESS_QUEUES with no
  * cache control and nothing queued. The microkernel takes it off the ring and
  * counts it (done_seq).
@@ -799,11 +830,15 @@ static int bringup_fw(struct pvrsgx_device *sdev)
 	u32 *kicker = sdev->fw.cpu[PVRSGX_FW_KICKER];
 
 	bringup_fw_state(sdev, "started", buf);
-	/* A kick with no command: the count moves (never to 0), the CCB doesn't. */
-	*kicker = ((*kicker + 1) & 0xff) ?: 1;
-	/* The count reaches memory before the kick. */
-	wmb();
-	sgx_wr(sdev, SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);
+	for (int i = 0; i < pvrsgx_bringup_kicks_n; i++)
+		bringup_fw_kick(sdev, pvrsgx_bringup_kicks[i]);
+	if (!pvrsgx_bringup_kicks_n) {
+		/* A kick with no command: the count moves (never to 0), the CCB doesn't. */
+		*kicker = ((*kicker + 1) & 0xff) ?: 1;
+		/* The count reaches memory before the kick. */
+		wmb();
+		sgx_wr(sdev, SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);
+	}
 	msleep(20);
 	bringup_fw_state(sdev, "after an event", buf);
 	if (pvrsgx_bringup_gate >= 5)
