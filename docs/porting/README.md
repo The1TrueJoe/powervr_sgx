@@ -17,7 +17,7 @@ microkernel source. A new core is added as data in each of them, not by copying 
 | SGX535 | USSE | Intel CE4100, Intel Poulsbo (GMA 500), Apple A4 | Bring-up on a CE4100 |
 | SGX530 | USSE | TI OMAP3, TI AM335x and AM3517 | Experimental, on an OMAP3630 board; fact sheet: [cores/sgx530.md](cores/sgx530.md); a host-tiled 3D path proposal: [cores/sgx530-host-tiling.md](cores/sgx530-host-tiling.md) |
 | SGX540 | USSE | TI OMAP4 | Wanted |
-| SGX544 | USSE2 | Allwinner A31 and A83T, TI OMAP5 and AM57xx | Experimental, being ported; needs USSE2 support in the compiler and assembler. The USSE2 instruction set: [cores/usse2-isa.md](cores/usse2-isa.md), summarized in [ISA.md](../ISA.md) "USSE2 (SGX544)"; how its facts are known: [CLEANROOM-COVERAGE.md](../CLEANROOM-COVERAGE.md), "The SGX544's documents" |
+| SGX544 | USSE2 | Allwinner A31 and A83T, TI OMAP5 and AM57xx | Experimental, being ported; needs USSE2 support in the compiler and assembler. SGX544MP2 (Allwinner A31) fact sheet, from power-up to the 3D: [cores/sgx544-a31.md](cores/sgx544-a31.md); its bring-up plan: [cores/sgx544-a31-plan.md](cores/sgx544-a31-plan.md); the program forms and values the driver follows: [cores/sgx544-observed.md](cores/sgx544-observed.md). The USSE2 instruction set: [cores/usse2-isa.md](cores/usse2-isa.md), summarized in [ISA.md](../ISA.md) "USSE2 (SGX544)"; how its facts are known: [CLEANROOM-COVERAGE.md](../CLEANROOM-COVERAGE.md), "The SGX544's documents" |
 | SGX543, SGX554 | USSE2 | Some MediaTek SoCs | Wanted; share the SGX544's USSE2 work |
 
 The tiers, what each core does today, and the rules for shared code are in
@@ -32,6 +32,12 @@ The cores marked USSE share an instruction set with the SGX545, so most of the w
 the per-core facts and the platform glue. Each core's facts, sourced and tagged, go in a fact sheet under
 [cores/](cores/) before they go into the driver tables. USSE2 is a different instruction set and a
 larger project.
+
+The SGX544 pages name their tablet runs by date and name (`runs-2026-12-19/tskip`). Those are
+the run records of the A31 port, its scripts, logs and results; they are kept outside this
+repository, and the pages quote what each run showed. The builds of the driver those runs used are
+named by short labels (the `coal` build, `cmb7`): a label is the driver as it stood for that run,
+and the run record holds its sources.
 
 ## The guides
 

@@ -287,16 +287,19 @@ static void pb_init(struct pvrsgx_pb *pb)
 #define PVRSGX_PB_HALVES_DEFAULT	0u
 static unsigned int pvrsgx_sgx544_pb_halves = PVRSGX_PB_HALVES_DEFAULT;
 module_param_named(sgx544_pb_halves, pvrsgx_sgx544_pb_halves, uint, 0444);
-MODULE_PARM_DESC(sgx544_pb_halves, "SGX544: the parameter buffer twice the size, in two halves that render scenes alternate between (default 0: one PB, every scene the whole of it; 1 is what sgx544_overlap 2 and 3 need, opt-in until the intermittent TA-finish hang is root-caused)");
+MODULE_PARM_DESC(sgx544_pb_halves, "SGX544: the parameter buffer twice the size, in two halves that render scenes alternate between (default 0: one PB, every scene the whole of it; 1 is what sgx544_overlap 2 and 3 need without the one list, opt-in: its scenes share one page count, which hangs a TA beside a 3D now and then)");
 
 /*
- * SGX544 overlap (default 0, read at the PB's creation; used by sgx544_overlap=2):
- * one free list for the TA and the 3D, loaded only while the GPU is idle, in
- * place of sgx544_pb_halves (docs/porting/ta-3d-single-list.md, "The small form").
+ * SGX544 overlap (read at the PB's creation; used by sgx544_overlap=2): one free
+ * list for the TA and the 3D, loaded only while the GPU is idle, in place of
+ * sgx544_pb_halves (docs/porting/ta-3d-single-list.md, "The small form"). The
+ * default, PVRSGX_ONE_LIST_AUTO (-1), follows sgx544_overlap's own default: the
+ * one list when the image's features made it pick overlap (sdev->ovl.one_list).
  */
-static unsigned int pvrsgx_sgx544_ovl_one_list;
-module_param_named(sgx544_ovl_one_list, pvrsgx_sgx544_ovl_one_list, uint, 0444);
-MODULE_PARM_DESC(sgx544_ovl_one_list, "SGX544 overlap, on trial: a TA beside a running 3D takes its pages from the live free list, which is loaded as new only when the GPU is idle; replaces sgx544_pb_halves (default 0)");
+#define PVRSGX_ONE_LIST_AUTO		(-1)
+static int pvrsgx_sgx544_ovl_one_list = PVRSGX_ONE_LIST_AUTO;
+module_param_named(sgx544_ovl_one_list, pvrsgx_sgx544_ovl_one_list, int, 0444);
+MODULE_PARM_DESC(sgx544_ovl_one_list, "SGX544 overlap: a TA beside a running 3D takes its pages from the live free list, which is loaded as new only when the GPU is idle; replaces sgx544_pb_halves (default -1: as sgx544_overlap's default picked by the image; 0 off, 1 on, which needs an image with the host's release and events)");
 
 /* Never given to a context, so never the GPU's: freed now, so the next PB gets the heap's base. */
 static void pb_free_unused(struct pvrsgx_device *sdev, struct pvrsgx_pb *pb)
@@ -314,6 +317,8 @@ static struct pvrsgx_pb *pb_create(struct pvrsgx_device *sdev, u32 req_pages)
 {
 	struct pvrsgx_pb *pb = kzalloc_obj(*pb);
 	u32 pages = (req_pages ?: pvrsgx_pb_default_pages(sdev)) + PB_EXTRA_PAGES;
+	bool one_list = pvrsgx_sgx544_ovl_one_list == PVRSGX_ONE_LIST_AUTO ?
+			sdev->ovl.one_list : pvrsgx_sgx544_ovl_one_list > 0;
 	int err;
 
 	if (!pb)
@@ -326,10 +331,15 @@ static struct pvrsgx_pb *pb_create(struct pvrsgx_device *sdev, u32 req_pages)
 	 * one list that a scene finds at least half free (pvrsgx_pb_list_due()).
 	 */
 	if (sdev->family->core == PVRSGX_CORE_SGX544 &&
-	    (pvrsgx_sgx544_ovl_one_list || READ_ONCE(pvrsgx_sgx544_pb_halves))) {
+	    (one_list || READ_ONCE(pvrsgx_sgx544_pb_halves))) {
+		if (one_list && (sdev->fw.features & PVRSGX_UKFW_FOR_ONE_LIST) !=
+		    PVRSGX_UKFW_FOR_ONE_LIST)
+			drm_warn_once(&sdev->base,
+				      "sgx544_ovl_one_list: the image's features 0x%x lack 0x%lx: a TA beside a 3D may break the list\n",
+				      sdev->fw.features, PVRSGX_UKFW_FOR_ONE_LIST);
 		if (pages * PVRSGX_PB_HALVES <= pvrsgx_heaps(sdev)->pb_max_pages + PB_EXTRA_PAGES) {
 			pages *= PVRSGX_PB_HALVES;
-			pb->one_list = pvrsgx_sgx544_ovl_one_list;
+			pb->one_list = one_list;
 			pb->halves = !pb->one_list;
 		} else {
 			drm_warn(&sdev->base, "sgx544_pb_halves: %#x pages twice is past the heap's %#x; one PB\n",

@@ -88,8 +88,8 @@ struct seq_buf;
  */
 #define PVRSGX_UKFW_HOST_TA_EVENTS	BIT(8)
 /*
- * A build variant on trial (UK_XR_RELEASE_BY_HOST, sgx544_ovl_one_list): a render's 3D completes
- * at its end and keeps its pages; pvrsgx_ta.c's scene_release() returns them.
+ * A build variant (UK_XR_RELEASE_BY_HOST, sgx544_ovl_one_list): a render's 3D completes at its
+ * end and keeps its pages; pvrsgx_ta.c's scene_release() returns them.
  */
 #define PVRSGX_UKFW_RELEASE_BY_HOST	BIT(9)
 /*
@@ -97,6 +97,12 @@ struct seq_buf;
  * neither handles nor acknowledges them, and the driver keeps them from starting it.
  */
 #define PVRSGX_UKFW_HOST_EVENTS	BIT(10)
+/*
+ * What a TA beside a 3D on the one free list needs of the image: the host returns the 3D's
+ * pages between the two, and no event of theirs is the microkernel's
+ * (docs/porting/ta-3d-single-list.md §10-12). Without both the list breaks or an end is lost.
+ */
+#define PVRSGX_UKFW_FOR_ONE_LIST	(PVRSGX_UKFW_RELEASE_BY_HOST | PVRSGX_UKFW_HOST_EVENTS)
 
 #define HOSTCTL_INIT_COMPLETE		BIT(0)
 #define HOSTCTL_POWMAN_POWEROFF_COMPLETE BIT(3)
