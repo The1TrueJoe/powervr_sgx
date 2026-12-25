@@ -66,6 +66,10 @@ INV_DONE_3D = 0x45
 # the colour, the clear shader's offset and the tile width didn't move. As on the SGX530, the
 # transfer advances its CCB first and starts the 3D last.
 XFER_KICK_LAST = True
+# A CE4100's microkernel read the kernel CCB's offsets through its data cache after a
+# transfer completed, took a command the host hadn't written, and left the read offset one
+# past the write offset (2026-12-25): it invalidates the cache before those reads.
+KCCB_DC_INVAL = True
 WAIT_BOUND = 0xffff          # every wait gives up after 65535 polls and logs itself
                              # in WAIT_TIMEOUT_ID/CT (the manifest's "waits" names it)
 HEARTBEAT = 0x2a             # control block +0xa8: +1 per event, the watchdog's progress

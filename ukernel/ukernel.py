@@ -378,6 +378,18 @@ class Asm:
         # frames, still intermittent lockup_TA) — the TA-cache invalidate is not the
         # terminate-kick cause. See the op0x100 flush at ta_finished's tail instead.
 
+    def kccb_dc_inval(self):
+        """KCCB_DC_INVAL: invalidate the data cache (0x804 b28, done at EVENT_STATUS
+        b26) so the kernel CCB's offsets are read from memory."""
+        if not KCCB_DC_INVAL:
+            return
+        self.i("limm r5, #268435456")                  # 0x10000000
+        self.i(f"ldr r4, #{0x804 // 4}")
+        self.i("wdf")
+        self.i("or r4, r4, r5")
+        self.i(f"str #{0x804 // 4}, r4")
+        self.wait(CR_EVENT_STATUS, 0x04000000, CR_EVENT_HOST_CLEAR)
+
     def invalidate3d(self):
         """DDK-ordered 3D-side cache invalidate,
         used on the overlap queued 3D route. Unlike invalidate(), the MADD cache
@@ -883,6 +895,7 @@ def build(a):
     a.label("tmr_tick_check")
     # (Escape (b), the OOM terminate watchdog, was dropped: not DDK behaviour. The next-OOM grant
     # is the real scene-finish mechanism, and the teardown + 0x658 fixes removed the hang it guarded.)
+    a.kccb_dc_inval()
     a.i(f"ld.a.d r5, r17, #{SA_KCCBCTL} [moe]")
     a.i("wdf")
     a.i("ld.a.d r6, r5, #0 [moe]")                 # kernel CCB write offset
@@ -1617,6 +1630,7 @@ def build(a):
     # driven EDM. ui32InterruptFlags is host-
     # control word 8; the host gates its power-down on ui32InterruptClearFlags,
     # so re-raising the bit is idempotent and never storms.
+    a.kccb_dc_inval()
     a.i(f"ld.a.d r1, r17, #{SA_KCCBCTL} [moe]")
     a.i("wdf")
     a.i("ld.a.d r2, r1, #0 [moe]")                 # write offset
@@ -3033,6 +3047,7 @@ def build(a):
     # Safe here, NOT in kick_end: the completion cleared the in-flight markers, so k_ta
     # won't defer the queued kick and there is no defer-loop; and the idle/active-power
     # path reaches this label only with an empty CCB (WO == RO), so it is a no-op there.
+    a.kccb_dc_inval()
     a.i(f"ld.a.d r5, r17, #{SA_KCCBCTL} [moe]")
     a.i("wdf")
     a.i("ld.a.d r6, r5, #0 [moe]")                 # kernel CCB write offset
