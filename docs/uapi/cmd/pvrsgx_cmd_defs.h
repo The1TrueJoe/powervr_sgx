@@ -24,6 +24,8 @@ struct pvrsgx_cmd_render_all {
 	struct drm_powervr_sgx_cmd_render base;
 	struct drm_powervr_sgx_ext_sgx545_render sgx545_render;
 	struct drm_powervr_sgx_ext_vis_results vis_results;
+	struct drm_powervr_sgx_ext_sgx544_render sgx544_render;
+	struct drm_powervr_sgx_ext_sgx544_zls sgx544_zls;
 };
 
 struct pvrsgx_cmd_ta_kick_all {
@@ -35,6 +37,8 @@ struct pvrsgx_cmd_transfer_all {
 	struct drm_powervr_sgx_cmd_transfer base;
 	struct drm_powervr_sgx_ext_sgx530_transfer sgx530_transfer;
 	struct drm_powervr_sgx_ext_sgx530_zls sgx530_zls;
+	struct drm_powervr_sgx_ext_sgx544_transfer_regions sgx544_transfer_regions;
+	struct drm_powervr_sgx_ext_sgx544_ta sgx544_ta;
 };
 
 /* Extension name -> 1 + the command it belongs to, 0 for none. */
@@ -42,5 +46,6 @@ extern const u8 pvrsgx_cmd_ext_owner[64];
 
 extern const struct pvrsgx_cmd_core pvrsgx_cmd_core_sgx545;
 extern const struct pvrsgx_cmd_core pvrsgx_cmd_core_sgx530;
+extern const struct pvrsgx_cmd_core pvrsgx_cmd_core_sgx544;
 
 #endif /* PVRSGX_CMD_DEFS_H */

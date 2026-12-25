@@ -21,6 +21,16 @@ module_param_named(allow_unisolated, pvrsgx_allow_unisolated, bool, 0444);
 MODULE_PARM_DESC(allow_unisolated,
 		 "Run a single-context core (SGX530), where clients can reach the firmware and each other's commands (default off)");
 
+/*
+ * The experimental SGX544 (docs/CORES.md, the gating): off by default, so the
+ * driver leaves the core alone, its clocks, reset and registers untouched,
+ * unless this asks for it.
+ */
+static bool pvrsgx_enable_sgx544;
+module_param_named(sgx544, pvrsgx_enable_sgx544, bool, 0444);
+MODULE_PARM_DESC(sgx544,
+		 "Run the experimental SGX544 (Allwinner A31), whose client code is not validated and whose clients are not isolated (default off)");
+
 static const struct pvrsgx_core_regs sgx545_regs = {
 	.core_id = SGX_CR_CORE_ID,
 	.core_revision = SGX_CR_CORE_REVISION,
@@ -164,10 +174,159 @@ static const struct pvrsgx_heap_layout sgx530_heaps = {
 	.usse_window_log2 = 15,
 };
 
+/*
+ * SGX544 (the Allwinner A31's SGX544MP2), docs/porting/cores/sgx544-a31-plan.md
+ * §1.2. The offsets are each core's, within its 16 KiB bank.
+ */
+static const struct pvrsgx_core_regs sgx544_regs = {
+	.core_id = SGX544_CR_CORE_ID,
+	.core_revision = SGX544_CR_CORE_REVISION,
+	/*
+	 * ISP, ISP2, TSP, TE, MTE, DPM, VDM, PDS, IDXFIFO, TA, BIF core, 2 bits
+	 * each: every field automatic is 0x002aaaaa.
+	 */
+	.clkgatectl_units = GENMASK(21, 0),
+	.clkgatectl_dpm = GENMASK(11, 10),
+	.clkgatectl2 = SGX_CR_CLKGATECTL2,
+	/*
+	 * PBE, TCU L2, UCACHE L2, USE0, ITR0, TEX0 in b0-11; USE1, ITR1, TEX1 in
+	 * b14-19; DCU L2, DCU1 and DCU0 L0/L1 in b22-27: automatic is 0x0a8a8aaa.
+	 */
+	.clkgatectl2_units = GENMASK(11, 0) | GENMASK(19, 14) | GENMASK(27, 22),
+	.clkgatestatus = SGX_CR_CLKGATESTATUS,
+	.clkgatestatus_dpm = SGX_CR_CLKGATESTATUS_DPM_CLKS,
+	.clkgatectlovr = 0x000c,
+	.pds_inv3 = 0x0adc,
+	.soft_reset_bif = SGX_CR_SOFT_RESET_BIF_RESET,
+	/* VDM b1 to UCACHEL2 b11, ITR b13 to DCU_L0L1 b19; b12 has no name */
+	.soft_reset_cores = GENMASK(11, 1) | GENMASK(19, 13),
+	.event_kick2 = 0x0ac0,
+	.event_kick2_now = SGX_CR_EVENT_KICK2_NOW,
+	/*
+	 * EVENT_KICK starts no event task on this core; EVENT_KICK2 in core 0's
+	 * bank does every time (sgx544-a31.md, "One event task per reset
+	 * without fa440700"), so it is the CCB doorbell too.
+	 */
+	.host_kick2 = true,
+	.use_code_base0 = SGX_CR_USE_CODE_BASE_0,
+	/* Not in the SGX544's register set. */
+	.pds_exec_base = 0,
+	.bif_int_stat_fault_req = GENMASK(13, 0),
+	/* Not known on this core: the SGX545's field. */
+	.bif_int_stat_fault_type = SGX_CR_BIF_INT_STAT_FAULT_TYPE,
+	.bif_fault_addr = SGX_MMU_ADDR_MASK,
+	.bif_bank_set = SGX_CR_BIF_BANK_SET,
+	/* EDM b0-3, TA b4-7, 3D b12-15, PTLA b16-19 */
+	.bif_bank0 = SGX_CR_BIF_BANK0,
+	.bif_ctrl_inval = SGX544_CR_BIF_CTRL_INVAL,
+	.bif_ctrl_inval_all = SGX544_CR_BIF_CTRL_INVAL_ALL,
+	/* Address b0-25, data master b26-27; the address unit is a guess. */
+	.use_code_base_dm_shift = 26,
+	.use_code_base_addr_shift = 6,
+	.cr_b30 = 0x0b30,
+	/* The SGX545's event PDS registers: a guess, read back before a kick. */
+	.event_pds_enable = SGX545_CR_EVENT_PDS_ENABLE,
+	.event_pds_enable_all = SGX545_CR_EVENT_PDS_ENABLE_ALL,
+	.event_pds_base = SGX545_CR_EVENT_PDS_BASE,
+	.event_pds_data0 = SGX545_CR_EVENT_PDS_DATA0,
+	.event_pds_data1 = SGX545_CR_EVENT_PDS_DATA1,
+};
+
+/*
+ * The SGX544MP2's window: the three master writes that switch the cores'
+ * clocks on, then the master soft-reset pulse.
+ */
+static const struct pvrsgx_core_init_reg sgx544mp_clocks_on[] = {
+	{ SGX544_CR_MASTER_CORE, SGX544_CR_MASTER_CORE_CLOCKS_ON_VAL },
+	{ SGX544_CR_MASTER_CLKGATECTL_4020, SGX544_CR_MASTER_CLKGATECTL_4020_ON_VAL },
+	{ SGX544_CR_MASTER_CLKGATECTL_4004, SGX544_CR_MASTER_CLKGATECTL_4004_ON_VAL },
+};
+
+static const struct pvrsgx_core_mp sgx544mp = {
+	.window = SGX544MP_WINDOW_SIZE,
+	.bank_size = SGX544MP_BANK_SIZE,
+	.core0 = SGX544MP_CORE_BANK(0),
+	.max_cores = SGX544MP_MAX_CORES,
+	.master_core_id = SGX544_CR_MASTER_CORE_ID,
+	.master_core_id_cores = SGX544_CR_MASTER_CORE_ID_CORES_MASK,
+	.clocks_on = sgx544mp_clocks_on,
+	.num_clocks_on = ARRAY_SIZE(sgx544mp_clocks_on),
+	.master_soft_reset = SGX544_CR_MASTER_SOFT_RESET,
+	.master_soft_reset_all = SGX544_CR_MASTER_SOFT_RESET_ALL_VAL,
+	.master_bif_ctrl = SGX544_CR_MASTER_BIF_CTRL,
+	/*
+	 * The USSE invalidate request enable, set at the reset (sgx544-a31.md,
+	 * "The master's bank").
+	 */
+	.slc_ctrl = SGX544_CR_MASTER_SLC_CTRL,
+	.slc_ctrl_init = SGX544_CR_MASTER_SLC_CTRL_INIT,
+	/* The bypass beside it: BYP_CC alone, so the CC's requests are cached. */
+	.slc_ctrl_bypass = SGX544_CR_MASTER_SLC_CTRL_BYPASS,
+	.slc_ctrl_bypass_init = SGX544_CR_MASTER_SLC_CTRL_BYPASS_INIT,
+};
+
+/* The SGX545's layout; each USE code base reaches 8 MiB on USSE2 cores (a guess). */
+static const struct pvrsgx_heap_layout sgx544_heaps = {
+	.params_3d = { PVRSGX_HEAP_3D_PARAMS, PVRSGX_HEAP_TA_DATA },
+	.ta_data = { PVRSGX_HEAP_TA_DATA, PVRSGX_HEAP_SYNC },
+	.sync = { PVRSGX_HEAP_SYNC, PVRSGX_HEAP_PDS_PIXEL },
+	.pds_pixel = { PVRSGX_HEAP_PDS_PIXEL, PVRSGX_HEAP_KERNEL_CODE },
+	.kernel_code = { PVRSGX_HEAP_KERNEL_CODE, PVRSGX_HEAP_PDS_VERTEX },
+	.pds_vertex = { PVRSGX_HEAP_PDS_VERTEX, PVRSGX_HEAP_KERNEL_DATA },
+	.kernel_data = { PVRSGX_HEAP_KERNEL_DATA, PVRSGX_HEAP_USSE_PIXEL },
+	.usse_pixel = { PVRSGX_HEAP_USSE_PIXEL,
+			PVRSGX_HEAP_USSE_PIXEL + PVRSGX_HEAP_USSE_PIXEL_SIZE },
+	.usse_vertex = { PVRSGX_HEAP_USSE_VERTEX,
+			 PVRSGX_HEAP_USSE_VERTEX + PVRSGX_HEAP_USSE_VERTEX_SIZE },
+	.general = { PVRSGX_HEAP_GENERAL, PVRSGX_HEAP_TEXTURE },
+	.texture = { PVRSGX_HEAP_TEXTURE, SZ_4G },
+	.pb_max_pages = 0x8000,
+	.usse_window_log2 = 23,
+};
+
+/*
+ * Init script part 2 for the SGX544, written in this order at every start,
+ * after the reset (mp_reset()) and before the init kick: the host's interrupt,
+ * then the two registers a job runs with that the reset does not set --
+ * 0x0a74 at the value the microkernel keeps across a transfer's own field, and
+ * 0x0bb4 = 0, which sends the 3D's requests through directory list 0, the
+ * running job's VM, instead of BIF_BANK0's 3D index. The rest of the stock
+ * script belongs to starting the microkernel.
+ */
+static const struct pvrsgx_core_init_reg sgx544_init_regs[] = {
+	{ SGX_CR_EVENT_HOST_ENABLE, SGX_CR_EVENT_STATUS_SW_EVENT },
+	{ SGX_CR_EVENT_HOST_ENABLE2, 0 },
+	{ SGX544_CR_0A74, SGX544_CR_0A74_INIT },
+	{ SGX544_CR_0BB4, SGX544_CR_0BB4_LIST0 },
+};
+
+/*
+ * Bring-up's one EDM task on the SGX544 (docs/porting/cores/sgx544-a31.md,
+ * "Starting a task" and "The first task ran"): the event PDS values the stock
+ * init writes in core 0's bank; the DOUTU words that ran the first task, code
+ * base 15 and code offset 0 (the SGX530's word 0 has b21 too, which moved the
+ * fetch to window offset 0x102000 here); code base 15 for the EDM's data
+ * master 3; the pair the stock lockup check reads for EDM tasks in flight
+ * (their XOR; each reads 0x00010000 at idle); and the BIF fault requestors
+ * seen so far. Where word 0 takes a nonzero code offset, and in what unit, is
+ * still unknown: offset 0 works, and bytes at b4 is a guess.
+ */
+static const struct pvrsgx_core_edm_task sgx544_edm_task = {
+	.event_pds_data0 = 1,
+	.event_pds_data1 = 0x00012001,
+	.event_pds_enable = 0x2200c000,
+	.doutu = { 0x0000000f, 0x04000000, 0x00000001 },
+	.doutu_offset_bytes = true,
+	.use_code_base_dm = 3,
+	.edm_busy = { 0x0b10, 0x0b1c },
+	/* From which fetch moved the fault ("The first task ran"). */
+	.bif_req_names = { [12] = "usse code", [13] = "pds" },
+};
+
 static const struct pvrsgx_core_family families[] = {
 	{
 		.name = "SGX545",
-		.core = 545,
+		.core = PVRSGX_CORE_SGX545,
 		.core_id = 0x01150000,
 		.regs = &sgx545_regs,
 		.features = PVRSGX_FEATURE_MULTIPLE_MEM_CONTEXTS |
@@ -191,7 +350,7 @@ static const struct pvrsgx_core_family families[] = {
 	{
 		/* One memory context, one kick (BRN_22934), 28-bit addresses. */
 		.name = "SGX530",
-		.core = 530,
+		.core = PVRSGX_CORE_SGX530,
 		/* Read on an OMAP3630 board. */
 		.core_id = 0x01120000,
 		.regs = &sgx530_regs,
@@ -201,6 +360,14 @@ static const struct pvrsgx_core_family families[] = {
 		.num_dir_lists = 1,
 		.va_bits = 28,
 		.heaps = &sgx530_heaps,
+		/*
+		 * Bring-up: its one memory context leaves every client able to
+		 * reach the firmware and the others' commands, so it runs only
+		 * with @unisolated open, as the old allow_unisolated parameter
+		 * had it. Its host-tiled transfer extension and its unmap probe
+		 * are bring-up paths behind the same property.
+		 */
+		.unisolated = true,
 		.quirks = PVRSGX_QUIRK_BRN_28889 | PVRSGX_QUIRK_KICKER_SKIP_ZERO,
 		/*
 		 * Its jobs are transfers of at most 16 tiles, done in milliseconds;
@@ -223,6 +390,43 @@ static const struct pvrsgx_core_family families[] = {
 		.cmds = &pvrsgx_cmd_core_sgx530,
 		.init_regs = sgx530_init_regs,
 		.num_init_regs = ARRAY_SIZE(sgx530_init_regs),
+	},
+	{
+		/*
+		 * In bring-up: USSE2, for which the validator's table doesn't
+		 * exist yet. Only the sun6i glue names it (pvrsgx_of.c). Its
+		 * client code is taken unvalidated and its clients are not kept
+		 * from the firmware or from each other, so the core runs with
+		 * @unisolated open rather than behind a module parameter.
+		 */
+		.name = "SGX544",
+		.core = PVRSGX_CORE_SGX544,
+		/* Read on the A31 board: id 0x0119, SLC 1, 2 cores, config multi. */
+		.core_id = 0x01191201,
+		.regs = &sgx544_regs,
+		.features = PVRSGX_FEATURE_MULTIPLE_MEM_CONTEXTS |
+			    PVRSGX_FEATURE_MULTI_EVENT_KICK |
+			    PVRSGX_FEATURE_EDM_VERTEX_PDSADDR_FULL_RANGE |
+			    PVRSGX_FEATURE_IMPORT_DMA_SYNC,
+		.isa = PVRSGX_ISA_USSE2,
+		.unisolated = true,
+		.num_dir_lists = 8,
+		.va_bits = 32,
+		.heaps = &sgx544_heaps,
+		.mp = &sgx544mp,
+		.event_pds_guessed = true,
+		/*
+		 * The 3D's 0xa64: 0x4000, what a transfer of a 64x64 target
+		 * completes with on this core (docs/porting/cores/sgx544-a31.md).
+		 */
+		.pixel_event_cfg = 0x4000,
+		/* 32-pixel-wide tiles, as the TA's: what sizes its RT datasets. */
+		.tile_w_log2 = 5,
+		/* Transfers, and renders run as a transfer with a TA pass (stage 7). */
+		.cmds = &pvrsgx_cmd_core_sgx544,
+		.init_regs = sgx544_init_regs,
+		.num_init_regs = ARRAY_SIZE(sgx544_init_regs),
+		.edm_task = &sgx544_edm_task,
 	},
 };
 
@@ -270,6 +474,19 @@ static const struct pvrsgx_core_info cores[] = {
 		.clock_hz = 200000000,
 		.fw_name = "powervr_sgx/sgx530.usse",
 		.fw_legacy = "powervr_sgx/sgx530_ukernel.bin",
+	},
+	{
+		/*
+		 * Revision read on the A31 board. 300 MHz from pll9, as the
+		 * A31's DDK sets it. Its microkernel file is a bring-up build
+		 * (ukernel/build.py sgx544, with guessed words), so no
+		 * MODULE_FIRMWARE().
+		 */
+		.family = &families[2],
+		.name = "Allwinner A31 (SGX544MP2 1.1.5)",
+		.core_rev = 0x00010105,
+		.clock_hz = 300000000,
+		.fw_name = "powervr_sgx/sgx544_ukernel.bin",
 	},
 };
 
@@ -338,6 +555,21 @@ const struct pvrsgx_core_family *pvrsgx_core_family_get(unsigned int core)
 		if (families[i].core == core)
 			return &families[i];
 	return NULL;
+}
+
+/*
+ * Whether the module options let the driver touch this core at all. A gated
+ * core (docs/CORES.md) is left alone, before its clocks or any register, unless
+ * its option is set; @param names that option for the log.
+ */
+bool pvrsgx_core_enabled(unsigned int core, const char **param)
+{
+	*param = NULL;
+	if (core == PVRSGX_CORE_SGX544) {
+		*param = "sgx544";
+		return pvrsgx_enable_sgx544;
+	}
+	return true;
 }
 
 /* The entry for this part, or NULL if the driver doesn't know it. */

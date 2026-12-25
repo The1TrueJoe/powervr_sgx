@@ -36,7 +36,7 @@ static void core_test_unknown(struct kunit *test)
 {
 	KUNIT_EXPECT_NULL(test, pvrsgx_core_family_get(0));
 	KUNIT_EXPECT_NULL(test, pvrsgx_core_family_get(535));
-	KUNIT_EXPECT_NULL(test, pvrsgx_core_family_get(544));
+	KUNIT_EXPECT_NULL(test, pvrsgx_core_family_get(540));
 }
 
 /* Every entry is one the driver can drive, with the registers it reads first. */
@@ -100,8 +100,8 @@ static void core_test_sgx545_values(struct kunit *test)
 /*
  * The SGX530: one directory list, 28 bits, BRN_28889 and the kicker count that
  * skips 0, imports synced through the DMA API, a 100 ms job timeout, a layout
- * the EDM reaches. No other family has the kicker quirk, the DMA syncs or a
- * timeout of its own.
+ * the EDM reaches. No other family has the kicker quirk or a timeout of its
+ * own; the SGX545 (x86, coherent) doesn't sync imports through the DMA API.
  */
 static void core_test_sgx530(struct kunit *test)
 {
@@ -119,9 +119,10 @@ static void core_test_sgx530(struct kunit *test)
 		if (families[i].core == 530)
 			continue;
 		KUNIT_EXPECT_FALSE(test, families[i].quirks & PVRSGX_QUIRK_KICKER_SKIP_ZERO);
-		KUNIT_EXPECT_FALSE(test, families[i].features & PVRSGX_FEATURE_IMPORT_DMA_SYNC);
 		KUNIT_EXPECT_EQ(test, families[i].job_timeout_ms, 0);
 	}
+	KUNIT_EXPECT_FALSE(test, pvrsgx_core_family_get(545)->features &
+			   PVRSGX_FEATURE_IMPORT_DMA_SYNC);
 	KUNIT_EXPECT_EQ(test, f->regs->event_kick2, 0);
 	KUNIT_EXPECT_EQ(test, f->regs->bif_bank0, 0);
 	KUNIT_EXPECT_EQ(test, f->regs->clkgatectl2, 0);
@@ -129,6 +130,100 @@ static void core_test_sgx530(struct kunit *test)
 	KUNIT_EXPECT_FALSE(test, pvrsgx_core_single_context(pvrsgx_core_family_get(545)));
 	KUNIT_EXPECT_STREQ(test, pvrsgx_core_lookup(f, 0x01120000, 0x00010205)->name,
 			   "TI OMAP3630 (SGX530 1.2.5)");
+}
+
+/*
+ * The SGX544 (A31 SGX544MP2): the registers that moved from the SGX545, 8
+ * directory lists, USSE2, imports synced through the DMA API (non-coherent
+ * ARM), the unit clock values that run its event timer, and the part.
+ */
+static void core_test_sgx544(struct kunit *test)
+{
+	const struct pvrsgx_core_family *f = pvrsgx_core_family_get(544);
+	const struct pvrsgx_core_regs *cr;
+
+	KUNIT_ASSERT_NOT_NULL(test, f);
+	cr = f->regs;
+	KUNIT_EXPECT_STREQ(test, f->name, "SGX544");
+	KUNIT_EXPECT_TRUE(test, pvrsgx_core_family_usable(f));
+	KUNIT_EXPECT_FALSE(test, pvrsgx_core_single_context(f));
+	KUNIT_EXPECT_EQ(test, f->num_dir_lists, 8);
+	KUNIT_EXPECT_EQ(test, f->va_bits, 32);
+	KUNIT_EXPECT_EQ(test, f->isa, PVRSGX_ISA_USSE2);
+	KUNIT_EXPECT_TRUE(test, f->features & PVRSGX_FEATURE_IMPORT_DMA_SYNC);
+	KUNIT_EXPECT_FALSE(test, f->features & PVRSGX_FEATURE_PDS_DATA_INTERLEAVE_2DWORDS);
+	KUNIT_EXPECT_TRUE(test, f->event_pds_guessed);
+	KUNIT_EXPECT_EQ(test, f->heaps->usse_window_log2, 23);
+	KUNIT_EXPECT_EQ(test, cr->core_id, 0x0020);
+	KUNIT_EXPECT_EQ(test, cr->core_revision, 0x0024);
+	KUNIT_EXPECT_EQ(test, cr->event_kick2, 0x0ac0);
+	KUNIT_EXPECT_TRUE(test, cr->host_kick2);
+	/* Transfers, and renders run as a transfer with a TA pass (stage 7). */
+	KUNIT_EXPECT_PTR_EQ(test, f->cmds, &pvrsgx_cmd_core_sgx544);
+	KUNIT_EXPECT_TRUE(test, f->cmds->cmds[PVRSGX_CMD_TRANSFER]->supported);
+	KUNIT_EXPECT_TRUE(test, f->cmds->cmds[PVRSGX_CMD_RENDER]->supported);
+	KUNIT_EXPECT_TRUE(test, f->cmds->cmds[PVRSGX_CMD_TA_KICK]->supported);
+	KUNIT_EXPECT_EQ(test, pvrsgx_cmd_ext_mask(f->cmds->cmds[PVRSGX_CMD_RENDER]),
+			BIT_ULL(DRM_POWERVR_SGX_EXT_SGX544_RENDER) |
+			BIT_ULL(DRM_POWERVR_SGX_EXT_VIS_RESULTS) |
+			BIT_ULL(DRM_POWERVR_SGX_EXT_SGX544_ZLS));
+	/* The RT dataset's tiles: 32 pixels wide, as the TA's. */
+	KUNIT_EXPECT_EQ(test, f->tile_w_log2, 5);
+	KUNIT_EXPECT_EQ(test, cr->pds_inv3, 0x0adc);
+	KUNIT_EXPECT_EQ(test, cr->pds_exec_base, 0);
+	KUNIT_EXPECT_EQ(test, cr->use_code_base_dm_shift, 26);
+	KUNIT_EXPECT_EQ(test, cr->bif_int_stat_fault_req, GENMASK(13, 0));
+	KUNIT_EXPECT_EQ(test, cr->soft_reset_bif | cr->soft_reset_cores, 0x000fefff);
+	KUNIT_EXPECT_EQ(test, SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_AUTO), 0x002aaaaa);
+	KUNIT_EXPECT_EQ(test, SGX_CLKG_ALL(cr->clkgatectl2_units, SGX_CLKG_AUTO), 0x0a8a8aaa);
+	KUNIT_EXPECT_EQ(test, SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_ON), 0x00155555);
+	KUNIT_EXPECT_EQ(test, SGX_CLKG_ALL(cr->clkgatectl2_units, SGX_CLKG_ON), 0x05454555);
+	KUNIT_EXPECT_STREQ(test, pvrsgx_core_lookup(f, 0x01191201, 0x00010105)->name,
+			   "Allwinner A31 (SGX544MP2 1.1.5)");
+	KUNIT_EXPECT_NULL(test, pvrsgx_core_lookup(f, 0x01191201, 0x0001000e));
+	KUNIT_EXPECT_NULL(test, pvrsgx_core_lookup(pvrsgx_core_family_get(545), 0x01191201,
+						   0x00010105));
+	for (unsigned int i = 0; i < ARRAY_SIZE(families); i++) {
+		if (families[i].core == 544)
+			continue;
+		KUNIT_EXPECT_EQ(test, families[i].isa, PVRSGX_ISA_SGX545);
+		KUNIT_EXPECT_NULL(test, families[i].mp);
+		KUNIT_EXPECT_EQ(test, families[i].regs->bif_ctrl_inval, 0);
+	}
+}
+
+/*
+ * The SGX544MP2's window: four 16 KiB banks, core i at (i + 2) * 16 KiB; the
+ * three master writes that switch the cores' clocks on, in their order; the
+ * master soft-reset pulse; BIF_CTRL_INVAL for the directory cache.
+ */
+static void core_test_sgx544_mp(struct kunit *test)
+{
+	const struct pvrsgx_core_family *f = pvrsgx_core_family_get(544);
+	const struct pvrsgx_core_mp *mp;
+
+	KUNIT_ASSERT_NOT_NULL(test, f);
+	mp = f->mp;
+	KUNIT_ASSERT_NOT_NULL(test, mp);
+	KUNIT_EXPECT_EQ(test, mp->window, 0x10000);
+	KUNIT_EXPECT_EQ(test, mp->bank_size, 0x4000);
+	KUNIT_EXPECT_EQ(test, mp->core0, 0x8000);
+	KUNIT_EXPECT_EQ(test, mp->core0 + (mp->max_cores - 1) * mp->bank_size + mp->bank_size,
+			mp->window);
+	KUNIT_EXPECT_EQ(test, mp->master_core_id, 0x4010);
+	KUNIT_EXPECT_EQ(test, mp->master_core_id_cores, GENMASK(11, 8));
+	KUNIT_ASSERT_EQ(test, mp->num_clocks_on, 3);
+	KUNIT_EXPECT_EQ(test, mp->clocks_on[0].reg, 0x4000);
+	KUNIT_EXPECT_EQ(test, mp->clocks_on[0].val, 0x1);
+	KUNIT_EXPECT_EQ(test, mp->clocks_on[1].reg, 0x4020);
+	KUNIT_EXPECT_EQ(test, mp->clocks_on[1].val, 0x2aa);
+	KUNIT_EXPECT_EQ(test, mp->clocks_on[2].reg, 0x4004);
+	KUNIT_EXPECT_EQ(test, mp->clocks_on[2].val, 0xa);
+	KUNIT_EXPECT_EQ(test, mp->master_soft_reset, 0x4080);
+	KUNIT_EXPECT_EQ(test, mp->master_soft_reset_all, 0x57f);
+	KUNIT_EXPECT_EQ(test, mp->master_bif_ctrl, 0x4c00);
+	KUNIT_EXPECT_EQ(test, f->regs->bif_ctrl_inval, 0x0c34);
+	KUNIT_EXPECT_EQ(test, f->regs->bif_ctrl_inval_all, BIT(3));
 }
 
 /*
@@ -156,6 +251,8 @@ static struct kunit_case pvrsgx_core_test_cases[] = {
 	KUNIT_CASE(core_test_table),
 	KUNIT_CASE(core_test_sgx545_values),
 	KUNIT_CASE(core_test_sgx530),
+	KUNIT_CASE(core_test_sgx544),
+	KUNIT_CASE(core_test_sgx544_mp),
 	KUNIT_CASE(core_test_cpu_latency),
 	{}
 };

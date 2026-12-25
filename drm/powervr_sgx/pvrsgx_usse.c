@@ -44,7 +44,6 @@ enum pvrsgx_usse_slot_kind {
 #define USSE_MAX_SLOTS	4
 #define USSE_MAX_PIECES	3
 #define USSE_ALWAYS	0xff
-
 /* An operand slot: its value is the pieces' bits, each shifted into place. */
 struct pvrsgx_usse_slot {
 	u8 kind;
@@ -71,6 +70,8 @@ static const struct {
 	u32 n;
 } isas[] = {
 	[PVRSGX_ISA_SGX545] = { pvrsgx_usse_forms, ARRAY_SIZE(pvrsgx_usse_forms) },
+	/* No forms: every instruction is refused until docs/ describes USSE2. */
+	[PVRSGX_ISA_USSE2] = { NULL, 0 },
 };
 
 /* The register files an operand's bank and extension bits select. */
@@ -97,39 +98,52 @@ static const u8 src_files[8] = {
 
 static const u8 src0_files[4] = { USSE_R, USSE_PA, USSE_O, USSE_SA };
 
+/* USSE_SEL()'s flag above the bit, and the bit's number. */
+#define USSE_FMT_SELECT_SHIFT	7
+#define USSE_FMT_SELECT_FLAG	BIT(USSE_FMT_SELECT_SHIFT)
+#define USSE_FMT_BIT_MASK	GENMASK(5, 0)
+/* An operand's number, bit 6 apart, before the register file is read. */
+#define USSE_NUM_MASK		GENMASK(5, 0)
+#define USSE_FILE_BIT		7	/* the register file's field starts here */
+#define USSE_FILE_NUMBER_MASK	GENMASK(2, 0)	/* its number, above the operand's */
+#define USSE_SRC0_FILE_MASK	GENMASK(1, 0)	/* src0 has four files */
+#define USSE_FILE_ONE_MASK	GENMASK(0, 0)	/* one bit picks dst1's */
+/* An operand's number before the register file is chosen: 7 bits, then the file. */
+#define USSE_OPERAND_NUMBER_MASK	GENMASK(6, 0)
+
 /* g46 on (number 110) is undocumented; i0-i3 and idx1-idx2 are what exists. */
 #define USSE_CG_END		110
 #define USSE_I_LAST		3
 
 static bool usse_slot_ok(const struct pvrsgx_usse_slot *s, u64 w)
 {
-	bool sel = (s->fmt & 0x80) && (w & BIT_ULL(s->fmt & 0x3f));
+	bool sel = (s->fmt & USSE_FMT_SELECT_FLAG) && (w & BIT_ULL(s->fmt & USSE_FMT_BIT_MASK));
 	u32 v = 0, n, file;
 
 	if (s->when != USSE_ALWAYS && !(w & BIT_ULL(s->when)))
 		return true;
 	for (int i = 0; i < USSE_MAX_PIECES && s->p[i].width; i++)
 		v |= ((w >> s->p[i].lo) & GENMASK_ULL(s->p[i].width - 1, 0)) << s->p[i].shift;
-	n = v & 0x7f;
+	n = v & USSE_OPERAND_NUMBER_MASK;
 	switch (s->kind) {
 	case USSE_SLOT_DST:
-		file = dst_files[(v >> 7) & 7];
+		file = dst_files[(v >> USSE_FILE_BIT) & USSE_FILE_NUMBER_MASK];
 		break;
 	case USSE_SLOT_SRC:
-		file = src_files[(v >> 7) & 7];
+		file = src_files[(v >> USSE_FILE_BIT) & USSE_FILE_NUMBER_MASK];
 		break;
 	case USSE_SLOT_SRC0:
-		file = src0_files[(v >> 7) & 3];
+		file = src0_files[(v >> USSE_FILE_BIT) & USSE_SRC0_FILE_MASK];
 		break;
 	case USSE_SLOT_DST1:
-		file = (v >> 7) & 1 ? USSE_PA : USSE_R;
+		file = (v >> USSE_FILE_BIT) & USSE_FILE_ONE_MASK ? USSE_PA : USSE_R;
 		break;
 	default:
 		return false;
 	}
 	/* Bit 6 is a flag only where the format says so; elsewhere it counts. */
 	if (sel || (s->fmt == USSE_C10 && file == USSE_I))
-		n &= 0x3f;
+		n &= USSE_NUM_MASK;
 	switch (file) {
 	case USSE_CG:
 		/* Read only: what writing c or g does isn't known. */

@@ -24,6 +24,17 @@
 #include "pvrsgx_core.h"
 #include "pvrsgx_hw.h"
 
+/*
+ * A bring-up probe parameter's value. With DRM_POWERVR_SGX_BRINGUP_PROBES
+ * the probe is a module parameter, read once; without, it is a constant of
+ * its default and the code it guards folds away.
+ */
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_BRINGUP_PROBES)
+#define PVRSGX_PROBE(v)		READ_ONCE(v)
+#else
+#define PVRSGX_PROBE(v)		(v)
+#endif
+
 /* Device-wide ranges for kernel-owned objects. */
 enum pvrsgx_krange {
 	PVRSGX_KRANGE_KDATA,	/* firmware only */
@@ -34,8 +45,10 @@ enum pvrsgx_krange {
 	PVRSGX_KRANGE_COUNT
 };
 
+struct clk_bulk_data;
 struct firmware;
 struct pvrsgx_core_info;
+struct reset_control;
 struct gma500_sgx_device;
 struct pci_dev;
 struct pvrsgx_mmu;
@@ -62,6 +75,9 @@ struct pvrsgx_kmem {
 	/** @cpu: Write-combined kernel mapping. */
 	void *cpu;
 };
+
+/* probe_list_page: at most this many addresses. */
+#define PVRSGX_PROBE_LIST_ADDRS	4
 
 /* Firmware-visible buffers, in allocation order. */
 enum pvrsgx_fw_buf {
@@ -122,6 +138,11 @@ struct pvrsgx_fw {
 	u32 (*patches)[2];
 	/** @n_patches: Entries in @patches. */
 	u32 n_patches;
+	/**
+	 * @emit_pds: Device address of the PDS program the event task emits
+	 * (an image with a worker entry, SGX544 only), or 0.
+	 */
+	u32 emit_pds;
 };
 
 /* Display engine interrupt registers (gma500 psb_drv.h) and the SGX's bit. */
@@ -167,6 +188,35 @@ struct pvrsgx_device {
 	/** @irq: Its interrupt. */
 	int irq;
 
+	/**
+	 * @soc: On a device tree SoC whose GPU node has its own clocks and reset
+	 * (pvrsgx_of.c), those, switched with runtime PM; otherwise empty.
+	 */
+	struct pvrsgx_soc_power {
+		/** @soc.clks: The clocks, in the order they are enabled. */
+		struct clk_bulk_data *clks;
+		/** @soc.num_clks: How many. */
+		int num_clks;
+		/**
+		 * @soc.core_clk: The core clock, whose rate the microkernel's timer
+		 * follows (pvrsgx_clock_read()), or NULL when there is none to read.
+		 */
+		struct clk *core_clk;
+		/** @soc.rst: The GPU's reset, or NULL when there is nothing to switch. */
+		struct reset_control *rst;
+		/** @soc.settle_us: Wait after the power domain is up, before the reset. */
+		u32 settle_us;
+		/**
+		 * @soc.dramcom: The A31's DRAM masters' words (pvrsgx_of.c), checked at
+		 * each power-up, or NULL.
+		 */
+		void __iomem *dramcom;
+		/** @soc.dramcom_bad: The words found wrong at the last check, one bit each. */
+		u32 dramcom_bad;
+		/** @soc.on: Clocks enabled and the reset deasserted. */
+		bool on;
+	} soc;
+
 	/** @part: This board's part: its window's place and its power. */
 	const struct pvrsgx_part *part;
 	/** @family: The core the bus says is there, set before the probe reads a register. */
@@ -183,6 +233,8 @@ struct pvrsgx_device {
 	u32 core_id;
 	/** @core_rev: SGX_CR_CORE_REVISION. */
 	u32 core_rev;
+	/** @num_cores: Cores behind the window: 1, or the master's count on an MP part. */
+	u32 num_cores;
 
 	/** @kernel_mmu: Page directory the microkernel translates through. */
 	struct pvrsgx_mmu *kernel_mmu;
@@ -192,6 +244,11 @@ struct pvrsgx_device {
 	struct pvrsgx_mmu *reset_mmu;
 	/** @reset_page: The page every address of @reset_mmu maps. */
 	struct page *reset_page;
+	/**
+	 * @probe_list: Bring-up scratch pages (probe_list_page): the idle directory's,
+	 * then the firmware's, PVRSGX_PROBE_LIST_ADDRS addresses each.
+	 */
+	struct pvrsgx_kmem *probe_list[2 * PVRSGX_PROBE_LIST_ADDRS];
 
 	/** @fw: The microkernel and its buffers. */
 	struct pvrsgx_fw fw;
@@ -207,6 +264,14 @@ struct pvrsgx_device {
 	bool powered;
 	/** @fw_started: The microkernel has run since load; later starts are restarts. */
 	bool fw_started;
+	/**
+	 * @clock_rate_hz: The core clock's rate as last read (probe and every
+	 * microkernel start), or 0 when it couldn't be read: the part's or the
+	 * core's table value stands in then (pvrsgx_clock_hz()).
+	 */
+	u32 clock_rate_hz;
+	/** @probe_init_pending: probe_init_late: the bring-up init writes wait for a job. */
+	bool probe_init_pending;
 	/** @fw_gen: Restarts (resets and runtime resumes) since load. */
 	u32 fw_gen;
 	/** @lost: Firmware failed to restart; every job fails with -EIO. */
@@ -248,6 +313,69 @@ struct pvrsgx_device {
 	struct list_head active;
 	/** @last_fence: Hardware fence of the job last sent to the firmware. */
 	struct dma_fence *last_fence;
+	/**
+	 * @ovl: SGX544 TA/3D overlap (docs/porting/ta-3d-overlap.md). @ovl.mode
+	 * is sgx544_overlap as the scheduler was made with it.
+	 */
+	struct pvrsgx_overlap {
+		/** @ovl.mode: PVRSGX_OVL_* (pvrsgx_job.c). */
+		u32 mode;
+		/**
+		 * @ovl.pending: The job whose TA stage has run and whose 3D stage
+		 * waits for the 3D before it to finish, or NULL. Under @done_lock.
+		 */
+		struct pvrsgx_job *pending;
+		/** @ovl.last_vm: The VM of the job last run; compared, never dereferenced. */
+		const void *last_vm;
+		/**
+		 * @ovl.pd_3d: PVRSGX_OVL_ANY_VM: the directory the 3D last kicked
+		 * translates through on its own list, or 0.
+		 */
+		u32 pd_3d;
+		/** @ovl.overlapped: TA stages begun beside a running 3D. */
+		u64 overlapped;
+		/** @ovl.deferred: 3D stages left to the completion path. */
+		u64 deferred;
+		/** @ovl.held: Jobs held back to run alone (another VM's 3D in flight). */
+		u64 held;
+		/**
+		 * @ovl.turn: PVRSGX_OVL_SAME_VM: the scheduled fence of the held job
+		 * that runs next, before any other, or NULL. Of the run_job work alone.
+		 */
+		struct dma_fence *turn;
+		/*
+		 * When the last scene's free list was loaded, its TA last kicked,
+		 * the last 3D kicked and the last jobs found done, for
+		 * pvrsgx_ta_hang_log().
+		 */
+		/** @ovl.list_load_ns: The last scene's free list loaded. */
+		u64 list_load_ns;
+		/** @ovl.ta_kick_ns: Its TA last kicked. */
+		u64 ta_kick_ns;
+		/** @ovl.kick_3d_ns: The last 3D kicked. */
+		u64 kick_3d_ns;
+		/** @ovl.done_ns: The last jobs found done. */
+		u64 done_ns;
+		/* The one free list (sgx544_ovl_one_list). */
+		/** @ovl.list_gen: The microkernel run the one free list was loaded in. */
+		u32 list_gen;
+		/** @ovl.list_scenes: The scenes that took pages from it since. */
+		u32 list_scenes;
+		/**
+		 * @ovl.list_drain: The next scene must wait for an idle GPU and
+		 * load it again.
+		 */
+		bool list_drain;
+		/** @ovl.list_3d: The DPM's 3D side was loaded from the list since. */
+		bool list_3d;
+		/**
+		 * @ovl.release_gen: The microkernel run in which a 3D was set up whose
+		 * pages the host has still to return (scene_release()), or 0.
+		 */
+		u32 release_gen;
+		/** @ovl.list_loads, @ovl.list_carried: Scenes that loaded it, that did not. */
+		u64 list_loads, list_carried;
+	} ovl;
 #if IS_ENABLED(CONFIG_DEBUG_FS)
 	/** @dbg_render: The last render submitted, for debugfs "render". */
 	struct pvrsgx_render_dbg {
@@ -273,6 +401,11 @@ struct pvrsgx_device {
 	 * reservations and free memory: never the queue that signals fences.
 	 */
 	struct workqueue_struct *free_wq;
+	/**
+	 * @sched_wq: The scheduler's run_job and free_job work, ordered and
+	 * high priority; NULL before the scheduler is set up.
+	 */
+	struct workqueue_struct *sched_wq;
 	/** @poll_work: Checks completions while jobs are out. */
 	struct delayed_work poll_work;
 
@@ -353,6 +486,35 @@ struct pvrsgx_device {
 	u64 transfers_done;
 	/** @reap_work: Frees @graveyard entries a later render made safe. */
 	struct work_struct reap_work;
+	/**
+	 * @reap_lock: One reap at a time. A reap holds the objects it took off
+	 * @graveyard on a list of its own until it puts them on @kobj_unmapped,
+	 * so a full reap (unbind) running beside it would miss them.
+	 */
+	struct mutex reap_lock;
+
+	/** @live_node: In the module's list of devices whose release hasn't run (pvrsgx_drv.c). */
+	struct list_head live_node;
+	/**
+	 * @live: What can keep the DRM device from its release, counted for the
+	 * unload's report (pvrsgx_live_report()) and the status dump.
+	 */
+	struct pvrsgx_live_counts {
+		/** @live.files: Open DRM files. */
+		atomic_t files;
+		/** @live.vms: VMs not yet freed. Each holds the DRM device (drm_gpuvm). */
+		atomic_t vms;
+		/** @live.vm_frees: Deferred unmaps and teardowns, each holding the DRM device. */
+		atomic_t vm_frees;
+		/** @live.contexts: Contexts not yet freed. Each holds its VM. */
+		atomic_t contexts;
+		/** @live.jobs: Jobs created and not yet freed. Each holds its context. */
+		atomic_t jobs;
+	} live;
+	/** @vm_list_lock: Protects @vm_list. */
+	spinlock_t vm_list_lock;
+	/** @vm_list: Every VM not yet freed (&pvrsgx_vm.live_node), for the unload's report. */
+	struct list_head vm_list;
 	/** @prewarm_work: Makes @pb and fills @pool after probe (pvrsgx_device_prewarm()). */
 	struct work_struct prewarm_work;
 
@@ -435,6 +597,37 @@ static inline void sgx_wr(struct pvrsgx_device *sdev, u32 reg, u32 val)
 }
 
 /*
+ * Core i's own bank on an MP part, to add to a register's offset; 0 (bank 0)
+ * on a single core.
+ */
+static inline u32 pvrsgx_core_bank(const struct pvrsgx_device *sdev, unsigned int core)
+{
+	const struct pvrsgx_core_mp *mp = sdev->family->mp;
+
+	return mp ? mp->core0 + core * mp->bank_size : 0;
+}
+
+/*
+ * Where the event PDS registers, the kicks and the microkernel's run: core 0's
+ * bank on an MP part (docs/porting/cores/sgx544-a31.md, "The event PDS
+ * registers": the stock driver kicks there), bank 0 on a single core.
+ */
+static inline u32 pvrsgx_event_bank(const struct pvrsgx_device *sdev)
+{
+	return pvrsgx_core_bank(sdev, 0);
+}
+
+static inline u32 sgx_rd_core(struct pvrsgx_device *sdev, unsigned int core, u32 reg)
+{
+	return sgx_rd(sdev, pvrsgx_core_bank(sdev, core) + reg);
+}
+
+static inline void sgx_wr_core(struct pvrsgx_device *sdev, unsigned int core, u32 reg, u32 val)
+{
+	sgx_wr(sdev, pvrsgx_core_bank(sdev, core) + reg, val);
+}
+
+/*
  * What list 0 holds while no job runs: an empty directory, or on a
  * single-context core the firmware's, since the microkernel translates
  * through list 0 too.
@@ -490,17 +683,31 @@ void pvrsgx_share_fw_heaps(struct pvrsgx_device *sdev, struct pvrsgx_mmu *mmu);
 int pvrsgx_device_init(struct pvrsgx_device *sdev);
 void pvrsgx_device_prewarm(struct pvrsgx_device *sdev);
 void pvrsgx_device_unplug(struct pvrsgx_device *sdev);
+void pvrsgx_bif_fault_log(struct pvrsgx_device *sdev, u32 client_pd);
 void pvrsgx_irq_sync(struct pvrsgx_device *sdev);
 void pvrsgx_reset(struct pvrsgx_device *sdev, bool recovery);
+void pvrsgx_bif_dir_list0(struct pvrsgx_device *sdev, u32 pd);
+void pvrsgx_probe_list3d(struct pvrsgx_device *sdev, u32 list, u32 pd, bool bank0);
+u32 pvrsgx_reset_bif_value(struct pvrsgx_device *sdev, u32 i);
 int pvrsgx_poll(struct pvrsgx_device *sdev, const u32 *addr, u32 mask, u32 val,
 		unsigned int timeout_us);
 
-/* The SGX's clock: the part's when it names one, else the core entry's. */
-static inline u32 pvrsgx_clock_hz(const struct pvrsgx_device *sdev)
+/* The SGX's clock from the tables: the part's when it names one, else the core entry's. */
+static inline u32 pvrsgx_clock_table_hz(const struct pvrsgx_device *sdev)
 {
 	if (sdev->part && sdev->part->clock_hz)
 		return sdev->part->clock_hz;
 	return sdev->core->clock_hz;
 }
+
+/* The SGX's clock: the core clock's rate as last read, else the tables'. */
+static inline u32 pvrsgx_clock_hz(const struct pvrsgx_device *sdev)
+{
+	if (sdev->clock_rate_hz)
+		return sdev->clock_rate_hz;
+	return pvrsgx_clock_table_hz(sdev);
+}
+
+void pvrsgx_clock_read(struct pvrsgx_device *sdev);
 
 #endif /* PVRSGX_DEVICE_H */
