@@ -437,7 +437,14 @@ What it needs:
   its group of four, so the pass's stores are branch-free (a store that
   doesn't land goes to a spare primitive after the slots). Not yet: textures and uniform blocks
   in the vertex or geometry shader of a pass, instancing, transform feedback
-  of a geometry shader's outputs, `PRIMITIVES_GENERATED` with one.
+  of a geometry shader's outputs.
+- **`PRIMITIVES_GENERATED` with a geometry shader** counts what it emitted:
+  the pass stores its completed primitives' vertices in the x of the spare
+  primitive's first position (`count_vec4`; w keeps it behind the eye).
+  While a query that counts them is active, each piece's place is noted
+  (`sgx_gs_gen`). The counts are read only when the query's result is, or
+  when their chunk is used again (done by then, no wait). A query nobody
+  reads never waits; with none active, nothing is noted.
 
 ## Tests that settle the open hardware questions
 

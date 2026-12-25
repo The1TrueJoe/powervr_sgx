@@ -1254,6 +1254,9 @@ struct sgx_gs_pass_info {
                                  * a spare primitive's at the end included */
    uint8_t n_out;               /* vec4s a vertex */
    uint8_t pos;                 /* the vec4 of gl_Position, or 0xff */
+   /* the vec4, in an input primitive's slots, whose x is the vertices of
+    * the primitives it emitted (a float; PRIMITIVES_GENERATED) */
+   uint16_t count_vec4;
    uint8_t loc[SGX_GS_MAX_OUT]; /* each vec4's varying slot */
 };
 /* The pass: a vertex program run once per input primitive (its vertex id);
