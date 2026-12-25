@@ -59,6 +59,8 @@
  *   -F val     tile (0,0) of the clear's destination starts as val, not 0
  *   -b n       (bring-up) tiles 2^n pixels wide (an SGX535's width is unconfirmed)
  *   -3         (bring-up) the SGX530's words on any core (8-word PDS, 16-wide tiles, its 3D set)
+ *   -N off     (bring-up) a page of `nop [end]` at this offset in the pixel shader heap
+ *   -m words|@file   (bring-up) with -N, these code words at the page's start (hex, low word first)
  *   -M w0,w1,w2,w3[,ctl]   the end of tile DMAs these into pa0-pa3 (ctl default 0x80000003)
  *
  * Cases, 64x64 BGRA8888:
@@ -236,6 +238,32 @@ static unsigned int tile_w_log2_set;
 /* -3 (bring-up): the SGX530's words (sgxtex_core.sgx530) on another core */
 static int as_sgx530;
 
+/*
+ * -N off, -m words|@file (bring-up): a page of code at this offset in the pixel
+ * shader heap, for a task that runs code where none was put: `nop [end]`
+ * repeated, or these words from the page's start.
+ */
+static uint32_t code_page_off, code_page_words;
+static uint32_t code_page[1024];
+
+static void code_page_place(void)
+{
+	const int h = DRM_POWERVR_SGX_HEAP_USSE_PIXEL;
+	uint64_t next = heap_next[h];
+	struct buf p;
+
+	heap_next[h] = heap_base[h] + code_page_off;
+	p = bo(h, 0x1000);
+	heap_next[h] = next;
+	for (uint32_t o = 0; o < 0x1000; o += sizeof(sgxtex_nop_shader))
+		put(&p, p.va + o, sgxtex_nop_shader, 4);
+	if (code_page_words)
+		put(&p, p.va, code_page, code_page_words);
+	upload(&p, p.va, 0x1000);
+	if (verbose)
+		printf("code page at 0x%08x: %u words, then nop [end]\n", p.va, code_page_words);
+}
+
 /* -x word (bring-up, SGX530): the textured primary program's DOUTI word (ds1[1]) */
 static uint32_t tex_douti;
 static int tex_douti_set;
@@ -369,6 +397,8 @@ static void programs(void)
 	uint32_t sec[SGXTEX_SECONDARY_WORDS], nop;
 
 	usse = bo(DRM_POWERVR_SGX_HEAP_USSE_PIXEL, 0x20000);
+	if (code_page_off)
+		code_page_place();
 	if (bg_pad)
 		bo(DRM_POWERVR_SGX_HEAP_GENERAL, bg_pad);
 	if (host_pb)		/* before the background block: with -B, at its 1 MiB base */
@@ -822,7 +852,7 @@ int main(int argc, char **argv)
 	uint32_t pad = 0;
 
 	static const char *opts =
-		"vn:T23cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:Gb:Dg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:";
+		"vn:T23N:m:cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:Gb:Dg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:";
 
 	while ((opt = getopt(argc, argv, opts)) != -1) {
 		switch (opt) {
@@ -863,6 +893,23 @@ int main(int argc, char **argv)
 		case 'Q': pbe_ptr = 1; break;
 		case 'G': pe_tile535 = 1; break;
 		case '3': as_sgx530 = 1; break;
+		case 'N': code_page_off = (uint32_t)strtoul(optarg, NULL, 0) & ~0xfffu; break;
+		case 'm':
+			code_page_words = 0;
+			if (*optarg == '@') {
+				FILE *f = fopen(optarg + 1, "r");
+				unsigned int v;
+
+				if (!f)
+					die("code page file", -errno);
+				while (code_page_words < 1024 && fscanf(f, " %x", &v) == 1)
+					code_page[code_page_words++] = v;
+				fclose(f);
+				break;
+			}
+			for (char *t = strtok(optarg, ","); t && code_page_words < 64; t = strtok(NULL, ","))
+				code_page[code_page_words++] = (uint32_t)strtoul(t, NULL, 16);
+			break;
 		case 'b': tile_w_log2_set = (unsigned int)strtoul(optarg, NULL, 0) & 7; break;
 		case 'L': hpb_all_tiles = 1; break;
 		case 'z': obj_dummy_tex = 1; break;
