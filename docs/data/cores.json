@@ -56,9 +56,9 @@
       "platforms": "Allwinner A31 (the port's board); TI OMAP5, AM57xx and Allwinner A83T untried",
       "kernel": "Not on `dev` yet",
       "microkernel": "Image in the same source, lowered to USSE2 (`ukernel/cores/sgx544`): the one-list TA/3D overlap build the board runs; the in-tree driver doesn't load it yet",
-      "mesa": "The compiler's USSE2 backend is in tree (#610), with the port's shared fixes (#529); the driver doesn't run on the core yet",
+      "mesa": "OpenGL ES 2.0: the Gallium driver and winsys build the core's frames (`sgx_draw544.c`, `sgx_frame544*.c`) through the compiler's USSE2 backend (#610, #666); OpenGL ES 3.0 pieces behind `SGX_ES3=1`, not reported",
       "gating": "To come: off unless a module option asks",
-      "tests": "`ukernel/golden/sgx544.sha256`; `ukernel/test_usse2.py`; the rest to come with the core"
+      "tests": "`ukernel/golden/sgx544.sha256`; `ukernel/test_usse2.py`; `meson test --suite sgx` (`sgx2_compiler`, `sgx_tex544`, `sgx_frame544`, `sgx_fprint`, `sgx_drawbench` on a fake device); `mesa/tests/sgx_tri544.c` and the other `*544.c` programs on the board"
     },
     {
       "id": "sgx535",
