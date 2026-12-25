@@ -3,7 +3,7 @@
 
 config DRM_POWERVR_SGX
 	tristate "PowerVR SGX5xx (SGX545: Intel CE5300, Cedarview, Clover Trail)"
-	depends on DRM && PCI && MMU && PAGE_SIZE_4KB && (X86 || ARM || COMPILE_TEST)
+	depends on DRM && (PCI || OF) && MMU && PAGE_SIZE_4KB && (X86 || ARM || COMPILE_TEST)
 	select DRM_EXEC
 	select DRM_GEM_SHMEM_HELPER
 	select DRM_GPUVM
@@ -45,7 +45,7 @@ config DRM_POWERVR_SGX_GMA500
 	  Say Y if this kernel runs on a Cedarview machine.
 
 config DRM_POWERVR_SGX_OF
-	bool "SGX on device tree SoCs (TI OMAP3630 SGX530)"
+	bool "SGX on device tree SoCs (TI OMAP3630 SGX530, Allwinner A31)"
 	depends on DRM_POWERVR_SGX && OF
 	help
 	  Bind to an SGX described by the img,powervr-sgx device tree
@@ -55,7 +55,44 @@ config DRM_POWERVR_SGX_OF
 	  the driver runs it only with powervr_sgx.allow_unisolated=1, for
 	  bring-up. Dma-buf import isn't supported on ARM yet.
 
+	  The SGX544 (Allwinner A31) is experimental and left alone unless
+	  powervr_sgx.sgx544=1 asks for it. On the A31 it then runs the
+	  SGX544MP2: the open microkernel is loaded and started and the
+	  render node registered. Its client code is taken unvalidated and
+	  its clients are not isolated. powervr_sgx.sgx544_bringup=1 binds
+	  it instead with no microkernel and no render node: every runtime
+	  resume resets it and sets up its BIF and interrupt, and debugfs
+	  reads its registers, runs its event timer and starts one EDM task
+	  from a program written to it (edm_task, edm_code). =0 identifies
+	  the core and refuses it.
+
 	  Say N unless this kernel is for such an SoC.
+
+config DRM_POWERVR_SGX_BRINGUP_PROBES
+	bool "Bring-up register probes for the PowerVR SGX5xx driver"
+	depends on DRM_POWERVR_SGX
+	help
+	  The module's bring-up register overrides: probe_init and
+	  probe_init_late (init writes),
+	  probe_xfer (transfer command words) and probe_xfer_regs
+	  (registers written before each transfer, with its wait,
+	  hand-over and log pseudo-registers); the SGX544's render
+	  experiments probe_04dc, probe_0424, probe_vis_log and
+	  probe_pds_event_offset; its TA experiments sgx544_ta_first_seq,
+	  sgx544_ta_kick_set, sgx544_ta_kick2_off, sgx544_ta_3d_base,
+	  sgx544_ta_bg_in_pb, sgx544_ta_dump_words, sgx544_ta_pb_pages,
+	  sgx544_ta_scene_regs, sgx544_ta_load_sel, sgx544_ta_scene_pre
+	  and sgx544_ta_render_dpm; sgx544_idle_dir,
+	  sgx544_idle_dir_wait_us and probe_list_3d (the directory lists
+	  around a job); probe_bif_inval_hold and probe_list_page*
+	  (directory cache and scratch pages); probe_mp_regs and
+	  probe_dump (more registers in an MP part's hang dump). A normal
+	  build carries none of them; say Y for a build that experiments
+	  with the registers a new core needs. They are debug overrides,
+	  off and empty by default, so nothing else changes with this
+	  option.
+
+	  For developers; if unsure, say N.
 
 config DRM_POWERVR_SGX_KUNIT_TEST
 	tristate "KUnit tests for the PowerVR SGX5xx driver" if !KUNIT_ALL_TESTS
@@ -67,9 +104,10 @@ config DRM_POWERVR_SGX_KUNIT_TEST
 	  Unit tests of the driver's firmware file checks (a well-formed
 	  image is accepted, and every malformed header, table and checksum
 	  is refused), of kernel-object teardown at unbind, of the core
-	  table, of a job's cache ranges and of a render target's tiling
-	  numbers, and a record of the SGX545's register writes and
-	  firmware structures that a change must leave as it is. The tests
-	  need no GPU.
+	  table, of the page tables' bus addresses (with and without a DMA
+	  offset), of a job's cache ranges, of a render target's tiling
+	  numbers and of the bring-up EDM task's runs, and a record of the
+	  SGX545's register writes and firmware structures that a change
+	  must leave as it is. The tests need no GPU.
 
 	  For developers; if unsure, say N.

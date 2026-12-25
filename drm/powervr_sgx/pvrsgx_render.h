@@ -31,10 +31,58 @@ struct pvrsgx_pb {
 	u32 pages;
 	/** @base: The 3D request base, PB & 0xfff00000. */
 	u32 base;
+	/**
+	 * @first, @last: The free list's page indices, counted from the 3D-params
+	 * heap's base, which is where the DPM counts them from too.
+	 */
+	u32 first, last;
+	/**
+	 * @ta_pages, @zls_pages: The DPM's TA and ZLS/PDS thresholds, in pages:
+	 * what the TA and the ZLS may take before they ask for more.
+	 */
+	u32 ta_pages, zls_pages;
 	/** @fw_gen: The microkernel run (pvrsgx_device.fw_gen) it was last set up for. */
 	u32 fw_gen;
 	/** @used: A context has had it, so the GPU may have used it. */
 	bool used;
+	/**
+	 * @req_pages: The size the first context asked for (0: the default),
+	 * which later requests are checked against. With @halves or @one_list the PB holds
+	 * twice that.
+	 */
+	u32 req_pages;
+	/**
+	 * @halves: The SGX544's PB is two halves, each the size asked for, that
+	 * alternate between render scenes (sgx544_pb_halves), so that one
+	 * scene's TA never takes a page the scene before it is still rendering
+	 * from (docs/porting/ta-3d-overlap.md).
+	 */
+	bool halves;
+	/**
+	 * @one_list: SGX544 (sgx544_ovl_one_list): a scene beside a 3D goes on with
+	 * the free list as it is, the 3D's returned pages at its end; only a scene
+	 * with the GPU idle loads it as new (docs/porting/ta-3d-single-list.md).
+	 */
+	bool one_list;
+	/** @seen: One bit a page, for sgx544_ovl_list_check (the SGX544's), or NULL. */
+	unsigned long *seen;
+	/** @order: The same check's: the free list as a scene's start found it. */
+	u16 *order;
+	/** @order_pages: The pages in @order. */
+	u32 order_pages;
+};
+
+/**
+ * struct pvrsgx_pb_range - The pages and DPM thresholds one scene's TA is given.
+ * @first: The free list's first page index.
+ * @last: Its last page index.
+ * @ta_pages: The TA's threshold.
+ * @zls_pages: The ZLS's threshold.
+ * @pds_pages: The PDS threshold (0x0614 at the load).
+ */
+struct pvrsgx_pb_range {
+	u32 first, last;
+	u32 ta_pages, zls_pages, pds_pages;
 };
 
 struct pvrsgx_render_ctx {
@@ -45,8 +93,29 @@ struct pvrsgx_render_ctx {
 	bool sent;
 };
 
+/*
+ * The parameter buffer's own tables, in pages: the TA's thresholds the pages
+ * beyond the request, the PB descriptor's page list a 0x10 ahead, and the PDS
+ * threshold a 0x100 below the ZLS's.
+ */
+#define PVRSGX_PB_TA_EXTRA_PAGES	0x10
+#define PVRSGX_PB_PDS_HEADROOM_PAGES	0x100
+
+/* The largest render target, in pixels: LIMITS_GET's rt_max_width and height. */
+#define PVRSGX_RT_MAX_DIM	2048
+
 /* 16 MiB: the device's one PB holds every client's scenes (pvrsgx_render.c). */
 #define PVRSGX_PB_DEFAULT_PAGES	0x1000
+/* The smallest PB a context may ask for; also LIMITS_GET's pb_min_pages. */
+#define PVRSGX_PB_MIN_PAGES	0x100
+
+/*
+ * Pages the PB holds beyond what a context asks for: the DPM's thresholds count
+ * them, so a caller that knows the size it wants subtracts this (pvrsgx_ta.c).
+ */
+#define PB_EXTRA_PAGES		0x22
+/* A free-list link to no page: the first page's prev, the last page's next */
+#define PB_FREELIST_END_VAL	0xffffu
 
 /* The PB a context gets without asking: the default, or the core's largest. */
 #define pvrsgx_pb_default_pages(sdev) \
@@ -54,6 +123,90 @@ struct pvrsgx_render_ctx {
 
 void pvrsgx_pb_put(struct pvrsgx_pb *pb);
 void pvrsgx_pb_unmap(struct pvrsgx_vm *vm);
+/* The device's PB, created by the first context that asks; the device keeps one reference. */
+struct pvrsgx_pb *pvrsgx_pb_get(struct pvrsgx_device *sdev, u32 req_pages);
+/* The PB and its free list into the VM, at their device addresses; once per VM. */
+int pvrsgx_pb_map(struct pvrsgx_vm *vm, struct pvrsgx_pb *pb);
+/* The PB's free list in memory as new (pages first to last, linked in order) */
+void pvrsgx_pb_freelist_reset(struct pvrsgx_pb *pb);
+/* The same for the pages of @r alone; the other entries are not touched. */
+void pvrsgx_pb_freelist_reset_range(struct pvrsgx_pb *pb, const struct pvrsgx_pb_range *r);
+/* The number of halves of an SGX544 PB: 2 with sgx544_pb_halves, else 1. */
+#define PVRSGX_PB_HALVES		2
+#define PVRSGX_PB_WHOLE			1
+/*
+ * A scene may start beside a 3D on the one free list (sgx544_ovl_one_list) only while the pages in
+ * use at the last hand-over and a reserve for the new scene, 1 in PVRSGX_OVL_LIST_RESERVE_DIV of
+ * the list (the size asked for: the list is twice that), fit in the list. Else it waits for an
+ * idle GPU, and the list is loaded as new; so too after PVRSGX_OVL_LIST_SCENES_MAX scenes, for
+ * pages lost that the count does not show. A scene that outgrows the reserve waits for the 3D's
+ * pages (scene_oom_wait()).
+ */
+#define PVRSGX_OVL_LIST_RESERVE_DIV	2u
+#define PVRSGX_OVL_LIST_SCENES_MAX	256u
+bool pvrsgx_pb_list_due(u32 pages, u32 used, u32 scenes);
+
+/**
+ * struct pvrsgx_pb_list - A free list to check (pvrsgx_pb_list_check()).
+ * @links: The list in memory, by page.
+ * @first: The PB's first page.
+ * @last: Its last page.
+ * @head: The list's head, the DPM's (0x0700).
+ * @tail: The list's tail.
+ * @used: The pages the DPM counts in use.
+ * @order: The list as the scene just binned found it.
+ * @order_pages: The pages in @order, or 0.
+ * @seen: One bit a page, to work in.
+ * @page: Out: where the check ended.
+ * @pages: Out: the pages it found free.
+ */
+struct pvrsgx_pb_list {
+	const u32 *links;
+	u32 first, last, head, tail, used;
+	const u16 *order;
+	u32 order_pages;
+	unsigned long *seen;
+	u32 page, pages;
+};
+
+/*
+ * What is wrong with the list, or NULL. It must reach its end with no page twice and none outside
+ * the PB; the pages not on it must be as many as @used; it may not have a page the scene
+ * just binned took, and no others may be in use. A release of the wrong scene's pages breaks
+ * only the third of these, one that returns too few only the last.
+ */
+const char *pvrsgx_pb_list_check(struct pvrsgx_pb_list *l);
+
+/**
+ * struct pvrsgx_pb_release_ops - The DPM's steps of a page release.
+ * @store: The DPM's scene state to this page.
+ * @clear: The DPM's scene state cleared.
+ * @load: The DPM's scene state from this page.
+ * @release: The pages of the scene whose state the DPM has, to the list's end.
+ */
+struct pvrsgx_pb_release_ops {
+	int (*store)(void *priv, u32 page);
+	int (*clear)(void *priv);
+	int (*load)(void *priv, u32 page);
+	int (*release)(void *priv);
+};
+
+/*
+ * Return the pages of an ended scene, whose state is in page @ended. The DPM releases the pages
+ * of the scene whose state it has. After another scene's TA that is the TA's, so it goes to page
+ * @ta and comes back after; @ta is 0 when no TA has run since.
+ */
+int pvrsgx_pb_release_run(const struct pvrsgx_pb_release_ops *ops, void *priv, u32 ended, u32 ta);
+
+/*
+ * The state page of the scene whose 3D was last set up, for its release: the free list's last
+ * page, past the links of any PB that fits the heap. It lives as long as the PB and is in every
+ * VM that has the PB; a scene's own state page may be gone by then.
+ */
+u32 pvrsgx_pb_state_va(const struct pvrsgx_pb *pb);
+u32 *pvrsgx_pb_state_cpu(const struct pvrsgx_pb *pb);
+/* The pages and thresholds of half @half of @pb (the whole PB when it has no halves). */
+void pvrsgx_pb_range(const struct pvrsgx_pb *pb, u32 half, struct pvrsgx_pb_range *r);
 
 /* A render target's tiling numbers. */
 struct pvrsgx_rt_numbers {
@@ -138,8 +291,17 @@ struct pvrsgx_render_job {
 };
 
 #define PVRSGX_VIS_SLOTS	16
+/* The counters a render has, 32-bit each (DRM_POWERVR_SGX_EXT_VIS_RESULTS). */
+#define PVRSGX_VIS_COUNTERS	8
 
 void pvrsgx_render_job_done(struct pvrsgx_job *job);
+/*
+ * The job's occlusion-query results buffer (DRM_POWERVR_SGX_EXT_VIS_RESULTS), taken and mapped, if
+ * the command names one; pvrsgx_render_job_fini() lets it go.
+ */
+int pvrsgx_render_vis_init(struct drm_file *file, struct pvrsgx_job *job);
+/* The most samples a pixel an RT dataset may have on this device. */
+u32 pvrsgx_rt_max_samples(const struct pvrsgx_device *sdev);
 
 int pvrsgx_render_ctx_init(struct pvrsgx_device *sdev, struct pvrsgx_context *ctx, u32 pb_pages);
 u32 pvrsgx_pb_prewarm(struct pvrsgx_device *sdev);

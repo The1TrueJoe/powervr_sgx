@@ -200,6 +200,33 @@ debugfs, under ``/sys/kernel/debug/dri/<minor>/``, has:
 ``ctlblk``
     the microkernel's TA/3D and host control blocks.
 
+``fwmap``
+    the firmware directory: where the driver put each firmware buffer, the
+    kernel objects and who made them, and what is mapped, so that a fault
+    address there can be named.
+
+On an SGX544 bound with ``sgx544_bringup=1`` (no microkernel, no render
+node) the directory has ``status``, and these instead:
+
+``banks``
+    reading wakes the GPU, which redoes its whole power-up order if it was
+    suspended, and shows the master's registers, the same registers of bank
+    0 and of each core's bank side by side, and whether each core's
+    directory lists and BIF bank register hold what the reset wrote.
+
+``event_timer``
+    write ``<period> [<count>]`` to run the host's event timer, its period
+    in core clocks, until the interrupt handler has taken count interrupts
+    (default 10, at most 1000) or a second has passed. Reading shows the
+    last run.
+
+``edm_task``, ``edm_code``
+    one EDM task on core 0, started with no microkernel: write the USSE
+    words (``edm_code`` takes them as ``sgx2-asm`` prints them) and the
+    event PDS program's parameters, then ``run``. Reading ``edm_task`` shows
+    the parameters, the addresses the program needs and the last run's
+    report: how the task ended and what it stored in the probe area.
+
 Client usage stats
 ==================
 
@@ -232,3 +259,74 @@ Module parameters
     run a single-context core (the OMAP3630's SGX530), whose clients can
     reach the firmware and each other's commands. For bring-up only, default
     off.
+
+``sgx544``
+    run the experimental SGX544 (Allwinner A31). Without it the
+    driver leaves the core alone: no clock, reset or register is touched.
+    Its client code is not validated and its clients are not isolated.
+    Default off.
+
+``sgx544_bringup``
+    the SGX544's start mode: 2, the default, resets it, loads and starts the
+    open microkernel and registers the render node; 1 resets it and sets up
+    its BIF and interrupt at every power-up with no microkernel, debugfs
+    only; 0 identifies it and refuses it. For bringing up a new board.
+
+``sgx544_fw_name``
+    a microkernel image to load in place of the default, a path below
+    ``/lib/firmware``, so that a test image never overwrites the installed
+    one. Default none.
+
+``sgx544_msaa``, ``sgx544_zls``, ``sgx544_vis``
+    the SGX544's 4x multisampled renders (default off), depth and stencil
+    kept across renders (``DRM_POWERVR_SGX_EXT_SGX544_ZLS``, default on) and
+    occlusion-query results (``DRM_POWERVR_SGX_EXT_VIS_RESULTS``, default
+    on). Off, the extension isn't offered and a render that names it is
+    refused.
+
+``sgx544_overlap``, ``sgx544_ovl_one_list``, ``sgx544_pb_halves``
+    TA/3D overlap on the SGX544: 0 off, 1 runs a render's TA and 3D as
+    stages apart but one after the other, 2 a render's TA beside the previous
+    render's 3D in the same VM, 3 in any VM. 2 and 3 need a parameter buffer
+    twice the size, as one free list (``sgx544_ovl_one_list=1``) or as two
+    halves that render scenes take by turns (``sgx544_pb_halves=1``). The
+    default, -1, picks by the microkernel image: 2 on the one list with an
+    image that leaves the 3D's page release and the TA's events to the host
+    (feature bits 9 and 10), else 0. The halves stay opt-in: their scenes
+    share one page count, which now and then hangs a TA beside a 3D. The
+    other ``sgx544_ovl_*`` parameters are that work's trial switches; each
+    keeps the tested behavior at its default.
+
+``ta_wait_ms``
+    how long an SGX544 TA finish may take before the job fails and the GPU is
+    reset, in milliseconds. Default 2000; 0 also means the default.
+
+``sgx544_debug``
+    the SGX544 TA pass's logs, a bit each: b0 the DPM's counters at each
+    scene, b1 also at the render's end, b2 the scene's store and load areas,
+    b3 each data cache invalidate, b4 each scene store. Default 0, none.
+
+``job_timing``
+    on the SGX544, record each job's phases for debugfs
+    ``pvrsgx_job_times``: 1 the CPU's clock and bank 0's ``SGX_CR_TIMER``, 2
+    also the cores' banks and the performance counters (debugfs
+    ``pvrsgx_perf_counters``).
+    ``pvrsgx_timer_cal`` reads ``SGX_CR_TIMER`` twice to set its rate
+    against the CPU's clock. Default 0, off. Writable at run time.
+
+``sgx544_tskip``, ``sgx544_tskip_cap``, ``sgx544_tskip_cap_skip``, ``sgx544_tskip_cap_pages``, ``sgx544_tskip_mark``
+    a measurement: after each SGX544 render's TA, walk the region headers and
+    tile streams and report in debugfs ``pvrsgx_tskip`` what a tile skip
+    would skip, and capture scenes' TA output for ``pvrsgx_tskip_capture``,
+    which ``drm/tests/powervr_sgx_tskip.c`` replays on a PC. Off by default;
+    nothing rendered changes.
+
+``power_off_on_unload``
+    switch the GPU's clocks off and its reset on when the module unloads, so
+    the next load starts from a cold GPU. Default 1; 0 for a core whose power
+    must stay on.
+
+The register probes a new core's bring-up uses (``probe_init``,
+``probe_xfer_regs``, the SGX544 TA's ``sgx544_ta_*`` experiments and the
+others ``CONFIG_DRM_POWERVR_SGX_BRINGUP_PROBES`` lists) are module parameters
+only in a kernel built with that option.

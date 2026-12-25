@@ -383,6 +383,8 @@ int sgxws_bo_alloc_heap(struct sgxws_dev *d, struct sgxws_bo *bo,
                         uint32_t align);
 /* the attributes of a color buffer the GPU renders to [D] */
 #define SGXWS_ATTRIBS_COLOR 0x10000003
+/* a full heap the caller recovers from: not logged */
+#define SGXWS_ALLOC_RECOVERS (1u << 31)
 
 /* Upload a USSE program to the code heaps (phas.i targets in reloc[] are
  * relocated to where it lands, within its 512 KiB code base window).

@@ -348,6 +348,13 @@ lower_gs_io(nir_builder *b, nir_intrinsic_instr *in, void *data)
       /* (the geometry shader's constants follow the vertex shader's) */
       nir_intrinsic_set_base(in, nir_intrinsic_base(in) + s->key->uniform_base);
       return true;
+   case nir_intrinsic_load_ubo:
+      /* (and its blocks the vertex shader's) */
+      if (!s->key->ubo_base)
+         return false;
+      nir_src_rewrite(&in->src[0],
+                      nir_iadd_imm(b, in->src[0].ssa, s->key->ubo_base));
+      return true;
    default:
       return false;
    }
@@ -385,22 +392,46 @@ prepare(const nir_shader *src)
    return s;
 }
 
-static bool
-has_ubo_or_tex(nir_shader *s)
+/* the geometry shader's samplers in the pass, their units moved by base
+ * (the inlining clones the vertex shader's as they are) */
+static void
+move_samplers(nir_shader *s, nir_shader *src, struct hash_table *map,
+              unsigned base)
 {
-   nir_foreach_function_impl (impl, s) {
-      nir_foreach_block (block, impl) {
-         nir_foreach_instr (instr, block) {
-            if (instr->type == nir_instr_type_tex)
-               return true;
-            if (instr->type == nir_instr_type_intrinsic &&
-                nir_instr_as_intrinsic(instr)->intrinsic ==
-                   nir_intrinsic_load_ubo)
-               return true;
-         }
-      }
+   nir_foreach_variable_with_modes (var, src, nir_var_uniform) {
+      const struct glsl_type *t = glsl_without_array(var->type);
+
+      if (!glsl_type_is_sampler(t) && !glsl_type_is_texture(t))
+         continue;
+      nir_variable *c = nir_variable_clone(var, s);
+
+      c->data.binding += base;
+      nir_shader_add_variable(s, c);
+      _mesa_hash_table_insert(map, var, c);
    }
-   return false;
+}
+
+/* src's units in s's masks, moved by base (st filled them when it lowered
+ * the samplers; gather_info doesn't) */
+static void
+add_units(nir_shader *s, const nir_shader *src, unsigned base)
+{
+   const unsigned nt = sizeof(src->info.textures_used) * 8,
+                  ns = sizeof(src->info.samplers_used) * 8;
+   unsigned i;
+
+   BITSET_FOREACH_SET (i, src->info.textures_used, nt) {
+      if (i + base < nt)
+         BITSET_SET(s->info.textures_used, i + base);
+   }
+   BITSET_FOREACH_SET (i, src->info.textures_used_by_txf, nt) {
+      if (i + base < nt)
+         BITSET_SET(s->info.textures_used_by_txf, i + base);
+   }
+   BITSET_FOREACH_SET (i, src->info.samplers_used, ns) {
+      if (i + base < ns)
+         BITSET_SET(s->info.samplers_used, i + base);
+   }
 }
 
 nir_shader *
@@ -476,10 +507,8 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    }
    ralloc_free(vsv);
    ralloc_free(gsv);
-   if (!fits || has_ubo_or_tex(gs)) {
-      *why = !fits ? "a geometry shader's outputs"
-                   : "a geometry shader's "
-                     "uniform blocks or textures";
+   if (!fits) {
+      *why = "a geometry shader's outputs";
       ralloc_free(vs);
       ralloc_free(gs);
       return NULL;
@@ -566,12 +595,26 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
       }
       nir_pop_loop(&gb, NULL);
    }
+   /* the vertices of the primitives it emitted: x of the spare's first
+    * position (w still behind the eye), read only by a query */
+   info->count_vec4 = spare * info->n_out + (pos >= 0 ? pos : 0);
+   if (info->slots) {
+      nir_builder gb = nir_builder_at(nir_after_impl(gimpl));
+      nir_def *z = nir_imm_float(&gb, 0.0f);
+      nir_def *n = nir_u2f32(&gb, nir_load_var(&gb, gst.slot));
+
+      nir_store_global(
+         &gb, nir_vec4(&gb, n, z, z, nir_imm_float(&gb, -1.0f)),
+         nir_iadd_imm(&gb, nir_load_param(&gb, 0), info->count_vec4 * 16),
+         .write_mask = 0xf, .align_mul = 16);
+   }
 
    /* the pass: its invocation is primitive p of the piece */
    struct hash_table *vmap = _mesa_pointer_hash_table_create(NULL);
    struct hash_table *gmap = _mesa_pointer_hash_table_create(NULL);
    _mesa_hash_table_insert(vmap, vst.out, vs_out);
    _mesa_hash_table_insert(gmap, gst.in, gs_in);
+   move_samplers(s, gs, gmap, key->tex_base);
 
    nir_def *p = nir_load_vertex_id(&b);
    /* (in the key's units, as the shaders' own uniforms) */
@@ -639,11 +682,18 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    NIR_PASS(_, s, nir_remove_dead_variables,
             nir_var_shader_in | nir_var_shader_out, NULL);
    nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
+   /* (its blocks: no variables came along) */
+   s->info.num_ubos =
+      MAX2(vs_src->info.num_ubos, key->ubo_base + gs_src->info.num_ubos);
+   /* (the driver keys its variants and readies its units by these) */
+   add_units(s, vs_src, 0);
+   add_units(s, gs_src, key->tex_base);
    return s;
 }
 
 nir_shader *
-sgx_nir_gs_copy(const nir_shader *gs_src, const struct sgx_gs_pass_info *info)
+sgx_nir_gs_copy(const nir_shader *gs_src, const struct sgx_gs_pass_info *info,
+                const struct sgx_gs_copy_opts *opts)
 {
    nir_builder b = nir_builder_init_simple_shader(
       MESA_SHADER_VERTEX, gs_src->options, "sgx_gs_copy");
@@ -656,6 +706,21 @@ sgx_nir_gs_copy(const nir_shader *gs_src, const struct sgx_gs_pass_info *info)
       in->data.location = VERT_ATTRIB_GENERIC0 + j;
       in->data.driver_location = j;
       a[j] = nir_load_var(&b, in);
+   }
+   /* a layered framebuffer's layer at a time: a primitive of another layer
+    * goes nowhere (its layer is the provoking vertex's in every corner) */
+   int lj = find_loc(info->loc, info->n_out, VARYING_SLOT_LAYER);
+
+   if (opts->layer_k >= 0 && lj >= 0 && info->pos != 0xff) {
+      nir_def *k =
+         nir_load_uniform(&b, 4, 32, nir_imm_int(&b, 0), .base = opts->layer_k,
+                          .range = 1, .dest_type = nir_type_int32);
+      nir_def *nowhere = nir_imm_vec4(&b, sgx_gs_nowhere[0], sgx_gs_nowhere[1],
+                                      sgx_gs_nowhere[2], sgx_gs_nowhere[3]);
+
+      a[info->pos] = nir_bcsel(
+         &b, nir_ieq(&b, nir_channel(&b, a[lj], 0), nir_channel(&b, k, 3)),
+         a[info->pos], nowhere);
    }
    nir_foreach_shader_out_variable (src, gs_src) {
       nir_variable *var = nir_variable_clone(src, s);

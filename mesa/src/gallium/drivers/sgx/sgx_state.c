@@ -405,6 +405,18 @@ rt8_view(struct pipe_context *pctx, struct pipe_sampler_view *v)
                                                   : NULL;
    struct sgx_view *sv = (struct sgx_view *)v;
 
+   /* a multisample texture: the same view of its samples' texture, which
+    * texelFetch reads (lower_tex_ms) */
+   if (r && r->ms) {
+      if (!sv->rt8) {
+         struct pipe_sampler_view t = *v;
+
+         t.target = r->ms->target;
+         t.u.tex.first_level = t.u.tex.last_level = 0;
+         sv->rt8 = sgx_create_sampler_view(pctx, r->ms, &t);
+      }
+      return sv->rt8 ? sv->rt8 : v;
+   }
    if (!r || !r->rt8)
       return v;
    if (!sv->rt8) {
@@ -425,7 +437,8 @@ rt8_view(struct pipe_context *pctx, struct pipe_sampler_view *v)
 static void
 rt8_rebind(struct sgx_context *ctx)
 {
-   struct pipe_sampler_view **sets[] = {ctx->views, ctx->vs_views};
+   struct pipe_sampler_view **sets[] = {ctx->views, ctx->vs_views,
+                                        ctx->gs_views};
 
    for (unsigned k = 0; k < ARRAY_SIZE(sets); k++) {
       for (unsigned i = 0; i < PIPE_MAX_SHADER_SAMPLER_VIEWS; i++) {
@@ -498,8 +511,13 @@ sgx_set_framebuffer_state(struct pipe_context *pctx,
       sgx_resource_zls_attach(ctx, sgx_resource(fb->zsbuf.texture),
                               fb->zsbuf.level, fb->zsbuf.first_layer);
 
+   unsigned ss = sgx_ss(ctx);
+
    util_copy_framebuffer_state(&ctx->framebuffer, fb);
    ctx->fs_gen++;
+   /* into or out of a multisample texture: points change size (lower_ss) */
+   if (sgx_ss(ctx) != ss)
+      ctx->vs_gen++;
    /* depth only: a color buffer of the context's own to render into
     * (begin_frame), at least the framebuffer's size, with the depth buffer's
     * samples.  Made here, not in begin_frame, which runs with the screen
@@ -566,6 +584,29 @@ sgx_set_stencil_ref(struct pipe_context *pctx,
    sgx_context(pctx)->stencil_ref = ref;
 }
 
+/* GL_SAMPLE_POSITION of the draw framebuffer (st validates it first), top-left
+ * origin.  A multisample texture's render is supersampled (sgx_ss): sample s
+ * is pixel (2x + (s & 1), 2y + (s >> 1)) of its samples' image, the ordered
+ * grid.  A 4x renderbuffer's is the hardware's: the pattern the microkernel
+ * loads (STATE.md "Multisampling (4x)": the TA tail's +0x2a4 word eaa26e26,
+ * a nibble an axis in sixteenths), a rotated grid */
+static void
+sgx_get_sample_position(struct pipe_context *pctx, unsigned sample_count,
+                        unsigned sample_index, float *pos)
+{
+   static const uint8_t p4[4][2] = {{6, 2}, {14, 6}, {2, 10}, {10, 14}};
+
+   if (sample_count == 4 && sample_index < 4 && sgx_ss(sgx_context(pctx)) > 1) {
+      pos[0] = (sample_index & 1) * 0.5f + 0.25f;
+      pos[1] = (sample_index >> 1) * 0.5f + 0.25f;
+   } else if (sample_count == 4 && sample_index < 4) {
+      pos[0] = p4[sample_index][0] / 16.0f;
+      pos[1] = p4[sample_index][1] / 16.0f;
+   } else {
+      pos[0] = pos[1] = 0.5f;
+   }
+}
+
 static void
 sgx_set_sample_mask(struct pipe_context *pctx, unsigned sample_mask)
 {
@@ -611,9 +652,10 @@ sgx_bind_sampler_states(struct pipe_context *pctx, mesa_shader_stage shader,
 {
    struct sgx_context *ctx = sgx_context(pctx);
    struct pipe_sampler_state **s =
-      shader == MESA_SHADER_FRAGMENT ? ctx->samplers
-      : shader == MESA_SHADER_VERTEX ? ctx->vs_samplers
-                                     : NULL;
+      shader == MESA_SHADER_FRAGMENT   ? ctx->samplers
+      : shader == MESA_SHADER_VERTEX   ? ctx->vs_samplers
+      : shader == MESA_SHADER_GEOMETRY ? ctx->gs_samplers
+                                       : NULL;
 
    if (!s)
       return;
@@ -660,7 +702,9 @@ sgx_set_sampler_views(struct pipe_context *pctx, mesa_shader_stage shader,
    struct sgx_context *ctx = sgx_context(pctx);
    struct pipe_sampler_view **v = shader == MESA_SHADER_FRAGMENT ? ctx->views
                                   : shader == MESA_SHADER_VERTEX ? ctx->vs_views
-                                                                 : NULL;
+                                  : shader == MESA_SHADER_GEOMETRY
+                                     ? ctx->gs_views
+                                     : NULL;
 
    if (!v)
       return;
@@ -676,7 +720,9 @@ sgx_set_sampler_views(struct pipe_context *pctx, mesa_shader_stage shader,
             &v[s], rt8_view(pctx, i < nr && views ? views[i] : NULL));
    }
    /* one past the highest bound (what a draw looks through) */
-   unsigned *n = shader == MESA_SHADER_FRAGMENT ? &ctx->n_views : &ctx->n_vs_views;
+   unsigned *n = shader == MESA_SHADER_FRAGMENT ? &ctx->n_views
+                 : shader == MESA_SHADER_VERTEX ? &ctx->n_vs_views
+                                                : &ctx->n_gs_views;
    unsigned top = MIN2(MAX2(*n, start + nr + unbind_num_trailing_slots),
                        PIPE_MAX_SHADER_SAMPLER_VIEWS);
 
@@ -688,6 +734,58 @@ sgx_set_sampler_views(struct pipe_context *pctx, mesa_shader_stage shader,
 static void
 sgx_texture_barrier(struct pipe_context *pctx, unsigned flags)
 {
+}
+
+/* A blit from or into a multisample texture is one from or into its samples'
+ * texture (sgx_resource.ms) at twice the size.  Out of one into a one-sample
+ * buffer, the resolve: each pixel's 2x2 samples filtered LINEAR at their
+ * center (the box filter of the PBE's own resolve).  Into one, each pixel
+ * fills its 2x2 samples: NEAREST, unless a scaled blit asked for LINEAR;
+ * between two, the samples copied. */
+static void
+ms_box(struct pipe_box *b)
+{
+   b->x *= 2;
+   b->y *= 2;
+   b->width *= 2;
+   b->height *= 2;
+}
+
+static bool
+ms_blit(struct pipe_context *pctx, const struct pipe_blit_info *info)
+{
+   struct pipe_resource *src = info->src.resource, *dst = info->dst.resource;
+   struct sgx_resource *s =
+      src->target != PIPE_BUFFER ? sgx_resource(src) : NULL;
+   struct sgx_resource *d =
+      dst->target != PIPE_BUFFER ? sgx_resource(dst) : NULL;
+   struct pipe_blit_info b = *info;
+
+   if ((!s || !s->ms) && (!d || !d->ms))
+      return false;
+   if (info->mask & PIPE_MASK_ZS)
+      return false;
+   if (s && s->ms) {
+      b.src.resource = s->ms;
+      b.src.level = 0;
+      ms_box(&b.src.box);
+   }
+   if (d && d->ms) {
+      b.dst.resource = d->ms;
+      b.dst.level = 0;
+      ms_box(&b.dst.box);
+      b.scissor.minx *= 2;
+      b.scissor.miny *= 2;
+      b.scissor.maxx *= 2;
+      b.scissor.maxy *= 2;
+      if ((s && s->ms) || (info->src.box.width == info->dst.box.width &&
+                           info->src.box.height == info->dst.box.height))
+         b.filter = PIPE_TEX_FILTER_NEAREST;
+   } else {
+      b.filter = PIPE_TEX_FILTER_LINEAR;
+   }
+   pctx->blit(pctx, &b);
+   return true;
 }
 
 /*
@@ -763,8 +861,11 @@ struct sgx_query {
    /* past the eighth query in its frame (late), its result counted in
     * vis_late_score (late_seen) */
    bool late, late_seen;
-   /* transform feedback's primitive counts at begin [0] and end [1] */
-   uint64_t written[2], generated[2];
+   /* transform feedback's primitive counts at begin [0] and end [1], and
+    * the geometry passes' count serials (sgx_gs_gen_sum) */
+   uint64_t written[2], generated[2], gen[2];
+   bool counts_gen, gen_active;
+   struct list_head gen_link; /* in ctx->gen_list (counts_gen) */
 };
 
 static bool
@@ -778,11 +879,32 @@ occlusion(unsigned type)
 static struct pipe_query *
 sgx_create_query(struct pipe_context *pctx, unsigned query_type, unsigned index)
 {
+   struct sgx_context *ctx = sgx_context(pctx);
    struct sgx_query *q = CALLOC_STRUCT(sgx_query);
 
-   if (q)
-      q->type = query_type;
+   if (!q)
+      return NULL;
+   q->type = query_type;
+   q->counts_gen = query_type == PIPE_QUERY_PRIMITIVES_GENERATED ||
+                   query_type == PIPE_QUERY_SO_STATISTICS ||
+                   query_type == PIPE_QUERY_SO_OVERFLOW_PREDICATE ||
+                   query_type == PIPE_QUERY_SO_OVERFLOW_ANY_PREDICATE;
+   if (q->counts_gen) {
+      q->gen[0] = q->gen[1] = ctx->gs_gen_base + ctx->n_gs_gen;
+      list_addtail(&q->gen_link, &ctx->gen_list);
+   }
    return (struct pipe_query *)q;
+}
+
+/* the geometry passes' counts no query holds go */
+static void
+gen_trim(struct sgx_context *ctx)
+{
+   uint64_t lo = ctx->gs_gen_base + ctx->n_gs_gen;
+
+   list_for_each_entry (struct sgx_query, q, &ctx->gen_list, gen_link)
+      lo = MIN2(lo, q->gen[0]);
+   sgx_gs_gen_trim(ctx, lo);
 }
 
 static void
@@ -794,6 +916,14 @@ sgx_destroy_query(struct pipe_context *pctx, struct pipe_query *q)
       ctx->occlusion = NULL;
    if (ctx->cond_query == (struct sgx_query *)q)
       ctx->cond_query = NULL;
+   if (((struct sgx_query *)q)->counts_gen) {
+      struct sgx_query *g = (struct sgx_query *)q;
+
+      if (g->gen_active)
+         ctx->gen_queries--;
+      list_del(&g->gen_link);
+      gen_trim(ctx);
+   }
    FREE(q);
 }
 
@@ -805,8 +935,16 @@ query_snap(struct pipe_context *pctx, struct pipe_query *pq, unsigned end)
 
    q->written[end] = ctx->xfb_prims_written;
    q->generated[end] = ctx->xfb_prims_generated;
+   q->gen[end] = ctx->gs_gen_base + ctx->n_gs_gen;
+   if (q->counts_gen && q->gen_active == !end) {
+      q->gen_active = !end;
+      ctx->gen_queries += end ? -1 : 1;
+      if (!end)
+         gen_trim(ctx);
+   }
    if (!end)
-      q->written[1] = q->written[0], q->generated[1] = q->generated[0];
+      q->written[1] = q->written[0], q->generated[1] = q->generated[0],
+      q->gen[1] = q->gen[0];
 }
 
 /*
@@ -1030,12 +1168,19 @@ sgx_query_drawn(struct sgx_context *ctx, bool stored)
    sgxws_use_bo(ctx->hw, &ctx->query_bo, true);
 }
 
-/* a transform feedback query's result, from its CPU counts */
-static void
-xfb_query_result(const struct sgx_query *q, union pipe_query_result *result)
+/* a transform feedback query's result, from its CPU counts and the
+ * geometry passes' (read only now: a query no one reads waits for nothing) */
+static bool
+xfb_query_result(struct sgx_context *ctx, const struct sgx_query *q, bool wait,
+                 bool flush, union pipe_query_result *result)
 {
    uint64_t written = q->written[1] - q->written[0],
-            generated = q->generated[1] - q->generated[0];
+            generated = q->generated[1] - q->generated[0], gs = 0;
+
+   if (q->counts_gen &&
+       !sgx_gs_gen_sum(ctx, q->gen[0], q->gen[1], wait, flush, &gs))
+      return false;
+   generated += gs;
 
    switch (q->type) {
    case PIPE_QUERY_PRIMITIVES_EMITTED:
@@ -1055,6 +1200,7 @@ xfb_query_result(const struct sgx_query *q, union pipe_query_result *result)
    default:
       break;
    }
+   return true;
 }
 
 /* the counters' result: false when it isn't in (wait: never; flush: a query's
@@ -1113,10 +1259,8 @@ query_result(struct sgx_context *ctx, struct sgx_query *q, bool wait,
    uint64_t samples;
 
    memset(result, 0, sizeof(*result));
-   if (!occlusion(q->type)) {
-      xfb_query_result(q, result);
-      return true;
-   }
+   if (!occlusion(q->type))
+      return xfb_query_result(ctx, q, wait, flush, result);
    if (q->vis) {
       samples = 0;
       if (!vis_result(ctx, q, wait, flush, &samples))
@@ -1219,6 +1363,20 @@ sgx_resource_copy_region(struct pipe_context *pctx, struct pipe_resource *dst,
                          unsigned dstz, struct pipe_resource *src,
                          unsigned src_level, const struct pipe_box *src_box)
 {
+   struct pipe_box b;
+
+   /* two multisample textures: their samples' textures (sgx_resource.ms) */
+   if (src->target != PIPE_BUFFER && dst->target != PIPE_BUFFER &&
+       sgx_resource(src)->ms && sgx_resource(dst)->ms) {
+      b = *src_box;
+      ms_box(&b);
+      src = sgx_resource(src)->ms;
+      dst = sgx_resource(dst)->ms;
+      src_level = dst_level = 0;
+      src_box = &b;
+      dstx *= 2;
+      dsty *= 2;
+   }
    sgx_lazy_apply(sgx_context(pctx), sgx_resource(src));
    sgx_lazy_apply(sgx_context(pctx), sgx_resource(dst));
    util_resource_copy_region(pctx, dst, dst_level, dstx, dsty, dstz, src,
@@ -1482,6 +1640,9 @@ blitter_save(struct sgx_context *ctx, struct pipe_scissor_state *scissor)
    util_blitter_save_viewport(ctx->blitter, &ctx->viewport);
    util_blitter_save_scissor(ctx->blitter, scissor);
    util_blitter_save_fragment_shader(ctx->blitter, ctx->fs);
+   /* with a geometry stage (SGX_DEBUG=gs) the blitter unbinds it for its
+    * draw and binds back what it was given: unsaved, an invalid pointer */
+   util_blitter_save_geometry_shader(ctx->blitter, ctx->gs);
    util_blitter_save_blend(ctx->blitter, ctx->blend);
    util_blitter_save_depth_stencil_alpha(ctx->blitter, ctx->dsa);
    /* the context's own: the blitter sets both for its draw and puts back
@@ -2046,6 +2207,8 @@ sgx_blit(struct pipe_context *pctx, const struct pipe_blit_info *info)
       b.render_condition_enable = false;
       info = &b;
    }
+   if (ms_blit(pctx, info))
+      return;
    /* a 16-bit unorm destination renders into its rt8, made now, and a
     * source with one is read there (sgx_resource.rt8): on the GPU (gi);
     * the CPU ways keep info, as maps carry the texels across */
@@ -2195,6 +2358,7 @@ sgx_state_init(struct sgx_context *ctx)
 {
    struct pipe_context *p = &ctx->base;
 
+   list_inithead(&ctx->gen_list);
    p->create_blend_state = sgx_create_blend_state;
    p->bind_blend_state = sgx_bind_blend_state;
    p->delete_blend_state = sgx_delete_state;
@@ -2218,6 +2382,7 @@ sgx_state_init(struct sgx_context *ctx)
    p->set_blend_color = sgx_set_blend_color;
    p->set_stencil_ref = sgx_set_stencil_ref;
    p->set_sample_mask = sgx_set_sample_mask;
+   p->get_sample_position = sgx_get_sample_position;
    p->set_polygon_stipple = sgx_set_polygon_stipple;
    p->set_clip_state = sgx_set_clip_state;
    p->create_sampler_state = sgx_create_sampler_state;

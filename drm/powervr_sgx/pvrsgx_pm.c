@@ -72,9 +72,11 @@ void pvrsgx_power_init(struct pvrsgx_device *sdev)
 		pm_runtime_enable(dev);
 		/*
 		 * A single-context core is still in bring-up: its power-off and
-		 * the state loss of a suspend are untested, so it stays awake.
+		 * the state loss of a suspend are untested, so it stays awake. So
+		 * does an MP core running a microkernel (the SGX544, stage 5).
 		 */
-		if (pvrsgx_core_single_context(sdev->family)) {
+		if (pvrsgx_core_single_context(sdev->family) ||
+		    (sdev->family->core == PVRSGX_CORE_SGX544 && !sdev->hw_only)) {
 			pm_runtime_get_noresume(dev);
 			sdev->pm_pinned = true;
 		}
@@ -108,13 +110,21 @@ static int pvrsgx_runtime_suspend(struct device *dev)
 {
 	struct pvrsgx_device *sdev = dev_get_drvdata(dev);
 
+	/* None while a device is only being identified (pvrsgx_of.c). */
+	if (!sdev)
+		return 0;
 	/* Forbidden in pvrsgx_power_init(); allowed by hand, a stop would gate the island. */
 	if (island_always_on(sdev))
 		return -EBUSY;
 	/* Lost too: after a failed start the clocks are still on (fw_stop's second branch). */
 	mutex_lock(&sdev->reset_lock);
-	pvrsgx_fw_stop(sdev);
+	if (sdev->hw_only)
+		pvrsgx_hw_stop(sdev);
+	else
+		pvrsgx_fw_stop(sdev);
 	mutex_unlock(&sdev->reset_lock);
+	/* A device tree SoC's own GPU clocks and reset, if it has them; the domain follows. */
+	pvrsgx_of_power_off(sdev);
 	/*
 	 * Power-off resets the BIF: no cached walk can reach retired mappings.
 	 * Drain waiters here rather than waiting for unrelated future GPU work.
@@ -128,10 +138,20 @@ static int pvrsgx_runtime_suspend(struct device *dev)
 static int pvrsgx_runtime_resume(struct device *dev)
 {
 	struct pvrsgx_device *sdev = dev_get_drvdata(dev);
+	int err;
 
+	if (!sdev)
+		return 0;
+	err = pvrsgx_of_power_on(sdev);
+	if (err)
+		return err;
 	/* A failed start loses the device: run_job then fails every job with -EIO. */
 	mutex_lock(&sdev->reset_lock);
-	if (!sdev->lost && pvrsgx_fw_restart(sdev)) {
+	if (sdev->hw_only) {
+		/* The whole power-up order again: nothing survives a power-off. */
+		if (!sdev->lost)
+			pvrsgx_hw_start(sdev);
+	} else if (!sdev->lost && pvrsgx_fw_restart(sdev)) {
 		drm_err(&sdev->base, "microkernel did not start on resume: device lost\n");
 		pvrsgx_fw_stop(sdev);
 		sdev->lost = true;
@@ -164,12 +184,14 @@ static int pvrsgx_suspend(struct device *dev)
 		return -EBUSY;
 	}
 
-	err = pvrsgx_job_quiesce(sdev);
-
-	if (err)
-		return err;
+	/* A bring-up core runs no jobs. */
+	if (!sdev->hw_only) {
+		err = pvrsgx_job_quiesce(sdev);
+		if (err)
+			return err;
+	}
 	err = pm_runtime_force_suspend(dev);
-	if (err)
+	if (err && !sdev->hw_only)
 		pvrsgx_job_unquiesce(sdev);
 	return err;
 }
@@ -184,7 +206,8 @@ static int pvrsgx_resume(struct device *dev)
 	spin_lock_irqsave(&sdev->fence_lock, flags);
 	sdev->renders_at_power_up = sdev->renders_done;
 	spin_unlock_irqrestore(&sdev->fence_lock, flags);
-	pvrsgx_job_unquiesce(sdev);
+	if (!sdev->hw_only)
+		pvrsgx_job_unquiesce(sdev);
 	return err;
 }
 

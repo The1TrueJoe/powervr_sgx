@@ -8,8 +8,10 @@
 #endif
 
 #include <linux/bitfield.h>
+#include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
+#include <linux/iopoll.h>
 #include <linux/jiffies.h>
 #include <linux/ktime.h>
 #include <linux/mm.h>
@@ -30,6 +32,10 @@
 #include "pvrsgx_mmu.h"
 #include "pvrsgx_render.h"
 
+/* How long a poll that sleeps between reads waits: at least 20 us, at most 50. */
+#define PVRSGX_POLL_SLEEP_MIN_US	20
+#define PVRSGX_POLL_SLEEP_MAX_US	50
+
 int pvrsgx_poll(struct pvrsgx_device *sdev, const u32 *addr, u32 mask, u32 val,
 		unsigned int timeout_us)
 {
@@ -40,7 +46,7 @@ int pvrsgx_poll(struct pvrsgx_device *sdev, const u32 *addr, u32 mask, u32 val,
 			return 0;
 		if (ktime_after(ktime_get(), end))
 			return (READ_ONCE(*addr) & mask) == val ? 0 : -ETIMEDOUT;
-		usleep_range(20, 50);
+		usleep_range(PVRSGX_POLL_SLEEP_MIN_US, PVRSGX_POLL_SLEEP_MAX_US);
 	}
 }
 
@@ -374,10 +380,12 @@ void pvrsgx_kmem_release(struct pvrsgx_device *sdev, struct pvrsgx_kmem *km)
 }
 
 /* A few core clocks for a register write to take effect. */
+#define PVRSGX_RESET_SETTLE_US		1
+
 static void reset_sleep(struct pvrsgx_device *sdev)
 {
 	sgx_rd(sdev, SGX_CR_SOFT_RESET);
-	udelay(1);
+	udelay(PVRSGX_RESET_SETTLE_US);
 }
 
 static void soft_reset(struct pvrsgx_device *sdev, bool bif)
@@ -386,12 +394,181 @@ static void soft_reset(struct pvrsgx_device *sdev, bool bif)
 	       sdev->cr->soft_reset_cores | (bif ? sdev->cr->soft_reset_bif : 0));
 }
 
-/* BIF_CTRL is 0 whenever the microkernel runs: its invalidates pulse a bit, then write 0. */
+/*
+ * The banks per-core BIF state is written through: bank 0, then on an MP part
+ * each core's own. Bank 0's writes also set the master's copy.
+ */
+static u32 bif_banks(const struct pvrsgx_device *sdev)
+{
+	return sdev->family->mp ? 1 + sdev->num_cores : 1;
+}
+
+static u32 bif_bank(const struct pvrsgx_device *sdev, u32 n)
+{
+	return n ? pvrsgx_core_bank(sdev, n - 1) : 0;
+}
+
+/*
+ * BIF_CTRL is 0 whenever the microkernel runs: its invalidates pulse a bit, then
+ * write 0. A core with a register of its own for it (SGX544) pulses that.
+ */
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_BRINGUP_PROBES)
+static bool probe_bif_inval_hold;
+module_param(probe_bif_inval_hold, bool, 0644);
+MODULE_PARM_DESC(probe_bif_inval_hold, "Bring-up (SGX544): leave BIF_CTRL_INVAL at ALL after a directory cache invalidate, as the DDK's reset does, not 0 (default off)");
+#else
+static const bool probe_bif_inval_hold;
+#endif
+
 static void inval_dc(struct pvrsgx_device *sdev)
 {
-	sgx_wr(sdev, SGX_CR_BIF_CTRL, SGX_CR_BIF_CTRL_INVALDC);
-	sgx_wr(sdev, SGX_CR_BIF_CTRL, 0);
+	const struct pvrsgx_core_regs *cr = sdev->cr;
+
+	if (!cr->bif_ctrl_inval) {
+		sgx_wr(sdev, SGX_CR_BIF_CTRL, SGX_CR_BIF_CTRL_INVALDC);
+		sgx_wr(sdev, SGX_CR_BIF_CTRL, 0);
+	} else {
+		for (u32 n = 0; n < bif_banks(sdev); n++) {
+			u32 reg = bif_bank(sdev, n) + cr->bif_ctrl_inval;
+
+			sgx_wr(sdev, reg, cr->bif_ctrl_inval_all);
+			if (!PVRSGX_PROBE(probe_bif_inval_hold))
+				sgx_wr(sdev, reg, 0);
+		}
+	}
 	reset_sleep(sdev);
+}
+
+/*
+ * Directory list 0 -- the list TA, 3D and host requests go through
+ * (pvrsgx_device.h, pvrsgx_dirlist_edm) -- = @pd in every bank, then the
+ * directory cache invalidated, so the new mappings are fetched rather than the
+ * old ones served. pvrsgx_job.c's run_job() puts the job's directory here before
+ * every job's first register write or kick, and the idle one back when no job is
+ * left: a job's PB, free list, state page, tail pointers and client memory are
+ * mapped in its VM, and the job's own invalidate rides its CCB command, which the
+ * microkernel takes only once the job has run.
+ */
+void pvrsgx_bif_dir_list0(struct pvrsgx_device *sdev, u32 pd)
+{
+	for (u32 n = 0; n < bif_banks(sdev); n++)
+		sgx_wr(sdev, bif_bank(sdev, n) + sgx_cr_bif_dir_list_base(0), pd);
+	inval_dc(sdev);
+}
+
+/*
+ * Bring-up (pvrsgx_job.c's probe_list_3d): directory list @list = @pd in every
+ * bank, and BIF_BANK0's 3D index = @list in the cores' banks (and bank 0's with
+ * @bank0), the EDM's index kept. @pd 0 puts back what the reset leaves: the list
+ * empty, BIF_BANK0 the EDM's index alone. Then the directory cache invalidated.
+ */
+void pvrsgx_probe_list3d(struct pvrsgx_device *sdev, u32 list, u32 pd, bool bank0)
+{
+	const struct pvrsgx_core_regs *cr = sdev->cr;
+	u32 edm = pvrsgx_dirlist_edm(sdev);
+	u32 bank = FIELD_PREP(SGX_CR_BIF_BANK0_INDEX_EDM, edm);
+
+	if (!list || list >= edm)
+		return;
+	if (pd)
+		bank |= FIELD_PREP(SGX_CR_BIF_BANK0_INDEX_3D, list);
+	for (u32 n = 0; n < bif_banks(sdev); n++) {
+		sgx_wr(sdev, bif_bank(sdev, n) + sgx_cr_bif_dir_list_base(list), pd);
+		if (n || bank0 || !pd)
+			sgx_wr(sdev, bif_bank(sdev, n) + cr->bif_bank0, bank);
+	}
+	inval_dc(sdev);
+}
+
+/*
+ * An MP part's cores answer only once the master has switched their clocks
+ * on; before that a read of bank 0 or a core bank hangs the bus. Needed after
+ * every power-up, before anything else.
+ */
+static void mp_clocks_on(struct pvrsgx_device *sdev)
+{
+	const struct pvrsgx_core_mp *mp = sdev->family->mp;
+
+	for (unsigned int i = 0; i < mp->num_clocks_on; i++)
+		sgx_wr(sdev, mp->clocks_on[i].reg, mp->clocks_on[i].val);
+}
+
+/* A few core clocks for a master reset write to take effect. */
+static void mp_reset_sleep(struct pvrsgx_device *sdev)
+{
+	sgx_rd(sdev, sdev->family->mp->master_soft_reset);
+	udelay(PVRSGX_RESET_SETTLE_US);
+}
+
+/*
+ * The reset sequence of an MP part, in the order the board needs
+ * (docs/porting/cores/sgx544-a31.md, "Reset, unit clocks and the interrupt"):
+ * the cores' clocks, the master soft-reset pulse, then the units' clock gating
+ * through bank 0, which reaches every core; without it nothing runs. Then, in
+ * bank 0 and in each core's own bank: BIF_CTRL to 0, since the reset leaves
+ * the units' MMU bypass bits set there (0x000ef600) and nothing kicked would
+ * go through the MMU ("The first task ran"); the directory lists and
+ * BIF_BANK0, as pvrsgx_reset() leaves them. Then a directory cache invalidate.
+ *
+ * Fault draining after a hang is the single-core path's, which runs with a
+ * microkernel; this one only resets.
+ */
+static void mp_reset(struct pvrsgx_device *sdev)
+{
+	const struct pvrsgx_core_mp *mp = sdev->family->mp;
+	const struct pvrsgx_core_regs *cr = sdev->cr;
+	u32 edm = pvrsgx_dirlist_edm(sdev);
+
+	mp_clocks_on(sdev);
+	sgx_wr(sdev, mp->master_soft_reset, mp->master_soft_reset_all);
+	mp_reset_sleep(sdev);
+	sgx_wr(sdev, mp->master_bif_ctrl, 0);
+	sgx_wr(sdev, mp->master_soft_reset, 0);
+	mp_reset_sleep(sdev);
+	/*
+	 * The system cache's USSE invalidate request enable and its bypass, set
+	 * with the reset (pvrsgx_core.c, sgx544mp): without the enable the SLC
+	 * takes no USSE invalidate request, so a job's invalidate cannot reach the
+	 * cache its code and data are fetched through, and without the bypass every
+	 * requestor stays out of it.
+	 */
+	if (mp->slc_ctrl)
+		sgx_wr(sdev, mp->slc_ctrl, mp->slc_ctrl_init);
+	if (mp->slc_ctrl_bypass)
+		sgx_wr(sdev, mp->slc_ctrl_bypass, mp->slc_ctrl_bypass_init);
+
+	sgx_wr(sdev, SGX_CR_CLKGATECTL, SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_AUTO));
+	sgx_wr(sdev, cr->clkgatectl2, SGX_CLKG_ALL(cr->clkgatectl2_units, SGX_CLKG_AUTO));
+
+	for (u32 n = 0; n < bif_banks(sdev); n++) {
+		u32 b = bif_bank(sdev, n);
+
+		sgx_wr(sdev, b + SGX_CR_BIF_CTRL, 0);
+		sgx_wr(sdev, b + cr->bif_bank_set, 0);
+		for (u32 i = 0; i < sdev->family->num_dir_lists; i++)
+			sgx_wr(sdev, b + sgx_cr_bif_dir_list_base(i), 0);
+		sgx_wr(sdev, b + sgx_cr_bif_dir_list_base(edm),
+		       pvrsgx_mmu_pd_addr(sdev->kernel_mmu));
+		sgx_wr(sdev, b + sgx_cr_bif_dir_list_base(0),
+		       pvrsgx_mmu_pd_addr(pvrsgx_idle_mmu(sdev)));
+		sgx_wr(sdev, b + cr->bif_bank0, FIELD_PREP(SGX_CR_BIF_BANK0_INDEX_EDM, edm));
+	}
+	inval_dc(sdev);
+}
+
+/*
+ * What the BIF of each bank holds after the reset: directory list i, or
+ * BIF_BANK0 for i = num_dir_lists. For the bring-up check in debugfs.
+ */
+u32 pvrsgx_reset_bif_value(struct pvrsgx_device *sdev, u32 i)
+{
+	if (i == sdev->family->num_dir_lists)
+		return FIELD_PREP(SGX_CR_BIF_BANK0_INDEX_EDM, pvrsgx_dirlist_edm(sdev));
+	if (i == pvrsgx_dirlist_edm(sdev))
+		return pvrsgx_mmu_pd_addr(sdev->kernel_mmu);
+	if (!i)
+		return pvrsgx_mmu_pd_addr(pvrsgx_idle_mmu(sdev));
+	return 0;
 }
 
 /*
@@ -402,6 +579,10 @@ static void inval_dc(struct pvrsgx_device *sdev)
  */
 void pvrsgx_reset(struct pvrsgx_device *sdev, bool recovery)
 {
+	if (sdev->family->mp) {
+		mp_reset(sdev);
+		return;
+	}
 	soft_reset(sdev, true);
 	reset_sleep(sdev);
 
@@ -482,17 +663,51 @@ static void vdc_irq_enable(struct pvrsgx_device *sdev, bool on)
 	}
 }
 
+/* The host's event timer off, and its event no longer reaching the host. */
+static void event_timer_off(struct pvrsgx_device *sdev)
+{
+	sgx_wr(sdev, SGX_CR_EVENT_TIMER, 0);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE,
+	       sgx_rd(sdev, SGX_CR_EVENT_HOST_ENABLE) & ~SGX_CR_EVENT_STATUS_TIMER);
+}
+
+/*
+ * The host's event timer, which only debugfs runs, on a bring-up core: count
+ * it and clear it through bank 0, and stop it at the count asked for, so an
+ * event that doesn't clear can't hold the line up.
+ */
+static bool irq_timer(struct pvrsgx_device *sdev)
+{
+	struct pvrsgx_event_timer *t = &sdev->timer;
+	u32 status;
+
+	if (atomic_read(&t->left) <= 0)
+		return false;
+	status = sgx_rd(sdev, SGX_CR_EVENT_STATUS);
+	if (!(status & SGX_CR_EVENT_STATUS_TIMER))
+		return false;
+	cmpxchg(&t->status, 0, status);
+	atomic_inc(&t->count);
+	if (!atomic_dec_if_positive(&t->left))
+		event_timer_off(sdev);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR,
+	       SGX_CR_EVENT_STATUS_TIMER | SGX_CR_EVENT_HOST_CLEAR_MASTER_INTERRUPT);
+	return true;
+}
+
 /* The microkernel raises SW_EVENT when it wants the host. */
 static irqreturn_t pvrsgx_irq(int irq, void *arg)
 {
 	struct pvrsgx_device *sdev = arg;
 	unsigned int events = 0;
+	bool timer;
 	u32 status;
 
 	if (!READ_ONCE(sdev->powered)) {
 		vdc_ack(sdev);
 		return IRQ_NONE;
 	}
+	timer = irq_timer(sdev);
 	for (;;) {
 		status = sgx_rd(sdev, SGX_CR_EVENT_STATUS) &
 			 sgx_rd(sdev, SGX_CR_EVENT_HOST_ENABLE);
@@ -518,7 +733,7 @@ static irqreturn_t pvrsgx_irq(int irq, void *arg)
 			break;
 	}
 	if (!events)
-		return IRQ_NONE;
+		return timer ? IRQ_HANDLED : IRQ_NONE;
 	if (!READ_ONCE(sdev->fw_running))
 		return IRQ_HANDLED;
 	/*
@@ -563,18 +778,58 @@ static irqreturn_t pvrsgx_irq_thread(int irq, void *arg)
 }
 
 /*
+ * Read the core clock's rate (struct pvrsgx_device.clock_rate_hz), which the
+ * microkernel's timer word and the GPU timer's calibration follow. At probe
+ * and before every microkernel start, so a rate changed while the GPU was off
+ * reaches the next start. Without a clock to read, or when it reads 0 or more
+ * than a u32 holds, the part's or the core's table value stands in.
+ */
+void pvrsgx_clock_read(struct pvrsgx_device *sdev)
+{
+	unsigned long rate = sdev->soc.core_clk ? clk_get_rate(sdev->soc.core_clk) : 0;
+	u32 old = sdev->clock_rate_hz;
+
+	if (!rate || rate > U32_MAX)
+		rate = 0;
+	sdev->clock_rate_hz = rate;
+	if (old && rate != old)
+		drm_info(&sdev->base, "core clock now %lu Hz (was %u Hz)\n", rate, old);
+	else if (!rate && sdev->soc.core_clk && sdev->core)
+		drm_warn_once(&sdev->base, "core clock rate unreadable; using the table's %u Hz\n",
+			      pvrsgx_clock_table_hz(sdev));
+}
+
+/*
  * Which core this is (pvrsgx_core.c). Anything else is refused before the
  * driver writes a register: its errata, clocks and microkernel are unknown.
  */
 static int identify(struct pvrsgx_device *sdev)
 {
+	const char *param;
+
 	if (!sdev->family) {
 		drm_err(&sdev->base, "not an SGX core this driver knows; not touching it\n");
 		return -ENODEV;
 	}
+	if (!pvrsgx_core_enabled(sdev->family->core, &param)) {
+		drm_info(&sdev->base, "%s is experimental and off; powervr_sgx.%s=1 runs it\n",
+			 sdev->family->name, param);
+		return -ENODEV;
+	}
 	sdev->cr = sdev->family->regs;
 
-	/* Safe on a core in any state. */
+	/* An MP part: the cores' clocks first, and how many cores the master has. */
+	sdev->num_cores = 1;
+	if (sdev->family->mp) {
+		const struct pvrsgx_core_mp *mp = sdev->family->mp;
+
+		mp_clocks_on(sdev);
+		sdev->num_cores = clamp(field_get(mp->master_core_id_cores,
+						  sgx_rd(sdev, mp->master_core_id)),
+					1u, mp->max_cores);
+	}
+
+	/* Safe on a core in any state (an MP part's once its clocks are on). */
 	sdev->core_id = sgx_rd(sdev, sdev->cr->core_id);
 	sdev->core_rev = sgx_rd(sdev, sdev->cr->core_revision);
 
@@ -594,6 +849,11 @@ static int identify(struct pvrsgx_device *sdev)
 		drm_warn(&sdev->base,
 			 "%s has one memory context: clients are not isolated from the firmware or from each other (allow_unisolated=1)\n",
 			 sdev->family->name);
+	} else if (sdev->family->unisolated) {
+		/* A gated core, which its own module option let through (pvrsgx_core_enabled()). */
+		drm_warn(&sdev->base,
+			 "%s runs with client isolation open: clients can reach the firmware and each other, and its client code is not validated\n",
+			 sdev->family->name);
 	}
 
 	sdev->core = pvrsgx_core_lookup(sdev->family, sdev->core_id, sdev->core_rev);
@@ -603,6 +863,7 @@ static int identify(struct pvrsgx_device *sdev)
 			sdev->family->name, sdev->core_id, sdev->core_rev);
 		return -ENODEV;
 	}
+	pvrsgx_clock_read(sdev);
 	if (sdev->part)
 		drm_info(&sdev->base, "SGX core id 0x%08x revision 0x%08x: %s (%s, %u MHz)\n",
 			 sdev->core_id, sdev->core_rev, sdev->part->name, sdev->core->name,
@@ -709,6 +970,251 @@ static void irq_teardown(struct pvrsgx_device *sdev)
 }
 
 /*
+ * A @hw_only core's reset (an MP part's whole power-up order: its clocks, the
+ * master pulse, the units' clock gating, the BIF), then the event timer
+ * stopped, every event cleared and the init script, which enables the host's
+ * events (on the SGX544 nothing else yet). At every power-up, and from
+ * debugfs edm_task between its runs. Under the reset lock, or in probe.
+ */
+void pvrsgx_hw_reset(struct pvrsgx_device *sdev)
+{
+	const struct pvrsgx_core_family *fam = sdev->family;
+
+	pvrsgx_reset(sdev, false);
+	sgx_wr(sdev, SGX_CR_EVENT_TIMER, 0);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE, 0);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR, ~0u);
+	for (u32 i = 0; i < fam->num_init_regs; i++)
+		sgx_wr(sdev, fam->init_regs[i].reg, fam->init_regs[i].val);
+	pvrsgx_probe_init_regs(sdev);
+}
+
+/*
+ * Bring-up (default off): scratch pages at probe_list_page_addr in directories
+ * other than a client VM's, every word probe_list_page_fill, so that an access
+ * through those lists doesn't fault: bit 0 of probe_list_page the idle
+ * directory (list 0 while no job, or a requestor with no BIF_BANK0 index,
+ * runs), bit 1 the firmware's (the EDM's list). The words the GPU changed are
+ * logged when the device goes.
+ */
+/* probe_list_page's bit 0: every word of the page filled, not only those a job could name. */
+#define PROBE_LIST_PAGE_EVERY_WORD_SHIFT	0
+#define PROBE_LIST_PAGE_EVERY_WORD_FLAG		BIT(PROBE_LIST_PAGE_EVERY_WORD_SHIFT)
+#define PROBE_LIST_PAGE_PAGES_DEFAULT		1
+#define PROBE_LIST_PAGE_FILL_DEFAULT		0x5a5a5a5a
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_BRINGUP_PROBES)
+static unsigned int probe_list_page;
+module_param(probe_list_page, uint, 0444);
+MODULE_PARM_DESC(probe_list_page, "Bring-up: map scratch pages at probe_list_page_addr in these directories: b0 the idle one (list 0), b1 the firmware's (default 0: off)");
+static unsigned int probe_list_page_addr[PVRSGX_PROBE_LIST_ADDRS];
+static int probe_list_page_addr_n;
+module_param_array(probe_list_page_addr, uint, &probe_list_page_addr_n, 0444);
+MODULE_PARM_DESC(probe_list_page_addr, "Bring-up: the device addresses probe_list_page maps, up to 4, comma-separated (default 0)");
+static unsigned int probe_list_page_pages = PROBE_LIST_PAGE_PAGES_DEFAULT;
+module_param(probe_list_page_pages, uint, 0444);
+MODULE_PARM_DESC(probe_list_page_pages, "Bring-up: how many pages probe_list_page maps, at most 1024 (default 1)");
+static unsigned int probe_list_page_fill = PROBE_LIST_PAGE_FILL_DEFAULT;
+module_param(probe_list_page_fill, uint, 0444);
+MODULE_PARM_DESC(probe_list_page_fill, "Bring-up: the word probe_list_page's pages are filled with (default 0x5a5a5a5a)");
+#else
+static const unsigned int probe_list_page;
+static const unsigned int probe_list_page_addr[PVRSGX_PROBE_LIST_ADDRS];
+static const int probe_list_page_addr_n;
+static const unsigned int probe_list_page_pages = PROBE_LIST_PAGE_PAGES_DEFAULT;
+static const unsigned int probe_list_page_fill = PROBE_LIST_PAGE_FILL_DEFAULT;
+#endif
+
+static const char *const probe_list_name[] = { "idle", "firmware" };
+
+static void probe_list_map(struct pvrsgx_device *sdev)
+{
+	u32 bytes = clamp(probe_list_page_pages, 1U, 1024U) * PAGE_SIZE;
+	int naddr = max(probe_list_page_addr_n, 1);
+
+	for (int k = 0; k < ARRAY_SIZE(sdev->probe_list); k++) {
+		int i = k / PVRSGX_PROBE_LIST_ADDRS, j = k % PVRSGX_PROBE_LIST_ADDRS;
+		struct pvrsgx_mmu *mmu = i ? sdev->kernel_mmu : pvrsgx_idle_mmu(sdev);
+		u32 addr = probe_list_page_addr[j] & PAGE_MASK;
+		struct pvrsgx_kmem *km;
+		u32 *p;
+
+		if (!(probe_list_page & BIT(i)) || j >= naddr)
+			continue;
+		if (i && mmu == pvrsgx_idle_mmu(sdev) &&
+		    probe_list_page & PROBE_LIST_PAGE_EVERY_WORD_FLAG) {
+			drm_warn(&sdev->base, "probe_list_page: the idle directory is the firmware's\n");
+			continue;
+		}
+		if ((u64)addr + bytes > SZ_4G || !pvrsgx_mmu_range_empty(mmu, addr, bytes)) {
+			drm_warn(&sdev->base, "probe_list_page: 0x%08x +0x%x is taken in the %s directory\n",
+				 addr, bytes, probe_list_name[i]);
+			continue;
+		}
+		km = kzalloc_obj(*km);
+		if (!km)
+			continue;
+		km->mmu = mmu;
+		if (pvrsgx_kmem_alloc(sdev, km, addr, bytes, 0, 0)) {
+			drm_warn(&sdev->base, "probe_list_page: no pages\n");
+			kfree(km);
+			continue;
+		}
+		p = km->cpu;
+		for (u32 w = 0; w < bytes / 4; w++)
+			p[w] = probe_list_page_fill;
+		/* The pattern is in memory before the GPU can read it. */
+		wmb();
+		sdev->probe_list[k] = km;
+		drm_warn(&sdev->base, "probe_list_page: 0x%08x +0x%x mapped in the %s directory, filled with 0x%08x\n",
+			 addr, bytes, probe_list_name[i], probe_list_page_fill);
+	}
+}
+
+/* Before the directories go: what the GPU changed in the scratch pages, then the pages. */
+static void probe_list_unmap(struct pvrsgx_device *sdev)
+{
+	for (int k = 0; k < ARRAY_SIZE(sdev->probe_list); k++) {
+		struct pvrsgx_kmem *km = sdev->probe_list[k];
+		int i = k / PVRSGX_PROBE_LIST_ADDRS;
+		u32 changed = 0, first = 0;
+		u32 *p;
+
+		if (!km)
+			continue;
+		p = km->cpu;
+		for (u32 w = 0; w < km->size / 4; w++) {
+			if (p[w] == probe_list_page_fill)
+				continue;
+			if (!changed++)
+				first = w;
+		}
+		/* The page tables have no accessed bit: a read leaves no trace here. */
+		if (changed)
+			drm_info(&sdev->base,
+				 "probe_list_page (%s, 0x%08x): %u words changed, the first at 0x%08x: 0x%08x\n",
+				 probe_list_name[i], km->dev_addr, changed,
+				 km->dev_addr + first * 4, p[first]);
+		else
+			drm_info(&sdev->base, "probe_list_page (%s, 0x%08x): no word changed\n",
+				 probe_list_name[i], km->dev_addr);
+		pvrsgx_kmem_free(sdev, km);
+		kfree(km);
+		sdev->probe_list[k] = NULL;
+	}
+}
+
+/*
+ * A page fault's BIF state: BIF_INT_STAT, BIF_FAULT whole (CID b0-3, SB b4-8,
+ * the page b12-31; docs/UKERNEL.md, the register table), BIF_BANK0, BIF_BANK_SET
+ * and every directory list base that is set, named when it is one of the
+ * driver's directories or @client_pd (the faulting job's VM, 0 for none).
+ */
+void pvrsgx_bif_fault_log(struct pvrsgx_device *sdev, u32 client_pd)
+{
+	const struct pvrsgx_core_regs *cr = sdev->cr;
+	u32 stat = sgx_rd(sdev, SGX_CR_BIF_INT_STAT), fault = sgx_rd(sdev, SGX_CR_BIF_FAULT);
+
+	drm_err(&sdev->base,
+		"BIF: int stat 0x%08x (requestors 0x%x, type %u), fault 0x%08x (page 0x%08x, CID %u, SB %u), bank0 0x%08x, bank set 0x%08x\n",
+		stat, stat & cr->bif_int_stat_fault_req,
+		(stat & cr->bif_int_stat_fault_type) >> __ffs(cr->bif_int_stat_fault_type),
+		fault, fault & cr->bif_fault_addr,
+		(u32)FIELD_GET(PVRSGX_BIF_FAULT_CID_MASK, fault),
+		(u32)FIELD_GET(PVRSGX_BIF_FAULT_SB_MASK, fault),
+		cr->bif_bank0 ? sgx_rd(sdev, cr->bif_bank0) : 0,
+		cr->bif_bank_set ? sgx_rd(sdev, cr->bif_bank_set) : 0);
+	if (client_pd)
+		drm_err(&sdev->base, "BIF: the job's directory is 0x%08x\n", client_pd);
+	for (u32 i = 0; i < sdev->family->num_dir_lists; i++) {
+		u32 v = sgx_rd(sdev, sgx_cr_bif_dir_list_base(i));
+		const char *what = "";
+
+		if (!v)
+			continue;
+		if (v == pvrsgx_mmu_pd_addr(sdev->kernel_mmu))
+			what = " (the firmware's)";
+		else if (sdev->idle_mmu && v == pvrsgx_mmu_pd_addr(sdev->idle_mmu))
+			what = " (idle)";
+		else if (v == pvrsgx_mmu_pd_addr(sdev->reset_mmu))
+			what = " (reset scratch)";
+		else if (client_pd && v == client_pd)
+			what = " (the job's VM)";
+		drm_err(&sdev->base, "BIF: directory list %u = 0x%08x%s\n", i, v, what);
+	}
+}
+
+/* Bring-up of a core with no microkernel (@hw_only), after every power-up. */
+void pvrsgx_hw_start(struct pvrsgx_device *sdev)
+{
+	pvrsgx_hw_reset(sdev);
+	sdev->power_ups++;
+	WRITE_ONCE(sdev->powered, true);
+}
+
+/*
+ * Before a @hw_only core powers off: the host's events off and cleared while
+ * the handler can still take one, then the units' clocks gated.
+ */
+void pvrsgx_hw_stop(struct pvrsgx_device *sdev)
+{
+	if (!READ_ONCE(sdev->powered))
+		return;
+	sgx_wr(sdev, SGX_CR_EVENT_TIMER, 0);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE, 0);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE2, 0);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR, ~0u);
+	WRITE_ONCE(sdev->powered, false);
+	pvrsgx_irq_sync(sdev);
+	sgx_wr(sdev, SGX_CR_CLKGATECTL, 0);
+	sgx_wr_opt(sdev, sdev->cr->clkgatectl2, 0);
+}
+
+/* Unbind or shutdown of a @hw_only core: stopped, and not started again. */
+void pvrsgx_hw_unplug(struct pvrsgx_device *sdev)
+{
+	mutex_lock(&sdev->reset_lock);
+	WRITE_ONCE(sdev->lost, true);
+	pvrsgx_hw_stop(sdev);
+	mutex_unlock(&sdev->reset_lock);
+}
+
+/*
+ * Bring-up (debugfs "event_timer", @hw_only): run the host's event timer, with
+ * its event enabled in bank 0, until it has interrupted n times or a second
+ * has passed, then stop it and keep what happened in @timer. Awake, under the
+ * reset lock.
+ */
+void pvrsgx_event_timer_run(struct pvrsgx_device *sdev, u32 period, u32 n)
+{
+	struct pvrsgx_event_timer *t = &sdev->timer;
+	u32 start = atomic_read(&t->count);
+	ktime_t t0;
+	int left;
+
+	t->period = period;
+	t->wanted = n;
+	t->status = 0;
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR,
+	       SGX_CR_EVENT_STATUS_TIMER | SGX_CR_EVENT_HOST_CLEAR_MASTER_INTERRUPT);
+	atomic_set(&t->left, n);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE,
+	       sgx_rd(sdev, SGX_CR_EVENT_HOST_ENABLE) | SGX_CR_EVENT_STATUS_TIMER);
+	t0 = ktime_get();
+	sgx_wr(sdev, SGX_CR_EVENT_TIMER, SGX_CR_EVENT_TIMER_RUN_FLAG |
+	       FIELD_PREP(SGX_CR_EVENT_TIMER_PERIOD_MASK, period));
+	read_poll_timeout(atomic_read, left, left <= 0, 1000, USEC_PER_SEC, false, &t->left);
+
+	event_timer_off(sdev);
+	atomic_set(&t->left, 0);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR,
+	       SGX_CR_EVENT_STATUS_TIMER | SGX_CR_EVENT_HOST_CLEAR_MASTER_INTERRUPT);
+	pvrsgx_irq_sync(sdev);
+	t->us = ktime_us_delta(ktime_get(), t0);
+	t->got = atomic_read(&t->count) - start;
+	t->status_after = sgx_rd(sdev, SGX_CR_EVENT_STATUS);
+}
+
+/*
  * The software state, at the DRM device's release: after unbind, and after the
  * last file is closed, so nothing a file can reach goes before the file does.
  */
@@ -724,13 +1230,52 @@ static void pvrsgx_device_release(struct drm_device *drm, void *arg)
 	mutex_destroy(&sdev->pb_lock);
 	pvrsgx_kobj_fini(sdev);
 	pvrsgx_fw_fini(sdev);
+	probe_list_unmap(sdev);
 	__free_page(sdev->reset_page);
 	/* The reset directory still names the scratch page's tables, never the page. */
 	pvrsgx_mmu_destroy(sdev->reset_mmu);
 	pvrsgx_mmu_destroy(sdev->idle_mmu);
 	pvrsgx_mmu_destroy(sdev->kernel_mmu);
 	pvrsgx_kmem_pool_fini(sdev);
-	pvrsgx_live_put();
+	pvrsgx_live_put(sdev);
+}
+
+/* A @hw_only device's release: it has no firmware, jobs or kernel objects. */
+static void hw_only_release(struct drm_device *drm, void *arg)
+{
+	struct pvrsgx_device *sdev = arg;
+
+	probe_list_unmap(sdev);
+	__free_page(sdev->reset_page);
+	pvrsgx_mmu_destroy(sdev->reset_mmu);
+	pvrsgx_mmu_destroy(sdev->idle_mmu);
+	pvrsgx_mmu_destroy(sdev->kernel_mmu);
+	pvrsgx_kmem_pool_fini(sdev);
+	mutex_destroy(&sdev->reset_lock);
+	pvrsgx_live_put(sdev);
+}
+
+/*
+ * A @hw_only core: the interrupt and the power-up, and nothing that needs a
+ * microkernel. Its empty directories are what the BIF is given.
+ */
+static int hw_only_init(struct pvrsgx_device *sdev)
+{
+	int err;
+
+	mutex_init(&sdev->reset_lock);
+	pvrsgx_live_get(sdev);
+	err = drmm_add_action_or_reset(&sdev->base, hw_only_release, sdev);
+	if (err)
+		return err;
+	probe_list_map(sdev);
+	err = irq_setup(sdev);
+	if (err)
+		return err;
+	pvrsgx_hw_start(sdev);
+	drm_info(&sdev->base, "%u cores reset, BIF and interrupt set up; no microkernel (bring-up)\n",
+		 sdev->num_cores);
+	return 0;
 }
 
 int pvrsgx_device_init(struct pvrsgx_device *sdev)
@@ -767,6 +1312,8 @@ int pvrsgx_device_init(struct pvrsgx_device *sdev)
 	err = identify(sdev);
 	if (err)
 		goto err_mmu;
+	if (sdev->hw_only)
+		return hw_only_init(sdev);
 	err = share_fw_heaps_init(sdev);
 	if (err)
 		goto err_mmu;
@@ -782,10 +1329,11 @@ int pvrsgx_device_init(struct pvrsgx_device *sdev)
 		goto err_fw;
 
 	/* From here the release frees the software state, on success or failure. */
-	pvrsgx_live_get();
+	pvrsgx_live_get(sdev);
 	err = drmm_add_action_or_reset(&sdev->base, pvrsgx_device_release, sdev);
 	if (err)
 		return err;
+	probe_list_map(sdev);
 
 	err = irq_setup(sdev);
 	if (err)
@@ -818,6 +1366,13 @@ err_mmu:
  */
 void pvrsgx_device_unplug(struct pvrsgx_device *sdev)
 {
-	pvrsgx_job_unplug(sdev);
+	if (sdev->hw_only)
+		pvrsgx_hw_unplug(sdev);
+	else
+		pvrsgx_job_unplug(sdev);
 	irq_teardown(sdev);
 }
+
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_KUNIT_TEST)
+#include "tests/pvrsgx_device_test.c"
+#endif

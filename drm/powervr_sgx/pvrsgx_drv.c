@@ -9,6 +9,7 @@
 #include <drm/drm_prime.h>
 #include <drm/drm_print.h>
 
+#include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/module.h>
 #include <linux/pci.h>
@@ -19,6 +20,7 @@
 
 #include <uapi/drm/powervr_sgx_drm.h>
 
+#include "pvrsgx_ccb.h"
 #include "pvrsgx_debugfs.h"
 #include "pvrsgx_device.h"
 #include "pvrsgx_drv.h"
@@ -26,8 +28,11 @@
 #include "pvrsgx_fw.h"
 #include "pvrsgx_gem.h"
 #include "pvrsgx_job.h"
+#include "pvrsgx_kobj.h"
 #include "pvrsgx_prime.h"
 #include "pvrsgx_render.h"
+#include "pvrsgx_transfer.h"
+#include "pvrsgx_tskip.h"
 #include "pvrsgx_validate.h"
 #include "pvrsgx_vm.h"
 
@@ -99,6 +104,7 @@ static int pvrsgx_ioctl_dev_query(struct drm_device *drm, void *data, struct drm
 			.core_id = sdev->core_id,
 			.core_revision = sdev->core_rev,
 			.fw_interface_version = sdev->fw.interface,
+			.num_cores = sdev->num_cores,
 		};
 
 		return query_put(ptr, &args->size, &info, sizeof(info));
@@ -109,13 +115,14 @@ static int pvrsgx_ioctl_dev_query(struct drm_device *drm, void *data, struct drm
 		 * known to work, to be raised when larger targets are tested.
 		 */
 		struct drm_powervr_sgx_dev_query_limits lim = {
-			.rt_max_width = 2048,
-			.rt_max_height = 2048,
-			.rt_max_samples = sdev->family->cmds->max_samples,
-			.pb_min_pages = 0x100,
+			.rt_max_width = PVRSGX_RT_MAX_DIM,
+			.rt_max_height = PVRSGX_RT_MAX_DIM,
+			.rt_max_samples = pvrsgx_rt_max_samples(sdev),
+			.pb_min_pages = PVRSGX_PB_MIN_PAGES,
 			.pb_default_pages = pvrsgx_pb_default_pages(sdev),
 			.pb_max_pages = pvrsgx_heaps(sdev)->pb_max_pages,
-			.max_ta_kicks = PVRSGX_MAX_TA_KICKS,
+			.max_ta_kicks = sdev->family->core == PVRSGX_CORE_SGX544 ?
+					PVRSGX_SGX544_MAX_TA_KICKS : PVRSGX_MAX_TA_KICKS,
 			.va_bits = sdev->family->va_bits,
 			.caps = DRM_POWERVR_SGX_CAP_BACKWARD_BLITS |
 				(sdev->family->features & PVRSGX_FEATURE_DOUTU_OFFSET_BYTES ?
@@ -156,13 +163,24 @@ static int pvrsgx_ioctl_dev_query(struct drm_device *drm, void *data, struct drm
 			c.job_types |= BIT(DRM_POWERVR_SGX_JOB_TYPE_RENDER);
 		if (xfer && xfer->supported)
 			c.job_types |= BIT(DRM_POWERVR_SGX_JOB_TYPE_TRANSFER);
+		/* No USSE2 code is taken on a core that runs unisolated, so no job could run. */
+		if (sdev->family->isa == PVRSGX_ISA_USSE2 && !sdev->family->unisolated)
+			c.job_types &= ~(BIT(DRM_POWERVR_SGX_JOB_TYPE_RENDER) |
+					 BIT(DRM_POWERVR_SGX_JOB_TYPE_TRANSFER));
 		c.render_exts = render ? pvrsgx_cmd_ext_mask(render) : 0;
-		/* Occlusion-query results need a microkernel that collects them. */
-		if (!(sdev->fw.features & PVRSGX_UKFW_VIS_RESULTS))
+		/*
+		 * Occlusion-query results need a microkernel that collects them,
+		 * or the SGX544's ISP.
+		 */
+		if (sdev->family->core == PVRSGX_CORE_SGX544 ? !pvrsgx_transfer_sgx544_vis() :
+		    !(sdev->fw.features & PVRSGX_UKFW_VIS_RESULTS))
 			c.render_exts &= ~BIT_ULL(DRM_POWERVR_SGX_EXT_VIS_RESULTS);
+		if (!pvrsgx_transfer_sgx544_zls())
+			c.render_exts &= ~BIT_ULL(DRM_POWERVR_SGX_EXT_SGX544_ZLS);
 		c.ta_kick_exts = kick ? pvrsgx_cmd_ext_mask(kick) : 0;
 		c.transfer_exts = xfer ? pvrsgx_cmd_ext_mask(xfer) : 0;
-		if (!pvrsgx_allow_unisolated)	/* bring-up only, as the submit refuses it */
+		/* bring-up only, as the submit refuses it */
+		if (!pvrsgx_allow_unisolated && !sdev->family->unisolated)
 			c.transfer_exts &= ~(BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER) |
 					     BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_ZLS));
 		/* ZLS needs a microkernel that programs it. */
@@ -202,6 +220,7 @@ static int pvrsgx_open(struct drm_device *drm, struct drm_file *file)
 	xa_init_flags(&sfile->rtds, XA_FLAGS_ALLOC1);
 	init_rwsem(&sfile->submit_lock);
 	file->driver_priv = sfile;
+	atomic_inc(&sfile->sdev->live.files);
 	return 0;
 }
 
@@ -216,6 +235,7 @@ static void pvrsgx_postclose(struct drm_device *drm, struct drm_file *file)
 	xa_destroy(&sfile->contexts);
 	xa_destroy(&sfile->vms);
 	pvrsgx_usage_put(sfile->usage);
+	atomic_dec(&sfile->sdev->live.files);
 	kfree(sfile);
 	file->driver_priv = NULL;
 }
@@ -284,6 +304,30 @@ struct pvrsgx_device *pvrsgx_alloc(struct device *dev)
 }
 
 /*
+ * A core in bring-up with no microkernel (struct pvrsgx_device.hw_only): no
+ * render node and no file operations, so nothing reaches it but debugfs.
+ */
+static const struct drm_driver pvrsgx_drm_driver_hw_only = {
+#if defined(CONFIG_DEBUG_FS)
+	.debugfs_init = pvrsgx_debugfs_init,
+#endif
+	.name = PVRSGX_DRIVER_NAME,
+	.desc = PVRSGX_DRIVER_DESC,
+	.major = PVRSGX_DRIVER_MAJOR,
+	.minor = PVRSGX_DRIVER_MINOR,
+};
+
+struct pvrsgx_device *pvrsgx_alloc_hw_only(struct device *dev)
+{
+	struct pvrsgx_device *sdev = devm_drm_dev_alloc(dev, &pvrsgx_drm_driver_hw_only,
+							struct pvrsgx_device, base);
+
+	if (!IS_ERR(sdev))
+		sdev->hw_only = true;
+	return sdev;
+}
+
+/*
  * Stop the GPU as it is powered, then undo runtime PM: a suspended GPU is
  * stopped already, and undoing runtime PM first could let a parent (ti-sysc)
  * gate its clocks while the stop still writes registers.
@@ -319,12 +363,46 @@ int pvrsgx_probe_common(struct pvrsgx_device *sdev)
 	return 0;
 }
 
+/* How long unbind waits for the deferred VM frees, and how often it looks. */
+#define PVRSGX_UNBIND_DRAIN_MS		2000
+#define PVRSGX_UNBIND_DRAIN_POLL_MS	10
+
+/*
+ * Unbind frees the device's DMA ranges (dev->dma_range_map; on the A31 it is
+ * the bus offset that turns a DMA address back into a physical one). Memory
+ * unmapped after that gets the wrong address, and its cache maintenance
+ * faults: a time-out's recovery that left a VM free waiting oopsed in
+ * v7_dma_inv_range from vm_free_work at rmmod. So everything the stopped GPU
+ * left waiting (invalidates, kernel objects, VM frees after the jobs that
+ * the unplug ended) is freed here, while still bound.
+ */
+static void unbind_drain(struct pvrsgx_device *sdev)
+{
+	unsigned long end = jiffies + msecs_to_jiffies(PVRSGX_UNBIND_DRAIN_MS);
+
+	if (sdev->hw_only)
+		return;
+	for (;;) {
+		pvrsgx_ccb_inval_reap(sdev, true);
+		pvrsgx_kobj_reap(sdev, U64_MAX, U64_MAX);
+		flush_workqueue(pvrsgx_put_wq);
+		if (!atomic_read(&sdev->live.vm_frees))
+			return;
+		if (time_after(jiffies, end))
+			break;
+		msleep(PVRSGX_UNBIND_DRAIN_POLL_MS);
+	}
+	drm_warn(&sdev->base, "unbind: %d VM free(s) still waiting after %u ms; freed after unbind, their unmaps may fault\n",
+		 atomic_read(&sdev->live.vm_frees), PVRSGX_UNBIND_DRAIN_MS);
+}
+
 void pvrsgx_remove_common(struct pvrsgx_device *sdev)
 {
 	cancel_work_sync(&sdev->prewarm_work);
 	/* No new ioctl, and the running ones done, before the hardware goes. */
 	drm_dev_unplug(&sdev->base);
 	hw_stop(sdev);
+	unbind_drain(sdev);
 	pvrsgx_render_dbg_fini(sdev);
 }
 
@@ -340,7 +418,11 @@ void pvrsgx_shutdown_common(struct pvrsgx_device *sdev)
 		return;
 	cancel_work_sync(&sdev->prewarm_work);
 	active = pm_runtime_get_if_active(sdev->base.dev);
-	pvrsgx_job_unplug(sdev);
+	pvrsgx_tskip_flush();
+	if (sdev->hw_only)
+		pvrsgx_hw_unplug(sdev);
+	else
+		pvrsgx_job_unplug(sdev);
 	if (active > 0)
 		pm_runtime_put_noidle(sdev->base.dev);
 }
@@ -357,12 +439,12 @@ enum pvrsgx_part_id {
 static const struct pvrsgx_part pvrsgx_parts[] = {
 	[PVRSGX_PART_CE5300] = {
 		.name = "Intel CE5300",
-		.core = 545,
+		.core = PVRSGX_CORE_SGX545,
 		.regs_off = 0,		/* the SGX is the whole PCI function */
 	},
 	[PVRSGX_PART_CLOVER_TRAIL] = {
 		.name = "Intel Clover Trail",
-		.core = 545,
+		.core = PVRSGX_CORE_SGX545,
 		/*
 		 * The Z2760's published GPU clock (notebookcheck, "Intel Atom
 		 * Z2760"); the CE5300's 400 MHz would run the microkernel's
@@ -451,9 +533,15 @@ static void pvrsgx_shutdown(struct pci_dev *pdev)
 	pvrsgx_shutdown_common(pci_get_drvdata(pdev));
 }
 
+/* The SGX's own PCI functions: the CE5300's, and Clover Trail's. */
+#define PVRSGX_PCI_ID_CE5300		0x089b
+#define PVRSGX_PCI_ID_CLOVER_TRAIL	0x08cf
+
 static const struct pci_device_id pvrsgx_pci_ids[] = {
-	{ PCI_VDEVICE(INTEL, 0x089b), PVRSGX_PART_CE5300 },	/* SGX545 on its own function */
-	{ PCI_VDEVICE(INTEL, 0x08cf), PVRSGX_PART_CLOVER_TRAIL },	/* Atom Z2760 */
+	/* SGX545 on its own function */
+	{ PCI_VDEVICE(INTEL, PVRSGX_PCI_ID_CE5300), PVRSGX_PART_CE5300 },
+	/* Atom Z2760 */
+	{ PCI_VDEVICE(INTEL, PVRSGX_PCI_ID_CLOVER_TRAIL), PVRSGX_PART_CLOVER_TRAIL },
 	{ }
 };
 MODULE_DEVICE_TABLE(pci, pvrsgx_pci_ids);
@@ -469,19 +557,102 @@ static struct pci_driver pvrsgx_pci_driver = {
 
 struct workqueue_struct *pvrsgx_put_wq;
 
-/* Devices whose release hasn't run: an unbound one lives on until its last job, VM and file go. */
+/*
+ * Devices whose release hasn't run: an unbound one lives on until its last
+ * job, VM and file go. Listed, so an unload that waits too long can say what
+ * still holds each one.
+ */
 static atomic_t pvrsgx_live = ATOMIC_INIT(0);
 static DECLARE_WAIT_QUEUE_HEAD(pvrsgx_live_wait);
+static DEFINE_SPINLOCK(pvrsgx_live_lock);
+static LIST_HEAD(pvrsgx_live_list);
 
-void pvrsgx_live_get(void)
+void pvrsgx_live_get(struct pvrsgx_device *sdev)
 {
+	spin_lock(&pvrsgx_live_lock);
+	list_add_tail(&sdev->live_node, &pvrsgx_live_list);
+	spin_unlock(&pvrsgx_live_lock);
 	atomic_inc(&pvrsgx_live);
 }
 
-void pvrsgx_live_put(void)
+void pvrsgx_live_put(struct pvrsgx_device *sdev)
 {
+	spin_lock(&pvrsgx_live_lock);
+	list_del(&sdev->live_node);
+	spin_unlock(&pvrsgx_live_lock);
 	if (atomic_dec_and_test(&pvrsgx_live))
 		wake_up_all(&pvrsgx_live_wait);
+}
+
+/* How long the unload waits for the devices' release before each report. */
+#define PVRSGX_EXIT_REPORT_MS		5000
+/* Reports in full this many times, then one line a round, the full one every ... */
+#define PVRSGX_EXIT_FULL_REPORTS	3
+/* ... this many rounds (a minute at PVRSGX_EXIT_REPORT_MS). */
+#define PVRSGX_EXIT_FULL_REPORT_EVERY	12
+/* Devices reported (and rescued) per round. */
+#define PVRSGX_EXIT_REPORT_MAX_DEVICES	4
+
+/*
+ * What holds an unbound device back: the counts, then each VM and each kernel
+ * object that keeps a VM, by the function that made it.
+ */
+static void live_report(struct pvrsgx_device *sdev)
+{
+	struct pvrsgx_live_counts *l = &sdev->live;
+
+	/* Less the reference the report itself holds. */
+	drm_warn(&sdev->base, "unload: DRM device refs %u: files %d, VMs %d, VM frees %d, contexts %d, jobs %d, invalidate waiters %u, lost %d\n",
+		 kref_read(&sdev->base.ref) - 1, atomic_read(&l->files), atomic_read(&l->vms),
+		 atomic_read(&l->vm_frees), atomic_read(&l->contexts), atomic_read(&l->jobs),
+		 sdev->hw_only ? 0 : pvrsgx_ccb_inval_pending(sdev), READ_ONCE(sdev->lost));
+	if (sdev->hw_only)
+		return;
+	pvrsgx_vm_report(sdev);
+	pvrsgx_kobj_report(sdev);
+}
+
+/*
+ * Unbound, the GPU is stopped for good: nothing that waits for a command, an
+ * invalidate or a later job will see one. Free all of it again, in case a
+ * reap or a put raced with the unbind's, then run the deferred puts.
+ */
+static void live_rescue(struct pvrsgx_device *sdev)
+{
+	if (sdev->hw_only || !READ_ONCE(sdev->lost))
+		return;
+	pvrsgx_ccb_inval_reap(sdev, true);
+	pvrsgx_kobj_reap(sdev, U64_MAX, U64_MAX);
+	flush_workqueue(pvrsgx_put_wq);
+}
+
+static void live_report_all(u32 round)
+{
+	struct pvrsgx_device *held[PVRSGX_EXIT_REPORT_MAX_DEVICES];
+	bool full = round <= PVRSGX_EXIT_FULL_REPORTS ||
+		    !(round % PVRSGX_EXIT_FULL_REPORT_EVERY);
+	struct pvrsgx_device *sdev;
+	u32 n = 0;
+
+	pr_warn("powervr_sgx: unload: %d device(s) not released after %u ms\n",
+		atomic_read(&pvrsgx_live), round * PVRSGX_EXIT_REPORT_MS);
+	if (!full)
+		return;
+	/* A reference each, so none is released under the report. */
+	spin_lock(&pvrsgx_live_lock);
+	list_for_each_entry(sdev, &pvrsgx_live_list, live_node) {
+		if (n == ARRAY_SIZE(held))
+			break;
+		if (kref_get_unless_zero(&sdev->base.ref))
+			held[n++] = sdev;
+	}
+	spin_unlock(&pvrsgx_live_lock);
+	for (u32 i = 0; i < n; i++) {
+		live_report(held[i]);
+		live_rescue(held[i]);
+		/* May be the last: the release then runs here. */
+		drm_dev_put(&held[i]->base);
+	}
 }
 
 static int __init pvrsgx_init(void)
@@ -518,9 +689,20 @@ static void __exit pvrsgx_exit(void)
 	pvrsgx_of_unregister();
 	pvrsgx_aux_unregister();
 	pci_unregister_driver(&pvrsgx_pci_driver);
-	wait_event(pvrsgx_live_wait, !atomic_read(&pvrsgx_live));
+	/*
+	 * The devices' code is the module's: it can't go before their release.
+	 * Never an unexplained wait: every PVRSGX_EXIT_REPORT_MS, say what holds
+	 * them and free what a stopped GPU left waiting. TASK_IDLE, not D state.
+	 */
+	for (u32 round = 1;; round++) {
+		if (wait_event_idle_timeout(pvrsgx_live_wait, !atomic_read(&pvrsgx_live),
+					    msecs_to_jiffies(PVRSGX_EXIT_REPORT_MS)))
+			break;
+		live_report_all(round);
+	}
 	/* Then: drains the puts that released them, still returning. */
 	destroy_workqueue(pvrsgx_put_wq);
+	pvrsgx_tskip_fini();
 }
 module_exit(pvrsgx_exit);
 

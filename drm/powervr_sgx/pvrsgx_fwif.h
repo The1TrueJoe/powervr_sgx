@@ -431,7 +431,7 @@ static_assert(sizeof(struct pvrsgx_fw_hw_render_ctx) == 0x44);
  * struct pvrsgx_fw_hw_transfer_ctx - A transfer context, as the microkernel sees it
  */
 struct pvrsgx_fw_hw_transfer_ctx {
-	/** @flags: 1. */
+	/** @flags: PVRSGX_HW_TRANSFER_CTX_VAL, 1. */
 	u32 flags;
 	/* private: */
 	u32 pad_04;
@@ -454,8 +454,41 @@ struct pvrsgx_fw_hw_transfer_ctx {
 static_assert(offsetof(struct pvrsgx_fw_hw_transfer_ctx, pid) == 0xa8);
 static_assert(sizeof(struct pvrsgx_fw_hw_transfer_ctx) == 0xb4);
 
+/* struct pvrsgx_fw_hw_transfer_ctx.flags: a transfer context's. */
+#define PVRSGX_HW_TRANSFER_CTX_VAL	1
+
 /* struct pvrsgx_fw_transfer_cmd.flags */
 #define PVRSGX_TRANSFER_DST_TWIDDLED	BIT(3)
+
+/*
+ * The 3D's command words 7 and 8 (rt_ctl, rt_flags), shared by the render
+ * details and the transfer command. A transfer's rt_flags is the first of
+ * these exactly; the others are a 4x render's.
+ */
+#define PVRSGX_RT_CTL_ON_SHIFT		31
+#define PVRSGX_RT_CTL_ON_FLAG		BIT(PVRSGX_RT_CTL_ON_SHIFT)
+#define PVRSGX_RT_CTL_4X_SHIFT		1	/* a 4x (multisampled) render */
+#define PVRSGX_RT_CTL_4X_FLAG		BIT(PVRSGX_RT_CTL_4X_SHIFT)
+#define PVRSGX_RT_FLAGS_VAL		0x88
+#define PVRSGX_RT_FLAGS_4X_VAL		0xeaa26e26	/* the RT flags of a 4x render */
+/*
+ * The stencil words (render_details.stencil, the transfer command's sload and
+ * sstore bases): bit 31 set, the address below it.
+ */
+#define PVRSGX_STENCIL_ON_SHIFT		31
+#define PVRSGX_STENCIL_ON_FLAG		BIT(PVRSGX_STENCIL_ON_SHIFT)
+#define PVRSGX_STENCIL_ADDR_MASK	GENMASK(30, 0)
+
+/*
+ * The transfer command's words whose bits are known (pvrsgx_transfer.c);
+ * a word with none known is _RAW_ there.
+ */
+#define XTR_BG_OBJECT_BLOCK_SHIFT	4	/* its block offset, in 16-byte units */
+#define XTR_BG_OBJECT_BLOCK_MASK	GENMASK(23, 0)	/* the block offset's bits */
+#define XTR_BG_OBJECT_MARK_MASK		GENMASK(25, 25)	/* set on every block offset */
+#define XTR_TILE_X_SHIFT		16	/* first_tile and last_tile: x << 16 | y */
+#define XTR_TILE_Y_SHIFT		0
+#define XTR_DST_SYNC_COUNT_VAL		1	/* num_dst: one destination */
 
 /**
  * struct pvrsgx_fw_transfer_cmd - One transfer: a 3D render of a background object
@@ -466,12 +499,15 @@ static_assert(sizeof(struct pvrsgx_fw_hw_transfer_ctx) == 0xb4);
 struct pvrsgx_fw_transfer_cmd {
 	/** @bg_object: 0x2000000 | (background block - @req_base_3d) >> 4. */
 	u32 bg_object;
-	/** @unk_04: 0x200; 0x300 host-tiled (the background object on). */
-	u32 unk_04;
+	/**
+	 * @bgobj_ctl: The 3D's 0x04bc: 0x200 a transfer, 0x300 the background
+	 * object on (ISP_BGOBJ, sgx530-host-tiling.md).
+	 */
+	u32 bgobj_ctl;
 	/** @bg_depth: Depth every tile starts from, a float. */
 	u32 bg_depth;
-	/** @unk_0c: The render type: 3, or 0 host-tiled. */
-	u32 unk_0c;
+	/** @render_type: The 3D's 0x0404: 3 a transfer, 0 over region headers. */
+	u32 render_type;
 	/** @rgn_base: Host-tiled: the region headers; else 0. */
 	u32 rgn_base;
 	/**
@@ -526,7 +562,16 @@ struct pvrsgx_fw_transfer_cmd {
 	/** @flags: PVRSGX_TRANSFER_*. */
 	u32 flags;
 	/* private: */
-	u32 pad_ac[33];
+	u32 pad_ac[2];
+	/* public: */
+	/**
+	 * @frame_3d: The SGX544 render form's per-frame buffer, which the
+	 * microkernel writes to 0x050c at the 3D's kick, or 0 for 0x050c = 0x0408
+	 * (one region array).
+	 */
+	u32 frame_3d;
+	/* private: */
+	u32 pad_b8[30];
 	/* public: */
 	/** @num_dst: Destination syncs, 1. */
 	u32 num_dst;
@@ -541,7 +586,10 @@ struct pvrsgx_fw_transfer_cmd {
 	/* private: */
 	u32 pad_144[20];
 	/* public: */
-	/** @unk_194: 0x7c00000. */
+	/**
+	 * @unk_194: The microkernel ORs it into DMS_CTRL's partition
+	 * fields (pvrsgx_transfer.c, XFER_UNK194_*): 0x7c00000 by default.
+	 */
 	u32 unk_194;
 	/* private: */
 	u32 pad_198[10];
@@ -550,6 +598,7 @@ struct pvrsgx_fw_transfer_cmd {
 static_assert(offsetof(struct pvrsgx_fw_transfer_cmd, zls_ctl) == 0x44);
 static_assert(offsetof(struct pvrsgx_fw_transfer_cmd, zls_req_base) == 0x58);
 static_assert(offsetof(struct pvrsgx_fw_transfer_cmd, size) == 0xa4);
+static_assert(offsetof(struct pvrsgx_fw_transfer_cmd, frame_3d) == 0xb4);
 static_assert(offsetof(struct pvrsgx_fw_transfer_cmd, num_dst) == 0x130);
 static_assert(offsetof(struct pvrsgx_fw_transfer_cmd, unk_194) == 0x194);
 static_assert(sizeof(struct pvrsgx_fw_transfer_cmd) == 0x1c0);

@@ -6551,6 +6551,59 @@ int_varying_halves(nir_builder *b, nir_intrinsic_instr *in, void *data)
    return true;
 }
 
+/* A lower bound of a list's instructions a run: a loop's body times its
+ * exact trip count (once when unknown), an if its cheaper side, a texture
+ * read four */
+static double
+cf_cost(struct exec_list *list)
+{
+   double n = 0;
+
+   foreach_list_typed (nir_cf_node, node, node, list) {
+      switch (node->type) {
+      case nir_cf_node_block:
+         nir_foreach_instr (instr, nir_cf_node_as_block(node)) {
+            if (instr->type == nir_instr_type_alu ||
+                instr->type == nir_instr_type_intrinsic)
+               n += 1;
+            else if (instr->type == nir_instr_type_tex)
+               n += 4;
+         }
+         break;
+      case nir_cf_node_if: {
+         nir_if *nif = nir_cf_node_as_if(node);
+
+         n += MIN2(cf_cost(&nif->then_list), cf_cost(&nif->else_list));
+         break;
+      }
+      case nir_cf_node_loop: {
+         nir_loop *loop = nir_cf_node_as_loop(node);
+         double body = cf_cost(&loop->body);
+
+         n += loop->info && loop->info->exact_trip_count_known
+                 ? body * MAX2(loop->info->max_trip_count, 1)
+                 : body;
+         break;
+      }
+      default:
+         break;
+      }
+   }
+   return n;
+}
+
+/* At least this many instructions a pixel (sgx_shader.px_cost) */
+static uint32_t
+px_cost(nir_shader *s)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(s);
+
+   nir_metadata_require(impl, nir_metadata_loop_analysis,
+                        s->options->force_indirect_unrolling,
+                        (int)s->options->force_indirect_unrolling_sampler);
+   return (uint32_t)MIN2(cf_cost(&impl->body), (double)UINT32_MAX);
+}
+
 void
 sgx_lower(struct sgx_ctx *c)
 {
@@ -6753,6 +6806,9 @@ sgx_lower(struct sgx_ctx *c)
    NIR_PASS(_, s, nir_lower_bit_size, int16_to_32, NULL);
    NIR_PASS(_, s, nir_opt_constant_folding);
    NIR_PASS(_, s, nir_opt_dce);
+   /* before the bool lowering: loop analysis needs a boolean break */
+   if (s->info.stage == MESA_SHADER_FRAGMENT)
+      c->px_cost = px_cost(s);
    if (c->opts->native_integers) {
       NIR_PASS(_, s, nir_shader_alu_pass, inf_cmp_instr,
                nir_metadata_control_flow, NULL);
