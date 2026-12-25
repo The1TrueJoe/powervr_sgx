@@ -7399,15 +7399,17 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       NIR_PASS(instance_id, nir, nir_shader_intrinsics_pass, lower_instance_id,
                nir_metadata_control_flow, &opts.native_integers);
       so->reads_instance_id |= instance_id;
+      NIR_PASS(_, nir, nir_shader_intrinsics_pass, lower_vertex_id,
+               nir_metadata_control_flow, &vid);
+      so->vertex_id_slot = vid.var ? vid.var->data.driver_location + 1 : 0;
+      so->vertex_id_int = vid.ints;
+      /* (after gl_VertexID's: the draw finds that one where the shader
+       * compiled with no fragment shader had it) */
       nir_variable *pid =
          so->gs_copy ? NULL : add_primitive_id(nir, fs_vary, vid.ints);
 
       so->prim_id_slot = pid ? pid->data.driver_location + 1 : 0;
       so->prim_id_int = vid.ints;
-      NIR_PASS(_, nir, nir_shader_intrinsics_pass, lower_vertex_id,
-               nir_metadata_control_flow, &vid);
-      so->vertex_id_slot = vid.var ? vid.var->data.driver_location + 1 : 0;
-      so->vertex_id_int = vid.ints;
    }
    NIR_PASS(_, nir, nir_opt_dce);
    /* varying sums: the fragment program decides which two varyings it reads only as their sum

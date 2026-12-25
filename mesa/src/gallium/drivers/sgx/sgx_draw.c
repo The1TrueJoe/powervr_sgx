@@ -5025,10 +5025,13 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       else if (!setup_fetch(ctx, src, &f[e]))
          SKIP("a vertex input it can't fetch");
       if (compiled) {
+         /* (the primitive's number: no buffer, never zero-copy) */
+         bool zc = raw && !f[e].prim_id;
+
          f[e].dwords = 4;
          f[e].defaults = true;
-         f[e].raw = raw;
-         f[e].raw_bytes = raw ? raw_bytes[src] : 0;
+         f[e].raw = zc;
+         f[e].raw_bytes = zc ? raw_bytes[src] : 0;
       } else {
          /* gl_Position = attribute 0: two components fetched -> (x, y, 0, 1);
           * more -> (x, y, z, 1) */
