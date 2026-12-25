@@ -433,6 +433,9 @@ static const char *const blit_names[] = {
  */
 #define SGXV_PACE_CHAINS_MAX     8u
 #define SGXV_PACE_VBLANKS_MAX    4u
+/* the fewest vblanks a paced frame is held (N 1 is the WSI's FIFO as it is), and how far apart two
+ * hand-overs are when a frame came a vblank late under FIFO */
+#define SGXV_PACE_HELD_MIN       2u
 #define SGXV_PACE_AUTO           0xffu
 #define SGXV_PACE_OFF            0u
 #define SGXV_PACE_WINDOW         8u
@@ -658,7 +661,7 @@ pace_last_render(struct sgxv_pace *p)
 
    close(p->prev_sf);
    p->prev_sf = -1;
-   if (!done || done < p->prev_in_ns || p->n < 2) {
+   if (!done || done < p->prev_in_ns || p->n < SGXV_PACE_HELD_MIN) {
       p->fit_run = 0;
       return;
    }
@@ -686,7 +689,7 @@ pace_before(struct sgxv_queue *q, struct sgxv_physical_device *pdev, struct sgxv
    p->frames++;
    /* the last frame's render (its end is known by now, or it is late), then this one's */
    pace_last_render(p);
-   if (p->n >= 2) {
+   if (p->n >= SGXV_PACE_HELD_MIN) {
       p->prev_sf = pace_render_file(q, pdev, p);
       p->prev_in_ns = t_in;
       p->prev_cpu_ns = p->last_out_ns ? t_in - p->last_out_ns : 0;
@@ -699,12 +702,13 @@ pace_before(struct sgxv_queue *q, struct sgxv_physical_device *pdev, struct sgxv
    const uint32_t d = s - p->last_seq;
 
    if (p->n <= 1) {
-      /* as FIFO is: the frame goes now; a vblank late (d >= 2) counts towards pacing it */
+      /* as FIFO is: the frame goes now; a vblank late (d >= SGXV_PACE_HELD_MIN) counts towards
+       * pacing it */
       p->held[MIN2(d, SGXV_PACE_VBLANKS_MAX)]++;
-      p->miss_hist = ((p->miss_hist << 1) | (d >= 2)) & SGXV_PACE_WINDOW_MASK;
+      p->miss_hist = ((p->miss_hist << 1) | (d >= SGXV_PACE_HELD_MIN)) & SGXV_PACE_WINDOW_MASK;
       if (pacing.mode == SGXV_PACE_AUTO &&
           util_bitcount(p->miss_hist) >= SGXV_PACE_UP_MISSES) {
-         p->n = 2;
+         p->n = SGXV_PACE_HELD_MIN;
          p->ups++;
          p->miss_hist = p->fit_run = 0;
       }

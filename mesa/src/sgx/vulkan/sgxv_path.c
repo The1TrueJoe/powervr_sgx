@@ -30,6 +30,10 @@
 
 /* ---- USSE2, the TA and the 3D (sgx_frame544_rec.c) ---- */
 
+/* a pixel program's iterations when one set goes beside its sample (a varying, or the merged sample's
+ * single iteration before it) */
+#define SGXV_ITERS_ONE_BESIDE_SAMPLE 2u
+
 /* a pixel program's samples, as the PDS runs them on the SGX544 (the gallium
  * driver's rules, sgx_program_usse2.c, in this driver's words): a sample merged
  * after plain F32 iterations, or samples alone or after one four-component
@@ -37,8 +41,9 @@
 static const char *
 usse2_samples_unsupported(const struct sgx_shader *out)
 {
-   if (out->n_iters >= 2 && out->iters[out->n_iters - 1].sample &&
-       !out->iters[0].sample && (out->n_iters > 2 || out->dep_tex_read)) {
+   if (out->n_iters >= SGXV_ITERS_ONE_BESIDE_SAMPLE && out->iters[out->n_iters - 1].sample &&
+       !out->iters[0].sample &&
+       (out->n_iters > SGXV_ITERS_ONE_BESIDE_SAMPLE || out->dep_tex_read)) {
       unsigned pa = 0;
 
       if (out->n_iters - 1 > SGXWS_544_MERGED_ITERS_MAX)
@@ -66,7 +71,7 @@ usse2_samples_unsupported(const struct sgx_shader *out)
    if (first) {
       const struct sgx_iter_info *v = &out->iters[0];
 
-      if (out->n_iters != 2 || v->flat || v->pointcoord || v->proj ||
+      if (out->n_iters != SGXV_ITERS_ONE_BESIDE_SAMPLE || v->flat || v->pointcoord || v->proj ||
           v->comps != SGXV_VEC4_COMPS || v->pa ||
           (v->regs != SGXV_VEC4_COMPS && !(v->f16 && v->regs == SGX_TEXEL_F16_REGS)))
          return "it samples beside varyings other than one four-component "
