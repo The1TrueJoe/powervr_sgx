@@ -43,12 +43,14 @@
 #include "pvrsgx_drv.h"
 #include "pvrsgx_dump.h"
 #include "pvrsgx_fw.h"
+#include "pvrsgx_gputime.h"
 #include "pvrsgx_job.h"
 #include "pvrsgx_prime.h"
 #include "pvrsgx_kobj.h"
 #include "pvrsgx_mmu.h"
 #include "pvrsgx_trace.h"
 #include "pvrsgx_ta.h"
+#include "pvrsgx_tskip.h"
 #include "pvrsgx_validate.h"
 #include "pvrsgx_vm.h"
 
@@ -840,8 +842,10 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 		WRITE_ONCE(probe_list_3d_live, 0);
 	}
 	/* The timing sample first, so the cache write-back below is not in it. */
-	if (locked && !list_empty(&finished))
+	if (locked && !list_empty(&finished)) {
 		sdev->ovl.done_ns = ktime_get_ns();
+		pvrsgx_gputime_jobs_done(sdev, &finished);
+	}
 	/* Bring-up: the TA's DPM counters after a serial render (no TA stage beside it). */
 	if (locked && !list_empty(&finished) && !more && !sdev->ovl.pending &&
 	    sdev->ovl.mode < PVRSGX_OVL_SAME_VM && READ_ONCE(sdev->powered))
@@ -886,6 +890,7 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 
 		list_del_init(&job->node);
 		job_account(job, now);
+		pvrsgx_gputime_job_signalled(sdev, job, now);
 		trace_pvrsgx_job_done(job->type, job->hw_fence->seqno);
 		dma_fence_signal_locked(job->hw_fence);
 	}
@@ -1050,6 +1055,7 @@ static void job_kicked(struct pvrsgx_device *sdev, struct pvrsgx_job *job)
 
 	job->start_ns = ktime_get_ns();
 	sdev->ovl.kick_3d_ns = job->start_ns;
+	pvrsgx_gputime_job_start(sdev, job);
 	/* After the send, so every no-op ahead of it counts; one just after only delays it. */
 	job->noops_before = READ_ONCE(sdev->noops_sent);
 	trace_pvrsgx_kick(job->type, job->ccb_seq, job->hw_fence->seqno);
@@ -1163,7 +1169,9 @@ static struct dma_fence *run_job_split(struct pvrsgx_job *job, struct dma_fence 
 		if (sdev->ovl.mode >= PVRSGX_OVL_ANY_VM && sdev->ovl.pd_3d)
 			ovl_route_3d(sdev, sdev->ovl.pd_3d);
 	}
+	pvrsgx_gputime_ta_start(job);
 	err = pvrsgx_ta_setup_ta(job);
+	pvrsgx_gputime_ta_end(job);
 	if (err)
 		drm_err_ratelimited(&sdev->base, "TA pass failed (%d); resetting\n", err);
 
@@ -1187,6 +1195,9 @@ static struct dma_fence *run_job_split(struct pvrsgx_job *job, struct dma_fence 
 	}
 	mutex_unlock(&sdev->done_lock);
 	dir_list0_release();
+	/* the tile-skip measurement, when on: only queued here, with list 0 released */
+	if (!err)
+		pvrsgx_tskip_after_ta(job);
 	if ((READ_ONCE(sgx544_ovl_log) & PVRSGX_OVL_LOG_COUNTS_FLAG) &&
 	    !(sdev->ovl.overlapped % PVRSGX_OVL_LOG_EVERY) && live)
 		drm_info(&sdev->base, "overlap: %llu TA stages beside a 3D, %llu 3D stages deferred, %llu jobs held\n",
@@ -1270,6 +1281,7 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 
 	if (sched_job->s_fence->finished.error)
 		return NULL;
+	pvrsgx_gputime_job_run(job);
 	/* A reset context's queued jobs build on work that never finished. */
 	if (READ_ONCE(job->ctx->state) != DRM_POWERVR_SGX_CONTEXT_STATE_OK)
 		return ERR_PTR(-ECANCELED);
@@ -1356,7 +1368,9 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 			 * The TA's pass first, then the kernel's own 3D set-up;
 			 * probe_xfer_regs still overrides both.
 			 */
+			pvrsgx_gputime_ta_start(job);
 			err = pvrsgx_ta_setup(job);
+			pvrsgx_gputime_ta_end(job);
 			if (err) {
 				/*
 				 * The TA never finished: its free list is half-made and the
@@ -1409,6 +1423,7 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 	}
 
 	job->start_ns = ktime_get_ns();
+	pvrsgx_gputime_job_start(sdev, job);
 	/* After the send, so every no-op ahead of it counts; one just after only delays it. */
 	job->noops_before = READ_ONCE(sdev->noops_sent);
 	trace_pvrsgx_kick(job->type, job->ccb_seq, fence->seqno);
@@ -1740,18 +1755,25 @@ int pvrsgx_job_init(struct pvrsgx_device *sdev)
 			 cpu_latency_us < 0 ? sdev->core->cpu_latency_us : cpu_latency_us);
 	INIT_DELAYED_WORK(&sdev->poll_work, poll_work_fn);
 	INIT_WORK(&sdev->reap_work, reap_work_fn);
+	err = pvrsgx_gputime_init(sdev);
+	if (err)
+		return err;
 	sdev->wq = alloc_workqueue("powervr_sgx", WQ_MEM_RECLAIM | WQ_UNBOUND | WQ_HIGHPRI, 0);
-	if (!sdev->wq)
+	if (!sdev->wq) {
+		pvrsgx_gputime_fini(sdev);
 		return -ENOMEM;
+	}
 	sdev->free_wq = alloc_workqueue("powervr_sgx_free", WQ_UNBOUND, 0);
 	if (!sdev->free_wq) {
 		destroy_workqueue(sdev->wq);
+		pvrsgx_gputime_fini(sdev);
 		return -ENOMEM;
 	}
 	sdev->sched_wq = alloc_ordered_workqueue("powervr_sgx_sched", WQ_MEM_RECLAIM | WQ_HIGHPRI);
 	if (!sdev->sched_wq) {
 		destroy_workqueue(sdev->free_wq);
 		destroy_workqueue(sdev->wq);
+		pvrsgx_gputime_fini(sdev);
 		return -ENOMEM;
 	}
 	args.submit_wq = sdev->sched_wq;
@@ -1766,6 +1788,7 @@ int pvrsgx_job_init(struct pvrsgx_device *sdev)
 		sdev->sched_wq = NULL;
 		destroy_workqueue(sdev->free_wq);
 		destroy_workqueue(sdev->wq);
+		pvrsgx_gputime_fini(sdev);
 	}
 	return err;
 }
@@ -1878,6 +1901,7 @@ void pvrsgx_job_fini(struct pvrsgx_device *sdev)
 	destroy_workqueue(sdev->free_wq);
 	sdev->free_wq = NULL;
 	destroy_workqueue(sdev->wq);
+	pvrsgx_gputime_fini(sdev);
 	pvrsgx_coredump_fini(sdev);
 	dma_fence_put(sdev->last_fence);
 	sdev->last_fence = NULL;
@@ -2212,6 +2236,7 @@ static int job_create(struct drm_file *file, const struct drm_powervr_sgx_job *i
 	}
 	job->ctx = ctx;
 	job->type = in->type;
+	pvrsgx_gputime_job_created(job, in->type, file->client_id);
 	INIT_LIST_HEAD(&job->node);
 	ja->job = job;
 	atomic_inc(&sdev->live.jobs);
@@ -2239,6 +2264,7 @@ static int job_create(struct drm_file *file, const struct drm_powervr_sgx_job *i
 		if (err)
 			return err;
 	}
+	pvrsgx_gputime_job_inited(job);
 
 	err = job_sync_ops(file, ja, &in->sync_ops, prev, nprev);
 	if (err)
@@ -2357,6 +2383,7 @@ int pvrsgx_ioctl_submit_jobs(struct drm_device *drm, void *data, struct drm_file
 			}
 		}
 		probe_unmap(job);
+		pvrsgx_gputime_job_queued(job);
 		drm_sched_entity_push_job(&job->base);
 		ja[i].job = NULL;	/* the scheduler owns it now */
 		pushed++;

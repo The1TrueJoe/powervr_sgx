@@ -32,6 +32,7 @@
 #include "pvrsgx_prime.h"
 #include "pvrsgx_render.h"
 #include "pvrsgx_transfer.h"
+#include "pvrsgx_tskip.h"
 #include "pvrsgx_validate.h"
 #include "pvrsgx_vm.h"
 
@@ -417,6 +418,7 @@ void pvrsgx_shutdown_common(struct pvrsgx_device *sdev)
 		return;
 	cancel_work_sync(&sdev->prewarm_work);
 	active = pm_runtime_get_if_active(sdev->base.dev);
+	pvrsgx_tskip_flush();
 	if (sdev->hw_only)
 		pvrsgx_hw_unplug(sdev);
 	else
@@ -700,6 +702,7 @@ static void __exit pvrsgx_exit(void)
 	}
 	/* Then: drains the puts that released them, still returning. */
 	destroy_workqueue(pvrsgx_put_wq);
+	pvrsgx_tskip_fini();
 }
 module_exit(pvrsgx_exit);
 

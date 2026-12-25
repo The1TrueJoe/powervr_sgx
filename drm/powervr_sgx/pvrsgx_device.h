@@ -22,6 +22,7 @@
 
 #include "pvrsgx_cache.h"
 #include "pvrsgx_core.h"
+#include "pvrsgx_gputime.h"
 #include "pvrsgx_hw.h"
 
 /*
@@ -570,6 +571,8 @@ struct pvrsgx_device {
 		/** @cpu_latency.us: The limit, or 0 for none. */
 		u32 us;
 	} cpu_latency;
+	/** @gputime: Completed job timing samples for debugfs (pvrsgx_gputime.c). */
+	struct pvrsgx_gputime_ring gputime;
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_KUNIT_TEST)
 	/** @test_wr: KUnit only: sees every register write before it lands. */
 	void (*test_wr)(struct pvrsgx_device *sdev, u32 reg, u32 val);

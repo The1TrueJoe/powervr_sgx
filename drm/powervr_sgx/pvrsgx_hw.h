@@ -44,6 +44,13 @@
 /* PDS_EXEC_BASE, reached through the SGX544's cr_b30 control register. */
 #define SGX544_CR_0B30				0x0b30	/* unnamed; 0x100 at start */
 #define   SGX544_CR_0B30_INIT			0x00000100
+/*
+ * The perf counter block, sixteen words from 0x0b40 to 0x0b7c. Meaning
+ * unknown: pvrsgx_gputime.c reads it for discovery, never writes it.
+ */
+#define SGX544_CR_0B40				0x0b40
+#define SGX544_CR_0B7C				0x0b7c
+#define SGX544_CR_0B40_WORDS			16
 /* The SGX530's event PDS data words, at the §9 launch (pvrsgx_fw.c, edm_init). */
 #define SGX530_CR_EVENT_PDS_DATA0_INIT		0x00000003
 #define SGX530_CR_EVENT_PDS_DATA1_INIT		0x00013d01

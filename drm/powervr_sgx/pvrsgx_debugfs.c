@@ -21,10 +21,12 @@
 #include "pvrsgx_dump.h"
 #include "pvrsgx_edm_task.h"
 #include "pvrsgx_fw.h"
+#include "pvrsgx_gputime.h"
 #include "pvrsgx_kobj.h"
 #include "pvrsgx_mmu.h"
 #include "pvrsgx_render.h"
 #include "pvrsgx_regs.h"
+#include "pvrsgx_tskip.h"
 
 /*
  * The registers only while the device is still bound and already awake:
@@ -381,6 +383,16 @@ static const struct drm_debugfs_info pvrsgx_debugfs_list[] = {
 	{ "fwmap", fwmap_show, 0 },
 };
 
+/* The SGX544's job timing (pvrsgx_gputime.c), on no other core yet. */
+static const struct drm_debugfs_info pvrsgx_debugfs_sgx544[] = {
+	{ "pvrsgx_timer_cal", pvrsgx_gputime_timer_cal_show, 0 },
+	{ "pvrsgx_perf_counters", pvrsgx_gputime_perf_show, 0 },
+};
+
+static const struct drm_debugfs_info pvrsgx_debugfs_sgx544_jobs[] = {
+	{ "pvrsgx_job_times", pvrsgx_gputime_job_times_show, 0 },
+};
+
 /* A core in bring-up has no microkernel, so no control blocks or renders. */
 static const struct drm_debugfs_info pvrsgx_debugfs_hw_only[] = {
 	{ "status", status_show, 0 },
@@ -391,9 +403,17 @@ void pvrsgx_debugfs_init(struct drm_minor *minor)
 {
 	struct pvrsgx_device *sdev = to_pvrsgx_device(minor->dev);
 
+	if (sdev->family->core == PVRSGX_CORE_SGX544)
+		drm_debugfs_add_files(minor->dev, pvrsgx_debugfs_sgx544,
+				      ARRAY_SIZE(pvrsgx_debugfs_sgx544));
 	if (!sdev->hw_only) {
 		drm_debugfs_add_files(minor->dev, pvrsgx_debugfs_list,
 				      ARRAY_SIZE(pvrsgx_debugfs_list));
+		if (sdev->family->core == PVRSGX_CORE_SGX544) {
+			drm_debugfs_add_files(minor->dev, pvrsgx_debugfs_sgx544_jobs,
+					      ARRAY_SIZE(pvrsgx_debugfs_sgx544_jobs));
+			pvrsgx_tskip_debugfs_init(sdev, minor->debugfs_root);
+		}
 		return;
 	}
 	drm_debugfs_add_files(minor->dev, pvrsgx_debugfs_hw_only,

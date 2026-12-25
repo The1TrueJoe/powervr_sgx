@@ -302,6 +302,21 @@ Module parameters
     scene, b1 also at the render's end, b2 the scene's store and load areas,
     b3 each data cache invalidate, b4 each scene store. Default 0, none.
 
+``job_timing``
+    on the SGX544, record each job's phases for debugfs
+    ``pvrsgx_job_times``: 1 the CPU's clock and bank 0's ``SGX_CR_TIMER``, 2
+    also the cores' banks and the performance counters (debugfs
+    ``pvrsgx_perf_counters``).
+    ``pvrsgx_timer_cal`` reads ``SGX_CR_TIMER`` twice to set its rate
+    against the CPU's clock. Default 0, off. Writable at run time.
+
+``sgx544_tskip``, ``sgx544_tskip_cap``, ``sgx544_tskip_cap_skip``, ``sgx544_tskip_cap_pages``, ``sgx544_tskip_mark``
+    a measurement: after each SGX544 render's TA, walk the region headers and
+    tile streams and report in debugfs ``pvrsgx_tskip`` what a tile skip
+    would skip, and capture scenes' TA output for ``pvrsgx_tskip_capture``,
+    which ``drm/tests/powervr_sgx_tskip.c`` replays on a PC. Off by default;
+    nothing rendered changes.
+
 ``power_off_on_unload``
     switch the GPU's clocks off and its reset on when the module unloads, so
     the next load starts from a cold GPU. Default 1; 0 for a core whose power

@@ -14,6 +14,7 @@ powervr_sgx-y := \
 	pvrsgx_dump.o \
 	pvrsgx_fw.o \
 	pvrsgx_gem.o \
+	pvrsgx_gputime.o \
 	pvrsgx_job.o \
 	pvrsgx_kobj.o \
 	pvrsgx_mmu.o \
@@ -21,6 +22,7 @@ powervr_sgx-y := \
 	pvrsgx_prime.o \
 	pvrsgx_render.o \
 	pvrsgx_ta.o \
+	pvrsgx_tskip.o \
 	pvrsgx_transfer.o \
 	pvrsgx_trace.o \
 	pvrsgx_usse.o \
