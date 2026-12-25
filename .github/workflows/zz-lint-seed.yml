@@ -1,0 +1,6 @@
+name: seed
+on: workflow_dispatch
+jobs:
+  x:
+    steps:
+      - run: echo hi
