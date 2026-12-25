@@ -8078,8 +8078,8 @@ sgx_create_shader_state(struct pipe_context *pctx,
       nir = tgsi_to_nir(cso->tokens, pctx->screen, false);
    so->nir = nir;
    /* multisample textures' samples, before anything looks at a sample */
-   NIR_PASS(_, nir, nir_shader_tex_pass, lower_tex_ms, nir_metadata_control_flow,
-            NULL);
+   NIR_PASS(_, nir, nir_shader_tex_pass, lower_tex_ms,
+            nir_metadata_control_flow, NULL);
    nir_foreach_shader_out_variable (var, nir)
       so->writes_psize |= var->data.location == VARYING_SLOT_PSIZ;
    /* (and compile_shader's lower_instance_id, should the info miss it) */
@@ -9135,10 +9135,9 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
    }
    if (!tex_key_of(fs->nir, fs->dep_lod_units, fs->offset_units,
                    ctx->base.screen->shader_caps[MESA_SHADER_FRAGMENT].integers,
-                   ctx->views, ctx->samplers,
-                   &k) &&
-        !rt_int && !rt_565 && !rt_target && !rt_srgb && !lines && !cov &&
-        !dclamp && !ss)
+                   ctx->views, ctx->samplers, &k) &&
+       !rt_int && !rt_565 && !rt_target && !rt_srgb && !lines && !cov &&
+       !dclamp && !ss)
       return fs;
    for (unsigned i = 0; i < ARRAY_SIZE(fs->variants_srgb); i++) {
       if (fs->variants_srgb[i] && tex_key_is(fs->variants_srgb[i], &k) &&
@@ -9152,8 +9151,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
           fs->variants_srgb[i]->rt_target == rt_target &&
           fs->variants_srgb[i]->rt_srgb == rt_srgb &&
           fs->variants_srgb[i]->no_discard == lines &&
-           fs->variants_srgb[i]->cov == cov &&
-          fs->variants_srgb[i]->ss == ss &&
+          fs->variants_srgb[i]->cov == cov && fs->variants_srgb[i]->ss == ss &&
           fs->variants_srgb[i]->dclamp == dclamp &&
           !memcmp(&fs->variants_srgb[i]->rt_blend, &rt_blend,
                   sizeof(rt_blend)) &&
@@ -9183,7 +9181,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
    (*slot)->rt_target = rt_target;
    (*slot)->rt_srgb = rt_srgb;
    (*slot)->no_discard = lines;
-    (*slot)->cov = cov;
+   (*slot)->cov = cov;
    (*slot)->ss = ss;
    (*slot)->dclamp = dclamp;
    memcpy(&(*slot)->rt_blend, &rt_blend, sizeof(rt_blend));

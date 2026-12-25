@@ -206,7 +206,8 @@ sgx_ms_texture(const struct pipe_resource *t)
 {
    return t->nr_samples > 1 &&
           (t->flags & PIPE_RESOURCE_FLAG_TEXTURING_MORE_LIKELY) &&
-          (t->target == PIPE_TEXTURE_2D || t->target == PIPE_TEXTURE_2D_ARRAY) &&
+          (t->target == PIPE_TEXTURE_2D ||
+           t->target == PIPE_TEXTURE_2D_ARRAY) &&
           sgx_ms_texture_format(t->format);
 }
 

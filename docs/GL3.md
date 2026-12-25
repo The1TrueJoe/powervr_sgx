@@ -2119,4 +2119,3 @@ the 24 dEQP-GLES2 cases that failed with xfb on all pass; `mesa/tests/
 sgx_cubeseam`'s edge sample reads a quarter of the face across the edge
 (191, 0, 64); four LINEAR_MIPMAP_LINEAR cube samples a pixel over 256x256
 take 20.3 ms a draw against the TPU's 5.55 (3.7 times).
-

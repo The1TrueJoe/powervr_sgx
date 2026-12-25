@@ -2023,7 +2023,7 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          * (sgx_program.c lower_coverage), and whether alpha is to coverage */
         if (k->k >= SGX_K_COVERAGE && k->k < SGX_K_COVERAGE + 4) {
            unsigned n = sgx_ss(ctx) > 1 ? 4 : frame_samples(ctx),
-                all = (1u << n) - 1;
+                    all = (1u << n) - 1;
 
            v = (ctx->sample_mask & all) >> (k->k - SGX_K_COVERAGE) & 1 ? 1.0f
                                                                       : 0.0f;

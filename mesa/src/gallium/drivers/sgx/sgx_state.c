@@ -595,8 +595,7 @@ sgx_get_sample_position(struct pipe_context *pctx, unsigned sample_count,
 {
    static const uint8_t p4[4][2] = {{6, 2}, {14, 6}, {2, 10}, {10, 14}};
 
-   if (sample_count == 4 && sample_index < 4 &&
-       sgx_ss(sgx_context(pctx)) > 1) {
+   if (sample_count == 4 && sample_index < 4 && sgx_ss(sgx_context(pctx)) > 1) {
       pos[0] = (sample_index & 1) * 0.5f + 0.25f;
       pos[1] = (sample_index >> 1) * 0.5f + 0.25f;
    } else if (sample_count == 4 && sample_index < 4) {
@@ -750,8 +749,10 @@ static bool
 ms_blit(struct pipe_context *pctx, const struct pipe_blit_info *info)
 {
    struct pipe_resource *src = info->src.resource, *dst = info->dst.resource;
-   struct sgx_resource *s = src->target != PIPE_BUFFER ? sgx_resource(src) : NULL;
-   struct sgx_resource *d = dst->target != PIPE_BUFFER ? sgx_resource(dst) : NULL;
+   struct sgx_resource *s =
+      src->target != PIPE_BUFFER ? sgx_resource(src) : NULL;
+   struct sgx_resource *d =
+      dst->target != PIPE_BUFFER ? sgx_resource(dst) : NULL;
    struct pipe_blit_info b = *info;
 
    if ((!s || !s->ms) && (!d || !d->ms))
