@@ -375,7 +375,7 @@ such a program failed at link.
 | layered rendering (`gl_Layer` from a geometry shader, `glFramebufferTexture`) | the PBE writes one surface a render; no layer select known | a pass a layer, as MRT is a pass a target: a draw whose geometry shader writes `gl_Layer` into a layered framebuffer runs once per layer (the fewest of its attachments'), each pass a render into that layer, the depth buffer's and a volume's copies moved to it (`layer_attach`); its copy draw keeps the primitives whose layer is the pass's (`SGX_K_LAYER`, `sgx_gs_copy_opts.layer_k`) and puts the rest behind the eye. A clear of a layered framebuffer clears every layer of each attachment. Costs a render a layer and the geometry pass again each, only in those draws; others pay nothing. Completeness (`FRAMEBUFFER_INCOMPLETE_LAYER_TARGETS`) is core Mesa's | piglit `spec/!opengl 3.2/layered-rendering` | done (`SGX_DEBUG=gs`) |
 | depth clamp (`ARB_depth_clamp`) | no z-clip control known | in the programs, a variant pair while the rasterizer clamps (`depth_clip_near` off): the vertex program keeps z inside the clip volume (`clamp(z, -w, w)`, and no `clip_halfz` plane) and passes `z * scale + w * translate` and `w` (the viewport's z, `SGX_K_DCLAMP`) as a vec2 varying; the fragment program writes their quotient clamped to the depth range as `gl_FragDepth`, or clamps its own (`lower_dclamp_vs`, `lower_dclamp_fs`). Costs the feedback point a depth write takes, only in clamped draws. Not yet: `gl_FragCoord.z` reads the clamped vertex depth, the polygon offset's constant term is not in the written depth, a geometry pass doesn't write the varying | piglit `spec/arb_depth_clamp` | done (glsl130) |
 | seamless cube maps (`ARB_seamless_cube_map`) | none found: no T0 or T3 bit and no T1 layout filters across faces (**H8**, done) | in the program when the sampler asks (`seamless_cube_map`: ES 3.0 contexts, and desktop GL's `GL_TEXTURE_CUBE_MAP_SEAMLESS` or `AMD_seamless_cubemap_per_texture`): `lower_seamless_cube`, four NEAREST taps a level turned back into directions, corners averaged | TEX.md §8; `tools/isa/hwt_cubeseam.py`; piglit `spec/arb_seamless_cube_map` | done |
-| multisample textures (`ARB_texture_multisample`) | depends on MSAA (above) | with 2×2 supersampling, an unresolved surface is a texture at twice the size and `texelFetch(s, p, i)` reads texel `2p + offset(i)` | — | follows MSAA |
+| multisample textures (`ARB_texture_multisample`) | no unresolved 4x store known: with `downscale` 0 the PBE keeps one quarter of a tile's samples, and a second emit from the end-of-tile program hangs (issue #696) | the samples are a 1-sample texture twice as wide and high (`sgx_resource.ms`), sample s of texel (x, y) at (2x + (s & 1), 2y + (s >> 1)). A render into one is supersampled at one sample a pixel (`sgx_ss`): viewport, scissor, line width, point size and the polygon offset slope doubled, and in the fragment program `gl_FragCoord.xy` halved, derivatives doubled and implicit LODs +1 (`lower_ss`). The coverage dither (`lower_coverage`) is then exact per sample. `texelFetch` reads the sample (`lower_tex_ms`), a resolve filters 2x2 (`ms_blit`). Sample positions are the ordered grid for these renders, the hardware's rotated grid for 4x renderbuffers. Costs 4x the fragment shading in renders into a multisample texture only; 4x renderbuffers keep the hardware resolve. Color formats of a word or less only: no 8-byte (RGBA16F, RGBA16I/UI), 32-bit float, integer or depth multisample textures, so `MAX_INTEGER_SAMPLES` and `MAX_DEPTH_TEXTURE_SAMPLES` are 0, under GL 3.2's minimum of 1 | piglit `spec/arb_texture_multisample`: 91 pass; the fails are those formats (texelfetch, texturesize, large-float-texture, sample-depth, stencil-clear, minmax) | done (glsl130) |
 | `EXT_provoking_vertex` (first vertex) | the last vertex provokes; no word selects it | rotate each triangle's vertices on the CPU (a, b, c → b, c, a keeps the winding); lines swap | STATE.md §3 (the MTE and VDM words don't select it: hardware) | high |
 | `ARB_draw_elements_base_vertex` | — | already: the draw adds `index_bias` on the CPU (`sgx_draw.c`) | hardware, open driver | high |
 | `ARB_fragment_coord_conventions` | upper-left, half-integer origin | st lowers the other conventions | `sgx_screen.c` | high |
@@ -436,9 +436,19 @@ What it needs:
   the slots) are in, behind `SGX_DEBUG=gs` until GL 3.2 is advertised (run
   with `MESA_GL_VERSION_OVERRIDE=3.2`). One instance decides each branch for
   its group of four, so the pass's stores are branch-free (a store that
-  doesn't land goes to a spare primitive after the slots). Not yet: textures and uniform blocks
-  in the vertex or geometry shader of a pass, instancing, transform feedback
+  doesn't land goes to a spare primitive after the slots). Samplers in either shader of a pass read as
+  a vertex program's (the geometry shader's units after the vertex
+  shader's, 16 in all); not yet buffer textures there. Not yet: uniform
+  blocks in the vertex or geometry shader of a pass, instancing, transform feedback
   of a geometry shader's outputs, `PRIMITIVES_GENERATED` with one.
+- **`gl_PrimitiveID` in the fragment shader:** a built-in varying both sides
+  place in a VAR slot (`legacy_slots`). A geometry shader writes it; the pass
+  stores the provoking vertex's in every corner. Without one, the vertex
+  variant gets an input of its own copied to the output
+  (`add_primitive_id`); only that flat output reads it, so the draw goes as
+  `flat_draw`, which fills it with each primitive's number (a quad's two
+  triangles one number, a polygon 0). Not yet: point draws, which don't go
+  through `flat_draw`, read 0.
 
 ## Tests that settle the open hardware questions
 
@@ -2120,4 +2130,3 @@ the 24 dEQP-GLES2 cases that failed with xfb on all pass; `mesa/tests/
 sgx_cubeseam`'s edge sample reads a quarter of the face across the edge
 (191, 0, 64); four LINEAR_MIPMAP_LINEAR cube samples a pixel over 256x256
 take 20.3 ms a draw against the TPU's 5.55 (3.7 times).
-

@@ -37,6 +37,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: The generated tables are current
         run: python3 tools/cores/gen.py --check
+      - name: gen.py refuses unknown arguments
+        run: python3 tools/cores/test_gen_args.py
       - name: powervr-sgx-detect, per device family
         run: python3 tools/detect/test_detect.py
       - name: On this runner (no SGX), from a checkout and from stdin

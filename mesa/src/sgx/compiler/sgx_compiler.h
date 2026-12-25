@@ -891,6 +891,9 @@ struct sgx_shader {
    enum sgx_fallback fallback;
    /* USSE2: what it does with its cheap values read more than once (sgx_compile_remat) */
    enum sgx_remat remat;
+   /* fragment: at least this many instructions a pixel (sgx_nir.c
+    * px_cost), for the driver's split of a huge draw */
+   uint32_t px_cost;
    char *log;     /* listing / errors (malloc'd) */
 };
 
@@ -1238,6 +1241,9 @@ struct sgx_gs_pass_key {
    /* what the geometry shader's own uniforms move by (past the vertex
     * shader's) */
    uint16_t uniform_base;
+   /* what the geometry shader's texture units move by (past the vertex
+    * shader's) */
+   uint8_t tex_base;
    /* a corner's record: a vec4 per vertex input (as the draw fetches it),
     * then the vertex id when vertex_id */
    uint8_t record_vec4s;

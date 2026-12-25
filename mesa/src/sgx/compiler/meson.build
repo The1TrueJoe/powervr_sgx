@@ -7,6 +7,10 @@
 
 inc_sgx_compiler = include_directories('.', 'usse1', 'usse2')
 
+# (apps compile on threads with small stacks, and a frame past the guard page writes into whatever
+# is mapped below it: a program copy by value is 56 KB)
+sgx_frame_args = cc.get_supported_arguments('-Wframe-larger-than=65536')
+
 subdir('usse1')
 subdir('usse2')
 
@@ -17,7 +21,7 @@ libsgx_compiler = static_library(
    files_sgx_usse1, files_sgx_usse2],
   include_directories : [inc_include, inc_src, inc_mesa, inc_gallium, inc_gallium_aux,
                          inc_sgx_compiler],
-  c_args : [no_override_init_args],
+  c_args : [no_override_init_args, sgx_frame_args],
   dependencies : [idep_nir, idep_mesautil, idep_sgx_isa, idep_sgx2_isa, idep_sgx_core],
   gnu_symbol_visibility : 'hidden',
   build_by_default : false,

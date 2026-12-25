@@ -290,6 +290,56 @@ TEST_F(sgx_compile_test, fragment_int_select_loop_bound)
    EXPECT_GT(out.n_flow, 0u) << "the loop was folded away\n" << disasm();
 }
 
+/* px_cost: a loop of a known trip count counts each trip, one bounded by a
+ * uniform only once (a lower bound, for the driver's split of a huge draw) */
+static void
+counted_loop(nir_builder *b, nir_variable *in, nir_variable *col, nir_def *n)
+{
+   nir_variable *i = nir_local_variable_create(b->impl, glsl_int_type(), "i");
+   nir_variable *r = nir_local_variable_create(b->impl, glsl_vec4_type(), "r");
+
+   nir_store_var(b, r, nir_imm_vec4(b, 0, 0, 0, 0), 0xf);
+   nir_store_var(b, i, nir_imm_int(b, 0), 1);
+   nir_loop *loop = nir_push_loop(b);
+   {
+      nir_def *iv = nir_load_var(b, i);
+      nir_break_if(b, nir_ige(b, iv, n));
+      nir_def *x = nir_fmul(b, nir_load_var(b, in), nir_load_var(b, r));
+      nir_store_var(b, r, nir_fadd(b, x, nir_load_var(b, in)), 0xf);
+      nir_store_var(b, i, nir_iadd_imm(b, iv, 1), 1);
+   }
+   nir_pop_loop(b, loop);
+   nir_store_var(b, col, nir_load_var(b, r), 0xf);
+}
+
+TEST_F(sgx_compile_test, fragment_px_cost_counts_trips)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec4_type(), "v", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+
+   counted_loop(&b, in, col, nir_imm_int(&b, 1024));
+   ASSERT_TRUE(compile(true)) << out.log;
+   EXPECT_GE(out.px_cost, 1024u * 2) << disasm();
+}
+
+TEST_F(sgx_compile_test, fragment_px_cost_unknown_trips_once)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in =
+      var(nir_var_shader_in, glsl_vec4_type(), "v", VARYING_SLOT_VAR0);
+   nir_variable *n = var(nir_var_uniform, glsl_int_type(), "n", -1);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+
+   counted_loop(&b, in, col, nir_load_var(&b, n));
+   ASSERT_TRUE(compile(true)) << out.log;
+   EXPECT_GT(out.px_cost, 0u);
+   EXPECT_LT(out.px_cost, 1024u) << disasm();
+}
+
 /* gl_FragColor with only some channels written (piglit
  * glsl-fs-post-increment-01): the others are undefined, not a crash */
 TEST_F(sgx_compile_test, fragment_partial_color)
@@ -4157,6 +4207,92 @@ TEST_F(sgx_compile_test, geometry_pass)
    b.shader = copy;
    ASSERT_TRUE(compile()) << out.log;
    expect_decodes();
+   ralloc_free(vb.shader);
+   ralloc_free(gb.shader);
+}
+
+/* samplers in both shaders of a pass: the geometry shader's units after
+ * the vertex shader's (tex_base), both sampled as a vertex program's */
+TEST_F(sgx_compile_test, geometry_pass_samplers)
+{
+   native = true;
+   const nir_shader_compiler_options *o = sgx_nir_options();
+   const struct glsl_type *t2d =
+      glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT);
+   nir_builder vb = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, o, "vs");
+   nir_variable *a =
+      nir_variable_create(vb.shader, nir_var_shader_in, glsl_vec4_type(), "a");
+   a->data.location = VERT_ATTRIB_GENERIC0;
+   nir_variable *vpos = nir_variable_create(vb.shader, nir_var_shader_out,
+                                            glsl_vec4_type(), "gl_Position");
+   vpos->data.location = VARYING_SLOT_POS;
+   nir_variable *h = nir_variable_create(vb.shader, nir_var_uniform, t2d, "h");
+   nir_def *av = nir_load_var(&vb, a);
+   nir_store_var(
+      &vb, vpos,
+      nir_fadd(&vb, av, sample_dim(&vb, h, nir_trim_vector(&vb, av, 2))), 0xf);
+
+   nir_builder gb =
+      nir_builder_init_simple_shader(MESA_SHADER_GEOMETRY, o, "gs");
+   gb.shader->info.gs.input_primitive = MESA_PRIM_TRIANGLES;
+   gb.shader->info.gs.output_primitive = MESA_PRIM_TRIANGLE_STRIP;
+   gb.shader->info.gs.vertices_out = 3;
+   gb.shader->info.gs.invocations = 1;
+   nir_variable *ipos = nir_variable_create(
+      gb.shader, nir_var_shader_in, glsl_array_type(glsl_vec4_type(), 3, 0),
+      "gl_in_Position");
+   ipos->data.location = VARYING_SLOT_POS;
+   nir_variable *opos = nir_variable_create(gb.shader, nir_var_shader_out,
+                                            glsl_vec4_type(), "gl_Position");
+   opos->data.location = VARYING_SLOT_POS;
+   nir_variable *g = nir_variable_create(gb.shader, nir_var_uniform, t2d, "g");
+   for (unsigned i = 0; i < 3; i++) {
+      nir_def *p = nir_load_deref(
+         &gb,
+         nir_build_deref_array_imm(&gb, nir_build_deref_var(&gb, ipos), i));
+      nir_store_var(
+         &gb, opos,
+         nir_fadd(&gb, p, sample_dim(&gb, g, nir_trim_vector(&gb, p, 2))), 0xf);
+      nir_emit_vertex(&gb, .stream_id = 0);
+   }
+   nir_end_primitive(&gb, .stream_id = 0);
+
+   /* (st's masks, from its sampler lowering) */
+   BITSET_SET(vb.shader->info.textures_used, 0);
+   BITSET_SET(vb.shader->info.samplers_used, 0);
+   BITSET_SET(gb.shader->info.textures_used, 0);
+   BITSET_SET(gb.shader->info.textures_used_by_txf, 0);
+   BITSET_SET(gb.shader->info.samplers_used, 0);
+
+   struct sgx_gs_pass_key key = {};
+   struct sgx_gs_pass_info info;
+   const char *why = NULL;
+   key.k = 2772;
+   key.record_vec4s = 1;
+   key.tex_base = 1;
+   nir_shader *pass = sgx_nir_gs_pass(vb.shader, gb.shader, &key, &info, &why);
+   ASSERT_NE(pass, nullptr) << why;
+   unsigned bindings = 0;
+   nir_foreach_variable_with_modes (var, pass, nir_var_uniform)
+      if (glsl_type_is_sampler(glsl_without_array(var->type)))
+         bindings |= 1u << var->data.binding;
+   EXPECT_EQ(bindings, 3u);
+   /* the driver's variant key and units come from the masks */
+   EXPECT_EQ(pass->info.textures_used[0], 3u);
+   EXPECT_EQ(pass->info.textures_used_by_txf[0], 2u);
+   EXPECT_EQ(pass->info.samplers_used[0], 3u);
+
+   nir_variable *vid =
+      nir_variable_create(pass, nir_var_shader_in, glsl_ivec4_type(), "vid");
+   vid->data.location = VERT_ATTRIB_GENERIC0;
+   nir_shader_intrinsics_pass(pass, vertex_id_input, nir_metadata_none, vid);
+   ralloc_free(b.shader);
+   b.shader = pass;
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_GE(out.n_samples, 2u);
+   for (unsigned n = 0; n < out.n_samples; n++)
+      EXPECT_TRUE(out.samples[n].dependent);
    ralloc_free(vb.shader);
    ralloc_free(gb.shader);
 }
