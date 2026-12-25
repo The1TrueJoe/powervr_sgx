@@ -13874,14 +13874,17 @@ s2_compile_selections_on(struct sgx_ctx *c, struct sgx_shader *out, struct s2_ti
 static int
 s2_compile_selections(struct sgx_ctx *c, struct sgx_shader *out, struct s2_times *times)
 {
-   struct s2_par par = {0};
-   const bool on = s2_par_on(c);
+   /* (on the heap: a selection's programs a try, hundreds of KB, and the
+    * caller's stack may be small) */
+   struct s2_par *par = s2_par_on(c) ? calloc(1, sizeof(*par)) : NULL;
 
    /* the search's bound read once here, before a worker could read it at the same time */
    (void)debug_get_option_sgx_sched_search_words();
-   const int ret = s2_compile_selections_on(c, out, times, on ? &par : NULL);
+   const int ret = s2_compile_selections_on(c, out, times, par);
 
-   s2_par_drop_all(&par);
+   if (par)
+      s2_par_drop_all(par);
+   free(par);
    return ret;
 }
 
