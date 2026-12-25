@@ -137,6 +137,7 @@ The point of GL3 on this GPU is that apps start and run correctly. It won't be f
 - Log hardware milestones in `docs/log/`.
 - Nothing in the default build or packages may need the vendor's closed stack.
 - When a decision closes off options (uAPI shape, firmware host interface, driver names), write it into `docs/` with the reasoning and check it with Joseph first.
+- Open the pull request and stop. Don't watch runs or wait to merge: a maintainer's pull request into `dev` merges itself once its required checks (`pr-gate`, `lint`, `required-gates`) pass, the board gates it needs run on their own, and the bot comment says what failed. To see where one stands, read it once: `gh pr view N --json state,mergedAt,statusCheckRollup`. Hold a pull request back with the `do-not-merge` or `design` label.
 
 ---
 
