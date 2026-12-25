@@ -25,7 +25,6 @@
 #include <linux/iopoll.h>
 #include <linux/dma-fence-chain.h>
 #include <linux/dma-resv.h>
-#include <linux/iopoll.h>
 #include <linux/ktime.h>
 #include <linux/math64.h>
 #include <linux/module.h>
@@ -1298,9 +1297,9 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 	pvrsgx_prime_flush(job, false);
 	WRITE_ONCE(job->ctx->vm->ran_gen, sdev->fw_gen + 1);
 	/*
-	 * Invalidate the caches before any job, so no stale state from a previous
-	 * job is read; beside a running 3D, with sgx544_ovl_ta_inval=0, the TA's
-	 * side alone.
+	 * SGX544: invalidate the caches before any job, so no stale state from a
+	 * previous job is read; beside a running 3D, with sgx544_ovl_ta_inval=0,
+	 * the TA's side alone. The other cores' microkernels invalidate their own.
 	 */
 	split = job_split(job);
 	live = split && pvrsgx_job_gpu_busy(sdev);
@@ -1308,7 +1307,7 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 		ovl_kick_taken(sdev);
 	if (live && !READ_ONCE(sgx544_ovl_ta_inval))
 		pvrsgx_cache_invalidate_ta(sdev);
-	else
+	else if (sdev->family->core == PVRSGX_CORE_SGX544)
 		pvrsgx_cache_invalidate(sdev);
 	/*
 	 * Directory list 0 on the job's VM before any register write or kick, and with

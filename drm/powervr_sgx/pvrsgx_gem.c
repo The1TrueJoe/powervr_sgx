@@ -46,7 +46,7 @@
  * Each page is written back and invalidated once after the clear, as
  * pvrsgx_kmem_alloc() does for the pages it allocates. Without that the zeros
  * never reach memory, and the lines' write-back lands whenever the page is
- * reclaimed — after the client has written its own code and data through the
+ * reclaimed, after the client has written its own code and data through the
  * write-combined mapping, which it then puts the zeros over.
  */
 static int pvrsgx_bo_zero(struct device *dev, struct sg_table *sgt)
