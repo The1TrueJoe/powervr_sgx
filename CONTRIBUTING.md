@@ -168,6 +168,12 @@ A check whose tool isn't installed is skipped with a note. CI pins these version
 
 Sparse runs in the kernel build workflows, not here.
 
+Maintainers carrying in a pull request can let CI make the fixes a tool can make
+(spelling, trailing spaces, Python, Mesa formatting) and commit the result after
+reading it: `gh workflow run lint-fix.yml -f pr=N`, then `gh run download RUN -n
+lint-fix-N` and `git apply lint-fix-N.patch` (`tools/lint/fix.sh` does the same
+locally).
+
 ## Docs and the website
 
 The website at [telaak.dev/powervr_sgx](https://telaak.dev/powervr_sgx/) is built from this
