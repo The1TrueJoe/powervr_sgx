@@ -82,6 +82,11 @@ fault).
   the base must be carried in a reserved temp (`r17`) from the loader-patched `limm`
   ([bring-up fix](../log/entries/2026-11-01-1200-ukernel-bringup-fix.md),
   [init confirmed](../log/entries/2026-11-02-1000-ukernel-ce5300-init-confirmed.md)).
+- On the SGX535 the init kick launched nothing until the kicker word was nonzero, and
+  then no write to an `r` register landed, so `r17` read 0 and every access faulted at
+  address 0. A page mapped at device address 0 (`probe_kpage=1`) caught the stores and
+  showed the `pa` bank takes the writes: the core config's `TEMP_BANK`
+  ([gate 3](../log/entries/2026-12-25-0425-sgx535-gate3-microkernel-starts.md)).
 
 ### 2. Init without the vendor srvinit
 

@@ -205,6 +205,11 @@ per-core config the build selects.
 - **Control-block layout:** the word offsets (`SC_*`, `TD_*`, `WAIT_*`). The 545
   layout is the base; a core that needs more or different words overrides them, and
   the assembler resolves symbols against the selected layout (§2).
+- **Encodings and registers:** `ISA_CORE`, whose instruction encodings the image is
+  assembled with, and `TEMP_BANK`, the bank its working registers `r<n>` are
+  assembled in. The SGX535's event task takes no write to `r` and takes every write
+  to `pa` (hardware, a CE4100, 2026-12-25), so its config sets `TEMP_BANK = "pa"` and
+  the builder renames `r<n>` to `pa<n>` (the image uses `r0` to `r31`).
 
 **How the build picks a core.** `build.py sgx545 out.bin manifest.json` (or
 `SGX_CORE=sgx545`), defaulting to sgx545 so existing callers are unchanged. The
