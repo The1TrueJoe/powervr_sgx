@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Joseph Telaak
+"""The board gates a pull request needs, and the "required-gates" status.
+
+    gates.py --pr N [--dry-run]     evaluate one pull request
+    gates.py --sha SHA [--dry-run]  every open pull request with that head
+    gates.py --selftest
+
+.github/gates.toml says which changes need which core's gate. This reads the
+pull request's files and labels, the driver-diff and shader-diff runs on its
+head, and the lab's statuses; adds the "needs: gate <core>" labels; sends the
+lab a request for a needed gate with no status yet; re-runs a failed diff once
+its change label is on; and posts "required-gates": success when every needed
+gate passed (or none is needed), pending while one is still to come, failure
+when one failed. Uses the gh CLI with GH_TOKEN.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_DIR = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import cores_touched  # noqa: E402
+
+CONTEXT = "required-gates"
+# drm-shim and compiler diffs: the workflow, its change label, its result artifact
+DIFFS = [("driver-diff", "driver-change", "diff-result"),
+         ("shader-diff", "shader-change", "shader-diff-result")]
+DIFF_CORES = {"sgx545", "sgx530"}  # the cores both diffs run
+
+
+def load_config(path=None):
+    with open(path or os.path.join(REPO_DIR, ".github", "gates.toml"), "rb") as f:
+        return tomllib.load(f)
+
+
+def needs(cfg, files, labels, diff_cores, globs):
+    """Cores whose gate the change needs: {core: [reasons]}."""
+    gates = cfg["gate"]
+    kp = cores_touched.compile_globs(cfg["kernel_paths"])
+    kn = cores_touched.compile_globs(cfg.get("kernel_paths_not", []))
+    regs = {c: cores_touched.compile_globs(globs.get(c, [])) for c in cores_touched.CORES}
+    out = {}
+
+    def add(core, why):
+        if core in gates and why not in out.setdefault(core, []):
+            out[core].append(why)
+
+    for f in files:
+        hit = [c for c in cores_touched.CORES if cores_touched.matches(f, regs[c])]
+        if cores_touched.matches(f, kp) and not cores_touched.matches(f, kn):
+            for c in hit or gates:
+                add(c, "kernel")
+        if f.startswith("ukernel/golden/") and f.endswith(".sha256"):
+            add(os.path.basename(f)[:-len(".sha256")], "microkernel golden")
+        # a core the diffs don't run: its own Mesa files
+        if f.startswith("mesa/"):
+            for c in hit:
+                if c in gates and c not in DIFF_CORES:
+                    add(c, "its Mesa files")
+    for c in diff_cores:
+        add(c, "output changed")
+    for c, g in gates.items():
+        if g.get("follows") in diff_cores:
+            add(c, f"{g['follows']} output changed")
+        if g["label"] in labels:
+            add(c, "label")
+    return out
+
+
+def gh(*args, data=None, check=True):
+    p = subprocess.run(["gh", *args], input=data, capture_output=True, text=True)
+    if check and p.returncode:
+        sys.stderr.write(p.stderr)
+        raise SystemExit(f"gh {' '.join(args[:3])}: exit {p.returncode}")
+    return p.stdout
+
+
+def api(path, *args, **kw):
+    out = gh("api", path, *args, **kw)
+    return json.loads(out) if out.strip() else None
+
+
+def api_lines(path, jq):
+    return [x for x in gh("api", "--paginate", path, "--jq", jq).splitlines() if x]
+
+
+class Repo:
+    def __init__(self, name, dry):
+        self.name, self.dry = name, dry
+
+    def write(self, method, path, body):
+        if self.dry:
+            print(f"dry run: {method} {path} {json.dumps(body)}")
+            return
+        gh("api", "-X", method, f"repos/{self.name}/{path}", "--input", "-", data=json.dumps(body))
+
+    def latest_runs(self, sha):
+        """workflow name -> its newest pull_request run on sha."""
+        runs = api(f"repos/{self.name}/actions/runs?head_sha={sha}&per_page=100")["workflow_runs"]
+        out = {}
+        for r in sorted(runs, key=lambda r: (r["run_number"], r["run_attempt"])):
+            if r["event"] == "pull_request":
+                out[r["name"]] = r
+        return out
+
+    def diff_result(self, run_id, artifact):
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.run(["gh", "run", "download", str(run_id), "-R", self.name,
+                                "-n", artifact, "-D", d], capture_output=True, text=True)
+            if p.returncode:
+                return None
+            try:
+                with open(os.path.join(d, "result.json"), encoding="utf-8") as f:
+                    got = json.load(f)
+                return {str(c).split("-")[0] for c in got.get("differ", [])}
+            except (OSError, ValueError, AttributeError):
+                return None
+
+
+def evaluate(repo, cfg, number, run_url):
+    pr = api(f"repos/{repo.name}/pulls/{number}")
+    sha = pr["head"]["sha"]
+    labels = {lb["name"] for lb in pr["labels"]}
+    trusted = (pr["head"]["repo"] or {}).get("full_name") == repo.name
+    files = api_lines(f"repos/{repo.name}/pulls/{number}/files?per_page=100", ".[].filename")
+    globs = cores_touched.labeler_globs(os.path.join(REPO_DIR, ".github", "labeler.yml"))
+    runs = repo.latest_runs(sha)
+    statuses = {s["context"]: s for s in
+                api(f"repos/{repo.name}/commits/{sha}/status?per_page=100")["statuses"]}
+    mine = statuses.get(CONTEXT, {}).get("description") or ""
+
+    failed, waiting, passed, notes = [], [], [], []
+    diff_cores = set()
+    for wf, label, artifact in DIFFS:
+        r = runs.get(wf)
+        if not r:
+            continue
+        if r["status"] != "completed":
+            waiting.append(wf)
+        elif r["conclusion"] == "success":
+            if label in labels:
+                got = repo.diff_result(r["id"], artifact) if trusted else None
+                diff_cores |= DIFF_CORES if got is None else got & DIFF_CORES
+        elif r["conclusion"] == "failure" and label in labels and r["run_attempt"] < 2:
+            repo.write("POST", f"actions/runs/{r['id']}/rerun-failed-jobs", {})
+            waiting.append(f"{wf} (re-run with {label})")
+        elif r["conclusion"] == "failure":
+            failed.append(f"{wf} (fix it, or label {label} if the change is meant)")
+        else:
+            waiting.append(f"{wf} {r['conclusion']}: re-run it")
+
+    need = needs(cfg, files, labels, diff_cores, globs)
+    for core in sorted(need):
+        lb = cfg["gate"][core]["label"]
+        if lb not in labels:
+            repo.write("POST", f"issues/{number}/labels", {"labels": [lb]})
+
+    wanted = [(core, g["status"], g["enabled"]) for core, g in cfg["gate"].items() if core in need]
+    wanted += [(core, p["status"], p["enabled"]) for core, p in cfg.get("perf", {}).items()
+               if p["label"] in labels]
+    waived = cfg["waive_label"] in labels
+    for core, ctx, enabled in wanted:
+        if not enabled:
+            notes.append(f"{ctx} advisory (lab not serving it yet)")
+            continue
+        st = statuses.get(ctx, {}).get("state")
+        if waived:
+            notes.append(f"{ctx} waived")
+        elif st == "success":
+            passed.append(ctx)
+        elif st in ("failure", "error"):
+            failed.append(ctx)
+        else:
+            mark = f"{ctx} (requested)"
+            if st is None and mark not in mine and cfg.get("dispatch_event"):
+                kind = "perf" if ctx.endswith("-perf") else "gate"
+                repo.write("POST", "dispatches", {
+                    "event_type": cfg["dispatch_event"],
+                    "client_payload": {"pr": number, "sha": sha, "core": core,
+                                       "kind": kind, "status": ctx}})
+            waiting.append(mark if st is None else ctx)
+
+    if failed:
+        state, desc = "failure", "failed: " + ", ".join(failed)
+    elif waiting:
+        state, desc = "pending", "waiting for " + ", ".join(waiting)
+    elif waived and wanted:
+        state, desc = "success", "gates waived by a maintainer"
+    elif passed:
+        state, desc = "success", "passed: " + ", ".join(passed)
+    else:
+        state, desc = "success", "no board gate needed" + ("; " + notes[0] if notes else "")
+    if len(desc) > 140:
+        desc = desc[:137] + "..."
+    print(f"#{number} {sha[:12]}: {state}: {desc}")
+    for core, why in sorted(need.items()):
+        print(f"  needs {core}: {', '.join(why)}")
+    for n in notes:
+        print(f"  {n}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(f"### #{number}: {state}\n\n{desc}\n\n")
+            for core, why in sorted(need.items()):
+                f.write(f"- needs the {core} gate: {', '.join(why)}\n")
+            for n in notes:
+                f.write(f"- {n}\n")
+    if mine != desc or statuses.get(CONTEXT, {}).get("state") != state:
+        body = {"state": state, "context": CONTEXT, "description": desc}
+        if run_url:
+            body["target_url"] = run_url
+        repo.write("POST", f"statuses/{sha}", body)
+
+
+SELFTEST = [
+    # files, labels, diff cores, the cores needed
+    (["docs/CORES.md", "README.md"], set(), set(), set()),
+    (["mesa/src/sgx/compiler/usse1/x.c"], set(), set(), set()),
+    (["mesa/src/sgx/compiler/usse1/x.c"], set(), {"sgx530"}, {"sgx530"}),
+    (["mesa/src/sgx/compiler/usse1/x.c"], set(), {"sgx545"}, {"sgx545", "sgx535"}),
+    (["drm/powervr_sgx/pvrsgx_core.c"], set(), set(), {"sgx545", "sgx530", "sgx535"}),
+    (["drm/powervr_sgx/pvrsgx_530.c"], set(), set(), {"sgx530"}),
+    (["drm/powervr_sgx/tests/pvrsgx_mmu_test.c"], set(), set(), set()),
+    (["drm/gma500/0001-x.patch"], set(), set(), {"sgx545"}),
+    (["ukernel/src/x.usasm", "ukernel/golden/sgx530.sha256"], set(), set(), {"sgx530"}),
+    (["ukernel/src/x.usasm"], set(), set(), set()),
+    (["mesa/src/gallium/drivers/sgx/sgx_state535.c"], set(), set(), {"sgx535"}),
+    (["mesa/src/sgx/isa/sgx2.xml"], set(), set(), set()),
+    ([".github/workflows/lint.yml"], {"needs: gate sgx545"}, set(), {"sgx545"}),
+]
+
+
+def selftest():
+    cfg = load_config()
+    globs = cores_touched.labeler_globs(os.path.join(REPO_DIR, ".github", "labeler.yml"))
+    bad = 0
+    for files, labels, diff, want in SELFTEST:
+        got = set(needs(cfg, files, labels, diff, globs))
+        if got != want:
+            print(f"gates: {files} {sorted(labels)} {sorted(diff)} gave {sorted(got)}, want {sorted(want)}")
+            bad += 1
+    print(f"gates: selftest {len(SELFTEST) - bad}/{len(SELFTEST)}")
+    return 1 if bad else 0
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--pr", type=int)
+    g.add_argument("--sha")
+    g.add_argument("--selftest", action="store_true")
+    ap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"))
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    if a.selftest:
+        return selftest()
+    repo = Repo(a.repo, a.dry_run)
+    cfg = load_config()
+    run_url = None
+    if os.environ.get("GITHUB_RUN_ID"):
+        run_url = (f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{a.repo}"
+                   f"/actions/runs/{os.environ['GITHUB_RUN_ID']}")
+    if a.pr:
+        prs = [a.pr]
+    else:
+        if not all(c in "0123456789abcdef" for c in a.sha) or len(a.sha) != 40:
+            raise SystemExit("gates: bad sha")
+        prs = [int(n) for n in api_lines(f"repos/{a.repo}/pulls?state=open&per_page=100",
+                                         f'.[] | select(.head.sha == "{a.sha}") | .number')]
+    for n in prs:
+        evaluate(repo, cfg, n, run_url)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

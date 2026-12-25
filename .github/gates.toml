@@ -1,0 +1,59 @@
+# Board gates and perf runs a pull request needs (tools/ci/gates.py, the
+# required-gates workflow). The board lab runs them and posts each result as a
+# commit status on the pull request's head. "required-gates" passes once every
+# gate the change needs has passed.
+#
+# A core needs its gate when the change can alter what that core runs:
+#   - kernel paths below that the core runs (a file named for another core
+#     doesn't count, a shared file counts for every core),
+#   - its microkernel golden (ukernel/golden/<core>.sha256) changes,
+#   - driver-diff or shader-diff found its output changed (the driver-change
+#     or shader-change label), or the diff it follows did ("follows").
+# A maintainer can add a "needs: gate <core>" label by hand, or waive every
+# gate with "gate: waived".
+#
+# enabled = false: the lab doesn't serve the gate yet. The label still goes on,
+# as advice, and required-gates doesn't wait for it.
+
+# Lab requests go out as a repository_dispatch of this type (sent only when
+# a needed, enabled gate has no status on the head yet).
+dispatch_event = "lab-gate"
+waive_label = "gate: waived"
+
+# Paths whose change can alter what a core's kernel side does.
+kernel_paths = [
+  "drm/powervr_sgx/**",
+  "drm/shmem/**",
+  "drm/gma500/**",
+  "drm/sysfb/**",
+  "drm/ci/*.fragment",
+  "drm/tools/mkukfw.py",
+  "docs/uapi/*.h",
+]
+kernel_paths_not = [
+  "drm/powervr_sgx/tests/**",
+  "**/*.md",
+]
+
+[gate.sgx545]
+status = "lab/sgx545-gate"
+label = "needs: gate sgx545"
+enabled = false
+
+[gate.sgx530]
+status = "lab/sgx530-gate"
+label = "needs: gate sgx530"
+enabled = false
+
+[gate.sgx535]
+status = "lab/sgx535-gate"
+label = "needs: gate sgx535"
+enabled = false
+# no drm-shim run of its own: the SGX545's diff stands in
+follows = "sgx545"
+
+# A perf run, for a pull request that carries the label.
+[perf.sgx545]
+status = "lab/sgx545-perf"
+label = "perf"
+enabled = false

@@ -94,4 +94,13 @@ jobs:
             allow=--allow
           fi
           python3 -I mesa/tests/driver-diff/compare.py build/out/base build/out/head \
-            --summary "$GITHUB_STEP_SUMMARY" $allow
+            --summary "$GITHUB_STEP_SUMMARY" --json build/result.json $allow
+
+      # which cores' output changed, for required-gates (tools/ci/gates.py)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diff-result
+          path: build/result.json
+          if-no-files-found: ignore
+          retention-days: 30

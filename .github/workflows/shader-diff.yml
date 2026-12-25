@@ -105,4 +105,13 @@ jobs:
             allow=--allow
           fi
           python3 -I tools/usc/shader_diff.py compare build/base build/head \
-            --summary "$GITHUB_STEP_SUMMARY" $allow
+            --summary "$GITHUB_STEP_SUMMARY" --json build/result.json $allow
+
+      # which cores' output changed, for required-gates (tools/ci/gates.py)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shader-diff-result
+          path: build/result.json
+          if-no-files-found: ignore
+          retention-days: 30

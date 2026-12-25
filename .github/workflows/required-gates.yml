@@ -1,0 +1,67 @@
+# The "required-gates" status the rulesets require: the board gates and perf
+# runs a pull request needs (.github/gates.toml) have passed, or none is
+# needed. tools/ci/gates.py works it out and posts it, labels the pull request
+# "needs: gate <core>", asks the board lab for a gate that has no status yet,
+# and re-runs a failed driver-diff or shader-diff once its change label is on.
+#
+# It runs when a pull request changes (pr-event), when a diff or pr-gate run
+# finishes, and when the lab posts a lab/* status: from the default branch's
+# copy of this file and of tools/ci, checking out no code from the pull
+# request, so it is safe for forks. Like every workflow_run and status
+# workflow, it takes effect once it is on main.
+name: required-gates
+
+on:
+  workflow_run:
+    workflows: [pr-event, pr-gate, driver-diff, shader-diff]
+    types: [completed]
+  status:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: pull request number
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: required-gates-${{ github.event.workflow_run.head_sha || github.event.sha || inputs.pr }}
+
+jobs:
+  evaluate:
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       contains(fromJSON('["pull_request", "pull_request_review"]'), github.event.workflow_run.event)) ||
+      (github.event_name == 'status' && startsWith(github.event.context, 'lab/')) ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write        # read diff results, re-run a failed diff
+      contents: write       # repository_dispatch to the lab
+      pull-requests: write  # labels
+      statuses: write       # required-gates
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/gates.toml
+            .github/labeler.yml
+            tools/ci
+          sparse-checkout-cone-mode: false
+      - name: Evaluate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          STATUS_SHA: ${{ github.event.sha }}
+          PR: ${{ inputs.pr }}
+        run: |
+          set -eu
+          python3 -I tools/ci/gates.py --selftest
+          case $EVENT in
+          workflow_run) python3 -I tools/ci/gates.py --sha "$RUN_SHA" ;;
+          status) python3 -I tools/ci/gates.py --sha "$STATUS_SHA" ;;
+          *) python3 -I tools/ci/gates.py --pr "$PR" ;;
+          esac
