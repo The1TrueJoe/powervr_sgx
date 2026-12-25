@@ -65,8 +65,9 @@ module load and unload cycles (`lab/<core>-smoke`). `required-gates` passes once
 needed gate, and every run a label asks for, has passed. You don't need to ask anyone or
 check back: the pull request's checks show where it stands.
 
-The lab runs code from a fork only on a maintainer's label, and takes that label off once it
-queues the job, so each new push needs the label again. A maintainer can add a gate by hand
+The lab runs code from a fork only once a maintainer adds `lab: approve`, and takes that label
+off when it queues the jobs, so each new push needs it again. Until then the lab's status
+stays pending. A maintainer can add a gate by hand
 with its label, or waive the gates with `gate: waived`.
 
 When `driver-diff` or `shader-diff` fails because the change is meant to move output, ask

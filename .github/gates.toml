@@ -13,7 +13,7 @@
 #     or shader-change label), or the diff it follows did ("follows").
 # required-gates adds the "gate: <core>" label, which is the lab's request.
 # A maintainer can add one by hand, or waive every gate with "gate: waived".
-# The lab runs a fork's pull request only on a maintainer's label.
+# The lab runs a fork's pull request only after a maintainer adds "lab: approve".
 #
 # enabled = false: the lab doesn't serve the gate yet. The label still goes on,
 # as advice, and required-gates doesn't wait for it.
