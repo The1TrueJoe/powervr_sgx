@@ -143,7 +143,11 @@ jobs:
             src/sgx/compiler/sgx2_compiler_test src/sgx/compiler/sgx2_operator_test \
             src/sgx/isa/tests/sgx2_isa_test src/sgx/isa/sgx2-asm src/sgx/isa/sgx2-disasm \
             src/gallium/drivers/sgx/sgx_cube_atlas src/gallium/drivers/sgx/sgx_tex_encode \
-            src/gallium/drivers/sgx/sgx_scanout_test
+            src/gallium/drivers/sgx/sgx_scanout_test \
+            src/gallium/winsys/sgx/drm/sgx_frame544_test src/gallium/winsys/sgx/drm/sgx_fprint_test \
+            src/gallium/drivers/sgx/sgx_prim_test src/gallium/drivers/sgx/sgx_tex544_test \
+            src/gallium/drivers/sgx/sgx_damage_test src/gallium/drivers/sgx/sgx_native_loops \
+            src/gallium/drivers/sgx/sgx_disk_cache_test src/gallium/drivers/sgx/sgx_drawbench
           LC_ALL=C.UTF-8 meson test -C build/mesa/debian/check --suite sgx --no-rebuild --print-errorlogs
           # the texture layout rules' native test (mesa/tests/sgx_depth_cube_layout.c), no GPU
           M="$PWD/build/mesa/mesa-$MESA_VERSION"
