@@ -47,6 +47,33 @@ Each core's tier and state are in [docs/CORES.md](docs/CORES.md).
 - **In the pull request, say** which cores it touches, which you tested, and on what
   hardware. The pull request template asks for it.
 
+## Board gates
+
+A change that can alter what a core runs passes that core's hardware gate before it merges.
+The `required-gates` check works out which gates a pull request needs
+([`.github/gates.toml`](.github/gates.toml)) and labels it `gate: <core>`:
+
+- kernel files the core runs (a shared kernel file counts for every core);
+- a change to the core's microkernel golden in `ukernel/golden/`;
+- a change to the core's compiled output, found by `driver-diff` or `shader-diff` (the pull
+  request carries `driver-change` or `shader-change`).
+
+A pull request that changes no output and no kernel file needs no gate. The board lab picks
+up the label, runs the gate and posts the result as a `lab/<core>-gate` status. More lab runs
+are a label away: `bench: <core>` for perf rounds (`lab/<core>-perf`), `smoke: <core>` for
+module load and unload cycles (`lab/<core>-smoke`). `required-gates` passes once every
+needed gate, and every run a label asks for, has passed. You don't need to ask anyone or
+check back: the pull request's checks show where it stands.
+
+The lab runs code from a fork only once a maintainer adds `lab: approve`, and takes that label
+off when it queues the jobs, so each new push needs it again. Until then the lab's status
+stays pending. A maintainer can add a gate by hand
+with its label, or waive the gates with `gate: waived`.
+
+When `driver-diff` or `shader-diff` fails because the change is meant to move output, ask
+for the `driver-change` or `shader-change` label in the pull request (or add it, if you
+can). `required-gates` re-runs the failed diff once the label is on.
+
 ## Style
 
 - Kernel code follows the Linux coding style and passes `checkpatch.pl --strict`.
