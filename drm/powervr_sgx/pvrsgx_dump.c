@@ -24,7 +24,14 @@
 #include "pvrsgx_job.h"
 #include "pvrsgx_mmu.h"
 #include "pvrsgx_render.h"
+#include "pvrsgx_ta.h"
 #include "pvrsgx_vm.h"
+
+/* The largest register offset probe_read and probe_dump take, and its alignment. */
+#define PVRSGX_DUMP_REG_MAX		0x4000
+#define PVRSGX_DUMP_REG_ALIGN_MASK	GENMASK(1, 0)
+/* Changed probe_kpage words one dump lists. */
+#define PVRSGX_DUMP_KPAGE_MAX_CHANGED	64
 
 /*
  * Bring-up, read only (off unless read_ukregs=1, SGX530 only): the registers the
@@ -50,13 +57,14 @@ static void dump_ukregs(struct seq_buf *sb, struct pvrsgx_device *sdev)
 		0xb10, 0xb1c,
 	};
 
-	if (!pvrsgx_read_ukregs || sdev->family->core != 530)
+	if (!pvrsgx_read_ukregs || sdev->family->core != PVRSGX_CORE_SGX530)
 		return;
 	for (int i = 0; i < ARRAY_SIZE(regs); i++)
 		seq_buf_printf(sb, "UK_READ              0x%04x 0x%08x\n", regs[i],
 			       sgx_rd(sdev, regs[i]));
 	for (int i = 0; i < pvrsgx_probe_read_n; i++)
-		if (pvrsgx_probe_read[i] < 0x4000 && !(pvrsgx_probe_read[i] & 3))
+		if (pvrsgx_probe_read[i] < PVRSGX_DUMP_REG_MAX &&
+		    !(pvrsgx_probe_read[i] & PVRSGX_DUMP_REG_ALIGN_MASK))
 			seq_buf_printf(sb, "PROBE_READ           0x%04x 0x%08x\n",
 				       pvrsgx_probe_read[i], sgx_rd(sdev, pvrsgx_probe_read[i]));
 	if (sdev->fw.probe_kpage.pages) {
@@ -65,11 +73,80 @@ static void dump_ukregs(struct seq_buf *sb, struct pvrsgx_device *sdev)
 
 		for (u32 i = 0; i < SGX_MMU_PAGE_SIZE / 4; i++)
 			if (w[i] != (sdev->fw.probe_kpage_fill ? sdev->fw.probe_kpage_val :
-				     PROBE_KPAGE_WORD(i)) && n++ < 64)
+				     PROBE_KPAGE_WORD(i)) && n++ < PVRSGX_DUMP_KPAGE_MAX_CHANGED)
 				seq_buf_printf(sb, "PROBE_KPAGE          0x%08x 0x%08x\n",
 					       sdev->fw.probe_kpage.dev_addr + i * 4, w[i]);
 		seq_buf_printf(sb, "PROBE_KPAGE          %d words changed\n", n);
 	}
+}
+
+/*
+ * Bring-up, read only (off unless probe_mp_regs=1, MP parts): after a hang,
+ * before the reset, the same registers in bank 0, the master's bank and each
+ * core's, so a transfer's state shows where it reached the hardware: the
+ * events, the BIF's fault, the clocks, the task counters 0x0b10/0x0b1c, the
+ * 3D registers k_transfer programs (the SGX545's T3_CMD and T3_CONST) and
+ * 0x0a74, BIF_BANK0 and DIR_LIST_BASE1. probe_dump adds offsets read as given
+ * (absolute in the window, e.g. 0x4428 is the master's 0x0428).
+ */
+#define PVRSGX_PROBE_DUMP_WORDS	32
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_BRINGUP_PROBES)
+static bool pvrsgx_probe_mp_regs;
+module_param_named(probe_mp_regs, pvrsgx_probe_mp_regs, bool, 0444);
+MODULE_PARM_DESC(probe_mp_regs, "Bring-up (MP parts): dump the event, BIF, clock and transfer registers in bank 0, the master's and each core's bank at a hang (read only; default off)");
+static unsigned int pvrsgx_probe_dump[PVRSGX_PROBE_DUMP_WORDS];
+static int pvrsgx_probe_dump_n;
+module_param_array_named(probe_dump, pvrsgx_probe_dump, uint, &pvrsgx_probe_dump_n, 0444);
+MODULE_PARM_DESC(probe_dump, "Bring-up (MP parts): register offsets in the whole window to add to the hang dump, read only (default none)");
+#else
+static const bool pvrsgx_probe_mp_regs;
+static const unsigned int pvrsgx_probe_dump[PVRSGX_PROBE_DUMP_WORDS];
+static const int pvrsgx_probe_dump_n;
+#endif
+
+static void dump_mp_regs(struct seq_buf *sb, struct pvrsgx_device *sdev)
+{
+	static const u16 regs[] = {
+		0x0008, 0x0118, SGX_CR_EVENT_STATUS, SGX544_CR_0138_RAW, 0x0b10, 0x0b1c,
+		SGX544_CR_0A74,
+		SGX_CR_BIF_INT_STAT, SGX_CR_BIF_FAULT, 0x0c78, 0x0c38,
+		/* T3_CMD (ukernel/cores/sgx545.py) and T3_CONST */
+		0x04c4, 0x04bc, 0x04b8, SGX544_CR_3D_0404_RAW, SGX544_CR_3D_0408_RAW,
+		SGX544_CR_3D_0414_RAW, 0x0cac, SGX544_CR_042C_RAW, 0x04c8,
+		0x0a5c, 0x0a60, 0x0a64, SGX544_CR_3D_040C_RAW, SGX544_CR_3D_0410_RAW,
+		SGX544_CR_3D_0400_RAW, 0x0ab8, 0x0148,
+		0x0480, 0x063c, SGX544_CR_043C_RAW,
+		SGX544_CR_0428_RAW,	/* the 3D kick */
+	};
+	const struct pvrsgx_core_mp *mp = sdev->family->mp;
+
+	if (!mp || !READ_ONCE(sdev->powered))
+		return;
+	if (pvrsgx_probe_mp_regs) {
+		u32 banks[2 + 8], nb = 0;
+
+		banks[nb++] = 0;
+		banks[nb++] = mp->bank_size;	/* the master */
+		for (u32 c = 0; c < sdev->num_cores && nb < ARRAY_SIZE(banks); c++)
+			banks[nb++] = pvrsgx_core_bank(sdev, c);
+		seq_buf_printf(sb, "MP_REGS  reg ");
+		for (u32 b = 0; b < nb; b++)
+			seq_buf_printf(sb, " %10s", b == 0 ? "bank0" : b == 1 ? "master" :
+				       b == 2 ? "core0" :
+				       b == 3 ? "core1" : "core");
+		seq_buf_printf(sb, "\n");
+		for (int i = 0; i < ARRAY_SIZE(regs); i++) {
+			seq_buf_printf(sb, "MP_REGS  0x%04x", regs[i]);
+			for (u32 b = 0; b < nb; b++)
+				seq_buf_printf(sb, " 0x%08x", sgx_rd(sdev, banks[b] + regs[i]));
+			seq_buf_printf(sb, "\n");
+		}
+	}
+	for (int i = 0; i < pvrsgx_probe_dump_n; i++)
+		if (pvrsgx_probe_dump[i] < mp->window && !(pvrsgx_probe_dump[i] & 3))
+			seq_buf_printf(sb, "PROBE_DUMP           0x%05x 0x%08x\n",
+				       pvrsgx_probe_dump[i],
+				       sgx_rd(sdev, pvrsgx_probe_dump[i]));
 }
 
 /* Registers safe to read while the clocks are on. */
@@ -126,6 +203,7 @@ static void dump_regs(struct seq_buf *sb, struct pvrsgx_device *sdev)
 			       sgx_rd(sdev, regs[i].reg));
 	}
 	dump_ukregs(sb, sdev);
+	dump_mp_regs(sb, sdev);
 }
 
 void pvrsgx_dump_status(struct seq_buf *sb, struct pvrsgx_device *sdev, bool regs)
@@ -158,6 +236,11 @@ void pvrsgx_dump_status(struct seq_buf *sb, struct pvrsgx_device *sdev, bool reg
 			       kc.graveyard, kc.graveyard_pages, kc.unmapped, kc.unmapped_pages);
 	seq_buf_printf(sb, "client unmaps waiting for the invalidate %u\n",
 		       pvrsgx_ccb_inval_pending(sdev));
+	/* What holds the DRM device (the unload waits for all of it). */
+	seq_buf_printf(sb, "live: files %d VMs %d VM frees %d contexts %d jobs %d\n",
+		       atomic_read(&sdev->live.files), atomic_read(&sdev->live.vms),
+		       atomic_read(&sdev->live.vm_frees), atomic_read(&sdev->live.contexts),
+		       atomic_read(&sdev->live.jobs));
 	/* After a failed start the clocks are still on; after a stop they are not. */
 	if (!regs || !READ_ONCE(sdev->powered))
 		return;
@@ -202,7 +285,8 @@ static void dump_bif(struct seq_buf *sb, struct pvrsgx_device *sdev, struct pvrs
 	for (unsigned int i = 0; i < 16; i++)
 		seq_buf_printf(sb, "  use code base %2u: 0x%08x\n", i,
 			       sgx_rd(sdev, cr->use_code_base0 + 4 * i));
-	seq_buf_printf(sb, "  pds exec base: 0x%08x\n", sgx_rd(sdev, cr->pds_exec_base));
+	if (cr->pds_exec_base)
+		seq_buf_printf(sb, "  pds exec base: 0x%08x\n", sgx_rd(sdev, cr->pds_exec_base));
 	if (!(stat & cr->bif_int_stat_fault_req))
 		return;
 	seq_buf_printf(sb, "fault at 0x%08x: requestor 0x%04x type %u\n", addr,

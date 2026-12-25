@@ -16,6 +16,7 @@ int pvrsgx_check_transfer(const struct pvrsgx_cmd_transfer_all *t);
  * or above 256 MiB (the SGX530's VAs are 28-bit, so a bound buffer is below).
  */
 #define PVRSGX_ZLS530_ADDR_LIMIT	BIT_ULL(28)
+/* BIF_ZLS_REQ_BASE holds address bits 27:20 (pvrsgx_cmd_checks.h, above). */
 #define PVRSGX_ZLS530_BASE_MASK		0x0ff00000U
 #define PVRSGX_ZLS530_OFFSET_LIMIT	BIT_ULL(26)
 

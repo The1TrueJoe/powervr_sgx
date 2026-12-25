@@ -4,9 +4,10 @@
 /*
  * The kernel CCB: a ring of 256 commands the host writes and the microkernel
  * reads. The host advances the write offset and rings
- * EUR_CR_EVENT_KICK; the microkernel advances the read offset as it takes each
- * command. Neither raises an interrupt by itself, so a command is complete, as
- * far as the ring is concerned, once the read offset has passed it.
+ * EUR_CR_EVENT_KICK (EVENT_KICK2 on the SGX544); the microkernel advances the
+ * read offset as it takes each command. Neither raises an interrupt by
+ * itself, so a command is complete, as far as the ring is concerned, once the
+ * read offset has passed it.
  */
 
 #include <drm/drm_print.h>
@@ -84,7 +85,7 @@ static int ccb_write(struct pvrsgx_device *sdev, enum pvrsgx_kcmd type, u32 cach
 	cmd = (u32 *)sdev->fw.cpu[PVRSGX_FW_CCB] + wo * PVRSGX_CCB_CMD_WORDS;
 	cmd[0] = type;
 	cmd[1] = cache_control;
-	memcpy(&cmd[2], data, 6 * sizeof(u32));
+	memcpy(&cmd[2], data, (PVRSGX_CCB_CMD_WORDS - 2) * sizeof(u32));
 
 	/* Command, then offset, then doorbell. */
 	wmb();
@@ -94,13 +95,22 @@ static int ccb_write(struct pvrsgx_device *sdev, enum pvrsgx_kcmd type, u32 cach
 	if (seq)
 		*seq = sdev->ccb_issued;
 	spin_unlock_irq(&sdev->ccb_spin);
-	kick = (*(u32 *)sdev->fw.cpu[PVRSGX_FW_KICKER] + 1) & 0xff;
+	kick = (*(u32 *)sdev->fw.cpu[PVRSGX_FW_KICKER] + 1) & PVRSGX_CCB_KICKER_COUNT_MASK;
 	if (!kick && (sdev->family->quirks & PVRSGX_QUIRK_KICKER_SKIP_ZERO))
 		kick = 1;
 	*(u32 *)sdev->fw.cpu[PVRSGX_FW_KICKER] = kick;
 	/* The command and the kicker count reach memory before the kick. */
 	wmb();
-	sgx_wr(sdev, SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);
+	/*
+	 * Core 0's bank on an MP part, where its event program is set up. The
+	 * doorbell sets no EVENT_STATUS bit; the microkernel sees the write
+	 * offset differ from the read offset (docs/UKERNEL.md).
+	 */
+	if (sdev->cr->host_kick2)
+		sgx_wr(sdev, pvrsgx_event_bank(sdev) + sdev->cr->event_kick2,
+		       sdev->cr->event_kick2_now);
+	else
+		sgx_wr(sdev, pvrsgx_event_bank(sdev) + SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);
 	return 0;
 }
 

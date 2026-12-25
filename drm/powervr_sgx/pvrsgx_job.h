@@ -116,6 +116,11 @@ struct pvrsgx_job {
 	u32 progress[PVRSGX_JOB_PROGRESS_WORDS];
 	/** @sent_in_part: Some of its kicks never reached the microkernel. */
 	bool sent_in_part;
+	/**
+	 * @ta_failed: Its TA pass never finished, so nothing of it reached the
+	 * microkernel and the reset that follows fails it (pvrsgx_run_job).
+	 */
+	bool ta_failed;
 	/** @node: In pvrsgx_device.active while on the GPU. */
 	struct list_head node;
 	/**
@@ -151,5 +156,8 @@ int pvrsgx_ioctl_create_context(struct drm_device *drm, void *data, struct drm_f
 int pvrsgx_ioctl_destroy_context(struct drm_device *drm, void *data, struct drm_file *file);
 int pvrsgx_ioctl_get_context_state(struct drm_device *drm, void *data, struct drm_file *file);
 int pvrsgx_ioctl_submit_jobs(struct drm_device *drm, void *data, struct drm_file *file);
+
+/* Whether a job is on the GPU now. */
+bool pvrsgx_job_gpu_busy(struct pvrsgx_device *sdev);
 
 #endif /* PVRSGX_JOB_H */

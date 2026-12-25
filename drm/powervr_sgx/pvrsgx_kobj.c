@@ -24,8 +24,11 @@
  * landing in a page the kernel has handed out again.
  */
 
+#include <drm/drm_print.h>
+
 #include <linux/mm.h>
 #include <linux/seq_buf.h>
+#include <linux/seq_file.h>
 #include <linux/slab.h>
 
 #include "pvrsgx_ccb.h"
@@ -66,8 +69,12 @@ static struct krange krange(const struct pvrsgx_device *sdev, enum pvrsgx_krange
 int pvrsgx_kobj_init(struct pvrsgx_device *sdev)
 {
 	mutex_init(&sdev->kobj_lock);
+	mutex_init(&sdev->reap_lock);
 	INIT_LIST_HEAD(&sdev->graveyard);
 	INIT_LIST_HEAD(&sdev->kobj_unmapped);
+	/* The VMs the kernel objects map into, listed for the unload's report. */
+	spin_lock_init(&sdev->vm_list_lock);
+	INIT_LIST_HEAD(&sdev->vm_list);
 	for (int r = 0; r < PVRSGX_KRANGE_COUNT; r++) {
 		struct krange kr = krange(sdev, r);
 
@@ -90,6 +97,8 @@ struct pvrsgx_kobj *pvrsgx_kobj_create(struct pvrsgx_device *sdev, enum pvrsgx_k
 	o = kzalloc_obj(*o, GFP_KERNEL_ACCOUNT);
 	if (!o)
 		return ERR_PTR(-ENOMEM);
+	/* Empty until released: the unload's report tells a live one by it. */
+	INIT_LIST_HEAD(&o->grave);
 	o->range = range;
 	o->creator = _RET_IP_;
 	o->mm = per_vm ? &vm->params : &sdev->krange[range];
@@ -110,13 +119,14 @@ struct pvrsgx_kobj *pvrsgx_kobj_create(struct pvrsgx_device *sdev, enum pvrsgx_k
 	if (err)
 		goto err_node;
 
-	if (per_vm) {
-		o->vm = pvrsgx_vm_get(vm);
-	} else if (vm) {
+	if (vm && !per_vm) {
 		err = pvrsgx_mmu_map_pages(vm->mmu, o->node.start, o->km.pages, o->km.npages, 0);
 		if (err)
 			goto err_kmem;
+	}
+	if (vm) {
 		o->vm = pvrsgx_vm_get(vm);
+		atomic_inc(&vm->kobjs);
 	}
 	mutex_lock(&sdev->ccb_lock);
 	sdev->fw.cache_control |= PVRSGX_CC_INVAL_BIF_PT | PVRSGX_CC_INVAL_BIF_PD;
@@ -169,6 +179,8 @@ static void kobj_free(struct pvrsgx_device *sdev, struct pvrsgx_kobj *o)
 	mutex_unlock(&sdev->kobj_lock);
 	kfree(o);
 	/* Last: the node may belong to the VM's own allocator. */
+	if (vm)
+		atomic_dec(&vm->kobjs);
 	pvrsgx_vm_put(vm);
 }
 
@@ -217,6 +229,12 @@ void pvrsgx_kobj_reap(struct pvrsgx_device *sdev, u64 renders_done, u64 transfer
 	u64 seq = 0, consumed;
 	LIST_HEAD(dead);
 
+	/*
+	 * Between the two kobj_lock sections @dead is ours alone: a full reap
+	 * running then would miss it, and what it holds would wait for a command
+	 * that never comes, keeping its VM and so the DRM device past unbind.
+	 */
+	mutex_lock(&sdev->reap_lock);
 	mutex_lock(&sdev->kobj_lock);
 	list_for_each_entry_safe(o, tmp, &sdev->graveyard, grave) {
 		/* A restart forgets everything the old run pointed at. */
@@ -256,6 +274,7 @@ void pvrsgx_kobj_reap(struct pvrsgx_device *sdev, u64 renders_done, u64 transfer
 	mutex_unlock(&sdev->kobj_lock);
 	list_for_each_entry_safe(o, tmp, &dead, grave)
 		kobj_free(sdev, o);
+	mutex_unlock(&sdev->reap_lock);
 }
 
 void pvrsgx_kobj_fini(struct pvrsgx_device *sdev)
@@ -276,7 +295,63 @@ void pvrsgx_kobj_fini(struct pvrsgx_device *sdev)
 	}
 	for (int r = 0; r < PVRSGX_KRANGE_COUNT; r++)
 		drm_mm_takedown(&sdev->krange[r]);
+	mutex_destroy(&sdev->reap_lock);
 	mutex_destroy(&sdev->kobj_lock);
+}
+
+/* The unload's report names at most this many kernel objects that hold a VM. */
+#define PVRSGX_KOBJ_REPORT_MAX		32
+
+static const char *kobj_state(struct pvrsgx_device *sdev, struct pvrsgx_kobj *o)
+{
+	struct pvrsgx_kobj *u;
+
+	if (list_empty(&o->grave))
+		return "live";
+	list_for_each_entry(u, &sdev->kobj_unmapped, grave)
+		if (u == o)
+			return "unmapped";
+	return "graveyard";
+}
+
+/*
+ * For the unload's report: every kernel object at a device-wide address that
+ * still holds a VM, and so the DRM device, with the function that made it.
+ * "live" was never released: its owner (a context, dataset or job) leaked.
+ * Never waits for the lock.
+ */
+void pvrsgx_kobj_report(struct pvrsgx_device *sdev)
+{
+	struct pvrsgx_kobj_counts c;
+	u32 n = 0;
+
+	if (pvrsgx_kobj_pending(sdev, &c))
+		drm_warn(&sdev->base, "kobjs: graveyard %u, unmapped %u (restarts %u, renders %llu/%llu, transfers %llu/%llu)\n",
+			 c.graveyard, c.unmapped, READ_ONCE(sdev->restarts),
+			 sdev->renders_done, sdev->renders_submitted,
+			 sdev->transfers_done, sdev->transfers_submitted);
+	if (!mutex_trylock(&sdev->kobj_lock)) {
+		drm_warn(&sdev->base, "kobjs: lock busy, not listed\n");
+		return;
+	}
+	for (int r = 0; r < PVRSGX_KRANGE_COUNT; r++) {
+		struct drm_mm_node *node;
+
+		drm_mm_for_each_node(node, &sdev->krange[r]) {
+			struct pvrsgx_kobj *o = container_of(node, struct pvrsgx_kobj, node);
+
+			if (!o->vm || n++ >= PVRSGX_KOBJ_REPORT_MAX)
+				continue;
+			drm_warn(&sdev->base, "kobj 0x%08llx +0x%llx from %ps holds vm %p: %s (seq %llu flush %llu restarts %u%s)\n",
+				 node->start, node->size, (void *)o->caller, o->vm,
+				 kobj_state(sdev, o), o->grave_seq, o->flush_seq,
+				 o->grave_restarts, o->transfer ? ", transfer" : "");
+		}
+	}
+	mutex_unlock(&sdev->kobj_lock);
+	if (n > PVRSGX_KOBJ_REPORT_MAX)
+		drm_warn(&sdev->base, "kobjs: %u more holding a VM not listed\n",
+			 n - PVRSGX_KOBJ_REPORT_MAX);
 }
 
 /* For status dumps: what waits to be freed. Never sleeps: false if busy. */
@@ -364,9 +439,39 @@ int pvrsgx_kobj_new(struct pvrsgx_device *sdev, struct pvrsgx_kobj **dst,
 
 	if (IS_ERR(o))
 		return PTR_ERR(o);
+	o->caller = _RET_IP_;
 	o->creator = _RET_IP_;
 	*dst = o;
 	return 0;
+}
+
+/*
+ * For debugfs fwmap: every kernel object at a device-wide address (the 3D
+ * parameters range's per-VM objects are in their VMs), with the function that
+ * made it.
+ */
+void pvrsgx_kobj_show(struct pvrsgx_device *sdev, struct seq_file *m)
+{
+	static const char *const names[PVRSGX_KRANGE_COUNT] = {
+		[PVRSGX_KRANGE_KDATA] = "kernel data", [PVRSGX_KRANGE_KCODE] = "kernel code",
+		[PVRSGX_KRANGE_SYNC] = "sync", [PVRSGX_KRANGE_3DPARAMS] = "3D parameters",
+		[PVRSGX_KRANGE_TADATA] = "TA data",
+	};
+
+	mutex_lock(&sdev->kobj_lock);
+	for (int r = 0; r < PVRSGX_KRANGE_COUNT; r++) {
+		struct drm_mm_node *n;
+
+		drm_mm_for_each_node(n, &sdev->krange[r]) {
+			struct pvrsgx_kobj *o = container_of(n, struct pvrsgx_kobj, node);
+
+			seq_printf(m, "  0x%08llx-0x%08llx %-13s %ps%s\n", n->start, n->start +
+				   n->size - 1,
+				   names[r], (void *)o->caller,
+				   o->grave_seq || o->flush_seq ? " (released)" : "");
+		}
+	}
+	mutex_unlock(&sdev->kobj_lock);
 }
 
 void pvrsgx_kobj_dump(struct seq_buf *sb, const char *name, struct pvrsgx_kobj *o, u32 off,

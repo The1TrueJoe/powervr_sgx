@@ -1,0 +1,84 @@
+# Board gates and lab runs a pull request needs (tools/ci/gates.py, the
+# required-gates workflow). The board lab (sgx-lab) reads the pull requests'
+# labels, runs a job per labeled head and posts the result as a commit status:
+# "gate: <core>" -> lab/<core>-gate, "bench: <core>" -> lab/<core>-perf,
+# "smoke: <core>" -> lab/<core>-smoke. "required-gates" passes once every
+# gate the change needs, and every run its labels ask for, has passed.
+#
+# A core needs its gate when the change can alter what that core runs:
+#   - kernel paths below that the core runs (a file named for another core
+#     doesn't count, a shared file counts for every core),
+#   - its microkernel golden (ukernel/golden/<core>.sha256) changes,
+#   - driver-diff or shader-diff found its output changed (the driver-change
+#     or shader-change label), or the diff it follows did ("follows").
+# required-gates adds the "gate: <core>" label, which is the lab's request.
+# A maintainer can add one by hand, or waive every gate with "gate: waived".
+# The lab runs a fork's pull request only after a maintainer adds "lab: approve".
+#
+# enabled = false: the lab doesn't serve the gate yet. The label still goes on,
+# as advice, and required-gates doesn't wait for it.
+
+waive_label = "gate: waived"
+
+# Paths whose change can alter what a core's kernel side does.
+kernel_paths = [
+  "drm/powervr_sgx/**",
+  "drm/shmem/**",
+  "drm/gma500/**",
+  "drm/sysfb/**",
+  "drm/ci/*.fragment",
+  "drm/tools/mkukfw.py",
+  "docs/uapi/*.h",
+]
+kernel_paths_not = [
+  "drm/powervr_sgx/tests/**",
+  "**/*.md",
+]
+
+[gate.sgx545]
+status = "lab/sgx545-gate"
+label = "gate: sgx545"
+enabled = false
+
+[gate.sgx530]
+status = "lab/sgx530-gate"
+label = "gate: sgx530"
+enabled = false
+
+[gate.sgx535]
+status = "lab/sgx535-gate"
+label = "gate: sgx535"
+enabled = false
+# no drm-shim run of its own: the SGX545's diff stands in
+follows = "sgx545"
+
+# Lab runs a pull request asks for with a label: required once the label is on.
+[run.bench-sgx545]
+status = "lab/sgx545-perf"
+label = "bench: sgx545"
+enabled = false
+
+[run.bench-sgx530]
+status = "lab/sgx530-perf"
+label = "bench: sgx530"
+enabled = false
+
+[run.bench-sgx535]
+status = "lab/sgx535-perf"
+label = "bench: sgx535"
+enabled = false
+
+[run.smoke-sgx545]
+status = "lab/sgx545-smoke"
+label = "smoke: sgx545"
+enabled = false
+
+[run.smoke-sgx530]
+status = "lab/sgx530-smoke"
+label = "smoke: sgx530"
+enabled = false
+
+[run.smoke-sgx535]
+status = "lab/sgx535-smoke"
+label = "smoke: sgx535"
+enabled = false
