@@ -1496,6 +1496,13 @@ sgx_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
          ctx->stats.rb_bytes +=
             (uint64_t)util_format_get_stride(prsc->format, box->width) *
             box->height * box->depth;
+         /* all of the level: the CPU copy has it now, so the write map of
+          * the mipmap level made from it doesn't read it again (#699) */
+         if (whole_level(res, level, box) && !box->z &&
+             box->depth == (int)util_num_layers(prsc, level)) {
+            res->rendered &= ~(1u << level);
+            res->stale &= ~(1u << level);
+         }
       }
       if (ctx->stats.on)
          ctx->stats.rb_ns += os_time_get_nano() - t;
