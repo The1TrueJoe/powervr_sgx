@@ -59,6 +59,7 @@
  *   -F val     tile (0,0) of the clear's destination starts as val, not 0
  *   -b n       (bring-up) tiles 2^n pixels wide (an SGX535's width is unconfirmed)
  *   -3         (bring-up) the SGX530's words on any core (8-word PDS, 16-wide tiles, its 3D set)
+ *   -l i=v     (bring-up) pixel-event program word i (its data rows first) set to v
  *   -d i=v     (bring-up) the SGX530's DMA'd PBE word i (4: the pitch), 5: the sideband
  *   -f         (bring-up) DOUTU code offsets in bytes (the driver's cap says otherwise)
  *   -N off     (bring-up) a page of `nop [end]` at this offset in the pixel shader heap
@@ -351,6 +352,9 @@ static uint32_t clear_bo_off;
 static int temps_set;
 /* -i n (bring-up): the pixel-event program's task words get b24-31 = n, the clear's untouched */
 static int ev_temps_set;
+/* -l i=v (bring-up): pixel-event program word i (data rows first) set to v */
+static int ev_poke_n;
+static uint32_t ev_poke[16][2];
 static uint32_t ev_temps;
 static uint32_t temps_field;
 static int pbe_set[5];
@@ -388,6 +392,8 @@ static void eot_place(void)
 		sgxtex_xctx_pixel_event_dma(ev, X.eot_use, emit, pbe_va);
 	else
 		sgxtex_xctx_pixel_event(ev, X.eot_use, emit);
+	for (int i = 0; i < ev_poke_n; i++)
+		ev[ev_poke[i][0]] = ev_poke[i][1];
 	if (event_simple) {
 		/* DOUTU ds0[0..1] (ds1[0] word 2), HALT, after the 4 data rows the command names */
 		memset(ev, 0, sizeof(ev));
@@ -888,7 +894,7 @@ int main(int argc, char **argv)
 	uint32_t pad = 0;
 
 	static const char *opts =
-		"vn:T23fN:m:d:cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:Gb:Dg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:";
+		"vn:T23fN:m:d:l:cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:Gb:Dg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:";
 
 	while ((opt = getopt(argc, argv, opts)) != -1) {
 		switch (opt) {
@@ -1029,6 +1035,15 @@ int main(int argc, char **argv)
 			for (char *t = strtok(optarg, ","); t && eot_n < 32; t = strtok(NULL, ","))
 				eot_words[eot_n++] = (uint32_t)strtoul(t, NULL, 16);
 			break;
+		case 'l': {
+			unsigned int i = (unsigned int)strtoul(optarg, &optarg, 0);
+
+			if (i < SGXTEX_EVENT_WORDS && *optarg == '=' && ev_poke_n < 16) {
+				ev_poke[ev_poke_n][0] = i;
+				ev_poke[ev_poke_n++][1] = (uint32_t)strtoul(optarg + 1, NULL, 0);
+			}
+			break;
+		}
 		case 'd': {
 			unsigned int i = (unsigned int)strtoul(optarg, &optarg, 0);
 
