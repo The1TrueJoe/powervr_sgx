@@ -7610,6 +7610,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       ralloc_free(nir);
       return false;
    }
+   so->px_cost = out.px_cost;
 
    {
       /* An instruction names an SA register in 7 bits: a program's constants
