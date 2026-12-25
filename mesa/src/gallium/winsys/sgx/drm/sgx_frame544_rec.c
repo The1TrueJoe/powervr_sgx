@@ -1835,8 +1835,14 @@ s544_fetch_streams(struct sgxws_ctx *c, const struct sgxws_draw *d, struct s544_
                    d->n_fetch, i, f->dwords);
          return -E2BIG;
       }
+      /* an index op: the AND (the shift has no form on this core yet) */
+      if (f->idx_op != SGXWS_IDX && (f->idx_op != SGXWS_IDX_AND || !f->idx_arg)) {
+         mesa_loge("sgx: SGX544: a fetch with index op %u: not drawn", f->idx_op);
+         return -EINVAL;
+      }
       r->streams[n++] = (struct sgx544_vertex_stream){
          .va = f->va, .stride = f->stride, .dwords = f->dwords, .reg = f->reg,
+         .index_mask = f->idx_op == SGXWS_IDX_AND ? f->idx_arg : 0,
       };
       if (pad)
          r->streams[n++] = (struct sgx544_vertex_stream){

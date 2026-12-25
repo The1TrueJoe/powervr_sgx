@@ -1161,10 +1161,27 @@ unsigned
 sgx544_vertex_pds(const struct sgx544_vertex_stream *s, unsigned n, uint32_t task_w0,
                   uint32_t out[SGX544_VERTEX_PDS_WORDS_MAX], unsigned *rows)
 {
-   unsigned data, c;
+   unsigned data, c, n_masks = 0;
+   uint32_t masks[SGX544_VERTEX_PDS_MASKS_MAX];
+   unsigned mask_word[SGX544_TA_STREAMS_MAX];
 
    if (!n || n > SGX544_TA_STREAMS_MAX)
       return 0;
+   /* each distinct mask a DS1 word after the strides' (within the n + 1 rows) */
+   for (unsigned k = 0; k < n; k++) {
+      unsigned j = 0;
+
+      if (!s[k].index_mask)
+         continue;
+      while (j < n_masks && masks[j] != s[k].index_mask)
+         j++;
+      if (j == n_masks) {
+         if (n_masks == SGX544_VERTEX_PDS_MASKS_MAX)
+            return 0;
+         masks[n_masks++] = s[k].index_mask;
+      }
+      mask_word[k] = n + j;
+   }
    /* DS0 rows 0 to n (the streams, then the DOUTU); DS1 words 0 to n - 1 */
    *rows = n + 1;
    data = *rows * SGX544_PDS_ROW_WORDS;
@@ -1178,14 +1195,24 @@ sgx544_vertex_pds(const struct sgx544_vertex_stream *s, unsigned n, uint32_t tas
          FIELD_PREP(SGX544_PDS_DOUTD_CTL_REG_MASK, s[k].reg);
       out[ds1_word(k)] = s[k].stride;
    }
+   for (unsigned j = 0; j < n_masks; j++)
+      out[ds1_word(n + j)] = masks[j];
    out[SGX544_PDS_ROW_WORDS * n] = task_w0;
    c = data;
    for (unsigned k = 0; k < n; k++) {
       unsigned tmp = SGX544_PDS_VTX_DS1_TMP_FIRST +
                      SGX544_PDS_VTX_DS1_TMP_STRIDE * (k % SGX544_PDS_VTX_DS1_TMPS);
 
+      unsigned index = SGX544_PDS_ALU_SRC1_VAL_IN0_LO;
+
+      /* a masked stream's index: in0 & its mask */
+      if (s[k].index_mask) {
+         out[c++] = pds_alu(SGX544_PDS_OP_VAL_LOGIC, true, SGX544_PDS_ALU_SRC1_VAL_IN0_LO,
+                            mask_word[k], SGX544_PDS_VTX_INDEX_TMP_DST);
+         index = SGX544_PDS_VTX_INDEX_TMP_S1;
+      }
       /* the index times the stride, into DS1 */
-      out[c++] = pds_alu(SGX544_PDS_OP_VAL_MUL16, false, SGX544_PDS_ALU_SRC1_VAL_IN0_LO, k,
+      out[c++] = pds_alu(SGX544_PDS_OP_VAL_MUL16, false, index, k,
                          SGX544_PDS_ALU_DST_VAL_DS1 + tmp);
       /* DOUTD .x2: the stream's row, plus that product */
       out[c++] = (ta_movs(k, tmp / SGX544_PDS_SRC_ROW_DWORDS, SGX544_PDS_MOVS_DEST_VAL_DOUTD) &

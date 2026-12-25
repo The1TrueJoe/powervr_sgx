@@ -515,6 +515,21 @@ test_iterated(void)
             vp[4 * 9 + 2 * 7] & 0x1ff, vp[4 * 9 + 2 * 3] & 0x1ff);
       check("vertex PDS, 9 streams refused",
             sgx544_vertex_pds(vs, SGX544_TA_STREAMS_MAX + 1, 0x07001234, vp, &rows), 0);
+      /* masked indices: streams 1 and 2 AND in0 with masks in DS1 words 3 and 4, into ds0[0x30],
+       * which their MUL16 reads; a third mask is refused */
+      vs[1].index_mask = 0x0007;
+      vs[2].index_mask = 0xfff8;
+      vn = sgx544_vertex_pds(vs, 3, 0x07001234, vp, &rows);
+      check("vertex PDS, masks: rows", rows, 4);
+      check("vertex PDS, masks: words", vn, 4 * 4 + 2 + 3 + 3 + 2);
+      check("vertex PDS, mask 0 in DS1 word 3", vp[4 * 1 + 3], 0x0007);
+      check("vertex PDS, mask 1 in DS1 word 4", vp[4 * 2 + 2], 0xfff8);
+      check("vertex PDS, stream 1's AND", vp[4 * 4 + 2], 0xcf800630);
+      check("vertex PDS, stream 1's MUL16 of ds0[0x30]", vp[4 * 4 + 3] & 0xffff0000, 0x67600000);
+      check("vertex PDS, stream 2's AND", vp[4 * 4 + 5], 0xcf800830);
+      vs[3].index_mask = 0x00ff;
+      check("vertex PDS, three masks refused",
+            sgx544_vertex_pds(vs, 4, 0x07001234, vp, &rows), 0);
    }
    check("primary, 0 components refused",
          sgx544_primary_iterated(0x07001234, (const struct sgx544_iter[]){{0, 0}}, 1, w), 0);
