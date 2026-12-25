@@ -433,7 +433,9 @@ What it needs:
   pre-pass job (`sgxws_pre_draw`) and the draw (`sgx_draw.c` `gs_draw`: the
   corners' inputs gathered into records on the CPU, the copy draw a DMA from
   the slots) are in, behind `SGX_DEBUG=gs` until GL 3.2 is advertised (run
-  with `MESA_GL_VERSION_OVERRIDE=3.2`). Not yet: textures and uniform blocks
+  with `MESA_GL_VERSION_OVERRIDE=3.2`). One instance decides each branch for
+  its group of four, so the pass's stores are branch-free (a store that
+  doesn't land goes to a spare primitive after the slots). Not yet: textures and uniform blocks
   in the vertex or geometry shader of a pass, instancing, transform feedback
   of a geometry shader's outputs, `PRIMITIVES_GENERATED` with one.
 
