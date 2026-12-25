@@ -154,6 +154,9 @@ static_assert(SGX_K_POLYOFF < SGX_K_RT_SIZE && SGX_K_RT_SIZE + 2 <= SGX_K_SIZE,
 /* a geometry pass's words (sgx_nir_gs_pass): its corner records' address,
  * its slots' address, its first primitive (ctx->gs_words) */
 #define SGX_K_GS           2772
+/* a layered framebuffer's layer the geometry copy draw keeps, a raw integer
+ * (sgx_gs_copy_opts.layer_k: the w of SGX_K_GS's vec4) */
+#define SGX_K_LAYER (SGX_K_GS + 3)
 
 /* the sample coverage emulation's floats (sgx_program.c lower_coverage): the
  * draw's sample mask, a float a bit of the emulated 2x2 lattice
@@ -193,7 +196,7 @@ static_assert(SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS <= SGX_K_BORDER &&
                  SGX_K_BORDER + 4 * SGX_K_BORDER_UNITS <= SGX_K_BORDER_W &&
                  SGX_K_BORDER_W + 4 * SGX_K_BORDER_UNITS <= SGX_K_LINE &&
                  SGX_K_LINE + 4 <= SGX_K_GS &&
-                 SGX_K_GS + 3 <= SGX_MAX_CONST_K && SGX_K_GS % 4 == 0,
+                 SGX_K_LAYER + 1 <= SGX_MAX_CONST_K && SGX_K_GS % 4 == 0,
               "the border colors and weights after the NPOT levels, then the "
               "line clamp, then the geometry pass's words, under the limit");
 
@@ -225,6 +228,8 @@ struct sgx_pipe_shader {
    /* vertex, a geometry pass's (sgx_gs_for): the geometry shader's uniforms
     * start at this word (0: none) */
    uint16_t gs_ubase;
+   /* and its uniform blocks from this one (gs_draw: the geometry stage's) */
+   uint8_t gs_ubo_base;
    bool gs_pass;
    /* vertex: a geometry pass's copy program (its inputs are the slots) */
    bool gs_copy;
@@ -636,6 +641,11 @@ struct sgx_context {
     * depth and stencil (a later one tests depth EQUAL, writes neither) */
    unsigned rt_plane, recording_plane;
    bool rt_later_pass;
+   /* a layered framebuffer (gl_Layer from a geometry shader, a layered
+    * clear), a pass a layer: the layer past the surfaces' first, and whether
+    * the pass is one of those */
+   unsigned rt_layer;
+   bool rt_layered;
    /* a huge draw's piece, a render each (band_count) */
    bool band_on;
    struct sgxws_rect band;
@@ -867,6 +877,9 @@ struct sgx_context {
 struct sgx_so_target {
    struct pipe_stream_output_target base;
    unsigned written;
+   /* bytes a vertex of the last capture took: glDrawTransformFeedback
+    * draws written / stride vertices */
+   unsigned stride;
    /* the device memory the vertex program stores into (buffer_size bytes
     * from buffer_offset), copied into the buffer after the draw */
    struct sgxws_bo bo;
@@ -952,6 +965,8 @@ void sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
                      unsigned num_draws);
 void sgx_draw530_shader_deleted(struct sgx_context *ctx, struct sgx_pipe_shader *so);
 void sgx_draw530_fini(struct sgx_context *ctx);
+/* the SGX530's vertex texture fetch, on the CPU: with LLVM's draw module */
+bool sgx_draw530_vtf(void);
 void sgx_program_init(struct sgx_context *ctx);
 
 void sgx_stats_report(struct sgx_context *ctx);

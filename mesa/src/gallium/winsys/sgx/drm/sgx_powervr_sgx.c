@@ -561,7 +561,6 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
    bool code = heap == SGX_HEAP_PIXSHADER || heap == SGX_HEAP_VTXSHADER;
    int e;
 
-   (void)attribs;
    /* textures go to the general heap when there is no texture heap (TEX.md:
     * convention only) */
    if (heap == SGX_HEAP_TEXTURE && !dd->has_heap[heap])
@@ -643,7 +642,7 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
    simple_mtx_unlock(&dd->lock);
    if (!va) {
       /* (a full texture heap is the caller's to fall back from) */
-      if (heap != SGX_HEAP_TEXTURE)
+      if (heap != SGX_HEAP_TEXTURE && !(attribs & SGXWS_ALLOC_RECOVERS))
          mesa_loge("sgx: heap %u has no room for %#llx bytes", heap,
                    (unsigned long long)bytes);
       e = -ENOMEM;

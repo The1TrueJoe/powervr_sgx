@@ -9069,6 +9069,7 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    (*slot)->dclamp = dclamp;
    (*slot)->gs_pass = vs->gs_pass;
    (*slot)->gs_ubase = vs->gs_ubase;
+   (*slot)->gs_ubo_base = vs->gs_ubo_base;
    (*slot)->gs_copy = vs->gs_copy;
    tex_key_set(*slot, &k);
    if (!compile_shader(ctx, *slot, vs->nir, fs ? fs->vary : NULL, k.srgb,
@@ -9531,6 +9532,8 @@ sgx_delete_gs_state(struct pipe_context *pctx, void *hwcso)
    for (unsigned i = 0; i < so->n_gs_variants; i++) {
       sgx_delete_shader_state(pctx, so->gs_variants[i].pass);
       sgx_delete_shader_state(pctx, so->gs_variants[i].copy);
+      if (so->gs_variants[i].copy_layered)
+         sgx_delete_shader_state(pctx, so->gs_variants[i].copy_layered);
    }
    FREE(so->gs_variants);
    ralloc_free(so->nir);
@@ -9625,9 +9628,16 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
       return NULL;
    }
    v.tex_base = tex_base;
+   /* and its uniform blocks after the vertex shader's */
+   const unsigned ubo_base = vs->nir->info.num_ubos;
+   if (ubo_base + gs->nir->info.num_ubos > SGX_MAX_UBOS) {
+      *why = "the two shaders' uniform blocks";
+      return NULL;
+   }
    struct sgx_gs_pass_key key = {.k = SGX_K_GS / 4,
                                  .uniform_base = base,
                                  .tex_base = tex_base,
+                                 .ubo_base = ubo_base,
                                  .record_vec4s = v.record_vec4s,
                                  .vertex_id = v.vertex_id,
                                  .flatshade_first = flatshade_first};
@@ -9635,19 +9645,29 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
 
    if (!pass)
       return NULL;
-   nir_shader *copy = sgx_nir_gs_copy(gs->nir, &v.info);
+   const struct sgx_gs_copy_opts all = {.layer_k = -1},
+                                 layered = {.layer_k = SGX_K_GS / 4};
+   nir_shader *copy = sgx_nir_gs_copy(gs->nir, &v.info, &all);
    v.pass = gs_program(&ctx->base, pass);
    v.copy = gs_program(&ctx->base, copy);
+   /* (a layered draw without its own copy draws every layer's primitives
+    * into each layer) */
+   if (v.pass && v.copy && (gs->nir->info.outputs_written & VARYING_BIT_LAYER))
+      v.copy_layered =
+         gs_program(&ctx->base, sgx_nir_gs_copy(gs->nir, &v.info, &layered));
    if (!v.pass || !v.copy) {
       if (v.pass)
          sgx_delete_shader_state(&ctx->base, v.pass);
       if (v.copy)
          sgx_delete_shader_state(&ctx->base, v.copy);
+      if (v.copy_layered)
+         sgx_delete_shader_state(&ctx->base, v.copy_layered);
       *why = "a geometry pass that didn't compile";
       return NULL;
    }
    v.pass->gs_pass = true;
    v.pass->gs_ubase = base * 4;
+   v.pass->gs_ubo_base = ubo_base;
    v.copy->gs_copy = true;
 
    struct sgx_gs_variant *a =
@@ -9656,6 +9676,8 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    if (!a) {
       sgx_delete_shader_state(&ctx->base, v.pass);
       sgx_delete_shader_state(&ctx->base, v.copy);
+      if (v.copy_layered)
+         sgx_delete_shader_state(&ctx->base, v.copy_layered);
       *why = "memory";
       return NULL;
    }

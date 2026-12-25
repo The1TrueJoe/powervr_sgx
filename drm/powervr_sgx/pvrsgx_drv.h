@@ -41,6 +41,7 @@ struct drm_powervr_sgx_obj_array;
 struct pvrsgx_device;
 
 struct pvrsgx_device *pvrsgx_alloc(struct device *dev);
+struct pvrsgx_device *pvrsgx_alloc_hw_only(struct device *dev);
 int pvrsgx_probe_common(struct pvrsgx_device *sdev);
 void pvrsgx_remove_common(struct pvrsgx_device *sdev);
 void pvrsgx_shutdown_common(struct pvrsgx_device *sdev);

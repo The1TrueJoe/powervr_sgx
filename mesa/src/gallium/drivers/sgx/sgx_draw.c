@@ -17,6 +17,7 @@
 #include "util/hash_table.h"
 #include "util/list.h"
 #include "util/os_time.h"
+#include "util/u_framebuffer.h"
 #include "util/u_inlines.h"
 #include "util/u_math.h"
 #include "util/u_memory.h"
@@ -552,7 +553,10 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
    if (cbuf->texture) {
       res = sgx_resource(cbuf->texture);
       level = cbuf->level;
-      layer = cbuf->first_layer;
+      layer = cbuf->first_layer + ctx->rt_layer;
+      /* (a layered clear past this attachment's layers) */
+      if (layer > cbuf->last_layer)
+         return false;
    } else if (ctx->framebuffer.zsbuf.texture && ctx->dummy_cb) {
       /* depth only: the context's own color buffer (set_framebuffer_state) */
       res = sgx_resource(ctx->dummy_cb);
@@ -815,8 +819,59 @@ static void clear_target(struct pipe_context *pctx, unsigned buffers,
                          const union pipe_color_union *color, double depth,
                          unsigned stencil);
 
-/* MRT: a clear a color buffer (PIPE_CLEAR_COLOR0 << t), depth and stencil
- * with the first */
+/* the layers a layered framebuffer's draws and clears go to a pass each
+ * (gl_Layer, GL 3.2): 1 when it isn't layered.  A clear clears every
+ * attachment's layers (the most); draws stop at the fewest (GL 3.2 9.8) */
+static unsigned
+fb_layers(const struct sgx_context *ctx, bool fewest)
+{
+   const struct pipe_framebuffer_state *fb = &ctx->framebuffer;
+   unsigned n = util_framebuffer_get_num_layers(fb);
+
+   if (fewest) {
+      for (unsigned i = 0; i < fb->nr_cbufs; i++)
+         if (fb->cbufs[i].texture)
+            n = MIN2(n, fb->cbufs[i].last_layer - fb->cbufs[i].first_layer + 1);
+      if (fb->zsbuf.texture)
+         n = MIN2(n, fb->zsbuf.last_layer - fb->zsbuf.first_layer + 1);
+   }
+   return MAX2(n, 1);
+}
+
+/* a layered pass's layer l: the depth/stencil buffer's and a volume's own
+ * copies (sgx_resource_zls_attach, sgx_resource_vol_prepare) take it, as
+ * set_framebuffer_state does a layer; outside the screen lock */
+static void
+layer_attach(struct sgx_context *ctx, unsigned l)
+{
+   const struct pipe_surface *z = &ctx->framebuffer.zsbuf;
+
+   ctx->rt_layer = l;
+   if (z->texture && z->last_layer > z->first_layer)
+      sgx_resource_zls_attach(ctx, sgx_resource(z->texture), z->level,
+                              MIN2(z->first_layer + l, z->last_layer));
+   for (unsigned i = 0; i < ctx->framebuffer.nr_cbufs; i++) {
+      const struct pipe_surface *c = &ctx->framebuffer.cbufs[i];
+
+      if (c->texture && c->texture == ctx->vol_target &&
+          c->first_layer + l != ctx->vol_layer &&
+          c->first_layer + l <= c->last_layer) {
+         sgx_resource_vol_store(ctx);
+         pipe_resource_reference(&ctx->vol_target, NULL);
+         sgx_resource_vol_prepare(ctx, c->texture, c->level,
+                                  c->first_layer + l);
+         break;
+      }
+   }
+}
+
+static void clear_layer(struct pipe_context *pctx, unsigned buffers,
+                        uint32_t color_clear_mask, uint8_t stencil_clear_mask,
+                        const struct pipe_scissor_state *scissor_state,
+                        const union pipe_color_union *color, double depth,
+                        unsigned stencil);
+
+/* a layered framebuffer: every layer cleared, a pass each */
 static void
 sgx_clear(struct pipe_context *pctx, unsigned buffers,
           uint32_t color_clear_mask, uint8_t stencil_clear_mask,
@@ -824,12 +879,38 @@ sgx_clear(struct pipe_context *pctx, unsigned buffers,
           const union pipe_color_union *color, double depth, unsigned stencil)
 {
    struct sgx_context *ctx = sgx_context(pctx);
+   unsigned layers = fb_layers(ctx, false);
+
+   if (!sgx_render_condition_passes(ctx))
+      return;
+   if (layers == 1) {
+      clear_layer(pctx, buffers, color_clear_mask, stencil_clear_mask,
+                  scissor_state, color, depth, stencil);
+      return;
+   }
+   ctx->rt_layered = true;
+   for (unsigned l = 0; l < layers; l++) {
+      layer_attach(ctx, l);
+      clear_layer(pctx, buffers, color_clear_mask, stencil_clear_mask,
+                  scissor_state, color, depth, stencil);
+   }
+   layer_attach(ctx, 0);
+   ctx->rt_layered = false;
+}
+
+/* MRT: a clear a color buffer (PIPE_CLEAR_COLOR0 << t), depth and stencil
+ * with the first */
+static void
+clear_layer(struct pipe_context *pctx, unsigned buffers,
+            uint32_t color_clear_mask, uint8_t stencil_clear_mask,
+            const struct pipe_scissor_state *scissor_state,
+            const union pipe_color_union *color, double depth, unsigned stencil)
+{
+   struct sgx_context *ctx = sgx_context(pctx);
    unsigned targets = MAX2(ctx->framebuffer.nr_cbufs, 1);
    unsigned zs = buffers & PIPE_CLEAR_DEPTHSTENCIL;
    bool done = false;
 
-   if (!sgx_render_condition_passes(ctx))
-      return;
    for (unsigned t = 0; t < targets; t++) {
       bool want_color = buffers & (PIPE_CLEAR_COLOR0 << t);
 
@@ -1933,7 +2014,7 @@ dep_states(struct sgx_context *ctx, const struct sgx_pipe_shader *so,
          rt_view.target = PIPE_TEXTURE_2D;
          rt_view.u.tex.first_level = rt_view.u.tex.last_level = cb->level;
          rt_view.u.tex.first_layer = rt_view.u.tex.last_layer =
-            cb->first_layer;
+            cb->first_layer + ctx->rt_layer;
          rt_view.swizzle_r = PIPE_SWIZZLE_X;
          rt_view.swizzle_g = PIPE_SWIZZLE_Y;
          rt_view.swizzle_b = PIPE_SWIZZLE_Z;
@@ -2147,15 +2228,20 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
            raw = false;
         }
 
-      /* uniform block n's address: the winsys's copy of it, written in
-       * where the constant lives (sgxws_ubo); 0 until then */
-      if (k->k >= SGX_K_UBO && k->k < SGX_K_UBO + SGX_MAX_UBOS) {
-         record_ubo(ctx, stage, k->k - SGX_K_UBO,
-                    k->slot != 0xffff ? (int)(base + k->slot) : -1,
-                    mem ? k->mem : 0);
-         word = 0;
-         raw = true;
-      }
+        /* uniform block n's address: the winsys's copy of it, written in
+         * where the constant lives (sgxws_ubo); 0 until then */
+        if (k->k >= SGX_K_UBO && k->k < SGX_K_UBO + SGX_MAX_UBOS) {
+           /* (a geometry pass's: the geometry shader's from gs_ubo_base) */
+           unsigned n = k->k - SGX_K_UBO;
+           bool g = so->gs_pass && n >= so->gs_ubo_base;
+
+           record_ubo(ctx, g ? MESA_SHADER_GEOMETRY : stage,
+                      g ? n - so->gs_ubo_base : n,
+                      k->slot != 0xffff ? (int)(base + k->slot) : -1,
+                      mem ? k->mem : 0);
+           word = 0;
+           raw = true;
+        }
 
       if (k->k >= SGX_K_TEXSTATE &&
           k->k < SGX_K_TEXSTATE + SGX_K_TEXSTATE_N * SGX_K_SIZE_UNITS) {
@@ -2346,6 +2432,10 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          int bytes = so->vary ? (int)so->vary->mem_dwords * 4 : 0;
 
          word = (uint32_t)((k->k == SGX_K_SPILL + 1 ? a : b) * bytes);
+         raw = true;
+      } else if (stage == MESA_SHADER_VERTEX && ctx->gs_copy &&
+                 k->k == SGX_K_LAYER) {
+         word = ctx->rt_layer;
          raw = true;
       } else if (so->gs_pass && k->k >= SGX_K_GS && k->k < SGX_K_GS + 3) {
          word = ctx->gs_words[k->k - SGX_K_GS];
@@ -4619,7 +4709,8 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
                                                  .count = np * v->info.slots};
          struct sgx_pipe_shader *vs = ctx->vs;
 
-         ctx->vs = v->copy;
+         ctx->vs =
+            ctx->rt_layered && v->copy_layered ? v->copy_layered : v->copy;
          ctx->gs_copy = v;
          ctx->gs_slots_va = sva;
          sgx_draw_vbo_impl(&ctx->base, &ci, drawid_offset + n, NULL, &cd, 1);
@@ -5355,6 +5446,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
             if (!xfb_captured || xfb_to[b] == xfb_from[b])
                xfb_from[b] = so->written;
             so->written += got * cvs->xfb_stride[b] * 4;
+            so->stride = cvs->xfb_stride[b] * 4;
             xfb_to[b] = so->written;
          }
          if (!repeat) {
@@ -5610,6 +5702,19 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
            ctx->framebuffer.width, ctx->framebuffer.height);
    if (!info->instance_count || !sgx_render_condition_passes(ctx))
       return;
+   /* glDrawTransformFeedback: the vertices the target's last capture
+    * stored, known on the CPU (sgx_so_target.written) */
+   if (indirect && indirect->count_from_stream_output) {
+      struct sgx_so_target *so =
+         sgx_so_target(indirect->count_from_stream_output);
+      struct pipe_draw_start_count_bias d = {
+         .count = so->stride ? so->written / so->stride : 0,
+      };
+
+      if (d.count)
+         sgx_draw_vbo(pctx, info, drawid_offset, NULL, &d, 1);
+      return;
+   }
    if (sgx_screen(pctx->screen)->core->host_tiled) {
       sgx_draw530_vbo(ctx, info, drawid_offset, indirect, draws, num_draws);
       return;
@@ -5683,36 +5788,55 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
    unsigned targets = MAX2(ctx->framebuffer.nr_cbufs, 1);
    bool drawn = false;
    bool batch = batches_instances(ctx, info, indirect, draws, num_draws);
+   /* a geometry shader's gl_Layer into a layered framebuffer: the draw a
+    * layer at a time, each layer's primitives (the layered copy draw) */
+   unsigned layers =
+      ctx->gs && ctx->gs->nir &&
+            (ctx->gs->nir->info.outputs_written & VARYING_BIT_LAYER)
+         ? fb_layers(ctx, true)
+         : 1;
 
-   for (unsigned t = 0; t < targets; t++) {
-      ctx->rt_index = t;
-      if (targets > 1 && (!sgx_cbuf(ctx)->texture || !fs_writes_target(ctx, t)) &&
-          (drawn || t + 1 < targets))
-         continue;
-      unsigned planes = planar_planes(ctx), cm = planes ? color_mask(ctx) : 1;
-
-      for (unsigned c = 0; c < MAX2(planes, 1); c++) {
-         if (planes && !(cm & plane_channels(ctx, c)) &&
-             (drawn || c + 1 < planes))
+   ctx->rt_layered = layers > 1;
+   for (unsigned l = 0; l < layers; l++) {
+      if (ctx->rt_layered) {
+         layer_attach(ctx, l);
+         drawn = false;
+      }
+      for (unsigned t = 0; t < targets; t++) {
+         ctx->rt_index = t;
+         if (targets > 1 &&
+             (!sgx_cbuf(ctx)->texture || !fs_writes_target(ctx, t)) &&
+             (drawn || t + 1 < targets))
             continue;
-         ctx->rt_plane = c;
-         ctx->rt_later_pass = drawn;
-         if (batch) {
-            ctx->instance = 0;
-            ctx->batch_instances = info->instance_count;
-            sgx_draw_vbo_impl(pctx, info, drawid_offset, indirect, draws,
-                              num_draws);
-            ctx->batch_instances = 0;
-         } else {
-            for (unsigned i = 0; i < info->instance_count; i++) {
-               ctx->instance = i;
+         unsigned planes = planar_planes(ctx),
+                  cm = planes ? color_mask(ctx) : 1;
+
+         for (unsigned c = 0; c < MAX2(planes, 1); c++) {
+            if (planes && !(cm & plane_channels(ctx, c)) &&
+                (drawn || c + 1 < planes))
+               continue;
+            ctx->rt_plane = c;
+            ctx->rt_later_pass = drawn;
+            if (batch) {
+               ctx->instance = 0;
+               ctx->batch_instances = info->instance_count;
                sgx_draw_vbo_impl(pctx, info, drawid_offset, indirect, draws,
                                  num_draws);
+               ctx->batch_instances = 0;
+            } else {
+               for (unsigned i = 0; i < info->instance_count; i++) {
+                  ctx->instance = i;
+                  sgx_draw_vbo_impl(pctx, info, drawid_offset, indirect, draws,
+                                    num_draws);
+               }
             }
+            drawn = true;
          }
-         drawn = true;
       }
    }
+   if (ctx->rt_layered)
+      layer_attach(ctx, 0);
+   ctx->rt_layered = false;
    ctx->rt_index = 0;
    ctx->rt_plane = 0;
    ctx->rt_later_pass = false;
