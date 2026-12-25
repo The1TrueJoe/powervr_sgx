@@ -58,6 +58,7 @@
  *              iterator word; or: ORed into its DOUTU word 0; first: the DOUTI before the DOUTU
  *   -F val     tile (0,0) of the clear's destination starts as val, not 0
  *   -b n       (bring-up) tiles 2^n pixels wide (an SGX535's width is unconfirmed)
+ *   -3         (bring-up) the SGX530's words on any core (8-word PDS, 16-wide tiles, its 3D set)
  *   -M w0,w1,w2,w3[,ctl]   the end of tile DMAs these into pa0-pa3 (ctl default 0x80000003)
  *
  * Cases, 64x64 BGRA8888:
@@ -231,6 +232,9 @@ static int hpb_all_tiles;
 static uint32_t hpb_tsp = 2;
 /* -b n (bring-up): tiles 2^n pixels wide, for a core whose width is unconfirmed */
 static unsigned int tile_w_log2_set;
+
+/* -3 (bring-up): the SGX530's words (sgxtex_core.sgx530) on another core */
+static int as_sgx530;
 
 /* -x word (bring-up, SGX530): the textured primary program's DOUTI word (ds1[1]) */
 static uint32_t tex_douti;
@@ -540,7 +544,8 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 			printf("object's own pixel program: PDS word 2 %08x, shader at 0x%08x\n", w[2], obj_use);
 	}
 	if (verbose)
-		printf("background block at 0x%08x\n", X.bg);
+		printf("background block at 0x%08x; shaders at 0x%08x (end of tile 0x%08x), PDS event at 0x%08x\n",
+		       X.bg, usse.va, X.eot_use, X.pds_event);
 	if (pbe_set[0] | pbe_set[1] | pbe_set[2] | pbe_set[3] | pbe_set[4]) {
 		struct sgxpbe p;
 		int tw = dst->layout == SGXTEX_LAYOUT_TWIDDLED;
@@ -748,6 +753,11 @@ static void set_core(const struct drm_powervr_sgx_heap *use)
 	/* An SGX535 (0x0113): 8-word PDS data, as its microkernel's launch measured. */
 	if (gi.core_id >> 16 == 0x0113)
 		c.pds_8word = 1;
+	if (as_sgx530) {
+		c.pds_8word = 1;
+		c.tile_w_log2 = 4;
+		c.sgx530 = 1;
+	}
 	if (tile_w_log2_set)
 		c.tile_w_log2 = tile_w_log2_set;
 	c.pe_tile535 = pe_tile535;
@@ -812,7 +822,7 @@ int main(int argc, char **argv)
 	uint32_t pad = 0;
 
 	static const char *opts =
-		"vn:T2cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:Gb:Dg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:";
+		"vn:T23cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:Gb:Dg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:";
 
 	while ((opt = getopt(argc, argv, opts)) != -1) {
 		switch (opt) {
@@ -852,6 +862,7 @@ int main(int argc, char **argv)
 			break;
 		case 'Q': pbe_ptr = 1; break;
 		case 'G': pe_tile535 = 1; break;
+		case '3': as_sgx530 = 1; break;
 		case 'b': tile_w_log2_set = (unsigned int)strtoul(optarg, NULL, 0) & 7; break;
 		case 'L': hpb_all_tiles = 1; break;
 		case 'z': obj_dummy_tex = 1; break;
