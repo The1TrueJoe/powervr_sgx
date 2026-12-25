@@ -109,8 +109,8 @@ TA/3D overlap on.
 **Instancing.** `gl_InstanceID` and `gl_VertexID` come from the draw, and an instanced draw is
 drawn an instance at a time. Primitive restart splits a draw on the CPU.
 
-**Occlusion queries.** Boolean, in the ISP's visibility registers when the kernel collects them.
-More than eight in a frame split the render.
+**Occlusion queries.** Boolean (mesa/patches 0026), counted in the ISP's visibility registers when
+the kernel collects them (`sgx_vis_counters`), else by a store from every pixel.
 
 ## Not filled in yet
 
