@@ -838,6 +838,9 @@ struct sgx_context {
 struct sgx_so_target {
    struct pipe_stream_output_target base;
    unsigned written;
+   /* bytes a vertex of the last capture took: glDrawTransformFeedback
+    * draws written / stride vertices */
+   unsigned stride;
    /* the device memory the vertex program stores into (buffer_size bytes
     * from buffer_offset), copied into the buffer after the draw */
    struct sgxws_bo bo;

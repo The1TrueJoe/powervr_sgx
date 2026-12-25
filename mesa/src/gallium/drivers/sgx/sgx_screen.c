@@ -488,6 +488,11 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       caps->max_stream_output_buffers = 4;
       caps->max_stream_output_separate_components = 32;
       caps->max_stream_output_interleaved_components = 64;
+      /* ARB_transform_feedback2: a resume appends at the target's written
+       * offset (sgx_set_so_targets); glDrawTransformFeedback's count is
+       * written / stride (sgx_draw_vbo).  WebGL 2 on desktop GL below 4.0
+       * needs it */
+      caps->stream_output_pause_resume = true;
    }
    /* GL_FRAMEBUFFER_SRGB: st hands over a linear view of the buffer when it's
     * off, the sRGB one (encoded: lower_srgb_output) when on; with the sRGB

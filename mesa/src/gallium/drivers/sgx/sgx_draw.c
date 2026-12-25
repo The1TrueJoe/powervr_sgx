@@ -5159,6 +5159,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
             if (!xfb_captured || xfb_to[b] == xfb_from[b])
                xfb_from[b] = so->written;
             so->written += got * cvs->xfb_stride[b] * 4;
+            so->stride = cvs->xfb_stride[b] * 4;
             xfb_to[b] = so->written;
          }
          if (!repeat) {
@@ -5414,6 +5415,19 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
            ctx->framebuffer.width, ctx->framebuffer.height);
    if (!info->instance_count || !sgx_render_condition_passes(ctx))
       return;
+   /* glDrawTransformFeedback: the vertices the target's last capture
+    * stored, known on the CPU (sgx_so_target.written) */
+   if (indirect && indirect->count_from_stream_output) {
+      struct sgx_so_target *so =
+         sgx_so_target(indirect->count_from_stream_output);
+      struct pipe_draw_start_count_bias d = {
+         .count = so->stride ? so->written / so->stride : 0,
+      };
+
+      if (d.count)
+         sgx_draw_vbo(pctx, info, drawid_offset, NULL, &d, 1);
+      return;
+   }
    if (sgx_screen(pctx->screen)->core->host_tiled) {
       sgx_draw530_vbo(ctx, info, drawid_offset, indirect, draws, num_draws);
       return;
