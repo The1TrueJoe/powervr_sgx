@@ -42,8 +42,11 @@ jobs:
       contents: write       # merge
       pull-requests: write  # auto-merge, the automerge label
     steps:
+      # the scripts and settings from dev, where they change (dev takes
+      # only reviewed pull requests); never the pull request's code
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: dev
           persist-credentials: false
           sparse-checkout: tools/ci
       - name: Auto-merge on or off
