@@ -149,11 +149,20 @@ MODULE_PARM_DESC(probe_edm_info, "Bring-up (SGX530 edm_init, SGX535): event PDS 
  * Bring-up traps (SGX535): unmapped addresses for the event program and for the
  * microkernel's code base, so a fault names the requestor that fetched them.
  */
-static unsigned int probe_epds_base, probe_ukbase;
+static unsigned int probe_epds_base, probe_ukbase, probe_kicker, probe_kicker_addr;
 module_param(probe_epds_base, uint, 0444);
 MODULE_PARM_DESC(probe_epds_base, "Bring-up (SGX535): event PDS base value instead of the event program's (default 0, off)");
 module_param(probe_ukbase, uint, 0444);
 MODULE_PARM_DESC(probe_ukbase, "Bring-up (SGX535): microkernel USE code base address instead of the kernel code heap's (default 0, off)");
+module_param(probe_kicker, uint, 0444);
+MODULE_PARM_DESC(probe_kicker, "Bring-up (SGX535): the kicker word's value at the init kick instead of 0 (default 0, off)");
+module_param(probe_kicker_addr, uint, 0444);
+MODULE_PARM_DESC(probe_kicker_addr, "Bring-up (SGX535): EVENT_KICKER address instead of the kicker word's (default 0, off)");
+
+static bool probe_535(struct pvrsgx_device *sdev, unsigned int v)
+{
+	return IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535) && v && sdev->family->core == 535;
+}
 
 /* Bring-up probe (SGX530): extra init writes, reg,value pairs, after the core's script. */
 static unsigned int probe_init[32];
@@ -680,7 +689,8 @@ static int init_script_part2(struct pvrsgx_device *sdev)
 				 h->kernel_code.base, USE_CODE_BASE_DM_UKERNEL));
 	sgx_wr(sdev, cr->pds_exec_base, h->pds_pixel.base);
 	sgx_wr_opt(sdev, cr->cr_b30, 0x100);	/* unnamed; its start value */
-	sgx_wr(sdev, SGX_CR_EVENT_KICKER, f->addr[PVRSGX_FW_KICKER]);
+	sgx_wr(sdev, SGX_CR_EVENT_KICKER, probe_535(sdev, probe_kicker_addr) ?
+	       probe_kicker_addr : f->addr[PVRSGX_FW_KICKER]);
 	sgx_wr(sdev, cr->event_pds_base, event_pds_base_val(sdev));
 	if (pvrsgx_core_edm_launch(sdev->family)) {
 		/* §9 event-control words for the EDM launch (edm-path.md §2). */
@@ -854,7 +864,7 @@ int pvrsgx_fw_start(struct pvrsgx_device *sdev)
 
 	pvrsgx_reset(sdev, true);
 
-	*(u32 *)sdev->fw.cpu[PVRSGX_FW_KICKER] = 0;
+	*(u32 *)sdev->fw.cpu[PVRSGX_FW_KICKER] = probe_535(sdev, probe_kicker) ? probe_kicker : 0;
 	err = init_script_part2(sdev);
 	if (err)
 		return err;
