@@ -777,7 +777,8 @@ static uint32_t clear_colour(uint32_t x, uint32_t y)
 /*
  * The core's words for sgxtex: an SGX530 (core id 0x0112) has 8-word PDS data,
  * 16-pixel-wide tiles, and the DOUTU form and code window DEV_QUERY reports.
- * An SGX535 (0x0113) has 8-word PDS data; its tile width is unconfirmed (-b).
+ * An SGX535 (0x0113): 8-word PDS data, 16-wide tiles, the SGX530's transfer with
+ * the SGX545's PBE word form.
  */
 static void set_core(const struct drm_powervr_sgx_heap *use)
 {
@@ -806,9 +807,16 @@ static void set_core(const struct drm_powervr_sgx_heap *use)
 		c.tile_w_log2 = 4;
 		c.sgx530 = 1;
 	}
-	/* An SGX535 (0x0113): 8-word PDS data, as its microkernel's launch measured. */
-	if (gi.core_id >> 16 == 0x0113)
+	/*
+	 * An SGX535 (0x0113), as a CE4100 measured: 8-word PDS data, 16-pixel tiles,
+	 * the SGX530's transfer with the PBE words in the SGX545's form.
+	 */
+	if (gi.core_id >> 16 == 0x0113) {
 		c.pds_8word = 1;
+		c.tile_w_log2 = 4;
+		c.sgx530 = 1;
+		c.pbe_words_545 = 1;
+	}
 	if (doutu_bytes)
 		c.doutu_offset_bytes = 1;
 	if (as_sgx530) {

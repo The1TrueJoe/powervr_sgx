@@ -160,7 +160,7 @@ void sgxpbe_words(struct sgxpbe *p, uint32_t w, uint32_t h, uint32_t pitch, uint
 	p->side = SGXPBE_SIDE_ALWAYS | (fmt & 0x3f) | (twiddled ? SGXPBE_SIDE_TWIDDLED : 0) |
 		  (dither ? SGXPBE_SIDE_DITHER : 0);
 	p->pitch = 0;
-	if (core.sgx530) {	/* the extent at 12 bits a field, the pitch in the emits (C, 2026-11-29) */
+	if (core.sgx530 && !core.pbe_words_545) {	/* the extent at 12 bits a field, the pitch in the emits (C, 2026-11-29) */
 		p->w[1] = (h - 1) << 12 | (w - 1);
 		p->w[2] = 0x8000;
 		p->pitch = (pitch - 1) >> 1;
@@ -422,7 +422,7 @@ int sgxtex_blit_build_rect(struct sgxtex_blit *b, const struct sgxtex_blit_ctx *
 	sgxpbe_words(&p, dst->w, dst->h, tw ? dst->w : dst->pitch, dst->addr, dst->pbefmt, tw, 0);
 	p.w[0] = dr->y << 16 | dr->x;
 	p.w[1] = y1 << 16 | x1;
-	if (core.sgx530) {	/* the SGX530's 12-bit fields, as its extent [G for the minimum] */
+	if (core.sgx530 && !core.pbe_words_545) {	/* the SGX530's 12-bit fields, as its extent [G for the minimum] */
 		p.w[0] = dr->y << 12 | dr->x;
 		p.w[1] = y1 << 12 | x1;
 	}
