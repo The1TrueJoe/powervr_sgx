@@ -206,10 +206,13 @@ Other cores come along as they reach each tier. [docs/CORES.md](docs/CORES.md) t
 
 - Some Cedarview panels stay dark with `gma500`, Debian's kernel as well as ours. The test
   stick records why.
-- Half-Life: Source and Portal show a black screen, and GTA Vice City doesn't render yet.
-- PPSSPP, DuckStation, and GPU acceleration in Firefox and Chrome now have the OpenGL ES 3.0
-  and OpenGL 3.1 they need, but haven't been tried: results are welcome. Minecraft 1.17 and
-  newer need OpenGL 3.2, which isn't planned.
+- Half-Life: Source and Portal show a black screen. GTA Vice City (reVC) runs at about 17 FPS, but
+  its sun glare is far too bright ([#693](https://github.com/The1TrueJoe/powervr_sgx/issues/693)).
+- On a Cedarview, PPSSPP runs at about 50 FPS and DuckStation draws correctly. Chromium is fully
+  GPU-accelerated through ANGLE. Firefox runs WebGL on the GPU but blocklists WebRender, taking the
+  GPU for an old Intel one; setting `gfx.webrender.all` in `about:config` overrides it
+  ([#635](https://github.com/The1TrueJoe/powervr_sgx/issues/635)). Minecraft 1.17 and newer need
+  OpenGL 3.2, which is in progress.
 - The conformance failures still open are in the
   [v0.3.0 notes](docs/releases/v0.3.0.md#known-failures).
 
