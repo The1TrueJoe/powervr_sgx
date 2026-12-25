@@ -712,27 +712,26 @@ def build(a):
         if DIAG_R17_REG is not None:               # the patched value, before any memory access
             a.i(f"str #{DIAG_R17_REG // 4}, r17")
         if DIAG_VARIANTS:
-            # The pa bank (36 registers here; mov with mask=1 and imae write it): the
-            # bitwise class in each form, and a load. pa8 = 8 and pa16 = 16 first;
-            # results stored r17-relative (words 0x60-0x6c); with r17 read as 0, onto
-            # a page the host maps at 0.
+            # The pa bank takes the bitwise class, imae, mov with mask=1 and loads here;
+            # what failed had skipinv. limm, skipinv and a plain mov into pa, the
+            # patched ctlblk limm into pa, and a predicated mov. Stored r17-relative
+            # (words 0x60-0x6a); with r17 read as 0, onto a page the host maps at 0.
             a.i("mov pa8, #8 [mask=1]")
-            a.i("mov pa16, #16 [mask=1]")
-            a.i("or pa5, pa8, pa16 [rcnt]")
-            a.i("or pa6, pa8, pa16 [mask=1]")
-            a.i("or pa7, pa8, pa16")
-            a.i("shl pa9, pa8, #2 [rcnt]")
-            a.i("shl pa10, pa8, #2 [mask=1]")
-            a.i("or pa11, pa8, #0x100 [rcnt]")
-            a.i("or pa12, pa8, #0x100 [mask=1]")
-            a.i("imae pa13, pa8, #3, #1 [t2=u32]")
-            a.i("mov pa14, #0 [mask=1]")
-            a.i("st.a.d r17, #0x6f, pa16 [moe]")         # a word for the load to read back
-            a.i("idf")
-            a.i("wdf")
-            a.i("ld.a.d pa14, r17, #0x6f [moe]")
-            a.i("wdf")
-            for k in range(5, 15):
+            a.i("limm pa5, #0x12345678")
+            a.i("limm pa6, #0x12345678 [skipinv]")
+            a.i("or pa7, pa8, #0x100 [skipinv]")
+            a.i("mov pa9, pa8")
+            a.i("and pa10, pa10, #0")
+            a.i("or pa10, pa10, #0x3000")
+            a.i("or pa10, pa10, #0x3200 [rot=16]")
+            a.patch("pa11", "ctlblk")
+            a.i("test.and.eq p0, pa8, pa8")             # 8 & 8 != 0: p0 false
+            a.i("mov pa12, #1 [mask=1]")
+            a.i("(p0) mov pa12, #2 [mask=1]")
+            a.i("test.and.ne p1, pa8, pa8")             # p1 true
+            a.i("mov pa13, #1 [mask=1]")
+            a.i("(p1) mov pa13, #3 [mask=1]")
+            for k in range(5, 14):
                 a.i(f"st.a.d r17, #{0x60 + k - 5}, pa{k} [moe]")
             a.i("idf")
             a.i("wdf")

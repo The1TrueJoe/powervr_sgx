@@ -83,7 +83,8 @@ def resolve():
             idx += 1
             continue
         if kind == "patch":
-            text = f"limm r{val[0]}, #0xdbeef"  # 0xdbeef placeholder: the loader fills the
+            reg = val[0] if isinstance(val[0], str) else f"r{val[0]}"
+            text = f"limm {reg}, #0xdbeef"      # 0xdbeef placeholder: the loader fills the
                                                 # immediate; powervr_sgx's loader checks the
                                                 # sentinel before patching (our srvinit's
                                                 # limm_ours does not, so either works)
