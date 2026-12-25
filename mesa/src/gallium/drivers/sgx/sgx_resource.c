@@ -1466,10 +1466,14 @@ sgx_resource_cpu_current(struct sgx_context *ctx, struct sgx_resource *res)
       sgx_flush_resource_writes(ctx, res);
       if (sgxws_bo_wait(&res->bo, 2000))
          fprintf(stderr, "sgx: a render into a sampled texture did not finish\n");
+      res->stale &= ~res->rendered;
       u_foreach_bit (l, res->rendered)
          sgx_tex_decode_level(res, l);
       res->rendered = 0;
    }
+   /* and the levels a direct write put on the device alone */
+   if (res->texture && res->stale)
+      stale_catch_up(res, res->stale);
    if (util_format_is_depth_or_stencil(prsc->format))
       zls_sync_for_map(ctx, res);
 }

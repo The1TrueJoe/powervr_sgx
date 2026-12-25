@@ -937,8 +937,8 @@ sgx_draw530_vtf(void)
 
 /* The vertex shader's units for gallivm: each texture's texels where the
  * CPU has them, its linear CPU copy (sgx_resource.c level_offset) or a
- * render target's rows, brought up to date with its renders first; zeros
- * for what has neither (an imported plane) */
+ * render target's rows, brought up to date with its renders and direct
+ * writes first; zeros for what has neither (an imported plane) */
 static void
 ht_vs_textures(struct sgx_context *ctx, struct draw_context *draw,
                const struct sgx_pipe_shader *vs)
