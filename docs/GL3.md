@@ -381,6 +381,7 @@ such a program failed at link.
 | `ARB_fragment_coord_conventions` | upper-left, half-integer origin | st lowers the other conventions | `sgx_screen.c` | high |
 | `ARB_sync` | fences on the completion of a kick | already (fence objects in the winsys) | hardware, open driver | high |
 | `EXT_vertex_array_bgra` | — | the CPU gather swizzles | — | high |
+| `ARB_transform_feedback2` (GL 4.0, but WebGL 2 on desktop GL needs it: Firefox's `transform_feedback2`) | not needed | a resume appends at the target's written offset; `glDrawTransformFeedback` draws written / stride vertices, both known on the CPU (`stream_output_pause_resume`) | `mesa/tests/sgx_xfb2.c`; piglit `spec/arb_transform_feedback2` | high |
 
 ### Geometry shaders on the GPU
 
