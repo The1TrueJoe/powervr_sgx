@@ -6806,6 +6806,9 @@ sgx_lower(struct sgx_ctx *c)
    NIR_PASS(_, s, nir_lower_bit_size, int16_to_32, NULL);
    NIR_PASS(_, s, nir_opt_constant_folding);
    NIR_PASS(_, s, nir_opt_dce);
+   /* before the bool lowering: loop analysis needs a boolean break */
+   if (s->info.stage == MESA_SHADER_FRAGMENT)
+      c->px_cost = px_cost(s);
    if (c->opts->native_integers) {
       NIR_PASS(_, s, nir_shader_alu_pass, inf_cmp_instr,
                nir_metadata_control_flow, NULL);
@@ -6879,8 +6882,6 @@ sgx_lower(struct sgx_ctx *c)
       if (rm)
          NIR_PASS(_, s, nir_opt_dce);
    }
-   if (s->info.stage == MESA_SHADER_FRAGMENT)
-      c->px_cost = px_cost(s);
    NIR_PASS(_, s, nir_convert_from_ssa, true, false);
    /* 16-bit vectors stay vecN: the backend packs F16 halves itself; the
     * USSE2 backend takes vecN too */
