@@ -35,6 +35,7 @@
 | 0025 | mesa: glClearBufferfv reports a bad buffer or draw buffer before an incomplete framebuffer |
 | 0026 | mesa: no counter bits for SAMPLES_PASSED when the driver cannot count (the SGX544's boolean occlusion queries) |
 | 0027 | st/mesa: render targets smaller than the largest texture (`max_render_target_size`) |
+| 0029 | vulkan: the sgx Vulkan driver (`-Dvulkan-drivers=sgx`, `src/sgx/vulkan`), entered after `src/gallium`, whose sgx winsys it shares |
 
 ## Why 0013 is core and not the driver's
 
