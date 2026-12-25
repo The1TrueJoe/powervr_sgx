@@ -618,7 +618,7 @@ struct sgx_context {
     * depth and stencil (a later one tests depth EQUAL, writes neither) */
    unsigned rt_plane, recording_plane;
    bool rt_later_pass;
-   /* a huge draw's band of rows, a render each (band_count) */
+   /* a huge draw's piece, a render each (band_count) */
    bool band_on;
    struct sgxws_rect band;
    /* MRT, a pass a color buffer: the one this pass draws or clears into */
