@@ -44,7 +44,8 @@
  *   -H         a host-written parameter buffer for tile (0,0) (addresses printed), rendered
  *              through the SGX530 transfer extension (render type 0)
  *   -I off     its region array entry's low bits
- *   -J off=val,...   words poked into it (byte offsets; from 0x3000, the background block)
+ *   -J off=val,...   words poked into it (byte offsets; from 0x3000, the background block,
+ *              also without -H)
  *   -L         with -H, a stream and region header for every tile of the 64x64 target
  *   -o words   with -H, the object's own pixel shader (hex words, comma separated)
  *   -q n       with -H, n TSP words per vertex in the object (default 2), its vertex format 0x40 | n
@@ -547,10 +548,10 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		}
 		put_pds(&pdsp, X.pds_primary + 0x200, op, 3, 4);
 	}
-	if (host_pb)		/* -J offsets from 0x3000: the background block, right after the PB */
-		for (int i = 0; i < hpb_npoke; i++)
-			if (hpb_poke[i][0] >= 0x3000 && hpb_poke[i][0] < 0x3000 + 4 * SGXTEX_BLIT_BG_WORDS)
-				b.bg[(hpb_poke[i][0] - 0x3000) / 4] = hpb_poke[i][1];
+	/* -J offsets from 0x3000: the background block (right after the PB with -H) */
+	for (int i = 0; i < hpb_npoke; i++)
+		if (hpb_poke[i][0] >= 0x3000 && hpb_poke[i][0] < 0x3000 + 4 * SGXTEX_BLIT_BG_WORDS)
+			b.bg[(hpb_poke[i][0] - 0x3000) / 4] = hpb_poke[i][1];
 	put(&bgb, X.bg, b.bg, SGXTEX_BLIT_BG_WORDS);
 	if (host_pb) {
 		/* at 3D_REQ_BASE, as the stock frame's PB: object page 0, control streams page 1,
