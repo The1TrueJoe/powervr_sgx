@@ -712,26 +712,28 @@ def build(a):
         if DIAG_R17_REG is not None:               # the patched value, before any memory access
             a.i(f"str #{DIAG_R17_REG // 4}, r17")
         if DIAG_VARIANTS:
-            # What the pa bank takes (mov with mask=1 writes it, r writes don't land):
-            # a plain mov, a 32-bit constant by and/or, a load, an imae, and how far up
-            # writes reach. Stored r17-relative (words 0x50-0x5a); with r17 read as 0,
-            # onto a page the host maps at 0.
-            a.i("mov pa0, #5")
-            a.i("and pa1, pa1, #0 [skipinv mask=1]")
-            a.i("or pa1, pa1, #0x3000 [skipinv mask=1]")
-            a.i("or pa1, pa1, #0x3200 [skipinv rot=16 mask=1]")
-            a.i("mov pa4, pa1 [mask=1]")
-            a.i("imae pa3, pa0, #1, #1 [t2=u32]")
-            for n in (8, 16, 24, 31, 35, 63):
-                a.i(f"mov pa{n}, #{n} [mask=1]")
-            regs = ["pa0", "pa1", "pa2", "pa3", "pa4", "pa8", "pa16", "pa24", "pa31", "pa35", "pa63"]
-            for k, r in enumerate(regs):
-                a.i(f"st.a.d r17, #{0x50 + k}, {r} [moe]")
+            # The pa bank (36 registers here; mov with mask=1 and imae write it): the
+            # bitwise class in each form, and a load. pa8 = 8 and pa16 = 16 first;
+            # results stored r17-relative (words 0x60-0x6c); with r17 read as 0, onto
+            # a page the host maps at 0.
+            a.i("mov pa8, #8 [mask=1]")
+            a.i("mov pa16, #16 [mask=1]")
+            a.i("or pa5, pa8, pa16 [rcnt]")
+            a.i("or pa6, pa8, pa16 [mask=1]")
+            a.i("or pa7, pa8, pa16")
+            a.i("shl pa9, pa8, #2 [rcnt]")
+            a.i("shl pa10, pa8, #2 [mask=1]")
+            a.i("or pa11, pa8, #0x100 [rcnt]")
+            a.i("or pa12, pa8, #0x100 [mask=1]")
+            a.i("imae pa13, pa8, #3, #1 [t2=u32]")
+            a.i("mov pa14, #0 [mask=1]")
+            a.i("st.a.d r17, #0x6f, pa16 [moe]")         # a word for the load to read back
             a.i("idf")
             a.i("wdf")
-            a.i("ld.a.d pa2, pa1, #0 [moe]")             # the control block's word 0, itself
+            a.i("ld.a.d pa14, r17, #0x6f [moe]")
             a.i("wdf")
-            a.i("st.a.d r17, #0x60, pa2 [moe]")
+            for k in range(5, 15):
+                a.i(f"st.a.d r17, #{0x60 + k - 5}, pa{k} [moe]")
             a.i("idf")
             a.i("wdf")
         if not MULTI_MEM_CONTEXTS:
