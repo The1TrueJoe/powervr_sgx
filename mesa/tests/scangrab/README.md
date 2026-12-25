@@ -42,9 +42,9 @@ run.
 
 ## Output
 
-- `OUTDIR/grab_NNNN_fbID.ppm` — one P6 PPM per grab (RGB, the unused
+- `OUTDIR/grab_NNNN_fbID.ppm`: one P6 PPM per grab (RGB, the unused
   XRGBA byte dropped), downscaled by `-s`.
-- `OUTDIR/grabs.txt` — one line per grab: index, monotonic time in ms,
+- `OUTDIR/grabs.txt`: one line per grab: index, monotonic time in ms,
   fb_id, the grab's duration in µs, and the bounding box (minx, miny,
   maxx, maxy) of the pixels that differ from the frame's corner pixel,
   taken as the background color. The box is in **full-resolution
@@ -59,7 +59,7 @@ buffers.
 
 The scanout dumb buffer is write-combined/uncached: every CPU read of
 it is a slow bus transaction. A grab therefore reads **only the pixels
-the nearest downscale samples**, one whole 32-bit word each — at `-s 4`
+the nearest downscale samples**, one whole 32-bit word each; at `-s 4`
 that is 512x384 = 196,608 word reads per grab, about 17x fewer pixel
 reads than a full-resolution pass (3,342,336 pixels, each read as up to
 three bytes), and never touches the full frame. The bbox comes off the

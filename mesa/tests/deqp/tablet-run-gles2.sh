@@ -40,7 +40,7 @@
 # run can be summarized with summarize-gles2.sh.
 #
 # Exit: 0 every chunk ran, 1 MAX_CRASHES stopped the run, 2 deqp-gles2 failed
-# to run at all (bad setup — not ground through the case list).
+# to run at all (bad setup, not ground through the case list).
 set -e
 
 # ---- settings

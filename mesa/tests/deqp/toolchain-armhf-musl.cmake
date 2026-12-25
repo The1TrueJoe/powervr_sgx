@@ -10,7 +10,7 @@
 # headers and libraries dEQP links against (SGX_DEQP_MESA, which
 # build-gles2-armhf.sh sets). The cc/c++ wrappers put zig's directory on PATH.
 # CMAKE_CURRENT_LIST_FILE is a file, so the first .. eats the name itself
-# (unlike the shell's cd "$HERE/../../..") — hence four, to reach the repo.
+# (unlike the shell's cd "$HERE/../../.."); hence four, to reach the repo.
 get_filename_component(_repo "${CMAKE_CURRENT_LIST_FILE}/../../../.." ABSOLUTE)
 set(_wrap "${_repo}/build/deqp-armhf/wrap")
 set(_mesa "$ENV{SGX_DEQP_MESA}")
