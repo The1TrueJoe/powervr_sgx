@@ -434,7 +434,13 @@ void pvrsgx_shutdown_common(struct pvrsgx_device *sdev)
 enum pvrsgx_part_id {
 	PVRSGX_PART_CE5300,
 	PVRSGX_PART_CLOVER_TRAIL,
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_EMU)
+	PVRSGX_PART_EMU,
+#endif
 };
+
+/* The emulated SGX544's clock: the A31's, the emulator's default profile. */
+#define PVRSGX_EMU_CLOCK_HZ		300000000
 
 static const struct pvrsgx_part pvrsgx_parts[] = {
 	[PVRSGX_PART_CE5300] = {
@@ -459,6 +465,19 @@ static const struct pvrsgx_part pvrsgx_parts[] = {
 		 */
 		.flags = PVRSGX_PART_ISLAND_ALWAYS_ON | PVRSGX_PART_VDC_IRQ,
 	},
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_EMU)
+	/*
+	 * An emulated SGX544 (tools/sgxemu, QEMU's sgxemu-pci): the window is
+	 * all of BAR 0, the interrupt INTx. The clock is the A31's, which the
+	 * emulator's default profile runs at.
+	 */
+	[PVRSGX_PART_EMU] = {
+		.name = "emulated SGX544",
+		.core = PVRSGX_CORE_SGX544,
+		.clock_hz = PVRSGX_EMU_CLOCK_HZ,
+		.regs_off = 0,
+	},
+#endif
 };
 
 static int pvrsgx_probe(struct pci_dev *pdev, const struct pci_device_id *id)
@@ -536,12 +555,18 @@ static void pvrsgx_shutdown(struct pci_dev *pdev)
 /* The SGX's own PCI functions: the CE5300's, and Clover Trail's. */
 #define PVRSGX_PCI_ID_CE5300		0x089b
 #define PVRSGX_PCI_ID_CLOVER_TRAIL	0x08cf
+/* QEMU's sgxemu-pci (tools/sgxemu/qemu/sgxemu.c), under QEMU's vendor ID. */
+#define PVRSGX_PCI_ID_EMU		0x5440
 
 static const struct pci_device_id pvrsgx_pci_ids[] = {
 	/* SGX545 on its own function */
 	{ PCI_VDEVICE(INTEL, PVRSGX_PCI_ID_CE5300), PVRSGX_PART_CE5300 },
 	/* Atom Z2760 */
 	{ PCI_VDEVICE(INTEL, PVRSGX_PCI_ID_CLOVER_TRAIL), PVRSGX_PART_CLOVER_TRAIL },
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_EMU)
+	/* emulated, never hardware */
+	{ PCI_VDEVICE(REDHAT, PVRSGX_PCI_ID_EMU), PVRSGX_PART_EMU },
+#endif
 	{ }
 };
 MODULE_DEVICE_TABLE(pci, pvrsgx_pci_ids);

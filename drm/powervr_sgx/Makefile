@@ -36,6 +36,10 @@ powervr_sgx-$(CONFIG_DEBUG_FS) += pvrsgx_debugfs.o pvrsgx_edm_task.o
 powervr_sgx-$(CONFIG_PM) += pvrsgx_pm.o
 powervr_sgx-$(CONFIG_DRM_POWERVR_SGX_GMA500) += pvrsgx_aux.o
 powervr_sgx-$(CONFIG_DRM_POWERVR_SGX_OF) += pvrsgx_of.o
+# Out of tree the kernel's config doesn't have it: CONFIG_DRM_POWERVR_SGX_EMU=y on the command line
+ifeq ($(CONFIG_DRM_POWERVR_SGX_EMU),y)
+ccflags-y += -DCONFIG_DRM_POWERVR_SGX_EMU=1
+endif
 
 obj-$(CONFIG_DRM_POWERVR_SGX) += powervr_sgx.o
 else
