@@ -720,6 +720,7 @@ struct sgx_context {
    struct list_head gen_list; /* queries counting them, created */
    const struct sgx_gs_variant *gs_copy;
    uint32_t gs_slots_va;
+   const uint32_t *gs_capture; /* a capture's slots, read on the CPU */
    bool warned_gs;
    struct pipe_vertex_buffer vertex_buffers[PIPE_MAX_ATTRIBS];
    unsigned num_vertex_buffers;
