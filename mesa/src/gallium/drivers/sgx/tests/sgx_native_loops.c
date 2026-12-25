@@ -1,4 +1,5 @@
 /*
+ * Copyright © 2026 servidorjarvis1-svg
  * Copyright © 2026 Andrew Haines
  * SPDX-License-Identifier: MIT
  */
