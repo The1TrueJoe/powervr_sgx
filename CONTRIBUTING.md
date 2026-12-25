@@ -78,6 +78,7 @@ can). `required-gates` re-runs the failed diff once the label is on.
 
 - Kernel code follows the Linux coding style and passes `checkpatch.pl --strict`.
 - Mesa code follows Mesa's style (`.clang-format` in each directory).
+- The [lint](#lint) check covers these and the rest of this list where a tool can.
 - Commit messages: a short subject in the subsystem's style, then what changed and why.
 - Comments are short; background belongs in `docs/`.
 - Documentation, comments, messages and the names we choose use American English spelling
@@ -110,6 +111,38 @@ export SGX_DISASM=/tmp/sgx-asm/sgx-disasm
 | Microkernel emulator | `python3 ukernel/test_emu.py` | Python 3, `SGX_ASM` | No |
 | SGX530 emulator | `python3 ukernel/test_sgx530.py` | Python 3, `SGX_ASM` | Yes (`ukernel-golden.yml`) |
 | uAPI header and command checks | `sh docs/uapi/check.sh` | `zig`, host `cc`, Python 3 | Partly (`check_layout.c` in `powervr-sgx-upstream.yml`) |
+
+## Lint
+
+The `lint` check runs [`tools/lint/lint.sh`](tools/lint/lint.sh), one job per check. Each
+problem shows on its line in the pull request with the command that fixes it. Only the lines
+your branch adds are checked, so older code doesn't hold you up. The exception is the
+forbidden-names check, which reads every file. To run the same checks before you push:
+
+```bash
+git fetch origin
+tools/lint/lint.sh                  # every check, against origin/dev
+tools/lint/lint.sh python shell     # some of them
+LINT_ALL=1 tools/lint/lint.sh text  # every line of every file
+```
+
+A check whose tool isn't installed is skipped with a note. CI pins these versions:
+
+| Check | What it checks | Tool |
+| :--- | :--- | :--- |
+| `names` | Names of private hardware and ruled-out references, listed in `.github/lint/forbidden-names.txt`, appear nowhere outside `.github/` | Python 3 |
+| `text` | No em dashes in Markdown prose or in code, no trailing whitespace, a newline at the end of every file | Python 3 |
+| `spelling` | Typos and British spellings (the `-our` and `-ise` forms); `tools/lint/codespell-ignore.txt` lists words to leave alone | `codespell` 2.4.3 |
+| `python` | `ruff check` with `tools/lint/ruff.toml` | `ruff` 0.17.8 |
+| `shell` | `shellcheck -S warning` | `shellcheck` |
+| `yaml` | `yamllint` with `tools/lint/yamllint.yml` | `yamllint` 1.38.0 |
+| `markdown` | `markdownlint-cli2` with `tools/lint/.markdownlint-cli2.yaml` | `markdownlint-cli2` 0.25.0 |
+| `actions` | Workflow files | `actionlint` 1.7.12 |
+| `kernel` | `checkpatch.pl --strict` and `kernel-doc` on `drm/` C files; set `KERNEL_SCRIPTS` to a Linux 7.3.3 tree | Perl, Python 3 |
+| `mesa` | Mesa's `.clang-format` on the lines you change under `mesa/src/` | `clang-format`, `git-clang-format` |
+| `commits` | Subjects of 100 characters or less (75 for kernel patches), no `fixup!` or WIP commits, no forbidden names in commit messages or the pull request's title and description | Git |
+
+Sparse runs in the kernel build workflows, not here.
 
 ## Docs and the website
 
