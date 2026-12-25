@@ -39,6 +39,17 @@ def gh_json(*args):
     return json.loads(out) if out.strip() else None
 
 
+def code(text):
+    """Text from a pull request's own workflows (job names) as a code span:
+    no mentions, links or markup."""
+    t = re.sub(r"[`\r\n]", "'", str(text))[:80]
+    return f"`{t}`"
+
+
+def safe_url(url):
+    return url if re.fullmatch(r"https://github\.com/[\w./?=&%#-]+", url or "") else ""
+
+
 def hint(name):
     for rx, text in HINTS:
         m = re.fullmatch(rx, name)
@@ -77,7 +88,7 @@ def failures(repo, sha):
             out.append((name, r["html_url"], h))
     if lint:
         checks = " ".join(c for c, _ in lint)
-        links = ", ".join(f"[{c}]({u})" for c, u in lint)
+        links = ", ".join(f"[{c}]({safe_url(u)})" for c, u in lint)
         out.insert(0, ("lint", "", f"{links}. Each problem is annotated on its line;"
                                    f" locally: `tools/lint/lint.sh {checks}`"))
     st = gh_json(f"repos/{repo}/commits/{sha}/status?per_page=100")
@@ -86,6 +97,8 @@ def failures(repo, sha):
             h = hint(s["context"])
             desc = f" ({s['description']})" if s.get("description") else ""
             out.append((s["context"] + desc, s.get("target_url") or "", h or "see its link"))
+    # the lint line is ours; every other name came from a workflow or status
+    out = [(n, u, h) if n == "lint" else (code(n), u, h) for n, u, h in out]
     return out
 
 
@@ -94,6 +107,7 @@ def body(sha, fails):
         return f"{MARK}\nAll finished checks pass on {sha[:10]}."
     lines = [MARK, f"**{len(fails)} check(s) failing on {sha[:10]}:**", ""]
     for name, url, h in fails:
+        url = safe_url(url)
         link = f"[{name}]({url})" if url else name
         lines.append(f"- {link}: {h}")
     lines += ["", "<sub>Updated in place on every run. CONTRIBUTING.md has the details.</sub>"]
