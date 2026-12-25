@@ -6,8 +6,8 @@
 #
 # It runs when a pull request changes (pr-event), when a diff or pr-gate run
 # finishes, and when the lab posts a lab/* status: from the default branch's
-# copy of this file and of tools/ci, checking out no code from the pull
-# request, so it is safe for forks. Like every workflow_run and status
+# copy of this file, with tools/ci and the settings from dev, checking out no
+# code from the pull request, so it is safe for forks. Like every workflow_run and status
 # workflow, it takes effect once it is on main.
 name: required-gates
 
