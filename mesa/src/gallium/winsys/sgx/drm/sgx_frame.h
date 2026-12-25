@@ -410,7 +410,9 @@ int sgxws_bo_alloc_heap(struct sgxws_dev *d, struct sgxws_bo *bo,
 #define SGXWS_ATTRIBS_COLOR 0x10000003
 /* with the attributes: the buffer's memory is one contiguous range, as a display without
  * an IOMMU scans out (SGXWS_MEM_SCANOUT); the winsys's own bit, not the hardware's */
-#define SGXWS_ATTRIBS_CONTIGUOUS_FLAG (1u << 31)
+#define SGXWS_ATTRIBS_CONTIGUOUS_FLAG (1u << 30)
+/* a full heap the caller recovers from: not logged */
+#define SGXWS_ALLOC_RECOVERS (1u << 31)
 
 /* Upload a USSE program to the code heaps (phas.i targets in reloc[] are
  * relocated to where it lands, within its 512 KiB code base window).

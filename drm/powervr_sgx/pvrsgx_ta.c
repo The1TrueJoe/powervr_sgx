@@ -32,6 +32,7 @@
 #include "pvrsgx_render.h"
 #include "pvrsgx_ta.h"
 #include "pvrsgx_transfer.h"
+#include "pvrsgx_tskip.h"
 #include "pvrsgx_vm.h"
 
 /* The DPM's free-list load: the list, its page range, and the thresholds. */
@@ -827,6 +828,9 @@ int pvrsgx_ta_job_init(struct pvrsgx_job *job)
 			ta->tail_obj = NULL;
 		}
 	}
+
+	/* the tile-skip measurement's client buffers, mapped when it is on */
+	pvrsgx_tskip_job_init(job);
 	return 0;
 
 fail:
@@ -860,6 +864,7 @@ void pvrsgx_ta_job_fini(struct pvrsgx_job *job)
 		drm_gem_object_put(ta->tail_obj);
 	}
 	pvrsgx_kobj_drop_sent(sdev, &ta->state, ta->sent);
+	pvrsgx_tskip_job_fini(job);
 	if (ta->pb) {
 		pvrsgx_pb_put(ta->pb);
 		ta->pb = NULL;

@@ -182,8 +182,9 @@ run_actions() {
 }
 
 # checkpatch.pl and kernel-doc from a kernel tree: KERNEL_SCRIPTS=path/to/linux
+# (drm/tests/ is user-space test code, so checkpatch skips it)
 run_kernel() {
-	files=$(changed '^drm/.*\.[ch]$' | grep -Ev '\.mod\.c$|_trace\.h$')
+	files=$(changed '^drm/.*\.[ch]$' | grep -Ev '\.mod\.c$|_trace\.h$|^drm/tests/')
 	[ -n "$files" ] || return 0
 	L=${KERNEL_SCRIPTS:-}
 	if [ -z "$L" ] || [ ! -f "$L/scripts/checkpatch.pl" ]; then
@@ -222,8 +223,10 @@ run_mesa() {
 		;;
 	esac
 	mv "$out.cf" "$out"
-	filter \
-		"git clang-format $MB -- mesa/src"
+	# a warning: the driver has never been clang-formatted as a whole, and a
+	# contributor isn't held to more than the code around theirs
+	$PY -I "$here/difffilter.py" --check "$check" --base "$BASE" $all --warn \
+		--fix "git clang-format $MB -- mesa/src" ${tool_failed:+--tool-failed} < "$out"
 }
 
 # A GitHub annotation in CI, a plain line otherwise.

@@ -693,7 +693,7 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
    simple_mtx_unlock(&dd->lock);
    if (!va) {
       /* (a full texture heap is the caller's to fall back from, and a full code heap to empty) */
-      if (heap != SGX_HEAP_TEXTURE && !code)
+      if (heap != SGX_HEAP_TEXTURE && !code && !(attribs & SGXWS_ALLOC_RECOVERS))
          mesa_loge("sgx: heap %u has no room for %#llx bytes", heap,
                    (unsigned long long)bytes);
       e = -ENOMEM;
