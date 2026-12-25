@@ -319,7 +319,12 @@ static const struct pvrsgx_core_family families[] = {
 		.screen_y_shift = 16,
 		.te_aa = 0x20000000,
 		.vdm_ctl = 0xa2,
-		.pixel_event_cfg = 1,
+		/*
+		 * EVENT_PIXEL_PDS_INFO: with the SGX545's 1 (attribute size 0) a
+		 * CE4100's transfer lost the left 8 columns of its tile, as the
+		 * SGX530 did; the SGX530's value, to confirm.
+		 */
+		.pixel_event_cfg = 0x100ffe,
 		.cmds = &pvrsgx_cmd_core_sgx545,
 		.init_regs = sgx535_init_regs,
 		.num_init_regs = ARRAY_SIZE(sgx535_init_regs),

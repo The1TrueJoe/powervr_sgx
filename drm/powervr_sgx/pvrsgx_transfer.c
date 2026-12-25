@@ -133,12 +133,18 @@ int pvrsgx_transfer_job_init(struct drm_file *file, struct pvrsgx_job *job,
 static unsigned int probe_xfer[16];
 static int probe_xfer_n;
 module_param_array(probe_xfer, uint, &probe_xfer_n, 0444);
-MODULE_PARM_DESC(probe_xfer, "Bring-up (SGX530): idx,value pairs for transfer command words 0-16 (default none)");
+MODULE_PARM_DESC(probe_xfer, "Bring-up (SGX530, SGX535): idx,value pairs for transfer command words 0-16 and 101 (0x194) (default none)");
+
+static bool probe_xfer_core(struct pvrsgx_device *sdev)
+{
+	return sdev->family->core == 530 ||
+	       (IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535) && sdev->family->core == 535);
+}
 
 static void probe_xfer_words(struct pvrsgx_device *sdev, struct pvrsgx_fw_transfer_cmd *cmd)
 {
-	for (int i = 0; sdev->family->core == 530 && i + 1 < probe_xfer_n; i += 2)
-		if (probe_xfer[i] < 17)
+	for (int i = 0; probe_xfer_core(sdev) && i + 1 < probe_xfer_n; i += 2)
+		if (probe_xfer[i] < 17 || probe_xfer[i] == offsetof(typeof(*cmd), unk_194) / 4)
 			((u32 *)cmd)[probe_xfer[i]] = probe_xfer[i + 1];
 }
 
@@ -231,8 +237,11 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 	/*
 	 * The microkernel ORs this into DMS_CTRL's partition fields (b22-26). On the SGX530,
 	 * 7 pixel partitions stall a transfer after a few tiles; 3 vertex and 3 pixel don't.
+	 * The SGX535's first transfer stalled after its first tile: its value, to confirm.
 	 */
-	cmd->unk_194 = job->ctx->sdev->family->core == 530 ? 0x06c00000 : 0x07c00000;
+	cmd->unk_194 = job->ctx->sdev->family->core == 530 ||
+		       (IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535) &&
+			job->ctx->sdev->family->core == 535) ? 0x06c00000 : 0x07c00000;
 	probe_xfer_words(job->ctx->sdev, cmd);
 
 	/* No source syncs; one destination, the kernel's completion sync. */
