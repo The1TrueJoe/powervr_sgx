@@ -34,6 +34,7 @@
 #include <string.h>
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
+#include <GLES2/gl2ext.h>
 
 #define W 64
 
@@ -108,8 +109,9 @@ quad(GLuint prog, float z)
    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
-#define NK 5
-static const char *kills[NK] = {"tex", "ref", "u", "librw", "wined3d"};
+#define NK 7
+static const char *kills[NK] = {"tex", "ref", "u", "librw", "wined3d",
+                                "librw-dxt1", "wined3d-dxt1"};
 static const char *fss[] = {
    "precision mediump float;\n"
    "uniform sampler2D t;\n"
@@ -163,7 +165,12 @@ static const char *fss[] = {
    "   if (!(c.a >= ref.x)) discard;\n"
    "   gl_FragColor = c;\n"
    "}\n",
+   NULL, /* librw's on the DXT1 texture */
+   NULL, /* wined3d's on the DXT1 texture */
 };
+
+/* the card's texture: RGBA8, or DXT1 with punch-through alpha */
+static GLuint tex_rgba, tex_dxt1;
 
 /* pre: an opaque full-target quad first, at window depth 0.95 (opaque
  * geometry drawn before the cards in the same render) */
@@ -192,6 +199,7 @@ run(const char *target, GLuint *progs, GLuint red)
             glUniform4f(glGetUniformLocation(progs[k], "fogc"), 0.5f, 0.5f,
                         0.5f, 1);
          }
+         glBindTexture(GL_TEXTURE_2D, k >= 5 ? tex_dxt1 : tex_rgba);
          if (pre)
             quad(blue, 0.9f); /* window depth 0.95 */
          if (blend) {
@@ -266,6 +274,7 @@ main(void)
       texels[x * 4 + 3] = x < W / 2 ? 0 : 255;
    }
    glGenTextures(1, &tex);
+   tex_rgba = tex;
    glBindTexture(GL_TEXTURE_2D, tex);
    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, W, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
                 texels);
@@ -274,8 +283,49 @@ main(void)
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
+   /* W x 4 DXT1, mipmapped: left-half blocks in 3-color mode (c0 <= c1),
+    * every texel index 3, transparent black; right-half blocks opaque
+    * green (c0, 4-color mode). The games' foliage textures. */
+   if (strstr((const char *)glGetString(GL_EXTENSIONS),
+              "GL_EXT_texture_compression_s3tc") ||
+       strstr((const char *)glGetString(GL_EXTENSIONS),
+              "GL_EXT_texture_compression_dxt1")) {
+      unsigned char blocks[(W / 4) * 8];
+
+      glGenTextures(1, &tex_dxt1);
+      glBindTexture(GL_TEXTURE_2D, tex_dxt1);
+      for (int l = 0, w = W; w >= 1; l++, w /= 2) {
+         int nb = (w + 3) / 4;
+
+         for (int b = 0; b < nb; b++) {
+            unsigned char *k = blocks + b * 8;
+            int left = (b * 4 + 2) * (W / w) < W / 2;
+
+            /* c0, c1 (565, little endian), 2-bit indices */
+            k[0] = left ? 0x00 : 0xe0, k[1] = left ? 0x00 : 0x07;
+            k[2] = left ? 0xe0 : 0x00, k[3] = left ? 0x07 : 0x00;
+            memset(k + 4, left ? 0xff : 0x00, 4);
+         }
+         glCompressedTexImage2D(GL_TEXTURE_2D, l,
+                                GL_COMPRESSED_RGBA_S3TC_DXT1_EXT, w,
+                                l < 2 ? 4 >> l : 1, 0, nb * 8, blocks);
+      }
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                      GL_LINEAR_MIPMAP_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      if (glGetError() != GL_NO_ERROR) {
+         printf("FAIL dxt1: upload error\n");
+         failures++;
+      }
+   } else {
+      printf("no S3TC: the dxt1 cases sample the RGBA8 texture\n");
+      tex_dxt1 = tex_rgba;
+   }
+
    for (int k = 0; k < NK; k++)
-      progs[k] = program(fss[k]);
+      progs[k] = k >= 5 ? progs[k - 2] : program(fss[k]);
    red = program("precision mediump float;\n"
                  "void main() { gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n");
    glViewport(0, 0, W, W);
