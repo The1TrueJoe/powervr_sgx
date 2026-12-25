@@ -712,24 +712,32 @@ def build(a):
         if DIAG_R17_REG is not None:               # the patched value, before any memory access
             a.i(f"str #{DIAG_R17_REG // 4}, r17")
         if DIAG_VARIANTS:
-            # One register per encoding, then every register stored r17-relative
-            # (words 0x40-0x4f): with r17 read as 0, onto a page the host maps at 0.
-            def orload(r, v, f=""):
+            # r0-r12 stored r17-relative (words 0x40-0x4c), one write per register in
+            # its own encoding, then r0-r12 again (0x50-0x5c). With r17 read as 0, the
+            # stores land on a page the host maps at 0. r0 reads 0x2c here: the copies
+            # show whether a write lands and what it read.
+            def orload(r, v, f):
                 a.i(f"and r{r}, r{r}, #0 [skipinv{f}]")
                 a.i(f"or r{r}, r{r}, #{v & 0xffff} [skipinv{f}]")
                 a.i(f"or r{r}, r{r}, #{v >> 16} [skipinv rot=16{f}]")
-            for k, r in ((0x40, 0), (0x41, 1), (0x42, 17)):     # as the task starts
-                a.i(f"st.a.d r17, #{k}, r{r} [moe]")
-            a.i("limm r1, #0x11111110")
-            a.i("limm r2, #0x22222220 [skipinv]")
-            orload(3, 0x33333330)
-            orload(4, 0x44444440, " rcnt")
-            orload(5, 0x55555550, " mask=1")
-            a.i("mov r6, #6 [mask=1]")
-            a.i("mov r7, #7 [rcnt]")
-            a.i("mov r8, #8")
-            for r in range(1, 9):
-                a.i(f"st.a.d r17, #{0x47 + r}, r{r} [moe]")
+            for r in range(13):
+                a.i(f"st.a.d r17, #{0x40 + r}, r{r} [moe]")
+            a.i("idf")
+            a.i("wdf")
+            a.i("limm r1, #0x11111110 [skipinv]")
+            a.i("mov r2, r0 [mask=1]")
+            a.i("mov r3, r0 [rcnt]")
+            a.i("mov r4, r0")
+            a.i("mov r5, #5 [mask=1]")
+            a.i("mov r6, #6 [rcnt]")
+            orload(7, 0x77777770, " mask=1")
+            orload(8, 0x88888880, " rcnt")
+            a.i("and r9, r0, r0 [skipinv mask=1]")
+            a.i("imae r10, r0, #1, #1 [t2=u32]")
+            a.i("limm r11, #0x55")
+            a.i("mov r12, #12")
+            for r in range(13):
+                a.i(f"st.a.d r17, #{0x50 + r}, r{r} [moe]")
             a.i("idf")
             a.i("wdf")
         if not MULTI_MEM_CONTEXTS:
