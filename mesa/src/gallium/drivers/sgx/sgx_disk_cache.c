@@ -120,12 +120,14 @@ sgx_disk_cache_at_exit(void)
       if (screen->cache_pid != getpid())
          continue;
       simple_mtx_lock(&screen->cache_lock);
-      const bool held = screen->cache_held != NULL;
+      UNUSED const bool held = screen->cache_held != NULL;
 
       release_held(screen);
       simple_mtx_unlock(&screen->cache_lock);
+#ifdef ENABLE_SHADER_CACHE
       if (held)
          disk_cache_wait_for_idle(screen->disk_cache);
+#endif
    }
    simple_mtx_unlock(&cache_screens_lock);
 }
