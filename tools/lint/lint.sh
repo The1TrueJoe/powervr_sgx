@@ -222,8 +222,10 @@ run_mesa() {
 		;;
 	esac
 	mv "$out.cf" "$out"
-	filter \
-		"git clang-format $MB -- mesa/src"
+	# a warning: the driver has never been clang-formatted as a whole, and a
+	# contributor isn't held to more than the code around theirs
+	$PY -I "$here/difffilter.py" --check "$check" --base "$BASE" $all --warn \
+		--fix "git clang-format $MB -- mesa/src" ${tool_failed:+--tool-failed} < "$out"
 }
 
 # A GitHub annotation in CI, a plain line otherwise.
