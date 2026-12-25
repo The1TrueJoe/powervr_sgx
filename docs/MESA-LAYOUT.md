@@ -1,7 +1,10 @@
 # The Mesa driver's layout
 
-**Status: the plan for v0.4.0.** Its decisions are made.
-Nothing here has moved yet. When a step lands, this page is updated to say so.
+**Status: the plan for v0.4.0, partly done.** Its decisions are made. Steps 1 to 6 and
+10 have landed: the core table, the compiler's backends and the two checks are in the
+tree. Steps 7 to 9 wait on the SGX530's open pull requests ([The steps](#the-steps)).
+"Where it stands" below is the survey the plan started from; how to add a core to today's
+tree is [porting/new-core.md](porting/new-core.md).
 
 The Mesa side of the stack (`mesa/src/`) serves four cores and two shader instruction sets.
 This page says where each piece of it lives, how a new core plugs in, how a core's code is
@@ -135,6 +138,11 @@ changes:
 | native integers, GLSL 1.30 and up | `native_int` | yes | no |
 | volume textures; array textures | `tex_volume`, `tex_array` | yes | no |
 | shadow compares done by the texture unit | `tex_shadow_compare` | yes | no |
+| the PBE stores B, G, R, A bytes only (RGBA8 textures kept swapped) | `pbe_bgra_only` | no | yes |
+| the PBE writes rows only, never twiddled | `pbe_rows_only` | no | yes |
+| depth in the ZLS buffer as 16x16 Morton tiles, sampled in place | `zls_morton` | yes | no |
+| a twiddled level's tiles in Morton order inside each square | `twiddle_square_morton` | no | yes |
+| the later texture layouts not yet verified on this core: it keeps the ones it was brought up on | `tex_old_layouts` | no | yes |
 | instance slots: per-group loop exits, instance id | `instance_slots` | yes | no |
 | the larger varying sets | `big_varyings` | yes | no |
 | loop trips NIR unrolls | `max_unroll` | 16 | 8 |
@@ -272,7 +280,9 @@ cores run it, one of them supported.
 4. **A core with its own state words** brings `csbgen/<family>/` and its own gallium state
    files.
 5. **Owners, labels and the matrix,** as [CORES.md](CORES.md#adding-a-core) says.
-6. **CI:** `shader-diff` and `driver-diff` run the new core as soon as it has an entry.
+6. **CI:** add the core to `shader-diff`'s `CONFIGS` (`tools/usc/shader_diff.py`) and to
+   `driver-diff`'s core loop (`mesa/tests/driver-diff/driver_diff.sh`), so both checks
+   run it ([porting/new-core.md](porting/new-core.md#the-checks)).
 
 ## The steps
 
@@ -290,7 +300,7 @@ merges where they touch the same files.
 | 7 | `host_tiled` into named properties: textures, then shaders, then screen and context | `driver-diff`, hardware gate | |
 | 8 | Draw functions per frame model | `driver-diff`, hardware gate | |
 | 9 | The large files cut into topic files (`sgx_compile.c`, `sgx_program.c`, `sgx_draw.c`), each a move with no edits | both checks | |
-| 10 | [porting/mesa.md](porting/mesa.md), [porting/isa.md](porting/isa.md) and the directory READMEs; this page marked done | n/a | |
+| 10 | [porting/new-core.md](porting/new-core.md), [porting/mesa.md](porting/mesa.md), [porting/isa.md](porting/isa.md) and the directory READMEs, for today's tree; steps 7 to 9 update the pages they move | n/a | [#671](https://github.com/The1TrueJoe/powervr_sgx/pull/671) |
 
 The USSE2 slot is ready after step 5. The compiler steps come before the drm-shim so that
 the slot isn't waiting on it.

@@ -9,6 +9,12 @@
         ; (the DPM free, 0x1) has already cleared -- else end and let free_done complete it.
         ; A TRANSFER completes here directly (no rendezvous; its bookkeeping differs).
 pixel_done:
+        .if RENDER_3D_FORM
+            ld.a.d r1, r17, #SC_XFER_RENDER [moe]
+            wdf
+            test.and.ne p0, r1, r1
+            (p0) ba xr_end                       ; the render form's half
+        .endif
         ld.a.d r1, r17, #SC_XFER [moe]
         wdf
         test.and.ne p0, r1, r1
@@ -100,6 +106,12 @@ free_done:
         .endif
         limm r4, #1
         str #CR_EVENT_HOST_CLEAR/4, r4           ; ack EVENT_STATUS bit 0 (0x1)
+        .if RENDER_3D_FORM
+            ld.a.d r1, r17, #SC_XFER_RENDER [moe]
+            wdf
+            test.and.ne p0, r1, r1
+            (p0) ba xr_free                      ; the render form's half
+        .endif
         ld.a.d r1, r17, #SC_INFLIGHT [moe]       ; a render in flight?
         wdf
         test.and.eq p0, r1, r1
@@ -410,3 +422,6 @@ render_done_noop:
         idf
         wdf
         end
+        .if RENDER_3D_FORM
+            render_3d_done
+        .endif

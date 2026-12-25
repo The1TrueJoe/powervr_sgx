@@ -27,13 +27,28 @@
 static struct sgx_screen screen;
 static struct sgx_core core;
 
+/* the frame and texture properties of the SGX530 entry, or the SGX545's */
+static void
+use_core(bool sgx530)
+{
+   const struct sgx_core *c = sgx_core_by_name(sgx530 ? "sgx530" : "sgx545");
+
+   memset(&core, 0, sizeof(core));
+   core.host_tiled = c->host_tiled;
+   core.pbe_bgra_only = c->pbe_bgra_only;
+   core.pbe_rows_only = c->pbe_rows_only;
+   core.zls_morton = c->zls_morton;
+   core.twiddle_square_morton = c->twiddle_square_morton;
+   core.tex_shadow_compare = c->tex_shadow_compare;
+   core.tex_old_layouts = c->tex_old_layouts;
+   screen.core = &core;
+}
+
 static void
 init(bool host_tiled, bool integers)
 {
    memset(&screen, 0, sizeof(screen));
-   memset(&core, 0, sizeof(core));
-   core.host_tiled = host_tiled;
-   screen.core = &core;
+   use_core(host_tiled);
    /* pipe_screen::shader_caps is const in Gallium; the test's screen is
     * writable, so set the cap through a non-const view of it. */
    ((struct pipe_shader_caps *)screen.base.shader_caps)[MESA_SHADER_FRAGMENT]

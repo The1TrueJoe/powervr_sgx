@@ -122,31 +122,38 @@ The steps below are how the SGX544's encoding was established.
 ## 3. The compiler side
 
 The compiler is [`mesa/src/sgx/compiler`](../../mesa/src/sgx/compiler/README.md) (NIR to
-USSE). It encodes through the isaspec description in
-[`mesa/src/sgx/isa`](../../mesa/src/sgx/isa/README.md). A new core touches these parts.
+USSE): a shared front end, and a backend per instruction set, `usse1/` and
+[`usse2/`](../../mesa/src/sgx/compiler/usse2/README.md). It encodes through the isaspec
+descriptions in [`mesa/src/sgx/isa`](../../mesa/src/sgx/isa/README.md). A new core
+touches these parts; [new-core.md](new-core.md#the-compiler-per-instruction-set) has the
+whole map.
 
 - **Instruction-set description.**
   - A USSE core: per-core differences in `sgx.xml`, plus a feature list for classes the
     core lacks.
-  - A USSE2 core: its own XML under the same tooling.
-  - The forms the compiler emits are templates in `sgx_forms.c`; each is backed by a
-    line in `isa/tests/*.txt` that must round-trip.
+  - A USSE2 core: `sgx2.xml`, the SGX544's, under the same tooling; another USSE2 core
+    adds what differs.
+  - The USSE1 forms the compiler emits are templates in `usse1/sgx_forms.c`; each is
+    backed by a line in `isa/tests/*.txt` that must round-trip.
   - ISA README "What isaspec can't express" covers the modal state (format control,
     MOE) and the isaspec patch.
-- **Per-core options.** The driver passes the core's facts in
-  `struct sgx_compile_options`, filled from the Mesa driver's per-core table. Facts
-  that differ per core:
+- **Per-core facts.** The compiler reads the core's entry in the core table
+  (`mesa/src/sgx/common/cores/<core>.h`) through `opts->core`, and a NULL core means the
+  SGX545. The driver's own choices (F16 samples, the texture channel order, the
+  front-facing source) come in `struct sgx_compile_options`. Facts that differ per core:
   - temporaries (124 on the SGX545), PA (128) and the SA budget after the driver's
     reserved registers;
   - operand number widths and internal registers;
   - iteration and sample limits;
-  - F16 and C10 support (`f16`), efo and fdual availability;
+  - F16 and C10 support (`f16`, `c10`), efo and fdual availability (`efo_coissue`,
+    `fdual`), and the instructions a core lacks or reads differently (`fsin`, `fsqrt`,
+    `fminmax3`, `src0_abs_negates`, `rpt_steps_all`);
   - PDS-only samples (`pds_samples_alone`) and F16 sample returns (`f16_samples`);
   - texture channel order (`tex_bgra`);
   - the front-facing source (`front_sa`).
 
   Keep tunables (unroll limits, peephole limits) apart from hardware facts.
-- **NIR lowering** (`sgx_nir.c`): lower what the core lacks, in NIR, with Mesa's
+- **NIR lowering** (`sgx_nir.c`, shared by both backends): lower what the core lacks, in NIR, with Mesa's
   passes where they exist:
   - integer and boolean math as floats if the core computes GLSL ES 1.0 `int` that
     way;
@@ -169,11 +176,14 @@ USSE). It encodes through the isaspec description in
   on it. hwt_p12's same-word timing tests are the model.
 - **Checks**, each one passing before the next:
   1. `meson test --suite sgx`: the ISA round trip (`sgx_isa`) and the end-to-end gtests
-     (`sgx_compiler`, shaders built with `nir_builder`, every word decoded).
+     (`usse1/tests/` and `usse2/tests/`, shaders built with `nir_builder`, every word
+     decoded).
   2. A corpus run ([`tools/usc/run_corpus.py`](../../tools/usc/run_corpus.py) over the
      corpus files): every emitted word decodes with no unknown bit and round-trips.
      Instruction and temporary counts should not regress
-     ([`tools/usc/count.py`](../../tools/usc/count.py)).
+     ([`tools/usc/count.py`](../../tools/usc/count.py)). The `shader-diff` check does this
+     on every pull request, for every core in its list
+     ([`tools/usc`](../../tools/usc/README.md#the-shader-diff-check)).
   3. A hardware test for every form the compiler newly emits, before relying on it.
   4. dEQP-GLES2 on the hardware, then real applications
      ([PERF.md](../PERF.md), [PIGLIT.md](../PIGLIT.md)).

@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Joseph Telaak
+#
+# The powervr-sgx-video package (video/packaging/mkdeb.sh): Cedarview's VA-API
+# driver and decoder broker, for amd64 and i386, built in Debian 13 containers
+# with video/'s CPU checks; then lintian, apt install, checks, remove and purge
+# in a clean container of each (video/packaging/deb-test.sh). It is optional:
+# the powervr-sgx metapackage only suggests it. No MSVDX and no firmware here,
+# so nothing decodes (docs/VIDEO.md).
+#
+# release.yml and nightly.yml call it for the release's package.
+name: powervr-sgx-video-deb
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_version:
+        description: the package version (0.4.0); empty for a git snapshot
+        type: string
+        default: ''
+    outputs:
+      artifact:
+        description: the name of the artifact holding the packages
+        value: powervr-sgx-video-deb
+  push:
+    branches: [dev]
+    paths:
+      - video/**
+      - mesa/debian/BREAKS
+      - .github/workflows/powervr-sgx-video-deb.yml
+  pull_request:
+    paths:
+      - video/**
+      - mesa/debian/BREAKS
+      - .github/workflows/powervr-sgx-video-deb.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: powervr-sgx-video-deb-${{ github.ref }}-${{ inputs.release_version }}
+  cancel-in-progress: ${{ !inputs.release_version }}
+
+jobs:
+  deb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, amd64 and i386 (Debian 13)
+        env:
+          RELEASE: ${{ inputs.release_version }}
+        run: |
+          set -eux
+          v=$(git rev-parse --short HEAD)
+          d=$(git log -1 --format=%cd --date=format:%Y%m%d)
+          # as the other packages: a snapshot sorts below every release
+          ver=${RELEASE:-0~git$d.$v}
+          mkdir -p out
+          for a in amd64 i386; do
+            p=linux/$a l=; [ $a = i386 ] && p=linux/386 l=linux32
+            # a pull of the other arch retags debian:trixie; run --platform doesn't pull again
+            docker pull -q --platform $p debian:trixie
+            docker run --rm --platform $p -v "$PWD:/w" -w /w -e VER="$ver" \
+              -e COMMIT="$(git rev-parse --short=8 HEAD)" -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+              debian:trixie $l sh -euc '
+                apt-get update -qq
+                DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                  build-essential pkg-config libva-dev libdrm-dev python3 dpkg-dev > /dev/null
+                sh video/packaging/mkdeb.sh "$VER" out'
+          done
+          ls -l out
+          [ "$(ls out/*.deb | wc -l)" = 2 ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: powervr-sgx-video-deb
+          path: out/*.deb
+          retention-days: 30
+
+  install:
+    needs: deb
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, platform: linux/amd64, personality: '' }
+          - { arch: i386, platform: linux/386, personality: linux32 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: powervr-sgx-video-deb
+          path: debs
+      - name: lintian, install, check, remove (${{ matrix.arch }})
+        run: |
+          set -eux
+          docker pull -q --platform ${{ matrix.platform }} debian:trixie
+          docker run --rm --platform ${{ matrix.platform }} -v "$PWD:/w" -w /w debian:trixie \
+            ${{ matrix.personality }} sh video/packaging/deb-test.sh debs/powervr-sgx-video_*_${{ matrix.arch }}.deb

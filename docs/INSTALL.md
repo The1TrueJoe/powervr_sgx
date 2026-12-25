@@ -49,6 +49,9 @@ removed again.
 | Firmware | `powervr-sgx-firmware` | The open microkernel every SGX core runs, and `powervr-sgx-detect`. |
 | Mesa | `mesa-sgx` | Mesa with the `sgx` driver (OpenGL, OpenGL ES, EGL, GBM) in `/opt/sgx`. Debian's Mesa stays: programs use ours where the GPU driver is loaded, and Debian's everywhere else. |
 
+On Cedarview, `powervr-sgx-video` adds experimental hardware H.264 decoding. The metapackage
+only suggests it, as it needs firmware you get yourself: [VIDEO.md](VIDEO.md).
+
 You need Debian 13 already installed, an internet connection, and a user that can run
 `sudo`.
 
