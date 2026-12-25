@@ -10,6 +10,15 @@
 struct pvrsgx_cmd_core;
 
 /*
+ * The core ids the driver tells apart, as the SGX numbers them (struct
+ * pvrsgx_family::core, read from the core's ID register and from the device
+ * tree's binding). The SGX545's revs (1014, 10131) are a different field.
+ */
+#define PVRSGX_CORE_SGX530	530	/* TI OMAP3630, single context */
+#define PVRSGX_CORE_SGX544	544	/* Allwinner A31's SGX544MP2, two cores */
+#define PVRSGX_CORE_SGX545	545	/* Intel CE5300, Cedarview, Clover Trail */
+
+/*
  * Core features, as the SGX_FEATURE_* names of the GPL sgxfeaturedefs.h.
  * Only those the driver's design depends on are listed.
  */
@@ -54,6 +63,8 @@ struct pvrsgx_cmd_core;
 /* The USSE instruction set, for the shader validator's tables. */
 enum pvrsgx_isa {
 	PVRSGX_ISA_SGX545,
+	/* SGX543, 544, 554: no table yet, so the validator refuses every word. */
+	PVRSGX_ISA_USSE2,
 };
 
 /* A device-virtual range, [base, end). */
@@ -155,6 +166,7 @@ struct pvrsgx_core_regs {
 	u32 soft_reset_cores;		/* every unit's reset but the BIF's */
 	u32 event_kick2;
 	u32 event_kick2_now;
+	bool host_kick2;		/* the CCB doorbell is event_kick2, not EVENT_KICK */
 	u32 use_code_base0;
 	u32 pds_exec_base;
 	u32 pds_pc_base;		/* the PDS program counter, a debug read (0 if unnamed) */
@@ -163,6 +175,8 @@ struct pvrsgx_core_regs {
 	u32 bif_fault_addr;		/* BIF_FAULT's address field */
 	u32 bif_bank_set;
 	u32 bif_bank0;
+	u32 bif_ctrl_inval;		/* the directory cache invalidate, if not BIF_CTRL's */
+	u32 bif_ctrl_inval_all;
 	u32 bif_mem_req_stat;		/* BIF_MEM_REQ_STAT, 0 if unknown */
 	u32 use_code_base_dm_shift;	/* USE_CODE_BASE's data-master field */
 	u32 use_code_base_addr_shift;	/* USE_CODE_BASE's address unit, log2 bytes */
@@ -184,6 +198,98 @@ struct pvrsgx_core_init_reg {
 	u16 reg;
 	u32 val;
 };
+
+/**
+ * struct pvrsgx_core_mp - A multi-core part's register window
+ *
+ * The window is made of banks: bank 0 at offset 0, where the single-core
+ * layout is and where some writes reach every core; the master's registers;
+ * and one bank per core. Registers a core holds for itself (its directory
+ * lists, BIF_BANK0) are written and read through the core's own bank.
+ */
+struct pvrsgx_core_mp {
+	/** @window: Bytes of register window the bus glue maps. */
+	u32 window;
+	/** @bank_size: Bytes per bank. */
+	u32 bank_size;
+	/** @core0: Core 0's bank; core i's follows at i * @bank_size. */
+	u32 core0;
+	/** @max_cores: Core banks the window has room for. */
+	u32 max_cores;
+	/** @master_core_id: The master's core ID register. */
+	u32 master_core_id;
+	/** @master_core_id_cores: Its number-of-cores field. */
+	u32 master_core_id_cores;
+	/**
+	 * @clocks_on: Master writes, in order, that switch the cores' clocks
+	 * on; until they are done, reading bank 0 or a core bank hangs the bus.
+	 */
+	const struct pvrsgx_core_init_reg *clocks_on;
+	/** @num_clocks_on: Entries in @clocks_on. */
+	unsigned int num_clocks_on;
+	/** @master_soft_reset: The master's soft reset, pulsed to reset every unit and core. */
+	u32 master_soft_reset;
+	/** @master_soft_reset_all: What the pulse sets in it. */
+	u32 master_soft_reset_all;
+	/** @master_bif_ctrl: The master's BIF control, cleared during the pulse. */
+	u32 master_bif_ctrl;
+	/** @slc_ctrl: The master's system-level cache control, 0 with no system cache. */
+	u32 slc_ctrl;
+	/**
+	 * @slc_ctrl_init: What @slc_ctrl takes after the reset, with its
+	 * invalidate requests enabled.
+	 */
+	u32 slc_ctrl_init;
+	/** @slc_ctrl_bypass: The master's system-level cache bypass, 0 with no system cache. */
+	u32 slc_ctrl_bypass;
+	/**
+	 * @slc_ctrl_bypass_init: What @slc_ctrl_bypass takes after the reset,
+	 * caching what it can.
+	 */
+	u32 slc_ctrl_bypass_init;
+};
+
+/**
+ * struct pvrsgx_core_edm_task - Bring-up: one EDM task started by the host
+ *
+ * The defaults of a bring-up core's debugfs "edm_task" (pvrsgx_edm_task.c):
+ * an event PDS program that is one DOUTU, started with EVENT_KICK2 in core
+ * 0's bank, and the registers that show whether the task ran. Its event PDS
+ * values and DOUTU words are also what the microkernel's start uses on that
+ * core (pvrsgx_fw.c, on the SGX544's start).
+ */
+struct pvrsgx_core_edm_task {
+	/** @event_pds_data0: EVENT_PDS_DATA0. */
+	u32 event_pds_data0;
+	/** @event_pds_data1: EVENT_PDS_DATA1. */
+	u32 event_pds_data1;
+	/** @event_pds_enable: EVENT_PDS_ENABLE while the task is kicked. */
+	u32 event_pds_enable;
+	/** @doutu: The DOUTU's three words; word 0 without the code offset. */
+	u32 doutu[3];
+	/**
+	 * @doutu_offset_bytes: Word 0 takes the code offset in bytes at b4,
+	 * not in 8-byte instructions at b4. A guess where a core's field
+	 * isn't known (the SGX544's: only offset 0 is confirmed).
+	 */
+	bool doutu_offset_bytes;
+	/** @use_code_base_dm: The data master code base 15 names. */
+	u32 use_code_base_dm;
+	/**
+	 * @edm_busy: Two registers whose XOR counts the EDM tasks in flight;
+	 * either alone may be nonzero at idle.
+	 */
+	u32 edm_busy[2];
+	/**
+	 * @bif_req_names: Names of BIF_INT_STAT's fault requestor bits, where
+	 * known, for the run's report.
+	 */
+	const char *bif_req_names[16];
+};
+
+/* BIF_FAULT's fields: the requestor's CID at b0-3, its SB at b4-8, the page above. */
+#define PVRSGX_BIF_FAULT_CID_MASK		GENMASK(3, 0)
+#define PVRSGX_BIF_FAULT_SB_MASK		GENMASK(8, 4)
 
 /**
  * struct pvrsgx_core_family - What one SGX5xx core design has in common
@@ -210,6 +316,8 @@ struct pvrsgx_core_family {
 	u32 va_bits;
 	/** @heaps: The device-virtual layout, within @va_bits. */
 	const struct pvrsgx_heap_layout *heaps;
+	/** @mp: The banks and master of a multi-core part, or NULL for one core. */
+	const struct pvrsgx_core_mp *mp;
 	/** @quirks: PVRSGX_QUIRK_*. */
 	u32 quirks;
 	/**
@@ -231,10 +339,18 @@ struct pvrsgx_core_family {
 	/**
 	 * @data_no_edmprotect: Map the kernel data arena without EDMPROTECT. A
 	 * bring-up stopgap for the SGX530, whose microkernel task's stores to an
-	 * EDMPROTECT page fault. It runs only with allow_unisolated, which
-	 * already gives up client isolation on such a core.
+	 * EDMPROTECT page fault. It runs only with @unisolated, which already
+	 * gives up client isolation on such a core.
 	 */
 	bool data_no_edmprotect;
+	/**
+	 * @unisolated: Client isolation is open on this core: client code is taken
+	 * unvalidated, and a client can reach the firmware and the other clients'
+	 * commands. A property of the core: a single-context core with it runs
+	 * only with allow_unisolated, and a gated core only with its own module
+	 * option (pvrsgx_core_enabled(), docs/CORES.md).
+	 */
+	bool unisolated;
 	/** @tile_w_log2: log2 of a tile's width in pixels (tiles are 16 high). */
 	u32 tile_w_log2;
 	/** @screen_y_shift: Where the TA command's screen size word puts h - 1. */
@@ -245,9 +361,9 @@ struct pvrsgx_core_family {
 	u32 vdm_ctl;
 	/**
 	 * @pixel_event_cfg: The 3D's 0xa64, next to the pixel-event program's
-	 * address and rows: 1 on the SGX545. On the SGX530 its attribute size
-	 * (b13-21) is 128, room for the end-of-tile task's DMA'd PBE words
-	 * (docs/porting/cores/sgx530.md).
+	 * address and rows: 1 on the SGX545, 0x4000 on the SGX544. On the SGX530
+	 * its attribute size (b13-21) is 128, room for the end-of-tile task's
+	 * DMA'd PBE words (docs/porting/cores/sgx530.md).
 	 */
 	u32 pixel_event_cfg;
 	/** @cmds: What its client commands are checked against (pvrsgx_cmd_defs.c). */
@@ -256,6 +372,8 @@ struct pvrsgx_core_family {
 	const struct pvrsgx_core_init_reg *init_regs;
 	/** @num_init_regs: Entries in @init_regs. */
 	unsigned int num_init_regs;
+	/** @edm_task: Bring-up: debugfs edm_task's defaults, or NULL for none. */
+	const struct pvrsgx_core_edm_task *edm_task;
 };
 
 /**
@@ -295,6 +413,7 @@ static inline bool pvrsgx_core_single_context(const struct pvrsgx_core_family *f
 }
 
 extern bool pvrsgx_edm_init;
+extern bool pvrsgx_allow_unisolated;
 
 /*
  * Whether the microkernel-written data is mapped EDM-protected: the firmware
@@ -310,10 +429,9 @@ static inline bool pvrsgx_data_edmprotect(const struct pvrsgx_core_family *f)
 	return !f->data_no_edmprotect || pvrsgx_edm_init;
 }
 
-extern bool pvrsgx_allow_unisolated;
-
 const struct pvrsgx_core_family *pvrsgx_core_family_get(unsigned int core);
 bool pvrsgx_core_family_usable(const struct pvrsgx_core_family *f);
+bool pvrsgx_core_enabled(unsigned int core, const char **param);
 const struct pvrsgx_core_info *pvrsgx_core_lookup(const struct pvrsgx_core_family *family,
 						  u32 core_id, u32 core_rev);
 

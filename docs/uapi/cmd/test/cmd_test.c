@@ -216,7 +216,8 @@ static void test_extensions(void)
 	EXPECT_EQ(submit_render(core545, &no_exts, &r, &all), -EOPNOTSUPP,
 		  "an extension this core doesn't accept");
 
-	EXPECT_EQ(pvrsgx_cmd_ext_mask(def), BIT_ULL(DRM_POWERVR_SGX_EXT_SGX545_RENDER),
+	EXPECT_EQ(pvrsgx_cmd_ext_mask(def), BIT_ULL(DRM_POWERVR_SGX_EXT_SGX545_RENDER) |
+		  BIT_ULL(DRM_POWERVR_SGX_EXT_VIS_RESULTS),
 		  "render's extension mask on the SGX545");
 	EXPECT_EQ(pvrsgx_cmd_ext_mask(core545->cmds[PVRSGX_CMD_TRANSFER]), 0,
 		  "transfer takes no extension");
@@ -374,12 +375,108 @@ static void test_sgx530(void)
 	}
 	EXPECT_EQ(pvrsgx_cmd_copy(c->cmds[PVRSGX_CMD_RENDER], UPTR(&r), &all, &present), 0,
 		  "an SGX530 render copies");
+	/* The SGX545's render extension; occlusion results are the SGX545's alone. */
 	EXPECT_EQ(pvrsgx_cmd_ext_mask(c->cmds[PVRSGX_CMD_RENDER]),
-		  pvrsgx_cmd_ext_mask(core545->cmds[PVRSGX_CMD_RENDER]),
+		  BIT_ULL(DRM_POWERVR_SGX_EXT_SGX545_RENDER),
 		  "the SGX530 has the SGX545 render extension");
 	EXPECT_EQ(pvrsgx_cmd_ext_mask(c->cmds[PVRSGX_CMD_TRANSFER]),
 		  BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER) | BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_ZLS),
 		  "the SGX530 transfer extensions");
+}
+
+/* The SGX544 in bring-up: a transfer as the SGX545's, a render with its own extension. */
+static void test_sgx544(void)
+{
+	const struct pvrsgx_cmd_core *c = &pvrsgx_cmd_core_sgx544;
+	const struct pvrsgx_cmd_def *def = c->cmds[PVRSGX_CMD_TRANSFER];
+	struct drm_powervr_sgx_cmd_transfer t = {
+		.head.size = sizeof(t),
+		.bg_block_addr = 0x3e000200,
+		.pixel_event_pds_addr = 0x2e000100,
+		.pixel_event_pds_rows = 4,
+		.last_tile_x = 3,
+		.last_tile_y = 3,
+	};
+	struct pvrsgx_cmd_transfer_all all;
+	struct pvrsgx_cmd_ctx x = ctx();
+	u64 present;
+
+	EXPECT_EQ(c->va_bits, 32, "the SGX544's address bits");
+	EXPECT_EQ(c->max_samples, 4, "the SGX544 renders 4x");
+	EXPECT_EQ(c->cmds[PVRSGX_CMD_RENDER]->supported, 1, "the SGX544 render");
+	EXPECT_EQ(c->cmds[PVRSGX_CMD_TA_KICK]->supported, 1, "the SGX544 TA kick");
+	EXPECT_EQ(pvrsgx_cmd_ext_mask(c->cmds[PVRSGX_CMD_RENDER]),
+		  BIT_ULL(DRM_POWERVR_SGX_EXT_SGX544_RENDER) |
+		  BIT_ULL(DRM_POWERVR_SGX_EXT_VIS_RESULTS) |
+		  BIT_ULL(DRM_POWERVR_SGX_EXT_SGX544_ZLS), "the SGX544 render extensions");
+	EXPECT_EQ(pvrsgx_cmd_ext_mask(c->cmds[PVRSGX_CMD_TA_KICK]), 0, "no SGX544 kick extension");
+	EXPECT_EQ(def->supported, 1, "the SGX544 transfer");
+	EXPECT_EQ(pvrsgx_cmd_ext_mask(def),
+		  BIT_ULL(DRM_POWERVR_SGX_EXT_SGX544_TRANSFER_REGIONS) |
+		  BIT_ULL(DRM_POWERVR_SGX_EXT_SGX544_TA),
+		  "the SGX544 transfer extension");
+	EXPECT_EQ(pvrsgx_cmd_copy(def, UPTR(&t), &all, &present), 0, "an SGX544 transfer copies");
+	EXPECT_EQ(pvrsgx_cmd_check(c, def, &x, &all, present), 0, "its checks");
+}
+
+/* The SGX544 render: its extension's fields, and the kick's stream at 16 bytes. */
+static void test_sgx544_render(void)
+{
+	const struct pvrsgx_cmd_core *c = &pvrsgx_cmd_core_sgx544;
+	const struct pvrsgx_cmd_def *def = c->cmds[PVRSGX_CMD_RENDER];
+	const struct pvrsgx_cmd_def *kdef = c->cmds[PVRSGX_CMD_TA_KICK];
+	struct drm_powervr_sgx_cmd_render r = good_render();
+	struct drm_powervr_sgx_ext_sgx544_render e = {
+		.base.name = DRM_POWERVR_SGX_EXT_SGX544_RENDER,
+		.bg_block_addr = 0x3e000200,
+		.region_headers_addr = 0x3e001000,
+	};
+	struct drm_powervr_sgx_ext_sgx544_zls z = {
+		.base.name = DRM_POWERVR_SGX_EXT_SGX544_ZLS,
+		.flags = DRM_POWERVR_SGX_EXT_SGX544_ZLS_LOAD_FLAG,
+	};
+	struct drm_powervr_sgx_cmd_ta_kick k = { .head.size = sizeof(k), .vdm_base = 0x3e002000 };
+	struct pvrsgx_cmd_render_all all;
+	struct pvrsgx_cmd_ta_kick_all kall;
+	struct pvrsgx_cmd_ctx x = ctx();
+	u64 present;
+
+	r.depth_addr = 0;
+	r.head.extensions = UPTR(&e);
+	EXPECT_EQ(submit_render(c, def, &r, &all), 0, "an SGX544 render");
+	EXPECT_EQ(all.sgx544_render.bg_block_addr, 0x3e000200, "its background block");
+	EXPECT_EQ(all.sgx544_render.region_headers_addr, 0x3e001000, "its region headers");
+	e.flags = 1;
+	EXPECT_EQ(submit_render(c, def, &r, &all), -EINVAL, "a reserved flag");
+	e.flags = 0;
+	e.region_headers_core_stride = 0x400;
+	EXPECT_EQ(submit_render(c, def, &r, &all), 0, "a second core's region headers");
+	e.region_headers_core_stride = 0x40010;
+	EXPECT_EQ(submit_render(c, def, &r, &all), -EINVAL, "a core stride past the limit");
+	e.region_headers_core_stride = 0;
+	e.bg_block_addr = 0x3e000208;
+	EXPECT_EQ(submit_render(c, def, &r, &all), -EINVAL, "a misaligned background block");
+	e.bg_block_addr = 0x3e3fff00;
+	EXPECT_EQ(submit_render(c, def, &r, &all), -EINVAL, "a background block past the mapping");
+	e.bg_block_addr = 0x3e000200;
+	e.region_headers_addr = 0;
+	EXPECT_EQ(submit_render(c, def, &r, &all), -EINVAL, "no region headers");
+	e.region_headers_addr = 0x3e001000;
+	e.base.next = UPTR(&z);
+	EXPECT_EQ(submit_render(c, def, &r, &all), 0, "depth and stencil kept");
+	EXPECT_EQ(all.sgx544_zls.flags, DRM_POWERVR_SGX_EXT_SGX544_ZLS_LOAD_FLAG, "and loaded");
+	z.flags = DRM_POWERVR_SGX_EXT_SGX544_ZLS_LOAD_FLAG << 1;
+	EXPECT_EQ(submit_render(c, def, &r, &all), -EINVAL, "an unknown ZLS flag");
+	z.flags = 0;
+	z._padding_14 = 1;
+	EXPECT_EQ(submit_render(c, def, &r, &all), -EINVAL, "ZLS padding in use");
+
+	EXPECT_EQ(pvrsgx_cmd_copy(kdef, UPTR(&k), &kall, &present), 0, "an SGX544 TA kick copies");
+	EXPECT_EQ(pvrsgx_cmd_check(c, kdef, &x, &kall, present), 0, "its checks");
+	EXPECT_EQ(pvrsgx_cmd_check_mapped(c, kdef, &x, &kall, present), 0, "its 4 KiB mapped");
+	k.vdm_base = 0x3e002004;
+	EXPECT_EQ(pvrsgx_cmd_copy(kdef, UPTR(&k), &kall, &present), 0, "copies");
+	EXPECT_EQ(pvrsgx_cmd_check(c, kdef, &x, &kall, present), -EINVAL, "a stream not at 16 bytes");
 }
 
 /* copy, checks and cross-field checks of a transfer on @core */
@@ -519,6 +616,111 @@ static void test_sgx530_zls(void)
 	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "ZLS alone");
 }
 
+/* The SGX544's 3D-only render: the region headers come from the transfer extension. */
+static void test_sgx544_transfer_regions(void)
+{
+	const struct pvrsgx_cmd_core *c = &pvrsgx_cmd_core_sgx544;
+	struct drm_powervr_sgx_ext_sgx544_transfer_regions e = {
+		.base.name = DRM_POWERVR_SGX_EXT_SGX544_TRANSFER_REGIONS,
+		.region_headers_addr = 0x3e100000,
+	};
+	struct drm_powervr_sgx_cmd_transfer t = {
+		.head.size = sizeof(t),
+		.head.extensions = UPTR(&e),
+		.bg_block_addr = 0x3e000200,
+		.pixel_event_pds_addr = 0x2e000100,
+		.pixel_event_pds_rows = 4,
+		.last_tile_x = 3,
+		.last_tile_y = 3,
+	};
+
+	EXPECT_EQ(submit_transfer(c, &t), 0, "a 3D-only render on the SGX544");
+	EXPECT_EQ(submit_transfer(core545, &t), -EOPNOTSUPP, "the SGX545 refuses it");
+	EXPECT_EQ(submit_transfer(&pvrsgx_cmd_core_sgx530, &t), -EOPNOTSUPP, "the SGX530 refuses it");
+	e.region_headers_addr = 0;
+	EXPECT_EQ(submit_transfer(c, &t), -EINVAL, "region headers with no address");
+	e.region_headers_addr = 0x3e100008;
+	EXPECT_EQ(submit_transfer(c, &t), -EINVAL, "region headers not 16-aligned");
+	e.region_headers_addr = 0x3e100000;
+	e.flags = 1;
+	EXPECT_EQ(submit_transfer(c, &t), -EINVAL, "a flag the SGX544 has none of");
+	e.flags = 0;
+	e._padding_14 = 1;
+	EXPECT_EQ(submit_transfer(c, &t), -EINVAL, "nonzero padding");
+	e._padding_14 = 0;
+
+	/* 4 x 4 tiles: 192 bytes of headers, the last ones ending at the heap's end */
+	e.region_headers_addr = 0x3e400000 - 192;
+	EXPECT_EQ(submit_transfer(c, &t), 0, "a header array ending at its heap's end");
+	e.region_headers_addr += 16;
+	EXPECT_EQ(submit_transfer(c, &t), -EINVAL, "a header array that runs past its heap");
+	t.last_tile_x = 2;	/* 3 x 4 tiles: 144 bytes, so it fits again */
+	EXPECT_EQ(submit_transfer(c, &t), 0, "a narrower tile range");
+}
+
+/* The SGX544's TA pass: the VDM control stream comes from the transfer extension. */
+static void test_sgx544_ta(void)
+{
+	const struct pvrsgx_cmd_core *c = &pvrsgx_cmd_core_sgx544;
+	struct drm_powervr_sgx_ext_sgx544_ta e = {
+		.base.name = DRM_POWERVR_SGX_EXT_SGX544_TA,
+		.vdm_addr = 0x3e100000,
+		.width = 64,
+		.height = 64,
+	};
+	struct drm_powervr_sgx_ext_sgx544_transfer_regions r = {
+		.base.name = DRM_POWERVR_SGX_EXT_SGX544_TRANSFER_REGIONS,
+		.region_headers_addr = 0x3e200000,
+	};
+	struct drm_powervr_sgx_cmd_transfer t = {
+		.head.size = sizeof(t),
+		.head.extensions = UPTR(&e),
+		.bg_block_addr = 0x3e000200,
+		.pixel_event_pds_addr = 0x2e000100,
+		.pixel_event_pds_rows = 4,
+		.last_tile_x = 3,
+		.last_tile_y = 3,
+	};
+
+	e.base.next = UPTR(&r);
+	EXPECT_EQ(submit_transfer(c, &t), 0, "a transfer with a TA on the SGX544");
+	e.base.next = 0;
+	EXPECT_EQ(submit_transfer(c, &t), -EINVAL, "a TA with no region array to mark");
+	e.base.next = UPTR(&r);
+	EXPECT_EQ(submit_transfer(core545, &t), -EOPNOTSUPP, "the SGX545 refuses it");
+	EXPECT_EQ(submit_transfer(&pvrsgx_cmd_core_sgx530, &t), -EOPNOTSUPP, "the SGX530 refuses it");
+	e.vdm_addr = 0;
+	EXPECT_EQ(submit_transfer(c, &t), -EINVAL, "a TA with no VDM stream");
+	e.vdm_addr = 0x3e100008;
+	EXPECT_EQ(submit_transfer(c, &t), -EINVAL, "the VDM stream not 16-aligned");
+	e.vdm_addr = 0x3e400000 - 4096;
+	EXPECT_EQ(submit_transfer(c, &t), 0, "a stream ending at its heap's end");
+	e.vdm_addr += 16;
+	EXPECT_EQ(submit_transfer(c, &t), -EINVAL, "a stream that runs past its heap");
+	e.vdm_addr = 0x3e100000;
+	e.flags = 1;
+	EXPECT_EQ(submit_transfer(c, &t), -EINVAL, "a flag the SGX544 has none of");
+	e.flags = 0;
+	e._padding_14 = 1;
+	EXPECT_EQ(submit_transfer(c, &t), -EINVAL, "nonzero padding");
+	e._padding_14 = 0;
+	/* The target's size: 4 x 4 tiles of 32 pixels, so 128 x 128 is the most. */
+	e.width = 128;
+	e.height = 128;
+	EXPECT_EQ(submit_transfer(c, &t), 0, "a target the size of the tile range");
+	e.width = 129;
+	EXPECT_EQ(submit_transfer(c, &t), -EINVAL, "a width past the tile range");
+	e.width = 64;
+	e.height = 129;
+	EXPECT_EQ(submit_transfer(c, &t), -EINVAL, "a height past the tile range");
+	e.height = 0;
+	EXPECT_EQ(submit_transfer(c, &t), -EINVAL, "a TA with no height");
+	e.height = 64;
+	e.width = 0;
+	EXPECT_EQ(submit_transfer(c, &t), -EINVAL, "a TA with no width");
+	e.width = 64;
+}
+
 int main(void)
 {
 	test_render_copy();
@@ -530,6 +732,10 @@ int main(void)
 	test_sgx530();
 	test_sgx530_transfer();
 	test_sgx530_zls();
+	test_sgx544();
+	test_sgx544_render();
+	test_sgx544_transfer_regions();
+	test_sgx544_ta();
 	if (failures) {
 		fprintf(stderr, "cmd_test: %d failures\n", failures);
 		return 1;

@@ -1,0 +1,58 @@
+# When the release run for a tag finishes: download its draft as a user would,
+# check every file against SHA256SUMS, and post the result as the
+# "release/draft" status on the tag's commit, so nobody watches the run or
+# checks the draft by hand (docs/RELEASING.md). Runs from the default branch's
+# copy of this file; it takes effect once it is on main.
+name: release-status
+
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  draft:
+    if: github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write   # a draft release is visible only with push access
+      statuses: write
+    steps:
+      - name: The draft's files against SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN: ${{ github.event.workflow_run.html_url }}
+          URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -eu
+          case $TAG in v[0-9]*) ;; *) echo "not a release tag: $TAG"; exit 0 ;; esac
+          case $TAG in *[!0-9A-Za-z.~+-]*) echo "::error::bad tag"; exit 1 ;; esac
+          post() {
+            gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$1" -f context=release/draft \
+              -f description="${2:0:140}" -f target_url="$3"
+            echo "$1: $2" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          if [ "$CONCLUSION" != success ]; then
+            post failure "the release run for $TAG ended: $CONCLUSION" "$RUN"
+            exit 0
+          fi
+          if ! gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D rel; then
+            post failure "$TAG has no release to download" "$URL"
+            exit 1
+          fi
+          cd rel
+          n=$(find . -maxdepth 1 -type f ! -name SHA256SUMS | wc -l)
+          awk '{print $2}' SHA256SUMS | sort > ../listed.txt
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort > ../served.txt
+          if sha256sum -c SHA256SUMS && diff ../listed.txt ../served.txt; then
+            post success "$n files, all in SHA256SUMS and matching it; ready for notes and publishing" "$URL"
+          else
+            post failure "the draft's files don't match SHA256SUMS" "$URL"
+            exit 1
+          fi

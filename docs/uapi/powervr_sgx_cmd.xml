@@ -23,7 +23,8 @@ One source, read only by docs/uapi/gen_cmd.py, which emits:
 
 <command>: one per command struct. <extension>: core-specific fields, chained
 from a command's head.extensions; id is its DRM_POWERVR_SGX_EXT_* number
-(1..63), cores the cores that accept it.
+(1..63), cores the cores that accept it, doc a paragraph for its
+header comment.
 
 <field> attributes:
   type     u32, s32, u64, f32 (IEEE-754 binary32 bits in a __u32)
@@ -40,6 +41,8 @@ from a command's head.extensions; id is its DRM_POWERVR_SGX_EXT_* number
                   last_tile_x, last_tile_y, each rounded up to even)
   A <core name=""> child overrides any check attribute for that core, or
   "unknown" for a value not yet measured on it.
+  A <flag name="" shift="" doc=""/> child of a mask field names one of its bits:
+  DRM_POWERVR_SGX_EXT_<extension>_<name>_SHIFT and _FLAG in the header.
 
 Rules (rev3-commands.md section 3):
   - Fields are appended, never reordered or removed once merged.
@@ -53,11 +56,18 @@ Rules (rev3-commands.md section 3):
 
   <core name="sgx545" va_bits="32" pds_row_bytes="16" max_samples="4"/>
   <core name="sgx530" va_bits="28" pds_row_bytes="16" max_samples="1"/>
+  <!-- In bring-up: transfers, and renders through the SGX544_RENDER extension,
+       which the kernel runs as the transfer with SGX544_TRANSFER_REGIONS and
+       SGX544_TA (docs/porting/cores/sgx544-a31-plan.md, stage 7). -->
+  <core name="sgx544" va_bits="32" pds_row_bytes="16" max_samples="4"/>
 
   <!-- The 3D part of a render job (drm_powervr_sgx_job.cmd). -->
   <command name="render" job_type="RENDER">
     <field name="depth_addr" type="u64" check="addr" optional="true" extent="rt_depth"
            doc="Depth buffer the ZLS loads and stores, or 0"/>
+    <!-- The SGX544's render takes a depth or stencil address only with its ZLS
+         extension, and then both; it refuses a nonzero depth bias
+         (pvrsgx_transfer.c). -->
     <field name="stencil_addr" type="u64" check="addr" optional="true" extent="rt_stencil"
            doc="Stencil buffer the ZLS loads and stores, or 0"/>
     <field name="pixel_event_pds_addr" type="u64" check="addr" heap="pds_pixel" align="16"
@@ -86,7 +96,10 @@ Rules (rev3-commands.md section 3):
   <!-- One TA kick of a render job (an element of drm_powervr_sgx_job.ta_kicks). -->
   <command name="ta_kick">
     <field name="vdm_base" type="u64" check="addr" align="4" extent="4"
-           doc="Start of the kick's VDM control stream"/>
+           doc="Start of the kick's VDM control stream: aligned to 4 with 4 bytes mapped; on the SGX544, aligned to 16 with 4 KiB mapped from it, else -EINVAL">
+      <!-- The SGX544's TA fetches the stream as ext SGX544_TA's vdm_addr. -->
+      <core name="sgx544" align="16" extent="4096"/>
+    </field>
   </command>
 
   <!-- A transfer job (drm_powervr_sgx_job.cmd). -->
@@ -137,8 +150,10 @@ Rules (rev3-commands.md section 3):
   <!-- Occlusion queries: the ISP's eight visibility counters, summed over the
        render (its partial renders too), written into a buffer object at the
        render's completion. Only with a microkernel that collects them
-       (PVRSGX_UKFW_VIS_RESULTS); the kernel then lists the extension. -->
-  <extension name="VIS_RESULTS" id="4" command="render" cores="sgx545">
+       (PVRSGX_UKFW_VIS_RESULTS); the kernel then lists the extension. On the SGX544
+       the ISP itself writes them, 0 or 1 (a sample passed), and no count. -->
+  <extension name="VIS_RESULTS" id="4" command="render" cores="sgx545 sgx544"
+             doc="The SGX544 counts nothing: a counter is 1 when a sample passed, else 0.">
     <field name="results_handle" type="u32" check="none"
            doc="GEM handle of the buffer the eight 32-bit counters go to, or 0 for none"/>
     <field name="results_offset" type="u32" check="mask" mask="0xffffffe0"
@@ -158,6 +173,78 @@ Rules (rev3-commands.md section 3):
     <field name="stencil_addr" type="u64" check="addr" align="16" optional="true"
            extent="zls_blocks" extent_tile_bytes="1024"
            doc="Stencil, a byte per pixel in 32x32 blocks, loaded and stored; 0 for none"/>
+  </extension>
+
+  <!-- SGX544 3D-only render: the 3D walks the region headers at
+       region_headers_addr and their control streams instead of the transfer's
+       tile range. Its presence is the signal: the kernel writes the render's
+       3D words (render type 0, the background object on, pass 15, no tile
+       range) and its own register set-up only for a transfer that names it, so
+       a copy is left alone. -->
+  <extension name="SGX544_TRANSFER_REGIONS" id="6" command="transfer" cores="sgx544">
+    <field name="flags" type="u32" check="mask" mask="0x00000000"
+           doc="Reserved; this field must be zero"/>
+    <field name="region_headers_addr" type="u64" check="addr" align="16" extent="tile_range"
+           extent_tile_bytes="12"
+           doc="Region headers the 3D walks, 12 bytes for each tile of the tile range's macrotile grid (docs/UAPI.md)"/>
+  </extension>
+
+  <!-- SGX544 TA pass: the transfer runs a TA before its 3D. The kernel owns
+       the TA's parameter buffer, free list, DPM state page and tail pointers,
+       sized from the tile range. The client supplies the VDM control stream the
+       TA fetches and the target's size, which the TA's screen register takes. The
+       region array still comes from SGX544_TRANSFER_REGIONS while the per-tile
+       streams are client-built. Its presence is the signal: without it the
+       transfer is a 3D-only render with no TA, exactly as before. -->
+  <extension name="SGX544_TA" id="7" command="transfer" cores="sgx544">
+    <field name="flags" type="u32" check="mask" mask="0x00000000"
+           doc="Reserved; this field must be zero"/>
+    <field name="vdm_addr" type="u64" check="addr" align="16" extent="4096"
+           doc="VDM control stream the TA fetches, 8-word entries ending in 0xc0000000"/>
+    <!-- Nonzero and within the tile range's 32-pixel tiles: a cross-field rule,
+         so pvrsgx_check_transfer() checks it, not the field table. -->
+    <field name="width" type="u32" check="none"
+           doc="Target width in pixels; nonzero with a TA, at most the tile range's 32-pixel tiles"/>
+    <field name="height" type="u32" check="none"
+           doc="Target height in pixels; nonzero with a TA, at most the tile range's 32-pixel tiles"/>
+  </extension>
+
+  <!-- SGX544 render: what a transfer carries in SGX544_TRANSFER_REGIONS, and the
+       background block a transfer names in bg_block_addr. Required on a render on
+       that core. The kernel runs the render as that transfer: its TA kicks, if
+       any, as one scene (the draw kicks, then the closing kick, the last of
+       ta_kicks) over the RT dataset's size, then the 3D over the region headers
+       with its request base at the PB's; with no TA kick, the 3D alone over
+       host-written headers, from the block's 1 MiB base as before
+       (docs/porting/cores/sgx544-a31-plan.md, stage 7). The headers' whole extent,
+       12 bytes per 32-pixel tile of the RT dataset, is checked against the
+       transfer's table, so the field checks one. -->
+  <extension name="SGX544_RENDER" id="8" command="render" cores="sgx544">
+    <field name="flags" type="u32" check="mask" mask="0x00000000"
+           doc="Reserved; this field must be zero"/>
+    <!-- Per-core arrays (stage 8): nonzero runs the TA on every core, each
+         marking its own array and each 3D core walking it. The kernel checks the
+         stride's alignment, that it doesn't overlap, and every core's array mapped.
+         Took the struct's padding. -->
+    <field name="region_headers_core_stride" type="u32" check="range" min="0" max="0x40000"
+           doc="Bytes from one core's region headers to the next core's, in the same buffer, a multiple of 16 no smaller than one array; 0 for one array, the TA on one core"/>
+    <field name="bg_block_addr" type="u64" check="addr" align="16" extent="0x200"
+           doc="Background block: the background object's PDS program triple; with a TA kick the kernel copies it into the parameter buffer's reach"/>
+    <field name="region_headers_addr" type="u64" check="addr" align="16" extent="12"
+           doc="Region headers the TA marks and the 3D walks, 12 bytes per 32-pixel tile (the first core's)"/>
+  </extension>
+
+  <!-- Depth and stencil kept across renders: the render stores both at its end to
+       the command's depth_addr (a float per pixel of the 32 x 32-tile padded target)
+       and stencil_addr (a byte per pixel), both required, and loads them first when
+       asked. The order of the pixels in the buffers is the core's. -->
+  <extension name="SGX544_ZLS" id="9" command="render" cores="sgx544"
+             doc="Present, the render stores depth and stencil at its end to the command's @depth_addr (a float per pixel of the 32x32-tile padded target) and @stencil_addr (a byte per pixel), both required, and with %DRM_POWERVR_SGX_EXT_SGX544_ZLS_LOAD_FLAG loads them first. The order of the pixels in the buffers is the core's.">
+    <field name="flags" type="u32" check="mask" mask="0x00000001"
+           doc="%DRM_POWERVR_SGX_EXT_SGX544_ZLS_LOAD_FLAG or 0">
+      <flag name="LOAD" shift="0"
+            doc="load depth and stencil from the buffers before the tiles render, else start from the background object's."/>
+    </field>
   </extension>
 
 </powervr_sgx_cmd>

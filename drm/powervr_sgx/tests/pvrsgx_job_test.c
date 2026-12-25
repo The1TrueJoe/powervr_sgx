@@ -144,6 +144,55 @@ static void job_test_no_cpu_latency(struct kunit *test)
 	cpu_latency_fini(cl);
 }
 
+static const char *job_test_fence_name(struct dma_fence *fence)
+{
+	return "pvrsgx_job_test";
+}
+
+static const struct dma_fence_ops job_test_fence_ops = {
+	.get_driver_name = job_test_fence_name,
+	.get_timeline_name = job_test_fence_name,
+};
+
+/*
+ * A held job's turn: every other entity's job waits for it, its own entity's
+ * never does, and once it is scheduled (or killed) nothing waits and the
+ * record's reference is gone.
+ */
+static void job_test_ovl_turn(struct kunit *test)
+{
+	struct pvrsgx_overlap ovl = {};
+	struct dma_fence *held, *other;
+	spinlock_t *lock;	/* the two fences' */
+
+	lock = kunit_kzalloc(test, sizeof(*lock), GFP_KERNEL);
+	held = kzalloc_obj(*held);
+	other = kzalloc_obj(*other);
+	if (!lock || !held || !other) {
+		kfree(held);
+		kfree(other);
+		KUNIT_FAIL_AND_ABORT(test, "no memory");
+	}
+	spin_lock_init(lock);
+	dma_fence_init(held, &job_test_fence_ops, lock, dma_fence_context_alloc(1), 1);
+	dma_fence_init(other, &job_test_fence_ops, lock, dma_fence_context_alloc(1), 1);
+
+	KUNIT_EXPECT_NULL(test, ovl_turn_wait(&ovl, other));
+	ovl.turn = dma_fence_get(held);
+	KUNIT_EXPECT_PTR_EQ(test, ovl_turn_wait(&ovl, other), held);
+	KUNIT_EXPECT_PTR_EQ(test, ovl_turn_wait(&ovl, other), held);	/* asked again: still */
+	KUNIT_EXPECT_NULL(test, ovl_turn_wait(&ovl, held));
+	KUNIT_EXPECT_PTR_EQ(test, ovl.turn, held);
+	dma_fence_signal(held);
+	KUNIT_EXPECT_NULL(test, ovl_turn_wait(&ovl, other));
+	KUNIT_EXPECT_NULL(test, ovl.turn);
+	KUNIT_EXPECT_EQ(test, kref_read(&held->refcount), 1);
+
+	dma_fence_signal(other);
+	dma_fence_put(held);
+	dma_fence_put(other);
+}
+
 static struct kunit_case pvrsgx_job_test_cases[] = {
 	KUNIT_CASE(job_test_intra_timeline),
 	KUNIT_CASE(job_test_intra_every_signaler),
@@ -151,6 +200,7 @@ static struct kunit_case pvrsgx_job_test_cases[] = {
 	KUNIT_CASE(job_test_account),
 	KUNIT_CASE(job_test_cpu_latency),
 	KUNIT_CASE(job_test_no_cpu_latency),
+	KUNIT_CASE(job_test_ovl_turn),
 	{}
 };
 

@@ -18,6 +18,8 @@
 /* ZLS addresses are offsets from a 1 MiB-aligned base; the 1 GiB limit is assumed. */
 #define ZLS_BASE_MASK 0xfff00000U
 #define ZLS_OFFSET_LIMIT_LOG2 30
+/* The SGX544 transfer's tile size in pixels: a 64x64 target is 2x2 tiles. */
+#define SGX544_TA_TILE_PX 32U
 
 int pvrsgx_check_render(const struct pvrsgx_cmd_core *core, const struct pvrsgx_cmd_render_all *r,
 			u32 samples)
@@ -79,6 +81,8 @@ static int check_transfer_zls(const struct pvrsgx_cmd_transfer_all *t)
 
 int pvrsgx_check_transfer(const struct pvrsgx_cmd_transfer_all *t)
 {
+	u32 tiles_x, tiles_y;
+
 	if (t->base.first_tile_x > t->base.last_tile_x ||
 	    t->base.first_tile_y > t->base.last_tile_y)
 		return -EINVAL;
@@ -86,5 +90,24 @@ int pvrsgx_check_transfer(const struct pvrsgx_cmd_transfer_all *t)
 	if (!(t->sgx530_transfer.flags & DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED) !=
 	    !t->sgx530_transfer.region_headers_addr)
 		return -EINVAL;
+	/*
+	 * SGX544 TA pass: the TA marks the region array and the 3D walks it, one
+	 * buffer, so a TA needs the array its marks land in.
+	 */
+	if (t->sgx544_ta.vdm_addr && !t->sgx544_transfer_regions.region_headers_addr)
+		return -EINVAL;
+	/*
+	 * SGX544 TA: the target's size, which the TA's screen register takes.
+	 * Nonzero with a TA, and no larger than the tile range's 32-pixel tiles:
+	 * a side past the range has no tile to render.
+	 */
+	if (t->sgx544_ta.vdm_addr) {
+		tiles_x = t->base.last_tile_x - t->base.first_tile_x + 1;
+		tiles_y = t->base.last_tile_y - t->base.first_tile_y + 1;
+		if (!t->sgx544_ta.width || !t->sgx544_ta.height ||
+		    t->sgx544_ta.width > tiles_x * SGX544_TA_TILE_PX ||
+		    t->sgx544_ta.height > tiles_y * SGX544_TA_TILE_PX)
+			return -EINVAL;
+	}
 	return check_transfer_zls(t);
 }
