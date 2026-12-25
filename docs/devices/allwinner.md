@@ -2,8 +2,9 @@
 
 The Allwinner A31 and A83T, in tablets and boards, have a PowerVR SGX544, a USSE2 core.
 Its port is **experimental** and not in a release yet. Mesa's compiler can already
-generate code for it, while its kernel and microkernel parts are still to land, so nothing
-in the packages drives it yet.
+generate code for it and its microkernel builds from the same source as the other
+cores' (`ukernel/cores/sgx544`), while its kernel part is still to land, so nothing in
+the packages drives it yet.
 
 ## Check
 

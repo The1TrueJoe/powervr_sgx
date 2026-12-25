@@ -24,19 +24,23 @@ FIELDS = ("header_size", "interface", "features", "image_size", "image_crc32",
 
 # Bits 0-15: the host must know them. Bits 16-31: the microkernel's own.
 FEATURES = {0: "CLEANUP_V2", 1: "SECURE", 2: "DONE_SEQ", 3: "SINGLE_CONTEXT",
-            4: "VIS_RESULTS", 5: "SGX530_ZLS"}
+            4: "VIS_RESULTS", 5: "SGX530_ZLS", 6: "DCU_INVAL", 7: "RENDER_3D",
+            8: "HOST_TA_EVENTS", 9: "XR_RELEASE_BY_HOST", 10: "HOST_EVENTS"}
 PRIVATE = {16: "XFER_BANK_ALL"}
 HOST_MASK = 0x0000FFFF
 SECURE, SINGLE_CONTEXT = 1 << 1, 1 << 3
 
-PROGRAMS = {0: "event", 1: "pds1", 2: "pds2", 3: "pds3", 4: "pds4"}
+PROGRAMS = {0: "event", 1: "pds1", 2: "pds2", 3: "pds3", 4: "pds4", 5: "worker"}
+WORKER = 5                          # the program an SGX544 event task's emit starts
 VALUES = {1: ("ta3dctl", "TA3D control block"),
           2: ("hostctl", "host control block"),
           3: ("ccbctl", "kernel CCB control"),
           4: ("ccb", "kernel CCB"),
           5: ("misc", "misc-info buffer"),
-          6: ("pdtable", "page-directory table, single-context cores")}
+          6: ("pdtable", "page-directory table, single-context cores"),
+          7: ("emitpds", "the worker's PDS program, >> 4; SGX544")}
 PDTABLE = 6
+EMITPDS = 7
 
 # The isa word: 0 in files older than the field, read as USSE1.
 ISAS = {1: "USSE1", 2: "USSE2"}
@@ -50,7 +54,7 @@ LIMM_BITS = {1: (0x00000000, 0xFC200000), 2: (0x00000000, 0xFC200000)}
 
 # Each core's instruction set and whether it runs single-context (None: not
 # settled yet, the context rules are skipped). docs/USSE-FORMAT.md, "Core rules".
-CORES = {"sgx545": (1, False), "sgx530": (1, True), "sgx544": (2, None)}
+CORES = {"sgx545": (1, False), "sgx530": (1, True), "sgx544": (2, False)}
 
 
 def bits(word, names):
@@ -157,11 +161,13 @@ def parse(data, core=None, image=True):
     seen = set()
     for prog, off in ents:
         r["entries"].append({"program": prog, "offset": off})
-        if prog > 4 or off >= isize or off % 8:
-            err(f"entry program {prog} at +{off:#x}: program must be 0-4, the offset "
+        if prog > WORKER or off >= isize or off % 8:
+            err(f"entry program {prog} at +{off:#x}: program must be 0-{WORKER}, the offset "
                 "8-aligned inside the image")
         elif prog in seen:
             warn(f"program {prog} listed twice: the driver takes the last")
+        elif prog == WORKER:
+            note(f"program {prog} listed: the worker an event task's emit starts")
         elif prog:
             note(f"program {prog} listed: the open microkernel enters through 0 only")
         seen.add(prog)
@@ -176,7 +182,7 @@ def parse(data, core=None, image=True):
         r["patches"].append({"offset": off, "value": val})
         if off > isize - 8 or off % 8 or val not in VALUES:
             err(f"patch +{off:#x} <- {val}: the offset must be 8-aligned inside the "
-                "image, the value 1-6")
+                f"image, the value 1-{max(VALUES)}")
             continue
         if off in seen:
             warn(f"patch site +{off:#x} listed twice")

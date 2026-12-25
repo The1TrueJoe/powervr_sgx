@@ -53,15 +53,13 @@ do_3d:
             ; through A's STALE directory cache and the 0x428 kick is REFUSED. The register VALUES
             ; already match the DDK (oracle-clean); this early invalidate -- a HW effect the sim
             ; can't model -- is the one structural difference left on the queued route.
-            limm r5, #268435456                  ; 0x10000000: MADD cache
-            ldr r4, #513
-            wdf
-            or r4, r4, r5
-            str #513, r4
-            wait CR_EVENT_STATUS, 0x04000000, CR_EVENT_HOST_CLEAR ; MADD done (b26), ack 0x134
+            .if HAS_MADD
+                madd_request                     ; MADD cache
+                wait CR_EVENT_STATUS, EV_MADD_DONE, CR_EVENT_HOST_CLEAR ; MADD done (b26), ack 0x134
+            .endif
             limm r5, #1
             str #CR_USE_INVAL/4, r5              ; 0xa08 USE invalidate
-            limm r5, #0x101f
+            limm r5, #BANK0_TA_LIST1|BANK0_3D_LIST1|BANK0_EDM
             str #798, r5                         ; BANK0 = 0x101f (3D requestor -> list 1)
             ldr r5, #798                         ; read-back fence
             wdf
@@ -283,7 +281,7 @@ skip_oom658_clear:
         ; BANK0: route the 3D requestor to list 1 (the client PD) -- the render needs this
         ; whether or not the EDM writes the bgblock below.
         .if MULTI_MEM_CONTEXTS
-            limm r5, #0x101f                     ; BANK0: EDM=15, TA=1, 3D -> list 1
+            limm r5, #BANK0_TA_LIST1|BANK0_3D_LIST1|BANK0_EDM           ; BANK0: EDM=15, TA=1, 3D -> list 1
             str #798, r5
             ldr r5, #798                         ; read-back + fence
             wdf
@@ -327,7 +325,7 @@ skip_oom658_clear:
         idf
         wdf
         .if MULTI_MEM_CONTEXTS
-            limm r5, #0x101f                     ; BANK0: EDM -> list 15, 3D stays list 1
+            limm r5, #BANK0_TA_LIST1|BANK0_3D_LIST1|BANK0_EDM           ; BANK0: EDM -> list 15, 3D stays list 1
             str #798, r5
             ldr r5, #798
             wdf

@@ -17,8 +17,9 @@ cores/<core>/core.usasm; it defaults to sgx545. Output paths carry a `.` or
 The usse front end (tools/usse, docs/USSE-ASM.md) reads the sources and the
 ISA's generated encoder assembles them: sgx-asm for USSE1, built from
 mesa/src/sgx/isa's sgx.xml. Point `SGX_ASM` at it (`ukernel/sgx-asm.sh`
-builds one). The build options come from the UK_* variables below, as -D
-symbols (ukernel/options.usasm). The manifest gives srvinit the entry offsets
+builds one). A USSE2 core (the SGX544) assembles with sgx2-asm, which
+`SGX2_ASM` names or which sits beside `SGX_ASM`. The build options come from
+the UK_* variables below, as -D symbols (ukernel/options.usasm). The manifest gives srvinit the entry offsets
 it must point its PDS programs and host-kick table at (docs/SRVINIT.md).
 """
 import json
@@ -42,12 +43,15 @@ SOURCE = os.path.join(HERE, "ukernel.usasm")
 FLAGS = {"UK_SENTINEL": "DEBUG_SENTINEL", "UK_XFER_BANK": "XFER_BANK_ALL",
          "UK_RTLOG": "RT_LOG", "UK_CCBTRACE": "CCB_TRACE", "UK_PWRLOG": "CR_PWRLOG",
          "UK_K2LOG": "K2_LOG", "UK_DPMLOG": "DPM_LOG", "UK_TMRLOG": "TMR_LOG",
-         "UK_WAITLOG": "WAIT_LOG", "UK_FRAMEPROF": "FRAMEPROF", "UK_OVERLAP": "OVERLAP"}
+         "UK_WAITLOG": "WAIT_LOG", "UK_FRAMEPROF": "FRAMEPROF", "UK_OVERLAP": "OVERLAP",
+         "UK_HOST_TA_EVENTS": "HOST_TA_EVENTS", "UK_HOST_EVENTS": "HOST_EVENTS",
+         "UK_XR_RELEASE_BY_HOST": "XR_RELEASE_BY_HOST"}
 NUMBERS = {"UK_TIMERDIV": "TIMER_DIV", "UK_NO_IDLE_AP": "NO_IDLE_AP",
            "UK530_KICKVAL": "UK530_KICKVAL"}
 UK530_VARS = ("noreset", "nofl", "nodpmload", "noinv", "otpm1", "kick2")
 # the manifest's patch names, as srvinit and the tests know them
 PATCH_NAMES = {"ta3dctl": "ctlblk"}
+WORKER = asm.PROGRAMS["worker"]   # the program an SGX544 event task's emit starts
 
 
 def core_file(core):
@@ -92,8 +96,8 @@ def temps(p):
 def write_usse(out, data, manifest, p):
     """The image in its .usse file, packed by drm/tools/mkukfw.py as CI packs it."""
     import mkukfw
-    blob = mkukfw.build(data, [(0, manifest["entries"]["event"])],
-                        [(i * 8, mkukfw.VALUES[v]) for i, v, _ in p.patches],
+    blob = mkukfw.build(data, [(n, p.labels[lbl] * 8) for n, lbl in sorted(p.entries.items())],
+                        [(i * 8, mkukfw.PACK_VALUES[v]) for i, v, _ in p.patches],
                         manifest["features"], p.interface, p.core_rev,
                         manifest["build_id"], p.isa)
     path = os.path.splitext(out)[0] + ".usse"
@@ -158,6 +162,8 @@ def main():
     # the event program starts, and the limm patch sites the loader fills
     with open(out + ".pat", "w") as f:
         f.write(f"entry event {p.labels[p.entries[0]] * 8}\n")
+        if WORKER in p.entries:                 # the SGX544: the emitted PDS starts this
+            f.write(f"entry worker {p.labels[p.entries[WORKER]] * 8}\n")
         for name, i in patches.items():
             f.write(f"patch {name} {i * 8}\n")
     usse = write_usse(out, data, manifest, p)
