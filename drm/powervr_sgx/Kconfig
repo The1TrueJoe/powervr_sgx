@@ -59,7 +59,12 @@ config DRM_POWERVR_SGX_OF
 	  powervr_sgx.sgx544=1 asks for it. On the A31 it then runs the
 	  SGX544MP2: the open microkernel is loaded and started and the
 	  render node registered. Its client code is taken unvalidated and
-	  its clients are not isolated.
+	  its clients are not isolated. powervr_sgx.sgx544_bringup=1 binds
+	  it instead with no microkernel and no render node: every runtime
+	  resume resets it and sets up its BIF and interrupt, and debugfs
+	  reads its registers, runs its event timer and starts one EDM task
+	  from a program written to it (edm_task, edm_code). =0 identifies
+	  the core and refuses it.
 
 	  Say N unless this kernel is for such an SoC.
 
@@ -100,9 +105,9 @@ config DRM_POWERVR_SGX_KUNIT_TEST
 	  image is accepted, and every malformed header, table and checksum
 	  is refused), of kernel-object teardown at unbind, of the core
 	  table, of the page tables' bus addresses (with and without a DMA
-	  offset), of a job's cache ranges and of a render target's tiling
-	  numbers, and a record of the SGX545's register writes and
-	  firmware structures that a change must leave as it is. The tests
-	  need no GPU.
+	  offset), of a job's cache ranges, of a render target's tiling
+	  numbers and of the bring-up EDM task's runs, and a record of the
+	  SGX545's register writes and firmware structures that a change
+	  must leave as it is. The tests need no GPU.
 
 	  For developers; if unsure, say N.

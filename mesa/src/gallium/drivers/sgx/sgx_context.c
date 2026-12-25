@@ -304,6 +304,9 @@ sgx_stats_report(struct sgx_context *ctx)
 void
 sgx_flush_resource_writes(struct sgx_context *ctx, struct sgx_resource *res)
 {
+   /* (a multisample texture's render is its samples') */
+   if (res->ms)
+      res = sgx_resource(res->ms);
    if (sgx_recording(ctx) == res)
       sgx_flush_frame(ctx);
 }
@@ -413,6 +416,7 @@ sgx_context_destroy(struct pipe_context *pctx)
    for (unsigned i = 0; i < PIPE_MAX_SHADER_SAMPLER_VIEWS; i++) {
       pipe_sampler_view_reference(&ctx->views[i], NULL);
       pipe_sampler_view_reference(&ctx->vs_views[i], NULL);
+      pipe_sampler_view_reference(&ctx->gs_views[i], NULL);
    }
    for (unsigned i = 0; i < PIPE_MAX_SO_BUFFERS; i++)
       pipe_so_target_reference(&ctx->so_targets[i], NULL);

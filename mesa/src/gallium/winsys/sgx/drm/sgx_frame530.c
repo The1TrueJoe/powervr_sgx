@@ -349,6 +349,26 @@ unorm8(float x)
    return x >= 1.0f ? 255 : x > 0.0f ? (uint32_t)(x * 255.0f + 0.5f) : 0;
 }
 
+/* a vertex coordinate in 16ths of a pixel from 0x4000 (-1024 to 3071) */
+static uint32_t
+coord16(float p)
+{
+   long v = lroundf(CLAMP(p, -1024.0f, 3071.0f) * 16.0f) + 0x4000;
+
+   return (uint32_t)CLAMP(v, 0, 0xffff);
+}
+
+void
+sgxws_ht_vert(struct sgxws_ht_vert *v, const float *xyzw, const float *attr, const float *rgba)
+{
+   v->xyzw = xyzw;
+   v->attr = attr;
+   v->xy = coord16(xyzw[0]) << 16 | coord16(xyzw[1]);
+   v->argb = rgba ? unorm8(rgba[3]) << 24 | unorm8(rgba[0]) << 16 | unorm8(rgba[1]) << 8 |
+                       unorm8(rgba[2])
+                  : 0;
+}
+
 /* A clear after draws: two triangles over the target, in the streams' order.
  * wmask: all of the color or none */
 int
@@ -411,19 +431,10 @@ sgxws_ht_visible(struct sgxws_ctx *c, const unsigned r[4], bool set)
    return e;
 }
 
-/* a vertex coordinate in 16ths of a pixel from 0x4000 (-1024 to 3071) */
-static uint32_t
-coord16(float p)
-{
-   long v = lroundf(CLAMP(p, -1024.0f, 3071.0f) * 16.0f) + 0x4000;
-
-   return (uint32_t)CLAMP(v, 0, 0xffff);
-}
-
 /* a triangle's place in the frame, its vertices and tiles set; NULL with
  * *e = 0 when it can't cover a pixel */
 static struct ht_tri *
-add_tri(struct sgxws_ctx *c, const float xyzw[3][4], int *e)
+add_tri(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3], int *e)
 {
    struct sgxws_ht *h = c->ht;
    const struct sgxws_rt *s = c->rt;
@@ -436,8 +447,8 @@ add_tri(struct sgxws_ctx *c, const float xyzw[3][4], int *e)
       return NULL;
    }
    for (int i = 0; i < 3; i++) {
-      x0 = MIN2(x0, xyzw[i][0]), x1 = MAX2(x1, xyzw[i][0]);
-      y0 = MIN2(y0, xyzw[i][1]), y1 = MAX2(y1, xyzw[i][1]);
+      x0 = MIN2(x0, v[i]->xyzw[0]), x1 = MAX2(x1, v[i]->xyzw[0]);
+      y0 = MIN2(y0, v[i]->xyzw[1]), y1 = MAX2(y1, v[i]->xyzw[1]);
    }
    /* off the target, or no pixel center can be inside */
    if (!(x1 > 0 && y1 > 0 && x0 < s->w && y0 < s->h) || x0 == x1 || y0 == y1)
@@ -470,13 +481,13 @@ add_tri(struct sgxws_ctx *c, const float xyzw[3][4], int *e)
    t->prog = -1;
    /* its face's ISP words: [0] for a positive area here (y down), which is
     * counterclockwise with row 0 at the bottom */
-   float area = (xyzw[1][0] - xyzw[0][0]) * (xyzw[2][1] - xyzw[0][1]) -
-                (xyzw[2][0] - xyzw[0][0]) * (xyzw[1][1] - xyzw[0][1]);
+   const float *a = v[0]->xyzw, *b = v[1]->xyzw, *d = v[2]->xyzw;
+   float area = (b[0] - a[0]) * (d[1] - a[1]) - (d[0] - a[0]) * (b[1] - a[1]);
    t->isp = h->isp[area <= 0.0f];
    for (int i = 0; i < 3; i++) {
-      t->v[i] = coord16(xyzw[i][0]) << 16 | coord16(xyzw[i][1]);
-      t->z[i] = CLAMP(xyzw[i][2], 0.0f, 1.0f);
-      t->rhw[i] = xyzw[i][3];
+      t->v[i] = v[i]->xy;
+      t->z[i] = CLAMP(v[i]->xyzw[2], 0.0f, 1.0f);
+      t->rhw[i] = v[i]->xyzw[3];
    }
    t->tx0 = tx0, t->ty0 = ty0, t->tx1 = tx1, t->ty1 = ty1;
    c->draws++;
@@ -484,17 +495,27 @@ add_tri(struct sgxws_ctx *c, const float xyzw[3][4], int *e)
 }
 
 int
-sgxws_ht_tri(struct sgxws_ctx *c, const float xyzw[3][4], const float rgba[3][4])
+sgxws_ht_tri_v(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3])
 {
    int e;
-   struct ht_tri *t = add_tri(c, xyzw, &e);
+   struct ht_tri *t = add_tri(c, v, &e);
 
    if (!t)
       return e;
    for (int i = 0; i < 3; i++)
-      t->argb[i] = unorm8(rgba[i][3]) << 24 | unorm8(rgba[i][0]) << 16 |
-                   unorm8(rgba[i][1]) << 8 | unorm8(rgba[i][2]);
+      t->argb[i] = v[i]->argb;
    return 0;
+}
+
+int
+sgxws_ht_tri(struct sgxws_ctx *c, const float xyzw[3][4], const float rgba[3][4])
+{
+   struct sgxws_ht_vert hv[3];
+   const struct sgxws_ht_vert *v[3] = {&hv[0], &hv[1], &hv[2]};
+
+   for (int i = 0; i < 3; i++)
+      sgxws_ht_vert(&hv[i], xyzw[i], NULL, rgba[i]);
+   return sgxws_ht_tri_v(c, v);
 }
 
 static bool
@@ -508,8 +529,8 @@ tex_eq(const struct sgxws_ht_tex *a, const struct sgxws_ht_tex *b)
 }
 
 int
-sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyzw[3][4], const float uv[3][2],
-                 const struct sgxws_ht_tex *tex, const float rgba[3][4])
+sgxws_ht_tri_tex(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3],
+                 const struct sgxws_ht_tex *tex, bool modulate)
 {
    struct sgxws_ht *h = c->ht;
    unsigned k = 0;
@@ -525,19 +546,19 @@ sgxws_ht_tri_tex(struct sgxws_ctx *c, const float xyzw[3][4], const float uv[3][
       return -ENOTSUP;
    }
 
-   struct ht_tri *t = add_tri(c, xyzw, &e);
+   struct ht_tri *t = add_tri(c, v, &e);
 
    if (!t)
       return e;
    if (k == h->n_texs)
       h->texs[h->n_texs++] = *tex;
    t->tex = k;
-   memcpy(t->uv, uv, sizeof(t->uv));
-   if (rgba) {
+   for (int i = 0; i < 3; i++)
+      memcpy(t->uv[i], v[i]->attr, sizeof(t->uv[i]));
+   if (modulate) {
       t->modulate = true;
       for (int i = 0; i < 3; i++)
-         t->argb[i] = unorm8(rgba[i][3]) << 24 | unorm8(rgba[i][0]) << 16 |
-                      unorm8(rgba[i][1]) << 8 | unorm8(rgba[i][2]);
+         t->argb[i] = v[i]->argb;
    }
    return 0;
 }
@@ -659,7 +680,7 @@ add_sa(struct sgxws_ht *h, const uint32_t *sa, unsigned n, unsigned *at)
 }
 
 int
-sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyzw[3][4], const float *const sets[3],
+sgxws_ht_tri_prog(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3],
                   const struct sgxws_ht_prog *p, const uint32_t *sa, unsigned n_sa)
 {
    struct sgxws_ht *h = c->ht;
@@ -690,7 +711,7 @@ sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyzw[3][4], const float *cons
    if (n_sa && (e = add_sa(h, sa, n_sa, &sa_at)))
       return e;
 
-   struct ht_tri *t = add_tri(c, xyzw, &e);
+   struct ht_tri *t = add_tri(c, v, &e);
 
    if (!t)
       return e;
@@ -700,8 +721,8 @@ sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyzw[3][4], const float *cons
    t->n_sa = n_sa;
    t->prog = k;
    t->sets = h->n_set_data;
-   for (int v = 0; v < 3; v++)
-      memcpy(h->set_data + h->n_set_data + v * n, sets[v], n * sizeof(float));
+   for (int i = 0; i < 3; i++)
+      memcpy(h->set_data + h->n_set_data + i * n, v[i]->attr, n * sizeof(float));
    h->n_set_data += 3 * n;
    return 0;
 }
@@ -768,8 +789,22 @@ pb_room(struct sgxws_ctx *c, uint32_t size)
       sgxws_bo_free(c->dev, &h->pb[s]);
    h->pb_size[s] = 0;
    size = (size + 0xfff) & ~0xfffu;
-   if ((e = sgxws_bo_alloc_heap(c->dev, &h->pb[s], SGX_HEAP_GENERAL, 0x1, size,
-                                HT_PB_ALIGN)))
+   e = sgxws_bo_alloc_heap(c->dev, &h->pb[s], SGX_HEAP_GENERAL,
+                           0x1 | SGXWS_ALLOC_RECOVERS, size, HT_PB_ALIGN);
+   /* each slot keeps its largest buffer, and dense frames' (vertex texture
+    * grids, 100k+ objects) in every slot overflow the general heap: the
+    * other slots' go once the GPU is idle */
+   if (e == -ENOMEM && !sgxws_wait_idle(c, 2000)) {
+      for (unsigned i = 0; i < SGXWS_MAX_SLOTS; i++) {
+         if (i != s && h->pb_size[i]) {
+            sgxws_bo_free(c->dev, &h->pb[i]);
+            h->pb_size[i] = 0;
+         }
+      }
+      e = sgxws_bo_alloc_heap(c->dev, &h->pb[s], SGX_HEAP_GENERAL, 0x1, size,
+                              HT_PB_ALIGN);
+   }
+   if (e)
       return e;
    h->pb_size[s] = size;
    return 0;
@@ -1158,7 +1193,22 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
 
    base = h->pb[c->slot].va;
    w = h->pb[c->slot].map;
-   memset(w, 0, end);
+   /* write-combined: zero only the fixed blocks (the core reads words in
+    * them nothing sets) and the padding between what's written: after the
+    * region headers, each object's tail to 16 bytes or to the page it
+    * skips to, before the streams (and each stream's last block, below).
+    * The core reads none of the padding, but a frame's buffer then holds
+    * the same words whatever the last frame left there */
+   memset(w, 0, HT_HEADERS);
+   uint32_t pad = HT_HEADERS + tiles * 12;
+
+   for (unsigned i = 0; i < h->n_tris; i++) {
+      const struct ht_tri *tri = &h->tris[i];
+
+      memset((char *)w + pad, 0, tri->obj - pad);
+      pad = tri->obj + (tri_isp(h, tri) + 11 + !!(tri->isp.a & HT_ISPA_ISPC)) * 4;
+   }
+   memset((char *)w + pad, 0, at[0] - pad);
    if (h->n_sa_data)
       memcpy(w + sa_at / 4, h->sa_data, h->n_sa_data * 4);
    for (unsigned i = 0; i < h->n_relocs; i++)
@@ -1302,7 +1352,6 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    for (unsigned m = 0; m < 4; m++) {
       const unsigned x0 = m & 1 ? mx : 0, x1 = m & 1 ? nx : MIN2(mx, nx);
       const unsigned y0 = m & 2 ? my : 0, y1 = m & 2 ? ny : MIN2(my, ny);
-      uint32_t *r = NULL;
 
       for (unsigned y = y0; y < y1; y++)
          for (unsigned x = x0; x < x1; x++) {
@@ -1315,19 +1364,26 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
                w[at[i] / 4 + b * (HT_BLOCK / 4) + 14] = 0x80000000;
                w[at[i] / 4 + b * (HT_BLOCK / 4) + 15] = at[i] + (b + 1) * HT_BLOCK;
             }
-            w[at[i] / 4 + last * (HT_BLOCK / 4) +
-              ((cnt[i] - 1) % HT_BLOCK_ENTRIES + 1) * 2] = 0xc0000000;
-            r = w + HT_HEADERS / 4 + 3 * k++;
-            /* (macrotile m is the 4x4 grid's 0, 3, 12 or 15) */
+            uint32_t *end_entry = w + at[i] / 4 + last * (HT_BLOCK / 4) +
+                                  ((cnt[i] - 1) % HT_BLOCK_ENTRIES + 1) * 2;
+
+            /* (the PB isn't zeroed first: the end's second word too, and
+             * the rest of its block) */
+            end_entry[0] = 0xc0000000;
+            memset(end_entry + 1, 0,
+                   at[i] + (last + 1) * HT_BLOCK - ((char *)(end_entry + 1) - (char *)w));
+            uint32_t *r = w + HT_HEADERS / 4 + 3 * k++;
+
+            /* (macrotile m is the 4x4 grid's 0, 3, 12 or 15; the flags
+             * set as written, no read back: the buffer is write-combined) */
             r[0] = x * (HT_TILE_W / 8) << 16 | y * (HT_TILE_H / 8) |
-                   ((m & 2) * 6 + (m & 1) * 3) << 12;
+                   ((m & 2) * 6 + (m & 1) * 3) << 12 |
+                   (y == y1 - 1 && x == x1 - 1 ? 0x10000000 : 0) |
+                   (k == tiles ? 0x80000000 : 0);
             r[1] = at[i];
             r[2] = 0;
          }
-      if (r)
-         r[0] |= 0x10000000;
    }
-   w[HT_HEADERS / 4 + 3 * (tiles - 1)] |= 0x80000000;
    free(cnt), free(at);
    sgxws_bo_cpu_written(&h->pb[c->slot]);
    if (c->dev->verbose)
