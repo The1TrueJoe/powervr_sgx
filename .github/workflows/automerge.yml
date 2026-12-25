@@ -13,7 +13,8 @@
 # AUTOMERGE_TOKEN, if set, is a maintainer's fine-grained token for this
 # repository (contents and pull requests: write). A merge that Actions' own
 # token turned on starts no push workflows on dev (close-fixed-issues and the
-# post-merge builds); one from a person's token does.
+# post-merge builds); post-merge-catchup starts them later. One from a
+# person's token starts them at once.
 name: automerge
 
 on:
