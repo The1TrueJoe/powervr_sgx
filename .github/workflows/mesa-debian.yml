@@ -134,7 +134,7 @@ jobs:
           . mesa/VERSION
           meson setup build/mesa/debian/check "$PWD/build/mesa/mesa-$MESA_VERSION" \
             --buildtype=debugoptimized -Db_ndebug=false -Dbuild-tests=true \
-            -Dgallium-drivers=sgx -Dvulkan-drivers= -Dplatforms= -Dglx=disabled \
+            -Dgallium-drivers=sgx -Dvulkan-drivers=sgx -Dplatforms= -Dglx=disabled \
             -Degl=disabled -Dgbm=disabled -Dllvm=disabled -Dopengl=true -Dgles2=enabled \
             -Dvalgrind=disabled -Dlibunwind=disabled -Dzstd=disabled
           ninja -C build/mesa/debian/check src/sgx/isa/tests/sgx_isa_test \
@@ -147,7 +147,8 @@ jobs:
             src/gallium/winsys/sgx/drm/sgx_frame544_test src/gallium/winsys/sgx/drm/sgx_fprint_test \
             src/gallium/drivers/sgx/sgx_prim_test src/gallium/drivers/sgx/sgx_tex544_test \
             src/gallium/drivers/sgx/sgx_damage_test src/gallium/drivers/sgx/sgx_native_loops \
-            src/gallium/drivers/sgx/sgx_disk_cache_test src/gallium/drivers/sgx/sgx_drawbench
+            src/gallium/drivers/sgx/sgx_disk_cache_test src/gallium/drivers/sgx/sgx_drawbench \
+            src/sgx/vulkan/libvulkan_sgx.so src/sgx/vulkan/sgxv_props_test
           LC_ALL=C.UTF-8 meson test -C build/mesa/debian/check --suite sgx --no-rebuild --print-errorlogs
           # the texture layout rules' native test (mesa/tests/sgx_depth_cube_layout.c), no GPU
           M="$PWD/build/mesa/mesa-$MESA_VERSION"
@@ -374,13 +375,16 @@ jobs:
         run: |
           set -eux
           export PATH=/opt/zig:$PATH
-          SGX_MESA_BUILD=$PWD/build/mesa sh mesa/build.sh armhf
+          SGX_MESA_BUILD=$PWD/build/mesa SGX_VULKAN_DRIVERS=sgx sh mesa/build.sh armhf
           I=build/mesa/armhf/install/usr/lib K=kit
-          mkdir -p $K/lib/gbm
+          mkdir -p $K/lib/gbm $K/vulkan
           for f in libEGL.so.1.0.0 libGLESv2.so.2.0.0 libgallium-*.so libdrm.so.2.*.0 libgbm.so.1.0.0; do
             cp $I/$f $K/lib/
           done
           cp $I/gbm/dri_gbm.so $K/lib/gbm/
+          # the Vulkan driver and its ICD file (sgx_vk544 loads the driver itself: SGXV_ICD)
+          cp $I/libvulkan_sgx.so $K/lib/
+          cp build/mesa/armhf/install/usr/share/vulkan/icd.d/sgx_icd.*.json $K/vulkan/
           # unversioned names too: dEQP dlopens libEGL.so, libGLESv2.so
           (cd $K/lib && ln -sf libEGL.so.1.0.0 libEGL.so.1 && ln -sf libGLESv2.so.2.0.0 libGLESv2.so.2 &&
             ln -sf libdrm.so.2.*.0 libdrm.so.2 && ln -sf libgbm.so.1.0.0 libgbm.so.1 &&
@@ -389,6 +393,9 @@ jobs:
             zig cc -target arm-linux-musleabihf -mcpu=cortex_a8 -O2 -Wall \
               -I build/mesa/mesa-*/include -o $K/$t mesa/tests/$t.c -L $I -lEGL -lGLESv2
           done
+          # (libdrm only so that zig links it dynamically: a static musl program can't dlopen)
+          zig cc -target arm-linux-musleabihf -mcpu=cortex_a8 -O2 -Wall -I build/mesa/mesa-*/include \
+            -o $K/sgx_vk544 mesa/tests/sgx_vk544.c -L $I -Wl,--no-as-needed -ldrm -ldl
           tar -C $K -czf mesa-sgx-armhf-musl.tar.gz .
       - uses: actions/upload-artifact@v4
         with:
@@ -431,7 +438,7 @@ jobs:
         run: |
           set -eux
           export PATH=/opt/zig:$PATH
-          SGX_MESA_BUILD=$PWD/build/mesa sh mesa/build.sh x86_64
+          SGX_MESA_BUILD=$PWD/build/mesa SGX_VULKAN_DRIVERS=sgx sh mesa/build.sh x86_64
       - name: Restore dEQP
         id: deqp-cache
         uses: actions/cache@v4
@@ -456,11 +463,14 @@ jobs:
           set -eux
           export PATH=/opt/zig:$PATH
           I=build/mesa/x86_64/install/usr/lib K=kit
-          mkdir -p $K/lib/gbm $K/tests
-          for f in libEGL.so.1.0.0 libGLESv2.so.2.0.0 libgallium-*.so libdrm.so.2.*.0 libgbm.so.1.0.0 sgx_frame_test sgx_hwt; do
+          mkdir -p $K/lib/gbm $K/tests $K/vulkan
+          for f in libEGL.so.1.0.0 libGLESv2.so.2.0.0 libgallium-*.so libdrm.so.2.*.0 libgbm.so.1.0.0 sgx_frame_test sgx_hwt \
+              libvulkan_sgx.so; do
             cp $I/$f $K/lib/
           done
           cp $I/gbm/dri_gbm.so $K/lib/gbm/
+          # the Vulkan driver's ICD file, for a loader (VK_DRIVER_FILES); sgx_vk544 loads the driver itself
+          cp build/mesa/x86_64/install/usr/share/vulkan/icd.d/sgx_icd.*.json $K/vulkan/
           # unversioned names too: dEQP dlopens libEGL.so, libGLESv2.so
           (cd $K/lib && ln -sf libEGL.so.1.0.0 libEGL.so.1 && ln -sf libGLESv2.so.2.0.0 libGLESv2.so.2 &&
             ln -sf libdrm.so.2.*.0 libdrm.so.2 && ln -sf libgbm.so.1.0.0 libgbm.so.1 &&
@@ -490,7 +500,7 @@ jobs:
           cp mesa/tests/deqp/run-deqp.sh $K/deqp/
           rm -rf $K/deqp/ci && cp -R mesa/src/gallium/drivers/sgx/ci $K/deqp/ci && cp mesa/tests/deqp/ddk/ddk-*.txt $K/deqp/ci/
           echo "${{ github.event.pull_request.head.sha || github.sha }}" > $K/HEAD
-          ls $K $K/lib $K/tests $K/tests-gl $K/deqp
+          ls $K $K/lib $K/tests $K/tests-gl $K/deqp $K/vulkan
           tar -C $K -cf mesa-sgx-x86_64-kit.tar .  # plain: BusyBox tar has no -z
           ls -l mesa-sgx-x86_64-kit.tar
       - uses: actions/upload-artifact@v4
