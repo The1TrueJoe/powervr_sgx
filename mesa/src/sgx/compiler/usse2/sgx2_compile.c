@@ -13617,8 +13617,14 @@ s2_par_start(struct sgx_ctx *c, struct s2_par *par, unsigned lean, const struct 
    tc->failed = false;
    struct s2_par_try *t = &par->t[par->n];
 
-   *t = (struct s2_par_try){.lean = lean, .c = tc, .in = *in, .out = *in, .matters = ~0u,
-                            .timed = timed};
+   /* (field by field: a compound literal is a 112 KB temporary on the stack) */
+   memset(t, 0, sizeof(*t));
+   t->lean = lean;
+   t->c = tc;
+   t->in = *in;
+   t->out = *in;
+   t->matters = ~0u;
+   t->timed = timed;
    pthread_attr_t attr;
    bool made = !pthread_attr_init(&attr);
 
@@ -13776,9 +13782,45 @@ s2_nir_instrs_upto(nir_shader *nir, unsigned max)
    return n;
 }
 
+static int s2_selections_from(struct sgx_ctx *c, struct sgx_shader *out,
+                              struct s2_times *times, struct s2_par *par,
+                              const struct sgx_shader *in,
+                              struct sgx_shader *alt);
+
+/* (a program's copy on the heap: tens of KB, and the app's thread compiling it
+ * may have a small stack) */
+static struct sgx_shader *
+s2_shader_dup(const struct sgx_shader *s)
+{
+   struct sgx_shader *d = malloc(sizeof(*d));
+
+   if (d)
+      *d = *s;
+   return d;
+}
+
 static int
 s2_compile_selections_on(struct sgx_ctx *c, struct sgx_shader *out, struct s2_times *times,
                          struct s2_par *par)
+{
+   struct sgx_shader *in = s2_shader_dup(out), *alt = malloc(sizeof(*alt));
+   int ret;
+
+   if (!in || !alt) {
+      free(in);
+      free(alt);
+      return -1;
+   }
+   ret = s2_selections_from(c, out, times, par, in, alt);
+   free(in);
+   free(alt);
+   return ret;
+}
+
+static int
+s2_selections_from(struct sgx_ctx *c, struct sgx_shader *out,
+                   struct s2_times *times, struct s2_par *par,
+                   const struct sgx_shader *in, struct sgx_shader *alt)
 {
    static const unsigned leans[] = {
       S2_LEAN_SHORT_REUSE_FLAG,
@@ -13786,7 +13828,6 @@ s2_compile_selections_on(struct sgx_ctx *c, struct sgx_shader *out, struct s2_ti
       S2_LEAN_NO_REUSE_FLAG,
       S2_LEAN_NO_REUSE_FLAG | S2_LEAN_NO_SPAN_FLAG,
    };
-   const struct sgx_shader in = *out;
    size_t log_len0 = c->log ? strlen(c->log) : 0;
 
    struct s2_tried tried = {.par = par};
@@ -13801,24 +13842,24 @@ s2_compile_selections_on(struct sgx_ctx *c, struct sgx_shader *out, struct s2_ti
    if (c->stage == MESA_SHADER_FRAGMENT && s2_iregs_on(c) &&
        !(sgx_debug2(c, SGX_DBG2_IREGS_KEEP) && !ret && !c->failed) &&
        !s2_tried_same(c, &tried, S2_LEAN_NO_IREGS_FLAG)) {
-      struct sgx_shader alt = in;
+      *alt = *in;
       bool failed = ret || c->failed;
       c->failed = false;
       if (c->log && failed) {
          c->log[log_len0] = '\0';
          c->log_len = log_len0;
       }
-      int ret2 = s2_try(c, &alt, S2_LEAN_NO_IREGS_FLAG, times, &tried);
-      if (!ret2 && !c->failed && (failed || s2_better(c, &alt, out))) {
+      int ret2 = s2_try(c, alt, S2_LEAN_NO_IREGS_FLAG, times, &tried);
+      if (!ret2 && !c->failed && (failed || s2_better(c, alt, out))) {
          if (!failed) {
             free(out->code);
             free(out->blocks);
          }
-         *out = alt;
+         *out = *alt;
          ret = 0;
       } else {
-         free(alt.code);
-         free(alt.blocks);
+         free(alt->code);
+         free(alt->blocks);
          c->failed = failed;
          if (failed)
             return ret ? ret : -1;
@@ -13840,32 +13881,32 @@ s2_compile_selections_on(struct sgx_ctx *c, struct sgx_shader *out, struct s2_ti
       c->instrs_indexed = true;
       for (unsigned k = 0; k < ARRAY_SIZE(leans); k++)
          if (!s2_tried_same(c, &tried, leans[k]))
-            s2_par_start(c, par, leans[k], &in, times != NULL);
+            s2_par_start(c, par, leans[k], in, times != NULL);
       c->instrs_indexed = indexed;
    }
    for (unsigned k = 0; k < ARRAY_SIZE(leans); k++) {
       if (s2_tried_same(c, &tried, leans[k]))
          continue;
-      struct sgx_shader alt = in;
+      *alt = *in;
       size_t log_len = c->log ? strlen(c->log) : 0;
-      if (s2_try(c, &alt, leans[k], times, &tried) || c->failed) {
+      if (s2_try(c, alt, leans[k], times, &tried) || c->failed) {
          /* the first selection stands, and its log */
          c->failed = false;
          if (c->log) {
             c->log[log_len] = '\0';
             c->log_len = log_len;
          }
-         free(alt.code);
-         free(alt.blocks);
+         free(alt->code);
+         free(alt->blocks);
          continue;
       }
-      if (s2_better(c, &alt, out)) {
+      if (s2_better(c, alt, out)) {
          free(out->code);
          free(out->blocks);
-         *out = alt;
+         *out = *alt;
       } else {
-         free(alt.code);
-         free(alt.blocks);
+         free(alt->code);
+         free(alt->blocks);
       }
    }
    return 0;
@@ -13874,14 +13915,17 @@ s2_compile_selections_on(struct sgx_ctx *c, struct sgx_shader *out, struct s2_ti
 static int
 s2_compile_selections(struct sgx_ctx *c, struct sgx_shader *out, struct s2_times *times)
 {
-   struct s2_par par = {0};
-   const bool on = s2_par_on(c);
+   /* (on the heap: a selection's programs a try, hundreds of KB, and the
+    * caller's stack may be small) */
+   struct s2_par *par = s2_par_on(c) ? calloc(1, sizeof(*par)) : NULL;
 
    /* the search's bound read once here, before a worker could read it at the same time */
    (void)debug_get_option_sgx_sched_search_words();
-   const int ret = s2_compile_selections_on(c, out, times, on ? &par : NULL);
+   const int ret = s2_compile_selections_on(c, out, times, par);
 
-   s2_par_drop_all(&par);
+   if (par)
+      s2_par_drop_all(par);
+   free(par);
    return ret;
 }
 
@@ -13891,17 +13935,24 @@ static int
 s2_compile_kills(struct sgx_ctx *c, struct sgx_shader *out, struct s2_times *times)
 {
    s2_plan_sec_sa(c);
-   const struct sgx_shader in = *out;
+   struct sgx_shader *in = s2_shader_dup(out);
    const size_t log_len = c->log ? strlen(c->log) : 0;
+
+   if (!in)
+      return -1;
    int ret = s2_compile_selections(c, out, times);
 
-   if (!(ret || c->failed) || !c->kill_split_failed || sgx_debug2(c, SGX_DBG2_NO_LATE_KILL))
+   if (!(ret || c->failed) || !c->kill_split_failed ||
+       sgx_debug2(c, SGX_DBG2_NO_LATE_KILL)) {
+      free(in);
       return ret;
+   }
    if (c->log) {
       c->log[log_len] = '\0';
       c->log_len = log_len;
    }
-   *out = in;
+   *out = *in;
+   free(in);
    c->failed = false;
    c->late_kill = true;
    return s2_compile_selections(c, out, times);
@@ -13913,15 +13964,21 @@ s2_compile_kills(struct sgx_ctx *c, struct sgx_shader *out, struct s2_times *tim
 static int
 s2_compile_tries(struct sgx_ctx *c, struct sgx_shader *out, struct s2_times *times)
 {
-   const struct sgx_shader in = *out;
+   struct sgx_shader *in = s2_shader_dup(out);
    const size_t log_len = c->log ? strlen(c->log) : 0;
+
+   if (!in)
+      return -1;
    int ret = s2_compile_kills(c, out, times);
 
-   if (!(ret || c->failed) || !c->state_first)
+   if (!(ret || c->failed) || !c->state_first) {
+      free(in);
       return ret;
+   }
    char *first = c->log ? strdup(c->log + log_len) : NULL;
 
-   *out = in;
+   *out = *in;
+   free(in);
    c->failed = c->late_kill = c->kill_split_failed = false;
    c->state_late = true;
    if (c->log) {

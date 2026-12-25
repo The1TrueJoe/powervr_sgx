@@ -135,6 +135,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "drive a core that is being brought up (docs/CORES.md's bring-up tier), which is refused otherwise"},
    {"gs", SGX_DEBUG_GS,
     "geometry shaders and GLSL 1.50 (GPU passes, docs/GL3.md), before GL 3.2 is advertised: MESA_GL_VERSION_OVERRIDE=3.2 to use them"},
+   {"novbuf", SGX_DEBUG_NO_VBUF,
+    "SGX530: every triangle through the draw module's pipeline to its last stage, not a draw's unclipped triangles as a vertex buffer (each vertex's words made once)"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
     "send SGX_FLUSH_HW_RENDER_TARGET at a target's destruction (hangs a srvinit microkernel)"},
    DEBUG_NAMED_VALUE_END};
