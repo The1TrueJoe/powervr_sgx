@@ -106,7 +106,7 @@ static int ccb_write(struct pvrsgx_device *sdev, enum pvrsgx_kcmd type, u32 cach
 	 * one; the job's timeout covers it. The timeout is counted (debugfs).
 	 */
 	if (pvrsgx_fw_kick(sdev))
-		drm_warn_ratelimited(&sdev->base, "kick: data cache invalidate not done\n");
+		drm_err_ratelimited(&sdev->base, "kick: data cache invalidate not done\n");
 	return 0;
 }
 
