@@ -182,8 +182,9 @@ run_actions() {
 }
 
 # checkpatch.pl and kernel-doc from a kernel tree: KERNEL_SCRIPTS=path/to/linux
+# (drm/tests/ is user-space test code, so checkpatch skips it)
 run_kernel() {
-	files=$(changed '^drm/.*\.[ch]$' | grep -Ev '\.mod\.c$|_trace\.h$')
+	files=$(changed '^drm/.*\.[ch]$' | grep -Ev '\.mod\.c$|_trace\.h$|^drm/tests/')
 	[ -n "$files" ] || return 0
 	L=${KERNEL_SCRIPTS:-}
 	if [ -z "$L" ] || [ ! -f "$L/scripts/checkpatch.pl" ]; then
