@@ -1,0 +1,58 @@
+# One short bot comment per pull request: the checks failing on its head and
+# the fix for each (tools/ci/ci_summary.py). Edited in place, never re-posted;
+# nothing is posted while everything passes.
+#
+# Runs after the pull request workflows finish, and when the board lab posts a
+# lab/* status, from the default branch's copy of this file; it checks out no
+# code from the pull request, so it is safe for forks. Like every workflow_run
+# workflow, it takes effect once it is on main.
+name: ci-summary
+
+on:
+  workflow_run:
+    workflows:
+      - pr-gate
+      - lint
+      - driver-diff
+      - shader-diff
+      - powervr-sgx
+      - powervr-sgx-cedarview
+      - powervr-sgx-omap3630
+      - powervr-sgx-a31
+      - powervr-sgx-dkms
+      - mesa-debian
+      - cores-data
+      - sh-check
+      - usse-format
+      - ukernel-golden
+      - ukernel-isa-gate
+      - ukfw-features-pin
+    types: [completed]
+  status:
+
+permissions: {}
+
+concurrency:
+  group: ci-summary-${{ github.event.workflow_run.head_sha || github.event.sha }}
+
+jobs:
+  comment:
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
+      (github.event_name == 'status' && startsWith(github.event.context, 'lab/'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      checks: read
+      statuses: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/ci
+      - name: Comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.event.sha }}
+        run: python3 -I tools/ci/ci_summary.py --sha "$SHA"

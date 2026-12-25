@@ -46,6 +46,9 @@ Each core's tier and state are in [docs/CORES.md](docs/CORES.md).
   [docs/CORES.md](docs/CORES.md#the-shared-code-rule) has the details.
 - **In the pull request, say** which cores it touches, which you tested, and on what
   hardware. The pull request template asks for it.
+- **Checks report back on their own.** Labels for the cores and areas a change touches go on
+  automatically, and while a check fails, one bot comment lists each failing check with the
+  command that fixes it. The comment is edited in place as the checks run again.
 
 ## Style
 
