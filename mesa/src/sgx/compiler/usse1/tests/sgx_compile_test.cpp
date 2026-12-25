@@ -4235,6 +4235,64 @@ TEST_F(sgx_compile_test, geometry_pass_samplers)
    ralloc_free(gb.shader);
 }
 
+/* a geometry shader's uniform block in a pass: its block number after the
+ * vertex shader's (ubo_base), and the pass counts both shaders' blocks */
+TEST_F(sgx_compile_test, geometry_pass_ubo_base)
+{
+   const nir_shader_compiler_options *o = sgx_nir_options();
+   nir_builder vb = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, o, "vs");
+   nir_variable *a =
+      nir_variable_create(vb.shader, nir_var_shader_in, glsl_vec4_type(), "a");
+   a->data.location = VERT_ATTRIB_GENERIC0;
+   nir_variable *vpos = nir_variable_create(vb.shader, nir_var_shader_out,
+                                            glsl_vec4_type(), "gl_Position");
+   vpos->data.location = VARYING_SLOT_POS;
+   nir_store_var(&vb, vpos, nir_load_var(&vb, a), 0xf);
+   vb.shader->info.num_ubos = 2;
+
+   nir_builder gb =
+      nir_builder_init_simple_shader(MESA_SHADER_GEOMETRY, o, "gs");
+   gb.shader->info.gs.input_primitive = MESA_PRIM_POINTS;
+   gb.shader->info.gs.output_primitive = MESA_PRIM_POINTS;
+   gb.shader->info.gs.vertices_out = 1;
+   gb.shader->info.gs.invocations = 1;
+   gb.shader->info.num_ubos = 1;
+   nir_variable *opos = nir_variable_create(gb.shader, nir_var_shader_out,
+                                            glsl_vec4_type(), "gl_Position");
+   opos->data.location = VARYING_SLOT_POS;
+   nir_store_var(
+      &gb, opos,
+      nir_load_ubo(&gb, 4, 32, nir_imm_int(&gb, 0), nir_imm_int(&gb, 0),
+                   .align_mul = 16, .range = ~0u),
+      0xf);
+   nir_emit_vertex(&gb, .stream_id = 0);
+
+   struct sgx_gs_pass_key key = {};
+   struct sgx_gs_pass_info info;
+   const char *why = NULL;
+   key.k = 2772;
+   key.record_vec4s = 1;
+   key.ubo_base = 2;
+   nir_shader *pass = sgx_nir_gs_pass(vb.shader, gb.shader, &key, &info, &why);
+   ASSERT_NE(pass, nullptr) << why;
+   EXPECT_EQ(pass->info.num_ubos, 3u);
+   unsigned blocks = 0;
+   nir_foreach_function_impl (impl, pass)
+      nir_foreach_block (block, impl)
+         nir_foreach_instr (instr, block)
+            if (instr->type == nir_instr_type_intrinsic &&
+                nir_instr_as_intrinsic(instr)->intrinsic ==
+                   nir_intrinsic_load_ubo) {
+               nir_src *bs = &nir_instr_as_intrinsic(instr)->src[0];
+               ASSERT_TRUE(nir_src_is_const(*bs));
+               blocks |= 1u << nir_src_as_uint(*bs);
+            }
+   EXPECT_EQ(blocks, 4u);
+   ralloc_free(pass);
+   ralloc_free(vb.shader);
+   ralloc_free(gb.shader);
+}
+
 /* vertex texture fetch: a dependent smp at LOD 0 (c48), as the vendor
  * compiler's vertex reads */
 TEST_F(sgx_compile_test, vertex_texture_fetch)
