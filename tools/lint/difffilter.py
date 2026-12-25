@@ -68,7 +68,9 @@ def main():
         path, line = m.group("path"), int(m.group("line"))
         if added is not None and line not in added.get(path, ()):
             continue
-        kept.append((path, line, m.group("col"), m.group("sev"), m.group("msg")))
+        item = (path, line, m.group("col"), m.group("sev"), m.group("msg"))
+        if item not in kept:  # kernel-doc repeats itself
+            kept.append(item)
     for path, line, col, sev, msg in kept:
         if gha:
             # a GitHub annotation message keeps %0A breaks; textcheck makes them

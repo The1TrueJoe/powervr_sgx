@@ -120,7 +120,8 @@ run_markdown() {
 
 run_actions() {
 	have actionlint || return 0
-	changed '^\.github/workflows/.*\.ya?ml$' | xa actionlint -oneline | filter \
+	# run: blocks get the same shellcheck level as the shell check
+	changed '^\.github/workflows/.*\.ya?ml$' | SHELLCHECK_OPTS='-S warning' xa actionlint -oneline | filter \
 		"actionlint FILE"
 }
 
