@@ -167,6 +167,23 @@ static void core_test_sgx535(struct kunit *test)
 #endif
 
 /*
+ * The EDM launch: on the SGX530 exactly as before the SGX535 shared it (with
+ * edm_init only), never on the SGX545, always on the SGX535 in bring-up.
+ */
+static void core_test_edm_launch(struct kunit *test)
+{
+	const struct pvrsgx_core_family *f530 = pvrsgx_core_family_get(530);
+	const struct pvrsgx_core_family *f545 = pvrsgx_core_family_get(545);
+
+	KUNIT_ASSERT_NOT_NULL(test, f530);
+	KUNIT_ASSERT_NOT_NULL(test, f545);
+	KUNIT_EXPECT_EQ(test, pvrsgx_core_edm_launch(f530), pvrsgx_edm_init);
+	KUNIT_EXPECT_FALSE(test, pvrsgx_core_edm_launch(f545));
+	if (IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535))
+		KUNIT_EXPECT_TRUE(test, pvrsgx_core_edm_launch(pvrsgx_core_family_get(535)));
+}
+
+/*
  * Only Cedarview limits the CPU's wake-up latency, below its C4 exit (100 us)
  * and above C2's (20 us); the CE5300 shares the family but not the limit.
  */
@@ -194,6 +211,7 @@ static struct kunit_case pvrsgx_core_test_cases[] = {
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
 	KUNIT_CASE(core_test_sgx535),
 #endif
+	KUNIT_CASE(core_test_edm_launch),
 	KUNIT_CASE(core_test_cpu_latency),
 	{}
 };
