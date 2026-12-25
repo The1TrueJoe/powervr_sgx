@@ -1810,8 +1810,9 @@ s544_fetch_bo(struct sgxws_ctx *c)
    return true;
 }
 
-/* A draw's fetches (each a buffer's bytes in device memory) as r's vertex DMAs: a fetch of
- * fewer than 4 components with defaults gets a second DMA of the rest from the fetch buffer.
+/* A draw's fetches (each a buffer's bytes in device memory) as r's vertex DMAs: a fetch whose
+ * last vec4 has fewer than 4 components, with defaults, gets a second DMA of the rest from the
+ * fetch buffer.
  * Its indices: where they are (idx_va), the draw's own (copied when placed), or the fetch
  * buffer's in-order ones. 0 or -errno. */
 static int
@@ -1827,9 +1828,11 @@ s544_fetch_streams(struct sgxws_ctx *c, const struct sgxws_draw *d, struct s544_
    }
    for (unsigned i = 0; i < d->n_fetch; i++) {
       const struct sgxws_fetch *f = &d->fetch[i];
-      bool pad = f->defaults && f->dwords < S544_ATTR_DWORDS;
+      /* (a fetch of several attributes, each a whole vec4 but the last: its rest the defaults) */
+      const unsigned rem = f->dwords % S544_ATTR_DWORDS;
+      bool pad = f->defaults && rem;
 
-      if (f->block || !f->dwords || f->dwords > S544_ATTR_DWORDS ||
+      if (f->block || !f->dwords || f->dwords > SGX544_PDS_DOUTD_DWORDS_MAX ||
           n + 1 + pad > SGX544_TA_STREAMS_MAX) {
          mesa_loge("sgx: SGX544: a draw of %u fetches (fetch %u: %u dwords): not drawn",
                    d->n_fetch, i, f->dwords);
@@ -1846,9 +1849,9 @@ s544_fetch_streams(struct sgxws_ctx *c, const struct sgxws_draw *d, struct s544_
       };
       if (pad)
          r->streams[n++] = (struct sgx544_vertex_stream){
-            .va = s->fetch_bo.va + f->dwords * S544_FETCH_DEFAULT_STEP_BYTES,
+            .va = s->fetch_bo.va + rem * S544_FETCH_DEFAULT_STEP_BYTES,
             .stride = 0,
-            .dwords = S544_ATTR_DWORDS - f->dwords,
+            .dwords = S544_ATTR_DWORDS - rem,
             .reg = f->reg + f->dwords,
          };
    }
