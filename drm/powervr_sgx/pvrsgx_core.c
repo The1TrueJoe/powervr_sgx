@@ -290,8 +290,9 @@ static const struct pvrsgx_core_family families[] = {
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
 	{
 		/*
-		 * Bring-up: below bringup_gate=4 the driver only identifies it. The
-		 * heaps, commands and TA/3D values are the SGX545's, unconfirmed.
+		 * Bring-up: below bringup_gate=4 the driver only identifies it, and
+		 * binds it only at 6. The heaps, commands and TA/3D values are the
+		 * SGX545's, unconfirmed.
 		 */
 		.name = "SGX535",
 		.core = 535,

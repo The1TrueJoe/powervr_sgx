@@ -1034,6 +1034,25 @@ void pvrsgx_fw_stop(struct pvrsgx_device *sdev)
 	u32 *hc = fw_words(sdev, PVRSGX_FW_HOSTCTL);
 	u32 data[6] = { 0, POWER_OFF };
 
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+	if (sdev->fw_running && sdev->family->core == 535) {
+		/*
+		 * Bring-up stop, host-side with every clock on: the microkernel's
+		 * power-off gates them before deinit_script() writes a USE
+		 * register, and a USE register access while gated hung a CE4100.
+		 * The order every gate 3 unload ran.
+		 */
+		sgx_wr(sdev, SGX_CR_CLKGATECTL, SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_ON));
+		sgx_rd(sdev, SGX_CR_CLKGATECTL);
+		WRITE_ONCE(sdev->fw_running, false);
+		WRITE_ONCE(sdev->powered, false);
+		pvrsgx_irq_sync(sdev);
+		deinit_script(sdev);
+		sgx_wr(sdev, SGX_CR_SOFT_RESET, cr->soft_reset_bif | cr->soft_reset_cores);
+		sgx_rd(sdev, SGX_CR_SOFT_RESET);
+		return;
+	}
+#endif
 	if (sdev->fw_running) {
 		if (pvrsgx_edm_init && pvrsgx_core_single_context(sdev->family)) {
 			/*

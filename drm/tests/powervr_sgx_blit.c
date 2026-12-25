@@ -57,6 +57,7 @@
  *   -y word[:or[:first]]   with -o, its primary PDS program also issues a DOUTI with this
  *              iterator word; or: ORed into its DOUTU word 0; first: the DOUTI before the DOUTU
  *   -F val     tile (0,0) of the clear's destination starts as val, not 0
+ *   -b n       (bring-up) tiles 2^n pixels wide (an SGX535's width is unconfirmed)
  *   -M w0,w1,w2,w3[,ctl]   the end of tile DMAs these into pa0-pa3 (ctl default 0x80000003)
  *
  * Cases, 64x64 BGRA8888:
@@ -228,6 +229,9 @@ static int hpb_npoke;
 static int hpb_all_tiles;
 /* -q n (bring-up): the host-PB object's TSP words per vertex (default 2: 1.0 and the colour) */
 static uint32_t hpb_tsp = 2;
+/* -b n (bring-up): tiles 2^n pixels wide, for a core whose width is unconfirmed */
+static unsigned int tile_w_log2_set;
+
 /* -x word (bring-up, SGX530): the textured primary program's DOUTI word (ds1[1]) */
 static uint32_t tex_douti;
 static int tex_douti_set;
@@ -712,6 +716,7 @@ static uint32_t clear_colour(uint32_t x, uint32_t y)
 /*
  * The core's words for sgxtex: an SGX530 (core id 0x0112) has 8-word PDS data,
  * 16-pixel-wide tiles, and the DOUTU form and code window DEV_QUERY reports.
+ * An SGX535 (0x0113) has 8-word PDS data; its tile width is unconfirmed (-b).
  */
 static void set_core(const struct drm_powervr_sgx_heap *use)
 {
@@ -740,6 +745,11 @@ static void set_core(const struct drm_powervr_sgx_heap *use)
 		c.tile_w_log2 = 4;
 		c.sgx530 = 1;
 	}
+	/* An SGX535 (0x0113): 8-word PDS data, as its microkernel's launch measured. */
+	if (gi.core_id >> 16 == 0x0113)
+		c.pds_8word = 1;
+	if (tile_w_log2_set)
+		c.tile_w_log2 = tile_w_log2_set;
 	c.pe_tile535 = pe_tile535;
 	memcpy(c.pe_tile, pe_tile, sizeof(pe_tile));
 	c.pe_ptoff_mask = ptoff_mask;
@@ -802,7 +812,7 @@ int main(int argc, char **argv)
 	uint32_t pad = 0;
 
 	static const char *opts =
-		"vn:T2cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:GDg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:";
+		"vn:T2cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:Gb:Dg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:";
 
 	while ((opt = getopt(argc, argv, opts)) != -1) {
 		switch (opt) {
@@ -842,6 +852,7 @@ int main(int argc, char **argv)
 			break;
 		case 'Q': pbe_ptr = 1; break;
 		case 'G': pe_tile535 = 1; break;
+		case 'b': tile_w_log2_set = (unsigned int)strtoul(optarg, NULL, 0) & 7; break;
 		case 'L': hpb_all_tiles = 1; break;
 		case 'z': obj_dummy_tex = 1; break;
 		case 'h':

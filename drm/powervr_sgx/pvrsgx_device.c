@@ -447,7 +447,7 @@ static irqreturn_t pvrsgx_irq_thread(int irq, void *arg)
 static uint pvrsgx_bringup_gate = 1;
 module_param_named(bringup_gate, pvrsgx_bringup_gate, uint, 0444);
 MODULE_PARM_DESC(bringup_gate,
-		 "SGX535 bring-up: 1 reads registers only, 2 also runs the reset and BIF set-up, then puts the core back in reset, 3 also drives the 2D core through the MMU, 4 starts the microkernel instead, then stops it, 5 also sends it one empty command (default 1)");
+		 "SGX535 bring-up: 1 reads registers only, 2 also runs the reset and BIF set-up, then puts the core back in reset, 3 also drives the 2D core through the MMU, 4 starts the microkernel instead, then stops it, 5 also sends it one empty command, 6 binds it: the microkernel keeps running and the device registers (default 1)");
 
 static uint pvrsgx_bringup_kicks[8];
 static int pvrsgx_bringup_kicks_n;
@@ -1096,7 +1096,8 @@ int pvrsgx_device_init(struct pvrsgx_device *sdev)
 
 	err = pvrsgx_fw_start(sdev);
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
-	if (!err && sdev->family->core == 535 && pvrsgx_bringup_gate >= 4)
+	if (!err && sdev->family->core == 535 && pvrsgx_bringup_gate >= 4 &&
+	    pvrsgx_bringup_gate < 6)
 		err = bringup_fw(sdev);
 #endif
 	if (err) {

@@ -27,6 +27,11 @@
  */
 static bool island_always_on(const struct pvrsgx_device *sdev)
 {
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+	/* Bring-up: an SGX535's power-off and resume are untested. */
+	if (sdev->family->core == 535)
+		return true;
+#endif
 	return sdev->part && (sdev->part->flags & PVRSGX_PART_ISLAND_ALWAYS_ON);
 }
 
