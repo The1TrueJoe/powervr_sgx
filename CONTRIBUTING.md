@@ -68,8 +68,10 @@ module load and unload cycles (`lab/<core>-smoke`). `required-gates` passes once
 needed gate, and every run a label asks for, has passed. You don't need to ask anyone or
 check back: the pull request's checks show where it stands.
 
-The lab runs code from a fork only once a maintainer adds `lab: approve`, and takes that label
-off when it queues the jobs, so each new push needs it again. Until then the lab's status
+A maintainer applies `lab: approve` to run board tests on a fork's pull request: the lab runs
+code from a fork only then, counts the label only from a person with write access (not a bot,
+and never `required-gates` or the labeler, which don't touch it), and takes it off when it
+queues the jobs, so each new push needs it again. Until then the lab's status
 stays pending. A maintainer can add a gate by hand
 with its label, or waive the gates with `gate: waived`.
 

@@ -41,8 +41,8 @@ def gh_json(*args):
 
 def code(text):
     """Text from a pull request's own workflows (job names) as a code span:
-    no mentions, links or markup."""
-    t = re.sub(r"[`\r\n]", "'", str(text))[:80]
+    no mentions, links or markup, even if the span itself were broken."""
+    t = re.sub(r"[`@\[\]<>\\|\r\n]", "-", str(text))[:80]
     return f"`{t}`"
 
 

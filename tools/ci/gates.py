@@ -18,6 +18,7 @@ come, failure when one failed. Uses the gh CLI with GH_TOKEN.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -35,9 +36,18 @@ DIFFS = [(".github/workflows/driver-diff.yml", "driver-change", "diff-result"),
 DIFF_CORES = {"sgx545", "sgx530"}  # the cores both diffs run
 
 
+LAB_LABEL = re.compile(r"(gate|bench|smoke): sgx\d{3}")
+
+
 def load_config(path=None):
     with open(path or os.path.join(REPO_DIR, ".github", "gates.toml"), "rb") as f:
-        return tomllib.load(f)
+        cfg = tomllib.load(f)
+    # the only labels this script adds; never "lab: approve", which only a
+    # maintainer gives (the lab ignores it from a bot)
+    for g in list(cfg["gate"].values()) + list(cfg.get("run", {}).values()):
+        if not LAB_LABEL.fullmatch(g["label"]):
+            raise SystemExit(f"gates.toml: label {g['label']!r} is not gate:/bench:/smoke: <core>")
+    return cfg
 
 
 def needs(cfg, files, labels, diff_cores, globs):
@@ -182,6 +192,12 @@ def evaluate(repo, cfg, number, run_url):
         if not enabled:
             notes.append(f"{ctx} advisory (lab not serving it yet)")
             continue
+        if ctx not in statuses and not waived:
+            # recorded on first sight: once it exists, taking the label off
+            # can't drop the requirement; the lab's own result replaces it
+            repo.write("POST", f"statuses/{sha}", {"state": "pending", "context": ctx,
+                                                  "description": "waiting for the board lab"})
+            statuses[ctx] = {"state": "pending"}
         st = statuses.get(ctx, {}).get("state")
         if waived:
             notes.append(f"{ctx} waived")

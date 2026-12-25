@@ -51,6 +51,7 @@ jobs:
             tools/ci
           sparse-checkout-cone-mode: false
       - name: Evaluate
+        timeout-minutes: 3  # leaves the job time to report below
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
@@ -65,10 +66,12 @@ jobs:
           status) python3 -I tools/ci/gates.py --sha "$STATUS_SHA" ;;
           *) python3 -I tools/ci/gates.py --pr "$PR" ;;
           esac
-      # a crash leaves an error, never an earlier pending or a job of the same
-      # name from a fork's own workflow as the only required-gates
+      # a crash, time-out or cancel leaves an error, never an earlier pending
+      # or a job of the same name from a fork's own workflow as the only
+      # required-gates
       - name: Report a crash
-        if: failure()
+        if: failure() || cancelled()
+        timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.event.workflow_run.head_sha || github.event.sha }}
