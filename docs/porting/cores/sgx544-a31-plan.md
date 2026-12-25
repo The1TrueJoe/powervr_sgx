@@ -196,17 +196,17 @@ the board at a time.
      SGX530 did ([first-output.md](../first-output.md), "Observing the stock stack"). The
      Android user space is bionic, so the second needs libhybris or an Android chroot (G).
    - **(b) An offline vendor compiler** as an oracle (Imagination once shipped offline
-     compilers for its Series5XT; whether one can still be had, and its licence, are U).
+     compilers for its Series5XT; whether one can still be had, and its license, are U).
    - **(c) Static analysis of the stock microkernel or compiler.** [CLEANROOM.md](../../CLEANROOM.md)
      allows it on the spec side only, with every fact confirmed by hardware before code uses
      it. It also forces the session that does it to stay on the spec side.
    - **(d) Third-party write-ups.** A "reverse-engineered datasheet" for the SGX544 exists
      ([pvrsgx-hwdoc](https://pvrsgx-hwdoc.readthedocs.io/en/latest/search.html)); its
-     provenance and licence are U. The SGX530 used third-party sources only after Joseph
+     provenance and license are U. The SGX530 used third-party sources only after Joseph
      cleared them.
    Recommended: (a) for the corpus, (d) as leads once cleared, (c) only if (a) can't produce
    a microkernel-sized subset.
-2. **Licences.** The vendor blobs (Android's, TI's) are proprietary: they may run as oracles
+2. **Licenses.** The vendor blobs (Android's, TI's) are proprietary: they may run as oracles
    on the board, never enter a repository, a CI artifact or a doc. The TI user-space trees in
    this workspace are empty, so nothing of TI's is here yet.
 3. **Roles.** Per [CLEANROOM.md](../../CLEANROOM.md): one spec-side session writes the USSE2
