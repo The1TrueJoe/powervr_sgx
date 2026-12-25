@@ -350,6 +350,7 @@ DIAG_ENTRY = None            # a bring-up marker: the event entry stores markers
                              # phas.i (cores/sgx530_diag.py); None = the normal entry
 DIAG_PHAS = True             # False drops the event entry's phas.i (diagnostic builds only)
 DIAG_R17_REG = None          # diagnostic entry: store r17 to this register right after its limm
+DIAG_LIMM = None             # diagnostic entry: (register, value): limm r0 first, then store r0 there
 PROBES = None                # code-base-unit probes past the image (cores/sgx530_probe.py)
 BASE_PADS = None             # code-base pads past the image (cores/sgx530_bases.py)
 USSE_PROBE = None            # a minimal self-looping event task (cores/sgx530_usse.py)

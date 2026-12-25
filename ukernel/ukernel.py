@@ -698,6 +698,9 @@ def build(a):
     if DIAG_ENTRY is not None:
         # bring-up only (cores/sgx530_diag.py): markers before phas.i. A register
         # store, then memory: two stores, a ld/add/st, then the normal entry (+1 again)
+        if DIAG_LIMM is not None:                  # a known limm value, read back by the host
+            a.i(f"limm r0, #{DIAG_LIMM[1]}")
+            a.i(f"str #{DIAG_LIMM[0] // 4}, r0")
         a.i(f"limm r0, #{DIAG_TIMER}")
         a.i(f"str #{CR_EVENT_TIMER // 4}, r0")
         a.patch(17, "ctlblk")

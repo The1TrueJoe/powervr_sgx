@@ -14,5 +14,5 @@ from .sgx535 import *  # noqa: F401,F403
 DIAG_TIMER = 0xa5a           # 1: EVENT_TIMER = this, b24 (enable) clear
 DIAG_ENTRY = 0xd1a60001      # 2: control block word 0x28 = this; 3: CORE_ID to word
                              # 0x18; 4: heartbeat +1, then the normal entry's own +1
-DIAG_R17_REG = 0x0a5c        # 1b: r17 (the patched control block address) to the unused
-                             # pixel-event PDS base, which the start-failure log prints
+DIAG_LIMM = (0x0a5c, 0x12345670)  # 0: limm r0 with this, stored to the unused pixel-event
+                             # PDS base, which the start-failure log prints (r17 read 0 there)
