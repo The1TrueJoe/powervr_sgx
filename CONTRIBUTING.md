@@ -79,6 +79,25 @@ When `driver-diff` or `shader-diff` fails because the change is meant to move ou
 for the `driver-change` or `shader-change` label in the pull request (or add it, if you
 can). `required-gates` re-runs the failed diff once the label is on.
 
+## Merging
+
+Pull requests merge themselves, as merge commits, once every required check passes
+(`pr-gate`, `lint` and `required-gates`; the Lint and Board gates sections
+explain them). The `automerge` workflow turns GitHub's auto-merge on when:
+
+- a maintainer opened the pull request against `dev`; or
+- a maintainer approved its latest commit. That approval covers that commit only:
+  auto-merge is tied to it, and a later push needs a new approval. For a pull
+  request from anyone else, or one whose branch is in a fork, this is the only way in; or
+- a maintainer opened it against `main` or a release branch and a maintainer
+  labeled it `automerge`.
+
+`do-not-merge` and `design` keep auto-merge off. So does any change under `.github/`,
+`tools/ci/` or `tools/lint/`, and any pull request too large for GitHub to list all its
+files: a maintainer merges those by hand. When the `AUTOMERGE_TOKEN` secret holds a
+maintainer's token, the workflow can't tell auto-merge that maintainer turned on by hand from
+its own, and turns it off on a pull request that has no go-ahead above.
+
 ## Style
 
 - Kernel code follows the Linux coding style and passes `checkpatch.pl --strict`.
@@ -145,7 +164,7 @@ A check whose tool isn't installed is skipped with a note. CI pins these version
 | `actions` | Workflow files | `actionlint` 1.7.12 |
 | `kernel` | `checkpatch.pl --strict` and `kernel-doc` on `drm/` C files; set `KERNEL_SCRIPTS` to a Linux 7.3.3 tree | Perl, Python 3 |
 | `mesa` | Mesa's `.clang-format` on the lines you change under `mesa/src/` | `clang-format`, `git-clang-format` |
-| `commits` | Subjects of 100 characters or less (75 for kernel patches), no `fixup!` or WIP commits, no forbidden names in commit messages or the pull request's title and description | Git |
+| `commits` | No forbidden names in commit messages or the pull request's title and description. Warnings, never failures, since history isn't rewritten: subjects over 100 characters (75 for kernel patches), `fixup!` or WIP commits | Git |
 
 Sparse runs in the kernel build workflows, not here.
 
