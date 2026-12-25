@@ -23,7 +23,7 @@ permissions:
   contents: read
 
 # Only a new commit cancels a run. An event on the same commit (the title or
-# description edited) queues behind it: a cancelled run's "lint" fails after
+# description edited) queues behind it: a canceled run's "lint" fails after
 # the replacement passes, and the required check takes the latest.
 concurrency:
   group: lint-${{ github.event.pull_request.number || github.ref }}
@@ -140,12 +140,14 @@ jobs:
           RESULT: ${{ needs.check.result }}
         run: |
           echo "lint checks: $RESULT"
-          # cancelled fails too: only a newer commit cancels a run, and a
-          # skipped or passing "lint" here would count as a pass
-          if [ "$RESULT" = cancelled ]; then
-            echo "::error::this run was cancelled, by a newer commit's run or by hand: that run's lint counts"
+          # a canceled run fails too: only a newer commit cancels a run, and
+          # a skipped or passing "lint" here would count as a pass
+          case $RESULT in
+          cancel*)
+            echo "::error::this run was canceled, by a newer commit's run or by hand: that run's lint counts"
             exit 1
-          fi
+            ;;
+          esac
           if [ "$RESULT" != success ]; then
             echo "::error::a lint check failed: its job lists each problem with the fix, and tools/lint/lint.sh runs it locally"
             exit 1
