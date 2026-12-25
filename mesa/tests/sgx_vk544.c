@@ -1645,9 +1645,9 @@ render(const struct render *rd, uint32_t *pixels)
          float rect[VEC4_FLOATS];
          uint32_t kind, pad[VEC4_FLOATS - 1];
       } insti[INST_FIRST + INST_COUNT] = {
-         {{-1.0f, -1.0f, 1.0f, 1.0f}, 0},
-         {{-1.0f, -1.0f, 0.0f, 1.0f}, 1},
-         {{0.0f, -1.0f, 1.0f, 1.0f}, 2},
+         {{-1.0f, -1.0f, 1.0f, 1.0f}, 0, {0}},
+         {{-1.0f, -1.0f, 0.0f, 1.0f}, 1, {0}},
+         {{0.0f, -1.0f, 1.0f, 1.0f}, 2, {0}},
       };
       const void *v = rd->kind == DRAW_INSTINT ? (const void *)insti
                       : rd->kind == DRAW_DEPTH ? (const void *)two
