@@ -145,6 +145,16 @@ MODULE_PARM_DESC(probe_edm_data, "Bring-up (SGX530 edm_init, SGX535): event PDS 
 module_param(probe_edm_info, uint, 0444);
 MODULE_PARM_DESC(probe_edm_info, "Bring-up (SGX530 edm_init, SGX535): event PDS info word instead of 0x13d01 (default 0, off)");
 
+/*
+ * Bring-up traps (SGX535): unmapped addresses for the event program and for the
+ * microkernel's code base, so a fault names the requestor that fetched them.
+ */
+static unsigned int probe_epds_base, probe_ukbase;
+module_param(probe_epds_base, uint, 0444);
+MODULE_PARM_DESC(probe_epds_base, "Bring-up (SGX535): event PDS base value instead of the event program's (default 0, off)");
+module_param(probe_ukbase, uint, 0444);
+MODULE_PARM_DESC(probe_ukbase, "Bring-up (SGX535): microkernel USE code base address instead of the kernel code heap's (default 0, off)");
+
 /* Bring-up probe (SGX530): extra init writes, reg,value pairs, after the core's script. */
 static unsigned int probe_init[32];
 static int probe_init_n;
@@ -598,10 +608,19 @@ static u32 event_pds_addr(struct pvrsgx_device *sdev)
 	return a;
 }
 
+/* The event PDS base the init script writes. */
+static u32 event_pds_base_val(struct pvrsgx_device *sdev)
+{
+	if (IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535) && sdev->family->core == 535 &&
+	    probe_epds_base)
+		return probe_epds_base;
+	return event_pds_addr(sdev);
+}
+
 /* Where the event PDS registers are a guess, the address must read back before any kick. */
 static int check_event_pds(struct pvrsgx_device *sdev)
 {
-	u32 want = event_pds_addr(sdev), got;
+	u32 want = event_pds_base_val(sdev), got;
 
 	if (!sdev->family->event_pds_guessed)
 		return 0;
@@ -656,11 +675,13 @@ static int init_script_part2(struct pvrsgx_device *sdev)
 		       use_code_base_val(sdev, h->usse_vertex.base + (i << h->usse_window_log2),
 					 0));
 	sgx_wr(sdev, use_code_base(sdev, PVRSGX_USSE_UKERNEL_BASE_INDEX),
-	       use_code_base_val(sdev, h->kernel_code.base, USE_CODE_BASE_DM_UKERNEL));
+	       use_code_base_val(sdev, IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535) &&
+				 fam->core == 535 && probe_ukbase ? probe_ukbase :
+				 h->kernel_code.base, USE_CODE_BASE_DM_UKERNEL));
 	sgx_wr(sdev, cr->pds_exec_base, h->pds_pixel.base);
 	sgx_wr_opt(sdev, cr->cr_b30, 0x100);	/* unnamed; its start value */
 	sgx_wr(sdev, SGX_CR_EVENT_KICKER, f->addr[PVRSGX_FW_KICKER]);
-	sgx_wr(sdev, cr->event_pds_base, event_pds_addr(sdev));
+	sgx_wr(sdev, cr->event_pds_base, event_pds_base_val(sdev));
 	if (pvrsgx_core_edm_launch(sdev->family)) {
 		/* §9 event-control words for the EDM launch (edm-path.md §2). */
 		sgx_wr(sdev, cr->event_pds_data0,
