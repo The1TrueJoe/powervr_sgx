@@ -35,8 +35,11 @@
 | 0024 | mesa/fbobject: GL_FRAMEBUFFER_UNSUPPORTED for a float attachment only where no extension makes it renderable |
 | 0025 | mesa: glClearBufferfv reports a bad buffer or draw buffer before an incomplete framebuffer |
 | 0026 | gallivm: fail loudly (name the op, abort) on a NIR ALU op it has no code for |
+| 0026 | mesa: no counter bits for SAMPLES_PASSED when the driver cannot count (the SGX544's boolean occlusion queries) |
 | 0027 | gallivm: fmad, an fmul then an fadd |
+| 0027 | st/mesa: render targets smaller than the largest texture (`max_render_target_size`) |
 | 0028 | gallivm: a no-integer shader's bcsel becomes an fcsel, which its own rules turn back into a select, not an flrp it has no code for |
+| 0028 | st/mesa, glsl: varyings unpacked beside transform feedback for a driver with few texture indirections, up to its `max_unpacked_varyings` slots |
 
 ## Why 0013 is core and not the driver's
 

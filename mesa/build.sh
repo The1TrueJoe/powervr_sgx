@@ -2,7 +2,7 @@
 # Build Mesa with the sgx gallium driver (over powervr_sgx), the EGL fbdev
 # platform, and GBM.
 #
-#   mesa/build.sh [x86_64] [i386] [armhf] [x86_64-gl] [x86_64-x11] [i386-x11] [debian]   (default: x86_64 i386)
+#   mesa/build.sh [x86_64] [i386] [armhf] [armhf-glibc] [x86_64-gl] [x86_64-x11] [i386-x11] [debian]   (default: x86_64 i386)
 #
 # Fetches the release in mesa/VERSION (checked against its sha256), unpacks
 # it under $SGX_MESA_BUILD (default build/mesa in the repo), applies
@@ -15,6 +15,12 @@
 #   armhf   musl, ARMv7 (Cortex-A8): the SGX530 board's userspace. With
 #           $SGX_LLVM (mesa/cross/llvm.sh's prefix), with LLVM, so the draw
 #           module JITs the vertex shaders (gallivm).
+#   armhf-glibc  glibc 2.38 ABI, ARMv7 (Cortex-A8), with EGL's Wayland and GBM
+#           platforms (the Debian armhf Weston compositor and its clients):
+#           finds the Wayland headers and libraries in $SGX_WAYLAND_SYSROOT
+#           (Debian's armhf libwayland-dev and libwayland-egl-backend-dev
+#           unpacked there, dpkg-deb -x), and in its usr/bin a wayland-scanner
+#           of the same Wayland release that runs on the build machine.
 #   x86_64-gl  x86_64 with desktop GL through libglvnd (libEGL_mesa), for
 #           piglit (mesa/tests/piglit); finds glvnd in $GLVND_SYSROOT.
 #   x86_64-x11 x86_64 with desktop GL, GLX and the X11 platform through
@@ -83,6 +89,11 @@ if [ "$(cat "$TREE/.sgx-patched" 2>/dev/null)" != "$PATCHSUM" ]; then
 fi
 # the overlay, every build
 (cd "$HERE/src" && tar cf - .) | (cd "$TREE/src" && tar xf -)
+# wrap tarballs kept in $B/cache (libdrm) survive a tree unpack
+if [ -d "$B/cache" ]; then
+	mkdir -p "$TREE/subprojects/packagecache"
+	cp -n "$B"/cache/* "$TREE/subprojects/packagecache/" 2>/dev/null || true
+fi
 # the powervr_sgx uAPI (Mesa carries uAPI headers in include/drm-uapi), its
 # command structs included (SGX_UAPI_H: another revision of the header, to
 # build against a kernel branch)
@@ -94,6 +105,7 @@ for arch in $ARCHES; do
 	x86_64|x86_64-gl|x86_64-x11) target=x86_64-linux-gnu.2.36; family=x86_64; cpu=x86_64 ;;
 	i386|i386-x11) target=x86-linux-gnu.2.36; family=x86; cpu=i686 ;;
 	armhf) target=arm-linux-musleabihf; family=arm; cpu=armv7 ;;
+	armhf-glibc) target=arm-linux-gnueabihf.2.38; family=arm; cpu=armv7 ;;
 	debian) ;;
 	*) echo "build.sh: unknown arch $arch" >&2; exit 1 ;;
 	esac
@@ -126,8 +138,9 @@ for arch in $ARCHES; do
 	mkdir -p "$O"
 	sed -e "s|@ZIGCC@|$HERE/cross/zigcc|" -e "s|@TARGET@|$target|" -e "s|@FAMILY@|$family|" \
 		-e "s|@CPU@|$cpu|" "$HERE/cross/cross.ini.in" > "$O/cross.ini"
-	[ "$arch" = armhf ] &&
+	case $arch in armhf|armhf-glibc)
 		sed -i.bak "s|^c = \[\(.*\)\]|c = [\1, '-mcpu=cortex_a8']|; s|^cpp = \[\(.*\)\]|cpp = [\1, '-mcpu=cortex_a8']|" "$O/cross.ini"
+	esac
 	api="-Dopengl=false -Dglvnd=disabled"
 	if [ "$arch" = x86_64-gl ]; then
 		# a plain sysroot (usr/lib/pkgconfig) or a Debian one (multiarch)
@@ -141,6 +154,17 @@ for arch in $ARCHES; do
 		api="-Dopengl=true -Dglvnd=enabled"
 	fi
 	platforms="-Dplatforms=fbdev -Degl-native-platform=fbdev -Dglx=disabled"
+	if [ "$arch" = armhf-glibc ]; then
+		S=${SGX_WAYLAND_SYSROOT:?armhf-glibc needs the Wayland sysroot in SGX_WAYLAND_SYSROOT}
+		sed -i.bak "s|^pkg_config_libdir = .*|pkg_config_libdir = ['$S/usr/lib/arm-linux-gnueabihf/pkgconfig', '$S/usr/share/pkgconfig']\nsys_root = '$S'|" "$O/cross.ini"
+		x="'-idirafter', '$S/usr/include', '-L$S/usr/lib/arm-linux-gnueabihf'"
+		sed -i.bak "s|^c = \[\(.*\)\]|c = [\1, $x]|; s|^cpp = \[\(.*\)\]|cpp = [\1, $x]|" "$O/cross.ini"
+		# wayland-scanner of the sysroot's Wayland release (the wayland
+		# module requires it to match wayland-client's version)
+		PATH=$S/usr/bin:$PATH
+		export PATH
+		platforms="-Dplatforms=fbdev,wayland -Degl-native-platform=fbdev -Dglx=disabled"
+	fi
 	if [ "$arch" = x86_64-x11 ] || [ "$arch" = i386-x11 ]; then
 		R=${X11_SYSROOT:?$arch needs a Debian root in X11_SYSROOT (mesa/tests/x11/mkroot.py)}
 		ma=x86_64-linux-gnu; [ "$arch" = i386-x11 ] && ma=i386-linux-gnu
@@ -178,11 +202,11 @@ for arch in $ARCHES; do
 			-Dgallium-drivers=sgx -Dvulkan-drivers= \
 			$api -Dgles1=enabled -Dgles2=enabled -Degl=enabled \
 			-Dgbm=enabled $llvm -Dxmlconfig=disabled -Dexpat=disabled \
-			-Dzstd=disabled -Dzlib=disabled -Dshader-cache=disabled -Dvalgrind=disabled \
+			-Dzstd=disabled -Dzlib=enabled -Dzlib:default_library=static -Dshader-cache=enabled -Dvalgrind=disabled \
 			-Dlibunwind=disabled -Dlmsensors=disabled \
 			-Dallow-fallback-for=libdrm -Dlibdrm:tests=false -Dlibdrm:man-pages=disabled
 	fi
-	ninja -C "$O/build" all src/gallium/winsys/sgx/drm/sgx_frame_test src/gallium/winsys/sgx/drm/sgx_hwt
+	ninja -j${SGX_NINJA_JOBS:-4} -C "$O/build" all src/gallium/winsys/sgx/drm/sgx_frame_test src/gallium/winsys/sgx/drm/sgx_hwt
 	rm -rf "$O/install"
 	DESTDIR="$O/install" meson install -C "$O/build" --no-rebuild --quiet
 	cp "$O/build/src/gallium/winsys/sgx/drm/sgx_frame_test" "$O/build/src/gallium/winsys/sgx/drm/sgx_hwt" "$O/install/usr/lib/"
