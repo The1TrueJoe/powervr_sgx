@@ -984,12 +984,20 @@ def build(a):
         a.i(f"str #{CR_EVENT_HOST_CLEAR // 4}, r0")
     a.i(f"limm r0, #{UK_VERSION}")
     a.i(f"st.a.d r17, #{SC_VERSION}, r0 [moe]")   # advisory version word
-    a.i(f"limm r0, #{EDM_INIT_COMPLETE}")
-    a.i(f"ld.a.d r1, r17, #{SA_HOSTCTL} [moe]")   # host control = *(ctlblk+1)
-    a.i("wdf")
-    a.i(f"st.a.d r1, #{HC_INIT}, r0 [moe]")   # ui32InitStatus = INIT_COMPLETE
-    a.i("idf")
-    a.i("wdf")
+    for i, reg in enumerate(DIAG_REG_SNAP):        # diagnostic: registers as the task sees them
+        a.i(f"ldr r0, #{reg // 4}")
+        a.i("wdf")
+        a.i(f"st.a.d r17, #{0x30 + i}, r0 [moe]")
+    if DIAG_REG_SNAP:
+        a.i("idf")
+        a.i("wdf")
+    if not DIAG_NO_INIT_DONE:
+        a.i(f"limm r0, #{EDM_INIT_COMPLETE}")
+        a.i(f"ld.a.d r1, r17, #{SA_HOSTCTL} [moe]")   # host control = *(ctlblk+1)
+        a.i("wdf")
+        a.i(f"st.a.d r1, #{HC_INIT}, r0 [moe]")   # ui32InitStatus = INIT_COMPLETE
+        a.i("idf")
+        a.i("wdf")
     if DIAG_END_MARK:                              # init reached its end
         a.i("limm r0, #0xe0d00001")
         a.i(f"st.a.d r17, #{WAIT_TIMEOUT_ID}, r0 [moe]")
