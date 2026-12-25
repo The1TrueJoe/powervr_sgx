@@ -336,7 +336,7 @@ To add a core, say the SGX545 or the SGX530:
 Anything the model has to guess is marked in a comment (`model:`) and listed in
 docs/porting/sgx544-emulator.md, so a run on real hardware can settle it.
 
-## Never shipped with it
+## What the guest runs
 
-Nothing from stock or vendor material goes with it: no vendor microkernel, no captured
-words, no DDK binaries. The guest's microkernel is built from `ukernel/`.
+The guest's microkernel is built from `ukernel/`; what may go into the emulator follows
+docs/CLEANROOM.md.

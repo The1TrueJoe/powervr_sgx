@@ -54,11 +54,9 @@ memory.
   constants, MIT for our files and GPL-2.0-or-later for code that goes into QEMU. The
   kernel's emulated IDs are behind `CONFIG_DRM_POWERVR_SGX_EMU` (default `n`) and the
   module option the SGX544 already needs, and change no real SoC path.
-- **Never shipped with it.** Nothing from stock or vendor material: no vendor microkernel,
-  no stock compiler output or captured words, no DDK binaries, no register dumps beyond the
-  values our docs already state in our own words. The microkernel the guest runs is built
-  from `ukernel/` by `ukernel/build.py`; every profile value is one our docs or code state,
-  and guesses are marked.
+- **What it runs.** The microkernel the guest runs is built from `ukernel/` by
+  `ukernel/build.py`, and every profile value is one our docs or code state, with guesses
+  marked. What may go into it follows docs/CLEANROOM.md.
 
 ## 2. Design
 
@@ -312,7 +310,7 @@ tablet's lists over libfakegpu-emu, built from the source revision the tablet ra
 No model change was needed for these beyond the cube corner level. Their CI lists come
 with those drivers.
 
-dev's new sgx_linebench and sgx_xfbcap aren't in CI. Both open a desktop GL context
+mesa/tests' sgx_linebench and sgx_xfbcap aren't in CI. Both open a desktop GL context
 through libOpenGL or libGL and need GLSL 1.30 (GL 3.0, and transform feedback for xfbcap).
 The SGX544's driver gives GL 2.1 and GLSL 1.20 (sgx_gl21_544 version), and neither guest
 driver build has a libGL, so they are SGX545 tests. They join CI when an SGX545 profile
