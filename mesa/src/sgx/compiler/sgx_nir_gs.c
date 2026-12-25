@@ -663,17 +663,15 @@ sgx_nir_gs_copy(const nir_shader *gs_src, const struct sgx_gs_pass_info *info,
    int lj = find_loc(info->loc, info->n_out, VARYING_SLOT_LAYER);
 
    if (opts->layer_k >= 0 && lj >= 0 && info->pos != 0xff) {
-      nir_def *k = nir_load_uniform(&b, 4, 32, nir_imm_int(&b, 0),
-                                    .base = opts->layer_k, .range = 1,
-                                    .dest_type = nir_type_int32);
-      nir_def *nowhere =
-         nir_imm_vec4(&b, sgx_gs_nowhere[0], sgx_gs_nowhere[1],
-                      sgx_gs_nowhere[2], sgx_gs_nowhere[3]);
+      nir_def *k =
+         nir_load_uniform(&b, 4, 32, nir_imm_int(&b, 0), .base = opts->layer_k,
+                          .range = 1, .dest_type = nir_type_int32);
+      nir_def *nowhere = nir_imm_vec4(&b, sgx_gs_nowhere[0], sgx_gs_nowhere[1],
+                                      sgx_gs_nowhere[2], sgx_gs_nowhere[3]);
 
-      a[info->pos] = nir_bcsel(&b,
-                               nir_ieq(&b, nir_channel(&b, a[lj], 0),
-                                       nir_channel(&b, k, 3)),
-                               a[info->pos], nowhere);
+      a[info->pos] = nir_bcsel(
+         &b, nir_ieq(&b, nir_channel(&b, a[lj], 0), nir_channel(&b, k, 3)),
+         a[info->pos], nowhere);
    }
    nir_foreach_shader_out_variable (src, gs_src) {
       nir_variable *var = nir_variable_clone(src, s);
