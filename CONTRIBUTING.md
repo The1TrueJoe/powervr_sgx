@@ -164,7 +164,7 @@ A check whose tool isn't installed is skipped with a note. CI pins these version
 | `actions` | Workflow files | `actionlint` 1.7.12 |
 | `kernel` | `checkpatch.pl --strict` and `kernel-doc` on `drm/` C files; set `KERNEL_SCRIPTS` to a Linux 7.3.3 tree | Perl, Python 3 |
 | `mesa` | Mesa's `.clang-format` on the lines you change under `mesa/src/` | `clang-format`, `git-clang-format` |
-| `commits` | Subjects of 100 characters or less (75 for kernel patches), no `fixup!` or WIP commits, no forbidden names in commit messages or the pull request's title and description | Git |
+| `commits` | No forbidden names in commit messages or the pull request's title and description. Warnings, never failures, since history isn't rewritten: subjects over 100 characters (75 for kernel patches), `fixup!` or WIP commits | Git |
 
 Sparse runs in the kernel build workflows, not here.
 

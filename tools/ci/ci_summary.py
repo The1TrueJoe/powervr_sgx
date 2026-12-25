@@ -39,10 +39,10 @@ def gh_json(*args):
     return json.loads(out) if out.strip() else None
 
 
-def code(text):
+def code(text, limit=80):
     """Text from a pull request's own workflows (job names) as a code span:
     no mentions, links or markup, even if the span itself were broken."""
-    t = re.sub(r"[`@\[\]<>\\|\r\n]", "-", str(text))[:80]
+    t = re.sub(r"[`@\[\]<>\\|\r\n]", "-", str(text))[:limit]
     return f"`{t}`"
 
 
@@ -58,7 +58,19 @@ def hint(name):
     return "see the job log"
 
 
+def warnings(repo, run):
+    """lint (commits)'s warnings (long subjects, fixup commits), which don't fail it."""
+    if not run or run["conclusion"] != "success" or not (run.get("output") or {}).get(
+            "annotations_count"):
+        return []
+    notes = gh_json(f"repos/{repo}/check-runs/{run['id']}/annotations?per_page=50")
+    return [code(a["message"], 160) for a in notes
+            if a.get("annotation_level") == "warning" and
+            re.match(r"commit [0-9a-f]{7,40}\b", a.get("message") or "")]
+
+
 def failures(repo, sha):
+    """([(name, url, hint)] of failing checks, [warning] from lint (commits))."""
     out = []
     wf = {r["check_suite_id"]: r["name"] for r in
           gh_json(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100")["workflow_runs"]}
@@ -99,17 +111,23 @@ def failures(repo, sha):
             out.append((s["context"] + desc, s.get("target_url") or "", h or "see its link"))
     # the lint line is ours; every other name came from a workflow or status
     out = [(n, u, h) if n == "lint" else (code(n), u, h) for n, u, h in out]
-    return out
+    return out, warnings(repo, latest.get("lint (commits)"))
 
 
-def body(sha, fails):
-    if not fails:
+def body(sha, fails, notes=()):
+    if not fails and not notes:
         return f"{MARK}\nAll finished checks pass on {sha[:10]}."
-    lines = [MARK, f"**{len(fails)} check(s) failing on {sha[:10]}:**", ""]
+    if fails:
+        lines = [MARK, f"**{len(fails)} check(s) failing on {sha[:10]}:**", ""]
+    else:
+        lines = [MARK, f"All finished checks pass on {sha[:10]}.", ""]
     for name, url, h in fails:
         url = safe_url(url)
         link = f"[{name}]({url})" if url else name
         lines.append(f"- {link}: {h}")
+    if notes:
+        lines += ([""] if fails else []) + ["Commit notes (warnings, nothing blocks on them):", ""]
+        lines += [f"- {n}" for n in notes[:20]]
     lines += ["", "<sub>Updated in place on every run. CONTRIBUTING.md has the details.</sub>"]
     return "\n".join(lines)
 
@@ -126,13 +144,13 @@ def main():
     prs = [p["number"] for page in pulls for p in page if p["head"]["sha"] == a.sha]
     if not prs:
         return 0
-    fails = failures(a.repo, a.sha)
-    text = body(a.sha, fails)
+    fails, notes = failures(a.repo, a.sha)
+    text = body(a.sha, fails, notes)
     for n in prs:
         comments = gh_json("--paginate", "--slurp", f"repos/{a.repo}/issues/{n}/comments?per_page=100")
         mine = [c for page in comments for c in page
                 if c["user"]["login"] == "github-actions[bot]" and c["body"].startswith(MARK)]
-        if not mine and not fails:
+        if not mine and not fails and not notes:
             continue
         if mine and mine[-1]["body"] == text:
             continue
