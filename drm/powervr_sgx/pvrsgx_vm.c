@@ -328,7 +328,7 @@ static void vm_put_work(struct work_struct *work)
  */
 static unsigned int pvrsgx_probe_va0;
 module_param_named(probe_va0, pvrsgx_probe_va0, uint, 0444);
-MODULE_PARM_DESC(probe_va0, "Bring-up (SGX530): map a page at device address 0 in client VMs, filled with this pattern (default 0: off)");
+MODULE_PARM_DESC(probe_va0, "Bring-up (SGX530, SGX535): map a page at device address 0 in client VMs, filled with this pattern (default 0: off)");
 static unsigned int pvrsgx_probe_va0_addr;
 module_param_named(probe_va0_addr, pvrsgx_probe_va0_addr, uint, 0444);
 MODULE_PARM_DESC(probe_va0_addr, "Bring-up (SGX530): where probe_va0 maps its page instead of 0 (default 0)");
@@ -346,7 +346,9 @@ static void probe_va0_map(struct pvrsgx_vm *vm, struct pvrsgx_device *sdev)
 	struct pvrsgx_kmem *km;
 	u32 *p;
 
-	if (!pvrsgx_probe_va0 || sdev->family->core != 530)
+	if (!pvrsgx_probe_va0 || (sdev->family->core != 530 &&
+				  !(IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535) &&
+				    sdev->family->core == 535)))
 		return;
 	km = kzalloc_obj(*km);
 	if (!km)
