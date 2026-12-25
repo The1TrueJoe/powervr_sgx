@@ -4206,7 +4206,8 @@ TEST_F(sgx_compile_test, geometry_pass_divergent_emit)
    opos->data.location = VARYING_SLOT_POS;
    for (unsigned i = 0; i < 3; i++) {
       nir_def *p = nir_load_deref(
-         &gb, nir_build_deref_array_imm(&gb, nir_build_deref_var(&gb, ipos), i));
+         &gb,
+         nir_build_deref_array_imm(&gb, nir_build_deref_var(&gb, ipos), i));
       nir_store_var(&gb, opos, p, 0xf);
       nir_push_if(
          &gb, nir_flt(&gb, nir_channel(&gb, p, 0), nir_imm_float(&gb, 0.0f)));
