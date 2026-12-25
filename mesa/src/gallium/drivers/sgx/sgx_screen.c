@@ -220,25 +220,27 @@ static const struct debug_named_value sgx_drv_debug2_options[] = {
     "SGX544: a program that holds a texture's address in its words is compiled again for a new one, as before, not only those words written"},
    {"samplepaths", SGX_DEBUG2_SAMPLE_PATHS,
     "SGX544: print the path each render target or linear buffer is sampled by (in place, with its layout, or through a twiddled CPU copy, and why), once a resource and path; a line to stderr on the draw path, so not by default: a write to a log on slow storage can block the frame for seconds"},
+   {"noes3", SGX_DEBUG2_NO_ES3,
+    "SGX544: OpenGL ES 2.0's feature set, as before ES 3.0 was on by default: no native integers unless SGX_NATIVE_INTS or nativeints asks, no GLSL ES 3.00, uniform blocks, 2D arrays, ES 3.0 texture formats, gl_InstanceID or transform feedback (as SGX_ES3=0)"},
    DEBUG_NAMED_VALUE_END};
 
 DEBUG_GET_ONCE_FLAGS_OPTION(sgx_drv_debug2, "SGX_DEBUG", sgx_drv_debug2_options, 0)
-/* SGX_ES3=1, a USSE2 core: its OpenGL ES 3.0 pieces (sgx_es3_544): GLSL ES 3.00, uniform
- * blocks (sgx_program.c usse2_push_blocks), 2D arrays, the ES 3.0 texture formats, gl_VertexID
- * and gl_InstanceID, transform feedback, several color buffers. Off by default: the core reports
- * OpenGL ES 2.0, and these are for tests with MESA_GLES_VERSION_OVERRIDE=3.0 */
-DEBUG_GET_ONCE_BOOL_OPTION(sgx_es3, "SGX_ES3", false)
+/* A USSE2 core's OpenGL ES 3.0 pieces (sgx_es3_544): GLSL ES 3.00, uniform blocks
+ * (sgx_program.c usse2_push_blocks), 2D arrays, the ES 3.0 texture formats, gl_VertexID and
+ * gl_InstanceID, transform feedback, several color buffers. On by default; SGX_ES3=0 or
+ * SGX_DEBUG=noes3: ES 2.0's feature set, as the core had before */
+DEBUG_GET_ONCE_BOOL_OPTION(sgx_es3, "SGX_ES3", true)
 
 static bool
 sgx_es3_wanted(void)
 {
-   return debug_get_option_sgx_es3();
+   return debug_get_option_sgx_es3() && !(sgx_drv_debug2 & SGX_DEBUG2_NO_ES3);
 }
 
 /* the USSE2 native integers. 0: none, and the state tracker is told so (ES 2.0's float path);
  * 1: every program has them (as SGX_DEBUG=nativeints); AUTO: the programs that need them have
  * them, the others run their integers as floats (sgx_program.c float_ints). Unset: AUTO with the
- * ES 3.0 pieces (SGX_ES3=1), 0 without them */
+ * ES 3.0 pieces, 0 without them (SGX_ES3=0, noes3) */
 #define SGX_NATIVE_INTS_OFF   0
 #define SGX_NATIVE_INTS_AUTO  (-1)
 #define SGX_NATIVE_INTS_UNSET (-2)
@@ -304,6 +306,12 @@ sgx_es3_544(const struct sgx_core *f)
 {
    return f->usse == SGX_USSE2 && sgx_es3_wanted() && sgx_usse2_ints();
 }
+
+/* the GLSL feature level the state tracker wants before it offers what GLSL ES 3.00 needs of the
+ * API (sgx_init_screen_caps) */
+#define SGX544_ES3_GLSL_LEVEL  130
+/* the switch that leaves a USSE2 core's level at 1.20, and so its ES contexts at 2.0 */
+#define SGX544_ES3_VERSION_ENV "SGX_ES3_VERSION"
 
 /* a USSE2 core's color buffers: a pass each (sgx_draw544_vbo) with its ES 3.0 pieces, unless
  * SGX_DEBUG=nomrt; one otherwise */
@@ -678,6 +686,17 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       : sgx_core_ubos(f) && sgx_tbo() ? 140
       : sgx_glsl130()            ? 130
                                  : 120;
+   /* A USSE2 core's ES 3.0 pieces: GLSL 1.30 for the core and ES profiles alone, which is where
+    * the state tracker turns on what GLSL ES 3.00 needs of the API (native integers,
+    * OES_depth_texture_cube_map, ARB_ES3_compatibility); the compatibility profile keeps 1.20, so
+    * desktop OpenGL stays 2.1. It is the last piece Mesa needs to compute OpenGL ES 3.0 itself
+    * (main/version.c compute_version_es2), and then every ES context is a 3.0 one, a request for
+    * 2.0 too, with ES 3.0's sampling rules (seamless cube maps, magnification up to a LOD of 0).
+    * SGX_ES3_VERSION=0 keeps 1.20: ES 2.0 contexts as before, ES 3.0 only with
+    * MESA_GLES_VERSION_OVERRIDE=3.0 */
+   if (sgx_es3_544(f) && debug_get_bool_option(SGX544_ES3_VERSION_ENV, true) &&
+       caps->glsl_feature_level < SGX544_ES3_GLSL_LEVEL)
+      caps->glsl_feature_level = SGX544_ES3_GLSL_LEVEL;
    caps->essl_feature_level = sgx_glsl130() || sgx_es3_544(f) ? 300 : 100;
    caps->max_viewports = 1;
    /* EXT_clip_control (ARB_clip_control): both clip depth ranges, [-1,1] and

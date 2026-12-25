@@ -20,7 +20,7 @@
 
 /* The SGX544's color buffers: its end-of-tile task stores one target, so a draw into several
  * is a pass a buffer, as the SGX545's (sgx_draw544_vbo, sgx_usse2_mrt_variant): ES 3.0's 4.
- * SGX_DEBUG=nomrt, or without SGX_ES3=1: one */
+ * SGX_DEBUG=nomrt or noes3, or SGX_ES3=0: one */
 #define SGX544_RENDER_TARGETS_MAX 4u
 
 struct sgx_resource;
