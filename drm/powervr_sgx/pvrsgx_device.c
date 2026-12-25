@@ -446,7 +446,7 @@ static irqreturn_t pvrsgx_irq_thread(int irq, void *arg)
 static uint pvrsgx_bringup_gate = 1;
 module_param_named(bringup_gate, pvrsgx_bringup_gate, uint, 0444);
 MODULE_PARM_DESC(bringup_gate,
-		 "SGX535 bring-up: 1 reads registers only, 2 also runs the reset and BIF set-up, then puts the core back in reset, 3 also drives the 2D core through the MMU, 4 starts the microkernel instead, then stops it (default 1)");
+		 "SGX535 bring-up: 1 reads registers only, 2 also runs the reset and BIF set-up, then puts the core back in reset, 3 also drives the 2D core through the MMU, 4 starts the microkernel instead, then stops it, 5 also sends it one empty command (default 1)");
 
 static int pvrsgx_bringup_2d_alpha = -1;
 module_param_named(bringup_2d_alpha, pvrsgx_bringup_2d_alpha, int, 0444);
@@ -761,6 +761,32 @@ static void bringup_fw_state(struct pvrsgx_device *sdev, const char *when, char 
 }
 
 /*
+ * Gate 4 (bringup_gate=5): one command through the CCB, a PROCESS_QUEUES with no
+ * cache control and nothing queued. The microkernel takes it off the ring and
+ * counts it (done_seq).
+ */
+static void bringup_fw_command(struct pvrsgx_device *sdev, char *buf)
+{
+	const struct pvrsgx_fw_ta3d_ctl *t = sdev->fw.cpu[PVRSGX_FW_TA3DCTL];
+	static const u32 none[6];
+	u64 seq = 0, c;
+	int err;
+
+	err = pvrsgx_ccb_send(sdev, PVRSGX_KCMD_PROCESS_QUEUES, none, &seq);
+	if (!err)
+		err = read_poll_timeout(pvrsgx_ccb_consumed, c, c >= seq, 100,
+					500 * USEC_PER_MSEC, false, sdev);
+	if (err)
+		drm_err(&sdev->base, "SGX535 command %llu not taken (%d)\n", seq, err);
+	else
+		drm_info(&sdev->base, "SGX535 command %llu taken\n", seq);
+	/* The heartbeat: control block +0xa8 (ukernel/cores/sgx535.py). */
+	drm_info(&sdev->base, "SGX535 done_seq %u heartbeat %u\n", READ_ONCE(t->done_seq),
+		 READ_ONCE(((const u32 *)t)[0x2a]));
+	bringup_fw_state(sdev, "after a command", buf);
+}
+
+/*
  * Gate 3 (bringup_gate=4, docs/porting/cores/sgx535.md): the microkernel has
  * started. Its control blocks, then again after a kick with no command,
  * which only advances its heartbeat. Then it stops, host-side: its own
@@ -780,6 +806,8 @@ static int bringup_fw(struct pvrsgx_device *sdev)
 	sgx_wr(sdev, SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);
 	msleep(20);
 	bringup_fw_state(sdev, "after an event", buf);
+	if (pvrsgx_bringup_gate >= 5)
+		bringup_fw_command(sdev, buf);
 	kfree(buf);
 
 	sgx_wr(sdev, SGX_CR_CLKGATECTL, SGX_CLKG_ALL(sdev->cr->clkgatectl_units, SGX_CLKG_ON));
