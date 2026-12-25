@@ -1,0 +1,20 @@
+gallivm: fmad
+
+nir_op_fmad is a multiply-add with the product rounded before the add
+(not fused).  A driver whose options set nir_float_muladd_support_has_fmad
+gets it from nir_opt_algebraic, and the draw module, given that driver's
+NIR, ran into do_alu_action's default case.  An fmul then an fadd.
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
+@@ -3420,6 +3420,10 @@
+    case nir_op_fmul:
+       result = lp_build_mul(float_bld, src[0], src[1]);
+       break;
++   case nir_op_fmad:
++      /* not fused: the product is rounded before the add */
++      result = lp_build_add(float_bld, lp_build_mul(float_bld, src[0], src[1]), src[2]);
++      break;
+    case nir_op_fneg:
+       result = lp_build_negate(float_bld, src[0]);
+       break;

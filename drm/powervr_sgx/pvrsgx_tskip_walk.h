@@ -237,6 +237,20 @@ static inline bool pvrsgx_tskip_pb_word(const struct pvrsgx_tskip_scene *s, u32 
 	return true;
 }
 
+/* The trailer's draw count, capped by DRAWS_MAX and by the draw records the trailer holds */
+static inline u32 pvrsgx_tskip_n_draws(const struct pvrsgx_tskip_scene *s)
+{
+	u32 n, room;
+
+	if (s->trailer_words < PVRSGX_TSKIP_TR_HEADER_WORDS)
+		return 0;
+	n = s->trailer[PVRSGX_TSKIP_TR_N_DRAWS];
+	room = (s->trailer_words - PVRSGX_TSKIP_TR_HEADER_WORDS) / PVRSGX_TSKIP_DR_WORDS;
+	if (n > room)
+		n = room;
+	return n < PVRSGX_TSKIP_DRAWS_MAX ? n : PVRSGX_TSKIP_DRAWS_MAX;
+}
+
 /* A small cache of object pointers' draws: the same object sits in many tiles' streams */
 #define PVRSGX_TSKIP_OBJ_CACHE_N	256u
 /* an object's PDS words: secondary, control, primary */
@@ -261,7 +275,7 @@ static inline int pvrsgx_tskip_object_draw(const struct pvrsgx_tskip_scene *s, u
 					   struct pvrsgx_tskip_obj_cache *oc,
 					   struct pvrsgx_tskip_line *l)
 {
-	u32 n = s->trailer_words ? s->trailer[PVRSGX_TSKIP_TR_N_DRAWS] : 0, slot, word, w2;
+	u32 n = pvrsgx_tskip_n_draws(s), slot, word, w2;
 	u32 va = s->pb_base + ptr_dwords * 4u;
 	int d = -1;
 
@@ -325,7 +339,7 @@ static inline void pvrsgx_tskip_stream(const struct pvrsgx_tskip_scene *s, u32 w
 				       struct pvrsgx_tskip_obj_cache *oc)
 {
 	u32 va = s->pb_base + w1, w, i;
-	u32 n = s->trailer_words ? s->trailer[PVRSGX_TSKIP_TR_N_DRAWS] : 0;
+	u32 n = pvrsgx_tskip_n_draws(s);
 
 	if (!pvrsgx_tskip_pb_word(s, va, &w)) {
 		l->streams_outside++;
@@ -418,7 +432,7 @@ static inline u64 pvrsgx_tskip_walk(const struct pvrsgx_tskip_scene *s,
 	memset(oc, 0, sizeof(*oc));
 	memset(cur, 0, tiles * sizeof(*cur));
 	if (s->trailer_words) {
-		n = s->trailer[PVRSGX_TSKIP_TR_N_DRAWS];
+		n = pvrsgx_tskip_n_draws(s);
 		l->pid = s->trailer[PVRSGX_TSKIP_TR_PID];
 		l->seq = s->trailer[PVRSGX_TSKIP_TR_SEQ];
 		l->prev_seq = s->trailer[PVRSGX_TSKIP_TR_PREV_SEQ];

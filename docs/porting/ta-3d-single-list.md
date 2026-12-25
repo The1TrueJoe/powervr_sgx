@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright © 2026 Andrew Haines -->
+
 # One page list for the TA and the 3D (SGX544): a design
 
 **Built in parts:** the kernel's small form (§8) and the microkernel's late release (§9). The
@@ -410,6 +411,7 @@ at 200 pages (§11); reuse at 600, 220 and 200 pages (§12); stored depth (15 pr
 checks); the geometry and load series above.
 
 **Before it could be the default**, what hasn't been shown:
+
 - one-core scenes, which Mesa never makes now, and three cores (SGX544MP3);
 - a scene larger than the whole buffer beside a 3D: the partial render isn't there (§11);
 - recovery after a reset while both run, and a client killed mid-scene;

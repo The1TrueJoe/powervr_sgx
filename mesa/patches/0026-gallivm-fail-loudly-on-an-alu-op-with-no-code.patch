@@ -1,0 +1,32 @@
+gallivm: fail loudly on a NIR ALU op with no code
+
+do_alu_action's default case only asserted, so in a release build an op
+gallivm has no code for left the result NULL, and visit_alu crashed in
+cast_type (LLVMTypeOf(NULL)) while building the IR, with nothing to say
+which op it was.  A driver whose compiler options make NIR ops llvmpipe
+never sees, and that hands its NIR to the draw module, gets exactly that.
+Name the op and abort.
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
+@@ -41,6 +41,8 @@
+ #include "lp_bld_intr.h"
+ #include "lp_bld_tgsi.h"
+ 
++#include <stdlib.h>
++#include "util/log.h"
+ #include "util/u_cpu_detect.h"
+ #include "util/u_math.h"
+ 
+@@ -3659,8 +3661,9 @@
+       return LLVMBuildSelect(builder, src[0], src[1], src[2], "");
+    }
+    default:
+-      assert(0);
+-      break;
++      /* no result would crash in cast_type, in a release build as well */
++      mesa_loge("gallivm: no code for NIR ALU op %s", nir_op_infos[instr->op].name);
++      abort();
+    }
+    return result;
+ }

@@ -109,7 +109,7 @@ struct pvrsgx_gputime_entry {
 	u64 end_ns;
 	/** @init_ns: ktime when its type's init had finished (in submit). */
 	u64 init_ns;
-	/** @signal_ns: ktime when its hardware fence was signalled, 0 if not seen. */
+	/** @signal_ns: ktime when its hardware fence was signaled, 0 if not seen. */
 	u64 signal_ns;
 	/** @delta_ns: @end_ns - @start_ns. */
 	u64 delta_ns;
@@ -157,7 +157,7 @@ void pvrsgx_gputime_ta_start(struct pvrsgx_job *job);
 void pvrsgx_gputime_ta_end(struct pvrsgx_job *job);
 void pvrsgx_gputime_job_start(struct pvrsgx_device *sdev, struct pvrsgx_job *job);
 void pvrsgx_gputime_jobs_done(struct pvrsgx_device *sdev, struct list_head *finished);
-void pvrsgx_gputime_job_signalled(struct pvrsgx_device *sdev, struct pvrsgx_job *job, u64 now_ns);
+void pvrsgx_gputime_job_signaled(struct pvrsgx_device *sdev, struct pvrsgx_job *job, u64 now_ns);
 
 #if IS_ENABLED(CONFIG_DEBUG_FS)
 int pvrsgx_gputime_job_times_show(struct seq_file *m, void *unused);
