@@ -299,8 +299,10 @@ static const struct pvrsgx_core_family families[] = {
 		/* Read on a CE4100. */
 		.core_id = 0x01130000,
 		.regs = &sgx535_regs,
+		/* DOUTU code offsets in bytes, as the SGX530's (a CE4100's first transfer). */
 		.features = PVRSGX_FEATURE_MULTIPLE_MEM_CONTEXTS |
-			    PVRSGX_FEATURE_EDM_VERTEX_PDSADDR_FULL_RANGE,
+			    PVRSGX_FEATURE_EDM_VERTEX_PDSADDR_FULL_RANGE |
+			    PVRSGX_FEATURE_DOUTU_OFFSET_BYTES,
 		.isa = PVRSGX_ISA_SGX545,
 		.num_dir_lists = 16,
 		.va_bits = 32,
