@@ -1485,6 +1485,8 @@ struct fetch {
    bool vertex_id, vertex_id_int;
    /* transform feedback's slot input: filled by xfb_draw, not fetched */
    bool xfb_slot;
+   bool prim_id; /* the primitive's number (flat_draw), else 0 */
+   bool prim_id_int;
    /* the spill input: filled by spill_vertex, not fetched */
    bool spill_slot;
    struct sgx_resource *res; /* the buffer, NULL for client memory */
@@ -1514,6 +1516,7 @@ setup_fetch(struct sgx_context *ctx, unsigned e, struct fetch *f)
    f->vertex_id = false;
    f->xfb_slot = false;
    f->spill_slot = false;
+   f->prim_id = false;
    if (vb->is_user_buffer) {
       f->base = vb->buffer.user;
    } else if (vb->buffer.resource) {
@@ -1572,6 +1575,34 @@ setup_spill_slot(struct fetch *f)
    f->stride = 16;
 }
 
+/* the fragment shader's gl_PrimitiveID input (sgx_program.c
+ * add_primitive_id): flat_draw writes each primitive's number in it */
+static void
+setup_prim_id(struct fetch *f, bool ints)
+{
+   memset(f, 0, sizeof(*f));
+   f->prim_id = true;
+   f->prim_id_int = ints;
+   f->format = PIPE_FORMAT_R32_UINT;
+   f->stride = 4;
+}
+
+/* primitive prim of flat_draw's list, as gl_PrimitiveID counts it: a quad
+ * is two of its triangles, a polygon one primitive */
+static void
+prim_id_input(const struct fetch *f, enum mesa_prim mode, unsigned prim,
+              uint32_t *out)
+{
+   unsigned id = mode == MESA_PRIM_QUADS || mode == MESA_PRIM_QUAD_STRIP
+                    ? prim / 2
+                 : mode == MESA_PRIM_POLYGON ? 0
+                                             : prim;
+
+   out[0] = f->prim_id_int ? id : fui((float)id);
+   out[1] = out[2] = 0;
+   out[3] = f->prim_id_int ? 1 : fui(1.0f);
+}
+
 /* bytes bytes from src to dst, a constant size each for the common ones so
  * the copy is inlined: a libc call a vertex costs more, and its cost moves
  * with where the code lands */
@@ -1603,7 +1634,7 @@ fetch_vertex(const struct fetch *f, unsigned index, uint32_t *out)
    const uint8_t *src = f->base + (size_t)index * f->stride;
    float v[4] = {0, 0, 0, 1};
 
-   if (f->xfb_slot || f->spill_slot) {
+   if (f->xfb_slot || f->spill_slot || f->prim_id) {
       out[0] = out[1] = out[2] = out[3] = 0;
       return;
    }
@@ -3474,7 +3505,7 @@ flat_zc(struct sgx_context *ctx, const struct pipe_draw_info *info,
       return false;
    for (unsigned e = 0; e < n_fetch; e++)
       if (!f[e].raw || !f[e].res || f[e].vertex_id || f[e].xfb_slot ||
-          f[e].spill_slot || f[e].divisor || f[e].dwords != 4 ||
+          f[e].spill_slot || f[e].prim_id || f[e].divisor || f[e].dwords != 4 ||
           !f[e].raw_bytes || (f[e].raw_bytes & 3) || (f[e].stride & 3) ||
           f[e].stride > 0xffff || (f[e].offset & 3))
          return false;
@@ -3623,7 +3654,10 @@ flat_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
             uint32_t *dst = v + (size_t)(i + c - p0) * vertex_dwords;
 
             for (unsigned e = 0; e < n_fetch; e++) {
-               fetch_vertex(&f[e], flat_inputs >> e & 1 ? from : ix[c], dst);
+               if (f[e].prim_id)
+                  prim_id_input(&f[e], mode, prim, dst);
+               else
+                  fetch_vertex(&f[e], flat_inputs >> e & 1 ? from : ix[c], dst);
                dst += f[e].dwords;
             }
          }
@@ -4986,13 +5020,18 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          setup_xfb_slot(&f[e]);
       else if (compiled && cvs->spill_slot == e + 1)
          setup_spill_slot(&f[e]);
+      else if (compiled && cvs->prim_id_slot == src + 1)
+         setup_prim_id(&f[e], cvs->prim_id_int);
       else if (!setup_fetch(ctx, src, &f[e]))
          SKIP("a vertex input it can't fetch");
       if (compiled) {
+         /* (the primitive's number: no buffer, never zero-copy) */
+         bool zc = raw && !f[e].prim_id;
+
          f[e].dwords = 4;
          f[e].defaults = true;
-         f[e].raw = raw;
-         f[e].raw_bytes = raw ? raw_bytes[src] : 0;
+         f[e].raw = zc;
+         f[e].raw_bytes = zc ? raw_bytes[src] : 0;
       } else {
          /* gl_Position = attribute 0: two components fetched -> (x, y, 0, 1);
           * more -> (x, y, z, 1) */

@@ -1176,8 +1176,11 @@ static const gl_varying_slot legacy_slots[] = {
     * 4-7): the vertex program's distances go to the TA (emit_clip_distance),
     * not to a set, so it writes them again here (copy_clip_distances) */
    VARYING_SLOT_CLIP_DIST0, VARYING_SLOT_CLIP_DIST1,
+   /* gl_PrimitiveID: a geometry shader's output, else add_primitive_id's */
+   VARYING_SLOT_PRIMITIVE_ID,
 };
-#define SGX_LEGACY_CLIP 13 /* legacy_slots' CLIP_DIST0 */
+#define SGX_LEGACY_CLIP   13 /* legacy_slots' CLIP_DIST0 */
+#define SGX_LEGACY_PRIMID 15 /* legacy_slots' PRIMITIVE_ID */
 
 /* The fragment shader's input of the slot says flat (assign_varyings'
  * name for it).  Not the vertex output: a GLSL one carries no
@@ -1643,6 +1646,55 @@ lower_vertex_id(nir_builder *b, nir_intrinsic_instr *in, void *data)
    return true;
 }
 
+/* The fragment shader's gl_PrimitiveID with no geometry shader to write it
+ * (none, or not a copy program's): an input of the vertex program's own,
+ * in the slot after the rest, copied to the output.  Only that flat output
+ * reads it, so the draw goes as flat_draw, which fills it with each
+ * primitive's number.  NULL when there is none */
+static nir_variable *
+add_primitive_id(nir_shader *nir, const struct sgx_varyings *fs_vary, bool ints)
+{
+   char name[32];
+   bool read = false;
+
+   snprintf(name, sizeof(name), SGX_LEGACY_NAME "%u", SGX_LEGACY_PRIMID);
+   for (unsigned i = 0; fs_vary && i < fs_vary->n; i++)
+      read |= !strcmp(fs_vary->v[i].name, name);
+   nir_foreach_shader_out_variable (var, nir)
+      read &= var->data.location != VARYING_SLOT_PRIMITIVE_ID;
+   if (!read)
+      return NULL;
+
+   unsigned loc = VERT_ATTRIB_GENERIC0, slot = 0;
+
+   nir_foreach_shader_in_variable (var, nir) {
+      loc = MAX2(
+         loc, var->data.location + glsl_count_attribute_slots(var->type, true));
+      if (var->name)
+         slot = MAX2(slot, var->data.driver_location +
+                              glsl_count_attribute_slots(var->type, true));
+   }
+   nir_variable *in = nir_variable_create(
+      nir, nir_var_shader_in, ints ? glsl_int_type() : glsl_float_type(),
+      "sgx_primid");
+   in->data.location = loc;
+   in->data.driver_location = slot;
+   nir->info.inputs_read |= BITFIELD64_BIT(loc);
+
+   nir_variable *out = nir_variable_create(nir, nir_var_shader_out,
+                                           glsl_int_type(), "gl_PrimitiveID");
+   out->data.location = VARYING_SLOT_PRIMITIVE_ID;
+   out->data.interpolation = INTERP_MODE_FLAT;
+   nir->info.outputs_written |= BITFIELD64_BIT(VARYING_SLOT_PRIMITIVE_ID);
+
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_builder b = nir_builder_at(nir_after_impl(impl));
+
+   nir_store_var(&b, out, nir_load_var(&b, in), 1);
+   nir_progress(true, impl, nir_metadata_control_flow);
+   return in;
+}
+
 /*
  * varying -> set location - VAR0, the same on both sides.  Entries are named
  * the way the compiler looks varyings up (sgx_nir.c var_names): st names a
@@ -1653,10 +1705,11 @@ lower_vertex_id(nir_builder *b, nir_intrinsic_instr *in, void *data)
 static unsigned
 legacy_location(const nir_shader *nir, unsigned loc)
 {
-   for (unsigned i = 0; i < SGX_LEGACY_CLIP; i++) {
+   for (unsigned i = 0; i < ARRAY_SIZE(legacy_slots); i++) {
       char name[32];
 
-      if (loc != legacy_slots[i])
+      if (loc != legacy_slots[i] || i == SGX_LEGACY_CLIP ||
+          i == SGX_LEGACY_CLIP + 1)
          continue;
       snprintf(name, sizeof(name), SGX_LEGACY_NAME "%u", i);
       nir_foreach_shader_out_variable (var, nir) {
@@ -1844,7 +1897,7 @@ remap_legacy_varyings(nir_shader *nir, const struct sgx_varyings *fs_vary)
 
          /* (a vertex shader's clip distances stay for the TA) */
          if (var->data.location != (int)map[i] ||
-             (vertex && i >= SGX_LEGACY_CLIP))
+             (vertex && (i == SGX_LEGACY_CLIP || i == SGX_LEGACY_CLIP + 1)))
             continue;
          if (slot[i] < 0) {
             fprintf(stderr, "sgx: no VAR slot left for a built-in varying\n");
@@ -2025,7 +2078,8 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
        * against fog's vec4): the whole slot, under its own name */
       bool legacy = var->name && !strncmp(var->name, SGX_LEGACY_NAME,
                                           strlen(SGX_LEGACY_NAME));
-      if (legacy) {
+      /* (gl_PrimitiveID, an int, keeps its one component) */
+      if (legacy && !glsl_base_type_is_integer(glsl_get_base_type(t))) {
          frac = 0;
          comps = 4;
       }
@@ -7349,6 +7403,13 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                nir_metadata_control_flow, &vid);
       so->vertex_id_slot = vid.var ? vid.var->data.driver_location + 1 : 0;
       so->vertex_id_int = vid.ints;
+      /* (after gl_VertexID's: the draw finds that one where the shader
+       * compiled with no fragment shader had it) */
+      nir_variable *pid =
+         so->gs_copy ? NULL : add_primitive_id(nir, fs_vary, vid.ints);
+
+      so->prim_id_slot = pid ? pid->data.driver_location + 1 : 0;
+      so->prim_id_int = vid.ints;
    }
    NIR_PASS(_, nir, nir_opt_dce);
    /* varying sums: the fragment program decides which two varyings it reads only as their sum
@@ -8983,6 +9044,7 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    (*slot)->dclamp = dclamp;
    (*slot)->gs_pass = vs->gs_pass;
    (*slot)->gs_ubase = vs->gs_ubase;
+   (*slot)->gs_copy = vs->gs_copy;
    tex_key_set(*slot, &k);
    if (!compile_shader(ctx, *slot, vs->nir, fs ? fs->vary : NULL, k.srgb,
                        k.srgb_filter, k.swz, k.not_bgra, vtx_fmt, points,
@@ -9535,6 +9597,7 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    }
    v.pass->gs_pass = true;
    v.pass->gs_ubase = base * 4;
+   v.copy->gs_copy = true;
 
    struct sgx_gs_variant *a =
       REALLOC(gs->gs_variants, gs->n_gs_variants * sizeof(*a),
