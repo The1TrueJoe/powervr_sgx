@@ -422,11 +422,13 @@ static void poll_work_fn(struct work_struct *work)
 static bool use_reset_busy(struct pvrsgx_device *sdev)
 {
 	const struct pvrsgx_core_regs *cr = sdev->cr;
-	u32 units = SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_ON);
 
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
 	if (sdev->family->core == 535 &&
-	    (sgx_rd(sdev, SGX_CR_CLKGATECTL) & cr->clkgatectl_units) == units)
+	    (sgx_rd(sdev, SGX_CR_CLKGATECTL) & cr->clkgatectl_units) ==
+	    SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_ON))
 		return sgx_rd(sdev, cr->bif_mem_req_stat) & cr->bif_mem_req_stat_reads;
+#endif
 	return sgx_rd(sdev, cr->clkgatestatus) & (BIT(4) | BIT(0));
 }
 
