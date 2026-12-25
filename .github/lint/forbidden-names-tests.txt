@@ -1,0 +1,18 @@
+# Samples for `tools/lint/textcheck.py selftest`: "hit" lines must match
+# forbidden-names.txt, "miss" lines must not.
+hit Control4
+hit openHC
+hit EA3
+hit ea3v2
+hit ea1-v1
+hit HC-250
+hit reMESA
+hit vitrail
+hit igdogl32
+hit REA 0x10012345
+miss idea1
+miss 0xea1
+miss area 0x1000
+miss EA10
+miss open source
+miss remesh

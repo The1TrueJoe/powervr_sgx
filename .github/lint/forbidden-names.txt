@@ -1,0 +1,24 @@
+# Names that must never appear outside .github/: in files, file names,
+# commit messages and pull request titles and descriptions. They name private
+# hardware or references this project does not use. This list lives under
+# .github/ because .github/ is the one place they may be written.
+#
+# Checked by `tools/lint/lint.sh names` (tools/lint/textcheck.py). One Python
+# regular expression per line, matched case-insensitively; "#" starts a
+# comment line. A false hit is fixed here, by tightening the pattern.
+
+# A vendor and its controller project
+control[-_ ]?4
+\bopen[-_ ]?hc\b
+
+# Board nicknames: EA1, EA3, EA5, ea3v1, ea3v2, ea3b, ea1-v1, HC-250, HC-800
+\bea[-_]?[135](?:[-_]?v[0-9]+|b)?\b
+\bhc[-_ ]?(?:250|800)\b
+
+# References the clean-room process rules out
+\bvitrail\b
+\bre[-_ ]?mesa\b
+
+# Addresses into a closed Windows driver
+\bigdogl
+\brea[ +:=@]*0x[0-9a-f]{3,}
