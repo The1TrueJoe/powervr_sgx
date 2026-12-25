@@ -47,6 +47,19 @@ Each core's tier and state are in [docs/CORES.md](docs/CORES.md).
 - **In the pull request, say** which cores it touches, which you tested, and on what
   hardware. The pull request template asks for it.
 
+## Merging
+
+Pull requests merge themselves, as merge commits, once every required check passes
+(`pr-gate`, `lint` and `required-gates`; the Lint and Board gates sections
+explain them). The `automerge` workflow turns GitHub's auto-merge on when:
+
+- a maintainer opened the pull request against `dev`; or
+- a maintainer approved its latest commit, or labeled it `automerge`. Either is a go-ahead
+  for that commit only: a later push needs a new one.
+
+`do-not-merge` and `design` keep auto-merge off. Pull requests into `main` and release
+branches need the label or an approval, whoever opened them.
+
 ## Style
 
 - Kernel code follows the Linux coding style and passes `checkpatch.pl --strict`.
