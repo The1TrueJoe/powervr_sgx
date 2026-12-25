@@ -404,6 +404,29 @@ move_samplers(nir_shader *s, nir_shader *src, struct hash_table *map,
    }
 }
 
+/* src's units in s's masks, moved by base (st filled them when it lowered
+ * the samplers; gather_info doesn't) */
+static void
+add_units(nir_shader *s, const nir_shader *src, unsigned base)
+{
+   const unsigned nt = sizeof(src->info.textures_used) * 8,
+                  ns = sizeof(src->info.samplers_used) * 8;
+   unsigned i;
+
+   BITSET_FOREACH_SET (i, src->info.textures_used, nt) {
+      if (i + base < nt)
+         BITSET_SET(s->info.textures_used, i + base);
+   }
+   BITSET_FOREACH_SET (i, src->info.textures_used_by_txf, nt) {
+      if (i + base < nt)
+         BITSET_SET(s->info.textures_used_by_txf, i + base);
+   }
+   BITSET_FOREACH_SET (i, src->info.samplers_used, ns) {
+      if (i + base < ns)
+         BITSET_SET(s->info.samplers_used, i + base);
+   }
+}
+
 static bool
 has_ubo(nir_shader *s)
 {
@@ -656,6 +679,9 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    NIR_PASS(_, s, nir_remove_dead_variables,
             nir_var_shader_in | nir_var_shader_out, NULL);
    nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
+   /* (the driver keys its variants and readies its units by these) */
+   add_units(s, vs_src, 0);
+   add_units(s, gs_src, key->tex_base);
    return s;
 }
 
