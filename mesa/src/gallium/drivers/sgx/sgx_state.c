@@ -731,12 +731,21 @@ sgx_texture_barrier(struct pipe_context *pctx, unsigned flags)
 {
 }
 
-/* A blit out of a multisample texture is one out of its samples' texture
- * (sgx_resource.ms) at twice the size: into a one-sample buffer, the resolve,
- * each pixel's 2x2 samples filtered LINEAR at their center (the box filter
- * of the PBE's own resolve); into another multisample texture, the samples
- * copied.  A blit into one from a one-sample buffer is left to the draw,
- * which renders every sample (sgx_ss). */
+/* A blit from or into a multisample texture is one from or into its samples'
+ * texture (sgx_resource.ms) at twice the size.  Out of one into a one-sample
+ * buffer, the resolve: each pixel's 2x2 samples filtered LINEAR at their
+ * center (the box filter of the PBE's own resolve).  Into one, each pixel
+ * fills its 2x2 samples: NEAREST, unless a scaled blit asked for LINEAR;
+ * between two, the samples copied. */
+static void
+ms_box(struct pipe_box *b)
+{
+   b->x *= 2;
+   b->y *= 2;
+   b->width *= 2;
+   b->height *= 2;
+}
+
 static bool
 ms_blit(struct pipe_context *pctx, const struct pipe_blit_info *info)
 {
@@ -745,26 +754,26 @@ ms_blit(struct pipe_context *pctx, const struct pipe_blit_info *info)
    struct sgx_resource *d = dst->target != PIPE_BUFFER ? sgx_resource(dst) : NULL;
    struct pipe_blit_info b = *info;
 
-   if (!s || !s->ms || (info->mask & PIPE_MASK_ZS))
+   if ((!s || !s->ms) && (!d || !d->ms))
       return false;
-   b.src.resource = s->ms;
-   b.src.level = 0;
-   b.src.box.x *= 2;
-   b.src.box.y *= 2;
-   b.src.box.width *= 2;
-   b.src.box.height *= 2;
+   if (info->mask & PIPE_MASK_ZS)
+      return false;
+   if (s && s->ms) {
+      b.src.resource = s->ms;
+      b.src.level = 0;
+      ms_box(&b.src.box);
+   }
    if (d && d->ms) {
       b.dst.resource = d->ms;
       b.dst.level = 0;
-      b.dst.box.x *= 2;
-      b.dst.box.y *= 2;
-      b.dst.box.width *= 2;
-      b.dst.box.height *= 2;
+      ms_box(&b.dst.box);
       b.scissor.minx *= 2;
       b.scissor.miny *= 2;
       b.scissor.maxx *= 2;
       b.scissor.maxy *= 2;
-      b.filter = PIPE_TEX_FILTER_NEAREST;
+      if ((s && s->ms) || (info->src.box.width == info->dst.box.width &&
+                           info->src.box.height == info->dst.box.height))
+         b.filter = PIPE_TEX_FILTER_NEAREST;
    } else {
       b.filter = PIPE_TEX_FILTER_LINEAR;
    }
@@ -1301,6 +1310,20 @@ sgx_resource_copy_region(struct pipe_context *pctx, struct pipe_resource *dst,
                          unsigned dstz, struct pipe_resource *src,
                          unsigned src_level, const struct pipe_box *src_box)
 {
+   struct pipe_box b;
+
+   /* two multisample textures: their samples' textures (sgx_resource.ms) */
+   if (src->target != PIPE_BUFFER && dst->target != PIPE_BUFFER &&
+       sgx_resource(src)->ms && sgx_resource(dst)->ms) {
+      b = *src_box;
+      ms_box(&b);
+      src = sgx_resource(src)->ms;
+      dst = sgx_resource(dst)->ms;
+      src_level = dst_level = 0;
+      src_box = &b;
+      dstx *= 2;
+      dsty *= 2;
+   }
    sgx_lazy_apply(sgx_context(pctx), sgx_resource(src));
    sgx_lazy_apply(sgx_context(pctx), sgx_resource(dst));
    util_resource_copy_region(pctx, dst, dst_level, dstx, dsty, dstz, src,
