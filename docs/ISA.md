@@ -602,6 +602,14 @@ pixel size times `PDSTASK` at most 256 (2026-12-07-2000 log).
 762 hwt tests match the SGX545. The rest are efo/fdual, rint, fmad16 swizzles, C10 operands and
 `setfc`, sqrt/sin/cos, three-source min/max, call, and repeats stepping only some sources. A
 compiler for the SGX530 avoids those for now.
+**SGX535 event task** (**hardware**, a CE4100 board, 2026-12-25; the microkernel's event
+task, started through the event PDS with the SGX530's EDM launch; sgx535.md, gate 3): `mov`
+with `mask=1` writes the `pa` and `o` banks (`mov pa0, r0` copies `r0`; `mov o2, #6` writes 6),
+and register stores (`str`, `st`) read `r`, `pa` and `o` correctly. No write to the `r` bank
+lands, in any form tried: `limm` (plain and `skipinv`), `mov` (`mask=1`, `rcnt`, plain),
+`and`/`or` (`skipinv`, `mask=1`, `rcnt`), `imae`. `r0`-`r12` read the same fixed values in
+every run. `limm` as the SGX545 encodes it writes no bank here (`r`, `pa`, `o`). Whether
+plain `mov` into `pa` writes, and what allocates the event task's temporaries, aren't known.
 
 h22 = fmt (format select, **oracle**): set when any source is F16; every
 source number then has 6 bits and number bit 6 marks that source as F16
