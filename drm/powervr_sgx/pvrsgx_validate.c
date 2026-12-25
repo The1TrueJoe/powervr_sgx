@@ -228,12 +228,21 @@ int pvrsgx_ioctl_upload_code(struct drm_device *drm, void *data, struct drm_file
 		goto out_unlock;
 	}
 	place = code_place_mapped(obj);
-	bad = pvrsgx_usse_scan(sdev->family->isa, buf, args->size / 8, args->offset / 8,
-			       obj->size / 8, place, BIT(pvrsgx_heaps(sdev)->usse_window_log2 - 3),
-			       &abs, &why);
-	if (bad < 0)
-		bad = scan_halves(sdev, buf, args->size / 8, args->offset / 8, obj->size / 8,
-				  place, &why);
+	if (sdev->family->isa == PVRSGX_ISA_USSE2 && sdev->family->unisolated) {
+		/*
+		 * Bring-up: no USSE2 form table exists, so the code goes in
+		 * unchecked and the client can reach anything the GPU can.
+		 */
+		drm_warn_once(drm, "USSE2 code is not validated\n");
+		bad = -1;
+	} else {
+		bad = pvrsgx_usse_scan(sdev->family->isa, buf, args->size / 8, args->offset / 8,
+				       obj->size / 8, place,
+				       BIT(pvrsgx_heaps(sdev)->usse_window_log2 - 3), &abs, &why);
+		if (bad < 0)
+			bad = scan_halves(sdev, buf, args->size / 8, args->offset / 8,
+					  obj->size / 8, place, &why);
+	}
 	if (bad == -ENOMEM) {
 		err = -ENOMEM;
 		goto out_unlock;
