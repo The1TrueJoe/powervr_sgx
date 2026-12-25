@@ -71,6 +71,9 @@ static const struct sgx_core sgx_core_sgx545 = {
    .vol_lod_no_const = true,
    .exp2_flat_near_one = true,
 
+   .zls_morton = true,
+   .tex_shadow_compare = true,
+
    .sample_texture_heap_only = true,
    .npot_mip_hangs = true,
 };
