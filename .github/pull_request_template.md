@@ -18,12 +18,12 @@
 - [ ] Output changes on purpose. Ask for (or add) the `driver-change` or `shader-change`
       label and paste the counts the diff prints:
 - [ ] A microkernel golden (`ukernel/golden/`) changes on purpose. Which, and why:
-- [ ] Performance: real-application numbers before and after (FPS, frame time), and the
-      `perf` label for a lab run. A change that trades speed for correctness keeps a fast
-      path or makes the slow one opt-in.
+- [ ] Performance: real-application numbers before and after (FPS, frame time); the
+      `bench: <core>` label asks the board lab for perf rounds. A change that trades speed
+      for correctness keeps a fast path or makes the slow one opt-in.
 
-Board gates are automatic: `required-gates` labels the pull request `needs: gate <core>`
-when the change can affect that core, and the board lab posts the result
+Board gates are automatic: `required-gates` labels the pull request `gate: <core>` when
+the change can affect that core, and the board lab runs it and posts the result
 (CONTRIBUTING.md, "Board gates").
 
 ## Checklist
