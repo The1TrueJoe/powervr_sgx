@@ -597,15 +597,19 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
        * samples need a format sgx_resource.ms takes and a 4x target */
       bool ms_tex = usage == PIPE_BIND_SAMPLER_VIEW &&
                     pscreen->caps.texture_multisample;
+      /* a multisample array is a texture (no renderbuffer has layers):
+       * a layer renders into its samples' layer too */
+      bool ms_arr = target == PIPE_TEXTURE_2D_ARRAY &&
+                    pscreen->caps.texture_multisample &&
+                    !(usage & PIPE_BIND_DEPTH_STENCIL);
 
       if (sample_count != 4 ||
           sgx_screen(pscreen)->info->rt_max_samples < 4 ||
-          (target != PIPE_TEXTURE_2D &&
-           !(ms_tex && target == PIPE_TEXTURE_2D_ARRAY)) ||
+          (target != PIPE_TEXTURE_2D && !ms_arr) ||
           (usage & ~(PIPE_BIND_RENDER_TARGET | PIPE_BIND_DEPTH_STENCIL |
                      PIPE_BIND_SAMPLER_VIEW)))
          return false;
-      if (ms_tex &&
+      if ((ms_tex || ms_arr) &&
           (!sgx_ms_texture_format(format) ||
            !sgx_is_format_supported(pscreen, format, PIPE_TEXTURE_2D, 4, 4,
                                     PIPE_BIND_RENDER_TARGET)))
