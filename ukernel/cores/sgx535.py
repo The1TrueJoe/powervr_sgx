@@ -63,7 +63,7 @@ INV_DONE_TA = 0x23
 INV_DONE_3D = 0x45
 # The working registers are pa<n> (TEMP_BANK), the pixel tasks' storage: the first transfer
 # (2026-12-25, CE4100) started the 3D, then a USSE write faulted at a fixed 0x37040000 that
-# the colour, the clear shader's offset and the tile width didn't move. As on the SGX530, the
+# the color, the clear shader's offset and the tile width didn't move. As on the SGX530, the
 # transfer advances its CCB first and starts the 3D last.
 XFER_KICK_LAST = True
 # A CE4100's microkernel read the kernel CCB's offsets through its data cache after a
