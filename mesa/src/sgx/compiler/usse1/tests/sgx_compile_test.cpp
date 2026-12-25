@@ -4160,6 +4160,81 @@ TEST_F(sgx_compile_test, geometry_pass)
    ralloc_free(gb.shader);
 }
 
+/* samplers in both shaders of a pass: the geometry shader's units after
+ * the vertex shader's (tex_base), both sampled as a vertex program's */
+TEST_F(sgx_compile_test, geometry_pass_samplers)
+{
+   native = true;
+   const nir_shader_compiler_options *o = sgx_nir_options();
+   const struct glsl_type *t2d =
+      glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT);
+   nir_builder vb = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, o, "vs");
+   nir_variable *a =
+      nir_variable_create(vb.shader, nir_var_shader_in, glsl_vec4_type(), "a");
+   a->data.location = VERT_ATTRIB_GENERIC0;
+   nir_variable *vpos = nir_variable_create(vb.shader, nir_var_shader_out,
+                                            glsl_vec4_type(), "gl_Position");
+   vpos->data.location = VARYING_SLOT_POS;
+   nir_variable *h = nir_variable_create(vb.shader, nir_var_uniform, t2d, "h");
+   nir_def *av = nir_load_var(&vb, a);
+   nir_store_var(
+      &vb, vpos,
+      nir_fadd(&vb, av, sample_dim(&vb, h, nir_trim_vector(&vb, av, 2))), 0xf);
+
+   nir_builder gb =
+      nir_builder_init_simple_shader(MESA_SHADER_GEOMETRY, o, "gs");
+   gb.shader->info.gs.input_primitive = MESA_PRIM_TRIANGLES;
+   gb.shader->info.gs.output_primitive = MESA_PRIM_TRIANGLE_STRIP;
+   gb.shader->info.gs.vertices_out = 3;
+   gb.shader->info.gs.invocations = 1;
+   nir_variable *ipos = nir_variable_create(
+      gb.shader, nir_var_shader_in, glsl_array_type(glsl_vec4_type(), 3, 0),
+      "gl_in_Position");
+   ipos->data.location = VARYING_SLOT_POS;
+   nir_variable *opos = nir_variable_create(gb.shader, nir_var_shader_out,
+                                            glsl_vec4_type(), "gl_Position");
+   opos->data.location = VARYING_SLOT_POS;
+   nir_variable *g = nir_variable_create(gb.shader, nir_var_uniform, t2d, "g");
+   for (unsigned i = 0; i < 3; i++) {
+      nir_def *p = nir_load_deref(
+         &gb,
+         nir_build_deref_array_imm(&gb, nir_build_deref_var(&gb, ipos), i));
+      nir_store_var(
+         &gb, opos,
+         nir_fadd(&gb, p, sample_dim(&gb, g, nir_trim_vector(&gb, p, 2))), 0xf);
+      nir_emit_vertex(&gb, .stream_id = 0);
+   }
+   nir_end_primitive(&gb, .stream_id = 0);
+
+   struct sgx_gs_pass_key key = {};
+   struct sgx_gs_pass_info info;
+   const char *why = NULL;
+   key.k = 2772;
+   key.record_vec4s = 1;
+   key.tex_base = 1;
+   nir_shader *pass = sgx_nir_gs_pass(vb.shader, gb.shader, &key, &info, &why);
+   ASSERT_NE(pass, nullptr) << why;
+   unsigned bindings = 0;
+   nir_foreach_variable_with_modes (var, pass, nir_var_uniform)
+      if (glsl_type_is_sampler(glsl_without_array(var->type)))
+         bindings |= 1u << var->data.binding;
+   EXPECT_EQ(bindings, 3u);
+
+   nir_variable *vid =
+      nir_variable_create(pass, nir_var_shader_in, glsl_ivec4_type(), "vid");
+   vid->data.location = VERT_ATTRIB_GENERIC0;
+   nir_shader_intrinsics_pass(pass, vertex_id_input, nir_metadata_none, vid);
+   ralloc_free(b.shader);
+   b.shader = pass;
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_GE(out.n_samples, 2u);
+   for (unsigned n = 0; n < out.n_samples; n++)
+      EXPECT_TRUE(out.samples[n].dependent);
+   ralloc_free(vb.shader);
+   ralloc_free(gb.shader);
+}
+
 /* vertex texture fetch: a dependent smp at LOD 0 (c48), as the vendor
  * compiler's vertex reads */
 TEST_F(sgx_compile_test, vertex_texture_fetch)

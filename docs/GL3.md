@@ -435,8 +435,10 @@ What it needs:
   the slots) are in, behind `SGX_DEBUG=gs` until GL 3.2 is advertised (run
   with `MESA_GL_VERSION_OVERRIDE=3.2`). One instance decides each branch for
   its group of four, so the pass's stores are branch-free (a store that
-  doesn't land goes to a spare primitive after the slots). Not yet: textures and uniform blocks
-  in the vertex or geometry shader of a pass, instancing, transform feedback
+  doesn't land goes to a spare primitive after the slots). Samplers in either shader of a pass read as
+  a vertex program's (the geometry shader's units after the vertex
+  shader's, 16 in all); not yet buffer textures there. Not yet: uniform
+  blocks in the vertex or geometry shader of a pass, instancing, transform feedback
   of a geometry shader's outputs, `PRIMITIVES_GENERATED` with one.
 
 ## Tests that settle the open hardware questions

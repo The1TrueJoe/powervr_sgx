@@ -8662,7 +8662,7 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
       vs->nir &&
       tex_key_of(vs->nir, 0, vs->offset_units,
                  ctx->base.screen->shader_caps[MESA_SHADER_VERTEX].integers,
-                 ctx->vs_views, ctx->vs_samplers, &k);
+                 sgx_vtx_views(ctx), sgx_vtx_samplers(ctx), &k);
 
    /* the depth clamp: z kept inside, and the fragment variant's varying
     * (lower_dclamp_vs) */
@@ -9228,8 +9228,20 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
       *why = "the two shaders' uniforms";
       return NULL;
    }
+   /* the geometry shader's texture units after the vertex shader's, all
+    * within the vertex stage's (SGX_K_SIZE_UNITS: their sizes' constants) */
+   const unsigned tex_base = MAX2(BITSET_LAST_BIT(vs->nir->info.textures_used),
+                                  BITSET_LAST_BIT(vs->nir->info.samplers_used));
+   if (tex_base + MAX2(BITSET_LAST_BIT(gs->nir->info.textures_used),
+                       BITSET_LAST_BIT(gs->nir->info.samplers_used)) >
+       SGX_K_SIZE_UNITS) {
+      *why = "the two shaders' textures";
+      return NULL;
+   }
+   v.tex_base = tex_base;
    struct sgx_gs_pass_key key = {.k = SGX_K_GS / 4,
                                  .uniform_base = base,
+                                 .tex_base = tex_base,
                                  .record_vec4s = v.record_vec4s,
                                  .vertex_id = v.vertex_id,
                                  .flatshade_first = flatshade_first};

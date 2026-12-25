@@ -236,8 +236,9 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
          (struct pipe_shader_caps *)&pscreen->shader_caps[s];
 
       if (s == MESA_SHADER_GEOMETRY && gs) {
-         /* (the pass: the vertex shader's inputs from records, no textures
-          * or blocks yet; its uniforms after the vertex shader's) */
+         /* (the pass: the vertex shader's inputs from records, no blocks
+          * yet; its uniforms after the vertex shader's, its texture units
+          * after the vertex shader's, all within the vertex stage's) */
          caps->max_instructions = caps->max_alu_instructions =
             caps->max_tex_instructions = 16384;
          caps->max_control_flow_depth = 32;
@@ -248,6 +249,9 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
          caps->indirect_const_addr = true;
          caps->max_temps = f->gl_max_temps;
          caps->integers = true;
+         if (sgx_vtf())
+            caps->max_texture_samplers = caps->max_sampler_views =
+               SGX_K_SIZE_UNITS;
          continue;
       }
       if (s != MESA_SHADER_VERTEX && s != MESA_SHADER_FRAGMENT)

@@ -385,14 +385,31 @@ prepare(const nir_shader *src)
    return s;
 }
 
+/* the geometry shader's samplers in the pass, their units moved by base
+ * (the inlining clones the vertex shader's as they are) */
+static void
+move_samplers(nir_shader *s, nir_shader *src, struct hash_table *map,
+              unsigned base)
+{
+   nir_foreach_variable_with_modes (var, src, nir_var_uniform) {
+      const struct glsl_type *t = glsl_without_array(var->type);
+
+      if (!glsl_type_is_sampler(t) && !glsl_type_is_texture(t))
+         continue;
+      nir_variable *c = nir_variable_clone(var, s);
+
+      c->data.binding += base;
+      nir_shader_add_variable(s, c);
+      _mesa_hash_table_insert(map, var, c);
+   }
+}
+
 static bool
-has_ubo_or_tex(nir_shader *s)
+has_ubo(nir_shader *s)
 {
    nir_foreach_function_impl (impl, s) {
       nir_foreach_block (block, impl) {
          nir_foreach_instr (instr, block) {
-            if (instr->type == nir_instr_type_tex)
-               return true;
             if (instr->type == nir_instr_type_intrinsic &&
                 nir_instr_as_intrinsic(instr)->intrinsic ==
                    nir_intrinsic_load_ubo)
@@ -476,10 +493,9 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    }
    ralloc_free(vsv);
    ralloc_free(gsv);
-   if (!fits || has_ubo_or_tex(gs)) {
+   if (!fits || has_ubo(gs)) {
       *why = !fits ? "a geometry shader's outputs"
-                   : "a geometry shader's "
-                     "uniform blocks or textures";
+                   : "a geometry shader's uniform blocks";
       ralloc_free(vs);
       ralloc_free(gs);
       return NULL;
@@ -572,6 +588,7 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    struct hash_table *gmap = _mesa_pointer_hash_table_create(NULL);
    _mesa_hash_table_insert(vmap, vst.out, vs_out);
    _mesa_hash_table_insert(gmap, gst.in, gs_in);
+   move_samplers(s, gs, gmap, key->tex_base);
 
    nir_def *p = nir_load_vertex_id(&b);
    /* (in the key's units, as the shaders' own uniforms) */
