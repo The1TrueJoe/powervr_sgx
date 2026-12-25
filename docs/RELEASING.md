@@ -58,6 +58,17 @@ GitHub doesn't keep a `~` in a file name, so the release files carry a `.`
 there (`powervr-sgx-firmware_0.2.0.rc1_all.deb`). `SHA256SUMS` lists those names,
 and the package inside still says `0.2.0~rc1`.
 
+## What each version means
+
+- **Minor versions (0.4.0, 0.5.0)** mark big milestones or architectural changes.
+  0.4.0 is OpenGL 3.2 on the SGX545 and the `.usse` toolchain. A new minor version
+  needs a change of that size: a new firmware or uAPI architecture, or a milestone such
+  as a new GL version on a supported core.
+- **Patch versions (0.4.1, 0.4.2)** carry fixes, speedups, and new cores. A core that
+  reaches experimental (the SGX535's first frames, the SGX544's OpenGL ES 2.0) ships in
+  the next patch release, and the notes say so.
+- **1.0.0** comes once the `.usse` format and the uAPI are settled.
+
 ## Steps
 
 0. Put the notes in `docs/releases/v<version>.md` on `dev`; the tag's draft takes them.
