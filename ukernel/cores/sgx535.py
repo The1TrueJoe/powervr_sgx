@@ -61,6 +61,11 @@ ISA_CORE = 545               # assembled with the SGX545's encodings, as the SGX
 # guess: the TA side (PDS_INV0 + CSC) 0x23, the 3D side (PDS_INV1 + CSC) 0x45.
 INV_DONE_TA = 0x23
 INV_DONE_3D = 0x45
+# The working registers are pa<n> (TEMP_BANK), the pixel tasks' storage: the first transfer
+# (2026-12-25, CE4100) started the 3D, then a USSE write faulted at a fixed 0x37040000 that
+# the colour, the clear shader's offset and the tile width didn't move. As on the SGX530, the
+# transfer advances its CCB first and starts the 3D last.
+XFER_KICK_LAST = True
 WAIT_BOUND = 0xffff          # every wait gives up after 65535 polls and logs itself
                              # in WAIT_TIMEOUT_ID/CT (the manifest's "waits" names it)
 HEARTBEAT = 0x2a             # control block +0xa8: +1 per event, the watchdog's progress
