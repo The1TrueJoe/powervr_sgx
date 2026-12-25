@@ -80,7 +80,7 @@ struct pvrsgx_pds pvrsgx_pds_prog(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf
 static unsigned int probe_edm_doutu[3];
 static int probe_edm_doutu_n;
 module_param_array(probe_edm_doutu, uint, &probe_edm_doutu_n, 0444);
-MODULE_PARM_DESC(probe_edm_doutu, "Bring-up (SGX530, edm_init): EDM launch DOUTU words 0-2, 0 keeps the default (default none)");
+MODULE_PARM_DESC(probe_edm_doutu, "Bring-up (SGX530 edm_init, SGX535): EDM launch DOUTU words 0-2, 0 keeps the default (default none)");
 
 /* Start the microkernel at offset e: DOUTU with word 1 = 2. */
 void pvrsgx_pds_entry(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf b, u32 e)
@@ -89,8 +89,7 @@ void pvrsgx_pds_entry(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf b, u32 e)
 	u32 doutu = pvrsgx_doutu(sdev, pvrsgx_heaps(sdev)->kernel_code.base,
 				 sdev->fw.addr[PVRSGX_FW_UKERNEL] + e);
 
-	if (b == PVRSGX_FW_PDS0 && pvrsgx_edm_init &&
-	    pvrsgx_core_single_context(sdev->family)) {
+	if (b == PVRSGX_FW_PDS0 && pvrsgx_core_edm_launch(sdev->family)) {
 		/*
 		 * EDM launch (edm-path.md §2): the §9 bare-DOUTU event program — the
 		 * three fixed DOUTU words in an 8-word data interleave (code base 15 |
@@ -107,7 +106,7 @@ void pvrsgx_pds_entry(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf b, u32 e)
 		p.w[pvrsgx_pds_ds_word(PDS_D0(0), 0)] = 0x0020000f;
 		p.w[pvrsgx_pds_ds_word(PDS_D0(1), 0)] = 0x04000000;
 		p.w[pvrsgx_pds_ds_word(PDS_D1(0), 0)] = 0x00000001;
-		for (int i = 0; sdev->family->core == 530 && i < probe_edm_doutu_n; i++) {
+		for (int i = 0; sdev->family->core != 545 && i < probe_edm_doutu_n; i++) {
 			static const unsigned int r[3] = { PDS_D0(0), PDS_D0(1), PDS_D1(0) };
 
 			if (probe_edm_doutu[i])

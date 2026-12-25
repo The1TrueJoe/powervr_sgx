@@ -141,9 +141,9 @@ MODULE_PARM_DESC(probe_clkgate, "Bring-up (SGX530, SGX535): CLKGATECTL value at 
 /* Bring-up probe (SGX530): the EDM launch's event PDS data and info words (0 = the default). */
 static unsigned int probe_edm_data, probe_edm_info;
 module_param(probe_edm_data, uint, 0444);
-MODULE_PARM_DESC(probe_edm_data, "Bring-up (SGX530, edm_init): event PDS data word instead of 3 (default 0, off)");
+MODULE_PARM_DESC(probe_edm_data, "Bring-up (SGX530 edm_init, SGX535): event PDS data word instead of 3 (default 0, off)");
 module_param(probe_edm_info, uint, 0444);
-MODULE_PARM_DESC(probe_edm_info, "Bring-up (SGX530, edm_init): event PDS info word instead of 0x13d01 (default 0, off)");
+MODULE_PARM_DESC(probe_edm_info, "Bring-up (SGX530 edm_init, SGX535): event PDS info word instead of 0x13d01 (default 0, off)");
 
 /* Bring-up probe (SGX530): extra init writes, reg,value pairs, after the core's script. */
 static unsigned int probe_init[32];
@@ -661,12 +661,12 @@ static int init_script_part2(struct pvrsgx_device *sdev)
 	sgx_wr_opt(sdev, cr->cr_b30, 0x100);	/* unnamed; its start value */
 	sgx_wr(sdev, SGX_CR_EVENT_KICKER, f->addr[PVRSGX_FW_KICKER]);
 	sgx_wr(sdev, cr->event_pds_base, event_pds_addr(sdev));
-	if (pvrsgx_edm_init && pvrsgx_core_single_context(sdev->family)) {
+	if (pvrsgx_core_edm_launch(sdev->family)) {
 		/* §9 event-control words for the EDM launch (edm-path.md §2). */
 		sgx_wr(sdev, cr->event_pds_data0,
-		       probe_530(sdev, probe_edm_data) ? probe_edm_data : 3);
+		       probe_init_core(sdev, probe_edm_data) ? probe_edm_data : 3);
 		sgx_wr(sdev, cr->event_pds_data1,
-		       probe_530(sdev, probe_edm_info) ? probe_edm_info : 0x00013d01);
+		       probe_init_core(sdev, probe_edm_info) ? probe_edm_info : 0x00013d01);
 	} else {
 		sgx_wr(sdev, cr->event_pds_data0, 1);
 		sgx_wr(sdev, cr->event_pds_data1, 6);

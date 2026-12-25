@@ -303,6 +303,18 @@ static inline bool pvrsgx_core_single_context(const struct pvrsgx_core_family *f
 extern bool pvrsgx_edm_init;
 
 /*
+ * The event program's EDM launch (pvrsgx_pds.c): an 8-word data interleave and
+ * its own event PDS data words. The SGX530's with edm_init, and the SGX535's in
+ * bring-up: neither has the 2-dword interleave the SGX545's layout assumes.
+ */
+static inline bool pvrsgx_core_edm_launch(const struct pvrsgx_core_family *f)
+{
+	if (IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535) && f->core == 535)
+		return true;
+	return pvrsgx_edm_init && pvrsgx_core_single_context(f);
+}
+
+/*
  * Whether the microkernel-written data is mapped EDM-protected: the firmware
  * data arena (pvrsgx_fw.c) and the KDATA kernel objects (pvrsgx_kobj.c: CCB
  * control, RT data, render details, the PB descriptor) must use the same rule.
