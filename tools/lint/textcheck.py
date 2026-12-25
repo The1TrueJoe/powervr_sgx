@@ -212,4 +212,9 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    try:
+        sys.exit(main(sys.argv))
+    except Exception:  # exit 1 means "found problems": a crash must not look like that
+        import traceback
+        traceback.print_exc()
+        sys.exit(2)

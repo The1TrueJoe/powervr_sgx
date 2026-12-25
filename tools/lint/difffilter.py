@@ -57,20 +57,29 @@ def main():
     ap.add_argument("--base")
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--fix", default="")
+    ap.add_argument("--tool-failed", action="store_true",
+                    help="the tool exited non-zero: no message at all means it broke")
     a = ap.parse_args()
     added = None if a.all or not a.base else added_lines(a.base)
     gha = bool(os.environ.get("GITHUB_ACTIONS"))
     kept = []
+    seen = 0
     for raw in sys.stdin.read().splitlines():
         m = MSG.match(raw)
         if not m:
             continue
+        seen += 1
         path, line = m.group("path"), int(m.group("line"))
         if added is not None and line not in added.get(path, ()):
             continue
         item = (path, line, m.group("col"), m.group("sev"), m.group("msg"))
         if item not in kept:  # kernel-doc repeats itself
             kept.append(item)
+    if a.tool_failed and not seen:
+        print(f"::error title={esc(a.check, True)}::{a.check}: the tool exited non-zero but "
+              "printed no problem this check can read, so it did not check anything"
+              if gha else f"{a.check}: the tool exited non-zero but printed no problems")
+        return 2
     for path, line, col, sev, msg in kept:
         if gha:
             # a GitHub annotation message keeps %0A breaks; textcheck makes them
