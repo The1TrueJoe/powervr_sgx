@@ -200,6 +200,33 @@ debugfs, under ``/sys/kernel/debug/dri/<minor>/``, has:
 ``ctlblk``
     the microkernel's TA/3D and host control blocks.
 
+``fwmap``
+    the firmware directory: where the driver put each firmware buffer, the
+    kernel objects and who made them, and what is mapped, so that a fault
+    address there can be named.
+
+On an SGX544 bound with ``sgx544_bringup=1`` (no microkernel, no render
+node) the directory has ``status``, and these instead:
+
+``banks``
+    reading wakes the GPU, which redoes its whole power-up order if it was
+    suspended, and shows the master's registers, the same registers of bank
+    0 and of each core's bank side by side, and whether each core's
+    directory lists and BIF bank register hold what the reset wrote.
+
+``event_timer``
+    write ``<period> [<count>]`` to run the host's event timer, its period
+    in core clocks, until the interrupt handler has taken count interrupts
+    (default 10, at most 1000) or a second has passed. Reading shows the
+    last run.
+
+``edm_task``, ``edm_code``
+    one EDM task on core 0, started with no microkernel: write the USSE
+    words (``edm_code`` takes them as ``sgx2-asm`` prints them) and the
+    event PDS program's parameters, then ``run``. Reading ``edm_task`` shows
+    the parameters, the addresses the program needs and the last run's
+    report: how the task ended and what it stored in the probe area.
+
 Client usage stats
 ==================
 
@@ -238,6 +265,17 @@ Module parameters
     driver leaves the core alone: no clock, reset or register is touched.
     Its client code is not validated and its clients are not isolated.
     Default off.
+
+``sgx544_bringup``
+    the SGX544's start mode: 2, the default, resets it, loads and starts the
+    open microkernel and registers the render node; 1 resets it and sets up
+    its BIF and interrupt at every power-up with no microkernel, debugfs
+    only; 0 identifies it and refuses it. For bringing up a new board.
+
+``sgx544_fw_name``
+    a microkernel image to load in place of the default, a path below
+    ``/lib/firmware``, so that a test image never overwrites the installed
+    one. Default none.
 
 ``sgx544_msaa``, ``sgx544_zls``, ``sgx544_vis``
     the SGX544's 4x multisampled renders (default off), depth and stencil

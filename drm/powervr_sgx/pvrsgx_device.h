@@ -189,6 +189,14 @@ struct pvrsgx_device {
 	int irq;
 
 	/**
+	 * @hw_only: Bring-up of a core with no microkernel (the SGX544, with
+	 * pvrsgx_of.c's sgx544_bringup=1): every power-up resets it and sets up
+	 * its BIF and the host's events, and only debugfs reaches it.
+	 */
+	bool hw_only;
+	/** @power_ups: Power-ups of a @hw_only core since load (debugfs). */
+	u32 power_ups;
+	/**
 	 * @soc: On a device tree SoC whose GPU node has its own clocks and reset
 	 * (pvrsgx_of.c), those, switched with runtime PM; otherwise empty.
 	 */
@@ -525,6 +533,28 @@ struct pvrsgx_device {
 	 * display's latch, which no MSI of their own announced (debugfs).
 	 */
 	atomic_t irq_late;
+	/**
+	 * @timer: Bring-up: the host's event timer, run from debugfs on a
+	 * @hw_only core; the interrupt handler counts it and stops it.
+	 */
+	struct pvrsgx_event_timer {
+		/** @timer.left: Interrupts still to take before it stops; 0 when not armed. */
+		atomic_t left;
+		/** @timer.count: Timer interrupts taken since load. */
+		atomic_t count;
+		/** @timer.status: Bank 0's EVENT_STATUS at the first interrupt of the last run. */
+		u32 status;
+		/** @timer.status_after: EVENT_STATUS once the last run had stopped it. */
+		u32 status_after;
+		/** @timer.period: The last run's period, in core clocks. */
+		u32 period;
+		/** @timer.wanted: Interrupts the last run asked for. */
+		u32 wanted;
+		/** @timer.got: Interrupts it took. */
+		u32 got;
+		/** @timer.us: How long it ran. */
+		u32 us;
+	} timer;
 	/** @pm_pinned: Runtime PM is held active (single-context bring-up). */
 	bool pm_pinned;
 	/** @cpu_latency: The core's CPU latency limit while jobs are in flight. */
@@ -683,7 +713,12 @@ void pvrsgx_share_fw_heaps(struct pvrsgx_device *sdev, struct pvrsgx_mmu *mmu);
 int pvrsgx_device_init(struct pvrsgx_device *sdev);
 void pvrsgx_device_prewarm(struct pvrsgx_device *sdev);
 void pvrsgx_device_unplug(struct pvrsgx_device *sdev);
+void pvrsgx_hw_reset(struct pvrsgx_device *sdev);
 void pvrsgx_bif_fault_log(struct pvrsgx_device *sdev, u32 client_pd);
+void pvrsgx_hw_start(struct pvrsgx_device *sdev);
+void pvrsgx_hw_stop(struct pvrsgx_device *sdev);
+void pvrsgx_hw_unplug(struct pvrsgx_device *sdev);
+void pvrsgx_event_timer_run(struct pvrsgx_device *sdev, u32 period, u32 n);
 void pvrsgx_irq_sync(struct pvrsgx_device *sdev);
 void pvrsgx_reset(struct pvrsgx_device *sdev, bool recovery);
 void pvrsgx_bif_dir_list0(struct pvrsgx_device *sdev, u32 pd);

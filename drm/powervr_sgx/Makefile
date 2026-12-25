@@ -30,7 +30,7 @@ powervr_sgx-y := \
 	pvrsgx_cmd.o \
 	pvrsgx_cmd_defs.o
 
-powervr_sgx-$(CONFIG_DEBUG_FS) += pvrsgx_debugfs.o
+powervr_sgx-$(CONFIG_DEBUG_FS) += pvrsgx_debugfs.o pvrsgx_edm_task.o
 powervr_sgx-$(CONFIG_PM) += pvrsgx_pm.o
 powervr_sgx-$(CONFIG_DRM_POWERVR_SGX_GMA500) += pvrsgx_aux.o
 powervr_sgx-$(CONFIG_DRM_POWERVR_SGX_OF) += pvrsgx_of.o
