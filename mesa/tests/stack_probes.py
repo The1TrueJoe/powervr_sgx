@@ -27,7 +27,8 @@ for lib in sys.argv[1:]:
             func = m.group(1)
             continue
         m = SUB.search(line)
-        if m and int(m.group(1), 16) > PAGE:
+        # sub $-128 is how gcc adds 128 in a byte: a top bit set is negative
+        if m and PAGE < int(m.group(1), 16) < 0x80000000:
             print(f"{lib}: {func}: {line.strip()}")
             bad += 1
 print(f"stack_probes: {bad} unprobed frame(s) over {PAGE} bytes")
