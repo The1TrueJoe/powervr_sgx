@@ -768,8 +768,22 @@ pb_room(struct sgxws_ctx *c, uint32_t size)
       sgxws_bo_free(c->dev, &h->pb[s]);
    h->pb_size[s] = 0;
    size = (size + 0xfff) & ~0xfffu;
-   if ((e = sgxws_bo_alloc_heap(c->dev, &h->pb[s], SGX_HEAP_GENERAL, 0x1, size,
-                                HT_PB_ALIGN)))
+   e = sgxws_bo_alloc_heap(c->dev, &h->pb[s], SGX_HEAP_GENERAL, 0x1, size,
+                           HT_PB_ALIGN);
+   /* each slot keeps its largest buffer, and dense frames' (vertex texture
+    * grids, 100k+ objects) in every slot overflow the general heap: the
+    * other slots' go once the GPU is idle */
+   if (e == -ENOMEM && !sgxws_wait_idle(c, 2000)) {
+      for (unsigned i = 0; i < SGXWS_MAX_SLOTS; i++) {
+         if (i != s && h->pb_size[i]) {
+            sgxws_bo_free(c->dev, &h->pb[i]);
+            h->pb_size[i] = 0;
+         }
+      }
+      e = sgxws_bo_alloc_heap(c->dev, &h->pb[s], SGX_HEAP_GENERAL, 0x1, size,
+                              HT_PB_ALIGN);
+   }
+   if (e)
       return e;
    h->pb_size[s] = size;
    return 0;
