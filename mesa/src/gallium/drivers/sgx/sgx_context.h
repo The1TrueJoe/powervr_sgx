@@ -226,6 +226,8 @@ struct sgx_pipe_shader {
     * start at this word (0: none) */
    uint16_t gs_ubase;
    bool gs_pass;
+   /* vertex: a geometry pass's copy program (its inputs are the slots) */
+   bool gs_copy;
    /* geometry: its passes for the vertex shaders it was drawn with */
    struct sgx_gs_variant *gs_variants;
    unsigned n_gs_variants;
@@ -264,6 +266,11 @@ struct sgx_pipe_shader {
     * under native integers, otherwise a float */
    unsigned vertex_id_slot;
    bool vertex_id_int;
+   /* vertex: the fragment shader's gl_PrimitiveID as an input slot + 1 (0:
+    * none), which flat_draw fills with each primitive's number
+    * (sgx_program.c add_primitive_id), an integer as vertex_id_slot's */
+   unsigned prim_id_slot;
+   bool prim_id_int;
    /* vertex: reads gl_InstanceID (an instanced draw goes an instance at a
     * time, sgx_draw_vbo) */
    bool reads_instance_id;

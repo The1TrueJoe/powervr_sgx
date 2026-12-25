@@ -438,6 +438,14 @@ What it needs:
   doesn't land goes to a spare primitive after the slots). Not yet: textures and uniform blocks
   in the vertex or geometry shader of a pass, instancing, transform feedback
   of a geometry shader's outputs, `PRIMITIVES_GENERATED` with one.
+- **`gl_PrimitiveID` in the fragment shader:** a built-in varying both sides
+  place in a VAR slot (`legacy_slots`). A geometry shader writes it; the pass
+  stores the provoking vertex's in every corner. Without one, the vertex
+  variant gets an input of its own copied to the output
+  (`add_primitive_id`); only that flat output reads it, so the draw goes as
+  `flat_draw`, which fills it with each primitive's number (a quad's two
+  triangles one number, a polygon 0). Not yet: point draws, which don't go
+  through `flat_draw`, read 0.
 
 ## Tests that settle the open hardware questions
 
