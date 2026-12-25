@@ -1241,7 +1241,8 @@ struct sgx_gs_pass_key {
 struct sgx_gs_pass_info {
    unsigned prim;               /* mesa_prim: points, lines, triangles */
    uint8_t verts_in;            /* corners an input primitive */
-   uint16_t slots;              /* vertices an input primitive's slots hold */
+   uint16_t slots;              /* vertices an input primitive's slots hold,
+                                 * a spare primitive's at the end included */
    uint8_t n_out;               /* vec4s a vertex */
    uint8_t pos;                 /* the vec4 of gl_Position, or 0xff */
    uint8_t loc[SGX_GS_MAX_OUT]; /* each vec4's varying slot */

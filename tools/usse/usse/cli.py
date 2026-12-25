@@ -354,7 +354,7 @@ def cmd_golden(a):
     root = need_repo()
     check = os.path.join(root, "ukernel", "golden", "check.py")
     rc = 0
-    for core in a.cores or ["sgx545", "sgx530"]:
+    for core in a.cores or ["sgx545", "sgx530", "sgx544"]:
         cmd = [sys.executable, check, core] + (["--write"] if a.write else [])
         if a.ref:
             cmd += ["--ref", a.ref]
@@ -488,6 +488,7 @@ ASM_EX = """\
 examples:
   usse asm hello.usasm                       writes hello.usse
   usse asm ukernel/ukernel.usasm -c sgx530   the SGX530 microkernel
+  usse asm ukernel/ukernel.usasm -c sgx544   the SGX544 one (USSE2, lowered)
   usse asm --syntax-only --text - hello.usasm
                                              check a source and print its
                                              instructions, without the ISA tools
@@ -520,7 +521,7 @@ examples:
 """
 GOLDEN_EX = """\
 examples:
-  usse golden                                both cores
+  usse golden                                every core
   usse golden sgx530 --write                 accept an intended change
 """
 FMT_EX = """\
@@ -629,7 +630,7 @@ def parser():
     s = sub.add_parser("golden", epilog=GOLDEN_EX, formatter_class=argparse.RawDescriptionHelpFormatter, help="rebuild the microkernel and check its golden hash",
                        description="Rebuild each core's microkernel and check it against "
                        "ukernel/golden/<core>.sha256.")
-    s.add_argument("cores", nargs="*", help="default: sgx545 sgx530")
+    s.add_argument("cores", nargs="*", help="default: sgx545 sgx530 sgx544")
     s.add_argument("--write", action="store_true", help="rewrite the golden hash")
     s.add_argument("--ref", metavar="BIN", help="on a mismatch, name the first word that "
                    "differs from this image")

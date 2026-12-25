@@ -86,6 +86,111 @@ the EDM run the event program. `SGXInitialise` writes `EUR_CR_EVENT_KICK2`
 (0xae8; SGX545 has `SGX_FEATURE_MULTI_EVENT_KICK`), and every
 `SGXScheduleCCBCommand` writes `EUR_CR_EVENT_KICK` (0xac8), section 3.
 
+### The SGX544
+
+The SGX544 runs the same handlers as the SGX545, built from the same sources
+with its own core file, `ukernel/cores/sgx544/core.usasm`, which includes the
+SGX545's and changes what differs. Every value there carries a tag saying how
+it was established. The SGX544 is a USSE2 core and the handlers are written in
+USSE1's assembly, so the front end lowers them ([USSE-ASM.md](USSE-ASM.md),
+"Lowering"): `ba` becomes `br`, each `ldr` goes through the pair r14/r15 and
+is copied, every task end gets the word `00000000 fa440700` before it (a task
+that ends without it leaves the core starting no further event task until a
+reset), and `idf` is written as the SGX545's word `f8200000`, which the core
+runs. The image is the one the SGX544MP2 board's default firmware runs.
+
+#### The event task emits a worker
+
+On the SGX544 a task the event PDS program starts may make only ten memory
+operations, loads and stores alike; the eleventh stalls it. A task started by
+`emit` with bit 24 of its control word clear has no such limit. So the image
+(`EVENT_EMIT`) splits the event entry in two:
+
+| task | started by | does |
+|---|---|---|
+| event | the event PDS program (a bare `DOUTU` to image offset 0) | `limm r0, #0x00800900`; `limm r2` with the emitted program's address >> 4 (patch value 7, `emitpds`); `limm r4, #0`; `emit`; `00000000 fa440700`; `nop [end]`. No memory operation and no core register access. Without `fa440700` the emitted task never starts; what it does is unknown |
+| worker | the emitted PDS program (entry program 5) | the event entry of the other cores: the control-block base, the init check, the dispatch and every handler |
+
+The emitted program is four data words `DOUTU0 DOUTU1 0 0`, then `DOUTU`
+(0x07000185) and halt (0xaf000000), 16-byte aligned. DOUTU0 is the worker's
+offset in 8-byte instructions from code base 15's window << 4 | 0xf, DOUTU1 is
+1. The driver writes it beside the event program and patches its address
+([USSE-FORMAT.md](USSE-FORMAT.md), entry program 5 and patch value 7). Each
+event task also invalidates the data cache before the worker's first load
+(`EVENT_DCU_INVAL`): with the DCU on, the words the host writes (the kernel
+CCB's offsets, the commands) would otherwise read stale.
+
+`ukernel/stores.py sgx544` counts the memory operations each handler makes in
+one task; the event task makes none.
+
+#### The other differences
+
+- The host doorbell is `EVENT_KICK2` (0x0ac0) in core 0's bank: `EVENT_KICK`
+  starts nothing on this core. Like `EVENT_KICK` it sets no `EVENT_STATUS`
+  bit, so the worker finds the command as the other cores do, by the kernel
+  CCB's write offset differing from its read offset.
+- The BIF's directory and page-table invalidates are `BIF_CTRL_INVAL`
+  (0x0c34) bits 3 and 2; the SGX545's `BIF_CTRL` has them at 0x0c00.
+- There is no MADD cache: a command's `INVAL_DATA` does nothing, and the TA
+  and 3D invalidates skip it. Before a transfer's 3D kick the microkernel
+  invalidates the DCU (0x0810, done in `EVENT_STATUS2` b7), the TCU (0x0808,
+  done in `EVENT_STATUS` b26) and 0x0a08 (`XFER_CACHE_INVAL`).
+- Every wait is bounded (`WAIT_BOUND` 0xffff polls). One that gives up leaves
+  its number, a count of timeouts and the last value it polled at control
+  block +0xa0, +0xa4 and +0xa8, and goes on; the manifest's `waits` names
+  each number.
+- The 3D side's invalidate-done bits read 0x5 in 0x0138. 0x0a74's 3D field is
+  b22-25 (b22-26 on the SGX545), taken from transfer command word 101 masked
+  to the field.
+- The transfer writes neither `PDS_EXEC_BASE` (0x0ab8) nor 0x063c and 0x0480,
+  which the host's DPM steps own; `BIF_BANK0`'s EDM index is 7, the last of
+  eight directory lists.
+- k_ta calls do_ta without `savl`/`setl`: k_ta is reached by branches only,
+  so the link holds nothing to keep, and no USSE2 word is known for either.
+- init leaves the control block's words alone (`INIT_SKIP_CB_ZERO`): the
+  driver zeroes the whole block before every start.
+
+#### The render form of the 3D kick
+
+The host runs the TA itself on the SGX544. A render job's 3D comes as its own
+kernel CCB command, `CMD_RENDER_3D` (8), with the same transfer command and
+context as `CMD_TRANSFER` (`RENDER_3D_FORM`, `ukernel/src/render3d.usasm`).
+`k_render3d` does k_transfer's set-up, then kicks in the order a working
+render's 3D kick has: the 3D's registers, the cache invalidates 0x0a08,
+0x0ad4 and 0x0ae0, 0x043c = 1, a wait for 0x0138 & 5 (acknowledged in 0x0140),
+0x050c (the command's per-frame region array, else 0x0408), the BIF routing
+and the start. The render completes when both `EVENT_STATUS` b18 (the end of
+the render, after every core's ISP has gone idle) and b0 (the DPM's 3D memory
+freed) have come, in either order (`xr_end`, `xr_free`); then, if 0x063c is
+set, it is committed once more (0x06a4 = 1) and cleared, 0x0658 is put back to
+0, and the completion is the transfer's (`xfer_done`). The image declares it
+with feature bit 7 (`RENDER_3D`), so a driver sends `CMD_RENDER_3D` only to an
+image that has it.
+
+#### Who owns the TA's and the DPM's events
+
+Three options (`ukernel/options.usasm`) leave events to the host, which runs
+the TA. Each changes what the driver must do, so each declares a host-visible
+feature bit:
+
+| option | feature bit | the microkernel |
+|---|---|---|
+| `HOST_TA_EVENTS` | 8 | neither acknowledges nor handles `TA_FINISHED` (b13), out of memory (b1, b2) and `TA_TERMINATE` (b12), so a timer task can't take one the host waits for. The DPM's pages freed (b0) stays its own |
+| `XR_RELEASE_BY_HOST` | 9 | completes the render form at the end of the render, with 0x063c = 0 while it runs, and never returns the 3D's pages: the driver does, with neither a TA nor a 3D running |
+| `HOST_EVENTS` | 10 | `HOST_TA_EVENTS`, and leaves b0 to the host too; it needs `XR_RELEASE_BY_HOST` |
+
+The SGX544's image has `HOST_EVENTS` and `XR_RELEASE_BY_HOST` on: with them,
+the driver runs TA/3D overlap on one parameter-buffer free list. The serial
+image of the earlier firmware is the build with `UK_HOST_EVENTS=0
+UK_XR_RELEASE_BY_HOST=0 UK_HOST_TA_EVENTS=1`. With the TA the host's,
+`ta_finished` ignores a `TA_FINISHED` with no TA of the microkernel's in
+flight (`TA_FINISH_GUARD`): the scene words it would follow are 0.
+
+Open: whether an event that fires, or stays pending, while a worker runs
+starts another event task and so a second worker (the event bits are
+acknowledged by the worker, after the event task has ended); what bits 8-12
+of the emit's control word and r4 mean.
+
 ### The five entry PDS programs
 
 `srvinit` builds five PDS programs and patches the microkernel's own
@@ -248,7 +353,8 @@ The host rings the doorbell for each command:
 `EUR_CR_EVENT_KICK2` (0xae8) takes its place for CCB commands only on core
 revision 100 (`FIX_HW_BRN_26620`) with a system cache. The init kick in
 `SGXInitialise` uses KICK2, because SGX545 has
-`SGX_FEATURE_MULTI_EVENT_KICK`.
+`SGX_FEATURE_MULTI_EVENT_KICK`. On the SGX544 `EVENT_KICK2` (0x0ac0, core 0's
+bank) is the CCB doorbell as well (section 1, "The SGX544").
 
 `ui32CacheControl` bits (`SGXMKIF_CC_*`): INVAL_BIF_PT 0x1, INVAL_BIF_PD 0x2,
 INVAL_BIF_SL 0x4, INVAL_DATA 0x8. The host ORs in what it owes since its
@@ -554,7 +660,7 @@ DCU-invalidate and TA/3D acks; the host kick found by the CCB offsets) and §4
 ## 4a. The firmware file
 
 The microkernel reaches the driver as a `.usse` file,
-`powervr_sgx/sgx<core>.usse` (`sgx545.usse`, `sgx530.usse`). Its format
+`powervr_sgx/sgx<core>.usse` (`sgx545.usse`, `sgx530.usse`, `sgx544.usse`). Its format
 (the header, the entry and patch tables, the feature bits, the checks the
 driver makes and the compatibility rules) is specified in
 [USSE-FORMAT.md](USSE-FORMAT.md): format 1, introduced in v0.4.0. The old
@@ -1406,6 +1512,8 @@ validated, and what is still missing.
 | `xfer_done` (transfer completion) | §3 (Transfer) |
 | `k_getmiscinfo` / `k_power` / `k_ctxsuspend` / `k_cleanup` | §3 |
 | `k_transfer` | §3 (Transfer), with the word→register table |
+| `k_render3d`, `xr_end` / `xr_free` (SGX544) | §1 ("The SGX544", the render form) |
+| `event` → `worker` (SGX544) | §1 ("The SGX544", the event task emits a worker) |
 
 **What `ukernel/` relies on that is specified in other documents, not here:**
 the USSE instruction encodings and the `moe`/repeat load-store addressing, the
