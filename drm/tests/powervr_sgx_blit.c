@@ -59,6 +59,7 @@
  *   -F val     tile (0,0) of the clear's destination starts as val, not 0
  *   -b n       (bring-up) tiles 2^n pixels wide (an SGX535's width is unconfirmed)
  *   -3         (bring-up) the SGX530's words on any core (8-word PDS, 16-wide tiles, its 3D set)
+ *   -d i=v     (bring-up) the SGX530's DMA'd PBE word i (4: the pitch), 5: the sideband
  *   -f         (bring-up) DOUTU code offsets in bytes (the driver's cap says otherwise)
  *   -N off     (bring-up) a page of `nop [end]` at this offset in the pixel shader heap
  *   -m words|@file   (bring-up) with -N, these code words at the page's start (hex, low word first)
@@ -354,6 +355,9 @@ static uint32_t ev_temps;
 static uint32_t temps_field;
 static int pbe_set[5];
 static uint32_t pbe_val[5];
+/* -d i=v (bring-up, the SGX530's DMA'd PBE words): DMA word i (4: the pitch), 5: the sideband */
+static int dma_set[6];
+static uint32_t dma_val[6];
 /* -K (bring-up): the clear writes 0x12345678 instead, to tell its pixels from other writes */
 static const uint32_t clear_shader_k[4] = { 0x00000000, 0xfa440700, 0x00145678, 0xfc244111 };
 
@@ -630,6 +634,11 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 		uint32_t w[SGXPBE_DMA_WORDS];
 
 		sgxpbe_dma_words(w, &b.pbe);
+		for (int i = 0; i < 5; i++)
+			if (dma_set[i])
+				w[i] = dma_val[i];
+		if (dma_set[5])
+			b.pbe.side = dma_val[5];
 		put(&pbeb, pbe_va, w, SGXPBE_DMA_WORDS);
 		if (verbose)
 			print_words("PBE DMA words", w, SGXPBE_DMA_WORDS);
@@ -871,7 +880,7 @@ int main(int argc, char **argv)
 	uint32_t pad = 0;
 
 	static const char *opts =
-		"vn:T23fN:m:cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:Gb:Dg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:";
+		"vn:T23fN:m:d:cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:Gb:Dg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:";
 
 	while ((opt = getopt(argc, argv, opts)) != -1) {
 		switch (opt) {
@@ -1012,6 +1021,15 @@ int main(int argc, char **argv)
 			for (char *t = strtok(optarg, ","); t && eot_n < 32; t = strtok(NULL, ","))
 				eot_words[eot_n++] = (uint32_t)strtoul(t, NULL, 16);
 			break;
+		case 'd': {
+			unsigned int i = (unsigned int)strtoul(optarg, &optarg, 0);
+
+			if (i < 6 && *optarg == '=') {
+				dma_set[i] = 1;
+				dma_val[i] = (uint32_t)strtoul(optarg + 1, NULL, 0);
+			}
+			break;
+		}
 		case 'P': {
 			unsigned int i = (unsigned int)strtoul(optarg, &optarg, 0);
 
