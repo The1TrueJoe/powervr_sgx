@@ -5,6 +5,15 @@
         ; ta_finished: write the TA status values, then program and start the 3D
         ; ======================================================================
 ta_finished:
+        .if TA_FINISH_GUARD
+            ; A TA_FINISHED with no TA of ours in flight (a TA the host ran itself): the
+            ; dispatcher has acked it; nothing here is ours to finish, and the scene words
+            ; below (SC_RD, SC_CMD) are 0. Ignore it.
+            ld.a.d r4, r17, #SC_TAFLIGHT [moe]
+            wdf
+            test.and.eq p0, r4, r4
+            (p0) ba kick_end
+        .endif
         .if FRAMEPROF
             ld.a.d r4, r17, #FP_TICK [moe]       ; frameprof: TA finished
             wdf                                  ; frameprof: TA finished

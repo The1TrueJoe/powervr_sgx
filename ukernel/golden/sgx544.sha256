@@ -1,0 +1,8 @@
+# SGX544 microkernel image, built by ukernel/build.py sgx544 with its core
+# file's defaults: the one-list TA/3D overlap image (HOST_EVENTS and
+# XR_RELEASE_BY_HOST on), the one the SGX544MP2 board's default firmware runs.
+# Never checked in; this hash + size is the golden the ukernel-golden CI
+# enforces. Regenerate after an intentional change:
+#   python3 ukernel/golden/check.py sgx544 --write
+sha256 10a2f78a93a5682c74545198f8f80ba17706af1142973908c9854ea05370da45
+bytes  20624

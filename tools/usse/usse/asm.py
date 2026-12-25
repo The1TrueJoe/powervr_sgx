@@ -11,17 +11,20 @@ goes into the .usse header. The text is the ISA back end's input
 import os
 import re
 
+from . import lower
 from .errors import Loc, UsseError
 from .expr import Table, evaluate, evaluate_int, split_args
 
 ISAS = {"usse1": 1, "usse2": 2}
 # the core whose encodings each instruction set assembles with, unless .isa names one
 ENCODING = {1: "sgx545", 2: "sgx544"}
-PROGRAMS = {"event": 0, "pds1": 1, "pds2": 2, "pds3": 3, "pds4": 4}
-PATCH_VALUES = {"ta3dctl": 1, "hostctl": 2, "ccbctl": 3, "ccb": 4, "misc": 5, "pdtable": 6}
+PROGRAMS = {"event": 0, "pds1": 1, "pds2": 2, "pds3": 3, "pds4": 4, "worker": 5}
+PATCH_VALUES = {"ta3dctl": 1, "hostctl": 2, "ccbctl": 3, "ccb": 4, "misc": 5, "pdtable": 6,
+                "emitpds": 7}
 FEATURES = {"CLEANUP_V2": 1 << 0, "SECURE": 1 << 1, "DONE_SEQ": 1 << 2,
             "SINGLE_CONTEXT": 1 << 3, "VIS_RESULTS": 1 << 4, "SGX530_ZLS": 1 << 5,
-            "XFER_BANK_ALL": 1 << 16}
+            "DCU_INVAL": 1 << 6, "RENDER_3D": 1 << 7, "HOST_TA_EVENTS": 1 << 8,
+            "XR_RELEASE_BY_HOST": 1 << 9, "HOST_EVENTS": 1 << 10, "XFER_BANK_ALL": 1 << 16}
 PLACEHOLDER = 0xDBEEF
 BRANCHES = ("ba", "br")
 MAX_DEPTH = 64
@@ -155,6 +158,9 @@ class Assembler:
         self.macros = {}
         self.expansions = 0
         self.depth = 0
+        self.lowering = None        # .lower: a lower.Lowering
+        self.where = "(start)"      # the last label not starting with _, for its errors
+        self.label_at = set()       # the instruction indices a label marks
         for name, value in (defines or {}).items():
             self.symbols[name] = value
 
@@ -470,8 +476,33 @@ class Assembler:
             raise UsseError(f"label {name} has the name of a symbol", loc)
         self.p.labels[name] = len(self.p.items)
         self.p.label_locs[name] = loc
+        self.label_at.add(len(self.p.items))
+        if not name.startswith("_"):
+            self.where = name
 
     def instruction(self, text, loc):
+        try:
+            pred, mnem, ops, flags = parse_instruction(text)
+        except UsseError as e:
+            raise e.at(loc)
+        if not (mnem in BRANCHES and len(ops) == 1 and re.fullmatch(_IDENT, ops[0])):
+            ops = [self.operand(op, loc) for op in ops]
+        text = format_instruction(pred, mnem, ops, flags)
+        if self.lowering is None:
+            self.item(text, loc)
+            return
+        items = self.p.items
+        prev_end = (bool(items) and items[-1].text == lower.END_WORD
+                    and len(items) not in self.label_at)
+        try:
+            lines = self.lowering.lower(text, prev_end, self.where)
+        except UsseError as e:
+            raise e.at(loc)
+        for t in lines:
+            self.item(t, loc)
+
+    def item(self, text, loc):
+        """One instruction's item: a branch to a label is resolved at the end."""
         try:
             pred, mnem, ops, flags = parse_instruction(text)
         except UsseError as e:
@@ -479,10 +510,7 @@ class Assembler:
         target = None
         if mnem in BRANCHES and len(ops) == 1 and re.fullmatch(_IDENT, ops[0]):
             target = ops[0]                        # resolved once every label is known
-        else:
-            ops = [self.operand(op, loc) for op in ops]
-        self.p.items.append(Item(loc, format_instruction(pred, mnem, ops, flags),
-                                 target=target and (pred, mnem, flags, target)))
+        self.p.items.append(Item(loc, text, target=target and (pred, mnem, flags, target)))
 
     def operand(self, op, loc):
         """#expr becomes #value (decimal); any other operand is the ISA's."""
@@ -528,6 +556,18 @@ class Assembler:
                 raise UsseError(f".isa {args[0]}: the source already said usse{self.p.isa}", loc)
             self.p.isa = isa
             self.p.encoding = args[1] if len(args) > 1 else ENCODING[isa]
+            self.symbols["ISA"] = isa
+        elif word == ".lower":
+            if not args or args[0].lower() not in lower.SOURCES:
+                raise UsseError("usage: .lower usse1 [, FORM=TEXT|drop ...]", loc)
+            if self.p.isa != 2:
+                raise UsseError(".lower usse1: only a USSE2 program (.isa usse2, before it) "
+                                "is lowered", loc)
+            if self.lowering is not None:
+                raise UsseError(".lower: the program is lowered already", loc)
+            if self.p.items:
+                raise UsseError(".lower must come before the first instruction", loc)
+            self.lowering = lower.Lowering(lower.parse_gaps(args[1:], loc))
         elif word == ".core":
             need(1, "NAME")
             self.p.core = name_arg()
@@ -541,7 +581,7 @@ class Assembler:
             else:
                 num = self.number(args[0], loc)
                 if num not in PROGRAMS.values():
-                    raise UsseError(f".entry: program {args[0]} is not event or pds1-pds4", loc)
+                    raise UsseError(f".entry: program {args[0]} is not event, pds1-pds4 or worker", loc)
             if num in self.p.entries:
                 raise UsseError(f".entry: program {num} already enters at "
                                 f"{self.p.entries[num]} ({self.p.entry_locs[num]})", loc)
@@ -597,6 +637,8 @@ class Assembler:
     # ---- the end ------------------------------------------------------------
     def finish(self):
         p = self.p
+        if self.lowering is not None:
+            self.lowering.check()
         for i, it in enumerate(p.items):
             if it.target:
                 pred, mnem, flags, name = it.target
