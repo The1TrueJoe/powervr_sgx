@@ -518,6 +518,11 @@ struct sgx_compile_options {
 /* a cube sample's explicit level from a temporary, as a fetch's (a constant
  * level in a constant register reads other texels) */
 #define SGX_TEX_LOD_REG 4096
+/* a read of its unit's own state with T0's LINEAR mip filter cleared (SGX_T0_MIP_LINEAR_FLAG): the
+ * level its LOD rounds to alone. In temporaries, made by the compiler: a program whose integers are
+ * floats' would turn a state of the driver's NIR into floats' (sgx_program.c lower_seamless_cube544) */
+#define SGX_TEX_NO_MIP_LINEAR 8192
+#define SGX_T0_MIP_LINEAR_FLAG BITFIELD_BIT(9) /* sgx_tex544.h SGX544_T0_MIP_LINEAR_FLAG */
 
 /* a vertex attribute's raw format in PA, unpacked by the shader. Components
  * a format doesn't hold read as 0, 0, 1 (y, z, w) */
@@ -997,6 +1002,10 @@ bool sgx_lower_stipple_fs(struct nir_shader *fs, const uint32_t rows[SGX_STIPPLE
  * repeats the slice's opposite edge. A mipmap's levels are below one another, each with as many tiles
  * to a row and its own tiles' size */
 #define SGX_SLICE_GUTTER 1u
+/* texels added to a tile read's position: the sampler cuts a coordinate's mantissa and a LINEAR
+ * read's position down (sgx_slices_image_w), so a texel's middle computed a hair low read 1/64 of
+ * the texel before; half that step up makes the cut a rounding to the nearest step */
+#define SGX_SLICE_READ_BIAS 0x1p-7f
 #define SGX_SLICE_AXES   3u
 #define SGX_SLICE_LEVELS_MAX 8u /* 128 texels a side */
 #define SGX_SLICE_RHO2_MIN   0x1p-64f /* texels squared: a level of detail of -32 */
@@ -1038,6 +1047,20 @@ sgx_slices_level_y(const struct sgx_slices *s, unsigned level)
       y += DIV_ROUND_UP(u_minify(s->size[2], l), s->cols) *
            (u_minify(s->size[1], l) + 2 * SGX_SLICE_GUTTER);
    return y;
+}
+/* the tiles' image's sides as its sampler words give them: padded to powers of two, as its
+ * memory is, so that a texel's middle is a coordinate the sampler keeps exactly (it keeps 15 bits
+ * of a coordinate's mantissa and cuts a LINEAR read's position to 1/64 of a texel: at the middles
+ * of a 65 x 3953 image's texels it mixed in up to 3/64 of the texel before, a tablet run) */
+static inline unsigned
+sgx_slices_image_w(const struct sgx_slices *s)
+{
+   return util_next_power_of_two(s->cols * (s->size[0] + 2 * SGX_SLICE_GUTTER));
+}
+static inline unsigned
+sgx_slices_image_h(const struct sgx_slices *s)
+{
+   return util_next_power_of_two(sgx_slices_level_y(s, MAX2(s->levels, 1)));
 }
 /* where str (normalized, three floats) reads the tiles of level (a whole number from 0; NULL: of
  * s->first): the coordinates of the slice and, with a LINEAR filter, of the next one and its weight;
