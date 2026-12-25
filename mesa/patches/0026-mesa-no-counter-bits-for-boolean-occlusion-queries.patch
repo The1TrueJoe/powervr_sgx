@@ -1,0 +1,32 @@
+mesa: no counter bits for SAMPLES_PASSED when the driver cannot count
+
+Some hardware (PowerVR SGX544) only tells whether a sample passed.  Its
+driver can answer GL_ANY_SAMPLES_PASSED exactly, but not GL_SAMPLES_PASSED,
+for which GL allows an implementation with 0 counter bits
+(ARB_occlusion_query: "the number of query counter bits may be zero, in
+which case the counter contains no useful information").  Report 0 for
+QUERY_COUNTER_BITS when the new cap, occlusion_query_boolean, is set.  The
+result stays 0 or 1, so a program that only tests it against 0 still works.
+
+--- a/src/gallium/include/pipe/p_defines.h
++++ b/src/gallium/include/pipe/p_defines.h
+@@ -863,6 +863,8 @@
+    bool npot_textures;
+    bool anisotropic_filter;
+    bool occlusion_query;
++   /* an occlusion query tells only whether a sample passed: GL_SAMPLES_PASSED has 0 counter bits */
++   bool occlusion_query_boolean;
+    bool query_time_elapsed;
+    bool texture_shadow_map;
+    bool texture_swizzle;
+--- a/src/mesa/main/queryobj.c
++++ b/src/mesa/main/queryobj.c
+@@ -1348,7 +1348,7 @@
+    ctx->Query.CurrentOcclusionObject = NULL;
+ 
+    if (screen->caps.occlusion_query)
+-      ctx->Const.QueryCounterBits.SamplesPassed = 64;
++      ctx->Const.QueryCounterBits.SamplesPassed = screen->caps.occlusion_query_boolean ? 0 : 64;
+    else
+       ctx->Const.QueryCounterBits.SamplesPassed = 0;
+ 

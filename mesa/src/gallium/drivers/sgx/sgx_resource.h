@@ -13,20 +13,32 @@
 struct sgx_context;
 struct sgx_screen;
 
+/* a box of one layer of a level */
+struct sgx_tex_box {
+   uint16_t level, layer, x0, y0, x1, y1;
+};
+
 /* A spare device copy of a texture: it lacks what was written since it was
  * current, the dirty boxes or everything (SGX_ALT_ALL) */
 struct sgx_tex_copy {
    struct sgxws_bo bo;
    uint32_t use_seq;
    unsigned n_dirty;
-   struct {
-      uint16_t level, layer, x0, y0, x1, y1;
-   } dirty[32];
+   struct sgx_tex_box dirty[32];
 };
 
 #define SGX_TEX_SPARES_MAX 15
 
 struct sgx_vbo_entry;
+
+/* A sampled copy (shadow544, cube0) that a newer one replaced while queued renders could still
+ * read it: copy_writable (sgx_texture.c) */
+struct sgx_tex544_retired {
+   struct sgxws_bo bo;
+   uint32_t bytes;
+   uint32_t seq;         /* the last kick that samples it */
+   uint32_t retired_seq; /* the kick being recorded when it was replaced */
+};
 
 /* A clear of all of a render target held back (sgx_draw.c, lazy clears):
  * the next render into it starts with it, or it is a render of its own
@@ -87,10 +99,23 @@ struct sgx_resource {
     * sgx_buffer_vbo copies the part a draw reads (screen lock) */
    uint32_t dirty_lo, dirty_hi;
    uint64_t written_ns;     /* buffers: when last written */
+   /* index buffers: a draw's index range and its smallest and largest index after the bias
+    * (sgx_draw544.c index_bounds), kept while gen is as it was; read and written
+    * with the screen's lock held */
+   struct sgx_index_bounds {
+      uint32_t gen, start, count;
+      int bias;
+      unsigned index_size;
+      unsigned lo, hi;
+      bool valid;
+   } index_bounds;
    uint32_t stride;         /* bytes per row of level 0 */
    size_t level_offset[16]; /* each level in the linear CPU copy */
    bool texture;      /* data is the CPU copy of bo (texture heap, laid out by
                          sgx_texture.c) */
+   /* SGX_DEBUG=fprint: the hash of the final device bytes the sampler reads
+    * from bo / cube0, or a marker when the GPU or another device writes them */
+   uint64_t content_fprint, cube0_fprint;
    uint32_t rendered; /* a texture's levels rendered into since data was last
                          brought up to date */
    uint32_t stale;    /* levels a direct write (sgx_texture_subdata) left
@@ -119,6 +144,17 @@ struct sgx_resource {
     * (the view's base level: sgx_tex_cube0_level); cube0_gen is the one
     * cube0 has. */
    struct sgxws_bo cube0;
+   bool rows544_used; /* SGX544: bo was rendered into or sampled (rows544_used_bytes) */
+   uint32_t cube0_seq; /* SGX544: the last kick that sampled cube0 */
+   /* SGX544: a texture that is also a render target keeps its legacy copy (bo),
+    * and is sampled from this twiddled one (sgx_tex544_shadow), made again when
+    * write_gen544 has moved on from shadow544_gen.  A shared/imported buffer
+    * has no CPU copy: its twiddled sampled copy (sgx_tex544_shared_shadow) is
+    * made here from the mapped BO when the linear layout can't serve the sampler. */
+   struct sgxws_bo shadow544;
+   uint32_t shadow544_gen, write_gen544;
+   uint32_t shadow544_seq; /* the last kick that sampled shadow544 */
+   uint8_t sample544_path; /* the last SGX544 sampling path logged for this resource */
    uint32_t level0_gen, cube0_gen;
    unsigned cube0_level;
 
@@ -160,13 +196,15 @@ struct sgx_resource {
    /* a depth texture's CPU copy brought up from zls by a map, which its
     * sampled copy doesn't have yet (sgx_resource_zls_for_sampling) */
    bool zls_unsampled;
+   /* the sampled copy holds what zls does: a GPU copy wrote it (sgx_zls_copy_gpu), or on the SGX544
+    * it was made straight from zls (SGX_DEPTH_COPY); the CPU copy may still be behind (zls_stored) */
+   bool zls_sampled;
+   /* the kick that stores into zls (use_seq is also that of one that only reads it) */
+   uint32_t zls_seq;
    /* zls holds the texture's newest depth (a render stored it, or the CPU
     * copy was written into it), which a draw then samples in place
     * (sgx_resource_zls_direct); a write of the sampled copy alone clears it */
    bool zls_newest;
-   /* the sampled copy holds what zls does: a GPU copy wrote it
-    * (sgx_zls_copy_gpu), the CPU copy may still be behind (zls_stored) */
-   bool zls_sampled;
    /* a depth texture that fits the ZLS layout (sgx_tex_zls_fits) and that a
     * framebuffer has attached: its sampled copy is twiddled from then on.
     * Until then it is strided rows, the same bytes, which an upload writes
@@ -178,6 +216,14 @@ struct sgx_resource {
     * (invalidate_resource): the next render loads neither, and the one being
     * recorded, if nothing more is drawn, doesn't store them */
    bool zls_invalid;
+   /* it holds one depth and stencil 0, not in zls's memory (sgx_resource_zls_unflatten) */
+   struct sgxws_zls_flat zls_flat;
+
+   /* a window buffer's EGL_KHR_partial_update damage (sgx_damage_tiles), made at its
+    * first set_damage_region: partial, only damage's tiles of a render into it may
+    * change; false (or none), any tile */
+   bool partial;
+   struct sgxws_tile_mask *damage;
 
    /* A 16-bit unorm resource once bound as a color buffer: its texels from
     * then on, at 8 bits (RGBA8 or RGBX8, sgx_resource_rt8), rendered in
@@ -250,6 +296,7 @@ void sgx_resource_vol_store(struct sgx_context *ctx);
 
 /* the ZLS buffer laid out from one sample count to another (1 <-> 4), with
  * the buffer idle; a render at the new count then loads what was stored */
+void sgx_resource_zls_unflatten(struct sgx_resource *res);
 bool sgx_resource_zls_recount(struct sgx_resource *res, unsigned from,
                               unsigned to, uint32_t w, uint32_t h);
 
@@ -267,6 +314,30 @@ uint32_t sgx_resource_tex_va(const struct sgx_resource *res);
 bool sgx_zls_copy_gpu(struct sgx_context *ctx, struct sgx_resource *res);
 void sgx_resource_zls_for_sampling(struct sgx_context *ctx,
                                    struct sgx_resource *res);
+
+/* SGX_DEPTH_RAW, a probe: the ZLS buffer of a depth texture as the linear 8888 image it is, for a
+ * program that works the address of a pixel's depth out itself. A block of 32 x 32 pixels is 1024
+ * words in a row, so the image is 1024 or 2048 texels wide (SGX_DEPTH_RAW's value). False with the
+ * switch off, or for a texture that has no such buffer. */
+struct sgx_zls_image {
+   uint32_t va;
+   unsigned w, h; /* texels; the rows follow each other without a gap */
+};
+bool sgx_resource_zls_image(const struct sgx_resource *res, struct sgx_zls_image *img);
+
+/* whether the depth res holds is newest in its ZLS buffer, and its image can be read: *d but for the
+ * wraps, *va; *flat: it is one value all over, at *va. The render that stores it is submitted. */
+bool sgx_resource_depth_inplace(struct sgx_context *ctx, struct sgx_resource *res,
+                                struct sgx_depth_inplace *d, uint32_t *va, bool *flat);
+/* SGX_DEPTH_PCF: a LINEAR depth texture is filtered, a compared one as four compares (sgx_program.c
+ * lower_depth_taps). Its values: */
+#define SGX_DEPTH_PCF_VAL_OFF    0u /* the nearest texel */
+#define SGX_DEPTH_PCF_VAL_TAPS   1u /* four taps, each worked out and read as a sample of its own */
+#define SGX_DEPTH_PCF_VAL_SHARED 2u /* the four taps' texels worked out together, two a side, and a unit read
+                                     * in place reads its words at addresses made from them */
+bool sgx_depth_taps_on(void);
+#define SGX_DEPTH_PCF_VAL_DEFAULT SGX_DEPTH_PCF_VAL_SHARED /* SGX_DEPTH_PCF unset */
+unsigned sgx_depth_taps_mode(void); /* SGX_DEPTH_PCF_VAL_*; any other value is TAPS */
 
 /* before the CPU reads res's texels in place: what renders wrote, there */
 void sgx_resource_cpu_current(struct sgx_context *ctx, struct sgx_resource *res);

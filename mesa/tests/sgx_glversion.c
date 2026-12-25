@@ -4,8 +4,8 @@
  */
 
 /*
- * sgx_glversion: the desktop GL version Mesa offers and each GL 3.0, 3.1
- * and 3.2 gate of compute_version (src/mesa/main/version.c), read back
+ * sgx_glversion: the desktop GL version Mesa offers and each GL 2.1, 3.0,
+ * 3.1 and 3.2 gate of compute_version (src/mesa/main/version.c), read back
  * from a compatibility context and a 3.1 core one (docs/GL3.md "What Mesa
  * checks"). A gate's line starts with "no" when it isn't met. Run it
  * without MESA_GL_VERSION_OVERRIDE.
@@ -107,7 +107,21 @@ report(bool core)
           getstring(GL_RENDERER));
 
    unmet = 0;
-   printf("3.0:\n");
+   printf("2.1:\n");
+   glsl(120);
+   ext("GL_ARB_shadow");
+   ext("GL_ARB_vertex_shader");
+   ext("GL_ARB_fragment_shader");
+   ext("GL_ARB_texture_non_power_of_two");
+   ext("GL_EXT_blend_equation_separate");
+   ext("GL_EXT_stencil_two_side");
+   ext("GL_EXT_texture_sRGB");
+   ext("GL_EXT_texture_sRGB_decode");
+   ext("GL_ARB_pixel_buffer_object");
+   ext("GL_ARB_point_sprite");
+   printf("2.1: %d unmet\n3.0:\n", unmet);
+
+   unmet = 0;
    glsl(130);
    atleast("MAX_COLOR_ATTACHMENTS", GL_MAX_COLOR_ATTACHMENTS, 4);
    /* or Mesa's fake MSAA, which this can't see */
