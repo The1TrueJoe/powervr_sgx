@@ -644,7 +644,7 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
 
 nir_shader *
 sgx_nir_gs_copy(const nir_shader *gs_src, const struct sgx_gs_pass_info *info,
-                int layer_k)
+                const struct sgx_gs_copy_opts *opts)
 {
    nir_builder b = nir_builder_init_simple_shader(
       MESA_SHADER_VERTEX, gs_src->options, "sgx_gs_copy");
@@ -662,9 +662,9 @@ sgx_nir_gs_copy(const nir_shader *gs_src, const struct sgx_gs_pass_info *info,
     * goes nowhere (its layer is the provoking vertex's in every corner) */
    int lj = find_loc(info->loc, info->n_out, VARYING_SLOT_LAYER);
 
-   if (layer_k >= 0 && lj >= 0 && info->pos != 0xff) {
+   if (opts->layer_k >= 0 && lj >= 0 && info->pos != 0xff) {
       nir_def *k = nir_load_uniform(&b, 4, 32, nir_imm_int(&b, 0),
-                                    .base = layer_k, .range = 1,
+                                    .base = opts->layer_k, .range = 1,
                                     .dest_type = nir_type_int32);
       nir_def *nowhere =
          nir_imm_vec4(&b, sgx_gs_nowhere[0], sgx_gs_nowhere[1],
