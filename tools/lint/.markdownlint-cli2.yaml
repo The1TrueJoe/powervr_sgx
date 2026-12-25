@@ -1,0 +1,10 @@
+# markdownlint-cli2 settings for tools/lint/lint.sh markdown (the lint
+# workflow). Only lines a change adds are checked.
+config:
+  default: true
+  MD013: false            # line length: prose wraps where the author likes
+  MD033: false            # inline HTML: badges, details, pictures
+  MD041: false            # first line: files start with an SPDX comment
+  MD024:
+    siblings_only: true   # the same heading under different parents
+  MD060: false            # table column alignment style
