@@ -9,11 +9,11 @@
 
 .github/gates.toml says which changes need which core's gate. This reads the
 pull request's files and labels, the driver-diff and shader-diff runs on its
-head, and the lab's statuses; adds the "needs: gate <core>" labels; sends the
-lab a request for a needed gate with no status yet; re-runs a failed diff once
-its change label is on; and posts "required-gates": success when every needed
-gate passed (or none is needed), pending while one is still to come, failure
-when one failed. Uses the gh CLI with GH_TOKEN.
+head, and the lab's statuses; adds the "gate: <core>" labels, which the board
+lab reads as its request; re-runs a failed diff once its change label is on;
+and posts "required-gates": success when every needed gate and every lab run
+the labels ask for passed (or none is needed), pending while one is still to
+come, failure when one failed. Uses the gh CLI with GH_TOKEN.
 """
 import argparse
 import json
@@ -135,6 +135,7 @@ def evaluate(repo, cfg, number, run_url):
     statuses = {s["context"]: s for s in
                 api(f"repos/{repo.name}/commits/{sha}/status?per_page=100")["statuses"]}
     mine = statuses.get(CONTEXT, {}).get("description") or ""
+    mine_state = statuses.get(CONTEXT, {}).get("state")
 
     failed, waiting, passed, notes = [], [], [], []
     diff_cores = set()
@@ -163,8 +164,8 @@ def evaluate(repo, cfg, number, run_url):
             repo.write("POST", f"issues/{number}/labels", {"labels": [lb]})
 
     wanted = [(core, g["status"], g["enabled"]) for core, g in cfg["gate"].items() if core in need]
-    wanted += [(core, p["status"], p["enabled"]) for core, p in cfg.get("perf", {}).items()
-               if p["label"] in labels]
+    wanted += [(name, r["status"], r["enabled"]) for name, r in cfg.get("run", {}).items()
+               if r["label"] in labels]
     waived = cfg["waive_label"] in labels
     for core, ctx, enabled in wanted:
         if not enabled:
@@ -178,14 +179,7 @@ def evaluate(repo, cfg, number, run_url):
         elif st in ("failure", "error"):
             failed.append(ctx)
         else:
-            mark = f"{ctx} (requested)"
-            if st is None and mark not in mine and cfg.get("dispatch_event"):
-                kind = "perf" if ctx.endswith("-perf") else "gate"
-                repo.write("POST", "dispatches", {
-                    "event_type": cfg["dispatch_event"],
-                    "client_payload": {"pr": number, "sha": sha, "core": core,
-                                       "kind": kind, "status": ctx}})
-            waiting.append(mark if st is None else ctx)
+            waiting.append(ctx)
 
     if failed:
         state, desc = "failure", "failed: " + ", ".join(failed)
@@ -212,7 +206,7 @@ def evaluate(repo, cfg, number, run_url):
                 f.write(f"- needs the {core} gate: {', '.join(why)}\n")
             for n in notes:
                 f.write(f"- {n}\n")
-    if mine != desc or statuses.get(CONTEXT, {}).get("state") != state:
+    if mine != desc or mine_state != state:
         body = {"state": state, "context": CONTEXT, "description": desc}
         if run_url:
             body["target_url"] = run_url
@@ -233,7 +227,7 @@ SELFTEST = [
     (["ukernel/src/x.usasm"], set(), set(), set()),
     (["mesa/src/gallium/drivers/sgx/sgx_state535.c"], set(), set(), {"sgx535"}),
     (["mesa/src/sgx/isa/sgx2.xml"], set(), set(), set()),
-    ([".github/workflows/lint.yml"], {"needs: gate sgx545"}, set(), {"sgx545"}),
+    ([".github/workflows/lint.yml"], {"gate: sgx545"}, set(), {"sgx545"}),
 ]
 
 

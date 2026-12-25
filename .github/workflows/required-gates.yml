@@ -1,7 +1,7 @@
 # The "required-gates" status the rulesets require: the board gates and perf
 # runs a pull request needs (.github/gates.toml) have passed, or none is
 # needed. tools/ci/gates.py works it out and posts it, labels the pull request
-# "needs: gate <core>", asks the board lab for a gate that has no status yet,
+# "gate: <core>" (the board lab polls for those labels and posts lab/* statuses),
 # and re-runs a failed driver-diff or shader-diff once its change label is on.
 #
 # It runs when a pull request changes (pr-event), when a diff or pr-gate run
@@ -38,7 +38,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: write        # read diff results, re-run a failed diff
-      contents: write       # repository_dispatch to the lab
+      contents: read
       pull-requests: write  # labels
       statuses: write       # required-gates
     steps:
