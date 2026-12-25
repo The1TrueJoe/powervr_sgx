@@ -1139,7 +1139,39 @@ build_clip(const struct sgx_context *ctx, struct sgxws_rect *clip)
       clip->x1 = MIN2(clip->x1, ctx->scissor.maxx);
       clip->y1 = MIN2(clip->y1, ctx->scissor.maxy);
    }
+   if (ctx->band_on) {
+      clip->y0 = MAX2(clip->y0, ctx->band.y0);
+      clip->y1 = MIN2(clip->y1, ctx->band.y1);
+   }
    return clip->x0 < clip->x1 && clip->y0 < clip->y1;
+}
+
+/* SGX_BAND_MS: a draw whose program takes at least this long over its
+ * pixels (px_cost at SGX_BAND_PS picoseconds an instruction, measured on an
+ * SGX545) goes as bands of rows, a quarter of it each, a render a band, so
+ * no one render runs past the job timeout (a prefilter of 1024 samples a
+ * pixel, #657).  0: never.  Only a draw of a few vertices, no capture and
+ * no occlusion query: its vertices go again with each band */
+DEBUG_GET_ONCE_NUM_OPTION(sgx_band_ms, "SGX_BAND_MS", 1000)
+DEBUG_GET_ONCE_NUM_OPTION(sgx_band_ps, "SGX_BAND_PS", 2000)
+
+static unsigned
+band_count(const struct sgx_context *ctx, const struct sgx_pipe_shader *fs,
+           const struct sgxws_rect *clip,
+           const struct pipe_draw_start_count_bias *draws, unsigned num_draws)
+{
+   int64_t ms = debug_get_option_sgx_band_ms();
+   unsigned h = clip->y1 - clip->y0;
+
+   if (ms <= 0 || !fs->px_cost || ctx->num_so_targets || ctx->occlusion ||
+       num_draws != 1 || draws[0].count > 64 || h < 32)
+      return 1;
+   double ns = (double)(clip->x1 - clip->x0) * h * fs->px_cost *
+               debug_get_option_sgx_band_ps() / 1000.0;
+
+   if (ns < ms * 1e6)
+      return 1;
+   return MIN2((unsigned)ceil(ns / (ms * 1e6 / 4)), h / 16);
 }
 
 /* The color epilogue of a draw into the bound color buffer: its blend,
@@ -4454,6 +4486,29 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
    }
    if (!build_clip(ctx, &st.clip))
       SKIP("a zero-area scissor or viewport");
+   if (!ctx->band_on) {
+      unsigned n = band_count(ctx, fs, &st.clip, draws, num_draws);
+
+      if (n > 1) {
+         struct sgxws_rect c = st.clip;
+         unsigned step = align(DIV_ROUND_UP(c.y1 - c.y0, n), 16);
+
+         SGX_DBG(SYNC,
+                 "huge draw (%u instructions a pixel over %ux%u): %u bands\n",
+                 fs->px_cost, c.x1 - c.x0, c.y1 - c.y0,
+                 DIV_ROUND_UP(c.y1 - c.y0, step));
+         ctx->band_on = true;
+         for (unsigned y = c.y0; y < c.y1; y = (y / step + 1) * step) {
+            ctx->band =
+               (struct sgxws_rect){c.x0, y, c.x1, (y / step + 1) * step};
+            sgx_draw_vbo_impl(pctx, info, drawid_offset, indirect, draws,
+                              num_draws);
+            sgx_flush_frame(ctx);
+         }
+         ctx->band_on = false;
+         return;
+      }
+   }
    /* both faces culled: no triangle survives (lines and points aren't culled) */
    if (ctx->rasterizer &&
        ctx->rasterizer->base.cull_face == PIPE_FACE_FRONT_AND_BACK &&

@@ -9080,6 +9080,7 @@ sgx_compile_once(nir_shader *nir, const struct sgx_compile_options *opts,
 
    if (opts->usse2) {
       ret = sgx2_compile_lowered(c, out);
+      out->px_cost = c->px_cost;
       out->stage = c->stage;
       out->log = c->log;
       c->log = NULL;
@@ -9182,6 +9183,7 @@ sgx_compile_once(nir_shader *nir, const struct sgx_compile_options *opts,
          ret = -1;
       }
    }
+   out->px_cost = c->px_cost;
    out->stage = c->stage;
    out->log = c->log;
    c->log = NULL;

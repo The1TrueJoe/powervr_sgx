@@ -219,6 +219,8 @@ struct sgx_gs_variant;
 
 struct sgx_pipe_shader {
    struct nir_shader *nir;
+   /* fragment: at least this many instructions a pixel (sgx_shader.px_cost) */
+   uint32_t px_cost;
    uint32_t id; /* unique: a geometry variant's key (pointers are reused) */
    /* vertex, a geometry pass's (sgx_gs_for): the geometry shader's uniforms
     * start at this word (0: none) */
@@ -616,6 +618,9 @@ struct sgx_context {
     * depth and stencil (a later one tests depth EQUAL, writes neither) */
    unsigned rt_plane, recording_plane;
    bool rt_later_pass;
+   /* a huge draw's band of rows, a render each (band_count) */
+   bool band_on;
+   struct sgxws_rect band;
    /* MRT, a pass a color buffer: the one this pass draws or clears into */
    /* sgx_fs_for's and sgx_vs_for's last answers, good while the counter
     * for what each reads holds: fs_gen (fragment views and samplers, the
