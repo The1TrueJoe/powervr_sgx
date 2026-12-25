@@ -435,8 +435,9 @@ What it needs:
   the slots) are in, behind `SGX_DEBUG=gs` until GL 3.2 is advertised (run
   with `MESA_GL_VERSION_OVERRIDE=3.2`). One instance decides each branch for
   its group of four, so the pass's stores are branch-free (a store that
-  doesn't land goes to a spare primitive after the slots). Not yet: textures and uniform blocks
-  in the vertex or geometry shader of a pass, instancing, transform feedback
+  doesn't land goes to a spare primitive after the slots). An instanced draw goes an instance at a time.
+  Not yet: textures and uniform blocks
+  in the vertex or geometry shader of a pass, transform feedback
   of a geometry shader's outputs, `PRIMITIVES_GENERATED` with one.
 
 ## Tests that settle the open hardware questions
