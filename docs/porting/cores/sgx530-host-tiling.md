@@ -266,7 +266,10 @@ draw through the pipeline.
 - Vertex texture fetch is the draw module's too: gallivm samples each vertex unit from the
   texture's linear CPU copy, or a render target's rows, after any render into it has landed
   (`ht_vs_textures`). So the vertex units are advertised only with LLVM's draw module
-  (`sgx_draw530_vtf`); `DRAW_USE_LLVM=0` or `SGX_DEBUG=novtf` reports none.
+  and `SGX_DEBUG=vtf` (`sgx_draw530_vtf`); by default, with `DRAW_USE_LLVM=0` or with
+  `SGX_DEBUG=novtf`, there are none. It is opt-in while 32 of dEQP-GLES2's 137 vertex
+  texture cases (cube mipmaps, `texture_functions.vertex`, `random.texture.vertex`) still
+  mismatch; the other 105 pass.
 
 **B. On the USSE, as a pass of its own (later, if A is too slow).** Run the vertex shader as a
 pixel program over a target of one pixel per vertex. The attributes come in as textures or

@@ -71,6 +71,7 @@
 #define SGX_DEBUG_LINE_ENDS          (1ull << 54)
 #define SGX_DEBUG_CUBE_LOD_EXACT     (1ull << 55)
 #define SGX_DEBUG_NO_VBUF            (1ull << 56)
+#define SGX_DEBUG_VTF                (1ull << 57)
 /* from the top, clear of the bits dev adds in order */
 #define SGX_DEBUG_NO_EXPORT_FENCE    (1ull << 63)
 #define SGX_DEBUG_BRINGUP            (1ull << 62)
