@@ -3268,4 +3268,3 @@ int sgxemu_usse2_float_exec(struct sgxemu *e, struct sgxemu_task *t, uint64_t w)
 		return SGXEMU_FLOAT_NOT_MINE;
 	return sgxemu_usse2_float_run(e, t, &f);
 }
-
