@@ -296,7 +296,16 @@ sgx_create_rasterizer_state(struct pipe_context *pctx,
 static void
 sgx_bind_rasterizer_state(struct pipe_context *pctx, void *hwcso)
 {
-   sgx_context(pctx)->rasterizer = hwcso;
+   struct sgx_context *ctx = sgx_context(pctx);
+   struct sgx_rasterizer *rs = hwcso;
+
+   /* the depth clamp is a program variant (sgx_fs_for, sgx_vs_for) */
+   if ((ctx->rasterizer && !ctx->rasterizer->base.depth_clip_near) !=
+       (rs && !rs->base.depth_clip_near)) {
+      ctx->fs_gen++;
+      ctx->vs_gen++;
+   }
+   ctx->rasterizer = rs;
 }
 
 static void *
