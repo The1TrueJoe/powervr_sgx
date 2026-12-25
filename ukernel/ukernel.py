@@ -701,6 +701,8 @@ def build(a):
         a.i(f"limm r0, #{DIAG_TIMER}")
         a.i(f"str #{CR_EVENT_TIMER // 4}, r0")
         a.patch(17, "ctlblk")
+        if DIAG_R17_REG is not None:               # the patched value, before any memory access
+            a.i(f"str #{DIAG_R17_REG // 4}, r17")
         if not MULTI_MEM_CONTEXTS:
             a.patch(14, "pdtable")
         a.i(f"limm r0, #{DIAG_ENTRY}")
