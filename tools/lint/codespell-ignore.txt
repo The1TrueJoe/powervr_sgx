@@ -1,2 +1,7 @@
 # Words codespell must not flag (tools/lint/lint.sh spelling), one per line,
 # lower case: register and field names, hardware terms, identifiers.
+fo
+lod
+nd
+renderd
+te
