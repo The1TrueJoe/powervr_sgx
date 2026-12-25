@@ -41,6 +41,7 @@
 
 #include "sgx_core.h"
 #include "sgx_fixed.h"
+#include "sgx_frame544.h"
 #include "sgxws.h"
 
 /* where a buffer lives: the SGX heap ids (the low byte of a services heap
@@ -82,6 +83,12 @@ struct sgxws_dev {
    bool grow_rings;
    unsigned slots;
    int dry_run;
+   bool fprint;   /* SGX_DEBUG=fprint: log a fingerprint per job */
+   bool nosubmit; /* SGX_DEBUG=nosubmit: build frames, never kick them */
+   bool host_time; /* SGX_DEBUG=hosttime: time the frame's host phases (ctx->ns_host) */
+   /* SGX_DEBUG=norgncache, nostreamcache: an SGX544 frame like the last builds its region
+    * array, its tile streams afresh (sgx544_frame.reuse_region, reuse_streams) */
+   bool no_region_reuse, no_streams_reuse;
    unsigned ta_split; /* sgxws_dev_options */
    /* buffers allocated; of those, the backend's cache gave; and cached ones
     * of the size passed over, still in use (SGX_STATS) */
@@ -146,6 +153,8 @@ struct sgxws_ring {
  * as it is uploaded), emptied for reuse once every program in it is freed and
  * no render can run it.  Fixed programs keep the first chunk. */
 #define SGXWS_CODE_CHUNK 0x10000u
+/* where a program starts in one */
+#define USSE_ALIGN 0x80
 struct sgxws_code_chunk {
    struct sgxws_ring r;
    unsigned live;     /* programs in it not freed */
@@ -236,6 +245,10 @@ struct sgxws_ctx {
       float bg_depth;
       const struct sgxws_bo *pb;
    } ht_job;
+   /* an SGX544 frame's job (sgx_frame544.c): one transfer job with the
+    * region extension, and the TA extension once the TA stage runs */
+   struct sgxws_sgx544_job sgx544_job;
+   struct sgxws_544 *s544; /* its recorder (sgx_frame544_rec.c) */
    /* kick_ta: the TA kicks of this frame's scene so far, and the objects
     * since the last one */
    unsigned ta_kicks, seg_draws;
@@ -289,11 +302,17 @@ struct sgxws_ctx {
       bool scanout;
    } slot_kick[SGXWS_MAX_SLOTS];
    uint32_t kicks, done_seq; /* kicks submitted, the last one known done */
+   /* SGX_DEBUG=fprint: the last job's hash and how many were logged (tests) */
+   uint64_t last_fprint;
+   unsigned n_fprints;
    uint64_t ns_kick, ns_target_wait,
       ns_slot_wait;        /* where sgxws_flush's time goes (stats) */
    uint64_t ns_fence_wait; /* fences waited for (sgxws_wait_seq) */
    uint64_t ns_flush, ns_cmd, ns_sync_wait; /* all of sgxws_flush; the command;
                                                a synchronous flush's wait */
+   /* SGX_DEBUG=hosttime: each phase's ns, over host_frames flushes since the last report */
+   uint64_t ns_host[SGXWS_HOST_PHASES];
+   unsigned host_frames;
    uint64_t ns_latency;
    unsigned n_latency; /* kick to done, renders a wait saw end */
    uint64_t ns_latency_scanout;
@@ -303,9 +322,15 @@ struct sgxws_ctx {
    uint64_t gpu_indices,
       gpu_verts; /* stats: the VDM's indices and the vertices behind them */
    unsigned state_sent, state_skipped; /* stats: draws' TA state blocks */
+   /* stats: USSE programs copied into the code heaps, and their bytes ([0] pixel, [1] vertex) */
+   unsigned usse_uploads[2];
+   uint64_t usse_upload_bytes[2];
    /* occlusion-query results: SGXWS_VIS_SLOTS of 32 bytes the kernel writes
     * a frame's counters to; the recording frame's slot (-1: none) */
    struct sgxws_bo vis_bo;
+   /* the scratch a spilling SGX544 pixel program stores to (sgx_frame544_rec.c) */
+   struct sgxws_bo spill_bo;
+   uint32_t spill_bytes;
    int vis_slot;
    unsigned vis_next;
    uint32_t vis_seq[SGXWS_VIS_SLOTS]; /* the kick each slot's frame was */
@@ -383,12 +408,23 @@ int sgxws_bo_alloc_heap(struct sgxws_dev *d, struct sgxws_bo *bo,
                         uint32_t align);
 /* the attributes of a color buffer the GPU renders to [D] */
 #define SGXWS_ATTRIBS_COLOR 0x10000003
+/* with the attributes: the buffer's memory is one contiguous range, as a display without
+ * an IOMMU scans out (SGXWS_MEM_SCANOUT); the winsys's own bit, not the hardware's */
+#define SGXWS_ATTRIBS_CONTIGUOUS_FLAG (1u << 31)
 
 /* Upload a USSE program to the code heaps (phas.i targets in reloc[] are
  * relocated to where it lands, within its 512 KiB code base window).
  * Returns its device address. */
 uint32_t sgxws_usse_upload(struct sgxws_ctx *c, bool vertex, const uint32_t *w,
                            unsigned n, const uint8_t *reloc, unsigned nreloc);
+/* the same, its phas.i targets counted from the start of a 1 << window_log2 byte window and
+ * none past pc_max (0 when one would be) */
+uint32_t sgxws_usse_upload_win(struct sgxws_ctx *c, bool vertex, const uint32_t *w, unsigned n,
+                               const uint8_t *reloc, unsigned nreloc, unsigned window_log2,
+                               uint32_t pc_max);
+/* room for bytes more of code, waiting for the frames before this one if it has to; false: the
+ * heap is full of programs in use or of this frame's own, which its submission frees */
+bool sgxws_code_ready(struct sgxws_ctx *c, bool vertex, uint32_t bytes);
 /* bytes of the PDS pixel ring for this frame: the device address, the CPU's in *cpu */
 uint32_t sgxws_pds_pix_alloc(struct sgxws_ctx *c, uint32_t bytes, uint32_t **cpu);
 
@@ -400,10 +436,63 @@ void sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth, bool color,
                     bool write_depth, int stencil);
 int sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j);
 
+/* The frame rings, for a core's own recorder: bytes of this frame's part
+ * (0 when it is full), and the CPU's pointer to an address in it. */
+enum sgxws_frame_mem {
+   SGXWS_FRAME_PDS_PIX,
+   SGXWS_FRAME_PDS_VTX,
+   SGXWS_FRAME_GEN,
+   SGXWS_FRAME_VDM,
+};
+uint32_t sgxws_frame_alloc(struct sgxws_ctx *c, enum sgxws_frame_mem m, uint32_t bytes,
+                           uint32_t align, uint32_t **cpu);
+uint32_t *sgxws_frame_ptr(struct sgxws_ctx *c, enum sgxws_frame_mem m, uint32_t va);
+/* Room for bytes more of this frame's part, in one piece: a growing ring
+ * takes a chunk of its own for them when the current one is short (what the
+ * frame placed before stays where it is). 0, or -ENOSPC when the frame's
+ * part or the ring's cap has no more. An allocation of n bytes at alignment
+ * a takes at most n + a of it (sgxws_frame_alloc). */
+int sgxws_frame_room(struct sgxws_ctx *c, enum sgxws_frame_mem m, uint32_t bytes);
+
+/* SGX544 frames (sgx_frame544_rec.c); build fills c->sgx544_job */
+int sgxws_544_init(struct sgxws_ctx *c);
+void sgxws_544_fini(struct sgxws_ctx *c);
+void sgxws_544_begin(struct sgxws_ctx *c);
+int sgxws_544_clear(struct sgxws_ctx *c, uint32_t argb, unsigned wmask, bool write_depth,
+                    float depth);
+/* whether a clear now ends the render and starts another (sgxws_544_clear) */
+bool sgxws_544_clear_ends_render(const struct sgxws_ctx *c);
+int sgxws_544_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
+/* whether the frame being recorded has a draw, whose programs its kick will run */
+bool sgxws_544_has_draws(const struct sgxws_ctx *c);
+/* the frame's last recorded draw's vertex DMAs (*n of them) and its indices (tests): false
+ * with none */
+bool sgxws_544_last_fetch(const struct sgxws_ctx *c, struct sgx544_vertex_stream *streams,
+                          unsigned *n, uint32_t *idx_va, unsigned *n_idx);
+int sgxws_544_build(struct sgxws_ctx *c);
+
 /* the words every VDM stream ends with */
 void sgxws_vdm_end(struct sgxws_ctx *c);
 
 uint64_t sgxws_now_ns(void);
+/* SGX_DEBUG=hosttime: the time now when it is on, else 0; the time since t0 added to phase p */
+static inline uint64_t
+sgxws_host_t0(const struct sgxws_ctx *c)
+{
+   return c->dev->host_time ? sgxws_now_ns() : 0;
+}
+
+static inline uint64_t
+sgxws_host_lap(struct sgxws_ctx *c, enum sgxws_host_phase p, uint64_t t0)
+{
+   uint64_t now;
+
+   if (!c->dev->host_time)
+      return 0;
+   now = sgxws_now_ns();
+   c->ns_host[p] += now - t0;
+   return now;
+}
 uint32_t sgxws_f32(float x);
 
 #ifdef __cplusplus

@@ -33,6 +33,8 @@
 | 0023 | st/mesa: EXT_color_buffer_float only with its float formats multisampled |
 | 0024 | mesa/fbobject: GL_FRAMEBUFFER_UNSUPPORTED for a float attachment only where no extension makes it renderable |
 | 0025 | mesa: glClearBufferfv reports a bad buffer or draw buffer before an incomplete framebuffer |
+| 0026 | mesa: no counter bits for SAMPLES_PASSED when the driver cannot count (the SGX544's boolean occlusion queries) |
+| 0027 | st/mesa: render targets smaller than the largest texture (`max_render_target_size`) |
 
 ## Why 0013 is core and not the driver's
 

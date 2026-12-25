@@ -6,7 +6,10 @@
 #ifndef SGX_SCREEN_H
 #define SGX_SCREEN_H
 
+#include <sys/types.h>
+
 #include "pipe/p_screen.h"
+#include "util/list.h"
 #include "util/simple_mtx.h"
 #include "util/pb_slab.h"
 #include "util/slab.h"
@@ -74,13 +77,48 @@
 #define SGX_DEBUG_NO_EXPORT_FENCE    (1ull << 63)
 #define SGX_DEBUG_BRINGUP            (1ull << 62)
 #define SGX_DEBUG_GS                 (1ull << 61)
+/* SGX_DEBUG's second word, sgx_drv_debug2: its own table (sgx_drv_debug2_options in
+ * sgx_screen.c), read from the same SGX_DEBUG string, each table passing over the other's
+ * names. Named SGX_DEBUG2_* so that a use of one against sgx_drv_debug doesn't build. Most are
+ * the SGX544's. */
+#define SGX_DEBUG2_NI_CHECK          (1ull << 0)
+#define SGX_DEBUG2_FPRINT            (1ull << 1)
+#define SGX_DEBUG2_NOSUBMIT          (1ull << 2)
+#define SGX_DEBUG2_NO_PARTIAL        (1ull << 3)
+#define SGX_DEBUG2_NO_PLANES         (1ull << 4)
+#define SGX_DEBUG2_TEX_COPY_INPLACE  (1ull << 5)
+#define SGX_DEBUG2_NO_DEP_MARKS      (1ull << 6)
+#define SGX_DEBUG2_NO_LAZY_ROWS      (1ull << 7)
+#define SGX_DEBUG2_NO_ROWS_COPIES    (1ull << 8)
+#define SGX_DEBUG2_NO_INDEX_BOUNDS   (1ull << 9)
+#define SGX_DEBUG2_NO_BASE_PATCH     (1ull << 10)
+#define SGX_DEBUG2_SPEC_PATCH        (1ull << 11)
+#define SGX_DEBUG2_NO_VFETCH         (1ull << 12)
+#define SGX_DEBUG2_SPEC_PATCH_CHECK  (1ull << 13)
+#define SGX_DEBUG2_NO_SPEC_PATCH     (1ull << 14)
+#define SGX_DEBUG2_HOST_TIME         (1ull << 15)
+#define SGX_DEBUG2_NO_RGN_CACHE      (1ull << 16)
+#define SGX_DEBUG2_NO_STREAM_CACHE   (1ull << 17)
+#define SGX_DEBUG2_SAMPLE_PATHS      (1ull << 18)
+#define SGX_DEBUG2_NO_SPEC_DYN       (1ull << 19)
+#define SGX_DEBUG2_NO_SPEC_EARLY     (1ull << 20)
+#define SGX_DEBUG2_NO_DISK_CACHE     (1ull << 21)
 
 extern uint64_t sgx_drv_debug;
+extern uint64_t sgx_drv_debug2;
 struct sgx_screen;
 /* whether occlusion queries count in the ISP's visibility counters (the
  * kernel and microkernel collect them, and SGX_DEBUG=nocounters doesn't ask
  * for #52's store instead): sgx_state.c's q->vis, and the screen name */
 bool sgx_vis_counters(const struct sgx_screen *screen);
+
+/* SGX_DEBUG=nosubmit: build every job but never kick it; readbacks see
+ * zeros and waits return at once */
+static inline bool
+sgx_nosubmit(void)
+{
+   return (sgx_drv_debug2 & SGX_DEBUG2_NOSUBMIT) != 0;
+}
 
 /* The ES 3.0 pieces, on unless SGX_DEBUG turns them off: GLSL 1.30 and the
  * compiler's native integers (noglsl130), and with them uniform blocks
@@ -119,6 +157,9 @@ sgx_norm16(void)
    return sgx_glsl130() && !(sgx_drv_debug & SGX_DEBUG_NO_NORM16);
 }
 bool sgx_vtf(void);
+struct sgx_core;
+/* a USSE2 core's OpenGL ES 3.0 pieces, off unless SGX_ES3=1 */
+bool sgx_es3_544(const struct sgx_core *f);
 bool sgx_tbo(void);
 bool sgx_gs(void);
 /* SGX_DUMP_CODE=dir: every compiled program's instructions written there */
@@ -131,6 +172,7 @@ const char *sgx_dump_code_dir(void);
    } while (0)
 
 struct sgx_core;
+struct sgx_tex544_retired;
 
 struct sgx_screen {
    struct pipe_screen base;
@@ -144,6 +186,15 @@ struct sgx_screen {
    struct sgx_lazy_clear *lazy[16];
    unsigned n_lazy;
    uint64_t spare_bytes; /* textures' spare copies (p_atomic) */
+   /* SGX544, SGX_DEBUG=stats (p_atomic): the own buffers (rows) of textures that are sampled
+    * from a copy: their bytes, of them those a render or a sampler has used, and the time
+    * spent allocating and filling them */
+   uint64_t rows544_bytes, rows544_used_bytes, rows544_alloc_ns, rows544_write_ns;
+   /* SGX544: sampled copies replaced while renders could read them (copy_writable), under
+    * the lock: kept until those are done, then used for the next copy of their size */
+   struct sgx_tex544_retired *tex544_retired;
+   unsigned n_tex544_retired, max_tex544_retired;
+   uint64_t tex544_retired_bytes, tex544_retired_peak;
    /* render-target sets of all its contexts, and its contexts (p_atomic):
     * the kernel's limit on sets is the file's (sgx_draw.c) */
    int rt_sets, rt_ctxs;
@@ -186,10 +237,24 @@ struct sgx_screen {
    /* kmsro: the display device scanout buffers are allocated on */
    bool zero_copy; /* sgxws_device_info.zero_copy, unless SGX_DEBUG=nozerocopy */
    struct renderonly *ro;
+   /* the display device has planes besides each CRTC's primary, so a compositor may put a
+    * client's buffer on one as it is: a scanout buffer exported by fd is the display's own
+    * (contiguous) buffer from then on (sgx_resource_get_handle) */
+   bool display_planes;
 
    /* the core: what the kernel reports, and what its entry adds */
    const struct sgxws_device_info *info;
    const struct sgx_core *core; /* sgx_core.h */
+   struct disk_cache *disk_cache; /* sgx_disk_cache.h; NULL: none */
+   struct list_head cache_link; /* among the screens with one (sgx_disk_cache.c) */
+   pid_t cache_pid;             /* the process whose thread writes it */
+   /* the programs held back from it, the newest first, with their lock */
+   simple_mtx_t cache_lock;
+   struct sgx_cache_held *cache_held;
+   size_t cache_held_bytes;
+   size_t cache_held_max_bytes; /* past it they all go (CACHE_HELD_MAX_BYTES) */
+   int64_t cache_used_ns;  /* the last lookup or store */
+   int64_t cache_quiet_ns; /* SGX_CACHE_QUIET_MS */
    char name[48];
 };
 

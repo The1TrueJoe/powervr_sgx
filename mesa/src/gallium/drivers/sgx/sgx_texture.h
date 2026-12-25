@@ -34,6 +34,39 @@ bool sgx_tex_unorm_planes(enum pipe_format format);
 unsigned sgx_tex_dev_last(const struct pipe_resource *prsc);
 bool sgx_tex_volume(const struct pipe_resource *prsc);
 bool sgx_tex_twiddled(const struct pipe_resource *prsc, unsigned w, unsigned h);
+/* a 2D texture the SGX544 samples, laid out as sgx_tex544.h says */
+bool sgx_tex544_layout(const struct pipe_resource *prsc);
+/* the bytes from one layer (or cube face) of such a texture to the next */
+size_t sgx_tex544_layer_stride(const struct pipe_resource *prsc);
+size_t sgx_tex544_plane_stride(const struct pipe_resource *prsc);
+/* a 3D texture the SGX544 samples as a 2D one of its slices: its grid (sgx_tex544.h) */
+struct sgx_slices;
+bool sgx_tex544_slices(const struct pipe_resource *prsc, struct sgx_slices *s);
+
+/* a 2D texture the SGX544 samples from a twiddled copy of its CPU data, because it is
+ * also a render target (its own copy is laid out for the PBE) */
+bool sgx_tex544_shadowed(const struct pipe_resource *prsc);
+struct sgx_resource;
+/* that copy's device address, made or brought up to date; 0, with a reason in *why */
+uint32_t sgx_tex544_shadow(struct sgx_context *ctx, struct sgx_resource *res, const char **why);
+/* a shared/imported linear buffer's twiddled sampled copy, made from its mapped
+ * dma-buf (through the transfer map: waits for the GPU and its dma-buf fences) */
+uint32_t sgx_tex544_shared_shadow(struct sgx_context *ctx, struct sgx_resource *res,
+                                  const char **why);
+/* a cube map with levels, sampled without mipmapping: its level-0 faces alone (SGX544) */
+uint32_t sgx_tex544_cube0(struct sgx_context *ctx, struct sgx_resource *res, const char **why);
+struct sgx_screen;
+/* res->bo made safe to write though renders read it (copy_writable): true if it is now another
+ * buffer, whose contents are not the texture's yet */
+bool sgx_tex544_bo_writable(struct sgx_context *ctx, struct sgx_resource *res);
+/* a texture's own buffer, made now from the CPU copy if it was left out (not with SGX_DEBUG=nolazyrows);
+ * false without memory. Not with screen->lock held */
+bool sgx_tex544_rows_need(struct sgx_screen *screen, struct sgx_resource *res);
+/* a shadowed texture's own buffer is used by a render or a sampler (SGX_DEBUG=stats) */
+void sgx_tex544_rows_used(struct sgx_resource *res);
+/* the sampled copies queued renders read after newer ones replaced them: those idle for long
+ * go, or all (at teardown). Called with the screen's lock held */
+void sgx_tex544_retired_reap(struct sgx_screen *screen, bool all);
 void sgx_tex_set_tail(struct sgx_resource *res, unsigned l);
 
 /* a buffer texture's format (GL_ARB_texture_buffer_object): a plain one of
@@ -50,6 +83,13 @@ size_t sgx_tex_offset(const struct pipe_resource *prsc, unsigned level,
                       unsigned layer);
 
 /* lay a level out in device memory from the resource's linear CPU copy */
+/* SGX_DEBUG=fprint: refresh the content hash of the sampled device copy
+ * (res->bo, or cube0 for its copy) after a CPU write, or mark it GPU-written
+ * / imported */
+void sgx_tex_update_fprint(struct sgx_resource *res);
+void sgx_tex_update_cube0_fprint(struct sgx_resource *res, size_t bytes);
+/* a CPU copy/blit from a GPU-written or imported source keeps the marker */
+void sgx_tex_fprint_inherit(struct sgx_resource *dst, const struct sgx_resource *src);
 void sgx_tex_encode_level(struct sgx_resource *res, unsigned level);
 void sgx_tex_encode_box(struct sgx_resource *res, unsigned level,
                         unsigned layer, unsigned x0, unsigned y0, unsigned x1,

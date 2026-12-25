@@ -19,9 +19,12 @@
 
 #include "util/u_atomic.h"
 #include "sgx_context.h"
+#include "sgx_program.h"
 #include "sgx_core.h"
+#include "sgx_disk_cache.h"
 #include "sgx_resource.h"
 #include "sgx_screen.h"
+#include "sgx_texture.h"
 
 /* A fence: the renders submitted before it, up to its kick number (renders
  * finish in order).  Waiting for idle here made the swap's throttle (DRI
@@ -48,11 +51,14 @@ sgx_fence_finish(struct pipe_screen *pscreen, struct pipe_context *pctx,
 {
    struct sgx_screen *screen = sgx_screen(pscreen);
    bool done;
+   uint64_t t = (sgx_drv_debug2 & SGX_DEBUG2_HOST_TIME) ? os_time_get_nano() : 0;
 
    simple_mtx_lock(&screen->lock);
    done = !screen->hw ||
           !sgxws_wait_seq(screen->hw, ((struct sgx_fence *)fence)->seq,
                           timeout ? 2000 : 0);
+   if (t && screen->hw)
+      sgxws_host_time_add(screen->hw, SGXWS_HOST_PHASE_FINISH_WAIT, os_time_get_nano() - t);
    simple_mtx_unlock(&screen->lock);
    return done;
 }
@@ -80,6 +86,7 @@ dump_zls(struct sgx_context *ctx)
    if (!zs || !sgxws_bo_valid(&zs->zls) || !zs->zls.map)
       return;
    sgxws_wait_idle(ctx->hw, 2000);
+   sgx_resource_zls_unflatten(zs);
    snprintf(name, sizeof(name), "/tmp/sgx-zls-%03u-%ux%u-%s-s%u.bin", n++,
             zs->zls_w, zs->zls_h, util_format_short_name(zs->base.format),
             zs->zls_samples ? zs->zls_samples
@@ -101,16 +108,20 @@ sgx_flush_frame(struct sgx_context *ctx)
 
    uint64_t t;
 
+   sgx_disk_cache_frame(screen);
    if (!sgx_recording(ctx))
       return;
-   t = ctx->stats.on ? os_time_get_nano() : 0;
+   t = ctx->stats.on || (sgx_drv_debug2 & SGX_DEBUG2_HOST_TIME) ? os_time_get_nano() : 0;
    simple_mtx_lock(&screen->lock);
    /* SGX_DEBUG=serial: wait for every frame's render (as before frames
     * overlapped) */
    e = sgxws_flush(ctx->hw, (sgx_drv_debug & SGX_DEBUG_SERIAL) ? 2000 : 0);
+   sgx_tex544_retired_reap(screen, false);
    sgx_check_reset(ctx, false);
    if (sgx_drv_debug & SGX_DEBUG_ZLS_DUMP)
       dump_zls(ctx);
+   if (sgx_drv_debug2 & SGX_DEBUG2_HOST_TIME)
+      sgxws_host_time_add(ctx->hw, SGXWS_HOST_PHASE_FLUSH, os_time_get_nano() - t);
    simple_mtx_unlock(&screen->lock);
    if (ctx->stats.on) {
       ctx->stats.flush_ns += os_time_get_nano() - t;
@@ -131,11 +142,15 @@ void
 sgx_finish(struct sgx_context *ctx)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+   uint64_t t;
 
    sgx_flush_frame(ctx);
    simple_mtx_lock(&screen->lock);
+   t = (sgx_drv_debug2 & SGX_DEBUG2_HOST_TIME) ? os_time_get_nano() : 0;
    if (ctx->hw && sgxws_wait_idle(ctx->hw, 2000))
       fprintf(stderr, "sgx: a render did not finish\n");
+   if (t && ctx->hw)
+      sgxws_host_time_add(ctx->hw, SGXWS_HOST_PHASE_FINISH_WAIT, os_time_get_nano() - t);
    simple_mtx_unlock(&screen->lock);
 }
 
@@ -212,14 +227,67 @@ stats_report(struct sgx_context *ctx, bool last)
    fprintf(
       stderr,
       "sgx stats %.1f s: %.1f FPS, %u flushes (%u for texture writes, %u rings full), %u draws, "
-      "%u vertices, %u texture writes (spare copies %llu KiB); ms: draw %.0f, flush+wait %.0f, texture %.0f, compile %.0f\n",
+      "%u vertices, %u texture writes (spare copies %llu KiB); ms: draw %.0f, flush+wait %.0f, texture %.0f, sampled copies %.0f, compile %.0f\n",
       dt * 1e-9, ctx->stats.frames / (dt * 1e-9), ctx->stats.flushes,
       ctx->stats.tex_flushes, ws.room_flushes, ctx->stats.draws,
       ctx->stats.verts, ctx->stats.tex_writes,
       (unsigned long long)(p_atomic_read(&sgx_screen(ctx->base.screen)->spare_bytes) >> 10),
       ctx->stats.draw_ns * ms,
-      ctx->stats.flush_ns * ms, ctx->stats.tex_ns * ms,
+      ctx->stats.flush_ns * ms, ctx->stats.tex_ns * ms, ctx->stats.tex_copy_ns * ms,
       ctx->stats.compile_ns * ms);
+   if (p_atomic_read(&sgx_screen(ctx->base.screen)->rows544_bytes)) {
+      struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+
+      fprintf(stderr,
+              "sgx stats: own buffers of textures sampled from copies: %llu KiB, %llu KiB of them used "
+              "by a render or sampler; so far %.1f ms allocating, %.1f ms writing\n",
+              (unsigned long long)(p_atomic_read(&screen->rows544_bytes) >> 10),
+              (unsigned long long)(p_atomic_read(&screen->rows544_used_bytes) >> 10),
+              p_atomic_read(&screen->rows544_alloc_ns) * ms,
+              p_atomic_read(&screen->rows544_write_ns) * ms);
+   }
+   if (ctx->stats.tex_copy_fresh || ctx->stats.tex_copy_reused || ctx->stats.tex_copy_waits)
+      fprintf(stderr,
+              "sgx stats: copies queued renders read: %u replaced by new memory, %u by idle copies, "
+              "%u waited for; held %u KiB, at most %u KiB\n",
+              ctx->stats.tex_copy_fresh, ctx->stats.tex_copy_reused, ctx->stats.tex_copy_waits,
+              (unsigned)(sgx_screen(ctx->base.screen)->tex544_retired_bytes >> 10),
+              (unsigned)(sgx_screen(ctx->base.screen)->tex544_retired_peak >> 10));
+   fprintf(stderr,
+           "sgx stats: USSE2 programs made again for new uniform values: %u compiled (%.1f ms), "
+           "%u patched (%.1f ms), %u probe compiles (%.1f ms), %u check failures, %u made for "
+           "a template of moving values\n",
+           ctx->stats.spec_compiles, ctx->stats.spec_compile_ns * ms, ctx->stats.spec_patches,
+           ctx->stats.spec_patch_ns * ms, ctx->stats.spec_probes, ctx->stats.spec_probe_ns * ms,
+           ctx->stats.spec_check_fails, ctx->stats.spec_adopts);
+   fprintf(stderr,
+           "sgx stats: USSE2 programs kept for new values: %u texture bases written to sa, "
+           "%u programs made unfolded, %u gave up on templates, %u failed programs not "
+           "compiled again, %u variants for another shape, %u patched for new texture addresses (%.1f ms)\n",
+           ctx->stats.spec_rebases, ctx->stats.spec_unfolded, ctx->stats.spec_give_ups,
+           ctx->stats.spec_failed_kept, ctx->stats.spec_variants, ctx->stats.base_patches,
+           ctx->stats.base_patch_ns * ms);
+   if (ctx->stats.zcopies)
+      fprintf(stderr,
+              "sgx stats: rendered depth textures copied to be sampled: %u (%u straight), %llu Kpixels, %.1f ms each\n",
+              ctx->stats.zcopies, ctx->stats.zcopies_direct,
+              (unsigned long long)(ctx->stats.zcopy_px >> 10), ctx->stats.zcopy_ns * ms / ctx->stats.zcopies);
+   if (ctx->stats.zinplace)
+      fprintf(stderr,
+              "sgx stats: rendered depth textures read in place: %u by a draw (%u of one value), %u programs made for it (%.1f ms)\n",
+              ctx->stats.zinplace, ctx->stats.zinplace_flat, ctx->stats.zinplace_programs,
+              ctx->stats.zinplace_program_ns * ms);
+   if (ctx->stats.umem_copies)
+      fprintf(stderr, "sgx stats: uniform arrays copied to memory: %u (%llu KiB), %u waits for room\n",
+              ctx->stats.umem_copies, (unsigned long long)(ctx->stats.umem_bytes >> 10),
+              ctx->stats.umem_waits);
+   fprintf(stderr,
+           "sgx stats: USSE programs copied to the code heaps: %u pixel (%llu KiB), %u vertex "
+           "(%llu KiB); %.1f / %.1f a frame\n",
+           ws.usse_uploads[0], (unsigned long long)(ws.usse_upload_bytes[0] >> 10),
+           ws.usse_uploads[1], (unsigned long long)(ws.usse_upload_bytes[1] >> 10),
+           ctx->stats.frames ? (double)ws.usse_uploads[0] / ctx->stats.frames : 0.0,
+           ctx->stats.frames ? (double)ws.usse_uploads[1] / ctx->stats.frames : 0.0);
    memset(&ctx->stats, 0, sizeof(ctx->stats));
    ctx->stats.on = true;
    ctx->stats.t0 = now;
@@ -322,6 +390,9 @@ sgx_context_destroy(struct pipe_context *pctx)
 
    sgx_lazy_apply_all(ctx);
    sgx_finish(ctx);
+   if (ctx->capture_fs544)
+      pctx->delete_fs_state(pctx, ctx->capture_fs544);
+   sgx_umem_fini(ctx);
    /* the last window's, however short (a test that runs under 2 s) */
    if (ctx->stats.on)
       stats_report(ctx, true);
@@ -366,10 +437,12 @@ sgx_context_destroy(struct pipe_context *pctx)
       for (unsigned i = 0; i < ctx->num_rts; i++)
          sgxws_rt_destroy(ctx->hw,
                           ctx->rts[i]); /* flushes this context's frame */
-      if (sgxws_bo_valid(&ctx->ms_zls)) {
+      if (sgxws_bo_valid(&ctx->ms_zls) || sgxws_bo_valid(&ctx->flat_depth))
          sgxws_wait_idle(ctx->hw, 2000);
+      if (sgxws_bo_valid(&ctx->ms_zls))
          sgxws_bo_free(screen->dev, &ctx->ms_zls);
-      }
+      if (sgxws_bo_valid(&ctx->flat_depth))
+         sgxws_bo_free(screen->dev, &ctx->flat_depth);
    }
    simple_mtx_unlock(&screen->lock);
 
@@ -548,6 +621,8 @@ sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
    sgx_state_init(ctx);
    sgx_draw_init(ctx);
    sgx_program_init(ctx);
+   sgx_dep_knobs_read(&ctx->knobs);
+   sgx544_rt_knobs_read(&ctx->knobs);
 
    ctx->base.stream_uploader = u_upload_create_default(&ctx->base);
    if (!ctx->base.stream_uploader) {
