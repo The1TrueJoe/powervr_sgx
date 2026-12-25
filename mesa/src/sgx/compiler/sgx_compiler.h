@@ -891,6 +891,9 @@ struct sgx_shader {
    enum sgx_fallback fallback;
    /* USSE2: what it does with its cheap values read more than once (sgx_compile_remat) */
    enum sgx_remat remat;
+   /* fragment: at least this many instructions a pixel (sgx_nir.c
+    * px_cost), for the driver's split of a huge draw */
+   uint32_t px_cost;
    char *log;     /* listing / errors (malloc'd) */
 };
 
