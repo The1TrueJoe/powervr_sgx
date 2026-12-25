@@ -1,9 +1,6 @@
 /*
  * Copyright © 2026 servidorjarvis1-svg
  * Copyright © 2026 Andrew Haines
- *
- * Based on sgx_cube_atlas.c by servidorjarvis1-svg; its copyright line
- * was restored here because this file started from that code.
  * SPDX-License-Identifier: MIT
  */
 
