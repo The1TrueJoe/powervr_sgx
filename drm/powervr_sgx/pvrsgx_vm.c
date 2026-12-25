@@ -219,6 +219,7 @@ static void vm_free_done(struct pvrsgx_inval_wait *w)
 	vas_free(&f->vas);
 	pvrsgx_vm_put(f->vm);
 	dma_fence_put(f->fence);
+	atomic_dec(&to_pvrsgx_device(f->drm)->live.vm_frees);
 	drm_dev_put(f->drm);
 	kfree(f);
 }
@@ -267,6 +268,7 @@ static void vm_free_after_jobs(struct pvrsgx_vm *vm, struct pvrsgx_vm_free *f, b
 
 	f->drm = &vm->sdev->base;
 	drm_dev_get(f->drm);
+	atomic_inc(&vm->sdev->live.vm_frees);
 	f->vm = pvrsgx_vm_get(vm);
 	INIT_WORK(&f->work, vm_free_work);
 	if (dma_resv_get_singleton(pvrsgx_vm_resv(vm), DMA_RESV_USAGE_BOOKKEEP, &fence)) {
@@ -322,19 +324,19 @@ static void vm_put_work(struct work_struct *work)
 }
 
 /*
- * Bring-up probe (SGX530, test only, default off): map a page at device address 0
+ * Bring-up probe (SGX530, SGX544, test only, default off): map a page at device address 0
  * in every client VM, every word set to probe_va0, so an access there doesn't fault.
  * The words the GPU changed are logged when the VM goes (what it wrote, and where).
  */
 static unsigned int pvrsgx_probe_va0;
 module_param_named(probe_va0, pvrsgx_probe_va0, uint, 0444);
-MODULE_PARM_DESC(probe_va0, "Bring-up (SGX530): map a page at device address 0 in client VMs, filled with this pattern (default 0: off)");
+MODULE_PARM_DESC(probe_va0, "Bring-up (SGX530, SGX544): map a page at device address 0 in client VMs, filled with this pattern (default 0: off)");
 static unsigned int pvrsgx_probe_va0_addr;
 module_param_named(probe_va0_addr, pvrsgx_probe_va0_addr, uint, 0444);
-MODULE_PARM_DESC(probe_va0_addr, "Bring-up (SGX530): where probe_va0 maps its page instead of 0 (default 0)");
+MODULE_PARM_DESC(probe_va0_addr, "Bring-up (SGX530, SGX544): where probe_va0 maps its page instead of 0 (default 0)");
 static unsigned int pvrsgx_probe_va0_pages = 1;
 module_param_named(probe_va0_pages, pvrsgx_probe_va0_pages, uint, 0444);
-MODULE_PARM_DESC(probe_va0_pages, "Bring-up (SGX530): how many pages probe_va0 maps, at most 1024 (default 1)");
+MODULE_PARM_DESC(probe_va0_pages, "Bring-up (SGX530, SGX544): how many pages probe_va0 maps, at most 1024 (default 1)");
 
 static u32 probe_va0_bytes(void)
 {
@@ -346,7 +348,8 @@ static void probe_va0_map(struct pvrsgx_vm *vm, struct pvrsgx_device *sdev)
 	struct pvrsgx_kmem *km;
 	u32 *p;
 
-	if (!pvrsgx_probe_va0 || sdev->family->core != 530)
+	if (!pvrsgx_probe_va0 || (sdev->family->core != PVRSGX_CORE_SGX530 &&
+				  sdev->family->core != PVRSGX_CORE_SGX544))
 		return;
 	km = kzalloc_obj(*km);
 	if (!km)
@@ -514,7 +517,37 @@ struct pvrsgx_vm *pvrsgx_vm_create(struct pvrsgx_device *sdev)
 	mutex_init(&vm->lock);
 	kref_init(&vm->ref);
 	atomic_set(&vm->users, 1);
+	atomic_inc(&sdev->live.vms);
+	spin_lock(&sdev->vm_list_lock);
+	list_add_tail(&vm->live_node, &sdev->vm_list);
+	spin_unlock(&sdev->vm_list_lock);
 	return vm;
+}
+
+/* The unload's report names at most this many VMs. */
+#define PVRSGX_VM_REPORT_MAX		16
+
+/*
+ * For the unload's report: each VM not yet freed, and what holds it. @ref
+ * counts the file's handle, contexts, kernel objects (@kobjs) and deferred
+ * frees; the GPU VA manager's own count adds its mappings' links.
+ */
+void pvrsgx_vm_report(struct pvrsgx_device *sdev)
+{
+	struct pvrsgx_vm *vm;
+	u32 n = 0;
+
+	spin_lock(&sdev->vm_list_lock);
+	list_for_each_entry(vm, &sdev->vm_list, live_node) {
+		if (n++ >= PVRSGX_VM_REPORT_MAX)
+			continue;
+		drm_warn(&sdev->base, "vm %p: refs %u (kobjs %d), users %d, gpuvm refs %u\n",
+			 vm, kref_read(&vm->ref), atomic_read(&vm->kobjs),
+			 atomic_read(&vm->users), kref_read(&vm->gpuvm.kref));
+	}
+	spin_unlock(&sdev->vm_list_lock);
+	if (n > PVRSGX_VM_REPORT_MAX)
+		drm_warn(&sdev->base, "%u more VMs not listed\n", n - PVRSGX_VM_REPORT_MAX);
 }
 
 /*
@@ -671,7 +704,14 @@ static int bind_step_unmap(struct drm_gpuva_op *op, void *priv)
 
 static void pvrsgx_gpuvm_free(struct drm_gpuvm *gpuvm)
 {
-	kfree(container_of(gpuvm, struct pvrsgx_vm, gpuvm));
+	struct pvrsgx_vm *vm = container_of(gpuvm, struct pvrsgx_vm, gpuvm);
+	struct pvrsgx_device *sdev = vm->sdev;
+
+	spin_lock(&sdev->vm_list_lock);
+	list_del(&vm->live_node);
+	spin_unlock(&sdev->vm_list_lock);
+	atomic_dec(&sdev->live.vms);
+	kfree(vm);
 }
 
 static const struct drm_gpuvm_ops pvrsgx_gpuvm_ops = {

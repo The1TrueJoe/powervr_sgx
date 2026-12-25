@@ -125,8 +125,12 @@ struct drm_powervr_sgx_dev_query_gpu_info {
 	 */
 	__u32 fw_interface_version;
 
-	/** @_padding_c: Reserved. This field must be zero. */
-	__u32 _padding_c;
+	/**
+	 * @num_cores: How many cores run the GPU's jobs: an MP part's count, read
+	 * from its master, or 1. 0 from a kernel older than this field, which
+	 * did not report it: unknown.
+	 */
+	__u32 num_cores;
 };
 
 /*
@@ -402,9 +406,23 @@ struct drm_powervr_sgx_ioctl_dev_query_args {
  * returns -EINVAL. The GPU sees it read-only. It has no CPU mapping and
  * can't be exported, so %DRM_POWERVR_SGX_BO_ALLOW_CPU_ACCESS must be clear. Its
  * contents arrive only through %DRM_IOCTL_POWERVR_SGX_UPLOAD_CODE, which
- * validates them. Bits 2..63 of the flags are reserved.
+ * validates them.
  */
 #define DRM_POWERVR_SGX_BO_CODE _BITULL(1)
+
+/**
+ * DRM_POWERVR_SGX_BO_CONTIGUOUS - Physically contiguous memory, for a buffer a
+ * display controller may scan out.
+ *
+ * A display controller without an IOMMU (sun4i-drm on the A31) imports only a
+ * dma-buf whose memory is one contiguous range. Such an object comes from the
+ * contiguous memory area (CMA), zeroed, and is used as any other object: the
+ * GPU maps it, the CPU maps it write-combined, PRIME exports it. When the area
+ * has no room the object is ordinary shmem and the kernel log says so: the
+ * flag is a request, never a reason to fail. It can't be combined with
+ * %DRM_POWERVR_SGX_BO_CODE. Bits 3..63 of the flags are reserved.
+ */
+#define DRM_POWERVR_SGX_BO_CONTIGUOUS _BITULL(2)
 
 /**
  * struct drm_powervr_sgx_ioctl_create_bo_args - Arguments for %DRM_IOCTL_POWERVR_SGX_CREATE_BO
@@ -860,20 +878,38 @@ struct drm_powervr_sgx_ext {
 
 /* &struct drm_powervr_sgx_ext_sgx545_render, for sgx545, sgx530 */
 #define DRM_POWERVR_SGX_EXT_SGX545_RENDER 1
+
 /* &struct drm_powervr_sgx_ext_sgx545_ta_kick, for sgx545, sgx530 */
 #define DRM_POWERVR_SGX_EXT_SGX545_TA_KICK 2
+
 /* &struct drm_powervr_sgx_ext_sgx530_transfer, for sgx530 */
 #define DRM_POWERVR_SGX_EXT_SGX530_TRANSFER 3
-/* &struct drm_powervr_sgx_ext_vis_results, for sgx545 */
+
+/* &struct drm_powervr_sgx_ext_vis_results, for sgx545, sgx544 */
 #define DRM_POWERVR_SGX_EXT_VIS_RESULTS 4
 
 /* &struct drm_powervr_sgx_ext_sgx530_zls, for sgx530 */
 #define DRM_POWERVR_SGX_EXT_SGX530_ZLS 5
 
+/* &struct drm_powervr_sgx_ext_sgx544_transfer_regions, for sgx544 */
+#define DRM_POWERVR_SGX_EXT_SGX544_TRANSFER_REGIONS 6
+
+/* &struct drm_powervr_sgx_ext_sgx544_ta, for sgx544 */
+#define DRM_POWERVR_SGX_EXT_SGX544_TA 7
+
+/* &struct drm_powervr_sgx_ext_sgx544_render, for sgx544 */
+#define DRM_POWERVR_SGX_EXT_SGX544_RENDER 8
+
+/* &struct drm_powervr_sgx_ext_sgx544_zls, for sgx544 */
+#define DRM_POWERVR_SGX_EXT_SGX544_ZLS 9
+
 /**
  * struct drm_powervr_sgx_cmd_render - A render command
  *
- * Extensions: &struct drm_powervr_sgx_ext_sgx545_render, &struct drm_powervr_sgx_ext_vis_results.
+ * Extensions: &struct drm_powervr_sgx_ext_sgx545_render,
+ * &struct drm_powervr_sgx_ext_vis_results,
+ * &struct drm_powervr_sgx_ext_sgx544_render,
+ * &struct drm_powervr_sgx_ext_sgx544_zls.
  */
 struct drm_powervr_sgx_cmd_render {
 	/** @head: The common head. */
@@ -928,7 +964,11 @@ struct drm_powervr_sgx_cmd_ta_kick {
 	/** @head: The common head. */
 	struct drm_powervr_sgx_cmd_head head;
 
-	/** @vdm_base: Start of the kick's VDM control stream. */
+	/**
+	 * @vdm_base: Start of the kick's VDM control stream: aligned to 4 with
+	 * 4 bytes mapped; on the SGX544, aligned to 16 with 4 KiB mapped from
+	 * it, else -EINVAL.
+	 */
 	__u64 vdm_base;
 };
 
@@ -936,7 +976,9 @@ struct drm_powervr_sgx_cmd_ta_kick {
  * struct drm_powervr_sgx_cmd_transfer - A transfer command
  *
  * Extensions: &struct drm_powervr_sgx_ext_sgx530_transfer,
- * &struct drm_powervr_sgx_ext_sgx530_zls.
+ * &struct drm_powervr_sgx_ext_sgx530_zls,
+ * &struct drm_powervr_sgx_ext_sgx544_transfer_regions,
+ * &struct drm_powervr_sgx_ext_sgx544_ta.
  */
 struct drm_powervr_sgx_cmd_transfer {
 	/** @head: The common head. */
@@ -985,26 +1027,6 @@ struct drm_powervr_sgx_ext_sgx545_render {
 };
 
 /**
- * struct drm_powervr_sgx_ext_vis_results - Extension %DRM_POWERVR_SGX_EXT_VIS_RESULTS
- *
- * For &struct drm_powervr_sgx_cmd_render, on sgx545.
- * Absent, its fields read as zero.
- */
-struct drm_powervr_sgx_ext_vis_results {
-	/** @base: The common head. */
-	struct drm_powervr_sgx_ext base;
-
-	/**
-	 * @results_handle: GEM handle of the buffer the eight 32-bit counters
-	 * go to, or 0 for none.
-	 */
-	__u32 results_handle;
-
-	/** @results_offset: Byte offset of the 32 bytes in it, a multiple of 32. */
-	__u32 results_offset;
-};
-
-/**
  * struct drm_powervr_sgx_ext_sgx545_ta_kick - Extension %DRM_POWERVR_SGX_EXT_SGX545_TA_KICK
  *
  * For &struct drm_powervr_sgx_cmd_ta_kick, on sgx545, sgx530.
@@ -1045,6 +1067,27 @@ struct drm_powervr_sgx_ext_sgx530_transfer {
 };
 
 /**
+ * struct drm_powervr_sgx_ext_vis_results - Extension %DRM_POWERVR_SGX_EXT_VIS_RESULTS
+ *
+ * For &struct drm_powervr_sgx_cmd_render, on sgx545, sgx544. The SGX544 counts
+ * nothing: a counter is 1 when a sample passed, else 0.
+ * Absent, its fields read as zero.
+ */
+struct drm_powervr_sgx_ext_vis_results {
+	/** @base: The common head. */
+	struct drm_powervr_sgx_ext base;
+
+	/**
+	 * @results_handle: GEM handle of the buffer the eight 32-bit counters
+	 * go to, or 0 for none.
+	 */
+	__u32 results_handle;
+
+	/** @results_offset: Byte offset of the 32 bytes in it, a multiple of 32. */
+	__u32 results_offset;
+};
+
+/**
  * struct drm_powervr_sgx_ext_sgx530_zls - Extension %DRM_POWERVR_SGX_EXT_SGX530_ZLS
  *
  * For &struct drm_powervr_sgx_cmd_transfer, on sgx530.
@@ -1071,6 +1114,125 @@ struct drm_powervr_sgx_ext_sgx530_zls {
 	 * stored; 0 for none.
 	 */
 	__u64 stencil_addr;
+};
+
+/**
+ * struct drm_powervr_sgx_ext_sgx544_transfer_regions - An extension's fields
+ *
+ * Extension %DRM_POWERVR_SGX_EXT_SGX544_TRANSFER_REGIONS
+ *
+ * For &struct drm_powervr_sgx_cmd_transfer, on sgx544.
+ * Absent, its fields read as zero.
+ */
+struct drm_powervr_sgx_ext_sgx544_transfer_regions {
+	/** @base: The common head. */
+	struct drm_powervr_sgx_ext base;
+
+	/** @flags: Reserved; this field must be zero. */
+	__u32 flags;
+
+	/** @_padding_14: Reserved. This field must be zero. */
+	__u32 _padding_14;
+
+	/**
+	 * @region_headers_addr: Region headers the 3D walks, 12 bytes for each
+	 * tile of the tile range's macrotile grid (docs/UAPI.md).
+	 */
+	__u64 region_headers_addr;
+};
+
+/**
+ * struct drm_powervr_sgx_ext_sgx544_ta - Extension %DRM_POWERVR_SGX_EXT_SGX544_TA
+ *
+ * For &struct drm_powervr_sgx_cmd_transfer, on sgx544.
+ * Absent, its fields read as zero.
+ */
+struct drm_powervr_sgx_ext_sgx544_ta {
+	/** @base: The common head. */
+	struct drm_powervr_sgx_ext base;
+
+	/** @flags: Reserved; this field must be zero. */
+	__u32 flags;
+
+	/** @_padding_14: Reserved. This field must be zero. */
+	__u32 _padding_14;
+
+	/** @vdm_addr: VDM control stream the TA fetches, 8-word entries ending in 0xc0000000. */
+	__u64 vdm_addr;
+
+	/**
+	 * @width: Target width in pixels; nonzero with a TA, at most the tile
+	 * range's 32-pixel tiles.
+	 */
+	__u32 width;
+
+	/**
+	 * @height: Target height in pixels; nonzero with a TA, at most the tile
+	 * range's 32-pixel tiles.
+	 */
+	__u32 height;
+};
+
+/**
+ * struct drm_powervr_sgx_ext_sgx544_render - Extension %DRM_POWERVR_SGX_EXT_SGX544_RENDER
+ *
+ * For &struct drm_powervr_sgx_cmd_render, on sgx544.
+ * Absent, its fields read as zero.
+ */
+struct drm_powervr_sgx_ext_sgx544_render {
+	/** @base: The common head. */
+	struct drm_powervr_sgx_ext base;
+
+	/** @flags: Reserved; this field must be zero. */
+	__u32 flags;
+
+	/**
+	 * @region_headers_core_stride: Bytes from one core's region headers to
+	 * the next core's, in the same buffer, a multiple of 16 no smaller than
+	 * one array; 0 for one array, the TA on one core.
+	 */
+	__u32 region_headers_core_stride;
+
+	/**
+	 * @bg_block_addr: Background block: the background object's PDS program
+	 * triple; with a TA kick the kernel copies it into the parameter
+	 * buffer's reach.
+	 */
+	__u64 bg_block_addr;
+
+	/**
+	 * @region_headers_addr: Region headers the TA marks and the 3D walks,
+	 * 12 bytes per 32-pixel tile (the first core's).
+	 */
+	__u64 region_headers_addr;
+};
+
+/*
+ * &drm_powervr_sgx_ext_sgx544_zls.flags: load depth and stencil from the
+ * buffers before the tiles render, else start from the background object's.
+ */
+#define DRM_POWERVR_SGX_EXT_SGX544_ZLS_LOAD_SHIFT 0
+#define DRM_POWERVR_SGX_EXT_SGX544_ZLS_LOAD_FLAG _BITUL(DRM_POWERVR_SGX_EXT_SGX544_ZLS_LOAD_SHIFT)
+
+/**
+ * struct drm_powervr_sgx_ext_sgx544_zls - Extension %DRM_POWERVR_SGX_EXT_SGX544_ZLS
+ *
+ * For &struct drm_powervr_sgx_cmd_render, on sgx544. Present, the render
+ * stores depth and stencil at its end to the command's @depth_addr (a float
+ * per pixel of the 32x32-tile padded target) and @stencil_addr (a byte per
+ * pixel), both required, and with %DRM_POWERVR_SGX_EXT_SGX544_ZLS_LOAD_FLAG
+ * loads them first. The order of the pixels in the buffers is the core's.
+ * Absent, its fields read as zero.
+ */
+struct drm_powervr_sgx_ext_sgx544_zls {
+	/** @base: The common head. */
+	struct drm_powervr_sgx_ext base;
+
+	/** @flags: %DRM_POWERVR_SGX_EXT_SGX544_ZLS_LOAD_FLAG or 0. */
+	__u32 flags;
+
+	/** @_padding_14: Reserved. This field must be zero. */
+	__u32 _padding_14;
 };
 
 /* END commands */
@@ -1274,7 +1436,11 @@ struct drm_powervr_sgx_job {
 	 * @ta_kicks: Array of &struct drm_powervr_sgx_cmd_ta_kick, each with
 	 * &drm_powervr_sgx_cmd_head.size equal to the stride. At least one
 	 * element and at most &drm_powervr_sgx_dev_query_limits.max_ta_kicks for a
-	 * render job, empty for a transfer job.
+	 * render job, empty for a transfer job. On the SGX544 the kicks are
+	 * one scene, in order: draw kicks, then the closing kick, last, whose
+	 * stream is a terminate frame alone; one kick is a closing kick alone,
+	 * and none runs the 3D alone over the region headers of &struct
+	 * drm_powervr_sgx_ext_sgx544_render.
 	 */
 	struct drm_powervr_sgx_obj_array ta_kicks;
 

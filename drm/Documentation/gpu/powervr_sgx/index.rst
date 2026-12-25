@@ -232,3 +232,44 @@ Module parameters
     run a single-context core (the OMAP3630's SGX530), whose clients can
     reach the firmware and each other's commands. For bring-up only, default
     off.
+
+``sgx544``
+    run the experimental SGX544 (Allwinner A31). Without it the
+    driver leaves the core alone: no clock, reset or register is touched.
+    Its client code is not validated and its clients are not isolated.
+    Default off.
+
+``sgx544_msaa``, ``sgx544_zls``, ``sgx544_vis``
+    the SGX544's 4x multisampled renders (default off), depth and stencil
+    kept across renders (``DRM_POWERVR_SGX_EXT_SGX544_ZLS``, default on) and
+    occlusion-query results (``DRM_POWERVR_SGX_EXT_VIS_RESULTS``, default
+    on). Off, the extension isn't offered and a render that names it is
+    refused.
+
+``sgx544_overlap``, ``sgx544_pb_halves``
+    TA/3D overlap on the SGX544, off by default: 1 runs a render's TA and 3D
+    as stages apart but one after the other, 2 a render's TA beside the
+    previous render's 3D in the same VM, 3 in any VM. 2 and 3 need
+    ``sgx544_pb_halves=1``, a parameter buffer twice the size in two halves
+    that render scenes take by turns. Both are opt-in until an intermittent
+    TA-finish hang is understood. The ``sgx544_ovl_*`` parameters are that
+    work's trial switches; each keeps the serial behavior at its default.
+
+``ta_wait_ms``
+    how long an SGX544 TA finish may take before the job fails and the GPU is
+    reset, in milliseconds. Default 2000; 0 also means the default.
+
+``sgx544_debug``
+    the SGX544 TA pass's logs, a bit each: b0 the DPM's counters at each
+    scene, b1 also at the render's end, b2 the scene's store and load areas,
+    b3 each data cache invalidate, b4 each scene store. Default 0, none.
+
+``power_off_on_unload``
+    switch the GPU's clocks off and its reset on when the module unloads, so
+    the next load starts from a cold GPU. Default 1; 0 for a core whose power
+    must stay on.
+
+The register probes a new core's bring-up uses (``probe_init``,
+``probe_xfer_regs``, the SGX544 TA's ``sgx544_ta_*`` experiments and the
+others ``CONFIG_DRM_POWERVR_SGX_BRINGUP_PROBES`` lists) are module parameters
+only in a kernel built with that option.

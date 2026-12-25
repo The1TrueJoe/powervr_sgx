@@ -20,6 +20,7 @@ powervr_sgx-y := \
 	pvrsgx_pds.o \
 	pvrsgx_prime.o \
 	pvrsgx_render.o \
+	pvrsgx_ta.o \
 	pvrsgx_transfer.o \
 	pvrsgx_trace.o \
 	pvrsgx_usse.o \

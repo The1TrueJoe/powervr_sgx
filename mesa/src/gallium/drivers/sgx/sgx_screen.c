@@ -386,6 +386,13 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       MIN3(f->max_texture_size, screen->info->rt_max_width,
            screen->info->rt_max_height);
    caps->max_texture_cube_levels = f->max_cube_levels;
+   /* ARB_seamless_cube_map and AMD_seamless_cubemap_per_texture: the
+    * sampler's seamless_cube_map, filtered across the faces in the program
+    * as ES 3.0's always is (lower_seamless_cube; the TPU has no seamless
+    * mode, GL3.md H8), which needs the native integers.  Desktop GL sets
+    * it only when the app asks */
+   caps->seamless_cube_map = caps->seamless_cube_map_per_texture =
+      sgx_glsl130();
    /* 3D textures: volumes to 256 (ES 3.0's minimum, the ICD's size)
     * (sgx_tex_volume); with SGX_DEBUG=notex3d one texel, sampled as a 1x1
     * 2D texture (sgx_program.c lower_tex_3d).  0 would refuse every
@@ -497,6 +504,10 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * draw's vertex program clips z >= 0 itself (add_halfz_clip_plane;
     * docs/GL3.md "GL_EXT_clip_control") */
    caps->clip_halfz = true;
+   /* ARB_depth_clamp: with no z-clip control known, a clamped draw's
+    * programs keep z inside and write the clamped depth (lower_dclamp_vs/_fs:
+    * a vec2 varying and gl_FragDepth) */
+   caps->depth_clip_disable = sgx_glsl130();
    caps->vendor_id = screen->info->pci_vendor;
    caps->device_id = screen->info->pci_device;
    caps->fs_coord_origin_upper_left = true;
