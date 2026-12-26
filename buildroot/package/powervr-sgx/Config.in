@@ -1,0 +1,125 @@
+config BR2_PACKAGE_POWERVR_SGX_ARCH_SUPPORTS
+	bool
+	default y if BR2_i386 || BR2_x86_64
+	default y if BR2_arm
+
+config BR2_PACKAGE_POWERVR_SGX
+	bool "powervr_sgx"
+	depends on BR2_PACKAGE_POWERVR_SGX_ARCH_SUPPORTS
+	help
+	  The open driver stack for PowerVR SGX GPUs: the powervr_sgx
+	  kernel driver (BR2_LINUX_KERNEL_EXT_POWERVR_SGX, under "Linux
+	  Kernel Extensions"), the open microkernel the driver loads, and
+	  Mesa's sgx Gallium driver (BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_SGX,
+	  below).
+
+	  This package is the source the other parts are built from, and
+	  installs the microkernel firmware for the chosen cores.
+
+	  https://github.com/The1TrueJoe/powervr_sgx
+
+if BR2_PACKAGE_POWERVR_SGX
+
+choice
+	prompt "Source"
+	default BR2_PACKAGE_POWERVR_SGX_SOURCE_TREE
+	help
+	  Where the driver sources come from.
+
+config BR2_PACKAGE_POWERVR_SGX_SOURCE_TREE
+	bool "This external tree's checkout"
+	help
+	  The powervr_sgx checkout this br2-external tree is part of
+	  (the directory above BR2_EXTERNAL_POWERVR_SGX_PATH), for
+	  example a git submodule pinned to a release.
+
+	  Buildroot copies the tree once: after changing it, run
+	  "make powervr-sgx-dirclean mesa3d-dirclean linux-dirclean".
+
+config BR2_PACKAGE_POWERVR_SGX_SOURCE_GIT
+	bool "A release tag or commit"
+	help
+	  Fetch a release tag or a commit of the repository below. The
+	  version should match this external tree's: its packages and the
+	  sources move together.
+
+endchoice
+
+if BR2_PACKAGE_POWERVR_SGX_SOURCE_GIT
+
+config BR2_PACKAGE_POWERVR_SGX_REPO_URL
+	string "Repository URL"
+	default "https://github.com/The1TrueJoe/powervr_sgx.git"
+
+config BR2_PACKAGE_POWERVR_SGX_VERSION
+	string "Release tag or commit"
+	help
+	  A release tag (v0.4.0) or a full commit SHA.
+
+endif
+
+comment "Cores"
+
+config BR2_PACKAGE_POWERVR_SGX_SGX545
+	bool "SGX545 (Intel CE5300, Cedarview, Clover Trail)"
+	default y
+	depends on BR2_i386 || BR2_x86_64
+	help
+	  The supported core. Firmware sgx545.usse.
+
+config BR2_PACKAGE_POWERVR_SGX_SGX535
+	bool "SGX535 (Intel CE4100, bring-up)"
+	depends on BR2_i386 || BR2_x86_64
+	help
+	  In bring-up: no firmware yet, and the kernel driver does not
+	  bind it. Selects the core in Mesa once Mesa builds per core.
+
+config BR2_PACKAGE_POWERVR_SGX_SGX530
+	bool "SGX530 (TI OMAP3630, DM3730, experimental)"
+	default y
+	depends on BR2_arm
+	help
+	  Experimental: the kernel driver runs it only with
+	  powervr_sgx.allow_unisolated=1. Turns on
+	  CONFIG_DRM_POWERVR_SGX_OF. Firmware sgx530.usse.
+
+config BR2_PACKAGE_POWERVR_SGX_SGX544
+	bool "SGX544 (Allwinner A31, experimental)"
+	depends on BR2_arm
+	help
+	  Experimental: the kernel driver binds it only with
+	  powervr_sgx.sgx544=1. Turns on CONFIG_DRM_POWERVR_SGX_OF.
+	  Firmware sgx544_ukernel.bin, a bring-up build.
+
+comment "powervr_sgx needs at least one core"
+	depends on !BR2_PACKAGE_POWERVR_SGX_SGX545 && !BR2_PACKAGE_POWERVR_SGX_SGX535
+	depends on !BR2_PACKAGE_POWERVR_SGX_SGX530 && !BR2_PACKAGE_POWERVR_SGX_SGX544
+
+config BR2_PACKAGE_POWERVR_SGX_FIRMWARE
+	bool "Microkernel firmware"
+	default y
+	help
+	  Build the open microkernel (ukernel/) for each chosen core and
+	  install it in /lib/firmware/powervr_sgx, where the kernel
+	  driver loads it at probe. Built from source with the assembler
+	  generated from Mesa's isaspec, so this downloads the Mesa
+	  release mesa3d builds.
+
+endif
+
+config BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_SGX
+	bool "Mesa: Gallium sgx driver (powervr_sgx)"
+	depends on BR2_PACKAGE_MESA3D
+	depends on BR2_PACKAGE_POWERVR_SGX_ARCH_SUPPORTS
+	select BR2_PACKAGE_POWERVR_SGX
+	select BR2_PACKAGE_MESA3D_GALLIUM_DRIVER
+	help
+	  Mesa's sgx Gallium driver, applied to Buildroot's mesa3d from
+	  powervr_sgx's mesa/ (its patches and source overlay). It is
+	  render-only: kmsro pairs it with the display's KMS driver.
+
+	  Needs a mesa3d of the same release series as mesa/VERSION.
+
+comment "Mesa sgx driver needs mesa3d"
+	depends on !BR2_PACKAGE_MESA3D
+	depends on BR2_PACKAGE_POWERVR_SGX
