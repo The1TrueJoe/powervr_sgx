@@ -209,17 +209,16 @@ static bool mipmapped(const struct tex *t)
 }
 
 /* where face @f's chain starts: faces are a chain apart, packed or on 0x800 (TEX.md 8);
- * without mipmapping the sampler spaces them by level 0 alone */
+ * without mipmapping the sampler spaces them by level 0 alone, with no 0x800 grid (a
+ * 16x16 RGBA cube's six 0x400 faces in 0x1800 bytes) */
 static uint32_t face_offset(const struct tex *t, unsigned int f)
 {
 	uint32_t chain = 0, align;
 
-	if (mipmapped(t)) {
-		for (unsigned int l = 0; l <= max_level(t); l++)
-			chain += level_bytes(t, l);
-	} else {
-		chain = level_bytes(t, 0);
-	}
+	if (!mipmapped(t))
+		return f * level_bytes(t, 0);
+	for (unsigned int l = 0; l <= max_level(t); l++)
+		chain += level_bytes(t, l);
 	align = chain < CUBE_PACK_LIMIT_BYTES ? CUBE_PACK_ALIGN_BYTES : CUBE_FACE_ALIGN_BYTES;
 	return f * ((chain + align - 1) / align * align);
 }
