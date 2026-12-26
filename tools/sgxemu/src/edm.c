@@ -12,6 +12,8 @@
  *   leaves the EDM starting no further event task until a reset (hardware,
  *   sgx544-a31.md "One event task per reset without fa440700").
  * - One task runs at a time (model: the EDM's tasks don't overlap).
+ * - The SGX545 and SGX530 start the event program on EVENT_KICK instead, and
+ *   have neither the limit nor the fa440700 rule (UKERNEL.md section 3).
  */
 #include "sgxemu_int.h"
 
@@ -19,7 +21,7 @@ uint32_t sgxemu_code_base(struct sgxemu *e, unsigned int core, unsigned int idx)
 {
 	uint32_t v = e->core[core].w[SGX_CR_USE_CODE_BASE_0 / 4 + idx % SGX_USE_CODE_BASES];
 
-	return FIELD_GET(SGX544_USE_CODE_BASE_ADDR_MASK, v) * SGX544_USE_CODE_BASE_UNIT_BYTES;
+	return (v & e->p->code_base_addr_mask) << e->p->code_base_unit_shift;
 }
 
 static void start_event(struct sgxemu *e, unsigned int core)
@@ -27,7 +29,9 @@ static void start_event(struct sgxemu *e, unsigned int core)
 	uint32_t base = e->core[core].w[SGX_CR_EVENT_PDS_BASE / 4];
 
 	sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "core %u: event PDS at 0x%08x", core, base);
-	if (sgxemu_pds_run(e, core, base, true, true) == 0 && !e->task_live)
+	/* the ten-operation limit is the SGX544's (UKERNEL.md "The SGX544") */
+	if (sgxemu_pds_run(e, core, base, true, e->p->family == SGXEMU_FAMILY_SGX544) == 0 &&
+	    !e->task_live)
 		sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "event PDS started nothing");
 }
 
@@ -91,6 +95,11 @@ void sgxemu_edm_task_end(struct sgxemu *e)
 		    t->event ? "event" : "emitted", t->pc, t->ran_fa44 ? " (fa440700)" : "");
 	if (!t->event)
 		return;
+	/* the fa440700 rule is the SGX544's; other cores start the next event task as they come */
+	if (e->p->family != SGXEMU_FAMILY_SGX544) {
+		e->emit_held = 0;
+		return;
+	}
 	if (t->ran_fa44) {
 		e->tasks_ended_fa44++;
 		e->emit_held = 0;

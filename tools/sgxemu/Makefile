@@ -17,11 +17,14 @@ O       ?= build
 SRCS := src/core.c src/profile.c src/mmu.c src/pds.c src/usse2.c src/edm.c \
         src/pds_sgx544.c src/sgx544.c src/sgx544_3d.c src/sgx544_ta.c src/usse2_float.c \
         src/sgx544_tex.c src/sgx544_time.c \
-        src/usse2_lowp.c src/usse2_jit.c src/usse2_jit_x86.c
+        src/usse2_lowp.c src/usse2_jit.c src/usse2_jit_x86.c \
+        src/sgx545.c src/sgx545_ta.c src/sgx545_3d.c \
+        src/usse1.c src/usse1_opnd.c src/usse1_float.c src/usse1_smp.c
 OBJS := $(SRCS:src/%.c=$(O)/%.o)
-HDRS := include/sgxemu.h src/sgxemu_int.h src/sgxemu_hw.h src/pixel.h src/usse2_jit.h src/usse2_jit_x86.h
+HDRS := include/sgxemu.h src/sgxemu_int.h src/sgxemu_hw.h src/pixel.h src/usse2_jit.h src/usse2_jit_x86.h \
+        src/usse1.h src/sgx545.h
 
-all: $(O)/libsgxemu.a $(O)/sgxemu-dis $(O)/sgxemu-test
+all: $(O)/libsgxemu.a $(O)/sgxemu-dis $(O)/sgxemu-dis1 $(O)/sgxemu-test
 
 $(O):
 	mkdir -p $(O)
@@ -33,6 +36,22 @@ $(O)/libsgxemu.a: $(OBJS)
 	$(AR) rcs $@ $^
 
 $(O)/sgxemu-dis: tests/sgxemu-dis.c $(O)/libsgxemu.a
+	$(CC) $(CFLAGS) -o $@ $< $(O)/libsgxemu.a $(LDLIBS)
+
+# the USSE1 decoder's text, for a diff with sgx-disasm's (check-dis1)
+$(O)/sgxemu-dis1: tests/sgxemu-dis1.c $(O)/libsgxemu.a
+	$(CC) $(CFLAGS) -o $@ $< $(O)/libsgxemu.a $(LDLIBS)
+
+$(O)/sgxemu-usse1-test: tests/usse1-test.c tests/testmem.h $(O)/libsgxemu.a
+	$(CC) $(CFLAGS) -o $@ $< $(O)/libsgxemu.a $(LDLIBS)
+
+$(O)/sgxemu-usse1-float-test: tests/usse1-float-test.c tests/testmem.h $(O)/libsgxemu.a
+	$(CC) $(CFLAGS) -o $@ $< $(O)/libsgxemu.a $(LDLIBS)
+
+$(O)/sgxemu-sgx545-ta-test: tests/sgx545-ta-test.c tests/testmem.h $(O)/libsgxemu.a
+	$(CC) $(CFLAGS) -o $@ $< $(O)/libsgxemu.a $(LDLIBS)
+
+$(O)/sgxemu-sgx545-3d-test: tests/sgx545-3d-test.c tests/testmem.h $(O)/libsgxemu.a
 	$(CC) $(CFLAGS) -o $@ $< $(O)/libsgxemu.a $(LDLIBS)
 
 $(O)/sgxemu-test: tests/sgxemu-test.c tests/testmem.h $(O)/libsgxemu.a
@@ -63,11 +82,17 @@ float-test: $(O)/sgxemu-float-test
 lowp-test: $(O)/sgxemu-lowp-test
 	$(O)/sgxemu-lowp-test
 
-test: $(O)/sgxemu-test $(O)/sgxemu-float-test $(O)/sgxemu-lowp-test $(O)/sgxemu-jit-test
+test: $(O)/sgxemu-test $(O)/sgxemu-float-test $(O)/sgxemu-lowp-test $(O)/sgxemu-jit-test \
+      $(O)/sgxemu-usse1-test $(O)/sgxemu-usse1-float-test $(O)/sgxemu-sgx545-ta-test \
+      $(O)/sgxemu-sgx545-3d-test
 	$(O)/sgxemu-test
 	$(O)/sgxemu-float-test
 	$(O)/sgxemu-lowp-test
 	$(O)/sgxemu-jit-test
+	$(O)/sgxemu-usse1-test
+	$(O)/sgxemu-usse1-float-test
+	$(O)/sgxemu-sgx545-ta-test
+	$(O)/sgxemu-sgx545-3d-test
 
 # The decoder against sgx2-disasm's text of the same program.
 check-dis: $(O)/sgxemu-dis
@@ -75,7 +100,15 @@ check-dis: $(O)/sgxemu-dis
 	$(O)/sgxemu-dis $(UK_RAW) > $(O)/uk.ours.dis
 	diff -u $(UK_DIS) $(O)/uk.ours.dis && echo "check-dis: identical"
 
+# The USSE1 decoder against sgx-disasm's text of the same words (DIS1_HEX: "lo hi" lines;
+# DIS1_FC: the format control both start with, sgx-disasm -F's).
+check-dis1: $(O)/sgxemu-dis1
+	@test -n "$(SGX_DISASM)" -a -n "$(DIS1_HEX)" || { echo "set SGX_DISASM and DIS1_HEX"; exit 2; }
+	$(SGX_DISASM) -x $(DIS1_HEX) > $(O)/dis1.theirs
+	$(O)/sgxemu-dis1 -x $(DIS1_HEX) > $(O)/dis1.ours
+	diff -u $(O)/dis1.theirs $(O)/dis1.ours && echo "check-dis1: identical"
+
 clean:
 	rm -rf $(O)
 
-.PHONY: all fakegpu test float-test lowp-test check-dis clean
+.PHONY: all fakegpu test float-test lowp-test check-dis check-dis1 clean

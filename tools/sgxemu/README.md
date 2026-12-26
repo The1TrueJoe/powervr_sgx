@@ -26,6 +26,11 @@ What runs today:
   varying and culling cases pass over it.
 - Lines, points, projective reads, 4x MSAA resolves and the lowp forms the docs leave
   undefined don't run yet; each says so on stderr.
+- The SGX545 (`ce5300` profile): the USSE1 instruction set runs (`src/usse1*.c`), as far
+  as docs/ISA.md and `sgx.xml` define it, and each word's text matches sgx-disasm's. The
+  real driver binds the device as the CE5300, the open microkernel starts, and NULL jobs
+  complete. Its TA, 3D and `smp` don't run yet (`src/sgx545_ta.c`, `sgx545_3d.c`,
+  `usse1_smp.c`).
 
 ## The library
 
@@ -236,8 +241,9 @@ This builds `qemu-system-x86_64`, `-arm` and `-aarch64`, each with two devices:
     -machine q35,accel=kvm -device sgxemu-pci,profile=a31-mp2   # PCI 1b36:5440, BAR 0, INTx
     -machine virt          -device sgxemu,profile=omap4470      # platform bus, DT node
 
-Profiles are listed in `src/profile.c`: `a31-mp2` and `omap4470`. `ce5300`, `cedarview`
-and `omap3630` have identity and registers only. The
+Profiles are listed in `src/profile.c`: `a31-mp2`, `omap4470` and `ce5300` (the
+SGX545, which `sgxemu-pci` gives the CE5300's own PCI ID, 8086:089b, so the driver binds
+it as that part). `cedarview` and `omap3630` have identity and registers only. The
 `trace=` property takes `SGXEMU_TRACE_*` flags, which go to QEMU's `-d unimp` log.
 
 ## A guest
@@ -265,6 +271,10 @@ needs `BUSYBOX=` and `--extra DIR` for its loader.
 
 The driver takes the MP profile, `a31-mp2`. The one-core `omap4470` profile boots the
 microkernel only with the driver's one-core support, which is not in this tree yet.
+
+On `--profile ce5300` the firmware is the SGX545's (`ukernel/build.py sgx545 ...`, packed
+the same way); run-guest.sh installs it as `sgx545.usse` and passes no module options.
+`PROFILE=ce5300 ci/guest-ci.sh` does it all; CI runs both profiles.
 
 ## Seeing the frames
 

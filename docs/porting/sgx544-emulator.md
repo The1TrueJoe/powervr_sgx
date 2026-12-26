@@ -126,7 +126,7 @@ Out of tree it is passed as `CONFIG_DRM_POWERVR_SGX_EMU=y` on the make command l
 |---|---|---|---|---|---|---|
 | `a31-mp2` | Allwinner A31, SGX544MP2 | 2, master | 0x01191201 / 0x00010105 | 300 MHz | 64 KiB at 0x01c40000, SPI 97 | sgx544-a31.md (C) |
 | `omap4470` | TI OMAP4470, SGX544 1.1.2 | 1, no master, OCP gate | 0x01190000 / 0x00010102 | 307.2 MHz | 64 KiB; base/IRQ not in our docs | sgx544-omap4470.md |
-| `ce5300` | Intel CE5300, SGX545 1.0.14 | 1 | 0x01150000 / 0x0001000e at 0x1c/0x20 | 400 MHz | 16 KiB, PCI 8086:089b | the kernel's core table; registers and identity only (USSE1 not executed) |
+| `ce5300` | Intel CE5300, SGX545 1.0.14 | 1 | 0x01150000 / 0x0001000e at 0x1c/0x20 | 400 MHz | 16 KiB, PCI 8086:089b | the kernel's core table; USSE1 and the microkernel run, the TA and 3D don't yet |
 | `cedarview` | Intel Cedarview, SGX545 1.0.13 | 1 | 0x01150000 / 0x0001000d | 400 MHz | 16 KiB, behind gma500 | the kernel's core table; identity only |
 | `omap3630` | TI OMAP3630, SGX530 1.2.5 | 1, OCP gate | 0x01120000 / 0x00010205 at 0x10/0x14 | 200 MHz | 16 KiB | the kernel's core table; identity only |
 

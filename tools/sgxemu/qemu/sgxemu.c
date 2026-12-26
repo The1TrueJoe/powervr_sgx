@@ -7,7 +7,8 @@
  *
  * The platform-bus device's window, interrupt and device-tree node come from
  * virt's platform bus (hw/core/sysbus-fdt.c). The PCI function has the window
- * in BAR 0 and one INTx line; its ID is not a real device's (see
+ * in BAR 0 and one INTx line; its ID is the real PCI function's where the
+ * profile names one (ce5300), else not a real device's (see
  * SGXEMU_PCI_DEVICE_ID). The model runs in a bottom half after each write and
  * on its own timer, so the guest sees the GPU work in the background as on
  * the hardware.
@@ -273,6 +274,7 @@ static int pci_dma(void *owner, uint64_t addr, void *buf, size_t len, bool write
 static void sgxemu_pci_realize(PCIDevice *pdev, Error **errp)
 {
     SgxEmuPciState *s = SGXEMU_PCI(pdev);
+    uint16_t vendor, device;
 
     s->core.owner = s;
     s->core.set_irq = pci_set_irq_level;
@@ -281,6 +283,11 @@ static void sgxemu_pci_realize(PCIDevice *pdev, Error **errp)
         return;
     }
     pci_config_set_interrupt_pin(pdev->config, 1);
+    if (sgxemu_profile_pci_id(s->core.profile, &vendor, &device)) {
+        /* the real function's ID: the driver binds it as that part, with no emulation build */
+        pci_config_set_vendor_id(pdev->config, vendor);
+        pci_config_set_device_id(pdev->config, device);
+    }
     /* a BAR is a power of two: a window that is not one sits in the next size up */
     memory_region_init(&s->bar, OBJECT(s), "sgxemu-bar",
                        pow2ceil(memory_region_size(&s->core.mmio)));

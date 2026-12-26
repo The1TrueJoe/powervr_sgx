@@ -51,6 +51,8 @@ static const struct sgxemu_profile profiles[] = {
 		.num_dir_lists = SGX544_DIR_LISTS,
 		.clocks_off_at_power_on = true,
 		.dt_compatible = SGX544_EMU_COMPATIBLE,
+		.code_base_addr_mask = SGX544_USE_CODE_BASE_ADDR_MASK,
+		.code_base_unit_shift = SGX544_USE_CODE_BASE_UNIT_SHIFT,
 	},
 	{
 		.name = "omap4470",
@@ -66,11 +68,13 @@ static const struct sgxemu_profile profiles[] = {
 		/* the OMAP4's GPU address and interrupt are omap4.dtsi's, not in our docs */
 		.num_dir_lists = SGX544_DIR_LISTS,
 		.dt_compatible = SGX544_EMU_COMPATIBLE,
+		.code_base_addr_mask = SGX544_USE_CODE_BASE_ADDR_MASK,
+		.code_base_unit_shift = SGX544_USE_CODE_BASE_UNIT_SHIFT,
 	},
 	{
-		/* Registers and identity only: the SGX545's USSE1 is not executed yet. */
 		.name = "ce5300",
-		.desc = "Intel CE5300, SGX545 1.0.14 (PCI): identity and registers only",
+		.desc = "Intel CE5300, SGX545 1.0.14 (PCI)",
+		.ops = &sgxemu_sgx545_ops,
 		.family = SGXEMU_FAMILY_SGX545, .isa = SGXEMU_ISA_USSE1, .bus = SGXEMU_BUS_PCI,
 		.cores = 1,
 		.core_id_off = SGX545_CR_CORE_ID, .core_rev_off = SGX545_CR_CORE_REVISION,
@@ -78,11 +82,14 @@ static const struct sgxemu_profile profiles[] = {
 		.clock_hz = SGX545_CLOCK_HZ, .window_bytes = SGX_WINDOW_ONE_BANK_BYTES,
 		.num_dir_lists = SGX545_DIR_LISTS, .pds_2dword_interleave = true,
 		.pci_vendor = SGX545_PCI_VENDOR, .pci_device = SGX545_CE5300_PCI_DEVICE,
+		.code_base_addr_mask = SGX545_USE_CODE_BASE_ADDR_MASK,
+		.code_base_unit_shift = SGX545_USE_CODE_BASE_UNIT_SHIFT,
 	},
 	{
 		/* Behind gma500's PCI function in the real machine; alone here. */
 		.name = "cedarview",
-		.desc = "Intel Cedarview, SGX545 1.0.13: identity and registers only",
+		.desc = "Intel Cedarview, SGX545 1.0.13",
+		.ops = &sgxemu_sgx545_ops,
 		.family = SGXEMU_FAMILY_SGX545, .isa = SGXEMU_ISA_USSE1, .bus = SGXEMU_BUS_PCI,
 		.cores = 1,
 		.core_id_off = SGX545_CR_CORE_ID, .core_rev_off = SGX545_CR_CORE_REVISION,
@@ -90,6 +97,8 @@ static const struct sgxemu_profile profiles[] = {
 		.clock_hz = SGX545_CLOCK_HZ, .window_bytes = SGX_WINDOW_ONE_BANK_BYTES,
 		.num_dir_lists = SGX545_DIR_LISTS, .pds_2dword_interleave = true,
 		.pci_vendor = SGX545_PCI_VENDOR,
+		.code_base_addr_mask = SGX545_USE_CODE_BASE_ADDR_MASK,
+		.code_base_unit_shift = SGX545_USE_CODE_BASE_UNIT_SHIFT,
 	},
 	{
 		.name = "omap3630",
@@ -102,6 +111,8 @@ static const struct sgxemu_profile profiles[] = {
 		.clock_hz = SGX530_CLOCK_HZ, .window_bytes = SGX_WINDOW_ONE_BANK_BYTES,
 		.num_dir_lists = SGX530_DIR_LISTS,
 		.dt_compatible = SGX530_EMU_COMPATIBLE,
+		.code_base_addr_mask = SGX530_USE_CODE_BASE_ADDR_MASK,
+		.code_base_unit_shift = SGX530_USE_CODE_BASE_UNIT_SHIFT,
 	},
 };
 
@@ -146,4 +157,13 @@ unsigned int sgxemu_profile_soc_irq(const struct sgxemu_profile *p)
 const char *sgxemu_profile_dt_compatible(const struct sgxemu_profile *p)
 {
 	return p->dt_compatible;
+}
+
+bool sgxemu_profile_pci_id(const struct sgxemu_profile *p, uint16_t *vendor, uint16_t *device)
+{
+	if (!p->pci_vendor || !p->pci_device)
+		return false;
+	*vendor = p->pci_vendor;
+	*device = p->pci_device;
+	return true;
 }

@@ -62,6 +62,8 @@ uint64_t sgxemu_profile_soc_base(const struct sgxemu_profile *p);
 unsigned int sgxemu_profile_soc_irq(const struct sgxemu_profile *p);
 /* The device-tree compatible a guest kernel binds the emulated device with. */
 const char *sgxemu_profile_dt_compatible(const struct sgxemu_profile *p);
+/* The real PCI function's vendor and device IDs: false where the profile names none. */
+bool sgxemu_profile_pci_id(const struct sgxemu_profile *p, uint16_t *vendor, uint16_t *device);
 
 struct sgxemu *sgxemu_create(const struct sgxemu_profile *p, const struct sgxemu_host *host);
 void sgxemu_destroy(struct sgxemu *e);
