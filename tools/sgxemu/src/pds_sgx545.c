@@ -230,6 +230,7 @@ static int movs(struct pds545 *s, uint32_t w)
 			sgxemu_fail(s->e, "PDS: more than %u DOUTIs", SGXEMU_PDS_DOUTIS_MAX);
 			return -1;
 		}
+		sgxemu_logf(s->e, SGXEMU_TRACE_TASKS_FLAG, "PDS: DOUTI %08x %08x", v[0], v[1]);
 		o->douti[o->ndouti].word = v[0];
 		o->douti[o->ndouti].next = v[1];
 		o->douti[o->ndouti].regs = 0;

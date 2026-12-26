@@ -575,6 +575,105 @@ static bool sample_put(struct sgxemu *e, const struct sgxemu_tile *tile, const s
 	return true;
 }
 
+/*
+ * The SGX535's sample DOUTI (the SGX530's form, docs/log 2026-12-07-1400): b0-3 the
+ * coordinate set (15 none), b8 a sample, b12-15 the USE issue (15 none). Its DOUTT is
+ * T0 T1 T2: T1 b29-31 the type (3 linear: (w-1) << 12 | (h-1), rows of the width rounded
+ * up to 32; 0 twiddled: log2 w << 16 | log2 h), b24-28 the format; T2 the address. T0's
+ * filters at b10 and b12. The texel lands raw in pa.
+ */
+#define SGX535_DOUTI_SET_MASK			GENMASK(3, 0)
+#define   SGX535_DOUTI_SET_VAL_NONE		15
+#define SGX535_DOUTI_SAMPLE_FLAG		BIT(8)
+#define SGX535_DOUTI_ISSUE_MASK			GENMASK(15, 12)
+#define   SGX535_DOUTI_ISSUE_VAL_NONE		15
+#define SGX535_T0_FILTER_MASK			(BIT(10) | BIT(12))
+#define SGX535_T1_TYPE_MASK			GENMASK(31, 29)
+#define   SGX535_T1_TYPE_VAL_TWIDDLED		0
+#define   SGX535_T1_TYPE_VAL_LINEAR		3
+#define SGX535_T1_FMT_MASK			GENMASK(28, 24)
+#define   SGX535_T1_FMT_VAL_BGRA8888		0x0c
+#define SGX535_T1_LIN_W_MASK			GENMASK(23, 12)
+#define SGX535_T1_LIN_H_MASK			GENMASK(11, 0)
+#define SGX535_T1_TW_LOG2W_MASK			GENMASK(19, 16)
+#define SGX535_T1_TW_LOG2H_MASK			GENMASK(3, 0)
+#define SGX535_LINEAR_ROW_ALIGN_PX		32
+
+static bool sample535(struct sgxemu *e, const struct sgxemu_tile *tile, const struct coverage *c,
+		      unsigned int i, unsigned int set, const uint32_t t[SGXEMU_PDS_DOUTT_WORDS],
+		      uint32_t pa[SGXEMU_PDS_ATTRS], unsigned int *at)
+{
+	unsigned int type = FIELD_GET(SGX535_T1_TYPE_MASK, t[1]), w, h, x, y;
+	float u, v;
+	uint32_t off, px;
+
+	if (FIELD_GET(SGX535_T1_FMT_MASK, t[1]) != SGX535_T1_FMT_VAL_BGRA8888 ||
+	    (t[0] & SGX535_T0_FILTER_MASK)) {
+		sgxemu_fail(e, "3D: SGX535 texture T0 0x%08x T1 0x%08x: only nearest BGRA8888 is modeled",
+			    t[0], t[1]);
+		return false;
+	}
+	if (type == SGX535_T1_TYPE_VAL_LINEAR) {
+		w = FIELD_GET(SGX535_T1_LIN_W_MASK, t[1]) + 1;
+		h = FIELD_GET(SGX535_T1_LIN_H_MASK, t[1]) + 1;
+	} else if (type == SGX535_T1_TYPE_VAL_TWIDDLED) {
+		w = 1u << FIELD_GET(SGX535_T1_TW_LOG2W_MASK, t[1]);
+		h = 1u << FIELD_GET(SGX535_T1_TW_LOG2H_MASK, t[1]);
+	} else {
+		sgxemu_fail(e, "3D: SGX535 texture type %u is not modeled", type);
+		return false;
+	}
+	/* model: clamped, nearest */
+	u = interp(tile, c, i, set, 0, DOUTI_INTERP_VAL_LINEAR) * (float)w;
+	v = interp(tile, c, i, set, 1, DOUTI_INTERP_VAL_LINEAR) * (float)h;
+	x = u <= 0.0f ? 0 : u >= (float)w ? w - 1 : (unsigned int)u;
+	y = v <= 0.0f ? 0 : v >= (float)h ? h - 1 : (unsigned int)v;
+	off = type == SGX535_T1_TYPE_VAL_LINEAR ?
+	      y * ((w + SGX535_LINEAR_ROW_ALIGN_PX - 1) & ~(SGX535_LINEAR_ROW_ALIGN_PX - 1)) + x :
+	      sgxemu_tex545_twiddle(x, y, w, h);
+	if (sgxemu_mmu_read(e, tile->core, SGXEMU_REQ_3D, SGX545_BIF_REQ_ISP_SHIFT,
+			    t[2] + off * sizeof(px), &px, sizeof(px))) {
+		sgxemu_fail(e, "3D: the texel at 0x%08x faulted", t[2] + off * (uint32_t)sizeof(px));
+		return false;
+	}
+	if (*at >= SGXEMU_PDS_ATTRS)
+		return false;
+	pa[(*at)++] = px;
+	return true;
+}
+
+static bool iterate535(struct sgxemu *e, const struct sgxemu_tile *tile,
+		       const struct sgxemu_pds_out *prim, const struct coverage *c, unsigned int i,
+		       uint32_t pa[SGXEMU_PDS_ATTRS], unsigned int *npa)
+{
+	unsigned int at = *npa, samples = 0;
+
+	for (unsigned int d = 0; d < prim->ndouti; d++) {
+		uint32_t word = prim->douti[d].word;
+		unsigned int set = FIELD_GET(SGX535_DOUTI_SET_MASK, word);
+
+		if (FIELD_GET(SGX535_DOUTI_ISSUE_MASK, word) != SGX535_DOUTI_ISSUE_VAL_NONE) {
+			sgxemu_fail(e, "3D: SGX535 DOUTI 0x%08x: an iteration to the USE is not modeled",
+				    word);
+			return false;
+		}
+		if (!(word & SGX535_DOUTI_SAMPLE_FLAG) || set == SGX535_DOUTI_SET_VAL_NONE)
+			continue;
+		if (samples >= prim->ndoutt) {
+			sgxemu_fail(e, "3D: a sampling DOUTI with no DOUTT for it");
+			return false;
+		}
+		if (!has_set(c, set + c->set_base)) {
+			sgxemu_fail(e, "3D: an SGX535 sample of set %u", set);
+			return false;
+		}
+		if (!sample535(e, tile, c, i, set + c->set_base, prim->doutt[samples++], pa, &at))
+			return false;
+	}
+	*npa = at;
+	return true;
+}
+
 /* the primary's DOUTIs at pixel @i into @pa from *@npa on */
 static bool iterate(struct sgxemu *e, const struct sgxemu_tile *tile,
 		    const struct sgxemu_pds_out *prim, const struct coverage *c, unsigned int i,
@@ -582,6 +681,8 @@ static bool iterate(struct sgxemu *e, const struct sgxemu_tile *tile,
 {
 	unsigned int at = *npa, samples = 0;
 
+	if (sgx535(e))
+		return iterate535(e, tile, prim, c, i, pa, npa);
 	for (unsigned int d = 0; d < prim->ndouti; d++) {
 		uint32_t word = prim->douti[d].word;
 		float v[SGXEMU_TA_SET_COMPS] = { 0.0f, 0.0f, 0.0f, 1.0f };
