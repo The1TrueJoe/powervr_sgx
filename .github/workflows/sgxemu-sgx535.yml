@@ -125,7 +125,7 @@ jobs:
           RUNS: ${{ inputs.runs || '-c -n 300;-c -w 16 -n 300' }}
           TRACE: ${{ inputs.trace || '10' }}
         run: |
-          set -u
+          set +e -u
           G=$RUNNER_TEMP/g OUT=$RUNNER_TEMP/out
           mkdir -p "$OUT"
           rc=0 n=0
