@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: MIT
-// Before each build: fetch what the board lab publishes (sgx-lab's rolling
-// `lab-data` release) into public/lab/, so the charts and the gallery stay
-// current without anyone copying files. The site builds without it.
+// Before each build: fetch what the board lab publishes into public/lab/, so
+// the charts and the gallery stay current without anyone copying files. The
+// site builds without it.
 //
-//   perf.json    dev benchmark history, one point per merged commit
-//   media.json   the newest good captures, each naming a gallery slot
-//   <files>      the captures media.json lists
+//   perf.json    dev benchmark history, one point per benched dev commit
+//                (sgx-lab's rolling `lab-data` release, perf-sgx545.json)
+//   media.json   the newest good captures, each naming a gallery slot, and the
+//                files it lists (sgx-lab's rolling `lab-data-media` release)
 //
-// SGX_LAB_DATA overrides the base URL; SGX_LAB_DATA=off skips the fetch.
+// SGX_LAB_PERF_URL and SGX_LAB_MEDIA_URL (a directory, ending in /) override the
+// sources; either set to `off` skips that part.
 import fs from 'node:fs';
 import path from 'node:path';
 
-const BASE = process.env.SGX_LAB_DATA ?? 'https://github.com/The1TrueJoe/sgx-lab/releases/download/lab-data/';
+const LAB = 'https://github.com/The1TrueJoe/sgx-lab/releases/download';
+const PERF_URL = process.env.SGX_LAB_PERF_URL ?? `${LAB}/lab-data/perf-sgx545.json`;
+const MEDIA_URL = process.env.SGX_LAB_MEDIA_URL ?? `${LAB}/lab-data-media/`;
 const OUT = path.resolve('public/lab');
 // a still or a clip bigger than this is left out, so one capture can't bloat the site
 export const BUDGET = { still: 3 * 1048576, clip: 4 * 1048576 };
@@ -29,22 +33,21 @@ const scrub = (o) => {
 	return o;
 };
 
-const get = async (name) => {
-	const res = await fetch(new URL(name, BASE), {
+const get = async (url) => {
+	const res = await fetch(url, {
 		headers: { 'user-agent': 'powervr-sgx-site' },
 		redirect: 'follow',
 		signal: AbortSignal.timeout(20000),
 	});
-	if (!res.ok) throw new Error(`${name}: HTTP ${res.status}`);
+	if (!res.ok) throw new Error(`${path.basename(new URL(url).pathname)}: HTTP ${res.status}`);
 	return res;
 };
 
 fs.rmSync(OUT, { recursive: true, force: true });
-if (BASE === 'off') process.exit(0);
 fs.mkdirSync(OUT, { recursive: true });
 
-try {
-	const perf = await (await get('perf.json')).json();
+if (PERF_URL !== 'off') try {
+	const perf = await (await get(PERF_URL)).json();
 	if (!Array.isArray(perf.metrics) || !Array.isArray(perf.points)) throw new Error('perf.json: unexpected shape');
 	scrub(perf);
 	if (perf.board && !/^an? [\w-]+ board$/.test(perf.board)) delete perf.board;
@@ -54,8 +57,8 @@ try {
 	console.warn(`[lab] no benchmark history (${e.message}); the chart shows its slot`);
 }
 
-try {
-	const media = await (await get('media.json')).json();
+if (MEDIA_URL !== 'off') try {
+	const media = await (await get(new URL('media.json', MEDIA_URL))).json();
 	const kept = [];
 	for (const f of media.frames ?? []) {
 		scrub(f);
@@ -65,7 +68,7 @@ try {
 		}
 		let buf;
 		try {
-			buf = Buffer.from(await (await get(f.file)).arrayBuffer());
+			buf = Buffer.from(await (await get(new URL(f.file, MEDIA_URL))).arrayBuffer());
 		} catch (e) {
 			console.warn(`[lab] ${e.message}; left out`);
 			continue;
