@@ -876,19 +876,19 @@ struct drm_powervr_sgx_ext {
 	__u64 next;
 };
 
-/* &struct drm_powervr_sgx_ext_sgx545_render, for sgx545, sgx530 */
+/* &struct drm_powervr_sgx_ext_sgx545_render, for sgx545, sgx530, sgx535 */
 #define DRM_POWERVR_SGX_EXT_SGX545_RENDER 1
 
-/* &struct drm_powervr_sgx_ext_sgx545_ta_kick, for sgx545, sgx530 */
+/* &struct drm_powervr_sgx_ext_sgx545_ta_kick, for sgx545, sgx530, sgx535 */
 #define DRM_POWERVR_SGX_EXT_SGX545_TA_KICK 2
 
-/* &struct drm_powervr_sgx_ext_sgx530_transfer, for sgx530 */
+/* &struct drm_powervr_sgx_ext_sgx530_transfer, for sgx530, sgx535 */
 #define DRM_POWERVR_SGX_EXT_SGX530_TRANSFER 3
 
 /* &struct drm_powervr_sgx_ext_vis_results, for sgx545, sgx544 */
 #define DRM_POWERVR_SGX_EXT_VIS_RESULTS 4
 
-/* &struct drm_powervr_sgx_ext_sgx530_zls, for sgx530 */
+/* &struct drm_powervr_sgx_ext_sgx530_zls, for sgx530, sgx535 */
 #define DRM_POWERVR_SGX_EXT_SGX530_ZLS 5
 
 /* &struct drm_powervr_sgx_ext_sgx544_transfer_regions, for sgx544 */
@@ -1012,7 +1012,7 @@ struct drm_powervr_sgx_cmd_transfer {
 /**
  * struct drm_powervr_sgx_ext_sgx545_render - Extension %DRM_POWERVR_SGX_EXT_SGX545_RENDER
  *
- * For &struct drm_powervr_sgx_cmd_render, on sgx545, sgx530.
+ * For &struct drm_powervr_sgx_cmd_render, on sgx545, sgx530, sgx535.
  * Absent, its fields read as zero.
  */
 struct drm_powervr_sgx_ext_sgx545_render {
@@ -1029,7 +1029,7 @@ struct drm_powervr_sgx_ext_sgx545_render {
 /**
  * struct drm_powervr_sgx_ext_sgx545_ta_kick - Extension %DRM_POWERVR_SGX_EXT_SGX545_TA_KICK
  *
- * For &struct drm_powervr_sgx_cmd_ta_kick, on sgx545, sgx530.
+ * For &struct drm_powervr_sgx_cmd_ta_kick, on sgx545, sgx530, sgx535.
  * Absent, its fields read as zero.
  */
 struct drm_powervr_sgx_ext_sgx545_ta_kick {
@@ -1046,7 +1046,7 @@ struct drm_powervr_sgx_ext_sgx545_ta_kick {
 /**
  * struct drm_powervr_sgx_ext_sgx530_transfer - Extension %DRM_POWERVR_SGX_EXT_SGX530_TRANSFER
  *
- * For &struct drm_powervr_sgx_cmd_transfer, on sgx530.
+ * For &struct drm_powervr_sgx_cmd_transfer, on sgx530, sgx535.
  * Absent, its fields read as zero.
  */
 struct drm_powervr_sgx_ext_sgx530_transfer {
@@ -1090,7 +1090,7 @@ struct drm_powervr_sgx_ext_vis_results {
 /**
  * struct drm_powervr_sgx_ext_sgx530_zls - Extension %DRM_POWERVR_SGX_EXT_SGX530_ZLS
  *
- * For &struct drm_powervr_sgx_cmd_transfer, on sgx530.
+ * For &struct drm_powervr_sgx_cmd_transfer, on sgx530, sgx535.
  * Absent, its fields read as zero.
  */
 struct drm_powervr_sgx_ext_sgx530_zls {

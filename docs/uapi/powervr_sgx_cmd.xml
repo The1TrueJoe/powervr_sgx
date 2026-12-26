@@ -56,6 +56,9 @@ Rules (rev3-commands.md section 3):
 
   <core name="sgx545" va_bits="32" pds_row_bytes="16" max_samples="4"/>
   <core name="sgx530" va_bits="28" pds_row_bytes="16" max_samples="1"/>
+  <!-- Experimental (Intel CE4100): the SGX545's render, the SGX530's host-tiled
+       transfer. -->
+  <core name="sgx535" va_bits="32" pds_row_bytes="16" max_samples="1"/>
   <!-- In bring-up: transfers, and renders through the SGX544_RENDER extension,
        which the kernel runs as the transfer with SGX544_TRANSFER_REGIONS and
        SGX544_TA (docs/porting/cores/sgx544-a31-plan.md, stage 7). -->
@@ -124,7 +127,7 @@ Rules (rev3-commands.md section 3):
   </command>
 
   <!-- SGX545 register images: absent reads as all zero, rev 1's "off". -->
-  <extension name="SGX545_RENDER" id="1" command="render" cores="sgx545 sgx530">
+  <extension name="SGX545_RENDER" id="1" command="render" cores="sgx545 sgx530 sgx535">
     <!-- Bits 3-11 are the tile count, which the kernel fills. -->
     <field name="zls_control" type="u32" check="mask" mask="0x001ff007"
            doc="ZLS control register image; bits 3-11 are the kernel's"/>
@@ -132,14 +135,14 @@ Rules (rev3-commands.md section 3):
            doc="3D flags; bit 8 uses the stencil buffer"/>
   </extension>
 
-  <extension name="SGX545_TA_KICK" id="2" command="ta_kick" cores="sgx545 sgx530">
+  <extension name="SGX545_TA_KICK" id="2" command="ta_kick" cores="sgx545 sgx530 sgx535">
     <!-- Bits 19, 22, 23 and 25. -->
     <field name="ta_flags2" type="u32" check="mask" mask="0x02c80000"
            doc="TA flags register image"/>
   </extension>
 
   <!-- SGX530 host tiling: the CPU writes the region headers, streams and objects (no TA). -->
-  <extension name="SGX530_TRANSFER" id="3" command="transfer" cores="sgx530">
+  <extension name="SGX530_TRANSFER" id="3" command="transfer" cores="sgx530 sgx535">
     <field name="flags" type="u32" check="mask" mask="0x00000001"
            doc="Bit 0: render region_headers_addr's tiles (render type 0)"/>
     <field name="region_headers_addr" type="u64" check="addr" align="16" extent="tile_range"
@@ -164,7 +167,7 @@ Rules (rev3-commands.md section 3):
        SGX530_TRANSFER's host-tiled flag, and only with a microkernel that programs
        the ZLS registers (PVRSGX_UKFW_SGX530_ZLS); the kernel then lists it. The
        kernel writes the registers from these fields. -->
-  <extension name="SGX530_ZLS" id="5" command="transfer" cores="sgx530">
+  <extension name="SGX530_ZLS" id="5" command="transfer" cores="sgx530 sgx535">
     <field name="flags" type="u32" check="mask" mask="0x00000001"
            doc="Bit 0: load depth and stencil before the tiles render, else start from the background object's"/>
     <field name="depth_addr" type="u64" check="addr" align="16" optional="true"
