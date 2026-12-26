@@ -129,7 +129,7 @@ static const char fs_vertex_src[] =
    "precision highp float;\n"
    "varying vec4 c;\n"
    "void main() { gl_FragColor = vec4(c.rgb, 1.0); }\n";
-/* a depth texture: its depth as a grey */
+/* a depth texture: its depth as a gray */
 static const char fs_depth_src[] =
    "precision highp float;\n"
    "varying vec2 v;\n"
@@ -189,7 +189,7 @@ color(unsigned i, uint8_t c[RGBA_BYTES])
    c[1] = (uint8_t)(i * 59 + 101);
    c[2] = (uint8_t)(i * 31 + 200);
    if (mode_depth())
-      c[1] = c[2] = c[0]; /* a grey */
+      c[1] = c[2] = c[0]; /* a gray */
    c[3] = 0xff;
 }
 

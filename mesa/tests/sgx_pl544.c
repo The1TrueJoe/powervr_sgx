@@ -9,7 +9,7 @@
  *
  *   sgx_pl544 CASE ...
  *
- *   pt=S     four points of size S (gl_PointSize from a uniform) centerd at (16,16) (48,16)
+ *   pt=S     four points of size S (gl_PointSize from a uniform) centered at (16,16) (48,16)
  *            (16,48) (48,48), plus 0.5 for an odd S: each must cover [c - S/2, c + S/2)
  *            exactly
  *   one=S    one point of size S at (32,32) (plus 0.5 for an odd S): the square cut to the
