@@ -720,21 +720,6 @@ static u32 job_completions(struct pvrsgx_device *sdev, struct pvrsgx_job *job)
 	return job->noops_before - sdev->noops_seen + 1;
 }
 
-/*
- * Whether @job is done though not yet signaled: the oldest on the GPU, no
- * fault held, and its done word or the count says so. Caller holds the fence
- * lock.
- */
-static bool job_done_unseen(struct pvrsgx_device *sdev, struct pvrsgx_job *job)
-{
-	if (job->ta_failed || sdev->faulted ||
-	    list_first_entry_or_null(&sdev->active, struct pvrsgx_job, node) != job)
-		return false;
-	if (sdev->fw.features & PVRSGX_UKFW_DONE_SEQ)
-		return jobs_finished(sdev) >= job_completions(sdev, job);
-	return job_done(job, job->done_cpu ? 0 : pvrsgx_ccb_consumed(sdev));
-}
-
 /* A job off the GPU, done or ended by a reset: its time on it, for fdinfo. */
 static void job_account(struct pvrsgx_job *job, u64 now)
 {
@@ -748,6 +733,21 @@ static bool job_done(struct pvrsgx_job *job, u64 consumed)
 	if (job->done_cpu)
 		return (s32)(READ_ONCE(*job->done_cpu) - job->done_val) >= 0;
 	return job->ccb_seq <= consumed;
+}
+
+/*
+ * Whether @job is done though not yet signaled: the oldest on the GPU, no
+ * fault held, and its done word or the count says so. Caller holds the fence
+ * lock.
+ */
+static bool job_done_unseen(struct pvrsgx_device *sdev, struct pvrsgx_job *job)
+{
+	if (job->ta_failed || sdev->faulted ||
+	    list_first_entry_or_null(&sdev->active, struct pvrsgx_job, node) != job)
+		return false;
+	if (sdev->fw.features & PVRSGX_UKFW_DONE_SEQ)
+		return jobs_finished(sdev) >= job_completions(sdev, job);
+	return job_done(job, job->done_cpu ? 0 : pvrsgx_ccb_consumed(sdev));
 }
 
 /* Whether the oldest job on the GPU is done; for the hard IRQ handler. */
