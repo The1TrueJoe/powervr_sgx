@@ -262,6 +262,7 @@ struct sgxtex_core {
 	uint32_t pe_dma[2];		/* bring-up: end of tile DMAs these (address, control) into pa, not DOUTA */
 	int pe_ptoff_eot;		/* bring-up: the ptoff event runs the end-of-tile program too */
 	uint32_t pe_eot_w0_or;		/* bring-up: bits ORed into the end-of-tile task's DOUTU word 0 */
+	int pbe_words_545;		/* with sgx530: the PBE words in the SGX545's form (the SGX535) */
 };
 void sgxtex_set_core(const struct sgxtex_core *c);
 
