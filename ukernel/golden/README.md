@@ -11,7 +11,7 @@ refactors meant to preserve the image are caught automatically.
 - `sgx530.sha256` — SGX530 image (17248 B), built by
   `ukernel/build.py sgx530`. It is still being brought up, so it changes on
   purpose; the golden catches a shared change that moves it unintentionally.
-- `sgx535.sha256` — SGX535 image (17672 B), built by
+- `sgx535.sha256` — SGX535 image (17640 B), built by
   `ukernel/build.py sgx535`: the image a CE4100 runs. Like the SGX530's, it
   changes on purpose during bring-up.
 - `sgx544.sha256` — SGX544 image (20624 B), built by `ukernel/build.py

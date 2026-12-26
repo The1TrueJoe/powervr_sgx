@@ -2,8 +2,9 @@
 # bounded waits on, working registers in pa). Never checked in; this hash +
 # size is the golden the ukernel-golden CI enforces, so a shared change that
 # perturbs the 535 is caught. It is the image a CE4100 ran back-to-back jobs
-# and full 64x64 renders with (2026-12-25); the 535 is still being brought up,
-# so its image will change on purpose: regenerate with
+# and full 64x64 renders with (2026-12-25), less ISP_END_TILE's completion;
+# the 535 is still being brought up, so its image will change on purpose:
+# regenerate with
 #   python3 ukernel/golden/check.py sgx535 --write
-sha256 c849b116bae85da2e0141dce933cf98d3ebbafa3ba1fa4f7aad02f26bbf8fe4b
-bytes  17672
+sha256 714708a24c9162c1db6ee5df2d8ee3ddbe716ff158ce5700eb1acef46b843372
+bytes  17640
