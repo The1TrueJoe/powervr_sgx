@@ -22,6 +22,8 @@
  *    fill puts outside the clip volume at the end.
  * 2. The draw (sgx_nir_gs_copy): a vertex program that copies a slot's
  *    vec4s to the geometry shader's outputs, the slots drawn as a list.
+ *    Each vec4 an attribute DMA'd from the slots; with outputs past the
+ *    varying sets, loaded by gl_VertexID instead.
  */
 #include <string.h>
 
@@ -700,7 +702,19 @@ sgx_nir_gs_copy(const nir_shader *gs_src, const struct sgx_gs_pass_info *info,
    nir_shader *s = b.shader;
    nir_def *a[SGX_GS_MAX_OUT];
 
-   for (unsigned j = 0; j < info->n_out; j++) {
+   if (opts->load) {
+      nir_def *k =
+         nir_load_uniform(&b, 4, 32, nir_imm_int(&b, 0), .base = opts->k,
+                          .range = 1, .dest_type = nir_type_int32);
+      nir_def *at =
+         nir_iadd(&b, nir_channel(&b, k, 1),
+                  nir_imul_imm(&b, nir_load_vertex_id(&b), info->n_out * 16));
+
+      for (unsigned j = 0; j < info->n_out; j++)
+         a[j] = nir_load_global(&b, 4, 32, nir_iadd_imm(&b, at, j * 16),
+                                .align_mul = 16);
+   }
+   for (unsigned j = 0; !opts->load && j < info->n_out; j++) {
       nir_variable *in =
          nir_variable_create(s, nir_var_shader_in, glsl_uvec4_type(), "slot");
       in->data.location = VERT_ATTRIB_GENERIC0 + j;

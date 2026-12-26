@@ -2437,7 +2437,8 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
                  k->k == SGX_K_LAYER) {
          word = ctx->rt_layer;
          raw = true;
-      } else if (so->gs_pass && k->k >= SGX_K_GS && k->k < SGX_K_GS + 3) {
+      } else if ((so->gs_pass || so->gs_copy_ld) && k->k >= SGX_K_GS &&
+                 k->k < SGX_K_GS + 3) {
          word = ctx->gs_words[k->k - SGX_K_GS];
          raw = true;
       } else if (stage == MESA_SHADER_VERTEX && k->k >= SGX_K_XFB &&
@@ -4582,7 +4583,7 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
       return;
    if (!v->pass->vertex_id_slot || v->pass->n_attribs > PIPE_MAX_ATTRIBS)
       GS_SKIP("a geometry pass without its vertex id");
-   if (v->copy->spill_slot)
+   if (v->copy->spill_slot && !v->copy->gs_copy_ld)
       GS_SKIP("geometry shader outputs past the varying sets");
 
    /* the pass's units: the vertex shader's, then the geometry shader's from
@@ -5324,7 +5325,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
 
       if (ctx->gs_copy && compiled && cvs->xfb_slot == e + 1)
          setup_xfb_slot(&f[e]);
-      else if (ctx->gs_copy)
+      else if (ctx->gs_copy && !ctx->vs->gs_copy_ld)
          f[e] = (struct fetch){
             .base = ctx->gs_capture
                        ? (const uint8_t *)ctx->gs_capture + src * 16
@@ -5469,7 +5470,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       /* only whole primitives: the VDM takes the count as it is */
       if (!u_trim_pipe_prim(info->mode, &count))
          continue;
-      if (ctx->gs_copy && !ctx->gs_capture) {
+      if (ctx->gs_copy && !ctx->gs_capture && !ctx->vs->gs_copy_ld) {
          gs_copy_draw(ctx, &d, f, n_fetch, start, count);
          continue;
       }

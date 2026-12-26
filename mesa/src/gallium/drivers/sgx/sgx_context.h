@@ -233,6 +233,9 @@ struct sgx_pipe_shader {
    bool gs_pass;
    /* vertex: a geometry pass's copy program (its inputs are the slots) */
    bool gs_copy;
+   /* and one that loads them by gl_VertexID (sgx_gs_copy_opts.load): a
+    * gathered draw */
+   bool gs_copy_ld;
    /* geometry: its passes for the vertex shaders it was drawn with */
    struct sgx_gs_variant *gs_variants;
    unsigned n_gs_variants;
