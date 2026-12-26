@@ -438,11 +438,16 @@ What it needs:
   by `gl_VertexID` instead, drawn gathered so its spill input is fed) are in, behind `SGX_DEBUG=gs` until GL 3.2 is advertised (run
   with `MESA_GL_VERSION_OVERRIDE=3.2`). One instance decides each branch for
   its group of four, so the pass's stores are branch-free (a store that
-  doesn't land goes to a spare primitive after the slots). Samplers in either shader of a pass read as
+  doesn't land goes to a spare primitive after the slots). An EmitVertex
+  under the shader's own divergent if holds off by itself, and the pass
+  drops the if; one under a loop with a divergent trip count is not
+  handled yet. Samplers in either shader of a pass read as
   a vertex program's (the geometry shader's units after the vertex
   shader's, 16 in all); not yet buffer textures there. Uniform blocks
   likewise: the geometry shader's after the vertex shader's, 12 in all.
   An instanced draw goes an instance at a time.
+  Under primitive restart (split on the CPU) `gl_PrimitiveIDIn` counts on
+  across the pieces, as across the one draw (`gs_prim_base`).
 - **Transform feedback of a geometry shader's outputs:** a second copy
   program carries the geometry shader's capture (`copy_xfb`). A draw that
   captures waits for its pass, reads the counts, and draws the filled slots

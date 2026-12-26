@@ -403,6 +403,18 @@ GPU is, your login also points EGL at ours alone (`__EGL_VENDOR_LIBRARY_FILENAME
 programs start without loading Debian's Mesa too; a value you set yourself is kept. Log
 out and back in, or restart.
 
+## Embedded images: Buildroot
+
+For a [Buildroot](https://buildroot.org) image instead of Debian, `buildroot/` in this
+repository is an external tree (`BR2_EXTERNAL`) with the whole stack: the kernel driver
+as a Linux kernel extension, the microkernel built for the cores you choose, and the
+`sgx` driver applied to Buildroot's own Mesa. An image for one board builds only its own
+GPU core. Add powervr_sgx to your tree (a git submodule pinned to a release works well),
+point `BR2_EXTERNAL` at its `buildroot/`, and add a fragment such as
+`buildroot/fragments/ce5300.config` to your defconfig.
+[buildroot/README.md](../buildroot/README.md) has the options, the fragments and how to
+pin a release.
+
 ## Reporting problems
 
 Open a [bug report](https://github.com/The1TrueJoe/powervr_sgx/issues/new?template=bug.yml).
