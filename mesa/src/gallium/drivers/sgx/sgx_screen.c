@@ -247,8 +247,12 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
             caps->max_tex_instructions = 16384;
          caps->max_control_flow_depth = 32;
          caps->max_inputs = 16;
-         caps->max_outputs = 16;
-         caps->max_const_buffer0_size = 1024 * sizeof(float);
+         /* GL 3.2's 128 components (past the varying sets: the copy that
+          * loads its slots) */
+         caps->max_outputs = SGX_GS_MAX_OUT;
+         /* GL 3.2's 1024, past what st keeps for its lowered clip planes and
+          * point size (clip_planes 0, point_size_fixed) */
+         caps->max_const_buffer0_size = (1024 + 4 * 8 + 4) * sizeof(float);
          caps->max_const_buffers = sgx_ubos() ? 1 + SGX_MAX_UBOS : 1;
          caps->indirect_const_addr = true;
          caps->max_temps = f->gl_max_temps;
@@ -277,6 +281,10 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
        * memory (sgx_program.c spill_varyings) */
       if (s == MESA_SHADER_FRAGMENT && sgx_bigvary() && !f->host_tiled)
          caps->max_inputs = MAX2(caps->max_inputs, 16);
+      /* GL 3.2's 128 from a geometry shader (gl_MaxFragmentInputComponents;
+       * the vertex shader's stay 16 vectors, max_varyings) */
+      if (s == MESA_SHADER_FRAGMENT && gs)
+         caps->max_inputs = MAX2(caps->max_inputs, 32);
       /* (sgx_bigvary's ES 3.0 counts: st's max_varyings_es) */
       /* fragment: one output a pass, so as many as color buffers (MRT a
        * pass a buffer): GL 3.0's 8.  A host-tiled core draws buffer 0 only */
