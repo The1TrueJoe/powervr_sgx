@@ -272,6 +272,8 @@ export interface EmuProfile {
 	state: string;
 	by?: string;
 	note: string;
+	/** a command to try the profile, shown under the table */
+	try?: { label: string; command: string };
 }
 /** docs/data/emulator.json: the cores tools/sgxemu can stand in for. */
 export function emulatorData(): EmuProfile[] {
