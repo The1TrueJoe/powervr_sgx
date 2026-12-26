@@ -154,6 +154,9 @@ static_assert(SGX_K_POLYOFF < SGX_K_RT_SIZE && SGX_K_RT_SIZE + 2 <= SGX_K_SIZE,
 /* a geometry pass's words (sgx_nir_gs_pass): its corner records' address,
  * its slots' address, its first primitive (ctx->gs_words) */
 #define SGX_K_GS           2772
+/* a layered framebuffer's layer the geometry copy draw keeps, a raw integer
+ * (sgx_gs_copy_opts.layer_k: the w of SGX_K_GS's vec4) */
+#define SGX_K_LAYER (SGX_K_GS + 3)
 
 /* the sample coverage emulation's floats (sgx_program.c lower_coverage): the
  * draw's sample mask, a float a bit of the emulated 2x2 lattice
@@ -193,7 +196,7 @@ static_assert(SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS <= SGX_K_BORDER &&
                  SGX_K_BORDER + 4 * SGX_K_BORDER_UNITS <= SGX_K_BORDER_W &&
                  SGX_K_BORDER_W + 4 * SGX_K_BORDER_UNITS <= SGX_K_LINE &&
                  SGX_K_LINE + 4 <= SGX_K_GS &&
-                 SGX_K_GS + 3 <= SGX_MAX_CONST_K && SGX_K_GS % 4 == 0,
+                 SGX_K_LAYER + 1 <= SGX_MAX_CONST_K && SGX_K_GS % 4 == 0,
               "the border colors and weights after the NPOT levels, then the "
               "line clamp, then the geometry pass's words, under the limit");
 
@@ -225,7 +228,14 @@ struct sgx_pipe_shader {
    /* vertex, a geometry pass's (sgx_gs_for): the geometry shader's uniforms
     * start at this word (0: none) */
    uint16_t gs_ubase;
+   /* and its uniform blocks from this one (gs_draw: the geometry stage's) */
+   uint8_t gs_ubo_base;
    bool gs_pass;
+   /* vertex: a geometry pass's copy program (its inputs are the slots) */
+   bool gs_copy;
+   /* and one that loads them by gl_VertexID (sgx_gs_copy_opts.load): a
+    * gathered draw */
+   bool gs_copy_ld;
    /* geometry: its passes for the vertex shaders it was drawn with */
    struct sgx_gs_variant *gs_variants;
    unsigned n_gs_variants;
@@ -264,6 +274,11 @@ struct sgx_pipe_shader {
     * under native integers, otherwise a float */
    unsigned vertex_id_slot;
    bool vertex_id_int;
+   /* vertex: the fragment shader's gl_PrimitiveID as an input slot + 1 (0:
+    * none), which flat_draw fills with each primitive's number
+    * (sgx_program.c add_primitive_id), an integer as vertex_id_slot's */
+   unsigned prim_id_slot;
+   bool prim_id_int;
    /* vertex: reads gl_InstanceID (an instanced draw goes an instance at a
     * time, sgx_draw_vbo) */
    bool reads_instance_id;
@@ -629,6 +644,11 @@ struct sgx_context {
     * depth and stencil (a later one tests depth EQUAL, writes neither) */
    unsigned rt_plane, recording_plane;
    bool rt_later_pass;
+   /* a layered framebuffer (gl_Layer from a geometry shader, a layered
+    * clear), a pass a layer: the layer past the surfaces' first, and whether
+    * the pass is one of those */
+   unsigned rt_layer;
+   bool rt_layered;
    /* a huge draw's piece, a render each (band_count) */
    bool band_on;
    struct sgxws_rect band;
@@ -659,8 +679,9 @@ struct sgx_context {
     * provoking one (sgx_pipe_shader.line_ends): flat_draw, spill_draw */
    bool flat_ends;
    unsigned rt_index;
-   /* one past the highest view bound to the fragment and vertex stages */
-   unsigned n_views, n_vs_views;
+   /* one past the highest view bound to the fragment, vertex and geometry
+    * stages */
+   unsigned n_views, n_vs_views, n_gs_views;
    /* GL_SAMPLE_COVERAGE's mask (sgx_set_sample_mask), and whether this draw's
     * fragment program emulates the coverage (sgx_draw_vbo, lower_coverage) */
    unsigned sample_mask;
@@ -686,8 +707,23 @@ struct sgx_context {
       uint32_t size, used, seq;
    } gs_mem[8];
    unsigned n_gs_mem, gs_cur;
+   /* while a query counts generated primitives: each geometry pass piece's
+    * counts, in its slots until read (sgx_gs_gen_sum), or when its chunk is
+    * used again. Serial gs_gen_base + i; queries hold serials */
+   struct sgx_gs_gen {
+      uint64_t value;
+      uint32_t off, n, stride; /* dwords into the chunk's map */
+      uint32_t seq;
+      uint8_t k, vpp;
+      bool read;
+   } *gs_gen;
+   unsigned n_gs_gen, max_gs_gen;
+   uint64_t gs_gen_base;
+   unsigned gen_queries;      /* active queries counting them */
+   struct list_head gen_list; /* queries counting them, created */
    const struct sgx_gs_variant *gs_copy;
    uint32_t gs_slots_va;
+   const uint32_t *gs_capture; /* a capture's slots, read on the CPU */
    bool warned_gs;
    struct pipe_vertex_buffer vertex_buffers[PIPE_MAX_ATTRIBS];
    unsigned num_vertex_buffers;
@@ -708,6 +744,13 @@ struct sgx_context {
    /* the vertex stage's (sgx_vtf) */
    struct pipe_sampler_state *vs_samplers[PIPE_MAX_SAMPLERS];
    struct pipe_sampler_view *vs_views[PIPE_MAX_SHADER_SAMPLER_VIEWS];
+   /* the geometry stage's, read by its pass (gs_draw) */
+   struct pipe_sampler_state *gs_samplers[PIPE_MAX_SAMPLERS];
+   struct pipe_sampler_view *gs_views[PIPE_MAX_SHADER_SAMPLER_VIEWS];
+   /* while a geometry pass draws: its vertex program's units, the vertex
+    * shader's then the geometry shader's (sgx_vtx_views) */
+   struct pipe_sampler_view **pass_views;
+   struct pipe_sampler_state **pass_samplers;
 
    /* SGX_STATS=1: where the time goes, printed every 2 s */
    /* objects the frame being recorded has from clears (the stats tell a frame
@@ -753,6 +796,8 @@ struct sgx_context {
     * last stage, ours */
    struct draw_context *ht_draw;
    struct ht_stage *ht_stage;
+   /* the vertex shader's samplers as the draw module samples them */
+   struct pipe_sampler_state ht_vs_samplers[PIPE_MAX_SAMPLERS];
 
    /* draws from unchanged buffers, their vertices gathered and indices
     * rebased once into device memory (sgx_draw.c) */
@@ -838,6 +883,9 @@ struct sgx_context {
 struct sgx_so_target {
    struct pipe_stream_output_target base;
    unsigned written;
+   /* bytes a vertex of the last capture took: glDrawTransformFeedback
+    * draws written / stride vertices */
+   unsigned stride;
    /* the device memory the vertex program stores into (buffer_size bytes
     * from buffer_offset), copied into the buffer after the draw */
    struct sgxws_bo bo;
@@ -866,6 +914,19 @@ static inline struct sgx_context *
 sgx_context(struct pipe_context *pctx)
 {
    return (struct sgx_context *)pctx;
+}
+
+/* the vertex program's units: a geometry pass's while it draws */
+static inline struct pipe_sampler_view **
+sgx_vtx_views(struct sgx_context *ctx)
+{
+   return ctx->pass_views ? ctx->pass_views : ctx->vs_views;
+}
+
+static inline struct pipe_sampler_state **
+sgx_vtx_samplers(struct sgx_context *ctx)
+{
+   return ctx->pass_samplers ? ctx->pass_samplers : ctx->vs_samplers;
 }
 
 struct pipe_context *sgx_context_create(struct pipe_screen *pscreen, void *priv,
@@ -910,12 +971,20 @@ void sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
                      unsigned num_draws);
 void sgx_draw530_shader_deleted(struct sgx_context *ctx, struct sgx_pipe_shader *so);
 void sgx_draw530_fini(struct sgx_context *ctx);
+/* the SGX530's vertex texture fetch, on the CPU: with LLVM's draw module */
+bool sgx_draw530_vtf(void);
 void sgx_program_init(struct sgx_context *ctx);
 
 void sgx_stats_report(struct sgx_context *ctx);
 
 /* submit the frame being recorded (its render runs on while the CPU goes on) */
 void sgx_flush_frame(struct sgx_context *ctx);
+/* the geometry passes' generated primitives of serials lo to hi (false:
+ * not in yet, and wait not set; flush: its frame then flushed) */
+bool sgx_gs_gen_sum(struct sgx_context *ctx, uint64_t lo, uint64_t hi,
+                    bool wait, bool flush, uint64_t *sum);
+/* the counts before serial lo go */
+void sgx_gs_gen_trim(struct sgx_context *ctx, uint64_t lo);
 /* submit it and wait for every render submitted */
 void sgx_finish(struct sgx_context *ctx);
 void sgx_buffer_written(struct sgx_context *ctx, struct sgx_resource *res);

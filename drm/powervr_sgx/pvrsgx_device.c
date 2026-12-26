@@ -663,17 +663,51 @@ static void vdc_irq_enable(struct pvrsgx_device *sdev, bool on)
 	}
 }
 
+/* The host's event timer off, and its event no longer reaching the host. */
+static void event_timer_off(struct pvrsgx_device *sdev)
+{
+	sgx_wr(sdev, SGX_CR_EVENT_TIMER, 0);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE,
+	       sgx_rd(sdev, SGX_CR_EVENT_HOST_ENABLE) & ~SGX_CR_EVENT_STATUS_TIMER);
+}
+
+/*
+ * The host's event timer, which only debugfs runs, on a bring-up core: count
+ * it and clear it through bank 0, and stop it at the count asked for, so an
+ * event that doesn't clear can't hold the line up.
+ */
+static bool irq_timer(struct pvrsgx_device *sdev)
+{
+	struct pvrsgx_event_timer *t = &sdev->timer;
+	u32 status;
+
+	if (atomic_read(&t->left) <= 0)
+		return false;
+	status = sgx_rd(sdev, SGX_CR_EVENT_STATUS);
+	if (!(status & SGX_CR_EVENT_STATUS_TIMER))
+		return false;
+	cmpxchg(&t->status, 0, status);
+	atomic_inc(&t->count);
+	if (!atomic_dec_if_positive(&t->left))
+		event_timer_off(sdev);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR,
+	       SGX_CR_EVENT_STATUS_TIMER | SGX_CR_EVENT_HOST_CLEAR_MASTER_INTERRUPT);
+	return true;
+}
+
 /* The microkernel raises SW_EVENT when it wants the host. */
 static irqreturn_t pvrsgx_irq(int irq, void *arg)
 {
 	struct pvrsgx_device *sdev = arg;
 	unsigned int events = 0;
+	bool timer;
 	u32 status;
 
 	if (!READ_ONCE(sdev->powered)) {
 		vdc_ack(sdev);
 		return IRQ_NONE;
 	}
+	timer = irq_timer(sdev);
 	for (;;) {
 		status = sgx_rd(sdev, SGX_CR_EVENT_STATUS) &
 			 sgx_rd(sdev, SGX_CR_EVENT_HOST_ENABLE);
@@ -699,7 +733,7 @@ static irqreturn_t pvrsgx_irq(int irq, void *arg)
 			break;
 	}
 	if (!events)
-		return IRQ_NONE;
+		return timer ? IRQ_HANDLED : IRQ_NONE;
 	if (!READ_ONCE(sdev->fw_running))
 		return IRQ_HANDLED;
 	/*
@@ -936,6 +970,26 @@ static void irq_teardown(struct pvrsgx_device *sdev)
 }
 
 /*
+ * A @hw_only core's reset (an MP part's whole power-up order: its clocks, the
+ * master pulse, the units' clock gating, the BIF), then the event timer
+ * stopped, every event cleared and the init script, which enables the host's
+ * events (on the SGX544 nothing else yet). At every power-up, and from
+ * debugfs edm_task between its runs. Under the reset lock, or in probe.
+ */
+void pvrsgx_hw_reset(struct pvrsgx_device *sdev)
+{
+	const struct pvrsgx_core_family *fam = sdev->family;
+
+	pvrsgx_reset(sdev, false);
+	sgx_wr(sdev, SGX_CR_EVENT_TIMER, 0);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE, 0);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR, ~0u);
+	for (u32 i = 0; i < fam->num_init_regs; i++)
+		sgx_wr(sdev, fam->init_regs[i].reg, fam->init_regs[i].val);
+	pvrsgx_probe_init_regs(sdev);
+}
+
+/*
  * Bring-up (default off): scratch pages at probe_list_page_addr in directories
  * other than a client VM's, every word probe_list_page_fill, so that an access
  * through those lists doesn't fault: bit 0 of probe_list_page the idle
@@ -1089,6 +1143,77 @@ void pvrsgx_bif_fault_log(struct pvrsgx_device *sdev, u32 client_pd)
 	}
 }
 
+/* Bring-up of a core with no microkernel (@hw_only), after every power-up. */
+void pvrsgx_hw_start(struct pvrsgx_device *sdev)
+{
+	pvrsgx_hw_reset(sdev);
+	sdev->power_ups++;
+	WRITE_ONCE(sdev->powered, true);
+}
+
+/*
+ * Before a @hw_only core powers off: the host's events off and cleared while
+ * the handler can still take one, then the units' clocks gated.
+ */
+void pvrsgx_hw_stop(struct pvrsgx_device *sdev)
+{
+	if (!READ_ONCE(sdev->powered))
+		return;
+	sgx_wr(sdev, SGX_CR_EVENT_TIMER, 0);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE, 0);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE2, 0);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR, ~0u);
+	WRITE_ONCE(sdev->powered, false);
+	pvrsgx_irq_sync(sdev);
+	sgx_wr(sdev, SGX_CR_CLKGATECTL, 0);
+	sgx_wr_opt(sdev, sdev->cr->clkgatectl2, 0);
+}
+
+/* Unbind or shutdown of a @hw_only core: stopped, and not started again. */
+void pvrsgx_hw_unplug(struct pvrsgx_device *sdev)
+{
+	mutex_lock(&sdev->reset_lock);
+	WRITE_ONCE(sdev->lost, true);
+	pvrsgx_hw_stop(sdev);
+	mutex_unlock(&sdev->reset_lock);
+}
+
+/*
+ * Bring-up (debugfs "event_timer", @hw_only): run the host's event timer, with
+ * its event enabled in bank 0, until it has interrupted n times or a second
+ * has passed, then stop it and keep what happened in @timer. Awake, under the
+ * reset lock.
+ */
+void pvrsgx_event_timer_run(struct pvrsgx_device *sdev, u32 period, u32 n)
+{
+	struct pvrsgx_event_timer *t = &sdev->timer;
+	u32 start = atomic_read(&t->count);
+	ktime_t t0;
+	int left;
+
+	t->period = period;
+	t->wanted = n;
+	t->status = 0;
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR,
+	       SGX_CR_EVENT_STATUS_TIMER | SGX_CR_EVENT_HOST_CLEAR_MASTER_INTERRUPT);
+	atomic_set(&t->left, n);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE,
+	       sgx_rd(sdev, SGX_CR_EVENT_HOST_ENABLE) | SGX_CR_EVENT_STATUS_TIMER);
+	t0 = ktime_get();
+	sgx_wr(sdev, SGX_CR_EVENT_TIMER, SGX_CR_EVENT_TIMER_RUN_FLAG |
+	       FIELD_PREP(SGX_CR_EVENT_TIMER_PERIOD_MASK, period));
+	read_poll_timeout(atomic_read, left, left <= 0, 1000, USEC_PER_SEC, false, &t->left);
+
+	event_timer_off(sdev);
+	atomic_set(&t->left, 0);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR,
+	       SGX_CR_EVENT_STATUS_TIMER | SGX_CR_EVENT_HOST_CLEAR_MASTER_INTERRUPT);
+	pvrsgx_irq_sync(sdev);
+	t->us = ktime_us_delta(ktime_get(), t0);
+	t->got = atomic_read(&t->count) - start;
+	t->status_after = sgx_rd(sdev, SGX_CR_EVENT_STATUS);
+}
+
 /*
  * The software state, at the DRM device's release: after unbind, and after the
  * last file is closed, so nothing a file can reach goes before the file does.
@@ -1113,6 +1238,44 @@ static void pvrsgx_device_release(struct drm_device *drm, void *arg)
 	pvrsgx_mmu_destroy(sdev->kernel_mmu);
 	pvrsgx_kmem_pool_fini(sdev);
 	pvrsgx_live_put(sdev);
+}
+
+/* A @hw_only device's release: it has no firmware, jobs or kernel objects. */
+static void hw_only_release(struct drm_device *drm, void *arg)
+{
+	struct pvrsgx_device *sdev = arg;
+
+	probe_list_unmap(sdev);
+	__free_page(sdev->reset_page);
+	pvrsgx_mmu_destroy(sdev->reset_mmu);
+	pvrsgx_mmu_destroy(sdev->idle_mmu);
+	pvrsgx_mmu_destroy(sdev->kernel_mmu);
+	pvrsgx_kmem_pool_fini(sdev);
+	mutex_destroy(&sdev->reset_lock);
+	pvrsgx_live_put(sdev);
+}
+
+/*
+ * A @hw_only core: the interrupt and the power-up, and nothing that needs a
+ * microkernel. Its empty directories are what the BIF is given.
+ */
+static int hw_only_init(struct pvrsgx_device *sdev)
+{
+	int err;
+
+	mutex_init(&sdev->reset_lock);
+	pvrsgx_live_get(sdev);
+	err = drmm_add_action_or_reset(&sdev->base, hw_only_release, sdev);
+	if (err)
+		return err;
+	probe_list_map(sdev);
+	err = irq_setup(sdev);
+	if (err)
+		return err;
+	pvrsgx_hw_start(sdev);
+	drm_info(&sdev->base, "%u cores reset, BIF and interrupt set up; no microkernel (bring-up)\n",
+		 sdev->num_cores);
+	return 0;
 }
 
 int pvrsgx_device_init(struct pvrsgx_device *sdev)
@@ -1149,6 +1312,8 @@ int pvrsgx_device_init(struct pvrsgx_device *sdev)
 	err = identify(sdev);
 	if (err)
 		goto err_mmu;
+	if (sdev->hw_only)
+		return hw_only_init(sdev);
 	err = share_fw_heaps_init(sdev);
 	if (err)
 		goto err_mmu;
@@ -1201,7 +1366,10 @@ err_mmu:
  */
 void pvrsgx_device_unplug(struct pvrsgx_device *sdev)
 {
-	pvrsgx_job_unplug(sdev);
+	if (sdev->hw_only)
+		pvrsgx_hw_unplug(sdev);
+	else
+		pvrsgx_job_unplug(sdev);
 	irq_teardown(sdev);
 }
 

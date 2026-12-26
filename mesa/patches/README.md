@@ -26,6 +26,7 @@
 | 0016 | glsl: a flat packed varying takes the widest precision of what it holds |
 | 0017 | glsl: mark a flat packed varying that carries a float bit pattern |
 | 0018 | mesa/fbobject: let depth_stencil_combine satisfy the ES3 "same image" rule |
+| 0019 | gallivm: report a JIT module MCJIT couldn't link (it runs the code unrelocated) |
 | 0019 | st/mesa: a depth texture's border color goes out as its depth, unswizzled, where st swizzles borders |
 | 0020 | st/mesa: EXT_frag_depth, OES_texture_border_clamp and OES_depth_texture from the driver, not dummy_true |
 | 0021 | st/mesa: the edge flag's output base counts a point size added late |
@@ -33,6 +34,11 @@
 | 0023 | st/mesa: EXT_color_buffer_float only with its float formats multisampled |
 | 0024 | mesa/fbobject: GL_FRAMEBUFFER_UNSUPPORTED for a float attachment only where no extension makes it renderable |
 | 0025 | mesa: glClearBufferfv reports a bad buffer or draw buffer before an incomplete framebuffer |
+| 0026 | gallivm: fail loudly (name the op, abort) on a NIR ALU op it has no code for |
+| 0027 | gallivm: fmad, an fmul then an fadd |
+| 0028 | gallivm: a no-integer shader's bcsel becomes an fcsel, which its own rules turn back into a select, not an flrp it has no code for |
+| 0029 | gallivm: a sampler bit for c = 0.5, the min/mag switch-over GL ES 2.0 requires (the SGX530's vertex textures) |
+| 0030 | gallivm: a non-seamless cube map keeps its wrap modes |
 
 ## Why 0013 is core and not the driver's
 

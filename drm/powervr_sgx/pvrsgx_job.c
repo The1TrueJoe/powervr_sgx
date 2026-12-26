@@ -42,12 +42,14 @@
 #include "pvrsgx_drv.h"
 #include "pvrsgx_dump.h"
 #include "pvrsgx_fw.h"
+#include "pvrsgx_gputime.h"
 #include "pvrsgx_job.h"
 #include "pvrsgx_prime.h"
 #include "pvrsgx_kobj.h"
 #include "pvrsgx_mmu.h"
 #include "pvrsgx_trace.h"
 #include "pvrsgx_ta.h"
+#include "pvrsgx_tskip.h"
 #include "pvrsgx_validate.h"
 #include "pvrsgx_vm.h"
 
@@ -127,18 +129,25 @@ static void pvrsgx_cache_invalidate_ta(struct pvrsgx_device *sdev)
  *    3D stage then waits in the completion path for that 3D to end;
  *  3 (PVRSGX_OVL_ANY_VM): 2, and across VMs: the 3D is routed to its own
  *    directory list in every bank and the TA to list 0.
- * 2 and 3 need sgx544_pb_halves=1 (else they act as 1). The default is 0, the
- * serial path: mode 2 is opt-in (with sgx544_pb_halves=1) until the
- * intermittent TA-finish hang beside a 3D is root-caused, and 3's cross-VM
- * routing hung a 3D once under Weston (docs/porting/ta-3d-overlap.md, §11).
+ * 2 and 3 need sgx544_pb_halves=1 or sgx544_ovl_one_list=1 (else they act as
+ * 1). The halves hang a TA beside a 3D now and then (the page count, §12 of
+ * docs/porting/ta-3d-overlap.md), and 3's cross-VM routing hung a 3D once
+ * under Weston (§11).
+ *
+ * The default, PVRSGX_OVL_AUTO (-1), picks by the microkernel image: 2 on the
+ * one free list when the image leaves the 3D's pages for the host to return
+ * and the TA's and the DPM's events to the host (PVRSGX_UKFW_FOR_ONE_LIST,
+ * docs/porting/ta-3d-single-list.md §10-12), the form that has run without a
+ * hang or a wrong frame; 0 with any other image.
  */
+#define PVRSGX_OVL_AUTO			(-1)
 #define PVRSGX_OVL_OFF			0u
 #define PVRSGX_OVL_SPLIT		1u
 #define PVRSGX_OVL_SAME_VM		2u
 #define PVRSGX_OVL_ANY_VM		3u
-static unsigned int sgx544_overlap = PVRSGX_OVL_OFF;
-module_param(sgx544_overlap, uint, 0444);
-MODULE_PARM_DESC(sgx544_overlap, "SGX544: TA/3D overlap: 0 off, 1 TA and 3D stages run apart but serially, 2 a render's TA beside the previous render's 3D in the same VM, 3 in any VM (default 0; 2 is opt-in until the intermittent TA-finish hang is root-caused; 2 and 3 need sgx544_pb_halves=1)");
+static int sgx544_overlap = PVRSGX_OVL_AUTO;
+module_param(sgx544_overlap, int, 0444);
+MODULE_PARM_DESC(sgx544_overlap, "SGX544: TA/3D overlap: -1 by the microkernel image (default: 2 on the one free list with an image whose features return the 3D's pages by the host and give it the TA's events, else 0), 0 off, 1 TA and 3D stages run apart but serially, 2 a render's TA beside the previous render's 3D in the same VM, 3 in any VM (2 and 3 need sgx544_pb_halves=1 or sgx544_ovl_one_list=1)");
 static unsigned int sgx544_ovl_ta_inval = 1;
 module_param(sgx544_ovl_ta_inval, uint, 0644);
 MODULE_PARM_DESC(sgx544_ovl_ta_inval, "SGX544 overlap: before a TA stage that a 3D runs beside, invalidate every cache as a serial job does (1, default) or the TA's side alone (0)");
@@ -173,7 +182,7 @@ MODULE_PARM_DESC(sgx544_ovl_log, "SGX544 overlap: b0 log the overlap counts ever
 /*
  * The SLC holds what USSE tasks store until something writes it back: the
  * flush and invalidate above runs only before a kick, so a job's stores sat in
- * the cache after its fence signalled and the CPU read the old memory (found
+ * the cache after its fence signaled and the CPU read the old memory (found
  * by the register-spilling probes). SLC_CTRL_FLUSH (0x4d2c) b4 writes
  * the whole cache back; written after jobs finish, before their fences signal.
  * No done bit is known for it (the bits read back as written): the read-back
@@ -839,8 +848,10 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 		WRITE_ONCE(probe_list_3d_live, 0);
 	}
 	/* The timing sample first, so the cache write-back below is not in it. */
-	if (locked && !list_empty(&finished))
+	if (locked && !list_empty(&finished)) {
 		sdev->ovl.done_ns = ktime_get_ns();
+		pvrsgx_gputime_jobs_done(sdev, &finished);
+	}
 	/* Bring-up: the TA's DPM counters after a serial render (no TA stage beside it). */
 	if (locked && !list_empty(&finished) && !more && !sdev->ovl.pending &&
 	    sdev->ovl.mode < PVRSGX_OVL_SAME_VM && READ_ONCE(sdev->powered))
@@ -885,6 +896,7 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 
 		list_del_init(&job->node);
 		job_account(job, now);
+		pvrsgx_gputime_job_signaled(sdev, job, now);
 		trace_pvrsgx_job_done(job->type, job->hw_fence->seqno);
 		dma_fence_signal_locked(job->hw_fence);
 	}
@@ -1049,6 +1061,7 @@ static void job_kicked(struct pvrsgx_device *sdev, struct pvrsgx_job *job)
 
 	job->start_ns = ktime_get_ns();
 	sdev->ovl.kick_3d_ns = job->start_ns;
+	pvrsgx_gputime_job_start(sdev, job);
 	/* After the send, so every no-op ahead of it counts; one just after only delays it. */
 	job->noops_before = READ_ONCE(sdev->noops_sent);
 	trace_pvrsgx_kick(job->type, job->ccb_seq, job->hw_fence->seqno);
@@ -1162,7 +1175,9 @@ static struct dma_fence *run_job_split(struct pvrsgx_job *job, struct dma_fence 
 		if (sdev->ovl.mode >= PVRSGX_OVL_ANY_VM && sdev->ovl.pd_3d)
 			ovl_route_3d(sdev, sdev->ovl.pd_3d);
 	}
+	pvrsgx_gputime_ta_start(job);
 	err = pvrsgx_ta_setup_ta(job);
+	pvrsgx_gputime_ta_end(job);
 	if (err)
 		drm_err_ratelimited(&sdev->base, "TA pass failed (%d); resetting\n", err);
 
@@ -1174,7 +1189,7 @@ static struct dma_fence *run_job_split(struct pvrsgx_job *job, struct dma_fence 
 		job_stage_failed(sdev, job);
 		failed = true;
 	} else if (pvrsgx_job_gpu_busy(sdev)) {
-		/* never signalled before its kick: the accounting of a reset starts here */
+		/* never signaled before its kick: the accounting of a reset starts here */
 		job->start_ns = ktime_get_ns();
 		sdev->ovl.pending = job;
 		sdev->ovl.deferred++;
@@ -1186,6 +1201,9 @@ static struct dma_fence *run_job_split(struct pvrsgx_job *job, struct dma_fence 
 	}
 	mutex_unlock(&sdev->done_lock);
 	dir_list0_release();
+	/* the tile-skip measurement, when on: only queued here, with list 0 released */
+	if (!err)
+		pvrsgx_tskip_after_ta(job);
 	if ((READ_ONCE(sgx544_ovl_log) & PVRSGX_OVL_LOG_COUNTS_FLAG) &&
 	    !(sdev->ovl.overlapped % PVRSGX_OVL_LOG_EVERY) && live)
 		drm_info(&sdev->base, "overlap: %llu TA stages beside a 3D, %llu 3D stages deferred, %llu jobs held\n",
@@ -1201,7 +1219,7 @@ static struct dma_fence *run_job_split(struct pvrsgx_job *job, struct dma_fence 
 /*
  * The turn a held job has (@ovl.turn, its scheduled fence): what the job whose
  * scheduled fence is @own must wait for, or NULL when there is none or it is
- * its own. A turn that was taken, or whose job was killed, has signalled and is
+ * its own. A turn that was taken, or whose job was killed, has signaled and is
  * dropped. By context, as the scheduler ignores a wait on the entity's own jobs.
  */
 static struct dma_fence *ovl_turn_wait(struct pvrsgx_overlap *ovl, const struct dma_fence *own)
@@ -1225,7 +1243,7 @@ static struct dma_fence *ovl_turn_wait(struct pvrsgx_overlap *ovl, const struct 
  * all the credits too, waits until it is scheduled. Without that the running
  * VM's jobs kept passing it, each a new @last_fence to wait for. It can't
  * deadlock: the scheduler calls this only once the job's own dependencies have
- * signalled, so a held job waits for nothing but @last_fence, a job already on
+ * signaled, so a held job waits for nothing but @last_fence, a job already on
  * the GPU, which ends or is reset; the jobs that wait for the turn wait for
  * that one job alone; and a killed job's scheduled fence signals as well.
  */
@@ -1269,6 +1287,7 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 
 	if (sched_job->s_fence->finished.error)
 		return NULL;
+	pvrsgx_gputime_job_run(job);
 	/* A reset context's queued jobs build on work that never finished. */
 	if (READ_ONCE(job->ctx->state) != DRM_POWERVR_SGX_CONTEXT_STATE_OK)
 		return ERR_PTR(-ECANCELED);
@@ -1355,7 +1374,9 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 			 * The TA's pass first, then the kernel's own 3D set-up;
 			 * probe_xfer_regs still overrides both.
 			 */
+			pvrsgx_gputime_ta_start(job);
 			err = pvrsgx_ta_setup(job);
+			pvrsgx_gputime_ta_end(job);
 			if (err) {
 				/*
 				 * The TA never finished: its free list is half-made and the
@@ -1408,6 +1429,7 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 	}
 
 	job->start_ns = ktime_get_ns();
+	pvrsgx_gputime_job_start(sdev, job);
 	/* After the send, so every no-op ahead of it counts; one just after only delays it. */
 	job->noops_before = READ_ONCE(sdev->noops_sent);
 	trace_pvrsgx_kick(job->type, job->ccb_seq, fence->seqno);
@@ -1722,15 +1744,27 @@ int pvrsgx_job_init(struct pvrsgx_device *sdev)
 		.dev = sdev->base.dev,
 	};
 
-	int err;
+	bool safe;
+	int err, ovl;
 
-	/* TA/3D overlap: the SGX544's host-driven TA only (docs/porting/ta-3d-overlap.md) */
-	sdev->ovl.mode = sdev->family->core == PVRSGX_CORE_SGX544 ?
-			 min(READ_ONCE(sgx544_overlap), PVRSGX_OVL_ANY_VM) : PVRSGX_OVL_OFF;
+	/*
+	 * TA/3D overlap: the SGX544's host-driven TA only (docs/porting/ta-3d-overlap.md).
+	 * pvrsgx_fw_init() has read the image's features by now.
+	 */
+	ovl = READ_ONCE(sgx544_overlap);
+	safe = (sdev->fw.features & PVRSGX_UKFW_FOR_ONE_LIST) == PVRSGX_UKFW_FOR_ONE_LIST;
+	if (sdev->family->core != PVRSGX_CORE_SGX544)
+		sdev->ovl.mode = PVRSGX_OVL_OFF;
+	else if (ovl < 0)
+		sdev->ovl.mode = safe ? PVRSGX_OVL_SAME_VM : PVRSGX_OVL_OFF;
+	else
+		sdev->ovl.mode = min_t(u32, ovl, PVRSGX_OVL_ANY_VM);
+	sdev->ovl.one_list = ovl < 0 && sdev->ovl.mode == PVRSGX_OVL_SAME_VM;
 	if (sdev->ovl.mode >= PVRSGX_OVL_SAME_VM)
 		args.credit_limit = PVRSGX_SCHED_CREDITS_OVERLAP;
 	if (sdev->ovl.mode)
-		drm_info(&sdev->base, "TA/3D overlap mode %u\n", sdev->ovl.mode);
+		drm_info(&sdev->base, "TA/3D overlap mode %u%s\n", sdev->ovl.mode,
+			 sdev->ovl.one_list ? ", one free list, by the image's features" : "");
 
 	spin_lock_init(&sdev->fence_lock);
 	mutex_init(&sdev->reset_lock);
@@ -1739,18 +1773,25 @@ int pvrsgx_job_init(struct pvrsgx_device *sdev)
 			 cpu_latency_us < 0 ? sdev->core->cpu_latency_us : cpu_latency_us);
 	INIT_DELAYED_WORK(&sdev->poll_work, poll_work_fn);
 	INIT_WORK(&sdev->reap_work, reap_work_fn);
+	err = pvrsgx_gputime_init(sdev);
+	if (err)
+		return err;
 	sdev->wq = alloc_workqueue("powervr_sgx", WQ_MEM_RECLAIM | WQ_UNBOUND | WQ_HIGHPRI, 0);
-	if (!sdev->wq)
+	if (!sdev->wq) {
+		pvrsgx_gputime_fini(sdev);
 		return -ENOMEM;
+	}
 	sdev->free_wq = alloc_workqueue("powervr_sgx_free", WQ_UNBOUND, 0);
 	if (!sdev->free_wq) {
 		destroy_workqueue(sdev->wq);
+		pvrsgx_gputime_fini(sdev);
 		return -ENOMEM;
 	}
 	sdev->sched_wq = alloc_ordered_workqueue("powervr_sgx_sched", WQ_MEM_RECLAIM | WQ_HIGHPRI);
 	if (!sdev->sched_wq) {
 		destroy_workqueue(sdev->free_wq);
 		destroy_workqueue(sdev->wq);
+		pvrsgx_gputime_fini(sdev);
 		return -ENOMEM;
 	}
 	args.submit_wq = sdev->sched_wq;
@@ -1765,6 +1806,7 @@ int pvrsgx_job_init(struct pvrsgx_device *sdev)
 		sdev->sched_wq = NULL;
 		destroy_workqueue(sdev->free_wq);
 		destroy_workqueue(sdev->wq);
+		pvrsgx_gputime_fini(sdev);
 	}
 	return err;
 }
@@ -1877,6 +1919,7 @@ void pvrsgx_job_fini(struct pvrsgx_device *sdev)
 	destroy_workqueue(sdev->free_wq);
 	sdev->free_wq = NULL;
 	destroy_workqueue(sdev->wq);
+	pvrsgx_gputime_fini(sdev);
 	pvrsgx_coredump_fini(sdev);
 	dma_fence_put(sdev->last_fence);
 	sdev->last_fence = NULL;
@@ -2211,6 +2254,7 @@ static int job_create(struct drm_file *file, const struct drm_powervr_sgx_job *i
 	}
 	job->ctx = ctx;
 	job->type = in->type;
+	pvrsgx_gputime_job_created(job, in->type, file->client_id);
 	INIT_LIST_HEAD(&job->node);
 	ja->job = job;
 	atomic_inc(&sdev->live.jobs);
@@ -2238,6 +2282,7 @@ static int job_create(struct drm_file *file, const struct drm_powervr_sgx_job *i
 		if (err)
 			return err;
 	}
+	pvrsgx_gputime_job_inited(job);
 
 	err = job_sync_ops(file, ja, &in->sync_ops, prev, nprev);
 	if (err)
@@ -2356,6 +2401,7 @@ int pvrsgx_ioctl_submit_jobs(struct drm_device *drm, void *data, struct drm_file
 			}
 		}
 		probe_unmap(job);
+		pvrsgx_gputime_job_queued(job);
 		drm_sched_entity_push_job(&job->base);
 		ja[i].job = NULL;	/* the scheduler owns it now */
 		pushed++;
