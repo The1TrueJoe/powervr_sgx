@@ -85,6 +85,7 @@ set -e
 # didn't run and where it faulted, first
 if [ -f "$OUT/guest/qemu.log" ]; then
 	grep -E 'not modeled|stopped|stalled|fault|fail' "$OUT/guest/qemu.log" | head -n 400 > "$OUT/model-notes.txt" || :
+	grep 'ring: ' "$OUT/guest/qemu.log" > "$OUT/model-ring.txt" || :
 	tail -n 2000 "$OUT/guest/qemu.log" > "$OUT/model-tail.txt"
 	rm -f "$OUT/guest/qemu.log"
 	head -n 60 "$OUT/model-notes.txt"

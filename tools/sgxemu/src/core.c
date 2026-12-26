@@ -132,6 +132,7 @@ void sgxemu_raise(struct sgxemu *e, unsigned int core, uint32_t status_reg, uint
 	uint32_t rising = bits & ~e->core[core].w[status_reg / 4];
 	uint32_t mrising = e->p->master ? bits & ~e->master.w[status_reg / 4] : 0;
 
+	sgxemu_ring(e, SGXEMU_RING_RAISE, status_reg, bits);
 	e->core[core].w[status_reg / 4] |= bits;
 	if (e->p->master)
 		e->master.w[status_reg / 4] |= bits;
@@ -617,12 +618,42 @@ uint32_t sgxemu_window_read(struct sgxemu *e, uint32_t off, bool from_gpu)
 	return v;
 }
 
+/* the last register traffic: host and microkernel writes, host status reads, raises */
+void sgxemu_ring(struct sgxemu *e, unsigned int kind, uint32_t off, uint32_t v)
+{
+	unsigned int i = e->ring_n++ % SGXEMU_RING_ENTRIES;
+
+	e->ring[i].kind = (uint8_t)kind;
+	e->ring[i].off = off;
+	e->ring[i].v = v;
+}
+
+void sgxemu_ring_dump(struct sgxemu *e, const char *why)
+{
+	static const char *const kind[] = { "host wr", "gpu wr", "host rd", "raise" };
+	unsigned int n = e->ring_n < SGXEMU_RING_ENTRIES ? e->ring_n : SGXEMU_RING_ENTRIES;
+
+	if (e->ring_dumps >= SGXEMU_RING_DUMPS_MAX)
+		return;
+	e->ring_dumps++;
+	sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "ring: %s, the last %u register events:", why, n);
+	for (unsigned int k = e->ring_n - n; k != e->ring_n; k++) {
+		unsigned int i = k % SGXEMU_RING_ENTRIES;
+
+		sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "ring: %s 0x%04x 0x%08x",
+			    kind[e->ring[i].kind], e->ring[i].off, e->ring[i].v);
+	}
+}
+
 void sgxemu_window_write(struct sgxemu *e, uint32_t off, uint32_t v, bool from_gpu)
 {
 	int bank = window_bank(e, off);
 	uint32_t r = off & (SGX_BANK_BYTES - 1) & ~3u;
 
-	(void)from_gpu;
+	sgxemu_ring(e, from_gpu ? SGXEMU_RING_GPU_WR : SGXEMU_RING_HOST_WR, off, v);
+	/* the host's recovery after a job it saw no end of (#821): what led up to it */
+	if (!from_gpu && r == SGX_CR_SOFT_RESET && v && e->stats.renders)
+		sgxemu_ring_dump(e, "a host soft reset");
 	/* a register may move the code under its addresses (the MMU's, a reset) */
 	if (e->jit)
 		sgxemu_jit_epoch(e);
@@ -701,6 +732,8 @@ uint32_t sgxemu_read(struct sgxemu *e, uint32_t off)
 {
 	uint32_t v = sgxemu_window_read(e, off, false);
 
+	if ((off & ~3u) == SGX_CR_EVENT_STATUS || (off & ~3u) == SGX_CR_EVENT_STATUS2)
+		sgxemu_ring(e, SGXEMU_RING_HOST_RD, off, v);
 	sgxemu_logf(e, SGXEMU_TRACE_REGS_FLAG, "rd 0x%04x = 0x%08x", off, v);
 	return v;
 }
