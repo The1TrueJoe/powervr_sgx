@@ -75,9 +75,10 @@ and the package inside still says `0.2.0~rc1`.
    A draft of the notes carries a "Draft" note and **TODO** lines while work is still
    landing: none may be left when you tag.
    Add the release's row to `docs/data/releases.json` (its API level and, after a whole
-   sweep, the tests each suite passed), and move `next` on. The website's charts read it;
-   a feature that lands changes its row in `docs/data/features.json`, a new capture goes in
-   `docs/assets/media/media.json`, and nothing under `site/` needs editing.
+   sweep, the tests each suite passed), and move `next` on; the site's checks fail while a
+   published note has no row. The website's charts read it; a feature that lands changes
+   its row in `docs/data/features.json`, the board lab's captures fill the gallery on their
+   own, and nothing under `site/` needs editing ([site/README.md](../site/README.md)).
    Then merge `dev` into `main` with a merge commit, so `main`'s tree is `dev`'s. Releases
    are cut on `main`. Open the pull request from a branch cut from `dev`, such as
    `release-merge/v<version>`, never from `dev` itself: the repository deletes a pull
