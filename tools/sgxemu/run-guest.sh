@@ -11,8 +11,8 @@
 #   --profile NAME      the emulator's profile (tools/sgxemu/src/profile.c) [a31-mp2]
 #   --qemu DIR          where build-qemu.sh built QEMU                     [required]
 #   --kernel FILE       the guest kernel (bzImage or zImage)               [required]
-#   --modules DIR       a directory of .ko files: drm_exec, gpu-sched, drm_gpuvm, drm_shmem_helper
-#                       if they are modules, then powervr_sgx               [required]
+#   --modules DIR       a directory of .ko files: powervr_sgx and the helpers it needs where
+#                       they are modules, loaded in DIR/load.txt's order    [required]
 #   --firmware FILE     the profile core's microkernel, built from ukernel/ [required]
 #   --test FILE         the static powervr_sgx_test for the guest's arch   [required]
 #   --module-args ARGS  powervr_sgx's options [sgx544=1 on an SGX544 profile, else none]
@@ -93,9 +93,13 @@ mkdir -p "$WORK/root/host"
 printf '%s\n' "$RUN" > "$WORK/root/run.cmd"
 cp "$FW" "$WORK/root/lib/firmware/powervr_sgx/$FW_NAME"
 [ -z "${FW_NAME2:-}" ] || cp "$FW" "$WORK/root/lib/firmware/powervr_sgx/$FW_NAME2"
-for m in drm_exec gpu-sched drm_gpuvm drm_shmem_helper powervr_sgx; do
-	[ -f "$MODULES/$m.ko" ] && cp "$MODULES/$m.ko" "$WORK/root/lib/modules/"
-done
+# MODULES/load.txt (guest-ci.sh's): the helpers to load, dependencies first; else the usual four
+cp "$MODULES"/*.ko "$WORK/root/lib/modules/"
+if [ -f "$MODULES/load.txt" ]; then
+	cp "$MODULES/load.txt" "$WORK/root/lib/modules/"
+else
+	printf '%s\n' drm_exec gpu-sched drm_gpuvm drm_shmem_helper > "$WORK/root/lib/modules/load.txt"
+fi
 [ -f "$WORK/root/lib/modules/powervr_sgx.ko" ] || die "no powervr_sgx.ko in $MODULES"
 cat > "$WORK/root/init" <<EOF
 #!/bin/busybox sh
@@ -106,7 +110,7 @@ mount -t devtmpfs dev /dev
 # without DEVTMPFS_MOUNT the kernel started init with no console
 exec < /dev/console > /dev/console 2>&1
 mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
-for m in drm_exec gpu-sched drm_gpuvm drm_shmem_helper; do
+for m in \$(cat /lib/modules/load.txt); do
 	[ -f /lib/modules/\$m.ko ] && insmod /lib/modules/\$m.ko
 done
 echo "sgxemu-guest: loading powervr_sgx"
