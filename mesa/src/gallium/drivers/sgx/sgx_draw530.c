@@ -951,7 +951,17 @@ ht_vs_textures(struct sgx_context *ctx, struct draw_context *draw,
    if (!n || !sgx_draw530_vtf())
       return;
    n = MIN2(n, PIPE_MAX_SAMPLERS);
-   draw_set_samplers(draw, MESA_SHADER_VERTEX, ctx->vs_samplers, n);
+   struct pipe_sampler_state *smp[PIPE_MAX_SAMPLERS] = {0};
+   for (unsigned i = 0; i < n; i++) {
+      if (ctx->vs_samplers[i]) {
+         /* ES 2.0 and GL 2.1: magnified up to lod 0.5 under a LINEAR mag
+          * and a NEAREST_MIPMAP_* min (Mesa patch 0029) */
+         ctx->ht_vs_samplers[i] = *ctx->vs_samplers[i];
+         ctx->ht_vs_samplers[i].min_mag_switch_half = 1;
+         smp[i] = &ctx->ht_vs_samplers[i];
+      }
+   }
+   draw_set_samplers(draw, MESA_SHADER_VERTEX, smp, n);
    draw_set_sampler_views(draw, MESA_SHADER_VERTEX, ctx->vs_views, n);
    for (unsigned i = 0; i < n; i++) {
       struct pipe_sampler_view *view = ctx->vs_views[i];

@@ -4178,6 +4178,7 @@ TEST_F(sgx_compile_test, geometry_pass)
    EXPECT_EQ(info.slots, 6u); /* and the spare triangle */
    EXPECT_EQ(info.n_out, 2u);
    EXPECT_EQ(info.loc[info.pos], VARYING_SLOT_POS);
+   EXPECT_EQ(info.count_vec4, 3u * 2u + info.pos); /* the spare's position */
 
    /* compiled as the driver compiles it: the vertex id an attribute */
    nir_variable *vid =

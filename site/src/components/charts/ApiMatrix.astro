@@ -1,0 +1,111 @@
+---
+// SPDX-License-Identifier: MIT
+// Which OpenGL and OpenGL ES versions each release offers on the SGX545, the
+// one dev is working toward, and Intel's closed driver beside them.
+import Plate from '../Plate.astro';
+import { intelApi, releasesData } from '../../lib/data';
+
+interface Props {
+	n?: number;
+}
+const { n } = Astro.props;
+const d = releasesData();
+const intel = intelApi();
+const v = (s?: string) => (s ? parseFloat(s) : 0);
+const apis = [
+	...['3.2', '3.1', '3.0', '2.1'].map((ver) => ({ api: 'gl' as const, ver, label: `OpenGL ${ver}` })),
+	...['3.0', '2.0'].map((ver) => ({ api: 'gles' as const, ver, label: `OpenGL ES ${ver}` })),
+];
+const released = d.releases;
+const current = released[released.length - 1];
+type State = 'yes' | 'progress' | 'no';
+const cols: { name: string; sub?: string; kind: 'rel' | 'next' | 'intel'; state: (a: (typeof apis)[number]) => State }[] = [
+	...released.map((r) => ({
+		name: r.version.replace(/^v/, ''),
+		kind: 'rel' as const,
+		state: (a: (typeof apis)[number]) => (v(r[a.api]) >= v(a.ver) ? 'yes' : 'no') as State,
+	})),
+	...(d.next
+		? [
+				{
+					name: d.next.version.replace(/^v/, ''),
+					sub: 'next',
+					kind: 'next' as const,
+					state: (a: (typeof apis)[number]) =>
+						(v(current[a.api]) >= v(a.ver) ? 'yes' : v(d.next![a.api]) >= v(a.ver) ? 'progress' : 'no') as State,
+				},
+			]
+		: []),
+	{ name: 'Intel', sub: 'closed', kind: 'intel' as const, state: (a: (typeof apis)[number]) => (v(intel[a.api]) >= v(a.ver) ? 'yes' : 'no') as State },
+];
+
+const L = 112;
+const cw = 50;
+const ch = 26;
+const gapX = 4;
+const gapY = 4;
+const head = 40;
+const sepBefore = cols.findIndex((c) => c.kind === 'intel');
+const colX = (i: number) => L + i * (cw + gapX) + (i >= sepBefore ? 16 : 0);
+const groupGap = 12;
+const rowY = (i: number) => head + i * (ch + gapY) + (apis[i].api === 'gles' ? groupGap : 0);
+const W = colX(cols.length - 1) + cw + 4;
+const H = rowY(apis.length - 1) + ch + 6;
+const word = { yes: 'offered', progress: 'in progress', no: 'not offered' };
+---
+
+<Plate n={n} title="API level per release" meta="SGX545">
+	<ul class="legend-row" aria-hidden="true">
+		<li><span class="swatch" style="background:var(--c1)"></span>Offered</li>
+		<li><span class="swatch dashed"></span>In progress</li>
+		<li><span class="swatch" style="background:var(--c-them)"></span>Intel's closed driver</li>
+	</ul>
+	<div class="chart-scroll">
+		<svg class="chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`OpenGL ${current.gl} and OpenGL ES ${current.gles} since ${released.find((r) => r.gl === current.gl)?.version}; ${d.next ? `OpenGL ${d.next.gl} in progress for ${d.next.version}; ` : ''}Intel's driver offers OpenGL ES ${intel.gles ?? 'none'}.`}>
+			{
+				cols.map((c, i) => (
+					<g>
+						<text x={colX(i) + cw / 2} y={c.sub ? 16 : 24} text-anchor="middle" font-size="12.5" class="t-mono t-strong">{c.name}</text>
+						{c.sub && <text x={colX(i) + cw / 2} y="31" text-anchor="middle" font-size="11">{c.sub}</text>}
+					</g>
+				))
+			}
+			{
+				apis.map((a, ri) => (
+					<g>
+						<text x={L - 12} y={rowY(ri) + ch / 2 + 4.5} text-anchor="end" font-size="13" class="t-strong">{a.label}</text>
+						{cols.map((c, ci) => {
+							const s = c.state(a);
+							const fill = s === 'yes' ? (c.kind === 'intel' ? 'var(--c-them)' : 'var(--c1)') : 'transparent';
+							return (
+								<rect
+									class="hit"
+									x={colX(ci) + (s === 'progress' ? 1 : 0)}
+									y={rowY(ri) + (s === 'progress' ? 1 : 0)}
+									width={cw - (s === 'progress' ? 2 : 0)}
+									height={ch - (s === 'progress' ? 2 : 0)}
+									rx="4"
+									style={s === 'no' ? 'fill:var(--c-grid);opacity:.55' : s === 'progress' ? 'fill:none;stroke:var(--c1);stroke-width:2;stroke-dasharray:5 3' : `fill:${fill}`}
+								>
+									<title>{`${a.label}, ${c.kind === 'intel' ? "Intel's driver" : c.name}: ${word[s]}`}</title>
+								</rect>
+							);
+						})}
+					</g>
+				))
+			}
+		</svg>
+	</div>
+	<Fragment slot="caption">
+		{d.next ? `${d.next.note} ` : ''}Intel's column is its own Linux driver for this GPU, from README.md's results table.
+		Source: <code>docs/data/releases.json</code>.
+	</Fragment>
+	<table slot="table">
+		<thead><tr><th>Release</th><th>OpenGL</th><th>OpenGL ES</th></tr></thead>
+		<tbody>
+			{released.map((r) => <tr><td>{r.version}</td><td>{r.gl}</td><td>{r.gles}</td></tr>)}
+			{d.next && <tr><td>{d.next.version} (next)</td><td>{d.next.gl}, in progress</td><td>{d.next.gles}</td></tr>}
+			<tr><td>Intel's driver</td><td>{intel.gl ?? 'none'}</td><td>{intel.gles ?? 'none'}</td></tr>
+		</tbody>
+	</table>
+</Plate>

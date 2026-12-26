@@ -1,0 +1,79 @@
+gallivm: c = 0.5, the min/mag switch-over GL ES 2.0 requires
+
+GL ES 2.0 and GL 3.0 and older put the switch-over at c = 0.5 when the
+magnification filter is LINEAR and the minification filter is
+NEAREST_MIPMAP_NEAREST or NEAREST_MIPMAP_LINEAR. GL 4.1 lets an
+implementation pick c = 0 or that rule, and gallivm always picks 0, so a
+lod in (0, 0.5] samples the nearest texel where an ES 2.0 sampler takes
+the linear magnification of the base level. A sampler state bit,
+min_mag_switch_half, asks for c = 0.5; a driver whose APIs need it sets
+it, and nothing else changes.
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_sample.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_sample.c
+@@ -227,6 +227,13 @@
+    state->min_mip_filter    = sampler->min_mip_filter;
+    state->seamless_cube_map = sampler->seamless_cube_map;
+    state->reduction_mode    = sampler->reduction_mode;
++   /* the switch-over GL ES 2.0 requires and GL 4.1 allows (see
++    * lp_build_lod_selector) */
++   state->min_mag_switch_half =
++      sampler->min_mag_switch_half &&
++      sampler->mag_img_filter == PIPE_TEX_FILTER_LINEAR &&
++      sampler->min_img_filter == PIPE_TEX_FILTER_NEAREST &&
++      sampler->min_mip_filter != PIPE_TEX_MIPFILTER_NONE;
+    if (sampler->max_anisotropy > 1)
+       state->aniso = sampler->max_anisotropy;
+ 
+@@ -1143,6 +1150,7 @@
+     * 0.  Note that the always c = 0 behavior is new (first appearing in GL
+     * 3.1 spec), old GL versions required 0.5 for the modes listed above.  I
+     * have no clue about the (undocumented) wishes of d3d9/d3d10 here!
++    * A sampler with min_mag_switch_half asks for c = 0.5.
+     */
+ 
+    LLVMValueRef rho = NULL;
+@@ -1194,6 +1202,7 @@
+           */
+ 
+          if (!lod_bias && !is_lodq && !min_lod &&
++             !bld->static_sampler_state->min_mag_switch_half &&
+              !bld->static_sampler_state->lod_bias_non_zero &&
+              !bld->static_sampler_state->apply_max_lod &&
+              !bld->static_sampler_state->apply_min_lod &&
+@@ -1320,8 +1329,11 @@
+       }
+    }
+ 
+-   *out_lod_positive = lp_build_cmp(lodf_bld, PIPE_FUNC_GREATER,
+-                                    lod, lodf_bld->zero);
++   *out_lod_positive = lp_build_cmp(lodf_bld, PIPE_FUNC_GREATER, lod,
++                                    bld->static_sampler_state->min_mag_switch_half
++                                       ? lp_build_const_vec(bld->gallivm,
++                                                            lodf_bld->type, 0.5)
++                                       : lodf_bld->zero);
+ 
+    if (mip_filter == PIPE_TEX_MIPFILTER_LINEAR) {
+       if (!bld->no_brilinear) {
+--- a/src/gallium/auxiliary/gallivm/lp_bld_sample.h
++++ b/src/gallium/auxiliary/gallivm/lp_bld_sample.h
+@@ -252,6 +252,7 @@
+    unsigned seamless_cube_map:1;
+    unsigned aniso:5;
+    unsigned reduction_mode:2;
++   unsigned min_mag_switch_half:1; /**< magnified up to lod 0.5 */
+ };
+ 
+ 
+--- a/src/gallium/include/pipe/p_state.h
++++ b/src/gallium/include/pipe/p_state.h
+@@ -470,7 +470,8 @@
+    unsigned seamless_cube_map:1;
+    unsigned border_color_is_integer:1;
+    unsigned reduction_mode:2;    /**< PIPE_TEX_REDUCTION_x */
+-   unsigned pad:5;               /**< take bits from this for new members */
++   unsigned min_mag_switch_half:1; /**< c = 0.5 (GL ES 2.0, GL 3.0 and older) */
++   unsigned pad:4;               /**< take bits from this for new members */
+    float lod_bias;               /**< LOD/lambda bias */
+    float min_lod, max_lod;       /**< LOD clamp range, after bias */
+    union pipe_color_union border_color;

@@ -78,19 +78,21 @@ to remove it all again. To try it without installing anything, boot the
 
 ## What works
 
+<!-- cores.json:what-works -->
 | GPU | Hardware | Status |
 |---|---|---|
-| SGX545 | Intel Cedarview: Atom N2100, N2600, N2800, D2500, D2550, D2560, D2700 (GMA 3600/3650) | 🟢 **Supported.** Debian 13 packages, OpenGL 3.1 and ES 3.0 |
-| SGX545 | Intel Atom CE5300 series (CE5310 to CE5348) | 🟢 **Supported.** OpenGL 3.1 and ES 3.0 |
-| SGX545 | Intel Clover Trail: Atom Z2760 | 🟢 **Works**, tested on an HP ElitePad 900; manual setup ([notes](docs/porting/cores/clovertrail.md)) |
-| SGX530 | TI OMAP3 (OMAP3430, OMAP3530, OMAP3630, DM3730), AM335x, AM3517 | 🟡 **Experimental**, off by default: OpenGL ES 2.0 in part, on an OMAP3630 board ([notes](docs/porting/cores/sgx530.md), [help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/560)) |
+| SGX545 | Intel Cedarview: Atom N2100, N2600, N2800, D2500, D2550, D2560, D2700 (GMA 3600/3650) | 🟢 **Supported**: Debian 13 packages, OpenGL 3.1 and ES 3.0 |
+| SGX545 | Intel Atom CE5300 series (CE5310 to CE5348) | 🟢 **Supported**: OpenGL 3.1 and ES 3.0 |
+| SGX545 | Intel Clover Trail: Atom Z2760 | 🟢 **Works**: tested on an HP ElitePad 900; manual setup ([notes](docs/porting/cores/clovertrail.md)) |
+| SGX530 | TI OMAP3 (OMAP3430, OMAP3530, OMAP3630, DM3730), AM335x, AM3517 | 🟡 **Experimental**: off by default; OpenGL ES 2.0 in part, on an OMAP3630 board ([notes](docs/porting/cores/sgx530.md), [help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/560)) |
 | SGX544 (5XT) | Allwinner A31, A83T; TI OMAP4470, OMAP5, AM57xx; MediaTek MT6589, MT8125 | 🟡 **Experimental**: being ported, not in the packages yet ([help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/561)) |
-| SGX535 | Intel CE4100 (Logitech Revue), CE3100, CE4200; Poulsbo (GMA 500), Oak Trail (GMA 600) | 🟠 **In bring-up** on a CE4100 ([help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/562)) |
+| SGX535 | Intel CE4100 (Logitech Revue), CE3100, CE4200; Poulsbo (GMA 500), Oak Trail (GMA 600) | 🟠 **In bring-up**: on a CE4100 ([help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/562)) |
 | SGX540 | TI OMAP4430, OMAP4460; Samsung Exynos 3110 (S5PV210); Ingenic JZ4780; Intel Atom Z2420, Z2460 | ⚪ **Not started**: [have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware) |
 | SGX531 | MediaTek MT6513, MT6573, MT6575, MT6577 | ⚪ **Not started**: one device is tracked in [#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70) |
 | SGX543 (5XT) | Apple A5, A5X, A6; Sony PlayStation Vita; Renesas R-Car H1 | ⚪ **Not started**: [have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware) |
 | SGX554 (5XT) | Apple A6X | ⚪ **Not started**: [have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware) |
 | SGX520 | No widely sold chips | ⚪ **Not started** |
+<!-- /cores.json:what-works -->
 
 🟢 supported or works &nbsp;·&nbsp; 🟡 experimental, behind an option &nbsp;·&nbsp; 🟠 in bring-up &nbsp;·&nbsp; ⚪ not started: hardware and help wanted ([Get involved](#get-involved)). Every PowerVR Series5 (SGX) and Series5XT core is listed; 5XT cores are marked.
 
@@ -181,6 +183,7 @@ flowchart TB
 | Firmware | [`ukernel/`](ukernel/) | The open microkernel for the GPU's embedded processor, in USSE assembly, built with our own assembler. |
 | GL driver | [`mesa/`](mesa/) | `sgx`, a Mesa gallium driver with a NIR to USSE compiler, kept as a patch series on Mesa 26.2.5. |
 | Tools | [`tools/`](tools/) | The ISA assemblers and disassemblers, the offline microkernel emulator, decoders and hardware tests. |
+| Emulator | [`tools/sgxemu/`](tools/sgxemu/) | An emulated SGX, by [Andrew Haines](https://github.com/andrewd207), as a QEMU device or a library. CI runs the real kernel driver, microkernel and GL driver on it with no board. The SGX544 is done; the SGX545 and SGX530 are in progress. |
 | Packages | [`.github/workflows/`](.github/workflows/) | The Debian 13 packages, built and tested in CI on every release. |
 | Test stick | [`kit/`](kit/) | The live Debian USB image for Cedarview testers. |
 | Website | [`site/`](site/) | The project website, built from this README and `docs/`, published with the apt repository. |
@@ -245,6 +248,8 @@ board nobody has tried is just as useful as code.
   [docs/CORES.md](docs/CORES.md) and the porting guide, [docs/porting/](docs/porting/README.md).
   The SGX cores marked USSE there share the SGX545's instruction set, so most of a port is
   that core's facts and its platform glue.
+- **No board?** Run the stack on the emulator, [tools/sgxemu](tools/sgxemu/README.md): the
+  kernel driver and microkernel in a QEMU guest, or our GL driver and dEQP on a PC.
 - **Report a bug** with the [bug template](https://github.com/The1TrueJoe/powervr_sgx/issues/new?template=bug.yml),
   and a security problem as [SECURITY.md](SECURITY.md) describes.
 

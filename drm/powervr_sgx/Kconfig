@@ -68,6 +68,17 @@ config DRM_POWERVR_SGX_OF
 
 	  Say N unless this kernel is for such an SoC.
 
+config DRM_POWERVR_SGX_EMU
+	bool "Emulated SGX544 (QEMU sgxemu, tools/sgxemu)"
+	depends on DRM_POWERVR_SGX
+	help
+	  Bind to the emulated SGX544 of tools/sgxemu: QEMU's sgxemu-pci
+	  function (QEMU's vendor ID, device 0x5440) on any PCI machine, and,
+	  with DRM_POWERVR_SGX_OF, its "img,powervr-sgx544-emu" node on the
+	  ARM virt machine. No real hardware has either ID.
+
+	  Say N unless this kernel is a test guest for the emulator.
+
 config DRM_POWERVR_SGX_BRINGUP_PROBES
 	bool "Bring-up register probes for the PowerVR SGX5xx driver"
 	depends on DRM_POWERVR_SGX

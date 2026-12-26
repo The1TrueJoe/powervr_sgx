@@ -22,6 +22,8 @@
  *    fill puts outside the clip volume at the end.
  * 2. The draw (sgx_nir_gs_copy): a vertex program that copies a slot's
  *    vec4s to the geometry shader's outputs, the slots drawn as a list.
+ *    Each vec4 an attribute DMA'd from the slots; with outputs past the
+ *    varying sets, loaded by gl_VertexID instead.
  */
 #include <string.h>
 
@@ -595,6 +597,19 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
       }
       nir_pop_loop(&gb, NULL);
    }
+   /* the vertices of the primitives it emitted: x of the spare's first
+    * position (w still behind the eye), read only by a query */
+   info->count_vec4 = spare * info->n_out + (pos >= 0 ? pos : 0);
+   if (info->slots) {
+      nir_builder gb = nir_builder_at(nir_after_impl(gimpl));
+      nir_def *z = nir_imm_float(&gb, 0.0f);
+      nir_def *n = nir_u2f32(&gb, nir_load_var(&gb, gst.slot));
+
+      nir_store_global(
+         &gb, nir_vec4(&gb, n, z, z, nir_imm_float(&gb, -1.0f)),
+         nir_iadd_imm(&gb, nir_load_param(&gb, 0), info->count_vec4 * 16),
+         .write_mask = 0xf, .align_mul = 16);
+   }
 
    /* the pass: its invocation is primitive p of the piece */
    struct hash_table *vmap = _mesa_pointer_hash_table_create(NULL);
@@ -687,7 +702,19 @@ sgx_nir_gs_copy(const nir_shader *gs_src, const struct sgx_gs_pass_info *info,
    nir_shader *s = b.shader;
    nir_def *a[SGX_GS_MAX_OUT];
 
-   for (unsigned j = 0; j < info->n_out; j++) {
+   if (opts->load) {
+      nir_def *k =
+         nir_load_uniform(&b, 4, 32, nir_imm_int(&b, 0), .base = opts->k,
+                          .range = 1, .dest_type = nir_type_int32);
+      nir_def *at =
+         nir_iadd(&b, nir_channel(&b, k, 1),
+                  nir_imul_imm(&b, nir_load_vertex_id(&b), info->n_out * 16));
+
+      for (unsigned j = 0; j < info->n_out; j++)
+         a[j] = nir_load_global(&b, 4, 32, nir_iadd_imm(&b, at, j * 16),
+                                .align_mul = 16);
+   }
+   for (unsigned j = 0; !opts->load && j < info->n_out; j++) {
       nir_variable *in =
          nir_variable_create(s, nir_var_shader_in, glsl_uvec4_type(), "slot");
       in->data.location = VERT_ATTRIB_GENERIC0 + j;

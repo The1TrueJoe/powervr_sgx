@@ -1,0 +1,65 @@
+---
+// SPDX-License-Identifier: MIT
+// Each core's tier as a ladder: wanted, bring-up, experimental, supported
+// (docs/data/cores.json).
+import Plate from '../Plate.astro';
+import { coreInfo } from '../../lib/data';
+import { withBase } from '../../lib/repo';
+
+interface Props {
+	n?: number;
+}
+const { n } = Astro.props;
+const { cores, wanted } = coreInfo();
+const tiers = ['wanted', 'bring-up', 'experimental', 'supported'];
+const rows = [
+	...cores.map((c) => ({ name: c.name, sub: c.isa, level: c.level, tier: c.tier })),
+	...(wanted.length ? [{ name: `${wanted.length} more cores`, sub: wanted.join(' · '), level: 1, tier: 'wanted' }] : []),
+];
+const L = 150;
+const cw = 96;
+const gap = 3;
+const ch = 24;
+const rowH = 40;
+const head = 26;
+const W = L + tiers.length * (cw + gap) + 4;
+const H = head + rows.length * rowH;
+const cx = (i: number) => L + i * (cw + gap);
+---
+
+<Plate n={n} title="Where each core stands" meta={`${cores.length} cores in the tree`}>
+	<div class="chart-scroll">
+		<svg class="chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={rows.map((r) => `${r.name}: ${r.tier}`).join('; ')}>
+			{tiers.map((t, i) => <text x={cx(i) + cw / 2} y="15" text-anchor="middle" font-size="12" class="t-mono">{t}</text>)}
+			{
+				rows.map((r, ri) => {
+					const y = head + ri * rowH + (rowH - ch) / 2;
+					return (
+						<g>
+							<text x="0" y={y + 11} font-size="14" class="t-strong t-mono">{r.name}</text>
+							<text x="0" y={y + 26} font-size="11">{r.sub.length > 26 ? r.sub.replace(/SGX/g, '') : r.sub}</text>
+							{tiers.map((t, i) => (
+								<rect
+									class="hit"
+									x={cx(i)}
+									y={y}
+									width={cw}
+									height={ch}
+									rx={i === r.level - 1 ? 4 : 2}
+									style={i < r.level ? `fill:var(--tier${i + 1})` : 'fill:var(--c-grid);opacity:.55'}
+								>
+									<title>{`${r.name}: ${r.tier}${i < r.level ? '' : ` (not yet ${t})`}`}</title>
+								</rect>
+							))}
+						</g>
+					);
+				})
+			}
+		</svg>
+	</div>
+	<Fragment slot="caption">
+		Supported cores are tested on hardware before every release; experimental ones ship off by default behind a module
+		option; bring-up means nothing in a release drives it yet. <a href={withBase('/docs/cores/')}>How a core moves up</a>.
+		Source: <code>docs/data/cores.json</code>.
+	</Fragment>
+</Plate>

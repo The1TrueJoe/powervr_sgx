@@ -86,6 +86,9 @@ struct sgx_gs_variant {
    uint32_t vs_id;
    bool flatshade_first;
    struct sgx_pipe_shader *pass, *copy;
+   /* the copy with the geometry shader's capture (NULL: none), for
+    * transform feedback (gs_draw) */
+   struct sgx_pipe_shader *copy_xfb;
    /* the copy that keeps one layer's primitives (SGX_K_LAYER), when the
     * geometry shader writes gl_Layer */
    struct sgx_pipe_shader *copy_layered;

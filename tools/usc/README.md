@@ -25,6 +25,12 @@ programs for the A/B harness; the compiler itself doesn't know the container.
 | `glmark2_corpus.py` | glmark2's shaders as a corpus file (generated from a glmark2 checkout, not committed) |
 | `hw/glt.c`, `hw/uspsub.c`, `hw/hwcmp.py`, `hw/calib.py` | CE5300 board: draw with the DDK's driver running our USPs, against the DDK's own |
 | `tests/gl4es/` | gl4es's Minecraft 1.7.10 shaders (`fpegen.c` runs gl4es's generator) and `mc_run.py` |
+| `tests/iregs/compare.sh` | SGX544: every `sgx2_compiler_test` program with the internal registers forced against none, by value in `usse_sim.py` (the compiler keeps the cheaper, so its own choice hides a wrong internal form). Run it with the `sgx` test suite |
+| `tests/pareuse/check.sh`, `tests/depwrap/check.sh` | SGX544: the same comparison for the varyings' dead pa registers reused (`nopareuse`) and for dependent reads past the pa window (`depwrap`) |
+| `tests/levels/check.sh` | SGX544: the state words each `level_read_*` program gives a read of one mipmap level, in `usse_sim.py` at LODs around each level's limits |
+| `tests/f16src/check.sh` | SGX544: a texel's blue and alpha unpacked from a temporary other than the read's (`texture_f16_unpack_source_number`), by value |
+| `int_edge_check.py` | SGX544: the native-integer shortcuts at edge values (0, ±1, INT_MIN, INT_MAX, powers of two), compiled with `sgxc -2 -G 300` and run in `usse_sim.py` |
+| `fakegpu/fakegpu.c` | a pretend SGX544 under `LD_PRELOAD` whose jobs finish as soon as they are submitted: a real GLES client's CPU side (compiles above all) on a PC, nothing drawn |
 
 ## Building
 
@@ -50,6 +56,10 @@ sgxc [-v] [-p] [-C core] [-S] [-u name=k] [-a name=slot] [-s name=unit] -o prefi
 subset, no F16, one phase); the default is the SGX545. `-S` also writes
 `prefix.<stage>.info`, the rest of the compiler's output (constants, iterations, samples,
 blocks), which `shader_diff.py` compares with the words.
+
+`-2` compiles for the USSE2 backend (the SGX544) as its gallium driver sets it up: no F16
+forms, one phase, the varyings packed. `usse_sim.py` runs its output, and `int_edge_check.py`
+checks the native-integer shortcuts that way at edge values.
 
 `-p` compiles mediump in F16, the way the DDK does. `-u`, `-a` and `-s` pin the constant
 numbers, attribute slots and sampler numbers. The DDK's GLSL compiler chooses those itself

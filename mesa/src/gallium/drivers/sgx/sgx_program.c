@@ -10435,6 +10435,7 @@ vs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    (*slot)->gs_ubase = vs->gs_ubase;
    (*slot)->gs_ubo_base = vs->gs_ubo_base;
    (*slot)->gs_copy = vs->gs_copy;
+   (*slot)->gs_copy_ld = vs->gs_copy_ld;
    tex_key_set(*slot, &k);
    if (!compile_shader(ctx, *slot, vs->nir, fs ? fs->vary : NULL, k.srgb,
                        k.srgb_filter, k.swz, k.not_bgra, vtx_fmt, points,
@@ -10896,6 +10897,8 @@ sgx_delete_gs_state(struct pipe_context *pctx, void *hwcso)
    for (unsigned i = 0; i < so->n_gs_variants; i++) {
       sgx_delete_shader_state(pctx, so->gs_variants[i].pass);
       sgx_delete_shader_state(pctx, so->gs_variants[i].copy);
+      if (so->gs_variants[i].copy_xfb)
+         sgx_delete_shader_state(pctx, so->gs_variants[i].copy_xfb);
       if (so->gs_variants[i].copy_layered)
          sgx_delete_shader_state(pctx, so->gs_variants[i].copy_layered);
    }
@@ -11009,11 +11012,19 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
 
    if (!pass)
       return NULL;
-   const struct sgx_gs_copy_opts all = {.layer_k = -1},
-                                 layered = {.layer_k = SGX_K_GS / 4};
+   struct sgx_gs_copy_opts all = {.layer_k = -1},
+                           layered = {.layer_k = SGX_K_GS / 4};
    nir_shader *copy = sgx_nir_gs_copy(gs->nir, &v.info, &all);
    v.pass = gs_program(&ctx->base, pass);
    v.copy = gs_program(&ctx->base, copy);
+   /* outputs past the varying sets: a copy that loads its slots (the spill
+    * input needs gathered vertices, not the slots' DMA) */
+   if (v.pass && v.copy && v.copy->spill_slot) {
+      sgx_delete_shader_state(&ctx->base, v.copy);
+      all.load = layered.load = true;
+      all.k = layered.k = SGX_K_GS / 4;
+      v.copy = gs_program(&ctx->base, sgx_nir_gs_copy(gs->nir, &v.info, &all));
+   }
    /* (a layered draw without its own copy draws every layer's primitives
     * into each layer) */
    if (v.pass && v.copy && (gs->nir->info.outputs_written & VARYING_BIT_LAYER))
@@ -11033,6 +11044,27 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    v.pass->gs_ubase = base * 4;
    v.pass->gs_ubo_base = ubo_base;
    v.copy->gs_copy = true;
+   v.copy->gs_copy_ld = all.load;
+   if (v.copy_layered) {
+      v.copy_layered->gs_copy = true;
+      v.copy_layered->gs_copy_ld = all.load;
+   }
+   /* a capture: the copy again, storing the captured outputs (setup_xfb;
+    * its slots gathered on the CPU, so never the loading copy) */
+   const nir_xfb_info *x = gs->nir->xfb_info;
+   if (sgx_xfb() && x && x->output_count) {
+      const struct sgx_gs_copy_opts fetched = {.layer_k = -1};
+      nir_shader *cx = sgx_nir_gs_copy(gs->nir, &v.info, &fetched);
+      size_t sz = nir_xfb_info_size(x->output_count);
+
+      cx->xfb_info = ralloc_size(cx, sz);
+      memcpy(cx->xfb_info, x, sz);
+      memcpy(cx->info.xfb_stride, gs->nir->info.xfb_stride,
+             sizeof(cx->info.xfb_stride));
+      v.copy_xfb = gs_program(&ctx->base, cx);
+      if (v.copy_xfb)
+         v.copy_xfb->gs_copy = true;
+   }
 
    struct sgx_gs_variant *a =
       REALLOC(gs->gs_variants, gs->n_gs_variants * sizeof(*a),
@@ -11040,6 +11072,8 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
    if (!a) {
       sgx_delete_shader_state(&ctx->base, v.pass);
       sgx_delete_shader_state(&ctx->base, v.copy);
+      if (v.copy_xfb)
+         sgx_delete_shader_state(&ctx->base, v.copy_xfb);
       if (v.copy_layered)
          sgx_delete_shader_state(&ctx->base, v.copy_layered);
       *why = "memory";

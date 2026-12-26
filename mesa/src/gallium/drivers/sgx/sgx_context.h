@@ -465,6 +465,9 @@ struct sgx_pipe_shader {
    bool gs_pass;
    /* vertex: a geometry pass's copy program (its inputs are the slots) */
    bool gs_copy;
+   /* and one that loads them by gl_VertexID (sgx_gs_copy_opts.load): a
+    * gathered draw */
+   bool gs_copy_ld;
    /* geometry: its passes for the vertex shaders it was drawn with */
    struct sgx_gs_variant *gs_variants;
    unsigned n_gs_variants;
@@ -1059,8 +1062,23 @@ struct sgx_context {
       uint32_t size, used, seq;
    } gs_mem[8];
    unsigned n_gs_mem, gs_cur;
+   /* while a query counts generated primitives: each geometry pass piece's
+    * counts, in its slots until read (sgx_gs_gen_sum), or when its chunk is
+    * used again. Serial gs_gen_base + i; queries hold serials */
+   struct sgx_gs_gen {
+      uint64_t value;
+      uint32_t off, n, stride; /* dwords into the chunk's map */
+      uint32_t seq;
+      uint8_t k, vpp;
+      bool read;
+   } *gs_gen;
+   unsigned n_gs_gen, max_gs_gen;
+   uint64_t gs_gen_base;
+   unsigned gen_queries;      /* active queries counting them */
+   struct list_head gen_list; /* queries counting them, created */
    const struct sgx_gs_variant *gs_copy;
    uint32_t gs_slots_va;
+   const uint32_t *gs_capture; /* a capture's slots, read on the CPU */
    bool warned_gs;
    struct pipe_vertex_buffer vertex_buffers[PIPE_MAX_ATTRIBS];
    unsigned num_vertex_buffers;
@@ -1172,6 +1190,8 @@ struct sgx_context {
     * last stage, ours */
    struct draw_context *ht_draw;
    struct ht_stage *ht_stage;
+   /* the vertex shader's samplers as the draw module samples them */
+   struct pipe_sampler_state ht_vs_samplers[PIPE_MAX_SAMPLERS];
 
    /* draws from unchanged buffers, their vertices gathered and indices
     * rebased once into device memory (sgx_draw.c) */
@@ -1388,6 +1408,12 @@ void sgx_stats_report(struct sgx_context *ctx);
 
 /* submit the frame being recorded (its render runs on while the CPU goes on) */
 void sgx_flush_frame(struct sgx_context *ctx);
+/* the geometry passes' generated primitives of serials lo to hi (false:
+ * not in yet, and wait not set; flush: its frame then flushed) */
+bool sgx_gs_gen_sum(struct sgx_context *ctx, uint64_t lo, uint64_t hi,
+                    bool wait, bool flush, uint64_t *sum);
+/* the counts before serial lo go */
+void sgx_gs_gen_trim(struct sgx_context *ctx, uint64_t lo);
 /* submit it and wait for every render submitted */
 void sgx_finish(struct sgx_context *ctx);
 void sgx_buffer_written(struct sgx_context *ctx, struct sgx_resource *res);
