@@ -238,6 +238,12 @@ static inline uint32_t sgxemu_task_dirty_o(unsigned int idx)
 #define SGXEMU_TASK_QUEUE		16
 #define SGXEMU_LOG_BYTES		512
 
+#define SGXEMU_RING_ENTRIES	128
+#define SGXEMU_RING_DUMPS_MAX	12
+enum { SGXEMU_RING_HOST_WR, SGXEMU_RING_GPU_WR, SGXEMU_RING_HOST_RD, SGXEMU_RING_RAISE };
+void sgxemu_ring(struct sgxemu *e, unsigned int kind, uint32_t off, uint32_t v);
+void sgxemu_ring_dump(struct sgxemu *e, const char *why);
+
 struct sgxemu {
 	const struct sgxemu_profile *p;
 	struct sgxemu_host host;
@@ -281,6 +287,9 @@ struct sgxemu {
 	uint32_t store_va, store_w, store_h, store_pitch;
 	/* the DCU invalidate (sgxsim.py DcuInvalModel): reads left before its done bit */
 	int dcu_pending;
+	/* the last register traffic, dumped when the host resets the USE (#821) */
+	struct { uint8_t kind; uint32_t off, v; } ring[SGXEMU_RING_ENTRIES];
+	unsigned int ring_n, ring_dumps;
 	/* the USSE2 code cache and JIT (usse2_jit.c), NULL when SGXEMU_JIT=0 */
 	struct sgxemu_jit *jit;
 	/* the time estimate (sgx544_time.c), NULL unless SGXEMU_TIME is set */

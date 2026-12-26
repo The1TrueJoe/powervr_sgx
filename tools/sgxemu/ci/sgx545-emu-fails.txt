@@ -2,10 +2,10 @@
 # differently: deqp-runner's baseline, added to the board's own
 # (mesa/src/gallium/drivers/sgx/ci/sgx-fails.txt). Grouped by what the model lacks.
 # From a full run against a CE5300 board's full run: the board passes 17054 of 17165,
-# the model 15949; these 1190 cases are the difference.
+# the model 16053; these 1086 cases are the difference.
 
 # depth and stencil: the ZLS (depth/stencil load and store between renders) is not modeled,
-# so results that depend on stored depth or stencil differ (638)
+# so results that depend on stored depth or stencil differ (632)
 dEQP-GLES2.functional.depth_stencil_clear.depth,Fail
 dEQP-GLES2.functional.depth_stencil_clear.depth_scissored,Fail
 dEQP-GLES2.functional.depth_stencil_clear.depth_scissored_masked,Fail
@@ -17,9 +17,6 @@ dEQP-GLES2.functional.depth_stencil_clear.stencil,Fail
 dEQP-GLES2.functional.depth_stencil_clear.stencil_masked,Fail
 dEQP-GLES2.functional.depth_stencil_clear.stencil_scissored,Fail
 dEQP-GLES2.functional.depth_stencil_clear.stencil_scissored_masked,Fail
-dEQP-GLES2.functional.fragment_ops.depth.cmp_equal,Fail
-dEQP-GLES2.functional.fragment_ops.depth.cmp_less_than,Fail
-dEQP-GLES2.functional.fragment_ops.depth.cmp_never,Fail
 dEQP-GLES2.functional.fragment_ops.depth_stencil.random.0,Fail
 dEQP-GLES2.functional.fragment_ops.depth_stencil.random.1,Fail
 dEQP-GLES2.functional.fragment_ops.depth_stencil.random.10,Fail
@@ -641,9 +638,6 @@ dEQP-GLES2.functional.fragment_ops.depth_stencil.stencil_ops.zero_zero_zero,Fail
 dEQP-GLES2.functional.fragment_ops.depth_stencil.write_mask.both,Fail
 dEQP-GLES2.functional.fragment_ops.depth_stencil.write_mask.depth,Fail
 dEQP-GLES2.functional.fragment_ops.depth_stencil.write_mask.stencil,Fail
-dEQP-GLES2.functional.fragment_ops.stencil.cmp_not_equal,Fail
-dEQP-GLES2.functional.fragment_ops.stencil.decr_stencil_fail,Fail
-dEQP-GLES2.functional.fragment_ops.stencil.incr_stencil_fail,Fail
 
 # random and interacting fragment ops: they mix depth/stencil (no ZLS) with blending and
 # masks the model doesn't cover (199)
@@ -906,7 +900,7 @@ dEQP-GLES2.functional.fbo.render.stencil_clear.rbo_rgb5_a1_stencil_index8,Fail
 dEQP-GLES2.functional.multisampled_render_to_texture.readpixels,Fail
 
 # shaders: smp forms the model can't run (.grad and other sample modes) and DOUTI
-# iteration sources it doesn't model (227)
+# iteration sources it doesn't model (149)
 dEQP-GLES2.functional.shaders.builtin_variable.pointcoord,Fail
 dEQP-GLES2.functional.shaders.conversions.matrix_combine.bool_bvec2_int_vec4_bool_to_mat3_fragment,Fail
 dEQP-GLES2.functional.shaders.conversions.matrix_combine.bool_float_int_vec2_bool_bvec2_float_to_mat3_fragment,Fail
@@ -974,20 +968,6 @@ dEQP-GLES2.functional.shaders.functions.array_arguments.local_in_bool_fragment,F
 dEQP-GLES2.functional.shaders.functions.datatypes.bool_bvec2_fragment,Fail
 dEQP-GLES2.functional.shaders.functions.datatypes.bool_bvec3_fragment,Fail
 dEQP-GLES2.functional.shaders.functions.datatypes.bool_bvec4_fragment,Fail
-dEQP-GLES2.functional.shaders.loops.do_while_constant_iterations.empty_body_fragment,Fail
-dEQP-GLES2.functional.shaders.loops.do_while_constant_iterations.nested_tricky_dataflow_2_fragment,Fail
-dEQP-GLES2.functional.shaders.loops.do_while_constant_iterations.sequence_fragment,Fail
-dEQP-GLES2.functional.shaders.loops.for_dynamic_iterations.basic_mediump_float_fragment,Fail
-dEQP-GLES2.functional.shaders.loops.for_dynamic_iterations.nested_sequence_vertex,Fail
-dEQP-GLES2.functional.shaders.loops.for_uniform_iterations.unconditional_continue_fragment,Fail
-dEQP-GLES2.functional.shaders.loops.for_uniform_iterations.unconditional_continue_vertex,Fail
-dEQP-GLES2.functional.shaders.loops.while_constant_iterations.function_call_return_vertex,Fail
-dEQP-GLES2.functional.shaders.loops.while_constant_iterations.infinite_with_conditional_break_fragment,Fail
-dEQP-GLES2.functional.shaders.loops.while_dynamic_iterations.nested_tricky_dataflow_1_fragment,Fail
-dEQP-GLES2.functional.shaders.loops.while_uniform_iterations.basic_lowp_int_vertex,Fail
-dEQP-GLES2.functional.shaders.loops.while_uniform_iterations.basic_mediump_float_vertex,Fail
-dEQP-GLES2.functional.shaders.loops.while_uniform_iterations.function_call_return_fragment,Fail
-dEQP-GLES2.functional.shaders.loops.while_uniform_iterations.nested_sequence_fragment,Fail
 dEQP-GLES2.functional.shaders.operator.angle_and_trigonometry.acos.mediump_vec3_fragment,Fail
 dEQP-GLES2.functional.shaders.operator.angle_and_trigonometry.acos.mediump_vec4_fragment,Fail
 dEQP-GLES2.functional.shaders.operator.angle_and_trigonometry.asin.mediump_vec3_fragment,Fail
@@ -1013,71 +993,7 @@ dEQP-GLES2.functional.shaders.operator.common_functions.sign.lowp_vec4_fragment,
 dEQP-GLES2.functional.shaders.operator.common_functions.sign.mediump_vec3_fragment,Fail
 dEQP-GLES2.functional.shaders.operator.common_functions.sign.mediump_vec4_fragment,Fail
 dEQP-GLES2.functional.shaders.operator.selection.bvec3_fragment,Fail
-dEQP-GLES2.functional.shaders.operator.unary_operator.plus.highp_vec4_vertex,Fail
-dEQP-GLES2.functional.shaders.operator.unary_operator.plus.lowp_float_fragment,Fail
-dEQP-GLES2.functional.shaders.operator.unary_operator.plus.mediump_vec3_fragment,Fail
-dEQP-GLES2.functional.shaders.random.all_features.fragment.11,Fail
-dEQP-GLES2.functional.shaders.random.all_features.fragment.20,Fail
-dEQP-GLES2.functional.shaders.random.all_features.fragment.32,Fail
-dEQP-GLES2.functional.shaders.random.all_features.fragment.39,Fail
-dEQP-GLES2.functional.shaders.random.all_features.fragment.4,Fail
-dEQP-GLES2.functional.shaders.random.all_features.fragment.44,Fail
 dEQP-GLES2.functional.shaders.random.all_features.fragment.45,Fail
-dEQP-GLES2.functional.shaders.random.all_features.fragment.52,Fail
-dEQP-GLES2.functional.shaders.random.all_features.fragment.61,Fail
-dEQP-GLES2.functional.shaders.random.all_features.fragment.64,Fail
-dEQP-GLES2.functional.shaders.random.all_features.fragment.88,Fail
-dEQP-GLES2.functional.shaders.random.all_features.fragment.99,Fail
-dEQP-GLES2.functional.shaders.random.all_features.vertex.10,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.10,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.104,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.106,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.110,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.121,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.126,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.128,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.134,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.135,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.139,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.149,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.16,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.2,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.20,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.22,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.28,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.3,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.35,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.37,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.38,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.39,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.4,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.49,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.51,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.58,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.6,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.62,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.7,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.74,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.77,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.8,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.82,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.86,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.92,Fail
-dEQP-GLES2.functional.shaders.random.texture.fragment.96,Fail
-dEQP-GLES2.functional.shaders.random.texture.vertex.10,Fail
-dEQP-GLES2.functional.shaders.random.texture.vertex.16,Fail
-dEQP-GLES2.functional.shaders.random.texture.vertex.2,Fail
-dEQP-GLES2.functional.shaders.random.texture.vertex.20,Fail
-dEQP-GLES2.functional.shaders.random.texture.vertex.22,Fail
-dEQP-GLES2.functional.shaders.random.texture.vertex.28,Fail
-dEQP-GLES2.functional.shaders.random.texture.vertex.3,Fail
-dEQP-GLES2.functional.shaders.random.texture.vertex.37,Fail
-dEQP-GLES2.functional.shaders.random.texture.vertex.38,Fail
-dEQP-GLES2.functional.shaders.random.texture.vertex.39,Fail
-dEQP-GLES2.functional.shaders.random.texture.vertex.4,Fail
-dEQP-GLES2.functional.shaders.random.texture.vertex.47,Fail
-dEQP-GLES2.functional.shaders.random.texture.vertex.49,Fail
-dEQP-GLES2.functional.shaders.random.texture.vertex.8,Fail
 dEQP-GLES2.functional.shaders.random.trigonometric.fragment.26,Fail
 dEQP-GLES2.functional.shaders.random.trigonometric.fragment.45,Fail
 dEQP-GLES2.functional.shaders.random.trigonometric.fragment.61,Fail
@@ -1135,19 +1051,12 @@ dEQP-GLES2.functional.shaders.texture_functions.fragment.texture2dproj_vec3,Fail
 dEQP-GLES2.functional.shaders.texture_functions.fragment.texture2dproj_vec3_bias,Fail
 dEQP-GLES2.functional.shaders.texture_functions.fragment.texture2dproj_vec4_bias,Fail
 
-# textures: texel layouts and smp forms the model doesn't run; some texel fetches fault (58)
+# textures: texel layouts and smp forms the model doesn't run; some texel fetches fault (38)
 dEQP-GLES2.functional.texture.completeness.2d.npot_size,Fail
-dEQP-GLES2.functional.texture.format.a8_cube_npot,Fail
-dEQP-GLES2.functional.texture.format.rgba8888_cube_npot,Fail
 dEQP-GLES2.functional.texture.mipmap.2d.bias.linear_linear,Fail
 dEQP-GLES2.functional.texture.mipmap.2d.bias.linear_nearest,Fail
 dEQP-GLES2.functional.texture.mipmap.2d.bias.nearest_linear,Fail
 dEQP-GLES2.functional.texture.mipmap.2d.bias.nearest_nearest,Fail
-dEQP-GLES2.functional.texture.mipmap.2d.generate.rgba5551_nicest,Fail
-dEQP-GLES2.functional.texture.size.cube.15x15_l8,Fail
-dEQP-GLES2.functional.texture.size.cube.16x16_rgb888,Fail
-dEQP-GLES2.functional.texture.size.cube.16x16_rgba4444,Fail
-dEQP-GLES2.functional.texture.size.cube.16x16_rgba8888,Fail
 dEQP-GLES2.functional.texture.specification.basic_teximage2d.a16f_2d,Fail
 dEQP-GLES2.functional.texture.specification.basic_teximage2d.l16f_2d,Fail
 dEQP-GLES2.functional.texture.specification.basic_teximage2d.la16f_2d,Fail
@@ -1169,30 +1078,17 @@ dEQP-GLES2.functional.texture.specification.texsubimage2d_empty_tex.l16f_2d,Fail
 dEQP-GLES2.functional.texture.specification.texsubimage2d_empty_tex.la16f_2d,Fail
 dEQP-GLES2.functional.texture.specification.texsubimage2d_empty_tex.rgb16f_2d,Fail
 dEQP-GLES2.functional.texture.specification.texsubimage2d_empty_tex.rgba16f_2d,Fail
-dEQP-GLES2.functional.texture.vertex.2d.filtering.linear_mipmap_linear_linear_repeat,Fail
 dEQP-GLES2.functional.texture.vertex.cube.filtering.linear_linear_clamp,Fail
 dEQP-GLES2.functional.texture.vertex.cube.filtering.linear_linear_repeat,Fail
-dEQP-GLES2.functional.texture.vertex.cube.filtering.linear_mipmap_linear_linear_mirror,Fail
-dEQP-GLES2.functional.texture.vertex.cube.filtering.linear_mipmap_linear_linear_repeat,Fail
-dEQP-GLES2.functional.texture.vertex.cube.filtering.linear_mipmap_linear_nearest_mirror,Fail
 dEQP-GLES2.functional.texture.vertex.cube.filtering.linear_mipmap_linear_nearest_repeat,Fail
-dEQP-GLES2.functional.texture.vertex.cube.filtering.linear_mipmap_nearest_linear_clamp,Fail
 dEQP-GLES2.functional.texture.vertex.cube.filtering.linear_mipmap_nearest_linear_mirror,Fail
 dEQP-GLES2.functional.texture.vertex.cube.filtering.linear_mipmap_nearest_linear_repeat,Fail
 dEQP-GLES2.functional.texture.vertex.cube.filtering.linear_mipmap_nearest_nearest_repeat,Fail
-dEQP-GLES2.functional.texture.vertex.cube.filtering.linear_nearest_repeat,Fail
 dEQP-GLES2.functional.texture.vertex.cube.filtering.nearest_linear_clamp,Fail
-dEQP-GLES2.functional.texture.vertex.cube.filtering.nearest_mipmap_linear_linear_mirror,Fail
 dEQP-GLES2.functional.texture.vertex.cube.filtering.nearest_mipmap_linear_linear_repeat,Fail
-dEQP-GLES2.functional.texture.vertex.cube.filtering.nearest_mipmap_nearest_linear_mirror,Fail
-dEQP-GLES2.functional.texture.vertex.cube.filtering.nearest_mipmap_nearest_linear_repeat,Fail
-dEQP-GLES2.functional.texture.vertex.cube.filtering.nearest_mipmap_nearest_nearest_repeat,Fail
 dEQP-GLES2.functional.texture.vertex.cube.filtering.nearest_nearest_clamp,Fail
-dEQP-GLES2.functional.texture.vertex.cube.wrap.clamp_clamp,Fail
 dEQP-GLES2.functional.texture.vertex.cube.wrap.clamp_mirror,Fail
 dEQP-GLES2.functional.texture.vertex.cube.wrap.mirror_clamp,Fail
-dEQP-GLES2.functional.texture.vertex.cube.wrap.mirror_repeat,Fail
-dEQP-GLES2.functional.texture.vertex.cube.wrap.repeat_mirror,Fail
 dEQP-GLES2.functional.texture.vertex.cube.wrap.repeat_repeat,Fail
 
 # the rest: color clears under a channel mask (the 3D's color mask is not modeled), and

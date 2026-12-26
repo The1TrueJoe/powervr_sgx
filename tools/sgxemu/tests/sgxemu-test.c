@@ -570,6 +570,22 @@ static void test_tex(void)
 			tc.r = dir[f][2];
 			CHECK_EQ(tex_sample(&r, t, &tc), T_TEX_TEXEL(f, 0, 0), "a cube read's face");
 		}
+		/* a 16 x 16 cube with no mipmaps: faces 0x400 apart, no 0x800 grid (TEX.md 8) */
+		for (unsigned int f = 0; f < T_TEX_CUBE_FACES; f++)
+			for (unsigned int i = 0; i < 16 * 16; i++)
+				testmem_w32(r.mem, T_TEX_VA + 0x2000 + 0x400 * f + 4 * i,
+					    T_TEX_TEXEL(f, 1, 0));
+		t[1] = tex_t1(16, 16, T_TEX_LAYOUT_CUBE);
+		t[2] = T_TEX_VA + 0x2000;
+		for (unsigned int f = 0; f < T_TEX_CUBE_FACES; f++) {
+			memset(&tc, 0, sizeof(tc));
+			tc.cube = true;
+			tc.u = dir[f][0];
+			tc.v = dir[f][1];
+			tc.r = dir[f][2];
+			CHECK_EQ(tex_sample(&r, t, &tc), T_TEX_TEXEL(f, 1, 0),
+				 "a 16 x 16 cube's face, no mipmaps");
+		}
 	}
 
 	/*

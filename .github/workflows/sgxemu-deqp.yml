@@ -1,10 +1,9 @@
 # dEQP-GLES2 on the emulated SGX545, end to end with no board: the real powervr_sgx module
 # and microkernel in a QEMU guest on tools/sgxemu's ce5300 profile, with our Mesa driver
 # and dEQP (built as mesa-debian.yml's x86_64 kit builds them) run in the runner's root
-# over 9p. The cases are sharded across jobs, compared with the board's expectations plus
-# the model's mismatch list (tools/sgxemu/ci/guest-deqp.sh). A shard passes once it has
-# results; the summary job fails when the total pass count drops below the floor in
-# tools/sgxemu/ci/sgx545-emu-floor.txt (the model still loses some completion signals).
+# over 9p. The cases are sharded across jobs; each must end as the board's expectations
+# plus the model's mismatch list say (tools/sgxemu/ci/guest-deqp.sh). The summary job
+# checks the total pass count against tools/sgxemu/ci/sgx545-emu-floor.txt.
 name: sgxemu-deqp
 
 on:
@@ -211,7 +210,7 @@ jobs:
           mkdir -p $K $S/ukernel
           tar -C $K -xf sgxemu-deqp-kit.tar
           tar -C $S -xf sgxemu-guest-set.tar
-          GUEST_DEQP_SOFT=1 PROFILE=${{ matrix.profile }} SHARD=${{ matrix.shard }} BUSYBOX=/bin/busybox \
+          PROFILE=${{ matrix.profile }} SHARD=${{ matrix.shard }} BUSYBOX=/bin/busybox \
             sh tools/sgxemu/ci/guest-deqp.sh $S $K $S/bzImage "$RUNNER_TEMP/out"
       - if: always()
         uses: actions/upload-artifact@v4
