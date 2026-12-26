@@ -160,12 +160,15 @@ void sgxpbe_words(struct sgxpbe *p, uint32_t w, uint32_t h, uint32_t pitch, uint
 	p->side = SGXPBE_SIDE_ALWAYS | (fmt & 0x3f) | (twiddled ? SGXPBE_SIDE_TWIDDLED : 0) |
 		  (dither ? SGXPBE_SIDE_DITHER : 0);
 	p->pitch = 0;
-	if (core.sgx530) {	/* the extent at 12 bits a field, the pitch in the emits (C, 2026-11-29) */
+	if (core.sgx530 && !core.pbe_words_545) {	/* the extent at 12 bits a field, the pitch in the emits (C, 2026-11-29) */
 		p->w[1] = (h - 1) << 12 | (w - 1);
 		p->w[2] = 0x8000;
 		p->pitch = (pitch - 1) >> 1;
-		p->side |= 4;	/* BGRA8888 as the SGX530 takes it [C for BGRA8888 only] */
 	}
+	if (core.sgx530)	/* BGRA8888 as the SGX530 and SGX535 take it [C for BGRA8888 only] */
+		p->side |= 4;
+	if (core.sgx530 && core.pbe_words_545)	/* b9 is no field on the SGX535 (sgx535.md) */
+		p->side &= ~SGXPBE_SIDE_ALWAYS;
 }
 
 /* LIMM rN, #v */
@@ -250,8 +253,8 @@ void sgxtex_blit_bg(uint32_t *b, const struct sgxtex_blit_ctx *x, uint32_t w, ui
 	memset(b, 0, SGXTEX_BLIT_BG_WORDS * 4);
 	b[0] = sgxtex_pds_rows(1) << 26 | (x->pds_secondary - PDS_BASE) >> 4;
 	/* the pixel control word; the SGX530 needs a PDS task size (b25-29, 8 blocks) or its
-	 * 3D stalls (docs/log 2026-11-29) */
-	b[1] = core.sgx530 ? 0x10030001 : 0x00030001;
+	 * 3D stalls (docs/log 2026-11-29), the SGX535 2 blocks (sgx535.md, 2026-12-25) */
+	b[1] = core.pbe_words_545 ? 0x04030001 : core.sgx530 ? 0x10030001 : 0x00030001;
 	b[2] = sgxtex_pds_rows(3) << 26 | (x->pds_primary - PDS_BASE) >> 4;
 	b[5] = b[8] = 0x3f800000;
 	b[10] = 0x202;
@@ -422,7 +425,7 @@ int sgxtex_blit_build_rect(struct sgxtex_blit *b, const struct sgxtex_blit_ctx *
 	sgxpbe_words(&p, dst->w, dst->h, tw ? dst->w : dst->pitch, dst->addr, dst->pbefmt, tw, 0);
 	p.w[0] = dr->y << 16 | dr->x;
 	p.w[1] = y1 << 16 | x1;
-	if (core.sgx530) {	/* the SGX530's 12-bit fields, as its extent [G for the minimum] */
+	if (core.sgx530 && !core.pbe_words_545) {	/* the SGX530's 12-bit fields, as its extent [G for the minimum] */
 		p.w[0] = dr->y << 12 | dr->x;
 		p.w[1] = y1 << 12 | x1;
 	}
@@ -577,7 +580,7 @@ static void pixel_event(uint32_t *p, uint32_t eot_use, uint32_t emit_use, uint32
 	 * no emit task (ds1[4], ds1[5] = 0: in1 b2/b8 launch nothing); ptoff runs emit_use */
 	if (core.pe_tile535 || core.sgx530) {
 		data[0] = emit;
-		data[8] = 0x07f7f800;
+		data[8] = core.pbe_words_545 ? 0x07fff800 : 0x07f7f800;	/* the SGX535: every y bit */
 		data[9] = 0x08000000;
 		data[10] = 0;
 		data[11] = 0;
