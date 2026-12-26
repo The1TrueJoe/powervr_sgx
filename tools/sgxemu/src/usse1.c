@@ -2102,6 +2102,9 @@ static bool x_ldst(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, enum for
 			if (sgxemu_mmu_write(e, t->core, req, USSE1_BIF_REQ_USSE_SHIFT, addr, buf,
 					     sz))
 				return stall(e, t, "store fault");
+			if (t->event)
+				sgxemu_logf(e, SGXEMU_TRACE_UREGS_FLAG, "%08x: st [0x%08x] = 0x%08x",
+					    t->pc, addr, v);
 		}
 	}
 	return true;
@@ -2399,6 +2402,8 @@ static bool x_other(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, enum fo
 		o = usse1_src(usse1_src1_raw(w), USSE1_MODE_PLAIN);
 		if (!usse1_read(e, t, &o, USSE1_SLOT_SRC1, 0, &v))
 			return stall(e, t, "str source bank");
+		sgxemu_logf(e, SGXEMU_TRACE_UREGS_FLAG, "%08x: str 0x%04x = 0x%08x", t->pc,
+			    addr * WINDOW_WORD_BYTES, v);
 		sgxemu_window_write(e, addr * WINDOW_WORD_BYTES, v, true);
 		return true;
 	case F_OPD7:

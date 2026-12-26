@@ -44,8 +44,7 @@ static inline uint32_t sgxemu_pds545_doutu_base(struct sgxemu *e, unsigned int c
 
 static inline uint32_t sgxemu_pds545_doutu_pc(struct sgxemu *e, unsigned int core, uint32_t w0)
 {
-	return sgxemu_pds545_doutu_base(e, core, w0) +
-	       SGX545_USSE_INSN_BYTES * FIELD_GET(SGX545_DOUTU_W0_ENTRY_MASK, w0);
+	return sgxemu_pds545_doutu_base(e, core, w0) + sgxemu_pds_doutu_offset(e, w0);
 }
 
 /*

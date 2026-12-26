@@ -34,6 +34,18 @@ What runs today:
 - The SGX530 (`omap3630` profile) behind `sgxemu-pci`: with its own invalidate-done bits,
   its byte-offset DOUTU and its event program counted from PDS_EXEC_BASE, the open SGX530
   microkernel starts and NULL jobs complete. Its 3D doesn't run yet.
+- The SGX535 (`ce4100` profile, PCI 8086:2e5b): the SGX530's identity, reset, invalidate
+  and BIF_INT_STAT layout and its 8-word PDS data blocks, the SGX545's BIF (16 directory
+  lists, 32-bit addresses), code bases and full-range event PDS address, and DOUTU
+  offsets in bytes (docs/porting/cores/sgx535.md). It runs the SGX545's TA, 3D and
+  `smp` model, since the microkernel drives the SGX545's tables, with the SGX535's
+  16 x 16 tiles and pixel event inputs (in0 = x | y << 8 in 8-pixel units, in1 b2 on the
+  range's last tile, no separate end-of-render event), and a DOUTU reaching only 32 KiB of
+  code from its base (past it the task fails, as on the board). Not modeled, from the board: a
+  first end-of-tile emit with immediate 0 (the board skips the first tile and stops),
+  the PBE's half tile without sideband b2 (logged), the background's PDS task size (only
+  2 works on the board), the USE needing a reset between transfers, and the microkernel's
+  data cache (the model has none, so a missing invalidate shows no stale CCB offsets).
 
 ## The library
 
@@ -248,9 +260,14 @@ Profiles are listed in `src/profile.c`: `a31-mp2`, `omap4470` and `ce5300` (the
 SGX545, which `sgxemu-pci` gives the CE5300's own PCI ID, 8086:089b, so the driver binds
 it as that part) and `omap3630` (the SGX530: on `sgxemu-pci` it has QEMU's vendor ID and
 device 0x5300, which a module built with `CONFIG_DRM_POWERVR_SGX_EMU` binds; there it has
-no OCP wrapper, so its interrupt needs no bypass bit). `cedarview` has identity and
-registers only. The
-`trace=` property takes `SGXEMU_TRACE_*` flags, which go to QEMU's `-d unimp` log.
+no OCP wrapper, so its interrupt needs no bypass bit), and `ce4100` (the SGX535, with the
+CE4100's PCI ID, 8086:2e5b). `cedarview` has identity and registers only. The
+`trace=` property takes `SGXEMU_TRACE_*` flags, which go to QEMU's `-d unimp` log: 1
+register accesses, 2 tasks (each event's EVENT_STATUS and STATUS2, PDS DOUTU and DOUTD
+words, the pixel event's inputs, each PBE store's words, sideband and tile, and a stalled
+task's last words and registers), 4 every instruction, 8 page faults, 16 the
+microkernel's register writes and its event tasks' memory stores, with their PCs (so the
+done word's store shows against the last PBE store).
 
 ## A guest
 
@@ -282,7 +299,11 @@ On `--profile ce5300` the firmware is the SGX545's (`ukernel/build.py sgx545 ...
 the same way); run-guest.sh installs it as `sgx545.usse` and passes no module options.
 `PROFILE=ce5300 ci/guest-ci.sh` does it all. On `--profile omap3630` it is the SGX530's
 (`sgx530.usse`), and the module gets `allow_unisolated=1`, since the SGX530 has one memory
-context. CI runs all three profiles.
+context. On `--profile ce4100` it is the SGX535's (`ukernel/build.py sgx535`, installed as
+both `sgx535.usse` and `sgx535_ukernel.bin`), and the module gets `sgx535=1`, and for the
+bring-up driver `enable_sgx535=1 bringup_gate=6 probe_clkgate=0x00111111`; guest-ci.sh
+builds the module with `CONFIG_DRM_POWERVR_SGX_SGX535`. That needs the SGX535 driver and
+microkernel, which are not on `dev` yet, so CI doesn't run it. CI runs the other three.
 
 ## Seeing the frames
 

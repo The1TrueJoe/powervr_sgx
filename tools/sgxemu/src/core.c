@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "pixel.h"
+#include "sgx545.h"
 #include "usse2_jit.h"
 
 #define NS_PER_S			1000000000ull
@@ -299,7 +300,7 @@ static void inv_done(struct sgxemu *e, unsigned int c, uint32_t v, uint32_t bits
 static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t v)
 {
 	struct sgxemu_bank *b = &e->core[c];
-	bool sgx530 = e->p->family == SGXEMU_FAMILY_SGX530;
+	bool sgx530 = sgxemu_layout_530(e->p);
 
 	if (e->p->ops && e->p->ops->write(e, c, off, v))
 		return;
@@ -365,7 +366,10 @@ static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t 
 					  SGX_CR_SOFT_RESET_USE_RESET_FLAG)))
 				return;
 			edm_reset(e);
+			if (e->p->family == SGXEMU_FAMILY_SGX535)
+				sgxemu_3d545_use_reset(e);
 			b->w[SGX_CR_BIF_INT_STAT / 4] &= ~(SGX_CR_BIF_INT_STAT_FAULT_REQ_MASK |
+							   SGX530_CR_BIF_INT_STAT_RW_FLAG |
 							   SGX_CR_BIF_INT_STAT_FAULT_TYPE_MASK);
 		} else if (v && c == 0) {
 			e->task_live = false;
@@ -404,6 +408,14 @@ static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t 
 			sgxemu_raise(e, c, SGX_CR_EVENT_STATUS2, SGX544_CR_EVENT_STATUS2_DCU_INVAL_FLAG);
 		return;
 	case SGX544_CR_0804:
+		/* SGX535: b28 invalidates the data cache (none modeled), done at once in b26 */
+		if (e->p->family == SGXEMU_FAMILY_SGX535) {
+			b->w[off / 4] = v & ~SGX535_CR_0804_DC_INVAL_FLAG;
+			if (v & SGX535_CR_0804_DC_INVAL_FLAG)
+				sgxemu_raise(e, c, SGX_CR_EVENT_STATUS,
+					     SGX535_CR_EVENT_STATUS_DC_INVAL_DONE_FLAG);
+			return;
+		}
 		b->w[off / 4] = v & ~SGX_CR_0804_MADD_INVAL_FLAG;
 		if (v & SGX_CR_0804_MADD_INVAL_FLAG)
 			sgxemu_raise(e, c, SGX_CR_EVENT_STATUS, SGX_CR_EVENT_STATUS_TCU_INVAL_FLAG);
@@ -465,7 +477,9 @@ static uint32_t core_read(struct sgxemu *e, unsigned int c, uint32_t off)
 		/* automatic gating at idle reads 0, and nothing is clocked between tasks */
 		return 0;
 	case SGX_CR_BIF_INT_STAT:
-		return b->w[off / 4] | SGX_CR_BIF_INT_STAT_FLUSH_COMPLETE_FLAG;
+		return b->w[off / 4] | (sgxemu_layout_530(e->p) ?
+					SGX530_CR_BIF_INT_STAT_FLUSH_COMPLETE_FLAG :
+					SGX_CR_BIF_INT_STAT_FLUSH_COMPLETE_FLAG);
 	case SGX544_CR_EDM_BUSY_A:
 		if (e->p->family == SGXEMU_FAMILY_SGX544)
 			return SGX544_CR_EDM_BUSY_IDLE_RAW |

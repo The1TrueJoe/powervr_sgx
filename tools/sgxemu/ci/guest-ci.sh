@@ -64,6 +64,7 @@ cp -RL "$TOP/drm/powervr_sgx" "$W/powervr_sgx"
 sh "$TOP/drm/ci/compat.sh" "$LINUX_SRC" "$W/powervr_sgx" > "$W/compat.log" 2>&1 ||
 	{ cat "$W/compat.log"; die "drm/ci/compat.sh failed"; }
 make -C "$LINUX" ARCH=x86_64 M="$W/powervr_sgx" CONFIG_DRM_POWERVR_SGX=m CONFIG_DRM_POWERVR_SGX_EMU=y \
+	CONFIG_DRM_POWERVR_SGX_SGX535=y \
 	W=1 -j"$JOBS" modules > "$W/module.log" 2>&1 || { cat "$W/module.log"; die "the module build failed"; }
 if grep -E 'warning:|error:' "$W/module.log"; then
 	die "the module built with warnings"
@@ -93,6 +94,7 @@ case $PROFILE in
 a31-mp2 | omap4470) CORE=sgx544 ;;
 ce5300) CORE=sgx545 ;;
 omap3630) CORE=sgx530 ;;
+ce4100) CORE=sgx535 ;;
 *) die "no microkernel core for profile $PROFILE" ;;
 esac
 echo "guest-ci: the $CORE microkernel from ukernel/"

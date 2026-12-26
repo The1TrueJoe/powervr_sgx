@@ -112,8 +112,8 @@ static void clocks_on(struct sgxemu *e)
 
 /* ---- the register window ----------------------------------------------- */
 
-/* the profiles built in: a31-mp2, omap4470, ce5300, cedarview and omap3630 */
-#define T_PROFILES_MIN		5u
+/* the profiles built in: a31-mp2, omap4470, ce5300, cedarview, omap3630 and ce4100 */
+#define T_PROFILES_MIN		6u
 
 static void test_profiles(void)
 {
@@ -128,6 +128,21 @@ static void test_profiles(void)
 	CHECK_EQ(sgxemu_profile_window_bytes(sgxemu_profile_find("a31-mp2")), SGX_WINDOW_MP_BYTES,
 		 "A31 window");
 	CHECK_EQ(sgxemu_profile_soc_base(sgxemu_profile_find("a31-mp2")), 0x01c40000u, "A31 base");
+}
+
+/* the SGX535: the SGX530's identity offsets and BIF_INT_STAT, the SGX545's directory lists */
+static void test_sgx535(void)
+{
+	struct rig r;
+
+	rig_open(&r, "ce4100");
+	CHECK_EQ(sgxemu_read(r.e, SGX530_CR_CORE_ID), 0x01130000u, "SGX535 CORE_ID");
+	CHECK_EQ(sgxemu_read(r.e, SGX530_CR_CORE_REVISION), 0x00010201u, "SGX535 revision");
+	CHECK_EQ(sgxemu_read(r.e, SGX_CR_BIF_INT_STAT), SGX530_CR_BIF_INT_STAT_FLUSH_COMPLETE_FLAG,
+		 "SGX535 flush complete b15");
+	sgxemu_write(r.e, SGX_CR_BIF_DIR_LIST_BASE1 + 4 * 14, 0x00123000);
+	CHECK_EQ(sgxemu_read(r.e, SGX_CR_BIF_DIR_LIST_BASE1 + 4 * 14), 0x00123000u, "list 15");
+	rig_close(&r);
 }
 
 static void test_identity_and_hang(void)
@@ -689,6 +704,7 @@ static void test_ima32(void)
 int main(void)
 {
 	test_profiles();
+	test_sgx535();
 	test_identity_and_hang();
 	test_banks();
 	test_irq();

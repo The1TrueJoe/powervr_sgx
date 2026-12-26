@@ -128,6 +128,7 @@ Out of tree it is passed as `CONFIG_DRM_POWERVR_SGX_EMU=y` on the make command l
 | `omap4470` | TI OMAP4470, SGX544 1.1.2 | 1, no master, OCP gate | 0x01190000 / 0x00010102 | 307.2 MHz | 64 KiB; base/IRQ not in our docs | sgx544-omap4470.md |
 | `ce5300` | Intel CE5300, SGX545 1.0.14 | 1 | 0x01150000 / 0x0001000e at 0x1c/0x20 | 400 MHz | 16 KiB, PCI 8086:089b | the kernel's core table; USSE1 and the microkernel run, the TA and 3D don't yet |
 | `cedarview` | Intel Cedarview, SGX545 1.0.13 | 1 | 0x01150000 / 0x0001000d | 400 MHz | 16 KiB, behind gma500 | the kernel's core table; identity only |
+| `ce4100` | Intel CE4100, SGX535 1.2.1 | 1 | 0x01130000 / 0x00010201 at 0x10/0x14 | 400 MHz (the driver's) | 16 KiB, PCI 8086:2e5b | cores/sgx535.md; the SGX545's TA, 3D and smp model on the SGX530's register layout |
 | `omap3630` | TI OMAP3630, SGX530 1.2.5 | 1, OCP gate | 0x01120000 / 0x00010205 at 0x10/0x14 | 200 MHz | 16 KiB; on `sgxemu-pci` QEMU's vendor ID, device 0x5300 | the kernel's core table and ukernel/cores/sgx530; the microkernel runs, the 3D doesn't yet |
 
 ### The SGX family: what each other core needs

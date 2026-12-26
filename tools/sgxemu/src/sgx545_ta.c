@@ -703,10 +703,11 @@ static int pds_run(struct sgxemu *e, uint32_t addr, unsigned int rows, uint32_t 
 		sgxemu_fail(e, "TA PDS: %u data rows at 0x%08x", rows, addr);
 		return -1;
 	}
-	/* rows of DS0 DS0 DS1 DS1 (PDS.md "Program layout") */
-	for (unsigned int i = 0; i < start; i++)
-		s.ds[(i % PDS_ROW_WORDS) / PDS_ROW_DS_WORDS][i / PDS_ROW_WORDS * PDS_ROW_DS_WORDS +
-							     i % PDS_ROW_DS_WORDS] = w[i];
+	/* the data segment: rows of DS0 DS0 DS1 DS1 on the SGX545 (PDS.md "Program layout") */
+	for (unsigned int i = 0, bank, k; i < start; i++) {
+		sgxemu_pds_ds_place(e, i, &bank, &k);
+		s.ds[bank][k % PDS_DS_WORDS] = w[i];
+	}
 	for (pc = start, steps = 0; pc < n && steps < PDS_STEP_LIMIT; steps++) {
 		uint32_t i = w[pc++];
 		unsigned int op = FIELD_GET(PDS_OP_MASK, i), cc = FIELD_GET(PDS_CC_MASK, i);
@@ -800,12 +801,14 @@ static bool program(struct sgxemu *e, struct sgx545_ta *ta, uint32_t addr, unsig
 		return false;
 	if (pds_only || !out.launched)
 		return true;
+	if (!sgxemu_pds_doutu_reaches(e, out.doutu[0]))
+		return false;
 	memset(&t, 0, sizeof(t));
 	sgxemu_usse1_task_init(&t);
 	t.core = 0;
 	t.ta = tt;
 	t.code_base = sgxemu_code_base(e, 0, FIELD_GET(PDS_DOUTU_W0_BASE_MASK, out.doutu[0]));
-	t.pc = t.code_base + USSE1_INSN_BYTES * FIELD_GET(PDS_DOUTU_W0_ENTRY_MASK, out.doutu[0]);
+	t.pc = t.code_base + sgxemu_pds_doutu_offset(e, out.doutu[0]);
 	memcpy(t.pa, out.pa, sizeof(t.pa));
 	e->stats.vertex_tasks++;
 	ta->cur = tt;
