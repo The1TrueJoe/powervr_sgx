@@ -615,6 +615,8 @@ static bool run_task(struct sgxemu *e, struct sgxemu_tile *tile, uint32_t w0, co
 	static struct sgxemu_task t;
 	struct sgxemu_pixel pix = { .tile = tile, .px = -1, .py = -1 };
 
+	if (!sgxemu_pds_doutu_reaches(e, w0))
+		return false;
 	memset(&t, 0, sizeof(t));
 	sgxemu_usse1_task_init(&t);
 	t.core = tile->core;
@@ -657,6 +659,8 @@ static bool shade_quad(struct sgxemu *e, struct sgxemu_tile *tile,
 	}
 	if (!any)
 		return true;
+	if (!sgxemu_pds_doutu_reaches(e, prim->doutu[0]))
+		return false;
 	memset(&q, 0, sizeof(q));
 	for (unsigned int k = 0; k < SGXEMU_QUAD_TASKS; k++) {
 		unsigned int npa = prim->npa;

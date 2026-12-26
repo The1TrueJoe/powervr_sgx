@@ -119,6 +119,20 @@ static unsigned int ds_word(const struct sgxemu *e, unsigned int bank, unsigned 
 	       k % PDS_8W_PER_BLOCK;
 }
 
+/* the SGX535 reaches 32 KiB of code from a DOUTU's base (sgx535.md, read on a CE4100) */
+#define SGX535_DOUTU_REACH_BYTES	0x8000
+
+bool sgxemu_pds_doutu_reaches(struct sgxemu *e, uint32_t w0)
+{
+	uint32_t off = sgxemu_pds_doutu_offset(e, w0);
+
+	if (e->p->family != SGXEMU_FAMILY_SGX535 || off < SGX535_DOUTU_REACH_BYTES)
+		return true;
+	sgxemu_fail(e, "PDS: DOUTU 0x%08x: offset 0x%x is past the SGX535's 32 KiB of code", w0,
+		    off);
+	return false;
+}
+
 void sgxemu_pds_ds_place(const struct sgxemu *e, unsigned int i, unsigned int *bank,
 			 unsigned int *k)
 {
@@ -353,6 +367,8 @@ int sgxemu_pds_run(struct sgxemu *e, unsigned int core, uint32_t addr, bool even
 		sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "PDS at 0x%08x started no task", addr);
 		return 0;
 	}
+	if (!sgxemu_pds_doutu_reaches(e, s.doutu[0]))
+		return -1;
 	base = sgxemu_code_base(e, core, FIELD_GET(PDS_DOUTU0_CODE_BASE_MASK, s.doutu[0]));
 	sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "PDS at 0x%08x: DOUTU %08x %08x %08x", addr,
 		    s.doutu[0], s.doutu[1], s.doutu[2]);

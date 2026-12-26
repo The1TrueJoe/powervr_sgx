@@ -322,6 +322,8 @@ int sgxemu_pds_run(struct sgxemu *e, unsigned int core, uint32_t addr, bool even
 int sgxemu_pds_code_start(const uint32_t *w, unsigned int n);
 /* a DOUTU word 0's code offset from its base, in bytes */
 uint32_t sgxemu_pds_doutu_offset(const struct sgxemu *e, uint32_t w0);
+/* false, with the error set, for an offset past the core's reach (the SGX535's 32 KiB) */
+bool sgxemu_pds_doutu_reaches(struct sgxemu *e, uint32_t w0);
 /* data segment word @i: its data store (*@bank, 0 or 1) and its word in that store (*@k) */
 void sgxemu_pds_ds_place(const struct sgxemu *e, unsigned int i, unsigned int *bank,
 			 unsigned int *k);

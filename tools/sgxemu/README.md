@@ -40,7 +40,8 @@ What runs today:
   offsets in bytes (docs/porting/cores/sgx535.md). It runs the SGX545's TA, 3D and
   `smp` model, since the microkernel drives the SGX545's tables, with the SGX535's
   16 x 16 tiles and pixel event inputs (in0 = x | y << 8 in 8-pixel units, in1 b2 on the
-  range's last tile, no separate end-of-render event). Not modeled, from the board: a
+  range's last tile, no separate end-of-render event), and a DOUTU reaching only 32 KiB of
+  code from its base (past it the task fails, as on the board). Not modeled, from the board: a
   first end-of-tile emit with immediate 0 (the board skips the first tile and stops),
   the PBE's half tile without sideband b2 (logged), the background's PDS task size (only
   2 works on the board), the USE needing a reset between transfers, and the microkernel's

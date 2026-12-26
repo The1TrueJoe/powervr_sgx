@@ -801,6 +801,8 @@ static bool program(struct sgxemu *e, struct sgx545_ta *ta, uint32_t addr, unsig
 		return false;
 	if (pds_only || !out.launched)
 		return true;
+	if (!sgxemu_pds_doutu_reaches(e, out.doutu[0]))
+		return false;
 	memset(&t, 0, sizeof(t));
 	sgxemu_usse1_task_init(&t);
 	t.core = 0;
