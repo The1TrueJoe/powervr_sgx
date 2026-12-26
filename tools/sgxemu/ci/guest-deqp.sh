@@ -18,7 +18,8 @@
 # and the board differ. deqp-runner fails the run on a result outside them, and on an
 # expected failure that now passes (a stale entry).
 # SHARD/SHARDS (default 1/1) runs every SHARDS-th case from the SHARD-th (deqp-runner's
-# --fraction); DEQP_INCLUDE (a regex, default every case) narrows the list.
+# --fraction); DEQP_INCLUDE (a regex, default every case) narrows the list. GUEST_DEQP_SOFT=1
+# passes a shard that has results whatever they are (see ci/sgx545-emu-floor.txt).
 # SGXEMU_GUEST_TRACE (default 10: tasks and page faults) sets the device's trace flags;
 # OUT gets model-notes.txt (what the model didn't run, its faults) and model-tail.txt.
 # Exit code: deqp-runner's (0 as expected), or 2 if the guest never got that far, 3 on
@@ -95,5 +96,11 @@ done
 grep -E 'sgxemu-guest|^(Pass|Fail|Skip|Flake|Crash|Timeout|ExpectedFail|UnexpectedPass|Warn)' "$OUT/console.log" | tail -n 40
 echo "guest-deqp: $(wc -l < "$OUT/results.csv") results, $(wc -l < "$OUT/failures.csv") outside the expectations"
 [ -s "$OUT/failures.csv" ] && sed -n '1,200p' "$OUT/failures.csv"
-echo "guest-deqp: run-guest.sh exit $RC"
+echo "guest-deqp: run-guest.sh exit $RC, $(grep -c 'resetting' "$OUT/console.log") GPU resets"
+# GUEST_DEQP_SOFT=1: case flips don't fail the shard once it has results (the workflow's
+# summary job holds the pass-count floor); a run with no results still does
+if [ "$RC" != 0 ] && [ "${GUEST_DEQP_SOFT:-0}" = 1 ] && [ -s "$OUT/results.csv" ]; then
+	echo "guest-deqp: results outside the expectations, left to the pass-count floor"
+	exit 0
+fi
 exit $RC

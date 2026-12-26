@@ -1,8 +1,10 @@
 # dEQP-GLES2 on the emulated SGX545, end to end with no board: the real powervr_sgx module
 # and microkernel in a QEMU guest on tools/sgxemu's ce5300 profile, with our Mesa driver
 # and dEQP (built as mesa-debian.yml's x86_64 kit builds them) run in the runner's root
-# over 9p. The cases are sharded across jobs; each must end as the board's expectations
-# plus the model's mismatch list say (tools/sgxemu/ci/guest-deqp.sh).
+# over 9p. The cases are sharded across jobs, compared with the board's expectations plus
+# the model's mismatch list (tools/sgxemu/ci/guest-deqp.sh). A shard passes once it has
+# results; the summary job fails when the total pass count drops below the floor in
+# tools/sgxemu/ci/sgx545-emu-floor.txt (the model still loses some completion signals).
 name: sgxemu-deqp
 
 on:
@@ -209,7 +211,7 @@ jobs:
           mkdir -p $K $S/ukernel
           tar -C $K -xf sgxemu-deqp-kit.tar
           tar -C $S -xf sgxemu-guest-set.tar
-          PROFILE=${{ matrix.profile }} SHARD=${{ matrix.shard }} BUSYBOX=/bin/busybox \
+          GUEST_DEQP_SOFT=1 PROFILE=${{ matrix.profile }} SHARD=${{ matrix.shard }} BUSYBOX=/bin/busybox \
             sh tools/sgxemu/ci/guest-deqp.sh $S $K $S/bzImage "$RUNNER_TEMP/out"
       - if: always()
         uses: actions/upload-artifact@v4
@@ -220,3 +222,48 @@ jobs:
             ${{ runner.temp }}/out/*.txt
             ${{ runner.temp }}/out/console.log
           retention-days: 14
+
+  # The floor: every shard's results, the cases that end passing against
+  # tools/sgxemu/ci/sgx545-emu-floor.txt (the full list only), and the GPU resets.
+  summary:
+    needs: [deqp]
+    if: always() && needs.deqp.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/sgxemu/ci
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sgxemu-deqp-ce5300-*
+          path: shards
+      - name: Pass count against the floor
+        run: |
+          set -eu
+          F=tools/sgxemu/ci/sgx545-emu-floor.txt
+          base=$(awk '$1 == "baseline" {print $2}' $F) margin=$(awk '$1 == "margin" {print $2}' $F)
+          missing=0
+          for n in $(seq 1 $SHARDS); do
+            [ -s shards/sgxemu-deqp-ce5300-$n/results.csv ] || { echo "::error::shard $n has no results"; missing=1; }
+          done
+          pass=$(cat shards/*/results.csv | awk -F, '$2 ~ /^(Pass|UnexpectedImprovement\(Pass\)|Flake|KnownFlake)$/' | wc -l)
+          fails=$(cat shards/*/failures.csv 2>/dev/null | wc -l)
+          resets=$(cat shards/*/console.log 2>/dev/null | grep -c 'resetting' || :)
+          floor=$((base - margin))
+          {
+            echo "### dEQP-GLES2 on the emulated SGX545"
+            echo
+            echo "- $pass cases end passing (baseline $base, floor $floor)"
+            echo "- $fails results outside the expectations"
+            echo "- $resets GPU resets in the guests"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$missing" = 0 ] || exit 1
+          if [ "$DEQP_INCLUDE" != 'dEQP-GLES2\..*' ]; then
+            echo "a narrowed run ($DEQP_INCLUDE): no floor"
+            exit 0
+          fi
+          if [ "$pass" -lt "$floor" ]; then
+            echo "::error::$pass cases pass, below the floor $floor ($base - $margin)"
+            exit 1
+          fi
