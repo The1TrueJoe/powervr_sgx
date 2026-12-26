@@ -1,26 +1,87 @@
 {
-  "about": "Each release's API level on the SGX545 and its conformance sweep (tests passed), for the website's charts. Add a release's row when its notes are written (docs/RELEASING.md); `next` is what dev is working toward. A release with no whole-list sweep has no `passed`. Numbers come from the release notes' test sections.",
+  "about": "Each release's API level on the SGX545 and its conformance sweep (tests passed), for the website's charts. Add a release's row when its notes are written (docs/RELEASING.md): the site's build fails while a published release note has no row, or while README.md's Conformance table disagrees with the row it names. `next` is what dev is working toward. A release with no whole-list sweep has no `passed`. Dates come from GitHub's releases.",
   "suites": [
-    { "id": "deqp-gles2", "name": "dEQP-GLES2" },
-    { "id": "deqp-gles3", "name": "dEQP-GLES3" },
-    { "id": "khr-gles3", "name": "Khronos CTS, ES 3.0" },
-    { "id": "khr-gl3", "name": "Khronos CTS, GL 3.0 and 3.1" },
-    { "id": "piglit-gl3", "name": "piglit, GL 3.0 and 3.1" }
+    {
+      "id": "deqp-gles2",
+      "name": "dEQP-GLES2"
+    },
+    {
+      "id": "deqp-gles3",
+      "name": "dEQP-GLES3"
+    },
+    {
+      "id": "khr-gles3",
+      "name": "Khronos CTS, ES 3.0"
+    },
+    {
+      "id": "khr-gl30",
+      "name": "Khronos CTS, GL 3.0"
+    },
+    {
+      "id": "khr-gl31",
+      "name": "Khronos CTS, GL 3.1"
+    },
+    {
+      "id": "piglit-gl3",
+      "name": "piglit, GL 3.0 and 3.1"
+    }
   ],
   "releases": [
-    { "version": "v0.2.0", "date": "2026-11-14", "gl": "2.1", "gles": "2.0" },
-    { "version": "v0.2.1", "date": "2026-11-15", "gl": "2.1", "gles": "2.0", "passed": { "deqp-gles2": 16637 } },
-    { "version": "v0.2.2", "date": "2026-11-20", "gl": "2.1", "gles": "2.0", "passed": { "deqp-gles2": 16637 } },
-    { "version": "v0.2.3", "date": "2026-11-25", "gl": "2.1", "gles": "2.0", "passed": { "deqp-gles2": 16649 } },
-    { "version": "v0.2.4", "date": "2026-12-01", "gl": "2.1", "gles": "2.0", "passed": { "deqp-gles2": 16651 } },
+    {
+      "version": "v0.2.0",
+      "gl": "2.1",
+      "gles": "2.0"
+    },
+    {
+      "version": "v0.2.1",
+      "gl": "2.1",
+      "gles": "2.0",
+      "passed": {
+        "deqp-gles2": 16637
+      }
+    },
+    {
+      "version": "v0.2.2",
+      "gl": "2.1",
+      "gles": "2.0",
+      "passed": {
+        "deqp-gles2": 16637
+      }
+    },
+    {
+      "version": "v0.2.3",
+      "gl": "2.1",
+      "gles": "2.0",
+      "passed": {
+        "deqp-gles2": 16649
+      }
+    },
+    {
+      "version": "v0.2.4",
+      "gl": "2.1",
+      "gles": "2.0",
+      "passed": {
+        "deqp-gles2": 16651
+      }
+    },
     {
       "version": "v0.3.0",
-      "date": "2026-12-24",
       "gl": "3.1",
       "gles": "3.0",
-      "passed": { "deqp-gles2": 17145, "deqp-gles3": 43872, "khr-gles3": 6262, "khr-gl3": 1715, "piglit-gl3": 3597 }
+      "passed": {
+        "deqp-gles2": 17145,
+        "deqp-gles3": 43872,
+        "khr-gles3": 6262,
+        "khr-gl30": 855,
+        "khr-gl31": 860,
+        "piglit-gl3": 3597
+      }
     },
-    { "version": "v0.3.1", "date": "2026-12-24", "gl": "3.1", "gles": "3.0" }
+    {
+      "version": "v0.3.1",
+      "gl": "3.1",
+      "gles": "3.0"
+    }
   ],
   "next": {
     "version": "v0.4.0",

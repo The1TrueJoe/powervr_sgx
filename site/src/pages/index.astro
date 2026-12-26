@@ -45,7 +45,7 @@ const notes = await publishedNotes();
 const gh = await githubReleases();
 const ghByTag = new Map(gh.map((r) => [r.tag, r]));
 const latest = notes[0];
-const latestDate = latest ? (ghByTag.get(latest.id)?.date ?? rel.releases.find((r) => r.version === latest.id)?.date) : undefined;
+const latestDate = latest ? ghByTag.get(latest.id)?.date : undefined;
 // "A bug-fix release of the open graphics stack for … . It fixes …" → "Bug-fix release. It fixes …"
 const whatChanged = (body?: string) => {
 	const [first = '', second = ''] = summaryOf(body, 2000).split(/(?<=[.!?])\s+(?=[A-Z(])/);
@@ -53,7 +53,8 @@ const whatChanged = (body?: string) => {
 	if (!second) return first;
 	return kind ? `${kind.charAt(0).toUpperCase()}${kind.slice(1)} release. ${second}` : second;
 };
-const dateOf = (tag: string) => ghByTag.get(tag)?.date ?? rel.releases.find((r) => r.version === tag)?.date;
+// dates come from GitHub's releases; a release not published there yet has none
+const dateOf = (tag: string) => ghByTag.get(tag)?.date;
 
 const specs = [
 	{ k: 'GPU cores', v: [...byTier('supported').map((c) => `${c} supported`), byTier('experimental').length ? `${join(byTier('experimental'))} experimental` : '', byTier('bring-up').length ? `${join(byTier('bring-up'))} in bring-up` : ''].filter(Boolean).join(' · ') },
