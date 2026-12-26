@@ -10,7 +10,7 @@ interface Props {
 	class?: string;
 }
 const { n, title, meta, flush = false, class: cls = '' } = Astro.props;
-const hasTable = Astro.slots.has('table');
+const withTable = Astro.slots.has('table');
 const hasCaption = Astro.slots.has('caption');
 ---
 
@@ -23,7 +23,7 @@ const hasCaption = Astro.slots.has('caption');
 	<div class={`plate-body${flush ? ' flush' : ''}`}><slot /></div>
 	{hasCaption && <figcaption><slot name="caption" /></figcaption>}
 	{
-		hasTable && (
+		withTable && (
 			<details class="plate-data">
 				<summary>Show the numbers</summary>
 				<div class="table-scroll">

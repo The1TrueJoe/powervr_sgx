@@ -22,6 +22,7 @@ import {
 	githubReleases,
 	inlineMd,
 	publishedNotes,
+	repoHas,
 	summaryOf,
 	withBase,
 } from '../lib/repo';
@@ -279,14 +280,14 @@ const emuState: Record<string, 1 | 2 | 3 | 4> = { runs: 4, 'in progress': 2, wan
 			<div class="install-text">
 				<p>
 					On Debian 13, add the apt repository and install the packages your machine needs; <code>apt upgrade</code> keeps
-					them matched. <a href={withBase('/docs/chips/')}>Which chip do I have?</a>
+					them matched.{repoHas('docs/CHIPS.md') && <> <a href={withBase('/docs/chips/')}>Which chip do I have?</a></>}
 				</p>
 				<p>Debian’s own kernel and Mesa stay installed, so the boot menu always has a way back.</p>
 				<div class="note">
 					<span class="note-label">Check</span>
 					<p>
 						Before you install, <code>gpg --show-keys</code> on the key must show
-						<span class="fpr mono">{apt.fingerprint.replace(/(.{4})/g, '$1 ').trim()}</span>.
+						<span class="keyprint mono">{apt.fingerprint.replace(/(.{4})/g, '$1 ').trim()}</span>.
 					</p>
 				</div>
 			</div>
@@ -584,7 +585,7 @@ const emuState: Record<string, 1 | 2 | 3 | 4> = { runs: 4, 'in progress': 2, wan
 		margin: 0 0 14px;
 		color: var(--ink-2);
 	}
-	.fpr {
+	.keyprint {
 		color: var(--ink);
 		overflow-wrap: anywhere;
 	}

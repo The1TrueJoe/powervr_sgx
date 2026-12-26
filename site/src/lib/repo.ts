@@ -167,7 +167,7 @@ export function aptCommands() {
 	return {
 		key: pick(/^sudo curl -fsSLo \/usr\/share\/keyrings\/powervr-sgx\.gpg \S+$/m, 'key'),
 		source: pick(/^printf 'Types: deb.*powervr-sgx\.sources$/m, 'sources'),
-		install: pick(/^sudo apt install powervr-sgx$/m, 'install'),
+		install: pick(/^sudo apt install (?:powervr-sgx|linux-image-\S+ sgx545-firmware mesa-sgx)$/m, 'install'),
 		fingerprint: fpr,
 	};
 }
@@ -271,3 +271,6 @@ export const isDraft = (body?: string) => /^\s*>\s*\*\*Draft\b/.test(body ?? '')
 export async function publishedNotes() {
 	return (await getCollection('releases')).filter((r) => !isDraft(r.body)).sort((a, b) => byVersionDesc(a.id, b.id));
 }
+
+/** Whether a repository file exists (main and dev don't always have the same docs). */
+export const repoHas = (rel: string) => fs.existsSync(path.join(REPO_ROOT, rel));
