@@ -96,6 +96,20 @@
 #define BG_HEIGHT_WORD				20
 #define BG_HEIGHT_MASK				GENMASK(23, 8)
 #define BG_SIZE_BIAS_PX				0x1000
+/*
+ * The SGX535's background as an object (docs/log 2026-11-30-0500): the (u, v) of three
+ * vertices in words 3-8, 2 in word 9, then each vertex x << 16 | y in 16ths of a pixel
+ * from 0x4000, and its depth. model: it covers the vertices' bounding box.
+ */
+#define BG535_UV_WORD				3
+#define BG535_FORM_WORD				9
+#define   BG535_FORM_VAL_OBJECT			2
+#define BG535_VERTEX_WORD			11
+#define BG535_VERTEX_STRIDE			2
+#define BG535_VERTEX_X_MASK			GENMASK(31, 16)
+#define BG535_VERTEX_Y_MASK			GENMASK(15, 0)
+#define BG535_VERTEX_ORIGIN			0x4000
+#define BG535_VERTEX_SUBPIXELS			16.0f
 /* a PDS state word (TEX.md 3, STATE.md "PDS program"): data rows b26-31, the program's
  * offset from the PDS heap base (0x0ab8) in 16-byte units */
 #define PDS_STATE_ROWS_MASK			GENMASK(31, 26)
@@ -259,6 +273,8 @@ struct coverage {
 	unsigned int set_base;			/* 1: scene set 0 is the color */
 	const float *sets;
 	unsigned int bg_w, bg_h;
+	bool bg_obj;				/* SGX535: set 0 is bg_uv's plane */
+	float bg_uv[2][3];			/* u, v = [0] x + [1] y + [2] */
 	bool back;
 };
 
@@ -408,6 +424,9 @@ static float interp(const struct sgxemu_tile *tile, const struct coverage *c, un
 		/* the background's set 0 (model, see the top) */
 		if (set)
 			return 0.0f;
+		if (c->bg_obj && k < 2)
+			return c->bg_uv[k][0] * pixel_x(tile, i) + c->bg_uv[k][1] * pixel_y(tile, i) +
+			       c->bg_uv[k][2];
 		switch (k) {
 		case 0: return c->bg_w ? pixel_x(tile, i) / (float)c->bg_w : 0.0f;
 		case 1: return c->bg_h ? pixel_y(tile, i) / (float)c->bg_h : 0.0f;
@@ -852,6 +871,40 @@ static void shade(struct sgxemu *e, struct sgxemu_tile *tile, const uint32_t pds
 				return;
 }
 
+/* the SGX535's object form: the box its vertices span and its (u, v) plane */
+static bool bg535_object(struct sgxemu *e, struct coverage *c, const uint32_t bg[BG_WORDS])
+{
+	float x[3], y[3], uv[2][3], det, wmax = 0.0f, hmax = 0.0f;
+
+	for (unsigned int n = 0; n < 3; n++) {
+		uint32_t vw = bg[BG535_VERTEX_WORD + BG535_VERTEX_STRIDE * n];
+
+		x[n] = ((float)FIELD_GET(BG535_VERTEX_X_MASK, vw) - BG535_VERTEX_ORIGIN) /
+		       BG535_VERTEX_SUBPIXELS;
+		y[n] = ((float)FIELD_GET(BG535_VERTEX_Y_MASK, vw) - BG535_VERTEX_ORIGIN) /
+		       BG535_VERTEX_SUBPIXELS;
+		for (unsigned int k = 0; k < 2; k++)
+			memcpy(&uv[k][n], &bg[BG535_UV_WORD + 2 * n + k], sizeof(float));
+		wmax = x[n] > wmax ? x[n] : wmax;
+		hmax = y[n] > hmax ? y[n] : hmax;
+	}
+	det = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+	if (det == 0.0f) {
+		sgxemu_fail(e, "3D: the SGX535 background object's vertices are in a line");
+		return false;
+	}
+	for (unsigned int k = 0; k < 2; k++) {
+		float du1 = uv[k][1] - uv[k][0], du2 = uv[k][2] - uv[k][0];
+
+		c->bg_uv[k][0] = (du1 * (y[2] - y[0]) - du2 * (y[1] - y[0])) / det;
+		c->bg_uv[k][1] = (du2 * (x[1] - x[0]) - du1 * (x[2] - x[0])) / det;
+		c->bg_uv[k][2] = uv[k][0] - c->bg_uv[k][0] * x[0] - c->bg_uv[k][1] * y[0];
+	}
+	c->bg_w = (unsigned int)wmax;
+	c->bg_h = (unsigned int)hmax;
+	return true;
+}
+
 static void background(struct sgxemu *e, struct sgx545_3d *st, struct sgxemu_tile *tile,
 		       uint32_t block)
 {
@@ -870,6 +923,9 @@ static void background(struct sgxemu *e, struct sgx545_3d *st, struct sgxemu_til
 	c->back = false;
 	c->bg_w = FIELD_GET(BG_WIDTH_MASK, bg[BG_WIDTH_WORD]) - BG_SIZE_BIAS_PX;
 	c->bg_h = FIELD_GET(BG_HEIGHT_MASK, bg[BG_HEIGHT_WORD]) - BG_SIZE_BIAS_PX;
+	c->bg_obj = sgx535(e) && bg[BG535_FORM_WORD] == BG535_FORM_VAL_OBJECT;
+	if (c->bg_obj && !bg535_object(e, c, bg))
+		return;
 	memset(c->in, 0, sizeof(c->in));
 	memset(c->killed, 0, sizeof(c->killed));
 	for (unsigned int y = 0; y < tile_h(e); y++)
