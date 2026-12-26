@@ -4207,7 +4207,7 @@ gs_gen_add(struct sgx_context *ctx, const struct sgx_gs_variant *v, unsigned k,
    ctx->gs_gen[ctx->n_gs_gen++] = (struct sgx_gs_gen){
       .off = (m - ctx->gs_mem[k].bo.map) + v->info.count_vec4 * 4,
       .n = np,
-      .stride = v->info.slots * v->info.n_out * 4,
+      .stride = v->info.slots * v->info.stride * 4,
       .seq = seq,
       .k = k,
       .vpp = v->info.prim == MESA_PRIM_POINTS  ? 1
@@ -4433,7 +4433,7 @@ gs_capture(struct sgx_context *ctx, const struct sgx_gs_variant *v,
            unsigned drawid, const uint32_t *smap, uint32_t sva, unsigned np)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
-   const unsigned slots = v->info.slots, stride = slots * v->info.n_out * 4;
+   const unsigned slots = v->info.slots, stride = slots * v->info.stride * 4;
    uint32_t *ix = malloc((size_t)np * slots * 4);
    unsigned ni = 0;
 
@@ -4618,7 +4618,7 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    const bool capture =
       ctx->num_so_targets && v->copy_xfb && v->copy_xfb->xfb_slot;
    const unsigned rec = (v->record_vec4s + v->vertex_id) * 4; /* dwords */
-   const unsigned slot_bytes = v->info.slots * v->info.n_out * 16;
+   const unsigned slot_bytes = v->info.slots * v->info.stride * 16;
    const unsigned piece =
       MAX2(MIN2(3072u, SGXWS_MAX_INDICES / v->info.slots), 1u);
    struct fetch f[PIPE_MAX_ATTRIBS];
@@ -5332,7 +5332,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
                        : NULL,
             .format = PIPE_FORMAT_R32G32B32A32_UINT,
             .offset = src * 16,
-            .stride = ctx->gs_copy->info.n_out * 16};
+            .stride = ctx->gs_copy->info.stride * 16};
       else if (compiled && ctx->vs->vertex_id_slot == src + 1)
          setup_vertex_id(&f[e], ctx->vs->vertex_id_int);
       else if (compiled && cvs->xfb_slot == e + 1)
