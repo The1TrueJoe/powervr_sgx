@@ -258,9 +258,12 @@ int pvrsgx_transfer_job_init(struct drm_file *file, struct pvrsgx_job *job,
 	cctx.priv = vm;
 
 	err = pvrsgx_cmd_copy(def, in->cmd, &tj->xfer, &present);
-	/* Host tiling: bring-up only while SGX530 client isolation is open, or the core's. */
+	/*
+	 * Host tiling: on a single-context core only while client isolation is
+	 * open; a core with a directory per client takes it.
+	 */
 	if (!err && (present & BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER)) &&
-	    !pvrsgx_allow_unisolated && !sdev->family->unisolated)
+	    pvrsgx_core_single_context(sdev->family) && !pvrsgx_allow_unisolated)
 		err = -EOPNOTSUPP;
 	/* ZLS needs a microkernel that programs it. */
 	if (!err && (present & BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_ZLS)) &&

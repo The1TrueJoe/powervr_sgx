@@ -179,8 +179,8 @@ static int pvrsgx_ioctl_dev_query(struct drm_device *drm, void *data, struct drm
 			c.render_exts &= ~BIT_ULL(DRM_POWERVR_SGX_EXT_SGX544_ZLS);
 		c.ta_kick_exts = kick ? pvrsgx_cmd_ext_mask(kick) : 0;
 		c.transfer_exts = xfer ? pvrsgx_cmd_ext_mask(xfer) : 0;
-		/* bring-up only, as the submit refuses it */
-		if (!pvrsgx_allow_unisolated && !sdev->family->unisolated)
+		/* Host tiling as the submit takes it: single-context only while unisolated. */
+		if (pvrsgx_core_single_context(sdev->family) && !pvrsgx_allow_unisolated)
 			c.transfer_exts &= ~(BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER) |
 					     BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_ZLS));
 		/* ZLS needs a microkernel that programs it. */
