@@ -52,13 +52,13 @@
       "firmware": ["powervr_sgx/sgx544.usse"],
       "kconfig": ["DRM_POWERVR_SGX", "DRM_POWERVR_SGX_OF"],
       "options": [],
-      "pending": "The SGX544 isn't in the driver on `dev` yet: its kernel and microkernel parts are still to land.",
+      "pending": "The SGX544 isn't in the driver on `dev` yet: its microkernel is, and its kernel part is still to land.",
       "platforms": "Allwinner A31 (the port's board); TI OMAP5, AM57xx and Allwinner A83T untried",
       "kernel": "Not on `dev` yet",
-      "microkernel": "Not on `dev` yet",
-      "mesa": "USSE2 backend out of tree; its shared driver and compiler fixes are in review (#529)",
+      "microkernel": "Image in the same source, lowered to USSE2 (`ukernel/cores/sgx544`): the one-list TA/3D overlap build the board runs; the in-tree driver doesn't load it yet",
+      "mesa": "The compiler's USSE2 backend is in tree (#610), with the port's shared fixes (#529); the driver doesn't run on the core yet",
       "gating": "To come: off unless a module option asks",
-      "tests": "To come with the core"
+      "tests": "`ukernel/golden/sgx544.sha256`; `ukernel/test_usse2.py`; the rest to come with the core"
     },
     {
       "id": "sgx535",
@@ -75,6 +75,27 @@
       "mesa": "None yet",
       "gating": "A module option, off by default, before the driver touches the core; its PCI ID also behind a Kconfig option that defaults to `n`",
       "tests": "To come with the core"
+    },
+    {
+      "id": "sgx520",
+      "name": "SGX520",
+      "tier": "wanted",
+      "isa": "USSE1",
+      "platforms": "No widely sold chips",
+      "firmware": [],
+      "kconfig": [],
+      "options": [],
+      "matrix": false
+    },
+    {
+      "id": "sgx531",
+      "name": "SGX531",
+      "tier": "wanted",
+      "isa": "USSE1",
+      "firmware": [],
+      "kconfig": [],
+      "options": [],
+      "matrix": false
     },
     {
       "id": "sgx540",
@@ -114,7 +135,16 @@
       "arch": ["amd64", "i386"],
       "kernel": "sgx-kernel",
       "apt": "powervr-sgx",
-      "note": "The GPU shares its PCI device with the display driver, gma500. Our kernel package carries the gma500 change that hands the GPU to powervr_sgx."
+      "note": "The GPU shares its PCI device with the display driver, gma500. Our kernel package carries the gma500 change that hands the GPU to powervr_sgx.",
+      "optional": [
+        {
+          "what": "Experimental H.264 decoding (VA-API), with firmware you get yourself",
+          "apt": "powervr-sgx-video",
+          "device": "/dev/cedar-msvdx",
+          "enable": "boot with gma500_gfx.msvdx=1 and install the firmware",
+          "page": "docs/video"
+        }
+      ]
     },
     {
       "id": "ce5300",
@@ -269,11 +299,68 @@
       "tested": false
     },
     {
-      "name": "TI OMAP4",
-      "devices": "PandaBoard and other OMAP4430/4460 boards",
+      "name": "TI OMAP4430 / OMAP4460",
+      "devices": "PandaBoard and other OMAP4 boards",
       "core": "sgx540",
       "family": null,
       "dt": ["ti,omap4430-gpu"],
+      "tested": false
+    },
+    {
+      "name": "Ingenic JZ4780",
+      "devices": "MIPS Creator CI20",
+      "core": "sgx540",
+      "family": null,
+      "dt": ["ingenic,jz4780-gpu"],
+      "tested": false
+    },
+    {
+      "name": "Samsung Exynos 3110 (S5PV210)",
+      "devices": "S5PV210 phones and tablets",
+      "core": "sgx540",
+      "family": null,
+      "tested": false
+    },
+    {
+      "name": "Intel Atom Z2420 / Z2460",
+      "devices": "Medfield and Lexington phones and tablets",
+      "core": "sgx540",
+      "family": null,
+      "tested": false
+    },
+    {
+      "name": "MediaTek MT6513 / MT6573 / MT6575 / MT6577",
+      "devices": "Phones and tablets ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70) tracks one)",
+      "core": "sgx531",
+      "family": null,
+      "tested": false
+    },
+    {
+      "name": "Apple A5 / A5X / A6",
+      "devices": "iPhone 4S and 5, iPad 2 and 3",
+      "core": "sgx543",
+      "family": null,
+      "tested": false
+    },
+    {
+      "name": "Sony PS Vita",
+      "devices": "PS Vita",
+      "core": "sgx543",
+      "family": null,
+      "tested": false
+    },
+    {
+      "name": "Renesas R-Car H1",
+      "devices": "R-Car H1 automotive boards",
+      "core": "sgx543",
+      "family": null,
+      "tested": false
+    },
+    {
+      "name": "Apple A6X",
+      "devices": "iPad (4th generation)",
+      "core": "sgx554",
+      "family": null,
       "tested": false
     }
   ]

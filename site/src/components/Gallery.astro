@@ -1,9 +1,11 @@
 ---
 // SPDX-License-Identifier: MIT
 // Frames read back from the GPU (docs/assets/media/media.json), the first one
-// largest. A row with no file is drawn as an empty, marked slot.
+// largest, with the lab's newest captures in their slots. A row with no file
+// is drawn as an empty, marked slot.
 import Plate from './Plate.astro';
 import { framesData } from '../lib/data';
+import { withBase } from '../lib/repo';
 
 interface Props {
 	start?: number;
@@ -15,7 +17,7 @@ const files = import.meta.glob<string>('../../../docs/assets/media/*.{webp,png,j
 	import: 'default',
 });
 const urlOf = (f: string) => Object.entries(files).find(([k]) => k.endsWith(`/${f}`))?.[1];
-const frames = framesData().map((f) => ({ ...f, url: f.file ? urlOf(f.file) : undefined }));
+const frames = framesData().map((f) => ({ ...f, url: f.file ? (f.lab ? withBase(`/lab/${f.file}`) : urlOf(f.file)) : undefined }));
 const isVideo = (f: string) => /\.(webm|mp4)$/i.test(f);
 ---
 

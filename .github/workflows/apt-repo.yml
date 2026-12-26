@@ -11,8 +11,10 @@
 # Signing uses the secret APT_SIGNING_KEY: an ASCII-armored private key with no
 # passphrase, made for this repository only (docs/RELEASING.md).
 #
-# It runs when a release is published, when the site or the docs change on main, by
-# hand, and after each nightly build. Pull requests that touch the site only build it and check its links.
+# It runs when a release is published, on every push to main, by hand, after each
+# nightly build, and once a day on its own, so the lab's newest numbers and frames
+# reach the site even when nothing merged (site/README.md). Pull requests that touch
+# the site only build it and run its checks.
 # Pages must be set to "GitHub Actions" as its source.
 name: apt-repo
 
@@ -22,11 +24,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - site/**
-      - docs/**
-      - README.md
-      - .github/workflows/apt-repo.yml
+  schedule:
+    # after the lab's nightly runs; GitHub runs schedules on main
+    - cron: '17 7 * * *'
   pull_request:
     paths:
       - site/**
@@ -63,6 +63,7 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
           npm run check-links
+          npm run check-data
 
       - uses: actions/upload-artifact@v4
         with:
