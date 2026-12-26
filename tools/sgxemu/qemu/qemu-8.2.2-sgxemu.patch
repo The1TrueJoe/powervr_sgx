@@ -101,7 +101,7 @@ an unpacked qemu-8.2.2; tools/sgxemu/qemu/build-qemu.sh does.
 +  'sgxemu/src/usse2_jit.c', 'sgxemu/src/usse2_jit_x86.c',
 +  'sgxemu/src/sgx545.c', 'sgxemu/src/sgx545_ta.c', 'sgxemu/src/sgx545_3d.c',
 +  'sgxemu/src/usse1.c', 'sgxemu/src/usse1_opnd.c', 'sgxemu/src/usse1_float.c',
-+  'sgxemu/src/usse1_smp.c')])
++  'sgxemu/src/usse1_smp.c', 'sgxemu/src/pds_sgx545.c', 'sgxemu/src/sgx545_tex.c')])
  system_ss.add(when: 'CONFIG_VIRT_CTRL', if_true: files('virt_ctrl.c'))
  
  # RISC-V devices
