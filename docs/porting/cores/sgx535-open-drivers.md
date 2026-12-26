@@ -52,7 +52,7 @@ stay in reserve for a TA that faults or reads the wrong directory.
 Open HW and Public. Both drivers drive the 2D core from the host, with no microkernel and no USSE. The host-driven driver's
 fills and copies read back right byte for byte; the microkernel driver uses the 2D for X
 acceleration. So gate 2b's translation test uses the 2D:
-[sgx535-gate2.md](sgx535-gate2.md#gate-2b-the-first-translation) has the plan. The facts:
+[sgx535-gate2.md](sgx535-gate2.md#gate-2b-the-first-translation-passed-2026-12-24) has the plan. The facts:
 
 - **The slave port is at window offset 0x4000** (Public: `psb-kmp`'s
   `PSB_SGX_2D_SLAVE_PORT`). Commands are written to it as words, in bursts of at most 0x60.
