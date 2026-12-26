@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright © 2026 Joseph Telaak
 #
-# docs/data/cores.json and what reads it: the tables generated into the docs are
-# current, and powervr-sgx-detect gives the right answer for each device family
-# (fake /sys trees), from a checkout and piped into python3 as curl does.
+# docs/data/cores.json and what reads it: the tables generated into README.md and
+# the docs are current, and powervr-sgx-detect gives the right answer for each device
+# family (fake /sys trees), from a checkout and piped into python3 as curl does.
 name: cores-data
 
 on:
@@ -12,6 +12,7 @@ on:
     branches: [dev, main]
     paths:
       - docs/data/**
+      - README.md
       - docs/CORES.md
       - docs/CHIPS.md
       - tools/cores/**
@@ -20,6 +21,7 @@ on:
   pull_request:
     paths:
       - docs/data/**
+      - README.md
       - docs/CORES.md
       - docs/CHIPS.md
       - tools/cores/**
