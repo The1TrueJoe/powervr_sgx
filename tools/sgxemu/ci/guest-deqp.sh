@@ -1,0 +1,89 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Joseph Telaak
+#
+# guest-deqp.sh: dEQP-GLES2 in the emulator's QEMU guest, end to end: the real powervr_sgx
+# module and microkernel on the emulated core, our Mesa driver and dEQP from mesa-debian's
+# x86_64 kit, run in the host's root over 9p (run-guest.sh --host-root).
+#
+#   tools/sgxemu/ci/guest-deqp.sh WORK KIT BZIMAGE OUT
+#
+# WORK is what `GUEST_BUILD_ONLY=1 ci/guest-ci.sh` built for PROFILE (QEMU, the modules,
+# the microkernel). KIT is the unpacked kit (lib/ and deqp/). BZIMAGE is the guest kernel
+# (ci/guest-kernel.sh). OUT gets results.csv, failures.csv and the console log.
+#
+# PROFILE (default ce5300) picks the core and its expectations: the board's own files in
+# mesa/src/gallium/drivers/sgx/ci/ (sgx-fails, -flakes, -skips) plus this emulator's
+# mismatch list, ci/<core>-emu-fails.txt and -skips.txt, where each entry says why the model
+# and the board differ. deqp-runner fails the run on a result outside them, and on an
+# expected failure that now passes (a stale entry).
+# SHARD/SHARDS (default 1/1) runs every SHARDS-th case from the SHARD-th (deqp-runner's
+# --fraction); DEQP_INCLUDE (a regex, default every case) narrows the list.
+# Exit code: deqp-runner's (0 as expected), or 2 if the guest never got that far, 3 on
+# bad input.
+set -eu
+
+die() { echo "guest-deqp.sh: $*" >&2; exit 3; }
+[ $# = 4 ] || die "usage: guest-deqp.sh WORK KIT BZIMAGE OUT"
+HERE=$(cd "$(dirname "$0")" && pwd)
+TOP=$(cd "$HERE/../../.." && pwd)
+W=$(cd "$1" && pwd)
+KIT=$(cd "$2" && pwd)
+BZ=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
+mkdir -p "$4"
+OUT=$(cd "$4" && pwd)
+PROFILE=${PROFILE:-ce5300}
+SHARD=${SHARD:-1}
+SHARDS=${SHARDS:-1}
+INCLUDE=${DEQP_INCLUDE:-.*}
+# the SGX530 has no board run of dEQP to compare with yet
+case $PROFILE in
+ce5300) CORE=sgx545 ;;
+*) die "no guest dEQP expectations for profile $PROFILE" ;;
+esac
+[ -x "$KIT/deqp/deqp-gles2" ] && [ -x "$KIT/deqp/deqp-runner" ] || die "no deqp-gles2 or deqp-runner in $KIT/deqp"
+[ -f "$W/ukernel/$CORE.fw" ] || die "no $W/ukernel/$CORE.fw: run GUEST_BUILD_ONLY=1 PROFILE=$PROFILE ci/guest-ci.sh"
+
+# the expectations: the board's, then the model's own differences
+E=$OUT/expect
+mkdir -p "$E"
+BOARD=$TOP/mesa/src/gallium/drivers/sgx/ci
+for k in fails flakes skips; do
+	cat "$BOARD/sgx-$k.txt" "$HERE/$CORE-emu-$k.txt" 2>/dev/null | grep -v '^[[:space:]]*\(#\|$\)' > "$E/$k.txt" || :
+done
+
+# runs in the guest's chroot of this machine's root: /tmp is the guest's own tmpfs
+cat > "$E/run.sh" <<RUN
+cd "$KIT/deqp"
+export LD_LIBRARY_PATH="$KIT/lib" EGL_PLATFORM=surfaceless SGX_DEBUG=hangabort
+./deqp-runner run --deqp ./deqp-gles2 --caselist mustpass/gles2-main.txt --output /tmp/deqp \\
+	--baseline "$E/fails.txt" --flakes "$E/flakes.txt" --skips "$E/skips.txt" \\
+	--include-tests "$INCLUDE" --fraction "$SHARDS" --fraction-start "$SHARD" --jobs 1 --timeout 120 \\
+	-- --deqp-surface-type=pbuffer --deqp-surface-width=256 --deqp-surface-height=256 \\
+	--deqp-gl-config-name=rgba8888d24s8ms0 --deqp-visibility=hidden > /tmp/runner.log 2>&1
+rc=\$?
+tail -n 30 /tmp/runner.log
+for f in results failures; do
+	echo "guest-deqp: begin \$f.csv"
+	cat /tmp/deqp/\$f.csv 2>/dev/null
+	echo "guest-deqp: end \$f.csv"
+done
+exit \$rc
+RUN
+
+set +e
+sh "$TOP/tools/sgxemu/run-guest.sh" --arch x86_64 --profile "$PROFILE" --qemu "$W/qemu" \
+	--kernel "$BZ" --modules "$W/modules" --firmware "$W/ukernel/$CORE.fw" \
+	--host-root --run "sh $E/run.sh" --timeout "${GUEST_TIMEOUT_S:-19800}" \
+	--keep "$OUT/guest" > "$OUT/console.log" 2>&1
+RC=$?
+set -e
+for f in results failures; do
+	sed -n "/guest-deqp: begin $f.csv/,/guest-deqp: end $f.csv/p" "$OUT/console.log" |
+		sed '1d;$d' | tr -d '\r' > "$OUT/$f.csv"
+done
+grep -E 'sgxemu-guest|^(Pass|Fail|Skip|Flake|Crash|Timeout|ExpectedFail|UnexpectedPass|Warn)' "$OUT/console.log" | tail -n 40
+echo "guest-deqp: $(wc -l < "$OUT/results.csv") results, $(wc -l < "$OUT/failures.csv") outside the expectations"
+[ -s "$OUT/failures.csv" ] && sed -n '1,200p' "$OUT/failures.csv"
+echo "guest-deqp: run-guest.sh exit $RC"
+exit $RC

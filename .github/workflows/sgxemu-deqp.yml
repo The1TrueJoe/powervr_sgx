@@ -1,0 +1,217 @@
+# dEQP-GLES2 on the emulated SGX545, end to end with no board: the real powervr_sgx module
+# and microkernel in a QEMU guest on tools/sgxemu's ce5300 profile, with our Mesa driver
+# and dEQP (built as mesa-debian.yml's x86_64 kit builds them) run in the runner's root
+# over 9p. The cases are sharded across jobs; each must end as the board's expectations
+# plus the model's mismatch list say (tools/sgxemu/ci/guest-deqp.sh).
+name: sgxemu-deqp
+
+on:
+  workflow_dispatch:
+    inputs:
+      include:
+        description: dEQP case regex (deqp-runner --include-tests)
+        default: ''
+  push:
+    branches: [dev]
+    paths:
+      - drm/powervr_sgx/**
+      - ukernel/**
+      - mesa/**
+      - tools/sgxemu/**
+      - .github/workflows/sgxemu-deqp.yml
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - drm/powervr_sgx/**
+      - ukernel/**
+      - mesa/**
+      - tools/sgxemu/**
+      - .github/workflows/sgxemu-deqp.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sgxemu-deqp-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LINUX_VERSION: 7.3.3
+  SHARDS: 8
+  # the cases the model draws so far; widened as it grows (the full list is '.*')
+  DEQP_INCLUDE: ${{ inputs.include || 'clear' }}
+
+jobs:
+  # Mesa (mesa/build.sh x86_64) and dEQP-GLES2 with deqp-runner, as mesa-debian.yml's
+  # x86_64-kit job builds them; only the libraries and dEQP are kept.
+  kit:
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 150
+    steps:
+      - name: Build dependencies
+        run: |
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ca-certificates curl xz-utils git patch perl binutils \
+            meson ninja-build cmake bison flex pkg-config python3 python3-mako python3-yaml python3-packaging glslang-tools
+          curl -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+          mkdir -p /opt/zig && tar -C /opt/zig --strip-components=1 -xJf /tmp/zig.tar.xz
+      - uses: actions/checkout@v4
+      - name: Mesa release tarball
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/mesa/mesa-*.tar.xz
+            build/mesa/mesa-*-gitlab.tar.gz
+          key: mesa-tarball-${{ hashFiles('mesa/VERSION') }}
+      - name: Mesa (mesa/build.sh x86_64)
+        run: |
+          set -eux
+          export PATH=/opt/zig:$PATH
+          SGX_MESA_BUILD=$PWD/build/mesa sh mesa/build.sh x86_64
+      # the same cache as mesa-debian.yml's x86_64-kit
+      - name: Restore dEQP
+        id: deqp-cache
+        uses: actions/cache@v4
+        with:
+          path: build/deqp/out
+          key: deqp-x86_64-gles2-gles3-${{ hashFiles('mesa/VERSION', 'mesa/tests/deqp/build-deqp.sh', 'mesa/tests/deqp/patches/**') }}
+      - name: dEQP-GLES2, -GLES3 and deqp-runner (mesa/tests/deqp/build-deqp.sh)
+        if: steps.deqp-cache.outputs.cache-hit != 'true'
+        run: |
+          set -eux
+          export PATH=/opt/zig:$PATH SGX_MESA_BUILD=$PWD/build/mesa DEQP_WORK=$PWD/build/deqp DEQP_MODULES="gles2 gles3"
+          DEQP_PART=deqp sh mesa/tests/deqp/build-deqp.sh x86_64
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          export PATH=$HOME/.cargo/bin:$PATH
+          DEQP_PART=runner sh mesa/tests/deqp/build-deqp.sh x86_64
+          rm -rf build/deqp/src build/deqp/build-x86_64 build/deqp/deqp-runner
+      - name: The kit
+        run: |
+          set -eux
+          I=build/mesa/x86_64/install/usr/lib K=kit
+          mkdir -p $K/lib
+          for f in libEGL.so.1.0.0 libGLESv2.so.2.0.0 libgallium-*.so libdrm.so.2.*.0 libgbm.so.1.0.0; do
+            cp $I/$f $K/lib/
+          done
+          (cd $K/lib && ln -sf libEGL.so.1.0.0 libEGL.so.1 && ln -sf libGLESv2.so.2.0.0 libGLESv2.so.2 &&
+            ln -sf libdrm.so.2.*.0 libdrm.so.2 && ln -sf libgbm.so.1.0.0 libgbm.so.1 &&
+            for l in libEGL libGLESv2 libdrm libgbm; do ln -sf $l.so.? $l.so; done)
+          cp -R build/deqp/out $K/deqp
+          tar -C $K -cf sgxemu-deqp-kit.tar .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sgxemu-deqp-kit
+          path: sgxemu-deqp-kit.tar
+          retention-days: 3
+
+  # The guest kernel (tools/sgxemu/ci/guest-kernel.sh), QEMU with the device, powervr_sgx
+  # with the emulated IDs and the SGX545 microkernel (guest-ci.sh's builds).
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libelf-dev libssl-dev cpio ccache musl-tools python3-mako \
+            busybox-static ninja-build libglib2.0-dev libpixman-1-dev python3-venv
+      - name: Restore the kernel tarball
+        uses: actions/cache@v4
+        with:
+          path: linux-${{ env.LINUX_VERSION }}.tar.xz
+          key: linux-${{ env.LINUX_VERSION }}
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: sgxemu-guest-ccache-${{ env.LINUX_VERSION }}-${{ github.sha }}
+          restore-keys: sgxemu-guest-ccache-${{ env.LINUX_VERSION }}-
+      - name: Restore QEMU's release
+        uses: actions/cache@v4
+        with:
+          path: qemu-8.2.2.tar.xz
+          key: qemu-8.2.2
+      - name: The guest kernel
+        run: |
+          set -eux
+          export CCACHE_DIR=~/.cache/ccache
+          ccache -M 1G
+          [ -f linux-$LINUX_VERSION.tar.xz ] ||
+            curl -sfLO https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-$LINUX_VERSION.tar.xz
+          tar xf linux-$LINUX_VERSION.tar.xz
+          sh tools/sgxemu/ci/guest-kernel.sh "$PWD/linux-$LINUX_VERSION" "$PWD/drm"
+          make -C linux-$LINUX_VERSION ARCH=x86_64 CC="ccache gcc" -j"$(nproc)" bzImage modules
+          ccache -s
+      - name: QEMU, the module and the microkernel (guest-ci.sh)
+        run: |
+          set -eux
+          [ -f qemu-8.2.2.tar.xz ] || curl -sfLO https://download.qemu.org/qemu-8.2.2.tar.xz
+          sh ukernel/sgx-asm.sh "$RUNNER_TEMP/sgx-asm"
+          export SGX_ASM=$RUNNER_TEMP/sgx-asm/sgx-asm QEMU_TARBALL=$PWD/qemu-8.2.2.tar.xz
+          W=$RUNNER_TEMP/g
+          GUEST_BUILD_ONLY=1 PROFILE=ce5300 sh tools/sgxemu/ci/guest-ci.sh linux-$LINUX_VERSION - "$W"
+          # what a shard needs: QEMU's binary and firmware, the modules, the microkernel
+          S=$RUNNER_TEMP/set
+          mkdir -p $S/qemu $S/ukernel
+          cp $W/qemu/qemu-system-x86_64 $S/qemu/
+          cp -RL $W/qemu/pc-bios $S/qemu/pc-bios
+          cp -R $W/modules $S/modules
+          cp $W/ukernel/sgx545.fw $S/ukernel/
+          cp linux-$LINUX_VERSION/arch/x86/boot/bzImage $S/
+          tar -C $S -cf sgxemu-guest-set.tar .
+          ls -l sgxemu-guest-set.tar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sgxemu-guest-set
+          path: sgxemu-guest-set.tar
+          retention-days: 3
+
+  deqp:
+    needs: [kit, guest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [ce5300]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    name: deqp (${{ matrix.profile }} ${{ matrix.shard }}/8)
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends busybox-static cpio libglib2.0-0t64 libpixman-1-0
+          # KVM for the guest where the runner has it; QEMU's TCG otherwise
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
+      - uses: actions/download-artifact@v4
+        with:
+          name: sgxemu-deqp-kit
+      - uses: actions/download-artifact@v4
+        with:
+          name: sgxemu-guest-set
+      - name: dEQP-GLES2 in the guest (tools/sgxemu/ci/guest-deqp.sh)
+        run: |
+          set -eux
+          K=$RUNNER_TEMP/kit S=$RUNNER_TEMP/set
+          mkdir -p $K $S/ukernel
+          tar -C $K -xf sgxemu-deqp-kit.tar
+          tar -C $S -xf sgxemu-guest-set.tar
+          PROFILE=${{ matrix.profile }} SHARD=${{ matrix.shard }} BUSYBOX=/bin/busybox \
+            sh tools/sgxemu/ci/guest-deqp.sh $S $K $S/bzImage "$RUNNER_TEMP/out"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sgxemu-deqp-${{ matrix.profile }}-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/out/*.csv
+            ${{ runner.temp }}/out/console.log
+          retention-days: 14

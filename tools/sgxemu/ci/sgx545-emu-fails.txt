@@ -1,0 +1,6 @@
+# dEQP-GLES2 cases where the emulated SGX545 (ci/guest-deqp.sh) and the board end
+# differently: deqp-runner's baseline, added to the board's own
+# (mesa/src/gallium/drivers/sgx/ci/sgx-fails.txt). One case per line with its emulator
+# result, after a comment saying what the model lacks or does differently, for example:
+#   # lines: the TA doesn't rasterize them yet
+#   dEQP-GLES2.functional.rasterization.primitives.lines,Fail

@@ -156,6 +156,8 @@ arm)
 	;;
 *) die "unknown arch $ARCH" ;;
 esac
+# QEMU's firmware beside its binary (a build tree, or ci's copy of one)
+[ ! -d "$QEMU/pc-bios" ] || set -- "$@" -L "$QEMU/pc-bios"
 LOG=$WORK/console.log
 [ "$TRACE" = 0 ] || set -- "$@" -d unimp -D "$WORK/qemu.log"
 [ $HOST_ROOT = 0 ] || set -- "$@" -virtfs local,path=/,mount_tag=hostroot,security_model=none,readonly=on,multidevs=remap

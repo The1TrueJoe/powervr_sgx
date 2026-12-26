@@ -20,7 +20,9 @@
 # QEMU's build dependencies (ninja, glib, pixman, python3-venv), and QEMU_TARBALL or the
 # network for QEMU's release. JOBS caps the parallel build jobs (default: every CPU).
 # Exit code: run-guest.sh's (0 every test passed, 1 one failed, 2 the guest never got
-# there), or 3 if a build failed.
+# there), or 3 if a build failed. GUEST_BUILD_ONLY=1 stops after the builds (QEMU in
+# WORK/qemu, the modules in WORK/modules, the microkernel in WORK/ukernel/CORE.fw), for
+# ci/guest-deqp.sh to run later; TEST is then not used ("-").
 set -eu
 
 QEMU_VERSION=8.2.2
@@ -37,7 +39,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 TOP=$(cd "$HERE/../../.." && pwd)
 LINUX=$(cd "$1" && pwd)
 LINUX_SRC=${LINUX_SRC:-$LINUX}
-TEST=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
+BUILD_ONLY=${GUEST_BUILD_ONLY:-0}
+[ "$BUILD_ONLY" = 1 ] || TEST=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 mkdir -p "${3:-build-guest}"
 W=$(cd "${3:-build-guest}" && pwd)
 JOBS=${JOBS:-$(nproc)}
@@ -86,6 +89,10 @@ python3 "$TOP/ukernel/build.py" $CORE "$W/ukernel/$CORE.img" "$W/ukernel/$CORE.j
 python3 "$TOP/drm/tools/mkukfw.py" "$W/ukernel/$CORE.img" -o "$W/ukernel/$CORE.fw" \
 	--manifest "$W/ukernel/$CORE.json" >> "$W/ukernel.log" 2>&1 ||
 	{ cat "$W/ukernel.log"; die "packing the microkernel failed"; }
+if [ "$BUILD_ONLY" = 1 ]; then
+	echo "guest-ci: built in $W"
+	exit 0
+fi
 
 echo "guest-ci: the guest, profile $PROFILE"
 set +e
