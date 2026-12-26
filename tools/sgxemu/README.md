@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright © 2026 Andrew Haines -->
-# sgxemu: an emulated PowerVR SGX544
+# sgxemu: emulated PowerVR SGX cores
 
 libsgxemu models an SGX544 well enough for the real kernel module to start the open
 microkernel on it and run jobs, without the hardware. It works as a QEMU device for an
@@ -28,9 +28,12 @@ What runs today:
   undefined don't run yet; each says so on stderr.
 - The SGX545 (`ce5300` profile): the USSE1 instruction set runs (`src/usse1*.c`), as far
   as docs/ISA.md and `sgx.xml` define it, and each word's text matches sgx-disasm's. The
-  real driver binds the device as the CE5300, the open microkernel starts, and NULL jobs
-  complete. Its TA, 3D and `smp` don't run yet (`src/sgx545_ta.c`, `sgx545_3d.c`,
-  `usse1_smp.c`).
+  real driver binds the device as the CE5300, the open microkernel starts, and its TA, 3D
+  and `smp` run (`src/sgx545_ta.c`, `sgx545_3d.c`, `usse1_smp.c`). Our GLES driver runs
+  all of dEQP-GLES2 over it in CI ("dEQP-GLES2 in CI" below): 16053 of the 17165 cases
+  end passing, against the board's 17054, and `ci/sgx545-emu-fails.txt` lists the 1086
+  differences by what the model lacks (ZLS above all, then some `smp` forms and DOUTI
+  sources).
 - The SGX530 (`omap3630` profile) behind `sgxemu-pci`: with its own invalidate-done bits,
   its byte-offset DOUTU and its event program counted from PDS_EXEC_BASE, the open SGX530
   microkernel starts and NULL jobs complete. Its 3D doesn't run yet.
@@ -41,11 +44,18 @@ What runs today:
   `smp` model, since the microkernel drives the SGX545's tables, with the SGX535's
   16 x 16 tiles and pixel event inputs (in0 = x | y << 8 in 8-pixel units, in1 b2 on the
   range's last tile, no separate end-of-render event), and a DOUTU reaching only 32 KiB of
-  code from its base (past it the task fails, as on the board). Not modeled, from the board: a
-  first end-of-tile emit with immediate 0 (the board skips the first tile and stops),
-  the PBE's half tile without sideband b2 (logged), the background's PDS task size (only
-  2 works on the board), the USE needing a reset between transfers, and the microkernel's
-  data cache (the model has none, so a missing invalidate shows no stale CCB offsets).
+  code from its base (past it the task fails, as on the board). As on the board, a
+  transfer waits after the last one until the host soft-resets the USE, and the data
+  cache invalidate (0x0804 b28) raises EVENT_STATUS b26. Transfers copy: the SGX530 form
+  of the sampling DOUTI, the T words' linear and twiddled BGRA8888 textures (nearest),
+  and the background object that carries its (u,v) per vertex. `powervr_sgx_blit`'s
+  fills and copies end right, 4096 of 4096 pixels. Not modeled, from the board: a first
+  end-of-tile emit with immediate 0 (the board skips the first tile and stops), the
+  background's PDS task size (only 2 works on the board), the attribute ring of the
+  board's textured primary program, and the microkernel's data cache (the model has
+  none, so a missing invalidate shows no stale CCB offsets).
+  `.github/workflows/sgxemu-sgx535.yml` runs the blit on demand against given driver,
+  microkernel and tool refs, since the SGX535 driver isn't on `dev` yet.
 
 ## The library
 
@@ -304,6 +314,29 @@ both `sgx535.usse` and `sgx535_ukernel.bin`), and the module gets `sgx535=1`, an
 bring-up driver `enable_sgx535=1 bringup_gate=6 probe_clkgate=0x00111111`; guest-ci.sh
 builds the module with `CONFIG_DRM_POWERVR_SGX_SGX535`. That needs the SGX535 driver and
 microkernel, which are not on `dev` yet, so CI doesn't run it. CI runs the other three.
+
+## dEQP-GLES2 in CI
+
+`ci/guest-deqp.sh` runs dEQP-GLES2 on the `ce5300` profile: the real powervr_sgx module
+and microkernel in an x86-64 guest, with our Mesa and dEQP from the host's root over 9p
+(`--host-root`). `.github/workflows/sgxemu-deqp.yml` runs all 17165 cases in 8 shards on
+every change to the driver, the microkernel, Mesa or the emulator.
+
+- A case must end as the board's expectations say
+  (`mesa/src/gallium/drivers/sgx/ci/sgx-*.txt`) plus the model's own differences
+  (`ci/sgx545-emu-fails.txt`). A case that newly passes fails the shard too, so the list
+  stays current.
+- A shard retries its cases outside the expectations once, in a fresh guest (50 at most;
+  more is a regression), and fails only if they end outside them again.
+- The `summary` job adds up the cases that end passing over all shards and fails below
+  the floor in `ci/sgx545-emu-floor.txt` (baseline 16053, margin 10). It also reports the
+  GPU resets in the guests' logs.
+- The model renders a 3D job in one go under QEMU's lock while the guest's clock goes on,
+  and a vertex-texture cube render takes up to about 30 s. The guest loads powervr_sgx
+  with `job_timeout_ms=120000` (`GUEST_JOB_TIMEOUT_MS`), so the driver doesn't take such
+  a job for a hang (#821).
+- Each shard keeps `results.csv`, `failures.csv` and the model's notes (what it didn't
+  run, its page faults) as an artifact. `DEQP_INCLUDE` narrows a run to a regex.
 
 ## Seeing the frames
 
