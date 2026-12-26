@@ -720,6 +720,21 @@ static u32 job_completions(struct pvrsgx_device *sdev, struct pvrsgx_job *job)
 	return job->noops_before - sdev->noops_seen + 1;
 }
 
+/*
+ * Whether @job is done though not yet signaled: the oldest on the GPU, no
+ * fault held, and its done word or the count says so. Caller holds the fence
+ * lock.
+ */
+static bool job_done_unseen(struct pvrsgx_device *sdev, struct pvrsgx_job *job)
+{
+	if (job->ta_failed || sdev->faulted ||
+	    list_first_entry_or_null(&sdev->active, struct pvrsgx_job, node) != job)
+		return false;
+	if (sdev->fw.features & PVRSGX_UKFW_DONE_SEQ)
+		return jobs_finished(sdev) >= job_completions(sdev, job);
+	return job_done(job, job->done_cpu ? 0 : pvrsgx_ccb_consumed(sdev));
+}
+
 /* A job off the GPU, done or ended by a reset: its time on it, for fdinfo. */
 static void job_account(struct pvrsgx_job *job, u64 now)
 {
@@ -1484,6 +1499,23 @@ static enum drm_gpu_sched_stat pvrsgx_timedout_job(struct drm_sched_job *sched_j
 	if (sdev->quiesced || (bad->hw_fence && dma_fence_is_signaled(bad->hw_fence))) {
 		mutex_unlock(&sdev->reset_lock);
 		return DRM_GPU_SCHED_STAT_NO_HANG;
+	}
+	/*
+	 * Done, and its interrupt not yet handled: the timer ran first. A host that
+	 * stalled while the job ran (a busy or emulated machine) sees both at once.
+	 */
+	if (!sdev->lost && drm_dev_enter(&sdev->base, &idx)) {
+		bool done;
+
+		spin_lock_irqsave(&sdev->fence_lock, flags);
+		done = job_done_unseen(sdev, bad);
+		spin_unlock_irqrestore(&sdev->fence_lock, flags);
+		drm_dev_exit(idx);
+		if (done) {
+			mutex_unlock(&sdev->reset_lock);
+			pvrsgx_job_process_done(sdev);
+			return DRM_GPU_SCHED_STAT_NO_HANG;
+		}
 	}
 	/* Still working, in pieces: not a hang yet. */
 	if (!sdev->lost && drm_dev_enter(&sdev->base, &idx)) {

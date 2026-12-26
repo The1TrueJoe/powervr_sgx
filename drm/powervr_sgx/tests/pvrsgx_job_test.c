@@ -3,8 +3,8 @@
 
 /*
  * KUnit tests of the job path's pure parts, included from pvrsgx_job.c: which
- * earlier jobs of a submit a wait depends on, and how many completions a
- * counting microkernel reports before a job's.
+ * earlier jobs of a submit a wait depends on, how many completions a counting
+ * microkernel reports before a job's, and whether a timed-out job is done.
  */
 
 #include <kunit/test.h>
@@ -66,6 +66,50 @@ static void job_test_completions(struct kunit *test)
 	sdev->noops_seen = 0xffffffff;
 	job.noops_before = 1;
 	KUNIT_EXPECT_EQ(test, job_completions(sdev, &job), 3);
+}
+
+/*
+ * A timeout's look before it resets: the oldest job on the GPU, done by its
+ * done word or by the count, and nothing that stops it signaling.
+ */
+static void job_test_done_unseen(struct kunit *test)
+{
+	struct pvrsgx_device *sdev = kunit_kzalloc(test, sizeof(*sdev), GFP_KERNEL);
+	struct pvrsgx_fw_ta3d_ctl *t = kunit_kzalloc(test, sizeof(*t), GFP_KERNEL);
+	struct pvrsgx_job a = { .done_val = 7 }, b = { .done_val = 8 };
+	u32 done = 6;
+
+	KUNIT_ASSERT_NOT_NULL(test, sdev);
+	KUNIT_ASSERT_NOT_NULL(test, t);
+	INIT_LIST_HEAD(&sdev->active);
+	a.done_cpu = &done;
+	b.done_cpu = &done;
+	list_add_tail(&a.node, &sdev->active);
+	list_add_tail(&b.node, &sdev->active);
+
+	/* The done word. */
+	KUNIT_EXPECT_FALSE(test, job_done_unseen(sdev, &a));
+	done = 7;
+	KUNIT_EXPECT_TRUE(test, job_done_unseen(sdev, &a));
+	/* Not the oldest: the one ahead of it signals first. */
+	done = 8;
+	KUNIT_EXPECT_FALSE(test, job_done_unseen(sdev, &b));
+	/* A fault held, or a TA pass that never finished: the reset goes on. */
+	sdev->faulted = true;
+	KUNIT_EXPECT_FALSE(test, job_done_unseen(sdev, &a));
+	sdev->faulted = false;
+	a.ta_failed = true;
+	KUNIT_EXPECT_FALSE(test, job_done_unseen(sdev, &a));
+	a.ta_failed = false;
+
+	/* The count: a split invalidate ahead of it, then its own. */
+	sdev->fw.features = PVRSGX_UKFW_DONE_SEQ;
+	sdev->fw.cpu[PVRSGX_FW_TA3DCTL] = t;
+	a.noops_before = 1;
+	t->done_seq = 1;
+	KUNIT_EXPECT_FALSE(test, job_done_unseen(sdev, &a));
+	t->done_seq = 2;
+	KUNIT_EXPECT_TRUE(test, job_done_unseen(sdev, &a));
 }
 
 /* fdinfo's engine time: render and transfer jobs, from send to end; not NULL jobs. */
@@ -197,6 +241,7 @@ static struct kunit_case pvrsgx_job_test_cases[] = {
 	KUNIT_CASE(job_test_intra_timeline),
 	KUNIT_CASE(job_test_intra_every_signaler),
 	KUNIT_CASE(job_test_completions),
+	KUNIT_CASE(job_test_done_unseen),
 	KUNIT_CASE(job_test_account),
 	KUNIT_CASE(job_test_cpu_latency),
 	KUNIT_CASE(job_test_no_cpu_latency),
