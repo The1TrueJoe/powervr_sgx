@@ -1,25 +1,21 @@
 ---
 // SPDX-License-Identifier: MIT
-// Read from README.md's "What works" and "Games" tables, so the two never disagree.
+// The cores come from docs/data/cores.json (as docs/CORES.md does), the features
+// from docs/data/features.json, the conformance counts and the games from
+// README.md's tables, so none of them disagree.
 import Base from '../layouts/Base.astro';
 import PageHead from '../components/PageHead.astro';
 import Mark from '../components/Mark.astro';
-import { GITHUB, gamesTable, gpuTable, inlineMd, plainMd, withBase, type Level } from '../lib/repo';
+import { GITHUB, conformanceTable, coresTable, gamesTable, inlineMd, withBase } from '../lib/repo';
+import { featuresData, levelOfState } from '../lib/data';
+import CoreLadder from '../components/charts/CoreLadder.astro';
+import ApiMatrix from '../components/charts/ApiMatrix.astro';
+import ConformanceChart from '../components/charts/ConformanceChart.astro';
 
-const gpus = gpuTable();
+const gpus = coresTable();
 const games = gamesTable();
-const features: { what: string; level: Level; state: string; note: string }[] = [
-	{ what: 'OpenGL 2.1 (GLSL 1.20)', level: 4, state: 'supported', note: 'Desktop GL through GLX and EGL, in 64-bit and 32-bit programs.' },
-	{ what: 'OpenGL ES 2.0', level: 4, state: 'supported', note: 'dEQP-GLES2: 16,587 tests pass, with no GPU hangs.' },
-	{ what: 'EGL, GBM, GLX, DRI3', level: 4, state: 'supported', note: 'Xorg’s modesetting driver with glamor runs on the GPU.' },
-	{ what: 'GPU recovery', level: 4, state: 'supported', note: 'A program that hangs the GPU is reset; the desktop keeps running.' },
-	{ what: 'Occlusion queries, conditional rendering', level: 4, state: 'supported', note: 'Since 0.2.4. SGX_DEBUG=noocclusion turns them off.' },
-	{ what: 'Wayland compositors', level: 1, state: 'untested', note: 'Same needs as Xorg with glamor; should work, not tested yet.' },
-	{ what: 'OpenGL ES 3.0', level: 2, state: 'in progress', note: 'Feature by feature, behind SGX_DEBUG switches until they pass on hardware.' },
-	{ what: 'OpenGL 3.1', level: 2, state: 'in progress', note: 'After ES 3.0. Buffer textures, GLSL 1.40 and float color buffers have started.' },
-	{ what: 'OpenGL 3.2', level: 1, state: 'not planned', note: 'No hardware path for geometry shaders is known.' },
-	{ what: 'H.264 decoding (Cedarview)', level: 2, state: 'in progress', note: 'MSVDX through VA-API, as source; not in the packages yet.' },
-];
+const conformance = conformanceTable();
+const features = featuresData().map((f) => ({ ...f, level: levelOfState(f.state) }));
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 ---
 
@@ -42,6 +38,7 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 				<h2 class="h2" id="gpus"><span class="sec">1</span>GPU cores</h2>
 				<a class="more" href={withBase('/docs/porting/')}>Port another core</a>
 			</div>
+			<div class="fig-row"><CoreLadder n={1} /></div>
 			<div class="table-scroll">
 				<table class="sheet-table">
 					<thead><tr><th>Core</th><th>Platforms</th><th>Status</th><th>Notes</th></tr></thead>
@@ -49,10 +46,10 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 						{
 							gpus.map((g) => (
 								<tr>
-									<td class="key mono">{plainMd(g.gpu)}</td>
-									<td set:html={inlineMd(g.hardware)} />
-									<td><Mark level={g.level} /></td>
-									<td set:html={inlineMd(cap(g.note || ''))} />
+									<td class="key mono">{g.core}</td>
+									<td set:html={inlineMd(g.platforms, 'docs/CORES.md')} />
+									<td><Mark level={g.level} label={g.tier} /></td>
+									<td set:html={inlineMd(cap(g.note || ''), 'docs/CORES.md')} />
 								</tr>
 							))
 						}
@@ -66,6 +63,7 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 				<h2 class="h2" id="apis"><span class="sec">2</span>APIs and features on the SGX545</h2>
 				<a class="more" href={withBase('/docs/gl3/')}>The road to OpenGL 3</a>
 			</div>
+			<div class="fig-row"><ApiMatrix n={2} /></div>
 			<div class="table-scroll">
 				<table class="sheet-table">
 					<thead><tr><th>Feature</th><th>Status</th><th>Notes</th></tr></thead>
@@ -75,7 +73,7 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 								<tr>
 									<td class="key">{f.what}</td>
 									<td><Mark level={f.level} label={f.state} /></td>
-									<td>{f.note}</td>
+									<td set:html={inlineMd(f.note)} />
 								</tr>
 							))
 						}
@@ -84,9 +82,33 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 			</div>
 		</section>
 
+		<section class="section" aria-labelledby="conformance">
+			<div class="section-head">
+				<h2 class="h2" id="conformance"><span class="sec">3</span>Conformance on the SGX545</h2>
+				<a class="more" href={withBase('/releases/#v0-3-0')}>Known failures</a>
+			</div>
+			<div class="table-scroll">
+				<table class="sheet-table">
+					<thead><tr><th>Suite</th><th>Passed</th><th>Failed</th></tr></thead>
+					<tbody>
+						{
+							conformance.map((c) => (
+								<tr>
+									<td class="key" set:html={inlineMd(c.suite)} />
+									<td class="num">{c.passed}</td>
+									<td set:html={inlineMd(c.failed)} />
+								</tr>
+							))
+						}
+					</tbody>
+				</table>
+			</div>
+			<div class="fig-row after"><ConformanceChart n={3} /></div>
+		</section>
+
 		<section class="section" aria-labelledby="games">
 			<div class="section-head">
-				<h2 class="h2" id="games"><span class="sec">3</span>Games on Atom N2600 netbooks</h2>
+				<h2 class="h2" id="games"><span class="sec">4</span>Games on Atom N2600 netbooks</h2>
 				<p class="small">Testers’ numbers. Your netbook may differ a little.</p>
 			</div>
 			<div class="table-scroll">
@@ -109,6 +131,13 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 </Base>
 
 <style>
+	.fig-row {
+		max-width: 760px;
+		margin: 0 0 28px;
+	}
+	.fig-row.after {
+		margin: 28px 0 0;
+	}
 	.legend {
 		display: flex;
 		flex-wrap: wrap;

@@ -1,0 +1,14 @@
+{
+  "about": "What the SGX545 does, for the website's tables (home and /status). Change a row when a feature lands; `home` puts it on the home page too. state: supported, works, in progress, wanted.",
+  "features": [
+    { "what": "OpenGL 3.1 (GLSL 1.40)", "state": "supported", "home": true, "note": "The default since 0.3.0: desktop GL through GLX and EGL, in 64-bit and 32-bit programs." },
+    { "what": "OpenGL ES 3.0", "state": "supported", "home": true, "note": "Since 0.3.0: dEQP-GLES3 and the Khronos ES 3.0 tests pass." },
+    { "what": "OpenGL 3.2", "state": "in progress", "home": true, "note": "Geometry shaders are landing for 0.4.0, behind a switch until they ship (#650)." },
+    { "what": "OpenGL 2.1, OpenGL ES 2.0", "state": "supported", "home": false, "note": "SGX_DEBUG=noglsl130 turns the driver back to OpenGL 2.1." },
+    { "what": "Xorg with glamor, DRI3, EGL, GBM", "state": "supported", "home": true, "note": "Xorg's modesetting driver with glamor runs on the GPU." },
+    { "what": "GPU recovery", "state": "supported", "home": false, "note": "A program that hangs the GPU is reset; the desktop keeps running." },
+    { "what": "Occlusion queries, conditional rendering", "state": "supported", "home": false, "note": "Since 0.2.4. SGX_DEBUG=noocclusion turns them off." },
+    { "what": "Wayland compositors", "state": "works", "home": true, "note": "GNOME on Wayland runs on the GPU." },
+    { "what": "H.264 decoding (Cedarview)", "state": "in progress", "home": true, "note": "MSVDX through VA-API, as source; not in the packages yet." }
+  ]
+}

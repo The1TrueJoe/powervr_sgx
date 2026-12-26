@@ -1,0 +1,119 @@
+---
+// SPDX-License-Identifier: MIT
+// The board lab's benchmark history on dev, one small chart per measure, or a
+// marked slot while the lab has published nothing.
+import Plate from '../Plate.astro';
+import { labPerf, niceScale, fmtTick } from '../../lib/data';
+import { GITHUB } from '../../lib/repo';
+
+interface Props {
+	n?: number;
+}
+const { n } = Astro.props;
+const lab = await labPerf();
+const metrics = (lab?.metrics ?? []).filter((m) => (lab?.points ?? []).filter((p) => p.values[m.id] != null).length >= 2).slice(0, 3);
+const W = 300;
+const H = 130;
+const L = 40;
+const R = 54;
+const T = 10;
+const B = 22;
+const shortDate = (iso: string) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+---
+
+<Plate n={n} title="Speed on dev, commit by commit" meta={lab?.board ?? 'board lab'}>
+	{
+		metrics.length ? (
+			<div class="trend">
+				{metrics.map((m) => {
+					const pts = lab!.points.filter((p) => p.values[m.id] != null);
+					const vals = pts.map((p) => p.values[m.id]);
+					const { max, ticks } = niceScale(Math.max(...vals), 3);
+					const x = (i: number) => L + (pts.length === 1 ? 0 : (i / (pts.length - 1)) * (W - L - R));
+					const y = (v: number) => T + (1 - v / max) * (H - T - B);
+					const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.values[m.id]).toFixed(1)}`).join('');
+					const lastV = vals[vals.length - 1];
+					return (
+						<div>
+							<p class="trend-what">
+								{m.label} <span>({m.unit}, {m.better} is better)</span>
+							</p>
+							<svg class="chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${m.label}: ${vals[0]} to ${lastV} ${m.unit} over ${pts.length} commits.`}>
+								{ticks.map((t) => (
+									<g>
+										<line class={t === 0 ? 'axis' : 'grid'} x1={L} x2={W - R + 6} y1={y(t)} y2={y(t)} />
+										<text x={L - 6} y={y(t) + 4} text-anchor="end" font-size="11" class="t-mono">{fmtTick(t)}</text>
+									</g>
+								))}
+								<path d={`${line}L${x(pts.length - 1)},${y(0)}L${x(0)},${y(0)}Z`} style="fill:var(--c1);opacity:.1" />
+								<path d={line} style="fill:none;stroke:var(--c1);stroke-width:2;stroke-linejoin:round;stroke-linecap:round" />
+								{pts.map((p, i) => (
+									<a href={`${GITHUB}/commit/${p.sha}`} rel="noopener">
+										<circle class="hit" cx={x(i)} cy={y(p.values[m.id])} r="4.5" style="fill:var(--c1);stroke:var(--plate);stroke-width:2">
+											<title>{`${p.sha.slice(0, 8)}${p.pr ? ` (#${p.pr})` : ''}, ${shortDate(p.date)}: ${p.values[m.id]} ${m.unit}`}</title>
+										</circle>
+									</a>
+								))}
+								<text x={x(pts.length - 1) + 8} y={y(lastV) + 4} font-size="12.5" class="t-strong">{fmtTick(lastV)}</text>
+								<text x={L} y={H - 4} font-size="11">{shortDate(pts[0].date)}</text>
+								<text x={W - R} y={H - 4} font-size="11" text-anchor="end">{shortDate(pts[pts.length - 1].date)}</text>
+							</svg>
+						</div>
+					);
+				})}
+			</div>
+		) : (
+			<div class="slot">
+				<p class="slot-head">Waiting for the board lab's first published history.</p>
+				<p>
+					The lab benchmarks changes on a CE5300 board and posts each result as <code>lab/sgx545-perf</code>. Once it publishes the history of dev, this plate draws it on every build of the site.
+				</p>
+			</div>
+		)
+	}
+	<Fragment slot="caption">
+		Medians from the board lab on merged dev commits; hover a point for its commit, click to open it.
+		{lab?.generated && ` Data from ${shortDate(lab.generated)}.`}
+	</Fragment>
+	{
+		metrics.length > 0 && (
+			<table slot="table">
+				<thead><tr><th>Commit</th><th>Date</th>{metrics.map((m) => <th class="n">{m.label} ({m.unit})</th>)}</tr></thead>
+				<tbody>{lab!.points.map((p) => <tr><td><code>{p.sha.slice(0, 8)}</code></td><td>{shortDate(p.date)}</td>{metrics.map((m) => <td class="n">{p.values[m.id] ?? ''}</td>)}</tr>)}</tbody>
+			</table>
+		)
+	}
+</Plate>
+
+<style>
+	.trend {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+		gap: 8px 28px;
+	}
+	.trend-what {
+		margin: 0 0 4px;
+		font-size: 13px;
+		color: var(--ink-2);
+	}
+	.trend-what span {
+		color: var(--ink-3);
+	}
+	.slot {
+		padding: 22px 20px;
+		border: 2px dashed var(--c-axis);
+		color: var(--ink-2);
+		font-size: 14.5px;
+	}
+	.slot p {
+		margin: 0 0 8px;
+		max-width: 640px;
+	}
+	.slot-head {
+		font: 600 17px/1.3 var(--cond);
+		color: var(--ink);
+	}
+	.slot code {
+		font: 400 0.9em var(--mono);
+	}
+</style>
