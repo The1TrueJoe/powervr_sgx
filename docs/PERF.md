@@ -448,9 +448,9 @@ Current gaps on the CE5300 board, which has no persistent open stack:
 - glmark2 isn't on the CE5300 board, which has no x64 root and no mounted Minecraft root,
   so its numbers come from the CE5310 board run.
 
-## Shader code against libusc
+## Shader code against the stock compiler
 
-The DDK's compiler (libusc) is the bar for the code the GPU runs. We compare its output with
+The stock compiler is the bar for the code the GPU runs. We compare its output with
 ours shader by shader:
 
 ```
@@ -464,11 +464,11 @@ python3 -I tools/usc/count.py OUT tools/isa/corpus/c2 [--md]
 - **issue slots**: a repeat counts its iterations, so `fmad rpt=4` is 4;
 - **temporaries** (the header's `n_temps`). The DOUTU allocates them per instance, so fewer
   temporaries let more instances be resident to hide texture latency;
-- libusc's **secondary update program** separately. It runs once per draw, not per pixel.
+- The stock compiler's **secondary update program** separately. It runs once per draw, not per pixel.
 
-libusc's numbers come from the corpus USPs in `tools/isa/corpus/c1`-`c3`.
+the stock compiler's numbers come from the corpus USPs in `tools/isa/corpus/c1`-`c3`.
 
-| set | when | instructions | issue slots | temporaries | libusc (main + secondary) | libusc slots | libusc temps |
+| set | when | instructions | issue slots | temporaries | stock (main + secondary) | stock slots | stock temps |
 |---|---|---|---|---|---|---|---|
 | c2 (259 shaders) | um-re 1900475 | 1400 | 1963 | 1155 | 1099 + 36 | 1380 | 101 |
 | c2 | 894c995 | 1221 | 1758 | 764 | | | |
@@ -478,10 +478,10 @@ libusc's numbers come from the corpus USPs in `tools/isa/corpus/c1`-`c3`.
 | c3 | 5f3acd2 | 1788 | 2561 | 565 | | | |
 
 The gl4es Minecraft shaders (`tools/usc/tests/gl4es/mc.glsl`), driver mode. Each cell is
-instructions / issue slots / temporaries. libusc's USPs for these have been requested from a
+instructions / issue slots / temporaries. The stock compiler's USPs for these have been requested from a
 box run.
 
-| shader | 1900475 | 894c995 | libusc |
+| shader | 1900475 | 894c995 | stock |
 |---|---|---|---|
 | mc_terrain vert | 20 / 68 / 16 | 17 / 47 / 8 | pending |
 | mc_terrain frag | 19 / 19 / 6 | 19 / 19 / 0 | pending |
@@ -497,12 +497,12 @@ The glmark2 shaders, 56 of the 61 (`tools/usc/glmark2_corpus.py`, then `run_corp
 The five left out are terrain's three (desktop GLSL, vertex texture fetch) and bump-normals-tangent's
 two. Totals are instructions / issue slots / temporaries.
 
-| set | 894c995 | 5f3acd2 | libusc |
+| set | 894c995 | 5f3acd2 | stock |
 |---|---|---|---|
 | glmark2 ES2 precision | 1513 / 2416 / 397 | 1225 / 2132 / 388 | pending |
 
 On the new stack, Minecraft draws through st's fixed-function programs, not through the gl4es
-shaders. Those programs, and libusc's output for glmark2 (`shc` takes the same corpus file), are
+shaders. Those programs, and the stock compiler's output for glmark2 (`shc` takes the same corpus file), are
 the next rows.
 
 **Precision on the desktop-GL path.**
@@ -531,7 +531,7 @@ the next rows.
 |---|---|---|
 | f6cdfcd | `nir_opt_shrink_vectors`: components nothing reads go. Example: `MV * v` where fog reads only `.z` | 13586 → 13113 instructions, 19760 → 18566 slots |
 | becc007 | `fold_movs`: an instruction writes the output or copy destination itself, so there is no trailing `mov` | → 12968, → 18257 |
-| 887e523 | `place_in_pa`: temporaries in PA registers after the input's last read, as libusc does. A register read inside a loop stays busy over the whole loop: bf9048a fixes that, 887e523 alone is wrong for loops that aren't unrolled | temporaries 7910 → 5820 |
+| 887e523 | `place_in_pa`: temporaries in PA registers after the input's last read, as the stock compiler does. A register read inside a loop stays busy over the whole loop: bf9048a fixes that, 887e523 alone is wrong for loops that aren't unrolled | temporaries 7910 → 5820 |
 | 111d7e7 | 32-bit swizzles of SSA values are aliases, not register copies. Example: `vec4(x)`, which `nir_lower_vec_to_regs` turns into a swizzle. (Its `vec_to_regs_32` change was a misreading, undone in 5f3acd2.) | → 12238, → 17489 |
 | 894c995 | a comparison read only by selects keeps its `testmask` mask (no 1.0/0.0 `movc`); selects of F16 values move whole pairs (`movc.i32`); vregs shrink to the components used | → 11857, → 17018; temporaries → 4973 |
 | 98652ce | a scalar F16 `frcp`/`frsq`/`fexp2`/`flog2` is one instruction; with `driver_consts`, non-hardware f32 constants are SA literals (an `fdp` constant vector a run of them) instead of `limm` + `mov`; an F16 min/max/sat of f32 values runs in f32 and rounds once | glmark2 1513 → 1285; light-advanced frag 38 → 18 |
@@ -548,7 +548,7 @@ They were the largest gap.
 
 Driver mode, temporaries per shader:
 
-| set | 5f3acd2 | 649281d | libusc |
+| set | 5f3acd2 | 649281d | stock |
 |---|---|---|---|
 | c2 | 756 | 198 | 101 |
 | c3 | 565 | 264 | 219 |
@@ -574,7 +574,7 @@ How:
 - **Color sources** (f2247cb): a single instruction reads before it writes, so the color's
   sources may sit in the color register.
 - **In-place repeats** (083bdd0, 65e768e): a repeat whose source dies there, read at the
-  component it writes and stepping with it, writes over it. That is libusc's
+  component it writes and stepping with it, writes over it. That is the stock compiler's
   `fmad pa0, pa0, pa4, pa8 rpt=4`: iteration k reads component k before writing it, and no later
   iteration reads an earlier one's write. It applies to vregs and to dead PA inputs.
 - **Per-register PA liveness** (65e768e, a919daa): each register of a vreg is placed by its own
@@ -585,51 +585,51 @@ How:
 - **`fdp`** (77632f3, 649281d): it writes only its last iteration's register, once and after its
   reads. So the operand names that register alone, and it may land on its own inputs.
 - **Output registers** (60c90ff): a vertex shader's temporaries go in output registers before
-  their first write, as libusc does (`fmad o0, pa0, sa18, o0`). The `mat4 * v` accumulator ends
+  their first write, as the stock compiler does (`fmad o0, pa0, sa18, o0`). The `mat4 * v` accumulator ends
   in `o0`.
 - **Color clamp** (649281d): `clamp(color, 0, 1)` goes, since the U8 `pck` saturates.
 
 What still holds temporaries:
-- internal registers (libusc's `efo` keeps `mat4 * v` partials in i0/i1);
+- internal registers (the stock compiler's `efo` keeps `mat4 * v` partials in i0/i1);
 - C10 lowp math in internal registers;
 - `smlsi` swizzled repeats (`a.zxyw * b` in place);
 - scheduling: we emit a vector op component by component (`testmask`/`movc` interleaved) where
-  libusc repeats.
+  the stock compiler repeats.
 
 ### What is left, largest first
 
 - **Uniform-only math per pixel.**
-  - libusc moves expressions over uniforms into the secondary update program, which runs once
+  - The stock compiler moves expressions over uniforms into the secondary update program, which runs once
     per draw. In c1 that is 877 of its 1037 instructions.
   - We have no secondary program. `driver_consts` (`-D`) covers only the C10 → F16 conversion
     of a lowp vector.
   - Mesa's preamble (`nir_opt_preamble`) would produce the code. The driver would have to run
     it from the PDS secondary program.
 - **Selects instead of predicates.**
-  - libusc tests into a predicate and writes the result under `(p0)` / `(!p0)`.
+  - The stock compiler tests into a predicate and writes the result under `(p0)` / `(!p0)`.
   - We compute a 1.0/0.0 value or a mask and `movc` it.
   - c3: `movc` 452 against 48, `testmask` 108 against 18.
 - **8-bit color math.**
-  - libusc adds and multiplies RGBA8 texels and lowp colors in U8/C10 (`sopwm`, `sop2`).
+  - The stock compiler adds and multiplies RGBA8 texels and lowp colors in U8/C10 (`sopwm`, `sop2`).
     `t_two` (sum of two textures) is 1 instruction.
   - We unpack every texel to F16 or F32, compute, and pack again: 11 instructions for
     `t_two`.
-  - The sampler's channel swizzle (`zyxw`) also saves libusc the reorder.
-  - Example: `gl_FragColor = texture2D(s, uv)` (`tx_nd_*`) is 0 instructions for libusc. The
+  - The sampler's channel swizzle (`zyxw`) also saves the stock compiler the reorder.
+  - Example: `gl_FragColor = texture2D(s, uv)` (`tx_nd_*`) is 0 instructions for the stock compiler. The
     sample is swizzled into the color's byte order and its PA register is the color.
   - We spend 4 (unpack, pack). Closing it needs the driver to take a sample swizzle and the
     color in the sample's register.
 - **Loops.**
   - We unroll every loop fully. `lp_nest` is 66 instructions against 11, but it runs no
     branches, so it is no slower.
-  - libusc keeps small loops and predicates the exit.
+  - The stock compiler keeps small loops and predicates the exit.
 - **Precision on the desktop-GL path** (above).
   - The driver enabling `fs_mediump` for `ff-fs` closes it for st's fixed-function programs.
   - Desktop GLSL without qualifiers would be an opt-in beyond the spec.
 - **Co-issue.**
-  - libusc pairs operations with `efo` and `fdual`: 134 and 36 instructions in c2+c3.
+  - The stock compiler pairs operations with `efo` and `fdual`: 134 and 36 instructions in c2+c3.
   - We emit `efo` for a sum of vector × scalar terms (`mat4 * v`, `mat3 * n`) whose vectors
-    sit in a bank (uniforms, attributes, varyings), as libusc's `v_mvp`: per lane pair one
+    sit in a bank (uniforms, attributes, varyings), as the stock compiler's `v_mvp`: per lane pair one
     `efo` per term with the partials in i0/i1, then `mov` from i1. A `mat4 * v` is 10 issue
     slots instead of 16. `SGX_COMPILER_DEBUG=nocoissue` turns it off. 32 `efo` in c2+c3.
   - Driver mode, issue slots: corpus 7791 → 7726, glmark2 2080 → 1826 (temporaries 195 →
@@ -638,26 +638,26 @@ What still holds temporaries:
   - Not done: `fdual`. Only 75 scalar f32 ops in the corpus could pair, and fmaxmin as a
     secondary is still open (ISA.md "Dual issue").
 - **In-place repeats.**
-  - libusc writes `fmad pa0, pa0, pa4, pa8 rpt=4`. We keep a repeated instruction's
+  - The stock compiler writes `fmad pa0, pa0, pa4, pa8 rpt=4`. We keep a repeated instruction's
     destination apart from its sources, which is safe but costs registers.
 
 ### Speed pass, 2026-11-09 (not yet measured on hardware)
 
-Driver mode, against libusc (corpus c1/c2/c3, issue slots / temporaries). Each step was
+Driver mode, against the stock compiler (corpus c1/c2/c3, issue slots / temporaries). Each step was
 checked to make no shader worse in any mode (F32, F16, driver), and to change the
 encoding of nothing it doesn't intend to.
 
 | step | commit | what | effect |
 |---|---|---|---|
 | color fast paths | 8f3d5f0 (merged fe15537) | a texel that is the color as two `pck.u8.u8` byte picks; a uniform color as one `mov` from a slot the driver packs to BGRA8 (constant map 0x12) | `texture2D` to color 6 → 2 instructions, 0 temporaries; flat color 2 → 1 |
-| early-exit loops | 82f3f5c | a loop whose trip count isn't exact (an early `break`) stays a loop | `loop_v` 31 → 4 temporaries (libusc 9); c2 temporaries 198 → 171 |
-| floor / in place | 1ead616 | `floor` as one `fsubflr d, c48, x` read negated (`ceil` becomes libusc's one instruction); split repeats write in place over the inputs they read last | c2 1647 / 171 → 1635 / 143, c1 797 / 280 → 785 / 276 |
+| early-exit loops | 82f3f5c | a loop whose trip count isn't exact (an early `break`) stays a loop | `loop_v` 31 → 4 temporaries (the stock compiler 9); c2 temporaries 198 → 171 |
+| floor / in place | 1ead616 | `floor` as one `fsubflr d, c48, x` read negated (`ceil` becomes the stock compiler's one instruction); split repeats write in place over the inputs they read last | c2 1647 / 171 → 1635 / 143, c1 797 / 280 → 785 / 276 |
 | mask booleans | 64d06e4 | or / and of comparisons stay test masks (bitwise `or` / `and`) | glamor radial gradient 225 → 205 instructions, linear 163 → 145; c3 slots −15, glmark2 −6 |
 | texel channels | 729718d | a texel unpacks only the channels something reads | glamor glyphs 7 → 4 |
 | branch tests | 60eea0e | an `if` on a comparison tests into `p0` directly; on a mask, `test.and.eq` | c3 slots 2489 → 2467 |
 
 Totals, driver mode: c1 797 → 783 slots (temps 280 → 276), c2 1696 → 1633 (198 → 143),
-c3 2507 → 2467 (264 → 263), glmark2 1302 → 1292 (99 → 98). libusc: c2 1391 / 101,
+c3 2507 → 2467 (264 → 263), glmark2 1302 → 1292 (99 → 98). The stock compiler: c2 1391 / 101,
 c3 2277 / 219.
 
 Each step has its own `SGX_COMPILER_DEBUG` flag (`notexcolor`, `nopackedcolor`,
@@ -671,7 +671,7 @@ fail); glmark2 720x480 on Xorg/glamor score 51 -> 53 (most scenes 2-5% faster, l
 +9%); Minecraft 10.1 / 10.9 -> 10.2 / 11.0 FPS standing / walking, picture unchanged
 (the fragment work is not Minecraft's bottleneck at this point).
 
-efo chaining (3db45e4, libusc's chained `v_mvp`: the next chain's first efo stores the
+efo chaining (3db45e4, the stock compiler's chained `v_mvp`: the next chain's first efo stores the
 previous chain's last lane with `d=i1`): gl4es terrain VS 29 → 26 instructions, glmark2
 slots 1292 → 1242. On the CE5310 board (uapi-stream, A/B against `noefochain`): the dEQP vertex
 subset (5,357 tests) identical; glmark2 build/texture/shading equal or slightly up
@@ -692,7 +692,7 @@ Still open, in order:
   that the DMA skips. Parked behind the items below;
 - fixed-function fragment programs in F16 (`fs_mediump` didn't apply to Minecraft's
   programs; the cause is being checked in the driver);
-- 8-bit color math (`sopwm`, `sop2` on texels and lowp colors, as libusc does);
+- 8-bit color math (`sopwm`, `sop2` on texels and lowp colors, as the stock compiler does);
 - the texel's channel swizzle in the sample, so a texel color is 0 instructions.
 
 ### The desktop's programs (glamor, xfwm4), 2026-11-11

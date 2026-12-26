@@ -6,7 +6,7 @@
 # only runs on hardware we cannot reach from a build machine. So mock the two
 # things it reads -- sysfs and devmem -- and assert on the output.
 #
-#   sh tools/ddk/test-sgxregs.sh
+#   sh tools/regs/test-sgxregs.sh
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 R=$(mktemp -d)

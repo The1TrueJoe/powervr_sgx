@@ -21,13 +21,13 @@ blobs running on our own hardware, plus the GPL kernel headers in `src/`.
 | `decode/mkreplay.py` | turns a pvrtrace log into a replay script + data file |
 | `replay/replay.c` | static x86_64 musl program that runs that script through `replay/pvr.c`, no DDK loaded |
 | `decode/cmpfb.py` | compares a dumped render target with the probe's `glReadPixels` output |
-| `isa/usp.py` | parses a USP binary (the compiler's pre-patch shader container); layout from libusc's writer |
+| `isa/usp.py` | parses a USP binary (the compiler's pre-patch shader container); layout from the stock compiler's writer |
 | `isa/gen.py`, `isa/gen2.py` | one-op GLSL corpora for `isa/shc.c` (uniform inputs; varying inputs) |
-| `isa/uschook.c` | LD_PRELOAD: saves each USP binary libusc returns |
-| `isa/encfuzz.c` | LD_PRELOAD: logs every instruction libusc's assembler encodes and re-encodes one-bit-flipped copies |
+| `isa/uschook.c` | LD_PRELOAD: saves each USP binary the stock compiler returns |
+| `isa/encfuzz.c` | LD_PRELOAD: logs every instruction the stock compiler's assembler encodes and re-encodes one-bit-flipped copies |
 | `isa/mkfields.py`, `isa/fz.py` | turn an encfuzz log into `fields.json` (per-form bit fields) |
-| `isa/dis.py`, `isa/asm.py`, `isa/hw.py`, `isa/hw_*.py` | USSE disassembler/assembler; the instruction forms read from libusc's encoder |
-| `isa/oracle.py`, `isa/uinst.py`, `isa/check_*.py`, `isa/hwcheck.py` | libusc's encoder in an emulator; oracle sweeps and the corpus round-trip check |
+| `isa/dis.py`, `isa/asm.py`, `isa/hw.py`, `isa/hw_*.py` | USSE disassembler/assembler; the instruction forms read from the stock compiler's encoder |
+| `isa/oracle.py`, `isa/uinst.py`, `isa/check_*.py`, `isa/hwcheck.py` | the stock compiler's encoder in an emulator; oracle sweeps and the corpus round-trip check |
 | `isa/ISA.md` | the instruction set, with the evidence for each field, and what a compiler needs (`ISA_fz.md`: the superseded first pass) |
 | `pds/dis.py` | finds every PDS program in a capture (VDM stream, TA state words, raw pointers, heap scan) and disassembles code and data segment |
 | `pds/PDS.md` | PDS instruction set, data-segment layout, DOUT word formats, the DDK's generators, each field tagged confirmed / strong / guess |
@@ -40,7 +40,7 @@ blobs running on our own hardware, plus the GPL kernel headers in `src/`.
 
 ## Findings (confirmed on a CE5300 board, 2026-10-27)
 
-- **Mapping.** libsrv_um maps device memory with a raw `syscall(__NR_mmap2)`,
+- **Mapping.** The stock services library maps device memory with a raw `syscall(__NR_mmap2)`,
   not `mmap()`; the page offset is the cookie from `MHANDLE_TO_MMAP_DATA`.
 - **Heaps** (id low byte = `SGX_*_HEAP_ID`): general 0x3e000000, TA data
   0x20000000, kernel code 0x30000000, kernel data 0x32000000, pixel shader
@@ -150,8 +150,7 @@ Learned on the way:
 
 ## USSE instruction set (2026-10-27, completed 2026-10-28)
 
-See `isa/ISA.md`. libusc's USE assembler (useasm.c, `UseAssembleInstruction`
-at libusc + 0x109f50) was decompiled with Ghidra and is also run in an i386
+See `isa/ISA.md`. The stock compiler's USE assembler was decompiled with Ghidra and is also run in an i386
 emulator (`isa/oracle.py`, bit-exact against 5045 instructions logged on the
 CE5300 board), so every field position comes from the encoder and is checked by
 sweeping it (`isa/check_*.py`, ~20,000 encodings). `isa/hw.py` + `hw_*.py`
@@ -238,7 +237,7 @@ logs in `isa/hwt_out/`. The ones a compiler would otherwise get wrong:
 - scalar ops' h2 writes an F16 result into the source's half and zeroes the
   other half;
 - f32 -> f16 `pck` truncates whatever rnd says;
-- c46/c47 are F16 (1, 1), not 0.5 / 1.0 as libusc's table says;
+- c46/c47 are F16 (1, 1), not 0.5 / 1.0 as the stock compiler's table says;
 - fadm = (a + b) * c, fmsa = a*a + b*c; fminmax = min(max(a, b), c),
   fmaxmin = max(min(a, c), b);
 - movc's u8/i16/c10 types select per byte / half / channel (signed);
@@ -274,7 +273,7 @@ Second round (hwt_p7-p11), after the first write-up:
 ## PDS programs (2026-10-27)
 
 See `pds/PDS.md`. In short: the DDK's PDS generator is statically linked into
-libsrv_um/libGLESv2/libGLES_CM/libOpenVG and Ghidra decompiles it cleanly, so
+the stock services library/libGLESv2/libGLES_CM/libOpenVG and Ghidra decompiles it cleanly, so
 most encodings come straight from its literal-plus-shift formulas. A program
 is 16-byte data rows (DS0 DS0 DS1 DS1) then 32-bit code ending `af000000`.
 MOVS (`07……`) is the DOUT instruction: four 2-bit swizzle selects pick words

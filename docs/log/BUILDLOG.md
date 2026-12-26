@@ -40,8 +40,8 @@ buffer). Before each `SGX_DOKICK` it also copies every buffer of GPU memory the 
 mapped.
 
 The first traced `gles2tri` produced 445 bridge calls and **not one mapping**. The cause
-showed up in `nm -D --undefined-only libsrv_um.so`, which lists `syscall@GLIBC_2.0` next to
-`mmap64`: libsrv_um maps GPU memory with a raw `syscall(__NR_mmap2)`, passing a kernel cookie
+showed up in `nm -D --undefined-only the stock services library, which lists `syscall@GLIBC_2.0` next to
+`mmap64`: The stock services library maps GPU memory with a raw `syscall(__NR_mmap2)`, passing a kernel cookie
 as the page offset. Once the tracer hooked `syscall()` too, the next capture held 445 calls,
 434 memory snapshots and 217 mappings (20.5 MB).
 
@@ -191,12 +191,12 @@ The details (texture format codes, filter and wrap bits, stencil words) are in
 
 ## 6. The shader instruction set (02:28–06:54)
 
-USSE instructions are 64 bits wide. The compiler, libusc, carries `useasm.c` (the hardware
-encoder) inside it. That made the encoder the oracle:
+USSE instructions are 64 bits wide. The stock compiler carries the hardware
+encoder inside it. That made the encoder the oracle:
 
 1. **Hooking the encoder on the box.** `encfuzz.c` hooks the encoder during real compiles on
    the CE5300 board and re-encodes every instruction with single bits flipped.
-2. **Running it on the Mac.** `oracle.py` loads libusc into a unicorn i386 emulator and calls
+2. **Running it on the Mac.** `oracle.py` loads the stock compiler into a unicorn i386 emulator and calls
    the encoder directly. It reproduced 5,045 of the 5,056 encodings logged on the CE5300 board. The
    other 11 are branches whose labels resolve through callbacks.
 3. **Sweeping it.** About 20,000 oracle-checked encodings later, `tools/isa/hw.py` describes
@@ -213,7 +213,7 @@ A few results the documentation would not have told you:
 - `fsin` and `fcos` take quarter turns: they compute sin/cos(t·π/2), to about 16 bits.
 - F16 source numbers count 16-bit halves, so `r1.f16` is the high half of `r0`.
 - Hardware constants c46 and c47 are the FP16 pair (1, 1), not the 0.5 and 1.0 in
-  libusc's own table, and c57–c63 exist.
+  the stock compiler's own table, and c57–c63 exist.
 - f32-to-f16 packing always truncates, whatever rounding mode is set.
 
 ![fsin (blue) and fcos (orange) as measured on the CE5300 board, over sin and cos of t·π/2](img/story-06-fsin-quarter-turns.png)

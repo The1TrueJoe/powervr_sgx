@@ -155,7 +155,7 @@ export SGX_DISASM=/tmp/sgx-asm/sgx-disasm
 | Hardware detector | `python3 tools/detect/test_detect.py` | Python 3 | Yes (`cores-data.yml`) |
 | CI core filter | `python3 tools/ci/cores_touched.py --selftest` | Python 3 | Yes (`cores-touched.yml`) |
 | Symbolic assembler | `python3 tools/isa/test_symbols.py` | Python 3 | No |
-| `sgxregs.sh` mock | `sh tools/ddk/test-sgxregs.sh` | POSIX `sh` | No |
+| `sgxregs.sh` mock | `sh tools/regs/test-sgxregs.sh` | POSIX `sh` | No |
 | `.usse` format spec | `python3 -I tools/ukernel/test_usse_info.py` | Python 3 | Yes (`usse-format.yml`) |
 | `.usse` packer | `python3 drm/tools/mkukfw.py --selftest` | Python 3 | Yes (`powervr-sgx.yml`, `usse-format.yml`) |
 | `.usse` image check | `python3 drm/tools/mkukfw.py --check FILE.usse` | Python 3, built `.usse` | Yes (`usse-format.yml`, `mesa-debian.yml`) |

@@ -115,7 +115,7 @@ before you compare times.
 
 Command streams show what the GPU was asked to do; they don't show how long each unit
 took. For that, sample registers while the application runs:
-- **`tools/ddk/regsample.c`** polls a fixed list of named registers through `/dev/mem`
+- **`tools/regs/regsample.c`** polls a fixed list of named registers through `/dev/mem`
   and records each change with a TSC timestamp. Among them are:
   - `CLKGATESTATUS` (0x008): which units are clocked;
   - `EVENT_STATUS` / `STATUS2`: TA finished, end of render, out of memory;
@@ -175,7 +175,7 @@ For a word that no single change moves:
 | Compare a render | `python3 tools/decode/cmpfb.py dump.bin ref.rgba W H --png out.png` |
 | Register sample | `regsample <bar0> <ms> out.csv [stopfile]` on the board (BAR0 from `/sys/bus/pci/devices/<dev>/resource`) |
 | Busy split | `python3 tools/state/busysplit.py out.csv --idle` |
-| Is the GPU there? | `tools/ddk/sgxregs.sh` on the board: identity registers only |
+| Is the GPU there? | `tools/regs/sgxregs.sh` on the board: identity registers only |
 
 ## Pitfalls
 
