@@ -92,7 +92,7 @@
 #define PDS_DOUTD_KIND_SHIFT	22
 #define PDS_DOUTD_SEC_SHIFT	25
 #define PDS_DOUTD_CTRL(n, reg, kind, sec) \
-	((uint32_t)(n) - 1 | (uint32_t)(reg) << PDS_DOUTD_REG_SHIFT | \
+	(((uint32_t)(n) - 1) | (uint32_t)(reg) << PDS_DOUTD_REG_SHIFT | \
 	 (uint32_t)(kind) << PDS_DOUTD_KIND_SHIFT | (uint32_t)(sec) << PDS_DOUTD_SEC_SHIFT)
 /* DOUTU word 0: base 0, offset / 8 at b4-21 */
 #define PDS_DOUTU_OFF_SHIFT	4
