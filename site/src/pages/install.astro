@@ -25,8 +25,7 @@ const apt = aptCommands();
 		<div class="note">
 			<span class="note-label">Check</span>
 			<p>
-				The key’s fingerprint must read <span class="fpr mono">{apt.fingerprint}</span>. Check it with
-				<code>gpg --show-keys /usr/share/keyrings/powervr-sgx.gpg</code> before you install. On a CE5300 board, or
+				The key’s fingerprint must read <span class="keyprint mono">{apt.fingerprint}</span>. Check it with <code>gpg --show-keys /usr/share/keyrings/powervr-sgx.gpg</code> before you install. On a CE5300 board, or
 				to remove it all again, read on.
 			</p>
 		</div>
@@ -40,7 +39,7 @@ const apt = aptCommands();
 		gap: 14px;
 		margin-top: 26px;
 	}
-	.fpr {
+	.keyprint {
 		color: var(--ink);
 		overflow-wrap: anywhere;
 	}

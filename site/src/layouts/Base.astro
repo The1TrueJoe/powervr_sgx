@@ -1,21 +1,24 @@
 ---
 // SPDX-License-Identifier: MIT
 import '../styles/global.css';
-import { getCollection } from 'astro:content';
-import { GITHUB, byVersionDesc, withBase } from '../lib/repo';
+import { GITHUB, publishedNotes, withBase } from '../lib/repo';
+import { releasesData } from '../lib/data';
 
 interface Props {
 	title?: string;
 	description?: string;
 	active?: 'home' | 'docs' | 'install' | 'status' | 'releases';
 }
+const now = releasesData().releases.at(-1);
+const defaultDescription = `Open Linux drivers for PowerVR SGX GPUs: a DRM kernel driver, an open GPU microkernel and Mesa, with OpenGL ${now?.gl} and ES ${now?.gles} on the SGX545. No binary blobs.`;
 const {
 	title,
-	description = 'An open Linux graphics stack for PowerVR SGX GPUs: a DRM kernel driver, an open GPU microkernel and a Mesa OpenGL driver, for the SGX545 in Intel Cedarview and CE5300, with the SGX530 on the way.',
+	description = defaultDescription,
 	active,
 } = Astro.props;
 const fullTitle = title ? `${title} · powervr_sgx` : 'powervr_sgx · open graphics for PowerVR SGX';
 const canonical = new URL(Astro.url.pathname, Astro.site);
+const ogImage = new URL(withBase('/social-preview.png'), Astro.site).href;
 const nav = [
 	{ id: 'home', label: 'Overview', href: '/' },
 	{ id: 'docs', label: 'Docs', href: '/docs/' },
@@ -23,7 +26,7 @@ const nav = [
 	{ id: 'status', label: 'Status', href: '/status/' },
 	{ id: 'releases', label: 'Releases', href: '/releases/' },
 ] as const;
-const rev = (await getCollection('releases')).map((r) => r.id).sort(byVersionDesc)[0] ?? '';
+const rev = (await publishedNotes())[0]?.id ?? '';
 const year = new Date().getUTCFullYear();
 ---
 
@@ -42,7 +45,15 @@ const year = new Date().getUTCFullYear();
 		<meta property="og:description" content={description} />
 		<meta property="og:type" content="website" />
 		<meta property="og:url" content={canonical} />
-		<meta name="twitter:card" content="summary" />
+		<meta property="og:site_name" content="powervr_sgx" />
+		<meta property="og:image" content={ogImage} />
+		<meta property="og:image:width" content="1280" />
+		<meta property="og:image:height" content="640" />
+		<meta property="og:image:alt" content="powervr_sgx: open graphics for PowerVR SGX GPUs" />
+		<meta name="twitter:card" content="summary_large_image" />
+		<meta name="twitter:title" content={fullTitle} />
+		<meta name="twitter:description" content={description} />
+		<meta name="twitter:image" content={ogImage} />
 		<script is:inline>
 			(() => {
 				try {

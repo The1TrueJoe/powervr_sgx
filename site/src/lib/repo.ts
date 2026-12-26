@@ -2,6 +2,7 @@
 // Facts the site reads from the repository at build time, so the README, the
 // docs and the site never disagree.
 import fs from 'node:fs';
+import { getCollection } from 'astro:content';
 import path from 'node:path';
 import { GITHUB, REPO, REPO_ROOT, rewriteHref, withBase } from './paths.mjs';
 
@@ -93,10 +94,48 @@ export function gpuTable(): GpuRow[] {
 	});
 }
 
+export interface CoreRow {
+	core: string;
+	platforms: string;
+	tier: string;
+	level: Level;
+	note: string;
+}
+
+const TIER_LEVEL: Record<string, Level> = { supported: 4, experimental: 3, 'bring-up': 2, wanted: 1 };
+
+/** docs/data/cores.json, the one list of cores, chips and families (docs/CORES.md). */
+export function coresData(): any {
+	return JSON.parse(read('docs/data/cores.json'));
+}
+
+/** Every core with its tier, from docs/data/cores.json. */
+export function coresTable(): CoreRow[] {
+	const d = coresData();
+	return d.cores.map((c: any) => ({
+		core: c.name,
+		platforms:
+			c.platforms ??
+			d.chips
+				.filter((ch: any) => ch.core === c.id)
+				.map((ch: any) => ch.name)
+				.join(', '),
+		tier: c.tier,
+		level: TIER_LEVEL[c.tier] ?? 1,
+		note: c.mesa ?? '',
+	}));
+}
+
 /** README.md's "Games" table. */
 export function gamesTable(): { game: string; result: string }[] {
 	const [, ...rows] = tableUnder('README.md', 'Games');
 	return rows.map(([game, result]) => ({ game, result }));
+}
+
+/** README.md's "Conformance" table: the suites and their pass and fail counts. */
+export function conformanceTable(): { suite: string; passed: string; failed: string }[] {
+	const [, ...rows] = tableUnder('README.md', 'Conformance');
+	return rows.map(([suite, passed, failed]) => ({ suite, passed, failed }));
 }
 
 /** README.md's "Results" table: [what, this driver, Intel's driver]. */
@@ -128,7 +167,7 @@ export function aptCommands() {
 	return {
 		key: pick(/^sudo curl -fsSLo \/usr\/share\/keyrings\/powervr-sgx\.gpg \S+$/m, 'key'),
 		source: pick(/^printf 'Types: deb.*powervr-sgx\.sources$/m, 'sources'),
-		install: pick(/^sudo apt install linux-image-\S+ sgx545-firmware mesa-sgx$/m, 'install'),
+		install: pick(/^sudo apt install (?:powervr-sgx|linux-image-\S+ sgx545-firmware mesa-sgx)$/m, 'install'),
 		fingerprint: fpr,
 	};
 }
@@ -224,3 +263,14 @@ export const fmtDate = (iso?: string) =>
 	iso
 		? new Date(iso).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })
 		: '';
+
+/** A draft's notes start with a "> **Draft.**" note (docs/RELEASING.md). */
+export const isDraft = (body?: string) => /^\s*>\s*\*\*Draft\b/.test(body ?? '');
+
+/** The release notes of published releases, newest first; drafts are left out. */
+export async function publishedNotes() {
+	return (await getCollection('releases')).filter((r) => !isDraft(r.body)).sort((a, b) => byVersionDesc(a.id, b.id));
+}
+
+/** Whether a repository file exists (main and dev don't always have the same docs). */
+export const repoHas = (rel: string) => fs.existsSync(path.join(REPO_ROOT, rel));

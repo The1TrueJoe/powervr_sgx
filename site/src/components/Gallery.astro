@@ -1,0 +1,130 @@
+---
+// SPDX-License-Identifier: MIT
+// Frames read back from the GPU (docs/assets/media/media.json), the first one
+// largest. A row with no file is drawn as an empty, marked slot.
+import Plate from './Plate.astro';
+import { framesData } from '../lib/data';
+
+interface Props {
+	start?: number;
+}
+const { start = 2 } = Astro.props;
+const files = import.meta.glob<string>('../../../docs/assets/media/*.{webp,png,jpg,gif,webm,mp4}', {
+	eager: true,
+	query: '?url',
+	import: 'default',
+});
+const urlOf = (f: string) => Object.entries(files).find(([k]) => k.endsWith(`/${f}`))?.[1];
+const frames = framesData().map((f) => ({ ...f, url: f.file ? urlOf(f.file) : undefined }));
+const isVideo = (f: string) => /\.(webm|mp4)$/i.test(f);
+---
+
+<div class="gallery">
+	{
+		frames.map((f, i) => (
+			<Plate n={start + i} title={f.title} meta={f.url ? undefined : 'wanted'} flush class={`shot${i === 0 ? ' lead' : ''}${f.url ? '' : ' empty'}`}>
+				<div class="shot-frame">
+					{f.url && f.file ? (
+						isVideo(f.file) ? (
+							<video src={f.url} autoplay muted loop playsinline preload="metadata" aria-label={f.alt} />
+						) : (
+							<img src={f.url} alt={f.alt ?? ''} loading={i === 0 ? 'eager' : 'lazy'} decoding="async" />
+						)
+					) : (
+						<div class="shot-slot">
+							<span class="slot-title">Frame wanted</span>
+							<span>{f.wanted ?? 'No capture yet.'}</span>
+						</div>
+					)}
+				</div>
+				<Fragment slot="caption">
+					{f.caption}
+					{f.taken && <span class="taken"> {f.taken}.</span>}
+				</Fragment>
+			</Plate>
+		))
+	}
+</div>
+
+<style>
+	.gallery {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 28px 28px;
+		align-items: start;
+	}
+	.gallery :global(.lead) {
+		grid-column: span 2;
+		grid-row: span 2;
+		align-self: stretch;
+		display: flex;
+		flex-direction: column;
+	}
+	.gallery :global(.lead .plate-body) {
+		flex: 1;
+		display: flex;
+	}
+	.gallery :global(.lead .shot-frame) {
+		flex: 1;
+		aspect-ratio: auto;
+		min-height: 300px;
+	}
+	.shot-frame {
+		aspect-ratio: 16 / 9;
+		background: #000;
+		overflow: hidden;
+	}
+	.shot-frame img,
+	.shot-frame video {
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+		display: block;
+	}
+	.gallery :global(.empty) .shot-frame {
+		background: var(--tint);
+	}
+	.shot-slot {
+		height: 100%;
+		display: flex;
+		flex-direction: column;
+		justify-content: center;
+		align-items: center;
+		gap: 4px;
+		padding: 16px;
+		text-align: center;
+		border: 2px dashed var(--c-axis);
+		margin: 10px;
+		height: calc(100% - 20px);
+		color: var(--ink-2);
+		font-size: 13.5px;
+		background: var(--plate);
+	}
+	.slot-title {
+		font: 600 16px var(--cond);
+		color: var(--ink);
+	}
+	.taken {
+		color: var(--ink-3);
+	}
+	@media (max-width: 960px) {
+		.gallery {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+		.gallery :global(.lead) {
+			grid-row: auto;
+		}
+		.gallery :global(.lead .shot-frame) {
+			aspect-ratio: 16 / 9;
+			min-height: 0;
+		}
+	}
+	@media (max-width: 560px) {
+		.gallery {
+			grid-template-columns: 1fr;
+		}
+		.gallery :global(.lead) {
+			grid-column: auto;
+		}
+	}
+</style>
