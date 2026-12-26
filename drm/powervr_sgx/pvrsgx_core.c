@@ -542,10 +542,12 @@ static const struct pvrsgx_core_family families[] = {
 		.te_aa = 0x20000000,
 		.vdm_ctl = 0xa2,
 		/*
-		 * The SGX530's attribute size: with the SGX545's 1 a transfer
-		 * lost the left 8 columns of its tile.
+		 * Attribute size 2, b0 set: with the SGX545's 1 a transfer lost
+		 * the left 8 columns of its tile, and with the SGX530's 0x100ffe
+		 * multi-tile transfers deadlocked within a few dozen jobs
+		 * (docs/porting/cores/sgx535.md, 2026-12-26).
 		 */
-		.pixel_event_cfg = 0x100ffe,
+		.pixel_event_cfg = 0x4fff,
 		.cmds = &pvrsgx_cmd_core_sgx535,
 		.init_regs = sgx535_init_regs,
 		.num_init_regs = ARRAY_SIZE(sgx535_init_regs),

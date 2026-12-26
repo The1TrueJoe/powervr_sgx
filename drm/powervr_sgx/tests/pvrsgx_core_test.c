@@ -261,7 +261,7 @@ static void core_test_sgx535(struct kunit *test)
 	KUNIT_EXPECT_TRUE(test, f->features & PVRSGX_FEATURE_DOUTU_OFFSET_BYTES);
 	KUNIT_EXPECT_FALSE(test, f->features & PVRSGX_FEATURE_MULTI_EVENT_KICK);
 	KUNIT_EXPECT_EQ(test, f->quirks, only535 | PVRSGX_QUIRK_KICKER_SKIP_ZERO);
-	KUNIT_EXPECT_EQ(test, f->pixel_event_cfg, 0x100ffe);
+	KUNIT_EXPECT_EQ(test, f->pixel_event_cfg, 0x4fff);
 	KUNIT_EXPECT_EQ(test, cr->core_id, 0x0010);
 	KUNIT_EXPECT_EQ(test, cr->core_revision, 0x0014);
 	KUNIT_EXPECT_EQ(test, cr->clkgatestatus, 0x0004);
