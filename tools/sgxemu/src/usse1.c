@@ -2359,8 +2359,13 @@ static bool x_other(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, enum fo
 		return true;
 	case F_OPD7:
 		return stall(e, t, "op0xd7 is not modeled");
-	default:
+	case F_OPD6:
+		/* model: state_emit's op0xd6 between emit.t3 and emit.t1 (ISA.md: unknown) */
+		if (t->ta)
+			return true;
 		return stall(e, t, "op0xd6 is not modeled");
+	default:
+		return stall(e, t, "not modeled");
 	}
 }
 

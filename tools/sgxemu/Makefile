@@ -19,10 +19,11 @@ SRCS := src/core.c src/profile.c src/mmu.c src/pds.c src/usse2.c src/edm.c \
         src/sgx544_tex.c src/sgx544_time.c \
         src/usse2_lowp.c src/usse2_jit.c src/usse2_jit_x86.c \
         src/sgx545.c src/sgx545_ta.c src/sgx545_3d.c \
-        src/usse1.c src/usse1_opnd.c src/usse1_float.c src/usse1_smp.c
+        src/usse1.c src/usse1_opnd.c src/usse1_float.c src/usse1_smp.c \
+        src/pds_sgx545.c src/sgx545_tex.c
 OBJS := $(SRCS:src/%.c=$(O)/%.o)
 HDRS := include/sgxemu.h src/sgxemu_int.h src/sgxemu_hw.h src/pixel.h src/usse2_jit.h src/usse2_jit_x86.h \
-        src/usse1.h src/sgx545.h
+        src/usse1.h src/sgx545.h src/sgx545_3d.h
 
 all: $(O)/libsgxemu.a $(O)/sgxemu-dis $(O)/sgxemu-dis1 $(O)/sgxemu-test
 
