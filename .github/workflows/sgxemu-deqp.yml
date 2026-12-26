@@ -160,7 +160,11 @@ jobs:
           S=$RUNNER_TEMP/set
           mkdir -p $S/qemu $S/ukernel
           cp $W/qemu/qemu-system-x86_64 $S/qemu/
-          cp -RL $W/qemu/pc-bios $S/qemu/pc-bios
+          # its firmware: QEMU 8's build tree keeps it in qemu-bundle (run-guest.sh passes -L)
+          mkdir -p $S/qemu/pc-bios
+          cp -L $W/qemu/qemu-bundle/usr/local/share/qemu/*.bin $W/qemu/qemu-bundle/usr/local/share/qemu/*.rom \
+            $S/qemu/pc-bios/
+          ls $S/qemu/pc-bios
           cp -R $W/modules $S/modules
           cp $W/ukernel/sgx545.fw $S/ukernel/
           cp linux-$LINUX_VERSION/arch/x86/boot/bzImage $S/
