@@ -84,11 +84,11 @@ jobs:
             libxcb-shm0-dev libxcb-keysyms1-dev libwayland-dev wayland-protocols libwayland-egl-backend-dev \
             libexpat1-dev zlib1g-dev libzstd-dev libudev-dev llvm-19-dev libclang-cpp19-dev libelf-dev
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # the Mesa release (mesa/build.sh fetches it on a miss, with retries and
       # GitLab as the fallback)
       - name: Mesa release tarball
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             build/mesa/mesa-*.tar.xz
@@ -205,7 +205,7 @@ jobs:
 
           for f in *.deb; do dpkg-deb -I $f | head -12; dpkg-deb -c $f | head -8; done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mesa-sgx-amd64
           path: '*.deb'
@@ -247,11 +247,11 @@ jobs:
           dpkg -i --force-depends llvm-19-*_$a.deb
           file -L /usr/bin/llvm-config-19 | grep -q 'ELF 32-bit'
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # the Mesa release (mesa/build.sh fetches it on a miss, with retries and
       # GitLab as the fallback)
       - name: Mesa release tarball
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             build/mesa/mesa-*.tar.xz
@@ -304,14 +304,14 @@ jobs:
           dpkg-deb -I mesa-sgx_*_i386.deb | head -12
           dpkg-deb -c mesa-sgx_*_i386.deb | head -12
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: mesa-i386-build-log
           path: build-i386.log
           retention-days: 14
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mesa-sgx-i386
           path: '*.deb'
@@ -324,8 +324,8 @@ jobs:
     needs: mesa-i386
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: mesa-sgx-i386
           path: debs
@@ -360,11 +360,11 @@ jobs:
           curl -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
           mkdir -p /opt/zig && tar -C /opt/zig --strip-components=1 -xJf /tmp/zig.tar.xz
           /opt/zig/zig version
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # the Mesa release (mesa/build.sh fetches it on a miss, with retries and
       # GitLab as the fallback)
       - name: Mesa release tarball
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             build/mesa/mesa-*.tar.xz
@@ -372,7 +372,7 @@ jobs:
           key: mesa-tarball-${{ hashFiles('mesa/VERSION') }}
       - name: LLVM for armhf (cache)
         id: llvm
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: build/llvm-armhf
           key: llvm-armhf-zig-0.16.0-${{ hashFiles('mesa/cross/llvm.sh', 'mesa/cross/llvm/*.patch') }}
@@ -417,7 +417,7 @@ jobs:
             build/llvm-armhf/lib/libLLVM.a -L $I -ldrm
           tar -C $K -czf mesa-sgx-armhf-musl.tar.gz .
           ls -l $K/lib/libgallium-*.so $K/llvm_jitcheck mesa-sgx-armhf-musl.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mesa-sgx-armhf-musl
           path: mesa-sgx-armhf-musl.tar.gz
@@ -457,11 +457,11 @@ jobs:
           curl -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
           mkdir -p /opt/zig && tar -C /opt/zig --strip-components=1 -xJf /tmp/zig.tar.xz
           /opt/zig/zig version
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # the Mesa release (mesa/build.sh fetches it on a miss, with retries and
       # GitLab as the fallback)
       - name: Mesa release tarball
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             build/mesa/mesa-*.tar.xz
@@ -474,7 +474,7 @@ jobs:
           SGX_MESA_BUILD=$PWD/build/mesa sh mesa/build.sh x86_64
       - name: Restore dEQP
         id: deqp-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: build/deqp/out
           key: deqp-x86_64-gles2-gles3-${{ hashFiles('mesa/VERSION', 'mesa/tests/deqp/build-deqp.sh', 'mesa/tests/deqp/patches/**') }}
@@ -533,7 +533,7 @@ jobs:
           ls $K $K/lib $K/tests $K/tests-gl $K/deqp
           tar -C $K -cf mesa-sgx-x86_64-kit.tar .  # plain: BusyBox tar has no -z
           ls -l mesa-sgx-x86_64-kit.tar
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mesa-sgx-x86_64-kit
           path: mesa-sgx-x86_64-kit.tar
@@ -546,11 +546,11 @@ jobs:
     runs-on: ubuntu-24.04
     container: debian:trixie
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: mesa-sgx-amd64
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: mesa-sgx-i386
 
@@ -582,7 +582,7 @@ jobs:
           sha256sum *.deb > SHA256SUMS
           cat SHA256SUMS
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mesa-sgx-trixie
           path: |

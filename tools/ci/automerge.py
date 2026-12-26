@@ -37,13 +37,21 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 
 BLOCK = {"do-not-merge", "design"}
 # the workflows, the scripts they run, and the lint rules: never merged unattended
 CI_PATHS = (".github/", "tools/ci/", "tools/lint/")
 # what judges a change: a pull request that edits these gets a person's review, however fast it measures
+# (.github/ also holds CODEOWNERS, trusted.yml, gates.toml and every workflow; tools/release/ and site/ are run by
+# the release and apt-repo workflows with a write token or the signing key, docs/data/ feeds the site's build)
 FAST_PROTECTED = CI_PATHS + (
+    "tools/release/", "site/", "docs/data/",
     "docs/uapi/", "drm/powervr_sgx/include/uapi/", "ukernel/golden/", "mesa/src/gallium/drivers/sgx/ci/")
+# a change here needs every enabled core's lab gate, whatever labels say (the same floor as gates.py)
+FLOOR = ("mesa/src/gallium/drivers/sgx/", "mesa/src/gallium/winsys/sgx/", "mesa/src/sgx/", "drm/", "ukernel/",
+         "libpvr/", "libdrm/")
+GATES_FILE = ".github/gates.toml"
 FAST_PROTECTED_NAMES = re.compile(r"(^|/)[^/]*(-fails|-flakes|-skips|-xfail|expected[^/]*|golden[^/]*)\.(txt|csv|h|sha256|json|toml)$")
 FAST_CONTEXT = "lab/fast-lane"
 FAST_OK = "no review needed"
@@ -115,13 +123,35 @@ def decide(pr, maintainers, label_by_maintainer, ci_files=(), fast=None):
         why, match = f"fast lane: {fast[1]}", True
     else:
         why = "no maintainer go-ahead on this head" + (f" ({fast[1]})" if fast else "")
-        return ("disable", why) if ours else ("keep", f"waiting for a maintainer's go-ahead" + (f" ({fast[1]})" if fast else ""))
+        return ("disable", why) if ours else ("keep", "waiting for a maintainer's go-ahead" + (f" ({fast[1]})" if fast else ""))
     if am:
         return ("keep", f"auto-merge already on ({why})")
     return ("enable", why, match)
 
 
+def check_args(args):
+    """Nothing here merges except by turning auto-merge on, so GitHub itself enforces the required checks and
+    the head commit: no --admin, no merge without --auto, no merge through the API."""
+    a = list(args)
+    if "--" + "admin" in a:
+        raise SystemExit("automerge: never an admin merge")
+    if a[:2] == ["pr", "merge"] and not ({"--auto", "--disable-auto"} & set(a)):
+        raise SystemExit("automerge: a merge only ever through --auto")
+    if a and a[0] == "api" and any(re.search(r"/(merge|git/refs)\b", x) for x in a[1:]):
+        raise SystemExit("automerge: no merging through the API")
+    return a
+
+
+def merge_args(repo_name, number, head=None):
+    """The one merge command: auto-merge on, as a merge commit, tied to a head commit when given."""
+    args = ["pr", "merge", str(number), "-R", repo_name, "--auto", "--merge"]
+    if head:
+        args += ["--match-head-commit", head]
+    return args
+
+
 def gh(*args, data=None):
+    args = check_args(args)
     p = subprocess.run(["gh", *args], input=data, capture_output=True, text=True)
     if p.returncode:
         sys.stderr.write(p.stderr)
@@ -165,6 +195,14 @@ class Repo:
             gh(*args)
 
 
+def gate_contexts(cfg, labels, files):
+    """The lab gate statuses the fast lane needs: each enabled gate whose label the pull request carries, and
+    every enabled gate when it touches the driver floor."""
+    floor = any(f.startswith(FLOOR) and not f.endswith(".md") for f in files)
+    return sorted(g["status"] for g in cfg.get("gate", {}).values()
+                  if g.get("enabled") and (floor or g["label"] in labels))
+
+
 def fast_lane(repo, pr, maintainers, files, base):
     """(ok, why) for the performance fast lane, or None when the lab never posted its status."""
     st = json.loads(gh("api", f"repos/{repo.name}/commits/{pr['headRefOid']}/status"))
@@ -182,6 +220,21 @@ def fast_lane(repo, pr, maintainers, files, base):
     author = pr["author"]["login"]
     if author not in maintainers and author not in repo.trusted(base):
         return (False, f"{author} is neither a maintainer nor in {TRUSTED_FILE}")
+    # the lab's gate for every core the change needs, not only the summary: the base branch's gates.toml
+    raw = subprocess.run(["gh", "api", f"repos/{repo.name}/contents/{GATES_FILE}?ref={base}",
+                          "-H", "Accept: application/vnd.github.raw"], capture_output=True, text=True)
+    if raw.returncode:
+        return (False, f"cannot read {GATES_FILE} on {base}")
+    try:
+        need = gate_contexts(tomllib.loads(raw.stdout), {lb["name"] for lb in pr["labels"]}, files)
+    except tomllib.TOMLDecodeError:
+        return (False, f"{GATES_FILE} on {base} does not parse")
+    states = {x["context"]: x["state"] for x in st.get("statuses", [])}
+    if not need:
+        return (False, "no lab gate applies to this change")
+    miss = [c for c in need if states.get(c) != "success"]
+    if miss:
+        return (False, f"{', '.join(miss)} has not passed")
     return (True, s["description"])
 
 
@@ -201,10 +254,7 @@ def handle(repo, number):
     d = decide(pr, maintainers, by_maint, ci, fast)
     print(f"#{number}: {d[0]}: {d[1]}")
     if d[0] == "enable":
-        args = ["pr", "merge", str(number), "-R", repo.name, "--auto", "--merge"]
-        if d[2]:
-            args += ["--match-head-commit", pr["headRefOid"]]
-        repo.run(*args)
+        repo.run(*merge_args(repo.name, number, pr["headRefOid"] if d[2] else None))
     elif d[0] == "disable":
         repo.run("pr", "merge", str(number), "-R", repo.name, "--disable-auto")
 
@@ -277,6 +327,41 @@ def selftest():
             "drm/powervr_sgx/tests/pvrsgx_equiv_golden.h": True, "mesa/src/sgx/compiler/usse1/emit.c": False,
             "drm/powervr_sgx/pvr_sched.c": False, "docs/UAPI.md": False}
     bad = 0
+    # the merge command is only ever auto-merge; --admin and a plain merge are refused
+    for args, ok in [(merge_args("o/r", 5), True), (merge_args("o/r", 5, "abc"), True),
+                     (["pr", "merge", "5", "--disable-auto"], True), (["pr", "view", "5"], True),
+                     (["pr", "merge", "5", "--merge"], False), (["pr", "merge", "5", "--auto", "--admin"], False),
+                     (["pr", "merge", "5", "--admin"], False), (["api", "-X", "PUT", "repos/o/r/pulls/5/merge"], False),
+                     (["api", "-X", "POST", "repos/o/r/git/refs"], False)]:
+        try:
+            check_args(args)
+            got = True
+        except SystemExit:
+            got = False
+        if got != ok:
+            print(f"automerge: check_args({args}) allowed={got}")
+            bad += 1
+    m = merge_args("o/r", 5, "abc")
+    if not ({"--auto", "--merge", "--match-head-commit"} <= set(m)) or "--" + "admin" in m:
+        print("automerge: merge_args")
+        bad += 1
+    # every gh call goes through gh(), which runs check_args; the only merge it builds is merge_args
+    cfg = {"gate": {"a": {"status": "lab/a-gate", "label": "gate: a", "enabled": True},
+                    "b": {"status": "lab/b-gate", "label": "gate: b", "enabled": False},
+                    "c": {"status": "lab/c-gate", "label": "gate: c", "enabled": True}}}
+    for labels, files, want in [(set(), ["docs/x.md"], []), ({"gate: c"}, ["docs/x.md"], ["lab/c-gate"]),
+                                (set(), ["mesa/src/sgx/compiler/x.c"], ["lab/a-gate", "lab/c-gate"]),
+                                ({"gate: b"}, ["x.c"], []), (set(), ["drm/powervr_sgx/x.c"], ["lab/a-gate", "lab/c-gate"]),
+                                (set(), ["mesa/src/sgx/README.md"], [])]:
+        if gate_contexts(cfg, labels, files) != want:
+            print(f"automerge: gate_contexts({sorted(labels)}, {files}) gave {gate_contexts(cfg, labels, files)}")
+            bad += 1
+    for f in (".github/CODEOWNERS", ".github/trusted.yml", ".github/gates.toml", ".github/labeler.yml",
+              ".github/dependabot.yml", ".github/workflows/automerge.yml", "tools/ci/gates.py", "tools/lint/lint.sh",
+              "tools/release/assets.sh", "site/package-lock.json", "docs/data/releases.json"):
+        if not fast_protected(f):
+            print(f"automerge: {f} is not protected")
+            bad += 1
     for f, want in prot.items():
         if fast_protected(f) != want:
             print(f"automerge: fast_protected({f!r}) gave {not want}")
