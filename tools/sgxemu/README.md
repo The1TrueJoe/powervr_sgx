@@ -31,6 +31,9 @@ What runs today:
   real driver binds the device as the CE5300, the open microkernel starts, and NULL jobs
   complete. Its TA, 3D and `smp` don't run yet (`src/sgx545_ta.c`, `sgx545_3d.c`,
   `usse1_smp.c`).
+- The SGX530 (`omap3630` profile) behind `sgxemu-pci`: with its own invalidate-done bits,
+  its byte-offset DOUTU and its event program counted from PDS_EXEC_BASE, the open SGX530
+  microkernel starts and NULL jobs complete. Its 3D doesn't run yet.
 
 ## The library
 
@@ -243,7 +246,10 @@ This builds `qemu-system-x86_64`, `-arm` and `-aarch64`, each with two devices:
 
 Profiles are listed in `src/profile.c`: `a31-mp2`, `omap4470` and `ce5300` (the
 SGX545, which `sgxemu-pci` gives the CE5300's own PCI ID, 8086:089b, so the driver binds
-it as that part). `cedarview` and `omap3630` have identity and registers only. The
+it as that part) and `omap3630` (the SGX530: on `sgxemu-pci` it has QEMU's vendor ID and
+device 0x5300, which a module built with `CONFIG_DRM_POWERVR_SGX_EMU` binds; there it has
+no OCP wrapper, so its interrupt needs no bypass bit). `cedarview` has identity and
+registers only. The
 `trace=` property takes `SGXEMU_TRACE_*` flags, which go to QEMU's `-d unimp` log.
 
 ## A guest
@@ -274,7 +280,9 @@ microkernel only with the driver's one-core support, which is not in this tree y
 
 On `--profile ce5300` the firmware is the SGX545's (`ukernel/build.py sgx545 ...`, packed
 the same way); run-guest.sh installs it as `sgx545.usse` and passes no module options.
-`PROFILE=ce5300 ci/guest-ci.sh` does it all; CI runs both profiles.
+`PROFILE=ce5300 ci/guest-ci.sh` does it all. On `--profile omap3630` it is the SGX530's
+(`sgx530.usse`), and the module gets `allow_unisolated=1`, since the SGX530 has one memory
+context. CI runs all three profiles.
 
 ## Seeing the frames
 

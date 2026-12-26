@@ -70,7 +70,7 @@ done
 case $PROFILE in
 a31-mp2 | omap4470) FW_NAME=sgx544_ukernel.bin DEF_MODARGS=sgx544=1 ;;
 ce5300) FW_NAME=sgx545.usse DEF_MODARGS= ;;
-omap3630) FW_NAME=sgx530.usse DEF_MODARGS= ;;
+omap3630) FW_NAME=sgx530.usse DEF_MODARGS=allow_unisolated=1 ;;
 *) die "no firmware name for profile $PROFILE" ;;
 esac
 [ "$MODARGS" != - ] || MODARGS=$DEF_MODARGS

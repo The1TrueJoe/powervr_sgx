@@ -111,6 +111,7 @@
 /* ---- the PDS cache invalidates (sgxsim.py install_hw_model) ------------- */
 #define SGX_CR_PDS_INV0			0x0ad0
 #define SGX_CR_PDS_INV1			0x0ad4
+#define SGX_CR_PDS_INV2			0x0ad8
 #define SGX_CR_PDS_INV3			0x0adc
 #define SGX_CR_PDS_INV_CSC		0x0ae0
 #define SGX_CR_USE_INVAL		0x0a08
@@ -122,6 +123,14 @@
 #define   SGX_CR_INV_DONE_CSC_RAW		0x00000003
 #define   SGX_CR_INV_DONE_USE_RAW		0x00000060
 #define   SGX544_CR_INV_DONE_3D_RAW		0x00000005
+/* the SGX530's (ukernel/cores/sgx530/core.usasm: a host probe on an OMAP3630 board) */
+#define   SGX530_CR_INV_DONE_PDS0_RAW		0x00000022
+#define   SGX530_CR_INV_DONE_PDS1_RAW		0x00000044
+#define   SGX530_CR_INV_DONE_PDS2_RAW		0x00000088
+#define   SGX530_CR_INV_DONE_PDS3_RAW		0x00000110
+#define   SGX530_CR_INV_DONE_CSC_RAW		0x00000001
+/* the PDS code base (pvrsgx_regs.h); the SGX530's event PDS base counts from it (pvrsgx_fw.c) */
+#define SGX_CR_PDS_EXEC_BASE		0x0ab8
 
 /* ---- the DCU (pvrsgx_hw.h names; sgx544-a31.md "Cache units") ----------- */
 #define SGX544_CR_DCU_INVAL		0x0810

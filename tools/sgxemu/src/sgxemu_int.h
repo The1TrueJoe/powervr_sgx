@@ -73,6 +73,11 @@ struct sgxemu_profile {
 	/* USE_CODE_BASE_n: the address field (b0 up) and its unit (pvrsgx_core.c's shifts) */
 	uint32_t code_base_addr_mask;
 	unsigned int code_base_unit_shift;
+	/* the SGX530's: a DOUTU's offset in bytes (PDS.md "Word 0 on the SGX530"), the event
+	 * PDS base an offset from PDS_EXEC_BASE (pvrsgx_fw.c event_pds_addr()) */
+	bool doutu_offset_bytes;
+	bool event_pds_offset;
+	uint16_t emu_pci_device;	/* sgxemu-pci's device ID under QEMU's vendor ID, with no real one */
 	const struct sgxemu_core_ops *ops;	/* the core's own work, or NULL */
 };
 

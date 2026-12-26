@@ -96,6 +96,12 @@ static void set_b31(struct sgxemu_bank *b)
  * (a core's own enable raises its b31 but not the line: "The event timer and
  * the interrupt"). TI's wrapper holds it back until OCP_DEBUG_CONFIG b31.
  */
+/* TI's OCP wrapper is there: an SoC front end and a profile that has it (sgx544-omap4470.md) */
+static bool ocp_wrapper(const struct sgxemu *e)
+{
+	return e->p->wrapper == SGXEMU_WRAPPER_TI_OCP && !e->host.no_wrapper;
+}
+
 void sgxemu_update_irq(struct sgxemu *e)
 {
 	int level;
@@ -106,8 +112,7 @@ void sgxemu_update_irq(struct sgxemu *e)
 		set_b31(&e->core[c]);
 	level = !!(sgxemu_bank0(e)->w[SGX_CR_EVENT_STATUS / 4] &
 		   SGX_CR_EVENT_STATUS_MASTER_INTERRUPT_FLAG);
-	if (e->p->wrapper == SGXEMU_WRAPPER_TI_OCP &&
-	    !(e->ocp_debug_config & SGX_OCP_DEBUG_CONFIG_INT_BYPASS_FLAG))
+	if (ocp_wrapper(e) && !(e->ocp_debug_config & SGX_OCP_DEBUG_CONFIG_INT_BYPASS_FLAG))
 		level = 0;
 	if (level != e->irq_level) {
 		e->irq_level = level;
@@ -293,6 +298,7 @@ static void inv_done(struct sgxemu *e, unsigned int c, uint32_t v, uint32_t bits
 static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t v)
 {
 	struct sgxemu_bank *b = &e->core[c];
+	bool sgx530 = e->p->family == SGXEMU_FAMILY_SGX530;
 
 	if (e->p->ops && e->p->ops->write(e, c, off, v))
 		return;
@@ -356,13 +362,20 @@ static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t 
 		b->w[off / 4] = v & ~(SGX_CR_BIF_CTRL_CLEAR_FAULT_FLAG | SGX_CR_BIF_CTRL_INVALDC_FLAG);
 		return;
 	case SGX_CR_PDS_INV0:
-		inv_done(e, c, v, SGX_CR_INV_DONE_PDS0_RAW);
+		inv_done(e, c, v, sgx530 ? SGX530_CR_INV_DONE_PDS0_RAW : SGX_CR_INV_DONE_PDS0_RAW);
 		return;
 	case SGX_CR_PDS_INV1:
-		inv_done(e, c, v, SGX_CR_INV_DONE_PDS1_RAW);
+		inv_done(e, c, v, sgx530 ? SGX530_CR_INV_DONE_PDS1_RAW : SGX_CR_INV_DONE_PDS1_RAW);
+		return;
+	case SGX_CR_PDS_INV2:
+	case SGX_CR_PDS_INV3:
+		if (!sgx530)
+			break;
+		inv_done(e, c, v, off == SGX_CR_PDS_INV2 ? SGX530_CR_INV_DONE_PDS2_RAW :
+							  SGX530_CR_INV_DONE_PDS3_RAW);
 		return;
 	case SGX_CR_PDS_INV_CSC:
-		inv_done(e, c, v, SGX_CR_INV_DONE_CSC_RAW);
+		inv_done(e, c, v, sgx530 ? SGX530_CR_INV_DONE_CSC_RAW : SGX_CR_INV_DONE_CSC_RAW);
 		return;
 	case SGX_CR_USE_INVAL:
 		inv_done(e, c, v, SGX_CR_INV_DONE_USE_RAW);
@@ -565,7 +578,7 @@ uint32_t sgxemu_window_read(struct sgxemu *e, uint32_t off, bool from_gpu)
 	uint32_t r = off & (SGX_BANK_BYTES - 1) & ~3u, v = 0;
 
 	(void)from_gpu;
-	if (e->p->wrapper == SGXEMU_WRAPPER_TI_OCP && off == SGX_OCP_DEBUG_CONFIG)
+	if (ocp_wrapper(e) && off == SGX_OCP_DEBUG_CONFIG)
 		return e->ocp_debug_config;
 	if (hangs(e, bank, off, false))
 		return 0;
@@ -598,7 +611,7 @@ void sgxemu_window_write(struct sgxemu *e, uint32_t off, uint32_t v, bool from_g
 	/* a register may move the code under its addresses (the MMU's, a reset) */
 	if (e->jit)
 		sgxemu_jit_epoch(e);
-	if (e->p->wrapper == SGXEMU_WRAPPER_TI_OCP && off == SGX_OCP_DEBUG_CONFIG) {
+	if (ocp_wrapper(e) && off == SGX_OCP_DEBUG_CONFIG) {
 		e->ocp_debug_config = v;
 		sgxemu_update_irq(e);
 		return;

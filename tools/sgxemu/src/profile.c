@@ -33,6 +33,9 @@
 #define SGX545_DIR_LISTS		16
 #define SGX530_DIR_LISTS		1
 
+/* sgxemu-pci's IDs under QEMU's vendor ID (drm/powervr_sgx/pvrsgx_drv.c binds them) */
+#define SGX544_EMU_PCI_DEVICE		0x5440
+#define SGX530_EMU_PCI_DEVICE		0x5300
 #define SGX544_EMU_COMPATIBLE		"img,powervr-sgx544-emu"
 #define SGX530_EMU_COMPATIBLE		"img,powervr-sgx530-emu"
 
@@ -51,6 +54,7 @@ static const struct sgxemu_profile profiles[] = {
 		.num_dir_lists = SGX544_DIR_LISTS,
 		.clocks_off_at_power_on = true,
 		.dt_compatible = SGX544_EMU_COMPATIBLE,
+		.emu_pci_device = SGX544_EMU_PCI_DEVICE,
 		.code_base_addr_mask = SGX544_USE_CODE_BASE_ADDR_MASK,
 		.code_base_unit_shift = SGX544_USE_CODE_BASE_UNIT_SHIFT,
 	},
@@ -68,6 +72,7 @@ static const struct sgxemu_profile profiles[] = {
 		/* the OMAP4's GPU address and interrupt are omap4.dtsi's, not in our docs */
 		.num_dir_lists = SGX544_DIR_LISTS,
 		.dt_compatible = SGX544_EMU_COMPATIBLE,
+		.emu_pci_device = SGX544_EMU_PCI_DEVICE,
 		.code_base_addr_mask = SGX544_USE_CODE_BASE_ADDR_MASK,
 		.code_base_unit_shift = SGX544_USE_CODE_BASE_UNIT_SHIFT,
 	},
@@ -102,7 +107,7 @@ static const struct sgxemu_profile profiles[] = {
 	},
 	{
 		.name = "omap3630",
-		.desc = "TI OMAP3630, SGX530 1.2.5: identity and registers only",
+		.desc = "TI OMAP3630, SGX530 1.2.5",
 		.family = SGXEMU_FAMILY_SGX530, .isa = SGXEMU_ISA_USSE1, .bus = SGXEMU_BUS_MMIO,
 		.wrapper = SGXEMU_WRAPPER_TI_OCP,
 		.cores = 1,
@@ -113,6 +118,8 @@ static const struct sgxemu_profile profiles[] = {
 		.dt_compatible = SGX530_EMU_COMPATIBLE,
 		.code_base_addr_mask = SGX530_USE_CODE_BASE_ADDR_MASK,
 		.code_base_unit_shift = SGX530_USE_CODE_BASE_UNIT_SHIFT,
+		.doutu_offset_bytes = true, .event_pds_offset = true,
+		.emu_pci_device = SGX530_EMU_PCI_DEVICE,
 	},
 };
 
@@ -166,4 +173,10 @@ bool sgxemu_profile_pci_id(const struct sgxemu_profile *p, uint16_t *vendor, uin
 	*vendor = p->pci_vendor;
 	*device = p->pci_device;
 	return true;
+}
+
+/* sgxemu-pci's device ID under QEMU's vendor ID, for a profile with no real PCI ID; 0 if none */
+uint16_t sgxemu_profile_emu_pci_device(const struct sgxemu_profile *p)
+{
+	return p->emu_pci_device;
 }

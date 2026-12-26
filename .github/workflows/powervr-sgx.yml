@@ -251,6 +251,14 @@ jobs:
           PROFILE=ce5300 SGXEMU_GUEST_TRACE=2 BUSYBOX=/bin/busybox sh tools/sgxemu/ci/guest-ci.sh linux-$LINUX_VERSION \
             powervr_sgx_test "$RUNNER_TEMP/sgxemu"
 
+      - name: The emulated SGX530 in a QEMU guest (tools/sgxemu omap3630, the NULL-job set)
+        run: |
+          set -eux
+          # the SGX530 behind sgxemu-pci (QEMU's vendor ID, device 0x5300, which the emulation
+          # build binds); the SGX530 microkernel runs on the USSE1 model
+          PROFILE=omap3630 SGXEMU_GUEST_TRACE=2 BUSYBOX=/bin/busybox sh tools/sgxemu/ci/guest-ci.sh linux-$LINUX_VERSION \
+            powervr_sgx_test "$RUNNER_TEMP/sgxemu"
+
   # The validator's instruction check on the host: the kernel's own
   # pvrsgx_usse.c against random, mutated and per-form words, every accepted
   # one disassembled by sgx-disasm, built from sgx.xml (drm/tests/usse_fuzz).
