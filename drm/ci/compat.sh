@@ -54,6 +54,10 @@ if ! sed -n '/^void dma_fence_init(/,/;/p' "$I/linux/dma-fence.h" | grep -q flag
    grep -q 'fence_seqno, 0);' "$D/pvrsgx_job.c"; then
 	echo ">> compat: dma_fence_init() without flags (kernel before drm-misc-next 2026-11-19)"
 	patch -d "$D" -p5 --forward --batch < "$HERE/compat-fence-flags.patch"
+	# the KUnit test's fences, where the tests are built
+	if [ -f "$D/tests/pvrsgx_job_test.c" ]; then
+		patch -d "$D" -p5 --forward --batch < "$HERE/compat-fence-flags-tests.patch"
+	fi
 fi
 
 # Before 6.14 DRM_IOCTL_VERSION warns about a driver without a date.
