@@ -1205,12 +1205,12 @@ static uint16_t f16_put(double x, bool to_zero)
 }
 
 /* each product and sum rounds to f32 once: a double holds a float product exactly */
-static float fmul(float a, float b)
+static float f32_mul(float a, float b)
 {
 	return (float)((double)a * (double)b);
 }
 
-static float fadd(float a, float b)
+static float f32_add(float a, float b)
 {
 	return (float)((double)a + (double)b);
 }
@@ -1458,7 +1458,7 @@ static int fl_deriv(struct sgxemu *e, struct sgxemu_task *t, const char *name,
 		return -1;
 	v0 = fl_mods(v0, f->s1abs, f->s1neg);
 	v1 = fl_mods(v1, f->s1abs, f->s1neg);
-	*out = fadd(v1, -v0);
+	*out = f32_add(v1, -v0);
 	return 0;
 }
 
@@ -1558,16 +1558,16 @@ static int exec_float(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, unsig
 			case USSE1_CLASS_VAL_FMAD:
 				switch (sub) {
 				case FL0_SUBOP_VAL_FMAD:
-					r = fadd(fmul(v[0], v[1]), v[2]);
+					r = f32_add(f32_mul(v[0], v[1]), v[2]);
 					break;
 				case FL0_SUBOP_VAL_FADM:
-					r = fmul(fadd(v[0], v[1]), v[2]);
+					r = f32_mul(f32_add(v[0], v[1]), v[2]);
 					break;
 				case FL0_SUBOP_VAL_FMSA:
-					r = fadd(fmul(v[0], v[0]), fmul(v[1], v[2]));
+					r = f32_add(f32_mul(v[0], v[0]), f32_mul(v[1], v[2]));
 					break;
 				default:
-					r = fadd(v[1], -floorf(v[2]));
+					r = f32_add(v[1], -floorf(v[2]));
 					break;
 				}
 				break;
@@ -1578,10 +1578,10 @@ static int exec_float(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, unsig
 				 * s0 * s2 into i<n> (hwt_gaps; what a repeat sums is model)
 				 */
 				if (sub == FL2_SUBOP_VAL_FDDP) {
-					acc0 = fadd(acc0, fmul(v[0], v[1]));
-					acc1 = fadd(acc1, fmul(v[0], v[2]));
+					acc0 = f32_add(acc0, f32_mul(v[0], v[1]));
+					acc1 = f32_add(acc1, f32_mul(v[0], v[2]));
 				} else {
-					acc0 = fadd(acc0, fmul(v[1], v[2]));
+					acc0 = f32_add(acc0, f32_mul(v[1], v[2]));
 				}
 				if (k + 1 < iters)
 					continue;
@@ -2409,28 +2409,28 @@ static int exec_efo(struct sgxemu *e, struct sgxemu_task *t, uint64_t w)
 		i0 = f32_get(t->i[0]);
 		i1 = f32_get(t->i[1]);
 		switch (msel) {
-		case 0: m0 = fmul(v[0], v[2]); m1 = fmul(v[1], v[2]); break;
-		case 1: m0 = fmul(v[2], v[1]); m1 = fmul(v[2], v[2]); break;
-		case 2: m0 = fmul(v[1], v[0]); m1 = fmul(v[2], v[2]); break;
-		default: m0 = fmul(v[1], i0); m1 = fmul(v[2], i1); break;
+		case 0: m0 = f32_mul(v[0], v[2]); m1 = f32_mul(v[1], v[2]); break;
+		case 1: m0 = f32_mul(v[2], v[1]); m1 = f32_mul(v[2], v[2]); break;
+		case 2: m0 = f32_mul(v[1], v[0]); m1 = f32_mul(v[2], v[2]); break;
+		default: m0 = f32_mul(v[1], i0); m1 = f32_mul(v[2], i1); break;
 		}
 		/* a0rneg negates A0's right input */
 		switch (asel) {
 		case 0:
-			a0 = fadd(m0, rneg ? -m1 : m1);
-			a1 = fadd(i1, i0);
+			a0 = f32_add(m0, rneg ? -m1 : m1);
+			a1 = f32_add(i1, i0);
 			break;
 		case 1:
-			a0 = fadd(m0, rneg ? -v[0] : v[0]);
-			a1 = fadd(i1, i0);
+			a0 = f32_add(m0, rneg ? -v[0] : v[0]);
+			a1 = f32_add(i1, i0);
 			break;
 		case 2:
-			a0 = fadd(m0, rneg ? -i0 : i0);
-			a1 = fadd(i1, m1);
+			a0 = f32_add(m0, rneg ? -i0 : i0);
+			a1 = f32_add(i1, m1);
 			break;
 		default:
-			a0 = fadd(v[0], rneg ? -v[2] : v[2]);
-			a1 = fadd(v[1], v[2]);
+			a0 = f32_add(v[0], rneg ? -v[2] : v[2]);
+			a1 = f32_add(v[1], v[2]);
 			break;
 		}
 		switch (dsel) {
@@ -2533,9 +2533,9 @@ static int exec_fdual(struct sgxemu *e, struct sgxemu_task *t, uint64_t w)
 		    fd_src(e, t, s, sc, FD_SC_VAL_SRC2, USSE1_SLOT_SRC2, &c))
 			return SGXEMU_FLOAT_FAILED;
 		switch (sec) {
-		case FD_SEC_VAL_FMAD: r = fadd(fmul(a, b), c); break;
-		case FD_SEC_VAL_FMSA: r = fadd(fmul(a, a), fmul(b, c)); break;
-		case FD_SEC_VAL_FSUBFLR: r = fadd(b, -floorf(c)); break;
+		case FD_SEC_VAL_FMAD: r = f32_add(f32_mul(a, b), c); break;
+		case FD_SEC_VAL_FMSA: r = f32_add(f32_mul(a, a), f32_mul(b, c)); break;
+		case FD_SEC_VAL_FSUBFLR: r = f32_add(b, -floorf(c)); break;
 		/* model: min(max(sd, sb), sc), one of hwt_p12's two readings */
 		case FD_SEC_VAL_FMAXMIN: r = fminf(fmaxf(a, b), c); break;
 		case FD_SEC_VAL_FRCP: r = scalar_op(SC_SUBOP_VAL_FRCP, b); break;
@@ -2544,9 +2544,9 @@ static int exec_fdual(struct sgxemu *e, struct sgxemu_task *t, uint64_t w)
 		case FD_SEC_VAL_FLOG2: r = scalar_op(SC_SUBOP_VAL_FLOG2, b); break;
 		case FD_SEC_VAL_FSIN: r = scalar_op(SC_SUBOP_VAL_FSIN, b); break;
 		case FD_SEC_VAL_FCOS: r = scalar_op(SC_SUBOP_VAL_FCOS, b); break;
-		case FD_SEC_VAL_FADD: r = fadd(b, c); break;
-		case FD_SEC_VAL_FSUB: r = fadd(b, -c); break;
-		default: r = fmul(b, c); break;
+		case FD_SEC_VAL_FADD: r = f32_add(b, c); break;
+		case FD_SEC_VAL_FSUB: r = f32_add(b, -c); break;
+		default: r = f32_mul(b, c); break;
 		}
 		sres = f32_put(r);
 	}
@@ -2571,15 +2571,15 @@ static int exec_fdual(struct sgxemu *e, struct sgxemu_task *t, uint64_t w)
 			if (neg2)
 				v[2] = -v[2];
 			switch (pri) {
-			case FD_PRI_VAL_FMAD: r = fadd(fmul(v[0], v[1]), v[2]); break;
-			case FD_PRI_VAL_FADM: r = fmul(fadd(v[0], v[1]), v[2]); break;
-			case FD_PRI_VAL_FMSA: r = fadd(fmul(v[0], v[0]), fmul(v[1], v[2])); break;
+			case FD_PRI_VAL_FMAD: r = f32_add(f32_mul(v[0], v[1]), v[2]); break;
+			case FD_PRI_VAL_FADM: r = f32_mul(f32_add(v[0], v[1]), v[2]); break;
+			case FD_PRI_VAL_FMSA: r = f32_add(f32_mul(v[0], v[0]), f32_mul(v[1], v[2])); break;
 			case FD_PRI_VAL_FDDP:
-				r = fmul(v[0], v[1]);
-				ddp_i0 = fmul(v[0], v[2]);
+				r = f32_mul(v[0], v[1]);
+				ddp_i0 = f32_mul(v[0], v[2]);
 				break;
 			case FD_PRI_VAL_FMINMAX: r = fminf(fmaxf(v[0], v[1]), v[2]); break;
-			default: r = fadd(fmul(v[1], v[1]), fmul(v[2], v[2])); break;
+			default: r = f32_add(f32_mul(v[1], v[1]), f32_mul(v[2], v[2])); break;
 			}
 			out = f32_put(r);
 		}

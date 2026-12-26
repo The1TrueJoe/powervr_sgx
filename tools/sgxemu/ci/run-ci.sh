@@ -33,7 +33,7 @@ make -s -C "$TOP" O="$O" all fakegpu "$O/sgxemu-float-test" "$O/sgxemu-lowp-test
 for t in sgxemu-test sgxemu-float-test sgxemu-lowp-test sgxemu-jit-test sgxemu-usse1-test sgxemu-usse1-float-test; do
 	out=$("$O/$t" | tail -n 1)
 	case "$out" in
-	*" 0 failed") note "$t: $out" ;;
+	*" 0 failed" | *" 0 failures") note "$t: $out" ;;
 	*) bad "$t: $out" ;;
 	esac
 done
