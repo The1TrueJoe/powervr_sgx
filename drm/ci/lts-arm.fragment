@@ -1,0 +1,7 @@
+# ARMv7 with the device tree, for the SGX530 and SGX544 binding: allnoconfig
+# turns the MMU off.
+CONFIG_MMU=y
+CONFIG_ARCH_MULTI_V7=y
+CONFIG_ARCH_VIRT=y
+CONFIG_AEABI=y
+CONFIG_PCI_HOST_GENERIC=y
