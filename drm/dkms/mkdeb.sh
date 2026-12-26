@@ -32,13 +32,12 @@ Depends: dkms (>= 3.0.11)
 Recommends: powervr-sgx-firmware
 Description: PowerVR SGX kernel driver (powervr_sgx), built by DKMS
  The open powervr_sgx DRM driver as source. DKMS builds it for every
- installed kernel that is Linux 7.1 or newer and has the DRM helpers it
+ installed kernel that is Linux 6.8 or newer and has the DRM helpers it
  uses (DRM_GPUVM, DRM_EXEC, DRM_SCHED, DRM_GEM_SHMEM_HELPER), and leaves
  alone a kernel that carries the driver already, as linux-image-*-sgx does.
  .
  For the CE5300, Clover Trail and device tree boards. Cedarview needs
  linux-image-*-sgx instead: Debian's gma500 doesn't hand the GPU over.
- On Debian 13, whose own kernel is 6.12, use trixie-backports' kernel.
 EOF
 
 cat > "$S/DEBIAN/postinst" <<EOF
