@@ -30,6 +30,12 @@
  * at 0: the fit did not need it).
  *
  * SGXEMU_TIME=2 also prints, after each render, its pixel programs by the time they took.
+ *
+ * SGXEMU_TIME_OCC=1 (with SGXEMU_TIME) weighs the pixel window as the 2026-12-26 tablet
+ * sweeps measured it instead of by the cost notes' steps (README.md, "The measured window"):
+ * full speed to a window of 48, then words at TIME_OCC_SLOW_WORD_MUL and each sample its
+ * exposed latency, a window that is a multiple of 32 registers slower again, and a long
+ * program slower only past 48. Without it the estimate is as before.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,6 +85,26 @@
 #define TIME_TA_VERTEX_WORD_NS		0.211
 #define TIME_TA_TILE_NS			28.6	/* each tile a triangle is binned into */
 
+/*
+ * SGXEMU_TIME_OCC=1: the window as measured (C 2026-12-26, README.md "The measured window").
+ * Full speed to TIME_OCC_FAST_WINDOW_REGS; past it each word costs TIME_OCC_SLOW_WORD_MUL
+ * words (0.736 against 0.390 ms a word, 1024 x 768) and each sample TIME_OCC_SLOW_SAMPLE_WORDS
+ * more (about 4 ms a sample over 1024 x 768, hits and misses alike); a window that is a
+ * multiple of TIME_OCC_BANK_WINDOW_REGS costs TIME_OCC_BANK_MUL on top (1.63-1.70 at 32, 64
+ * and 96). Past the fast window a program longer than TIME_OCC_SLOW_LONG_WORDS costs
+ * TIME_OCC_SLOW_LONG_MUL on all its words (135 and 143 words); within it no long-program
+ * cost was seen up to 143 words. ASSUMPTION: the long-program rule's threshold is the cost
+ * notes' 128, not measured between 79 and 135 words.
+ */
+#define TIME_OCC_ENV			"SGXEMU_TIME_OCC"
+#define TIME_OCC_FAST_WINDOW_REGS	48u
+#define TIME_OCC_SLOW_WORD_MUL		1.89
+#define TIME_OCC_SLOW_SAMPLE_WORDS	10.2
+#define TIME_OCC_BANK_WINDOW_REGS	32u
+#define TIME_OCC_BANK_MUL		1.65
+#define TIME_OCC_SLOW_LONG_WORDS	128u
+#define TIME_OCC_SLOW_LONG_MUL		1.64
+
 #define TIME_NS_PER_MS			1e6
 #define TIME_ENV			"SGXEMU_TIME"
 #define TIME_LEVEL_PROGRAMS		2	/* SGXEMU_TIME=2: the programs too */
@@ -95,6 +121,7 @@ struct time_shade {
 	unsigned int window;		/* registers */
 	unsigned int doutis, iter_samples;
 	int prog;			/* its entry in the render's programs, or -1 */
+	bool occ;			/* SGXEMU_TIME_OCC: the measured window model */
 };
 
 /* a pixel program's part of a render (SGXEMU_TIME=2) */
@@ -127,6 +154,7 @@ struct time_sums {
 
 struct sgxemu_time {
 	int level;
+	bool occ;			/* SGXEMU_TIME_OCC */
 	struct time_shade sh;
 	/* the tile running: its opaque pixels not yet shaded, its pixels' and store's parts */
 	struct time_px pend[SGXEMU_TILE_PIXELS];
@@ -155,8 +183,12 @@ void sgxemu_time_create(struct sgxemu *e)
 	if (level <= 0)
 		return;
 	e->time = calloc(1, sizeof(*e->time));
-	if (e->time)
+	if (e->time) {
+		const char *o = getenv(TIME_OCC_ENV);
+
 		e->time->level = level;
+		e->time->occ = o && atoi(o) > 0;
+	}
 }
 
 void sgxemu_time_destroy(struct sgxemu *e)
@@ -219,6 +251,21 @@ void sgxemu_time_shade(struct sgxemu *e, unsigned int pass, bool background, uin
 		.iter_samples = iter_samples,
 	};
 	tm->sh.prog = tm->level >= TIME_LEVEL_PROGRAMS ? prog_of(tm, pc) : -1;
+	tm->sh.occ = tm->occ;
+}
+
+/* SGXEMU_TIME_OCC: the window's part as the 2026-12-26 sweeps measured it */
+static double occ_window_units(const struct time_shade *sh, const struct sgxemu_task_time *c,
+			       double units)
+{
+	if (sh->window > TIME_OCC_FAST_WINDOW_REGS) {
+		units = units * TIME_OCC_SLOW_WORD_MUL + TIME_OCC_SLOW_SAMPLE_WORDS * c->samples;
+		if (c->words > TIME_OCC_SLOW_LONG_WORDS)
+			units *= TIME_OCC_SLOW_LONG_MUL;
+	}
+	if (sh->window && sh->window % TIME_OCC_BANK_WINDOW_REGS == 0)
+		units *= TIME_OCC_BANK_MUL;
+	return units;
 }
 
 /* the cost of one pixel's task, in words, as the cost notes weigh them */
@@ -230,6 +277,10 @@ static double pixel_units(const struct time_shade *sh, const struct sgxemu_task_
 
 	if (sh->doutis > TIME_FREE_DOUTIS)
 		units += TIME_DOUTI_WORDS * (sh->doutis - TIME_FREE_DOUTIS);
+	if (sh->occ) {
+		units = units > TIME_FREE_PIXEL_WORDS ? units - TIME_FREE_PIXEL_WORDS : 0.0;
+		return occ_window_units(sh, c, units);
+	}
 	if (c->words > TIME_LONG_WORDS)
 		units += (TIME_LONG_WORD_MUL - 1.0) * (c->words - TIME_LONG_WORDS);
 	units = units > TIME_FREE_PIXEL_WORDS ? units - TIME_FREE_PIXEL_WORDS : 0.0;

@@ -118,6 +118,7 @@
 #define JIT_PROBE_LINK			0x00200040u
 #define JIT_PROBE_CODE_BASE		0x00300000u
 #define JIT_PROBE_PHASE1		0x00400080u
+#define JIT_PROBE_IDX			0x10u	/* the index registers' value */
 /* the self-test's xorshift32 */
 #define JIT_TEST_XS_A			13
 #define JIT_TEST_XS_B			17
@@ -367,6 +368,9 @@ static void probe_fill(struct sgxemu *pe, struct sgxemu_task *t, bool preds)
 		t->pa[i] = (i + 1) * JIT_PROBE_SA_MUL;
 		pe->sa[0][i] = ~((i + 1) * JIT_PROBE_MUL);
 	}
+	/* written, so an indexed operand reaches its register and a write to sa shows */
+	for (unsigned int i = 0; i < SGXEMU_IDX_REGS; i++)
+		pe->idx[0][i] = JIT_PROBE_IDX;
 	for (unsigned int i = 0; i < SGXEMU_USSE_OUTPUTS; i++)
 		t->o[i] = (i + 1) * JIT_PROBE_SA_MUL ^ JIT_PROBE_MUL;
 	for (unsigned int i = 0; i < SGXEMU_USSE_IREGS; i++)
@@ -392,12 +396,13 @@ static void probe_fill(struct sgxemu *pe, struct sgxemu_task *t, bool preds)
 static bool probe_once(struct sgxemu *pe, uint64_t w, bool preds, bool *branch, bool *end)
 {
 	static struct sgxemu_task t;
-	uint32_t sa[JIT_REGS];
+	uint32_t sa[JIT_REGS], idx[SGXEMU_IDX_REGS];
 	struct sgxemu_stats want;
 	bool ran;
 
 	probe_fill(pe, &t, preds);
 	memcpy(sa, pe->sa[0], sizeof(sa));
+	memcpy(idx, pe->idx[0], sizeof(idx));
 	memset(&want, 0, sizeof(want));
 	want.insns = 1;
 	ran = pe->p->isa == SGXEMU_ISA_USSE1 ? sgxemu_usse1_exec(pe, &t, w) : sgxemu_usse_exec(pe, &t, w);
@@ -407,7 +412,9 @@ static bool probe_once(struct sgxemu *pe, uint64_t w, bool preds, bool *branch, 
 	if (!ran && pe->p->isa != SGXEMU_ISA_USSE1)
 		return false;
 	/* the float and lowp classes leave the count to usse2.c's exec(): it is always one */
-	if (memcmp(&pe->stats, &want, sizeof(want)) || memcmp(sa, pe->sa[0], sizeof(sa)))
+	/* a write to an index register (usse2.c's destination bank 6) is the core's */
+	if (memcmp(&pe->stats, &want, sizeof(want)) || memcmp(sa, pe->sa[0], sizeof(sa)) ||
+	    memcmp(idx, pe->idx[0], sizeof(idx)))
 		return false;
 	if (!ran)
 		*end = true;
@@ -1135,6 +1142,10 @@ static jit_fn choose_own(const struct jit_slot *s)
 		return NULL;
 	/* limm and the bitwise class may end the task (usse2.c's h18) */
 	if (f->end && f->kind != SGXEMU_USSE_FORM_LIMM && f->kind != SGXEMU_USSE_FORM_BITWISE)
+		return NULL;
+	/* a write to sa is the interpreter's: an event task's is dropped (usse2.c's wr()) */
+	if ((f->kind == SGXEMU_USSE_FORM_LIMM || f->kind == SGXEMU_USSE_FORM_BITWISE) &&
+	    f->d.bank == SGXEMU_USSE_BANK_SA)
 		return NULL;
 	switch (f->kind) {
 	case SGXEMU_USSE_FORM_LIMM:

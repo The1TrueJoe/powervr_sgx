@@ -181,6 +181,37 @@ ran, and `TIME_TA_TILE_NS` for each tile each triangle is binned into.
 did not need it. The model runs one vertex task an index, where the hardware may reuse
 a vertex, so the word cost also covers that.
 
+### The measured window (`SGXEMU_TIME_OCC=1`)
+
+`SGXEMU_TIME_OCC=1`, with `SGXEMU_TIME`, replaces the window steps above, and the long-program
+rule, with what the 2026-12-26 tablet sweeps measured. Each point drew a full-screen quad at
+1024 x 768 on both of the A31's cores with one of our own pixel programs (a dependent chain
+of vec4 multiply-adds, four independent chains, or the chain with 1 or 4 dependent reads,
+hits or misses), the window padded from 8 to 96 registers with the program unchanged, and
+its time is the bank 0 timer over the frame's render jobs. Without it the estimate is
+unchanged. Like the rest of the estimate it is the SGX544's alone.
+
+    units = words + four-lane and DOUTI extras - TIME_FREE_PIXEL_WORDS   (not below 0)
+    past TIME_OCC_FAST_WINDOW_REGS (48):
+        units = units x TIME_OCC_SLOW_WORD_MUL + TIME_OCC_SLOW_SAMPLE_WORDS x samples
+        units x TIME_OCC_SLOW_LONG_MUL      if words > TIME_OCC_SLOW_LONG_WORDS
+    units x TIME_OCC_BANK_MUL               if the window is a multiple of 32
+
+| constant | value | source |
+|---|---|---|
+| `TIME_OCC_FAST_WINDOW_REGS` | 48 | C 2026-12-26: windows 8 to 48 run alike, 52 is slow |
+| `TIME_OCC_SLOW_WORD_MUL` | 1.89 | C 2026-12-26: 0.736 against 0.390 ms a word at 52 |
+| `TIME_OCC_SLOW_SAMPLE_WORDS` | 10.2 | C 2026-12-26: about 4 ms a sample over 1024 x 768 at 52, hits and misses alike; nothing at 48 |
+| `TIME_OCC_BANK_WINDOW_REGS`, `TIME_OCC_BANK_MUL` | 32, 1.65 | C 2026-12-26: 1.70, 1.63, 1.64 at 32, 64, 96 (ALU programs; with samples it is 1.3-1.6) |
+| `TIME_OCC_SLOW_LONG_WORDS`, `TIME_OCC_SLOW_LONG_MUL` | 128, 1.64 | C 2026-12-26: 1.64 at 135 and 143 words, window 52; ASSUMPTION: the threshold (nothing run between 79 and 135 words) |
+
+Against the 132 points of those sweeps it is off by 10.9% on average, against 52.7%
+without it. It is worst where a program samples at windows 64-96 (up to 70% over: the
+sample cost there is less than at 52) and for one access pattern that is bound by
+memory, not by the shader (`m1` at 2 steps, three times under). No program of the real
+references below has a window past 24 or more than 128 words, so on them the estimate is
+the same with it as without it.
+
 ### The constants
 
 | constant | value | source |
@@ -266,7 +297,10 @@ This builds `qemu-system-x86_64`, `-arm` and `-aarch64`, each with two devices:
     -machine q35,accel=kvm -device sgxemu-pci,profile=a31-mp2   # PCI 1b36:5440, BAR 0, INTx
     -machine virt          -device sgxemu,profile=omap4470      # platform bus, DT node
 
-Profiles are listed in `src/profile.c`: `a31-mp2`, `omap4470` and `ce5300` (the
+Profiles are listed in `src/profile.c`: `a31-mp2`, `omap4470`, `exynos5410-mp3` (the
+GT-I9500's three cores), `virtual-mp1` to `virtual-mp16` (virtual SGX544MPs with that many
+cores, whose per-core registers past three are ASSUMPTIONs: docs/porting/sgx544-emulator.md,
+"Virtual parts") and `ce5300` (the
 SGX545, which `sgxemu-pci` gives the CE5300's own PCI ID, 8086:089b, so the driver binds
 it as that part) and `omap3630` (the SGX530: on `sgxemu-pci` it has QEMU's vendor ID and
 device 0x5300, which a module built with `CONFIG_DRM_POWERVR_SGX_EMU` binds; there it has

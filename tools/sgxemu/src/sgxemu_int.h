@@ -10,6 +10,8 @@
 #include "../include/sgxemu.h"
 #include "sgxemu_hw.h"
 
+_Static_assert(SGX_MAX_CORES == SGXEMU_MAX_CORES, "struct sgxemu_stats counts every core");
+
 enum sgxemu_family {
 	SGXEMU_FAMILY_SGX544,
 	SGXEMU_FAMILY_SGX545,
@@ -69,6 +71,7 @@ struct sgxemu_profile {
 	unsigned int num_dir_lists;
 	bool pds_2dword_interleave;
 	bool clocks_off_at_power_on;	/* bank 0 and the cores hang the bus until the master's clock writes */
+	uint32_t master_clkgate_4008;	/* what the master's 0x4008 reads; 0: by the core count */
 	const char *dt_compatible;	/* the emulated device's, for the guest */
 	uint16_t pci_vendor, pci_device;
 	/* USE_CODE_BASE_n: the address field (b0 up) and its unit (pvrsgx_core.c's shifts) */
@@ -151,6 +154,18 @@ struct sgxemu_task_time {
 #define SGXEMU_TIME_WORD_SCALAR_SHIFT		2
 #define SGXEMU_TIME_WORD_SCALAR_FLAG		BIT(SGXEMU_TIME_WORD_SCALAR_SHIFT)
 
+/*
+ * the index registers (usse2.c's destination bank 6): two per core; an indexed operand
+ * reads the second's (hardware, round 4). Model: unwritten, an indexed read gives 0, as the
+ * tablet's first read after loading the module did
+ */
+#define SGXEMU_IDX_REGS			2
+#define SGXEMU_IDX_POWER_ON_RAW		0xffffffffu
+
+/* the MOE's operands: dst, src0, src1, src2 (usse2.c, smlsi) */
+#define SGXEMU_MOE_OPERANDS		4
+enum { SGXEMU_MOE_DST, SGXEMU_MOE_SRC0, SGXEMU_MOE_SRC1, SGXEMU_MOE_SRC2 };
+
 struct sgxemu_task {
 	uint32_t pc;			/* device address of the next instruction */
 	uint32_t link;			/* br [link]'s return address, for lapc */
@@ -162,6 +177,7 @@ struct sgxemu_task {
 	int8_t moe_inc[4];
 	bool moe_swz[4];
 	uint8_t moe_sel[4];
+	uint32_t entry;			/* its first instruction: the suspend word starts it there again */
 	uint32_t r[128], pa[128], o[SGXEMU_USSE_OUTPUTS], i[4];
 	/* USSE1: the last words run, for the stall note (usse1.c) */
 	uint32_t hist_pc[8];
@@ -170,9 +186,12 @@ struct sgxemu_task {
 	/* the internal registers i0-i3, four 32-bit lanes each (usse2_float.c) */
 	uint32_t iv[SGXEMU_USSE_IREGS][SGXEMU_USSE_IREG_LANES];
 	bool p[4];
+	/* USSE2: an smlsi ran, and moe_inc (by SGXEMU_MOE_*) replaces the 1 each operand starts with */
+	bool moe_set;
 	unsigned int mem_ops;		/* memory operations so far */
-	bool limited;			/* ten memory operations at most */
+	bool limited;			/* shares the EDM's ten memory operations (sgxemu limited_ops) */
 	bool ran_fa44;			/* fa440700 ran: the EDM may start another event task */
+	bool suspended;			/* the suspend word started it again (usse2.c USSE_WORD_SUSPEND_RAW) */
 	bool event;			/* started by an event, not an emit */
 	unsigned int core;
 	/* a 3D task (pixel, end of tile): its pixel and tile; NULL for the EDM's tasks */
@@ -252,12 +271,23 @@ struct sgxemu {
 	struct sgxemu_stats stats;
 
 	bool clocks_on;			/* the master's clock writes have been made */
+	unsigned int cores_on;		/* the cores MASTER_CORE enables, at most the part's */
 	struct sgxemu_bank master;	/* the master's own (bank 0 on a one-core part is core 0) */
 	struct sgxemu_bank core[SGX_MAX_CORES];
 	uint32_t ocp_debug_config;
 	int irq_level;
 	/* each core's secondary attributes: they persist between tasks */
 	uint32_t sa[SGX_MAX_CORES][128];
+	/*
+	 * an EDM task's write to sa holds only once a DOUTD has loaded the core's secondaries
+	 * since the reset (hardware, round 4); until then it is dropped
+	 */
+	bool sa_loaded[SGX_MAX_CORES];
+	/*
+	 * each core's index registers, written as destination bank 6 (usse2.c): they survive
+	 * the soft reset (hardware, round 4); SGXEMU_IDX_POWER_ON_RAW until written
+	 */
+	uint32_t idx[SGX_MAX_CORES][SGXEMU_IDX_REGS];
 
 	/* time */
 	uint64_t now_ns, timer_base_ns;
@@ -267,8 +297,21 @@ struct sgxemu {
 	bool edm_wedged;		/* a task ended without fa440700 */
 	bool edm_running;
 	unsigned int event_pending;	/* event tasks asked for while one ran */
+	uint32_t event_pending_in0[SGXEMU_TASK_QUEUE];	/* their causes, oldest first */
+	uint32_t event_pending_in2[SGXEMU_TASK_QUEUE];	/* and their in2 (the doorbell's) */
+	uint32_t doorbells;		/* EVENT_KICK writes since the reset (in2 b16 up) */
+	unsigned int timer_starts;	/* the event timer's starts since the reset */
+	/*
+	 * the memory operations limited tasks have made since the reset: ten in all, shared by
+	 * every limited task (hardware, round 4); the eleventh stalls its task
+	 */
+	unsigned int limited_ops;
+	/* an event came while a stalled task held the EDM: 0x0b10 b16 reads clear (round 4) */
+	bool edm_refused;
 	uint32_t emit_queue[SGXEMU_TASK_QUEUE];
 	uint32_t emit_ctrl[SGXEMU_TASK_QUEUE];
+	uint32_t emit_in[SGXEMU_TASK_QUEUE];		/* the emit's third operand */
+	unsigned int emit_flags[SGXEMU_TASK_QUEUE];	/* SGXEMU_PDS_RUN_* */
 	unsigned int emit_n;
 	unsigned int emit_held;		/* of those, the live event task's: they start only if it ends with fa440700 */
 	struct sgxemu_task task;
@@ -295,6 +338,17 @@ struct sgxemu {
 	/* the time estimate (sgx544_time.c), NULL unless SGXEMU_TIME is set */
 	struct sgxemu_time *time;
 };
+
+/*
+ * A task's write to sa is dropped: an EDM task's (not a 3D or TA task's) before a DOUTD has
+ * loaded its core's secondaries since the reset (hardware, round 4: limm and or to sa from
+ * event and emitted tasks did not hold until an h7 DOUTD had loaded sa0-47; after it both
+ * held, into the next run)
+ */
+static inline bool sgxemu_sa_write_dropped(const struct sgxemu *e, const struct sgxemu_task *t)
+{
+	return !t->pix && !t->ta && !e->sa_loaded[t->core];
+}
 
 /* core.c */
 void sgxemu_logf(struct sgxemu *e, uint32_t cls, const char *fmt, ...)
@@ -326,7 +380,47 @@ int sgxemu_mmu_walk(struct sgxemu *e, unsigned int core, enum sgxemu_req req, ui
 		    uint64_t *pa, uint64_t tables[SGXEMU_MMU_LEVELS]);
 
 /* pds.c: run the PDS program at @addr; launches what its DOUTU asks for */
-int sgxemu_pds_run(struct sgxemu *e, unsigned int core, uint32_t addr, bool event, bool limited);
+/* @data_words: an emit's program's data (its control word's rows), or -1 for the event's;
+ * @in: an event program's inputs (rows 0x20 up), or NULL for zeros */
+#define SGXEMU_PDS_EVENT_INPUTS		12
+/*
+ * in0, the event program's cause (hardware, sgx544-a31.md "Event programs with several data
+ * rows" and "Round 5")
+ */
+#define SGXEMU_PDS_IN_CAUSE		0	/* in0 */
+#define SGXEMU_PDS_IN0_RAW_KICK2	0x00010000u
+#define SGXEMU_PDS_IN0_RAW_TIMER	0x00000002u
+/*
+ * in0 for an event the master's enable (0x4a58) started, one flag per event (round 5,
+ * C 2026-12-26 on the S4 and the A31, b2 on the S4 only): EVENT_STATUS b0 (the DPM's commit
+ * or page return) gives b2, b18 (the render's end) b3, b13 (the TA finished) b4. An event
+ * core 0's own enable started gives in0 0.
+ */
+#define SGXEMU_PDS_IN0_DPM_COMMIT_SHIFT	2
+#define SGXEMU_PDS_IN0_DPM_COMMIT_FLAG	BIT(SGXEMU_PDS_IN0_DPM_COMMIT_SHIFT)
+#define SGXEMU_PDS_IN0_END_RENDER_SHIFT	3
+#define SGXEMU_PDS_IN0_END_RENDER_FLAG	BIT(SGXEMU_PDS_IN0_END_RENDER_SHIFT)
+#define SGXEMU_PDS_IN0_TA_FINISHED_SHIFT	4
+#define SGXEMU_PDS_IN0_TA_FINISHED_FLAG	BIT(SGXEMU_PDS_IN0_TA_FINISHED_SHIFT)
+/* EVENT_TIMER (its run flag and count) in in4: the timer's start (round 3) and every other
+ * start the S4 logged (round 5, C 2026-12-26) */
+#define SGXEMU_PDS_IN_TIMER		4
+/* in2: b6 on a doorbell's start, b16 up the doorbells before it since the reset (round 3) */
+#define SGXEMU_PDS_IN_DOORBELL		2
+#define SGXEMU_PDS_IN2_DOORBELL_SHIFT	6
+#define SGXEMU_PDS_IN2_DOORBELL_FLAG	BIT(SGXEMU_PDS_IN2_DOORBELL_SHIFT)
+#define SGXEMU_PDS_IN2_DOORBELLS_MASK	GENMASK(31, 16)
+/* the memory operations all limited tasks share between resets (hardware, round 4) */
+#define SGXEMU_LIMITED_MEM_OPS		10
+/* an emitted program's own inputs from its emit's third operand (hardware, round 3) */
+#define SGXEMU_PDS_EMIT_IN0_MASK	GENMASK(23, 0)
+#define SGXEMU_PDS_EMIT_IN2_MASK	GENMASK(31, 24)
+#define SGXEMU_PDS_IN_EMIT_HIGH		2
+/* @flags: SGXEMU_PDS_RUN_SA_FLAG, the emit's h7: its DOUTD loads the core's secondaries */
+#define SGXEMU_PDS_RUN_SA_SHIFT		0
+#define SGXEMU_PDS_RUN_SA_FLAG		BIT(SGXEMU_PDS_RUN_SA_SHIFT)
+int sgxemu_pds_run(struct sgxemu *e, unsigned int core, uint32_t addr, bool event, int data_words,
+		   const uint32_t in[SGXEMU_PDS_EVENT_INPUTS], unsigned int flags);
 /* where a program's code starts when nothing says (pds.c's heuristic), or -1 */
 int sgxemu_pds_code_start(const uint32_t *w, unsigned int n);
 /* a DOUTU word 0's code offset from its base, in bytes */
@@ -393,7 +487,8 @@ bool sgxemu_ta_emit(struct sgxemu *e, struct sgxemu_task *t);
 bool sgxemu_3d_pending(const struct sgxemu *e);
 /* run the 3D kicks that wait, each to its end */
 void sgxemu_3d_run(struct sgxemu *e);
-bool sgxemu_usse_emit_limited(uint32_t ctrl);
+/* the data words of the program an emit with control word @ctrl starts */
+unsigned int sgxemu_usse_emit_data_words(uint32_t ctrl);
 /* the text of one instruction, as sgx2-disasm prints the forms the model runs */
 int sgxemu_usse2_format(uint32_t lo, uint32_t hi, char *buf, size_t len);
 
@@ -477,9 +572,15 @@ bool sgxemu_usse2_lowp_describe(uint64_t w, struct sgxemu_lowp_form *f);
 bool sgxemu_mmu_bypassed(struct sgxemu *e, unsigned int core);
 
 /* edm.c */
-void sgxemu_edm_kick(struct sgxemu *e, unsigned int core);
+/* @in0: the cause, SGXEMU_PDS_IN0_RAW_* (0 for an event the model knows no input of) */
+void sgxemu_edm_kick(struct sgxemu *e, unsigned int core, uint32_t in0);
+/* EVENT_KICK written on @core (the doorbell); the event timer's period on @core */
+void sgxemu_edm_doorbell(struct sgxemu *e, unsigned int core);
+void sgxemu_edm_timer(struct sgxemu *e, unsigned int core);
 void sgxemu_edm_event(struct sgxemu *e, unsigned int core, uint32_t bits, uint32_t master_bits);
-void sgxemu_edm_emit(struct sgxemu *e, uint32_t pds_addr, uint32_t ctrl);
+/* @in: the emit's third operand; @flags: SGXEMU_PDS_RUN_* for its program */
+void sgxemu_edm_emit(struct sgxemu *e, uint32_t pds_addr, uint32_t ctrl, uint32_t in,
+		     unsigned int flags);
 void sgxemu_edm_task_end(struct sgxemu *e);
 /* start the next waiting task, if any; false if none */
 bool sgxemu_edm_next(struct sgxemu *e);

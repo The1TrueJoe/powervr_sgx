@@ -54,6 +54,11 @@ struct sgxemu_host {
 #define SGXEMU_TRACE_MMU_FLAG		(1u << SGXEMU_TRACE_MMU_SHIFT)
 #define SGXEMU_TRACE_UREGS_SHIFT	4	/* the microkernel's str and event tasks' stores, with PCs */
 #define SGXEMU_TRACE_UREGS_FLAG		(1u << SGXEMU_TRACE_UREGS_SHIFT)
+#define SGXEMU_TRACE_RENDERS_SHIFT	5	/* each render: the cores kicked, each one's tiles */
+#define SGXEMU_TRACE_RENDERS_FLAG	(1u << SGXEMU_TRACE_RENDERS_SHIFT)
+
+/* The most cores a part has (the SGX544 family's sixteen), for struct sgxemu_stats. */
+#define SGXEMU_MAX_CORES		16
 
 /* The profiles built in, by name ("a31-mp2", "omap4470", ...); NULL if unknown. */
 const struct sgxemu_profile *sgxemu_profile_find(const char *name);
@@ -62,6 +67,8 @@ const struct sgxemu_profile *sgxemu_profile_get(unsigned int i);
 const char *sgxemu_profile_name(const struct sgxemu_profile *p);
 const char *sgxemu_profile_desc(const struct sgxemu_profile *p);
 /* The register window's size in bytes, and the SoC's own base and interrupt (for a device tree). */
+/* the cores the part has */
+unsigned int sgxemu_profile_cores(const struct sgxemu_profile *p);
 uint32_t sgxemu_profile_window_bytes(const struct sgxemu_profile *p);
 uint64_t sgxemu_profile_soc_base(const struct sgxemu_profile *p);
 unsigned int sgxemu_profile_soc_irq(const struct sgxemu_profile *p);
@@ -113,15 +120,19 @@ struct sgxemu_stats {
 	uint64_t unknown_insns;
 	uint64_t renders;		/* 3D kicks run, a core each */
 	uint64_t tiles;
+	uint64_t core_tiles[SGXEMU_MAX_CORES];	/* the tiles each core drew */
 	uint64_t pixel_tasks;
 	uint64_t ta_kicks;
 	uint64_t vertex_tasks;		/* the TA's state and vertex tasks */
 	uint64_t ta_triangles;		/* triangles binned */
+	uint64_t suspends;		/* the suspend word's restarts of its task */
 };
 void sgxemu_get_stats(const struct sgxemu *e, struct sgxemu_stats *s);
 
 /* The last error the model stopped a task on (an unknown word, a fault); "" if none. */
 const char *sgxemu_last_error(const struct sgxemu *e);
+/* Forget it, so the next one shows (a host running one probe after another). */
+void sgxemu_clear_error(struct sgxemu *e);
 
 /*
  * Read or write GPU memory at device address @va as the 3D sees it (core 0's 3D page

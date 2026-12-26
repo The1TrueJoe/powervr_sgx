@@ -271,7 +271,9 @@ static int movs(struct sgxemu *e, unsigned int core, struct pds544 *s, uint32_t 
 		if (reg >= SGXEMU_PDS_ATTRS)
 			return 0;
 		if (side == SGXEMU_PDS544_SECONDARY) {
+			/* model: as a DOUTD load of the secondaries (pds.c) */
 			e->sa[core][reg] = value;
+			e->sa_loaded[core] = true;
 		} else {
 			out->pa[reg] = value;
 			if (reg + 1 > out->npa)
