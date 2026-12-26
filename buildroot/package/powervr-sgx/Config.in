@@ -22,39 +22,46 @@ if BR2_PACKAGE_POWERVR_SGX
 
 choice
 	prompt "Source"
-	default BR2_PACKAGE_POWERVR_SGX_SOURCE_TREE
+	default BR2_PACKAGE_POWERVR_SGX_SOURCE_RELEASE
 	help
 	  Where the driver sources come from.
 
+config BR2_PACKAGE_POWERVR_SGX_SOURCE_RELEASE
+	bool "A release or commit, downloaded"
+	help
+	  Download BR2_PACKAGE_POWERVR_SGX_VERSION from GitHub, like any
+	  Buildroot package. Use the same version as this external tree:
+	  its packages and the sources move together.
+
 config BR2_PACKAGE_POWERVR_SGX_SOURCE_TREE
-	bool "This external tree's checkout"
+	bool "This external tree's checkout (development)"
 	help
 	  The powervr_sgx checkout this br2-external tree is part of
 	  (the directory above BR2_EXTERNAL_POWERVR_SGX_PATH), for
-	  example a git submodule pinned to a release.
+	  working on the driver.
 
 	  Buildroot copies the tree once: after changing it, run
 	  "make powervr-sgx-dirclean mesa3d-dirclean linux-dirclean".
 
-config BR2_PACKAGE_POWERVR_SGX_SOURCE_GIT
-	bool "A release tag or commit"
-	help
-	  Fetch a release tag or a commit of the repository below. The
-	  version should match this external tree's: its packages and the
-	  sources move together.
-
 endchoice
 
-if BR2_PACKAGE_POWERVR_SGX_SOURCE_GIT
-
-config BR2_PACKAGE_POWERVR_SGX_REPO_URL
-	string "Repository URL"
-	default "https://github.com/The1TrueJoe/powervr_sgx.git"
+if BR2_PACKAGE_POWERVR_SGX_SOURCE_RELEASE
 
 config BR2_PACKAGE_POWERVR_SGX_VERSION
-	string "Release tag or commit"
+	string "Version"
 	help
 	  A release tag (v0.4.0) or a full commit SHA.
+
+	  The download is checked against a powervr-sgx.hash in a
+	  BR2_GLOBAL_PATCH_DIR (<dir>/powervr-sgx/powervr-sgx.hash), as
+	  for a custom version of any package:
+	  sha256  <sum>  powervr-sgx-<version>.tar.gz
+
+config BR2_PACKAGE_POWERVR_SGX_VERSION_DEV
+	bool "Development commit: no hash check"
+	help
+	  Build a commit that has no hash yet, to test it before a
+	  release. Leave it off in released images.
 
 endif
 
@@ -71,8 +78,8 @@ config BR2_PACKAGE_POWERVR_SGX_SGX535
 	bool "SGX535 (Intel CE4100, bring-up)"
 	depends on BR2_i386 || BR2_x86_64
 	help
-	  In bring-up: no firmware yet, and the kernel driver does not
-	  bind it. Selects the core in Mesa once Mesa builds per core.
+	  In bring-up: no firmware, Mesa or kernel support yet, so this
+	  builds nothing today. It is here for when they land.
 
 config BR2_PACKAGE_POWERVR_SGX_SGX530
 	bool "SGX530 (TI OMAP3630, DM3730, experimental)"

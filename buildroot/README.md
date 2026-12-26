@@ -39,22 +39,37 @@ those fragments to; `ci/build.sh` shows the whole build.
 | option | what |
 |---|---|
 | `BR2_PACKAGE_POWERVR_SGX` | the stack's source, and the firmware |
-| `BR2_PACKAGE_POWERVR_SGX_SOURCE_TREE` | build from the checkout this directory is in (default) |
-| `BR2_PACKAGE_POWERVR_SGX_SOURCE_GIT` | build from a release tag or commit: `BR2_PACKAGE_POWERVR_SGX_VERSION`, `BR2_PACKAGE_POWERVR_SGX_REPO_URL` |
+| `BR2_PACKAGE_POWERVR_SGX_VERSION` | the release tag or commit to download (default source) |
+| `BR2_PACKAGE_POWERVR_SGX_VERSION_DEV` | a development commit with no hash yet: skip the hash check |
+| `BR2_PACKAGE_POWERVR_SGX_SOURCE_TREE` | build from the checkout this directory is in, for driver work |
 | `BR2_PACKAGE_POWERVR_SGX_SGX545`, `_SGX535`, `_SGX530`, `_SGX544` | the cores to build |
 | `BR2_PACKAGE_POWERVR_SGX_FIRMWARE` | the microkernel for each core, in `/lib/firmware/powervr_sgx` |
 | `BR2_LINUX_KERNEL_EXT_POWERVR_SGX` | the kernel driver |
 | `BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_SGX` | Mesa's sgx driver |
 
-### Pinning a release
+### Versions and hashes
 
-The simplest pin is the checkout itself: add powervr_sgx to the image's tree as a
-git submodule at a release tag, and point `BR2_EXTERNAL` at its `buildroot/`. The
-packages and the sources then move together.
+The package downloads its sources like any Buildroot package: set
+`BR2_PACKAGE_POWERVR_SGX_VERSION` to a release tag (`v0.4.0`) or a full commit SHA,
+and Buildroot fetches `powervr-sgx-<version>.tar.gz` from GitHub. Use this external
+tree from the same release (the tarball has it in `buildroot/`): its packages and
+the sources move together.
 
-To build from a release you don't check out, choose
-`BR2_PACKAGE_POWERVR_SGX_SOURCE_GIT` and set `BR2_PACKAGE_POWERVR_SGX_VERSION` to a
-tag (`v0.4.0`) or a full commit SHA. Keep this external tree at the same release.
+The download is checked against a hash the image supplies, as for a custom version
+of any Buildroot package: a `powervr-sgx/powervr-sgx.hash` in one of the image's
+`BR2_GLOBAL_PATCH_DIR` directories, with one line:
+
+```text
+sha256  <sum>  powervr-sgx-v0.4.0.tar.gz
+```
+
+To try a development commit before it has a release, set the commit as the version
+and turn on `BR2_PACKAGE_POWERVR_SGX_VERSION_DEV`, which skips the hash check. Leave
+it off in released images.
+
+`BR2_PACKAGE_POWERVR_SGX_SOURCE_TREE` builds the checkout this directory is in
+instead, with no download: for working on the driver, and what this repository's
+CI uses.
 
 ### Cores
 
@@ -92,8 +107,8 @@ downloads the Mesa release `mesa3d` uses even when Mesa itself is off.
 
 ## After changing the sources
 
-Buildroot copies a local source tree once. After a change to the checkout, rebuild
-the parts that use it:
+With `BR2_PACKAGE_POWERVR_SGX_SOURCE_TREE`, Buildroot copies the checkout once.
+After a change to it, rebuild the parts that use it:
 
 ```sh
 make powervr-sgx-dirclean mesa3d-dirclean linux-dirclean all
@@ -108,3 +123,9 @@ The package version is the checkout's commit, so after a new commit
 `.github/workflows/buildroot.yml` builds both minimal images on a Buildroot release
 for every change to this directory, the driver, the microkernel or Mesa, and checks
 that the image has the module, the firmware and the sgx driver.
+
+## Upstream Buildroot
+
+These packages are written to Buildroot's conventions and are candidates for
+Buildroot itself (a `powervr-sgx` package, a kernel extension, and the `sgx`
+Gallium driver in `mesa3d`) once the driver is upstream. Nothing has been sent.

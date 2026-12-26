@@ -9,12 +9,13 @@
 
 POWERVR_SGX_TOP = $(realpath $(BR2_EXTERNAL_POWERVR_SGX_PATH)/..)
 
-ifeq ($(BR2_PACKAGE_POWERVR_SGX_SOURCE_GIT),y)
+ifeq ($(BR2_PACKAGE_POWERVR_SGX_SOURCE_RELEASE),y)
 POWERVR_SGX_VERSION = $(call qstrip,$(BR2_PACKAGE_POWERVR_SGX_VERSION))
-POWERVR_SGX_SITE = $(call qstrip,$(BR2_PACKAGE_POWERVR_SGX_REPO_URL))
-POWERVR_SGX_SITE_METHOD = git
-# a version of the user's choosing: no hash to check it against
+POWERVR_SGX_SITE = $(call github,The1TrueJoe,powervr_sgx,$(POWERVR_SGX_VERSION))
+# The hash comes from the image's BR2_GLOBAL_PATCH_DIR, as for any custom version.
+ifeq ($(BR2_PACKAGE_POWERVR_SGX_VERSION_DEV),y)
 BR_NO_CHECK_HASH_FOR += $(POWERVR_SGX_SOURCE)
+endif
 else
 # The checkout's commit names the build directory, so a new commit builds afresh.
 POWERVR_SGX_VERSION = $(or $(shell git -C $(POWERVR_SGX_TOP) rev-parse --short=12 HEAD 2>/dev/null),tree)
@@ -38,14 +39,21 @@ POWERVR_SGX_CORES = \
 	$(if $(BR2_PACKAGE_POWERVR_SGX_SGX530),sgx530) \
 	$(if $(BR2_PACKAGE_POWERVR_SGX_SGX544),sgx544)
 POWERVR_SGX_CORES := $(strip $(POWERVR_SGX_CORES))
+# Mesa's core table (-Dsgx-cores) has no SGX535.
+POWERVR_SGX_MESA_CORES = $(filter-out sgx535,$(POWERVR_SGX_CORES))
 
 ifeq ($(BR2_PACKAGE_POWERVR_SGX),y)
 ifeq ($(POWERVR_SGX_CORES),)
 $(error powervr_sgx: choose at least one SGX core)
 endif
-ifeq ($(BR2_PACKAGE_POWERVR_SGX_SOURCE_GIT),y)
+ifeq ($(BR2_PACKAGE_POWERVR_SGX_SOURCE_RELEASE),y)
 ifeq ($(POWERVR_SGX_VERSION),)
 $(error powervr_sgx: set BR2_PACKAGE_POWERVR_SGX_VERSION to a release tag or commit)
+endif
+endif
+ifeq ($(BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_SGX),y)
+ifeq ($(POWERVR_SGX_MESA_CORES),)
+$(error powervr_sgx: Mesa's sgx driver needs a core it supports: SGX545, SGX530 or SGX544)
 endif
 endif
 endif
@@ -142,7 +150,7 @@ MESA3D_POST_PATCH_HOOKS += MESA3D_POWERVR_SGX_OVERLAY
 # Per-core builds: only the chosen cores' code, where the Mesa sources have
 # the option (read when configure runs, after the overlay).
 MESA3D_CONF_OPTS += $(shell grep -qs "'sgx-cores'" $(MESA3D_DIR)/meson.options && \
-	echo -Dsgx-cores=$(subst $(space),$(comma),$(POWERVR_SGX_CORES)))
+	echo -Dsgx-cores=$(subst $(space),$(comma),$(POWERVR_SGX_MESA_CORES)))
 endif
 
 $(eval $(generic-package))
