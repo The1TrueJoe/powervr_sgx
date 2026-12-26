@@ -1073,7 +1073,9 @@ static void render_core(struct sgxemu *e, struct sgx545_3d *st, unsigned int cor
 					    TILES_MAX, fx, lx, fy, ly);
 				return;
 			}
-			one_tile(e, st, tile, core, tx, ty, sc, tx == lx && ty == ly);
+			/* the SGX535: a one-tile range never sets in1 b2 (sgx535.md) */
+			one_tile(e, st, tile, core, tx, ty, sc,
+				 tx == lx && ty == ly && (fx != lx || fy != ly));
 		}
 	if (n && !sgx535(e))
 		pixel_event(e, st, tile, PE_IN1_VAL_END_OF_RENDER, true);
