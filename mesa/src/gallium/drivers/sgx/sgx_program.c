@@ -2885,6 +2885,7 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
    if (why)
       return false;
    p->psize = psize;
+   p->temps = out->n_temps;
    p->sa_base = SGXWS_HT_SA_BASE;
    so->ht_n_sa = MAX2(so->const_dwords, out->sa_slots);
    /* each dependent texture state's three words (T0-T2, the draw's) in SA
@@ -2947,6 +2948,17 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
  * the label (an else arm or a loop that starts with a sample runs it), past
  * those that end the code before the label (pre_label). NULL on allocation
  * failure; *n is the new length. */
+/* probe hooks for a dependent sample's smp (bring-up): bits cleared then
+ * set in its low and high words, SGX_HT_SMP_{LO,HI}_{CLR,OR}; and
+ * SGX_HT_SMP_DUMP=1 prints the program with its smps put in */
+static uint32_t
+smp_hook(const char *name)
+{
+   const char *v = getenv(name);
+
+   return v ? (uint32_t)strtoul(v, NULL, 0) : 0;
+}
+
 static uint64_t *
 insert_samples(const uint64_t *code, unsigned count,
                const struct prog_info *info, const unsigned *sa, unsigned *n)
@@ -2976,6 +2988,8 @@ insert_samples(const uint64_t *code, unsigned count,
               (info->deps[j].state_in_r ? info->deps[j].state_r << 7
                                         : sa[j] << 7 | 0xc0000000u);
          hi &= ~(0x80u | 1u << 17);
+         lo = (lo & ~smp_hook("SGX_HT_SMP_LO_CLR")) | smp_hook("SGX_HT_SMP_LO_OR");
+         hi = (hi & ~smp_hook("SGX_HT_SMP_HI_CLR")) | smp_hook("SGX_HT_SMP_HI_OR");
          w[k++] = (uint64_t)hi << 32 | lo;
          w[k++] = (uint64_t)(0xf9200000u | (hi & 1)) << 32; /* wdf drc */
          if (info->deps[j].pre_label)
@@ -3001,6 +3015,10 @@ insert_samples(const uint64_t *code, unsigned count,
    free(map);
    free(to);
    *n = k;
+   if (smp_hook("SGX_HT_SMP_DUMP")) {
+      for (unsigned i = 0; i < k; i++)
+         fprintf(stderr, "smp-prog %08x %08x\n", (unsigned)(w[i] >> 32), (unsigned)w[i]);
+   }
    return w;
 }
 
