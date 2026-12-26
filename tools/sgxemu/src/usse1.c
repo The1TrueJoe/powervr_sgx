@@ -1957,18 +1957,39 @@ static bool test_cond(unsigned int cond, bool sign, bool zero, bool *ok)
 	return comb ? ts && tz : ts || tz;
 }
 
+/* test's destination: an F16 one (under fmt) gets its half, @fl rounding an f32 result */
+static bool test_dst(struct sgxemu *e, struct sgxemu_task *t, const struct usse1_opnd *d,
+		     unsigned int k, uint32_t v, bool fl)
+{
+	uint32_t old;
+
+	if (d->fmt != USSE1_FMT_F16)
+		return usse1_write(e, t, d, USSE1_SLOT_DST, k, v);
+	if (!usse1_read(e, t, d, USSE1_SLOT_DST, k, &old))
+		return false;
+	return usse1_write(e, t, d, USSE1_SLOT_DST, k,
+			   usse1_half_set(d, old, fl ? sgxemu_usse1_f16_of_bits(v) : (uint16_t)v));
+}
+
 static bool x_test(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, enum form f)
 {
-	struct usse1_opnd d = usse1_dst(usse1_dst_raw(w), USSE1_MODE_PLAIN);
-	struct usse1_opnd s1 = usse1_src(usse1_src1_raw(w), USSE1_MODE_PLAIN);
-	struct usse1_opnd s2 = usse1_src(usse1_src2_raw(w), USSE1_MODE_PLAIN);
+	enum usse1_mode mode = test_mode(w);
+	struct usse1_opnd d = usse1_dst(usse1_dst_raw(w), mode);
+	struct usse1_opnd s1 = usse1_src(usse1_src1_raw(w), mode);
+	struct usse1_opnd s2 = usse1_src(usse1_src2_raw(w), mode);
 	unsigned int alu = USSE1_F(w, TS_ALU_LO, TS_ALU_HI), cond = test_cond_of(w);
 	unsigned int mask = USSE1_F(w, TS_MASK_LO, TS_MASK_HI);
 	bool dw = USSE1_B(w, TS_DW_POS), per_chan = f == F_TESTMASK || mask > 1;
 	uint32_t iters = per_chan ? mask : BIT(0), tm;
 
-	if (USSE1_B(w, TS_FMT_POS))
-		return stall(e, t, "a test with fmt is not modeled");
+	/*
+	 * fmt (ISA.md h18): the float group's operands may be F16 halves, numbered in halves
+	 * (hardware, hwt_p10), compared as their f32 values. model: the destination is
+	 * numbered as the sources (ISA.md: not drawn); an F16 one gets its half, the result
+	 * rounded to F16 or testmask's mask's low 16 bits. The C10 group is not modeled.
+	 */
+	if (mode == USSE1_MODE_SEL_C10)
+		return stall(e, t, "a test with fmt on C10 operands is not modeled");
 	if (USSE1_B(w, TS_F2_0_POS))
 		return stall(e, t, "test's f2_0 is not modeled");
 	if (f == F_TEST && USSE1_F(w, TS_CHAN_LO, TS_CHAN_HI))
@@ -1995,18 +2016,22 @@ static bool x_test(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, enum for
 		if (!usse1_read(e, t, &s1, USSE1_SLOT_SRC1, k, &a) ||
 		    !usse1_read(e, t, &s2, USSE1_SLOT_SRC2, k, &b))
 			return stall(e, t, "test source bank");
+		if (s1.fmt == USSE1_FMT_F16)
+			a = sgxemu_usse1_f16_bits(usse1_half_get(&s1, a));
+		if (s2.fmt == USSE1_FMT_F16)
+			b = sgxemu_usse1_f16_bits(usse1_half_get(&s2, b));
 		if (!test_alu(alu, a, b, &v, &sign, &zero))
 			return stall(e, t, "test ALU op not modeled");
 		pass = test_cond(cond, sign, zero, &ok);
 		if (!ok)
 			return stall(e, t, "test condition not modeled");
 		if (f == F_TESTMASK) {
-			if (!usse1_write(e, t, &d, USSE1_SLOT_DST, k, pass ? tm : 0))
+			if (!test_dst(e, t, &d, k, pass ? tm : 0, false))
 				return stall(e, t, "testmask destination bank");
 			continue;
 		}
 		t->p[per_chan ? k % TS_PREDS : USSE1_F(w, TS_PDST_LO, TS_PDST_HI)] = pass;
-		if (dw && !usse1_write(e, t, &d, USSE1_SLOT_DST, k, v))
+		if (dw && !test_dst(e, t, &d, k, v, true))
 			return stall(e, t, "test destination bank");
 	}
 	return true;

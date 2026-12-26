@@ -246,6 +246,9 @@ void sgxemu_usse1_task_init(struct sgxemu_task *t);
 bool sgxemu_usse1_step(struct sgxemu *e, uint64_t *budget);
 int sgxemu_usse1_task_step(struct sgxemu *e, struct sgxemu_task *t);
 bool sgxemu_usse1_run(struct sgxemu *e, struct sgxemu_task *t, uint64_t budget);
+/* usse1_float.c: an IEEE half as f32 bits */
+uint32_t sgxemu_usse1_f16_bits(uint16_t h);
+uint16_t sgxemu_usse1_f16_of_bits(uint32_t f);
 int sgxemu_usse1_format(uint64_t w, uint8_t fc, char *buf, size_t len);
 
 /*
