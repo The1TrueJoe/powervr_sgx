@@ -4641,7 +4641,10 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    for (unsigned n = 0; n < num_draws; n++) {
       const unsigned count = draws[n].count;
       const unsigned prims = gs_prims(info->mode, count);
+      const uint32_t base = ctx->gs_restart ? ctx->gs_prim_base : 0;
 
+      if (ctx->gs_restart)
+         ctx->gs_prim_base += prims;
       for (unsigned p0 = 0, np; p0 < prims; p0 += np) {
          uint32_t *rmap, *smap, rva, sva, vsc[SGX_MAX_CONSTS] = {0};
          unsigned rk, sk;
@@ -4701,7 +4704,7 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
                  pv->vertex_id_slot - 1);
          ctx->gs_words[0] = rva;
          ctx->gs_words[1] = sva;
-         ctx->gs_words[2] = p0;
+         ctx->gs_words[2] = base + p0;
          ctx->n_draw_ubos = 0;
          struct sgxws_const_mem vs_mem = {0};
 
@@ -5796,9 +5799,13 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
     * VDM draw words (docs/GL3.md), and the indices are read here anyway.
     * The split comes back here as several draws without restart. */
    if (info->primitive_restart && info->index_size && !indirect) {
-      for (unsigned n = 0; n < num_draws; n++)
+      for (unsigned n = 0; n < num_draws; n++) {
+         ctx->gs_restart = ctx->gs != NULL;
+         ctx->gs_prim_base = 0;
          util_draw_vbo_without_prim_restart(pctx, info, drawid_offset + n,
                                             NULL, &draws[n]);
+         ctx->gs_restart = false;
+      }
       return;
    }
    /* Instancing: one draw per instance.  No instance count is known in the

@@ -1,0 +1,17 @@
+The same for the KUnit test's two fences (pvrsgx_job_test.c), which pass the
+flags argument too. Applied by drm/ci/compat.sh next to compat-fence-flags.patch.
+Never upstream.
+---
+--- a/drivers/gpu/drm/powervr_sgx/tests/pvrsgx_job_test.c
++++ b/drivers/gpu/drm/powervr_sgx/tests/pvrsgx_job_test.c
+@@ -174,8 +174,8 @@
+ 		KUNIT_FAIL_AND_ABORT(test, "no memory");
+ 	}
+ 	spin_lock_init(lock);
+-	dma_fence_init(held, &job_test_fence_ops, lock, dma_fence_context_alloc(1), 1, 0);
+-	dma_fence_init(other, &job_test_fence_ops, lock, dma_fence_context_alloc(1), 1, 0);
++	dma_fence_init(held, &job_test_fence_ops, lock, dma_fence_context_alloc(1), 1);
++	dma_fence_init(other, &job_test_fence_ops, lock, dma_fence_context_alloc(1), 1);
+ 
+ 	KUNIT_EXPECT_NULL(test, ovl_turn_wait(&ovl, other));
+ 	ovl.turn = dma_fence_get(held);

@@ -48,6 +48,19 @@ REGS = [
     ("BIF_MEM_REQ_STAT", ["READS"]),
 ]
 
+# Lines after a register that sgx545defs.h can't give: measured on the
+# hardware, or not in the GPL header (PDS_INV3 sits at 0x0adc on the cores run,
+# not at 0x0ad8, where EVENT_KICK3 is). (name, value, indent, comment before)
+EXTRA = {
+    "PDS_INV_CSC": [
+        ("PDS_INV3", "0x0adc", False,
+         "One per data master, DSC field; 0x0ad8 between them is EVENT_KICK3, not this."),
+        ("PDS_INV_REQ_SHIFT", "0", True,
+         "Bit 0: the DSC field of PDS_INV0/1/3, the KICK field of PDS_INV_CSC."),
+        ("PDS_INV_REQ_FLAG", "BIT(SGX_CR_PDS_INV_REQ_SHIFT)", True, None),
+    ],
+}
+
 # Fields spanning every 2-bit gating-mode field of a register.
 UNIONS = [("CLKGATECTL", "_CLKG_MASK", "UNITS"), ("CLKGATECTL2", "_CLKG_MASK", "UNITS")]
 
@@ -110,6 +123,10 @@ def main():
             if mkey not in defs:
                 sys.exit(f"gen_regs: {mkey} not in {sys.argv[1]}")
             out.append(line(f"SGX_CR_{reg}_{f}", mask_expr(defs[mkey]), indent=True))
+        for name, value, indent, comment in EXTRA.get(reg, []):
+            if comment:
+                out.append(f"/* {comment} */")
+            out.append(line(f"SGX_CR_{name}", value, indent=indent))
         for ureg, suffix, uname in UNIONS:
             if ureg != reg:
                 continue
