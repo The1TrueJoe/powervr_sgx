@@ -1,0 +1,25 @@
+sgx: -Dsgx-cores, the SGX cores the sgx driver drives
+
+The driver drives three cores of two families: the SGX530 (host-tiled),
+the SGX544 (USSE2) and the SGX545. Each core's own paths cost the others
+some speed: the tests that pick them, and the code and state they keep
+apart. -Dsgx-cores names the cores a build drives (all by default);
+src/sgx/common turns it into SGX_WITH_<CORE> 0 or 1, the driver refuses a
+core left out, and its paths are built out. An image for one device names
+its core.
+
+diff --git a/meson.options b/meson.options
+--- a/meson.options
++++ b/meson.options
+@@ -915,3 +915,11 @@
+   value : false,
+   description : 'Build panfrost Rust components.'
+ )
++
++option(
++  'sgx-cores',
++  type : 'array',
++  value : ['sgx530', 'sgx544', 'sgx545'],
++  choices : ['sgx530', 'sgx544', 'sgx545'],
++  description : 'SGX cores the sgx driver drives (one: the others\' paths are built out)',
++)
