@@ -1,0 +1,174 @@
+# One command for a release (docs/RELEASING.md):
+#
+#   gh workflow run cut-release.yml -f version=0.3.2 -f branch=release/v0.3
+#
+# It checks the branch head has docs/releases/v<version>.md with no TODO left and a
+# row in docs/data/releases.json, rehearses the release there (release.yml with
+# <version>~rc0), tags that same commit once the rehearsal passes, waits for the
+# release run, and waits for release-status to confirm the draft's files against
+# SHA256SUMS. A patch release (x.y.Z, Z above 0) is then published, which starts
+# apt-repo; a minor or major release (x.y.0) stays a draft for a person to publish.
+#
+# The tag and the publish use AUTOMERGE_TOKEN, a maintainer's token: a tag or a
+# release made with Actions' own token starts no workflows. Run it from the
+# branch's copy (--ref) or the default branch's; the file is the same on dev,
+# main and release/v0.3.
+name: cut-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: version to release, x.y.z (0.3.2)
+        required: true
+      branch:
+        description: branch to cut it from
+        default: main
+
+permissions: {}
+
+concurrency:
+  group: cut-release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.c.outputs.sha }}
+      patch: ${{ steps.c.outputs.patch }}
+    steps:
+      - id: c
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          BRANCH: ${{ inputs.branch }}
+          HAS_TOKEN: ${{ secrets.AUTOMERGE_TOKEN != '' }}
+        run: |
+          set -eu
+          fail() { echo "::error::$1"; exit 1; }
+          printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail "version $VERSION is not x.y.z"
+          case $BRANCH in main | release/v[0-9]*) ;; *) fail "release from main or release/vX.Y, not $BRANCH" ;; esac
+          [ "$HAS_TOKEN" = true ] || fail "AUTOMERGE_TOKEN is not set: a tag Actions makes starts no release run"
+          tag=v$VERSION
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" > /dev/null 2>&1; then fail "$tag exists"; fi
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$BRANCH" --jq .sha)
+          raw() { gh api "repos/$GITHUB_REPOSITORY/contents/$1?ref=$sha" -H 'Accept: application/vnd.github.raw'; }
+          raw "docs/releases/$tag.md" > notes.md || fail "docs/releases/$tag.md is not on $BRANCH"
+          if grep -n 'TODO' notes.md; then fail "the notes still have TODO lines (docs/RELEASING.md, step 0)"; fi
+          raw docs/data/releases.json | grep -q "\"$VERSION\"" || fail "docs/data/releases.json has no row for $VERSION"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          [ "${VERSION##*.}" != 0 ] && echo "patch=true" >> "$GITHUB_OUTPUT" || echo "patch=false" >> "$GITHUB_OUTPUT"
+          echo "$tag from $BRANCH at ${sha:0:12}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  rehearse:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Rehearse the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          BRANCH: ${{ inputs.branch }}
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          set -eu
+          start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run release.yml -R "$GITHUB_REPOSITORY" --ref "$BRANCH" -f version="${VERSION}~rc0"
+          run=
+          for _ in $(seq 1 30); do
+            sleep 10
+            run=$(gh run list -R "$GITHUB_REPOSITORY" -w release.yml -e workflow_dispatch -b "$BRANCH" -L 10 \
+              --json databaseId,createdAt,headSha \
+              --jq "[.[] | select(.createdAt >= \"$start\" and .headSha == \"$SHA\")] | sort_by(.createdAt) | last | .databaseId // empty")
+            [ -n "$run" ] && break
+          done
+          [ -n "$run" ] || { echo "::error::the rehearsal run did not start"; exit 1; }
+          echo "rehearsal: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" | tee -a "$GITHUB_STEP_SUMMARY"
+          gh run watch "$run" -R "$GITHUB_REPOSITORY" --exit-status --interval 300 > /dev/null \
+            || { echo "::error::the rehearsal failed: nothing is tagged"; exit 1; }
+
+  tag:
+    needs: [check, rehearse]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      - name: Tag the rehearsed commit
+        env:
+          GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          set -eu
+          tag=v$VERSION
+          # an annotated tag, as docs/RELEASING.md makes by hand: the API makes the tag object, then the ref
+          obj=$(gh api "repos/$GITHUB_REPOSITORY/git/tags" -f tag="$tag" -f message="powervr_sgx $VERSION" \
+            -f object="$SHA" -f type=commit --jq .sha)
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$obj" > /dev/null
+          echo "tagged $tag at ${SHA:0:12}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Wait for the release run
+        env:
+          GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          tag=v$VERSION
+          run=
+          for _ in $(seq 1 30); do
+            run=$(gh run list -R "$GITHUB_REPOSITORY" -w release.yml -e push -b "$tag" -L 1 --json databaseId --jq '.[0].databaseId // empty')
+            [ -n "$run" ] && break
+            sleep 10
+          done
+          [ -n "$run" ] || { echo "::error::the tag started no release run"; exit 1; }
+          echo "release: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" | tee -a "$GITHUB_STEP_SUMMARY"
+          gh run watch "$run" -R "$GITHUB_REPOSITORY" --exit-status --interval 300 > /dev/null \
+            || { echo "::error::the release run failed: $tag stays tagged, no draft is published"; exit 1; }
+
+      - name: The draft's files against SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          set -eu
+          # release-status posts release/draft on the tag's commit when the run finishes
+          for _ in $(seq 1 60); do
+            st=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/status" \
+              --jq '[.statuses[] | select(.context == "release/draft")] | first | .state // empty')
+            case $st in success) break ;; failure | error) echo "::error::release/draft is $st"; exit 1 ;; esac
+            sleep 30
+          done
+          [ "$st" = success ] || { echo "::error::release/draft did not appear in 30 minutes"; exit 1; }
+
+  publish:
+    needs: [check, tag]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Publish a patch release, leave a minor or major one a draft
+        env:
+          GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          PATCH: ${{ needs.check.outputs.patch }}
+        run: |
+          set -eu
+          tag=v$VERSION
+          if [ "$PATCH" = true ]; then
+            gh release edit "$tag" -R "$GITHUB_REPOSITORY" --draft=false --prerelease=false
+            echo "published $tag: apt-repo runs next" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "$tag is a minor or major release: the draft waits for a person to publish it" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi

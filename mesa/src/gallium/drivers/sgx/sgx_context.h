@@ -699,6 +699,10 @@ struct sgx_context {
    struct sgx_pipe_shader *vs, *fs, *gs;
    /* a geometry pass draw's words (SGX_K_GS) */
    uint32_t gs_words[3];
+   /* a restart split's pieces (gs_restart): gl_PrimitiveIDIn counts on
+    * across them from gs_prim_base, as across the one draw they were */
+   bool gs_restart;
+   uint32_t gs_prim_base;
    /* geometry shader draws (sgx_draw.c gs_draw): chunks of their records
     * and slots, each used again once the kicks that read it are done; the
     * variant whose slots a copy draw reads, and their address */
