@@ -162,7 +162,8 @@ sgx_disk_cache_init(struct sgx_screen *screen)
    blake3_hash hash;
    char id[BLAKE3_HEX_LEN];
 
-   if ((sgx_drv_debug2 & SGX_DEBUG2_NO_DISK_CACHE) || screen->core->usse != SGX_USSE2 || !note)
+   if ((sgx_drv_debug2 & SGX_DEBUG2_NO_DISK_CACHE) ||
+       !sgx_core_usse2(screen->core) || !note)
       return;
    _mesa_blake3_init(&h);
    _mesa_blake3_update(&h, build_id_data(note), build_id_length(note));

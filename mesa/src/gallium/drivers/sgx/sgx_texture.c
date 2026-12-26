@@ -416,7 +416,7 @@ sgx_tex_npot_cube(const struct pipe_resource *prsc)
            * (lower_npot_cube_ht) has no plane offset: keep the word formats
            * on its old stopgap (tex_old_layouts).  On the SGX545 they take
            * the atlas. */
-          sgx_screen(prsc->screen)->core->usse != SGX_USSE2 &&
+          !sgx_core_usse2(sgx_screen(prsc->screen)->core) &&
           (sgx_screen(prsc->screen)->core->tex_old_layouts
               ? !sgx_tex_word32(prsc->format)
               : prsc->screen->shader_caps[MESA_SHADER_FRAGMENT].integers) &&
@@ -429,7 +429,7 @@ static bool
 rows544(const struct pipe_resource *prsc)
 {
    return (prsc->bind & PIPE_BIND_RENDER_TARGET) &&
-          sgx_screen(prsc->screen)->core->usse == SGX_USSE2;
+          sgx_core_usse2(sgx_screen(prsc->screen)->core);
 }
 
 /* Power-of-two levels are twiddled, except in a texture something may render
@@ -893,11 +893,13 @@ sgx_tex544_layout(const struct pipe_resource *prsc)
     * drawn into, so its layout is the sampler's all the same) */
    const unsigned target = prsc->target == PIPE_TEXTURE_2D_ARRAY ? 0 : PIPE_BIND_RENDER_TARGET;
 
-   return sgx_screen(prsc->screen)->core->usse == SGX_USSE2 &&
+   return sgx_core_usse2(sgx_screen(prsc->screen)->core) &&
           ((sgx544_tex_is_2d(prsc->target) && prsc->array_size == 1) ||
-           (prsc->target == PIPE_TEXTURE_CUBE && prsc->array_size == SGX544_CUBE_FACES) ||
+           (prsc->target == PIPE_TEXTURE_CUBE &&
+            prsc->array_size == SGX544_CUBE_FACES) ||
            prsc->target == PIPE_TEXTURE_2D_ARRAY) &&
-          !(prsc->bind & (target | PIPE_BIND_DISPLAY_TARGET | PIPE_BIND_SCANOUT | PIPE_BIND_SHARED)) &&
+          !(prsc->bind & (target | PIPE_BIND_DISPLAY_TARGET |
+                          PIPE_BIND_SCANOUT | PIPE_BIND_SHARED)) &&
           sgx544_tex_res_format(prsc, NULL);
 }
 
@@ -929,21 +931,24 @@ sgx_tex544_plane_stride(const struct pipe_resource *prsc)
 bool
 sgx_tex544_slices(const struct pipe_resource *prsc, struct sgx_slices *s)
 {
-   return sgx_screen(prsc->screen)->core->usse == SGX_USSE2 && prsc->target == PIPE_TEXTURE_3D &&
+   return sgx_core_usse2(sgx_screen(prsc->screen)->core) &&
+          prsc->target == PIPE_TEXTURE_3D &&
           sgx544_tex_res_format(prsc, NULL) &&
-          sgx544_tex_slice_grid(prsc->width0, prsc->height0, prsc->depth0, prsc->last_level + 1, s);
+          sgx544_tex_slice_grid(prsc->width0, prsc->height0, prsc->depth0,
+                                prsc->last_level + 1, s);
 }
 
 
 bool
 sgx_tex544_shadowed(const struct pipe_resource *prsc)
 {
-   return sgx_screen(prsc->screen)->core->usse == SGX_USSE2 &&
+   return sgx_core_usse2(sgx_screen(prsc->screen)->core) &&
           ((sgx544_tex_is_2d(prsc->target) && prsc->array_size == 1) ||
-           (prsc->target == PIPE_TEXTURE_CUBE && prsc->array_size == SGX544_CUBE_FACES)) &&
-          prsc->nr_samples <= 1 &&
-          (prsc->bind & PIPE_BIND_RENDER_TARGET) &&
-          !(prsc->bind & (PIPE_BIND_DISPLAY_TARGET | PIPE_BIND_SCANOUT | PIPE_BIND_SHARED)) &&
+           (prsc->target == PIPE_TEXTURE_CUBE &&
+            prsc->array_size == SGX544_CUBE_FACES)) &&
+          prsc->nr_samples <= 1 && (prsc->bind & PIPE_BIND_RENDER_TARGET) &&
+          !(prsc->bind & (PIPE_BIND_DISPLAY_TARGET | PIPE_BIND_SCANOUT |
+                          PIPE_BIND_SHARED)) &&
           sgx544_tex_res_format(prsc, NULL);
 }
 
@@ -2187,7 +2192,7 @@ sgx_tex_direct_ok(const struct sgx_resource *res, unsigned level,
             h = u_minify(prsc->height0, level);
 
    /* (not the SGX544's: sgx_tex_encode_rows writes the other cores' layout, not sgx544_tex_encode_level's) */
-   if (sgx_screen(prsc->screen)->core->usse == SGX_USSE2)
+   if (sgx_core_usse2(sgx_screen(prsc->screen)->core))
       return false;
    if ((prsc->format != PIPE_FORMAT_R8G8B8A8_UNORM &&
         prsc->format != PIPE_FORMAT_B8G8R8A8_UNORM) ||

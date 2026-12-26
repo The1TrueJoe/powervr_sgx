@@ -491,7 +491,8 @@ sgx_set_framebuffer_state(struct pipe_context *pctx,
     * the framebuffer leaves is stored back, the one it takes is loaded into
     * the stand-in (sgx_resource_vol_*).  Here and not in begin_frame, which
     * runs with the screen lock held.  One volume layer a framebuffer. */
-   for (unsigned i = 0; i < fb->nr_cbufs && !screen->core->host_tiled; i++) {
+   for (unsigned i = 0; i < fb->nr_cbufs && !sgx_core_host_tiled(screen->core);
+        i++) {
       if (fb->cbufs[i].texture && sgx_tex_volume(fb->cbufs[i].texture)) {
          vol = &fb->cbufs[i];
          break;
@@ -996,7 +997,7 @@ query_wait(struct sgx_context *ctx, uint32_t seq)
 static int
 vis_reg(struct sgx_context *ctx, bool *late)
 {
-   const bool split_only = sgx_screen(ctx->base.screen)->core->usse == SGX_USSE2;
+   const bool split_only = sgx_core_usse2(sgx_screen(ctx->base.screen)->core);
 
    *late = false;
    for (int pass = 0; pass < 2; pass++) {
@@ -1058,7 +1059,7 @@ probe_vis_index(const struct sgx_screen *screen)
    char *end;
    long v;
 
-   if (screen->core->usse != SGX_USSE2)
+   if (!sgx_core_usse2(screen->core))
       return -1;
    if (!begun) {
       next = debug_get_option("SGX544_PROBE_VIS_INDEX", NULL);
@@ -1317,7 +1318,7 @@ query_result(struct sgx_context *ctx, struct sgx_query *q, bool wait,
       if (!vis_result(ctx, q, wait, flush, &samples))
          return false;
       vis_late_seen(ctx, q, true, samples);
-      if (sgx_screen(ctx->base.screen)->core->usse == SGX_USSE2)
+      if (sgx_core_usse2(sgx_screen(ctx->base.screen)->core))
          samples = samples != 0;
       if (q->type == PIPE_QUERY_OCCLUSION_COUNTER)
          result->u64 = samples;
@@ -1671,8 +1672,9 @@ blit_dst_ok(struct pipe_screen *pscreen, const struct sgx_resource *dst,
     * is a render target and keeps the blit.) */
    struct sgx_slices slices;
 
-   if (sgx_screen(pscreen)->core->usse == SGX_USSE2 && !dst->rendered &&
-       (sgx_tex544_shadowed(&dst->base) || sgx_tex544_slices(&dst->base, &slices)))
+   if (sgx_core_usse2(sgx_screen(pscreen)->core) && !dst->rendered &&
+       (sgx_tex544_shadowed(&dst->base) ||
+        sgx_tex544_slices(&dst->base, &slices)))
       return false;
    if (sgx_drv_debug & SGX_DEBUG_NO_TEX_BLITS)
       return false;
@@ -1680,7 +1682,7 @@ blit_dst_ok(struct pipe_screen *pscreen, const struct sgx_resource *dst,
     * twiddled level 0 is written on the CPU; and an X8 texture's X byte
     * stays 1 only through a compiled program's epilogue, which u_blitter's
     * noperspective one isn't) */
-   if (sgx_screen(pscreen)->core->host_tiled &&
+   if (sgx_core_host_tiled(sgx_screen(pscreen)->core) &&
        (sgx_tex_twiddled(&dst->base, dst->base.width0, dst->base.height0) ||
         !util_format_has_alpha(format)))
       return false;

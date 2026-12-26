@@ -590,7 +590,8 @@ sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
    }
    ctx->hw = screen->hw;
    /* (the SGX530's isn't measured) */
-   bool warm = ctx->hw && !screen->warmed && !screen->core->host_tiled &&
+   bool warm = ctx->hw && !screen->warmed &&
+               !sgx_core_host_tiled(screen->core) &&
                sgxws_rendered(screen->dev) != 1;
 
    screen->warmed |= ctx->hw != NULL;
@@ -619,7 +620,8 @@ sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
    slab_create_child(&ctx->transfer_pool, &screen->transfer_pool);
    ctx->stats.on = (sgx_drv_debug & SGX_DEBUG_STATS) != 0;
    ctx->stats.t0 = os_time_get_nano();
-   ctx->max_rts = screen->core->host_tiled ? SGX_MAX_RTS_HOST_TILED : SGX_MAX_RTS;
+   ctx->max_rts =
+      sgx_core_host_tiled(screen->core) ? SGX_MAX_RTS_HOST_TILED : SGX_MAX_RTS;
    p_atomic_inc(&screen->rt_ctxs);
    sgx_resource_context_init(ctx);
    sgx_state_init(ctx);

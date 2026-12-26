@@ -157,13 +157,14 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
    /* the SGX544's planes are padded to its 32 x 32 tiles (the winsys's stencil address) */
-   uint32_t bytes = align(sgxws_zls_pixels(w, h, screen->core->host_tiled ||
-                                                    screen->core->usse == SGX_USSE2) *
+   uint32_t bytes = align(sgxws_zls_pixels(w, h,
+                                           sgx_core_host_tiled(screen->core) ||
+                                              sgx_core_usse2(screen->core)) *
                              5 * samples,
                           4096);
 
    /* (the SGX544 stores depth only when there is a buffer to keep) */
-   if (!zs && samples > 1 && screen->core->usse != SGX_USSE2) {
+   if (!zs && samples > 1 && !sgx_core_usse2(screen->core)) {
       if (sgxws_bo_valid(&ctx->ms_zls) && ctx->ms_zls_bytes < bytes) {
          sgxws_flush(ctx->hw, 0);
          ctx->recording = NULL;
@@ -198,7 +199,8 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
       zs->zls_bytes = bytes;
    }
    t->zls_va = zs->zls.va;
-   t->zls_flat = screen->core->usse == SGX_USSE2 && samples <= 1 ? &zs->zls_flat : NULL;
+   t->zls_flat =
+      sgx_core_usse2(screen->core) && samples <= 1 ? &zs->zls_flat : NULL;
    /* The buffer holds the last render's samples (the depth's store doesn't
     * resolve, TEX.md section 7): a render at another count over the same size
     * rewrites it on the CPU first, so its load reads what was stored.  4 -> 1
@@ -446,10 +448,9 @@ lazy_can_hold(struct sgx_context *ctx, bool scissored, unsigned wmask,
    struct sgx_resource *res, *zs;
 
    if ((sgx_drv_debug & SGX_DEBUG_NO_LAZY_CLEAR) ||
-       sgx_screen(ctx->base.screen)->core->host_tiled || scissored ||
-       wmask != 0xf || !cbuf->texture || ctx->rt_plane ||
-       planar_planes(ctx) || !ctx->framebuffer.width ||
-       !ctx->framebuffer.height)
+       sgx_core_host_tiled(sgx_screen(ctx->base.screen)->core) || scissored ||
+       wmask != 0xf || !cbuf->texture || ctx->rt_plane || planar_planes(ctx) ||
+       !ctx->framebuffer.width || !ctx->framebuffer.height)
       return false;
    res = sgx_resource(cbuf->texture);
    if ((res->base.target != PIPE_TEXTURE_2D &&
@@ -552,7 +553,7 @@ keep_zs(const struct sgx_context *ctx, const struct sgx_resource *zs,
         const struct sgxws_rt *rt)
 {
    return !(sgx_drv_debug & SGX_DEBUG_NO_ZS_KEEP) &&
-          !sgx_screen(ctx->base.screen)->core->host_tiled &&
+          !sgx_core_host_tiled(sgx_screen(ctx->base.screen)->core) &&
           rt == ctx->recording_rt && (!zs || zs == ctx->recording_zs);
 }
 
@@ -781,7 +782,7 @@ word_mask(const struct sgx_context *ctx, unsigned mask)
 {
    /* (an RGB565 target, PBE 3, is a host-tiled core's never) */
    bool rgb565 = sgx_cbuf(ctx)->format == PIPE_FORMAT_B5G6R5_UNORM &&
-                 !sgx_screen(ctx->base.screen)->core->host_tiled;
+                 !sgx_core_host_tiled(sgx_screen(ctx->base.screen)->core);
 
    if (!sgx_cbuf(ctx)->texture ||
        (!sgx_tex_raw32(sgx_cbuf(ctx)->format) && !rgb565))
@@ -1080,8 +1081,10 @@ clear_one(struct pipe_context *pctx, unsigned buffers,
                         !util_format_is_srgb(cf) && !util_format_is_pure_integer(cf) &&
                         !sgx_tex_raw32(cf));
 
-   if (screen->core->usse == SGX_USSE2 && have_depth && !scissor_state && plain_color &&
-       util_format_has_stencil(util_format_description(ctx->framebuffer.zsbuf.format))) {
+   if (sgx_core_usse2(screen->core) && have_depth && !scissor_state &&
+       plain_color &&
+       util_format_has_stencil(
+          util_format_description(ctx->framebuffer.zsbuf.format))) {
       simple_mtx_lock(&screen->lock);
       bool ends = ctx->hw && sgxws_clear_ends_render(ctx->hw);
       simple_mtx_unlock(&screen->lock);
@@ -1173,7 +1176,7 @@ clear_one(struct pipe_context *pctx, unsigned buffers,
    }
    simple_mtx_unlock(&screen->lock);
    /* the SGX544's stencil clear: a quad (sgx544_clear_quad), after the background */
-   if (clear_stencil && screen->core->usse == SGX_USSE2)
+   if (clear_stencil && sgx_core_usse2(screen->core))
       sgx544_clear_quad(ctx, PIPE_CLEAR_STENCIL, color, 0.0, stencil);
 }
 
@@ -5078,11 +5081,12 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
        * compares.  Not where nothing is drawn, and not in a capture's own
        * pass, which stores the program's position: a capture of lines splits
        * the draw (below).  Not where the CPU bins the frame, not measured */
-      bool lines = u_reduced_prim(info->mode) == MESA_PRIM_LINES &&
-                   !sgx_screen(ctx->base.screen)->core->host_tiled &&
-                   !(sgx_drv_debug & SGX_DEBUG_NO_LINE_CLAMP) &&
-                   ctx->xfb_pass != SGX_XFB_CAPTURE &&
-                   !(ctx->rasterizer && ctx->rasterizer->base.rasterizer_discard);
+      bool lines =
+         u_reduced_prim(info->mode) == MESA_PRIM_LINES &&
+         !sgx_core_host_tiled(sgx_screen(ctx->base.screen)->core) &&
+         !(sgx_drv_debug & SGX_DEBUG_NO_LINE_CLAMP) &&
+         ctx->xfb_pass != SGX_XFB_CAPTURE &&
+         !(ctx->rasterizer && ctx->rasterizer->base.rasterizer_discard);
       unsigned line_clamp =
          !lines ? 0
          : (sgx_drv_debug & SGX_DEBUG_LINE_ENDS) || ctx->vs->xfb_slot
@@ -5888,7 +5892,7 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
          sgx_draw_vbo(pctx, info, drawid_offset, NULL, &d, 1);
       return;
    }
-   if (sgx_screen(pctx->screen)->core->host_tiled) {
+   if (sgx_core_host_tiled(sgx_screen(pctx->screen)->core)) {
       sgx_draw530_vbo(ctx, info, drawid_offset, indirect, draws, num_draws);
       return;
    }
@@ -5902,7 +5906,7 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
                                             NULL, &draws[n]);
       return;
    }
-   if (sgx_screen(pctx->screen)->core->usse == SGX_USSE2) {
+   if (sgx_core_usse2(sgx_screen(pctx->screen)->core)) {
       zls_for_used_views(ctx, ctx->fs, ctx->views, ctx->n_views);
       zls_for_used_views(ctx, ctx->vs, ctx->vs_views, ctx->n_vs_views);
       sgx_draw544_vbo(ctx, info, drawid_offset, indirect, draws, num_draws);

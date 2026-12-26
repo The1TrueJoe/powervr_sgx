@@ -333,7 +333,7 @@ sgx_resource_create(struct pipe_screen *pscreen,
    }
 
    /* the SGX544's 4x render has been built for a smaller target than its 1x one */
-   if (templ->nr_samples > 1 && screen->core->usse == SGX_USSE2 &&
+   if (templ->nr_samples > 1 && sgx_core_usse2(screen->core) &&
        MAX2(templ->width0, templ->height0) > SGXWS_SGX544_4X_PX_MAX)
       goto fail;
 
@@ -344,7 +344,7 @@ sgx_resource_create(struct pipe_screen *pscreen,
       /* On the SGX544, a scanout buffer of a screen without the display device (a Wayland
        * client on the render node, whose compositor may put it on a plane): contiguous
        * memory, which a display without an IOMMU imports */
-      bool contig = screen->core->usse == SGX_USSE2 && !screen->ro &&
+      bool contig = sgx_core_usse2(screen->core) && !screen->ro &&
                     (templ->bind & PIPE_BIND_SCANOUT) && shareable(templ) &&
                     !(sgx_drv_debug2 & SGX_DEBUG2_NO_PLANES);
 
@@ -1021,7 +1021,7 @@ target_load544(const struct sgx_screen *screen, const struct sgx_resource *res, 
    const enum pipe_format format =
       sgx544_tex_rt8(&res->base) ? PIPE_FORMAT_B8G8R8A8_UNORM : res->base.format;
 
-   if (screen->core->usse != SGX_USSE2 || !t->t1_layout ||
+   if (!sgx_core_usse2(screen->core) || !t->t1_layout ||
        !sgx544_tex_target_words(format, w, h, t->va, t->stride, t->tex544))
       memset(t->tex544, 0, sizeof(t->tex544));
 }
@@ -1149,7 +1149,7 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
     * and the context stores back into it (sgx_resource_vol_store).  A
     * host-tiled core (SGX530) has no volumes and keeps the refusal. */
    if (sgx_tex_volume(&res->base)) {
-      if (screen->core->host_tiled || !res->vol_rt)
+      if (sgx_core_host_tiled(screen->core) || !res->vol_rt)
          return false;
       res->targeted = true;
       return sgx_resource_target(screen, sgx_resource(res->vol_rt), 0, 0, t);
@@ -1474,8 +1474,9 @@ zls_read(struct sgx_resource *res)
 
    sgx_resource_zls_unflatten(res);
    /* SGX544: level 0's rows straight from the buffer's words (zls_read_rows) */
-   if (samples == 1 && sgx_screen(res->base.screen)->core->usse == SGX_USSE2 && !l &&
-       !res->zls_layer && debug_get_option_sgx_depth_copy() != DEPTH_COPY_VAL_PIXELS &&
+   if (samples == 1 && sgx_core_usse2(sgx_screen(res->base.screen)->core) &&
+       !l && !res->zls_layer &&
+       debug_get_option_sgx_depth_copy() != DEPTH_COPY_VAL_PIXELS &&
        zls_read_rows(res, w, h))
       goto out;
    /* The ZLS buffer is write-combined, so every CPU read of it is a bus
@@ -1651,8 +1652,9 @@ sgx_resource_zls_recount(struct sgx_resource *res, unsigned from, unsigned to,
 static bool
 sgx544_depth_target_sampled(const struct sgx_resource *res)
 {
-   return sgx_screen(res->base.screen)->core->usse == SGX_USSE2 && res->texture &&
-          (res->base.bind & PIPE_BIND_DEPTH_STENCIL) && sgx544_tex_is_z24(res->base.format);
+   return sgx_core_usse2(sgx_screen(res->base.screen)->core) && res->texture &&
+          (res->base.bind & PIPE_BIND_DEPTH_STENCIL) &&
+          sgx544_tex_is_z24(res->base.format);
 }
 
 /* SGX_DEPTH_RAW: 0 off, or the width in texels of the image a depth texture's ZLS buffer is sampled as */
@@ -2240,8 +2242,9 @@ tex_write_from(struct sgx_context *ctx, struct sgx_resource *res, unsigned level
                const void *rows, size_t stride)
 {
    uint32_t done = ctx->hw ? sgxws_done_seq(ctx->hw) : 0;
-   const bool listed = sgx_screen(ctx->base.screen)->core->usse == SGX_USSE2 &&
-                       !(sgx_drv_debug2 & (SGX_DEBUG2_NO_ROWS_COPIES | SGX_DEBUG2_TEX_COPY_INPLACE));
+   const bool listed = sgx_core_usse2(sgx_screen(ctx->base.screen)->core) &&
+                       !(sgx_drv_debug2 & (SGX_DEBUG2_NO_ROWS_COPIES |
+                                           SGX_DEBUG2_TEX_COPY_INPLACE));
    const bool whole = listed && box_is_texture(res, x0, y0, x1, y1);
 
    if (!sgxws_bo_valid(&res->bo)) {
@@ -2505,9 +2508,10 @@ sgx_resource_zls_for_sampling(struct sgx_context *ctx, struct sgx_resource *res)
    }
    if (!(res->zls_stored || res->zls_unsampled) || !res->zls.map ||
        !res->zls_w ||
-       (sgx_screen(ctx->base.screen)->core->usse == SGX_USSE2
+       (sgx_core_usse2(sgx_screen(ctx->base.screen)->core)
            ? !res->data ||
-                !(sgx_tex_depth(res->base.format) || sgx544_depth_target_sampled(res)) ||
+                !(sgx_tex_depth(res->base.format) ||
+                  sgx544_depth_target_sampled(res)) ||
                 !sgx544_tex_is_2d(res->base.target) || res->base.array_size > 1
            : !zls_texture(res)))
       return;
@@ -2889,11 +2893,13 @@ void
 sgx_resource_screen_init(struct sgx_screen *screen)
 {
    /* the SGX544's displays (no IOMMU); other cores keep their buffers until measured */
-   screen->display_planes = screen->core->usse == SGX_USSE2 &&
-      !(sgx_drv_debug2 & SGX_DEBUG2_NO_PLANES) && display_has_planes(screen->ro);
+   screen->display_planes = sgx_core_usse2(screen->core) &&
+                            !(sgx_drv_debug2 & SGX_DEBUG2_NO_PLANES) &&
+                            display_has_planes(screen->ro);
    screen->base.resource_create = sgx_resource_create;
    /* partial renders are the SGX544's (its region array's tiles) */
-   if (screen->core->usse == SGX_USSE2 && !(sgx_drv_debug2 & SGX_DEBUG2_NO_PARTIAL))
+   if (sgx_core_usse2(screen->core) &&
+       !(sgx_drv_debug2 & SGX_DEBUG2_NO_PARTIAL))
       screen->base.set_damage_region = sgx_resource_set_damage_region;
    screen->base.resource_from_user_memory = sgx_resource_from_user_memory;
    screen->base.resource_destroy = sgx_resource_destroy;

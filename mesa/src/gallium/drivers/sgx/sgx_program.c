@@ -7900,7 +7900,7 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    opts.native_integers = so->native_integers = ints && !as_floats;
    /* (usse2 is set early: the texture lowering of a USSE2 core divides a projective read's
     * coordinate, which makes it a dependent read) */
-   opts.usse2 = screen->core->usse == SGX_USSE2;
+   opts.usse2 = sgx_core_usse2(screen->core);
    /* uniform block n's address in constant SGX_K_UBO + n (fill_consts) */
    if (nir->info.num_ubos)
       opts.ubo_base_k = SGX_K_UBO;
@@ -8030,7 +8030,7 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
        * shadow sample's goes on its result (lower_shadow_sample, below, once
        * an array sample is a 2D one).  The SGX530 compares in the shader:
        * smp .pcf and T3's compare bits are measured on the SGX545 alone */
-      if (shadow && screen->core->host_tiled)
+      if (shadow && sgx_core_host_tiled(screen->core))
          lower_shadow_in_shader(nir, compare, swz, ref_clamp, true);
       for (unsigned u = 0; swz && u < PIPE_MAX_SAMPLERS; u++) {
          if (!swz[u] || (shadow >> u & 1))
@@ -8065,10 +8065,13 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
        * those units (their bias and clamps were folded in above) */
       if (so->plane) {
          struct plane_filter_data pd = {
-            so->plane,        so->plane_mag, so->plane_min, so->plane_mip,
-            so->plane_mipped, so->plane_half, so->npot,
-            so->wrap_rep,     so->wrap_mir,   so->wrap_r_rep, so->wrap_r_mir,
-            screen->core->host_tiled, so->plane & srgb};
+            so->plane,        so->plane_mag,
+            so->plane_min,    so->plane_mip,
+            so->plane_mipped, so->plane_half,
+            so->npot,         so->wrap_rep,
+            so->wrap_mir,     so->wrap_r_rep,
+            so->wrap_r_mir,   sgx_core_host_tiled(screen->core),
+            so->plane & srgb};
 
          /* an sRGB unit's taps (sgx_tex_srgb_levels): NEAREST from the TPU
           * when they are every sample of it */
@@ -8092,9 +8095,10 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
             .border_zero = bspec ? 0 : so->border_zero,
             .gl_clamp = bspec ? 0 : so->gl_clamp,
             .spec = bspec,
-            .mediump = opts.f16 && !vertex && !screen->core->host_tiled &&
-                   nir->info.name && !strcmp(nir->info.name, "ff-fs") &&
-                   !(sgx_drv_debug & SGX_DEBUG_NO_FF_MEDIUMP)};
+            .mediump = opts.f16 && !vertex &&
+                       !sgx_core_host_tiled(screen->core) && nir->info.name &&
+                       !strcmp(nir->info.name, "ff-fs") &&
+                       !(sgx_drv_debug & SGX_DEBUG_NO_FF_MEDIUMP)};
 
          NIR_PASS(_, nir, nir_shader_instructions_pass, lower_border,
                   nir_metadata_control_flow, &bd);
@@ -8150,10 +8154,13 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    const uint32_t seam_units = opts.usse2 ? ctx->usse2_spec.seamless : so->seamless;
    if (seam_units && (opts.native_integers || opts.usse2)) {
       /* (an NPOT unit's levels are npot_levels') */
-      struct seamless_data sd = {seam_units & ~so->npot,
-                                 opts.usse2 ? ctx->usse2_spec.seam_filt : so->seam_filt,
-                                 so->npot_cube, so->seam_base, lod_ctl,
-                                 screen->core->usse == SGX_USSE2};
+      struct seamless_data sd = {
+         seam_units & ~so->npot,
+         opts.usse2 ? ctx->usse2_spec.seam_filt : so->seam_filt,
+         so->npot_cube,
+         so->seam_base,
+         lod_ctl,
+         sgx_core_usse2(screen->core)};
 
       if (!vertex)
          nir_divergence_analysis(nir);
@@ -8171,7 +8178,7 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (so->npot_cube && opts.native_integers && !vertex) {
       NIR_PASS(_, nir, nir_shader_tex_pass, sgx_lower_npot_cube,
                nir_metadata_control_flow, (void *)so);
-   } else if (so->npot_cube && !vertex && screen->core->host_tiled) {
+   } else if (so->npot_cube && !vertex && sgx_core_host_tiled(screen->core)) {
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_npot_cube_ht,
                nir_metadata_control_flow, (void *)so);
    }
@@ -8210,7 +8217,7 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
        * by then, its layer the coordinate's z).  In the vertex stage too,
        * where a layer that differs between vertices goes through the
        * instance slots (the SGX545's: the compiler's group_k below) */
-      struct tex_array_data tad = {so, !screen->core->host_tiled,
+      struct tex_array_data tad = {so, !sgx_core_host_tiled(screen->core),
                                    opts.usse2 ? &ctx->usse2_spec : NULL};
 
       nir_divergence_analysis(nir);
@@ -8229,7 +8236,7 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
     * swizzle on the result; then a LINEAR sampler's four taps.  After
     * lower_tex_array: a 2D array's sample is a 2D one by now, its layer in
     * the state, so its coordinate is (s, t) and the reference follows. */
-   if (shadow && !screen->core->host_tiled) {
+   if (shadow && !sgx_core_host_tiled(screen->core)) {
       /* (a program with a cube map's shadow sample keeps the shader's
        * compare: smp's 3D form with a reference is unmeasured, and the
        * compiler refuses an unlowered shadow sample, so the base's path --
@@ -8334,12 +8341,12 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    }
    if (vertex)
       sgx_nir_apply_varying_sums(nir, fs_vary);
-   else if (!screen->core->host_tiled && screen->core->usse == SGX_USSE2)
+   else if (!sgx_core_host_tiled(screen->core) && sgx_core_usse2(screen->core))
       n_sum = sgx_nir_fold_varying_sums(nir, sums, ARRAY_SIZE(sums));
    if (vertex) {
       memset(so->flat_copy, 0, sizeof(so->flat_copy));
       so->flat_inputs = flat_only_inputs(nir, fs_vary);
-      if (!so->flat_inputs && fs_vary && !screen->core->host_tiled &&
+      if (!so->flat_inputs && fs_vary && !sgx_core_host_tiled(screen->core) &&
           !(sgx_drv_debug & SGX_DEBUG_NO_FLAT_MIXED))
          so->flat_inputs =
             copy_flat_inputs(nir, fs_vary, so, vtx_fmt ? opts.vtx_fmt : NULL);
@@ -8361,15 +8368,15 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    /* A scalar flat int read into a highp uint keeps two exact rows: that is
     * a layout decision, made here from the fragment consumer.  The NaN guard
     * is not: it runs in the VS, where the float origin is still known. */
-   if (!vertex && !screen->core->host_tiled)
+   if (!vertex && !sgx_core_host_tiled(screen->core))
       mark_bitcast_varyings(nir);
-   if (vertex && !screen->core->host_tiled)
+   if (vertex && !sgx_core_host_tiled(screen->core))
       sgx_nir_sanitize_nan_varyings(nir);
    /* (names the variables the way the list does) */
-   assign_varyings(nir, &vary, false, !screen->core->host_tiled,
-                   screen->core->host_tiled || nir->info.separate_shader,
-                   screen->core->usse == SGX_USSE2,
-                   screen->core->usse != SGX_USSE2);
+   assign_varyings(
+      nir, &vary, false, !sgx_core_host_tiled(screen->core),
+      sgx_core_host_tiled(screen->core) || nir->info.separate_shader,
+      sgx_core_usse2(screen->core), !sgx_core_usse2(screen->core));
    vary.n_sum = n_sum;
    memcpy(vary.sum, sums, n_sum * sizeof(sums[0]));
    bool sprite = fs_vary && fs_vary->point_size;
@@ -8510,12 +8517,13 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    }
    /* USSE2, a target of 32-bit words (sgx544_rt_words): output 0 as the channel's word, which
     * the backend hands over as it is */
-   if (!vertex && !so->rt_int && screen->core->usse == SGX_USSE2 && ctx->usse2_spec.rt_pack &&
+   if (!vertex && !so->rt_int && sgx_core_usse2(screen->core) &&
+       ctx->usse2_spec.rt_pack &&
        pack_int_outputs(nir, ctx->usse2_spec.rt_pack, so))
       opts.rt_packed = 1;
    /* USSE2, an sRGB 8888 target: the color encoded, then packed as any (blending, which would
     * mix encoded bytes, is not offered for these targets: sgx_screen.c) */
-   if (!vertex && screen->core->usse == SGX_USSE2 && ctx->usse2_spec.rt_srgb)
+   if (!vertex && sgx_core_usse2(screen->core) && ctx->usse2_spec.rt_srgb)
       lower_srgb_output(nir, so, false);
    if (!vertex && so->rt_565) {
       if (pack_565_outputs(nir))
@@ -8540,10 +8548,10 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    /* a loop whose instances leave at different trips and that has no bound
     * runs until none of its group's four does, through SGX_K_GROUP's
     * memory (the instance slots are known on the SGX545 only) */
-   if (opts.native_integers && !screen->core->host_tiled &&
-       screen->core->usse != SGX_USSE2)
+   if (opts.native_integers && !sgx_core_host_tiled(screen->core) &&
+       !sgx_core_usse2(screen->core))
       opts.group_k = SGX_K_GROUP;
-   if (screen->core->host_tiled) {
+   if (sgx_core_host_tiled(screen->core)) {
       opts.f16 = opts.fs_mediump = false;
       opts.f16_samples = opts.dep_f16_samples = false;
       opts.pds_samples_alone = false;
@@ -8551,7 +8559,7 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    }
    /* a USSE2 core (the SGX544): the compiler's USSE2 backend, with no F16
     * forms and one phase */
-   if (screen->core->usse == SGX_USSE2) {
+   if (sgx_core_usse2(screen->core)) {
       opts.usse2 = true;
       /* a discard is the two-phase kill (usse2-isa.md "discard"); with SGX_DISCARD=0 its program
        * is refused. (It was off at first for a GPU page fault at 0x40 or 0x50 in glmark2's ideas
@@ -8845,7 +8853,7 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    memset(&so->prog, 0, sizeof(so->prog));
    simple_mtx_lock(&screen->lock);
    sgxws_code_free(ctx->hw, old_code);
-   if (screen->core->host_tiled) {
+   if (sgx_core_host_tiled(screen->core)) {
       bool ok = ht_finish_fs(ctx, so, out, &info, &vary);
 
       so->uses_front_face = out->uses_front_face; /* (sa5, sgx_draw530.c) */
@@ -9273,8 +9281,7 @@ compile_shader_ints(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                                       SGX_INTS_SCREEN, &active);
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
 
-   if (!(sgx_drv_debug2 & SGX_DEBUG2_NI_CHECK) ||
-       screen->core->usse != SGX_USSE2)
+   if (!(sgx_drv_debug2 & SGX_DEBUG2_NI_CHECK) || !sgx_core_usse2(screen->core))
       return ok;
 
    bool active_on = so->native_integers;
@@ -9333,7 +9340,7 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       so->state_spill = spill;
       /* (a USSE2 program's integers were settled when the shader was made, usse2_settle_ints:
        * its constants go with it) */
-      if (screen->core->usse == SGX_USSE2) {
+      if (sgx_core_usse2(screen->core)) {
          if (compile_shader_ints(ctx, so, orig, fs_vary, srgb, srgb_filter, swz,
                                  not_bgra, vtx_fmt, points, depth, compare,
                                  ref_clamp, shadow_lin, dep_mip, es2_mag, cov,
@@ -9412,8 +9419,8 @@ sgx_create_shader_state(struct pipe_context *pctx,
 
    /* a host-tiled core: the draw module runs the vertex shader on the CPU,
     * and the pixel program is a fixed one (sgx_draw530.c) */
-   bool host_tiled = sgx_screen(pctx->screen)->core->host_tiled;
-   const bool usse2 = sgx_screen(pctx->screen)->core->usse == SGX_USSE2;
+   bool host_tiled = sgx_core_host_tiled(sgx_screen(pctx->screen)->core);
+   const bool usse2 = sgx_core_usse2(sgx_screen(pctx->screen)->core);
 
    if (host_tiled && nir->info.stage == MESA_SHADER_VERTEX) {
       so->ht_nir = nir_shader_clone(NULL, nir);
@@ -9837,7 +9844,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
       /* dev never took a volume through the plane paths on the host-tiled
        * core; read it directly (the local host_tiled is only assigned in
        * the depth block) as bgr565_swap does */
-      bool host = sgx_screen(v->texture->screen)->core->host_tiled;
+      bool host = sgx_core_host_tiled(sgx_screen(v->texture->screen)->core);
       /* an sRGB unit the TPU filters from its decoded copy: no decode in
        * the program, two planes read dependently (tex_srgb16) */
       bool s16 = nir->info.stage == MESA_SHADER_FRAGMENT &&
@@ -10000,12 +10007,11 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
        * only). */
       bool bgr565_swap =
          v->format == PIPE_FORMAT_B5G6R5_UNORM &&
-         (!sgx_screen(v->texture->screen)->core->host_tiled ||
+         (!sgx_core_host_tiled(sgx_screen(v->texture->screen)->core) ||
           v->texture->target == PIPE_TEXTURE_2D_ARRAY ||
-          v->texture->target == PIPE_TEXTURE_3D ||
-          (k->npot & (1u << unit)));
+          v->texture->target == PIPE_TEXTURE_3D || (k->npot & (1u << unit)));
 
-      if (sgx_screen(v->texture->screen)->core->usse == SGX_USSE2) {
+      if (sgx_core_usse2(sgx_screen(v->texture->screen)->core)) {
          /* the SGX544: channel 0 of the unit's texel is blue for the color formats
           * (sgx544_tex_bgr_order), and the compiler reads channels by that. The bit is set
           * for luminance and alpha too, whose channels 0 and 2 are equal, so a plain read
@@ -10163,7 +10169,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
          const struct pipe_sampler_state *ss = samplers[unit];
 
          k->depth |= 1u << unit;
-         host_tiled = sgx_screen(v->texture->screen)->core->host_tiled;
+         host_tiled = sgx_core_host_tiled(sgx_screen(v->texture->screen)->core);
          /* the compare function, for a program that keeps its compares in
           * the shader (a cube's shadow sample, or any on the SGX530:
           * lower_shadow_in_shader): PIPE_FUNC + 1, 0 LEQUAL.  Every shadow
@@ -10502,7 +10508,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
     * (a host-tiled core renders no RGB565: sgx_resource_target) */
    bool rt_565 = sgx_cbuf(ctx)->texture &&
                  sgx_cbuf(ctx)->format == PIPE_FORMAT_B5G6R5_UNORM &&
-                 !sgx_screen(ctx->base.screen)->core->host_tiled;
+                 !sgx_core_host_tiled(sgx_screen(ctx->base.screen)->core);
 
    if (!fs->nir)
       return fs;
@@ -10815,7 +10821,9 @@ sgx_fs_program(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
    /* a host-tiled discard: each variant its own DOUTU word 1 (phase 1's
     * entry, sgxws_ht_upload_fs) */
-   int plane = screen->core->host_tiled && so->ht_prog.doutu1 ? so->ht_plane : -1;
+   int plane = sgx_core_host_tiled(screen->core) && so->ht_prog.doutu1
+                  ? so->ht_plane
+                  : -1;
    uint32_t va, d1 = 0, dummy;
 
    if (!doutu1)
@@ -10837,15 +10845,15 @@ sgx_fs_program(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       return 0;
    simple_mtx_lock(&screen->lock);
    struct sgxws_fs_feedback fb = {so->discard_pa, so->depth_pa, ms4};
-   va = screen->core->host_tiled
-           ? sgxws_ht_upload_fs(ctx->hw, so->code, so->n_code, so->color_reg, b, plane,
-                                plane >= 0 ? &d1 : NULL)
-        : so->code1 && so->discard_pa >= 0
-           ? sgxws_upload_fs_split(ctx->hw, so->code, so->n_code, so->code1,
-                                   so->n_code1, so->color_reg, b, &fb,
-                                   so->temps)
-           : sgxws_upload_fs(ctx->hw, so->code, so->n_code, so->color_reg, b,
-                             &fb, so->temps);
+   va =
+      sgx_core_host_tiled(screen->core)
+         ? sgxws_ht_upload_fs(ctx->hw, so->code, so->n_code, so->color_reg, b,
+                              plane, plane >= 0 ? &d1 : NULL)
+      : so->code1 && so->discard_pa >= 0
+         ? sgxws_upload_fs_split(ctx->hw, so->code, so->n_code, so->code1,
+                                 so->n_code1, so->color_reg, b, &fb, so->temps)
+         : sgxws_upload_fs(ctx->hw, so->code, so->n_code, so->color_reg, b, &fb,
+                           so->temps);
    /* past the table's size, the slots are reused in turn, their programs
     * freed (dEQP's fragment_ops.interaction draws one shader with dozens of
     * blends) */

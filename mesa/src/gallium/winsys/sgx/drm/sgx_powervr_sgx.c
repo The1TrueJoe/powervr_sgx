@@ -234,7 +234,7 @@ frame_wait(struct psgx_dev *dd, uint64_t *point, unsigned timeout_ms)
     * longer than timeout_ms and still finish, and a map read before then
     * gets stale texels: the wait goes on in timeout_ms steps, and gives up
     * only after WAIT_STALL_MS in which no job finished. */
-   if (!dd->base.core->host_tiled) {
+   if (!sgx_core_host_tiled(dd->base.core)) {
       uint64_t seen = timeline_value(dd);
       unsigned still = timeout_ms;
 
@@ -345,7 +345,7 @@ static bool
 pds_aliased(const struct psgx_dev *dd, enum sgx_heap heap)
 {
    return heap == SGX_HEAP_PDSPIXEL && dd->base.core &&
-          dd->base.core->usse == SGX_USSE2;
+          sgx_core_usse2(dd->base.core);
 }
 
 /* unmap and close the zombies the GPU is done with; with the lock held */
@@ -757,7 +757,8 @@ psgx_bo_free(struct sgxws_dev *d, struct sgxws_bo *bo)
    }
    /* a host-tiled frame kept to go again after a reset (ht_resubmit) that
     * uses it: nothing to redo */
-   for (unsigned i = 0; dd->base.core->host_tiled && i < ARRAY_SIZE(dd->ht_saved);
+   for (unsigned i = 0;
+        sgx_core_host_tiled(dd->base.core) && i < ARRAY_SIZE(dd->ht_saved);
         i++) {
       struct ht_saved *sv = &dd->ht_saved[i];
       bool uses = sv->target == impl || sv->pb == impl;
@@ -1050,7 +1051,7 @@ create_context(struct psgx_dev *dd, int priority, bool transfer, uint32_t *handl
 static bool
 sgx544_render_jobs(const struct psgx_dev *dd)
 {
-   return dd->base.core->usse == SGX_USSE2 &&
+   return sgx_core_usse2(dd->base.core) &&
           (dd->render_exts & BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX544_RENDER));
 }
 
@@ -1060,8 +1061,8 @@ sgx544_render_jobs(const struct psgx_dev *dd)
 static bool
 transfer_frames(const struct psgx_dev *dd)
 {
-   return dd->base.core->host_tiled ||
-          (dd->base.core->usse == SGX_USSE2 && !sgx544_render_jobs(dd));
+   return sgx_core_host_tiled(dd->base.core) ||
+          (sgx_core_usse2(dd->base.core) && !sgx544_render_jobs(dd));
 }
 
 static int
@@ -1130,7 +1131,7 @@ psgx_reset_probe(struct sgxws_ctx *c)
    struct drm_powervr_sgx_ioctl_get_context_state_args st = {.handle =
                                                                 k->handle};
 
-   if (dd->base.core->host_tiled || dd->lost ||
+   if (sgx_core_host_tiled(dd->base.core) || dd->lost ||
        xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_GET_CONTEXT_STATE, &st) ||
        st.state == DRM_POWERVR_SGX_CONTEXT_STATE_OK)
       return;
@@ -1145,7 +1146,7 @@ psgx_ctx_fini(struct sgxws_ctx *c)
    struct psgx_dev *dd = ddev(c->dev);
    struct psgx_ctx *k = c->k;
 
-   if (dd->base.core->host_tiled) {
+   if (sgx_core_host_tiled(dd->base.core)) {
       simple_mtx_lock(&dd->lock);
       for (unsigned i = 0; i < ARRAY_SIZE(dd->ht_saved); i++)
          if (dd->ht_saved[i].c == c)
@@ -1813,9 +1814,9 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
    uint64_t point, t0;
    int e = 0;
 
-   if (c->dev->core->host_tiled)
+   if (sgx_core_host_tiled(c->dev->core))
       return psgx_kick_transfer(c, seq);
-   if (c->dev->core->usse == SGX_USSE2)
+   if (sgx_core_usse2(c->dev->core))
       return psgx_kick_sgx544(c, seq);
 
    /* a 4x render keeps a depth and a stencil per sample: the kernel refuses

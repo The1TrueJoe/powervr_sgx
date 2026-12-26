@@ -1273,10 +1273,11 @@ sgxws_ctx_create(struct sgxws_dev *d, int priority)
     * vertices): a ring that fills submits the frame so far and waits for
     * it (heaps: PDS pixel 32 MB, PDS vertex 28 MB, general 2.8 GB).  A
     * host-tiled core's heaps are 8, 8 and 56 MB, and it records no VDM. */
-   unsigned ht = d->core->host_tiled || d->core->usse == SGX_USSE2 ? 8 : 1;
+   unsigned ht =
+      sgx_core_host_tiled(d->core) || sgx_core_usse2(d->core) ? 8 : 1;
    /* growing rings: the persistent part alone here. An SGX544 frame grows
     * its VDM ring too: its one stream holds every draw (sgx_frame544_rec.c) */
-   bool usse2 = d->core->usse == SGX_USSE2;
+   bool usse2 = sgx_core_usse2(d->core);
    bool grow = d->grow_rings && (ht == 1 || usse2);
    bool grow_vdm = grow && usse2;
    unsigned fs = grow ? 0 : d->slots;
@@ -1310,14 +1311,14 @@ sgxws_ctx_create(struct sgxws_dev *d, int priority)
 
    /* a host-tiled core: none of the TA's programs, only its own
     * (sgx_frame530.c); the kernel's code check refuses some of the TA's */
-   if (d->core->host_tiled) {
+   if (sgx_core_host_tiled(d->core)) {
       if (sgxws_ht_init(c))
          goto fail;
       goto mark;
    }
    /* an SGX544: its own programs (sgx_frame544_rec.c); the SGX545's below
     * are not its words */
-   if (d->core->usse == SGX_USSE2) {
+   if (sgx_core_usse2(d->core)) {
       if (sgxws_544_init(c))
          goto fail;
       goto mark;
@@ -1873,11 +1874,11 @@ sgxws_begin(struct sgxws_ctx *c, struct sgxws_rt *rt,
    c->clip = (struct sgxws_rect){0, 0, rt->w, rt->h};
    c->damage = (struct sgxws_rect){0, 0, 0, 0};
 
-   if (c->dev->core->host_tiled) {
+   if (sgx_core_host_tiled(c->dev->core)) {
       sgxws_ht_begin(c);
       return 0;
    }
-   if (c->dev->core->usse == SGX_USSE2) {
+   if (sgx_core_usse2(c->dev->core)) {
       sgxws_544_begin(c);
       return 0;
    }
@@ -2276,7 +2277,7 @@ sgxws_clear(struct sgxws_ctx *c, const float rgba[4], float depth,
    /* nothing to write: no color, and the depth a fresh render starts with */
    if (!(wmask & 0xf) && !zwrite && stencil < 0)
       return 0;
-   if (c->dev->core->host_tiled) {
+   if (sgx_core_host_tiled(c->dev->core)) {
       /* after draws: drawn in order (the clear object goes first in every
        * stream); a partial color mask ends the frame first, and the next
        * starts from its pixels */
@@ -2292,7 +2293,7 @@ sgxws_clear(struct sgxws_ctx *c, const float rgba[4], float depth,
       sgxws_ht_clear(c, argb, depth, wmask & 0xf, write_depth, stencil);
       return 0;
    }
-   if (c->dev->core->usse == SGX_USSE2)
+   if (sgx_core_usse2(c->dev->core))
       return (wmask & 0xf) || write_depth
                 ? sgxws_544_clear(c, argb, wmask & 0xf, write_depth, depth)
                 : 0;
@@ -2484,11 +2485,11 @@ sgxws_draw_(struct sgxws_ctx *c, const struct sgxws_draw *d)
    bool fs_ubos = false;
    struct sgxws_fetch fetch[SGXWS_MAX_FETCH];
 
-   if (c->dev->core->host_tiled) { /* not built yet (sgxws_ht_build) */
+   if (sgx_core_host_tiled(c->dev->core)) { /* not built yet (sgxws_ht_build) */
       c->draws++;
       return 0;
    }
-   if (c->dev->core->usse == SGX_USSE2)
+   if (sgx_core_usse2(c->dev->core))
       return sgxws_544_draw(c, d);
    int e;
 
@@ -3201,7 +3202,7 @@ sgxws_pre_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
    enum { W = 32, H = 32 };
    int e = 0;
 
-   if (!c->rt || c->dev->core->host_tiled)
+   if (!c->rt || sgx_core_host_tiled(c->dev->core))
       return -ENOTSUP;
    if (!c->pre_frame && !(c->pre_frame = calloc(1, PRE_BYTES)))
       return -ENOMEM;
@@ -3262,9 +3263,9 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
 
    uint64_t ht = sgxws_host_t0(c);
 
-   if (c->dev->core->host_tiled)
+   if (sgx_core_host_tiled(c->dev->core))
       built = sgxws_ht_build(c, &c->ht_job);
-   else if (c->dev->core->usse == SGX_USSE2)
+   else if (sgx_core_usse2(c->dev->core))
       built = sgxws_544_build(c);
    else
       sgxws_vdm_end(c);
@@ -3369,7 +3370,7 @@ sgxws_prog_builtin(struct sgxws_ctx *c, enum sgxws_builtin which,
    memset(s, 0, sizeof(*s));
    /* the TA's programs: none on a host-tiled core; the SGX545's aren't
     * an SGX544's */
-   if (c->dev->core->host_tiled || c->dev->core->usse == SGX_USSE2)
+   if (sgx_core_host_tiled(c->dev->core) || sgx_core_usse2(c->dev->core))
       return;
    switch (which) {
    case SGXWS_VS_XY:
@@ -3416,7 +3417,7 @@ sgxws_upload_vs(struct sgxws_ctx *c, const uint64_t *code, unsigned count,
                 unsigned temps)
 {
    /* vertices are shaded on the CPU; an SGX544's: sgxws_upload_usse2 */
-   if (c->dev->core->host_tiled || c->dev->core->usse == SGX_USSE2)
+   if (sgx_core_host_tiled(c->dev->core) || sgx_core_usse2(c->dev->core))
       return 0;
 
    /* fixed.vs_xy: [0] phas.i @p1, [1-4] the prologue, [7] phas.i @p2 [wait=2],
@@ -3741,7 +3742,7 @@ upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned count,
          put_code(w, &n, code1, count1);
       if (blend && blend->blend)
          put_blend(w, &n, blend, color_pa, !masked, true, /* without end */
-                   c->dev->core->host_tiled);
+                   sgx_core_host_tiled(c->dev->core));
       if (masked) {
          wmask_words(blend->wmask, color_pa, b);
          put(w, &n, b[0], b[1] & ~(1u << 18));
@@ -3758,7 +3759,8 @@ upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned count,
    if (visible)
       put(w, &n, ST_VISIBLE_LO, ST_VISIBLE_HI);
    put_code(w, &n, code, count);
-   n += sgxws_fs_epilogue(w + 2 * n, blend, color_pa, c->dev->core->host_tiled);
+   n += sgxws_fs_epilogue(w + 2 * n, blend, color_pa,
+                          sgx_core_host_tiled(c->dev->core));
    va = sgxws_usse_upload(c, false, w, n, NULL, 0);
    free(w);
    return va;
@@ -3810,7 +3812,7 @@ sgxws_next_seq(const struct sgxws_ctx *c)
 bool
 sgxws_clear_ends_render(const struct sgxws_ctx *c)
 {
-   return c->dev->core->usse == SGX_USSE2 && sgxws_544_clear_ends_render(c);
+   return sgx_core_usse2(c->dev->core) && sgxws_544_clear_ends_render(c);
 }
 
 unsigned
