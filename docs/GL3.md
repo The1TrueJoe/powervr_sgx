@@ -443,6 +443,8 @@ What it needs:
   shader's, 16 in all); not yet buffer textures there. Uniform blocks
   likewise: the geometry shader's after the vertex shader's, 12 in all.
   Not yet: instancing.
+  Under primitive restart (split on the CPU) `gl_PrimitiveIDIn` counts on
+  across the pieces, as across the one draw (`gs_prim_base`).
 - **Transform feedback of a geometry shader's outputs:** a second copy
   program carries the geometry shader's capture (`copy_xfb`). A draw that
   captures waits for its pass, reads the counts, and draws the filled slots
