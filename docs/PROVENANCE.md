@@ -44,8 +44,9 @@ the time and are left as they were. They describe work on the old tree and on th
 
 A public SGX535 project, img-sgx, was used as a lead for some SGX530 work in late 2026. It was
 later found to cite leaked headers. Every fact taken from it is marked `[L: img-sgx]` in
-`docs/STATE.md`. Each is being re-confirmed by our own board probes or removed; progress is
-tracked in [#805](https://github.com/The1TrueJoe/powervr_sgx/issues/805).
+`docs/STATE.md`. Each is re-confirmed by our own board probes or removed; the work is in
+[#804](https://github.com/The1TrueJoe/powervr_sgx/pull/804) and tracked in
+[#805](https://github.com/The1TrueJoe/powervr_sgx/issues/805).
 
 ## What is not here
 
