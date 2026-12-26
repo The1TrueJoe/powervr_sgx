@@ -52,7 +52,7 @@ jobs:
       build: ${{ steps.m.outputs.build }}
       boot: ${{ steps.m.outputs.boot }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           sparse-checkout: docs/data
       - id: m
@@ -81,7 +81,7 @@ jobs:
         include: ${{ fromJSON(needs.matrix.outputs.build) }}
     name: build (${{ matrix.series }}, ${{ matrix.arch }})
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Host tools
         run: |
           sudo apt-get update -qq
@@ -105,7 +105,7 @@ jobs:
         series: ${{ fromJSON(needs.matrix.outputs.boot) }}
     name: boot (${{ matrix.series }}, emulated SGX)
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Host tools
         run: |
           sudo apt-get update -qq
