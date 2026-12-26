@@ -51,6 +51,21 @@ jobs:
         run: python3 ukernel/golden/check.py sgx530
       - name: Rebuild the SGX535 image and verify its hash
         run: python3 ukernel/golden/check.py sgx535
+      - name: The SGX535 firmware file, for its test board
+        if: always()
+        run: |
+          set -eux
+          mkdir -p fw
+          python3 ukernel/build.py sgx535 fw/uk535.bin fw/uk535.json
+          python3 drm/tools/mkukfw.py fw/uk535.bin -o fw/sgx535.usse \
+            --manifest fw/uk535.json --core-rev 0 --build-id "ukernel-$(git rev-parse --short HEAD)"
+          python3 drm/tools/mkukfw.py --check fw/sgx535.usse
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sgx535-ukernel
+          path: fw/sgx535.usse
+          retention-days: 14
       - name: Rebuild the SGX544 image and verify its hash
         run: python3 ukernel/golden/check.py sgx544
       - name: The SGX544 image's USSE2 checks (sgx2-disasm, the lowering, the event task)
