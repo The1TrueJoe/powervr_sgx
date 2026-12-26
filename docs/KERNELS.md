@@ -30,10 +30,10 @@ The driver supports **Linux 6.8 or newer**. Section 4 says why 6.8.
 | Kernel | CE5300, Clover Trail (PCI) | OMAP3630 SGX530, A31 SGX544 (device tree) | Cedarview (behind gma500) | Emulator (`tools/sgxemu`) |
 |---|---|---|---|---|
 | 7.3 (ours, `-sgx`) | built in | built in (armhf packages) | built in, with `drm/gma500` | yes |
-| 7.3, stock | DKMS | DKMS | no: needs our kernel | yes |
-| 6.18 | DKMS | DKMS | no: needs our kernel | yes |
-| 6.12 | DKMS | DKMS | no: needs our kernel | yes |
-| 6.8 to 6.11 (not longterm) | DKMS (6.8 built in CI) | DKMS (6.8 built in CI) | no: needs our kernel | not tested |
+| 7.3, stock | DKMS | DKMS | DKMS, our gma500 | yes |
+| 6.18 | DKMS | DKMS | DKMS, our gma500 | yes |
+| 6.12 | DKMS | DKMS | DKMS, our gma500 | yes |
+| 6.8 to 6.11 (not longterm) | DKMS (6.8 built in CI) | DKMS (6.8 built in CI) | DKMS, our gma500 | not tested |
 | 6.6 | no: needs 6.8 | no: needs 6.8 | no | no |
 | 6.1 | no: needs 6.8 | no: needs 6.8 | no | no |
 
@@ -127,25 +127,54 @@ upstream standards, for two kernels that reach end of life in December 2027. The
 those kernels would reach are on Debian 12, which can take Debian 13 and its 6.12, or
 trixie-backports' 7.x kernel.
 
-### Cedarview needs our kernel
+### Cedarview: our gma500 under DKMS
 
 On Cedarview the GPU sits behind gma500's PCI function, and only a gma500 with
 `drm/gma500/0001` (and `0002` for PRIME) hands it over as an auxiliary device. No
-longterm kernel's gma500 does. The alternative, an out-of-tree gma500 built by DKMS next
-to the driver, was considered and not taken:
+distribution kernel's gma500 does, and we expect the change not to go upstream soon
+(below), so we carry it. `powervr-sgx-cedarview-dkms` is one package from the same apt
+repository, with no manual step: it builds `powervr_sgx` and `gma500_gfx` together, as
+one DKMS unit, for every installed kernel that is 6.8 or newer.
 
-- It means shipping a second driver, and a display driver at that. gma500's fbdev
-  emulation moved onto `drm_client_setup()` in 6.13, among other KMS helper changes, so
-  one copy built against 6.8 to 7.3 needs a compat layer of its own, and every
-  Cedarview fix would have to be tested on each kernel line.
-- Kernel header packages don't carry gma500's source, so the package would have to bring
-  its own copy and keep it in step with every kernel it builds for.
-- A DKMS gma500 that fails to build or load leaves the machine without a display, which
-  is worse than a working display without GPU acceleration.
+- **The source.** Header packages carry no gma500 source, so the package builds its tree
+  from mainline 7.3.3's gma500 with `drm/gma500/0001` to `0010` applied
+  (`drm/dkms/mkgma500.sh`). The MSVDX decoder host stays out.
+- **The bridge.** `drm/compat/gma500_compat.h` and `drm/ci/compat-gma500.sh` bridge
+  the 7.3 source to 6.8 and newer the way the driver's compat does: probes of the
+  kernel's headers, a header for the calls (`kzalloc_obj()`, `strscpy()`,
+  `linear_page_delta()` and the like) and small edits in the copy for the declarations a
+  header can't reach (`mode_valid()`'s const mode, `fb_create()`, `fop_flags`).
+- **The fbdev console is the exception.** gma500's fbdev emulation speaks the client API
+  of Linux 7.0 (`drm_client_buffer_create()`), which 6.8 to 6.18 don't have, and the
+  calls moved too much between 6.13 and 6.15 to bridge cheaply. On those kernels the
+  copy is built without fbdev emulation: modesetting, Xorg, Wayland and the GPU work, but
+  there is no text console on the panel (a kernel 7.0 or newer, ours included, has it).
+  Bridging it is the way to close this gap, if the console on 6.8 to 6.18 matters.
+- **It cannot take the display away.** DKMS installs the two modules together or not at
+  all: if either fails to build, the stock gma500 keeps the display and only the GPU is
+  missing. depmod ranks `updates/dkms` above the stock `kernel/` copy, so ours replaces
+  the stock module only once it is installed for that kernel, and nothing is blacklisted.
+  After the install, `drm/dkms/guard.sh` removes both again if they don't resolve against
+  the kernel's symbols. Debian's DKMS then rebuilds the initramfs, so the early-loading
+  gma500 is ours; an initramfs that wasn't rebuilt loads the stock gma500, which is the
+  same safe fallback. A module that builds, resolves and still fails in its probe at run
+  time is the one case this does not catch: recover by removing
+  `/lib/modules/<kernel>/updates/dkms/gma500_gfx.ko*` (or `dkms remove`) and rebooting.
+- **Other GMA parts.** `sgx_aux.c` publishes the SGX only for a chip whose `psb_ops`
+  carries an `sgx` descriptor (Cedarview today), so another part is a descriptor in its
+  `psb_ops`, not new code in the auxiliary-device path.
+- **Testing.** CI builds the unit against 6.8, 6.12, 6.18 and 7.3 and the emulator boots
+  the driver, but no CI machine has gma500 hardware. Cedarview at run time needs a tester:
+  the Cedarview test kit (issue #5) checks that `gma500_gfx` is ours (`modinfo` shows
+  `updates/dkms`), the auxiliary device appears and `powervr_sgx` binds.
 
-So Cedarview runs on `linux-image-7.3.3-sgx` (amd64 and i386), or on any later
-kernel whose gma500 carries the two patches. The DKMS package leaves the Cedarview
-binding out unless asked (`mkdkms.sh --cedarview`), for kernels built with those patches.
+Could the gma500 change go upstream on its own merits, with our driver out of tree? Mostly
+not yet. `0001` publishes an interface whose only user is `powervr_sgx`, and DRM wants an
+in-tree user for a new interface, so it can't be accepted alone; it belongs at the front
+of `powervr_sgx`'s own series, and `0008` (the fence wait on the SGX's writes) with it.
+`0002` (PRIME export, which gma500 never had) and the display fixes `0003`, `0004`, `0005`,
+`0009` and `0010` are useful with no GPU driver at all, so they are credible patches for
+drm-misc, once a Cedarview tester has run them. They are queued, not sent.
 
 `drm/shmem/0001` (the shmem helpers map pages for the DMA device) only matters behind
 gma500, where the DRM device is the auxiliary device and DMA goes through the PCI
