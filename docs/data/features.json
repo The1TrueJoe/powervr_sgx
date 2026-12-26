@@ -9,6 +9,6 @@
     { "what": "GPU recovery", "state": "supported", "home": false, "note": "A program that hangs the GPU is reset; the desktop keeps running." },
     { "what": "Occlusion queries, conditional rendering", "state": "supported", "home": false, "note": "Since 0.2.4. SGX_DEBUG=noocclusion turns them off." },
     { "what": "Wayland compositors", "state": "works", "home": true, "note": "GNOME on Wayland runs on the GPU." },
-    { "what": "H.264 decoding (Cedarview)", "state": "in progress", "home": true, "note": "MSVDX through VA-API, as source; not in the packages yet." }
+    { "what": "H.264 decoding (Cedarview)", "state": "works", "home": true, "note": "Experimental and off by default: VA-API through the MSVDX, in the `powervr-sgx-video` package (#676), turned on with `gma500_gfx.msvdx=1` and Intel's decoder firmware, which you get yourself. In the nightly packages now and in a release from 0.4.0 ([VIDEO.md](docs/VIDEO.md))." }
   ]
 }

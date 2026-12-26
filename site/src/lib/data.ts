@@ -51,6 +51,7 @@ export interface Frame {
 	alt?: string;
 	caption: string;
 	taken?: string;
+	fps?: number;
 	wanted?: string;
 	/** a capture the lab published (served from /lab/), not one in the repository */
 	lab?: boolean;
@@ -280,4 +281,55 @@ export function emulatorData(): EmuProfile[] {
 /** A link to a repository Markdown file: its site page when the site renders it and it exists, else GitHub. */
 export function repoLink(repoRel: string): string {
 	return fs.existsSync(path.join(REPO_ROOT, repoRel)) ? rewriteHref(repoRel, 'README.md') : githubUrl(repoRel);
+}
+
+const vkey = (v: string) => v.replace(/^v/, '').split('.').map(Number);
+const vcmp = (a: string, b: string) => {
+	const [x, y] = [vkey(a), vkey(b)];
+	for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0);
+	return 0;
+};
+const listOf = (xs: string[]) => (xs.length < 3 ? xs.join(' and ') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+
+/**
+ * The home page's and README.md's headline: the newest release's OpenGL level on
+ * Cedarview, from releases.json, with the machines from cores.json's Cedarview
+ * chip. tools/cores/gen.py writes the same words into README.md.
+ */
+export function headline() {
+	const rel = releasesData();
+	const now = [...rel.releases].sort((a, b) => vcmp(b.version, a.version))[0];
+	const since = [...rel.releases].sort((a, b) => vcmp(a.version, b.version)).find((r) => r.gl === now.gl)?.version ?? now.version;
+	const next = rel.next && parseFloat(rel.next.gl) > parseFloat(now.gl) ? rel.next : undefined;
+	const chip = coresData().chips.find((c: any) => c.family === 'cedarview');
+	const models: string[] = (chip?.devices ?? '').replace(/^Atom\s+/, '').split(/,\s*/);
+	const netbooks = models.filter((m) => /^N/.test(m));
+	const nettops = models.filter((m) => /^D/.test(m));
+	return {
+		title: `GMA 3600 netbooks get OpenGL ${now.gl}`,
+		machines: `Intel Cedarview with GMA 3600 and 3650 graphics: Atom ${listOf(netbooks)} netbooks and ${listOf(nettops)} nettops`,
+		gl: now.gl,
+		gles: now.gles,
+		since,
+		next: next ? { gl: next.gl, version: next.version.replace(/^v/, '') } : undefined,
+	};
+}
+
+// a capture on a Cedarview machine names one of these
+const CEDARVIEW = /cedarview|gma 36[05]0|\b[ND]2[5-8][05]0\b/i;
+const HERO_SLOTS = ['desktop', 'openarena', 'supertuxkart', 'webgl2', 'glmark2', 'jellyfish'];
+
+/**
+ * The headline's frame: a capture from a Cedarview machine when there is one,
+ * else the lab's newest, else the repository's best, a desktop or a game first.
+ */
+export function heroFrame(): (Frame & { cedarview: boolean }) | undefined {
+	const rank = (f: Frame) => {
+		const s = HERO_SLOTS.indexOf(f.slot ?? '');
+		return (CEDARVIEW.test(`${f.taken ?? ''} ${f.caption}`) ? 0 : 100) + (f.lab ? 0 : 10) + (s < 0 ? 9 : s);
+	};
+	const best = framesData()
+		.filter((f) => f.file)
+		.sort((a, b) => rank(a) - rank(b))[0];
+	return best && { ...best, cedarview: CEDARVIEW.test(`${best.taken ?? ''} ${best.caption}`) };
 }
