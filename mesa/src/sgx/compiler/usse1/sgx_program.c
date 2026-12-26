@@ -34,7 +34,7 @@ smp_template(struct sgx_ctx *c, const struct sgx_sample *s, uint64_t *w)
    /* a sample feeding a derivative runs on the quad's helper instances too:
     * the neighbor must hold a real texel, not a stale register */
    m.skipinv = !i->noskip;
-   m.dim = s->dim == 3 ? 2 : 1;
+   m.dim = (s->dim == 3 ? 2 : 1) - c->opts->smp_cdim_less1;
    m.lod = s->lod;
    /* the shadow compare (TEX.md section 15): the coordinate's last value is
     * the reference and the state's T3 b29-31 the function */

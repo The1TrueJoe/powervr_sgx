@@ -72,6 +72,8 @@ static const struct sgx_core sgx_core_sgx535 = {
    .ht_one_tile_ends = true,
    /* without them a pixel task's temporaries drop every write [HW] */
    .ht_doutu1_temps = true,
+   /* a 2D smp with the field at 1 samples 0 [HW] */
+   .smp_cdim_less1 = true,
    .twiddle_square_morton = true,
    .tex_old_layouts = true,
 
