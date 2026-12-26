@@ -1180,6 +1180,36 @@ I0 = 7, I1 = 17 beforehand. The unit wiring in the table above holds:
   The previous chain's last efo is then `nosched` too (I1 must survive to the
   next word).
 
+**Where an efo run may start** (**hardware**, 2026-12-26, SGX545 1.0.14 of an
+Intel Clover Trail tablet, vertex programs, results read back exactly with
+transform feedback). A run is the efos linked by `nosched`, up to the first one
+without it. Started at some words of the program it loses I0/I1, so both lanes
+are wrong. Counts are in instruction words; a repeat is one word.
+
+- **Word 8 of 16** (8, 24, 40, ...). The open driver puts 7 words in front, so
+  that is the last word of a 128-byte line. Mostly the first 16 or so vertices of
+  a draw are wrong, and only when the program isn't cached: with two 700-word
+  programs drawn in between, 4, 90 and 128 of 150 draws failed at words 8, 24
+  and 40, and none at the 47 other places from 0 to 49.
+- **Word 30, then every 32** (30, 62, 94, ...) in a program with no waits and no
+  other efo run. About two vertices in three are wrong at word 30 and nine in ten
+  at 62 and 94, every time, once a draw has more than about 64 vertices. It
+  doesn't depend on the program's address.
+- The later places move. After a `wdf`, or a predicated branch that follows its
+  test, the count seems to start again; a branch to the next word, predicated
+  or not, doesn't do it. A run that crosses one of these places moves the next
+  ones too. Rules made from this still left 9 of 20,000 random programs wrong.
+- In a loop the words run count, not the words placed: a run near the top of one
+  was wrong too (2 of 164 programs with a `mat4 * vec4` in a loop).
+
+Outside loops, no run that started in words 0 to 28, other than at 8 and 24, was
+ever wrong. One reading that fits, **unconfirmed**: the scheduler gives a task 32
+words and then switches, and a `nosched` run that began just before isn't held.
+
+So the compiler keeps as efos only the runs that start by word 28 and before any
+loop, with a `nop` in front of one that would start at 8 or 24, and makes fmads
+of the rest (`efo_run_starts`, `sgx_compile_placed`).
+
 **efo in pixel programs** (**hardware**, 2026-12-09, dEQP-GLES3
 `texture.units`, a CE5300 board). A pixel program's efo runs (a texture
 matrix times the coordinate: four efos, then `mov rN, i1`) gave results

@@ -81,6 +81,7 @@ struct sgx_ins {
    uint8_t ndst; /* leading operands that are written */
    uint8_t nops;
    uint8_t writes_pred; /* test: predicate number + 1 */
+   uint16_t efo_chain;  /* efo: its chain, in the order emitted */
    bool noskip;         /* runs on helper instances too (skipinv clear) */
    uint8_t nfld;
    struct sgx_ref op[SGX_MAX_OPS];
@@ -311,6 +312,9 @@ struct sgx_ctx {
    struct nir_alu_instr *discard_cmp;
    struct hash_table *proj; /* nir_tex_instr -> its projected varying load */
    struct hash_table *efo; /* nir_alu_instr (a chain's root) -> its efo_chain */
+   unsigned n_efo;         /* chains emitted as efos so far */
+   unsigned efo_max;       /* only this many may be (sgx_compile_placed) */
+   unsigned efo_fit;       /* those before the first that starts too late */
    /* nir_if -> the comparison it alone reads, tested into p0 directly */
    struct hash_table *if_cmp;
    /* a varying load only non-dependent samples read -> its set + 1 */

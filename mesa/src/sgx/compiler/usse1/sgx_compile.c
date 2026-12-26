@@ -1879,6 +1879,8 @@ static bool
 emit_efo(struct sgx_ctx *c, nir_alu_instr *root, const struct efo_chain *ch)
 {
    unsigned nc = root->def.num_components;
+   if (c->n_efo >= c->efo_max)
+      return false;
    /* every operand plain f32 (efo's F16 enable is off) */
    for (unsigned k = 0; k < ch->n; k++) {
       for (unsigned l = 0; l < nc; l++) {
@@ -1894,6 +1896,7 @@ emit_efo(struct sgx_ctx *c, nir_alu_instr *root, const struct efo_chain *ch)
       unsigned l1 = l0 + 1;
       for (unsigned k = 0; k < ch->n; k++) {
          struct sgx_ins *i = ins_alloc(c, SGX_INS_ALU, SGX_OP_EFO);
+         i->efo_chain = MIN2(c->n_efo, UINT16_MAX);
          i->nops = 4;
          i->op[0] = vref(w, l0);
          i->op[1] = efo_opd(c, &ch->t[k], false, l0);
@@ -1939,6 +1942,7 @@ emit_efo(struct sgx_ctx *c, nir_alu_instr *root, const struct efo_chain *ch)
          acc = vref(t, 0);
       }
    }
+   c->n_efo++;
    c->vals[root->def.index].kind = VAL_V;
    c->vals[root->def.index].n = w;
    c->vals[root->def.index].comp = 0;
@@ -7137,6 +7141,67 @@ chain_efos(struct sgx_ctx *c)
    }
 }
 
+/* A run of efos loses I0/I1 on hardware when it starts at some words of the
+ * program (SGX545, measured: ISA.md "Where an efo run may start"):
+ *  - word 8 of 16. The uploaded program has 7 words in front, so that word ends a
+ *    128-byte line; the first vertices of a draw are wrong when the next line
+ *    isn't cached yet. Such a run gets a nop in front;
+ *  - about 30 words, and every 32 from there, after the program's start or after
+ *    the task last waited. That isn't known here, but outside loops no run that
+ *    starts in the first words was ever wrong, so only those stay efos.
+ * efo_fit: the chains before the first run that starts later (or in a loop, or
+ * after one: the words run count, not the words placed), UINT_MAX if none does. */
+#define EFO_LAST_START 28u
+
+static void
+efo_run_starts(struct sgx_ctx *c)
+{
+   bool *seen = rzalloc_array(c, bool, c->n_labels + 1);
+   bool *head = rzalloc_array(c, bool, c->n_labels + 1); /* a branch back's target */
+   bool in_run = false, looped = false;
+   unsigned at = 0;
+
+   list_for_each_entry (struct sgx_ins, i, &c->ins, link) {
+      if (i->kind == SGX_INS_LABEL)
+         seen[i->label] = true;
+      else if (i->kind == SGX_INS_BR)
+         head[i->label] |= seen[i->label];
+   }
+   c->efo_fit = UINT_MAX;
+   list_for_each_entry_safe (struct sgx_ins, i, &c->ins, link) {
+      bool efo = i->kind == SGX_INS_ALU && i->form == SGX_OP_EFO;
+
+      if (efo && !in_run) {
+         if (at % 16 == 8) {
+            insert_before(i, ins_alloc(c, SGX_INS_ALU, SGX_OP_NOP));
+            at++;
+         }
+         if (looped || at > EFO_LAST_START) {
+            c->efo_fit = i->efo_chain;
+            return;
+         }
+      }
+      in_run = efo && fld_of(i, SGX_FLD_NOSCHED);
+      switch (i->kind) {
+      case SGX_INS_ALU:
+         at += sgx_ins_lanes(c, i);
+         break;
+      case SGX_INS_SAMPLE:
+         at += i->smp->dependent ? 2 : 0; /* the driver's smp and wdf */
+         break;
+      case SGX_INS_LABEL:
+         looped |= head[i->label];
+         break;
+      case SGX_INS_BR:
+         at++;
+         break;
+      case SGX_INS_FEEDBACK:
+         at++;
+         break;
+      }
+   }
+}
+
 /* ------------------------------------------------------------------------
  * helper instances
  *
@@ -9067,12 +9132,13 @@ sgx_debug2_env(void)
 struct sgx_compile_facts {
    bool merged;    /* planned with a merged PDS sample (sgx_ctx.pds_merged) */
    bool kept_uses; /* a cheap value read more than once was kept (sgx_ctx.kept_uses) */
+   unsigned efo_fit; /* sgx_ctx.efo_fit */
 };
 
 static int
 sgx_compile_once(nir_shader *nir, const struct sgx_compile_options *opts,
-                 const struct sgx_varyings *vary, bool keep_uses, struct sgx_shader *out,
-                 struct sgx_compile_facts *facts)
+                 const struct sgx_varyings *vary, bool keep_uses, unsigned efo_max,
+                 struct sgx_shader *out, struct sgx_compile_facts *facts)
 {
    struct sgx_ctx *c = rzalloc(NULL, struct sgx_ctx);
    int ret = -1;
@@ -9081,6 +9147,8 @@ sgx_compile_once(nir_shader *nir, const struct sgx_compile_options *opts,
    c->debug2 = debug_get_option_sgx_debug2() | opts->debug2;
    c->nir = nir;
    c->keep_uses = keep_uses;
+   c->efo_max = efo_max;
+   c->efo_fit = UINT_MAX;
    c->start_ns = os_time_get_nano();
    c->opts = opts;
    /* (the compiler's tests name no core) */
@@ -9118,7 +9186,7 @@ sgx_compile_once(nir_shader *nir, const struct sgx_compile_options *opts,
       out->stage = c->stage;
       out->log = c->log;
       c->log = NULL;
-      *facts = (struct sgx_compile_facts){c->pds_merged, c->kept_uses};
+      *facts = (struct sgx_compile_facts){c->pds_merged, c->kept_uses, UINT_MAX};
       ralloc_free(c);
       return -1;
    }
@@ -9131,7 +9199,7 @@ sgx_compile_once(nir_shader *nir, const struct sgx_compile_options *opts,
       out->stage = c->stage;
       out->log = c->log;
       c->log = NULL;
-      *facts = (struct sgx_compile_facts){c->pds_merged, c->kept_uses};
+      *facts = (struct sgx_compile_facts){c->pds_merged, c->kept_uses, UINT_MAX};
       ralloc_free(c);
       return ret;
    }
@@ -9215,6 +9283,10 @@ sgx_compile_once(nir_shader *nir, const struct sgx_compile_options *opts,
       chain_efos(c);
    if (!c->failed)
       interleave_samples(c);
+   if (!c->failed && c->n_efo) {
+      efo_run_starts(c);
+      facts->efo_fit = c->efo_fit;
+   }
    if (!c->failed) {
       uniform_layout(c);
       ret = sgx_finish_program(c, out);
@@ -9241,6 +9313,36 @@ sgx_compile_once(nir_shader *nir, const struct sgx_compile_options *opts,
 }
 
 /*
+ * sgx_compile_once, then again with fewer efo chains while one starts where the hardware loses it
+ * (efo_run_starts): the words are only placed at the end, and the ones before that chain don't
+ * depend on it. Few vertex programs need it, but the lowering changes the NIR, so it is copied first.
+ */
+static int
+sgx_compile_placed(nir_shader *nir, const struct sgx_compile_options *opts,
+                   const struct sgx_varyings *vary, bool keep_uses, struct sgx_shader *out,
+                   struct sgx_compile_facts *facts)
+{
+   const bool may_efo = !opts->usse2 && nir->info.stage != MESA_SHADER_FRAGMENT &&
+                        (!opts->core || opts->core->efo_coissue);
+   nir_shader *copy = may_efo ? nir_shader_clone(NULL, nir) : NULL;
+
+   facts->efo_fit = UINT_MAX;
+   int ret = sgx_compile_once(nir, opts, vary, keep_uses, UINT_MAX, out, facts);
+
+   while (copy && facts->efo_fit != UINT_MAX) {
+      const unsigned max = facts->efo_fit;
+      nir_shader *again = nir_shader_clone(NULL, copy);
+
+      sgx_shader_free(out);
+      facts->efo_fit = UINT_MAX;
+      ret = sgx_compile_once(again, opts, vary, keep_uses, max, out, facts);
+      ralloc_free(again);
+   }
+   ralloc_free(copy);
+   return ret;
+}
+
+/*
  * A cheap value (a comparison of uniforms or inputs, a scaled vector) read more than once is
  * computed once and kept, or computed again at each use (remat_uses_pass): fewer words, or fewer
  * registers. Fewer words are better while the registers do not run short, so the program that
@@ -9261,7 +9363,7 @@ sgx_compile_remat(nir_shader *nir, const struct sgx_compile_options *opts,
    /* (the lowering changes the NIR) */
    nir_shader *copy = choose ? nir_shader_clone(NULL, nir) : NULL;
    struct sgx_compile_facts facts = {0};
-   int ret = sgx_compile_once(nir, opts, vary, keep, out, &facts);
+   int ret = sgx_compile_placed(nir, opts, vary, keep, out, &facts);
 
    *merged = facts.merged;
    if (choose)
@@ -9272,7 +9374,7 @@ sgx_compile_remat(nir_shader *nir, const struct sgx_compile_options *opts,
       /* (on the heap: tens of KB, and the caller's stack may be small) */
       struct sgx_shader *again = calloc(1, sizeof(*again));
       const int ret2 =
-         again ? sgx_compile_once(copy, opts, vary, !keep, again, &facts) : -1;
+         again ? sgx_compile_placed(copy, opts, vary, !keep, again, &facts) : -1;
 
       if (again && (ret || (!ret2 && sgx2_better(debug2, again, out)))) {
          sgx_shader_free(out);

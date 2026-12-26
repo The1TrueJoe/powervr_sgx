@@ -642,6 +642,196 @@ TEST_F(sgx_compile_test, vertex_efo_chains_share_the_mov)
    EXPECT_NE(s.find("d=i1"), std::string::npos) << s;
 }
 
+/* x = x * a + b, steps times, each on the one before: one fmad a step */
+static nir_def *
+fmad_steps(nir_builder *b, nir_def *x, nir_def *a, nir_def *c, unsigned steps)
+{
+   for (unsigned k = 0; k < steps; k++)
+      x = nir_fadd(b, nir_fmul(b, x, a), c);
+   return x;
+}
+
+static nir_def *
+mat4_times(nir_builder *b, nir_variable *m, nir_def *v)
+{
+   nir_deref_instr *md = nir_build_deref_var(b, m);
+   nir_def *r = NULL;
+
+   for (unsigned c = 0; c < 4; c++) {
+      nir_def *col = nir_load_deref(b, nir_build_deref_array_imm(b, md, c));
+      nir_def *t = nir_fmul(b, col, nir_channel(b, v, c));
+
+      r = r ? nir_fadd(b, r, t) : t;
+   }
+   return r;
+}
+
+/* disasm()'s lines without the hex words they start with */
+static std::vector<std::string>
+words(const std::string &s)
+{
+   std::vector<std::string> w;
+   std::istringstream in(s);
+
+   for (std::string l; std::getline(in, l);)
+      w.push_back(l.size() > 19 ? l.substr(19) : "");
+   return w;
+}
+
+/* where the efo runs of a program start */
+static std::vector<unsigned>
+efo_starts(const std::vector<std::string> &w)
+{
+   std::vector<unsigned> at;
+   bool in_run = false;
+
+   for (unsigned i = 0; i < w.size(); i++) {
+      bool efo = w[i].compare(0, 4, "efo ") == 0;
+
+      if (efo && !in_run)
+         at.push_back(i);
+      in_run = efo && w[i].find(" nosched") != std::string::npos;
+   }
+   return at;
+}
+
+/* An efo run may not start at word 8 of 16, nor past word 28: the hardware
+ * loses I0/I1 at some of those (ISA.md "Where an efo run may start"). mat4 * v
+ * at every distance from the start: efos up to word 28, behind a nop where
+ * they would start at 8 or 24, and the same sum as fmads from there. */
+TEST_F(sgx_compile_test, vertex_efo_run_start)
+{
+   for (unsigned steps = 0; steps < 72; steps++) {
+      start(MESA_SHADER_VERTEX);
+      nir_variable *m = var(nir_var_uniform, glsl_matrix_type(GLSL_TYPE_FLOAT, 4, 4), "u_mvp", -1);
+      nir_variable *in = var(nir_var_shader_in, glsl_vec4_type(), "a_position", VERT_ATTRIB_GENERIC0);
+      nir_variable *in2 = var(nir_var_shader_in, glsl_vec4_type(), "a_b", VERT_ATTRIB_GENERIC1);
+      nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(), "gl_Position", VARYING_SLOT_POS);
+      nir_variable *vt = var(nir_var_shader_out, glsl_vec4_type(), "v_t", VARYING_SLOT_VAR0);
+      nir_def *v = nir_load_var(&b, in), *u = nir_load_var(&b, in2);
+      nir_def *x = fmad_steps(&b, nir_channel(&b, u, 0), nir_channel(&b, u, 1),
+                              nir_channel(&b, u, 2), steps);
+
+      nir_store_var(&b, vt, nir_replicate(&b, x, 4), 0xf);
+      nir_store_var(&b, pos, mat4_times(&b, m, v), 0xf);
+      ASSERT_TRUE(compile()) << out.log;
+      expect_decodes();
+
+      std::vector<std::string> w = words(disasm());
+      std::vector<unsigned> runs = efo_starts(w);
+
+      if (steps > 28) {
+         EXPECT_TRUE(runs.empty()) << steps << "\n" << disasm();
+      } else {
+         ASSERT_EQ(runs.size(), 1u) << steps << "\n" << disasm();
+         EXPECT_EQ(runs[0], steps + (steps % 16 == 8)) << disasm();
+      }
+      sgx_shader_free(&out);
+      compiled = false;
+      ralloc_free(b.shader);
+      b.shader = NULL;
+   }
+}
+
+/* Only the sums that start too late become fmads: the first one stays efos */
+TEST_F(sgx_compile_test, vertex_efo_only_early_runs)
+{
+   start(MESA_SHADER_VERTEX);
+   nir_variable *m = var(nir_var_uniform, glsl_matrix_type(GLSL_TYPE_FLOAT, 4, 4), "u_mvp", -1);
+   nir_variable *in = var(nir_var_shader_in, glsl_vec4_type(), "a_position", VERT_ATTRIB_GENERIC0);
+   nir_variable *in2 = var(nir_var_shader_in, glsl_vec4_type(), "a_b", VERT_ATTRIB_GENERIC1);
+   nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(), "gl_Position", VARYING_SLOT_POS);
+   nir_variable *v0 = var(nir_var_shader_out, glsl_vec4_type(), "v_0", VARYING_SLOT_VAR0);
+   nir_variable *v1 = var(nir_var_shader_out, glsl_vec4_type(), "v_1", VARYING_SLOT_VAR1);
+   nir_def *v = nir_load_var(&b, in), *u = nir_load_var(&b, in2);
+
+   nir_store_var(&b, pos, mat4_times(&b, m, v), 0xf);
+   nir_def *x = fmad_steps(&b, nir_channel(&b, u, 0), nir_channel(&b, u, 1),
+                           nir_channel(&b, u, 2), 40);
+   nir_store_var(&b, v0, nir_replicate(&b, x, 4), 0xf);
+   nir_store_var(&b, v1, mat4_times(&b, m, u), 0xf);
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+
+   std::vector<unsigned> runs = efo_starts(words(disasm()));
+
+   ASSERT_EQ(runs.size(), 1u) << disasm();
+   EXPECT_LE(runs[0], 28u) << disasm();
+}
+
+/* A run in a loop starts again at every turn, so many words later than where
+ * it is placed: no efos there, however early the loop is */
+TEST_F(sgx_compile_test, vertex_efo_not_in_loop)
+{
+   native = true;
+   start(MESA_SHADER_VERTEX);
+   nir_variable *m = var(nir_var_uniform, glsl_matrix_type(GLSL_TYPE_FLOAT, 4, 4), "u_mvp", -1);
+   nir_variable *lim = var(nir_var_uniform, glsl_float_type(), "u_lim", -1);
+   nir_variable *in = var(nir_var_shader_in, glsl_vec4_type(), "a_b", VERT_ATTRIB_GENERIC0);
+   nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(), "gl_Position", VARYING_SLOT_POS);
+   nir_variable *xv = nir_local_variable_create(b.impl, glsl_float_type(), "x");
+   nir_variable *kv = nir_local_variable_create(b.impl, glsl_vec4_type(), "k");
+   nir_def *u = nir_load_var(&b, in);
+   nir_def *y = nir_channel(&b, u, 1), *z = nir_channel(&b, u, 2);
+
+   nir_store_var(&b, xv, nir_channel(&b, u, 0), 0x1);
+   nir_push_loop(&b);
+   nir_def *x = nir_load_var(&b, xv);
+   nir_def *r = mat4_times(&b, m, nir_vec4(&b, x, y, x, z));
+   nir_store_var(&b, kv, r, 0xf);
+   nir_push_if(&b, nir_flt(&b, nir_load_var(&b, lim), nir_channel(&b, r, 0)));
+   nir_jump(&b, nir_jump_break);
+   nir_pop_if(&b, NULL);
+   nir_store_var(&b, xv, fmad_steps(&b, x, y, z, 26), 0x1);
+   nir_pop_loop(&b, NULL);
+   nir_store_var(&b, pos, nir_load_var(&b, kv), 0xf);
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(efo_starts(words(disasm())).empty()) << disasm();
+}
+
+/* The driver's smp and wdf aren't in the words yet, but count: a run behind a
+ * texture read starts two words later than the listing says */
+TEST_F(sgx_compile_test, vertex_efo_run_start_after_sample)
+{
+   unsigned last = 0;
+
+   native = true;
+   for (unsigned steps = 0; steps < 40; steps++) {
+      start(MESA_SHADER_VERTEX);
+      nir_variable *m = var(nir_var_uniform, glsl_matrix_type(GLSL_TYPE_FLOAT, 4, 4), "u_mvp", -1);
+      nir_variable *t = var(
+         nir_var_uniform, glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT), "t", -1);
+      nir_variable *in = var(nir_var_shader_in, glsl_vec4_type(), "a_b", VERT_ATTRIB_GENERIC0);
+      nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(), "gl_Position", VARYING_SLOT_POS);
+      nir_def *u = nir_load_var(&b, in);
+      struct nir_tex_builder tb = {};
+
+      tb.coord = nir_channels(&b, u, 0x3);
+      tb.texture_deref = tb.sampler_deref = nir_build_deref_var(&b, t);
+      tb.dim = GLSL_SAMPLER_DIM_2D;
+      tb.dest_type = nir_type_float32;
+      nir_def *x = fmad_steps(&b, nir_channel(&b, nir_build_tex_struct(&b, nir_texop_tex, tb), 0),
+                              nir_channel(&b, u, 1), nir_channel(&b, u, 2), steps);
+      nir_def *v = nir_vec4(&b, x, nir_channel(&b, u, 1), x, nir_channel(&b, u, 2));
+      nir_store_var(&b, pos, mat4_times(&b, m, v), 0xf);
+      ASSERT_TRUE(compile()) << out.log;
+      expect_decodes();
+      ASSERT_EQ(out.n_samples, 1u);
+      ASSERT_TRUE(out.samples[0].dependent);
+      for (unsigned r : efo_starts(words(disasm()))) {
+         EXPECT_NE((r + 2) % 16, 8u) << steps << "\n" << disasm();
+         EXPECT_LE(r + 2, 28u) << steps << "\n" << disasm();
+         last = MAX2(last, r + 2);
+      }
+      sgx_shader_free(&out);
+      compiled = false;
+      ralloc_free(b.shader);
+      b.shader = NULL;
+   }
+   EXPECT_EQ(last, 28u);
+}
+
 /* f16_samples: a mediump texel returns F16 into two registers and is read
  * as their halves, with no unpack */
 TEST_F(sgx_compile_test, fragment_f16_sample_not_unpacked)
