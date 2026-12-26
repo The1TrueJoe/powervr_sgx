@@ -70,6 +70,10 @@
 ; completed, took a command the host hadn't written, and left the read offset one past
 ; the write offset (C, 2026-12-25): it invalidates the cache before those reads.
         KCCB_DC_INVAL = 1
+; ISP_END_TILE is every tile's end: dispatched to pixel_done, a mid-frame event task (the
+; timer) completed a transfer before the pixel back-end's writes landed, and the next job
+; was kicked into a busy 3D (C, 2026-12-25). Only the pixel back-end's end completes.
+        ISP_END_COMPLETES = 0
         WAIT_BOUND = 0xffff              ; every wait gives up after 65535 polls and logs itself
                                          ; in WAIT_TIMEOUT_ID/CT (the manifest's "waits" names it)
         HEARTBEAT = 0x2a                 ; control block +0xa8: +1 per event, the watchdog's progress
