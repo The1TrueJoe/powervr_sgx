@@ -527,7 +527,10 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 	struct timespec now;
 	int e;
 
-	eot_one_tile = core_cfg.pbe_words_545 && dst->w <= 16 && dst->h <= 16;
+	eot_one_tile = core_cfg.pbe_words_545 &&
+		       ((dst->w <= 16 && dst->h <= 16) ||
+			(tile_range[0] >= 0 && tile_range[0] == tile_range[2] &&
+			 tile_range[1] == tile_range[3]));
 	eot_place();
 	sgxtex_blit_build(&b, &X, src, dst, filter);
 	if (clr) {
