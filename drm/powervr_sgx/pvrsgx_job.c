@@ -953,6 +953,8 @@ static void poll_work_fn(struct work_struct *work)
 #define SGX530_USE_RESET_CLOCKS_POLL_US		1
 #define SGX530_USE_RESET_CLOCKS_TIMEOUT_US	2000
 #define SGX530_USE_RESET_PULSE_US		5
+/* The SGX530's and SGX535's USE reset: bit 3 is their TA's (sgx530.md) */
+#define SGX530_CR_SOFT_RESET_USE_RESET		BIT(4)
 
 /*
  * SGX530 and SGX535: a transfer leaves the USE holding a resource; reset until
@@ -993,7 +995,7 @@ static void sgx530_use_reset(struct pvrsgx_device *sdev)
 				    sdev->family->name, reg, gate);
 		return;
 	}
-	sgx_wr(sdev, SGX_CR_SOFT_RESET, SGX_CR_SOFT_RESET_USE_RESET);
+	sgx_wr(sdev, SGX_CR_SOFT_RESET, SGX530_CR_SOFT_RESET_USE_RESET);
 	sgx_rd(sdev, SGX_CR_SOFT_RESET);
 	udelay(SGX530_USE_RESET_PULSE_US);
 	sgx_wr(sdev, SGX_CR_SOFT_RESET, 0);
