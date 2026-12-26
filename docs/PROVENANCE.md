@@ -43,15 +43,17 @@ the time and are left as they were. They describe work on the old tree and on th
 ## img-sgx
 
 A public SGX535 project, img-sgx, was used as a lead for some SGX530 work in late 2026. It was
-later found to cite leaked headers. Every fact taken from it is marked `[L: img-sgx]` in
-`docs/STATE.md`. Each is re-confirmed by our own board probes or removed; the work is in
-[#804](https://github.com/The1TrueJoe/powervr_sgx/pull/804) and tracked in
+later found to cite leaked headers. Every fact taken from it was marked `[L: img-sgx]` in
+`docs/STATE.md`; [#804](https://github.com/The1TrueJoe/powervr_sgx/pull/804) re-confirms each
+one with our own board evidence or removes it, tracked in
 [#805](https://github.com/The1TrueJoe/powervr_sgx/issues/805).
 
 ## What is not here
 
 No closed binaries, no closed userspace code, no DDK userspace, and no material from the 2014
-leak that we know of; the img-sgx audit above is how the one possible path in is being closed. The oracle tools (`tools/usse2/`) run a vendor compiler that the user supplies on their
+leak that we know of; the img-sgx audit above is how the one possible path in is being closed.
+
+The oracle tools (`tools/usse2/`) run a vendor compiler that the user supplies on their
 own machine; nothing of it is shipped.
 
 ## Contributing
