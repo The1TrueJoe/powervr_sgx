@@ -14,7 +14,6 @@ export interface Suite {
 }
 export interface ReleaseRow {
 	version: string;
-	date: string;
 	gl: string;
 	gles: string;
 	passed?: Record<string, number>;
@@ -36,6 +35,7 @@ export interface Feature {
 	home: boolean;
 	note: string;
 }
+// check-data.mjs accepts these states only
 const STATE_LEVEL: Record<string, Level> = { supported: 4, works: 3, 'in progress': 2, wanted: 1 };
 export const levelOfState = (s: string): Level => STATE_LEVEL[s] ?? 1;
 
@@ -46,15 +46,37 @@ export function featuresData(): Feature[] {
 
 export interface Frame {
 	file?: string;
+	slot?: string;
 	title: string;
 	alt?: string;
 	caption: string;
 	taken?: string;
 	wanted?: string;
+	/** a capture the lab published (served from /lab/), not one in the repository */
+	lab?: boolean;
 }
-/** docs/assets/media/media.json: the gallery, empty slots included. */
+
+// What scripts/fetch-lab.mjs left in public/lab/ before the build, or null.
+const LAB_DIR = path.join(process.cwd(), 'public', 'lab');
+const labJson = (name: string) => {
+	try {
+		return JSON.parse(fs.readFileSync(path.join(LAB_DIR, name), 'utf8'));
+	} catch {
+		return null;
+	}
+};
+
+/**
+ * The gallery: docs/assets/media/media.json, with each of the lab's newest
+ * captures (public/lab/media.json) in place of the repository's frame for the
+ * same slot, and any new slot added at the end. Rows with no file are wanted.
+ */
 export function framesData(): Frame[] {
-	return json('docs/assets/media/media.json').frames;
+	const repo: Frame[] = json('docs/assets/media/media.json').frames;
+	const lab: Frame[] = (labJson('media.json')?.frames ?? []).map((f: Frame) => ({ ...f, lab: true }));
+	const out = repo.map((r) => lab.find((l) => l.slot && l.slot === r.slot) ?? r);
+	for (const l of lab) if (!out.includes(l)) out.push(l);
+	return out;
 }
 
 const num = (s: string) => parseFloat(s.replace(/,/g, ''));
@@ -210,12 +232,6 @@ export function coreInfo(): { cores: CoreInfo[]; wanted: string[] } {
 
 export const issueUrl = (n: number) => `${GITHUB}/issues/${n}`;
 
-/**
- * The board lab's dev benchmark history (sgx-lab), fetched at build time. The
- * site builds without it and shows the chart's slot as waiting for data.
- */
-export const LAB_PERF_URL = process.env.SGX_LAB_PERF_URL || '';
-
 export interface LabPerf {
 	generated?: string;
 	board?: string;
@@ -223,26 +239,15 @@ export interface LabPerf {
 	points: { sha: string; date: string; pr?: number; values: Record<string, number> }[];
 }
 
-let labCache: Promise<LabPerf | null> | undefined;
-export function labPerf(): Promise<LabPerf | null> {
-	labCache ??= (async () => {
-		if (!LAB_PERF_URL) return null;
-		try {
-			const res = await fetch(LAB_PERF_URL, {
-				headers: { 'user-agent': 'powervr-sgx-site' },
-				signal: AbortSignal.timeout(10000),
-			});
-			if (!res.ok) throw new Error(`HTTP ${res.status}`);
-			const d = (await res.json()) as LabPerf;
-			if (!Array.isArray(d.metrics) || !Array.isArray(d.points)) throw new Error('unexpected shape');
-			d.points.sort((a, b) => a.date.localeCompare(b.date));
-			return d;
-		} catch (e) {
-			console.warn(`[site] lab benchmark history unavailable (${(e as Error).message}); building without it`);
-			return null;
-		}
-	})();
-	return labCache;
+/**
+ * The board lab's dev benchmark history (sgx-lab's perf-sgx545.json, fetched before
+ * the build by scripts/fetch-lab.mjs), or null: the chart then shows its slot.
+ */
+export async function labPerf(): Promise<LabPerf | null> {
+	const d = labJson('perf.json') as LabPerf | null;
+	if (!d || !Array.isArray(d.metrics) || !Array.isArray(d.points)) return null;
+	d.points.sort((a, b) => a.date.localeCompare(b.date));
+	return d;
 }
 
 /** A round upper bound and its ticks, for an axis from zero. */

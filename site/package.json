@@ -4,10 +4,12 @@
   "type": "module",
   "scripts": {
     "dev": "astro dev",
+    "prebuild": "node scripts/fetch-lab.mjs",
     "build": "astro build",
     "preview": "astro preview",
     "check": "astro check",
-    "check-links": "node scripts/check-links.mjs dist"
+    "check-links": "node scripts/check-links.mjs dist",
+    "check-data": "node scripts/check-data.mjs dist"
   },
   "dependencies": {
     "@astrojs/markdown-satteri": "0.4.10",
