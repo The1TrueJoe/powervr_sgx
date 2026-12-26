@@ -277,7 +277,7 @@ const emuState: Record<string, 1 | 2 | 3 | 4> = { runs: 4, 'in progress': 2, wan
 								<tr>
 									<td class="key mono">{p.core}</td>
 									<td><Mark level={emuState[p.state] ?? 1} label={p.state} /></td>
-									<td>{p.note}</td>
+									<td set:html={inlineMd(p.note)} />
 								</tr>
 							))
 						}
@@ -285,6 +285,7 @@ const emuState: Record<string, 1 | 2 | 3 | 4> = { runs: 4, 'in progress': 2, wan
 				</table>
 			</div>
 			<CodeBlock label="No GPU, no QEMU: the model's own tests" lines={['make -C tools/sgxemu test', 'tools/sgxemu/ci/run-ci.sh']} />
+			{emu.filter((p) => p.try).map((p) => <CodeBlock label={p.try!.label} lines={[p.try!.command]} />)}
 		</div>
 	</section>
 
