@@ -64,13 +64,6 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
             sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
-      - name: The driver and microkernel from the refs given
-        run: |
-          set -eux
-          rm -rf drm/powervr_sgx ukernel
-          cp -R src-kernel/drm/powervr_sgx drm/powervr_sgx
-          cp -R src-ukernel/ukernel ukernel
-          echo "kernel $(git -C src-kernel rev-parse HEAD) ukernel $(git -C src-ukernel rev-parse HEAD) tool $(git -C src-tool rev-parse HEAD)"
       - name: Restore the kernel tarball
         uses: actions/cache@v4
         with:
@@ -98,6 +91,14 @@ jobs:
           sh tools/sgxemu/ci/guest-kernel.sh "$PWD/linux-$LINUX_VERSION" "$PWD/drm"
           make -C linux-$LINUX_VERSION ARCH=x86_64 CC="ccache gcc" -j"$(nproc)" bzImage modules
           make -C linux-$LINUX_VERSION ARCH=x86_64 headers_install INSTALL_HDR_PATH="$PWD/hdr"
+      # after the guest kernel, which takes this tree's driver (it only needs DRM built in)
+      - name: The driver and microkernel from the refs given
+        run: |
+          set -eux
+          rm -rf drm/powervr_sgx ukernel
+          cp -R src-kernel/drm/powervr_sgx drm/powervr_sgx
+          cp -R src-ukernel/ukernel ukernel
+          echo "kernel $(git -C src-kernel rev-parse HEAD) ukernel $(git -C src-ukernel rev-parse HEAD) tool $(git -C src-tool rev-parse HEAD)"
       - name: QEMU, the module and the microkernel (guest-ci.sh)
         run: |
           set -eux
