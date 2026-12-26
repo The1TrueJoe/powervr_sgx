@@ -132,6 +132,10 @@ struct sgx_core {
    bool ht_one_tile_ends;   /* the last-tile bit (in1 b2) isn't set on a
                                frame's only tile, so a one-tile frame's tile
                                word ends the render itself [HW] */
+   bool ht_doutu1_temps;    /* a pixel task's temporaries are granted by
+                               its DOUTU words, the count's b0-4 in word 1
+                               b27-31 and b5 in word 2 b0 [HW]; else (the
+                               SGX530's) by the object's pixel size */
 
    /* ---- textures ---- */
    bool twiddle_square_morton; /* a twiddled level's tiles are in Morton order

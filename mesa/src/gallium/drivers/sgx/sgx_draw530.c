@@ -1348,6 +1348,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
             return;
          }
          st->prog_hw.psize = psize;
+         st->prog_hw.temps = MAX2(st->prog_hw.temps, 2);
       }
    }
    /* gl_FrontFacing: g16 b0 ^ sa5 b0 (SGX_SA_FRONT, ISA.md "gl_FrontFacing"),

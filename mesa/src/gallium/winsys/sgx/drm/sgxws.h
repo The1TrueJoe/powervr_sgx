@@ -648,6 +648,8 @@ int sgxws_ht_tri_tex(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3]
 struct sgxws_ht_prog {
    uint32_t code;
    uint8_t psize, n_sets, n_iters;
+   /* its temporaries (r0 on), the color out's included */
+   uint8_t temps;
    /* the secondary attributes' first register: SGXWS_HT_SA_BASE, or
     * SGXWS_BLEND_CONST_SA for a constant-color blend (the color, then the
     * program's constants from SGXWS_HT_SA_BASE) */

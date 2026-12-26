@@ -106,6 +106,19 @@ ht_hook(unsigned k)
    return set[k] ? val[k] : k == HT_HOOK_PROG_PDSTASK ? UINT32_MAX : 0;
 }
 
+/* DOUTU words 1 and 2's grant of a pixel task's temporaries, on a core
+ * that grants them there (ht_doutu1_temps; at least two, for a blend's
+ * products in the color out) */
+static void
+doutu_temps(const struct sgxws_ctx *c, unsigned temps, uint32_t prim[3])
+{
+   if (!c->dev->core->ht_doutu1_temps)
+      return;
+   temps = MIN2(MAX2(temps, 2), 63);
+   prim[1] |= (temps & 31u) << 27;
+   prim[2] |= temps >> 5;
+}
+
 /* a compiled program object's control word */
 static uint32_t
 ht_prog_ctl(const struct sgxws_ctx *c, unsigned psize)
@@ -1163,6 +1176,8 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       prim[0] = doutu(c, use, temps);
       prim[1] = 0x00000004 | ht_hook(HT_HOOK_DOUTU1_OR); /* an untextured pixel task */
       prim[2] = ht_hook(HT_HOOK_DOUTU2);
+      if (temps)
+         doutu_temps(c, temps, prim);
       prim[12] = DOUTU_DS0;
       prim[13] = HALT;
       prim_va = pds_put(c, prim, 3, 2, &prim_rows);
@@ -1229,6 +1244,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       prim[0] = doutu(c, p->code, 0) | (iterates ? 1u << 19 : 0) | (p->n_tex ? 1u << 20 : 0);
       prim[1] = (p->doutu1 ? p->doutu1 : 0x00000004) | ht_hook(HT_HOOK_DOUTU1_OR);
       prim[2] = ht_hook(HT_HOOK_DOUTU2);
+      doutu_temps(c, p->temps, prim);
       for (unsigned i = 0; i < p->n_tex; i++)
          sgxws_ht_tex_words(&p->tex[i], prim + 4 * (tex_row + i));
       prim[4 * rows + n++] = DOUTU_DS0;

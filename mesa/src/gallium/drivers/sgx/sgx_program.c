@@ -2575,6 +2575,7 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
    if (why)
       return false;
    p->psize = psize;
+   p->temps = out->n_temps;
    p->sa_base = SGXWS_HT_SA_BASE;
    so->ht_n_sa = MAX2(so->const_dwords, out->sa_slots);
    /* each dependent texture state's three words (T0-T2, the draw's) in SA

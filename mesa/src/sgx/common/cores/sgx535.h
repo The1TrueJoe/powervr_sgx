@@ -70,6 +70,8 @@ static const struct sgx_core sgx_core_sgx535 = {
    /* all of TILEY, b19 too [HW] */
    .ht_tile_mask = 0x07fff800,
    .ht_one_tile_ends = true,
+   /* without them a pixel task's temporaries drop every write [HW] */
+   .ht_doutu1_temps = true,
    .twiddle_square_morton = true,
    .tex_old_layouts = true,
 
