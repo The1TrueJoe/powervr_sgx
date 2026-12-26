@@ -50,6 +50,7 @@
  *   -o words   with -H, the object's own pixel shader (hex words, comma separated)
  *   -q n       with -H, n TSP words per vertex in the object (default 2), its vertex format 0x40 | n
  *   -x word    (SGX530) the textured primary program's DOUTI word
+ *   -5 bits    ORed into a copy's primary DOUTU word 0 (b19 the iterator wait, b20 the texture wait)
  *   -e i=x,... (SGX530) bits x flipped in word i of the end-of-tile program
  *   -i n       the pixel-event program's task words get b24-31 = n (the clear's are left alone)
  *   -h words   (SGX530, with -P) instructions before the limm end-of-tile program
@@ -207,6 +208,8 @@ static uint32_t emit, eot_next, clear_use;
 /* -4 i=v (bring-up): word i of a copy's primary PDS program (data, then code from 12) */
 static uint32_t cpds_poke[16][2];
 static int cpds_npoke;
+/* -5 bits (bring-up): ORed into a copy's primary DOUTU word 0 (ds0[0]) */
+static uint32_t cpds_w0_or;
 /* -r (bring-up): the first end-of-tile program's offset in the code buffer; each job takes the next 0x80 */
 static uint32_t eot_first = 0x200;
 /* the next job is one tile: on the SGX535 its tile word ends the render itself (sgx535.md) */
@@ -543,6 +546,8 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 	}
 	if (tex_douti_set && !clr)
 		b.pds[3] = tex_douti;
+	if (!clr)
+		b.pds[0] |= cpds_w0_or;
 	for (int i = 0; i < cpds_npoke && !clr; i++)
 		b.pds[cpds_poke[i][0]] = cpds_poke[i][1];
 	put_pds(&pdsp, X.pds_primary, b.pds, 3, 4);
@@ -928,7 +933,7 @@ int main(int argc, char **argv)
 	uint32_t pad = 0;
 
 	static const char *opts =
-		"vn:T23fN:m:d:l:s:cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:Gb:Dg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:r:4:";
+		"vn:T23fN:m:d:l:s:cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:Gb:Dg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:r:4:5:";
 
 	while ((opt = getopt(argc, argv, opts)) != -1) {
 		switch (opt) {
@@ -1052,6 +1057,7 @@ int main(int argc, char **argv)
 		case 'R':
 			sscanf(optarg, "%d,%d,%d,%d", &tile_range[0], &tile_range[1], &tile_range[2], &tile_range[3]);
 			break;
+		case '5': cpds_w0_or = (uint32_t)strtoul(optarg, NULL, 0); break;
 		case '4': {
 			unsigned int i = (unsigned int)strtoul(optarg, &optarg, 0);
 
