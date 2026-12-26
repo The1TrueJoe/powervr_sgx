@@ -49,6 +49,8 @@ jobs:
         run: python3 ukernel/golden/check.py
       - name: Rebuild the SGX530 image and verify its hash
         run: python3 ukernel/golden/check.py sgx530
+      - name: Rebuild the SGX535 image and verify its hash
+        run: python3 ukernel/golden/check.py sgx535
       - name: Rebuild the SGX544 image and verify its hash
         run: python3 ukernel/golden/check.py sgx544
       - name: The SGX544 image's USSE2 checks (sgx2-disasm, the lowering, the event task)

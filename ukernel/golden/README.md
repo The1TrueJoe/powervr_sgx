@@ -11,6 +11,9 @@ refactors meant to preserve the image are caught automatically.
 - `sgx530.sha256` — SGX530 image (17248 B), built by
   `ukernel/build.py sgx530`. It is still being brought up, so it changes on
   purpose; the golden catches a shared change that moves it unintentionally.
+- `sgx535.sha256` — SGX535 image (17672 B), built by
+  `ukernel/build.py sgx535`: the image a CE4100 runs. Like the SGX530's, it
+  changes on purpose during bring-up.
 - `sgx544.sha256` — SGX544 image (20624 B), built by `ukernel/build.py
   sgx544` with its core file's defaults: the one-list TA/3D overlap image the
   SGX544MP2 board's default firmware runs. It assembles with `sgx2-asm`,
@@ -28,12 +31,14 @@ Verify locally:
 
     python3 ukernel/golden/check.py
     python3 ukernel/golden/check.py sgx530
+    python3 ukernel/golden/check.py sgx535
     python3 ukernel/golden/check.py sgx544
 
 Regenerate after an intentional change:
 
     python3 ukernel/golden/check.py --write
     python3 ukernel/golden/check.py sgx530 --write
+    python3 ukernel/golden/check.py sgx535 --write
 
 Debug a mismatch — build a reference from a known-good checkout, then diff:
 
