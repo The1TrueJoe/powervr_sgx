@@ -88,10 +88,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { image: 'debian:trixie', arch: amd64, platform: linux/amd64, kernel: backports, flavor: amd64 }
-          - { image: 'debian:trixie', arch: amd64, platform: linux/amd64, kernel: stock, flavor: amd64 }
-          - { image: 'debian:trixie', arch: armhf, platform: linux/arm/v7, kernel: backports, flavor: armmp }
-          - { image: 'ubuntu:24.04', arch: amd64, platform: linux/amd64, kernel: stock, flavor: generic }
+          - {image: 'debian:trixie', arch: amd64, platform: linux/amd64, kernel: backports, flavor: amd64}
+          - {image: 'debian:trixie', arch: amd64, platform: linux/amd64, kernel: stock, flavor: amd64}
+          - {image: 'debian:trixie', arch: armhf, platform: linux/arm/v7, kernel: backports, flavor: armmp}
+          - {image: 'ubuntu:24.04', arch: amd64, platform: linux/amd64, kernel: stock, flavor: generic}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
