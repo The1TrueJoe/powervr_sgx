@@ -9,7 +9,6 @@ backend, `struct sgxws_kif` in `sgx_frame.h`:
 | backend | file | kernel driver | who builds the firmware structures | ships in |
 |---|---|---|---|---|
 | powervr_sgx | `sgx_powervr_sgx.c` | `powervr_sgx` (`drm/powervr_sgx`, docs/UAPI.md) | the kernel | upstream Mesa (M5); the boot image once powervr_sgx replaces pvrsrvkm |
-| services | `sgx_pvr.c` + `libpvr/` | `pvrsrvkm` (`kernel/`) | the client, as the DDK's GL driver does | a downstream overlay only |
 
 ## Selecting the backend
 
@@ -42,11 +41,7 @@ pixel-identical to `drm/tests/powervr_sgx_frame`, 300 frames at 2.8 ms each.
   `src/sgx/kmd_stream`, where meson generates the packers (`gen_stream.py
   user`), as csbgen does for the state words. Upstream, the header comes from
   drm-next (`AGENTS.md` 3.1), and the generator's home is G26 in UAPI.md.
-- **services** is built only when `libpvr/` is in the winsys directory, which
-  `mesa/build.sh` links in. It is compiled against `kernel/src`'s bridge headers
-  with the kernel's defines, into objects of its own, so no other winsys file
-  sees them (`AGENTS.md` 3.5). An upstream tree has no `libpvr/`, so its meson
-  build has only powervr_sgx.
+- **The services backend** (pvrsrvkm, the earlier kernel driver) is no longer in the tree; powervr_sgx is the only winsys backend.
 
 ## What each backend does
 

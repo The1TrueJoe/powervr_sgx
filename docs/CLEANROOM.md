@@ -47,7 +47,7 @@ the spec side for that subsystem.
 
 - **Build:** nothing we ship needs a DDK input. The open microkernel builds from
   `ukernel/build.py` alone. `srvinit -o` is the target default; the `-f` path,
-  `fetch-firmware.sh` and `tools/ddk/` exist only for A/B testing.
+  `fetch-firmware.sh` and `tools/regs/` exist only for A/B testing.
 - **Run:** the target stack loads no Intel or Imagination code at any point.
 - **Tests:** the DDK stays useful as an oracle for A/B comparisons, but no shipping test
   depends on it, and none of it is committed.
