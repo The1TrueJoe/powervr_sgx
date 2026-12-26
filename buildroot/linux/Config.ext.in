@@ -1,0 +1,21 @@
+config BR2_LINUX_KERNEL_EXT_POWERVR_SGX
+	bool "powervr_sgx: PowerVR SGX DRM driver"
+	depends on BR2_PACKAGE_POWERVR_SGX_ARCH_SUPPORTS
+	select BR2_PACKAGE_POWERVR_SGX
+	help
+	  Copy the powervr_sgx kernel driver (drm/powervr_sgx) into the
+	  kernel tree as drivers/gpu/drm/powervr_sgx and register it in
+	  drivers/gpu/drm's Kconfig and Makefile.
+
+	  Unless the kernel configuration already sets
+	  CONFIG_DRM_POWERVR_SGX, the driver is turned on as a module
+	  (built in on a kernel without modules), with CONFIG_DRM. The
+	  cores chosen under "powervr_sgx" turn on the driver options they
+	  need: CONFIG_DRM_POWERVR_SGX_OF for the SGX530 and SGX544.
+	  Cedarview also needs CONFIG_DRM_POWERVR_SGX_GMA500 and a patched
+	  gma500 (drm/gma500), which this extension does not carry.
+
+	  The driver targets drm-misc-next; drm/ci/compat.sh adapts it to
+	  older kernels. 7.1 is the oldest one tested.
+
+	  https://github.com/The1TrueJoe/powervr_sgx
