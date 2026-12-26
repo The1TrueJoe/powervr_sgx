@@ -844,7 +844,8 @@ def build(a):
     a.i(f"str #{CR_EVENT_HOST_CLEAR // 4}, r3")
     a.dispatch(0x2000, "ta_finished")              # a TA finished
     a.dispatch(0x40000, "pixel_done")              # pixel back-end: rendezvous half 1 (3D writeout)
-    a.dispatch(0x800000, "pixel_done")             # ISP end of tile (same handler)
+    if ISP_END_COMPLETES:
+        a.dispatch(0x800000, "pixel_done")         # ISP end of tile (same handler)
     a.dispatch(0x1, "free_done")                   # DPM 3D memory free: rendezvous half 2
     a.dispatch(0x6, "k_oom")                        # DPM out of memory (MT 0x2 | GBL 0x4): pause + terminate
     a.dispatch(0x1000, "k_oom_terminate")           # TA_TERMINATE after an OOM pause: the partial render

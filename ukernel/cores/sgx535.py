@@ -70,6 +70,9 @@ XFER_KICK_LAST = True
 # transfer completed, took a command the host hadn't written, and left the read offset one
 # past the write offset (2026-12-25): it invalidates the cache before those reads.
 KCCB_DC_INVAL = True
+# ISP_END_TILE is every tile's end: only the pixel back-end's end of render
+# completes, or a transfer is done before its writes land (sgx535.md).
+ISP_END_COMPLETES = False
 WAIT_BOUND = 0xffff          # every wait gives up after 65535 polls and logs itself
                              # in WAIT_TIMEOUT_ID/CT (the manifest's "waits" names it)
 HEARTBEAT = 0x2a             # control block +0xa8: +1 per event, the watchdog's progress

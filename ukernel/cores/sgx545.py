@@ -319,6 +319,8 @@ XFER_KICK_LAST = False
 # invalidate the data cache before reading the kernel CCB's offsets outside a host kick
 # (the host invalidates it before each kick on a core that needs it)
 KCCB_DC_INVAL = False
+# ISP_END_TILE (0x800000) completes a 3D like the pixel back-end's end of render.
+ISP_END_COMPLETES = True
 TRANSFERCMD_SHARED = 0xac     # ui32SharedCmdCCBOffset points here; command base is 0xac before
 
 # ---- per-core handler features (docs/porting/cores/) ------------------------
