@@ -66,3 +66,17 @@ Ubuntu 24.04 on a Cedarview computer:
 
 If the build failed, the machine keeps Debian's gma500 (`modinfo -n gma500_gfx` has no
 `updates/dkms`) and its display is unchanged; report `/var/lib/dkms/powervr_sgx/*/build/make.log`.
+
+## If the screen is black after the install
+
+Boot to recovery mode, a text console or ssh, remove the package, and restart. Debian's own
+`gma500` loads again:
+
+```bash
+sudo apt remove powervr-sgx-cedarview-dkms   # or: sudo dkms remove powervr_sgx --all
+sudo reboot
+```
+
+Without a console, press `e` on the GRUB entry and add `modprobe.blacklist=gma500_gfx` to the
+`linux` line, for that one boot.
+
