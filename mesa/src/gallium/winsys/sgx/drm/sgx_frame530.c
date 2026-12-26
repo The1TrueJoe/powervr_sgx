@@ -69,6 +69,43 @@ ht_obj_ctl(const struct sgxws_ctx *c, unsigned psize)
    return HT_OBJ_CTL_BITS |
           HT_PDSTASK(MIN2(c->dev->core->ht_obj_pdstask, 256u / align(psize, 4))) | psize;
 }
+
+/* Probe hooks for a core's unmeasured words, read once: SGX_HT_DOUTD_OR
+ * (bits ORed into a secondary program's DOUTD control words),
+ * SGX_HT_PROG_CTL_OR (into a compiled program object's PDS control word)
+ * and SGX_HT_PROG_PDSTASK (that word's PDSTASK, replacing the core's). */
+enum { HT_HOOK_DOUTD_OR, HT_HOOK_PROG_CTL_OR, HT_HOOK_PROG_PDSTASK, HT_HOOKS };
+
+static uint32_t
+ht_hook(unsigned k)
+{
+   static const char *const names[HT_HOOKS] = {
+      "SGX_HT_DOUTD_OR", "SGX_HT_PROG_CTL_OR", "SGX_HT_PROG_PDSTASK"};
+   static uint32_t val[HT_HOOKS];
+   static bool set[HT_HOOKS], read;
+
+   if (!read) {
+      for (unsigned i = 0; i < HT_HOOKS; i++) {
+         const char *e = getenv(names[i]);
+
+         set[i] = e && *e;
+         val[i] = set[i] ? strtoul(e, NULL, 0) : 0;
+      }
+      read = true;
+   }
+   return set[k] ? val[k] : k == HT_HOOK_PROG_PDSTASK ? UINT32_MAX : 0;
+}
+
+/* a compiled program object's control word */
+static uint32_t
+ht_prog_ctl(const struct sgxws_ctx *c, unsigned psize)
+{
+   uint32_t ctl = ht_obj_ctl(c, psize), task = ht_hook(HT_HOOK_PROG_PDSTASK);
+
+   if (task != UINT32_MAX)
+      ctl = (ctl & ~HT_PDSTASK(0x1f)) | HT_PDSTASK(task & 0x1f);
+   return ctl | ht_hook(HT_HOOK_PROG_CTL_OR);
+}
 /* ISP word A: depth always, no depth write, ISPB follows; B: RGBA written */
 #define HT_ISPA_DEFAULT 0x01d00200u
 #define HT_ISPB_DEFAULT 0x000000f0u
@@ -893,7 +930,8 @@ sa_secondary(struct sgxws_ctx *c, uint32_t va, unsigned n, unsigned base)
    p[1] = 0x00000004;
    for (unsigned d = 0; d < dmas; d++) {
       p[4 * (d + 1)] = va + 64 * d;
-      p[4 * (d + 1) + 1] = (MIN2(n - 16 * d, 16) - 1) | (base + 16 * d) << 8;
+      p[4 * (d + 1) + 1] = ((MIN2(n - 16 * d, 16) - 1) | (base + 16 * d) << 8) |
+                           ht_hook(HT_HOOK_DOUTD_OR);
    }
    for (unsigned d = 0; d < dmas; d++)
       p[4 * rows + k++] = MOVS(d + 1, 0, 0, 1, DOUTD);
@@ -1326,7 +1364,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
             pds[0] = last_sec;
          /* b18-21: the secondary attributes, sa0 on, in 32s (1 the stock
           * triangles'; 2026-12-07); 1 doesn't reach sa31 (2026-12-07) */
-         pds[1] = ht_obj_ctl(c, p->psize) | ((p->sa_base + tri->n_sa) / 32 + 1) << 18;
+         pds[1] = ht_prog_ctl(c, p->psize) | ((p->sa_base + tri->n_sa) / 32 + 1) << 18;
          pds[2] = prog_prims[tri->prog];
          object_sets(w + tri->obj / 4, pds, 2 * p->n_sets, h->set_data + tri->sets,
                      &tri->isp, tri->v, tri->z, tri->rhw);
