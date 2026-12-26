@@ -1,0 +1,135 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Joseph Telaak
+#
+# powervr_sgx out of tree on the longterm kernels in docs/data/kernels.json
+# (docs/KERNELS.md): the newest release of each line, from kernel.org.
+#
+#   build   each line and architecture: the kernel (drm/ci/lts-kernel.sh), then
+#           the driver as powervr-sgx-dkms builds it, with W=1
+#           (drm/ci/lts-module.sh); on x86_64 also with the Cedarview binding
+#   boot    each line on x86_64: the module on the emulated SGX in a QEMU guest,
+#           running powervr_sgx_test's default set (tools/sgxemu/ci/guest-ci.sh)
+name: powervr-sgx-lts
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev, 'wip/**']
+    paths:
+      - drm/powervr_sgx/**
+      - drm/compat/**
+      - drm/ci/compat*
+      - drm/ci/lts*
+      - drm/dkms/**
+      - docs/data/kernels.json
+      - tools/sgxemu/ci/guest-ci.sh
+      - tools/sgxemu/run-guest.sh
+      - .github/workflows/powervr-sgx-lts.yml
+  pull_request:
+    paths:
+      - drm/powervr_sgx/**
+      - drm/compat/**
+      - drm/ci/compat*
+      - drm/ci/lts*
+      - drm/dkms/**
+      - docs/data/kernels.json
+      - tools/sgxemu/ci/guest-ci.sh
+      - tools/sgxemu/run-guest.sh
+      - .github/workflows/powervr-sgx-lts.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: powervr-sgx-lts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.m.outputs.build }}
+      boot: ${{ steps.m.outputs.boot }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: docs/data
+      - id: m
+        name: The kernels, from docs/data/kernels.json
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json
+          d = json.load(open("docs/data/kernels.json"))
+          k = [l for l in d["longterm"] if l["supported"]]
+          b = [{"series": l["series"], "arch": a} for l in k for a in l["arches"]]
+          # the minimum is built too (its last release), on every architecture
+          if d["minimum"] not in [l["series"] for l in k]:
+              b += [{"series": d["minimum"], "arch": a} for a in ["x86_64", "i386", "arm"]]
+          print("build=" + json.dumps(b))
+          print("boot=" + json.dumps([l["series"] for l in k if l.get("boot")]))
+          EOF
+          cat "$GITHUB_OUTPUT"
+
+  build:
+    needs: matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.matrix.outputs.build) }}
+    name: build (${{ matrix.series }}, ${{ matrix.arch }})
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Host tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bc bison flex libelf-dev libssl-dev \
+            ${{ matrix.arch == 'arm' && 'gcc-arm-linux-gnueabihf' || '' }}
+      - name: Linux ${{ matrix.series }} for ${{ matrix.arch }}
+        run: sh drm/ci/lts-kernel.sh ${{ matrix.series }} ${{ matrix.arch }} "$RUNNER_TEMP/k"
+      - name: powervr_sgx, as DKMS builds it
+        run: sh drm/ci/lts-module.sh "$RUNNER_TEMP/k/linux" ${{ matrix.arch }}
+      - name: powervr_sgx with the Cedarview binding
+        if: matrix.arch == 'x86_64'
+        run: sh drm/ci/lts-module.sh "$RUNNER_TEMP/k/linux" ${{ matrix.arch }} --cedarview
+
+  boot:
+    needs: matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        series: ${{ fromJSON(needs.matrix.outputs.boot) }}
+    name: boot (${{ matrix.series }}, emulated SGX)
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Host tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bc bison flex libelf-dev libssl-dev cpio \
+            musl-tools busybox-static python3-mako ninja-build libglib2.0-dev libpixman-1-dev python3-venv
+      - name: Linux ${{ matrix.series }}, a guest kernel
+        run: GUEST=1 sh drm/ci/lts-kernel.sh ${{ matrix.series }} x86_64 "$RUNNER_TEMP/k"
+      - name: sgx-asm and powervr_sgx_test
+        run: |
+          set -eux
+          sh ukernel/sgx-asm.sh "$RUNNER_TEMP/sgx-asm"
+          echo "SGX_ASM=$RUNNER_TEMP/sgx-asm/sgx-asm" >> "$GITHUB_ENV"
+          L=$RUNNER_TEMP/k/linux
+          make -C $L ARCH=x86_64 headers_install INSTALL_HDR_PATH=$RUNNER_TEMP/hdr
+          musl-gcc -static -O2 -fno-strict-aliasing -Wall -Wextra -Werror -I $RUNNER_TEMP/hdr/include \
+            -I $RUNNER_TEMP/hdr/include/drm -I drm/powervr_sgx/include/uapi/drm \
+            -o powervr_sgx_test drm/tests/powervr_sgx_test.c
+      - name: The module on the emulated SGX
+        run: |
+          set -eux
+          # KVM for the guest where the runner has it; QEMU's TCG otherwise
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
+          # the SGX545 bound as the CE5300 part, where guest-ci.sh has the profile
+          PROFILE=ce5300 BUSYBOX=/bin/busybox sh tools/sgxemu/ci/guest-ci.sh \
+            "$RUNNER_TEMP/k/linux" powervr_sgx_test "$RUNNER_TEMP/sgxemu"
