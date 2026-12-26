@@ -38,7 +38,7 @@ jobs:
             python3-packaging meson ninja-build pkg-config bison flex gcc g++ glslang-tools \
             libdrm-dev libexpat1-dev zlib1g-dev libudev-dev libelf-dev
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
@@ -56,7 +56,7 @@ jobs:
           git -C build/side log -1 --format='%H %s'
 
       - name: Mesa release tarball
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: build/tarballs
           key: shader-diff-mesa-${{ hashFiles('mesa/VERSION') }}
@@ -68,7 +68,7 @@ jobs:
       - name: The corpus
         run: python3 -I tools/usc/shader_diff.py dump build/work/sgxc build/out
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: shader-diff-${{ matrix.side }}
           path: build/out
@@ -81,14 +81,14 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: shader-diff-base
           path: build/base
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: shader-diff-head
           path: build/head
@@ -112,7 +112,7 @@ jobs:
             --summary "$GITHUB_STEP_SUMMARY" $json $allow
 
       # which cores' output changed, for required-gates (tools/ci/gates.py)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: shader-diff-result

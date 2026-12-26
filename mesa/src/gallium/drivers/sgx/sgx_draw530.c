@@ -926,13 +926,12 @@ sgx_draw530_fini(struct sgx_context *ctx)
 }
 
 /* Vertex texture fetch: the draw module's samples, gallivm's, so with LLVM
- * only (DRAW_USE_LLVM=0 has no sampler).  Opt-in (SGX_DEBUG=vtf) until
- * dEQP-GLES2's cube and textureLod vertex cases match */
+ * only (DRAW_USE_LLVM=0 has no sampler) */
 bool
 sgx_draw530_vtf(void)
 {
    return DRAW_LLVM_AVAILABLE && draw_get_option_use_llvm() &&
-          (sgx_drv_debug & SGX_DEBUG_VTF) && !(sgx_drv_debug & SGX_DEBUG_NO_VTF);
+          !(sgx_drv_debug & SGX_DEBUG_NO_VTF);
 }
 
 /* The vertex shader's units for gallivm: each texture's texels where the
