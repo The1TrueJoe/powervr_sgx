@@ -622,7 +622,7 @@ static const struct pvrsgx_core_info cores[] = {
 		.name = "Intel CE4100 (SGX535 1.2.1)",
 		.core_rev = 0x00010201,
 		.clock_hz = 400000000,
-		.fw_name = "powervr_sgx/sgx535_ukernel.bin",
+		.fw_name = "powervr_sgx/sgx535.usse",
 	},
 };
 

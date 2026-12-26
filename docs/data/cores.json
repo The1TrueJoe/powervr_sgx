@@ -92,7 +92,7 @@
       "name": "SGX535",
       "tier": "experimental",
       "isa": "USSE1",
-      "firmware": ["powervr_sgx/sgx535_ukernel.bin"],
+      "firmware": ["powervr_sgx/sgx535.usse"],
       "kconfig": ["DRM_POWERVR_SGX", "DRM_POWERVR_SGX_SGX535"],
       "options": [
         {
