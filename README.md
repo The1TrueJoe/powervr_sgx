@@ -243,7 +243,7 @@ how to start:
 | SGX545 | Cedarview, Clover Trail, CE5300 | Supported | [#559](https://github.com/The1TrueJoe/powervr_sgx/issues/559) |
 | SGX530 | TI OMAP3, AM335x, AM3517 | Experimental | [#560](https://github.com/The1TrueJoe/powervr_sgx/issues/560) |
 | SGX544 | Allwinner A31 and A83T, TI OMAP5 and AM57xx | Experimental | [#561](https://github.com/The1TrueJoe/powervr_sgx/issues/561) |
-| SGX535 | Intel CE4100, Poulsbo (GMA 500) | Bring-up | [#562](https://github.com/The1TrueJoe/powervr_sgx/issues/562) |
+| SGX535 | Intel CE4100, Poulsbo (GMA 500) | Experimental | [#562](https://github.com/The1TrueJoe/powervr_sgx/issues/562) |
 
 No driver experience is needed to help. Running the test stick, trying a game, or testing a
 board nobody has tried is just as useful as code.
