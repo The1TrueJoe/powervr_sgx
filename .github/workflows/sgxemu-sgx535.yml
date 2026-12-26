@@ -41,7 +41,9 @@ jobs:
         with:
           ref: ${{ inputs.kernel_ref || 'core/sgx535/kernel' }}
           path: src-kernel
-          sparse-checkout: drm/powervr_sgx
+          sparse-checkout: |
+            drm/powervr_sgx
+            docs/uapi
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ukernel_ref || 'core/sgx535/ukernel' }}
@@ -97,6 +99,8 @@ jobs:
           set -eux
           rm -rf drm/powervr_sgx ukernel
           cp -R src-kernel/drm/powervr_sgx drm/powervr_sgx
+          # the driver's generated command tables are symlinks into docs/uapi
+          rm -rf docs/uapi && cp -R src-kernel/docs/uapi docs/uapi
           cp -R src-ukernel/ukernel ukernel
           echo "kernel $(git -C src-kernel rev-parse HEAD) ukernel $(git -C src-ukernel rev-parse HEAD) tool $(git -C src-tool rev-parse HEAD)"
       - name: QEMU, the module and the microkernel (guest-ci.sh)
