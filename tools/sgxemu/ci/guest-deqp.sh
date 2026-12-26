@@ -74,9 +74,12 @@ done
 exit \$rc
 RUN
 
+# the model runs a job in one go under QEMU's lock while the guest's clock goes on: a
+# vertex-texture cube job takes seconds there, past the driver's 2 s hang timeout (#821)
 set +e
 sh "$TOP/tools/sgxemu/run-guest.sh" --arch x86_64 --profile "$PROFILE" --qemu "$W/qemu" \
 	--kernel "$BZ" --modules "$W/modules" --firmware "$W/ukernel/$CORE.fw" \
+	--module-args "job_timeout_ms=${GUEST_JOB_TIMEOUT_MS:-30000}" \
 	--host-root --run "sh $E/run.sh" --timeout "${GUEST_TIMEOUT_S:-19800}" \
 	--trace "${SGXEMU_GUEST_TRACE:-10}" --keep "$OUT/guest" > "$OUT/console.log" 2>&1
 RC=$?
