@@ -95,8 +95,6 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "after every flushed render with a depth buffer, wait for it and write its ZLS buffer to /tmp/sgx-zls-<n>-<w>x<h>-<format>-s<samples>.bin (the layout test, docs/TEX.md section 7)"},
    {"novtf", SGX_DEBUG_NO_VTF,
     "no vertex texture fetch (16 sampler units in the vertex stage, which ES 3.0 asks for)"},
-   {"vtf", SGX_DEBUG_VTF,
-    "the SGX530's vertex texture fetch, sampled on the CPU by the draw module (off by default: some cube and LOD samples still mismatch)"},
    {"notex3d", SGX_DEBUG_NO_TEX3D,
     "3D textures one texel, sampled as 2D ones (0.2.4 and earlier), not volumes up to 256 on a side (docs/TEX.md section 14), and so no ES 3.0"},
    {"notbo", SGX_DEBUG_NO_TBO,
