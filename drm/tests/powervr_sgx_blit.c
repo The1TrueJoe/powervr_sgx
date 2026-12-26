@@ -39,7 +39,7 @@
  *   -R x0,y0,x1,y1   render only these tiles
  *   -k mask    the in1 bits that run the ptoff task (default 8)
  *   -j         the ptoff event runs the end-of-tile program too
- *   -Y         the clear as one job per tile
+ *   -Y         the clear, or each copy, as one job per tile
  *   -U bits    ORed into the end-of-tile task's DOUTU word 0
  *   -H         a host-written parameter buffer for tile (0,0) (addresses printed), rendered
  *              through the SGX530 transfer extension (render type 0)
@@ -715,13 +715,24 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 	return xioctl(DRM_IOCTL_SYNCOBJ_WAIT, &w);
 }
 
+/* -Y (bring-up): the clear, or each copy, as one job per tile, each waited for */
+static int per_tile_jobs;
+
 static int blit(const struct sgxtex_surface *src, const struct sgxtex_surface *dst, int filter)
 {
-	return submit(src, dst, filter, 0);
-}
+	int e = 0;
 
-/* -Y (bring-up): the clear as one job per tile, each waited for */
-static int per_tile_jobs;
+	if (!per_tile_jobs)
+		return submit(src, dst, filter, 0);
+	for (int y = 0; y < (int)(dst->h + 15) / 16; y++)
+		for (int x = 0; x < (int)(dst->w + 15) / 16; x++) {
+			tile_range[0] = tile_range[2] = x;
+			tile_range[1] = tile_range[3] = y;
+			e |= submit(src, dst, filter, 0);
+		}
+	tile_range[0] = -1;
+	return e;
+}
 
 static int clear(const struct sgxtex_surface *dst)
 {
