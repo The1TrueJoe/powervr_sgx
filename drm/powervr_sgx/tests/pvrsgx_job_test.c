@@ -174,8 +174,8 @@ static void job_test_ovl_turn(struct kunit *test)
 		KUNIT_FAIL_AND_ABORT(test, "no memory");
 	}
 	spin_lock_init(lock);
-	dma_fence_init(held, &job_test_fence_ops, lock, dma_fence_context_alloc(1), 1);
-	dma_fence_init(other, &job_test_fence_ops, lock, dma_fence_context_alloc(1), 1);
+	dma_fence_init(held, &job_test_fence_ops, lock, dma_fence_context_alloc(1), 1, 0);
+	dma_fence_init(other, &job_test_fence_ops, lock, dma_fence_context_alloc(1), 1, 0);
 
 	KUNIT_EXPECT_NULL(test, ovl_turn_wait(&ovl, other));
 	ovl.turn = dma_fence_get(held);

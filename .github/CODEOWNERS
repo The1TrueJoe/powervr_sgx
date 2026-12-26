@@ -49,4 +49,12 @@
 
 # Repository settings, CI and release machinery: the maintainer only.
 /.github/                           @The1TrueJoe
+# What decides what passes or runs with a token: a person's review, enforced by the ruleset
+/tools/ci/                          @The1TrueJoe
+/tools/lint/                        @The1TrueJoe
+/tools/release/                     @The1TrueJoe
+/docs/uapi/                         @The1TrueJoe
+/drm/powervr_sgx/include/uapi/      @The1TrueJoe
+/ukernel/golden/                    @The1TrueJoe
+/mesa/src/gallium/drivers/sgx/ci/   @The1TrueJoe
 /docs/CORES.md                      @The1TrueJoe

@@ -46,9 +46,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
@@ -66,7 +65,7 @@ jobs:
           # a branch from before the data checks has no check-data script
           npm run --if-present check-data
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: site
           path: site/dist
@@ -80,8 +79,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Tools
         run: |
           sudo apt-get update -qq
@@ -150,7 +148,7 @@ jobs:
           while read -r tag; do dirs="$dirs debs/$tag"; done < tags.txt
           sh tools/release/apt-repo.sh apt "$SIGNING_FPR" $dirs
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: site
           path: site-dist
@@ -181,7 +179,7 @@ jobs:
           wc -l pages.txt
           grep -E '^(dists|pool)/|^powervr-sgx\.' pages.txt
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: pages
 
@@ -197,4 +195,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
