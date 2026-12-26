@@ -1,0 +1,89 @@
+---
+// SPDX-License-Identifier: MIT
+// Tests passed per release, stacked by suite (docs/data/releases.json).
+import Plate from '../Plate.astro';
+import { fmtTick, niceScale, releasesData } from '../../lib/data';
+
+interface Props {
+	n?: number;
+}
+const { n } = Astro.props;
+const d = releasesData();
+const rows = d.releases.filter((r) => r.passed && Object.keys(r.passed).length);
+const suites = d.suites.filter((s) => rows.some((r) => r.passed?.[s.id]));
+const total = (r: (typeof rows)[number]) => suites.reduce((a, s) => a + (r.passed?.[s.id] ?? 0), 0);
+const { max, ticks } = niceScale(Math.max(...rows.map(total)));
+
+const W = 600;
+const L = 62; // release labels
+const R = 64; // total labels
+const top = 6;
+const rowH = 34;
+const barH = 22;
+const H = top + rows.length * rowH + 26;
+const x = (v: number) => L + (v / max) * (W - L - R);
+const GAP = 2;
+const rr = 4;
+// a segment; the last one of a bar gets the rounded data end
+const seg = (x0: number, x1: number, y: number, last: boolean) => {
+	const w = Math.max(0, x1 - x0);
+	if (!last || w <= rr) return `M${x0},${y}h${w}v${barH}h${-w}z`;
+	return `M${x0},${y}h${w - rr}a${rr},${rr} 0 0 1 ${rr},${rr}v${barH - 2 * rr}a${rr},${rr} 0 0 1 ${-rr},${rr}h${-(w - rr)}z`;
+};
+const fmt = (v: number) => v.toLocaleString('en-US');
+const first = rows[0];
+const last = rows[rows.length - 1];
+---
+
+<Plate n={n} title="Conformance tests passed, per release" meta="SGX545">
+	<ul class="legend-row" aria-hidden="true">
+		{suites.map((s, i) => <li><span class="swatch" style={`background:var(--c${i + 1})`} />{s.name}</li>)}
+	</ul>
+	<div class="chart-scroll">
+		<svg class="chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Tests passed per release: ${rows.map((r) => `${r.version} ${fmt(total(r))}`).join(', ')}.`}>
+			{
+				ticks.map((t) => (
+					<g>
+						<line class={t === 0 ? 'axis' : 'grid'} x1={x(t)} x2={x(t)} y1={top - 4} y2={top + rows.length * rowH} />
+						<text x={x(t)} y={H - 6} text-anchor="middle" font-size="12" class="t-mono">{fmtTick(t)}</text>
+					</g>
+				))
+			}
+			{
+				rows.map((r, ri) => {
+					const y = top + ri * rowH + (rowH - barH) / 2;
+					const parts = suites.map((s, i) => ({ s, i, v: r.passed?.[s.id] ?? 0 })).filter((p) => p.v > 0);
+					let acc = 0;
+					return (
+						<g>
+							<text x={L - 10} y={y + barH / 2 + 4.5} text-anchor="end" font-size="13" class="t-strong t-mono">{r.version}</text>
+							{parts.map((p, k) => {
+								const x0 = x(acc) + (k ? GAP / 2 : 0);
+								acc += p.v;
+								const isLast = k === parts.length - 1;
+								const x1 = x(acc) - (isLast ? 0 : GAP / 2);
+								return (
+									<path class="hit" d={seg(x0, x1, y, isLast)} style={`fill:var(--c${p.i + 1})`}>
+										<title>{`${r.version}, ${p.s.name}: ${fmt(p.v)} passed`}</title>
+									</path>
+								);
+							})}
+							<text x={x(acc) + 8} y={y + barH / 2 + 4.5} font-size="13" class="t-strong">{fmt(total(r))}</text>
+						</g>
+					);
+				})
+			}
+		</svg>
+	</div>
+	<Fragment slot="caption">
+		Every whole-list sweep on a CE5300 board, from {first.version} ({fmt(total(first))} passed) to {last.version} ({fmt(total(last))}),
+		with no GPU timeouts, faults or oopses in the last. Bug-fix releases without a sweep are left out.
+		Source: <code>docs/data/releases.json</code> and the release notes.
+	</Fragment>
+	<table slot="table">
+		<thead><tr><th>Release</th>{suites.map((s) => <th class="n">{s.name}</th>)}<th class="n">Total</th></tr></thead>
+		<tbody>
+			{rows.map((r) => <tr><td>{r.version}</td>{suites.map((s) => <td class="n">{r.passed?.[s.id] ? fmt(r.passed[s.id]) : ''}</td>)}<td class="n">{fmt(total(r))}</td></tr>)}
+		</tbody>
+	</table>
+</Plate>

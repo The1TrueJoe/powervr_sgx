@@ -1241,6 +1241,12 @@ struct sgx_gs_pass_key {
    /* what the geometry shader's own uniforms move by (past the vertex
     * shader's) */
    uint16_t uniform_base;
+   /* what the geometry shader's texture units move by (past the vertex
+    * shader's) */
+   uint8_t tex_base;
+   /* what the geometry shader's uniform blocks move by (past the vertex
+    * shader's) */
+   uint8_t ubo_base;
    /* a corner's record: a vec4 per vertex input (as the draw fetches it),
     * then the vertex id when vertex_id */
    uint8_t record_vec4s;
@@ -1254,6 +1260,9 @@ struct sgx_gs_pass_info {
                                  * a spare primitive's at the end included */
    uint8_t n_out;               /* vec4s a vertex */
    uint8_t pos;                 /* the vec4 of gl_Position, or 0xff */
+   /* the vec4, in an input primitive's slots, whose x is the vertices of
+    * the primitives it emitted (a float; PRIMITIVES_GENERATED) */
+   uint16_t count_vec4;
    uint8_t loc[SGX_GS_MAX_OUT]; /* each vec4's varying slot */
 };
 /* The pass: a vertex program run once per input primitive (its vertex id);
@@ -1263,10 +1272,22 @@ struct nir_shader *sgx_nir_gs_pass(const struct nir_shader *vs,
                                    const struct sgx_gs_pass_key *key,
                                    struct sgx_gs_pass_info *info,
                                    const char **why);
-/* The draw's vertex program: slot vec4 j from generic attribute j to the
- * geometry shader's outputs */
+/* the draw's options (sgx_nir_gs_copy) */
+struct sgx_gs_copy_opts {
+   /* >= 0: only the primitives whose gl_Layer is the w of uniform vec4
+    * layer_k (the key's units) are drawn; -1: all */
+   int layer_k;
+   /* the slots loaded by gl_VertexID from the y of uniform vec4 k (the
+    * slots' address), not fetched as attributes: for outputs past the
+    * varying sets, whose spill input a slot DMA can't feed */
+   bool load;
+   unsigned k;
+};
+/* The draw's vertex program: slot vec4 j from generic attribute j (or
+ * loaded, opts->load) to the geometry shader's outputs */
 struct nir_shader *sgx_nir_gs_copy(const struct nir_shader *gs,
-                                   const struct sgx_gs_pass_info *info);
+                                   const struct sgx_gs_pass_info *info,
+                                   const struct sgx_gs_copy_opts *opts);
 
 #ifdef __cplusplus
 }

@@ -4178,6 +4178,7 @@ TEST_F(sgx_compile_test, geometry_pass)
    EXPECT_EQ(info.slots, 6u); /* and the spare triangle */
    EXPECT_EQ(info.n_out, 2u);
    EXPECT_EQ(info.loc[info.pos], VARYING_SLOT_POS);
+   EXPECT_EQ(info.count_vec4, 3u * 2u + info.pos); /* the spare's position */
 
    /* compiled as the driver compiles it: the vertex id an attribute */
    nir_variable *vid =
@@ -4201,11 +4202,156 @@ TEST_F(sgx_compile_test, geometry_pass)
    sgx_shader_free(&out);
    compiled = false;
 
-   nir_shader *copy = sgx_nir_gs_copy(gb.shader, &info);
+   const struct sgx_gs_copy_opts all = {-1};
+   nir_shader *copy = sgx_nir_gs_copy(gb.shader, &info, &all);
    ralloc_free(b.shader);
    b.shader = copy;
    ASSERT_TRUE(compile()) << out.log;
    expect_decodes();
+   ralloc_free(vb.shader);
+   ralloc_free(gb.shader);
+}
+
+/* samplers in both shaders of a pass: the geometry shader's units after
+ * the vertex shader's (tex_base), both sampled as a vertex program's */
+TEST_F(sgx_compile_test, geometry_pass_samplers)
+{
+   native = true;
+   const nir_shader_compiler_options *o = sgx_nir_options();
+   const struct glsl_type *t2d =
+      glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT);
+   nir_builder vb = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, o, "vs");
+   nir_variable *a =
+      nir_variable_create(vb.shader, nir_var_shader_in, glsl_vec4_type(), "a");
+   a->data.location = VERT_ATTRIB_GENERIC0;
+   nir_variable *vpos = nir_variable_create(vb.shader, nir_var_shader_out,
+                                            glsl_vec4_type(), "gl_Position");
+   vpos->data.location = VARYING_SLOT_POS;
+   nir_variable *h = nir_variable_create(vb.shader, nir_var_uniform, t2d, "h");
+   nir_def *av = nir_load_var(&vb, a);
+   nir_store_var(
+      &vb, vpos,
+      nir_fadd(&vb, av, sample_dim(&vb, h, nir_trim_vector(&vb, av, 2))), 0xf);
+
+   nir_builder gb =
+      nir_builder_init_simple_shader(MESA_SHADER_GEOMETRY, o, "gs");
+   gb.shader->info.gs.input_primitive = MESA_PRIM_TRIANGLES;
+   gb.shader->info.gs.output_primitive = MESA_PRIM_TRIANGLE_STRIP;
+   gb.shader->info.gs.vertices_out = 3;
+   gb.shader->info.gs.invocations = 1;
+   nir_variable *ipos = nir_variable_create(
+      gb.shader, nir_var_shader_in, glsl_array_type(glsl_vec4_type(), 3, 0),
+      "gl_in_Position");
+   ipos->data.location = VARYING_SLOT_POS;
+   nir_variable *opos = nir_variable_create(gb.shader, nir_var_shader_out,
+                                            glsl_vec4_type(), "gl_Position");
+   opos->data.location = VARYING_SLOT_POS;
+   nir_variable *g = nir_variable_create(gb.shader, nir_var_uniform, t2d, "g");
+   for (unsigned i = 0; i < 3; i++) {
+      nir_def *p = nir_load_deref(
+         &gb,
+         nir_build_deref_array_imm(&gb, nir_build_deref_var(&gb, ipos), i));
+      nir_store_var(
+         &gb, opos,
+         nir_fadd(&gb, p, sample_dim(&gb, g, nir_trim_vector(&gb, p, 2))), 0xf);
+      nir_emit_vertex(&gb, .stream_id = 0);
+   }
+   nir_end_primitive(&gb, .stream_id = 0);
+
+   /* (st's masks, from its sampler lowering) */
+   BITSET_SET(vb.shader->info.textures_used, 0);
+   BITSET_SET(vb.shader->info.samplers_used, 0);
+   BITSET_SET(gb.shader->info.textures_used, 0);
+   BITSET_SET(gb.shader->info.textures_used_by_txf, 0);
+   BITSET_SET(gb.shader->info.samplers_used, 0);
+
+   struct sgx_gs_pass_key key = {};
+   struct sgx_gs_pass_info info;
+   const char *why = NULL;
+   key.k = 2772;
+   key.record_vec4s = 1;
+   key.tex_base = 1;
+   nir_shader *pass = sgx_nir_gs_pass(vb.shader, gb.shader, &key, &info, &why);
+   ASSERT_NE(pass, nullptr) << why;
+   unsigned bindings = 0;
+   nir_foreach_variable_with_modes (var, pass, nir_var_uniform)
+      if (glsl_type_is_sampler(glsl_without_array(var->type)))
+         bindings |= 1u << var->data.binding;
+   EXPECT_EQ(bindings, 3u);
+   /* the driver's variant key and units come from the masks */
+   EXPECT_EQ(pass->info.textures_used[0], 3u);
+   EXPECT_EQ(pass->info.textures_used_by_txf[0], 2u);
+   EXPECT_EQ(pass->info.samplers_used[0], 3u);
+
+   nir_variable *vid =
+      nir_variable_create(pass, nir_var_shader_in, glsl_ivec4_type(), "vid");
+   vid->data.location = VERT_ATTRIB_GENERIC0;
+   nir_shader_intrinsics_pass(pass, vertex_id_input, nir_metadata_none, vid);
+   ralloc_free(b.shader);
+   b.shader = pass;
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_GE(out.n_samples, 2u);
+   for (unsigned n = 0; n < out.n_samples; n++)
+      EXPECT_TRUE(out.samples[n].dependent);
+   ralloc_free(vb.shader);
+   ralloc_free(gb.shader);
+}
+
+/* a geometry shader's uniform block in a pass: its block number after the
+ * vertex shader's (ubo_base), and the pass counts both shaders' blocks */
+TEST_F(sgx_compile_test, geometry_pass_ubo_base)
+{
+   const nir_shader_compiler_options *o = sgx_nir_options();
+   nir_builder vb = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, o, "vs");
+   nir_variable *a =
+      nir_variable_create(vb.shader, nir_var_shader_in, glsl_vec4_type(), "a");
+   a->data.location = VERT_ATTRIB_GENERIC0;
+   nir_variable *vpos = nir_variable_create(vb.shader, nir_var_shader_out,
+                                            glsl_vec4_type(), "gl_Position");
+   vpos->data.location = VARYING_SLOT_POS;
+   nir_store_var(&vb, vpos, nir_load_var(&vb, a), 0xf);
+   vb.shader->info.num_ubos = 2;
+
+   nir_builder gb =
+      nir_builder_init_simple_shader(MESA_SHADER_GEOMETRY, o, "gs");
+   gb.shader->info.gs.input_primitive = MESA_PRIM_POINTS;
+   gb.shader->info.gs.output_primitive = MESA_PRIM_POINTS;
+   gb.shader->info.gs.vertices_out = 1;
+   gb.shader->info.gs.invocations = 1;
+   gb.shader->info.num_ubos = 1;
+   nir_variable *opos = nir_variable_create(gb.shader, nir_var_shader_out,
+                                            glsl_vec4_type(), "gl_Position");
+   opos->data.location = VARYING_SLOT_POS;
+   nir_store_var(
+      &gb, opos,
+      nir_load_ubo(&gb, 4, 32, nir_imm_int(&gb, 0), nir_imm_int(&gb, 0),
+                   .align_mul = 16, .range = ~0u),
+      0xf);
+   nir_emit_vertex(&gb, .stream_id = 0);
+
+   struct sgx_gs_pass_key key = {};
+   struct sgx_gs_pass_info info;
+   const char *why = NULL;
+   key.k = 2772;
+   key.record_vec4s = 1;
+   key.ubo_base = 2;
+   nir_shader *pass = sgx_nir_gs_pass(vb.shader, gb.shader, &key, &info, &why);
+   ASSERT_NE(pass, nullptr) << why;
+   EXPECT_EQ(pass->info.num_ubos, 3u);
+   unsigned blocks = 0;
+   nir_foreach_function_impl (impl, pass)
+      nir_foreach_block (block, impl)
+         nir_foreach_instr (instr, block)
+            if (instr->type == nir_instr_type_intrinsic &&
+                nir_instr_as_intrinsic(instr)->intrinsic ==
+                   nir_intrinsic_load_ubo) {
+               nir_src *bs = &nir_instr_as_intrinsic(instr)->src[0];
+               ASSERT_TRUE(nir_src_is_const(*bs));
+               blocks |= 1u << nir_src_as_uint(*bs);
+            }
+   EXPECT_EQ(blocks, 4u);
+   ralloc_free(pass);
    ralloc_free(vb.shader);
    ralloc_free(gb.shader);
 }

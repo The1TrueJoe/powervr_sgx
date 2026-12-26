@@ -9269,19 +9269,23 @@ sgx_compile_remat(nir_shader *nir, const struct sgx_compile_options *opts,
    if (choose && (keep ? facts.kept_uses : ret != 0) &&
        (ret || (opts->remat == SGX_REMAT_NONE && out->stage == MESA_SHADER_FRAGMENT &&
                 sgx2_past_fast_window(out)))) {
-      struct sgx_shader again;
-      const int ret2 = sgx_compile_once(copy, opts, vary, !keep, &again, &facts);
+      /* (on the heap: tens of KB, and the caller's stack may be small) */
+      struct sgx_shader *again = calloc(1, sizeof(*again));
+      const int ret2 =
+         again ? sgx_compile_once(copy, opts, vary, !keep, again, &facts) : -1;
 
-      if (ret || (!ret2 && sgx2_better(debug2, &again, out))) {
+      if (again && (ret || (!ret2 && sgx2_better(debug2, again, out)))) {
          sgx_shader_free(out);
-         *out = again;
+         *out = *again;
          out->remat = keep ? SGX_REMAT_USES : SGX_REMAT_KEEPS;
          *merged = facts.merged;
          ret = ret2;
       } else {
-         sgx_shader_free(&again);
+         if (again)
+            sgx_shader_free(again);
          out->remat = SGX_REMAT_KEEPS;
       }
+      free(again);
    }
    ralloc_free(copy);
    return ret;
@@ -9326,19 +9330,23 @@ usse1_compile(nir_shader *nir, const struct sgx_compile_options *opts,
       }
       /* (the copy is spent by a compile: the next one needs a copy of its own) */
       nir_shader *again_nir = nir_shader_clone(NULL, copy);
-      struct sgx_shader again;
+      struct sgx_shader *again = calloc(1, sizeof(*again));
       bool merged_again = false;
 
-      if (!sgx_compile_remat(again_nir, &plain, vary, &again, &merged_again)) {
+      if (again &&
+          !sgx_compile_remat(again_nir, &plain, vary, again, &merged_again)) {
          ralloc_free(again_nir);
          ralloc_free(copy);
          sgx_shader_free(out);
-         *out = again;
+         *out = *again;
+         free(again);
          out->fallback = steps[k];
          return 0;
       }
       ralloc_free(again_nir);
-      sgx_shader_free(&again);
+      if (again)
+         sgx_shader_free(again);
+      free(again);
    }
    ralloc_free(copy);
    return ret;

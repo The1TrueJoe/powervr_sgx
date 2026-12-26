@@ -32,6 +32,7 @@
 #include "pvrsgx_prime.h"
 #include "pvrsgx_render.h"
 #include "pvrsgx_transfer.h"
+#include "pvrsgx_tskip.h"
 #include "pvrsgx_validate.h"
 #include "pvrsgx_vm.h"
 
@@ -303,6 +304,30 @@ struct pvrsgx_device *pvrsgx_alloc(struct device *dev)
 }
 
 /*
+ * A core in bring-up with no microkernel (struct pvrsgx_device.hw_only): no
+ * render node and no file operations, so nothing reaches it but debugfs.
+ */
+static const struct drm_driver pvrsgx_drm_driver_hw_only = {
+#if defined(CONFIG_DEBUG_FS)
+	.debugfs_init = pvrsgx_debugfs_init,
+#endif
+	.name = PVRSGX_DRIVER_NAME,
+	.desc = PVRSGX_DRIVER_DESC,
+	.major = PVRSGX_DRIVER_MAJOR,
+	.minor = PVRSGX_DRIVER_MINOR,
+};
+
+struct pvrsgx_device *pvrsgx_alloc_hw_only(struct device *dev)
+{
+	struct pvrsgx_device *sdev = devm_drm_dev_alloc(dev, &pvrsgx_drm_driver_hw_only,
+							struct pvrsgx_device, base);
+
+	if (!IS_ERR(sdev))
+		sdev->hw_only = true;
+	return sdev;
+}
+
+/*
  * Stop the GPU as it is powered, then undo runtime PM: a suspended GPU is
  * stopped already, and undoing runtime PM first could let a parent (ti-sysc)
  * gate its clocks while the stop still writes registers.
@@ -355,6 +380,8 @@ static void unbind_drain(struct pvrsgx_device *sdev)
 {
 	unsigned long end = jiffies + msecs_to_jiffies(PVRSGX_UNBIND_DRAIN_MS);
 
+	if (sdev->hw_only)
+		return;
 	for (;;) {
 		pvrsgx_ccb_inval_reap(sdev, true);
 		pvrsgx_kobj_reap(sdev, U64_MAX, U64_MAX);
@@ -391,7 +418,11 @@ void pvrsgx_shutdown_common(struct pvrsgx_device *sdev)
 		return;
 	cancel_work_sync(&sdev->prewarm_work);
 	active = pm_runtime_get_if_active(sdev->base.dev);
-	pvrsgx_job_unplug(sdev);
+	pvrsgx_tskip_flush();
+	if (sdev->hw_only)
+		pvrsgx_hw_unplug(sdev);
+	else
+		pvrsgx_job_unplug(sdev);
 	if (active > 0)
 		pm_runtime_put_noidle(sdev->base.dev);
 }
@@ -403,7 +434,13 @@ void pvrsgx_shutdown_common(struct pvrsgx_device *sdev)
 enum pvrsgx_part_id {
 	PVRSGX_PART_CE5300,
 	PVRSGX_PART_CLOVER_TRAIL,
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_EMU)
+	PVRSGX_PART_EMU,
+#endif
 };
+
+/* The emulated SGX544's clock: the A31's, the emulator's default profile. */
+#define PVRSGX_EMU_CLOCK_HZ		300000000
 
 static const struct pvrsgx_part pvrsgx_parts[] = {
 	[PVRSGX_PART_CE5300] = {
@@ -428,6 +465,19 @@ static const struct pvrsgx_part pvrsgx_parts[] = {
 		 */
 		.flags = PVRSGX_PART_ISLAND_ALWAYS_ON | PVRSGX_PART_VDC_IRQ,
 	},
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_EMU)
+	/*
+	 * An emulated SGX544 (tools/sgxemu, QEMU's sgxemu-pci): the window is
+	 * all of BAR 0, the interrupt INTx. The clock is the A31's, which the
+	 * emulator's default profile runs at.
+	 */
+	[PVRSGX_PART_EMU] = {
+		.name = "emulated SGX544",
+		.core = PVRSGX_CORE_SGX544,
+		.clock_hz = PVRSGX_EMU_CLOCK_HZ,
+		.regs_off = 0,
+	},
+#endif
 };
 
 static int pvrsgx_probe(struct pci_dev *pdev, const struct pci_device_id *id)
@@ -505,12 +555,18 @@ static void pvrsgx_shutdown(struct pci_dev *pdev)
 /* The SGX's own PCI functions: the CE5300's, and Clover Trail's. */
 #define PVRSGX_PCI_ID_CE5300		0x089b
 #define PVRSGX_PCI_ID_CLOVER_TRAIL	0x08cf
+/* QEMU's sgxemu-pci (tools/sgxemu/qemu/sgxemu.c), under QEMU's vendor ID. */
+#define PVRSGX_PCI_ID_EMU		0x5440
 
 static const struct pci_device_id pvrsgx_pci_ids[] = {
 	/* SGX545 on its own function */
 	{ PCI_VDEVICE(INTEL, PVRSGX_PCI_ID_CE5300), PVRSGX_PART_CE5300 },
 	/* Atom Z2760 */
 	{ PCI_VDEVICE(INTEL, PVRSGX_PCI_ID_CLOVER_TRAIL), PVRSGX_PART_CLOVER_TRAIL },
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_EMU)
+	/* emulated, never hardware */
+	{ PCI_VDEVICE(REDHAT, PVRSGX_PCI_ID_EMU), PVRSGX_PART_EMU },
+#endif
 	{ }
 };
 MODULE_DEVICE_TABLE(pci, pvrsgx_pci_ids);
@@ -574,7 +630,9 @@ static void live_report(struct pvrsgx_device *sdev)
 	drm_warn(&sdev->base, "unload: DRM device refs %u: files %d, VMs %d, VM frees %d, contexts %d, jobs %d, invalidate waiters %u, lost %d\n",
 		 kref_read(&sdev->base.ref) - 1, atomic_read(&l->files), atomic_read(&l->vms),
 		 atomic_read(&l->vm_frees), atomic_read(&l->contexts), atomic_read(&l->jobs),
-		 pvrsgx_ccb_inval_pending(sdev), READ_ONCE(sdev->lost));
+		 sdev->hw_only ? 0 : pvrsgx_ccb_inval_pending(sdev), READ_ONCE(sdev->lost));
+	if (sdev->hw_only)
+		return;
 	pvrsgx_vm_report(sdev);
 	pvrsgx_kobj_report(sdev);
 }
@@ -586,7 +644,7 @@ static void live_report(struct pvrsgx_device *sdev)
  */
 static void live_rescue(struct pvrsgx_device *sdev)
 {
-	if (!READ_ONCE(sdev->lost))
+	if (sdev->hw_only || !READ_ONCE(sdev->lost))
 		return;
 	pvrsgx_ccb_inval_reap(sdev, true);
 	pvrsgx_kobj_reap(sdev, U64_MAX, U64_MAX);
@@ -669,6 +727,7 @@ static void __exit pvrsgx_exit(void)
 	}
 	/* Then: drains the puts that released them, still returning. */
 	destroy_workqueue(pvrsgx_put_wq);
+	pvrsgx_tskip_fini();
 }
 module_exit(pvrsgx_exit);
 

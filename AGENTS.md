@@ -124,6 +124,7 @@ Next:
 - **M8, GL 3.1:** TBOs, primitive restart, rect textures, sync objects.
 - **Video decode:** review and land #37 to #40.
 - **Other cores:** the SGX530 when there's new information on its first frame; new cores through `docs/porting/`.
+- **A second USSE2 (Series 5XT) core:** split the SGX544's files into family code first, as `docs/porting/new-core.md` ("The Series 5XT split") says, before adding the core.
 
 The point of GL3 on this GPU is that apps start and run correctly. It won't be fast.
 

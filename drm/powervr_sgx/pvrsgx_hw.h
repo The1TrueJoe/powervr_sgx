@@ -44,9 +44,21 @@
 /* PDS_EXEC_BASE, reached through the SGX544's cr_b30 control register. */
 #define SGX544_CR_0B30				0x0b30	/* unnamed; 0x100 at start */
 #define   SGX544_CR_0B30_INIT			0x00000100
+/*
+ * The perf counter block, sixteen words from 0x0b40 to 0x0b7c. Meaning
+ * unknown: pvrsgx_gputime.c reads it for discovery, never writes it.
+ */
+#define SGX544_CR_0B40				0x0b40
+#define SGX544_CR_0B7C				0x0b7c
+#define SGX544_CR_0B40_WORDS			16
 /* The SGX530's event PDS data words, at the §9 launch (pvrsgx_fw.c, edm_init). */
 #define SGX530_CR_EVENT_PDS_DATA0_INIT		0x00000003
 #define SGX530_CR_EVENT_PDS_DATA1_INIT		0x00013d01
+
+/* EVENT_TIMER (SGX544): b24 runs it, b0-23 are its period in core clocks. */
+#define   SGX_CR_EVENT_TIMER_RUN_SHIFT		24
+#define   SGX_CR_EVENT_TIMER_RUN_FLAG		BIT(SGX_CR_EVENT_TIMER_RUN_SHIFT)
+#define   SGX_CR_EVENT_TIMER_PERIOD_MASK	GENMASK(23, 0)
 
 /*
  * SGX544MP (docs/porting/cores/sgx544-a31.md): a 64 KiB window of 16 KiB

@@ -329,7 +329,7 @@ static void probe_init_write(struct pvrsgx_device *sdev, const char *when)
  */
 void pvrsgx_probe_init_regs(struct pvrsgx_device *sdev)
 {
-	if (READ_ONCE(probe_init_late)) {
+	if (READ_ONCE(probe_init_late) && !sdev->hw_only) {
 		sdev->probe_init_pending = true;
 		return;
 	}
@@ -876,12 +876,25 @@ static int fw_arenas(struct pvrsgx_device *sdev)
 	return fw_build(sdev, f->image);
 }
 
-/* The file under its name, else under its deprecated one. */
+/*
+ * Bring-up (SGX544): another microkernel image, so that a test never overwrites the
+ * default's file. The path request_firmware() takes, below /lib/firmware.
+ */
+static char *pvrsgx_sgx544_fw_name;
+module_param_named(sgx544_fw_name, pvrsgx_sgx544_fw_name, charp, 0444);
+MODULE_PARM_DESC(sgx544_fw_name, "Bring-up (SGX544): load this microkernel image in place of the default (default: none)");
+
+/* The file under its name, else under its deprecated one; sgx544_fw_name's alone if given. */
 static int fw_request(struct pvrsgx_device *sdev, const struct firmware **fw)
 {
 	const struct pvrsgx_core_info *c = sdev->core;
 	int err;
 
+	if (sdev->family->core == PVRSGX_CORE_SGX544 && pvrsgx_sgx544_fw_name &&
+	    *pvrsgx_sgx544_fw_name) {
+		sdev->fw.name = pvrsgx_sgx544_fw_name;
+		return request_firmware(fw, pvrsgx_sgx544_fw_name, sdev->base.dev);
+	}
 	sdev->fw.name = c->fw_name;
 	err = firmware_request_nowarn(fw, c->fw_name, sdev->base.dev);
 	if (!err || !c->fw_legacy)
@@ -904,7 +917,7 @@ int pvrsgx_fw_init(struct pvrsgx_device *sdev)
 	ida_init(&f->pd_slots);
 	err = fw_request(sdev, &fw);
 	if (err) {
-		drm_err(&sdev->base, "no microkernel: %s (%d)\n", sdev->core->fw_name, err);
+		drm_err(&sdev->base, "no microkernel: %s (%d)\n", f->name, err);
 		return err;
 	}
 	err = ukfw_load(sdev, fw);

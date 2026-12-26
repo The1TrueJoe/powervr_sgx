@@ -95,6 +95,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "after every flushed render with a depth buffer, wait for it and write its ZLS buffer to /tmp/sgx-zls-<n>-<w>x<h>-<format>-s<samples>.bin (the layout test, docs/TEX.md section 7)"},
    {"novtf", SGX_DEBUG_NO_VTF,
     "no vertex texture fetch (16 sampler units in the vertex stage, which ES 3.0 asks for)"},
+   {"vtf", SGX_DEBUG_VTF,
+    "the SGX530's vertex texture fetch, sampled on the CPU by the draw module (off by default: some cube and LOD samples still mismatch)"},
    {"notex3d", SGX_DEBUG_NO_TEX3D,
     "3D textures one texel, sampled as 2D ones (0.2.4 and earlier), not volumes up to 256 on a side (docs/TEX.md section 14), and so no ES 3.0"},
    {"notbo", SGX_DEBUG_NO_TBO,
@@ -135,6 +137,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "drive a core that is being brought up (docs/CORES.md's bring-up tier), which is refused otherwise"},
    {"gs", SGX_DEBUG_GS,
     "geometry shaders and GLSL 1.50 (GPU passes, docs/GL3.md), before GL 3.2 is advertised: MESA_GL_VERSION_OVERRIDE=3.2 to use them"},
+   {"novbuf", SGX_DEBUG_NO_VBUF,
+    "SGX530: every triangle through the draw module's pipeline to its last stage, not a draw's unclipped triangles as a vertex buffer (each vertex's words made once)"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
     "send SGX_FLUSH_HW_RENDER_TARGET at a target's destruction (hangs a srvinit microkernel)"},
    DEBUG_NAMED_VALUE_END};
@@ -236,18 +240,22 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
          (struct pipe_shader_caps *)&pscreen->shader_caps[s];
 
       if (s == MESA_SHADER_GEOMETRY && gs) {
-         /* (the pass: the vertex shader's inputs from records, no textures
-          * or blocks yet; its uniforms after the vertex shader's) */
+         /* (the pass: the vertex shader's inputs from records; its
+          * uniforms, texture units and blocks after the vertex shader's,
+          * the units and blocks within the vertex stage's) */
          caps->max_instructions = caps->max_alu_instructions =
             caps->max_tex_instructions = 16384;
          caps->max_control_flow_depth = 32;
          caps->max_inputs = 16;
          caps->max_outputs = 16;
          caps->max_const_buffer0_size = 1024 * sizeof(float);
-         caps->max_const_buffers = 1;
+         caps->max_const_buffers = sgx_ubos() ? 1 + SGX_MAX_UBOS : 1;
          caps->indirect_const_addr = true;
          caps->max_temps = f->gl_max_temps;
          caps->integers = true;
+         if (sgx_vtf())
+            caps->max_texture_samplers = caps->max_sampler_views =
+               SGX_K_SIZE_UNITS;
          continue;
       }
       if (s != MESA_SHADER_VERTEX && s != MESA_SHADER_FRAGMENT)
@@ -315,6 +323,10 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
       if (s == MESA_SHADER_VERTEX && sgx_vtf())
          caps->max_texture_samplers = caps->max_sampler_views =
             SGX_K_SIZE_UNITS;
+      /* the SGX530's: the draw module samples them on the CPU
+       * (sgx_draw530_vtf) */
+      if (s == MESA_SHADER_VERTEX && f->host_tiled && sgx_draw530_vtf())
+         caps->max_texture_samplers = caps->max_sampler_views = f->samplers;
       if (s == MESA_SHADER_FRAGMENT) {
          caps->max_texture_samplers = caps->max_sampler_views = f->samplers;
          /* mediump and lowp in 16 bits (F16 iteration, fmad16, F16/C10
@@ -488,6 +500,11 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       caps->max_stream_output_buffers = 4;
       caps->max_stream_output_separate_components = 32;
       caps->max_stream_output_interleaved_components = 64;
+      /* ARB_transform_feedback2: a resume appends at the target's written
+       * offset (sgx_set_so_targets); glDrawTransformFeedback's count is
+       * written / stride (sgx_draw_vbo).  WebGL 2 on desktop GL below 4.0
+       * needs it */
+      caps->stream_output_pause_resume = true;
    }
    /* GL_FRAMEBUFFER_SRGB: st hands over a linear view of the buffer when it's
     * off, the sRGB one (encoded: lower_srgb_output) when on; with the sRGB

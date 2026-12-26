@@ -12,7 +12,9 @@
 # zig cc for each target:
 #   x86_64  glibc 2.36 ABI: newer glibc userspaces (2.42) run it;
 #   i386    glibc 2.36: the Debian bookworm i386 root the Minecraft runtime uses.
-#   armhf   musl, ARMv7 (Cortex-A8): the SGX530 board's userspace.
+#   armhf   musl, ARMv7 (Cortex-A8): the SGX530 board's userspace. With
+#           $SGX_LLVM (mesa/cross/llvm.sh's prefix), with LLVM, so the draw
+#           module JITs the vertex shaders (gallivm).
 #   x86_64-gl  x86_64 with desktop GL through libglvnd (libEGL_mesa), for
 #           piglit (mesa/tests/piglit); finds glvnd in $GLVND_SYSROOT.
 #   x86_64-x11 x86_64 with desktop GL, GLX and the X11 platform through
@@ -23,8 +25,12 @@
 #   debian  a native build on Debian (mesa/debian: CI) for /opt/sgx, for users;
 #           $SGX_MESA_LIBDIR (default lib) is its libdir under /opt/sgx: the
 #           i386 package uses lib/i386-linux-gnu, beside amd64's lib.
-#           $SGX_MESA_MESON_ARGS adds meson setup options (a cross file, werror)
-#           and $SGX_NINJA_ARGS ninja's (-k 0).
+#           $SGX_MESA_MESON_ARGS adds meson setup options (a cross file, werror),
+#           $SGX_MESA_C_ARGS and $SGX_MESA_CPP_ARGS compiler flags, and
+#           $SGX_NINJA_ARGS ninja's (-k 0).
+# Every x86 build probes each page of a frame bigger than one
+# (-fstack-clash-protection): a thread stack overflow faults at its guard
+# page instead of writing over whatever lies below it.
 # Installs into $SGX_MESA_BUILD/<arch>/install (lib/libEGL.so.1,
 # lib/libGLESv2.so.2, lib/libgallium-<ver>.so, ...), and copies the winsys
 # tests (sgx_frame_test, sgx_hwt) next to it.
@@ -40,6 +46,7 @@ TREE=$B/mesa-$MESA_VERSION
 TARBALL=$B/mesa-$MESA_VERSION.tar.xz
 FALLBACK=$B/mesa-$MESA_VERSION-gitlab.tar.gz
 ARCHES=${*:-x86_64 i386}
+SC=-fstack-clash-protection
 
 fetch() {
 	curl -fL --retry 5 --retry-all-errors --retry-delay 15 --connect-timeout 30 \
@@ -111,6 +118,7 @@ for arch in $ARCHES; do
 				-Dgallium-drivers=sgx -Dvulkan-drivers= -Dopengl=true \
 				-Dgles1=enabled -Dgles2=enabled -Degl=enabled -Dgbm=enabled -Dllvm=disabled \
 				-Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled \
+				-Dc_args="$SC ${SGX_MESA_C_ARGS:-}" -Dcpp_args="$SC ${SGX_MESA_CPP_ARGS:-}" \
 				-Dc_link_args="-Wl,-rpath,/opt/sgx/$L" -Dcpp_link_args="-Wl,-rpath,/opt/sgx/$L" \
 				${SGX_MESA_MESON_ARGS:-}
 		ninja -C "$O/build" ${SGX_NINJA_ARGS:-} all src/gallium/winsys/sgx/drm/sgx_frame_test src/gallium/winsys/sgx/drm/sgx_hwt
@@ -124,8 +132,8 @@ for arch in $ARCHES; do
 	mkdir -p "$O"
 	sed -e "s|@ZIGCC@|$HERE/cross/zigcc|" -e "s|@TARGET@|$target|" -e "s|@FAMILY@|$family|" \
 		-e "s|@CPU@|$cpu|" "$HERE/cross/cross.ini.in" > "$O/cross.ini"
-	[ "$arch" = armhf ] &&
-		sed -i.bak "s|^c = \[\(.*\)\]|c = [\1, '-mcpu=cortex_a8']|; s|^cpp = \[\(.*\)\]|cpp = [\1, '-mcpu=cortex_a8']|" "$O/cross.ini"
+	f="'-mcpu=cortex_a8'"; [ "$arch" = armhf ] || f="'$SC'"
+	sed -i.bak "s|^c = \[\(.*\)\]|c = [\1, $f]|; s|^cpp = \[\(.*\)\]|cpp = [\1, $f]|" "$O/cross.ini"
 	api="-Dopengl=false -Dglvnd=disabled"
 	if [ "$arch" = x86_64-gl ]; then
 		# a plain sysroot (usr/lib/pkgconfig) or a Debian one (multiarch)
@@ -149,13 +157,33 @@ for arch in $ARCHES; do
 		api="-Dopengl=true -Dglvnd=enabled"
 		platforms="-Dplatforms=x11 -Degl-native-platform=x11 -Dglx=dri -Dxlib-lease=disabled"
 	fi
+	llvm="-Dllvm=disabled"
+	if [ "$arch" = armhf ] && [ -n "${SGX_LLVM:-}" ]; then
+		# Mesa's own fallback for LLVM: a subproject that hands it the archive
+		# (docs/meson.rst "subprojects/llvm"), no llvm-config to run
+		v=$(sed -n 's/^#define LLVM_VERSION_STRING "\(.*\)"$/\1/p' "$SGX_LLVM/include/llvm/Config/llvm-config.h")
+		[ -n "$v" ] && [ -f "$SGX_LLVM/lib/libLLVM.a" ] || {
+			echo "build.sh: no LLVM in $SGX_LLVM (mesa/cross/llvm.sh)" >&2; exit 1; }
+		mkdir -p "$TREE/subprojects/llvm"
+		ln -sfn "$SGX_LLVM/include" "$TREE/subprojects/llvm/include"
+		cat > "$TREE/subprojects/llvm/meson.build" <<-EOF
+		project('llvm', 'cpp')
+		dep_llvm = declare_dependency(
+		  include_directories : include_directories('include', is_system : true),
+		  link_args : ['$SGX_LLVM/lib/libLLVM.a'],
+		  version : '$v',
+		)
+		has_rtti = true
+		EOF
+		llvm="-Dllvm=enabled -Dshared-llvm=disabled -Ddraw-use-llvm=true --force-fallback-for=llvm"
+	fi
 	if [ ! -f "$O/build/build.ninja" ]; then
 		meson setup "$O/build" "$TREE" --cross-file "$O/cross.ini" \
 			--buildtype=release --prefix=/usr --libdir=lib \
 			$platforms \
 			-Dgallium-drivers=sgx -Dvulkan-drivers= \
 			$api -Dgles1=enabled -Dgles2=enabled -Degl=enabled \
-			-Dgbm=enabled -Dllvm=disabled -Dxmlconfig=disabled -Dexpat=disabled \
+			-Dgbm=enabled $llvm -Dxmlconfig=disabled -Dexpat=disabled \
 			-Dzstd=disabled -Dzlib=disabled -Dshader-cache=disabled -Dvalgrind=disabled \
 			-Dlibunwind=disabled -Dlmsensors=disabled \
 			-Dallow-fallback-for=libdrm -Dlibdrm:tests=false -Dlibdrm:man-pages=disabled

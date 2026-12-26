@@ -1,0 +1,106 @@
+---
+// SPDX-License-Identifier: MIT
+// This driver against Intel's closed one on the same board, one small chart per
+// measure (README.md's "Results" table), each with its own axis from zero.
+import Plate from '../Plate.astro';
+import { fmtTick, niceScale, versusIntel } from '../../lib/data';
+
+interface Props {
+	n?: number;
+}
+const { n } = Astro.props;
+const rows = versusIntel();
+const W = 300;
+const L = 88;
+const R = 76;
+const barH = 20;
+const H = 112;
+const rr = 4;
+const bar = (x0: number, w: number, y: number, round: boolean) =>
+	w <= rr || !round
+		? `M${x0},${y}h${Math.max(0, w)}v${barH}h${-Math.max(0, w)}z`
+		: `M${x0},${y}h${w - rr}a${rr},${rr} 0 0 1 ${rr},${rr}v${barH - 2 * rr}a${rr},${rr} 0 0 1 ${-rr},${rr}h${-(w - rr)}z`;
+---
+
+<Plate n={n} title="Against Intel's closed driver, same board" meta="CE5300 · SGX545">
+	<ul class="legend-row" aria-hidden="true">
+		<li><span class="swatch" style="background:var(--c-ours)"></span>This driver</li>
+		<li><span class="swatch" style="background:var(--c-them)"></span>Intel's driver</li>
+	</ul>
+	<div class="vs">
+		{
+			rows.map((r) => {
+				const { max, ticks } = niceScale(Math.max(r.ours[1], r.theirs), 3);
+				const x = (v: number) => L + (v / max) * (W - L - R);
+				const yO = 14;
+				const yT = 14 + barH + 14;
+				return (
+					<div class="vs-panel">
+						<p class="vs-verdict">{r.verdict}</p>
+						<p class="vs-what">
+							{r.what} <span>({r.better} is better)</span>
+						</p>
+						<svg class="chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${r.what}: this driver ${r.oursText} ${r.unit}, Intel's driver ${r.theirsText} ${r.unit}.`}>
+							{ticks.map((t) => (
+								<g>
+									<line class={t === 0 ? 'axis' : 'grid'} x1={x(t)} x2={x(t)} y1="6" y2={yT + barH + 8} />
+									<text x={x(t)} y={H - 4} text-anchor="middle" font-size="11.5" class="t-mono">{fmtTick(t)}</text>
+								</g>
+							))}
+							<text x={L - 10} y={yO + 14.5} text-anchor="end" font-size="13" class="t-strong">This driver</text>
+							<path class="hit" d={bar(x(0), x(r.ours[0]) - x(0), yO, r.ours[0] === r.ours[1])} style="fill:var(--c-ours)">
+								<title>{`This driver: ${r.oursText} ${r.unit}`}</title>
+							</path>
+							{r.ours[1] > r.ours[0] && (
+								<path d={bar(x(r.ours[0]) + 2, x(r.ours[1]) - x(r.ours[0]) - 2, yO, true)} style="fill:var(--c-ours);opacity:.45">
+									<title>{`This driver: up to ${r.ours[1]} ${r.unit}`}</title>
+								</path>
+							)}
+							<text x={x(r.ours[1]) + 7} y={yO + 14.5} font-size="13" class="t-strong">{r.oursText}</text>
+							<text x={L - 10} y={yT + 14.5} text-anchor="end" font-size="13">Intel's</text>
+							<path class="hit" d={bar(x(0), x(r.theirs) - x(0), yT, true)} style="fill:var(--c-them)">
+								<title>{`Intel's driver: ${r.theirsText} ${r.unit}`}</title>
+							</path>
+							<text x={x(r.theirs) + 7} y={yT + 14.5} font-size="13">{r.theirsText}</text>
+						</svg>
+					</div>
+				);
+			})
+		}
+	</div>
+	<Fragment slot="caption">
+		The same CE5300 board, measured against Intel's own Linux driver for this GPU. Render job: one job, submit to finish, in
+		microseconds. dEQP-GLES2: the same Mesa on each kernel driver and microkernel. Minecraft 1.7.10 standing in a world: 64-bit
+		Java on desktop OpenGL here, 32-bit Java through a GL-to-GLES translator on Intel's. Source: README.md's results table.
+	</Fragment>
+	<table slot="table">
+		<thead><tr><th>Measure</th><th class="n">This driver</th><th class="n">Intel's driver</th><th>Unit</th></tr></thead>
+		<tbody>{rows.map((r) => <tr><td>{r.what}</td><td class="n">{r.oursText}</td><td class="n">{r.theirsText}</td><td>{r.unit}</td></tr>)}</tbody>
+	</table>
+</Plate>
+
+<style>
+	.vs {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+		gap: 8px 28px;
+	}
+	.vs-panel {
+		min-width: 0;
+	}
+	.vs-verdict {
+		margin: 0;
+		font: 600 26px/1.15 var(--cond);
+		color: var(--ink);
+	}
+	.vs-what {
+		margin: 2px 0 4px;
+		font-size: 13px;
+		line-height: 1.4;
+		color: var(--ink-2);
+		min-height: 2.8em;
+	}
+	.vs-what span {
+		color: var(--ink-3);
+	}
+</style>

@@ -1,5 +1,5 @@
 {
-  "about": "Every SGX core, chip and device family this project knows, in one place. docs/CORES.md's support matrix and docs/CHIPS.md's tables are generated from it (python3 tools/cores/gen.py), the site renders those pages, and powervr-sgx-detect reads it. Text fields are Markdown.",
+  "about": "Every SGX core, chip and device family this project knows, in one place. README.md's \"What works\" table, docs/CORES.md's support matrix and docs/CHIPS.md's tables are generated from it (python3 tools/cores/gen.py), the site renders those pages, and powervr-sgx-detect reads it. Text fields are Markdown.",
   "site": "https://telaak.dev/powervr_sgx",
   "tiers": {
     "supported": "Releases are about this core: tested on hardware before every release, and a regression blocks the release.",
@@ -21,7 +21,22 @@
       "microkernel": "Ships in the firmware package",
       "mesa": "OpenGL 3.1, OpenGL ES 3.0 ([GL3.md](GL3.md))",
       "gating": "None: binds by default (Cedarview with `DRM_POWERVR_SGX_GMA500`)",
-      "tests": "`ukernel/golden/sgx545.sha256`; `drm/powervr_sgx/tests/` (KUnit, `pvrsgx_equiv_545.txt`); `mesa/src/gallium/drivers/sgx/ci/` (dEQP and piglit expectations)"
+      "tests": "`ukernel/golden/sgx545.sha256`; `drm/powervr_sgx/tests/` (KUnit, `pvrsgx_equiv_545.txt`); `mesa/src/gallium/drivers/sgx/ci/` (dEQP and piglit expectations)",
+      "readme": [
+        {
+          "hardware": "Intel Cedarview: Atom N2100, N2600, N2800, D2500, D2550, D2560, D2700 (GMA 3600/3650)",
+          "note": "Debian 13 packages, {api}"
+        },
+        {
+          "hardware": "Intel Atom CE5300 series (CE5310 to CE5348)",
+          "note": "{api}"
+        },
+        {
+          "hardware": "Intel Clover Trail: Atom Z2760",
+          "state": "works",
+          "note": "tested on an HP ElitePad 900; manual setup ([notes](docs/porting/cores/clovertrail.md))"
+        }
+      ]
     },
     {
       "id": "sgx530",
@@ -42,7 +57,13 @@
       "microkernel": "Boots and runs jobs; image in the same source",
       "mesa": "OpenGL ES 2.0 subset through a host-tiled path (no TA yet); dEQP-GLES2 partly",
       "gating": "`DRM_POWERVR_SGX_OF`, then `powervr_sgx.allow_unisolated=1`",
-      "tests": "`ukernel/golden/sgx530.sha256`; `ukernel/test_sgx530.py`; `mesa/tests/sgx_hwt530.c`; `tools/isa/hwt_out/sgx530/`; the `powervr-sgx-omap3630` build"
+      "tests": "`ukernel/golden/sgx530.sha256`; `ukernel/test_sgx530.py`; `mesa/tests/sgx_hwt530.c`; `tools/isa/hwt_out/sgx530/`; the `powervr-sgx-omap3630` build",
+      "readme": [
+        {
+          "hardware": "TI OMAP3 (OMAP3430, OMAP3530, OMAP3630, DM3730), AM335x, AM3517",
+          "note": "off by default; OpenGL ES 2.0 in part, on an OMAP3630 board ([notes](docs/porting/cores/sgx530.md), [help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/560))"
+        }
+      ]
     },
     {
       "id": "sgx544",
@@ -58,7 +79,13 @@
       "microkernel": "Image in the same source, lowered to USSE2 (`ukernel/cores/sgx544`): the one-list TA/3D overlap build the board runs; the in-tree driver doesn't load it yet",
       "mesa": "The compiler's USSE2 backend is in tree (#610), with the port's shared fixes (#529); the driver doesn't run on the core yet",
       "gating": "To come: off unless a module option asks",
-      "tests": "`ukernel/golden/sgx544.sha256`; `ukernel/test_usse2.py`; the rest to come with the core"
+      "tests": "`ukernel/golden/sgx544.sha256`; `ukernel/test_usse2.py`; the rest to come with the core",
+      "readme": [
+        {
+          "hardware": "Allwinner A31, A83T; TI OMAP4470, OMAP5, AM57xx; MediaTek MT6589, MT8125",
+          "note": "being ported, not in the packages yet ([help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/561))"
+        }
+      ]
     },
     {
       "id": "sgx535",
@@ -74,7 +101,77 @@
       "microkernel": "Core configuration being written",
       "mesa": "None yet",
       "gating": "A module option, off by default, before the driver touches the core; its PCI ID also behind a Kconfig option that defaults to `n`",
-      "tests": "To come with the core"
+      "tests": "To come with the core",
+      "readme": [
+        {
+          "hardware": "Intel CE4100 (Logitech Revue), CE3100, CE4200; Poulsbo (GMA 500), Oak Trail (GMA 600)",
+          "note": "on a CE4100 ([help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/562))"
+        }
+      ]
+    },
+    {
+      "id": "sgx540",
+      "name": "SGX540",
+      "tier": "wanted",
+      "isa": "USSE1",
+      "firmware": [],
+      "kconfig": [],
+      "options": [],
+      "matrix": false,
+      "readme": [
+        {
+          "hardware": "TI OMAP4430, OMAP4460; Samsung Exynos 3110 (S5PV210); Ingenic JZ4780; Intel Atom Z2420, Z2460",
+          "note": "[have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware)"
+        }
+      ]
+    },
+    {
+      "id": "sgx531",
+      "name": "SGX531",
+      "tier": "wanted",
+      "isa": "USSE1",
+      "firmware": [],
+      "kconfig": [],
+      "options": [],
+      "matrix": false,
+      "readme": [
+        {
+          "hardware": "MediaTek MT6513, MT6573, MT6575, MT6577",
+          "note": "one device is tracked in [#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70)"
+        }
+      ]
+    },
+    {
+      "id": "sgx543",
+      "name": "SGX543",
+      "tier": "wanted",
+      "isa": "USSE2",
+      "firmware": [],
+      "kconfig": [],
+      "options": [],
+      "matrix": false,
+      "readme": [
+        {
+          "hardware": "Apple A5, A5X, A6; Sony PlayStation Vita; Renesas R-Car H1",
+          "note": "[have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware)"
+        }
+      ]
+    },
+    {
+      "id": "sgx554",
+      "name": "SGX554",
+      "tier": "wanted",
+      "isa": "USSE2",
+      "firmware": [],
+      "kconfig": [],
+      "options": [],
+      "matrix": false,
+      "readme": [
+        {
+          "hardware": "Apple A6X",
+          "note": "[have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware)"
+        }
+      ]
     },
     {
       "id": "sgx520",
@@ -85,47 +182,13 @@
       "firmware": [],
       "kconfig": [],
       "options": [],
-      "matrix": false
-    },
-    {
-      "id": "sgx531",
-      "name": "SGX531",
-      "tier": "wanted",
-      "isa": "USSE1",
-      "firmware": [],
-      "kconfig": [],
-      "options": [],
-      "matrix": false
-    },
-    {
-      "id": "sgx540",
-      "name": "SGX540",
-      "tier": "wanted",
-      "isa": "USSE1",
-      "firmware": [],
-      "kconfig": [],
-      "options": [],
-      "matrix": false
-    },
-    {
-      "id": "sgx543",
-      "name": "SGX543",
-      "tier": "wanted",
-      "isa": "USSE2",
-      "firmware": [],
-      "kconfig": [],
-      "options": [],
-      "matrix": false
-    },
-    {
-      "id": "sgx554",
-      "name": "SGX554",
-      "tier": "wanted",
-      "isa": "USSE2",
-      "firmware": [],
-      "kconfig": [],
-      "options": [],
-      "matrix": false
+      "matrix": false,
+      "readme": [
+        {
+          "hardware": "No widely sold chips",
+          "note": ""
+        }
+      ]
     }
   ],
   "families": [

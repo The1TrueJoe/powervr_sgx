@@ -372,6 +372,7 @@ such a program failed at link.
 |---|---|---|---|---|
 | geometry shaders (GLSL 1.50) | **no stage found** (H10, 2026-12-24): `emit.t1` is the MTE emit that every vertex task already ends with, not a geometry-only one; a vertex instance sends one vertex however many times it emits; `f13` on an emit (the "emit and cut" candidate) locks up the TA; no VDM draw bit or DOUTU bit hands a primitive's vertices to a program; and the VDM drops adjacent vertices before any program runs (next row). The USP's program type 2 is the vendor container's, which the hardware never reads. Not in the ICD (GL 3.0) | GPU passes, no CPU ("Geometry shaders on the GPU" below): a per-primitive vertex program `ld`s its primitive's inputs, runs the vertex and geometry shaders, and `st`s the emitted strips as whole triangles into fixed slots, unused slots degenerate; then a pass-through draw of that buffer. The CPU `draw` module stays ruled out | log `2026-12-24-0700-geometry-shader-probe`, `tools/isa/hwt_gs.py`; H4 (`st` from a vertex program) | native: none (high, for the paths probed); GPU passes: medium |
 | adjacency primitives (`GL_*_ADJACENCY`) | **native**: VDM draw word 0 b24 on the triangle or strip code draws `GL_TRIANGLES_ADJACENCY` / `GL_TRIANGLE_STRIP_ADJACENCY` as GL does without a geometry shader (triangles (0, 2, 4), (6, 8, 10) ... pixel-exact), and only the drawn vertices are shaded. **Lines too**: b24 on the lines code is `GL_LINES_ADJACENCY` (line 1-2 of each four, only 1 and 2 shaded) | without a geometry shader: a 16-bit index buffer drawn as it is (`zc_draw_resident`) is the b24 draw (lines and triangles with adjacency); every draw whose indices the CPU reads anyway drops the adjacent vertices there (`expanded_vertex`), and the strips are unrolled into lists as line strips already are. With one, the geometry pass reads all six (four) indices itself. Tests: `mesa/tests/gl32/*-adjacency.shader_test` | log `2026-12-24-0700-geometry-shader-probe` (hardware, open stack) | high |
+| layered rendering (`gl_Layer` from a geometry shader, `glFramebufferTexture`) | the PBE writes one surface a render; no layer select known | a pass a layer, as MRT is a pass a target: a draw whose geometry shader writes `gl_Layer` into a layered framebuffer runs once per layer (the fewest of its attachments'), each pass a render into that layer, the depth buffer's and a volume's copies moved to it (`layer_attach`); its copy draw keeps the primitives whose layer is the pass's (`SGX_K_LAYER`, `sgx_gs_copy_opts.layer_k`) and puts the rest behind the eye. A clear of a layered framebuffer clears every layer of each attachment. Costs a render a layer and the geometry pass again each, only in those draws; others pay nothing. Completeness (`FRAMEBUFFER_INCOMPLETE_LAYER_TARGETS`) is core Mesa's | piglit `spec/!opengl 3.2/layered-rendering` | done (`SGX_DEBUG=gs`) |
 | depth clamp (`ARB_depth_clamp`) | no z-clip control known | in the programs, a variant pair while the rasterizer clamps (`depth_clip_near` off): the vertex program keeps z inside the clip volume (`clamp(z, -w, w)`, and no `clip_halfz` plane) and passes `z * scale + w * translate` and `w` (the viewport's z, `SGX_K_DCLAMP`) as a vec2 varying; the fragment program writes their quotient clamped to the depth range as `gl_FragDepth`, or clamps its own (`lower_dclamp_vs`, `lower_dclamp_fs`). Costs the feedback point a depth write takes, only in clamped draws. Not yet: `gl_FragCoord.z` reads the clamped vertex depth, the polygon offset's constant term is not in the written depth, a geometry pass doesn't write the varying | piglit `spec/arb_depth_clamp` | done (glsl130) |
 | seamless cube maps (`ARB_seamless_cube_map`) | none found: no T0 or T3 bit and no T1 layout filters across faces (**H8**, done) | in the program when the sampler asks (`seamless_cube_map`: ES 3.0 contexts, and desktop GL's `GL_TEXTURE_CUBE_MAP_SEAMLESS` or `AMD_seamless_cubemap_per_texture`): `lower_seamless_cube`, four NEAREST taps a level turned back into directions, corners averaged | TEX.md §8; `tools/isa/hwt_cubeseam.py`; piglit `spec/arb_seamless_cube_map` | done |
 | multisample textures (`ARB_texture_multisample`) | no unresolved 4x store known: with `downscale` 0 the PBE keeps one quarter of a tile's samples, and a second emit from the end-of-tile program hangs (issue #696) | the samples are a 1-sample texture twice as wide and high (`sgx_resource.ms`), sample s of texel (x, y) at (2x + (s & 1), 2y + (s >> 1)). A render into one is supersampled at one sample a pixel (`sgx_ss`): viewport, scissor, line width, point size and the polygon offset slope doubled, and in the fragment program `gl_FragCoord.xy` halved, derivatives doubled and implicit LODs +1 (`lower_ss`). The coverage dither (`lower_coverage`) is then exact per sample. `texelFetch` reads the sample (`lower_tex_ms`), a resolve filters 2x2 (`ms_blit`). Sample positions are the ordered grid for these renders, the hardware's rotated grid for 4x renderbuffers. Costs 4x the fragment shading in renders into a multisample texture only; 4x renderbuffers keep the hardware resolve. Color formats of a word or less only: no 8-byte (RGBA16F, RGBA16I/UI), 32-bit float, integer or depth multisample textures, so `MAX_INTEGER_SAMPLES` and `MAX_DEPTH_TEXTURE_SAMPLES` are 0, under GL 3.2's minimum of 1 | piglit `spec/arb_texture_multisample`: 91 pass; the fails are those formats (texelfetch, texturesize, large-float-texture, sample-depth, stencil-clear, minmax) | done (glsl130) |
@@ -380,6 +381,7 @@ such a program failed at link.
 | `ARB_fragment_coord_conventions` | upper-left, half-integer origin | st lowers the other conventions | `sgx_screen.c` | high |
 | `ARB_sync` | fences on the completion of a kick | already (fence objects in the winsys) | hardware, open driver | high |
 | `EXT_vertex_array_bgra` | — | the CPU gather swizzles | — | high |
+| `ARB_transform_feedback2` (GL 4.0, but WebGL 2 on desktop GL needs it: Firefox's `transform_feedback2`) | not needed | a resume appends at the target's written offset; `glDrawTransformFeedback` draws written / stride vertices, both known on the CPU (`stream_output_pause_resume`) | `mesa/tests/sgx_xfb2.c`; piglit `spec/arb_transform_feedback2` | high |
 
 ### Geometry shaders on the GPU
 
@@ -432,13 +434,37 @@ What it needs:
 - **Status:** the pass and copy programs (`sgx_nir_gs.c`), the winsys
   pre-pass job (`sgxws_pre_draw`) and the draw (`sgx_draw.c` `gs_draw`: the
   corners' inputs gathered into records on the CPU, the copy draw a DMA from
-  the slots) are in, behind `SGX_DEBUG=gs` until GL 3.2 is advertised (run
+  the slots; with outputs past the varying sets, a copy that loads its slot
+  by `gl_VertexID` instead, drawn gathered so its spill input is fed) are in, behind `SGX_DEBUG=gs` until GL 3.2 is advertised (run
   with `MESA_GL_VERSION_OVERRIDE=3.2`). One instance decides each branch for
   its group of four, so the pass's stores are branch-free (a store that
-  doesn't land goes to a spare primitive after the slots). An instanced draw goes an instance at a time.
-  Not yet: textures and uniform blocks
-  in the vertex or geometry shader of a pass, transform feedback
-  of a geometry shader's outputs, `PRIMITIVES_GENERATED` with one.
+  doesn't land goes to a spare primitive after the slots). Samplers in either shader of a pass read as
+  a vertex program's (the geometry shader's units after the vertex
+  shader's, 16 in all); not yet buffer textures there. Uniform blocks
+  likewise: the geometry shader's after the vertex shader's, 12 in all.
+  An instanced draw goes an instance at a time.
+- **Transform feedback of a geometry shader's outputs:** a second copy
+  program carries the geometry shader's capture (`copy_xfb`). A draw that
+  captures waits for its pass, reads the counts, and draws the filled slots
+  in order as an indexed list through that copy, capture only (`gs_capture`;
+  `xfb_draw` gathers them from the slots on the CPU). The plain copy then
+  draws as before. Only draws with both a geometry shader and a capture
+  wait; the others don't change.
+- **`PRIMITIVES_GENERATED` with a geometry shader** counts what it emitted:
+  the pass stores its completed primitives' vertices in the x of the spare
+  primitive's first position (`count_vec4`; w keeps it behind the eye).
+  While a query that counts them is active, each piece's place is noted
+  (`sgx_gs_gen`). The counts are read only when the query's result is, or
+  when their chunk is used again (done by then, no wait). A query nobody
+  reads never waits; with none active, nothing is noted.
+- **`gl_PrimitiveID` in the fragment shader:** a built-in varying both sides
+  place in a VAR slot (`legacy_slots`). A geometry shader writes it; the pass
+  stores the provoking vertex's in every corner. Without one, the vertex
+  variant gets an input of its own copied to the output
+  (`add_primitive_id`); only that flat output reads it, so the draw goes as
+  `flat_draw`, which fills it with each primitive's number (a quad's two
+  triangles one number, a polygon 0). Not yet: point draws, which don't go
+  through `flat_draw`, read 0.
 
 ## Tests that settle the open hardware questions
 
