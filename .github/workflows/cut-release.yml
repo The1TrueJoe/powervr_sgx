@@ -83,7 +83,7 @@ jobs:
           start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           gh workflow run release.yml -R "$GITHUB_REPOSITORY" --ref "$BRANCH" -f version="${VERSION}~rc0"
           run=
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             sleep 10
             run=$(gh run list -R "$GITHUB_REPOSITORY" -w release.yml -e workflow_dispatch -b "$BRANCH" -L 10 \
               --json databaseId,createdAt,headSha \
@@ -125,7 +125,7 @@ jobs:
           set -eu
           tag=v$VERSION
           run=
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             run=$(gh run list -R "$GITHUB_REPOSITORY" -w release.yml -e push -b "$tag" -L 1 --json databaseId --jq '.[0].databaseId // empty')
             [ -n "$run" ] && break
             sleep 10
@@ -143,7 +143,7 @@ jobs:
         run: |
           set -eu
           # release-status posts release/draft on the tag's commit when the run finishes
-          for i in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             st=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/status" \
               --jq '[.statuses[] | select(.context == "release/draft")] | first | .state // empty')
             case $st in success) break ;; failure | error) echo "::error::release/draft is $st"; exit 1 ;; esac
