@@ -56,6 +56,18 @@ const isVideo = (f: string) => /\.(webm|mp4)$/i.test(f);
 	.gallery :global(.lead) {
 		grid-column: span 2;
 		grid-row: span 2;
+		align-self: stretch;
+		display: flex;
+		flex-direction: column;
+	}
+	.gallery :global(.lead .plate-body) {
+		flex: 1;
+		display: flex;
+	}
+	.gallery :global(.lead .shot-frame) {
+		flex: 1;
+		aspect-ratio: auto;
+		min-height: 300px;
 	}
 	.shot-frame {
 		aspect-ratio: 16 / 9;
@@ -101,6 +113,10 @@ const isVideo = (f: string) => /\.(webm|mp4)$/i.test(f);
 		}
 		.gallery :global(.lead) {
 			grid-row: auto;
+		}
+		.gallery :global(.lead .shot-frame) {
+			aspect-ratio: 16 / 9;
+			min-height: 0;
 		}
 	}
 	@media (max-width: 560px) {
