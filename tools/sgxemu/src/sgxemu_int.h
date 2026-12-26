@@ -86,6 +86,8 @@ struct sgxemu_ta_task;
 struct sgxemu_ta;
 struct sgxemu_ta_scene;
 struct sgxemu_tile;
+struct sgx545_ta;
+struct sgx545_3d;
 
 /* output registers a task has: a TA state task's block runs to o17 */
 #define SGXEMU_USSE_OUTPUTS		32
@@ -253,6 +255,8 @@ struct sgxemu {
 	uint32_t kick_3d;
 	uint32_t kick_ta;
 	struct sgxemu_ta *ta;		/* the TA's state and scene (sgx544_ta.c) */
+	struct sgx545_ta *ta545;	/* the SGX545's TA (sgx545_ta.c) */
+	struct sgx545_3d *r545;		/* the SGX545's 3D (sgx545_3d.c) */
 	const struct sgxemu_ta_scene *scene_3d;	/* the scene the running 3D render draws */
 	struct sgxemu_tile *tile;
 	/* the PBE's last target (sgxemu_last_store()) */

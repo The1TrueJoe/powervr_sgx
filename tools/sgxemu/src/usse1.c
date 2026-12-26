@@ -2494,9 +2494,15 @@ static bool exec(struct sgxemu *e, struct sgxemu_task *t, uint64_t w)
 	case F_RLP:
 		ok = stall(e, t, "rlp is not modeled (ISA.md's meaning is a guess)");
 		break;
-	case F_SMP:
-		ok = stall(e, t, "smp not modeled yet");
+	case F_SMP: {
+		int r = sgxemu_usse1_smp_exec(e, t, w);
+
+		if (r == SGXEMU_FLOAT_FAILED)
+			return stall(e, t, "an smp the model can't run");
+		ok = true;
+		end = r == SGXEMU_FLOAT_ENDED;
 		break;
+	}
 	case F_LD: case F_ST: case F_ELD_D: case F_ELD_Q:
 		ok = x_ldst(e, t, w, f);
 		break;

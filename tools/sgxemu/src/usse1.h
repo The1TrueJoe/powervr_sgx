@@ -256,6 +256,11 @@ int sgxemu_usse1_format(uint64_t w, uint8_t fc, char *buf, size_t len);
  * returns the length, or -1 if it is not theirs.
  */
 int sgxemu_usse1_float_exec(struct sgxemu *e, struct sgxemu_task *t, uint64_t w);
+/*
+ * usse1_smp.c: run an smp word (ISA.md hw 1c, TEX.md): its predicate already passed.
+ * SGXEMU_FLOAT_RAN, _ENDED (its [end]) or _FAILED (the error set).
+ */
+int sgxemu_usse1_smp_exec(struct sgxemu *e, struct sgxemu_task *t, uint64_t w);
 int sgxemu_usse1_float_format(uint64_t w, uint8_t fc, char *buf, size_t len);
 
 #endif /* SGXEMU_USSE1_H */

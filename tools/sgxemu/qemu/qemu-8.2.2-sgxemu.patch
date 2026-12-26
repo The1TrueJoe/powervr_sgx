@@ -88,7 +88,7 @@ an unpacked qemu-8.2.2; tools/sgxemu/qemu/build-qemu.sh does.
      default y if TEST_DEVICES
 --- a/hw/misc/meson.build
 +++ b/hw/misc/meson.build
-@@ -24,6 +24,15 @@
+@@ -24,6 +24,16 @@
  system_ss.add(when: 'CONFIG_IOSB', if_true: files('iosb.c'))
  
  # virt devices
@@ -99,8 +99,9 @@ an unpacked qemu-8.2.2; tools/sgxemu/qemu/build-qemu.sh does.
 +  'sgxemu/src/sgx544_tex.c', 'sgxemu/src/sgx544_time.c',
 +  'sgxemu/src/usse2.c', 'sgxemu/src/usse2_float.c', 'sgxemu/src/usse2_lowp.c',
 +  'sgxemu/src/usse2_jit.c', 'sgxemu/src/usse2_jit_x86.c',
-+  'sgxemu/src/sgx545.c', 'sgxemu/src/usse1.c', 'sgxemu/src/usse1_opnd.c',
-+  'sgxemu/src/usse1_float.c')])
++  'sgxemu/src/sgx545.c', 'sgxemu/src/sgx545_ta.c', 'sgxemu/src/sgx545_3d.c',
++  'sgxemu/src/usse1.c', 'sgxemu/src/usse1_opnd.c', 'sgxemu/src/usse1_float.c',
++  'sgxemu/src/usse1_smp.c')])
  system_ss.add(when: 'CONFIG_VIRT_CTRL', if_true: files('virt_ctrl.c'))
  
  # RISC-V devices
