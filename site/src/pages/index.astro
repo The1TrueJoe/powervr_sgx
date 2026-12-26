@@ -119,8 +119,7 @@ const emuState: Record<string, 1 | 2 | 3 | 4> = { runs: 4, 'in progress': 2, wan
 				stopped at old kernels and OpenGL ES 2.0, and on a modern kernel these machines draw everything on the CPU.
 			</p>
 			<p>
-				This project builds the whole stack in the open instead: <strong>powervr_sgx</strong>, a DRM kernel driver; an
-				<strong>open microkernel</strong> that runs on the GPU’s own USSE processor, written in USSE assembly with our own
+				This project builds the whole stack in the open instead: <strong>powervr_sgx</strong>, a DRM kernel driver; an <strong>open microkernel</strong> that runs on the GPU’s own USSE processor, written in USSE assembly with our own
 				assembler; and <strong>sgx</strong>, a Mesa gallium driver with a NIR to USSE compiler.
 			</p>
 			<p>
@@ -129,8 +128,7 @@ const emuState: Record<string, 1 | 2 | 3 | 4> = { runs: 4, 'in progress': 2, wan
 				story frame by frame.
 			</p>
 			<p>
-				It runs real desktops and games today. If you have a Cedarview computer, the
-				<a href={withBase('/docs/testing-cedarview/')}>test stick</a> is the most useful thing you can try: nothing is installed,
+				It runs real desktops and games today. If you have a Cedarview computer, the <a href={withBase('/docs/testing-cedarview/')}>test stick</a> is the most useful thing you can try: nothing is installed,
 				and the results file helps a lot.
 			</p>
 		</div>
@@ -286,8 +284,7 @@ const emuState: Record<string, 1 | 2 | 3 | 4> = { runs: 4, 'in progress': 2, wan
 				<div class="note">
 					<span class="note-label">Check</span>
 					<p>
-						Before you install, <code>gpg --show-keys</code> on the key must show
-						<span class="keyprint mono">{apt.fingerprint.replace(/(.{4})/g, '$1 ').trim()}</span>.
+						Before you install, <code>gpg --show-keys</code> on the key must show <span class="keyprint mono">{apt.fingerprint.replace(/(.{4})/g, '$1 ').trim()}</span>.
 					</p>
 				</div>
 			</div>
