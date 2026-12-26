@@ -204,6 +204,8 @@ static void upload(struct buf *b, uint32_t va, uint32_t bytes)
 static struct sgxtex_blit_ctx X;
 static struct buf usse, bgb, pdsc, pdsp;
 static uint32_t emit, eot_next, clear_use;
+/* -r (bring-up): the first end-of-tile program's offset in the code buffer; each job takes the next 0x80 */
+static uint32_t eot_first = 0x200;
 /*
  * -E (bring-up): the end-of-tile program is `nop [end]`, so nothing reaches the PBE;
  * -EE: the pixel event's emit task too.
@@ -482,7 +484,7 @@ static void programs(void)
 		put(&usse, clear_use, clear_shader, clear_words);
 	}
 	upload(&usse, usse.va, 0x200);
-	eot_next = 0x200;
+	eot_next = eot_first;
 	sgxtex_xctx_secondary(sec, nop);
 	put_pds(&pdsc, X.pds_secondary, sec, 1, 2);
 }
@@ -902,7 +904,7 @@ int main(int argc, char **argv)
 	uint32_t pad = 0;
 
 	static const char *opts =
-		"vn:T23fN:m:d:l:s:cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:Gb:Dg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:";
+		"vn:T23fN:m:d:l:s:cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:Gb:Dg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:r:";
 
 	while ((opt = getopt(argc, argv, opts)) != -1) {
 		switch (opt) {
@@ -1026,6 +1028,7 @@ int main(int argc, char **argv)
 		case 'R':
 			sscanf(optarg, "%d,%d,%d,%d", &tile_range[0], &tile_range[1], &tile_range[2], &tile_range[3]);
 			break;
+		case 'r': eot_first = (uint32_t)strtoul(optarg, NULL, 0) & 0x1ff80; break;
 		case 'g':
 			sscanf(optarg, "%i,%i,%i,%i,%i", (int *)&pe_tile[0], (int *)&pe_tile[1], (int *)&pe_tile[2],
 			       (int *)&pe_tile[3], (int *)&pe_tile[4]);
