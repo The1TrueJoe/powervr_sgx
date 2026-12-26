@@ -13,9 +13,9 @@
 #   --kernel FILE       the guest kernel (bzImage or zImage)               [required]
 #   --modules DIR       a directory of .ko files: drm_exec, gpu-sched, drm_gpuvm, drm_shmem_helper
 #                       if they are modules, then powervr_sgx               [required]
-#   --firmware FILE     sgx544_ukernel.bin, built from ukernel/            [required]
+#   --firmware FILE     the profile core's microkernel, built from ukernel/ [required]
 #   --test FILE         the static powervr_sgx_test for the guest's arch   [required]
-#   --module-args ARGS  powervr_sgx's options (the SGX544 is off without sgx544=1) [sgx544=1]
+#   --module-args ARGS  powervr_sgx's options [sgx544=1 on an SGX544 profile, else none]
 #   --timeout SECONDS   for the whole run                                  [300]
 #   --trace N           the device's trace flags (SGXEMU_TRACE_*), to QEMU's log
 #   --keep DIR          keep the initramfs and the console log in DIR
@@ -40,7 +40,7 @@ set -eu
 
 die() { echo "run-guest.sh: $*" >&2; exit 2; }
 
-ARCH=x86_64 PROFILE=a31-mp2 QEMU='' KERNEL='' MODULES='' FW='' TEST='' MODARGS=sgx544=1 TIMEOUT=300 TRACE=0 KEEP='' EXTRA=''
+ARCH=x86_64 PROFILE=a31-mp2 QEMU='' KERNEL='' MODULES='' FW='' TEST='' MODARGS=- TIMEOUT=300 TRACE=0 KEEP='' EXTRA=''
 DISPLAY_MODE='' HOST_ROOT=0 RUN=''
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -66,6 +66,14 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$QEMU" ] && [ -n "$KERNEL" ] && [ -n "$MODULES" ] && [ -n "$FW" ] && { [ -n "$TEST" ] || [ -n "$RUN" ]; } ||
 	die "--qemu, --kernel, --modules, --firmware and --test (or --run) are required"
+# the firmware's name for the profile's core (pvrsgx_core.c), and the SGX544's switch
+case $PROFILE in
+a31-mp2 | omap4470) FW_NAME=sgx544_ukernel.bin DEF_MODARGS=sgx544=1 ;;
+ce5300) FW_NAME=sgx545.usse DEF_MODARGS= ;;
+omap3630) FW_NAME=sgx530.usse DEF_MODARGS= ;;
+*) die "no firmware name for profile $PROFILE" ;;
+esac
+[ "$MODARGS" != - ] || MODARGS=$DEF_MODARGS
 [ $# -gt 0 ] || set -- 'dev-query-*' 'submit-null-job*' 'context-create-destroy' 'vm-create-destroy'
 
 BUSYBOX=${BUSYBOX:-$(command -v busybox || true)}
@@ -79,7 +87,7 @@ cp "$BUSYBOX" "$WORK/root/bin/busybox"
 [ -z "$TEST" ] || cp "$TEST" "$WORK/root/bin/powervr_sgx_test"
 mkdir -p "$WORK/root/host"
 printf '%s\n' "$RUN" > "$WORK/root/run.cmd"
-cp "$FW" "$WORK/root/lib/firmware/powervr_sgx/sgx544_ukernel.bin"
+cp "$FW" "$WORK/root/lib/firmware/powervr_sgx/$FW_NAME"
 for m in drm_exec gpu-sched drm_gpuvm drm_shmem_helper powervr_sgx; do
 	[ -f "$MODULES/$m.ko" ] && cp "$MODULES/$m.ko" "$WORK/root/lib/modules/"
 done

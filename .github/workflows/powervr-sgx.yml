@@ -242,6 +242,14 @@ jobs:
           # from ukernel/, QEMU 8.2.2 with the device, then powervr_sgx_test's default set
           BUSYBOX=/bin/busybox sh tools/sgxemu/ci/guest-ci.sh $L powervr_sgx_test "$RUNNER_TEMP/sgxemu"
 
+      - name: The emulated SGX545 in a QEMU guest (tools/sgxemu ce5300, the NULL-job set)
+        run: |
+          set -eux
+          # the same kernel and QEMU as above; the device has the CE5300's PCI ID, so the
+          # driver binds it as that part, and the SGX545 microkernel runs on the USSE1 model
+          PROFILE=ce5300 BUSYBOX=/bin/busybox sh tools/sgxemu/ci/guest-ci.sh linux-$LINUX_VERSION \
+            powervr_sgx_test "$RUNNER_TEMP/sgxemu"
+
   # The validator's instruction check on the host: the kernel's own
   # pvrsgx_usse.c against random, mutated and per-form words, every accepted
   # one disassembled by sgx-disasm, built from sgx.xml (drm/tests/usse_fuzz).

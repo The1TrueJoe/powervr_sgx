@@ -329,7 +329,12 @@ static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t 
 			sgxemu_edm_kick(e, c);
 		return;
 	case SGX_CR_EVENT_KICK:
-		/* no event task on the SGX544 ("One event task per reset without fa440700") */
+		/* the SGX545's and SGX530's doorbell; on the SGX544 it starts nothing ("One event task per reset without fa440700") */
+		if (e->p->family != SGXEMU_FAMILY_SGX544) {
+			if (v & SGX_CR_EVENT_KICK_NOW_FLAG)
+				sgxemu_edm_kick(e, c);
+			return;
+		}
 		sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "EVENT_KICK on core %u: starts nothing", c);
 		return;
 	case SGX_CR_SOFT_RESET:
@@ -640,7 +645,8 @@ struct sgxemu *sgxemu_create(const struct sgxemu_profile *p, const struct sgxemu
 	e->p = p;
 	e->host = *host;
 	sgxemu_power_on(e);
-	e->jit = sgxemu_jit_create(e);
+	/* the code cache runs USSE2 words only */
+	e->jit = p->isa == SGXEMU_ISA_USSE2 ? sgxemu_jit_create(e) : NULL;
 	sgxemu_time_create(e);
 	return e;
 }

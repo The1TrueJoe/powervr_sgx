@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "sgxemu_int.h"
+#include "usse1.h"
 #include "usse2_jit.h"
 
 /* fields: bit n of the 64-bit word, the low word being bits 0-31 */
@@ -1222,6 +1223,8 @@ void sgxemu_usse_start(struct sgxemu *e, unsigned int core, uint32_t pc, bool ev
 		npa = USSE_TEMPS;
 	if (npa)
 		memcpy(t->pa, pa, npa * sizeof(uint32_t));
+	if (e->p->isa == SGXEMU_ISA_USSE1)
+		sgxemu_usse1_task_init(t);
 	e->task_live = true;
 	if (event)
 		e->stats.event_tasks++;
@@ -1743,6 +1746,8 @@ bool sgxemu_usse_step(struct sgxemu *e, uint64_t *budget)
 {
 	struct sgxemu_task *t = &e->task;
 
+	if (e->p->isa == SGXEMU_ISA_USSE1)
+		return sgxemu_usse1_step(e, budget);
 	if (e->jit)
 		return sgxemu_jit_usse_step(e, budget);
 	while (*budget && e->task_live) {
@@ -1766,6 +1771,8 @@ int sgxemu_usse_task_step(struct sgxemu *e, struct sgxemu_task *t)
 	uint8_t b[USSE_INSN_BYTES];
 	uint64_t w = 0;
 
+	if (e->p->isa == SGXEMU_ISA_USSE1)
+		return sgxemu_usse1_task_step(e, t);
 	if (e->jit) {
 		int r = sgxemu_jit_task_step(e, t);
 
@@ -1786,6 +1793,8 @@ int sgxemu_usse_task_step(struct sgxemu *e, struct sgxemu_task *t)
 
 bool sgxemu_usse_run(struct sgxemu *e, struct sgxemu_task *t, uint64_t budget)
 {
+	if (e->p->isa == SGXEMU_ISA_USSE1)
+		return sgxemu_usse1_run(e, t, budget);
 	if (e->jit)
 		return sgxemu_jit_run(e, t, budget);
 	while (budget--) {

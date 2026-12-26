@@ -6,7 +6,8 @@
 # powervr_sgx is built with the emulated IDs (CONFIG_DRM_POWERVR_SGX_EMU), the microkernel
 # from ukernel/, and QEMU 8.2.2 with tools/sgxemu's device; then run-guest.sh boots the
 # kernel, loads the module and runs powervr_sgx_test's default set (the device queries,
-# VMs, contexts and the NULL jobs) on the a31-mp2 profile.
+# VMs, contexts and the NULL jobs) on the a31-mp2 profile, or on PROFILE's (ce5300: the
+# SGX545, bound as the real CE5300 part).
 #
 #   tools/sgxemu/ci/guest-ci.sh LINUX TEST [WORK]
 #
@@ -25,7 +26,7 @@ set -eu
 QEMU_VERSION=8.2.2
 QEMU_URL=https://download.qemu.org/qemu-$QEMU_VERSION.tar.xz
 QEMU_SHA256=847346c1b82c1a54b2c38f6edbd85549edeb17430b7d4d3da12620e2962bc4f3
-PROFILE=a31-mp2
+PROFILE=${PROFILE:-a31-mp2}
 GUEST_TIMEOUT_S=300
 
 die() { echo "guest-ci.sh: $*" >&2; exit 3; }
@@ -70,19 +71,25 @@ for m in drivers/gpu/drm/drm_exec drivers/gpu/drm/drm_gpuvm drivers/gpu/drm/drm_
 	[ ! -f "$LINUX/$m.ko" ] || cp "$LINUX/$m.ko" "$W/modules/"
 done
 
-echo "guest-ci: the SGX544 microkernel from ukernel/"
+case $PROFILE in
+a31-mp2 | omap4470) CORE=sgx544 ;;
+ce5300) CORE=sgx545 ;;
+omap3630) CORE=sgx530 ;;
+*) die "no microkernel core for profile $PROFILE" ;;
+esac
+echo "guest-ci: the $CORE microkernel from ukernel/"
 mkdir -p "$W/ukernel"
-python3 "$TOP/ukernel/build.py" sgx544 "$W/ukernel/sgx544.img" "$W/ukernel/sgx544.json" \
+python3 "$TOP/ukernel/build.py" $CORE "$W/ukernel/$CORE.img" "$W/ukernel/$CORE.json" \
 	> "$W/ukernel.log" 2>&1 || { cat "$W/ukernel.log"; die "the microkernel build failed"; }
-python3 "$TOP/drm/tools/mkukfw.py" "$W/ukernel/sgx544.img" -o "$W/ukernel/sgx544_ukernel.bin" \
-	--manifest "$W/ukernel/sgx544.json" >> "$W/ukernel.log" 2>&1 ||
+python3 "$TOP/drm/tools/mkukfw.py" "$W/ukernel/$CORE.img" -o "$W/ukernel/$CORE.fw" \
+	--manifest "$W/ukernel/$CORE.json" >> "$W/ukernel.log" 2>&1 ||
 	{ cat "$W/ukernel.log"; die "packing the microkernel failed"; }
 
 echo "guest-ci: the guest, profile $PROFILE"
 set +e
 sh "$TOP/tools/sgxemu/run-guest.sh" --arch x86_64 --profile "$PROFILE" --qemu "$W/qemu" \
 	--kernel "$LINUX/arch/x86/boot/bzImage" --modules "$W/modules" \
-	--firmware "$W/ukernel/sgx544_ukernel.bin" --test "$TEST" --timeout "$GUEST_TIMEOUT_S"
+	--firmware "$W/ukernel/$CORE.fw" --test "$TEST" --timeout "$GUEST_TIMEOUT_S"
 RC=$?
 set -e
 echo "guest-ci: run-guest.sh exit $RC"

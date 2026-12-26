@@ -18,7 +18,7 @@ enum sgxemu_family {
 
 enum sgxemu_isa {
 	SGXEMU_ISA_USSE2,	/* SGX543/544/554: mesa/src/sgx/isa/sgx2.xml */
-	SGXEMU_ISA_USSE1,	/* SGX530/535/540/545: sgx.xml; not executed yet */
+	SGXEMU_ISA_USSE1,	/* SGX530/535/540/545: sgx.xml (usse1.c) */
 };
 
 enum sgxemu_wrapper {
@@ -47,6 +47,7 @@ struct sgxemu_core_ops {
 	void (*destroy)(struct sgxemu *e);		/* free what it holds */
 };
 extern const struct sgxemu_core_ops sgxemu_sgx544_ops;
+extern const struct sgxemu_core_ops sgxemu_sgx545_ops;
 
 struct sgxemu_profile {
 	const char *name;
@@ -69,6 +70,9 @@ struct sgxemu_profile {
 	bool clocks_off_at_power_on;	/* bank 0 and the cores hang the bus until the master's clock writes */
 	const char *dt_compatible;	/* the emulated device's, for the guest */
 	uint16_t pci_vendor, pci_device;
+	/* USE_CODE_BASE_n: the address field (b0 up) and its unit (pvrsgx_core.c's shifts) */
+	uint32_t code_base_addr_mask;
+	unsigned int code_base_unit_shift;
 	const struct sgxemu_core_ops *ops;	/* the core's own work, or NULL */
 };
 
@@ -136,6 +140,13 @@ struct sgxemu_task {
 	uint32_t pc;			/* device address of the next instruction */
 	uint32_t link;			/* br [link]'s return address, for lapc */
 	uint32_t code_base;		/* the USE code base the task started in */
+	/* USSE1 (usse1.h): idx1 and idx2 (idx[1], idx[2]), the format control (setfc) and
+	 * the MOE state (smlsi: each operand slot's increment, or its swizzle) */
+	uint32_t idx[3];
+	uint8_t fc;
+	int8_t moe_inc[4];
+	bool moe_swz[4];
+	uint8_t moe_sel[4];
 	uint32_t r[128], pa[128], o[SGXEMU_USSE_OUTPUTS], i[4];
 	/* the internal registers i0-i3, four 32-bit lanes each (usse2_float.c) */
 	uint32_t iv[SGXEMU_USSE_IREGS][SGXEMU_USSE_IREG_LANES];
