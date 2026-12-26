@@ -1655,9 +1655,28 @@ int sgxemu_usse1_format(uint64_t w, uint8_t fc, char *buf, size_t len)
 
 /* ---- execution ------------------------------------------------------------- */
 
+/* The task's last words and its first temporaries, to the task trace */
+static void stall_note(struct sgxemu *e, struct sgxemu_task *t, const char *why)
+{
+	char text[TEXT_BYTES];
+	unsigned int n = t->hist_n < 8 ? t->hist_n : 8;
+
+	if (!(e->trace & SGXEMU_TRACE_TASKS_FLAG))
+		return;
+	sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "task stalled at 0x%08x: %s", t->pc, why);
+	for (unsigned int k = t->hist_n - n; k != t->hist_n; k++) {
+		sgxemu_usse1_format(t->hist_w[k % 8], t->fc, text, sizeof(text));
+		sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "  %08x: %s", t->hist_pc[k % 8], text);
+	}
+	for (unsigned int r = 0; r < 16; r += 4)
+		sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "  r%u-r%u %08x %08x %08x %08x", r, r + 3,
+			    t->r[r], t->r[r + 1], t->r[r + 2], t->r[r + 3]);
+}
+
 /* The task stops for good, as usse2.c's stall(): a 3D or TA task fails, an EDM task wedges. */
 static bool stall(struct sgxemu *e, struct sgxemu_task *t, const char *why)
 {
+	stall_note(e, t, why);
 	if (t->pix || t->ta) {
 		t->failed = true;
 		e->stats.stalled_tasks++;
@@ -2448,6 +2467,8 @@ static bool exec(struct sgxemu *e, struct sgxemu_task *t, uint64_t w)
 	enum form f;
 
 	e->stats.insns++;
+	t->hist_pc[t->hist_n % 8] = t->pc;
+	t->hist_w[t->hist_n++ % 8] = w;
 	sgxemu_time_word(t, time_flags(w));
 	if (e->trace & SGXEMU_TRACE_INSNS_FLAG) {
 		char text[TEXT_BYTES];

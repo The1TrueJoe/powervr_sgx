@@ -155,6 +155,10 @@ struct sgxemu_task {
 	bool moe_swz[4];
 	uint8_t moe_sel[4];
 	uint32_t r[128], pa[128], o[SGXEMU_USSE_OUTPUTS], i[4];
+	/* USSE1: the last words run, for the stall note (usse1.c) */
+	uint32_t hist_pc[8];
+	uint64_t hist_w[8];
+	unsigned int hist_n;
 	/* the internal registers i0-i3, four 32-bit lanes each (usse2_float.c) */
 	uint32_t iv[SGXEMU_USSE_IREGS][SGXEMU_USSE_IREG_LANES];
 	bool p[4];
