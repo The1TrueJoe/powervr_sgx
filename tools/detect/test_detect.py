@@ -200,21 +200,30 @@ class Families(unittest.TestCase):
         self.assertIn("64-bit mode is off", " ".join(g[0]["facts"]))
 
     def test_ce5300_stock_kernel(self):
+        # Debian 13's own 6.12 takes the DKMS package
         (self.t.kernel("6.12.48+deb13-amd64").pci("0000:01:00.0", 0x8086, 0x089b).dpkg("amd64"))
         rc, g = report(self.tmp.name)
         self.assertEqual(rc, 1)
-        self.assertIn("needs Linux 7.1 or newer", " ".join(g[0]["problems"]))
+        self.assertNotIn("needs Linux", " ".join(g[0]["problems"]))
         steps = " | ".join(g[0]["steps"])
-        self.assertIn("trixie-backports", steps)
-        self.assertIn("linux-image-amd64", steps)
+        self.assertIn("sudo apt install linux-headers-6.12.48+deb13-amd64", steps)
         self.assertIn("sudo apt install powervr-sgx-dkms powervr-sgx", steps)
+
+    def test_ce5300_old_kernel(self):
+        (self.t.kernel("6.1.0-40-amd64").pci("0000:01:00.0", 0x8086, 0x089b).dpkg("amd64"))
+        rc, g = report(self.tmp.name)
+        self.assertEqual(rc, 1)
+        self.assertIn("needs Linux 6.8 or newer", " ".join(g[0]["problems"]))
+        steps = " | ".join(g[0]["steps"])
+        self.assertIn("Upgrade to Debian 13", steps)
+        self.assertNotIn("trixie-backports", steps)
 
     def test_clovertrail_no_backports_on_i386(self):
         self.t.kernel("6.1.0-40-686", "").pci("0000:00:02.0", 0x8086, 0x08cf).dpkg("i386")
         rc, g = report(self.tmp.name)
         self.assertEqual(rc, 1)
         problems = " ".join(g[0]["problems"])
-        self.assertIn("needs Linux 7.1 or newer", problems)
+        self.assertIn("needs Linux 6.8 or newer", problems)
         self.assertIn("no 32-bit kernel", problems)
         steps = " | ".join(g[0]["steps"])
         self.assertNotIn("trixie-backports", steps + problems)

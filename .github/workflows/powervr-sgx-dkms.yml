@@ -4,11 +4,11 @@
 # The powervr-sgx-dkms package (drm/dkms/mkdeb.sh), installed with apt as a user
 # does, so DKMS builds it through the package's own postinst:
 #
-#   debian    Debian 13: amd64 and armhf (emulated) on trixie-backports' kernel,
-#             which DKMS builds for (armhf with the device tree binding); amd64 on
-#             trixie's own 6.12, which dkms.conf turns away without failing the
-#             install. Debian 13 has no i386 kernel: release.yml builds i386
-#             against the release kernel's headers.
+#   debian    Debian 13: amd64 and armhf (emulated) on trixie-backports' kernel
+#             (armhf with the device tree binding), and amd64 on trixie's own 6.12;
+#             Ubuntu 24.04 on its own 6.8, the oldest kernel the driver supports
+#             (docs/KERNELS.md). DKMS builds for each. Debian 13 has no i386 kernel:
+#             release.yml builds i386 against the release kernel's headers.
 #   arch      Arch Linux's own linux-headers and dkms (which passes KERNELRELEASE
 #             on make's command line), plain and with --cedarview.
 #
@@ -33,6 +33,7 @@ on:
       - drm/dkms/**
       - drm/powervr_sgx/**
       - drm/ci/compat*
+      - drm/compat/**
       - drm/gma500/0001-*
       - docs/uapi/**
       - tools/release/dkms-test.sh
@@ -42,6 +43,7 @@ on:
       - drm/dkms/**
       - drm/powervr_sgx/**
       - drm/ci/compat*
+      - drm/compat/**
       - drm/gma500/0001-*
       - docs/uapi/**
       - tools/release/dkms-test.sh
@@ -86,9 +88,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: amd64, platform: linux/amd64, kernel: backports, flavor: amd64 }
-          - { arch: amd64, platform: linux/amd64, kernel: stock, flavor: amd64 }
-          - { arch: armhf, platform: linux/arm/v7, kernel: backports, flavor: armmp }
+          - {image: 'debian:trixie', arch: amd64, platform: linux/amd64, kernel: backports, flavor: amd64}
+          - {image: 'debian:trixie', arch: amd64, platform: linux/amd64, kernel: stock, flavor: amd64}
+          - {image: 'debian:trixie', arch: armhf, platform: linux/arm/v7, kernel: backports, flavor: armmp}
+          - {image: 'ubuntu:24.04', arch: amd64, platform: linux/amd64, kernel: stock, flavor: generic}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
@@ -97,13 +100,13 @@ jobs:
         with:
           name: powervr-sgx-dkms-deb
           path: debs
-      - name: apt install powervr-sgx-dkms (${{ matrix.arch }}, ${{ matrix.kernel }} kernel)
+      - name: apt install powervr-sgx-dkms (${{ matrix.image }}, ${{ matrix.arch }}, ${{ matrix.kernel }} kernel)
         env:
           KERNEL: ${{ matrix.kernel }}
           FLAVOR: ${{ matrix.flavor }}
         run: |
           set -eux
-          docker run --rm --platform ${{ matrix.platform }} -v "$PWD:/w" -w /w -e KERNEL -e FLAVOR debian:trixie \
+          docker run --rm --platform ${{ matrix.platform }} -v "$PWD:/w" -w /w -e KERNEL -e FLAVOR ${{ matrix.image }} \
             sh tools/release/dkms-test.sh debs "$KERNEL" "$FLAVOR"
 
   arch:

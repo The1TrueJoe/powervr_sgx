@@ -26,9 +26,8 @@ import re
 import sys
 
 DATA_URL = "https://raw.githubusercontent.com/The1TrueJoe/powervr_sgx/main/docs/data/cores.json"
-MIN_KERNEL = (7, 1)
-# trixie-backports' kernel package per architecture; Debian 13 has no i386 kernel
-BACKPORTS_FLAVOR = {"armhf": "armmp"}
+# docs/data/kernels.json's minimum (docs/KERNELS.md)
+MIN_KERNEL = (6, 8)
 KERNEL_HELPERS = ["DRM_GPUVM", "DRM_EXEC", "DRM_SCHED", "DRM_GEM_SHMEM_HELPER"]
 REPO_HOST = "telaak.dev/powervr_sgx"
 
@@ -207,11 +206,6 @@ class System:
         texts = [self.read("/etc/apt/sources.list") or ""]
         texts += [self.read("/etc/apt/sources.list.d/" + f) or "" for f in self.listdir("/etc/apt/sources.list.d")]
         return any(REPO_HOST in t for t in texts)
-
-    def backports_configured(self):
-        texts = [self.read("/etc/apt/sources.list") or ""]
-        texts += [self.read("/etc/apt/sources.list.d/" + f) or "" for f in self.listdir("/etc/apt/sources.list.d")]
-        return any("trixie-backports" in t for t in texts)
 
     def dpkg_arch(self):
         a = self.read("/var/lib/dpkg/arch")
@@ -402,9 +396,8 @@ def examine(sysm, data, gpu):
                 problems.append(need + ". Debian 13 has no 32-bit kernel: build one (%s/docs/devices/%s/), "
                                 "with its headers, then restart." % (site, fam["id"]))
             else:
-                problems.append(need + ": install the trixie-backports kernel (sudo apt install -t trixie-backports "
-                                "linux-image-%s linux-headers-%s) or your board's own, then restart. Debian 13's "
-                                "own kernel is 6.12." % ((BACKPORTS_FLAVOR.get(arch, arch),) * 2))
+                problems.append(need + ". Debian 13's own kernel (6.12) is new enough: upgrade to Debian 13, or "
+                                "install your board's own kernel with its headers, then restart.")
         if cfg is not None:
             missing = [k for k in KERNEL_HELPERS if cfg.get(k) not in ("y", "m")]
             if missing:
@@ -460,12 +453,8 @@ def examine(sysm, data, gpu):
                 steps.append("Build and install Linux %d.%d or newer with its headers: %s/docs/devices/%s/"
                              % (MIN_KERNEL + (site, fam["id"])))
             elif fam["kernel"] == "dkms" and kver(rel) < MIN_KERNEL:
-                flav = BACKPORTS_FLAVOR.get(arch, arch)
-                if not sysm.backports_configured():
-                    steps.append("Enable Debian's backports: echo 'deb http://deb.debian.org/debian trixie-backports "
-                                 "main' | sudo tee /etc/apt/sources.list.d/trixie-backports.list && sudo apt update")
-                steps.append("sudo apt install -t trixie-backports linux-image-%s linux-headers-%s "
-                             "(or your board's Linux 7.1 or newer, with its headers)" % (flav, flav))
+                steps.append("Upgrade to Debian 13, whose kernel is 6.12 (or install your board's Linux %d.%d or "
+                             "newer, with its headers)" % MIN_KERNEL)
             elif fam["kernel"] == "dkms":
                 steps.append("sudo apt install linux-headers-%s" % rel)
             steps.append("sudo apt install " + apt)

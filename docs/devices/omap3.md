@@ -15,9 +15,9 @@ find /sys/firmware/devicetree/base -name compatible -path '*gpu*' -exec cat {} +
 
 ## What it takes
 
-- **A kernel:** Linux 7.1 or newer for the board, with device tree support and the
+- **A kernel:** Linux 6.8 or newer for the board, with device tree support and the
   driver's helpers. `powervr-sgx-dkms` builds the driver with its device tree binding
-  (`DRM_POWERVR_SGX_OF`) on ARM; trixie-backports' `linux-image-armmp` is one such kernel.
+  (`DRM_POWERVR_SGX_OF`) on ARM; Debian 13's `linux-image-armmp` is one such kernel.
   There is no armhf apt repository yet: install the package from a release's files.
 - **The firmware:** `powervr_sgx/sgx530.usse`, in `powervr-sgx-firmware`.
 - **Mesa:** no Debian package for armhf yet. The board's test kit, a musl build of Mesa

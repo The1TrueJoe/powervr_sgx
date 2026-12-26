@@ -324,9 +324,9 @@ as below.
 
 ### The kernel, Cedarview
 
-The driver needs Linux 7.1 or newer, and on Cedarview a `gma500` that hands the GPU over.
-Debian 13 ships 6.12 without it, so install our kernel package (Linux 7.3.3), Debian's own
-kernel configuration with that change added:
+On Cedarview the driver needs a `gma500` that hands the GPU over, which no distribution
+kernel has ([KERNELS.md](KERNELS.md) says why). Install our kernel package (Linux 7.3.3),
+Debian's own kernel configuration with that change added:
 
 ```bash
 sudo apt install linux-image-7.3.3-sgx
@@ -339,24 +339,32 @@ in the boot menu, and Debian's stays under "Advanced options".
 ### The kernel, other machines: DKMS
 
 `powervr-sgx-dkms` holds the driver's source. DKMS builds it for every installed kernel
-that is Linux 7.1 or newer and has the four helpers the driver uses, now and for kernels
+that is Linux 6.8 or newer and has the four helpers the driver uses, now and for kernels
 installed later with their headers. It leaves alone kernels that already carry the driver,
-such as ours. Check the running kernel:
+such as ours. The kernels it is tested on:
+
+<!-- kernels.json:table -->
+| Kernel | Longterm until | `powervr-sgx-dkms` | Note |
+|---|---|---|---|
+| 7.3 | Oct 2028 | Yes | Debian trixie-backports; our `linux-image-7.3.3-sgx` has the driver built in and needs no DKMS |
+| 6.18 | Dec 2028 | Yes |  |
+| 6.12 | Dec 2028 | Yes | Debian 13's own kernel |
+| 6.6 | Dec 2027 | No | Too old: no `drm_gpuvm` helpers, a kthread scheduler |
+| 6.1 | Dec 2027 | No | Too old: no `drm_gpuvm` or `drm_exec`; Debian 12's own kernel |
+
+Any kernel from 6.8 on works, longterm or not (Ubuntu 24.04's 6.8 too), if it has the four helpers below.
+<!-- /kernels.json:table -->
+
+Check the running kernel:
 
 ```bash
+uname -r
 grep -E 'DRM_(GPUVM|EXEC|SCHED|GEM_SHMEM_HELPER)=' /boot/config-$(uname -r)
 ```
 
-All four must show `=y` or `=m`. Debian 13's own kernel (6.12) is too old: the driver
-needs Linux 7.1 or newer, so install the trixie-backports kernel, which has all four. On
-amd64, for example (`linux-image-armmp` on armhf):
-
-```bash
-echo 'deb http://deb.debian.org/debian trixie-backports main' | sudo tee /etc/apt/sources.list.d/trixie-backports.list
-sudo apt update && sudo apt install -t trixie-backports linux-image-amd64 linux-headers-amd64
-```
-
-Debian 13 has no i386 kernel at all; on i386, build Linux 7.1 or newer yourself
+All four must show `=y` or `=m`, as they do in Debian's and Ubuntu's kernels. Debian 13's
+own kernel works, and so does trixie-backports' newer one. Debian 13 has no i386 kernel at
+all; on i386, build Linux 6.8 or newer yourself
 ([devices/clovertrail.md](devices/clovertrail.md)) and install its headers. With the
 kernel's headers installed:
 
