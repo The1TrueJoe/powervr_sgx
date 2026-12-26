@@ -1655,9 +1655,28 @@ int sgxemu_usse1_format(uint64_t w, uint8_t fc, char *buf, size_t len)
 
 /* ---- execution ------------------------------------------------------------- */
 
+/* The task's last words and its first temporaries, to the task trace */
+static void stall_note(struct sgxemu *e, struct sgxemu_task *t, const char *why)
+{
+	char text[TEXT_BYTES];
+	unsigned int n = t->hist_n < 8 ? t->hist_n : 8;
+
+	if (!(e->trace & SGXEMU_TRACE_TASKS_FLAG))
+		return;
+	sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "task stalled at 0x%08x: %s", t->pc, why);
+	for (unsigned int k = t->hist_n - n; k != t->hist_n; k++) {
+		sgxemu_usse1_format(t->hist_w[k % 8], t->fc, text, sizeof(text));
+		sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "  %08x: %s", t->hist_pc[k % 8], text);
+	}
+	for (unsigned int r = 0; r < 16; r += 4)
+		sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "  r%u-r%u %08x %08x %08x %08x", r, r + 3,
+			    t->r[r], t->r[r + 1], t->r[r + 2], t->r[r + 3]);
+}
+
 /* The task stops for good, as usse2.c's stall(): a 3D or TA task fails, an EDM task wedges. */
 static bool stall(struct sgxemu *e, struct sgxemu_task *t, const char *why)
 {
+	stall_note(e, t, why);
 	if (t->pix || t->ta) {
 		t->failed = true;
 		e->stats.stalled_tasks++;
@@ -1938,18 +1957,39 @@ static bool test_cond(unsigned int cond, bool sign, bool zero, bool *ok)
 	return comb ? ts && tz : ts || tz;
 }
 
+/* test's destination: an F16 one (under fmt) gets its half, @fl rounding an f32 result */
+static bool test_dst(struct sgxemu *e, struct sgxemu_task *t, const struct usse1_opnd *d,
+		     unsigned int k, uint32_t v, bool fl)
+{
+	uint32_t old;
+
+	if (d->fmt != USSE1_FMT_F16)
+		return usse1_write(e, t, d, USSE1_SLOT_DST, k, v);
+	if (!usse1_read(e, t, d, USSE1_SLOT_DST, k, &old))
+		return false;
+	return usse1_write(e, t, d, USSE1_SLOT_DST, k,
+			   usse1_half_set(d, old, fl ? sgxemu_usse1_f16_of_bits(v) : (uint16_t)v));
+}
+
 static bool x_test(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, enum form f)
 {
-	struct usse1_opnd d = usse1_dst(usse1_dst_raw(w), USSE1_MODE_PLAIN);
-	struct usse1_opnd s1 = usse1_src(usse1_src1_raw(w), USSE1_MODE_PLAIN);
-	struct usse1_opnd s2 = usse1_src(usse1_src2_raw(w), USSE1_MODE_PLAIN);
+	enum usse1_mode mode = test_mode(w);
+	struct usse1_opnd d = usse1_dst(usse1_dst_raw(w), mode);
+	struct usse1_opnd s1 = usse1_src(usse1_src1_raw(w), mode);
+	struct usse1_opnd s2 = usse1_src(usse1_src2_raw(w), mode);
 	unsigned int alu = USSE1_F(w, TS_ALU_LO, TS_ALU_HI), cond = test_cond_of(w);
 	unsigned int mask = USSE1_F(w, TS_MASK_LO, TS_MASK_HI);
 	bool dw = USSE1_B(w, TS_DW_POS), per_chan = f == F_TESTMASK || mask > 1;
 	uint32_t iters = per_chan ? mask : BIT(0), tm;
 
-	if (USSE1_B(w, TS_FMT_POS))
-		return stall(e, t, "a test with fmt is not modeled");
+	/*
+	 * fmt (ISA.md h18): the float group's operands may be F16 halves, numbered in halves
+	 * (hardware, hwt_p10), compared as their f32 values. model: the destination is
+	 * numbered as the sources (ISA.md: not drawn); an F16 one gets its half, the result
+	 * rounded to F16 or testmask's mask's low 16 bits. The C10 group is not modeled.
+	 */
+	if (mode == USSE1_MODE_SEL_C10)
+		return stall(e, t, "a test with fmt on C10 operands is not modeled");
 	if (USSE1_B(w, TS_F2_0_POS))
 		return stall(e, t, "test's f2_0 is not modeled");
 	if (f == F_TEST && USSE1_F(w, TS_CHAN_LO, TS_CHAN_HI))
@@ -1976,18 +2016,22 @@ static bool x_test(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, enum for
 		if (!usse1_read(e, t, &s1, USSE1_SLOT_SRC1, k, &a) ||
 		    !usse1_read(e, t, &s2, USSE1_SLOT_SRC2, k, &b))
 			return stall(e, t, "test source bank");
+		if (s1.fmt == USSE1_FMT_F16)
+			a = sgxemu_usse1_f16_bits(usse1_half_get(&s1, a));
+		if (s2.fmt == USSE1_FMT_F16)
+			b = sgxemu_usse1_f16_bits(usse1_half_get(&s2, b));
 		if (!test_alu(alu, a, b, &v, &sign, &zero))
 			return stall(e, t, "test ALU op not modeled");
 		pass = test_cond(cond, sign, zero, &ok);
 		if (!ok)
 			return stall(e, t, "test condition not modeled");
 		if (f == F_TESTMASK) {
-			if (!usse1_write(e, t, &d, USSE1_SLOT_DST, k, pass ? tm : 0))
+			if (!test_dst(e, t, &d, k, pass ? tm : 0, false))
 				return stall(e, t, "testmask destination bank");
 			continue;
 		}
 		t->p[per_chan ? k % TS_PREDS : USSE1_F(w, TS_PDST_LO, TS_PDST_HI)] = pass;
-		if (dw && !usse1_write(e, t, &d, USSE1_SLOT_DST, k, v))
+		if (dw && !test_dst(e, t, &d, k, v, true))
 			return stall(e, t, "test destination bank");
 	}
 	return true;
@@ -2448,6 +2492,8 @@ static bool exec(struct sgxemu *e, struct sgxemu_task *t, uint64_t w)
 	enum form f;
 
 	e->stats.insns++;
+	t->hist_pc[t->hist_n % 8] = t->pc;
+	t->hist_w[t->hist_n++ % 8] = w;
 	sgxemu_time_word(t, time_flags(w));
 	if (e->trace & SGXEMU_TRACE_INSNS_FLAG) {
 		char text[TEXT_BYTES];

@@ -1146,6 +1146,20 @@ static uint32_t f32_put(float f)
 	return b;
 }
 
+static float f16_get(uint16_t h);
+static uint16_t f16_put(double x, bool to_zero);
+
+/* for usse1.c: an IEEE half as f32 bits, and f32 bits as a half (to nearest even) */
+uint32_t sgxemu_usse1_f16_bits(uint16_t h)
+{
+	return f32_put(f16_get(h));
+}
+
+uint16_t sgxemu_usse1_f16_of_bits(uint32_t f)
+{
+	return f16_put(f32_get(f), false);
+}
+
 /* an IEEE half, exactly (subnormals included) */
 static float f16_get(uint16_t h)
 {

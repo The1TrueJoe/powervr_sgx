@@ -260,6 +260,7 @@ struct sgx545_3d {
 	struct coverage c;
 	float pend_z[SGXEMU_TILE_PIXELS];
 	bool pend[SGXEMU_TILE_PIXELS];
+	uint32_t sa[128];			/* the pixel tasks' secondaries (the EDM's are its own) */
 };
 
 static struct sgx545_3d *state(struct sgxemu *e)
@@ -1066,7 +1067,7 @@ bool sgxemu_3d545_pending(const struct sgxemu *e)
 void sgxemu_3d545_run(struct sgxemu *e)
 {
 	struct sgx545_3d *st = e->r545;
-	uint32_t kicked;
+	uint32_t kicked, edm_sa[128];
 
 	if (!st)
 		return;
@@ -1089,7 +1090,13 @@ void sgxemu_3d545_run(struct sgxemu *e)
 				sc = NULL;
 		}
 		e->stats.renders++;
+		/* model: the pixel PDS's secondaries are the 3D's own; the core's sa stays the
+		 * EDM's (its control block's address), as the TA keeps them (sgx545_ta.c) */
+		memcpy(edm_sa, e->sa[0], sizeof(edm_sa));
+		memcpy(e->sa[0], st->sa, sizeof(st->sa));
 		render_core(e, st, c, sc);
+		memcpy(st->sa, e->sa[0], sizeof(st->sa));
+		memcpy(e->sa[0], edm_sa, sizeof(edm_sa));
 		/* the scene's pages go back before the end is raised, so a task the end starts
 		 * sees both (as sgx544_3d.c) */
 		if (sc && reg(e, c, SGX545_CR_DPM_PAGE_RELEASE))

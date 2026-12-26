@@ -73,6 +73,11 @@ struct sgxemu_profile {
 	/* USE_CODE_BASE_n: the address field (b0 up) and its unit (pvrsgx_core.c's shifts) */
 	uint32_t code_base_addr_mask;
 	unsigned int code_base_unit_shift;
+	/* the SGX530's: a DOUTU's offset in bytes (PDS.md "Word 0 on the SGX530"), the event
+	 * PDS base an offset from PDS_EXEC_BASE (pvrsgx_fw.c event_pds_addr()) */
+	bool doutu_offset_bytes;
+	bool event_pds_offset;
+	uint16_t emu_pci_device;	/* sgxemu-pci's device ID under QEMU's vendor ID, with no real one */
 	const struct sgxemu_core_ops *ops;	/* the core's own work, or NULL */
 };
 
@@ -150,6 +155,10 @@ struct sgxemu_task {
 	bool moe_swz[4];
 	uint8_t moe_sel[4];
 	uint32_t r[128], pa[128], o[SGXEMU_USSE_OUTPUTS], i[4];
+	/* USSE1: the last words run, for the stall note (usse1.c) */
+	uint32_t hist_pc[8];
+	uint64_t hist_w[8];
+	unsigned int hist_n;
 	/* the internal registers i0-i3, four 32-bit lanes each (usse2_float.c) */
 	uint32_t iv[SGXEMU_USSE_IREGS][SGXEMU_USSE_IREG_LANES];
 	bool p[4];
@@ -221,6 +230,12 @@ static inline uint32_t sgxemu_task_dirty_o(unsigned int idx)
 #define SGXEMU_TASK_QUEUE		16
 #define SGXEMU_LOG_BYTES		512
 
+#define SGXEMU_RING_ENTRIES	128
+#define SGXEMU_RING_DUMPS_MAX	12
+enum { SGXEMU_RING_HOST_WR, SGXEMU_RING_GPU_WR, SGXEMU_RING_HOST_RD, SGXEMU_RING_RAISE };
+void sgxemu_ring(struct sgxemu *e, unsigned int kind, uint32_t off, uint32_t v);
+void sgxemu_ring_dump(struct sgxemu *e, const char *why);
+
 struct sgxemu {
 	const struct sgxemu_profile *p;
 	struct sgxemu_host host;
@@ -264,6 +279,9 @@ struct sgxemu {
 	uint32_t store_va, store_w, store_h, store_pitch;
 	/* the DCU invalidate (sgxsim.py DcuInvalModel): reads left before its done bit */
 	int dcu_pending;
+	/* the last register traffic, dumped when the host resets the USE (#821) */
+	struct { uint8_t kind; uint32_t off, v; } ring[SGXEMU_RING_ENTRIES];
+	unsigned int ring_n, ring_dumps;
 	/* the USSE2 code cache and JIT (usse2_jit.c), NULL when SGXEMU_JIT=0 */
 	struct sgxemu_jit *jit;
 	/* the time estimate (sgx544_time.c), NULL unless SGXEMU_TIME is set */

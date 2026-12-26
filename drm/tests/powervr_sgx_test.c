@@ -247,17 +247,26 @@ struct core_expect {
 	uint32_t revisions[CORE_REVISIONS_MAX];		/* 0: no more */
 	uint32_t usse_window_log2;
 	uint64_t render_exts, ta_kick_exts, transfer_exts;
+	uint32_t va_bits;
+	uint32_t general_base, usse_pixel_base;	/* the heaps the tests check by address */
+	uint32_t kernel[2][2];			/* the kernel's own ranges, [start, end) */
 };
+
+/* The SGX545's and SGX544's address space (pvrsgx_core.c, sgx545_heaps) */
+#define AS_32 32, 0x3e000000, 0x37000000, \
+	{ { 0x30000000, 0x30400000 }, { 0x32000000, 0x37000000 } }
 
 static const struct core_expect core_expects[] = {
 	{ "SGX545", 0x0115, { 0x1000e, 0x1000d },	/* 1.0.14 (CE5300), 1.0.13 (Cedarview) */
-	  19, EXT_BIT(SGX545_RENDER) | EXT_BIT(VIS_RESULTS), EXT_BIT(SGX545_TA_KICK), 0 },
+	  19, EXT_BIT(SGX545_RENDER) | EXT_BIT(VIS_RESULTS), EXT_BIT(SGX545_TA_KICK), 0, AS_32 },
 	{ "SGX530", 0x0112, { 0x10205 },		/* 1.2.5 (OMAP3630) */
 	  15, EXT_BIT(SGX545_RENDER), EXT_BIT(SGX545_TA_KICK),
-	  EXT_BIT(SGX530_TRANSFER) | EXT_BIT(SGX530_ZLS) },
+	  EXT_BIT(SGX530_TRANSFER) | EXT_BIT(SGX530_ZLS),
+	  /* 28 bits (sgx530_heaps): the kernel's code and data are one range */
+	  28, 0x01800000, 0x0f400000, { { 0x0ec00000, 0x0f400000 }, { 0, 0 } } },
 	{ "SGX544", 0x0119, { 0x10105 },		/* 1.1.5 (A31 MP2) */
 	  23, EXT_BIT(VIS_RESULTS) | EXT_BIT(SGX544_RENDER) | EXT_BIT(SGX544_ZLS), 0,
-	  EXT_BIT(SGX544_TRANSFER_REGIONS) | EXT_BIT(SGX544_TA) },
+	  EXT_BIT(SGX544_TRANSFER_REGIONS) | EXT_BIT(SGX544_TA), AS_32 },
 };
 
 /* The device's entry in core_expects, or NULL (then the test fails). */
@@ -308,6 +317,7 @@ static void t_query_short(int fd)
 
 static void t_query_limits_quirks(int fd)
 {
+	const struct core_expect *x = core_expect(fd);
 	struct drm_powervr_sgx_dev_query_limits l = {};
 	struct drm_powervr_sgx_dev_query_quirks q = {};
 	uint32_t size = sizeof(l);
@@ -315,7 +325,8 @@ static void t_query_limits_quirks(int fd)
 	assert_eq(query(fd, DRM_POWERVR_SGX_DEV_QUERY_LIMITS_GET, &l, &size), 0);
 	assert_true(l.rt_max_width && l.rt_max_height && (l.rt_max_samples == 1 || l.rt_max_samples == 4));
 	assert_true(l.pb_min_pages <= l.pb_default_pages && l.pb_default_pages <= l.pb_max_pages);
-	assert_eq(l.va_bits, 32);
+	assert_true(x != NULL);
+	assert_eq(l.va_bits, x->va_bits);
 	assert_eq(l.max_layers, 1);
 	assert_true(l.caps & DRM_POWERVR_SGX_CAP_BACKWARD_BLITS);
 	size = sizeof(q);
@@ -362,17 +373,18 @@ static void t_query_heap_info(int fd)
 		DRM_POWERVR_SGX_HEAP_COUNT + 2, h);
 	assert_eq(query(fd, DRM_POWERVR_SGX_DEV_QUERY_HEAP_INFO_GET, &info, &size), 0);
 	assert_eq(info.heaps.count, DRM_POWERVR_SGX_HEAP_COUNT);
-	assert_eq(h[DRM_POWERVR_SGX_HEAP_GENERAL].base, 0x3e000000);
-	assert_eq(h[DRM_POWERVR_SGX_HEAP_USSE_PIXEL].base, 0x37000000);
 	assert_true(x != NULL);
+	assert_eq(h[DRM_POWERVR_SGX_HEAP_GENERAL].base, x->general_base);
+	assert_eq(h[DRM_POWERVR_SGX_HEAP_USSE_PIXEL].base, x->usse_pixel_base);
 	assert_eq(h[DRM_POWERVR_SGX_HEAP_USSE_PIXEL].usse_window_log2, x->usse_window_log2);
 	assert_eq(h[DRM_POWERVR_SGX_HEAP_USSE_VERTEX].usse_base_index, 10);
 	for (int i = 0; i < DRM_POWERVR_SGX_HEAP_COUNT; i++) {
-		assert_true(h[i].size && h[i].base + h[i].size <= (1ull << 32));
+		assert_true(h[i].size && h[i].base + h[i].size <= (1ull << x->va_bits));
 		assert_eq(h[i].page_size_log2, 12);
 		/* No client heap reaches the kernel's ranges. */
-		assert_true(h[i].base + h[i].size <= 0x30000000 || h[i].base >= 0x30400000);
-		assert_true(h[i].base + h[i].size <= 0x32000000 || h[i].base >= 0x37000000);
+		for (int k = 0; k < 2; k++)
+			assert_true(h[i].base + h[i].size <= x->kernel[k][0] ||
+				    h[i].base >= x->kernel[k][1]);
 	}
 	assert_eq(*(uint8_t *)&h[DRM_POWERVR_SGX_HEAP_COUNT], 0xa5);
 }

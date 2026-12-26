@@ -66,6 +66,12 @@
 #define PDS_DOUTU0_CODE_BASE_MASK	GENMASK(3, 0)
 #define PDS_DOUTU0_ENTRY_MASK		GENMASK(21, 4)
 #define USSE_INSN_BYTES			8
+/* the SGX530's: offset b3-14 in b7-18, offset b15 in b4 (PDS.md "Word 0 on the SGX530") */
+#define PDS_DOUTU0_530_OFF_LO_MASK	GENMASK(18, 7)
+#define PDS_DOUTU0_530_OFF_LO_SHIFT	3
+#define PDS_DOUTU0_530_OFF_HI_SHIFT	4
+#define PDS_DOUTU0_530_OFF_HI_FLAG	BIT(PDS_DOUTU0_530_OFF_HI_SHIFT)
+#define PDS_DOUTU0_530_OFF_HI_BYTES	0x8000
 /* the unified numbering: DS0 0x00-0x3f, DS1 0x40-0x7f, inputs 0x80 up */
 #define PDS_DS_WORDS			0x40
 #define PDS_INPUTS			16
@@ -89,6 +95,15 @@ struct pds {
 	uint32_t doutu[3];
 	bool launched;
 };
+
+/* The code's offset from its base, as word 0 of a DOUTU gives it. */
+static uint32_t doutu_offset(const struct sgxemu *e, uint32_t w0)
+{
+	if (!e->p->doutu_offset_bytes)
+		return USSE_INSN_BYTES * FIELD_GET(PDS_DOUTU0_ENTRY_MASK, w0);
+	return FIELD_GET(PDS_DOUTU0_530_OFF_LO_MASK, w0) << PDS_DOUTU0_530_OFF_LO_SHIFT |
+	       ((w0 & PDS_DOUTU0_530_OFF_HI_FLAG) ? PDS_DOUTU0_530_OFF_HI_BYTES : 0);
+}
 
 static uint32_t le32(const uint8_t *b)
 {
@@ -327,8 +342,7 @@ int sgxemu_pds_run(struct sgxemu *e, unsigned int core, uint32_t addr, bool even
 		return 0;
 	}
 	base = sgxemu_code_base(e, core, FIELD_GET(PDS_DOUTU0_CODE_BASE_MASK, s.doutu[0]));
-	sgxemu_usse_start(e, core, base + USSE_INSN_BYTES * FIELD_GET(PDS_DOUTU0_ENTRY_MASK, s.doutu[0]),
-			  event, limited, s.pa, s.npa);
+	sgxemu_usse_start(e, core, base + doutu_offset(e, s.doutu[0]), event, limited, s.pa, s.npa);
 	e->task.code_base = base;
 	return 0;
 }

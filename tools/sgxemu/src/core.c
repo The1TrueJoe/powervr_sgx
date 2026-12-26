@@ -96,6 +96,12 @@ static void set_b31(struct sgxemu_bank *b)
  * (a core's own enable raises its b31 but not the line: "The event timer and
  * the interrupt"). TI's wrapper holds it back until OCP_DEBUG_CONFIG b31.
  */
+/* TI's OCP wrapper is there: an SoC front end and a profile that has it (sgx544-omap4470.md) */
+static bool ocp_wrapper(const struct sgxemu *e)
+{
+	return e->p->wrapper == SGXEMU_WRAPPER_TI_OCP && !e->host.no_wrapper;
+}
+
 void sgxemu_update_irq(struct sgxemu *e)
 {
 	int level;
@@ -106,8 +112,7 @@ void sgxemu_update_irq(struct sgxemu *e)
 		set_b31(&e->core[c]);
 	level = !!(sgxemu_bank0(e)->w[SGX_CR_EVENT_STATUS / 4] &
 		   SGX_CR_EVENT_STATUS_MASTER_INTERRUPT_FLAG);
-	if (e->p->wrapper == SGXEMU_WRAPPER_TI_OCP &&
-	    !(e->ocp_debug_config & SGX_OCP_DEBUG_CONFIG_INT_BYPASS_FLAG))
+	if (ocp_wrapper(e) && !(e->ocp_debug_config & SGX_OCP_DEBUG_CONFIG_INT_BYPASS_FLAG))
 		level = 0;
 	if (level != e->irq_level) {
 		e->irq_level = level;
@@ -127,6 +132,7 @@ void sgxemu_raise(struct sgxemu *e, unsigned int core, uint32_t status_reg, uint
 	uint32_t rising = bits & ~e->core[core].w[status_reg / 4];
 	uint32_t mrising = e->p->master ? bits & ~e->master.w[status_reg / 4] : 0;
 
+	sgxemu_ring(e, SGXEMU_RING_RAISE, status_reg, bits);
 	e->core[core].w[status_reg / 4] |= bits;
 	if (e->p->master)
 		e->master.w[status_reg / 4] |= bits;
@@ -293,6 +299,7 @@ static void inv_done(struct sgxemu *e, unsigned int c, uint32_t v, uint32_t bits
 static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t v)
 {
 	struct sgxemu_bank *b = &e->core[c];
+	bool sgx530 = e->p->family == SGXEMU_FAMILY_SGX530;
 
 	if (e->p->ops && e->p->ops->write(e, c, off, v))
 		return;
@@ -345,7 +352,22 @@ static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t 
 		return;
 	case SGX_CR_SOFT_RESET:
 		b->w[off / 4] = v;
-		if (v && c == 0) {
+		if (c == 0 && e->p->isa == SGXEMU_ISA_USSE1) {
+			/*
+			 * model: on the USSE1 cores a soft reset of the USE is the kernel's
+			 * recovery (pvrsgx_reset()): the EDM starts tasks again, and the request
+			 * that faulted, which the model abandoned rather than stalled, is gone
+			 * with its fault, as the kernel expects once it completes on its scratch
+			 * page. The microkernel's own unit resets (the TA's at a first kick)
+			 * leave its task running.
+			 */
+			if (!(v & (sgx530 ? SGX530_CR_SOFT_RESET_USE_RESET_FLAG :
+					  SGX_CR_SOFT_RESET_USE_RESET_FLAG)))
+				return;
+			edm_reset(e);
+			b->w[SGX_CR_BIF_INT_STAT / 4] &= ~(SGX_CR_BIF_INT_STAT_FAULT_REQ_MASK |
+							   SGX_CR_BIF_INT_STAT_FAULT_TYPE_MASK);
+		} else if (v && c == 0) {
 			e->task_live = false;
 			e->edm_running = false;
 		}
@@ -356,13 +378,20 @@ static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t 
 		b->w[off / 4] = v & ~(SGX_CR_BIF_CTRL_CLEAR_FAULT_FLAG | SGX_CR_BIF_CTRL_INVALDC_FLAG);
 		return;
 	case SGX_CR_PDS_INV0:
-		inv_done(e, c, v, SGX_CR_INV_DONE_PDS0_RAW);
+		inv_done(e, c, v, sgx530 ? SGX530_CR_INV_DONE_PDS0_RAW : SGX_CR_INV_DONE_PDS0_RAW);
 		return;
 	case SGX_CR_PDS_INV1:
-		inv_done(e, c, v, SGX_CR_INV_DONE_PDS1_RAW);
+		inv_done(e, c, v, sgx530 ? SGX530_CR_INV_DONE_PDS1_RAW : SGX_CR_INV_DONE_PDS1_RAW);
+		return;
+	case SGX_CR_PDS_INV2:
+	case SGX_CR_PDS_INV3:
+		if (!sgx530)
+			break;
+		inv_done(e, c, v, off == SGX_CR_PDS_INV2 ? SGX530_CR_INV_DONE_PDS2_RAW :
+							  SGX530_CR_INV_DONE_PDS3_RAW);
 		return;
 	case SGX_CR_PDS_INV_CSC:
-		inv_done(e, c, v, SGX_CR_INV_DONE_CSC_RAW);
+		inv_done(e, c, v, sgx530 ? SGX530_CR_INV_DONE_CSC_RAW : SGX_CR_INV_DONE_CSC_RAW);
 		return;
 	case SGX_CR_USE_INVAL:
 		inv_done(e, c, v, SGX_CR_INV_DONE_USE_RAW);
@@ -565,7 +594,7 @@ uint32_t sgxemu_window_read(struct sgxemu *e, uint32_t off, bool from_gpu)
 	uint32_t r = off & (SGX_BANK_BYTES - 1) & ~3u, v = 0;
 
 	(void)from_gpu;
-	if (e->p->wrapper == SGXEMU_WRAPPER_TI_OCP && off == SGX_OCP_DEBUG_CONFIG)
+	if (ocp_wrapper(e) && off == SGX_OCP_DEBUG_CONFIG)
 		return e->ocp_debug_config;
 	if (hangs(e, bank, off, false))
 		return 0;
@@ -589,16 +618,46 @@ uint32_t sgxemu_window_read(struct sgxemu *e, uint32_t off, bool from_gpu)
 	return v;
 }
 
+/* the last register traffic: host and microkernel writes, host status reads, raises */
+void sgxemu_ring(struct sgxemu *e, unsigned int kind, uint32_t off, uint32_t v)
+{
+	unsigned int i = e->ring_n++ % SGXEMU_RING_ENTRIES;
+
+	e->ring[i].kind = (uint8_t)kind;
+	e->ring[i].off = off;
+	e->ring[i].v = v;
+}
+
+void sgxemu_ring_dump(struct sgxemu *e, const char *why)
+{
+	static const char *const kind[] = { "host wr", "gpu wr", "host rd", "raise" };
+	unsigned int n = e->ring_n < SGXEMU_RING_ENTRIES ? e->ring_n : SGXEMU_RING_ENTRIES;
+
+	if (e->ring_dumps >= SGXEMU_RING_DUMPS_MAX)
+		return;
+	e->ring_dumps++;
+	sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "ring: %s, the last %u register events:", why, n);
+	for (unsigned int k = e->ring_n - n; k != e->ring_n; k++) {
+		unsigned int i = k % SGXEMU_RING_ENTRIES;
+
+		sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "ring: %s 0x%04x 0x%08x",
+			    kind[e->ring[i].kind], e->ring[i].off, e->ring[i].v);
+	}
+}
+
 void sgxemu_window_write(struct sgxemu *e, uint32_t off, uint32_t v, bool from_gpu)
 {
 	int bank = window_bank(e, off);
 	uint32_t r = off & (SGX_BANK_BYTES - 1) & ~3u;
 
-	(void)from_gpu;
+	sgxemu_ring(e, from_gpu ? SGXEMU_RING_GPU_WR : SGXEMU_RING_HOST_WR, off, v);
+	/* the host's recovery after a job it saw no end of (#821): what led up to it */
+	if (!from_gpu && r == SGX_CR_SOFT_RESET && v && e->stats.renders)
+		sgxemu_ring_dump(e, "a host soft reset");
 	/* a register may move the code under its addresses (the MMU's, a reset) */
 	if (e->jit)
 		sgxemu_jit_epoch(e);
-	if (e->p->wrapper == SGXEMU_WRAPPER_TI_OCP && off == SGX_OCP_DEBUG_CONFIG) {
+	if (ocp_wrapper(e) && off == SGX_OCP_DEBUG_CONFIG) {
 		e->ocp_debug_config = v;
 		sgxemu_update_irq(e);
 		return;
@@ -673,6 +732,8 @@ uint32_t sgxemu_read(struct sgxemu *e, uint32_t off)
 {
 	uint32_t v = sgxemu_window_read(e, off, false);
 
+	if ((off & ~3u) == SGX_CR_EVENT_STATUS || (off & ~3u) == SGX_CR_EVENT_STATUS2)
+		sgxemu_ring(e, SGXEMU_RING_HOST_RD, off, v);
 	sgxemu_logf(e, SGXEMU_TRACE_REGS_FLAG, "rd 0x%04x = 0x%08x", off, v);
 	return v;
 }

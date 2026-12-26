@@ -36,6 +36,11 @@ struct sgxemu_host {
 	void (*irq)(void *opaque, int level);
 	/* A line of the model's own log (no newline); may be NULL. */
 	void (*log)(void *opaque, const char *line);
+	/*
+	 * The device is on a bus with no SoC wrapper around it (a PCI function): a profile's
+	 * wrapper registers then don't exist, and its interrupt reaches the host as it is.
+	 */
+	bool no_wrapper;
 };
 
 /* Log classes, ORed into sgxemu_set_trace(). */
@@ -64,6 +69,8 @@ unsigned int sgxemu_profile_soc_irq(const struct sgxemu_profile *p);
 const char *sgxemu_profile_dt_compatible(const struct sgxemu_profile *p);
 /* The real PCI function's vendor and device IDs: false where the profile names none. */
 bool sgxemu_profile_pci_id(const struct sgxemu_profile *p, uint16_t *vendor, uint16_t *device);
+/* sgxemu-pci's device ID under QEMU's vendor ID where the profile has no real one; 0: none */
+uint16_t sgxemu_profile_emu_pci_device(const struct sgxemu_profile *p);
 
 struct sgxemu *sgxemu_create(const struct sgxemu_profile *p, const struct sgxemu_host *host);
 void sgxemu_destroy(struct sgxemu *e);

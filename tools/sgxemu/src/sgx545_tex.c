@@ -209,17 +209,16 @@ static bool mipmapped(const struct tex *t)
 }
 
 /* where face @f's chain starts: faces are a chain apart, packed or on 0x800 (TEX.md 8);
- * without mipmapping the sampler spaces them by level 0 alone */
+ * without mipmapping the sampler spaces them by level 0 alone, with no 0x800 grid (a
+ * 16x16 RGBA cube's six 0x400 faces in 0x1800 bytes) */
 static uint32_t face_offset(const struct tex *t, unsigned int f)
 {
 	uint32_t chain = 0, align;
 
-	if (mipmapped(t)) {
-		for (unsigned int l = 0; l <= max_level(t); l++)
-			chain += level_bytes(t, l);
-	} else {
-		chain = level_bytes(t, 0);
-	}
+	if (!mipmapped(t))
+		return f * level_bytes(t, 0);
+	for (unsigned int l = 0; l <= max_level(t); l++)
+		chain += level_bytes(t, l);
 	align = chain < CUBE_PACK_LIMIT_BYTES ? CUBE_PACK_ALIGN_BYTES : CUBE_FACE_ALIGN_BYTES;
 	return f * ((chain + align - 1) / align * align);
 }
@@ -264,7 +263,11 @@ static int texel(struct sgxemu *e, unsigned int core, const struct tex *t, unsig
 	}
 	if (sgxemu_mmu_read(e, core, t->vertex ? SGXEMU_REQ_TA : SGXEMU_REQ_3D, TEX_BIF_REQ_SHIFT,
 			    at, b, t->bpp)) {
-		sgxemu_fail(e, "texture: the texel at 0x%08x faulted", at);
+		/* the whole state, to tell a model address bug from an unmapped texture (#821) */
+		sgxemu_fail(e, "texture: the texel at 0x%08x faulted: base 0x%08x %ux%u layout %u "
+			    "format %u level %u face %u (%u,%u), T %08x %08x %08x %08x", at, t->base,
+			    t->width, t->height, t->layout, t->format, l, f, x, y, t->w[0], t->w[1],
+			    t->w[2], t->w[3]);
 		return -1;
 	}
 	memcpy(&v, b, t->bpp);

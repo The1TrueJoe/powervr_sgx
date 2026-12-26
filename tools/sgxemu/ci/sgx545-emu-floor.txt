@@ -1,0 +1,10 @@
+# The pass-count floor of the full dEQP-GLES2 run on the emulated SGX545 (sgxemu-deqp.yml's
+# summary job). Cases that end passing (Pass, UnexpectedImprovement(Pass), Flake, KnownFlake)
+# over all shards must reach baseline - margin. The shards themselves fail on any result
+# outside the expectations; the floor also catches a shard that loses cases.
+#
+# The run is deterministic since the dEQP guest's job timeout covers the model's long jobs
+# (#821), and a shard retries its cases outside the expectations once; the margin leaves
+# room for a one-off emulator timing hiccup. Raise the baseline when the model passes more.
+baseline 16053
+margin 10

@@ -69,13 +69,15 @@ config DRM_POWERVR_SGX_OF
 	  Say N unless this kernel is for such an SoC.
 
 config DRM_POWERVR_SGX_EMU
-	bool "Emulated SGX544 (QEMU sgxemu, tools/sgxemu)"
+	bool "Emulated SGX544 and SGX530 (QEMU sgxemu, tools/sgxemu)"
 	depends on DRM_POWERVR_SGX
 	help
-	  Bind to the emulated SGX544 of tools/sgxemu: QEMU's sgxemu-pci
-	  function (QEMU's vendor ID, device 0x5440) on any PCI machine, and,
-	  with DRM_POWERVR_SGX_OF, its "img,powervr-sgx544-emu" node on the
-	  ARM virt machine. No real hardware has either ID.
+	  Bind to the emulated SGX544 and SGX530 of tools/sgxemu: QEMU's
+	  sgxemu-pci function (QEMU's vendor ID, device 0x5440 for the
+	  SGX544, 0x5300 for the SGX530) on any PCI machine, and, with
+	  DRM_POWERVR_SGX_OF, the SGX544's "img,powervr-sgx544-emu" node on
+	  the ARM virt machine. No real hardware has any of these IDs. The
+	  emulated SGX545 needs none: it has the CE5300's own ID.
 
 	  Say N unless this kernel is a test guest for the emulator.
 

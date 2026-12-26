@@ -28,6 +28,9 @@ static void start_event(struct sgxemu *e, unsigned int core)
 {
 	uint32_t base = e->core[core].w[SGX_CR_EVENT_PDS_BASE / 4];
 
+	if (e->p->event_pds_offset)
+		base += e->core[core].w[SGX_CR_PDS_EXEC_BASE / 4];
+
 	sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "core %u: event PDS at 0x%08x", core, base);
 	/* the ten-operation limit is the SGX544's (UKERNEL.md "The SGX544") */
 	if (sgxemu_pds_run(e, core, base, true, e->p->family == SGXEMU_FAMILY_SGX544) == 0 &&
