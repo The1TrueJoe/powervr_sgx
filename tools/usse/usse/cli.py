@@ -186,6 +186,14 @@ def listing(words, texts, isa, encoding, info=None):
             out.append(f".feature {h['features']:#x}")
         if h["core_rev"]:
             out.append(f".core_rev {h['core_rev']:#x}")
+    # a patch site in another bank than r: that bank holds the working
+    # registers (TEMP_BANK), so .patch takes it
+    for i in sorted(patches):
+        pi = parsed[i] if i < len(parsed) else None
+        m = pi and pi[1] == "limm" and pi[2] and re.fullmatch(r"([a-z]+)\d+", pi[2][0])
+        if m and m.group(1) != "r":
+            out.append(f'TEMP_BANK = "{m.group(1)}"')
+            break
     for i, n in sorted(entries.items()):
         out.append(f".entry {PROGRAM_NAMES.get(n, n)}, {labels[i]}")
     out.append("")

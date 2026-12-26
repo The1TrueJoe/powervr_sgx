@@ -597,7 +597,12 @@ class Assembler:
                 raise UsseError(f".patch: {args[0]!r} is not one of "
                                 + ", ".join(PATCH_VALUES), loc)
             reg = args[1]
-            if not re.fullmatch(r"r\d+", reg):
+            # a core whose working registers live in another bank (TEMP_BANK,
+            # build.py: the SGX535's pa) patches them there too
+            bank = self.symbols.get("TEMP_BANK", "r")
+            if not (re.fullmatch(r"r\d+", reg) or
+                    (isinstance(bank, str) and bank != "r" and
+                     re.fullmatch(re.escape(bank) + r"\d+", reg))):
                 raise UsseError(f".patch: the destination must be a temporary rN, not {reg!r}", loc)
             self.p.patches.append((len(self.p.items), val, loc))
             self.p.items.append(Item(loc, f"limm {reg}, #{PLACEHOLDER}"))
