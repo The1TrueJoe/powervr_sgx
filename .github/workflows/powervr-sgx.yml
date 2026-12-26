@@ -33,6 +33,8 @@ on:
       - .github/workflows/cores-touched.yml
       - tools/ci/cores_touched.py
       - tools/sgxemu/**
+      # the emulator's guest boots the microkernel built from here
+      - ukernel/**
   # pull requests run it themselves (no test branches)
   pull_request:
     branches: [dev, main, release/v0.3]
@@ -48,6 +50,8 @@ on:
       - .github/workflows/cores-touched.yml
       - tools/ci/cores_touched.py
       - tools/sgxemu/**
+      # the emulator's guest boots the microkernel built from here
+      - ukernel/**
 
 concurrency:
   group: powervr-sgx-${{ github.ref }}-${{ inputs.board || 'ea1-v1' }}-${{ inputs.debug && 'debug' || 'plain' }}-${{ inputs.linux || 'default' }}
