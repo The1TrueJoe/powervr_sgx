@@ -54,6 +54,20 @@
         wdf
         .endm
 
+; STORE_MARK: shift the handler's id into that control block word, so it holds
+; the last eight, newest in b0-3 (r0 is scratch). Nothing unless the core sets it.
+        .macro mark ident
+        .ifdef STORE_MARK
+            ld.a.d r0, r17, #STORE_MARK [moe]
+            wdf
+            shl r0, r0, #4
+            or r0, r0, #\ident
+            st.a.d r17, #STORE_MARK, r0 [moe]
+            idf
+            wdf
+        .endif
+        .endm
+
 ; *(*(ctlblk + saword) + off) = r<src>; saword 0 (SA_SELF) is the base r17.
         .macro st_sa saword, off, src
         .if \saword == SA_SELF

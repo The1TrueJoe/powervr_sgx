@@ -65,6 +65,7 @@ worker:
             idf
             wdf
         .endif
+        mark 1
         ; init not done yet (ui32InitStatus == 0) -> init. host control = *(ctlblk + 1).
         ld.a.d r2, r17, #SA_HOSTCTL [moe]
         wdf
@@ -178,6 +179,7 @@ worker:
             .endif
             ba tmr_tick_check                    ; timer event: check for a coincident doorbell
 not_timer_evt:
+            mark 2
         .else
             (p0) ba tmr_tick_check               ; timer event: check for a coincident doorbell
         .endif
@@ -191,6 +193,7 @@ not_timer_evt:
         ; (WO != RO) -> `kick` services it; empty -> end directly (NOT via kick_end, whose
         ; idle ACTIVE_POWER raise would fire a host IRQ every 1 kHz tick).
 tmr_tick_check:
+        mark 3
         ; (Escape (b), the OOM terminate watchdog, was dropped: not DDK behavior. The next-OOM grant
         ; is the real scene-finish mechanism, and the teardown + 0x658 fixes removed the hang it guarded.)
         ld.a.d r5, r17, #SA_KCCBCTL [moe]

@@ -11,6 +11,7 @@ xfer_done:
         .if !MULTI_MEM_CONTEXTS
             restore_fw_pd                        ; before the first completion write (keeps r1)
         .endif
+        mark 8
         ld.a.d r5, r1, #CTX_CCB [moe]            ; transfer context CCB base
         ld.a.d r2, r1, #CTX_CCBCTL [moe]         ; CCB control
         wdf
@@ -41,9 +42,16 @@ xfer_status_done:
         ld.a.d r9, r6, #79 [moe]                 ; asDstSyncs[0] write-ops pending
         ld.a.d r10, r6, #80 [moe]                ; write-ops-complete address
         wdf
+        .if XFER_DONE_TRACE
+            st_sa SA_SELF, 0x37, 6               ; the command base
+            st_sa SA_SELF, 0x38, 10              ; the address as loaded
+        .endif
         test.and.eq p0, r10, r10                 ; no complete addr -> skip
         (p0) ba xfer_dstsync_done
         inc32 9, 4                               ; pending + 1 (r4 reloaded below)
+        .if XFER_DONE_TRACE
+            st_sa SA_SELF, 0x39, 10              ; and as stored through
+        .endif
         st.a.d r10, #0, r9 [moe]                 ; *write-ops-complete = pending + 1
         idf
         wdf
@@ -60,6 +68,7 @@ xfer_dstsync_done:
         ; xfer_done falls through here; render_complete branches here. The idle/active-power
         ; path jumps PAST this to raise_host_irq, so it does not bump the seqno.
 complete_irq:
+        mark 9
         ; bump the host-visible completion seqno (SC_COMPLETED), then idf/wdf so it is
         ; globally visible before the SW_EVENT edge: the host ISR reads it and signals every
         ; job with ccb_seq <= it (M8, docs/UKERNEL.md). The per-job done word was made visible

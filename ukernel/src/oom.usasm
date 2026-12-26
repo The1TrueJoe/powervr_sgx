@@ -249,6 +249,7 @@ k_oom_terminate:
         ; caches, program the 3D from the command, and kick it. Completion comes
         ; back through the 3D-end event like any render.
 k_transfer:
+        mark 5
         ; Defer while a render's 3D is in flight (SC_INFLIGHT). Starting the transfer's own 3D now
         ; would re-kick the busy 3D and overwrite its ISP/PBE state, and the transfer's 0x63c=0
         ; disarms the render's DPM page release mid-render -> those pages never return to the free
@@ -336,6 +337,7 @@ k_transfer:
             render_3d_kick
         .endif
 kick_adv:
+        mark 15
         ; read offset := (read offset + 1) & 0xff
         ld.a.d r1, r17, #SA_KCCBCTL [moe]
         wdf
@@ -347,6 +349,7 @@ kick_adv:
         idf
         wdf
 kick_end:
+        mark 6
         ; active-power idle signal: if the kernel CCB is now empty and nothing is in
         ; flight, tell the host the microkernel is idle so it can power the core
         ; down. Without this the host never powers down a quiescent GPU and its

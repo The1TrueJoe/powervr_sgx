@@ -434,6 +434,11 @@
         .endtable
 ; start a transfer's 3D as the task's last register use (the SGX530 needs it, below)
         XFER_KICK_LAST = 0
+; A transfer's completion records the done-word store's registers in control block words
+; 0x37-0x39 (cmd base, then the address at its load and at the store) for a fault's dump.
+        XFER_DONE_TRACE = 0
+; STORE_MARK: a control block word each handler that can run during a transfer writes its
+; id to as it starts, for a fault's dump: the last one that reached memory. Unset: off.
         TRANSFERCMD_SHARED = 0xac        ; ui32SharedCmdCCBOffset points here; command base is 0xac before
 
 ; ---- per-core handler features (docs/porting/cores/) ------------------------
