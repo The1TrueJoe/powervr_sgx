@@ -264,7 +264,11 @@ static int texel(struct sgxemu *e, unsigned int core, const struct tex *t, unsig
 	}
 	if (sgxemu_mmu_read(e, core, t->vertex ? SGXEMU_REQ_TA : SGXEMU_REQ_3D, TEX_BIF_REQ_SHIFT,
 			    at, b, t->bpp)) {
-		sgxemu_fail(e, "texture: the texel at 0x%08x faulted", at);
+		/* the whole state, to tell a model address bug from an unmapped texture (#821) */
+		sgxemu_fail(e, "texture: the texel at 0x%08x faulted: base 0x%08x %ux%u layout %u "
+			    "format %u level %u face %u (%u,%u), T %08x %08x %08x %08x", at, t->base,
+			    t->width, t->height, t->layout, t->format, l, f, x, y, t->w[0], t->w[1],
+			    t->w[2], t->w[3]);
 		return -1;
 	}
 	memcpy(&v, b, t->bpp);
