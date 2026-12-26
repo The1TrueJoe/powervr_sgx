@@ -39,5 +39,4 @@
 /mesa/src/gallium/drivers/sgx/ci/   @The1TrueJoe
 
 # Repository settings, CI and release machinery: the maintainer only.
-/.github/                           @The1TrueJoe
 /docs/CORES.md                      @The1TrueJoe
