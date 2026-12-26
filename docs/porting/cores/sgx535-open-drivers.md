@@ -38,9 +38,8 @@ No closed binary was read for this page, and no address inside one is given.
 ### BRN_23410 may not need either design
 
 Open HW. The microkernel driver runs the TA on a per-client directory list at revision 1.2.1. Its
-`BANK0` sends the TA and the 3D to list 0, the job's directory, and keeps the EDM on list
-
-15. It has no BRN_23410 workaround, and its TA works. What it shares into every client
+`BANK0` sends the TA and the 3D to list 0, the job's directory, and keeps the EDM on list 15.
+It has no BRN_23410 workaround, and its TA works. What it shares into every client
 directory are device areas: the parameter buffer, the DPM tables, the scenes, and a 2D
 scratch page. The microkernel's own pages are on list 15 only.
 
