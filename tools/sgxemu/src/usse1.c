@@ -1957,10 +1957,24 @@ static bool test_cond(unsigned int cond, bool sign, bool zero, bool *ok)
 	return comb ? ts && tz : ts || tz;
 }
 
+/* test's destination: an F16 one (under fmt) gets its half, @fl rounding an f32 result */
+static bool test_dst(struct sgxemu *e, struct sgxemu_task *t, const struct usse1_opnd *d,
+		     unsigned int k, uint32_t v, bool fl)
+{
+	uint32_t old;
+
+	if (d->fmt != USSE1_FMT_F16)
+		return usse1_write(e, t, d, USSE1_SLOT_DST, k, v);
+	if (!usse1_read(e, t, d, USSE1_SLOT_DST, k, &old))
+		return false;
+	return usse1_write(e, t, d, USSE1_SLOT_DST, k,
+			   usse1_half_set(d, old, fl ? sgxemu_usse1_f16_of_bits(v) : (uint16_t)v));
+}
+
 static bool x_test(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, enum form f)
 {
 	enum usse1_mode mode = test_mode(w);
-	struct usse1_opnd d = usse1_dst(usse1_dst_raw(w), USSE1_MODE_PLAIN);
+	struct usse1_opnd d = usse1_dst(usse1_dst_raw(w), mode);
 	struct usse1_opnd s1 = usse1_src(usse1_src1_raw(w), mode);
 	struct usse1_opnd s2 = usse1_src(usse1_src2_raw(w), mode);
 	unsigned int alu = USSE1_F(w, TS_ALU_LO, TS_ALU_HI), cond = test_cond_of(w);
@@ -1970,13 +1984,12 @@ static bool x_test(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, enum for
 
 	/*
 	 * fmt (ISA.md h18): the float group's operands may be F16 halves, numbered in halves
-	 * (hardware, hwt_p10), compared as their f32 values. The C10 group and a destination
-	 * under fmt are not modeled.
+	 * (hardware, hwt_p10), compared as their f32 values. model: the destination is
+	 * numbered as the sources (ISA.md: not drawn); an F16 one gets its half, the result
+	 * rounded to F16 or testmask's mask's low 16 bits. The C10 group is not modeled.
 	 */
 	if (mode == USSE1_MODE_SEL_C10)
 		return stall(e, t, "a test with fmt on C10 operands is not modeled");
-	if (mode == USSE1_MODE_SEL_F16 && dw)
-		return stall(e, t, "a test with fmt and a destination is not modeled");
 	if (USSE1_B(w, TS_F2_0_POS))
 		return stall(e, t, "test's f2_0 is not modeled");
 	if (f == F_TEST && USSE1_F(w, TS_CHAN_LO, TS_CHAN_HI))
@@ -2013,12 +2026,12 @@ static bool x_test(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, enum for
 		if (!ok)
 			return stall(e, t, "test condition not modeled");
 		if (f == F_TESTMASK) {
-			if (!usse1_write(e, t, &d, USSE1_SLOT_DST, k, pass ? tm : 0))
+			if (!test_dst(e, t, &d, k, pass ? tm : 0, false))
 				return stall(e, t, "testmask destination bank");
 			continue;
 		}
 		t->p[per_chan ? k % TS_PREDS : USSE1_F(w, TS_PDST_LO, TS_PDST_HI)] = pass;
-		if (dw && !usse1_write(e, t, &d, USSE1_SLOT_DST, k, v))
+		if (dw && !test_dst(e, t, &d, k, v, true))
 			return stall(e, t, "test destination bank");
 	}
 	return true;
