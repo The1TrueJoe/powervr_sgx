@@ -191,6 +191,18 @@
 #define PE_IN1_VAL_END_OF_RENDER		4
 #define PE_IN0					0
 #define PE_IN1					1
+/*
+ * the SGX535's (sgx535.md, read on a CE4100 board): 16 x 16 tiles; the pixel event's in0 is
+ * x | y << 8 in 8-pixel units, in1 b2 marks the range's last tile; the PBE writes half the
+ * tile without sideband b2. model: in1 b1 as the SGX545's end of tile, and no separate end
+ * of render event (the last tile's carries it)
+ */
+#define SGX535_TILE_PX				16
+#define SGX535_PE_IN0_UNIT_PX			8
+#define SGX535_PE_IN0_X_MASK			GENMASK(7, 0)
+#define SGX535_PE_IN0_Y_MASK			GENMASK(15, 8)
+#define SGX535_PE_IN1_LAST_FLAG			BIT(2)
+#define SGX535_PBE_SIDE_FULL_TILE_FLAG		BIT(2)
 /* the PBE words (STATE.md "PBE words") */
 #define PBE_WORDS				4
 #define PBE_W0_X_MASK				GENMASK(15, 0)
@@ -262,6 +274,21 @@ struct sgx545_3d {
 	bool pend[SGXEMU_TILE_PIXELS];
 	uint32_t sa[128];			/* the pixel tasks' secondaries (the EDM's are its own) */
 };
+
+static bool sgx535(const struct sgxemu *e)
+{
+	return e->p->family == SGXEMU_FAMILY_SGX535;
+}
+
+static unsigned int tile_w(const struct sgxemu *e)
+{
+	return sgx535(e) ? SGX535_TILE_PX : SGX545_TILE_W_PX;
+}
+
+static unsigned int tile_h(const struct sgxemu *e)
+{
+	return sgx535(e) ? SGX535_TILE_PX : SGX545_TILE_H_PX;
+}
 
 static struct sgx545_3d *state(struct sgxemu *e)
 {
@@ -712,8 +739,8 @@ static void shade(struct sgxemu *e, struct sgxemu_tile *tile, const uint32_t pds
 		if ((prim.douti[d].word & DOUTI_ITER_FLAG) &&
 		    FIELD_GET(DOUTI_SRC_MASK, prim.douti[d].word) == DOUTI_SRC_VAL_COLOR)
 			c->set_base = 1;
-	for (unsigned int y = 0; y < SGX545_TILE_H_PX; y += QUAD_PX)
-		for (unsigned int x = 0; x < SGX545_TILE_W_PX; x += QUAD_PX)
+	for (unsigned int y = 0; y < tile_h(e); y += QUAD_PX)
+		for (unsigned int x = 0; x < tile_w(e); x += QUAD_PX)
 			if (!shade_quad(e, tile, &prim, c, ispb, x, y))
 				return;
 }
@@ -738,8 +765,8 @@ static void background(struct sgxemu *e, struct sgx545_3d *st, struct sgxemu_til
 	c->bg_h = FIELD_GET(BG_HEIGHT_MASK, bg[BG_HEIGHT_WORD]) - BG_SIZE_BIAS_PX;
 	memset(c->in, 0, sizeof(c->in));
 	memset(c->killed, 0, sizeof(c->killed));
-	for (unsigned int y = 0; y < SGX545_TILE_H_PX; y++)
-		for (unsigned int x = 0; x < SGX545_TILE_W_PX; x++)
+	for (unsigned int y = 0; y < tile_h(e); y++)
+		for (unsigned int x = 0; x < tile_w(e); x++)
 			c->in[y * TILE_ROW_PX + x] = tile->x0 + x < c->bg_w &&
 						     tile->y0 + y < c->bg_h;
 	shade(e, tile, bg, c, 0);
@@ -861,8 +888,8 @@ static void triangle(struct sgxemu *e, struct sgx545_3d *st, struct sgxemu_tile 
 	memset(c->in, 0, sizeof(c->in));
 	memset(c->killed, 0, sizeof(c->killed));
 	memset(st->pend, 0, sizeof(st->pend));
-	tile_span(v, 0, tile->x0, SGX545_TILE_W_PX, &bx0, &bx1);
-	tile_span(v, 1, tile->y0, SGX545_TILE_H_PX, &by0, &by1);
+	tile_span(v, 0, tile->x0, tile_w(e), &bx0, &bx1);
+	tile_span(v, 1, tile->y0, tile_h(e), &by0, &by1);
 	for (unsigned int y = by0; y < by1; y++)
 		for (unsigned int x = bx0; x < bx1; x++) {
 			unsigned int i = y * TILE_ROW_PX + x;
@@ -916,8 +943,8 @@ static void triangle(struct sgxemu *e, struct sgx545_3d *st, struct sgxemu_tile 
 	if (!any)
 		return;
 	/* every pixel of a covered quad gets its weights: helpers and derivatives read them */
-	for (unsigned int y = 0; y < SGX545_TILE_H_PX; y += QUAD_PX)
-		for (unsigned int x = 0; x < SGX545_TILE_W_PX; x += QUAD_PX) {
+	for (unsigned int y = 0; y < tile_h(e); y += QUAD_PX)
+		for (unsigned int x = 0; x < tile_w(e); x += QUAD_PX) {
 			unsigned int q0 = y * TILE_ROW_PX + x;
 
 			if (!(c->in[q0] || c->in[q0 + 1] || c->in[q0 + TILE_ROW_PX] ||
@@ -960,16 +987,23 @@ static void scene_triangles(struct sgxemu *e, struct sgx545_3d *st, struct sgxem
 /* ---- tiles and renders ------------------------------------------------------- */
 
 static void pixel_event(struct sgxemu *e, struct sgx545_3d *st, struct sgxemu_tile *tile,
-			uint32_t in1)
+			uint32_t in1, bool last)
 {
 	static struct sgxemu_pds_out out;
 	uint32_t in[SGX545_PDS_INPUTS] = { 0 };
 	unsigned int core = tile->core;
 
-	if (in1 == PE_IN1_VAL_END_OF_TILE)
+	if (sgx535(e)) {
+		in[PE_IN0] = FIELD_PREP(SGX535_PE_IN0_X_MASK, tile->x0 / SGX535_PE_IN0_UNIT_PX) |
+			     FIELD_PREP(SGX535_PE_IN0_Y_MASK, tile->y0 / SGX535_PE_IN0_UNIT_PX);
+		in1 |= last ? SGX535_PE_IN1_LAST_FLAG : 0;
+	} else if (in1 == PE_IN1_VAL_END_OF_TILE) {
 		in[PE_IN0] = FIELD_PREP(PE_IN0_X_MASK, tile->x0 / SGX545_TILE_W_PX) |
 			     FIELD_PREP(PE_IN0_Y_MASK, tile->y0 / SGX545_TILE_H_PX);
+	}
 	in[PE_IN1] = in1;
+	sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "3D: pixel event in0 0x%08x in1 0x%08x",
+		    in[PE_IN0], in[PE_IN1]);
 	if (sgxemu_pds545_run(e, core, reg(e, core, SGX545_CR_PIXEL_EVENT_PDS),
 			      reg(e, core, SGX545_CR_PIXEL_EVENT_ROWS), in, SGXEMU_PDS545_PRIMARY,
 			      &out))
@@ -981,7 +1015,7 @@ static void pixel_event(struct sgxemu *e, struct sgx545_3d *st, struct sgxemu_ti
 
 static void one_tile(struct sgxemu *e, struct sgx545_3d *st, struct sgxemu_tile *tile,
 		     unsigned int core, unsigned int tx, unsigned int ty,
-		     const struct sgxemu_ta_scene *sc)
+		     const struct sgxemu_ta_scene *sc, bool last)
 {
 	float bg_depth = f32(reg(e, core, SGX545_CR_ISP_BG_DEPTH));
 	uint32_t bgo = reg(e, core, SGX545_CR_ISP_BG_OBJECT);
@@ -992,15 +1026,15 @@ static void one_tile(struct sgxemu *e, struct sgx545_3d *st, struct sgxemu_tile 
 	for (unsigned int i = 0; i < SGXEMU_TILE_PIXELS; i++)
 		tile->depth[i] = bg_depth;
 	tile->core = core;
-	tile->x0 = tx * SGX545_TILE_W_PX;
-	tile->y0 = ty * SGX545_TILE_H_PX;
+	tile->x0 = tx * tile_w(e);
+	tile->y0 = ty * tile_h(e);
 	if (bgo & SGX545_CR_ISP_BG_OBJECT_ON_FLAG)
 		background(e, st, tile, reg(e, core, SGX_CR_BIF_3D_REQ_BASE) +
 				FIELD_GET(SGX545_CR_ISP_BG_OBJECT_BLOCK_MASK, bgo) *
 				SGX545_BG_OBJECT_BLOCK_UNIT_BYTES);
 	if (sc)
 		scene_triangles(e, st, tile, sc);
-	pixel_event(e, st, tile, PE_IN1_VAL_END_OF_TILE);
+	pixel_event(e, st, tile, PE_IN1_VAL_END_OF_TILE, last);
 	e->stats.tiles++;
 }
 
@@ -1039,10 +1073,10 @@ static void render_core(struct sgxemu *e, struct sgx545_3d *st, unsigned int cor
 					    TILES_MAX, fx, lx, fy, ly);
 				return;
 			}
-			one_tile(e, st, tile, core, tx, ty, sc);
+			one_tile(e, st, tile, core, tx, ty, sc, tx == lx && ty == ly);
 		}
-	if (n)
-		pixel_event(e, st, tile, PE_IN1_VAL_END_OF_RENDER);
+	if (n && !sgx535(e))
+		pixel_event(e, st, tile, PE_IN1_VAL_END_OF_RENDER, true);
 }
 
 bool sgxemu_3d545_write(struct sgxemu *e, unsigned int core, uint32_t off, uint32_t v)
@@ -1158,9 +1192,15 @@ static bool pbe_store(struct sgxemu *e, struct sgxemu_tile *tile, const uint32_t
 	uint32_t addr = pbe[3] & PBE_W3_ADDR_MASK, dummy;
 	bool twiddled = side & PBE_SIDE_TWIDDLED_FLAG;
 
+	sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG,
+		    "PBE: tile %u,%u words %08x %08x %08x %08x sideband 0x%08x", tile->x0, tile->y0,
+		    pbe[0], pbe[1], pbe[2], pbe[3], side);
 	/* b15 clear writes nothing (STATE.md "PBE words") */
 	if (!(pbe[2] & PBE_W2_WRITE_FLAG))
 		return true;
+	if (e->p->family == SGXEMU_FAMILY_SGX535 && !(side & SGX535_PBE_SIDE_FULL_TILE_FLAG))
+		sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG,
+			    "PBE: sideband b2 clear: the SGX535 writes half the tile (not modeled)");
 	if (pbe[2] & (PBE_W2_ROTATE_MASK | PBE_W2_DOWNSCALE_MASK)) {
 		sgxemu_fail(e, "3D: a rotated or downscaled PBE store (0x%08x) is not modeled",
 			    pbe[2]);
@@ -1171,13 +1211,13 @@ static bool pbe_store(struct sgxemu *e, struct sgxemu_tile *tile, const uint32_t
 		return false;
 	}
 	bpp = fmt <= PBE_SIDE_FORMAT_VAL_RGBA8888 ? 4 : 2;
-	for (unsigned int y = 0; y < SGX545_TILE_H_PX; y++) {
+	for (unsigned int y = 0; y < tile_h(e); y++) {
 		uint8_t row[SGX545_TILE_W_PX * 4];
 		unsigned int py = tile->y0 + y, first = 0, n = 0;
 
 		if (py < ymin || py > ymax)
 			continue;
-		for (unsigned int x = 0; x < SGX545_TILE_W_PX; x++) {
+		for (unsigned int x = 0; x < tile_w(e); x++) {
 			unsigned int px = tile->x0 + x;
 			uint32_t v;
 

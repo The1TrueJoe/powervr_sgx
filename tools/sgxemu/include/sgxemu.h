@@ -52,7 +52,7 @@ struct sgxemu_host {
 #define SGXEMU_TRACE_INSNS_FLAG		(1u << SGXEMU_TRACE_INSNS_SHIFT)
 #define SGXEMU_TRACE_MMU_SHIFT		3	/* page faults */
 #define SGXEMU_TRACE_MMU_FLAG		(1u << SGXEMU_TRACE_MMU_SHIFT)
-#define SGXEMU_TRACE_UREGS_SHIFT	4	/* the microkernel's ldr/str */
+#define SGXEMU_TRACE_UREGS_SHIFT	4	/* the microkernel's str and event tasks' stores, with PCs */
 #define SGXEMU_TRACE_UREGS_FLAG		(1u << SGXEMU_TRACE_UREGS_SHIFT)
 
 /* The profiles built in, by name ("a31-mp2", "omap4470", ...); NULL if unknown. */

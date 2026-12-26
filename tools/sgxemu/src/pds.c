@@ -354,6 +354,8 @@ int sgxemu_pds_run(struct sgxemu *e, unsigned int core, uint32_t addr, bool even
 		return 0;
 	}
 	base = sgxemu_code_base(e, core, FIELD_GET(PDS_DOUTU0_CODE_BASE_MASK, s.doutu[0]));
+	sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "PDS at 0x%08x: DOUTU %08x %08x %08x", addr,
+		    s.doutu[0], s.doutu[1], s.doutu[2]);
 	sgxemu_usse_start(e, core, base + sgxemu_pds_doutu_offset(e, s.doutu[0]), event, limited, s.pa, s.npa);
 	e->task.code_base = base;
 	return 0;

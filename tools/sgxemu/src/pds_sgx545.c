@@ -180,6 +180,7 @@ static int doutd(struct pds545 *s, uint32_t src, uint32_t ctrl)
 	unsigned int n = FIELD_GET(PDS_DOUTD_COUNT_MASK, ctrl) + 1;
 	unsigned int reg = FIELD_GET(PDS_DOUTD_REG_MASK, ctrl);
 
+	sgxemu_logf(s->e, SGXEMU_TRACE_TASKS_FLAG, "PDS: DOUTD 0x%08x 0x%08x", src, ctrl);
 	for (unsigned int i = 0; i < n; i++) {
 		uint8_t b[4];
 		uint32_t v;
@@ -219,6 +220,8 @@ static int movs(struct pds545 *s, uint32_t w)
 		pa_put(s, FIELD_GET(PDS_DOUTA_REG_MASK, v[1]), v[0]);
 		return 0;
 	case PDS_DEST_VAL_DOUTU:
+		sgxemu_logf(s->e, SGXEMU_TRACE_TASKS_FLAG, "PDS: DOUTU %08x %08x %08x", v[0], v[1],
+			    v[2]);
 		memcpy(o->doutu, v, sizeof(o->doutu));
 		o->launched = true;
 		return 0;
