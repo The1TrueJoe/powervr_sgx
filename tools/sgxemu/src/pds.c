@@ -97,7 +97,7 @@ struct pds {
 };
 
 /* The code's offset from its base, as word 0 of a DOUTU gives it. */
-static uint32_t doutu_offset(const struct sgxemu *e, uint32_t w0)
+uint32_t sgxemu_pds_doutu_offset(const struct sgxemu *e, uint32_t w0)
 {
 	if (!e->p->doutu_offset_bytes)
 		return USSE_INSN_BYTES * FIELD_GET(PDS_DOUTU0_ENTRY_MASK, w0);
@@ -117,6 +117,18 @@ static unsigned int ds_word(const struct sgxemu *e, unsigned int bank, unsigned 
 		return k / PDS_2W_PER_ROW * PDS_2W_ROW_WORDS + bank * PDS_2W_PER_ROW + k % PDS_2W_PER_ROW;
 	return k / PDS_8W_PER_BLOCK * PDS_8W_BLOCK_WORDS + bank * PDS_8W_PER_BLOCK +
 	       k % PDS_8W_PER_BLOCK;
+}
+
+void sgxemu_pds_ds_place(const struct sgxemu *e, unsigned int i, unsigned int *bank,
+			 unsigned int *k)
+{
+	if (e->p->pds_2dword_interleave) {
+		*bank = i % PDS_2W_ROW_WORDS / PDS_2W_PER_ROW;
+		*k = i / PDS_2W_ROW_WORDS * PDS_2W_PER_ROW + i % PDS_2W_PER_ROW;
+		return;
+	}
+	*bank = i % PDS_8W_BLOCK_WORDS / PDS_8W_PER_BLOCK;
+	*k = i / PDS_8W_BLOCK_WORDS * PDS_8W_PER_BLOCK + i % PDS_8W_PER_BLOCK;
 }
 
 static uint32_t u_read(struct pds *s, unsigned int u)
@@ -342,7 +354,7 @@ int sgxemu_pds_run(struct sgxemu *e, unsigned int core, uint32_t addr, bool even
 		return 0;
 	}
 	base = sgxemu_code_base(e, core, FIELD_GET(PDS_DOUTU0_CODE_BASE_MASK, s.doutu[0]));
-	sgxemu_usse_start(e, core, base + doutu_offset(e, s.doutu[0]), event, limited, s.pa, s.npa);
+	sgxemu_usse_start(e, core, base + sgxemu_pds_doutu_offset(e, s.doutu[0]), event, limited, s.pa, s.npa);
 	e->task.code_base = base;
 	return 0;
 }

@@ -14,6 +14,7 @@ enum sgxemu_family {
 	SGXEMU_FAMILY_SGX544,
 	SGXEMU_FAMILY_SGX545,
 	SGXEMU_FAMILY_SGX530,
+	SGXEMU_FAMILY_SGX535,	/* the SGX530's identity and reset, the SGX545's BIF and USE */
 };
 
 enum sgxemu_isa {
@@ -80,6 +81,13 @@ struct sgxemu_profile {
 	uint16_t emu_pci_device;	/* sgxemu-pci's device ID under QEMU's vendor ID, with no real one */
 	const struct sgxemu_core_ops *ops;	/* the core's own work, or NULL */
 };
+
+/* The SGX530's register layout for identity, reset, invalidates and BIF_INT_STAT: the
+ * SGX530's and the SGX535's (docs/porting/cores/sgx535.md "Where the SGX535 is the SGX530") */
+static inline bool sgxemu_layout_530(const struct sgxemu_profile *p)
+{
+	return p->family == SGXEMU_FAMILY_SGX530 || p->family == SGXEMU_FAMILY_SGX535;
+}
 
 /* A core's registers, or the master's, as plain words with the model's side effects on top. */
 struct sgxemu_bank {
@@ -312,6 +320,11 @@ int sgxemu_mmu_walk(struct sgxemu *e, unsigned int core, enum sgxemu_req req, ui
 int sgxemu_pds_run(struct sgxemu *e, unsigned int core, uint32_t addr, bool event, bool limited);
 /* where a program's code starts when nothing says (pds.c's heuristic), or -1 */
 int sgxemu_pds_code_start(const uint32_t *w, unsigned int n);
+/* a DOUTU word 0's code offset from its base, in bytes */
+uint32_t sgxemu_pds_doutu_offset(const struct sgxemu *e, uint32_t w0);
+/* data segment word @i: its data store (*@bank, 0 or 1) and its word in that store (*@k) */
+void sgxemu_pds_ds_place(const struct sgxemu *e, unsigned int i, unsigned int *bank,
+			 unsigned int *k);
 
 /* usse2.c */
 void sgxemu_usse_start(struct sgxemu *e, unsigned int core, uint32_t pc, bool event, bool limited,

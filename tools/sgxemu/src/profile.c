@@ -28,6 +28,10 @@
 #define SGX530_CORE_ID_RAW		0x01120000	/* pvrsgx_core.c families[1] */
 #define SGX530_OMAP3630_REV_RAW		0x00010205
 #define SGX530_CLOCK_HZ			200000000
+#define SGX535_CORE_ID_RAW		0x01130000	/* sgx535.md "Identity", read on our CE4100 */
+#define SGX535_CE4100_REV_RAW		0x00010201
+#define SGX535_CLOCK_HZ			400000000	/* the driver's; the CE4100's own is unknown */
+#define SGX535_CE4100_PCI_DEVICE	0x2e5b		/* sgx535.md "The CE4100 integration" */
 #define SGX_WINDOW_ONE_BANK_BYTES	0x4000		/* PVRSGX_REGS_MIN */
 #define SGX544_DIR_LISTS		8
 #define SGX545_DIR_LISTS		16
@@ -120,6 +124,27 @@ static const struct sgxemu_profile profiles[] = {
 		.code_base_unit_shift = SGX530_USE_CODE_BASE_UNIT_SHIFT,
 		.doutu_offset_bytes = true, .event_pds_offset = true,
 		.emu_pci_device = SGX530_EMU_PCI_DEVICE,
+	},
+	{
+		/*
+		 * The SGX530's identity, clock and reset registers, invalidates and PDS data
+		 * layout; the SGX545's BIF (16 directory lists, 32-bit), code bases and full-range
+		 * event PDS address; DOUTU offsets in bytes (docs/porting/cores/sgx535.md). The
+		 * microkernel runs the SGX545's TA and 3D tables, so the model is the SGX545's.
+		 */
+		.name = "ce4100",
+		.desc = "Intel CE4100, SGX535 1.2.1 (PCI)",
+		.ops = &sgxemu_sgx545_ops,
+		.family = SGXEMU_FAMILY_SGX535, .isa = SGXEMU_ISA_USSE1, .bus = SGXEMU_BUS_PCI,
+		.cores = 1,
+		.core_id_off = SGX530_CR_CORE_ID, .core_rev_off = SGX530_CR_CORE_REVISION,
+		.core_id = SGX535_CORE_ID_RAW, .core_rev = SGX535_CE4100_REV_RAW,
+		.clock_hz = SGX535_CLOCK_HZ, .window_bytes = SGX_WINDOW_ONE_BANK_BYTES,
+		.num_dir_lists = SGX545_DIR_LISTS,
+		.pci_vendor = SGX545_PCI_VENDOR, .pci_device = SGX535_CE4100_PCI_DEVICE,
+		.code_base_addr_mask = SGX545_USE_CODE_BASE_ADDR_MASK,
+		.code_base_unit_shift = SGX545_USE_CODE_BASE_UNIT_SHIFT,
+		.doutu_offset_bytes = true,
 	},
 };
 

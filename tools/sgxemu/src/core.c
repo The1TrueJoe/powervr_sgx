@@ -298,7 +298,7 @@ static void inv_done(struct sgxemu *e, unsigned int c, uint32_t v, uint32_t bits
 static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t v)
 {
 	struct sgxemu_bank *b = &e->core[c];
-	bool sgx530 = e->p->family == SGXEMU_FAMILY_SGX530;
+	bool sgx530 = sgxemu_layout_530(e->p);
 
 	if (e->p->ops && e->p->ops->write(e, c, off, v))
 		return;
@@ -365,6 +365,7 @@ static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t 
 				return;
 			edm_reset(e);
 			b->w[SGX_CR_BIF_INT_STAT / 4] &= ~(SGX_CR_BIF_INT_STAT_FAULT_REQ_MASK |
+							   SGX530_CR_BIF_INT_STAT_RW_FLAG |
 							   SGX_CR_BIF_INT_STAT_FAULT_TYPE_MASK);
 		} else if (v && c == 0) {
 			e->task_live = false;
@@ -464,7 +465,9 @@ static uint32_t core_read(struct sgxemu *e, unsigned int c, uint32_t off)
 		/* automatic gating at idle reads 0, and nothing is clocked between tasks */
 		return 0;
 	case SGX_CR_BIF_INT_STAT:
-		return b->w[off / 4] | SGX_CR_BIF_INT_STAT_FLUSH_COMPLETE_FLAG;
+		return b->w[off / 4] | (sgxemu_layout_530(e->p) ?
+					SGX530_CR_BIF_INT_STAT_FLUSH_COMPLETE_FLAG :
+					SGX_CR_BIF_INT_STAT_FLUSH_COMPLETE_FLAG);
 	case SGX544_CR_EDM_BUSY_A:
 		if (e->p->family == SGXEMU_FAMILY_SGX544)
 			return SGX544_CR_EDM_BUSY_IDLE_RAW |

@@ -336,11 +336,10 @@ int sgxemu_pds545_run(struct sgxemu *e, unsigned int core, uint32_t addr, unsign
 			    rows);
 		return -1;
 	}
-	/* a row is DS0's pair, then DS1's (the 2-dword interleave) */
-	for (unsigned int i = 0; i < start; i++) {
-		unsigned int row = i / PDS_ROW_WORDS, at = i % PDS_ROW_WORDS;
-
-		s.ds[at / PDS_DS_PER_ROW][PDS_DS_PER_ROW * row + at % PDS_DS_PER_ROW] = w[i];
+	/* the data segment: on the SGX545 a row is DS0's pair, then DS1's (the 2-dword interleave) */
+	for (unsigned int i = 0, bank, k; i < start; i++) {
+		sgxemu_pds_ds_place(e, i, &bank, &k);
+		s.ds[bank][k % PDS_DS_WORDS] = w[i];
 	}
 	if (in)
 		memcpy(s.in, in, sizeof(s.in));

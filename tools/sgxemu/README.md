@@ -34,6 +34,12 @@ What runs today:
 - The SGX530 (`omap3630` profile) behind `sgxemu-pci`: with its own invalidate-done bits,
   its byte-offset DOUTU and its event program counted from PDS_EXEC_BASE, the open SGX530
   microkernel starts and NULL jobs complete. Its 3D doesn't run yet.
+- The SGX535 (`ce4100` profile, PCI 8086:2e5b): the SGX530's identity, reset, invalidate
+  and BIF_INT_STAT layout and its 8-word PDS data blocks, the SGX545's BIF (16 directory
+  lists, 32-bit addresses), code bases and full-range event PDS address, and DOUTU
+  offsets in bytes (docs/porting/cores/sgx535.md). It runs the SGX545's TA, 3D and
+  `smp` model, since the microkernel drives the SGX545's tables. The driver binds it
+  only from the SGX535 bring-up tree, with `enable_sgx535=1 bringup_gate=6`.
 
 ## The library
 
@@ -248,8 +254,8 @@ Profiles are listed in `src/profile.c`: `a31-mp2`, `omap4470` and `ce5300` (the
 SGX545, which `sgxemu-pci` gives the CE5300's own PCI ID, 8086:089b, so the driver binds
 it as that part) and `omap3630` (the SGX530: on `sgxemu-pci` it has QEMU's vendor ID and
 device 0x5300, which a module built with `CONFIG_DRM_POWERVR_SGX_EMU` binds; there it has
-no OCP wrapper, so its interrupt needs no bypass bit). `cedarview` has identity and
-registers only. The
+no OCP wrapper, so its interrupt needs no bypass bit), and `ce4100` (the SGX535, with the
+CE4100's PCI ID, 8086:2e5b). `cedarview` has identity and registers only. The
 `trace=` property takes `SGXEMU_TRACE_*` flags, which go to QEMU's `-d unimp` log.
 
 ## A guest
@@ -282,7 +288,10 @@ On `--profile ce5300` the firmware is the SGX545's (`ukernel/build.py sgx545 ...
 the same way); run-guest.sh installs it as `sgx545.usse` and passes no module options.
 `PROFILE=ce5300 ci/guest-ci.sh` does it all. On `--profile omap3630` it is the SGX530's
 (`sgx530.usse`), and the module gets `allow_unisolated=1`, since the SGX530 has one memory
-context. CI runs all three profiles.
+context. On `--profile ce4100` it is the SGX535's (`ukernel/build.py sgx535`, installed as
+`sgx535_ukernel.bin`), and the module gets `enable_sgx535=1 bringup_gate=6`; guest-ci.sh
+builds the module with `CONFIG_DRM_POWERVR_SGX_SGX535`. That needs the SGX535 driver and
+microkernel, which are not on `dev` yet, so CI doesn't run it. CI runs the other three.
 
 ## Seeing the frames
 

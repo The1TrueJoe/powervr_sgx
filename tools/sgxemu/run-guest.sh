@@ -71,6 +71,8 @@ case $PROFILE in
 a31-mp2 | omap4470) FW_NAME=sgx544_ukernel.bin DEF_MODARGS=sgx544=1 ;;
 ce5300) FW_NAME=sgx545.usse DEF_MODARGS= ;;
 omap3630) FW_NAME=sgx530.usse DEF_MODARGS=allow_unisolated=1 ;;
+# the SGX535 binds only with its bring-up switch, at gate 6 (the device registers)
+ce4100) FW_NAME=sgx535_ukernel.bin DEF_MODARGS='enable_sgx535=1 bringup_gate=6' ;;
 *) die "no firmware name for profile $PROFILE" ;;
 esac
 [ "$MODARGS" != - ] || MODARGS=$DEF_MODARGS
