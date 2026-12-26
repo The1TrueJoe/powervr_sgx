@@ -10,6 +10,16 @@
   No binary blobs: not in the kernel, the firmware or userspace.
 </p>
 
+<!-- cores.json:headline -->
+<h2 align="center">GMA 3600 netbooks get OpenGL 3.1</h2>
+
+<p align="center">
+  <b>Intel Cedarview with GMA 3600 and 3650 graphics: Atom N2600 and N2800 netbooks and D2500, D2550 and D2700 nettops.</b><br>
+  OpenGL 3.1 and OpenGL ES 3.0 on open drivers since v0.3.0, from Debian 13 packages.<br>
+  OpenGL 3.2 is coming in 0.4.0.
+</p>
+<!-- /cores.json:headline -->
+
 <p align="center">
   <a href="https://github.com/The1TrueJoe/powervr_sgx/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/The1TrueJoe/powervr_sgx?style=flat-square&color=d24a0f&label=release"></a>
   <a href="https://github.com/The1TrueJoe/powervr_sgx/actions/workflows/mesa-debian.yml"><img alt="Mesa build" src="https://img.shields.io/github/actions/workflow/status/The1TrueJoe/powervr_sgx/mesa-debian.yml?branch=dev&style=flat-square&label=mesa"></a>
