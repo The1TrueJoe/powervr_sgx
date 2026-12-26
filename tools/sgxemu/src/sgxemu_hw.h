@@ -44,6 +44,7 @@
 #define SGX530_CR_CORE_REVISION		0x0014
 
 #define SGX_CR_SOFT_RESET		0x0080
+#define   SGX_CR_SOFT_RESET_USE_RESET_FLAG	BIT(3)
 #define SGX_CR_0040			0x0040
 
 /* ---- events (sgx544-a31.md, "The event timer and the interrupt") ---------- */

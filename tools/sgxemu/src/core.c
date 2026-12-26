@@ -351,13 +351,17 @@ static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t 
 		return;
 	case SGX_CR_SOFT_RESET:
 		b->w[off / 4] = v;
-		if (v && c == 0 && e->p->isa == SGXEMU_ISA_USSE1) {
+		if (c == 0 && e->p->isa == SGXEMU_ISA_USSE1) {
 			/*
-			 * model: on the USSE1 cores the soft reset is the kernel's recovery
-			 * (pvrsgx_reset()): the EDM starts tasks again, and the request that
-			 * faulted, which the model abandoned rather than stalled, is gone with
-			 * its fault, as the kernel expects once it completes on its scratch page
+			 * model: on the USSE1 cores a soft reset of the USE is the kernel's
+			 * recovery (pvrsgx_reset()): the EDM starts tasks again, and the request
+			 * that faulted, which the model abandoned rather than stalled, is gone
+			 * with its fault, as the kernel expects once it completes on its scratch
+			 * page. The microkernel's own unit resets (the TA's at a first kick)
+			 * leave its task running.
 			 */
+			if (!(v & SGX_CR_SOFT_RESET_USE_RESET_FLAG))
+				return;
 			edm_reset(e);
 			b->w[SGX_CR_BIF_INT_STAT / 4] &= ~(SGX_CR_BIF_INT_STAT_FAULT_REQ_MASK |
 							   SGX_CR_BIF_INT_STAT_FAULT_TYPE_MASK);
