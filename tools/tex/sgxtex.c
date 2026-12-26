@@ -164,8 +164,9 @@ void sgxpbe_words(struct sgxpbe *p, uint32_t w, uint32_t h, uint32_t pitch, uint
 		p->w[1] = (h - 1) << 12 | (w - 1);
 		p->w[2] = 0x8000;
 		p->pitch = (pitch - 1) >> 1;
-		p->side |= 4;	/* BGRA8888 as the SGX530 takes it [C for BGRA8888 only] */
 	}
+	if (core.sgx530)	/* BGRA8888 as the SGX530 and SGX535 take it [C for BGRA8888 only] */
+		p->side |= 4;
 }
 
 /* LIMM rN, #v */
