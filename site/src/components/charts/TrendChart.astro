@@ -66,8 +66,7 @@ const shortDate = (iso: string) => new Date(iso).toLocaleDateString('en-US', { m
 			<div class="slot">
 				<p class="slot-head">Waiting for the board lab's first published history.</p>
 				<p>
-					The lab benchmarks every merge to dev on a CE5300 board and posts the result on the commit as
-					<code>lab/sgx545-perf</code>. Once it publishes that history, this plate draws it on every build of the site.
+					The lab benchmarks changes on a CE5300 board and posts each result as <code>lab/sgx545-perf</code>. Once it publishes the history of dev, this plate draws it on every build of the site.
 				</p>
 			</div>
 		)

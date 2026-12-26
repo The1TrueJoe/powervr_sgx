@@ -22,7 +22,7 @@ const isaSpan = (isa: string) => {
 	const idx = cores.map((c, i) => (c.isa === isa ? i : -1)).filter((i) => i >= 0);
 	return span(idx[0], idx[idx.length - 1]);
 };
-const glue = (c: any) => ((c.kconfig ?? []).some((k: string) => k.endsWith('_OF')) ? 'device tree glue' : 'PCI glue');
+const glue = (c: any) => ((c.kconfig ?? []).some((k: string) => k.endsWith('_OF')) ? 'DT glue' : 'PCI glue');
 
 const bh = 34;
 const layers = [
@@ -31,8 +31,11 @@ const layers = [
 		href: '/docs/cores/',
 		rows: [
 			[{ kind: 'shared', ...all, t: 'Shared: gallium driver, winsys, NIR front end' }],
-			isas.map((isa) => ({ kind: 'isa', ...isaSpan(isa), t: `${isa} compiler backend` })),
-			cores.map((c, i) => ({ kind: 'core', x: cx(i), w: colW, t: `${c.id}.h core entry` })),
+			isas.map((isa) => {
+				const sp = isaSpan(isa);
+				return { kind: 'isa', ...sp, t: sp.w > colW ? `${isa} compiler backend` : `${isa} backend` };
+			}),
+			cores.map((c, i) => ({ kind: 'core', x: cx(i), w: colW, t: `${c.id}.h` })),
 		],
 	},
 	{
