@@ -524,3 +524,7 @@
                                          ; so powervr_sgx needn't map its heaps into client PDs;
                                          ; VIS_RESULTS, render_complete sums the ISP's visibility
                                          ; counters into the render's result block (occlusion queries)
+
+; ---- transfers ---------------------------------------------------------------
+        XFER_DONE_LAST = 0               ; 1: xfer_done retires the command before the done word,
+                                         ; and k_transfer waits for a transfer in flight (SGX530)

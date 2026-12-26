@@ -262,6 +262,14 @@ k_transfer:
         wdf
         test.and.ne p0, r2, r2                   ; a render in flight -> defer
         (p0) ba kick_end
+        .if XFER_DONE_LAST
+            ; and while a transfer's 3D is in flight: one 3D job at a time, as the stock's
+            ; 3D-busy bit does (docs/porting/cores/sgx530-job-ordering-cleanroom.md §1)
+            ld.a.d r2, r17, #SC_XFER [moe]
+            wdf
+            test.and.ne p0, r2, r2
+            (p0) ba kick_end
+        .endif
         mov r16, r8 [mask=1]                     ; transfer context
         ld.a.d r1, r16, #CTX_CCB [moe]           ; client CCB base
         ld.a.d r2, r16, #CTX_CCBCTL [moe]        ; CCB control
