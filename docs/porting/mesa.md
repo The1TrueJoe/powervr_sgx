@@ -231,7 +231,7 @@ the vendor driver's behavior, **[G]** a working guess.
 | `fsin`, `fsqrt`, `fminmax3`, `fdual`, `c10`, `efo_coissue`, ... | the instruction-set properties: false until a hardware test shows them ([isa.md](isa.md)) |
 | `host_tiled` | true only for a core whose frames are binned on the CPU (the SGX530 and SGX535 today) |
 | `pbe_bgra_only`, `pbe_rows_only`, `zls_morton` | what its frames store: the PBE's formats and order, and the ZLS buffer's depth order (`sgx_resource.c` `zls_index`) |
-| `pbe_words_545`, `ht_bg_pdstask`, `ht_obj_pdstask` | a host-tiled core's words (`sgx_frame530.c`): the PBE word form, and the PDS task size of the background object and of the other objects. Other background sizes stall the 3D |
+| `pbe_words_545`, `ht_bg_pdstask`, `ht_obj_pdstask`, `ht_pbe_side`, `ht_tile_mask`, `ht_one_tile_ends` | a host-tiled core's words (`sgx_frame530.c`): the PBE word form; the PDS task size of the background object (other sizes stall the 3D) and of the other objects; the end-of-tile emit's sideband; the tile word's tile mask; and whether a one-tile frame's tile word must end the render itself |
 | `twiddle_square_morton`, `tex_shadow_compare` | the texture unit's twiddle order and shadow compares: `sgx_tex_encode`, then dEQP `functional.texture.*` |
 | `tex_old_layouts` | false for a new core. It means "the later texture layouts are not yet verified on this core": the SGX530 sets it and keeps its first layouts bit for bit |
 | `sample_texture_heap_only`, `npot_mip_hangs` | true until shown safe: these steer around hangs |
@@ -240,9 +240,12 @@ Anything else that differs between cores becomes a field of `struct sgx_core`
 read in one place, never a test of the core's id.
 
 The SGX535 (Intel CE4100, `cores/sgx535.h`) is the closest example: the
-SGX530's host-tiled path, with the PBE words in the SGX545's form and a
-background PDS task size of 2 (the SGX530's 8 stalls it), measured on a
-CE4100 ([ce4100.md](../devices/ce4100.md)). Its objects' task size (2, the
+SGX530's host-tiled path, with the PBE words in the SGX545's form, a
+background PDS task size of 2 (the SGX530's 8 stalls it), the sideband
+without b9, the whole tile y field in the tile word, and the end of render
+in a one-tile frame's tile word, measured on a CE4100
+([ce4100.md](../devices/ce4100.md)). Its DOUTU reaches 32 KiB of code, as
+the SGX530's: the winsys takes the window from the kernel's heap info. Its objects' task size (2, the
 background's) is not measured yet, and its limits and instruction-set
 properties are the SGX530's until a board run shows otherwise.
 

@@ -57,6 +57,8 @@ static const struct sgx_core sgx_core_sgx530 = {
    .pbe_rows_only = true,
    .ht_bg_pdstask = 8,   /* [HW] */
    .ht_obj_pdstask = 16, /* [HW] (0x20038000 with b15) */
+   .ht_pbe_side = 0x204, /* always (b9), BGRA8888 (b2) */
+   .ht_tile_mask = 0x07f7f800,
    .twiddle_square_morton = true,
    .tex_old_layouts = true,
 

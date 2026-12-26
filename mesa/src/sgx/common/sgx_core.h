@@ -125,6 +125,13 @@ struct sgx_core {
                                stall the 3D [HW] */
    unsigned ht_obj_pdstask; /* an object's, at most: a program's pixel size
                                may lower it */
+   uint32_t ht_pbe_side;    /* the end-of-tile emit's PBE sideband for
+                               BGRA8888 [HW] */
+   uint32_t ht_tile_mask;   /* the end-of-tile tile word's mask of
+                               in0 << 11, the tile's x and y [HW] */
+   bool ht_one_tile_ends;   /* the last-tile bit (in1 b2) isn't set on a
+                               frame's only tile, so a one-tile frame's tile
+                               word ends the render itself [HW] */
 
    /* ---- textures ---- */
    bool twiddle_square_morton; /* a twiddled level's tiles are in Morton order

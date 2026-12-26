@@ -55,8 +55,8 @@ static const struct sgx_core sgx_core_sgx535 = {
    .src0_abs_negates = true,
    .rpt_steps_all = true,
 
-   /* 16x16 tiles, 8-word PDS data, the end-of-tile program and tile word
-    * as the SGX530's [HW] */
+   /* 16x16 tiles, 8-word PDS data, the end-of-tile program as the
+    * SGX530's [HW] */
    .host_tiled = true,
    .pbe_bgra_only = true,
    .pbe_rows_only = true,
@@ -65,6 +65,11 @@ static const struct sgx_core sgx_core_sgx535 = {
    .ht_bg_pdstask = 2,
    /* the objects' is unmeasured: the background's [G] */
    .ht_obj_pdstask = 2,
+   /* b9 does nothing here: BGRA8888 alone [HW] */
+   .ht_pbe_side = 0x004,
+   /* all of TILEY, b19 too [HW] */
+   .ht_tile_mask = 0x07fff800,
+   .ht_one_tile_ends = true,
    .twiddle_square_morton = true,
    .tex_old_layouts = true,
 

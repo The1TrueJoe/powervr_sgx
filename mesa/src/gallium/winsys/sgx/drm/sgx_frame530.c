@@ -163,9 +163,6 @@ doutu(struct sgxws_ctx *c, uint32_t use_va, unsigned temps)
 #define DOUTU_DS0 0x07000305u /* DOUTU ds0[0], ds0[1] */
 #define DOUTI_DS1 0x070418a2u /* DOUTI ds1[1] */
 
-/* the PBE's words for the target: BGRA8888 rows (TEX.md section 4) */
-#define PBE_SIDE_ALWAYS 0x200
-#define PBE_SIDE_TWIDDLED 0x2000
 
 struct sgxws_ht {
    struct sgxws_bo pb[SGXWS_MAX_SLOTS];
@@ -256,7 +253,7 @@ sgxws_ht_init(struct sgxws_ctx *c)
 
    if (!h)
       return -ENOMEM;
-   eot_program(eot, PBE_SIDE_ALWAYS | 4);
+   eot_program(eot, c->dev->core->ht_pbe_side);
    h->nop_use = sgxws_usse_upload(c, false, nop_shader, 2, NULL, 0);
    h->eot_use = sgxws_usse_upload(c, false, eot, 7, NULL, 0);
    h->ptoff_use = sgxws_usse_upload(c, false, ptoff_shader, 1, NULL, 0);
@@ -739,18 +736,22 @@ sgxws_ht_tri_prog(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3],
 /* the transfer's pixel event program (sgxtex's, for the SGX530 with the
  * end-of-tile's words by DMA): in1 & 8 -> the ptoff task; in1 & 2 -> DMA the
  * PBE words into pa0-pa4, then the end-of-tile task with the SGX535's tile
- * word (b28, the tile from in0 << 11, in1 b2 at b27) */
+ * word (b28, the tile from in0 << 11, in1 b2 at b27 ending the render; a
+ * one-tile frame on a core whose only tile has no in1 b2 sets b27 always) */
 static uint32_t
-pixel_event(struct sgxws_ctx *c, uint32_t pbe_va, uint32_t *rows)
+pixel_event(struct sgxws_ctx *c, uint32_t pbe_va, bool one_tile, uint32_t *rows)
 {
+   const struct sgx_core *core = c->dev->core;
    const uint32_t eot = doutu(c, c->ht->eot_use, 0);
    const uint32_t emit = doutu(c, c->ht->ptoff_use, 0);
+   const uint32_t tile_base =
+      one_tile && core->ht_one_tile_ends ? 0x18000000 : 0x10000000;
    uint32_t p[16 + 28] = {
       /* rows of DS0 DS0 DS1 DS1 */
       emit, 0x00800000, eot, 0,
       emit, 0x00c00000, 8, 2,
-      0x07f7f800, 0x08000000, 0, 0,
-      pbe_va, 0x80000004, 0x10000000, 0,
+      core->ht_tile_mask, 0x08000000, 0, 0,
+      pbe_va, 0x80000004, tile_base, 0,
       /* code */
       AND(S1_IN(1), S2_DS1(2), U_DS1(0x30)),
       TST2(S2_DS1(0x30)),
@@ -1409,7 +1410,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
                 "buffer %#x bytes", h->n_tris, n_entries, end);
 
    j->bg_block = base + HT_BG;
-   j->pixel_event = pixel_event(c, base + HT_PBE, &j->pixel_event_rows);
+   j->pixel_event = pixel_event(c, base + HT_PBE, tiles == 1, &j->pixel_event_rows);
    j->region_headers = base + HT_HEADERS;
    j->n_parts = 1;
    j->part_stride = 0;

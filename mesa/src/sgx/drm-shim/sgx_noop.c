@@ -104,7 +104,7 @@ static const struct shim_core cores[] = {
       .caps = DRM_POWERVR_SGX_CAP_BACKWARD_BLITS |
               DRM_POWERVR_SGX_CAP_DOUTU_OFFSET_BYTES,
       .pb_max_pages = 0x8000,
-      .usse_window_log2 = 19,
+      .usse_window_log2 = 15, /* a DOUTU reaches 32 KiB, as on the SGX530 */
       .heap = {
          [DRM_POWERVR_SGX_HEAP_GENERAL] = {0x3e000000, 0xf0000000},
          [DRM_POWERVR_SGX_HEAP_PDS_PIXEL] = {0x2e000000, 0x30000000},
