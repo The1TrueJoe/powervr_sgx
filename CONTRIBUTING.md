@@ -47,6 +47,33 @@ Each core's tier and state are in [docs/CORES.md](docs/CORES.md).
 - **In the pull request, say** which cores it touches, which you tested, and on what
   hardware. The pull request template asks for it.
 
+## Performance PRs
+
+A change that makes the driver faster and breaks nothing can merge without a review. The board lab does the
+measuring and the `lab/fast-lane` status says whether the pull request qualifies:
+
+- **What the lab runs.** The core's gate (`lab/<core>-gate`) against the same boot's base build: every
+  pass-to-fail is a regression. The perf run (`lab/<core>-perf`) alternates base and your build on one board in
+  one boot, several rounds each, and compares medians. A pull request that carries a `gate: <core>` label gets
+  the perf run without asking; `bench: <core>` asks for one on any other pull request.
+- **What counts as faster.** Each metric has a band: three times the board's own run-to-run noise, measured
+  from the lab's history of `dev`, and at least 1%. `faster` means at least one metric better beyond its band
+  and none worse. `neutral` means every metric within its band. `slower` means any metric worse beyond its
+  band. Frame times (`-ms`) are better when lower. The pull request gets one comment with the table.
+- **What merges by itself.** `faster` or `neutral`, a green gate, and green `pr-gate`, `lint` and
+  `required-gates`, from a maintainer or an author listed in
+  [`.github/trusted.yml`](.github/trusted.yml): auto-merge turns on, tied to the head commit, so a new push
+  runs the lab again. Anyone else gets the same checks and still needs a maintainer's approval.
+- **What never merges by itself.** A change to `.github/`, `tools/ci/`, `tools/lint/`, a uAPI header, a
+  microkernel golden or an expected-fail, flake or skip list: what decides what passes is not edited by a pull
+  request that merges unattended. A `slower` verdict also waits for a person: a correctness fix that costs
+  speed is fine, with a maintainer's approval and the reason in the pull request.
+- **Forks.** The lab runs a fork's code on the boards only after a maintainer's `lab: approve`, or at once for
+  an author in `trusted.yml`.
+- **After the merge.** The lab measures every `dev` commit. A nightly run that is slower than the one before
+  it beyond the bands is bisected over the commits between them; the culprit gets an issue with the numbers and
+  a draft revert pull request. A revert never merges by itself.
+
 ## Style
 
 - Kernel code follows the Linux coding style and passes `checkpatch.pl --strict`.
