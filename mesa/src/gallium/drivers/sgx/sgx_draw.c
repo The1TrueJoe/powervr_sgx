@@ -4595,8 +4595,8 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    struct pipe_sampler_state *psmp[PIPE_MAX_SAMPLERS];
    const uint32_t pused = sgx_fs_textures_used(v->pass);
    uint32_t ptbo[PIPE_MAX_SAMPLERS] = {0};
-   struct sgx_resource *pres[PIPE_MAX_SAMPLERS];
-   unsigned n_pres = 0;
+   struct sgx_resource *held[PIPE_MAX_SAMPLERS];
+   unsigned n_held = 0;
 
    ctx->n_draw_tbos = 0;
    ctx->tbo_failed = false;
@@ -4611,7 +4611,7 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
          if (ctx->tbo_failed)
             GS_SKIP("no device copy of a buffer texture");
          if (ptbo[u])
-            pres[n_pres++] = sgx_resource(pviews[u]->texture);
+            held[n_held++] = sgx_resource(pviews[u]->texture);
       }
    }
    ctx->pass_views = pviews;
@@ -4802,8 +4802,8 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
          /* (after the draw: a full frame may have gone with it) */
          simple_mtx_lock(&screen->lock);
          ctx->gs_mem[rk].seq = ctx->gs_mem[sk].seq = sgxws_next_seq(ctx->hw);
-         for (unsigned i = 0; i < n_pres; i++)
-            pres[i]->vbo_seq = ctx->gs_mem[rk].seq;
+         for (unsigned i = 0; i < n_held; i++)
+            held[i]->vbo_seq = ctx->gs_mem[rk].seq;
          simple_mtx_unlock(&screen->lock);
          if (ctx->gen_queries && !captured)
             gs_gen_add(ctx, v, sk, smap, np, ctx->gs_mem[sk].seq);
