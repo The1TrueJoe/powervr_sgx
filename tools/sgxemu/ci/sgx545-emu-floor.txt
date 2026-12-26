@@ -6,6 +6,6 @@
 # driver logs "job timed out ... done word X for X ... resetting" (the microkernel finished,
 # no SW_EVENT reached the host), and the cases run during the reset fail. The worst full run
 # so far ended 19 Pass short of the baseline; the margin is three times that. Tighten it,
-# and make the shards blocking again, once that signal is fixed.
+# and make the shards blocking again, once that signal is fixed (#821).
 baseline 15949
 margin 60
