@@ -9,14 +9,14 @@ Linux 7.3.3, i686, in RAM, with powervr_sgx (branch `sgx535-bringup`, commit d22
 a module. Step 1 first, PCI only: 8086:2e5b at 01:02.0, revision 0x02, BAR 0 16 MiB at
 0xdc000000, BAR 1 256 bytes, function disabled, nothing bound. Then:
 
-```
+```text
 modprobe powervr_sgx enable_sgx535=1 bringup_gate=1
 ```
 
 The probe enabled the function, which mapped its interrupt (the second IO-APIC's pin 0,
 GSI 24, level, active high), read the registers and returned `-ENODEV`:
 
-```
+```text
 SGX535 core id 0x01130000 revision 0x00010201: this driver can't run an SGX535 yet; not touching it further
 SGX535 before reset: CLKGATECTL 0x00000000 CLKGATESTATUS 0x00000000 SOFT_RESET 0x00000000 EVENT_STATUS 0x20000000 EVENT_HOST_ENABLE 0x00000000 BIF_CTRL 0x00000000
 ```

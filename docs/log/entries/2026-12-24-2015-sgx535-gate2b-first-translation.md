@@ -5,13 +5,13 @@ fed from the host, as the first requestor through the SGX535's MMU.**
 
 ## The run
 
-```
+```text
 modprobe powervr_sgx enable_sgx535=1 bringup_gate=3
 ```
 
 After gate 2a's reset and lists, three 32×32 ARGB8888 fills, each one page:
 
-```
+```text
 2D unmapped fill: ret 1 BIF_INT_STAT 0x00004004 BIF_FAULT 0x30000000 2D_SOCIF 0x00000080 2D_BLIT_STATUS 0x01000000 EVENT_STATUS 0x20000000
 2D after the unmapped fill's reset: ret 0 BIF_INT_STAT 0x00000000 BIF_FAULT 0x00000000 2D_SOCIF 0x00000080 2D_BLIT_STATUS 0x00000000 EVENT_STATUS 0x20000000
 2D mapped fill: ret 0 BIF_INT_STAT 0x00000000 BIF_FAULT 0x00000000 2D_SOCIF 0x00000080 2D_BLIT_STATUS 0x00000001 EVENT_STATUS 0x28000000

@@ -44,7 +44,7 @@ Stop if: the GPU function isn't 8086:2e5b, or BAR 0 is unassigned or under 0x400
 
 Only PCI configuration space and the kernel's own records:
 
-```
+```text
 lspci -nn
 lspci -nn -vvv -s <the GPU function>
 cat /sys/bus/pci/devices/<the GPU function>/resource
@@ -81,19 +81,21 @@ SGX535 and returns before it enables the PCI function. With it, it reads `CORE_I
 GPU. The PCI core enables the function's memory decoding and bus mastering, which are
 configuration-space writes.
 
-```
+```text
 modprobe powervr_sgx enable_sgx535=1 bringup_gate=1
 dmesg | grep powervr_sgx
 ```
 
 Expect `SGX535 core id 0x01130000 revision 0x000102xx: this driver can't run an SGX535
 yet; not touching it further`. The revision picks the errata:
+
 - 1.2.6 (0x00010206): BRN_22934 only. The SGX545's BIF routing holds.
 - 1.2.1 (0x00010201), 1.1.3, 1.1.2: also BRN_23944 (the reset) and BRN_23410 (the TA on
   the EDM's directory list): the design question in [sgx535.md](sgx535.md), "Errata".
 - Anything else: a revision the GPL headers don't list. Record it.
 
 Stop if:
+
 - the board hangs or stops answering: power-cycle, and report. The core isn't clocked
   (step 2), and no further reads until that's fixed.
 - both values are 0 or 0xffffffff: nothing decodes the window, or the core is off.
@@ -107,7 +109,7 @@ Stop if:
 The same module load logs, in the same pass, the registers that are safe to read before
 a reset ([kernel.md](../kernel.md), stage 2), at the SGX535's offsets:
 
-```
+```text
 SGX535 before reset: CLKGATECTL ... CLKGATESTATUS ... SOFT_RESET ... EVENT_STATUS ... EVENT_HOST_ENABLE ... BIF_CTRL ...
 ```
 
@@ -130,6 +132,7 @@ register sweep is ever run on this board.
 
 The driver doesn't run an SGX535. What comes next, each its own gate
 ([sgx535.md](sgx535.md), "Bring-up gates"):
+
 1. **MMU and BIF** ([sgx535-gate2.md](sgx535-gate2.md)). Gate 2a is in the code: load
    with `powervr_sgx.enable_sgx535=1 bringup_gate=2` and the driver runs the reset sequence (BRN_23944's
    BIF pause and fault clear first), sets list 0 on an empty directory and list 15 on the

@@ -5,7 +5,7 @@ writes to the GPU: clocks, the reset, the BIF directory lists, then the core bac
 
 ## The run
 
-```
+```text
 modprobe powervr_sgx enable_sgx535=1 bringup_gate=2
 ```
 
@@ -15,7 +15,7 @@ BRN_23944's BIF pause, the soft reset, every list cleared, list 0 on the scratch
 with the fault loop, `BANK0`'s EDM index at 15, list 15 on the firmware directory, list 0 on
 the idle directory, an invalidate, and the units out of reset. It logged:
 
-```
+```text
 SGX535 after reset: CLKGATESTATUS 0x00111111 SOFT_RESET 0x00000000 BIF_CTRL 0x00000000 BANK0 0x0000000f list 0 0x01bbc000 list 15 0x01bc5000 BIF_INT_STAT 0x00000000 BIF_FAULT 0x00000000 MEM_REQ_STAT 0x00000000
 ```
 
