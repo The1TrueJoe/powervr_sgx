@@ -30,6 +30,7 @@
 #include "util/hash_table.h"
 #include "nir.h"
 #include "nir_builder.h"
+#include "nir_xfb_info.h"
 
 #include "sgx_compiler.h"
 
