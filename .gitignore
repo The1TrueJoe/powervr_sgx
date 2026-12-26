@@ -23,7 +23,7 @@ __pycache__/
 hwruns/
 ce5310-*.sh
 ce5310-*.out
-/tools/ddk/regsample
+/tools/regs/regsample
 
 # the website (site/): dependencies and build output
 /site/node_modules/

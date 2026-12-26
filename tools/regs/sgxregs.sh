@@ -1,5 +1,5 @@
 #!/bin/sh
-# sgxregs — read the SGX545 identity registers. Runs ON the controller.
+# sgxregs: read the SGX545 identity registers. Runs ON the controller.
 #
 # The cheapest question worth answering before any driver work: is the GPU
 # there, is its BAR mapped, and is the block clocked? If the core is
@@ -22,6 +22,7 @@ DEVICE=0x089b
 EUR_CR_CLKGATECTL=0x0000
 EUR_CR_CORE_ID=0x001C
 EUR_CR_CORE_REVISION=0x0020
+# shellcheck disable=SC2034
 EUR_CR_SOFT_RESET=0x0080
 
 printf '\n== SGX545 (%s:%s) ==\n' "$VENDOR" "$DEVICE"
@@ -51,7 +52,7 @@ drv=$(basename "$(readlink "$SGX/driver" 2>/dev/null)" 2>/dev/null)
 
 # --- BAR0 -------------------------------------------------------------------
 # /sys/.../resource is one line per BAR: start end flags (hex, 0x-prefixed).
-read -r bar0_start bar0_end bar0_flags <<EOT
+read -r bar0_start bar0_end _ <<EOT
 $(head -1 "$SGX/resource")
 EOT
 BASE=$(printf '%d' "$bar0_start")

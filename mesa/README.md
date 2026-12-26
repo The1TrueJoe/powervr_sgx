@@ -22,13 +22,12 @@ Status (CE5300 board, 2026-10-28; `docs/log/entries/2026-10-28-1020-mesa-driver.
 | `patches/` | the hooks Mesa needs outside the overlay (meson options, loader, pipe-loader, EGL platform wiring); small, applied with `patch -p1` |
 | `cross/` | the zig cc wrapper and the meson cross-file template |
 | `src/gallium/drivers/sgx/` | the gallium driver: screen, context, state, resources, draw/clear, shaders (`sgx_program.c` is the USP finalizer) |
-| `src/gallium/winsys/sgx/drm/` | the winsys: `sgxws.h` (all the driver sees of it); `sgx_frame.c` (`tools/gen`'s sgxgen as a multi-frame library: rings, PDS programs, TA state, VDM) over a kernel backend, `sgx_powervr_sgx.c` (the powervr_sgx DRM driver) or `sgx_pvr.c` (pvrsrvkm through `libpvr/`, linked in by build.sh); `sgx_frame_test.c` exercises it without Mesa. `docs/WINSYS.md` says which runs when |
+| `src/gallium/winsys/sgx/drm/` | the winsys: `sgxws.h` (all the driver sees of it); `sgx_frame.c` (`tools/gen`'s sgxgen as a multi-frame library: rings, PDS programs, TA state, VDM) over a kernel backend, `sgx_powervr_sgx.c` (the powervr_sgx DRM driver); `sgx_frame_test.c` exercises it without Mesa. `docs/WINSYS.md` says which runs when |
 | `src/sgx/compiler/` | the NIR → USSE compiler (`sgx_compiler.h`); its tools and checks are in `tools/usc` |
 | `src/egl/drivers/dri2/platform_fbdev.c` | EGL's `fbdev` platform: window = the framebuffer console |
 | `tests/` | `sgx_eglinfo`, `sgx_es2gears` (es2gears' shaders), `sgx_cpugears` (fixed programs only); `sgx_texab.sh` and `sgx_blendab.sh`, A/B against the DDK on the CE5300 board |
 
-`build.sh` also links `kernel/src` into the tree as `include/sgx-kernel` (the
-bridge structures). The fixed USSE programs are assembly text in
+The fixed USSE programs are assembly text in
 `src/sgx/compiler/usse1/sgx_fixed.c`, assembled when a context is created.
 
 ## Licensing boundary (AGENTS.md section 3.5)
@@ -41,7 +40,6 @@ reach the code that goes upstream.  Where the line runs today:
 | `src/sgx/compiler/` | **No.** Includes only Mesa and its own headers. |
 | `src/gallium/drivers/sgx/` | **No.** It sees the winsys only through `sgxws.h` (GL-level state, the hardware's words as `docs/` describes them, opaque device/context/RT/buffer handles). Its meson dependency (`idep_sgx_ws`) carries no kernel include path and no kernel defines, so an include of anything services-side fails to build. |
 | `src/gallium/winsys/sgx/drm/` (`sgx_frame.c`, `sgx_powervr_sgx.c`) | **No.** The frame recorder and the powervr_sgx backend include the dual-licensed uAPI header (`include/drm-uapi/powervr_sgx_drm.h`), nothing else. |
-| `src/gallium/winsys/sgx/drm/` (`sgx_pvr.c`, `libpvr/`) | **Yes, by design, overlay only.** Built only where build.sh links libpvr in, against the kernel's bridge headers (`include/sgx-kernel`, the `-DSERVICES4`... defines), into objects of their own. It lays out structures the microkernel reads (the TA command, render details, RT data, sync lists) by their offsets. |
 | `src/egl/drivers/dri2/platform_fbdev.c` | No kernel material; not for upstream (Mesa has no fbdev platform). |
 
 ## Building

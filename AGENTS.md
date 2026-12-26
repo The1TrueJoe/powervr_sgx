@@ -35,7 +35,7 @@ not planned, since no hardware path for geometry shaders is known.
 | GLES 3.0 | `mesa/`, `docs/GL3.md` | In progress, much of it in a contributor's series (issue #16). New features stay behind `SGX_DEBUG` switches until they pass on hardware. |
 | Video decode | PRs #37 to #40 | Hardware H.264 decoding for Cedarview through VA-API, being contributed. Not merged yet. |
 | Test sticks | `kit/` | A live Debian USB image for Cedarview testers (`docs/TESTING-CEDARVIEW.md`). |
-| Earlier path | `kernel/`, `libpvr/` | Intel's GPL DDK kernel driver (`pvrsrvkm`) ported to modern Linux, and its client library. The current stack doesn't use them. Don't extend them. |
+| Earlier path | `kernel/src/`, `libpvr/` | Intel's published GPL headers (18 files) and a small client built on them, for the bring-up tools in `tools/gen`, `tools/iso`, `tools/replay`, `tools/tex`. The kernel driver is `drm/powervr_sgx`. Don't extend them. |
 
 Other cores: the **SGX530** (TI OMAP3) is experimental, off by default
 (`DRM_POWERVR_SGX_OF` and `powervr_sgx.allow_unisolated=1`): the kernel driver runs it, the
@@ -80,7 +80,7 @@ The open microkernel is the firmware. It needs a permissive license, source in-t
 ### 3.5 Licensing boundaries
 
 - `drm/` is **GPL-2.0-only**. Everything else is **MIT** unless the file says otherwise (`LICENSE`).
-- `kernel/src/` is GPL-2.0 (Imagination via Intel). Nothing copied or mechanically derived from it goes into Mesa: no headers, tables or struct layouts. Mesa-side hardware definitions are our own, written from `docs/`.
+- `kernel/src/` (headers only) is GPL-2.0 (Imagination via Intel). Nothing copied or mechanically derived from it goes into Mesa: no headers, tables or struct layouts. Mesa-side hardware definitions are our own, written from `docs/`.
 - **Never commit** vendor binaries, the vendor microkernel, firmware we may not redistribute, or decompiler output.
 
 ### 3.6 Clean room

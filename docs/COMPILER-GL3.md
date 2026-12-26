@@ -8,15 +8,15 @@ would settle it. No hardware was used; the CE5300 boards are offline.
 
 ## Oracles, and their limits
 
-- **libusc as a compiler oracle reaches only GLSL ES 1.00.** Its front end
+- **The stock compiler as a compiler oracle reaches only GLSL ES 1.00.** Its front end
   (glslcompiler) accepts nothing newer. ES 1.00 `int`s become floats (ISA.md
   "What GLSL integer code compiles to"), so no DDK compile shows us integer
-  ALU code, texelFetch, UBOs or geometry shaders. libusc does contain more
+  ALU code, texelFetch, UBOs or geometry shaders. The stock compiler does contain more
   paths: its encoders cover the integer, memory and emit forms, and the
   geometry emit (0x101) exists "only on the geometry-shader path". But reaching
-  them means feeding libusc its intermediate form directly. That's a sizeable
+  them means feeding the stock compiler its intermediate form directly. That's a sizeable
   RE project of its own and not obviously worth it.
-- **libusc's encoder, run in the emulator (oracle.py), is still the
+- **The stock compiler's encoder, run in the emulator (oracle.py), is still the
   encoding oracle** for every form. `check_int.py` / `check_mem.py` already
   sweep the integer, bitwise, memory and emit forms, so their *encodings* are
   known. Their *semantics* are what's missing.
@@ -132,16 +132,16 @@ Unknowns, each an hwt test to write before relying on it:
 
 ### Geometry shaders
 
-- The `emit` form exists. libusc's geometry path is the only producer of
+- The `emit` form exists. The stock compiler's geometry path is the only producer of
   0x101 (`emit.t1`, "geometry-shader vertex emit"). The f3 0x100 flag that
-  sets h13 is libusc's geometry "emit and cut". Targets t0-t3, an `n`
+  sets h13 is the stock compiler's geometry "emit and cut". Targets t0-t3, an `n`
   operand of 0-5, an `end` bit (ISA.md hw 1f, **encoder**).
 - Unknown: the whole pipeline around it. Where a GS runs (VDM, the TA), how
   vertices reach it, what the targets mean, and the output buffer. The open
   microkernel and the TA state (STATE.md) would have to support it first.
 - Oracles: the Windows ICD on a Cedarview machine (GL 3.2 is listed for this
   core by Imagination, but Intel's ICD stopped at 3.0, so perhaps not even
-  that), or reaching libusc's geometry path via its intermediate form. Both are
+  that), or reaching the stock compiler's geometry path via its intermediate form. Both are
   expensive. I'd put this last.
 
 ### The rest
