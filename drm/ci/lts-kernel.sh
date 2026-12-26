@@ -50,6 +50,20 @@ config PVRSGX_LTS_HELPERS
 	select CRC32
 	select FW_LOADER
 	select WANT_DEV_COREDUMP
+
+config PVRSGX_LTS_GMA500
+	tristate "What the carried gma500 selects (out-of-tree CI only)"
+	depends on DRM && X86 && PCI && HAS_IOPORT
+	select DRM_KMS_HELPER
+	select DRM_CLIENT_SELECTION
+	select I2C
+	select I2C_ALGOBIT
+	select FB_IOMEM_HELPERS if DRM_FBDEV_EMULATION
+	select ACPI_VIDEO if ACPI
+	select BACKLIGHT_CLASS_DEVICE if ACPI
+	select INPUT if ACPI
+	select X86_PLATFORM_DEVICES if ACPI
+	select ACPI_WMI if ACPI
 KCONFIG
 
 case $ARCH in
@@ -59,6 +73,7 @@ arm) set -- ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- ;;
 esac
 F="$HERE/lts.fragment"
 [ "$ARCH" != arm ] || F="$F $HERE/lts-arm.fragment"
+[ "$ARCH" = arm ] || F="$F $HERE/lts-x86.fragment"
 [ "${GUEST:-0}" != 1 ] || F="$F $HERE/lts-guest.fragment"
 make -C "$L" "$@" tinyconfig >/dev/null
 # shellcheck disable=SC2086

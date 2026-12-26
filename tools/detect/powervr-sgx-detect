@@ -381,8 +381,8 @@ def examine(sysm, data, gpu):
         if not kernel_ok and sgx_kernels and not rel.endswith("-sgx"):
             problems.append("%s is installed but not running: restart and pick it in the boot menu." % sgx_kernels[-1])
         elif not kernel_ok and not sgx_kernels:
-            problems.append("This machine needs our kernel package (linux-image-*-sgx): Debian's kernel lacks "
-                            "the gma500 change.")
+            problems.append("This machine needs powervr-sgx-cedarview-dkms or our kernel package "
+                            "(linux-image-*-sgx): Debian's kernel lacks the gma500 change.")
         flags = sysm.cpu_flags()
         if flags and "lm" not in flags:
             facts.append("The CPU's 64-bit mode is off (no lm flag): use the i386 packages. Debian 13 has no 32-bit "

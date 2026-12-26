@@ -47,3 +47,22 @@ own copy of the kernel.
 - **v1** stopped at step 3: Cedarview's core (SGX545 1.0.13) wasn't known yet.
 - **v2** knows it and runs steps 3 and 4 on the open microkernel.
 - **Later:** our Mesa, kmscube, glmark2, Xorg and a dEQP subset.
+
+## Testing the DKMS package (issue #5)
+
+The stick boots its own kernel, so it can't test `powervr-sgx-cedarview-dkms`, which
+builds our `gma500_gfx` and `powervr_sgx` for a distribution's kernel (Linux 6.8 or newer).
+No CI machine has Cedarview hardware, so this needs a tester with Debian 13 or
+Ubuntu 24.04 on a Cedarview computer:
+
+1. Install the package from the apt repository (docs/INSTALL.md, "The kernel, Cedarview"),
+   then restart.
+2. Run `powervr-sgx-detect` and note whether it passes.
+3. Run `modinfo -n gma500_gfx`. The path must contain `updates/dkms`: that is our copy.
+4. `ls /sys/bus/auxiliary/devices/` must list `gma500_gfx.sgx.`, and `dmesg | grep powervr_sgx`
+   must name the core.
+5. Report the three outputs, and the display: text console, a graphical session, and the
+   panel after a suspend and resume.
+
+If the build failed, the machine keeps Debian's gma500 (`modinfo -n gma500_gfx` has no
+`updates/dkms`) and its display is unchanged; report `/var/lib/dkms/powervr_sgx/*/build/make.log`.
