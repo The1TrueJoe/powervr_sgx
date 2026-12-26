@@ -729,7 +729,7 @@ sgxws_ht_tri_prog(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3],
 
 /* the transfer's pixel event program (sgxtex's, for the SGX530 with the
  * end-of-tile's words by DMA): in1 & 8 -> the ptoff task; in1 & 2 -> DMA the
- * PBE words into pa0-pa4, then the end-of-tile task with the SGX535's tile
+ * PBE words into pa0-pa4, then the end-of-tile task with its tile
  * word (b28, the tile from in0 << 11, in1 b2 at b27) */
 static uint32_t
 pixel_event(struct sgxws_ctx *c, uint32_t pbe_va, uint32_t *rows)
@@ -1114,7 +1114,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
 
    /* a primary task for each texture: DOUTU waiting on the texture (w0
     * b20), DOUTI ds1[1] sampling coordinate set 0 (2D, gouraud, the last
-    * issue; nothing to the USE), DOUTT of the SGX535's texture words, then
+    * issue; nothing to the USE), DOUTT of the texture words, then
     * `or o0, pa0, pa0` (the copy's program, 2026-12-01-1600) */
    for (unsigned k = 0; k < h->n_texs; k++) {
       const struct sgxws_ht_tex *x = &h->texs[k];

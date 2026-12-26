@@ -71,7 +71,7 @@ uint32_t sgxtex_twiddle(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 
 	if (log2u(h) < n)
 		n = log2u(h);
-	/* the SGX530 twiddles the whole level, as the SGX535 (L, img-sgx); C on an SGX530 */
+	/* the SGX530 twiddles the whole level (C: the texture size cases pass) */
 	if (log2u(TILE) < n && !core.sgx530)
 		n = log2u(TILE);
 	for (uint32_t b = 0; b < n; b++)
@@ -313,9 +313,10 @@ void sgxtex_blit_source(uint32_t tex[4], const struct sgxtex_surface *src, int f
 	tex[2] = src->addr;
 	tex[3] = 0xa0800000;
 	if (core.sgx530) {
-		/* The SGX535's texture words (img-sgx, L): no stride field (a linear
-		 * surface's rows are its width rounded up to 32); type 3 is the linear
-		 * form, type 0 the twiddled one with log2 sizes */
+		/* The SGX530's texture words (C: copies and texture reads come out
+		 * exact): no stride field (a linear surface's rows are its width
+		 * rounded up to 32); type 3 is the linear form, type 0 the twiddled
+		 * one with log2 sizes */
 		uint32_t lw = 0, lh = 0;
 
 		while ((1u << lw) < src->w)
@@ -354,7 +355,7 @@ static void pixel_program_tex(uint32_t *p, const struct sgxtex_blit_ctx *x, cons
 	memcpy(p + 12, code, sizeof code);
 	if (core.sgx530) {
 		/*
-		 * The SGX535's primary program (img-sgx, L): DOUTU ds0[0], ds0[1], ds1[0];
+		 * The primary program (C: copies and texture reads come out exact): DOUTU ds0[0], ds0[1], ds1[0];
 		 * DOUTI ds1[1] with the texture words ds0[2], ds0[3]; DOUTT of those and the
 		 * address ds1[2]. DOUTU waits on the texture (w0 b20); the DOUTI word samples
 		 * coordinate set 0 (2D, gouraud, the last issue) and sends nothing to the USE.
@@ -573,7 +574,7 @@ static void pixel_event(uint32_t *p, uint32_t eot_use, uint32_t emit_use, uint32
 		/* 27 */ PDS_HALT,
 	};
 
-	/* The SGX535's end-of-tile word (img-sgx, L): b28, the tile from in0 << 11, in1 b2 at b27;
+	/* The end-of-tile word (C, log 2026-11-27-0900): b28, the tile from in0 << 11, in1 b2 at b27;
 	 * no emit task (ds1[4], ds1[5] = 0: in1 b2/b8 launch nothing); ptoff runs emit_use */
 	if (core.pe_tile535 || core.sgx530) {
 		data[0] = emit;
@@ -599,7 +600,7 @@ static void pixel_event(uint32_t *p, uint32_t eot_use, uint32_t emit_use, uint32
 	data[2] |= core.pe_eot_w0_or;
 	if (core.pe_ptoff_eot)
 		data[0] = eot;
-	if (core.pe_dma[0]) {	/* ds0[6..7]: the SGX535's DOUTD of the PBE words (L) */
+	if (core.pe_dma[0]) {	/* ds0[6..7]: the DOUTD of the PBE words (C, log 2026-12-01-1000) */
 		data[12] = core.pe_dma[0];
 		data[13] = core.pe_dma[1];
 		code[13] = PDS_MOVS(3, 0, 0, 1, 3);
