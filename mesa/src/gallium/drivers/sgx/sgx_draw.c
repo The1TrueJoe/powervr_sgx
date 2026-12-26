@@ -4560,7 +4560,9 @@ units_ready(struct sgx_context *ctx, const struct sgx_pipe_shader *so,
 /* A draw with a geometry shader: in pieces of whole input primitives, each
  * corner's vertex shader inputs gathered into records, the pass drawn in
  * the frame's pre-pass (sgxws_pre_draw: its stores ordered before the
- * frame's loads), then the slots drawn in the frame by the copy program */
+ * frame's loads), then the slots drawn in the frame by the copy program.
+ * An instanced draw comes once an instance (sgx_draw_vbo, not batched):
+ * the records fetch its instanced elements, and gl_InstanceID is its own */
 static void
 gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
         unsigned drawid_offset, const struct pipe_draw_start_count_bias *draws,
@@ -4575,8 +4577,6 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
       GS_SKIP("a vertex shader that isn't compiled");
    if (!(v = sgx_gs_for(ctx, ctx->vs, ctx->gs, first, &why)))
       GS_SKIP(why ? why : "no geometry pass");
-   if (info->instance_count > 1)
-      GS_SKIP("instances");
    if (gs_input_prim(info->mode) != ctx->gs->nir->info.gs.input_primitive)
       return; /* (GL's error) */
    if (!v->info.slots)
@@ -5736,7 +5736,7 @@ out:
  * that doesn't read gl_InstanceID, so nothing but the instanced elements
  * differs from one instance to the next; no capture or indirect count, and
  * one draw of a few vertices an instance (glamor's), whose instances' list
- * fits a draw */
+ * fits a draw; no geometry shader (gs_draw goes an instance at a time) */
 static bool
 batches_instances(const struct sgx_context *ctx,
                   const struct pipe_draw_info *info,
@@ -5749,7 +5749,7 @@ batches_instances(const struct sgx_context *ctx,
           !(sgx_drv_debug & SGX_DEBUG_NO_INST_BATCH) && ctx->vs &&
           ctx->vs->kind == SGX_SHADER_COMPILED &&
           !ctx->vs->reads_instance_id && !ctx->vs->xfb_slot &&
-          !ctx->num_so_targets;
+          !ctx->num_so_targets && !ctx->gs;
 }
 
 /* the units a shader samples (one that didn't compile draws nothing) */

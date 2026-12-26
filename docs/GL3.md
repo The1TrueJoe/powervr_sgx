@@ -445,7 +445,7 @@ What it needs:
   a vertex program's (the geometry shader's units after the vertex
   shader's, 16 in all); not yet buffer textures there. Uniform blocks
   likewise: the geometry shader's after the vertex shader's, 12 in all.
-  Not yet: instancing.
+  An instanced draw goes an instance at a time.
   Under primitive restart (split on the CPU) `gl_PrimitiveIDIn` counts on
   across the pieces, as across the one draw (`gs_prim_base`).
 - **Transform feedback of a geometry shader's outputs:** a second copy
