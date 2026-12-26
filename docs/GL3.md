@@ -443,7 +443,8 @@ What it needs:
   drops the if; one under a loop with a divergent trip count is not
   handled yet. Samplers in either shader of a pass read as
   a vertex program's (the geometry shader's units after the vertex
-  shader's, 16 in all); not yet buffer textures there. Uniform blocks
+  shader's, 16 in all); buffer textures too, their addresses taken
+  before the pass's constants (`pass_tbo`). Uniform blocks
   likewise: the geometry shader's after the vertex shader's, 12 in all.
   Not yet: instancing.
   Under primitive restart (split on the CPU) `gl_PrimitiveIDIn` counts on

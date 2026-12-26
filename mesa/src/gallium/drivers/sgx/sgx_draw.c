@@ -2396,7 +2396,10 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
                    : view->u.tex.last_layer - view->u.tex.first_layer + 1;
          raw = true;
       } else if (k->k >= SGX_K_TBO && k->k < SGX_K_TBO + SGX_K_SIZE_UNITS) {
-         word = tbo_address(ctx, stage_views(ctx, stage)[k->k - SGX_K_TBO]);
+         word =
+            stage == MESA_SHADER_VERTEX && ctx->pass_tbo
+               ? ctx->pass_tbo[k->k - SGX_K_TBO]
+               : tbo_address(ctx, stage_views(ctx, stage)[k->k - SGX_K_TBO]);
          raw = true;
       } else if (stage == MESA_SHADER_VERTEX && k->k == SGX_K_INSTANCE_INT) {
          word = ctx->instance;
@@ -4591,15 +4594,25 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    struct pipe_sampler_view *pviews[PIPE_MAX_SAMPLERS];
    struct pipe_sampler_state *psmp[PIPE_MAX_SAMPLERS];
    const uint32_t pused = sgx_fs_textures_used(v->pass);
+   uint32_t ptbo[PIPE_MAX_SAMPLERS] = {0};
+   struct sgx_resource *held[PIPE_MAX_SAMPLERS];
+   unsigned n_held = 0;
 
+   ctx->n_draw_tbos = 0;
+   ctx->tbo_failed = false;
    for (unsigned u = 0; u < PIPE_MAX_SAMPLERS; u++) {
       bool g = u >= v->tex_base;
 
       pviews[u] = g ? ctx->gs_views[u - v->tex_base] : ctx->vs_views[u];
       psmp[u] = g ? ctx->gs_samplers[u - v->tex_base] : ctx->vs_samplers[u];
-      /* (tbo_address takes the screen lock, held while the constants go) */
-      if ((pused >> u & 1) && pviews[u] && pviews[u]->target == PIPE_BUFFER)
-         GS_SKIP("a buffer texture in a geometry pass");
+      /* a buffer texture's address now (pass_tbo) */
+      if ((pused >> u & 1) && pviews[u] && pviews[u]->target == PIPE_BUFFER) {
+         ptbo[u] = tbo_address(ctx, pviews[u]);
+         if (ctx->tbo_failed)
+            GS_SKIP("no device copy of a buffer texture");
+         if (ptbo[u])
+            held[n_held++] = sgx_resource(pviews[u]->texture);
+      }
    }
    ctx->pass_views = pviews;
    ctx->pass_samplers = psmp;
@@ -4712,6 +4725,7 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
 
          ctx->pass_views = pviews;
          ctx->pass_samplers = psmp;
+         ctx->pass_tbo = ptbo;
          if (pv->mem_dwords)
             mem_consts(ctx, MESA_SHADER_VERTEX, pv, vsc, 0, &vs_mem);
          else
@@ -4720,6 +4734,7 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
          bool tex_ok = dep_states(ctx, pv, pviews, psmp, vsc, 10, &sampled, 32);
          ctx->pass_views = NULL;
          ctx->pass_samplers = NULL;
+         ctx->pass_tbo = NULL;
          if (!tex_ok) {
             simple_mtx_unlock(&screen->lock);
             GS_SKIP("a geometry pass texture the GPU can't sample");
@@ -4787,6 +4802,8 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
          /* (after the draw: a full frame may have gone with it) */
          simple_mtx_lock(&screen->lock);
          ctx->gs_mem[rk].seq = ctx->gs_mem[sk].seq = sgxws_next_seq(ctx->hw);
+         for (unsigned i = 0; i < n_held; i++)
+            held[i]->vbo_seq = ctx->gs_mem[rk].seq;
          simple_mtx_unlock(&screen->lock);
          if (ctx->gen_queries && !captured)
             gs_gen_add(ctx, v, sk, smap, np, ctx->gs_mem[sk].seq);

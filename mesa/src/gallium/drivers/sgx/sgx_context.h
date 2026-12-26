@@ -755,6 +755,9 @@ struct sgx_context {
     * shader's then the geometry shader's (sgx_vtx_views) */
    struct pipe_sampler_view **pass_views;
    struct pipe_sampler_state **pass_samplers;
+   /* and its buffer textures' addresses, taken before the screen lock the
+    * constants go under (tbo_address takes it) */
+   const uint32_t *pass_tbo;
 
    /* SGX_STATS=1: where the time goes, printed every 2 s */
    /* objects the frame being recorded has from clears (the stats tell a frame
