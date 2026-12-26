@@ -239,6 +239,7 @@ static void core_test_sgx535(struct kunit *test)
 			    PVRSGX_QUIRK_KICKER_INIT_ONE | PVRSGX_QUIRK_CLOCKS_ON;
 	const struct pvrsgx_core_family *f = pvrsgx_core_family_get(535);
 	const struct pvrsgx_core_regs *cr;
+	struct pvrsgx_heap_layout h;
 	const char *param;
 
 	KUNIT_ASSERT_NOT_NULL(test, f);
@@ -250,7 +251,12 @@ static void core_test_sgx535(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, f->num_dir_lists, 16);
 	KUNIT_EXPECT_EQ(test, f->va_bits, 32);
 	KUNIT_EXPECT_EQ(test, f->isa, PVRSGX_ISA_SGX545);
-	KUNIT_EXPECT_PTR_EQ(test, f->heaps, pvrsgx_core_family_get(545)->heaps);
+	/* The SGX545's layout but for the code window: 32 KiB, as far as a DOUTU reaches. */
+	KUNIT_ASSERT_NOT_NULL(test, f->heaps);
+	memcpy(&h, f->heaps, sizeof(h));
+	KUNIT_EXPECT_EQ(test, h.usse_window_log2, 15);
+	h.usse_window_log2 = PVRSGX_USSE_WINDOW_LOG2;
+	KUNIT_EXPECT_EQ(test, memcmp(&h, pvrsgx_core_family_get(545)->heaps, sizeof(h)), 0);
 	KUNIT_EXPECT_TRUE(test, f->event_pds_guessed);
 	KUNIT_EXPECT_TRUE(test, f->features & PVRSGX_FEATURE_DOUTU_OFFSET_BYTES);
 	KUNIT_EXPECT_FALSE(test, f->features & PVRSGX_FEATURE_MULTI_EVENT_KICK);

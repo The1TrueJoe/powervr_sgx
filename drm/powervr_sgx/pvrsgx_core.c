@@ -181,6 +181,29 @@ static const struct pvrsgx_heap_layout sgx530_heaps = {
 };
 
 /*
+ * The SGX535's: the SGX545's addresses with 32 KiB code windows. Its DOUTU
+ * reaches no further, as the SGX530's: code 0x7000 bytes in failed on a
+ * CE4100 (docs/porting/cores/sgx535.md, 2026-12-26).
+ */
+static const struct pvrsgx_heap_layout sgx535_heaps = {
+	.params_3d = { PVRSGX_HEAP_3D_PARAMS, PVRSGX_HEAP_TA_DATA },
+	.ta_data = { PVRSGX_HEAP_TA_DATA, PVRSGX_HEAP_SYNC },
+	.sync = { PVRSGX_HEAP_SYNC, PVRSGX_HEAP_PDS_PIXEL },
+	.pds_pixel = { PVRSGX_HEAP_PDS_PIXEL, PVRSGX_HEAP_KERNEL_CODE },
+	.kernel_code = { PVRSGX_HEAP_KERNEL_CODE, PVRSGX_HEAP_PDS_VERTEX },
+	.pds_vertex = { PVRSGX_HEAP_PDS_VERTEX, PVRSGX_HEAP_KERNEL_DATA },
+	.kernel_data = { PVRSGX_HEAP_KERNEL_DATA, PVRSGX_HEAP_USSE_PIXEL },
+	.usse_pixel = { PVRSGX_HEAP_USSE_PIXEL,
+			PVRSGX_HEAP_USSE_PIXEL + PVRSGX_HEAP_USSE_PIXEL_SIZE },
+	.usse_vertex = { PVRSGX_HEAP_USSE_VERTEX,
+			 PVRSGX_HEAP_USSE_VERTEX + PVRSGX_HEAP_USSE_VERTEX_SIZE },
+	.general = { PVRSGX_HEAP_GENERAL, PVRSGX_HEAP_TEXTURE },
+	.texture = { PVRSGX_HEAP_TEXTURE, SZ_4G },
+	.pb_max_pages = 0x8000,
+	.usse_window_log2 = 15,
+};
+
+/*
  * SGX535 (Intel CE4100), from the GPL sgx535defs.h: the SGX530's identity,
  * clock and reset registers, the SGX545's BIF with 16 directory lists and
  * banks, one kick. The event PDS registers are the SGX545's, read back before
@@ -493,7 +516,7 @@ static const struct pvrsgx_core_family families[] = {
 		/*
 		 * Experimental: gated (sgx535), and only the CE4100's PCI
 		 * function names it (DRM_POWERVR_SGX_SGX535). The SGX545's
-		 * heaps and render commands, the SGX530's transfer.
+		 * render commands, the SGX530's transfer.
 		 */
 		.name = "SGX535",
 		.core = PVRSGX_CORE_SGX535,
@@ -506,7 +529,7 @@ static const struct pvrsgx_core_family families[] = {
 		.isa = PVRSGX_ISA_SGX545,
 		.num_dir_lists = 16,
 		.va_bits = 32,
-		.heaps = &sgx545_heaps,
+		.heaps = &sgx535_heaps,
 		/* BRN_23944 on 1.1.3 and 1.2.1; the others seen on a CE4100. */
 		.quirks = PVRSGX_QUIRK_BRN_23944 | PVRSGX_QUIRK_KICKER_SKIP_ZERO |
 			  PVRSGX_QUIRK_KICKER_DC_INVAL | PVRSGX_QUIRK_KICKER_INIT_ONE |
