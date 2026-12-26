@@ -21,6 +21,8 @@ C=$HERE/../compat
 [ -f "$C/pvrsgx_compat.h" ] || C=$HERE
 # Debian's headers package keeps the arch-independent include/ in the
 # -common tree, linked as source next to build.
+# Cedarview's DKMS tree also has gma500: probed in the same pass
+[ ! -d "$D/gma500" ] || sh "$HERE/compat-gma500.sh" "$K" "$D/gma500"
 I=$K/include
 for i in "$K/source/include" "$(dirname "$K")/source/include"; do
 	[ ! -f "$I/drm/drm_drv.h" ] && [ -f "$i/drm/drm_drv.h" ] && I=$i

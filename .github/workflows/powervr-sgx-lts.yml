@@ -18,6 +18,7 @@ on:
     paths:
       - drm/powervr_sgx/**
       - drm/compat/**
+      - drm/gma500/**
       - drm/ci/compat*
       - drm/ci/lts*
       - drm/dkms/**
@@ -29,6 +30,7 @@ on:
     paths:
       - drm/powervr_sgx/**
       - drm/compat/**
+      - drm/gma500/**
       - drm/ci/compat*
       - drm/ci/lts*
       - drm/dkms/**

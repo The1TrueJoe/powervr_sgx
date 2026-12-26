@@ -325,8 +325,14 @@ as below.
 ### The kernel, Cedarview
 
 On Cedarview the driver needs a `gma500` that hands the GPU over, which no distribution
-kernel has ([KERNELS.md](KERNELS.md) says why). Install our kernel package (Linux 7.3.3),
-Debian's own kernel configuration with that change added:
+kernel has. Two ways to get it ([KERNELS.md](KERNELS.md) has the details):
+
+- **Debian's own kernel, with DKMS** (Linux 6.8 or newer, with its headers package):
+  `sudo apt install powervr-sgx-cedarview-dkms` builds our `gma500_gfx` and `powervr_sgx`
+  together for every installed kernel. If the build fails for a kernel, Debian's gma500 stays
+  in place: the display works, without the GPU. On kernels before 7.0 our gma500 has no
+  text console (graphical sessions are unaffected).
+- **Our kernel** (Linux 7.3.3), Debian's own kernel configuration with that change built in:
 
 ```bash
 sudo apt install linux-image-7.3.3-sgx
@@ -335,6 +341,22 @@ sudo apt install linux-image-7.3.3-sgx
 From a release, take `linux-image-7.3.3-sgx_7.3.3-sgx….deb` (the headers package next to
 it is only needed to build other kernel modules). Restart: the new kernel is the default
 in the boot menu, and Debian's stays under "Advanced options".
+
+### If the screen is black after the install
+
+Boot to recovery mode, a text console or ssh, remove the package, and restart. Debian's own
+`gma500` loads again:
+
+```bash
+sudo apt remove powervr-sgx-cedarview-dkms   # or: sudo dkms remove powervr_sgx --all
+sudo reboot
+```
+
+Without a console, press `e` on the GRUB entry and add `modprobe.blacklist=gma500_gfx` to the
+`linux` line, for that one boot.
+
+Cedarview with the DKMS package has had no hardware test yet: if you try it, run the test
+kit's check (issue #5) and report what it prints.
 
 ### The kernel, other machines: DKMS
 
