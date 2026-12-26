@@ -163,7 +163,6 @@ doutu(struct sgxws_ctx *c, uint32_t use_va, unsigned temps)
 #define DOUTU_DS0 0x07000305u /* DOUTU ds0[0], ds0[1] */
 #define DOUTI_DS1 0x070418a2u /* DOUTI ds1[1] */
 
-
 struct sgxws_ht {
    struct sgxws_bo pb[SGXWS_MAX_SLOTS];
    uint32_t pb_size[SGXWS_MAX_SLOTS];
