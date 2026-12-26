@@ -39,7 +39,7 @@ env:
   LINUX_VERSION: 7.3.3
   SHARDS: 8
   # the cases the model draws so far; widened as it grows (the full list is '.*')
-  DEQP_INCLUDE: ${{ inputs.include || 'clear' }}
+  DEQP_INCLUDE: ${{ inputs.include || 'dEQP-GLES2\..*' }}
 
 jobs:
   # Mesa (mesa/build.sh x86_64) and dEQP-GLES2 with deqp-runner, as mesa-debian.yml's
