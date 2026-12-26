@@ -4,7 +4,7 @@
 import { getCollection, render } from 'astro:content';
 import Base from '../../layouts/Base.astro';
 import PageHead from '../../components/PageHead.astro';
-import { GITHUB, byVersionDesc, fmtDate, githubReleases, withBase } from '../../lib/repo';
+import { GITHUB, byVersionDesc, fmtDate, githubReleases, isDraft, withBase } from '../../lib/repo';
 
 const notes = (await getCollection('releases')).sort((a, b) => byVersionDesc(a.id, b.id));
 const gh = await githubReleases();
@@ -44,6 +44,7 @@ const mb = (n: number) => (n / 1048576).toFixed(n > 10485760 ? 0 : 1) + ' MB';
 									<span class="mono ver">{entry.id}</span>
 									{entry.id === latestTag && <span class="badge">latest</span>}
 									{gh?.prerelease && <span class="badge pre">pre-release</span>}
+									{!gh && isDraft(entry.body) && <span class="badge pre">draft, not released yet</span>}
 								</h2>
 								<p class="rel-meta small">
 									{gh?.date && <span>{fmtDate(gh.date)}</span>}

@@ -442,7 +442,14 @@ What it needs:
   a vertex program's (the geometry shader's units after the vertex
   shader's, 16 in all); not yet buffer textures there. Uniform blocks
   likewise: the geometry shader's after the vertex shader's, 12 in all.
-  Not yet: instancing, transform feedback of a geometry shader's outputs.
+  Not yet: instancing.
+- **Transform feedback of a geometry shader's outputs:** a second copy
+  program carries the geometry shader's capture (`copy_xfb`). A draw that
+  captures waits for its pass, reads the counts, and draws the filled slots
+  in order as an indexed list through that copy, capture only (`gs_capture`;
+  `xfb_draw` gathers them from the slots on the CPU). The plain copy then
+  draws as before. Only draws with both a geometry shader and a capture
+  wait; the others don't change.
 - **`PRIMITIVES_GENERATED` with a geometry shader** counts what it emitted:
   the pass stores its completed primitives' vertices in the x of the spare
   primitive's first position (`count_vec4`; w keeps it behind the eye).

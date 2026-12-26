@@ -475,6 +475,58 @@ static int pvrsgx_of_probe_ti(struct platform_device *pdev,
 	return err;
 }
 
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_EMU)
+/*
+ * An emulated SGX544 (tools/sgxemu, QEMU's sgxemu device on the ARM virt
+ * machine): the whole MP window, one interrupt, no clocks, resets or power
+ * domain of its own, so power-up is a no-op and the microkernel path is the
+ * A31's. Its one-core profiles have no master; the driver takes the MP ones.
+ */
+static int pvrsgx_of_probe_emu(struct platform_device *pdev,
+			       const struct pvrsgx_of_soc *soc)
+{
+	struct device *dev = &pdev->dev;
+	struct pvrsgx_device *sdev;
+	struct resource *res;
+	void __iomem *regs;
+	u32 cores;
+	int err, irq;
+
+	regs = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
+	if (IS_ERR(regs))
+		return PTR_ERR(regs);
+	if (resource_size(res) < SGX544MP_WINDOW_SIZE)
+		return -ENODEV;
+	cores = FIELD_GET(SGX544_CR_MASTER_CORE_ID_CORES_MASK,
+			  readl(regs + SGX544_CR_MASTER_CORE_ID));
+	if (!cores)
+		return dev_err_probe(dev, -ENODEV,
+				     "emulated SGX544 with no master: not handled yet\n");
+	irq = platform_get_irq(pdev, 0);
+	if (irq < 0)
+		return irq;
+	err = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+	if (err)
+		return err;
+	dma_set_max_seg_size(dev, UINT_MAX);
+
+	sdev = pvrsgx_alloc(dev);
+	if (IS_ERR(sdev))
+		return PTR_ERR(sdev);
+	sdev->family = pvrsgx_core_family_get(soc->core);
+	sdev->irq = irq;
+	sdev->regs = regs;
+	platform_set_drvdata(pdev, sdev);
+	dev_info(dev, "emulated SGX%u\n", soc->core);
+	return pvrsgx_probe_common(sdev);
+}
+
+static const struct pvrsgx_of_soc pvrsgx_of_emu_sgx544 = {
+	.core = PVRSGX_CORE_SGX544,
+	.probe = pvrsgx_of_probe_emu,
+};
+#endif
+
 static int pvrsgx_of_probe(struct platform_device *pdev)
 {
 	const struct pvrsgx_of_soc *soc = device_get_match_data(&pdev->dev);
@@ -532,6 +584,9 @@ static const struct pvrsgx_of_soc pvrsgx_of_sun6i_a31 = {
 static const struct of_device_id pvrsgx_of_ids[] = {
 	{ .compatible = "allwinner,sun6i-a31-gpu", .data = &pvrsgx_of_sun6i_a31 },
 	{ .compatible = "img,powervr-sgx530", .data = &pvrsgx_of_ti_sgx530 },
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_EMU)
+	{ .compatible = "img,powervr-sgx544-emu", .data = &pvrsgx_of_emu_sgx544 },
+#endif
 	{ }
 };
 MODULE_DEVICE_TABLE(of, pvrsgx_of_ids);

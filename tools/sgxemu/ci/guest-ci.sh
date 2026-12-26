@@ -1,0 +1,89 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+#
+# guest-ci.sh: the real kernel driver on the emulated SGX544, in an x86-64 QEMU guest.
+# powervr_sgx is built with the emulated IDs (CONFIG_DRM_POWERVR_SGX_EMU), the microkernel
+# from ukernel/, and QEMU 8.2.2 with tools/sgxemu's device; then run-guest.sh boots the
+# kernel, loads the module and runs powervr_sgx_test's default set (the device queries,
+# VMs, contexts and the NULL jobs) on the a31-mp2 profile.
+#
+#   tools/sgxemu/ci/guest-ci.sh LINUX TEST [WORK]
+#
+# LINUX is a built x86-64 kernel tree: its arch/x86/boot/bzImage boots the guest, and the
+# driver is built against it out of tree (W=1; any warning fails the run). LINUX_SRC is
+# the kernel's source tree when it is not LINUX (an O= build), for drm/ci/compat.sh.
+# TEST is a static powervr_sgx_test. WORK (default build-guest) holds what is built.
+#
+# Needs SGX_ASM (ukernel/sgx-asm.sh), a static busybox (BUSYBOX, or busybox on the PATH),
+# QEMU's build dependencies (ninja, glib, pixman, python3-venv), and QEMU_TARBALL or the
+# network for QEMU's release. JOBS caps the parallel build jobs (default: every CPU).
+# Exit code: run-guest.sh's (0 every test passed, 1 one failed, 2 the guest never got
+# there), or 3 if a build failed.
+set -eu
+
+QEMU_VERSION=8.2.2
+QEMU_URL=https://download.qemu.org/qemu-$QEMU_VERSION.tar.xz
+QEMU_SHA256=847346c1b82c1a54b2c38f6edbd85549edeb17430b7d4d3da12620e2962bc4f3
+PROFILE=a31-mp2
+GUEST_TIMEOUT_S=300
+
+die() { echo "guest-ci.sh: $*" >&2; exit 3; }
+[ $# -ge 2 ] || die "usage: guest-ci.sh LINUX TEST [WORK]"
+HERE=$(cd "$(dirname "$0")" && pwd)
+TOP=$(cd "$HERE/../../.." && pwd)
+LINUX=$(cd "$1" && pwd)
+LINUX_SRC=${LINUX_SRC:-$LINUX}
+TEST=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
+mkdir -p "${3:-build-guest}"
+W=$(cd "${3:-build-guest}" && pwd)
+JOBS=${JOBS:-$(nproc)}
+[ -n "${SGX_ASM:-}" ] || die "SGX_ASM is not set (sh ukernel/sgx-asm.sh DIR)"
+[ -f "$LINUX/arch/x86/boot/bzImage" ] || die "no $LINUX/arch/x86/boot/bzImage"
+
+echo "guest-ci: QEMU $QEMU_VERSION with the emulated SGX"
+if [ ! -x "$W/qemu/qemu-system-x86_64" ]; then
+	T=${QEMU_TARBALL:-$W/qemu-$QEMU_VERSION.tar.xz}
+	[ -f "$T" ] || curl -sfL -o "$T" "$QEMU_URL" || die "downloading $QEMU_URL"
+	echo "$QEMU_SHA256  $T" | sha256sum -c - >/dev/null || die "$T is not QEMU $QEMU_VERSION's release"
+	rm -rf "$W/qemu-$QEMU_VERSION"
+	tar -C "$W" -xf "$T"
+	TARGETS=x86_64 JOBS=$JOBS sh "$TOP/tools/sgxemu/qemu/build-qemu.sh" "$W/qemu-$QEMU_VERSION" "$W/qemu" \
+		> "$W/qemu-build.log" 2>&1 || { tail -40 "$W/qemu-build.log"; die "the QEMU build failed"; }
+fi
+
+echo "guest-ci: powervr_sgx with CONFIG_DRM_POWERVR_SGX_EMU"
+rm -rf "$W/powervr_sgx"
+cp -RL "$TOP/drm/powervr_sgx" "$W/powervr_sgx"
+sh "$TOP/drm/ci/compat.sh" "$LINUX_SRC" "$W/powervr_sgx" > "$W/compat.log" 2>&1 ||
+	{ cat "$W/compat.log"; die "drm/ci/compat.sh failed"; }
+make -C "$LINUX" ARCH=x86_64 M="$W/powervr_sgx" CONFIG_DRM_POWERVR_SGX=m CONFIG_DRM_POWERVR_SGX_EMU=y \
+	W=1 -j"$JOBS" modules > "$W/module.log" 2>&1 || { cat "$W/module.log"; die "the module build failed"; }
+if grep -E 'warning:|error:' "$W/module.log"; then
+	die "the module built with warnings"
+fi
+rm -rf "$W/modules" && mkdir -p "$W/modules"
+cp "$W/powervr_sgx/powervr_sgx.ko" "$W/modules/"
+# the DRM helpers the driver takes, where this kernel has them as modules
+for m in drivers/gpu/drm/drm_exec drivers/gpu/drm/drm_gpuvm drivers/gpu/drm/drm_shmem_helper \
+	drivers/gpu/drm/scheduler/gpu-sched; do
+	[ ! -f "$LINUX/$m.ko" ] || cp "$LINUX/$m.ko" "$W/modules/"
+done
+
+echo "guest-ci: the SGX544 microkernel from ukernel/"
+mkdir -p "$W/ukernel"
+python3 "$TOP/ukernel/build.py" sgx544 "$W/ukernel/sgx544.img" "$W/ukernel/sgx544.json" \
+	> "$W/ukernel.log" 2>&1 || { cat "$W/ukernel.log"; die "the microkernel build failed"; }
+python3 "$TOP/drm/tools/mkukfw.py" "$W/ukernel/sgx544.img" -o "$W/ukernel/sgx544_ukernel.bin" \
+	--manifest "$W/ukernel/sgx544.json" >> "$W/ukernel.log" 2>&1 ||
+	{ cat "$W/ukernel.log"; die "packing the microkernel failed"; }
+
+echo "guest-ci: the guest, profile $PROFILE"
+set +e
+sh "$TOP/tools/sgxemu/run-guest.sh" --arch x86_64 --profile "$PROFILE" --qemu "$W/qemu" \
+	--kernel "$LINUX/arch/x86/boot/bzImage" --modules "$W/modules" \
+	--firmware "$W/ukernel/sgx544_ukernel.bin" --test "$TEST" --timeout "$GUEST_TIMEOUT_S"
+RC=$?
+set -e
+echo "guest-ci: run-guest.sh exit $RC"
+exit $RC

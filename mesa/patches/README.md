@@ -37,6 +37,8 @@
 | 0026 | gallivm: fail loudly (name the op, abort) on a NIR ALU op it has no code for |
 | 0027 | gallivm: fmad, an fmul then an fadd |
 | 0028 | gallivm: a no-integer shader's bcsel becomes an fcsel, which its own rules turn back into a select, not an flrp it has no code for |
+| 0029 | gallivm: a sampler bit for c = 0.5, the min/mag switch-over GL ES 2.0 requires (the SGX530's vertex textures) |
+| 0030 | gallivm: a non-seamless cube map keeps its wrap modes |
 
 ## Why 0013 is core and not the driver's
 
