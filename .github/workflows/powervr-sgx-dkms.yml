@@ -36,7 +36,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed base-devel linux-headers dkms git
           ls /usr/lib/modules
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Make the DKMS tree and build it
         run: |
           set -eux

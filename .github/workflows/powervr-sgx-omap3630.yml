@@ -53,8 +53,7 @@ jobs:
       TOOLCHAIN: armv7-eabihf--musl--stable-2026.08-1
       TOOLCHAIN_SHA256: 9147bafae4aa272321a3c6440d04d83b7e23411b2d344f875541d84c4444ba9b
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Host tools
         run: |
           sudo apt-get update -qq
@@ -62,7 +61,7 @@ jobs:
             bc bison flex libelf-dev libssl-dev cpio ccache sparse
 
       - name: Restore the toolchain
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ env.TOOLCHAIN }}.tar.xz
           key: toolchain-${{ env.TOOLCHAIN }}
@@ -79,13 +78,13 @@ jobs:
           "$gcc" --version | head -1
 
       - name: Restore the kernel tarball
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: linux-${{ env.LINUX_VERSION }}.tar.xz
           key: linux-${{ env.LINUX_VERSION }}
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/ccache
           key: ccache-arm-${{ env.LINUX_VERSION }}-${{ github.sha }}
@@ -151,7 +150,7 @@ jobs:
           [ "$(wc -l < out/vermagic)" = 5 ]
           ls -l out
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: powervr-sgx-omap3630-linux-${{ env.LINUX_VERSION }}
           path: out/
