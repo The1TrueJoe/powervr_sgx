@@ -81,12 +81,46 @@ def version_key(v):
     return tuple(int(x) for x in v.lstrip("v").split("."))
 
 
+def releases():
+    with open(os.path.join(REPO, "docs", "data", "releases.json")) as f:
+        return json.load(f)
+
+
 def api_level():
     """The newest release's levels from docs/data/releases.json, as "OpenGL 3.1 and ES 3.0"."""
-    with open(os.path.join(REPO, "docs", "data", "releases.json")) as f:
-        rel = json.load(f)
-    latest = max(rel["releases"], key=lambda r: version_key(r["version"]))
+    latest = max(releases()["releases"], key=lambda r: version_key(r["version"]))
     return "OpenGL %s and ES %s" % (latest["gl"], latest["gles"])
+
+
+def listing(xs):
+    return " and ".join(xs) if len(xs) < 3 else ", ".join(xs[:-1]) + " and " + xs[-1]
+
+
+def headline(d):
+    """README.md's headline, the same words as the website's (site/src/lib/data.ts headline)."""
+    rel = releases()
+    rows = sorted(rel["releases"], key=lambda r: version_key(r["version"]))
+    now = rows[-1]
+    since = next(r["version"] for r in rows if r["gl"] == now["gl"])
+    chip = next(c for c in d["chips"] if c.get("family") == "cedarview")
+    models = re.sub(r"^Atom\s+", "", chip["devices"]).split(", ")
+    netbooks = [m for m in models if m.startswith("N")]
+    nettops = [m for m in models if m.startswith("D")]
+    out = [
+        '<h2 align="center">GMA 3600 netbooks get OpenGL %s</h2>' % now["gl"],
+        "",
+        '<p align="center">',
+        "  <b>Intel Cedarview with GMA 3600 and 3650 graphics: Atom %s netbooks and %s nettops.</b><br>"
+        % (listing(netbooks), listing(nettops)),
+        "  OpenGL %s and OpenGL ES %s on open drivers since %s, from Debian 13 packages."
+        % (now["gl"], now["gles"], since),
+    ]
+    nxt = rel.get("next")
+    if nxt and float(nxt["gl"]) > float(now["gl"]):
+        out[-1] += "<br>"
+        out.append("  OpenGL %s is coming in %s." % (nxt["gl"], nxt["version"].lstrip("v")))
+    out.append("</p>")
+    return "\n".join(out)
 
 
 def what_works(d):
@@ -106,7 +140,7 @@ def what_works(d):
 
 
 TABLES = {
-    "README.md": {"what-works": what_works},
+    "README.md": {"headline": headline, "what-works": what_works},
     "docs/CORES.md": {"matrix": matrix},
     "docs/CHIPS.md": {"chips": chips},
 }
