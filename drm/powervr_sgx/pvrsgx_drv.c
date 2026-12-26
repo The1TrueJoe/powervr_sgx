@@ -436,11 +436,14 @@ enum pvrsgx_part_id {
 	PVRSGX_PART_CLOVER_TRAIL,
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_EMU)
 	PVRSGX_PART_EMU,
+	PVRSGX_PART_EMU_SGX530,
 #endif
 };
 
 /* The emulated SGX544's clock: the A31's, the emulator's default profile. */
 #define PVRSGX_EMU_CLOCK_HZ		300000000
+/* The emulated SGX530's: the OMAP3630's, its omap3630 profile's. */
+#define PVRSGX_EMU_SGX530_CLOCK_HZ	200000000
 
 static const struct pvrsgx_part pvrsgx_parts[] = {
 	[PVRSGX_PART_CE5300] = {
@@ -475,6 +478,13 @@ static const struct pvrsgx_part pvrsgx_parts[] = {
 		.name = "emulated SGX544",
 		.core = PVRSGX_CORE_SGX544,
 		.clock_hz = PVRSGX_EMU_CLOCK_HZ,
+		.regs_off = 0,
+	},
+	/* An emulated SGX530 on the same PCI function (the omap3630 profile). */
+	[PVRSGX_PART_EMU_SGX530] = {
+		.name = "emulated SGX530",
+		.core = PVRSGX_CORE_SGX530,
+		.clock_hz = PVRSGX_EMU_SGX530_CLOCK_HZ,
 		.regs_off = 0,
 	},
 #endif
@@ -557,6 +567,7 @@ static void pvrsgx_shutdown(struct pci_dev *pdev)
 #define PVRSGX_PCI_ID_CLOVER_TRAIL	0x08cf
 /* QEMU's sgxemu-pci (tools/sgxemu/qemu/sgxemu.c), under QEMU's vendor ID. */
 #define PVRSGX_PCI_ID_EMU		0x5440
+#define PVRSGX_PCI_ID_EMU_SGX530	0x5300
 
 static const struct pci_device_id pvrsgx_pci_ids[] = {
 	/* SGX545 on its own function */
@@ -566,6 +577,7 @@ static const struct pci_device_id pvrsgx_pci_ids[] = {
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_EMU)
 	/* emulated, never hardware */
 	{ PCI_VDEVICE(REDHAT, PVRSGX_PCI_ID_EMU), PVRSGX_PART_EMU },
+	{ PCI_VDEVICE(REDHAT, PVRSGX_PCI_ID_EMU_SGX530), PVRSGX_PART_EMU_SGX530 },
 #endif
 	{ }
 };
