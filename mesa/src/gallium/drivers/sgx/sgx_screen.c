@@ -946,7 +946,7 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
    /* the winsys refused a core without a description */
    screen->core =
       sgx_core_lookup(screen->info->core_id, screen->info->core_revision);
-   /* a host-tiled core (the SGX530): ES 2.0's float path, no GLSL 1.30 or
+   /* a host-tiled core (the SGX530, SGX535): ES 2.0's float path, no GLSL 1.30 or
     * color buffer float (its host-tiled path is proven only there) */
    if (screen->core->host_tiled)
       sgx_drv_debug |= SGX_DEBUG_NO_GLSL130 | SGX_DEBUG_NO_CBF;

@@ -8,12 +8,14 @@
  * with no GPU (after Mesa's src/imagination/drm-shim). Every job is done as
  * soon as it is submitted, and nothing draws.
  *
- *   SGX_CORE=sgx545|sgx530   the core the kernel says it is (default sgx545)
+ *   SGX_CORE=core            the core the kernel says it is: sgx545 (the
+ *                            default), sgx530 or sgx535
  *   SGX_DUMP_JOBS=file       every job written there, with a digest of every
  *                            buffer its VM maps (mesa/tests/driver-diff)
  *
  * The answers are the kernel's for each core (drm/powervr_sgx/pvrsgx_core.c,
- * pvrsgx_drv.c), with the SGX530's transfers on as allow_unisolated=1 gives.
+ * pvrsgx_drv.c), with the SGX530's transfers on as allow_unisolated=1 gives
+ * (the SGX535, multi-context, has them without it).
  */
 
 #define _GNU_SOURCE
@@ -90,6 +92,29 @@ static const struct shim_core cores[] = {
       .render_exts = EXT(SGX545_RENDER),
       .ta_kick_exts = EXT(SGX545_TA_KICK),
       /* with a microkernel that programs ZLS */
+      .transfer_exts = EXT(SGX530_TRANSFER) | EXT(SGX530_ZLS),
+   },
+   {
+      /* the SGX545's heaps and commands, the SGX530's transfer */
+      .name = "sgx535",
+      .core_id = 0x01130000,
+      .core_rev = 0x00010201,
+      .max_samples = 1,
+      .va_bits = 32,
+      .caps = DRM_POWERVR_SGX_CAP_BACKWARD_BLITS |
+              DRM_POWERVR_SGX_CAP_DOUTU_OFFSET_BYTES,
+      .pb_max_pages = 0x8000,
+      .usse_window_log2 = 19,
+      .heap = {
+         [DRM_POWERVR_SGX_HEAP_GENERAL] = {0x3e000000, 0xf0000000},
+         [DRM_POWERVR_SGX_HEAP_PDS_PIXEL] = {0x2e000000, 0x30000000},
+         [DRM_POWERVR_SGX_HEAP_PDS_VERTEX] = {0x30400000, 0x32000000},
+         [DRM_POWERVR_SGX_HEAP_USSE_PIXEL] = {0x37000000, 0x37500000},
+         [DRM_POWERVR_SGX_HEAP_USSE_VERTEX] = {0x3c000000, 0x3c200000},
+         [DRM_POWERVR_SGX_HEAP_TEXTURE] = {0xf0000000, 0x100000000ull},
+      },
+      .render_exts = EXT(SGX545_RENDER),
+      .ta_kick_exts = EXT(SGX545_TA_KICK),
       .transfer_exts = EXT(SGX530_TRANSFER) | EXT(SGX530_ZLS),
    },
 };
