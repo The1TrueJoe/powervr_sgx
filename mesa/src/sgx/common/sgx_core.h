@@ -115,6 +115,16 @@ struct sgx_core {
    bool zls_morton;    /* the ZLS buffer holds depth in 16x16 Morton tiles, so
                           a draw samples it in place; else 32x32 blocks of
                           rows (sgx_resource.c zls_index) */
+   /* a host-tiled frame's words (sgx_frame530.c); unread on other cores */
+   bool pbe_words_545;      /* the PBE words in the SGX545's form (16-bit
+                               extents, the pitch in word 2); else the
+                               SGX530's (12-bit extents, the pitch in a
+                               fifth word) [HW] */
+   unsigned ht_bg_pdstask;  /* the background object's PDS task size (its
+                               pixel control word, b25-29): other sizes
+                               stall the 3D [HW] */
+   unsigned ht_obj_pdstask; /* an object's, at most: a program's pixel size
+                               may lower it */
 
    /* ---- textures ---- */
    bool twiddle_square_morton; /* a twiddled level's tiles are in Morton order

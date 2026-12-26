@@ -45,20 +45,29 @@
 #define HT_BLOCK 64         /* a stream block: 7 entries, then the end or a
                                link; an 8th entry stalls the 3D */
 #define HT_BLOCK_ENTRIES 7
-/* an object's PDS control word, but its pixel size (b0-6): PDSTASK 16
- * (b25-29).  At 8, an object whose vertical edge is at x = 8 (mod 16) and
- * hides part of an earlier one in its tile stalls the 3D; at 16 none
- * does, over 16 nothing renders (2026-12-03).  b15, as on the stock
- * driver's triangles: without it on every object, the clear's included, a
- * tile where objects split 4x4 blocks stalls the 3D (2026-12-04). */
-#define HT_OBJ_CTL 0x20038000u
+/* an object's PDS control word, but its pixel size (b0-6) and PDSTASK
+ * (b25-29, the core's ht_obj_pdstask).  On the SGX530 at 8, an object
+ * whose vertical edge is at x = 8 (mod 16) and hides part of an earlier
+ * one in its tile stalls the 3D; at 16 none does, over 16 nothing renders
+ * (2026-12-03).  b15, as on the stock driver's triangles: without it on
+ * every object, the clear's included, a tile where objects split 4x4
+ * blocks stalls the 3D (2026-12-04). */
+#define HT_OBJ_CTL_BITS 0x00038000u
+#define HT_PDSTASK(n) ((uint32_t)(n) << 25)
+/* the control word of an object with pixel size 0 */
+static uint32_t
+ht_obj_base(const struct sgxws_ctx *c)
+{
+   return HT_OBJ_CTL_BITS | HT_PDSTASK(c->dev->core->ht_obj_pdstask);
+}
 /* the PDSTASK a pixel size takes: the size in fours times PDSTASK at most
  * 256.  Programs over that reset the GPU from about 290 (36 x 8; 20 x 16
  * now and then); PDSTASK over 16 always does (2026-12-07) */
 static uint32_t
-ht_obj_ctl(unsigned psize)
+ht_obj_ctl(const struct sgxws_ctx *c, unsigned psize)
 {
-   return (HT_OBJ_CTL & ~(0x1fu << 25)) | MIN2(16u, 256u / align(psize, 4)) << 25 | psize;
+   return HT_OBJ_CTL_BITS |
+          HT_PDSTASK(MIN2(c->dev->core->ht_obj_pdstask, 256u / align(psize, 4))) | psize;
 }
 /* ISP word A: depth always, no depth write, ISPB follows; B: RGBA written */
 #define HT_ISPA_DEFAULT 0x01d00200u
@@ -1187,9 +1196,12 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       prog_prims[k] = pds_state(c, prim_va, prim_rows);
    }
 
-   /* PDS secondary, control (PDSTASK 8, pixel size 1: the background
-    * block's; objects take HT_OBJ_CTL), primary */
-   const uint32_t clear_pds[3] = {pds_state(c, sec_va, sec_rows), 0x10030001, prims[0]};
+   /* PDS secondary, control (the core's background PDSTASK, pixel size 1:
+    * the background block's; objects take ht_obj_base), primary */
+   const uint32_t obj_ctl = ht_obj_base(c);
+   const uint32_t clear_pds[3] = {pds_state(c, sec_va, sec_rows),
+                                  HT_PDSTASK(c->dev->core->ht_bg_pdstask) | 0x00030001,
+                                  prims[0]};
 
    base = h->pb[c->slot].va;
    w = h->pb[c->slot].map;
@@ -1231,10 +1243,16 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    w[HT_BG / 4 + 12] = w[HT_BG / 4 + 14] = w[HT_BG / 4 + 16] = 0x3f800000;
 
    /* the PBE words, then the pitch (SGX530: the extent at 12 bits a field,
-    * write enable, the pitch in the emits' third operand) */
+    * write enable, the pitch in the emits' third operand; SGX535: the
+    * SGX545's form, the pitch in word 2, the fifth word unused) */
    w[HT_PBE / 4 + 0] = 0;
-   w[HT_PBE / 4 + 1] = (s->h - 1) << 12 | (s->w - 1);
-   w[HT_PBE / 4 + 2] = 0x8000;
+   if (c->dev->core->pbe_words_545) {
+      w[HT_PBE / 4 + 1] = (s->h - 1) << 16 | (s->w - 1);
+      w[HT_PBE / 4 + 2] = ((t->stride - 1) >> 1) << 16 | 0x8000;
+   } else {
+      w[HT_PBE / 4 + 1] = (s->h - 1) << 12 | (s->w - 1);
+      w[HT_PBE / 4 + 2] = 0x8000;
+   }
    w[HT_PBE / 4 + 3] = t->va & ~3u;
    w[HT_PBE / 4 + 4] = (t->stride - 1) >> 1;
 
@@ -1250,7 +1268,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
                                0x40000000 | (0x4000 + 32 * bottom), 0x40004000};
       const float z[3] = {h->clear_depth, h->clear_depth, h->clear_depth};
       const float one[3] = {1, 1, 1};
-      uint32_t pds[3] = {clear_pds[0], HT_OBJ_CTL | 1, clear_pds[2]};
+      uint32_t pds[3] = {clear_pds[0], obj_ctl | 1, clear_pds[2]};
       struct sgxws_ht_isp clear_isp = {HT_ISPA_CLEAR, HT_ISPB_DEFAULT};
 
       if (h->clear_stencil >= 0) {
@@ -1287,7 +1305,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
             k++;
          iter = k == n_colors;
       }
-      uint32_t pds[3] = {clear_pds[0], HT_OBJ_CTL | (iter ? 2 : 1), iter ? iter_prim : prims[k]};
+      uint32_t pds[3] = {clear_pds[0], obj_ctl | (iter ? 2 : 1), iter ? iter_prim : prims[k]};
 
       /* (the test hook's program: its registers, r0 up, come from the
        * object's pixel size on the SGX530, in fours; the DOUTU word's count
@@ -1308,14 +1326,14 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
             pds[0] = last_sec;
          /* b18-21: the secondary attributes, sa0 on, in 32s (1 the stock
           * triangles'; 2026-12-07); 1 doesn't reach sa31 (2026-12-07) */
-         pds[1] = ht_obj_ctl(p->psize) | ((p->sa_base + tri->n_sa) / 32 + 1) << 18;
+         pds[1] = ht_obj_ctl(c, p->psize) | ((p->sa_base + tri->n_sa) / 32 + 1) << 18;
          pds[2] = prog_prims[tri->prog];
          object_sets(w + tri->obj / 4, pds, 2 * p->n_sets, h->set_data + tri->sets,
                      &tri->isp, tri->v, tri->z, tri->rhw);
          continue;
       }
       if (tri->tex >= 0) {
-         pds[1] = HT_OBJ_CTL | (tri->modulate ? 2 : 1);
+         pds[1] = obj_ctl | (tri->modulate ? 2 : 1);
          pds[2] = tri->modulate ? mod_prims[tri->tex] : tex_prims[tri->tex];
          object_tex(w + tri->obj / 4, pds, tri->uv, tri->modulate ? tri->argb : NULL,
                     &tri->isp, tri->v, tri->z, tri->rhw);
