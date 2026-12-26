@@ -136,7 +136,7 @@ struct sgx_core {
    bool npot_mip_hangs;           /* a mipmapped NPOT texture locks the 3D [HW] */
 };
 
-/* The cores this build drives (meson -Dsgx-cores, docs/BUILDING.md): a core
+/* The cores this build drives (meson -Dsgx-cores, mesa/README.md): a core
  * left out is refused, and the paths only it takes are built out, as the
  * tests below are constant then. */
 #ifndef SGX_WITH_SGX530

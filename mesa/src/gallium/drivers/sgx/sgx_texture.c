@@ -318,7 +318,8 @@ sgx_tex_rb_swap(const struct pipe_resource *prsc)
 
    return res->texture && !res->plane_format &&
           sgx_tex_format(prsc->format) == 0x0d &&
-          (sgx_screen(prsc->screen)->core->pbe_bgra_only || sgx544_tex_rt8(prsc));
+          (sgx_screen(prsc->screen)->core->pbe_bgra_only ||
+           (SGX_WITH_SGX544 && sgx544_tex_rt8(prsc)));
 }
 
 static inline void

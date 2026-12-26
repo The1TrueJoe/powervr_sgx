@@ -58,7 +58,7 @@ sgx_hwt = executable(
 
 # The SGX544 frame's words against the reference client's, word for word
 # (sgx_frame544_test.c: a 64x64 clear).
-if with_tests
+if with_tests and sgx_cores_built.contains('sgx544')
   test(
     'sgx_frame544',
     executable(

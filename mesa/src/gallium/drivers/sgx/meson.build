@@ -78,7 +78,7 @@ if with_tests
 endif
 
 # the SGX544's texture layout and texture words (sgx_tex544.h), on the CPU alone
-if with_tests
+if with_tests and sgx_cores_built.contains('sgx544')
   test(
     'sgx_tex544',
     executable(
@@ -105,7 +105,8 @@ if with_tests
   )
 endif
 
-if with_tests
+# (each checks the SGX530 and the SGX545)
+if with_tests and sgx_cores_built.contains('sgx530') and sgx_cores_built.contains('sgx545')
   test(
     'sgx_cube_atlas',
     executable(
@@ -142,7 +143,8 @@ if with_tests
   )
 endif
 
-if with_tests
+# (on the SGX544)
+if with_tests and sgx_cores_built.contains('sgx544')
   test(
     'sgx_native_loops',
     executable(
@@ -187,7 +189,7 @@ endif
 # glmark2's CPU-bound draw shapes (tests/sgx_drawbench.c).  The test runs a
 # few frames of each and checks every draw was recorded; run it by hand for
 # the timings, or under callgrind for where they go.
-if with_tests
+if with_tests and sgx_cores_built.contains('sgx544')
   sgx_drawbench = executable(
     'sgx_drawbench',
     files('tests/sgx_drawbench.c',

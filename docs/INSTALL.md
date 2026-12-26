@@ -403,6 +403,10 @@ GPU is, your login also points EGL at ours alone (`__EGL_VENDOR_LIBRARY_FILENAME
 programs start without loading Debian's Mesa too; a value you set yourself is kept. Log
 out and back in, or restart.
 
+The amd64 and i386 packages drive the SGX545 alone, the core of the Intel boards they are for:
+the other cores' code is built out, which keeps the SGX545's draws as fast as a driver for it
+alone. To build Mesa for another core, see [mesa/README.md](../mesa/README.md), "One core".
+
 ## Reporting problems
 
 Open a [bug report](https://github.com/The1TrueJoe/powervr_sgx/issues/new?template=bug.yml).
