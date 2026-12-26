@@ -241,6 +241,8 @@ static int movs(struct pds545 *s, uint32_t w)
 			sgxemu_fail(s->e, "PDS: more than %u DOUTTs", SGXEMU_PDS_DOUTTS_MAX);
 			return -1;
 		}
+		sgxemu_logf(s->e, SGXEMU_TRACE_TASKS_FLAG, "PDS: DOUTT %08x %08x %08x %08x (pa from %u)",
+			    v[0], v[1], v[2], v[3], o->npa);
 		memcpy(o->doutt[o->ndoutt], v, sizeof(o->doutt[o->ndoutt]));
 		o->doutt_ret[o->ndoutt] = 0;	/* the return form is T3's (sgx545_tex.c) */
 		o->ndoutt++;
