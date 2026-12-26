@@ -7121,7 +7121,7 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    }
    opts.f16 = ctx->base.screen->shader_caps[nir->info.stage].fp16;
    /* list C kinds 0x10 and 0x11 (fill_consts): lowp colors pre-converted to
-    * F16 and literals in SA, where libusc converts in a secondary program */
+    * F16 and literals in SA, where the stock compiler converts in a secondary program */
    opts.driver_consts = true;
    opts.poly_offset = pos_epi & SGX_POS_POLY_OFF ? SGX_K_POLYOFF : 0;
    opts.line_clamp = pos_epi & (SGX_POS_LINE_CLAMP | SGX_POS_LINE_ENDS) ? SGX_K_LINE : 0;

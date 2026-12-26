@@ -201,8 +201,10 @@ flowchart TB
 
 Every hardware fact behind the code is written down first, with how it was established, and
 the code is written from those notes: [docs/CLEANROOM.md](docs/CLEANROOM.md) describes the
-process. `kernel/` and `libpvr/` hold the earlier path (Intel's GPL DDK kernel driver ported to
-modern Linux); the current stack doesn't use them.
+process, and [docs/PROVENANCE.md](docs/PROVENANCE.md) says where the code and the hardware
+facts came from. `kernel/src/` and `libpvr/` are what is left of the earlier path (a few of
+Intel's published GPL headers and a small client built on them), kept for the bring-up tools in
+`tools/gen`, `tools/iso`, `tools/replay` and `tools/tex`; the current stack doesn't use them.
 
 ## Roadmap
 
@@ -279,9 +281,11 @@ are in `video/`; Clover Trail's is in the source too
 
 - `drm/` (the `powervr_sgx` kernel driver): GPL-2.0-only; its uAPI header is
   GPL-2.0-only WITH Linux-syscall-note, or MIT.
-- `kernel/src/`: GPL-2.0, Imagination Technologies, as published by Intel.
+- `kernel/src/`: 18 header files, GPL-2.0, Imagination Technologies, as published by Intel.
 - `libpvr/`: GPL-2.0-only (built against and generated from `kernel/src`'s headers).
 - Everything else here (the microkernel, the Mesa driver, the tools, the test sticks): MIT.
+
+Where the code and the hardware facts came from: [docs/PROVENANCE.md](docs/PROVENANCE.md).
 
 Compatibility patches under `video/patches/` keep their upstream licenses. Each file carries
 an SPDX line; the full texts are in [LICENSES/](LICENSES/).
