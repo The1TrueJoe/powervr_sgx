@@ -359,9 +359,10 @@ with ISPC stalled the 3D. There is no two-sided bit: each triangle carries its o
 
 Provenance: the words are from a capture of the stock stack drawing one discarding triangle on
 the OMAP3630 test board (2026-12-14; its object words, PDS words and DMA'd secondary
-attributes, no USSE program read) [capture]. What the DOUTU word 1 fields mean, and the
-program's form, come from img-sgx, a cleared SGX535 source [L: img-sgx]. Whether our
-encodings run is tagged where it is tested.
+attributes, no USSE program read) [capture]. The words our driver builds from it are tested
+by dEQP-GLES2's 26 discard cases, which all pass on the OMAP3630 board (a dev run,
+2026-12-21) [hardware]. A field's meaning is tagged where the capture or a board run shows
+it, and is open where neither does.
 
 - **The object:** ISPA pass type 4 (`0x09d00200` with the depth test off, `0x08400200` with
   LESS and depth writes) [capture]. With a blend it is pass type 2, translucent + discard
@@ -374,15 +375,18 @@ encodings run is tagged where it is tested.
   source 0x22 [capture]. The second word of a non-sampling DOUTI isn't used (the stock program
   leaves stale memory there) [capture].
 - **DOUTU word 1** is `0x0100002d` for this program and 0 for the stock's plain ones [capture].
-  b24-25 are the punch-through mode (0 off, 1 phase one, 2 phase two). b0 says phase 1's entry
-  is valid, and b1-11 hold that entry as word 0's b8-18, so phase 1 starts on 16 bytes in
-  word 0's code bank [L: img-sgx; capture: the entry is 0x20 bytes after phase 0's].
+  b24-25 are the punch-through mode: 0 in the stock's plain programs, 1 in this one; what 2
+  does is open [capture]. b0 is set, and b1-11 hold phase 1's entry (0x16 here), 0x20 bytes
+  after phase 0's [capture]. Our driver writes that field from word 0's b8-18 of the entry's
+  address, 16 bytes a step in the code bank, and the discard cases pass with it
+  [hardware].
 - **The secondary attributes:** sa3 = `0xe000` | the depth compare (7 with the test off) |
   8 without depth writes (`0xe00f` off, `0xe001` LESS + write), sa4 = `0xee00`. These are the
   SGX545's words for its discard feedback [capture].
 - **The program:** there is no phase instruction; the PDS starts phase 1. Phase 0 starts with
   the pcoeff that hands over the depth plane, which must not be in pa0, and ends with the
-  visibility test (atst8) on sa3 and sa4 [L: img-sgx].
+  visibility test (atst8) on sa3 and sa4 [hardware: the discard cases pass with this
+  program; the pa0 rule is not tested on its own and is open].
 - **The object word** is `0x12078005` at pixel size 5. Program objects without a discard have
   b25-29 = 16 (`0x20078003`). Whether b28 is a punch-through flag or this is a smaller task
   count is open [capture].
