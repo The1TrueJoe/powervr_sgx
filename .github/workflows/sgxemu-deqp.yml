@@ -217,5 +217,6 @@ jobs:
           name: sgxemu-deqp-${{ matrix.profile }}-${{ matrix.shard }}
           path: |
             ${{ runner.temp }}/out/*.csv
+            ${{ runner.temp }}/out/*.txt
             ${{ runner.temp }}/out/console.log
           retention-days: 14

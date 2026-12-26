@@ -19,6 +19,8 @@
 # expected failure that now passes (a stale entry).
 # SHARD/SHARDS (default 1/1) runs every SHARDS-th case from the SHARD-th (deqp-runner's
 # --fraction); DEQP_INCLUDE (a regex, default every case) narrows the list.
+# SGXEMU_GUEST_TRACE (default 10: tasks and page faults) sets the device's trace flags;
+# OUT gets model-notes.txt (what the model didn't run, its faults) and model-tail.txt.
 # Exit code: deqp-runner's (0 as expected), or 2 if the guest never got that far, 3 on
 # bad input.
 set -eu
@@ -75,9 +77,17 @@ set +e
 sh "$TOP/tools/sgxemu/run-guest.sh" --arch x86_64 --profile "$PROFILE" --qemu "$W/qemu" \
 	--kernel "$BZ" --modules "$W/modules" --firmware "$W/ukernel/$CORE.fw" \
 	--host-root --run "sh $E/run.sh" --timeout "${GUEST_TIMEOUT_S:-19800}" \
-	--keep "$OUT/guest" > "$OUT/console.log" 2>&1
+	--trace "${SGXEMU_GUEST_TRACE:-10}" --keep "$OUT/guest" > "$OUT/console.log" 2>&1
 RC=$?
 set -e
+# the model's own notes (SGXEMU_GUEST_TRACE, default tasks and page faults): what it
+# didn't run and where it faulted, first
+if [ -f "$OUT/guest/qemu.log" ]; then
+	grep -E 'not modeled|stopped|stalled|fault|fail' "$OUT/guest/qemu.log" | head -n 400 > "$OUT/model-notes.txt" || :
+	tail -n 2000 "$OUT/guest/qemu.log" > "$OUT/model-tail.txt"
+	rm -f "$OUT/guest/qemu.log"
+	head -n 60 "$OUT/model-notes.txt"
+fi
 for f in results failures; do
 	sed -n "/guest-deqp: begin $f.csv/,/guest-deqp: end $f.csv/p" "$OUT/console.log" |
 		sed '1d;$d' | tr -d '\r' > "$OUT/$f.csv"
