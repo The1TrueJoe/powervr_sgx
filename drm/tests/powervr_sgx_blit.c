@@ -204,6 +204,9 @@ static void upload(struct buf *b, uint32_t va, uint32_t bytes)
 static struct sgxtex_blit_ctx X;
 static struct buf usse, bgb, pdsc, pdsp;
 static uint32_t emit, eot_next, clear_use;
+/* -4 i=v (bring-up): word i of a copy's primary PDS program (data, then code from 12) */
+static uint32_t cpds_poke[16][2];
+static int cpds_npoke;
 /* -r (bring-up): the first end-of-tile program's offset in the code buffer; each job takes the next 0x80 */
 static uint32_t eot_first = 0x200;
 /*
@@ -532,6 +535,8 @@ static int submit(const struct sgxtex_surface *src, const struct sgxtex_surface 
 	}
 	if (tex_douti_set && !clr)
 		b.pds[3] = tex_douti;
+	for (int i = 0; i < cpds_npoke && !clr; i++)
+		b.pds[cpds_poke[i][0]] = cpds_poke[i][1];
 	put_pds(&pdsp, X.pds_primary, b.pds, 3, 4);
 	if (obj_words) {
 		uint32_t op[SGXTEX_BLIT_PDS_WORDS];
@@ -904,7 +909,7 @@ int main(int argc, char **argv)
 	uint32_t pad = 0;
 
 	static const char *opts =
-		"vn:T23fN:m:d:l:s:cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:Gb:Dg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:r:";
+		"vn:T23fN:m:d:l:s:cCp:EB:w:ZKS:P:X:t:QV:W:O:A:a:1:Gb:Dg:R:k:M:jYU:HI:J:F:o:Ly:q:x:zu:e:h:i:r:4:";
 
 	while ((opt = getopt(argc, argv, opts)) != -1) {
 		switch (opt) {
@@ -1028,6 +1033,15 @@ int main(int argc, char **argv)
 		case 'R':
 			sscanf(optarg, "%d,%d,%d,%d", &tile_range[0], &tile_range[1], &tile_range[2], &tile_range[3]);
 			break;
+		case '4': {
+			unsigned int i = (unsigned int)strtoul(optarg, &optarg, 0);
+
+			if (i < 16 && *optarg == '=' && cpds_npoke < 16) {
+				cpds_poke[cpds_npoke][0] = i;
+				cpds_poke[cpds_npoke++][1] = (uint32_t)strtoul(optarg + 1, NULL, 0);
+			}
+			break;
+		}
 		case 'r': eot_first = (uint32_t)strtoul(optarg, NULL, 0) & 0x1ff80; break;
 		case 'g':
 			sscanf(optarg, "%i,%i,%i,%i,%i", (int *)&pe_tile[0], (int *)&pe_tile[1], (int *)&pe_tile[2],
