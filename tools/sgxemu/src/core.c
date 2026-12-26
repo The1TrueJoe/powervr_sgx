@@ -360,7 +360,8 @@ static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t 
 			 * page. The microkernel's own unit resets (the TA's at a first kick)
 			 * leave its task running.
 			 */
-			if (!(v & SGX_CR_SOFT_RESET_USE_RESET_FLAG))
+			if (!(v & (sgx530 ? SGX530_CR_SOFT_RESET_USE_RESET_FLAG :
+					  SGX_CR_SOFT_RESET_USE_RESET_FLAG)))
 				return;
 			edm_reset(e);
 			b->w[SGX_CR_BIF_INT_STAT / 4] &= ~(SGX_CR_BIF_INT_STAT_FAULT_REQ_MASK |
