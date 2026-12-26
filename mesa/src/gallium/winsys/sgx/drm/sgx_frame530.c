@@ -72,15 +72,25 @@ ht_obj_ctl(const struct sgxws_ctx *c, unsigned psize)
 
 /* Probe hooks for a core's unmeasured words, read once: SGX_HT_DOUTD_OR
  * (bits ORed into a secondary program's DOUTD control words),
- * SGX_HT_PROG_CTL_OR (into a compiled program object's PDS control word)
- * and SGX_HT_PROG_PDSTASK (that word's PDSTASK, replacing the core's). */
-enum { HT_HOOK_DOUTD_OR, HT_HOOK_PROG_CTL_OR, HT_HOOK_PROG_PDSTASK, HT_HOOKS };
+ * SGX_HT_PROG_CTL_OR (into a compiled program object's PDS control word),
+ * SGX_HT_PROG_PDSTASK (that word's PDSTASK, replacing the core's), and
+ * SGX_HT_DOUTU1_OR, SGX_HT_DOUTU2 (into DOUTU word 1, and word 2, of a flat
+ * or compiled object's primary program). */
+enum {
+   HT_HOOK_DOUTD_OR,
+   HT_HOOK_PROG_CTL_OR,
+   HT_HOOK_PROG_PDSTASK,
+   HT_HOOK_DOUTU1_OR,
+   HT_HOOK_DOUTU2,
+   HT_HOOKS
+};
 
 static uint32_t
 ht_hook(unsigned k)
 {
    static const char *const names[HT_HOOKS] = {
-      "SGX_HT_DOUTD_OR", "SGX_HT_PROG_CTL_OR", "SGX_HT_PROG_PDSTASK"};
+      "SGX_HT_DOUTD_OR", "SGX_HT_PROG_CTL_OR", "SGX_HT_PROG_PDSTASK", "SGX_HT_DOUTU1_OR",
+      "SGX_HT_DOUTU2"};
    static uint32_t val[HT_HOOKS];
    static bool set[HT_HOOKS], read;
 
@@ -1151,7 +1161,8 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       sgxws_code_free(c, use);
       memset(prim, 0, sizeof(prim));
       prim[0] = doutu(c, use, temps);
-      prim[1] = 0x00000004; /* an untextured pixel task */
+      prim[1] = 0x00000004 | ht_hook(HT_HOOK_DOUTU1_OR); /* an untextured pixel task */
+      prim[2] = ht_hook(HT_HOOK_DOUTU2);
       prim[12] = DOUTU_DS0;
       prim[13] = HALT;
       prim_va = pds_put(c, prim, 3, 2, &prim_rows);
@@ -1216,7 +1227,8 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          iterates |= !p->douti_tex[i];
       }
       prim[0] = doutu(c, p->code, 0) | (iterates ? 1u << 19 : 0) | (p->n_tex ? 1u << 20 : 0);
-      prim[1] = p->doutu1 ? p->doutu1 : 0x00000004;
+      prim[1] = (p->doutu1 ? p->doutu1 : 0x00000004) | ht_hook(HT_HOOK_DOUTU1_OR);
+      prim[2] = ht_hook(HT_HOOK_DOUTU2);
       for (unsigned i = 0; i < p->n_tex; i++)
          sgxws_ht_tex_words(&p->tex[i], prim + 4 * (tex_row + i));
       prim[4 * rows + n++] = DOUTU_DS0;
