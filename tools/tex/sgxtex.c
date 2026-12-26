@@ -250,8 +250,8 @@ void sgxtex_blit_bg(uint32_t *b, const struct sgxtex_blit_ctx *x, uint32_t w, ui
 	memset(b, 0, SGXTEX_BLIT_BG_WORDS * 4);
 	b[0] = sgxtex_pds_rows(1) << 26 | (x->pds_secondary - PDS_BASE) >> 4;
 	/* the pixel control word; the SGX530 needs a PDS task size (b25-29, 8 blocks) or its
-	 * 3D stalls (docs/log 2026-11-29) */
-	b[1] = core.sgx530 ? 0x10030001 : 0x00030001;
+	 * 3D stalls (docs/log 2026-11-29), the SGX535 2 blocks (sgx535.md, 2026-12-25) */
+	b[1] = core.pbe_words_545 ? 0x04030001 : core.sgx530 ? 0x10030001 : 0x00030001;
 	b[2] = sgxtex_pds_rows(3) << 26 | (x->pds_primary - PDS_BASE) >> 4;
 	b[5] = b[8] = 0x3f800000;
 	b[10] = 0x202;
