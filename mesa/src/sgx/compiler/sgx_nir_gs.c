@@ -30,6 +30,7 @@
 #include "util/hash_table.h"
 #include "nir.h"
 #include "nir_builder.h"
+#include "nir_xfb_info.h"
 
 #include "sgx_compiler.h"
 
@@ -227,11 +228,13 @@ store_corner(nir_builder *b, struct gs_state *s, nir_def *at, nir_def **src,
 {
    const struct sgx_gs_pass_info *info = s->info;
 
-   for (unsigned j = 0; j < info->n_out; j++) {
-      nir_def *w = (s->flat & (1u << j)) ? flat_src[j] : src[j];
+   for (unsigned j = 0; j < info->stride; j++) {
+      nir_def *w = j >= info->n_out        ? src[info->raw_of[j - info->n_out]]
+                   : (s->flat & (1u << j)) ? flat_src[j]
+                                           : src[j];
       nir_def *a = nir_iadd(
          b, nir_load_param(b, 0),
-         nir_iadd_imm(b, nir_imul_imm(b, at, info->n_out * 16), j * 16));
+         nir_iadd_imm(b, nir_imul_imm(b, at, info->stride * 16), j * 16));
       nir_store_global(b, w, a, .write_mask = 0xf, .align_mul = 16);
    }
 }
@@ -675,6 +678,18 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    }
    int pos = find_loc(info->loc, info->n_out, VARYING_SLOT_POS);
    info->pos = pos < 0 ? 0xff : pos;
+   info->n_raw = 0;
+   for (unsigned i = 0; gs_src->xfb_info && i < gs_src->xfb_info->output_count;
+        i++) {
+      int j = find_loc(info->loc, info->n_out,
+                       gs_src->xfb_info->outputs[i].location);
+
+      if (j >= 0 && (flat >> j & 1) &&
+          info->n_out + info->n_raw < SGX_GS_MAX_OUT &&
+          !memchr(info->raw_of, j, info->n_raw))
+         info->raw_of[info->n_raw++] = j;
+   }
+   info->stride = info->n_out + info->n_raw;
 
    nir_builder b =
       nir_builder_init_simple_shader(MESA_SHADER_VERTEX, vs->options, "sgx_gs");
@@ -744,7 +759,7 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
          nir_def *at = nir_bcsel(&gb, filled, nir_imm_int(&gb, spare), jv);
          nir_def *a =
             nir_iadd(&gb, nir_load_param(&gb, 0),
-                     nir_iadd_imm(&gb, nir_imul_imm(&gb, at, info->n_out * 16),
+                     nir_iadd_imm(&gb, nir_imul_imm(&gb, at, info->stride * 16),
                                   pos * 16));
          nir_store_global(
             &gb,
@@ -757,7 +772,7 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    }
    /* the vertices of the primitives it emitted: x of the spare's first
     * position (w still behind the eye), read only by a query */
-   info->count_vec4 = spare * info->n_out + (pos >= 0 ? pos : 0);
+   info->count_vec4 = spare * info->stride + (pos >= 0 ? pos : 0);
    if (info->slots) {
       nir_builder gb = nir_builder_at(nir_after_impl(gimpl));
       nir_def *z = nir_imm_float(&gb, 0.0f);
@@ -803,7 +818,7 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
    }
    nir_def *out_base =
       nir_iadd(&b, nir_channel(&b, k, 1),
-               nir_imul_imm(&b, p, info->slots * info->n_out * 16));
+               nir_imul_imm(&b, p, info->slots * info->stride * 16));
    nir_def *prim = nir_iadd(&b, p, nir_channel(&b, k, 2));
    nir_def *params[2] = {out_base, prim};
    nir_inline_function_impl(&b, gimpl, params, gmap);
@@ -867,7 +882,7 @@ sgx_nir_gs_copy(const nir_shader *gs_src, const struct sgx_gs_pass_info *info,
                           .range = 1, .dest_type = nir_type_int32);
       nir_def *at =
          nir_iadd(&b, nir_channel(&b, k, 1),
-                  nir_imul_imm(&b, nir_load_vertex_id(&b), info->n_out * 16));
+                  nir_imul_imm(&b, nir_load_vertex_id(&b), info->stride * 16));
 
       for (unsigned j = 0; j < info->n_out; j++)
          a[j] = nir_load_global(&b, 4, 32, nir_iadd_imm(&b, at, j * 16),
@@ -879,6 +894,13 @@ sgx_nir_gs_copy(const nir_shader *gs_src, const struct sgx_gs_pass_info *info,
       in->data.location = VERT_ATTRIB_GENERIC0 + j;
       in->data.driver_location = j;
       a[j] = nir_load_var(&b, in);
+   }
+   for (unsigned k = 0; opts->raw && k < info->n_raw; k++) {
+      nir_variable *in =
+         nir_variable_create(s, nir_var_shader_in, glsl_uvec4_type(), "raw");
+      in->data.location = VERT_ATTRIB_GENERIC0 + info->n_out + k;
+      in->data.driver_location = info->n_out + k;
+      a[info->raw_of[k]] = nir_load_var(&b, in);
    }
    /* a layered framebuffer's layer at a time: a primitive of another layer
     * goes nowhere (its layer is the provoking vertex's in every corner) */

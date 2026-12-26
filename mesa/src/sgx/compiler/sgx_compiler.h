@@ -1259,6 +1259,13 @@ struct sgx_gs_pass_info {
    uint16_t slots;              /* vertices an input primitive's slots hold,
                                  * a spare primitive's at the end included */
    uint8_t n_out;               /* vec4s a vertex */
+   uint8_t stride;              /* vec4s a slot vertex: the n_out, then the
+                                 * raw copies */
+   /* captured flat vec4s, also stored as each vertex's own after the n_out
+    * (transform feedback captures every vertex's, the draw the provoking
+    * one's): raw copy k is of vec4 raw_of[k] */
+   uint8_t n_raw;
+   uint8_t raw_of[SGX_GS_MAX_OUT];
    uint8_t pos;                 /* the vec4 of gl_Position, or 0xff */
    /* the vec4, in an input primitive's slots, whose x is the vertices of
     * the primitives it emitted (a float; PRIMITIVES_GENERATED) */
@@ -1282,6 +1289,8 @@ struct sgx_gs_copy_opts {
     * varying sets, whose spill input a slot DMA can't feed */
    bool load;
    unsigned k;
+   /* the captured flat vec4s from their raw copies (the capture's copy) */
+   bool raw;
 };
 /* The draw's vertex program: slot vec4 j from generic attribute j (or
  * loaded, opts->load) to the geometry shader's outputs */

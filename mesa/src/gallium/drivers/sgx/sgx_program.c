@@ -9689,7 +9689,7 @@ sgx_gs_for(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
     * its slots gathered on the CPU, so never the loading copy) */
    const nir_xfb_info *x = gs->nir->xfb_info;
    if (sgx_xfb() && x && x->output_count) {
-      const struct sgx_gs_copy_opts fetched = {.layer_k = -1};
+      const struct sgx_gs_copy_opts fetched = {.layer_k = -1, .raw = true};
       nir_shader *cx = sgx_nir_gs_copy(gs->nir, &v.info, &fetched);
       size_t sz = nir_xfb_info_size(x->output_count);
 

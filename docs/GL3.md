@@ -455,6 +455,9 @@ What it needs:
   `xfb_draw` gathers them from the slots on the CPU). The plain copy then
   draws as before. Only draws with both a geometry shader and a capture
   wait; the others don't change.
+  A captured flat output (`gl_Layer`, `gl_PrimitiveID`, an integer) is
+  also stored as each vertex's own after the slot's vec4s (`raw_of`): the
+  capture takes every vertex's, the draw the provoking one's.
 - **`PRIMITIVES_GENERATED` with a geometry shader** counts what it emitted:
   the pass stores its completed primitives' vertices in the x of the spare
   primitive's first position (`count_vec4`; w keeps it behind the eye).
