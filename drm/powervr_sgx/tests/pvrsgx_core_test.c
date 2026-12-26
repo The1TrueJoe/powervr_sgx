@@ -284,7 +284,7 @@ static void core_test_sgx535(struct kunit *test)
 	KUNIT_EXPECT_STREQ(test, pvrsgx_core_lookup(f, 0x01130000, 0x00010201)->name,
 			   "Intel CE4100 (SGX535 1.2.1)");
 	KUNIT_EXPECT_STREQ(test, pvrsgx_core_lookup(f, 0x01130000, 0x00010201)->fw_name,
-			   "powervr_sgx/sgx535_ukernel.bin");
+			   "powervr_sgx/sgx535.usse");
 	KUNIT_EXPECT_NULL(test, pvrsgx_core_lookup(f, 0x01130000, 0x00010103));
 	KUNIT_EXPECT_FALSE(test, pvrsgx_core_enabled(PVRSGX_CORE_SGX535, &param));
 	KUNIT_EXPECT_STREQ(test, param, "sgx535");
