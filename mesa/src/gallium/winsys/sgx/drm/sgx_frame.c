@@ -32,11 +32,14 @@
 #include "sgx_frame.h"
 #include "sgx_pds.h"
 
+DEBUG_GET_ONCE_BOOL_OPTION(sgx_tex_general_heap, "SGX_TEX_GENERAL_HEAP", false)
+
 /* Placement: PDS programs on 64 bytes, USSE programs on 128, DMA sources on
  * 32 [D: captured PDS programs start on 32; G: what the hardware needs is
  * untested] */
 #define PDS_ALIGN  0x40
-#define USSE_ALIGN 0x80
+/* a USSE instruction: two 32-bit words */
+#define USSE_INSN_BYTES 8u
 #define DMA_ALIGN  0x20
 
 #define H_GENERAL   SGX_HEAP_GENERAL
@@ -137,7 +140,21 @@ int
 sgxws_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgxws_mem mem,
                uint32_t size, uint32_t align)
 {
+   /* a color buffer's attributes; a scanout one's memory contiguous */
+   const uint32_t color = SGXWS_ATTRIBS_COLOR |
+                           (mem == SGXWS_MEM_SCANOUT ? SGXWS_ATTRIBS_CONTIGUOUS_FLAG : 0);
    int e;
+
+   /* SGX_TEX_GENERAL_HEAP: sampled buffers go to the general heap (addresses from 0x3e000000), a
+    * probe of the dependent read's state address, whose top nibble may not be covered */
+   if ((mem == SGXWS_MEM_TEXTURE || mem == SGXWS_MEM_RENDER_TARGET || mem == SGXWS_MEM_SCANOUT) &&
+       debug_get_option_sgx_tex_general_heap()) {
+      e = sgxws_bo_alloc_heap(d, bo, SGX_HEAP_GENERAL,
+                              mem == SGXWS_MEM_TEXTURE ? 0x3 : color, size, align);
+      if (!e && mem != SGXWS_MEM_TEXTURE)
+         sgxws_bo_prepare_target(d, bo);
+      return e;
+   }
 
    /* Whatever the texture unit samples lives in the texture heap: render
     * targets are sampled too (FBO textures, the back buffer a blit reads).
@@ -146,18 +163,17 @@ sgxws_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgxws_mem mem,
     * texture heap is full. */
    switch (mem) {
    case SGXWS_MEM_RENDER_TARGET:
+   case SGXWS_MEM_SCANOUT:
       /* a core that samples anywhere puts its targets in the general heap
        * at once: the texture heap was not full, only not asked */
       e = -ENOMEM;
       if (d->core->sample_texture_heap_only) {
-         e = sgxws_bo_alloc_heap(d, bo, SGX_HEAP_TEXTURE, SGXWS_ATTRIBS_COLOR,
-                                 size, align);
+         e = sgxws_bo_alloc_heap(d, bo, SGX_HEAP_TEXTURE, color, size, align);
          if (e)
             texture_heap_full();
       }
       if (e)
-         e = sgxws_bo_alloc_heap(d, bo, SGX_HEAP_GENERAL, SGXWS_ATTRIBS_COLOR,
-                                 size, align);
+         e = sgxws_bo_alloc_heap(d, bo, SGX_HEAP_GENERAL, color, size, align);
       if (!e)
          sgxws_bo_prepare_target(d, bo);
       return e;
@@ -282,6 +298,14 @@ ring_room(const struct sgxws_ring *r)
  * grew to is where every slot starts once its render is done, its chunks
  * one again.  A context that draws little holds little. */
 #define RING_CHUNK_ALIGN 0x10000u
+/* An SGX544's growing VDM ring (sgx_frame544_rec.c), at 32 bytes a draw: its
+ * own part, which nothing outlives a frame in; a slot's first chunk, 2048
+ * draws' stream; and the most a slot's chunks take (ring_grow: a frame's
+ * largest chunk holds 24576 draws' stream, 49152 once the slot's chunks are
+ * merged; a frame past that is split, sgx_frame544_rec.c) */
+#define RING_PERSISTENT_VDM_BYTES 0x1000u
+#define RING_VDM_WANT_BYTES       0x10000u
+#define RING_VDM_CAP_BYTES        0x200000u
 
 /* the slot's next chunk, of at least bytes */
 static int
@@ -329,7 +353,19 @@ ring_slot_reset(struct sgxws_ctx *c, struct sgxws_ring *r)
       sgxws_bo_free(c->dev, &s->bo[i]);
    s->n = 0;
    s->bytes = 0;
-   return ring_chunk(c, r, r->want);
+   /* the other slots at the size a large frame grew to may leave the heap without room for this one
+    * at it: a smaller one then, for the slots after it too, and a frame past it takes more chunks or
+    * is split */
+   int e;
+
+   while ((e = ring_chunk(c, r, r->want)) && r->want > RING_CHUNK_ALIGN)
+      r->want = MAX2(r->want / 2, RING_CHUNK_ALIGN);
+   if (e) {
+      /* (the freed chunk is not written again) */
+      memset(&r->bo, 0, sizeof(r->bo));
+      r->size = r->hi = r->used = 0;
+   }
+   return e;
 }
 
 /* room for one more object in a chunk of its own, the frame's so far
@@ -382,6 +418,59 @@ sgxws_pds_pix_alloc(struct sgxws_ctx *c, uint32_t bytes, uint32_t **cpu)
 
    *cpu = p.p;
    return p.va;
+}
+
+static struct sgxws_ring *
+frame_ring(struct sgxws_ctx *c, enum sgxws_frame_mem m)
+{
+   switch (m) {
+   case SGXWS_FRAME_PDS_PIX:
+      return &c->pds_pix;
+   case SGXWS_FRAME_PDS_VTX:
+      return &c->pds_vtx;
+   case SGXWS_FRAME_GEN:
+      return &c->gen;
+   default:
+      return &c->vdm;
+   }
+}
+
+uint32_t
+sgxws_frame_alloc(struct sgxws_ctx *c, enum sgxws_frame_mem m, uint32_t bytes,
+                  uint32_t align, uint32_t **cpu)
+{
+   struct sgxws_ring *r = frame_ring(c, m);
+   struct sgxws_ptr p;
+
+   if (ring_room(r) < bytes + align) {
+      mesa_loge("sgx: frame ring at %#x full (%#x bytes asked)", r->bo.va, bytes);
+      return 0;
+   }
+   p = ring_alloc(r, bytes, align);
+   *cpu = p.p;
+   return p.va;
+}
+
+int
+sgxws_frame_room(struct sgxws_ctx *c, enum sgxws_frame_mem m, uint32_t bytes)
+{
+   struct sgxws_ring *r = frame_ring(c, m);
+
+   if (ring_room(r) >= bytes)
+      return 0;
+   /* a growing ring: a chunk of its own with room for all of it, while the
+    * frame stays within the ring's cap */
+   if (r->slot && ring_grow(c, r, bytes))
+      return 0;
+   return -ENOSPC;
+}
+
+uint32_t *
+sgxws_frame_ptr(struct sgxws_ctx *c, enum sgxws_frame_mem m, uint32_t va)
+{
+   struct sgxws_ring *r = frame_ring(c, m);
+
+   return r->bo.map + (va - r->bo.va) / 4;
 }
 
 /* ------------------------------------------------------------------ USSE */
@@ -449,6 +538,8 @@ code_chunk_reset(struct sgxws_ctx *c, struct sgxws_code_chunk *k)
  * of two up to a window: aligned to its size it stays in one, and a chunk a
  * long-lived program keeps (one is reused only once all its programs are
  * freed) holds little.  0 when need doesn't fit in a window. */
+#define CODE_CHUNK_START_BYTES 0x100u /* a chunk's first program (code_chunk_reset) */
+#define CODE_PAGE_BYTES        0x1000u
 static uint32_t
 code_chunk_size(const struct sgxws_dev *d, uint32_t need)
 {
@@ -457,8 +548,11 @@ code_chunk_size(const struct sgxws_dev *d, uint32_t need)
 
       return size <= 1u << d->usse_window_log2 ? size : 0;
    }
-   return MAX2(SGXWS_CODE_CHUNK, align(need, 0x1000));
+   return MAX2(SGXWS_CODE_CHUNK, align(need + CODE_CHUNK_START_BYTES, CODE_PAGE_BYTES));
 }
+
+/* a wait for a kick whose code's place is needed */
+#define CODE_WAIT_MS 2000
 
 /* room for size bytes of code: the current chunk, an emptied one, a new one,
  * or one waited for; NULL when the heap is full of live programs */
@@ -479,11 +573,15 @@ code_room(struct sgxws_ctx *c, struct sgxws_code *code, uint32_t size)
          k = code->chunk[i];
          if (k->live || k->r.size - 0x100 < need)
             continue;
-         if (sgxws_seq_after(k->free_seq, c->done_seq)) {
+         uint32_t seq = k->free_seq;
+
+         /* freed with no draw in the frame yet: the kick before is the last that runs it */
+         if (seq == sgxws_next_seq(c) && c->s544 && !sgxws_544_has_draws(c))
+            seq = c->kicks;
+         if (sgxws_seq_after(seq, c->done_seq)) {
             /* the second pass waits, the heap being full, for a kick that
              * was made (not the frame being recorded) */
-            if (!pass || k->free_seq == sgxws_next_seq(c) ||
-                sgxws_wait_seq(c, k->free_seq, 2000))
+            if (!pass || seq == sgxws_next_seq(c) || sgxws_wait_seq(c, seq, CODE_WAIT_MS))
                continue;
          }
          code_chunk_reset(c, k);
@@ -511,10 +609,18 @@ code_room(struct sgxws_ctx *c, struct sgxws_code *code, uint32_t size)
    return NULL;
 }
 
-/* a program's code, 0 when there is no room for it */
+bool
+sgxws_code_ready(struct sgxws_ctx *c, bool vertex, uint32_t bytes)
+{
+   return code_room(c, &c->usse[vertex], bytes) != NULL;
+}
+
+/* a program's code, 0 when there is no room for it or a relocated phas.i target would be past
+ * pc_max; the targets count instructions from the start of its code base window, 1 <<
+ * window_log2 bytes (sgxws_usse_upload: the 512 KiB one) */
 uint32_t
-sgxws_usse_upload(struct sgxws_ctx *c, bool vertex, const uint32_t *w,
-                  unsigned n, const uint8_t *reloc, unsigned nreloc)
+sgxws_usse_upload_win(struct sgxws_ctx *c, bool vertex, const uint32_t *w, unsigned n,
+                      const uint8_t *reloc, unsigned nreloc, unsigned window_log2, uint32_t pc_max)
 {
    struct sgxws_code_chunk *k = code_room(c, &c->usse[vertex], n * 8);
    struct sgxws_ptr p;
@@ -527,12 +633,28 @@ sgxws_usse_upload(struct sgxws_ctx *c, bool vertex, const uint32_t *w,
    k->live++;
    p = ring_alloc(&k->r, n * 8, USSE_ALIGN);
    /* from the start of the program's code base window (doutu_w0) */
-   pc0 = (usse_heap_off(c, p.va, vertex) & USSE_WINDOW_MASK) / 8;
+   pc0 = (usse_heap_off(c, p.va, vertex) & ((1u << window_log2) - 1)) / 8;
+   for (unsigned i = 0; i < nreloc; i++) {
+      if (w[2 * reloc[i]] + pc0 > pc_max) {
+         mesa_loge("sgx: a phase's address %u is past the phase word's field", w[2 * reloc[i]] + pc0);
+         k->live--;
+         return 0;
+      }
+   }
    memcpy(p.p, w, n * 8);
+   c->usse_uploads[vertex]++;
+   c->usse_upload_bytes[vertex] += n * USSE_INSN_BYTES;
    /* phas.i targets are absolute, in instructions (ISA.md) */
    for (unsigned i = 0; i < nreloc; i++)
       p.p[2 * reloc[i]] += pc0;
    return p.va;
+}
+
+uint32_t
+sgxws_usse_upload(struct sgxws_ctx *c, bool vertex, const uint32_t *w,
+                  unsigned n, const uint8_t *reloc, unsigned nreloc)
+{
+   return sgxws_usse_upload_win(c, vertex, w, n, reloc, nreloc, USSE_WINDOW_SHIFT, UINT32_MAX);
 }
 
 void
@@ -1019,6 +1141,11 @@ sgxws_dev_create(int fd, const struct sgxws_dev_options *opts)
    d->slots = opts->slots ? CLAMP(opts->slots, 2, SGXWS_MAX_SLOTS) : 6;
    d->ta_split = d->kif->kick_ta ? opts->ta_split : 0;
    d->dry_run = opts->dry_run;
+   d->fprint = opts->fprint;
+   d->nosubmit = opts->nosubmit;
+   d->host_time = opts->host_time;
+   d->no_region_reuse = opts->no_region_reuse;
+   d->no_streams_reuse = opts->no_streams_reuse;
 
    drmDevicePtr dev = NULL;
    if (!drmGetDevice2(fd, 0, &dev)) {
@@ -1077,6 +1204,7 @@ ctx_free(struct sgxws_ctx *c)
    for (unsigned v = 0; v < 2; v++)
       sgxws_bo_free(c->dev, &c->code_hold[v]);
    sgxws_bo_free(c->dev, &c->vis_bo);
+   sgxws_bo_free(c->dev, &c->spill_bo);
    free(c->pds_pix.memo);
    free(c->last_u);
    if (c->pre_frame) {
@@ -1124,9 +1252,7 @@ struct sgxws_ctx *
 sgxws_ctx_create(struct sgxws_dev *d, int priority)
 {
    struct sgxws_ctx *c = calloc(1, sizeof(*c));
-   uint32_t rows;
    struct sgxws_ptr p;
-   struct pds t = {0};
 
    if (!c)
       return NULL;
@@ -1147,16 +1273,21 @@ sgxws_ctx_create(struct sgxws_dev *d, int priority)
     * vertices): a ring that fills submits the frame so far and waits for
     * it (heaps: PDS pixel 32 MB, PDS vertex 28 MB, general 2.8 GB).  A
     * host-tiled core's heaps are 8, 8 and 56 MB, and it records no VDM. */
-   unsigned ht = d->core->host_tiled ? 8 : 1;
-   /* growing rings: the persistent part alone here */
-   bool grow = d->grow_rings && ht == 1;
+   unsigned ht =
+      sgx_core_host_tiled(d->core) || sgx_core_usse2(d->core) ? 8 : 1;
+   /* growing rings: the persistent part alone here. An SGX544 frame grows
+    * its VDM ring too: its one stream holds every draw (sgx_frame544_rec.c) */
+   bool usse2 = sgx_core_usse2(d->core);
+   bool grow = d->grow_rings && (ht == 1 || usse2);
+   bool grow_vdm = grow && usse2;
    unsigned fs = grow ? 0 : d->slots;
 
    if (ring_init(d, &c->pds_pix, H_PDSPIXEL, 0x40000 + fs * 0x200000 / ht) ||
        ring_init(d, &c->pds_vtx, H_PDSVERTEX, 0x40000 + fs * 0x200000 / ht) ||
        ring_init(d, &c->gen, H_GENERAL,
                  0x80000 + fs * (ht > 1 ? 0x1000000 / 16 : 0x1000000)) ||
-       ring_init(d, &c->vdm, H_GENERAL, d->slots * 0x80000 / ht + 0x1000) ||
+       ring_init(d, &c->vdm, H_GENERAL,
+                 grow_vdm ? RING_PERSISTENT_VDM_BYTES : d->slots * 0x80000 / ht + 0x1000) ||
        ring_init(d, &c->eot_pool[0], H_PIXSHADER,
                  SGXWS_EOT_CACHE * 0x80 + 0x100) ||
        ring_init(d, &c->eot_pool[1], H_PIXSHADER,
@@ -1180,8 +1311,15 @@ sgxws_ctx_create(struct sgxws_dev *d, int priority)
 
    /* a host-tiled core: none of the TA's programs, only its own
     * (sgx_frame530.c); the kernel's code check refuses some of the TA's */
-   if (d->core->host_tiled) {
+   if (sgx_core_host_tiled(d->core)) {
       if (sgxws_ht_init(c))
+         goto fail;
+      goto mark;
+   }
+   /* an SGX544: its own programs (sgx_frame544_rec.c); the SGX545's below
+    * are not its words */
+   if (sgx_core_usse2(d->core)) {
+      if (sgxws_544_init(c))
          goto fail;
       goto mark;
    }
@@ -1256,11 +1394,13 @@ mark:
    if (grow) {
       /* the frame part starts as a 256 KB chunk of vertices and 64 KB ones
        * of PDS programs a slot; a frame takes at most the share it had */
-      struct sgxws_ring *g[] = {&c->pds_pix, &c->pds_vtx, &c->gen};
-      const uint32_t want[] = {0x10000, 0x10000, 0x40000};
-      const uint32_t cap[] = {0x200000, 0x200000, 0x1000000};
+      struct sgxws_ring *g[] = {&c->pds_pix, &c->pds_vtx, &c->gen, &c->vdm};
+      const uint32_t want[] = {0x10000, 0x10000, 0x40000, RING_VDM_WANT_BYTES};
+      const uint32_t cap[] = {0x200000, 0x200000, 0x1000000, RING_VDM_CAP_BYTES};
+      /* the VDM ring last: an SGX544's alone */
+      unsigned n = grow_vdm ? ARRAY_SIZE(g) : ARRAY_SIZE(g) - 1;
 
-      for (unsigned i = 0; i < ARRAY_SIZE(g); i++) {
+      for (unsigned i = 0; i < n; i++) {
          g[i]->base = g[i]->bo;
          g[i]->want = want[i];
          g[i]->cap = cap[i];
@@ -1309,9 +1449,12 @@ bool
 sgxws_vis_sum(struct sgxws_ctx *c, uint32_t lo, uint32_t hi, unsigned reg,
               uint64_t *sum)
 {
-   uint32_t done = sgxws_done_seq(c);
+   uint32_t done;
 
    *sum = 0;
+   if (c->dev->nosubmit)
+      return true;
+   done = sgxws_done_seq(c);
    if (sgxws_seq_after(hi, done))
       return false;
    /* the oldest slot still holding its frame is SGXWS_VIS_SLOTS back */
@@ -1339,6 +1482,7 @@ sgxws_ctx_destroy(struct sgxws_ctx *c)
    sgxws_flush(c, 0);
    sgxws_wait_idle(c, 2000);
    sgxws_ht_fini(c);
+   sgxws_544_fini(c);
    if (c->pre_rt)
       sgxws_rt_destroy(c, c->pre_rt);
    sgxws_bo_free(c->dev, &c->pre_color);
@@ -1718,6 +1862,8 @@ sgxws_begin(struct sgxws_ctx *c, struct sgxws_rt *rt,
    }
    c->rt = rt;
    c->target = *t;
+   if (t->partial)
+      c->damage544 = *t->damage;
    c->vdm_start = c->vdm.bo.va + c->vdm.used;
    c->draws = 0;
    c->ta_kicks = c->seg_draws = 0;
@@ -1730,8 +1876,12 @@ sgxws_begin(struct sgxws_ctx *c, struct sgxws_rt *rt,
    c->clip = (struct sgxws_rect){0, 0, rt->w, rt->h};
    c->damage = (struct sgxws_rect){0, 0, 0, 0};
 
-   if (c->dev->core->host_tiled) {
+   if (sgx_core_host_tiled(c->dev->core)) {
       sgxws_ht_begin(c);
+      return 0;
+   }
+   if (sgx_core_usse2(c->dev->core)) {
+      sgxws_544_begin(c);
       return 0;
    }
    /* the render details are the target's: written at the kick, once its
@@ -2129,7 +2279,7 @@ sgxws_clear(struct sgxws_ctx *c, const float rgba[4], float depth,
    /* nothing to write: no color, and the depth a fresh render starts with */
    if (!(wmask & 0xf) && !zwrite && stencil < 0)
       return 0;
-   if (c->dev->core->host_tiled) {
+   if (sgx_core_host_tiled(c->dev->core)) {
       /* after draws: drawn in order (the clear object goes first in every
        * stream); a partial color mask ends the frame first, and the next
        * starts from its pixels */
@@ -2145,6 +2295,10 @@ sgxws_clear(struct sgxws_ctx *c, const float rgba[4], float depth,
       sgxws_ht_clear(c, argb, depth, wmask & 0xf, write_depth, stencil);
       return 0;
    }
+   if (sgx_core_usse2(c->dev->core))
+      return (wmask & 0xf) || write_depth
+                ? sgxws_544_clear(c, argb, wmask & 0xf, write_depth, depth)
+                : 0;
    if ((e = make_room(c, 3 * 16)))
       return e;
    apply_clip(c, &all);
@@ -2306,8 +2460,20 @@ ubo_copy(struct sgxws_ctx *c, const struct sgxws_draw *d, unsigned i,
    return p.va;
 }
 
+static int sgxws_draw_(struct sgxws_ctx *c, const struct sgxws_draw *d);
+
 int
 sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
+{
+   uint64_t ht = sgxws_host_t0(c);
+   int e = sgxws_draw_(c, d);
+
+   sgxws_host_lap(c, SGXWS_HOST_PHASE_DRAW_RECORD, ht);
+   return e;
+}
+
+static int
+sgxws_draw_(struct sgxws_ctx *c, const struct sgxws_draw *d)
 {
    const struct sgxws_state *st = d->state;
    const struct sgxws_prog *vs = d->vs, *fs = d->fs;
@@ -2321,10 +2487,12 @@ sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
    bool fs_ubos = false;
    struct sgxws_fetch fetch[SGXWS_MAX_FETCH];
 
-   if (c->dev->core->host_tiled) { /* not built yet (sgxws_ht_build) */
+   if (sgx_core_host_tiled(c->dev->core)) { /* not built yet (sgxws_ht_build) */
       c->draws++;
       return 0;
    }
+   if (sgx_core_usse2(c->dev->core))
+      return sgxws_544_draw(c, d);
    int e;
 
    if (d->n_ubos > SGXWS_MAX_UBOS)
@@ -2713,6 +2881,11 @@ slot_wait(struct sgxws_ctx *c, unsigned i, unsigned ms)
 
    bool timed = ms && c->slot_kick[i].kicked_ns;
 
+   if (c->dev->nosubmit) {
+      if (sgxws_seq_after(seq, c->done_seq))
+         c->done_seq = seq;
+      return 0;
+   }
    if (!sgxws_seq_after(seq, c->done_seq))
       return 0;
    /* Render latency times only the renders a wait sees end: one already
@@ -2739,6 +2912,10 @@ slot_wait(struct sgxws_ctx *c, unsigned i, unsigned ms)
 uint32_t
 sgxws_done_seq(struct sgxws_ctx *c)
 {
+   if (c->dev->nosubmit) {
+      c->done_seq = c->kicks;
+      return c->done_seq;
+   }
    /* oldest first: each one done moves done_seq on */
    for (unsigned n = 1; n <= c->slots; n++) {
       unsigned i = (c->slot + n) % c->slots;
@@ -2752,12 +2929,14 @@ sgxws_done_seq(struct sgxws_ctx *c)
 bool
 sgxws_seq_known_done(struct sgxws_ctx *c, uint32_t seq)
 {
-   return !sgxws_seq_after(seq, c->done_seq);
+   return c->dev->nosubmit || !sgxws_seq_after(seq, c->done_seq);
 }
 
 bool
 sgxws_seq_done(struct sgxws_ctx *c, uint32_t seq)
 {
+   if (c->dev->nosubmit)
+      return true;
    if (!sgxws_seq_after(seq, c->done_seq))
       return true;
    for (unsigned n = 1; n <= c->slots; n++) {
@@ -2785,6 +2964,8 @@ static int sgxws_wait_seq_(struct sgxws_ctx *c, uint32_t seq,
 int
 sgxws_wait_seq(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms)
 {
+   if (c->dev->nosubmit)
+      return 0;
    uint64_t t0 = sgxws_now_ns();
    int e = sgxws_wait_seq_(c, seq, timeout_ms);
 
@@ -2810,6 +2991,8 @@ sgxws_wait_seq_(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms)
 int
 sgxws_wait_idle(struct sgxws_ctx *c, unsigned timeout_ms)
 {
+   if (c->dev->nosubmit)
+      return 0;
    return sgxws_wait_seq_(c, c->kicks, timeout_ms);
 }
 
@@ -2860,6 +3043,66 @@ code_sync(struct sgxws_ctx *c)
  * Different targets (the back buffer, then the swap's copy to fb0) are in
  * flight together; the microkernel runs them in order.
  */
+static const char *const host_phase_names[SGXWS_HOST_PHASES] = {
+   [SGXWS_HOST_PHASE_DRAW] = "draw",
+   [SGXWS_HOST_PHASE_DRAW_RECORD] = "draw_record",
+   [SGXWS_HOST_PHASE_DRAW_PROGRAMS] = "draw_programs",
+   [SGXWS_HOST_PHASE_DRAW_TEXTURES] = "draw_textures",
+   [SGXWS_HOST_PHASE_CLEAR] = "clear",
+   [SGXWS_HOST_PHASE_FLUSH] = "flush",
+   [SGXWS_HOST_PHASE_FINISH_WAIT] = "finish_wait",
+   [SGXWS_HOST_PHASE_MAP] = "map",
+   [SGXWS_HOST_PHASE_BUILD] = "build",
+   [SGXWS_HOST_PHASE_BUILD_CODE] = "b_code",
+   [SGXWS_HOST_PHASE_BUILD_ROOM] = "b_room",
+   [SGXWS_HOST_PHASE_BUILD_TA] = "b_ta",
+   [SGXWS_HOST_PHASE_BUILD_3D] = "b_3d",
+   [SGXWS_HOST_PHASE_BUILD_REGION] = "b_region",
+   [SGXWS_HOST_PHASE_BUILD_STREAMS] = "b_streams",
+   [SGXWS_HOST_PHASE_PUT_REGION] = "put_region",
+   [SGXWS_HOST_PHASE_PUT_STREAMS] = "put_streams",
+   [SGXWS_HOST_PHASE_PUT_OTHER] = "put_other",
+   [SGXWS_HOST_PHASE_TARGET_WAIT] = "target_wait",
+   [SGXWS_HOST_PHASE_CODE_SYNC] = "code_sync",
+   [SGXWS_HOST_PHASE_KICK] = "kick",
+   [SGXWS_HOST_PHASE_SLOT_WAIT] = "slot_wait",
+   [SGXWS_HOST_PHASE_RING_RESET] = "ring_reset",
+};
+
+void
+sgxws_host_time_add(struct sgxws_ctx *c, enum sgxws_host_phase p, uint64_t ns)
+{
+   if (c->dev->host_time)
+      c->ns_host[p] += ns;
+}
+
+bool
+sgxws_host_time_on(const struct sgxws_ctx *c)
+{
+   return c->dev->host_time;
+}
+
+/* a phase's " name=ms" in the report at most */
+#define HOST_PHASE_CHARS 24u
+
+/* SGX_DEBUG=hosttime: every SGXWS_HOST_TIME_REPORT_FRAMES flushes, each phase's ms a frame */
+static void
+host_time_report(struct sgxws_ctx *c)
+{
+   const double ms_per_ns = 1e-6;
+   char line[SGXWS_HOST_PHASES * HOST_PHASE_CHARS];
+   unsigned n = 0;
+
+   if (!c->dev->host_time || ++c->host_frames < SGXWS_HOST_TIME_REPORT_FRAMES)
+      return;
+   for (unsigned p = 0; p < SGXWS_HOST_PHASES && n < sizeof(line); p++)
+      n += snprintf(line + n, sizeof(line) - n, " %s=%.3f", host_phase_names[p],
+                    c->ns_host[p] * ms_per_ns / c->host_frames);
+   fprintf(stderr, "sgx hosttime: frames=%u ms/frame%s\n", c->host_frames, line);
+   memset(c->ns_host, 0, sizeof(c->ns_host));
+   c->host_frames = 0;
+}
+
 static int sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms);
 
 /* under services, the target's last render is done before its next scene's
@@ -2870,7 +3113,7 @@ target_wait(struct sgxws_ctx *c)
    struct sgxws_rt *s = c->rt;
    uint64_t t0 = sgxws_now_ns();
 
-   if (!c->dev->kif->rt_one_in_flight || c->ta_kicks)
+   if (!c->dev->kif->rt_one_in_flight || c->ta_kicks || c->dev->nosubmit)
       return;
    if (sgxws_seq_after(s->seq, c->done_seq) &&
        c->slot_kick[s->seq_slot].seq == s->seq &&
@@ -2894,7 +3137,7 @@ kick_ta(struct sgxws_ctx *c)
       return 0;
    target_wait(c);
    sgxws_vdm_end(c);
-   if ((e = code_sync(c)) || (e = kif->kick_ta(c)))
+   if ((e = code_sync(c)) || (e = c->dev->nosubmit ? 0 : kif->kick_ta(c)))
       return e;
    c->ta_kicks++;
    c->last_blk_n = 0; /* the next kick's MTE starts without state */
@@ -2961,7 +3204,7 @@ sgxws_pre_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
    enum { W = 32, H = 32 };
    int e = 0;
 
-   if (!c->rt || c->dev->core->host_tiled)
+   if (!c->rt || sgx_core_host_tiled(c->dev->core))
       return -ENOTSUP;
    if (!c->pre_frame && !(c->pre_frame = calloc(1, PRE_BYTES)))
       return -ENOMEM;
@@ -3020,28 +3263,40 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
    if (!s)
       return 0;
 
-   if (c->dev->core->host_tiled)
+   uint64_t ht = sgxws_host_t0(c);
+
+   if (sgx_core_host_tiled(c->dev->core))
       built = sgxws_ht_build(c, &c->ht_job);
+   else if (sgx_core_usse2(c->dev->core))
+      built = sgxws_544_build(c);
    else
       sgxws_vdm_end(c);
+   ht = sgxws_host_lap(c, SGXWS_HOST_PHASE_BUILD, ht);
    target_wait(c);
-   if ((e = code_sync(c)))
+   ht = sgxws_host_lap(c, SGXWS_HOST_PHASE_TARGET_WAIT, ht);
+   e = code_sync(c);
+   ht = sgxws_host_lap(c, SGXWS_HOST_PHASE_CODE_SYNC, ht);
+   if (e)
       mesa_loge("sgx: shader upload refused: %d", e);
    else if (built)
       e = built == -ENOTSUP ? 0 : built; /* nothing this core renders yet */
+   else if (c->dev->nosubmit)
+      e = 0; /* built (and fingerprinted) only: never kicked */
    else {
       int pe = pre_kick(c, &seq);
-
       e = kif->kick(c, seq);
       e = e ? e : pe;
    }
+   ht = sgxws_host_lap(c, SGXWS_HOST_PHASE_KICK, ht);
    c->kicks = seq;
+   if (c->dev->nosubmit)
+      c->done_seq = seq;
    c->slot_kick[c->slot].seq = seq;
    c->slot_kick[c->slot].kicked_ns = sgxws_now_ns();
    c->slot_kick[c->slot].scanout = c->target.scanout;
    s->seq = seq;
    s->seq_slot = c->slot;
-   if (!e && timeout_ms) {
+   if (!e && timeout_ms && !c->dev->nosubmit) {
       uint64_t t0 = sgxws_now_ns();
 
       e = slot_wait(c, s->seq_slot, timeout_ms);
@@ -3074,9 +3329,11 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
       uint64_t t0 = sgxws_now_ns(), dt;
       uint32_t waited = c->slot_kick[c->slot].seq, done = c->done_seq;
 
-      if (slot_wait(c, c->slot, 2000) && !e)
+      if (!c->dev->nosubmit && slot_wait(c, c->slot, 2000) && !e)
          e = -ETIMEDOUT;
       dt = sgxws_now_ns() - t0;
+      if (c->dev->host_time)
+         c->ns_host[SGXWS_HOST_PHASE_SLOT_WAIT] += dt;
       c->ns_slot_wait += dt;
       if (c->dev->verbose && dt > 2000000)
          mesa_logi(
@@ -3084,6 +3341,7 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
             "%u)",
             c->slot, dt / 1e6, waited, c->kicks, done);
    }
+   ht = sgxws_host_t0(c);
    ring_use_slot(&c->pds_pix, c->slot);
    ring_use_slot(&c->pds_vtx, c->slot);
    ring_use_slot(&c->gen, c->slot);
@@ -3095,9 +3353,12 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
 
       if ((g = ring_slot_reset(c, &c->pds_pix)) ||
           (g = ring_slot_reset(c, &c->pds_vtx)) ||
-          (g = ring_slot_reset(c, &c->gen)))
+          (g = ring_slot_reset(c, &c->gen)) ||
+          (c->vdm.slot && (g = ring_slot_reset(c, &c->vdm))))
          e = e ? e : g;
    }
+   sgxws_host_lap(c, SGXWS_HOST_PHASE_RING_RESET, ht);
+   host_time_report(c);
    return e;
 }
 
@@ -3109,7 +3370,9 @@ sgxws_prog_builtin(struct sgxws_ctx *c, enum sgxws_builtin which,
                    struct sgxws_prog *s)
 {
    memset(s, 0, sizeof(*s));
-   if (c->dev->core->host_tiled) /* the TA's programs: none on this core */
+   /* the TA's programs: none on a host-tiled core; the SGX545's aren't
+    * an SGX544's */
+   if (sgx_core_host_tiled(c->dev->core) || sgx_core_usse2(c->dev->core))
       return;
    switch (which) {
    case SGXWS_VS_XY:
@@ -3155,7 +3418,8 @@ uint32_t
 sgxws_upload_vs(struct sgxws_ctx *c, const uint64_t *code, unsigned count,
                 unsigned temps)
 {
-   if (c->dev->core->host_tiled) /* vertices are shaded on the CPU */
+   /* vertices are shaded on the CPU; an SGX544's: sgxws_upload_usse2 */
+   if (sgx_core_host_tiled(c->dev->core) || sgx_core_usse2(c->dev->core))
       return 0;
 
    /* fixed.vs_xy: [0] phas.i @p1, [1-4] the prologue, [7] phas.i @p2 [wait=2],
@@ -3480,7 +3744,7 @@ upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned count,
          put_code(w, &n, code1, count1);
       if (blend && blend->blend)
          put_blend(w, &n, blend, color_pa, !masked, true, /* without end */
-                   c->dev->core->host_tiled);
+                   sgx_core_host_tiled(c->dev->core));
       if (masked) {
          wmask_words(blend->wmask, color_pa, b);
          put(w, &n, b[0], b[1] & ~(1u << 18));
@@ -3497,7 +3761,8 @@ upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned count,
    if (visible)
       put(w, &n, ST_VISIBLE_LO, ST_VISIBLE_HI);
    put_code(w, &n, code, count);
-   n += sgxws_fs_epilogue(w + 2 * n, blend, color_pa, c->dev->core->host_tiled);
+   n += sgxws_fs_epilogue(w + 2 * n, blend, color_pa,
+                          sgx_core_host_tiled(c->dev->core));
    va = sgxws_usse_upload(c, false, w, n, NULL, 0);
    free(w);
    return va;
@@ -3546,6 +3811,12 @@ sgxws_next_seq(const struct sgxws_ctx *c)
    return c->kicks + 1;
 }
 
+bool
+sgxws_clear_ends_render(const struct sgxws_ctx *c)
+{
+   return sgx_core_usse2(c->dev->core) && sgxws_544_clear_ends_render(c);
+}
+
 unsigned
 sgxws_frame_objects(const struct sgxws_ctx *c)
 {
@@ -3571,6 +3842,8 @@ sgxws_get_stats(struct sgxws_ctx *c, struct sgxws_stats *st, bool reset)
    st->gpu_verts = c->gpu_verts;
    st->state_sent = c->state_sent;
    st->state_skipped = c->state_skipped;
+   memcpy(st->usse_uploads, c->usse_uploads, sizeof(st->usse_uploads));
+   memcpy(st->usse_upload_bytes, c->usse_upload_bytes, sizeof(st->usse_upload_bytes));
    st->bo_allocs = c->dev->bo_allocs;
    st->bo_cached = c->dev->bo_cached;
    st->bo_busy = c->dev->bo_busy;
@@ -3590,6 +3863,8 @@ sgxws_get_stats(struct sgxws_ctx *c, struct sgxws_stats *st, bool reset)
       c->dev->bo_new_bytes = c->dev->bo_new_max = 0;
       c->dev->gem_made = c->dev->gem_closed = c->dev->code_resets = 0;
       c->state_sent = c->state_skipped = 0;
+      memset(c->usse_uploads, 0, sizeof(c->usse_uploads));
+      memset(c->usse_upload_bytes, 0, sizeof(c->usse_upload_bytes));
       c->ns_flush = c->ns_cmd = c->ns_kick = c->ns_target_wait =
          c->ns_slot_wait = 0;
       c->ns_sync_wait = c->ns_fence_wait = c->ns_latency =

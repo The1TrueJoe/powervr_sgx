@@ -27,6 +27,10 @@
 #           i386 package uses lib/i386-linux-gnu, beside amd64's lib.
 #           $SGX_MESA_MESON_ARGS adds meson setup options (a cross file, werror)
 #           and $SGX_NINJA_ARGS ninja's (-k 0).
+# $SGX_CORES names the SGX cores the build drives, comma-separated
+# (-Dsgx-cores; default all three): an image for one device names its core,
+# sgx545 for the Intel boards, and the other cores' paths are built out
+# (mesa/README.md, "One core").
 # Installs into $SGX_MESA_BUILD/<arch>/install (lib/libEGL.so.1,
 # lib/libGLESv2.so.2, lib/libgallium-<ver>.so, ...), and copies the winsys
 # tests (sgx_frame_test, sgx_hwt) next to it.
@@ -42,6 +46,7 @@ TREE=$B/mesa-$MESA_VERSION
 TARBALL=$B/mesa-$MESA_VERSION.tar.xz
 FALLBACK=$B/mesa-$MESA_VERSION-gitlab.tar.gz
 ARCHES=${*:-x86_64 i386}
+CORES=${SGX_CORES:+-Dsgx-cores=$SGX_CORES}
 
 fetch() {
 	curl -fL --retry 5 --retry-all-errors --retry-delay 15 --connect-timeout 30 \
@@ -114,7 +119,7 @@ for arch in $ARCHES; do
 				-Dgles1=enabled -Dgles2=enabled -Degl=enabled -Dgbm=enabled -Dllvm=disabled \
 				-Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled \
 				-Dc_link_args="-Wl,-rpath,/opt/sgx/$L" -Dcpp_link_args="-Wl,-rpath,/opt/sgx/$L" \
-				${SGX_MESA_MESON_ARGS:-}
+				$CORES ${SGX_MESA_MESON_ARGS:-}
 		ninja -C "$O/build" ${SGX_NINJA_ARGS:-} all src/gallium/winsys/sgx/drm/sgx_frame_test src/gallium/winsys/sgx/drm/sgx_hwt
 		rm -rf "$O/install"
 		DESTDIR="$O/install" meson install -C "$O/build" --no-rebuild --quiet
@@ -180,7 +185,8 @@ for arch in $ARCHES; do
 			-Dgbm=enabled $llvm -Dxmlconfig=disabled -Dexpat=disabled \
 			-Dzstd=disabled -Dzlib=disabled -Dshader-cache=disabled -Dvalgrind=disabled \
 			-Dlibunwind=disabled -Dlmsensors=disabled \
-			-Dallow-fallback-for=libdrm -Dlibdrm:tests=false -Dlibdrm:man-pages=disabled
+			-Dallow-fallback-for=libdrm -Dlibdrm:tests=false -Dlibdrm:man-pages=disabled \
+			$CORES
 	fi
 	ninja -C "$O/build" all src/gallium/winsys/sgx/drm/sgx_frame_test src/gallium/winsys/sgx/drm/sgx_hwt
 	rm -rf "$O/install"

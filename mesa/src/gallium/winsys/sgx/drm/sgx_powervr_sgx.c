@@ -116,6 +116,8 @@ struct psgx_dev {
    simple_mtx_t lock; /* the address space, the timeline's points, the zombies */
    struct util_vma_heap vma[16]; /* by heap id */
    bool has_heap[16];
+   uint64_t pds_heap_size;  /* the PDS-pixel heap's span, for its alias window */
+   bool pds_alias_reserved; /* that window taken out of the general heap */
    uint64_t point; /* the last point a job was given */
    struct zombie *zombies;
    unsigned n_zombies, max_zombies;
@@ -153,6 +155,8 @@ struct psgx_bo {
    bool code;     /* a code object: map is a copy */
    bool shared;   /* imported or exported: synced through its dma-buf */
    bool seen;     /* its handle went outside the winsys: never cached */
+   bool contig;   /* asked for contiguous memory (a scanout buffer): never cached, the
+                     memory goes back to the kernel's contiguous area */
    int dmabuf_fd; /* shared: the dma-buf, for its fences; else -1 */
    unsigned refs; /* imports of the same dma-buf */
    void *map;
@@ -230,7 +234,7 @@ frame_wait(struct psgx_dev *dd, uint64_t *point, unsigned timeout_ms)
     * longer than timeout_ms and still finish, and a map read before then
     * gets stale texels: the wait goes on in timeout_ms steps, and gives up
     * only after WAIT_STALL_MS in which no job finished. */
-   if (!dd->base.core->host_tiled) {
+   if (!sgx_core_host_tiled(dd->base.core)) {
       uint64_t seen = timeline_value(dd);
       unsigned still = timeout_ms;
 
@@ -327,6 +331,23 @@ gem_close(struct psgx_dev *dd, uint32_t handle, uint64_t size)
    p_atomic_add(&dd->base.gem_bytes, -(int64_t)size);
 }
 
+/*
+ * A USSE2 core's PDS fetches some pixel programs at their address | b31: a
+ * pixel control word with b13 or b14 (every working one has b13) makes the
+ * PDS read the secondary's or the primary's program there, from the general
+ * heap (sgx544-a31.md, "Background word 1"; the blit's -3). So each PDS-pixel
+ * buffer is mapped a second time at that alias, and the general heap keeps
+ * the PDS-pixel heap's alias window free for it.
+ */
+#define PDS_ALIAS_FLAG 0x80000000u
+
+static bool
+pds_aliased(const struct psgx_dev *dd, enum sgx_heap heap)
+{
+   return heap == SGX_HEAP_PDSPIXEL && dd->base.core &&
+          sgx_core_usse2(dd->base.core);
+}
+
 /* unmap and close the zombies the GPU is done with; with the lock held */
 static void
 reap(struct psgx_dev *dd, bool all)
@@ -350,7 +371,9 @@ reap(struct psgx_dev *dd, bool all)
          if (z->point > done && !all)
             continue;
          ops[nops++] = unmap_op(z->va, z->size);
-         if (nops == ARRAY_SIZE(ops)) {
+         if (pds_aliased(dd, z->heap))
+            ops[nops++] = unmap_op(z->va | PDS_ALIAS_FLAG, z->size);
+         if (nops >= ARRAY_SIZE(ops) - 1) {
             if (vm_bind(dd, ops, nops))
                mesa_loge("sgx: VM unmap of %u buffers failed", nops);
             nops = 0;
@@ -400,6 +423,8 @@ bo_release(struct psgx_dev *dd, struct psgx_bo *impl, uint64_t point)
       dd->base.zombie_bytes += impl->base.size;
    } else {
       vm_unmap(dd, impl->va, impl->base.size);
+      if (pds_aliased(dd, impl->heap))
+         vm_unmap(dd, impl->va | PDS_ALIAS_FLAG, impl->base.size);
       gem_close(dd, impl->handle, impl->base.size);
       util_vma_heap_free(&dd->vma[impl->heap], impl->va, impl->base.size);
    }
@@ -484,7 +509,7 @@ cache_take(struct psgx_dev *dd, enum sgx_heap heap, uint64_t bytes,
 static bool
 cache_put(struct psgx_dev *dd, struct psgx_bo *impl)
 {
-   if (impl->seen || impl->shared || impl->dmabuf_fd >= 0 || impl->code ||
+   if (impl->seen || impl->shared || impl->dmabuf_fd >= 0 || impl->code || impl->contig ||
        impl->base.size > PSGX_CACHE_BYTES / 4)
       return false;
    if (dd->n_cache == dd->max_cache) {
@@ -535,15 +560,38 @@ vm_map(struct psgx_dev *dd, uint32_t handle, uint64_t va, uint64_t size)
    return vm_bind(dd, &op, 1);
 }
 
+/* the alias window out of the general heap, once; with the lock held */
+static bool
+pds_alias_reserve(struct psgx_dev *dd)
+{
+   uint64_t lo = dd->base.heap_base[SGX_HEAP_PDSPIXEL];
+
+   if (dd->pds_alias_reserved)
+      return true;
+   if (!util_vma_heap_alloc_addr(&dd->vma[SGX_HEAP_GENERAL], lo | PDS_ALIAS_FLAG,
+                                 dd->pds_heap_size))
+      return false;
+   dd->pds_alias_reserved = true;
+   return true;
+}
+
+/* A buffer object; contig: its memory one contiguous range when the kernel can (a scanout
+ * buffer), else an ordinary one (a kernel before DRM_POWERVR_SGX_BO_CONTIGUOUS refuses the flag) */
 static int
-create_bo(struct psgx_dev *dd, uint64_t size, bool code, uint32_t *handle)
+create_bo(struct psgx_dev *dd, uint64_t size, bool code, bool contig, uint32_t *handle)
 {
    struct drm_powervr_sgx_ioctl_create_bo_args a = {
       .size = size,
-      .flags =
-         code ? DRM_POWERVR_SGX_BO_CODE : DRM_POWERVR_SGX_BO_ALLOW_CPU_ACCESS,
+      .flags = code     ? DRM_POWERVR_SGX_BO_CODE
+               : contig ? DRM_POWERVR_SGX_BO_ALLOW_CPU_ACCESS | DRM_POWERVR_SGX_BO_CONTIGUOUS
+                        : DRM_POWERVR_SGX_BO_ALLOW_CPU_ACCESS,
    };
    int e = xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_CREATE_BO, &a);
+
+   if (e == -EINVAL && contig) {
+      a.flags = DRM_POWERVR_SGX_BO_ALLOW_CPU_ACCESS;
+      e = xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_CREATE_BO, &a);
+   }
 
    *handle = a.handle;
    if (!e)
@@ -559,6 +607,8 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
    struct psgx_bo *impl;
    uint64_t bytes = ((uint64_t)size + 0xfff) & ~0xfffull, va;
    bool code = heap == SGX_HEAP_PIXSHADER || heap == SGX_HEAP_VTXSHADER;
+   /* a scanout buffer: never one from the cache, whose memory isn't contiguous */
+   bool contig = !code && (attribs & SGXWS_ATTRIBS_CONTIGUOUS_FLAG);
    int e;
 
    /* textures go to the general heap when there is no texture heap (TEX.md:
@@ -568,7 +618,7 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
    if (heap >= 16 || !dd->has_heap[heap])
       return -EINVAL;
    d->bo_allocs++;
-   if (!code) {
+   if (!code && !contig) {
       bytes = bucket_size(bytes);
       simple_mtx_lock(&dd->lock);
       impl = cache_take(dd, heap, bytes, align > 0x1000 ? align : 0x1000);
@@ -598,16 +648,17 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
    impl->dev = dd;
    impl->heap = heap;
    impl->code = code;
+   impl->contig = contig;
    impl->dmabuf_fd = -1;
    impl->refs = 1;
-   e = create_bo(dd, bytes, code, &impl->handle);
+   e = create_bo(dd, bytes, code, contig, &impl->handle);
    if (e && dd->n_cache) {
       /* memory pressure: the cache goes */
       simple_mtx_lock(&dd->lock);
       cache_trim(dd, 0);
       reap(dd, true);
       simple_mtx_unlock(&dd->lock);
-      e = create_bo(dd, bytes, code, &impl->handle);
+      e = create_bo(dd, bytes, code, contig, &impl->handle);
    }
    if (e) {
       mesa_loge("sgx: CREATE_BO %#llx failed: %d", (unsigned long long)bytes,
@@ -641,8 +692,8 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
    va = va_alloc(dd, heap, bytes, align > 0x1000 ? align : 0x1000);
    simple_mtx_unlock(&dd->lock);
    if (!va) {
-      /* (a full texture heap is the caller's to fall back from) */
-      if (heap != SGX_HEAP_TEXTURE && !(attribs & SGXWS_ALLOC_RECOVERS))
+      /* (a full texture heap is the caller's to fall back from, and a full code heap to empty) */
+      if (heap != SGX_HEAP_TEXTURE && !code && !(attribs & SGXWS_ALLOC_RECOVERS))
          mesa_loge("sgx: heap %u has no room for %#llx bytes", heap,
                    (unsigned long long)bytes);
       e = -ENOMEM;
@@ -655,6 +706,22 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
       util_vma_heap_free(&dd->vma[heap], va, bytes);
       simple_mtx_unlock(&dd->lock);
       goto fail_map;
+   }
+   if (pds_aliased(dd, heap)) {
+      simple_mtx_lock(&dd->lock);
+      e = pds_alias_reserve(dd) ? 0 : -ENOSPC;
+      simple_mtx_unlock(&dd->lock);
+      if (!e)
+         e = vm_map(dd, impl->handle, va | PDS_ALIAS_FLAG, bytes);
+      if (e) {
+         mesa_loge("sgx: the PDS alias at %#llx failed: %d",
+                   (unsigned long long)(va | PDS_ALIAS_FLAG), e);
+         vm_unmap(dd, va, bytes);
+         simple_mtx_lock(&dd->lock);
+         util_vma_heap_free(&dd->vma[heap], va, bytes);
+         simple_mtx_unlock(&dd->lock);
+         goto fail_map;
+      }
    }
    impl->va = (uint32_t)va;
    bo->impl = &impl->base;
@@ -690,7 +757,8 @@ psgx_bo_free(struct sgxws_dev *d, struct sgxws_bo *bo)
    }
    /* a host-tiled frame kept to go again after a reset (ht_resubmit) that
     * uses it: nothing to redo */
-   for (unsigned i = 0; dd->base.core->host_tiled && i < ARRAY_SIZE(dd->ht_saved);
+   for (unsigned i = 0;
+        sgx_core_host_tiled(dd->base.core) && i < ARRAY_SIZE(dd->ht_saved);
         i++) {
       struct ht_saved *sv = &dd->ht_saved[i];
       bool uses = sv->target == impl || sv->pb == impl;
@@ -896,7 +964,11 @@ static int
 psgx_bo_wait(const struct sgxws_bo *bo, unsigned timeout_ms)
 {
    struct psgx_bo *impl = dbo(bo);
-   int e = frame_wait(impl->dev, &impl->write_point, timeout_ms);
+   int e;
+
+   if (impl->dev->base.nosubmit)
+      return 0;
+   e = frame_wait(impl->dev, &impl->write_point, timeout_ms);
 
    /* and whoever else writes an imported buffer: its dma-buf's write fences */
    if (!e && impl->dmabuf_fd >= 0) {
@@ -940,7 +1012,7 @@ psgx_code_reset(struct sgxws_dev *d, struct sgxws_bo *bo)
    uint32_t handle;
    int e;
 
-   if ((e = create_bo(dd, impl->base.size, true, &handle)))
+   if ((e = create_bo(dd, impl->base.size, true, false, &handle)))
       return e;
    vm_unmap(dd, impl->va, impl->base.size);
    gem_close(dd, impl->handle, impl->base.size);
@@ -974,6 +1046,25 @@ create_context(struct psgx_dev *dd, int priority, bool transfer, uint32_t *handl
    return e;
 }
 
+/* Whether the kernel runs an SGX544 frame as a render job
+ * (DRM_POWERVR_SGX_EXT_SGX544_RENDER: the TA kicks and the 3D) */
+static bool
+sgx544_render_jobs(const struct psgx_dev *dd)
+{
+   return sgx_core_usse2(dd->base.core) &&
+          (dd->render_exts & BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX544_RENDER));
+}
+
+/* Whether a core's frames are transfer jobs with no RT dataset: a
+ * host-tiled core's (sgx_frame530.c), and the SGX544's on a kernel without
+ * its render job (sgx_frame544.c: the 3D stage alone) */
+static bool
+transfer_frames(const struct psgx_dev *dd)
+{
+   return sgx_core_host_tiled(dd->base.core) ||
+          (sgx_core_usse2(dd->base.core) && !sgx544_render_jobs(dd));
+}
+
 static int
 psgx_ctx_init(struct sgxws_ctx *c)
 {
@@ -982,7 +1073,7 @@ psgx_ctx_init(struct sgxws_ctx *c)
 
    if (!k)
       return -ENOMEM;
-   if ((e = create_context(ddev(c->dev), c->priority, c->dev->core->host_tiled,
+   if ((e = create_context(ddev(c->dev), c->priority, transfer_frames(ddev(c->dev)),
                            &k->handle))) {
       free(k);
       return e;
@@ -1017,7 +1108,7 @@ replace_context(struct sgxws_ctx *c)
       c->reset == SGXWS_RESET_GUILTY ? "this context's job"
                                      : "another context's job");
    xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_DESTROY_CONTEXT, &d);
-   if (create_context(dd, c->priority, c->dev->core->host_tiled, &handle)) {
+   if (create_context(dd, c->priority, transfer_frames(ddev(c->dev)), &handle)) {
       dd->lost = true;
       c->reset = SGXWS_RESET_LOST;
       return;
@@ -1040,7 +1131,7 @@ psgx_reset_probe(struct sgxws_ctx *c)
    struct drm_powervr_sgx_ioctl_get_context_state_args st = {.handle =
                                                                 k->handle};
 
-   if (dd->base.core->host_tiled || dd->lost ||
+   if (sgx_core_host_tiled(dd->base.core) || dd->lost ||
        xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_GET_CONTEXT_STATE, &st) ||
        st.state == DRM_POWERVR_SGX_CONTEXT_STATE_OK)
       return;
@@ -1055,7 +1146,7 @@ psgx_ctx_fini(struct sgxws_ctx *c)
    struct psgx_dev *dd = ddev(c->dev);
    struct psgx_ctx *k = c->k;
 
-   if (dd->base.core->host_tiled) {
+   if (sgx_core_host_tiled(dd->base.core)) {
       simple_mtx_lock(&dd->lock);
       for (unsigned i = 0; i < ARRAY_SIZE(dd->ht_saved); i++)
          if (dd->ht_saved[i].c == c)
@@ -1075,7 +1166,7 @@ psgx_rt_init(struct sgxws_ctx *c, struct sgxws_rt *rt)
 {
    struct psgx_ctx *k = c->k;
 
-   if (c->dev->core->host_tiled) { /* no TA, no RT dataset */
+   if (transfer_frames(ddev(c->dev))) { /* no RT dataset */
       rt->ctx_gen = k->gen;
       return 0;
    }
@@ -1100,7 +1191,7 @@ psgx_rt_init(struct sgxws_ctx *c, struct sgxws_rt *rt)
 static void
 psgx_rt_fini(struct sgxws_ctx *c, struct sgxws_rt *rt)
 {
-   if (c->dev->core->host_tiled)
+   if (transfer_frames(ddev(c->dev)))
       return;
    struct drm_powervr_sgx_ioctl_destroy_rt_dataset_args a = {
       .handle = (uint32_t)(uintptr_t)rt->k};
@@ -1302,6 +1393,9 @@ static int
 psgx_kick_transfer(struct sgxws_ctx *c, uint32_t seq)
 {
    struct psgx_dev *dd = ddev(c->dev);
+
+   if (c->dev->nosubmit)
+      return 0;
    struct psgx_ctx *k = c->k;
    const struct sgxws_ht_job *j = &c->ht_job;
    struct drm_powervr_sgx_ext_sgx530_zls zls = {
@@ -1418,6 +1512,188 @@ psgx_kick_transfer(struct sgxws_ctx *c, uint32_t seq)
    return e == -ECANCELED || e == -EIO ? 0 : e;
 }
 
+/* An SGX544 frame (sgx_frame544.c): a render job of the scene's TA kicks
+ * (the draws', then the closing one) and the 3D over the region array
+ * (DRM_POWERVR_SGX_EXT_SGX544_RENDER), none for a frame without draws; or,
+ * on a kernel without it, the 3D stage alone as a transfer job
+ * (DRM_POWERVR_SGX_EXT_SGX544_TRANSFER_REGIONS). */
+static int
+psgx_kick_sgx544(struct sgxws_ctx *c, uint32_t seq)
+{
+   struct psgx_dev *dd = ddev(c->dev);
+
+   if (c->dev->nosubmit)
+      return 0;
+   struct psgx_ctx *k = c->k;
+   const struct sgxws_sgx544_job *j = &c->sgx544_job;
+   struct drm_powervr_sgx_ext_sgx544_transfer_regions rgn = {
+      .base.name = DRM_POWERVR_SGX_EXT_SGX544_TRANSFER_REGIONS,
+      .region_headers_addr = j->region_headers,
+   };
+   struct drm_powervr_sgx_cmd_transfer xfer = {
+      .head.size = sizeof(xfer),
+      .head.extensions = (uintptr_t)&rgn,
+      .bg_block_addr = j->bg_block,
+      .pixel_event_pds_addr = j->pixel_event,
+      .pixel_event_pds_rows = j->pixel_event_rows,
+      .last_tile_x = j->last_tile_x,
+      .last_tile_y = j->last_tile_y,
+      .bg_depth_f32 = sgxws_f32(j->bg_depth),
+   };
+   struct drm_powervr_sgx_ext_sgx544_render ext = {
+      .base.name = DRM_POWERVR_SGX_EXT_SGX544_RENDER,
+      /* 0: one array, the TA on core 0; else each core's (sgx544_region_cores) */
+      .region_headers_core_stride = j->region_core_stride,
+      .bg_block_addr = j->bg_block,
+      .region_headers_addr = j->region_headers,
+   };
+   struct drm_powervr_sgx_cmd_render render = {
+      .head.size = sizeof(render),
+      .head.extensions = (uintptr_t)&ext,
+      .pixel_event_pds_addr = j->pixel_event,
+      .pixel_event_pds_rows = j->pixel_event_rows,
+      .bg_pds_secondary_addr = j->pds_secondary,
+      .bg_pds_secondary_rows = SGX544_RENDER_BG_PDS_ROWS,
+      .bg_pds_primary_addr = j->pds_primary,
+      .bg_pds_primary_rows = SGX544_RENDER_BG_PDS_ROWS,
+      .bg_depth_f32 = sgxws_f32(j->bg_depth),
+   };
+   struct drm_powervr_sgx_cmd_ta_kick kicks[SGX544_TA_KICKS_MAX];
+   bool rj = sgx544_render_jobs(dd);
+   struct shared_use sh[ARRAY_SIZE(c->use) + 1];
+   struct drm_powervr_sgx_cache_range ranges[ARRAY_SIZE(sh) + 1];
+   struct drm_powervr_sgx_sync_op ops[3];
+   struct drm_powervr_sgx_job job;
+   struct drm_powervr_sgx_ioctl_submit_jobs_args sj = {
+      .jobs = {.stride = sizeof(job), .count = 1, .array = (uintptr_t)&job},
+   };
+   unsigned n_sh = 0, n_ops = 0, n_ranges;
+   uint64_t point;
+   int e = 0;
+
+   if (!rj && (j->n_kicks || !(dd->transfer_exts &
+                               BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX544_TRANSFER_REGIONS)))) {
+      mesa_loge("sgx: the kernel takes no SGX544 %s",
+                j->n_kicks ? "render job (TA kicks)" : "region render");
+      return -ENOTSUP;
+   }
+   if (j->n_kicks > ARRAY_SIZE(kicks))
+      return -E2BIG;
+   for (unsigned i = 0; i < j->n_kicks; i++)
+      kicks[i] = (struct drm_powervr_sgx_cmd_ta_kick){
+         .head.size = sizeof(kicks[i]),
+         .vdm_base = j->kicks[i],
+      };
+   /* an RT dataset of the context a reset replaced: made again */
+   if (rj && c->rt->ctx_gen != k->gen && !dd->lost) {
+      struct drm_powervr_sgx_ioctl_destroy_rt_dataset_args d = {
+         .handle = (uint32_t)(uintptr_t)c->rt->k};
+
+      xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_DESTROY_RT_DATASET, &d);
+      if ((e = psgx_rt_init(c, c->rt)))
+         dd->lost = true;
+   }
+   if (c->target.bo)
+      add_shared(sh, &n_sh, c->target.bo, true);
+   for (unsigned i = 0; i < c->n_use; i++)
+      add_shared(sh, &n_sh, c->use[i].bo, c->use[i].write);
+   n_ranges = cache_ranges(c, sh, n_sh, ranges);
+
+   simple_mtx_lock(&dd->lock);
+   point = ++dd->point;
+   ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
+      .handle = dd->timeline,
+      .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_TIMELINE_SYNCOBJ |
+               DRM_POWERVR_SGX_SYNC_OP_FLAG_SIGNAL,
+      .value = point,
+   };
+   if (n_sh) {
+      if (shared_wait(dd, sh, n_sh))
+         ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
+            .handle = dd->in_sync,
+            .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ |
+                     DRM_POWERVR_SGX_SYNC_OP_FLAG_WAIT,
+         };
+      ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
+         .handle = dd->out_sync,
+         .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ |
+                  DRM_POWERVR_SGX_SYNC_OP_FLAG_SIGNAL,
+      };
+   }
+   job = (struct drm_powervr_sgx_job){
+      .type = DRM_POWERVR_SGX_JOB_TYPE_TRANSFER,
+      .context_handle = k->handle,
+      .flags = c->target.bo && sgxws_target_twiddled(&c->target) ?
+                  DRM_POWERVR_SGX_SUBMIT_JOB_TRANSFER_DST_TWIDDLED : 0,
+      .cmd = (uintptr_t)&xfer,
+      .sync_ops = {.stride = sizeof(ops[0]), .count = n_ops, .array = (uintptr_t)ops},
+      .cache_ranges = {.stride = sizeof(ranges[0]), .count = n_ranges,
+                       .array = (uintptr_t)ranges},
+   };
+   /* depth and stencil kept across renders (ZLS): the target's buffer, depth then stencil over
+    * the 32 x 32-tile padded size (at 4x four samples a pixel), stored at the render's end and loaded with zls_load */
+   struct drm_powervr_sgx_ext_sgx544_zls zls = {
+      .base.name = DRM_POWERVR_SGX_EXT_SGX544_ZLS,
+      .flags = c->target.zls_load ? DRM_POWERVR_SGX_EXT_SGX544_ZLS_LOAD_FLAG : 0,
+   };
+   if (rj && c->target.zls_va && !c->target.zls_nostore &&
+       (dd->render_exts & BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX544_ZLS))) {
+      render.depth_addr = c->target.zls_va;
+      render.stencil_addr =
+         c->target.zls_va + (uint64_t)sgxws_zls_pixels(c->rt->w, c->rt->h, true) *
+                               MAX2(c->target.samples, 1) * sizeof(float);
+      ext.base.next = (uintptr_t)&zls;
+   }
+   /* occlusion queries: the render's result words to the frame's slot */
+   struct drm_powervr_sgx_ext_vis_results vis = {
+      .base.name = DRM_POWERVR_SGX_EXT_VIS_RESULTS,
+   };
+   if (rj && c->vis_slot >= 0 && c->vis_bo.impl &&
+       (dd->render_exts & BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_VIS_RESULTS))) {
+      vis.results_handle = ((struct psgx_bo *)c->vis_bo.impl)->handle;
+      vis.results_offset = 32 * c->vis_slot;
+      vis.base.next = ext.base.next;
+      ext.base.next = (uintptr_t)&vis;
+   }
+   if (rj) {
+      job.type = DRM_POWERVR_SGX_JOB_TYPE_RENDER;
+      job.flags = 0;
+      job.cmd = (uintptr_t)&render;
+      job.ta_kicks = (struct drm_powervr_sgx_obj_array){
+         .stride = sizeof(kicks[0]), .count = j->n_kicks, .array = (uintptr_t)kicks};
+      job.rt_dataset_handle = (uint32_t)(uintptr_t)c->rt->k;
+   }
+   if (dd->lost)
+      e = -EIO;
+   else if (c->dev->dry_run >= 0 && c->frames >= (unsigned)c->dev->dry_run)
+      e = -ECANCELED; /* built, not sent */
+   else if ((e = xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_SUBMIT_JOBS, &sj))) {
+      if (e == -ECANCELED) {
+         replace_context(c);
+      } else if (e == -EIO) {
+         mesa_loge("sgx: the GPU is lost: nothing more is rendered");
+         dd->lost = true;
+         c->reset = SGXWS_RESET_LOST;
+      } else {
+         mesa_loge("sgx: SUBMIT_JOBS (SGX544 %s, %u TA kicks) failed: %d",
+                   rj ? "render" : "transfer", j->n_kicks, e);
+      }
+   }
+   if (e)
+      drmSyncobjTimelineSignal(dd->fd, &dd->timeline, &point, 1);
+   else
+      shared_signal(dd, sh, n_sh);
+   simple_mtx_unlock(&dd->lock);
+
+   k->point[seq % c->slots] = point;
+   if (c->target.bo && c->target.bo->impl)
+      dbo(c->target.bo)->write_point = point;
+   for (unsigned i = 0; i < c->n_use; i++)
+      if (c->use[i].write)
+         dbo(c->use[i].bo)->write_point = point;
+   return e == -ECANCELED || e == -EIO ? 0 : e;
+}
+
 /* After a wait that outlasted the kernel's reset (frame_wait): if the job at
  * point belonged to a context the reset marked, that job and the context's
  * later ones were lost.  Submit them again, oldest first, on a new context.
@@ -1503,6 +1779,9 @@ static int
 psgx_kick(struct sgxws_ctx *c, uint32_t seq)
 {
    struct psgx_dev *dd = ddev(c->dev);
+
+   if (c->dev->nosubmit)
+      return 0;
    struct psgx_ctx *k = c->k;
    uint32_t pds = c->dev->heap_base[SGX_HEAP_PDSPIXEL];
    struct drm_powervr_sgx_cmd_render render = {
@@ -1535,8 +1814,10 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
    uint64_t point, t0;
    int e = 0;
 
-   if (c->dev->core->host_tiled)
+   if (sgx_core_host_tiled(c->dev->core))
       return psgx_kick_transfer(c, seq);
+   if (sgx_core_usse2(c->dev->core))
+      return psgx_kick_sgx544(c, seq);
 
    /* a 4x render keeps a depth and a stencil per sample: the kernel refuses
     * one without its ZLS buffer (sgxws_target.samples) */
@@ -1676,6 +1957,8 @@ psgx_wait_seq(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms)
 {
    struct psgx_ctx *k = c->k;
 
+   if (c->dev->nosubmit)
+      return 0;
    return frame_wait(ddev(c->dev), &k->point[seq % c->slots], timeout_ms);
 }
 
@@ -1828,18 +2111,25 @@ sgxws_powervr_sgx_dev_create(int fd, const struct sgxws_dev_options *opts,
       mesa_loge("sgx: DEV_QUERY failed: %d", e);
       goto fail;
    }
-   if (!(cq.job_types & BITFIELD_BIT(DRM_POWERVR_SGX_JOB_TYPE_RENDER))) {
-      mesa_loge("sgx: powervr_sgx doesn't offer render jobs on core %#x yet",
-                gi.core_id);
+   /* render jobs, or (the SGX544) transfer jobs that render over a region
+    * array (sgx_frame544.c): the core's frames are transfer jobs */
+   if (!(cq.job_types & BITFIELD_BIT(DRM_POWERVR_SGX_JOB_TYPE_RENDER)) &&
+       !((cq.job_types & BITFIELD_BIT(DRM_POWERVR_SGX_JOB_TYPE_TRANSFER)) &&
+         (cq.transfer_exts &
+          BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX544_TRANSFER_REGIONS)))) {
+      mesa_loge("sgx: powervr_sgx offers neither render jobs nor region transfers "
+                "on core %#x", gi.core_id);
       e = -ENODEV;
       goto fail;
    }
    dd->render_exts = cq.render_exts;
    dd->transfer_exts = cq.transfer_exts;
-   if (!(dd->render_exts & BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX545_RENDER)))
-      mesa_logw("sgx: no SGX545 render extension: depth and stencil aren't stored");
+   if (!(dd->render_exts & (BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX545_RENDER) |
+                            BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX544_ZLS))))
+      mesa_logw("sgx: no SGX545 render or SGX544 ZLS extension: depth and stencil aren't stored");
    d->info.core_id = gi.core_id;
    d->info.core_revision = gi.core_revision;
+   d->info.num_cores = gi.num_cores;
    d->info.zero_copy = true;
    d->info.priorities = true;
    d->info.rt_max_width = li.rt_max_width;
@@ -1853,6 +2143,8 @@ sgxws_powervr_sgx_dev_create(int fd, const struct sgxws_dev_options *opts,
       if (!heaps[i].size || hi_ > 1ull << 32)
          continue;
       d->heap_base[id] = (uint32_t)lo;
+      if (id == SGX_HEAP_PDSPIXEL)
+         dd->pds_heap_size = heaps[i].size;
       /* nothing at a heap's first page: a PDS state word or DOUTU word of 0
        * would name it */
       util_vma_heap_init(&dd->vma[id], lo + 0x1000, heaps[i].size - 0x1000);

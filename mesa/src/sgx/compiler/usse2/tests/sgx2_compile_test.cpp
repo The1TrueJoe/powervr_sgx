@@ -956,8 +956,9 @@ TEST_F(sgx2_compile_test, slice_coordinates)
                      const float w = !two ? 1.0f
                                           : k ? nir_scalar_as_float(nir_get_scalar(weight, 0))
                                               : 1.0f - nir_scalar_as_float(nir_get_scalar(weight, 0));
-                     const float x = nir_scalar_as_float(nir_get_scalar(at[k], 0)) * s.cols * (z[0] + 2);
-                     const float y = nir_scalar_as_float(nir_get_scalar(at[k], 1)) * s.rows * (z[1] + 2);
+                     /* (the image's sides as its sampler words give them: sgx_slices_image_w) */
+                     const float x = nir_scalar_as_float(nir_get_scalar(at[k], 0)) * sgx_slices_image_w(&s);
+                     const float y = nir_scalar_as_float(nir_get_scalar(at[k], 1)) * sgx_slices_image_h(&s);
                      const int col = (int)floorf(x / (z[0] + 2)), row = (int)floorf(y / (z[1] + 2));
                      const int slice = row * s.cols + col;
 
@@ -1017,7 +1018,7 @@ TEST_F(sgx2_compile_test, slice_coordinates_of_levels)
                                                  snap ? nir_imm_true(&b) : NULL, at, &weight);
                const float part = two ? nir_scalar_as_float(nir_get_scalar(weight, 0)) : 0.0f;
                nir_def *r = part > 0.5f ? at[1] : at[0];
-               const float image_w = s.cols * (z[0] + 2.0f), image_h = sgx_slices_level_y(&s, levels);
+               const float image_w = sgx_slices_image_w(&s), image_h = sgx_slices_image_h(&s);
                const float want_x = k % s.cols * (w + 2) + 1 + x + 0.5f;
                const float want_y = sgx_slices_level_y(&s, l) + k / s.cols * (h + 2) + 1 + y + 0.5f;
 
@@ -2559,6 +2560,22 @@ TEST_F(sgx2_compile_test, dot)
    ));
 }
 
+/* a two-lane dot: a multiply and a fused add, not the three-lane fdp with a zero A lane, whose
+ * 0 times an infinite B lane would make the sum NaN (sgx_nir.c split_dot2_instr) */
+TEST_F(sgx2_compile_test, dot2_is_a_multiply_and_a_fused_add)
+{
+   nir_variable *x = varying("x", 2, VARYING_SLOT_VAR0);
+   nir_variable *y = varying("y", 2, VARYING_SLOT_VAR1);
+   nir_def *d = nir_fdot2(&b, nir_load_var(&b, x), nir_load_var(&b, y));
+   color(nir_vec4(&b, d, d, d, d));
+   ASSERT_TRUE(compile()) << out.log;
+   std::string t = text();
+
+   EXPECT_EQ(t.find("fdp"), std::string::npos) << t;
+   EXPECT_NE(t.find("fmul"), std::string::npos) << t;
+   EXPECT_NE(t.find("fma"), std::string::npos) << t;
+}
+
 TEST_F(sgx2_compile_test, rcp)
 {
    nir_variable *x = varying("x", 4, VARYING_SLOT_VAR0);
@@ -2585,14 +2602,17 @@ TEST_F(sgx2_compile_test, floor_fract)
    color(nir_fadd(&b, nir_ffloor(&b, v), nir_ffract(&b, v)));
    ASSERT_TRUE(compile()) << out.log;
    EXPECT_EQ(text(), program(
-      /* each fsub and fadd writes the pair of the fraction it reads last (s2_inplace_ok) */
+      /* each fsub, fmin and fadd writes the pair of the value it reads last (s2_inplace_ok); the
+       * fmin makes floor(+-inf) +-inf, where x - fract(x) is NaN */
       "ffrc r0, pa0, pa0 [h2=0 h9_11=7]\n"
       "fsub r0, pa0, r0\n"
-      "ffrc r2, pa0, pa0 [h2=0 h9_11=7]\n"
-      "fadd r0, r0, r2\n"
+      "fmin r2, r0, pa0\n"
+      "ffrc r0, pa0, pa0 [h2=0 h9_11=7]\n"
+      "fadd r0, r2, r0\n"
       "ffrc r2, pa2, pa2 [h2=0 h9_11=7]\n"
+      "fsub r2, pa2, r2\n"
       /* (the second floor in pa0, dead once its fraction is taken: s2_pa_reuse_scan) */
-      "fsub pa0, pa2, r2\n"
+      "fmin pa0, r2, pa2\n"
       "ffrc r2, pa2, pa2 [h2=0 h9_11=7]\n"
       "fadd r2, pa0, r2\n"
       "pck pa0, r0.zyxw, r2\n"
@@ -4048,6 +4068,34 @@ TEST_F(sgx2_compile_test, texture_computed_coordinate_is_a_dependent_read)
    EXPECT_EQ(out.n_pa, 4u);
 }
 
+/* ... and a read marked SGX_TEX_NO_MIP_LINEAR: its unit's own words, with T0's LINEAR mip filter
+ * cleared, in temporaries (the level its LOD rounds to alone: the driver's seamless cube levels) */
+TEST_F(sgx2_compile_test, texture_dependent_read_without_linear_mip_clears_its_t0_bit)
+{
+   nir_variable *uv = varying("uv", 2, VARYING_SLOT_VAR0);
+   nir_variable *smp = var(nir_var_uniform,
+      glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT), "t", -1);
+   static const uint32_t words[SGX_DEP_TEX_UNITS][SGX_DEP_TEX_WORDS] = {
+      {0x000e0e00, 0xcc03f03f, 0x3e007000, 0x3e000000},
+   };
+   const uint32_t t0 = words[0][0] & ~SGX_T0_MIP_LINEAR_FLAG;
+
+   extra_opts.debug2 = SGX_DBG2_NO_DEP_HW_WRAP;
+   extra_opts.dep_tex_mask = 1;
+   extra_opts.dep_tex_words = words;
+   nir_def *c = nir_fadd_imm(&b, nir_fmul_imm(&b, nir_load_var(&b, uv), 2.0), -0.5);
+   nir_def *texel = tex_of(b, smp, c);
+   nir_instr_as_tex(nir_def_instr(texel))->backend_flags |= SGX_TEX_NO_MIP_LINEAR;
+   color(texel);
+   ASSERT_TRUE(compile()) << out.log;
+   std::string t = text();
+
+   ASSERT_NE(words[0][0], t0);
+   EXPECT_EQ(t.find(", #" + std::to_string(words[0][0]) + "\n"), std::string::npos) << t;
+   EXPECT_NE(t.find("limm r4, #" + std::to_string(t0) + "\n"), std::string::npos) << t;
+   EXPECT_EQ(out.dep_tex_read, 1u);
+}
+
 /*
  * vec4(t.rgb, 0.6) of a dependent read (sm_jelly's fs_dep; usse2-isa.md "The jellyfish program
  * as the stock driver uploads it"): the texel stays packed U8 in the read's pair, and the color is it with the alpha byte masked in (0.6 is
@@ -4729,16 +4777,17 @@ TEST_F(sgx2_compile_test, texture_vertex_read_is_an_explicit_lod_read)
    EXPECT_EQ(out.dep_tex_read, 1u);
 }
 
-/* ... with a LINEAR magnifying and a nearest minifying filter of mipmaps: a level of detail up to 0.5 is
- * read as 0, which magnifies; as it is with the other filters, or without one */
-TEST_F(sgx2_compile_test, texture_vertex_read_magnifies_up_to_level_half)
+/* ... its level of detail as the program gives it, whatever the filters: OpenGL ES 2.0's
+ * magnification up to 0.5 is the driver's, in an ES 2.0 context only (sgx_program.c
+ * lower_es2_mag), so the compiler adds no cut of its own */
+TEST_F(sgx2_compile_test, texture_vertex_read_level_is_the_programs)
 {
    static const struct {
       uint32_t t0;
       bool lod, switches;
    } cases[] = {
-      {0x07f81000, true, true},   /* mag LINEAR, min nearest, mipmaps */
-      {0x07f81200, true, true},   /* ... and LINEAR between levels */
+      {0x07f81000, true, false},  /* mag LINEAR, min nearest, mipmaps */
+      {0x07f81200, true, false},  /* ... and LINEAR between levels */
       {0x07f81400, true, false},  /* min LINEAR too */
       {0x07f80000, true, false},  /* neither */
       {0x07fe1000, true, false},  /* no mipmaps */

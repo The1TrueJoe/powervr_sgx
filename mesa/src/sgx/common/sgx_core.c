@@ -11,11 +11,24 @@
 /* one file per core (docs/MESA-LAYOUT.md), in the order they are looked up */
 #include "cores/sgx545.h"
 #include "cores/sgx530.h"
+#include "cores/sgx544.h"
 
 static const struct sgx_core *const sgx_cores[] = {
    &sgx_core_sgx545,
    &sgx_core_sgx530,
+   &sgx_core_sgx544,
 };
+
+/* in this build (SGX_WITH_*) */
+static bool
+core_built(const struct sgx_core *c)
+{
+   if (c == &sgx_core_sgx545)
+      return SGX_WITH_SGX545;
+   if (c == &sgx_core_sgx530)
+      return SGX_WITH_SGX530;
+   return SGX_WITH_SGX544;
+}
 
 const struct sgx_core *
 sgx_core_lookup(uint32_t core_id, uint32_t core_revision)
@@ -25,7 +38,7 @@ sgx_core_lookup(uint32_t core_id, uint32_t core_revision)
 
       if (c->id == core_id >> 16 && core_revision >= c->rev_min &&
           core_revision <= c->rev_max)
-         return c;
+         return core_built(c) ? c : NULL;
    }
    return NULL;
 }

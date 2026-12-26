@@ -136,11 +136,39 @@ struct sgx_core {
    bool npot_mip_hangs;           /* a mipmapped NPOT texture locks the 3D [HW] */
 };
 
-/* the core with this id and revision, or NULL: not driven */
+/* The cores this build drives (meson -Dsgx-cores, mesa/README.md): a core
+ * left out is refused, and the paths only it takes are built out, as the
+ * tests below are constant then. */
+#ifndef SGX_WITH_SGX530
+#define SGX_WITH_SGX530 1
+#endif
+#ifndef SGX_WITH_SGX544
+#define SGX_WITH_SGX544 1
+#endif
+#ifndef SGX_WITH_SGX545
+#define SGX_WITH_SGX545 1
+#endif
+
+/* a USSE2 core (the SGX544) */
+static inline bool
+sgx_core_usse2(const struct sgx_core *c)
+{
+   return SGX_WITH_SGX544 && c->usse == SGX_USSE2;
+}
+
+/* a core that bins its frames on the CPU (the SGX530) */
+static inline bool
+sgx_core_host_tiled(const struct sgx_core *c)
+{
+   return SGX_WITH_SGX530 && c->host_tiled;
+}
+
+/* the core with this id and revision, or NULL: not driven, or not in this
+ * build */
 const struct sgx_core *sgx_core_lookup(uint32_t core_id, uint32_t core_revision);
 
 /* the core with this name ("sgx530", any case), or NULL: for the tools and
- * the drm-shim, which have no kernel to ask */
+ * the drm-shim, which have no kernel to ask (every core, built or not) */
 const struct sgx_core *sgx_core_by_name(const char *name);
 
 #ifdef __cplusplus

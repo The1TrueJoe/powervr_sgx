@@ -66,6 +66,23 @@ configured with:
 
 The targets are glibc 2.36 x86_64 (newer glibc userspaces, 2.42, run it) and
 glibc 2.36 i386 (a Debian bookworm root).
+
+### One core
+
+One driver drives every core (the SGX530, the SGX544 and the SGX545), and the
+paths only one core takes cost the others a little: the SGX544's cost the
+SGX545 2-5% of its CPU time per draw. A build for one device names its core,
+and the other cores' paths are built out:
+
+```sh
+SGX_CORES=sgx545 mesa/build.sh x86_64          # meson: -Dsgx-cores=sgx545
+```
+
+This is the setting for an embedded image made for one device. `SGX_CORES` is
+a comma-separated list (`-Dsgx-cores`, all three by default); the driver refuses
+a core the build left out. The packages and kits from CI drive their platform's
+cores: amd64 and i386 the SGX545, armhf the SGX530 and the SGX544. The
+`driver-diff` check and the tests with asserts build all three.
 Never build Buildroot locally; this build is Mesa only, and it fits in about
 1 GB per target.
 

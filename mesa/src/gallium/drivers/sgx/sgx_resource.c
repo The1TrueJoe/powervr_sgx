@@ -6,6 +6,8 @@
 #include <errno.h>
 #include <stdint.h>
 #include <unistd.h>
+#include <xf86drm.h>
+#include <xf86drmMode.h>
 
 #include "drm-uapi/drm_fourcc.h"
 #include "frontend/winsys_handle.h"
@@ -23,10 +25,13 @@
 
 #include "sgx_context.h"
 #include "sgx_core.h"
+#include "sgx_fprint.h"
 #include "sgx_csb.h"
+#include "sgx_damage.h"
 #include "sgx_resource.h"
 #include "sgx_scanout.h"
 #include "sgx_screen.h"
+#include "sgx_tex544.h"
 #include "sgx_texture.h"
 
 /* What a window or pbuffer is, and the color buffers in a format that isn't
@@ -183,6 +188,8 @@ make_scanout(struct sgx_screen *screen, struct sgx_resource *res)
       sgxws_bo_free(screen->dev, &res->bo);
       res->bo = bo;
       res->shared = true;
+      res->content_fprint = SGX_FPRINT_TEX_IMPORTED;
+      res->cube0_fprint = SGX_FPRINT_TEX_IMPORTED;
    }
    simple_mtx_unlock(&screen->lock);
    close(handle.handle);
@@ -191,6 +198,79 @@ make_scanout(struct sgx_screen *screen, struct sgx_resource *res)
       res->scanout = renderonly_create_gpu_import_for_resource(
          &res->base, screen->ro, NULL);
    }
+}
+
+/* what a texture's new device buffer holds before anything is written to it */
+static void
+tex_start_fill(struct sgx_resource *res)
+{
+   const struct pipe_resource *prsc = &res->base;
+
+   /* the X byte of a format without alpha is read as alpha: 1 from the
+    * start, for a texture rendered into before anything is uploaded */
+   if (!util_format_has_alpha(prsc->format) &&
+       util_format_get_blocksize(prsc->format) == 4 &&
+       !sgx_tex_word32(prsc->format))
+      memset(res->bo.map, 0xff, sgx_tex_size(prsc));
+   /* R8 and RG8 as RGBA8 (sgx_tex_bpp): (0, 0, 0, 255) until written, the
+    * B and A a render into them leaves alone */
+   if (sgx_tex_bpp(prsc->format) != util_format_get_blocksize(prsc->format) &&
+       !sgx_tex_word32(prsc->format)) {
+      /* (the size and the word once: X makes these per glyph mask, #36) */
+      size_t n = sgx_tex_size(prsc) / 4;
+      uint32_t a = util_format_is_pure_integer(prsc->format) ? 0x01000000
+                                                             : 0xff000000;
+
+      for (size_t i = 0; i < n; i++)
+         res->bo.map[i] = a;
+   }
+}
+
+/* a texture's own device buffer, as it is before anything is written to it */
+static bool
+tex_bo_make(struct sgx_screen *screen, struct sgx_resource *res)
+{
+   const uint32_t bytes = align(MAX2(sgx_tex_size(&res->base), 1), 4096);
+   const bool rows544 = sgx_tex544_shadowed(&res->base);
+   const uint64_t t0 = rows544 && (sgx_drv_debug & SGX_DEBUG_STATS) ? os_time_get_nano() : 0;
+   int e;
+
+   simple_mtx_lock(&screen->lock);
+   e = sgxws_bo_alloc(screen->dev, &res->bo, SGXWS_MEM_TEXTURE, bytes, 0x1000);
+   simple_mtx_unlock(&screen->lock);
+   if (e) {
+      memset(&res->bo, 0, sizeof(res->bo));
+      return false;
+   }
+   tex_start_fill(res);
+   if (rows544)
+      p_atomic_add(&screen->rows544_bytes, (int64_t)bytes);
+   if (t0)
+      p_atomic_add(&screen->rows544_alloc_ns, os_time_get_nano() - t0);
+   return true;
+}
+
+bool
+sgx_tex544_rows_need(struct sgx_screen *screen, struct sgx_resource *res)
+{
+   static bool said;
+
+   if (!res->texture || sgxws_bo_valid(&res->bo))
+      return true;
+   /* (SGX_ROWS544_FAIL: a test's lack of memory, for textures of that width) */
+   if (debug_get_num_option("SGX_ROWS544_FAIL", 0) == (int64_t)res->base.width0 ||
+        !tex_bo_make(screen, res)) {
+      if (!said)
+         fprintf(stderr, "sgx: no memory for the own buffer of a %ux%u texture\n",
+                 res->base.width0, res->base.height0);
+      said = true;
+      return false;
+   }
+   /* (nothing written yet: the CPU copy holds nothing either) */
+   if (res->write_gen544)
+      for (unsigned l = 0; l <= res->base.last_level; l++)
+         sgx_tex_encode_level(res, l);
+   return true;
 }
 
 bool
@@ -252,20 +332,36 @@ sgx_resource_create(struct pipe_screen *pscreen,
       return prsc;
    }
 
+   /* the SGX544's 4x render has been built for a smaller target than its 1x one */
+   if (templ->nr_samples > 1 && sgx_core_usse2(screen->core) &&
+       MAX2(templ->width0, templ->height0) > SGXWS_SGX544_4X_PX_MAX)
+      goto fail;
+
    if (is_render_target(templ)) {
       int e;
 
       res->pitch = sgx_scanout_pitch_px(templ->width0);
+      /* On the SGX544, a scanout buffer of a screen without the display device (a Wayland
+       * client on the render node, whose compositor may put it on a plane): contiguous
+       * memory, which a display without an IOMMU imports */
+      bool contig = sgx_core_usse2(screen->core) && !screen->ro &&
+                    (templ->bind & PIPE_BIND_SCANOUT) && shareable(templ) &&
+                    !(sgx_drv_debug2 & SGX_DEBUG2_NO_PLANES);
+
       res->stride = res->pitch * util_format_get_blocksize(templ->format);
       simple_mtx_lock(&screen->lock);
-      e = sgxws_bo_alloc(screen->dev, &res->bo, SGXWS_MEM_RENDER_TARGET,
+      e = sgxws_bo_alloc(screen->dev, &res->bo,
+                         contig ? SGXWS_MEM_SCANOUT : SGXWS_MEM_RENDER_TARGET,
                          align(res->stride * templ->height0, 4096), 0x1000);
       simple_mtx_unlock(&screen->lock);
       if (e)
          goto fail;
-      SGX_DBG(SYNC, "render target %ux%u %s at %#x\n", templ->width0,
-              templ->height0, util_format_short_name(templ->format),
-              res->bo.va);
+      res->content_fprint = SGX_FPRINT_TEX_GPU_WRITTEN;
+      res->cube0_fprint = SGX_FPRINT_TEX_GPU_WRITTEN;
+      SGX_DBG(SYNC, "render target %ux%u %s at %#x: bind %#x, %s memory%s\n",
+              templ->width0, templ->height0, util_format_short_name(templ->format),
+              res->bo.va, templ->bind, contig ? "contiguous" : "ordinary",
+              screen->ro ? ", a display device's screen" : "");
       /* kmsro with a dumb-buffer display (dumb_display): ours until a KMS
        * handle is asked for (sgx_resource_get_handle), then the display's,
        * rendered into from then on.  Every DRI3 back buffer is asked for as
@@ -306,39 +402,22 @@ sgx_resource_create(struct pipe_screen *pscreen,
    /* (a depth buffer that isn't sampled has none: the ISP keeps depth) */
    /* (a 3D texture of one slice is laid out as a 2D one, a deeper one as a
     * volume: sgx_tex_volume) */
-   if (sgx_tex_format(templ->format) &&
+   struct sgx_slices slices;
+
+   if ((sgx_tex_format(templ->format) || sgx_tex544_layout(prsc) ||
+        sgx_tex544_slices(prsc, &slices)) &&
        templ->last_level < ARRAY_SIZE(res->level_offset) &&
        (!sgx_tex_depth(templ->format) ||
         (templ->bind & PIPE_BIND_SAMPLER_VIEW))) {
-      int e;
-
-      simple_mtx_lock(&screen->lock);
-      e = sgxws_bo_alloc(screen->dev, &res->bo, SGXWS_MEM_TEXTURE,
-                         align(MAX2(sgx_tex_size(prsc), 1), 4096), 0x1000);
-      simple_mtx_unlock(&screen->lock);
-      if (e)
-         goto fail;
       res->texture = true;
       res->tail_from = templ->last_level;
-      /* the X byte of a format without alpha is read as alpha: 1 from the
-       * start, for a texture rendered into before anything is uploaded */
-      if (!util_format_has_alpha(templ->format) &&
-          util_format_get_blocksize(templ->format) == 4 &&
-          !sgx_tex_word32(templ->format))
-         memset(res->bo.map, 0xff, sgx_tex_size(prsc));
-      /* R8 and RG8 as RGBA8 (sgx_tex_bpp): (0, 0, 0, 255) until written, the
-       * B and A a render into them leaves alone */
-      if (sgx_tex_bpp(templ->format) !=
-             util_format_get_blocksize(templ->format) &&
-          !sgx_tex_word32(templ->format)) {
-         /* (the size and the word once: X makes these per glyph mask, #36) */
-         size_t n = sgx_tex_size(prsc) / 4;
-         uint32_t a = util_format_is_pure_integer(templ->format) ? 0x01000000
-                                                                 : 0xff000000;
-
-         for (size_t i = 0; i < n; i++)
-            res->bo.map[i] = a;
+      if (((sgx_drv_debug2 & SGX_DEBUG2_NO_LAZY_ROWS) || !sgx_tex544_shadowed(prsc)) &&
+          !tex_bo_make(screen, res)) {
+         cpu_copy_free(res->data);
+         goto fail;
       }
+      sgx_tex_update_fprint(res);
+      res->cube0_fprint = res->content_fprint;
    }
    return prsc;
 
@@ -379,6 +458,8 @@ sgx_resource_from_user_memory(struct pipe_screen *pscreen,
       return NULL;
    }
    res->wrapped = true;
+   res->content_fprint = SGX_FPRINT_TEX_IMPORTED;
+   res->cube0_fprint = SGX_FPRINT_TEX_IMPORTED;
    return &res->base;
 }
 
@@ -426,6 +507,8 @@ sgx_resource_from_handle(struct pipe_screen *pscreen,
       FREE(res);
       return NULL;
    }
+   res->content_fprint = SGX_FPRINT_TEX_IMPORTED;
+   res->cube0_fprint = SGX_FPRINT_TEX_IMPORTED;
    /* kmsro: a handle of it on the display device, for renderonly_get_handle */
    if (screen->ro)
       res->scanout = renderonly_create_gpu_import_for_resource(
@@ -464,8 +547,14 @@ sgx_resource_get_handle(struct pipe_screen *pscreen, struct pipe_context *pctx,
       if (sgxws_bo_kms_handle(&res->bo, &whandle->handle))
          return false;
       res->shared = true;
+      res->content_fprint = SGX_FPRINT_TEX_IMPORTED;
+      res->cube0_fprint = SGX_FPRINT_TEX_IMPORTED;
       return true;
    case WINSYS_HANDLE_TYPE_FD:
+      /* a scanout buffer a compositor may put on a plane: the display device's own buffer
+       * first, which it can scan out (a display without an IOMMU reads contiguous memory alone) */
+      if (res->dumb_later && screen->display_planes)
+         make_scanout(screen, res);
       simple_mtx_lock(&screen->lock);
       e = sgxws_bo_export(screen->dev, &res->bo, &fd);
       simple_mtx_unlock(&screen->lock);
@@ -473,6 +562,8 @@ sgx_resource_get_handle(struct pipe_screen *pscreen, struct pipe_context *pctx,
          return false;
       whandle->handle = (unsigned)fd;
       res->shared = true;
+      res->content_fprint = SGX_FPRINT_TEX_IMPORTED;
+      res->cube0_fprint = SGX_FPRINT_TEX_IMPORTED;
       return true;
    default:
       return false;
@@ -637,6 +728,9 @@ sgx_resource_screen_fini(struct sgx_screen *screen)
    free(screen->doomed);
    screen->doomed = NULL;
    screen->n_doomed = screen->max_doomed = 0;
+   simple_mtx_lock(&screen->lock);
+   sgx_tex544_retired_reap(screen, true);
+   simple_mtx_unlock(&screen->lock);
    if (!screen->vbo_slabs_ok)
       return;
    simple_mtx_lock(&screen->lock);
@@ -849,15 +943,20 @@ spare_in_frame(struct sgx_screen *screen, struct sgx_resource *res)
 static bool
 in_frame(struct sgx_screen *screen, struct sgx_resource *res)
 {
-   return screen->hw && sgxws_bo_valid(&res->bo) &&
+   /* (a texture's copies can be read when its own buffer isn't there) */
+   return screen->hw && (res->texture || sgxws_bo_valid(&res->bo)) &&
           (res->use_seq == sgxws_next_seq(screen->hw) ||
-           spare_in_frame(screen, res));
+           res->shadow544_seq == sgxws_next_seq(screen->hw) ||
+           res->cube0_seq == sgxws_next_seq(screen->hw) || spare_in_frame(screen, res));
 }
 
 static void
 resource_free(struct sgx_screen *screen, struct sgx_resource *res)
 {
-   if (sgxws_bo_valid(&res->bo) && !res->borrowed) {
+   const bool had_bo = sgxws_bo_valid(&res->bo);
+
+   /* (a borrowed BO is another's: sgx_zls_copy_gpu's view) */
+   if ((res->texture || had_bo) && !res->borrowed) {
       simple_mtx_lock(&screen->lock);
       /* The frame recording into it goes now; one that samples it was
        * submitted before this (sgx_resource_destroy), or goes now at
@@ -875,8 +974,16 @@ resource_free(struct sgx_screen *screen, struct sgx_resource *res)
                          (int64_t)align(MAX2(sgx_tex_size(&res->base), 1), 4096));
       free(res->spare);
       sgxws_bo_free(screen->dev, &res->cube0);
+      sgxws_bo_free(screen->dev, &res->shadow544);
       sgxws_bo_free(screen->dev, &res->srgb16);
       simple_mtx_unlock(&screen->lock);
+      if (had_bo && res->texture && sgx_tex544_shadowed(&res->base)) {
+         const int64_t bytes = align(MAX2(sgx_tex_size(&res->base), 1), 4096);
+
+         p_atomic_add(&screen->rows544_bytes, -bytes);
+         if (res->rows544_used)
+            p_atomic_add(&screen->rows544_used_bytes, -bytes);
+      }
    }
    if (sgxws_bo_valid(&res->zls)) {
       /* a depth/stencil buffer: the frame storing into it goes now, and the
@@ -900,7 +1007,23 @@ resource_free(struct sgx_screen *screen, struct sgx_resource *res)
    pipe_resource_reference(&res->rt8, NULL);
    pipe_resource_reference(&res->ms, NULL);
    cpu_copy_free(res->data);
+   FREE(res->damage);
    FREE(res);
+}
+
+/* SGX544: the words the render's background load samples the target with, when it is one the
+ * load reads (rows, not twiddled); else none, and a render that doesn't clear starts from 0 */
+static void
+target_load544(const struct sgx_screen *screen, const struct sgx_resource *res, unsigned w,
+               unsigned h, struct sgxws_target *t)
+{
+   /* (an R8 or RG8 target's words are BGRA8888 ones: sgx544_tex_rt8) */
+   const enum pipe_format format =
+      sgx544_tex_rt8(&res->base) ? PIPE_FORMAT_B8G8R8A8_UNORM : res->base.format;
+
+   if (!sgx_core_usse2(screen->core) || !t->t1_layout ||
+       !sgx544_tex_target_words(format, w, h, t->va, t->stride, t->tex544))
+      memset(t->tex544, 0, sizeof(t->tex544));
 }
 
 /* the device copies a doomed texture holds, its spares too */
@@ -1010,6 +1133,11 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
                     unsigned level, unsigned layer, struct sgxws_target *t)
 {
    memset(t, 0, sizeof(*t));
+   res->targeted = true;
+   res->content_fprint = res->shared || res->wrapped ? SGX_FPRINT_TEX_IMPORTED
+                                                     : SGX_FPRINT_TEX_GPU_WRITTEN;
+   res->cube0_fprint = res->content_fprint;
+   t->tex_fprint = res->content_fprint;
    t->bo = &res->bo;
    /* an imported video plane is sampled only: a render would store at the
     * dma-buf's start, not at plane_offset, over the other plane */
@@ -1021,7 +1149,7 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
     * and the context stores back into it (sgx_resource_vol_store).  A
     * host-tiled core (SGX530) has no volumes and keeps the refusal. */
    if (sgx_tex_volume(&res->base)) {
-      if (screen->core->host_tiled || !res->vol_rt)
+      if (sgx_core_host_tiled(screen->core) || !res->vol_rt)
          return false;
       res->targeted = true;
       return sgx_resource_target(screen, sgx_resource(res->vol_rt), 0, 0, t);
@@ -1056,10 +1184,17 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
        * (sgx_frame.c's dither = !raw). */
       t->raw = true;
       break;
-   case PIPE_FORMAT_R8G8B8A8_UNORM:
-   case PIPE_FORMAT_R8G8B8X8_UNORM:
    case PIPE_FORMAT_R8_UNORM:   /* stored as RGBA8 (sgx_tex_bpp); the draws */
    case PIPE_FORMAT_R8G8_UNORM: /* write R (and G) alone (sgx_target_mask) */
+      /* the SGX544's: B, G, R, A bytes, as its BGRA8888 targets (sgx544_tex_rt8) */
+      if (sgx544_tex_rt8(&res->base)) {
+         t->pbe_format = SGX544_PBE_FORMAT_VAL_BGRA8888;
+         t->t1_format = SGX544_T1_FORMAT_VAL_RGBA8888;
+         break;
+      }
+      FALLTHROUGH;
+   case PIPE_FORMAT_R8G8B8A8_UNORM:
+   case PIPE_FORMAT_R8G8B8X8_UNORM:
       t->pbe_format = 1;
       /* (0x0d swaps R and B against 0x0c: the PBE's order back; a
        * host-tiled core's are stored B, G, R, A: sgx_tex_rb_swap) */
@@ -1122,6 +1257,8 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
    }
    /* (its samples leave the decoded copy for good: sgx_tex_srgb16) */
    res->targeted = true;
+   if (res->texture && !sgxws_bo_valid(&res->bo))
+      return false; /* no memory for it (sgx_tex544_rows_need) */
    if (res->texture) {
       unsigned w = u_minify(res->base.width0, level),
                h = u_minify(res->base.height0, level);
@@ -1153,9 +1290,11 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
       sgxws_bo_prepare_target(screen->dev,
                               &res->bo); /* (the caller holds the lock) */
       res->rendered |= 1u << level;
+      sgx_tex544_rows_used(res);
       spares_stale(res); /* the render isn't in the spares */
       if (level == res->cube0_level)
          res->level0_gen++;
+      target_load544(screen, res, w, h, t);
       return true;
    }
    if (!res->bo.va || !res->pitch || level || layer ||
@@ -1164,6 +1303,7 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
    t->va = res->bo.va;
    t->stride = res->pitch;
    t->t1_layout = 6;
+   target_load544(screen, res, res->base.width0, res->base.height0, t);
    return true;
 }
 
@@ -1183,7 +1323,12 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
  * (sgxws_zls_pixels(w, h) * samples * 4 bytes in); FBOs and 16-bit depth
  * (stored as float32) use the same order (TEX.md section 7, H9).  A
  * host-tiled core (ht, one sample) keeps 32 x 32 blocks, row-major over the
- * padded width, each its rows in order (sgx530-host-tiling.md). */
+ * padded width, each its rows in order (sgx530-host-tiling.md), and so does
+ * the SGX544 (read on the tablet with tests/sgx_zls_layout.c: 24- and 16-bit
+ * depth and the stencil, every pixel). Its order at 4x has not been read: a
+ * guess, the samples as one surface in the same blocks. */
+#define ZLS_HT_BLOCK 32u /* pixels a side */
+
 static uint32_t
 zls_index(bool ht, uint32_t w, uint32_t h, unsigned samples, uint32_t x,
           uint32_t y, unsigned s)
@@ -1191,13 +1336,14 @@ zls_index(bool ht, uint32_t w, uint32_t h, unsigned samples, uint32_t x,
    uint32_t X = x, Y = y, across = align(w, 32) / 32, t;
 
    (void)h;
-   if (ht)
-      return ((y >> 5) * across + (x >> 5)) * 1024 + (y & 31) * 32 + (x & 31);
    if (samples > 1) {
       X = 2 * x + (s & 1);
       Y = 2 * y + (s >> 1);
       across *= 2;
    }
+   if (ht)
+      return ((Y / ZLS_HT_BLOCK) * across + X / ZLS_HT_BLOCK) * ZLS_HT_BLOCK * ZLS_HT_BLOCK +
+             Y % ZLS_HT_BLOCK * ZLS_HT_BLOCK + X % ZLS_HT_BLOCK;
    t = ((Y >> 4) * across + (X >> 5)) * 512;
    uint32_t ix = X & 31, iy = Y & 15;
    uint32_t xlo = samples > 1 ? (ix >> 1 & 1) | (ix >> 2 & 1) << 1 |
@@ -1217,6 +1363,72 @@ static bool
 zls_ht(const struct sgx_resource *res)
 {
    return !sgx_screen(res->base.screen)->core->zls_morton;
+}
+
+/* the pixels of a plane of the resource's ZLS buffer for a render of w x h: the SGX544 pads its rows
+ * to 32 as a host-tiled core does (zls_target, sgx544_zls_setup), the SGX545 to 16 */
+static uint32_t
+zls_plane_pixels(const struct sgx_resource *res, uint32_t w, uint32_t h)
+{
+   return sgxws_zls_pixels(w, h, zls_ht(res));
+}
+
+/* before the CPU reads the ZLS buffer, which is idle: what a render left out of it because it was
+ * one value all over (sgxws_zls_flat) */
+void
+sgx_resource_zls_unflatten(struct sgx_resource *res)
+{
+   size_t n = (size_t)zls_plane_pixels(res, res->zls_w, res->zls_h) * MAX2(res->zls_samples, 1);
+   float *depth = (float *)res->zls.map;
+
+   if (!res->zls_flat.on || !depth)
+      return;
+   for (size_t i = 0; i < n; i++)
+      depth[i] = res->zls_flat.depth;
+   memset(depth + n, 0, n);
+   res->zls_flat.on = false;
+}
+
+/* SGX_DEPTH_COPY: how a rendered depth texture gets to be sampled on the SGX544, at one sample */
+#define DEPTH_COPY_VAL_PIXELS 0 /* pixel by pixel, through the CPU copy */
+#define DEPTH_COPY_VAL_ROWS   1 /* rows of blocks at a time, through the CPU copy */
+#define DEPTH_COPY_VAL_DIRECT 2 /* straight from the ZLS buffer where that can be; ROWS otherwise */
+DEBUG_GET_ONCE_NUM_OPTION(sgx_depth_copy, "SGX_DEPTH_COPY", DEPTH_COPY_VAL_DIRECT)
+
+/* zls_read a row of a 32-pixel block at a time. The buffer is write-combined, so a load from it costs a
+ * trip to the DRAM whatever its size */
+static bool
+zls_read_rows(struct sgx_resource *res, uint32_t w, uint32_t h)
+{
+   enum pipe_format f = res->base.format;
+   const struct util_format_description *d = util_format_description(f);
+   const bool has_z = util_format_has_depth(d), has_s = util_format_has_stencil(d);
+   const uint32_t *depth = (const uint32_t *)res->zls.map;
+   const uint8_t *st = (const uint8_t *)res->zls.map +
+                       (size_t)zls_plane_pixels(res, res->zls_w, res->zls_h) * sizeof(*depth);
+   uint32_t *zr = malloc(w * sizeof(*zr));
+   uint8_t *sr = malloc(w);
+
+   if (!zr || !sr) {
+      free(zr);
+      free(sr);
+      return false;
+   }
+   for (uint32_t y = 0; y < h; y++) {
+      uint8_t *row = (uint8_t *)res->data + y * res->stride;
+
+      sgx544_depth_row(depth, has_s ? st : NULL, res->zls_w, y, w, zr, sr);
+      if (has_z && sgx544_tex_is_z24(f)) {
+         sgx544_z24_from_f32((uint32_t *)row, zr, w); /* (the stencil byte 0, written next) */
+      } else if (has_z) {
+         util_format_pack_z_float(f, row, (const float *)zr, w);
+      }
+      if (has_s)
+         util_format_pack_s_8uint(f, row, sr, w);
+   }
+   free(zr);
+   free(sr);
+   return true;
 }
 
 /* the rows of a level's layer in the CPU copy and their stride */
@@ -1253,16 +1465,25 @@ zls_read(struct sgx_resource *res)
             h = MIN2(res->zls_h, u_minify(res->base.height0, l));
    size_t stride;
    uint8_t *rows = zls_rows(res, res->zls_level, res->zls_layer, &stride);
-   size_t n = (size_t)sgxws_zls_pixels(res->zls_w, res->zls_h, ht) * samples;
+   size_t n = (size_t)zls_plane_pixels(res, res->zls_w, res->zls_h) * samples;
    bool hz = util_format_has_depth(d), hs = util_format_has_stencil(d);
-   /* The ZLS buffer is write-combined, so every CPU read of it is a bus
-    * read of its own: each plane the format has is copied out in one go
-    * (16 bytes a read) and decoded from there, not a word at a time. */
-   float *depth = hz ? malloc(n * 4) : NULL;
-   uint8_t *st = hs ? malloc(n) : NULL;
+   float *depth = NULL;
+   uint8_t *st = NULL;
    float *zr = malloc(sizeof(float) * w);
    uint8_t *sr = malloc(w);
 
+   sgx_resource_zls_unflatten(res);
+   /* SGX544: level 0's rows straight from the buffer's words (zls_read_rows) */
+   if (samples == 1 && sgx_core_usse2(sgx_screen(res->base.screen)->core) &&
+       !l && !res->zls_layer &&
+       debug_get_option_sgx_depth_copy() != DEPTH_COPY_VAL_PIXELS &&
+       zls_read_rows(res, w, h))
+      goto out;
+   /* The ZLS buffer is write-combined, so every CPU read of it is a bus
+    * read of its own: each plane the format has is copied out in one go
+    * (16 bytes a read) and decoded from there, not a word at a time. */
+   depth = hz ? malloc(n * 4) : NULL;
+   st = hs ? malloc(n) : NULL;
    if ((hz && !depth) || (hs && !st) || !zr || !sr)
       goto out;
    if (hz)
@@ -1312,7 +1533,7 @@ zls_write(struct sgx_context *ctx, struct sgx_resource *res,
    const uint8_t *rows =
       zls_rows(res, res->zls_level, res->zls_layer, &stride);
    bool ht = zls_ht(res);
-   uint32_t bytes = align(sgxws_zls_pixels(w, h, ht) * 5 * samples, 4096);
+   uint32_t bytes = align(zls_plane_pixels(res, w, h) * 5 * samples, 4096);
    bool fresh = false;
 
    simple_mtx_lock(&screen->lock);
@@ -1344,8 +1565,11 @@ zls_write(struct sgx_context *ctx, struct sgx_resource *res,
             x1 = part ? MIN2((uint32_t)MAX2(box->x + box->width, 0), w) : w,
             y1 = part ? MIN2((uint32_t)MAX2(box->y + box->height, 0), h) : h;
    uint32_t n = x1 > x0 && !none ? x1 - x0 : 0;
+   /* a part over a buffer a render left one value all over: the rest written out first */
+   if (part && !none)
+      sgx_resource_zls_unflatten(res);
    float *depth = (float *)res->zls.map;
-   uint8_t *st = (uint8_t *)res->zls.map + sgxws_zls_pixels(w, h, ht) * samples * 4;
+   uint8_t *st = (uint8_t *)res->zls.map + zls_plane_pixels(res, w, h) * samples * 4;
    float *zr = malloc(sizeof(float) * MAX2(n, 1));
    uint8_t *sr = malloc(MAX2(n, 1));
 
@@ -1375,10 +1599,11 @@ zls_write(struct sgx_context *ctx, struct sgx_resource *res,
    res->zls_h = h;
    res->zls_samples = samples;
    res->zls_stored = false;
+   res->zls_sampled = false;
+   res->zls_flat.on = false;
    /* (a part leaves the rest as new as it was) */
    if (!part)
       res->zls_newest = true;
-   res->zls_sampled = false;
    return 0;
 }
 
@@ -1393,7 +1618,7 @@ sgx_resource_zls_recount(struct sgx_resource *res, unsigned from, unsigned to,
                          uint32_t w, uint32_t h)
 {
    bool ht = zls_ht(res);
-   uint32_t px = sgxws_zls_pixels(w, h, ht);
+   uint32_t px = zls_plane_pixels(res, w, h);
    size_t bytes = (size_t)px * 5 * to;
    const float *depth = (const float *)res->zls.map;
    const uint8_t *st = (const uint8_t *)res->zls.map + (size_t)px * from * 4;
@@ -1403,6 +1628,7 @@ sgx_resource_zls_recount(struct sgx_resource *res, unsigned from, unsigned to,
       return false;
    if (!(buf = malloc(bytes)))
       return false;
+   sgx_resource_zls_unflatten(res);
    for (uint32_t i = 0; i < px * to; i++)
       ((float *)buf)[i] = 1.0f; /* the padding: far */
    memset(buf + (size_t)px * to * 4, 0, (size_t)px * to);
@@ -1422,15 +1648,158 @@ sgx_resource_zls_recount(struct sgx_resource *res, unsigned from, unsigned to,
    return true;
 }
 
-/* before a map of a depth/stencil buffer: what renders stored is brought
- * into the CPU copy */
+/* a 24-bit depth texture of the SGX544's that renders store into too (SGX_DEPTH_RT_TEXTURE) */
+static bool
+sgx544_depth_target_sampled(const struct sgx_resource *res)
+{
+   return sgx_core_usse2(sgx_screen(res->base.screen)->core) && res->texture &&
+          (res->base.bind & PIPE_BIND_DEPTH_STENCIL) &&
+          sgx544_tex_is_z24(res->base.format);
+}
+
+/* SGX_DEPTH_RAW: 0 off, or the width in texels of the image a depth texture's ZLS buffer is sampled as */
+#define DEPTH_RAW_VAL_OFF         0
+#define DEPTH_RAW_WIDTH_ONE_BLOCK 1024u /* a block of 32 x 32 a row */
+#define DEPTH_RAW_WIDTH_TWO       2048u /* two of them */
+DEBUG_GET_ONCE_NUM_OPTION(sgx_depth_raw, "SGX_DEPTH_RAW", DEPTH_RAW_VAL_OFF)
+/* SGX_DEPTH_RAW_DUMP: a file the CPU's view of that image is written to when a map reads the depth */
+DEBUG_GET_ONCE_OPTION(sgx_depth_raw_dump, "SGX_DEPTH_RAW_DUMP", NULL)
+
+bool
+sgx_resource_zls_image(const struct sgx_resource *res, struct sgx_zls_image *img)
+{
+   const unsigned width = debug_get_option_sgx_depth_raw();
+
+   if (width != DEPTH_RAW_WIDTH_ONE_BLOCK && width != DEPTH_RAW_WIDTH_TWO)
+      return false;
+   if (!sgx544_depth_target_sampled(res) || !sgxws_bo_valid(&res->zls) || !res->zls_w ||
+       res->zls_samples > 1 || res->base.target != PIPE_TEXTURE_2D || res->base.array_size > 1)
+      return false;
+   img->va = res->zls.va;
+   img->w = width;
+   img->h = DIV_ROUND_UP(zls_plane_pixels(res, res->zls_w, res->zls_h), width);
+   return true;
+}
+
+/* SGX_DEPTH_INPLACE: a pixel program reads a rendered depth texture where the render stored it */
+#define DEPTH_INPLACE_VAL_OFF 0 /* from the sampled copy (SGX_DEPTH_COPY), as before */
+#define DEPTH_INPLACE_VAL_ON  1
+#define DEPTH_INPLACE_VAL_TWO 2 /* a test's: the image two blocks a row whatever its height */
+DEBUG_GET_ONCE_NUM_OPTION(sgx_depth_inplace, "SGX_DEPTH_INPLACE", DEPTH_INPLACE_VAL_ON)
+/* SGX_DEPTH_PCF: LINEAR depth textures are filtered (SGX_DEPTH_PCF_VAL_*), by default in the shared form (GL
+ * asks a LINEAR depth read to be filtered; a tablet run: right on the hardware, 22% cheaper than TAPS). At 0 a LINEAR one gives its
+ * nearest texel, as the sampled copy's bytes always did */
+DEBUG_GET_ONCE_NUM_OPTION(sgx_depth_pcf, "SGX_DEPTH_PCF", SGX_DEPTH_PCF_VAL_DEFAULT)
+
+unsigned
+sgx_depth_taps_mode(void)
+{
+   const int64_t v = debug_get_option_sgx_depth_pcf();
+
+   return v < SGX_DEPTH_PCF_VAL_OFF || v > SGX_DEPTH_PCF_VAL_SHARED ? SGX_DEPTH_PCF_VAL_TAPS : (unsigned)v;
+}
+
+bool
+sgx_depth_taps_on(void)
+{
+   return sgx_depth_taps_mode() != SGX_DEPTH_PCF_VAL_OFF;
+}
+
 static void
-zls_sync_for_map(struct sgx_context *ctx, struct sgx_resource *res)
+zls_image_dump(struct sgx_resource *res)
+{
+   const char *name = debug_get_option_sgx_depth_raw_dump();
+   struct sgx_zls_image img;
+   FILE *f;
+
+   if (!name || !sgx_resource_zls_image(res, &img))
+      return;
+   sgx_resource_zls_unflatten(res);
+   if (!(f = fopen(name, "wb")))
+      return;
+   fwrite(res->zls.map, sizeof(uint32_t), (size_t)img.w * img.h, f);
+   fclose(f);
+}
+
+/* the frame that stores into the ZLS buffer is submitted */
+static void
+zls_kick(struct sgx_context *ctx, struct sgx_resource *res)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
 
-   if (!res->zls_stored || !res->zls.map || !res->data || !res->zls_w)
-      return;
+   if (ctx->recording_zs == res && sgx_recording(ctx))
+      sgx_flush_frame(ctx);
+   simple_mtx_lock(&screen->lock);
+   /* (not use_seq: a frame that only reads the buffer goes on) */
+   if (screen->hw && res->zls_seq == sgxws_next_seq(screen->hw))
+      sgxws_flush(screen->hw, 0);
+   simple_mtx_unlock(&screen->lock);
+}
+
+/* the address of an image that is depth 0 or 1 all over (SGX_DEPTH_FLAT_SIDE), 0 without memory for it */
+static uint32_t
+flat_depth_va(struct sgx_context *ctx, bool far)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+   const uint32_t bytes = SGX_DEPTH_FLAT_WORDS * sizeof(float);
+
+   if (!sgxws_bo_valid(&ctx->flat_depth)) {
+      simple_mtx_lock(&screen->lock);
+      const int e = sgxws_bo_alloc(screen->dev, &ctx->flat_depth, SGXWS_MEM_TEXTURE, 2 * bytes, 0x1000);
+
+      simple_mtx_unlock(&screen->lock);
+      if (e || !ctx->flat_depth.map) {
+         memset(&ctx->flat_depth, 0, sizeof(ctx->flat_depth));
+         return 0;
+      }
+      for (unsigned i = 0; i < 2 * SGX_DEPTH_FLAT_WORDS; i++)
+         ((float *)ctx->flat_depth.map)[i] = i < SGX_DEPTH_FLAT_WORDS ? 0.0f : 1.0f;
+   }
+   return ctx->flat_depth.va + (far ? bytes : 0);
+}
+
+/* Not in place, but from the sampled copy: a texture whose copy has the newest depth already (an uploaded
+ * one), a 4x render's samples, levels, a depth buffer that the framebuffer drawn into writes (its tiles are
+ * stored while others are still shaded), and one value all over that is neither 0 nor 1. */
+bool
+sgx_resource_depth_inplace(struct sgx_context *ctx, struct sgx_resource *res, struct sgx_depth_inplace *d,
+                           uint32_t *va, bool *flat)
+{
+   const long on = debug_get_option_sgx_depth_inplace();
+   const uint32_t w = res->base.width0, h = res->base.height0;
+   unsigned width = on == DEPTH_INPLACE_VAL_TWO ? DEPTH_RAW_WIDTH_TWO : DEPTH_RAW_WIDTH_ONE_BLOCK;
+
+   if (on == DEPTH_INPLACE_VAL_OFF || debug_get_option_sgx_depth_raw() != DEPTH_RAW_VAL_OFF ||
+       !sgx544_depth_target_sampled(res) || !sgxws_bo_valid(&res->zls) || res->zls_w < w || res->zls_h < h ||
+       res->zls_samples > 1 || res->base.target != PIPE_TEXTURE_2D || res->base.array_size > 1 ||
+       res->base.last_level || ctx->framebuffer.zsbuf.texture == &res->base ||
+       !((res->zls_stored && !res->zls_sampled) || res->zls_unsampled))
+      return false;
+   const uint32_t pixels = zls_plane_pixels(res, res->zls_w, res->zls_h);
+
+   if (DIV_ROUND_UP(pixels, width) > SGX544_T1_SIZE_MAX)
+      width = DEPTH_RAW_WIDTH_TWO;
+   if (DIV_ROUND_UP(pixels, width) > SGX544_T1_SIZE_MAX)
+      return false;
+   zls_kick(ctx, res);
+   *d = (struct sgx_depth_inplace){
+      .size = {w, h},
+      .across = DIV_ROUND_UP(res->zls_w, ZLS_HT_BLOCK),
+      .image = {width, DIV_ROUND_UP(pixels, width)},
+   };
+   *flat = res->zls_flat.on; /* (known once the render is submitted) */
+   if (*flat && res->zls_flat.depth != 0.0f && res->zls_flat.depth != 1.0f)
+      return false;
+   *va = *flat ? flat_depth_va(ctx, res->zls_flat.depth != 0.0f) : res->zls.va;
+   return *va != 0;
+}
+
+/* the renders that store into the ZLS buffer are done */
+static void
+zls_settle(struct sgx_context *ctx, struct sgx_resource *res)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+
    if (ctx->recording_zs == res && sgx_recording(ctx))
       sgx_flush_frame(ctx);
    simple_mtx_lock(&screen->lock);
@@ -1439,10 +1808,22 @@ zls_sync_for_map(struct sgx_context *ctx, struct sgx_resource *res)
    if (screen->hw)
       sgxws_wait_idle(screen->hw, 2000);
    simple_mtx_unlock(&screen->lock);
+}
+
+/* before a map of a depth/stencil buffer: what renders stored is brought
+ * into the CPU copy */
+static void
+zls_sync_for_map(struct sgx_context *ctx, struct sgx_resource *res)
+{
+   if (!res->zls_stored || !res->zls.map || !res->data || !res->zls_w)
+      return;
+   zls_settle(ctx, res);
+   zls_image_dump(res);
    zls_read(res);
    res->zls_stored = false;
    /* (a GPU copy already gave the sampled copy what the CPU copy now has) */
    res->zls_unsampled = res->texture && !res->zls_sampled;
+   res->zls_sampled = false;
 }
 
 /* The CPU about to read res's texels where they are (the CPU copy, or a
@@ -1643,6 +2024,8 @@ sgx_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
       ptrans->stride = 0;
       ptrans->layer_stride = 0;
       *out = ptrans;
+      if (sgx_nosubmit() && ((usage & PIPE_MAP_READ) || !(usage & PIPE_MAP_WRITE)))
+         memset((uint8_t *)res->data + box->x, 0, box->width);
       return (uint8_t *)res->data + box->x;
    }
 
@@ -1660,9 +2043,19 @@ sgx_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
       (uintptr_t)stride *
       util_format_get_nblocksy(prsc->format, u_minify(prsc->height0, level));
    *out = ptrans;
-   return base + box->z * ptrans->layer_stride +
-          util_format_get_nblocksy(prsc->format, box->y) * stride +
-          util_format_get_stride(prsc->format, box->x);
+   uint8_t *ptr = base + box->z * ptrans->layer_stride +
+                  util_format_get_nblocksy(prsc->format, box->y) * stride +
+                  util_format_get_stride(prsc->format, box->x);
+
+   if (sgx_nosubmit() && ((usage & PIPE_MAP_READ) || !(usage & PIPE_MAP_WRITE))) {
+      unsigned row_bytes = util_format_get_stride(prsc->format, box->width);
+      unsigned rows = util_format_get_nblocksy(prsc->format, box->height);
+
+      for (int z = 0; z < box->depth; z++)
+         for (unsigned r = 0; r < rows; r++)
+            memset(ptr + z * ptrans->layer_stride + (size_t)r * stride, 0, row_bytes);
+   }
+   return ptr;
 }
 
 static void
@@ -1755,6 +2148,49 @@ spare_get(struct sgx_context *ctx, struct sgx_resource *res, uint32_t done)
    return sp;
 }
 
+/* the box x0..x1, y0..y1 of a level and layer holds all of the dirty box d */
+static bool
+box_covers(const struct sgx_tex_box *d, unsigned level, unsigned layer, unsigned x0, unsigned y0,
+           unsigned x1, unsigned y1)
+{
+   return d->level == level && d->layer == layer && x0 <= d->x0 && y0 <= d->y0 &&
+          x1 >= d->x1 && y1 >= d->y1;
+}
+
+/* the box is all there is of the texture */
+static bool
+box_is_texture(const struct sgx_resource *res, unsigned x0, unsigned y0, unsigned x1, unsigned y1)
+{
+   const struct pipe_resource *prsc = &res->base;
+
+   return !prsc->last_level && prsc->target == PIPE_TEXTURE_2D && prsc->depth0 == 1 &&
+          prsc->array_size == 1 && !x0 && !y0 && x1 >= prsc->width0 && y1 >= prsc->height0;
+}
+
+/* the sampled copy can be made straight from the ZLS buffer: a 24-bit depth texture of one level that a
+ * render of its size, or a larger one, stored at one sample */
+static bool
+zls_direct_ok(const struct sgx_resource *res)
+{
+   const uint32_t w = res->base.width0, h = res->base.height0;
+
+   return debug_get_option_sgx_depth_copy() == DEPTH_COPY_VAL_DIRECT && res->zls_stored &&
+          sgx_tex544_layout(&res->base) && sgx544_tex_is_z24(res->base.format) &&
+          box_is_texture(res, 0, 0, w, h) && MIN2(w, h) >= SGX544_DEPTH_BLOCK && res->zls_samples <= 1 &&
+          res->zls_w >= w && res->zls_h >= h && sgxws_bo_valid(&res->bo) && !res->rendered &&
+          !res->shared && !(sgx_drv_debug2 & (SGX_DEBUG2_NO_ROWS_COPIES | SGX_DEBUG2_TEX_COPY_INPLACE));
+}
+
+static bool
+zls_encode(struct sgx_resource *res)
+{
+   uint32_t flat;
+
+   memcpy(&flat, &res->zls_flat.depth, sizeof(flat));
+   return sgx544_tex_encode_depth((uint8_t *)res->bo.map, res->base.width0, res->base.height0,
+                                  res->zls_flat.on ? NULL : (const uint32_t *)res->zls.map, res->zls_w, flat);
+}
+
 /* every copy busy: the spare the GPU frees first, once it has (the frame
  * being recorded sent first when it samples that one), rather than every
  * render waited for; NULL when the texture takes no spares */
@@ -1794,14 +2230,30 @@ spare_wait(struct sgx_context *ctx, struct sgx_resource *res)
  * every update threw the CPU/GPU overlap away.  So a busy copy is left to
  * its renders and an idle spare takes over, brought up to date from the CPU
  * copy first; only with every copy busy and no room for another does the
- * write wait.
+ * write wait; on the SGX544 the list of copies renders read (copy_writable)
+ * has another, encoded whole.
+ *
+ * from_zls: the box is the whole texture, and it comes from the ZLS buffer, not from the CPU copy
+ * (zls_direct_ok).
  */
 static void
-tex_write(struct sgx_context *ctx, struct sgx_resource *res, unsigned level,
-          unsigned layer, unsigned x0, unsigned y0, unsigned x1, unsigned y1,
-          const void *rows, size_t stride)
+tex_write_from(struct sgx_context *ctx, struct sgx_resource *res, unsigned level, unsigned layer,
+               unsigned x0, unsigned y0, unsigned x1, unsigned y1, bool from_zls,
+               const void *rows, size_t stride)
 {
    uint32_t done = ctx->hw ? sgxws_done_seq(ctx->hw) : 0;
+   const bool listed = sgx_core_usse2(sgx_screen(ctx->base.screen)->core) &&
+                       !(sgx_drv_debug2 & (SGX_DEBUG2_NO_ROWS_COPIES |
+                                           SGX_DEBUG2_TEX_COPY_INPLACE));
+   const bool whole = listed && box_is_texture(res, x0, y0, x1, y1);
+
+   if (!sgxws_bo_valid(&res->bo)) {
+      /* its own buffer is made when it is needed (sgx_tex544_rows_need) */
+      res->write_gen544++;
+      if (!level)
+         res->level0_gen++;
+      return;
+   }
 
    res->tex_written = true;
    /* the sampled copy is the newer now (sgx_resource_zls_direct) */
@@ -1813,13 +2265,17 @@ tex_write(struct sgx_context *ctx, struct sgx_resource *res, unsigned level,
       /* a render may sample the decoded copy: the next draw rebuilds it */
       res->srgb16_ok = false;
 
-      if (!sp) {
+      if (!sp && listed && !res->shared && !res->rendered && sgx_recording(ctx) != res) {
+         if (sgx_tex544_bo_writable(ctx, res) && !whole)
+            for (unsigned l = 0; l <= res->base.last_level; l++)
+               sgx_tex_encode_level(res, l);
+      } else if (!sp) {
          ctx->stats.tex_flushes += ctx->stats.on;
          sp = spare_wait(ctx, res);
+         /* no spare to take: wait for the renders, then write in place */
+         if (!sp)
+            sgx_finish(ctx);
       }
-      /* no spare to take: wait for the renders, then write in place */
-      if (!sp)
-         sgx_finish(ctx);
       if (sp) {
          struct sgxws_bo b;
          uint32_t u = res->use_seq;
@@ -1864,7 +2320,9 @@ tex_write(struct sgx_context *ctx, struct sgx_resource *res, unsigned level,
          }
          b = res->bo;
          res->bo = sp->bo, res->use_seq = sp->use_seq;
-         if (sp->n_dirty == SGX_ALT_ALL) {
+         if (whole) {
+            /* (all of it is written below) */
+         } else if (sp->n_dirty == SGX_ALT_ALL) {
             for (unsigned l = 0; l <= res->base.last_level; l++)
                if (!all || l != level)
                   sgx_tex_encode_level(res, l);
@@ -1878,14 +2336,27 @@ tex_write(struct sgx_context *ctx, struct sgx_resource *res, unsigned level,
          sp->bo = b, sp->use_seq = u, sp->n_dirty = 0;
       }
    }
-   if (rows)
-      sgx_tex_encode_rows(res, level, rows, stride, x0, y0, x1, y1);
-   else
-      sgx_tex_encode_box(res, level, layer, x0, y0, x1, y1);
+   if (!from_zls || !zls_encode(res)) {
+      if (from_zls)
+         zls_read(res); /* (no memory for the padding's row) */
+      if (rows)
+         sgx_tex_encode_rows(res, level, rows, stride, x0, y0, x1, y1);
+      else
+         sgx_tex_encode_box(res, level, layer, x0, y0, x1, y1);
+   }
+   sgx_tex_update_fprint(res);
+   res->write_gen544++;
    for (unsigned i = 0; i < res->n_spares; i++)
       spare_dirty_add(&res->spare[i], level, layer, x0, y0, x1, y1);
    if (level == res->cube0_level)
       res->level0_gen++;
+}
+
+static void
+tex_write(struct sgx_context *ctx, struct sgx_resource *res, unsigned level, unsigned layer, unsigned x0,
+          unsigned y0, unsigned x1, unsigned y1, const void *rows, size_t stride)
+{
+   tex_write_from(ctx, res, level, layer, x0, y0, x1, y1, false, rows, stride);
 }
 
 /* the rows of a layer of a volume's level in its CPU copy, laid out as
@@ -1931,7 +2402,7 @@ sgx_resource_vol_prepare(struct sgx_context *ctx, struct pipe_resource *prsc,
          return;
    }
    rt = sgx_resource(res->vol_rt);
-   if (!rt->texture || !rt->data)
+   if (!rt->texture || !rt->data || !sgx_tex544_rows_need(sgx_screen(pscreen), rt))
       return;
    /* the render into it for an earlier layer was stored (vol_store waits
     * for it): the stand-in is idle, and takes this layer as the tiles'
@@ -1944,6 +2415,7 @@ sgx_resource_vol_prepare(struct sgx_context *ctx, struct pipe_resource *prsc,
       memcpy((uint8_t *)rt->data + y * dst_stride, src + y * src_stride,
              src_stride);
    sgx_tex_encode_box(rt, 0, 0, 0, 0, w, h);
+   sgx_tex_update_fprint(rt);
    rt->rendered = 0;
    pipe_resource_reference(&ctx->vol_target, prsc);
    ctx->vol_level = level;
@@ -2023,8 +2495,25 @@ sgx_resource_tex_va(const struct sgx_resource *res)
 void
 sgx_resource_zls_for_sampling(struct sgx_context *ctx, struct sgx_resource *res)
 {
+   struct sgx_zls_image img;
+
+   /* sampled where it lies: submitted, not waited for, as a render target sampled in place is */
+   if (sgx_resource_zls_image(res, &img)) {
+      zls_kick(ctx, res);
+      if (res->zls_flat.on) {
+         zls_settle(ctx, res);
+         sgx_resource_zls_unflatten(res);
+      }
+      return;
+   }
    if (!(res->zls_stored || res->zls_unsampled) || !res->zls.map ||
-       !res->zls_w || !zls_texture(res))
+       !res->zls_w ||
+       (sgx_core_usse2(sgx_screen(ctx->base.screen)->core)
+           ? !res->data ||
+                !(sgx_tex_depth(res->base.format) ||
+                  sgx544_depth_target_sampled(res)) ||
+                !sgx544_tex_is_2d(res->base.target) || res->base.array_size > 1
+           : !zls_texture(res)))
       return;
    if (sgx_resource_zls_direct(res)) {
       /* sampled in place: only the render that stores it goes first, which
@@ -2034,7 +2523,8 @@ sgx_resource_zls_for_sampling(struct sgx_context *ctx, struct sgx_resource *res)
       ctx->stats.zls_direct += ctx->stats.on;
       return;
    }
-   /* the sampled copy has it already (a GPU copy since the last store) */
+   /* the sampled copy has it already (a GPU copy since the last store, or the SGX544's straight
+    * from the ZLS buffer: zls_direct_ok) */
    if (res->zls_sampled)
       return;
    /* or gets it from the GPU: a render from the ZLS buffer into it, which
@@ -2043,11 +2533,25 @@ sgx_resource_zls_for_sampling(struct sgx_context *ctx, struct sgx_resource *res)
       ctx->stats.zls_gpu += ctx->stats.on;
       return;
    }
+
+   const bool direct = zls_direct_ok(res);
+   uint64_t t;
+
    ctx->stats.zls_copied += ctx->stats.on;
-   zls_sync_for_map(ctx, res);
-   tex_write(ctx, res, res->zls_level, res->zls_layer, 0, 0, ~0u, ~0u, NULL,
-             0);
+   if (res->zls_stored)
+      zls_settle(ctx, res);
+   t = ctx->stats.on ? os_time_get_nano() : 0;
+   if (!direct)
+      zls_sync_for_map(ctx, res);
+   tex_write_from(ctx, res, res->zls_level, res->zls_layer, 0, 0, ~0u, ~0u, direct, NULL, 0);
    res->zls_unsampled = false;
+   res->zls_sampled = direct;
+   if (ctx->stats.on) {
+      ctx->stats.zcopy_ns += os_time_get_nano() - t;
+      ctx->stats.zcopy_px += (uint64_t)res->base.width0 * res->base.height0;
+      ctx->stats.zcopies++;
+      ctx->stats.zcopies_direct += direct;
+   }
 }
 
 /* A depth texture that fits the ZLS layout (sgx_tex_zls_fits), attached
@@ -2123,6 +2627,7 @@ sgx_resource_cube0(struct sgx_context *ctx, struct sgx_resource *res,
    if (ctx->hw && !sgxws_seq_done(ctx->hw, res->use_seq))
       sgx_finish(ctx);
    sgx_tex_encode_cube0(res, level);
+   sgx_tex_update_cube0_fprint(res, sgx_tex_cube0_size(&res->base));
    res->cube0_gen = res->level0_gen;
    return true;
 }
@@ -2196,7 +2701,12 @@ sgx_resource_tail(struct sgx_context *ctx, struct sgx_resource *res,
    stale_catch_up(res, res->stale);
    if (ctx->hw && !sgxws_seq_done(ctx->hw, res->use_seq))
       sgx_finish(ctx);
+   if (!sgxws_bo_valid(&res->bo)) {
+      res->tail_from = last;
+      return;
+   }
    sgx_tex_set_tail(res, last);
+   sgx_tex_update_fprint(res);
    spares_stale(res); /* the spares have the old tail */
 }
 
@@ -2232,7 +2742,10 @@ sgx_transfer_unmap(struct pipe_context *pctx, struct pipe_transfer *ptrans)
       if (whole_level(res, ptrans->level, &ptrans->box))
          res->stale &= ~(1u << ptrans->level);
       if (ctx->stats.on) {
-         ctx->stats.tex_ns += os_time_get_nano() - t;
+         t = os_time_get_nano() - t;
+         ctx->stats.tex_ns += t;
+         if (sgx_tex544_shadowed(&res->base))
+            p_atomic_add(&sgx_screen(pctx->screen)->rows544_write_ns, t);
          ctx->stats.tex_writes++;
       }
       /* the layer a framebuffer renders into: its stand-in takes the write */
@@ -2332,10 +2845,62 @@ sgx_is_dmabuf_modifier_supported(struct pipe_screen *pscreen, uint64_t modifier,
    return modifier == DRM_FORMAT_MOD_LINEAR && format_shareable(format);
 }
 
+/*
+ * EGL_KHR_partial_update: the window buffer's damage for the frame about to
+ * be drawn (no rectangles: the whole buffer).  Kept as the tiles a render
+ * into the buffer may change (begin_frame), so a compositor that redraws
+ * only its damage pays for those tiles alone.  A buffer that can't take a
+ * partial render (multisampled, a volume, past the mask) keeps every tile.
+ */
+static void
+sgx_resource_set_damage_region(struct pipe_screen *pscreen, struct pipe_resource *prsc,
+                               unsigned int nrects, const struct pipe_box *rects)
+{
+   struct sgx_screen *screen = sgx_screen(pscreen);
+   struct sgx_resource *res = sgx_resource(prsc);
+   bool ok = prsc->target == PIPE_TEXTURE_2D && prsc->nr_samples <= 1 && nrects;
+
+   simple_mtx_lock(&screen->lock);
+   if (ok && !res->damage)
+      res->damage = CALLOC_STRUCT(sgxws_tile_mask);
+   res->partial = ok && res->damage &&
+                  sgx_damage_tiles(prsc->width0, prsc->height0, rects, nrects, res->damage);
+   simple_mtx_unlock(&screen->lock);
+}
+
+/* Planes on the display device past one primary a CRTC: overlays a compositor can put a
+ * client's buffer on.  Without the universal-planes cap only overlays are listed, with it
+ * the primaries too: either way more planes than CRTCs. */
+static bool
+display_has_planes(const struct renderonly *ro)
+{
+   drmModeResPtr res;
+   drmModePlaneResPtr planes;
+   bool more = false;
+
+   if (!ro || ro->kms_fd < 0)
+      return false;
+   res = drmModeGetResources(ro->kms_fd);
+   planes = drmModeGetPlaneResources(ro->kms_fd);
+   if (res && planes)
+      more = planes->count_planes > (uint32_t)res->count_crtcs;
+   drmModeFreePlaneResources(planes);
+   drmModeFreeResources(res);
+   return more;
+}
+
 void
 sgx_resource_screen_init(struct sgx_screen *screen)
 {
+   /* the SGX544's displays (no IOMMU); other cores keep their buffers until measured */
+   screen->display_planes = sgx_core_usse2(screen->core) &&
+                            !(sgx_drv_debug2 & SGX_DEBUG2_NO_PLANES) &&
+                            display_has_planes(screen->ro);
    screen->base.resource_create = sgx_resource_create;
+   /* partial renders are the SGX544's (its region array's tiles) */
+   if (sgx_core_usse2(screen->core) &&
+       !(sgx_drv_debug2 & SGX_DEBUG2_NO_PARTIAL))
+      screen->base.set_damage_region = sgx_resource_set_damage_region;
    screen->base.resource_from_user_memory = sgx_resource_from_user_memory;
    screen->base.resource_destroy = sgx_resource_destroy;
    screen->vbo_slabs_ok =
@@ -2379,6 +2944,26 @@ sgx_clear_depth_stencil(struct pipe_context *pctx, struct pipe_surface *dst,
        !sgx_render_condition_passes(sgx_context(pctx)))
       return;
    util_clear_depth_stencil(pctx, dst, flags, depth, stencil, x, y, w, h);
+}
+
+static void *sgx_texture_map(struct pipe_context *pctx, struct pipe_resource *prsc, unsigned level,
+                             unsigned usage, const struct pipe_box *box,
+                             struct pipe_transfer **out);
+
+/* SGX_DEBUG=hosttime: a map's time (its wait and readback), into the winsys's host phases */
+static void *
+sgx_transfer_map_host_timed(struct pipe_context *pctx, struct pipe_resource *prsc,
+                            unsigned level, unsigned usage, const struct pipe_box *box,
+                            struct pipe_transfer **out)
+{
+   struct sgx_context *ctx = sgx_context(pctx);
+   uint64_t t = os_time_get_nano();
+   void *p = prsc->target == PIPE_BUFFER ? sgx_transfer_map(pctx, prsc, level, usage, box, out)
+                                         : sgx_texture_map(pctx, prsc, level, usage, box, out);
+
+   if (ctx->hw)
+      sgxws_host_time_add(ctx->hw, SGXWS_HOST_PHASE_MAP, os_time_get_nano() - t);
+   return p;
 }
 
 /* 16-bit unorm render targets at 8 bits (sgx_resource.rt8); SGX_NO_RT8=1:
@@ -2577,6 +3162,10 @@ sgx_resource_context_init(struct sgx_context *ctx)
 {
    ctx->base.buffer_map = sgx_transfer_map;
    ctx->base.texture_map = sgx_texture_map;
+   if (sgx_drv_debug2 & SGX_DEBUG2_HOST_TIME) {
+      ctx->base.buffer_map = sgx_transfer_map_host_timed;
+      ctx->base.texture_map = sgx_transfer_map_host_timed;
+   }
    ctx->base.buffer_unmap = sgx_transfer_unmap;
    ctx->base.texture_unmap = sgx_texture_unmap;
    ctx->base.transfer_flush_region = sgx_transfer_flush_region;
