@@ -107,6 +107,7 @@ jobs:
         run: |
           set -eux
           SGX_MESA_BUILD=$PWD/build/mesa sh mesa/build.sh debian
+          python3 mesa/tests/stack_probes.py build/mesa/debian/install/opt/sgx/lib/libgallium-*.so
 
       # Cedarview: the display is gma500 (PCI) and powervr_sgx sits on an
       # auxiliary device of its function, which libdrm doesn't describe. The
@@ -274,9 +275,11 @@ jobs:
         run: |
           set -eux
           SGX_MESA_BUILD=$PWD/build/mesa SGX_MESA_LIBDIR=lib/i386-linux-gnu SGX_NINJA_ARGS="-k 0" \
-          SGX_MESA_MESON_ARGS="--cross-file=$PWD/cross-i386.txt -Dwerror=true -Dbuild-tests=true -Dc_args=-Wno-error=stringop-overflow -Dcpp_args=-Wno-error=deprecated-declarations -Dc_link_args=-Wl,--no-warn-rwx-segments,-rpath,/opt/sgx/lib/i386-linux-gnu -Dcpp_link_args=-Wl,--no-warn-rwx-segments,-rpath,/opt/sgx/lib/i386-linux-gnu" \
+          SGX_MESA_C_ARGS=-Wno-error=stringop-overflow SGX_MESA_CPP_ARGS=-Wno-error=deprecated-declarations \
+          SGX_MESA_MESON_ARGS="--cross-file=$PWD/cross-i386.txt -Dwerror=true -Dbuild-tests=true -Dc_link_args=-Wl,--no-warn-rwx-segments,-rpath,/opt/sgx/lib/i386-linux-gnu -Dcpp_link_args=-Wl,--no-warn-rwx-segments,-rpath,/opt/sgx/lib/i386-linux-gnu" \
             sh mesa/build.sh debian 2>&1 | tee build-i386.log
           file -L build/mesa/debian/install/opt/sgx/lib/i386-linux-gnu/libgallium-*.so | grep 'ELF 32-bit'
+          python3 mesa/tests/stack_probes.py build/mesa/debian/install/opt/sgx/lib/i386-linux-gnu/libgallium-*.so
 
       - name: Tests (i386)
         run: |
