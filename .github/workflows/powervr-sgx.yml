@@ -267,10 +267,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Restore the kernel tarball
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: linux-${{ env.LINUX_VERSION }}.tar.xz
           key: linux-${{ env.LINUX_VERSION }}
@@ -297,7 +297,7 @@ jobs:
           cp powervr_sgx_test powervr_sgx_blit out-i686/
           file out-i686/*
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: powervr-sgx-tools-i686
           path: out-i686/
