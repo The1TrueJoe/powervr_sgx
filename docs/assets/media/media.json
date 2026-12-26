@@ -1,0 +1,43 @@
+{
+  "about": "Frames read back from the GPU, for the website's gallery, first one largest. Add a capture by dropping the file here and adding its row; a row with no `file` is an empty slot the site marks as wanted. Every capture says the release or commit, the board and the frame rate.",
+  "frames": [
+    {
+      "file": "openarena.webp",
+      "title": "OpenArena, five bots",
+      "alt": "OpenArena with five bots on oa_dm4 at 1280x720, moving, drawn by the open stack",
+      "caption": "OpenArena with five bots at 1280x720: 39 FPS in play, about 22 while recording.",
+      "taken": "v0.3.0 on a CE5300 board, read back from the GPU"
+    },
+    {
+      "file": "firefox-webgl2.webp",
+      "title": "WebGL 2 in Firefox",
+      "alt": "A WebGL 2.0 page in Firefox reporting WebGL GLSL ES 3.00 on PowerVR SGX545, with 216 instanced cubes in one draw call",
+      "caption": "Firefox ESR running WebGL 2 on the GPU: 216 instanced cubes in one draw call, 9 FPS.",
+      "taken": "v0.3.0 on a CE5300 board, read back from the GPU"
+    },
+    {
+      "file": "glmark2-jellyfish.webp",
+      "title": "glmark2, jellyfish",
+      "alt": "The jellyfish scene from glmark2 at 1280x720, animated",
+      "caption": "glmark2's jellyfish scene at 1280x720: 23 FPS.",
+      "taken": "v0.3.0 on a CE5300 board, read back from the GPU"
+    },
+    {
+      "file": "supertuxkart.png",
+      "title": "SuperTuxKart",
+      "alt": "SuperTuxKart racing on the lighthouse track with its OpenGL 3.1 renderer",
+      "caption": "SuperTuxKart 1.4 on its OpenGL 3.1 renderer at 854x480: 3 to 7 FPS.",
+      "taken": "v0.3.0 on a CE5300 board, read back from the GPU"
+    },
+    {
+      "title": "The Xorg desktop",
+      "caption": "Xfce under Xorg with glamor, every window drawn by the GPU.",
+      "wanted": "A capture from the board lab is on its way."
+    },
+    {
+      "title": "More glmark2 scenes",
+      "caption": "glmark2's ideas, phong and desktop scenes.",
+      "wanted": "A capture from the board lab is on its way."
+    }
+  ]
+}

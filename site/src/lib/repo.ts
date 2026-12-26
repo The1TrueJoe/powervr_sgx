@@ -2,6 +2,7 @@
 // Facts the site reads from the repository at build time, so the README, the
 // docs and the site never disagree.
 import fs from 'node:fs';
+import { getCollection } from 'astro:content';
 import path from 'node:path';
 import { GITHUB, REPO, REPO_ROOT, rewriteHref, withBase } from './paths.mjs';
 
@@ -262,3 +263,11 @@ export const fmtDate = (iso?: string) =>
 	iso
 		? new Date(iso).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })
 		: '';
+
+/** A draft's notes start with a "> **Draft.**" note (docs/RELEASING.md). */
+export const isDraft = (body?: string) => /^\s*>\s*\*\*Draft\b/.test(body ?? '');
+
+/** The release notes of published releases, newest first; drafts are left out. */
+export async function publishedNotes() {
+	return (await getCollection('releases')).filter((r) => !isDraft(r.body)).sort((a, b) => byVersionDesc(a.id, b.id));
+}
