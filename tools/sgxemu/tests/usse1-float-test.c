@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "usse1.h"
+#include "../src/usse1.h"
 
 #define TEST_WORD_LOW_BITS 32
 
