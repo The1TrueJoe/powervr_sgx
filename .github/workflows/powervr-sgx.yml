@@ -58,10 +58,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: The board tree (board config, patches, drivers)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ${{ vars.BOARD_TREE_REPO || 'The1TrueJoe/openHC' }}
           ref: ${{ env.DIST_REF }}
@@ -77,13 +76,13 @@ jobs:
             bc bison flex libelf-dev libssl-dev cpio ccache musl-tools sparse qemu-system-x86 python3-mako
 
       - name: Restore the kernel tarball
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: linux-${{ env.LINUX_VERSION }}.tar.xz
           key: linux-${{ env.LINUX_VERSION }}
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/ccache
           key: ccache-${{ env.LINUX_VERSION }}-${{ github.sha }}
@@ -203,7 +202,7 @@ jobs:
           ls -l out out/modules
           cat out/version
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: powervr-sgx-${{ env.SET }}
           path: out/
@@ -216,7 +215,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: sgx-disasm, from sgx.xml (the fuzzer's reference decoder)
         run: |
           set -eux

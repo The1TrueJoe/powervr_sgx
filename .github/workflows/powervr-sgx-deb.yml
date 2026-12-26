@@ -99,8 +99,7 @@ jobs:
       # artifact suffix: none for amd64, as before
       ASUF: ${{ matrix.arch == 'i386' && '-i386' || '' }}
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Host tools
         run: |
           sudo apt-get update -qq
@@ -115,7 +114,7 @@ jobs:
           fi
 
       - name: Restore the kernel tarball
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: linux-${{ env.LINUX_VERSION }}.tar.xz
           key: linux-${{ env.LINUX_VERSION }}
@@ -195,7 +194,7 @@ jobs:
             file -L $(find hroot -path '*/scripts/mod/modpost' -type f) | grep -q 'ELF 32-bit.*Intel 80386'
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: powervr-sgx-deb-cedarview-${{ matrix.flavor }}${{ env.ASUF }}${{ env.LOCKDEP }}
           path: out/
@@ -208,7 +207,7 @@ jobs:
           sudo chmod 666 /dev/kvm || true
           sh drm/ci/qemu-boot.sh out/linux-image-$LINUX_VERSION-sgx${FLAVOR}_*_$DEB_ARCH.deb $DEB_ARCH
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && matrix.flavor == 'release'
         with:
           name: qemu-console-${{ matrix.arch }}${{ env.LOCKDEP }}
