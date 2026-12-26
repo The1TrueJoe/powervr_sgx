@@ -1119,7 +1119,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
       }
    } else {
       t->va = res->bo.va + res->plane_offset;
-      if (res->pitch != ALIGN_POT(w, 8))
+      if (res->pitch != align(w, sgx_tex_row_align(view->texture->screen)))
          return false;
    }
    return t->t1_format != 0;

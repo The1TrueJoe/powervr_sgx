@@ -549,12 +549,32 @@ flat_even(unsigned n, unsigned other)
    return n > 1 && other > 1 ? align(n, 2) : n;
 }
 
+/* the step a linear level's rows are rounded up to, in texels: 8 (TEX.md
+ * section 1), or the core's (linear_row_align); SGX_HT_ROW_ALIGN overrides
+ * it for a probe */
+unsigned
+sgx_tex_row_align(const struct pipe_screen *pscreen)
+{
+   static int env = -1;
+   unsigned a = sgx_screen((struct pipe_screen *)pscreen)->core->linear_row_align;
+
+   if (env < 0) {
+      const char *s = getenv("SGX_HT_ROW_ALIGN");
+
+      env = s ? (int)strtoul(s, NULL, 0) : 0;
+   }
+   if (env > 0 && util_is_power_of_two_nonzero(env))
+      a = env;
+   return a ? a : 8;
+}
+
 /* a linear level's row pitch in texels: a flat chain's (sgx_tex_flat_chain),
- * otherwise the width on 8 texels (TEX.md section 1) */
+ * otherwise the width on the core's step (sgx_tex_row_align) */
 unsigned
 sgx_tex_row_pitch(const struct pipe_resource *prsc, unsigned w, unsigned h)
 {
-   return sgx_tex_flat_chain(prsc) ? flat_even(w, h) : align(w, 8);
+   return sgx_tex_flat_chain(prsc) ? flat_even(w, h)
+                                   : align(w, sgx_tex_row_align(prsc->screen));
 }
 
 /* a linear level's rows on the device */
