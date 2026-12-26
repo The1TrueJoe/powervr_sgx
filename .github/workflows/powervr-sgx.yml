@@ -251,6 +251,47 @@ jobs:
           PROFILE=ce5300 SGXEMU_GUEST_TRACE=2 BUSYBOX=/bin/busybox sh tools/sgxemu/ci/guest-ci.sh linux-$LINUX_VERSION \
             powervr_sgx_test "$RUNNER_TEMP/sgxemu"
 
+  # The test tools, static i686, for 32-bit x86 boards that run them from RAM (a CE4100).
+  board-tools-i686:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore the kernel tarball
+        uses: actions/cache@v4
+        with:
+          path: linux-${{ env.LINUX_VERSION }}.tar.xz
+          key: linux-${{ env.LINUX_VERSION }}
+
+      - name: The kernel's i386 uAPI headers
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-multilib
+          [ -f linux-$LINUX_VERSION.tar.xz ] ||
+            curl -sfLO https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-$LINUX_VERSION.tar.xz
+          tar xf linux-$LINUX_VERSION.tar.xz
+          make -C linux-$LINUX_VERSION ARCH=i386 headers_install INSTALL_HDR_PATH=$PWD/hdr
+
+      - name: powervr_sgx_test and powervr_sgx_blit
+        run: |
+          set -eux
+          I="-I hdr/include -I hdr/include/drm -I drm/powervr_sgx/include/uapi/drm"
+          gcc -m32 -static -O2 -fno-strict-aliasing -Wall -Wextra -Werror $I \
+            -o powervr_sgx_test drm/tests/powervr_sgx_test.c
+          gcc -m32 -static -O2 -fno-strict-aliasing -Wall -Wno-unused-function $I -I tools/tex \
+            -o powervr_sgx_blit drm/tests/powervr_sgx_blit.c tools/tex/sgxtex.c
+          mkdir -p out-i686
+          cp powervr_sgx_test powervr_sgx_blit out-i686/
+          file out-i686/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: powervr-sgx-tools-i686
+          path: out-i686/
+          retention-days: 14
+
   # The validator's instruction check on the host: the kernel's own
   # pvrsgx_usse.c against random, mutated and per-form words, every accepted
   # one disassembled by sgx-disasm, built from sgx.xml (drm/tests/usse_fuzz).
