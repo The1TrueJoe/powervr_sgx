@@ -1,0 +1,11 @@
+# The pass-count floor of the full dEQP-GLES2 run on the emulated SGX545 (sgxemu-deqp.yml's
+# summary job). Cases that end passing (Pass, UnexpectedImprovement(Pass), Flake, KnownFlake)
+# over all shards must reach baseline - margin.
+#
+# The margin covers the model's lost completion signal: two or three times a shard the
+# driver logs "job timed out ... done word X for X ... resetting" (the microkernel finished,
+# no SW_EVENT reached the host), and the cases run during the reset fail. The worst full run
+# so far ended 19 Pass short of the baseline; the margin is three times that. Tighten it,
+# and make the shards blocking again, once that signal is fixed.
+baseline 15949
+margin 60
