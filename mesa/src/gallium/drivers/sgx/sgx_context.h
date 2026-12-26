@@ -937,10 +937,6 @@ struct sgx_context {
 
    struct sgxws_ctx *hw;
    struct sgxws_prog vs_xy, vs_xyz, fs_uniform;
-   /* USSE2: a stage's constants, the integer words as floats (usse2_constants) */
-   uint32_t float_consts544[2][SGX_MAX_CONST_K];
-   /* USSE2: what compile_shader() makes the program for (sgx_usse2_specialize) */
-   struct sgx_usse2_spec usse2_spec;
    /* the debug and probe knobs the draws read, read once */
    struct sgx_draw_knobs knobs;
    /* USSE2: set while a program is compiled for probe values (SGX_DEBUG=specpatch): the
@@ -1096,18 +1092,9 @@ struct sgx_context {
    bool tbo_failed;
    struct pipe_sampler_state *samplers[PIPE_MAX_SAMPLERS]; /* fragment */
    struct pipe_sampler_view *views[PIPE_MAX_SHADER_SAMPLER_VIEWS]; /* fragment */
-   /* SGX544: the fragment units whose depth texture the draw reads where it was rendered, how and at
-    * what address (zls_for_used_views, for each draw) */
-   uint32_t inplace_units;
-   struct sgx_depth_inplace inplace[SGX_SPEC_TEX_UNITS];
-   uint32_t inplace_va[SGX_SPEC_TEX_UNITS];
-   uint32_t inplace_flat; /* those of one value: their address is in flat_depth */
-   uint8_t read544[PIPE_MAX_SHADER_SAMPLER_VIEWS]; /* SGX544: which of its texture's buffers a
-                                                      unit's words name (enum sgx544_read) */
    /* the vertex stage's (sgx_vtf) */
    struct pipe_sampler_state *vs_samplers[PIPE_MAX_SAMPLERS];
    struct pipe_sampler_view *vs_views[PIPE_MAX_SHADER_SAMPLER_VIEWS];
-   uint8_t vs_read544[PIPE_MAX_SHADER_SAMPLER_VIEWS]; /* (read544 for these) */
    /* the geometry stage's, read by its pass (gs_draw) */
    struct pipe_sampler_state *gs_samplers[PIPE_MAX_SAMPLERS];
    struct pipe_sampler_view *gs_views[PIPE_MAX_SHADER_SAMPLER_VIEWS];
@@ -1221,10 +1208,6 @@ struct sgx_context {
    /* how the SGX544 draw's polygons are drawn (PIPE_POLYGON_MODE_*) while draw_unfilled draws their
     * edges or vertices; FILL, 0, for every other draw */
    unsigned unfilled544;
-   /* the stipples set, the bound one (NULL: none set yet) and how many had a number */
-   struct sgx_stipple stipples[SGX_STIPPLES_MAX];
-   const struct sgx_stipple *stipple;
-   uint32_t n_stipples;
    /* an instanced draw's instances drawn as one (batch_draw), 0 otherwise */
    unsigned batch_instances;
    bool warned_shader, warned_prim, warned_blend, warned_varyings, warned_cube,
@@ -1283,6 +1266,26 @@ struct sgx_context {
    int spill_sa[2];
    unsigned spill_mem[2];
    unsigned spill_per;
+
+   /* The SGX544's draw state (26 KB), last: the other cores' draws keep the
+    * offsets and pages of a build without it (-Dsgx-cores) */
+   /* USSE2: a stage's constants, the integer words as floats (usse2_constants) */
+   uint32_t float_consts544[2][SGX_MAX_CONST_K];
+   /* USSE2: what compile_shader() makes the program for (sgx_usse2_specialize) */
+   struct sgx_usse2_spec usse2_spec;
+   /* SGX544: the fragment units whose depth texture the draw reads where it was rendered, how and at
+    * what address (zls_for_used_views, for each draw) */
+   uint32_t inplace_units;
+   struct sgx_depth_inplace inplace[SGX_SPEC_TEX_UNITS];
+   uint32_t inplace_va[SGX_SPEC_TEX_UNITS];
+   uint32_t inplace_flat; /* those of one value: their address is in flat_depth */
+   uint8_t read544[PIPE_MAX_SHADER_SAMPLER_VIEWS]; /* SGX544: which of its texture's buffers a
+                                                      unit's words name (enum sgx544_read) */
+   uint8_t vs_read544[PIPE_MAX_SHADER_SAMPLER_VIEWS]; /* (read544 for these) */
+   /* the stipples set, the bound one (NULL: none set yet) and how many had a number */
+   struct sgx_stipple stipples[SGX_STIPPLES_MAX];
+   const struct sgx_stipple *stipple;
+   uint32_t n_stipples;
 };
 
 /* a transform feedback buffer: where the next vertex goes, in bytes from
