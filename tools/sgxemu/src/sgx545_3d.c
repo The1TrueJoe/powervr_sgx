@@ -1217,7 +1217,9 @@ static bool pbe_store(struct sgxemu *e, struct sgxemu_tile *tile, const uint32_t
 	unsigned int xmax = FIELD_GET(PBE_W0_X_MASK, pbe[1]);
 	unsigned int ymax = FIELD_GET(PBE_W0_Y_MASK, pbe[1]);
 	unsigned int pitch = (FIELD_GET(PBE_W2_PITCH_MASK, pbe[2]) + 1) * PBE_PITCH_UNIT_PX;
-	unsigned int fmt = FIELD_GET(PBE_SIDE_FORMAT_MASK, side), bpp;
+	/* SGX535: b2 is the full-tile flag, not a format bit (board: sideband 0x004 = 8888) */
+	unsigned int fmt = FIELD_GET(PBE_SIDE_FORMAT_MASK & ~(sgx535(e) ?
+					SGX535_PBE_SIDE_FULL_TILE_FLAG : 0), side), bpp;
 	uint32_t addr = pbe[3] & PBE_W3_ADDR_MASK, dummy;
 	bool twiddled = side & PBE_SIDE_TWIDDLED_FLAG;
 
