@@ -107,14 +107,16 @@ ht_hook(unsigned k)
 }
 
 /* DOUTU words 1 and 2's grant of a pixel task's temporaries, on a core
- * that grants them there (ht_doutu1_temps; at least two, for a blend's
- * products in the color out) */
+ * that grants them there (ht_doutu1_temps): in fours, as the SGX530 rounds
+ * its pixel size (a program of 5 temporaries drew a quarter of its pixels
+ * wrong with 7 granted, right with 8; 2026-12-26), so at least four, two of
+ * them a blend's products in the color out */
 static void
 doutu_temps(const struct sgxws_ctx *c, unsigned temps, uint32_t prim[3])
 {
    if (!c->dev->core->ht_doutu1_temps)
       return;
-   temps = MIN2(MAX2(temps, 2), 63);
+   temps = MIN2(ALIGN_POT(MAX2(temps, 2), 4), 60);
    prim[1] |= (temps & 31u) << 27;
    prim[2] |= temps >> 5;
 }
