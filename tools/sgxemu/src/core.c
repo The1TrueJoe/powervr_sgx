@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "pixel.h"
+#include "sgx545.h"
 #include "usse2_jit.h"
 
 #define NS_PER_S			1000000000ull
@@ -364,6 +365,8 @@ static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t 
 					  SGX_CR_SOFT_RESET_USE_RESET_FLAG)))
 				return;
 			edm_reset(e);
+			if (e->p->family == SGXEMU_FAMILY_SGX535)
+				sgxemu_3d545_use_reset(e);
 			b->w[SGX_CR_BIF_INT_STAT / 4] &= ~(SGX_CR_BIF_INT_STAT_FAULT_REQ_MASK |
 							   SGX530_CR_BIF_INT_STAT_RW_FLAG |
 							   SGX_CR_BIF_INT_STAT_FAULT_TYPE_MASK);

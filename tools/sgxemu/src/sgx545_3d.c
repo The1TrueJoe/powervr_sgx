@@ -273,6 +273,8 @@ struct sgx545_3d {
 	float pend_z[SGXEMU_TILE_PIXELS];
 	bool pend[SGXEMU_TILE_PIXELS];
 	uint32_t sa[128];			/* the pixel tasks' secondaries (the EDM's are its own) */
+	bool use_held;				/* SGX535: a transfer ran, no USE reset since */
+	uint32_t held;				/* SGX535: transfer kicks waiting for that reset */
 };
 
 static bool sgx535(const struct sgxemu *e)
@@ -1099,6 +1101,18 @@ bool sgxemu_3d545_write(struct sgxemu *e, unsigned int core, uint32_t off, uint3
 	return true;
 }
 
+/* a SOFT_RESET of the USE: a held transfer starts */
+void sgxemu_3d545_use_reset(struct sgxemu *e)
+{
+	struct sgx545_3d *st = e->r545;
+
+	if (!st)
+		return;
+	st->use_held = false;
+	st->kicked |= st->held;
+	st->held = 0;
+}
+
 bool sgxemu_3d545_pending(const struct sgxemu *e)
 {
 	return e->r545 && e->r545->kicked;
@@ -1124,6 +1138,14 @@ void sgxemu_3d545_run(struct sgxemu *e)
 			sgxemu_fail(e, "3D: a kick on core %u: one core is modeled", c);
 			continue;
 		}
+		/* hardware (SGX535): after a transfer the next one's pixel tasks wait for a
+		 * SOFT_RESET USE pulse */
+		if (sgx535(e) && transfer && st->use_held) {
+			sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG,
+				    "3D: the transfer waits: no USE soft reset since the last one");
+			st->held |= BIT(c);
+			continue;
+		}
 		if (!transfer) {
 			sc = st->scene_set ? st->scene : sgxemu_ta545_scene(e);
 			if (sc && !st->scene_set && !sc->closed)
@@ -1135,6 +1157,7 @@ void sgxemu_3d545_run(struct sgxemu *e)
 		memcpy(edm_sa, e->sa[0], sizeof(edm_sa));
 		memcpy(e->sa[0], st->sa, sizeof(st->sa));
 		render_core(e, st, c, sc);
+		st->use_held = sgx535(e) && transfer;
 		memcpy(st->sa, e->sa[0], sizeof(st->sa));
 		memcpy(e->sa[0], edm_sa, sizeof(edm_sa));
 		/* the scene's pages go back before the end is raised, so a task the end starts
