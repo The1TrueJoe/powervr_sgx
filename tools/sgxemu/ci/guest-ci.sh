@@ -70,11 +70,24 @@ if grep -E 'warning:|error:' "$W/module.log"; then
 fi
 rm -rf "$W/modules" && mkdir -p "$W/modules"
 cp "$W/powervr_sgx/powervr_sgx.ko" "$W/modules/"
-# the DRM helpers the driver takes, where this kernel has them as modules
-for m in drivers/gpu/drm/drm_exec drivers/gpu/drm/drm_gpuvm drivers/gpu/drm/drm_shmem_helper \
-	drivers/gpu/drm/scheduler/gpu-sched; do
-	[ ! -f "$LINUX/$m.ko" ] || cp "$LINUX/$m.ko" "$W/modules/"
+# the modules powervr_sgx needs, where this kernel has them as modules, and theirs in turn
+# (drm_shmem_helper takes drm_kms_helper on kernels with the shmem fbdev): load.txt
+# lists them dependencies first
+: > "$W/modules/load.txt"
+need() {
+	grep -qx "$1" "$W/modules/load.txt" && return 0
+	set -- "$1" "$(find "$LINUX" -name "$1.ko" -o -name "$(echo "$1" | tr _ -).ko" | head -n 1)"
+	[ -n "$2" ] || return 0
+	for d in $(modinfo -F depends "$2" | tr , ' '); do
+		need "$d"
+	done
+	cp "$2" "$W/modules/$1.ko"
+	echo "$1" >> "$W/modules/load.txt"
+}
+for d in $(modinfo -F depends "$W/powervr_sgx/powervr_sgx.ko" | tr , ' '); do
+	need "$d"
 done
+echo "guest-ci: modules $(tr '\n' ' ' < "$W/modules/load.txt")"
 
 case $PROFILE in
 a31-mp2 | omap4470) CORE=sgx544 ;;
