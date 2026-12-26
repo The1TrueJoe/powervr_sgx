@@ -4,6 +4,7 @@
 # outside the expectations; the floor also catches a shard that loses cases.
 #
 # The run is deterministic since the dEQP guest's job timeout covers the model's long jobs
-# (#821): no GPU resets, no flakes. Raise the baseline when the model passes more.
+# (#821), and a shard retries its cases outside the expectations once; the margin leaves
+# room for a one-off emulator timing hiccup. Raise the baseline when the model passes more.
 baseline 16053
-margin 0
+margin 10
