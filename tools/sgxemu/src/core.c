@@ -407,6 +407,14 @@ static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t 
 			sgxemu_raise(e, c, SGX_CR_EVENT_STATUS2, SGX544_CR_EVENT_STATUS2_DCU_INVAL_FLAG);
 		return;
 	case SGX544_CR_0804:
+		/* SGX535: b28 invalidates the data cache (none modeled), done at once in b26 */
+		if (e->p->family == SGXEMU_FAMILY_SGX535) {
+			b->w[off / 4] = v & ~SGX535_CR_0804_DC_INVAL_FLAG;
+			if (v & SGX535_CR_0804_DC_INVAL_FLAG)
+				sgxemu_raise(e, c, SGX_CR_EVENT_STATUS,
+					     SGX535_CR_EVENT_STATUS_DC_INVAL_DONE_FLAG);
+			return;
+		}
 		b->w[off / 4] = v & ~SGX_CR_0804_MADD_INVAL_FLAG;
 		if (v & SGX_CR_0804_MADD_INVAL_FLAG)
 			sgxemu_raise(e, c, SGX_CR_EVENT_STATUS, SGX_CR_EVENT_STATUS_TCU_INVAL_FLAG);

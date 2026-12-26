@@ -297,6 +297,8 @@
 #define SGX544_CR_0AB8			0x0ab8
 #define   SGX544_CR_0AB8_RESET_RAW		0x00000004
 #define SGX544_CR_0804			0x0804
+#define   SGX535_CR_0804_DC_INVAL_FLAG		BIT(28)
+#define   SGX535_CR_EVENT_STATUS_DC_INVAL_DONE_FLAG	BIT(26)
 #define   SGX544_CR_0804_RESET_RAW		0x00000600
 /* b28 starts the MADD cache invalidate, done in EVENT_STATUS b26 (sgxsim.py cr804) */
 #define   SGX_CR_0804_MADD_INVAL_SHIFT		28
