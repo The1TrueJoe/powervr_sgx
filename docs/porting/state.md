@@ -115,6 +115,7 @@ before you compare times.
 
 Command streams show what the GPU was asked to do; they don't show how long each unit
 took. For that, sample registers while the application runs:
+
 - **`tools/regs/regsample.c`** polls a fixed list of named registers through `/dev/mem`
   and records each change with a TSC timestamp. Among them are:
   - `CLKGATESTATUS` (0x008): which units are clocked;

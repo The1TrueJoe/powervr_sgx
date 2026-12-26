@@ -40,7 +40,7 @@ buffer). Before each `SGX_DOKICK` it also copies every buffer of GPU memory the 
 mapped.
 
 The first traced `gles2tri` produced 445 bridge calls and **not one mapping**. The cause
-showed up in `nm -D --undefined-only the stock services library, which lists `syscall@GLIBC_2.0` next to
+showed up in `nm -D --undefined-only` on the stock services library, which lists `syscall@GLIBC_2.0` next to
 `mmap64`: The stock services library maps GPU memory with a raw `syscall(__NR_mmap2)`, passing a kernel cookie
 as the page offset. Once the tracer hooked `syscall()` too, the next capture held 445 calls,
 434 memory snapshots and 217 mappings (20.5 MB).

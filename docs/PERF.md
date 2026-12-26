@@ -590,6 +590,7 @@ How:
 - **Color clamp** (649281d): `clamp(color, 0, 1)` goes, since the U8 `pck` saturates.
 
 What still holds temporaries:
+
 - internal registers (the stock compiler's `efo` keeps `mat4 * v` partials in i0/i1);
 - C10 lowp math in internal registers;
 - `smlsi` swizzled repeats (`a.zxyw * b` in place);
