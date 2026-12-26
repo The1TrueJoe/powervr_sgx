@@ -278,7 +278,7 @@ Module parameters
     one. Default none.
 
 ``sgx544_msaa``, ``sgx544_zls``, ``sgx544_vis``
-    the SGX544's 4x multisampled renders (default off), depth and stencil
+    the SGX544's 4x multisampled renders (default on), depth and stencil
     kept across renders (``DRM_POWERVR_SGX_EXT_SGX544_ZLS``, default on) and
     occlusion-query results (``DRM_POWERVR_SGX_EXT_VIS_RESULTS``, default
     on). Off, the extension isn't offered and a render that names it is
