@@ -193,7 +193,7 @@ flowchart TB
 | Firmware | [`ukernel/`](ukernel/) | The open microkernel for the GPU's embedded processor, in USSE assembly, built with our own assembler. |
 | GL driver | [`mesa/`](mesa/) | `sgx`, a Mesa gallium driver with a NIR to USSE compiler, kept as a patch series on Mesa 26.2.5. |
 | Tools | [`tools/`](tools/) | The ISA assemblers and disassemblers, the offline microkernel emulator, decoders and hardware tests. |
-| Emulator | [`tools/sgxemu/`](tools/sgxemu/) | An emulated SGX, by [Andrew Haines](https://github.com/andrewd207), as a QEMU device or a library. CI runs the real kernel driver, microkernel and GL driver on it with no board. The SGX544 is done; the SGX545 and SGX530 are in progress. |
+| Emulator | [`tools/sgxemu/`](tools/sgxemu/) | An emulated SGX, by [Andrew Haines](https://github.com/andrewd207), as a QEMU device or a library. CI runs the real kernel driver, microkernel and GL driver on it with no board. The SGX544 is done. On the SGX545 the microkernel and the kernel tests run, and drawing is in progress; the SGX530 is in progress. |
 | Packages | [`.github/workflows/`](.github/workflows/) | The Debian 13 packages, built and tested in CI on every release. |
 | Test stick | [`kit/`](kit/) | The live Debian USB image for Cedarview testers. |
 | Website | [`site/`](site/) | The project website, built from this README and `docs/`, published with the apt repository. |
