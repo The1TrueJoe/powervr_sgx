@@ -132,7 +132,6 @@ endif
 # the patch series, the source overlay, the uAPI header.
 
 ifeq ($(BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_SGX),y)
-MESA3D_PATCH_DEPENDENCIES += powervr-sgx
 MESA3D_GALLIUM_DRIVERS-y += sgx
 
 define MESA3D_POWERVR_SGX_OVERLAY
@@ -157,4 +156,11 @@ $(eval $(generic-package))
 
 ifeq ($(BR2_PACKAGE_POWERVR_SGX_FIRMWARE),y)
 $(POWERVR_SGX_TARGET_BUILD): | mesa3d-source
+endif
+
+# mesa3d's overlay reads this package's sources. mesa3d.mk is evaluated before
+# external trees, so MESA3D_PATCH_DEPENDENCIES would come too late: order its
+# patch step directly.
+ifeq ($(BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_SGX),y)
+$(MESA3D_TARGET_PATCH): | powervr-sgx-patch
 endif
