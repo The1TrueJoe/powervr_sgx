@@ -113,7 +113,10 @@ main(int argc, char **argv)
 
    /* z: dEQP's min transform's layers (16.8 x / 127 - 2.4 over a 127 grid),
     * its mag one's (3.2 x / 127 + 6.4), then a sweep around every .5 */
-   float *z = malloc(n * sizeof(float)), *pos = malloc(n * 2 * sizeof(float));
+   /* one allocation, positions then layers: where two allocations land depends on the driver's
+    * own ones before, and two client arrays close together are copied as one span, so
+    * driver-diff saw the same values laid out in another order (mesa/tests/driver-diff) */
+   float *pos = malloc(n * 3 * sizeof(float)), *z = pos + 2 * n;
    for (int i = 0; i < n; i++) {
       if (i < 128)
          z[i] = 16.8f * (float)i / 127.0f - 2.4f;

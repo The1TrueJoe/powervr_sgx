@@ -73,13 +73,13 @@
       "firmware": ["powervr_sgx/sgx544.usse"],
       "kconfig": ["DRM_POWERVR_SGX", "DRM_POWERVR_SGX_OF"],
       "options": [],
-      "pending": "The SGX544 isn't in the driver on `dev` yet: its microkernel is, and its kernel part is still to land.",
+      "pending": "The SGX544's kernel part and OpenGL ES 2.0 driver are on `dev` behind `powervr_sgx.sgx544=1`; TA/3D overlap (#697), the OMAP4470 (#698) and its tooling (#705) are still to land.",
       "platforms": "Allwinner A31 (the port's board); TI OMAP5, AM57xx and Allwinner A83T untried",
-      "kernel": "Not on `dev` yet",
+      "kernel": "Runs the A31's SGX544MP2 behind `powervr_sgx.sgx544=1` (#695); the OMAP4470's single core comes with #698",
       "microkernel": "Image in the same source, lowered to USSE2 (`ukernel/cores/sgx544`): the one-list TA/3D overlap build the board runs; the in-tree driver doesn't load it yet",
-      "mesa": "The compiler's USSE2 backend is in tree (#610), with the port's shared fixes (#529); the driver doesn't run on the core yet",
-      "gating": "To come: off unless a module option asks",
-      "tests": "`ukernel/golden/sgx544.sha256`; `ukernel/test_usse2.py`; the rest to come with the core",
+      "mesa": "OpenGL ES 2.0: the Gallium driver and winsys build the core's frames (`sgx_draw544.c`, `sgx_frame544*.c`) through the compiler's USSE2 backend (#610, #666); OpenGL ES 3.0 pieces behind `SGX_ES3=1`, not reported",
+      "gating": "`powervr_sgx.sgx544=1`, off by default",
+      "tests": "`ukernel/golden/sgx544.sha256`; `ukernel/test_usse2.py`; `meson test --suite sgx` (`sgx2_compiler`, `sgx_tex544`, `sgx_frame544`, `sgx_fprint`, `sgx_drawbench` on a fake device); `mesa/tests/sgx_tri544.c` and the other `*544.c` programs on the board",
       "readme": [
         {
           "hardware": "Allwinner A31, A83T; TI OMAP4470, OMAP5, AM57xx; MediaTek MT6589, MT8125",
