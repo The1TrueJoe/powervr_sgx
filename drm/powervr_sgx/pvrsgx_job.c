@@ -946,19 +946,22 @@ static void poll_work_fn(struct work_struct *work)
 }
 
 /*
- * SGX530: how long the USE reset above waits, spinning: for the ISP's and the
- * 2D's clocks to go off, a look every 1 us for 2 ms at most; and each half of
- * the reset pulse, 5 us.
+ * SGX530 and SGX535: how long the USE reset below waits, spinning: for the
+ * ISP's and the 2D's clocks to go off (or the BIF's reads to drain), a look
+ * every 1 us for 2 ms at most; and each half of the reset pulse, 5 us.
  */
 #define SGX530_USE_RESET_CLOCKS_POLL_US		1
 #define SGX530_USE_RESET_CLOCKS_TIMEOUT_US	2000
 #define SGX530_USE_RESET_PULSE_US		5
 
 /*
- * SGX530: a transfer leaves the USE holding a resource; reset until the
- * missing free is found. Only when idle: no job, and the ISP's (b4) and
+ * SGX530 and SGX535: a transfer leaves the USE holding a resource; reset until
+ * the missing free is found. Only when idle: no job, and the ISP's (b4) and
  * 2D's (b0) clocks off. The USE's, TSP's and TA's stay on with no job
- * (idle, after a copy, after a TA timeout). The USE reset is bit 4.
+ * (idle, after a copy, after a TA timeout). The USE reset is bit 4. With
+ * every clock forced on (PVRSGX_QUIRK_CLOCKS_ON), the BIF's reads drained
+ * instead: on the SGX535 a transfer after a completed one rendered nothing
+ * without this reset.
  *
  * A host-tiled frame is a transfer per 16 tiles, so this runs before each:
  * it spins rather than sleeps, as each sleep cost more than the transfer.
@@ -966,13 +969,18 @@ static void poll_work_fn(struct work_struct *work)
 static void sgx530_use_reset(struct pvrsgx_device *sdev)
 {
 	const struct pvrsgx_core_regs *cr = sdev->cr;
-	const u32 busy = BIT(4) | BIT(0);
+	u32 busy = BIT(4) | BIT(0), reg = cr->clkgatestatus;
 	unsigned long flags;
 	bool idle;
 	u32 gate;
 
-	if (sdev->family->core != PVRSGX_CORE_SGX530)
+	if (sdev->family->core != PVRSGX_CORE_SGX530 &&
+	    sdev->family->core != PVRSGX_CORE_SGX535)
 		return;
+	if (sdev->family->quirks & PVRSGX_QUIRK_CLOCKS_ON) {
+		reg = cr->bif_mem_req_stat;
+		busy = cr->bif_mem_req_stat_reads;
+	}
 	spin_lock_irqsave(&sdev->fence_lock, flags);
 	idle = list_empty(&sdev->active);
 	spin_unlock_irqrestore(&sdev->fence_lock, flags);
@@ -980,9 +988,9 @@ static void sgx530_use_reset(struct pvrsgx_device *sdev)
 		return;
 	if (read_poll_timeout_atomic(sgx_rd, gate, !(gate & busy), SGX530_USE_RESET_CLOCKS_POLL_US,
 				     SGX530_USE_RESET_CLOCKS_TIMEOUT_US, false,
-				     sdev, cr->clkgatestatus)) {
-		drm_dbg_ratelimited(&sdev->base, "SGX530 USE reset skipped: clocks 0x%08x\n",
-				    gate);
+				     sdev, reg)) {
+		drm_dbg_ratelimited(&sdev->base, "%s USE reset skipped: 0x%04x 0x%08x\n",
+				    sdev->family->name, reg, gate);
 		return;
 	}
 	sgx_wr(sdev, SGX_CR_SOFT_RESET, SGX_CR_SOFT_RESET_USE_RESET);

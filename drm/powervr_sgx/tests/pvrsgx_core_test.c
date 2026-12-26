@@ -35,7 +35,7 @@ static void core_test_empty_window(struct kunit *test)
 static void core_test_unknown(struct kunit *test)
 {
 	KUNIT_EXPECT_NULL(test, pvrsgx_core_family_get(0));
-	KUNIT_EXPECT_NULL(test, pvrsgx_core_family_get(535));
+	KUNIT_EXPECT_NULL(test, pvrsgx_core_family_get(520));
 	KUNIT_EXPECT_NULL(test, pvrsgx_core_family_get(540));
 }
 
@@ -100,8 +100,9 @@ static void core_test_sgx545_values(struct kunit *test)
 /*
  * The SGX530: one directory list, 28 bits, BRN_28889 and the kicker count that
  * skips 0, imports synced through the DMA API, a 100 ms job timeout, a layout
- * the EDM reaches. No other family has the kicker quirk or a timeout of its
- * own; the SGX545 (x86, coherent) doesn't sync imports through the DMA API.
+ * the EDM reaches. Only the SGX535 shares the kicker quirk, and no other
+ * family has a timeout of its own; the SGX545 (x86, coherent) doesn't sync
+ * imports through the DMA API.
  */
 static void core_test_sgx530(struct kunit *test)
 {
@@ -118,7 +119,8 @@ static void core_test_sgx530(struct kunit *test)
 	for (unsigned int i = 0; i < ARRAY_SIZE(families); i++) {
 		if (families[i].core == 530)
 			continue;
-		KUNIT_EXPECT_FALSE(test, families[i].quirks & PVRSGX_QUIRK_KICKER_SKIP_ZERO);
+		KUNIT_EXPECT_EQ(test, !!(families[i].quirks & PVRSGX_QUIRK_KICKER_SKIP_ZERO),
+				families[i].core == PVRSGX_CORE_SGX535);
 		KUNIT_EXPECT_EQ(test, families[i].job_timeout_ms, 0);
 	}
 	KUNIT_EXPECT_FALSE(test, pvrsgx_core_family_get(545)->features &
@@ -227,6 +229,78 @@ static void core_test_sgx544_mp(struct kunit *test)
 }
 
 /*
+ * The SGX535 (CE4100): the SGX530's identity, clock and reset registers, the
+ * SGX545's BIF with one kick, its quirks and no others', the SGX545's render
+ * extensions and the SGX530's host-tiled transfer, gated off by default.
+ */
+static void core_test_sgx535(struct kunit *test)
+{
+	const u32 only535 = PVRSGX_QUIRK_BRN_23944 | PVRSGX_QUIRK_KICKER_DC_INVAL |
+			    PVRSGX_QUIRK_KICKER_INIT_ONE | PVRSGX_QUIRK_CLOCKS_ON;
+	const struct pvrsgx_core_family *f = pvrsgx_core_family_get(535);
+	const struct pvrsgx_core_regs *cr;
+	const char *param;
+
+	KUNIT_ASSERT_NOT_NULL(test, f);
+	cr = f->regs;
+	KUNIT_EXPECT_STREQ(test, f->name, "SGX535");
+	KUNIT_EXPECT_TRUE(test, pvrsgx_core_family_usable(f));
+	KUNIT_EXPECT_FALSE(test, pvrsgx_core_single_context(f));
+	KUNIT_EXPECT_FALSE(test, f->unisolated);
+	KUNIT_EXPECT_EQ(test, f->num_dir_lists, 16);
+	KUNIT_EXPECT_EQ(test, f->va_bits, 32);
+	KUNIT_EXPECT_EQ(test, f->isa, PVRSGX_ISA_SGX545);
+	KUNIT_EXPECT_PTR_EQ(test, f->heaps, pvrsgx_core_family_get(545)->heaps);
+	KUNIT_EXPECT_TRUE(test, f->event_pds_guessed);
+	KUNIT_EXPECT_TRUE(test, f->features & PVRSGX_FEATURE_DOUTU_OFFSET_BYTES);
+	KUNIT_EXPECT_FALSE(test, f->features & PVRSGX_FEATURE_MULTI_EVENT_KICK);
+	KUNIT_EXPECT_EQ(test, f->quirks, only535 | PVRSGX_QUIRK_KICKER_SKIP_ZERO);
+	KUNIT_EXPECT_EQ(test, f->pixel_event_cfg, 0x100ffe);
+	KUNIT_EXPECT_EQ(test, cr->core_id, 0x0010);
+	KUNIT_EXPECT_EQ(test, cr->core_revision, 0x0014);
+	KUNIT_EXPECT_EQ(test, cr->clkgatestatus, 0x0004);
+	KUNIT_EXPECT_EQ(test, cr->clkgatectl2, 0);
+	KUNIT_EXPECT_EQ(test, cr->event_kick2, 0);
+	KUNIT_EXPECT_EQ(test, cr->bif_bank0, SGX_CR_BIF_BANK0);
+	KUNIT_EXPECT_EQ(test, cr->bif_fault_addr, SGX_MMU_ADDR_MASK);
+	KUNIT_EXPECT_EQ(test, cr->bif_int_stat_fault_req, GENMASK(13, 0));
+	KUNIT_EXPECT_EQ(test, cr->bif_mem_req_stat_reads, GENMASK(7, 0));
+	KUNIT_EXPECT_EQ(test, cr->use_code_base_addr_shift, 7);
+	KUNIT_EXPECT_EQ(test, SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_ON), 0x00111111);
+	KUNIT_EXPECT_PTR_EQ(test, f->cmds, &pvrsgx_cmd_core_sgx535);
+	KUNIT_EXPECT_EQ(test, pvrsgx_cmd_ext_mask(f->cmds->cmds[PVRSGX_CMD_RENDER]),
+			BIT_ULL(DRM_POWERVR_SGX_EXT_SGX545_RENDER));
+	KUNIT_EXPECT_EQ(test, pvrsgx_cmd_ext_mask(f->cmds->cmds[PVRSGX_CMD_TA_KICK]),
+			BIT_ULL(DRM_POWERVR_SGX_EXT_SGX545_TA_KICK));
+	KUNIT_EXPECT_EQ(test, pvrsgx_cmd_ext_mask(f->cmds->cmds[PVRSGX_CMD_TRANSFER]),
+			BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER) |
+			BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_ZLS));
+	KUNIT_EXPECT_STREQ(test, pvrsgx_core_lookup(f, 0x01130000, 0x00010201)->name,
+			   "Intel CE4100 (SGX535 1.2.1)");
+	KUNIT_EXPECT_STREQ(test, pvrsgx_core_lookup(f, 0x01130000, 0x00010201)->fw_name,
+			   "powervr_sgx/sgx535_ukernel.bin");
+	KUNIT_EXPECT_NULL(test, pvrsgx_core_lookup(f, 0x01130000, 0x00010103));
+	KUNIT_EXPECT_FALSE(test, pvrsgx_core_enabled(PVRSGX_CORE_SGX535, &param));
+	KUNIT_EXPECT_STREQ(test, param, "sgx535");
+	for (unsigned int i = 0; i < ARRAY_SIZE(families); i++)
+		if (families[i].core != PVRSGX_CORE_SGX535)
+			KUNIT_EXPECT_EQ(test, families[i].quirks & only535, 0);
+}
+
+/*
+ * The EDM launch: on the SGX530 with edm_init, as before; always on the
+ * SGX535; never on the SGX545 or the SGX544.
+ */
+static void core_test_edm_launch(struct kunit *test)
+{
+	KUNIT_EXPECT_EQ(test, pvrsgx_core_edm_launch(pvrsgx_core_family_get(530)),
+			pvrsgx_edm_init);
+	KUNIT_EXPECT_TRUE(test, pvrsgx_core_edm_launch(pvrsgx_core_family_get(535)));
+	KUNIT_EXPECT_FALSE(test, pvrsgx_core_edm_launch(pvrsgx_core_family_get(545)));
+	KUNIT_EXPECT_FALSE(test, pvrsgx_core_edm_launch(pvrsgx_core_family_get(544)));
+}
+
+/*
  * Only Cedarview limits the CPU's wake-up latency, below its C4 exit (100 us)
  * and above C2's (20 us); the CE5300 shares the family but not the limit.
  */
@@ -253,6 +327,8 @@ static struct kunit_case pvrsgx_core_test_cases[] = {
 	KUNIT_CASE(core_test_sgx530),
 	KUNIT_CASE(core_test_sgx544),
 	KUNIT_CASE(core_test_sgx544_mp),
+	KUNIT_CASE(core_test_sgx535),
+	KUNIT_CASE(core_test_edm_launch),
 	KUNIT_CASE(core_test_cpu_latency),
 	{}
 };

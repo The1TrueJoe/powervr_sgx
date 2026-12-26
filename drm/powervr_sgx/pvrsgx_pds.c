@@ -110,8 +110,7 @@ void pvrsgx_pds_entry(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf b, u32 e)
 	u32 doutu = pvrsgx_doutu(sdev, pvrsgx_heaps(sdev)->kernel_code.base,
 				 sdev->fw.addr[PVRSGX_FW_UKERNEL] + e);
 
-	if (b == PVRSGX_FW_PDS0 && pvrsgx_edm_init &&
-	    pvrsgx_core_single_context(sdev->family)) {
+	if (b == PVRSGX_FW_PDS0 && pvrsgx_core_edm_launch(sdev->family)) {
 		/*
 		 * EDM launch (edm-path.md §2): the §9 bare-DOUTU event program — the
 		 * three fixed DOUTU words in an 8-word data interleave (code base 15 |

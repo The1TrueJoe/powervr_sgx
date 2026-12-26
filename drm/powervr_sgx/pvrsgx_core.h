@@ -15,6 +15,7 @@ struct pvrsgx_cmd_core;
  * tree's binding). The SGX545's revs (1014, 10131) are a different field.
  */
 #define PVRSGX_CORE_SGX530	530	/* TI OMAP3630, single context */
+#define PVRSGX_CORE_SGX535	535	/* Intel CE4100 */
 #define PVRSGX_CORE_SGX544	544	/* Allwinner A31's SGX544MP2, two cores */
 #define PVRSGX_CORE_SGX545	545	/* Intel CE5300, Cedarview, Clover Trail */
 
@@ -59,6 +60,24 @@ struct pvrsgx_cmd_core;
  * count's start at reset) is never taken: the count skips 0.
  */
 #define PVRSGX_QUIRK_KICKER_SKIP_ZERO		BIT(1)
+/*
+ * BRN_23944: a soft reset with a BIF page fault pending can hang the BIF, so
+ * the BIF is paused and the fault cleared first.
+ */
+#define PVRSGX_QUIRK_BRN_23944			BIT(2)
+/*
+ * The core reads the kicker word through its data cache: the cache is
+ * invalidated before each kick, or the core sees the count it read last and
+ * doesn't take the kick (SGX535).
+ */
+#define PVRSGX_QUIRK_KICKER_DC_INVAL		BIT(3)
+/*
+ * Every unit's clock forced on, not gated automatically: automatic gating is
+ * untried, and a USE register access while gated hung the core (SGX535).
+ */
+#define PVRSGX_QUIRK_CLOCKS_ON			BIT(4)
+/* The init kick isn't taken with the kicker count a reset leaves, 0: it carries 1. */
+#define PVRSGX_QUIRK_KICKER_INIT_ONE		BIT(5)
 
 /* The USSE instruction set, for the shader validator's tables. */
 enum pvrsgx_isa {
@@ -178,6 +197,7 @@ struct pvrsgx_core_regs {
 	u32 bif_ctrl_inval;		/* the directory cache invalidate, if not BIF_CTRL's */
 	u32 bif_ctrl_inval_all;
 	u32 bif_mem_req_stat;		/* BIF_MEM_REQ_STAT, 0 if unknown */
+	u32 bif_mem_req_stat_reads;	/* its reads field, 0 for the SGX545's */
 	u32 use_code_base_dm_shift;	/* USE_CODE_BASE's data-master field */
 	u32 use_code_base_addr_shift;	/* USE_CODE_BASE's address unit, log2 bytes */
 	u32 cr_b30;			/* unnamed, 0x100 at start on the SGX545 */
@@ -351,6 +371,12 @@ struct pvrsgx_core_family {
 	 * option (pvrsgx_core_enabled(), docs/CORES.md).
 	 */
 	bool unisolated;
+	/**
+	 * @edm_launch: The microkernel enters through the EDM launch event
+	 * program and its event PDS data words (pvrsgx_pds.c, pvrsgx_fw.c),
+	 * whatever edm_init says: what started the SGX535's microkernel.
+	 */
+	bool edm_launch;
 	/** @tile_w_log2: log2 of a tile's width in pixels (tiles are 16 high). */
 	u32 tile_w_log2;
 	/** @screen_y_shift: Where the TA command's screen size word puts h - 1. */
@@ -414,6 +440,12 @@ static inline bool pvrsgx_core_single_context(const struct pvrsgx_core_family *f
 
 extern bool pvrsgx_edm_init;
 extern bool pvrsgx_allow_unisolated;
+
+/* Whether the microkernel enters through the EDM launch (pvrsgx_pds.c). */
+static inline bool pvrsgx_core_edm_launch(const struct pvrsgx_core_family *f)
+{
+	return f->edm_launch || (pvrsgx_edm_init && pvrsgx_core_single_context(f));
+}
 
 /*
  * Whether the microkernel-written data is mapped EDM-protected: the firmware

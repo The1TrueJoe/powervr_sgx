@@ -1073,7 +1073,7 @@ static int init_script_part2(struct pvrsgx_device *sdev)
 		sgx_wr(sdev, cr->event_pds_data1, et->event_pds_data1);
 	}
 	sgx_wr(sdev, ev + cr->event_pds_base, event_pds_addr(sdev));
-	if (pvrsgx_edm_init && pvrsgx_core_single_context(sdev->family)) {
+	if (pvrsgx_core_edm_launch(fam)) {
 		/* §9 event-control words for the EDM launch (edm-path.md §2). */
 		sgx_wr(sdev, cr->event_pds_data0,
 		       probe_530(sdev,
@@ -1147,7 +1147,7 @@ static void deinit_script(struct pvrsgx_device *sdev)
 static void reset_drained(struct pvrsgx_device *sdev)
 {
 	const struct pvrsgx_core_regs *cr = sdev->cr;
-	const u32 m = SGX_CR_BIF_MEM_REQ_STAT_READS;
+	const u32 m = cr->bif_mem_req_stat_reads ?: SGX_CR_BIF_MEM_REQ_STAT_READS;
 	u32 reads = 0, left = 0;
 
 	sgx_wr(sdev, SGX_CR_SOFT_RESET, cr->soft_reset_cores);
@@ -1163,6 +1163,44 @@ static void reset_drained(struct pvrsgx_device *sdev)
 		       reads, left);
 	sgx_wr(sdev, SGX_CR_SOFT_RESET, cr->soft_reset_bif | cr->soft_reset_cores);
 	sgx_rd(sdev, SGX_CR_SOFT_RESET);
+}
+
+/* The data cache invalidate before a kick: a look every 1 us, for 1 ms at most. */
+#define KICK_DC_INVAL_POLL_US		1
+#define KICK_DC_INVAL_TIMEOUT_US	1000
+
+/*
+ * Before a kick, on a core that reads the kicker word through its data cache
+ * (PVRSGX_QUIRK_KICKER_DC_INVAL): invalidate it. What the kick announces may
+ * already be in the GPU's hands, so the caller kicks either way; a kick not
+ * taken is left to the job's timeout.
+ */
+void pvrsgx_fw_kick_inval(struct pvrsgx_device *sdev)
+{
+	u32 st;
+
+	if (!(sdev->family->quirks & PVRSGX_QUIRK_KICKER_DC_INVAL))
+		return;
+	sgx_wr(sdev, SGX535_CR_0804, SGX535_CR_0804_INIT | SGX535_CR_0804_DC_INVAL);
+	if (read_poll_timeout_atomic(sgx_rd, st, st & SGX535_CR_EVENT_STATUS_DC_INVAL_DONE,
+				     KICK_DC_INVAL_POLL_US, KICK_DC_INVAL_TIMEOUT_US, false,
+				     sdev, SGX_CR_EVENT_STATUS))
+		drm_err_ratelimited(&sdev->base, "kick: data cache invalidate not done\n");
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR, SGX535_CR_EVENT_STATUS_DC_INVAL_DONE);
+}
+
+/*
+ * The clocks at start: the DPM's on, every other unit's gated automatically;
+ * or every unit's on (PVRSGX_QUIRK_CLOCKS_ON).
+ */
+static u32 clkgatectl_start(struct pvrsgx_device *sdev)
+{
+	const struct pvrsgx_core_regs *cr = sdev->cr;
+
+	if (sdev->family->quirks & PVRSGX_QUIRK_CLOCKS_ON)
+		return SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_ON);
+	return (SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_AUTO) & ~cr->clkgatectl_dpm) |
+	       field_prep(cr->clkgatectl_dpm, SGX_CLKG_ON);
 }
 
 /*
@@ -1230,17 +1268,17 @@ int pvrsgx_fw_start(struct pvrsgx_device *sdev)
 	sdev->fw.cache_control |= PVRSGX_CC_INVAL_BIF_PD;
 	mutex_unlock(&sdev->ccb_lock);
 
-	/* Every unit's clock gated automatically, but the DPM's: it stays on. */
 	sgx_wr(sdev, SGX_CR_CLKGATECTL, probe_530(sdev, probe_clkgate) ? probe_clkgate :
-	       (SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_AUTO) & ~cr->clkgatectl_dpm) |
-	       field_prep(cr->clkgatectl_dpm, SGX_CLKG_ON));
+	       clkgatectl_start(sdev));
 	sgx_wr_opt(sdev, cr->clkgatectl2, SGX_CLKG_ALL(cr->clkgatectl2_units, SGX_CLKG_AUTO));
 	sgx_wr(sdev, pvrsgx_event_bank(sdev) + cr->event_pds_enable, 0);
 	sgx_wr(sdev, SGX_CR_EVENT_TIMER, 0);
 
 	pvrsgx_reset(sdev, true);
 
-	*(u32 *)sdev->fw.cpu[PVRSGX_FW_KICKER] = 0;
+	/* The count a reset leaves, or 1 where a kick with count 0 isn't taken. */
+	*(u32 *)sdev->fw.cpu[PVRSGX_FW_KICKER] =
+		sdev->family->quirks & PVRSGX_QUIRK_KICKER_INIT_ONE ? 1 : 0;
 	err = init_script_part2(sdev);
 	if (err)
 		return err;
@@ -1249,10 +1287,12 @@ int pvrsgx_fw_start(struct pvrsgx_device *sdev)
 	/* The image and the host control block are in memory before the kick. */
 	wmb();
 	/* The init kick; a core with one kick register (BRN_22934) takes it there. */
-	if (cr->event_kick2)
+	if (cr->event_kick2) {
 		sgx_wr(sdev, pvrsgx_event_bank(sdev) + cr->event_kick2, cr->event_kick2_now);
-	else
+	} else {
+		pvrsgx_fw_kick_inval(sdev);
 		sgx_wr(sdev, SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);
+	}
 
 	if (pvrsgx_edm_init && pvrsgx_core_single_context(sdev->family)) {
 		/*
@@ -1366,7 +1406,9 @@ void pvrsgx_fw_stop(struct pvrsgx_device *sdev)
 	u32 data[PVRSGX_KCMD_POWER_WORDS] = { 0, POWER_OFF };
 
 	if (sdev->fw_running) {
-		if (pvrsgx_edm_init && pvrsgx_core_single_context(sdev->family)) {
+		bool clocks_on = sdev->family->quirks & PVRSGX_QUIRK_CLOCKS_ON;
+
+		if (clocks_on || (pvrsgx_edm_init && pvrsgx_core_single_context(sdev->family))) {
 			/*
 			 * EDM bring-up stop. The DDK power-off (KCMD_POWER + the
 			 * POWER_STATUS poll) completes on the 530 — the microkernel is the
@@ -1377,7 +1419,15 @@ void pvrsgx_fw_stop(struct pvrsgx_device *sdev)
 			 * the clocks still up: drop power, drain the IRQ, run deinit_script,
 			 * then soft-reset. (A clean power-off that re-enables the clocks
 			 * before deinit_script can replace this once validated.)
+			 * A core with its clocks forced on stops the same way: its
+			 * power-off would gate them before deinit_script writes a
+			 * USE register.
 			 */
+			if (clocks_on) {
+				sgx_wr(sdev, SGX_CR_CLKGATECTL,
+				       SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_ON));
+				sgx_rd(sdev, SGX_CR_CLKGATECTL);
+			}
 			WRITE_ONCE(sdev->powered, false);
 			pvrsgx_irq_sync(sdev);
 			deinit_script(sdev);

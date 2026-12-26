@@ -134,14 +134,17 @@ jobs:
           set -eux
           # The checkout as this kernel needs it; the later steps build this copy too.
           sh drm/ci/compat.sh linux-$LINUX_VERSION drm/powervr_sgx
-          make -C linux-$LINUX_VERSION ARCH=x86_64 M=$PWD/drm/powervr_sgx W=1 modules 2>&1 | tee oot.log
+          # With the CE4100's PCI ID, which the in-tree build above leaves out.
+          make -C linux-$LINUX_VERSION ARCH=x86_64 M=$PWD/drm/powervr_sgx CONFIG_DRM_POWERVR_SGX_SGX535=y \
+            W=1 modules 2>&1 | tee oot.log
           if grep -E 'warning:|error:' oot.log; then exit 1; fi
 
       - name: The driver through sparse and checkpatch --strict
         run: |
           set -eux
           touch drm/powervr_sgx/*.c
-          make -C linux-$LINUX_VERSION ARCH=x86_64 M=$PWD/drm/powervr_sgx C=2 modules 2>&1 | tee sparse.log
+          make -C linux-$LINUX_VERSION ARCH=x86_64 M=$PWD/drm/powervr_sgx CONFIG_DRM_POWERVR_SGX_SGX535=y \
+            C=2 modules 2>&1 | tee sparse.log
           if grep -E 'powervr_sgx/.*(warning|error):' sparse.log; then exit 1; fi
           perl linux-$LINUX_VERSION/scripts/checkpatch.pl --strict --no-tree --terse -f \
             $(ls drm/powervr_sgx/*.[ch] | grep -v -e _trace.h -e '\.mod\.c$') drm/powervr_sgx/tests/*.c \

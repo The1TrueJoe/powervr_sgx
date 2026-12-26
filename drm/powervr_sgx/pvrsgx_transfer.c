@@ -123,7 +123,8 @@
  * Word 101 (+0x194), which the microkernel ORs into DMS_CTRL's partition fields
  * (b22-26). Its bits are not understood beyond the counts below: on the SGX530,
  * 7 pixel partitions stall a transfer after a few tiles, and 3 vertex and
- * 3 pixel do not.
+ * 3 pixel do not. The SGX535 takes the SGX530's: the most tiles per job of
+ * the values tried on a CE4100 (docs/porting/cores/sgx535.md).
  */
 #define XFER_UNK194_RAW_SGX530		0x06c00000
 #define XFER_UNK194_RAW_DEFAULT		0x07c00000
@@ -1144,7 +1145,8 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 	cmd->size = sizeof(*cmd);
 	cmd->flags = job->transfer.dst_twiddled ? PVRSGX_TRANSFER_DST_TWIDDLED : 0;
 	/* The microkernel ORs this into DMS_CTRL's partition fields (b22-26). */
-	cmd->unk_194 = job->ctx->sdev->family->core == PVRSGX_CORE_SGX530 ?
+	cmd->unk_194 = job->ctx->sdev->family->core == PVRSGX_CORE_SGX530 ||
+		       job->ctx->sdev->family->core == PVRSGX_CORE_SGX535 ?
 			      XFER_UNK194_RAW_SGX530 : XFER_UNK194_RAW_DEFAULT;
 	/* The SGX544's field is b22-25, and a plain transfer's is b25 alone. */
 	if (job->ctx->sdev->family->core == PVRSGX_CORE_SGX544)

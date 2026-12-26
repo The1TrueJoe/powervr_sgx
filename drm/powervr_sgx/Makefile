@@ -41,6 +41,11 @@ ifeq ($(CONFIG_DRM_POWERVR_SGX_EMU),y)
 ccflags-y += -DCONFIG_DRM_POWERVR_SGX_EMU=1
 endif
 
+# The same for the CE4100's PCI ID: CONFIG_DRM_POWERVR_SGX_SGX535=y
+ifeq ($(CONFIG_DRM_POWERVR_SGX_SGX535),y)
+ccflags-y += -DCONFIG_DRM_POWERVR_SGX_SGX535=1
+endif
+
 obj-$(CONFIG_DRM_POWERVR_SGX) += powervr_sgx.o
 else
 KDIR ?= /lib/modules/$(shell uname -r)/build

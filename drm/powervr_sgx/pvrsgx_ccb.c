@@ -20,6 +20,7 @@
 
 #include "pvrsgx_ccb.h"
 #include "pvrsgx_device.h"
+#include "pvrsgx_fw.h"
 
 #define CCB_WO 0
 #define CCB_RO 1
@@ -106,11 +107,13 @@ static int ccb_write(struct pvrsgx_device *sdev, enum pvrsgx_kcmd type, u32 cach
 	 * doorbell sets no EVENT_STATUS bit; the microkernel sees the write
 	 * offset differ from the read offset (docs/UKERNEL.md).
 	 */
-	if (sdev->cr->host_kick2)
+	if (sdev->cr->host_kick2) {
 		sgx_wr(sdev, pvrsgx_event_bank(sdev) + sdev->cr->event_kick2,
 		       sdev->cr->event_kick2_now);
-	else
+	} else {
+		pvrsgx_fw_kick_inval(sdev);
 		sgx_wr(sdev, pvrsgx_event_bank(sdev) + SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);
+	}
 	return 0;
 }
 
