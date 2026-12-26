@@ -74,6 +74,10 @@ and the package inside still says `0.2.0~rc1`.
 0. Put the notes in `docs/releases/v<version>.md` on `dev`; the tag's draft takes them.
    A draft of the notes carries a "Draft" note and **TODO** lines while work is still
    landing: none may be left when you tag.
+   Add the release's row to `docs/data/releases.json` (its API level and, after a whole
+   sweep, the tests each suite passed), and move `next` on. The website's charts read it;
+   a feature that lands changes its row in `docs/data/features.json`, a new capture goes in
+   `docs/assets/media/media.json`, and nothing under `site/` needs editing.
    Then merge `dev` into `main` with a merge commit, so `main`'s tree is `dev`'s. Releases
    are cut on `main`. Open the pull request from a branch cut from `dev`, such as
    `release-merge/v<version>`, never from `dev` itself: the repository deletes a pull
