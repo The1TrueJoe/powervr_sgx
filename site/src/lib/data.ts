@@ -240,7 +240,7 @@ export interface LabPerf {
 }
 
 /**
- * The board lab's dev benchmark history (sgx-lab's perf.json, fetched before
+ * The board lab's dev benchmark history (sgx-lab's perf-sgx545.json, fetched before
  * the build by scripts/fetch-lab.mjs), or null: the chart then shows its slot.
  */
 export async function labPerf(): Promise<LabPerf | null> {

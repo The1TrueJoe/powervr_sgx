@@ -32,30 +32,37 @@ checks below, but deploys nothing.
 | Speed against Intel's driver, API against Intel's | `README.md`, the "Results" table | Whoever measures again |
 | Contributor credits | `README.md`, the "Thanks" section | The pull request being thanked |
 | Help-wanted issues per core | `README.md`, the "Get involved" table | Whoever opens a core's tracking issue |
-| Speed on `dev`, commit by commit | The lab's `perf.json` | The board lab, on its own |
+| Speed on `dev`, commit by commit | The lab's `perf-sgx545.json` | The board lab, on its own |
 | Gallery | `docs/assets/media/media.json`, then the lab's `media.json` | The board lab, on its own; a capture by hand goes in `docs/assets/media/` |
 
-The lab's files come from the rolling `lab-data` release of
-[sgx-lab](https://github.com/The1TrueJoe/sgx-lab/releases/tag/lab-data).
-`scripts/fetch-lab.mjs` runs before every build (`prebuild`), downloads them into
-`public/lab/` (ignored by git), and leaves out anything over budget, without alt text, or
-naming a lab board instead of its chip. When the release is missing or unreachable the
-site still builds: the trend chart shows its empty slot and the gallery keeps the
-repository's frames. `SGX_LAB_DATA=off` skips the fetch; `SGX_LAB_DATA=<url>/` points it
-somewhere else.
+The lab publishes on two rolling releases of
+[sgx-lab](https://github.com/The1TrueJoe/sgx-lab/releases): `perf-sgx545.json` on
+`lab-data` (replaced on each benched `dev` commit), and `media.json` with its captures on
+`lab-data-media` (nightly on `dev` and on each release tag). `scripts/fetch-lab.mjs` runs
+before every build (`prebuild`), downloads them into `public/lab/` (ignored by git), and
+leaves out anything over budget, without alt text, or naming a lab board instead of its
+chip. When a release is missing or unreachable the site still builds: the trend chart
+shows its empty slot and the gallery keeps the repository's frames.
+`SGX_LAB_PERF_URL=<url>` and `SGX_LAB_MEDIA_URL=<directory>/` point the fetch somewhere
+else; `off` skips either.
 
 ### The lab's files
 
-`perf.json`:
+`perf-sgx545.json` (sgx-lab's `docs/history.md` has every field):
 
 ```json
 {
   "generated": "2026-12-25T07:00:00Z",
+  "core": "sgx545",
   "board": "a CE5300 board",
-  "metrics": [{ "id": "fill", "label": "Fill rate", "unit": "Mpix/s", "better": "higher" }],
-  "points": [{ "sha": "0123abcd…", "date": "2026-12-24T18:02:00Z", "pr": 760, "values": { "fill": 812 } }]
+  "metrics": [{ "id": "micro-fill", "label": "Fill", "unit": "FPS", "better": "higher" }],
+  "points": [{ "sha": "0123abcd", "date": "2026-12-24T18:02:00Z", "pr": 760, "branch": "dev",
+               "values": { "micro-fill": 812 }, "spread": { "micro-fill": 4 }, "n": { "micro-fill": 5 } }]
 }
 ```
+
+The trend chart draws the first three metrics with at least two points; `values` holds
+each metric's median.
 
 `media.json`, with each file beside it in the release:
 

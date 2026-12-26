@@ -63,7 +63,8 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
           npm run check-links
-          npm run check-data
+          # a branch from before the data checks has no check-data script
+          npm run --if-present check-data
 
       - uses: actions/upload-artifact@v4
         with:
