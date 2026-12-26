@@ -90,22 +90,28 @@
     {
       "id": "sgx535",
       "name": "SGX535",
-      "tier": "bring-up",
+      "tier": "experimental",
       "isa": "USSE1",
-      "firmware": ["powervr_sgx/sgx535.usse"],
+      "firmware": ["powervr_sgx/sgx535_ukernel.bin"],
       "kconfig": ["DRM_POWERVR_SGX", "DRM_POWERVR_SGX_SGX535"],
-      "options": [],
-      "pending": "The SGX535 is identified on a topic branch only: no release drives it yet.",
-      "platforms": "A CE4100 box; Intel Poulsbo (GMA 500) untried",
-      "kernel": "Identification only, on a topic branch; lands on `dev` behind a module option",
-      "microkernel": "Core configuration being written",
+      "options": [
+        {
+          "name": "sgx535",
+          "value": "1",
+          "meaning": "The SGX535 is experimental: transfer clears work on a CE4100, renders aren't tried yet. Use it for testing."
+        }
+      ],
+      "pending": "No release package is built with `DRM_POWERVR_SGX_SGX535` yet: the SGX535 needs a kernel or module built with it.",
+      "platforms": "A CE4100 box (rev 1.2.1); Intel Poulsbo (GMA 500) and Oak Trail (GMA 600) untried",
+      "kernel": "Runs the core with a directory per client: transfer clears come out right, copies partly; renders untried",
+      "microkernel": "Boots, takes commands and runs transfers on a CE4100",
       "mesa": "None yet",
-      "gating": "A module option, off by default, before the driver touches the core; its PCI ID also behind a Kconfig option that defaults to `n`",
-      "tests": "To come with the core",
+      "gating": "`DRM_POWERVR_SGX_SGX535`, then `powervr_sgx.sgx535=1`",
+      "tests": "`drm/powervr_sgx/tests/` (KUnit, the core table); the x86 builds",
       "readme": [
         {
           "hardware": "Intel CE4100 (Logitech Revue), CE3100, CE4200; Poulsbo (GMA 500), Oak Trail (GMA 600)",
-          "note": "on a CE4100 ([help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/562))"
+          "note": "off by default; first frames on a CE4100 ([help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/562))"
         }
       ]
     },
@@ -247,7 +253,7 @@
       "arch": ["i386"],
       "kernel": "none",
       "apt": null,
-      "note": "The SGX535 is in bring-up: nothing to install yet."
+      "note": "The SGX535 is experimental: it needs a kernel built with DRM_POWERVR_SGX_SGX535, which no release package is yet."
     }
   ],
   "chips": [
