@@ -23,7 +23,8 @@ checks below, but deploys nothing.
 
 | On the site | Source | Who updates it |
 |---|---|---|
-| Core tiers, the per-core diagram, the core ladder, issue links | `docs/data/cores.json` | Whoever moves a core, with `tools/cores/gen.py` for the docs tables |
+| Core tiers, the per-core diagram, the core ladder, `README.md`'s "What works" table | `docs/data/cores.json` (each core's `readme` rows for that table) | Whoever moves a core, then `python3 tools/cores/gen.py`; the cores-data check fails while a generated table is stale |
+| The home page's and `README.md`'s headline ("GMA 3600 netbooks get OpenGL 3.1") | The newest row and `next` in `docs/data/releases.json`, and the Cedarview chip in `docs/data/cores.json` | Nobody: it changes with the release row. `tools/cores/gen.py` writes the README copy; its frame is a Cedarview capture when the gallery has one (a `taken` naming Cedarview, a GMA 3600 or an N2600-style model), else the best frame |
 | Release list, API level per release, conformance chart | `docs/data/releases.json` | The release steps in `docs/RELEASING.md` |
 | Release dates and downloads | GitHub's releases API | Publishing the release |
 | Release notes, draft badges | `docs/releases/v*.md` | The release steps |
@@ -87,7 +88,8 @@ The site job runs these after `npm run build`; any failure fails the pull reques
 
 - `npm run check-links`: every link to a page, file or anchor of the site resolves.
 - `npm run check-data` (`scripts/check-data.mjs`):
-  - `README.md`'s "What works" and "Get involved" tiers agree with `docs/data/cores.json`;
+  - `README.md`'s "Get involved" tiers agree with `docs/data/cores.json`, and so do the
+    "What works" rows, which `tools/cores/gen.py` writes;
   - every published release note has a row in `docs/data/releases.json`, every row has a
     published note, and `next` is not published yet;
   - `README.md`'s "Conformance" table matches the row for the release its paragraph names;
