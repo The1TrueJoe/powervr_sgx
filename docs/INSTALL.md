@@ -342,6 +342,19 @@ From a release, take `linux-image-7.3.3-sgx_7.3.3-sgx….deb` (the headers packa
 it is only needed to build other kernel modules). Restart: the new kernel is the default
 in the boot menu, and Debian's stays under "Advanced options".
 
+### If the screen is black after the install
+
+Boot to recovery mode, a text console or ssh, remove the package, and restart. Debian's own
+`gma500` loads again:
+
+```bash
+sudo apt remove powervr-sgx-cedarview-dkms   # or: sudo dkms remove powervr_sgx --all
+sudo reboot
+```
+
+Without a console, press `e` on the GRUB entry and add `modprobe.blacklist=gma500_gfx` to the
+`linux` line, for that one boot.
+
 Cedarview with the DKMS package has had no hardware test yet: if you try it, run the test
 kit's check (issue #5) and report what it prints.
 
