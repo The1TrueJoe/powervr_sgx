@@ -193,6 +193,7 @@ not_timer_evt:
 tmr_tick_check:
         ; (Escape (b), the OOM terminate watchdog, was dropped: not DDK behavior. The next-OOM grant
         ; is the real scene-finish mechanism, and the teardown + 0x658 fixes removed the hang it guarded.)
+        kccb_dc_inval
         ld.a.d r5, r17, #SA_KCCBCTL [moe]
         wdf
         ld.a.d r6, r5, #0 [moe]                  ; kernel CCB write offset

@@ -103,6 +103,10 @@ init_set:
             xor r3, r3, r4
             st_sa SA_SELF, 0x39, 3               ; 0xb14 ^ 0xb20 at init
         .endif
+        .if INIT_EVENT_ACK                       ; the events left set from before the start
+            limm r0, #INIT_EVENT_ACK | EVENT_TIMER
+            str #CR_EVENT_HOST_CLEAR/4, r0
+        .endif
         limm r0, #UK_VERSION
         st.a.d r17, #SC_VERSION, r0 [moe]        ; advisory version word
         limm r0, #EDM_INIT_COMPLETE

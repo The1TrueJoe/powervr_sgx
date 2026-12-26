@@ -83,7 +83,13 @@ def program(core="sgx545", env=None):
     """The assembled Program (before encoding) for core."""
     if not os.path.isfile(core_file(core)):
         raise UsseError(f"unknown core {core!r} (no cores/{core}/core.usasm)")
-    return asm.assemble(SOURCE, defines=defines(env), prelude=[core_file(core)])
+    p = asm.assemble(SOURCE, defines=defines(env), prelude=[core_file(core)])
+    bank = p.symbols.get("TEMP_BANK", "r")
+    if bank != "r":                             # the working registers r<n> in another bank
+        for it in p.items:
+            if it.text:
+                it.text = re.sub(r"\br(\d+)\b", lambda m: bank + m.group(1), it.text)
+    return p
 
 
 def temps(p):

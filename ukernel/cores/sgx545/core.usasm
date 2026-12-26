@@ -247,6 +247,8 @@
                                          ; false-HWR a quiescent core between kicks.
         EVENT_TIMER_ENABLE = 0x01000000
         EVENT_TIMER = 0x20000000         ; EUR_CR_EVENT_STATUS bit 29: the timer event
+        INIT_EVENT_ACK = 0               ; EVENT_STATUS bits init acknowledges, with the timer's,
+                                         ; before it ends (0: none)
         CR_USE_INVAL = 0xA08             ; USE cache invalidate
         CR_PDS_INV0 = 0xAD0              ; PDS cache invalidate, TA side
         CR_PDS_INV1 = 0xAD4              ; PDS cache invalidate, 3D side
@@ -434,6 +436,9 @@
         .endtable
 ; start a transfer's 3D as the task's last register use (the SGX530 needs it, below)
         XFER_KICK_LAST = 0
+; invalidate the data cache before reading the kernel CCB's offsets outside a host kick
+; (the host invalidates it before each kick on a core that needs it)
+        KCCB_DC_INVAL = 0
         TRANSFERCMD_SHARED = 0xac        ; ui32SharedCmdCCBOffset points here; command base is 0xac before
 
 ; ---- per-core handler features (docs/porting/cores/) ------------------------
@@ -494,6 +499,7 @@
         .if !defined(ISA)                ; a core that includes this one may have said its own
             .isa usse1, sgx545           ; the instruction set, the .usse header's isa word: 1 USSE1, 2 USSE2
         .endif
+        TEMP_BANK = "r"                  ; the bank build.py assembles the working registers r<n> in
 
 ; ---- clock gating, reset, BIF (EUR_CR byte offsets and fields) --------------
         CR_CLKGATECTL = 0x000

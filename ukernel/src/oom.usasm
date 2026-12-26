@@ -356,6 +356,7 @@ kick_end:
         ; so re-raising the bit is idempotent and never storms.
         ; Not on the SGX530 (IDLE_ACTIVE_POWER): its host only acks the notice, and
         ; with the notice in, transfer jobs hang (#380).
+        kccb_dc_inval
         ld.a.d r1, r17, #SA_KCCBCTL [moe]
         wdf
         ld.a.d r2, r1, #0 [moe]                  ; write offset

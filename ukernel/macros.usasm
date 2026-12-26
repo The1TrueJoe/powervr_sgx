@@ -271,6 +271,15 @@ _fwpd%{_rl}:
         str #CR_MADD_INVAL/4, r4
         .endm
 
+; KCCB_DC_INVAL: invalidate the data cache before reading the kernel CCB's offsets
+; outside a host kick, so they come from memory. Uses r4-r6 (and the wait's).
+        .macro kccb_dc_inval
+        .if KCCB_DC_INVAL
+            madd_request
+            wait CR_EVENT_STATUS, EV_MADD_DONE, CR_EVENT_HOST_CLEAR
+        .endif
+        .endm
+
 ; Request a BIF/USE cache invalidate and wait for it (docs/UKERNEL.md §6).
 ; inv_reg is the PDS invalidate for this side (TA 0xad0, 3D 0xad4); the MADD
 ; (where the core has one) and USE caches are pulsed too, and their done bits

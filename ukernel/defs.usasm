@@ -41,6 +41,10 @@
             .error "OVERLAP needs MULTI_MEM_CONTEXTS: this core has one memory context"
         .endif
 
+        .if KCCB_DC_INVAL && !HAS_MADD
+            .error "KCCB_DC_INVAL needs the MADD (data) cache (HAS_MADD)"
+        .endif
+
 ; EVENT_STATUS bits the dispatcher acknowledges itself
         EV_TA_FINISHED = 0x2000          ; b13: a TA finished
         EV_PIXEL_END = 0x40000           ; b18: the pixel back-end's end of render
