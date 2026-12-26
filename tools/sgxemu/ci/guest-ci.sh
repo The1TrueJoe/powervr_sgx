@@ -27,6 +27,8 @@ QEMU_VERSION=8.2.2
 QEMU_URL=https://download.qemu.org/qemu-$QEMU_VERSION.tar.xz
 QEMU_SHA256=847346c1b82c1a54b2c38f6edbd85549edeb17430b7d4d3da12620e2962bc4f3
 PROFILE=${PROFILE:-a31-mp2}
+# the device's trace flags (SGXEMU_TRACE_*): a failed run prints the end of QEMU's log
+TRACE=${SGXEMU_GUEST_TRACE:-0}
 GUEST_TIMEOUT_S=300
 
 die() { echo "guest-ci.sh: $*" >&2; exit 3; }
@@ -89,8 +91,13 @@ echo "guest-ci: the guest, profile $PROFILE"
 set +e
 sh "$TOP/tools/sgxemu/run-guest.sh" --arch x86_64 --profile "$PROFILE" --qemu "$W/qemu" \
 	--kernel "$LINUX/arch/x86/boot/bzImage" --modules "$W/modules" \
-	--firmware "$W/ukernel/$CORE.fw" --test "$TEST" --timeout "$GUEST_TIMEOUT_S"
+	--firmware "$W/ukernel/$CORE.fw" --test "$TEST" --timeout "$GUEST_TIMEOUT_S" \
+	--trace "$TRACE" --keep "$W/guest-$PROFILE"
 RC=$?
+if [ $RC != 0 ] && [ -f "$W/guest-$PROFILE/qemu.log" ]; then
+	echo "guest-ci: the end of QEMU's log"
+	tail -n 300 "$W/guest-$PROFILE/qemu.log"
+fi
 set -e
 echo "guest-ci: run-guest.sh exit $RC"
 exit $RC

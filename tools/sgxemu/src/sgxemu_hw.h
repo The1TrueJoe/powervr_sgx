@@ -98,6 +98,8 @@
 #define   SGX_CR_EVENT_TIMER_RUN_FLAG		BIT(SGX_CR_EVENT_TIMER_RUN_SHIFT)
 #define   SGX_CR_EVENT_TIMER_PERIOD_MASK	GENMASK(23, 0)
 #define SGX544_CR_EVENT_KICK2		0x0ac0
+/* the SGX545's second doorbell, the host's init kick (UKERNEL.md, SGX_FEATURE_MULTI_EVENT_KICK) */
+#define SGX545_CR_EVENT_KICK2		0x0ae8
 #define   SGX_CR_EVENT_KICK2_NOW_SHIFT		0
 #define   SGX_CR_EVENT_KICK2_NOW_FLAG		BIT(SGX_CR_EVENT_KICK2_NOW_SHIFT)
 /* sgx544-a31.md "The first task ran": each reads 0x00010000 at idle; 0x0b10's low half counts fa440700 ends */

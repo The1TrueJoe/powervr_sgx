@@ -328,6 +328,12 @@ static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t 
 		if (e->p->family == SGXEMU_FAMILY_SGX544 && (v & SGX_CR_EVENT_KICK2_NOW_FLAG))
 			sgxemu_edm_kick(e, c);
 		return;
+	case SGX545_CR_EVENT_KICK2:
+		if (e->p->family == SGXEMU_FAMILY_SGX545 && (v & SGX_CR_EVENT_KICK2_NOW_FLAG))
+			sgxemu_edm_kick(e, c);
+		else
+			b->w[off / 4] = v;
+		return;
 	case SGX_CR_EVENT_KICK:
 		/* the SGX545's and SGX530's doorbell; on the SGX544 it starts nothing ("One event task per reset without fa440700") */
 		if (e->p->family != SGXEMU_FAMILY_SGX544) {
