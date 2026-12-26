@@ -132,9 +132,6 @@ struct sgx_core {
    bool ht_one_tile_ends;   /* the last-tile bit (in1 b2) isn't set on a
                                frame's only tile, so a one-tile frame's tile
                                word ends the render itself [HW] */
-   bool smp_cdim_less1;     /* a USE smp's coordinate dimension field
-                               (h10-11) is one less: 0 for a 2D sample,
-                               which with 1 reads 0 [HW] */
    bool ht_doutu1_temps;    /* a pixel task's temporaries are granted by
                                its DOUTU words, the count's b0-4 in word 1
                                b27-31 and b5 in word 2 b0 [HW]; else (the

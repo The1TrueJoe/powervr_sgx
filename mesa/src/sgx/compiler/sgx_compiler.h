@@ -261,8 +261,6 @@ struct sgx_compile_options {
     * plain iteration of its own (one PDS sample, no iteration).
     * Off when other code may read that iteration */
    bool pds_samples_alone;
-   /* smp's coordinate dimension field one less (sgx_core smp_cdim_less1) */
-   bool smp_cdim_less1;
    /* fragment shader: every sample dependent (the program samples), none by
     * the PDS: the driver's DOUTIs would overflow (sgxws.h SGXWS_MAX_DOUTI) */
    bool no_pds_samples;

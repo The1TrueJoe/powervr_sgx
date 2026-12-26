@@ -7095,8 +7095,6 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    nir_shader *nir = nir_shader_clone(NULL, orig);
    struct sgx_compile_options opts = {0};
 
-   opts.smp_cdim_less1 = screen->core->smp_cdim_less1;
-
    /* a supersampled render into a multisample texture: first, before the
     * passes below make derivatives and LODs of their own (sgx_ss) */
    if (so->ss)
