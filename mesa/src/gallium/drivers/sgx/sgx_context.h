@@ -1015,13 +1015,19 @@ struct sgx_context {
     * again, texture key and all (Quake 3 and GoldSrc draw hundreds a frame;
     * the vertex shader's rarely changes between them). */
    uint32_t fs_gen, vs_gen;
-   struct {
+   /* (the last few fragment lookups, each tied to the views and samplers the
+    * program reads: a renderer that alternates a few textures a draw hits
+    * them all, and their binds don't end them) */
+#define SGX_FS_MEMO 4
+   struct sgx_fs_memo {
       uint32_t gen;
       const void *fs;
       unsigned rt_index, rt_plane;
       bool lines;
       void *out;
-   } fs_memo;
+      const void *views[PIPE_MAX_SAMPLERS], *samplers[PIPE_MAX_SAMPLERS];
+   } fs_memo[SGX_FS_MEMO];
+   unsigned fs_memo_next;
    struct {
       uint32_t gen;
       const void *vs, *fs;
