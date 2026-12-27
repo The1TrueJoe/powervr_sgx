@@ -1040,7 +1040,7 @@ ht_wrap(enum pipe_tex_wrap w)
  * a twiddled chain (each level after the last, TEX.md "Mipmaps"), so a
  * linear texture (an NPOT one, or a render target made without mipmaps,
  * sgx_tex_twiddled) is sampled at its base level only.  A linear level's rows are its width
- * rounded up to 8 apart, as in the texture heap (2026-12-04); a buffer read
+ * rounded up to the core's step apart (sgx_tex_row_align: 8, the SGX535's 32), as in the texture heap; a buffer read
  * in place (a render target, an import) has to have rows so far apart (its
  * pitch, a multiple of 32).  A cube's faces are twiddled, square and a power of two,
  * one after the other (sgx_tex_offset); an NPOT cube's level 0 is an atlas,
@@ -1118,7 +1118,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
       }
    } else {
       t->va = res->bo.va + res->plane_offset;
-      if (res->pitch != ALIGN_POT(w, 8))
+      if (res->pitch != ALIGN_POT(w, sgx_tex_row_align(view->texture->screen)))
          return false;
    }
    return t->t1_format != 0;
@@ -1347,6 +1347,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
             return;
          }
          st->prog_hw.psize = psize;
+         st->prog_hw.temps = MAX2(st->prog_hw.temps, 2);
       }
    }
    /* gl_FrontFacing: g16 b0 ^ sa5 b0 (SGX_SA_FRONT, ISA.md "gl_FrontFacing"),

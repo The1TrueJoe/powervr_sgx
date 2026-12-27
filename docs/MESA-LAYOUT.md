@@ -77,7 +77,7 @@ mesa/src/
       cores/
         sgx545.h          one entry per core, owned by that core
         sgx530.h
-        sgx535.h          (when it lands)
+        sgx535.h
         sgx544.h          (when it lands)
     isa/                  unchanged: sgx.xml (USSE1), sgx2.xml and sgx2_* (USSE2)
     pds/                  unchanged: PDS programs
