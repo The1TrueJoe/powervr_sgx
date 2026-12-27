@@ -7471,8 +7471,8 @@ lower_npot_cube_ht(nir_builder *b, nir_tex_instr *tex, void *data)
                                  .base = SGX_K_TEXSIZE + 2 * u + 1, .range = 1,
                                  .dest_type = nir_type_float32);
    nir_def *e = nir_frcp(b, nir_fmul_imm(b, h, 2.0));
-   nir_def *t = nir_fmin(b, nir_fmax(b, nir_channel(b, st, 1), e),
-                         nir_fsub_imm(b, 1.0, e));
+   (void)e;
+   nir_def *t = nir_channel(b, st, 1); /* DIAG: no clamp */
    /* (32-bit: a mediump t can't tell 2048 rows apart) */
    nir_def *at = nir_vec2(b, nir_channel(b, st, 0),
                           nir_fmul_imm(b, nir_fadd(b, face, t), 1.0 / 6.0));
