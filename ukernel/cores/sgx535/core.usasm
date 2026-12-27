@@ -78,5 +78,22 @@
                                          ; in WAIT_TIMEOUT_ID/CT (the manifest's "waits" names it)
         HEARTBEAT = 0x2a                 ; control block +0xa8: +1 per event, the watchdog's progress
                                          ; word (the SGX545's EDM task registers are unnamed here)
-        FEATURES = 0x2                   ; SECURE. Not VIS_RESULTS: the ISP's visibility counters
+        FEATURES = 0x22                  ; SECURE, and PVRSGX_UKFW_SGX530_ZLS (bit 5, T3_CMD below).
+                                         ; Not VIS_RESULTS: the ISP's visibility counters
                                          ; aren't confirmed on the SGX535
+; Depth and stencil across transfers (ZLS), as on the SGX530: transfer command words 17-22
+; are ISP_ZLSCTL, the depth load and store bases, the stencil load and store bases, and
+; BIF_ZLS_REQ_BASE, which the kernel fills (0: no ZLS). The SGX545's constant 0x480 = 0
+; would turn it off again.
+        .table T3_CMD, append
+            0x480, 17
+            0x484, 18
+            0x488, 19
+            0x48c, 20
+            0x490, 21
+            0xcb0, 22
+        .endtable
+        .table T3_CONST
+            0x63c, 0
+            0x43c, 1
+        .endtable
