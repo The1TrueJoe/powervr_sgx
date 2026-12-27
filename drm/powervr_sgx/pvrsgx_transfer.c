@@ -272,7 +272,7 @@ int pvrsgx_transfer_job_init(struct drm_file *file, struct pvrsgx_job *job,
 	err = err ?: pvrsgx_cmd_take(sdev, def, &cctx, vm, &tj->xfer, present);
 	if (err)
 		return err;
-	err = pvrsgx_check_transfer(&tj->xfer);
+	err = pvrsgx_check_transfer(sdev->family->cmds, &tj->xfer);
 	/* The TA's context, sized from the tile range; NULL when the job named none. */
 	return err ?: pvrsgx_ta_job_init(job);
 }
@@ -627,7 +627,7 @@ int pvrsgx_transfer_sgx544_render_init(struct drm_file *file, struct pvrsgx_job 
 						 rj->nkicks ? &rj->kick[0].base : NULL,
 						 width, height, &tj->xfer, &present);
 	err = err ?: pvrsgx_cmd_take(sdev, tdef, &cctx, vm, &tj->xfer, present);
-	err = err ?: pvrsgx_check_transfer(&tj->xfer);
+	err = err ?: pvrsgx_check_transfer(sdev->family->cmds, &tj->xfer);
 	err = err ?: pvrsgx_ta_job_init(job);
 	if (err)
 		return err;

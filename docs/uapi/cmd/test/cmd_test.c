@@ -344,7 +344,7 @@ static void test_transfer(void)
 	EXPECT_EQ(pvrsgx_cmd_copy(def, UPTR(&t), &all, &present), 0, "a transfer");
 	EXPECT_EQ(pvrsgx_cmd_check(core545, def, &c, &all, present), 0, "a transfer's checks");
 	EXPECT_EQ(pvrsgx_cmd_check_mapped(core545, def, &c, &all, present), 0, "its extents");
-	EXPECT_EQ(pvrsgx_check_transfer(&all), 0, "its tile range");
+	EXPECT_EQ(pvrsgx_check_transfer(core545, &all), 0, "its tile range");
 
 	t.last_tile_x = 23;
 	pvrsgx_cmd_copy(def, UPTR(&t), &all, &present);
@@ -353,7 +353,7 @@ static void test_transfer(void)
 	t.first_tile_y = 29;
 	t.last_tile_y = 3;
 	pvrsgx_cmd_copy(def, UPTR(&t), &all, &present);
-	EXPECT_EQ(pvrsgx_check_transfer(&all), -EINVAL, "first tile after last");
+	EXPECT_EQ(pvrsgx_check_transfer(core545, &all), -EINVAL, "first tile after last");
 }
 
 static void test_sgx530(void)
@@ -496,7 +496,7 @@ static int submit_transfer(const struct pvrsgx_cmd_core *core,
 		err = pvrsgx_cmd_check(core, def, &c, &all, present);
 	if (!err)
 		err = pvrsgx_cmd_check_mapped(core, def, &c, &all, present);
-	return err ? err : pvrsgx_check_transfer(&all);
+	return err ? err : pvrsgx_check_transfer(core, &all);
 }
 
 static void test_sgx530_transfer(void)
@@ -607,6 +607,17 @@ static void test_sgx530_zls(void)
 	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "ZLS buffers at or above 256 MiB");
 	z.depth_addr = 0x0f100000;
 	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "stencil at or above 256 MiB");
+	/* the SGX535's VAs are 32-bit: its BIF_ZLS_REQ_BASE takes bits 31:20 */
+	z.depth_addr = 0x3e100000;
+	z.stencil_addr = 0x3e108000;
+	e.region_headers_addr = 0x3e000400;
+	t.bg_block_addr = 0x3e000200;
+	t.pixel_event_pds_addr = 0x2e000100;
+	EXPECT_EQ(submit_transfer(&pvrsgx_cmd_core_sgx535, &t), 0, "the SGX535's ZLS above 256 MiB");
+	e.region_headers_addr = 0x0f000400;
+	t.bg_block_addr = 0x0f000200;
+	t.pixel_event_pds_addr = 0x0e000100;
+	z.depth_addr = 0x0f100000;
 	z.stencil_addr = 0;
 	e.flags = 0;
 	e.region_headers_addr = 0;
