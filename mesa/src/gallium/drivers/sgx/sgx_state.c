@@ -696,10 +696,13 @@ sgx_bind_sampler_states(struct pipe_context *pctx, mesa_shader_stage shader,
       s[start + i] = n;
    }
    /* (a bind of what is bound ends no memoized lookup: an SDL renderer
-    * rebinds its texture and sampler on every draw; the fragment ones are
-    * compared by address in sgx_fs_for) */
-   if (changed && shader != MESA_SHADER_FRAGMENT)
-      ctx->vs_gen++;
+    * rebinds its texture and sampler on every draw) */
+   if (changed) {
+      if (shader == MESA_SHADER_FRAGMENT)
+         ctx->fs_gen++;
+      else
+         ctx->vs_gen++;
+   }
 }
 
 static struct pipe_sampler_view *
@@ -757,8 +760,12 @@ sgx_set_sampler_views(struct pipe_context *pctx, mesa_shader_stage shader,
       }
    }
    /* (the same views again ends no memoized lookup, as for the samplers) */
-   if (changed && shader != MESA_SHADER_FRAGMENT)
-      ctx->vs_gen++;
+   if (changed) {
+      if (shader == MESA_SHADER_FRAGMENT)
+         ctx->fs_gen++;
+      else
+         ctx->vs_gen++;
+   }
    /* one past the highest bound (what a draw looks through) */
    unsigned *n = shader == MESA_SHADER_FRAGMENT ? &ctx->n_views
                  : shader == MESA_SHADER_VERTEX ? &ctx->n_vs_views

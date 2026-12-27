@@ -10752,47 +10752,18 @@ struct sgx_pipe_shader *
 sgx_fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
 {
    struct sgx_pipe_shader *v;
-   unsigned unit, n = 0;
-   unsigned used[PIPE_MAX_SAMPLERS];
 
-   /* the units the program reads: what its answer takes of the bound views
-    * and samplers */
-   if (fs->nir)
-      BITSET_FOREACH_SET (unit, fs->nir->info.textures_used,
-                          PIPE_MAX_SAMPLERS)
-         used[n++] = unit;
-   for (unsigned m = 0; m < SGX_FS_MEMO; m++) {
-      const struct sgx_fs_memo *e = &ctx->fs_memo[m];
-      unsigned i;
-
-      if (!e->out || e->gen != ctx->fs_gen || e->fs != fs ||
-          e->rt_index != ctx->rt_index || e->rt_plane != ctx->rt_plane ||
-          e->lines != lines)
-         continue;
-      for (i = 0; i < n; i++)
-         if (e->views[used[i]] != ctx->views[used[i]] ||
-             e->samplers[used[i]] != ctx->samplers[used[i]])
-            break;
-      if (i == n)
-         return e->out;
-   }
+   if (ctx->fs_memo.out && ctx->fs_memo.gen == ctx->fs_gen &&
+       ctx->fs_memo.fs == fs && ctx->fs_memo.rt_index == ctx->rt_index &&
+       ctx->fs_memo.rt_plane == ctx->rt_plane && ctx->fs_memo.lines == lines)
+      return ctx->fs_memo.out;
    v = fs_for(ctx, fs, lines);
-   /* (the counter after the lookup: a variant it compiled may have ended
-    * another) */
-   struct sgx_fs_memo *e = &ctx->fs_memo[ctx->fs_memo_next++ % SGX_FS_MEMO];
-
-   memset(e->views, 0, sizeof(e->views));
-   memset(e->samplers, 0, sizeof(e->samplers));
-   for (unsigned i = 0; i < n; i++) {
-      e->views[used[i]] = ctx->views[used[i]];
-      e->samplers[used[i]] = ctx->samplers[used[i]];
-   }
-   e->gen = ctx->fs_gen;
-   e->fs = fs;
-   e->rt_index = ctx->rt_index;
-   e->rt_plane = ctx->rt_plane;
-   e->lines = lines;
-   e->out = v;
+   ctx->fs_memo.gen = ctx->fs_gen;
+   ctx->fs_memo.fs = fs;
+   ctx->fs_memo.rt_index = ctx->rt_index;
+   ctx->fs_memo.rt_plane = ctx->rt_plane;
+   ctx->fs_memo.lines = lines;
+   ctx->fs_memo.out = v;
    return v;
 }
 
