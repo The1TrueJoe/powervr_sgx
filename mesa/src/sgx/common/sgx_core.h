@@ -112,6 +112,8 @@ struct sgx_core {
                           textures are kept swapped (sgx_frame530.c) */
    bool pbe_rows_only; /* the PBE writes rows only, never twiddled
                           (sgx_frame530.c) */
+   unsigned linear_row_align; /* a linear level's rows: its width rounded up to
+                                 this many texels, a power of two (0: 8) */
    bool zls_morton;    /* the ZLS buffer holds depth in 16x16 Morton tiles, so
                           a draw samples it in place; else 32x32 blocks of
                           rows (sgx_resource.c zls_index) */

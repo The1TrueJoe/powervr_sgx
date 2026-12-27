@@ -994,7 +994,8 @@ object_sets(uint32_t *o, const uint32_t pds[3], unsigned n, const float *sets,
  *   2026-12-07);
  * - T1: twiddled, the log2 sizes, type 2 for a cube map (its faces one
  *   after the other from T2); or linear (type 3), the size less 1 at 12
- *   bits a field, rows of the width rounded up to 8 (2026-12-04);
+ *   bits a field, rows of the width rounded up to the core's step
+ *   (sgx_tex_row_align: 8, the SGX535's 32);
  * - T2: the address. */
 void
 sgxws_ht_tex_words(const struct sgxws_ht_tex *x, uint32_t t[3])
